@@ -80,6 +80,12 @@ class RunState:
     board_quality_repair_count: int = 0
     suppress_tool_names_next_turn: set[str] = field(default_factory=set)
     suppress_tool_names_current_turn: set[str] = field(default_factory=set)
+    # deferred tools（tool_search 按需注入 schema）：本模式的存根化候选集
+    # （空集=模式未 opt-in，机制完全不介入）与本运行内新调用工具的增量集
+    # （调用即升级）。跨轮次持久经会话历史派生（collect_called_deferred_tools），
+    # 组装时取并集——历史是发现状态的唯一持久来源。
+    deferred_tool_names: frozenset = field(default_factory=frozenset)
+    discovered_tools: set[str] = field(default_factory=set)
     last_tool_turn_housekeeping_only: bool = False
     last_loop_block_signature: Optional[str] = None
     last_missing_tool_signature: Optional[str] = None
@@ -92,6 +98,28 @@ class RunState:
     # 上下文构成分段估算：{"system_prompt": n, "messages": n, "tools": n}，
     # 随 context_usage 事件下发供前端 hover 面板展示占比
     context_breakdown: Optional[Dict[str, int]] = None
+    # 本会话累计 token 用量（planner usage_delta 事件累计；Usage, not budget——
+    # 只记账遥测，不参与预算判定）
+    tokens_spent: int = 0
+    last_turn_usage: Optional[Dict[str, Any]] = None
+    # 时间预算模式（自由 agent 节点）：本轮工具调用数（空转检测输入）
+    last_turn_tool_calls: int = 0
+    # 时间预算终止原因（extended_timeout / stalled_no_progress）；
+    # 供 finalizer 与 complete 事件透出，coordinator 据此区分预算耗尽与真失败
+    budget_termination: Optional[str] = None
+    # 无进展熔断的进度序号：每轮产生成功工具结果/有效输出即 +1，
+    # 外层循环比对前后值判定"本轮是否有进展"（连续无进展达阈值熔断）
+    progress_seq: int = 0
+    # 上游截断工具参数后的自愈重试次数：每次都会把失败往返写进上下文换取
+    # 不同负载，但必须封顶，否则会退化成无限重试。任一轮工具成功即清零——
+    # 上限约束的是"连续被掐断"，不是整个运行累计（长报告任务里截断与成功
+    # 交替出现，累计计数会把后续偶发抖动升级成致命错误）。
+    truncated_tool_call_recoveries: int = 0
+    # 上一次截断失败的指纹（工具名 + 已收字符数）。同指纹说明模型又生成了
+    # 同等长度的参数、且在同一位置被掐断：允许退避后重试有限次，超过才算空转。
+    last_truncated_signature: Optional[str] = None
+    # 同指纹连续出现次数（指纹变化即清零），配合退避重试防止无限空转。
+    truncated_signature_repeats: int = 0
 
     def timestamp(self) -> str:
         return datetime.now().isoformat()

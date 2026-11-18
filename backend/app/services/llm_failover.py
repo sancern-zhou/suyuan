@@ -16,6 +16,10 @@ from typing import Iterable, Optional
 import structlog
 
 from config.settings import settings
+from app.services.chat_completions_adapter import (
+    EmptyCompletionError,
+    ToolCallArgumentsError,
+)
 
 logger = structlog.get_logger()
 
@@ -57,11 +61,14 @@ class LLMResponseRejectedError(Exception):
         self.reason = reason
         self.attempts = attempts or []
         super().__init__(reason)
-
-
 _pool_semaphores: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
 _pool_semaphore_limits: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
 _cooldowns: dict[str, tuple[float, LLMFailure]] = {}
+# provider -> (连续失败次数, 最近一次失败时间戳)。用于指数退避：同一 provider 在
+# 短窗口内反复失败（网关故障、key 过期、payload 持续超限）时，冷却时长按 60→120→
+# 240→480→900s 翻倍，避免 60s 固定冷却过期后立刻撞回故障节点空烧一整个
+# first-token 超时（2026-11-11 14:02-14:18 一次 run 因此拖长 4~5 倍）。
+_failure_streaks: dict[str, tuple[int, float]] = {}
 
 
 def _pool_key(provider: Optional[str] = None, model: Optional[str] = None) -> str:
@@ -71,7 +78,10 @@ def _pool_key(provider: Optional[str] = None, model: Optional[str] = None) -> st
 
 
 def get_llm_pool_semaphore(provider: Optional[str] = None, model: Optional[str] = None) -> asyncio.Semaphore:
-    """Return a provider/model semaphore scoped to the running event loop."""
+    """Deprecated: 固定信号量已被 AIMD 治理器取代（app.services.llm_concurrency）。
+
+    仅为向后兼容保留；新的模型请求一律走 ``llm_request_slot``。
+    """
     key = _pool_key(provider, model)
     limit = max(1, int(getattr(settings, "llm_global_max_concurrency", 2) or 2))
     loop = asyncio.get_running_loop()
@@ -137,10 +147,32 @@ def mark_provider_cooldown(provider: str, failure: LLMFailure) -> None:
             status=failure.status,
         )
         return
-    seconds = max(0, int(getattr(settings, "llm_failover_cooldown_seconds", 60) or 0))
+    if failure.reason == "invalid_response" and failure.status is None:
+        # 空响应/参数截断是单次请求的偶然结果（同一 provider 下一条通常正常），
+        # 打 cooldown 反而会把主候选整体跳过。
+        logger.info(
+            "llm_cooldown_skipped_for_invalid_response",
+            provider=provider,
+        )
+        return
+    now = time.time()
+    streak, last_marked_at = _failure_streaks.get(provider, (0, 0.0))
+    decay_seconds = max(
+        60.0,
+        float(getattr(settings, "llm_failover_streak_decay_seconds", 1800) or 1800),
+    )
+    if now - last_marked_at > decay_seconds:
+        streak = 0
+    base_seconds = max(0, int(getattr(settings, "llm_failover_cooldown_seconds", 60) or 0))
+    max_seconds = max(
+        base_seconds,
+        int(getattr(settings, "llm_failover_cooldown_max_seconds", 900) or 0),
+    )
+    seconds = min(max_seconds, base_seconds * (2 ** streak)) if base_seconds > 0 else 0
+    _failure_streaks[provider] = (streak + 1, now)
     if seconds <= 0:
         return
-    _cooldowns[provider] = (time.time() + seconds, failure)
+    _cooldowns[provider] = (now + seconds, failure)
     _record_failure_counter(provider, failure)
     logger.warning(
         "llm_provider_cooldown_marked",
@@ -148,7 +180,18 @@ def mark_provider_cooldown(provider: str, failure: LLMFailure) -> None:
         reason=failure.reason,
         status=failure.status,
         cooldown_seconds=seconds,
+        failure_streak=streak + 1,
     )
+
+
+def reset_provider_failures(provider: str) -> None:
+    """候选成功后清零连续失败计数，避免历史故障让指数退避无限增长。
+
+    只清 streak 不清 cooldown：正在生效的冷却说明该 provider 刚失败过，
+    成功的是另一个候选，提前解除会立刻把流量打回故障节点。
+    """
+    if _failure_streaks.pop(provider, None) is not None:
+        logger.info("llm_provider_failure_streak_reset", provider=provider)
 
 
 def _record_failure_counter(provider: str, failure: LLMFailure) -> None:
@@ -230,15 +273,33 @@ def classify_llm_failure(err: object) -> LLMFailure:
 
     if isinstance(err, LLMResponseRejectedError):
         return LLMFailure("invalid_response", None, None, err.reason)
+    if isinstance(err, (EmptyCompletionError, ToolCallArgumentsError)):
+        # 上游流被截断/零内容块：本轮没有可用输出，换候选重放即可，
+        # 不该把它当成 provider 级故障（不打 cooldown）。
+        return LLMFailure("invalid_response", None, None, message)
     if is_context_overflow_message(message):
         return LLMFailure("context_overflow", status, code, message)
     if is_media_fetch_failure_message(message):
         return LLMFailure("media_fetch", status, code, message)
     if status == 429 or "rate limit" in lower or "too many requests" in lower or "throttl" in lower:
         return LLMFailure("rate_limit", status or 429, code, message)
-    if status in {500, 502, 503, 504, 521, 522, 523, 524, 529} or "overloaded" in lower:
+    if (
+        status in {500, 502, 503, 504, 521, 522, 523, 524, 529}
+        or "overloaded" in lower
+        or "gateway time-out" in lower
+        or "gateway timeout" in lower
+        or "504 gateway" in lower
+        or "502 bad gateway" in lower
+        or "503 service unavailable" in lower
+    ):
         return LLMFailure("overloaded", status, code, message)
-    if "timeout" in lower or "ReadTimeout" in name or "APITimeout" in name or name == "TimeoutError":
+    if (
+        "timeout" in lower
+        or "timed out" in lower
+        or "ReadTimeout" in name
+        or "APITimeout" in name
+        or name == "TimeoutError"
+    ):
         return LLMFailure("timeout", status or 408, code, message)
     if status in {401, 403} or "unauthorized" in lower or "invalid api key" in lower:
         return LLMFailure("auth", status, code, message)
@@ -246,9 +307,23 @@ def classify_llm_failure(err: object) -> LLMFailure:
         return LLMFailure("billing", status, code, message)
     if status == 404 or "model not found" in lower or "not found" in lower:
         return LLMFailure("model_not_found", status, code, message)
+    # 413 / "Request Entity Too Large"：单个网关对请求体积的拒绝（同一 payload 换
+    # provider 常可通过，2026-11-11 实测 scnet 413 后 go2 成功）。与模型级上下文
+    # 溢出（is_context_overflow_message）区分开：后者走压缩路径，前者直接切换候选。
+    if status == 413 or "request entity too large" in lower or "payload too large" in lower:
+        return LLMFailure("payload_too_large", status or 413, code, message)
     if status == 400:
         return LLMFailure("format", status, code, message)
     return LLMFailure("unknown", status, code, message)
+
+
+TRANSIENT_FAILURE_REASONS = frozenset({"rate_limit", "overloaded", "timeout"})
+TRANSIENT_FAILURE_USER_MESSAGE = "模型服务暂时不可用（网关超时或过载），请稍后重试。"
+
+
+def is_transient_failure(err: object) -> bool:
+    """限流/过载/超时属于运行时会自动重试的瞬时失败，不应作为可见错误上屏。"""
+    return classify_llm_failure(err).reason in TRANSIENT_FAILURE_REASONS
 
 
 def should_fallback(failure: LLMFailure) -> bool:
@@ -256,6 +331,7 @@ def should_fallback(failure: LLMFailure) -> bool:
     # 切到备用 provider 可用性更高；密钥真正配错时备用链会全部失败并抛 LLMFailoverError。
     # billing(402) 不切换：账户余额不足是账号级别问题，换 provider 无法解决，
     # 直接抛出错误让调用方感知，避免无意义重试消耗时间。
+    # payload_too_large(413)：网关级体积拒绝，换 provider（不同的 body 限制）即可恢复。
     return failure.reason in {
         "rate_limit",
         "overloaded",
@@ -263,6 +339,7 @@ def should_fallback(failure: LLMFailure) -> bool:
         "format",
         "auth",
         "invalid_response",
+        "payload_too_large",
         "unknown",
     }
 

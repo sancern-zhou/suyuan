@@ -8,6 +8,7 @@ import asyncio
 from pathlib import Path
 from datetime import datetime
 from typing import Any, AsyncGenerator, Dict, List, Optional
+from uuid import uuid4
 
 import structlog
 
@@ -24,6 +25,7 @@ from .cancellation import AgentRunCancelled, cancellation_registry
 from .mode_capabilities import supports_native_multimodal
 from .ownership import run_ownership_registry
 from .steering import steering_registry
+from .time_budget import TimeBudget
 from ..context.context_diagnostics import ContextDiagnostics
 from ..workflow.mode_workflows import (
     allowed_tools as fixed_workflow_allowed_tools,
@@ -36,9 +38,28 @@ from ..workflow.mode_workflows import (
 
 logger = structlog.get_logger()
 
+# 无进展熔断阈值（硬编码，与 ToolLoopGuard 同风格）：连续 N 轮既无成功工具结果
+# 也无正文输出即判停。无步数上限模式下，它接管原迭代上限的失控保护职能
+# （仅交互路径启用；time_budget 节点有自己的空转检测）。
+NO_PROGRESS_ITERATION_LIMIT = 8
+
+
+def _records_have_progress(records) -> bool:
+    """一轮工具记录中是否存在至少一次成功结果（非 dict 结果视为有产出）。"""
+    for record in records or []:
+        result = record.get("result") if isinstance(record, dict) else None
+        if not isinstance(result, dict):
+            return True
+        if result.get("success") is not False:
+            return True
+    return False
+
 
 class CustomAgentTerminalError(RuntimeError):
-    """A custom scheduled Agent reached a non-retryable terminal failure."""
+    """A scheduled/custom Agent reached a non-retryable terminal failure.
+
+    也用于全模式的工具循环强制终止（同签名连续两次 loop-block）。
+    """
 
 
 @dataclass
@@ -47,7 +68,9 @@ class AgentRuntimeConfig:
     planner: Any
     tool_executor: Any
     context_builder: Any
-    max_iterations: int = 120
+    # None = 无步数上限（对齐 ZCode）：终止只由任务完成/用户取消/熔断护栏决定，
+    # 上下文增长由 context_builder 的阈值压缩接管。显式传值仍作兜底上限。
+    max_iterations: Optional[int] = None
     enhance_with_history: bool = True
     enable_reasoning: bool = False
     is_interruption: bool = False
@@ -63,10 +86,20 @@ class AgentRuntimeConfig:
     user_identifier: Optional[str] = None
     board_context: Optional[Dict[str, Any]] = None
     extra_tool_names: Optional[List[str]] = None
+    runtime_metadata: Optional[Dict[str, Any]] = None
 
 
 class AgentRuntime:
     """Runtime implementation with explicit finalization and transcript writes."""
+
+    # 连续自愈上限（任一轮正常完成后清零）：截断与成功在长任务里交替出现，
+    # 累计计数会把后续偶发抖动升级成致命错误。连续 6 次都被掐断才判上游持续故障。
+    MAX_TRUNCATED_TOOL_CALL_RECOVERIES = 6
+    # 截断重投的指数退避（秒）：掐断点实测集中在请求后 ~6.4s，立即重投容易
+    # 撞同一抖动窗口；退避后再投可显著提高同一负载成功的概率（实测同负载
+    # 截断后 6s 内重投可成功）。
+    TRUNCATED_RETRY_BACKOFF_BASE_SECONDS = 0.5
+    TRUNCATED_RETRY_BACKOFF_MAX_SECONDS = 4.0
 
     def __init__(self, config: AgentRuntimeConfig) -> None:
         self.config = config
@@ -99,6 +132,17 @@ class AgentRuntime:
             enhance_with_history=self.config.enhance_with_history,
             board_context=self.config.board_context,
         )
+        # 子 Agent 的修复轮复用了会话但会新建 RunState：允许调用方显式传入
+        # 固定工作流进度，避免 acquire/normalize 重跑或 allow_completion=False 卡死。
+        runtime_metadata = getattr(self.config, "runtime_metadata", None)
+        initial_fixed_progress = (
+            runtime_metadata.get("fixed_workflow_progress")
+            if isinstance(runtime_metadata, dict)
+            else None
+        )
+        if isinstance(initial_fixed_progress, dict) and initial_fixed_progress:
+            state.fixed_workflow_progress = dict(initial_fixed_progress)
+        state.deferred_tool_names = self._setup_deferred_tools(state)
         self.executor.resource_run_id = state.run_id
 
         if self.config.cancel_event is not None:
@@ -125,12 +169,54 @@ class AgentRuntime:
             data.setdefault("run_id", state.run_id)
         return event
 
+    def _setup_deferred_tools(self, state: RunState) -> frozenset:
+        """deferred tools 启用装配：注入 tool_search 动态工具并返回存根化集合。
+
+        未 opt-in 的模式返回空集（零行为变化）。tool_search 按运行模式构造
+        （mode 烘焙进实例），走 submit_result 同款 executor 注册表动态注入 +
+        _allowed_tool_names_for_state 补名 + _run_planner_stream 回填路径，
+        不进全局注册表，非 opt-in 模式不产生任何泄漏。
+        """
+        from app.agent.prompts.tool_registry import (
+            compute_deferred_tool_names,
+            resolve_deferred_tool_config,
+        )
+
+        try:
+            config = resolve_deferred_tool_config(state.mode)
+        except Exception:  # noqa: BLE001 — 配置解析异常退回现状行为
+            logger.warning("deferred_tools_resolve_failed", mode=state.mode)
+            return frozenset()
+        if config is None:
+            return frozenset()
+        deferred_names = compute_deferred_tool_names(state.mode, config)
+        registry = getattr(self.executor, "tool_registry", None)
+        if not deferred_names or not isinstance(registry, dict):
+            return frozenset()
+        from app.tools.agent_tools.tool_search_tool import ToolSearchTool
+
+        registry["tool_search"] = ToolSearchTool(mode=state.mode)
+        # 失败兜底（tool_coordinator）经 executor.runtime_metadata 读取运行模式。
+        metadata = getattr(self.executor, "runtime_metadata", None)
+        if isinstance(metadata, dict):
+            metadata["mode"] = state.mode
+        logger.info(
+            "deferred_tools_enabled",
+            mode=state.mode,
+            deferred_count=len(deferred_names),
+            always_on=sorted(config.always_on),
+        )
+        return deferred_names
+
     async def _run(
         self,
         state: RunState,
         initial_messages: Optional[List[Dict[str, Any]]],
     ) -> AsyncGenerator[Dict[str, Any], None]:
         deterministic_error_count = 0
+        # 最近一次瞬时可重试故障（限流/过载/超时）；迭代预算耗尽时用它决定
+        # 终局文案——反复 504 不属于“任务太复杂”，不该问用户“是否继续”。
+        last_transient_error: Optional[Exception] = None
         try:
             if self.config.agent_logger:
                 run_id = self.config.agent_logger.start_new_run(
@@ -154,20 +240,78 @@ class AgentRuntime:
             yield self.events.start(state)
 
             workflow_definition = get_mode_workflow(state.mode)
-            iteration_limit = min(
-                self.config.max_iterations,
-                workflow_definition.max_iterations if workflow_definition else self.config.max_iterations,
+            # 时间预算模式（自由 agent 工作流节点，runtime_metadata.time_budget 下发）：
+            # 轮次不是工作量单位，取消轮次硬限，墙钟时间 + 空转熔断接管预算；
+            # 预算耗尽原地续跑（同实例、上下文不动），不打断进行中的工具调用。
+            time_budget = TimeBudget.from_runtime_metadata(self.config.runtime_metadata)
+            if time_budget is not None:
+                logger.info(
+                    "time_budget_enabled",
+                    session_id=state.session_id,
+                    soft_seconds=time_budget.spec.soft_seconds,
+                    hard_seconds=time_budget.spec.hard_seconds,
+                )
+            # 无步数上限（None）时循环只由任务完成/取消/熔断护栏终止；固定工作流
+            # 不再用阶段预算之和封顶主循环（阶段推进仍由 observe_tool_results 的
+            # max_attempts 约束）。time_budget 模式天然无步数限制。
+            iteration_limit = (
+                None
+                if time_budget is not None
+                else self.config.max_iterations
             )
-            while state.iteration < iteration_limit and not state.task_completed:
+            no_progress_count = 0
+            while (iteration_limit is None or state.iteration < iteration_limit) and not state.task_completed:
                 self._raise_if_cancelled()
+                if time_budget is not None:
+                    decision = time_budget.check()
+                    if decision.prompt:
+                        # 预算提示以用户消息注入下一轮上下文（续跑/收尾/推进指令）
+                        self.writer.add_user_message(decision.prompt)
+                    if decision.action == "stop":
+                        state.budget_termination = decision.reason
+                        logger.info(
+                            "time_budget_terminated",
+                            session_id=state.session_id,
+                            reason=decision.reason,
+                            iterations=state.iteration,
+                        )
+                        break
                 state.iteration += 1
+                progress_seq_before = state.progress_seq
                 try:
                     async for event in self._apply_steering_inputs(state):
                         yield event
                     async for event in self._run_iteration(state):
                         self._raise_if_cancelled()
                         yield event
+                    if state.progress_seq != progress_seq_before:
+                        # 本轮有进展：截断自愈计数按"连续"语义清零，避免长任务里
+                        # 偶发抖动反复累加直接把运行推向熔断。
+                        state.truncated_tool_call_recoveries = 0
+                        state.last_truncated_signature = None
+                        state.truncated_signature_repeats = 0
+                    if time_budget is not None:
+                        time_budget.on_turn_end(had_tool_call=state.last_turn_tool_calls > 0)
+                    elif not state.task_completed and state.progress_seq == progress_seq_before:
+                        # 交互路径的无进展熔断（time_budget 路径有自己的空转检测）
+                        no_progress_count += 1
+                        if no_progress_count >= NO_PROGRESS_ITERATION_LIMIT:
+                            logger.warning(
+                                "agent_runtime_no_progress_breaker",
+                                iteration=state.iteration,
+                                consecutive_no_progress=no_progress_count,
+                            )
+                            self._ensure_user_message_written(state)
+                            deferred_event = await self._close_steering_event(state)
+                            if deferred_event:
+                                yield deferred_event
+                            async for event in self.finalizer.no_progress(state):
+                                yield event
+                            return
+                    else:
+                        no_progress_count = 0
                     deterministic_error_count = 0
+                    last_transient_error = None
                 except AgentRunCancelled:
                     self._ensure_user_message_written(state)
                     deferred_event = await self._close_steering_event(state)
@@ -183,7 +327,37 @@ class AgentRuntime:
                         error_type=type(exc).__name__,
                         exc_info=True,
                     )
-                    yield self.events.error(state, exc)
+                    # 上游掐断工具参数流（实测 6.4s 无 finish_reason）时，同负载
+                    # 重投大概率再次被掐断：把失败往返写进上下文，让模型缩短参数
+                    # 后重来；退避一下再投，避开同一个抖动窗口。不先 yield error，
+                    # 避免用户看到一次可自愈的中间态报错。
+                    recovery_event = self._recover_truncated_tool_call(state, exc)
+                    if recovery_event is not None:
+                        yield recovery_event
+                        backoff = self._truncated_retry_backoff(
+                            state.truncated_signature_repeats
+                        )
+                        await self._sleep_with_cancel_check(backoff)
+                        continue
+                    if self._is_truncated_arguments_error(exc):
+                        # 退避自愈已用完（连续同指纹空转或达到连续上限）：上游持续
+                        # 掐断参数流，继续重投只会空转。给明确终局而不是计入通用
+                        # 熔断计数，避免与"模型自身确定性失败"混淆。
+                        terminal_error = RuntimeError(
+                            "上游网关持续截断工具参数流（已连续自愈 "
+                            f"{state.truncated_tool_call_recoveries} 次仍复现），"
+                            f"运行已停止：{exc}"
+                        )
+                        self._ensure_user_message_written(state)
+                        deferred_event = await self._close_steering_event(state)
+                        if deferred_event:
+                            yield deferred_event
+                        async for event in self.finalizer.fatal_error(state, terminal_error):
+                            yield event
+                        return
+                    if self._iteration_error_is_transient(exc):
+                        last_transient_error = exc
+                    yield self._iteration_error_event(state, exc)
                     if self._is_terminal_quota_error(exc):
                         terminal_error = RuntimeError(f"模型额度已耗尽，运行已停止，避免无效重试：{exc}")
                         self._ensure_user_message_written(state)
@@ -193,12 +367,27 @@ class AgentRuntime:
                         async for event in self.finalizer.fatal_error(state, terminal_error):
                             yield event
                         return
-                    if state.mode == "custom" and isinstance(exc, CustomAgentTerminalError):
+                    if isinstance(exc, CustomAgentTerminalError):
+                        # 工具循环等同源终止错误对所有模式均为不可恢复终态
                         self._ensure_user_message_written(state)
                         deferred_event = await self._close_steering_event(state)
                         if deferred_event:
                             yield deferred_event
                         async for event in self.finalizer.fatal_error(state, exc):
+                            yield event
+                        return
+                    if self._is_context_overflow_error(exc):
+                        # 上下文溢出→强制压缩后继续下一轮，不计入熔断计数；
+                        # 压缩无法再缩（如 system prompt 自身超限）才终止。
+                        compacted = await self._force_compact_for_overflow(state)
+                        if compacted:
+                            continue
+                        terminal_error = RuntimeError(f"上下文超限且压缩后无法继续缩减，运行已停止：{exc}")
+                        self._ensure_user_message_written(state)
+                        deferred_event = await self._close_steering_event(state)
+                        if deferred_event:
+                            yield deferred_event
+                        async for event in self.finalizer.fatal_error(state, terminal_error):
                             yield event
                         return
                     if self._is_deterministic_model_error(exc):
@@ -224,14 +413,19 @@ class AgentRuntime:
                 deferred_event = await self._close_steering_event(state)
                 if deferred_event:
                     yield deferred_event
-                if state.mode == "custom":
+                if last_transient_error is not None and state.mode != "custom":
+                    # 迭代预算耗尽的主因是持续网关故障：直接给友好终局提示，
+                    # 而不是“任务较复杂，是否继续？”（继续只会再撞 504）。
+                    async for event in self.finalizer.fatal_error(state, last_transient_error):
+                        yield event
+                elif state.mode == "custom":
                     error = CustomAgentTerminalError(
                         f"custom Agent 在 {state.iteration} 次迭代内未形成成功或失败终态"
                     )
                     async for event in self.finalizer.fatal_error(state, error):
                         yield event
                 else:
-                    async for event in self.finalizer.timeout(state):
+                    async for event in self.finalizer.timeout(state, reason=state.budget_termination):
                         yield event
 
         except Exception as exc:
@@ -278,6 +472,8 @@ class AgentRuntime:
             )
 
     async def _run_iteration(self, state: RunState) -> AsyncGenerator[Dict[str, Any], None]:
+        # 时间预算空转检测输入：本轮工具调用数（各分支覆写）
+        state.last_turn_tool_calls = 0
         context_result, conversation_history = await self._build_context(state)
         attachments = self._effective_attachments(state)
         self._record_visual_context(state, attachments)
@@ -312,6 +508,7 @@ class AgentRuntime:
         action_type = action.get("type", "ERROR")
 
         if streaming_tool_executor.total_count > 0 and action_type in ("TOOL_CALL", "TOOL_CALLS"):
+            state.last_turn_tool_calls = streaming_tool_executor.total_count
             async for event in self._handle_streamed_tools(state, planner_result, streaming_tool_executor):
                 self._raise_if_cancelled()
                 yield event
@@ -337,6 +534,16 @@ class AgentRuntime:
                 self.writer.add_iteration(planner_result.thought, action, observation)
                 state.last_observation = observation
                 return
+            delegation_absorbed = False
+            async for delegation_event in self._absorb_background_delegations(
+                state, planner_result, action
+            ):
+                if delegation_event.get("type") == "_delegation_absorbed":
+                    delegation_absorbed = bool(delegation_event.get("absorbed"))
+                    continue
+                yield delegation_event
+            if delegation_absorbed:
+                return
             async for event in self._complete_response(state, planner_result, action.get("answer", "")):
                 yield event
             return
@@ -347,6 +554,8 @@ class AgentRuntime:
                 iteration=state.iteration,
                 reason=action.get("reason"),
             )
+            # 上下文管理本身是有效进展，不计入无进展熔断
+            state.progress_seq += 1
             # The compact result is runtime state, not a user response. Returning
             # lets the outer loop issue the next planning request without emitting
             # a completion or persisting the leaked summary.
@@ -354,6 +563,7 @@ class AgentRuntime:
 
         if action_type in ("TOOL_CALL", "TOOL_CALLS"):
             self._raise_if_cancelled()
+            state.last_turn_tool_calls = 1
             suppressed_observation = (
                 self._fixed_workflow_blocked_observation(state, action)
                 or self._suppressed_housekeeping_observation(state, action)
@@ -372,6 +582,8 @@ class AgentRuntime:
                 tool_events = [self.events.tool_result(state, tool_call_id, observation, False, tool_name)]
             else:
                 observation, records, tool_events = await self.tool_coordinator.execute_legacy_action(state, action)
+            if _records_have_progress(records):
+                state.progress_seq += 1
             self._capture_multimodal_attachments(state, observation)
             self._capture_drawio_board_context(state, observation)
             self._apply_housekeeping_policy(state, action, observation)
@@ -382,6 +594,13 @@ class AgentRuntime:
             self._enforce_custom_tool_terminal_rules(state, action, records)
             for event in tool_events:
                 yield event
+            submitted = self._submitted_result_from_records(records)
+            if submitted is not None:
+                async for event in self._complete_after_submit_result(
+                    state, planner_result, submitted
+                ):
+                    yield event
+                return
             interaction = self._interaction_from_observation(observation)
             if interaction is not None:
                 async for event in self._finish_for_interaction(
@@ -390,6 +609,8 @@ class AgentRuntime:
                     yield event
                 return
             async for event in self.observation_processor.process(state, planner_result, action, observation):
+                yield event
+            async for event in self._inject_completed_delegation_results(state, planner_result):
                 yield event
             return
 
@@ -533,21 +754,16 @@ class AgentRuntime:
         later PPT/chart generation to run from memory instead of pixels.
         """
         visual_tools = {
-            "create_pptx_with_ppt_master",
+            "execute_python",
+            "validate_pptx",
             "create_business_chart",
             "create_drawio_board",
             "render_drawio_board_candidate",
             "edit_file",
             "write_file",
         }
-        visual_ppt_operations = {
-            "edit_source",
-            "edit_sources",
-        }
-        for tool_name, args in cls._planner_action_tool_calls(action):
+        for tool_name, _args in cls._planner_action_tool_calls(action):
             if tool_name in visual_tools:
-                return True
-            if tool_name == "manage_editable_ppt" and str(args.get("operation") or "") in visual_ppt_operations:
                 return True
         return False
 
@@ -788,6 +1004,11 @@ class AgentRuntime:
         if not items:
             return
 
+        # 用户中途输入代表新意图：重置工具连击计数，明确指示下的重试不受罚
+        loop_guard = getattr(self.tool_coordinator, "loop_guard", None)
+        if loop_guard is not None:
+            loop_guard.reset()
+
         self._ensure_user_message_written(state)
         messages: List[str] = []
         input_ids: List[str] = []
@@ -910,7 +1131,12 @@ class AgentRuntime:
         workflow_definition = get_mode_workflow(state.mode)
         if workflow_definition:
             phase_prompt = render_phase_prompt(
-                workflow_definition, state.fixed_workflow_progress
+                workflow_definition,
+                state.fixed_workflow_progress,
+                has_submit_result=(
+                    isinstance(getattr(self.executor, "tool_registry", None), dict)
+                    and "submit_result" in self.executor.tool_registry
+                ),
             )
             context_result["system_prompt"] = (
                 f"{context_result.get('system_prompt', '').rstrip()}\n\n{phase_prompt}"
@@ -969,6 +1195,32 @@ class AgentRuntime:
                 original_tool_count=original_count,
                 filtered_tool_count=len(tool_schemas),
             )
+        if state.deferred_tool_names:
+            from app.agent.tool_adapter import (
+                apply_deferred_tool_stubs,
+                collect_called_deferred_tools,
+            )
+
+            # 发现状态 = 会话历史派生（调用即升级跨轮次持久，ZCode 派生思想）
+            # ∪ 本运行内增量（本轮刚调用、尚未写回历史的工具）。
+            discovered_names = (
+                collect_called_deferred_tools(conversation_history, state.deferred_tool_names)
+                | state.discovered_tools
+            )
+            tool_schemas, stub_count, stub_saved_chars = apply_deferred_tool_stubs(
+                tool_schemas,
+                deferred_names=state.deferred_tool_names,
+                discovered_names=discovered_names,
+            )
+            if stub_count:
+                logger.info(
+                    "deferred_stubs_applied",
+                    mode=state.mode,
+                    iteration=state.iteration,
+                    stubbed_tools=stub_count,
+                    discovered_count=len(state.discovered_tools & set(state.deferred_tool_names)),
+                    saved_chars_est=stub_saved_chars,
+                )
         tool_schema_chars = len(json.dumps(tool_schemas, ensure_ascii=False, default=str))
         tool_schema_tokens_est = int(tool_schema_chars / 1.5)
         context_tokens = context_result.get("tokens", {})
@@ -1080,6 +1332,17 @@ class AgentRuntime:
                 yield event
                 await self._persist_context_usage(state, usage_data)
 
+            elif event_type == "usage_delta":
+                # 每轮模型调用的真实 token 消耗（Usage, not budget）：累计进会话
+                # 状态并继续下发；不设上限、不参与任何预算判定。
+                turn_usage = event.get("data") or {}
+                state.last_turn_usage = turn_usage
+                try:
+                    state.tokens_spent += int(turn_usage.get("total_tokens") or 0)
+                except (TypeError, ValueError):
+                    pass
+                yield event
+
             elif event_type == "tool_use":
                 tool_data = event["data"]
                 tool_use_id = tool_data.get("tool_use_id", "")
@@ -1091,6 +1354,18 @@ class AgentRuntime:
                 )
                 state.has_seen_tool_use = True
                 buffer.note_tool_use()
+                # deferred tools 调用即升级：模型对存根工具发起调用（无论参数
+                # 是否猜对）即说明本任务需要它，记入 discovered_tools，下一轮
+                # 组装换回全 schema 常驻（executor 按名分发，本轮调用不受影响）。
+                if state.deferred_tool_names and tool_name in state.deferred_tool_names:
+                    if tool_name not in state.discovered_tools:
+                        state.discovered_tools.add(tool_name)
+                        logger.info(
+                            "deferred_tool_upgraded_on_call",
+                            mode=state.mode,
+                            tool=tool_name,
+                            iteration=state.iteration,
+                        )
                 planner_result.tool_calls.append(ToolCall(tool_name, tool_input, tool_use_id))
                 tool_action = {
                     "type": "TOOL_CALL",
@@ -1216,8 +1491,13 @@ class AgentRuntime:
         # 进入候选名单，否则阶段过滤会把交付工具整体滤掉。
         executor = getattr(self, "executor", None)
         executor_registry = getattr(executor, "tool_registry", None) or {}
-        if "submit_result" in executor_registry:
-            names.append("submit_result")
+        # escalate（升级提问）与 submit_result 同等待遇：由 call_sub_agent 动态
+        # 注入 child registry，不在模式白名单里，必须保持全阶段可见。
+        # tool_search 由 _setup_deferred_tools 在 deferred 模式注入 registry，
+        # 同样不在白名单里，同样必须全阶段可见。
+        for dynamic_tool_name in ("submit_result", "escalate", "report_finding", "tool_search"):
+            if dynamic_tool_name in executor_registry:
+                names.append(dynamic_tool_name)
         workflow_definition = get_mode_workflow(state.mode)
         if workflow_definition:
             phase_tools = fixed_workflow_allowed_tools(
@@ -1228,10 +1508,14 @@ class AgentRuntime:
             # 否则带 result_schema 的问数节点无法结构化交付。
             names = [
                 name for name in names
-                if name in phase_tools or name == "submit_result"
+                if name in phase_tools or name in {"submit_result", "escalate", "report_finding", "tool_search"}
             ]
         elif not self.config.extra_tool_names and state.mode not in {"assistant", "office"}:
-            return None
+            # names 与模式白名单完全一致时返回 None（get_tool_schemas 按 mode
+            # 自行取白名单，等价但省一次列表）；deferred 模式注入了 tool_search，
+            # 名单已超出白名单，必须显式返回让 _run_planner_stream 回填其 schema。
+            if "tool_search" not in names:
+                return None
         return list(dict.fromkeys(names))
 
     def _fixed_workflow_blocked_observation(
@@ -1244,10 +1528,12 @@ class AgentRuntime:
             return None
         allowed = fixed_workflow_allowed_tools(definition, state.fixed_workflow_progress)
         requested = [name for name, _ in self._planner_action_tool_calls(action)]
-        # submit_result 是交付边界工具（见 _allowed_tool_names_for_state），全阶段放行。
+        # submit_result 是交付边界工具、escalate 是升级提问工具（均见
+        # _allowed_tool_names_for_state），全阶段放行；tool_search 是 deferred
+        # 模式的检索入口，同样全阶段放行。
         blocked = [
             name for name in requested
-            if name not in allowed and name != "submit_result"
+            if name not in allowed and name not in {"submit_result", "escalate", "report_finding", "tool_search"}
         ]
         if not blocked:
             return None
@@ -1272,6 +1558,152 @@ class AgentRuntime:
             observe_fixed_workflow_tool_results(
                 definition, state.fixed_workflow_progress, records
             )
+
+    async def _absorb_background_delegations(
+        self,
+        state: RunState,
+        planner_result: PlannerResult,
+        action: Dict[str, Any],
+    ) -> AsyncGenerator[Dict[str, Any], None]:
+        """交付边界等待本会话后台委派完成，结果作为观察注入并继续循环。
+
+        助手模式后台委派（run_in_background=true）受理后回合常以纯文本
+        结束，而委派完成没有任何回灌通路，用户将永远等不到结论。这里在
+        完成边界等待本会话委派（可配置超时），结果按内联/溢出策略注入
+        观察（小结果整体内联，大结果降为摘要卡+产物指针），交由下一轮
+        planner 自然续写；超时仍未完成的放行交付，结果仍可经
+        manage_assistant_runs 查询。
+
+        yield 两个 delegation_status 事件（running/completed）供前端状态
+        卡展示，末尾以 _delegation_absorbed 事件携带是否注入的结论。
+        """
+        if self.config.runtime_mode != "assistant":
+            return
+        from app.social.assistant_runs import (
+            AssistantRunService,
+            background_runs_view,
+        )
+        from config.settings import settings
+
+        service = AssistantRunService()
+        if service.pending_background_count(state.session_id) <= 0:
+            return
+
+        def _runs_view():
+            return background_runs_view(state.session_id)
+
+        yield {
+            "type": "delegation_status",
+            "data": {"phase": "running", "runs": _runs_view(), "session_id": state.session_id},
+        }
+        results, still_running = await service.wait_for_session_runs(
+            state.session_id, float(settings.assistant_delegation_wait_seconds)
+        )
+        if not results:
+            yield {
+                "type": "delegation_status",
+                "data": {
+                    "phase": "released",
+                    "runs": _runs_view(),
+                    "session_id": state.session_id,
+                },
+            }
+            yield {"type": "_delegation_absorbed", "absorbed": False}
+            return
+        # 阶段 B 内联/溢出：小结果（≤阈值）整体内联，大结果降为摘要卡+产物
+        # 指针，防上下文膨胀；完整结果经 manage_assistant_runs action=result 按需读取。
+        from app.social.assistant_runs import apply_inline_or_spill
+
+        apply_inline_or_spill(
+            results, int(settings.assistant_delegation_inline_result_chars)
+        )
+        statuses = [str(item.get("status")) for item in results]
+        observation = {
+            "success": all(status == "succeeded" for status in statuses),
+            "delegation_results": results,
+            "summary": "后台委派已返回 {} 项（{}）{}".format(
+                len(results),
+                "/".join(statuses),
+                f"；仍有 {still_running} 项在运行" if still_running else "",
+            ),
+        }
+        self._ensure_user_message_written(state)
+        self.writer.add_iteration(planner_result.thought, action, observation)
+        state.last_observation = observation
+        yield {
+            "type": "delegation_status",
+            "data": {
+                "phase": "completed",
+                "runs": [
+                    {key: item.get(key) for key in ("run_id", "kind", "status", "goal", "target_mode")}
+                    for item in results
+                ],
+                "still_running": still_running,
+                "session_id": state.session_id,
+            },
+        }
+        yield {"type": "_delegation_absorbed", "absorbed": True}
+
+    async def _inject_completed_delegation_results(
+        self,
+        state: RunState,
+        planner_result: PlannerResult,
+    ) -> AsyncGenerator[Dict[str, Any], None]:
+        """工具轮次边界收割已完成的后台委派，结果作为观察注入下一轮。
+
+        交付边界（PLAIN_TEXT_REPLY）的 _absorb_background_delegations 负责
+        阻塞等待；这里补齐工具循环内的信号通路——委派一完成，下一轮
+        planner 即可看到结果（等价"完成通知"），模型无需查询
+        manage_assistant_runs 获取进度（2026-11-08 轮询风暴复盘修复）。
+        非阻塞：未完成的委派不动，仍由交付边界等待。
+        """
+        if self.config.runtime_mode != "assistant" or state.task_completed:
+            return
+        from app.social.assistant_runs import (
+            AssistantRunService,
+            apply_inline_or_spill,
+        )
+        from config.settings import settings
+
+        service = AssistantRunService()
+        if service.pending_background_count(state.session_id) <= 0:
+            return
+        results, still_running = await service.collect_completed_runs(state.session_id)
+        if not results:
+            return
+        apply_inline_or_spill(
+            results, int(settings.assistant_delegation_inline_result_chars)
+        )
+        statuses = [str(item.get("status")) for item in results]
+        observation = {
+            "success": all(status == "succeeded" for status in statuses),
+            "delegation_results": results,
+            "summary": (
+                "后台委派已完成 {} 项（{}）{}：结果已注入，无需再用 "
+                "manage_assistant_runs 查询这些 run。".format(
+                    len(results),
+                    "/".join(statuses),
+                    f"；仍有 {still_running} 项在运行" if still_running else "",
+                )
+            ),
+        }
+        self._ensure_user_message_written(state)
+        self.writer.add_iteration(
+            planner_result.thought, {"type": "DELEGATION_RESULT"}, observation
+        )
+        state.last_observation = observation
+        yield {
+            "type": "delegation_status",
+            "data": {
+                "phase": "completed",
+                "runs": [
+                    {key: item.get(key) for key in ("run_id", "kind", "status", "goal", "target_mode")}
+                    for item in results
+                ],
+                "still_running": still_running,
+                "session_id": state.session_id,
+            },
+        }
 
     def _tool_names_to_suppress(self, state: RunState) -> set[str]:
         """Hide housekeeping tools after terminal/no-progress state updates."""
@@ -1389,6 +1821,39 @@ class AgentRuntime:
         partial.pop_events.append(self.events.thought(state, partial.thought))
         return partial
 
+    @staticmethod
+    def _submitted_result_from_records(records: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        """本轮是否成功调用了 submit_result；是则返回结构化信封。
+
+        返回 None 表示本轮没有交付调用；返回 {} 表示已提交但工具结果未携带信封
+        （仍应视为终止动作，避免再烧一轮纯文本）。
+        """
+        for record in records:
+            if str(record.get("tool_name") or "") != "submit_result":
+                continue
+            result = record.get("result")
+            if isinstance(result, dict) and result.get("success") is False:
+                continue
+            data = result.get("data") if isinstance(result, dict) else None
+            submitted = data.get("submitted_result") if isinstance(data, dict) else None
+            return submitted if isinstance(submitted, dict) else {}
+        return None
+
+    async def _complete_after_submit_result(
+        self,
+        state: RunState,
+        planner_result: PlannerResult,
+        submitted: Dict[str, Any],
+    ) -> AsyncGenerator[Dict[str, Any], None]:
+        """submit_result 是交付边界：提交成功即结束本轮，不再要求额外一轮纯文本。"""
+        answer = (
+            json.dumps(submitted, ensure_ascii=False)
+            if submitted
+            else "结构化结果已提交"
+        )
+        async for event in self._complete_response(state, planner_result, answer):
+            yield event
+
     async def _handle_streamed_tools(
         self,
         state: RunState,
@@ -1403,6 +1868,8 @@ class AgentRuntime:
             yield completed_result["message"]
 
         observation, action, records = self.tool_coordinator.collect_streaming_results(state, streaming_tool_executor)
+        if _records_have_progress(records):
+            state.progress_seq += 1
         self._capture_multimodal_attachments(state, observation)
         self._capture_drawio_board_context(state, observation)
         self._apply_housekeeping_policy(state, action, observation)
@@ -1411,6 +1878,14 @@ class AgentRuntime:
         self.writer.add_iteration(planner_result.thought, action, observation)
         self._observe_fixed_workflow(state, records)
         self._enforce_custom_tool_terminal_rules(state, action, records)
+
+        submitted = self._submitted_result_from_records(records)
+        if submitted is not None:
+            async for event in self._complete_after_submit_result(
+                state, planner_result, submitted
+            ):
+                yield event
+            return
 
         interaction = self._interaction_from_observation(observation)
         if interaction is not None:
@@ -1422,32 +1897,182 @@ class AgentRuntime:
 
         async for event in self.observation_processor.process(state, planner_result, action, observation):
             yield event
+        async for event in self._inject_completed_delegation_results(state, planner_result):
+            yield event
+
+    # 同一指纹（工具名 + 已收字符数）最多吸收几次：截断点集中在 ~6.4s，
+    # 同一负载连续撞上同一个抖动窗口属正常抖动，退避后再投常可成功；
+    # 连续 3 次仍在同一位置被掐断才判定"回灌没有改变模型行为"。
+    MAX_REPEATED_TRUNCATED_SIGNATURE = 3
+
+    def _truncated_retry_backoff(self, repeats: int) -> float:
+        delay = self.TRUNCATED_RETRY_BACKOFF_BASE_SECONDS * (2 ** max(repeats - 1, 0))
+        return min(delay, self.TRUNCATED_RETRY_BACKOFF_MAX_SECONDS)
+
+    def _recover_truncated_tool_call(
+        self,
+        state: RunState,
+        error: Exception,
+    ) -> Optional[Dict[str, Any]]:
+        """把被上游截断的工具调用写成一次失败往返，换取下一轮不同负载。
+
+        Returns a tool_result event when the error was absorbed (caller should
+        continue the loop), or None when the error must propagate.
+        """
+        from app.services.chat_completions_adapter import ToolCallArgumentsError
+
+        if not isinstance(error, ToolCallArgumentsError) or not error.truncated:
+            return None
+        if state.truncated_tool_call_recoveries >= self.MAX_TRUNCATED_TOOL_CALL_RECOVERIES:
+            logger.error(
+                "agent_runtime_truncated_tool_call_recovery_exhausted",
+                iteration=state.iteration,
+                recoveries=state.truncated_tool_call_recoveries,
+                tool_name=error.tool_name,
+            )
+            return None
+        received_chars = len(str(error.raw or ""))
+        signature = f"{error.tool_name}:{received_chars}"
+        if state.last_truncated_signature == signature:
+            state.truncated_signature_repeats += 1
+        else:
+            state.truncated_signature_repeats = 1
+        if state.truncated_signature_repeats > self.MAX_REPEATED_TRUNCATED_SIGNATURE:
+            # 退避重投多轮后模型仍生成同等长度的参数、且在同一位置被掐断：
+            # 回灌没有改变行为，再重试只会空转。
+            logger.error(
+                "agent_runtime_truncated_tool_call_no_progress",
+                iteration=state.iteration,
+                tool_name=error.tool_name,
+                received_chars=received_chars,
+                repeats=state.truncated_signature_repeats,
+            )
+            return None
+        state.last_truncated_signature = signature
+        state.truncated_tool_call_recoveries += 1
+        tool_use_id = error.tool_call_id or f"truncated_{uuid4().hex[:16]}"
+        tool_name = error.tool_name or "unknown_tool"
+        message = (
+            f"工具 {tool_name} 的参数被上游流式网关截断（仅收到 {received_chars} 个字符，"
+            "未收到 finish_reason），本次调用未执行。请缩短参数后重新调用：单个工具参数控制在 "
+            "1500 字符以内；大数据先用 load_data(file_path) 从文件读取，"
+            "或拆分成多次调用，避免再次被截断。"
+        )
+        logger.warning(
+            "agent_runtime_truncated_tool_call_recovered",
+            iteration=state.iteration,
+            tool_name=tool_name,
+            tool_call_id=tool_use_id,
+            received_chars=received_chars,
+            recovery_count=state.truncated_tool_call_recoveries,
+        )
+        result = {
+            "success": False,
+            "error": "tool_arguments_truncated",
+            "received_chars": received_chars,
+            "summary": message,
+        }
+        self._ensure_user_message_written(state)
+        self.writer.add_truncated_tool_call_recovery(
+            tool_use_id=tool_use_id,
+            tool_name=tool_name,
+            error_message=message,
+            received_chars=received_chars,
+        )
+        state.last_observation = result
+        return self.events.tool_result(
+            state,
+            tool_use_id,
+            result,
+            is_error=True,
+            tool_name=tool_name,
+        )
+
+    @staticmethod
+    def _is_truncated_arguments_error(error: Exception) -> bool:
+        """上游流式网关掐断工具参数流（不是模型自己吐畸形 JSON）。"""
+        from app.services.chat_completions_adapter import ToolCallArgumentsError
+
+        return isinstance(error, ToolCallArgumentsError) and bool(error.truncated)
 
     @staticmethod
     def _is_deterministic_model_error(error: Exception) -> bool:
-        message = str(error).lower()
-        markers = (
-            "http 400", "status code: 400", "status_code=400", "error code: 400",
-            "400 client error", "bad request",
-            "http 401", "http 403", "error code: 401", "error code: 403",
-            "unauthorized", "forbidden",
-            "authentication", "invalid request", "request format",
+        """统一模型错误策略表判定：鉴权/无效请求/模型不可用均不可自愈。"""
+        from app.agent.workflow.model_failure_policy import (
+            STOP_AUTH,
+            STOP_INVALID_REQUEST,
+            STOP_MODEL_UNAVAILABLE,
+            resolve_model_failure_policy,
         )
-        return any(marker in message for marker in markers)
+        from app.services.chat_completions_adapter import ToolCallArgumentsError
+
+        # 上游流式网关中途掐断（truncated=True）属于网关抖动而非确定性失败：
+        # 截断点实测集中在请求后 ~6.4s，同负载退避后重投常可成功（同日日志
+        # 中有同负载先截断后成功的样本）。此类错误已由
+        # _recover_truncated_tool_call 退避重试并封顶，不能在这里再计熔断，
+        # 否则长报告任务里"截断与成功交替"也会被 2 次计数直接打成致命错误。
+        if isinstance(error, ToolCallArgumentsError):
+            return not error.truncated
+
+        return resolve_model_failure_policy(error).action in {
+            STOP_AUTH,
+            STOP_INVALID_REQUEST,
+            STOP_MODEL_UNAVAILABLE,
+        }
+
+    def _iteration_error_event(self, state: RunState, error: Exception) -> Dict[str, Any]:
+        """迭代错误事件；可自动重试的瞬时故障加 silent 标记。
+
+        事件总线在测试/子类中可能只接受 (state, error)，因此按关键字能力降级。
+        """
+        silent = self._iteration_error_is_transient(error)
+        try:
+            return self.events.error(state, error, silent=silent)
+        except TypeError:
+            event = self.events.error(state, error)
+            if silent and isinstance(event.get("data"), dict):
+                event["data"]["silent"] = True
+            return event
+
+    def _iteration_error_is_transient(self, error: Exception) -> bool:
+        """限流/过载/超时：运行时会自动重试，中间态失败不上屏。"""
+        from app.services.llm_failover import is_transient_failure
+
+        return is_transient_failure(error)
+
+    @staticmethod
+    def _is_context_overflow_error(error: Exception) -> bool:
+        from app.agent.workflow.model_failure_policy import (
+            CONTEXT_EXCEEDED,
+            resolve_model_failure_policy,
+        )
+
+        return resolve_model_failure_policy(error).action == CONTEXT_EXCEEDED
+
+    async def _force_compact_for_overflow(self, state: RunState) -> bool:
+        """provider 上下文溢出后的强制压缩：成功缩减返回 True 供循环继续。"""
+        try:
+            return await self.context_builder.force_compact_history(
+                reason="provider_context_overflow"
+            )
+        except Exception as exc:
+            logger.error(
+                "agent_runtime_overflow_compact_failed",
+                session_id=state.session_id,
+                iteration=state.iteration,
+                error=str(exc),
+            )
+            return False
 
     @staticmethod
     def _is_terminal_quota_error(error: Exception) -> bool:
         """Identify billing/plan exhaustion that cannot recover inside this run."""
-        message = str(error).lower()
-        markers = (
-            "token plan 用量上限",
-            "insufficient_quota",
-            "billing limit",
-            "payment required",
-            "http 402",
-            "error code: 402",
+        from app.agent.workflow.model_failure_policy import (
+            STOP_QUOTA,
+            resolve_model_failure_policy,
         )
-        return any(marker in message for marker in markers)
+
+        return resolve_model_failure_policy(error).action == STOP_QUOTA
 
     @staticmethod
     def _enforce_custom_tool_terminal_rules(
@@ -1455,36 +2080,37 @@ class AgentRuntime:
         action: Dict[str, Any],
         records: List[Dict[str, Any]],
     ) -> None:
-        if state.mode != "custom":
-            return
-        missing = next((
-            record for record in records
-            if isinstance(record.get("result"), dict)
-            and str(record["result"].get("error", "")).startswith("工具不存在:")
-        ), None)
-        if missing is not None:
-            # 模型写错工具名（该工具从未注册）不属于工具状态变化：把错误和
-            # available_tools 回传给模型自我纠正；仅当相同调用重复出现时才终止。
-            signature = json.dumps(
-                {"tool": missing.get("tool_name"), "args": missing.get("tool_input", {})},
-                ensure_ascii=False,
-                sort_keys=True,
-                default=str,
-            )
-            if state.last_missing_tool_signature == signature:
-                raise CustomAgentTerminalError(
-                    f"custom Agent 工具不存在且重复调用: {missing['result'].get('error')}"
+        if state.mode == "custom":
+            missing = next((
+                record for record in records
+                if isinstance(record.get("result"), dict)
+                and str(record["result"].get("error", "")).startswith("工具不存在:")
+            ), None)
+            if missing is not None:
+                # 模型写错工具名（该工具从未注册）不属于工具状态变化：把错误和
+                # available_tools 回传给模型自我纠正；仅当相同调用重复出现时才终止。
+                signature = json.dumps(
+                    {"tool": missing.get("tool_name"), "args": missing.get("tool_input", {})},
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    default=str,
                 )
-            state.last_missing_tool_signature = signature
-        unavailable = next((
-            record for record in records
-            if isinstance(record.get("result"), dict)
-            and str(record["result"].get("error", "")).startswith("工具不可用:")
-        ), None)
-        if unavailable is not None:
-            raise CustomAgentTerminalError(
-                f"custom Agent 工具状态已变化: {unavailable['result'].get('error')}"
-            )
+                if state.last_missing_tool_signature == signature:
+                    raise CustomAgentTerminalError(
+                        f"custom Agent 工具不存在且重复调用: {missing['result'].get('error')}"
+                    )
+                state.last_missing_tool_signature = signature
+            unavailable = next((
+                record for record in records
+                if isinstance(record.get("result"), dict)
+                and str(record["result"].get("error", "")).startswith("工具不可用:")
+            ), None)
+            if unavailable is not None:
+                raise CustomAgentTerminalError(
+                    f"custom Agent 工具状态已变化: {unavailable['result'].get('error')}"
+                )
+        # loop-block 终止规则对全部模式生效：block 提示已附带行动指引与上次结果，
+        # 同签名连续两次 block 说明模型无视指引原样重试，强制收尾避免空转。
         blocked = next((
             record for record in records
             if isinstance(record.get("result"), dict)
@@ -1522,6 +2148,15 @@ class AgentRuntime:
 
         self.observation_processor.capture_last_knowledge_sources(state)
         self._ensure_user_message_written(state)
+        if not (answer or "").strip():
+            # 上游零内容块/参数截断时 planner 会产出空 PLAIN_TEXT_REPLY；
+            # 直接 finalize 会把空回答写成“正常完成”（2026-11-13 事故）。
+            logger.warning(
+                "empty_completion_answer",
+                session_id=state.session_id,
+                iteration=state.iteration,
+            )
+            answer = "本次回答未能生成有效内容（上游模型返回空响应），请重新提问或稍后重试。"
         completion_action = dict(planner_result.action or {"type": "PLAIN_TEXT_REPLY"})
         completion_action["type"] = "PLAIN_TEXT_REPLY"
         completion_action["answer"] = answer
@@ -1556,6 +2191,19 @@ class AgentRuntime:
     def _raise_if_cancelled(self) -> None:
         if self.config.cancel_event and self.config.cancel_event.is_set():
             raise AgentRunCancelled("用户已暂停本轮分析")
+
+    async def _sleep_with_cancel_check(self, seconds: float) -> None:
+        """退避等待期间保持可取消：用户暂停不应被一次重试退避挡住。
+
+        分片 sleep 并在每片后检查取消事件，避免长退避把 cancel 延迟到睡满。
+        """
+        remaining = max(float(seconds), 0.0)
+        while remaining > 0:
+            self._raise_if_cancelled()
+            chunk = min(remaining, 0.25)
+            await asyncio.sleep(chunk)
+            remaining -= chunk
+        self._raise_if_cancelled()
 
     @staticmethod
     def _interaction_from_observation(

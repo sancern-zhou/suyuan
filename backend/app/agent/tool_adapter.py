@@ -12,23 +12,21 @@ Tool Adapter for ReAct Agent - 单一注册源适配器
 注意：现在是完全单一注册源，不允许独立注册工具。
 """
 
-from typing import Dict, Any, List, Optional, Callable, Tuple
+from typing import AbstractSet, Dict, Any, List, Mapping, Optional, Callable, Tuple
 from datetime import datetime
 import copy
+import json
 import re
 import structlog
 from app.agent.context.data_result_policy import (
     persist_large_inline_data,
     shape_data_result_for_context,
 )
+from app.agent.context.data_shape import compact_shape
 
 # 单一工具注册源
 from app.tools import global_tool_registry
 
-# 导入观察天气工具（特殊的工具，从独立的 observed_tool_registry）
-from app.tools.observed_weather_tool import observed_tool_registry
-from app.tools.openmeteo_current_tool import openmeteo_current_tool
-from app.tools.weatherapi_com_tool import weatherapi_com_tool
 from app.agent.runtime.mode_capabilities import supports_native_multimodal
 
 logger = structlog.get_logger()
@@ -306,6 +304,15 @@ async def call_llm_tool(tool_name: str, *args, **kwargs) -> Dict[str, Any]:
         else:
             # 办公助手工具、任务管理工具：不需要 ExecutionContext
             # execute(self, **kwargs)
+            # wants_context：签名按 kwargs 接收 context 的工具（如 edit_file
+            # 的源码修复授权需要定时任务上下文，但保持位置参数兼容）。
+            tool_instance = tool_data.get("tool") if tool_data else None
+            if (
+                execution_context is not None
+                and getattr(tool_instance, "wants_context", False)
+                and "context" not in exec_kwargs
+            ):
+                exec_kwargs["context"] = execution_context
             result = await tool.execute(**exec_kwargs)
             logger.debug(
                 "tool_executed_without_context",
@@ -518,6 +525,7 @@ def _convert_to_standard_format(result: Dict[str, Any], tool_name: str, executio
             "report_data_id",
             "context_refs",
             "content_preview",
+            "stdout",
             "file_path",
             "file_paths",
             "report_file_path",
@@ -531,8 +539,19 @@ def _convert_to_standard_format(result: Dict[str, Any], tool_name: str, executio
             "data_shapes",
         )
         for key in passthrough_fields:
-            if key in result:
-                standard_result[key] = result[key]
+            if key not in result:
+                continue
+            value = result[key]
+            # 形状元数据统一截断后进上下文：SQL 工具把完整 data_shape 挂在结果上，
+            # 宽表完整列清单单次数 KB；紧凑行（前 N 列 + columns_total）已够导航。
+            if key == "data_shape" and isinstance(value, Mapping):
+                value = compact_shape(value)
+            elif key == "data_shapes" and isinstance(value, Mapping):
+                value = {
+                    path: compact_shape(shape) if isinstance(shape, Mapping) else shape
+                    for path, shape in value.items()
+                }
+            standard_result[key] = value
 
         # 添加数据字段（优先使用visuals，如果不存在则使用data）
         if visuals is not None:
@@ -574,121 +593,6 @@ def _convert_to_standard_format(result: Dict[str, Any], tool_name: str, executio
             },
             "summary": f"❌ {tool_name} 格式转换失败: {str(e)[:50]}"
         }
-
-
-# ========================================
-# 天气观测工具适配器（额外的工具）
-# ========================================
-
-async def get_observed_weather(
-    lat: float,
-    lon: float,
-    station_id: Optional[str] = None,
-    preferred_source: Optional[str] = None
-) -> Dict[str, Any]:
-    """
-    获取实时天气观测数据（使用ObservedWeatherToolRegistry）
-
-    Args:
-        lat: 纬度
-        lon: 经度
-        station_id: 站点ID（可选）
-        preferred_source: 优先数据源（可选）
-
-    Returns:
-        标准化结果
-    """
-    try:
-        # 使用工具注册表获取数据
-        result = await observed_tool_registry.fetch_current(
-            lat=lat,
-            lon=lon,
-            station_id=station_id,
-            preferred_tool=preferred_source
-        )
-
-        if result is None:
-            return {
-                "status": "failed",
-                "success": False,
-                "error": "无法获取天气观测数据",
-                "data": [],
-                "metadata": {
-                    "tool_name": "get_observed_weather",
-                    "location": f"({lat}, {lon})"
-                },
-                "summary": f"❌ 获取 ({lat}, {lon}) 天气观测数据失败"
-            }
-
-        # 转换为字典格式
-        data_dict = result.to_dict()
-
-        return {
-            "status": "success",
-            "success": True,
-            "data": data_dict,
-            "metadata": {
-                "tool_name": "get_observed_weather",
-                "location": f"({lat}, {lon})",
-                "data_source": result.data_source,
-                "temperature_2m": result.temperature_2m,
-                "wind_speed_10m": result.wind_speed_10m
-            },
-            "summary": (
-                f"✅ 获取天气观测数据成功: "
-                f"温度 {result.temperature_2m}°C, "
-                f"风速 {result.wind_speed_10m} km/h, "
-                f"数据源 {result.data_source}"
-            )
-        }
-
-    except Exception as e:
-        logger.error(
-            "get_observed_weather_failed",
-            lat=lat,
-            lon=lon,
-            error=str(e),
-            exc_info=True
-        )
-
-        return {
-            "status": "failed",
-            "success": False,
-            "error": str(e),
-            "data": [],
-            "metadata": {
-                "tool_name": "get_observed_weather",
-                "location": f"({lat}, {lon})",
-                "error_type": type(e).__name__
-            },
-            "summary": f"❌ 获取天气观测数据失败: {str(e)[:50]}"
-        }
-
-
-# ========================================
-# 工具注册初始化
-# ========================================
-
-def register_observed_weather_tools():
-    """
-    注册所有天气观测工具到 ObservedWeatherToolRegistry
-    """
-    # 注册 OpenMeteo 工具（优先级最高）
-    observed_tool_registry.register(
-        tool=openmeteo_current_tool,
-        priority=10
-    )
-
-    # 注册 WeatherAPI.com 工具（次优先级）
-    observed_tool_registry.register(
-        tool=weatherapi_com_tool,
-        priority=20
-    )
-
-    logger.info(
-        "observed_weather_tools_registered",
-        tools=observed_tool_registry.list_tools()
-    )
 
 
 # ========================================
@@ -761,9 +665,6 @@ def get_react_agent_tool_registry() -> Dict[str, Callable]:
     Returns:
         工具字典 {"tool_name": async_function}
     """
-    # 确保天气观测工具已注册
-    register_observed_weather_tools()
-
     tool_registry = {}
 
     # ========================================
@@ -801,21 +702,6 @@ def get_react_agent_tool_registry() -> Dict[str, Callable]:
 
         tool_wrapper = make_tool_wrapper(tool_name)
         tool_registry[tool_name] = tool_wrapper
-
-    # ========================================
-    # 2. 天气观测工具（特殊的独立工具）
-    # ========================================
-    # 包装 get_observed_weather 以支持 context 参数
-    async def get_observed_weather_wrapper(**kwargs):
-        """包装器：支持context参数但不使用它"""
-        kwargs.pop("__execution_context", None)
-        return await get_observed_weather(**kwargs)
-
-    get_observed_weather_wrapper.__name__ = "get_observed_weather"
-    get_observed_weather_wrapper.__doc__ = get_observed_weather.__doc__
-    get_observed_weather_wrapper.is_read_only = lambda _args=None: True
-    get_observed_weather_wrapper.concurrency_policy = "parallel_read"
-    tool_registry["get_observed_weather"] = get_observed_weather_wrapper
 
     # 🔍 调试日志：输出最终工具注册表
     final_tools = list(tool_registry.keys())
@@ -879,37 +765,6 @@ def get_tool_schemas(
                 schema = _query_mode_sql_query_schema(schema)
             schemas.append(schema)
 
-    # ========================================
-    # 2. 添加天气观测工具 schema（特殊工具）
-    # ========================================
-    if allowed_tools is None or "get_observed_weather" in allowed_tools:
-        schemas.append({
-        "name": "get_observed_weather",
-        "description": "获取指定位置的实时天气观测数据（原始观测数据，非预报），包括温度、湿度、风速、风向、气压等信息",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "lat": {
-                    "type": "number",
-                    "description": "纬度，范围 -90 到 90"
-                },
-                "lon": {
-                    "type": "number",
-                    "description": "经度，范围 -180 到 180"
-                },
-                "station_id": {
-                    "type": "string",
-                    "description": "站点ID（可选），用于标识和记录"
-                },
-                "preferred_source": {
-                    "type": "string",
-                    "description": "优先数据源（可选），如 'openmeteo_current' 或 'weatherapi_com'"
-                }
-            },
-            "required": ["lat", "lon"]
-        }
-        })
-
     if allowed_tool_names is not None:
         schemas_by_name = {schema["name"]: schema for schema in schemas}
         schemas = [schemas_by_name[name] for name in requested_order if name in schemas_by_name]
@@ -944,6 +799,104 @@ def get_detailed_schemas_for_tools(
                 found=len(detailed_schemas))
 
     return detailed_schemas
+
+
+# ========================================
+# Deferred Tools 存根化（tool_search 按需注入 schema）
+# ========================================
+
+# 全 schema 不超过该字符数的工具不值得存根化：省不了多少上下文，
+# 反而让模型多付一轮 tool_search 往返。
+DEFERRED_STUB_SCHEMA_CHAR_FLOOR = 600
+
+_DEFERRED_STUB_HINT = (
+    "［参数契约未常驻］本工具的参数结构未注入本次请求："
+    "先调用 tool_search 查询本工具名获取完整参数契约，再按契约调用。"
+)
+
+
+def make_stub_schema(schema: Dict[str, Any]) -> Dict[str, Any]:
+    """把完整 schema 降为薄存根：保留 name 与路由描述，参数契约替换为宽松对象。
+
+    与「工具描述只放路由」的既有策略一致——描述（路由知识）常驻，
+    parameters（契约主体，瘦身运动后的上下文大头）按需。
+    """
+    description = schema.get("description") or ""
+    return {
+        "name": schema.get("name"),
+        "description": f"{description}\n{_DEFERRED_STUB_HINT}".strip(),
+        # 宽松参数对象：模型盲调不被 schema 拦截（executor 按名分发，
+        # 工具自行校验），失败时兜底注入完整 schema（错误信息即召回钩子）。
+        "parameters": {"type": "object", "properties": {}, "additionalProperties": True},
+    }
+
+
+def collect_called_deferred_tools(
+    conversation_history: List[Dict[str, Any]],
+    deferred_names: AbstractSet[str],
+) -> set:
+    """从会话历史派生已实际调用过的 deferred 工具（调用即升级，跨轮次持久）。
+
+    ZCode collectToolSearchHistory 的派生思想：历史是发现状态的唯一来源，
+    不维护独立可变状态（与历史失步即 bug 源）。本仓库语义下只派生
+    assistant 消息里的 tool_use（模型调用过 = 下一轮起换回全 schema）；
+    检索命中不升级——tool_search 结果本身已在历史里，升级会造成契约双份
+    占上下文。历史 append-only（KV-cache 友好），tool_use 块不会被结果
+    投影/降采样裁掉，派生稳定。
+    """
+    if not deferred_names:
+        return set()
+    discovered = set()
+    for message in conversation_history or []:
+        if not isinstance(message, dict) or message.get("role") != "assistant":
+            continue
+        content = message.get("content")
+        if not isinstance(content, list):
+            continue
+        for block in content:
+            if isinstance(block, dict) and block.get("type") == "tool_use":
+                name = block.get("name")
+                if name in deferred_names:
+                    discovered.add(name)
+    return discovered
+
+
+def apply_deferred_tool_stubs(
+    tool_schemas: List[Dict[str, Any]],
+    *,
+    deferred_names: AbstractSet[str],
+    discovered_names: AbstractSet[str] = frozenset(),
+) -> Tuple[List[Dict[str, Any]], int, int]:
+    """对未发现的 deferred 工具套用存根。
+
+    Args:
+        tool_schemas: _run_planner_stream 组装完成的 OpenAI 风格 schema 列表
+        deferred_names: 本模式存根化候选集（tool_registry.compute_deferred_tool_names）
+        discovered_names: 已升级工具（模型已调用过，本轮换回全 schema）
+
+    Returns:
+        (新列表, 存根化数量, 估算节省字符数)。小工具（全 schema ≤
+        DEFERRED_STUB_SCHEMA_CHAR_FLOOR）豁免存根化。
+    """
+    if not deferred_names:
+        return list(tool_schemas), 0, 0
+    discovered = set(discovered_names or ())
+    stubbed = 0
+    saved_chars = 0
+    result: List[Dict[str, Any]] = []
+    for schema in tool_schemas:
+        name = schema.get("name") or schema.get("function", {}).get("name")
+        if name in deferred_names and name not in discovered:
+            original_chars = len(json.dumps(schema, ensure_ascii=False, default=str))
+            if original_chars > DEFERRED_STUB_SCHEMA_CHAR_FLOOR:
+                stub = make_stub_schema(schema)
+                stub_chars = len(json.dumps(stub, ensure_ascii=False, default=str))
+                saved_chars += original_chars - stub_chars
+                stubbed += 1
+                result.append(stub)
+                continue
+        result.append(schema)
+    return result, stubbed, saved_chars
 
 
 def get_tool_metadata() -> Dict[str, Any]:

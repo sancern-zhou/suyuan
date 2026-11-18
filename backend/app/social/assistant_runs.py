@@ -9,18 +9,107 @@ from datetime import UTC, datetime
 from hashlib import sha256
 from uuid import uuid4
 
+import structlog
+
 from app.agent.workflow.registry import active_workflow_registry
 from app.social.assistant_request import require_assistant_request
 from app.tools.scheduled_tasks.session_identity import resolve_task_user
 from app.utils.path_config import get_data_registry, resolve_agent_path
 
 _LIVE_TASKS = set()
+# 进程内登记：源会话 → 后台委派 task。用于会话运行时在交付边界等待
+# 委派完成并把结果作为工具观察注入（参考 _LIVE_TASKS 的进程内语义：
+# 进程重启后登记丢失，等待自然退化为"无待完成委派"）。
+_PENDING_BY_SESSION: dict[str, set] = {}
+# (session_id, run_id) → 连续无进展 get 次数；用于反轮询软提示（见 _polling_hint）。
+_GET_POLL_COUNTS: dict[tuple[str, str], int] = {}
 managed_delegation = ContextVar("managed_assistant_delegation", default=None)
 TERMINAL = {"succeeded", "failed", "cancelled", "partial"}
+
+logger = structlog.get_logger()
 
 
 def _now():
     return datetime.now(UTC).isoformat()
+
+
+def background_runs_view(session_id: str) -> list[dict]:
+    """源会话在跑的后台委派概览（不含结果），供会话快照/状态卡使用。"""
+    view = []
+    for task in _PENDING_BY_SESSION.get(session_id) or ():
+        record = getattr(task, "_assistant_run_record", None) or {}
+        view.append(
+            {
+                "run_id": record.get("run_id"),
+                "kind": record.get("kind"),
+                "status": record.get("status"),
+                "goal": record.get("goal"),
+                "target_mode": record.get("target_mode"),
+            }
+        )
+    return view
+
+
+def build_delegation_result_card(item: dict, serialized: str) -> dict:
+    """大结果降为摘要卡：≤600 字摘要 + 产物指针 + 完整结果读取方式。
+
+    对齐"返回=投递不是代理"（方案 D5）：assistant 上下文只吸收摘要与
+    产物位置，完整结果留在委派记录里按需读取（manage_assistant_runs
+    action=result）。
+    """
+    raw = item.get("result")
+    summary = ""
+    artifacts: list = []
+    data_gaps: list = []
+    if isinstance(raw, dict):
+        data = raw.get("data") if isinstance(raw.get("data"), dict) else {}
+        envelope = (
+            data.get("result_envelope")
+            if isinstance(data.get("result_envelope"), dict)
+            else {}
+        )
+        summary = str(envelope.get("summary") or raw.get("summary") or "").strip()[:600]
+        # 缺口声明随卡透出（C4）：父模型只看卡时也必须看到缺口，不得当作零。
+        outputs = (
+            envelope.get("outputs") if isinstance(envelope.get("outputs"), dict) else {}
+        )
+        for gap in (outputs.get("data_gaps") or [])[:5]:
+            data_gaps.append(str(gap)[:120])
+        for path in (data.get("file_paths") or [])[:10]:
+            artifacts.append({"kind": "file", "path": str(path)})
+        for url in (data.get("chart_urls") or [])[:10]:
+            artifacts.append({"kind": "chart", "url": str(url)})
+        for ref in (data.get("resource_refs") or [])[:10]:
+            if isinstance(ref, dict) and ref.get("resource_id"):
+                artifacts.append(
+                    {
+                        "kind": "resource",
+                        "resource_id": str(ref["resource_id"]),
+                        "name": ref.get("label"),
+                    }
+                )
+    return {
+        "content": summary,
+        "total_chars": len(serialized),
+        "truncated": True,
+        "artifacts": artifacts,
+        "data_gaps": data_gaps,
+        "full_result_pointer": (
+            f"manage_assistant_runs action=result run_id={item.get('run_id')}"
+        ),
+    }
+
+
+def apply_inline_or_spill(results: list, inline_chars: int) -> None:
+    """交付边界吸收的内联/溢出策略：小结果整体内联，大结果降为摘要卡。"""
+    for item in results:
+        raw = item.get("result")
+        serialized = (
+            json.dumps(raw, ensure_ascii=False, default=str) if raw is not None else ""
+        )
+        if len(serialized) <= inline_chars:
+            continue
+        item["result"] = build_delegation_result_card(item, serialized)
 
 
 class AssistantRunService:
@@ -66,13 +155,116 @@ class AssistantRunService:
                 view["notice"] = "没有可确认的活动执行器；不能据此判定完成，未自动重跑"
         return view
 
-    async def command(self, context, *, action, run_id=None, message=None, offset=0, limit=20):
+    def pending_background_count(self, session_id: str) -> int:
+        """源会话当前仍在运行的后台委派数（进程内登记）。"""
+        return len(_PENDING_BY_SESSION.get(session_id) or ())
+
+    @staticmethod
+    def _result_from_task(task) -> dict:
+        record = getattr(task, "_assistant_run_record", None) or {}
+        return {
+            "run_id": record.get("run_id"),
+            "kind": record.get("kind"),
+            "status": record.get("status"),
+            "target_mode": record.get("target_mode"),
+            "goal": record.get("goal"),
+            "result": record.get("result"),
+        }
+
+    def _pending_task(self, session_id: str, run_id: str):
+        for task in _PENDING_BY_SESSION.get(session_id) or ():
+            record = getattr(task, "_assistant_run_record", None) or {}
+            if record.get("run_id") == run_id:
+                return task
+        return None
+
+    async def collect_completed_runs(self, session_id: str) -> tuple[list[dict], int]:
+        """非阻塞收割本会话已完成的后台委派，返回 (结果列表, 仍在运行数)。
+
+        供会话运行时在工具轮次边界注入"完成通知"观察（轮询风暴修复）：
+        委派一完成下一轮即可看到结果，模型无需查询 manage_assistant_runs。
+        """
+        tasks = set(_PENDING_BY_SESSION.get(session_id) or ())
+        if not tasks:
+            return [], 0
+        done, pending = await asyncio.wait(tasks, timeout=0)
+        return [self._result_from_task(task) for task in done], len(pending)
+
+    async def wait_for_run(
+        self,
+        project,
+        owner,
+        run_id: str,
+        timeout: float,
+        *,
+        poll_interval: float = 1.0,
+    ) -> dict:
+        """阻塞等待单个委派到达终态，返回最新 record（超时则可能仍非终态）。
+
+        进程内 pending task 优先（完成即唤醒，无轮询开销）；task 不在本
+        进程（多 worker 部署、进程重启）时退化为落盘文件轮询——run() 的
+        finally 会把终态 _save 到磁盘，跨 worker 依然可见。
+        """
+        record = self.get(project, owner, run_id)
+        if record.get("status") in TERMINAL:
+            return record
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + max(0.0, min(float(timeout), 3600.0))
+        task = self._pending_task(str(record.get("source_session_id") or ""), run_id)
+        if task is not None:
+            remaining = deadline - loop.time()
+            if remaining > 0:
+                await asyncio.wait({task}, timeout=remaining)
+            in_memory = getattr(task, "_assistant_run_record", None)
+            if isinstance(in_memory, dict):
+                record = in_memory
+            if record.get("status") in TERMINAL:
+                return record
+        while loop.time() < deadline:
+            await asyncio.sleep(poll_interval)
+            try:
+                record = self.get(project, owner, run_id)
+            except ValueError:
+                break
+            if record.get("status") in TERMINAL:
+                return record
+        return record
+
+    async def wait_for_session_runs(self, session_id: str, timeout: float) -> tuple[list[dict], int]:
+        """等待该会话的后台委派完成，返回 (已完成结果列表, 仍在运行数)。
+
+        结果取自进程内 record 引用（状态由 run() 就地更新），不落盘读取；
+        超时后仅返回已完成部分，未完成者留给调用方决定后续。
+        """
+        tasks = set(_PENDING_BY_SESSION.get(session_id) or ())
+        if not tasks:
+            return [], 0
+        done, pending = await asyncio.wait(tasks, timeout=timeout)
+        return [self._result_from_task(task) for task in done], len(pending)
+
+    async def command(
+        self,
+        context,
+        *,
+        action,
+        run_id=None,
+        message=None,
+        offset=0,
+        limit=20,
+        wait_seconds=0,
+    ):
         from config.settings import settings
 
         user = await resolve_task_user(context)
         project, owner = settings.project_id, user.id
         if action not in {"list", "get", "result", "cancel", "steer"}:
             raise ValueError("不支持的委派操作")
+        try:
+            wait_seconds = float(wait_seconds)
+        except (TypeError, ValueError):
+            raise ValueError("wait_seconds 须为不小于 0 的秒数")
+        if wait_seconds < 0 or wait_seconds > 600:
+            raise ValueError("wait_seconds 须在 0-600 秒之间")
         if action == "list":
             paths = sorted(
                 self._directory(project, owner).glob("delegation_*.json"),
@@ -124,7 +316,40 @@ class AssistantRunService:
                 "total_chars": len(serialized),
                 "has_more": offset + size < len(serialized),
             }
+        if action == "get":
+            if wait_seconds > 0 and record["status"] not in TERMINAL:
+                record = await self.wait_for_run(project, owner, run_id, wait_seconds)
+            view = await self.inspect(project, owner, record)
+            hint = self._polling_hint(context, run_id, record, used_wait=bool(wait_seconds))
+            if hint:
+                view["polling_hint"] = hint
+            return {"run": view}
         return {"run": await self.inspect(project, owner, record)}
+
+    @staticmethod
+    def _polling_hint(context, run_id: str, record: dict, *, used_wait: bool) -> str | None:
+        """连续无进展 get 的反轮询提示；等待式查询或到达终态即清零。
+
+        事故复盘（2026-11-08）显示主 Agent 会把 get 当唯一进度通道空转上百
+        次：这里在第三次起直接在返回里给出确定性改道指引（错误信息即召回
+        钩子），引导模型改用 wait_seconds 阻塞等待或转做其他工作。
+        """
+        key = (str(getattr(context, "session_id", "") or ""), str(run_id))
+        if record.get("status") in TERMINAL or used_wait:
+            _GET_POLL_COUNTS.pop(key, None)
+            return None
+        count = min(_GET_POLL_COUNTS.get(key, 0) + 1, 9999)
+        if len(_GET_POLL_COUNTS) > 128:
+            for stale in list(_GET_POLL_COUNTS)[: len(_GET_POLL_COUNTS) - 128]:
+                _GET_POLL_COUNTS.pop(stale, None)
+        _GET_POLL_COUNTS[key] = count
+        if count < 3:
+            return None
+        return (
+            "该运行仍为 running，连续查询未带来新信息。不要继续轮询："
+            "改用 action=get 且传 wait_seconds（如 120）阻塞等待终态；"
+            "或先执行其他工作/直接给出阶段答复，委派完成后系统会自动把结果注入。"
+        )
 
     async def launch(self, context, execute, kwargs, *, kind):
         from config.settings import settings
@@ -135,7 +360,13 @@ class AssistantRunService:
             raise PermissionError("后台任务不能新增用户委派")
         project, owner = settings.project_id, user.id
         kwargs = dict(kwargs)
-        background = bool(kwargs.pop("run_in_background", False))
+        raw_background = kwargs.pop("run_in_background", None)
+        # 阶段 B：助手委派默认后台执行（首轮先答复计划，结果在交付边界按
+        # 内联/溢出策略整合）；显式传 false 才同步等待。开关可按部署回退。
+        if raw_background is None:
+            background = bool(settings.assistant_delegation_background_default)
+        else:
+            background = bool(raw_background)
         if kwargs.get("background_task_id") or kwargs.get("cancel_background_task"):
             raise ValueError("查询或停止委派请使用 manage_assistant_runs")
         run_id = "delegation_" + uuid4().hex
@@ -213,9 +444,20 @@ class AssistantRunService:
             raise
         gate.set()
         _LIVE_TASKS.add(task)
+        if background:
+            # 供源会话运行时在交付边界等待并读取结果（wait_for_session_runs）。
+            task._assistant_run_record = record
+            _PENDING_BY_SESSION.setdefault(context.session_id, set()).add(task)
 
         def finished(done):
             _LIVE_TASKS.discard(done)
+            record = getattr(done, "_assistant_run_record", None)
+            if record is not None:
+                session_tasks = _PENDING_BY_SESSION.get(
+                    str(record.get("source_session_id") or "")
+                )
+                if session_tasks is not None:
+                    session_tasks.discard(done)
             if not done.cancelled():
                 done.exception()
 
@@ -232,9 +474,63 @@ class AssistantRunService:
                 "success": True,
                 "status": "async_launched",
                 "data": {"run_id": run_id},
-                "summary": "委派已受理，使用 manage_assistant_runs 查询实际进度和结果",
+                "summary": (
+                    "委派已受理（后台执行）。不要轮询进度：需要等待时用 "
+                    "manage_assistant_runs action=get run_id 传 wait_seconds（如 120）阻塞等待；"
+                    "也可先做其他工作或给出阶段答复，委派完成后系统会自动把结果注入下一轮。"
+                ),
             }
         return await task
+
+    async def steer_run(
+        self, project, owner, *, session_id: str, run_id: str, message: str
+    ) -> bool:
+        """HTTP 追问直通（阶段 B）：把用户追问写入运行中子会话的 steering。
+
+        与 command(action="steer") 同一套状态校验；HTTP 侧以会话归属校验
+        （路由层 _source 确保 owner==user）+ web_assistant_request 权限域
+        替代工具上下文。
+        """
+        record = self.get(project, owner, run_id)
+        if record.get("source_session_id") != session_id:
+            raise PermissionError("委派不属于该会话")
+        require_assistant_request(session_id)
+        if record["status"] in TERMINAL:
+            raise ValueError("该运行已经结束，请读取结果；后续修改需显式复用子会话")
+        if record["kind"] != "child" or not record.get("child_session_id"):
+            raise ValueError("该运行暂不支持补充要求；不要重启或伪造已受理")
+        from app.agent.runtime.steering import steering_registry
+
+        accepted = await steering_registry.add_input(record["child_session_id"], message)
+        if accepted:
+            await self._persist_steer_message(session_id, record["run_id"], message)
+        return accepted
+
+    async def _persist_steer_message(self, session_id: str, run_id: str, message: str) -> None:
+        """把转交消息落进父会话 transcript（fail-soft）。
+
+        落库后前端轮询快照即可见，无需本地回显；写入失败只记日志，
+        不影响 steering 已受理的事实。
+        """
+        try:
+            from app.db.session_repository import get_session_repository
+
+            await get_session_repository().add_message(
+                session_id,
+                {
+                    "role": "user",
+                    "type": "user",
+                    "content": message,
+                    "data": {"source": "direct_through", "run_id": run_id},
+                },
+            )
+        except Exception:  # noqa: BLE001 — 回显不阻塞转交
+            logger.warning(
+                "assistant_steer_message_persist_failed",
+                session_id=session_id,
+                run_id=run_id,
+                exc_info=True,
+            )
 
     def child_arguments(self, project, owner, record, kwargs):
         kwargs = dict(kwargs)
