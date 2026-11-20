@@ -915,6 +915,13 @@ async def test_workflow_result_carries_node_digest_in_content(monkeypatch):
     """
     from app.tools.agent_tools.run_agent_workflow import _render_node_digest
 
+    # digest 断言与委派父策略无关：隔离项目工作流子模式声明（如广东
+    # agent_workflow_modes 的 gd_ops_*），避免真实部署清单让 report 父模式
+    # 的项目子模式节点被 delegation_error 拦截（与 39747f01/72fb8e2d 同因）。
+    from app.agent.workflow import project_policy
+
+    monkeypatch.setattr(project_policy, "child_modes", lambda: {})
+
     # 单元层：digest 从 compact 视图提取首个数值 findings
     node_views = {
         "data_inspection": {
