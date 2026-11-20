@@ -10,10 +10,10 @@ from app.auth.operation_client import OperationAuthClient
 from app.auth.platform_client import PlatformAuthClient
 from app.auth.service import AuthenticationService
 from app.auth.share_access import get_share_access_service
+from app.auth.sso import SsoSessionStore
 from app.auth.ws_tickets import WebSocketTicketService
 from app.core.http_method_override import HttpMethodOverrideMiddleware
 from app.core.fetcher_worker_proxy import FetcherWorkerProxyMiddleware
-from app.core.http_method_override import HttpMethodOverrideMiddleware
 from app.core.scheduled_task_worker_proxy import ScheduledTaskWorkerProxyMiddleware
 from app.core.slow_request_logger import SlowRequestLoggingMiddleware
 from app.core.social_account_worker_proxy import SocialAccountWorkerProxyMiddleware
@@ -67,6 +67,15 @@ def configure_middleware(app: FastAPI) -> None:
 
             operation_access_policy = OperationAccessPolicy(settings=settings)
     app.state.operation_access_policy = operation_access_policy
+    sso_session_store = (
+        SsoSessionStore(
+            auth_redis,
+            key_prefix=settings.auth_identity_cache_key_prefix,
+            ttl_seconds=settings.sso_session_ttl_seconds,
+        )
+        if (settings.sso_shared_secret or "").strip()
+        else None
+    )
     auth_service = AuthenticationService(
         settings=settings,
         cache=IdentityCache(
@@ -79,11 +88,14 @@ def configure_middleware(app: FastAPI) -> None:
             current_user_path=settings.auth_current_user_path,
             admin_role_codes=settings.auth_admin_role_codes_set,
             platform_sys_code=settings.auth_platform_sys_code,
+            platform_sys_codes=settings.auth_platform_sys_codes_list,
         ),
         operation_client=operation_client,
+        sso_sessions=sso_session_store,
     )
     app.state.auth_redis = auth_redis
     app.state.auth_service = auth_service
+    app.state.sso_session_store = sso_session_store
     app.state.ws_ticket_service = WebSocketTicketService(
         auth_redis,
         key_prefix=settings.auth_identity_cache_key_prefix,
