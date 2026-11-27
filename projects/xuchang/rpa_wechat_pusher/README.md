@@ -144,6 +144,13 @@ XUCHANG_WECHAT_PUSH_TOKEN=<随机串>   # python -c "import secrets; print(secre
   winsdk，而 Python 3.11+ 官方无预编译 wheel。本目录 `winsdk_shim/` 把
   `winsdk.windows.*` 转发到现代 pywinrt 包（`winrt-*`，由 requirements.txt
   安装），agent 启动时自动挂载，OCR 兜底可用——无需再处理。
+- **agent 偶发冻结，看门狗反复杀拉？** 个别机器的 WinRT OCR 调用
+  （`BitmapDecoder.create_async`）会无限阻塞事件循环，wechatauto 自带的 8 秒
+  超时在循环被阻塞时永远不触发；UIA 偶发失败走到 OCR 兜底时 agent 即冻结，
+  直到看门狗按"心跳超时"杀进程树重启。处理：`config.toml` 的 `[wechat]` 段加
+  `enable_ocr = false`（发送仅用 UIA，失败照常走重试与回执，其余行为不变）
+  后重启 agent；本机是否中招用 `check_environment.py` 的「OCR 兜底」节实测
+  （超时即此症，离线包版自检已把该实测放进独立子进程，不会再连带挂死自检）。
 - **微信自动升级到 4.3+ 会失效吗？** wechatauto 依赖微信内部布局与无障碍
   闸门特征，大版本更新可能需要等它适配；因此**关闭微信自动更新**，
   升级前先在 `--test` 模式验证。

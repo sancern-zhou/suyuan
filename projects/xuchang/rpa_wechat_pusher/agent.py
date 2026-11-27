@@ -105,11 +105,15 @@ def load_config() -> dict:
     backend = raw.get("backend") or {}
     wechat = raw.get("wechat") or {}
     agent = raw.get("agent") or {}
+    enable_ocr = wechat.get("enable_ocr", True)
+    if not isinstance(enable_ocr, bool):
+        raise ConfigError("config.toml [wechat].enable_ocr 应为布尔值 true/false")
     cfg = {
         "base_url": str(backend.get("base_url") or "").rstrip("/"),
         "token": str(backend.get("token") or ""),
         "group_name": str(wechat.get("group_name") or "").strip(),
         "message_prefix": str(wechat.get("message_prefix") or ""),
+        "enable_ocr": enable_ocr,
         "poll_interval_seconds": float(agent.get("poll_interval_seconds", 15)),
         "send_retry": int(agent.get("send_retry", 2)),
         "send_retry_delay_seconds": float(agent.get("send_retry_delay_seconds", 3)),
@@ -139,6 +143,22 @@ def ensure_winsdk_shim() -> None:
     shim_dir = BASE_DIR / "winsdk_shim"
     if (shim_dir / "winsdk").is_dir() and str(shim_dir) not in sys.path:
         sys.path.insert(0, str(shim_dir))
+
+
+def apply_ocr_setting(cfg: dict) -> None:
+    """按 config.toml 的 enable_ocr 设置 wechatauto 的 OCR 总闸，须在任何发送前调用。
+
+    个别机器的 WinRT OCR（BitmapDecoder.create_async）会无限阻塞事件循环，
+    OCR 兜底一旦触发 agent 就冻结到看门狗强杀重启。enable_ocr=false 直接关掉
+    兜底：发送只走 UIA，失败按重试与回执正常处理，不再有挂死路径。本机是否
+    挂起用 run-environment-check.bat 的「OCR 兜底」节确认（超时即此症）。
+    """
+    if cfg.get("enable_ocr", True):
+        return
+    from wechatauto.param import WxParam
+
+    WxParam.ENABLE_OCR = False
+    log("OCR 兜底已停用（enable_ocr=false）：发送仅用 UIA，失败走重试与回执")
 
 
 class WeChatSender:
@@ -523,6 +543,7 @@ def main() -> int:
         f"agent 启动：backend={cfg['base_url']} group=「{cfg['group_name']}」 "
         f"poll={cfg['poll_interval_seconds']}s agent_id={cfg['agent_id']}"
     )
+    apply_ocr_setting(cfg)
 
     if args.test:
         try:

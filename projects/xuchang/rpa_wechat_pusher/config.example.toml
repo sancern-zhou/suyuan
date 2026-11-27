@@ -12,6 +12,11 @@ token = "change-me"
 group_name = "许昌大气管控群"
 # 加在每条消息前的前缀；留空则原样发送
 message_prefix = "【站点告警】"
+# OCR 兜底开关：UIA 偶发失败时用系统 WinRT OCR 顶上。个别机器 WinRT OCR
+# 调用会无限挂起（run-environment-check.bat 的「OCR 兜底」节超时即此症），
+# 兜底一旦触发 agent 会冻结到看门狗强杀重启；此时设为 false 改用纯 UIA，
+# 发送失败走重试与回执，不再有挂死路径。
+enable_ocr = true
 
 [agent]
 # 轮询间隔（秒）。告警每 5 分钟一批，15 秒延迟足够；最小建议不低于 5
