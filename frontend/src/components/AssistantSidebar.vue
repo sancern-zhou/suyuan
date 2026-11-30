@@ -57,6 +57,19 @@
           </div>
         </button>
         <button
+          v-if="showBigScreen"
+          class="module-card"
+          :class="{ active: isActive('big-screen') }"
+          type="button"
+          @click="handleModuleSelect('big-screen')"
+          :title="isCollapsed ? '数据大屏' : ''"
+        >
+          <span class="module-icon" v-html="getModuleIcon('big-screen')"></span>
+          <div v-if="!isCollapsed" class="module-info">
+            <p class="module-title">数据大屏</p>
+          </div>
+        </button>
+        <button
           class="module-card"
           :class="{ active: isActive('knowledge-base') }"
           type="button"
@@ -204,6 +217,11 @@
                 @click="loadSession(session)"
               >
                 <span class="session-query">{{ truncateQuery(session.query, 30) }}</span>
+                <span
+                  v-if="sessionOwnerBadge(session)"
+                  class="session-owner"
+                  :title="`${sessionOwnerBadge(session)}的会话`"
+                >{{ sessionOwnerBadge(session) }}</span>
                 <span v-if="session.unread_count > 0" class="session-unread" aria-label="未读消息">{{ session.unread_count }}</span>
                 <span class="session-time">{{ session.is_running ? '运行中' : formatTime(session.updated_at) }}</span>
               </div>
@@ -232,6 +250,17 @@
         >
           <span class="module-icon" v-html="getModuleIcon(module.id)"></span>
           <span>{{ module.name }}</span>
+        </button>
+        <div class="settings-menu-divider" role="separator"></div>
+        <button
+          class="settings-menu-item danger"
+          type="button"
+          role="menuitem"
+          :disabled="loggingOut"
+          @click="handleLogout"
+        >
+          <span class="module-icon" v-html="logoutIcon"></span>
+          <span>{{ loggingOut ? '退出中…' : '退出登录' }}</span>
         </button>
       </div>
 
@@ -295,6 +324,7 @@ import {
 } from './conversationListPolicy.js'
 import { AGENT_MODE_IDS, getAgentMode } from '@/config/agentModes.js'
 import { filterSidebarModules } from './sidebarProjectModules.js'
+import { isAdminUser, sidebarOwnerBadge } from './management/sessionHistoryAccess.js'
 import AppDownloadQrcodeDialog from '@/components/AppDownloadQrcodeDialog.vue'
 
 const router = useRouter()
@@ -341,6 +371,10 @@ const userDisplayName = computed(() => {
   return String(name).trim() || '当前用户'
 })
 const userInitial = computed(() => Array.from(userDisplayName.value)[0] || '用')
+const isAdmin = computed(() => isAdminUser(auth.user))
+const sessionOwnerBadge = (session) => isAdmin.value
+  ? sidebarOwnerBadge(session, auth.user?.id || '', { includeCurrentUser: true })
+  : ''
 
 const brandInitial = computed(() => Array.from(projectConfig.brandName || '')[0] || '')
 
@@ -507,6 +541,15 @@ const allModules = [
     isAction: true
   },
   {
+    id: 'big-screen',
+    name: '数据大屏',
+    abbr: '大屏',
+    desc: '大气环境管控实时态势大屏',
+    badge: '大屏',
+    isAction: true,
+    requiredModule: 'xuchang-air-quality'
+  },
+  {
     id: 'query-dashboard',
     name: '智能问数',
     abbr: '问数',
@@ -622,6 +665,10 @@ const modules = filterSidebarModules(allModules, projectConfig.hasModule)
 // 共享对话按项目模块声明显隐：project.yaml modules 含 shared-conversations 才展示。
 const showSharedConversations = projectConfig.hasModule('shared-conversations')
 
+// 数据大屏按项目模块声明显隐：project.yaml modules 含 xuchang-air-quality 才展示。
+// 已开放给全部登录用户，不再限超级管理员。
+const showBigScreen = projectConfig.hasModule('xuchang-air-quality')
+
 const SIDEBAR_AGENT_MODE_ENTRIES = {
   query: { action: 'query-dashboard', title: '智能问数', icon: 'query-dashboard' },
   knowledge: { action: 'knowledge-qa', title: '知识问答', icon: 'knowledge-qa' },
@@ -645,8 +692,7 @@ const SETTINGS_MODULE_IDS = Object.freeze([
 const settingsModules = computed(() => {
   const byId = new Map(modules.map(module => [module.id, module]))
   return SETTINGS_MODULE_IDS.map(id => byId.get(id)).filter(Boolean).filter(module => (
-    !module.adminOnly || auth.user?.isAdmin === true || auth.user?.admin === true
-    || auth.user?.roleCodes?.includes('SUYUAN_ADMIN')
+    !module.adminOnly || isAdmin.value
   ))
 })
 
@@ -755,6 +801,12 @@ const moduleIcons = {
       <path d="M12 11v5" />
       <path d="M12 7.5h.01" />
     </svg>
+  `,
+  'big-screen': `
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <rect x="2.5" y="4.5" width="19" height="13" rx="1.5" />
+      <path d="M8 20.5h8M12 17.5v3" />
+    </svg>
   `
 }
 
@@ -770,6 +822,31 @@ const handleModuleSelect = (moduleId) => {
 const handleSettingsSelect = (moduleId) => {
   handleModuleSelect(moduleId)
   closeSettingsMenu()
+}
+
+const logoutIcon = `
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+    <polyline points="16 17 21 12 16 7" />
+    <line x1="21" y1="12" x2="9" y2="12" />
+  </svg>
+`
+
+const loggingOut = ref(false)
+
+const handleLogout = async () => {
+  if (loggingOut.value) return
+  if (!window.confirm('确定退出当前登录账号吗？')) return
+  loggingOut.value = true
+  closeSettingsMenu()
+  try {
+    await auth.logout()
+  } catch (error) {
+    console.error('Logout failed:', error)
+  } finally {
+    loggingOut.value = false
+    await router.replace({ path: '/login' })
+  }
 }
 
 const handleDocumentPointerDown = (event) => {
@@ -1259,6 +1336,31 @@ onUnmounted(() => {
   }
 }
 
+.settings-menu-divider {
+  height: 1px;
+  margin: 4px 6px;
+  background: #e0e7f0;
+}
+
+.settings-menu-item.danger {
+  color: #c62828;
+
+  .module-icon {
+    color: #c62828;
+  }
+
+  &:hover,
+  &:focus-visible {
+    color: #b71c1c;
+    background: #fdecea;
+  }
+
+  &:disabled {
+    opacity: 0.6;
+    cursor: default;
+  }
+}
+
 /* 最近对话列表样式 */
 .recent-sessions-section {
   margin-top: 16px;
@@ -1444,6 +1546,20 @@ onUnmounted(() => {
   font-size: 12px;
   color: #333;
   overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Helvetica Neue', Arial, sans-serif;
+}
+
+.session-owner {
+  flex-shrink: 0;
+  max-width: 5.5em;
+  overflow: hidden;
+  padding: 1px 6px;
+  border-radius: 8px;
+  background: rgba(13, 125, 131, 0.1);
+  color: var(--color-primary-active, #0d7d83);
+  font-size: 11px;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Helvetica Neue', Arial, sans-serif;

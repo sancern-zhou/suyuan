@@ -82,6 +82,14 @@ data class AppUiState(
     val taskTotalPages: Int = 0,
     val taskTotal: Int = 0,
     val taskFacets: org.json.JSONObject = org.json.JSONObject(),
+    // 公司账号密码登录（与 web 同源，登录页主入口）是否可用：后端验证码代理成功即 true、失败即 false，
+    // 登录页据此回落到访问密钥表单。
+    val companyLoginAvailable: Boolean = true,
+    // 公司账号密码登录的验证码；null 表示尚未加载或加载失败。
+    val companyCaptcha: CompanyCaptcha? = null,
+    // 平台授权页登录（OIDC 跳转平台授权页，账号密码表单不可用时的公司登录入口）是否可用：
+    // 后端 /auth/oidc/config 的 client_id 为空即未启用；后端注册 client 后自动出现，无需发版。
+    val companyOidcAvailable: Boolean = false,
 ) {
     val loggedIn: Boolean get() = token.isNotBlank()
 }
@@ -131,6 +139,8 @@ class AppViewModel(
         // would keep the stale value.
         repository.setSessionRefreshListener(::applyExternalRefresh)
         viewModelScope.launch { updater.checkOnLaunch() }
+        viewModelScope.launch { checkCompanyOidcAvailability() }
+        viewModelScope.launch { refreshCompanyCaptcha(silent = true) }
     }
 
     override fun onCleared() {
@@ -470,6 +480,51 @@ class AppViewModel(
         }
     }
 
+    /** 拉取公司账号登录的图形验证码；silent=true 时失败只降级隐藏入口，不弹错。 */
+    fun refreshCompanyCaptcha(silent: Boolean = false) {
+        val previous = _state.value.companyCaptcha?.captchaKey.orEmpty()
+        viewModelScope.launch {
+            runCatching { repository.companyCaptcha(previous) }
+                .onSuccess { captcha ->
+                    _state.value = _state.value.copy(companyCaptcha = captcha, companyLoginAvailable = true)
+                }
+                .onFailure {
+                    _state.value = _state.value.copy(
+                        companyCaptcha = null,
+                        companyLoginAvailable = false,
+                        error = if (!silent && _state.value.token.isBlank()) friendlyError(it) else _state.value.error,
+                    )
+                }
+        }
+    }
+
+    fun companyLogin(username: String, password: String, verifyCode: String) {
+        val captcha = _state.value.companyCaptcha
+        if (captcha == null) {
+            refreshCompanyCaptcha()
+            return
+        }
+        if (_state.value.loading) return
+        viewModelScope.launch {
+            _state.value = _state.value.copy(loading = true, error = null)
+            runCatching { repository.companyLogin(username, password, verifyCode, captcha.captchaKey) }
+                .onSuccess { result -> applyLoginResult(result) }
+                .onFailure { failure ->
+                    _state.value = _state.value.copy(loading = false, error = friendlyError(failure))
+                    // 验证码一次性，失败后自动换新
+                    refreshCompanyCaptcha(silent = true)
+                }
+        }
+    }
+
+    /** 探测后端 OIDC 是否启用：client_id 为空或配置接口不可用时，登录页不提供平台授权页登录。 */
+    fun checkCompanyOidcAvailability() {
+        viewModelScope.launch {
+            val available = runCatching { repository.oidcConfig().clientId.isNotBlank() }.getOrDefault(false)
+            _state.value = _state.value.copy(companyOidcAvailable = available)
+        }
+    }
+
     fun startCompanyLogin(context: Context) {
         if (_state.value.loading) return
         viewModelScope.launch {
@@ -539,7 +594,11 @@ class AppViewModel(
                 .onSuccess { result -> applyLoginResult(result) }
                 .onFailure {
                     store.clear()
-                    _state.value = AppUiState(error = if (showError) "登录已过期，请重新登录" else null)
+                    _state.value = AppUiState(
+                        error = if (showError) "登录已过期，请重新登录" else null,
+                        companyLoginAvailable = _state.value.companyLoginAvailable,
+                        companyOidcAvailable = _state.value.companyOidcAvailable,
+                    )
                 }
         }
     }
@@ -915,7 +974,8 @@ class AppViewModel(
             attachmentPreviews = current.attachmentPreviews + (id to AttachmentPreview(loading = true)),
         )
         viewModelScope.launch {
-            val previewAttachment = attachment.previewUrl?.let { attachment.copy(url = it) } ?: attachment
+            val previewAttachment = if (isInteractiveChart(attachment)) attachment else
+                attachment.previewUrl?.let { attachment.copy(url = it) } ?: attachment
             runCatching { repository.download(current.token, previewAttachment) }
                 .onSuccess { bytes ->
                     val isImage = isImageAttachment(attachment)
@@ -1110,7 +1170,11 @@ class AppViewModel(
         registeredPushCid = null
         streamJob?.cancel(); streamJob = null
         store.clear()
-        _state.value = AppUiState(error = message)
+        _state.value = AppUiState(
+            error = message,
+            companyLoginAvailable = current.companyLoginAvailable,
+            companyOidcAvailable = current.companyOidcAvailable,
+        )
     }
 
     fun refreshBroadcasts(reset: Boolean = true) {
