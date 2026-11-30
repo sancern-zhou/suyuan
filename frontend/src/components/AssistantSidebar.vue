@@ -1,14 +1,7 @@
 <template>
   <aside class="assistant-sidebar" :class="{ collapsed: isCollapsed }">
-    <div class="sidebar-header">
-      <template v-if="!isCollapsed">
-        <div class="header-title-wrapper">
-          <div class="brand-copy">
-            <h2>{{ projectConfig.brandName }}</h2>
-          </div>
-        </div>
-      </template>
-      <div v-else class="brand-mark" :title="projectConfig.brandName">
+    <div v-if="isCollapsed" class="sidebar-header">
+      <div class="brand-mark" :title="projectConfig.brandName">
         {{ brandInitial }}
       </div>
     </div>

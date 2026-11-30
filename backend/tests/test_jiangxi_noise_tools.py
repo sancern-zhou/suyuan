@@ -4,13 +4,17 @@
 from __future__ import annotations
 
 import json
+import urllib.parse
 from datetime import datetime
 from typing import Any
 
 import httpx
 import pytest
 
-from app.external_apis.jiangxi_noise_api_client import JiangxiNoiseDataClient
+from app.external_apis.jiangxi_noise_api_client import (
+    JiangxiNoiseDataClient,
+    _sm4_encrypt_base64,
+)
 from app.tools.query.query_jiangxi_noise.alarm_analysis_tool import (
     GetJiangxiNoiseAlarmAnalysisTool,
 )
@@ -42,7 +46,7 @@ from app.tools.query.query_jiangxi_noise.trends_tool import GetJiangxiNoiseTrend
 pytestmark = pytest.mark.asyncio
 
 TOKEN_PATH = "/api/noiseproduct/AirCityBaseCommon/GetExternalApiToken"
-LOCAL_TOKEN_PATH = "/api/auth/token/get"
+LOCAL_TOKEN_PATH = "/api/auth/oauth/token"
 START = "2026-07-01T00:00:00+08:00"
 END = "2026-07-02T00:00:00+08:00"
 
@@ -57,9 +61,15 @@ class FakePlatform:
         self.responses: list[int] = []
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
-        if request.url.path in (TOKEN_PATH, LOCAL_TOKEN_PATH):
+        if request.url.path == TOKEN_PATH:
             self.token_requests.append(request)
             return httpx.Response(200, json={"success": True, "result": "token-1"})
+        if request.url.path == LOCAL_TOKEN_PATH:
+            self.token_requests.append(request)
+            return httpx.Response(
+                200,
+                json={"success": True, "result": {"accessToken": "token-1"}},
+            )
         route = self._match_route(request.url.path)
         if route is None:
             return httpx.Response(404, json={"success": False})
@@ -101,11 +111,16 @@ def make_local_auth_client(fake: FakePlatform) -> JiangxiNoiseDataClient:
         transport=httpx.MockTransport(fake),
         auth_base_url="http://auth",
         auth_username="ScGuanLy",
+        auth_password="Suncere$0716",
     )
 
 
 def query_of(request: httpx.Request) -> dict[str, str]:
     return {key: value for key, value in request.url.params.items()}
+
+
+def form_of(request: httpx.Request) -> dict[str, str]:
+    return {key: value for key, value in urllib.parse.parse_qsl(request.content.decode())}
 
 
 def body_of(request: httpx.Request) -> dict[str, Any]:
@@ -642,7 +657,7 @@ async def test_client_unknown_route():
         await client.query_platform_api("no_such_route")
 
 
-async def test_client_local_auth_uses_secret_name_endpoint():
+async def test_client_local_auth_uses_oauth_password_endpoint():
     fake = FakePlatform({"station_hour": {"items": [], "totalCount": 0}})
     client = make_local_auth_client(fake)
     assert client.uses_local_auth is True
@@ -656,7 +671,12 @@ async def test_client_local_auth_uses_secret_name_endpoint():
     token_request = fake.token_requests[0]
     assert token_request.url.path == LOCAL_TOKEN_PATH
     assert token_request.url.host == "auth"
-    assert query_of(token_request)["secretName"] == "ScGuanLy"
+    form = form_of(token_request)
+    assert form["client_id"] == "NOISE"
+    assert form["client_secret"] == "NOISE"
+    assert form["grant_type"] == "password"
+    assert form["username"] == _sm4_encrypt_base64("ScGuanLy")
+    assert form["password"] == _sm4_encrypt_base64("Suncere$0716")
     assert token_request.headers["syscode"] == "NOISE"
     hour_requests = [r for route, r in fake.requests if route == "station_hour"]
     assert hour_requests
@@ -671,6 +691,18 @@ async def test_client_local_auth_requires_username():
             secret_key="secret",
             auth_base_url="http://auth",
             auth_username="",
+        )
+
+
+async def test_client_local_auth_requires_password():
+    with pytest.raises(Exception):
+        JiangxiNoiseDataClient(
+            base_url="http://platform",
+            username="user",
+            secret_key="secret",
+            auth_base_url="http://auth",
+            auth_username="ScGuanLy",
+            auth_password="",
         )
 
 
