@@ -13,6 +13,16 @@ http://117.159.53.11:60601（政府侧部署）。许昌 76 个区县乡镇站�
 - POST /prod-api/auth/login {username, code, uuid, password} →
   {code:200, data:{access_token, expires_in}}，token 有效期 12 小时。
 
+token 失效形态（2026-11-27 实测）：平台可提前吊销 token（早于 expires_in），
+此时业务接口返回 HTTP 200 + {"code": 500, "msg": "Login status expired"}
+（并非 401），客户端据此清 token 重登一次。
+
+登录治理：平台以非验证码原因拒绝登录（"用户不存在/密码错误"等）时重试无
+意义，立即停止并登记跨进程登录退避（Redis 共享，5 分钟起、每次 +5 分钟、
+封顶 30 分钟；Redis 不可用降级进程内共享）。退避窗口内所有实例直接跳过、
+不请求平台——乡镇/办事处/省控站共 5 个抓取器与站点目录工具共用本账号，
+连环重试只会持续消耗平台的失败登录计数。登录成功即清除退避与计数。
+
 验证码识别：图片扭曲严重，ddddocr 实测几乎不可用（2/12 且答案错误）；
 改用视觉模型候选链（thinking 关闭），按序尝试、单个候选失败自动切换：
 SCNET Qwen3.8-Flash（2026-11-09 实测 4/4）→ SCNET GLM-5.3-Flash（3/4）
@@ -45,6 +55,14 @@ logger = structlog.get_logger()
 
 TOKEN_REFRESH_MARGIN_SECONDS = 600  # 提前 10 分钟刷新，避免临界过期
 MAX_PAGES = 50  # 分页保险丝：2000/页 × 50 足够 3 天 × 76 站
+
+TOKEN_REJECTED_MESSAGES = frozenset({"login status expired", "not login"})
+LOGIN_BACKOFF_BASE_SECONDS = 300
+LOGIN_BACKOFF_STEP_SECONDS = 300
+LOGIN_BACKOFF_MAX_SECONDS = 1800
+LOGIN_BACKOFF_COUNT_TTL_SECONDS = 7200
+_TOWN_BACKOFF_KEY = "suyuan:fetcher:town_cloud_login_backoff"
+_TOWN_BACKOFF_COUNT_KEY = "suyuan:fetcher:town_cloud_login_backoff_count"
 
 # 算式识别：数字 运算符 数字（容忍 OCR 把等号/问号读丢）
 _ARITHMETIC = re.compile(r"(\d+)\s*([+\-x×*/])\s*(\d+)")
@@ -100,12 +118,38 @@ def eval_captcha_expression(text: str | None) -> str | None:
     return None
 
 
+def token_rejected(payload: Any) -> bool:
+    """判定业务接口响应是否表示当前 token 已被平台拒绝。"""
+    if not isinstance(payload, dict):
+        return False
+    code = str(payload.get("code") or "")
+    if code == "401":
+        return True
+    message = str(payload.get("msg") or "").strip().lower()
+    return code == "500" and message in TOKEN_REJECTED_MESSAGES
+
+
+def captcha_failure(reason: str) -> bool:
+    """只有验证码识别/作答失败值得换图重试；其余拒绝原因重试无意义。"""
+    return "验证码" in reason
+
+
+def login_backoff_seconds(count: int) -> int:
+    """第 count 次（从 1 起）连续被拒后的登录退避时长（秒）。"""
+    return min(
+        LOGIN_BACKOFF_BASE_SECONDS + (max(count, 1) - 1) * LOGIN_BACKOFF_STEP_SECONDS,
+        LOGIN_BACKOFF_MAX_SECONDS,
+    )
+
+
 class TownCloudLoginError(RuntimeError):
     """登录失败（验证码多次识别失败或凭据被拒）。"""
 
 
 class TownCloudClient:
     """空气质量信息联网系统会话与数据查询。"""
+
+    _process_backoff: dict[str, Any] = {"until": 0.0, "count": 0, "reason": ""}
 
     def __init__(
         self,
@@ -114,6 +158,7 @@ class TownCloudClient:
         password: str | None = None,
         timeout: float | None = None,
         login_retries: int | None = None,
+        redis_client: Any | None = None,
     ) -> None:
         self.base_url = (base_url or settings.town_cloud_api_base_url).rstrip("/")
         self.username = username or settings.town_cloud_username
@@ -122,6 +167,7 @@ class TownCloudClient:
         self.login_retries = login_retries or settings.town_cloud_login_retries
         self._token: str | None = None
         self._token_expires_at: float = 0.0
+        self._redis_client = redis_client
         # 登录 single-flight：登录含验证码视觉识别链，代价高；
         # 并发首次调用只允许一个线程走完整登录流程（双检锁）
         self._login_lock = threading.Lock()
@@ -190,11 +236,78 @@ class TownCloudClient:
         cipher = PKCS1_v1_5.new(key)
         return base64.b64encode(cipher.encrypt(credentials.encode("utf-8"))).decode()
 
+    def _redis(self):
+        if self._redis_client is None:
+            import redis as redis_lib
+
+            self._redis_client = redis_lib.Redis.from_url(
+                settings.redis_url,
+                decode_responses=True,
+                socket_connect_timeout=1,
+                socket_timeout=1,
+            )
+        return self._redis_client
+
+    def _backoff_shared(self) -> tuple[float, str]:
+        """读取当前登录退避截止时刻与上次被拒原因；Redis 优先，失败回退进程内。"""
+        until = float(self._process_backoff["until"])
+        reason = str(self._process_backoff["reason"])
+        try:
+            raw = self._redis().get(_TOWN_BACKOFF_KEY)
+            if raw:
+                data = json.loads(raw)
+                shared_until = float(data.get("until") or 0)
+                if shared_until > until:
+                    until, reason = shared_until, str(data.get("reason") or "")
+        except Exception as exc:  # noqa: BLE001 - Redis 不可用时降级进程内共享
+            logger.warning("town_cloud_backoff_store_unavailable", error=str(exc))
+        return until, reason
+
+    def _set_shared_backoff(self, reason: str) -> float:
+        """登记一次登录被拒；返回本次退避截止时刻（连续被拒逐步拉长）。"""
+        count = int(self._process_backoff["count"]) + 1
+        try:
+            count = int(self._redis().incr(_TOWN_BACKOFF_COUNT_KEY) or count)
+            self._redis().expire(_TOWN_BACKOFF_COUNT_KEY, LOGIN_BACKOFF_COUNT_TTL_SECONDS)
+        except Exception as exc:  # noqa: BLE001 - Redis 不可用时退回进程内计数
+            logger.warning("town_cloud_backoff_store_unavailable", error=str(exc))
+        seconds = login_backoff_seconds(count)
+        until = time.time() + seconds
+        self._process_backoff.update(until=until, count=count, reason=reason)
+        try:
+            self._redis().set(
+                _TOWN_BACKOFF_KEY,
+                json.dumps({"until": until, "reason": reason}),
+                ex=seconds + 60,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("town_cloud_backoff_store_unavailable", error=str(exc))
+        return until
+
+    def _clear_shared_backoff(self) -> None:
+        """登录成功：清除退避水位与连续被拒计数。"""
+        self._process_backoff.update(until=0.0, count=0, reason="")
+        try:
+            self._redis().delete(_TOWN_BACKOFF_KEY, _TOWN_BACKOFF_COUNT_KEY)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("town_cloud_backoff_store_unavailable", error=str(exc))
+
     def login(self) -> str:
-        """登录并缓存 access_token；验证码识别失败自动换图重试。"""
+        """登录并缓存 access_token；验证码识别失败/答错自动换图重试。
+
+        平台以非验证码原因拒绝（凭据错误、账号停用等）时不重试，登记跨进程
+        登录退避；退避窗口内本进程及其他进程的全部实例直接跳过。
+        """
         if not self.username or not self.password:
             raise TownCloudLoginError(
                 "未配置 TOWN_CLOUD_USERNAME / TOWN_CLOUD_PASSWORD，无法登录云平台"
+            )
+        remaining, reason = self._backoff_shared()
+        remaining -= time.time()
+        if remaining > 0:
+            raise TownCloudLoginError(
+                f"云平台登录退避中（约 {int(remaining)}s 后重试），本轮跳过；"
+                f"上次被拒原因: {reason or '未知'}"
             )
         key_resp = requests.get(
             f"{self.base_url}/prod-api/auth/key", timeout=self.timeout
@@ -239,8 +352,22 @@ class TownCloudClient:
                     attempt=attempt,
                     expires_in=data.get("expires_in"),
                 )
+                self._clear_shared_backoff()
                 return self._token
             last_reason = str(result.get("msg") or result)
+            if not captcha_failure(last_reason):
+                until = self._set_shared_backoff(last_reason)
+                wait = max(int(until - time.time()), 0)
+                logger.warning(
+                    "town_cloud_login_rejected",
+                    attempt=attempt,
+                    reason=last_reason,
+                    backoff_seconds=wait,
+                )
+                raise TownCloudLoginError(
+                    f"云平台登录被拒绝（不重试）: {last_reason}；"
+                    f"已进入登录退避，约 {wait}s 后重试"
+                )
             logger.warning(
                 "town_cloud_login_retry", attempt=attempt, reason=last_reason
             )
@@ -263,7 +390,7 @@ class TownCloudClient:
 
     # ---- 数据查询 ----------------------------------------------------------
     def _get_json(self, path: str, params: dict[str, Any]) -> dict[str, Any]:
-        """带鉴权 GET；token 失效（HTTP 401 或 code 401）时重登一次。"""
+        """带鉴权 GET；token 失效（HTTP 401、code 401 或被提前吊销）时重登一次。"""
         for retried in (False, True):
             resp = requests.get(
                 f"{self.base_url}/prod-api{path}",
@@ -276,7 +403,7 @@ class TownCloudClient:
                 continue
             resp.raise_for_status()
             payload = resp.json()
-            if payload.get("code") == 401 and not retried:
+            if token_rejected(payload) and not retried:
                 self._token = None
                 continue
             return payload

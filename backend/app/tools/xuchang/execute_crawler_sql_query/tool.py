@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import date, datetime, time
 from decimal import Decimal
 import re
+from time import monotonic
 from typing import Any, Dict, Optional, TYPE_CHECKING
 
 import structlog
@@ -121,6 +122,17 @@ TABLE_TIME_RANGES: dict[str, str] = {
 MAX_LIMIT = 5000
 DEFAULT_LIMIT = 50
 
+# 时间窗口硬校验：日期参数整体越出表实际覆盖范围时直接拒绝，错误信息带可用区间与
+# 最近可用日。覆盖范围用 MIN/MAX 探针获取并短缓存；探针失败 fail-open，不阻断原查询。
+_TIME_COVERAGE_TTL_SECONDS = 300.0
+_TIME_COLUMNS_TTL_SECONDS = 3600.0
+_TIME_COVERAGE_CACHE: dict[tuple[str, str], tuple[date, date, float]] = {}
+_TIME_COLUMNS_CACHE: dict[str, tuple[tuple[str, ...], float]] = {}
+_TABLE_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_DATE_LITERAL_RE = re.compile(
+    r"'(\d{4}-\d{2}-\d{2})(?:[ T]\d{1,2}:\d{2}(?::\d{2})?)?'"
+)
+
 # 结果级口径标注：查询/查结构结果命中下列列名时，在 summary 末尾追加固定方向说明。
 # 背景：Rank168CityMonthly 排名列带 Desc 后缀（倒序=按浓度从高到低，1=最差），
 # 再在结果层强制注入方向说明，双保险防模型/用户误读为"第N好"。
@@ -143,6 +155,59 @@ def _append_caliber_notes(summary: str, columns: Any) -> str:
     if not notes:
         return summary
     return f"{summary} | 口径标注：{'；'.join(notes)}"
+
+
+def _canonical_crawler_table(table: str) -> str:
+    lowered = str(table).lower()
+    for candidate in CRAWLER_SQL_TABLES:
+        if candidate.lower() == lowered:
+            return candidate
+    return ""
+
+
+def _extract_date_literals(sql: str, near_column: str = "") -> list[date]:
+    """提取 SQL 中的 ISO 日期字符串字面量（只认 YYYY-MM-DD[ 时间]）。
+
+    near_column 非空时只保留该列名附近（前后 120 字符）的字面量，避免把
+    SELECT 标签、其他维度值里的日期误判成时间过滤条件。
+    """
+    text = sql or ""
+    literals: list[date] = []
+    for match in _DATE_LITERAL_RE.finditer(text):
+        if near_column:
+            window_start = max(0, match.start() - 120)
+            window_end = min(len(text), match.end() + 120)
+            window = text[window_start:window_end]
+            if not re.search(rf"\b{re.escape(near_column)}\b", window, re.IGNORECASE):
+                continue
+        try:
+            literals.append(date.fromisoformat(match.group(1)))
+        except ValueError:
+            continue
+    return literals
+
+
+def _coerce_date(value: Any) -> Optional[date]:
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    if isinstance(value, str):
+        try:
+            return datetime.fromisoformat(value).date()
+        except ValueError:
+            try:
+                return date.fromisoformat(value[:10])
+            except ValueError:
+                return None
+    return None
+
+
+def _reset_time_window_caches() -> None:
+    """测试与配置热更新辅助。"""
+    _TIME_COVERAGE_CACHE.clear()
+    _TIME_COLUMNS_CACHE.clear()
+
 
 _engine = None
 
@@ -326,6 +391,19 @@ class ExecuteCrawlerSQLQueryTool(LLMTool):
 
         referenced_tables = self.sql_validator.extract_tables(normalized_sql)
 
+        window_error = await self._guard_time_window(normalized_sql, referenced_tables)
+        if window_error is not None:
+            logger.info(
+                "crawler_sql_time_window_rejected",
+                table=window_error.get("time_range", {}).get("table"),
+                requested_start=window_error.get("time_range", {}).get("requested_start"),
+                requested_end=window_error.get("time_range", {}).get("requested_end"),
+                coverage_start=window_error.get("time_range", {}).get("coverage_start"),
+                coverage_end=window_error.get("time_range", {}).get("coverage_end"),
+                session_id=getattr(context, "session_id", "unknown") if context else "unknown",
+            )
+            return window_error
+
         logger.info(
             "crawler_sql_query_start",
             sql_preview=normalized_sql[:200],
@@ -437,41 +515,173 @@ class ExecuteCrawlerSQLQueryTool(LLMTool):
             result = await connection.execute(text(sql), parameters or {})
             return [self._serialize_row(dict(row)) for row in result.mappings()]
 
+    async def _time_columns_for(self, canonical_table: str) -> tuple[str, ...]:
+        """返回表的时间列（契约优先，缺失时查 information_schema），带短缓存。"""
+        now = monotonic()
+        cached = _TIME_COLUMNS_CACHE.get(canonical_table)
+        if cached and cached[1] > now:
+            return cached[0]
+
+        from app.utils.table_contracts import load_table_contracts
+
+        contracts = load_table_contracts() or {}
+        info = (contracts.get("tables") or {}).get(canonical_table) or {}
+        columns = tuple(
+            str(name) for name in (info.get("time_columns") or [])
+            if _TABLE_IDENTIFIER_RE.fullmatch(str(name))
+        )
+        if not columns:
+            try:
+                rows = await self._run_query(
+                    "SELECT column_name AS c FROM information_schema.columns "
+                    "WHERE table_schema = DATABASE() AND table_name = :tbl "
+                    "AND data_type IN ('datetime', 'date', 'timestamp') "
+                    "ORDER BY ordinal_position",
+                    {"tbl": canonical_table},
+                    tables=[canonical_table],
+                )
+                columns = tuple(
+                    str(row["c"]) for row in rows
+                    if row.get("c") and _TABLE_IDENTIFIER_RE.fullmatch(str(row["c"]))
+                )
+            except Exception:
+                return ()
+
+        if columns:
+            _TIME_COLUMNS_CACHE[canonical_table] = (columns, now + _TIME_COLUMNS_TTL_SECONDS)
+        return columns
+
+    async def _table_time_coverage(
+        self, canonical_table: str, time_column: str
+    ) -> Optional[tuple[date, date]]:
+        key = (canonical_table, time_column)
+        now = monotonic()
+        cached = _TIME_COVERAGE_CACHE.get(key)
+        if cached and cached[2] > now:
+            return cached[0], cached[1]
+
+        rows = await self._run_query(
+            "SELECT MIN({col}) AS a, MAX({col}) AS b FROM {tbl}".format(
+                col=time_column, tbl=canonical_table
+            ),
+            tables=[canonical_table],
+        )
+        if not rows:
+            return None
+        start = _coerce_date(rows[0].get("a"))
+        end = _coerce_date(rows[0].get("b"))
+        if start is None or end is None or start > end:
+            return None
+        _TIME_COVERAGE_CACHE[key] = (start, end, now + _TIME_COVERAGE_TTL_SECONDS)
+        return start, end
+
+    async def _guard_time_window(
+        self, sql: str, referenced_tables: list[str]
+    ) -> Optional[dict[str, Any]]:
+        """单表日期查询的时间窗口硬校验。
+
+        只有同时满足“单张白名单表 + SQL 引用时间列 + 存在 ISO 日期字面量”才检查；
+        请求日期整体早于/晚于表实际覆盖范围时直接拒绝，避免模型逐日回退空查。
+        任何探针异常一律 fail-open。
+        """
+        if len(referenced_tables) != 1:
+            return None
+        canonical = _canonical_crawler_table(referenced_tables[0])
+        if not canonical:
+            return None
+        literals = _extract_date_literals(sql)
+        if not literals:
+            return None
+
+        try:
+            time_columns = await self._time_columns_for(canonical)
+            if not time_columns:
+                return None
+            time_column = next(
+                (
+                    column for column in time_columns
+                    if re.search(rf"\b{re.escape(column)}\b", sql, re.IGNORECASE)
+                ),
+                "",
+            )
+            if not time_column:
+                return None
+            literals = _extract_date_literals(sql, near_column=time_column)
+            if not literals:
+                return None
+            coverage = await self._table_time_coverage(canonical, time_column)
+        except Exception as exc:  # noqa: BLE001 - 守卫探针失败不阻断原查询
+            logger.info(
+                "crawler_sql_time_window_guard_failed",
+                table=canonical,
+                error=str(exc),
+            )
+            return None
+
+        if coverage is None:
+            return None
+        coverage_start, coverage_end = coverage
+        requested_start, requested_end = min(literals), max(literals)
+        if requested_end < coverage_start or requested_start > coverage_end:
+            return self._time_window_error(
+                canonical,
+                time_column,
+                coverage_start,
+                coverage_end,
+                requested_start,
+                requested_end,
+            )
+        return None
+
+    @staticmethod
+    def _time_window_error(
+        canonical_table: str,
+        time_column: str,
+        coverage_start: date,
+        coverage_end: date,
+        requested_start: date,
+        requested_end: date,
+    ) -> dict[str, Any]:
+        if requested_end < coverage_start:
+            direction = "早于"
+            suggested = coverage_start
+        else:
+            direction = "晚于"
+            suggested = coverage_end
+        return {
+            "success": False,
+            "data": [],
+            "error_code": "time_window_out_of_range",
+            "summary": (
+                f"时间窗口校验未通过：请求日期 {requested_start.isoformat()} ~ "
+                f"{requested_end.isoformat()} 全部{direction}表 {canonical_table} 的实际数据"
+                f"覆盖 {coverage_start.isoformat()} ~ {coverage_end.isoformat()}，继续执行只会"
+                f"得到 0 行。请直接改用覆盖区间内的日期（最近可用日 {suggested.isoformat()}），"
+                "或换用覆盖该时段的历史表；不要逐日回退试探。"
+            ),
+            "time_range": {
+                "table": canonical_table,
+                "column": time_column,
+                "coverage_start": coverage_start.isoformat(),
+                "coverage_end": coverage_end.isoformat(),
+                "requested_start": requested_start.isoformat(),
+                "requested_end": requested_end.isoformat(),
+                "suggested_date": suggested.isoformat(),
+            },
+        }
+
     async def _zero_row_verdict(self, table: str) -> str:
         """0 行结果的数据可用性判读：区分“窗口内真缺数”与“参数/条件问题”。
 
         仅对单表白名单查询触发；按契约 time_columns 的时间列做表级范围 +
         近 12 个月逐月行数探针；探针失败一律放弃（fail-open），不影响原结果。
         """
-        from app.utils.table_contracts import load_table_contracts
-
-        display = str(table)
-        canonical = ""
-        for candidate in CRAWLER_SQL_TABLES:
-            if candidate.lower() == display.lower():
-                canonical = candidate
-                break
+        canonical = _canonical_crawler_table(table)
         if not canonical:
             return ""
-        contracts = load_table_contracts() or {}
-        info = (contracts.get("tables") or {}).get(canonical) or {}
-        time_cols = info.get("time_columns") or []
-        if not time_cols:
-            try:
-                col_rows = await self._run_query(
-                    "SELECT column_name AS c FROM information_schema.columns "
-                    "WHERE table_schema = DATABASE() AND table_name = :tbl "
-                    "AND data_type IN ('datetime', 'date', 'timestamp') "
-                    "ORDER BY ordinal_position LIMIT 1",
-                    {"tbl": canonical},
-                    tables=[canonical],
-                )
-                time_cols = [r["c"] for r in col_rows if r.get("c")]
-            except Exception:
-                time_cols = []
+        time_cols = await self._time_columns_for(canonical)
         if not time_cols:
             return ""
-        time_col = time_cols[0]
         time_col = time_cols[0]
 
         range_rows = await self._run_query(
