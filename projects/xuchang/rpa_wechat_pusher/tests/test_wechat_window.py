@@ -33,13 +33,42 @@ def make_window(
 
 
 class FakeWindowApi:
-    def __init__(self, windows: list[WindowInfo], restore_works: bool = True):
+    def __init__(
+        self,
+        windows: list[WindowInfo],
+        restore_works: bool = True,
+        work_area=(0, 0, 1920, 1040),
+        resize_works: bool = True,
+    ):
         self.windows = {window.hwnd: window for window in windows}
         self.restore_works = restore_works
+        self.work_area_rect = work_area
+        self.resize_works = resize_works
         self.restored: list[int] = []
+        self.resized: list[tuple[int, int, int, int, int]] = []
 
     def list_windows(self) -> list[WindowInfo]:
         return list(self.windows.values())
+
+    def work_area(self):
+        return self.work_area_rect
+
+    def resize_window(self, hwnd: int, left: int, top: int, width: int, height: int):
+        self.resized.append((hwnd, left, top, width, height))
+        if not self.resize_works:
+            return False
+        old = self.windows[hwnd]
+        self.windows[hwnd] = WindowInfo(
+            hwnd=old.hwnd,
+            pid=old.pid,
+            process_name=old.process_name,
+            title=old.title,
+            class_name=old.class_name,
+            visible=True,
+            iconic=False,
+            rect=(left, top, left + width, top + height),
+        )
+        return True
 
     def restore_window(self, hwnd: int) -> None:
         self.restored.append(hwnd)
@@ -185,6 +214,72 @@ class WindowRecoveryTests(unittest.TestCase):
         self.assertEqual(self.recover(api, logs), 0)
         self.assertEqual(api.restored, [personal.hwnd])
         self.assertTrue(any("仍不可见" in line for line in logs))
+
+
+class WindowGrowTests(unittest.TestCase):
+    """被压小的主窗（显示器断电/被拔的典型形态）自动调大后再发送。"""
+
+    def setUp(self):
+        self.now = 0.0
+
+    def clock(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+    def recover(self, api, logs):
+        return find_and_restore_personal_wechat_main(
+            api,
+            logger=logs.append,
+            timeout_seconds=0.6,
+            clock=self.clock,
+            sleep=self.sleep,
+        )
+
+    def test_shrunk_visible_main_is_grown_and_accepted(self):
+        shrunk = make_window(70, rect=(-6, 1, 650, 453))  # 2026-11-29 夜间事故形态
+        api = FakeWindowApi([shrunk])
+        logs = []
+        self.assertEqual(self.recover(api, logs), shrunk.hwnd)
+        self.assertEqual(len(api.resized), 1)
+        hwnd, _left, _top, width, height = api.resized[0]
+        self.assertEqual((hwnd, width, height), (shrunk.hwnd, 1100, 700))
+        self.assertGreaterEqual(api.windows[shrunk.hwnd].width, 800)
+        joined = "\n".join(logs)
+        self.assertIn("尺寸过小", joined)
+        self.assertIn("已调大", joined)
+
+    def test_grow_target_is_clamped_to_work_area(self):
+        shrunk = make_window(71, rect=(0, 0, 656, 452))
+        api = FakeWindowApi([shrunk], work_area=(0, 0, 1024, 728))
+        logs = []
+        self.assertEqual(self.recover(api, logs), shrunk.hwnd)
+        _hwnd, _left, _top, width, height = api.resized[0]
+        self.assertEqual((width, height), (1008, 700))
+
+    def test_tiny_work_area_reports_display_degradation_without_resize(self):
+        shrunk = make_window(72, rect=(0, 0, 656, 452))
+        api = FakeWindowApi([shrunk], work_area=(0, 0, 640, 480))
+        logs = []
+        self.assertEqual(self.recover(api, logs), 0)
+        self.assertEqual(api.resized, [])
+        self.assertIn("疑似显示器断电", "\n".join(logs))
+
+    def test_failed_resize_returns_zero(self):
+        shrunk = make_window(73, rect=(0, 0, 656, 452))
+        api = FakeWindowApi([shrunk], resize_works=False)
+        logs = []
+        self.assertEqual(self.recover(api, logs), 0)
+        self.assertTrue(any("调整个人微信主窗尺寸失败" in line for line in logs))
+
+    def test_unrelated_small_window_is_not_grown(self):
+        enterprise = make_window(
+            74, process="WXWork.exe", title="企业微信", rect=(0, 0, 656, 452)
+        )
+        api = FakeWindowApi([enterprise])
+        self.assertEqual(self.recover(api, []), 0)
+        self.assertEqual(api.resized, [])
 
 
 class WindowDiagnosticsTests(unittest.TestCase):

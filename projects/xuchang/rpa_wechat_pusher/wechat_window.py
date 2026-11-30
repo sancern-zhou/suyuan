@@ -1,8 +1,13 @@
-"""个人微信 4.x 主窗口识别与隐藏窗口恢复。
+"""个人微信 4.x 主窗口识别、隐藏窗口恢复与尺寸自愈。
 
 企业微信与个人微信可能同时运行，且“企业微信”标题同样包含“微信”。因此
 进程名 Weixin.exe 是硬条件，标题/Qt 类名只用于识别个人微信主窗；WXWork.exe
 及其他进程一律不参与选择，更不能被恢复或置前。
+
+显示器断电/被拔时 Windows 会降级到小分辨率虚拟显示并压缩重排所有窗口，
+主窗常被压到低于布局驱动的可用阈值（2026-11-29 夜间因此连败 17 条告警）。
+这种窗口身份正确、仅尺寸过小：发送前自动调大到标准尺寸再复查，显示器
+未恢复时也能照常推送。
 """
 
 from __future__ import annotations
@@ -20,6 +25,10 @@ MAIN_CLASS_PREFIX = "Qt51514QWindowIcon"
 MAIN_TITLE_KEYWORDS = ("微信", "wechat", "weixin")
 MIN_WINDOW_SIZE = 800
 MIN_WINDOW_PORTRAIT = 600
+# 主窗被压小后自动调大的目标尺寸（屏幕工作区放得下的前提下）
+GROWN_WINDOW_WIDTH = 1100
+GROWN_WINDOW_HEIGHT = 700
+GROWN_WORKAREA_MARGIN = 16
 
 
 @dataclass(frozen=True)
@@ -52,8 +61,8 @@ def _is_minimized_main(window: WindowInfo) -> bool:
     return window.iconic and window.class_name.startswith(MAIN_CLASS_PREFIX)
 
 
-def is_personal_wechat_main(window: WindowInfo) -> bool:
-    """只接受个人微信主窗；可见性由调用方按查找/恢复阶段另行判断。"""
+def _identity_matches(window: WindowInfo) -> bool:
+    """个人微信主窗的身份条件（进程 + 标题），不含尺寸与可见性。"""
     process = window.process_name.strip().lower()
     title = window.title.strip()
     if process != PERSONAL_WECHAT_PROCESS or process == WECOM_PROCESS:
@@ -61,18 +70,38 @@ def is_personal_wechat_main(window: WindowInfo) -> bool:
     # 进程条件已经能区分两者；标题条件再防异常窗口属性或测试替身漏标进程。
     if "企业微信" in title or "wecom" in title.lower():
         return False
-    if not _title_matches(title):
+    return _title_matches(title)
+
+
+def _size_passes_threshold(width: int, height: int) -> bool:
+    """布局驱动可用的尺寸下限：任一边达标，或竖向形态达标。"""
+    return (
+        width >= MIN_WINDOW_SIZE
+        or height >= MIN_WINDOW_SIZE
+        or (width < height and height >= MIN_WINDOW_PORTRAIT)
+    )
+
+
+def is_personal_wechat_main(window: WindowInfo) -> bool:
+    """只接受个人微信主窗；可见性由调用方按查找/恢复阶段另行判断。"""
+    if not _identity_matches(window):
         return False
     if _is_minimized_main(window):
         return True
     width, height = window.width, window.height
     if width <= 0 or height <= 0:
         return False
-    return (
-        width >= MIN_WINDOW_SIZE
-        or height >= MIN_WINDOW_SIZE
-        or (width < height and height >= MIN_WINDOW_PORTRAIT)
-    )
+    return _size_passes_threshold(width, height)
+
+
+def _rank_main(window: WindowInfo) -> tuple[int, int]:
+    """候选主窗排序：标题精确者优先，其次面积大者。"""
+    score = 0
+    if window.title.strip().lower() in {"微信", "wechat", "weixin"}:
+        score += 4
+    if window.class_name.startswith(MAIN_CLASS_PREFIX):
+        score += 2
+    return score, window.width * window.height
 
 
 def select_personal_wechat_main(
@@ -97,16 +126,37 @@ def select_personal_wechat_main(
         for window in candidates:
             if window.hwnd == preferred_hwnd:
                 return window
+    return max(candidates, key=_rank_main)
 
-    def rank(window: WindowInfo) -> tuple[int, int]:
-        score = 0
-        if window.title.strip().lower() in {"微信", "wechat", "weixin"}:
-            score += 4
-        if window.class_name.startswith(MAIN_CLASS_PREFIX):
-            score += 2
-        return score, window.width * window.height
 
-    return max(candidates, key=rank)
+def select_undersized_personal_wechat_main(
+    windows: Iterable[WindowInfo],
+    *,
+    preferred_hwnd: int | None = None,
+) -> WindowInfo | None:
+    """找“身份正确但尺寸低于阈值”的可见主窗。
+
+    显示器断电/被拔后系统降级显示配置时，Windows 会把窗口压缩重排成这种
+    形态（进程、标题、类名都对，只是小）：它们不满足发送条件，但值得
+    尝试调大自愈，而不是当作“没有主窗”放弃。
+    """
+    candidates = [
+        window
+        for window in windows
+        if _identity_matches(window)
+        and window.visible
+        and not window.iconic
+        and window.width > 0
+        and window.height > 0
+        and not _size_passes_threshold(window.width, window.height)
+    ]
+    if not candidates:
+        return None
+    if preferred_hwnd:
+        for window in candidates:
+            if window.hwnd == preferred_hwnd:
+                return window
+    return max(candidates, key=_rank_main)
 
 
 class Win32WindowApi:
@@ -185,6 +235,34 @@ class Win32WindowApi:
             0x0001 | 0x0002 | 0x0040,  # NOSIZE | NOMOVE | SHOWWINDOW
         )
 
+    def work_area(self) -> tuple[int, int, int, int]:
+        """主屏工作区矩形；读不到时退回主屏全尺寸，仍读不到抛错。"""
+        rect = wintypes.RECT()
+        if self._user32.SystemParametersInfoW(
+            0x0030, 0, ctypes.byref(rect), 0
+        ):  # SPI_GETWORKAREA
+            return (rect.left, rect.top, rect.right, rect.bottom)
+        width = self._user32.GetSystemMetrics(0)  # SM_CXSCREEN
+        height = self._user32.GetSystemMetrics(1)  # SM_CYSCREEN
+        if width > 0 and height > 0:
+            return (0, 0, int(width), int(height))
+        raise OSError("无法读取屏幕工作区（疑似无可用显示设备）")
+
+    def resize_window(
+        self, hwnd: int, left: int, top: int, width: int, height: int
+    ) -> bool:
+        """调整窗口位置尺寸；不改 Z 序、不抢焦点，成功返回 True。"""
+        ok = self._user32.SetWindowPos(
+            hwnd,
+            ctypes.c_void_p(0),
+            int(left),
+            int(top),
+            int(width),
+            int(height),
+            0x0004 | 0x0010,  # SWP_NOZORDER | SWP_NOACTIVATE
+        )
+        return bool(ok)
+
 
 def describe_window_for_diagnostics(window: WindowInfo) -> str:
     """把窗口原始属性与识别结论压成一行，供"未找到主窗"时定位真值。
@@ -247,6 +325,58 @@ def _emit_window_diagnostics(windows: Iterable[WindowInfo], emit) -> None:
         emit("  " + describe_window_for_diagnostics(window))
 
 
+def _grow_undersized_main(
+    api,
+    window: WindowInfo,
+    *,
+    emit,
+    timeout_seconds: float,
+    clock: Callable[[], float],
+    sleep: Callable[[float], None],
+) -> int:
+    """把被压小的主窗调大到布局驱动可用尺寸并复查，失败返回 0。"""
+    try:
+        area_left, area_top, area_right, area_bottom = api.work_area()
+    except OSError as exc:
+        emit(f"[warn] 无法读取屏幕工作区，跳过尺寸自愈：{exc}")
+        return 0
+    area_width = area_right - area_left
+    area_height = area_bottom - area_top
+    target_width = min(GROWN_WINDOW_WIDTH, area_width - GROWN_WORKAREA_MARGIN)
+    target_height = min(GROWN_WINDOW_HEIGHT, area_height - GROWN_WORKAREA_MARGIN)
+    if not _size_passes_threshold(target_width, target_height):
+        emit(
+            f"[warn] 个人微信主窗尺寸过小（{window.width}x{window.height}）且屏幕工作区仅 "
+            f"{area_width}x{area_height}，调大也达不到可用阈值：疑似显示器断电/被拔导致"
+            "系统降级显示，消息留在队列，恢复显示器后自动补发"
+        )
+        return 0
+    left = area_left + max(0, (area_width - target_width) // 2)
+    top = area_top + max(0, (area_height - target_height) // 2)
+    emit(
+        f"[info] 个人微信主窗尺寸过小（{window.width}x{window.height}），"
+        f"自动调整为 {target_width}x{target_height}"
+    )
+    if not api.resize_window(window.hwnd, left, top, target_width, target_height):
+        emit(f"[warn] 调整个人微信主窗尺寸失败 hwnd=0x{window.hwnd:x}")
+        return 0
+    deadline = clock() + timeout_seconds
+    while True:
+        grown = select_personal_wechat_main(
+            api.list_windows(), preferred_hwnd=window.hwnd
+        )
+        if grown:
+            emit(
+                f"[info] 个人微信主窗已调大 hwnd=0x{grown.hwnd:x}"
+                f"（{grown.width}x{grown.height}）"
+            )
+            return grown.hwnd
+        if clock() >= deadline:
+            emit("[warn] 个人微信主窗调大后仍不可用")
+            return 0
+        sleep(0.2)
+
+
 def find_and_restore_personal_wechat_main(
     api=None,
     *,
@@ -256,10 +386,10 @@ def find_and_restore_personal_wechat_main(
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
 ) -> int:
-    """返回可见个人微信主窗；可见查找失败时恢复隐藏或最小化主窗并复查。
+    """返回可见个人微信主窗；必要时恢复隐藏/最小化主窗或调大被压小的主窗。
 
-    恢复只发生在实际发送前。没有个人微信主窗、恢复失败或桌面锁定时返回 0，
-    由上层保留队列稍后重试；绝不拿企业微信窗口充当兜底。
+    恢复与调大只发生在实际发送前。没有个人微信主窗、恢复/调大失败或桌面
+    锁定时返回 0，由上层保留队列稍后重试；绝不拿企业微信窗口充当兜底。
     """
     api = api or Win32WindowApi()
     emit = logger or (lambda _: None)
@@ -269,6 +399,21 @@ def find_and_restore_personal_wechat_main(
     )
     if visible:
         return visible.hwnd
+
+    undersized = select_undersized_personal_wechat_main(
+        windows, preferred_hwnd=preferred_hwnd
+    )
+    if undersized is not None:
+        grown = _grow_undersized_main(
+            api,
+            undersized,
+            emit=emit,
+            timeout_seconds=timeout_seconds,
+            clock=clock,
+            sleep=sleep,
+        )
+        if grown:
+            return grown
 
     hidden = select_personal_wechat_main(
         windows, visible_only=False, preferred_hwnd=preferred_hwnd
