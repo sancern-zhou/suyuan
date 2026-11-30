@@ -16,7 +16,6 @@
 
 ### 开发理念
 
-- **确定性逻辑优先写代码，不确定推理交给 LLM**：LLM 只负责推理、规划、评审，不让大模型控制全部流程；通过定时任务、工具提供确定性输出。
 - **谨慎使用兜底代码逻辑**，避免真实问题被吞掉忽略。
 - **避免字符匹配等硬编码路由策略**，智能体项目尽量由 LLM 推理路由。
 - **新场景标准开发流程**：场景定义 → 新增 Agent 模式 → 系统提示词设计 → 工具白名单配置（需要哪些数据、做哪些分析、是否绘图、交互方式、是否生成报告）→ 前端新增入口 → 专属工具开发（已有工具无法满足时）→ 右侧面板调用轨迹核查（工具调用与上下文管理是否符合预期）→ 确认输出结果。
@@ -109,6 +108,7 @@ web/worker 进程的事件循环同时承载前端 API：worker 还承载 web �
 写入请求上下文的约束文本按"稳定性 × 内容类型"三选一，禁止把长文档整体内联进工具描述或系统提示词（单工具 schema 与单模式注入总量受 `backend/tests/test_agent_mode_context_budget.py` 预算上限守门）：
 
 - **工具描述**：只放路由（是什么/何时用/红线）与高频速查，保持缓存稳定前缀精炼。少变的基础规范（SQL 方言、白名单红线、路径约定等）通过引用固定文档路径渐进读取（read_file 按需整读）；引用路径优先由工具结果或错误信息给出（确定性触发），描述内只留一行指引。硬约束优先做成运行时校验，错误信息即召回钩子，不依赖模型自觉读文档。
+- **运行时校验与错误反馈设计**（2026-11-27 示范区案例定版）：工具是服务意图的，不是审查参数形态的。校验分两层——**业务红线必须硬校验**（standard/periodType/caliber 等口径红线，错误信息写明合法值与理由）；**参数形态不做死板拒绝**（如"describe_cube 不能与查询参数同时传入"这类形态校验），意图明确时直接服务意图（混合调用按查询执行、summary 轻注被忽略项），参数问题交给成员校验器给具体纠错。校验错误必须可自愈：带相近成员召回（difflib）、带正确用法指引，一条错误要让模型下一步就能修对；否则模型原地重试形成乒乓（曾因 describe+查询硬拒绝致真实对话 3 轮弹回，改为按查询执行后一轮出数）。误导性建议比没有建议更糟：沙箱/契约类错误要区分"路径写错"与"路径正确但未挂载/未声明"（会话数据文件裸 FileNotFoundError 应指引 input_files/read_session_resource，勿说"检查路径"）。重复无效行为的收口提醒放工具结果 summary 轻注（进程内计数、fail-open，第 3 次起提示），不改熔断、不加查询模板——工具描述与提示词给业务口径和纪律，具体参数由模型自主决策。目录/能力类信息在两个确定性时机送达（2026-11-27 同比案例补充）：校验失败附该 Cube 紧凑成员速查（错误即目录，`_member_digest`）；成功结果发现 Cube 含本次完全未查的同类能力成员（如 *YoY 官方同比）时 summary 附一行提示（`_related_member_hint`）——已在查询过同类成员时不重复提示，避免噪音。
 - **skill（list_skills/view_skill）**：灵活、偏业务流程的知识（编排方法、领域拆分、成稿风格等），人编常调、改文件即生效。工具描述在入口点名技能（如"编排前先 view_skill: xxx"），并配失败可见的确定性校验兜底。
 - **describe_table（工具参数按需取数）**：具体表/字段信息等由数据管道生成的契约，单一来源零漂移、按表粒度取用；支持批量与表名索引（如 `describe_table='tables'`），错误信息带模糊纠错提示。
 - **deferred tools（tool_search 按需注入 schema）**：解决"模式工具**数量**多"（与前三通道解决"单工具**内容**大"正交、可叠加）。模式 opt-in 后非 always_on 工具以薄存根常驻（name+路由描述，参数契约不注入；≤600 字符小工具豁免），运行时注入 `tool_search` 检索入口（算法移植自 ZCode：切词/`+`必含/`select:` 批量/打分，结果体积守门）；模型调用存根工具即升级回全 schema，发现状态经会话历史派生跨轮次持久（ZCode 派生思想：历史是唯一状态源），盲调失败时 observation 附完整契约兜底。配置三层：共享表 `DEFERRED_TOOL_MODES`（`app/agent/prompts/tool_registry.py`，默认空=零行为变化）、项目声明 `backend.agent_mode_deferred_tools`（project.yaml，优先于共享表）、全局缰绳 `AGENT_DEFERRED_TOOLS_ENABLED`。高频工具必须进 always_on（发现多一轮 LLM 往返）；机制实现 `app/tools/agent_tools/tool_search_tool.py` + `app/agent/tool_adapter.py:apply_deferred_tool_stubs`。
@@ -125,3 +125,27 @@ web/worker 进程的事件循环同时承载前端 API：worker 还承载 web �
 - 工作流程：先在 main 提交共享改动 → 项目分支 `git merge main` → 再提交项目改动。禁止在项目分支直接修改共享层文件而不回合 main（带项目名的路径与上条存量备注所列文件除外）。
 - 项目分支每天开工先 `git merge main`；共享层文件的改动永远以 main 为准。
 - 禁止提交：`backend/.env.*`（模板除外）、`frontend/dist-*`、`backend/backend_data_registry*`、`suncere*/`（见 .gitignore）。
+
+## 2026-11-27 统一鉴权平台第三方单点登录接入（已提交推送，5b28ad7f xuchang / 03251af0 main / e1662feb merge）
+
+- **方案**：统一门户  以第三方系统单点打开 ，复用江苏分支已验证代码移植到 SUYUAN 语境。三种入口形态全支持：①getThirdUrl （主路径）②directAuthorize 授权码回跳  ③dockingThirdUrl （菜单需单点登录）
+- **后端**（backend/app/auth/）：oauth_client.py（directAuthorize 提码+/auth/oauth/token 换令牌）、third_party_entry.py（JWT 验签+des 解密）、routes.py 5 端点、middleware 白名单 4 路径、core/middleware.py 注册 oauth_client、settings.py 7 项（AUTH_OAUTH_*、AUTH_THIRD_*）
+- **前端**（frontend/src/auth/）：entryToken.js（三形态凭证提取，hash 内 query 兼容）、oauthApi.js、authStore/routerGuard/http 接线（401 跳登录、入口凭证地址栏清洗）
+- **平台 DB 配置**（mysql8 容器 XuChangAuth）：sys_business_system id=4 溯源智能体/SUYUAN；sys_dictionary_item id=76 JWT_SECRET_KEY.SECRET_KEY（is_sensitive 0）、id=86 SJZX_THIRD_SYSTEM/SUYUAN=**JSON 格式** （getThirdUrl 把该 value 当 JSON parse，纯 URL 串会失败——与旧 THIDEMO 纯串条目不同）、id=87 THIRD_CALL_BACK_URL/SUYUAN=jwt-login URL（directAuthorize 回调白名单 equals 校验）；nacos 网关白名单加 （CFG_PLATFORM_GATEWAY_WHITELIST，nacos 凭据 nacos/suncere*0915）
+- **backend/.env**（未提交，备份 .env.bak-oauth-*）：AUTH_SYS_CODE=SUYUAN、AUTH_OAUTH_CLIENT_ID/SECRET=SUYUAN/suyuan2026secret、AUTH_THIRD_JWT_SECRET=2A3D1678-64D2-4527-B3C3-621BB622C0DD、AUTH_THIRD_MINT_REDIRECT_URI=jwt-login URL
+- **关键踩坑**：①directAuthorize 回 **303**（非 302），oauth_client 只认 302 导致静默拒绝——已兼容 301/302/303/307；②web 重启后 uvicorn 3 workers 启动慢（~30s），health 检查别太早；③directAuthorize 参数语义（反汇编 OauthController）：secretName 必须是 sys_user.user_name（登录名如 ScGuanLy），userMark 任意非空、timestamp 仅 SYS_AUTH_TYPE=1 时校验；④getThirdPathJwt/JwtUtils.createToken（反汇编 SysDockingThirdUrlController）：JWT claims jti=平台用户ID、sub=user_name、custom=字典 param（#{userName} 替换姓名）、HS256 key=Base64(SECRET_KEY 字节)、exp=120s；⑤getThirdUrl 入口分支：type=1 走 getThirdPathToLogin（需登录）、其余走 getThirdPathJwt 拼回调 URL
+- **端到端已验证**：模拟平台签 JWT → 公网入口 （前端 standalone base=/suyuan/api/suyuan，网关 rewrite ）→ 200 accessToken →  返回超级管理员（authSource=company）。前端已 build + nginx 重启（容器 aef07405863d）
+- **部署状态**：web 已重启生效；平台菜单挂 SUYUAN 入口（urlType=2 window.open）待管理员在门户配置；测试 auth 130/130 过（1 存量失败 ml_predictor StandardScaler NameError 为并行会话区域）；测试债：tests/test_visual_id_protocol.py 收集错误（StandardScaler，非本次）
+- **遗留**：菜单点击的门户端 getThirdUrl 全链路需平台管理员配菜单后实测（JWT 签发/验签/换令牌各环节均已单测+实测覆盖）；des 入口未实测（密钥反汇编确认，3DES 实现有单测）
+
+## 2026-11-27 统一鉴权平台第三方单点登录接入（已提交推送，5b28ad7f xuchang / 03251af0 main / e1662feb merge）
+
+- **方案**：统一门户 `http://117.159.53.11:60787` 以第三方系统单点打开 `/suyuan/`，复用江苏分支已验证代码移植到 SUYUAN 语境。三种入口形态全支持：①getThirdUrl 带 token 参数（HS256 JWT，主路径）②directAuthorize 授权码回跳带 code ③dockingThirdUrl des 加密串（菜单"需单点登录"）
+- **后端**（backend/app/auth/）：oauth_client.py（directAuthorize 提码+/auth/oauth/token 换令牌）、third_party_entry.py（JWT 验签+des 解密）、routes.py 5 端点、middleware 白名单 4 路径、core/middleware.py 注册 oauth_client、settings.py 7 项（AUTH_OAUTH_*、AUTH_THIRD_*）
+- **前端**（frontend/src/auth/）：entryToken.js（三形态凭证提取，hash 内 query 兼容）、oauthApi.js、authStore/routerGuard/http 接线（401 跳登录、入口凭证地址栏清洗）
+- **平台 DB 配置**（mysql8 容器 XuChangAuth）：sys_business_system id=4 溯源智能体/SUYUAN；sys_dictionary_item id=76 JWT_SECRET_KEY.SECRET_KEY（is_sensitive 0）、id=86 SJZX_THIRD_SYSTEM/SUYUAN=JSON 格式 {"url":".../suyuan/api/auth/oauth/jwt-login","paramKey":"token"}（getThirdUrl 把该 value 当 JSON parse，纯 URL 串会失败——与旧 THIDEMO 纯串条目不同）、id=87 THIRD_CALL_BACK_URL/SUYUAN=jwt-login URL（directAuthorize 回调白名单 equals 校验）；nacos 网关白名单加 /api/auth/oauth/**（CFG_PLATFORM_GATEWAY_WHITELIST，nacos 凭据 nacos/suncere*0915）
+- **backend/.env**（未提交，备份 .env.bak-oauth-*）：AUTH_SYS_CODE=SUYUAN、AUTH_OAUTH_CLIENT_ID/SECRET=SUYUAN/suyuan2026secret、AUTH_THIRD_JWT_SECRET=2A3D1678-64D2-4527-B3C3-621BB622C0DD、AUTH_THIRD_MINT_REDIRECT_URI=jwt-login URL
+- **关键踩坑**：①directAuthorize 回 303（非 302），oauth_client 只认 302 导致静默拒绝——已兼容 301/302/303/307；②web 重启后 uvicorn 3 workers 启动慢（约 30s），health 检查别太早；③directAuthorize 参数语义（反汇编 OauthController）：secretName 必须是 sys_user.user_name（登录名如 ScGuanLy），userMark 任意非空、timestamp 仅 SYS_AUTH_TYPE=1 时校验；④getThirdPathJwt/JwtUtils.createToken（反汇编 SysDockingThirdUrlController）：JWT claims jti=平台用户ID、sub=user_name、custom=字典 param（#{userName} 替换姓名）、HS256 key=Base64(SECRET_KEY 字节)、exp=120s；⑤getThirdUrl 入口分支：type=1 走 getThirdPathToLogin（需登录）、其余走 getThirdPathJwt 拼回调 URL
+- **端到端已验证**：模拟平台签 JWT → 公网入口 /suyuan/api/suyuan/auth/oauth/jwt-login（前端 standalone base=/suyuan/api/suyuan，网关 rewrite /suyuan/api/(.*) → /api/$1）→ 200 accessToken → /auth/me 返回超级管理员（authSource=company）。前端已 build + nginx 重启（容器 aef07405863d）
+- **部署状态**：web 已重启生效；平台菜单挂 SUYUAN 入口（urlType=2 window.open）待管理员在门户配置；测试 auth 130/130 过（1 存量失败 ml_predictor StandardScaler NameError 为并行会话区域）；测试债：tests/test_visual_id_protocol.py 收集错误（StandardScaler，非本次）
+- **遗留**：菜单点击的门户端 getThirdUrl 全链路需平台管理员配菜单后实测（JWT 签发/验签/换令牌各环节均已单测+实测覆盖）；des 入口未实测（密钥反汇编确认，3DES 实现有单测）

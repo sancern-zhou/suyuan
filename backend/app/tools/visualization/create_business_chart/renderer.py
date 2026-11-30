@@ -64,6 +64,8 @@ SPECIALIZED_CHART_TYPES = {
     "city_boundary_map",
     # 许昌项目专用：河南省城市级 AQI/污染物地图（xuchang 分支叠加）。
     "henan_city_map",
+    # 许昌项目专用：许昌市 9 区县 AQI/污染物地图（xuchang 分支叠加）。
+    "xuchang_district_map",
 }
 CHART_TYPE_ALIASES = {"timeseries": "line"}
 
@@ -1518,7 +1520,7 @@ def _validate_xy_lengths(chart_type: str, labels: Sequence[Any], values: Sequenc
 
 
 def _safe_chart_id(value: str) -> str:
-    # 收敛到 [[chart:<id>]] 协议字符集（见 app/utils/visual_ids.py，契约测试钉住）
+    # Keep internal renderer/cache keys compatible with the visualization payload.
     from app.utils.visual_ids import sanitize_visual_id
 
     safe = sanitize_visual_id(value)

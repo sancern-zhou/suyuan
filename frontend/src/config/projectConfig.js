@@ -86,7 +86,8 @@ const injected = typeof __SUYUAN_PROJECT_CONFIG__ === 'undefined'
         agentSceneOverrides: {},
         agentPlatformLayout: 'scenes',
         agentScenes: [],
-        sidebarAgentModes: ['query']
+        sidebarAgentModes: ['query'],
+        platformGuide: null
       }
     }
   : __SUYUAN_PROJECT_CONFIG__
