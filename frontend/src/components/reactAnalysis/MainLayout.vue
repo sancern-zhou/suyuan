@@ -133,7 +133,7 @@
             :sessions="sessionHistoryData"
             :session-history-stats="sessionHistoryStats"
             :session-history-loading="sessionHistoryLoading"
-            :is-admin="auth.user?.admin === true"
+            :is-admin="isAdmin"
             @close="$emit('close-management-panel')"
             @refresh-sessions="$emit('refresh-session-history')"
             @cleanup-sessions="$emit('cleanup-sessions')"
@@ -280,6 +280,7 @@ import SkillsManagementPanel from '@/components/management/SkillsManagementPanel
 import QuickPromptsPanel from '@/components/management/QuickPromptsPanel.vue'
 import FileManagerPanel from '@/components/FileManagerPanel.vue'
 import { useAuthStore } from '@/auth/authStore.js'
+import { isAdminUser } from '@/components/management/sessionHistoryAccess.js'
 import { browserResourceUrl } from '@/services/resourceUrls.js'
 
 const AirQualityForecastView = projectConfig.hasModule('xuchang-air-quality')
@@ -291,6 +292,7 @@ const BigScreenView = projectConfig.hasModule('xuchang-air-quality')
   : null
 
 const auth = useAuthStore()
+const isAdmin = computed(() => isAdminUser(auth.user))
 const assistantPanelOpen = ref(false)
 
 // 共享对话报告停靠面板：与聊天右侧面板同款交互（拖拽调宽/展开收起/新窗口）

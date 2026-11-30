@@ -217,6 +217,11 @@
                 @click="loadSession(session)"
               >
                 <span class="session-query">{{ truncateQuery(session.query, 30) }}</span>
+                <span
+                  v-if="sessionOwnerBadge(session)"
+                  class="session-owner"
+                  :title="`${sessionOwnerBadge(session)}的会话`"
+                >{{ sessionOwnerBadge(session) }}</span>
                 <span v-if="session.unread_count > 0" class="session-unread" aria-label="未读消息">{{ session.unread_count }}</span>
                 <span class="session-time">{{ session.is_running ? '运行中' : formatTime(session.updated_at) }}</span>
               </div>
@@ -319,6 +324,7 @@ import {
 } from './conversationListPolicy.js'
 import { AGENT_MODE_IDS, getAgentMode } from '@/config/agentModes.js'
 import { filterSidebarModules } from './sidebarProjectModules.js'
+import { isAdminUser, sidebarOwnerBadge } from './management/sessionHistoryAccess.js'
 import AppDownloadQrcodeDialog from '@/components/AppDownloadQrcodeDialog.vue'
 
 const router = useRouter()
@@ -365,6 +371,10 @@ const userDisplayName = computed(() => {
   return String(name).trim() || '当前用户'
 })
 const userInitial = computed(() => Array.from(userDisplayName.value)[0] || '用')
+const isAdmin = computed(() => isAdminUser(auth.user))
+const sessionOwnerBadge = (session) => isAdmin.value
+  ? sidebarOwnerBadge(session, auth.user?.id || '', { includeCurrentUser: true })
+  : ''
 
 const brandInitial = computed(() => Array.from(projectConfig.brandName || '')[0] || '')
 
@@ -682,8 +692,7 @@ const SETTINGS_MODULE_IDS = Object.freeze([
 const settingsModules = computed(() => {
   const byId = new Map(modules.map(module => [module.id, module]))
   return SETTINGS_MODULE_IDS.map(id => byId.get(id)).filter(Boolean).filter(module => (
-    !module.adminOnly || auth.user?.isAdmin === true || auth.user?.admin === true
-    || auth.user?.roleCodes?.includes('SUYUAN_ADMIN')
+    !module.adminOnly || isAdmin.value
   ))
 })
 
@@ -1537,6 +1546,20 @@ onUnmounted(() => {
   font-size: 12px;
   color: #333;
   overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Helvetica Neue', Arial, sans-serif;
+}
+
+.session-owner {
+  flex-shrink: 0;
+  max-width: 5.5em;
+  overflow: hidden;
+  padding: 1px 6px;
+  border-radius: 8px;
+  background: rgba(13, 125, 131, 0.1);
+  color: var(--color-primary-active, #0d7d83);
+  font-size: 11px;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Helvetica Neue', Arial, sans-serif;
