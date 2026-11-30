@@ -265,7 +265,11 @@ async def upsert_rows(pg, table: str, spec: dict, rows: list[tuple], batch_id) -
     placeholders = ", ".join(f"${i+1}" for i in range(len(cols)))
     col_sql = ", ".join(q(c) for c in cols)
     update_cols = [c for c in cols if c not in spec["pk"] and c != "_synced_at"]
-    update_sql = ", ".join(f"{q(c)}=EXCLUDED.{q(c)}" for c in update_cols)
+    # 冲突更新时同步刷新 _synced_at：滚动窗口重拉让审核后原地编辑回流，
+    # 行内容变了而时间戳停在首次插入会误导对账（2026-11 工单反馈对账踩坑）。
+    update_sql = ", ".join(
+        [f"{q(c)}=EXCLUDED.{q(c)}" for c in update_cols] + ["_synced_at=now()"]
+    )
     sql = (
         f"INSERT INTO {TARGET_SCHEMA}.{q(table)} ({col_sql}) "
         f"VALUES ({placeholders}) "

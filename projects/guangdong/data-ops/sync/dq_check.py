@@ -251,6 +251,10 @@ async def check_ods_fallback(pg, results):
 
     try:
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        # gen_ods_fallback_contract 顶部 from app.utils.path_config import ...
+        # 需要 backend 根在 sys.path（平时从 backend 目录跑成立；dq_check 从
+        # sync 目录 import 时缺失即 No module named 'app'，2026-10-29 起每天 FAIL）。
+        sys.path.insert(0, _backend_root())
         import gen_ods_fallback_contract as ods_contract
 
         tables, _covered = ods_contract.fallback_tables()
@@ -280,12 +284,8 @@ async def check_ods_fallback(pg, results):
 TOOL_DIR_PARTS = ("app", "tools", "query", "guangdong_ops_sql_query")
 
 
-def _contract_table_paths() -> tuple[str, str]:
-    """定位 agent 工具加载的两份白名单（主契约 + ODS 兜底）。
-
-    运行时目录可能在仓库外（sync_config.json 的 backend_root），优先用它；
-    未配置或路径不存在时按仓库标准布局（本文件上溯 4 级到仓库根）回退。
-    """
+def _backend_root() -> str:
+    """backend 根目录（sync_config.json 的 backend_root，回退仓库标准布局）。"""
     backend_root = ""
     try:
         with open(CONFIG_PATH, encoding="utf-8") as fh:
@@ -295,6 +295,16 @@ def _contract_table_paths() -> tuple[str, str]:
     if not backend_root or not os.path.isdir(backend_root):
         here = os.path.dirname(os.path.abspath(__file__))
         backend_root = os.path.abspath(os.path.join(here, "..", "..", "..", "..", "backend"))
+    return backend_root
+
+
+def _contract_table_paths() -> tuple[str, str]:
+    """定位 agent 工具加载的两份白名单（主契约 + ODS 兜底）。
+
+    运行时目录可能在仓库外（sync_config.json 的 backend_root），优先用它；
+    未配置或路径不存在时按仓库标准布局（本文件上溯 4 级到仓库根）回退。
+    """
+    backend_root = _backend_root()
     tool_dir = os.path.join(backend_root, *TOOL_DIR_PARTS)
     return (os.path.join(tool_dir, "contract.txt"),
             os.path.join(tool_dir, "ods_contract.txt"))
