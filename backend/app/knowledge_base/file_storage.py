@@ -240,9 +240,18 @@ class SmartFileStorage:
         self.database_storage = DatabaseFileStorageService(db)
         self.local_storage = LocalFileStorageService()
 
-        # 存储策略阈值
-        self.db_max_size = 5 * 1024 * 1024  # 5MB
-        self.local_max_size = 100 * 1024 * 1024  # 100MB
+        # 存储策略阈值。上传接口的最大文件大小由 KNOWLEDGE_BASE_MAX_FILE_SIZE
+        # 控制，本地存储上限必须能覆盖它，否则大文件会通过接口校验后在入库阶段
+        # 失败（101MB 的扫描件就属于该情况）。默认保持一致并支持环境变量调整。
+        self.db_max_size = int(
+            os.getenv("KNOWLEDGE_BASE_DB_MAX_FILE_SIZE_MB", "5")
+        ) * 1024 * 1024
+        self.local_max_size = int(
+            os.getenv(
+                "KNOWLEDGE_BASE_LOCAL_MAX_FILE_SIZE_MB",
+                os.getenv("KNOWLEDGE_BASE_MAX_FILE_SIZE", "100"),
+            )
+        ) * 1024 * 1024
 
     async def store_file(
         self,

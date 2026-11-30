@@ -6,6 +6,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
+import structlog
+
+logger = structlog.get_logger()
+
 TARGET_MODE_CONTRACTS: dict[str, dict[str, str]] = {
     "query": {
         "positioning": "问数 Agent：面向数据本身的取数、统计与核算。",
@@ -121,18 +127,6 @@ TARGET_MODE_CONTRACTS: dict[str, dict[str, str]] = {
     },
 }
 
-_ROUTING_RULES = (
-    "选择规则：综合 query、expert、report 仅作主模式，不能作为子 Agent；正式报告由具备报告职责的主模式生成，助手 assistant 引导报告主入口；"
-    "监测历史数据事实按层级拆分：站点小时/日与站点目录用 query_monitoring_station，"
-    "城市口径与全国对比用 query_monitoring_city；层级混合拆成站点+城市两个节点，"
-    "层级不明确先向用户确认口径，不要用 query_monitoring 兜底（报告 DAG 已禁用，仅限非报告父模式直接委托）；"
-    "气象实况/预报与空气质量预报数据用 query_forecast；"
-    "气象条件、输送通道与静稳形势用 expert_meteorology，六参数浓度/AQI/超标与时空变化用 expert_analysis；组分分析预留给独立专家模式，"
-    "二者可并行拆分，交叉归因（如气象导致累积）在 synthesis 或报告整合阶段完成；"
-    "expert 需要 query 系数据时，把对应问数节点写入 dependencies 并复用其 file_path；"
-    "无依赖的 source 节点并行且会话隔离；同源数据由一个节点获取，后续节点通过 dependencies 复用。"
-)
-
 
 def target_mode_values() -> list[str]:
     """已登记契约的 target_mode 取值（顺序稳定）。"""
@@ -154,19 +148,122 @@ def _active_contracts():
     }}
 
 
-def build_target_mode_contract() -> str:
-    """构建 target_mode 能力/工具边界契约文本（供工具 schema 使用）。"""
-    lines = ["子 Agent（target_mode）能力与工具边界："]
-    for mode, spec in _active_contracts().items():
-        parts = [f"- {mode}：{spec['positioning']}"]
-        if spec.get("scope"):
-            parts.append(f"能做：{spec['scope']}")
-        if spec.get("boundary"):
-            parts.append(f"边界：{spec['boundary']}")
-        if spec.get("outputs"):
-            parts.append(f"产出：{spec['outputs']}")
-        if spec.get("warning"):
-            parts.append(f"⚠️ {spec['warning']}")
-        lines.append(" ".join(parts))
-    lines.append(_ROUTING_RULES)
+def _format_mode_contract(mode: str, spec: dict[str, str]) -> str:
+    lines = [f"{mode}：{spec.get('positioning', '')}"]
+    if spec.get("scope"):
+        lines.append(f"能做：{spec['scope']}")
+    if spec.get("boundary"):
+        lines.append(f"边界：{spec['boundary']}")
+    if spec.get("outputs"):
+        lines.append(f"产出：{spec['outputs']}")
+    if spec.get("warning"):
+        lines.append(f"⚠️ {spec['warning']}")
     return "\n".join(lines)
+
+
+def describe_target_mode(arg: str) -> str:
+    """describe_mode 参数解释（按需披露，仿 describe_table 模式）。
+
+    'modes' 返回全部可委派子模式一行速查（与工具描述内联的速查表同源）；
+    具体模式名返回该模式完整契约（定位/能做/边界/产出/注意），长尾细节
+    不占每次请求的固定上下文。未知名返回模糊纠错候选；主模式返回说明与
+    其契约并标注不可作为子 Agent。
+    """
+    from difflib import get_close_matches
+
+    from app.agent.workflow.delegation import PRIMARY_ONLY_MODES
+
+    query = str(arg or "").strip()
+    if not query:
+        return (
+            "describe_mode 需要一个值：传 'modes' 查看全部可委派子模式速查，"
+            "或传具体模式名查看其完整契约。"
+        )
+    if query.lower() in {"modes", "list", "all"}:
+        return build_target_mode_contract(compact=True)
+    delegatable = _active_contracts()
+    contracts: dict[str, dict[str, str]] = dict(TARGET_MODE_CONTRACTS)
+    for name, spec in delegatable.items():
+        contracts.setdefault(name, spec)
+    spec = contracts.get(query)
+    if spec is None:
+        if query in PRIMARY_ONLY_MODES:
+            return f"{query} 是主模式，不能作为子 Agent 调用；其职责由主模式系统提示词定义。"
+        candidates = get_close_matches(query, list(contracts), n=3, cutoff=0.4)
+        hint = "、".join(candidates) if candidates else "、".join(sorted(delegatable))
+        return (
+            f"未知模式 '{query}'。近似候选：{hint}；"
+            "或传 describe_mode='modes' 查看全部可委派子模式。"
+        )
+    if query in PRIMARY_ONLY_MODES:
+        return (
+            f"{query} 是主模式，不能作为子 Agent 调用"
+            "（取数/研判/正式报告由主模式直接完成或经其委派）。\n"
+            + _format_mode_contract(query, spec)
+        )
+    return _format_mode_contract(query, spec)
+
+
+def build_target_mode_contract(compact: bool = True, modes: Sequence[str] | None = None) -> str:
+    """构建 target_mode 能力/工具边界契约文本（供工具 schema 使用）。
+
+    compact=True 注入一行制（定位+边界）。scope/outputs/warning 全文不再进入
+    每次请求：子模式自己的系统提示词才是权威能力边界，硬约束（禁用组合、
+    任务契约校验）由 delegation_error/prepare_node 在运行时强制，字段级细节
+    按需 view_skill 查看。compact=False 保留完整四段文本供非请求场景使用。
+
+    modes 限定只列给定子模式（纯项目父模式的委派契约）。领域路由规则不进
+    共享契约：大气域路由由共享 report 提示词承载，项目域路由由各项目分支的
+    编排提示词承载（projects/<project>/prompts/report.md）。
+    """
+    contracts = _active_contracts()
+    if modes is not None:
+        contracts = {name: contracts[name] for name in modes if name in contracts}
+    if not compact:
+        lines = ["子 Agent（target_mode）能力与工具边界："]
+        for mode, spec in contracts.items():
+            parts = [f"- {mode}：{spec['positioning']}"]
+            if spec.get("scope"):
+                parts.append(f"能做：{spec['scope']}")
+            if spec.get("boundary"):
+                parts.append(f"边界：{spec['boundary']}")
+            if spec.get("outputs"):
+                parts.append(f"产出：{spec['outputs']}")
+            if spec.get("warning"):
+                parts.append(f"⚠️ {spec['warning']}")
+            lines.append(" ".join(parts))
+        return "\n".join(lines)
+    lines = ["子 Agent（target_mode）定位与边界（详细分工以子模式自身提示词为准）："]
+    for mode, spec in contracts.items():
+        positioning = str(spec.get("positioning") or "").strip().rstrip("。")
+        line = f"- {mode}：{positioning}"
+        boundary = str(spec.get("boundary") or "").strip().rstrip("。")
+        if boundary:
+            line += f"；边界：{boundary}"
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def _apply_declared_target_mode_contracts() -> None:
+    """合并部署项目声明的 target_mode 契约（backend.target_mode_contracts）。
+
+    已有契约按字段覆盖（如项目改写某模式的 boundary 指向项目专属子模式），
+    新 mode id 直接注册（如广东组分问数/组分专家）。项目专属子模式契约只
+    允许出现在 projects/<id>/project.yaml，共享契约不写死任何项目子模式。
+    """
+    try:
+        from app.project_config.loader import load_project_context
+        from config.settings import settings
+
+        declared = (
+            load_project_context(settings.project_id).manifest.backend.target_mode_contracts or {}
+        )
+    except Exception as exc:
+        logger.warning("target_mode_contract_declaration_unavailable", error=str(exc))
+        return
+    for mode_id, contract in declared.items():
+        base = TARGET_MODE_CONTRACTS.get(mode_id, {})
+        TARGET_MODE_CONTRACTS[mode_id] = {**base, **contract}
+
+
+_apply_declared_target_mode_contracts()

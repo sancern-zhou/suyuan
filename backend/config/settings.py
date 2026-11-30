@@ -45,6 +45,17 @@ class Settings(BaseSettings):
         default=False,
         description="Enable bounded read-only assistant analyses; also requires assistant_followups_enabled",
     )
+    assistant_schedule_reply_synthesis: bool = Field(
+        default=False,
+        description="Route scheduled task results through an assistant follow-up turn before replying",
+    )
+    agent_deferred_tools_enabled: bool = Field(
+        default=True,
+        description=(
+            "Global kill switch for the tool_search deferred-tools mechanism; "
+            "False restores full resident schemas even for opted-in modes"
+        ),
+    )
     sse_heartbeat_interval_seconds: float = Field(
         default=15.0,
         gt=0,
@@ -121,6 +132,47 @@ class Settings(BaseSettings):
     zhongda_timeout_seconds: float = Field(default=30.0, gt=0, le=120)
     zhongda_login_retries: int = Field(default=8, ge=1, le=30, description="验证码 OCR 重试次数")
 
+    # 空气质量信息联网系统（旧云平台，许昌乡镇站 5 分钟/小时/日数据替代源）。
+    # TownStationData 2026-10-21 起停更后启用；账号密码环境变量注入。
+    town_cloud_api_base_url: str = Field(default="http://117.159.53.11:60601")
+    town_cloud_username: str = Field(default="")
+    town_cloud_password: str = Field(default="")
+    town_cloud_timeout_seconds: float = Field(default=30.0, gt=0, le=120)
+    town_cloud_login_retries: int = Field(default=8, ge=1, le=30, description="验证码识别重试次数（GLM 视觉识别）")
+    town_five_minute_lookback_minutes: int = Field(
+        default=180,
+        ge=15,
+        le=4320,
+        description="5 分钟数据回看窗口（分钟）；平台限制单次查询窗口 ≤ 3 天",
+    )
+    town_five_minute_retention_days: int = Field(
+        default=30,
+        ge=7,
+        le=365,
+        description="5 分钟数据保留天数，超过即删除",
+    )
+
+    # 助手模式后台委派（run_in_background）在交付边界的等待上限：
+    # 等待本会话委派完成后把结果注入观察继续 loop；超时放行交付。
+    assistant_delegation_wait_seconds: int = Field(
+        default=1800,
+        ge=0,
+        le=7200,
+        description="助手模式交付边界等待后台委派完成的秒数",
+    )
+    # 阶段 B 后台委派默认化开关：助手模式不传 run_in_background 时是否转后台。
+    assistant_delegation_background_default: bool = Field(
+        default=True,
+        description="助手模式委派默认后台执行；false 恢复旧行为（默认同步等待结果）",
+    )
+    # 阶段 B 内联/溢出阈值：交付边界吸收时单条结果超过该字符数降为摘要卡+指针。
+    assistant_delegation_inline_result_chars: int = Field(
+        default=4000,
+        ge=500,
+        le=20000,
+        description="交付边界吸收时单条委派结果的内联上限字符数",
+    )
+
     @property
     def cors_origins_list(self) -> List[str]:
         """Parse CORS origins string into list."""
@@ -132,9 +184,24 @@ class Settings(BaseSettings):
         description="Authentication mode; mock is restricted to non-production development",
     )
     auth_sys_code: str = Field(default="SUYUAN", description="Company system code")
+    auth_extra_sys_codes: str = Field(
+        default="",
+        description=(
+            "Comma-separated additional inbound SysCode values accepted besides "
+            "AUTH_SYS_CODE（如 NOISE：复用噪声平台登录态时浏览器携带其 SysCode）"
+        ),
+    )
     auth_platform_sys_code: str = Field(
         default="JCXT",
         description="Application code sent to the company authentication service",
+    )
+    auth_platform_sys_codes: str = Field(
+        default="",
+        description=(
+            "Comma-separated SysCode values tried in order against the platform "
+            "current-user endpoint; 留空则仅用 AUTH_PLATFORM_SYS_CODE。"
+            "复用噪声平台登录态时可配 JCXT,NOISE"
+        ),
     )
     auth_service_url: str = Field(
         default="",
@@ -182,6 +249,45 @@ class Settings(BaseSettings):
         ge=30,
         le=86400,
         description="Signed anonymous share grant lifetime",
+    )
+    # External single sign-on (noise platform session reuse).
+    sso_shared_secret: str = Field(
+        default="",
+        description=(
+            "HMAC secret shared with the external platform (e.g. 噪声平台) for "
+            "signed login tickets; 空=禁用 /api/auth/sso/exchange（默认）"
+        ),
+    )
+    sso_ticket_ttl_seconds: int = Field(
+        default=60,
+        ge=10,
+        le=600,
+        description="Maximum age of an external SSO ticket",
+    )
+    sso_session_ttl_seconds: int = Field(
+        default=28800,
+        ge=60,
+        le=604800,
+        description="Lifetime of the local session token issued by SSO exchange",
+    )
+    sso_default_roles: str = Field(
+        default="",
+        description="Comma-separated role codes assigned to SSO identities without roles",
+    )
+    dashboard_api_prefix: str = Field(
+        default="",
+        description=(
+            "部署级直连令牌放行的只读 API 前缀（如 /api/xuchang-dashboard）；"
+            "与 dashboard_access_token 成对配置，空=禁用（默认）"
+        ),
+    )
+    dashboard_access_token: str = Field(
+        default="",
+        description=(
+            "静态直连令牌：非空时允许携带 ?access_token= 的 GET 请求免网关登录"
+            "访问 dashboard_api_prefix 下的只读接口（大屏设备开机即显）；"
+            "空=禁用（默认）。路由层仍需复核同一令牌"
+        ),
     )
     auth_docs_public: bool = Field(
         default=False,
@@ -264,12 +370,35 @@ class Settings(BaseSettings):
         return set(self._split_unique_csv(self.auth_admin_role_codes))
 
     @property
+    def auth_accepted_sys_codes(self) -> tuple[str, ...]:
+        """Inbound SysCode values this deployment accepts (primary first)."""
+        return tuple(
+            dict.fromkeys([self.auth_sys_code.strip(), *self._split_unique_csv(self.auth_extra_sys_codes)])
+        )
+
+    @property
+    def auth_platform_sys_codes_list(self) -> List[str]:
+        """Outbound SysCode values tried in order against the platform auth service."""
+        configured = self._split_unique_csv(self.auth_platform_sys_codes)
+        if configured:
+            return configured
+        return [self.auth_platform_sys_code.strip()] if self.auth_platform_sys_code.strip() else []
+
+    @property
+    def sso_default_roles_set(self) -> set[str]:
+        return set(self._split_unique_csv(self.sso_default_roles))
+
+    @property
     def auth_mock_role_codes_set(self) -> set[str]:
         return set(self._split_unique_csv(self.auth_mock_role_codes))
 
     @property
     def trusted_gateway_networks_list(self) -> List[str]:
         return self._split_unique_csv(self.trusted_gateway_networks)
+
+    @property
+    def runtime_monitor_query_users_set(self) -> set[str]:
+        return set(self._split_unique_csv(self.runtime_monitor_query_users))
 
     @property
     def company_oidc_scopes_list(self) -> List[str]:
@@ -635,6 +764,14 @@ class Settings(BaseSettings):
         default=45.0,
         description="Max silent wait for the first streaming chunk from an LLM provider; also the per-chunk idle gap for streams"
     )
+    llm_chat_completions_stream_collect: bool = Field(
+        default=True,
+        description=(
+            "Run Chat Completions 'non-streaming' calls as streaming requests aggregated "
+            "locally. Gateways that time out on the first upstream byte (6s observed) "
+            "otherwise fail every long non-streaming generation."
+        )
+    )
     llm_fresh_tool_result_budget_chars: int = Field(
         default=48_000,
         description="Char budget for projecting the current run's raw tool results into LLM history; lower values cut per-round latency for multi-iteration agents"
@@ -669,10 +806,6 @@ class Settings(BaseSettings):
             "flash/pro now only toggle thinking. Kept for env-file compatibility."
         ),
     )
-    llm_multimodal_models: str = Field(
-        default="",
-        description="Deprecated; Agent modes now use the normal Auto/Flash/Pro chains"
-    )
     knowledge_base_llm_model_tier: Literal["auto", "flash", "pro"] = Field(
         default="flash",
         description="Model tier used for knowledge-base LLM document parsing",
@@ -681,13 +814,61 @@ class Settings(BaseSettings):
         default=60,
         description="Cooldown seconds for transiently failing LLM providers"
     )
-
-    mimo_vl_api_key: Optional[str] = Field(default=None, description="Mimo VL API key for flow visual checks")
-    mimo_vl_base_url: Optional[str] = Field(
-        default=None,
-        description="Mimo VL OpenAI-compatible API base URL"
+    llm_failover_cooldown_max_seconds: int = Field(
+        default=900,
+        description=(
+            "Exponential backoff cap for LLM provider cooldowns "
+            "(60s base doubles per consecutive failure: 60/120/240/480/900)"
+        ),
     )
-    mimo_vl_model: str = Field(default="mimo-v2.5", description="Mimo VL model name")
+    llm_failover_streak_decay_seconds: int = Field(
+        default=1800,
+        description=(
+            "Consecutive-failure streak resets after this quiet window, "
+            "returning the cooldown to the base duration"
+        ),
+    )
+    runtime_monitor_query_users: str = Field(
+        default="",
+        description=(
+            "CSV of user ids/usernames allowed to query runtime anomalies "
+            "from interactive (non-scheduled-task) sessions; empty disables "
+            "the interactive path entirely"
+        ),
+    )
+    monitor_report_owner: str = Field(
+        default="",
+        description=(
+            "User id whose assistant inbox receives watchdog monitor reports "
+            "(hourly inspection + realtime diagnosis); empty disables "
+            "assistant routing and submit_monitor_report refuses delivery"
+        ),
+    )
+    monitor_report_session_title: str = Field(
+        default="后台运行通报",
+        description="Conversation title for the deterministic monitor-report assistant session",
+    )
+    maintenance_daemon_url: str = Field(
+        default="http://host.docker.internal:8013",
+        description="Host maintenance daemon base URL (restart/snapshot/rollback)",
+    )
+    maintenance_daemon_token: str = Field(
+        default="",
+        description=(
+            "Shared token for the maintenance daemon; empty disables all "
+            "service-level operations (restart_service reports unavailable)"
+        ),
+    )
+    source_repair_allowed_dirs: str = Field(
+        default="",
+        description=(
+            "CSV of project-relative source dirs the source-repair task tag "
+            "may modify (e.g. 'backend/app/fetchers,backend/app/tools'); "
+            "empty disables source repair entirely. config/.env/deploy stay "
+            "hard-denied regardless"
+        ),
+    )
+
     ops_attachment_root: Optional[str] = Field(default=None, description="Local root used to resolve /WebFiles attachments")
     attachment_root: Optional[str] = Field(default=None, description="Fallback local attachment root")
     ops_attachment_base_url: Optional[str] = Field(default=None, description="Base URL used to resolve /WebFiles attachments")
@@ -720,6 +901,16 @@ class Settings(BaseSettings):
         default=7200,
         ge=60,
         description="TTL for active-run steering metadata and pending inputs",
+    )
+    agent_escalation_timeout_seconds: float = Field(
+        default=600.0,
+        ge=5,
+        description="Workflow sub-agent escalate: wait for user answer before proceeding on best judgment",
+    )
+    agent_escalation_max_per_node: int = Field(
+        default=3,
+        ge=1,
+        description="Workflow sub-agent escalate: max clarification questions per node attempt",
     )
     agent_visual_alias_redis_prefix: str = Field(
         default="suyuan:agent:visual_alias",
@@ -966,7 +1157,12 @@ class Settings(BaseSettings):
         description="Trust server cert without validation; set no after installing a CA-signed cert",
     )
 
-    # DataCrawler MySQL Configuration (long-history monitoring database)
+    # 遗留配置（LEGACY，待清理）：以下 crawler_mysql_* / bigdata_sqlserver_* /
+    # ops_sqlserver_* 三段原服务于已删除的 execute_crawler_sql_query /
+    # execute_bigdata_sql_query 等工具；这些工具已合并进
+    # execute_postgres_sql_query（双库 bigdata_system + sound_data），当前仓库内
+    # 无任何代码或环境变量引用。暂予保留以免影响既有部署/文档引用，后续统一删除。
+    # DataCrawler MySQL Configuration (LEGACY, unused)
     crawler_mysql_host: str = Field(
         default="127.0.0.1",
         description="DataCrawler MySQL host"
@@ -1000,7 +1196,7 @@ class Settings(BaseSettings):
             f"/{self.crawler_mysql_database}?charset=utf8mb4"
         )
 
-    # Big_Data SQL Server Configuration (企业运输管控平台，大数据局对接库)
+    # Big_Data SQL Server Configuration (LEGACY, unused；企业运输管控平台，大数据局对接库)
     bigdata_sqlserver_host: str = Field(
         default="222.143.158.143",
         description="Big_Data SQL Server host"
@@ -1065,6 +1261,61 @@ class Settings(BaseSettings):
             f"TrustServerCertificate={self.sqlserver_trust_server_certificate};"
         )
 
+    # Operations (work order) SQL Server Configuration (LEGACY, unused).
+    # 每个字段未配置时逐项回退到通用 sqlserver_* 配置；仅
+    # ops_sqlserver_database 固定默认 AirPollutionAnalysis（与历史行为一致），
+    # 这样在未配置 OPS_SQLSERVER_* 的部署上连接串与旧行为完全相同。
+    ops_sqlserver_host: Optional[str] = Field(
+        default=None,
+        description="Operations SQL Server host; falls back to sqlserver_host when unset",
+    )
+    ops_sqlserver_port: Optional[int] = Field(
+        default=None,
+        description="Operations SQL Server port; falls back to sqlserver_port when unset",
+    )
+    ops_sqlserver_database: str = Field(
+        default="AirPollutionAnalysis",
+        description="Operations SQL Server database name"
+    )
+    ops_sqlserver_user: Optional[str] = Field(
+        default=None,
+        description="Operations SQL Server username; falls back to sqlserver_user when unset",
+    )
+    ops_sqlserver_password: Optional[str] = Field(
+        default=None,
+        description="Operations SQL Server password; falls back to sqlserver_password when unset",
+    )
+    ops_sqlserver_driver: Optional[str] = Field(
+        default=None,
+        description="Operations SQL Server ODBC driver; falls back to sqlserver_driver when unset",
+    )
+    ops_sqlserver_encrypt: Optional[str] = Field(
+        default=None,
+        description="Operations ODBC Encrypt flag; falls back to sqlserver_encrypt when unset",
+    )
+    ops_sqlserver_trust_server_certificate: Optional[str] = Field(
+        default=None,
+        description="Operations trust server cert flag; falls back when unset",
+    )
+
+    @property
+    def ops_sqlserver_connection_string(self) -> str:
+        """ODBC connection string for the operations (work order) SQL Server."""
+        return (
+            f"DRIVER={{{self.ops_sqlserver_driver or self.sqlserver_driver}}};"
+            f"SERVER={self.ops_sqlserver_host or self.sqlserver_host},{self.ops_sqlserver_port or self.sqlserver_port};"
+            f"DATABASE={self.ops_sqlserver_database};"
+            f"UID={self.ops_sqlserver_user or self.sqlserver_user};"
+            f"PWD={{{self.ops_sqlserver_password or self.sqlserver_password}}};"
+            f"Encrypt={self.ops_sqlserver_encrypt or self.sqlserver_encrypt};"
+            f"TrustServerCertificate={self.ops_sqlserver_trust_server_certificate or self.sqlserver_trust_server_certificate};"
+        )
+
+    @property
+    def ops_sqlserver_configured(self) -> bool:
+        """True when the deployment points operations tools at a dedicated SQL Server."""
+        return bool(self.ops_sqlserver_host)
+
     # Query Template Configuration
     query_template_city_pollutant: str = Field(
         default="{city}市{pollutant}小时平均浓度，时间为{start_time}至{end_time}",
@@ -1075,15 +1326,8 @@ class Settings(BaseSettings):
         description="Station-level pollutant query template"
     )
 
-    # Social Platform Configuration
-    social_config_path: str = Field(
-        default="backend/config/social_config.yaml",
-        description="Path to social platform configuration file"
-    )
-    social_enabled: bool = Field(
-        default=False,
-        description="Enable social platform integration"
-    )
+    # Social worker internal API (App broadcast web->worker transport).
+    # The chat-channel platform (personal WeChat / QQ) is retired.
     social_worker_internal_host: str = Field(
         default="127.0.0.1",
         description="Host for the worker-only social account internal API"
@@ -1114,6 +1358,35 @@ class Settings(BaseSettings):
     push_getui_base_url: str = Field(default="https://restapi.getui.com/v2")
     push_timeout_seconds: float = Field(default=15.0, gt=1, le=120)
     push_offline_ttl_ms: int = Field(default=86400000, ge=0, le=259200000)
+
+    # WeCom (企业微信) external-contact channel.  Delivery targets are app
+    # accounts; the account-to-external_userid binding lives in the social
+    # directory (wecom_bindings.json).  Group-msg tasks are confirmed by the
+    # operator member inside the WeCom app (platform design).  Empty
+    # token/AES key keeps the callback path closed at the gateway.
+    wecom_enabled: bool = Field(
+        default=False,
+        description="Enable the WeCom external-contact push channel",
+    )
+    wecom_corpid: str = Field(default="")
+    wecom_contact_secret: str = Field(
+        default="",
+        description="Secret of the 客户联系 (external contact) app for API calls",
+    )
+    wecom_default_member: str = Field(
+        default="",
+        description="Operator member userid used for bind QR codes and group-msg sender fallback",
+    )
+    wecom_token: str = Field(
+        default="",
+        description="Callback signature token; empty = callback closed",
+    )
+    wecom_aes_key: str = Field(
+        default="",
+        description="43-char EncodingAESKey for callback encryption; empty = callback closed",
+    )
+    wecom_api_prefix: str = Field(default="/api/wecom")
+    wecom_timeout_seconds: float = Field(default=15.0, gt=1, le=120)
 
     @property
     def redis_url(self) -> str:
@@ -1215,59 +1488,6 @@ class Settings(BaseSettings):
             }
         else:
             raise ValueError(f"Unsupported LLM provider: {self.llm_provider}")
-
-    def load_social_config(self) -> Dict[str, Any]:
-        """
-        Load social platform configuration from YAML file.
-
-        Returns:
-            Dictionary with channel configurations
-        """
-        from app.utils.path_config import resolve_agent_path
-
-        config_path = resolve_agent_path(self.social_config_path)
-
-        if not config_path.exists():
-            # Return default empty config
-            return {
-                "qq": {"enabled": False, "allow_from": ["*"]},
-                "weixin": {"enabled": False, "allow_from": ["*"]},
-                "dingtalk": {"enabled": False, "allow_from": ["*"]},
-                "channels": {
-                    "send_progress": True,
-                    "send_tool_hints": False,
-                    "send_max_retries": 3
-                }
-            }
-
-        try:
-            with open(config_path, 'r', encoding='utf-8') as f:
-                config = yaml.safe_load(f)
-
-            # Validate config structure
-            if not isinstance(config, dict):
-                raise ValueError("Invalid social config structure")
-
-            return config
-        except Exception as e:
-            import structlog
-            logger = structlog.get_logger()
-            logger.warning("Failed to load social config, using defaults", error=str(e))
-            return self._default_social_config()
-
-    @staticmethod
-    def _default_social_config() -> Dict[str, Any]:
-        """Return a fresh, side-effect-free fallback social configuration."""
-        return {
-            "qq": {"enabled": False, "allow_from": ["*"]},
-            "weixin": {"enabled": False, "allow_from": ["*"]},
-            "dingtalk": {"enabled": False, "allow_from": ["*"]},
-            "channels": {
-                "send_progress": True,
-                "send_tool_hints": False,
-                "send_max_retries": 3,
-            },
-        }
 
 
 # Global settings instance

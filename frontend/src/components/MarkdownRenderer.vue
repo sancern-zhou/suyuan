@@ -726,8 +726,8 @@ const handleImageClick = (e) => {
   &.is-streaming {
     position: relative;
 
-    // 确保光标始终在最后
-    :deep(div) {
+    // 确保光标始终在最后：仅文本块内联，表格/图片等块级容器保持原有布局
+    :deep(div:not(.md-table-wrapper):not(.md-image-wrapper):not(.inline-chart-wrapper)) {
       display: inline;
     }
   }

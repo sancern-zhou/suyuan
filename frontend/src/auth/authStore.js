@@ -2,7 +2,7 @@ import { defineStore } from 'pinia'
 import { setAccountIdentity } from './accountSession.js'
 
 import { createAuthApi } from './authApi.js'
-import { browserAuthStorage } from './storage.js'
+import { browserAuthStorage, readPlatformSessionFrom } from './storage.js'
 
 
 export function createAuthSession({
@@ -10,7 +10,8 @@ export function createAuthSession({
   storage,
   sysCode = 'SUYUAN',
   authMode = 'company',
-  mockUser = null
+  mockUser = null,
+  platformSession = () => ({ token: '', sysCode: '' })
 }) {
   const persisted = storage.readSession()
   const isMock = authMode === 'mock' && Boolean(mockUser?.id)
@@ -32,15 +33,22 @@ export function createAuthSession({
         return this.user
       }
       this.initialized = true
-      if (!this.token) return null
+      // 平台登录态优先：同源噪声平台已登录时直接复用其 token，
+      // 由溯源后端 /auth/current-user 复核身份，无需二次登录。
+      const platform = platformSession() || { token: '' }
+      const token = platform.token || this.token
+      if (!token) return null
+      const validate = api.businessUser || api.currentUser
       this.loading = true
       try {
-        const response = await api.currentUser(this.token)
+        const response = await validate(token)
+        this.token = token
         this.user = response.result
-        storage.writeSession({ token: this.token, sysCode, user: this.user })
+        storage.writeSession({ token, sysCode, user: this.user })
         return this.user
       } catch (error) {
         this.clear()
+        if (platform.token) return null
         throw error
       } finally {
         this.loading = false
@@ -87,6 +95,20 @@ export function createAuthSession({
       }
     },
 
+    adoptSession({ token, sysCode: sessionSysCode, user }) {
+      if (!token || !user?.id) throw new Error('外部登录会话不完整')
+      this.authMode = 'company'
+      this.mockUser = null
+      this.token = token
+      this.user = user
+      this.initialized = true
+      storage.writeSession({
+        token,
+        sysCode: sessionSysCode || sysCode,
+        user
+      })
+      return this.user
+    },
     clear() {
       this.token = ''
       this.user = null
@@ -120,7 +142,8 @@ function getBrowserSession() {
       api: createAuthApi({ storage }),
       sysCode: browserRuntimeConfig.sysCode || 'SUYUAN',
       authMode: browserRuntimeConfig.authMode,
-      mockUser: browserRuntimeConfig.mockUser
+      mockUser: browserRuntimeConfig.mockUser,
+      platformSession: () => readPlatformSessionFrom([window.sessionStorage, window.localStorage])
     })
   }
   return browserSession
@@ -132,6 +155,7 @@ export const useAuthStore = defineStore('suyuan-auth', {
     authMode: 'company',
     token: '',
     user: null,
+    sysCode: 'SUYUAN',
     loading: false,
     initialized: false
   }),
@@ -146,6 +170,7 @@ export const useAuthStore = defineStore('suyuan-auth', {
       this.authMode = session.authMode
       this.token = session.token
       this.user = session.user
+      this.sysCode = session.sysCode || this.sysCode
       this.loading = session.loading
       this.initialized = session.initialized
     },
@@ -160,6 +185,10 @@ export const useAuthStore = defineStore('suyuan-auth', {
     async login(credentials) {
       const session = getBrowserSession()
       try { return await session.login(credentials) } finally { this._sync(session) }
+    },
+    async adoptSession(payload) {
+      const session = getBrowserSession()
+      try { return session.adoptSession(payload) } finally { this._sync(session) }
     },
     async logout() {
       const session = getBrowserSession()

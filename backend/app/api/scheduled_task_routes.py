@@ -33,7 +33,6 @@ from app.scheduled_tasks.event_catalog import (
     get_event_definition,
     get_event_definitions,
 )
-from app.social.user_registry import get_social_user_registry
 from app.social.app_identity import _accounts
 from app.scheduled_tasks.custom_agent import (
     CustomToolValidationError,
@@ -245,9 +244,19 @@ def _execution_summary(execution: TaskExecution) -> ExecutionSummary:
     )
 
 
-async def _validate_event_task_config(task: ScheduledTask) -> None:
+def _project_manifest() -> "ProjectManifest":
+    """当前部署的项目清单（路由/Agent 工具共享的事件命名空间过滤依据）。"""
+    from app.project_config.loader import load_project_context
+    from config.settings import settings
+
+    return load_project_context(settings.project_id).manifest
+
+
+async def _validate_event_task_config(
+    task: ScheduledTask, manifest: "ProjectManifest | None" = None
+) -> None:
     if task.trigger_type == TriggerType.EVENT and not get_event_definition(
-        task.event_type or ""
+        task.event_type or "", manifest
     ):
         raise HTTPException(
             status_code=400,
@@ -257,7 +266,6 @@ async def _validate_event_task_config(task: ScheduledTask) -> None:
     if not task.broadcast_enabled:
         return
 
-    registry = get_social_user_registry()
     for user_id in task.target_user_ids:
         # App recipients may be represented by their direct social identity,
         # or by the synthetic id used by the management user list.
@@ -272,17 +280,11 @@ async def _validate_event_task_config(task: ScheduledTask) -> None:
             account = _accounts().get(account_id)
             if account and str(account.get("status", "active")).lower() == "active":
                 continue
-        user = await registry.get_user(user_id)
-        if (
-            not user
-            or user.status != "active"
-            or not user.social_user_id
-            or not str(user.channel or "").startswith(("weixin", "app"))
-        ):
-            raise HTTPException(
-                status_code=400,
-                detail=f"User {user_id} is not an active bound WeChat user or App user",
-            )
+        # 对话社交渠道（个人微信/QQ）已退役，广播接收人只支持 App 账号。
+        raise HTTPException(
+            status_code=400,
+            detail=f"User {user_id} is not an active App user",
+        )
 
 
 def _validate_custom_task_tools(task: ScheduledTask, user: CurrentUser) -> None:
@@ -402,6 +404,18 @@ def _require_task_access(task: ScheduledTask, user: CurrentUser, action: str = "
         raise HTTPException(status_code=404, detail=detail)
 
 
+def _require_task_execute(task: ScheduledTask, user: CurrentUser) -> None:
+    """系统任务对可见用户放开立即执行；编辑/删除/启停仍走 _require_task_access。"""
+    if _can_access_task(task, user):
+        return
+    is_system_task = task.owner_user_id == "system" or task.created_by == "system"
+    if is_system_task and _can_view_task(task, user):
+        return
+    if is_system_task:
+        raise HTTPException(status_code=404, detail="系统任务，无权限执行")
+    raise HTTPException(status_code=404, detail="该任务归属其他用户，无权限执行")
+
+
 def _require_task_view(task: ScheduledTask, user: CurrentUser) -> None:
     if not _can_view_task(task, user):
         raise HTTPException(status_code=404, detail=f"Task {task.task_id} not found")
@@ -423,7 +437,8 @@ def _accessible_task_ids(user: CurrentUser) -> set[str] | None:
 async def list_event_types(
     _: CurrentUser = Depends(require_current_user),
 ):
-    return get_event_definitions()
+    # 事件目录按部署项目过滤命名空间（如 xuchang.* 不再暴露给其他项目）。
+    return get_event_definitions(_project_manifest())
 
 
 @router.get("/tools")
@@ -475,6 +490,35 @@ async def list_task_skills(
         "count": len(items),
     }
 
+
+@router.get("/recipients")
+async def list_task_recipients(
+    _: CurrentUser = Depends(require_current_user),
+):
+    """List App accounts selectable as broadcast recipients.
+
+    对话社交渠道（个人微信/QQ）已退役，广播接收人只来自 APP_ACCOUNTS_JSON 的
+    启用账号；id 与 social_user_id 与 ``_validate_event_task_config`` 接受的两
+    种写法一致，前端提交任一形式均可通过校验。
+    """
+    recipients = []
+    for account_id, account in _accounts().items():
+        if str(account.get("status", "active")).lower() != "active":
+            continue
+        recipients.append(
+            {
+                "id": f"app-account-{account_id}",
+                "name": str(account.get("name") or account_id),
+                "status": "active",
+                "social_user_id": f"app:android:{account_id}",
+                "channel": "app",
+                "bot_account": "android",
+                "sender_id": account_id,
+            }
+        )
+    return recipients
+
+
 @router.post("", response_model=TaskResponse)
 async def create_task(
     request: CreateTaskRequest,
@@ -523,7 +567,7 @@ async def create_task(
             owner_username=user.username,
             owner_display_name=user.display_name,
         )
-        await _validate_event_task_config(task)
+        await _validate_event_task_config(task, _project_manifest())
         _validate_custom_task_tools(task, user)
         _validate_task_skill(task)
         _validate_workflow_task(task)
@@ -948,6 +992,9 @@ async def get_task_result_report(
     if not relative:
         relative = "report.html"
     try:
+        # 两侧都 resolve 再做包含校验：Windows 临时目录返回 8.3 短路径
+        # （ADMINI~1），只 resolve 一侧会导致合法路径被误判越界。
+        report_dir = report_dir.resolve()
         target = (report_dir / relative).resolve()
         target.relative_to(report_dir)
     except (ValueError, OSError):
@@ -1050,7 +1097,7 @@ async def update_task(
         if {"model_tier", "result_requirements"} & updates.keys():
             task_data["created_by"] = "user"
         task = ScheduledTask.model_validate(task_data)
-        await _validate_event_task_config(task)
+        await _validate_event_task_config(task, _project_manifest())
         _validate_custom_task_tools(task, user)
         _validate_task_skill(task)
         _validate_workflow_task(task)
@@ -1148,7 +1195,7 @@ async def execute_task_now(
         task = service.get_task(task_id)
         if not task:
             raise HTTPException(status_code=404, detail=f"Task {task_id} not found")
-        _require_task_access(task, user, action="执行")
+        _require_task_execute(task, user)
 
         if task.trigger_type == TriggerType.EVENT:
             builder = get_manual_event_builder(task.event_type or "")

@@ -15,6 +15,7 @@ import structlog
 import uuid
 
 from app.agent import create_react_agent
+from app.utils.async_cleanup import close_async_generator
 from app.utils.json_safety import dumps_safe
 from app.utils.visual_ids import repair_chart_reference_ids
 from app.agent.active_contexts import (
@@ -75,7 +76,11 @@ def _safe_preview(value: Any, max_chars: int = 100) -> str:
 
 
 async def _await_cancellation_resistant(awaitable):
-    """Finish a transcript commit even if the disconnected SSE is cancelled again."""
+    """Finish a transcript commit even if the disconnected SSE is cancelled again.
+
+    只用于不携带 ContextVar 作用域的普通协程。新 Task 会复制 Context，
+    生成器关闭必须用 close_async_generator 在当前 Context 完成。
+    """
     task = asyncio.create_task(awaitable)
     current = asyncio.current_task()
     while not task.done():
@@ -104,10 +109,15 @@ async def _finish_detached_run(
     stream_id: str,
 ) -> None:
     try:
-        await gen.aclose()
+        await close_async_generator(gen)
     except Exception:
-        logger.debug("detached_run_generator_close_failed", stream_id=stream_id)
-    await stream.close(stream_id)
+        logger.warning(
+            "detached_run_generator_close_failed",
+            stream_id=stream_id,
+            exc_info=True,
+        )
+    finally:
+        await _await_cancellation_resistant(stream.close(stream_id))
 
 
 def _build_user_message_for_history(
@@ -319,6 +329,27 @@ def _event_run_id(event: Dict[str, Any]) -> Optional[str]:
     return data.get("run_id") or event.get("run_id")
 
 
+def _terminal_display_content(event_type: str, event_data: Dict[str, Any]) -> str:
+    """终态事件落到会话历史里的展示文案。
+
+    对可自动重试后仍失败的瞬时故障（网关 504/过载/超时），运行时会给
+    `user_message` 友好文案；技术错误留 `error` 只进日志。
+    """
+    if event_type == "interrupted":
+        return event_data.get("reason", "用户已暂停本轮分析")
+    if event_type == "incomplete":
+        return event_data.get(
+            "reason",
+            "分析任务较复杂，在限定步骤内未完成，是否继续？",
+        )
+    return (
+        event_data.get("user_message")
+        or event_data.get("error")
+        or event_data.get("message")
+        or "分析失败"
+    )
+
+
 def _build_final_message(event_data: Dict[str, Any]) -> Dict[str, Any]:
     final_message = {
         "type": "final",
@@ -396,7 +427,9 @@ def merge_board_execution_context(
 # Request/Response Models
 # ========================================
 
-DEFAULT_MAX_ITERATIONS = 120
+# 默认不设步数上限（None，对齐 ZCode：靠上下文压缩续跑 + 熔断护栏停机）；
+# 调用方仍可显式传 max_iterations 作兜底上限（1..200）。
+DEFAULT_MAX_ITERATIONS = None
 MAX_ITERATIONS_CAP = 200
 
 
@@ -416,6 +449,27 @@ class ActiveContextRef(BaseModel):
     label: Optional[str] = Field(default=None, max_length=512)
 
 
+class AssistantPageContext(BaseModel):
+    """Web 助手浮窗提交的当前页面导航事实。"""
+    model_config = ConfigDict(extra="forbid")
+
+    route_name: str = Field(min_length=1, max_length=64)
+    title: str = Field(min_length=1, max_length=100)
+    session_id: Optional[str] = Field(default=None, min_length=1, max_length=160)
+
+    @model_validator(mode="after")
+    def strip_fields(self) -> "AssistantPageContext":
+        for field in ("route_name", "title", "session_id"):
+            value = getattr(self, field)
+            if value is None:
+                continue
+            stripped = value.strip()
+            if not stripped:
+                raise ValueError(f"{field} cannot be empty")
+            setattr(self, field, stripped)
+        return self
+
+
 class AgentAnalyzeRequest(BaseModel):
     """Agent 分析请求"""
     model_config = ConfigDict(
@@ -430,7 +484,7 @@ class AgentAnalyzeRequest(BaseModel):
                 "mode": "expert",
                 "user_id": "john_doe",
                 "enhance_with_history": True,
-                "max_iterations": 10,
+                "max_iterations": None,
                 "knowledge_base_ids": ["kb_123", "kb_456"],
             }
         },
@@ -446,7 +500,7 @@ class AgentAnalyzeRequest(BaseModel):
     )
     session_id: Optional[str] = Field(None, description="会话ID（可选，用于会话恢复）")
     enhance_with_history: bool = Field(True, description="是否使用长期记忆增强")
-    max_iterations: int = Field(DEFAULT_MAX_ITERATIONS, ge=1, le=MAX_ITERATIONS_CAP, description="最大迭代次数")
+    max_iterations: Optional[int] = Field(DEFAULT_MAX_ITERATIONS, ge=1, le=MAX_ITERATIONS_CAP, description="最大迭代次数（可选兜底上限；默认不限制，靠上下文压缩续跑）")
     mode: Optional[str] = Field(
         "expert",
         description="Agent模式：assistant - 助手模式，office - 办公模式，ppt - 幻灯片，expert - 专家，query - 问数，knowledge - 知识问答，report - 报告，ops - 运维"
@@ -488,6 +542,10 @@ class AgentAnalyzeRequest(BaseModel):
         validation_alias=AliasChoices("map_context", "mapContext"),
         description="问数模式地图交互上下文，仅 mode=query 时传入，例如 {current_program, events}"
     )
+    page_context: Optional[AssistantPageContext] = Field(
+        None,
+        description="Web 助手浮窗当前页面导航事实，仅 mode=assistant 时消费",
+    )
     model_tier: Optional[str] = Field(
         None,
         validation_alias=AliasChoices("model_tier", "modelTier"),
@@ -513,7 +571,7 @@ class AgentAnalyzeRequest(BaseModel):
 class AgentQueryRequest(BaseModel):
     """Agent 简单查询请求（非流式）"""
     query: str = Field(..., description="用户查询")
-    max_iterations: int = Field(DEFAULT_MAX_ITERATIONS, ge=1, le=MAX_ITERATIONS_CAP, description="最大迭代次数")
+    max_iterations: Optional[int] = Field(DEFAULT_MAX_ITERATIONS, ge=1, le=MAX_ITERATIONS_CAP, description="最大迭代次数（可选兜底上限；默认不限制）")
     session_id: Optional[str] = Field(None, description="会话ID（可选，用于保持会话连续性和记忆）")
     user_identifier: Optional[str] = Field(None, description="用户标识（可选，用于跨会话记忆共享）")
     assistant_mode: Optional[str] = Field(
@@ -591,35 +649,32 @@ class AgentQueryResponse(BaseModel):
 # Global Agent Instances
 # ========================================
 
-# 通用Agent实例（使用默认 max_iterations=120）
+# 通用Agent实例（默认无步数上限，靠上下文压缩续跑）
 multi_expert_agent_instance = create_react_agent(
     with_test_tools=False
 )
 
-# 气象专家模式全局实例（使用默认 max_iterations=120）
+# 气象专家模式全局实例（默认无步数上限）
 meteorology_expert_agent_instance = create_react_agent(
     with_test_tools=False,
     max_working_memory=25
 )
 
-# 数据可视化专家模式全局实例（专注图表，减少迭代）
+# 数据可视化专家模式全局实例（默认无步数上限）
 data_viz_agent_instance = create_react_agent(
     with_test_tools=False,
-    max_iterations=8,  # ⚠️ 特殊配置：可视化只需8次
     max_working_memory=15
 )
 
 # 幻灯片模式独立实例：隔离 PPT 源码项目、质量闭环与会话工作记忆。
 ppt_agent_instance = create_react_agent(
     with_test_tools=False,
-    max_iterations=80,
     max_working_memory=32,
 )
 
 # 画板模式独立实例：共享运行框架，但使用 board 专属 prompt、工具和完成协议。
 board_agent_instance = create_react_agent(
     with_test_tools=False,
-    max_iterations=12,
     max_working_memory=20,
 )
 
@@ -685,7 +740,7 @@ async def analyze_stream(
     - `action`: 行动决策（工具调用或完成）
     - `observation`: 工具执行结果
     - `complete`: 任务成功完成
-    - `incomplete`: 达到最大迭代次数
+    - `incomplete`: 运行停止（连续无进展熔断，或显式传入的 max_iterations 兜底上限触发）
     - `error`: 迭代错误
     - `fatal_error`: 致命错误
     """
@@ -838,6 +893,10 @@ async def analyze_stream(
 
             analyze_kwargs.update(web_assistant_context(user))
             analyze_kwargs["runtime_metadata"]["authenticated_account"] = assistant_account_context(user)
+            if request.page_context is not None:
+                analyze_kwargs["runtime_metadata"]["page_context"] = request.page_context.model_dump(
+                    exclude_none=True
+                )
         if request.mode == "board" and request.board_context:
             analyze_kwargs["board_context"] = request.board_context
             current_xml = request.board_context.get("current_xml") or request.board_context.get("currentXml") or ""
@@ -1196,6 +1255,9 @@ async def analyze_stream(
                                     "title": interaction_data.get("title") or "需要你的选择",
                                     "questions": interaction_data["questions"],
                                     "mode": request.mode,
+                                    # 持久化对象必须带 session_id：sync/restore 恢复
+                                    # 后前端提交回复依赖该字段（否则被静默拦截）。
+                                    "session_id": actual_session_id,
                                 }
                                 session.metadata["pending_interaction"] = interaction
                                 if not await session_manager.save_session_metadata(session):
@@ -1215,6 +1277,7 @@ async def analyze_stream(
                                     "actions": interaction_data.get("actions") or ["approve", "reject"],
                                     "promotion": interaction_data["promotion"],
                                     "pending_request": pending_request,
+                                    "session_id": actual_session_id,
                                 }
                                 session.metadata["workspace"] = interaction["promotion"]
                                 session.metadata["pending_interaction"] = interaction
@@ -1286,6 +1349,7 @@ async def analyze_stream(
                                         ),
                                         "actions": ["approve", "reject"],
                                         "promotion": promotion,
+                                        "session_id": actual_session_id,
                                     }
                                     session.metadata["workspace"] = promotion
                                     session.metadata["pending_interaction"] = interaction
@@ -1460,15 +1524,7 @@ async def analyze_stream(
                             event_data = event.get("data") or {}
                             if "error" in event_data:
                                 agent._session_store[actual_session_id]["error_message"] = event_data.get("error", "Unknown error")
-                            if event["type"] == "interrupted":
-                                terminal_content = event_data.get("reason", "用户已暂停本轮分析")
-                            elif event["type"] == "incomplete":
-                                terminal_content = event_data.get(
-                                    "reason",
-                                    "分析任务较复杂，在限定步骤内未完成，是否继续？",
-                                )
-                            else:
-                                terminal_content = event_data.get("error") or event_data.get("message") or "分析失败"
+                            terminal_content = _terminal_display_content(event["type"], event_data)
                             persistence.append_terminal(
                                 session,
                                 display_history=conversation_history,
@@ -1673,10 +1729,8 @@ async def analyze_stream(
                     exc_info=True,
                 )
             finally:
-                # 取消路径下也要补写 stream_closed，避免订阅端悬挂
-                await _await_cancellation_resistant(
-                    _finish_detached_run(gen, detached_stream, stream_id)
-                )
+                # 生成器必须留在本任务的 Context 里关闭；stream.close 仍需抗取消。
+                await _finish_detached_run(gen, detached_stream, stream_id)
 
         asyncio.create_task(_execute_run())
         logger.info(

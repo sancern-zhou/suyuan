@@ -48,6 +48,22 @@ async def runtime_auth_config(
     return JSONResponse(payload, headers={"Cache-Control": "no-store"})
 
 
+@router.get("/auth/current-user")
+async def current_user_profile(
+    user: CurrentUser = Depends(require_current_user),
+):
+    """Expose the platform-resolved identity so the browser can adopt it."""
+    return {
+        "id": user.id,
+        "userName": user.username,
+        "name": user.display_name,
+        "roleCodes": list(user.role_codes),
+        "isAdmin": user.is_admin,
+        "sysCode": user.sys_code,
+        "authSource": user.auth_source,
+    }
+
+
 @router.post("/auth/ws-ticket")
 async def issue_ws_ticket(
     user: CurrentUser = Depends(require_current_user),

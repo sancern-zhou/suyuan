@@ -110,7 +110,7 @@ class KnowledgeQAWorkflow(WorkflowTool):
 
     name = "knowledge_qa_workflow"
     description = (
-        "固定执行本地召回、重排、分块和文档元数据预取，并并发获取最多2条网页短摘要；"
+        "固定执行本地召回、重排、分块和文档元数据预取；"
         "只返回证据，不生成答案，由主Agent决定是否重检索、读邻近块或完整原文。"
     )
     version = "1.0.0"
@@ -268,17 +268,20 @@ class KnowledgeQAWorkflow(WorkflowTool):
             })
 
             # 构建数据：只返回检索结果，不生成回答
+            reading_requirement = {
+                "applies_to": "严肃知识问答、标准条款解释、计算方法、表格/公式解读、跨章节总结",
+                "required_action": "先判断当前chunk是否足以支持答案；仅在证据不足、结果冲突、需要跨章节总结或用户明确要求全文时，按document_read_targets调用knowledge_document_reader读取相邻chunks或all_chunks。",
+                "content_format": "sources.content 为紧凑摘要（单块≤1200字符，content_truncated=true 表示已截断）；整包完整可读，不会整体截断。需要更多上下文时按 document_read_targets 定点精读。",
+                "do_not_answer_from_chunks_only": False,
+            }
+            if web_evidence:
+                # 仅在确实拿到网页摘要时才提示其定位；无外网项目不该出现网络来源语义。
+                reading_requirement["web_evidence_role"] = "网页摘要仅作补充线索，优先使用本地知识库证据。"
             data = {
                 "query": actual_query,
                 "sources": sources,
                 "document_read_targets": document_read_targets,
-                "reading_requirement": {
-                    "applies_to": "严肃知识问答、标准条款解释、计算方法、表格/公式解读、跨章节总结",
-                    "required_action": "先判断当前chunk是否足以支持答案；仅在证据不足、结果冲突、需要跨章节总结或用户明确要求全文时，按document_read_targets调用knowledge_document_reader读取相邻chunks或all_chunks。",
-                    "content_format": "sources.content 为紧凑摘要（单块≤1200字符，content_truncated=true 表示已截断）；整包完整可读，不会整体截断。需要更多上下文时按 document_read_targets 定点精读。",
-                    "do_not_answer_from_chunks_only": False,
-                    "web_evidence_role": "网页摘要仅作补充线索，优先使用本地知识库证据。"
-                },
+                "reading_requirement": reading_requirement,
                 "total_retrieved": len(documents),
                 "retrieval_metadata": retrieval_metadata,
                 "web_evidence": web_evidence,
@@ -323,6 +326,17 @@ class KnowledgeQAWorkflow(WorkflowTool):
                 summary=f"知识检索失败: {str(e)}"
             )
 
+    def _description(self) -> str:
+        """工具路由描述；无外网项目不再宣称会获取网页摘要。"""
+        from app.agent.prompts.project_prompt import project_web_tools_disabled
+
+        local_scope = "固定执行本地召回、重排、分块和文档元数据预取；"
+        if project_web_tools_disabled():
+            head = local_scope + "本部署无外网检索，只返回本地知识库证据；"
+        else:
+            head = local_scope + "并发获取最多2条网页短摘要；"
+        return head + "只返回证据，不生成答案，由主Agent决定是否重检索、读邻近块或完整原文。"
+
     def get_function_schema(self) -> Dict[str, Any]:
         """
         生成OpenAI Function Schema
@@ -332,7 +346,7 @@ class KnowledgeQAWorkflow(WorkflowTool):
         """
         return {
             "name": self.name,
-            "description": self.description,
+            "description": self._description(),
             "parameters": {
                 "type": "object",
                 "properties": {

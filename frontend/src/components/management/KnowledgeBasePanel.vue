@@ -9,7 +9,7 @@
 
     <div v-if="!kbStore.currentKb" class="kb-content">
       <!-- 共享知识库 -->
-      <div class="kb-section">
+      <div v-if="showSharedKnowledge" class="kb-section">
         <div class="kb-section-title">共享知识库</div>
         <div
           v-for="kb in kbStore.sharedKbs"
@@ -111,7 +111,6 @@
             <div class="option-group" v-if="kbUploadOptions.chunking_strategy === 'llm'">
               <label>LLM模式</label>
               <select v-model="kbUploadOptions.llm_mode">
-                <option value="local">本地千问3（快速，25K字符阈值）</option>
                 <option value="online">线上API（长文档，60K字符阈值）</option>
               </select>
             </div>
@@ -211,7 +210,10 @@
 <script setup>
 import { ref } from 'vue'
 import { useKnowledgeBaseStore } from '@/stores/knowledgeBaseStore'
+import { projectConfig } from '@/config/projectConfig'
 import KnowledgeGraphTab from './knowledge-base/KnowledgeGraphTab.vue'
+
+const showSharedKnowledge = projectConfig.isFeatureEnabled('sharedKnowledgeBase', true)
 
 const kbStore = useKnowledgeBaseStore()
 const activeTab = ref('documents')

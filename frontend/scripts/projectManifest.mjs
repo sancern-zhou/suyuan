@@ -163,6 +163,12 @@ export function loadProjectBuildConfig({ projectId, repoRoot }) {
     frontend: {
       theme: manifest.frontend?.theme ?? 'default',
       brandName: manifest.frontend?.brand_name ?? '风清气智',
+      // 助手浮窗人设名与默认模型档位：项目级部署决策，缺省回落共享默认值。
+      assistantName: manifest.frontend?.assistant_name ?? null,
+      defaultModelTier: manifest.frontend?.default_model_tier ?? null,
+      // 同源平台登录页：配置后未登录/平台 token 失效时跳回平台登录，
+      // 溯源不再展示内建登录页；缺省为空，保持内建登录页。
+      platformLoginUrl: manifest.frontend?.platform_login_url ?? null,
       features: manifest.frontend?.features ?? {},
       agentModes,
       defaultAgentMode,

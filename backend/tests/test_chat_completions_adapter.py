@@ -2,6 +2,7 @@ import pytest
 
 from app.services.chat_completions_adapter import (
     ChatCompletionsStreamAdapter,
+    EmptyCompletionError,
     ToolCallArgumentsError,
     convert_anthropic_messages_to_chat,
     convert_anthropic_tools_to_chat,
@@ -503,3 +504,161 @@ def test_stream_adapter_raises_when_tool_call_arguments_remain_malformed_at_fini
 
     assert exc_info.value.tool_name == "create_business_chart"
     assert exc_info.value.tool_call_id == "call_bad"
+
+
+def _feed_single_tool_call(adapter, *, name: str, arguments: str) -> None:
+    adapter.feed_chunk(
+        {
+            "choices": [
+                {
+                    "delta": {
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": "call_salvage",
+                                "type": "function",
+                                "function": {"name": name, "arguments": arguments},
+                            }
+                        ]
+                    },
+                    "finish_reason": "tool_calls",
+                }
+            ]
+        }
+    )
+
+
+def test_stream_adapter_salvages_raw_control_chars_in_tool_arguments():
+    """字符串字面量内的裸换行不再报废整轮流式响应（r3 版 DAG 编排事故类）。
+
+    模型流式输出超长工具参数时偶尔漏转义换行；JSON 源文本中裸控制字符
+    任何位置都非法，替换为空格后 token 间空白语义不变、字符串内容轻微
+    改写——两者都优于整次调用报废。
+    """
+    adapter = ChatCompletionsStreamAdapter(model="glm-4.7")
+    raw = '{"workflow": {"workflow_id": "r4", "nodes": [' \
+          '{"task_id": "a", "goal": "第一行\n第二行"}]}, "max_concurrency": 4}'
+    assert "\n" in raw  # 裸换行确实在参数串里
+
+    _feed_single_tool_call(adapter, name="run_agent_workflow", arguments=raw)
+    events = adapter.finish()
+
+    tool_use = [
+        event for event in events
+        if event.get("type") == "content_block_start"
+        and event["data"]["block"].get("type") == "tool_use"
+    ]
+    assert tool_use, "抢救成功必须产出 tool_use 块"
+    parsed = tool_use[0]["data"]["block"]["input"]
+    assert parsed["workflow"]["workflow_id"] == "r4"
+    assert parsed["workflow"]["nodes"][0]["goal"] == "第一行 第二行"
+
+
+def test_stream_adapter_keeps_escaped_newlines_untouched():
+    """合法的 \\n 转义序列不参与抢救，内容保持原样。"""
+    adapter = ChatCompletionsStreamAdapter(model="glm-4.7")
+    raw = '{"goal": "第一行\\n第二行"}'
+
+    _feed_single_tool_call(adapter, name="run_agent_workflow", arguments=raw)
+    events = adapter.finish()
+
+    tool_use = [
+        event for event in events
+        if event.get("type") == "content_block_start"
+        and event["data"]["block"].get("type") == "tool_use"
+    ]
+    assert tool_use[0]["data"]["block"]["input"]["goal"] == "第一行\n第二行"
+
+
+def test_tool_call_arguments_error_message_is_truncated():
+    """畸形参数全文不再整体进报错信息（曾把上万字 DAG 全文打进日志与反馈）。"""
+    raw = '{"goal": "' + "超长" * 5000 + '"'
+
+    with pytest.raises(ToolCallArgumentsError) as exc_info:
+        from app.services.chat_completions_adapter import _parse_arguments
+
+        _parse_arguments(raw, tool_name="run_agent_workflow")
+
+    assert len(str(exc_info.value)) < 2500
+    assert len(exc_info.value.raw) > 2000  # raw 属性保留全文供调试
+
+
+def test_stream_adapter_raises_on_empty_stream_instead_of_completing_blank():
+    """上游只回 role/空 delta 就收流时必须抛错，而不是产出空回答。
+
+    2026-11-13 事故：23 个工具 + 46k prompt tokens 时网关在 tool_call 参数
+    中途截断流，adapter 静默丢弃残缺参数，planner 看到零内容块，最终以空
+    回答 complete。
+    """
+    adapter = ChatCompletionsStreamAdapter(model="MDDEEPSEEK")
+
+    adapter.feed_chunk({"choices": [{"delta": {"role": "assistant", "content": ""}}]})
+    adapter.feed_chunk({"choices": [{"delta": {}}]})
+    adapter.feed_chunk({"choices": [{"delta": {}}]})
+
+    with pytest.raises(EmptyCompletionError):
+        adapter.finish()
+
+
+def test_stream_adapter_raises_on_truncated_tool_arguments_at_finish():
+    """参数被截断且无 finish_reason 时也必须抛错，不能静默丢弃该 tool_call。"""
+    adapter = ChatCompletionsStreamAdapter(model="MDDEEPSEEK")
+
+    adapter.feed_chunk(
+        {
+            "choices": [
+                {
+                    "delta": {
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": "call_cut",
+                                "function": {
+                                    "name": "execute_echarts_python",
+                                    "arguments": '{"code": "',
+                                },
+                            }
+                        ]
+                    }
+                }
+            ]
+        }
+    )
+
+    with pytest.raises(ToolCallArgumentsError) as exc_info:
+        adapter.finish()
+
+    # 无 finish_reason 收流即上游掐流，必须是可自愈的 truncated，而非畸形 JSON。
+    assert exc_info.value.truncated is True
+
+
+def test_stream_adapter_marks_malformed_arguments_without_truncation():
+    """有 finish_reason 的畸形参数是模型自身问题，不应被标为可自愈截断。"""
+    adapter = ChatCompletionsStreamAdapter(model="MDDEEPSEEK")
+
+    adapter.feed_chunk(
+        {
+            "choices": [
+                {
+                    "delta": {
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": "call_bad",
+                                "function": {
+                                    "name": "execute_python",
+                                    "arguments": '{"code": ',
+                                },
+                            }
+                        ]
+                    }
+                }
+            ]
+        }
+    )
+    adapter.feed_chunk({"choices": [{"delta": {}, "finish_reason": "tool_calls"}]})
+
+    with pytest.raises(ToolCallArgumentsError) as exc_info:
+        adapter.finish()
+
+    assert exc_info.value.truncated is False

@@ -68,7 +68,8 @@ def test_station_and_city_submodes_split_tool_whitelists():
     assert "query_airdata_platform" in city
     assert "xuchang_station_catalog" not in city
     assert {"query_xcai_city_history", "execute_sql_query", "query_airdata_platform"} <= city
-    assert "query_national_city_air_quality" in city
+    # 【暂时下线 2026-10-27】国家城市发布数据查询不对 Agent 暴露
+    assert "query_national_city_air_quality" not in city
     assert "get_weather_data" not in station | city
 
     for mode in ("query_monitoring_station", "query_monitoring_city"):
@@ -103,12 +104,13 @@ def test_query_submodes_registered_in_contract():
 
 
 def test_query_submode_default_iteration_budgets():
-    assert _resolve_child_max_iterations("query_monitoring", None) == 4
-    assert _resolve_child_max_iterations("query_monitoring_station", None) == 4
-    assert _resolve_child_max_iterations("query_monitoring_city", None) == 4
-    assert _resolve_child_max_iterations("query_forecast", None) == 4
+    # 无步数上限模式：默认 None（不限，靠上下文压缩续跑）；显式传值原样生效、不再钳到 120
+    assert _resolve_child_max_iterations("query_monitoring", None) is None
+    assert _resolve_child_max_iterations("query_monitoring_station", None) is None
+    assert _resolve_child_max_iterations("query_monitoring_city", None) is None
+    assert _resolve_child_max_iterations("query_forecast", None) is None
     assert _resolve_child_max_iterations("query_monitoring", 50) == 50
-    assert _resolve_child_max_iterations("query_monitoring", 500) == 120
+    assert _resolve_child_max_iterations("query_monitoring", 500) == 500
 
 
 def test_station_and_city_prompts_declare_table_level_boundary():

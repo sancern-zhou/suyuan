@@ -65,6 +65,23 @@ _EXECUTION_LOCKS: weakref.WeakValueDictionary[tuple[int, str], asyncio.Lock] = w
 _MAX_CAPTURE_BYTES = 256 * 1024
 
 
+def _python_success_summary(output: str, stdout_bytes: int) -> "tuple[str, str]":
+    """成功结果的 (summary, stdout 别名)。
+
+    stdout 内容回填进 summary，避免模型只见"执行完成"却找不到输出在哪里，
+    被迫反复重跑打印充当探针；别名上限 2000 字符，完整输出仍在 data.output。
+    """
+    alias = output[:2000] if output else ""
+    if alias:
+        summary = (
+            f"✅ 执行成功（exit=0），stdout {stdout_bytes} 字符，"
+            f"完整输出在 data.output：{alias[:200]}"
+        )
+    else:
+        summary = "✅ 执行成功（exit=0），无 stdout 输出"
+    return summary, alias
+
+
 def _execution_lock_for(context) -> Optional[asyncio.Lock]:
     """Serialize executions sharing a session's writable artifact namespace."""
     if context is None:
@@ -110,6 +127,10 @@ class ExecutePythonTool(LLMTool):
                 "不得将自行写入或推断得到的中间数据路径传给后续工具。"
                 "生成 Excel、Word、PDF 等交付文件时必须先调用 artifact_path(filename) 获取输出路径，"
                 "再保存到该路径；工具会自动归档并返回真实 file_path。"
+                "生成或修改 PPTX/DOCX/XLSX 交付文件前必须先 view_skill 对应技能"
+                "（pptx_authoring / docx_authoring / xlsx_authoring，"
+                "或 read_file backend/docs/skills/ 下同名 .md）获取设计规范，"
+                "并用 validate_pptx（PPTX）/ validate_office（DOCX/XLSX）验收通过后才算交付。"
                 "数据/图表/报告三份规范手册位于 backend/app/tools/utility/ 下的 execute_python_data_manual.md、"
                 "execute_python_chart_manual.md、execute_python_report_manual.md；"
                 "配备 read_file 的模式在首次执行某类任务前必须先用 read_file 阅读对应手册（数据处理→data、绘图→chart、正式报告→report），不得凭记忆套用规范或限值；"
@@ -464,7 +485,9 @@ class ExecutePythonTool(LLMTool):
             if docx_postprocess:
                 result["data"]["docx_postprocess"] = docx_postprocess
 
-            # ✅ 处理办公文件：生成 PDF 预览（与 Office 工具统一格式）
+            # 办公产物：标记首个 office 文件为主文档；仅对无 Web 原生渲染器的格式
+            # 生成 PDF 预览派生——docx/xlsx 前端原生渲染（docx-editor / SheetJS），
+            # 不再走 soffice 转换（偶发挂死/超时是预览不稳定的主因之一）。
             office_extensions = {'.docx', '.xlsx', '.pptx', '.pdf', '.doc', '.xls', '.ppt'}
             office_files = [f for f in final_files if Path(f).suffix.lower() in office_extensions]
 
@@ -474,7 +497,8 @@ class ExecutePythonTool(LLMTool):
                 office_suffix = Path(office_file).suffix.lower()
                 result["data"]["file_path"] = office_file
                 result["data"]["file_name"] = Path(office_file).name
-                if office_suffix != ".pdf":
+                if office_suffix in {".ppt", ".pptx", ".doc"}:
+                    # ppt/pptx 页图渲染与旧版 .doc 二进制仍需 PDF 预览派生
                     try:
                         from app.services.pdf_converter import pdf_converter
                         pdf_preview = await pdf_converter.convert_to_pdf(office_file)
@@ -745,8 +769,10 @@ class ExecutePythonTool(LLMTool):
                     result["summary"] = f"✅ 工具已执行完成，ECharts图表生成成功：{len(visuals)} 个"
 
             from app.tools.resource_declarations import (
+                allocate_image_visual_ids,
                 data_file_resource,
                 generated_file_products,
+                generated_image_visuals,
                 resources_for_visuals,
             )
 
@@ -807,10 +833,22 @@ class ExecutePythonTool(LLMTool):
             ):
                 preview_paths[primary_file_path] = pdf_preview["pdf_path"]
 
+            # 图片产物统一视觉身份：声明带 metadata.visual_id，visuals 进
+            # 别名契约（executor 自动绑 [[chart:chart_N]] 短标记），与
+            # save_chart 路径共享同一条可内联引用链路。
+            image_visual_ids = allocate_image_visual_ids(generic_files)
             result["resources"] = generated_file_products(
                 generic_files,
                 tool_name=self.name,
                 preview_paths=preview_paths,
+                image_visual_ids=image_visual_ids,
+            )
+            result.setdefault("visuals", []).extend(
+                generated_image_visuals(
+                    generic_files,
+                    image_visual_ids,
+                    existing_visuals=result.get("visuals"),
+                )
             )
             result["resources"].extend(report_package_resources)
             result["resources"].extend(
@@ -818,8 +856,17 @@ class ExecutePythonTool(LLMTool):
                 for file_path in python_data_paths
             )
             if not self.enable_echarts_visuals:
+                # 仅 save_chart/base64 路径的 visuals 需要补发 chart-spec/chart-image
+                # 资源；generated_file 图片的身份已写入 primary 图片资源声明。
+                preexisting_visuals = [
+                    visual
+                    for visual in result.get("visuals", [])
+                    if isinstance(visual, dict)
+                    and isinstance(visual.get("meta"), dict)
+                    and visual["meta"].get("generator") != "generated_file"
+                ]
                 result["resources"].extend(
-                    resources_for_visuals(result.get("visuals", []), tool_name=self.name)
+                    resources_for_visuals(preexisting_visuals, tool_name=self.name)
                 )
             # Resource declarations above deliberately retain absolute host paths.
             # Only after they are complete do we expose the canonical Agent-facing
@@ -908,6 +955,9 @@ class ExecutePythonTool(LLMTool):
                     stderr=stderr_file,
                     cwd=working_dir,
                     start_new_session=True,
+                    # Windows 无 bwrap 的 --unsetenv/--setenv，改为在启动时
+                    # 直接传入净化环境（Linux 上 None 表示继承后由沙箱净化）。
+                    env=self._windows_sandbox_env(working_dir) if os.name == "nt" else None,
                 )
                 cgroup_path, cgroup_diagnostics = self._attach_cgroup(process.pid)
                 logger.info(
@@ -988,12 +1038,15 @@ class ExecutePythonTool(LLMTool):
                     "summary": error_info["summary"]
                 }
 
+            summary, stdout_alias = _python_success_summary(output, stdout_bytes)
+
             return {
                 "status": "success",
                 "success": True,
+                "stdout": stdout_alias,
                 "data": {"output": output, "declared_data_file_paths": declared_data_paths,
                          "execution": diagnostics},
-                "summary": "✅ 工具已执行完成，计算任务已完成",
+                "summary": summary,
                 **({"data_shapes": data_shapes} if data_shapes else {}),
             }
 
@@ -1059,6 +1112,12 @@ class ExecutePythonTool(LLMTool):
         沙箱不可见项目根目录、宿主机 home、Docker socket 和网络；
         仅会话数据目录可写，其他显式输入文件只读。
         """
+        # Windows 没有 Linux namespace 沙箱，bwrap 永远不可用；与 bash 工具
+        # 的 nt 分支一致退化为直接执行（_build_windows_subprocess_command），
+        # Linux 上维持 fail-closed 沙箱不变。
+        if os.name == "nt":
+            return self._build_windows_subprocess_command(working_dir=working_dir)
+
         bwrap = shutil.which("bwrap")
         prlimit = shutil.which("prlimit")
         if not bwrap or not prlimit:
@@ -1087,7 +1146,7 @@ class ExecutePythonTool(LLMTool):
             f"--as={self._sandbox_address_space_limit()}",
             "--fsize=104857600",
             "--nofile=256",
-            "--nproc=128",
+            "--nproc=" + str(self._sandbox_process_limit()),
             "--core=0",
             "--",
             bwrap,
@@ -1377,6 +1436,110 @@ class ExecutePythonTool(LLMTool):
         return command, sync_dirs, relative_input_mounts
 
     @staticmethod
+    def _build_windows_subprocess_command(
+        *, working_dir: str
+    ) -> Tuple[List[str], List[Tuple[Path, Path, set[str]]], List[Path]]:
+        """Windows 兜底执行命令（无 Bubblewrap，与 bash 工具的 nt 分支一致）。
+
+        只保留跨平台可用的隔离手段：一次性临时 cwd、净化环境变量
+        （_windows_sandbox_env）、输出文件承接与超时终止进程。
+        挂载/暂存/回发布逻辑不适用：会话输出与图表由注入代码直接
+        写入真实持久化路径，无需沙箱发布。
+        """
+        # backend_shim 令 `import backend.app` 与 `import app` 等价，
+        # 对应 Linux 沙箱内挂在 backend/backend 的别名包。
+        shim_dir = Path(working_dir) / "backend_shim"
+        shim_init = shim_dir / "backend" / "__init__.py"
+        shim_init.parent.mkdir(parents=True, exist_ok=True)
+        shim_init.write_text(
+            "import sys\n"
+            "\n"
+            "try:\n"
+            "    import app as _app\n"
+            "except Exception:  # pragma: no cover - app always available in practice\n"
+            "    _app = None\n"
+            "if _app is not None:\n"
+            "    sys.modules.setdefault('backend.app', _app)\n"
+            "    sys.modules[__name__].app = _app\n",
+            encoding="utf-8",
+        )
+        return [sys.executable, "script.py"], [], []
+
+    @staticmethod
+    def _windows_sandbox_env(working_dir: str) -> Dict[str, str]:
+        """构建净化后的子进程环境：不继承 Web worker 的 .env 变量与密钥。"""
+        working_path = Path(working_dir)
+        python_env = Path(sys.prefix).resolve()
+        path_entries = [str(python_env)]
+        for relative in (Path("Library") / "bin", Path("Scripts")):
+            candidate = python_env / relative
+            if candidate.is_dir():
+                path_entries.append(str(candidate))
+        inherited_path = os.environ.get("PATH", "")
+        if inherited_path:
+            path_entries.append(inherited_path)
+        mpl_cache = working_path / "mpl_cache"
+        try:
+            mpl_cache.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            mpl_cache = working_path
+        env = {
+            "PATH": os.pathsep.join(entry for entry in path_entries if entry),
+            "SYSTEMROOT": os.environ.get("SYSTEMROOT", r"C:\Windows"),
+            "WINDIR": os.environ.get("WINDIR", r"C:\Windows"),
+            "SYSTEMDRIVE": os.environ.get("SYSTEMDRIVE", "C:"),
+            "COMSPEC": os.environ.get("COMSPEC", r"C:\Windows\System32\cmd.exe"),
+            "PATHEXT": ".COM;.EXE;.BAT;.CMD",
+            "TEMP": str(working_path),
+            "TMP": str(working_path),
+            "HOME": str(working_path),
+            "USERPROFILE": str(working_path),
+            "APPDATA": str(working_path / "appdata" / "roaming"),
+            "LOCALAPPDATA": str(working_path / "appdata" / "local"),
+            "PYTHONPATH": os.pathsep.join([
+                str(working_path / "backend_shim"),
+                str(Path(PROJECT_ROOT) / "backend"),
+            ]),
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "PYTHONUNBUFFERED": "1",
+            # Windows 子进程默认按系统代码页（中文系统为 GBK）写 stdout/stderr，
+            # 而工具侧按 UTF-8 读取；不强制 UTF-8 会让 print 的中文变成 U+FFFD
+            # 乱码（ECharts option 从 stdout 解析，整张图中文字都会损坏）。
+            # PYTHONUTF8 同时让 open() 默认编码与 Linux 沙箱一致。
+            "PYTHONIOENCODING": "utf-8",
+            "PYTHONUTF8": "1",
+            "MPLBACKEND": "Agg",
+            "MPLCONFIGDIR": str(mpl_cache),
+            "XDG_CACHE_HOME": str(working_path / "cache"),
+            "NO_COLOR": "1",
+        }
+        # 企业内网自签 CA 可能经由这两个变量下发，透传以保住 HTTPS 出网。
+        for name in ("SSL_CERT_FILE", "SSL_CERT_DIR"):
+            value = os.environ.get(name)
+            if value:
+                env[name] = value
+        return env
+
+    @staticmethod
+    def _sandbox_process_limit() -> int:
+        """Sandbox RLIMIT_NPROC; env-overridable.
+
+        RLIMIT_NPROC 统计的是同一真实 UID 下的全部任务（含线程），不是沙箱
+        自身的进程数。服务账号若已有数千线程（uvicorn/torch 线程池等），
+        128 这种小值会让 bwrap 在 ``unshare`` 阶段直接报
+        ``Creating new namespace failed: Resource temporarily unavailable``。
+        因此默认放宽到 8192，并允许按部署环境用 ``PYTHON_SANDBOX_NPROC``
+        覆盖。
+        """
+        raw = os.getenv("PYTHON_SANDBOX_NPROC", "").strip()
+        if raw:
+            try:
+                return max(64, int(raw))
+            except ValueError:
+                logger.warning("execute_python_sandbox_nproc_invalid", value=raw)
+        return 8192
+
+    @staticmethod
     def _sandbox_address_space_limit() -> int:
         """Sandbox RLIMIT_AS in bytes; env-overridable, 4 GiB default.
 
@@ -1426,6 +1589,11 @@ class ExecutePythonTool(LLMTool):
     @staticmethod
     def _terminate_process_group(process: subprocess.Popen) -> None:
         """终止工具进程及其派生的所有子进程。"""
+        if os.name == "nt":
+            # Windows 没有进程组语义；与 bash 工具的 nt 分支一致终止主进程。
+            if process.poll() is None:
+                process.kill()
+            return
         try:
             os.killpg(process.pid, signal.SIGKILL)
         except ProcessLookupError:
@@ -1510,7 +1678,10 @@ class ExecutePythonTool(LLMTool):
         for root, dirs, files in os.walk(temp_dir):
             if Path(root).resolve() == Path(temp_dir).resolve():
                 # Bubblewrap 的输入副本和会话输出镜像由沙箱发布逻辑管理，
-                # 不得被误认为用户在 cwd 生成的普通文件。
+                # 不得被误认为用户在 cwd 生成的普通文件。backend_shim 与
+                # mpl_cache/cache/appdata 是 Windows 兜底执行在临时 cwd 内
+                # 创建的运行时目录（见 _build_windows_subprocess_command /
+                # _windows_sandbox_env），同样不属于用户产物。
                 dirs[:] = [
                     name
                     for name in dirs
@@ -1520,8 +1691,13 @@ class ExecutePythonTool(LLMTool):
                         "images_output",
                         "_suyuan_assets",
                         "backend_runtime",
+                        "backend_shim",
                         "runtime_logs",
+                        "mpl_cache",
+                        "cache",
+                        "appdata",
                     }
+                    and not name.startswith(".")
                 ]
             # 跳过 __pycache__ 目录
             if '__pycache__' in dirs:
@@ -1680,7 +1856,10 @@ def artifact_path(filename: str) -> str:
             llm_resume["tool_hint"] = (
                 "Generated files have already been published to the unified session resource catalog. "
                 "Do not call publish_session_file and do not construct a sessions/... path. "
-                "Reuse the returned file_path exactly, or use list_session_resources to inspect the resource IDs."
+                "Reuse the returned file_path exactly. "
+                "Generated images and files are delivered to the user automatically as reply outcome cards; "
+                "do NOT wrap their file names or resource IDs in [[chart:...]] placeholders — "
+                "[[chart:...]] is reserved for chart marker lines ([[chart:chart_N]]) returned by chart tools."
             )
         if data_refs:
             llm_resume["file_paths"] = [ref["file_path"] for ref in data_refs]
@@ -3357,7 +3536,9 @@ def merge_excel_with_charts(file_paths, output_path):
                 "流程/架构图使用 call_sub_agent(target_mode='board') 调用画板Agent。"
                 "生成的静态图只在对话正文展示，不进入右侧交互图面板；"
                 "最终答复可用工具返回 summary 中的图表标记（如 [[chart:chart_0]]，逐字符原样复制）将图片放在相应分析旁；"
-                "未提供标记时才用 visuals.id。未指定位置的图片由前端追加到本轮答复末尾。不要自行拼图片 URL 或本地路径。"
+                "未提供标记时才用 visuals.id。工具结果既无标记也无 visuals.id 的普通文件/图片产物，"
+                "禁止编造标记、禁止把文件名或资源 ID 填进 [[chart:...]]，这类产物会自动作为交付卡片出现在答复旁。"
+                "未指定位置的图片由前端追加到本轮答复末尾。不要自行拼图片 URL 或本地路径。"
                 "生成文件会自动归档并发布到会话资源目录；必须复用返回的 file_path，"
                 "不得自行构造资源路径，也不要再调用 publish_session_file；默认超时30秒。"
             ),
@@ -3499,6 +3680,8 @@ class ExecuteEChartsPythonTool(ExecutePythonTool):
                 "首次使用前必须先调用 read_file 阅读 "
                 "backend/app/tools/utility/execute_echarts_python_manual.md。"
                 "使用工具返回的 file_path，代码中通过系统注入的 load_data(file_path) 获取数据。"
+                "code 参数保持精简（约 ≤1500 字符/≤150 行），数据一律走 load_data 读文件，"
+                "禁止内联大段数据；参数过长会被上游截断并返回 tool_arguments_truncated，须压缩后重试。"
                 "每次调用是独立环境；读取输入文件须通过 input_files 声明，代码中的同名列表提供校验后的绝对路径。"
                 "仅输出 ECharts 图表配置：Python 必须使用 print(json.dumps(option, ensure_ascii=False))，"
                 "每行输出一个完整、纯 JSON 的 ECharts option，顶层必须包含 series 数组。"
@@ -3526,6 +3709,7 @@ class ExecuteEChartsPythonTool(ExecutePythonTool):
                         "type": "string",
                         "description": (
                             "要执行的 Python 代码。使用 load_data(file_path) 读取会话数据文件。"
+                            "保持精简（约 ≤1500 字符/≤150 行），禁止内联大段数据；"
                             "必须在 stdout 中逐行 print 纯 JSON ECharts option；"
                             "不要打印 CHART_1:、Markdown、自然语言说明或本地路径作为图表协议。"
                         )

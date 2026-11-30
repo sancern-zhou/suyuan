@@ -11,8 +11,6 @@ from fastapi.responses import JSONResponse
 import structlog
 import uvicorn
 
-from app.api.social_account_routes import router as social_account_router
-from app.api.social_account_routes import set_channel_manager_override
 from app.api.fetcher_worker_routes import router as fetcher_worker_router
 from app.api.scheduled_task_routes import router as scheduled_task_router
 from app.api.social_broadcast_worker_routes import router as social_broadcast_worker_router
@@ -43,8 +41,6 @@ def create_social_worker_api_app(
     """Create the internal worker API app bound to the worker's runtime state."""
     app = FastAPI(title="Social Worker Internal API", docs_url=None, redoc_url=None)
 
-    set_channel_manager_override(getattr(worker_state, "channel_manager", None))
-
     @app.middleware("http")
     async def require_internal_token(request: Request, call_next):
         if request.url.path == "/internal/social/broadcast" and not internal_token:
@@ -52,6 +48,8 @@ def create_social_worker_api_app(
                 {"detail": "Social worker token is not configured"},
                 status_code=503,
             )
+        if request.url.path == "/health":
+            return await call_next(request)
         if internal_token and request.headers.get("x-social-worker-token") != internal_token:
             return JSONResponse({"detail": "Forbidden"}, status_code=403)
         identity_path = (
@@ -60,6 +58,8 @@ def create_social_worker_api_app(
             or request.url.path.startswith("/api/scheduled-tasks/")
             or request.url.path == "/api/social/accounts"
             or request.url.path.startswith("/api/social/accounts/")
+            or request.url.path == "/api/fetchers"
+            or request.url.path.startswith("/api/fetchers/")
         )
         identity_envelope = (
             request.headers.get(INTERNAL_USER_HEADER) if identity_path else None
@@ -82,7 +82,10 @@ def create_social_worker_api_app(
                 )
         return await call_next(request)
 
-    app.include_router(social_account_router)
+    @app.get("/health")
+    def health() -> dict:
+        return {"status": "ok"}
+
     app.include_router(fetcher_worker_router)
     app.include_router(scheduled_task_router)
     app.include_router(social_broadcast_worker_router)
@@ -102,6 +105,10 @@ async def start_social_worker_api_service(app) -> None:
         port=settings.social_worker_internal_port,
         log_level=settings.log_level.lower(),
         access_log=False,
+        # 本端口只服务本机 web 进程的 IPC 调用，客户端的 X-Forwarded-For /
+        # X-Real-IP 必须被忽略；否则 web->nginx 透传的转发头会把
+        # request.client 改写成终端用户 IP，触发身份传递校验 503。
+        proxy_headers=False,
     )
     server = uvicorn.Server(config)
     task = asyncio.create_task(server.serve())

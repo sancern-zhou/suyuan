@@ -32,13 +32,13 @@ def test_default_project_loads_legacy_module():
     assert context.manifest.knowledge.collections == []
 
 
-def test_jiangxi_project_disables_data_fetchers():
+def test_jiangxi_project_enables_fetchers_with_explicit_allowlist():
     context = load_project_context("jiangxi", repo_root=REPO_ROOT)
 
     assert context.manifest.frontend.brand_name == "江西省噪声智能分析平台"
     assert context.manifest.frontend.agent_modes == [
         "query",
-        "assistant",
+        "knowledge",
         "expert",
         "report",
     ]
@@ -48,22 +48,78 @@ def test_jiangxi_project_disables_data_fetchers():
         == "智能问数生图智能体"
     )
     assert context.manifest.frontend.agent_platform_layout == "environment-grid"
-    assert context.manifest.backend.fetchers_enabled is False
+    assert context.manifest.backend.fetchers_enabled is True
+    # 江西只注册显式声明的抓取器（任务人工反馈学习 + 周报/月报证据包），不继承全量注册
+    assert context.manifest.backend.fetchers == [
+        "task_review_feedback",
+        "jiangxi_noise_weekly_evidence_fetcher",
+        "jiangxi_noise_monthly_evidence_fetcher",
+    ]
     assert context.manifest.backend.gis_tools_enabled is False
+    assert context.manifest.backend.data_source_map_enabled is False
+    assert context.manifest.backend.air_quality_standard_transition is False
     assert context.manifest.backend.mode_prompt_files == {
-        "assistant": "projects/jiangxi/prompts/knowledge_qa.md",
-        "query": "projects/jiangxi/prompts/query.md"
+        "knowledge": "projects/jiangxi/prompts/knowledge_qa.md",
+        "query": "projects/jiangxi/prompts/query.md",
+        "expert": "projects/jiangxi/prompts/expert.md",
+        "report": "projects/jiangxi/prompts/report.md",
+        "noise_query_monitoring": "projects/jiangxi/prompts/internal/noise_query_monitoring.md",
+        "noise_query_evaluation": "projects/jiangxi/prompts/internal/noise_query_evaluation.md",
+        "noise_expert_analysis": "projects/jiangxi/prompts/internal/noise_expert_analysis.md",
     }
+    assert (
+        context.manifest.backend.report_final_review_prompt_file
+        == "projects/jiangxi/prompts/report_final_review.md"
+    )
+    # 江西项目首个启用私有技能目录：周报/月报技能与共享技能库叠加检索
+    assert context.manifest.backend.skills_dir == "projects/jiangxi/skills"
+    assert context.manifest.scheduled_tasks == [
+        "task_jiangxi_noise_weekly_report",
+        "task_jiangxi_noise_monthly_report",
+    ]
     assert context.manifest.backend.tools == [
         "get_jiangxi_noise_data",
+        "get_jiangxi_noise_statistics",
+        "get_jiangxi_noise_trends",
+        "get_jiangxi_noise_events",
+        "get_jiangxi_noise_runtime_status",
+        "get_jiangxi_noise_directory",
+        "get_jiangxi_noise_alarm_analysis",
+        "get_jiangxi_noise_compliance",
+        "search_jiangxi_noise_apis",
+        "describe_jiangxi_noise_api",
+        "call_jiangxi_noise_api",
     ]
-    assert context.manifest.backend.agent_mode_tools["assistant"] == [
+    assert context.manifest.backend.agent_mode_tools["knowledge"] == [
         "knowledge_qa_workflow",
-        "web_search",
+        "knowledge_document_reader",
+        "knowledge_graph_query",
+        "read_session_resource",
+        "read_file",
         "publish_session_file",
+        "edit_file",
     ]
-    for mode in ("query", "expert", "report", "chart"):
+    # 江西部署无外网访问：联网类工具全模式禁用（共享白名单不受影响）
+    assert context.manifest.backend.disabled_tools == [
+        "web_search",
+        "web_fetch",
+        "browser",
+    ]
+    for mode in ("query", "expert", "chart"):
         assert "get_jiangxi_noise_data" in context.manifest.backend.agent_mode_tools[mode]
+    # 2026-11-17 report 收敛为整合者：业务取数下沉到问数子节点，父模式不再持有
+    # 噪声取数工具，只保留核算、图表、报告包与 DAG 委派
+    assert "run_agent_workflow" in context.manifest.backend.agent_mode_tools["report"]
+    assert not set(context.manifest.backend.agent_mode_tools["report"]) & {
+        "get_jiangxi_noise_data",
+        "get_jiangxi_noise_statistics",
+        "get_jiangxi_noise_trends",
+        "get_jiangxi_noise_events",
+        "get_jiangxi_noise_alarm_analysis",
+        "get_jiangxi_noise_compliance",
+        "execute_postgres_sql_query",
+        "search_jiangxi_noise_apis",
+    }
 
 
 def test_xuchang_project_composes_shared_and_customer_modules():
@@ -200,3 +256,34 @@ def test_missing_dependency_fails_closed(tmp_path: Path):
 def test_unsafe_project_identifier_is_rejected(project_id: str, tmp_path: Path):
     with pytest.raises(ProjectConfigError, match="invalid project identifier"):
         load_project_context(project_id, repo_root=tmp_path)
+
+
+def test_manifest_parse_cache_is_not_mutated_by_callers(tmp_path: Path):
+    (tmp_path / "projects" / "demo").mkdir(parents=True)
+    manifest_path = tmp_path / "projects" / "demo" / "project.yaml"
+    manifest_path.write_text("schema_version: 1\nproject: demo\nmodules: []\n", encoding="utf-8")
+
+    first = load_project_context("demo", repo_root=tmp_path)
+    first.manifest.backend.tools.append("mutated_tool")
+    first.manifest.frontend.brand_name = "mutated"
+
+    second = load_project_context("demo", repo_root=tmp_path)
+
+    assert second.manifest.backend.tools == []
+    assert second.manifest.frontend.brand_name == "风清气智"
+
+
+def test_manifest_parse_cache_picks_up_content_changes(tmp_path: Path):
+    (tmp_path / "projects" / "demo").mkdir(parents=True)
+    manifest_path = tmp_path / "projects" / "demo" / "project.yaml"
+    manifest_path.write_text("schema_version: 1\nproject: demo\nmodules: []\n", encoding="utf-8")
+    load_project_context("demo", repo_root=tmp_path)
+
+    manifest_path.write_text(
+        "schema_version: 1\nproject: demo\nmodules: []\nbackend:\n  tools: [new_tool]\n",
+        encoding="utf-8",
+    )
+
+    reloaded = load_project_context("demo", repo_root=tmp_path)
+
+    assert reloaded.manifest.backend.tools == ["new_tool"]

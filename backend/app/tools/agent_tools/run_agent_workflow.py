@@ -15,44 +15,59 @@ import structlog
 from app.agent.workflow.protocol import strip_embedded_json_blocks
 from app.agent.workflow.resource_handoff import result_resource_declarations
 from app.agent.workflow.target_mode_contract import build_target_mode_contract, target_mode_values
+from app.agent.workflow import route_decisions
 from app.agent.workflow.coordinator import WorkflowCoordinator, WorkflowNodeSpec
 from app.agent.workflow.delegation import delegation_error
-from app.agent.workflow.resource_contract import ResourceContractError
+from app.agent.workflow.quota_resume import schedule_quota_resume
 from app.tools.base.tool_interface import LLMTool, ToolCategory
 
 
 logger = structlog.get_logger(__name__)
 
-RESOURCE_CONTRACT_PROPERTIES = {
-    "kind": {"type": "string"}, "format": {"type": "string"},
-    "fields": {"type": "array", "items": {"type": "string"}},
-    "units": {"type": "object", "additionalProperties": {"type": "string"}},
-    "granularity": {"type": "string"}, "scope": {"type": "object"},
-    "time_range": {"type": "object", "properties": {"start": {"type": "string"}, "end": {"type": "string"}}, "required": ["start", "end"]},
-    "required": {"type": "boolean", "description": "默认 true；false 表示不兼容时允许缺少此资源，但仍明确交付缺口。"},
-}
-
-# 报告 DAG 专家节点集合：这些模式必须提供 task_contract 并受交付物粒度校验
-EXPERT_NODE_MODES = frozenset({"expert_meteorology", "expert_analysis"})
-MAX_EXPERT_NODE_DELIVERABLES = 3
 # 报告父 Agent 只允许层级化问数与领域专家节点，禁止子节点越权成稿或再次编排；
 # 综合问数 query_monitoring 不再兜底：层级不明确由报告 Agent 先向用户确认。
 REPORT_NODE_ALLOWED_MODES = frozenset({
     "query_monitoring_station",
     "query_monitoring_city",
     "query_forecast",
+    "query_component",
     "expert_meteorology",
     "expert_analysis",
+    "expert_component",
 })
 
-_DEFAULT_EXPERT_NODE_LIMITS = {
-    "expert_meteorology": {"max_iterations": 15, "timeout_seconds": 300},
-    "expert_analysis": {"max_iterations": 20, "timeout_seconds": 360},
-    "expert": {"max_iterations": 30, "timeout_seconds": 480},
-    # 固定问数流程由运行时约束为最多四轮；墙钟 600s 容纳慢查询与重试。
-    "query_monitoring_station": {"max_iterations": 4, "timeout_seconds": 600},
-    "query_monitoring_city": {"max_iterations": 4, "timeout_seconds": 600},
-    "query_forecast": {"max_iterations": 4, "timeout_seconds": 600},
+
+def report_parent_policy():
+    """报告父模式的项目策略；项目未声明 agent_workflow_parents.report 时为 None。"""
+    from app.agent.workflow.project_policy import parent_policy
+
+    return parent_policy("report")
+
+_FIXED_QUERY_NODE_MODES = frozenset({
+    "query_monitoring",
+    "query_monitoring_station",
+    "query_monitoring_city",
+    "query_forecast",
+    "query_component",
+})
+
+# 节点墙钟超时的系统默认表（编排不再输入 timeout_seconds）：专家分析类 900s
+# （2026-11-05 上调；跨节点数据分析实测 8–12 分钟，清远 10 月溯源
+# expert_meteorology 493s、expert_analysis 705s 成功，旧默认 300/360s 会在
+# 分析中途取消子代理），固定问数流程 600s 容纳慢查询与重试。
+# 项目声明的 timeout cap 在 prepare_node 二次收口。
+# 迭代步数全链路不设默认上限（靠上下文压缩续跑 + 无进展熔断）。
+_DEFAULT_EXPERT_NODE_TIMEOUTS = {
+    "expert_meteorology": {"timeout_seconds": 900},
+    "expert_analysis": {"timeout_seconds": 900},
+    "expert_component": {"timeout_seconds": 900},
+    "expert": {"timeout_seconds": 900},
+    # 固定问数流程墙钟 600s 容纳慢查询与重试。
+    "query_monitoring": {"timeout_seconds": 600},
+    "query_monitoring_station": {"timeout_seconds": 600},
+    "query_monitoring_city": {"timeout_seconds": 600},
+    "query_forecast": {"timeout_seconds": 600},
+    "query_component": {"timeout_seconds": 600},
 }
 
 
@@ -65,63 +80,58 @@ WORKFLOW_DAG_EXAMPLE = (
     '"dependencies": ["station-data", "weather-data"]}]}, "max_concurrency": 4}'
 )
 
+# 编排方法论（领域拆分、并行/合并判据、预算调优）迁入项目技能，按需加载；
+# 技能不存在（其他部署）时降级为不引用，描述中的硬约束自足。
+_ORCHESTRATION_SKILL_ID = "agent-workflow-orchestration"
+
+
+def _orchestration_skill_hint() -> str:
+    try:
+        from app.agent.selection_context import load_skill_selection
+
+        load_skill_selection(_ORCHESTRATION_SKILL_ID)
+    except Exception:  # noqa: BLE001
+        return ""
+    return (
+        f"首次编排前先 view_skill('{_ORCHESTRATION_SKILL_ID}') 查看编排细则"
+        "（领域拆分、并行/合并判据、图表随节点产出、预算调优），本描述只保留硬约束。\n"
+    )
+
 WORKFLOW_SCHEMA_DESCRIPTION = (
     "提交一个有向无环 Agent 工作流（DAG）：节点可并行执行，只有依赖节点成功后才会执行下游节点；"
-    "适合问数、专家研判、多源数据分析和分阶段报告任务。query 父模式可用站点/城市/预报取数节点；"
-    "expert 父模式还可用气象/常规分析专家节点；精简子节点不再次编排。编排完全由你自主决定：按分析问题规划节点数量、"
-    "每个节点的 target_mode 与 goal；无依赖的数据/分析节点并行执行，需要上游产物或结论的节点用 "
-    "dependencies 表达，不靠文字约定顺序。每个节点必须有唯一 task_id、target_mode、goal，"
-    "goal 写清时间范围、区域、指标口径和预期输出；把无依赖的取数拆成独立节点以并行执行。"
+    "适合问数、专家研判、多源数据分析和分阶段报告任务。编排由你自主决定：按分析问题规划节点数量、"
+    "每个节点的 target_mode 与 goal；无依赖节点并行，需要上游产物或结论的节点用 dependencies 表达。"
+    "每个节点必须有唯一 task_id、target_mode、goal。goal 只写目标与分工：回答什么问题、时间范围、区域、粒度（按市/按站）；"
+    "不定义字段、统计口径与交付形态——字段与口径由子代理按其数据源与工具决定，交付由子代理按其提示词契约自行给出（一段结论说明文字亦可）；"
+    "全 DAG 通用的规范标准与历史教训不逐节点复写——统一成图标准子 Agent 作图工具手册已内置，"
+    "数据缺口由子代理经 data_gaps 如实上报，上一轮失败信息由重试上下文携带，不靠 goal 复读。"
     "节点可用可选 phase 字段打用户可读的阶段名（如'取数与质检'/'气象分箱研判'/'整合成稿'），"
-    "同阶段节点共用一个名字，面板按阶段分组展示故事线；用业务语言命名，不用编排术语。"
-    "领域拆分建议：监测历史取数按层级拆分——站点小时/日与站点目录拆 query_monitoring_station，"
-    "城市口径与全国对比拆 query_monitoring_city；层级混合拆成站点+城市两个节点，"
-    "层级不明确先向用户确认口径，禁止用 query_monitoring 兜底；"
-    "气象实况/预报与空气质量预报数据拆 query_forecast，与监测节点可并行；"
-    "气象条件、输送通道、静稳/边界层形势拆 expert_meteorology；浓度特征、超标统计、"
-    "组分解读、成因研判拆 expert_analysis；交叉归因由你自己整合（整合阶段禁止重新取数）。"
-    "报告编排禁止综合问数（query / query_monitoring）子节点：监测历史按层级拆 query_monitoring_station（站点）或 "
-    "query_monitoring_city（城市），层级不明确先向用户确认口径；气象与预报用 query_forecast；"
-    "综合 expert 也不对报告 DAG 暴露。"
-    "**问数节点轮次硬约束**：固定工作流由运行时控制为最多 4 轮且失败项最多补查一次；"
-    "任务书必须写清时间范围、区域与指标口径，取数策略由子节点按阶段提示执行，不要在任务书里教写 SQL。"
-    "**交付物粒度硬约束**：每个节点承载 2~3 项强耦合必交物（最多 5 项）；"
-    "一个专家节点只能回答一个分析问题；计算结果、对应图表和证据摘要可以算同一问题的交付物。"
-    "**同域多节点并行是默认模式**——同一领域的多个独立子分析拆成多个同 mode 节点"
-    "（如 3 个 expert_analysis 分别做相关性/超标统计/时空对比，task_id 不同即可），"
-    "不要把独立子分析合并进单一节点：并行节点总耗时 ≈ 最慢节点，合并则全部串行相加。"
-    "**合并判据**：共享同一份输入文件不是合并理由（各分支可各自 load_data，重复读取是秒级成本）；"
-    "只有必须共享同一份中间计算状态（同一样本集/同一对齐表）才能保持可比时才合并。"
-    "样本一致性用任务书统一过滤口径解决；有依赖的子分析用 dependencies 表达（如归因节点依赖分段节点）。"
-    "**⚠️ 图表随节点并行产出**：报告需要的分析图表（分箱图、相关性热力图、时序对比等）"
-    "必须在对应子节点的 goal/task_contract 中明确要求，由子 Agent 在分析的同时一并生成；"
-    "子节点交付的图表文件会在上游产物清单中回传，父 Agent 只做复用与排版，"
-    "禁止在 DAG 完成后再由父 Agent 重新绘制分析图表——那是串行追加的整段时间。"
-    "DAG 禁止 query、expert、report 主模式子节点；当前父 Agent 是唯一整合与成稿者。"
-    "工具返回每个节点的紧凑 result_envelope（status/summary/findings/evidence/data_gaps）与血缘清单："
-    "findings 是报告取数来源，其中的数值可直接引用；"
-    "各节点完整结果已落盘并在 full_results.path；assistant 助手通过 read_session_resource 读取已登记资源，"
-    "或用 manage_assistant_runs 读取委派结果；其他有文件权限的模式可用 read_file 一次整读，"
-    "禁止分页反复读同一文件。"
-    "据此判断覆盖范围与缺口并整合结论，不要对子节点过程做重复全量复核。"
-    "专家子节点（expert_meteorology/expert_analysis）必须提供 task_contract（protocol_version=workflow.v1、"
-    "task_type=expert_analysis、question、decision_context、scope、required_evidence、deliverables）和 "
-    "result_schema（要求 status、findings、evidence、uncertainties、data_gaps，finding 通过 evidence id 回溯证据）；"
-    "节点可用 max_attempts 设置重试次数（默认 2：重试自动续用子会话、预算扩容 50% 并携带失败原因），"
-    "用 max_iterations 限制子 Agent 推理轮次，"
-    "用 timeout_seconds 设置节点硬超时；聚合、分箱、相关性等含图表的计算密集节点请放宽预算"
-    "（建议计算密集的专家子节点 max_iterations≥25、timeout_seconds≥1200）。"
-    "重试时预算自动放宽：迭代与超时各放大 50%（迭代封顶 120、超时封顶 1 小时），"
-    "专家节点 task_contract.deliverables 最多 3 项；超过 3 项必须拆成多个并行节点。"
-    "因此首试可给紧凑预算，把余量留给重试。"
+    "同阶段节点共用一个名字，面板按阶段分组展示故事线。\n"
+    + _orchestration_skill_hint()
+    + "**硬约束**：固定问数节点失败项最多补查一次；不要教写 SQL。"
+    "环境统计值（均值/分位数/达标率等）由数据源完成计算：优先统计接口，库内有现成统计字段/聚合表时直接读取；"
+    "禁止让子代理经 SQL 工具取原始明细后自行汇总计算统计值——自算必有口径与精度偏差，数据缺口如实上报，不得自行估算补齐。"
+    "一个专家节点只回答一个独立问题，多个问题拆成多个并行节点。"
+    "节点超时与迭代预算由系统按模式默认管理，编排无需配置。"
+    "节点视图 published_charts 列出子代理已产出并发布到本会话的图表（resource_id/label/path）："
+    "聊天答复中用 [[chart:<resource_id>]] 引用即可渲染；成稿作为 create_report_package 的 image assets。"
+    "需要图表的分析节点，在 goal 的分工部分点名图表产出（图表属分工安排，不属于交付形态约束），"
+    "禁止 DAG 完成后由父 Agent 重新绘制分析图表。"
+    "DAG 禁止综合主模式子节点（query/expert/report，可用子模式以委派边界校验为准）；"
+    "当前父 Agent 是唯一整合与成稿者。领域路由由项目编排提示词承载。\n"
+    "goal 写清目标与分工即可，不罗列预期交付清单；result_schema 仅在下游节点需要机器可读消费或 when 条件要引用上游字段时提供，"
+    "纯取数节点不传。子 Agent 可在结果中用可选 data_gaps 声明真实证据缺口。"
+    "需要落盘文件的节点在 result_schema 中声明 deliverables 数组（{path}：子 Agent 提交时回填真实路径，"
+    "运行时只核对文件真实存在，路径无效会被退回修复轮重交）。"
+    "重试自动续用子会话并放宽预算，预算不足不会直接失败。"
     "条件节点用 when 声明 source_task_id（必须是直接依赖）、path（上游结果的点分路径）、op、value；"
     "支持 all/any/not 组合；条件为假会跳过该分支，缺少比较证据会报告失败，不猜测真假。"
     "辅助节点显式 required=false；下游只有 dependency_policy=allow_partial 才能消费部分上游，"
-    "且至少需要一个成功上游。工具返回 partial 时参考 delivery.gaps，交付已有成果并说明缺口；"
-    "不能把缺失数据当作零、编造结论或默认重新取数。关键节点失败仍阻断完整交付。"
-    "input_contracts 按 source_task_id 校验上游资源，output_contract 校验本节点产物；"
-    "可约束 kind/format/fields/units/granularity/time_range/scope。字段尽可能从文件核对，"
-    "单位、粒度、时间覆盖和范围依赖资源 metadata.data_contract；缺失元数据不会自动假定满足要求。"
+    "收到 partial 时按 delivery.gaps 交付已有成果并说明缺口，不能把缺失数据当作零或默认重新取数。\n"
+    "跨节点只传结论与真实文件路径，不内联大数据；文件格式由实际产物决定，不用于推断证据完整性。\n"
+    "工具返回每个节点的紧凑 result_envelope（status/summary/findings/evidence/data_gaps）与血缘清单，"
+    "findings 中的数值可直接引用；各节点完整结果已落盘并在 full_results.path，"
+    "assistant 通过 read_session_resource / manage_assistant_runs 读取，其他有文件权限的模式用 read_file 一次整读。"
     f"示例：{WORKFLOW_DAG_EXAMPLE}\n\n"
     f"{build_target_mode_contract()}"
 )
@@ -238,8 +248,41 @@ def format_upstream_handles(dependency_results: Mapping[str, Any]) -> str:
     )
 
 
+# 上游 findings 传递预算：数据域节点（工单/巡检/告警等）算出的数值必须能到达
+# 下游核验节点，否则核验节点只看到一句 summary 概述，无从引用具体数字。
+_UPSTREAM_FINDINGS_CHARS = 6000
+
+
+def _envelope_findings(node_result: Any, envelope: Mapping[str, Any]) -> list:
+    """取上游节点的 findings（含数值的结论条目）。
+
+    信封直接把 findings 放在顶层，或放在 data.structured_result 下
+    （submit_result 提交后由运行时归位）。两种形状都要认，否则下游节点
+    只拿到 summary 一句概述，看不到上游算出的具体数值。
+    """
+    direct = envelope.get("findings")
+    if isinstance(direct, (list, tuple)):
+        return list(direct)
+    if isinstance(direct, Mapping):
+        return [direct]
+    data = node_result.get("data") if isinstance(node_result, Mapping) else None
+    structured = data.get("structured_result") if isinstance(data, Mapping) else None
+    nested = structured.get("findings") if isinstance(structured, Mapping) else None
+    if isinstance(nested, (list, tuple)):
+        return list(nested)
+    if isinstance(nested, Mapping):
+        return [nested]
+    return []
+
+
 def format_upstream_summaries(dependency_results: Mapping[str, Any]) -> str:
-    """Pass conclusions and evidence references, never raw child tool traces."""
+    """Pass conclusions, findings values and evidence references — never raw child tool traces.
+
+    下游节点（尤其风险核验类）必须能引用上游算出的数值，否则只能看到一句
+    summary 概述。历史上 findings 在这里被整段丢弃，导致核验节点以"资源目录
+    只有清单、没有指标数值"为由交出 verified_facts=0 的空结论——子 Agent 明明
+    算出了数，交付时却找不到可引用的证据。
+    """
     summaries = []
     for task_id, result in (dependency_results or {}).items():
         envelope = _result_envelope(result)
@@ -249,6 +292,7 @@ def format_upstream_summaries(dependency_results: Mapping[str, Any]) -> str:
             "source_task_id": str(task_id),
             "status": envelope.get("status"),
             "summary": str(envelope.get("summary") or "")[:2000],
+            "findings": _cap_findings_for_upstream(_envelope_findings(result, envelope)),
             "evidence": [
                 {key: item.get(key) for key in ("ref_id", "kind", "label", "source_task_id")
                  if item.get(key) is not None}
@@ -256,23 +300,117 @@ def format_upstream_summaries(dependency_results: Mapping[str, Any]) -> str:
                 if isinstance(item, Mapping)
             ],
             "uncertainties": [str(item) for item in envelope.get("uncertainties") or []],
-            "data_gaps": [str(item) for item in envelope.get("data_gaps") or []],
+            "data_gaps": [str(item) for item in (
+                ((envelope.get("outputs") or {}).get("data_gaps") or [])
+                if isinstance(envelope.get("outputs"), Mapping)
+                else (envelope.get("data_gaps") or [])
+            )],
         })
     if not summaries:
         return ""
     return (
         "## 上游节点结论摘要\n"
         "上游资源和文件已通过工作流资源目录导入当前会话，可直接读取；"
-        "以下仅是上游结论和证据索引。不要根据摘要重新查询同一数据源：\n"
+        "以下包含上游结论、已算出的关键数值（findings）与证据索引。"
+        "findings 已给出的数值可直接引用，不要根据摘要重新查询同一数据源；"
+        "findings 未覆盖的维度才算数据缺口：\n"
         + json.dumps(summaries, ensure_ascii=False, default=str)
         + "\n"
     )
+
+
+def _cap_findings_for_upstream(findings: list, limit: int = _UPSTREAM_FINDINGS_CHARS) -> list:
+    """按字节预算裁剪上游 findings，超出时保留前序条目并显式注明截断。"""
+    if not findings:
+        return []
+    kept: list = []
+    used = 0
+    for item in findings:
+        rendered = (
+            json.dumps(item, ensure_ascii=False, default=str)
+            if not isinstance(item, str)
+            else item
+        )
+        if kept and used + len(rendered) > limit:
+            kept.append({
+                "note": (
+                    f"上游 findings 超出传递预算（已保留 {len(kept)}/{len(findings)} 条），"
+                    "剩余条目请按上游产物文件核对"
+                )
+            })
+            break
+        kept.append(item)
+        used += len(rendered) + 1
+    return kept
 
 
 # 父 Agent 紧凑视图预算：findings（数值结论）必须进上下文，其余全文走落盘文件。
 _PARENT_NODE_SUMMARY_CHARS = 2000
 _PARENT_NODE_FINDINGS_CHARS = 4000
 _PARENT_NODE_EVIDENCE_ITEMS = 20
+
+# 工作流返回正文里的节点摘要预算：观察层截断前必须完整可见。
+_NODE_DIGEST_PER_NODE_CHARS = 220
+_NODE_DIGEST_MAX_TOTAL_CHARS = 2600
+_NODE_DIGEST_SUMMARY_CHARS = 900
+
+
+def _node_first_finding_text(envelope: Mapping[str, Any]) -> str:
+    """取节点 compact 视图里第一条含数值的 findings 文本。"""
+    findings = envelope.get("findings") or []
+    if not isinstance(findings, (list, tuple)):
+        return ""
+    for item in findings:
+        if isinstance(item, Mapping):
+            statement = str(item.get("statement") or "").strip()
+            if statement:
+                return statement
+            rendered = json.dumps(item, ensure_ascii=False, default=str)
+            if rendered.strip("{}[]"):
+                return rendered
+        elif str(item or "").strip():
+            return str(item)
+    return ""
+
+
+def _render_node_digest(node_views: Mapping[str, Any]) -> str:
+    """构造父 Agent 直读的节点结论摘要（每节点一行，含首个数值结论）。
+
+    上游节点算出的数值必须随工具结果正文回传：观察层会把 data 截断，
+    正文是父 Agent 无需挖文件就能看到的部分。
+    """
+    lines: list[str] = []
+    used = 0
+    for task_id, view in (node_views or {}).items():
+        if not isinstance(view, Mapping):
+            continue
+        envelope = view.get("result_envelope") if isinstance(view.get("result_envelope"), Mapping) else {}
+        status = view.get("status") or envelope.get("status") or "unknown"
+        text = _node_first_finding_text(envelope) or str(envelope.get("summary") or "").strip()
+        text = text[:_NODE_DIGEST_PER_NODE_CHARS]
+        line = f"- {task_id} [{status}]: {text}" if text else f"- {task_id} [{status}]"
+        if lines and used + len(line) > _NODE_DIGEST_MAX_TOTAL_CHARS:
+            lines.append(f"- （其余 {len(node_views) - len(lines)} 个节点结论见 data.node_results / full_results.path）")
+            break
+        lines.append(line)
+        used += len(line) + 1
+    if not lines:
+        return ""
+    return "## 各节点结论摘要\n" + "\n".join(lines)
+
+
+def _node_digest_one_line(node_views: Mapping[str, Any], *, per_node_chars: int = 70) -> str:
+    """summary 字段用的单行节点结论（各节点首个数值短语，分号连接）。"""
+    parts: list[str] = []
+    for task_id, view in (node_views or {}).items():
+        if not isinstance(view, Mapping):
+            continue
+        envelope = view.get("result_envelope") if isinstance(view.get("result_envelope"), Mapping) else {}
+        text = _node_first_finding_text(envelope) or str(envelope.get("summary") or "").strip()
+        if text:
+            parts.append(f"{task_id}:{text[:per_node_chars]}")
+    return "; ".join(parts)
+
 
 _FENCED_JSON_BLOCK_RE = re.compile(r"```(?:json)?\s*[\s\S]*?```", re.IGNORECASE)
 _SAFE_WORKFLOW_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$")
@@ -283,8 +421,15 @@ def _cap_plain_text(value: Any, limit: int) -> str:
 
 
 def _compact_findings(structured_result: Mapping[str, Any]) -> list:
-    """返回 findings（关键数值结论），超预算时截断并注明完整版位置。"""
+    """返回 findings（关键数值结论），超预算时截断并注明完整版位置。
+
+    findings 有两种交付形状：list（逐条结论）与 dict（按主题分键，如
+    工单域的 order_type_distribution/station_ranking_top20）。dict 形状
+    曾被整段丢弃，父视图与上游下发都拿不到数值。
+    """
     findings = structured_result.get("findings")
+    if isinstance(findings, Mapping):
+        findings = [findings]
     if not isinstance(findings, list):
         return []
     kept: list = []
@@ -328,6 +473,11 @@ def compact_parent_node_result(
         if isinstance(data.get("structured_result"), Mapping)
         else {}
     )
+    # findings 取数源：优先 structured_result，缺失时回退信封顶层——
+    # 数据节点（如工单域）会把 findings 直接交在信封上。
+    findings_source = (
+        structured if structured.get("findings") is not None else envelope
+    )
     metadata = (
         node_result.get("metadata")
         if isinstance(node_result.get("metadata"), Mapping)
@@ -353,13 +503,30 @@ def compact_parent_node_result(
     artifacts_view = []
     for item in (envelope.get("artifacts") or [])[:_PARENT_NODE_EVIDENCE_ITEMS]:
         if isinstance(item, Mapping):
+            # 保留 type/path/description：子信封的图表声明是 {type:"chart",path,...}
+            # 形状，只按 kind/name/url 白名单提取会塌缩成空对象，父侧就"看不见"图了
             artifacts_view.append({
                 key: item.get(key)
-                for key in ("kind", "name", "url", "resource_id")
+                for key in ("kind", "name", "url", "resource_id", "type", "path", "description")
                 if item.get(key) is not None
             })
         elif item:
             artifacts_view.append({"kind": "artifact", "name": str(item)})
+
+    # D7：已发布到父会话的图表资源单独成列（统一资源目录的增量投影）——
+    # 父侧引用（[[chart:<resource_id>]]，finalizer 自动换 visual_id）与
+    # create_report_package 的 image assets 都以此为抓手。
+    published_charts = [
+        {
+            "resource_id": ref.get("resource_id"),
+            "label": ref.get("label"),
+            "path": (ref.get("locator") or {}).get("path"),
+        }
+        for ref in (data.get("resource_refs") or [])
+        if isinstance(ref, Mapping)
+        and str(ref.get("resource_key") or "") == "chart-image"
+        and ref.get("resource_id")
+    ][:10]
 
     return {
         "task_id": task_id,
@@ -371,16 +538,21 @@ def compact_parent_node_result(
         "result_envelope": {
             "status": envelope.get("status"),
             "summary": _cap_plain_text(summary_source, _PARENT_NODE_SUMMARY_CHARS),
-            "findings": _compact_findings(structured),
+            "findings": _compact_findings(findings_source),
             "evidence": evidence_view,
             "uncertainties": [
                 str(item) for item in (envelope.get("uncertainties") or [])[:10]
             ],
             "data_gaps": [
-                str(item) for item in (envelope.get("data_gaps") or [])[:10]
+                str(item) for item in (
+                    ((envelope.get("outputs") or {}).get("data_gaps") or [])
+                    if isinstance(envelope.get("outputs"), Mapping)
+                    else (envelope.get("data_gaps") or [])
+                )[:10]
             ],
             "artifacts": artifacts_view,
         },
+        "published_charts": published_charts,
         "file_paths": [str(p) for p in (data.get("file_paths") or [])[:20]],
         "resource_ids": [
             str(ref.get("resource_id"))
@@ -398,7 +570,8 @@ class RunAgentWorkflowTool(LLMTool):
         schema = deepcopy(super().get_function_schema())
         properties = schema["parameters"]["properties"]
         properties["workflow"]["properties"]["nodes"]["items"]["properties"]["target_mode"]["enum"] = target_mode_values()
-        schema["description"] = WORKFLOW_SCHEMA_DESCRIPTION + "\n当前项目能力契约优先于通用领域拆分建议：\n" + build_target_mode_contract()
+        # WORKFLOW_SCHEMA_DESCRIPTION 已内嵌 target_mode 契约，不再二次拼接。
+        schema["description"] = WORKFLOW_SCHEMA_DESCRIPTION
         return schema
 
     def __init__(self) -> None:
@@ -410,19 +583,30 @@ class RunAgentWorkflowTool(LLMTool):
             function_schema={
                 "name": "run_agent_workflow",
                 "description": WORKFLOW_SCHEMA_DESCRIPTION,
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "run_in_background": {
-                            "type": "boolean",
-                            "description": "助手可转入后台执行并返回 run_id，之后用 manage_assistant_runs 查询、读结果或请求停止。默认等待本次结果。",
-                        },
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "describe_mode": {
+                                "type": "string",
+                                "description": (
+                                    "只读查询，不执行编排：传 'modes' 返回全部可委派子模式一行速查；"
+                                    "传具体模式名返回该模式完整契约（定位/能做/边界/产出/注意）。"
+                                ),
+                            },
+                            "run_in_background": {
+                                "type": "boolean",
+                                "description": (
+                                    "助手模式默认后台执行并返回 run_id。不要反复查询进度："
+                                    "需要等待时用 manage_assistant_runs action=get 传 wait_seconds（如 120）一次阻塞等待；"
+                                    "也可先做其他工作或给出阶段答复，委派完成后系统会自动注入结果。"
+                                    "显式传 false 同步等待本次结果。其他模式传 true 转入进程内后台。"
+                                ),
+                            },
                         "workflow": {
                             "type": "object",
                             "description": (
                                 "完整 DAG 定义：{workflow_id?, version?, nodes:[{task_id, target_mode, goal, context, "
-                                "dependencies, task_contract, result_schema, max_attempts, max_iterations, "
-                                "timeout_seconds}]}. workflow_id 缺省时自动生成。"
+                                "dependencies, task_contract, result_schema, max_attempts}]}. workflow_id 缺省时自动生成。"
                                 "编排由你自主规划；无依赖节点并行，依赖用 dependencies 表达。"
                                 "新建时提供 nodes；补图时只提供 workflow_id，并传 extension。"
                                 "budget 可限制累计 timeout_seconds/max_nodes/max_retries/max_extensions，"
@@ -457,8 +641,6 @@ class RunAgentWorkflowTool(LLMTool):
                                                     "any": {"type": "array", "items": {"type": "object"}}, "not": {"type": "object"},
                                                 },
                                             },
-                                            "input_contracts": {"type": "array", "items": {"type": "object", "properties": {**RESOURCE_CONTRACT_PROPERTIES, "source_task_id": {"type": "string"}}, "required": ["source_task_id"]}},
-                                            "output_contract": {"type": "object", "properties": RESOURCE_CONTRACT_PROPERTIES},
                                             "task_id": {"type": "string"},
                                             "target_mode": {
                                                 "type": "string",
@@ -474,18 +656,6 @@ class RunAgentWorkflowTool(LLMTool):
                                             "phase": {
                                                 "type": "string",
                                                 "description": "可选阶段名（用户可读的业务语言），同阶段节点共用一个名字",
-                                            },
-                                            "max_iterations": {
-                                                "type": "integer",
-                                                "minimum": 1,
-                                                "maximum": 120,
-                                                "description": "子 Agent 最大推理轮次；气象专家建议15，常规分析专家建议20。",
-                                            },
-                                            "timeout_seconds": {
-                                                "type": "number",
-                                                "minimum": 30,
-                                                "maximum": 1800,
-                                                "description": "节点硬超时秒数；到期后取消正在运行的子 Agent 和工具。",
                                             },
                                         },
                                         "required": ["task_id", "target_mode", "goal"],
@@ -520,7 +690,64 @@ class RunAgentWorkflowTool(LLMTool):
             version="1.0.0",
         )
 
+    @staticmethod
+    def _context_mode(context: Optional[Any]) -> str:
+        return str(
+            getattr(context, "runtime_mode", None)
+            or getattr(context, "manual_mode", None)
+            or getattr(getattr(context, "memory_manager", None), "mode", "")
+            or ""
+        )
+
+    def _record_route_decision(self, context: Optional[Any], kwargs: Mapping[str, Any]) -> None:
+        """顶层编排审计（阶段 A）：每次 run_agent_workflow 调用记一行，不按节点重复。
+
+        工作流节点经 call_sub_agent 执行时带 `_workflow_node` 标记，不会重复入账。
+        """
+        workflow = kwargs.get("workflow")
+        nodes = list(workflow.get("nodes") or []) if isinstance(workflow, Mapping) else []
+        target_modes = sorted(
+            {
+                str(node.get("target_mode"))
+                for node in nodes
+                if isinstance(node, Mapping) and node.get("target_mode")
+            }
+        )
+        runtime_metadata = (
+            dict(getattr(context, "runtime_metadata", {}) or {})
+            if context is not None
+            else {}
+        )
+        route_decisions.record_route_decision(
+            session_id=getattr(context, "session_id", None),
+            user_identifier=runtime_metadata.get("user_identifier"),
+            parent_mode=self._context_mode(context),
+            target_modes=target_modes,
+            reason_code=route_decisions.REASON_ASSISTANT_JUDGMENT,
+            reason_values={
+                "workflow_id": str(workflow.get("workflow_id") or "")[:120]
+                if isinstance(workflow, Mapping)
+                else "",
+                "node_count": len(nodes),
+                "extension": bool(kwargs.get("extension")),
+            },
+        )
+
     async def execute(self, context=None, **kwargs):
+        describe_arg = kwargs.get("describe_mode")
+        if isinstance(describe_arg, str) and describe_arg.strip():
+            from app.agent.workflow.target_mode_contract import describe_target_mode
+
+            contract_text = describe_target_mode(describe_arg)
+            return {
+                "status": "success",
+                "success": True,
+                "result": contract_text,
+                "data": {"describe_mode": describe_arg.strip()},
+                "metadata": {"schema_version": "workflow.v1", "generator": "run_agent_workflow"},
+                "summary": "子模式契约查询已返回",
+            }
+        self._record_route_decision(context, kwargs)
         if getattr(context, "runtime_mode", None) == "assistant":
             from app.social.assistant_runs import AssistantRunService
 
@@ -562,6 +789,8 @@ class RunAgentWorkflowTool(LLMTool):
             def normalize(node: Mapping[str, Any]) -> Dict[str, Any]:
                 spec = WorkflowNodeSpec.from_mapping(node)
                 normalized = {**dict(node), **spec.payload, "task_id": spec.task_id}
+                normalized.pop("input_contracts", None)
+                normalized.pop("output_contract", None)
                 # Flatten worker payloads before enforcing policy; a stale nested
                 # schema must not take precedence over the validated definition.
                 normalized.pop("payload", None)
@@ -571,13 +800,15 @@ class RunAgentWorkflowTool(LLMTool):
             for node in [*nodes, *added_nodes]:
                 if not node.get("target_mode") or not node.get("goal"):
                     return self._failure(f"节点 {node.get('task_id') or '<unknown>'} 缺少 target_mode 或 goal")
-                limits = _DEFAULT_EXPERT_NODE_LIMITS.get(str(node.get("target_mode")))
+                # 节点预算由系统管理，编排不再输入：幻觉传入的预算键一律丢弃。
+                # 超时按模式默认表管理（专家 900s、问数 600s，项目声明的 cap 在
+                # prepare_node 二次收口）；迭代步数不注入默认值——未配置即无步数
+                # 上限，靠上下文压缩续跑。
+                node.pop("max_iterations", None)
+                node.pop("timeout_seconds", None)
+                limits = _DEFAULT_EXPERT_NODE_TIMEOUTS.get(str(node.get("target_mode")))
                 if limits:
-                    node.setdefault("max_iterations", limits["max_iterations"])
                     node.setdefault("timeout_seconds", limits["timeout_seconds"])
-                granularity_error = self._validate_expert_node_granularity(node)
-                if granularity_error:
-                    return self._failure(granularity_error)
             # 报告编排只暴露领域取数与专家节点，禁止综合模式或产出型模式越权。
             runtime_mode = str(
                 getattr(context, "runtime_mode", None)
@@ -589,8 +820,26 @@ class RunAgentWorkflowTool(LLMTool):
                 return self._failure("补图的父模式必须与原工作流一致")
             boundary_error = delegation_error(runtime_mode, [str(node.get("target_mode") or "") for node in [*nodes, *added_nodes]])
             if boundary_error:
+                route_decisions.record_route_decision(
+                    session_id=getattr(context, "session_id", None),
+                    user_identifier=(
+                        dict(getattr(context, "runtime_metadata", {}) or {}).get("user_identifier")
+                        if context is not None
+                        else None
+                    ),
+                    parent_mode=runtime_mode,
+                    target_modes=[
+                        str(node.get("target_mode") or "")
+                        for node in [*nodes, *added_nodes]
+                    ],
+                    reason_code=route_decisions.REASON_BOUNDARY_REFUSED,
+                    reason_values={"error": str(boundary_error)[:300]},
+                )
                 return self._failure(boundary_error)
-            if runtime_mode == "report":
+            if runtime_mode == "report" and report_parent_policy() is None:
+                # 项目声明 agent_workflow_parents.report 时，子模式边界由上方
+                # delegation_error 按项目 child_modes 硬限制，不再叠加共享大气清单；
+                # 未声明的项目保持共享层级化问数与领域专家节点约束不变。
                 disallowed_nodes = [
                     str(node.get("task_id") or "<unknown>")
                     for node in [*nodes, *added_nodes]
@@ -599,11 +848,11 @@ class RunAgentWorkflowTool(LLMTool):
                 if disallowed_nodes:
                     return self._failure(
                         "报告 DAG 子节点仅允许 query_monitoring_station / "
-                        "query_monitoring_city / query_forecast / "
-                        "expert_meteorology / expert_analysis；"
+                        "query_monitoring_city / query_forecast / query_component / "
+                        "expert_meteorology / expert_analysis / expert_component；"
                         "监测历史按层级拆 query_monitoring_station（站点）或 query_monitoring_city（城市），"
                         "层级不明确先向用户确认口径，不要使用综合问数 query_monitoring 兜底；"
-                        "气象与预报用 query_forecast，其他模式不得作为报告子节点。"
+                        "气象与预报用 query_forecast，超站组分取数用 query_component，其他模式不得作为报告子节点。"
                         f"越界节点：{', '.join(disallowed_nodes)}"
                     )
             from app.agent.workflow.project_policy import prepare_node, apply_workflow_limits
@@ -627,16 +876,6 @@ class RunAgentWorkflowTool(LLMTool):
             parent_session_id = getattr(context, "session_id", None)
             cache_id = cache_namespace(str(parent_session_id or uuid.uuid4().hex), workflow_id_str)
             completed_results = {} if snapshot else select_reusable_nodes(cache_id, nodes, validate_signatures=True)
-            for cached_node in nodes:
-                task_id = str(cached_node.get("task_id") or "")
-                sources = list(cached_node.get("dependencies") or []) if cached_node.get("input_contracts") else []
-                if cached_node.get("output_contract") is not None:
-                    sources.append(task_id)
-                # A cached descriptor cannot prove that a catalog entry is
-                # still active. These nodes must perform a fresh import/check.
-                if any(handle.get("handle_type") == "session_resource" for source in sources
-                       for handle in collect_result_handles(str(source), completed_results.get(str(source)))):
-                    completed_results.pop(task_id, None)
             if completed_results:
                 logger.info(
                     "workflow_cache_nodes_reused",
@@ -666,18 +905,29 @@ class RunAgentWorkflowTool(LLMTool):
                 input_gaps = coordinator.node_input_gaps.get(node.task_id)
                 if input_gaps:
                     context_text += "\n## 上游证据缺口\n" + json.dumps(input_gaps, ensure_ascii=False) + "\n仅基于成功上游交付带限制的结论；缺失数据不是零，不重新查询缺失来源。\n"
-                if node.input_contracts or node.output_contract is not None:
-                    context_text += "\n## 资源契约\n" + json.dumps({"inputs": list(node.input_contracts), "output": node.output_contract}, ensure_ascii=False) + "\n单位、粒度、范围等必须来自真实数据元信息；不要按预期契约伪造元数据。\n"
                 # 重试续用上次的子会话：失败原因与已交付进度写入上下文
                 retry_session_id = None
                 if retry_context:
                     retry_session_id = str(retry_context.get("session_id") or "") or None
                     previous_error = str(retry_context.get("error") or "")[:300]
-                    if retry_session_id or previous_error:
+                    retry_validation_errors = [
+                        item
+                        for item in (retry_context.get("validation_errors") or [])
+                        if isinstance(item, Mapping)
+                    ][:20]
+                    if retry_session_id or previous_error or retry_validation_errors:
                         context_text += (
                             "\n## 重试说明\n"
                             f"上一轮执行未通过结果校验：{previous_error or '未交付结构化结果'}。\n"
                             "该会话保留了上轮已完成的工作，请在其基础上修正并交付，不要从零重做。\n"
+                        )
+                    if retry_validation_errors:
+                        # 字段级校验明细：只给"未通过"摘要时子 Agent 无法定位
+                        # 修复点，只能盲跑重试；明细与同会话修复轮同源同格式。
+                        context_text += (
+                            "上一轮结构化校验失败明细（逐项修正后重新交付）：\n"
+                            + json.dumps(retry_validation_errors, ensure_ascii=False)
+                            + "\n"
                         )
                     progress = retry_context.get("progress") or {}
                     delivered = progress.get("delivered_files") or []
@@ -686,6 +936,17 @@ class RunAgentWorkflowTool(LLMTool):
                             "上一轮已交付文件（可直接复用，勿重复生成）：\n"
                             + "\n".join(f"- {path}" for path in delivered)
                             + "\n请核对剩余交付物并继续完成。\n"
+                        )
+                    findings = retry_context.get("findings") or []
+                    if findings:
+                        context_text += (
+                            "上一轮已上报的关键发现（已被保留，勿重复上报，直接沿用）：\n"
+                            + "\n".join(
+                                f"- [{item.get('tag') or '发现'}] {item.get('content')}"
+                                for item in findings
+                                if isinstance(item, Mapping) and item.get("content")
+                            )
+                            + "\n"
                         )
                 result = await sub_agent_tool.execute(
                     context=context,
@@ -702,19 +963,19 @@ class RunAgentWorkflowTool(LLMTool):
                     # 成本 ~1 分钟且保住全部已有工作，只要带 result_schema 就值得跑满 2 轮。
                     repair_attempts=2 if payload.get("result_schema") else max(0, min(node.max_attempts - 1, 2)),
                     _force_isolated_session=True,
+                    # 节点执行不记顶层路由审计（见 _record_route_decision）。
+                    _workflow_node=True,
                     _upstream_handles=upstream_handles,
-                    **({"_input_contracts": list(node.input_contracts)} if node.input_contracts else {}),
                     _on_session_started=lambda child_session_id: coordinator.bind_node_session(
                         node.task_id, child_session_id
                     ),
+                    # 升级提问（escalate）：子 Agent 阻塞性问题挂起本节点，
+                    # 记档进 coordinator 快照推给前端；用户作答后原地续跑。
+                    _escalation_observer=coordinator.record_escalation,
+                    # 渐进发现（report_finding）：中间结论实时进 journal/快照，
+                    # 前端实时可见，节点失败后随 salvage 保留。
+                    _finding_observer=coordinator.record_finding,
                 )
-                violations = (result.get("data") or {}).get("resource_contract_violations") if isinstance(result, Mapping) else None
-                if violations:
-                    raise ResourceContractError(violations)
-                warnings = (result.get("data") or {}).get("resource_contract_warnings") if isinstance(result, Mapping) else None
-                if warnings:
-                    current_warnings = coordinator.node_contract_errors.setdefault(node.task_id, [])
-                    current_warnings.extend(item for item in warnings if item not in current_warnings)
                 return result
 
             coordinator = WorkflowCoordinator(
@@ -785,6 +1046,17 @@ class RunAgentWorkflowTool(LLMTool):
                 snapshot["node_results"],
             )
             session_id = getattr(context, "session_id", None) if context is not None else None
+            # 配额暂停 → 到点自动续跑（对齐 ZCode quota-resume）：inline 与
+            # durable 路径都经过这里，挂 Redis 唤醒器，worker 扫描到点投递。
+            quota_pause = snapshot.get("quota_pause") if isinstance(snapshot, Mapping) else None
+            quota_resume_scheduled = False
+            if isinstance(quota_pause, Mapping) and quota_pause.get("reset_at") and session_id:
+                quota_resume_scheduled = await schedule_quota_resume(
+                    session_id,
+                    str(snapshot["workflow_id"]),
+                    float(quota_pause["reset_at"]),
+                    source="run_agent_workflow",
+                )
             full_results = self._write_full_results(session_id, str(snapshot["workflow_id"]), snapshot)
             if full_results and full_results.get("declaration"):
                 resources = [*resources, full_results["declaration"]]
@@ -806,11 +1078,19 @@ class RunAgentWorkflowTool(LLMTool):
                 "status": snapshot["status"],
                 "revision": snapshot.get("revision", 0),
                 "budget_state": snapshot.get("budget_state", {}),
+                "node_usage": snapshot.get("node_usage", {}),
+                "quota_pause": dict(quota_pause) if isinstance(quota_pause, Mapping) else None,
                 "delivery": snapshot.get("delivery", {}),
+                # 渐进发现摘要：失败/被阻断节点的发现优先（envelope 可能缺失），
+                # 供父 Agent 在最终视图组织"抢救到了什么"
+                "node_findings": {
+                    task_id: findings[-5:]
+                    for task_id, findings in (snapshot.get("node_findings") or {}).items()
+                    if findings
+                },
                 "node_statuses": {task_id: node["status"] for task_id, node in snapshot["graph"].items()},
                 "node_decisions": snapshot.get("node_decisions", {}),
                 "node_input_gaps": snapshot.get("node_input_gaps", {}),
-                "node_contract_errors": snapshot.get("node_contract_errors", {}),
                 "node_results": node_views,
                 "node_errors": snapshot["node_errors"],
                 "node_lineage": snapshot["node_lineage"],
@@ -826,19 +1106,62 @@ class RunAgentWorkflowTool(LLMTool):
                     if full_results else None
                 ),
             }
+            salvage = snapshot.get("delivery", {}).get("salvage") or []
+            salvaged_files = sum(len(item.get("delivered_files") or []) for item in salvage)
+            if succeeded:
+                result_message = "工作流已完成"
+            elif isinstance(quota_pause, Mapping) and quota_pause.get("reset_at"):
+                from datetime import datetime as _dt
+
+                reset_text = _dt.fromtimestamp(float(quota_pause["reset_at"])).strftime("%H:%M")
+                result_message = (
+                    f"模型配额已耗尽，工作流已暂停；预计 {reset_text} 配额重置后自动恢复执行"
+                    if quota_resume_scheduled
+                    else f"模型配额已耗尽，工作流已暂停；配额重置后可手动恢复执行"
+                )
+            elif salvaged_files:
+                # 失败抢救优先呈现（对齐 ZCode delivery guidance：先说抢救到了什么）
+                result_message = (
+                    f"部分任务完成；{len(salvage)} 个未成功节点在失败前已交付 "
+                    f"{salvaged_files} 份中间产物（见 delivery.salvage），可先行采用并说明缺口"
+                    if snapshot["status"] == "partial"
+                    else f"工作流未完成；已从失败节点抢救 {salvaged_files} 份中间产物（见 delivery.salvage）"
+                )
+            else:
+                result_message = (
+                    "部分任务完成，可交付已有成果并说明缺口"
+                    if snapshot["status"] == "partial"
+                    else "工作流未完成"
+                )
+            # 节点摘要随 result 正文回传：观察层会把工具结果截断到几 KB，
+            # data.node_results（含 findings 数值）常被截掉，父 Agent 只剩一句
+            # "工作流执行完成"，被迫用 execute_python 分批挖结果文件——历史上
+            # 一次周度风险分析因此多付约 25 次工具调用。摘要直接进正文，
+            # 父 Agent 免挖即得各节点结论。
+            node_digest = _render_node_digest(node_views)
+            if node_digest:
+                result_message = result_message + "\n\n" + node_digest
+            summary_message = (
+                "工作流执行完成" if succeeded
+                else "工作流部分完成，存在证据缺口" if snapshot["status"] == "partial"
+                else "工作流执行失败或被取消"
+            )
+            summary_one_line = _node_digest_one_line(node_views)
+            if summary_one_line:
+                summary_message = f"{summary_message}；节点结论：{summary_one_line}"
             return {
                 "status": "success" if succeeded else snapshot["status"],
                 # A usable partial delivery is a valid tool observation; do not
                 # trigger generic tool-error handling or hide its resources.
                 "success": snapshot["status"] in {"succeeded", "partial"},
-                "result": "工作流已完成" if succeeded else "部分任务完成，可交付已有成果并说明缺口" if snapshot["status"] == "partial" else "工作流未完成",
+                "result": result_message,
                 "data": result_data,
                 "metadata": {
                     "schema_version": "workflow.v1",
                     "generator": "run_agent_workflow",
                     "workflow_id": snapshot["workflow_id"],
                 },
-                "summary": "工作流执行完成" if succeeded else "工作流部分完成，存在证据缺口" if snapshot["status"] == "partial" else "工作流执行失败或被取消",
+                "summary": summary_message[:_NODE_DIGEST_SUMMARY_CHARS],
                 "resources": resources,
             }
         except (TypeError, ValueError, KeyError) as exc:
@@ -936,50 +1259,6 @@ class RunAgentWorkflowTool(LLMTool):
 
         return CallSubAgentTool()
 
-    @staticmethod
-    def _validate_expert_node_granularity(node: Mapping[str, Any]) -> Optional[str]:
-        """Enforce one-question-per-expert-node with a bounded deliverables list.
-
-        提示词约束已被证实不足以阻止集中分配（实测单节点被塞 4-5 个分析问题，
-        研判拖到 25+ 轮）：报告 DAG 内的专家节点必须携带 task_contract.deliverables
-        （1~MAX_EXPERT_NODE_DELIVERABLES 项），缺失即整单拒绝并指导拆分。
-        """
-        mode = str(node.get("target_mode") or "")
-        if mode not in EXPERT_NODE_MODES:
-            return None
-        task_id = str(node.get("task_id") or "<unknown>")
-        contract = node.get("task_contract")
-        if not isinstance(contract, Mapping):
-            return (
-                f"专家节点 {task_id} 缺少 task_contract：每个专家节点必须且只能回答一个分析问题，"
-                f"请在 task_contract 中给出 protocol_version=workflow.v1、question 和 "
-                f"deliverables（1~{MAX_EXPERT_NODE_DELIVERABLES} 项）；"
-                f"若有多个独立分析问题，必须拆成多个并行 {mode} 节点。"
-            )
-        deliverables = contract.get("deliverables")
-        if deliverables is None:
-            return (
-                f"专家节点 {task_id} 的 task_contract 缺少 deliverables："
-                f"必须列出 1~{MAX_EXPERT_NODE_DELIVERABLES} 项交付物以界定该节点回答的单一分析问题；"
-                "多个独立问题请拆成多个并行节点。"
-            )
-        if not isinstance(deliverables, list):
-            return (
-                f"节点 {task_id} 的 task_contract.deliverables 必须是数组；"
-                "每个专家节点只允许描述一个分析问题。"
-            )
-        if len(deliverables) == 0:
-            return (
-                f"节点 {task_id} 的 task_contract.deliverables 为空："
-                f"至少给出 1 项交付物；多个独立问题请拆成多个并行 {mode} 节点。"
-            )
-        if len(deliverables) > MAX_EXPERT_NODE_DELIVERABLES:
-            return (
-                f"节点 {task_id} 包含 {len(deliverables)} 项交付物，"
-                f"超过专家节点上限 {MAX_EXPERT_NODE_DELIVERABLES}；请按独立分析问题拆成多个并行"
-                f" {mode} 节点，并用 dependencies 表达真正的先后关系。"
-            )
-        return None
 
     @staticmethod
     def _persist_parent_snapshot(context: Optional[Any], snapshot: Mapping[str, Any]) -> None:

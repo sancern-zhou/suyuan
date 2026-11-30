@@ -26,10 +26,13 @@ from app.services.llm_failover import (
     get_llm_pool_semaphore,
     mark_provider_cooldown,
     parse_fallback_candidates,
+    reset_provider_failures,
     should_fallback,
     summarize_attempts,
 )
+from app.services.llm_concurrency import llm_request_slot
 from app.services.llm_thinking_policy import reset_request_tier, set_request_tier
+from app.utils.async_cleanup import reset_context_var
 from app.services.chat_completions_adapter import (
     ChatCompletionsStreamAdapter,
     ToolCallArgumentsError,
@@ -37,6 +40,7 @@ from app.services.chat_completions_adapter import (
     convert_anthropic_tools_to_chat,
     convert_chat_response_to_anthropic,
 )
+from app.services.chat_completions_collect import collect_chat_completions_stream
 
 logger = structlog.get_logger()
 
@@ -216,7 +220,7 @@ class LLMService:
             yield
         finally:
             temporary_client = self.anthropic_client
-            _llm_request_state.reset(token)
+            reset_context_var(_llm_request_state, token)
             if temporary_client is not None:
                 self._schedule_anthropic_client_close(temporary_client)
 
@@ -252,7 +256,7 @@ class LLMService:
             yield
         finally:
             temporary_client = self.anthropic_client
-            _llm_request_state.reset(token)
+            reset_context_var(_llm_request_state, token)
             if temporary_client is not None:
                 self._schedule_anthropic_client_close(temporary_client)
 
@@ -271,7 +275,6 @@ class LLMService:
 
         profile = (auto_profile or "").strip().lower()
         profile_config = {
-            "multimodal": getattr(settings, "llm_multimodal_models", "") or "",
         }.get(profile)
         if profile_config and profile_config.strip():
             candidates = [
@@ -321,7 +324,7 @@ class LLMService:
         finally:
             reset_request_tier(tier_token)
             temporary_client = self.anthropic_client
-            _llm_request_state.reset(token)
+            reset_context_var(_llm_request_state, token)
             if temporary_client is not None:
                 self._schedule_anthropic_client_close(temporary_client)
 
@@ -356,7 +359,7 @@ class LLMService:
         try:
             yield
         finally:
-            _llm_opencode_session_id.reset(token)
+            reset_context_var(_llm_opencode_session_id, token)
 
     @contextmanager
     def use_auto_profile(self, auto_profile: Optional[str]):
@@ -384,7 +387,6 @@ class LLMService:
             return
 
         profile_configs = {
-            "multimodal": getattr(settings, "llm_multimodal_models", "") or "",
         }
         profile_config = profile_configs.get(profile)
         if profile_config is None:
@@ -431,7 +433,7 @@ class LLMService:
             yield
         finally:
             temporary_client = self.anthropic_client
-            _llm_request_state.reset(token)
+            reset_context_var(_llm_request_state, token)
             if temporary_client is not None:
                 self._schedule_anthropic_client_close(temporary_client)
 
@@ -1412,7 +1414,10 @@ class LLMService:
             self._schedule_anthropic_client_close(temporary_client)
 
     async def _run_llm_request_with_global_limit(self, operation: str, call):
-        semaphore = get_llm_pool_semaphore(self.provider, self.model)
+        # AIMD 并发治理（对齐 ZCode governor）：per provider/model 桶自适应限流，
+        # 正常退出/异常分别结算为成功/限流/瞬态/永久信号，无需调用方关心。
+        from app.services.llm_concurrency import llm_request_slot
+
         wait_started = time.monotonic()
         logger.debug(
             "llm_pool_concurrency_waiting",
@@ -1420,7 +1425,7 @@ class LLMService:
             model=self.model,
             operation=operation,
         )
-        async with semaphore:
+        async with llm_request_slot(self.provider, self.model):
             logger.debug(
                 "llm_pool_concurrency_acquired",
                 provider=self.provider,
@@ -1467,6 +1472,7 @@ class LLMService:
 
                 try:
                     result = await self._run_llm_request_with_global_limit(operation, call)
+                    reset_provider_failures(self.provider)
                     if attempts:
                         logger.warning(
                             "llm_fallback_candidate_succeeded",
@@ -1953,6 +1959,7 @@ class LLMService:
                             max_tokens=max_tokens,
                         ),
                     )
+                    reset_provider_failures(self.provider)
                     if attempts:
                         logger.warning(
                             "llm_chat_fallback_candidate_succeeded",
@@ -2224,6 +2231,7 @@ class LLMService:
                         "json_response",
                         lambda: self._call_llm_with_json_response_once(prompt, max_retries=max_retries),
                     )
+                    reset_provider_failures(self.provider)
                     if attempts:
                         logger.warning(
                             "llm_json_fallback_candidate_succeeded",
@@ -2910,6 +2918,7 @@ class LLMService:
         if converted_tools:
             payload["tools"] = converted_tools
             payload["tool_choice"] = tool_choice or "auto"
+            payload["parallel_tool_calls"] = True
         if self.provider == "deepseek":
             payload["enable_thinking"] = False
             if stream:
@@ -2940,11 +2949,97 @@ class LLMService:
             )
             if stream:
                 payload["stream_options"] = {"include_usage": True}
+        elif "deepseek" in (self.model or "").lower():
+            # 中转/自建网关常以 openai 兼容协议暴露 DeepSeek（本环境模型名
+            # MDDEEPSEEK...，上游实为 DeepSeek-V4.1-Flash），网关默认开启思考：
+            # 长上下文 + 多工具时推理占满预算，正文为空或流在 tool_call 参数
+            # 中途被截断（2026-11-13 空回答事故）。显式关闭思考后恢复正常。
+            payload["enable_thinking"] = False
+            logger.info(
+                "chat_completions_deepseek_thinking_disabled",
+                provider=self.provider,
+                model=self.model,
+            )
         return payload
 
     @staticmethod
     def _named_tool_choice(tool_name: str) -> Dict[str, Any]:
         return {"type": "function", "function": {"name": tool_name}}
+
+    async def _chat_completions_stream_collect(
+        self,
+        *,
+        messages: List[Dict[str, Any]],
+        tools: Optional[List[Dict[str, Any]]],
+        max_tokens: Optional[int],
+        temperature: float,
+        system: Optional[Any],
+        tool_choice: Optional[Any] = None,
+    ) -> Dict[str, Any]:
+        """流式请求上游后聚合为完整响应（替代非流式 create）。
+
+        网关对「上游 6s 无任何响应字节」直接 504：非流式要等整段生成完成才回
+        首字节，长输出必然超时（小 prompt + max_tokens>=600 即复现）；流式则在
+        prefill 完成后立刻回字节，可正常跑完数十秒的长生成。
+        """
+        url, headers = self._get_request_config()
+        payload = self._build_chat_completions_payload(
+            messages=messages,
+            tools=tools,
+            max_tokens=max_tokens,
+            temperature=temperature,
+            system=system,
+            stream=True,
+            tool_choice=tool_choice,
+        )
+        logger.info(
+            "llm_chat_completions_request",
+            provider=self.provider,
+            model=self.model,
+            api_mode=self.api_mode,
+            messages_count=len(payload["messages"]),
+            has_tools=bool(payload.get("tools")),
+            stream_collect=True,
+        )
+        timeout = self.provider_http_timeout(streaming=True)
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            try:
+                return await collect_chat_completions_stream(
+                    client=client,
+                    url=url,
+                    headers=headers,
+                    payload=payload,
+                    model=self.model,
+                    first_block_timeout=self.first_token_timeout_seconds,
+                )
+            except ToolCallArgumentsError as exc:
+                if not tools or not exc.tool_name:
+                    raise
+                logger.warning(
+                    "llm_chat_completions_tool_arguments_retry",
+                    provider=self.provider,
+                    model=self.model,
+                    tool_name=exc.tool_name,
+                    tool_call_id=exc.tool_call_id,
+                    stream_collect=True,
+                )
+                return await collect_chat_completions_stream(
+                    client=client,
+                    url=url,
+                    headers=headers,
+                    payload=self._build_chat_completions_payload(
+                        messages=messages,
+                        tools=tools,
+                        max_tokens=max_tokens,
+                        temperature=temperature,
+                        system=system,
+                        stream=True,
+                        tool_choice=self._named_tool_choice(exc.tool_name),
+                    ),
+                    model=self.model,
+                    empty_retry=False,
+                    first_block_timeout=self.first_token_timeout_seconds,
+                )
 
     async def _chat_completions_create(
         self,
@@ -2955,6 +3050,15 @@ class LLMService:
         temperature: float,
         system: Optional[Any],
     ) -> Dict[str, Any]:
+        if getattr(settings, "llm_chat_completions_stream_collect", True):
+            return await self._chat_completions_stream_collect(
+                messages=messages,
+                tools=tools,
+                max_tokens=max_tokens,
+                temperature=temperature,
+                system=system,
+            )
+
         url, headers = self._get_request_config()
         payload = self._build_chat_completions_payload(
             messages=messages,
@@ -3030,10 +3134,33 @@ class LLMService:
         )
         adapter = ChatCompletionsStreamAdapter(model=self.model)
         timeout = self.provider_http_timeout(streaming=True)
+        # message_start 必须等首个内容块确认后才下发：上游可能只回 role/空
+        # delta 就收流，此时 adapter.finish() 抛 EmptyCompletionError，调用方
+        # 才能安全换候选重放（已 yield 过 message_start 就不能再重试）。
+        started = False
+        buffered: List[Dict[str, Any]] = []
+        # 上游持续推送空 delta 心跳时，httpx 的 read timeout 永远不会触发
+        # （实测截断前会空转 140s+）。用首个内容块的墙钟看门狗兜住这种情况。
+        first_block_deadline = time.monotonic() + self.first_token_timeout_seconds
+
+        def flush_pending() -> List[Dict[str, Any]]:
+            nonlocal started
+            started = True
+            pending, buffered[:] = list(buffered), []
+            return pending
+
         async with httpx.AsyncClient(timeout=timeout) as client:
             async with client.stream("POST", url, headers=headers, json=payload) as response:
                 response.raise_for_status()
                 async for line in response.aiter_lines():
+                    if not started and time.monotonic() > first_block_deadline:
+                        logger.warning(
+                            "llm_chat_completions_first_block_timeout",
+                            provider=self.provider,
+                            model=self.model,
+                            timeout_seconds=self.first_token_timeout_seconds,
+                        )
+                        break
                     if not line or not line.startswith("data: "):
                         continue
                     data = line[len("data: "):].strip()
@@ -3041,8 +3168,20 @@ class LLMService:
                         break
                     chunk = json.loads(data)
                     for event in adapter.feed_chunk(chunk):
+                        if not started:
+                            buffered.append(event)
+                            if event.get("type") != "message_start":
+                                for pending_event in flush_pending():
+                                    yield pending_event
+                            continue
                         yield event
         for event in adapter.finish():
+            if not started:
+                buffered.append(event)
+                if event.get("type") != "message_start":
+                    for pending_event in flush_pending():
+                        yield pending_event
+                continue
             yield event
 
     @trace_model_call
@@ -3222,8 +3361,10 @@ class LLMService:
 
         except Exception as e:
             # ✅ Reactive Compact：上下文溢出自动恢复
-            # 捕获各 Provider 的上下文过长错误，触发压缩后重试
-            if self._is_context_overflow_error(e):
+            # 捕获各 Provider 的上下文过长错误，触发压缩后重试。
+            # 413（网关级 payload 拒绝）同走此路径：压缩后重试同一 provider，
+            # 而非立即换候选——换 provider 只是绕过本次，压缩才能根治体积问题。
+            if self._is_context_overflow_error(e) or classify_llm_failure(e).reason == "payload_too_large":
                 logger.warning(
                     "context_overflow_detected",
                     provider=self.provider,
@@ -3369,8 +3510,7 @@ class LLMService:
                 try:
                     candidate_emitted = False
                     if self.api_mode == "chat_completions":
-                        semaphore = get_llm_pool_semaphore(self.provider, self.model)
-                        async with semaphore:
+                        async with llm_request_slot(self.provider, self.model):
                             async for event in self._chat_completions_stream(
                                 messages=messages,
                                 tools=tools,
@@ -3380,6 +3520,7 @@ class LLMService:
                             ):
                                 candidate_emitted = True
                                 yield event
+                        reset_provider_failures(self.provider)
                         if attempts:
                             logger.warning(
                                 "llm_streaming_fallback_candidate_succeeded",
@@ -3408,7 +3549,6 @@ class LLMService:
                         messages_count=len(api_params.get("messages", [])),
                         has_tools=bool(api_params.get("tools")),
                     )
-                    semaphore = get_llm_pool_semaphore(self.provider, self.model)
                     pool_wait_started = time.monotonic()
                     logger.info(
                         "llm_pool_concurrency_waiting",
@@ -3416,7 +3556,7 @@ class LLMService:
                         model=self.model,
                         operation="anthropic_stream",
                     )
-                    async with semaphore:
+                    async with llm_request_slot(self.provider, self.model):
                         logger.info(
                             "llm_pool_concurrency_acquired",
                             provider=self.provider,
@@ -3523,6 +3663,7 @@ class LLMService:
                                         "type": "message_stop",
                                         "data": {}
                                     }
+                    reset_provider_failures(self.provider)
                     if attempts:
                         logger.warning(
                             "llm_streaming_fallback_candidate_succeeded",

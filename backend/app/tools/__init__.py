@@ -229,6 +229,10 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
     except ImportError as e:
         logger.warning("tool_import_failed", tool="get_pm25_crustal", error=str(e))
 
+    # 广东超站组分查询二期（species/OFP/recovery/trace）模块本体与注册块
+    # 位于 project/guangdong 的 backend/app/tools/guangdong/component_query/（按项目门控注册）；
+    # 共享 main 上不存在这些模块，不再保留必然 ImportError 的死注册块。
+
     try:
         from app.tools.query.get_nearby_stations.tool import GetNearbyStationsTool
         registry.register(GetNearbyStationsTool(), priority=70)
@@ -251,12 +255,15 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
         except ImportError as e:
             logger.warning("tool_import_failed", tool="get_observed_meteorology", error=str(e))
 
-    try:
-        from app.tools.query.get_jining_regular_stations.tool import GetJiningRegularStationsTool
-        registry.register(GetJiningRegularStationsTool(), priority=31)
-        logger.info("tool_loaded", tool="get_jining_regular_stations")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="get_jining_regular_stations", error=str(e))
+    # 济宁国控站清单属数据工作专用工具，不属于任何部署项目的业务链路，
+    # 按项目声明启用（modules 声明 jining-air-quality 且 backend.tools 列出工具名）。
+    if is_project_tool_enabled(context, "jining-air-quality", "get_jining_regular_stations"):
+        try:
+            from app.tools.query.get_jining_regular_stations.tool import GetJiningRegularStationsTool
+            registry.register(GetJiningRegularStationsTool(), priority=31)
+            logger.info("tool_loaded", tool="get_jining_regular_stations")
+        except ImportError as e:
+            logger.warning("tool_import_failed", tool="get_jining_regular_stations", error=str(e))
 
     if is_project_tool_enabled(context, "legacy", "analyze_city_pollutant_rankings"):
         try:
@@ -266,6 +273,28 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
         except ImportError as e:
             logger.warning("tool_import_failed", tool="analyze_city_pollutant_rankings", error=str(e))
 
+    # 广东省 Suncere API 查询工具（项目专属，默认不注册；
+    # 需要的项目在 manifest 的 modules 中启用 legacy 并在 backend.tools 中声明）
+    gd_suncere_tool_registrations = (
+        ("query_gd_suncere_city_hour", "QueryGDSuncereCityHourTool", 32),
+        ("query_gd_suncere_station_hour_new", "QueryGDSuncereStationHourTool", 33),
+        ("query_gd_suncere_station_day_new", "QueryGDSuncereStationDayTool", 34),
+        ("query_gd_suncere_regional_comparison", "QueryGDSuncereRegionalComparisonTool", 35),
+        ("query_gd_suncere_city_day", "QueryGDSuncereCityDayTool", 36),
+        ("query_gd_suncere_district_day", "QueryGDSuncereDistrictDayTool", 36),
+        ("query_gd_suncere_district_report", "QueryGDSuncereDistrictReportTool", 37),
+        ("query_gd_suncere_report_compare", "QueryGDSuncereReportCompareTool", 38),
+    )
+    gd_legacy_module = "app.tools.query.query_gd_suncere.tool_wrapper"
+    if is_project_tool_enabled(context, "legacy", "query_gd_suncere"):
+        for tool_name, class_name, priority in gd_suncere_tool_registrations:
+            try:
+                module = __import__(gd_legacy_module, fromlist=[class_name])
+                registry.register(getattr(module, class_name)(), priority=priority)
+                logger.info("tool_loaded", tool=tool_name)
+            except ImportError as e:
+                logger.warning("tool_import_failed", tool=tool_name, error=str(e))
+
     # 全国省份/城市空气质量查询工具（GDQFWS参考项目）
     try:
         from app.tools.query.query_national_air_quality.tool_wrapper import QueryNationalProvinceAirQualityTool
@@ -274,12 +303,13 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
     except ImportError as e:
         logger.warning("tool_import_failed", tool="query_national_province_air_quality", error=str(e))
 
-    try:
-        from app.tools.query.query_national_air_quality.tool_wrapper import QueryNationalCityAirQualityTool
-        registry.register(QueryNationalCityAirQualityTool(), priority=47)
-        logger.info("tool_loaded", tool="query_national_city_air_quality")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="query_national_city_air_quality", error=str(e))
+    # 【暂时下线 2026-10-27】国家城市环境空气质量发布数据查询不对 Agent 暴露，恢复时取消注释
+    # try:
+    #     from app.tools.query.query_national_air_quality.tool_wrapper import QueryNationalCityAirQualityTool
+    #     registry.register(QueryNationalCityAirQualityTool(), priority=47)
+    #     logger.info("tool_loaded", tool="query_national_city_air_quality")
+    # except ImportError as e:
+    #     logger.warning("tool_import_failed", tool="query_national_city_air_quality", error=str(e))
 
     try:
         from app.tools.query.get_satellite_data.tool import GetSatelliteDataTool
@@ -353,6 +383,36 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
             "GetJiangxiNoiseDirectoryTool",
             "directory_tool",
             53,
+        ),
+        (
+            "get_jiangxi_noise_alarm_analysis",
+            "GetJiangxiNoiseAlarmAnalysisTool",
+            "alarm_analysis_tool",
+            54,
+        ),
+        (
+            "get_jiangxi_noise_compliance",
+            "GetJiangxiNoiseComplianceTool",
+            "compliance_tool",
+            55,
+        ),
+        (
+            "search_jiangxi_noise_apis",
+            "SearchJiangxiNoiseApisTool",
+            "api_discovery_tool",
+            56,
+        ),
+        (
+            "describe_jiangxi_noise_api",
+            "DescribeJiangxiNoiseApiTool",
+            "api_discovery_tool",
+            57,
+        ),
+        (
+            "call_jiangxi_noise_api",
+            "CallJiangxiNoiseApiTool",
+            "api_discovery_tool",
+            58,
         ),
     )
     for tool_name, class_name, module_name, priority in jiangxi_extra_tools:
@@ -440,19 +500,7 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
     except ImportError as e:
         logger.warning("tool_import_failed", tool="query_xcai_city_history", error=str(e))
 
-    # 通用SQL执行工具
-    try:
-        from app.tools.query.execute_sql_query.tool import ExecuteOpsSQLQueryTool, ExecuteSQLQueryTool, ExecuteTenderSQLQueryTool
-        registry.register(ExecuteSQLQueryTool(project_id=context.manifest.project), priority=47)
-        logger.info("tool_loaded", tool="execute_sql_query")
-        registry.register(ExecuteOpsSQLQueryTool(), priority=47)
-        logger.info("tool_loaded", tool="execute_ops_sql_query")
-        registry.register(ExecuteTenderSQLQueryTool(), priority=47)
-        logger.info("tool_loaded", tool="execute_tender_sql_query")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="execute_sql_query", error=str(e))
-
-    # PostgreSQL/KingbaseES 企业排污许可证查询工具
+    # PostgreSQL/KingbaseES 只读 SQL 查询工具（bigdata_system + sound_data 双库）
     try:
         from app.tools.query.execute_postgres_sql_query.tool import ExecutePostgresSQLQueryTool
         registry.register(ExecutePostgresSQLQueryTool(), priority=47)
@@ -460,13 +508,10 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
     except ImportError as e:
         logger.warning("tool_import_failed", tool="execute_postgres_sql_query", error=str(e))
 
-    # MySQL 采集库长历史数据查询工具（站点/城市小时、逐日、PM2.5 年均值）
-    try:
-        from app.tools.query.execute_crawler_sql_query.tool import ExecuteCrawlerSQLQueryTool
-        registry.register(ExecuteCrawlerSQLQueryTool(), priority=47)
-        logger.info("tool_loaded", tool="execute_crawler_sql_query")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="execute_crawler_sql_query", error=str(e))
+    # MySQL 采集库长历史数据查询工具（execute_crawler_sql_query）属许昌专属：
+    # 模块本体与数据源在 project/xuchang 的 backend/app/tools/xuchang/
+    # execute_crawler_sql_query/，经 backend.tool_options 声明按项目启用；
+    # 共享 main 不注册（其他部署无许昌采集库，注册也查不到数据）。
 
     # 企业运输管控平台 Big_Data SQL Server 查询工具（道闸违规/在线/通行记录）
     try:
@@ -499,6 +544,106 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
         logger.warning("tool_import_failed", tool="ops_audit_tools", error=str(e))
 
     try:
+        from app.tools.analysis.ops_audit_retrospective.tool import (
+            OpsAuditReconcileChecklistTool,
+            OpsAuditRetrospectiveStatsTool,
+        )
+        registry.register(OpsAuditReconcileChecklistTool(), priority=51)
+        logger.info("tool_loaded", tool="ops_audit_reconcile_checklist")
+        registry.register(OpsAuditRetrospectiveStatsTool(), priority=52)
+        logger.info("tool_loaded", tool="ops_audit_retrospective_stats")
+    except ImportError as e:
+        logger.warning("tool_import_failed", tool="ops_audit_retrospective_tools", error=str(e))
+
+    # 广东运维工单数据集 SQL 查询 + 指标语义层（guangdong 分支专属模块，仅 guangdong 项目加载）
+    if getattr(context.manifest, "project", "") == "guangdong":
+        try:
+            from app.tools.query.guangdong_ops_sql_query.tool import ExecuteGuangdongMartSQLTool
+            registry.register(ExecuteGuangdongMartSQLTool(), priority=47)
+            logger.info("tool_loaded", tool="execute_guangdong_mart_sql")
+        except ImportError as e:
+            logger.warning("tool_import_failed", tool="execute_guangdong_mart_sql", error=str(e))
+        try:
+            from app.tools.query.guangdong_cube_metrics.tool import GuangdongQueryMetricsTool
+            registry.register(GuangdongQueryMetricsTool(), priority=47)
+            logger.info("tool_loaded", tool="guangdong_query_metrics")
+        except ImportError as e:
+            logger.warning("tool_import_failed", tool="guangdong_query_metrics", error=str(e))
+
+    # 广东站点目录查询（provider + tool 成对注册进共享站点目录服务，模式同许昌）
+    if is_project_tool_enabled(context, "legacy", "guangdong_station_catalog"):
+        try:
+            from app.services.station_directory import get_station_directory_registry
+            from app.tools.guangdong.station_catalog.provider import (
+                GuangdongStationCatalogProvider,
+            )
+            from app.tools.guangdong.station_catalog.tool import GuangdongStationCatalogTool
+
+            station_provider = GuangdongStationCatalogProvider()
+            get_station_directory_registry().register(
+                station_provider, projects=["guangdong"]
+            )
+            registry.register(
+                GuangdongStationCatalogTool(provider=station_provider), priority=47
+            )
+            logger.info("tool_loaded", tool="guangdong_station_catalog")
+        except (ImportError, KeyError) as e:
+            logger.warning(
+                "tool_import_failed",
+                tool="guangdong_station_catalog",
+                error=str(e),
+            )
+
+    # 广东监测体系站点地理目录（与运维台账/组分体系并列的第三套站点体系，
+    # 复用 station_directory 底座；按名注册，不改写项目的目录绑定）
+    if is_project_tool_enabled(context, "legacy", "monitoring_station_catalog"):
+        try:
+            from app.services.station_directory import get_station_directory_registry
+            from app.tools.guangdong.monitoring_station_catalog.provider import (
+                MonitoringStationCatalogProvider,
+            )
+            from app.tools.guangdong.monitoring_station_catalog.tool import (
+                MonitoringStationCatalogTool,
+            )
+
+            monitoring_provider = MonitoringStationCatalogProvider()
+            get_station_directory_registry().register(monitoring_provider)
+            registry.register(
+                MonitoringStationCatalogTool(provider=monitoring_provider), priority=47
+            )
+            logger.info("tool_loaded", tool="monitoring_station_catalog")
+        except (ImportError, KeyError) as e:
+            logger.warning(
+                "tool_import_failed",
+                tool="monitoring_station_catalog",
+                error=str(e),
+            )
+
+    # 广东组分体系站点地理目录（geo_mappings + 城市归属，服务 query_component）
+    if is_project_tool_enabled(context, "legacy", "component_station_catalog"):
+        try:
+            from app.services.station_directory import get_station_directory_registry
+            from app.tools.guangdong.component_station_catalog.provider import (
+                ComponentStationCatalogProvider,
+            )
+            from app.tools.guangdong.component_station_catalog.tool import (
+                ComponentStationCatalogTool,
+            )
+
+            component_provider = ComponentStationCatalogProvider()
+            get_station_directory_registry().register(component_provider)
+            registry.register(
+                ComponentStationCatalogTool(provider=component_provider), priority=47
+            )
+            logger.info("tool_loaded", tool="component_station_catalog")
+        except (ImportError, KeyError) as e:
+            logger.warning(
+                "tool_import_failed",
+                tool="component_station_catalog",
+                error=str(e),
+            )
+
+    try:
         from app.tools.knowledge.knowledge_graph_query.tool import KnowledgeGraphQueryTool
         registry.register(KnowledgeGraphQueryTool(), priority=51)
         logger.info("tool_loaded", tool="knowledge_graph_query")
@@ -512,12 +657,30 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
     except ImportError as e:
         logger.warning("tool_import_failed", tool="knowledge_graph_build", error=str(e))
 
+    # 城市标准报表工具（直接调用统计查询 API，不本地重算）
     try:
-        from app.tools.query.resolve_station_geo.tool import ResolveStationGeoTool
-        registry.register(ResolveStationGeoTool(), priority=54)
-        logger.info("tool_loaded", tool="resolve_station_geo")
+        from app.tools.query.query_city_standard_report.tool import (
+            QueryCityStandardReportTool,
+            QueryCityStandardYoyReportTool,
+        )
+        registry.register(QueryCityStandardReportTool(), priority=47)
+        registry.register(QueryCityStandardYoyReportTool(), priority=47)
+        logger.info("tool_loaded", tool="query_city_standard_report")
+        logger.info("tool_loaded", tool="query_city_standard_yoy_report")
     except ImportError as e:
-        logger.warning("tool_import_failed", tool="resolve_station_geo", error=str(e))
+        logger.warning("tool_import_failed", tool="query_city_standard_report", error=str(e))
+
+    try:
+        from app.tools.query.query_station_standard_report.tool import (
+            QueryStationStandardReportTool,
+            QueryStationStandardYoyReportTool,
+        )
+        registry.register(QueryStationStandardReportTool(), priority=47)
+        registry.register(QueryStationStandardYoyReportTool(), priority=47)
+        logger.info("tool_loaded", tool="query_station_standard_report")
+        logger.info("tool_loaded", tool="query_station_standard_yoy_report")
+    except ImportError as e:
+        logger.warning("tool_import_failed", tool="query_station_standard_report", error=str(e))
 
     # 5分钟数据查询工具（项目专属，默认不注册）
     if is_project_tool_enabled(context, "legacy", "get_5min_data"):
@@ -877,18 +1040,11 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
         logger.warning("tool_import_failed", tool="validate_pptx", error=str(e))
 
     try:
-        from app.tools.office.ppt_master_tool import CreatePptxWithPptMasterTool
-        registry.register(CreatePptxWithPptMasterTool(), priority=352)
-        logger.info("tool_loaded", tool="create_pptx_with_ppt_master")
+        from app.tools.office.validate_office_tool import ValidateOfficeTool
+        registry.register(ValidateOfficeTool(), priority=351)
+        logger.info("tool_loaded", tool="validate_office")
     except ImportError as e:
-        logger.warning("tool_import_failed", tool="create_pptx_with_ppt_master", error=str(e))
-
-    try:
-        from app.tools.office.editable_ppt.tool import ManageEditablePptTool
-        registry.register(ManageEditablePptTool(), priority=353)
-        logger.info("tool_loaded", tool="manage_editable_ppt")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="manage_editable_ppt", error=str(e))
+        logger.warning("tool_import_failed", tool="validate_office", error=str(e))
 
     try:
         from app.tools.office.wecom_cli import WeComCliTool
@@ -946,6 +1102,82 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
         logger.info("tool_loaded", tool="query_runtime_anomalies")
     except ImportError as e:
         logger.warning("tool_import_failed", tool="query_runtime_anomalies", error=str(e))
+
+    try:
+        from app.tools.runtime_monitor.self_heal import (
+            retry_scheduled_task_tool,
+            trigger_fetcher_tool,
+        )
+        registry.register(
+            retry_scheduled_task_tool,
+            priority=367,
+            metadata={
+                "data_type": "self_heal",
+                "requires_handle": False,
+                "supports_batch": False,
+                "system_managed": True,
+            },
+        )
+        registry.register(
+            trigger_fetcher_tool,
+            priority=367,
+            metadata={
+                "data_type": "self_heal",
+                "requires_handle": False,
+                "supports_batch": False,
+                "system_managed": True,
+            },
+        )
+        logger.info("tool_loaded", tool="retry_scheduled_task")
+        logger.info("tool_loaded", tool="trigger_fetcher")
+    except ImportError as e:
+        logger.warning("tool_import_failed", tool="runtime_monitor_self_heal", error=str(e))
+
+    try:
+        from app.tools.runtime_monitor.report import submit_monitor_report_tool
+        registry.register(
+            submit_monitor_report_tool,
+            priority=368,
+            metadata={
+                "data_type": "monitor_report",
+                "requires_handle": False,
+                "supports_batch": False,
+                "system_managed": True,
+            },
+        )
+        logger.info("tool_loaded", tool="submit_monitor_report")
+    except ImportError as e:
+        logger.warning("tool_import_failed", tool="submit_monitor_report", error=str(e))
+
+    try:
+        from app.tools.runtime_monitor.service_ops import (
+            restart_service_tool,
+            verify_service_health_tool,
+        )
+        registry.register(
+            restart_service_tool,
+            priority=368,
+            metadata={
+                "data_type": "service_ops",
+                "requires_handle": False,
+                "supports_batch": False,
+                "system_managed": True,
+            },
+        )
+        registry.register(
+            verify_service_health_tool,
+            priority=368,
+            metadata={
+                "data_type": "service_ops",
+                "requires_handle": False,
+                "supports_batch": False,
+                "system_managed": True,
+            },
+        )
+        logger.info("tool_loaded", tool="restart_service")
+        logger.info("tool_loaded", tool="verify_service_health")
+    except ImportError as e:
+        logger.warning("tool_import_failed", tool="runtime_monitor_service_ops", error=str(e))
 
     try:
         from app.tools.scheduled_tasks import query_scheduled_task_results_tool
@@ -1051,19 +1283,21 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
     except ImportError as e:
         logger.warning("tool_import_failed", tool="agent_case_library", error=str(e))
 
-    try:
-        from app.tools.social.web_search.tool import WebSearchTool
-        registry.register(WebSearchTool(), priority=375)  # 修复: 705->375
-        logger.info("tool_loaded", tool="web_search")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="web_search", error=str(e))
+    if not is_project_tool_disabled(context, "web_search"):
+        try:
+            from app.tools.social.web_search.tool import WebSearchTool
+            registry.register(WebSearchTool(), priority=375)  # 修复: 705->375
+            logger.info("tool_loaded", tool="web_search")
+        except ImportError as e:
+            logger.warning("tool_import_failed", tool="web_search", error=str(e))
 
-    try:
-        from app.tools.social.web_search.tool import WebFetchTool
-        registry.register(WebFetchTool(), priority=376)  # 修复: 706->376
-        logger.info("tool_loaded", tool="web_fetch")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="web_fetch", error=str(e))
+    if not is_project_tool_disabled(context, "web_fetch"):
+        try:
+            from app.tools.social.web_search.tool import WebFetchTool
+            registry.register(WebFetchTool(), priority=376)  # 修复: 706->376
+            logger.info("tool_loaded", tool="web_fetch")
+        except ImportError as e:
+            logger.warning("tool_import_failed", tool="web_fetch", error=str(e))
 
     # ========================================
     # Social Mode Tools - Background Tasks（后台任务工具）
@@ -1153,18 +1387,19 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
     # Browser Tools（浏览器工具 - Office Assistant Pattern）
     # ========================================
 
-    try:
-        from app.tools.browser.tool import BrowserTool
-        registry.register(BrowserTool(), priority=320)  # 修复: 550->320
-        logger.info("tool_loaded", tool="browser")
-    except (ImportError, ValueError) as e:
-        # 捕获导入错误和 schema 验证错误
-        logger.warning(
-            "tool_registration_failed",
-            tool="browser",
-            error_type=type(e).__name__,
-            error=str(e)
-        )
+    if not is_project_tool_disabled(context, "browser"):
+        try:
+            from app.tools.browser.tool import BrowserTool
+            registry.register(BrowserTool(), priority=320)  # 修复: 550->320
+            logger.info("tool_loaded", tool="browser")
+        except (ImportError, ValueError) as e:
+            # 捕获导入错误和 schema 验证错误
+            logger.warning(
+                "tool_registration_failed",
+                tool="browser",
+                error_type=type(e).__name__,
+                error=str(e)
+            )
 
     # ========================================
     # Agent Tools（Agent间调用工具）
@@ -1199,13 +1434,6 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
     # ========================================
 
     try:
-        from app.tools.workflow.quick_trace_workflow import QuickTraceWorkflow
-        registry.register(QuickTraceWorkflow(), priority=45)
-        logger.info("tool_loaded", tool="quick_trace_workflow")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="quick_trace_workflow", error=str(e))
-
-    try:
         from app.tools.workflow.deep_trace_workflow import DeepTraceWorkflow
         registry.register(DeepTraceWorkflow(), priority=47)
         logger.info("tool_loaded", tool="deep_trace_workflow")
@@ -1226,12 +1454,14 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
     try:
         from app.tools.report.report_package.tool import (
             CreateReportPackageTool,
+            PublishReportTool,
             RenderReportPackageTool,
             ValidateReportPackageTool,
         )
         registry.register(CreateReportPackageTool(), priority=388)
         registry.register(RenderReportPackageTool(), priority=389)
         registry.register(ValidateReportPackageTool(), priority=390)
+        registry.register(PublishReportTool(), priority=391)
         logger.info("tool_loaded", tool="report_package_tools")
     except ImportError as e:
         logger.warning("tool_import_failed", tool="report_package_tools", error=str(e))

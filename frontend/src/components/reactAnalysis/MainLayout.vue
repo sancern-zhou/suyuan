@@ -35,6 +35,7 @@
         :messages="messages"
         :pending-steering-inputs="pendingSteeringInputs"
         :pending-interaction="pendingInteraction"
+        :background-delegation="backgroundDelegation"
         :interaction-resolving="interactionResolving"
         :is-analyzing="isAnalyzing"
         :input-disabled="inputDisabled || conversationReadOnly"
@@ -136,11 +137,6 @@
             @restore-session="$emit('restore-session', $event)"
             @toggle-session-case="$emit('toggle-session-case', $event)"
             @delete-sessions="$emit('delete-sessions', $event)"
-          />
-
-          <SocialPlatformPanel
-            v-else-if="managementPanel === 'social-platform'"
-            @close="$emit('close-management-panel')"
           />
 
           <SharedConversationsPanel
@@ -245,11 +241,11 @@
       >
         <div class="shared-report-tabs">
           <span class="shared-report-title">分析报告</span>
-          <a class="shared-report-open" :href="sharedReportView.url" target="_blank" rel="noopener">新窗口打开</a>
+          <a class="shared-report-open" :href="sharedReportUrl" target="_blank" rel="noopener">新窗口打开</a>
         </div>
         <iframe
           class="shared-report-frame"
-          :src="sharedReportView.url"
+          :src="sharedReportUrl"
           sandbox="allow-scripts allow-forms"
           title="分享的报告"
         />
@@ -276,12 +272,12 @@ import TaskExecutionWorkspace from '@/components/management/TaskExecutionWorkspa
 import SessionHistoryPanel from '@/components/management/SessionHistoryPanel.vue'
 import SharedConversationsPanel from '@/components/management/SharedConversationsPanel.vue'
 import PlatformGuidePanel from '@/components/management/PlatformGuidePanel.vue'
-import SocialPlatformPanel from '@/components/management/SocialPlatformPanel.vue'
 import ToolsManagementPanel from '@/components/management/ToolsManagementPanel.vue'
 import SkillsManagementPanel from '@/components/management/SkillsManagementPanel.vue'
 import QuickPromptsPanel from '@/components/management/QuickPromptsPanel.vue'
 import FileManagerPanel from '@/components/FileManagerPanel.vue'
 import { useAuthStore } from '@/auth/authStore.js'
+import { browserResourceUrl } from '@/services/resourceUrls.js'
 
 const AirQualityForecastView = projectConfig.hasModule('xuchang-air-quality')
   ? defineAsyncComponent(() => import('@/views/AirQualityForecastView.vue'))
@@ -295,6 +291,7 @@ const sharedReportView = ref(null)
 const sharedReportWidth = ref(46)
 const sharedReportDragging = ref(false)
 const sharedReportCollapsed = ref(false)
+const sharedReportUrl = computed(() => browserResourceUrl(sharedReportView.value?.url || ''))
 
 const handleSharedReportOpen = (payload) => {
   sharedReportView.value = payload
@@ -351,6 +348,10 @@ const props = defineProps({
     default: () => []
   },
   pendingInteraction: {
+    type: Object,
+    default: null
+  },
+  backgroundDelegation: {
     type: Object,
     default: null
   },

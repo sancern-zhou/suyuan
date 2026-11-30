@@ -34,7 +34,7 @@ class ReActLoop:
         memory_manager: HybridMemoryManager,
         llm_planner,
         tool_executor,
-        max_iterations: int = 120,
+        max_iterations: Optional[int] = None,
         stream_enabled: bool = True,
         enable_agent_logging: bool = True,
         log_dir: str = "./logs/agent_runs",
@@ -126,6 +126,7 @@ class ReActLoop:
             user_identifier=getattr(self.executor, "user_identifier", None),
             board_context=self.context_builder.board_context if self.current_mode == "board" else None,
             extra_tool_names=self.extra_tool_names,
+            runtime_metadata=getattr(self.executor, "runtime_metadata", None),
         ))
 
         async for event in runtime.run(

@@ -23,6 +23,7 @@ from .models import (
     DocumentStatus, ChunkingStrategy
 )
 from .permissions import KnowledgeBasePermissions
+from .rerank_defaults import default_rerank_mode
 from .storage_scope import get_local_knowledge_scope
 from . import get_vector_store, get_document_processor
 from .file_storage import SmartFileStorage
@@ -192,10 +193,12 @@ class KnowledgeBaseService:
             else self.vector_store
         )
         await scoped_store.create_collection(collection_name, enable_hybrid=True)
-        if not scoped_store._collection_supports_hybrid(collection_name):
+        if not await asyncio.to_thread(scoped_store._collection_supports_hybrid, collection_name):
             raise RuntimeError(f"Failed to create hybrid collection: {collection_name}")
 
         # 创建数据库记录
+        from .remote_embedding import configured_embedding_model_name
+
         kb = KnowledgeBase(
             id=kb_id,
             name=name,
@@ -204,6 +207,7 @@ class KnowledgeBaseService:
             vector_store_scope=storage_scope_enum,
             local_scope=(get_local_knowledge_scope() if storage_scope_enum == KnowledgeBaseStorageScope.LOCAL else None),
             owner_id=owner_id,
+            embedding_model=configured_embedding_model_name(),
             chunking_strategy=strategy_enum,
             chunk_size=chunk_size,
             chunk_overlap=chunk_overlap,
@@ -627,7 +631,7 @@ class KnowledgeBaseService:
         top_k: int = 5,
         score_threshold: float = 0.25,
         filters: Optional[Dict[str, Any]] = None,
-        use_reranker: bool | str = "never",
+        use_reranker: bool | str = "",
         use_hybrid: bool = True,
         alpha: float = 0.7,
         use_graph_retrieval: bool = False,
@@ -710,7 +714,9 @@ class KnowledgeBaseService:
         """兼容旧的 bool 参数，同时支持 auto/always/never。"""
         if isinstance(use_reranker, bool):
             return "always" if use_reranker else "never"
-        mode = str(use_reranker or "never").strip().lower()
+        if not str(use_reranker or "").strip():
+            return default_rerank_mode()
+        mode = str(use_reranker or "").strip().lower()
         aliases = {
             "true": "always",
             "false": "never",
@@ -720,7 +726,7 @@ class KnowledgeBaseService:
             "off": "never",
         }
         mode = aliases.get(mode, mode)
-        return mode if mode in {"auto", "always", "never"} else "never"
+        return mode if mode in {"auto", "always", "never"} else default_rerank_mode()
 
     def _should_rerank(
         self,
@@ -930,42 +936,58 @@ class KnowledgeBaseService:
             )
             docs_map = {doc.id: doc for doc in doc_result.scalars().all()}
 
+            orphaned_doc_ids = sorted(doc_id for doc_id in doc_ids if doc_id not in docs_map)
+            if orphaned_doc_ids:
+                logger.info(
+                    "filtered_orphaned_knowledge_search_results",
+                    orphaned_count=len(orphaned_doc_ids),
+                    sample_document_ids=orphaned_doc_ids[:5],
+                )
+
+            filtered_results = []
             # 为每个结果添加原文档信息
             for r in results:
                 doc_id = r.get("document_id")
                 if not doc_id:
+                    filtered_results.append(r)
                     continue
 
                 doc = docs_map.get(doc_id)
-                if doc:
-                    r["filename"] = r.get("filename") or doc.filename
-                    r.setdefault("metadata", {})
-                    # 检查是否有原文件
-                    has_original_file = bool(
-                        doc.original_file_oid or
-                        (doc.file_storage_type == "local" and doc.file_path)
-                    )
+                if not doc:
+                    continue
 
-                    # 添加原文档信息
-                    r["document"] = {
-                        "id": doc.id,
-                        "filename": doc.filename,
-                        "file_type": doc.file_type,
-                        "file_size": doc.file_size,
-                        "file_storage_type": doc.file_storage_type,
-                        "file_mime_type": doc.file_mime_type,
-                        "has_original_file": has_original_file,
-                        "created_at": doc.created_at.isoformat() if doc.created_at else None,
-                        "processed_at": doc.processed_at.isoformat() if doc.processed_at else None,
-                    }
+                r["filename"] = r.get("filename") or doc.filename
+                r.setdefault("metadata", {})
+                # 检查是否有原文件
+                has_original_file = bool(
+                    doc.original_file_oid or
+                    (doc.file_storage_type == "local" and doc.file_path)
+                )
 
-                    # 如果有原文件，添加知识库ID（用于生成下载链接）
-                    if has_original_file:
-                        kb_info = r.get("knowledge_base", {})
-                        kb_id = kb_info.get("id")
-                        if kb_id:
-                            r["document"]["download_url"] = f"/api/knowledge-base/{kb_id}/documents/{doc_id}/download"
-                            r["document"]["preview_url"] = f"/api/knowledge-base/{kb_id}/documents/{doc_id}/preview"
+                # 添加原文档信息
+                r["document"] = {
+                    "id": doc.id,
+                    "filename": doc.filename,
+                    "file_type": doc.file_type,
+                    "file_size": doc.file_size,
+                    "file_storage_type": doc.file_storage_type,
+                    "file_mime_type": doc.file_mime_type,
+                    "has_original_file": has_original_file,
+                    "created_at": doc.created_at.isoformat() if doc.created_at else None,
+                    "processed_at": doc.processed_at.isoformat() if doc.processed_at else None,
+                }
+
+                # 如果有原文件，添加知识库ID（用于生成下载链接）
+                if has_original_file:
+                    kb_info = r.get("knowledge_base", {})
+                    kb_id = kb_info.get("id")
+                    if kb_id:
+                        r["document"]["download_url"] = f"/api/knowledge-base/{kb_id}/documents/{doc_id}/download"
+                        r["document"]["preview_url"] = f"/api/knowledge-base/{kb_id}/documents/{doc_id}/preview"
+
+                filtered_results.append(r)
+
+            results[:] = filtered_results
 
         except Exception as e:
             logger.warning(

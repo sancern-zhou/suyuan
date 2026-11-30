@@ -30,12 +30,14 @@ from app.agent.selection_context import load_skill_selection
 from app.agent.prompts.tool_registry import get_tools_by_mode
 from app.agent.workflow.capabilities import MEMORY_EDIT_TOOL_NAMES, build_child_capability_policy
 from app.agent.workflow.delegation import is_leaf_mode, delegation_error
+from app.agent.workflow import route_decisions
 
 from app.agent.workflow.resource_handoff import (
     import_workflow_handles,
     result_resource_declarations,
     stored_resource_ref,
 )
+from app.agent.workflow.deliverable_validation import validate_deliverable_entries
 from app.agent.workflow.target_mode_contract import (
     build_target_mode_contract,
     target_mode_values,
@@ -59,6 +61,10 @@ from app.utils.path_config import (
 
 logger = structlog.get_logger()
 
+# 修复轮证据里 execute_python stdout 的保留长度。子 Agent 的计算结论在 stdout，
+# 只回 summary（"执行成功"）等于没给证据，核验类节点会因此交出 verified_facts=0。
+_REPAIR_STDOUT_CHARS = 800
+
 # 获取全局session管理器
 session_manager = get_session_manager()
 
@@ -69,33 +75,19 @@ AgentMode = Literal[
     "expert_meteorology", "expert_analysis", "ops", "board", "ppt", "knowledge",
 ]
 
-_DEFAULT_CHILD_MAX_ITERATIONS = {
-    # 计算密集型专家任务（聚合、分箱、相关性）在 15-20 轮内常常收不完，
-    # 适度放宽；工作流重试还会在此基础上自动扩容（见 coordinator）。
-    "expert_meteorology": 20,
-    "expert_analysis": 28,
-    "expert": 40,
-    # 固定问数工作流由运行时限制为最多四轮。
-    "query_monitoring": 4,
-    "query_monitoring_station": 4,
-    "query_monitoring_city": 4,
-    "query_forecast": 4,
-}
-
-
-def _resolve_child_max_iterations(target_mode: str, requested: Optional[int]) -> int:
-    default = _DEFAULT_CHILD_MAX_ITERATIONS.get(str(target_mode), 120)
+def _resolve_child_max_iterations(target_mode: str, requested: Optional[int]) -> Optional[int]:
+    """子 Agent 迭代预算：默认不设上限（None，对齐 ZCode——靠上下文压缩续跑 +
+    无进展熔断停机）；显式传值按原样生效（≥1，不再钳到 120）。"""
     if requested is None:
-        return default
-    return max(1, min(int(requested), 120))
+        return None
+    return max(1, int(requested))
 
 
 def ensure_structured_delivery_schema(target_mode: str, result_schema):
-    """固定工作流叶子模式默认附加证据结果协议。
+    """固定工作流叶子模式默认获得一个最小结构化交付通道。
 
-    这些模式的 deliver 阶段会把工具清空到只剩 submit_result；不注入
-    result_schema 就等于没有交付通道，子 Agent 只能以文本收尾，数据
-    文件留在子会话里无法结构化回传父 Agent（与 DAG 节点行为对齐）。
+    这些模式的 deliver 阶段会把工具清空到只剩 submit_result；具体业务字段由
+    调用方的 result_schema 决定，不再强制统一专家任务书或证据字段。
     """
     if isinstance(result_schema, dict) and result_schema:
         return result_schema
@@ -103,11 +95,41 @@ def ensure_structured_delivery_schema(target_mode: str, result_schema):
 
     if get_mode_workflow(str(target_mode)) is None:
         return result_schema
-    from copy import deepcopy
+    return {"type": "object", "additionalProperties": True}
 
-    from app.agent.workflow.protocol import EXPERT_ANALYSIS_RESULT_SCHEMA
 
-    return deepcopy(EXPERT_ANALYSIS_RESULT_SCHEMA)
+def build_escalation_tool(workflow_run, effective_task_id, tool_executor, observer):
+    """工作流节点的升级提问工具构造；非工作流上下文返回 None。
+
+    提问记录挂在父会话（用户所在会话）上，resolve API 按它校验归属。
+    预算与超时取 settings（agent_escalation_max_per_node / timeout_seconds）。
+    """
+    if workflow_run is None or observer is None:
+        return None
+    from app.tools.agent_tools.escalate_tool import EscalateTool
+    from config.settings import settings
+
+    parent_session_id = (
+        getattr(getattr(tool_executor, "memory_manager", None), "session_id", None)
+        or getattr(tool_executor, "session_id", None)
+    )
+    return EscalateTool(
+        session_id=parent_session_id,
+        workflow_id=str(workflow_run.task_id),
+        task_id=str(effective_task_id),
+        on_escalation=observer,
+        max_escalations=settings.agent_escalation_max_per_node,
+        timeout_seconds=settings.agent_escalation_timeout_seconds,
+    )
+
+
+def build_finding_tool(effective_task_id, observer):
+    """工作流节点的渐进发现上报工具构造；无观察者返回 None。"""
+    if observer is None:
+        return None
+    from app.tools.agent_tools.report_finding_tool import ReportFindingTool
+
+    return ReportFindingTool(task_id=str(effective_task_id), on_finding=observer)
 
 
 class CallSubAgentTool(LLMTool):
@@ -148,6 +170,13 @@ class CallSubAgentTool(LLMTool):
                         "type": "string",
                         "enum": target_mode_values(),
                         "description": "目标 Agent 模式。能力与工具边界：" + build_target_mode_contract(),
+                    },
+                    "describe_mode": {
+                        "type": "string",
+                        "description": (
+                            "只读查询，不执行委派：传 'modes' 返回全部可委派子模式一行速查；"
+                            "传具体模式名返回该模式完整契约（定位/能做/边界/产出/注意）。"
+                        ),
                     },
                     "profile": {
                         "type": "string",
@@ -216,6 +245,16 @@ class CallSubAgentTool(LLMTool):
                         "type": "object",
                         "description": "结构化任务协议；子Agent必须按其中的范围、问题和交付要求执行。"
                     },
+                    "mandate": {
+                        "type": "object",
+                        "description": "本次委派授权边界（阶段C）；子Agent超出边界的产出视为无效，范围不足时在结果的 scope/data_gaps 中声明限制，不得越界。",
+                        "properties": {
+                            "region": {"type": "string", "description": "地域范围"},
+                            "time_range": {"type": "string", "description": "时间范围与统计口径"},
+                            "metrics": {"type": "string", "description": "指标口径"},
+                            "responsibility": {"type": "string", "description": "职责边界：做什么、不做什么"}
+                        }
+                    },
                     "result_schema": {
                         "type": "object",
                         "description": "子Agent最终结果的JSON Schema子集。提供后会解析并校验结构化结果。"
@@ -230,7 +269,7 @@ class CallSubAgentTool(LLMTool):
                         "type": "integer",
                         "minimum": 1,
                         "maximum": 120,
-                        "description": "本次子 Agent 最大推理轮次；未指定时按专家类型使用较小默认值。",
+                        "description": "本次子 Agent 最大推理轮次；未指定时不设步数上限，靠上下文压缩续跑。",
                     },
                     "workflow_run_id": {
                         "type": "string",
@@ -256,7 +295,12 @@ class CallSubAgentTool(LLMTool):
                     },
                     "run_in_background": {
                         "type": "boolean",
-                        "description": "后台执行并返回任务句柄；助手 assistant 使用 manage_assistant_runs 管理返回的 run_id。"
+                        "description": (
+                            "助手模式默认后台执行并返回 run_id。不要反复查询进度："
+                            "需要等待时用 manage_assistant_runs action=get 传 wait_seconds（如 120）一次阻塞等待；"
+                            "也可先做其他工作或给出阶段答复，委派完成后系统会自动注入结果。"
+                            "显式传 false 同步等待结果。其他模式传 true 转入进程内后台。"
+                        )
                     },
                     "background_task_id": {
                         "type": "string",
@@ -287,6 +331,20 @@ class CallSubAgentTool(LLMTool):
 
     async def execute(self, context: Optional[Any] = None, **kwargs) -> Dict[str, Any]:
         """Run a child Agent, optionally returning a background task handle."""
+        describe_arg = kwargs.get("describe_mode")
+        if isinstance(describe_arg, str) and describe_arg.strip():
+            from app.agent.workflow.target_mode_contract import describe_target_mode
+
+            contract_text = describe_target_mode(describe_arg)
+            return {
+                "status": "success",
+                "success": True,
+                "result": contract_text,
+                "data": {"describe_mode": describe_arg.strip()},
+                "metadata": {"schema_version": "workflow.v1", "generator": "call_sub_agent"},
+                "summary": "子模式契约查询已返回",
+            }
+        self._record_route_decision(context, kwargs)
         if getattr(context, "runtime_mode", None) == "assistant":
             from app.social.assistant_runs import AssistantRunService, managed_delegation
 
@@ -362,6 +420,41 @@ class CallSubAgentTool(LLMTool):
             "summary": "后台子Agent已启动",
         }
 
+    def _record_route_decision(self, context: Optional[Any], kwargs: Dict[str, Any]) -> None:
+        """顶层委派审计（阶段 A）：工作流节点与助手运行内部执行不重复记录。"""
+        if kwargs.get("_workflow_node"):
+            return
+        if str(getattr(context, "runtime_mode", "") or "") == "assistant":
+            try:
+                from app.social.assistant_runs import managed_delegation
+
+                if managed_delegation.get() is not None:
+                    return
+            except Exception:  # noqa: BLE001 — 审计不阻塞委派
+                pass
+        runtime_metadata = (
+            dict(getattr(context, "runtime_metadata", {}) or {})
+            if context is not None
+            else {}
+        )
+        route_hint = runtime_metadata.get("route_hint")
+        route_decisions.record_route_decision(
+            session_id=getattr(context, "session_id", None),
+            user_identifier=runtime_metadata.get("user_identifier"),
+            parent_mode=self._get_parent_mode(context),
+            target_modes=[kwargs.get("target_mode")],
+            reason_code=(
+                route_decisions.REASON_SCENE_PREFILL
+                if route_hint
+                else route_decisions.REASON_ASSISTANT_JUDGMENT
+            ),
+            reason_values={
+                "goal_chars": len(str(kwargs.get("goal") or kwargs.get("task_description") or "")),
+                "background": bool(kwargs.get("run_in_background")),
+            },
+            route_hint=route_hint,
+        )
+
     async def _execute_foreground_as_subagent(self, **kwargs):
         """以 subagent 调用方档位执行子 Agent（思考策略按此关闭慢思考）。"""
         from app.services.llm_thinking_policy import (
@@ -393,6 +486,7 @@ class CallSubAgentTool(LLMTool):
         task_id: Optional[str] = None,
         parent_task_id: Optional[str] = None,
         task_contract: Optional[Dict[str, Any]] = None,
+        mandate: Optional[Dict[str, Any]] = None,
         result_schema: Optional[Dict[str, Any]] = None,
         repair_attempts: int = 1,
         max_iterations: Optional[int] = None,
@@ -404,8 +498,9 @@ class CallSubAgentTool(LLMTool):
         profile: Optional[str] = None,
         run_in_background: bool = False,
         _upstream_handles: Optional[List[Dict[str, Any]]] = None,
-        _input_contracts: Optional[List[Dict[str, Any]]] = None,
         _on_session_started: Optional[Callable[[str], None]] = None,
+        _escalation_observer: Optional[Callable[[Dict[str, Any]], None]] = None,
+        _finding_observer: Optional[Callable[[Dict[str, Any]], None]] = None,
         **kwargs  # ✅ 捕获额外参数
     ) -> Dict[str, Any]:
         """
@@ -489,6 +584,19 @@ class CallSubAgentTool(LLMTool):
             parent_mode = self._get_parent_mode(context)
             boundary_error = delegation_error(parent_mode, [str(target_mode)])
             if boundary_error:
+                refusal_metadata = (
+                    dict(getattr(context, "runtime_metadata", {}) or {})
+                    if context is not None
+                    else {}
+                )
+                route_decisions.record_route_decision(
+                    session_id=getattr(context, "session_id", None),
+                    user_identifier=refusal_metadata.get("user_identifier"),
+                    parent_mode=parent_mode,
+                    target_modes=[str(target_mode)],
+                    reason_code=route_decisions.REASON_BOUNDARY_REFUSED,
+                    reason_values={"error": str(boundary_error)[:300]},
+                )
                 return {
                     "status": "failed", "success": False, "result": boundary_error,
                     "data": {}, "metadata": {"generator": "call_sub_agent"},
@@ -835,7 +943,6 @@ class CallSubAgentTool(LLMTool):
 
             handoff_resource_service = getattr(tool_executor, "resource_service", None)
             imported_resource_refs: List[Dict[str, Any]] = []
-            resource_contract_warnings: List[Dict[str, Any]] = []
             parent_resource_handles = await self._collect_parent_resource_handles(context)
             upstream_group_ids = {
                 (str(item.get("source_session_id") or ""), str(item.get("group_id") or ""))
@@ -883,15 +990,6 @@ class CallSubAgentTool(LLMTool):
                     },
                 )
 
-            # Validate the imported catalog, not just requested handles. A stale
-            # or missing group must fail before the child starts model calls.
-            if _input_contracts:
-                from app.agent.workflow.resource_contract import assert_resource_contracts, check_resource_contracts
-                assert_resource_contracts(_input_contracts, imported_resource_refs)
-                resource_contract_warnings = [item for item in check_resource_contracts(_input_contracts, imported_resource_refs) if not item["required"]]
-                if resource_contract_warnings:
-                    effective_context = (effective_context or "") + "\n资源导入后发现可选证据缺口：" + json.dumps(resource_contract_warnings, ensure_ascii=False) + "\n仅基于可用证据交付并明确限制，不重新取数。"
-
             # 3. 构建子 Agent 请求：ReActAgent 会自行构建系统提示，因此把任务、
             # 补充上下文和规范化后的工作目录作为本轮用户请求一起传入。
             scheduled_task_context = (
@@ -915,6 +1013,20 @@ class CallSubAgentTool(LLMTool):
                     imported_resource_refs
                 ),
             )
+            if isinstance(mandate, dict) and mandate:
+                mandate_lines = [
+                    f"- {key}: {value}"
+                    for key, value in mandate.items()
+                    if str(value or "").strip()
+                ]
+                if mandate_lines:
+                    child_request_prompt = (
+                        child_request_prompt.rstrip()
+                        + "\n\n## 授权边界（mandate）\n"
+                        + "\n".join(mandate_lines)
+                        + "\n超出以上授权范围的产出视为无效；范围不足以完成任务时，"
+                        "在结果的 scope 与 data_gaps 中如实声明限制，不要越界产出。\n"
+                    )
             logger.debug(
                 "child_request_prompt_built",
                 target_mode=target_mode,
@@ -944,6 +1056,36 @@ class CallSubAgentTool(LLMTool):
                     + "分析完成后必须调用 `submit_result` 工具提交结构化结果（字段结构见工具定义），"
                     + "然后用一句话简述结论即可结束。未调用 submit_result 直接结束视为未完成交付，"
                     + "将触发重试。\n"
+                )
+            # 升级提问（escalate）：工作流节点子 Agent 可以向用户提出阻塞性澄清
+            # 问题（问数口径/统计范围/时间边界），只挂起本节点、其余节点照常跑；
+            # 用户超时未答则按指引自行推进。
+            escalate_tool = build_escalation_tool(
+                workflow_run, effective_task_id, tool_executor, _escalation_observer
+            )
+            if escalate_tool is not None:
+                child_registry["escalate"] = escalate_tool
+                child_request_prompt = (
+                    child_request_prompt.rstrip()
+                    + "\n\n## 澄清提问协议\n"
+                    + "遇到无法从任务描述、上游数据或领域常识推断、且猜错会导致整份结论失效的"
+                    "口径/范围/时间边界问题时，调用 `escalate` 工具向用户提问（问题必须具体、"
+                    "可直接回答，并附上各候选口径的后果差异）。提问会挂起当前任务等待回答；"
+                    "次数有限，能推断的问题不要问；拿到答案后严格按答案执行，未获回答则按"
+                    "指引标注假设后继续。\n"
+                )
+            # 渐进发现（report_finding）：执行中把关键中间结论按条上报，实时
+            # 展示给用户；节点失败时已上报的发现仍被保留（salvage）。
+            finding_tool = build_finding_tool(effective_task_id, _finding_observer)
+            if finding_tool is not None:
+                child_registry["report_finding"] = finding_tool
+                child_request_prompt = (
+                    child_request_prompt.rstrip()
+                    + "\n\n## 渐进发现协议\n"
+                    + "得到决定性中间结论时（关键数值/占比、口径或范围决策、数据异常与"
+                    "缺失），随手调用 `report_finding` 上报（每条一句话、含具体数值与"
+                    "口径）。只报决定性内容，不要报过程流水；条数有限，最终结论仍以 "
+                    "submit_result 交付。\n"
                 )
             iteration_limit = _resolve_child_max_iterations(target_mode, max_iterations)
             sub_agent = ReActAgent(
@@ -992,7 +1134,16 @@ class CallSubAgentTool(LLMTool):
                 initial_messages: Optional[List[Dict[str, Any]]] = None,
                 *,
                 include_skill: bool = False,
+                fixed_workflow_progress: Optional[Dict[str, Any]] = None,
             ) -> List[Dict[str, Any]]:
+                turn_runtime_metadata = {
+                    **runtime_metadata,
+                    "agent_depth": agent_depth + 1,
+                    "max_agent_depth": max_agent_depth,
+                    "workflow_run_id": workflow_run.run_id,
+                }
+                if fixed_workflow_progress is not None:
+                    turn_runtime_metadata["fixed_workflow_progress"] = dict(fixed_workflow_progress)
                 turn_events: List[Dict[str, Any]] = []
                 async with child_actor_registry.lease(actor_key):
                     with model_chain_context_factory():
@@ -1003,12 +1154,7 @@ class CallSubAgentTool(LLMTool):
                             enhance_with_history=True,
                             initial_messages=initial_messages,
                             user_identifier=None,
-                            runtime_metadata={
-                                **runtime_metadata,
-                                "agent_depth": agent_depth + 1,
-                                "max_agent_depth": max_agent_depth,
-                                "workflow_run_id": workflow_run.run_id,
-                            },
+                            runtime_metadata=turn_runtime_metadata,
                             selected_skill_context=(
                                 selected_child_skill.content
                                 if include_skill and selected_child_skill
@@ -1047,7 +1193,8 @@ class CallSubAgentTool(LLMTool):
 
             # 7. 提取最终结果；结构化协议失败时在同一 child runtime 上做有限修复。
             # 优先取 submit_result 工具提交的信封（结构化交付），文本答案仅作回退。
-            submitted_result = self._extract_submitted_result(result_events)
+            # 修复轮只从“本轮事件”取结果，避免用上一轮残留的 agent_finish 掩盖失败。
+            submitted_result = self._extract_submitted_result(result_events, submit_tool)
             if isinstance(submitted_result, dict):
                 final_result = {
                     "status": "success",
@@ -1061,6 +1208,7 @@ class CallSubAgentTool(LLMTool):
                     "status": "cancelled",
                     "answer": "工作流已超过截止时间，子 Agent 结果已取消。",
                 }
+            repair_workflow_progress = self._fixed_workflow_deliver_progress(target_mode)
             structured_result = None
             validation_errors = []
             if result_schema and final_result["status"] != "cancelled":
@@ -1080,6 +1228,8 @@ class CallSubAgentTool(LLMTool):
                         "task.result_repair_requested",
                         payload={"repair_index": repair_index + 1, "errors": validation_errors},
                     )
+                    repair_evidence = self._summarize_child_evidence(result_events)
+                    history_for_repair = conversation_history if conversation_history else None
                     if submitted_result is not None:
                         repair_prompt = (
                             "上一轮提交的 submit_result 未通过结构化结果协议校验。"
@@ -1092,18 +1242,34 @@ class CallSubAgentTool(LLMTool):
                         repair_prompt = (
                             "任务已执行完毕，但你尚未调用 `submit_result` 提交结构化结果。"
                             "请基于已完成的证据和分析，立即调用 `submit_result` 提交结果信封，"
-                            "字段结构见工具定义，不要重新执行分析。\n"
+                            "字段结构见工具定义。"
+                            "如本轮上下文已不包含先前算出的数值，可直接读取自己已落地的产物文件"
+                            "（见下方清单）补齐引用，不要对业务数据源重新发起查询。\n"
                             f"结果协议：{json.dumps(result_schema, ensure_ascii=False)}"
                         )
-                    result_events.extend(await run_child_turn(repair_prompt))
-                    submitted_result = self._extract_submitted_result(result_events)
-                    if isinstance(submitted_result, dict):
+                    if repair_evidence:
+                        repair_prompt += "\n\n本轮已完成的工作与证据（可直接引用，无需重新执行）：\n" + repair_evidence
+                    repair_events = await run_child_turn(
+                        repair_prompt,
+                        history_for_repair,
+                        # 修复轮沿用子会话但会新建 RunState：固定工作流必须显式从
+                        # deliver 阶段起跑，否则进度重置回 acquire（allow_completion=False），
+                        # submit_result 之后的文本会被“阶段未完成”无限拦截。
+                        fixed_workflow_progress=repair_workflow_progress,
+                    )
+                    result_events.extend(repair_events)
+                    next_submitted = self._extract_submitted_result(repair_events, submit_tool)
+                    if isinstance(next_submitted, dict):
+                        submitted_result = next_submitted
                         final_result = {
                             "status": "success",
                             "answer": json.dumps(submitted_result, ensure_ascii=False),
                         }
                     else:
-                        final_result = self._extract_final_result(result_events)
+                        next_final = self._extract_final_result(repair_events)
+                        # 修复轮没产出结果时保留上一轮的有效结果，但不再跨轮兜底捞旧 agent_finish。
+                        if next_final["status"] == "success" or final_result["status"] != "success":
+                            final_result = next_final
                     structured_result, validation_errors = self._validate_structured_result(
                         final_result.get("answer", ""), result_schema
                     )
@@ -1115,7 +1281,7 @@ class CallSubAgentTool(LLMTool):
                 target_mode=target_mode,
                 status=final_result["status"],
                 answer_length=len(final_result.get("answer", "")),
-                iterations=len([e for e in result_events if e.get("type") == "tool_call"]),
+                iterations=self._count_tool_calls(result_events),
                 max_iterations=iteration_limit,
                 session_id=session_id
             )
@@ -1133,14 +1299,26 @@ class CallSubAgentTool(LLMTool):
                 )
 
             # 提取结构化数据
+            extracted_file_paths = self._extract_file_paths(result_events)
+            # 交付信封核验后的文件并入 file_paths，供下游按实际内容读取。
+            if isinstance(structured_result, dict):
+                for item in structured_result.get("deliverables") or []:
+                    if not isinstance(item, dict):
+                        continue
+                    raw = str(item.get("path") or "").strip()
+                    if not raw or raw in extracted_file_paths:
+                        continue
+                    try:
+                        if resolve_agent_path(raw).is_file():
+                            extracted_file_paths.append(raw)
+                    except (OSError, ValueError, TypeError):
+                        continue
             structured_data = {
-                "file_paths": self._extract_file_paths(result_events),
+                "file_paths": extracted_file_paths,
                 "chart_urls": self._extract_chart_urls(result_events),  # 图片URL（前端渲染）
                 "image_paths": self._extract_image_paths(result_events),  # 本地路径（文件操作）
                 "tool_calls": self._extract_tool_calls(result_events)
             }
-            if resource_contract_warnings:
-                structured_data["resource_contract_warnings"] = resource_contract_warnings
             if handoff_resource_service is None:
                 from app.agent.resources.resource_service import SessionResourceService
 
@@ -1183,7 +1361,15 @@ class CallSubAgentTool(LLMTool):
                     for url in structured_data["chart_urls"]
                 ],
                 errors=validation_errors,
-                metadata={"target_mode": target_mode, "task_id": effective_task_id},
+                metadata={
+                    "target_mode": target_mode,
+                    "task_id": effective_task_id,
+                    **(
+                        {"mandate": mandate}
+                        if isinstance(mandate, dict) and mandate
+                        else {}
+                    ),
+                },
             )
             human_feedback = self._extract_human_feedback(result_events)
             if human_feedback is not None:
@@ -1248,7 +1434,7 @@ class CallSubAgentTool(LLMTool):
                 "schema_version": "v2.0",
                 "generator": "call_sub_agent",
                 "sub_agent_mode": target_mode,
-                "iterations": len([e for e in result_events if e.get("type") == "tool_call"]),
+                "iterations": self._count_tool_calls(result_events),
                 "file_paths_count": len(structured_data["file_paths"]),
                 "chart_urls_count": len(structured_data["chart_urls"]),
                 "image_paths_count": len(structured_data["image_paths"]),
@@ -1259,6 +1445,9 @@ class CallSubAgentTool(LLMTool):
             enhanced_metadata["agent_profile"] = agent_profile.name
             enhanced_metadata["capability_policy"] = capability_policy.to_dict()
             enhanced_metadata["run_in_background"] = bool(run_in_background)
+            child_usage = self._aggregate_usage(result_events)
+            if child_usage is not None:
+                enhanced_metadata["usage"] = child_usage
             if task_id:
                 enhanced_metadata["task_id"] = task_id
             enhanced_metadata["workflow_run_id"] = workflow_run.run_id
@@ -1317,7 +1506,6 @@ class CallSubAgentTool(LLMTool):
             }
 
         except Exception as e:
-            from app.agent.workflow.resource_contract import ResourceContractError
             if workflow_runtime is not None:
                 try:
                     run = workflow_run
@@ -1339,7 +1527,7 @@ class CallSubAgentTool(LLMTool):
                 "status": "failed",
                 "success": False,
                 "result": f"子Agent执行失败：{str(e)}",
-                "data": ({"resource_contract_violations": e.violations} if isinstance(e, ResourceContractError) else {}),
+                "data": {},
                 "metadata": {
                     "schema_version": "v2.0",
                     "generator": "call_sub_agent"
@@ -1515,31 +1703,114 @@ class CallSubAgentTool(LLMTool):
             scheduled_task_context=scheduled_task_context,
         )
 
-    def _extract_submitted_result(self, events: list) -> Optional[Dict[str, Any]]:
-        """从事件流提取最近一次 submit_result 工具提交的结构化信封（倒序取最新）。"""
+    def _extract_submitted_result(
+        self,
+        events: list,
+        submit_tool: Optional[Any] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """从事件流提取最近一次 submit_result 工具提交的结构化信封（倒序取最新）。
+
+        ReAct runtime 实际下发的是 ``tool_use`` / ``tool_result`` 事件；早期实现
+        只认 ``tool_call``，导致生产环境里提交成功的信封永远读不到（子 Agent
+        被迫进入补交轮）。这里同时兼容三种形态，并以 SubmitResultTool 实例上
+        保存的最新信封作为最终兜底。
+        """
         for event in reversed(events):
-            if event.get("type") != "tool_call":
+            kind = event.get("type")
+            payload: Any = None
+            name = None
+            if kind == "tool_use":
+                data = event.get("data") if isinstance(event.get("data"), dict) else {}
+                name = data.get("tool_name") or event.get("tool_name")
+                payload = data.get("input") or event.get("input")
+            elif kind == "tool_result":
+                data = event.get("data") if isinstance(event.get("data"), dict) else {}
+                name = data.get("tool_name") or event.get("tool_name")
+                result = data.get("result") if isinstance(data.get("result"), dict) else {}
+                nested = result.get("data") if isinstance(result.get("data"), dict) else {}
+                submitted = nested.get("submitted_result") if isinstance(nested, dict) else None
+                if not isinstance(submitted, dict):
+                    submitted = result.get("submitted_result")
+                if name == "submit_result" and isinstance(submitted, dict):
+                    return submitted
                 continue
-            name = (
-                event.get("tool")
-                or event.get("tool_name")
-                or event.get("name")
-            )
+            elif kind == "tool_call":
+                name = (
+                    event.get("tool")
+                    or event.get("tool_name")
+                    or event.get("name")
+                )
+                payload = (
+                    event.get("args")
+                    or event.get("arguments")
+                    or event.get("input")
+                    or {}
+                )
+            else:
+                continue
             if name != "submit_result":
                 continue
-            payload = (
-                event.get("args")
-                or event.get("arguments")
-                or event.get("input")
-                or {}
-            )
             if isinstance(payload, dict):
                 result = payload.get("result")
                 if isinstance(result, dict):
                     return result
                 if payload:
                     return payload
+        if submit_tool is not None:
+            submitted = getattr(submit_tool, "submitted_result", None)
+            if isinstance(submitted, dict):
+                return submitted
         return None
+
+    @staticmethod
+    def _count_tool_calls(events: list) -> int:
+        return len([
+            event for event in events
+            if event.get("type") in {"tool_call", "tool_use"}
+        ])
+
+    @staticmethod
+    def _aggregate_usage(events: list) -> Optional[Dict[str, Any]]:
+        """聚合子会话 usage_delta 事件（Usage, not budget：只记账不设上限）。
+
+        返回 {turns, input_tokens, output_tokens, total_tokens}；无遥测数据
+        （旧网关不回传 usage）时返回 None，信封里不带 usage 键。
+        """
+        turns = 0
+        input_tokens = 0
+        output_tokens = 0
+        total_tokens = 0
+        for event in events:
+            if event.get("type") != "usage_delta":
+                continue
+            data = event.get("data") or {}
+            if not isinstance(data, dict):
+                continue
+            turns += 1
+            input_tokens += int(data.get("input_tokens") or 0)
+            output_tokens += int(data.get("output_tokens") or 0)
+            total_tokens += int(data.get("total_tokens") or 0)
+        if turns == 0:
+            return None
+        return {
+            "turns": turns,
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+            "total_tokens": total_tokens,
+        }
+
+    @staticmethod
+    def _fixed_workflow_deliver_progress(target_mode: str) -> Optional[Dict[str, Any]]:
+        """修复轮应直接从固定工作流的 deliver 阶段起跑，避免进度重置回 acquire。"""
+        from app.agent.workflow.mode_workflows import get_mode_workflow
+
+        definition = get_mode_workflow(str(target_mode))
+        if definition is None:
+            return None
+        for index, phase in enumerate(definition.phases):
+            if str(phase.name) == "deliver":
+                return {"phase_index": index, "phase_attempt": 0}
+        return {"phase_index": max(0, len(definition.phases) - 1), "phase_attempt": 0}
 
     def _extract_final_result(self, events: list) -> Dict:
         """从事件流中提取最终结果"""
@@ -1592,6 +1863,7 @@ class CallSubAgentTool(LLMTool):
         }
         return mode_names.get(mode, mode)
 
+
     @staticmethod
     def _validate_structured_result(answer: str, schema: Dict[str, Any]):
         structured_result = extract_structured_result(answer)
@@ -1601,7 +1873,12 @@ class CallSubAgentTool(LLMTool):
                 "expected": "JSON result matching result_schema",
                 "got": "no structured JSON result",
             }]
-        return structured_result, validate_result_schema(structured_result, schema)
+        violations = validate_result_schema(structured_result, schema)
+        # 交付文件只核验真实存在；格式与业务完整性不属于 DAG 交接层。
+        # 违规并入同一校验错误通道，由既有修复轮喂回原子会话修正。
+        if isinstance(structured_result, dict):
+            violations = violations + validate_deliverable_entries(structured_result.get("deliverables"))
+        return structured_result, violations
 
     def _extract_file_paths(self, events: list) -> list:
         """Extract file handles from current tool_result and legacy events."""
@@ -1647,6 +1924,77 @@ class CallSubAgentTool(LLMTool):
                 collect(result)
                 collect(result.get("data") if isinstance(result, dict) else None)
         return file_paths
+
+    def _summarize_child_evidence(
+        self,
+        events: list,
+        *,
+        max_items: int = 12,
+        max_summary_chars: int = 200,
+    ) -> str:
+        """汇总子 Agent 已完成的工具调用与产物，供修复轮在缺失上下文时引用。
+
+        修复轮若从空白上下文启动，模型看不到本轮已取到的数据（历史上曾因此
+        交出空壳信封被协议校验拒绝）；这里把已执行的工具、成败、产物路径和
+        摘要压成短文本，拼进修复提示。
+        """
+        lines: List[str] = []
+        for event in events:
+            kind = event.get("type")
+            if kind in {"tool_call", "tool_use"}:
+                tool = str(
+                    (event.get("data") or {}).get("tool_name")
+                    or event.get("tool_name")
+                    or event.get("tool")
+                    or "unknown"
+                )
+                lines.append(f"- 发起调用 {tool}")
+            elif kind in ("observation", "tool_result"):
+                data = event.get("data")
+                result = None
+                if isinstance(data, dict):
+                    result = (
+                        data["result"]
+                        if isinstance(data.get("result"), dict)
+                        else data
+                    )
+                if not isinstance(result, dict):
+                    continue
+                tool = str(
+                    (data.get("tool_name") if isinstance(data, dict) else None)
+                    or (data.get("name") if isinstance(data, dict) else None)
+                    or result.get("tool_name")
+                    or "tool"
+                )
+                success = result.get("success")
+                status = "成功" if success is not False else "失败"
+                metadata = result.get("metadata")
+                file_path = result.get("file_path") or (
+                    metadata.get("file_path") if isinstance(metadata, dict) else None
+                )
+                summary = str(result.get("summary") or "")[:max_summary_chars]
+                piece = f"- {tool}: {status}"
+                if file_path:
+                    piece += f"，产物 {file_path}"
+                if summary:
+                    piece += f"；摘要：{summary}"
+                # execute_python 的数值结论在 stdout 里，summary 只有"执行成功"一句。
+                # 不带回 stdout 尾部，修复轮看到的证据就是一堆空壳调用记录，
+                # 模型只能报"无可引用数值"——历史事故的直接来源。
+                if tool == "execute_python":
+                    stdout = str(result.get("stdout") or "").strip()
+                    if stdout:
+                        tail = stdout[-_REPAIR_STDOUT_CHARS:]
+                        piece += f"\n  stdout 尾部：{tail}"
+                lines.append(piece)
+            if len(lines) >= max_items:
+                break
+        file_paths = self._extract_file_paths(events)
+        if file_paths:
+            shown = ", ".join(file_paths[:8])
+            extra = f"（共 {len(file_paths)} 个）" if len(file_paths) > 8 else ""
+            lines.append(f"- 已保存产物：{shown}{extra}")
+        return "\n".join(lines)
 
     @staticmethod
     def _format_imported_resource_lines(refs: List[Dict[str, Any]]) -> List[str]:
@@ -1775,10 +2123,17 @@ class CallSubAgentTool(LLMTool):
         return list(set(image_paths))  # 去重
 
     def _extract_tool_calls(self, events: list) -> list:
-        """从事件流中提取工具调用记录"""
+        """从事件流中提取工具调用记录（兼容 tool_use / tool_call 两种形态）"""
         tool_calls = []
         for event in events:
-            if event.get("type") == "tool_call":
+            kind = event.get("type")
+            if kind == "tool_use":
+                data = event.get("data") if isinstance(event.get("data"), dict) else {}
+                tool_calls.append({
+                    "tool": data.get("tool_name", ""),
+                    "args": data.get("input") or {},
+                })
+            elif kind == "tool_call":
                 tool_calls.append({
                     "tool": event.get("generator", event.get("tool", "")),
                     "args": event.get("args", {})
@@ -1835,6 +2190,8 @@ class CallSubAgentTool(LLMTool):
     @staticmethod
     def _compact_execution_event(event: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         kind = event.get("type")
+        if kind == "tool_use":
+            kind = "tool_call"
         if kind not in {"tool_call", "tool_result", "agent_finish"}:
             return None
         data = event.get("data") or {}

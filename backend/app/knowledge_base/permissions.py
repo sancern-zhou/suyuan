@@ -75,8 +75,8 @@ class KnowledgeBasePermissions:
         if status:
             query = query.where(KnowledgeBase.status == status)
 
-        # 排序：默认在前，然后按创建时间倒序
-        query = query.order_by(KnowledgeBase.is_default.desc(), KnowledgeBase.created_at.desc())
+        # 排序：默认在前，然后按创建时间正序（保持 01→05 的编号顺序）
+        query = query.order_by(KnowledgeBase.is_default.desc(), KnowledgeBase.created_at.asc())
 
         result = await db.execute(query)
         return list(result.scalars().all())

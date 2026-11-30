@@ -33,6 +33,7 @@ from app.fetchers.weather.era5_fetcher import ERA5Fetcher
 from app.fetchers.weather.jining_era5_fetcher import JiningERA5Fetcher
 from app.fetchers.weather.nmc_observed_fetcher import NMCObservedWeatherFetcher
 from app.fetchers.weather.nmc_weather_chart_fetcher import NMCWeatherChartFetcher
+from app.fetchers.weather.observed_daily_fetcher import ObservedWeatherDailyFetcher
 from app.fetchers.weather.observed_fetcher import ObservedWeatherFetcher
 from app.fetchers.weather.open_meteo_air_quality_forecast_fetcher import (
     OpenMeteoAirQualityForecastFetcher,
@@ -51,6 +52,14 @@ from app.fetchers.xuchang_weather_com_daily_forecast import XuchangWeatherComDai
 from app.fetchers.xuchang_weather_situation import (
     XuchangAirQualityForecastFetcher, XuchangWeatherSituationEvidenceFetcher,
 )
+from app.fetchers.jiangxi_noise_evidence import (
+    JiangxiNoiseMonthlyEvidenceFetcher,
+    JiangxiNoiseWeeklyEvidenceFetcher,
+)
+try:
+    from app.fetchers.xuchang_town_five_minute import XuchangTownFiveMinuteFetcher
+except ImportError:  # 抓取器文件当前仅在 xuchang 分支(4acfe3086)，未随 main 发布
+    XuchangTownFiveMinuteFetcher = None
 from app.fetchers.xuchang_zhongda_station import (
     XuchangZhongdaCityFetcher,
     XuchangZhongdaStationFetcher,
@@ -117,6 +126,7 @@ def _configured_fetchers(project_context):
         "jining_era5": JiningERA5Fetcher,
         "nmc_observed_weather": NMCObservedWeatherFetcher,
         "nmc_weather_chart": NMCWeatherChartFetcher,
+        "observed_weather_daily": ObservedWeatherDailyFetcher,
         "open_meteo_air_quality_forecast": OpenMeteoAirQualityForecastFetcher,
         "city_air_quality_forecast": CityAirQualityForecastFetcher,
         "nasa_firms": NASAFirmsFetcher,
@@ -142,6 +152,8 @@ def _configured_fetchers(project_context):
             schedule="0 12 * * *",
         ),
         "xuchang_weather_situation_evidence_fetcher": XuchangWeatherSituationEvidenceFetcher,
+        "jiangxi_noise_weekly_evidence_fetcher": JiangxiNoiseWeeklyEvidenceFetcher,
+        "jiangxi_noise_monthly_evidence_fetcher": JiangxiNoiseMonthlyEvidenceFetcher,
         "xuchang_station_deviation_alert_fetcher": XuchangStationDeviationAlertFetcher,
         "xuchang_station_daily_pollution_fetcher": XuchangStationDailyPollutionFetcher,
         "xuchang_station_daily_exceedance_fetcher": XuchangStationDailyExceedanceFetcher,
@@ -152,6 +164,9 @@ def _configured_fetchers(project_context):
         "xuchang_zhongda_city_hour_fetcher": XuchangZhongdaCityFetcher,
         "gems_xuchang_image_fetcher": GemsImageFetcher,
     }
+    if XuchangTownFiveMinuteFetcher is not None:
+        # 仅 xuchang 分支工作树提供该模块；main 工作树跳过注册。
+        factories["xuchang_town_five_minute_fetcher"] = XuchangTownFiveMinuteFetcher
     from app.services.station_operation_monitor.runtime import config_path
     if config_path().is_file():
         from app.fetchers.station_operation_monitor import StationOperationMonitorFetcher
@@ -165,6 +180,12 @@ def _configured_fetchers(project_context):
         )
     if configured is None:
         selected = list(factories)
+        # xuchang 专属 fetcher 只在 xuchang 项目运行（其余项目缺 ZHONGDA 等凭据，
+        # 只会产生周期性空转报错；2026-10-25 广东 worker 日志 109 条/夜均源于此）
+        if "xuchang-air-quality" not in enabled_modules:
+            selected = [name for name in selected
+                        if not name.startswith("xuchang_")
+                        and name != "gems_xuchang_image_fetcher"]
         if "xuchang-satellite" in enabled_modules:
             selected.append("gems_image")
             if os.getenv("GEMS_HCHO_DATA_FETCH_ENABLED", "false").lower() == "true":

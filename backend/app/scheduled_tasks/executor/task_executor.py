@@ -151,6 +151,7 @@ class ScheduledTaskExecutor:
                 "task_id": task.task_id,
                 "task_name": task.name,
                 "execution_id": execution.execution_id,
+                "tags": list(task.tags or []),
                 "history_learning": task.history_learning.model_dump(mode="json"),
                 "result_requirements": [rule.model_dump(mode="json") for rule in task.result_requirements],
                 "model_tier": task.model_tier,
@@ -166,6 +167,7 @@ class ScheduledTaskExecutor:
         event: TaskEvent | None = None,
         update_stats: bool = True,
         broadcast_user_names: list[str] | None = None,
+        trigger_type: str | None = None,
     ) -> TaskExecution:
         """执行任务"""
         # 为整个任务创建统一的 session_id（保持所有步骤的上下文连续）
@@ -180,8 +182,9 @@ class ScheduledTaskExecutor:
             status=ExecutionStatus.RUNNING,
             started_at=datetime.now(),
             total_steps=1,
-            scheduled_time=task.next_run_at if event is None else None,
-            trigger_type="event" if event else "scheduled",
+            # 手动触发的执行没有对应的计划槽位，不能把下一个 cron 时间标成 scheduled_time
+            scheduled_time=task.next_run_at if (event is None and trigger_type is None) else None,
+            trigger_type=trigger_type or ("event" if event else "scheduled"),
             event_id=event.event_id if event else None,
             event_type=event.event_type if event else None,
             event_attributes=event.attributes if event else {},
@@ -688,15 +691,12 @@ class ScheduledTaskExecutor:
 
             if get_mode_workflow(manual_mode) is None:
                 return None
-            from copy import deepcopy
-
-            from app.agent.workflow.protocol import EXPERT_ANALYSIS_RESULT_SCHEMA
             from app.tools.agent_tools.submit_result_tool import SubmitResultTool
 
             registry = getattr(getattr(agent, "executor", None), "tool_registry", None)
             if not isinstance(registry, dict) or "submit_result" in registry:
                 return registry.get("submit_result") if isinstance(registry, dict) else None
-            submit_tool = SubmitResultTool(deepcopy(EXPERT_ANALYSIS_RESULT_SCHEMA))
+            submit_tool = SubmitResultTool({"type": "object", "additionalProperties": True})
             registry["submit_result"] = submit_tool
             return submit_tool
         except Exception as exc:

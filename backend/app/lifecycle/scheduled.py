@@ -25,8 +25,11 @@ def register_project_workflow_handlers(project: str) -> None:
     """
     from app.scheduled_tasks.workflow_tasks import register_workflow_handler
 
-    from app.services.station_operation_monitor.workflow import register_daily_report_workflow
-    register_daily_report_workflow()
+    # station_operation_monitor 日报为广东专属工作流（存量项目层例外），仅广东部署注册；
+    # 注册本身是幂等登记，无匹配任务时不执行，非广东部署空转无意义。
+    if project == "guangdong":
+        from app.services.station_operation_monitor.workflow import register_daily_report_workflow
+        register_daily_report_workflow()
 
     if project == "xuchang":
         from app.fetchers.xuchang_weather_situation import build_weather_evidence_event
@@ -55,6 +58,20 @@ def register_project_workflow_handlers(project: str) -> None:
             "xuchang_station_deviation_alert", run_xuchang_station_alert
         )
 
+    if project == "jiangxi":
+        from app.fetchers.jiangxi_noise_evidence import (
+            build_monthly_evidence_event,
+            build_weekly_evidence_event,
+        )
+        from app.scenarios.jiangxi_noise_report.constants import (
+            EVENT_MONTHLY,
+            EVENT_WEEKLY,
+        )
+        from app.scheduled_tasks.event_builders import register_manual_event_builder
+
+        register_manual_event_builder(EVENT_WEEKLY, build_weekly_evidence_event)
+        register_manual_event_builder(EVENT_MONTHLY, build_monthly_evidence_event)
+
 
 async def start_scheduled_task_service() -> None:
     """Initialize and start scheduled task service."""
@@ -71,7 +88,13 @@ async def start_scheduled_task_service() -> None:
         from app.scheduled_tasks import init_service, start_service
         from app.scheduled_tasks.project_tasks import sync_project_scheduled_tasks
 
-        service = init_service(agent_factory=lambda **kwargs: create_react_agent(**kwargs))
+        # 定时任务无人值守：默认无步数上限的交互式语义不适用，保留迭代
+        # 兜底上限防止失控运行（任务编排可显式覆盖）。
+        def _scheduled_agent_factory(**kwargs):
+            kwargs.setdefault("max_iterations", 120)
+            return create_react_agent(**kwargs)
+
+        service = init_service(agent_factory=_scheduled_agent_factory)
 
         register_project_workflow_handlers(context.manifest.project)
 
@@ -86,6 +109,11 @@ async def start_scheduled_task_service() -> None:
         if context.manifest.project == "xuchang":
             from app.scenarios.xuchang_weather_report.task_migration import migrate_weather_task
             migrate_weather_task(service)
+        if context.manifest.project == "jiangxi":
+            from app.scenarios.jiangxi_noise_report.task_migration import (
+                migrate_noise_report_task,
+            )
+            migrate_noise_report_task(service)
         start_service()
         from app.social.assistant_notifications import start_result_replies
 

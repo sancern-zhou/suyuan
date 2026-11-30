@@ -30,7 +30,6 @@ _MONITORING_QUERY_TOOLS = (
     "query_airdata_platform",
     "xuchang_station_catalog",
     "airdata_calc_report_summary",
-    "query_national_city_air_quality",
 )
 
 # 站点层级问数：国控站走采集库 SQL；乡镇站/中台口径走"目录解析编码 → 中台查询"
@@ -49,7 +48,6 @@ _MONITORING_CITY_QUERY_TOOLS = (
     "execute_postgres_sql_query",
     "query_airdata_platform",
     "airdata_calc_report_summary",
-    "query_national_city_air_quality",
 )
 
 _FORECAST_QUERY_TOOLS = (
@@ -61,6 +59,7 @@ _FORECAST_QUERY_TOOLS = (
     "execute_postgres_sql_query",
 )
 
+
 _NORMALIZE_TOOLS = (
     "execute_python",
     "read_session_resource",
@@ -68,8 +67,8 @@ _NORMALIZE_TOOLS = (
     "publish_session_file",
 )
 
-# normalize 只有"真正动手"的工具才推进阶段（单轮预算）；读结果文件属于输入动作，
-# 不消耗唯一一轮，避免读手册/预览把归一化机会烧掉。
+# normalize 只有"真正动手"的工具才推进阶段；调用失败不推进、留在本阶段修复
+# （预算内），读结果文件属于输入动作不消耗轮次，避免读手册/预览烧掉机会。
 _NORMALIZE_ADVANCE_TOOLS = (
     "execute_python",
     "write_file",
@@ -80,15 +79,15 @@ _NORMALIZE_ADVANCE_TOOLS = (
 def _table_contract_block(table_names: Sequence[str]) -> str:
     """按表清单渲染采集库契约文本，注入 acquire 阶段说明（避免模型猜字段）。"""
     try:
-        from app.tools.query.execute_crawler_sql_query.table_contracts import (
-            render_table_contracts,
-        )
+        from app.utils.table_contracts import render_table_contracts
 
         block = render_table_contracts(table_names=list(table_names))
     except Exception as exc:  # noqa: BLE001 — 契约缺失时退化为工具描述内嵌契约
         logger.warning("mode_workflow_contract_block_unavailable", error=str(exc))
         return ""
     return block
+
+
 
 
 def _query_definition(
@@ -122,27 +121,30 @@ def _query_definition(
                 description=acquire_description,
                 allowed_tools=query_tools,
                 advance_tools=query_tools,
-                max_attempts=2,
+                max_attempts=4,
                 allow_completion=False,
             ),
             WorkflowPhaseDefinition(
                 name="normalize",
                 description=(
-                    "检查成功结果的时间范围、记录数、字段和缺口。只有确需合并或补充质量统计时，"
-                    "才调用一次 execute_python；否则直接交付。禁止新增数据源查询。"
+                    "检查成功结果的时间范围、记录数、字段和缺口。聚合、分箱、统计与"
+                    "多步计算可分多轮调用 execute_python 完成；禁止新增数据源查询。"
                 ),
                 allowed_tools=_NORMALIZE_TOOLS,
                 advance_tools=_NORMALIZE_ADVANCE_TOOLS,
-                max_attempts=1,
+                max_attempts=15,
                 allow_completion=True,
             ),
             WorkflowPhaseDefinition(
                 name="deliver",
                 description=(
-                    "停止调用工具，直接输出最终交付文本。本轮请求没有携带任何工具，"
-                    "任何工具调用或调用标记语法（如 DSML/XML/JSON 标签）都会失败或被当作正文，"
-                    "导致交付失败。file_path 引用上方工具结果中已保存的路径即可，无需执行代码验证；"
+                    "停止调用分析类工具，输出最终交付文本。本轮请求除交付工具 submit_result 外"
+                    "没有其他工具，任何其他工具调用或调用标记语法（如 DSML/XML/JSON 标签）都会"
+                    "失败或被当作正文，导致交付失败。带 result_schema 的调用方应改用 submit_result"
+                    " 提交结构化结果。file_path 引用上方工具结果中已保存的路径即可，无需执行代码验证；"
                     "同时给出字段说明、时间与区域口径、记录数以及数据缺口。"
+                    "交付信封带 deliverables 时：path 必须写本轮实际保存的真实文件路径，"
+                    "禁止占位符；只声明本轮真实交付的文件，不要重复罗列中间文件。"
                     "不做机制分析，不重新查询。"
                 ),
                 allowed_tools=(),
@@ -153,44 +155,106 @@ def _query_definition(
     )
 
 
-for _definition in (
-    _query_definition(
-        "query_monitoring",
-        _MONITORING_QUERY_TOOLS,
-        "空气质量监测固定问数流程",
-        scope_line="本节点同时覆盖站点与城市层级；层级明确时应优先拆分为 query_monitoring_station / query_monitoring_city。",
-        context_block=_table_contract_block(_STATION_CONTRACT_TABLES + _CITY_CONTRACT_TABLES),
-    ),
-    _query_definition(
-        "query_monitoring_station",
-        _MONITORING_STATION_QUERY_TOOLS,
-        "国控站点层级空气质量监测固定问数流程",
-        scope_line=(
+
+
+# 各固定问数工作流的构建规格（工具集可被项目声明合并/扩展）。
+_QUERY_WORKFLOW_SPECS: dict[str, dict[str, Any]] = {
+    "query_monitoring": {
+        "tools": _MONITORING_QUERY_TOOLS,
+        "title": "空气质量监测固定问数流程",
+        "scope_line": "本节点同时覆盖站点与城市层级；层级明确时应优先拆分为 query_monitoring_station / query_monitoring_city。",
+        "contract_tables": _STATION_CONTRACT_TABLES + _CITY_CONTRACT_TABLES,
+    },
+    "query_monitoring_station": {
+        "tools": _MONITORING_STATION_QUERY_TOOLS,
+        "title": "国控站点层级空气质量监测固定问数流程",
+        "scope_line": (
             "聚焦站点层级取数：国控站小时/日历史用采集库 SQL 直接查询"
             "（StationHour/StationDay，按名称或区域 LIKE 过滤，无需解析目录）；"
             "乡镇站与中台口径数据先用 xuchang_station_catalog 解析编码"
             "（支持按名称模糊、按区县展开下辖站点），再调 query_airdata_platform 查询。"
         ),
-        context_block=_table_contract_block(_STATION_CONTRACT_TABLES),
-    ),
-    _query_definition(
-        "query_monitoring_city",
-        _MONITORING_CITY_QUERY_TOOLS,
-        "城市层级空气质量监测固定问数流程",
-        scope_line=(
+        "contract_tables": _STATION_CONTRACT_TABLES,
+    },
+    "query_monitoring_city": {
+        "tools": _MONITORING_CITY_QUERY_TOOLS,
+        "title": "城市层级空气质量监测固定问数流程",
+        "scope_line": (
             "聚焦城市层级取数：城市小时/日/年均值、城市发布历史与全国对比，"
             "主要使用 CityHour/CityDay/CityYearPm25Avg 表，扣沙天用 CitySandDay 清单过滤；"
             "城市发布历史（CityAQIPublishHistory）用 query_xcai_city_history。"
         ),
-        context_block=_table_contract_block(_CITY_CONTRACT_TABLES),
-    ),
-    _query_definition(
-        "query_forecast",
-        _FORECAST_QUERY_TOOLS,
-        "气象实况、气象预报与空气质量预报固定问数流程",
-    ),
-):
-    workflow_catalog.register(_definition)
+        "contract_tables": _CITY_CONTRACT_TABLES,
+    },
+    "query_forecast": {
+        "tools": _FORECAST_QUERY_TOOLS,
+        "title": "气象实况、气象预报与空气质量预报固定问数流程",
+        "scope_line": "",
+        "contract_tables": (),
+    },
+}
+
+_QUERY_TOOL_SETS: dict[str, tuple[str, ...]] = {
+    workflow_id: spec["tools"] for workflow_id, spec in _QUERY_WORKFLOW_SPECS.items()
+}
+
+
+def _load_declared_fixed_query_workflows() -> dict[str, Any]:
+    """读取部署项目声明的固定问数工作流（backend.fixed_query_workflow_tools）。
+
+    id 已注册：tools 并集合并进该工作流；id 未注册且声明 title：注册新的问数
+    工作流。项目专属工具元组只允许出现在 projects/<id>/project.yaml，共享层
+    不写死任何项目的工具路由。
+    """
+    try:
+        from app.project_config.loader import load_project_context
+        from config.settings import settings
+
+        return dict(
+            load_project_context(settings.project_id).manifest.backend.fixed_query_workflow_tools or {}
+        )
+    except Exception as exc:
+        logger.warning("fixed_query_workflow_declaration_unavailable", error=str(exc))
+        return {}
+
+
+def _apply_declared_fixed_query_workflows(declared: Mapping[str, Any]) -> None:
+    """把声明合并进构建规格并（重）注册全部固定问数工作流（幂等）。
+
+    已注册 id：tools 并集；未注册 id 且声明 title：按声明注册新工作流。
+    catalog.register 为覆盖语义，重复应用安全。
+    """
+    for workflow_id, declaration in declared.items():
+        spec = _QUERY_WORKFLOW_SPECS.setdefault(
+            workflow_id,
+            {"tools": (), "title": declaration.title, "scope_line": "", "contract_tables": ()},
+        )
+        spec["tools"] = tuple(dict.fromkeys([*spec["tools"], *declaration.tools]))
+        if declaration.title:
+            spec["title"] = declaration.title
+        if declaration.scope_line:
+            spec["scope_line"] = declaration.scope_line
+        if declaration.contract_tables:
+            spec["contract_tables"] = tuple(declaration.contract_tables)
+        _QUERY_TOOL_SETS[workflow_id] = spec["tools"]
+    for workflow_id, spec in _QUERY_WORKFLOW_SPECS.items():
+        context_block = (
+            _table_contract_block(tuple(spec["contract_tables"]))
+            if spec.get("contract_tables")
+            else ""
+        )
+        workflow_catalog.register(
+            _query_definition(
+                workflow_id,
+                _QUERY_TOOL_SETS[workflow_id],
+                spec["title"],
+                scope_line=spec.get("scope_line", ""),
+                context_block=context_block,
+            )
+        )
+
+
+_apply_declared_fixed_query_workflows(_load_declared_fixed_query_workflows())
 
 
 def get_mode_workflow(mode: str) -> FixedWorkflowDefinition | None:
@@ -212,6 +276,8 @@ def current_phase(
 def render_phase_prompt(
     definition: FixedWorkflowDefinition,
     progress: Mapping[str, Any],
+    *,
+    has_submit_result: bool = False,
 ) -> str:
     phase = current_phase(definition, progress)
     attempt = int(progress.get("phase_attempt") or 0) + 1
@@ -223,10 +289,19 @@ def render_phase_prompt(
         "运行时只暴露本阶段允许的工具，并负责推进阶段；不要自行重复或回退阶段。"
     )
     if not phase.allowed_tools:
-        prompt += (
-            "硬性约束：本轮请求 tools 为空，你必须直接输出一段纯文本答案；"
-            "输出任何工具调用（含手写调用标记）都会导致本轮失败。"
-        )
+        if has_submit_result:
+            # 交付阶段由调用方动态注入 submit_result：它不是"空工具"阶段，
+            # 提交成功即结束本轮（runtime 交付边界），不会再要求额外纯文本轮。
+            prompt += (
+                "硬性约束：本轮只暴露交付工具 submit_result；"
+                "请基于已有证据调用 submit_result 提交结构化结果，"
+                "不要再调用分析/取数工具。"
+            )
+        else:
+            prompt += (
+                "硬性约束：本轮请求 tools 为空，你必须直接输出一段纯文本答案；"
+                "输出任何工具调用（含手写调用标记）都会导致本轮失败。"
+            )
     return prompt
 
 
@@ -251,9 +326,10 @@ def observe_tool_results(
 ) -> None:
     """Advance a workflow after one bounded tool turn.
 
-    Acquisition gets one repair turn only when at least one call failed. A
-    successful batch advances immediately. Normalization always advances after
-    its single optional tool turn.
+    Every phase with advance tools gets repair turns while failures remain
+    (bounded by phase.max_attempts); a fully successful batch advances
+    immediately. This keeps the normalize phase from moving on to delivery
+    with only a failed computation in hand.
     """
     if not records:
         return
@@ -274,7 +350,9 @@ def observe_tool_results(
         str(record.get("tool_name") or "") for record in failures
     ]
 
-    should_advance = phase.name != "acquire" or not failures or attempt >= phase.max_attempts
+    # 失败即留在当前阶段修复（受 max_attempts 预算约束），全批成功或预算
+    # 耗尽才推进——acquire 与 normalize 语义一致，避免带着失败结果进交付。
+    should_advance = not failures or attempt >= phase.max_attempts
     if should_advance:
         progress["phase_index"] = min(
             int(progress.get("phase_index") or 0) + 1,

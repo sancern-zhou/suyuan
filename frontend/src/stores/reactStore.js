@@ -58,6 +58,7 @@ import {
 } from './reactStoreQueue.js'
 import { restoreMapScene } from './reactStoreMapScene.js'
 import { normalizeRestoredMessages } from './sessionContent.js'
+import { fatalErrorDisplayText, isSilentErrorEvent } from './reactStoreErrorEvents.js'
 import { mergeMapPrograms } from '../components/queryDashboard/mapProgramMerge.js'
 
 const VALID_MODES = [...new Set([...AGENT_MODE_IDS, ...projectConfig.agentModeIds, 'graph'])]
@@ -335,6 +336,7 @@ const createEmptyModeState = () => ({
   pendingPausedRunId: null,
   workspace: null,
   pendingInteraction: null,
+  backgroundDelegation: null,
   pendingHumanFeedback: null,
   humanFeedbackSubmitting: false,
   humanFeedbackError: null,
@@ -346,10 +348,10 @@ const createEmptyModeState = () => ({
   messages: [],
   currentMessage: '',
 
-  // 分析状态
+  // 分析状态（maxIterations: null = 无步数上限，靠后端上下文压缩续跑）
   isComplete: false,
   iterations: 0,
-  maxIterations: 120,
+  maxIterations: null,
 
   // 增强功能
   showReflexion: false,
@@ -445,6 +447,10 @@ export const useReactStore = defineStore('react', {
       return this.currentState?.pendingInteraction || null
     },
 
+    backgroundDelegation() {
+      return this.currentState?.backgroundDelegation || null
+    },
+
     pendingHumanFeedback() {
       return this.currentState?.pendingHumanFeedback || null
     },
@@ -505,9 +511,10 @@ export const useReactStore = defineStore('react', {
       return this.currentState?.iterations || 0
     },
 
-    // ✅ 向后兼容：maxIterations
+    // ✅ 向后兼容：maxIterations（null = 无上限）
     maxIterations() {
-      return this.currentState?.maxIterations || 30
+      const value = this.currentState?.maxIterations
+      return value === 0 || value ? value : null
     },
 
     // ✅ 向后兼容：sessionRound
@@ -1132,6 +1139,22 @@ export const useReactStore = defineStore('react', {
       console.log('[reset] Reset current mode:', this.currentMode)
     },
 
+    // 重置指定模式的会话状态，不切换全局 currentMode（浮窗新建对话使用）。
+    resetModeConversation(mode) {
+      if (!VALID_MODES.includes(mode)) return
+      const activeId = this.activeSessionByMode[mode]
+      const current = (activeId && this.sessionStates[activeId]) || this.modeStates[mode]
+      const emptyState = createEmptyModeState()
+      emptyState.maxIterations = current?.maxIterations
+      if (activeId) {
+        if (!this.sessionStates[activeId]?.isAnalyzing) delete this.sessionStates[activeId]
+        delete this.activeSessionByMode[mode]
+        Object.assign(this.modeStates[mode], emptyState)
+      } else if (current) {
+        Object.assign(current, emptyState)
+      }
+    },
+
     // 添加消息（添加到当前模式）
     addMessage(type, content, data = null, attachments = null, extraFields = {}) {
       const message = {
@@ -1453,6 +1476,15 @@ export const useReactStore = defineStore('react', {
         }
         case 'interaction_required': {
           targetState.pendingInteraction = data || null
+          break
+        }
+        case 'delegation_status': {
+          // 后台委派状态卡：running（等待期可见）/ completed（结果已回灌）
+          targetState.backgroundDelegation = {
+            phase: data?.phase === 'completed' ? 'completed' : 'running',
+            runs: Array.isArray(data?.runs) ? data.runs : [],
+            stillRunning: Number(data?.still_running) || 0
+          }
           break
         }
         case 'start': {
@@ -1877,6 +1909,11 @@ export const useReactStore = defineStore('react', {
 
         case 'error': {
           // 迭代错误
+          if (isSilentErrorEvent(data)) {
+            // 可自动重试的瞬时故障（网关 504/过载/超时）：只留服务端日志，不打扰用户
+            console.warn('[handleEvent] silent error event:', data?.error || data?.error_type)
+            break
+          }
           addMessage('error', `错误: ${data?.error || '未知错误'}`, data)
           break
         }
@@ -1903,7 +1940,8 @@ export const useReactStore = defineStore('react', {
           // 致命错误
           targetState.isAnalyzing = false
           if (targetMode === 'board' && targetState.board) targetState.board.readOnly = false
-          targetState.error = data?.error || '致命错误'
+          // 后端对可重试类故障（504/过载/超时）给出友好文案，技术细节只进日志
+          targetState.error = fatalErrorDisplayText(data)
           addMessage('error', `致命错误: ${targetState.error}`, data)
           targetState.streamingAnswerMessageId = null
           targetState.activeRunId = null
@@ -2700,10 +2738,12 @@ export const useReactStore = defineStore('react', {
         contextRefs = [],
         activeContexts = null,
         messageAttachments = [],
+        pageContext = null,
         preserveCurrentMode = false,
         queuedAlreadyShown = false,
         dequeuedInput = false,
-        onAccepted
+        onAccepted,
+        onRejected
       } = options
 
       const requestedMode = VALID_MODES.includes(agentMode) ? agentMode : this.currentMode
@@ -2731,6 +2771,7 @@ export const useReactStore = defineStore('react', {
       const hasStructuredSelection = skillIds.length > 0 || contextRefs.length > 0
 
       if (!query.trim() && !hasStructuredSelection) {
+        if (typeof onRejected === 'function') onRejected()
         return
       }
 
@@ -2747,6 +2788,7 @@ export const useReactStore = defineStore('react', {
           options: {
             ...options,
             onAccepted: undefined,
+            onRejected: undefined,
             agentMode: actualMode,
             skillIds,
             contextRefs,
@@ -2775,6 +2817,7 @@ export const useReactStore = defineStore('react', {
           options: {
             ...options,
             onAccepted: undefined,
+            onRejected: undefined,
             agentMode: actualMode,
             skillIds,
             contextRefs,
@@ -2909,9 +2952,11 @@ export const useReactStore = defineStore('react', {
           skillIds,
           contextRefs,
           activeContexts,
+          pageContext: actualMode === 'assistant' ? pageContext : null,
           ...(boardContext !== null ? { boardContext } : {}),
           ...(mapContext !== null ? { mapContext } : {}),
           onAccepted,
+          onRejected,
           onEvent: (event) => {
             if (accountEpoch !== accountGeneration()) return
             if (!event.data) event.data = {}

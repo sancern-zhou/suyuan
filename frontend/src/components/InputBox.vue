@@ -141,6 +141,18 @@
           </div>
         </div>
 
+        <div v-if="directThroughRun" class="direct-through-indicator" role="status">
+          <span class="direct-through-text" :title="directThroughLabel">
+            将追加给运行中的任务：{{ directThroughLabel }}
+          </span>
+          <button
+            type="button"
+            class="direct-through-switch"
+            title="忽略运行中的任务，作为新任务发送"
+            @click="suppressDirectThrough"
+          >作为新任务</button>
+        </div>
+
         <textarea
           ref="textareaRef"
           v-model="localValue"
@@ -246,6 +258,7 @@
             </div>
 
             <button
+              v-if="showKnowledgeBaseToggle"
               class="kb-toggle-button"
               :class="{ 'kb-active': showKnowledgeBaseSelector }"
               @click="toggleKnowledgeBase"
@@ -316,7 +329,7 @@
               :class="{ 'send-button': !isAnalyzing, 'steer-button': isAnalyzing }"
               @click="handleSend()"
               :disabled="actionButtonDisabled"
-              :title="isAnalyzing ? runningActionTitle : '发送 (Enter)'"
+              :title="sendActionTitle"
             >
               <svg v-if="!isAnalyzing" viewBox="0 0 24 24" class="send-icon">
                 <path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z" fill="currentColor"/>
@@ -372,8 +385,7 @@ import {
   normalizeSkills,
   removeComposerTrigger,
   resolveAcceptedActiveContextState,
-  shouldApplyActiveContextRestore,
-  shouldClearAcceptedComposer
+  shouldApplyActiveContextRestore
 } from '@/components/inputBoxCommandPalette.js'
 import {
   createSelectionRestoreGuard,
@@ -414,6 +426,10 @@ const props = defineProps({
     default: false
   },
   pendingSteeringInputs: {
+    type: Array,
+    default: () => []
+  },
+  backgroundRuns: {
     type: Array,
     default: () => []
   },
@@ -708,11 +724,17 @@ const paletteItems = computed(() => {
   return filterPaletteItems(source, activeTrigger.value.search)
 })
 const showCommandPalette = computed(() => activeTrigger.value !== null)
+// 优先使用宿主显式传入的 agentMode（浮窗固定 assistant），避免全局当前模式影响输入区控件显隐
+const composerAgentMode = computed(() => (
+  validAgentModes.includes(props.agentMode) ? props.agentMode : reactStore.currentMode
+))
 const activeModelTierMode = computed(() => (
-  validAgentModes.includes(reactStore.currentMode) ? reactStore.currentMode : 'assistant'
+  validAgentModes.includes(composerAgentMode.value) ? composerAgentMode.value : 'assistant'
 ))
 const showModelTierSelector = computed(() => shouldShowModelTierSelector(activeModelTierMode.value))
-const showVoiceControls = computed(() => shouldShowVoiceControls(reactStore.currentMode))
+const showVoiceControls = computed(() => shouldShowVoiceControls(composerAgentMode.value))
+// 知识库选择仅知识问答模式需要；其他模式（含浮窗助手）不显示入口
+const showKnowledgeBaseToggle = computed(() => composerAgentMode.value === 'knowledge')
 const contextUsage = computed(() => reactStore.currentState?.contextUsage || null)
 const contextUsagePercent = computed(() => contextUsagePercentOf(
   contextUsage.value?.contextTokens,
@@ -752,6 +774,36 @@ const contextUsageSummary = computed(() => {
   return `${formatContextTokens(usage.contextTokens)} / ${formatContextTokens(usage.contextWindow)} (${contextUsagePercent.value}%)`
 })
 const canSteerWhileRunning = computed(() => props.isAnalyzing && reactStore.currentMode === 'assistant')
+// 阶段 B 追问直通：非分析态且会话只有一个活跃子委派时，发送即转交给该任务。
+// 用户点"作为新任务"后对同一 run 抑制提示（按 run_id 记忆，新任务自动恢复）。
+const directThroughRun = computed(() => {
+  if (props.isAnalyzing || reactStore.currentMode !== 'assistant') return null
+  const runs = (props.backgroundRuns || []).filter(
+    run => run && run.run_id && run.kind === 'child' &&
+      (run.status === 'running' || !run.status)
+  )
+  if (runs.length !== 1) return null
+  const state = reactStore.currentState
+  if (state?.directThroughSuppressedRunId === runs[0].run_id) return null
+  return runs[0]
+})
+const suppressDirectThrough = () => {
+  const state = reactStore.currentState
+  if (state && directThroughRun.value) {
+    state.directThroughSuppressedRunId = directThroughRun.value.run_id
+  }
+}
+const directThroughLabel = computed(() => {
+  const run = directThroughRun.value
+  if (!run) return ''
+  const goal = String(run.goal || '').trim()
+  return goal ? goal.slice(0, 40) : (run.target_mode || '后台任务')
+})
+const sendActionTitle = computed(() => {
+  if (props.isAnalyzing) return runningActionTitle.value
+  if (directThroughRun.value) return '转交给运行中的任务 (Enter)'
+  return '发送 (Enter)'
+})
 const boardSyncStatus = computed(() => (
   reactStore.currentMode === 'board'
     ? reactStore.currentState?.board?.syncStatus || 'idle'
@@ -1059,12 +1111,12 @@ const handleSend = async () => {
     activeContextsExplicit: activeContextsLoaded.value || activeContextsDirty.value,
     activeContextSignature: activeContextSignature.value
   }
-  const clearAcceptedDraft = () => {
-    const currentSnapshot = {
-      query: localValue.value,
-      skillId: selectedSkill.value?.id || null,
-      fileIds: selectedFileRefs.value.map(file => `${file.resourceRefId}:${file.pinnedPolicy ? 'pinned' : 'turn'}`)
-    }
+  const sentTurnAttachments = attachments.value.filter(file => !file.pinnedPolicy)
+  const sentBoardSnapshot = reactStore.currentMode === 'board'
+    ? reactStore.currentState?.board?.pendingSnapshotAttachment || null
+    : null
+
+  const reconcileAcceptedActiveContexts = () => {
     const acceptedActiveContextState = resolveAcceptedActiveContextState({
       explicit: sentSnapshot.activeContextsExplicit,
       sentSignature: sentSnapshot.activeContextSignature,
@@ -1072,24 +1124,30 @@ const handleSend = async () => {
       dirty: activeContextsDirty.value,
       currentEditVersion: activeContextsEditVersion.value
     })
-    if (acceptedActiveContextState) {
-      activeContextsLoaded.value = acceptedActiveContextState.loaded
-      activeContextsDirty.value = acceptedActiveContextState.dirty
-      activeContextsEditVersion.value = acceptedActiveContextState.editVersion
+    if (!acceptedActiveContextState) return
+    activeContextsLoaded.value = acceptedActiveContextState.loaded
+    activeContextsDirty.value = acceptedActiveContextState.dirty
+    activeContextsEditVersion.value = acceptedActiveContextState.editVersion
+  }
+
+  // 请求被拒（未受理/失败）时还原草稿；用户已重新输入或重新选择附件则保留新草稿。
+  const restoreRejectedDraft = () => {
+    const board = reactStore.currentMode === 'board' ? reactStore.currentState?.board : null
+    if (sentBoardSnapshot && board && !board.pendingSnapshotAttachment) {
+      reactStore.setDrawioBoardSnapshotAttachment(sentBoardSnapshot)
     }
-    if (!shouldClearAcceptedComposer(sentSnapshot, currentSnapshot)) return
-    localValue.value = ''
-    attachments.value = attachments.value.filter(file => file.pinnedPolicy)
-    if (pendingBoardSnapshotAttachment.value) reactStore.setDrawioBoardSnapshotAttachment(null)
+    if (localValue.value || attachments.value.some(file => !file.pinnedPolicy)) return
+    localValue.value = sentSnapshot.query
+    if (sentTurnAttachments.length > 0) {
+      attachments.value = [...sentTurnAttachments, ...attachments.value]
+    }
     nextTick(() => {
-      if (textareaRef.value) {
-        textareaRef.value.style.height = 'auto'
-        textareaRef.value.style.overflowY = 'hidden'
-      }
+      autoResize()
+      textareaRef.value?.focus()
     })
   }
 
-  emit('send', {
+  const payload = {
     ...buildComposerPayload({
       query: localValue.value,
       skill: selectedSkill.value,
@@ -1108,8 +1166,22 @@ const handleSend = async () => {
       activeContextsLoaded: activeContextsLoaded.value,
       activeContextsDirty: activeContextsDirty.value
     }),
-    onAccepted: clearAcceptedDraft
+    onAccepted: reconcileAcceptedActiveContexts,
+    onRejected: restoreRejectedDraft
+  }
+
+  // 发送即清空输入区，不等服务端受理（受理回调可能晚于首字节/首个 AI 事件）。
+  localValue.value = ''
+  attachments.value = attachments.value.filter(file => file.pinnedPolicy)
+  if (sentBoardSnapshot) reactStore.setDrawioBoardSnapshotAttachment(null)
+  nextTick(() => {
+    if (textareaRef.value) {
+      textareaRef.value.style.height = 'auto'
+      textareaRef.value.style.overflowY = 'hidden'
+    }
   })
+
+  emit('send', payload)
 }
 
 const focus = () => {
@@ -1639,6 +1711,40 @@ defineExpose({
     cursor: not-allowed;
     color: #999;
   }
+}
+
+.direct-through-indicator {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 6px;
+  padding: 6px 10px;
+  border: 1px solid rgba(40, 120, 255, 0.45);
+  border-radius: 8px;
+  background: rgba(40, 120, 255, 0.06);
+  font-size: 12px;
+}
+
+.direct-through-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.direct-through-switch {
+  flex-shrink: 0;
+  border: none;
+  background: transparent;
+  color: #2878ff;
+  font-size: 12px;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+
+.direct-through-switch:hover {
+  text-decoration: underline;
 }
 
 .pending-steering-indicator {
