@@ -1058,7 +1058,11 @@ def _date_values_match(left: tuple[int, ...] | None, right: tuple[int, ...] | No
     if left == right:
         return True
     shorter, longer = (left, right) if len(left) < len(right) else (right, left)
-    return len(shorter) == 3 and len(longer) == 6 and tuple(longer[:3]) == tuple(shorter)
+    if len(shorter) != 3 or len(longer) != 6:
+        return False
+    # 附件常见"YYYY/M/D to D"式认证区间：表单单日期落在区间内即视为一致
+    #（2026-11 新湖街道反馈：表单 2025-12-16 vs 附件 2025/12/11to16 被误判不一致）。
+    return tuple(longer[:3]) <= tuple(shorter) <= tuple(longer[3:])
 
 
 def _has_abbreviated_date_range(value: str) -> bool:

@@ -19,6 +19,7 @@ MONTHLY_GASEOUS_FLOW_FIELDS = [
     ("O3", "FLOWRANGO3", ["DISPLAYVALUEO3", "MEASUREDVALUEO3"]),
 ]
 RANGE_UNIT_MISMATCH_RULE_ID = "RF_RANGE_UNIT_MISMATCH"
+RANGE_UNIT_AMBIGUOUS_RULE_ID = "RF_RANGE_UNIT_AMBIGUOUS_FLOW"
 MONTHLY_GASEOUS_FLOW_RANGE_MISSING_RULE_ID = "RF_M_GASEOUS_FLOW_RANGE_MISSING"
 
 
@@ -116,6 +117,7 @@ def _check_weekly_structured_ranges(
 
     out_of_spec_values = []
     uncovered_fields = []
+    unit_ambiguous_fields = []
     for field_config in profile.get("fields", []):
         field_name = str(field_config.get("field") or "")
         if not field_name or field_name not in form:
@@ -124,6 +126,19 @@ def _check_weekly_structured_ranges(
         if value is None:
             if field_config.get("semantic_required_when_blank") and _is_explicit_blank_placeholder(form.get(field_name)):
                 _add_blank_structured_value_semantic_candidate(order, table, form, field_config, issues)
+            continue
+        if _field_model_uncovered(model_text, field_config):
+            # 型号未覆盖：品牌档案阈值不适用于该型号（如 AC32e 采样压力 mV 口径、
+            # AQMS-400 相关轮温度），按技术诊断登记，不计工单问题。
+            uncovered_fields.append(
+                {
+                    "field": field_name,
+                    "label": field_config.get("label") or field_name,
+                    "raw_value": form.get(field_name),
+                    "reason": "model_range_not_configured",
+                    "model": model_text,
+                }
+            )
             continue
         spec = _structured_range_spec_for_field(form, field_name, field_config, brand)
         if not spec:
@@ -157,9 +172,28 @@ def _check_weekly_structured_ranges(
             )
             continue
         converted_value = _convert_structured_value_to_spec_unit(form, field_config, form.get(field_name), value, spec, brand)
+        conversion_applied = converted_value is not None and converted_value != value
         if converted_value is not None:
             value = converted_value
         if _is_value_in_spec(value, spec):
+            continue
+        if not raw_unit and _flow_unit_rescue_in_spec(value, spec):
+            # 填表单位站点级双义（同型号 48i 有站填 mL/min 面板读数、有站填 L/min）：
+            # 无单位读数按另一流量单位读法落在范围内时属单位歧义，不判工单问题，
+            # 出技术诊断留痕（2026-11 海丰牛黄山 400 vs 新丰丰城 0.996 双向实证）。
+            unit_ambiguous_fields.append(
+                {
+                    "field": field_name,
+                    "label": field_config.get("label") or field_name,
+                    "raw_value": form.get(field_name),
+                    "readings": {
+                        "as_spec_unit": value,
+                        "alternative_unit": "ml/min" if _canonical_unit(spec.get("unit")) == "l/min" else "l/min",
+                        "alternative_value": value / 1000.0 if _canonical_unit(spec.get("unit")) == "l/min" else value * 1000.0,
+                    },
+                    "range": _range_spec_text({"min": spec.get("min"), "max": spec.get("max"), "operator": spec.get("operator"), "unit": spec.get("unit")}),
+                }
+            )
             continue
         out_of_spec_values.append(
             {
@@ -174,6 +208,7 @@ def _check_weekly_structured_ranges(
                 "raw_unit": raw_unit,
                 "unit_status": unit_status,
                 "unit_source": "value" if raw_unit else "profile_default",
+                "unit_conversion_applied": conversion_applied,
             }
         )
 
@@ -185,6 +220,30 @@ def _check_weekly_structured_ranges(
             brand,
             uncovered_fields,
             issues,
+        )
+
+    if unit_ambiguous_fields:
+        first = unit_ambiguous_fields[0]
+        evidence = {
+            "working_order_code": order.get("WORKINGORDERCODE"),
+            "rf_table": table,
+            "brand": brand,
+            "fields": unit_ambiguous_fields[:20],
+            "report_classification": "technical_diagnostic",
+            "counts_as_work_order_issue": False,
+        }
+        add_issue(
+            issues,
+            RANGE_UNIT_AMBIGUOUS_RULE_ID,
+            "一致性",
+            "低",
+            f"rf.{table}.{first['field']}",
+            (
+                f"{profile.get('display_name') or table}周检{first['label']}检查值"
+                f"({first['raw_value']})按档案单位越界、按另一流量单位读法在范围内，"
+                f"填表单位歧义不判问题，建议统一填表单位"
+            ),
+            json.dumps(evidence, ensure_ascii=False, default=str),
         )
 
     for item in out_of_spec_values:
@@ -270,7 +329,16 @@ def _add_brand_profile_uncovered_issue(
         "counts_as_work_order_issue": False,
     }
     labels = "、".join(str(item.get("label") or item.get("field")) for item in fields[:5])
-    reason_text = "品牌与型号冲突" if reason == "brand_model_conflict" else "品牌正常范围未配置"
+    if reason == "brand_model_conflict":
+        reason_text = "品牌与型号冲突"
+    elif any(item.get("reason") == "model_range_not_configured" for item in fields):
+        model_text = next(
+            (str(item.get("model") or "") for item in fields if item.get("model")), ""
+        )
+        reason_text = f"型号{model_text}正常范围未配置"
+        evidence["reason"] = "model_range_not_configured"
+    else:
+        reason_text = "品牌正常范围未配置"
     add_issue(
         issues,
         "RF_RANGE_BRAND_PROFILE_UNCOVERED",
@@ -794,6 +862,39 @@ def _convert_structured_value_to_spec_unit(
     return None
 
 
+def _normalized_model_text(model: Any) -> str:
+    return re.sub(r"[^A-Z0-9]+", "", str(model or "").upper())
+
+
+def _model_matches(model_text: Any, pattern: Any) -> bool:
+    normalized = _normalized_model_text(model_text)
+    target = _normalized_model_text(pattern)
+    if not normalized or not target:
+        return False
+    return target in normalized
+
+
+def _field_model_uncovered(model_text: Any, field_config: dict[str, Any]) -> bool:
+    """型号在档案 uncovered_models 名单内：该字段不做品牌阈值比对。"""
+    patterns = field_config.get("uncovered_models") or []
+    if isinstance(patterns, str):
+        patterns = [patterns]
+    return any(_model_matches(model_text, pattern) for pattern in patterns)
+
+
+def _flow_unit_rescue_in_spec(value: float, spec: dict[str, Any]) -> bool:
+    """无单位流量读数的 L/min↔mL/min 双义救援：另一读法落在范围内即视为单位歧义。
+
+    仅在两种读法中恰有一种命中时成立；两种都越界（真故障）或原读法已
+    在范围内（根本不会走到这里）不受影响，不会吞掉真实越界。
+    """
+    unit = _canonical_unit(spec.get("unit"))
+    if unit not in {"l/min", "ml/min"}:
+        return False
+    alternative = value / 1000.0 if unit == "l/min" else value * 1000.0
+    return _is_value_in_spec(alternative, spec)
+
+
 def _comparison_text_satisfies_spec(value: Any, spec: dict[str, Any]) -> bool | None:
     if value is None or isinstance(value, (int, float)):
         return None
@@ -1030,6 +1131,8 @@ def _range_spec_text(spec: dict[str, Any]) -> str:
 
 
 def _unit_conversion_applied(item: dict[str, Any]) -> bool:
+    if item.get("unit_conversion_applied") is True:
+        return True
     raw_unit = _canonical_unit(item.get("raw_unit"))
     normalized_unit = _canonical_unit(item.get("unit"))
     return bool(raw_unit and normalized_unit and raw_unit != normalized_unit)

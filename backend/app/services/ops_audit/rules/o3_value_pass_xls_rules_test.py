@@ -854,3 +854,21 @@ def test_unparseable_formula_review_rule_is_cataloged_manual_review_not_hard_err
     )
     assert o3_value_pass_xls_rules.UNPARSEABLE_FORMULA_REVIEW_RULE_ID not in scoring["hard_error_rules"]
     assert o3_value_pass_xls_rules.UNPARSEABLE_FORMULA_REVIEW_RULE_ID not in scoring["critical_hard_error_rules"]
+
+
+def test_date_values_match_single_date_within_xls_range():
+    """表单单日期落在附件认证区间内应判一致（2026-11 新湖街道 12-16 vs 12/11to16 误报修复）。"""
+    from app.services.ops_audit.rules.o3_value_pass_xls_rules import (
+        _date_values_match,
+        _normalize_date_value,
+    )
+
+    form_date = _normalize_date_value("2025-12-16")
+    xls_range = _normalize_date_value("2025/12/11to16")
+    assert len(form_date) == 3 and len(xls_range) == 6
+    assert _date_values_match(form_date, xls_range) is True
+    assert _date_values_match(xls_range, form_date) is True
+    # 区间起点命中（历史行为）保持一致
+    assert _date_values_match(_normalize_date_value("2025-12-11"), xls_range) is True
+    # 区间之外仍应报不一致
+    assert _date_values_match(_normalize_date_value("2025-12-20"), xls_range) is False

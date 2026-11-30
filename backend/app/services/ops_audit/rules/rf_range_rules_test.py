@@ -324,3 +324,102 @@ def test_o3_api_sample_pressure_upper_bound_is_32_in_hg_a():
         check_rf_range_values({"WORKINGORDERCODE": "WO-O3-API-PRESSURE"}, [("RF_W_GASEOUSCHECK_O3", form)], issues)
         has_range_issue = any(issue.rule_id == "RF_RANGE_OUT_OF_SPEC" for issue in issues)
         assert has_range_issue is expected_issue, (raw_value, issues)
+
+
+def test_co_48i_flow_panel_ml_per_min_reading_is_unit_ambiguous_not_issue():
+    """48i 面板 mL/min 读数（400=0.4L/min 在范围内）不判超标，出单位歧义技术诊断（2026-11 海丰牛黄山反馈）。"""
+    issues = []
+    order = {"WORKINGORDERCODE": "CH2611031793708931700"}
+    form = {
+        "WORKINGORDERCODE": "CH2611031793708931700",
+        "DEVICEBRAND": "TE",
+        "DEVICEMODEL": "48i",
+        "POLLUTANTTYPE": "CO",
+        "CYLLCHECKVALUE": "400.0000",
+    }
+
+    check_rf_range_values(order, [("RF_W_GASEOUSCHECK_CO", form)], issues)
+
+    assert [i.rule_id for i in issues if i.rule_id == "RF_RANGE_OUT_OF_SPEC"] == []
+    ambiguous = [i for i in issues if i.rule_id == "RF_RANGE_UNIT_AMBIGUOUS_FLOW"]
+    assert len(ambiguous) == 1
+    assert "单位歧义" in ambiguous[0].message
+
+
+def test_co_48i_flow_filled_in_l_per_min_stays_in_range():
+    """同型号 48i 也有站点按 L/min 填报（新丰丰城 0.996），直接在范围内，零输出。"""
+    issues = []
+    order = {"WORKINGORDERCODE": "CH2611051793889633176"}
+    form = {
+        "WORKINGORDERCODE": "CH2611051793889633176",
+        "DEVICEBRAND": "TE",
+        "DEVICEMODEL": "48i",
+        "POLLUTANTTYPE": "CO",
+        "CYLLCHECKVALUE": "0.996",
+    }
+
+    check_rf_range_values(order, [("RF_W_GASEOUSCHECK_CO", form)], issues)
+
+    assert [issue.rule_id for issue in issues] == []
+
+
+def test_co_48i_flow_out_of_range_under_both_unit_readings_still_flags():
+    """两种单位读法都越界（真故障 4000）仍判超标，救援只放过恰好一种读法命中的歧义值。"""
+    issues = []
+    order = {"WORKINGORDERCODE": "CHTEST48001"}
+    form = {
+        "WORKINGORDERCODE": "CHTEST48001",
+        "DEVICEBRAND": "THERMO",
+        "DEVICEMODEL": "48i",
+        "POLLUTANTTYPE": "CO",
+        "CYLLCHECKVALUE": "4000.0000",
+    }
+
+    check_rf_range_values(order, [("RF_W_GASEOUSCHECK_CO", form)], issues)
+
+    out_of_spec = [i for i in issues if i.rule_id == "RF_RANGE_OUT_OF_SPEC"]
+    assert len(out_of_spec) == 1
+    assert "4000.0000" in out_of_spec[0].message
+    import json
+    evidence = json.loads(out_of_spec[0].evidence)
+    assert evidence["observed_value"]["unit_conversion_applied"] is False
+
+
+def test_co_aqms_400_wheel_temperature_is_not_range_audited():
+    """AQMS-400 相关轮实测 ~58℃，FPI 66-70 阈值不适用，按型号未覆盖处理（2026-11 普宁城东反馈）。"""
+    issues = []
+    order = {"WORKINGORDERCODE": "CH2611021793625567131"}
+    form = {
+        "WORKINGORDERCODE": "CH2611021793625567131",
+        "DEVICEBRAND": "FPI",
+        "DEVICEMODEL": "AQMS-400",
+        "POLLUTANTTYPE": "CO",
+        "GFCCHECKVALUE": "58.02",
+    }
+
+    check_rf_range_values(order, [("RF_W_GASEOUSCHECK_CO", form)], issues)
+
+    assert [issue.rule_id for issue in issues if issue.rule_id != "RF_RANGE_BRAND_PROFILE_UNCOVERED"] == []
+    uncovered = [i for i in issues if i.rule_id == "RF_RANGE_BRAND_PROFILE_UNCOVERED"]
+    assert len(uncovered) == 1
+    assert "型号AQMS-400" in uncovered[0].message
+
+
+def test_nox_ac32e_sample_pressure_is_not_range_audited():
+    """AC32e 采样压力填报口径与 ESA 408-610mV 档案不符，按型号未覆盖处理（2026-11 惠来惠城反馈）。"""
+    issues = []
+    order = {"WORKINGORDERCODE": "CH2611061793974360504"}
+    form = {
+        "WORKINGORDERCODE": "CH2611061793974360504",
+        "DEVICEBRAND": "ESA",
+        "DEVICEMODEL": "AC32e",
+        "POLLUTANTTYPE": "NOX",
+        "CYYLCHECKVALUE": "192.2531",
+    }
+
+    check_rf_range_values(order, [("RF_W_GASEOUSCHECK_NOX", form)], issues)
+
+    assert [issue.rule_id for issue in issues if issue.rule_id != "RF_RANGE_BRAND_PROFILE_UNCOVERED"] == []
+    uncovered = [i for i in issues if i.rule_id == "RF_RANGE_BRAND_PROFILE_UNCOVERED"]
+    assert len(uncovered) == 1
+    assert "AC32e" in uncovered[0].message

@@ -894,8 +894,14 @@ def _rule_evidence_text(row: Any) -> str:
             f"运行情况“{_value_text(row.get('situation_value'))}”。"
         )
     if row.get("actual") is not None or row.get("expected") is not None:
+        # 部分规则（如 RF_PM_TAPE_USAGE_INVALID）把实测值放在 value/raw_value，
+        # actual 键缺位时不得渲染成"未填写"——否则待确认面板与报告会把
+        # 实际填了内容的字段错述为空白（2026-11 佛冈沿江纸带"正常"反馈）。
+        actual = row.get("actual")
+        if actual is None:
+            actual = row.get("value", row.get("raw_value"))
         return (
-            f"{name or '检查项'}：实际值“{_value_text(row.get('actual'))}”，"
+            f"{name or '检查项'}：实际值“{_value_text(actual)}”，"
             f"期望值“{_value_text(row.get('expected'))}”。"
         )
     if row.get("value") is not None or row.get("raw_value") is not None:

@@ -405,7 +405,9 @@ form_profiles:
       - {column: bool_8,  label: 取气盒固定与接头连接, values: ["0"], remark_column: [remark8, remark49, remark50]}
       - {column: bool_9,  label: 零气钢瓶压力(>0.5bar), values: ["0"], remark_column: [remark9, remark49, remark50]}
       - {column: bool_10, label: 零点校正执行(<24小时), values: ["0"], remark_column: [remark10, remark49, remark50]}
-      - {column: bool_11, label: 设备校正(R2>0.995), values: ["0"], remark_column: [remark11, remark49, remark50]}
+      # bool_11"设备校正(R2>0.995)"撤下（2026-11-22 运维反馈核实）：南沙科大
+      # CH2611081794102454376 bool_11=0 但 R2 实填 0.9994 合格（数值列 string52
+      # 亦已于 2026-11-14 撤下）——勾选列极性站点级双义，模板语义确认前不审。
       - {column: bool_12, label: 数据状态(仪器显示/数采), values: ["0"], remark_column: [remark12, remark49, remark50]}
       - {column: bool_13, label: 显示屏运行/设备控制, values: ["0"], remark_column: [remark13, remark49, remark50]}
       - {column: bool_14, label: 蠕动泵基本状态, values: ["0"], remark_column: [remark14, remark49, remark50]}
@@ -833,8 +835,9 @@ form_profiles:
         remark_column: string41
 
   # PANs 工作曲线月校准（GD 源码实体注释：string43=曲线方程、string44=线性相关系数；
-  # 原 string48 为跨表族布局误配，已修正）。阈值取业务最新要求 R2≥0.999（《组分仪器工单规则》
-  # 月度表红字；平台视图红字为旧值 0.995）。
+  # 原 string48 为跨表族布局误配，已修正）。阈值 R2≥0.995（2026-11-23 业务更正：
+  # 此前把《组分仪器工单规则》月度表红字误录为 0.999，正确值为 0.995，
+  # 与平台视图红字 R2≥0.995 一致）。
   Sup_RF_PANsWorkCurveCalibration:
     display_name: PANs 分析仪工作曲线月校准记录
     category: month_check
@@ -843,7 +846,7 @@ form_profiles:
     range_columns:
       - column: string44
         label: 线性相关系数R2
-        min: 0.999
+        min: 0.995
         max: 1
         confirmed: true
 
@@ -1510,11 +1513,9 @@ form_profiles:
         values: ["1"]
         remark_column: [otherremarks, faultdescription, maintenanceresults]
         confirmed: false
-      - column: externalisitclean
-        label: 清洗部件-外部清洁
-        values: ["1"]
-        remark_column: [otherremarks, faultdescription, maintenanceresults]
-        confirmed: false
+      # externalisitclean"清洗部件-外部清洁"撤下（2026-11-22 运维反馈核实）：
+      # 从化天湖 CH2611041793793469616 库值=1 但运维确认表单未勾选"需处理"，
+      # 源库直查排除事后改数——"0=是/1=否"方向实证与站点实际填报矛盾，撤下待模板语义确认。
       - column: shwhether
         label: 采样头及切割头检查
         values: ["1"]

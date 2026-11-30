@@ -60,7 +60,7 @@ description: 审核运维工单并生成可追溯的最终问题清单或正式�
 
 1. 检查 `report_ready`；为 false 时先交付待核验清单，不生成正式报告。
 2. 为 true 时只使用本轮 `report_input_path`；每个条目已合并同一异常的事实与说明，不得将 `components` 拆行。
-3. `report_input.items[].display_evidence` 是所有规则统一的报告证据接口；问题描述只从该字段取值，不要解析或复制 `evidence_facts`。
+3. `report_input.items[].display_evidence` 是所有规则统一的报告证据接口；问题描述只从该字段取值，不要解析或复制 `evidence_facts`。其中"实际值/表单值/附件值"必须逐字引用，禁止改写、推断或归一化——字段实际填了内容（如"正常"）就不得表述为"未填写/空白"；只有证据本身标注缺失时才能说未填写（2026-11 运维反馈：把实填"正常"错述为"空白"）。
 4. 报告输入已经由后端完成筛选和分组。优先读取 `ops_audit_run_rules` 返回的 `report_context_path`；它是已注册的精简报告上下文。禁止调用 `execute_python`、`read_file`、`list_directory` 重建、筛选或复制报告输入，也不要创建 `report_input_filtered` 等中间文件。
    - 为什么：`dataset_path`、`audit_result_path`、`semantic_*_path`、`final_issue_list_path` 都是工具内部流转的中间产物，体量可达数万行（数据集动辄 10MB / 20 万行以上），且未做报告口径筛选。`read_file` 只能分页读取，逐页翻这类文件会耗尽迭代预算却永远读不完，直接导致任务无法形成终态；即便读全了，原始明细也不是报告该用的口径。
    - 怎么做：`ops_audit_run_rules` 返回的 `artifact_readability` 逐个说明了这些路径的用途，只有 `report_input_path` 可直接读取消费。需要核查某条问题为什么命中、某单表单原始值，用 `ops_audit_inspect`（按 mode/工单号/规则 ID 定向取样），而不是读原文件。

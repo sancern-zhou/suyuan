@@ -99,6 +99,9 @@ co_weekly_check_profiles:
           DASIBI: {min: 79, max: 106, unit: kPa}
           XH: {min: 50, max: 102, unit: kPa}
       # :219-224 采样流量（试样流量/样气）
+      # 填表单位站点级双义（48i 有站填面板读数 mL/min 如 400，也有站填 L/min 如 0.996，
+      # 2026-11 海丰牛黄山/新丰丰城双向实证），不配型号级单位假设；
+      # 无单位且越界时由引擎做"单位歧义救援"（另一读法在范围内→技术诊断不判问题）。
       - key: sample_flow
         label: 采样流量
         field: CYLLCHECKVALUE
@@ -138,6 +141,9 @@ co_weekly_check_profiles:
       - key: gfc_temperature
         label: 相关轮温度
         field: GFCCHECKVALUE
+        # AQMS-400 相关轮实测 ~58℃（2026-11 普宁城东 58.02，运维反馈"统计有误"），
+        # FPI 66-70 阈值不适用该型号，型号范围待业务确认前不做阈值比对。
+        uncovered_models: [AQMS-400]
         ranges:
           API: {min: 66, max: 70, unit: ℃}
           FPI: {min: 66, max: 70, unit: ℃}
@@ -345,6 +351,9 @@ nox_weekly_check_profiles:
       - key: sample_pressure
         label: 采样压力
         field: CYYLCHECKVALUE
+        # AC32e 该字段填报口径与 ESA 408-610mV 档案不符（2026-11 惠来惠城 192.2531 无单位，
+        # 运维反馈"数值读取有误"），型号口径待业务确认前不做阈值比对。
+        uncovered_models: [AC32E]
         ranges:
           API: {min: 25, max: 30, unit: In-Hg-A}
           EC: {min: 75, max: 375, unit: TORR}
