@@ -87,9 +87,8 @@ class RunState:
     deferred_tool_names: frozenset = field(default_factory=frozenset)
     discovered_tools: set[str] = field(default_factory=set)
     last_tool_turn_housekeeping_only: bool = False
+    last_loop_block_signature: Optional[str] = None
     last_missing_tool_signature: Optional[str] = None
-    # 上一轮工具调用签名集合（纯重复轮判定基准；steering 后清空）
-    last_round_tool_signatures: Optional[frozenset] = None
     fixed_workflow_progress: Dict[str, Any] = field(default_factory=dict)
     # 最近一次 LLM 调用的上下文占用快照（planner context_usage 事件数据）
     last_context_usage: Optional[Dict[str, Any]] = None
@@ -112,11 +111,15 @@ class RunState:
     # 外层循环比对前后值判定"本轮是否有进展"（连续无进展达阈值熔断）
     progress_seq: int = 0
     # 上游截断工具参数后的自愈重试次数：每次都会把失败往返写进上下文换取
-    # 不同负载，但必须封顶，否则会退化成无限重试。
+    # 不同负载，但必须封顶，否则会退化成无限重试。任一轮工具成功即清零——
+    # 上限约束的是"连续被掐断"，不是整个运行累计（长报告任务里截断与成功
+    # 交替出现，累计计数会把后续偶发抖动升级成致命错误）。
     truncated_tool_call_recoveries: int = 0
-    # 上一次截断失败的指纹（工具名 + 已收字符数）。指纹与上次相同说明模型
-    # 又生成了同等长度的参数、且在同一位置被掐断——继续重试只会空转。
+    # 上一次截断失败的指纹（工具名 + 已收字符数）。同指纹说明模型又生成了
+    # 同等长度的参数、且在同一位置被掐断：允许退避后重试有限次，超过才算空转。
     last_truncated_signature: Optional[str] = None
+    # 同指纹连续出现次数（指纹变化即清零），配合退避重试防止无限空转。
+    truncated_signature_repeats: int = 0
 
     def timestamp(self) -> str:
         return datetime.now().isoformat()

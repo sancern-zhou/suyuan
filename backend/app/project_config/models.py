@@ -52,6 +52,9 @@ class FrontendManifest(StrictModel):
     assistant_name: str | None = None
     # 默认模型档位（如 auto/flash），仅供前端发送兜底消费，后端透传不解释。
     default_model_tier: str | None = None
+    # 同源平台登录页地址：未登录/平台 token 失效时前端跳回此地址；
+    # 仅供前端构建脚本消费，后端透传不解释。
+    platform_login_url: str | None = None
     features: dict[str, bool] = Field(default_factory=dict)
     agent_modes: list[str] = Field(default_factory=list)
     default_agent_mode: str | None = None

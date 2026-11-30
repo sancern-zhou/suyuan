@@ -73,7 +73,7 @@ class KnowledgeRetrievalService:
         # this implementation; fusion must not halve the candidate pool.
         candidate_limit = min(max(top_k * 8, 20), 60) if self.reranker else top_k
         results = results[:candidate_limit]
-        if self.reranker is not None and len(results) > top_k:
+        if self.reranker is not None and results:
             return await self.reranker(query, results, top_k)
         return results[:top_k]
 

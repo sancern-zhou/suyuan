@@ -33,7 +33,7 @@
 
         <div v-else class="kb-sections">
           <!-- 共享知识库 -->
-          <div class="kb-section">
+          <div v-if="showSharedKnowledge" class="kb-section">
             <div class="section-title">共享知识库</div>
             <div
               v-for="kb in sharedKbs"
@@ -290,12 +290,12 @@
           <div class="form-group">
             <label>知识库范围</label>
             <select v-model="createForm.knowledge_base_scope">
-              <option value="shared">共享知识库</option>
+              <option v-if="showSharedKnowledge" value="shared">共享知识库</option>
               <option value="local">本地知识库</option>
               <option value="personal">个人知识库</option>
             </select>
           </div>
-          <p class="form-hint">共享：中心发布、跨项目检索；本地：当前项目可见的公共库；个人：用户自己的项目内知识库。</p>
+          <p class="form-hint">{{ showSharedKnowledge ? '共享：中心发布、跨项目检索；本地：当前项目可见的公共库；个人：用户自己的项目内知识库。' : '本地：当前项目可见的公共库；个人：用户自己的项目内知识库。' }}</p>
           <div class="form-group">
             <label>分块策略</label>
             <select v-model="createForm.chunking_strategy">
@@ -479,6 +479,7 @@
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useKnowledgeBaseStore } from '@/stores/knowledgeBaseStore'
+import { projectConfig } from '@/config/projectConfig'
 import {
   searchKnowledgeBase,
   createKnowledgeGraphBuild,
@@ -519,7 +520,7 @@ const searchForm = ref({
   query: '',
   top_k: 5,
   score_threshold: 0.5,
-  use_reranker: false
+  use_reranker: true
 })
 
 const uploadOptions = ref({
@@ -535,7 +536,8 @@ const searchElapsed = ref(0)
 const searchPerformed = ref(false)
 
 const loading = computed(() => store.loading)
-const sharedKbs = computed(() => store.sharedKbs)
+const showSharedKnowledge = projectConfig.isFeatureEnabled('sharedKnowledgeBase', true)
+const sharedKbs = computed(() => (showSharedKnowledge ? store.sharedKbs : []))
 const localKbs = computed(() => store.localKbs)
 const privateKbs = computed(() => store.privateKbs)
 const currentKb = computed(() => store.currentKb)

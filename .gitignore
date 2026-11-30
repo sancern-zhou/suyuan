@@ -209,6 +209,9 @@ backend/app/agent/executors/quick_trace_executor.py
 !projects/jiangxi/prompts/internal/noise_expert_analysis.md
 *_summary.md
 *_report.md
+# 江西项目私有技能（周报/月报）；SKILLS_INDEX.md 由技能管理服务运行时生成，不纳入版本控制
+!projects/jiangxi/skills/*_report.md
+projects/jiangxi/skills/SKILLS_INDEX.md
 *_solution.md
 _comparison.md
 _implementation.md
@@ -364,3 +367,14 @@ deploy/nginx/templates-local/
 deploy/maintenance/maintenance.env
 deploy/maintenance/maintenance_state.json
 frontend/npm-cache/
+
+# 含明文凭据的本地探针脚本（不入 git）
+frontend/.jxlogin.mjs
+frontend/.jxlogin2.mjs
+frontend/.jxprobe.mjs
+
+# 本地临时测试产物
+frontend/table_probe.tmp.mjs
+retest-*/
+retest2-*/
+.qdrant-initialized

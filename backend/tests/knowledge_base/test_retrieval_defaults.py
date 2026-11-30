@@ -12,16 +12,34 @@ from app.knowledge_base.service import KnowledgeBaseService
 from app.tools.workflow.knowledge_qa_workflow import KnowledgeQAWorkflow
 
 
-def test_pure_retrieval_defaults_disable_reranking_and_graph_expansion():
+def test_pure_retrieval_defaults_disable_reranking_and_graph_expansion(monkeypatch):
+    monkeypatch.delenv("KNOWLEDGE_RERANK_DEFAULT_MODE", raising=False)
     service_defaults = inspect.signature(KnowledgeBaseService.search).parameters
     retrieval_defaults = inspect.signature(KnowledgeRetrievalService.search).parameters
     request = SearchRequest(query="检查维护要求")
 
-    assert service_defaults["use_reranker"].default == "never"
+    assert service_defaults["use_reranker"].default == ""
     assert service_defaults["use_graph_retrieval"].default is False
     assert retrieval_defaults["use_graph_retrieval"].default is False
     assert request.rerank_mode == "never"
     assert request.use_graph_retrieval is False
+
+
+def test_search_request_rerank_mode_follows_deployment_default(monkeypatch):
+    monkeypatch.setenv("KNOWLEDGE_RERANK_DEFAULT_MODE", "always")
+
+    assert SearchRequest(query="检查维护要求").rerank_mode == "always"
+
+    service = KnowledgeBaseService.__new__(KnowledgeBaseService)
+    assert service._normalize_rerank_mode("") == "always"
+
+    monkeypatch.setenv("KNOWLEDGE_RERANK_DEFAULT_MODE", "auto")
+    assert SearchRequest(query="检查维护要求").rerank_mode == "auto"
+    assert service._normalize_rerank_mode("") == "auto"
+
+    monkeypatch.setenv("KNOWLEDGE_RERANK_DEFAULT_MODE", "bogus")
+    assert SearchRequest(query="检查维护要求").rerank_mode == "never"
+    assert service._normalize_rerank_mode("") == "never"
 
 
 def test_knowledge_workflow_defaults_to_five_results_with_global_reranking():

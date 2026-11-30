@@ -88,3 +88,27 @@ def sign_ticket(secret: str, *, uid: str, name: str, roles: list[str], ttl: int 
 前端在 `/sso` 调用 `POST /api/auth/sso/exchange` 换取本地会话令牌并写入
 `Access-Token`/`Access-Sys-Code`/`Access-User`，随后跳转。
 
+## 目录接口发版探测
+
+`backend/scripts/probe_jiangxi_noise_apis.py` 在部署机上只读探测目录接口是否已发版：
+
+```bash
+cd backend
+python scripts/probe_jiangxi_noise_apis.py --env-file .env --timeout 20
+```
+
+令牌获取顺序与运行时客户端一致：`JIANGXI_NOISE_AUTH_TOKEN`（静态 Web token）→
+`JIANGXI_NOISE_AUTH_BASE_URL` + `JIANGXI_NOISE_AUTH_USERNAME`（本地认证服务
+`/api/auth/token/get`）→ `GetExternalApiToken`（外网换取，江西内网常不可达）。
+仅配本地认证服务即可运行，无需 `JIANGXI_NOISE_USERNAME`/`SECRET_KEY`。
+
+判定口径：`200`/`400`/`500` 视为已发版；平台用 `403 + msg` 承载业务校验失败
+（如"请选择统计期次"、"流程设计不存在"）也算已发版；无业务消息的 `401/403`
+才是真正的认证问题；`404` 为未发版（退出码 1）。
+
+2026-11-18 生产实测：57 项中 49 项已发版，8 项未发版——
+`exceed_statistics`、`overlimit_analysis`、`area_average_report`、`district_report`、
+`substation_maintenance_detail`、`opa_organization`、`opa_assessment`、`qc_arrange_list`。
+这些目录条目调用时返回 `query_http_error`（HTTP 404），属平台侧未上线导致的预期降级，
+不影响其余 49 项接口与常规问数/研判/报告链路。
+

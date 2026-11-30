@@ -9,7 +9,7 @@
 
     <div v-if="!kbStore.currentKb" class="kb-content">
       <!-- 共享知识库 -->
-      <div class="kb-section">
+      <div v-if="showSharedKnowledge" class="kb-section">
         <div class="kb-section-title">共享知识库</div>
         <div
           v-for="kb in kbStore.sharedKbs"
@@ -210,7 +210,10 @@
 <script setup>
 import { ref } from 'vue'
 import { useKnowledgeBaseStore } from '@/stores/knowledgeBaseStore'
+import { projectConfig } from '@/config/projectConfig'
 import KnowledgeGraphTab from './knowledge-base/KnowledgeGraphTab.vue'
+
+const showSharedKnowledge = projectConfig.isFeatureEnabled('sharedKnowledgeBase', true)
 
 const kbStore = useKnowledgeBaseStore()
 const activeTab = ref('documents')

@@ -53,6 +53,7 @@ export function createProjectConfig(value) {
     brandName: value.frontend.brandName ?? '风清气智',
     assistantName: value.frontend.assistantName || '助手',
     defaultModelTier: value.frontend.defaultModelTier || 'flash',
+    platformLoginUrl: value.frontend.platformLoginUrl || '',
     features,
     agentModeIds,
     defaultAgentMode,

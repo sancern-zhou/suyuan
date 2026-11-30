@@ -6,9 +6,13 @@ modules:
 frontend:
   theme: default
   brand_name: 江西省噪声智能分析平台  # 同时用于浏览器标题
+  # 同源噪声平台（8188）登录页：溯源未登录或平台 token 失效时跳回此处，
+  # 用户重新登录平台后再进 /AI/ 即自动继承账号，溯源不再出现自己的登录页。
+  platform_login_url: http://10.10.112.141:8188/
   features:
     era5HistoricalBackfill: false
     hide_sidebar_brand: true  # 侧边栏不显示品牌名（标题仍保留）
+    sharedKnowledgeBase: false  # 未部署中心共享 Qdrant，下线共享知识库入口
   agent_modes:
     - query
     # 2026-11-19 知识问答由借用 assistant 模式 ID 改为独立 knowledge 模式
@@ -25,12 +29,12 @@ frontend:
       name: 声环境知识问答智能体
       description: 解答声环境标准、监测、评价与噪声治理相关知识问题
       welcome:
-        description: 面向声环境专业知识问答，结合已授权知识库与必要的网络检索，提供有依据、可追溯的专业解答。
+        description: 面向声环境专业知识问答，基于已授权知识库提供有依据、可追溯的专业解答。
         features:
           - 解答声环境质量标准、噪声排放标准与监测规范问题
           - 说明声环境评价、监测方法、指标口径和适用场景
           - 检索噪声控制、污染防治与投诉处置相关专业资料
-          - 区分知识库依据与网络资料，明确来源和结论边界
+          - 标注知识库来源与命中片段，明确结论边界
         example: '例如："声环境功能区的分类和对应噪声限值是什么？"'
       tags:
         - 声环境知识
@@ -83,6 +87,8 @@ backend:
     noise_query_evaluation: projects/jiangxi/prompts/internal/noise_query_evaluation.md
     noise_expert_analysis: projects/jiangxi/prompts/internal/noise_expert_analysis.md
   report_final_review_prompt_file: projects/jiangxi/prompts/report_final_review.md
+  # 项目私有技能目录（周报/月报等江西专属业务技能），与共享 skills 目录叠加检索
+  skills_dir: projects/jiangxi/skills
   tools:
     - get_jiangxi_noise_data
     - get_jiangxi_noise_statistics
@@ -95,11 +101,34 @@ backend:
     - search_jiangxi_noise_apis
     - describe_jiangxi_noise_api
     - call_jiangxi_noise_api
-  fetchers_enabled: false
+  # 2026-11-20 启用抓取器调度：前端"数据管理"入口需 worker 在线状态，
+  # 定时任务执行（周报/月报）依赖 fetcher 侧的事件与运行态配合。
+  # 江西无气象/大气业务，显式白名单只注册任务人工反馈学习抓取器与江西噪声
+  # 周报/月报证据包抓取器，避免全量注册引入 NMC/CAMS/许昌等地市专属抓取的
+  # 凭据空转报错。
+  fetchers_enabled: true
+  fetchers:
+    - task_review_feedback
+    - jiangxi_noise_weekly_evidence_fetcher
+    - jiangxi_noise_monthly_evidence_fetcher
+  # 江西部署没有外网访问能力：联网类工具（网页检索/抓取、浏览器）在全部模式
+  # 下线，系统提示词与首轮证据包也不再引用网络来源。此处按项目统一禁用，
+  # 不改共享白名单（其他项目的联网能力不受影响）。
+  disabled_tools:
+    - web_search
+    - web_fetch
+    - browser
   agent_mode_tools:
     knowledge:
+      # 检索入口 + 深读入口：knowledge_qa_workflow 只返回紧凑摘要并给出
+      # document_read_targets，必须保留 knowledge_document_reader 才能读相邻块/全文。
       - knowledge_qa_workflow
-      - web_search
+      - knowledge_document_reader
+      - knowledge_graph_query
+      # 读取会话内用户上传资料；read_file 另用于读取本地文件与 MEMORY.md，
+      # edit_file 硬性要求先 read_file，两者需成对保留。
+      - read_session_resource
+      - read_file
       - publish_session_file
       # 模式级 MEMORY.md 维护（knowledge 非 assistant，提示词自动附加
       # 长期记忆契约，需要 edit_file 才能执行增改删）
@@ -298,5 +327,12 @@ backend:
       max_extensions: 2
       timeout_seconds: 1800
 knowledge:
-  collections: []
-scheduled_tasks: []
+  # 噪声标准库的 4 个核心集合（库5“废止版本与征求意见稿”为参考库，不登记）
+  collections:
+  - 01 现行标准规范
+  - 02 政策法规与管理制度
+  - 03 监测站建设运维质控联网
+  - 04 地方与其他区域规范
+scheduled_tasks:
+  - task_jiangxi_noise_weekly_report
+  - task_jiangxi_noise_monthly_report

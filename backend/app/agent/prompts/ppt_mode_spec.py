@@ -8,10 +8,13 @@ from app.agent.runtime.mode_capabilities import supports_native_multimodal
 
 
 def test_ppt_mode_exposes_skill_route_presentation_tools():
+    from app.agent.prompts.tool_registry import _get_project_disabled_tool_names
+
     tools = get_tools_by_mode("ppt")
+    disabled = set(_get_project_disabled_tool_names())
 
     assert list(tools) == get_tool_order("ppt")
-    assert {
+    expected = {
         "list_skills",
         "view_skill",
         "validate_pptx",
@@ -19,8 +22,13 @@ def test_ppt_mode_exposes_skill_route_presentation_tools():
         "edit_file",
         "create_business_chart",
         "execute_python",
-        "web_search",
-    }.issubset(tools)
+    }
+    if {"web_search", "web_fetch"} <= disabled:
+        # 无外网部署（项目 disabled_tools 下线联网工具）本模式不暴露联网工具。
+        assert "web_search" not in tools
+    else:
+        expected.add("web_search")
+    assert expected.issubset(tools)
     # 退役管线不得回归
     assert {"create_pptx_with_ppt_master", "manage_editable_ppt"}.isdisjoint(tools)
     assert {

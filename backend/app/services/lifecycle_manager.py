@@ -60,6 +60,10 @@ from app.fetchers.xuchang_weather_com_daily_forecast import XuchangWeatherComDai
 from app.fetchers.xuchang_weather_situation import (
     XuchangAirQualityForecastFetcher, XuchangWeatherSituationEvidenceFetcher,
 )
+from app.fetchers.jiangxi_noise_evidence import (
+    JiangxiNoiseMonthlyEvidenceFetcher,
+    JiangxiNoiseWeeklyEvidenceFetcher,
+)
 try:
     from app.fetchers.xuchang_pollution_cause_trigger import XuchangPollutionCauseTriggerFetcher
     from app.fetchers.xuchang_monthly_review_evidence import XuchangMonthlyReviewEvidenceFetcher
@@ -179,6 +183,8 @@ def _configured_fetchers(project_context):
             schedule="0 12 * * *",
         ),
         "xuchang_weather_situation_evidence_fetcher": XuchangWeatherSituationEvidenceFetcher,
+        "jiangxi_noise_weekly_evidence_fetcher": JiangxiNoiseWeeklyEvidenceFetcher,
+        "jiangxi_noise_monthly_evidence_fetcher": JiangxiNoiseMonthlyEvidenceFetcher,
         "xuchang_station_deviation_alert_fetcher": XuchangStationDeviationAlertFetcher,
         "xuchang_station_daily_pollution_fetcher": XuchangStationDailyPollutionFetcher,
         "xuchang_station_daily_exceedance_fetcher": XuchangStationDailyExceedanceFetcher,

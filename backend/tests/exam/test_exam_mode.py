@@ -8,8 +8,10 @@ from app.tools.workflow.knowledge_qa_workflow import KnowledgeQAWorkflow
 
 
 def test_enforcement_exam_has_only_the_minimal_tools():
+    from app.agent.prompts.tool_registry import _get_project_disabled_tool_names
+
     tools = get_tools_by_mode("enforcement_exam")
-    assert list(tools) == [
+    expected = [
         "exam_practice",
         "generate_exam_bank",
         "knowledge_qa_workflow",
@@ -19,10 +21,14 @@ def test_enforcement_exam_has_only_the_minimal_tools():
         "schedule_task",
         "edit_file",
     ]
+    disabled = _get_project_disabled_tool_names()
+    expected = [name for name in expected if name not in disabled]
+    assert list(tools) == expected
     assert get_tool_order("enforcement_exam") == list(tools)
     assert "bash" not in tools
-    assert "web_search" in tools
-    assert "web_fetch" in tools
+    if "web_search" not in disabled:
+        assert "web_search" in tools
+        assert "web_fetch" in tools
 
 
 def test_enforcement_exam_prompt_requires_tool_grading_and_grounded_explanations():

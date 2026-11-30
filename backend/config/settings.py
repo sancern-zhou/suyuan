@@ -208,6 +208,47 @@ class Settings(BaseSettings):
         description="交付边界吸收时单条委派结果的内联上限字符数",
     )
 
+    # 空气质量信息联网系统（旧云平台，许昌乡镇站 5 分钟/小时/日数据替代源）。
+    # TownStationData 2026-10-21 起停更后启用；账号密码环境变量注入。
+    town_cloud_api_base_url: str = Field(default="http://117.159.53.11:60601")
+    town_cloud_username: str = Field(default="")
+    town_cloud_password: str = Field(default="")
+    town_cloud_timeout_seconds: float = Field(default=30.0, gt=0, le=120)
+    town_cloud_login_retries: int = Field(default=8, ge=1, le=30, description="验证码识别重试次数（GLM 视觉识别）")
+    town_five_minute_lookback_minutes: int = Field(
+        default=180,
+        ge=15,
+        le=4320,
+        description="5 分钟数据回看窗口（分钟）；平台限制单次查询窗口 ≤ 3 天",
+    )
+    town_five_minute_retention_days: int = Field(
+        default=30,
+        ge=7,
+        le=365,
+        description="5 分钟数据保留天数，超过即删除",
+    )
+
+    # 助手模式后台委派（run_in_background）在交付边界的等待上限：
+    # 等待本会话委派完成后把结果注入观察继续 loop；超时放行交付。
+    assistant_delegation_wait_seconds: int = Field(
+        default=1800,
+        ge=0,
+        le=7200,
+        description="助手模式交付边界等待后台委派完成的秒数",
+    )
+    # 阶段 B 后台委派默认化开关：助手模式不传 run_in_background 时是否转后台。
+    assistant_delegation_background_default: bool = Field(
+        default=True,
+        description="助手模式委派默认后台执行；false 恢复旧行为（默认同步等待结果）",
+    )
+    # 阶段 B 内联/溢出阈值：交付边界吸收时单条结果超过该字符数降为摘要卡+指针。
+    assistant_delegation_inline_result_chars: int = Field(
+        default=4000,
+        ge=500,
+        le=20000,
+        description="交付边界吸收时单条委派结果的内联上限字符数",
+    )
+
     @property
     def cors_origins_list(self) -> List[str]:
         """Parse CORS origins string into list."""

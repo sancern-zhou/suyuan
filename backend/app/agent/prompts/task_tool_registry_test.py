@@ -59,12 +59,21 @@ def test_office_does_not_query_business_databases():
 
 
 def test_assistant_mode_keeps_lightweight_office_and_web_tools():
-    tools = get_tools_by_mode("office")
+    from app.agent.prompts.tool_registry import _get_project_disabled_tool_names
 
-    assert {
+    tools = get_tools_by_mode("office")
+    disabled = set(_get_project_disabled_tool_names())
+
+    expected = {
         "list_directory", "search_files", "read_file", "write_file", "edit_file", "grep",
-        "create_html_artifact", "execute_python", "web_search", "web_fetch",
-    }.issubset(tools)
+        "create_html_artifact", "execute_python",
+    }
+    if {"web_search", "web_fetch"} <= disabled:
+        # 无外网部署（项目 disabled_tools 下线联网工具）本模式不暴露联网工具。
+        assert {"web_search", "web_fetch"}.isdisjoint(tools)
+    else:
+        expected |= {"web_search", "web_fetch"}
+    assert expected.issubset(tools)
     assert "manage_editable_ppt" not in tools
     assert "create_report_package" not in tools
     assert "render_report_package" not in tools

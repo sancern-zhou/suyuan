@@ -45,6 +45,74 @@ LLM_CHUNK_MAX_CHARS_ONLINE = int(os.getenv("LLM_CHUNK_MAX_CHARS_ONLINE", "30000"
 # future provider with a lower output cap can override it without code changes.
 LLM_CHUNK_MAX_OUTPUT_TOKENS = int(os.getenv("LLM_CHUNK_MAX_OUTPUT_TOKENS", "128000"))
 
+# 逐页判定：低于该字符数且页面无实质排版层的页视为无文本层（封面、扫描页、
+# 仅含水印的页）。封面通常只有标准号，扫描页正文远比该值长。
+PDF_PAGE_MIN_TEXT_CHARS = int(os.getenv("KNOWLEDGE_BASE_PDF_PAGE_MIN_TEXT_CHARS", "30"))
+
+# 扫描件常见“有文本层但文本层是乱码”的坑：旧版扫描软件用 GBK 高位字节按 Latin-1
+# 写入文本层（如 ° C 变成 `¡ã C`，℃ 变成 `¡æ`），页面上看是正常内容，但文本层
+# 不可检索。这类页字符数足够，会被字符数阈值判为有效，从而静默跳过 OCR。
+# × ÷ · £ ® 在老标准原件里合法（第×页、±、目录引导符、□ 复选项），必须排除，
+# 否则目录页会被整页误判为乱码。
+PDF_PAGE_MOJIBAKE_RATIO = float(os.getenv("KNOWLEDGE_BASE_PDF_MOJIBAKE_RATIO", "0.01"))
+_MOJIBAKE_CHARS = frozenset(
+    "¡¢¤¦§¨©ª«¬¯´µ¶¸¹º»¼½¾¿"
+    "ÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖØÙÚÛÜÝÞß"
+    "àáâãäåæçèéêëìíîïðñòóôõöøùúûüýþÿ"
+)
+
+
+def _page_text_is_mojibake(
+    text: str,
+    ratio: float = PDF_PAGE_MOJIBAKE_RATIO,
+    min_chars: int = PDF_PAGE_MIN_TEXT_CHARS,
+) -> bool:
+    """判断页面文本层是否为编码错乱的高置信乱码。
+
+    只在乱码字符占比达到阈值时返回 True；正文里偶发的带音标字母、全角标点
+    不会触发。调用方仍需确认该页有可 OCR 的图像层。
+    """
+    visible = re.sub(r"[\s\u3000]+", "", text or "")
+    if len(visible) < min_chars:
+        return False
+    bad = sum(1 for ch in visible if ch in _MOJIBAKE_CHARS)
+    return bad / len(visible) >= ratio
+
+
+def _page_text_is_substantive(text: str, min_chars: int = PDF_PAGE_MIN_TEXT_CHARS) -> bool:
+    """判断页面文本层是否包含可入库的正文。
+
+    PDF 常出现同一文档内文本页与扫描页混合（例如正文有文本层、附件页是图片），
+    以及整页只有下载站水印的情况。仅按整篇文档判断会让这些页静默丢内容。
+    """
+    stripped = (text or "").strip()
+    if len(stripped) < min_chars:
+        return False
+    visible = re.sub(r"[\s\u3000]+", "", stripped)
+    if len(visible) < min_chars:
+        return False
+    return not _page_text_is_mojibake(stripped, min_chars=min_chars)
+
+
+def _table_text_is_substantive(table_text: str, min_cells: int = 2) -> bool:
+    """判断 pdfplumber 提取出的表格是否真的带内容。
+
+    矢量轮廓字或扫描页上，pdfplumber 只按线框识别出表格骨架，单元格全空
+    （形如 ``| | | |``）。这种“表格”不代表该页有可用文本层，不能让页面
+    跳过 OCR，否则整页内容会以空表格 + 空白的形式静默丢失。
+    """
+    content_cells = 0
+    for line in (table_text or "").splitlines():
+        if line.lstrip().startswith("[表格"):
+            continue
+        for cell in line.split("|"):
+            if re.search(r"[0-9A-Za-z\u4e00-\u9fff]", cell):
+                content_cells += 1
+                if content_cells >= min_cells:
+                    return True
+    return False
+
+
 class DocumentProcessor:
     """
     文档处理器
@@ -128,38 +196,29 @@ class DocumentProcessor:
             logger.warning("pdfplumber_extraction_failed", error=str(e))
             return []
 
-    def _pdf_to_images(self, file_path: str, scale: float = 2.0) -> List[tuple]:
+    def _render_pdf_page(
+        self,
+        file_path: str,
+        page_num: int,
+        scale: float = 2.0,
+    ) -> bytes:
+        """渲染单页为 PNG 字节。
+
+        逐页渲染而不是一次性转全部页，避免长文档（数百页）在内存里驻留整份
+        图片列表。
         """
-        将 PDF 每页转换为图片
-        
-        Args:
-            file_path: PDF 文件路径
-            scale: 缩放比例，默认 2x 以提高 OCR 精度
-            
-        Returns:
-            [(page_num, image_bytes), ...] 列表
-        """
-        try:
-            import fitz  # PyMuPDF
-            
-            images = []
-            doc = fitz.open(file_path)
-            
-            for page_num in range(len(doc)):
-                page = doc[page_num]
-                # 缩放矩阵
-                mat = fitz.Matrix(scale, scale)
-                pix = page.get_pixmap(matrix=mat)
-                img_bytes = pix.tobytes("png")
-                images.append((page_num, img_bytes))
-                
-            doc.close()
-            logger.info("pdf_converted_to_images", page_count=len(images), file_path=file_path)
-            return images
-            
-        except Exception as e:
-            logger.error("pdf_to_images_failed", error=str(e), file_path=file_path)
-            raise
+        import fitz  # PyMuPDF
+
+        with fitz.open(file_path) as doc:
+            page = doc[page_num]
+            pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale))
+            return pix.tobytes("png")
+
+    def _pdf_page_count(self, file_path: str) -> int:
+        import fitz  # PyMuPDF
+
+        with fitz.open(file_path) as doc:
+            return doc.page_count
 
     # OCR 提示词（共享多模态模型）
     OCR_PROMPT_DEFAULT = """完整识别当前页面，并按页面视觉布局恢复可阅读的 Markdown 文本。
@@ -283,58 +342,67 @@ class DocumentProcessor:
                 
         return text
 
-    async def _process_pdf_with_ocr(self, file_path: str) -> str:
+    async def _process_pdf_with_ocr(
+        self,
+        file_path: str,
+        page_indices: Optional[List[int]] = None,
+    ) -> Dict[int, str]:
         """
-        使用共享多模态模型处理扫描件 PDF
-        
+        使用共享多模态模型识别指定页（默认全部页）。
+
         Args:
             file_path: PDF 文件路径
-            
+            page_indices: 需要 OCR 的页（0 基），None 表示全部页
+
         Returns:
-            提取的文本内容（Markdown 格式）
+            {page_num: text}，按页返回，便于与文本层页合并
         """
         import asyncio
         
-        # 1. PDF 转图片
-        images = self._pdf_to_images(file_path)
-        if not images:
+        # 1. 只渲染需要 OCR 的页，逐页转图避免长文档整份图片驻留内存
+        targets = (
+            list(range(self._pdf_page_count(file_path)))
+            if page_indices is None
+            else list(page_indices)
+        )
+        if not targets:
             logger.warning("pdf_no_pages", file_path=file_path)
-            return ""
+            return {}
         
-        logger.info("ocr_starting", page_count=len(images), file_path=file_path)
+        logger.info("ocr_starting", page_count=len(targets), file_path=file_path)
         
         # 2. 使用信号量限制并发
         semaphore = asyncio.Semaphore(self.OCR_MAX_CONCURRENT)
         
-        async def process_with_semaphore(page_num: int, img_bytes: bytes):
+        async def process_page(page_num: int):
             async with semaphore:
+                img_bytes = await asyncio.to_thread(
+                    self._render_pdf_page, file_path, page_num
+                )
                 return await self._call_ocr_api_single(img_bytes, page_num)
         
         # 3. 并发调用 OCR
-        tasks = [process_with_semaphore(page_num, img_bytes) for page_num, img_bytes in images]
-        results = await asyncio.gather(*tasks)
+        results = await asyncio.gather(*(process_page(page_num) for page_num in targets))
         
-        # 4. 按页码排序合并
-        results.sort(key=lambda x: x[0])
-        
-        # 5. 合并文本，添加页码分隔
-        content_parts = []
+        # 4. 收集文本，跳过识别失败页（失败信息不能进入知识库内容）
+        page_texts: Dict[int, str] = {}
+        failed_pages: List[int] = []
         for page_num, text in results:
             if text and not text.startswith("[OCR"):
-                content_parts.append(f"<!-- 第{page_num + 1}页 -->\n{text}")
-            elif text:
-                content_parts.append(text)
-        
-        content = "\n\n".join(content_parts)
+                page_texts[page_num] = text
+            else:
+                failed_pages.append(page_num + 1)
         
         logger.info(
             "ocr_completed",
             file_path=file_path,
-            page_count=len(images),
-            content_length=len(content)
+            page_count=len(targets),
+            success_pages=len(page_texts),
+            failed_pages=failed_pages,
+            content_length=sum(len(t) for t in page_texts.values()),
         )
         
-        return content
+        return page_texts
 
     def _get_unstructured(self):
         """延迟加载Unstructured"""
@@ -409,20 +477,67 @@ class DocumentProcessor:
         
         file_ext = Path(file_path).suffix.lower()
         
-        # PDF 文件特殊处理：检测扫描件并使用逐页多模态 OCR
+        # PDF 文件特殊处理：逐页判定文本层，缺文本层的页走多模态 OCR
         if file_ext == ".pdf":
-            # 先尝试 fast 策略提取文本
-            content, is_scanned = await asyncio.to_thread(self._try_fast_pdf_parse, file_path)
-            
-            if is_scanned:
+            page_texts, tables_by_page, graphic_pages = await asyncio.to_thread(
+                self._try_fast_pdf_parse, file_path
+            )
+            # 只有真正可能含内容的页才 OCR：纯空白页（无文字、无图像、无矢量
+            # 图形）调用多模态模型既浪费请求，也容易被模型凭空补出内容。
+            # 空表格骨架不算有效文本层：矢量轮廓字/扫描页上 pdfplumber 只能
+            # 提出空单元格，若因此跳过 OCR，整页正文与表格都会静默丢失。
+            missing_pages = sorted(
+                page_num
+                for page_num, text in page_texts.items()
+                if not _page_text_is_substantive(text)
+                and not _table_text_is_substantive(tables_by_page.get(page_num, ""))
+                and (page_num in graphic_pages or bool((text or "").strip()))
+            )
+
+            if missing_pages:
                 logger.info(
-                    "pdf_is_scanned_using_multimodal_ocr",
+                    "pdf_pages_missing_text_layer_using_multimodal_ocr",
                     file_path=file_path,
+                    page_count=len(page_texts),
+                    missing_page_count=len(missing_pages),
                     provider=self.OCR_PROVIDER,
                     model=self.OCR_MODEL,
                 )
-                content = await self._process_pdf_with_ocr(file_path)
-            
+                ocr_texts = await self._process_pdf_with_ocr(file_path, missing_pages)
+                for page_num, text in ocr_texts.items():
+                    page_texts[page_num] = text
+
+            content_parts = []
+            for page_num in sorted(page_texts):
+                text = (page_texts[page_num] or "").strip()
+                if page_num in tables_by_page and _table_text_is_substantive(
+                    tables_by_page[page_num]
+                ):
+                    text = "\n\n".join(
+                        part for part in (text, tables_by_page[page_num]) if part
+                    )
+                if text:
+                    content_parts.append(f"<!-- 第{page_num + 1}页 -->\n{text}")
+
+            content = "\n\n".join(content_parts)
+
+            # 部分 PDF（如 GB 3096-2008 的排版字体）文本层是全角 ASCII：
+            # “ＧＢ３０９６”“７０”“４ａ类”会让 “GB 3096”“70” 等检索词完全命中不到。
+            # 在解析出口统一归一化，对所有分块策略（llm/sentence 等）都生效；
+            # 中文标点保留原样。
+            content = self._normalize_fullwidth_ascii(content)
+            # 国标编号用一字线（GB 3096—2008），归一化为半角连字符，
+            # 让 “GB 3096-2008” 这类常见检索词能命中。
+            content = self._normalize_dash_in_standard_numbers(content)
+
+            logger.info(
+                "document_parsed",
+                file_path=file_path,
+                page_count=len(page_texts),
+                ocr_page_count=len(missing_pages),
+                content_length=len(content),
+                table_count=len(tables_by_page),
+            )
             return content
         else:
             # 其他文件类型使用同步解析
@@ -430,53 +545,55 @@ class DocumentProcessor:
 
     def _try_fast_pdf_parse(self, file_path: str) -> tuple:
         """
-        尝试使用 fast 策略解析 PDF
-        
+        尝试使用 fast 策略解析 PDF，按页返回文本层与表格。
+
         Returns:
-            (content, is_scanned): 内容和是否为扫描件
+            ({page_num: page_text}, {page_num: tables_text}, {page_num})：
+            缺文本层的页文本为空串；第三个集合是含图像或矢量图形的页。
         """
+        tables_by_page: Dict[int, str] = {}
+        page_texts: Dict[int, str] = {}
+        graphic_pages: set = set()
+
         try:
-            # 使用 pdfplumber 提取表格
-            tables_text = self._extract_tables_with_pdfplumber(file_path)
+            import fitz  # PyMuPDF
 
-            # PyMuPDF直接读取文本层，避免fast路径加载Unstructured的高精度推理栈。
-            import fitz
-
-            content_parts = []
             with fitz.open(file_path) as document:
-                page_count = document.page_count
-                for page in document:
-                    page_text = page.get_text("text").strip()
-                    if page_text:
-                        content_parts.append(page_text)
-
-            # 检查是否提取到内容
-            text_content = "\n\n".join(content_parts)
-            
-            if not text_content and not tables_text:
-                # 没有文本也没有表格，是扫描件
-                logger.info("pdf_detected_as_scanned", file_path=file_path)
-                return ("", True)
-
-            if tables_text:
-                content_parts.extend(tables_text)
-
-            content = "\n\n".join(content_parts)
-            
-            logger.info(
-                "document_parsed",
-                file_path=file_path,
-                page_count=page_count,
-                content_length=len(content),
-                table_count=len(tables_text)
-            )
-            
-            return (content, False)
-            
+                for page_num, page in enumerate(document):
+                    page_texts[page_num] = page.get_text("text").strip()
+                    if page.get_images() or page.get_drawings():
+                        graphic_pages.add(page_num)
         except Exception as e:
             logger.warning("fast_pdf_parse_failed", error=str(e), file_path=file_path)
-            # 解析失败，当作扫描件处理
-            return ("", True)
+            page_texts = {page_num: "" for page_num in range(self._pdf_page_count(file_path))}
+            graphic_pages = set(page_texts)
+
+        # 整份 PDF 都没有可用文本层（纯扫描/矢量轮廓字）时，pdfplumber 只能
+        # 提出空表格骨架，且逐页探测极慢（大文件可达数十分钟）。这类文档
+        # 全部页都要 OCR，表格交给 OCR 还原，无需再跑表格提取。
+        if not any(_page_text_is_substantive(text) for text in page_texts.values()):
+            logger.info(
+                "fast_pdf_skip_table_extraction_no_text_layer",
+                file_path=file_path,
+                page_count=len(page_texts),
+            )
+            return (page_texts, tables_by_page, graphic_pages)
+
+        try:
+            for table_text in self._extract_tables_with_pdfplumber(file_path):
+                match = re.search(r"\[表格 - 第(\d+)页\]", table_text)
+                if not match:
+                    continue
+                page_num = int(match.group(1)) - 1
+                tables_by_page[page_num] = (
+                    f"{tables_by_page[page_num]}\n\n{table_text}"
+                    if page_num in tables_by_page
+                    else table_text
+                )
+        except Exception as e:
+            logger.warning("fast_pdf_table_parse_failed", error=str(e), file_path=file_path)
+
+        return (page_texts, tables_by_page, graphic_pages)
 
     def _parse_sync(self, file_path: str) -> str:
         """同步解析文档（非 PDF 文件）"""
@@ -643,6 +760,70 @@ class DocumentProcessor:
     # LLM分块并发数
     LLM_CHUNK_MAX_CONCURRENT = int(os.getenv("LLM_CHUNK_MAX_CONCURRENT", "3"))
 
+    # LLM 分块允许清洗页眉页脚、页码、目录和乱码，但不得丢正文。低于该覆盖率
+    # 视为模型静默删内容，改回确定性分块，避免整段条文/表格行消失。
+    LLM_CHUNK_MIN_COVERAGE = float(
+        os.getenv("LLM_CHUNK_MIN_COVERAGE", "0.85")
+    )
+
+    @staticmethod
+    def _content_coverage(source: str, produced: str) -> float:
+        """按字符多重集计算 source 内容被 produced 保留的比例。
+
+        只统计字母、数字和汉字，忽略标点、空白与表格管道符，因此 LLM 把
+        扁平表格重排成 Markdown 表格不会误判；而整行/整段被删除会被计入。
+        """
+        from collections import Counter
+
+        def bag(text: str) -> Counter:
+            return Counter(
+                ch for ch in text if ch.isalnum() or "\u4e00" <= ch <= "\u9fff"
+            )
+
+        src = bag(source)
+        total = sum(src.values())
+        if total == 0:
+            return 1.0
+        out = bag(produced)
+        kept = sum(min(count, out[ch]) for ch, count in src.items())
+        return kept / total
+
+    def _guard_segment_coverage(
+        self,
+        segment: str,
+        chunks: List[Dict[str, Any]],
+        segment_index: int,
+        doc_context: Optional[Dict[str, Any]] = None,
+    ) -> List[Dict[str, Any]]:
+        """校验 LLM 分块对原文的覆盖度，过低时退回确定性分块。
+
+        模型被要求“保留全部正文”，但面对多列拼排的对照表等复杂版式时
+        仍可能静默删掉整行。覆盖率低于阈值说明内容真的丢了，此时用句子
+        分块保底，宁可粒度差也不能丢内容。
+        """
+        produced = "\n".join(str(c.get("content") or "") for c in chunks)
+        coverage = self._content_coverage(segment, produced)
+        if coverage >= self.LLM_CHUNK_MIN_COVERAGE:
+            return chunks
+
+        logger.warning(
+            "llm_chunk_coverage_below_threshold",
+            segment_index=segment_index,
+            coverage=round(coverage, 3),
+            threshold=self.LLM_CHUNK_MIN_COVERAGE,
+            source_length=len(segment),
+            chunk_count=len(chunks),
+        )
+        fallback = self._chunk_sync(segment, "sentence", 1200, 300)
+        # 回退分块同样需要携带文档上下文与分段信息，否则上下文前缀增强会
+        # 因缺少 doc_context 而静默丢掉“来源/主题”标注。
+        for chunk in fallback:
+            metadata = chunk.setdefault("metadata", {})
+            metadata.setdefault("segment_index", segment_index)
+            if doc_context is not None:
+                metadata.setdefault("doc_context", doc_context)
+        return fallback
+
     async def chunk_with_llm(
         self,
         content: str,
@@ -671,7 +852,7 @@ class DocumentProcessor:
             import asyncio
 
             max_chars = LLM_CHUNK_MAX_CHARS_ONLINE
-            
+
             logger.info(
                 "llm_chunking_started",
                 llm_mode=llm_mode,
@@ -737,6 +918,7 @@ class DocumentProcessor:
                                 retry_depth + 1,
                             ))
                         chunks = [chunk for _, result_chunks in nested_results for chunk in result_chunks]
+                    chunks = self._guard_segment_coverage(segment, chunks, seg_idx, doc_context)
                     return (seg_idx, chunks)
                 
                 tasks = [process_segment(i, seg) for i, seg in enumerate(segments)]
@@ -759,6 +941,7 @@ class DocumentProcessor:
                         filename=filename,
                         llm_mode=llm_mode
                     )
+                    all_chunks = self._guard_segment_coverage(content, all_chunks, 0)
                 except Exception:
                     # A single-pass response can also be truncated.  Re-enter
                     # the contextual segment path before considering any
@@ -770,14 +953,17 @@ class DocumentProcessor:
                     retry_segments = self._split_into_segments(content, max(8000, len(content) // 2))
                     all_chunks = []
                     for seg_idx, segment in enumerate(retry_segments):
-                        all_chunks.extend(await self._llm_chunk_segment_with_context(
+                        seg_chunks = await self._llm_chunk_segment_with_context(
                             segment=segment,
                             chunk_size=chunk_size,
                             doc_context=doc_context,
                             segment_index=seg_idx,
                             total_segments=len(retry_segments),
                             llm_mode=llm_mode,
-                        ))
+                        )
+                        all_chunks.extend(
+                            self._guard_segment_coverage(segment, seg_chunks, seg_idx, doc_context)
+                        )
 
             # LLM偶尔会把标准/附录合成大块，入库前按条款/表格边界做确定性细拆。
             all_chunks = self._split_large_chunks(all_chunks, max_size=max(1800, chunk_size))
@@ -1318,6 +1504,48 @@ class DocumentProcessor:
         
         return enhanced_chunks
 
+    _FULLWIDTH_ASCII_MAP = {
+        **{chr(0xFF10 + i): str(i) for i in range(10)},
+        **{chr(0xFF21 + i): chr(ord("A") + i) for i in range(26)},
+        **{chr(0xFF41 + i): chr(ord("a") + i) for i in range(26)},
+        **{
+            "\uff0e": ".",
+            "\uff0f": "/",
+            "\uff0d": "-",
+            "\uff08": "(",
+            "\uff09": ")",
+            "\uff05": "%",
+            "\uff0b": "+",
+            "\uff1d": "=",
+            "\uff1c": "<",
+            "\uff1e": ">",
+            "\uff3c": "\\",
+        },
+    }
+
+    @classmethod
+    def _normalize_fullwidth_ascii(cls, content: str) -> str:
+        """把全角数字/字母与常用符号转半角，保留中文标点（，；：！？）。
+
+        部分 PDF（如 GB 3096-2008）文本层全角化，“ＧＢ３０９６”“７０”
+        “４ａ类”会让 “GB 3096”“70” 等检索词完全命中不到。中文标点不在
+        转换表内，正文可读性不受影响。
+        """
+        if not any(ch in cls._FULLWIDTH_ASCII_MAP for ch in content):
+            return content
+        table = str.maketrans(cls._FULLWIDTH_ASCII_MAP)
+        return content.translate(table).replace("\u3000", " ")
+
+    @staticmethod
+    def _normalize_dash_in_standard_numbers(content: str) -> str:
+        """把数字之间的破折号（— –）转成半角连字符。
+
+        国标正文用 “GB 3096—2008”“GB 3096—93” 这类一字线，检索时用户
+        通常输入 “GB 3096-2008”，不归一化则完全命中不到。只处理两侧都是
+        数字的位置，中文正文里的 “—— 修订说明” 等不受影响。
+        """
+        return re.sub(r"(?<=\d)\s*[—–]\s*(?=\d)", "-", content)
+
     def _preprocess_content(self, content: str) -> str:
         """轻量清洗：去掉常见网页噪声、目录块和页码，不判断正文结构。"""
         import re
@@ -1330,7 +1558,11 @@ class DocumentProcessor:
 
         # HTML may survive parsing for uploaded web pages. Keep visible text
         # and discard elements that are never useful for retrieval.
-        if re.search(r"<\s*(html|body|script|style|nav|header|footer)\b", content, re.I):
+        # Only a real HTML document (doctype or <html> root) qualifies: standards
+        # such as HJ 660/HJ 212 quote XML examples (<Head>/<Data>/<Item>) and
+        # mention <Body>/<script> in prose. Running BeautifulSoup on those would
+        # silently strip the quoted markup that the standard itself defines.
+        if re.search(r"<\s*(!doctype\s+html|html)\b", content, re.I):
             try:
                 from bs4 import BeautifulSoup
 

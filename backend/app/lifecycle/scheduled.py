@@ -123,6 +123,19 @@ def register_project_workflow_handlers(project: str) -> None:
         register_workflow_handler(
             "xuchang_enterprise_clue_weekly", run_xuchang_enterprise_clue_weekly
         )
+    if project == "jiangxi":
+        from app.fetchers.jiangxi_noise_evidence import (
+            build_monthly_evidence_event,
+            build_weekly_evidence_event,
+        )
+        from app.scenarios.jiangxi_noise_report.constants import (
+            EVENT_MONTHLY,
+            EVENT_WEEKLY,
+        )
+        from app.scheduled_tasks.event_builders import register_manual_event_builder
+
+        register_manual_event_builder(EVENT_WEEKLY, build_weekly_evidence_event)
+        register_manual_event_builder(EVENT_MONTHLY, build_monthly_evidence_event)
 
 
 async def start_scheduled_task_service() -> None:
@@ -161,6 +174,11 @@ async def start_scheduled_task_service() -> None:
         if context.manifest.project == "xuchang":
             from app.scenarios.xuchang_weather_report.task_migration import migrate_weather_task
             migrate_weather_task(service)
+        if context.manifest.project == "jiangxi":
+            from app.scenarios.jiangxi_noise_report.task_migration import (
+                migrate_noise_report_task,
+            )
+            migrate_noise_report_task(service)
         start_service()
         from app.social.assistant_notifications import start_result_replies
 

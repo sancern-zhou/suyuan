@@ -23,6 +23,7 @@ from .models import (
     DocumentStatus, ChunkingStrategy
 )
 from .permissions import KnowledgeBasePermissions
+from .rerank_defaults import default_rerank_mode
 from .storage_scope import get_local_knowledge_scope
 from . import get_vector_store, get_document_processor
 from .file_storage import SmartFileStorage
@@ -630,7 +631,7 @@ class KnowledgeBaseService:
         top_k: int = 5,
         score_threshold: float = 0.25,
         filters: Optional[Dict[str, Any]] = None,
-        use_reranker: bool | str = "never",
+        use_reranker: bool | str = "",
         use_hybrid: bool = True,
         alpha: float = 0.7,
         use_graph_retrieval: bool = False,
@@ -713,7 +714,9 @@ class KnowledgeBaseService:
         """兼容旧的 bool 参数，同时支持 auto/always/never。"""
         if isinstance(use_reranker, bool):
             return "always" if use_reranker else "never"
-        mode = str(use_reranker or "never").strip().lower()
+        if not str(use_reranker or "").strip():
+            return default_rerank_mode()
+        mode = str(use_reranker or "").strip().lower()
         aliases = {
             "true": "always",
             "false": "never",
@@ -723,7 +726,7 @@ class KnowledgeBaseService:
             "off": "never",
         }
         mode = aliases.get(mode, mode)
-        return mode if mode in {"auto", "always", "never"} else "never"
+        return mode if mode in {"auto", "always", "never"} else default_rerank_mode()
 
     def _should_rerank(
         self,

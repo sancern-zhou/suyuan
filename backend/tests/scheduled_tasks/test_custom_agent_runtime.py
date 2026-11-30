@@ -108,6 +108,33 @@ def test_missing_tool_rule_stays_custom_only():
     AgentRuntime._enforce_custom_tool_terminal_rules(state, {}, records)
 
 
+def test_loop_block_termination_applies_to_all_modes():
+    """同签名连续两次 loop-block 对普通对话模式同样强制终止。"""
+    state = RunState(session_id="s", user_query="q", mode="assistant")
+    action = {"type": "TOOL_CALL", "tool": "alpha", "args": {"value": 1}}
+    records = [{
+        "tool_name": "alpha",
+        "tool_input": {"value": 1},
+        "result": {"loop_guard": True, "severity": "block"},
+    }]
+
+    AgentRuntime._enforce_custom_tool_terminal_rules(state, action, records)
+    with pytest.raises(CustomAgentTerminalError, match="工具循环已终止"):
+        AgentRuntime._enforce_custom_tool_terminal_rules(state, action, records)
+
+
+def test_missing_tool_rule_stays_custom_only():
+    """工具不存在/不可用的终止规则仍为 custom 专属，其他模式回传自纠。"""
+    state = RunState(session_id="s", user_query="q", mode="assistant")
+    records = [{
+        "tool_name": "alpha",
+        "tool_input": {},
+        "result": {"success": False, "error": "工具不存在: alpha"},
+    }]
+
+    AgentRuntime._enforce_custom_tool_terminal_rules(state, {}, records)
+
+
 def test_custom_runtime_stops_if_a_selected_tool_becomes_unavailable():
     state = RunState(session_id="s", user_query="run", mode="custom")
     records = [{

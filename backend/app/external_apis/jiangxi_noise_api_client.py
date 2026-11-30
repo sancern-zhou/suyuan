@@ -285,6 +285,19 @@ class JiangxiNoiseDataClient:
             "GET",
             "/api/noiseproduct/dataanalysis/NoiseSourceAnalysis/GetNoiseSourceReportAsync",
         ),
+        # 城市级报表三件套（2026-11 平台新增：达标率预测/功能区月报/夜间达标对比）
+        "city_compliance_forecast": (
+            "POST",
+            "/api/noiseproduct/dataanalysis/CityComplianceForecastReport/GetForecastReportAsync",
+        ),
+        "city_noise_quality_report": (
+            "POST",
+            "/api/noiseproduct/dataanalysis/CityNoiseQualityReport/GetReportAsync",
+        ),
+        "city_night_compliance_report": (
+            "POST",
+            "/api/noiseproduct/dataanalysis/CityNightComplianceReport/GetNightComplianceReportAsync",
+        ),
         # —— 运维域查询(经 api_catalog 目录按需调用) ——
         "opa_organization_paged": (
             "POST",
@@ -381,6 +394,31 @@ class JiangxiNoiseDataClient:
         "fault_records": (
             "POST",
             "/api/noiseproduct/airdata/FaultRecord/GetFaultRecordDisplayListAsync",
+        ),
+        # 联网统计/子站实时/审核进度（2026-11 平台新增）
+        "city_network_rate": (
+            "GET",
+            "/api/noiseproduct/netoverview/NetworkDataQuery/GetCityNetworkDataAsync",
+        ),
+        "station_dynamic_trend": (
+            "GET",
+            "/api/noiseproduct/netoverview/StationDynamicDataQuery/GetStationTrendDataAsync",
+        ),
+        "station_dynamic_detail": (
+            "GET",
+            "/api/noiseproduct/netoverview/StationDynamicDataQuery/GetStationDetailAsync",
+        ),
+        "station_dynamic_online": (
+            "GET",
+            "/api/noiseproduct/netoverview/StationDynamicDataQuery/GetStationOnlineStatusAsync",
+        ),
+        "station_dynamic_alarms": (
+            "GET",
+            "/api/noiseproduct/netoverview/StationDynamicDataQuery/GetLatestStationAlarmsAsync",
+        ),
+        "city_audit_calendar": (
+            "GET",
+            "/api/noiseproduct/audit/ReviewProgress/GetCityAuditCalendarReport",
         ),
         # —— 台账与字典(经 api_catalog 目录按需调用) ——
         "noise_source_list": (

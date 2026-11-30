@@ -36,6 +36,7 @@ from app.conversations.service import ConversationCatalogService
 from app.core.sse import create_sse_response
 from app.utils.json_safety import dumps_safe
 from app.knowledge_base.retrieval_utils import deduplicate_results_by_content
+from app.knowledge_base.rerank_defaults import default_rerank_mode
 
 logger = structlog.get_logger()
 router = APIRouter(prefix="/api/knowledge-qa", tags=["Knowledge QA"])
@@ -61,7 +62,10 @@ class KnowledgeQARequest(BaseModel):
         description="检索结果相似度阈值（可选）"
     )
     use_reranker: Optional[bool] = Field(default=None, description="兼容旧参数：是否强制使用Reranker精排")
-    rerank_mode: str = Field(default="never", description="Reranker精排模式：auto/always/never，默认never")
+    rerank_mode: str = Field(
+        default_factory=default_rerank_mode,
+        description="Reranker精排模式：auto/always/never，默认取部署配置",
+    )
 
 
 class ConversationHistoryResponse(BaseModel):
@@ -117,9 +121,14 @@ async def search_knowledge_bases(
     knowledge_base_ids: Optional[List[str]] = None,
     top_k: int = 5,
     score_threshold: Optional[float] = None,
-    use_reranker: bool | str = "never",
+    use_reranker: bool | str = "",
+    include_web: Optional[bool] = None,
 ) -> List[dict]:
-    """检索知识库并返回相关文档片段（使用独立数据库会话，避免超时）"""
+    """检索知识库并返回相关文档片段（使用独立数据库会话，避免超时）。
+
+    ``include_web`` 为 None 时按项目声明决定：项目在 ``backend.disabled_tools``
+    禁用联网工具（无外网部署）则不发起网页预取，只做本地知识库检索。
+    """
     from app.db.knowledge_database import knowledge_async_session as async_session
     from sqlalchemy import select
     from app.knowledge_base.models import Document, KnowledgeBaseStatus
@@ -128,6 +137,11 @@ async def search_knowledge_bases(
         get_central_shared_knowledge_base_ids,
         get_shared_knowledge_session_factory,
     )
+
+    if include_web is None:
+        from app.agent.prompts.project_prompt import project_web_tools_disabled
+
+        include_web = not project_web_tools_disabled()
 
     # 固定证据预取：网页只返回少量摘要，绝不参与本地排序，也不调用 LLM。
     # 与本地检索并发启动；超时或无配置时静默降级为空补充。
@@ -215,7 +229,7 @@ async def search_knowledge_bases(
                         top_k=top_k,
                         score_threshold=score_threshold,
                         filters=None,
-                        use_reranker=use_reranker,
+                        use_reranker=use_reranker or default_rerank_mode(),
                         use_graph_retrieval=False,
                     )
 
@@ -232,7 +246,7 @@ async def search_knowledge_bases(
             return route_results, route_elapsed
 
         # 网页预取与本地检索并发；知识库清单已确定，此后的早退路径统一由 finally 兜底取消
-        web_task = asyncio.create_task(prefetch_web())
+        web_task = asyncio.create_task(prefetch_web()) if include_web else None
 
         try:
             retrieval_started_at = time.time()
@@ -333,38 +347,39 @@ async def search_knowledge_bases(
                     }
                 })
 
-            try:
-                web_evidence = await asyncio.wait_for(web_task, timeout=1.5)
-            except asyncio.TimeoutError:
-                web_evidence = {"status": "pending", "query": query, "count": 0}
-            except Exception as exc:
-                web_evidence = {"status": "failed", "query": query, "count": 0, "summary": str(exc)[:200]}
-            logger.info(
-                "knowledge_web_prefetch_result",
-                query=query[:60],
-                status=web_evidence.get("status"),
-                provider=web_evidence.get("provider"),
-                count=web_evidence.get("count"),
-            )
+            if web_task is not None:
+                try:
+                    web_evidence = await asyncio.wait_for(web_task, timeout=1.5)
+                except asyncio.TimeoutError:
+                    web_evidence = {"status": "pending", "query": query, "count": 0}
+                except Exception as exc:
+                    web_evidence = {"status": "failed", "query": query, "count": 0, "summary": str(exc)[:200]}
+                logger.info(
+                    "knowledge_web_prefetch_result",
+                    query=query[:60],
+                    status=web_evidence.get("status"),
+                    provider=web_evidence.get("provider"),
+                    count=web_evidence.get("count"),
+                )
 
-            # 网页补充只挂到首条结果的检索元数据上（消费方只读 documents[0]），避免整份文本按 top_k 重复；
-            # 无本地结果时追加一条合成条目保留补充证据。
-            if formatted_results:
-                formatted_results[0].setdefault("retrieval_metadata", {})["web_evidence"] = web_evidence
-            if not formatted_results and web_evidence.get("status") == "ready" and web_evidence.get("count", 0):
-                formatted_results.append({
-                    "content": web_evidence.get("results_text", ""),
-                    "original_content": web_evidence.get("results_text", ""),
-                    "score": 0.0,
-                    "rerank_score": None,
-                    "document_id": None,
-                    "document_name": "网页检索补充",
-                    "knowledge_base_id": None,
-                    "knowledge_base_name": "互联网补充",
-                    "metadata": {"web_evidence": web_evidence},
-                    "retrieval_route": "web_prefetch",
-                    "retrieval_metadata": {"web_evidence": web_evidence},
-                })
+                # 网页补充只挂到首条结果的检索元数据上（消费方只读 documents[0]），避免整份文本按 top_k 重复；
+                # 无本地结果时追加一条合成条目保留补充证据。
+                if formatted_results:
+                    formatted_results[0].setdefault("retrieval_metadata", {})["web_evidence"] = web_evidence
+                if not formatted_results and web_evidence.get("status") == "ready" and web_evidence.get("count", 0):
+                    formatted_results.append({
+                        "content": web_evidence.get("results_text", ""),
+                        "original_content": web_evidence.get("results_text", ""),
+                        "score": 0.0,
+                        "rerank_score": None,
+                        "document_id": None,
+                        "document_name": "网页检索补充",
+                        "knowledge_base_id": None,
+                        "knowledge_base_name": "互联网补充",
+                        "metadata": {"web_evidence": web_evidence},
+                        "retrieval_route": "web_prefetch",
+                        "retrieval_metadata": {"web_evidence": web_evidence},
+                    })
 
             return formatted_results
 
@@ -376,7 +391,7 @@ async def search_knowledge_bases(
             return []
         finally:
             # 超时/异常早退时取消仍在飞的网络请求，避免孤儿任务白烧搜索配额
-            if not web_task.done():
+            if web_task is not None and not web_task.done():
                 web_task.cancel()
 
 
@@ -444,14 +459,21 @@ def build_rag_prompt(
 
 {context_str}""")
         web_evidence = []
-        for ctx in contexts:
+        # 无外网部署（项目 disabled_tools 下线联网工具）时，即便上下文带着
+        # 历史会话残留的网页证据，也不在直连 Prompt 里渲染网页补充段。
+        from app.agent.prompts.project_prompt import project_web_tools_disabled
+
+        web_allowed = not project_web_tools_disabled()
+        for ctx in contexts if web_allowed else []:
             # web_prefetch 合成条目的正文已是网页文本，按参考资料渲染，不再重复进补充段
             if ctx.get("retrieval_route") == "web_prefetch":
                 continue
             candidate = (ctx.get("retrieval_metadata") or {}).get("web_evidence")
             if candidate and candidate not in web_evidence:
                 web_evidence.append(candidate)
-        has_web_prefetch_entry = any(ctx.get("retrieval_route") == "web_prefetch" for ctx in contexts)
+        has_web_prefetch_entry = web_allowed and any(
+            ctx.get("retrieval_route") == "web_prefetch" for ctx in contexts
+        )
         web_instruction = ""
         if web_evidence or has_web_prefetch_entry:
             web_text = "\n\n".join(

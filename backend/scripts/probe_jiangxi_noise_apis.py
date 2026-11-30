@@ -20,7 +20,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import io
-import json
 import os
 import sys
 from pathlib import Path
@@ -125,6 +124,23 @@ def build_catalog_probes() -> list[tuple[str, str, str, dict[str, Any] | None]]:
 
 
 async def fetch_token(client: httpx.AsyncClient, env: dict[str, str]) -> str:
+    """按客户端同样的优先级取令牌：静态 token > 本地认证服务 > 外部换取。"""
+    static_token = (env.get("JIANGXI_NOISE_AUTH_TOKEN") or "").strip()
+    if static_token:
+        return static_token
+    auth_base_url = (env.get("JIANGXI_NOISE_AUTH_BASE_URL") or "").strip().rstrip("/")
+    auth_username = (env.get("JIANGXI_NOISE_AUTH_USERNAME") or "").strip()
+    if auth_base_url and auth_username:
+        response = await client.get(
+            f"{auth_base_url}{JiangxiNoiseDataClient.LOCAL_TOKEN_ENDPOINT}",
+            params={"secretName": auth_username},
+            headers={"syscode": "NOISE"},
+        )
+        payload = response.json()
+        token = payload.get("result") if payload.get("success") else None
+        if not isinstance(token, str) or not token.strip():
+            raise RuntimeError(f"本地认证换取失败：{payload}")
+        return token.strip()
     response = await client.get(
         TOKEN_PATH,
         params={
@@ -149,6 +165,10 @@ def classify(status: int, payload: Any) -> str:
         return "未发版"
     if status in (400, 500):
         return "已发版(探测参数不完整)"
+    if status == 403 and isinstance(payload, dict) and payload.get("msg"):
+        # 平台用 403 承载业务校验失败（如"请选择统计期次"、"流程设计不存在"），
+        # 说明路由已发版，与真正的鉴权失败（无业务消息）区分。
+        return "已发版(业务校验拒绝)"
     if status in (401, 403):
         return "认证/授权问题"
     return f"其他 {status}"
@@ -227,7 +247,14 @@ def main() -> None:
         for key in ("JIANGXI_NOISE_USERNAME", "JIANGXI_NOISE_SECRET_KEY")
         if not (env.get(key) or "").strip()
     ]
-    if missing and not args.list_only:
+    has_alternate_auth = bool(
+        (env.get("JIANGXI_NOISE_AUTH_TOKEN") or "").strip()
+        or (
+            (env.get("JIANGXI_NOISE_AUTH_BASE_URL") or "").strip()
+            and (env.get("JIANGXI_NOISE_AUTH_USERNAME") or "").strip()
+        )
+    )
+    if missing and not has_alternate_auth and not args.list_only:
         raise SystemExit(f"环境文件缺少变量：{'、'.join(missing)}")
     exit_code = asyncio.run(run(base_url, env, args.timeout, list_only=args.list_only))
     sys.exit(exit_code)

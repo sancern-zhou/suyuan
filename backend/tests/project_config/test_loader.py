@@ -32,7 +32,7 @@ def test_default_project_loads_legacy_module():
     assert context.manifest.knowledge.collections == []
 
 
-def test_jiangxi_project_disables_data_fetchers():
+def test_jiangxi_project_enables_fetchers_with_explicit_allowlist():
     context = load_project_context("jiangxi", repo_root=REPO_ROOT)
 
     assert context.manifest.frontend.brand_name == "江西省噪声智能分析平台"
@@ -48,7 +48,13 @@ def test_jiangxi_project_disables_data_fetchers():
         == "智能问数生图智能体"
     )
     assert context.manifest.frontend.agent_platform_layout == "environment-grid"
-    assert context.manifest.backend.fetchers_enabled is False
+    assert context.manifest.backend.fetchers_enabled is True
+    # 江西只注册显式声明的抓取器（任务人工反馈学习 + 周报/月报证据包），不继承全量注册
+    assert context.manifest.backend.fetchers == [
+        "task_review_feedback",
+        "jiangxi_noise_weekly_evidence_fetcher",
+        "jiangxi_noise_monthly_evidence_fetcher",
+    ]
     assert context.manifest.backend.gis_tools_enabled is False
     assert context.manifest.backend.data_source_map_enabled is False
     assert context.manifest.backend.air_quality_standard_transition is False
@@ -65,6 +71,12 @@ def test_jiangxi_project_disables_data_fetchers():
         context.manifest.backend.report_final_review_prompt_file
         == "projects/jiangxi/prompts/report_final_review.md"
     )
+    # 江西项目首个启用私有技能目录：周报/月报技能与共享技能库叠加检索
+    assert context.manifest.backend.skills_dir == "projects/jiangxi/skills"
+    assert context.manifest.scheduled_tasks == [
+        "task_jiangxi_noise_weekly_report",
+        "task_jiangxi_noise_monthly_report",
+    ]
     assert context.manifest.backend.tools == [
         "get_jiangxi_noise_data",
         "get_jiangxi_noise_statistics",
@@ -80,9 +92,18 @@ def test_jiangxi_project_disables_data_fetchers():
     ]
     assert context.manifest.backend.agent_mode_tools["knowledge"] == [
         "knowledge_qa_workflow",
-        "web_search",
+        "knowledge_document_reader",
+        "knowledge_graph_query",
+        "read_session_resource",
+        "read_file",
         "publish_session_file",
         "edit_file",
+    ]
+    # 江西部署无外网访问：联网类工具全模式禁用（共享白名单不受影响）
+    assert context.manifest.backend.disabled_tools == [
+        "web_search",
+        "web_fetch",
+        "browser",
     ]
     for mode in ("query", "expert", "chart"):
         assert "get_jiangxi_noise_data" in context.manifest.backend.agent_mode_tools[mode]

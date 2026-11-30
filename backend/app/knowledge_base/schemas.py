@@ -9,6 +9,8 @@ from typing import Optional, List, Dict, Any
 from datetime import datetime
 from enum import Enum
 
+from .rerank_defaults import default_rerank_mode
+
 
 class KnowledgeBaseTypeEnum(str, Enum):
     """知识库类型枚举"""
@@ -181,7 +183,10 @@ class SearchRequest(BaseModel):
         description="相似度阈值"
     )
     use_reranker: Optional[bool] = Field(default=None, description="兼容旧参数：是否强制使用Reranker精排")
-    rerank_mode: str = Field(default="never", description="Reranker精排模式：auto/always/never")
+    rerank_mode: str = Field(
+        default_factory=default_rerank_mode,
+        description="Reranker精排模式：auto/always/never，默认取部署配置",
+    )
     filters: Optional[Dict[str, Any]] = Field(
         default=None,
         description="元数据过滤条件"

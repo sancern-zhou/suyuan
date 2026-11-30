@@ -108,6 +108,18 @@ def load_project_prompt_switches(
     return backend.data_source_map_enabled, backend.air_quality_standard_transition
 
 
+def project_web_tools_disabled(context: ProjectContext | None = None) -> bool:
+    """Return whether the active project disables all network retrieval tools.
+
+    无外网访问能力的部署（如江西）在 ``backend.disabled_tools`` 里声明
+    ``web_search``/``web_fetch``：此时知识检索链路不得再并发发起网页预取，
+    首轮证据包也不应出现网页补充段落。共享层只读项目声明，不判断项目身份。
+    """
+    project_context = context or load_project_context(settings.project_id)
+    disabled = project_context.manifest.backend.disabled_tools
+    return "web_search" in disabled and "web_fetch" in disabled
+
+
 def load_project_report_final_review_prompt(
     context: ProjectContext | None = None,
 ) -> str | None:

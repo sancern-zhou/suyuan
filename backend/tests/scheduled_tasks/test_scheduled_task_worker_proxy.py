@@ -305,6 +305,43 @@ async def test_worker_rejects_unsigned_identity_from_non_loopback_peer():
     assert response.json() == {"detail": "internal_identity_transport_not_configured"}
 
 
+def test_worker_internal_api_ignores_forwarded_for_headers(monkeypatch):
+    """本机 IPC 端口必须忽略 X-Forwarded-For。
+
+    web 进程转发到 8011 时会带上 nginx 注入的 X-Forwarded-For（终端用户公网 IP）。
+    uvicorn 默认 proxy_headers=True 且 forwarded_allow_ips=127.0.0.1，会把
+    request.client 改写成公网 IP，导致身份传递校验判定为非本机而返回 503。
+    """
+    import uvicorn
+
+    from app.lifecycle import social_worker_api
+
+    captured = {}
+
+    class FakeServer:
+        def __init__(self, config):
+            captured["config"] = config
+
+        async def serve(self):
+            return None
+
+    monkeypatch.setattr(uvicorn, "Server", FakeServer)
+    monkeypatch.setattr(social_worker_api, "create_social_worker_api_app", lambda *a, **k: object())
+
+    import asyncio
+
+    fake_app = SimpleNamespace(
+        state=SimpleNamespace(
+            social_worker_api_server=None,
+            social_worker_api_task=None,
+        )
+    )
+
+    asyncio.run(social_worker_api.start_social_worker_api_service(fake_app))
+
+    assert captured["config"].proxy_headers is False
+
+
 @pytest.mark.asyncio
 async def test_authenticated_web_request_creates_worker_task_for_resolved_user(
     monkeypatch,

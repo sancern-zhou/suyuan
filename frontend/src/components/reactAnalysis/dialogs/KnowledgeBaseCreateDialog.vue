@@ -31,12 +31,12 @@
         <div class="form-group">
           <label>知识库范围</label>
           <select v-model="formData.knowledge_base_scope">
-            <option value="shared">共享知识库</option>
+            <option v-if="showSharedKnowledge" value="shared">共享知识库</option>
             <option value="local">本地知识库</option>
             <option value="personal">个人知识库</option>
           </select>
         </div>
-        <p class="form-hint">共享：中心发布、跨项目检索；本地：当前项目可见的公共库；个人：用户自己的项目内知识库。</p>
+        <p class="form-hint">{{ showSharedKnowledge ? '共享：中心发布、跨项目检索；本地：当前项目可见的公共库；个人：用户自己的项目内知识库。' : '本地：当前项目可见的公共库；个人：用户自己的项目内知识库。' }}</p>
 
         <div class="form-group">
           <label>分块策略</label>
@@ -97,6 +97,9 @@
 import { ref, reactive, watch } from 'vue'
 import { validateKbName, validateKbDescription, validateChunkSize, validateChunkOverlap } from '@/utils/validators'
 import { KB_DEFAULTS } from '@/utils/constants'
+import { projectConfig } from '@/config/projectConfig'
+
+const showSharedKnowledge = projectConfig.isFeatureEnabled('sharedKnowledgeBase', true)
 
 const props = defineProps({
   visible: {

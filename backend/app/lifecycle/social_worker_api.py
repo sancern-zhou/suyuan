@@ -105,6 +105,10 @@ async def start_social_worker_api_service(app) -> None:
         port=settings.social_worker_internal_port,
         log_level=settings.log_level.lower(),
         access_log=False,
+        # 本端口只服务本机 web 进程的 IPC 调用，客户端的 X-Forwarded-For /
+        # X-Real-IP 必须被忽略；否则 web->nginx 透传的转发头会把
+        # request.client 改写成终端用户 IP，触发身份传递校验 503。
+        proxy_headers=False,
     )
     server = uvicorn.Server(config)
     task = asyncio.create_task(server.serve())
