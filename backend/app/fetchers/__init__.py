@@ -5,6 +5,10 @@ Data Fetching Backend
 """
 
 from app.fetchers.base.scheduler import FetcherScheduler
+from app.fetchers.consultation import ConsultationFileFetcher
+from app.fetchers.consultation.annual_ytd import AnnualYtdConsultationFileFetcher
+from app.fetchers.consultation.monthly import MonthlyConsultationFileFetcher
+from app.fetchers.weather.nmc_observed_fetcher import NMCObservedWeatherFetcher
 
 
 def create_scheduler() -> FetcherScheduler:

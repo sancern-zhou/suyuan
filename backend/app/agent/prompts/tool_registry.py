@@ -246,7 +246,6 @@ QUERY_MONITORING_TOOL_NAMES = [
     "execute_crawler_sql_query",
     "execute_postgres_sql_query",
     "query_airdata_platform",
-    "xuchang_station_catalog",
     "airdata_calc_report_summary",
     # 【暂时下线 2026-10-27】query_national_city_air_quality 不对 Agent 暴露
     # 可选归一化计算
@@ -267,7 +266,6 @@ QUERY_FORECAST_TOOL_NAMES = [
     "get_weather_forecast",
     # 空气质量预报产品与站点定位
     "query_airdata_platform",
-    "xuchang_station_catalog",
     "resolve_station_geo",
     "execute_postgres_sql_query",
     # 可选归一化计算
@@ -336,8 +334,7 @@ EXPERT_COMPONENT_TOOL_NAMES = [
 QUERY_MONITORING_STATION_TOOL_NAMES = [
     # 站点层级取数（采集库 StationHour/StationDay/Station）
     "execute_crawler_sql_query",
-    # 乡镇站/中台口径链路（先 xuchang_station_catalog 解析编码，再查询）
-    "xuchang_station_catalog",
+    # 乡镇站/中台口径链路（若项目提供站点目录工具，先解析编码，再查询）
     "query_airdata_platform",
     # 可选归一化计算
     "execute_python",

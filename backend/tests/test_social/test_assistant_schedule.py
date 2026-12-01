@@ -326,7 +326,7 @@ async def test_tool_uses_authenticated_worker_ipc_and_rejects_background_mutatio
 def test_only_one_assistant_scheduling_tool_is_exposed(monkeypatch):
     from app.agent.prompts.tool_registry import get_tools_by_mode
 
-    for project in ("default", "xuchang"):
+    for project in ("default",):
         monkeypatch.setattr(settings, "project_id", project)
         tools = get_tools_by_mode("assistant")
         assert "manage_assistant_schedule" in tools

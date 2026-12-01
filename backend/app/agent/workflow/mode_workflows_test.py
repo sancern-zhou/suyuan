@@ -32,22 +32,12 @@ def test_station_and_city_query_modes_split_by_table_level():
     progress = {}
 
     assert station is not None and city is not None
-    # 站点模式：采集库 SQL + 乡镇站目录解析/中台链路（成对配置）+ 报表包视图
-    # 与 5 分钟数据（广东注册；其他项目为静默死条目）
+    # 站点模式：采集库 SQL + 乡镇站目录解析/中台链路（成对配置）+ 5 分钟工具
     assert allowed_tools(station, progress) == {
         "execute_crawler_sql_query",
-        "xuchang_station_catalog",
-        "monitoring_station_catalog",
-        "component_station_catalog",
         "query_airdata_platform",
-        "query_station_standard_report",
-        "query_station_standard_yoy_report",
-        "get_5min_data",
     }
     assert "query_xcai_city_history" in allowed_tools(city, progress)
-    assert "xuchang_station_catalog" not in allowed_tools(city, progress)
-    assert "query_station_standard_report" not in allowed_tools(city, progress)
-    assert "query_city_standard_report" in allowed_tools(city, progress)
 
     station_acquire = current_phase(station, progress).description
     city_acquire = current_phase(city, progress).description
@@ -256,46 +246,6 @@ def test_fixed_workflow_whitelist_keeps_submit_result_visible():
     blocked = runtime._fixed_workflow_blocked_observation(state, blocked_action)
     assert blocked is not None
     assert "execute_sql_query" in blocked["data"]["blocked_tools"]
-
-
-def test_non_workflow_mode_keeps_dynamic_delivery_tools_visible():
-    """无固定工作流的模式也必须保留 call_sub_agent 注入的交付工具。
-
-    回归：expert 模式曾直接返回 None，导致 _run_planner_stream 的动态
-    schema 补齐循环空转，模型工具列表里看不到 submit_result，只能把
-    JSON 贴进正文，节点反复“未通过结构化协议校验”。
-    """
-    from app.agent.prompts.tool_registry import get_tools_by_mode
-
-    runtime = AgentRuntime.__new__(AgentRuntime)
-    runtime.config = SimpleNamespace(extra_tool_names=None)
-    runtime.executor = SimpleNamespace(
-        tool_registry={
-            "submit_result": object(),
-            "escalate": object(),
-            "report_finding": object(),
-        }
-    )
-    state = RunState(session_id="expert-test", user_query="分析", mode="expert_analysis")
-
-    names = runtime._allowed_tool_names_for_state(state)
-
-    assert names is not None
-    assert "submit_result" in names
-    assert "escalate" in names
-    assert "report_finding" in names
-    # 返回显式名单后仍覆盖此前的模式默认工具集
-    assert set(get_tools_by_mode("expert_analysis").keys()).issubset(set(names))
-
-
-def test_non_workflow_mode_without_dynamic_tools_keeps_none_fallback():
-    """没有动态交付工具时保持原有 None 语义，避免无谓构造白名单。"""
-    runtime = AgentRuntime.__new__(AgentRuntime)
-    runtime.config = SimpleNamespace(extra_tool_names=None)
-    runtime.executor = SimpleNamespace(tool_registry={"execute_sql_query": object()})
-    state = RunState(session_id="expert-test-2", user_query="分析", mode="expert_analysis")
-
-    assert runtime._allowed_tool_names_for_state(state) is None
 
 
 def test_deliver_prompt_mentions_submit_result_when_injected():

@@ -114,21 +114,21 @@ test('filters active App recipients and drops retired channels', () => {
 
 test('builds an event task with multiple backend user ids', () => {
   const payload = buildTaskPayload({
-    name: "许昌告警推送",
+    name: "监测告警推送",
     description: '生成并推送报告',
     execution_mode: 'assistant',
     trigger_type: 'event',
-    event_type: "xuchang.station_deviation.alert_created",
-    event_filters: { city: "许昌市" },
+    event_type: "monitoring.station.alert",
+    event_filters: { city: "某市" },
     broadcast_enabled: true,
     target_user_ids: ['a', 'd'],
     enabled: true,
-    tagsText: 'xuchang,event'
+    tagsText: 'monitoring,event'
   })
 
   assert.equal(payload.schedule_type, null)
   assert.deepEqual(payload.target_user_ids, ['a', 'd'])
-  assert.deepEqual(payload.event_filters, { city: "许昌市" })
+  assert.deepEqual(payload.event_filters, { city: "某市" })
   assert.equal(payload.prompt, '生成并推送报告')
   assert.equal(payload.timeout_seconds, 1800)
 })
@@ -311,13 +311,13 @@ test('event trigger defaults to assistant execution and broadcasting', () => {
   }
 
   applyTriggerDefaults(form, 'event', [
-    { event_type: "xuchang.station_deviation.alert_created" }
+    { event_type: "monitoring.station.alert" }
   ])
 
   assert.equal(form.trigger_type, 'event')
   assert.equal(form.execution_mode, 'assistant')
   assert.equal(form.broadcast_enabled, true)
-  assert.equal(form.event_type, 'xuchang.station_deviation.alert_created')
+  assert.equal(form.event_type, 'monitoring.station.alert')
 })
 
 test('task payload preserves each model tier and defaults legacy forms to flash', () => {

@@ -73,10 +73,9 @@ APP_SQL_TABLES = [
     "weather_data_cache",
     "weather_stations",
 ]
-# 项目专属业务表（如许昌路况时序 traffic_*、许昌告警事件聚合
-# xuchang_station_alert_episodes）经 projects/<id>/project.yaml 的
-# backend.tool_options.execute_postgres_sql_query.allowed_tables_extra 注入，
-# 共享白名单只保留所有部署共有的表。
+# Project-specific business tables are injected via projects/<id>/project.yaml
+# backend.tool_options.execute_postgres_sql_query.allowed_tables_extra; the shared
+# whitelist keeps only tables common to all deployments.
 
 # 气象观测表位于独立气象库（WEATHER_DATABASE_URL/weather_engine），不在主库。
 # 广东 21 地市 NMC 观测与 ERA5 历史都落在气象库（era5_reanalysis_data 按表名
