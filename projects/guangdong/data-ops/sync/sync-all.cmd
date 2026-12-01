@@ -15,7 +15,10 @@ rem WO_COMMONFILE joined 2026-10-26: was declared in sync_config but absent from
 rem every batch, freezing attachment metadata at its 2026-10-25 one-off full pull.
 rem Sup_RF_* specialized form tables joined 2026-10-26: component-station forms
 rem live here, not only in Sup_RF_Common (audit coverage gap, 17/21 orders).
-for %%t in (working_orders working_order_details wo_commonfile_links WO_COMMONFILE ALM_ALARM LOG_DEVICE Sup_RF_Common Sup_RF_PM1MonitorInspection Sup_RF_DeviceFlowCheck Sup_RF_MonitorInspection Sup_RF_AmbientTemperature) do (
+rem 2026-11-30 direct-query cutover: source_only forms (RF_*/SEC_*/QA_*/Sup_RF_* etc.)
+rem removed from batch lists - raw facts now source-direct via execute_ops_sql_query;
+rem sync_table.py hard-refuses source_only tables (guard in main()).
+for %%t in (working_orders working_order_details wo_commonfile_links ALM_ALARM LOG_DEVICE) do (
     "%GD_PYTHON%" sync_table.py %%t >> sync_%%t.log 2>&1
 )
 

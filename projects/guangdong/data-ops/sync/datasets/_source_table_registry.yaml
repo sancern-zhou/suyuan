@@ -6,6 +6,11 @@
 # 生成方式：2026-11-30 直查改造一次生成（按类别规则），此后人工维护。
 
 tables:
+  sec_blackoutreport:
+    policy: source_only
+    category: misc_source
+    source_table: dbo.SEC_BlackOutReport
+    note: 历史停运报告主表（2019 年后停更，库面残留）；从未入 sources.yml，随直查改造登记为源库可查。
   base_device:
     source_table: dbo.base_device
     policy: local_dimension

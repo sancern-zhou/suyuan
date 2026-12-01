@@ -107,7 +107,7 @@
       "category": "misc_source",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "drt_gasanalyzer": {
@@ -118,7 +118,7 @@
       "category": "misc_source",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "drt_gasanalyzer_fiveparameters": {
@@ -129,7 +129,7 @@
       "category": "misc_source",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "drt_gasanalyzer_nox": {
@@ -140,7 +140,7 @@
       "category": "misc_source",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "drt_teom": {
@@ -151,7 +151,7 @@
       "category": "misc_source",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "log_device": {
@@ -323,7 +323,7 @@
       "category": "misc_source",
       "note": "巡检 unit plan 原值；保留分析不用，停同步。",
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "qul_qualitydate": {
@@ -334,7 +334,7 @@
       "category": "form",
       "note": null,
       "declared_in": "datasets/qul_qualitydate.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "rf_bcmonitorinspection": {
@@ -347,7 +347,7 @@
       "category": "form_mainnet",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "rf_hy_environmenthumidity": {
@@ -360,7 +360,7 @@
       "category": "form_mainnet",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "rf_hy_gaseouscalidevicecheck": {
@@ -373,7 +373,7 @@
       "category": "form_mainnet",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "rf_hy_humidity": {
@@ -386,7 +386,7 @@
       "category": "form_mainnet",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "rf_hy_noxconversionrate": {
@@ -399,7 +399,7 @@
       "category": "form_mainnet",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "rf_hy_o3valuepass": {
@@ -412,7 +412,7 @@
       "category": "form_mainnet",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "rf_hy_stationdevicemaintain": {
@@ -425,7 +425,7 @@
       "category": "form_mainnet",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "rf_hy_visibilitycali": {
@@ -438,7 +438,7 @@
       "category": "form_mainnet",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "rf_m_gaseouscalicheck": {
@@ -451,7 +451,7 @@
       "category": "form_mainnet",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "rf_m_gaseouscalidevicecheck": {
@@ -464,7 +464,7 @@
       "category": "form_mainnet",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "rf_m_gaseousflowcheck": {
@@ -477,7 +477,7 @@
       "category": "form_mainnet",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "rf_m_manualcomparison": {
@@ -490,7 +490,7 @@
       "category": "form_mainnet",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "rf_m_manualcomparisondetail": {
@@ -503,7 +503,7 @@
       "category": "form_mainnet",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "rf_m_membraneweighing": {
@@ -516,7 +516,7 @@
       "category": "form_mainnet",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "rf_m_pmdevicemaintain": {
@@ -529,7 +529,7 @@
       "category": "form_mainnet",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "rf_m_stationdevicemaintain": {
@@ -542,7 +542,7 @@
       "category": "form_mainnet",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "rf_m_stationmaintaincheck": {
@@ -555,7 +555,7 @@
       "category": "form_mainnet",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "rf_pm1monitorinspection": {
@@ -568,7 +568,7 @@
       "category": "form_mainnet",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "rf_q_gaseousflowcheck": {
@@ -581,7 +581,7 @@
       "category": "form_mainnet",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "rf_q_gaseousmultipoint_co": {
@@ -594,7 +594,7 @@
       "category": "form_mainnet",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "rf_q_gaseousmultipoint_no2": {
@@ -607,7 +607,7 @@
       "category": "form_mainnet",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "rf_q_gaseousmultipoint_o3": {
@@ -620,7 +620,7 @@
       "category": "form_mainnet",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "rf_q_gaseousmultipoint_so2": {
@@ -633,7 +633,7 @@
       "category": "form_mainnet",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "rf_q_gaseousprecision_co": {
@@ -646,7 +646,7 @@
       "category": "form_mainnet",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "rf_q_gaseousprecision_no2": {
@@ -659,7 +659,7 @@
       "category": "form_mainnet",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "rf_q_gaseousprecision_o3": {
@@ -672,7 +672,7 @@
       "category": "form_mainnet",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "rf_q_gaseousprecision_so2": {
@@ -685,7 +685,7 @@
       "category": "form_mainnet",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "rf_q_longopticalpath_no2": {
@@ -698,7 +698,7 @@
       "category": "form_mainnet",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "rf_q_longopticalpath_o3": {
@@ -711,7 +711,7 @@
       "category": "form_mainnet",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "rf_q_longopticalpath_so2": {
@@ -724,7 +724,7 @@
       "category": "form_mainnet",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "rf_q_pm10runstatuscheck": {
@@ -737,7 +737,7 @@
       "category": "form_mainnet",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "rf_q_pm25runstatuscheck": {
@@ -750,7 +750,7 @@
       "category": "form_mainnet",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "rf_q_pmpressure": {
@@ -763,7 +763,7 @@
       "category": "form_mainnet",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "rf_q_stationdeviceclean": {
@@ -776,7 +776,7 @@
       "category": "form_mainnet",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "rf_q_stationmaintaincheck": {
@@ -789,7 +789,7 @@
       "category": "form_mainnet",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "rf_ruleitemtask": {
@@ -802,7 +802,7 @@
       "category": "form_mainnet",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "rf_sec_inspection": {
@@ -815,7 +815,7 @@
       "category": "form_mainnet",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "rf_sec_instrumentrecord": {
@@ -828,7 +828,7 @@
       "category": "form_mainnet",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "rf_sec_monitoringcheck": {
@@ -841,7 +841,7 @@
       "category": "form_mainnet",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "rf_tw_cleancuttinghead": {
@@ -854,7 +854,7 @@
       "category": "form_mainnet",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "rf_tw_pmflowcalibrate": {
@@ -867,7 +867,7 @@
       "category": "form_mainnet",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "rf_tw_pmflowcheck": {
@@ -880,7 +880,7 @@
       "category": "form_mainnet",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "rf_w_gaseouscheck_co": {
@@ -895,7 +895,7 @@
       "category": "form",
       "note": null,
       "declared_in": "datasets/rf_w_gaseouscheck_co.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "rf_w_gaseouscheck_nox": {
@@ -910,7 +910,7 @@
       "category": "form",
       "note": null,
       "declared_in": "datasets/rf_w_gaseouscheck_nox.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "rf_w_gaseouscheck_o3": {
@@ -925,7 +925,7 @@
       "category": "form",
       "note": null,
       "declared_in": "datasets/rf_w_gaseouscheck_o3.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "rf_w_gaseouscheck_so2": {
@@ -940,7 +940,7 @@
       "category": "form",
       "note": null,
       "declared_in": "datasets/rf_w_gaseouscheck_so2.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "rf_w_graincalibrationcheck_pm10": {
@@ -953,7 +953,7 @@
       "category": "form_mainnet",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "rf_w_graincalibrationcheck_pm25": {
@@ -966,7 +966,7 @@
       "category": "form_mainnet",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "rf_w_graincalibrationcheckattach": {
@@ -979,7 +979,7 @@
       "category": "form_mainnet",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "rf_w_inspection": {
@@ -994,7 +994,7 @@
       "category": "form",
       "note": null,
       "declared_in": "datasets/rf_w_inspection.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "rf_w_inspectionsummary": {
@@ -1009,7 +1009,7 @@
       "category": "form",
       "note": null,
       "declared_in": "datasets/rf_w_inspectionsummary.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "rf_w_longopticalpath": {
@@ -1022,7 +1022,7 @@
       "category": "form_mainnet",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "rf_w_otherdevicecheck": {
@@ -1037,7 +1037,7 @@
       "category": "form",
       "note": null,
       "declared_in": "datasets/rf_w_otherdevicecheck.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "rf_w_pmcheck": {
@@ -1052,7 +1052,7 @@
       "category": "form",
       "note": null,
       "declared_in": "datasets/rf_w_pmcheck.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "rf_w_standard_all": {
@@ -1065,7 +1065,7 @@
       "category": "form_mainnet",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "rf_y_devicechange": {
@@ -1078,7 +1078,7 @@
       "category": "form_mainnet",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "rf_y_devicerepair": {
@@ -1091,7 +1091,7 @@
       "category": "form_mainnet",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "rf_y_preventivemaintenance": {
@@ -1104,7 +1104,18 @@
       "category": "form_mainnet",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
+      "referenced_by_kept_models": []
+    },
+    "sec_blackoutreport": {
+      "policy": "source_only",
+      "source_table": "dbo.SEC_BlackOutReport",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "misc_source",
+      "note": "历史停运报告主表（2019 年后停更，库面残留）；从未入 sources.yml，随直查改造登记为源库可查。",
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sec_blackoutreportdetail": {
@@ -1119,7 +1130,7 @@
       "category": "form",
       "note": null,
       "declared_in": "datasets/sec_blackoutreportdetail.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sec_blackoutreporttimespan": {
@@ -1134,7 +1145,7 @@
       "category": "form",
       "note": null,
       "declared_in": "datasets/sec_blackoutreporttimespan.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sec_checkscore": {
@@ -1147,7 +1158,7 @@
       "category": "form_mainnet",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sec_checkscore_sx": {
@@ -1160,7 +1171,7 @@
       "category": "form_mainnet",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sec_checkscore_sxnew": {
@@ -1173,7 +1184,7 @@
       "category": "form_mainnet",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sec_configdata": {
@@ -1186,7 +1197,7 @@
       "category": "form_mainnet",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sec_flightcheck": {
@@ -1199,7 +1210,7 @@
       "category": "form_mainnet",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sec_qcblackout": {
@@ -1210,7 +1221,7 @@
       "category": "form",
       "note": null,
       "declared_in": "datasets/sec_qcblackout.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sec_scoresheet": {
@@ -1223,7 +1234,7 @@
       "category": "form_mainnet",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_contractsetting": {
@@ -1234,7 +1245,7 @@
       "category": "misc_source",
       "note": "合同站点设置原值；停同步，源库可查。",
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_device": {
@@ -1245,7 +1256,7 @@
       "category": "misc_source",
       "note": "设备台账补充原值；dim_device 只用 base_device；本地审核旧路径引用随 hybrid 切换改走源库。",
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_devicedaycheck": {
@@ -1256,7 +1267,7 @@
       "category": "form",
       "note": null,
       "declared_in": "datasets/sup_devicedaycheck.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_devicelog": {
@@ -1267,7 +1278,7 @@
       "category": "misc_source",
       "note": "设备日志原值；无保留模型引用，停同步。",
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_devicemodel": {
@@ -1278,7 +1289,7 @@
       "category": "misc_source",
       "note": "设备型号字典原值；无保留模型引用，停同步。",
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_effectrate": {
@@ -1289,7 +1300,7 @@
       "category": "misc_source",
       "note": "有效率平台原值；到报率/绩效走保留的 opa_* 通道，本表停同步。",
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_monthreport": {
@@ -1300,7 +1311,7 @@
       "category": "misc_source",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_mtc_device": {
@@ -1335,7 +1346,7 @@
       "category": "qc_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_nmhc_systemblank": {
@@ -1346,7 +1357,7 @@
       "category": "qc_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_powerfailurereport": {
@@ -1357,7 +1368,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_powerfailurereportdetail": {
@@ -1368,7 +1379,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_pw_task": {
@@ -1379,7 +1390,7 @@
       "category": "misc_source",
       "note": "组分网巡检计划原值；保留巡检分析只用 pw_task/pw_taskitem，本表停同步。",
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_pw_taskitem": {
@@ -1390,7 +1401,7 @@
       "category": "misc_source",
       "note": "组分网巡检任务项原值；同上停同步，源库可查。",
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_quarterlyreportupload": {
@@ -1401,7 +1412,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_referencematerial": {
@@ -1412,7 +1423,7 @@
       "category": "misc_source",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_ambienttemperature": {
@@ -1425,7 +1436,7 @@
       "category": "form",
       "note": null,
       "declared_in": "datasets/sup_rf_ambienttemperature.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_bcyearmaintain": {
@@ -1436,7 +1447,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_calibration_noy": {
@@ -1447,7 +1458,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_channelflowcalibration": {
@@ -1458,7 +1469,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_chromatotecflowcheck": {
@@ -1469,7 +1480,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_chromatotecmonthmaintain": {
@@ -1480,7 +1491,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_chromatotecquartermaintain": {
@@ -1491,7 +1502,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_chromatotecweekcheck": {
@@ -1502,7 +1513,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_co2analyzerinspection": {
@@ -1513,7 +1524,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_co2devicemaintain": {
@@ -1524,7 +1535,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_co2halfyeardevicemaintain": {
@@ -1535,7 +1546,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_co2inspection": {
@@ -1546,7 +1557,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_co2mulitypointcheck_q": {
@@ -1557,7 +1568,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_co2yeardevicemaintain": {
@@ -1568,7 +1579,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_common": {
@@ -1581,7 +1592,7 @@
       "category": "form",
       "note": null,
       "declared_in": "datasets/sup_rf_common.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_conversionrate_noy": {
@@ -1603,7 +1614,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_deviceflowcheck": {
@@ -1616,7 +1627,7 @@
       "category": "form",
       "note": null,
       "declared_in": "datasets/sup_rf_deviceflowcheck.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_equipmentmaintenance": {
@@ -1627,7 +1638,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_equipmentstatus": {
@@ -1638,7 +1649,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_gacmonthmaintain": {
@@ -1649,7 +1660,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_gacquartermaintain": {
@@ -1660,7 +1671,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_gacweekmaintain": {
@@ -1671,7 +1682,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_gacweekmaintainbymarga": {
@@ -1682,7 +1693,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_gacyearmaintain": {
@@ -1693,7 +1704,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_heavymetalinspection": {
@@ -1704,7 +1715,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_leakageratecalibration_i": {
@@ -1715,7 +1726,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_maintenancerecord": {
@@ -1726,7 +1737,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_monitorinspection": {
@@ -1739,7 +1750,7 @@
       "category": "form",
       "note": null,
       "declared_in": "datasets/sup_rf_monitorinspection.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_monthdevicemaintain_noy": {
@@ -1761,7 +1772,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_multicalibration": {
@@ -1772,7 +1783,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_n2oanalyzerinspection": {
@@ -1783,7 +1794,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_nephelometercalibration": {
@@ -1794,7 +1805,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_nh3analyzerinspection": {
@@ -1805,7 +1816,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_nh3calibration": {
@@ -1816,7 +1827,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_nh3conversionrate": {
@@ -1827,7 +1838,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_nh3devicemultipoint": {
@@ -1838,7 +1849,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_nh3gaseouscalidevicecheck": {
@@ -1849,7 +1860,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_nh3instrumentdetectionlimit": {
@@ -1860,7 +1871,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_nh3instrumentprecision": {
@@ -1871,7 +1882,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_nh3monthdevicemaintain": {
@@ -1882,7 +1893,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_nh3responsetimeinspection": {
@@ -1893,7 +1904,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_nmhc_qualitycontroldatadetail": {
@@ -1904,7 +1915,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_o3laserradarcalibration": {
@@ -1915,7 +1926,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_o3laserradarcheck": {
@@ -1926,7 +1937,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_o3laserradarmaintenance": {
@@ -1937,7 +1948,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_ocechalfyearcheck": {
@@ -1948,7 +1959,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_ocecmonthcheck": {
@@ -1959,7 +1970,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_ocecmultipointcheck": {
@@ -1970,7 +1981,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_ocecquarterhcheck": {
@@ -1981,7 +1992,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_ocecsinglecheck": {
@@ -1992,7 +2003,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_ocecweekcheck": {
@@ -2003,7 +2014,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_ocecyearcheck": {
@@ -2014,7 +2025,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_pm1monitorinspection": {
@@ -2027,7 +2038,7 @@
       "category": "form",
       "note": null,
       "declared_in": "datasets/sup_rf_pm1monitorinspection.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_ptrmsweekcheck": {
@@ -2038,7 +2049,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_quarterlyequipment": {
@@ -2049,7 +2060,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_repairerecord": {
@@ -2060,7 +2071,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_ruleitemtask": {
@@ -2071,7 +2082,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_speedmetermaintain": {
@@ -2082,7 +2093,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_thybhalfyearmaintain": {
@@ -2093,7 +2104,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_thybmonthmaintain": {
@@ -2104,7 +2115,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_thybquartermaintain": {
@@ -2115,7 +2126,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_thybweekcheck": {
@@ -2126,7 +2137,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_thybyearmaintain": {
@@ -2137,7 +2148,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_turbidimeter": {
@@ -2148,7 +2159,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_urgmonthmaintain": {
@@ -2159,7 +2170,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_urgquartermaintain": {
@@ -2170,7 +2181,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_urgweekmaintain": {
@@ -2181,7 +2192,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_urgyearmaintain": {
@@ -2192,7 +2203,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_visibilitymeter": {
@@ -2203,7 +2214,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_vocqualitycontroldatadetail": {
@@ -2214,7 +2225,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_watersolubleionsblankcheck": {
@@ -2225,7 +2236,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_watersolubleionscalibration": {
@@ -2236,7 +2247,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_watersolubleionssinglecheck": {
@@ -2247,7 +2258,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_week_radiationrecord": {
@@ -2258,7 +2269,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_year_radiationcalibration": {
@@ -2269,7 +2280,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_rf_zerospancalibration": {
@@ -2280,7 +2291,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_scoresheet": {
@@ -2291,7 +2302,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_sec_configdata": {
@@ -2302,7 +2313,7 @@
       "category": "form_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_vocs_curveverificationpoint": {
@@ -2313,7 +2324,7 @@
       "category": "qc_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_vocs_internalstandard": {
@@ -2324,7 +2335,7 @@
       "category": "qc_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sup_vocs_systemblank": {
@@ -2335,7 +2346,7 @@
       "category": "qc_sup",
       "note": null,
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sys_department": {
@@ -2361,7 +2372,7 @@
       "category": "misc_source",
       "note": "部门-站点映射原值；无保留模型引用，停同步，源库可查。",
       "declared_in": "datasets/source_table_registry.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "sys_user": {
@@ -2427,7 +2438,7 @@
       "category": "form",
       "note": null,
       "declared_in": "datasets/wo_commonfile.yaml",
-      "in_sync_batch": true,
+      "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
     "wo_commonfile_links": {
@@ -2579,6 +2590,7 @@
     "rf_y_devicechange",
     "rf_y_devicerepair",
     "rf_y_preventivemaintenance",
+    "sec_blackoutreport",
     "sec_blackoutreportdetail",
     "sec_blackoutreporttimespan",
     "sec_checkscore",
@@ -2760,6 +2772,7 @@
     "rf_y_devicechange",
     "rf_y_devicerepair",
     "rf_y_preventivemaintenance",
+    "sec_blackoutreport",
     "sec_blackoutreportdetail",
     "sec_blackoutreporttimespan",
     "sec_checkscore",
@@ -2899,197 +2912,25 @@
     "sync_all": [
       "ALM_ALARM",
       "LOG_DEVICE",
-      "Sup_RF_AmbientTemperature",
-      "Sup_RF_Common",
-      "Sup_RF_DeviceFlowCheck",
-      "Sup_RF_MonitorInspection",
-      "Sup_RF_PM1MonitorInspection",
-      "WO_COMMONFILE",
       "wo_commonfile_links",
       "working_order_details",
       "working_orders"
     ],
     "sync_daily": [
       "Alm_Home",
-      "DRT_Beta",
-      "DRT_GasAnalyzer",
-      "DRT_GasAnalyzer_FiveParameters",
-      "DRT_GasAnalyzer_NOX",
-      "DRT_Teom",
       "MTC_ORDERTASKITEM",
       "OPA_DataReceiveRate",
       "OPA_Performance",
       "OPA_STATIONPERFORMANCESCORE",
       "PW_TASK",
       "PW_TASKITEM",
-      "PW_UNITPLAN",
-      "QUL_QUALITYDATE",
-      "RF_BCMonitorInspection",
-      "RF_HY_EnvironmentHumidity",
-      "RF_HY_GASEOUSCALIDEVICECHECK",
-      "RF_HY_Humidity",
-      "RF_HY_NOXCONVERSIONRATE",
-      "RF_HY_O3VALUEPASS",
-      "RF_HY_STATIONDEVICEMAINTAIN",
-      "RF_HY_VISIBILITYCALI",
-      "RF_M_GASEOUSCALICHECK",
-      "RF_M_GASEOUSCALIDEVICECHECK",
-      "RF_M_GASEOUSFLOWCHECK",
-      "RF_M_MANUALCOMPARISON",
-      "RF_M_MANUALCOMPARISONDETAIL",
-      "RF_M_MEMBRANEWEIGHING",
-      "RF_M_PMDEVICEMAINTAIN",
-      "RF_M_STATIONDEVICEMAINTAIN",
-      "RF_M_StationMaintainCheck",
-      "RF_PM1MonitorInspection",
-      "RF_Q_GASEOUSMULTIPOINT_CO",
-      "RF_Q_GASEOUSMULTIPOINT_NO2",
-      "RF_Q_GASEOUSMULTIPOINT_O3",
-      "RF_Q_GASEOUSMULTIPOINT_SO2",
-      "RF_Q_GASEOUSPRECISION_CO",
-      "RF_Q_GASEOUSPRECISION_NO2",
-      "RF_Q_GASEOUSPRECISION_O3",
-      "RF_Q_GASEOUSPRECISION_SO2",
-      "RF_Q_GaseousFlowCheck",
-      "RF_Q_LONGOPTICALPATH_NO2",
-      "RF_Q_LONGOPTICALPATH_O3",
-      "RF_Q_LONGOPTICALPATH_SO2",
-      "RF_Q_PM10RUNSTATUSCHECK",
-      "RF_Q_PM25RUNSTATUSCHECK",
-      "RF_Q_PMPRESSURE",
-      "RF_Q_STATIONDEVICECLEAN",
-      "RF_Q_StationMaintainCheck",
-      "RF_RuleItemTask",
-      "RF_SEC_INSPECTION",
-      "RF_SEC_INSTRUMENTRECORD",
-      "RF_SEC_MONITORINGCHECK",
-      "RF_TW_CleanCuttingHead",
-      "RF_TW_PmFlowCalibrate",
-      "RF_TW_PmFlowCheck",
-      "RF_W_GASEOUSCHECK_CO",
-      "RF_W_GASEOUSCHECK_NOX",
-      "RF_W_GASEOUSCHECK_O3",
-      "RF_W_GASEOUSCHECK_SO2",
-      "RF_W_GrainCalibrationCheckAttach",
-      "RF_W_GrainCalibrationCheck_PM10",
-      "RF_W_GrainCalibrationCheck_PM25",
-      "RF_W_INSPECTION",
-      "RF_W_INSPECTIONSUMMARY",
-      "RF_W_LONGOPTICALPATH",
-      "RF_W_OTHERDEVICECHECK",
-      "RF_W_PMCHECK",
-      "RF_W_STANDARD_ALL",
-      "RF_Y_DEVICECHANGE",
-      "RF_Y_DEVICEREPAIR",
-      "RF_Y_PreventiveMaintenance",
-      "SEC_BlackOutReportDetail",
-      "SEC_BlackOutReportTimespan",
-      "SEC_CHECKSCORE",
-      "SEC_CHECKSCORE_SX",
-      "SEC_CHECKSCORE_SXNEW",
-      "SEC_FlightCheck",
-      "SEC_QcBlackOut",
-      "SEC_ScoreSheet",
       "SYS_DEPARTMENT",
-      "SYS_DEPARTMENTSTATION",
       "SYS_USER",
       "SYS_USERSTATION",
-      "Sec_ConfigData",
-      "Sup_ContractSetting",
-      "Sup_Device",
-      "Sup_DeviceDayCheck",
-      "Sup_DeviceLog",
-      "Sup_DeviceModel",
-      "Sup_EffectRate",
-      "Sup_MonthReport",
       "Sup_Mtc_Device",
       "Sup_Mtc_TaskItem",
-      "Sup_NMHC_CurveVerificationPoint",
-      "Sup_NMHC_SystemBlank",
-      "Sup_PowerFailureReport",
-      "Sup_PowerFailureReportDetail",
-      "Sup_Pw_Task",
-      "Sup_QuarterlyReportUpload",
-      "Sup_RF_BCYearMaintain",
-      "Sup_RF_CO2DeviceMaintain",
-      "Sup_RF_CO2HalfYearDeviceMaintain",
-      "Sup_RF_CO2Inspection",
-      "Sup_RF_CO2MulityPointCheck_Q",
-      "Sup_RF_CO2YearDeviceMaintain",
-      "Sup_RF_Calibration_NOy",
-      "Sup_RF_ChannelFlowCalibration",
-      "Sup_RF_ChromatotecFlowCheck",
-      "Sup_RF_ChromatotecMonthMaintain",
-      "Sup_RF_ChromatotecQuarterMaintain",
-      "Sup_RF_ChromatotecWeekCheck",
-      "Sup_RF_Co2Analyzerinspection",
-      "Sup_RF_DailyInspection",
-      "Sup_RF_EquipmentMaintenance",
-      "Sup_RF_EquipmentStatus",
-      "Sup_RF_GACMonthMaintain",
-      "Sup_RF_GACQuarterMaintain",
-      "Sup_RF_GACWeekMaintain",
-      "Sup_RF_GACWeekMaintainByMARGA",
-      "Sup_RF_GACYearMaintain",
-      "Sup_RF_HeavyMetalInspection",
-      "Sup_RF_LeakageRateCalibration_i",
-      "Sup_RF_MaintenanceRecord",
-      "Sup_RF_MonthNepheloMeterCheck",
-      "Sup_RF_MultiCalibration",
-      "Sup_RF_N2OAnalyzerinspection",
-      "Sup_RF_NH3AnalyzerInspection",
-      "Sup_RF_NH3Calibration",
-      "Sup_RF_NH3ConversionRate",
-      "Sup_RF_NH3DeviceMultipoint",
-      "Sup_RF_NH3GASEOUSCALIDEVICECHECK",
-      "Sup_RF_NH3InstrumentDetectionLimit",
-      "Sup_RF_NH3InstrumentPrecision",
-      "Sup_RF_NH3MonthDeviceMaintain",
-      "Sup_RF_NH3ResponseTimeInspection",
-      "Sup_RF_NMHC_QualityControlDataDetail",
-      "Sup_RF_NepheloMeterCalibration",
-      "Sup_RF_O3LaserRadarCalibration",
-      "Sup_RF_O3LaserRadarCheck",
-      "Sup_RF_O3LaserRadarMaintenance",
-      "Sup_RF_OCECHalfYearCheck",
-      "Sup_RF_OCECMonthCheck",
-      "Sup_RF_OCECMultipointCheck",
-      "Sup_RF_OCECQuarterhCheck",
-      "Sup_RF_OCECSingleCheck",
-      "Sup_RF_OCECWeekCheck",
-      "Sup_RF_OCECYearCheck",
-      "Sup_RF_PTRMSWeekCheck",
-      "Sup_RF_QuarterlyEquipment",
-      "Sup_RF_RepaireRecord",
-      "Sup_RF_RuleItemTask",
-      "Sup_RF_SpeedMeterMaintain",
-      "Sup_RF_Turbidimeter",
-      "Sup_RF_URGMonthMaintain",
-      "Sup_RF_URGQuarterMaintain",
-      "Sup_RF_URGWeekMaintain",
-      "Sup_RF_URGYearMaintain",
-      "Sup_RF_VOCQualityControlDataDetail",
-      "Sup_RF_VisibilityMeter",
-      "Sup_RF_WaterSolubleIonsBlankCheck",
-      "Sup_RF_WaterSolubleIonsCalibration",
-      "Sup_RF_WaterSolubleIonsSingleCheck",
-      "Sup_RF_Week_RadiationRecord",
-      "Sup_RF_Year_RadiationCalibration",
-      "Sup_RF_ZeroSpanCalibration",
-      "Sup_RF_thybHalfYearMaintain",
-      "Sup_RF_thybMonthMaintain",
-      "Sup_RF_thybQuarterMaintain",
-      "Sup_RF_thybWeekCheck",
-      "Sup_RF_thybYearMaintain",
-      "Sup_ReferenceMaterial",
-      "Sup_ScoreSheet",
-      "Sup_Sec_ConfigData",
-      "Sup_VOCs_CurveVerificationPoint",
-      "Sup_VOCs_InternalStandard",
-      "Sup_VOCs_SystemBlank",
       "base_device",
       "base_station",
-      "sup_Pw_TaskItem",
       "v_cityandregionanddepartment",
       "v_supcityandregionanddepartment",
       "wo_commonfile_links",
