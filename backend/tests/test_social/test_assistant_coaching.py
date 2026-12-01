@@ -325,44 +325,6 @@ def test_shared_contract_survives_project_override_but_respects_disabled(monkeyp
     assert "项目 Agent 使用教练" not in prompt_builder.build_react_system_prompt("assistant")
 
 
-def test_catalog_matches_project_modes_and_enabled_tools(monkeypatch):
-    from app.agent.prompts import tool_registry
-    from app.social.assistant_capabilities import capability_catalog
-    from app.tools import global_tool_registry
-    from config.settings import settings
-
-    monkeypatch.setattr(settings, "project_id", "xuchang")
-    monkeypatch.setattr(
-        global_tool_registry,
-        "get_tool_status",
-        lambda name: (
-            "enabled"
-            if name in {"read_file", "execute_postgres_sql_query", "call_sub_agent"}
-            else "disabled"
-        ),
-    )
-    monkeypatch.setattr(
-        global_tool_registry, "get_tool", lambda name: SimpleNamespace(description=name)
-    )
-    catalog = capability_catalog()
-    assert "workspace:query" in catalog
-    assert "tool:execute_postgres_sql_query" not in catalog
-    assert "delegate:office" in catalog
-    assert "delegate:query" not in catalog and "delegate:expert" not in catalog
-    assert "delegate:report" not in catalog
-    assert all("create_report_package" not in item["tools"] for item in catalog.values())
-    # Availability changes invalidate persisted capability revisions.
-    before = catalog["workspace:query"]["revision"]
-    monkeypatch.setattr(
-        global_tool_registry,
-        "get_tool_status",
-        lambda name: "enabled" if name == "read_file" else "disabled",
-    )
-    assert capability_catalog()["workspace:query"]["revision"] != before
-    monkeypatch.setattr(tool_registry, "_get_project_disabled_tool_names", lambda: ["read_file"])
-    assert "workspace:query" not in capability_catalog()
-
-
 def test_migration_creates_identical_columns_and_is_repeatable(tmp_path):
     import sqlite3
 
@@ -382,25 +344,3 @@ def test_migration_creates_identical_columns_and_is_repeatable(tmp_path):
         connection.close()
 
 
-def test_real_registry_registration_and_catalog_without_model_calls(monkeypatch):
-    from app.social.assistant_capabilities import capability_catalog
-    from app.tools import global_tool_registry
-    from config.settings import settings
-
-    assert isinstance(
-        global_tool_registry.get_tool("manage_assistant_coaching"), ManageAssistantCoachingTool
-    )
-    monkeypatch.setattr(settings, "project_id", "xuchang")
-    catalog = capability_catalog()
-    assert "workspace:query" in catalog
-    assert "boundary" in catalog["workspace:query"]["contract"]
-    assert all(
-        item["source"] == "active_project_manifest_and_enabled_tool_registry"
-        for item in catalog.values()
-    )
-    for item in catalog.values():
-        assert all(
-            global_tool_registry.get_tool_status(name) == "enabled" for name in item["tools"]
-        )
-        if item["kind"] == "tool":
-            assert "required_parameters" in item

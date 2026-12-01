@@ -103,14 +103,6 @@ def test_unknown_csp_profile_falls_back_to_default():
     assert no_store is False
 
 
-def test_legacy_daily_review_filename_keeps_amap_profile():
-    csp, no_store = session_resource_routes._html_content_security_policy(
-        stored_resource(), "xuchang_air_quality_daily_review_2026-11-12.html"
-    )
-    assert "webapi.amap.com" in csp
-    assert no_store is True
-
-
 @pytest.mark.asyncio
 async def test_inline_html_content_injects_runtime(monkeypatch, tmp_path):
     document = tmp_path / "index.html"

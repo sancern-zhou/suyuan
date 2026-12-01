@@ -21,7 +21,12 @@ const reply = [
   `~~~text\n${ref(unknownId)}\n~~~`,
   `分析开始\n\n${ref(imageId)}\n\n分析中段\n\n${ref(specId)}\n\n分析结束`,
   ref(unknownId),
-  ref('chart_1')
+  ref('chart_1'),
+  // Regression: the multimd-table plugin used to swallow a marker after a
+  // table as a table caption, rendering it as literal `[chart:…]` text.
+  '| 城市 | 夜间达标率 |\n| - | - |\n| 景德镇市 | 97.8% |\n\n' + ref(previewId),
+  // Genuine captions keep working next to the repaired markers.
+  '| 指标 | 数值 |\n| - | - |\n| 达标率 | 92.6% |\n\n[季度统计]'
 ].join('\n\n')
 
 async function mockApp(page, content = reply) {
@@ -84,14 +89,20 @@ async function expectInlineReply(body) {
   const chartPositions = await body.locator('.md-chart-slot').evaluateAll(slots => slots
     .filter(slot => slot.querySelector('img, canvas'))
     .map(slot => slot.parentElement.previousElementSibling?.textContent))
-  expect(chartPositions).toEqual(['分析开始', '分析中段'])
+  expect(chartPositions.slice(0, 2)).toEqual(['分析开始', '分析中段'])
+  expect(chartPositions[2]).toContain('景德镇市')
+  // The marker after the table renders inline, never as a swallowed caption.
+  await expect(body.getByRole('img', { name: '可选预览' })).toBeVisible()
+  await expect(body).not.toContainText(`[chart:${previewId}]`)
+  await expect(body.locator('caption')).toHaveCount(1)
+  await expect(body.locator('caption')).toHaveText('季度统计')
 }
 
 test('restored chat renders exact image and spec members at their references', async ({ page }) => {
   const requests = await mockApp(page)
   await page.goto(`/session/${sessionId}`)
   await expectInlineReply(page.locator('.agent-message .message-content'))
-  expect(requests.map(item => item.id).sort()).toEqual([imageId, specId])
+  expect(requests.map(item => item.id).sort()).toEqual([imageId, specId, previewId])
   expect(requests.every(item => item.sysCode === 'SUYUAN' && item.url.searchParams.get('preview_ticket') === 'snapshot')).toBe(true)
 })
 
@@ -142,6 +153,6 @@ test('share uses snapshot chart content and retains ordinary attachments', async
   await expectInlineReply(panel.locator('.message-content'))
   await expect(panel.getByRole('img', { name: '普通图片附件' })).toBeVisible()
   await expect(panel.getByRole('link', { name: /普通文档附件/ })).toBeVisible()
-  expect(requests.map(item => item.id).sort()).toEqual([imageId, specId, 'photo'])
+  expect(requests.map(item => item.id).sort()).toEqual([imageId, specId, previewId, 'photo'])
   expect(requests.every(item => item.sysCode === 'SUYUAN' && item.url.pathname.includes(`/shared-conversations/${shareId}/`))).toBe(true)
 })

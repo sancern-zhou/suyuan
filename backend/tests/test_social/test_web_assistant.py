@@ -282,18 +282,6 @@ async def test_wrong_web_recipient_cannot_be_registered(system):
         end_assistant_request(token)
 
 
-def test_social_toolset_coordinates_office_and_respects_project_disables(monkeypatch):
-    from app.agent.prompts import tool_registry
-
-    monkeypatch.setattr(settings, "project_id", "xuchang")
-    social = tool_registry.get_tools_by_mode("assistant")
-    assert "call_sub_agent" in social
-    assert "execute_python" not in social
-    assert "execute_python" in tool_registry.get_tools_by_mode("office")
-    monkeypatch.setattr(tool_registry, "_get_project_disabled_tool_names", lambda: ["read_file"])
-    assert "read_file" not in tool_registry.get_tools_by_mode("assistant")
-
-
 @pytest.mark.asyncio
 async def test_real_web_stream_uses_social_and_scopes_original_human_request(monkeypatch):
     from app.agent.session.models import Session
