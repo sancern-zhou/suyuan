@@ -23,21 +23,12 @@
         @select-task="handleTaskWorkspaceSelect"
       />
       <component
-        :is="AirQualityForecastView"
-        v-else-if="workspace === 'forecast' && AirQualityForecastView"
-        class="forecast-workspace"
-        embedded
-      />
-      <component
         :is="TaskSchedulerCenter"
         v-else-if="workspace === 'task-center' && TaskSchedulerCenter"
         :running-modes="runningAgentModes"
         @select-task="handleTaskWorkspaceSelect"
         @select-review="$emit('select-review', $event)"
       />
-      <div v-else-if="workspace === 'bigscreen' && BigScreenView" class="bigscreen-workspace">
-        <component :is="BigScreenView" embedded />
-      </div>
       <template v-else>
         <div class="conversation-workspace">
           <ChatArea
@@ -290,17 +281,9 @@ import { useAuthStore } from '@/auth/authStore.js'
 import { isAdminUser } from '@/components/management/sessionHistoryAccess.js'
 import { browserResourceUrl } from '@/services/resourceUrls.js'
 
-const AirQualityForecastView = projectConfig.hasModule('xuchang-air-quality')
-  ? defineAsyncComponent(() => import('@/views/AirQualityForecastView.vue'))
-  : null
-
 // 任务调度中心（迁移自江苏分支）：展示 submit_task_review 提交的审核结果列表。
 const TaskSchedulerCenter = ['jiangsu-ops', 'guangdong'].includes(projectConfig.project)
   ? defineAsyncComponent(() => import('@/components/coordinator/TaskSchedulerCenter.vue'))
-  : null
-
-const BigScreenView = projectConfig.hasModule('xuchang-air-quality')
-  ? defineAsyncComponent(() => import('@/views/xuchang/BigScreenView.vue'))
   : null
 
 const auth = useAuthStore()
