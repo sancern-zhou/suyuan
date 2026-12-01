@@ -38,6 +38,15 @@ def register_project_workflow_handlers(project: str) -> None:
         from app.scenarios.xuchang_station_deviation.alert_notification import (
             run_station_alert_workflow,
         )
+        from app.scenarios.xuchang_pollution_cause.notification import (
+            run_pollution_cause_workflow,
+        )
+        from app.scenarios.xuchang_monthly_review.notification import (
+            run_monthly_review_workflow,
+        )
+        from app.scenarios.xuchang_enterprise_clue.notification import (
+            run_enterprise_clue_weekly_workflow,
+        )
 
         register_manual_event_builder(EVENT_TYPE, build_weather_evidence_event)
 
@@ -58,6 +67,63 @@ def register_project_workflow_handlers(project: str) -> None:
             "xuchang_station_deviation_alert", run_xuchang_station_alert
         )
 
+        async def run_xuchang_pollution_cause(
+            task: Any,
+            execution: Any,
+            event: Any = None,
+            history_section: str | None = None,
+        ) -> dict[str, Any]:
+            return await run_pollution_cause_workflow(
+                task=task,
+                execution=execution,
+                event=event,
+                history_section=history_section,
+            )
+
+        register_workflow_handler(
+            "xuchang_pollution_cause_analysis", run_xuchang_pollution_cause
+        )
+
+        from app.scenarios.xuchang_pollution_cause.wechat_delivery import (
+            register_pollution_cause_wechat_sink,
+        )
+
+        register_pollution_cause_wechat_sink()
+
+        async def run_xuchang_monthly_review(
+            task: Any,
+            execution: Any,
+            event: Any = None,
+            history_section: str | None = None,
+        ) -> dict[str, Any]:
+            return await run_monthly_review_workflow(
+                task=task,
+                execution=execution,
+                event=event,
+                history_section=history_section,
+            )
+
+        register_workflow_handler(
+            "xuchang_monthly_review_analysis", run_xuchang_monthly_review
+        )
+
+        async def run_xuchang_enterprise_clue_weekly(
+            task: Any,
+            execution: Any,
+            event: Any = None,
+            history_section: str | None = None,
+        ) -> dict[str, Any]:
+            return await run_enterprise_clue_weekly_workflow(
+                task=task,
+                execution=execution,
+                event=event,
+                history_section=history_section,
+            )
+
+        register_workflow_handler(
+            "xuchang_enterprise_clue_weekly", run_xuchang_enterprise_clue_weekly
+        )
+
 
 async def start_scheduled_task_service() -> None:
     """Initialize and start scheduled task service."""
@@ -74,7 +140,13 @@ async def start_scheduled_task_service() -> None:
         from app.scheduled_tasks import init_service, start_service
         from app.scheduled_tasks.project_tasks import sync_project_scheduled_tasks
 
-        service = init_service(agent_factory=lambda **kwargs: create_react_agent(**kwargs))
+        # 定时任务无人值守：默认无步数上限的交互式语义不适用，保留迭代
+        # 兜底上限防止失控运行（任务编排可显式覆盖）。
+        def _scheduled_agent_factory(**kwargs):
+            kwargs.setdefault("max_iterations", 120)
+            return create_react_agent(**kwargs)
+
+        service = init_service(agent_factory=_scheduled_agent_factory)
 
         register_project_workflow_handlers(context.manifest.project)
 

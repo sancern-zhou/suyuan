@@ -17,7 +17,6 @@ import uuid
 from app.agent import create_react_agent
 from app.utils.async_cleanup import close_async_generator
 from app.utils.json_safety import dumps_safe
-from app.utils.visual_ids import repair_chart_reference_ids
 from app.agent.active_contexts import (
     ACTIVE_CONTEXTS_KEY,
     active_contexts_metadata,
@@ -329,6 +328,27 @@ def _event_run_id(event: Dict[str, Any]) -> Optional[str]:
     return data.get("run_id") or event.get("run_id")
 
 
+def _terminal_display_content(event_type: str, event_data: Dict[str, Any]) -> str:
+    """终态事件落到会话历史里的展示文案。
+
+    对可自动重试后仍失败的瞬时故障（网关 504/过载/超时），运行时会给
+    `user_message` 友好文案；技术错误留 `error` 只进日志。
+    """
+    if event_type == "interrupted":
+        return event_data.get("reason", "用户已暂停本轮分析")
+    if event_type == "incomplete":
+        return event_data.get(
+            "reason",
+            "分析任务较复杂，在限定步骤内未完成，是否继续？",
+        )
+    return (
+        event_data.get("user_message")
+        or event_data.get("error")
+        or event_data.get("message")
+        or "分析失败"
+    )
+
+
 def _build_final_message(event_data: Dict[str, Any]) -> Dict[str, Any]:
     final_message = {
         "type": "final",
@@ -406,7 +426,9 @@ def merge_board_execution_context(
 # Request/Response Models
 # ========================================
 
-DEFAULT_MAX_ITERATIONS = 120
+# 默认不设步数上限（None，对齐 ZCode：靠上下文压缩续跑 + 熔断护栏停机）；
+# 调用方仍可显式传 max_iterations 作兜底上限（1..200）。
+DEFAULT_MAX_ITERATIONS = None
 MAX_ITERATIONS_CAP = 200
 
 
@@ -461,7 +483,7 @@ class AgentAnalyzeRequest(BaseModel):
                 "mode": "expert",
                 "user_id": "john_doe",
                 "enhance_with_history": True,
-                "max_iterations": 10,
+                "max_iterations": None,
                 "knowledge_base_ids": ["kb_123", "kb_456"],
             }
         },
@@ -477,7 +499,7 @@ class AgentAnalyzeRequest(BaseModel):
     )
     session_id: Optional[str] = Field(None, description="会话ID（可选，用于会话恢复）")
     enhance_with_history: bool = Field(True, description="是否使用长期记忆增强")
-    max_iterations: int = Field(DEFAULT_MAX_ITERATIONS, ge=1, le=MAX_ITERATIONS_CAP, description="最大迭代次数")
+    max_iterations: Optional[int] = Field(DEFAULT_MAX_ITERATIONS, ge=1, le=MAX_ITERATIONS_CAP, description="最大迭代次数（可选兜底上限；默认不限制，靠上下文压缩续跑）")
     mode: Optional[str] = Field(
         "expert",
         description="Agent模式：assistant - 助手模式，office - 办公模式，ppt - 幻灯片，expert - 专家，query - 问数，knowledge - 知识问答，report - 报告，ops - 运维"
@@ -548,7 +570,7 @@ class AgentAnalyzeRequest(BaseModel):
 class AgentQueryRequest(BaseModel):
     """Agent 简单查询请求（非流式）"""
     query: str = Field(..., description="用户查询")
-    max_iterations: int = Field(DEFAULT_MAX_ITERATIONS, ge=1, le=MAX_ITERATIONS_CAP, description="最大迭代次数")
+    max_iterations: Optional[int] = Field(DEFAULT_MAX_ITERATIONS, ge=1, le=MAX_ITERATIONS_CAP, description="最大迭代次数（可选兜底上限；默认不限制）")
     session_id: Optional[str] = Field(None, description="会话ID（可选，用于保持会话连续性和记忆）")
     user_identifier: Optional[str] = Field(None, description="用户标识（可选，用于跨会话记忆共享）")
     assistant_mode: Optional[str] = Field(
@@ -626,35 +648,32 @@ class AgentQueryResponse(BaseModel):
 # Global Agent Instances
 # ========================================
 
-# 通用Agent实例（使用默认 max_iterations=120）
+# 通用Agent实例（默认无步数上限，靠上下文压缩续跑）
 multi_expert_agent_instance = create_react_agent(
     with_test_tools=False
 )
 
-# 气象专家模式全局实例（使用默认 max_iterations=120）
+# 气象专家模式全局实例（默认无步数上限）
 meteorology_expert_agent_instance = create_react_agent(
     with_test_tools=False,
     max_working_memory=25
 )
 
-# 数据可视化专家模式全局实例（专注图表，减少迭代）
+# 数据可视化专家模式全局实例（默认无步数上限）
 data_viz_agent_instance = create_react_agent(
     with_test_tools=False,
-    max_iterations=8,  # ⚠️ 特殊配置：可视化只需8次
     max_working_memory=15
 )
 
 # 幻灯片模式独立实例：隔离 PPT 源码项目、质量闭环与会话工作记忆。
 ppt_agent_instance = create_react_agent(
     with_test_tools=False,
-    max_iterations=80,
     max_working_memory=32,
 )
 
 # 画板模式独立实例：共享运行框架，但使用 board 专属 prompt、工具和完成协议。
 board_agent_instance = create_react_agent(
     with_test_tools=False,
-    max_iterations=12,
     max_working_memory=20,
 )
 
@@ -720,7 +739,7 @@ async def analyze_stream(
     - `action`: 行动决策（工具调用或完成）
     - `observation`: 工具执行结果
     - `complete`: 任务成功完成
-    - `incomplete`: 达到最大迭代次数
+    - `incomplete`: 运行停止（连续无进展熔断，或显式传入的 max_iterations 兜底上限触发）
     - `error`: 迭代错误
     - `fatal_error`: 致命错误
     """
@@ -1197,9 +1216,6 @@ async def analyze_stream(
                 conversation_history.append(user_message)
                 logger.debug("user_message_added", query_preview=request.query[:100])
 
-                # 本轮已生成的图表 visual_id：用于修复模型抄错的 [[chart:...]] 占位符
-                known_visual_ids: set = set()
-
                 await cancellation_registry.arm_run_task(actual_session_id, cancel_event)
                 with (
                     llm_service.use_model_tier(request.model_tier),
@@ -1407,20 +1423,6 @@ async def analyze_stream(
                         # 地图程序仍由传输层负责即时展示；资源引用由 ReActAgent 统一持久化。
                         if event["type"] == "tool_result" and "data" in event:
                             data = event.get("data", {})
-                            # visuals 可能在 data 顶层，也可能嵌在 data.result 下（工具结果信封）
-                            result_payload = data.get("result") if isinstance(data.get("result"), dict) else {}
-                            for visual in (data.get("visuals") or []):
-                                if isinstance(visual, dict) and isinstance(visual.get("id"), str):
-                                    known_visual_ids.add(visual["id"])
-                            for visual in (result_payload.get("visuals") or []):
-                                if isinstance(visual, dict) and isinstance(visual.get("id"), str):
-                                    known_visual_ids.add(visual["id"])
-                            # 短别名映射的值同样是本轮真实 visual_id，纳入模糊修复候选
-                            visual_refs = result_payload.get("visual_refs")
-                            if isinstance(visual_refs, dict):
-                                for ref_id in visual_refs.values():
-                                    if isinstance(ref_id, str):
-                                        known_visual_ids.add(ref_id)
                             map_program = extract_map_program_from_tool_result_event(data)
                             if map_program:
                                 session.metadata = merge_map_program_into_scene_metadata(
@@ -1442,20 +1444,7 @@ async def analyze_stream(
                                 break
                             # ✅ 添加最终答案消息
                             event_data = event.get("data") or {}
-                            for visual in (event_data.get("visuals") or []):
-                                if isinstance(visual, dict) and isinstance(visual.get("id"), str):
-                                    known_visual_ids.add(visual["id"])
                             if event_data.get("answer"):
-                                # 修复模型抄错的 [[chart:...]] 占位符（SSE 与落库共用同一 dict）
-                                answer_text = event_data["answer"]
-                                if isinstance(answer_text, str) and "[[chart:" in answer_text and known_visual_ids:
-                                    repaired_answer = repair_chart_reference_ids(answer_text, known_visual_ids)
-                                    if repaired_answer != answer_text:
-                                        logger.info(
-                                            "chart_marker_ids_repaired",
-                                            session_id=actual_session_id,
-                                        )
-                                        event_data["answer"] = repaired_answer
                                 final_message = _build_final_message(event_data)
                                 conversation_history.append(final_message)
                                 logger.debug("response_message_added", answer_preview=event["data"]["answer"][:100])
@@ -1504,15 +1493,7 @@ async def analyze_stream(
                             event_data = event.get("data") or {}
                             if "error" in event_data:
                                 agent._session_store[actual_session_id]["error_message"] = event_data.get("error", "Unknown error")
-                            if event["type"] == "interrupted":
-                                terminal_content = event_data.get("reason", "用户已暂停本轮分析")
-                            elif event["type"] == "incomplete":
-                                terminal_content = event_data.get(
-                                    "reason",
-                                    "分析任务较复杂，在限定步骤内未完成，是否继续？",
-                                )
-                            else:
-                                terminal_content = event_data.get("error") or event_data.get("message") or "分析失败"
+                            terminal_content = _terminal_display_content(event["type"], event_data)
                             persistence.append_terminal(
                                 session,
                                 display_history=conversation_history,

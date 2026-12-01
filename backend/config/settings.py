@@ -130,9 +130,14 @@ class Settings(BaseSettings):
         default="Src", description="站点小时抓取口径：Src=原始；App=审核后"
     )
     zhongda_timeout_seconds: float = Field(default=30.0, gt=0, le=120)
-    zhongda_login_retries: int = Field(default=8, ge=1, le=30, description="验证码 OCR 重试次数")
+    zhongda_login_retries: int = Field(
+        default=3,
+        ge=1,
+        le=30,
+        description="单次登录尝试上限；平台连续失败3次即锁10分钟，重试过多会自我续锁",
+    )
 
-    # 空气质量信息联网系统（旧云平台，许昌乡镇站 5 分钟/小时/日数据替代源）。
+    # 空气质量信息联网系统（许昌市空气质量管控平台，许昌乡镇站 5 分钟/小时/日数据替代源）。
     # TownStationData 2026-10-21 起停更后启用；账号密码环境变量注入。
     town_cloud_api_base_url: str = Field(default="http://117.159.53.11:60601")
     town_cloud_username: str = Field(default="")
@@ -150,6 +155,36 @@ class Settings(BaseSettings):
         ge=7,
         le=365,
         description="5 分钟数据保留天数，超过即删除",
+    )
+    town_hour_lookback_hours: int = Field(
+        default=30,
+        ge=6,
+        le=720,
+        description="乡镇站小时数据回看窗口（小时），覆盖平台迟到发布与事后修正",
+    )
+    town_day_lookback_days: int = Field(
+        default=16,
+        ge=2,
+        le=180,
+        description="乡镇站日数据回看窗口（天），覆盖跨日补审与事后修正",
+    )
+    office_five_minute_lookback_minutes: int = Field(
+        default=180,
+        ge=15,
+        le=4320,
+        description="办事处站 5 分钟数据回看窗口（分钟）；平台限制单次查询窗口 ≤ 3 天",
+    )
+    shengkong_hour_lookback_hours: int = Field(
+        default=30,
+        ge=6,
+        le=720,
+        description="省控站小时数据回看窗口（小时），覆盖平台迟到发布与事后修正",
+    )
+    oldcloud_extra_retention_days: int = Field(
+        default=30,
+        ge=7,
+        le=365,
+        description="办事处 5 分钟/省控小时数据保留天数，超过即删除",
     )
 
     # 助手模式后台委派（run_in_background）在交付边界的等待上限：
@@ -184,9 +219,24 @@ class Settings(BaseSettings):
         description="Authentication mode; mock is restricted to non-production development",
     )
     auth_sys_code: str = Field(default="SUYUAN", description="Company system code")
+    auth_extra_sys_codes: str = Field(
+        default="",
+        description=(
+            "Comma-separated additional inbound SysCode values accepted besides "
+            "AUTH_SYS_CODE（如 NOISE：复用噪声平台登录态时浏览器携带其 SysCode）"
+        ),
+    )
     auth_platform_sys_code: str = Field(
         default="JCXT",
         description="Application code sent to the company authentication service",
+    )
+    auth_platform_sys_codes: str = Field(
+        default="",
+        description=(
+            "Comma-separated SysCode values tried in order against the platform "
+            "current-user endpoint; 留空则仅用 AUTH_PLATFORM_SYS_CODE。"
+            "复用噪声平台登录态时可配 JCXT,NOISE"
+        ),
     )
     auth_service_url: str = Field(
         default="",
@@ -235,6 +285,30 @@ class Settings(BaseSettings):
         le=86400,
         description="Signed anonymous share grant lifetime",
     )
+    # External single sign-on (noise platform session reuse).
+    sso_shared_secret: str = Field(
+        default="",
+        description=(
+            "HMAC secret shared with the external platform (e.g. 噪声平台) for "
+            "signed login tickets; 空=禁用 /api/auth/sso/exchange（默认）"
+        ),
+    )
+    sso_ticket_ttl_seconds: int = Field(
+        default=60,
+        ge=10,
+        le=600,
+        description="Maximum age of an external SSO ticket",
+    )
+    sso_session_ttl_seconds: int = Field(
+        default=28800,
+        ge=60,
+        le=604800,
+        description="Lifetime of the local session token issued by SSO exchange",
+    )
+    sso_default_roles: str = Field(
+        default="",
+        description="Comma-separated role codes assigned to SSO identities without roles",
+    )
     dashboard_api_prefix: str = Field(
         default="",
         description=(
@@ -250,9 +324,65 @@ class Settings(BaseSettings):
             "空=禁用（默认）。路由层仍需复核同一令牌"
         ),
     )
+    xuchang_wechat_push_api_prefix: str = Field(
+        default="",
+        description=(
+            "部署级机器令牌放行的 API 前缀（如 /api/xuchang-wechat-push）；"
+            "与 xuchang_wechat_push_token 成对配置，空=禁用（默认）"
+        ),
+    )
+    xuchang_wechat_push_token: str = Field(
+        default="",
+        description=(
+            "静态机器令牌：非空时允许携带 Authorization: Bearer 的 GET/POST 免"
+            "网关登录访问 xuchang_wechat_push_api_prefix 下的接口（微信群 RPA "
+            "推送 agent 取消息/回执）；空=禁用（默认）。路由层仍需复核同一令牌"
+        ),
+    )
     auth_docs_public: bool = Field(
         default=False,
         description="Allow anonymous Swagger/OpenAPI access",
+    )
+    auth_oauth_client_id: str = Field(
+        default="",
+        description=(
+            "统一鉴权平台 OAuth2.0 客户端ID（与 SysCode 同值，平台侧配发）；"
+            "空=授权码换 token 通道整体禁用"
+        ),
+    )
+    auth_oauth_client_secret: str = Field(
+        default="",
+        description="统一鉴权平台 OAuth2.0 客户端秘钥（平台侧配发，仅后端持有）",
+    )
+    auth_oauth_base_url: str = Field(
+        default="",
+        description=(
+            "OAuth2.0 端点基址，默认复用 auth_service_url；"
+            "接口为 {base}/auth/oauth/token"
+        ),
+    )
+    auth_third_jwt_secret: str = Field(
+        default="",
+        description=(
+            "统一鉴权平台 JWT_SECRET_KEY 字典的 SECRET_KEY 原值；"
+            "用于校验平台签发的第三方入口 JWT(token=HS256, 密钥=Base64(该值字节))；"
+            "空=JWT 入口通道禁用"
+        ),
+    )
+    auth_third_mint_user_mark: str = Field(
+        default="SUYUAN",
+        description="JWT 换正式会话时，平台 directAuthorize 使用的回调白名单明细编码",
+    )
+    auth_third_mint_redirect_uri: str = Field(
+        default="",
+        description="JWT 换正式会话时 directAuthorize 的 redirectUri，须与白名单数据值完全一致",
+    )
+    auth_third_des_key: str = Field(
+        default="",
+        description=(
+            "统一鉴权平台 dockingThirdUrl des 串的 3DES 密钥字面量"
+            "（平台代码内置）；空=使用代码内置默认"
+        ),
     )
     auth_mock_user_id: str = Field(default="local-developer")
     auth_mock_username: str = Field(default="local-developer")
@@ -299,6 +429,16 @@ class Settings(BaseSettings):
         default="",
         description="Local business endpoint equivalent to api/jwt/oauth/authenticationMore",
     )
+    # 公司平台账号密码登录（APP 端后端代理，协议同 web 前端 frontend/src/auth/）
+    app_company_password_login_enabled: bool = Field(
+        default=True,
+        description="Expose /api/social/app/auth/company/* password login proxy endpoints",
+    )
+    company_password_auth_timeout_seconds: float = Field(default=15.0, gt=1, le=120)
+    company_sm4_secret_key: str = Field(
+        default="GJwsXX_BzW=gJWJW",
+        description="Company platform SM4-CBC key/iv (16 bytes, as embedded in web frontend)",
+    )
 
     # Gateway routing and trust boundary
     gateway_api_prefix: str = Field(default="/api/suyuan")
@@ -329,6 +469,25 @@ class Settings(BaseSettings):
     @property
     def auth_admin_role_codes_set(self) -> set[str]:
         return set(self._split_unique_csv(self.auth_admin_role_codes))
+
+    @property
+    def auth_accepted_sys_codes(self) -> tuple[str, ...]:
+        """Inbound SysCode values this deployment accepts (primary first)."""
+        return tuple(
+            dict.fromkeys([self.auth_sys_code.strip(), *self._split_unique_csv(self.auth_extra_sys_codes)])
+        )
+
+    @property
+    def auth_platform_sys_codes_list(self) -> List[str]:
+        """Outbound SysCode values tried in order against the platform auth service."""
+        configured = self._split_unique_csv(self.auth_platform_sys_codes)
+        if configured:
+            return configured
+        return [self.auth_platform_sys_code.strip()] if self.auth_platform_sys_code.strip() else []
+
+    @property
+    def sso_default_roles_set(self) -> set[str]:
+        return set(self._split_unique_csv(self.sso_default_roles))
 
     @property
     def auth_mock_role_codes_set(self) -> set[str]:
@@ -706,6 +865,14 @@ class Settings(BaseSettings):
         default=45.0,
         description="Max silent wait for the first streaming chunk from an LLM provider; also the per-chunk idle gap for streams"
     )
+    llm_chat_completions_stream_collect: bool = Field(
+        default=True,
+        description=(
+            "Run Chat Completions 'non-streaming' calls as streaming requests aggregated "
+            "locally. Gateways that time out on the first upstream byte (6s observed) "
+            "otherwise fail every long non-streaming generation."
+        )
+    )
     llm_fresh_tool_result_budget_chars: int = Field(
         default=48_000,
         description="Char budget for projecting the current run's raw tool results into LLM history; lower values cut per-round latency for multi-iteration agents"
@@ -845,15 +1012,6 @@ class Settings(BaseSettings):
         default=3,
         ge=1,
         description="Workflow sub-agent escalate: max clarification questions per node attempt",
-    )
-    agent_visual_alias_redis_prefix: str = Field(
-        default="suyuan:agent:visual_alias",
-        description="Redis key prefix for session-scoped short chart aliases ([[chart:chart_N]])",
-    )
-    agent_visual_alias_ttl_seconds: int = Field(
-        default=1209600,
-        ge=60,
-        description="TTL for session-scoped chart alias mappings (refreshed on each bind)",
     )
 
     # Cache TTL (seconds)
@@ -1091,7 +1249,12 @@ class Settings(BaseSettings):
         description="Trust server cert without validation; set no after installing a CA-signed cert",
     )
 
-    # DataCrawler MySQL Configuration (long-history monitoring database)
+    # 遗留配置（LEGACY，待清理）：以下 crawler_mysql_* / bigdata_sqlserver_* /
+    # ops_sqlserver_* 三段原服务于已删除的 execute_crawler_sql_query /
+    # execute_bigdata_sql_query 等工具；这些工具已合并进
+    # execute_postgres_sql_query（双库 bigdata_system + sound_data），当前仓库内
+    # 无任何代码或环境变量引用。暂予保留以免影响既有部署/文档引用，后续统一删除。
+    # DataCrawler MySQL Configuration (LEGACY, unused)
     crawler_mysql_host: str = Field(
         default="127.0.0.1",
         description="DataCrawler MySQL host"
@@ -1125,7 +1288,7 @@ class Settings(BaseSettings):
             f"/{self.crawler_mysql_database}?charset=utf8mb4"
         )
 
-    # Big_Data SQL Server Configuration (企业运输管控平台，大数据局对接库)
+    # Big_Data SQL Server Configuration (LEGACY, unused；企业运输管控平台，大数据局对接库)
     bigdata_sqlserver_host: str = Field(
         default="222.143.158.143",
         description="Big_Data SQL Server host"
@@ -1190,7 +1353,7 @@ class Settings(BaseSettings):
             f"TrustServerCertificate={self.sqlserver_trust_server_certificate};"
         )
 
-    # Operations (work order) SQL Server Configuration.
+    # Operations (work order) SQL Server Configuration (LEGACY, unused).
     # 每个字段未配置时逐项回退到通用 sqlserver_* 配置；仅
     # ops_sqlserver_database 固定默认 AirPollutionAnalysis（与历史行为一致），
     # 这样在未配置 OPS_SQLSERVER_* 的部署上连接串与旧行为完全相同。

@@ -75,6 +75,18 @@ test('gateway prefixes are not duplicated', () => {
 })
 
 
+test('server URLs already carrying the gateway prefix are not prefixed twice', () => {
+  const contentUrl = '/api/suyuan/sessions/s1/resources/r1/content?preview_ticket=abc'
+  assert.equal(
+    gatewayUrl(contentUrl, './api/suyuan'),
+    './api/suyuan/sessions/s1/resources/r1/content?preview_ticket=abc'
+  )
+  assert.equal(gatewayUrl(contentUrl, '/api/suyuan'), contentUrl)
+  assert.equal(gatewayUrl('/api/suyuan/sessions', './api/suyuan'), './api/suyuan/sessions')
+  assert.equal(gatewayUrl('/api/sessions', './api/suyuan'), './api/suyuan/sessions')
+})
+
+
 test('401 clears the session while 403 preserves it', async () => {
   const storage = sessionStorage()
   const statuses = [401, 403]
@@ -125,6 +137,80 @@ test('an optional request can preserve the session on 401', async () => {
   await authFetch('/api/optional-configuration', { clearOnUnauthorized: false })
 
   assert.equal(storage.clearCalls, 0)
+})
+
+
+function fakeLocation(pathname = '/assignments', search = '?tab=week', hash = '') {
+  const calls = []
+  return {
+    calls,
+    pathname,
+    search,
+    hash,
+    assign(url) { calls.push(url) }
+  }
+}
+
+
+test('401 sends the stale page to the login route with a redirect back', async () => {
+  const storage = sessionStorage()
+  const location = fakeLocation()
+  const authFetch = createAuthFetch({
+    storage,
+    apiBaseUrl: '/api/suyuan',
+    fetchImpl: async () => new Response('{}', { status: 401 }),
+    loginLocation: location
+  })
+
+  await authFetch('/api/one')
+
+  assert.equal(storage.clearCalls, 1)
+  assert.deepEqual(
+    location.calls,
+    ['/login?redirect=' + encodeURIComponent('/assignments?tab=week')]
+  )
+})
+
+
+test('login page 401 responses do not re-navigate', async () => {
+  const storage = sessionStorage()
+  const location = fakeLocation('/login', '', '')
+  const authFetch = createAuthFetch({
+    storage,
+    apiBaseUrl: '/api/suyuan',
+    fetchImpl: async () => new Response('{}', { status: 401 }),
+    loginLocation: location
+  })
+
+  await authFetch('/api/one')
+
+  assert.equal(storage.clearCalls, 1)
+  assert.equal(location.calls.length, 0)
+})
+
+
+test('a newer session is neither cleared nor redirected by a delayed 401', async () => {
+  let token = 'old-token'
+  const storage = {
+    readSession: () => ({ token, sysCode: 'SUYUAN' }),
+    clearCalls: 0,
+    clear() { this.clearCalls += 1 }
+  }
+  const location = fakeLocation()
+  const authFetch = createAuthFetch({
+    storage,
+    apiBaseUrl: '/api/suyuan',
+    fetchImpl: async () => {
+      token = 'new-token'
+      return new Response('{}', { status: 401 })
+    },
+    loginLocation: location
+  })
+
+  await authFetch('/api/old-session-request')
+
+  assert.equal(storage.clearCalls, 0)
+  assert.equal(location.calls.length, 0)
 })
 
 

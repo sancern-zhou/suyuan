@@ -51,6 +51,7 @@ from app.utils.path_config import (
     get_images_dir,
     get_python_output_dir,
     get_reports_dir,
+    is_chart_snapshot_path,
     is_path_within,
     resolve_agent_path,
     is_agent_sensitive_path,
@@ -107,6 +108,9 @@ class ExecutePythonTool(LLMTool):
     def __init__(self):
         # 永久文件存储目录（统一使用 backend/backend_data_registry）
         self.PERMANENT_DIR = str(get_data_registry() / "python_generated_files")
+
+        # 会话数据文件的重复分析计数（进程内提示用，丢失即失效，fail-open）
+        self._session_file_touch_counts: Dict[Tuple[str, str], int] = {}
 
         # ✅ 图表文件存储目录
         self.CHARTS_DIR = str(get_charts_dir())
@@ -295,14 +299,52 @@ class ExecutePythonTool(LLMTool):
             requested_paths.append(resolved_path)
         return json.dumps(list(dict.fromkeys(requested_paths)), ensure_ascii=False)
 
+    def _session_file_repeat_hint(self, context, code: str) -> str:
+        """统计本次代码访问的会话数据文件；同一文件反复分析时给出收口提醒。
+
+        进程内计数（fail-open）：仅作提醒附注，不阻断执行。
+        """
+        try:
+            session_data_dir = resolve_agent_path(context.data_manager.memory.session.data_dir)
+        except Exception:
+            return ""
+        touched = []
+        for raw in self._find_data_file_accesses(code):
+            try:
+                resolved = resolve_agent_path(raw)
+            except Exception:
+                continue
+            if resolved == session_data_dir or session_data_dir in resolved.parents:
+                touched.append(str(resolved))
+        if not touched:
+            return ""
+        hint = ""
+        for path in set(touched):
+            key = (str(session_data_dir), path)
+            count = self._session_file_touch_counts.get(key, 0) + 1
+            self._session_file_touch_counts[key] = count
+            if count >= 3:
+                hint = (
+                    f"⚠️ 本会话已第{count}次用 execute_python 分析同一数据文件 {Path(path).name}："
+                    "证据已充分，请停止继续打磨/换视图，直接基于已有输出撰写结论并回复用户。"
+                )
+        return hint
+
     async def execute(self, context=None, code: str = None, timeout: Optional[int] = None,
                       input_files: Optional[List[str]] = None, **kwargs) -> Dict[str, Any]:
         """Run one Python call while protecting the session output namespace."""
+        repeat_hint = self._session_file_repeat_hint(context, code or "")
         lock = _execution_lock_for(context)
         if lock is None:
-            return await self._execute_unlocked(context, code, timeout, input_files, **kwargs)
-        async with lock:
-            return await self._execute_unlocked(context, code, timeout, input_files, **kwargs)
+            result = await self._execute_unlocked(context, code, timeout, input_files, **kwargs)
+        else:
+            async with lock:
+                result = await self._execute_unlocked(context, code, timeout, input_files, **kwargs)
+        if repeat_hint and isinstance(result, dict) and result.get("success"):
+            summary = result.get("summary") or ""
+            if repeat_hint not in summary:
+                result["summary"] = f"{summary} {repeat_hint}".strip()
+        return result
 
     async def _execute_unlocked(
         self,
@@ -769,10 +811,8 @@ class ExecutePythonTool(LLMTool):
                     result["summary"] = f"✅ 工具已执行完成，ECharts图表生成成功：{len(visuals)} 个"
 
             from app.tools.resource_declarations import (
-                allocate_image_visual_ids,
                 data_file_resource,
                 generated_file_products,
-                generated_image_visuals,
                 resources_for_visuals,
             )
 
@@ -833,22 +873,10 @@ class ExecutePythonTool(LLMTool):
             ):
                 preview_paths[primary_file_path] = pdf_preview["pdf_path"]
 
-            # 图片产物统一视觉身份：声明带 metadata.visual_id，visuals 进
-            # 别名契约（executor 自动绑 [[chart:chart_N]] 短标记），与
-            # save_chart 路径共享同一条可内联引用链路。
-            image_visual_ids = allocate_image_visual_ids(generic_files)
             result["resources"] = generated_file_products(
                 generic_files,
                 tool_name=self.name,
                 preview_paths=preview_paths,
-                image_visual_ids=image_visual_ids,
-            )
-            result.setdefault("visuals", []).extend(
-                generated_image_visuals(
-                    generic_files,
-                    image_visual_ids,
-                    existing_visuals=result.get("visuals"),
-                )
             )
             result["resources"].extend(report_package_resources)
             result["resources"].extend(
@@ -856,18 +884,9 @@ class ExecutePythonTool(LLMTool):
                 for file_path in python_data_paths
             )
             if not self.enable_echarts_visuals:
-                # 仅 save_chart/base64 路径的 visuals 需要补发 chart-spec/chart-image
-                # 资源；generated_file 图片的身份已写入 primary 图片资源声明。
-                preexisting_visuals = [
-                    visual
-                    for visual in result.get("visuals", [])
-                    if isinstance(visual, dict)
-                    and isinstance(visual.get("meta"), dict)
-                    and visual["meta"].get("generator") != "generated_file"
-                ]
-                result["resources"].extend(
-                    resources_for_visuals(preexisting_visuals, tool_name=self.name)
-                )
+                result["resources"].extend(await asyncio.to_thread(
+                    resources_for_visuals, result.get("visuals", []), tool_name=self.name,
+                ))
             # Resource declarations above deliberately retain absolute host paths.
             # Only after they are complete do we expose the canonical Agent-facing
             # project-relative paths and the automatic-publication contract.
@@ -1146,7 +1165,7 @@ class ExecutePythonTool(LLMTool):
             f"--as={self._sandbox_address_space_limit()}",
             "--fsize=104857600",
             "--nofile=256",
-            "--nproc=128",
+            "--nproc=" + str(self._sandbox_process_limit()),
             "--core=0",
             "--",
             bwrap,
@@ -1521,6 +1540,25 @@ class ExecutePythonTool(LLMTool):
         return env
 
     @staticmethod
+    def _sandbox_process_limit() -> int:
+        """Sandbox RLIMIT_NPROC; env-overridable.
+
+        RLIMIT_NPROC 统计的是同一真实 UID 下的全部任务（含线程），不是沙箱
+        自身的进程数。服务账号若已有数千线程（uvicorn/torch 线程池等），
+        128 这种小值会让 bwrap 在 ``unshare`` 阶段直接报
+        ``Creating new namespace failed: Resource temporarily unavailable``。
+        因此默认放宽到 8192，并允许按部署环境用 ``PYTHON_SANDBOX_NPROC``
+        覆盖。
+        """
+        raw = os.getenv("PYTHON_SANDBOX_NPROC", "").strip()
+        if raw:
+            try:
+                return max(64, int(raw))
+            except ValueError:
+                logger.warning("execute_python_sandbox_nproc_invalid", value=raw)
+        return 8192
+
+    @staticmethod
     def _sandbox_address_space_limit() -> int:
         """Sandbox RLIMIT_AS in bytes; env-overridable, 4 GiB default.
 
@@ -1553,6 +1591,8 @@ class ExecutePythonTool(LLMTool):
                 if str(relative_path) in original_relative_paths:
                     continue
                 destination = destination_dir / relative_path
+                if is_chart_snapshot_path(destination):
+                    raise ValueError("cannot overwrite a published chart snapshot")
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(staged_path, destination)
 
@@ -1838,9 +1878,8 @@ def artifact_path(filename: str) -> str:
                 "Generated files have already been published to the unified session resource catalog. "
                 "Do not call publish_session_file and do not construct a sessions/... path. "
                 "Reuse the returned file_path exactly. "
-                "Generated images and files are delivered to the user automatically as reply outcome cards; "
-                "do NOT wrap their file names or resource IDs in [[chart:...]] placeholders — "
-                "[[chart:...]] is reserved for chart marker lines ([[chart:chart_N]]) returned by chart tools."
+                "Generated files are delivered as reply outcome cards. "
+                "For inline charts, copy the published marker supplied with the tool result."
             )
         if data_refs:
             llm_resume["file_paths"] = [ref["file_path"] for ref in data_refs]
@@ -3345,8 +3384,13 @@ def merge_excel_with_charts(file_paths, output_path):
             suggestions.append("• **示例修复**: `if i < len(lst): value = lst[i]`")
 
         elif error_type == "FileNotFoundError":
-            suggestions.append("• **文件不存在**: 找不到指定的文件")
-            suggestions.append("• **解决方案**: 检查文件路径是否正确，使用绝对路径或相对于当前目录的路径")
+            if "/sessions/" in error_msg and "/data/" in error_msg:
+                # 会话数据目录内的路径往往真实存在（已注册为会话资源），
+                # 只是沙箱未挂载——按契约指引，勿误导为"路径写错"
+                pass
+            else:
+                suggestions.append("• **文件不存在**: 找不到指定的文件")
+                suggestions.append("• **解决方案**: 检查文件路径是否正确，使用绝对路径或相对于当前目录的路径")
 
         elif error_type == "ZeroDivisionError":
             suggestions.append("• **除零错误**: 尝试除以零")
@@ -3359,9 +3403,11 @@ def merge_excel_with_charts(file_paths, output_path):
             suggestions.append("• **解决方案**: 检查括号、引号是否配对，检查缩进是否正确")
 
         # 基于错误内容的补充建议（不依赖错误类型分类）
-        if "未找到会话数据文件" in error_msg:
-            suggestions.append("• **输入文件未挂载**: 沙箱只挂载本次调用 input_files 参数中声明的文件，挂载不跨调用保留")
-            suggestions.append("• **解决方案**: 把报错中提到的文件路径加入本次 execute_python 调用的 input_files 数组后重试")
+        if "未找到会话数据文件" in error_msg or (
+            error_type == "FileNotFoundError" and "/sessions/" in error_msg and "/data/" in error_msg
+        ):
+            suggestions.append("• **输入文件未挂载**: 沙箱只挂载本次调用 input_files 参数中声明的文件，挂载不跨调用保留；路径本身可能已注册为会话资源，并非写错")
+            suggestions.append("• **解决方案**: 把报错中提到的文件路径加入本次 execute_python 调用的 input_files 数组后重试；或改用 read_session_resource 直接读取该资源")
 
         if "No module named 'backend'" in error_msg or "No module named 'backend." in error_msg:
             suggestions.append("• **导入路径**: 沙箱内应用包名为 `app`，推荐 `from app.xxx import ...`；`backend.app.*` 已自动兼容映射，但新代码请统一使用 `app.*`")
@@ -3516,10 +3562,8 @@ def merge_excel_with_charts(file_paths, output_path):
                 "专家/报告静态图按报告正文插入尺寸设计画布、比例和字号，详见手册报告插图尺寸与比例。"
                 "流程/架构图使用 call_sub_agent(target_mode='board') 调用画板Agent。"
                 "生成的静态图只在对话正文展示，不进入右侧交互图面板；"
-                "最终答复可用工具返回 summary 中的图表标记（如 [[chart:chart_0]]，逐字符原样复制）将图片放在相应分析旁；"
-                "未提供标记时才用 visuals.id。工具结果既无标记也无 visuals.id 的普通文件/图片产物，"
-                "禁止编造标记、禁止把文件名或资源 ID 填进 [[chart:...]]，这类产物会自动作为交付卡片出现在答复旁。"
-                "未指定位置的图片由前端追加到本轮答复末尾。不要自行拼图片 URL 或本地路径。"
+                "最终答复可原样复制发布结果中的 [[chart:<已发布文件路径>]] 标记，将图片放在相应分析旁；"
+                "没有返回图表标记的产物通过交付卡片展示。不要自行拼图片 URL 或本地路径。"
                 "生成文件会自动归档并发布到会话资源目录；必须复用返回的 file_path，"
                 "不得自行构造资源路径，也不要再调用 publish_session_file；默认超时30秒。"
             ),
@@ -3583,7 +3627,7 @@ class ExecuteEChartsPythonTool(ExecutePythonTool):
             "其他通用图：问数模式优先使用 execute_echarts_python；专家/报告模式优先使用 execute_python，ECharts 辅助交互探索；"
             "② 前端交互式图表/复杂数据可视化 → 使用 execute_echarts_python；"
             "③ 深度分析与报告静态图 → 使用 execute_python + matplotlib/seaborn，默认一个独立图表一个图片文件。"
-            "交互图通过统一资源发布；最终回复使用 summary 中的图表标记（原样复制 [[chart:chart_N]]）在相关分析段落之间插入图表；未提供标记时才用 visuals.id。"
+            "交互图通过统一资源发布；最终回复原样复制发布结果给出的路径标记。"
             "需要正文或报告静态图时，通用图通过 execute_python 绘制，已支持的业务图型必须使用 create_business_chart。"
             "通用计算和文件生成仍使用 execute_python。"
         )
@@ -3645,7 +3689,7 @@ class ExecuteEChartsPythonTool(ExecutePythonTool):
         result["metadata"]["tool_name"] = "execute_echarts_python"
         result["metadata"]["visuals_count"] = len(echarts_visuals)
         result.setdefault("resources", []).extend(
-            resources_for_visuals(echarts_visuals, tool_name=self.name)
+            await asyncio.to_thread(resources_for_visuals, echarts_visuals, tool_name=self.name)
         )
         result["summary"] = f"✅ ECharts 图表生成完成：{len(echarts_visuals)} 个。"
         return result
@@ -3661,12 +3705,13 @@ class ExecuteEChartsPythonTool(ExecutePythonTool):
                 "首次使用前必须先调用 read_file 阅读 "
                 "backend/app/tools/utility/execute_echarts_python_manual.md。"
                 "使用工具返回的 file_path，代码中通过系统注入的 load_data(file_path) 获取数据。"
+                "code 参数保持精简（约 ≤1500 字符/≤150 行），数据一律走 load_data 读文件，"
+                "禁止内联大段数据；参数过长会被上游截断并返回 tool_arguments_truncated，须压缩后重试。"
                 "每次调用是独立环境；读取输入文件须通过 input_files 声明，代码中的同名列表提供校验后的绝对路径。"
                 "仅输出 ECharts 图表配置：Python 必须使用 print(json.dumps(option, ensure_ascii=False))，"
                 "每行输出一个完整、纯 JSON 的 ECharts option，顶层必须包含 series 数组。"
                 "图表通过统一会话资源目录发布为 chart-spec，Web 与 App 共用交互图表。"
-                "最终回复必须用 [[chart:...]] 标记安排图表位置：优先逐字符原样复制工具返回 summary 中的图表标记（如 [[chart:chart_0]]），"
-                "不得编造标记或手抄 visuals.id 全串；仅在未提供标记时才取工具返回的 visuals.id。"
+                "最终回复在相应分析旁原样复制工具发布结果给出的 [[chart:<已发布文件路径>]] 标记。"
                 "每个标记独占一行并与上下段落空行分隔；按分析逻辑交替组织文字与图表，每张图后说明结论。"
                 "不在正文输出配置 JSON、HTML 或拼接图片 URL；不要要求用户到右侧面板寻找图表。"
                 "需要正文或 Word/QMD 报告静态图时，通用图通过 execute_python 绘制，已支持的业务图型必须使用 create_business_chart。"
@@ -3688,6 +3733,7 @@ class ExecuteEChartsPythonTool(ExecutePythonTool):
                         "type": "string",
                         "description": (
                             "要执行的 Python 代码。使用 load_data(file_path) 读取会话数据文件。"
+                            "保持精简（约 ≤1500 字符/≤150 行），禁止内联大段数据；"
                             "必须在 stdout 中逐行 print 纯 JSON ECharts option；"
                             "不要打印 CHART_1:、Markdown、自然语言说明或本地路径作为图表协议。"
                         )

@@ -4,8 +4,9 @@ SQL安全验证器
 用于验证SQL查询的安全性，防止SQL注入和危险操作。
 """
 
-from typing import Tuple, List, Optional
 import re
+from typing import List, Optional, Tuple
+
 import structlog
 
 logger = structlog.get_logger()
@@ -42,10 +43,11 @@ class SQLValidator:
         'CityDayAQIPublishHistory',  # 城市日空气质量发布历史（24小时均值）
         'CityAQIPublishHistory',  # 城市小时空气质量发布历史
         'CurrentAirQuality',  # 当前空气质量
-        'dat_station_day',  # 站点日数据
-        'dat_station_hour',  # 站点小时数据
         'dat_weather_hour',  # 气象小时数据
         'HenanCityAccumulateRanking',  # 河南省城市月/年累计空气质量排名（月度/年度综合指数、六参数、同比、有效天数）
+        'HenanPlatformAqYearStat',  # 河南省城市空气质量大数据综合应用系统年度对比（官方补充口径）
+        'HenanPlatformAqMonthStat',  # 同上：完整自然月，补充官方月报缺期
+        'HenanPlatformAqAccumulateStat',  # 同上：当月累计mtd/当年累计ytd，截至昨天
         'WeatherForecast7Day',  # 7天空气质量预报数据（全国319个城市，包含AQI范围、首要污染物、气象条件等）
         'city_168_statistics_new_standard',  # 168城市空气质量统计表（新标准 HJ 633-2026）
         'city_168_statistics_old_standard',  # 168城市空气质量统计表（旧标准 HJ 633-2013）
@@ -92,6 +94,9 @@ class SQLValidator:
             if allowed_table_prefixes is not None
             else list(type(self).ALLOWED_TABLE_PREFIXES)
         )
+        # 前缀白名单是显式开启的收窄/扩展手段：未显式传入时保持历史行为
+        # （只按表名白名单校验），避免类默认前缀悄悄放宽其他工具的校验。
+        self._prefix_whitelist_enabled = allowed_table_prefixes is not None
 
     def validate(self, sql: str) -> Tuple[bool, str]:
         """
@@ -229,6 +234,9 @@ class SQLValidator:
             return True, ""
 
         allowed_tables = {table.lower() for table in self.ALLOWED_TABLES}
+        allowed_prefixes = tuple(
+            prefix.lower() for prefix in self.ALLOWED_TABLE_PREFIXES
+        )
         cte_names = {
             match.group(1).lower()
             for match in re.finditer(r'(?:\bwith|,)\s+([a-zA-Z_]\w*)\s+as\s*\(', sql, re.IGNORECASE)
@@ -239,10 +247,22 @@ class SQLValidator:
             table_lower = table.lower()
             if table_lower in cte_names:
                 continue
-            if table_lower not in allowed_tables:
-                disallowed_tables.append(table)
+            if table_lower in allowed_tables:
+                continue
+            if (
+                self._prefix_whitelist_enabled
+                and table_lower.startswith(allowed_prefixes)
+            ):
+                continue
+            disallowed_tables.append(table)
 
         if disallowed_tables:
+            if self._prefix_whitelist_enabled:
+                return False, (
+                    f"表名不在白名单中: {', '.join(disallowed_tables)}。"
+                    f"允许的表前缀: {', '.join(self.ALLOWED_TABLE_PREFIXES)}；"
+                    f"其他白名单表: {', '.join(self.ALLOWED_TABLES)}"
+                )
             return False, (
                 f"表名不在白名单中: {', '.join(disallowed_tables)}。"
                 f"允许的表: {', '.join(self.ALLOWED_TABLES)}"

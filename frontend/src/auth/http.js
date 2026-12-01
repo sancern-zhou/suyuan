@@ -7,8 +7,30 @@ import { browserAuthStorage } from './storage.js'
 const ABSOLUTE_URL = /^[a-z][a-z\d+.-]*:\/\//i
 
 
-function configuredApiBase() {
+// 运维平台登录态失效后，静默清会话只会让旧页面停在原地持续 401 轮询；
+// company 认证下 401 即需要重新认证，统一送往登录页并携带回跳地址。
+function redirectToLogin(location) {
+  if (!location || location.pathname === '/login') return
+  const target = `${location.pathname}${location.search}${location.hash}`
+  location.assign(`/login?redirect=${encodeURIComponent(target)}`)
+}
+
+
+export function configuredApiBase() {
   return import.meta.env?.VITE_API_BASE_URL || '/api/suyuan'
+}
+
+
+function apiBasePath(apiBaseUrl) {
+  const value = String(apiBaseUrl || '').trim().replace(/[?#].*$/, '').replace(/\/+$/, '')
+  if (!value) return ''
+  if (value.startsWith('./')) return value.slice(1)
+  if (value.startsWith('/')) return value
+  try {
+    return new URL(value, 'http://localhost/').pathname.replace(/\/+$/, '')
+  } catch {
+    return `/${value}`
+  }
 }
 
 
@@ -21,6 +43,19 @@ export function gatewayUrl(url, apiBaseUrl = configuredApiBase()) {
   ) {
     return url
   }
+  // Server-emitted URLs already carry the gateway prefix (e.g. resource
+  // content_url); re-apply the configured base instead of duplicating it.
+  const basePath = apiBasePath(apiBaseUrl)
+  if (basePath) {
+    if (url === basePath) return apiBaseUrl
+    if (
+      url.startsWith(`${basePath}/`) ||
+      url.startsWith(`${basePath}?`) ||
+      url.startsWith(`${basePath}#`)
+    ) {
+      return `${apiBaseUrl}${url.slice(basePath.length)}`
+    }
+  }
   if (url === '/api') return apiBaseUrl
   if (url.startsWith('/api?') || url.startsWith('/api#')) return `${apiBaseUrl}${url.slice(4)}`
   if (url.startsWith('/api/')) return `${apiBaseUrl}${url.slice(4)}`
@@ -32,8 +67,13 @@ export function createAuthFetch({
   fetchImpl = globalThis.fetch,
   storage,
   apiBaseUrl = configuredApiBase(),
-  locationOrigin = globalThis.location?.origin
+  locationOrigin = globalThis.location?.origin,
+  loginLocation
 }) {
+  const locationForLogin = loginLocation
+    ?? (globalThis.location && typeof globalThis.location.assign === 'function'
+      ? globalThis.location
+      : null)
   return async function authFetch(input, options = {}) {
     const {
       external = false,
@@ -66,7 +106,10 @@ export function createAuthFetch({
     const response = await fetchImpl(url, { ...fetchOptions, headers })
     if (!external && !publicRequest && clearOnUnauthorized && response.status === 401) {
       // A delayed response from an earlier session must not log out a newer login.
-      if (storage.readSession().token === requestToken) storage.clear()
+      if (storage.readSession().token === requestToken) {
+        storage.clear()
+        redirectToLogin(locationForLogin)
+      }
     }
     if (!external && !publicRequest && response.status !== 401) {
       assertAccountGeneration(generation)
@@ -127,7 +170,11 @@ authAxios.interceptors.response.use(
   },
   error => {
     if (error?.response?.status === 401 && error.config?.accountProtected) {
-      if ((browserStorage().readSession().token || '') === error.config.accountToken) browserStorage().clear()
+      const storage = browserStorage()
+      if ((storage.readSession().token || '') === error.config.accountToken) {
+        storage.clear()
+        redirectToLogin(globalThis.location || null)
+      }
     }
     return Promise.reject(error)
   }
