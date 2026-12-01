@@ -409,14 +409,6 @@
       "confirmed": false
     },
     {
-      "code": "1071A",
-      "name": "环境监控中心",
-      "city": "梅州",
-      "type": "国控",
-      "active": false,
-      "confirmed": false
-    },
-    {
       "code": "4565A",
       "name": "梅龙",
       "city": "梅州",
@@ -483,14 +475,6 @@
     {
       "code": "1072A",
       "name": "市环保局",
-      "city": "汕尾",
-      "type": "国控",
-      "active": false,
-      "confirmed": false
-    },
-    {
-      "code": "1073A",
-      "name": "市政府",
       "city": "汕尾",
       "type": "国控",
       "active": false,
@@ -731,14 +715,6 @@
     {
       "code": "1053A",
       "name": "霞山游泳场",
-      "city": "湛江",
-      "type": "国控",
-      "active": false,
-      "confirmed": false
-    },
-    {
-      "code": "1054A",
-      "name": "麻章区环保局",
       "city": "湛江",
       "type": "国控",
       "active": false,
@@ -2329,19 +2305,21 @@
   "lookback_hours": 6,
   "report_title": "广东省空气质量国控和省控站点运行监控日报",
   "organization": "广东省生态环境监测中心",
-  "roster_provenance": "名录以业务方提供的官方清单为准，逐条核对编码与名称。国控125站：官方国控名录(2026-11-06提供)，编码与名称完全一致；其中麻章区环保局1054A、环境监控中心1071A、市政府1073A平台72小时实测无数据，保留在名录内但不会产生离线事件。省控163站：官方省控名录160站 + 十四五国控转省控3站(南城元岭4634A/东城主山4639A/莞城梨川1086A)；其中狮山港1387A、武江白芒1436A平台实测无数据。报数口径为监控名录范围，而非当次实际取到数据的站数。",
+  "roster_provenance": "名录以业务方提供的官方清单为准，逐条核对编码与名称。国控122站：官方国控名录(2026-11-06提供125站；2026-11-17业务方确认现行官方国控名单为122站，移除麻章区环保局1054A、环境监控中心1071A、市政府1073A，三站平台自2026-10建库起72小时以上实测无数据，此前曾以无记录候选站保留观察，不再列入名录与候选站点)。省控163站：官方省控名录160站 + 十四五国控转省控3站(南城元岭4634A/东城主山4639A/莞城梨川1086A)；其中狮山港1387A、武江白芒1436A平台实测无数据，保留在名录内但不会产生离线事件。报数口径为监控名录范围，而非当次实际取到数据的站数。",
   "unrecoverable_confirmations": [],
   "template_path": "projects/guangdong/station_operation_monitor/template.docx",
   "template_sha256": "1edae132549c31332f6cc472561c461ffa45ae9049bc1f81f08a0c82a4ddc6db",
   "roster_classification": {
     "national": {
       "source": "业务方官方国控名录",
-      "count": 125,
-      "no_data_stations": [
+      "count": 122,
+      "no_data_stations": [],
+      "removed_2026_11_17": [
         "1054A",
         "1071A",
         "1073A"
-      ]
+      ],
+      "removed_reason": "业务方2026-11-17确认现行官方国控名单为122站；三站自建库起实测无数据"
     },
     "provincial": {
       "source": "业务方官方省控名录160站+3交接站",

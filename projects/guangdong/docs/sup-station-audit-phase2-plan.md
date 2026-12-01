@@ -13,7 +13,7 @@
 | BC 监测仪年度维护检定记录（丰顺八乡山） | 年度维护检定类 | 头信息（市/站点/运维单位/检查日期/设备品牌型号编号/送检时间）+ 附件清单（过程照片 jpg 逐张上传）；人工红框标注"缺完整维护报告" |
 | 甲烷/非甲烷总烃质控结果每周记录（博罗石下） | 周质控类 | 钢瓶信息/动态校准/峰面积数值列 + **Excel 质控数据附件**；附件照片带**时间+地点+经纬度水印**（截图实证：工单站点=惠州博罗石下，照片水印=河源市源城区·河源中学，23.72N/114.69E） |
 | 激光雷达周巡检记录表（OCEC 升温程序） | 数值巡检类 | 题目项=参数×单位×标准范围×实测值×备注说明（如"实际升温程序温度偏差"按 OC/EC/甲烷定量/无氧/有氧/内标分阶段，标准 ±10%） |
-| PANs 校准仪流量季度检查（潮州西园路） | 流量核查类 | 设定值/仪器读数/流量计读数/修正标况读数/**设定误差**（可复算公式列） |
+| PANs 校准仪流量季度检查（南澳后宅） | 流量核查类 | 设定值/仪器读数/流量计读数/修正标况读数/**设定误差**（可复算公式列；2026-11-30 更正：电子表单列序=仪器读数/流量计读数/修正读数，公式（仪器读数−修正读数）/修正读数） |
 | 质控任务周视图（深圳莲花山等） | 周期计划总览 | 站点×设备类型×频次×质控任务矩阵，周期日未完成标橙——"填写不及时"的人工判定来源 |
 
 ### 1.2 数据结构实证（本地库反查）
@@ -106,7 +106,7 @@ M1+M2 批次（表单档案 + 确定性规则）已实现并通过 18 案例回�
 
 ### 代码改动（backend，分支 project/guangdong）
 
-1. **表单档案** `backend/app/services/ops_audit/configs/sup_form_profiles.yaml`（新增）：22 种 ruleitemtag 建档，覆盖 18 案例涉及类型 ∪ 表单量 P0 类型。档案驱动项：必需附件类（report/data_file，含命中率依据）、公式列（PANs 设定误差=（仪器读数-设定值）/设定值×100%，三流量点）、阈值列（OCEC 升温程序温度偏差 ±10%、PANs 误差 ±10%）、必填数值列（OCEC 炉温/偏差，"/"+备注豁免）、日期对（NMHC 钢瓶有效期/动态校准仪校准周期、HONO 标液 30 天有效期）、周期及时性参数。推断性阈值均标 `confirmed: false` 待业务校准；加载器 `config.load_sup_form_profiles()`。
+1. **表单档案** `backend/app/services/ops_audit/configs/sup_form_profiles.yaml`（新增）：22 种 ruleitemtag 建档，覆盖 18 案例涉及类型 ∪ 表单量 P0 类型。档案驱动项：必需附件类（report/data_file，含命中率依据）、公式列（PANs 设定误差，2026-11-30 更正为（仪器读数−修正读数）/修正读数×100%，三流量点）、阈值列（OCEC 升温程序温度偏差 ±10%、PANs 误差 ±10%）、必填数值列（OCEC 炉温/偏差，"/"+备注豁免）、日期对（NMHC 钢瓶有效期/动态校准仪校准周期、HONO 标液 30 天有效期）、周期及时性参数。推断性阈值均标 `confirmed: false` 待业务校准；加载器 `config.load_sup_form_profiles()`。
 2. **表单规则** `rules/sup_form_rules.py`（新增）：SUP_FORMULA_RECALC（表达式 AST 白名单安全复算）、SUP_RANGE_OUT_OF_SPEC（超范围无备注=高、有备注=中人工复核）、SUP_REQUIRED_VALUE_EMPTY（空白=高、"/"无备注=中、"/"+备注豁免）、SUP_DATE_REASONABLENESS（日期对标准周期档位/覆盖检查日期/先后顺序）、SUP_CYCLE_TIMELINESS（表单侧口径：填写滞后+质控数据文件日期过期，文件名支持"2026年8月30日/9月23日/2026-10-12至2026-10-18"等格式并取区间末）。
 3. **附件规则** `rules/sup_attachment_rules.py`（新增）：SUP_ATTACHMENT_REQUIRED_MISSING（按 typecode=ruleitemtag_监测项目 匹配附件，报告/数据文件缺失判失败，"无需送检"等备注豁免）、SUP_ATTACHMENT_ITEM_MATCH（全部附件监测项目后缀与表单 pollutanttype 不符判失败）。
 4. **引擎接入**（`ops_work_order_audit_engine.py`）：两规则挂入 enable_non_visual 分支，仅处理带 RULEITEMTAG 的表单，主网 RF 分表零影响（有专项测试）。7 条规则登记 rule_catalog/scoring 硬错误/taxonomy 分类；`rf_form_names.py` 补全组分站 94 种类型中文显示名（`sup_form_display_name`）。

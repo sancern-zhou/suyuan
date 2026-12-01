@@ -28,21 +28,31 @@ class AgentCaseLibraryTool(LLMTool):
                 "name": "agent_case_library",
                 "description": (
                     "由 Agent 主动检索或记录当前模式的案例库；"
-                    "仅沉淀经反馈确认且未来可复用的案例。"
+                    "仅沉淀经用户反馈确认的判定型案例（用户真实判定 + 下次遇到什么证据如何判定），"
+                    "任务流程与报告生成步骤不入库。"
                 ),
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "action": {"type": "string", "enum": ["search", "record"]},
-                        "scenario": {"type": "string", "description": "案例所属场景。"},
+                        "scenario": {
+                            "type": "string",
+                            "description": "案例场景标识；工单审核案例固定传 ops_work_order_audit。",
+                        },
                         "query": {"type": "string", "description": "检索关键词。"},
                         "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 10},
-                        "title": {"type": "string", "description": "案例标题。"},
+                        "title": {
+                            "type": "string",
+                            "description": "案例标题，须指向具体判定对象（规则/字段/证据类型），不用流水式标题。",
+                        },
                         "user_feedback": {
                             "type": "string",
-                            "description": "用户判定和审核意见摘要。",
+                            "description": "用户本轮真实判定与原话理由摘要；未附理由时如实注明，不得用流程描述替代。",
                         },
-                        "lesson": {"type": "string", "description": "下次可直接复用的判断经验。"},
+                        "lesson": {
+                            "type": "string",
+                            "description": "下次遇到什么证据应如何判定的判定经验，写明规则/字段/设备依据。",
+                        },
                         "tags": {"type": "array", "items": {"type": "string"}, "maxItems": 20},
                         "source_refs": {
                             "type": "array",

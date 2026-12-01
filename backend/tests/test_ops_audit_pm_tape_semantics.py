@@ -138,6 +138,66 @@ def test_pm_tape_usage_confirmation_does_not_promote_unrelated_semantic_rules(mo
     assert {item["rule_id"] for item in final_issue_list["items"]} == {"RF_PM_TAPE_USAGE_INVALID"}
 
 
+def test_pm_tape_confirmation_links_to_matching_pollutant_row(monkeypatch):
+    # 2026-11-30 东莞塘厦：同一工单 PM10 "够一周使用量"（语义通过）、
+    # PM2.5 "正常"（语义不通过）。最终问题必须挂到 PM2.5 行，不能把
+    # "正常"的结论贴到 PM10 "够一周使用量"的证据上。
+    monkeypatch.setattr(
+        reviewer,
+        "_call_semantic_llm_json",
+        lambda *args, **kwargs: {
+            "results": [
+                {
+                    "item_id": "WO-TAPE-5::PM10::TAPEUSAGEDISPOSAL",
+                    "is_valid": True,
+                    "reason": "明确说明够一周使用量，可判断纸带余量。",
+                    "suggestion": "",
+                },
+                {
+                    "item_id": "WO-TAPE-5::PM2.5::TAPEUSAGEDISPOSAL",
+                    "is_valid": False,
+                    "reason": "仅填写正常，无法判断纸带余量。",
+                    "suggestion": "补充纸带剩余量。",
+                },
+            ]
+        },
+    )
+
+    audit = _audit_with_pm_tape_issue("WO-TAPE-5", "够一周使用量")
+    pm25_evidence = {
+        "working_order_code": "WO-TAPE-5",
+        "rf_table": "RF_W_PMCHECK",
+        "pollutant_type": "PM2.5",
+        "device_model": "SHARP5030",
+        "instrument_type": "paper_tape",
+        "field": "TAPEUSAGEDISPOSAL",
+        "field_label": "纸带使用量及处置情况",
+        "value": "正常",
+        "needs_semantic_review": True,
+    }
+    audit["records"][0]["scoring_issues"].append(
+        {
+            "rule_id": "RF_PM_TAPE_USAGE_INVALID",
+            "severity": "中",
+            "category": "规范性问题",
+            "assessment": "candidate_issue",
+            "field": "rf.RF_W_PMCHECK.TAPEUSAGEDISPOSAL",
+            "message": "颗粒物周检纸带使用量及处置情况需语义复核: 正常",
+            "evidence": json.dumps(pm25_evidence, ensure_ascii=False),
+        }
+    )
+
+    semantic_results = reviewer.build_semantic_review_results(audit, {"orders": [], "details": [], "rf_forms": {}})
+    final_issue_list = build_final_issue_list(audit, semantic_results)
+
+    assert final_issue_list["issue_count"] == 1
+    item = final_issue_list["items"][0]
+    assert item["pollutant_type"] == "PM2.5"
+    assert "正常" in item["message"]
+    assert "够一周使用量" not in item["message"]
+    assert "正常" in (item.get("semantic_message") or "")
+
+
 def _audit_with_pm_tape_issue(code: str, value: str) -> dict:
     evidence = {
         "working_order_code": code,

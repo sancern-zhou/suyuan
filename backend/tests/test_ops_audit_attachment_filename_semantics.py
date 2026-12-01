@@ -197,12 +197,21 @@ def test_station_maintenance_filename_batch_confirms_missing_photos(monkeypatch)
         },
     )
 
-    audit = _audit_with_attachment_candidate("WO-B")
+    audit = _audit_with_attachment_candidate(
+        "WO-B",
+        [
+            {"name": "检查颗粒物 (1).jpg"},
+            {"name": "滤网清洗.jpg"},
+            {"name": "总管温控显示.jpg"},
+        ],
+    )
     results = reviewer.build_semantic_review_results(audit, {})
 
     assert results["results"][0]["judgment"] == "confirmed_issue"
     assert results["results"][0]["supported_rule_ids"] == ["ATTACHMENT_STATION_MAINTAIN_PHOTO_SEMANTIC_MISSING"]
-    assert "particle_clock_photo" in results["results"][0]["conclusion"]
+    # "检查颗粒物 (1).jpg" 按类型定义覆盖 particle_clock_photo，只剩数采时钟缺失。
+    assert "data_logger_clock_photo" in results["results"][0]["conclusion"]
+    assert "particle_clock_photo" not in results["results"][0]["conclusion"]
 
     final_list = build_final_issue_list(audit, results)
     promoted = [
@@ -212,16 +221,18 @@ def test_station_maintenance_filename_batch_confirms_missing_photos(monkeypatch)
     ]
     assert len(promoted) == 1
     assert promoted[0]["source"] == "semantic_review"
+    assert promoted[0]["rf_form_name"] == "站点设备维护现场照片"
     assert "data_logger_clock_photo" in (promoted[0].get("semantic_conclusion") or "")
 
 
-def _audit_with_attachment_candidate(code: str) -> dict:
+def _audit_with_attachment_candidate(code: str, sample_attachments: list | None = None) -> dict:
     evidence = {
         "working_order_code": code,
         "requirement_id": "MONTH_STATION_MAINTAIN_PHOTOS",
         "requirement_name": "站点设备维护现场照片",
         "required_types": ["particle_clock_photo", "data_logger_clock_photo", "filter_cleaning_photo"],
-        "sample_attachments": [
+        "sample_attachments": sample_attachments
+        or [
             {"name": "时间一致性 (1).jpg"},
             {"name": "检查颗粒物 (1).jpg"},
             {"name": "过滤网清洗.jpg"},
@@ -252,3 +263,127 @@ def _audit_with_attachment_candidate(code: str) -> dict:
             }
         ]
     }
+
+
+def _photo_task(audit: dict, code: str) -> dict:
+    return {
+        "working_order_code": code,
+        "semantic_focus": ["ATTACHMENT_STATION_MAINTAIN_PHOTO_SEMANTIC_MISSING"],
+        "evidence_summary": {"sample_issues": audit["records"][0]["scoring_issues"]},
+    }
+
+
+def test_particle_clock_photo_accepts_pm_instrument_check_filenames(monkeypatch):
+    # 2026-11-30 黄埔港/天河五山：类型定义包含"监测仪器/显示数据/仪器检查相关
+    # 现场照片"，PM10/PM2.5 气密性/参数/流量等文件名应按颗粒物仪器照片处理。
+    monkeypatch.setattr(
+        reviewer,
+        "_call_semantic_llm_json",
+        lambda *args, **kwargs: {
+            "results": [
+                {
+                    "working_order_code": "WO-C",
+                    "is_exempt": False,
+                    "covered_types": {
+                        "data_logger_clock_photo": ["时间一致性 (1).jpg"],
+                        "filter_cleaning_photo": ["过滤网清洗.jpg"],
+                    },
+                    "missing_types": ["particle_clock_photo"],
+                    "uncertain_types": [],
+                    "confidence": 0.9,
+                }
+            ]
+        },
+    )
+
+    audit = _audit_with_attachment_candidate("WO-C")
+    result = reviewer._review_filename_attachment_tasks_batch(
+        [_photo_task(audit, "WO-C")], {}, {}, {}, {}
+    )["WO-C"]
+
+    assert result["judgment"] == "cleared"
+    assert result["can_promote_to_final_issue"] is False
+
+
+def test_data_logger_clock_photo_still_missing_without_datalogger_filename(monkeypatch):
+    # 南城元美/东莞麻涌：只有"仪器时钟校对"，没有数采/数据采集/一致性类文件名，
+    # data_logger_clock_photo 仍应判缺失，不能被颗粒物照片兜底覆盖。
+    monkeypatch.setattr(
+        reviewer,
+        "_call_semantic_llm_json",
+        lambda *args, **kwargs: {
+            "results": [
+                {
+                    "working_order_code": "WO-D",
+                    "is_exempt": False,
+                    "covered_types": {
+                        "particle_clock_photo": ["仪器时钟校对.jpg"],
+                        "filter_cleaning_photo": ["仪器散热滤网和空调滤网清洗.jpg"],
+                    },
+                    "missing_types": ["data_logger_clock_photo"],
+                    "uncertain_types": [],
+                    "confidence": 0.9,
+                }
+            ]
+        },
+    )
+
+    audit = _audit_with_attachment_candidate("WO-D")
+    evidence = __import__("json").loads(audit["records"][0]["scoring_issues"][0]["evidence"])
+    evidence["sample_attachments"] = [
+        {"name": "仪器时钟校对.jpg"},
+        {"name": "仪器散热滤网和空调滤网清洗.jpg"},
+        {"name": "PM10气密性检查.jpg"},
+    ]
+    audit["records"][0]["scoring_issues"][0]["evidence"] = __import__("json").dumps(
+        evidence, ensure_ascii=False
+    )
+    result = reviewer._review_filename_attachment_tasks_batch(
+        [_photo_task(audit, "WO-D")], {}, {}, {}, {}
+    )["WO-D"]
+
+    assert result["judgment"] == "confirmed_issue"
+    assert "data_logger_clock_photo" in result["conclusion"]
+
+
+def test_data_logger_clock_photo_accepts_time_consistency_filename(monkeypatch):
+    # 2026-11-18 博罗罗阳："颗粒物时间一致性检查.jpg" 同时含颗粒物与时间一致性，
+    # 类型定义中 data_logger_clock_photo 明确包含"时间一致性"，应覆盖数采时钟。
+    monkeypatch.setattr(
+        reviewer,
+        "_call_semantic_llm_json",
+        lambda *args, **kwargs: {
+            "results": [
+                {
+                    "working_order_code": "WO-E",
+                    "is_exempt": False,
+                    "covered_types": {
+                        "particle_clock_photo": ["颗粒物时间一致性检查.jpg"],
+                        "filter_cleaning_photo": ["清洁空调分析仪滤网.jpg"],
+                    },
+                    "missing_types": ["data_logger_clock_photo"],
+                    "uncertain_types": [],
+                    "confidence": 0.95,
+                }
+            ]
+        },
+    )
+
+    audit = _audit_with_attachment_candidate("WO-E")
+    evidence = __import__("json").loads(audit["records"][0]["scoring_issues"][0]["evidence"])
+    evidence["sample_attachments"] = [
+        {"name": "颗粒物时间一致性检查.jpg"},
+        {"name": "清洁空调分析仪滤网.jpg"},
+        {"name": "总管温控显示.jpg"},
+        {"name": "pm10流量检漏.jpg"},
+        {"name": "pm2.5流量检漏.jpg"},
+    ]
+    audit["records"][0]["scoring_issues"][0]["evidence"] = __import__("json").dumps(
+        evidence, ensure_ascii=False
+    )
+    result = reviewer._review_filename_attachment_tasks_batch(
+        [_photo_task(audit, "WO-E")], {}, {}, {}, {}
+    )["WO-E"]
+
+    assert result["judgment"] == "cleared"
+    assert result["can_promote_to_final_issue"] is False

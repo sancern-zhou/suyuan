@@ -276,12 +276,13 @@ def _case_fixtures():
         }
     )
 
-    # 案例 13（③）：潮州西园路 PANs 设定误差复算不符（CH2609041788520167552）。
-    # 真实案例行数据：三个流量点误差均按流量计读数误算（如点 2 填 0.5%，
-    # 按仪器读数复算应为 27.7%），工单已退回修改。
+    # 案例 13（③）：潮州西园路 PANs 设定误差（CH2609041788520167552）。
+    # 2026-11-30 撤销：运维反馈厂家公式为（仪器读数-修正读数）/修正读数，原填 1.88/0.5/-1.84
+    # 与厂家公式逐点吻合（|(4.04-4.06)/4.06|=0.49%），当年按（流量计读数-仪器读数）/仪器读数
+    # 判"点 2 应 27.7%"属列序误读，退回结论不成立。保留夹具作误报回归（预期不命中）。
     fixtures.append(
         {
-            "case": "案例13 潮州西园路 PANs 设定误差",
+            "case": "案例13 潮州西园路 PANs 设定误差（2026-11-30 撤销）",
             "order": _order("CH2609041788520167552", "30", "2026-09-04 19:09:27", maintenance_type="Quarter"),
             "forms": [
                 _form(
@@ -303,7 +304,7 @@ def _case_fixtures():
                 ),
             ],
             "files": [],
-            "expected": {"SUP_FORMULA_RECALC"},
+            "expected": set(),
         }
     )
 
@@ -458,7 +459,10 @@ def test_case18_regression_expected_rules(sup_audit):
 
 
 def test_case18_regression_hit_count_meets_plan(sup_audit):
-    """验收口径：≥14 命中（吴川 3 单分别计数，共 18 单口径）。"""
+    """验收口径：≥13 命中（吴川 3 单分别计数，共 18 单口径）。
+
+    案例 13 潮州西园路于 2026-11-30 撤销（原填即厂家公式结果，属规则列序误读），
+    有效案例 17 单，门槛由 ≥14 相应调整为 ≥13。"""
 
     fixtures, hits_by_code = sup_audit
     hit_orders = sum(
@@ -468,7 +472,14 @@ def test_case18_regression_hit_count_meets_plan(sup_audit):
         and fixture["expected"] <= hits_by_code.get(fixture["order"]["WORKINGORDERCODE"], set())
     )
     known_misses = [fixture["case"] for fixture in fixtures if fixture.get("known_miss")]
-    assert hit_orders >= 14, f"仅命中 {hit_orders}/18；已知盲区：{known_misses}"
+    assert hit_orders >= 13, f"仅命中 {hit_orders}/17；已知盲区：{known_misses}"
+
+
+def test_revoked_case13_chaozhou_pans_produces_no_formula_issue(sup_audit):
+    """案例 13（2026-11-30 撤销）回归：潮州西园路原填值与厂家公式一致，不得再报复算问题。"""
+
+    _fixtures, hits_by_code = sup_audit
+    assert "SUP_FORMULA_RECALC" not in hits_by_code.get("CH2609041788520167552", set())
 
 
 def test_case18_known_misses_do_not_fire_unexpected_rules(sup_audit):

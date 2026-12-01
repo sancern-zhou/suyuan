@@ -2,6 +2,7 @@
 
 - 生成时间：2026-11-03。主源=广东运维平台实体注释+cshtml 视图；交叉=省产品 Vue 移植版。
 - 判定：`✅实体注释`=实体 `<summary>` 明确该列；`✅视图标签`=cshtml 标签明确该列；`✅头部文字`=Vue/校验说明提及；`⚠️未见于源码`=三层都没有，维持 confirmed=false 待业务确认。
+- **2026-11-30 更正**：Sup_RF_PANsFlowCheck 设定误差公式与列序以运维反馈+附件 PDF 实证为准（仪器读数−修正读数）/修正读数，见 `sup_form_profiles.yaml`；本报告中该 tag 的旧表达式（仪器读数−设定值）/设定值为 11-03 时点状态，已过时。
 
 档案 30 tag：源码任一层覆盖 30 个。
 
@@ -325,7 +326,7 @@
 
 以下差异以广东运维平台源码为准，建议修改 `sup_form_profiles.yaml`：
 
-1. **Sup_RF_PANsWorkCurveCalibration（range_columns）**：档案 `string48: 多点标曲相关系数R2, min=0.999` → 列位错配实锤：GD 实体注释该表 **string43=曲线方程、string44=线性相关系数**（`Sup_RF_PANsWorkCurveCalibration.cshtml` L138-144，视图红字旧值 R2≥0.995）。已改为 `string44`；阈值保留 **0.999**（业务最新要求，《组分仪器工单规则》月度表红字），平台视图 0.995 为旧值未跟进。【已改，列位修正+阈值按业务最新】
+1. **Sup_RF_PANsWorkCurveCalibration（range_columns）**：档案 `string48: 多点标曲相关系数R2, min=0.999` → 列位错配实锤：GD 实体注释该表 **string43=曲线方程、string44=线性相关系数**（`Sup_RF_PANsWorkCurveCalibration.cshtml` L138-144，视图红字 R2≥0.995）。已改为 `string44`；阈值当时按《组分仪器工单规则》月度表红字转录值保留 0.999，平台视图 0.995 被判为旧值。【已改，列位修正】【2026-11-23 更正：0.999 为红字转录笔误，业务确认正确值 R2≥0.995、与平台视图一致；`sup_form_profiles.yaml` 阈值已改为 0.995】
 
 2. **Sup_RF_Week_HONOQC（range_columns，列位待精读）**：档案 string28/38 = 通道1/2 标线相关系数R2（≥0.995）。GD 视图该表 R² 列位于通道行 String21-30 区段（表头：斜率K/截距B/（R²）/是否合格R²>995），string28/38 的列位与档案不一致，需逐行精读后再确认；保持 confirmed=false。
 

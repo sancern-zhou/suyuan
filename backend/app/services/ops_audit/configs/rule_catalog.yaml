@@ -130,7 +130,7 @@ rules:
     category: 异常说明问题
     default_severity: 中
     scope: RF_W_OTHERDEVICECHECK
-    rationale: 其他仪器、设备运行状况检查记录中无对应设备时，应明确说明无设备、未配置、停用或不适用原因。
+    rationale: 其他仪器、设备运行状况检查记录中无对应设备时，应明确说明无设备、未配置、停用或不适用原因；型号字段已填"无"且运行情况为"暂无"时按无对应设备处理（现场常用简写，2026-11-30 湛江蓝盾四站经 base_device 核实确无对应设备）。
   - rule_id: REMARK_SEMANTIC_INCOMPLETE
     name: 备注与当前审核点无有效关联
     category: 语义复核
@@ -311,6 +311,12 @@ rules:
     default_severity: 中
     scope: RF_HY_O3VALUEPASS/WO_COMMONFILE
     rationale: 缺少XLS/XLSX时无法确定复核当前传递斜率和上级标准身份，只进入人工复核，不直接判定数值错误。
+  - rule_id: ATTACHMENT_O3_VALUE_PASS_XLS_ENCRYPTED_REVIEW
+    name: O3量值传递XLS附件加密待复核
+    category: 附件证据复核
+    default_severity: 中
+    scope: RF_HY_O3VALUEPASS/WO_COMMONFILE
+    rationale: 附件为设置了打开密码的加密工作簿时，读取失败属于附件可读性问题而非表单数值错误；无法自动比对斜率、截距和改变率，转人工复核。
   - rule_id: RF_O3_UPPER_STANDARD_HISTORY_CONFLICT_REVIEW
     name: O3上级标准历史身份冲突待复核
     category: 跨工单证据复核

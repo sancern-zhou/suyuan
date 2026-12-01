@@ -202,3 +202,85 @@ def test_item_match_normalizes_separator_between_pollutant_and_typecode():
     files_bad = [_file("Sup_RF_HP_StationCheck_PSF", "无关项目附件.jpg")]
     issues = _run([("SUP_RF_COMMON", form)], wo_commonfiles=files_bad)
     assert ITEM_MATCH_RULE_ID in {issue.rule_id for issue in issues}
+
+
+# ---------------------------------------------------------------------------
+# SUP_ATTACHMENT_ITEM_MATCH 多设备工单（2026-11-30 运维反馈：西园路 PANs/NH3 双设备）
+# ---------------------------------------------------------------------------
+
+
+def _flow_form(pollutant, **overrides):
+    form = {
+        "WORKINGORDERCODE": "CH2611131794558038220",
+        "RULEITEMTAG": "Sup_RF_DeviceFlowCheck",
+        "POLLUTANTTYPE": pollutant,
+        "CHECKDATE": "2026-11-13 00:00:00",
+    }
+    form.update(overrides)
+    return ("SUP_RF_DEVICEFLOWCHECK", form)
+
+
+def test_item_match_sibling_record_claims_attachments():
+    """PANs 记录无流速要求、NH3 照片按 _NH3 正确归类：该附件归属兄弟记录，不判错挂。"""
+
+    forms = [_flow_form("NH3"), _flow_form("PANs")]
+    files = [
+        _file("Sup_RF_DeviceFlowCheck_NH3", "测量流量.jpg"),
+        _file("Sup_RF_DeviceFlowCheck_NH3", "显示流量.jpg"),
+    ]
+    issues = _run(forms, wo_commonfiles=files)
+
+    assert ITEM_MATCH_RULE_ID not in {issue.rule_id for issue in issues}
+
+
+def test_item_match_sibling_claim_requires_all_mismatched_attachments_claimed():
+    """附件指向工单内不存在的监测项目（无兄弟记录认领）仍判失败。"""
+
+    forms = [_flow_form("NH3"), _flow_form("PANs")]
+    files = [_file("Sup_RF_DeviceFlowCheck_PM1", "PM1实测流量.jpg")]
+    issues = _run(forms, wo_commonfiles=files)
+
+    assert [issue for issue in issues if issue.rule_id == ITEM_MATCH_RULE_ID]
+
+
+def test_item_match_partially_claimed_attachments_still_hit():
+    """一半附件归属 NH3 兄弟记录、一半指向不存在的 PM1：仍应命中。"""
+
+    forms = [_flow_form("NH3"), _flow_form("PANs")]
+    files = [
+        _file("Sup_RF_DeviceFlowCheck_NH3", "NH3显示流量.jpg"),
+        _file("Sup_RF_DeviceFlowCheck_PM1", "PM1实测流量.jpg"),
+    ]
+    issues = _run(forms, wo_commonfiles=files)
+
+    assert [issue for issue in issues if issue.rule_id == ITEM_MATCH_RULE_ID]
+
+
+def test_mirrored_attachment_sources_counted_once_in_missing_evidence():
+    """WO_COMMONFILE 与 wo_commonfile_links 镜像行不使"现有附件 N 个"翻倍。"""
+
+    form = {
+        "RULEITEMTAG": "Sup_RF_Week_NMHCQC",
+        "POLLUTANTTYPE": "NMHC",
+        "CHECKDATE": "2026-09-14 00:00:00",
+    }
+    links = [
+        {"refid": "CH_TEST", "typecode": "Sup_RF_Week_NMHCQC_NMHC", "filename": "总管加热.jpg",
+         "filepath": "/WebFiles/NewFiles/2026/09/24/SupCheck/A/1.jpg"},
+        {"refid": "CH_TEST", "typecode": "Sup_RF_Week_NMHCQC_NMHC", "filename": "站房温湿度.jpg",
+         "filepath": "/WebFiles/NewFiles/2026/09/24/SupCheck/A/2.jpg"},
+    ]
+    mirrors = [
+        {"REFID": "CH_TEST", "TYPECODE": "Sup_RF_Week_NMHCQC_NMHC", "FILENAME": "总管加热.jpg",
+         "FILEPATH": "/WebFiles/NewFiles/2026/09/24/SupCheck/A/1.jpg"},
+        {"REFID": "CH_TEST", "TYPECODE": "Sup_RF_Week_NMHCQC_NMHC", "FILENAME": "站房温湿度.jpg",
+         "FILEPATH": "/WebFiles/NewFiles/2026/09/24/SupCheck/A/2.jpg"},
+    ]
+    issues = _run([("SUP_RF_COMMON", form)], attachments=links, wo_commonfiles=mirrors)
+
+    matched = [issue for issue in issues if issue.rule_id == MISSING_RULE_ID]
+    assert len(matched) == 1
+    evidence = json.loads(matched[0].evidence)
+    assert evidence["attachment_count"] == 2
+    assert len(evidence["sample_attachments"]) == 2
+    assert "现有附件 2 个" in matched[0].message

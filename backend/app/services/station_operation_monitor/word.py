@@ -127,21 +127,9 @@ def write_word(data, config, path):
             cell.text = text
         entries = [entry for entry in data['entries'] if entry['type'] == kind]
         for i, entry in enumerate(entries, 1):
-            note = '数据已回补' if entry['backfill_status']=='已回补' else entry['backfill_status']
-            judgment = judgment_note(entry)
-            if judgment:
-                note = judgment + '；' + note
-            if entry.get('unrecoverable_confirmation'):
-                note += '；'+entry['unrecoverable_confirmation']['reason']+'；依据：'+entry['unrecoverable_confirmation']['evidence']
-            if entry['backfill_sources']:
-                note += '；' + '、'.join(entry['backfill_sources'])
-            if entry['carry_over']:
-                note += '；历史未结跟进'
             values = [str(i),entry['city'],entry['name'],f"{stamp(entry['offline_start'])}—{stamp(entry['offline_end'])}",
                       '是' if entry['recovered'] else '否',str(entry['affected_hours']), '待核实',
-                      entry.get('issue_reason', '原因待核实'),note]
-            if entry.get('feedback'):
-                values[-1] += '；' + entry['feedback']['feedback_by'] + '反馈，' + stamp(entry['feedback']['feedback_at']) + '起关闭跟进'
+                      entry.get('issue_reason', '原因待核实'),remark_term(entry)]
             for cell, value in zip(table.add_row().cells, values):
                 cell.text = value
         if not entries:
@@ -238,28 +226,12 @@ def incident_text(entry):
             f"{recovery}{backfill}。")
 
 
-FACTOR_NAMES = {'sO2': 'SO2', 'nO2': 'NO2', 'pM10': 'PM10',
-                'co': 'CO', 'o3': 'O3', 'pM2_5': 'PM2.5'}
-
-
-def judgment_note(entry):
-    """Offline-judgment summary for the attachment remark column: when the
-    station went fully silent, and which factors still carry no value."""
-    span = entry.get('offline_span')
-    if not span:
-        return ''
-    s, e = local_time(span['start']), local_time(span['end'])
-    if (s.year, s.month, s.day) == (e.year, e.month, e.day):
-        span_text = f'{s.month}月{s.day}日{s.hour}至{e.hour}时'
-    else:
-        span_text = f'{s.month}月{s.day}日{s.hour}时至{e.month}月{e.day}日{e.hour}时'
-    parts = [span_text + '整站无数据']
-    if not entry['recovered']:
-        unresolved = entry.get('unresolved_factors') or {}
-        missing = [FACTOR_NAMES[f] for f in unresolved.get('missing') or []]
-        if missing:
-            parts.append('仍有' + '、'.join(missing) + '无数据')
-    return '；'.join(parts)
+def remark_term(entry):
+    """Attachment remark column: only the short follow-up status term — the
+    offline spans and missing factors stay in report_input.json for tracing."""
+    status = entry['backfill_status']
+    return ('数据已回补' if status == '已回补' else '数据无法回补' if status == '无法回补'
+            else '数据待回补' if entry['recovered'] else '持续跟进')
 
 
 def incident_table_values(entry, index):
@@ -271,16 +243,37 @@ def incident_table_values(entry, index):
         right = f'{end.day}日{end.hour}时'
     else:
         right = f'{end.month}月{end.day}日{end.hour}时'
-    status = entry['backfill_status']
-    note = ('数据已回补' if status == '已回补' else '数据无法回补' if status == '无法回补'
-            else '数据待回补' if entry['recovered'] else '持续跟进')
-    judgment = judgment_note(entry)
-    if judgment:
-        note = judgment + '；' + note
+    note = remark_term(entry)
     validity = entry.get('data_validity_impact')
     return [str(index), entry['city'], entry['name'], left + '-' + right,
             '是' if entry['recovered'] else '否', str(entry['affected_hours']),
             validity if validity in ('是', '否') else '/', entry.get('issue_reason') or '/', note]
+
+
+def _restarted_list_num_id(document, source_num_id):
+    """Second numbering instance of the incident list (same abstract list plus
+    a start override): the provincial section must number from 1 instead of
+    continuing the national section's counter."""
+    numbering = document.part.numbering_part.element
+    source = next((n for n in numbering.findall(qn('w:num'))
+                   if n.get(qn('w:numId')) == str(source_num_id)), None)
+    if source is None:
+        return None
+    abstract = source.find(qn('w:abstractNumId')).get(qn('w:val'))
+    num_id = max(int(n.get(qn('w:numId'))) for n in numbering.findall(qn('w:num'))) + 1
+    num = OxmlElement('w:num')
+    num.set(qn('w:numId'), str(num_id))
+    ref = OxmlElement('w:abstractNumId')
+    ref.set(qn('w:val'), abstract)
+    num.append(ref)
+    override = OxmlElement('w:lvlOverride')
+    override.set(qn('w:ilvl'), '0')
+    start = OxmlElement('w:startOverride')
+    start.set(qn('w:val'), '1')
+    override.append(start)
+    num.append(override)
+    numbering.append(num)
+    return num_id
 
 
 def section_summary(kind, entries):
@@ -330,6 +323,9 @@ def write_template_word(data, config, path):
     # around that anchor instead of clearing the paragraph.
     replace_text_keeping_footnote(paragraphs[10], f"省控站点（{counts['省控']}个）：")
     prototype = deepcopy(paragraphs[8]._p)
+    proto_num = prototype.find(qn('w:pPr') + '/' + qn('w:numPr') + '/' + qn('w:numId'))
+    restarted_num_id = (_restarted_list_num_id(document, proto_num.get(qn('w:val')))
+                        if proto_num is not None else None)
     for i in (8, 9):
         paragraphs[i]._p.getparent().remove(paragraphs[i]._p)
     for kind, anchor in [('国控', paragraphs[7]), ('省控', paragraphs[11])]:
@@ -337,6 +333,10 @@ def write_template_word(data, config, path):
         replace_text(anchor, section_summary(kind, entries))
         for entry in entries:
             element = deepcopy(prototype)
+            if kind == '省控' and restarted_num_id is not None:
+                # 省控条目换用独立编号实例：问题站点序号从1开始，不续国控章节。
+                element.find(qn('w:pPr') + '/' + qn('w:numPr') + '/' + qn('w:numId')).set(
+                    qn('w:val'), str(restarted_num_id))
             anchor._p.addnext(element)
             anchor = Paragraph(element, anchor._parent)
             text = incident_text(entry)

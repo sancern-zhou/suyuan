@@ -57,6 +57,69 @@ STATION_MAINTAIN_TYPE_DEFINITIONS = {
     "filter_cleaning_photo": "空调滤网、仪器防尘网、过滤网、滤膜网清洗相关现场照片",
 }
 
+STATION_MAINTAIN_TYPE_LABELS = {
+    "particle_clock_photo": "颗粒物仪器时钟",
+    "data_logger_clock_photo": "数据采集仪时钟",
+    "filter_cleaning_photo": "过滤网/防尘网清洗",
+}
+
+
+def _station_maintain_type_label(attachment_type: str) -> str:
+    label = STATION_MAINTAIN_TYPE_LABELS.get(attachment_type)
+    return f"{label}（{attachment_type}）" if label else attachment_type
+
+
+_PARTICLE_FILENAME_TOKENS = ("颗粒物", "pm10", "pm2.5", "pm1")
+_PARTICLE_FILENAME_CONTEXT_TOKENS = (
+    "时钟",
+    "时间",
+    "显示",
+    "参数",
+    "平台",
+    "检查",
+    "流量",
+    "气密性",
+    "加热",
+    "测漏",
+    "压头",
+    "采样",
+    "状态",
+)
+
+
+def _particle_clock_filename_matches(filenames: list[str]) -> list[str]:
+    """按类型定义匹配颗粒物仪器照片（含显示数据/仪器检查类文件名）。"""
+
+    return [
+        name
+        for name in filenames
+        if any(token in str(name).lower() for token in _PARTICLE_FILENAME_TOKENS)
+        and any(token in str(name) for token in _PARTICLE_FILENAME_CONTEXT_TOKENS)
+    ]
+
+
+_DATA_LOGGER_FILENAME_TOKENS = (
+    "数采",
+    "数据采集",
+    "时间一致性",
+    "时钟一致性",
+    "数据和时间一致",
+)
+
+
+def _data_logger_clock_filename_matches(filenames: list[str]) -> list[str]:
+    """按类型定义匹配数采时钟照片（含"时间一致性"类文件名）。
+
+    "颗粒物时间一致性检查"同时含颗粒物与时间一致性，模型只归到颗粒物时钟，
+    会把 data_logger_clock_photo 误判缺失（2026-11-18 博罗罗阳）。
+    """
+
+    return [
+        name
+        for name in filenames
+        if any(token in str(name) for token in _DATA_LOGGER_FILENAME_TOKENS)
+    ]
+
 
 def review_remark_semantic(remark: str, context: dict | None = None) -> dict[str, Any]:
     """Judge whether a remark is relevant to the current review point and evidence-consistent."""
@@ -653,11 +716,16 @@ def _review_no_device_tasks_batch(
     for candidate in candidates:
         item_id = str(candidate["item_id"])
         parsed = parsed_by_item.get(item_id, {})
-        if _is_plain_no_device_situation(candidate.get("situation_value")):
+        if _is_plain_no_device_situation(
+            candidate.get("situation_value"),
+            candidate.get("model_value"),
+        ):
+            model_text = str(candidate.get("model_value") or "").strip() or "空"
+            situation_text = str(candidate.get("situation_value") or "").strip() or "空"
             parsed = {
                 **parsed,
                 "is_explained": True,
-                "reason": "运行情况填写无，按当前口径视为无对应设备。",
+                "reason": f"型号“{model_text}”、运行情况“{situation_text}”按当前口径视为无对应设备。",
                 "problem_description": "",
                 "confidence": max(_bounded_confidence(parsed.get("confidence"), default=0.0), 0.95),
             }
@@ -719,24 +787,44 @@ def _review_no_device_tasks_batch(
     return results
 
 
-def _is_plain_no_device_situation(value: Any) -> bool:
+def _is_plain_no_device_situation(value: Any, model_value: Any = None) -> bool:
     text = str(value or "").strip()
     if not text:
         return False
     normalized = text.replace(" ", "")
-    return normalized in {
+    if normalized in {
         "无",
         "无设备",
         "无此设备",
         "无该设备",
         "无对应设备",
+        # 能见度设备运行情况字段的口语化写法，语义等同"无能见度设备"。
+        "无能见度",
         "无能见度设备",
         "无能见度仪",
         "无能见度仪器",
         "未配置",
         "未安装",
         "不适用",
-    }
+    }:
+        return True
+    # 型号字段已明确填"无"时，运行情况"暂无"是现场常用的"无此设备"简写。
+    # 2026-11-30 核实：湛江蓝盾海大/东山/东南/石头村四站 base_device 均无
+    # 气象、能见度、城市摄像设备，2026-09 起稳定填"无/暂无"；同批次同文案
+    # 曾 3 判成立、1 判通过，属模型口径不稳定，按无对应设备处理。
+    if normalized == "暂无":
+        model = str(model_value or "").strip().replace(" ", "")
+        return model in {
+            "无",
+            "无设备",
+            "无此设备",
+            "无该设备",
+            "无对应设备",
+            "未配置",
+            "未安装",
+            "不适用",
+        }
+    return False
 
 
 def _attach_no_device_rf_context(result: dict[str, Any], items: list[dict[str, Any]]) -> None:
@@ -1371,6 +1459,8 @@ def _review_filename_attachment_tasks_batch(
     if not tasks:
         return {}
     items = []
+    required_types_by_code: dict[str, list[str]] = {}
+    filenames_by_code: dict[str, list[str]] = {}
     for task in tasks:
         code = str(task.get("working_order_code") or "")
         issue = _first_focus_issue(task, "ATTACHMENT_STATION_MAINTAIN_PHOTO_SEMANTIC_MISSING")
@@ -1378,6 +1468,13 @@ def _review_filename_attachment_tasks_batch(
         required_types = [
             str(item) for item in evidence.get("required_types", []) if str(item).strip()
         ]
+        filenames = [
+            str(item.get("name") or item.get("descriptor"))
+            for item in evidence.get("sample_attachments", [])
+            if isinstance(item, dict) and (item.get("name") or item.get("descriptor"))
+        ]
+        required_types_by_code[code] = required_types
+        filenames_by_code[code] = filenames
         rf_remarks = _station_maintain_rf_remarks(rf_forms_by_code.get(code, []))
         items.append(
             {
@@ -1388,11 +1485,7 @@ def _review_filename_attachment_tasks_batch(
                     for key in required_types
                     if key in STATION_MAINTAIN_TYPE_DEFINITIONS
                 },
-                "filenames": [
-                    item.get("name") or item.get("descriptor")
-                    for item in evidence.get("sample_attachments", [])
-                    if isinstance(item, dict) and (item.get("name") or item.get("descriptor"))
-                ],
+                "filenames": filenames,
                 "rf_remarks": rf_remarks,
                 "exemption_review_required": bool(rf_remarks.strip()),
             }
@@ -1411,6 +1504,53 @@ def _review_filename_attachment_tasks_batch(
         missing_types = [
             str(item) for item in (parsed.get("missing_types") or []) if str(item).strip()
         ]
+        # 颗粒物仪器照片的类型定义包含"监测仪器/显示数据/仪器检查相关"，
+        # 模型对 PM10/PM2.5 气密性、参数、流量等文件名时判时不判；按文件名
+        # 确定性兜底，避免同批次同类照片一部分通过一部分判缺失。
+        covered_types = parsed.get("covered_types") if isinstance(parsed.get("covered_types"), dict) else {}
+        if "particle_clock_photo" in required_types_by_code.get(code, []) and not covered_types.get(
+            "particle_clock_photo"
+        ):
+            particle_matches = _particle_clock_filename_matches(filenames_by_code.get(code, []))
+            if particle_matches:
+                missing_types = [item for item in missing_types if item != "particle_clock_photo"]
+                uncertain_types = [
+                    item
+                    for item in (parsed.get("uncertain_types") or [])
+                    if str(item).strip() != "particle_clock_photo"
+                ]
+                parsed = {
+                    **parsed,
+                    "covered_types": {
+                        **covered_types,
+                        "particle_clock_photo": particle_matches[:5],
+                    },
+                    "uncertain_types": uncertain_types,
+                }
+        # "时间一致性"类文件名同时属于数采时钟类型定义；模型有时只归到颗粒物
+        # 时钟，导致 data_logger_clock_photo 被误判缺失。
+        covered_types = parsed.get("covered_types") if isinstance(parsed.get("covered_types"), dict) else {}
+        if "data_logger_clock_photo" in required_types_by_code.get(code, []) and not covered_types.get(
+            "data_logger_clock_photo"
+        ):
+            logger_matches = _data_logger_clock_filename_matches(filenames_by_code.get(code, []))
+            if logger_matches:
+                missing_types = [
+                    item for item in missing_types if item != "data_logger_clock_photo"
+                ]
+                uncertain_types = [
+                    item
+                    for item in (parsed.get("uncertain_types") or [])
+                    if str(item).strip() != "data_logger_clock_photo"
+                ]
+                parsed = {
+                    **parsed,
+                    "covered_types": {
+                        **covered_types,
+                        "data_logger_clock_photo": logger_matches[:5],
+                    },
+                    "uncertain_types": uncertain_types,
+                }
         if bool(parsed.get("is_exempt")) and confidence >= 0.7:
             judgment = "cleared"
             conclusion = f"站点设备维护现场照片要求已豁免：{parsed.get('exemption_reason') or '语义复核确认存在合理豁免说明'}。"
@@ -1425,13 +1565,14 @@ def _review_filename_attachment_tasks_batch(
             }
         elif confidence >= 0.7 and missing_types:
             judgment = "confirmed_issue"
-            conclusion = f"站点设备维护现场照片缺失：{', '.join(missing_types)}。"
+            missing_labels = "、".join(_station_maintain_type_label(item) for item in missing_types)
+            conclusion = f"站点设备维护现场照片文件名未覆盖必需类型：{missing_labels}，需补充或重命名对应照片。"
             remark_review = {
                 "is_complete": False,
                 "has_cause": False,
                 "has_action": False,
                 "has_result": False,
-                "problem_description": "站点设备维护现场照片文件名语义未覆盖颗粒物仪器时钟、数据采集仪时钟或过滤网清洗等必需照片类型。",
+                "problem_description": f"站点设备维护现场照片文件名未覆盖必需类型：{missing_labels}，审核人无法确认对应维护项已留下现场照片。",
                 "confidence": confidence,
                 "remark": json.dumps(parsed, ensure_ascii=False, default=str),
             }

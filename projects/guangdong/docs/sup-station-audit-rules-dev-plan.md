@@ -12,7 +12,7 @@
 | T0 tag 盘点 | ✅ 完成 | 新增 `backend/scripts/sup_tag_inventory.py`，产出 `docs/sup-instrument-rules/tag-inventory.md`（7 张分表、94 个 tag） |
 | T1 档案修正 | ✅ 完成 | PANs 季度误差 ±10%→±2%（文档红字）；PANs 稳定性周检→年度/60 天；OCEC 氦甲烷周检→半年/45 天 |
 | T2 规则代码 | ✅ 完成 | range_columns 支持 expression（计算型区间，含 6 位取整消浮点噪声）；date_columns 支持 not_past；formula_columns 支持 skip_if_inputs_zero（0 占位行跳过）；新增 SUP_ABNORMAL_NO_REMARK 规则（机制+测试就绪，待列极性确认后建档接线） |
-| T2 通用表单族建档 | ✅ 完成（首批） | 流量核查族（DeviceFlowCheck，PM1/氨/BC/离子/重金属共用，PTRMS 别名）、温压核查族（AmbientTemperature，5 类仪器共用）、PM1 月巡查校准膜±5%、PANs 周检 R²≥0.995、PANs 多点标曲 R²≥0.999、HONO 周质控双通道 R²≥0.995、PANs 重复性 RSD≤3%、优泰月度验漏 ≤1mL/min |
+| T2 通用表单族建档 | ✅ 完成（首批） | 流量核查族（DeviceFlowCheck，PM1/氨/BC/离子/重金属共用，PTRMS 别名）、温压核查族（AmbientTemperature，5 类仪器共用）、PM1 月巡查校准膜±5%、PANs 周检 R²≥0.995、PANs 多点标曲 R²≥0.995（2026-11-23 更正：此前误录 0.999）、HONO 周质控双通道 R²≥0.995、PANs 重复性 RSD≤3%、优泰月度验漏 ≤1mL/min |
 | 90 天数据回放验证 | ✅ 通过 | 982 单回放：流量族 21 范围+2 公式+6 日期命中（约 5-7%，含 error=100%、检定证过期、上次检定日期填到未来等真实问题）；温压族 7+3 命中（含 -2.0 贴边浮点误判已修复）；PANs 周检 2 单 R²=0.992 真实命中；单测 38/38 通过 |
 | T3 Excel 质控解析 | ⏳ 未开始 | 等模板样例文件 |
 | T4 双周及时性口径 | ⏳ 未开始 | 等业务确认宽限天数 |

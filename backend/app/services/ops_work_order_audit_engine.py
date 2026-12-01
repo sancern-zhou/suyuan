@@ -32,6 +32,10 @@ if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
 from config.settings import Settings  # noqa: E402
+from app.services.ops_audit.attachment_sources import (  # noqa: E402
+    drop_mirrored_attachments,
+    merge_attachment_records,
+)
 from app.services.ops_audit.config import (  # noqa: E402
     load_audit_history_profiles,
     load_brand_aliases,
@@ -1869,7 +1873,12 @@ def audit_dataset(
             },
         }
     attachments_by_code = _group_records_by_order_code(dataset.get("attachments", []), ["refid", "REFID", "remark", "REMARK"])
-    wo_commonfile_by_code = _group_records_by_order_code(dataset.get("wo_commonfile", []), ["REFID", "refid"])
+    # WO_COMMONFILE 与 wo_commonfile_links 互为镜像：先剔除已被 links 覆盖的行，否则下游
+    # 规则拼接两表时每份附件被计两次（附件数、证据清单翻倍）。
+    wo_commonfile_by_code = drop_mirrored_attachments(
+        attachments_by_code,
+        _group_records_by_order_code(dataset.get("wo_commonfile", []), ["REFID", "refid"]),
+    )
     sup_taskitems_by_code = _group_records_by_order_code(dataset.get("sup_taskitems", []), ["WORKINGORDERCODE", "workingordercode"])
     all_history_orders: list[dict[str, Any]] = []
     all_forms_by_code: dict[str, list[tuple[str, dict[str, Any]]]] = {}
@@ -1929,11 +1938,16 @@ def audit_dataset(
                 forms_by_code=all_forms_by_code,
             )
             # 组分站档案驱动规则：仅对带 RULEITEMTAG 的 sup_rf_common 表单生效。
+            # 附件传两份来源合并去重后的全量清单（周期及时性按附件文件名取质控数据日期）；
+            # 去重后 WO_COMMONFILE 分组只保留 links 未覆盖的行，单传会漏掉镜像文件。
             check_sup_form_rules(
                 order,
                 forms,
                 issues,
-                wo_commonfile_by_code.get(str(code), []),
+                merge_attachment_records(
+                    attachments_by_code.get(str(code), []),
+                    wo_commonfile_by_code.get(str(code), []),
+                ),
                 sup_taskitems_by_code.get(str(code), []),
             )
             check_sup_attachment_rules(

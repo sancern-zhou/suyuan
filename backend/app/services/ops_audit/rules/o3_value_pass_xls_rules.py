@@ -23,6 +23,7 @@ from app.services.ops_audit.rules.base import add_issue
 RULE_ID = "ATTACHMENT_O3_VALUE_PASS_XLS_VALUE_MISMATCH"
 READ_FAILED_DIAGNOSTIC_RULE_ID = "ATTACHMENT_XLS_READ_FAILED_DIAGNOSTIC"
 MISSING_XLS_REVIEW_RULE_ID = "ATTACHMENT_O3_VALUE_PASS_XLS_MISSING_REVIEW"
+ENCRYPTED_XLS_REVIEW_RULE_ID = "ATTACHMENT_O3_VALUE_PASS_XLS_ENCRYPTED_REVIEW"
 HISTORY_CONFLICT_REVIEW_RULE_ID = "RF_O3_UPPER_STANDARD_HISTORY_CONFLICT_REVIEW"
 UNPARSEABLE_FORMULA_REVIEW_RULE_ID = "ATTACHMENT_O3_UPPER_FORMULA_UNPARSEABLE_REVIEW"
 FLOW_MISSING_RULE_ID = "RF_O3_VALUE_PASS_FLOW_VALUE_MISSING"
@@ -30,6 +31,9 @@ FIELD_POSITION_RULE_ID = "RF_O3_VALUE_PASS_FIELD_POSITION_SUSPECT"
 RF_TABLE = "RF_HY_O3VALUEPASS"
 XLSX_SCAN_MAX_ROWS = 200
 XLSX_SCAN_MAX_COLUMNS = 8
+_ZIP_MAGICS = (b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")
+_OLE2_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+_ENCRYPTED_PACKAGE_STREAM = "EncryptedPackage".encode("utf-16-le")
 
 COMPARISONS = [
     {"field": "DEVICEDELIVERMODEL", "label": "斜率", "cell": "F"},
@@ -99,6 +103,9 @@ def check_o3_value_pass_xls_values(
             cell_values = _read_cells_cached(item, read_cache)
             if cell_values.get("status") != "success":
                 error_text = str(cell_values.get("error") or "")
+                if cell_values.get("error_kind") == "encrypted_workbook":
+                    _add_encrypted_xls_review_issue(order, form, item, error_text, issues)
+                    continue
                 if item.get("attachment_kind") == "pdf" or _is_unavailable_attachment_source_error(error_text):
                     continue
                 if _is_missing_dependency_error(error_text):
@@ -593,18 +600,29 @@ def _first_number_text(text: str) -> str:
 
 
 def _read_cells_from_path(path: Path) -> dict[str, Any]:
-    suffix = path.suffix.lower()
+    # 以文件头判定真实格式：源库存在扩展名为 .xlsx 实为 OLE2 容器（老 .xls 或加密
+    # OOXML）的附件，也有 .xls 后缀实为 ZIP 的情况，按扩展名选解析器会误报。
+    workbook_format = _workbook_format(path)
+    if workbook_format == "encrypted":
+        return {
+            "status": "error",
+            "error": "附件为加密的Excel工作簿（设置了打开密码），无法自动读取比对",
+            "error_kind": "encrypted_workbook",
+        }
     try:
-        if suffix == ".xlsx":
+        if workbook_format == "xlsx":
             from openpyxl import load_workbook
 
-            wb = load_workbook(path, data_only=True, read_only=True)
-            try:
-                cells = _worksheet_dynamic_cells(wb.worksheets[0])
-            finally:
-                wb.close()
+            # 传文件句柄：openpyxl 仅对字符串/Path 参数按 .xls 后缀直接拒绝，
+            # 而源库存在后缀错误但内容为 OOXML 的附件，已由文件头判定为 xlsx。
+            with path.open("rb") as handle:
+                wb = load_workbook(handle, data_only=True, read_only=True)
+                try:
+                    cells = _worksheet_dynamic_cells(wb.worksheets[0])
+                finally:
+                    wb.close()
             return {"status": "success", "cells": cells}
-        if suffix == ".xls":
+        if workbook_format == "xls":
             import xlrd
 
             book = xlrd.open_workbook(str(path))
@@ -613,7 +631,40 @@ def _read_cells_from_path(path: Path) -> dict[str, Any]:
             return {"status": "success", "cells": cells}
     except Exception as exc:
         return {"status": "error", "error": str(exc)}
-    return {"status": "error", "error": f"不支持的附件格式：{suffix}"}
+    if workbook_format == "unreadable":
+        return {"status": "error", "error": "无法读取附件文件"}
+    return {"status": "error", "error": f"无法识别的附件格式（非XLS/XLSX文件头）：{path.suffix.lower()}"}
+
+
+def _workbook_format(path: Path) -> str:
+    try:
+        with path.open("rb") as handle:
+            header = handle.read(8)
+    except OSError:
+        return "unreadable"
+    if header.startswith(_ZIP_MAGICS):
+        return "xlsx"
+    if not header.startswith(_OLE2_MAGIC):
+        return "unknown"
+    return "encrypted" if _contains_encrypted_package_stream(path) else "xls"
+
+
+def _contains_encrypted_package_stream(path: Path) -> bool:
+    """加密 OOXML 存放在 OLE2 容器中，目录项必含 EncryptedPackage 流名（UTF-16LE）。"""
+    overlap = len(_ENCRYPTED_PACKAGE_STREAM) - 1
+    tail = b""
+    try:
+        with path.open("rb") as handle:
+            while True:
+                chunk = handle.read(1024 * 1024)
+                if not chunk:
+                    return False
+                window = tail + chunk
+                if _ENCRYPTED_PACKAGE_STREAM in window:
+                    return True
+                tail = window[-overlap:] if overlap > 0 else b""
+    except OSError:
+        return False
 
 
 def _source_candidates(record: dict[str, Any]) -> list[str]:
@@ -866,6 +917,33 @@ def _is_unavailable_attachment_source_error(error: Any) -> bool:
 def _is_missing_dependency_error(error: Any) -> bool:
     text = str(error or "")
     return "No module named" in text or "ModuleNotFoundError" in text
+
+
+def _add_encrypted_xls_review_issue(
+    order: dict[str, Any],
+    form: dict[str, Any],
+    item: dict[str, Any],
+    error_text: str,
+    issues: list[Issue],
+) -> None:
+    """加密工作簿是附件可读性问题，不能据此判定表单数值与附件不一致。"""
+    evidence = {
+        "working_order_code": order.get("WORKINGORDERCODE") or form.get("WORKINGORDERCODE"),
+        "rf_table": RF_TABLE,
+        "attachment": item,
+        "error": error_text,
+        "needs_manual_review": True,
+        "review_reason": "encrypted_workbook",
+    }
+    add_issue(
+        issues,
+        ENCRYPTED_XLS_REVIEW_RULE_ID,
+        "附件证据复核",
+        "中",
+        f"attachment.{RF_TABLE}.xls",
+        "O3量值传递XLS附件为加密工作簿（需打开密码），无法自动读取比对，需人工复核或提供未加密副本",
+        json.dumps(evidence, ensure_ascii=False, default=str),
+    )
 
 
 def _add_read_failed_diagnostic_issue(

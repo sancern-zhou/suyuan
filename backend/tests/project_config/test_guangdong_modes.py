@@ -51,6 +51,30 @@ def test_guangdong_frontend_modes_have_overrides():
         assert override.get("welcome", {}).get("features"), mode
 
 
+def test_guangdong_office_mode_is_first_class():
+    """office 开放为前台一级模式：前台声明、展示、场景入口与项目提示词齐全。"""
+    manifest = _guangdong_context().manifest
+    assert "office" in manifest.frontend.agent_modes
+    override = manifest.frontend.agent_mode_overrides["office"]
+    assert override.get("name")
+    assert override.get("welcome", {}).get("features")
+    # 办公场景卡片含办公模式入口，且场景内模式均已在前台声明
+    office_scene = manifest.frontend.agent_scene_overrides["office"]
+    scene_mode_ids = office_scene.get("mode_ids", []) if isinstance(office_scene, dict) else office_scene.mode_ids
+    assert "office" in scene_mode_ids
+    assert set(scene_mode_ids) <= set(manifest.frontend.agent_modes)
+    # 项目提示词整体替换共享 office_prompt（面向直接用户，非"接受助手交办"）
+    assert "office" in manifest.backend.mode_prompt_files
+    prompt = load_project_mode_prompt("office", context=_guangdong_context())
+    assert prompt
+    assert "接受助手交办的明确任务" not in prompt
+    # 工具面走共享 office 白名单：无业务取数与委派工具
+    tools = get_tools_by_mode("office")
+    tool_names = set(tools)
+    assert {"read_file", "write_file", "execute_python"} <= tool_names
+    assert not tool_names & {"run_agent_workflow", "call_sub_agent", "execute_guangdong_mart_sql"}
+
+
 def test_gd_query_whitelist_is_semantic_layer_first():
     tools = get_tools_by_mode("gd_query")
     # 语义层与受控 SQL

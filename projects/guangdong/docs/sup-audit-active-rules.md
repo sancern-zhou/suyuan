@@ -75,13 +75,13 @@ technical_diagnostic 只进诊断统计不进报告、其余进入最终问题�
 | 规则 ID | 判定逻辑 | 级别 |
 |---|---|---|
 | SUP_RANGE_OUT_OF_SPEC | 档案标注阈值列或计算表达式超 min/max；超范围有备注降级人工复核，无备注判失败；支持按 `devicebrand` 分档取区间（品牌无档位则跳过判定） | 高 |
-| SUP_FORMULA_RECALC | 档案标注公式列复算（如 PANs 设定误差=（读数−设定值）/设定值×100%），与填写值偏差超容差判失败 | 高 |
+| SUP_FORMULA_RECALC | 档案标注公式列复算（如 PANs 设定误差=（仪器读数−修正读数）/修正读数×100%，2026-11-30 按运维反馈更正列序；`compare_mode: abs` 档案按绝对值比较），与填写值偏差超容差判失败 | 高 |
 | SUP_REQUIRED_VALUE_EMPTY | 档案标注必填数值列为空（"/"+说明备注豁免） | 高 |
 | SUP_DATE_REASONABLENESS | 日期对区间/有效期覆盖检查、单日期越界（not_future/not_past） | 高 |
 | SUP_ABNORMAL_NO_REMARK | 档案声明异常取值（如标志位=1、勾"异常"），命中且配对备注列与全局备注均空即问题 | 中 |
 | SUP_CYCLE_TIMELINESS | 周期表单填写滞后超宽限（周期结束+5 天，试点值）；质控数据文件过期 | 高 |
 | SUP_ATTACHMENT_REQUIRED_MISSING | 维护检定类表单按档案要求 report/data_file 类附件，仅有过程照片不满足 | 高 |
-| SUP_ATTACHMENT_ITEM_MATCH | 附件文件名/typecode 与表单监测项目、设备类型匹配 | 高 |
+| SUP_ATTACHMENT_ITEM_MATCH | 附件 typecode 监测项目后缀与表单监测项目一致性；全部附件后缀不符判失败，但被标记附件若全部归属同工单同类型表单的兄弟记录（多设备工单），不判失败 | 高 |
 | SUP_ATTACHMENT_WATERMARK_STATION | 照片水印地点/坐标/时间与工单站点、检查日期比对（视觉，仅手动触发，试点） | 中 |
 
 ### 3.2 已落内容规则的 38 个类型
@@ -97,7 +97,7 @@ technical_diagnostic 只进诊断统计不进报告、其余进入最终问题�
 | Sup_RF_HP_DalyHealth | 高精度温室气体每日健康检查 | 区间4 | 4 确认 | 历史在线 |
 | Sup_RF_HP_StationCheck | 温室气体站房周检查 | 异常29 | 待确认 | 历史在线 |
 | Sup_RF_PANsWeekCheck | PANs 分析仪周巡检 | 区间6（R2≥0.995 等）+异常4 | 6 确认 | 历史在线 |
-| Sup_RF_PANsFlowCheck | PANs 流量季度检查 | 区间3+公式3 | 3 确认 3 待确认（A5） | 历史在线 |
+| Sup_RF_PANsFlowCheck | PANs 流量季度检查 | 区间3+公式3 | 6 确认（2026-11-30 公式口径闭环，A5 已解） | 全量核验（444 点回放） |
 | Sup_RF_PANsRepeatabilityCheck | PANs 重复性年度核查 | 区间1（RSD≤3%） | 1 确认 | 历史在线 |
 | Sup_RF_PANsWorkCurveCalibration | PANs 工作曲线月校准 | 区间1 | 1 确认 | 历史在线 |
 | Sup_RF_OCECJGWeekCheck | OCEC 周巡检（升温程序） | 区间3 | 3 确认 | 历史在线 |

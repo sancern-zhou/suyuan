@@ -10,7 +10,7 @@
 """
 import asyncio
 import json
-from datetime import datetime, timedelta
+from datetime import datetime
 
 import structlog
 
@@ -414,10 +414,10 @@ async def _daily_memory_consolidation_call(
     cases: list[dict],
     memory_budget: int,
 ) -> str:
-    """Rewrite task memory once from the cases produced on one execution day."""
+    """Rewrite task memory from all cases accumulated since the last consolidation."""
     from app.services.llm_service import LLMService
 
-    prompt = f"""你是定时任务的长期记忆维护器。请根据任务当天的全部执行案例，重写任务专属长期记忆。
+    prompt = f"""你是定时任务的长期记忆维护器。请根据上次巩固以来积累的全部执行案例，重写任务专属长期记忆。
 任务：{task.name}
 任务描述：{task.description}
 任务提示词（截断）：{task.prompt[:LLM_TASK_PROMPT_MAX_CHARS]}
@@ -425,7 +425,7 @@ async def _daily_memory_consolidation_call(
 【旧记忆】
 {old_memory.strip() or '（暂无，首次维护）'}
 
-【当天全部案例】
+【上次巩固以来的全部案例】
 {json.dumps(cases, ensure_ascii=False, default=str)[:LLM_SUMMARY_MAX_CHARS * 4]}
 
 只依据材料，不编造事实。保留仍有效的模式规律、经验教训、输出偏好和当前关注，删除过时内容。
@@ -456,19 +456,29 @@ async def maybe_consolidate_daily_memory(
     execution: TaskExecution,
     storage: TaskCaseStorage,
 ) -> bool:
-    """Maintain memory at most once per calendar day with an execution."""
+    """按水位巩固长期记忆：每个执行日最多一次，覆盖上次成功巩固以来的全部案例。
+
+    巩固范围用 last_memory_consolidation_date 做水位（而不是固定回看某一天），
+    低频任务（如每周审核）才能把其间积累的案例沉淀进长期记忆；巩固失败时
+    案例仍留在水位之后，次日执行会自动补上。
+    """
     if not task.history_learning.enabled:
         return False
     execution_day = (execution.completed_at or execution.started_at or datetime.now()).date()
-    day = (execution_day - timedelta(days=1)).isoformat()
+    day = execution_day.isoformat()
     meta = storage.read_meta()
     if not storage.claim_memory_consolidation(day):
         return False
+    watermark = str(meta.get("last_memory_consolidation_date") or "")
     cases = [
         case for case in storage.read_cases()
-        if str(case.get("started_at") or "")[:10] == day
+        if str(case.get("started_at") or "")[:10] > watermark
     ]
     if not cases:
+        # 无待巩固案例时释放占位，避免 in_progress 标记泄漏阻塞后续认领
+        latest_meta = storage.read_meta()
+        latest_meta.pop("memory_consolidation_in_progress_date", None)
+        storage.write_meta(latest_meta)
         return False
     old_memory = storage.read_memory()
     version = int(meta.get("version", 0))
@@ -496,7 +506,8 @@ async def maybe_consolidate_daily_memory(
         return True
     except Exception as error:  # noqa: BLE001 - memory maintenance must not fail execution
         # 保留当日 memory_consolidation_in_progress_date 占位：失败后当天不再
-        # 随执行重试（避免对故障 LLM 的重复无效调用），次日自然恢复可认领。
+        # 随执行重试（避免对故障 LLM 的重复无效调用）；次日认领新执行日后，
+        # 按水位回看会自动补上本次遗漏的全部案例。
         latest_meta = storage.read_meta()
         storage.write_meta(
             {

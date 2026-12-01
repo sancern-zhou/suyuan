@@ -202,6 +202,57 @@ def test_o3_value_pass_xls_missing_dependency_routes_to_diagnostic(monkeypatch, 
     assert review_stage_for_rule(issues[0].rule_id) == "technical_diagnostic"
 
 
+def test_o3_value_pass_xls_encrypted_workbook_routes_to_manual_review(tmp_path):
+    # 2026-11-18 南澳后宅：.xlsx 实为设置了打开密码的加密工作簿（OLE2 +
+    # EncryptedPackage），openpyxl 报 "File is not a zip file"。附件本身有效，
+    # 不能据此判定表单数值与附件不一致。
+    xls_path = tmp_path / "GDC-1000A臭氧认证（南澳后宅2026-11-18）.xlsx"
+    xls_path.write_bytes(
+        b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+        + b"\x00" * 512
+        + "EncryptedPackage".encode("utf-16-le")
+        + b"\x00" * 64
+    )
+    issues = []
+
+    o3_value_pass_xls_rules.check_o3_value_pass_xls_values(
+        {"WORKINGORDERCODE": "WO-001"},
+        [("RF_HY_O3VALUEPASS", _form())],
+        [],
+        [_attachment(xls_path)],
+        issues,
+    )
+
+    assert [issue.rule_id for issue in issues] == [
+        "ATTACHMENT_O3_VALUE_PASS_XLS_ENCRYPTED_REVIEW"
+    ]
+    assert "加密" in issues[0].message
+    assert "不一致" not in issues[0].message
+    evidence = json.loads(issues[0].evidence)
+    assert evidence["needs_manual_review"] is True
+    assert evidence["review_reason"] == "encrypted_workbook"
+    from app.services.ops_audit.config import review_stage_for_rule
+
+    assert review_stage_for_rule(issues[0].rule_id) == "manual_evidence_review"
+
+
+def test_o3_value_pass_xlsx_content_with_xls_suffix_is_read(tmp_path):
+    # 源库也存在 .xls 后缀实为 OOXML 的附件，按文件头选解析器而不是按扩展名。
+    xls_path = tmp_path / "臭氧标准传递.xls"
+    _xlsx(xls_path)
+    issues = []
+
+    o3_value_pass_xls_rules.check_o3_value_pass_xls_values(
+        {"WORKINGORDERCODE": "WO-001"},
+        [("RF_HY_O3VALUEPASS", _form())],
+        [],
+        [_attachment(xls_path)],
+        issues,
+    )
+
+    assert issues == []
+
+
 def test_o3_value_pass_xls_parse_error_still_reported_as_issue(monkeypatch, tmp_path):
     monkeypatch.setattr(
         o3_value_pass_xls_rules,

@@ -15,6 +15,7 @@ frontend:
   sidebar_agent_modes: []
   agent_modes:
   - assistant
+  - office
   - expert
   - query
   - report
@@ -37,6 +38,7 @@ frontend:
   agent_scene_overrides:
     office:
       mode_ids:
+      - office
       - assistant
       - knowledge
     monitoring:
@@ -54,6 +56,27 @@ frontend:
   # （name/short_name 供后端 coordinator/社交通道读取；welcome.description/
   #   welcome.features 供前端场景卡片与聊天欢迎区渲染）。
   agent_mode_overrides:
+    office:
+      name: 办公模式
+      short_name: 办公
+      description: 文档阅读整理、表格清洗核对、轻量计算与 HTML/办公文件交付
+      welcome:
+        description: 上传文件后直接交代任务：文档阅读与归纳、Excel/CSV 清洗合并、表格核对、轻量计算与 HTML 页面交付，源文件、字段与口径全程保留。
+        features:
+        - 阅读、归纳上传的文档与压缩包（.zip 自动安全解压）
+        - Excel/CSV 清洗、透视、合并与表格核对对账
+        - 轻量计算与文字整理，保留源文件、编号与统计口径
+        - 交付整理后的会话文件或 HTML 页面，返回真实文件引用
+        example: 例如："把上传的三个站点月度台账合并成一张总表，并核对行数"
+      tags:
+      - 日常办公
+      - 文件整理
+      accent: '#3a6ea5'
+      icon_paths:
+      - 'M5 3.5h9l4 4V20H5V3.5Z'
+      - 'M14 3.5v4h4'
+      - 'M8 9.5h4M8 13h3'
+      - 'M8 16.5h8'
     gd_query:
       name: 广东运维问数智能体
       short_name: 运维问数
@@ -155,6 +178,9 @@ frontend:
     mode_groups:
     - scene: office
       modes:
+      - name: 办公模式
+        desc: 上传文件后直接交代任务：文档阅读归纳、Excel/CSV 清洗合并、表格核对、轻量计算与 HTML/办公文件交付，源文件与口径全程保留。
+        example: 把上传的三个站点月度台账合并成一张总表，并核对行数
       - name: 助手模式
         desc: 理解工作目标并协调各专业智能体，处理日常办公事项、跟进持续任务并提供平台使用指导。
         example: 整理我上传的考核材料，提炼关键结论并生成汇报提纲
@@ -323,6 +349,9 @@ backend:
     report: projects/guangdong/prompts/report.md
     station_fault_diagnosis: projects/guangdong/prompts/station_fault_diagnosis.md
     operations_analysis: projects/guangdong/prompts/operations_analysis.md
+    # 2026-11-30 office 开放为前台一级模式：项目提示词整体替换共享 office_prompt
+    # （共享版定位"接受助手交办"，不适配用户直接对话），委派场景同样走本提示词。
+    office: projects/guangdong/prompts/office.md
     gd_ops_data_workorder: projects/guangdong/prompts/internal/gd_ops_data_workorder.md
     gd_ops_data_alarm: projects/guangdong/prompts/internal/gd_ops_data_alarm.md
     gd_ops_data_inspection: projects/guangdong/prompts/internal/gd_ops_data_inspection.md
@@ -495,7 +524,10 @@ backend:
       boundary: 职责聚焦常规监测数据；离子、碳组分、地壳元素、VOCs/OFP 由组分专家（expert_component）承担，气象判断引用上游气象节点，源解析定量和报告包由对应节点完成。
     office:
       scope: 文档阅读、压缩包（.zip）解压与包内文档读取、文件整理、普通文件编辑、表格清洗核对、轻量计算与 HTML 交付。
-      warning: 仅由 assistant 委派，不再次委派；不取业务或气象数据，不做业务图表、专业研判、知识问答和正式报告。
+      warning: >-
+        已开放为前台一级模式，可由用户直接使用或经 assistant 委派；office 不再次委派；
+        不取业务或气象数据，不做业务图表、专业研判、知识问答和正式报告，
+        超出范围时引导用户切换到对应前台模式或交回父助手。
   agent_mode_tools:
     # assistant 仅声明 run_agent_workflow 以满足 workflow 父模式校验（每个父模式
     # 必须声明该工具）；助手工具面仍由共享 ASSISTANT_TOOL_NAMES 白名单收敛，

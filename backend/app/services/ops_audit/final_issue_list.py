@@ -183,6 +183,12 @@ def _should_exclude_issue(issue: dict[str, Any]) -> bool:
 def _issue_item(record: dict[str, Any], issue: dict[str, Any], stage: str) -> dict[str, Any]:
     evidence_data = _parse_evidence(issue.get("evidence"))
     rf_table = _rf_table_from_evidence(evidence_data) or _rf_table_from_field(issue.get("field"))
+    # 附件要求类规则用 requirement_id 充当伪表名（如 MONTH_STATION_MAINTAIN_PHOTOS），
+    # 中文表名映射不到时回落到要求名称，避免报告出现"RF表单（中文名称待配置）"。
+    requirement_name = str(evidence_data.get("requirement_name") or "").strip()
+    rf_form_name = rf_form_display_name(rf_table)
+    if requirement_name and rf_form_name == "RF表单（中文名称待配置）":
+        rf_form_name = requirement_name
     item = {
         "working_order_code": record.get("working_order_code"),
         "station_id": record.get("station_id"),
@@ -191,7 +197,7 @@ def _issue_item(record: dict[str, Any], issue: dict[str, Any], stage: str) -> di
         "order_type": record.get("order_type"),
         "maintenance_type": record.get("maintenance_type"),
         "rf_table": rf_table,
-        "rf_form_name": rf_form_display_name(rf_table),
+        "rf_form_name": rf_form_name,
         "rf_field": evidence_data.get("field") or _rf_field_from_field(issue.get("field")),
         "rf_record_key": _rf_record_key(evidence_data),
         "pollutant_type": evidence_data.get("pollutant_type"),
@@ -676,10 +682,33 @@ def _source_issue_for_rule(result: dict[str, Any], rule_id: str) -> dict[str, An
     sample_issues = evidence_summary.get("sample_issues") or []
     if not isinstance(sample_issues, list):
         return None
-    for issue in sample_issues:
-        if isinstance(issue, dict) and issue.get("rule_id") == rule_id:
+    candidates = [
+        issue
+        for issue in sample_issues
+        if isinstance(issue, dict) and issue.get("rule_id") == rule_id
+    ]
+    if not candidates:
+        return None
+    # 同一工单同一规则可能有多个行级问题（如 PM10/PM2.5 两行纸带），必须按
+    # 语义结果对应的记录键/污染物匹配，不能简单取第一条，否则会把 PM2.5
+    # "正常"的结论贴到 PM10 "够一周使用量"的证据上（2026-11-30 东莞塘厦）。
+    target_record_key = str(result.get("rf_record_key") or "").strip()
+    if target_record_key:
+        for issue in candidates:
+            source_key = _rf_record_key(_parse_evidence(issue.get("evidence")))
+            if str(source_key or "").strip() == target_record_key:
+                return issue
+    target_pollutant = str(result.get("pollutant_type") or "").strip()
+    target_field = str(result.get("rf_field") or "").strip()
+    if target_pollutant or target_field:
+        for issue in candidates:
+            evidence = _parse_evidence(issue.get("evidence"))
+            if target_pollutant and str(evidence.get("pollutant_type") or "").strip() != target_pollutant:
+                continue
+            if target_field and str(evidence.get("field") or "").strip() != target_field:
+                continue
             return issue
-    return None
+    return candidates[0]
 
 
 def _item_key(item: dict[str, Any]) -> tuple[str, str, str, str, str, str, str]:

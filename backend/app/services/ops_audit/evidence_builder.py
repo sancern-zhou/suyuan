@@ -5,7 +5,21 @@ from __future__ import annotations
 from collections import defaultdict
 from typing import Any
 
+from app.services.ops_audit.attachment_sources import drop_mirrored_attachments
 from app.services.ops_audit.issue_linking import issue_link_metadata, parse_issue_evidence
+
+
+def _group_attachments_by_code(
+    dataset: dict[str, Any],
+) -> tuple[dict[str, list[dict[str, Any]]], dict[str, list[dict[str, Any]]]]:
+    """按工单分组两份附件来源，并剔除 WO_COMMONFILE 中与 links 镜像重复的行。"""
+
+    attachments_by_code = _group_by_order_code(dataset.get("attachments", []), ["refid", "REFID", "remark", "REMARK"])
+    wo_commonfile_by_code = drop_mirrored_attachments(
+        attachments_by_code,
+        _group_by_order_code(dataset.get("wo_commonfile", []), ["REFID", "refid"]),
+    )
+    return attachments_by_code, wo_commonfile_by_code
 
 
 def build_summary_evidence(dataset: dict[str, Any]) -> dict[str, Any]:
@@ -18,8 +32,7 @@ def build_summary_evidence(dataset: dict[str, Any]) -> dict[str, Any]:
     orders = dataset.get("orders", [])
     details_by_code = _group_details_by_order_code(dataset.get("details", []))
     forms_by_code = _group_rf_forms_by_order_code(dataset.get("rf_forms", {}))
-    attachments_by_code = _group_by_order_code(dataset.get("attachments", []), ["refid", "REFID", "remark", "REMARK"])
-    wo_commonfile_by_code = _group_by_order_code(dataset.get("wo_commonfile", []), ["REFID", "refid"])
+    attachments_by_code, wo_commonfile_by_code = _group_attachments_by_code(dataset)
     device_history = dataset.get("device_history") or {}
 
     records = []
@@ -79,8 +92,7 @@ def build_structured_detail_evidence(
 
     details_by_code = _group_details_by_order_code(dataset.get("details", []))
     forms_by_code = _group_rf_forms_by_order_code(dataset.get("rf_forms", {}))
-    attachments_by_code = _group_by_order_code(dataset.get("attachments", []), ["refid", "REFID", "remark", "REMARK"])
-    wo_commonfile_by_code = _group_by_order_code(dataset.get("wo_commonfile", []), ["REFID", "refid"])
+    attachments_by_code, wo_commonfile_by_code = _group_attachments_by_code(dataset)
     device_history = dataset.get("device_history") or {}
 
     records = []

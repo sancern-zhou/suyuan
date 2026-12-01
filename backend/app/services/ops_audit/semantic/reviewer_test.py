@@ -329,6 +329,8 @@ def test_no_device_prompt_is_about_placeholder_reason_not_only_no_device():
     assert "型号字段为何缺失或占位" in prompt
     assert "故障" in prompt
     assert "problem_description" in prompt
+    assert "无能见度" in prompt
+    assert "暂无" in prompt
 
 
 def test_pm_tape_prompt_explains_model_based_business_logic_and_problem_detail():

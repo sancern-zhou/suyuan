@@ -89,6 +89,82 @@ def test_no_device_semantic_batch_clears_equivalent_explanation(monkeypatch):
     assert results["results"][0]["can_promote_to_final_issue"] is False
 
 
+def test_no_device_semantic_batch_clears_abbreviated_visibility_absence(monkeypatch):
+    # 2026-11-20 鹤山双桥：能见度设备型号 "/"，运行情况 "无能见度"。在"能见度设备
+    # 运行情况"字段语境下即"无能见度设备"，与只写"无"等价；不因模型单次判断改判。
+    monkeypatch.setattr(
+        reviewer,
+        "_call_semantic_llm_json",
+        lambda *args, **kwargs: {
+            "results": [
+                {
+                    "item_id": "WO-4::0",
+                    "is_explained": False,
+                    "reason": "模拟模型误判：只描述状态。",
+                    "problem_description": "能见度设备型号为/，运行情况为无能见度，未说明原因。",
+                    "confidence": 0.95,
+                }
+            ]
+        },
+    )
+
+    audit = _audit_with_no_device_issue("WO-4", "无能见度")
+    results = reviewer.build_semantic_review_results(audit, {"orders": [], "details": [], "rf_forms": {}})
+
+    assert results["results"][0]["judgment"] == "cleared"
+    assert results["results"][0]["can_promote_to_final_issue"] is False
+
+
+def test_no_device_semantic_batch_clears_wu_with_zanwu(monkeypatch):
+    # 2026-11-30 海大/东山子站/东南子站：型号"无"、运行情况"暂无"；源库 base_device
+    # 确认站点无气象/能见度/城市摄像设备，按无对应设备处理，不因模型单次判断改判。
+    monkeypatch.setattr(
+        reviewer,
+        "_call_semantic_llm_json",
+        lambda *args, **kwargs: {
+            "results": [
+                {
+                    "item_id": "WO-5::0",
+                    "is_explained": False,
+                    "reason": "模拟模型误判：暂无语义模糊。",
+                    "problem_description": "能见度设备型号为无，运行情况为暂无，未说明原因。",
+                    "confidence": 0.86,
+                }
+            ]
+        },
+    )
+
+    audit = _audit_with_no_device_issue("WO-5", "暂无", model="无")
+    results = reviewer.build_semantic_review_results(audit, {"orders": [], "details": [], "rf_forms": {}})
+
+    assert results["results"][0]["judgment"] == "cleared"
+    assert results["results"][0]["can_promote_to_final_issue"] is False
+
+
+def test_no_device_semantic_batch_keeps_placeholder_model_with_zanwu(monkeypatch):
+    # 型号仍为占位值 "/" 时，"暂无"本身不足以解释占位原因，仍按模型判断确认。
+    monkeypatch.setattr(
+        reviewer,
+        "_call_semantic_llm_json",
+        lambda *args, **kwargs: {
+            "results": [
+                {
+                    "item_id": "WO-6::0",
+                    "is_explained": False,
+                    "reason": "运行情况只有低信息占位内容。",
+                    "confidence": 0.9,
+                }
+            ]
+        },
+    )
+
+    audit = _audit_with_no_device_issue("WO-6", "暂无", model="/")
+    results = reviewer.build_semantic_review_results(audit, {"orders": [], "details": [], "rf_forms": {}})
+
+    assert results["results"][0]["judgment"] == "confirmed_issue"
+    assert results["results"][0]["can_promote_to_final_issue"] is True
+
+
 def test_no_device_semantic_batch_confirms_low_information_text(monkeypatch):
     monkeypatch.setattr(
         reviewer,
@@ -113,7 +189,7 @@ def test_no_device_semantic_batch_confirms_low_information_text(monkeypatch):
     assert results["results"][0]["supported_rule_ids"] == ["RF_NO_DEVICE_WITHOUT_REMARK"]
 
 
-def _audit_with_no_device_issue(code: str, situation: str) -> dict:
+def _audit_with_no_device_issue(code: str, situation: str, model: str = "/") -> dict:
     evidence = {
         "working_order_code": code,
         "rf_table": "RF_W_OTHERDEVICECHECK",
@@ -121,7 +197,7 @@ def _audit_with_no_device_issue(code: str, situation: str) -> dict:
             {
                 "label": "能见度设备",
                 "model_field": "VISIBILITYDEVICEMODEL",
-                "model_value": "/",
+                "model_value": model,
                 "situation_field": "VISIBILITYSITUATION",
                 "situation_value": situation,
             }

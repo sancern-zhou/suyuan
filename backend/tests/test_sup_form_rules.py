@@ -19,6 +19,7 @@ from app.services.ops_audit.rules.sup_form_rules import (
     REQUIRED_RULE_ID,
     TIMELINESS_RULE_ID,
     extract_date_from_filename,
+    looks_like_numeric_range,
     check_sup_form_rules,
 )
 
@@ -40,53 +41,133 @@ def _rule_ids(issues):
 
 
 # ---------------------------------------------------------------------------
-# SUP_FORMULA_RECALC（PANs 设定误差，案例：潮州西园路 CH2609041788520167552）
+# SUP_FORMULA_RECALC（PANs 设定误差=（仪器读数-修正读数）/修正读数，案例：南澳后宅
+# CH2611131794573898113。2026-11-30 运维反馈确认厂家公式；旧"潮州西园路"案例
+# 按（流量计读数-仪器读数）/仪器读数 判"误算"属列序误读，原判罚不成立）
 # ---------------------------------------------------------------------------
 
 
 def _pans_form(**overrides):
+    """南澳后宅 2026-11-12 实单：分析仪 MFC 校准界面 999.02/4.60/18.88（仪器读数）、
+    ALICAT 面板 1108.00/5.59/21.19（流量计读数）、修正到标况读数 1006.898/4.533/18.756、
+    设定误差 -0.78/1.48/0.66（=(仪器读数-修正读数)/修正读数×100）。"""
+
     form = {
         "RULEITEMTAG": "Sup_RF_PANsFlowCheck",
         "POLLUTANTTYPE": "PANs",
-        "CHECKDATE": "2026-09-04 00:00:00",
-        "string13": "992.13",
-        "string14": "1063",
-        "string16": "7.14%",
-        "string17": "4.04",
-        "string18": "5.16",
-        "string20": "27.72%",
-        "string21": "19.80",
-        "string22": "22.23",
-        "string24": "12.27%",
+        "CHECKDATE": "2026-11-12 00:00:00",
+        "string13": "999.02 ",
+        "string14": "1108.00 ",
+        "string15": "1006.898 ",
+        "string16": "-0.78%",
+        "string17": "4.60 ",
+        "string18": "5.59 ",
+        "string19": "4.533 ",
+        "string20": "1.48%",
+        "string21": "18.88 ",
+        "string22": "21.19 ",
+        "string23": "18.756 ",
+        "string24": "0.66%",
     }
     form.update(overrides)
     return form
 
 
-def test_formula_recalc_hits_miscalculated_pans_error():
-    issues = _run(_pans_form(string16="1.88%", string20="0.5%", string24="-1.84"))
+def test_formula_recalc_passes_for_nanao_houzai_case():
+    """南澳后宅实单三点与厂家公式逐点吻合：不再误报复算（2026-11-30 运维反馈）。"""
 
-    matched = [issue for issue in issues if issue.rule_id == FORMULA_RULE_ID]
-    assert len(matched) == 1
-    evidence = json.loads(matched[0].evidence)
-    columns = {item["column"] for item in evidence["violations"]}
-    assert columns == {"string16", "string20", "string24"}
-    assert matched[0].severity == "高"
-
-
-def test_formula_recalc_passes_within_tolerance():
-    issues = _run(_pans_form(string20="27.5%"))
+    issues = _run(_pans_form())
 
     assert FORMULA_RULE_ID not in _rule_ids(issues)
 
 
-def test_formula_recalc_skips_when_inputs_missing():
-    issues = _run(_pans_form(string18=None, string20="0.5%"))
+def test_formula_recalc_passes_for_chaozhou_wrongly_returned_case():
+    """潮州西园路 CH2609041788520167552 原判"按流量计读数误算（点 2 应 27.7%）"不成立：
+    原填 0.5% 恰为厂家公式 |(4.04-4.06)/4.06|=0.49%，修复后应通过。"""
+
+    form = _pans_form(
+        CHECKDATE="2026-09-04 00:00:00",
+        string13="992.13",
+        string14="1063",
+        string15="973.857",
+        string16="1.88%",
+        string17="4.04",
+        string18="5.16",
+        string19="4.06",
+        string20="0.5%",
+        string21="19.80",
+        string22="22.23",
+        string23="19.442",
+        string24="-1.84",
+    )
+    issues = _run(form)
+
+    assert FORMULA_RULE_ID not in _rule_ids(issues)
+
+
+def test_formula_recalc_hits_inconsistent_filled_error():
+    issues = _run(_pans_form(string16="5.0%"))
+
+    matched = [issue for issue in issues if issue.rule_id == FORMULA_RULE_ID]
+    assert len(matched) == 1
+    evidence = json.loads(matched[0].evidence)
+    violation = evidence["violations"][0]
+    assert violation["column"] == "string16"
+    assert violation["recalculated"] == pytest.approx(-0.7824, abs=1e-3)
+    assert violation["compare_mode"] == "abs"
+    assert matched[0].severity == "高"
+
+
+def test_formula_recalc_abs_compare_ignores_sign_convention():
+    """各站填 |误差|（符号相反）属填报习惯：0.78 与复算 -0.78 视为一致。"""
+
+    issues = _run(_pans_form(string16="0.78", string20="-1.48", string24="-0.66"))
+
+    assert FORMULA_RULE_ID not in _rule_ids(issues)
+
+
+def test_formula_recalc_skips_when_corrected_reading_missing():
+    issues = _run(_pans_form(string15=None, string16="5.0%"))
 
     evidence = [json.loads(issue.evidence) for issue in issues if issue.rule_id == FORMULA_RULE_ID]
     assert all(
-        "string20" not in {item["column"] for item in item["violations"]} for item in evidence
+        "string16" not in {item["column"] for item in item["violations"]} for item in evidence
     )
+
+
+def test_formula_recalc_skips_range_valued_target():
+    """目标值为区间（如 0.35-0.9 L/min）时首数解析会得到错误操作数，不复算误报。
+
+    实单：下埔/南澳后宅 NH3 17i 流量核查，targetvalue1 填允许区间、error1 按仪器
+    显示流量计算；(0.54-0.35)/0.35=54% 之类复算值不应产出。"""
+
+    form = {
+        "RULEITEMTAG": "Sup_RF_DeviceFlowCheck",
+        "POLLUTANTTYPE": "NH3",
+        "CHECKDATE": "2026-01-21 00:00:00",
+        "slope1": "1",
+        "intercept1": "0",
+        "targetvalue1": "0.35-0.9",
+        "displayvalue1": "0.54",
+        "correctionvalue1": "0.54",
+        "error1": "-1.82",
+    }
+    order = {"WORKINGORDERCODE": "CH_TEST", "CREATETIME": "2026-01-21 10:00:00"}
+    issues = _run(form, order=order)
+
+    assert FORMULA_RULE_ID not in _rule_ids(issues)
+
+
+def test_looks_like_numeric_range_recognizes_ranges_only():
+    assert looks_like_numeric_range("0.35-0.9")
+    assert looks_like_numeric_range("0.35-0.90")
+    assert looks_like_numeric_range("16.7~18.4 L/min")
+    assert looks_like_numeric_range("5至10")
+    assert not looks_like_numeric_range("-0.5")
+    assert not looks_like_numeric_range("1e-5")
+    assert not looks_like_numeric_range("999.02 ")
+    assert not looks_like_numeric_range(None)
+    assert not looks_like_numeric_range(16.7)
 
 
 def test_formula_recalc_ignores_non_sup_form():

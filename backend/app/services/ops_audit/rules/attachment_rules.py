@@ -263,6 +263,14 @@ def _add_station_maintain_photo_semantic_candidate(
     issues: list[Issue],
 ) -> None:
     sample_attachments = _requirement_relevant_attachments(requirement, inventory)
+    requirement_tables = {str(table) for table in requirement.get("rf_tables", []) if str(table).strip()}
+    matched_tables = sorted(
+        {
+            str(item.get("typecode")).strip()
+            for item in sample_attachments
+            if str(item.get("typecode") or "").strip() in requirement_tables
+        }
+    )
     evidence = {
         "working_order_code": order.get("WORKINGORDERCODE"),
         "requirement_id": requirement.get("id"),
@@ -272,6 +280,8 @@ def _add_station_maintain_photo_semantic_candidate(
         "type_counts": inventory["type_counts"],
         "sample_attachments": sample_attachments,
     }
+    if len(matched_tables) == 1:
+        evidence["rf_table"] = matched_tables[0]
     add_issue(
         issues,
         "ATTACHMENT_STATION_MAINTAIN_PHOTO_SEMANTIC_MISSING",

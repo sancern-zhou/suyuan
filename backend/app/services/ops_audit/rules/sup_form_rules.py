@@ -144,7 +144,11 @@ def check_formula_columns(
             allowed = max(tolerance * abs(expected), 1e-9)
         else:
             allowed = tolerance
-        if abs(actual - expected) <= allowed:
+        if compare_mode_is_abs(spec):
+            delta = abs(actual) - abs(expected)
+        else:
+            delta = actual - expected
+        if abs(delta) <= allowed:
             continue
         violations.append(
             {
@@ -152,8 +156,9 @@ def check_formula_columns(
                 "label": spec.get("label") or target,
                 "filled": round(actual, 6),
                 "recalculated": round(expected, 6),
-                "delta": round(actual - expected, 6),
+                "delta": round(delta, 6),
                 "tolerance": tolerance,
+                "compare_mode": "abs" if compare_mode_is_abs(spec) else "signed",
                 "expression": spec.get("expression"),
                 "inputs": {name: form.get(name) for name in spec.get("inputs") or [] if name in form},
             }
@@ -193,7 +198,12 @@ def evaluate_formula(
         return None
     values: dict[str, float] = {}
     for column in input_columns:
-        value = parse_form_number(form.get(column))
+        raw = form.get(column)
+        if looks_like_numeric_range(raw):
+            # 区间型取值（如流量目标值 "0.35-0.9"）不是单一数值：首数解析会得到错误操作数
+            # （0.35），据此复算必然误报，故不复算。
+            return None
+        value = parse_form_number(raw)
         if value is None:
             return None
         values[column] = value
@@ -230,6 +240,26 @@ def _ast_nodes_allowed(node: ast.AST) -> bool:
 
 def tolerance_mode_is_relative(spec: dict[str, Any]) -> bool:
     return str(spec.get("tolerance_mode") or "absolute").strip().lower() == "relative"
+
+
+def compare_mode_is_abs(spec: dict[str, Any]) -> bool:
+    """compare_mode=abs：填写值与复算值按绝对值比较（正负号仅属填报习惯的档案用）。"""
+
+    return str(spec.get("compare_mode") or "signed").strip().lower() == "abs"
+
+
+# "数值 区间分隔符 数值"：两数以连字符/波浪号/至/到相连且前无其他字符（排除负号、科学计数法）。
+_NUMERIC_RANGE_PATTERN = re.compile(
+    r"^\s*[-+]?\d+(?:\.\d+)?\s*(?:-|~|～|—|–|－|至|到)\s*[-+]?\d+(?:\.\d+)?"
+)
+
+
+def looks_like_numeric_range(value: Any) -> bool:
+    """判断取值是否为区间文本（如 "0.35-0.9"、"16.7~18.4"），而非单一数值。"""
+
+    if not isinstance(value, str):
+        return False
+    return bool(_NUMERIC_RANGE_PATTERN.match(value))
 
 
 # ---------------------------------------------------------------------------

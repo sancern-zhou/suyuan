@@ -10,6 +10,10 @@ from zoneinfo import ZoneInfo
 
 TZ = ZoneInfo('Asia/Shanghai')
 POLLUTANTS = ('sO2', 'nO2', 'pM10', 'co', 'o3', 'pM2_5')
+# Healthy hours between problem runs merge episodes only up to this many
+# consecutive hours: a brief bounce-back reads as one flapping incident, a
+# longer healthy stretch reads as a genuine recovery and starts a new episode.
+MAX_MERGE_GAP_HOURS = 3
 
 
 def merge_hour_spans(items):
@@ -270,18 +274,24 @@ class MonitorStore:
                     continue
                 sources = national_sources if station['type'] == '国控' else [provincial_source]
                 main_source = sources[0]
-                # Hour classification drives both initiation and continuation:
+                # Hour classification:
                 #   offline  — every parameter absent or '—' at some observation
                 #   impaired — data arrived but a factor is missing or flagged
                 #   healthy  — complete, unflagged data
-                # An outage episode *starts* on an offline hour (all-parameter rule)
-                # and *continues* through impaired hours until a healthy one: after a
-                # network failure the station often returns with one factor still down
-                # or the backfill carrying flags, which is not a recovered station.
+                # Episodes are built from offline hours only (all-parameter rule).
+                # Impaired hours prove the station resumed uploading, so they are
+                # not offline hours: they neither bound an episode, nor count into
+                # its duration, nor bridge it to the 4-hour floor. An episode that
+                # never sees a complete hour afterwards stays unresolved (备注
+                # names the factor still down) and keeps being tracked.
                 # Offline is judged on observation history (first_missing_at is
                 # sticky), so a platform backfill before report time does not erase
                 # the episode — a healed outage is listed inside the 24h window as
                 # recovered/已回补 and only leaves via the window rule below.
+                # Hours with any uploaded data (healthy or impaired) no longer
+                # split episodes outright: intermittent runs inside the 24h window
+                # merge into one cumulative episode (see below); only a gap
+                # reaching beyond the window splits.
                 cells_all = list(db.execute('''SELECT * FROM cells WHERE code=? AND source=?
                     AND hour<=? ORDER BY hour''',
                     (station['code'], main_source, end.isoformat())))
@@ -295,7 +305,7 @@ class MonitorStore:
 
                 runs = []
                 for cell in cells_all:
-                    if _status(cell) == 'healthy':
+                    if _status(cell) != 'offline':
                         continue
                     if runs and local_time(cell['hour']) - local_time(runs[-1][-1]['hour']) == timedelta(hours=1):
                         runs[-1].append(cell)
@@ -304,28 +314,58 @@ class MonitorStore:
                             (station['code'], main_source,
                              runs[-1][-1]['hour'], cell['hour'])).fetchone() is None:
                         # Only an unobserved blind window (no rows at all) sits
-                        # between the two problem runs: it cannot prove recovery,
-                        # so they stay one episode. A healthy hour in between is
-                        # what actually splits them.
+                        # between the two offline runs: it cannot prove the
+                        # station was up, so they stay one episode.
                         runs[-1].append(cell)
                     else:
                         runs.append([cell])
-                for group in runs:
-                    # Only runs containing a genuine station-offline hour qualify:
+
+                # Intermittent outages separated by uploaded hours merge into one
+                # cumulative episode when the whole gap sits inside the report
+                # window and stays within MAX_MERGE_GAP_HOURS: rows between two
+                # runs all carry uploaded data (healthy or impaired — offline
+                # rows would have formed a run of their own), a gap reaching
+                # before the window keeps an earlier healed episode separate
+                # instead of chaining it onto today's outage, and a long
+                # uploaded stretch counts as a real recovery rather than a
+                # flapping break. Uploaded gap hours prove the station was up
+                # and stay out of the counted duration.
+                episodes = []
+                for run in runs:
+                    gap_hours = None
+                    if episodes:
+                        cursor = local_time(episodes[-1][0][-1]['hour']) + timedelta(hours=1)
+                        boundary = local_time(run[0]['hour'])
+                        while (cursor < boundary and cursor > start
+                               and (gap_hours or 0) < MAX_MERGE_GAP_HOURS):
+                            gap_hours = (gap_hours or 0) + 1
+                            cursor += timedelta(hours=1)
+                        if cursor < boundary:
+                            gap_hours = None
+                    if gap_hours is None:
+                        episodes.append((run, 0))
+                    else:
+                        episodes[-1] = (episodes[-1][0] + run, episodes[-1][1] + gap_hours)
+                for group, healthy_gap_hours in episodes:
+                    # Only episodes containing a genuine station-offline hour qualify:
                     # single-factor impairment without an outage never initiates one.
                     offline_hours = [c for c in group if _status(c) == 'offline']
                     if not offline_hours:
                         continue
                     event_start = local_time(group[0]['hour']) - timedelta(hours=1)
                     event_end = local_time(group[-1]['hour'])
-                    # Duration follows the reported offline span, so a bridged outage
-                    # never prints a start-to-end range longer than its own hour count.
                     span_hours = int((event_end - event_start).total_seconds() // 3600)
-                    if span_hours < min_missing_hours:
+                    # Duration counts offline hours: observed uploaded breaks
+                    # (healthy or impaired) inside the window are subtracted,
+                    # while unobserved blind spans still count against the
+                    # episode (they cannot prove the station was up). The
+                    # threshold judges this counted duration.
+                    counted_hours = span_hours - healthy_gap_hours
+                    if counted_hours < min_missing_hours:
                         continue
                     window_affected_hours = sum(
                         start < local_time(hour_key(event_start + timedelta(hours=offset))) <= end
-                        for offset in range(1, span_hours + 1))
+                        for offset in range(1, span_hours + 1)) - healthy_gap_hours
                     complete_sources, remaining = [], {}
                     for source in sources:
                         holes = []
@@ -372,34 +412,44 @@ class MonitorStore:
                     else:
                         evidence_kind = (f'整站小时数据无数据达到{min_missing_hours}小时，其后未完全恢复'
                                          '（仍有因子无数据），设备离线原因待核实')
-                    # Remark evidence for the attachment table: the all-parameter
+                    # Remark evidence for the attachment table: every all-parameter
                     # outage sub-window, plus which factors still carry no value.
-                    offline_span = {
-                        'start': (local_time(min(c['hour'] for c in offline_hours))
-                                  - timedelta(hours=1)).isoformat(),
-                        'end': max(c['hour'] for c in offline_hours),
-                    }
-                    # Judge what is still unresolved from the latest hour that
-                    # actually carries data; trailing all-silent hours say nothing
-                    # about which factors are down.
-                    data_hours = [c for c in group if c['present']]
-                    last_cell = max(data_hours or group, key=lambda c: local_time(c['hour']))
+                    offline_runs = []
+                    for cell in offline_hours:
+                        if (offline_runs and local_time(cell['hour'])
+                                - local_time(offline_runs[-1][-1]['hour']) == timedelta(hours=1)):
+                            offline_runs[-1].append(cell)
+                        else:
+                            offline_runs.append([cell])
+                    offline_spans = [
+                        {'start': (local_time(run[0]['hour']) - timedelta(hours=1)).isoformat(),
+                         'end': max(c['hour'] for c in run)}
+                        for run in offline_runs
+                    ]
+                    # Judge what is still unresolved from the latest hour after
+                    # the episode that actually carries data: an impaired tail
+                    # proves the station uploads again and shows which factor is
+                    # still down; with no data at all after the episode, every
+                    # factor stays missing.
                     unresolved_factors = None
                     if not recovered:
-                        if not data_hours:
+                        tail = db.execute('''SELECT raw FROM cells WHERE code=? AND source=?
+                            AND hour>? AND hour<=? AND present=1 ORDER BY hour DESC LIMIT 1''',
+                            (station['code'], main_source, event_end.isoformat(), end.isoformat())).fetchone()
+                        if tail is None:
                             unresolved_factors = {'missing': sorted(POLLUTANTS)}
                         else:
-                            parsed_last = normalize(json.loads(last_cell['raw']))
+                            parsed_tail = normalize(json.loads(tail['raw']))
                             unresolved_factors = {
-                                'missing': [f for f in POLLUTANTS if parsed_last['values'][f] is None]
+                                'missing': [f for f in POLLUTANTS if parsed_tail['values'][f] is None]
                             }
                     entries.append({
                         **dict(station), 'source': main_source,
                         'offline_start': event_start.isoformat(), 'offline_end': event_end.isoformat(),
-                        'affected_hours': span_hours,
+                        'affected_hours': counted_hours,
                         'window_affected_hours': window_affected_hours,
                         'observed_missing_hours': len(offline_hours),
-                        'offline_span': offline_span,
+                        'offline_spans': offline_spans,
                         'unresolved_factors': unresolved_factors,
                         'first_observed_at': min(c['first_missing_at'] or c['observed_at'] for c in group),
                         'recovered': recovered, 'status_as_of': latest['hour'] if latest else None,
@@ -440,7 +490,7 @@ class MonitorStore:
             'national_sources': national_sources, 'provincial_source': provincial_source,
             'limitations': [
                 f'站点离线指全部参数无数据或为"—"；离线达到{min_missing_hours}小时即列入日报。单因子缺失（未发生整站离线）不计入离线，保留在原始快照中，不单独列入日报。',
-                '离线发生后，只要仍有任一因子无数据，即视为未完全恢复并延续计时，直至数据完全恢复；质控标记（如H、Re）属有效数值，不阻断恢复判定。期间的起止时间为已观察时段。',
+                '离线时长只按整站无数据小时累计（无法证明恢复的盲区按起止跨度计入）；数据恢复上传后的部分缺失小时是站点已恢复上传的证据，不再计入离线时长、也不延长离线起止；若其后一直未出现六参数齐全的小时，事件仍未恢复，备注注明仍有因子无数据并持续跟进；质控标记（如H、Re）属有效数值，不阻断恢复判定。',
                 '已完全恢复的事件仅在过去24小时缺失窗口内展示，窗口外不再跟进；未完全恢复的事件持续跟进，不设期数上限；平台回补不抹掉事件，缺失时段被整段补回的当期仍会列出并标注数据已回补；原始证据保留。',
                 '小时数据缺失用于运行监控，不能直接证明设备离线或无法回补。',
                 '首次采集前已回补的历史缺口无法还原；离线起止时间为已观察缺失时段。',

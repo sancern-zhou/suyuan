@@ -179,7 +179,7 @@ def test_single_factor_gap_never_initiates_offline_event(tmp_path):
 
 
 def test_offline_followed_by_single_factor_gap_stays_unrecovered(tmp_path):
-    """整站离线后数据回来、但仍有因子无数据：事件延续并视为未恢复。"""
+    """整站离线后数据回来、但仍有因子无数据：事件未恢复，时长只按整站无数据小时计。"""
     store=MonitorStore(tmp_path/'state.sqlite');store.seed(ROSTER)
     end=BASE+timedelta(days=1)
     gap=BASE+timedelta(hours=4)
@@ -194,6 +194,58 @@ def test_offline_followed_by_single_factor_gap_stays_unrecovered(tmp_path):
     assert len(entries)==1
     assert not entries[0]['recovered']
     assert entries[0]['unresolved_factors']['missing']==['co']
+    # The impaired tail proves the station uploads again: it must not inflate
+    # the reported offline duration beyond the 4 observed outage hours.
+    assert entries[0]['affected_hours']==4
+
+
+def test_resumed_upload_partial_hour_not_counted(tmp_path):
+    """高新知青 11-17 模式：整站无数据5小时后恢复上传，仅 PM2.5 再缺1小时。
+
+    恢复上传的部分缺失小时不是离线小时：不延长起止、不计入时长，
+    离线时间与影响数据时长只覆盖整站无数据时段。
+    """
+    store=MonitorStore(tmp_path/'state.sqlite');store.seed(ROSTER)
+    end=BASE+timedelta(days=1)
+    offline=set(hours(BASE+timedelta(hours=16),BASE+timedelta(hours=21)))
+    impaired=set(hours(BASE+timedelta(hours=21),BASE+timedelta(hours=22)))
+    absent={('A',h) for h in offline}
+    records=rows(BASE,end,missing=absent)
+    for record in records:
+        if record['code']=='A' and record['timePoint'] in impaired:
+            record['pM2_5']='—'
+    ingest(store,BASE,end,records)
+    entries=[e for e in report(store,end)['entries'] if e['code']=='A']
+    assert len(entries)==1
+    entry=entries[0]
+    start,end_offline=local_time(BASE+timedelta(hours=16)),local_time(BASE+timedelta(hours=21))
+    assert local_time(entry['offline_start'])==start
+    assert local_time(entry['offline_end'])==end_offline
+    assert entry['affected_hours']==5
+    assert entry['window_affected_hours']==5
+    assert entry['observed_missing_hours']==5
+    assert entry['recovered']
+    assert entry['unresolved_factors'] is None
+    assert entry['offline_spans']==[{'start':start.isoformat(),'end':end_offline.isoformat()}]
+    assert entry['remaining_hours']['primary']==list(hours(BASE+timedelta(hours=16),BASE+timedelta(hours=21)))
+
+
+def test_partial_gap_does_not_bridge_outages_to_threshold(tmp_path):
+    """部分缺失小时不参与资格：3小时整站缺失 + 5小时部分缺失 + 3小时整站缺失。
+
+    部分缺失隔断超过3小时不合并，各段整站无数据均不足4小时，不列入。
+    """
+    store=MonitorStore(tmp_path/'state.sqlite');store.seed(ROSTER)
+    end=BASE+timedelta(days=1)
+    absent={('A',h) for h in hours(BASE+timedelta(hours=5),BASE+timedelta(hours=8))}
+    absent|={('A',h) for h in hours(BASE+timedelta(hours=13),BASE+timedelta(hours=16))}
+    impaired=set(hours(BASE+timedelta(hours=8),BASE+timedelta(hours=13)))
+    records=rows(BASE,end,missing=absent)
+    for record in records:
+        if record['code']=='A' and record['timePoint'] in impaired:
+            record['co']='—'
+    ingest(store,BASE,end,records)
+    assert [e for e in report(store,end)['entries'] if e['code']=='A']==[]
 
 
 def test_malformed_response_not_persisted_as_station_outage(tmp_path):
@@ -273,7 +325,9 @@ def test_record_feedback_closes_tracking_and_fills_reason(tmp_path):
     from docx import Document
     table_text='\n'.join(cell.text for table in Document(result['word_path']).tables
                          for row in table.rows for cell in row.cells)
-    assert '光缆中断' in table_text and '李四' in table_text
+    assert '光缆中断' in table_text
+    # 备注列只写状态词：反馈人与关闭跟进细节留在反馈记录，不再进表格。
+    assert '数据无法回补' in table_text and '李四' not in table_text
     # Feedback recorded before the report day closes tracking entirely.
     result2=generate_report(cfg,now=end+timedelta(days=1,minutes=40),root=tmp_path,refresh=False)
     assert not json.load(open(result2['report_input_path']))['entries']
@@ -348,12 +402,44 @@ def test_single_parameter_gap_is_not_an_offline_incident(tmp_path):
     assert report(store,end)['entries']==[]
 
 
-def test_separate_long_gaps_remain_separate_events(tmp_path):
+def test_intermittent_outages_merge_into_one_cumulative_event(tmp_path):
+    """窗口内被正常小时隔开的间断缺数合并为一个事件，按缺数小时之和满4小时判定。"""
     store=MonitorStore(tmp_path/'state.sqlite');store.seed(ROSTER)
     end=BASE+timedelta(days=1)
     labels=list(hours(BASE,end))
     ingest(store,BASE,end,rows(BASE,end,missing={('A',h) for h in labels[0:5]}|{('A',h) for h in labels[6:11]}))
-    assert [e['affected_hours'] for e in report(store,end)['entries']]==[5,5]
+    entries=report(store,end)['entries']
+    assert len(entries)==1
+    entry=entries[0]
+    # 10 missing hours; the single healthy break hour is not counted.
+    assert entry['affected_hours']==10
+    assert entry['offline_spans']==[
+        {'start':BASE.isoformat(),'end':(BASE+timedelta(hours=5)).isoformat()},
+        {'start':(BASE+timedelta(hours=6)).isoformat(),'end':(BASE+timedelta(hours=11)).isoformat()},
+    ]
+    assert entry['recovered']
+
+
+def test_intermittent_outages_below_four_total_hours_not_listed(tmp_path):
+    store=MonitorStore(tmp_path/'state.sqlite');store.seed(ROSTER)
+    end=BASE+timedelta(days=1)
+    labels=list(hours(BASE,end))
+    missing={('A',h) for h in labels[0:2]}|{('A',h) for h in labels[3:4]}
+    ingest(store,BASE,end,rows(BASE,end,missing=missing))
+    assert report(store,end)['entries']==[]
+
+
+def test_gap_outside_window_keeps_old_episode_separate(tmp_path):
+    """正常时段延伸到窗口之前：历史已恢复缺数不与本窗口新缺数串联。"""
+    store=MonitorStore(tmp_path/'state.sqlite');store.seed(ROSTER)
+    end=BASE+timedelta(days=1)
+    old_gap={('A',h) for h in hours(BASE-timedelta(hours=4),BASE-timedelta(hours=2))}
+    new_gap={('A',h) for h in hours(BASE+timedelta(hours=2),BASE+timedelta(hours=7))}
+    ingest(store,BASE-timedelta(hours=4),end,rows(BASE-timedelta(hours=4),end,missing=old_gap|new_gap))
+    entries=report(store,end)['entries']
+    # Only the new 5h outage is listed; the healed pre-window blip drops out.
+    assert [e['affected_hours'] for e in entries]==[5]
+    assert entries[0]['offline_start']==(BASE+timedelta(hours=2)).isoformat()
 
 
 def test_single_parameter_gap_at_cutoff_does_not_block_recovery(tmp_path):
@@ -827,11 +913,13 @@ def test_provincial_heading_keeps_footnote_anchor():
     assert heading._p.xml.index('footnoteReference') < heading._p.xml.index('）：')
 
 
-def test_offline_then_single_factor_gap_stays_unrecovered(tmp_path):
+def test_offline_then_single_factor_gap_is_not_listed(tmp_path):
     """德庆香山 11-09/10 模式：整站缺失后，单因子持续 '—' 未恢复。
 
-    事件自整站缺失起算并延续；带质控标记（H/Re）的数据算已有数据，
-    只有因子真无数据（缺失或 '—'）才保持未恢复。
+    口径变更（2026-11-17，高新知青反馈）：恢复上传后的部分缺失小时
+    不再延续事件、也不帮助凑满4小时——整站缺失仅22、23时共2小时，
+    不足4小时即不列入日报（此前按延续计时会计入并持续跟进）。
+    带质控标记（H/Re）的数据算已有数据，只有因子真无数据才缺数。
     """
     store=MonitorStore(tmp_path/'state.sqlite');store.seed(ROSTER)
 
@@ -856,11 +944,7 @@ def test_offline_then_single_factor_gap_stays_unrecovered(tmp_path):
            observed=local_time('2026-10-10T17:30'))
     entries=[e for e in report(store,local_time('2026-10-10T17:00'))['entries']
              if e['code']=='A']
-    assert len(entries)==1
-    entry=entries[0]
-    assert not entry['recovered']
-    assert entry['unresolved_factors']['missing']==['pM2_5']
-    assert local_time(entry['offline_start']).day==9 and local_time(entry['offline_start']).hour==21
+    assert entries==[]
 
 
 def test_flagged_backfill_is_reported_recovered(tmp_path):
@@ -897,8 +981,8 @@ def test_hour_by_hour_outage_backfilled_before_report_is_listed(tmp_path):
     ingest(store,BASE,end,rows(BASE,end),observed=end+timedelta(minutes=30))
     entry=[e for e in report(store,end)['entries'] if e['code']=='A'][0]
     assert entry['affected_hours']==4
-    assert entry['offline_span']=={'start':(BASE+timedelta(hours=16)).isoformat(),
-                                   'end':(BASE+timedelta(hours=20)).isoformat()}
+    assert entry['offline_spans']==[{'start':(BASE+timedelta(hours=16)).isoformat(),
+                                     'end':(BASE+timedelta(hours=20)).isoformat()}]
     assert entry['recovered'] and entry['backfill_status']=='已回补'
     assert entry['evidence_kind'].startswith('整站小时数据无数据达到4小时')
     assert entry['missing_parameters']==['co','nO2','o3','pM10','pM2_5','sO2']
@@ -929,42 +1013,57 @@ def test_four_hour_offline_with_clean_backfill_is_reported_recovered(tmp_path):
     assert entries[0]['recovered']
 
 
-def test_table_remark_explains_offline_judgment_when_unrecovered():
-    from app.services.station_operation_monitor.word import judgment_note, incident_table_values
-    entry=dict(city='肇庆', name='德庆香山', offline_start='2026-11-09T21:00:00+08:00',
-               offline_end='2026-11-10T11:00:00+08:00', affected_hours=14, recovered=False,
+def test_table_remark_is_only_the_short_followup_term():
+    """附表备注列只写单一状态词：不再附整站无数据时段或缺数因子说明（留存在 report_input.json）。"""
+    from app.services.station_operation_monitor.word import incident_table_values
+    entry=dict(city='肇庆', name='高新知青', offline_start='2026-11-17T02:00:00+08:00',
+               offline_end='2026-11-17T07:00:00+08:00', affected_hours=5, recovered=True,
                backfill_status='待回补',
-               offline_span={'start':'2026-11-09T21:00:00+08:00','end':'2026-11-09T23:00:00+08:00'},
+               offline_spans=[{'start':'2026-11-17T02:00:00+08:00','end':'2026-11-17T07:00:00+08:00'}],
                unresolved_factors={'missing':['pM2_5']})
-    note=judgment_note(entry)
-    assert '11月9日21至23时整站无数据' in note
-    assert '仍有PM2.5无数据' in note
     values=incident_table_values(entry, 1)
-    # Remark column carries the evidence, then the follow-up status.
-    assert values[-1]==note+'；持续跟进'
+    assert values[-1]=='数据待回补'
+    assert '整站无数据' not in values[-1] and 'PM2.5' not in values[-1]
+    unrecovered=dict(entry, recovered=False)
+    assert incident_table_values(unrecovered, 2)[-1]=='持续跟进'
 
 
-def test_table_remark_for_recovered_event_has_no_unresolved_factors():
-    from app.services.station_operation_monitor.word import judgment_note
-    entry=dict(city='汕尾', name='陆河河田', recovered=True, backfill_status='已回补',
-               offline_span={'start':'2026-11-09T10:00:00+08:00','end':'2026-11-09T14:00:00+08:00'},
-               unresolved_factors=None)
-    note=judgment_note(entry)
-    assert note=='11月9日10至14时整站无数据'
-    assert '无数据；' not in note
-
-
-def test_quality_flags_do_not_count_as_unresolved():
-    """H/Re flags are valid data: they never keep an episode unresolved."""
-    from app.services.station_operation_monitor.word import judgment_note
-    entry=dict(recovered=False, backfill_status='待回补',
-               offline_span={'start':'2026-11-09T21:00:00+08:00','end':'2026-11-09T23:00:00+08:00'},
-               unresolved_factors={'missing':['pM2_5']})
-    note=judgment_note(entry)
-    assert '仍有PM2.5无数据' in note
-    assert '质控标记' not in note
-
-
-def test_table_remark_is_empty_without_judgment_evidence():
-    from app.services.station_operation_monitor.word import judgment_note
-    assert judgment_note(dict(recovered=True))==''
+def test_provincial_incident_numbering_restarts_from_one(tmp_path):
+    """“二、省控站点”条目编号从1开始，不续“一、国控站点”章节的编号。"""
+    from docx import Document
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+    from app.services.station_operation_monitor.word import write_word
+    source=_daily_template(tmp_path)
+    template=Document(source)
+    numPr=OxmlElement('w:numPr')
+    numId=OxmlElement('w:numId');numId.set(qn('w:val'),'2')
+    numPr.append(numId)
+    template.paragraphs[8]._p.get_or_add_pPr().append(numPr)
+    template.save(source)
+    common=dict(city='测试', recovered=True, backfill_status='已回补', affected_hours=5,
+                offline_start=BASE.isoformat(), offline_end=(BASE+timedelta(hours=5)).isoformat())
+    entry=dict(common, name='国站甲', type='国控')
+    provincial=[dict(common, name='省站甲', type='省控'), dict(common, name='省站乙', type='省控')]
+    data=dict(window_end=BASE.isoformat(), station_counts={'国控':122,'省控':163},
+              entries=[entry]+provincial)
+    output=tmp_path/'日报.docx'
+    write_word(data, {'template_path':str(source)}, output)
+    path=qn('w:pPr')+'/'+qn('w:numPr')+'/'+qn('w:numId')
+    document=Document(output)
+    num_of={}
+    for p in document.paragraphs:
+        for name in ('国站甲','省站甲','省站乙'):
+            if name in p.text:
+                num_of[name]=p._p.find(path).get(qn('w:val'))
+    # 国控条目保持模板原编号实例；省控条目换用独立实例，编号从1重新计数。
+    assert num_of['国站甲']=='2'
+    restarted=num_of['省站甲']
+    assert restarted==num_of['省站乙'] and restarted!='2'
+    numbering=document.part.numbering_part.element
+    by_id={n.get(qn('w:numId')): n for n in numbering.findall(qn('w:num'))}
+    abstract=lambda nid: by_id[nid].find(qn('w:abstractNumId')).get(qn('w:val'))
+    assert abstract(restarted)==abstract('2')
+    override=by_id[restarted].find(qn('w:lvlOverride'))
+    assert override.get(qn('w:ilvl'))=='0'
+    assert override.find(qn('w:startOverride')).get(qn('w:val'))=='1'

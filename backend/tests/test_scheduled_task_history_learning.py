@@ -364,6 +364,128 @@ class TestConsolidationCall:
         assert attempts == 2
 
 
+class TestDailyMemoryConsolidation:
+    """长期记忆按水位巩固：低频任务（周审核）也能沉淀全部未巩固案例。"""
+
+    MEMORY_MD = "# 任务记忆：站点污染分析\n## 使命与背景\n分析站点污染"
+
+    @staticmethod
+    def _execution(day: str, execution_id: str) -> TaskExecution:
+        return TaskExecution(
+            execution_id=execution_id,
+            task_id="task_history_test",
+            task_name="站点污染分析",
+            status=ExecutionStatus.SUCCESS,
+            started_at=datetime.fromisoformat(f"{day}T10:00:00"),
+            completed_at=datetime.fromisoformat(f"{day}T10:05:00"),
+            duration_seconds=300.0,
+            total_steps=1,
+        )
+
+    @staticmethod
+    def _append_case(storage: TaskCaseStorage, day: str, execution_id: str) -> None:
+        storage.append_case({
+            "execution_id": execution_id,
+            "status": "succeeded",
+            "started_at": f"{day}T10:00:00",
+        })
+
+    @staticmethod
+    def _patch_daily_call(monkeypatch, calls: list, *, error: Exception | None = None) -> None:
+        async def fake_call(task, old_memory, cases, budget):
+            calls.append((old_memory, list(cases)))
+            if error is not None:
+                raise error
+            return TestDailyMemoryConsolidation.MEMORY_MD
+
+        monkeypatch.setattr(history_learning, "_daily_memory_consolidation_call", fake_call)
+
+    def test_watermark_covers_cases_between_executions(self, tmp_path, monkeypatch):
+        task = _make_task()
+        storage = TaskCaseStorage(task.task_id, base_dir=tmp_path)
+        self._append_case(storage, "2026-11-09", "exec_1")
+        self._append_case(storage, "2026-11-10", "exec_2")
+        calls: list = []
+        self._patch_daily_call(monkeypatch, calls)
+
+        first = asyncio.run(
+            history_learning.maybe_consolidate_daily_memory(
+                task, self._execution("2026-11-16", "exec_3"), storage
+            )
+        )
+        assert first is True
+        # 首次巩固无水位 → 回看全部历史案例
+        assert [case["execution_id"] for case in calls[0][1]] == ["exec_1", "exec_2"]
+        meta = storage.read_meta()
+        assert meta["last_memory_consolidation_date"] == "2026-11-16"
+        assert "memory_consolidation_in_progress_date" not in meta
+        assert storage.read_memory().startswith("# 任务记忆")
+
+        # 第二周执行：只巩固水位之后的新案例
+        self._append_case(storage, "2026-11-17", "exec_4")
+        calls.clear()
+        second = asyncio.run(
+            history_learning.maybe_consolidate_daily_memory(
+                task, self._execution("2026-11-23", "exec_5"), storage
+            )
+        )
+        assert second is True
+        assert [case["execution_id"] for case in calls[0][1]] == ["exec_4"]
+
+    def test_no_pending_cases_releases_claim(self, tmp_path, monkeypatch):
+        task = _make_task()
+        storage = TaskCaseStorage(task.task_id, base_dir=tmp_path)
+        calls: list = []
+        self._patch_daily_call(monkeypatch, calls)
+
+        consolidated = asyncio.run(
+            history_learning.maybe_consolidate_daily_memory(
+                task, self._execution("2026-11-16", "exec_1"), storage
+            )
+        )
+
+        assert consolidated is False
+        assert calls == []  # 无待巩固案例不调用 LLM
+        meta = storage.read_meta()
+        assert "memory_consolidation_in_progress_date" not in meta  # 占位释放不泄漏
+
+    def test_failure_blocks_same_day_and_next_day_covers_backlog(self, tmp_path, monkeypatch):
+        task = _make_task()
+        storage = TaskCaseStorage(task.task_id, base_dir=tmp_path)
+        self._append_case(storage, "2026-11-15", "exec_1")
+        calls: list = []
+        self._patch_daily_call(monkeypatch, calls, error=RuntimeError("llm down"))
+
+        assert asyncio.run(
+            history_learning.maybe_consolidate_daily_memory(
+                task, self._execution("2026-11-16", "exec_2"), storage
+            )
+        ) is False
+        meta = storage.read_meta()
+        assert meta["last_consolidation_status"] == "failed"
+        assert meta["memory_consolidation_in_progress_date"] == "2026-11-16"
+
+        # 同日再次执行：占位阻塞，不重复调用故障 LLM
+        assert asyncio.run(
+            history_learning.maybe_consolidate_daily_memory(
+                task, self._execution("2026-11-16", "exec_3"), storage
+            )
+        ) is False
+        assert len(calls) == 1
+
+        # 次日执行：认领新执行日，按水位补上全部遗漏案例
+        calls.clear()
+        self._patch_daily_call(monkeypatch, calls)
+        self._append_case(storage, "2026-11-22", "exec_4")
+        assert asyncio.run(
+            history_learning.maybe_consolidate_daily_memory(
+                task, self._execution("2026-11-23", "exec_5"), storage
+            )
+        ) is True
+        assert [case["execution_id"] for case in calls[0][1]] == ["exec_1", "exec_4"]
+        assert storage.read_meta()["last_memory_consolidation_date"] == "2026-11-23"
+
+
 class _StubAgent:
     async def analyze(self, prompt, session_id=None, manual_mode=None, **kwargs):
         assert "## 历史执行记忆" in prompt  # 二次执行必须注入历史
