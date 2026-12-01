@@ -22,6 +22,7 @@ import json
 import os
 import re
 import time
+from collections.abc import Iterator, Mapping
 from typing import Any, Dict, List, Optional, Tuple, TYPE_CHECKING
 
 import httpx
@@ -64,7 +65,33 @@ def _load_catalog() -> Dict[str, Dict[str, List[Dict[str, str]]]]:
         raise RuntimeError(f"语义目录产物损坏: {CATALOG_PATH} ({exc})") from exc
 
 
-CATALOG: Dict[str, Dict[str, List[Dict[str, str]]]] = _load_catalog()
+class _LazyCatalog(Mapping):
+    """导入期不读产物，首次访问才 fail-closed 加载语义目录。
+
+    目录缺失/损坏仍在首次使用时抛 RuntimeError（保留 fail-closed 的数据正确性），
+    但不再让「导入工具模块」本身成为进程启动硬依赖——纯 main / 非许昌项目工作树
+    没有 xuchang 生成产物时也能正常启动。
+    """
+
+    def __init__(self) -> None:
+        self._data: Optional[Dict[str, Dict[str, List[Dict[str, str]]]]] = None
+
+    def _load(self) -> Dict[str, Dict[str, List[Dict[str, str]]]]:
+        if self._data is None:
+            self._data = _load_catalog()
+        return self._data
+
+    def __getitem__(self, key: str):
+        return self._load()[key]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._load())
+
+    def __len__(self) -> int:
+        return len(self._load())
+
+
+CATALOG: Mapping[str, Dict[str, List[Dict[str, str]]]] = _LazyCatalog()
 
 ALLOWED_FILTER_OPERATORS = {
     "equals", "notEquals", "contains", "notContains", "in", "notIn",

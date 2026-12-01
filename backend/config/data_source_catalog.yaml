@@ -58,7 +58,15 @@ sources:
     locator: get_weather_data / get_weather_forecast / query_airdata_platform
     usage: "历史实况回看与多时效预报用 get_weather_data/get_weather_forecast（lat/lon + past_days/hourly/daily）；空气质量预报产品用 query_airdata_platform；交付时标注起报时间与时效"
     granularity: 逐小时/3小时间隔/逐日
-    caveats: "库内历史网格（ERA5 再分析/边界层/云量）与站点实况由预采集窗口维护，一般覆盖近 90 天，更早需在线补采（近5天即时、更大范围后台排队）；预报数据的静稳/扩散形势研判归 expert_meteorology；平台 SQL 库（execute_sql_query/execute_crawler_sql_query/execute_postgres_sql_query）均无气象实况表（dat_weather_hour 无许昌数据），禁止在其中寻找许昌气象数据"
+    caveats: "库内历史网格（ERA5 再分析/边界层/云量）与站点实况由预采集窗口维护，一般覆盖近 90 天，更早需在线补采（近5天即时、更大范围后台排队）；预报数据的静稳/扩散形势研判归 expert_meteorology；平台 SQL 库（execute_sql_query/execute_crawler_sql_query/execute_postgres_sql_query）均无气象实况表，禁止在其中寻找气象实况数据"
+
+  # 许昌专属气象路由（其余项目不渲染）：共享条目只保留通用规则，项目口径集中在此。
+  - domain: 气象（许昌预报源与边界）
+    route: tool
+    locator: get_weather_data / get_weather_forecast
+    projects: [xuchang]
+    usage: "许昌气象实况与历史网格用 get_weather_data；边界层高度/短波辐射缺口直接 get_weather_forecast；许昌城区 1-15 日日预报只查 XuchangWeatherComDailyForecast（city_code='101180401'，已含温度/天气/风向风力，勿再叠加其他源）"
+    caveats: "平台 SQL 库（execute_sql_query/execute_crawler_sql_query/execute_postgres_sql_query）均无气象实况表（dat_weather_hour 无许昌数据），禁止在其中寻找许昌气象数据"
 
   # 【暂时下线 2026-10-27】query_national_city_air_quality 已停止注册，条目同步移除
   # - domain: 空气质量（全国城市对比）

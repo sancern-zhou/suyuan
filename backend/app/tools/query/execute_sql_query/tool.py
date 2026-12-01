@@ -40,10 +40,6 @@ MONITORING_SQL_TABLES = [
     'CurrentAirQuality',
     'OpenMeteoAirQualityForecast72h',
     'dbo.OpenMeteoAirQualityForecast72h',
-    'XuchangNmcHourlyWeatherForecast',
-    'dbo.XuchangNmcHourlyWeatherForecast',
-    'XuchangWeatherComDailyForecast',
-    'dbo.XuchangWeatherComDailyForecast',
     'dat_weather_hour',
     'dat_zhongda_station_minute',
     'dat_zhongda_station_hour',
@@ -73,14 +69,8 @@ AIR_QUALITY_SCHEMA_GUIDE = (
     "城市/区划名称与代码从项目上下文获取，不得把 {city_name}/{city_code} 模板变量原样写进 SQL；"
     "不同表的城市字段不同，禁止跨表套用字段名。"
     "\n【数据源优先级】城市小时优先中大审核表 dat_zhongda_city_hour（滞后约1天），"
-    "覆盖不足再用 CityAQIPublishHistory 补最新；城市日仅 CityDayAQIPublishHistory（缺济源，"
-    "最新日值改用 xuchang_cube_metrics）；站点5分钟数据中大独有。"
-    "\n【预报数据源优先级】未来逐3小时气象预报优先 XuchangNmcHourlyWeatherForecast（NMC 官方，7天）；"
-    "中国天气网日预报与之同源归并。"
-    "\n【气象边界】许昌气象实况与历史网格用 get_weather_data（本工具无许昌气象表，"
-    "dat_weather_hour 无许昌数据）；边界层高度/短波辐射缺口直接 get_weather_forecast；"
-    "许昌城区 1-15 日日预报只查 XuchangWeatherComDailyForecast（city_code='101180401'，"
-    "已含温度/天气/风向风力，勿再叠加其他源）。"
+    "覆盖不足再用 CityAQIPublishHistory 补最新；城市日仅 CityDayAQIPublishHistory；"
+    "站点5分钟数据中大独有。"
     "\n【字段陷阱】PM2.5 列名=PM2_5（非 PM25）；日值列带 _24h 后缀（臭氧为 O3_8h_24h）；"
     "中大表城市字段=area、站点=station_code、时间=time_point，须过滤 data_table_type='Act' "
     "AND parameter_type='gp'；无效值站点表 -99 / 城市表 -999，统计前必须排除；"
@@ -963,8 +953,7 @@ class ExecuteSQLQueryTool(BaseSQLQueryTool):
             "硬约束：只允许 SELECT（禁写/DDL）；最大返回 1000 条；中文字符串加 N 前缀（如 N'广东'），"
             "分页用 TOP 不支持 LIMIT。database 默认 XcAiDb；质控/站点基础信息用 AirPollutionAnalysis。"
             "字段不确定先 describe_table；高频表口径硬规则见下。"
-            "\n【常用表索引】XcAiDb：WeatherForecast7Day(7天预报)/XuchangNmcHourlyWeatherForecast"
-            "(NMC逐3小时气象)/XuchangWeatherComDailyForecast(许昌1-15日)/CityAQIPublishHistory·"
+            "\n【常用表索引】XcAiDb：WeatherForecast7Day(7天预报)/CityAQIPublishHistory·"
             "CityDayAQIPublishHistory(城市小时·日)/CurrentAirQuality(当前+今明摘要)/"
             "dat_zhongda_station_minute·hour·city_hour(中大平台)/city_168_statistics_*·"
             "province_statistics_*(全国省级统计)/noise_city_compliance_*(噪声)。"
