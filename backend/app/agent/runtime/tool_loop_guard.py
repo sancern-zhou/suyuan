@@ -10,6 +10,10 @@
 AgentRuntime 每次运行新建，一次运行即一条用户消息的完整回合，故一次
 运行内最多注入 3 条，超出只记日志。
 状态查询类工具的改道指引（_REDIRECTION_HINTS）随提醒带回。
+
+无进展熔断前的最后一次调整提醒也走同一排队/注入通道，由 runtime 在
+达到 NO_PROGRESS_ITERATION_LIMIT 时调用 queue_no_progress_reminder()，
+让模型先看到提醒并有机会改变策略，仍无进展才真正熔断。
 """
 
 from __future__ import annotations
@@ -24,6 +28,18 @@ REMINDER_BODY_TEMPLATE = (
     "除非用户明确要求原样重试，否则不要再次发起完全相同的调用。"
     "请基于已有结果选择不同的下一步、说明阻塞原因，或向用户求助。"
 )
+
+NO_PROGRESS_REMINDER_TEMPLATE = (
+    "已连续 {count} 轮没有产生新的工具进展（重复调用或空结果）。"
+    "熔断前给你一次调整机会：请停止重复相同查询，先基于已有结果作答；"
+    "若数据仍不足，请说明已确认的数据边界、需要的补充信息或向用户澄清，"
+    "不要再次发起完全相同的调用。"
+)
+
+
+def build_no_progress_reminder(count: int) -> str:
+    """无进展熔断前的兜底提醒正文（与 ToolLoopGuard 提醒共用注入通道）。"""
+    return NO_PROGRESS_REMINDER_TEMPLATE.format(count=count)
 
 
 @dataclass
@@ -85,6 +101,10 @@ class ToolLoopGuard:
         reminders = self._pending_reminders
         self._pending_reminders = []
         return reminders
+
+    def queue_no_progress_reminder(self, count: int) -> None:
+        """无进展熔断前的最后一次调整提醒，与工具连击提醒共用注入通道。"""
+        self._pending_reminders.append(build_no_progress_reminder(count))
 
     def reset(self) -> None:
         """用户新输入/steering 后重置连击（注入预算按运行计，不在此重置）。"""
