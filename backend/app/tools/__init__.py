@@ -375,17 +375,26 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
         from app.integrations.xcai_station_sql import xcai_connection_string
 
         xcai_connection_string()
-        from app.tools.query.execute_sql_query.tool import (
-            ExecuteOpsSQLQueryTool,
-            ExecuteSQLQueryTool,
-        )
+        from app.tools.query.execute_sql_query.tool import ExecuteSQLQueryTool
 
         registry.register(ExecuteSQLQueryTool(project_id=context.manifest.project), priority=47)
         logger.info("tool_loaded", tool="execute_sql_query")
-        registry.register(ExecuteOpsSQLQueryTool(), priority=47)
-        logger.info("tool_loaded", tool="execute_ops_sql_query")
     except (ImportError, RuntimeError, OSError) as e:
         logger.warning("tool_import_failed", tool="execute_sql_query", error=str(e))
+
+    # 运维源库 SQL 工具（Operation_SC_GD 等独立运维库）：与 XcAiDb 监测库无关，
+    # 配置了 OPS_SQLSERVER_* 的部署即注册。2026-12-01 拆分门控：此前两者共用
+    # XCAI 门控，未配 XcAiDb 的运维部署（如广东）会静默丢失该工具。
+    try:
+        from config.settings import Settings
+
+        if Settings().ops_sqlserver_configured:
+            from app.tools.query.execute_sql_query.tool import ExecuteOpsSQLQueryTool
+
+            registry.register(ExecuteOpsSQLQueryTool(), priority=47)
+            logger.info("tool_loaded", tool="execute_ops_sql_query")
+    except (ImportError, RuntimeError, OSError) as e:
+        logger.warning("tool_import_failed", tool="execute_ops_sql_query", error=str(e))
 
     # 企业运输管控平台 Big_Data SQL Server 查询工具（道闸违规/在线/通行记录）
     try:
