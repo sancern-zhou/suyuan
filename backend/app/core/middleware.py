@@ -97,16 +97,9 @@ def configure_middleware(app: FastAPI) -> None:
         base_url=oauth_base_url,
         client_id=settings.auth_oauth_client_id.strip(),
         client_secret=settings.auth_oauth_client_secret.strip(),
-    )
-    app.state.sso_session_store = sso_session_store
-    from ..auth.oauth_client import PlatformOAuthClient
-
-    app.state.oauth_client = PlatformOAuthClient(
-        base_url=settings.auth_service_url,
-        client_id=settings.auth_oauth_client_id,
-        client_secret=settings.auth_oauth_client_secret,
         logger=structlog.get_logger("auth.oauth_client"),
     )
+    app.state.sso_session_store = sso_session_store
     app.state.ws_ticket_service = WebSocketTicketService(
         auth_redis,
         key_prefix=settings.auth_identity_cache_key_prefix,
