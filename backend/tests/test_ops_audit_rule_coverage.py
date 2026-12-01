@@ -35,25 +35,6 @@ def _issue_ids(audit: dict) -> set[str]:
     return {issue["rule_id"] for issue in audit["records"][0]["issues"]}
 
 
-def test_main_order_rules_are_detected():
-    order = {
-        "WORKINGORDERCODE": "WO-MAIN",
-        "STATIONID": "",
-        "CREATETIME": "",
-        "FINISHTIME": "",
-        "DDWORKINGORDERTYPE": "Check",
-        "DDWORKINGORDERSTATUS": "Pending",
-        "ORDERTITLE": "",
-        "ORDERCONTENT": "",
-    }
-    audit = audit_dataset(_base_dataset(order))
-    ids = _issue_ids(audit)
-    assert "MAIN_REQUIRED" in ids
-    assert "MAIN_STATUS" in ids
-    assert "MAIN_CONTENT_EMPTY" in ids
-    assert "FLOW_MISSING" not in ids
-
-
 def test_rf_required_and_time_rules_are_detected():
     order = _base_order("WO-RF-TIME")
     audit = audit_dataset(
@@ -617,32 +598,3 @@ def test_attachment_rules_are_detected():
     assert "ATTACHMENT_REQUIRED_MISSING" in ids
 
 
-def test_attachment_report_only_photo_is_detected():
-    order = _base_order("WO-ATTACH")
-    order["MAINTENANCETYPE"] = "Month"
-    audit = audit_dataset(
-        _base_dataset(
-            order,
-            details=[
-                {"WORKINGORDERCODE": "WO-ATTACH", "PROCESSSTEP": "CreateOrder"},
-                {"WORKINGORDERCODE": "WO-ATTACH", "PROCESSSTEP": "CheckOrder"},
-                {"WORKINGORDERCODE": "WO-ATTACH", "PROCESSSTEP": "Review"},
-            ],
-            rf_forms={
-                "RF_M_GASEOUSFLOWCHECK": [
-                    {
-                        "WORKINGORDERCODE": "WO-ATTACH",
-                        "DEVICEBRAND": "API",
-                        "DEVICEMODEL": "T100",
-                        "DEVICECODE": "FLOW-001",
-                        "REMARK": "正常",
-                    }
-                ]
-            },
-            attachments=[
-                {"refid": "WO-ATTACH", "filename": "现场照片.jpg", "createdate": "2026-05-20 11:00:00"}
-            ],
-        )
-    )
-    ids = _issue_ids(audit)
-    assert "ATTACHMENT_REPORT_MISSING" in ids

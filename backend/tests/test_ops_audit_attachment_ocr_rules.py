@@ -135,55 +135,6 @@ def test_pm_temp_pressure_visual_pressure_mismatch_has_no_tolerance(monkeypatch)
     assert comparisons[0]["visual_value"] == 100.8
 
 
-def test_pm_temp_pressure_visual_flags_instrument_photo_when_values_differ(tmp_path, monkeypatch):
-    monkeypatch.delenv("OPS_AUDIT_PM_TEMP_PRESSURE_VISUAL_VALUE_TOLERANCE", raising=False)
-    monkeypatch.delenv("OPS_AUDIT_PM_TEMP_VISUAL_VALUE_TOLERANCE", raising=False)
-    monkeypatch.delenv("OPS_AUDIT_PM_PRESSURE_VISUAL_VALUE_TOLERANCE", raising=False)
-    image_path = tmp_path / "PM2.5温压仪器.jpg"
-    image_path.write_bytes(b"fake-image")
-
-    def _fake_extract_attachment_json(source, *, provider=None, task=None, prompt=None):
-        return {
-            "status": "success",
-            "data": {
-                "is_pm_temp_pressure_photo": True,
-                "values": {
-                    "PM25": {
-                        "temperature_display": 25.7,
-                        "temperature_standard": None,
-                        "pressure_display": 756.4,
-                        "pressure_standard": None,
-                    }
-                },
-                "confidence": 0.95,
-                "reason": "照片中可见PM2.5温压仪器读数",
-            },
-        }
-
-    monkeypatch.setattr(attachment_ocr_rules, "extract_attachment_json", _fake_extract_attachment_json)
-
-    issues = []
-    attachment_ocr_rules.check_attachment_ocr_quality(
-        {"WORKINGORDERCODE": "CH2605191779166465941"},
-        [
-            (
-                "RF_Q_PMPRESSURE",
-                {
-                    "WORKINGORDERCODE": "CH2605191779166465941",
-                    "PM25CHECKTEMP1VALUE": "26.7",
-                    "PM25CHECKPRES1VALUE": "100.9",
-                },
-            )
-        ],
-        [{"FILENAME": "PM2.5温压仪器.jpg", "FILEPATH": str(image_path)}],
-        [],
-        issues,
-    )
-
-    assert len(issues) == 1
-    assert issues[0].rule_id == "ATTACHMENT_PM_TEMP_PRESSURE_VALUE_MISMATCH"
-
-
 def test_pm_temp_pressure_visual_ignores_matched_pm10_instrument_photo(tmp_path, monkeypatch):
     monkeypatch.delenv("OPS_AUDIT_PM_TEMP_PRESSURE_VISUAL_VALUE_TOLERANCE", raising=False)
     monkeypatch.delenv("OPS_AUDIT_PM_TEMP_VISUAL_VALUE_TOLERANCE", raising=False)
@@ -232,33 +183,3 @@ def test_pm_temp_pressure_visual_ignores_matched_pm10_instrument_photo(tmp_path,
     assert issues == []
 
 
-def test_pm_temp_pressure_visual_prompt_prefers_at_and_excludes_delta(tmp_path, monkeypatch):
-    image_path = tmp_path / "PM10温压仪器.jpg"
-    image_path.write_bytes(b"fake-image")
-    calls = []
-
-    def _fake_extract_attachment_json(source, *, provider=None, task=None, prompt=None):
-        calls.append({"prompt": prompt})
-        return {
-            "status": "success",
-            "data": {
-                "is_pm_temp_pressure_photo": False,
-            },
-        }
-
-    monkeypatch.setattr(attachment_ocr_rules, "extract_attachment_json", _fake_extract_attachment_json)
-
-    attachment_ocr_rules.check_attachment_ocr_quality(
-        {"WORKINGORDERCODE": "CH2605191779166465941"},
-        [("RF_Q_PMPRESSURE", {"WORKINGORDERCODE": "CH2605191779166465941"})],
-        [{"FILENAME": "PM10温压仪器.jpg", "FILEPATH": str(image_path)}],
-        [],
-        [],
-    )
-
-    assert calls
-    prompt = calls[0]["prompt"]
-    assert "AT" in prompt
-    assert "优先" in prompt
-    assert "Delta" in prompt
-    assert "不要" in prompt

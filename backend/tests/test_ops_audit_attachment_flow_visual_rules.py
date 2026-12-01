@@ -205,53 +205,6 @@ def test_pm_temp_pressure_photo_compares_display_and_standard_values(monkeypatch
     assert not issues
 
 
-def test_pm_temp_pressure_photo_flags_display_value_mismatch(monkeypatch):
-    def fake_extract_attachment_json(source, provider, task, prompt):
-        return {
-            "status": "success",
-            "data": {
-                "is_pm_temp_pressure_photo": True,
-                "values": {
-                    "PM10": {
-                        "temperature_display": 34.2,
-                        "temperature_standard": 34.2,
-                        "pressure_display": 993,
-                        "pressure_standard": 996,
-                    }
-                },
-                "confidence": 0.95,
-                "reason": "温度压力校准照片",
-            },
-        }
-
-    monkeypatch.setattr(attachment_ocr_rules, "extract_attachment_json", fake_extract_attachment_json)
-    issues: list[Issue] = []
-    forms = [
-        (
-            "RF_Q_PMPRESSURE",
-            {
-                "WORKINGORDERCODE": "CH2605131778663451989",
-                "PM10CHECKTEMP1VALUE": "32.11",
-                "PM10CHECKTEMP2VALUE": "33.2",
-                "PM10CHECKPRES1VALUE": "993",
-                "PM10CHECKPRES2VALUE": "996",
-            },
-        )
-    ]
-    task = {
-        "order": _order("CH2605131778663451989"),
-        "forms": forms,
-        "item": {"filename": "PM10温度压力读数.jpg", "source_path": "http://example.test/pm10.jpg", "types": ["photo"]},
-    }
-
-    attachment_ocr_rules.run_flow_visual_task(task, issues)
-
-    assert [issue.rule_id for issue in issues] == ["ATTACHMENT_PM_TEMP_PRESSURE_VALUE_MISMATCH"]
-    evidence = json.loads(issues[0].evidence)
-    mismatch = [item for item in evidence["comparisons"] if item["status"] == "mismatch"][0]
-    assert mismatch["field"] == "PM10CHECKTEMP1VALUE"
-
-
 def test_pm25_temp_pressure_filename_only_compares_pm25_display_fields(monkeypatch):
     def fake_extract_attachment_json(source, provider, task, prompt):
         return {

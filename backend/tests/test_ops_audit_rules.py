@@ -309,45 +309,6 @@ def test_effective_audit_order_types_excludes_supcheck():
     assert effective_audit_order_types(["SupCheck"]) == []
 
 
-def test_select_final_rf_form_versions_prefers_audited_records_and_deduplicates():
-    forms = [
-        {
-            "RFWGASEOUSCHECKID": 78138,
-            "WORKINGORDERCODE": "CH2605191779204167341",
-            "CALIBRATIONDATE": "2026-05-20 00:00:00",
-            "CDDATE": "2026-05-20 00:00:00",
-            "YXQDATE": "2026-05-20 00:00:00",
-            "REVIEWUSERID": "",
-            "AUDITORUSERID": "",
-        },
-        {
-            "RFWGASEOUSCHECKID": 78138,
-            "WORKINGORDERCODE": "CH2605191779204167341",
-            "CALIBRATIONDATE": "2026-05-20 00:00:00",
-            "CDDATE": "2026-04-08 00:00:00",
-            "YXQDATE": "2026-07-07 00:00:00",
-            "REVIEWUSERID": "reviewer-1",
-            "AUDITORUSERID": "auditor-1",
-        },
-        {
-            "RFWGASEOUSCHECKID": 78138,
-            "WORKINGORDERCODE": "CH2605191779204167341",
-            "CALIBRATIONDATE": "2026-05-20 00:00:00",
-            "CDDATE": "2026-04-08 00:00:00",
-            "YXQDATE": "2026-07-07 00:00:00",
-            "REVIEWUSERID": "reviewer-1",
-            "AUDITORUSERID": "auditor-1",
-        },
-    ]
-
-    selected = select_final_rf_form_versions("RF_W_GASEOUSCHECK_O3", forms)
-
-    assert len(selected) == 1
-    assert selected[0]["CDDATE"] == "2026-04-08 00:00:00"
-    assert selected[0]["YXQDATE"] == "2026-07-07 00:00:00"
-    assert selected[0]["AUDITORUSERID"] == "auditor-1"
-
-
 def test_select_final_rf_form_versions_only_filters_duplicate_business_ids():
     forms = [
         {

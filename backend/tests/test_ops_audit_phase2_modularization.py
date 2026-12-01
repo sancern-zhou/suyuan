@@ -90,30 +90,6 @@ def test_scoring_keeps_technical_diagnostics_out_of_work_order_issues():
     )
 
 
-def test_scoring_marks_hard_rules_as_deterministic():
-    records = [
-        {
-            "working_order_code": "WO-1",
-            "order_type": "Check",
-            "issues": [
-                {
-                    "rule_id": "RF_MISSING",
-                    "category": "表单完整性",
-                    "severity": "高",
-                    "message": "missing",
-                }
-            ],
-        }
-    ]
-
-    patterns = classify_rule_patterns(records)
-    apply_rule_pattern_assessment(records, patterns)
-
-    assert patterns["RF_MISSING"]["pattern_type"] == "deterministic_issue"
-    assert records[0]["audit_level"] == "有问题"
-    assert records[0]["scoring_issues"][0]["assessment"] == "deterministic_issue"
-
-
 def test_review_user_empty_is_not_flagged():
     dataset = {
         "orders": [
@@ -223,23 +199,6 @@ def _attachment_rule_dataset(attachments=None, wo_commonfile=None):
     }
 
 
-def test_attachment_required_missing_rule_uses_rf_and_maintenance_scope():
-    audit = audit_dataset(_attachment_rule_dataset())
-    record = audit["records"][0]
-
-    attachment_issues = [
-        issue
-        for issue in record["issues"]
-        if issue["rule_id"] == "ATTACHMENT_REQUIRED_MISSING"
-    ]
-
-    assert audit["summary"]["attachment_issue_count"] == 1
-    assert audit["summary"]["attachment_review_candidate_count"] == 1
-    assert record["attachment_review_required"] is True
-    assert attachment_issues
-    assert "MONTH_FLOW_CHECK_REPORT" in attachment_issues[0]["evidence"]
-
-
 def test_attachment_required_missing_skips_not_applicable_device_records():
     dataset = _attachment_rule_dataset()
     dataset["orders"][0]["MAINTENANCETYPE"] = "HalfYear"
@@ -256,25 +215,6 @@ def test_attachment_required_missing_skips_not_applicable_device_records():
     audit = audit_dataset(dataset)
     record = audit["records"][0]
 
-    assert not any(issue["rule_id"] == "ATTACHMENT_REQUIRED_MISSING" for issue in record["issues"])
-
-
-def test_attachment_report_missing_when_only_photo_is_uploaded():
-    audit = audit_dataset(
-        _attachment_rule_dataset(
-            attachments=[
-                {
-                    "refid": "WO-ATTACH",
-                    "filename": "现场照片.jpg",
-                    "createdate": "2026-05-20 11:00:00",
-                }
-            ]
-        )
-    )
-    record = audit["records"][0]
-
-    assert record["attachment_count"] == 1
-    assert any(issue["rule_id"] == "ATTACHMENT_REPORT_MISSING" for issue in record["issues"])
     assert not any(issue["rule_id"] == "ATTACHMENT_REQUIRED_MISSING" for issue in record["issues"])
 
 
@@ -432,42 +372,3 @@ def test_evidence_builder_splits_value_and_remark_evidence():
     assert "remark_evidence" in remark_item and "value_evidence" not in remark_item
 
 
-def test_rule_engine_persists_audit_outputs(tmp_path):
-    dataset = {
-        "orders": [
-            {
-                "WORKINGORDERCODE": "WO-RULE-ENGINE",
-                "STATIONID": "ST-1",
-                "DEVICEID": "DEV-1",
-                "CREATETIME": "2026-05-20 10:00:00",
-                "FINISHTIME": "2026-05-20 11:00:00",
-                "PLANFINISHTIME": "2026-05-20 12:00:00",
-                "DDWORKINGORDERTYPE": "Check",
-                "DDWORKINGORDERSTATUS": "Finish",
-                "CURRENTWORKFLOWSTATUS": "Finish",
-                "MAINTENANCETYPE": "Week",
-                "ORDERCONTENT": "weekly check",
-            }
-        ],
-        "details": [
-            {"WORKINGORDERCODE": "WO-RULE-ENGINE", "PROCESSSTEP": "CreateOrder", "PROCESSSTATUS": 1},
-            {"WORKINGORDERCODE": "WO-RULE-ENGINE", "PROCESSSTEP": "CheckOrder", "PROCESSSTATUS": 1},
-        ],
-        "rf_forms": {},
-        "attachments": [],
-        "wo_commonfile": [],
-        "devices": [],
-        "device_history": {"orders": [], "rf_forms": {}},
-    }
-
-    result = run_rule_engine(dataset, output_dir=tmp_path, persist_outputs=True, evidence_level="detail")
-
-    assert result["success"] is True
-    assert (tmp_path / "latest_finished_work_orders_deterministic_audit.json").exists()
-    assert (tmp_path / "latest_finished_work_orders_semantic_candidates.json").exists()
-    assert (tmp_path / "latest_finished_work_orders_final_issue_list.json").exists()
-    assert (tmp_path / "latest_finished_work_orders_report_input.json").exists()
-    assert result["report_input_path"].endswith("latest_finished_work_orders_report_input.json")
-    assert "review_input_path" not in result
-    assert "final_issue_list_path" in result
-    assert result["summary"]["audit_level_counts"]

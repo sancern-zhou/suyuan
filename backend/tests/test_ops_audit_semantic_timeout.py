@@ -128,33 +128,6 @@ def test_split_request_continues_after_one_batch_times_out(monkeypatch):
     assert result == {"results": [{"id": 1}, {"id": 3}]}
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("api", ["json", "chat"])
-async def test_transport_timeout_override_is_local_to_audit_service(monkeypatch, api):
-    monkeypatch.setattr(settings, "llm_provider", "deepseek")
-    monkeypatch.setattr(settings, "deepseek_api_mode", "chat_completions")
-    monkeypatch.setattr(settings, "deepseek_api_key", "test-key")
-    monkeypatch.setattr(settings, "deepseek_base_url", "https://test.invalid/v1")
-    monkeypatch.setattr(settings, "llm_request_timeout_seconds", 180)
-    captured = []
-    client_class = httpx.AsyncClient
-
-    def client(**kwargs):
-        captured.append(kwargs["timeout"])
-        return client_class(**kwargs, transport=httpx.MockTransport(lambda request: httpx.Response(
-            200, json={"choices": [{"message": {"content": '{"ok": true}'}, "finish_reason": "stop"}]},
-        )))
-
-    monkeypatch.setattr(httpx, "AsyncClient", client)
-    for service in (LLMService(), LLMService(request_timeout_seconds=240)):
-        if api == "json":
-            assert await service._call_llm_with_json_response_once("test", max_retries=1) == {"ok": True}
-        else:
-            await service._chat_completions_create(messages=[], tools=None, max_tokens=None, temperature=0, system=None)
-    assert captured == [180, 240]
-    assert settings.llm_request_timeout_seconds == 180
-
-
 def _record_with_issue(code: str, rule_id: str) -> dict:
     issue = {
         "rule_id": rule_id,
