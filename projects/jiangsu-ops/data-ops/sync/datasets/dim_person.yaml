@@ -45,5 +45,5 @@ guide: >-
   持证 has_work_license(布尔)+work_number(证书编号)，cert_shared_count>1 表示证号被多人共用；
   班组 group_names/institution_names/group_count，station_count 为班组责任站点数(非个人直接负责)。
   源表无证书类型/发证机构/有效期，不得回答证书到期类问题；title/achievement 源库全空，不得作为判断依据。
-  按处理人下钻工单流转明细查 ODS 兜底表 jiangsu_ods.mtc_working_order_detail(processusername)；
+  按处理人下钻工单流转明细用 execute_ops_sql_query 查源库 mtc_working_order_detail(processusername)；
   巡检任务执行人查 mart_inspection_analysis.taskusername。

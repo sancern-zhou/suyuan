@@ -67,7 +67,7 @@ example_questions:
   - 最近有哪些形式闭环但内容空白的巡检单？
   - 本月数据补录单有几张、涉及哪些站？
 join_notes: 工单级视角单表即得；巡检任务项完成台账/处理人/周期窗口关联 mart_inspection_analysis（working_order_code）；
-  逐项任务进度明细用 jiangsu_ods.mtc_taskitem 原始行；流转节点流水用 jiangsu_ods.mtc_working_order_detail
+  逐项任务进度明细用 execute_ops_sql_query 查源库 mtc_taskitem 原始行；流转节点流水用源库 mtc_working_order_detail
 # guide 字段由 gen_tool_contract.py 汇总生成工具描述契约文本（单一来源）
 guide: >-
   维度 working_order_code/order_type_cn(巡检/现场检查/仪器校准/数据补录/质控例行/质控审核)/

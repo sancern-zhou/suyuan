@@ -70,6 +70,15 @@ _DEFAULT_EXPERT_NODE_TIMEOUTS = {
     "query_component": {"timeout_seconds": 600},
 }
 
+# 自由 agent 节点（数据准备/项目分析域等无固定阶段工作流的模式）走墙钟时间预算模式
+# （2026-11-12 v3 首版；2026-12-01 按"去步数硬上限"共享契约回归）：
+# 轮次不是工作量单位（同 10 轮实测 115-290s），取消轮次硬限；软预算到点且有进展由
+# 子 Agent 原地续跑（同实例上下文不动），空转熔断与硬上限兜底，预算耗尽不占重试预算。
+# 480s 下限依据：取数+核对+统计表+图+交付全链 10 轮实测 115-290s；去上限后实际用时
+# 随任务复杂度上浮（猜列名纠错等），软预算放宽到 480s；硬上限 1200s，收尾窗口另计。
+_FREE_NODE_SOFT_TIMEOUT_SECONDS = 480.0
+_FREE_NODE_HARD_TIMEOUT_SECONDS = 1200.0
+
 
 WORKFLOW_DAG_EXAMPLE = (
     '{"workflow": {"workflow_id": "air-quality-report", "nodes": ['
@@ -113,6 +122,8 @@ WORKFLOW_SCHEMA_DESCRIPTION = (
     "禁止让子代理经 SQL 工具取原始明细后自行汇总计算统计值——自算必有口径与精度偏差，数据缺口如实上报，不得自行估算补齐。"
     "一个专家节点只回答一个独立问题，多个问题拆成多个并行节点。"
     "节点超时与迭代预算由系统按模式默认管理，编排无需配置。"
+    "数据准备等自由 agent 节点按墙钟时间预算运行：不设轮次上限，软预算（下限 480s）到点仍有进展会自动续跑（硬上限 1200s），"
+    "空转（连续无工具调用）会被提示并强制收尾交付——goal 写清任务即可，无需为轮次预留。"
     "节点视图 published_charts 列出已发布到本会话的图表。聊天答复原样复制 marker；静态图片路径可作为报告的 image assets。"
     "需要图表的分析节点，在 goal 的分工部分点名图表产出（图表属分工安排，不属于交付形态约束），"
     "禁止 DAG 完成后由父 Agent 重新绘制分析图表。"
@@ -593,7 +604,8 @@ class RunAgentWorkflowTool(LLMTool):
                                 "编排由你自主规划；无依赖节点并行，依赖用 dependencies 表达。"
                                 "新建时提供 nodes；补图时只提供 workflow_id，并传 extension。"
                                 "budget 可限制累计 timeout_seconds/max_nodes/max_retries/max_extensions，"
-                                "默认 3600秒/32/16/3。"
+                                "默认 3600秒/32/16/3；一般保持默认不设——确需设置时按"
+                                "单节点硬上限×⌈节点数/并发⌉ 上浮，宁松勿紧，整图预算耗尽会终止全部节点。"
                             ),
                             "properties": {
                                 "workflow_id": {"type": "string"},
@@ -843,6 +855,24 @@ class RunAgentWorkflowTool(LLMTool):
             for node in [*nodes, *added_nodes]:
                 prepare_node(node)
             max_concurrency = apply_workflow_limits(runtime_mode, definition, max_concurrency)
+            # 自由 agent 节点墙钟时间预算（v3 回归，2026-12-01）：必须在 prepare_node
+            # 之后注入——项目策略声明 null 时会 pop 节点 timeout_seconds，先注入会被
+            # 抹掉。项目声明了值则作为软预算下限参与 max；未声明时由系统下限接管。
+            # 专家/固定问数节点保持墙钟默认表，不走时间预算（原地续跑语义不同）。
+            for node in [*nodes, *added_nodes]:
+                node_mode = str(node.get("target_mode") or "")
+                if node_mode in _DEFAULT_EXPERT_NODE_TIMEOUTS or node_mode in _FIXED_QUERY_NODE_MODES:
+                    continue
+                try:
+                    soft = float(node.get("timeout_seconds") or 0.0)
+                except (TypeError, ValueError):
+                    soft = 0.0
+                soft = max(soft, _FREE_NODE_SOFT_TIMEOUT_SECONDS)
+                node["timeout_seconds"] = soft
+                node["time_budget"] = {
+                    "soft_seconds": soft,
+                    "hard_seconds": max(soft, _FREE_NODE_HARD_TIMEOUT_SECONDS),
+                }
             definition["nodes"] = nodes
             # 节点成果缓存：同 workflow 重提时复用命中节点（依赖闭包完整才复用）
             from app.agent.workflow.result_cache import (
@@ -941,6 +971,10 @@ class RunAgentWorkflowTool(LLMTool):
                     task_contract=payload.get("task_contract"),
                     result_schema=payload.get("result_schema"),
                     max_iterations=node.max_iterations,
+                    # 自由 agent 节点的墙钟时间预算：子 Agent 运行时取消轮次硬限，
+                    # 按软预算续跑、空转熔断、硬上限前收尾交付（app.agent.runtime.time_budget）；
+                    # 预算耗尽为非重试终态，不占工作流重试预算。
+                    _time_budget=payload.get("time_budget"),
                     session_id=retry_session_id,
                     # 结构化修复轮独立于节点重试预算：修复在同会话内进行，
                     # 成本 ~1 分钟且保住全部已有工作，只要带 result_schema 就值得跑满 2 轮。

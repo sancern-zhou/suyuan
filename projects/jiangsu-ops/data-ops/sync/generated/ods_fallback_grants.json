@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "policy_revision": "e92126ec8911a8bab05f46e9d824d4fbe2c821c8432aa8fd9d84b6b63bce10ff",
+  "schema": "jiangsu_ods",
+  "role": "agent_reader",
+  "tables": [
+    "alm_rule",
+    "bsd_maintenanceunit",
+    "bsd_region",
+    "bsd_usergroup",
+    "bsd_usergroup_station",
+    "bsd_usergroup_station_devicetype",
+    "bsd_usergroup_user",
+    "mtc_faultcontent",
+    "mtc_faultcontentitem",
+    "wfl_workflow"
+  ],
+  "watermark_table": "jiangsu_sync.sync_watermark"
+}

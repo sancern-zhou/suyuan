@@ -197,8 +197,10 @@ async def test_goal_only_node_accepted_and_out_of_scope_delegation_fails(jiangsu
 
     value = task("risk", "jiangsu_ops_risk_analysis")
     prepare_node(value)
-    assert value["iteration_cap"] == 14
-    assert value["timeout_cap"] == 360
+    # 2026-12-01 项目级预算退役：null 声明 = prepare_node 不注入不钳制
+    # （共享"去步数硬上限"契约，墙钟由系统 time_budget 接管）。
+    assert value["iteration_cap"] is None
+    assert value["timeout_cap"] is None
     # 反证模式 opt-in 注入证据契约；非反证模式不注入。
     assert value["result_schema"]["x-evidence-references"]
 

@@ -41,5 +41,5 @@ access:
 guide: >-
   核验人员是否实际进站、运维到岗分析用本表:按 station_code + event_time 过滤,
   event_type_cn 区分合法卡比对通过/按钮开门, person_name/card_no 识别人员(注意未登记卡
-  溢出值), 按钮开门无人员信息; 签到交叉核验可关联 jiangsu_ods.opa_kq_attendance(兜底表);
+  溢出值), 按钮开门无人员信息; 签到交叉核验用 execute_ops_sql_query 查源库 opa_kq_attendance;
   门禁事件是离散事件不是轨迹, 卡可能共用, 结论留待核查不要直接认定违规。

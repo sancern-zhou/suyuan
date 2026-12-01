@@ -71,8 +71,16 @@ class WorkflowNodeSpec:
             kwargs["max_iterations"] = scaled_iterations
             kwargs["payload"]["max_iterations"] = scaled_iterations
         if self.timeout_seconds is not None:
-            kwargs["timeout_seconds"] = min(self.timeout_seconds * factor, self.MAX_TIMEOUT_SECONDS_CAP,
-                                           self.payload.get("timeout_cap", self.MAX_TIMEOUT_SECONDS_CAP))
+            # timeout_cap 为 None（项目策略声明 null = 不设项目级硬顶）时只受系统
+            # 1 小时封顶；prepare_node 显式写入 None，不能用 .get 默认值兜底，
+            # 否则 min(..., None) 会在重试扩容时抛 TypeError。
+            timeout_cap = self.payload.get("timeout_cap")
+            cap = (
+                self.MAX_TIMEOUT_SECONDS_CAP
+                if timeout_cap is None
+                else min(self.MAX_TIMEOUT_SECONDS_CAP, float(timeout_cap))
+            )
+            kwargs["timeout_seconds"] = min(self.timeout_seconds * factor, cap)
         return dataclasses_replace(self, **kwargs)
 
     @classmethod

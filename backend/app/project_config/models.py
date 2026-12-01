@@ -178,7 +178,10 @@ class WorkflowModeManifest(StrictModel):
     outputs: str = Field(min_length=1)
     # None = 不设步数上限（靠上下文压缩续跑 + 无进展熔断停机，对齐共享子模式语义）
     max_iterations: int | None = Field(default=None, ge=1, le=120)
-    timeout_seconds: int = Field(default=240, ge=1, le=3600)
+    # None = 不设项目级墙钟硬顶（2026-12-01 项目级预算退役：节点墙钟交系统
+    # time_budget 接管，见 run_agent_workflow _FREE_NODE_*；prepare_node 对 None
+    # 不注入不钳制，coordinator 重试扩容只受系统 1 小时封顶）。
+    timeout_seconds: int | None = Field(default=None, ge=1, le=3600)
     require_counter_evidence: bool = False
 
 

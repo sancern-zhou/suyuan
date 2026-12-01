@@ -1,0 +1,21 @@
+# generated from generated/access_policy.json + datasets/*.yaml + dbt/models by gen_ods_fallback_contract.py — DO NOT EDIT BY HAND
+# TABLES is the local fallback grant scope; SOURCE_DIRECT_TABLES is informational and must not be added to the local ODS SQL whitelist.
+TABLES: alm_rule,bsd_maintenanceunit,bsd_region,bsd_usergroup,bsd_usergroup_station,bsd_usergroup_station_devicetype,bsd_usergroup_user,mtc_faultcontent,mtc_faultcontentitem,wfl_workflow
+SOURCE_DIRECT_TABLES: alm_summary,bsd_supply,dev_scrap,log_device,mot_alarm,mtc_blackout,mtc_dataentry,mtc_dataentry_data,mtc_fault,mtc_taskitem,mtc_working_order,mtc_working_order_detail,opa_kq_attendance,opa_performance_qaqc,opa_performance_tworate,opa_qcqa_deduction,pw_task,pw_taskitem,qa_standardmaterialstorage,qc_arrangeresult,qc_backorderarrangelog,qc_his_air_data_result_2026,qc_his_result_2026,qc_his_run_log_result_2026,qc_his_task_status_result_2026,qc_historymonthresultoverview,qc_task,rf_common,rf_ruleitem,wfl_workflowtask,wo_commonfile
+COVERAGE: retained_sync=243; local_fallback=10; local_derived_contract=230; source_direct=31; source_only=6; local_gap=0; source_direct_gap=0
+GUIDE_START
+
+【ODS 兜底表（保留同步且需本地原始行暴露；共10张）】
+仅当本地 mart/dim 契约无法回答时使用。source_only 与 hybrid 的原始事实统一改由 execute_ops_sql_query 直查源库；hybrid 本地副本仅供保留模型/SCD2/自动工具。告警、动环分片和门禁原始历史不进入自由SQL兜底，使用各自脱敏/聚合mart或专用工具。本清单引用请写全限定名 jiangsu_ods.<表名>；查询必须带过滤条件与 LIMIT。
+
+- alm_rule：告警规则配置；SCD2保留历史，当前规则值用于本地口径解释
+- bsd_maintenanceunit：运维单位字典（code 对应工单 operationunitid）
+- bsd_region：行政区划字典（areacode/level/经纬度）
+- bsd_usergroup：班组字典（groupcode/groupname/归属单位）
+- bsd_usergroup_station：班组到责任站点映射（usergroup_guid 实为班组编码 groupcode）
+- bsd_usergroup_station_devicetype：班组到站点到设备类型责任矩阵
+- bsd_usergroup_user：班组到人员映射（groupcode + userid，关联 dim_person）
+- mtc_faultcontent：故障现象字典；SCD2保留配置变更
+- mtc_faultcontentitem：工单到故障现象多选关系；SCD2保留映射变更
+- wfl_workflow：工作流定义；SCD2保留流程模板变更
+GUIDE_END
