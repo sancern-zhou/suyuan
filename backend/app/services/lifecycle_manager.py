@@ -253,11 +253,15 @@ def _configured_fetchers(project_context):
     )
     if needs_xuchang:
         factories.update(_xuchang_fetcher_factories())
+    # mee_rank168 是共享路径 fetcher（非项目命名），仅由显式声明它的项目启用；
+    # 惰性导入避免其 import 链（aiomysql）给未声明的部署增加启动依赖。
+    if configured is not None and "mee_rank168_monthly_fetcher" in configured:
+        from app.fetchers.mee_rank168_monthly import MeeRank168MonthlyFetcher
+        factories["mee_rank168_monthly_fetcher"] = MeeRank168MonthlyFetcher
     from app.services.station_operation_monitor.runtime import config_path
     if config_path().is_file():
         from app.fetchers.station_operation_monitor import StationOperationMonitorFetcher
         factories["station_operation_monitor"] = StationOperationMonitorFetcher
-    configured = project_context.manifest.backend.fetchers
     history_config = project_context.manifest.backend.weather_history
     if history_config is not None:
         from app.fetchers.weather.city_history_fetcher import CityHistoryFetcher
