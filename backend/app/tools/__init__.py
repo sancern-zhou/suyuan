@@ -516,7 +516,27 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
 
         registry.register(ExecuteSQLQueryTool(project_id=context.manifest.project), priority=47)
         logger.info("tool_loaded", tool="execute_sql_query")
-        registry.register(ExecuteOpsSQLQueryTool(), priority=47)
+        # 广东：源库直查契约由 data-ops access_policy 派生（直查改造 6.2）——
+        # 白名单覆盖策略内全部 source_only/hybrid 表 + 源库原生长尾表，
+        # describe_table 注入业务键/时间字段/查询红线。契约加载失败回退默认
+        # 契约（历史白名单）并高声告警：注册失败会让 ops 模式完全失去源库
+        # 通道，fail-open 到历史行为比直接不可用可取，但必须留痕排查。
+        ops_contract = None
+        if getattr(context.manifest, "project", "") == "guangdong":
+            try:
+                from app.tools.query.guangdong_ops_source_contract import (
+                    build_guangdong_ops_contract,
+                )
+                ops_contract = build_guangdong_ops_contract()
+                logger.info(
+                    "ops_sql_contract_loaded",
+                    source="guangdong_access_policy",
+                    tables=len(ops_contract.allowed_tables),
+                    notes=len(ops_contract.table_notes),
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("ops_sql_contract_load_failed", error=str(exc))
+        registry.register(ExecuteOpsSQLQueryTool(contract=ops_contract), priority=47)
         logger.info("tool_loaded", tool="execute_ops_sql_query")
     except (ImportError, RuntimeError, OSError) as e:
         logger.warning("tool_import_failed", tool="execute_sql_query", error=str(e))
