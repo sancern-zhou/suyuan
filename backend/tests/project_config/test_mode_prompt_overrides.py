@@ -21,7 +21,7 @@ def test_xuchang_mode_prompts_do_not_change_shared_prompts(monkeypatch):
     assert "### 常见机制检查" in shared_expert
 
 
-def test_xuchang_disables_guangdong_query_tools_only_for_xuchang(monkeypatch):
+def test_xuchang_isolates_guangdong_query_tools(monkeypatch):
     standard_report_tools = {
         "query_city_standard_report",
         "query_city_standard_yoy_report",

@@ -32,7 +32,7 @@
       :human-feedback="store.pendingHumanFeedback"
       :human-feedback-submitting="store.isHumanFeedbackSubmitting"
       :human-feedback-error="store.humanFeedbackSubmitError"
-      :active-module="workspace === 'platform' ? 'agent-platform' : (workspace === 'forecast' ? 'air-quality-forecast' : (workspace === 'task-center' ? 'task-scheduler-center' : (managementPanel === 'task-workspace' && taskWorkspaceTask ? `task-workspace:${taskWorkspaceTask.task_id}` : activeAssistant)))"
+      :active-module="workspace === 'platform' ? 'agent-platform' : (workspace === 'forecast' ? 'air-quality-forecast' : (workspace === 'task-center' ? 'task-scheduler-center' : (workspace === 'bigscreen' ? 'big-screen' : (managementPanel === 'task-workspace' && taskWorkspaceTask ? `task-workspace:${taskWorkspaceTask.task_id}` : activeAssistant))))"
       :task-workspace-entries="taskWorkspaceEntries"
       :task-workspace-task="taskWorkspaceTask"
       :smart-event-command="smartEventCommand"
@@ -824,6 +824,14 @@ const handleSidebarAction = async (actionId) => {
     resetPanelState()
     agentPlatformError.value = ''
     workspace.value = 'platform'
+    return
+  }
+
+  if (actionId === 'big-screen') {
+    if (!await confirmResourcePreviewLeave()) return
+    hideManagementPanel()
+    resetPanelState()
+    workspace.value = 'bigscreen'
     return
   }
 

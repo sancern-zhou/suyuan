@@ -107,6 +107,16 @@ ROUTER_REGISTRY = [
         owner="xuchang-air-quality",
     ),
     RouterSpec(
+        "app.api.xuchang_dashboard_routes",
+        description="Xuchang big-screen dashboard snapshot",
+        owner="xuchang-air-quality",
+    ),
+    RouterSpec(
+        "app.api.xuchang_wechat_push_routes",
+        description="Xuchang WeChat-group RPA push queue (agent pull/ack)",
+        owner="xuchang-air-quality",
+    ),
+    RouterSpec(
         "app.api.jiangsu_work_order_routes",
         optional=True,
         description="Jiangsu fault work-order confirmation",

@@ -71,7 +71,7 @@ class PlatformOAuthClient:
         if response.status_code >= 500:
             raise AuthenticationUnavailable("oauth authorize unavailable")
         location = response.headers.get("location", "")
-        if response.status_code != 302 or "code=" not in location:
+        if response.status_code not in (301, 302, 303, 307) or "code=" not in location:
             detail = ""
             try:
                 detail = str(response.json().get("msg") or "")

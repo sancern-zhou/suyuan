@@ -49,6 +49,32 @@ async def _run_oauth(coro):
         raise HTTPException(status_code=503, detail="oauth_unavailable") from exc
 
 
+@router.get("/auth/runtime-config")
+async def runtime_auth_config(
+    auth_settings: Settings = Depends(get_auth_settings),
+):
+    payload = {
+        "authMode": "company",
+        "sysCode": auth_settings.auth_sys_code,
+    }
+    if auth_settings.auth_mode == "mock":
+        user = build_mock_user(auth_settings)
+        payload = {
+            "authMode": "mock",
+            "sysCode": user.sys_code,
+            "mockUser": {
+                "id": user.id,
+                "userName": user.username,
+                "name": user.display_name,
+                "roleCodes": list(user.role_codes),
+                "isAdmin": user.is_admin,
+                "sysCode": user.sys_code,
+                "authSource": user.auth_source,
+            },
+        }
+    return JSONResponse(payload, headers={"Cache-Control": "no-store"})
+
+
 @router.get("/auth/oauth/exchange")
 async def oauth_exchange(
     code: str = Query(..., min_length=1),
@@ -81,52 +107,6 @@ async def oauth_refresh(
         "refreshToken": result.get("refreshToken"),
         "expiresIn": result.get("expiresIn", result.get("expireIn")),
         "tokenType": result.get("tokenType", "bearer"),
-    }
-
-
-@router.get("/auth/runtime-config")
-async def runtime_auth_config(
-    auth_settings: Settings = Depends(get_auth_settings),
-):
-    payload = {
-        "authMode": "company",
-        "sysCode": auth_settings.auth_sys_code,
-    }
-    if auth_settings.auth_mode == "mock":
-        user = build_mock_user(auth_settings)
-        payload = {
-            "authMode": "mock",
-            "sysCode": user.sys_code,
-            "mockUser": {
-                "id": user.id,
-                "userName": user.username,
-                "name": user.display_name,
-                "roleCodes": list(user.role_codes),
-                "isAdmin": user.is_admin,
-                "sysCode": user.sys_code,
-                "authSource": user.auth_source,
-            },
-        }
-    return JSONResponse(payload, headers={"Cache-Control": "no-store"})
-
-
-@router.get("/auth/me")
-async def current_user_profile(
-    user: CurrentUser = Depends(require_current_user),
-):
-    """当前登录用户（网关解析后的权威身份），前端会话建立/校验统一走这里。
-
-    OAuth2.0 授权码 token 绑定业务应用，平台 getCurrentUser 需要业务 SysCode；
-    该回退逻辑在服务端 PlatformAuthClient 内完成，浏览器侧不感知。
-    """
-    return {
-        "id": user.id,
-        "userName": user.username,
-        "name": user.display_name,
-        "roleCodes": list(user.role_codes),
-        "isAdmin": user.is_admin,
-        "sysCode": user.sys_code,
-        "authSource": user.auth_source,
     }
 
 
@@ -188,6 +168,26 @@ async def oauth_des_login(
         "refreshToken": "",
         "expiresIn": None,
         "tokenType": "bearer",
+    }
+
+
+@router.get("/auth/me")
+async def current_user_profile(
+    user: CurrentUser = Depends(require_current_user),
+):
+    """当前登录用户（网关解析后的权威身份），前端会话建立/校验统一走这里。
+
+    OAuth2.0 授权码 token 绑定业务应用，平台 getCurrentUser 需要业务 SysCode；
+    该回退逻辑在服务端 PlatformAuthClient 内完成，浏览器侧不感知。
+    """
+    return {
+        "id": user.id,
+        "userName": user.username,
+        "name": user.display_name,
+        "roleCodes": list(user.role_codes),
+        "isAdmin": user.is_admin,
+        "sysCode": user.sys_code,
+        "authSource": user.auth_source,
     }
 
 

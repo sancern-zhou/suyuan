@@ -39,6 +39,9 @@
         @open-review-detail="$emit('open-review-detail', $event)"
         @open-event-detail="$emit('open-event-detail', $event)"
       />
+      <div v-else-if="workspace === 'bigscreen' && BigScreenView" class="bigscreen-workspace">
+        <component :is="BigScreenView" embedded />
+      </div>
       <template v-else>
         <div class="conversation-workspace">
           <ChatArea
@@ -160,7 +163,7 @@
             :sessions="sessionHistoryData"
             :session-history-stats="sessionHistoryStats"
             :session-history-loading="sessionHistoryLoading"
-            :is-admin="auth.user?.admin === true"
+            :is-admin="isAdmin"
             @close="$emit('close-management-panel')"
             @refresh-sessions="$emit('refresh-session-history')"
             @cleanup-sessions="$emit('cleanup-sessions')"
@@ -318,6 +321,7 @@ import SkillsManagementPanel from '@/components/management/SkillsManagementPanel
 import QuickPromptsPanel from '@/components/management/QuickPromptsPanel.vue'
 import FileManagerPanel from '@/components/FileManagerPanel.vue'
 import { useAuthStore } from '@/auth/authStore.js'
+import { isAdminUser } from '@/components/management/sessionHistoryAccess.js'
 import { browserResourceUrl } from '@/services/resourceUrls.js'
 
 const AirQualityForecastView = projectConfig.hasModule('xuchang-air-quality')
@@ -328,7 +332,12 @@ const TaskSchedulerCenter = projectConfig.project === 'jiangsu-ops'
   ? defineAsyncComponent(() => import('@/components/coordinator/TaskSchedulerCenter.vue'))
   : null
 
+const BigScreenView = projectConfig.hasModule('xuchang-air-quality')
+  ? defineAsyncComponent(() => import('@/views/xuchang/BigScreenView.vue'))
+  : null
+
 const auth = useAuthStore()
+const isAdmin = computed(() => isAdminUser(auth.user))
 const assistantPanelOpen = ref(false)
 
 // 共享对话报告停靠面板：与聊天右侧面板同款交互（拖拽调宽/展开收起/新窗口）
@@ -847,6 +856,14 @@ defineExpose({ layoutRef })
 .forecast-workspace {
   flex: 1 1 0%;
   min-width: 0;
+}
+
+.bigscreen-workspace {
+  flex: 1 1 0%;
+  min-width: 0;
+  position: relative;
+  overflow: hidden;
+  background: #04141f;
 }
 
 .conversation-workspace {
