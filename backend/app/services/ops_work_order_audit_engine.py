@@ -994,12 +994,21 @@ def fetch_dataset(
                 except Exception as exc:
                     message = str(exc)
                     conn.rollback()
-                    if "Invalid column name" in message and "WORKINGORDERCODE" in message.upper():
+                    # 源库驱动错误消息随 locale 变化（中文为"列名 … 无效"），
+                    # 按 ODBC 错误码判定：42S22=列不存在（缺工单列不可按工单寻址）、
+                    # 42S02=对象不存在（源库已改名/退役，契约外差异）。
+                    not_order_addressable = (
+                        "(42S22" in message and "WORKINGORDERCODE" in message.upper()
+                    ) or "(42S02" in message
+                    if not_order_addressable:
                         form_table_outcomes[table_key] = {
                             "status": "skip",
                             "rows": 0,
                             "error": message,
-                            "note": "表缺 workingordercode 列，无法按工单寻址（契约外差异，已跳过）",
+                            "note": (
+                                "源库缺 workingordercode 列或表不存在，无法按工单寻址"
+                                "（契约外差异，已跳过；不算审核失败）"
+                            ),
                         }
                         logger.warning("ops_audit_sup_table_not_order_addressable",
                                        table=table, error=message)
