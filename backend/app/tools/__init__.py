@@ -351,102 +351,6 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
                 error=str(e),
             )
 
-    # 许昌项目专属：大气环境监测数据接口中台查询工具
-    if is_project_tool_enabled(
-        context,
-        "xuchang-air-quality",
-        "query_airdata_platform",
-    ):
-        try:
-            from app.tools.xuchang.airdata_platform.tool import QueryAirDataPlatformTool
-
-            registry.register(QueryAirDataPlatformTool(), priority=48)
-            logger.info("tool_loaded", tool="query_airdata_platform")
-        except (ImportError, KeyError) as e:
-            logger.warning(
-                "tool_import_failed",
-                tool="query_airdata_platform",
-                error=str(e),
-            )
-
-    if is_project_tool_enabled(
-        context,
-        "xuchang-air-quality",
-        "airdata_calc_report_summary",
-    ):
-        try:
-            from app.tools.xuchang.airdata_platform.tool import AirDataCalcReportSummaryTool
-
-            registry.register(AirDataCalcReportSummaryTool(), priority=48)
-            logger.info("tool_loaded", tool="airdata_calc_report_summary")
-        except (ImportError, KeyError) as e:
-            logger.warning(
-                "tool_import_failed",
-                tool="airdata_calc_report_summary",
-                error=str(e),
-            )
-
-    if is_project_tool_enabled(
-        context,
-        "xuchang-air-quality",
-        "xuchang_station_catalog",
-    ):
-        try:
-            from app.services.station_directory import get_station_directory_registry
-            from app.tools.xuchang.station_catalog.provider import (
-                XuchangStationCatalogProvider,
-            )
-            from app.tools.xuchang.station_catalog.tool import XuchangStationCatalogTool
-
-            station_provider = XuchangStationCatalogProvider()
-            get_station_directory_registry().register(
-                station_provider, projects=[context.manifest.project]
-            )
-            registry.register(
-                XuchangStationCatalogTool(provider=station_provider), priority=48
-            )
-            logger.info("tool_loaded", tool="xuchang_station_catalog")
-        except (ImportError, KeyError) as e:
-            logger.warning(
-                "tool_import_failed",
-                tool="xuchang_station_catalog",
-                error=str(e),
-            )
-
-    if is_project_tool_enabled(
-        context,
-        "xuchang-air-quality",
-        "xuchang_cube_metrics",
-    ):
-        try:
-            from app.tools.query.xuchang_cube_metrics.tool import XuchangCubeMetricsTool
-
-            registry.register(XuchangCubeMetricsTool(), priority=48)
-            logger.info("tool_loaded", tool="xuchang_cube_metrics")
-        except (ImportError, KeyError) as e:
-            logger.warning(
-                "tool_import_failed",
-                tool="xuchang_cube_metrics",
-                error=str(e),
-            )
-
-    if is_project_tool_enabled(
-        context,
-        "xuchang-air-quality",
-        "query_xuchang_traffic_status",
-    ):
-        try:
-            from app.tools.xuchang.traffic_status.tool import XuchangTrafficStatusTool
-
-            registry.register(XuchangTrafficStatusTool(), priority=48)
-            logger.info("tool_loaded", tool="query_xuchang_traffic_status")
-        except (ImportError, KeyError) as e:
-            logger.warning(
-                "tool_import_failed",
-                tool="query_xuchang_traffic_status",
-                error=str(e),
-            )
-
     # XcAiDb SQL Server 城市历史数据查询工具
     try:
         from app.tools.query.query_xcai_city_history.tool import QueryXcAiCityHistoryTool
@@ -509,28 +413,26 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
         from app.integrations.xcai_station_sql import xcai_connection_string
 
         xcai_connection_string()
-        from app.tools.query.execute_sql_query.tool import (
-            ExecuteOpsSQLQueryTool,
-            ExecuteSQLQueryTool,
-        )
+        from app.tools.query.execute_sql_query.tool import ExecuteSQLQueryTool
 
         registry.register(ExecuteSQLQueryTool(project_id=context.manifest.project), priority=47)
         logger.info("tool_loaded", tool="execute_sql_query")
-        registry.register(ExecuteOpsSQLQueryTool(), priority=47)
-        logger.info("tool_loaded", tool="execute_ops_sql_query")
     except (ImportError, RuntimeError, OSError) as e:
         logger.warning("tool_import_failed", tool="execute_sql_query", error=str(e))
 
-    # MySQL 采集库长历史数据查询工具（许昌本地站点/城市小时、逐日、PM2.5 年均值）：
-    # 模块本体与数据源均属许昌（backend/app/tools/xuchang/），按项目声明启用。
-    # 共享 main 不注册（其他部署无许昌采集库，注册也查不到数据）。
-    if is_project_tool_enabled(context, "xuchang-air-quality", "execute_crawler_sql_query"):
-        try:
-            from app.tools.xuchang.execute_crawler_sql_query.tool import ExecuteCrawlerSQLQueryTool
-            registry.register(ExecuteCrawlerSQLQueryTool(), priority=47)
-            logger.info("tool_loaded", tool="execute_crawler_sql_query")
-        except ImportError as e:
-            logger.warning("tool_import_failed", tool="execute_crawler_sql_query", error=str(e))
+    # 运维源库 SQL 工具（Operation_SC_GD 等独立运维库）：与 XcAiDb 监测库无关，
+    # 配置了 OPS_SQLSERVER_* 的部署即注册。2026-12-01 拆分门控：此前两者共用
+    # XCAI 门控，未配 XcAiDb 的运维部署（如广东）会静默丢失该工具。
+    try:
+        from config.settings import Settings
+
+        if Settings().ops_sqlserver_configured:
+            from app.tools.query.execute_sql_query.tool import ExecuteOpsSQLQueryTool
+
+            registry.register(ExecuteOpsSQLQueryTool(), priority=47)
+            logger.info("tool_loaded", tool="execute_ops_sql_query")
+    except (ImportError, RuntimeError, OSError) as e:
+        logger.warning("tool_import_failed", tool="execute_ops_sql_query", error=str(e))
 
     # 企业运输管控平台 Big_Data SQL Server 查询工具（道闸违规/在线/通行记录）
     try:
@@ -884,42 +786,6 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
     # ========================================
     # Analysis Tools（分析工具）
     # ========================================
-
-    if is_project_tool_enabled(
-        context,
-        "xuchang-air-quality",
-        "analyze_xuchang_upwind_permit_sources",
-    ):
-        try:
-            from app.tools.analysis.xuchang_upwind_permit_sources.tool import (
-                AnalyzeXuchangUpwindPermitSourcesTool,
-            )
-
-            registry.register(AnalyzeXuchangUpwindPermitSourcesTool(), priority=101)
-            logger.info("tool_loaded", tool="analyze_xuchang_upwind_permit_sources")
-        except (ImportError, KeyError) as e:
-            logger.warning(
-                "tool_import_failed",
-                tool="analyze_xuchang_upwind_permit_sources",
-                error=str(e),
-            )
-
-    if is_project_tool_enabled(
-        context,
-        "xuchang-air-quality",
-        "query_xuchang_emission_inventory",
-    ):
-        try:
-            from app.tools.xuchang.emission_inventory.tool import XuchangEmissionInventoryTool
-
-            registry.register(XuchangEmissionInventoryTool(), priority=102)
-            logger.info("tool_loaded", tool="query_xuchang_emission_inventory")
-        except (ImportError, KeyError) as e:
-            logger.warning(
-                "tool_import_failed",
-                tool="query_xuchang_emission_inventory",
-                error=str(e),
-            )
 
     try:
         # Import PM2.5/PM10颗粒物PMF工具

@@ -24,12 +24,6 @@
         @restore-session="$emit('load-session', $event)"
       />
       <component
-        :is="AirQualityForecastView"
-        v-else-if="workspace === 'forecast' && AirQualityForecastView"
-        class="forecast-workspace"
-        embedded
-      />
-      <component
         :is="TaskSchedulerCenter"
         v-else-if="workspace === 'task-center' && TaskSchedulerCenter"
         :running-modes="runningAgentModes"
@@ -39,9 +33,6 @@
         @open-review-detail="$emit('open-review-detail', $event)"
         @open-event-detail="$emit('open-event-detail', $event)"
       />
-      <div v-else-if="workspace === 'bigscreen' && BigScreenView" class="bigscreen-workspace">
-        <component :is="BigScreenView" embedded />
-      </div>
       <template v-else>
         <div class="conversation-workspace">
           <ChatArea
@@ -324,16 +315,8 @@ import { useAuthStore } from '@/auth/authStore.js'
 import { isAdminUser } from '@/components/management/sessionHistoryAccess.js'
 import { browserResourceUrl } from '@/services/resourceUrls.js'
 
-const AirQualityForecastView = projectConfig.hasModule('xuchang-air-quality')
-  ? defineAsyncComponent(() => import('@/views/AirQualityForecastView.vue'))
-  : null
-
 const TaskSchedulerCenter = projectConfig.project === 'jiangsu-ops'
   ? defineAsyncComponent(() => import('@/components/coordinator/TaskSchedulerCenter.vue'))
-  : null
-
-const BigScreenView = projectConfig.hasModule('xuchang-air-quality')
-  ? defineAsyncComponent(() => import('@/views/xuchang/BigScreenView.vue'))
   : null
 
 const auth = useAuthStore()

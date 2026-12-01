@@ -23,11 +23,8 @@ def test_shared_catalog_resolves_city_alias_and_drives_fetch_targets():
         target.city for target in iter_era5_city_targets(ERA5_MAIN_FETCHER)
     }
     assert "南京市" in main_fetch_cities
-    assert "许昌市" in main_fetch_cities
     assert "济宁市" not in main_fetch_cities
 
-    nmc_stations = get_observed_station_targets(provider="NMC")
-    assert nmc_stations["xuchang"].station_id == "ZzMTA"
 
 
 def test_weather_tool_schema_accepts_single_and_multiple_cities():
@@ -72,48 +69,6 @@ async def test_era5_city_query_uses_shared_catalog_and_reports_partial_result(mo
     assert result["metadata"]["unresolved_cities"] == ["不存在市"]
     assert result["metadata"]["targets"][0]["grid_lat"] == 32.0
     assert result["metadata"]["targets"][0]["grid_lon"] == 118.75
-
-
-@pytest.mark.asyncio
-async def test_observed_city_query_uses_catalog_station_ids(monkeypatch):
-    tool = GetWeatherDataTool()
-
-    async def fake_get_active_stations_by_cities(cities):
-        return {city: [] for city in cities}
-
-    async def fake_query_observed(
-        context, station_id, start_time, end_time, city=None
-    ):
-        return {
-            "data": [
-                {
-                    "timestamp": datetime(2026, 8, 1).isoformat(),
-                    "station_id": station_id,
-                }
-            ]
-        }
-
-    monkeypatch.setattr(
-        tool.repo,
-        "get_active_stations_by_cities",
-        fake_get_active_stations_by_cities,
-    )
-    monkeypatch.setattr(tool, "_query_observed", fake_query_observed)
-
-    result = await tool.execute(
-        context=None,
-        data_type="observed",
-        city="许昌",
-        start_time="2026-08-01T00:00:00",
-        end_time="2026-08-01T23:59:59",
-    )
-
-    assert result["status"] == "success"
-    assert result["data"][0]["city"] == "许昌市"
-    assert result["data"][0]["station_id"] == "ZzMTA"
-    assert result["metadata"]["targets"][0]["provider"] == "NMC"
-
-
 class FakeWeatherContext:
     def __init__(self):
         self.saved = []

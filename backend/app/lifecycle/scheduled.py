@@ -31,99 +31,6 @@ def register_project_workflow_handlers(project: str) -> None:
         from app.services.station_operation_monitor.workflow import register_daily_report_workflow
         register_daily_report_workflow()
 
-    if project == "xuchang":
-        from app.fetchers.xuchang_weather_situation import build_weather_evidence_event
-        from app.scenarios.xuchang_weather_report.constants import EVENT_TYPE
-        from app.scheduled_tasks.event_builders import register_manual_event_builder
-        from app.scenarios.xuchang_station_deviation.alert_notification import (
-            run_station_alert_workflow,
-        )
-        from app.scenarios.xuchang_pollution_cause.notification import (
-            run_pollution_cause_workflow,
-        )
-        from app.scenarios.xuchang_monthly_review.notification import (
-            run_monthly_review_workflow,
-        )
-        from app.scenarios.xuchang_enterprise_clue.notification import (
-            run_enterprise_clue_weekly_workflow,
-        )
-
-        register_manual_event_builder(EVENT_TYPE, build_weather_evidence_event)
-
-        async def run_xuchang_station_alert(
-            task: Any,
-            execution: Any,
-            event: Any = None,
-            history_section: str | None = None,
-        ) -> dict[str, Any]:
-            return await run_station_alert_workflow(
-                task=task,
-                execution=execution,
-                event=event,
-                history_section=history_section,
-            )
-
-        register_workflow_handler(
-            "xuchang_station_deviation_alert", run_xuchang_station_alert
-        )
-
-        async def run_xuchang_pollution_cause(
-            task: Any,
-            execution: Any,
-            event: Any = None,
-            history_section: str | None = None,
-        ) -> dict[str, Any]:
-            return await run_pollution_cause_workflow(
-                task=task,
-                execution=execution,
-                event=event,
-                history_section=history_section,
-            )
-
-        register_workflow_handler(
-            "xuchang_pollution_cause_analysis", run_xuchang_pollution_cause
-        )
-
-        from app.scenarios.xuchang_pollution_cause.wechat_delivery import (
-            register_pollution_cause_wechat_sink,
-        )
-
-        register_pollution_cause_wechat_sink()
-
-        async def run_xuchang_monthly_review(
-            task: Any,
-            execution: Any,
-            event: Any = None,
-            history_section: str | None = None,
-        ) -> dict[str, Any]:
-            return await run_monthly_review_workflow(
-                task=task,
-                execution=execution,
-                event=event,
-                history_section=history_section,
-            )
-
-        register_workflow_handler(
-            "xuchang_monthly_review_analysis", run_xuchang_monthly_review
-        )
-
-        async def run_xuchang_enterprise_clue_weekly(
-            task: Any,
-            execution: Any,
-            event: Any = None,
-            history_section: str | None = None,
-        ) -> dict[str, Any]:
-            return await run_enterprise_clue_weekly_workflow(
-                task=task,
-                execution=execution,
-                event=event,
-                history_section=history_section,
-            )
-
-        register_workflow_handler(
-            "xuchang_enterprise_clue_weekly", run_xuchang_enterprise_clue_weekly
-        )
-
 
 async def start_scheduled_task_service() -> None:
     """Initialize and start scheduled task service."""
@@ -181,9 +88,6 @@ async def start_scheduled_task_service() -> None:
             task_ids=[tid for tid in context.manifest.scheduled_tasks if tid in json_seeded],
             service=service,
         )
-        if context.manifest.project == "xuchang":
-            from app.scenarios.xuchang_weather_report.task_migration import migrate_weather_task
-            migrate_weather_task(service)
         start_service()
         from app.social.assistant_notifications import start_result_replies
 

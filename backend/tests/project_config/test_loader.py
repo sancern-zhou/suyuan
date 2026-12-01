@@ -28,7 +28,7 @@ def test_default_project_loads_legacy_module():
         "ops",
     ]
     assert context.manifest.frontend.agent_platform_layout == "scenes"
-    assert context.manifest.backend.tools == []  # default 项目不声明项目级工具
+    assert context.manifest.backend.tools == []  # default 不声明项目专属工具
     assert context.manifest.backend.fetchers_enabled is True
     assert context.manifest.backend.mode_prompt_files == {}
     assert context.manifest.knowledge.collections == []
@@ -140,80 +140,6 @@ def test_jiangsu_fault_work_order_review_skill_is_project_scoped():
     assert "references/sop-02-env.md" in selection.content
 
 
-def test_xuchang_project_composes_shared_and_customer_modules():
-    context = load_project_context("xuchang", repo_root=REPO_ROOT)
-
-    assert context.enabled_modules == frozenset(
-        {
-            "core",
-            "legacy",
-            "satellite",
-            "xuchang-air-quality",
-            "xuchang-satellite",
-        }
-    )
-    assert context.manifest.frontend.brand_name == "许昌市AI应用智能体"
-    assert context.manifest.frontend.agent_modes == [
-        "assistant",
-        "query",
-        "knowledge",
-        "expert",
-        "report",
-    ]
-    assert context.manifest.frontend.agent_platform_layout == "scenes"
-    assert context.manifest.backend.tools == [
-        "get_gems_image",
-        "get_sentinel5p_image",
-        "analyze_xuchang_upwind_permit_sources",
-        "query_xuchang_emission_inventory",
-        "query_airdata_platform",
-        "airdata_calc_report_summary",
-        "xuchang_station_catalog",
-    ]
-    assert context.manifest.backend.agent_mode_tools["expert"][-1] == (
-        "view_skill"
-    )
-    assert context.manifest.backend.agent_mode_tools["report"][-1] == (
-        "view_skill"
-    )
-    assert context.manifest.backend.fetchers == [
-        "city_weather_history",
-        "nmc_observed_weather",
-        "nmc_weather_chart",
-        "xuchang_daily_attainment_forecast_fetcher",
-        "xuchang_annual_attainment_forecast_fetcher",
-        "xuchang_city_exceedance_fetcher",
-        "xuchang_henan_month_year_accumulate_fetcher",
-        "xuchang_nmc_hourly_forecast_fetcher",
-        "xuchang_weather_com_daily_forecast_fetcher",
-        "xuchang_air_quality_forecast_fetcher",
-        "xuchang_weather_situation_evidence_fetcher",
-        "xuchang_station_deviation_alert_fetcher",
-        "xuchang_station_daily_pollution_fetcher",
-        "xuchang_transport_analysis_fetcher",
-        "xuchang_zhongda_station_minute_fetcher",
-        "xuchang_zhongda_station_hour_fetcher",
-        "xuchang_zhongda_city_hour_fetcher",
-        "gems_xuchang_image_fetcher",
-    ]
-    # 广东数据源工具已收敛为项目专属（共享白名单不含、默认不注册），
-    # 许昌不再需要逐项禁用；仅保留非项目工具的显式禁用项。
-    assert context.manifest.backend.disabled_tools == [
-        "get_observed_meteorology",
-        "execute_tender_sql_query",
-        "zhiliao_tender_detail",
-        "browser",
-    ]
-    assert context.manifest.scheduled_tasks == [
-        "task_xuchang_station_deviation_alert",
-        "task_xuchang_station_daily_source_report",
-        "task_xuchang_station_daily_source_analysis_report",
-        "task_xuchang_weekly_weather_situation_report",
-        "task_xuchang_mee_cnemc_weekly_news",
-    ]
-    assert context.manifest.knowledge.collections == ["xuchang"]
-
-
 def test_default_project_does_not_enable_satellite_project_tools():
     context = load_project_context("default", repo_root=REPO_ROOT)
 
@@ -223,26 +149,6 @@ def test_default_project_does_not_enable_satellite_project_tools():
     assert not tools_module.is_project_tool_enabled(
         context, "satellite", "get_sentinel5p_image"
     )
-
-
-def test_xuchang_project_enables_only_declared_satellite_tools():
-    context = load_project_context("xuchang", repo_root=REPO_ROOT)
-
-    assert tools_module.is_project_tool_enabled(
-        context, "satellite", "get_gems_image"
-    )
-    assert tools_module.is_project_tool_enabled(
-        context, "satellite", "get_sentinel5p_image"
-    )
-    assert not tools_module.is_project_tool_enabled(
-        context, "satellite", "undeclared_satellite_tool"
-    )
-    # 项目专属工具不再依赖 disabled_tools 屏蔽：未声明即不注册。
-    assert not tools_module.is_project_tool_disabled(
-        context, "analyze_city_pollutant_rankings"
-    )
-    assert not tools_module.is_project_tool_disabled(context, "get_5min_data")
-    assert not tools_module.is_project_tool_enabled(context, "legacy", "get_5min_data")
 
 
 def test_unknown_module_fails_closed(tmp_path: Path):

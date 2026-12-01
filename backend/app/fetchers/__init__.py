@@ -18,9 +18,6 @@ from app.fetchers.weather.city_air_quality_forecast_fetcher import (
 )
 from app.fetchers.weather.nmc_observed_fetcher import NMCObservedWeatherFetcher
 from app.fetchers.weather.nmc_weather_chart_fetcher import NMCWeatherChartFetcher
-from app.fetchers.weather.open_meteo_air_quality_forecast_fetcher import (
-    OpenMeteoAirQualityForecastFetcher,
-)
 
 
 def create_scheduler() -> FetcherScheduler:

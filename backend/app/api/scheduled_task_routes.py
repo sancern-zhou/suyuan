@@ -439,7 +439,7 @@ def _accessible_task_ids(user: CurrentUser) -> set[str] | None:
 async def list_event_types(
     _: CurrentUser = Depends(require_current_user),
 ):
-    # 事件目录按部署项目过滤命名空间（如 xuchang.* 不再暴露给其他项目）。
+    # 事件目录按部署项目过滤命名空间（项目专属事件不暴露给其他项目）。
     return get_event_definitions(_project_manifest())
 
 
@@ -1012,22 +1012,11 @@ async def get_task_result_report(
         "Access-Control-Allow-Origin": "*",
     }
     if media_type == "text/html" and disposition == "inline":
-        if report_dir.name.startswith("xuchang_daily_review_"):
-            # Interactive AMap access is limited to the Xuchang daily report family.
-            headers["Content-Security-Policy"] = (
-                "default-src 'self'; img-src 'self' data: blob: https:; "
-                "style-src 'self' 'unsafe-inline' https:; "
-                "script-src 'self' 'unsafe-inline' 'unsafe-eval' "
-                "https://*.amap.com https://*.autonavi.com; "
-                "connect-src 'self' https:; font-src 'self' data: https:; "
-                "worker-src 'self' blob:; object-src 'none'; base-uri 'none'"
-            )
-        else:
-            headers["Content-Security-Policy"] = (
-                "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
-                "script-src 'self' 'unsafe-inline'; font-src 'self' data:; "
-                "object-src 'none'; base-uri 'none'"
-            )
+        headers["Content-Security-Policy"] = (
+            "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
+            "script-src 'self' 'unsafe-inline'; font-src 'self' data:; "
+            "object-src 'none'; base-uri 'none'"
+        )
     return FileResponse(
         path=target,
         media_type=media_type,

@@ -414,8 +414,6 @@ HTML_CSP_PROFILES = {
         "worker-src 'self' blob:; object-src 'none'; base-uri 'none'"
     ),
 }
-# 历史兼容：旧版日报生成器（xuchang 分支）不写 metadata，按文件名前缀识别。
-LEGACY_AMAP_REPORT_PREFIX = "xuchang_air_quality_daily_review_"
 
 
 def _html_content_security_policy(
@@ -423,8 +421,6 @@ def _html_content_security_policy(
 ) -> tuple[str, bool]:
     """Return (CSP header value, no_store) for an inline HTML document."""
     profile_name = str((resource.metadata or {}).get("csp_profile") or "").strip()
-    if not profile_name and filename.startswith(LEGACY_AMAP_REPORT_PREFIX):
-        profile_name = "amap"
     if profile_name not in HTML_CSP_PROFILES:
         # 未知档位一律回落最严档，避免 metadata 注入放宽策略。
         profile_name = "default"

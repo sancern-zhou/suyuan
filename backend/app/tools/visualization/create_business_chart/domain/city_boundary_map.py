@@ -1,8 +1,7 @@
 """Generic China city-level boundary choropleth renderer (chart_type: city_boundary_map).
 
 全国任意城市集合的行政区填色地图：按 adcode/城市名匹配全国边界资产，视野随数据
-自适应。与 henan_city_map（河南专用、手写坐标表）方法同源，但不依赖它——本模块
-自包含分级/配色常量，可在无河南模块的环境（如 main 分支）独立工作。
+自适应。本模块自包含分级/配色常量，不依赖任何项目专用地图实现。
 """
 
 from __future__ import annotations

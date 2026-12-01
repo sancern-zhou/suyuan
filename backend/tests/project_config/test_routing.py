@@ -18,32 +18,10 @@ def test_every_registered_router_has_a_migration_owner():
     from app.core.routing import ROUTER_REGISTRY
 
     assert ROUTER_REGISTRY
-    assert all(spec.owner in {"core", "legacy", "xuchang-air-quality"} for spec in ROUTER_REGISTRY)
+    assert all(spec.owner in {"core", "legacy"} for spec in ROUTER_REGISTRY)
     assert next(
         spec for spec in ROUTER_REGISTRY if spec.module == "app.api.project_config_routes"
     ).owner == "core"
-
-
-def test_default_project_excludes_xuchang_router():
-    from app.core.routing import ROUTER_REGISTRY
-
-    context = load_project_context("default")
-    selected = select_router_specs(ROUTER_REGISTRY, context.enabled_modules)
-
-    assert "app.api.xuchang_air_quality_routes" not in {
-        spec.module for spec in selected
-    }
-
-
-def test_xuchang_project_includes_xuchang_router():
-    from app.core.routing import ROUTER_REGISTRY
-
-    context = load_project_context("xuchang")
-    selected = select_router_specs(ROUTER_REGISTRY, context.enabled_modules)
-
-    assert "app.api.xuchang_air_quality_routes" in {
-        spec.module for spec in selected
-    }
 
 
 def test_jiangsu_project_includes_scheduled_task_routes():
@@ -60,6 +38,7 @@ def test_jiangsu_project_includes_scheduled_task_routes():
         "app.api.scheduled_task_routes",
         "app.api.scheduled_task_ws",
     }.issubset(spec.module for spec in selected)
+
 
 
 def test_map_data_router_remains_shared_after_project_dashboard_split():
