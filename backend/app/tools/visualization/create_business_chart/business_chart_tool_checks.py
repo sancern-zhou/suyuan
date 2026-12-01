@@ -60,7 +60,7 @@ def test_schema_stays_compact_and_points_to_progressive_references():
     assert set(properties["chart_type"]["enum"]) == {
         "aqi_calendar", "pollutant_calendar", "pollutant_wind_rose",
         "generic_pollutant_wind_rose", "wind_timeseries", "weather_timeseries",
-        "city_boundary_map", "henan_city_map",
+        "city_boundary_map",
     }
     assert "不是 ECharts option" in properties["data"]["description"]
     assert "file_path" in properties["data"]["description"]
@@ -82,7 +82,7 @@ def test_reference_paths_include_specialized_chart_type_documents():
     expected_keys = {
         "index", "pollutant_calendar", "generic_pollutant_wind_rose",
         "wind_timeseries", "weather_timeseries", "aqi_calendar", "pollutant_wind_rose",
-        "city_boundary_map", "henan_city_map",
+        "city_boundary_map",
     }
 
     assert set(paths) == expected_keys
@@ -96,7 +96,6 @@ def test_reference_paths_include_specialized_chart_type_documents():
     generic_wind_rose_text = resolve_agent_path(paths["generic_pollutant_wind_rose"]).read_text(encoding="utf-8")
     wind_timeseries_text = resolve_agent_path(paths["wind_timeseries"]).read_text(encoding="utf-8")
     weather_timeseries_text = resolve_agent_path(paths["weather_timeseries"]).read_text(encoding="utf-8")
-    henan_city_map_text = resolve_agent_path(paths["henan_city_map"]).read_text(encoding="utf-8")
     city_boundary_map_text = resolve_agent_path(paths["city_boundary_map"]).read_text(encoding="utf-8")
     index_text = resolve_agent_path(paths["index"]).read_text(encoding="utf-8")
     assert "aqi_calendar" in aqi_calendar_text
@@ -107,7 +106,6 @@ def test_reference_paths_include_specialized_chart_type_documents():
     assert "generic_pollutant_wind_rose" in generic_wind_rose_text
     assert "wind_timeseries" in wind_timeseries_text
     assert "meteorological_from" in wind_timeseries_text
-    assert "henan_city_map" in henan_city_map_text
     assert "city_boundary_map" in city_boundary_map_text
     assert "Supply at least one of `data` or `file_path`" in index_text
     assert "current session" in index_text
@@ -133,21 +131,6 @@ def test_renderer_selects_existing_chinese_font_file_when_available():
     assert Path(font_path).exists()
     if not fangzheng_path.exists() and gb_xbs_path.exists():
         assert font_path == str(gb_xbs_path)
-
-
-def test_henan_city_map_uses_new_standard_breakpoints_by_metric():
-    from app.tools.visualization.create_business_chart.domain.henan_city_map import (
-        LEVELS,
-        NEW_STANDARD_CONCENTRATION_BREAKS,
-        _metric_key,
-    )
-
-    assert LEVELS == (50, 100, 150, 200, 300)
-    assert NEW_STANDARD_CONCENTRATION_BREAKS["PM2_5"] == (35, 60, 115, 150, 250)
-    assert NEW_STANDARD_CONCENTRATION_BREAKS["PM10"] == (50, 120, 250, 350, 420)
-    assert NEW_STANDARD_CONCENTRATION_BREAKS["O3_8h"] == (100, 160, 215, 265, 800)
-    assert _metric_key("PM2.5") == "PM2_5"
-    assert _metric_key("O3_8H") == "O3_8h"
 
 
 @pytest.mark.asyncio

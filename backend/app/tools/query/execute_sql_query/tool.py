@@ -101,14 +101,7 @@ def _load_sql_tool_options(project_id: str | None) -> dict[str, Any]:
 
 # describe_table 结果中注入的表级口径注记：写明建表机制推导出的查询硬规则，
 # 让模型一次写对 SQL，不做防御性冗余查询（如对唯一索引表再去重）。
-TABLE_CALIBER_NOTES = {
-    "XuchangNmcHourlyWeatherForecast": (
-        "口径注记：本表 (station_id, forecast_time) 唯一（唯一索引 + MERGE upsert），"
-        "每个预报时刻只保留最新起报的一行，publish_time 即该行当前起报时点——"
-        "查询无需按 publish_time 去重，不要写 MAX(publish_time) 子查询或 JOIN；"
-        "远期时段 publish_time 停留在较早起报属正常（NMC 滚动翻新，近端新、远端旧）。"
-    ),
-}
+TABLE_CALIBER_NOTES: dict[str, str] = {}
 
 
 OPS_SQL_TABLES = [

@@ -22,15 +22,6 @@
         @select="$emit('select-agent', $event)"
         @select-task="handleTaskWorkspaceSelect"
       />
-      <component
-        :is="AirQualityForecastView"
-        v-else-if="workspace === 'forecast' && AirQualityForecastView"
-        class="forecast-workspace"
-        embedded
-      />
-      <div v-else-if="workspace === 'bigscreen' && BigScreenView" class="bigscreen-workspace">
-        <component :is="BigScreenView" embedded />
-      </div>
       <template v-else>
         <div class="conversation-workspace">
           <ChatArea
@@ -282,14 +273,6 @@ import FileManagerPanel from '@/components/FileManagerPanel.vue'
 import { useAuthStore } from '@/auth/authStore.js'
 import { isAdminUser } from '@/components/management/sessionHistoryAccess.js'
 import { browserResourceUrl } from '@/services/resourceUrls.js'
-
-const AirQualityForecastView = projectConfig.hasModule('xuchang-air-quality')
-  ? defineAsyncComponent(() => import('@/views/AirQualityForecastView.vue'))
-  : null
-
-const BigScreenView = projectConfig.hasModule('xuchang-air-quality')
-  ? defineAsyncComponent(() => import('@/views/xuchang/BigScreenView.vue'))
-  : null
 
 const auth = useAuthStore()
 const isAdmin = computed(() => isAdminUser(auth.user))

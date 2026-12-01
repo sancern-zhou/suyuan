@@ -3,8 +3,8 @@
 断言锚点 = 当前默认描述（基础文案 + AIR_QUALITY_SCHEMA_GUIDE）的真实内容：
 国控站小时/日长历史（dat_station_*）契约已从默认描述与白名单移除（归
 execute_crawler_sql_query / 项目配置层）。共享默认不内置任何项目地名与
-项目专属表；许昌的路由/白名单差异契约属 xuchang 分支自持 spec——其配置来自
-projects/xuchang/project.yaml 的 backend.tool_options.execute_sql_query。
+项目专属表；项目专属表目录与路由文案经 projects/<id>/project.yaml 的
+backend.tool_options.execute_sql_query 注入。
 """
 
 from app.tools.query.execute_sql_query.tool import ExecuteSQLQueryTool
@@ -39,7 +39,7 @@ def test_execute_sql_query_default_description_contract():
     assert "xuchang" not in description
 
     # 国控站小时/日长历史（dat_station_*）不进默认描述——长历史路由归
-    # execute_crawler_sql_query / 项目配置层，与 xuchang 分支契约方向一致。
+    # execute_crawler_sql_query / 项目配置层。
     assert "dat_station_hour" not in description
     assert "dat_station_day" not in description
 
