@@ -13,6 +13,8 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from access_policy_loader import load_access_policy, table_entry
+
 SYNC_DIR = Path(__file__).resolve().parent
 MAX_WORKERS = 6
 QC_PAT = re.compile(r"^qc_his_(task_status|run_log|air_data)_result_\d{4}$")
@@ -22,7 +24,9 @@ def target_tables() -> list[str]:
     cfg = json.loads((SYNC_DIR / "sync_config.json").read_text(encoding="utf-8"))
     tables = [t for t in cfg["tables"] if t.startswith("alarmlog_")]
     tables += [t for t in cfg["tables"] if QC_PAT.match(t)]
-    return sorted(tables)
+    policy = load_access_policy()
+    # Explicit source_only entries leave the family batch; missing entries fail.
+    return sorted(t for t in tables if table_entry(policy, t)["policy"] != "source_only")
 
 
 def run_one(table: str):

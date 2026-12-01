@@ -1,0 +1,1872 @@
+# Jiangsu table-level access policy: the only human-owned retention registry.
+# Every runtime table/shard, the door API table and every local dbt dataset is explicit.
+# source_only: source raw fact, no retained local consumer, source-direct query only.
+# hybrid: source-direct raw fact plus a retained local copy for models/automation.
+# local_derived/local_dimension: locally materialized mart/dimension or required input.
+# observation_history: alarm/environment/door/QC evidence history; never inferred from row count.
+# source_db/source_table/pk/time/sync evidence is compiled read-only from runtime config;
+# credentials, DSNs, servers, users, WHERE clauses and column payloads are never registered here.
+version: 1
+tables:
+  acs_door_records:
+    policy: observation_history
+    category: door_access_history
+    note: 门禁API历史与脱敏mart数据源；原始证件字段不进入ODS兜底，继续独立同步。
+  alarmlog_2026_3001a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3002a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3003a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3004a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3005a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3006a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3007a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3009a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3010a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3011a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3012a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3013a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3014a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3015a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3016a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3017a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3018a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3019a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3020a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3021a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3023a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3024a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3025a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3026a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3027a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3028a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3029a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3030a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3031a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3032a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3033a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3034a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3035a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3036a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3037a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3038a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3039a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3040a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3041a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3042a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3043a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3044a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3045a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3046a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3047a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3048a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3049a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3050a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3051a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3052a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3053a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3054a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3055a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3056a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3057a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3058a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3059a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3060a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3061a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3062a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3063a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3064a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3065a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3066a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3067a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3068a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3069a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3070a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3071a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3072a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3073a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3074a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3075a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3076a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3077a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3078a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3079a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3080a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3081a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3082a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3083a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3084a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3085a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3086a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3087a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3088a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3089a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3090a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3091a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3092a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3093a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3095a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3096a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3097a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3098a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3099a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3100a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3101a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3102a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3103a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alarmlog_2026_3104a:
+    policy: observation_history
+    category: station_alarm_shard
+    note: 站房/仪器告警年度分片；保留全窗口mart与本地自动告警/故障证据链，不得退役。
+    local_consumers:
+    - jiangsu_fetch_station_alarm_logs
+    - fault_diagnosis
+  alm_rule:
+    policy: local_dimension
+    category: shared_dimension_or_scd2
+    note: 统一维度、字典或SCD2/自动审核依赖输入；保留同步。
+  alm_summary:
+    policy: hybrid
+    category: source_fact_with_local_models
+    note: 原始事实可源库直查；本地副本仍供保留mart、统一口径或自动审核工具，继续同步。
+  bsd_city:
+    policy: local_dimension
+    category: shared_dimension_or_scd2
+    note: 统一维度、字典或SCD2/自动审核依赖输入；保留同步。
+    local_consumers:
+    - ops_audit_review
+  bsd_device:
+    policy: local_dimension
+    category: shared_dimension_or_scd2
+    note: 统一维度、字典或SCD2/自动审核依赖输入；保留同步。
+    local_consumers:
+    - ops_audit_review
+  bsd_devicetype:
+    policy: local_dimension
+    category: shared_dimension_or_scd2
+    note: 统一维度、字典或SCD2/自动审核依赖输入；保留同步。
+  bsd_maintenanceunit:
+    policy: local_dimension
+    category: shared_dimension_or_scd2
+    note: 统一维度、字典或SCD2/自动审核依赖输入；保留同步。
+    local_consumers:
+    - ops_audit_review
+  bsd_moniter_parameter:
+    policy: local_dimension
+    category: shared_dimension_or_scd2
+    note: 统一维度、字典或SCD2/自动审核依赖输入；保留同步。
+  bsd_region:
+    policy: local_dimension
+    category: shared_dimension_or_scd2
+    note: 统一维度、字典或SCD2/自动审核依赖输入；保留同步。
+  bsd_station:
+    policy: local_dimension
+    category: shared_dimension_or_scd2
+    note: 统一维度、字典或SCD2/自动审核依赖输入；保留同步。
+    local_consumers:
+    - ops_audit_review
+  bsd_supply:
+    policy: source_only
+    category: source_fact
+    note: 质控耗材原始台账；无保留模型、SCD2或自动工具依赖，原始事实改由源库直查。
+  bsd_usergroup:
+    policy: local_dimension
+    category: shared_dimension_or_scd2
+    note: 统一维度、字典或SCD2/自动审核依赖输入；保留同步。
+  bsd_usergroup_station:
+    policy: local_dimension
+    category: shared_dimension_or_scd2
+    note: 统一维度、字典或SCD2/自动审核依赖输入；保留同步。
+  bsd_usergroup_station_devicetype:
+    policy: local_dimension
+    category: shared_dimension_or_scd2
+    note: 统一维度、字典或SCD2/自动审核依赖输入；保留同步。
+  bsd_usergroup_user:
+    policy: local_dimension
+    category: shared_dimension_or_scd2
+    note: 统一维度、字典或SCD2/自动审核依赖输入；保留同步。
+  dev_scrap:
+    policy: hybrid
+    category: source_fact_with_local_models
+    note: 原始事实可源库直查；本地副本仍供保留mart、统一口径或自动审核工具，继续同步。
+  integrated_h_2026_3001a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3002a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3003a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3004a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3005a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3006a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3007a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3009a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3010a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3011a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3012a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3013a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3014a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3015a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3016a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3017a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3018a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3019a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3020a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3021a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3023a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3024a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3025a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3026a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3027a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3028a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3029a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3030a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3031a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3032a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3033a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3034a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3035a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3036a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3037a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3038a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3039a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3040a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3041a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3042a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3043a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3044a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3045a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3046a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3047a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3048a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3049a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3050a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3051a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3052a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3053a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3054a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3055a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3056a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3057a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3058a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3059a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3060a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3061a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3062a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3063a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3064a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3065a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3066a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3067a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3068a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3069a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3070a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3071a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3073a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3074a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3075a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3076a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3077a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3078a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3079a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3080a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3081a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3082a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3083a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3084a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3085a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3086a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3087a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3088a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3089a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3090a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3091a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3092a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3093a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3095a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3096a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3097a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3098a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3099a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3100a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3101a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3102a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3103a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  integrated_h_2026_3104a:
+    policy: observation_history
+    category: station_environment_shard
+    note: 站房动环小时年度分片；保留本地证据历史与小时/每日同步，不得退役。
+    local_consumers:
+    - smart_event_evidence
+    - fault_diagnosis
+  log_device:
+    policy: hybrid
+    category: source_fact_with_local_models
+    note: 原始事实可源库直查；本地副本仍供保留mart、统一口径或自动审核工具，继续同步。
+  mot_alarm:
+    policy: hybrid
+    category: source_fact_with_local_models
+    note: 平台内部告警原始事实可源库直查；本地告警证据副本继续同步，不进入分片自由SQL。
+  mtc_blackout:
+    policy: hybrid
+    category: source_fact_with_local_models
+    note: 原始事实可源库直查；本地副本仍供保留mart、统一口径或自动审核工具，继续同步。
+  mtc_dataentry:
+    policy: source_only
+    category: source_fact
+    note: 数据补录主表原始事实；无本地派生依赖，改由源库直查。
+  mtc_dataentry_data:
+    policy: source_only
+    category: source_fact
+    note: 数据补录明细原始事实；无本地派生依赖，改由源库直查。
+  mtc_fault:
+    policy: source_only
+    category: source_fact
+    note: 故障处置扩展原始事实；保留mart不读取本表，改由源库直查。
+  mtc_faultcontent:
+    policy: local_dimension
+    category: shared_dimension_or_scd2
+    note: 统一维度、字典或SCD2/自动审核依赖输入；保留同步。
+  mtc_faultcontentitem:
+    policy: local_dimension
+    category: shared_dimension_or_scd2
+    note: 统一维度、字典或SCD2/自动审核依赖输入；保留同步。
+  mtc_taskitem:
+    policy: hybrid
+    category: source_fact_with_local_models
+    note: 原始事实可源库直查；本地副本仍供保留mart、统一口径或自动审核工具，继续同步。
+    local_consumers:
+    - ops_audit_review
+  mtc_working_order:
+    policy: hybrid
+    category: source_fact_with_local_models
+    note: 原始事实可源库直查；本地副本仍供保留mart、统一口径或自动审核工具，继续同步。
+    local_consumers:
+    - ops_audit_review
+  mtc_working_order_detail:
+    policy: hybrid
+    category: source_fact_with_local_models
+    note: 原始事实可源库直查；本地副本仍供保留mart、统一口径或自动审核工具，继续同步。
+    local_consumers:
+    - ops_audit_review
+  opa_kq_attendance:
+    policy: hybrid
+    category: source_fact_with_local_models
+    note: 原始事实可源库直查；本地副本仍供保留mart、统一口径或自动审核工具，继续同步。
+  opa_performance_qaqc:
+    policy: hybrid
+    category: source_fact_with_local_models
+    note: 原始事实可源库直查；本地副本仍供保留mart、统一口径或自动审核工具，继续同步。
+  opa_performance_tworate:
+    policy: hybrid
+    category: source_fact_with_local_models
+    note: 原始事实可源库直查；本地副本仍供保留mart、统一口径或自动审核工具，继续同步。
+  opa_qcqa_deduction:
+    policy: source_only
+    category: source_fact
+    note: 质控扣分明细原始事实；无本地派生/SCD2依赖，改由源库直查。
+  opa_user_info:
+    policy: local_dimension
+    category: shared_dimension_or_scd2
+    note: 统一维度、字典或SCD2/自动审核依赖输入；保留同步。
+  pw_task:
+    policy: hybrid
+    category: source_fact_with_local_models
+    note: 巡检任务定义可源库直查当前值；本地副本仍供巡检mart与SCD2，继续同步。
+  pw_taskitem:
+    policy: hybrid
+    category: source_fact_with_local_models
+    note: 原始事实可源库直查；本地副本仍供保留mart、统一口径或自动审核工具，继续同步。
+  qa_standardmaterialstorage:
+    policy: hybrid
+    category: source_fact_with_local_models
+    note: 标准物质台账可源库直查当前值；本地副本继续保留SCD2变更留痕。
+  qc_arrangeresult:
+    policy: hybrid
+    category: source_fact_with_local_models
+    note: 原始事实可源库直查；本地副本仍供保留mart、统一口径或自动审核工具，继续同步。
+  qc_backorderarrangelog:
+    policy: hybrid
+    category: source_fact_with_local_models
+    note: 原始事实可源库直查；本地副本仍供保留mart、统一口径或自动审核工具，继续同步。
+  qc_his_air_data_result_2026:
+    policy: hybrid
+    category: source_fact_with_local_models
+    note: 年度质控监测序列原始事实可源库直查；本地自动工具直接读ODS，继续同步。
+    local_consumers:
+    - jiangsu_fetch_qc_monitoring_curve
+  qc_his_result_2026:
+    policy: hybrid
+    category: source_fact_with_local_models
+    note: 年度质控执行原始事实可源库直查；本地副本仍供mart及故障诊断，继续同步。
+    local_consumers:
+    - fault_diagnosis
+  qc_his_run_log_result_2026:
+    policy: hybrid
+    category: source_fact_with_local_models
+    note: 年度质控运行日志原始事实可源库直查；本地自动工具直接读ODS，继续同步。
+    local_consumers:
+    - jiangsu_fetch_qc_run_logs
+  qc_his_task_status_result_2026:
+    policy: hybrid
+    category: source_fact_with_local_models
+    note: 年度质控状态原始事实可源库直查；本地自动工具直接读ODS，继续同步。
+    local_consumers:
+    - jiangsu_fetch_qc_task_status
+  qc_historymonthresultoverview:
+    policy: source_only
+    category: source_fact
+    note: 平台质控月度概览原始汇总；非本地派生且无保留模型依赖，改由源库直查。
+  qc_task:
+    policy: hybrid
+    category: source_fact_with_local_models
+    note: 质控任务定义可源库直查当前值；本地副本仍供SCD2与本地契约，继续同步。
+  rf_common:
+    policy: hybrid
+    category: source_fact_with_local_models
+    note: 原始事实可源库直查；本地副本仍供保留mart、统一口径或自动审核工具，继续同步。
+    local_consumers:
+    - ops_audit_review
+  rf_ruleitem:
+    policy: hybrid
+    category: source_fact_with_local_models
+    note: 规则项当前值供源库直查及固定审核源查询；本地副本继续保留SCD2与既有契约。
+    local_consumers:
+    - ops_audit_review
+  wfl_workflow:
+    policy: local_dimension
+    category: shared_dimension_or_scd2
+    note: 统一维度、字典或SCD2/自动审核依赖输入；保留同步。
+  wfl_workflowtask:
+    policy: hybrid
+    category: source_fact_with_local_models
+    note: 工作流节点当前值供源库直查及固定审核源查询；本地副本继续保留SCD2与既有契约。
+    local_consumers:
+    - ops_audit_review
+  wo_commonfile:
+    policy: hybrid
+    category: source_fact_with_local_models
+    note: 原始事实可源库直查；本地副本仍供保留mart、统一口径或自动审核工具，继续同步。
+    local_consumers:
+    - ops_audit_review
+  dim_device:
+    policy: local_dimension
+    category: local_dbt_dataset
+    note: 保留本地统一维度、派生口径、Cube/Agent契约与自动刷新；本任务不删除mart或Cube。
+    business_keys:
+    - device_code
+    time_fields:
+    - purchase_date
+    - use_date
+    - synced_at
+  dim_device_parameter:
+    policy: local_dimension
+    category: local_dbt_dataset
+    note: 保留本地统一维度、派生口径、Cube/Agent契约与自动刷新；本任务不删除mart或Cube。
+    business_keys:
+    - devicemodel_id
+    - parameterid
+    time_fields:
+    - synced_at
+  dim_person:
+    policy: local_dimension
+    category: local_dbt_dataset
+    note: 保留本地统一维度、派生口径、Cube/Agent契约与自动刷新；本任务不删除mart或Cube。
+    business_keys:
+    - user_id
+    time_fields:
+    - create_time
+    - update_time
+    - synced_at
+  dim_station:
+    policy: local_dimension
+    category: local_dbt_dataset
+    note: 保留本地统一维度、派生口径、Cube/Agent契约与自动刷新；本任务不删除mart或Cube。
+    business_keys:
+    - station_code
+    time_fields:
+    - updatetime
+    - synced_at
+  mart_alarm_event_analysis:
+    policy: local_derived
+    category: local_dbt_dataset
+    note: 保留本地统一维度、派生口径、Cube/Agent契约与自动刷新；本任务不删除mart或Cube。
+    business_keys:
+    - id
+    time_fields:
+    - alarm_time
+    - handle_time
+    - remove_time
+    - refreshed_at
+  mart_blackout_analysis:
+    policy: local_derived
+    category: local_dbt_dataset
+    note: 保留本地统一维度、派生口径、Cube/Agent契约与自动刷新；本任务不删除mart或Cube。
+    business_keys:
+    - id
+    time_fields:
+    - start_time
+    - end_time
+    - synced_at
+  mart_device_lifecycle_analysis:
+    policy: local_derived
+    category: local_dbt_dataset
+    note: 保留本地统一维度、派生口径、Cube/Agent契约与自动刷新；本任务不删除mart或Cube。
+    business_keys:
+    - event_id
+    time_fields:
+    - event_time
+    - synced_at
+  mart_inspection_analysis:
+    policy: local_derived
+    category: local_dbt_dataset
+    note: 保留本地统一维度、派生口径、Cube/Agent契约与自动刷新；本任务不删除mart或Cube。
+    business_keys:
+    - id
+    time_fields:
+    - task_date
+    - create_time
+    - finish_time
+    - plan_start_date
+    - plan_end_date
+    - synced_at
+  mart_performance_analysis:
+    policy: local_derived
+    category: local_dbt_dataset
+    note: 保留本地统一维度、派生口径、Cube/Agent契约与自动刷新；本任务不删除mart或Cube。
+    business_keys:
+    - station_code
+    - perf_month
+    time_fields:
+    - perf_month
+    - synced_at
+  mart_qc_air_data_result:
+    policy: local_derived
+    category: local_dbt_dataset
+    note: 保留本地统一维度、派生口径、Cube/Agent契约与自动刷新；本任务不删除mart或Cube。
+    business_keys:
+    - id
+    time_fields:
+    - timepoint
+    - createtime
+    - synced_at
+  mart_qc_arrangement_analysis:
+    policy: local_derived
+    category: local_dbt_dataset
+    note: 保留本地统一维度、派生口径、Cube/Agent契约与自动刷新；本任务不删除mart或Cube。
+    business_keys:
+    - id
+    time_fields:
+    - planned_time
+    - result_time
+    - synced_at
+  mart_qc_backorder_analysis:
+    policy: local_derived
+    category: local_dbt_dataset
+    note: 保留本地统一维度、派生口径、Cube/Agent契约与自动刷新；本任务不删除mart或Cube。
+    business_keys:
+    - id
+    time_fields:
+    - start_time
+    - end_time
+    - created_at
+    - synced_at
+  mart_qc_execution_analysis:
+    policy: local_derived
+    category: local_dbt_dataset
+    note: 保留本地统一维度、派生口径、Cube/Agent契约与自动刷新；本任务不删除mart或Cube。
+    business_keys:
+    - id
+    time_fields:
+    - qc_date
+    - start_time
+    - end_time
+    - synced_at
+  mart_qc_run_log_result:
+    policy: local_derived
+    category: local_dbt_dataset
+    note: 保留本地统一维度、派生口径、Cube/Agent契约与自动刷新；本任务不删除mart或Cube。
+    business_keys:
+    - id
+    time_fields:
+    - sstart
+    - rstart
+    - record_time
+    - createtime
+    - synced_at
+  mart_qc_task_status_result:
+    policy: local_derived
+    category: local_dbt_dataset
+    note: 保留本地统一维度、派生口径、Cube/Agent契约与自动刷新；本任务不删除mart或Cube。
+    business_keys:
+    - rid
+    time_fields:
+    - sstart
+    - rstart
+    - createtime
+    - synced_at
+  mart_routine_order_analysis:
+    policy: local_derived
+    category: local_dbt_dataset
+    note: 保留本地统一维度、派生口径、Cube/Agent契约与自动刷新；本任务不删除mart或Cube。
+    business_keys:
+    - id
+    time_fields:
+    - create_time
+    - finish_time
+    - plan_finish_time
+    - refreshed_at
+  mart_station_alarm_log:
+    policy: local_derived
+    category: local_dbt_dataset
+    note: 保留本地统一维度、派生口径、Cube/Agent契约与自动刷新；本任务不删除mart或Cube。
+    business_keys:
+    - station_code
+    - id
+    time_fields:
+    - alarm_time
+    - last_detect_time
+    - resume_time
+    - synced_at
+  mart_station_daily_profile:
+    policy: local_derived
+    category: local_dbt_dataset
+    note: 保留本地统一维度、派生口径、Cube/Agent契约与自动刷新；本任务不删除mart或Cube。
+    business_keys:
+    - station_code
+    - profile_date
+    time_fields:
+    - profile_date
+    - refreshed_at
+  mart_station_device_health:
+    policy: local_derived
+    category: local_dbt_dataset
+    note: 保留本地统一维度、派生口径、Cube/Agent契约与自动刷新；本任务不删除mart或Cube。
+    business_keys:
+    - station_code
+    time_fields:
+    - last_alarm_time
+    - last_work_order_time
+    - refreshed_at
+  mart_station_door_access:
+    policy: local_derived
+    category: local_dbt_dataset
+    note: 保留本地统一维度、派生口径、Cube/Agent契约与自动刷新；本任务不删除mart或Cube。
+    business_keys:
+    - event_id
+    time_fields:
+    - event_time
+    - receive_time
+    - synced_at
+  mart_station_env_power:
+    policy: local_derived
+    category: local_dbt_dataset
+    note: 保留本地统一维度、派生口径、Cube/Agent契约与自动刷新；本任务不删除mart或Cube。
+    business_keys:
+    - station_code
+    - timepoint
+    - pollutant_code
+    time_fields:
+    - timepoint
+    - synced_at
+  mart_work_order_analysis:
+    policy: local_derived
+    category: local_dbt_dataset
+    note: 保留本地统一维度、派生口径、Cube/Agent契约与自动刷新；本任务不删除mart或Cube。
+    business_keys:
+    - id
+    time_fields:
+    - create_time
+    - dispatch_time
+    - arrival_time
+    - finish_time
+    - plan_finish_time
+    - refreshed_at

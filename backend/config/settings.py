@@ -1245,6 +1245,24 @@ class Settings(BaseSettings):
         default="yes",
         description="Trust server cert without validation; set no after installing a CA-signed cert",
     )
+    sqlserver_query_timeout_seconds: int = Field(
+        default=30,
+        ge=1,
+        le=300,
+        description="pyodbc statement/query timeout in seconds (separate from login timeout)",
+    )
+    sqlserver_query_max_concurrency: int = Field(
+        default=4,
+        ge=1,
+        le=64,
+        description="Maximum concurrent SQL queries per source database within each process",
+    )
+    sqlserver_query_acquire_timeout_seconds: float = Field(
+        default=5.0,
+        gt=0,
+        le=300,
+        description="Maximum seconds to wait for a per-source query slot before returning overload",
+    )
 
     # 遗留配置（LEGACY，待清理）：以下 crawler_mysql_* / bigdata_sqlserver_* /
     # ops_sqlserver_* 三段原服务于已删除的 execute_crawler_sql_query /

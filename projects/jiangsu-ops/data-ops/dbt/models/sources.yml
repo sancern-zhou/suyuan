@@ -128,8 +128,6 @@ sources:
       warn_after:
         count: 24
         period: hour
-  - name: bsd_supply
-    description: 质控耗材台账(每日全量; 滤膜/硅胶/纸带, 挂站点; 数量与工单字段源库大面积为空)
   - name: bsd_usergroup
   - name: bsd_usergroup_station
   - name: bsd_usergroup_station_devicetype
@@ -242,9 +240,6 @@ sources:
   - name: mot_alarm
   - name: mtc_blackout
     description: 停电报备单(每日全量)
-  - name: mtc_dataentry
-  - name: mtc_dataentry_data
-  - name: mtc_fault
   - name: mtc_faultcontent
   - name: mtc_faultcontentitem
   - name: mtc_taskitem
@@ -268,7 +263,6 @@ sources:
     description: 月度三项评分(每日全量)
   - name: opa_performance_tworate
     description: 月度两率考核(每日全量)
-  - name: opa_qcqa_deduction
   - name: opa_user_info
   - name: pw_task
     description: 巡检任务定义(每日全量)
@@ -288,7 +282,6 @@ sources:
   - name: qc_his_result_2026
   - name: qc_his_run_log_result_2026
   - name: qc_his_task_status_result_2026
-  - name: qc_historymonthresultoverview
   - name: qc_task
   - name: rf_common
     description: 非故障工单表单体 rFCommon 矩阵(5分钟增量, ops_audit 取数源)

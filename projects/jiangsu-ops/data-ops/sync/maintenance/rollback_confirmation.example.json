@@ -1,0 +1,54 @@
+{
+  "operation": "source_only_rollback",
+  "policy_revision": "<copy-current-generated-policy_revision>",
+  "window_id": "change_me",
+  "approved_by": "<named-approver>",
+  "expires_at": "2099-01-01T00:00:00Z",
+  "target_policy": "hybrid",
+  "atomic_switch": true,
+  "preserve_audit_dq": true,
+  "tables": [
+    {
+      "name": "bsd_supply",
+      "time_field": "createdate",
+      "window_start": "2026-06-01T00:00:00",
+      "window_end": "<explicit-maintenance-cutoff>",
+      "approved_source_deletions": []
+    },
+    {
+      "name": "mtc_dataentry",
+      "time_field": "starttime",
+      "window_start": "2026-06-01T00:00:00",
+      "window_end": "<explicit-maintenance-cutoff>",
+      "approved_source_deletions": []
+    },
+    {
+      "name": "mtc_dataentry_data",
+      "time_field": "timepoint",
+      "window_start": "2026-06-01T00:00:00",
+      "window_end": "<explicit-maintenance-cutoff>",
+      "approved_source_deletions": []
+    },
+    {
+      "name": "mtc_fault",
+      "time_field": "changetime",
+      "window_start": "2026-06-01T00:00:00",
+      "window_end": "<explicit-maintenance-cutoff>",
+      "approved_source_deletions": []
+    },
+    {
+      "name": "opa_qcqa_deduction",
+      "time_field": "timepoint",
+      "window_start": "2026-06-01T00:00:00",
+      "window_end": "<explicit-maintenance-cutoff>",
+      "approved_source_deletions": []
+    },
+    {
+      "name": "qc_historymonthresultoverview",
+      "time_field": "createtime",
+      "window_start": "2026-06-01T00:00:00",
+      "window_end": "<explicit-maintenance-cutoff>",
+      "approved_source_deletions": []
+    }
+  ]
+}

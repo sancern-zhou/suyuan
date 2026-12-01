@@ -5,8 +5,11 @@
 ```
 data-ops/
 ├── sync/    ODS 同步层 — 源 SQL Server → 本机 PostgreSQL jiangsu_ods（sync_table.py 引擎）
-│              datasets/*.yaml 是查询契约唯一人工维护源（gen_tool_contract.py 生成后端工具 contract.txt）
-├── dbt/     mart 加工层 — jiangsu_ods → jiangsu_mart（19 个模型 / 21 字典 SCD2 快照 / schema 数据测试）
+│              datasets/*.yaml 是本地 mart/dim 查询契约；datasets/_source_table_registry.yaml
+│              是表级访问/保留策略唯一人工事实源，gen_access_policy.py 编译 generated/access_policy.json
+│              source_only/hybrid 原始事实走 execute_ops_sql_query；hybrid 本地副本仍供保留模型/自动工具
+│              maintenance/source_only_maintenance.py 默认 dry-run，物理清理/有界原子回滚需显式确认文件
+├── dbt/     mart 加工层 — jiangsu_ods → jiangsu_mart（22 个本地数据集 / 21 字典 SCD2 快照 / schema 数据测试）
 │              sync-all = tag:frequent；sync-daily = snapshot + tag:daily
 └── cube/    语义层 — Cube Core 0.35.x，口径唯一定义在 schema/*.js，REST 127.0.0.1:4610
 ```

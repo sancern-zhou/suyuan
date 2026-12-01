@@ -27,7 +27,7 @@ def test_jiangsu_ops_mode_uses_jiangsu_fault_work_order_query_only():
     assert "ops_audit_fetch_dataset" not in tools
     assert "ops_audit_run_rules" not in tools
     assert "ops_audit_inspect" not in tools
-    assert "execute_ops_sql_query" not in tools
+    assert "execute_ops_sql_query" in tools
     assert "query_gd_suncere_station_hour_new" not in tools
     assert "query_gd_suncere_station_day_new" not in tools
     assert context.manifest.backend.mode_prompt_files["ops"] == (
@@ -60,3 +60,15 @@ def test_jiangsu_ops_registers_fault_work_order_list_and_detail_tools():
 
     assert "jiangsu_fetch_fault_work_orders" in registered
     assert "jiangsu_fetch_fault_work_order_detail" in registered
+
+
+def test_jiangsu_source_sql_tool_registers_once_when_configured(monkeypatch):
+    monkeypatch.setenv("OPS_SQLSERVER_HOST", "127.0.0.1")
+    monkeypatch.setenv("OPS_SQLSERVER_DATABASE", "opa_product_data")
+    monkeypatch.setenv("OPS_SQLSERVER_USER", "test_reader")
+    monkeypatch.setenv("OPS_SQLSERVER_PASSWORD", "test-password")
+    context = load_project_context("jiangsu-ops")
+
+    registered = create_global_tool_registry(context=context).list_tools()
+
+    assert registered.count("execute_ops_sql_query") == 1

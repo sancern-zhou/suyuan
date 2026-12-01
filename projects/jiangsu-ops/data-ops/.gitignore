@@ -26,3 +26,6 @@ sync/__pycache__/
 !sync/extract_*.py
 !sync/find_*.py
 
+# 访问策略与兜底/授权生成物必须进 git（根规则忽略 *.txt）
+!sync/generated/*.txt
+

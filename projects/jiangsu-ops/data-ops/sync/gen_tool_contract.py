@@ -54,8 +54,10 @@ TABLE_ORDER = [
 ]
 
 HEADER = (
-    "\n\n【江苏运维主题数据集契约（PostgreSQL，仅下列{n}张表）】\n"
-    "数据自2026-06-01起；不支持同比/年度；实时状态请走平台API工具，不在本数据集。\n"
+    "\n\n【江苏运维主题数据集契约（PostgreSQL，仅下列{n}张本地派生表）】\n"
+    "本地派生指标与统一维度使用本契约；源库原始事实、当前值点查及本地副本未覆盖字段"
+    "使用 execute_ops_sql_query 的源库白名单。各表时间窗口、数据截至与刷新SLA以表级"
+    "说明和返回元数据为准，不设全局统一起点；专用告警/动环/门禁/质控工具仍按各自契约使用。\n"
     "生成SQL前先读契约，直接生成SQL，不要先describe_table；仅当契约未列字段时才describe_table。\n"
     "带 * 的是低频表，只给用途不给字段，用之前先 describe_table 取列结构。"
 )
@@ -102,7 +104,7 @@ def load_yaml(path):
 def build_contract():
     docs = {}
     for fn in os.listdir(YAML_DIR):
-        if fn.endswith(".yaml"):
+        if fn.endswith(".yaml") and not fn.startswith("_"):
             docs[fn[:-5]] = load_yaml(os.path.join(YAML_DIR, fn))
     order = [t for t in TABLE_ORDER if t in docs]
     extra = sorted(set(docs) - set(order))

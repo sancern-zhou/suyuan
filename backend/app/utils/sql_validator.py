@@ -121,20 +121,25 @@ class SQLValidator:
             if re.search(pattern, sql_upper):
                 return False, f"包含危险关键词: {keyword}"
 
-        # 检查3：SQL注入模式
+        # 检查3：SELECT INTO 会在源库创建并写入新表，不能按普通SELECT放行。
+        # 只检查SQL代码区域，避免字符串字面量、引用标识符及 into_value 等列名误报。
+        if re.search(r'\bINTO\b', self._mask_quoted_regions(sql), re.IGNORECASE):
+            return False, "不允许SELECT INTO写入操作"
+
+        # 检查4：SQL注入模式
         if '--' in sql or '/*' in sql:
             return False, "不能包含SQL注释"
 
-        # 检查4：多条语句
+        # 检查5：多条语句
         if ';' in sql.rstrip(';').rstrip():
             return False, "不能执行多条SQL语句"
 
-        # 检查5：验证表名
+        # 检查6：验证表名
         table_check_result = self._validate_table_names(sql)
         if not table_check_result[0]:
             return table_check_result
 
-        # 检查6：验证LIMIT
+        # 检查7：验证LIMIT
         limit_check_result = self._validate_limit(sql)
         if not limit_check_result[0]:
             return limit_check_result
@@ -164,6 +169,39 @@ class SQLValidator:
         if fence_match:
             return fence_match.group(1).strip()
         return sql
+
+    @staticmethod
+    def _mask_quoted_regions(sql: str) -> str:
+        """用空格遮蔽字符串和引用标识符，保留换行及其余SQL代码位置。"""
+        masked = list(sql)
+        index = 0
+        length = len(sql)
+
+        while index < length:
+            char = sql[index]
+            if char not in ("'", '"', '['):
+                index += 1
+                continue
+
+            closing_char = ']' if char == '[' else char
+            region_start = index
+            index += 1
+            while index < length:
+                if sql[index] != closing_char:
+                    index += 1
+                    continue
+                # SQL字符串/标识符通过双写结束符表示一个字面字符。
+                if index + 1 < length and sql[index + 1] == closing_char:
+                    index += 2
+                    continue
+                index += 1
+                break
+
+            for position in range(region_start, index):
+                if masked[position] not in ('\r', '\n'):
+                    masked[position] = ' '
+
+        return ''.join(masked)
 
     def _strip_single_outer_parentheses(self, sql: str) -> str:
         """如果整段SQL只被一层外部括号包裹，则去掉这一层。"""

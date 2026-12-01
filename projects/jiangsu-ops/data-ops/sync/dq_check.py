@@ -7,20 +7,30 @@ Checks:
   4. unique keys     - dedup-sensitive tables must have no duplicate keys
   5. generated-artifact drift - contract.txt 与 dbt sources/schema/snapshots
      必须与 datasets/*.yaml 一致（gen_tool_contract.py / gen_dbt_artifacts.py --check）
-  6. ODS fallback coverage - 同步进 ODS 但无 mart/dim 覆盖的表必须落在
-     ods_contract.txt 且 agent_reader 已授权（gen_ods_fallback_contract.py --check）
+  6. ODS fallback coverage - 保留本地同步且需原始行暴露的表必须落在
+     ods_fallback_contract.txt 且 agent_reader 已授权；source_only/hybrid 另核源直查路由
+  7. access policy - 注册表/生成物/CMD/dbt 不得漂移；新表缺登记或 source_only 残留即 FAIL
+  8. retained dependencies - 保留同步 ODS 与本地 mart 对象不得缺失；历史 source_only 水位不参与新鲜度
 
 Results appended to jiangsu_sync.dq_results; exit 1 if any check fails so the
-scheduled task log shows it clearly.
+scheduled task log shows it clearly.  Use --static for generator/policy checks
+without connecting to or writing any database.
 """
 from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import json
 import os
 import sys
 
 import asyncpg
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from access_policy_loader import (  # noqa: E402
+    SOURCE_QUERY_POLICIES,
+    load_access_policy,
+)
 
 FRESHNESS_SLA_MIN = {
     # table: (sla_minutes, refresh_ts_column)
@@ -94,18 +104,20 @@ UNIQUE_CHECKS = {
 }
 
 
-async def _run_generator_check(script_name: str):
+async def _run_generator_check(script_name: str, extra_args=None, required: bool = False):
     """Run a sync/*.py --check drift detector; return (status, detail).
 
-    脚本未部署到运行时副本时 SKIP(不阻塞, 等下一次 deploy-to-runtime)。
+    Legacy generators may SKIP when an old runtime lacks them.  Access-policy
+    checks pass required=True: a missing guard is a failure, never a skip.
     """
     script = os.path.join(os.path.dirname(os.path.abspath(__file__)), script_name)
     if not os.path.exists(script):
-        return "SKIP", f"{script_name} not deployed to runtime sync dir; skip"
+        status = "FAIL" if required else "SKIP"
+        return status, f"{script_name} not deployed to runtime sync dir"
     try:
         proc = await asyncio.wait_for(
             asyncio.create_subprocess_exec(
-                sys.executable, script, "--check",
+                sys.executable, script, "--check", *(extra_args or []),
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
             ),
             timeout=60,
@@ -131,12 +143,92 @@ async def check_dbt_artifacts(pg, results):
     await record(pg, results, "dbt_artifacts", "schema.yml", status, detail)
 
 
-async def check_ods_fallback(pg, results):
-    """ODS 兜底通道: 生成物防漂移 + agent_reader 授权完整性。
+async def check_access_policy(pg, results):
+    """Fail-closed policy drift, scheduling and source-route checks."""
+    status, detail = await _run_generator_check("gen_access_policy.py", required=True)
+    await record(pg, results, "contract", "access_policy", status, detail)
+    status, detail = await _run_generator_check("gen_source_readonly_grant.py", required=True)
+    await record(pg, results, "contract", "source_readonly_grant", status, detail)
+    try:
+        policy = load_access_policy()
+        tables = policy["tables"]
+        source_only = set(policy.get("source_only") or [])
+        direct = set(policy.get("source_query_whitelist") or [])
+        expected_direct = {
+            name for name, entry in tables.items()
+            if entry["policy"] in SOURCE_QUERY_POLICIES
+        }
+        errors = []
+        if direct != expected_direct:
+            errors.append("source_query_whitelist does not match source_only+hybrid")
+        for batch, members in (policy.get("sync_batch_now") or {}).items():
+            bad = sorted(source_only & {name.lower() for name in members})
+            if bad:
+                errors.append(f"{batch} still has source_only: {','.join(bad)}")
+        for name in policy.get("kept_sync") or []:
+            if not tables[name].get("sync_batches"):
+                errors.append(f"retained sync has no batch: {name}")
+        for name in sorted(expected_direct):
+            entry = tables[name]
+            if not entry.get("source_db") or not entry.get("source_table"):
+                errors.append(f"source-direct metadata missing: {name}")
+        shard_direct = sorted(
+            name for name in direct
+            if name.startswith(("alarmlog_", "integrated_h_"))
+        )
+        if shard_direct:
+            errors.append("shards entered free source SQL: " + ",".join(shard_direct))
+        if errors:
+            await record(pg, results, "contract", "access_policy_routes", "FAIL", "; ".join(errors))
+        else:
+            counts = policy.get("counts") or {}
+            await record(
+                pg, results, "contract", "access_policy_routes", "OK",
+                f"tables={len(tables)} kept_sync={len(policy.get('kept_sync') or [])} "
+                f"source_only={len(source_only)} source_direct={len(direct)} "
+                f"observation_history={counts.get('observation_history', 0)}",
+            )
+    except (Exception, SystemExit) as exc:
+        await record(pg, results, "contract", "access_policy_routes", "FAIL", str(exc))
 
-    不变式: 同步进 jiangsu_ods 的表不得出现"Agent 查不到"——没被 mart/dim 契约
-    覆盖的表必须落在 ods_contract.txt 里, 且 agent_reader 有 SELECT 权限。
-    """
+
+async def check_retained_sync_dependencies(pg, results):
+    """Every retained ODS input and every contracted local mart must exist."""
+    try:
+        policy = load_access_policy()
+        rows = await pg.fetch(
+            """SELECT table_name FROM information_schema.tables
+               WHERE table_schema='jiangsu_ods'"""
+        )
+        actual_ods = {row["table_name"].lower() for row in rows}
+        expected_ods = set(policy.get("kept_sync") or [])
+        missing_ods = sorted(expected_ods - actual_ods)
+        rows = await pg.fetch(
+            """SELECT table_name FROM information_schema.tables
+               WHERE table_schema='jiangsu_mart'"""
+        )
+        actual_mart = {row["table_name"].lower() for row in rows}
+        missing_mart = sorted(set(policy.get("local_datasets") or []) - actual_mart)
+        if missing_ods:
+            await record(
+                pg, results, "dependency", "retained_ods", "FAIL",
+                f"missing {len(missing_ods)} retained ODS tables: " + ", ".join(missing_ods[:12]),
+            )
+        else:
+            await record(pg, results, "dependency", "retained_ods", "OK",
+                         f"{len(expected_ods)} retained ODS inputs exist")
+        if missing_mart:
+            await record(pg, results, "dependency", "local_marts", "FAIL",
+                         "missing contracted marts: " + ", ".join(missing_mart))
+        else:
+            await record(pg, results, "dependency", "local_marts", "OK",
+                         f"{len(actual_mart & set(policy.get('local_datasets') or []))} contracted marts exist")
+    except (Exception, SystemExit) as exc:
+        await record(pg, results, "dependency", "retained_sync", "FAIL", str(exc))
+
+
+async def check_ods_fallback(pg, results):
+    """Check local fallback grants and source-direct coverage independently."""
     status, detail = await _run_generator_check("gen_ods_fallback_contract.py")
     await record(pg, results, "contract", "ods_fallback", status, detail)
 
@@ -144,8 +236,15 @@ async def check_ods_fallback(pg, results):
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         import gen_ods_fallback_contract as ods_contract
 
-        tables, _covered = ods_contract.fallback_tables()
-    except Exception as exc:  # noqa: BLE001
+        plan = ods_contract.build_plan()
+        tables = plan["fallback"]
+        await record(
+            pg, results, "contract", "access_coverage", "OK",
+            f"local_fallback={len(tables)} local_contract={len(plan['covered'])} "
+            f"source_direct={len(plan['source_direct'])} source_only={len(plan['source_only'])} "
+            f"local_gap={len(plan['local_gap'])} source_direct_gap={len(plan['source_direct_gap'])}",
+        )
+    except (Exception, SystemExit) as exc:  # noqa: BLE001
         await record(pg, results, "grant", "ods_fallback", "FAIL",
                      f"cannot compute fallback list: {exc}")
         return
@@ -261,11 +360,12 @@ async def check_form_sync_drift(pg, results):
 async def record(pg, results, name, table, status, detail):
     results.append((name, table, status, detail))
     print(f"[{status}] {name}/{table}: {detail}")
-    await pg.execute(
-        "INSERT INTO jiangsu_sync.dq_results (check_name, table_name, status, detail) "
-        "VALUES ($1,$2,$3,$4)",
-        name, table, status, detail,
-    )
+    if pg is not None:  # --static must not write DQ or audit tables
+        await pg.execute(
+            "INSERT INTO jiangsu_sync.dq_results (check_name, table_name, status, detail) "
+            "VALUES ($1,$2,$3,$4)",
+            name, table, status, detail,
+        )
 
 
 async def check_freshness(pg, results):
@@ -312,19 +412,42 @@ async def check_nulls(pg, results):
 
 
 async def check_heartbeat(pg, results):
+    """Check retained sync only; old source_only watermarks are history, not SLA."""
+    try:
+        policy = load_access_policy()
+    except SystemExit as exc:
+        await record(pg, results, "heartbeat", "access_policy", "FAIL", str(exc))
+        return
+    tables = policy["tables"]
+    expected = set(policy.get("kept_sync") or [])
+    source_only = set(policy.get("source_only") or [])
     rows = await pg.fetch(
         "SELECT table_name, last_status, updated_at FROM jiangsu_sync.sync_watermark"
     )
-    for r in rows:
-        age_h = (dt.datetime.now() - r["updated_at"]).total_seconds() / 3600
-        if r["last_status"] != "ok":
-            await record(pg, results, "heartbeat", r["table_name"], "FAIL",
-                         f"last_status={r['last_status']}")
+    actual = {row["table_name"].lower(): row for row in rows}
+    unknown = sorted(set(actual) - set(tables))
+    if unknown:
+        await record(pg, results, "heartbeat", "unregistered_watermarks", "FAIL",
+                     "watermarks without access policy: " + ", ".join(unknown))
+    retired = sorted(set(actual) & source_only)
+    if retired:
+        await record(pg, results, "heartbeat", "source_only_history", "OK",
+                     f"{len(retired)} retired watermark rows retained as audit history; excluded from SLA")
+    for table in sorted(expected):
+        row = actual.get(table)
+        if row is None:
+            await record(pg, results, "heartbeat", table, "FAIL",
+                         "retained sync dependency has no watermark")
+            continue
+        age_h = (dt.datetime.now() - row["updated_at"]).total_seconds() / 3600
+        if row["last_status"] != "ok":
+            await record(pg, results, "heartbeat", table, "FAIL",
+                         f"last_status={row['last_status']}")
         elif age_h > 24:
-            await record(pg, results, "heartbeat", r["table_name"], "FAIL",
+            await record(pg, results, "heartbeat", table, "FAIL",
                          f"watermark stale {age_h:.0f}h")
         else:
-            await record(pg, results, "heartbeat", r["table_name"], "OK",
+            await record(pg, results, "heartbeat", table, "OK",
                          f"updated {age_h:.1f}h ago")
 
 
@@ -343,7 +466,40 @@ async def check_uniques(pg, results):
                          f"unique on ({keys})")
 
 
+async def static_main() -> int:
+    """Run repository-only policy/generator checks; never load a DSN or connect."""
+    results: list = []
+    await check_access_policy(None, results)
+    await check_dbt_artifacts(None, results)
+    status, detail = await _run_generator_check("gen_ods_fallback_contract.py", required=True)
+    await record(None, results, "contract", "ods_fallback", status, detail)
+    try:
+        import gen_ods_fallback_contract as ods_contract
+
+        plan = ods_contract.build_plan()
+        status = "OK" if not plan["local_gap"] and not plan["source_direct_gap"] else "FAIL"
+        await record(
+            None, results, "contract", "access_coverage", status,
+            f"local_fallback={len(plan['fallback'])} source_direct={len(plan['source_direct'])} "
+            f"source_only={len(plan['source_only'])} local_gap={len(plan['local_gap'])} "
+            f"source_direct_gap={len(plan['source_direct_gap'])}",
+        )
+    except (Exception, SystemExit) as exc:
+        await record(None, results, "contract", "access_coverage", "FAIL", str(exc))
+    failures = [r for r in results if r[2] == "FAIL"]
+    print(json.dumps({
+        "mode": "static_no_database",
+        "total": len(results),
+        "failed": len(failures),
+        "failures": failures,
+    }, ensure_ascii=False, indent=2))
+    return 1 if failures else 0
+
+
 async def main() -> int:
+    if "--static" in sys.argv:
+        return await static_main()
+
     from dotenv import load_dotenv
 
     load_dotenv(r"E:\suyuan\backend\.env.jiangsu-ops")
@@ -363,8 +519,10 @@ async def main() -> int:
         await check_freshness(pg, results)
         await check_nulls(pg, results)
         await check_heartbeat(pg, results)
+        await check_retained_sync_dependencies(pg, results)
         await check_uniques(pg, results)
         await check_contract_drift(pg, results)
+        await check_access_policy(pg, results)
         await check_dbt_artifacts(pg, results)
         await check_ods_fallback(pg, results)
         await check_routine_order_semantics(pg, results)

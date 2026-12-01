@@ -30,6 +30,7 @@ import httpx
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import sync_table  # noqa: E402  复用水位/日志/建表机制
+from access_policy_loader import require_sync_allowed  # noqa: E402
 
 import asyncpg  # noqa: E402
 
@@ -233,6 +234,9 @@ def row_tuple(record: dict, station_map: dict[str, str], batch_id: uuid.UUID) ->
 
 
 async def main_async() -> int:
+    # Door history is retained, but any future policy/missing registration takes
+    # effect before loading API credentials or opening PostgreSQL.
+    require_sync_allowed(TABLE)
     cfg_dsn = sync_table.load_config()["target"]
     batch_id = uuid.uuid4()
     started = dt.datetime.now()

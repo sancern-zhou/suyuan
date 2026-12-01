@@ -1,32 +1,40 @@
-"""Jiangsu non-fault operations work-order audit from the local ODS database.
+"""Jiangsu routine work-order audit with direct source facts and local dimensions.
 
-This is the Jiangsu counterpart of the shared (SQL-Server backed) ops audit.
-It reads routine work orders (巡检/现场检查/校准/质控/质量保证/数据录入) from the
-local PostgreSQL ODS (jiangsu_ods, populated by the Jiangsu sync pipeline),
-translates the generic ``rFCommon`` form matrix into named business fields via
-the extracted form dictionaries, runs deterministic audit rules, and produces
-a report input for the report package chain.
+Original facts (orders, tasks, generic ``rFCommon`` forms, process details,
+attachments and workflow definitions) are read directly from SQL Server
+``opa_product_data`` using fixed parameterized T-SQL.  The synchronous pyodbc
+batch is isolated with ``asyncio.to_thread`` and never falls back to local raw
+ODS tables.  Station/city/device metadata comes from ``jiangsu_mart.dim_station``
+and ``dim_device``; ``jiangsu_mart.dim_person.department_code`` resolves the
+platform operation-unit codes to governed department names.  Facts and
+local dimensions are assembled in Python, never through a cross-database join.
 
-Data freshness is bounded by the sync watermark (``query_info.rf_common_watermark``);
-there is deliberately no platform-API fallback — if the ODS has no matching rows
-the fetch fails loudly so the gap is visible.
+The existing form translation, deterministic rules and report-input contract are
+unchanged.  Source coverage distinguishes empty, failed and truncated batches;
+incomplete or empty batches cannot become report-ready.  Every fetch writes an
+immutable execution evidence package under the existing Jiangsu output registry.
 
 Two tools are exposed to the Agent:
 
-- ``jiangsu_ops_audit_fetch_dataset``: ODS query + translate -> dataset JSON
+- ``jiangsu_ops_audit_fetch_dataset``: source query + local dimensions + translate
 - ``jiangsu_ops_audit_run_rules``: deterministic rules -> issues + report input
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
+import shutil
+import uuid
 from collections import Counter
-from datetime import datetime
-from hashlib import sha1
+from datetime import date, datetime
+from decimal import Decimal
+from hashlib import sha1, sha256
 from pathlib import Path
 from typing import Any, Dict, Optional
+from uuid import UUID
 
 import asyncpg
 import structlog
@@ -37,6 +45,14 @@ from app.tools.jiangsu.ops_audit_form_fields import (
     device_identity,
     load_form,
     translate_rfcommon,
+)
+from app.tools.jiangsu.ops_audit_source import (
+    SOURCE_DATABASE,
+    SOURCE_DATA_SOURCE,
+    SOURCE_LOGICAL_NAME,
+    SourceFetchRequest,
+    fetch_source_snapshot,
+    source_contract_fingerprint,
 )
 from app.tools.resource_refs import build_file_ref, merge_refs
 from app.utils.path_config import format_agent_path, get_data_registry, resolve_agent_path
@@ -57,15 +73,15 @@ ORDER_STATUS_LABELS = {
 FINISHED_ORDER_STATUSES = {"Finish", "已完成"}
 MAX_FETCH = 300
 
-# DB 取数(本地 ODS):非故障工单、任务项与 rFCommon 表单矩阵由江苏同步管线
-# 落到本地 PostgreSQL(jiangsu_ods);同步水位之后的新单不在本工具覆盖范围。
 DB_DSN_ENV = "OPS_MART_DATABASE_URL"
-RF_COMMON_TABLE = "jiangsu_ods.rf_common"
-# 同步回填窗口(sync_config.full_load_since)下界:rf_common 表单只有该窗口
-# 之后的行,更早的工单即使主表在库也无表单可审,直接查不到比返回半截数据好。
-DB_SYNC_WINDOW_START = "2026-07-01 00:00:00"
-# 平台 rFCommon 键为驼峰/小写混合;同步引擎把列名统一小写,
-# 从库行构造 rFCommon 时补回这些驼峰别名(字典按驼峰取值)。
+LOCAL_QUERY_TIMEOUT_SECONDS = 60.0
+# 本地只读维度授权清单。原始事实表不在此清单中，也不得从该连接补查。
+LOCAL_DIMENSION_TABLES = {
+    "dim_station": "jiangsu_mart.dim_station",
+    "dim_device": "jiangsu_mart.dim_device",
+    "dim_person": "jiangsu_mart.dim_person",
+}
+# SQL Server 返回列统一转为小写；表单字典需要的驼峰键在 Python 中补齐。
 RFCOMMON_CAMEL_KEYS = (
     "checkDate", "deviceBrand", "deviceCode", "deviceId", "deviceModel",
     "isCancel", "workingOrderCode",
@@ -219,14 +235,22 @@ def _db_dsn() -> str:
 def _iso(value: Any) -> Any:
     if isinstance(value, datetime):
         return value.isoformat(timespec="milliseconds")
+    if isinstance(value, date):
+        return value.isoformat()
+    if isinstance(value, Decimal):
+        return float(value)
+    if isinstance(value, bytes):
+        return value.hex()
+    if isinstance(value, UUID):
+        return str(value)
     return value
 
 
 def _rfcommon_from_row(row: dict[str, Any]) -> dict[str, Any]:
-    """把 rf_common 库行转成与平台详情 API 一致的 rFCommon dict。
+    """把源库 RF_Common 行转成平台详情 API 一致的 rFCommon dict。
 
-    同步列名全小写;字典按小写(string1/time1/remark1)与驼峰(deviceBrand 等)
-    取值,这里统一补回驼峰别名。
+    源库列名统一转小写；字典按小写(string1/time1/remark1)与驼峰
+    (deviceBrand 等)取值，这里补回驼峰别名。
     """
     out: dict[str, Any] = {}
     for key, value in row.items():
@@ -258,154 +282,198 @@ def _parse_dt(value: Any) -> datetime | None:
             return None
 
 
-async def _db_fetch_orders(
-    pg: asyncpg.Connection,
+def _dimension_key(value: Any) -> str:
+    """Match SQL Server's case-insensitive identifiers after whitespace padding."""
+    return _text(value).casefold()
+
+
+def _dimension_coverage_entry(
+    table: str, rows: list[dict[str, Any]], *, queried: bool
+) -> dict[str, Any]:
+    status = "skipped" if not queried else ("empty" if not rows else "complete")
+    return {
+        "status": status,
+        "role": "local_dimension",
+        "table": LOCAL_DIMENSION_TABLES[table],
+        "row_count": len(rows),
+        "empty": queried and not rows,
+        "failed": False,
+        "truncated": False,
+        **({} if queried else {"reason": "no_keys"}),
+    }
+
+
+async def _fetch_local_dimensions(
     *,
-    order_types: list[str],
-    create_start: str | None,
-    create_end: str | None,
-    wf_values: list[str],
-    order_values: list[str],
-    order_codes: list[str],
-    station_values: list[str],
-    limit: int,
-) -> list[dict[str, Any]]:
-    clauses = [
-        "w.ordertype <> 'Fault'",
-        "w.ordertype = ANY($1)",
-        f"w.createtime >= '{DB_SYNC_WINDOW_START}'::timestamp",
-    ]
-    args: list[Any] = [order_types]
+    station_codes: list[str],
+    device_ids: list[str],
+    operation_unit_ids: list[str],
+) -> dict[str, Any]:
+    """Read only authorized local dimensions; failures never trigger ODS fact fallback."""
 
-    def add(value: Any) -> str:
-        args.append(value)
-        return f"${len(args)}"
+    station_codes = sorted({_dimension_key(value) for value in station_codes if _dimension_key(value)})
+    device_ids = sorted({_dimension_key(value) for value in device_ids if _dimension_key(value)})
+    operation_unit_ids = sorted({
+        _dimension_key(value) for value in operation_unit_ids if _dimension_key(value)
+    })
+    if not (station_codes or device_ids or operation_unit_ids):
+        return {
+            "stations": {}, "devices": {}, "operation_units": {},
+            "tables": {
+                name: _dimension_coverage_entry(name, [], queried=False)
+                for name in LOCAL_DIMENSION_TABLES
+            },
+        }
 
-    if create_start:
-        clauses.append(f"w.createtime >= {add(create_start)}")
-    if create_end:
-        clauses.append(f"w.createtime <= {add(create_end)}")
-    if wf_values:
-        clauses.append(f"w.workflowstatus = ANY({add(wf_values)})")
-    if order_values:
-        clauses.append(f"w.orderstatus = ANY({add(order_values)})")
-    if order_codes:
-        clauses.append(f"w.workingordercode ILIKE ANY({add([f'%{c}%' for c in order_codes])})")
-    if station_values:
-        clauses.append(f"w.stationcode = ANY({add(station_values)})")
-    rows = await pg.fetch(
-        f"""
-        SELECT w.workingordercode, w.ordertype, w.orderstatus, w.workflowstatus,
-               w.workflowid, w.stationid, w.stationcode, s.positionname AS station_name,
-               c.name AS city_name, mu.name AS operation_unit_name,
-               w.ordertitle, w.ordercontent, w.currentpoint,
-               cp.taskname AS current_point_name,
-               w.createtime, w.finishtime, w.planfinishtime,
-               bd.devicecode, w.ismakeup
-        FROM jiangsu_ods.mtc_working_order w
-        LEFT JOIN jiangsu_ods.bsd_station s ON s.stationcode = w.stationcode
-        LEFT JOIN jiangsu_ods.bsd_city c
-               ON c.level = '2'
-              AND c.code = CASE WHEN length(s.areacode) >= 4
-                                THEN rpad(left(s.areacode, 4), 6, '0')
-                                ELSE s.areacode END
-        LEFT JOIN jiangsu_ods.bsd_maintenanceunit mu ON mu.code = w.operationunitid
-        LEFT JOIN jiangsu_ods.wfl_workflowtask cp ON cp.guid = w.currentpoint
-        LEFT JOIN LATERAL (
-            SELECT d.devicecode FROM jiangsu_ods.bsd_device d WHERE d.id = w.deviceid LIMIT 1
-        ) bd ON w.deviceid IS NOT NULL
-        WHERE {' AND '.join(clauses)}
-        ORDER BY w.createtime DESC
-        LIMIT {add(limit)}
-        """,
-        *args,
-    )
-    return [dict(row) for row in rows]
+    pg = await asyncpg.connect(_db_dsn(), timeout=30)
+    try:
+        station_rows: list[dict[str, Any]] = []
+        device_rows: list[dict[str, Any]] = []
+        unit_rows: list[dict[str, Any]] = []
+        try:
+            if station_codes:
+                station_rows = [dict(row) for row in await pg.fetch(
+                    """
+                    SELECT station_code, id::text AS station_id, station_name, city_name
+                    FROM jiangsu_mart.dim_station
+                    WHERE lower(btrim(station_code)) = ANY($1::text[])
+                    """,
+                    station_codes,
+                    timeout=LOCAL_QUERY_TIMEOUT_SECONDS,
+                )]
+        except Exception as exc:  # noqa: BLE001
+            raise RuntimeError(
+                f"本地统一维度 {LOCAL_DIMENSION_TABLES['dim_station']} 查询失败：{exc}"
+            ) from exc
+        try:
+            if device_ids:
+                device_rows = [dict(row) for row in await pg.fetch(
+                    """
+                    SELECT id::text AS device_id, device_code, station_code,
+                           device_brand, device_model
+                    FROM jiangsu_mart.dim_device
+                    WHERE lower(btrim(id::text)) = ANY($1::text[])
+                    """,
+                    device_ids,
+                    timeout=LOCAL_QUERY_TIMEOUT_SECONDS,
+                )]
+        except Exception as exc:  # noqa: BLE001
+            raise RuntimeError(
+                f"本地统一维度 {LOCAL_DIMENSION_TABLES['dim_device']} 查询失败：{exc}"
+            ) from exc
+        try:
+            if operation_unit_ids:
+                # OperationUnitID 与人员统一维度的 department_code 同源；同一
+                # 部门可能有多名人员，按部门聚合而不是重复计数或猜单位名称。
+                unit_rows = [dict(row) for row in await pg.fetch(
+                    """
+                    SELECT department_code AS code,
+                           string_agg(DISTINCT nullif(btrim(department_name), ''), '、') AS name
+                    FROM jiangsu_mart.dim_person
+                    WHERE lower(btrim(department_code)) = ANY($1::text[])
+                    GROUP BY department_code
+                    """,
+                    operation_unit_ids,
+                    timeout=LOCAL_QUERY_TIMEOUT_SECONDS,
+                )]
+        except Exception as exc:  # noqa: BLE001
+            raise RuntimeError(
+                f"本地统一维度 {LOCAL_DIMENSION_TABLES['dim_person']} "
+                f"查询失败（需确认 agent_reader SELECT 授权）：{exc}"
+            ) from exc
+    finally:
+        await pg.close()
 
-
-async def _db_fetch_tasks(
-    pg: asyncpg.Connection, codes: list[str]
-) -> tuple[dict[str, list[dict[str, Any]]], dict[str, list[dict[str, Any]]], dict[str, list[dict[str, Any]]]]:
-    """按工单号返回 (tasks, process, attachments)。"""
-    task_rows = await pg.fetch(
-        """
-        SELECT t.workingordercode, t.id AS task_item_id, t.ruleitemtag, t.pollutanttype,
-               t.status, t.prosesssdttime, t.prosessedttime, t.planfinishtime, t.detailid,
-               ri.ruleitemname AS rule_item_name
-        FROM jiangsu_ods.mtc_taskitem t
-        LEFT JOIN jiangsu_ods.rf_ruleitem ri
-               ON ri.ruleitemtag = t.ruleitemtag AND ri.pollutanttype = t.pollutanttype
-        WHERE t.workingordercode = ANY($1)
-        ORDER BY t.id
-        """,
-        codes,
-    )
-    tasks_by_code: dict[str, list[dict[str, Any]]] = {}
-    for row in task_rows:
-        tasks_by_code.setdefault(row["workingordercode"], []).append(dict(row))
-
-    process_rows = await pg.fetch(
-        """
-        SELECT d.workingordercode, d.processstep, d.processsdttime, d.processedttime,
-               d.issubmit, d.submitremark
-        FROM jiangsu_ods.mtc_working_order_detail d
-        WHERE d.workingordercode = ANY($1)
-        ORDER BY d.id
-        """,
-        codes,
-    )
-    process_by_code: dict[str, list[dict[str, Any]]] = {}
-    for row in process_rows:
-        process_by_code.setdefault(row["workingordercode"], []).append(dict(row))
-
-    file_rows = await pg.fetch(
-        """
-        SELECT f.workingordercode, f.id, f.filename, f.filepath, f.functioncode,
-               f.typecode, f.createtime
-        FROM jiangsu_ods.wo_commonfile f
-        WHERE f.workingordercode = ANY($1)
-        ORDER BY f.id
-        """,
-        codes,
-    )
-    files_by_code: dict[str, list[dict[str, Any]]] = {}
-    for row in file_rows:
-        files_by_code.setdefault(row["workingordercode"], []).append(dict(row))
-    return tasks_by_code, process_by_code, files_by_code
+    return {
+        "stations": {
+            _dimension_key(row.get("station_code")): row for row in station_rows
+            if _dimension_key(row.get("station_code"))
+        },
+        "devices": {
+            _dimension_key(row.get("device_id")): row for row in device_rows
+            if _dimension_key(row.get("device_id"))
+        },
+        "operation_units": {
+            _dimension_key(row.get("code")): row for row in unit_rows
+            if _dimension_key(row.get("code"))
+        },
+        "tables": {
+            "dim_station": _dimension_coverage_entry(
+                "dim_station", station_rows, queried=bool(station_codes)
+            ),
+            "dim_device": _dimension_coverage_entry(
+                "dim_device", device_rows, queried=bool(device_ids)
+            ),
+            "dim_person": _dimension_coverage_entry(
+                "dim_person", unit_rows, queried=bool(operation_unit_ids)
+            ),
+        },
+    }
 
 
-async def _db_fetch_rfcommon(
-    pg: asyncpg.Connection, codes: list[str]
-) -> tuple[dict[str, list[dict[str, Any]]], str | None]:
-    rows = await pg.fetch(
-        f"SELECT * FROM {RF_COMMON_TABLE} WHERE workingordercode = ANY($1) ORDER BY id",
-        codes,
-    )
-    rf_by_code: dict[str, list[dict[str, Any]]] = {}
+def _group_source_rows(rows: list[dict[str, Any]], key: str) -> dict[str, list[dict[str, Any]]]:
+    grouped: dict[str, list[dict[str, Any]]] = {}
     for row in rows:
-        entry = dict(row)
-        code = entry.pop("workingordercode")
-        rf_by_code.setdefault(code, []).append(entry)
-    watermark = await pg.fetchval(f"SELECT max(_src_incremental) FROM {RF_COMMON_TABLE}")
-    return rf_by_code, watermark
+        grouped.setdefault(_text(row.get(key)), []).append(row)
+    return grouped
 
 
-async def _db_fetch_workflow_steps(
-    pg: asyncpg.Connection, workflow_ids: list[str]
-) -> dict[str, list[dict[str, Any]]]:
-    rows = await pg.fetch(
-        """
-        SELECT wt.workflowid, wt.taskname, wt.formcode
-        FROM jiangsu_ods.wfl_workflowtask wt
-        WHERE wt.workflowid = ANY($1)
-        ORDER BY wt.rank
-        """,
-        workflow_ids,
+def _add_dimension_gaps(
+    coverage: dict[str, Any],
+    order_rows: list[dict[str, Any]],
+    dimensions: dict[str, Any],
+) -> None:
+    gaps: list[dict[str, str]] = []
+    for row in order_rows:
+        code = _text(row.get("workingordercode"))
+        station_code = _text(row.get("stationcode"))
+        device_id = _text(row.get("deviceid"))
+        unit_id = _text(row.get("operationunitid"))
+        if station_code and _dimension_key(station_code) not in dimensions["stations"]:
+            gaps.append({"kind": "station", "key": station_code, "working_order_code": code})
+        if device_id and _dimension_key(device_id) not in dimensions["devices"]:
+            gaps.append({"kind": "device", "key": device_id, "working_order_code": code})
+        if unit_id and _dimension_key(unit_id) not in dimensions["operation_units"]:
+            gaps.append({"kind": "operation_unit", "key": unit_id, "working_order_code": code})
+    coverage["dimension_gaps"] = gaps
+    coverage["tables"].update(dimensions["tables"])
+    for name, entry in dimensions["tables"].items():
+        if entry["empty"]:
+            coverage["empty_tables"].append(name)
+
+
+def _finalize_coverage(
+    coverage: dict[str, Any],
+    orders: list[dict[str, Any]],
+    critical_gaps: list[dict[str, Any]],
+) -> None:
+    coverage["critical_gaps"] = critical_gaps
+    coverage["has_orders"] = bool(orders)
+    coverage["order_count"] = len(orders)
+    coverage["empty_tables"] = sorted(set(coverage["empty_tables"]))
+    coverage["failed_tables"] = sorted(set(coverage["failed_tables"]))
+    coverage["truncated_tables"] = sorted(set(coverage["truncated_tables"]))
+    critical_empty = {
+        "mtc_taskitem", "rf_common", "mtc_working_order_detail", "wfl_workflowtask"
+    }
+    if not orders:
+        coverage["status"] = "empty"
+    elif (
+        coverage["failed_tables"]
+        or coverage["truncated"]
+        or critical_gaps
+        or coverage.get("dimension_gaps")
+        or any(coverage["tables"].get(name, {}).get("empty") for name in critical_empty)
+    ):
+        coverage["status"] = "incomplete"
+    else:
+        coverage["status"] = "complete"
+    coverage["note"] = (
+        "空结果只表示本查询过滤条件返回 0 行，不等于平台无工单；查询失败另行显式报错。"
+        if not orders else
+        "覆盖不完整批次不得生成正式审核报告。"
+        if coverage["status"] == "incomplete" else ""
     )
-    steps_by_workflow: dict[str, list[dict[str, Any]]] = {}
-    for row in rows:
-        steps_by_workflow.setdefault(row["workflowid"], []).append(dict(row))
-    return steps_by_workflow
 
 
 async def _fetch_dataset_from_db(
@@ -420,7 +488,8 @@ async def _fetch_dataset_from_db(
     station_codes: list[str] | None,
     limit: int,
 ) -> dict[str, Any]:
-    """从本地 ODS 组装审核数据集;取不到数据直接抛错,不回退平台 API。"""
+    """Fetch source facts off-loop, then resolve authorized local dimensions."""
+
     requested_types = _as_list(order_types) or list(AUDITABLE_ORDER_TYPES)
     if "Fault" in requested_types:
         raise ValueError("本工具仅审核非故障工单；故障工单请使用故障工单审核链路")
@@ -433,8 +502,6 @@ async def _fetch_dataset_from_db(
     order_codes = _as_list(working_order_codes)
     station_values = _as_list(station_codes)
     limit = max(1, min(int(limit or 50), MAX_FETCH))
-
-    # asyncpg 参数按类型绑定,时间过滤先解析成 datetime。
     create_start = _parse_dt(create_time_start)
     create_end = _parse_dt(create_time_end)
     if create_time_start and create_start is None:
@@ -442,38 +509,70 @@ async def _fetch_dataset_from_db(
     if create_time_end and create_end is None:
         raise ValueError("create_time_end 格式无法解析")
 
-    pg = await asyncpg.connect(_db_dsn())
-    try:
-        order_rows = await _db_fetch_orders(
-            pg,
-            order_types=requested_types,
-            create_start=create_start,
-            create_end=create_end,
-            wf_values=wf_values,
-            order_values=order_values,
-            order_codes=order_codes,
-            station_values=station_values,
-            limit=limit,
-        )
-        if not order_rows:
-            raise RuntimeError(
-                "本地 ODS 无匹配工单（同步窗口自 2026-07-01 起，watermark 见 rf_common 同步水位）"
-            )
-        codes = [row["workingordercode"] for row in order_rows]
-        workflow_ids = [_text(row["workflowid"]) for row in order_rows if _text(row["workflowid"])]
-        tasks_by_code, process_by_code, files_by_code = await _db_fetch_tasks(pg, codes)
-        rf_by_code, watermark = await _db_fetch_rfcommon(pg, codes)
-        steps_by_workflow = await _db_fetch_workflow_steps(pg, workflow_ids)
-    finally:
-        await pg.close()
+    request = SourceFetchRequest(
+        order_types=requested_types,
+        create_start=create_start,
+        create_end=create_end,
+        workflow_statuses=wf_values,
+        order_statuses=order_values,
+        working_order_codes=order_codes,
+        station_codes=station_values,
+        limit=limit,
+    )
+    # The entire pyodbc batch (connect + every query + fetchall) runs off-loop.
+    snapshot = await asyncio.to_thread(fetch_source_snapshot, request)
+    order_rows = snapshot["orders"]
+    coverage = snapshot["coverage"]
+    coverage["limit"] = limit
+    tasks_by_code = _group_source_rows(snapshot["tasks"], "workingordercode")
+    process_by_code = _group_source_rows(snapshot["processes"], "workingordercode")
+    files_by_code = _group_source_rows(snapshot["files"], "workingordercode")
+    steps_by_workflow = _group_source_rows(snapshot["workflow_steps"], "workflowid")
+    rf_by_code: dict[str, list[dict[str, Any]]] = {}
+    for source_entry in snapshot["rf_common"]:
+        entry = dict(source_entry)
+        code = _text(entry.pop("workingordercode", None))
+        rf_by_code.setdefault(code, []).append(entry)
+    current_point_names = {
+        _text(step.get("guid")).lower(): _text(step.get("taskname"))
+        for step in snapshot["workflow_steps"] if _text(step.get("guid"))
+    }
+
+    dimensions = await _fetch_local_dimensions(
+        station_codes=[_text(row.get("stationcode")) for row in order_rows],
+        device_ids=[_text(row.get("deviceid")) for row in order_rows],
+        operation_unit_ids=[_text(row.get("operationunitid")) for row in order_rows],
+    )
+    _add_dimension_gaps(coverage, order_rows, dimensions)
 
     orders: list[dict[str, Any]] = []
+    critical_gaps: list[dict[str, Any]] = []
     for row in order_rows:
         code = _text(row["workingordercode"])
         order_type = _text(row["ordertype"])
+        station_code = _text(row.get("stationcode"))
+        device_id = _text(row.get("deviceid"))
+        unit_id = _text(row.get("operationunitid"))
+        station_dim = dimensions["stations"].get(_dimension_key(station_code), {})
+        device_dim = dimensions["devices"].get(_dimension_key(device_id), {})
+        unit_dim = dimensions["operation_units"].get(_dimension_key(unit_id), {})
         tasks_raw = tasks_by_code.get(code, [])
+        process_raw = process_by_code.get(code, [])
         rf_rows = rf_by_code.get(code, [])
-        rf_by_detail = {entry["detailid"]: entry for entry in rf_rows}
+        rf_by_detail = {_text(entry.get("detailid")): entry for entry in rf_rows}
+        workflow_id = _text(row.get("workflowid"))
+        source_steps = steps_by_workflow.get(workflow_id, [])
+        if not tasks_raw:
+            critical_gaps.append({"kind": "tasks", "working_order_code": code})
+        if not process_raw:
+            critical_gaps.append({"kind": "process", "working_order_code": code})
+        if not rf_rows:
+            critical_gaps.append({"kind": "forms", "working_order_code": code})
+        if not source_steps:
+            critical_gaps.append({"kind": "workflow", "working_order_code": code})
+        current_point = _text(row.get("currentpoint"))
+        if current_point and current_point.lower() not in current_point_names:
+            critical_gaps.append({"kind": "current_point", "working_order_code": code})
 
         attachments_by_type: dict[str, list[dict[str, Any]]] = {}
         for entry in files_by_code.get(code, []):
@@ -483,7 +582,12 @@ async def _fetch_dataset_from_db(
         for t in tasks_raw:
             tag = _text(t["ruleitemtag"])
             pollutant = _text(t["pollutanttype"])
-            rf_row = rf_by_detail.get(_text(t["detailid"])) if _text(t["detailid"]) else None
+            detail_id = _text(t.get("detailid"))
+            rf_row = rf_by_detail.get(detail_id) if detail_id else None
+            if detail_id and rf_row is None:
+                critical_gaps.append({
+                    "kind": "task_form", "working_order_code": code, "detail_id": detail_id,
+                })
             item = {
                 "ruleItemTag": tag,
                 "ruleItemName": _text(t.get("rule_item_name")),
@@ -508,12 +612,11 @@ async def _fetch_dataset_from_db(
             }
             task_items.append(_normalize_task(item, order_type=order_type))
 
-        workflow_id = _text(row["workflowid"])
         workflow_steps = [
             {"task_name": _text(s["taskname"]), "form_code": _text(s["formcode"])}
-            for s in steps_by_workflow.get(workflow_id, [])
+            for s in source_steps
         ]
-        step_names = {_text(s["formcode"]): _text(s["taskname"]) for s in steps_by_workflow.get(workflow_id, [])}
+        step_names = {_text(s["formcode"]): _text(s["taskname"]) for s in source_steps}
         process = [
             {
                 "step": _text(p["processstep"]),
@@ -523,36 +626,44 @@ async def _fetch_dataset_from_db(
                 "end": _iso(p["processedttime"]),
                 "is_submit": bool(p["issubmit"]),
             }
-            for p in process_by_code.get(code, [])
+            for p in process_raw
         ]
         orders.append(
             {
                 "working_order_code": code,
                 "order_type": order_type,
                 "order_type_str": ORDER_TYPE_LABELS.get(order_type, order_type),
-                "station_id": row["stationid"],
-                "station_code": _text(row["stationcode"]),
-                "station_name": _text(row["station_name"]),
-                "city": _text(row["city_name"]),
-                "operation_unit_name": _text(row["operation_unit_name"]),
+                "station_id": _iso(row.get("stationid") or station_dim.get("station_id")),
+                "station_code": station_code,
+                "station_name": _text(station_dim.get("station_name")),
+                "city": _text(station_dim.get("city_name")),
+                "operation_unit_name": _text(unit_dim.get("name")),
                 "order_title": _text(row["ordertitle"]),
                 "order_content": _text(row["ordercontent"]),
                 "order_status": _text(row["orderstatus"]),
                 "order_status_str": DB_ORDER_STATUS_CN.get(_text(row["orderstatus"]), _text(row["orderstatus"])),
                 "workflow_status": _text(row["workflowstatus"]),
                 "workflow_status_str": DB_WORKFLOW_STATUS_CN.get(_text(row["workflowstatus"]), _text(row["workflowstatus"])),
-                "current_point_name": _text(row["current_point_name"]),
+                "current_point_name": current_point_names.get(_text(row.get("currentpoint")).lower(), ""),
                 "create_time": _iso(row["createtime"]),
                 "finish_time": _iso(row["finishtime"]),
                 "plan_finish_time": _iso(row["planfinishtime"]),
-                "device_code": _text(row["devicecode"]),
-                "is_makeup": row["ismakeup"],
+                "device_code": _text(device_dim.get("device_code")),
+                "is_makeup": _iso(row["ismakeup"]),
                 "workflow_steps": workflow_steps,
                 "process": process,
                 "tasks": task_items,
             }
         )
 
+    _finalize_coverage(coverage, orders, critical_gaps)
+    source_info = {
+        "data_source": (snapshot.get("source") or {}).get("data_source", SOURCE_DATA_SOURCE),
+        "database": SOURCE_DATABASE,
+        "logical_name": SOURCE_LOGICAL_NAME,
+        "queried_at": snapshot["queried_at"],
+        "coverage": coverage,
+    }
     task_total = sum(len(order["tasks"]) for order in orders)
     unmatched = sum(1 for order in orders for task in order["tasks"] if not task["form_matched"])
     attachment_total = sum(len(task["attachments"]) for order in orders for task in order["tasks"])
@@ -568,9 +679,12 @@ async def _fetch_dataset_from_db(
             "working_order_codes": order_codes,
             "station_codes": station_values,
             "limit": limit,
-            "source": "jiangsu_ods_db",
-            "rf_common_watermark": _iso(watermark),
+            "data_source": source_info["data_source"],
+            "database": SOURCE_DATABASE,
+            "queried_at": source_info["queried_at"],
+            "source": source_info,
         },
+        "coverage": coverage,
         "summary": {
             "order_count": len(orders),
             "task_count": task_total,
@@ -582,11 +696,126 @@ async def _fetch_dataset_from_db(
     }
 
 
+def _execution_id(context: Any) -> str:
+    scheduled = getattr(context, "scheduled_task_context", None)
+    if isinstance(scheduled, dict) and _text(scheduled.get("execution_id")):
+        return _text(scheduled["execution_id"])
+    return f"{datetime.now():%Y%m%d%H%M%S}-{uuid.uuid4().hex[:12]}"
+
+
+def _safe_path_component(value: str) -> str:
+    return re.sub(r"[^0-9A-Za-z_-]+", "_", value)
+
+
+def _evidence_result(
+    execution_id: str, evidence_dir: Path, *, reused: bool
+) -> dict[str, Any]:
+    return {
+        "execution_id": execution_id,
+        "dir": format_agent_path(evidence_dir),
+        "source_dataset_path": format_agent_path(evidence_dir / "source_dataset.json"),
+        "coverage_path": format_agent_path(evidence_dir / "coverage.json"),
+        "manifest_path": format_agent_path(evidence_dir / "manifest.json"),
+        "reused": reused,
+    }
+
+
+def _write_evidence_package(
+    dataset: dict[str, Any], out_dir: Path, execution_id: str
+) -> dict[str, Any]:
+    """Write immutable source/coverage/manifest artifacts for one execution."""
+
+    evidence_dir = out_dir / "evidence" / _safe_path_component(execution_id)
+    manifest_path = evidence_dir / "manifest.json"
+    if manifest_path.is_file():
+        result = _evidence_result(execution_id, evidence_dir, reused=True)
+        dataset["evidence"] = result
+        return result
+    if evidence_dir.exists():
+        raise RuntimeError(f"证据目录已存在但 manifest 不完整，拒绝覆盖：{evidence_dir}")
+
+    evidence_dir.parent.mkdir(parents=True, exist_ok=True)
+    staging = evidence_dir.parent / f".tmp-{uuid.uuid4().hex[:8]}"
+    staging.mkdir()
+    try:
+        result = _evidence_result(execution_id, evidence_dir, reused=False)
+        dataset["evidence"] = result
+        source_payload = json.dumps(dataset, ensure_ascii=False, indent=2)
+        coverage_payload = json.dumps(dataset.get("coverage", {}), ensure_ascii=False, indent=2)
+        source_artifact = staging / "source_dataset.json"
+        coverage_artifact = staging / "coverage.json"
+        source_artifact.write_text(source_payload, encoding="utf-8")
+        coverage_artifact.write_text(coverage_payload, encoding="utf-8")
+        query_info = dataset.get("query_info") or {}
+        source_info = dict(query_info.get("source") or {})
+        source_info.pop("coverage", None)
+        manifest = {
+            "schema_version": "jiangsu_ops_audit_evidence.v1",
+            "execution_id": execution_id,
+            "generated_at": _now_text(),
+            "source_label": SOURCE_LOGICAL_NAME,
+            "source": source_info,
+            "query_filter": {
+                key: query_info.get(key) for key in (
+                    "order_types", "create_time_start", "create_time_end",
+                    "workflow_statuses", "order_statuses", "working_order_codes",
+                    "station_codes", "limit",
+                )
+            },
+            "contract_fingerprint_sha256": source_contract_fingerprint(),
+            "order_count": len(dataset.get("orders", [])),
+            "coverage": {
+                "status": (dataset.get("coverage") or {}).get("status"),
+                "truncated": (dataset.get("coverage") or {}).get("truncated", False),
+                "failed_tables": (dataset.get("coverage") or {}).get("failed_tables", []),
+                "empty_tables": (dataset.get("coverage") or {}).get("empty_tables", []),
+                "truncated_tables": (dataset.get("coverage") or {}).get("truncated_tables", []),
+            },
+            "source_dataset_sha256": sha256(source_artifact.read_bytes()).hexdigest(),
+            "coverage_sha256": sha256(coverage_artifact.read_bytes()).hexdigest(),
+            "artifacts": {
+                "source_dataset": str(evidence_dir / "source_dataset.json"),
+                "coverage": str(evidence_dir / "coverage.json"),
+            },
+        }
+        (staging / "manifest.json").write_text(
+            json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        staging.rename(evidence_dir)
+        return result
+    except FileExistsError:
+        # Another worker completed the same execution first: keep its package.
+        shutil.rmtree(staging, ignore_errors=True)
+        if manifest_path.is_file():
+            result = _evidence_result(execution_id, evidence_dir, reused=True)
+            dataset["evidence"] = result
+            return result
+        raise RuntimeError(f"同执行证据写入竞争且既有包不完整：{evidence_dir}")
+    except Exception:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+
+
 def _save_dataset(dataset: dict[str, Any], context: Any, output_dir: str | None) -> Path:
     out_dir = _output_dir(context, output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+    evidence = _write_evidence_package(dataset, out_dir, _execution_id(context))
     dataset_path = out_dir / "jiangsu_ops_audit_dataset.json"
-    dataset_path.write_text(json.dumps(dataset, ensure_ascii=False, indent=2), encoding="utf-8")
+    if evidence["reused"]:
+        # Same execution returns the persisted snapshot as well as preserving it;
+        # a retry must not pair a fresh summary with an older dataset path.
+        persisted_path = (
+            dataset_path if dataset_path.is_file()
+            else resolve_agent_path(evidence["source_dataset_path"])
+        )
+        persisted = json.loads(persisted_path.read_text(encoding="utf-8"))
+        dataset.clear()
+        dataset.update(persisted)
+        dataset["evidence"] = evidence
+        return persisted_path
+    dataset_path.write_text(
+        json.dumps(dataset, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
     return dataset_path
 
 
@@ -603,7 +832,7 @@ async def fetch_dataset(
     limit: int = 50,
     output_dir: str | None = None,
 ) -> dict[str, Any]:
-    """从本地 ODS 取数并落盘;取不到数据/库不可用时直接抛错。"""
+    """直查源库并落盘；空结果显式返回，连接/权限/超时失败直接抛错。"""
     dataset = await _fetch_dataset_from_db(
         context,
         order_types=order_types,
@@ -621,6 +850,8 @@ async def fetch_dataset(
         "dataset_path": format_agent_path(dataset_path),
         "summary": dataset["summary"],
         "query_info": dataset["query_info"],
+        "coverage": dataset["coverage"],
+        "evidence_package": dataset.get("evidence", {}),
         "sample_orders": [
             {
                 "working_order_code": o["working_order_code"],
@@ -960,6 +1191,11 @@ def build_report_input(
         if issue.get("rule_id") in SEMANTIC_REVIEWABLE_RULES
         and not (issue.get("semantic") or {}).get("reviewed", False)
     )
+    source_coverage = dataset.get("coverage") or (
+        (dataset.get("query_info") or {}).get("source") or {}
+    ).get("coverage") or {}
+    coverage_status = _text(source_coverage.get("status")) or "unknown"
+    source_complete = coverage_status == "complete" and bool(dataset.get("orders"))
     summary = {
         "report_issue_count": len(rows),
         "retained_count": len(issues),
@@ -968,8 +1204,11 @@ def build_report_input(
         "severity_counts": dict(Counter(r["severity"] for r in rows)),
         "pending_review_items": 0,
         "pending_semantic_reviews": pending_semantic,
-        "report_ready": pending_semantic == 0,
+        "pending_data_gaps": 0 if source_complete else 1,
+        "data_coverage_status": coverage_status,
+        "report_ready": pending_semantic == 0 and source_complete,
         "coverage": coverage,
+        "source_coverage": source_coverage,
         "semantic": semantic_stats or {},
         "query_info": dataset.get("query_info", {}),
     }
@@ -1224,10 +1463,11 @@ class JiangsuOpsAuditFetchTool(LLMTool):
             function_schema={
                 "name": "jiangsu_ops_audit_fetch_dataset",
                 "description": (
-                    "从本地 ODS 数据库（江苏同步管线，5分钟增量）抽取非故障工单"
+                    "从 SQL Server opa_product_data 直查非故障工单"
                     "（巡检/现场检查/校准/质控/质量保证/数据录入）及表单字段，"
-                    "翻译 rFCommon 泛化列为具名字段后落盘数据集，不执行审核规则。"
-                    "仅覆盖 2026-07-01 之后、同步水位之前的工单；无匹配数据时直接报错。"
+                    "站点/城市/设备/运维单位使用本地统一或明确授权维度，在 Python 中组装。"
+                    "翻译 rFCommon 后落盘数据集和不可变执行证据，不执行审核规则；"
+                    "空结果与查询失败分开，limit 截断会标记覆盖不完整，不回退本地原始 ODS。"
                 ),
                 "parameters": {
                     "type": "object",
@@ -1293,12 +1533,19 @@ class JiangsuOpsAuditFetchTool(LLMTool):
                 output_dir=output_dir,
             )
             summary = result["summary"]
-            watermark = result["query_info"].get("rf_common_watermark") or ""
-            watermark_text = f"表单同步截至 {watermark[:19]}。" if watermark else ""
+            coverage = result["coverage"]
+            source = result["query_info"]["source"]
+            coverage_text = f"覆盖状态 {coverage['status']}。"
+            if coverage.get("truncated"):
+                coverage_text += "结果已按 limit 截断，不得作为完整批次审核。"
+            elif coverage["status"] == "empty":
+                coverage_text += "本过滤条件返回 0 行，不等于平台无工单。"
             text = (
                 f"已抽取工单 {summary['order_count']} 条，检查项 {summary['task_count']} 个，"
                 f"附件 {summary['attachment_count']} 个，未匹配字段字典检查项 {summary['unmapped_task_count']} 个。"
-                f"{watermark_text}数据集：{result['dataset_path']}"
+                f"源库 {source['database']} 查询时点 {source['queried_at']}，{coverage_text}"
+                f"数据集：{result['dataset_path']}；"
+                f"证据清单：{result['evidence_package']['manifest_path']}"
             )
             return _standard_result(self.name, text, result, [result["dataset_path"]])
         except Exception as exc:  # noqa: BLE001
@@ -1306,7 +1553,10 @@ class JiangsuOpsAuditFetchTool(LLMTool):
             return {
                 "status": "failed", "success": False,
                 "summary": f"江苏工单审核取数失败：{exc}",
-                "data": {"error": str(exc)},
+                "data": {
+                    "error": str(exc),
+                    **({"coverage": exc.coverage} if getattr(exc, "coverage", None) else {}),
+                },
                 "metadata": {"tool_name": self.name, "error": str(exc)},
             }
 
@@ -1413,7 +1663,8 @@ class JiangsuOpsAuditRunRulesTool(LLMTool):
                 "报告就绪。"
                 if report_summary["report_ready"]
                 else (
-                    f"报告未就绪（待语义复核 {report_summary['pending_semantic_reviews']} 条、"
+                    f"报告未就绪（数据覆盖 {report_summary['data_coverage_status']}，"
+                    f"待语义复核 {report_summary['pending_semantic_reviews']} 条、"
                     f"待人工核验 {report_summary['pending_review_items']} 条），"
                     "先交付待核验清单，不得生成正式报告。"
                 )
@@ -1431,8 +1682,10 @@ class JiangsuOpsAuditRunRulesTool(LLMTool):
                 "report_input_path": format_agent_path(report_input_path),
                 "summary": {**summary, **{k: report_summary[k] for k in (
                     "report_issue_count", "retained_count", "report_ready",
-                    "pending_review_items", "pending_semantic_reviews")}},
+                    "pending_review_items", "pending_semantic_reviews", "pending_data_gaps",
+                    "data_coverage_status")}},
                 "coverage": outcome["coverage"],
+                "source_coverage": dataset.get("coverage", {}),
                 "semantic": semantic_stats,
                 "report_items": report_input["items"][:30],
                 "issues": outcome["issues"][:30],

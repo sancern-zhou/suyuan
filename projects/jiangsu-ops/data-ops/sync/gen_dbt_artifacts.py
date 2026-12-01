@@ -4,7 +4,7 @@
 与 gen_tool_contract.py 同一设计哲学: datasets/*.yaml 是唯一手工维护的契约源,
 本脚本将其渲染为 dbt 项目的三件套(全部为生成物, 不要手改):
 
-  1. dbt/models/sources.yml   — jiangsu_ods 全部源表(sync_config.json 的表清单)
+  1. dbt/models/sources.yml   — 保留同步的 jiangsu_ods 源表(runtime 配置经 access_policy 过滤)
   2. dbt/models/schema.yml    — 11 张 mart/dim 模型的描述/列文档/数据测试
   3. dbt/snapshots/*.sql      — 字典/规则表每日 check 快照(SCD2 变更留痕)
 
@@ -23,6 +23,8 @@ import yaml
 SYNC_DIR = Path(__file__).resolve().parent
 DBT_DIR = SYNC_DIR.parent / "dbt"
 DATASETS_DIR = SYNC_DIR / "datasets"
+sys.path.insert(0, str(SYNC_DIR))
+from access_policy_loader import load_access_policy, policy_of  # noqa: E402
 
 
 def _resolve_sync_config() -> Path:
@@ -223,8 +225,14 @@ def _fmt_test(test: str) -> dict | str:
 
 def render_sources_yml() -> str:
     cfg = json.loads(_resolve_sync_config().read_text(encoding="utf-8"))
+    policy = load_access_policy()
     tables = []
     for name in sorted(cfg["tables"]):
+        table_policy = policy_of(policy, name)
+        if table_policy is None:
+            raise SystemExit(f"同步表 {name} 未登记访问策略；拒绝生成 dbt sources")
+        if table_policy == "source_only":
+            continue
         entry = {"name": name}
         if name in SOURCE_NOTES:
             entry["description"] = SOURCE_NOTES[name]
@@ -235,7 +243,11 @@ def render_sources_yml() -> str:
             }
         tables.append(entry)
     for name, note in EXTRA_SOURCE_TABLES.items():
-        tables.append({"name": name, "description": note})
+        table_policy = policy_of(policy, name)
+        if table_policy is None:
+            raise SystemExit(f"额外 ODS 表 {name} 未登记访问策略；拒绝生成 dbt sources")
+        if table_policy != "source_only":
+            tables.append({"name": name, "description": note})
     doc = {
         "version": 2,
         "sources": [
@@ -287,7 +299,13 @@ def render_schema_yml() -> str:
 
 def render_snapshots() -> dict[str, str]:
     out = {}
+    policy = load_access_policy()
     for table in SNAPSHOT_TABLES:
+        table_policy = policy_of(policy, table)
+        if table_policy is None:
+            raise SystemExit(f"快照表 {table} 未登记访问策略；拒绝生成 snapshots")
+        if table_policy == "source_only":
+            raise SystemExit(f"source_only 表 {table} 仍在 SNAPSHOT_TABLES；先移除 SCD2 登记")
         note = SOURCE_NOTES.get(table, "")
         out[f"{table}.sql"] = (
             "{% snapshot " + table + " %}\n"

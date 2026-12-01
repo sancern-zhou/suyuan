@@ -42,6 +42,9 @@ from pathlib import Path
 import asyncpg
 import pyodbc
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from access_policy_loader import require_sync_allowed  # noqa: E402
+
 CONFIG_PATH = Path(__file__).with_name("sync_config.json")
 DATETIME_OVERLAP = dt.timedelta(seconds=1)
 
@@ -287,6 +290,8 @@ def batch_watermark(spec: dict, rows: list[tuple], current):
 
 
 async def run_sync(table: str, full: bool, since_override=None) -> int:
+    # Policy gate runs before config/credential use or any source/target connection.
+    require_sync_allowed(table)
     cfg = load_config()
     spec = cfg["tables"][table]
     batch_id = uuid.uuid4()
@@ -343,6 +348,8 @@ async def run_sync(table: str, full: bool, since_override=None) -> int:
 
 
 async def run_check(table: str) -> int:
+    # Retired tables also leave the old local source/target reconciliation path.
+    require_sync_allowed(table)
     cfg = load_config()
     spec = cfg["tables"][table]
     incr = spec.get("incremental_expr") or spec.get("incremental_column")

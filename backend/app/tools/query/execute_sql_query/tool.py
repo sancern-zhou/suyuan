@@ -8,6 +8,9 @@
 from dataclasses import dataclass, field
 from typing import Dict, Any, Optional, TYPE_CHECKING, List
 import asyncio
+import re
+import threading
+import time
 import pyodbc
 import structlog
 
@@ -24,6 +27,80 @@ if TYPE_CHECKING:
 
 
 logger = structlog.get_logger()
+
+
+class SQLQueryTimeoutError(TimeoutError):
+    """数据库语句超过配置的执行时间。"""
+
+
+class SQLQueryOverloadError(RuntimeError):
+    """数据源并发槽位在等待期限内不可用。"""
+
+
+class _QueryCancelledError(RuntimeError):
+    """查询在异步调用方取消后停止。"""
+
+
+class _QueryExecutionState:
+    """在线程间共享当前连接的 best-effort 取消句柄。"""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._connection = None
+        self._cursor = None
+        self.cancelled = False
+
+    def attach(self, connection, cursor) -> bool:
+        with self._lock:
+            if self.cancelled:
+                return False
+            self._connection = connection
+            self._cursor = cursor
+            return True
+
+    def detach(self, cursor) -> None:
+        with self._lock:
+            if self._cursor is cursor:
+                self._cursor = None
+                self._connection = None
+
+    def cancel(self) -> None:
+        # pyodbc 允许从另一个线程调用 Cursor.cancel；连接关闭是补充措施，
+        # 实际取消速度仍取决于ODBC驱动/服务器，不能承诺立即终止。
+        with self._lock:
+            self.cancelled = True
+            connection = self._connection
+            cursor = self._cursor
+
+        if cursor is not None:
+            try:
+                cursor.cancel()
+            except Exception as exc:
+                logger.warning("sql_query_cursor_cancel_failed", error=str(exc))
+        if connection is not None:
+            try:
+                connection.close()
+            except Exception as exc:
+                logger.warning("sql_query_connection_cancel_close_failed", error=str(exc))
+
+
+class _SourceSemaphoreRegistry:
+    """进程级源库信号量；线程安全实现可跨事件循环共享，不绑定loop。"""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._semaphores: Dict[str, threading.BoundedSemaphore] = {}
+
+    def get(self, source_key: str, max_concurrency: int) -> threading.BoundedSemaphore:
+        with self._lock:
+            semaphore = self._semaphores.get(source_key)
+            if semaphore is None:
+                semaphore = threading.BoundedSemaphore(max_concurrency)
+                self._semaphores[source_key] = semaphore
+            return semaphore
+
+
+_QUERY_SEMAPHORES = _SourceSemaphoreRegistry()
 
 
 MONITORING_SQL_TABLES = [
@@ -113,7 +190,7 @@ class OpsSQLContract:
     行数上限、结果元数据）；具体表清单与业务说明由项目 provider 注入
     （如广东由 data-ops access_policy 契约派生），避免在共享层维护项目表清单。
 
-    - allowed_tables: 源库白名单表名（源库原名，大小写敏感）
+    - allowed_tables: 源库白名单表名（源库原名，匹配时大小写不敏感）
     - schema_description: 工具描述中的路由与白名单说明（渐进式：长尾表靠 describe_table）
     - table_notes: 小写表名 -> 注入 describe_table 结果的表级业务说明
       （业务键/时间字段/查询红线；错误与空结果互斥语义等）
@@ -266,12 +343,19 @@ class BaseSQLQueryTool(LLMTool):
     ):
         """初始化工具"""
 
+        from config.settings import Settings
+
+        runtime_settings = Settings()
         self.tool_name = tool_name
         self.default_database = default_database
         self.allow_information_schema_sql = allow_information_schema_sql
         # 未显式声明时保持历史行为（XcAi 服务器上的两个库）。
         self.allowed_databases = allowed_databases or ["XcAiDb", "AirPollutionAnalysis"]
         self.sql_validator = SQLValidator(max_limit=1000, allowed_tables=allowed_tables)
+        self._query_timeout_seconds = runtime_settings.sqlserver_query_timeout_seconds
+        self._query_max_concurrency = runtime_settings.sqlserver_query_max_concurrency
+        self._query_acquire_timeout_seconds = runtime_settings.sqlserver_query_acquire_timeout_seconds
+        self._query_state_local = threading.local()
         self._table_types_cache: Dict[str, Dict[str, str]] = {}
         self.alternate_table_hints = {
             table.lower(): hint
@@ -300,7 +384,9 @@ class BaseSQLQueryTool(LLMTool):
                     "limit": {
                         "type": "integer",
                         "description": "返回记录数限制（默认50，最大1000，仅用于sql查询）",
-                        "default": 50
+                        "default": 50,
+                        "minimum": 1,
+                        "maximum": 1000,
                     }
                 }
             }
@@ -374,9 +460,46 @@ class BaseSQLQueryTool(LLMTool):
                     "data": None,
                     "summary": alternate_hint,
                 }
-            return await asyncio.to_thread(self._describe_table, describe_table, database)
+            return await self._run_database_call(
+                self._describe_table, database, describe_table
+            )
         else:
             return await self._execute_sql_query(sql, database, limit, context)
+
+    @staticmethod
+    def _split_table_identifier(table_name: str) -> Optional[List[str]]:
+        parts = [
+            part.strip().strip('[]').strip()
+            for part in table_name.strip().split('.')
+        ]
+        if len(parts) not in (1, 2):
+            return None
+        if any(not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', part) for part in parts):
+            return None
+        return parts
+
+    def _resolve_describe_table(self, table_name: str):
+        """按大小写不敏感、schema不放宽的方式解析白名单表。"""
+        requested_parts = self._split_table_identifier(table_name)
+        if requested_parts is None:
+            return None
+        requested_schema = requested_parts[-2].lower() if len(requested_parts) == 2 else None
+        requested_bare = requested_parts[-1].lower()
+
+        for allowed in self.sql_validator.ALLOWED_TABLES:
+            allowed_parts = self._split_table_identifier(str(allowed))
+            if allowed_parts is None or allowed_parts[-1].lower() != requested_bare:
+                continue
+            allowed_schema = allowed_parts[-2].lower() if len(allowed_parts) == 2 else None
+            if (
+                requested_schema is not None
+                and allowed_schema is not None
+                and requested_schema != allowed_schema
+            ):
+                continue
+            effective_schema = requested_schema or allowed_schema
+            return str(allowed), effective_schema, allowed_parts[-1]
+        return None
 
     def _describe_table(self, table_name: str, database: str) -> Dict[str, Any]:
         """
@@ -387,18 +510,22 @@ class BaseSQLQueryTool(LLMTool):
             database: 数据库名称
 
         Returns:
-            表结构信息 + 1条最新数据样例
+            表白名单内的字段结构，不返回样例数据或其他表名
         """
-        # 验证表名是否在白名单中
-        if table_name not in self.sql_validator.ALLOWED_TABLES:
+        resolved = self._resolve_describe_table(table_name)
+        if resolved is None:
             return {
                 "success": False,
                 "data": None,
                 "summary": f"表 '{table_name}' 不在白名单中。可用表: {', '.join(self.sql_validator.ALLOWED_TABLES)}"
             }
 
-        # 过滤掉系统视图
-        if table_name.startswith('information_schema'):
+        canonical_name, requested_schema, bare_name = resolved
+        # 过滤掉系统视图（大小写和schema处理与SQL验证保持一致）
+        if (
+            canonical_name.lower().startswith('information_schema.')
+            or (requested_schema or '').lower() == 'information_schema'
+        ):
             return {
                 "success": False,
                 "data": None,
@@ -406,27 +533,29 @@ class BaseSQLQueryTool(LLMTool):
             }
 
         try:
-            # 动态查询表结构（支持多种schema：dbo, guest, sys等）
-            # 先尝试查询表所在的schema
-            schema_sql = f"""
+            # 表白名单校验后再参数化查询元数据；若调用方指定schema则严格限定。
+            schema_sql = """
                 SELECT TABLE_SCHEMA
                 FROM INFORMATION_SCHEMA.TABLES
-                WHERE TABLE_NAME = '{table_name}'
+                WHERE TABLE_NAME = ?
             """
-            schemas = self._execute_query(schema_sql, database)
+            schema_params = [bare_name]
+            if requested_schema:
+                schema_sql += " AND TABLE_SCHEMA = ?"
+                schema_params.append(requested_schema)
+            schema_sql += " ORDER BY TABLE_SCHEMA"
+            schemas = self._execute_query(schema_sql, database, schema_params)
 
-            # 构建查询条件
-            if schemas:
-                # 如果找到表，使用找到的schema
-                schema_list = [s['TABLE_SCHEMA'] for s in schemas]
-                where_clause = " OR ".join([f"(TABLE_SCHEMA = '{s}' AND TABLE_NAME = '{table_name}')" for s in schema_list])
-            else:
-                # 如果没找到，尝试常见schema
-                where_clause = f"(TABLE_SCHEMA = 'dbo' AND TABLE_NAME = '{table_name}') OR " \
-                              f"(TABLE_SCHEMA = 'guest' AND TABLE_NAME = '{table_name}') OR " \
-                              f"(TABLE_NAME = '{table_name}')"
+            if not schemas:
+                return {
+                    "success": False,
+                    "data": None,
+                    "summary": f"未找到白名单表 '{canonical_name}' 的结构信息，请核对表名和schema。"
+                }
 
-            sql = f"""
+            # 同名表存在于多个schema时只描述一个确定目标，避免混合不同表的字段。
+            table_schema = schemas[0]['TABLE_SCHEMA']
+            sql = """
                 SELECT
                     COLUMN_NAME,
                     DATA_TYPE,
@@ -435,93 +564,55 @@ class BaseSQLQueryTool(LLMTool):
                     COLUMN_DEFAULT,
                     TABLE_SCHEMA
                 FROM INFORMATION_SCHEMA.COLUMNS
-                WHERE {where_clause}
-                ORDER BY TABLE_SCHEMA, ORDINAL_POSITION
+                WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?
+                ORDER BY ORDINAL_POSITION
             """
-
-            columns = self._execute_query(sql, database)
+            columns = self._execute_query(
+                sql, database, [table_schema, bare_name]
+            )
 
             if not columns:
-                # 如果还是找不到，列出数据库中所有表（用于调试）
-                all_tables_sql = """
-                    SELECT TABLE_SCHEMA, TABLE_NAME
-                    FROM INFORMATION_SCHEMA.TABLES
-                    WHERE TABLE_TYPE = 'BASE TABLE'
-                    ORDER BY TABLE_SCHEMA, TABLE_NAME
-                """
-                all_tables = self._execute_query(all_tables_sql, database)
-
-                # 查找可能相似的表名
-                similar_tables = [t['TABLE_NAME'] for t in all_tables
-                                 if table_name.lower() in t['TABLE_NAME'].lower()]
-
-                hint = ""
-                if similar_tables:
-                    hint = f"\n\n相似的表名: {', '.join(similar_tables[:5])}"
-                else:
-                    # 列出前10个表作为参考
-                    sample_tables = [f"{t['TABLE_SCHEMA']}.{t['TABLE_NAME']}" for t in all_tables[:10]]
-                    hint = f"\n\n数据库中的前10个表: {', '.join(sample_tables)}"
-
                 return {
                     "success": False,
                     "data": None,
-                    "summary": f"未找到表 '{table_name}' 的结构信息。{hint}"
+                    "summary": f"未找到白名单表 '{canonical_name}' 的结构信息，请核对表名和schema。"
                 }
 
-            # 获取schema信息（使用第一个schema）
-            table_schema = columns[0].get('TABLE_SCHEMA', 'dbo')
-            full_table_name = f"{table_schema}.{table_name}"
+            full_table_name = f"{table_schema}.{bare_name}"
 
             # 表级口径注记（唯一键/写入机制推导的查询硬规则）
-            bare_name = table_name.split(".")[-1]
-            caliber_note = TABLE_CALIBER_NOTES.get(table_name) or TABLE_CALIBER_NOTES.get(bare_name, "")
+            caliber_note = (
+                TABLE_CALIBER_NOTES.get(canonical_name)
+                or TABLE_CALIBER_NOTES.get(bare_name, "")
+            )
             note_section = f"\n{caliber_note}\n" if caliber_note else ""
             # 项目契约注入的表级业务说明（业务键/时间字段/查询红线）
             contract = getattr(self, "_contract", None)
             if contract is not None:
                 contract_note = (
-                    contract.table_notes.get(table_name.lower())
+                    contract.table_notes.get(canonical_name.lower())
                     or contract.table_notes.get(bare_name.lower())
                     or ""
                 )
                 if contract_note:
                     note_section += f"\n{contract_note}\n"
 
-            # 获取1条最新数据样例（尝试通过日期字段排序）
-            sample_sql = self._build_sample_sql(full_table_name, columns)
-            sample_data = self._execute_query(sample_sql, database)
-
-            # 格式化字段列表（包含schema信息）
+            # 格式化字段列表（包含schema信息）；describe_table 不读取业务数据行。
             fields_text = "\n".join([
                 f"  - {col['COLUMN_NAME']} ({col['DATA_TYPE']}{'(' + str(col['CHARACTER_MAXIMUM_LENGTH']) + ')' if col['CHARACTER_MAXIMUM_LENGTH'] else ''}, {'可空' if col['IS_NULLABLE'] == 'YES' else '非空'})"
                 for col in columns
             ])
 
-            # 格式化数据样例
-            sample_text = ""
-            if sample_data:
-                sample_record = sample_data[0]
-                sample_text = "\n最新数据样例:\n"
-                for col in columns:
-                    col_name = col['COLUMN_NAME']
-                    value = sample_record.get(col_name, "NULL")
-                    # 截断过长的字符串
-                    if isinstance(value, str) and len(value) > 50:
-                        value = value[:50] + "..."
-                    sample_text += f"  {col_name}: {value}\n"
-            else:
-                sample_text = "\n数据样例: 表中暂无数据\n"
-
             result = {
                 "success": True,
                 "data": {
-                    "table_name": table_name,
+                    "table_name": canonical_name,
                     "full_table_name": full_table_name,
                     "table_schema": table_schema,
                     "database": database,
                     "columns": columns,
-                    "sample_data": sample_data[0] if sample_data else None
+                    # 保留既有返回键；为避免敏感数据泄露，不再查询或返回样例。
+                    "sample_data": None
                 },
                 "summary": f"""表名: {full_table_name} (数据库: {database})
 
@@ -529,14 +620,15 @@ class BaseSQLQueryTool(LLMTool):
 {fields_text}
 
 字段总数: {len(columns)}
-{note_section}{sample_text}提示：使用 {self.tool_name}(sql='SELECT TOP 200 * FROM {full_table_name}', database='{database}') 查看更多数据"""
+{note_section}提示：使用 {self.tool_name}(sql='SELECT TOP 200 * FROM {full_table_name}', database='{database}') 按需查询白名单字段"""
             }
 
             logger.info(
                 "table_schema_described",
-                table_name=table_name,
+                table_name=canonical_name,
+                table_schema=table_schema,
                 field_count=len(columns),
-                has_sample=len(sample_data) > 0
+                has_sample=False
             )
 
             return result
@@ -563,11 +655,17 @@ class BaseSQLQueryTool(LLMTool):
             查询结果（data外部化）
         """
 
-        # 设置默认限制
+        # 设置默认限制；显式非法值直接失败，避免负数TOP或静默改变调用方意图。
         if limit is None:
             limit = self.DEFAULT_LIMIT
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+            return {
+                "success": False,
+                "data": [],
+                "summary": "limit 必须是大于等于1的整数"
+            }
 
-        # 确保限制不超过最大值
+        # 保持历史兼容：大于上限的值收敛到1000，而不是放宽硬上限。
         limit = min(limit, self.sql_validator.max_limit)
 
         logger.info(
@@ -599,7 +697,7 @@ class BaseSQLQueryTool(LLMTool):
                             "请只使用 execute_ops_sql_query 工具说明中列出的白名单表单；"
                             "如果字段不确定，请调用 "
                             "execute_ops_sql_query(describe_table='白名单表名', database='AirPollutionAnalysis') "
-                            "查看该表字段和样例。"
+                            "查看该表字段。"
                         ),
                     }
 
@@ -624,35 +722,35 @@ class BaseSQLQueryTool(LLMTool):
                     ),
                 }
 
-            # 2. 添加TOP子句（SQL Server使用TOP而非LIMIT）
+            # 2. 始终在原查询外层限制 limit+1，不能信任任意嵌套位置已有的TOP。
             safe_sql = self._sanitize_limit_for_sqlserver(sql, limit)
 
-            # 3. 执行查询
-            # pyodbc is synchronous. Run it outside the Agent event loop so
-            # independent read-only query tools can actually execute in parallel.
-            results = await asyncio.to_thread(self._execute_query, safe_sql, database)
+            # 3. pyodbc同步调用离开事件循环，并受源库并发及语句超时约束。
+            fetched_results = await self._run_database_call(
+                self._execute_query, database, safe_sql
+            )
+            truncated = len(fetched_results) > limit
+            results = fetched_results[:limit]
 
             # 项目契约工具（源库直查）的结果元数据：数据来源、查询时点、
-            # 行数与截断状态显式声明——命中行数上限不得被当作完整结果。
+            # 行数与截断状态显式声明。limit+1 使恰好limit行与确实截断可区分。
             source_meta: Dict[str, Any] = {}
             truncated_note = ""
             contract = getattr(self, "_contract", None)
             if contract is not None:
-                effective_limit = limit if limit is not None else self.DEFAULT_LIMIT
-                hit_cap = len(results) >= effective_limit
                 from datetime import datetime
                 source_meta = {
                     "data_source": contract.data_source_label,
                     "database": database,
                     "queried_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                     "row_count": len(results),
-                    "row_limit": effective_limit,
-                    "truncated": hit_cap,
-                    "coverage_status": "row_limit_hit" if hit_cap else "complete",
+                    "row_limit": limit,
+                    "truncated": truncated,
+                    "coverage_status": "row_limit_hit" if truncated else "complete",
                 }
-                if hit_cap:
+                if truncated:
                     truncated_note = (
-                        f"（注意：结果命中 {effective_limit} 行上限，可能不完整；"
+                        f"（注意：结果超过 {limit} 行上限，已截断；"
                         "请分页、分批或加业务键/时间范围缩小范围后重查，不得当作完整结果使用）"
                     )
 
@@ -741,6 +839,22 @@ class BaseSQLQueryTool(LLMTool):
                 }
             }
 
+        except SQLQueryTimeoutError as e:
+            logger.warning("sql_query_timeout", database=database, error=str(e))
+            return {
+                "success": False,
+                "data": [],
+                "summary": f"查询超时：{e}。已请求取消数据库语句并关闭连接，请缩小查询范围后重试。"
+            }
+
+        except SQLQueryOverloadError as e:
+            logger.warning("sql_query_overloaded", database=database, error=str(e))
+            return {
+                "success": False,
+                "data": [],
+                "summary": f"数据源繁忙：{e}。请稍后重试或缩小查询范围。"
+            }
+
         except pyodbc.ProgrammingError as e:
             # SQL语法错误或字段名错误
             error_msg = str(e)
@@ -786,50 +900,146 @@ class BaseSQLQueryTool(LLMTool):
                 "summary": f"查询失败: {str(e)}。请使用 {self.tool_name}(describe_table='表名', database='{database}') 查看正确的表结构信息。"
             }
 
+    @staticmethod
+    def _has_top_level_clause(sql: str, pattern: str) -> bool:
+        """检测括号外的SQL子句，忽略字符串、引用标识符和子查询/CTE内部。"""
+        masked = SQLValidator._mask_quoted_regions(sql)
+        matches = list(re.finditer(pattern, masked, re.IGNORECASE))
+        if not matches:
+            return False
+
+        match_index = 0
+        depth = 0
+        for index, char in enumerate(masked):
+            while match_index < len(matches) and matches[match_index].start() == index:
+                if depth == 0:
+                    return True
+                match_index += 1
+            if char == '(':
+                depth += 1
+            elif char == ')':
+                depth = max(0, depth - 1)
+        return False
+
+    def _split_leading_cte(self, sql: str) -> tuple[str, str]:
+        """把WITH前缀留在派生表之外，返回 (CTE前缀, 最终SELECT查询)。"""
+        if not re.match(r'^\s*WITH\b', sql, re.IGNORECASE):
+            return "", sql
+        masked = SQLValidator._mask_quoted_regions(sql)
+        matches = list(re.finditer(r'\bSELECT\b', masked, re.IGNORECASE))
+        match_index = 0
+        depth = 0
+        for index, char in enumerate(masked):
+            while match_index < len(matches) and matches[match_index].start() == index:
+                if depth == 0:
+                    select_start = matches[match_index].start()
+                    return sql[:select_start], sql[select_start:]
+                match_index += 1
+            if char == '(':
+                depth += 1
+            elif char == ')':
+                depth = max(0, depth - 1)
+        return "", sql
+
     def _sanitize_limit_for_sqlserver(self, sql: str, limit: int) -> str:
+        """用派生表在最外层执行TOP(limit+1)，保留原查询的TOP/UNION/CTE语义。
+
+        SQL Server要求带顶层ORDER BY的派生表同时使用TOP/OFFSET。仅在已有
+        顶层排序但缺少这两个子句时补 OFFSET 0；无排序的原始SELECT保持不变。
         """
-        为SQL Server添加TOP子句（SQL Server不支持LIMIT）
+        effective_limit = min(max(int(limit), 1), self.sql_validator.max_limit)
+        normalized_sql = sql.rstrip().rstrip(';').rstrip()
+        cte_prefix, inner_sql = self._split_leading_cte(normalized_sql)
+        has_order = self._has_top_level_clause(inner_sql, r'\bORDER\s+BY\b')
+        has_offset = self._has_top_level_clause(inner_sql, r'\bOFFSET\b')
+        has_top = self._has_top_level_clause(inner_sql, r'\bTOP\b')
 
-        Args:
-            sql: SQL查询语句
-            limit: 限制行数
+        if has_order and not has_offset and not has_top:
+            inner_sql += "\nOFFSET 0 ROWS"
 
-        Returns:
-            添加了TOP的SQL语句
-        """
-        import re
+        return (
+            f"{cte_prefix}SELECT TOP {effective_limit + 1} * FROM (\n"
+            f"{inner_sql}\n"
+            ") AS _suyuan_row_limit"
+        )
 
-        # 检查是否已有TOP
-        top_match = re.search(r'\bTOP\s+(\d+)', sql, re.IGNORECASE)
-        if top_match:
-            # 已有TOP，检查是否超过最大值
-            top_value = int(top_match.group(1))
-            if top_value > self.sql_validator.max_limit:
-                # 替换为最大值
-                sql = re.sub(
-                    r'\bTOP\s+\d+',
-                    f'TOP {self.sql_validator.max_limit}',
-                    sql,
-                    flags=re.IGNORECASE
+    def _query_source_key(self, database: str) -> str:
+        source = "ops" if getattr(self, "_use_ops_connection", False) else "sqlserver"
+        return f"{source}:{database.casefold()}"
+
+    @staticmethod
+    def _release_query_slot_when_done(task, semaphore) -> None:
+        # 超时只取消调用方等待；真正的worker结束后才能释放源库名额。
+        semaphore.release()
+        if not task.cancelled():
+            # 调用方已离开时也消费异常，避免未观察任务异常日志噪声。
+            task.exception()
+
+    async def _cancel_database_call(self, state: _QueryExecutionState) -> None:
+        # ODBC取消/关闭也可能阻塞，绝不直接在事件循环线程执行。
+        cancellation = asyncio.create_task(asyncio.to_thread(state.cancel))
+        try:
+            await asyncio.wait_for(asyncio.shield(cancellation), timeout=2.0)
+        except TimeoutError:
+            logger.warning("sql_query_cancel_cleanup_timeout")
+
+    def _call_with_query_state(self, state, function, *args):
+        if not hasattr(self, "_query_state_local"):
+            self._query_state_local = threading.local()
+        self._query_state_local.state = state
+        try:
+            return function(*args)
+        finally:
+            self._query_state_local.state = None
+
+    async def _acquire_query_slot(self, semaphore, database: str, timeout: float) -> None:
+        """以非阻塞尝试+异步睡眠等待进程级名额，不占额外线程或绑定事件循环。"""
+        deadline = time.monotonic() + timeout
+        while True:
+            if semaphore.acquire(blocking=False):
+                return
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise SQLQueryOverloadError(
+                    f"数据库 {database} 的并发名额在 {timeout} 秒内不可用"
                 )
-            return sql
-        else:
-            # 添加TOP子句
-            # 匹配 SELECT 后面的内容，在 SELECT 和第一个字段之间插入 TOP
-            select_match = re.search(r'\bSELECT\s+', sql, re.IGNORECASE)
-            if select_match:
-                select_end = select_match.end()
-                # 检查是否已经有 DISTINCT 等关键字
-                distinct_match = re.search(r'\bSELECT\s+(DISTINCT|ALL)\s+', sql, re.IGNORECASE)
-                if distinct_match:
-                    # 在 DISTINCT 之后插入 TOP
-                    insert_pos = distinct_match.end()
-                    return sql[:insert_pos] + f' TOP {limit} ' + sql[insert_pos:]
-                else:
-                    # 在 SELECT 之后直接插入 TOP
-                    return sql[:select_end] + f'TOP {limit} ' + sql[select_end:]
+            await asyncio.sleep(min(0.05, remaining))
 
-            return sql
+    async def _run_database_call(self, function, database: str, *args):
+        """在进程内源库并发上限内运行同步ODBC调用，并提供有界等待。"""
+        semaphore = _QUERY_SEMAPHORES.get(
+            self._query_source_key(database),
+            getattr(self, "_query_max_concurrency", 4),
+        )
+        await self._acquire_query_slot(
+            semaphore,
+            database,
+            getattr(self, "_query_acquire_timeout_seconds", 5.0),
+        )
+
+        state = _QueryExecutionState()
+        worker = asyncio.create_task(asyncio.to_thread(
+            self._call_with_query_state, state, function, *args, database
+        ))
+        worker.add_done_callback(
+            lambda task: self._release_query_slot_when_done(task, semaphore)
+        )
+        try:
+            return await asyncio.wait_for(
+                asyncio.shield(worker),
+                timeout=getattr(self, "_query_timeout_seconds", 30),
+            )
+        except TimeoutError as exc:
+            await self._cancel_database_call(state)
+            raise SQLQueryTimeoutError(
+                f"数据库 {database} 超过 "
+                f"{getattr(self, '_query_timeout_seconds', 30)} 秒语句超时"
+            ) from exc
+        except asyncio.CancelledError:
+            # 调用方取消时保持worker任务本身运行，由cancel/close促使其尽快退出；
+            # 其完成回调负责释放并发名额，不能直接cancel任务造成名额提前释放。
+            await self._cancel_database_call(state)
+            raise
 
     def _build_sample_sql(self, table_name: str, columns: list) -> str:
         """
@@ -929,16 +1139,22 @@ class BaseSQLQueryTool(LLMTool):
                 cache_key = f"{database}|{table}"
                 if cache_key not in self._table_types_cache:
                     try:
-                        rows = await asyncio.to_thread(
+                        rows = await self._run_database_call(
                             self._execute_query,
+                            database,
                             "SELECT COLUMN_NAME, DATA_TYPE FROM INFORMATION_SCHEMA.COLUMNS "
                             f"WHERE TABLE_NAME = '{table_name}' AND TABLE_SCHEMA = '{schema_name}'",
-                            database,
                         )
                         self._table_types_cache[cache_key] = {
                             str(row["COLUMN_NAME"]): str(row["DATA_TYPE"]) for row in rows
                         }
-                    except Exception:
+                    except Exception as exc:
+                        logger.warning(
+                            "sql_query_type_metadata_failed",
+                            database=database,
+                            table=table,
+                            error=str(exc),
+                        )
                         self._table_types_cache[cache_key] = {}
                 exact_types.update(self._table_types_cache.get(cache_key) or {})
             columns = list(results[0].keys()) if results else []
@@ -950,18 +1166,33 @@ class BaseSQLQueryTool(LLMTool):
             return build_data_shape(
                 columns_with_types, len(results), "db" if exact_types else "inferred"
             )
-        except Exception:
+        except Exception as exc:
+            logger.warning("sql_query_data_shape_failed", database=database, error=str(exc))
             return build_data_shape(infer_column_types(results), len(results), "inferred")
 
-    def _execute_query(self, sql: str, database: str) -> list:
-        """执行SQL查询"""
+    def _execute_query(self, sql: str, database: str, parameters: Optional[list] = None) -> list:
+        """执行SQL查询；Connection.timeout 是语句超时，connect timeout 仅控制登录。"""
         connection_string = self._get_connection_string(database)
-
-        conn = pyodbc.connect(connection_string, timeout=30)
-        cursor = conn.cursor()
+        state = getattr(getattr(self, "_query_state_local", None), "state", None)
+        query_timeout = getattr(self, "_query_timeout_seconds", 30)
+        conn = None
+        cursor = None
 
         try:
-            cursor.execute(sql)
+            if state is not None and state.cancelled:
+                raise _QueryCancelledError("查询已在连接前取消")
+            conn = pyodbc.connect(connection_string, timeout=30)
+            conn.timeout = query_timeout
+            cursor = conn.cursor()
+            if state is not None and not state.attach(conn, cursor):
+                raise _QueryCancelledError("查询已在执行前取消")
+
+            if parameters is None:
+                cursor.execute(sql)
+            else:
+                cursor.execute(sql, *parameters)
+            if state is not None and state.cancelled:
+                raise _QueryCancelledError("查询已取消")
 
             # 转换为字典列表
             columns = [column[0] for column in cursor.description]
@@ -979,8 +1210,18 @@ class BaseSQLQueryTool(LLMTool):
             return results
 
         finally:
-            cursor.close()
-            conn.close()
+            if state is not None:
+                state.detach(cursor)
+            if cursor is not None:
+                try:
+                    cursor.close()
+                except Exception as exc:
+                    logger.warning("sql_query_cursor_close_failed", error=str(exc))
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception as exc:
+                    logger.warning("sql_query_connection_close_failed", error=str(exc))
 
 
 class ExecuteSQLQueryTool(BaseSQLQueryTool):
@@ -1009,7 +1250,7 @@ class ExecuteSQLQueryTool(BaseSQLQueryTool):
             "dat_zhongda_station_minute·hour·city_hour(中大平台)/city_168_statistics_*·"
             "province_statistics_*(全国省级统计)/noise_city_compliance_*(噪声)。"
             "AirPollutionAnalysis：qc_history/quality_control_records/BSD_STATION/analysis_history。"
-            "运维表单用 execute_ops_sql_query。各表字段与样例行用 describe_table 获取。"
+            "运维表单用 execute_ops_sql_query。各表字段用 describe_table 获取。"
             + schema_guide
         )
         # 项目专属描述（如许昌的路由规则文本）经 tool_options.schema_description 整体替换。

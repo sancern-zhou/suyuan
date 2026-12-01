@@ -17,13 +17,19 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import sync_table  # noqa: E402
+from access_policy_loader import load_access_policy, table_entry  # noqa: E402
 
 PREFIX = "integrated_h_"
 
 
 async def main_async(full: bool) -> int:
     cfg = sync_table.load_config()
-    tables = sorted(t for t in cfg["tables"] if t.startswith(PREFIX))
+    policy = load_access_policy()
+    # Missing registration fails; only an explicit source_only decision skips.
+    tables = sorted(
+        t for t in cfg["tables"] if t.startswith(PREFIX)
+        and table_entry(policy, t)["policy"] != "source_only"
+    )
     if not tables:
         print("no %s* entries in sync_config.json" % PREFIX, flush=True)
         return 1
