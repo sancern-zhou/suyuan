@@ -188,7 +188,14 @@ const props = defineProps({
       const scenes = sceneIds.length ? AGENT_SCENES.filter(scene => sceneIds.includes(scene.id)) : AGENT_SCENES
       return scenes.map(scene => {
         const override = projectConfig.agentSceneOverrides?.[scene.id]
-        return override?.modeIds?.length ? { ...scene, modeIds: override.modeIds } : scene
+        if (!override) return scene
+        // 场景名/简介/模式清单均可按项目覆盖；空缺字段回落共享场景目录。
+        return {
+          ...scene,
+          ...(override.name ? { name: override.name } : {}),
+          ...(override.description ? { description: override.description } : {}),
+          ...(override.modeIds?.length ? { modeIds: override.modeIds } : {})
+        }
       })
     }
   },

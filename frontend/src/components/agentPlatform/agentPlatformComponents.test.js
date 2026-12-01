@@ -88,7 +88,10 @@ test('scene catalog applies project scene card overrides on top of the shared sc
   const source = await readComponent('AgentPlatform.vue')
 
   assert.match(source, /projectConfig\.agentSceneOverrides\?\.\[scene\.id\]/)
-  assert.match(source, /override\?\.modeIds\?\.length \? \{ \.\.\.scene, modeIds: override\.modeIds \} : scene/)
+  // 场景名/简介/模式清单均可按项目覆盖，未覆盖字段回落共享场景目录。
+  assert.match(source, /override\.name \? \{ name: override\.name \} : \{\}/)
+  assert.match(source, /override\.description \? \{ description: override\.description \} : \{\}/)
+  assert.match(source, /override\.modeIds\?\.length \? \{ modeIds: override\.modeIds \} : \{\}/)
 })
 
 test('empty chat resolves complete welcome copy from the selected agent catalog entry', async () => {
