@@ -192,7 +192,7 @@ def test_compacted_history_places_summary_before_anchor_and_recent_messages():
     llm_client.anthropic_client = None
 
     async def _chat(**_kwargs):
-        return "summary-marker"
+        return "<memory>summary-marker</memory>"
 
     llm_client.chat = _chat
     compressor = ContextCompressor(llm_client)
@@ -329,3 +329,30 @@ def test_later_planner_iterations_do_not_repeat_current_turn_attachment_facts():
 
     assert "本轮用户附件" not in result["user_conversation"]
     assert "index (1).html" not in result["user_conversation"]
+
+
+def test_compact_floor_keeps_summary_and_anchor_pinned():
+    builder = SimplifiedContextBuilder(Mock(), Mock(), {})
+    builder.max_context_tokens = 10
+    builder.compression_threshold = 0.5
+    builder._estimate_messages_tokens = lambda messages: len(messages)
+
+    compact = {
+        "type": "compact_memory",
+        "role": "user",
+        "content": ContextCompressor.COMPACT_MEMORY_PREFIX + "summary-marker",
+    }
+    anchor = {
+        "role": "user",
+        "content": ContextCompressor.ANCHOR_PREFIX + "original-task",
+    }
+    recent = [
+        {"role": "user", "content": f"user-{index}"}
+        for index in range(8)
+    ]
+
+    trimmed = builder._enforce_compact_floor([compact, anchor] + recent)
+
+    assert compact in trimmed
+    assert anchor in trimmed
+    assert len(trimmed) < 10

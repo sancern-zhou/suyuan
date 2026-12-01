@@ -17,6 +17,7 @@ from typing import Any, AsyncGenerator, Dict, List, Optional
 import structlog
 
 from app.agent.context.execution_context import ExecutionContext
+from app.agent.memory.context_compressor import is_compact_memory_message
 from app.agent.markup_sanitizer import (
     DSML_TOOL_CALL_BLOCKED_NOTICE,
     strip_dsml_tool_call_markup,
@@ -49,6 +50,36 @@ def _is_internal_compaction_text(text: str) -> bool:
 def _could_be_internal_compaction_prefix(text: str) -> bool:
     normalized = (text or "").lstrip()
     return any(marker.startswith(normalized) for marker in _INTERNAL_COMPACTION_MARKERS)
+
+
+def _promote_compact_memory_to_system(
+    system_prompt: Any,
+    conversation_history: List[Dict[str, Any]],
+) -> tuple[Any, List[Dict[str, Any]]]:
+    """Move internal compaction summaries out of user messages into system context."""
+    summaries: List[str] = []
+    kept_messages: List[Dict[str, Any]] = []
+    for message in conversation_history:
+        if not is_compact_memory_message(message):
+            kept_messages.append(message)
+            continue
+        content = message.get("content")
+        if isinstance(content, str) and content.strip():
+            summaries.append(content.strip())
+    if not summaries:
+        return system_prompt, conversation_history
+
+    summary_body = "\n\n".join(summaries)
+    summary_layer = (
+        '<context_layer name="history_summary" priority="9">\n'
+        f"{summary_body}\n"
+        "</context_layer>"
+    )
+    if isinstance(system_prompt, list):
+        system_prompt = [*system_prompt, {"type": "text", "text": summary_layer}]
+    else:
+        system_prompt = f"{system_prompt}\n\n{summary_layer}"
+    return system_prompt, kept_messages
 
 
 def _repair_unescaped_json_quotes(raw: str) -> Optional[dict]:
@@ -263,6 +294,10 @@ class ReActPlanner:
             conversation_history = []
 
         conversation_history = self._fix_missing_tool_results(conversation_history)
+        system_prompt, conversation_history = _promote_compact_memory_to_system(
+            system_prompt,
+            conversation_history,
+        )
 
         # 构建 messages（Anthropic API 不接受 system 在 messages 中）
         messages = self._build_messages(
@@ -393,6 +428,10 @@ class ReActPlanner:
             conversation_history = []
 
         conversation_history = self._fix_missing_tool_results(conversation_history)
+        system_prompt, conversation_history = _promote_compact_memory_to_system(
+            system_prompt,
+            conversation_history,
+        )
 
         messages = self._build_messages(
             conversation_history,
