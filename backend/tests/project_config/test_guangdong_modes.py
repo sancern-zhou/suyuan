@@ -51,6 +51,24 @@ def test_guangdong_frontend_modes_have_overrides():
         assert override.get("welcome", {}).get("features"), mode
 
 
+def test_guangdong_platform_scene_order_and_names():
+    """2026-12-01 业务要求：运维管理列在监测分析之前，办公场景更名"日常办公"。"""
+    manifest = _guangdong_context().manifest
+    assert manifest.frontend.agent_scenes == ["office", "operations", "monitoring"]
+    office_scene = manifest.frontend.agent_scene_overrides["office"]
+    assert office_scene.get("name") == "日常办公"
+    assert office_scene.get("description")
+
+
+def test_guangdong_query_mode_is_monitoring_query_chart_agent():
+    """2026-12-01 业务要求：AI 问数更名"监测问数生图智能体"并清晰定义场景。"""
+    override = _guangdong_context().manifest.frontend.agent_mode_overrides["query"]
+    assert override.get("name") == "监测问数生图智能体"
+    assert override.get("short_name") == "监测问数"
+    assert "环境监测数据" in override.get("description", "")
+    assert override.get("welcome", {}).get("features")
+
+
 def test_guangdong_office_mode_is_first_class():
     """office 开放为前台一级模式：前台声明、展示、场景入口与项目提示词齐全。"""
     manifest = _guangdong_context().manifest

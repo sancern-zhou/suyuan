@@ -31,12 +31,17 @@ frontend:
   # 2026-11-04 确认既定意图：下线的只是前台入口，画板/PPT 能力保留、只经
   # 助手委派使用（call_sub_agent target_mode="board"/"ppt"）；共享助手角色
   # 契约"PPT 和画板交给 ppt、board"与本决策一致，不改共享层。
+  # 2026-12-01 按业务要求运维管理场景列在监测分析之前（数组顺序即首页展示顺序）。
   agent_scenes:
   - office
-  - monitoring
   - operations
+  - monitoring
   agent_scene_overrides:
     office:
+      # 2026-12-01 按业务要求"办公"场景更名"日常办公"（场景名经项目覆盖下发，
+      # 共享静态场景目录不改）。
+      name: 日常办公
+      description: 日常事务办理与内容创作
       mode_ids:
       - office
       - assistant
@@ -77,6 +82,23 @@ frontend:
       - 'M14 3.5v4h4'
       - 'M8 9.5h4M8 13h3'
       - 'M8 16.5h8'
+    query:
+      # 2026-12-01 按业务要求更名并明确场景定位：面向环境监测数据查询、可视化
+      # 和分析（共享静态目录仍为通用"AI问数智能体"，仅本项目展示层更名）。
+      name: 监测问数生图智能体
+      short_name: 监测问数
+      description: 面向环境监测数据查询、可视化和分析
+      welcome:
+        description: 面向环境监测数据查询、可视化和分析：用自然语言查询城市、区县、站点监测数据，完成统计分析并生成图表，结论可追溯。
+        features:
+        - 查询空气质量、气象和监测站点等环境监测数据
+        - 完成统计汇总、同比环比和排名分析
+        - 将查询结果生成趋势、对比、排名等可视化图表
+        - 结论保留数据来源与统计口径，可追溯核验
+        example: 例如："查询广州本月 PM2.5 日均浓度，与去年同期对比并画趋势图"
+      tags:
+      - 监测查询
+      - 图表生成
     gd_query:
       name: 广东运维问数智能体
       short_name: 运维问数
@@ -149,7 +171,7 @@ frontend:
     operations_analysis:
       name: 广东运维操作分析智能体
       short_name: 运维分析
-      description: 编排数据域子智能体完成运维专题分析与正式报告出具
+      description: 面向运维监管专题，编排工单、告警等七大数据域取数分析，出具正式报告
       welcome:
         description: 面向广东运维的日常监管与风险监管分析，按数据域编排取数与分析，出具可审计的正式报告。
         features:
@@ -165,6 +187,12 @@ frontend:
       icon_paths:
       - 'M4.5 19.5h15M6.5 16v-4M11 16V8M15.5 16v-6M20 16V5.5'
       - 'M4.5 4.5h2M4.5 4.5v2'
+    # 监测分析场景两个共享模式的卡片描述按项目语境具体化（2026-12-01：
+    # 描述需清晰定义场景，方便用户理解选择；仅覆盖 description，其余回落共享目录）。
+    expert:
+      description: 面向复杂大气环境问题，多领域专家协同研判并给出管控建议
+    report:
+      description: 面向监测研判与运维分析，将资料与结论整理为可编辑的专业报告
   # 平台使用说明面板内容：由 frontend/src/components/management/PlatformGuidePanel.vue 渲染，
   # 字段校验见 frontend/scripts/projectManifest.mjs 的 normalizePlatformGuide。
   # 2026-10-29 按实际模式与数据接入情况维护；数据口径来源：
@@ -177,6 +205,7 @@ frontend:
       用自然语言直接提问即可。
     mode_groups:
     - scene: office
+      scene_name: 日常办公
       modes:
       - name: 办公模式
         desc: 上传文件后直接交代任务：文档阅读归纳、Excel/CSV 清洗合并、表格核对、轻量计算与 HTML/办公文件交付，源文件与口径全程保留。
@@ -189,8 +218,8 @@ frontend:
         example: 运维规程对站点断数处置有什么要求？
     - scene: monitoring
       modes:
-      - name: AI 问数
-        desc: 用自然语言查询城市、区县、站点监测数据，完成统计分析并生成趋势、对比、排名图表。
+      - name: 监测问数生图
+        desc: 面向环境监测数据查询、可视化和分析：用自然语言查询城市、区县、站点监测数据，完成统计分析并生成趋势、对比、排名图表。
         example: 查广州市 9 月 PM2.5 日均浓度并画趋势图
       - name: 专家分析
         desc: 组织空气质量、气象、污染组分多领域专家协同研判，诊断污染过程成因并给出管控建议。
@@ -212,7 +241,7 @@ frontend:
       - name: 运维分析报告
         desc: 按工单、告警、巡检、绩效、设备、站点、到报率七个数据域编排取数与分析，出具带口径声明的正式运维分析报告；全流程耗时一般 10 分钟以上。
         example: 生成本月运维分析报告
-    mode_motto: 选择口诀：查监测 → AI 问数　｜　要数字 → 运维问数　｜　审工单 → 运维工单审核　｜　查根因 → 站点故障诊断　｜　出报告 → 运维分析报告　｜　问规程 → 知识问答
+    mode_motto: 选择口诀：查监测 → 监测问数生图　｜　要数字 → 运维问数　｜　审工单 → 运维工单审核　｜　查根因 → 站点故障诊断　｜　出报告 → 运维分析报告　｜　问规程 → 知识问答
     data_groups:
     - title: 运维业务数据（本地同步库，2026 年起逐年滚动）
       rows:
