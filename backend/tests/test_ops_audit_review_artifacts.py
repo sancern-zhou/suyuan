@@ -263,6 +263,9 @@ def test_review_materializes_clean_report_input_without_excluded_item(tmp_path: 
         "manual_review_count": 0,
         "affected_order_count": 1,
         "report_issue_count": 1,
+        # 直查改造 6.3：反馈重建的报告同样携带批次覆盖状态（无内嵌覆盖时为 unknown）
+        "coverage_status": "unknown",
+        "unit_resolution_gap": "",
     }
     assert [item["issue_id"] for item in report_input["items"]] == [retained_id]
     assert excluded_id not in json.dumps(report_input, ensure_ascii=False)

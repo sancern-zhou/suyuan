@@ -1,7 +1,7 @@
 # 广东运维原始表单源库直查与同步层保留实施计划
 
 > 制定日期：2026-11-30
-> 状态：方向已确认，待一次性实施
+> 状态：**仓库侧已实施（一次性批次），待维护窗口部署切换**（实施记录见文末）
 > 实施分支：`project/guangdong`；共享机制如需修改，先按 `AGENTS.md` 回合 `main` 再合并
 > 核心决策：**同一交付批次、一次切换到位，不做分批灰度，不长期保留原始表单的本地/源库双轨查询。**
 
@@ -399,3 +399,38 @@ Operation_SC_GD ───────────┤                            
 6. Agent 调用轨迹、定时任务和平台说明与新路由一致；
 7. 源库性能、并发、超时和事件循环隔离验收通过；
 8. 整批回滚手册经过检查，且不依赖任何未提交的运行环境隐式配置。
+
+## 十三、实施记录（2026-12-01 仓库侧批次）
+
+全部在 `project/guangdong` 分支落地；共享机制先行回合 `main`（4332a070）。
+
+| 工作项 | 提交 | 内容 |
+| --- | --- | --- |
+| 6.1 访问契约 | d9625f1f | 205 表全量 access_policy 登记（hybrid=9/local_derived=10/local_dimension=12/source_only=174+1 补漏）；gen_access_policy.py 编译器（R1-R4 校验）；生成器/同步守门全部服从策略；守门测试 7 项 |
+| 6.2 直查契约 | 4332a070 + b41ed30f | 共享 OpsSQLContract 注入机制（main 先行）+ 结果元数据（data_source/queried_at/row_count/truncated/coverage_status）；广东契约模块适配 access_policy（白名单 197 张、表级业务说明 196 条），与运行时 sync_config 对账零缺失 |
+| 6.3/6.4 审核切换 | 283c9889 | OPS_AUDIT_DATA_SOURCE=hybrid（新默认，本地/源库不互退）；operation_units 经 dim_station 解析；组分站表单契约驱动源库直查（78 张）；逐表 rows/empty/error/skip 四态，failed_tables → report_ready 强制 False（含反馈重建路径）；证据包按执行隔离不可变（manifest/哈希/幂等） |
+| 6.5 模式路由 | 8a6f5ef9 | gd_query/station_fault_diagnosis/gd_ops_data_workorder/inspection 增配源库工具；五处提示词删除"窗口前历史不可查"旧限制、新增源库红线与数据覆盖红线 |
+| 6.6 退出透传 | d2362c59 | sync-all 删 6 张、sync-daily 删 166 张（R5 通过）；删除 140 个透传/表单 dbt 模型（dbt parse 通过）、schema.yml/sources.yml/dbt_project.yml 收敛；sec_blackoutreport 补登记 |
+| 6.7/6.8 回归+观测 | 118f8b7b | Cube 6 域只绑保留模型；语义/图谱生成器 --check 全过；ops_source_query_started/finished/failed 事件（引擎+工具子类）；路由结果标识齐备 |
+
+自动化验收（8.1）已落地并通过：契约漂移与策略校验、source_only 三路退出、
+rows=0/query_error/截断/失败四态区分、不回退、证据包不可变、保留链路回归、
+事件循环守门（test_async_no_blocking_calls）。
+8.2/8.3/8.4 属维护窗口在线验收：只读对账、端到端轨迹核查、源库压测。
+
+### 维护窗口执行清单（部署侧）
+
+1. `backend/.env.guangdong`：`OPS_AUDIT_DATA_SOURCE=hybrid`（web/worker 成对）；
+2. 仓库 `projects/guangdong/data-ops/` 同步到运行时 `M:\suyuan-tools\data-ops-guangdong\`
+   （sync 脚本、dbt 模型、datasets 契约；凭据文件不动）；
+3. 成对重启 `suyuan-web` / `suyuan-worker`，确认启动日志 `ops_sql_contract_loaded`
+   与无重复注册；
+4. 立即执行第八节 8.2/8.3 验收（本地/源库只读对账、端到端轨迹）；
+5. 任一阻断项失败整批回滚（恢复本批前一 Git 版本 + 同步清单 + `--full` 重拉）。
+
+### 回滚要点（第九节落地说明）
+
+回滚以整个发布为单位：`git revert`/checkout 本批 7 个提交之前版本 → 成对重启 →
+恢复 sync cmd 清单（回退后的版本自带）→ 对准备重新提供本地查询的表单执行
+`sync_table.py <table> --full` 重拉（直查期间源端变化不会被旧水位追回）→ DQ 通过后恢复。
+直查期间生成的证据包保留不删；源库临时故障不触发架构回滚，按缺口处理。
