@@ -212,5 +212,10 @@ def test_event_definitions_filtered_by_project_namespace():
     assert _event_belongs_to_project("jiangsu.smart_event.judged", "jiangsu-ops") is True
     assert _event_belongs_to_project("other_project.some.event", "jiangsu-ops") is False
 
-    # 不传 manifest 保持旧行为（全量，向后兼容）
-    assert get_event_definitions() == []
+    # 不传 manifest 保持旧行为（全量，向后兼容）：目录仅余江苏侧项目事件
+    assert {item.event_type for item in get_event_definitions()} == {
+        "jiangsu.smart_event.alarm",
+        "jiangsu.station_fault.detected",
+        "jiangsu.fault_work_order.review_requested",
+        "jiangsu.data_audit.review_requested",
+    }

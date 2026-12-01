@@ -78,7 +78,7 @@ def test_extra_tools_cannot_restore_professional_execution(mode):
     assert "submit_result" in tools
 
 
-@pytest.mark.parametrize("project", ["default", "xuchang"])
+@pytest.mark.parametrize("project", ["default", "jiangsu-ops"])
 def test_assistant_media_contract_survives_project_prompt_overrides(monkeypatch, project):
     from app.agent.prompts.assistant_role_contract import ASSISTANT_MEDIA_CONTRACT
 
