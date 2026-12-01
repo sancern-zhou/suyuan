@@ -571,6 +571,10 @@ backend:
     - guangdong_station_catalog
     - guangdong_query_metrics
     - execute_guangdong_mart_sql
+    # 2026-11-30 直查改造：运维原始历史问题不再只能查本地窗口——
+    # 原始表单/工单字段级证据/实时状态经 execute_ops_sql_query 源库直查；
+    # 标准指标仍优先 Cube（guangdong_query_metrics）
+    - execute_ops_sql_query
     - query_gd_suncere_city_hour
     - query_gd_suncere_city_day
     - query_gd_suncere_district_day
@@ -688,6 +692,8 @@ backend:
     - guangdong_station_catalog
     - guangdong_query_metrics
     - execute_guangdong_mart_sql
+    # 2026-11-30 直查改造：当前工单状态、历史原始表单与设备字段级证据可直查源库
+    - execute_ops_sql_query
     - query_gd_suncere_station_hour_new
     - query_gd_suncere_station_day_new
     operations_analysis:
@@ -710,6 +716,8 @@ backend:
     - publish_session_file
     - guangdong_query_metrics
     - execute_guangdong_mart_sql
+    # 2026-11-30 直查改造：工单原始表单/流程/附件字段级证据源库直查
+    - execute_ops_sql_query
     - execute_python
     gd_ops_data_alarm:
     - list_session_resources
@@ -728,6 +736,8 @@ backend:
     - publish_session_file
     - guangdong_query_metrics
     - execute_guangdong_mart_sql
+    # 2026-11-30 直查改造：巡检计划/任务项原始记录源库直查
+    - execute_ops_sql_query
     - execute_python
     gd_ops_data_performance:
     - list_session_resources
