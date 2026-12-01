@@ -31,9 +31,6 @@ from app.fetchers.weather.nmc_observed_fetcher import NMCObservedWeatherFetcher
 from app.fetchers.weather.nmc_weather_chart_fetcher import NMCWeatherChartFetcher
 from app.fetchers.weather.observed_daily_fetcher import ObservedWeatherDailyFetcher
 from app.fetchers.weather.observed_fetcher import ObservedWeatherFetcher
-from app.fetchers.weather.open_meteo_air_quality_forecast_fetcher import (
-    OpenMeteoAirQualityForecastFetcher,
-)
 from app.project_config.loader import load_project_context
 from app.fetchers.task_review_feedback import TaskReviewFeedbackFetcher
 
@@ -95,7 +92,6 @@ def _configured_fetchers(project_context):
         "nmc_observed_weather": NMCObservedWeatherFetcher,
         "nmc_weather_chart": NMCWeatherChartFetcher,
         "observed_weather_daily": ObservedWeatherDailyFetcher,
-        "open_meteo_air_quality_forecast": OpenMeteoAirQualityForecastFetcher,
         "city_air_quality_forecast": CityAirQualityForecastFetcher,
         "nasa_firms": NASAFirmsFetcher,
         "cams_dust": CAMSDustFetcher,
