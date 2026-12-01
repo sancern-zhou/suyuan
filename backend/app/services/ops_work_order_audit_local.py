@@ -197,9 +197,13 @@ def _uppercase_sup_form_row(record: dict[str, Any]) -> dict[str, Any]:
 
 
 def local_source_enabled() -> bool:
-    """本地数据源开关：默认 local；未配置 mart 连接时回退 source。"""
+    """本地数据源开关：仅在 OPS_AUDIT_DATA_SOURCE=local（测试/回滚入口）时启用。
+
+    直查改造 2026-11-30：默认模式改为 hybrid（源库事实 + 本地统一维度），
+    本地副本不再是正式审核路径；本地失败回退源库的历史行为仅在 local 模式保留。
+    """
     return (
-        os.getenv("OPS_AUDIT_DATA_SOURCE", "local") == "local"
+        os.getenv("OPS_AUDIT_DATA_SOURCE", "hybrid") == "local"
         and bool(os.getenv("OPS_MART_DATABASE_URL"))
     )
 

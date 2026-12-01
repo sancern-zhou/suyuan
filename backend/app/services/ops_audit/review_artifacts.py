@@ -36,8 +36,15 @@ def build_report_input(
     final_issue_list: dict[str, Any],
     *,
     source_path: Path | None = None,
+    coverage: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Build the report projection without a second LLM decision pass."""
+    """Build the report projection without a second LLM decision pass.
+
+    coverage（直查改造 6.3.7/6.3.8）：批次覆盖状态。存在查询失败表
+    （coverage.status == "incomplete"）时强制 report_ready=False——
+    查询失败不得被解释成"无表单/无异常"，不完整批次不得发布完整结论。
+    运维单位解析缺口（unit_resolution_gap）随报告输入透出，由审核综述如实表达。
+    """
 
     ensure_issue_ids(final_issue_list)
     source_items = final_issue_list.get("items", [])
@@ -48,6 +55,10 @@ def build_report_input(
     affected_orders = {
         item.get("working_order_code") for item in reportable if item.get("working_order_code")
     }
+    coverage = coverage or final_issue_list.get("coverage") or {}
+    coverage_incomplete = coverage.get("status") == "incomplete"
+    unit_gap = coverage.get("unit_resolution_gap") or ""
+    failed_tables = coverage.get("failed_tables") or []
     source = {
         "sha256": issue_list_sha256(final_issue_list),
         "issue_count": len(source_items),
@@ -58,7 +69,22 @@ def build_report_input(
         "schema_version": "ops_audit_report_input.v3",
         "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "source": source,
-        "report_ready": not pending and not pending_semantic_reviews,
+        "report_ready": (
+            not pending
+            and not pending_semantic_reviews
+            and not coverage_incomplete
+        ),
+        "coverage": {
+            "status": coverage.get("status", "unknown"),
+            "failed_tables": failed_tables,
+            "empty_tables": coverage.get("empty_tables") or [],
+            "unit_resolution_gap": unit_gap,
+            "blocked_reason": (
+                "存在查询失败的必需表：" + "、".join(failed_tables)
+                + "；不完整批次不得发布为完整审核结论"
+                if coverage_incomplete else ""
+            ),
+        },
         "pending_review_items": [_review_item(item) for item in pending],
         "pending_semantic_reviews": pending_semantic_reviews,
         "semantic_excluded_items": semantic_excluded,
@@ -76,6 +102,9 @@ def build_report_input(
             "semantic_excluded_count": len(semantic_excluded),
             "affected_order_count": len(affected_orders),
             "report_issue_count": len(report_items),
+            "coverage_status": coverage.get("status", "unknown"),
+            "coverage_failed_table_count": len(failed_tables),
+            "unit_resolution_gap": unit_gap,
         },
         "items": report_items,
     }
@@ -476,8 +505,11 @@ def apply_review_decisions(
         "issue_count": len(source),
     }
     pending = final.get("pending_semantic_reviews", [])
+    # 覆盖门控随问题清单内嵌传递：反馈重建的报告同样不得带不完整覆盖发布
+    embedded_coverage = final.get("coverage") or {}
+    coverage_incomplete = embedded_coverage.get("status") == "incomplete"
     report_items = _group_report_items(retained)
-    ready = not manual and not pending
+    ready = not manual and not pending and not coverage_incomplete
     review_meta = {
         "schema_version": "ops_audit_review_decisions.v1",
         "generated_at": generated,
@@ -509,6 +541,16 @@ def apply_review_decisions(
         "generated_at": generated,
         "source": source_meta,
         "report_ready": ready,
+        "coverage": {
+            "status": embedded_coverage.get("status", "unknown"),
+            "failed_tables": embedded_coverage.get("failed_tables") or [],
+            "unit_resolution_gap": embedded_coverage.get("unit_resolution_gap") or "",
+            "blocked_reason": (
+                "存在查询失败的必需表：" + "、".join(embedded_coverage.get("failed_tables") or [])
+                + "；不完整批次不得发布为完整审核结论"
+                if coverage_incomplete else ""
+            ),
+        },
         "pending_semantic_reviews": pending,
         "summary": {
             "reviewed_count": len(source),
@@ -519,6 +561,8 @@ def apply_review_decisions(
                 {i.get("working_order_code") for i in retained if i.get("working_order_code")}
             ),
             "report_issue_count": len(report_items),
+            "coverage_status": embedded_coverage.get("status", "unknown"),
+            "unit_resolution_gap": embedded_coverage.get("unit_resolution_gap") or "",
         },
         "items": report_items,
     }

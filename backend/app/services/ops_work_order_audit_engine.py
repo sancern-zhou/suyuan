@@ -32,6 +32,11 @@ if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
 from config.settings import Settings  # noqa: E402
+from app.services.ops_audit.hybrid_dims import (  # noqa: E402
+    discover_sup_source_form_tables,
+    fetch_device_dims,
+    fetch_station_dims,
+)
 from app.services.ops_audit.attachment_sources import (  # noqa: E402
     drop_mirrored_attachments,
     merge_attachment_records,
@@ -188,6 +193,50 @@ EXCLUDED_AUDIT_ORDER_TYPES = {"SupCheck"}
 # （组分网表单不落主网 RF_W_* 分表），表单以 SUP_RF_COMMON 键进入 rf_forms 供通用规则消费。
 SUP_AUDIT_ORDER_TYPES = frozenset({"SupCheck", "SupSECCheck"})
 SUP_RF_COMMON_TABLE = "SUP_RF_COMMON"
+
+# sup 表单头信息列家族（casefold -> 大写键）：本地小写列与源库原生大小写列
+# 统一归一到大写键，通用规则按大写字段名匹配 profile 组；题目项列不归一，
+# 保留原样（本地路径保留小写原样，源库路径保留原生大小写原样）。
+_SUP_FORM_HEAD_FIELD_MAP = {
+    name.casefold(): name
+    for name in (
+        "ID", "DETAILID", "WORKINGORDERCODE", "STATIONID", "STATIONCODE",
+        "UNIQUECODE", "DEVICEID", "RULEITEMTAG", "POLLUTANTTYPE",
+        "OPERATIONUNITID", "CHECKDATE", "DEVICEBRAND", "DEVICEMODEL",
+        "DEVICECODE", "PREPAREUSERID", "PREPARETIME", "REVIEWUSERID",
+        "REVIEWTIME", "AUDITUSERID", "AUDITTIME", "PROCESSTYPE",
+        "CREATEUSERID", "CREATETIME", "UPDATEUSERID", "UPDATETIME",
+    )
+}
+
+
+def normalize_sup_form_row(record: dict[str, Any]) -> dict[str, Any]:
+    """sup 表单行头信息列大写化（大小写不敏感匹配；原键保留，供对照）。"""
+    row = dict(record)
+    for key, value in record.items():
+        upper = _SUP_FORM_HEAD_FIELD_MAP.get(str(key).casefold())
+        if upper and upper not in row and value is not None:
+            row[upper] = value
+    return row
+
+
+# 质控计划任务项（Sup_Mtc_TaskItem）审核消费列（casefold -> 大写键）。
+_SUP_TASKITEM_FIELD_MAP = {
+    name.casefold(): name
+    for name in (
+        "WORKINGORDERCODE", "RULEITEMTAG", "POLLUTANTTYPE",
+        "PLANFINISHTIME", "FINISHTIME", "STATUS",
+    )
+}
+
+
+def normalize_sup_taskitem_row(record: dict[str, Any]) -> dict[str, Any]:
+    row = dict(record)
+    for key, value in record.items():
+        upper = _SUP_TASKITEM_FIELD_MAP.get(str(key).casefold())
+        if upper and upper not in row and value is not None:
+            row[upper] = value
+    return row
 
 FORM_RANGE_PROFILES = {
     "RF_W_GASEOUSCHECK_CO": {
@@ -690,17 +739,41 @@ def _normalize_dataset_filter(filter_config: WorkOrderDatasetFilter | int) -> Wo
     return filter_config
 
 
-def fetch_dataset(filter_config: WorkOrderDatasetFilter | int) -> dict[str, Any]:
+def fetch_dataset(
+    filter_config: WorkOrderDatasetFilter | int,
+    *,
+    sup_mode: bool | None = None,
+    dims_source: str = "source",
+) -> dict[str, Any]:
+    """源库直读取数（source / hybrid 模式共用）。
+
+    sup_mode：组分站审核请求（类型全部属于 SUP_AUDIT_ORDER_TYPES）时自动判定；
+    表单改读源库 Sup_RF_* 专用分表（清单由访问契约驱动）与 Sup_Mtc_TaskItem
+    质控计划任务项。None 时按请求类型自动判定。
+
+    dims_source：站点/设备元数据来源。hybrid 模式传 "local"——本地
+    dim_station/dim_device 只承担元数据解析（直查改造 6.3.2），原始事实仍全量
+    源库直查；"source" 保持历史行为（base_station/base_device 源库查询）。
+    """
     filters = _normalize_dataset_filter(filter_config)
     if _clean_values(filters.operation_units):
-        # 源库没有可用的站点→运维单位维表关联；静默忽略会放大取数范围，必须显式失败。
+        # hybrid 模式由调用方先经本地统一维度解析为站点集合（hybrid_dims），
+        # 单位名不直达源库；走到这里说明解析链路有缺口，显式失败不放行。
         raise ValueError(
-            "operation_units 过滤仅支持本地 guangdong_mart 数据源（OPS_AUDIT_DATA_SOURCE=local）"
+            "operation_units 过滤须先经本地统一维度解析为 station_ids"
+            "（hybrid 模式由 fetch_dataset_hybrid 承接）"
         )
     limit = max(1, min(int(filters.limit or 200), 3000))
     station_ids = _clean_values(filters.station_ids)
     requested_order_types = _clean_values(filters.order_types)
-    order_types = effective_audit_order_types(requested_order_types)
+    if sup_mode is None:
+        sup_mode = bool(requested_order_types) and (
+            set(requested_order_types) <= set(SUP_AUDIT_ORDER_TYPES)
+        )
+    order_types = (
+        list(requested_order_types) if sup_mode
+        else effective_audit_order_types(requested_order_types)
+    )
     maintenance_types = _clean_values(filters.maintenance_types)
     working_order_codes = _clean_values(filters.working_order_codes)
     order_statuses = _clean_values(filters.order_statuses)
@@ -732,7 +805,8 @@ def fetch_dataset(filter_config: WorkOrderDatasetFilter | int) -> dict[str, Any]
         where_parts.append(_in_clause("DDWORKINGORDERTYPE", order_types, order_params))
     elif requested_order_types:
         where_parts.append("1 = 0")
-    where_parts.append(_not_in_clause("DDWORKINGORDERTYPE", sorted(EXCLUDED_AUDIT_ORDER_TYPES), order_params))
+    if not sup_mode:
+        where_parts.append(_not_in_clause("DDWORKINGORDERTYPE", sorted(EXCLUDED_AUDIT_ORDER_TYPES), order_params))
     if maintenance_types:
         where_parts.append(_in_clause("MAINTENANCETYPE", maintenance_types, order_params))
     if working_order_codes:
@@ -785,6 +859,11 @@ def fetch_dataset(filter_config: WorkOrderDatasetFilter | int) -> dict[str, Any]
                 "devices": [],
                 "device_history": {"orders": [], "rf_forms": {}, "query_info": {"skipped": True, "reason": "no_orders"}},
                 "rf_forms": {},
+                "sup_taskitems": [],
+                "coverage": {
+                    "status": "complete",
+                    "note": "窗口内无工单（rows=0 为显式空结果，非查询失败）",
+                },
             }
 
         code_placeholders = ", ".join("?" for _ in codes)
@@ -826,60 +905,169 @@ def fetch_dataset(filter_config: WorkOrderDatasetFilter | int) -> dict[str, Any]
         station_ids_for_query = sorted({str(row.get("STATIONID")) for row in orders if row.get("STATIONID")})
         stations = []
         if station_ids_for_query:
-            station_placeholders = ", ".join("?" for _ in station_ids_for_query)
-            try:
-                stations = rows(
-                    cursor,
-                    f"""
-                    SELECT TOP 3000
-                        bs.STATIONID,
-                        bs.NAME,
-                        bs.CODE,
-                        bs.UNIQUECODE,
-                        op.DEPARTMENTID AS OPERATIONUNITID,
-                        op.DEPARTMENTNAME AS OPERATIONUNIT
-                    FROM dbo.base_station bs
-                    OUTER APPLY (
-                        SELECT TOP 1 sd.DEPARTMENTID, sd.DEPARTMENTNAME
-                        FROM dbo.base_department_station bds
-                        JOIN dbo.sys_department sd
-                          ON bds.DEPARTMENTID = sd.DEPARTMENTID
-                        WHERE bds.STATIONID = CAST(bs.STATIONID AS NVARCHAR(64))
-                          AND sd.USERTYPE = '3'
-                        ORDER BY
-                            CASE WHEN sd.PARENTID = 'Default-3-OperationUnit' THEN 0 ELSE 1 END,
-                            sd.DEPARTMENTNAME
-                    ) op
-                    WHERE CAST(bs.STATIONID AS NVARCHAR(64)) IN ({station_placeholders})
-                    """,
-                    station_ids_for_query,
-                )
-            except Exception:
-                logger.exception("ops_audit_station_fetch_failed")
-                conn.rollback()
+            if dims_source == "local":
+                # hybrid：站点元数据走本地统一目录 dim_station（城市/运维单位解析
+                # 契约的唯一来源），不再查源库 base_station。
+                stations = fetch_station_dims(station_ids_for_query)
+            else:
+                station_placeholders = ", ".join("?" for _ in station_ids_for_query)
+                try:
+                    stations = rows(
+                        cursor,
+                        f"""
+                        SELECT TOP 3000
+                            bs.STATIONID,
+                            bs.NAME,
+                            bs.CODE,
+                            bs.UNIQUECODE,
+                            op.DEPARTMENTID AS OPERATIONUNITID,
+                            op.DEPARTMENTNAME AS OPERATIONUNIT
+                        FROM dbo.base_station bs
+                        OUTER APPLY (
+                            SELECT TOP 1 sd.DEPARTMENTID, sd.DEPARTMENTNAME
+                            FROM dbo.base_department_station bds
+                            JOIN dbo.sys_department sd
+                              ON bds.DEPARTMENTID = sd.DEPARTMENTID
+                            WHERE bds.STATIONID = CAST(bs.STATIONID AS NVARCHAR(64))
+                              AND sd.USERTYPE = '3'
+                            ORDER BY
+                                CASE WHEN sd.PARENTID = 'Default-3-OperationUnit' THEN 0 ELSE 1 END,
+                                sd.DEPARTMENTNAME
+                        ) op
+                        WHERE CAST(bs.STATIONID AS NVARCHAR(64)) IN ({station_placeholders})
+                        """,
+                        station_ids_for_query,
+                    )
+                except Exception:
+                    logger.exception("ops_audit_station_fetch_failed")
+                    conn.rollback()
 
         rf_forms: dict[str, list[dict[str, Any]]] = {}
         rf_form_filter_stats: dict[str, dict[str, Any]] = {}
-        for table in RF_TABLES:
+        form_table_outcomes: dict[str, dict[str, Any]] = {}
+        sup_taskitems: list[dict[str, Any]] = []
+
+        def _record_form_outcome(table_key: str, selected_rows: list[dict[str, Any]],
+                                 error: str | None = None) -> None:
+            """逐表记录取数结果：rows=0 是显式空结果，与查询失败强区分（6.3.7）。"""
+            if error is not None:
+                form_table_outcomes[table_key] = {
+                    "status": "error", "rows": 0, "error": error,
+                }
+            else:
+                form_table_outcomes[table_key] = {
+                    "status": "rows" if selected_rows else "empty",
+                    "rows": len(selected_rows),
+                }
+
+        if sup_mode:
+            # 组分站：表单体分布在源库 Sup_RF_Common 通用宽表与 Sup_RF_* 专用分表，
+            # 清单由访问契约驱动（hybrid_dims.discover_sup_source_form_tables），
+            # 不做源库系统表发现。个别分表缺 workingordercode 列（契约口径外差异）：
+            # 该表按"不可按工单寻址"记 skip，不算审核失败。
+            sup_tables = discover_sup_source_form_tables()
+            for table in sup_tables:
+                table_key = table.upper()
+                try:
+                    table_rows = rows(
+                        cursor,
+                        f"""
+                        SELECT TOP 3000 *
+                        FROM dbo.{table}
+                        WHERE WORKINGORDERCODE IN ({code_placeholders})
+                        """,
+                        codes,
+                    )
+                except Exception as exc:
+                    message = str(exc)
+                    conn.rollback()
+                    if "Invalid column name" in message and "WORKINGORDERCODE" in message.upper():
+                        form_table_outcomes[table_key] = {
+                            "status": "skip",
+                            "rows": 0,
+                            "error": message,
+                            "note": "表缺 workingordercode 列，无法按工单寻址（契约外差异，已跳过）",
+                        }
+                        logger.warning("ops_audit_sup_table_not_order_addressable",
+                                       table=table, error=message)
+                        continue
+                    error_rows = [{"_query_error": message}]
+                    selected_rows, stats = _select_rf_forms_with_filter_stats(table_key, error_rows)
+                    rf_forms[table_key] = selected_rows
+                    rf_form_filter_stats[table_key] = stats
+                    _record_form_outcome(table_key, [], error=message)
+                    logger.warning("ops_audit_source_sup_rf_failed", table=table, error=message)
+                    continue
+                selected_rows, stats = _select_rf_forms_with_filter_stats(
+                    table_key, [normalize_sup_form_row(row) for row in table_rows],
+                )
+                rf_forms[table_key] = selected_rows
+                rf_form_filter_stats[table_key] = stats
+                _record_form_outcome(table_key, selected_rows)
+
+            # 质控计划任务项（阶段 2.4）：按工单号整取，计划口径替换表单侧代理口径。
             try:
-                table_rows = rows(
+                taskitem_rows = rows(
                     cursor,
                     f"""
-                    SELECT TOP 3000 *
-                    FROM dbo.{table}
+                    SELECT TOP 6000 *
+                    FROM dbo.Sup_Mtc_TaskItem
                     WHERE WORKINGORDERCODE IN ({code_placeholders})
                     """,
                     codes,
                 )
-                selected_rows, stats = _select_rf_forms_with_filter_stats(table, table_rows)
-                rf_forms[table] = selected_rows
-                rf_form_filter_stats[table] = stats
-            except Exception as exc:  # keep extraction useful if one table drifts
-                error_rows = [{"_query_error": str(exc)}]
-                selected_rows, stats = _select_rf_forms_with_filter_stats(table, error_rows)
-                rf_forms[table] = selected_rows
-                rf_form_filter_stats[table] = stats
+                sup_taskitems = [normalize_sup_taskitem_row(row) for row in taskitem_rows]
+            except Exception as exc:
                 conn.rollback()
+                sup_taskitems = [{"_query_error": str(exc)}]
+                form_table_outcomes["SUP_MTC_TASKITEM"] = {
+                    "status": "error", "rows": 0, "error": str(exc),
+                }
+                logger.warning("ops_audit_source_sup_taskitems_failed", error=str(exc))
+        else:
+            for table in RF_TABLES:
+                try:
+                    table_rows = rows(
+                        cursor,
+                        f"""
+                        SELECT TOP 3000 *
+                        FROM dbo.{table}
+                        WHERE WORKINGORDERCODE IN ({code_placeholders})
+                        """,
+                        codes,
+                    )
+                    selected_rows, stats = _select_rf_forms_with_filter_stats(table, table_rows)
+                    rf_forms[table] = selected_rows
+                    rf_form_filter_stats[table] = stats
+                    _record_form_outcome(table, selected_rows)
+                except Exception as exc:  # keep extraction useful if one table drifts
+                    message = str(exc)
+                    error_rows = [{"_query_error": message}]
+                    selected_rows, stats = _select_rf_forms_with_filter_stats(table, error_rows)
+                    rf_forms[table] = selected_rows
+                    rf_form_filter_stats[table] = stats
+                    _record_form_outcome(table, [], error=message)
+                    conn.rollback()
+
+        failed_tables = sorted(
+            table for table, outcome in form_table_outcomes.items()
+            if outcome.get("status") == "error"
+        )
+        empty_tables = sorted(
+            table for table, outcome in form_table_outcomes.items()
+            if outcome.get("status") == "empty"
+        )
+        coverage = {
+            "status": "incomplete" if failed_tables else "complete",
+            "form_tables": form_table_outcomes,
+            "failed_tables": failed_tables,
+            "empty_tables": empty_tables,
+            "note": (
+                "查询失败的表不得解释为'无表单'；批次覆盖不完整时相关审核结论"
+                "不得发布为完整结论（report_ready 将被覆盖门控阻断）"
+                if failed_tables else ""
+            ),
+        }
 
         device_ids = {str(row.get("DEVICEID")) for row in orders if row.get("DEVICEID")}
         device_codes = {
@@ -896,17 +1084,23 @@ def fetch_dataset(filter_config: WorkOrderDatasetFilter | int) -> dict[str, Any]
             device_where_parts.append(_in_clause("DEVICECODE", sorted(device_codes), device_params))
         devices = []
         if device_where_parts:
-            devices = rows(
-                cursor,
-                f"""
-                SELECT
-                    DEVICEID, DEVICEBRAND, DEVICEMODEL, DEVICECODE,
-                    STATIONID, POLLUTANTID, DEVICETYPE
-                FROM dbo.base_device
-                WHERE {" OR ".join(device_where_parts)}
-                """,
-                device_params,
-            )
+            if dims_source == "local":
+                # hybrid：设备台账走本地统一维度 dim_device。
+                devices = fetch_device_dims(
+                    sorted(device_ids), sorted(device_codes),
+                )
+            else:
+                devices = rows(
+                    cursor,
+                    f"""
+                    SELECT
+                        DEVICEID, DEVICEBRAND, DEVICEMODEL, DEVICECODE,
+                        STATIONID, POLLUTANTID, DEVICETYPE
+                    FROM dbo.base_device
+                    WHERE {" OR ".join(device_where_parts)}
+                    """,
+                    device_params,
+                )
         device_history = _fetch_device_history(
             cursor,
             orders,
@@ -930,6 +1124,8 @@ def fetch_dataset(filter_config: WorkOrderDatasetFilter | int) -> dict[str, Any]
                 "working_order_codes": working_order_codes,
             },
             "rf_form_filter_stats": rf_form_filter_stats,
+            "sup_mode": sup_mode,
+            "dims_source": dims_source,
             "order_by": "FINISHTIME DESC, CREATETIME DESC",
             "limit": limit,
         },
@@ -941,6 +1137,8 @@ def fetch_dataset(filter_config: WorkOrderDatasetFilter | int) -> dict[str, Any]
         "devices": devices,
         "device_history": device_history,
         "rf_forms": rf_forms,
+        "sup_taskitems": sup_taskitems,
+        "coverage": coverage,
     }
 
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 from typing import Any
 
@@ -36,6 +37,8 @@ _ARTIFACT_READABILITY: dict[str, str] = {
     "final_issue_list_path": "最终问题清单中间产物；正式报告只消费 report_input_path，不要 read_file，需要明细请用 ops_audit_inspect",
     "report_input_path": "报告唯一数据源；已按可上报/待核验分组，直接消费 items",
 }
+
+logger = logging.getLogger(__name__)
 
 
 def list_rule_catalog() -> dict[str, Any]:
@@ -76,6 +79,11 @@ def run_rule_engine(
     semantic_review_results = build_semantic_review_results(audit, dataset)
     visual_evidence = archive_visual_evidence(audit, output_dir)
     final_issue_list = build_final_issue_list(audit, semantic_review_results)
+    # 批次覆盖状态内嵌进问题清单：report_input 与人工反馈重建路径都要继承
+    # 覆盖门控（直查改造 6.3.7——查询失败表不得解释为"无表单"，
+    # 不完整批次不得发布完整结论）。
+    dataset_coverage = dataset.get("coverage") or {}
+    final_issue_list["coverage"] = dataset_coverage
 
     audit_path = output_dir / "latest_finished_work_orders_deterministic_audit.json"
     candidates_path = output_dir / "latest_finished_work_orders_semantic_candidates.json"
@@ -105,6 +113,17 @@ def run_rule_engine(
             report_input_path,
             source_path=final_issue_list_path,
         )
+        # 证据包（6.4）：规则结果副本写入执行证据目录（不可变留痕）
+        evidence_dir = (dataset.get("evidence") or {}).get("dir")
+        if evidence_dir:
+            evidence_result = Path(evidence_dir) / "audit_result.json"
+            try:
+                evidence_result.write_text(
+                    json.dumps(final_issue_list, ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                )
+            except OSError as exc:
+                logger.warning("ops_audit_evidence_result_write_failed", error=str(exc))
     else:
         report_input = build_report_input(final_issue_list, source_path=final_issue_list_path)
 
@@ -127,6 +146,8 @@ def run_rule_engine(
             "体量大且未筛选，逐页读取会耗尽迭代预算。核查明细用 ops_audit_inspect。"
         ),
         "report_ready": report_input["report_ready"],
+        "coverage": dataset_coverage,
+        "data_source_mode": (dataset.get("query_info") or {}).get("data_source_mode"),
         "human_feedback": human_feedback if human_feedback["required"] else None,
         "pending_review_count": report_input["summary"]["pending_review_count"],
         "pending_semantic_review_count": report_input["summary"]["pending_semantic_review_count"],
