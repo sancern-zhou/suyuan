@@ -252,5 +252,11 @@ def test_phase1_marts_in_sql_whitelist():
     from app.tools.query.guangdong_ops_sql_query import tool as sql_tool_module
     for t in ("mart_inspection_task_analysis", "mart_alarm_notify_analysis",
               "mart_device_lifecycle_analysis", "mart_station_alarm_status",
-              "sup_rf_common", "alm_alarm"):
+              "alm_alarm"):
         assert t in sql_tool_module.MART_TABLES, t
+    # 直查改造（2026-11-30）：sup_rf_common 为 source_only——退出本地 mart 白名单
+    # （本地副本停更），原始表单改经 execute_ops_sql_query 源库白名单直查。
+    assert "sup_rf_common" not in sql_tool_module.MART_TABLES
+    from app.tools.query.guangdong_ops_source_contract import build_guangdong_ops_contract
+    source_tables = {name.lower() for name in build_guangdong_ops_contract().allowed_tables}
+    assert "sup_rf_common" in source_tables

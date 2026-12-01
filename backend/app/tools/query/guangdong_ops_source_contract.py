@@ -18,9 +18,15 @@
 from __future__ import annotations
 
 import json
-from typing import Any, Dict, List
+import time
+from typing import Any, Dict, List, Optional
 
+import structlog
+
+from app.tools.query.execute_sql_query.tool import ExecuteOpsSQLQueryTool, OPS_SQL_TABLES, OpsSQLContract
 from app.utils.path_config import resolve_agent_path
+
+logger = structlog.get_logger()
 
 POLICY_PATH = resolve_agent_path(
     "projects/guangdong/data-ops/sync/generated/access_policy.json"
@@ -108,12 +114,8 @@ def _policy_note(entry: Dict[str, Any]) -> str:
 def build_guangdong_ops_contract():
     """构建广东源库直查契约（供 ExecuteOpsSQLQueryTool(contract=...) 注入）。
 
-    共享工具类在模块内惰性导入，避免循环依赖。
+    共享工具类与契约结构在模块顶部导入（共享模块不回导本模块，无循环依赖）。
     """
-    from app.tools.query.execute_sql_query.tool import (
-        OPS_SQL_TABLES,
-        OpsSQLContract,
-    )
 
     policy = _load_policy()
     tables = policy.get("tables", {})
@@ -173,3 +175,72 @@ def build_guangdong_ops_contract():
         table_notes=table_notes,
         data_source_label="source_sqlserver_operation_sc_gd",
     )
+
+
+class GuangdongOpsSQLQueryTool(ExecuteOpsSQLQueryTool):
+    """广东源库直查工具：在通用执行外补充 ops_source_query_* 结构化事件。
+
+    事件字段（直查改造 6.8）：表名、耗时、行数、是否命中上限；查询失败显式
+    记 failed（不区分场景改写语义，超时/网络/权限统一带原始错误文本）。
+    日志不含凭据与完整表单正文。
+    """
+
+    async def execute(
+        self,
+        context: Optional[Any] = None,
+        describe_table: Optional[str] = None,
+        sql: Optional[str] = None,
+        database: Optional[str] = None,
+        limit: Optional[int] = None,
+        **kwargs: Any,
+    ) -> Dict[str, Any]:
+        started = time.monotonic()
+        sql_tables = []
+        if sql:
+            try:
+                sql_tables = [
+                    str(t).split(".")[-1].upper()
+                    for t in self.sql_validator.extract_tables(sql)
+                ]
+            except Exception:  # noqa: BLE001
+                sql_tables = []
+        logger.info(
+            "ops_source_query_started",
+            tool=self.tool_name,
+            tables=sql_tables,
+            describe_table=describe_table,
+        )
+        try:
+            result = await super().execute(
+                context=context, describe_table=describe_table, sql=sql,
+                database=database, limit=limit, **kwargs,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.error(
+                "ops_source_query_failed",
+                tool=self.tool_name,
+                tables=sql_tables,
+                elapsed_ms=int((time.monotonic() - started) * 1000),
+                error=str(exc)[:300],
+            )
+            raise
+        metadata = result.get("metadata") or {}
+        payload = {
+            "tool": self.tool_name,
+            "tables": sql_tables,
+            "describe_table": describe_table,
+            "elapsed_ms": int((time.monotonic() - started) * 1000),
+            "row_count": metadata.get("row_count", result.get("count")),
+            "truncated": metadata.get("truncated"),
+            "coverage_status": metadata.get("coverage_status"),
+            "success": result.get("success"),
+        }
+        if result.get("success"):
+            logger.info("ops_source_query_finished", **payload)
+        else:
+            logger.warning(
+                "ops_source_query_failed",
+                **payload,
+                error=str(result.get("summary", ""))[:300],
+            )
+        return result

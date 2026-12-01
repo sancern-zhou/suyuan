@@ -525,6 +525,7 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
         if getattr(context.manifest, "project", "") == "guangdong":
             try:
                 from app.tools.query.guangdong_ops_source_contract import (
+                    GuangdongOpsSQLQueryTool,
                     build_guangdong_ops_contract,
                 )
                 ops_contract = build_guangdong_ops_contract()
@@ -536,7 +537,12 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
                 )
             except Exception as exc:  # noqa: BLE001
                 logger.warning("ops_sql_contract_load_failed", error=str(exc))
-        registry.register(ExecuteOpsSQLQueryTool(contract=ops_contract), priority=47)
+        if ops_contract is not None:
+            # 广东：子类在通用执行外补充 ops_source_query_* 结构化事件（6.8）
+            registry.register(
+                GuangdongOpsSQLQueryTool(contract=ops_contract), priority=47)
+        else:
+            registry.register(ExecuteOpsSQLQueryTool(contract=None), priority=47)
         logger.info("tool_loaded", tool="execute_ops_sql_query")
     except (ImportError, RuntimeError, OSError) as e:
         logger.warning("tool_import_failed", tool="execute_sql_query", error=str(e))

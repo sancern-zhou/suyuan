@@ -813,6 +813,19 @@ def fetch_dataset(
         where_parts.append(_in_clause("WORKINGORDERCODE", working_order_codes, order_params))
 
     where_sql = " AND ".join(where_parts) if where_parts else "1 = 1"
+    fetch_started = time.time()
+    logger.info(
+        "ops_source_query_started",
+        extra={
+            "sup_mode": sup_mode,
+            "dims_source": dims_source,
+            "order_statuses": order_statuses,
+            "create_time_start": filters.create_time_start,
+            "create_time_end": filters.create_time_end,
+            "station_ids_count": len(station_ids),
+            "limit": limit,
+        },
+    )
     with connect() as conn:
         cursor = conn.cursor()
         orders = rows(
@@ -996,7 +1009,10 @@ def fetch_dataset(
                     rf_forms[table_key] = selected_rows
                     rf_form_filter_stats[table_key] = stats
                     _record_form_outcome(table_key, [], error=message)
-                    logger.warning("ops_audit_source_sup_rf_failed", table=table, error=message)
+                    logger.warning(
+                        "ops_source_query_failed",
+                        extra={"table": table, "error": message},
+                    )
                     continue
                 selected_rows, stats = _select_rf_forms_with_filter_stats(
                     table_key, [normalize_sup_form_row(row) for row in table_rows],
@@ -1048,6 +1064,8 @@ def fetch_dataset(
                     rf_form_filter_stats[table] = stats
                     _record_form_outcome(table, [], error=message)
                     conn.rollback()
+                    logger.warning("ops_source_query_failed",
+                                   extra={"table": table, "error": message})
 
         failed_tables = sorted(
             table for table, outcome in form_table_outcomes.items()
@@ -1108,6 +1126,22 @@ def fetch_dataset(
             limit=int(AUDIT_HISTORY_PROFILE.get("history_limit", 500)),
         )
 
+    logger.info(
+        "ops_source_query_finished",
+        extra={
+            "elapsed_ms": int((time.time() - fetch_started) * 1000),
+            "sup_mode": sup_mode,
+            "dims_source": dims_source,
+            "order_count": len(orders),
+            "detail_count": len(details),
+            "attachment_count": len(attachments),
+            "form_table_count": len(rf_forms),
+            "form_table_outcomes": form_table_outcomes,
+            "coverage_status": coverage.get("status"),
+            "failed_tables": coverage.get("failed_tables", []),
+            "empty_tables": coverage.get("empty_tables", []),
+        },
+    )
     return {
         "query_info": {
             "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
