@@ -434,3 +434,28 @@ rows=0/query_error/截断/失败四态区分、不回退、证据包不可变、
 恢复 sync cmd 清单（回退后的版本自带）→ 对准备重新提供本地查询的表单执行
 `sync_table.py <table> --full` 重拉（直查期间源端变化不会被旧水位追回）→ DQ 通过后恢复。
 直查期间生成的证据包保留不删；源库临时故障不触发架构回滚，按缺口处理。
+
+### 维护窗口执行记录（2026-12-01 已完成切换）
+
+| 步骤 | 结果 |
+| --- | --- |
+| `.env.guangdong` 设 `OPS_AUDIT_DATA_SOURCE=hybrid`（web/worker 成对，备份 `.env.guangdong.bak-directquery-20261201`） | 完成 |
+| 仓库 data-ops 同步运行时（dbt/models 镜像 23 个、datasets/脚本/generated 全量、凭据文件未动） | 完成 |
+| 附带修复：`execute_ops_sql_query` 注册门控与 XcAiDb 解耦（main c9e86c46）——此前广东缺 XCAI_SQL_PASSWORD 导致该工具自 2026-11-26 起未注册 | 完成并回合 main |
+| 成对重启 suyuan-web / suyuan-worker，启动日志 `ops_sql_contract_loaded`（tables=198），无重复注册 | 完成 |
+| 在线验收 8.2/8.3/8.4 | 全部 PASS（见下） |
+
+验收明细（只读执行，证据包 `backend_data_registry_guangdong/ops_audit/evidence/acceptance-*`）：
+
+- 8.2-A 源库连通 + 窗口外历史可查：2025 年工单直查返回计数 > 0，metadata 带 data_source/queried_at；
+- 8.2-B 本地/源库对账：11 月以来工单数一致（水位窗口差内）、重叠样本状态字段一致；
+- 8.2-F 组分站源库表单：Sup_RF_Common 直查返回行 + truncated 标记工作；
+- 8.3-C 主网 hybrid 端到端：data_source_mode=hybrid、coverage=complete、耗时约 3s；
+- 8.3-E 运维单位解析：dim_station 解析 36 站、无 unmatched；
+- 8.3 组分站专项：契约驱动发现 83 张（探查补登 5 张 NOy + 原有 78 张），5 张
+  契约外差异（3 张缺工单列 + 2 张源库不存在的登记错误表）以 skip 记账，
+  coverage=complete、report_ready=True、audit_result 落入证据包；
+- 8.4 事件循环隔离：稳态 event_loop_lag 零告警（启动期初始化 lag 与本批无关）。
+
+验收期间发现并修复（均已提交推送）：sup 表单 skip 判定改按 ODBC SqlState
+（[42S22]/[42S02]，中文 locale 文案不可作子串）。
