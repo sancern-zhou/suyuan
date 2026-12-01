@@ -117,3 +117,13 @@ python maintenance/source_only_maintenance.py rollback
 物理 cleanup 必须同时提供 `--apply` 和审核后的 confirmation JSON，校验策略版本、完整表集合、窗口、审批人、有效期和源库验证证据；逐表保存有界业务键清单，DROP 不带 CASCADE，保留同步日志、查询审计和 DQ。
 
 Rollback 不使用含糊的 `--full`：按每张表明确的半开时间窗读源库，重建到独立 staging schema，核对源端删除键，再用一个短事务原子换名并保留旧表备份。完成后必须人工把注册项改为 hybrid、重新生成全部产物并恢复对应夜间批次；脚本不会自行修改策略或重启服务。
+
+## 7. 过渡运行记录（2026-12-02）
+
+专用只读登录暂未 provision，按用户决策采用广东形态过渡：OPS_SQLSERVER_* 复用同步凭据直连源库（driver18 + Encrypt=yes + TrustServerCertificate=yes，服务器证书链自签故需 trust）。
+
+**重要事实修正：同步账号 develop2 实测为 sysadmin**（三库 db_owner/db_datawriter/db_ddladmin 齐全，fn_my_permissions 实证），并非 sync_config 示例注释所称的只读账号。当前防写唯一屏障 = 应用层 SELECT 强制链（词法门禁非对抗边界，已知盲区：逗号 FROM 列表与 CROSS APPLY）；sysadmin 凭据在同一台机器上 sync_config.json 本就持有，env 未扩大机器级暴露。
+
+端到端实测（00:28，真实源库）：白名单索引 31 张（opa 20/bsd 3/data 8）；rf_RuleItem 真查 success + 自动路由 opa_product_data；白名单门（sys_user 拒绝）、错库门（database 与路由不一致拒绝）通过；query_audit 审计落库正常。**预算门空转**：registry 未给任何表标记 requires_filter（0 张），『大表强制业务键/时间过滤』尚未实际生效，仅靠 TOP 1000 行上限与 30s 语句超时兜底——待给 mtc_working_order/mtc_taskitem/mtc_dataentry/rf_common 等真大表补标记并重新生成策略。
+
+待办：①平台侧或经授权后用现有管理凭据创建 jiangsu_ops_agent_ro 并执行 source_readonly_grant.sql，然后替换 env 凭据（备份 .env.jiangsu-ops.bak-20261202-pre-ops-direct-query）；②补 requires_filter 标记。
