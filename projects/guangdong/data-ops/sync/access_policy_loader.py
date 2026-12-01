@@ -1,9 +1,8 @@
 # -*- coding: utf-8 -*-
 """access_policy.json 共享加载器（gen_access_policy.py 产出的策略契约）。
 
-消费方：gen_passthrough_models.py / gen_tool_contract.py /
-gen_ods_fallback_contract.py / gen_ops_source_contract.py / sync_table.py /
-dq_check.py。禁止各生成器自行推断表的去留——一律以本契约为准。
+消费方：gen_tool_contract.py / gen_ods_fallback_contract.py /
+sync_table.py / dq_check.py。禁止各生成器自行推断表的去留——一律以本契约为准。
 """
 from __future__ import annotations
 

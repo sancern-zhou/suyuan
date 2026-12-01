@@ -10,7 +10,6 @@
                                 保留模型 -> ODS 表的真实依赖（用于交叉校验）。
 
 产出 sync/generated/access_policy.json（提交进 git），供以下消费方读取：
-  - gen_passthrough_models.py   source_only 表不得再生成透传模型；
   - gen_ods_fallback_contract.py source_only 表退出 ODS 兜底白名单；
   - gen_tool_contract.py        source_only 表退出 mart 主契约；
   - gen_ops_source_contract.py  生成 execute_ops_sql_query 项目侧白名单（6.2）；

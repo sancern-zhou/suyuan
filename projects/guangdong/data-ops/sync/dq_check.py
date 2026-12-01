@@ -365,53 +365,6 @@ async def check_mart_contract_coverage(pg, results):
                      f"{len(mart_tables)} mart tables all covered by agent whitelist")
 
 
-async def check_sup_profile_coverage(pg, results):
-    """组分站语义档案与 Agent 白名单一致性（sup_form_profiles.yaml -> 承载表可查）。
-
-    档案按 ruleitemtag 建档但不声明承载表：若某 tag 的数据只落在未进白名单的表，
-    就会出现"规则有档案、Agent 查不到数据"。复用 check_sup_profile_coverage.py
-    的扫描与比对逻辑，避免两份实现漂移。
-    """
-    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    try:
-        import check_sup_profile_coverage as cov
-
-        profile_tags = cov.load_profile_tags()
-        whitelist = cov.load_whitelist()
-        carriers = await cov.scan_tag_carriers(pg)
-    except Exception as exc:  # noqa: BLE001
-        await record(pg, results, "contract", "sup_form_profiles", "FAIL",
-                     f"check error: {exc}")
-        return
-
-    lower_map = {k.lower(): v for k, v in carriers.items()}
-    unreachable, no_data = [], []
-    for tag in sorted(profile_tags):
-        tables = carriers.get(tag) or lower_map.get(tag.lower()) or set()
-        if not tables:
-            no_data.append(tag)
-            continue
-        bad = sorted(t for t in tables if t not in whitelist)
-        if bad:
-            unreachable.append("%s -> %s" % (tag, ",".join(bad)))
-    if unreachable:
-        await record(
-            pg, results, "contract", "sup_form_profiles", "FAIL",
-            "%d profile tag(s) carry data only in non-whitelisted tables: " % len(unreachable)
-            + "; ".join(unreachable[:6])
-            + (" ..." if len(unreachable) > 6 else "")
-            + " (sync + whitelist the carrier table, then regenerate contracts)",
-        )
-    elif no_data:
-        await record(
-            pg, results, "contract", "sup_form_profiles", "WARN",
-            "%d profile tag(s) have no carrier rows in synced tables: " % len(no_data)
-            + ", ".join(no_data[:8]),
-        )
-    else:
-        await record(pg, results, "contract", "sup_form_profiles", "OK",
-                     f"{len(profile_tags)} profile tags all backed by whitelisted tables")
-
 async def main() -> int:
     with open(CONFIG_PATH, encoding="utf-8") as fh:
         dsn = json.load(fh)["target"]["dsn"]
@@ -429,7 +382,6 @@ async def main() -> int:
         await check_semantic_catalog_drift(pg, results)
         await check_ods_fallback(pg, results)
         await check_mart_contract_coverage(pg, results)
-        await check_sup_profile_coverage(pg, results)
     finally:
         await pg.close()
     failed = [r for r in results if r["status"] == "FAIL"]

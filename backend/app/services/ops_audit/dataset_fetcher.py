@@ -27,21 +27,22 @@ from app.services.ops_work_order_audit_engine import (
 
 logger = structlog.get_logger()
 
-# 审核数据源模式（直查改造 6.3）：
+# 审核数据源模式（直查改造 6.3；2026-12-01 物理清理后 local 模式移除——
+# 本地原始表单副本已 drop，本地取数实现一并删除，回滚改为恢复 Git 后
+# 从源库 --full 全量重建）：
 #   hybrid（默认） 源库事实 + 本地统一维度（dim_station/dim_device 元数据解析），
 #                  operation_units 先经本地维度解析为站点集合；
-#                  本地/源库之间不互退，失败显式报告进覆盖缺口。
+#                  失败显式报告进覆盖缺口，不互退。
 #   source         纯源库直查（站点/设备元数据也查源库）。
-#   local          本地 guangdong_mart 副本——仅测试与回滚入口，本地失败回退源库
-#                  （历史行为保留；正式任务不再使用）。
-_AUDIT_DATA_SOURCE_MODES = {"local", "source", "hybrid"}
+_AUDIT_DATA_SOURCE_MODES = {"source", "hybrid"}
 
 
 def _audit_data_source_mode() -> str:
     value = os.getenv("OPS_AUDIT_DATA_SOURCE", "hybrid").strip().lower()
     if value not in _AUDIT_DATA_SOURCE_MODES:
         raise ValueError(
-            f"OPS_AUDIT_DATA_SOURCE 非法值 {value!r}（可选 local | source | hybrid）"
+            f"OPS_AUDIT_DATA_SOURCE 非法值 {value!r}（可选 source | hybrid；"
+            "local 模式已随本地副本物理清理移除）"
         )
     return value
 
@@ -73,7 +74,7 @@ def _fetch_dataset_with_source(filter_config: WorkOrderDatasetFilter) -> dict[st
     """按 OPS_AUDIT_DATA_SOURCE 分发取数（hybrid 默认）。
 
     hybrid/source 模式下本地副本与源库互不回退（6.3.8）：源库失败是显式错误，
-    不得静默改查可能滞后或历史不完整的本地副本。
+    不得静默改查本地副本。
     """
     mode = _audit_data_source_mode()
     if mode == "hybrid":
@@ -82,22 +83,10 @@ def _fetch_dataset_with_source(filter_config: WorkOrderDatasetFilter) -> dict[st
                     orders=len(dataset.get("orders", [])),
                     coverage_status=(dataset.get("coverage") or {}).get("status"))
         return dataset
-    if mode == "source":
-        dataset = fetch_dataset(filter_config)
-        logger.info("ops_audit_dataset_source", source="source",
-                    orders=len(dataset.get("orders", [])))
-        return dataset
-    from app.services.ops_work_order_audit_local import fetch_dataset_local
-
-    if os.getenv("OPS_MART_DATABASE_URL"):
-        try:
-            dataset = fetch_dataset_local(filter_config)
-            logger.info("ops_audit_dataset_source", source="local",
-                        orders=len(dataset.get("orders", [])))
-            return dataset
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("ops_audit_local_fetch_failed_fallback_source", error=str(exc))
-    return fetch_dataset(filter_config)
+    dataset = fetch_dataset(filter_config)
+    logger.info("ops_audit_dataset_source", source="source",
+                orders=len(dataset.get("orders", [])))
+    return dataset
 
 
 def fetch_dataset_hybrid(filter_config: WorkOrderDatasetFilter) -> dict[str, Any]:

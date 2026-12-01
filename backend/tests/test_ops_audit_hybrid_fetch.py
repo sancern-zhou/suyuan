@@ -62,31 +62,17 @@ def test_hybrid_never_falls_back_to_local(monkeypatch):
         sentinels["called"] = True
         raise RuntimeError("source down")
 
-    def _local(filter_config):
-        sentinels["local"] = True
-        return {"orders": []}
-
     monkeypatch.setattr(dataset_fetcher, "fetch_dataset_hybrid", _boom)
-    import app.services.ops_work_order_audit_local as local_mod
-
-    monkeypatch.setattr(local_mod, "fetch_dataset_local", _local)
-    monkeypatch.setenv("OPS_MART_DATABASE_URL", "postgresql://fake")
     with pytest.raises(RuntimeError, match="source down"):
         _fetch_dataset_with_source(WorkOrderDatasetFilter(limit=10))
-    assert sentinels.get("called") and "local" not in sentinels
+    assert sentinels.get("called")
 
 
-def test_local_mode_keeps_source_fallback(monkeypatch):
-    """local（测试/回滚入口）保留本地失败回退源库的历史行为。"""
+def test_local_mode_rejected_after_physical_cleanup(monkeypatch):
+    """local 模式已随本地副本物理清理移除（2026-12-01）：配置即显式报错。"""
     monkeypatch.setenv("OPS_AUDIT_DATA_SOURCE", "local")
-    monkeypatch.delenv("OPS_MART_DATABASE_URL", raising=False)
-    sentinel = {"orders": [1], "query_info": {}}
-
-    def _source(filter_config, **kwargs):
-        return sentinel
-
-    monkeypatch.setattr(dataset_fetcher, "fetch_dataset", _source)
-    assert _fetch_dataset_with_source(WorkOrderDatasetFilter(limit=10)) is sentinel
+    with pytest.raises(ValueError, match="local 模式已随本地副本物理清理移除"):
+        _audit_data_source_mode()
 
 
 # ---------- operation_units 解析 ----------

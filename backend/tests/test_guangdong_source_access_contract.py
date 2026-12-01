@@ -118,11 +118,15 @@ def test_hybrid_tables_remain_queryable_locally():
         assert table in mart, f"hybrid 表 {table} 不应退出 mart 契约"
 
 
-def test_passthrough_generator_respects_policy():
-    """透传模型生成器必须服从访问策略（source_only 不建模）。"""
-    source = (SYNC_DIR / "gen_passthrough_models.py").read_text(encoding="utf-8")
-    assert "access_policy_loader" in source and "source_only" in source, (
-        "gen_passthrough_models.py 未接入访问策略守门"
+def test_passthrough_generator_removed_after_physical_cleanup():
+    """透传模型生成器已随透传建模链路删除（2026-12-01 物理清理）：
+    source_only 表全部退出本地，不再存在"重新建模透传"的入口；
+    同步引擎停写守门保持在场，防止误同步。"""
+    gen = SYNC_DIR / "gen_passthrough_models.py"
+    assert not gen.is_file(), "gen_passthrough_models.py 应已删除（透传建模链路退役）"
+    source = (SYNC_DIR / "sync_table.py").read_text(encoding="utf-8")
+    assert "source_only" in source and "access_policy.json" in source, (
+        "sync_table.py 停写守门必须保留"
     )
 
 
