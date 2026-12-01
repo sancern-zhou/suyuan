@@ -17,7 +17,7 @@ test('project config exposes module and feature predicates', () => {
       defaultAgentMode: 'query',
       agentPlatformLayout: 'scenes',
       agentScenes: ['monitoring'],
-      agentSceneOverrides: { monitoring: { modeIds: ['query', 'assistant'] } },
+      agentSceneOverrides: { monitoring: { name: '监测分析', description: '环境数据研判', modeIds: ['query', 'assistant'] } },
       sidebarAgentModes: ['query', 'knowledge']
     }
   })
@@ -33,8 +33,12 @@ test('project config exposes module and feature predicates', () => {
   assert.equal(config.defaultAgentMode, 'query')
   assert.equal(config.agentPlatformLayout, 'scenes')
   assert.deepEqual(config.agentScenes, ['monitoring'])
-  assert.deepEqual(config.agentSceneOverrides, { monitoring: { modeIds: ['query', 'assistant'] } })
+  // 场景覆盖支持按项目定制名称与简介，未声明字段不落键。
+  assert.deepEqual(config.agentSceneOverrides, {
+    monitoring: { name: '监测分析', description: '环境数据研判', modeIds: ['query', 'assistant'] }
+  })
   assert.deepEqual(config.sidebarAgentModes, ['query', 'knowledge'])
+  assert.throws(() => { config.agentSceneOverrides.monitoring.name = '改名' })
   assert.equal(config.platformGuide, null)
 })
 
