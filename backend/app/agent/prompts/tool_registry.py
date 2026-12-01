@@ -286,11 +286,17 @@ QUERY_MONITORING_CITY_TOOL_NAMES = [
 ]
 # ===== 知识问答模式工具 =====
 # 知识库检索为主；按需读取已注册的会话资源，并用网页搜索/抓取补充知识库不足。
+# 本地文件（代码、文档等）也是知识来源：只读四件套负责定位与阅读，
+# 不给写能力（写入仍只保留 MEMORY.md 维护所需的 edit_file）。
 KNOWLEDGE_TOOL_NAMES = [
     "knowledge_qa_workflow",
     "knowledge_document_reader",
     "knowledge_graph_query",
     "read_session_resource",
+    "read_file",
+    "list_directory",
+    "search_files",
+    "grep",
     # 长期记忆维护（MEMORY.md）
     "edit_file",
     "web_search",

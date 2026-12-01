@@ -6,10 +6,35 @@
 
 from typing import List, Dict, Any
 import json
+import re
 import structlog
 from app.services.model_trajectory import trajectory_source
 
 logger = structlog.get_logger()
+
+COMPACT_MEMORY_MARKER = "<compact_memory_context>"
+
+
+def is_compact_memory_message(message: Any) -> bool:
+    """True when a message is internal compaction state, not a user turn."""
+    if not isinstance(message, dict):
+        return False
+    if message.get("type") == "compact_memory":
+        return True
+    metadata = message.get("metadata")
+    if isinstance(metadata, dict) and metadata.get("compact_memory"):
+        return True
+    content = message.get("content", "")
+    return isinstance(content, str) and content.lstrip().startswith(COMPACT_MEMORY_MARKER)
+
+
+_MEMORY_BLOCK_PATTERN = re.compile(r"<memory>\s*(.*?)\s*</memory>", re.IGNORECASE | re.DOTALL)
+
+
+def extract_memory_block(text: str) -> str:
+    """Return the model's memory body from the required <memory> envelope."""
+    match = _MEMORY_BLOCK_PATTERN.search(str(text or ""))
+    return match.group(1).strip() if match else ""
 
 
 class ContextCompressor:
@@ -27,7 +52,7 @@ class ContextCompressor:
     ANCHOR_PREFIX = ANCHOR_LABEL + "\n"
 
     COMPACT_MEMORY_PROMPT = """You compress older tool-using agent history into short working memory for continued execution.
-Return plain text only. Do not call tools. Do not invent facts.
+Return only the <memory> block described below. Do not call tools. Do not invent facts.
 
 Original task:
 {original_task}
@@ -45,6 +70,12 @@ Rules:
 - Mention uncertainty when details may need to be re-read from files or tool results.
 - Merge any prior compressed memory with the newer history below into one refreshed memory.
 - Deduplicate repeated sections and do not repeat earlier summaries verbatim.
+- Do not include analysis, planning, or meta commentary.
+- Output only the memory body wrapped exactly as:
+<memory>
+...sections...
+</memory>
+- Do not write anything before <memory> or after </memory>.
 - The session history and persisted files remain authoritative.
 
 {prior_memory_block}
@@ -227,6 +258,8 @@ Older history to compress:
     def _anchor_text_from_message(self, msg: Dict[str, Any]) -> str:
         if self._message_kind(msg) != "user":
             return ""
+        if self._is_compact_memory_message(msg):
+            return ""
 
         text = self._content_to_text(msg.get("content", ""), max_chars=4000).strip()
         if not text or text.startswith("[系统提示]"):
@@ -278,7 +311,14 @@ Older history to compress:
         ]
 
     def _extract_user_anchor(self, messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        """Preserve the first substantive user request as an anchor for compaction."""
+        """Preserve the original user request across repeated compactions."""
+        for msg in messages:
+            if not self._is_existing_anchor_message(msg):
+                continue
+            anchor_text = self._anchor_text_from_message(msg)
+            if anchor_text:
+                return [self._anchor_message(anchor_text)]
+
         for msg in messages:
             anchor_text = self._anchor_text_from_message(msg)
             if anchor_text:
@@ -287,14 +327,7 @@ Older history to compress:
         return []
 
     def _is_compact_memory_message(self, msg: Dict[str, Any]) -> bool:
-        content = msg.get("content", "")
-        return (
-            msg.get("type") == "compact_memory"
-            or (
-                isinstance(content, str)
-                and content.lstrip().startswith("<compact_memory_context>")
-            )
-        )
+        return is_compact_memory_message(msg)
 
     def _split_existing_compact_memory(
         self,
@@ -470,8 +503,9 @@ Older history to compress:
         else:
             chat_params["timeout"] = 300.0
             summary_text = str(await self.llm_client.chat(**chat_params) or "").strip()
+        summary_text = extract_memory_block(summary_text)
         if not summary_text:
-            raise ValueError("context compaction summary call returned empty text")
+            raise ValueError("context compaction summary call missing <memory> block")
 
         compact_memory = self._create_compact_memory_message(
             summary_text=summary_text,

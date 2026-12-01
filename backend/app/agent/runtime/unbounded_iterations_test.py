@@ -15,6 +15,7 @@ from app.agent.runtime.agent_runtime import (
     AgentRuntime,
     NO_PROGRESS_ITERATION_LIMIT,
 )
+from app.agent.runtime.tool_loop_guard import ToolLoopGuard
 from app.agent.runtime.types import RunState
 
 
@@ -30,7 +31,11 @@ def _build_runtime(config_overrides=None, finalizer=None, iteration=None):
     overrides.update(config_overrides or {})
     runtime.config = SimpleNamespace(**overrides)
     runtime.planner = SimpleNamespace(is_interruption=False)
-    runtime.writer = SimpleNamespace(load_initial_history_if_needed=lambda messages: None)
+    runtime.user_messages = []
+    runtime.writer = SimpleNamespace(
+        load_initial_history_if_needed=lambda messages: None,
+        add_user_message=runtime.user_messages.append,
+    )
     runtime.events = SimpleNamespace(
         start=lambda state: {"type": "start"},
         error=lambda state, error: {"type": "error", "data": {"error": str(error)}},
@@ -101,8 +106,8 @@ async def test_unlimited_iterations_run_past_legacy_caps_and_complete():
 
 
 @pytest.mark.asyncio
-async def test_no_progress_breaker_stops_a_stalled_run():
-    """连续无进展（无成功工具结果、无输出）达到阈值即熔断，不再无限空转。"""
+async def test_no_progress_breaker_injects_reminder_then_stops():
+    """达到阈值先注入一次调整提醒并放行一轮，仍无进展才熔断。"""
     calls = 0
 
     async def stalled(state):
@@ -117,9 +122,67 @@ async def test_no_progress_breaker_stops_a_stalled_run():
 
     events = [event async for event in runtime._run(state, None)]
 
-    assert calls == NO_PROGRESS_ITERATION_LIMIT
+    assert calls == NO_PROGRESS_ITERATION_LIMIT + 1
+    assert len(runtime.user_messages) == 1
+    assert "熔断前给你一次调整机会" in runtime.user_messages[0]
     assert finalizer.calls == [("no_progress",)]
     assert events[-1]["data"]["reason"] == "no_progress_detected"
+
+
+@pytest.mark.asyncio
+async def test_no_progress_reminder_routes_through_tool_loop_guard():
+    """提醒并入 ToolLoopGuard 的排队/注入通道，而不是旁路直写。"""
+    calls = 0
+
+    async def stalled(state):
+        nonlocal calls
+        calls += 1
+        if False:
+            yield None
+
+    finalizer = _RecordingFinalizer()
+    runtime = _build_runtime(finalizer=finalizer, iteration=stalled)
+    guard = ToolLoopGuard()
+    runtime.tool_coordinator = SimpleNamespace(loop_guard=guard)
+    state = RunState(session_id="s", user_query="run", mode="expert")
+
+    [event async for event in runtime._run(state, None)]
+
+    assert calls == NO_PROGRESS_ITERATION_LIMIT + 1
+    assert len(runtime.user_messages) == 1
+    assert "已连续" in runtime.user_messages[0]
+    assert guard.drain_pending_reminders() == []
+    assert finalizer.calls == [("no_progress",)]
+
+
+@pytest.mark.asyncio
+async def test_no_progress_reminder_resets_after_progress():
+    """提醒后出现进展会重置停摆资格：后续再次停摆仍会先提醒再熔断。"""
+    calls = 0
+    reminders_at_progress = []
+
+    async def stuttering(state):
+        nonlocal calls
+        calls += 1
+        if calls == NO_PROGRESS_ITERATION_LIMIT + 1:
+            reminders_at_progress.append(len(runtime.user_messages))
+            state.progress_seq += 1
+        if calls >= (NO_PROGRESS_ITERATION_LIMIT * 2) + 2:
+            state.task_completed = True
+            state.response_text = "done"
+        if False:
+            yield None
+
+    finalizer = _RecordingFinalizer()
+    runtime = _build_runtime(finalizer=finalizer, iteration=stuttering)
+    state = RunState(session_id="s", user_query="run", mode="expert")
+
+    [event async for event in runtime._run(state, None)]
+
+    assert reminders_at_progress == [1]
+    assert len(runtime.user_messages) == 2
+    assert state.task_completed is True
+    assert finalizer.calls == []
 
 
 @pytest.mark.asyncio

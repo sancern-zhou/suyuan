@@ -90,6 +90,8 @@ class RunState:
     last_missing_tool_signature: Optional[str] = None
     # 上一轮工具调用签名集合（纯重复轮判定基准；steering 后清空）
     last_round_tool_signatures: Optional[frozenset] = None
+    # 本次停摆是否已注入过“熔断前最后一次调整”提醒：注入后仍无进展则直接熔断
+    no_progress_reminder_sent: bool = False
     fixed_workflow_progress: Dict[str, Any] = field(default_factory=dict)
     # 最近一次 LLM 调用的上下文占用快照（planner context_usage 事件数据）
     last_context_usage: Optional[Dict[str, Any]] = None
