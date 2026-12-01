@@ -16,3 +16,12 @@ access:
 guide: sup_rf_common（一行 = 一张非故障单表单体，306 列）：id/workingordercode(工单号)/formcode 等头信息
   + 大量表单题目项列；updatetime 为水位。工单审核取表单内容用本表（对标江苏 rf_common）；列过多，先按 workingordercode 过滤再取列；完整列名用
   describe_table。
+
+
+# —— 源表访问策略（2026-11-30 原始表单源库直查改造 6.1；语义见 sync/gen_access_policy.py）——
+access_policy: source_only
+source_access:
+  source_table: dbo.Sup_RF_Common
+  business_keys: [workingordercode]
+  category: form
+  routing_note: 组分网通用表单唯一事实源为源库，按工单号直查；本地同步与透传建模退出。

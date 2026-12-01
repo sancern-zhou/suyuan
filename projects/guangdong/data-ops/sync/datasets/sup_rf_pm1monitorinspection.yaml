@@ -182,3 +182,11 @@ guide: >-
   检查标记 dt/ip/flow/aline/time/papertape/at/ah/pg isitcalibrated、external/inside isitclean、
   sp/idb/sh/leak whether、isitcomplete/tt/ht/bt isitcomplete；faultdescription/maintenanceresults/otherremarks。
   标记列均为源系统原文，不能直接当合格结论；按 ruleitemtag 过滤周/月/半年周期。
+
+
+# —— 源表访问策略（2026-11-30 原始表单源库直查改造 6.1；语义见 sync/gen_access_policy.py）——
+access_policy: source_only
+source_access:
+  source_table: dbo.Sup_RF_PM1MonitorInspection
+  business_keys: [workingordercode]
+  category: form

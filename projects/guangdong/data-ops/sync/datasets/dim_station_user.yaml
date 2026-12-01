@@ -31,3 +31,9 @@ guide: >-
   按站点查运维人员、按人员查负责站点用本表（station_id 文本关联 dim_station.station_id，
   user_id 关联 dim_user.user_id）；在岗过滤用 user_status（源系统原文如 Enabled）。
   站点目录整体口径（含运维单位/城市归属）仍以 dim_station 为主表。
+
+
+# —— 源表访问策略（2026-11-30 原始表单源库直查改造 6.1；语义见 sync/gen_access_policy.py）——
+access_policy: local_dimension
+source_access:
+  category: analysis

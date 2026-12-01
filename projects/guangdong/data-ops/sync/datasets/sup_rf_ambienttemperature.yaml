@@ -121,3 +121,11 @@ guide: >-
   气压组 p_model/p_code/p_prevdate/p_nextdate/p_slope/p_intercept/p_r/p_r_standard/p_r_revised/
   p_r_prevvalue/p_r_nextvalue/p_iscalibrated；remark 备注。
   误差口径：温度示值误差=t_r_*值-t_r_standard（≤±2℃），气压≤±1kPa；判定以下表原值计算，不要套用其他表单字段。
+
+
+# —— 源表访问策略（2026-11-30 原始表单源库直查改造 6.1；语义见 sync/gen_access_policy.py）——
+access_policy: source_only
+source_access:
+  source_table: dbo.Sup_RF_AmbientTemperature
+  business_keys: [workingordercode]
+  category: form

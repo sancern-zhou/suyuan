@@ -31,3 +31,9 @@ guide: >-
   department_name(部门中文名)/status/user_rank/user_type/maintenance_unit_id/refreshed_at。
   工单 create_user_id/current_user_id、任务项 finish_user_id/process_user_id 经本表解析中文名；
   在岗过滤用 status（源系统原文如 Enabled）。
+
+
+# —— 源表访问策略（2026-11-30 原始表单源库直查改造 6.1；语义见 sync/gen_access_policy.py）——
+access_policy: local_dimension
+source_access:
+  category: analysis

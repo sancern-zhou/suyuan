@@ -15,3 +15,13 @@ access:
   role: suyuan(应用) / agent_reader(语义层)
 guide: rf_w_inspection（一行 = 一张巡检表单）：rfwinspectionid(主键)/workingordercode(工单号)/stationid/createdate
   + 表单题目项列（设备状态/站房环境等）。按工单号取表单内容；完整列名用 describe_table。
+
+
+# —— 源表访问策略（2026-11-30 原始表单源库直查改造 6.1；语义见 sync/gen_access_policy.py）——
+access_policy: source_only
+source_access:
+  source_table: dbo.RF_W_INSPECTION
+  business_keys: [workingordercode]
+  time_fields: [createdate]
+  category: form
+  routing_note: 巡检表单唯一事实源为源库，按工单号直查；本地同步与透传建模退出。

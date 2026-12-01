@@ -13,3 +13,9 @@ access:
   role: suyuan(应用) / agent_reader(语义层)
 guide: mart_device_lifecycle_analysis（一行 = 一条设备事件）：维度 event_id/device_id/device_code/device_type/station_code/station_name/city_name/event_type(WeekCheck等)/event_type_cn(周检/月检/季检/半年检/年检/启用/新增/停用/信息更新)/state_after(DeviceNormal/DeviceSpare等)/order_id；时间
   event_time/expect_time。设备检定/检定周期执行、启用停用统计用本表。
+
+
+# —— 源表访问策略（2026-11-30 原始表单源库直查改造 6.1；语义见 sync/gen_access_policy.py）——
+access_policy: local_derived
+source_access:
+  category: analysis

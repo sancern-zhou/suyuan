@@ -420,6 +420,27 @@ def main() -> int:
     args = parser.parse_args()
     if args.check:
         return asyncio.run(run_check(args.table))
+    # 停写守门（直查改造 6.1/6.6）：source_only 表的原始事实以源库为唯一事实源，
+    # 本地副本停更后继续写入只会制造"看似新鲜、实则滞后"的假象；回滚场景按
+    # 发布计划整体回退 Git 版本，不提供绕过开关。
+    policy_path = Path(__file__).with_name("generated") / "access_policy.json"
+    if policy_path.is_file():
+        policy = json.loads(policy_path.read_text(encoding="utf-8"))
+        entry = policy.get("tables", {}).get(args.table.strip().lower())
+        if entry is None:
+            print(
+                f"[policy] {args.table} 未登记访问策略，拒绝同步；"
+                "请先在 datasets/_source_table_registry.yaml 登记并重新生成 access_policy.json",
+                file=sys.stderr,
+            )
+            return 2
+        if entry["policy"] == "source_only":
+            print(
+                f"[policy] {args.table} 策略为 source_only（原始事实源库直查），"
+                "本地同步已退出，拒绝写入；如需恢复本地副本须走整体回滚流程并 --full 重拉",
+                file=sys.stderr,
+            )
+            return 2
     return asyncio.run(run_sync(args.table, args.full))
 
 

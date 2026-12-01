@@ -40,3 +40,12 @@ guide: >-
   process_status(数值状态原文)；alarm_reason 故障原因（故障单根因归纳的主要来源）；
   submit_remark/description_ta 处理描述；expense 步骤费用。工单时效与流程链分析用本表；
   首个 FaultProcess 步骤开始时间为故障单"到站"代理口径（见 mart_work_order_analysis）。
+
+
+# —— 源表访问策略（2026-11-30 原始表单源库直查改造 6.1；语义见 sync/gen_access_policy.py）——
+access_policy: hybrid
+source_access:
+  source_table: dbo.working_order_details
+  business_keys: [workingordercode]
+  category: analysis
+  routing_note: 流程明细取证走源库直查；本地副本仅为 mart_work_order_analysis 构建依赖。

@@ -14,3 +14,12 @@ access:
   role: suyuan(应用) / agent_reader(语义层)
 guide: rf_w_otherdevicecheck（一行 = 一张其他设备检查表单）：rfwotherdevicecheckid/workingordercode/stationid/createdate
   + 题目项列。
+
+
+# —— 源表访问策略（2026-11-30 原始表单源库直查改造 6.1；语义见 sync/gen_access_policy.py）——
+access_policy: source_only
+source_access:
+  source_table: dbo.RF_W_OTHERDEVICECHECK
+  business_keys: [workingordercode]
+  time_fields: [createdate]
+  category: form

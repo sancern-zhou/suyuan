@@ -51,7 +51,7 @@ FRESHNESS_SLA_MIN = {
     "dim_user": (26 * 60, "refreshed_at"),
     "alm_alarm": (120, "refreshed_at"),
     "log_device": (120, "refreshed_at"),
-    "sup_rf_common": (120, "refreshed_at"),
+    # sup_rf_common 已按访问策略退出同步（source_only），freshness 检查同步移除
 }
 
 NULL_CHECKS = {
@@ -92,8 +92,10 @@ UNIQUE_CHECKS = {
 }
 
 # 高频增量表（心跳检查范围；daily_full 表由 freshness 覆盖）
+# 2026-11-30 直查改造：Sup_RF_Common 等 source_only 表单退出同步，也退出心跳范围
+# （其可用性检查由 access_policy 的源库连通检查与 ops_audit 覆盖状态承接）。
 HEARTBEAT_TABLES = ["working_orders", "working_order_details", "wo_commonfile_links",
-                    "ALM_ALARM", "LOG_DEVICE", "Sup_RF_Common"]
+                    "ALM_ALARM", "LOG_DEVICE"]
 
 DDL_DQ_RESULTS = """
 CREATE TABLE IF NOT EXISTS guangdong_sync.dq_results (
@@ -184,7 +186,7 @@ async def check_heartbeat(pg, results):
                          f"watermark={row['watermark']} age {age_h:.1f}h")
 
 
-async def _run_generator_check(script_name):
+async def _run_generator_check(script_name, extra_args=None):
     """在仓库根 PYTHONPATH 下运行 sync 生成器的 --check，返回 (status, detail)。"""
     script = os.path.join(os.path.dirname(os.path.abspath(__file__)), script_name)
     if not os.path.exists(script):
@@ -204,7 +206,7 @@ async def _run_generator_check(script_name):
     try:
         proc = await asyncio.wait_for(
             asyncio.create_subprocess_exec(
-                sys.executable, script, "--check",
+                sys.executable, script, "--check", *(extra_args or []),
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
                 cwd=backend_root, env=env,
             ),
@@ -222,6 +224,17 @@ async def check_contract_drift(pg, results):
     """契约防漂移: datasets/*.yaml 必须与工具加载的 contract.txt 生成物一致。"""
     status, detail = await _run_generator_check("gen_tool_contract.py")
     await record(pg, results, "contract", "execute_guangdong_mart_sql", status, detail)
+
+
+async def check_access_policy(pg, results):
+    """访问策略防漂移（直查改造 6.1）: datasets/*.yaml + source_table_registry.yaml
+    必须能编译出与提交一致的 access_policy.json；并校验同步批次清单不再含
+    source_only 表（发布态不变式）。"""
+    status, detail = await _run_generator_check("gen_access_policy.py")
+    await record(pg, results, "contract", "access_policy", status, detail)
+    status, detail = await _run_generator_check(
+        "gen_access_policy.py", extra_args=["--check-sync-lists"])
+    await record(pg, results, "contract", "access_policy_sync_lists", status, detail)
 
 
 async def check_graph_seed_drift(pg, results):
@@ -411,6 +424,7 @@ async def main() -> int:
         await check_unique(pg, results)
         await check_heartbeat(pg, results)
         await check_contract_drift(pg, results)
+        await check_access_policy(pg, results)
         await check_graph_seed_drift(pg, results)
         await check_semantic_catalog_drift(pg, results)
         await check_ods_fallback(pg, results)

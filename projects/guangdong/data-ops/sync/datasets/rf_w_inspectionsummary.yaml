@@ -14,3 +14,12 @@ access:
   role: suyuan(应用) / agent_reader(语义层)
 guide: rf_w_inspectionsummary（一行 = 一张巡检汇总表单）：rfwinspectionsummaryid/workingordercode/stationid/createdate
   + 汇总题目项列。
+
+
+# —— 源表访问策略（2026-11-30 原始表单源库直查改造 6.1；语义见 sync/gen_access_policy.py）——
+access_policy: source_only
+source_access:
+  source_table: dbo.RF_W_INSPECTIONSUMMARY
+  business_keys: [workingordercode]
+  time_fields: [createdate]
+  category: form

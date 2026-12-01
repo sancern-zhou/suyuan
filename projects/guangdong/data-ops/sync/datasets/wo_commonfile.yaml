@@ -16,3 +16,12 @@ access:
 guide: wo_commonfile（一行 = 一条附件记录）：wcfid(主键)/refid(工单或表单关联键)/function_code(流程类型)/type_code(RF
   表单名)/file_name/file_path/remark/create_time。附件完整性按 refid 计数；文件本体存于源系统。附件索引视图 wo_commonfile_links
   为本表的投影口径。
+
+
+# —— 源表访问策略（2026-11-30 原始表单源库直查改造 6.1；语义见 sync/gen_access_policy.py）——
+access_policy: source_only
+source_access:
+  source_table: dbo.WO_COMMONFILE
+  business_keys: [workingordercode]
+  category: form
+  routing_note: 附件正文唯一事实源为源库，按工单号直查；本地同步与透传建模退出。

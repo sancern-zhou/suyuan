@@ -14,3 +14,12 @@ access:
   role: suyuan(应用) / agent_reader(语义层)
 guide: rf_w_pmcheck（一行 = 一张 PM 检查表单）：rfwpmcheckid/workingordercode/stationid/createdate
   + PM10/PM2.5 检查题目项列。
+
+
+# —— 源表访问策略（2026-11-30 原始表单源库直查改造 6.1；语义见 sync/gen_access_policy.py）——
+access_policy: source_only
+source_access:
+  source_table: dbo.RF_W_PMCHECK
+  business_keys: [workingordercode]
+  time_fields: [createdate]
+  category: form

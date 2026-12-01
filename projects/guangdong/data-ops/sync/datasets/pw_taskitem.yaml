@@ -16,3 +16,11 @@ access:
 guide: pw_taskitem（一行 = 一个计划任务项）：pwtaskitemid/pwtaskid(关联 pw_task)/ruleitemtag(表单类型如
   RF_W_GaseousCheck)/pollutanttype(SO2/NOX/O3 等)/sdtdate/edtdate(计划窗口)/basedate/finishdatetime(完成时间)/finishworkordercode(转工单号)/state(数值状态)。完成率/超期率/转工单率统计用
   mart_inspection_task_analysis（已预计算）。
+
+
+# —— 源表访问策略（2026-11-30 原始表单源库直查改造 6.1；语义见 sync/gen_access_policy.py）——
+access_policy: hybrid
+source_access:
+  source_table: dbo.PW_TASKITEM
+  category: analysis
+  routing_note: 巡检任务项实时核对走源库直查；本地副本仅为 mart_inspection_task_analysis。

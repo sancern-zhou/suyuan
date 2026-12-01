@@ -1,0 +1,725 @@
+# 源表访问策略登记表——datasets/*.yaml 未覆盖的 sources.yml 声明表（6.1 契约）。
+# 维护规则：逐表显式登记 policy，缺失即被 gen_access_policy.py R1 校验拦截；
+# policy 语义见 sync/gen_access_policy.py 模块注释。source_table 缺省由
+# sources.yml description 的 dbo.<原名> 解析，特例在此显式覆盖。
+#
+# 生成方式：2026-11-30 直查改造一次生成（按类别规则），此后人工维护。
+
+tables:
+  base_device:
+    source_table: dbo.base_device
+    policy: local_dimension
+    category: master
+  base_station:
+    source_table: dbo.base_station
+    policy: local_dimension
+    category: master
+  drt_beta:
+    source_table: dbo.DRT_Beta
+    policy: source_only
+    category: misc_source
+  drt_gasanalyzer:
+    source_table: dbo.DRT_GasAnalyzer
+    policy: source_only
+    category: misc_source
+  drt_gasanalyzer_fiveparameters:
+    source_table: dbo.DRT_GasAnalyzer_FiveParameters
+    policy: source_only
+    category: misc_source
+  drt_gasanalyzer_nox:
+    source_table: dbo.DRT_GasAnalyzer_NOX
+    policy: source_only
+    category: misc_source
+  drt_teom:
+    source_table: dbo.DRT_Teom
+    policy: source_only
+    category: misc_source
+  pw_unitplan:
+    source_table: dbo.PW_UNITPLAN
+    policy: source_only
+    category: misc_source
+    note: 巡检 unit plan 原值；保留分析不用，停同步。
+  rf_bcmonitorinspection:
+    source_table: dbo.RF_BCMonitorInspection
+    policy: source_only
+    category: form_mainnet
+    business_keys: [workingordercode]
+  rf_hy_environmenthumidity:
+    source_table: dbo.RF_HY_EnvironmentHumidity
+    policy: source_only
+    category: form_mainnet
+    business_keys: [workingordercode]
+  rf_hy_gaseouscalidevicecheck:
+    source_table: dbo.RF_HY_GASEOUSCALIDEVICECHECK
+    policy: source_only
+    category: form_mainnet
+    business_keys: [workingordercode]
+  rf_hy_humidity:
+    source_table: dbo.RF_HY_Humidity
+    policy: source_only
+    category: form_mainnet
+    business_keys: [workingordercode]
+  rf_hy_noxconversionrate:
+    source_table: dbo.RF_HY_NOXCONVERSIONRATE
+    policy: source_only
+    category: form_mainnet
+    business_keys: [workingordercode]
+  rf_hy_o3valuepass:
+    source_table: dbo.RF_HY_O3VALUEPASS
+    policy: source_only
+    category: form_mainnet
+    business_keys: [workingordercode]
+  rf_hy_stationdevicemaintain:
+    source_table: dbo.RF_HY_STATIONDEVICEMAINTAIN
+    policy: source_only
+    category: form_mainnet
+    business_keys: [workingordercode]
+  rf_hy_visibilitycali:
+    source_table: dbo.RF_HY_VISIBILITYCALI
+    policy: source_only
+    category: form_mainnet
+    business_keys: [workingordercode]
+  rf_m_gaseouscalicheck:
+    source_table: dbo.rf_m_gaseouscalicheck
+    policy: source_only
+    category: form_mainnet
+    business_keys: [workingordercode]
+  rf_m_gaseouscalidevicecheck:
+    source_table: dbo.rf_m_gaseouscalidevicecheck
+    policy: source_only
+    category: form_mainnet
+    business_keys: [workingordercode]
+  rf_m_gaseousflowcheck:
+    source_table: dbo.rf_m_gaseousflowcheck
+    policy: source_only
+    category: form_mainnet
+    business_keys: [workingordercode]
+  rf_m_manualcomparison:
+    source_table: dbo.rf_m_manualcomparison
+    policy: source_only
+    category: form_mainnet
+    business_keys: [workingordercode]
+  rf_m_manualcomparisondetail:
+    source_table: dbo.rf_m_manualcomparisondetail
+    policy: source_only
+    category: form_mainnet
+    business_keys: [workingordercode]
+  rf_m_membraneweighing:
+    source_table: dbo.rf_m_membraneweighing
+    policy: source_only
+    category: form_mainnet
+    business_keys: [workingordercode]
+  rf_m_pmdevicemaintain:
+    source_table: dbo.rf_m_pmdevicemaintain
+    policy: source_only
+    category: form_mainnet
+    business_keys: [workingordercode]
+  rf_m_stationdevicemaintain:
+    source_table: dbo.rf_m_stationdevicemaintain
+    policy: source_only
+    category: form_mainnet
+    business_keys: [workingordercode]
+  rf_m_stationmaintaincheck:
+    source_table: dbo.rf_m_stationmaintaincheck
+    policy: source_only
+    category: form_mainnet
+    business_keys: [workingordercode]
+  rf_pm1monitorinspection:
+    source_table: dbo.RF_PM1MonitorInspection
+    policy: source_only
+    category: form_mainnet
+    business_keys: [workingordercode]
+  rf_q_gaseousflowcheck:
+    source_table: dbo.rf_q_gaseousflowcheck
+    policy: source_only
+    category: form_mainnet
+    business_keys: [workingordercode]
+  rf_q_gaseousmultipoint_co:
+    source_table: dbo.rf_q_gaseousmultipoint_co
+    policy: source_only
+    category: form_mainnet
+    business_keys: [workingordercode]
+  rf_q_gaseousmultipoint_no2:
+    source_table: dbo.rf_q_gaseousmultipoint_no2
+    policy: source_only
+    category: form_mainnet
+    business_keys: [workingordercode]
+  rf_q_gaseousmultipoint_o3:
+    source_table: dbo.rf_q_gaseousmultipoint_o3
+    policy: source_only
+    category: form_mainnet
+    business_keys: [workingordercode]
+  rf_q_gaseousmultipoint_so2:
+    source_table: dbo.rf_q_gaseousmultipoint_so2
+    policy: source_only
+    category: form_mainnet
+    business_keys: [workingordercode]
+  rf_q_gaseousprecision_co:
+    source_table: dbo.rf_q_gaseousprecision_co
+    policy: source_only
+    category: form_mainnet
+    business_keys: [workingordercode]
+  rf_q_gaseousprecision_no2:
+    source_table: dbo.rf_q_gaseousprecision_no2
+    policy: source_only
+    category: form_mainnet
+    business_keys: [workingordercode]
+  rf_q_gaseousprecision_o3:
+    source_table: dbo.rf_q_gaseousprecision_o3
+    policy: source_only
+    category: form_mainnet
+    business_keys: [workingordercode]
+  rf_q_gaseousprecision_so2:
+    source_table: dbo.rf_q_gaseousprecision_so2
+    policy: source_only
+    category: form_mainnet
+    business_keys: [workingordercode]
+  rf_q_longopticalpath_no2:
+    source_table: dbo.rf_q_longopticalpath_no2
+    policy: source_only
+    category: form_mainnet
+    business_keys: [workingordercode]
+  rf_q_longopticalpath_o3:
+    source_table: dbo.rf_q_longopticalpath_o3
+    policy: source_only
+    category: form_mainnet
+    business_keys: [workingordercode]
+  rf_q_longopticalpath_so2:
+    source_table: dbo.rf_q_longopticalpath_so2
+    policy: source_only
+    category: form_mainnet
+    business_keys: [workingordercode]
+  rf_q_pm10runstatuscheck:
+    source_table: dbo.rf_q_pm10runstatuscheck
+    policy: source_only
+    category: form_mainnet
+    business_keys: [workingordercode]
+  rf_q_pm25runstatuscheck:
+    source_table: dbo.rf_q_pm25runstatuscheck
+    policy: source_only
+    category: form_mainnet
+    business_keys: [workingordercode]
+  rf_q_pmpressure:
+    source_table: dbo.rf_q_pmpressure
+    policy: source_only
+    category: form_mainnet
+    business_keys: [workingordercode]
+  rf_q_stationdeviceclean:
+    source_table: dbo.rf_q_stationdeviceclean
+    policy: source_only
+    category: form_mainnet
+    business_keys: [workingordercode]
+  rf_q_stationmaintaincheck:
+    source_table: dbo.rf_q_stationmaintaincheck
+    policy: source_only
+    category: form_mainnet
+    business_keys: [workingordercode]
+  rf_ruleitemtask:
+    source_table: dbo.RF_RuleItemTask
+    policy: source_only
+    category: form_mainnet
+    business_keys: [workingordercode]
+  rf_sec_inspection:
+    source_table: dbo.RF_SEC_INSPECTION
+    policy: source_only
+    category: form_mainnet
+    business_keys: [workingordercode]
+  rf_sec_instrumentrecord:
+    source_table: dbo.RF_SEC_INSTRUMENTRECORD
+    policy: source_only
+    category: form_mainnet
+    business_keys: [workingordercode]
+  rf_sec_monitoringcheck:
+    source_table: dbo.RF_SEC_MONITORINGCHECK
+    policy: source_only
+    category: form_mainnet
+    business_keys: [workingordercode]
+  rf_tw_cleancuttinghead:
+    source_table: dbo.rf_tw_cleancuttinghead
+    policy: source_only
+    category: form_mainnet
+    business_keys: [workingordercode]
+  rf_tw_pmflowcalibrate:
+    source_table: dbo.rf_tw_pmflowcalibrate
+    policy: source_only
+    category: form_mainnet
+    business_keys: [workingordercode]
+  rf_tw_pmflowcheck:
+    source_table: dbo.rf_tw_pmflowcheck
+    policy: source_only
+    category: form_mainnet
+    business_keys: [workingordercode]
+  rf_w_graincalibrationcheck_pm10:
+    source_table: dbo.rf_w_graincalibrationcheck_pm10
+    policy: source_only
+    category: form_mainnet
+    business_keys: [workingordercode]
+  rf_w_graincalibrationcheck_pm25:
+    source_table: dbo.rf_w_graincalibrationcheck_pm25
+    policy: source_only
+    category: form_mainnet
+    business_keys: [workingordercode]
+  rf_w_graincalibrationcheckattach:
+    source_table: dbo.rf_w_graincalibrationcheckattach
+    policy: source_only
+    category: form_mainnet
+    business_keys: [workingordercode]
+  rf_w_longopticalpath:
+    source_table: dbo.rf_w_longopticalpath
+    policy: source_only
+    category: form_mainnet
+    business_keys: [workingordercode]
+  rf_w_standard_all:
+    source_table: dbo.rf_w_standard_all
+    policy: source_only
+    category: form_mainnet
+    business_keys: [workingordercode]
+  rf_y_devicechange:
+    source_table: dbo.RF_Y_DEVICECHANGE
+    policy: source_only
+    category: form_mainnet
+    business_keys: [workingordercode]
+  rf_y_devicerepair:
+    source_table: dbo.RF_Y_DEVICEREPAIR
+    policy: source_only
+    category: form_mainnet
+    business_keys: [workingordercode]
+  rf_y_preventivemaintenance:
+    source_table: dbo.RF_Y_PreventiveMaintenance
+    policy: source_only
+    category: form_mainnet
+    business_keys: [workingordercode]
+  sec_checkscore:
+    source_table: dbo.SEC_CHECKSCORE
+    policy: source_only
+    category: form_mainnet
+    business_keys: [workingordercode]
+  sec_checkscore_sx:
+    source_table: dbo.SEC_CHECKSCORE_SX
+    policy: source_only
+    category: form_mainnet
+    business_keys: [workingordercode]
+  sec_checkscore_sxnew:
+    source_table: dbo.SEC_CHECKSCORE_SXNEW
+    policy: source_only
+    category: form_mainnet
+    business_keys: [workingordercode]
+  sec_configdata:
+    source_table: dbo.Sec_ConfigData
+    policy: source_only
+    category: form_mainnet
+    business_keys: [workingordercode]
+  sec_flightcheck:
+    source_table: dbo.SEC_FlightCheck
+    policy: source_only
+    category: form_mainnet
+    business_keys: [workingordercode]
+  sec_scoresheet:
+    source_table: dbo.SEC_ScoreSheet
+    policy: source_only
+    category: form_mainnet
+    business_keys: [workingordercode]
+  sup_contractsetting:
+    source_table: dbo.Sup_ContractSetting
+    policy: source_only
+    category: misc_source
+    note: 合同站点设置原值；停同步，源库可查。
+  sup_device:
+    source_table: dbo.Sup_Device
+    policy: source_only
+    category: misc_source
+    note: 设备台账补充原值；dim_device 只用 base_device；本地审核旧路径引用随 hybrid 切换改走源库。
+  sup_devicelog:
+    source_table: dbo.Sup_DeviceLog
+    policy: source_only
+    category: misc_source
+    note: 设备日志原值；无保留模型引用，停同步。
+  sup_devicemodel:
+    source_table: dbo.Sup_DeviceModel
+    policy: source_only
+    category: misc_source
+    note: 设备型号字典原值；无保留模型引用，停同步。
+  sup_effectrate:
+    source_table: dbo.Sup_EffectRate
+    policy: source_only
+    category: misc_source
+    note: 有效率平台原值；到报率/绩效走保留的 opa_* 通道，本表停同步。
+  sup_monthreport:
+    source_table: dbo.Sup_MonthReport
+    policy: source_only
+    category: misc_source
+  sup_mtc_device:
+    source_table: dbo.Sup_Mtc_Device
+    policy: local_dimension
+    category: master
+  sup_nmhc_curveverificationpoint:
+    source_table: dbo.Sup_NMHC_CurveVerificationPoint
+    policy: source_only
+    category: qc_sup
+  sup_nmhc_systemblank:
+    source_table: dbo.Sup_NMHC_SystemBlank
+    policy: source_only
+    category: qc_sup
+  sup_powerfailurereport:
+    source_table: dbo.Sup_PowerFailureReport
+    policy: source_only
+    category: form_sup
+  sup_powerfailurereportdetail:
+    source_table: dbo.Sup_PowerFailureReportDetail
+    policy: source_only
+    category: form_sup
+  sup_pw_task:
+    source_table: dbo.Sup_Pw_Task
+    policy: source_only
+    category: misc_source
+    note: 组分网巡检计划原值；保留巡检分析只用 pw_task/pw_taskitem，本表停同步。
+  sup_pw_taskitem:
+    source_table: dbo.sup_Pw_TaskItem
+    policy: source_only
+    category: misc_source
+    note: 组分网巡检任务项原值；同上停同步，源库可查。
+  sup_quarterlyreportupload:
+    source_table: dbo.Sup_QuarterlyReportUpload
+    policy: source_only
+    category: form_sup
+  sup_referencematerial:
+    source_table: dbo.Sup_ReferenceMaterial
+    policy: source_only
+    category: misc_source
+  sup_rf_bcyearmaintain:
+    source_table: dbo.Sup_RF_BCYearMaintain
+    policy: source_only
+    category: form_sup
+  sup_rf_calibration_noy:
+    source_table: dbo.Sup_RF_Calibration_NOy
+    policy: source_only
+    category: form_sup
+  sup_rf_channelflowcalibration:
+    source_table: dbo.Sup_RF_ChannelFlowCalibration
+    policy: source_only
+    category: form_sup
+  sup_rf_chromatotecflowcheck:
+    source_table: dbo.Sup_RF_ChromatotecFlowCheck
+    policy: source_only
+    category: form_sup
+  sup_rf_chromatotecmonthmaintain:
+    source_table: dbo.Sup_RF_ChromatotecMonthMaintain
+    policy: source_only
+    category: form_sup
+  sup_rf_chromatotecquartermaintain:
+    source_table: dbo.Sup_RF_ChromatotecQuarterMaintain
+    policy: source_only
+    category: form_sup
+  sup_rf_chromatotecweekcheck:
+    source_table: dbo.Sup_RF_ChromatotecWeekCheck
+    policy: source_only
+    category: form_sup
+  sup_rf_co2analyzerinspection:
+    source_table: dbo.Sup_RF_Co2Analyzerinspection
+    policy: source_only
+    category: form_sup
+  sup_rf_co2devicemaintain:
+    source_table: dbo.Sup_RF_CO2DeviceMaintain
+    policy: source_only
+    category: form_sup
+  sup_rf_co2halfyeardevicemaintain:
+    source_table: dbo.Sup_RF_CO2HalfYearDeviceMaintain
+    policy: source_only
+    category: form_sup
+  sup_rf_co2inspection:
+    source_table: dbo.Sup_RF_CO2Inspection
+    policy: source_only
+    category: form_sup
+  sup_rf_co2mulitypointcheck_q:
+    source_table: dbo.Sup_RF_CO2MulityPointCheck_Q
+    policy: source_only
+    category: form_sup
+  sup_rf_co2yeardevicemaintain:
+    source_table: dbo.Sup_RF_CO2YearDeviceMaintain
+    policy: source_only
+    category: form_sup
+  sup_rf_conversionrate_noy:
+    source_table: dbo.Sup_RF_ConversionRate_NOy
+    policy: source_only
+    category: form_sup
+  sup_rf_dailyinspection:
+    source_table: dbo.Sup_RF_DailyInspection
+    policy: source_only
+    category: form_sup
+  sup_rf_equipmentmaintenance:
+    source_table: dbo.Sup_RF_EquipmentMaintenance
+    policy: source_only
+    category: form_sup
+  sup_rf_equipmentstatus:
+    source_table: dbo.Sup_RF_EquipmentStatus
+    policy: source_only
+    category: form_sup
+  sup_rf_gacmonthmaintain:
+    source_table: dbo.Sup_RF_GACMonthMaintain
+    policy: source_only
+    category: form_sup
+  sup_rf_gacquartermaintain:
+    source_table: dbo.Sup_RF_GACQuarterMaintain
+    policy: source_only
+    category: form_sup
+  sup_rf_gacweekmaintain:
+    source_table: dbo.Sup_RF_GACWeekMaintain
+    policy: source_only
+    category: form_sup
+  sup_rf_gacweekmaintainbymarga:
+    source_table: dbo.Sup_RF_GACWeekMaintainByMARGA
+    policy: source_only
+    category: form_sup
+  sup_rf_gacyearmaintain:
+    source_table: dbo.Sup_RF_GACYearMaintain
+    policy: source_only
+    category: form_sup
+  sup_rf_heavymetalinspection:
+    source_table: dbo.Sup_RF_HeavyMetalInspection
+    policy: source_only
+    category: form_sup
+  sup_rf_leakageratecalibration_i:
+    source_table: dbo.Sup_RF_LeakageRateCalibration_i
+    policy: source_only
+    category: form_sup
+  sup_rf_maintenancerecord:
+    source_table: dbo.Sup_RF_MaintenanceRecord
+    policy: source_only
+    category: form_sup
+  sup_rf_monthdevicemaintain_noy:
+    source_table: dbo.Sup_RF_MonthDeviceMaintain_NOy
+    policy: source_only
+    category: form_sup
+  sup_rf_monthnephelometercheck:
+    source_table: dbo.Sup_RF_MonthNepheloMeterCheck
+    policy: source_only
+    category: form_sup
+  sup_rf_multicalibration:
+    source_table: dbo.Sup_RF_MultiCalibration
+    policy: source_only
+    category: form_sup
+  sup_rf_n2oanalyzerinspection:
+    source_table: dbo.Sup_RF_N2OAnalyzerinspection
+    policy: source_only
+    category: form_sup
+  sup_rf_nephelometercalibration:
+    source_table: dbo.Sup_RF_NepheloMeterCalibration
+    policy: source_only
+    category: form_sup
+  sup_rf_nh3analyzerinspection:
+    source_table: dbo.Sup_RF_NH3AnalyzerInspection
+    policy: source_only
+    category: form_sup
+  sup_rf_nh3calibration:
+    source_table: dbo.Sup_RF_NH3Calibration
+    policy: source_only
+    category: form_sup
+  sup_rf_nh3conversionrate:
+    source_table: dbo.Sup_RF_NH3ConversionRate
+    policy: source_only
+    category: form_sup
+  sup_rf_nh3devicemultipoint:
+    source_table: dbo.Sup_RF_NH3DeviceMultipoint
+    policy: source_only
+    category: form_sup
+  sup_rf_nh3gaseouscalidevicecheck:
+    source_table: dbo.Sup_RF_NH3GASEOUSCALIDEVICECHECK
+    policy: source_only
+    category: form_sup
+  sup_rf_nh3instrumentdetectionlimit:
+    source_table: dbo.Sup_RF_NH3InstrumentDetectionLimit
+    policy: source_only
+    category: form_sup
+  sup_rf_nh3instrumentprecision:
+    source_table: dbo.Sup_RF_NH3InstrumentPrecision
+    policy: source_only
+    category: form_sup
+  sup_rf_nh3monthdevicemaintain:
+    source_table: dbo.Sup_RF_NH3MonthDeviceMaintain
+    policy: source_only
+    category: form_sup
+  sup_rf_nh3responsetimeinspection:
+    source_table: dbo.Sup_RF_NH3ResponseTimeInspection
+    policy: source_only
+    category: form_sup
+  sup_rf_nmhc_qualitycontroldatadetail:
+    source_table: dbo.Sup_RF_NMHC_QualityControlDataDetail
+    policy: source_only
+    category: form_sup
+  sup_rf_o3laserradarcalibration:
+    source_table: dbo.Sup_RF_O3LaserRadarCalibration
+    policy: source_only
+    category: form_sup
+  sup_rf_o3laserradarcheck:
+    source_table: dbo.Sup_RF_O3LaserRadarCheck
+    policy: source_only
+    category: form_sup
+  sup_rf_o3laserradarmaintenance:
+    source_table: dbo.Sup_RF_O3LaserRadarMaintenance
+    policy: source_only
+    category: form_sup
+  sup_rf_ocechalfyearcheck:
+    source_table: dbo.Sup_RF_OCECHalfYearCheck
+    policy: source_only
+    category: form_sup
+  sup_rf_ocecmonthcheck:
+    source_table: dbo.Sup_RF_OCECMonthCheck
+    policy: source_only
+    category: form_sup
+  sup_rf_ocecmultipointcheck:
+    source_table: dbo.Sup_RF_OCECMultipointCheck
+    policy: source_only
+    category: form_sup
+  sup_rf_ocecquarterhcheck:
+    source_table: dbo.Sup_RF_OCECQuarterhCheck
+    policy: source_only
+    category: form_sup
+  sup_rf_ocecsinglecheck:
+    source_table: dbo.Sup_RF_OCECSingleCheck
+    policy: source_only
+    category: form_sup
+  sup_rf_ocecweekcheck:
+    source_table: dbo.Sup_RF_OCECWeekCheck
+    policy: source_only
+    category: form_sup
+  sup_rf_ocecyearcheck:
+    source_table: dbo.Sup_RF_OCECYearCheck
+    policy: source_only
+    category: form_sup
+  sup_rf_ptrmsweekcheck:
+    source_table: dbo.Sup_RF_PTRMSWeekCheck
+    policy: source_only
+    category: form_sup
+  sup_rf_quarterlyequipment:
+    source_table: dbo.Sup_RF_QuarterlyEquipment
+    policy: source_only
+    category: form_sup
+  sup_rf_repairerecord:
+    source_table: dbo.Sup_RF_RepaireRecord
+    policy: source_only
+    category: form_sup
+  sup_rf_ruleitemtask:
+    source_table: dbo.Sup_RF_RuleItemTask
+    policy: source_only
+    category: form_sup
+  sup_rf_speedmetermaintain:
+    source_table: dbo.Sup_RF_SpeedMeterMaintain
+    policy: source_only
+    category: form_sup
+  sup_rf_thybhalfyearmaintain:
+    source_table: dbo.Sup_RF_thybHalfYearMaintain
+    policy: source_only
+    category: form_sup
+  sup_rf_thybmonthmaintain:
+    source_table: dbo.Sup_RF_thybMonthMaintain
+    policy: source_only
+    category: form_sup
+  sup_rf_thybquartermaintain:
+    source_table: dbo.Sup_RF_thybQuarterMaintain
+    policy: source_only
+    category: form_sup
+  sup_rf_thybweekcheck:
+    source_table: dbo.Sup_RF_thybWeekCheck
+    policy: source_only
+    category: form_sup
+  sup_rf_thybyearmaintain:
+    source_table: dbo.Sup_RF_thybYearMaintain
+    policy: source_only
+    category: form_sup
+  sup_rf_turbidimeter:
+    source_table: dbo.Sup_RF_Turbidimeter
+    policy: source_only
+    category: form_sup
+  sup_rf_urgmonthmaintain:
+    source_table: dbo.Sup_RF_URGMonthMaintain
+    policy: source_only
+    category: form_sup
+  sup_rf_urgquartermaintain:
+    source_table: dbo.Sup_RF_URGQuarterMaintain
+    policy: source_only
+    category: form_sup
+  sup_rf_urgweekmaintain:
+    source_table: dbo.Sup_RF_URGWeekMaintain
+    policy: source_only
+    category: form_sup
+  sup_rf_urgyearmaintain:
+    source_table: dbo.Sup_RF_URGYearMaintain
+    policy: source_only
+    category: form_sup
+  sup_rf_visibilitymeter:
+    source_table: dbo.Sup_RF_VisibilityMeter
+    policy: source_only
+    category: form_sup
+  sup_rf_vocqualitycontroldatadetail:
+    source_table: dbo.Sup_RF_VOCQualityControlDataDetail
+    policy: source_only
+    category: form_sup
+  sup_rf_watersolubleionsblankcheck:
+    source_table: dbo.Sup_RF_WaterSolubleIonsBlankCheck
+    policy: source_only
+    category: form_sup
+  sup_rf_watersolubleionscalibration:
+    source_table: dbo.Sup_RF_WaterSolubleIonsCalibration
+    policy: source_only
+    category: form_sup
+  sup_rf_watersolubleionssinglecheck:
+    source_table: dbo.Sup_RF_WaterSolubleIonsSingleCheck
+    policy: source_only
+    category: form_sup
+  sup_rf_week_radiationrecord:
+    source_table: dbo.Sup_RF_Week_RadiationRecord
+    policy: source_only
+    category: form_sup
+  sup_rf_year_radiationcalibration:
+    source_table: dbo.Sup_RF_Year_RadiationCalibration
+    policy: source_only
+    category: form_sup
+  sup_rf_zerospancalibration:
+    source_table: dbo.Sup_RF_ZeroSpanCalibration
+    policy: source_only
+    category: form_sup
+  sup_scoresheet:
+    source_table: dbo.Sup_ScoreSheet
+    policy: source_only
+    category: form_sup
+  sup_sec_configdata:
+    source_table: dbo.Sup_Sec_ConfigData
+    policy: source_only
+    category: form_sup
+  sup_vocs_curveverificationpoint:
+    source_table: dbo.Sup_VOCs_CurveVerificationPoint
+    policy: source_only
+    category: qc_sup
+  sup_vocs_internalstandard:
+    source_table: dbo.Sup_VOCs_InternalStandard
+    policy: source_only
+    category: qc_sup
+  sup_vocs_systemblank:
+    source_table: dbo.Sup_VOCs_SystemBlank
+    policy: source_only
+    category: qc_sup
+  sys_department:
+    source_table: dbo.sys_department
+    policy: local_dimension
+    category: master
+  sys_departmentstation:
+    source_table: dbo.SYS_DEPARTMENTSTATION
+    policy: source_only
+    category: misc_source
+    note: 部门-站点映射原值；无保留模型引用，停同步，源库可查。
+  sys_user:
+    source_table: dbo.sys_user
+    policy: local_dimension
+    category: master
+  sys_userstation:
+    source_table: dbo.SYS_USERSTATION
+    policy: local_dimension
+    category: master
+  v_cityandregionanddepartment:
+    source_table: dbo.v_cityandregionanddepartment
+    policy: local_dimension
+    category: master
+  v_supcityandregionanddepartment:
+    source_table: dbo.v_supcityandregionanddepartment
+    policy: local_dimension
+    category: master

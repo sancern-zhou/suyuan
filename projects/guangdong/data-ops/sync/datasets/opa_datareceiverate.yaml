@@ -14,3 +14,10 @@ access:
   tool: execute_guangdong_mart_sql
   role: suyuan(应用) / agent_reader(语义层)
 guide: opa_datareceiverate（一行 = 一条到报率统计）：id/统计日期与到报率列（30 列），每日 10:15 左右生成。到报率属平台统计口径，直接取本表勿重算。
+
+
+# —— 源表访问策略（2026-11-30 原始表单源库直查改造 6.1；语义见 sync/gen_access_policy.py）——
+access_policy: local_derived
+source_access:
+  category: analysis
+  routing_note: 到报率平台原值可报告通道保留，不因直查改造变成自算。

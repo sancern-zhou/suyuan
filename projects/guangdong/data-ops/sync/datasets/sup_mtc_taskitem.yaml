@@ -14,3 +14,11 @@ access:
   tool: execute_guangdong_mart_sql
   role: suyuan(应用) / agent_reader(语义层)
 guide: sup_mtc_taskitem（一行 = 一个组分网任务项）：id/pwtaskid 等结构与 pw_taskitem 类似，面向组分网（Sup 前缀工单体系）。统计用巡检域宽表；明细核对用本表。
+
+
+# —— 源表访问策略（2026-11-30 原始表单源库直查改造 6.1；语义见 sync/gen_access_policy.py）——
+access_policy: hybrid
+source_access:
+  source_table: dbo.Sup_Mtc_TaskItem
+  category: analysis
+  routing_note: 组分网巡检任务项实时核对走源库直查；本地副本供巡检分析契约与本地查询。

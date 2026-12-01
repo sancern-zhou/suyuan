@@ -14,3 +14,12 @@ access:
   tool: execute_guangdong_mart_sql
   role: suyuan(应用) / agent_reader(语义层)
 guide: sec_blackoutreporttimespan（一行 = 一条停运跨度）：id/sdt/edt(起止时间) 等 7 列。
+
+
+# —— 源表访问策略（2026-11-30 原始表单源库直查改造 6.1；语义见 sync/gen_access_policy.py）——
+access_policy: source_only
+source_access:
+  source_table: dbo.SEC_BlackOutReportTimespan
+  business_keys: [workingordercode]
+  time_fields: [createdate]
+  category: form

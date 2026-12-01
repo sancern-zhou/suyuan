@@ -203,7 +203,9 @@ def _clean(text, limit=180):
 def _source_stamp() -> str:
     """源文件最大修改时间，作为种子的确定性时间戳（保证 --check 幂等）。"""
     paths = [REGISTRY_PATH] + [
-        YAML_DIR / name for name in os.listdir(YAML_DIR) if name.endswith(".yaml")
+        YAML_DIR / name for name in os.listdir(YAML_DIR)
+        # 下划线前缀 = 契约登记文件（如 _source_table_registry.yaml），非 dataset
+        if name.endswith(".yaml") and not name.startswith("_")
     ]
     latest = max(path.stat().st_mtime for path in paths)
     return dt.datetime.fromtimestamp(latest).strftime("%Y-%m-%d %H:%M")
@@ -213,7 +215,8 @@ def build_seed() -> dict:
     """从 datasets/*.yaml + registry.yaml 构建确定性图谱种子。"""
     docs = {}
     for fn in sorted(os.listdir(YAML_DIR)):
-        if fn.endswith(".yaml"):
+        # 下划线前缀 = 契约登记文件，非 dataset
+        if fn.endswith(".yaml") and not fn.startswith("_"):
             docs[fn[:-5]] = load_yaml(os.path.join(YAML_DIR, fn))
     unmapped = sorted(set(docs) - set(TABLE_DOMAIN))
     if unmapped:
@@ -370,7 +373,8 @@ def build_document(seed: dict, cubes: dict | None = None) -> str:
         cubes = (load_yaml(REGISTRY_PATH).get("cubes") or {})
     docs = {
         fn[:-5]: load_yaml(os.path.join(YAML_DIR, fn))
-        for fn in sorted(os.listdir(YAML_DIR)) if fn.endswith(".yaml")
+        for fn in sorted(os.listdir(YAML_DIR))
+        if fn.endswith(".yaml") and not fn.startswith("_")
     }
     lines = [
         "# 广东数据语义契约",

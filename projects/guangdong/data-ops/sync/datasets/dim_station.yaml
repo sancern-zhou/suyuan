@@ -52,3 +52,10 @@ access:
   role: suyuan(应用) / agent_reader(语义层)
 guide: dim_station（一行 = 一个站点，432 站 = 主网 332 + 组分网 100）：station_id(主键)/station_code/station_name/city_code(城市行政区码)/city_name(城市名,全站覆盖)/station_type_name(中文名:国控站/省控站/组分站等)/operation_unit_id(运维单位部门ID)/operation_unit_name(运维单位中文名,主网+组分站,组分站约86/100经设备台账解析)/department_name(部门中文名,主网)/longitude/latitude/address/status/unique_code/refreshed_at。站点名单、城市/区域归属、运维单位归属用本表；工单/任务项/告警的
   station_id 文本关联本表 station_id。组分站(station_type_name=组分站)对应 Sup 前缀工单体系。
+
+
+# —— 源表访问策略（2026-11-30 原始表单源库直查改造 6.1；语义见 sync/gen_access_policy.py）——
+access_policy: local_dimension
+source_access:
+  category: analysis
+  routing_note: 站点统一目录（主网/组分网、城市、运维单位）不退化；运维单位过滤先经本地维度解析为站点集合。

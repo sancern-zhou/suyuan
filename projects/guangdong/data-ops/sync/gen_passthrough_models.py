@@ -28,6 +28,9 @@ import os
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from access_policy_loader import load_access_policy, policy_of  # noqa: E402
+
 DBT_DIR = Path(__file__).resolve().parent.parent / "dbt"
 MODELS_DIR = DBT_DIR / "models"
 
@@ -124,15 +127,41 @@ def main() -> int:
     conn = _connect()
     try:
         with conn.cursor() as cur:
+            policy = load_access_policy()
             ods = _ods_tables(cur, args.prefix)
             mart = _mart_tables(cur)
-            missing = [table for table in ods if table not in mart]
+            # 访问策略守门（直查改造 6.1）：source_only 表不得再生成透传模型，
+            # 否则停同步的表会在 mart 里以滞后副本复活、被误当作事实源。
+            blocked = [
+                table for table in ods
+                if table not in mart and policy_of(policy, table) == "source_only"
+            ]
+            missing = [
+                table for table in ods
+                if table not in mart and table not in blocked
+            ]
+
+            if blocked:
+                print(f"按访问策略跳过 {len(blocked)} 张 source_only 表（不得重新建模透传）：")
+                for table in blocked:
+                    print(f"  SKIP {table}: source_only（原始事实改源库直查）")
+                print()
 
             if not missing:
-                print(f"所有 {len(ods)} 张 {args.prefix}* 表均已建模，无需生成。")
+                unregistered = [
+                    table for table in ods
+                    if table not in mart and policy_of(policy, table) is None
+                ]
+                if unregistered:
+                    raise SystemExit(
+                        "以下 ODS 表未登记访问策略，无法决定是否建模透传"
+                        "（先补 source_table_registry.yaml 再运行）："
+                        + ", ".join(unregistered)
+                    )
+                print(f"所有 {len(ods)} 张 {args.prefix}* 表均已建模或按策略跳过，无需生成。")
                 return 0
 
-            print(f"ODS {args.prefix}* 共 {len(ods)} 张，已建模 {len(ods) - len(missing)} 张，待生成 {len(missing)} 张。")
+            print(f"ODS {args.prefix}* 共 {len(ods)} 张，已建模 {len(ods) - len(missing) - len(blocked)} 张，待生成 {len(missing)} 张。")
             skipped: list[tuple[str, str]] = []
             written = 0
             for table in missing:

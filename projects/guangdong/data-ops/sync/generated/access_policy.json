@@ -1,0 +1,3100 @@
+{
+  "tables": {
+    "alm_alarm": {
+      "policy": "hybrid",
+      "source_table": "dbo.ALM_ALARM",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "analysis",
+      "note": null,
+      "declared_in": "datasets/alm_alarm.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": [
+        "alm_alarm",
+        "mart_alarm_notify_analysis"
+      ]
+    },
+    "alm_home": {
+      "policy": "local_derived",
+      "source_table": "dbo.Alm_Home",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "analysis",
+      "note": null,
+      "declared_in": "datasets/alm_home.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": [
+        "alm_home",
+        "dim_station",
+        "mart_station_alarm_status"
+      ]
+    },
+    "base_device": {
+      "policy": "local_dimension",
+      "source_table": "dbo.base_device",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "master",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": [
+        "dim_device"
+      ]
+    },
+    "base_station": {
+      "policy": "local_dimension",
+      "source_table": "dbo.base_station",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "master",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": [
+        "dim_station"
+      ]
+    },
+    "dim_device": {
+      "policy": "local_dimension",
+      "source_table": "dbo.dim_device",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "analysis",
+      "note": null,
+      "declared_in": "datasets/dim_device.yaml",
+      "in_sync_batch": false,
+      "referenced_by_kept_models": []
+    },
+    "dim_station": {
+      "policy": "local_dimension",
+      "source_table": "dbo.dim_station",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "analysis",
+      "note": null,
+      "declared_in": "datasets/dim_station.yaml",
+      "in_sync_batch": false,
+      "referenced_by_kept_models": []
+    },
+    "dim_station_user": {
+      "policy": "local_dimension",
+      "source_table": "dbo.dim_station_user",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "analysis",
+      "note": null,
+      "declared_in": "datasets/dim_station_user.yaml",
+      "in_sync_batch": false,
+      "referenced_by_kept_models": []
+    },
+    "dim_user": {
+      "policy": "local_dimension",
+      "source_table": "dbo.dim_user",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "analysis",
+      "note": null,
+      "declared_in": "datasets/dim_user.yaml",
+      "in_sync_batch": false,
+      "referenced_by_kept_models": []
+    },
+    "drt_beta": {
+      "policy": "source_only",
+      "source_table": "dbo.DRT_Beta",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "misc_source",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "drt_gasanalyzer": {
+      "policy": "source_only",
+      "source_table": "dbo.DRT_GasAnalyzer",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "misc_source",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "drt_gasanalyzer_fiveparameters": {
+      "policy": "source_only",
+      "source_table": "dbo.DRT_GasAnalyzer_FiveParameters",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "misc_source",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "drt_gasanalyzer_nox": {
+      "policy": "source_only",
+      "source_table": "dbo.DRT_GasAnalyzer_NOX",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "misc_source",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "drt_teom": {
+      "policy": "source_only",
+      "source_table": "dbo.DRT_Teom",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "misc_source",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "log_device": {
+      "policy": "hybrid",
+      "source_table": "dbo.LOG_DEVICE",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "analysis",
+      "note": null,
+      "declared_in": "datasets/log_device.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": [
+        "log_device",
+        "mart_device_lifecycle_analysis"
+      ]
+    },
+    "mart_alarm_notify_analysis": {
+      "policy": "local_derived",
+      "source_table": "dbo.mart_alarm_notify_analysis",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "analysis",
+      "note": null,
+      "declared_in": "datasets/mart_alarm_notify_analysis.yaml",
+      "in_sync_batch": false,
+      "referenced_by_kept_models": []
+    },
+    "mart_device_lifecycle_analysis": {
+      "policy": "local_derived",
+      "source_table": "dbo.mart_device_lifecycle_analysis",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "analysis",
+      "note": null,
+      "declared_in": "datasets/mart_device_lifecycle_analysis.yaml",
+      "in_sync_batch": false,
+      "referenced_by_kept_models": []
+    },
+    "mart_inspection_task_analysis": {
+      "policy": "local_derived",
+      "source_table": "dbo.mart_inspection_task_analysis",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "analysis",
+      "note": null,
+      "declared_in": "datasets/mart_inspection_task_analysis.yaml",
+      "in_sync_batch": false,
+      "referenced_by_kept_models": []
+    },
+    "mart_performance_analysis": {
+      "policy": "local_derived",
+      "source_table": "dbo.mart_performance_analysis",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "analysis",
+      "note": null,
+      "declared_in": "datasets/mart_performance_analysis.yaml",
+      "in_sync_batch": false,
+      "referenced_by_kept_models": []
+    },
+    "mart_station_alarm_status": {
+      "policy": "local_derived",
+      "source_table": "dbo.mart_station_alarm_status",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "analysis",
+      "note": null,
+      "declared_in": "datasets/mart_station_alarm_status.yaml",
+      "in_sync_batch": false,
+      "referenced_by_kept_models": []
+    },
+    "mart_work_order_analysis": {
+      "policy": "local_derived",
+      "source_table": "dbo.mart_work_order_analysis",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "analysis",
+      "note": null,
+      "declared_in": "datasets/mart_work_order_analysis.yaml",
+      "in_sync_batch": false,
+      "referenced_by_kept_models": []
+    },
+    "mtc_ordertaskitem": {
+      "policy": "hybrid",
+      "source_table": "dbo.MTC_ORDERTASKITEM",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "analysis",
+      "note": null,
+      "declared_in": "datasets/mtc_ordertaskitem.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": [
+        "mtc_ordertaskitem"
+      ]
+    },
+    "opa_datareceiverate": {
+      "policy": "local_derived",
+      "source_table": "dbo.OPA_DataReceiveRate",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "analysis",
+      "note": null,
+      "declared_in": "datasets/opa_datareceiverate.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": [
+        "opa_datareceiverate"
+      ]
+    },
+    "opa_performance": {
+      "policy": "local_derived",
+      "source_table": "dbo.opa_performance",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "analysis",
+      "note": null,
+      "declared_in": "datasets/opa_performance.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": [
+        "opa_performance"
+      ]
+    },
+    "opa_stationperformancescore": {
+      "policy": "local_derived",
+      "source_table": "dbo.opa_stationperformancescore",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "analysis",
+      "note": null,
+      "declared_in": "datasets/opa_stationperformancescore.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": [
+        "mart_performance_analysis",
+        "opa_stationperformancescore"
+      ]
+    },
+    "pw_task": {
+      "policy": "hybrid",
+      "source_table": "dbo.PW_TASK",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "analysis",
+      "note": null,
+      "declared_in": "datasets/pw_task.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": [
+        "mart_inspection_task_analysis",
+        "pw_task"
+      ]
+    },
+    "pw_taskitem": {
+      "policy": "hybrid",
+      "source_table": "dbo.PW_TASKITEM",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "analysis",
+      "note": null,
+      "declared_in": "datasets/pw_taskitem.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": [
+        "mart_inspection_task_analysis",
+        "pw_taskitem"
+      ]
+    },
+    "pw_unitplan": {
+      "policy": "source_only",
+      "source_table": "dbo.PW_UNITPLAN",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "misc_source",
+      "note": "巡检 unit plan 原值；保留分析不用，停同步。",
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "qul_qualitydate": {
+      "policy": "source_only",
+      "source_table": "dbo.QUL_QUALITYDATE",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form",
+      "note": null,
+      "declared_in": "datasets/qul_qualitydate.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "rf_bcmonitorinspection": {
+      "policy": "source_only",
+      "source_table": "dbo.RF_BCMonitorInspection",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "form_mainnet",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "rf_hy_environmenthumidity": {
+      "policy": "source_only",
+      "source_table": "dbo.RF_HY_EnvironmentHumidity",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "form_mainnet",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "rf_hy_gaseouscalidevicecheck": {
+      "policy": "source_only",
+      "source_table": "dbo.RF_HY_GASEOUSCALIDEVICECHECK",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "form_mainnet",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "rf_hy_humidity": {
+      "policy": "source_only",
+      "source_table": "dbo.RF_HY_Humidity",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "form_mainnet",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "rf_hy_noxconversionrate": {
+      "policy": "source_only",
+      "source_table": "dbo.RF_HY_NOXCONVERSIONRATE",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "form_mainnet",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "rf_hy_o3valuepass": {
+      "policy": "source_only",
+      "source_table": "dbo.RF_HY_O3VALUEPASS",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "form_mainnet",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "rf_hy_stationdevicemaintain": {
+      "policy": "source_only",
+      "source_table": "dbo.RF_HY_STATIONDEVICEMAINTAIN",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "form_mainnet",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "rf_hy_visibilitycali": {
+      "policy": "source_only",
+      "source_table": "dbo.RF_HY_VISIBILITYCALI",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "form_mainnet",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "rf_m_gaseouscalicheck": {
+      "policy": "source_only",
+      "source_table": "dbo.rf_m_gaseouscalicheck",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "form_mainnet",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "rf_m_gaseouscalidevicecheck": {
+      "policy": "source_only",
+      "source_table": "dbo.rf_m_gaseouscalidevicecheck",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "form_mainnet",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "rf_m_gaseousflowcheck": {
+      "policy": "source_only",
+      "source_table": "dbo.rf_m_gaseousflowcheck",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "form_mainnet",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "rf_m_manualcomparison": {
+      "policy": "source_only",
+      "source_table": "dbo.rf_m_manualcomparison",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "form_mainnet",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "rf_m_manualcomparisondetail": {
+      "policy": "source_only",
+      "source_table": "dbo.rf_m_manualcomparisondetail",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "form_mainnet",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "rf_m_membraneweighing": {
+      "policy": "source_only",
+      "source_table": "dbo.rf_m_membraneweighing",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "form_mainnet",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "rf_m_pmdevicemaintain": {
+      "policy": "source_only",
+      "source_table": "dbo.rf_m_pmdevicemaintain",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "form_mainnet",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "rf_m_stationdevicemaintain": {
+      "policy": "source_only",
+      "source_table": "dbo.rf_m_stationdevicemaintain",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "form_mainnet",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "rf_m_stationmaintaincheck": {
+      "policy": "source_only",
+      "source_table": "dbo.rf_m_stationmaintaincheck",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "form_mainnet",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "rf_pm1monitorinspection": {
+      "policy": "source_only",
+      "source_table": "dbo.RF_PM1MonitorInspection",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "form_mainnet",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "rf_q_gaseousflowcheck": {
+      "policy": "source_only",
+      "source_table": "dbo.rf_q_gaseousflowcheck",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "form_mainnet",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "rf_q_gaseousmultipoint_co": {
+      "policy": "source_only",
+      "source_table": "dbo.rf_q_gaseousmultipoint_co",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "form_mainnet",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "rf_q_gaseousmultipoint_no2": {
+      "policy": "source_only",
+      "source_table": "dbo.rf_q_gaseousmultipoint_no2",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "form_mainnet",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "rf_q_gaseousmultipoint_o3": {
+      "policy": "source_only",
+      "source_table": "dbo.rf_q_gaseousmultipoint_o3",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "form_mainnet",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "rf_q_gaseousmultipoint_so2": {
+      "policy": "source_only",
+      "source_table": "dbo.rf_q_gaseousmultipoint_so2",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "form_mainnet",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "rf_q_gaseousprecision_co": {
+      "policy": "source_only",
+      "source_table": "dbo.rf_q_gaseousprecision_co",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "form_mainnet",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "rf_q_gaseousprecision_no2": {
+      "policy": "source_only",
+      "source_table": "dbo.rf_q_gaseousprecision_no2",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "form_mainnet",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "rf_q_gaseousprecision_o3": {
+      "policy": "source_only",
+      "source_table": "dbo.rf_q_gaseousprecision_o3",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "form_mainnet",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "rf_q_gaseousprecision_so2": {
+      "policy": "source_only",
+      "source_table": "dbo.rf_q_gaseousprecision_so2",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "form_mainnet",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "rf_q_longopticalpath_no2": {
+      "policy": "source_only",
+      "source_table": "dbo.rf_q_longopticalpath_no2",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "form_mainnet",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "rf_q_longopticalpath_o3": {
+      "policy": "source_only",
+      "source_table": "dbo.rf_q_longopticalpath_o3",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "form_mainnet",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "rf_q_longopticalpath_so2": {
+      "policy": "source_only",
+      "source_table": "dbo.rf_q_longopticalpath_so2",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "form_mainnet",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "rf_q_pm10runstatuscheck": {
+      "policy": "source_only",
+      "source_table": "dbo.rf_q_pm10runstatuscheck",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "form_mainnet",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "rf_q_pm25runstatuscheck": {
+      "policy": "source_only",
+      "source_table": "dbo.rf_q_pm25runstatuscheck",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "form_mainnet",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "rf_q_pmpressure": {
+      "policy": "source_only",
+      "source_table": "dbo.rf_q_pmpressure",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "form_mainnet",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "rf_q_stationdeviceclean": {
+      "policy": "source_only",
+      "source_table": "dbo.rf_q_stationdeviceclean",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "form_mainnet",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "rf_q_stationmaintaincheck": {
+      "policy": "source_only",
+      "source_table": "dbo.rf_q_stationmaintaincheck",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "form_mainnet",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "rf_ruleitemtask": {
+      "policy": "source_only",
+      "source_table": "dbo.RF_RuleItemTask",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "form_mainnet",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "rf_sec_inspection": {
+      "policy": "source_only",
+      "source_table": "dbo.RF_SEC_INSPECTION",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "form_mainnet",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "rf_sec_instrumentrecord": {
+      "policy": "source_only",
+      "source_table": "dbo.RF_SEC_INSTRUMENTRECORD",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "form_mainnet",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "rf_sec_monitoringcheck": {
+      "policy": "source_only",
+      "source_table": "dbo.RF_SEC_MONITORINGCHECK",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "form_mainnet",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "rf_tw_cleancuttinghead": {
+      "policy": "source_only",
+      "source_table": "dbo.rf_tw_cleancuttinghead",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "form_mainnet",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "rf_tw_pmflowcalibrate": {
+      "policy": "source_only",
+      "source_table": "dbo.rf_tw_pmflowcalibrate",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "form_mainnet",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "rf_tw_pmflowcheck": {
+      "policy": "source_only",
+      "source_table": "dbo.rf_tw_pmflowcheck",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "form_mainnet",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "rf_w_gaseouscheck_co": {
+      "policy": "source_only",
+      "source_table": "dbo.RF_W_GASEOUSCHECK_CO",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [
+        "createdate"
+      ],
+      "category": "form",
+      "note": null,
+      "declared_in": "datasets/rf_w_gaseouscheck_co.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "rf_w_gaseouscheck_nox": {
+      "policy": "source_only",
+      "source_table": "dbo.RF_W_GASEOUSCHECK_NOX",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [
+        "createdate"
+      ],
+      "category": "form",
+      "note": null,
+      "declared_in": "datasets/rf_w_gaseouscheck_nox.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "rf_w_gaseouscheck_o3": {
+      "policy": "source_only",
+      "source_table": "dbo.RF_W_GASEOUSCHECK_O3",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [
+        "createdate"
+      ],
+      "category": "form",
+      "note": null,
+      "declared_in": "datasets/rf_w_gaseouscheck_o3.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "rf_w_gaseouscheck_so2": {
+      "policy": "source_only",
+      "source_table": "dbo.RF_W_GASEOUSCHECK_SO2",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [
+        "createdate"
+      ],
+      "category": "form",
+      "note": null,
+      "declared_in": "datasets/rf_w_gaseouscheck_so2.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "rf_w_graincalibrationcheck_pm10": {
+      "policy": "source_only",
+      "source_table": "dbo.rf_w_graincalibrationcheck_pm10",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "form_mainnet",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "rf_w_graincalibrationcheck_pm25": {
+      "policy": "source_only",
+      "source_table": "dbo.rf_w_graincalibrationcheck_pm25",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "form_mainnet",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "rf_w_graincalibrationcheckattach": {
+      "policy": "source_only",
+      "source_table": "dbo.rf_w_graincalibrationcheckattach",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "form_mainnet",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "rf_w_inspection": {
+      "policy": "source_only",
+      "source_table": "dbo.RF_W_INSPECTION",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [
+        "createdate"
+      ],
+      "category": "form",
+      "note": null,
+      "declared_in": "datasets/rf_w_inspection.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "rf_w_inspectionsummary": {
+      "policy": "source_only",
+      "source_table": "dbo.RF_W_INSPECTIONSUMMARY",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [
+        "createdate"
+      ],
+      "category": "form",
+      "note": null,
+      "declared_in": "datasets/rf_w_inspectionsummary.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "rf_w_longopticalpath": {
+      "policy": "source_only",
+      "source_table": "dbo.rf_w_longopticalpath",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "form_mainnet",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "rf_w_otherdevicecheck": {
+      "policy": "source_only",
+      "source_table": "dbo.RF_W_OTHERDEVICECHECK",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [
+        "createdate"
+      ],
+      "category": "form",
+      "note": null,
+      "declared_in": "datasets/rf_w_otherdevicecheck.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "rf_w_pmcheck": {
+      "policy": "source_only",
+      "source_table": "dbo.RF_W_PMCHECK",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [
+        "createdate"
+      ],
+      "category": "form",
+      "note": null,
+      "declared_in": "datasets/rf_w_pmcheck.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "rf_w_standard_all": {
+      "policy": "source_only",
+      "source_table": "dbo.rf_w_standard_all",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "form_mainnet",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "rf_y_devicechange": {
+      "policy": "source_only",
+      "source_table": "dbo.RF_Y_DEVICECHANGE",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "form_mainnet",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "rf_y_devicerepair": {
+      "policy": "source_only",
+      "source_table": "dbo.RF_Y_DEVICEREPAIR",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "form_mainnet",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "rf_y_preventivemaintenance": {
+      "policy": "source_only",
+      "source_table": "dbo.RF_Y_PreventiveMaintenance",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "form_mainnet",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sec_blackoutreportdetail": {
+      "policy": "source_only",
+      "source_table": "dbo.SEC_BlackOutReportDetail",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [
+        "createdate"
+      ],
+      "category": "form",
+      "note": null,
+      "declared_in": "datasets/sec_blackoutreportdetail.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sec_blackoutreporttimespan": {
+      "policy": "source_only",
+      "source_table": "dbo.SEC_BlackOutReportTimespan",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [
+        "createdate"
+      ],
+      "category": "form",
+      "note": null,
+      "declared_in": "datasets/sec_blackoutreporttimespan.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sec_checkscore": {
+      "policy": "source_only",
+      "source_table": "dbo.SEC_CHECKSCORE",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "form_mainnet",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sec_checkscore_sx": {
+      "policy": "source_only",
+      "source_table": "dbo.SEC_CHECKSCORE_SX",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "form_mainnet",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sec_checkscore_sxnew": {
+      "policy": "source_only",
+      "source_table": "dbo.SEC_CHECKSCORE_SXNEW",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "form_mainnet",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sec_configdata": {
+      "policy": "source_only",
+      "source_table": "dbo.Sec_ConfigData",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "form_mainnet",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sec_flightcheck": {
+      "policy": "source_only",
+      "source_table": "dbo.SEC_FlightCheck",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "form_mainnet",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sec_qcblackout": {
+      "policy": "source_only",
+      "source_table": "dbo.SEC_QcBlackOut",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form",
+      "note": null,
+      "declared_in": "datasets/sec_qcblackout.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sec_scoresheet": {
+      "policy": "source_only",
+      "source_table": "dbo.SEC_ScoreSheet",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "form_mainnet",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_contractsetting": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_ContractSetting",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "misc_source",
+      "note": "合同站点设置原值；停同步，源库可查。",
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_device": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_Device",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "misc_source",
+      "note": "设备台账补充原值；dim_device 只用 base_device；本地审核旧路径引用随 hybrid 切换改走源库。",
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_devicedaycheck": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_DeviceDayCheck",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form",
+      "note": null,
+      "declared_in": "datasets/sup_devicedaycheck.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_devicelog": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_DeviceLog",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "misc_source",
+      "note": "设备日志原值；无保留模型引用，停同步。",
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_devicemodel": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_DeviceModel",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "misc_source",
+      "note": "设备型号字典原值；无保留模型引用，停同步。",
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_effectrate": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_EffectRate",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "misc_source",
+      "note": "有效率平台原值；到报率/绩效走保留的 opa_* 通道，本表停同步。",
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_monthreport": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_MonthReport",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "misc_source",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_mtc_device": {
+      "policy": "local_dimension",
+      "source_table": "dbo.Sup_Mtc_Device",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "master",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": [
+        "dim_station"
+      ]
+    },
+    "sup_mtc_taskitem": {
+      "policy": "hybrid",
+      "source_table": "dbo.Sup_Mtc_TaskItem",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "analysis",
+      "note": null,
+      "declared_in": "datasets/sup_mtc_taskitem.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_nmhc_curveverificationpoint": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_NMHC_CurveVerificationPoint",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "qc_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_nmhc_systemblank": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_NMHC_SystemBlank",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "qc_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_powerfailurereport": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_PowerFailureReport",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_powerfailurereportdetail": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_PowerFailureReportDetail",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_pw_task": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_Pw_Task",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "misc_source",
+      "note": "组分网巡检计划原值；保留巡检分析只用 pw_task/pw_taskitem，本表停同步。",
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_pw_taskitem": {
+      "policy": "source_only",
+      "source_table": "dbo.sup_Pw_TaskItem",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "misc_source",
+      "note": "组分网巡检任务项原值；同上停同步，源库可查。",
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_quarterlyreportupload": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_QuarterlyReportUpload",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_referencematerial": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_ReferenceMaterial",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "misc_source",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_ambienttemperature": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_AmbientTemperature",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "form",
+      "note": null,
+      "declared_in": "datasets/sup_rf_ambienttemperature.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_bcyearmaintain": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_BCYearMaintain",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_calibration_noy": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_Calibration_NOy",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_channelflowcalibration": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_ChannelFlowCalibration",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_chromatotecflowcheck": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_ChromatotecFlowCheck",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_chromatotecmonthmaintain": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_ChromatotecMonthMaintain",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_chromatotecquartermaintain": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_ChromatotecQuarterMaintain",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_chromatotecweekcheck": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_ChromatotecWeekCheck",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_co2analyzerinspection": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_Co2Analyzerinspection",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_co2devicemaintain": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_CO2DeviceMaintain",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_co2halfyeardevicemaintain": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_CO2HalfYearDeviceMaintain",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_co2inspection": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_CO2Inspection",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_co2mulitypointcheck_q": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_CO2MulityPointCheck_Q",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_co2yeardevicemaintain": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_CO2YearDeviceMaintain",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_common": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_Common",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "form",
+      "note": null,
+      "declared_in": "datasets/sup_rf_common.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_conversionrate_noy": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_ConversionRate_NOy",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": false,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_dailyinspection": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_DailyInspection",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_deviceflowcheck": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_DeviceFlowCheck",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "form",
+      "note": null,
+      "declared_in": "datasets/sup_rf_deviceflowcheck.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_equipmentmaintenance": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_EquipmentMaintenance",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_equipmentstatus": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_EquipmentStatus",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_gacmonthmaintain": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_GACMonthMaintain",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_gacquartermaintain": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_GACQuarterMaintain",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_gacweekmaintain": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_GACWeekMaintain",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_gacweekmaintainbymarga": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_GACWeekMaintainByMARGA",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_gacyearmaintain": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_GACYearMaintain",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_heavymetalinspection": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_HeavyMetalInspection",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_leakageratecalibration_i": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_LeakageRateCalibration_i",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_maintenancerecord": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_MaintenanceRecord",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_monitorinspection": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_MonitorInspection",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "form",
+      "note": null,
+      "declared_in": "datasets/sup_rf_monitorinspection.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_monthdevicemaintain_noy": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_MonthDeviceMaintain_NOy",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": false,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_monthnephelometercheck": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_MonthNepheloMeterCheck",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_multicalibration": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_MultiCalibration",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_n2oanalyzerinspection": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_N2OAnalyzerinspection",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_nephelometercalibration": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_NepheloMeterCalibration",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_nh3analyzerinspection": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_NH3AnalyzerInspection",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_nh3calibration": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_NH3Calibration",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_nh3conversionrate": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_NH3ConversionRate",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_nh3devicemultipoint": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_NH3DeviceMultipoint",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_nh3gaseouscalidevicecheck": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_NH3GASEOUSCALIDEVICECHECK",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_nh3instrumentdetectionlimit": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_NH3InstrumentDetectionLimit",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_nh3instrumentprecision": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_NH3InstrumentPrecision",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_nh3monthdevicemaintain": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_NH3MonthDeviceMaintain",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_nh3responsetimeinspection": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_NH3ResponseTimeInspection",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_nmhc_qualitycontroldatadetail": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_NMHC_QualityControlDataDetail",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_o3laserradarcalibration": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_O3LaserRadarCalibration",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_o3laserradarcheck": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_O3LaserRadarCheck",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_o3laserradarmaintenance": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_O3LaserRadarMaintenance",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_ocechalfyearcheck": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_OCECHalfYearCheck",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_ocecmonthcheck": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_OCECMonthCheck",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_ocecmultipointcheck": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_OCECMultipointCheck",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_ocecquarterhcheck": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_OCECQuarterhCheck",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_ocecsinglecheck": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_OCECSingleCheck",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_ocecweekcheck": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_OCECWeekCheck",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_ocecyearcheck": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_OCECYearCheck",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_pm1monitorinspection": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_PM1MonitorInspection",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "form",
+      "note": null,
+      "declared_in": "datasets/sup_rf_pm1monitorinspection.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_ptrmsweekcheck": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_PTRMSWeekCheck",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_quarterlyequipment": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_QuarterlyEquipment",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_repairerecord": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_RepaireRecord",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_ruleitemtask": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_RuleItemTask",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_speedmetermaintain": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_SpeedMeterMaintain",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_thybhalfyearmaintain": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_thybHalfYearMaintain",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_thybmonthmaintain": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_thybMonthMaintain",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_thybquartermaintain": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_thybQuarterMaintain",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_thybweekcheck": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_thybWeekCheck",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_thybyearmaintain": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_thybYearMaintain",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_turbidimeter": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_Turbidimeter",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_urgmonthmaintain": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_URGMonthMaintain",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_urgquartermaintain": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_URGQuarterMaintain",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_urgweekmaintain": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_URGWeekMaintain",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_urgyearmaintain": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_URGYearMaintain",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_visibilitymeter": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_VisibilityMeter",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_vocqualitycontroldatadetail": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_VOCQualityControlDataDetail",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_watersolubleionsblankcheck": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_WaterSolubleIonsBlankCheck",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_watersolubleionscalibration": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_WaterSolubleIonsCalibration",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_watersolubleionssinglecheck": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_WaterSolubleIonsSingleCheck",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_week_radiationrecord": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_Week_RadiationRecord",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_year_radiationcalibration": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_Year_RadiationCalibration",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_zerospancalibration": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_ZeroSpanCalibration",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_scoresheet": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_ScoreSheet",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_sec_configdata": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_Sec_ConfigData",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_vocs_curveverificationpoint": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_VOCs_CurveVerificationPoint",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "qc_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_vocs_internalstandard": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_VOCs_InternalStandard",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "qc_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sup_vocs_systemblank": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_VOCs_SystemBlank",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "qc_sup",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sys_department": {
+      "policy": "local_dimension",
+      "source_table": "dbo.sys_department",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "master",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": [
+        "dim_station",
+        "dim_station_user",
+        "dim_user"
+      ]
+    },
+    "sys_departmentstation": {
+      "policy": "source_only",
+      "source_table": "dbo.SYS_DEPARTMENTSTATION",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "misc_source",
+      "note": "部门-站点映射原值；无保留模型引用，停同步，源库可查。",
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "sys_user": {
+      "policy": "local_dimension",
+      "source_table": "dbo.sys_user",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "master",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": [
+        "dim_station_user",
+        "dim_user"
+      ]
+    },
+    "sys_userstation": {
+      "policy": "local_dimension",
+      "source_table": "dbo.SYS_USERSTATION",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "master",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": [
+        "dim_station_user"
+      ]
+    },
+    "v_cityandregionanddepartment": {
+      "policy": "local_dimension",
+      "source_table": "dbo.v_cityandregionanddepartment",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "master",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": [
+        "dim_station"
+      ]
+    },
+    "v_supcityandregionanddepartment": {
+      "policy": "local_dimension",
+      "source_table": "dbo.v_supcityandregionanddepartment",
+      "business_keys": [],
+      "time_fields": [],
+      "category": "master",
+      "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": [
+        "dim_station"
+      ]
+    },
+    "wo_commonfile": {
+      "policy": "source_only",
+      "source_table": "dbo.WO_COMMONFILE",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "form",
+      "note": null,
+      "declared_in": "datasets/wo_commonfile.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": []
+    },
+    "wo_commonfile_links": {
+      "policy": "hybrid",
+      "source_table": "dbo.wo_commonfile_links",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "analysis",
+      "note": null,
+      "declared_in": "datasets/wo_commonfile_links.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": [
+        "mart_work_order_analysis"
+      ]
+    },
+    "working_order_details": {
+      "policy": "hybrid",
+      "source_table": "dbo.working_order_details",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "analysis",
+      "note": null,
+      "declared_in": "datasets/working_order_details.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": [
+        "mart_work_order_analysis"
+      ]
+    },
+    "working_orders": {
+      "policy": "hybrid",
+      "source_table": "dbo.working_orders",
+      "business_keys": [
+        "workingorderid",
+        "workingordercode"
+      ],
+      "time_fields": [
+        "createtime",
+        "updatetime"
+      ],
+      "category": "analysis",
+      "note": null,
+      "declared_in": "datasets/working_orders.yaml",
+      "in_sync_batch": true,
+      "referenced_by_kept_models": [
+        "mart_work_order_analysis"
+      ]
+    }
+  },
+  "kept_sync": [
+    "alm_alarm",
+    "alm_home",
+    "base_device",
+    "base_station",
+    "dim_device",
+    "dim_station",
+    "dim_station_user",
+    "dim_user",
+    "log_device",
+    "mart_alarm_notify_analysis",
+    "mart_device_lifecycle_analysis",
+    "mart_inspection_task_analysis",
+    "mart_performance_analysis",
+    "mart_station_alarm_status",
+    "mart_work_order_analysis",
+    "mtc_ordertaskitem",
+    "opa_datareceiverate",
+    "opa_performance",
+    "opa_stationperformancescore",
+    "pw_task",
+    "pw_taskitem",
+    "sup_mtc_device",
+    "sup_mtc_taskitem",
+    "sys_department",
+    "sys_user",
+    "sys_userstation",
+    "v_cityandregionanddepartment",
+    "v_supcityandregionanddepartment",
+    "wo_commonfile_links",
+    "working_order_details",
+    "working_orders"
+  ],
+  "source_only": [
+    "drt_beta",
+    "drt_gasanalyzer",
+    "drt_gasanalyzer_fiveparameters",
+    "drt_gasanalyzer_nox",
+    "drt_teom",
+    "pw_unitplan",
+    "qul_qualitydate",
+    "rf_bcmonitorinspection",
+    "rf_hy_environmenthumidity",
+    "rf_hy_gaseouscalidevicecheck",
+    "rf_hy_humidity",
+    "rf_hy_noxconversionrate",
+    "rf_hy_o3valuepass",
+    "rf_hy_stationdevicemaintain",
+    "rf_hy_visibilitycali",
+    "rf_m_gaseouscalicheck",
+    "rf_m_gaseouscalidevicecheck",
+    "rf_m_gaseousflowcheck",
+    "rf_m_manualcomparison",
+    "rf_m_manualcomparisondetail",
+    "rf_m_membraneweighing",
+    "rf_m_pmdevicemaintain",
+    "rf_m_stationdevicemaintain",
+    "rf_m_stationmaintaincheck",
+    "rf_pm1monitorinspection",
+    "rf_q_gaseousflowcheck",
+    "rf_q_gaseousmultipoint_co",
+    "rf_q_gaseousmultipoint_no2",
+    "rf_q_gaseousmultipoint_o3",
+    "rf_q_gaseousmultipoint_so2",
+    "rf_q_gaseousprecision_co",
+    "rf_q_gaseousprecision_no2",
+    "rf_q_gaseousprecision_o3",
+    "rf_q_gaseousprecision_so2",
+    "rf_q_longopticalpath_no2",
+    "rf_q_longopticalpath_o3",
+    "rf_q_longopticalpath_so2",
+    "rf_q_pm10runstatuscheck",
+    "rf_q_pm25runstatuscheck",
+    "rf_q_pmpressure",
+    "rf_q_stationdeviceclean",
+    "rf_q_stationmaintaincheck",
+    "rf_ruleitemtask",
+    "rf_sec_inspection",
+    "rf_sec_instrumentrecord",
+    "rf_sec_monitoringcheck",
+    "rf_tw_cleancuttinghead",
+    "rf_tw_pmflowcalibrate",
+    "rf_tw_pmflowcheck",
+    "rf_w_gaseouscheck_co",
+    "rf_w_gaseouscheck_nox",
+    "rf_w_gaseouscheck_o3",
+    "rf_w_gaseouscheck_so2",
+    "rf_w_graincalibrationcheck_pm10",
+    "rf_w_graincalibrationcheck_pm25",
+    "rf_w_graincalibrationcheckattach",
+    "rf_w_inspection",
+    "rf_w_inspectionsummary",
+    "rf_w_longopticalpath",
+    "rf_w_otherdevicecheck",
+    "rf_w_pmcheck",
+    "rf_w_standard_all",
+    "rf_y_devicechange",
+    "rf_y_devicerepair",
+    "rf_y_preventivemaintenance",
+    "sec_blackoutreportdetail",
+    "sec_blackoutreporttimespan",
+    "sec_checkscore",
+    "sec_checkscore_sx",
+    "sec_checkscore_sxnew",
+    "sec_configdata",
+    "sec_flightcheck",
+    "sec_qcblackout",
+    "sec_scoresheet",
+    "sup_contractsetting",
+    "sup_device",
+    "sup_devicedaycheck",
+    "sup_devicelog",
+    "sup_devicemodel",
+    "sup_effectrate",
+    "sup_monthreport",
+    "sup_nmhc_curveverificationpoint",
+    "sup_nmhc_systemblank",
+    "sup_powerfailurereport",
+    "sup_powerfailurereportdetail",
+    "sup_pw_task",
+    "sup_pw_taskitem",
+    "sup_quarterlyreportupload",
+    "sup_referencematerial",
+    "sup_rf_ambienttemperature",
+    "sup_rf_bcyearmaintain",
+    "sup_rf_calibration_noy",
+    "sup_rf_channelflowcalibration",
+    "sup_rf_chromatotecflowcheck",
+    "sup_rf_chromatotecmonthmaintain",
+    "sup_rf_chromatotecquartermaintain",
+    "sup_rf_chromatotecweekcheck",
+    "sup_rf_co2analyzerinspection",
+    "sup_rf_co2devicemaintain",
+    "sup_rf_co2halfyeardevicemaintain",
+    "sup_rf_co2inspection",
+    "sup_rf_co2mulitypointcheck_q",
+    "sup_rf_co2yeardevicemaintain",
+    "sup_rf_common",
+    "sup_rf_conversionrate_noy",
+    "sup_rf_dailyinspection",
+    "sup_rf_deviceflowcheck",
+    "sup_rf_equipmentmaintenance",
+    "sup_rf_equipmentstatus",
+    "sup_rf_gacmonthmaintain",
+    "sup_rf_gacquartermaintain",
+    "sup_rf_gacweekmaintain",
+    "sup_rf_gacweekmaintainbymarga",
+    "sup_rf_gacyearmaintain",
+    "sup_rf_heavymetalinspection",
+    "sup_rf_leakageratecalibration_i",
+    "sup_rf_maintenancerecord",
+    "sup_rf_monitorinspection",
+    "sup_rf_monthdevicemaintain_noy",
+    "sup_rf_monthnephelometercheck",
+    "sup_rf_multicalibration",
+    "sup_rf_n2oanalyzerinspection",
+    "sup_rf_nephelometercalibration",
+    "sup_rf_nh3analyzerinspection",
+    "sup_rf_nh3calibration",
+    "sup_rf_nh3conversionrate",
+    "sup_rf_nh3devicemultipoint",
+    "sup_rf_nh3gaseouscalidevicecheck",
+    "sup_rf_nh3instrumentdetectionlimit",
+    "sup_rf_nh3instrumentprecision",
+    "sup_rf_nh3monthdevicemaintain",
+    "sup_rf_nh3responsetimeinspection",
+    "sup_rf_nmhc_qualitycontroldatadetail",
+    "sup_rf_o3laserradarcalibration",
+    "sup_rf_o3laserradarcheck",
+    "sup_rf_o3laserradarmaintenance",
+    "sup_rf_ocechalfyearcheck",
+    "sup_rf_ocecmonthcheck",
+    "sup_rf_ocecmultipointcheck",
+    "sup_rf_ocecquarterhcheck",
+    "sup_rf_ocecsinglecheck",
+    "sup_rf_ocecweekcheck",
+    "sup_rf_ocecyearcheck",
+    "sup_rf_pm1monitorinspection",
+    "sup_rf_ptrmsweekcheck",
+    "sup_rf_quarterlyequipment",
+    "sup_rf_repairerecord",
+    "sup_rf_ruleitemtask",
+    "sup_rf_speedmetermaintain",
+    "sup_rf_thybhalfyearmaintain",
+    "sup_rf_thybmonthmaintain",
+    "sup_rf_thybquartermaintain",
+    "sup_rf_thybweekcheck",
+    "sup_rf_thybyearmaintain",
+    "sup_rf_turbidimeter",
+    "sup_rf_urgmonthmaintain",
+    "sup_rf_urgquartermaintain",
+    "sup_rf_urgweekmaintain",
+    "sup_rf_urgyearmaintain",
+    "sup_rf_visibilitymeter",
+    "sup_rf_vocqualitycontroldatadetail",
+    "sup_rf_watersolubleionsblankcheck",
+    "sup_rf_watersolubleionscalibration",
+    "sup_rf_watersolubleionssinglecheck",
+    "sup_rf_week_radiationrecord",
+    "sup_rf_year_radiationcalibration",
+    "sup_rf_zerospancalibration",
+    "sup_scoresheet",
+    "sup_sec_configdata",
+    "sup_vocs_curveverificationpoint",
+    "sup_vocs_internalstandard",
+    "sup_vocs_systemblank",
+    "sys_departmentstation",
+    "wo_commonfile"
+  ],
+  "source_query_whitelist": [
+    "alm_alarm",
+    "drt_beta",
+    "drt_gasanalyzer",
+    "drt_gasanalyzer_fiveparameters",
+    "drt_gasanalyzer_nox",
+    "drt_teom",
+    "log_device",
+    "mtc_ordertaskitem",
+    "pw_task",
+    "pw_taskitem",
+    "pw_unitplan",
+    "qul_qualitydate",
+    "rf_bcmonitorinspection",
+    "rf_hy_environmenthumidity",
+    "rf_hy_gaseouscalidevicecheck",
+    "rf_hy_humidity",
+    "rf_hy_noxconversionrate",
+    "rf_hy_o3valuepass",
+    "rf_hy_stationdevicemaintain",
+    "rf_hy_visibilitycali",
+    "rf_m_gaseouscalicheck",
+    "rf_m_gaseouscalidevicecheck",
+    "rf_m_gaseousflowcheck",
+    "rf_m_manualcomparison",
+    "rf_m_manualcomparisondetail",
+    "rf_m_membraneweighing",
+    "rf_m_pmdevicemaintain",
+    "rf_m_stationdevicemaintain",
+    "rf_m_stationmaintaincheck",
+    "rf_pm1monitorinspection",
+    "rf_q_gaseousflowcheck",
+    "rf_q_gaseousmultipoint_co",
+    "rf_q_gaseousmultipoint_no2",
+    "rf_q_gaseousmultipoint_o3",
+    "rf_q_gaseousmultipoint_so2",
+    "rf_q_gaseousprecision_co",
+    "rf_q_gaseousprecision_no2",
+    "rf_q_gaseousprecision_o3",
+    "rf_q_gaseousprecision_so2",
+    "rf_q_longopticalpath_no2",
+    "rf_q_longopticalpath_o3",
+    "rf_q_longopticalpath_so2",
+    "rf_q_pm10runstatuscheck",
+    "rf_q_pm25runstatuscheck",
+    "rf_q_pmpressure",
+    "rf_q_stationdeviceclean",
+    "rf_q_stationmaintaincheck",
+    "rf_ruleitemtask",
+    "rf_sec_inspection",
+    "rf_sec_instrumentrecord",
+    "rf_sec_monitoringcheck",
+    "rf_tw_cleancuttinghead",
+    "rf_tw_pmflowcalibrate",
+    "rf_tw_pmflowcheck",
+    "rf_w_gaseouscheck_co",
+    "rf_w_gaseouscheck_nox",
+    "rf_w_gaseouscheck_o3",
+    "rf_w_gaseouscheck_so2",
+    "rf_w_graincalibrationcheck_pm10",
+    "rf_w_graincalibrationcheck_pm25",
+    "rf_w_graincalibrationcheckattach",
+    "rf_w_inspection",
+    "rf_w_inspectionsummary",
+    "rf_w_longopticalpath",
+    "rf_w_otherdevicecheck",
+    "rf_w_pmcheck",
+    "rf_w_standard_all",
+    "rf_y_devicechange",
+    "rf_y_devicerepair",
+    "rf_y_preventivemaintenance",
+    "sec_blackoutreportdetail",
+    "sec_blackoutreporttimespan",
+    "sec_checkscore",
+    "sec_checkscore_sx",
+    "sec_checkscore_sxnew",
+    "sec_configdata",
+    "sec_flightcheck",
+    "sec_qcblackout",
+    "sec_scoresheet",
+    "sup_contractsetting",
+    "sup_device",
+    "sup_devicedaycheck",
+    "sup_devicelog",
+    "sup_devicemodel",
+    "sup_effectrate",
+    "sup_monthreport",
+    "sup_mtc_taskitem",
+    "sup_nmhc_curveverificationpoint",
+    "sup_nmhc_systemblank",
+    "sup_powerfailurereport",
+    "sup_powerfailurereportdetail",
+    "sup_pw_task",
+    "sup_pw_taskitem",
+    "sup_quarterlyreportupload",
+    "sup_referencematerial",
+    "sup_rf_ambienttemperature",
+    "sup_rf_bcyearmaintain",
+    "sup_rf_calibration_noy",
+    "sup_rf_channelflowcalibration",
+    "sup_rf_chromatotecflowcheck",
+    "sup_rf_chromatotecmonthmaintain",
+    "sup_rf_chromatotecquartermaintain",
+    "sup_rf_chromatotecweekcheck",
+    "sup_rf_co2analyzerinspection",
+    "sup_rf_co2devicemaintain",
+    "sup_rf_co2halfyeardevicemaintain",
+    "sup_rf_co2inspection",
+    "sup_rf_co2mulitypointcheck_q",
+    "sup_rf_co2yeardevicemaintain",
+    "sup_rf_common",
+    "sup_rf_conversionrate_noy",
+    "sup_rf_dailyinspection",
+    "sup_rf_deviceflowcheck",
+    "sup_rf_equipmentmaintenance",
+    "sup_rf_equipmentstatus",
+    "sup_rf_gacmonthmaintain",
+    "sup_rf_gacquartermaintain",
+    "sup_rf_gacweekmaintain",
+    "sup_rf_gacweekmaintainbymarga",
+    "sup_rf_gacyearmaintain",
+    "sup_rf_heavymetalinspection",
+    "sup_rf_leakageratecalibration_i",
+    "sup_rf_maintenancerecord",
+    "sup_rf_monitorinspection",
+    "sup_rf_monthdevicemaintain_noy",
+    "sup_rf_monthnephelometercheck",
+    "sup_rf_multicalibration",
+    "sup_rf_n2oanalyzerinspection",
+    "sup_rf_nephelometercalibration",
+    "sup_rf_nh3analyzerinspection",
+    "sup_rf_nh3calibration",
+    "sup_rf_nh3conversionrate",
+    "sup_rf_nh3devicemultipoint",
+    "sup_rf_nh3gaseouscalidevicecheck",
+    "sup_rf_nh3instrumentdetectionlimit",
+    "sup_rf_nh3instrumentprecision",
+    "sup_rf_nh3monthdevicemaintain",
+    "sup_rf_nh3responsetimeinspection",
+    "sup_rf_nmhc_qualitycontroldatadetail",
+    "sup_rf_o3laserradarcalibration",
+    "sup_rf_o3laserradarcheck",
+    "sup_rf_o3laserradarmaintenance",
+    "sup_rf_ocechalfyearcheck",
+    "sup_rf_ocecmonthcheck",
+    "sup_rf_ocecmultipointcheck",
+    "sup_rf_ocecquarterhcheck",
+    "sup_rf_ocecsinglecheck",
+    "sup_rf_ocecweekcheck",
+    "sup_rf_ocecyearcheck",
+    "sup_rf_pm1monitorinspection",
+    "sup_rf_ptrmsweekcheck",
+    "sup_rf_quarterlyequipment",
+    "sup_rf_repairerecord",
+    "sup_rf_ruleitemtask",
+    "sup_rf_speedmetermaintain",
+    "sup_rf_thybhalfyearmaintain",
+    "sup_rf_thybmonthmaintain",
+    "sup_rf_thybquartermaintain",
+    "sup_rf_thybweekcheck",
+    "sup_rf_thybyearmaintain",
+    "sup_rf_turbidimeter",
+    "sup_rf_urgmonthmaintain",
+    "sup_rf_urgquartermaintain",
+    "sup_rf_urgweekmaintain",
+    "sup_rf_urgyearmaintain",
+    "sup_rf_visibilitymeter",
+    "sup_rf_vocqualitycontroldatadetail",
+    "sup_rf_watersolubleionsblankcheck",
+    "sup_rf_watersolubleionscalibration",
+    "sup_rf_watersolubleionssinglecheck",
+    "sup_rf_week_radiationrecord",
+    "sup_rf_year_radiationcalibration",
+    "sup_rf_zerospancalibration",
+    "sup_scoresheet",
+    "sup_sec_configdata",
+    "sup_vocs_curveverificationpoint",
+    "sup_vocs_internalstandard",
+    "sup_vocs_systemblank",
+    "sys_departmentstation",
+    "wo_commonfile",
+    "wo_commonfile_links",
+    "working_order_details",
+    "working_orders"
+  ],
+  "kept_models": [
+    "mart_work_order_analysis",
+    "mart_inspection_task_analysis",
+    "mart_alarm_notify_analysis",
+    "mart_device_lifecycle_analysis",
+    "mart_station_alarm_status",
+    "mart_performance_analysis",
+    "dim_station",
+    "dim_device",
+    "dim_user",
+    "dim_station_user",
+    "opa_datareceiverate",
+    "opa_performance",
+    "opa_stationperformancescore",
+    "alm_alarm",
+    "alm_home",
+    "log_device",
+    "mtc_ordertaskitem",
+    "pw_task",
+    "pw_taskitem"
+  ],
+  "sync_batch_now": {
+    "sync_all": [
+      "ALM_ALARM",
+      "LOG_DEVICE",
+      "Sup_RF_AmbientTemperature",
+      "Sup_RF_Common",
+      "Sup_RF_DeviceFlowCheck",
+      "Sup_RF_MonitorInspection",
+      "Sup_RF_PM1MonitorInspection",
+      "WO_COMMONFILE",
+      "wo_commonfile_links",
+      "working_order_details",
+      "working_orders"
+    ],
+    "sync_daily": [
+      "Alm_Home",
+      "DRT_Beta",
+      "DRT_GasAnalyzer",
+      "DRT_GasAnalyzer_FiveParameters",
+      "DRT_GasAnalyzer_NOX",
+      "DRT_Teom",
+      "MTC_ORDERTASKITEM",
+      "OPA_DataReceiveRate",
+      "OPA_Performance",
+      "OPA_STATIONPERFORMANCESCORE",
+      "PW_TASK",
+      "PW_TASKITEM",
+      "PW_UNITPLAN",
+      "QUL_QUALITYDATE",
+      "RF_BCMonitorInspection",
+      "RF_HY_EnvironmentHumidity",
+      "RF_HY_GASEOUSCALIDEVICECHECK",
+      "RF_HY_Humidity",
+      "RF_HY_NOXCONVERSIONRATE",
+      "RF_HY_O3VALUEPASS",
+      "RF_HY_STATIONDEVICEMAINTAIN",
+      "RF_HY_VISIBILITYCALI",
+      "RF_M_GASEOUSCALICHECK",
+      "RF_M_GASEOUSCALIDEVICECHECK",
+      "RF_M_GASEOUSFLOWCHECK",
+      "RF_M_MANUALCOMPARISON",
+      "RF_M_MANUALCOMPARISONDETAIL",
+      "RF_M_MEMBRANEWEIGHING",
+      "RF_M_PMDEVICEMAINTAIN",
+      "RF_M_STATIONDEVICEMAINTAIN",
+      "RF_M_StationMaintainCheck",
+      "RF_PM1MonitorInspection",
+      "RF_Q_GASEOUSMULTIPOINT_CO",
+      "RF_Q_GASEOUSMULTIPOINT_NO2",
+      "RF_Q_GASEOUSMULTIPOINT_O3",
+      "RF_Q_GASEOUSMULTIPOINT_SO2",
+      "RF_Q_GASEOUSPRECISION_CO",
+      "RF_Q_GASEOUSPRECISION_NO2",
+      "RF_Q_GASEOUSPRECISION_O3",
+      "RF_Q_GASEOUSPRECISION_SO2",
+      "RF_Q_GaseousFlowCheck",
+      "RF_Q_LONGOPTICALPATH_NO2",
+      "RF_Q_LONGOPTICALPATH_O3",
+      "RF_Q_LONGOPTICALPATH_SO2",
+      "RF_Q_PM10RUNSTATUSCHECK",
+      "RF_Q_PM25RUNSTATUSCHECK",
+      "RF_Q_PMPRESSURE",
+      "RF_Q_STATIONDEVICECLEAN",
+      "RF_Q_StationMaintainCheck",
+      "RF_RuleItemTask",
+      "RF_SEC_INSPECTION",
+      "RF_SEC_INSTRUMENTRECORD",
+      "RF_SEC_MONITORINGCHECK",
+      "RF_TW_CleanCuttingHead",
+      "RF_TW_PmFlowCalibrate",
+      "RF_TW_PmFlowCheck",
+      "RF_W_GASEOUSCHECK_CO",
+      "RF_W_GASEOUSCHECK_NOX",
+      "RF_W_GASEOUSCHECK_O3",
+      "RF_W_GASEOUSCHECK_SO2",
+      "RF_W_GrainCalibrationCheckAttach",
+      "RF_W_GrainCalibrationCheck_PM10",
+      "RF_W_GrainCalibrationCheck_PM25",
+      "RF_W_INSPECTION",
+      "RF_W_INSPECTIONSUMMARY",
+      "RF_W_LONGOPTICALPATH",
+      "RF_W_OTHERDEVICECHECK",
+      "RF_W_PMCHECK",
+      "RF_W_STANDARD_ALL",
+      "RF_Y_DEVICECHANGE",
+      "RF_Y_DEVICEREPAIR",
+      "RF_Y_PreventiveMaintenance",
+      "SEC_BlackOutReportDetail",
+      "SEC_BlackOutReportTimespan",
+      "SEC_CHECKSCORE",
+      "SEC_CHECKSCORE_SX",
+      "SEC_CHECKSCORE_SXNEW",
+      "SEC_FlightCheck",
+      "SEC_QcBlackOut",
+      "SEC_ScoreSheet",
+      "SYS_DEPARTMENT",
+      "SYS_DEPARTMENTSTATION",
+      "SYS_USER",
+      "SYS_USERSTATION",
+      "Sec_ConfigData",
+      "Sup_ContractSetting",
+      "Sup_Device",
+      "Sup_DeviceDayCheck",
+      "Sup_DeviceLog",
+      "Sup_DeviceModel",
+      "Sup_EffectRate",
+      "Sup_MonthReport",
+      "Sup_Mtc_Device",
+      "Sup_Mtc_TaskItem",
+      "Sup_NMHC_CurveVerificationPoint",
+      "Sup_NMHC_SystemBlank",
+      "Sup_PowerFailureReport",
+      "Sup_PowerFailureReportDetail",
+      "Sup_Pw_Task",
+      "Sup_QuarterlyReportUpload",
+      "Sup_RF_BCYearMaintain",
+      "Sup_RF_CO2DeviceMaintain",
+      "Sup_RF_CO2HalfYearDeviceMaintain",
+      "Sup_RF_CO2Inspection",
+      "Sup_RF_CO2MulityPointCheck_Q",
+      "Sup_RF_CO2YearDeviceMaintain",
+      "Sup_RF_Calibration_NOy",
+      "Sup_RF_ChannelFlowCalibration",
+      "Sup_RF_ChromatotecFlowCheck",
+      "Sup_RF_ChromatotecMonthMaintain",
+      "Sup_RF_ChromatotecQuarterMaintain",
+      "Sup_RF_ChromatotecWeekCheck",
+      "Sup_RF_Co2Analyzerinspection",
+      "Sup_RF_DailyInspection",
+      "Sup_RF_EquipmentMaintenance",
+      "Sup_RF_EquipmentStatus",
+      "Sup_RF_GACMonthMaintain",
+      "Sup_RF_GACQuarterMaintain",
+      "Sup_RF_GACWeekMaintain",
+      "Sup_RF_GACWeekMaintainByMARGA",
+      "Sup_RF_GACYearMaintain",
+      "Sup_RF_HeavyMetalInspection",
+      "Sup_RF_LeakageRateCalibration_i",
+      "Sup_RF_MaintenanceRecord",
+      "Sup_RF_MonthNepheloMeterCheck",
+      "Sup_RF_MultiCalibration",
+      "Sup_RF_N2OAnalyzerinspection",
+      "Sup_RF_NH3AnalyzerInspection",
+      "Sup_RF_NH3Calibration",
+      "Sup_RF_NH3ConversionRate",
+      "Sup_RF_NH3DeviceMultipoint",
+      "Sup_RF_NH3GASEOUSCALIDEVICECHECK",
+      "Sup_RF_NH3InstrumentDetectionLimit",
+      "Sup_RF_NH3InstrumentPrecision",
+      "Sup_RF_NH3MonthDeviceMaintain",
+      "Sup_RF_NH3ResponseTimeInspection",
+      "Sup_RF_NMHC_QualityControlDataDetail",
+      "Sup_RF_NepheloMeterCalibration",
+      "Sup_RF_O3LaserRadarCalibration",
+      "Sup_RF_O3LaserRadarCheck",
+      "Sup_RF_O3LaserRadarMaintenance",
+      "Sup_RF_OCECHalfYearCheck",
+      "Sup_RF_OCECMonthCheck",
+      "Sup_RF_OCECMultipointCheck",
+      "Sup_RF_OCECQuarterhCheck",
+      "Sup_RF_OCECSingleCheck",
+      "Sup_RF_OCECWeekCheck",
+      "Sup_RF_OCECYearCheck",
+      "Sup_RF_PTRMSWeekCheck",
+      "Sup_RF_QuarterlyEquipment",
+      "Sup_RF_RepaireRecord",
+      "Sup_RF_RuleItemTask",
+      "Sup_RF_SpeedMeterMaintain",
+      "Sup_RF_Turbidimeter",
+      "Sup_RF_URGMonthMaintain",
+      "Sup_RF_URGQuarterMaintain",
+      "Sup_RF_URGWeekMaintain",
+      "Sup_RF_URGYearMaintain",
+      "Sup_RF_VOCQualityControlDataDetail",
+      "Sup_RF_VisibilityMeter",
+      "Sup_RF_WaterSolubleIonsBlankCheck",
+      "Sup_RF_WaterSolubleIonsCalibration",
+      "Sup_RF_WaterSolubleIonsSingleCheck",
+      "Sup_RF_Week_RadiationRecord",
+      "Sup_RF_Year_RadiationCalibration",
+      "Sup_RF_ZeroSpanCalibration",
+      "Sup_RF_thybHalfYearMaintain",
+      "Sup_RF_thybMonthMaintain",
+      "Sup_RF_thybQuarterMaintain",
+      "Sup_RF_thybWeekCheck",
+      "Sup_RF_thybYearMaintain",
+      "Sup_ReferenceMaterial",
+      "Sup_ScoreSheet",
+      "Sup_Sec_ConfigData",
+      "Sup_VOCs_CurveVerificationPoint",
+      "Sup_VOCs_InternalStandard",
+      "Sup_VOCs_SystemBlank",
+      "base_device",
+      "base_station",
+      "sup_Pw_TaskItem",
+      "v_cityandregionanddepartment",
+      "v_supcityandregionanddepartment",
+      "wo_commonfile_links",
+      "working_order_details",
+      "working_orders"
+    ]
+  }
+}

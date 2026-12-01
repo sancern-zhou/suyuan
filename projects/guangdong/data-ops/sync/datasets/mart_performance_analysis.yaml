@@ -44,3 +44,10 @@ guide: mart_performance_analysis（一行 = 一个站点×月的绩效月度考�
   2026年09月)/contract_name/status_code；得分 total_score/two_rate_score(两率)/quality_control_score(质控)/effect_rate(有效率)/province_center_score；质控
   qc_qualified_rate/qc_number/all_qc_number；金额(元) initial_amount(合同)/deduction_amount(核减)/penalty_amount(扣款)/paid_amount(实发)；扣减规则
   deduction_remark 原文。得分金额均为平台考核口径，不重算；月度排名/低分清单/金额汇总用本表。
+
+
+# —— 源表访问策略（2026-11-30 原始表单源库直查改造 6.1；语义见 sync/gen_access_policy.py）——
+access_policy: local_derived
+source_access:
+  category: analysis
+  routing_note: 绩效分析继续使用平台原值（opa_*），不因直查改造变成自算。

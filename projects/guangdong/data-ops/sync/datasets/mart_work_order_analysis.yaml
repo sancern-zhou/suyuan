@@ -152,3 +152,10 @@ guide: mart_work_order_analysis（一行 = 一张运维工单，全类型含作�
   overdue_evaluable(超期率分母)/is_repeat_fault(同站同设备30天,仅故障单口径)/repeat_count_30d/ first_alarm_reason(故障根因)/attachment_count/has_attachment(附件完整率=有附件/工单数)/
   total_expense/is_finish。工单量与时效结论必须按 order_status/order_type 显式过滤； 到站取首个 FaultProcess
   步骤开始；城市 city_name 经 alm_home 补充(覆盖率以推送为准)。
+
+
+# —— 源表访问策略（2026-11-30 原始表单源库直查改造 6.1；语义见 sync/gen_access_policy.py）——
+access_policy: local_derived
+source_access:
+  category: analysis
+  routing_note: 工单派生指标（响应/超期/重复故障/附件计数）继续本地刷新，口径不变。

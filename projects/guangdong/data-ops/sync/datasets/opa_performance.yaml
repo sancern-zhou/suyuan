@@ -16,3 +16,9 @@ access:
   role: suyuan(应用) / agent_reader(语义层)
 guide: opa_performance（一行 = 工单一个流程步骤的绩效得分）：id/ospsid(关联站点月度绩效)/working_order_code(工单号)/process_step(步骤)/two_rate_score(两率得分)/quality_control_score(质控得分)/total_score(总分)/htje(核减金额)/sjje(实发金额)/deduction_remark(扣减说明)。工单绩效追查按
   working_order_code 过滤；站点月度汇总用 mart_performance_analysis。
+
+
+# —— 源表访问策略（2026-11-30 原始表单源库直查改造 6.1；语义见 sync/gen_access_policy.py）——
+access_policy: local_derived
+source_access:
+  category: analysis

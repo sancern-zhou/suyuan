@@ -14,3 +14,9 @@ access:
 guide: mart_alarm_notify_analysis（一行 = 一条告警通知）：维度 alarm_id/station_code/station_name/station_type_name/city_code/city_name/alarm_type(实测仅三类:站点断数/小时浓度超标/仪器断数)/notify_channels；时间
   notify_time/notify_date。统计告警通知量、类型分布、站点覆盖、城市分布用本表。注意：通知流水无处理状态，"未处理率"不可评估；当前态势用
   mart_station_alarm_status。
+
+
+# —— 源表访问策略（2026-11-30 原始表单源库直查改造 6.1；语义见 sync/gen_access_policy.py）——
+access_policy: local_derived
+source_access:
+  category: analysis

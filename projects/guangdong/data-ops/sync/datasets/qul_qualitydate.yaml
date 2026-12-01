@@ -14,3 +14,11 @@ access:
   tool: execute_guangdong_mart_sql
   role: suyuan(应用) / agent_reader(语义层)
 guide: qul_qualitydate（一行 = 一条质控评价日期）：qualitydateid/stationid/评价日期与类型列/updatetime。质控时间范围核对用本表。
+
+
+# —— 源表访问策略（2026-11-30 原始表单源库直查改造 6.1；语义见 sync/gen_access_policy.py）——
+access_policy: source_only
+source_access:
+  source_table: dbo.QUL_QUALITYDATE
+  category: form
+  routing_note: 质控记录唯一事实源为源库，按站点/时间直查；本地同步与透传建模退出。

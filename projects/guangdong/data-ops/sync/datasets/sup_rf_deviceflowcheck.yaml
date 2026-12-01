@@ -189,3 +189,11 @@ guide: >-
   校准后同名以 2 结尾；五点核查 setflowvalue1..5/actualflowvalue1..5/relativeerror1..5/curveequation/coefficient；
   液体流量 liquidflowsetvalue/liquidactualflowvalue1..3/liquidflowstandarddeviation/isliquidflowqualified；
   temperature/pressure 核查环境；remark 备注。两个误差口径不要混用。
+
+
+# —— 源表访问策略（2026-11-30 原始表单源库直查改造 6.1；语义见 sync/gen_access_policy.py）——
+access_policy: source_only
+source_access:
+  source_table: dbo.Sup_RF_DeviceFlowCheck
+  business_keys: [workingordercode]
+  category: form

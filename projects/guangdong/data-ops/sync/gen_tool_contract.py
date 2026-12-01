@@ -19,8 +19,10 @@
 from __future__ import annotations
 
 import io
+import json
 import os
 import sys
+from pathlib import Path
 
 try:
     import yaml  # PyYAML, backend venv 自带
@@ -127,10 +129,30 @@ def load_yaml(path):
 def build_contract():
     docs = {}
     for fn in os.listdir(YAML_DIR):
-        if fn.endswith(".yaml"):
+        # 下划线前缀 = 契约登记文件（如 _source_table_registry.yaml），非 dataset
+        if fn.endswith(".yaml") and not fn.startswith("_"):
             docs[fn[:-5]] = load_yaml(os.path.join(YAML_DIR, fn))
-    order = [t for t in TABLE_ORDER if t in docs]
-    extra = sorted(set(docs) - set(order))
+    # 访问策略守门（直查改造 6.1）：source_only 表退出 mart 主契约——本地副本
+    # 停更后继续暴露只会让 Agent 查到滞后数据；原始事实改经 execute_ops_sql_query
+    # 直查源库（白名单见 gen_ops_source_contract.py）。
+    source_only = set()
+    policy_path = Path(__file__).with_name("generated") / "access_policy.json"
+    if policy_path.is_file():
+        policy = json.loads(policy_path.read_text(encoding="utf-8"))
+        source_only = {
+            name for name, item in policy.get("tables", {}).items()
+            if item.get("policy") == "source_only"
+        }
+    else:
+        raise SystemExit(
+            "generated/access_policy.json 不存在：先运行 gen_access_policy.py"
+        )
+    removed = sorted(t for t in docs if t.lower() in source_only)
+    order = [t for t in TABLE_ORDER if t in docs and t.lower() not in source_only]
+    extra = sorted(
+        t for t in set(docs) - set(order)
+        if t.lower() not in source_only
+    )
     order += extra
     missing_guide = [
         t for t in order
@@ -159,6 +181,11 @@ def build_contract():
             ))
     body = HEADER.format(n=len(order)) + "".join(segments) + FOOTER
     content = FILE_HEADER + "TABLES: " + tables_line + "\nGUIDE_START" + body + "\nGUIDE_END\n"
+    if removed:
+        content += (
+            "\n已按访问策略退出本契约的 source_only 表（原始事实源库直查）："
+            + ",".join(removed) + "\n"
+        )
     return content
 
 

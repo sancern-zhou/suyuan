@@ -14,3 +14,11 @@ access:
   tool: execute_guangdong_mart_sql
   role: suyuan(应用) / agent_reader(语义层)
 guide: sec_qcblackout（一行 = 站点×月质控停运汇总）：id/stationid/month(月份,最新 2026-09)/停运统计列。质控停运统计用本表。
+
+
+# —— 源表访问策略（2026-11-30 原始表单源库直查改造 6.1；语义见 sync/gen_access_policy.py）——
+access_policy: source_only
+source_access:
+  source_table: dbo.SEC_QcBlackOut
+  category: form
+  routing_note: 质控停运申请唯一事实源为源库；本地同步与透传建模退出。

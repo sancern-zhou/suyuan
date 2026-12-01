@@ -81,3 +81,13 @@ guide: working_orders（一行 = 一张运维工单，全类型含作废单）�
   SupDeviceCalibrate=组分网设备校准单、DeviceCalibration=设备校准单、Inspection=巡检单、 GreenHouseCheck=温室巡检单(日)、PlanChangeMT=运维计划变更申请单、PlanChangeSC=现场计划变更申请单、
   DataMakeup=数据回补单、AbnormalDataReview=数据审核异常工单。近3个月活跃类型： Check/Fault/SupCheck/SupSECCheck/SECCheckCnemc/QCBlackOut/WorkRectify/StationBlackOut/Results/
   SupFault/SupWorkRectify/SupPowerFailure/Performance2026。
+
+
+# —— 源表访问策略（2026-11-30 原始表单源库直查改造 6.1；语义见 sync/gen_access_policy.py）——
+access_policy: hybrid
+source_access:
+  source_table: dbo.working_orders
+  business_keys: [workingorderid, workingordercode]
+  time_fields: [createtime, updatetime]
+  category: analysis
+  routing_note: 工单字段级证据与实时在办状态核对走 execute_ops_sql_query 直查源库（不受本地今年窗口限制）；本地副本仅为 mart_work_order_analysis 构建依赖。

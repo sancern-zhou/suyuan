@@ -15,3 +15,10 @@ guide: mart_inspection_task_analysis（一行 = 一个计划任务项）：维�
   等)/pollutant_type(SO2/NOX/O3 等)；时间 plan_date/plan_start_date/plan_end_date/create_time/finish_datetime；指标
   is_finished/is_overdue(未完成且过计划结束日)/is_to_order/finish_work_order_code/state_code。任务项量/完成率/超期率/转工单率统计用本表；完成态每日全量刷新（完成滞后于创建，勿按
   create_time 增量口径推算当日完成率）。
+
+
+# —— 源表访问策略（2026-11-30 原始表单源库直查改造 6.1；语义见 sync/gen_access_policy.py）——
+access_policy: local_derived
+source_access:
+  category: analysis
+  routing_note: 巡检监管状态派生指标继续本地刷新，口径不变。

@@ -158,3 +158,11 @@ guide: >-
   按需 ondemandopticalcavity/ondemandlubrication/ondemandpapertape/ondemandfilter/ondemandptinspect/ondemandfinspect；
   各检查项对应 *remarks 备注；faultdescription/maintenanceresults/otherremarks。
   统计按 ruleitemtag 过滤周期，未填项为空属正常。
+
+
+# —— 源表访问策略（2026-11-30 原始表单源库直查改造 6.1；语义见 sync/gen_access_policy.py）——
+access_policy: source_only
+source_access:
+  source_table: dbo.Sup_RF_MonitorInspection
+  business_keys: [workingordercode]
+  category: form

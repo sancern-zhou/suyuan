@@ -29,3 +29,9 @@ guide: >-
   dim_device（一行 = 一台设备）：device_id(主键)/device_code/device_type(源库代码原文)/
   device_brand/device_model/station_id(关联站点)/device_id_state(状态枚举码原文)/pollutant_id/
   enable_time/activation_time/refreshed_at。站点设备构成、品牌型号统计用本表。
+
+
+# —— 源表访问策略（2026-11-30 原始表单源库直查改造 6.1；语义见 sync/gen_access_policy.py）——
+access_policy: local_dimension
+source_access:
+  category: analysis
