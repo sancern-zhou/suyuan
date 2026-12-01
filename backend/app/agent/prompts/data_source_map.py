@@ -19,7 +19,9 @@ logger = structlog.get_logger()
 
 CATALOG_FILENAME = "data_source_catalog.yaml"
 
-_CACHE: Optional[List[dict[str, Any]]] = None
+# 按部署项目分键缓存：同一进程内切换 project_id（测试注入/多项目复用）时
+# 不能复用别的项目过滤后的条目，否则带 projects 标签的条目会串项目。
+_CACHE: dict[str, List[dict[str, Any]]] = {}
 
 
 def _catalog_path() -> Path:
@@ -57,9 +59,9 @@ def _entry_matches_project(item: dict[str, Any]) -> bool:
 
 def load_data_source_catalog(*, refresh: bool = False) -> List[dict[str, Any]]:
     """加载数据源目录；全部候选缺失/损坏时返回空列表并记录日志。"""
-    global _CACHE
-    if _CACHE is not None and not refresh:
-        return _CACHE
+    project = _current_project_id()
+    if project in _CACHE and not refresh:
+        return _CACHE[project]
 
     raw: Any = []
     loaded_from: Optional[Path] = None
@@ -101,7 +103,7 @@ def load_data_source_catalog(*, refresh: bool = False) -> List[dict[str, Any]]:
             continue
         entries.append(item)
 
-    _CACHE = entries
+    _CACHE[project] = entries
     return entries
 
 
@@ -132,5 +134,4 @@ def render_data_source_map() -> str:
 
 def reset_cache() -> None:
     """测试与配置热更新辅助。"""
-    global _CACHE
-    _CACHE = None
+    _CACHE.clear()

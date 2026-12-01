@@ -39,53 +39,6 @@ from app.fetchers.weather.observed_fetcher import ObservedWeatherFetcher
 from app.fetchers.weather.open_meteo_air_quality_forecast_fetcher import (
     OpenMeteoAirQualityForecastFetcher,
 )
-from app.fetchers.xuchang_annual_attainment_forecast import XuchangAnnualAttainmentForecastFetcher
-from app.fetchers.xuchang_city_exceedance import XuchangCityExceedanceFetcher
-from app.fetchers.xuchang_daily_attainment_forecast import XuchangDailyAttainmentForecastFetcher
-from app.fetchers.xuchang_henan_county_publish import XuchangHenanCountyPublishFetcher
-from app.fetchers.xuchang_henan_month_year_accumulate import XuchangHenanMonthYearAccumulateFetcher
-from app.fetchers.xuchang_henan_platform_aq_sync import XuchangHenanPlatformAqSyncFetcher
-from app.fetchers.xuchang_henan_ranking_recalc import XuchangHenanRankingRecalcFetcher
-from app.fetchers.xuchang_henan_ssfb_publish import (
-    XuchangHenanSsfbCityPublishFetcher,
-    XuchangHenanSsfbSitePublishFetcher,
-)
-from app.fetchers.xuchang_nmc_hourly_forecast import XuchangNmcHourlyForecastFetcher
-from app.fetchers.xuchang_station_daily_exceedance import XuchangStationDailyExceedanceFetcher
-from app.fetchers.xuchang_station_daily_pollution import XuchangStationDailyPollutionFetcher
-from app.fetchers.xuchang_station_deviation_alert import XuchangStationDeviationAlertFetcher
-from app.fetchers.xuchang_screen_snapshot import XuchangScreenSnapshotFetcher
-from app.fetchers.xuchang_transport_analysis import XuchangTransportAnalysisFetcher
-from app.fetchers.xuchang_weather_com_daily_forecast import XuchangWeatherComDailyForecastFetcher
-from app.fetchers.xuchang_weather_situation import (
-    XuchangAirQualityForecastFetcher, XuchangWeatherSituationEvidenceFetcher,
-)
-try:
-    from app.fetchers.xuchang_pollution_cause_trigger import XuchangPollutionCauseTriggerFetcher
-    from app.fetchers.xuchang_monthly_review_evidence import XuchangMonthlyReviewEvidenceFetcher
-    from app.fetchers.xuchang_enterprise_clue_weekly import XuchangEnterpriseClueWeeklyFetcher
-    from app.fetchers.xuchang_town_five_minute import XuchangTownFiveMinuteFetcher
-    from app.fetchers.xuchang_town_hour_day import XuchangTownAirDataFetcher
-    from app.fetchers.xuchang_oldcloud_extra_stations import (
-        XuchangOfficeFiveMinuteFetcher,
-        XuchangOfficeHourFetcher,
-        XuchangShengkongStationFetcher,
-    )
-    from app.fetchers.xuchang_town_high_value_alert import XuchangTownHighValueAlertFetcher
-except ImportError:  # xuchang 分支专属模块，main 工作树上不存在（可选导入）
-    XuchangPollutionCauseTriggerFetcher = None
-    XuchangMonthlyReviewEvidenceFetcher = None
-    XuchangEnterpriseClueWeeklyFetcher = None
-    XuchangTownFiveMinuteFetcher = None
-    XuchangTownAirDataFetcher = None
-    XuchangOfficeFiveMinuteFetcher = None
-    XuchangOfficeHourFetcher = None
-    XuchangShengkongStationFetcher = None
-    XuchangTownHighValueAlertFetcher = None
-from app.fetchers.xuchang_zhongda_station import (
-    XuchangZhongdaCityFetcher,
-    XuchangZhongdaStationFetcher,
-)
 from app.project_config.loader import load_project_context
 from app.fetchers.task_review_feedback import TaskReviewFeedbackFetcher
 
@@ -98,6 +51,137 @@ logger = structlog.get_logger()
 # 全局实例
 fetcher_scheduler = FetcherScheduler()
 # 注意：不再创建独立的 tool_registry，统一使用 global_tool_registry
+
+_XUCHANG_FETCHER_PREFIX = "xuchang_"
+
+
+def _is_xuchang_fetcher_name(name: str) -> bool:
+    return name.startswith(_XUCHANG_FETCHER_PREFIX) or name == "gems_xuchang_image_fetcher"
+
+
+def _xuchang_fetcher_factories() -> dict:
+    """惰性加载许昌专属 fetcher（只在项目实际启用时导入）。
+
+    许昌 fetcher 是项目专属模块，且部分模块（如 xuchang_screen_snapshot）在导入期
+    即依赖 fail-closed 的语义目录产物 catalog.generated.json 与 aiomysql/pyodbc。
+    模块级无条件导入会把纯 main / 其他项目部署的启动导入图绑到许昌数据面（缺产物
+    或驱动就起不来）；改为按需导入后，非许昌项目启动不再触碰这些模块。
+    项目分支未提供的可选模块按 ImportError 跳过，由 unknown 校验在真正声明时报错。
+    """
+    from app.fetchers.xuchang_annual_attainment_forecast import (
+        XuchangAnnualAttainmentForecastFetcher,
+    )
+    from app.fetchers.xuchang_city_exceedance import XuchangCityExceedanceFetcher
+    from app.fetchers.xuchang_daily_attainment_forecast import (
+        XuchangDailyAttainmentForecastFetcher,
+    )
+    from app.fetchers.xuchang_henan_county_publish import (
+        XuchangHenanCountyPublishFetcher,
+    )
+    from app.fetchers.xuchang_henan_month_year_accumulate import (
+        XuchangHenanMonthYearAccumulateFetcher,
+    )
+    from app.fetchers.xuchang_henan_platform_aq_sync import (
+        XuchangHenanPlatformAqSyncFetcher,
+    )
+    from app.fetchers.xuchang_henan_ranking_recalc import (
+        XuchangHenanRankingRecalcFetcher,
+    )
+    from app.fetchers.xuchang_henan_ssfb_publish import (
+        XuchangHenanSsfbCityPublishFetcher,
+        XuchangHenanSsfbSitePublishFetcher,
+    )
+    from app.fetchers.xuchang_nmc_hourly_forecast import XuchangNmcHourlyForecastFetcher
+    from app.fetchers.xuchang_screen_snapshot import XuchangScreenSnapshotFetcher
+    from app.fetchers.xuchang_station_daily_exceedance import (
+        XuchangStationDailyExceedanceFetcher,
+    )
+    from app.fetchers.xuchang_station_daily_pollution import (
+        XuchangStationDailyPollutionFetcher,
+    )
+    from app.fetchers.xuchang_station_deviation_alert import (
+        XuchangStationDeviationAlertFetcher,
+    )
+    from app.fetchers.xuchang_transport_analysis import XuchangTransportAnalysisFetcher
+    from app.fetchers.xuchang_weather_com_daily_forecast import (
+        XuchangWeatherComDailyForecastFetcher,
+    )
+    from app.fetchers.xuchang_weather_situation import (
+        XuchangAirQualityForecastFetcher,
+        XuchangWeatherSituationEvidenceFetcher,
+    )
+    from app.fetchers.xuchang_zhongda_station import (
+        XuchangZhongdaCityFetcher,
+        XuchangZhongdaStationFetcher,
+    )
+
+    factories = {
+        "xuchang_daily_attainment_forecast_fetcher": XuchangDailyAttainmentForecastFetcher,
+        "xuchang_annual_attainment_forecast_fetcher": XuchangAnnualAttainmentForecastFetcher,
+        "xuchang_city_exceedance_fetcher": XuchangCityExceedanceFetcher,
+        "xuchang_henan_month_year_accumulate_fetcher": XuchangHenanMonthYearAccumulateFetcher,
+        "xuchang_henan_platform_aq_sync_fetcher": XuchangHenanPlatformAqSyncFetcher,
+        "xuchang_henan_ranking_recalc_fetcher": XuchangHenanRankingRecalcFetcher,
+        "xuchang_henan_ssfb_city_publish_fetcher": XuchangHenanSsfbCityPublishFetcher,
+        "xuchang_henan_ssfb_site_publish_fetcher": XuchangHenanSsfbSitePublishFetcher,
+        "xuchang_henan_county_publish_fetcher": XuchangHenanCountyPublishFetcher,
+        "xuchang_nmc_hourly_forecast_fetcher": XuchangNmcHourlyForecastFetcher,
+        "xuchang_weather_com_daily_forecast_fetcher": XuchangWeatherComDailyForecastFetcher,
+        "xuchang_air_quality_forecast_fetcher": XuchangAirQualityForecastFetcher,
+        "xuchang_air_quality_forecast_fetcher_noon": lambda: XuchangAirQualityForecastFetcher(
+            name="xuchang_air_quality_forecast_fetcher_noon",
+            schedule="0 12 * * *",
+        ),
+        "xuchang_weather_situation_evidence_fetcher": XuchangWeatherSituationEvidenceFetcher,
+        "xuchang_station_deviation_alert_fetcher": XuchangStationDeviationAlertFetcher,
+        "xuchang_station_daily_pollution_fetcher": XuchangStationDailyPollutionFetcher,
+        "xuchang_station_daily_exceedance_fetcher": XuchangStationDailyExceedanceFetcher,
+        "xuchang_transport_analysis_fetcher": XuchangTransportAnalysisFetcher,
+        "xuchang_screen_snapshot_fetcher": XuchangScreenSnapshotFetcher,
+        "xuchang_zhongda_station_minute_fetcher": XuchangZhongdaStationFetcher,
+        "xuchang_zhongda_station_hour_fetcher": lambda: XuchangZhongdaStationFetcher(
+            data_kind="hour"
+        ),
+        "xuchang_zhongda_city_hour_fetcher": XuchangZhongdaCityFetcher,
+        "gems_xuchang_image_fetcher": GemsImageFetcher,
+    }
+
+    try:
+        from app.fetchers.xuchang_pollution_cause_trigger import (
+            XuchangPollutionCauseTriggerFetcher,
+        )
+        from app.fetchers.xuchang_monthly_review_evidence import (
+            XuchangMonthlyReviewEvidenceFetcher,
+        )
+        from app.fetchers.xuchang_enterprise_clue_weekly import (
+            XuchangEnterpriseClueWeeklyFetcher,
+        )
+        from app.fetchers.xuchang_town_five_minute import XuchangTownFiveMinuteFetcher
+        from app.fetchers.xuchang_town_hour_day import XuchangTownAirDataFetcher
+        from app.fetchers.xuchang_oldcloud_extra_stations import (
+            XuchangOfficeFiveMinuteFetcher,
+            XuchangOfficeHourFetcher,
+            XuchangShengkongStationFetcher,
+        )
+        from app.fetchers.xuchang_town_high_value_alert import (
+            XuchangTownHighValueAlertFetcher,
+        )
+    except ImportError:  # xuchang 分支专属模块，部分工作树不提供
+        pass
+    else:
+        factories.update({
+            "xuchang_town_five_minute_fetcher": XuchangTownFiveMinuteFetcher,
+            "xuchang_town_hour_fetcher": lambda: XuchangTownAirDataFetcher(data_kind="hour"),
+            "xuchang_town_day_fetcher": lambda: XuchangTownAirDataFetcher(data_kind="day"),
+            "xuchang_office_five_minute_fetcher": XuchangOfficeFiveMinuteFetcher,
+            "xuchang_office_hour_fetcher": XuchangOfficeHourFetcher,
+            "xuchang_shengkong_station_fetcher": XuchangShengkongStationFetcher,
+            "xuchang_pollution_cause_trigger_fetcher": XuchangPollutionCauseTriggerFetcher,
+            "xuchang_monthly_review_evidence_fetcher": XuchangMonthlyReviewEvidenceFetcher,
+            "xuchang_enterprise_clue_weekly_fetcher": XuchangEnterpriseClueWeeklyFetcher,
+            "xuchang_town_high_value_alert_fetcher": XuchangTownHighValueAlertFetcher,
+        })
+    return factories
 
 
 def initialize_fetchers() -> bool:
@@ -162,54 +246,15 @@ def _configured_fetchers(project_context):
         "annual_ytd_consultation": AnnualYtdConsultationFileFetcher,
         "fault_diagnosis": FaultDiagnosisFetcher,
         "mee_rank168_monthly_fetcher": MeeRank168MonthlyFetcher,
-        "xuchang_daily_attainment_forecast_fetcher": XuchangDailyAttainmentForecastFetcher,
-        "xuchang_annual_attainment_forecast_fetcher": XuchangAnnualAttainmentForecastFetcher,
-        "xuchang_city_exceedance_fetcher": XuchangCityExceedanceFetcher,
-        "xuchang_henan_month_year_accumulate_fetcher": XuchangHenanMonthYearAccumulateFetcher,
-        "xuchang_henan_platform_aq_sync_fetcher": XuchangHenanPlatformAqSyncFetcher,
-        "xuchang_henan_ranking_recalc_fetcher": XuchangHenanRankingRecalcFetcher,
-        "xuchang_henan_ssfb_city_publish_fetcher": XuchangHenanSsfbCityPublishFetcher,
-        "xuchang_henan_ssfb_site_publish_fetcher": XuchangHenanSsfbSitePublishFetcher,
-        "xuchang_henan_county_publish_fetcher": XuchangHenanCountyPublishFetcher,
-        "xuchang_nmc_hourly_forecast_fetcher": XuchangNmcHourlyForecastFetcher,
-        "xuchang_weather_com_daily_forecast_fetcher": XuchangWeatherComDailyForecastFetcher,
-        "xuchang_air_quality_forecast_fetcher": XuchangAirQualityForecastFetcher,
-        "xuchang_air_quality_forecast_fetcher_noon": lambda: XuchangAirQualityForecastFetcher(
-            name="xuchang_air_quality_forecast_fetcher_noon",
-            schedule="0 12 * * *",
-        ),
-        "xuchang_weather_situation_evidence_fetcher": XuchangWeatherSituationEvidenceFetcher,
-        "xuchang_station_deviation_alert_fetcher": XuchangStationDeviationAlertFetcher,
-        "xuchang_station_daily_pollution_fetcher": XuchangStationDailyPollutionFetcher,
-        "xuchang_station_daily_exceedance_fetcher": XuchangStationDailyExceedanceFetcher,
-        "xuchang_transport_analysis_fetcher": XuchangTransportAnalysisFetcher,
-        "xuchang_screen_snapshot_fetcher": XuchangScreenSnapshotFetcher,
-        "xuchang_zhongda_station_minute_fetcher": XuchangZhongdaStationFetcher,
-        "xuchang_zhongda_station_hour_fetcher":
-            lambda: XuchangZhongdaStationFetcher(data_kind="hour"),
-        "xuchang_zhongda_city_hour_fetcher": XuchangZhongdaCityFetcher,
-        "gems_xuchang_image_fetcher": GemsImageFetcher,
     }
-    # xuchang 分支专属 fetcher：仅 xuchang 工作树提供模块；main 工作树跳过注册。
-    if XuchangTownFiveMinuteFetcher is not None:
-        factories["xuchang_town_five_minute_fetcher"] = XuchangTownFiveMinuteFetcher
-    if XuchangTownAirDataFetcher is not None:
-        factories["xuchang_town_hour_fetcher"] = lambda: XuchangTownAirDataFetcher(data_kind="hour")
-        factories["xuchang_town_day_fetcher"] = lambda: XuchangTownAirDataFetcher(data_kind="day")
-    if XuchangOfficeFiveMinuteFetcher is not None:
-        factories["xuchang_office_five_minute_fetcher"] = XuchangOfficeFiveMinuteFetcher
-    if XuchangOfficeHourFetcher is not None:
-        factories["xuchang_office_hour_fetcher"] = XuchangOfficeHourFetcher
-    if XuchangShengkongStationFetcher is not None:
-        factories["xuchang_shengkong_station_fetcher"] = XuchangShengkongStationFetcher
-    if XuchangPollutionCauseTriggerFetcher is not None:
-        factories["xuchang_pollution_cause_trigger_fetcher"] = XuchangPollutionCauseTriggerFetcher
-    if XuchangMonthlyReviewEvidenceFetcher is not None:
-        factories["xuchang_monthly_review_evidence_fetcher"] = XuchangMonthlyReviewEvidenceFetcher
-    if XuchangEnterpriseClueWeeklyFetcher is not None:
-        factories["xuchang_enterprise_clue_weekly_fetcher"] = XuchangEnterpriseClueWeeklyFetcher
-    if XuchangTownHighValueAlertFetcher is not None:
-        factories["xuchang_town_high_value_alert_fetcher"] = XuchangTownHighValueAlertFetcher
+    configured = project_context.manifest.backend.fetchers
+    # 只有项目明确启用许昌模块或声明许昌 fetcher 时才导入许昌数据面。
+    needs_xuchang = "xuchang-air-quality" in enabled_modules or (
+        configured is not None
+        and any(_is_xuchang_fetcher_name(str(name)) for name in configured)
+    )
+    if needs_xuchang:
+        factories.update(_xuchang_fetcher_factories())
     from app.services.station_operation_monitor.runtime import config_path
     if config_path().is_file():
         from app.fetchers.station_operation_monitor import StationOperationMonitorFetcher
@@ -226,9 +271,7 @@ def _configured_fetchers(project_context):
         # xuchang 专属 fetcher 只在 xuchang 项目运行（其余项目缺 ZHONGDA 等凭据，
         # 只会产生周期性空转报错；2026-10-25 广东 worker 日志 109 条/夜均源于此）
         if "xuchang-air-quality" not in enabled_modules:
-            selected = [name for name in selected
-                        if not name.startswith("xuchang_")
-                        and name != "gems_xuchang_image_fetcher"]
+            selected = [name for name in selected if not _is_xuchang_fetcher_name(name)]
         if "xuchang-satellite" in enabled_modules:
             selected.append("gems_image")
             if os.getenv("GEMS_HCHO_DATA_FETCH_ENABLED", "false").lower() == "true":
