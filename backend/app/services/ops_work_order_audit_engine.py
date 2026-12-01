@@ -995,11 +995,12 @@ def fetch_dataset(
                     message = str(exc)
                     conn.rollback()
                     # 源库驱动错误消息随 locale 变化（中文为"列名 … 无效"），
-                    # 按 ODBC 错误码判定：42S22=列不存在（缺工单列不可按工单寻址）、
-                    # 42S02=对象不存在（源库已改名/退役，契约外差异）。
+                    # 按 ODBC SqlState 判定（驱动消息内固定形如 [42S22]，pyodbc
+                    # 元组内的裸码带引号不可作子串）：42S22=列不存在（缺工单列
+                    # 不可按工单寻址）、42S02=对象不存在（源库已改名/退役，契约外差异）。
                     not_order_addressable = (
-                        "(42S22" in message and "WORKINGORDERCODE" in message.upper()
-                    ) or "(42S02" in message
+                        "[42S22" in message and "WORKINGORDERCODE" in message.upper()
+                    ) or "[42S02" in message
                     if not_order_addressable:
                         form_table_outcomes[table_key] = {
                             "status": "skip",
