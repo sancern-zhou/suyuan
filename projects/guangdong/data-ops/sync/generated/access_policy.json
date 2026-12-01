@@ -1439,6 +1439,19 @@
       "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
+    "sup_rf_analyzerinspection_noy": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_AnalyzerInspection_NOy",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": "2026-12-01 源库探查补登记——NOy 分析仪检查表单，此前从未入 sources.yml 未同步；直查改造后由源库直查覆盖。",
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": false,
+      "referenced_by_kept_models": []
+    },
     "sup_rf_bcyearmaintain": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_BCYearMaintain",
@@ -1630,6 +1643,19 @@
       "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
+    "sup_rf_devicemultipoint_noy": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_DeviceMultipoint_NOy",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": "2026-12-01 源库探查补登记——NOy 设备多点校准表单。",
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": false,
+      "referenced_by_kept_models": []
+    },
     "sup_rf_equipmentmaintenance": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_EquipmentMaintenance",
@@ -1714,6 +1740,19 @@
       "time_fields": [],
       "category": "form_sup",
       "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": false,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_instrumentdetectionlimit_noy": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_InstrumentDetectionLimit_NOy",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": "2026-12-01 源库探查补登记——NOy 仪器检出限表单。",
       "declared_in": "datasets/source_table_registry.yaml",
       "in_sync_batch": false,
       "referenced_by_kept_models": []
@@ -2096,6 +2135,19 @@
       "in_sync_batch": false,
       "referenced_by_kept_models": []
     },
+    "sup_rf_standardmaterial_noy": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_StandardMaterial_NOy",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": "2026-12-01 源库探查补登记——NOy 标准物质表单。",
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": false,
+      "referenced_by_kept_models": []
+    },
     "sup_rf_thybhalfyearmaintain": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_thybHalfYearMaintain",
@@ -2147,6 +2199,19 @@
       "time_fields": [],
       "category": "form_sup",
       "note": null,
+      "declared_in": "datasets/source_table_registry.yaml",
+      "in_sync_batch": false,
+      "referenced_by_kept_models": []
+    },
+    "sup_rf_traceabilitydlivery_noy": {
+      "policy": "source_only",
+      "source_table": "dbo.Sup_RF_TraceabilityDlivery_NOy",
+      "business_keys": [
+        "workingordercode"
+      ],
+      "time_fields": [],
+      "category": "form_sup",
+      "note": "2026-12-01 源库探查补登记——NOy 量值传递表单（源表名 Dlivery 为源系统拼写）。",
       "declared_in": "datasets/source_table_registry.yaml",
       "in_sync_batch": false,
       "referenced_by_kept_models": []
@@ -2616,6 +2681,7 @@
     "sup_quarterlyreportupload",
     "sup_referencematerial",
     "sup_rf_ambienttemperature",
+    "sup_rf_analyzerinspection_noy",
     "sup_rf_bcyearmaintain",
     "sup_rf_calibration_noy",
     "sup_rf_channelflowcalibration",
@@ -2633,6 +2699,7 @@
     "sup_rf_conversionrate_noy",
     "sup_rf_dailyinspection",
     "sup_rf_deviceflowcheck",
+    "sup_rf_devicemultipoint_noy",
     "sup_rf_equipmentmaintenance",
     "sup_rf_equipmentstatus",
     "sup_rf_gacmonthmaintain",
@@ -2641,6 +2708,7 @@
     "sup_rf_gacweekmaintainbymarga",
     "sup_rf_gacyearmaintain",
     "sup_rf_heavymetalinspection",
+    "sup_rf_instrumentdetectionlimit_noy",
     "sup_rf_leakageratecalibration_i",
     "sup_rf_maintenancerecord",
     "sup_rf_monitorinspection",
@@ -2675,11 +2743,13 @@
     "sup_rf_repairerecord",
     "sup_rf_ruleitemtask",
     "sup_rf_speedmetermaintain",
+    "sup_rf_standardmaterial_noy",
     "sup_rf_thybhalfyearmaintain",
     "sup_rf_thybmonthmaintain",
     "sup_rf_thybquartermaintain",
     "sup_rf_thybweekcheck",
     "sup_rf_thybyearmaintain",
+    "sup_rf_traceabilitydlivery_noy",
     "sup_rf_turbidimeter",
     "sup_rf_urgmonthmaintain",
     "sup_rf_urgquartermaintain",
@@ -2799,6 +2869,7 @@
     "sup_quarterlyreportupload",
     "sup_referencematerial",
     "sup_rf_ambienttemperature",
+    "sup_rf_analyzerinspection_noy",
     "sup_rf_bcyearmaintain",
     "sup_rf_calibration_noy",
     "sup_rf_channelflowcalibration",
@@ -2816,6 +2887,7 @@
     "sup_rf_conversionrate_noy",
     "sup_rf_dailyinspection",
     "sup_rf_deviceflowcheck",
+    "sup_rf_devicemultipoint_noy",
     "sup_rf_equipmentmaintenance",
     "sup_rf_equipmentstatus",
     "sup_rf_gacmonthmaintain",
@@ -2824,6 +2896,7 @@
     "sup_rf_gacweekmaintainbymarga",
     "sup_rf_gacyearmaintain",
     "sup_rf_heavymetalinspection",
+    "sup_rf_instrumentdetectionlimit_noy",
     "sup_rf_leakageratecalibration_i",
     "sup_rf_maintenancerecord",
     "sup_rf_monitorinspection",
@@ -2858,11 +2931,13 @@
     "sup_rf_repairerecord",
     "sup_rf_ruleitemtask",
     "sup_rf_speedmetermaintain",
+    "sup_rf_standardmaterial_noy",
     "sup_rf_thybhalfyearmaintain",
     "sup_rf_thybmonthmaintain",
     "sup_rf_thybquartermaintain",
     "sup_rf_thybweekcheck",
     "sup_rf_thybyearmaintain",
+    "sup_rf_traceabilitydlivery_noy",
     "sup_rf_turbidimeter",
     "sup_rf_urgmonthmaintain",
     "sup_rf_urgquartermaintain",

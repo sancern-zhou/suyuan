@@ -6,6 +6,36 @@
 # 生成方式：2026-11-30 直查改造一次生成（按类别规则），此后人工维护。
 
 tables:
+  sup_rf_analyzerinspection_noy:
+    policy: source_only
+    category: form_sup
+    source_table: dbo.Sup_RF_AnalyzerInspection_NOy
+    business_keys: [workingordercode]
+    note: 2026-12-01 源库探查补登记——NOy 分析仪检查表单，此前从未入 sources.yml 未同步；直查改造后由源库直查覆盖。
+  sup_rf_devicemultipoint_noy:
+    policy: source_only
+    category: form_sup
+    source_table: dbo.Sup_RF_DeviceMultipoint_NOy
+    business_keys: [workingordercode]
+    note: 2026-12-01 源库探查补登记——NOy 设备多点校准表单。
+  sup_rf_instrumentdetectionlimit_noy:
+    policy: source_only
+    category: form_sup
+    source_table: dbo.Sup_RF_InstrumentDetectionLimit_NOy
+    business_keys: [workingordercode]
+    note: 2026-12-01 源库探查补登记——NOy 仪器检出限表单。
+  sup_rf_standardmaterial_noy:
+    policy: source_only
+    category: form_sup
+    source_table: dbo.Sup_RF_StandardMaterial_NOy
+    business_keys: [workingordercode]
+    note: 2026-12-01 源库探查补登记——NOy 标准物质表单。
+  sup_rf_traceabilitydlivery_noy:
+    policy: source_only
+    category: form_sup
+    source_table: dbo.Sup_RF_TraceabilityDlivery_NOy
+    business_keys: [workingordercode]
+    note: 2026-12-01 源库探查补登记——NOy 量值传递表单（源表名 Dlivery 为源系统拼写）。
   sec_blackoutreport:
     policy: source_only
     category: misc_source
