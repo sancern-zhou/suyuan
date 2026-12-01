@@ -247,7 +247,11 @@ Operation_SC_GD ───────────┤                            
 4. 从 `dq_check.py` 的 freshness、heartbeat、unique、ODS/mart 覆盖等“保留同步表”检查范围移除；
 5. 新增源库访问契约漂移和源库可用性检查，替代这些表的同步心跳；
 6. 更新 `sources.yml`、图谱种子、ODS 覆盖审计和生成器，使“未同步”不再被误报为覆盖缺口；
-7. 保留运行时表结构配置和历史 ODS/mart 物理表用于回滚，但**停写、停建、停查**；本计划不授权 drop 表或删除历史数据；
+7. 停写、停建、停查（2026-12-01 二阶段已升级为物理清理：按审核后逐表清单
+   drop source_only 对应的 guangdong_ods 175 张 + guangdong_mart 140 张透传表，
+   同步水位 175 行清理，ods_sync_log 11,350 行归档至
+   guangdong_sync.ods_sync_log_archive_20261201，dq_results/query_audit 保留；
+   回滚不再依赖旧本地表，见第九节改写）；
 8. 保留同步的工单最小链路必须经依赖分析确认：只要 `mart_work_order_analysis` 仍使用工单、流程和附件 ODS，就继续同步并维持对应 DQ，不能因为原始证据改直查而误删依赖。
 
 ### 6.7 保留链路的价值与口径回归
@@ -342,8 +346,11 @@ Operation_SC_GD ───────────┤                            
 回滚以整个发布为单位，不恢复长期双轨：
 
 1. 恢复切换前 Git 版本、运行环境值、工具白名单和提示词，成对重启 web/worker；
-2. 恢复原 `sync-all.cmd`、`sync-daily.cmd` 执行清单及 dbt 模型；
-3. **对停写过且准备重新提供本地查询的表单先执行相应 `--full` 重拉**，不能只依赖旧水位增量，因为直查运行期间的源端变化未必会被旧补偿规则完整追回；
+2. 恢复原 `sync-all.cmd`、`sync-daily.cmd` 执行清单及 dbt 模型（恢复 Git 版本即自带）；
+3. **物理清理后回滚不依赖旧本地表（已 drop）**：恢复代码与调度后，从源库对
+   需要恢复本地查询的表单逐表执行 `sync_table.py <table> --full` 全量重建
+   （直查运行期间的源端变化不会被旧水位追回，必须全量），随后 `dbt build`
+   重建对应透传/派生模型；
 4. 对账行数、最大增量字段和关键样本，DQ 通过后恢复本地查询白名单；
 5. 直查期间已经生成的审核证据包保留，不删除、不改写；
 6. 若仅为源库临时故障，不自动回滚架构；按任务失败和缺口处理，避免用滞后副本制造新的错误结论。
@@ -384,7 +391,9 @@ Operation_SC_GD ───────────┤                            
 - 不把源库查询失败、部分失败或结果截断表述为完整空结果；
 - 不因直查而取消每次审核的证据留痕；
 - 不改变站点运行监控、绩效平台原值、到报率平台原值和告警闭环限制；
-- 不在本交付中删除历史 ODS/mart 物理表；
+- 不在本交付（一阶段）中删除历史 ODS/mart 物理表——二阶段物理清理
+  （2026-12-01，用户授权）已按审核后逐表清单执行，历史运行与审计记录
+  （ods_sync_log 归档、dq_results、query_audit）保留；
 - 不采用分阶段灰度、长期双轨默认路由或“先切审核、以后再补 Agent”的交付方式。
 
 ## 十二、完成定义
@@ -459,3 +468,19 @@ rows=0/query_error/截断/失败四态区分、不回退、证据包不可变、
 
 验收期间发现并修复（均已提交推送）：sup 表单 skip 判定改按 ODBC SqlState
 （[42S22]/[42S02]，中文 locale 文案不可作子串）。
+
+### 物理清理执行记录（2026-12-01 二阶段）
+
+- 代码层：删除 `ops_work_order_audit_local.py`（本地 PG 表单取数实现）/
+  `ops_work_order_audit_aliases.py` / `gen_passthrough_models.py` /
+  `check_sup_profile_coverage.py`；审核数据源模式收敛为 hybrid|source
+  （local 配置即显式报错）；保留 `hybrid_dims`（本地统一维度）与派生 mart 链路。
+- 数据层（逐表显式 DROP，无通配，阻断核验 0 冲突）：
+  - guangdong_ods 175 张（约 415 万行）、guangdong_mart 140 张透传表（约 156 万行）；
+  - 保留 44 张：工单三表、维度输入、派生 mart、平台原值、alm_home 等全部
+    hybrid/local_derived/local_dimension 表（mart/Cube 依赖核验通过）；
+  - 同步水位 175 行清理；ods_sync_log 11,350 行归档至
+    `guangdong_sync.ods_sync_log_archive_20261201`；dq_results（2,946 行）与
+    query_audit 原样保留。
+- 清理后库面：guangdong_ods 21 张、guangdong_mart 23 张，与访问契约
+  kept_sync 集合一致。
