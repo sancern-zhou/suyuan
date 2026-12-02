@@ -844,6 +844,13 @@ class ToolExecutor:
         ]
         for reference in references:
             lines.extend((reference["label"][:80], reference["marker"]))
+        # 检查指引只给已登记的规范路径（可解析、可 read_file）；模型可见的
+        # 图表路径形态统一收敛到这一种，防止引用发布前的中间路径。
+        paths = ", ".join(f"'{reference['path']}'" for reference in references[:3])
+        lines.append(
+            f"检查成图可 read_file(path={paths}, as_multimodal_attachment=true)；"
+            "回复内嵌图表只原样复制上述标记，正文中不得出现服务器路径或图表资源 ID。"
+        )
         observation["summary"] = "\n".join(line for line in lines if line)
 
     def _normalize_result(

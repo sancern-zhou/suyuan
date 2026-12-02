@@ -1884,13 +1884,13 @@ def artifact_path(filename: str) -> str:
         if data_refs:
             llm_resume["file_paths"] = [ref["file_path"] for ref in data_refs]
         if visual_refs and "tool_hint" not in llm_resume:
-            first_visual_path = visual_refs[0].get("tool_path")
-            if first_visual_path:
-                llm_resume["tool_hint"] = (
-                    f"Use read_file(path='{first_visual_path}', as_multimodal_attachment=true) "
-                    "to inspect this image. Do not place this server path in your reply; "
-                    "reference the published session resource instead."
-                )
+            # 不在提示中携带发布前的绝对路径（images/、charts/tmp*.json）：
+            # 图表检查与内嵌一律以发布后的 chart_references 规范路径与标记为准。
+            llm_resume["tool_hint"] = (
+                "图表已发布到统一会话资源目录；内嵌位置复制本结果中的 [[chart:…]] 标记"
+                "（见 chart_references），定稿前可按其 path 字段 read_file 检查成图。"
+                "回复中不得出现服务器路径或资源 ID。"
+            )
         if llm_resume:
             result["llm_resume"] = llm_resume
 

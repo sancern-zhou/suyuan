@@ -100,16 +100,19 @@ def project_agent_resource_map(
         summary = str(metadata.get("summary") or "").strip().replace("\n", " ")[:120]
         mime = str(metadata.get("mime_type") or "")
         details = "; ".join(part for part in (mime, summary) if part)
-        line = f"- {item.resource_id} | roles={','.join(roles)} | {item.kind} | {item.label}"
         charts = [
             reference for candidate in grouped.get(_locator_key(item), [])
             if (reference := project_inline_chart(candidate)) is not None
         ]
         chart = charts[0] if len(charts) == 1 else None
         if chart:
-            line += f" | {chart['marker']}"
-        elif access_path := resource_access_path(item):
-            line += f" | path={access_path}"
+            # 静态图统一文件路径标记，不暴露 resource_id，避免模型拼出
+            # [[chart:<资源ID>]] 形态；目录行只给可解析的路径标记。
+            line = f"- chart | {item.label} | {chart['marker']}"
+        else:
+            line = f"- {item.resource_id} | roles={','.join(roles)} | {item.kind} | {item.label}"
+            if access_path := resource_access_path(item):
+                line += f" | path={access_path}"
         if details:
             line += f" | {details}"
         shape_line = _data_shape_fragment(metadata)
