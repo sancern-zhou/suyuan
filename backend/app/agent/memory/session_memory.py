@@ -73,7 +73,13 @@ def _strip_read_state_content_for_llm(value: Any) -> Any:
 
 
 def _strip_server_resource_ids_for_llm(value: Any) -> Any:
-    """Project catalog tracking and chart descriptions for the model."""
+    """Project catalog tracking and chart descriptions for the model.
+
+    静态图表统一走文件路径标记（chart_references 的 [[chart:<路径>]]），
+    不做 ID 映射。资源声明（resources）里的 chart-spec/chart-image 成员携带
+    发布前的绝对源路径（images/、charts/tmp*.json），对模型是不可交付的
+    误导形态，LLM 视图中整体剔除；图表交付唯一入口是 chart_references。
+    """
     if not isinstance(value, dict):
         return value
     projected = {
@@ -83,6 +89,23 @@ def _strip_server_resource_ids_for_llm(value: Any) -> Any:
     tracking = projected.get("resource_tracking")
     if isinstance(tracking, dict):
         projected["resource_tracking"] = {key: val for key, val in tracking.items() if key == "durable"}
+    if isinstance(visuals := projected.get("visuals"), list):
+        projected["visuals"] = [
+            {key: item[key] for key in ("type", "title") if key in item}
+            for item in visuals if isinstance(item, dict)
+        ]
+    if isinstance(declarations := projected.get("resources"), list):
+        kept = [
+            item for item in declarations
+            if not (
+                isinstance(item, dict)
+                and item.get("resource_key") in {"chart-spec", "chart-image"}
+            )
+        ]
+        if kept:
+            projected["resources"] = kept
+        else:
+            projected.pop("resources", None)
     if isinstance(visuals := projected.get("visuals"), list):
         projected["visuals"] = [
             {key: item[key] for key in ("type", "title") if key in item}
