@@ -165,6 +165,12 @@ frontend:
 backend:
   # 项目专属技能目录（SKILL.md 声明式技能）；解析时组合共享库 backend/docs/skills，项目目录优先。
   skills_dir: projects/xuchang/skills
+  # 交互地图区县边界：许昌 6 个官方行政区（魏都/建安/鄢陵/襄城/禹州/长葛）。
+  # 示范区/东城区/开发区为功能区、无行政边界，不参与面填色（用表格或站点散点展示）。
+  map_boundary_assets:
+    - key: xuchang_districts
+      aliases: [xuchang, xuchang_districts, xuchang_district, 许昌, 许昌市, 许昌区县, 许昌市区县]
+      path: backend/app/tools/visualization/create_business_chart/assets/xuchang_district_boundaries.geojson
   tools:
     - get_gems_image
     - get_sentinel5p_image
