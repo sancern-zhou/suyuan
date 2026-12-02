@@ -478,13 +478,14 @@ class CreateBusinessChartTool(LLMTool):
             llm_resume["source_file_path"] = file_path
         if generated_visuals:
             llm_resume["generated_visuals"] = generated_visuals
-            first_path = generated_visuals[0].get("tool_path")
-            if first_path:
-                llm_resume["tool_hint"] = (
-                    f"Use read_file(path='{first_path}', as_multimodal_attachment=true) "
-                    "to inspect this image internally. Do not place this server "
-                    "path in the final answer or Markdown image URL; the chart is "
-                    "published through session resources."
-                )
+            # 不携带发布前的绝对路径：内嵌与检查一律以发布后的
+            # chart_references 规范路径与 [[chart:…]] 标记为准。
+            llm_resume["tool_hint"] = (
+                "The chart is published through session resources. Inline placement "
+                "copies the [[chart:…]] marker from chart_references exactly; inspect "
+                "the image with read_file on its published path "
+                "(as_multimodal_attachment=true). Do not place any server path or "
+                "resource ID in the final answer or Markdown image URL."
+            )
         if llm_resume:
             result["llm_resume"] = llm_resume
