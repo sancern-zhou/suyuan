@@ -77,11 +77,13 @@ test('scene headings are primary sections without a nested container surface', a
   assert.doesNotMatch(source, /\.scene-section \{[^}]*padding/)
 })
 
-test('scene catalog honors the project scene whitelist', async () => {
+test('scene catalog follows the project scene order, not the shared catalog order', async () => {
   const source = await readComponent('AgentPlatform.vue')
 
   assert.match(source, /projectConfig\.agentScenes/)
-  assert.match(source, /AGENT_SCENES\.filter\(scene => sceneIds\.includes\(scene\.id\)\)/)
+  // 项目声明顺序即展示顺序：按 sceneIds 逐个取场景；filter 只能做白名单、会丢项目排序。
+  assert.match(source, /sceneIds\.map\(id => AGENT_SCENES\.find\(scene => scene\.id === id\)\)\.filter\(Boolean\)/)
+  assert.doesNotMatch(source, /AGENT_SCENES\.filter\(scene => sceneIds\.includes/)
 })
 
 test('scene catalog applies project scene card overrides on top of the shared scenes', async () => {
