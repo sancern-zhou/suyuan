@@ -179,7 +179,7 @@ def test_configured_boundary_asset_resolves_by_alias_and_feature_name(monkeypatc
     asset = map_assets._BoundaryAsset("xuchang_districts", ("xuchang", "许昌市"), path)
     monkeypatch.setattr(map_assets, "_configured_boundary_assets", lambda: (asset,))
     map_assets._configured_alias_map.cache_clear()
-    map_assets._configured_boundaries.cache_clear()
+    map_assets._load_boundary_asset.cache_clear()
     try:
         for name in ("许昌市", "许昌", "xuchang", "Xuchang", "禹州市"):
             boundaries = map_assets.boundaries_for_region(name)
@@ -187,5 +187,5 @@ def test_configured_boundary_asset_resolves_by_alias_and_feature_name(monkeypatc
             assert len(boundaries["features"]) == 3
     finally:
         map_assets._configured_alias_map.cache_clear()
-        map_assets._configured_boundaries.cache_clear()
+        map_assets._load_boundary_asset.cache_clear()
 

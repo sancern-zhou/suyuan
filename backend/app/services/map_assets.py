@@ -206,8 +206,10 @@ def _configured_alias_map() -> dict[str, _BoundaryAsset]:
 
 
 @lru_cache(maxsize=16)
-def _configured_boundaries(key: str) -> dict[str, Any] | None:
-    asset = _configured_alias_map().get(key)
+def _load_boundary_asset(asset_key: str) -> dict[str, Any] | None:
+    asset = next(
+        (item for item in _configured_boundary_assets() if item.key == asset_key), None
+    )
     if asset is None:
         return None
     try:
@@ -217,6 +219,13 @@ def _configured_boundaries(key: str) -> dict[str, Any] | None:
     if not isinstance(data, dict) or data.get("type") != "FeatureCollection":
         return None
     return data
+
+
+def _configured_boundaries(key: str) -> dict[str, Any] | None:
+    asset = _configured_alias_map().get(key)
+    if asset is None:
+        return None
+    return _load_boundary_asset(asset.key)
 
 
 @lru_cache(maxsize=64)
