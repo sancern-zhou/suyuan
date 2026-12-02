@@ -185,10 +185,21 @@ const props = defineProps({
     type: Array,
     default: () => {
       const sceneIds = projectConfig.agentScenes
-      const scenes = sceneIds.length ? AGENT_SCENES.filter(scene => sceneIds.includes(scene.id)) : AGENT_SCENES
+      // 项目声明的 agent_scenes 顺序即首页展示顺序：按声明顺序取场景，
+      // 不能用 filter（filter 保留的是共享目录顺序，会丢掉项目自定义排序）。
+      const scenes = sceneIds.length
+        ? sceneIds.map(id => AGENT_SCENES.find(scene => scene.id === id)).filter(Boolean)
+        : AGENT_SCENES
       return scenes.map(scene => {
         const override = projectConfig.agentSceneOverrides?.[scene.id]
-        return override?.modeIds?.length ? { ...scene, modeIds: override.modeIds } : scene
+        if (!override) return scene
+        // 场景名/简介/模式清单均可按项目覆盖；空缺字段回落共享场景目录。
+        return {
+          ...scene,
+          ...(override.name ? { name: override.name } : {}),
+          ...(override.description ? { description: override.description } : {}),
+          ...(override.modeIds?.length ? { modeIds: override.modeIds } : {})
+        }
       })
     }
   },
