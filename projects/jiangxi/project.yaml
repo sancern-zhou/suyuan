@@ -309,7 +309,6 @@ backend:
       scope: 复用问数节点交付的数据文件开展成因研判、影响范围评估、声源线索解读（置信度只作线索）、治理方向建议，列支持证据、反证与替代解释
       boundary: 只交结论、证据与不确定性（可附 Markdown 备忘录），不负责报告排版、图表版式与报告包收口，不成稿
       outputs: 结构化研判结论（findings/evidence/uncertainties）+ data_gaps
-      max_iterations: 24
       # 对标广东 D6 实测：跨节点数据分析 8-12 分钟，900s 为下限
       timeout_seconds: 900
       require_counter_evidence: true
