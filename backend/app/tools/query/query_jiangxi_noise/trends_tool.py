@@ -66,7 +66,7 @@ class GetJiangxiNoiseTrendsTool(LLMTool):
         function_schema = {
             "name": "get_jiangxi_noise_trends",
             "description": (
-                "查询江西省噪声趋势对比分析。支持：年度同比（基准年 vs 两个对比年）、"
+                "查询江西省噪声趋势对比分析。支持：年度同比（基准年 vs 一个对比年）、"
                 "月度/季度环比、单站点24小时趋势（监测日 vs 对比日，07:00至次日06:00）、"
                 "单站点长期均值趋势（按月/季/年含5dB分档）、"
                 "城市/功能区/站点多对象趋势与汇总对比。"
@@ -85,12 +85,9 @@ class GetJiangxiNoiseTrendsTool(LLMTool):
                                 "type": "integer",
                                 "description": "基准年份，例如 2025",
                             },
-                            "compare_years": {
-                                "type": "array",
-                                "minItems": 2,
-                                "maxItems": 2,
-                                "items": {"type": "integer"},
-                                "description": "恰好两个对比年份，不能包含基准年",
+                            "compare_year": {
+                                "type": "integer",
+                                "description": "单个对比年份，例如 2024",
                             },
                             "dimension": dimension_prop,
                             "indicator": indicator_prop,
@@ -108,7 +105,7 @@ class GetJiangxiNoiseTrendsTool(LLMTool):
                         "required": [
                             "trend",
                             "base_year",
-                            "compare_years",
+                            "compare_year",
                             "dimension",
                             "indicator",
                         ],
@@ -277,29 +274,21 @@ class GetJiangxiNoiseTrendsTool(LLMTool):
 
     async def _execute_year_on_year(self, args: dict[str, Any]) -> dict[str, Any]:
         base_year = args.get("base_year")
-        compare_years = args.get("compare_years")
+        compare_year = args.get("compare_year")
         if isinstance(base_year, bool) or not isinstance(base_year, int) or base_year <= 0:
             raise ToolInputError("invalid_base_year", "base_year 必须是正整数年份")
         if (
-            not isinstance(compare_years, list)
-            or len(compare_years) != 2
-            or any(isinstance(y, bool) or not isinstance(y, int) or y <= 0 for y in compare_years)
+            isinstance(compare_year, bool)
+            or not isinstance(compare_year, int)
+            or compare_year <= 0
         ):
-            raise ToolInputError(
-                "invalid_compare_years", "compare_years 必须是恰好两个年份"
-            )
-        unique_years = sorted(set(compare_years))
-        if base_year in unique_years or len(unique_years) != 2:
-            raise ToolInputError(
-                "invalid_compare_years",
-                "compare_years 不能包含基准年且两个年份不能相同",
-            )
+            raise ToolInputError("invalid_compare_year", "compare_year 必须是正整数年份")
         dimension = require_enum(args.get("dimension"), YOY_DIMENSION, "dimension")
         indicator = require_enum(args.get("indicator"), YOY_INDICATOR, "indicator")
         city_codes, station_codes = self._codes_for_dimension(args, args.get("dimension"))
         body = {
             "baseYear": base_year,
-            "compareYears": unique_years,
+            "compareYear": compare_year,
             "dimension": dimension,
             "indicator": indicator,
             "cityCodes": city_codes,

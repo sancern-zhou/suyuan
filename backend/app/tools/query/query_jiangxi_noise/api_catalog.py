@@ -250,6 +250,7 @@ API_CATALOG: dict[str, dict[str, Any]] = {
         "keywords": ["区县", "报表", "评价", "区"],
         "route": "district_report",
         "returns": "区县评价报表列表",
+        "note": "平台与区域均值报表共用接口；Codes 传区县编码，按所选周期返回报表",
         "params": {
             "Codes": {"type": "string_list", "required": True, "desc": "区县编码列表"},
             "TimePoint": {
@@ -301,14 +302,18 @@ API_CATALOG: dict[str, dict[str, Any]] = {
         "params": {
             "StationCodes": {
                 "type": "string_list",
-                "required": False,
-                "desc": "站点编码列表；留空=全部",
+                "required": True,
+                "desc": "站点编码列表，至少一个；平台不支持留空查询全部站点",
             },
             "TimePoint": {"type": "datetime", "required": True, "desc": "周期内任一时间点"},
             "TimeType": _TIME_TYPE,
             "DataType": _DATA_TYPE,
         },
-        "example": {"TimePoint": "2026-07-15 00:00:00", "TimeType": 40},
+        "example": {
+            "StationCodes": ["1737A"],
+            "TimePoint": "2026-07-15 00:00:00",
+            "TimeType": 40,
+        },
     },
     "horizontal_overview": {
         "summary": "横向总览：指定城市与功能区类型的横向对比概览",

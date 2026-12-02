@@ -63,6 +63,22 @@ class JiangxiNoiseClientError(RuntimeError):
         self.message = message
 
 
+def platform_error_message(payload: Any) -> str:
+    """提取平台业务错误消息，避免把可纠正的 403/404 仅报告为状态码。"""
+    if not isinstance(payload, dict):
+        return ""
+    error = payload.get("error")
+    if isinstance(error, dict):
+        message = error.get("message")
+        if isinstance(message, str) and message.strip():
+            return " ".join(message.split())[:500]
+    for key in ("msg", "message", "error"):
+        message = payload.get(key)
+        if isinstance(message, str) and message.strip():
+            return " ".join(message.split())[:500]
+    return ""
+
+
 def normalize_to_shanghai(value: datetime) -> datetime:
     """将时间统一为 Asia/Shanghai；无时区时间按上海时间解释。"""
     if value.tzinfo is None:
@@ -121,7 +137,9 @@ class JiangxiNoiseDataClient:
         "station_day": (
             "/api/noiseproduct/airdata/DATStationDay/GetDATStationDayDisplayPagedListAsync"
         ),
-        "city_hour": ("/api/noiseproduct/airdata/DATCityHour/GetFunCityHourDisplayListAsync"),
+        "city_hour": (
+            "/api/noiseproduct/airdata/DATCityHour/GetDATCityHourDisplayPagedListAsync"
+        ),
     }
 
     # 扩展路由表：值为 (HTTP 方法, 路径)。方法名与参数结构以平台代码为准。
@@ -253,11 +271,11 @@ class JiangxiNoiseDataClient:
         # —— 报表与专项分析（经 api_catalog 目录按需调用） ——
         "exceed_statistics": (
             "POST",
-            "/api/noiseproduct/dataanalysis/PollutionExceedStatistics/GetPollutionExceedStatisticsAsync",
+            "/api/noiseproduct/airdata/PollutionExceedStatisticsData/GetPollutionExceedStatisticsAsync",
         ),
         "overlimit_analysis": (
             "POST",
-            "/api/noiseproduct/dataanalysis/PollutionExceedStatistics/GetNoiseOverlimitAnalysisAsync",
+            "/api/noiseproduct/airdata/PollutionExceedStatisticsData/GetNoiseOverlimitAnalysisAsync",
         ),
         "season_comparison": (
             "GET",
@@ -265,11 +283,11 @@ class JiangxiNoiseDataClient:
         ),
         "area_average_report": (
             "POST",
-            "/api/noiseproduct/dataanalysis/NoiseReport/GetNoiseAreaAverageReportListAsync",
+            "/api/noiseproduct/airdata/NoiseReport/GetNoiseAreaAverageReportListAsync",
         ),
         "district_report": (
             "POST",
-            "/api/noiseproduct/dataanalysis/NoiseReport/GetNoiseDistrictReportListAsync",
+            "/api/noiseproduct/airdata/NoiseReport/GetNoiseAreaAverageReportListAsync",
         ),
         "assessment_report": (
             "POST",
@@ -411,7 +429,7 @@ class JiangxiNoiseDataClient:
         ),
         "qc_arrange_list": (
             "GET",
-            "/api/noiseproduct/audit/AuditRemoteControl/GetQCArrangeList",
+            "/api/noiseproduct/audit/Audit/GetQCArrangeList",
         ),
         "opa_attendance": (
             "GET",
@@ -773,17 +791,23 @@ class JiangxiNoiseDataClient:
                         if response.status_code == 401
                         else "query_http_error"
                     )
-                    raise JiangxiNoiseClientError(
-                        code,
-                        f"江西噪声平台查询失败（HTTP {response.status_code}）",
-                    )
+                    try:
+                        error_payload = response.json()
+                    except ValueError:
+                        error_payload = None
+                    detail = platform_error_message(error_payload)
+                    message = f"江西噪声平台查询失败（HTTP {response.status_code}）"
+                    if detail:
+                        message = f"{message}：{detail}"
+                    raise JiangxiNoiseClientError(code, message)
 
                 payload = self._decode_json(response)
                 if not payload.get("success"):
-                    raise JiangxiNoiseClientError(
-                        "platform_error",
-                        "江西噪声平台返回业务错误",
-                    )
+                    detail = platform_error_message(payload)
+                    message = "江西噪声平台返回业务错误"
+                    if detail:
+                        message = f"{message}：{detail}"
+                    raise JiangxiNoiseClientError("platform_error", message)
                 return payload.get("result")
 
         raise JiangxiNoiseClientError(
@@ -886,7 +910,7 @@ class JiangxiNoiseDataClient:
             max_result_count=max_result_count,
         )
         for index, code in enumerate(city_codes):
-            params[f"CityCodes[{index}]"] = code
+            params[f"codes[{index}]"] = code
         result = await self._request_result(self.API_ENDPOINTS["city_hour"], params)
         return self._paged_result(result)
 

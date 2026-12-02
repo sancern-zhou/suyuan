@@ -328,7 +328,13 @@ class CallJiangxiNoiseApiTool(LLMTool):
                 known = "、".join(sorted(API_CATALOG))
                 raise ToolInputError("unknown_api", f"目录中没有接口 {api}；可用：{known}")
             payload = build_call_payload(api, kwargs.get("params") or {})
-            method, _ = JiangxiNoiseDataClient.API_ROUTES[entry["route"]]
+            try:
+                method, _ = JiangxiNoiseDataClient.API_ROUTES[entry["route"]]
+            except KeyError as exc:
+                raise ToolInputError(
+                    "unknown_route",
+                    f"接口 {api} 未注册到客户端路由表，请同步接口目录与客户端代码版本",
+                ) from exc
             if method == "GET":
                 result = await self._get_client().query_platform_api(
                     entry["route"], params=encode_query_params(payload)

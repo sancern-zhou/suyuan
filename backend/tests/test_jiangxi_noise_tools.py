@@ -12,6 +12,7 @@ import httpx
 import pytest
 
 from app.external_apis.jiangxi_noise_api_client import (
+    JiangxiNoiseClientError,
     JiangxiNoiseDataClient,
     _sm4_encrypt_base64,
 )
@@ -59,6 +60,7 @@ class FakePlatform:
         self.requests: list[tuple[str, httpx.Request]] = []
         self.token_requests: list[httpx.Request] = []
         self.responses: list[int] = []
+        self.response_payloads: list[dict[str, Any]] = []
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         if request.url.path == TOKEN_PATH:
@@ -75,7 +77,9 @@ class FakePlatform:
             return httpx.Response(404, json={"success": False})
         self.requests.append((route, request))
         if self.responses:
-            return httpx.Response(self.responses.pop(0), json={})
+            status = self.responses.pop(0)
+            payload = self.response_payloads.pop(0) if self.response_payloads else {}
+            return httpx.Response(status, json=payload)
         payload = self.results.get(route, {"items": [], "totalCount": 0})
         return httpx.Response(200, json={"success": True, "result": payload})
 
@@ -238,6 +242,25 @@ async def test_monitor_district_day_params():
     assert query_of(request)["codes[0]"] == "360102"
 
 
+async def test_monitor_city_hour_params():
+    fake = FakePlatform({"city_hour": {"items": [], "totalCount": 0}})
+    tool = GetJiangxiNoiseDataTool(client=make_client(fake))
+    result = await tool.execute(
+        scope="city",
+        granularity="hour",
+        city_names=["南昌市"],
+        start_time=START,
+        end_time=END,
+    )
+    assert result["success"] is True
+    route, request = fake.last()
+    assert route == "city_hour"
+    params = query_of(request)
+    assert params["codes[0]"] == "360100"
+    assert "CityCodes[0]" not in params
+    assert params["timePoint[0]"] == "2026-07-01 00:00:00"
+
+
 async def test_monitor_conflicting_locations():
     tool = GetJiangxiNoiseDataTool(client=make_client(FakePlatform()))
     result = await tool.execute(
@@ -395,7 +418,7 @@ async def test_trends_year_on_year_body():
     result = await tool.execute(
         trend="year_on_year",
         base_year=2025,
-        compare_years=[2023, 2024],
+        compare_year=2024,
         dimension="city",
         indicator="ld",
     )
@@ -404,22 +427,28 @@ async def test_trends_year_on_year_body():
     assert route == "year_on_year"
     body = body_of(request)
     assert body["baseYear"] == 2025
-    assert body["compareYears"] == [2023, 2024]
+    assert body["compareYear"] == 2024
+    assert "compareYears" not in body
     assert body["dimension"] == 1
     assert body["indicator"] == 1
 
+    schema = tool.function_schema["parameters"]["oneOf"][0]
+    assert "compare_year" in schema["properties"]
+    assert "compare_years" not in schema["properties"]
+    assert "compare_year" in schema["required"]
 
-async def test_trends_year_on_year_rejects_bad_years():
+
+async def test_trends_year_on_year_rejects_bad_year():
     tool = GetJiangxiNoiseTrendsTool(client=make_client(FakePlatform()))
     result = await tool.execute(
         trend="year_on_year",
         base_year=2025,
-        compare_years=[2025, 2024],
+        compare_year=0,
         dimension="city",
         indicator="ld",
     )
     assert result["success"] is False
-    assert result["error_code"] == "invalid_compare_years"
+    assert result["error_code"] == "invalid_compare_year"
 
 
 async def test_trends_24h_body():
@@ -1009,6 +1038,37 @@ def test_catalog_routes_consistent_with_client():
             assert rule.get("desc"), f"{api}.{field} 缺少 desc"
 
 
+def test_routes_match_latest_platform_controllers():
+    """锁定 jiangxiNoiseNew 平台实际控制器路径，防止报表路由再次漂移。"""
+    assert JiangxiNoiseDataClient.API_ENDPOINTS["city_hour"] == (
+        "/api/noiseproduct/airdata/DATCityHour/GetDATCityHourDisplayPagedListAsync"
+    )
+    expected = {
+        "exceed_statistics": (
+            "POST",
+            "/api/noiseproduct/airdata/PollutionExceedStatisticsData/GetPollutionExceedStatisticsAsync",
+        ),
+        "overlimit_analysis": (
+            "POST",
+            "/api/noiseproduct/airdata/PollutionExceedStatisticsData/GetNoiseOverlimitAnalysisAsync",
+        ),
+        "area_average_report": (
+            "POST",
+            "/api/noiseproduct/airdata/NoiseReport/GetNoiseAreaAverageReportListAsync",
+        ),
+        "district_report": (
+            "POST",
+            "/api/noiseproduct/airdata/NoiseReport/GetNoiseAreaAverageReportListAsync",
+        ),
+        "qc_arrange_list": (
+            "GET",
+            "/api/noiseproduct/audit/Audit/GetQCArrangeList",
+        ),
+    }
+    for route, contract in expected.items():
+        assert JiangxiNoiseDataClient.API_ROUTES[route] == contract
+
+
 async def test_search_finds_exceed_apis():
     tool = SearchJiangxiNoiseApisTool()
     result = await tool.execute(query="超标 统计")
@@ -1152,6 +1212,52 @@ async def test_call_rejects_unknown_api():
     result = await tool.execute(api="not_in_catalog", params={})
     assert result["success"] is False
     assert result["error_code"] == "unknown_api"
+
+
+def test_prevention_control_requires_station_codes():
+    params = {"TimePoint": "2026-07-15T00:00:00+08:00", "TimeType": 40}
+    with pytest.raises(Exception) as exc_info:
+        build_call_payload("prevention_control", params)
+    assert getattr(exc_info.value, "code", "") == "missing_StationCodes"
+
+    payload = build_call_payload(
+        "prevention_control",
+        {**params, "StationCodes": ["1737A"]},
+    )
+    assert payload["StationCodes"] == ["1737A"]
+
+
+async def test_call_reports_missing_client_route(monkeypatch):
+    monkeypatch.delitem(JiangxiNoiseDataClient.API_ROUTES, "station_dynamic_online")
+    fake = FakePlatform()
+    tool = CallJiangxiNoiseApiTool(client=make_client(fake))
+    result = await tool.execute(api="station_dynamic_online", params={})
+
+    assert result["success"] is False
+    assert result["error_code"] == "unknown_route"
+    assert "未注册到客户端路由表" in str(result)
+    assert fake.requests == []
+
+
+async def test_client_preserves_platform_business_errors():
+    fake = FakePlatform({"prevention_control": {}})
+    fake.responses = [403]
+    fake.response_payloads = [{"error": {"message": "请至少选择一个监测站点"}}]
+    client = make_client(fake)
+    with pytest.raises(JiangxiNoiseClientError) as exc_info:
+        await client.query_platform_api("prevention_control", json_body={})
+
+    assert exc_info.value.code == "query_http_error"
+    assert "HTTP 403" in exc_info.value.message
+    assert "请至少选择一个监测站点" in exc_info.value.message
+
+    fake.responses = [200]
+    fake.response_payloads = [{"success": False, "msg": "统计周期只能选择日、周、月或年"}]
+    with pytest.raises(JiangxiNoiseClientError) as exc_info:
+        await client.query_platform_api("prevention_control", json_body={})
+
+    assert exc_info.value.code == "platform_error"
+    assert "统计周期只能选择日、周、月或年" in exc_info.value.message
 
 
 async def test_call_truncates_long_lists():
