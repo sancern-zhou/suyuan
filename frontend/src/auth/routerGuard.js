@@ -1,4 +1,4 @@
-import { platformLoginTarget } from './platformLogin.js'
+import { ENTRY_DES_KEYS, ENTRY_OAUTH_KEYS, ENTRY_TOKEN_KEYS } from './entryToken.js'
 
 
 export function safeRedirect(value, fallback = '/') {
@@ -10,17 +10,41 @@ export function safeRedirect(value, fallback = '/') {
 }
 
 
-function leaveForPlatformLogin(url) {
-  if (!url) return false
-  if (typeof window !== 'undefined' && typeof window.location?.assign === 'function') {
-    window.location.assign(url)
+// 入口 token / OAuth 授权码只服务于首次握手；跳转登录页等重定向目标里不携带，
+// 避免失效凭证残留在地址栏与跳转链中。
+export function queryWithoutEntryCredentials(query = {}) {
+  const cleaned = { ...query }
+  const sensitiveKeys = [...ENTRY_TOKEN_KEYS, ...ENTRY_OAUTH_KEYS, ...ENTRY_DES_KEYS]
+  let changed = false
+  for (const key of sensitiveKeys) {
+    if (key in cleaned) {
+      delete cleaned[key]
+      changed = true
+    }
   }
-  return false
+  return changed ? cleaned : null
 }
 
 
-export function createAuthGuard(authStore, { platformLogin } = {}) {
-  const platformUrl = platformLogin === undefined ? platformLoginTarget() : platformLogin
+export function fullPathWithoutEntryToken(to) {
+  const query = { ...(to?.query || {}) }
+  const sensitiveKeys = [...ENTRY_TOKEN_KEYS, ...ENTRY_OAUTH_KEYS, ...ENTRY_DES_KEYS]
+  const hasEntryCredential = sensitiveKeys.some(key => key in query)
+  if (!hasEntryCredential) return to?.fullPath || to?.path || '/'
+  for (const key of sensitiveKeys) delete query[key]
+  const search = new URLSearchParams()
+  for (const [key, value] of Object.entries(query)) {
+    if (value === null || value === undefined) continue
+    for (const item of Array.isArray(value) ? value : [value]) {
+      search.append(key, String(item))
+    }
+  }
+  const queryString = search.toString()
+  return `${to?.path || '/'}${queryString ? `?${queryString}` : ''}`
+}
+
+
+export function createAuthGuard(authStore) {
   return async to => {
     if (!authStore.initialized) {
       try {
@@ -31,10 +55,9 @@ export function createAuthGuard(authStore, { platformLogin } = {}) {
     }
 
     if (to.path === '/login') {
-      if (authStore.isAuthenticated) return safeRedirect(to.query?.redirect)
-      // 配置了平台登录页时，直接跳平台登录，内建登录页永不出现。
-      if (platformUrl) return leaveForPlatformLogin(platformUrl)
-      return true
+      return authStore.isAuthenticated
+        ? safeRedirect(to.query?.redirect)
+        : true
     }
 
     // 外部平台免登录入口：票据交换后自行写入会话，不能被重定向到登录页。
@@ -48,7 +71,8 @@ export function createAuthGuard(authStore, { platformLogin } = {}) {
       return true
     }
 
-    // 开发阶段页面（数据大屏/现场巡查快报）：仅超级管理员可见；
+    // 开发阶段页面（实时地图/现场巡查快报）：仅超级管理员可见；
+    // 数据大屏已开放给全部登录用户，不再做 adminOnly 限制；
     // 墙屏令牌直连不受此限（后端令牌校验把关）。
     if (to.meta?.adminOnly && authStore.isAuthenticated) {
       const user = authStore.user
@@ -59,14 +83,18 @@ export function createAuthGuard(authStore, { platformLogin } = {}) {
       if (!isAdmin) return { path: '/' }
     }
 
-    if (authStore.isAuthenticated) return true
-
-    // 配置了平台登录页时，直接跳回平台登录（溯源不展示自己的登录页）。
-    if (platformUrl) return leaveForPlatformLogin(platformUrl)
-
+    if (authStore.isAuthenticated) {
+      // 入口 token/授权码已消费：通过一次 replace 导航让地址栏与路由状态
+      // 同步收敛（仅 history.replaceState 会让 vue-router 后续找回旧 query）
+      const cleanedQuery = queryWithoutEntryCredentials(to.query || {})
+      if (cleanedQuery) {
+        return { path: to.path, query: cleanedQuery, hash: to.hash || '', replace: true }
+      }
+      return true
+    }
     return {
       path: '/login',
-      query: { redirect: safeRedirect(to.fullPath) }
+      query: { redirect: safeRedirect(fullPathWithoutEntryToken(to)) }
     }
   }
 }

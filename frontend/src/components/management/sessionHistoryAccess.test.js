@@ -1,7 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
 
-import { historyRowLabels, preserveCatalogFields } from './sessionHistoryAccess.js'
+import {
+  historyRowLabels,
+  isAdminUser,
+  preserveCatalogFields,
+  sidebarOwnerBadge
+} from './sessionHistoryAccess.js'
 
 test('catalog fields survive session history merges', () => {
   const merged = preserveCatalogFields(
@@ -31,4 +37,42 @@ test('social conversations are labelled read-only without exposing owner to user
     ),
     { source: '微信', owner: '', readOnly: true }
   )
+})
+
+test('admin detection accepts backend isAdmin and platform administrator roles', () => {
+  assert.equal(isAdminUser({ isAdmin: true }), true)
+  assert.equal(isAdminUser({ admin: true }), true)
+  assert.equal(isAdminUser({ roleCodes: ['SUYUAN_ADMIN'] }), true)
+  assert.equal(isAdminUser({ isAdmin: false, roleCodes: ['viewer'] }), false)
+  assert.equal(isAdminUser(null), false)
+})
+
+test('sidebar owner badge shows the owner of every conversation for administrators', () => {
+  assert.equal(
+    sidebarOwnerBadge(
+      { owner_user_id: 'u1', owner_display_name: 'Alice', owner_username: 'alice' },
+      'u1',
+      { includeCurrentUser: true }
+    ),
+    'Alice'
+  )
+  assert.equal(
+    sidebarOwnerBadge(
+      { owner_user_id: 'u2', owner_username: 'bob' },
+      'u1',
+      { includeCurrentUser: true }
+    ),
+    'bob'
+  )
+})
+
+test('session history panel receives the backend isAdmin flag instead of an admin alias', async () => {
+  const source = await readFile(
+    new URL('../reactAnalysis/MainLayout.vue', import.meta.url),
+    'utf8'
+  )
+
+  assert.match(source, /isAdminUser\(auth\.user\)/)
+  assert.match(source, /:is-admin="isAdmin"/)
+  assert.doesNotMatch(source, /:is-admin="auth\.user\?\.admin === true"/)
 })

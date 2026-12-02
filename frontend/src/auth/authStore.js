@@ -2,8 +2,19 @@ import { defineStore } from 'pinia'
 import { setAccountIdentity } from './accountSession.js'
 
 import { createAuthApi } from './authApi.js'
+import {
+  extractDesToken,
+  extractEntryToken,
+  extractOAuthCode,
+  oauthRedirectUri,
+  stripEntryToken,
+} from './entryToken.js'
+import { createOAuthApi, createSessionApi, isJwtShape } from './oauthApi.js'
 import { browserAuthStorage, readPlatformSessionFrom } from './storage.js'
 
+
+const hasBrowserHistory = typeof globalThis.history !== 'undefined' &&
+  typeof globalThis.history.replaceState === 'function'
 
 export function createAuthSession({
   api,
@@ -11,7 +22,11 @@ export function createAuthSession({
   sysCode = 'SUYUAN',
   authMode = 'company',
   mockUser = null,
-  platformSession = () => ({ token: '', sysCode: '' })
+  oauthApi = createOAuthApi(),
+  sessionApi = { me: token => api.currentUser(token) },
+  platformSession = () => ({ token: '', sysCode: '' }),
+  entryLocation = typeof globalThis.location !== 'undefined' ? globalThis.location : null,
+  entryHistory = hasBrowserHistory ? globalThis.history : null
 }) {
   const persisted = storage.readSession()
   const isMock = authMode === 'mock' && Boolean(mockUser?.id)
@@ -25,6 +40,59 @@ export function createAuthSession({
     loading: false,
     initialized: false,
 
+    // 统一鉴权平台入口握手：入口 URL 带 token 直连，或 OAuth2.0 授权码回跳
+    // （directAuthorize ?code=xxx），都在此换取登录会话实现免二次登录；
+    // 失效则回落既有本地会话或登录页。
+    async bootstrapWithEntryToken() {
+      const entryToken = extractEntryToken(entryLocation)
+      const oauthCode = extractOAuthCode(entryLocation)
+      const desToken = !entryToken && !oauthCode && !this.token
+        ? extractDesToken(entryLocation)
+        : ''
+      if (!entryToken && !oauthCode && !desToken) return undefined
+
+      let token = ''
+      try {
+        if (entryToken && entryToken !== this.token) {
+          token = isJwtShape(entryToken)
+            ? (await oauthApi.jwtLogin(entryToken)).accessToken
+            : entryToken
+        }
+        if (!token && oauthCode) {
+          token = (await oauthApi.exchangeCode(oauthCode, oauthRedirectUri(entryLocation))).accessToken
+        }
+        if (!token) {
+          // 总系统"需单点登录"菜单：dockingThirdUrl 生成的 des 加密串
+          if (desToken) {
+            token = (await oauthApi.desLogin(desToken)).accessToken
+          }
+        }
+        if (!token) {
+          stripEntryToken(entryLocation, entryHistory)
+          return undefined
+        }
+        return await this.establishEntryIdentity(token)
+      } finally {
+        // 任何失败路径都清洗入口参数，避免 token/授权码残留于地址与历史记录
+        if (!this.token) stripEntryToken(entryLocation, entryHistory)
+      }
+    },
+
+    async establishEntryIdentity(token) {
+      this.loading = true
+      try {
+        const response = await sessionApi.me(token)
+        this.token = token
+        this.user = response.result
+        storage.writeSession({ token: this.token, sysCode, user: this.user })
+        return this.user
+      } finally {
+        // 成功与否都清洗入口参数，避免 token/授权码残留于地址与历史记录
+        stripEntryToken(entryLocation, entryHistory)
+        this.loading = false
+      }
+    },
+
     async bootstrap() {
       if (this.initialized) return this.user
       if (this.authMode === 'mock') {
@@ -33,21 +101,29 @@ export function createAuthSession({
         return this.user
       }
       this.initialized = true
-      // 平台登录态优先：同源噪声平台已登录时直接复用其 token，
-      // 由溯源后端 /auth/current-user 复核身份，无需二次登录。
+      let entryUser
+      try {
+        entryUser = await this.bootstrapWithEntryToken()
+      } catch (error) {
+        // 入口 token 无效：回落既有会话或登录页
+        entryUser = undefined
+      }
+      if (entryUser) return entryUser
+      // 同源噪声平台（/AI/ iframe 外层应用）已登录时优先复用其 token：
+      // 平台把登录态写在 pro__Access-Token，经 /auth/me 复核即免二次登录。
       const platform = platformSession() || { token: '' }
       const token = platform.token || this.token
       if (!token) return null
-      const validate = api.businessUser || api.currentUser
       this.loading = true
       try {
-        const response = await validate(token)
+        const response = await sessionApi.me(token)
         this.token = token
         this.user = response.result
         storage.writeSession({ token, sysCode, user: this.user })
         return this.user
       } catch (error) {
         this.clear()
+        // 平台 token 失效（用户平台侧已登出）不应抛出，回落登录页即可。
         if (platform.token) return null
         throw error
       } finally {
@@ -66,7 +142,7 @@ export function createAuthSession({
         const response = await api.login(credentials)
         this.token = response?.result?.accessToken || ''
         if (!this.token) throw new Error('Company login returned no access token')
-        const current = await api.currentUser(this.token)
+        const current = await sessionApi.me(this.token)
         this.user = current.result
         this.initialized = true
         storage.writeSession({ token: this.token, sysCode, user: this.user })
@@ -137,10 +213,13 @@ function configureBrowserSession(runtimeConfig) {
 function getBrowserSession() {
   if (!browserSession) {
     const storage = browserAuthStorage()
+    const sysCode = browserRuntimeConfig.sysCode || 'SUYUAN'
     browserSession = createAuthSession({
       storage,
       api: createAuthApi({ storage }),
-      sysCode: browserRuntimeConfig.sysCode || 'SUYUAN',
+      oauthApi: createOAuthApi(),
+      sessionApi: createSessionApi({ sysCode }),
+      sysCode,
       authMode: browserRuntimeConfig.authMode,
       mockUser: browserRuntimeConfig.mockUser,
       platformSession: () => readPlatformSessionFrom([window.sessionStorage, window.localStorage])

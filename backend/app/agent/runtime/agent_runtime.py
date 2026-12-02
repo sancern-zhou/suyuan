@@ -27,6 +27,7 @@ from .ownership import run_ownership_registry
 from .steering import steering_registry
 from .time_budget import TimeBudget
 from ..context.context_diagnostics import ContextDiagnostics
+from ..resources.chart_placeholders import ChartDraftFilter
 from ..workflow.mode_workflows import (
     allowed_tools as fixed_workflow_allowed_tools,
     can_complete as fixed_workflow_can_complete,
@@ -55,11 +56,37 @@ def _records_have_progress(records) -> bool:
     return False
 
 
-class CustomAgentTerminalError(RuntimeError):
-    """A scheduled/custom Agent reached a non-retryable terminal failure.
+def _round_tool_signatures(records) -> frozenset:
+    """本轮工具调用签名集合（tool + 规范化 args），用于纯重复轮判定。"""
+    signatures = set()
+    for record in records or []:
+        if not isinstance(record, dict):
+            continue
+        signatures.add(json.dumps(
+            {"tool": record.get("tool_name"), "args": record.get("tool_input", {})},
+            ensure_ascii=False,
+            sort_keys=True,
+            default=str,
+        ))
+    return frozenset(signatures)
 
-    也用于全模式的工具循环强制终止（同签名连续两次 loop-block）。
+
+def _round_progress(records, previous_signatures: frozenset | None) -> tuple[bool, frozenset | None]:
+    """判定本轮工具记录是否算进展，并返回更新后的签名基准。
+
+    纯重复轮（本轮全部调用与上一轮签名集合完全相同）即使全部成功也不算
+    进展——重复执行确定性调用不会产生新信息（循环守卫已对齐 ZCode 不拦截，
+    此规则让无进展熔断能兜住「重复成功调用」型空转）。空记录轮（压缩/纯文本）
+    不改变基准。
     """
+    signatures = _round_tool_signatures(records)
+    pure_repeat = bool(signatures) and signatures == previous_signatures
+    progress = _records_have_progress(records) and not pure_repeat
+    return progress, (signatures or previous_signatures)
+
+
+class CustomAgentTerminalError(RuntimeError):
+    """A custom scheduled Agent reached a non-retryable terminal failure."""
 
 
 @dataclass
@@ -367,8 +394,7 @@ class AgentRuntime:
                         async for event in self.finalizer.fatal_error(state, terminal_error):
                             yield event
                         return
-                    if isinstance(exc, CustomAgentTerminalError):
-                        # 工具循环等同源终止错误对所有模式均为不可恢复终态
+                    if state.mode == "custom" and isinstance(exc, CustomAgentTerminalError):
                         self._ensure_user_message_written(state)
                         deferred_event = await self._close_steering_event(state)
                         if deferred_event:
@@ -582,7 +608,10 @@ class AgentRuntime:
                 tool_events = [self.events.tool_result(state, tool_call_id, observation, False, tool_name)]
             else:
                 observation, records, tool_events = await self.tool_coordinator.execute_legacy_action(state, action)
-            if _records_have_progress(records):
+            progress, state.last_round_tool_signatures = _round_progress(
+                records, state.last_round_tool_signatures
+            )
+            if progress:
                 state.progress_seq += 1
             self._capture_multimodal_attachments(state, observation)
             self._capture_drawio_board_context(state, observation)
@@ -592,6 +621,7 @@ class AgentRuntime:
             self.writer.add_iteration(planner_result.thought, action, observation)
             self._observe_fixed_workflow(state, records)
             self._enforce_custom_tool_terminal_rules(state, action, records)
+            self._drain_loop_guard_reminders(state)
             for event in tool_events:
                 yield event
             submitted = self._submitted_result_from_records(records)
@@ -1004,10 +1034,11 @@ class AgentRuntime:
         if not items:
             return
 
-        # 用户中途输入代表新意图：重置工具连击计数，明确指示下的重试不受罚
+        # 用户中途输入代表新意图：重置工具连击计数与纯重复轮基准，明确指示下的重试不受罚
         loop_guard = getattr(self.tool_coordinator, "loop_guard", None)
         if loop_guard is not None:
             loop_guard.reset()
+        state.last_round_tool_signatures = None
 
         self._ensure_user_message_written(state)
         messages: List[str] = []
@@ -1167,12 +1198,19 @@ class AgentRuntime:
         # 只存在于本 executor 的注册表，不在 global_tool_registry，
         # get_tool_schemas 拿不到其 schema；这里从注册表补齐，否则模型
         # 函数调用列表里看不到交付工具，永远无法结构化交付。
+        # 边界工具无条件旁路补齐：不依赖 allowed_tool_names 的传播链
+        # （无工作流模式的兜底名单可能为 None），只要在本 executor
+        # 注册表里就必须进入函数列表。
         present = {
             (schema.get("name") or schema.get("function", {}).get("name"))
             for schema in tool_schemas
         }
         executor_registry = getattr(self.executor, "tool_registry", None) or {}
-        for name in allowed_tool_names or []:
+        boundary_candidates = list(allowed_tool_names or []) + [
+            name for name in ("submit_result", "escalate", "report_finding")
+            if name not in (allowed_tool_names or [])
+        ]
+        for name in boundary_candidates:
             if not name or name in present or name not in executor_registry:
                 continue
             dynamic_tool = executor_registry[name]
@@ -1263,9 +1301,8 @@ class AgentRuntime:
         await cancellation_registry.attach_streaming_executor(state.session_id, streaming_tool_executor)
         usage_at_stream_start = state.last_context_usage
         buffer = AssistantStreamBuffer()
-        from .visual_alias import ChartAliasStreamFilter
-
-        chart_alias_filter = ChartAliasStreamFilter(state.session_id)
+        chart_draft = ChartDraftFilter()
+        thinking_draft = ChartDraftFilter()
         planner_result = PlannerResult()
         user_content = None
         attachments = self._effective_attachments(state)
@@ -1297,13 +1334,12 @@ class AgentRuntime:
             if event_type == "streaming_text":
                 chunk = event["data"].get("chunk", "")
                 is_complete = event["data"].get("is_complete", False)
-                visible = await chart_alias_filter.append(buffer.append(chunk))
+                visible = chart_draft.append(buffer.append(chunk))
                 if visible:
                     planner_result.streamed_assistant_text = True
                     yield self.events.assistant_delta(state, visible, is_complete=False)
                 if is_complete and not buffer.suppress_after_tool_use:
-                    flushed = await chart_alias_filter.append(buffer.flush())
-                    flushed += await chart_alias_filter.flush()
+                    flushed = chart_draft.append(buffer.flush()) + chart_draft.flush()
                     if flushed:
                         planner_result.streamed_assistant_text = True
                         yield self.events.assistant_delta(state, flushed, is_complete=False)
@@ -1320,7 +1356,7 @@ class AgentRuntime:
                 )
 
             elif event_type == "thinking_content":
-                content = event["data"].get("content", "")
+                content = thinking_draft.append(event["data"].get("content") or "")
                 if content:
                     yield self.events.thinking_content(state, content)
 
@@ -1851,7 +1887,9 @@ class AgentRuntime:
             if submitted
             else "结构化结果已提交"
         )
-        async for event in self._complete_response(state, planner_result, answer):
+        async for event in self._complete_response(
+            state, planner_result, answer, structured_result=True
+        ):
             yield event
 
     async def _handle_streamed_tools(
@@ -1868,7 +1906,10 @@ class AgentRuntime:
             yield completed_result["message"]
 
         observation, action, records = self.tool_coordinator.collect_streaming_results(state, streaming_tool_executor)
-        if _records_have_progress(records):
+        progress, state.last_round_tool_signatures = _round_progress(
+            records, state.last_round_tool_signatures
+        )
+        if progress:
             state.progress_seq += 1
         self._capture_multimodal_attachments(state, observation)
         self._capture_drawio_board_context(state, observation)
@@ -1878,6 +1919,7 @@ class AgentRuntime:
         self.writer.add_iteration(planner_result.thought, action, observation)
         self._observe_fixed_workflow(state, records)
         self._enforce_custom_tool_terminal_rules(state, action, records)
+        self._drain_loop_guard_reminders(state)
 
         submitted = self._submitted_result_from_records(records)
         if submitted is not None:
@@ -1961,7 +2003,7 @@ class AgentRuntime:
         logger.warning(
             "agent_runtime_truncated_tool_call_recovered",
             iteration=state.iteration,
-            tool_name=tool_name,
+            tool_name=error.tool_name,
             tool_call_id=tool_use_id,
             received_chars=received_chars,
             recovery_count=state.truncated_tool_call_recoveries,
@@ -2109,35 +2151,29 @@ class AgentRuntime:
                 raise CustomAgentTerminalError(
                     f"custom Agent 工具状态已变化: {unavailable['result'].get('error')}"
                 )
-        # loop-block 终止规则对全部模式生效：block 提示已附带行动指引与上次结果，
-        # 同签名连续两次 block 说明模型无视指引原样重试，强制收尾避免空转。
-        blocked = next((
-            record for record in records
-            if isinstance(record.get("result"), dict)
-            and record["result"].get("loop_guard") is True
-            and record["result"].get("severity") == "block"
-        ), None)
-        if blocked is None:
-            if records:
-                state.last_loop_block_signature = None
+
+    def _drain_loop_guard_reminders(self, state: RunState) -> None:
+        """循环守卫提醒以用户消息注入下一轮上下文（对齐 ZCode system-reminder 注入）。"""
+        loop_guard = getattr(self.tool_coordinator, "loop_guard", None)
+        if loop_guard is None:
             return
-        signature = json.dumps(
-            {"tool": blocked.get("tool_name"), "args": blocked.get("tool_input", {})},
-            ensure_ascii=False,
-            sort_keys=True,
-            default=str,
-        )
-        if state.last_loop_block_signature == signature:
-            raise CustomAgentTerminalError(
-                f"工具循环已终止: {blocked.get('tool_name')} 使用相同参数重复请求"
+        reminders = loop_guard.drain_pending_reminders()
+        for body in reminders:
+            self.writer.add_user_message(f"【系统提醒】{body}")
+        if reminders:
+            logger.info(
+                "loop_guard_reminders_injected",
+                session_id=state.session_id,
+                count=len(reminders),
             )
-        state.last_loop_block_signature = signature
 
     async def _complete_response(
         self,
         state: RunState,
         planner_result: PlannerResult,
         answer: str,
+        *,
+        structured_result: bool = False,
     ) -> AsyncGenerator[Dict[str, Any], None]:
         late_steering_applied = False
         async for event in self._apply_steering_inputs(state, completion_boundary=True):
@@ -2159,17 +2195,13 @@ class AgentRuntime:
             answer = "本次回答未能生成有效内容（上游模型返回空响应），请重新提问或稍后重试。"
         completion_action = dict(planner_result.action or {"type": "PLAIN_TEXT_REPLY"})
         completion_action["type"] = "PLAIN_TEXT_REPLY"
-        completion_action["answer"] = answer
-        self.writer.add_iteration(
-            planner_result.thought,
-            completion_action,
-            {"success": True, "summary": "任务完成"},
-        )
         async for event in self.finalizer.complete(
             state,
             answer,
             planner_result=planner_result,
             thought=planner_result.thought,
+            completion_action=completion_action,
+            structured_result=structured_result,
         ):
             yield event
 

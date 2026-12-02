@@ -12,6 +12,14 @@ const CATALOG_FIELDS = Object.freeze([
   'read_only_on_web'
 ])
 
+const ADMIN_ROLE_CODE = 'SUYUAN_ADMIN'
+
+export function isAdminUser(user = {}) {
+  return user?.isAdmin === true
+    || user?.admin === true
+    || (Array.isArray(user?.roleCodes) && user.roleCodes.includes(ADMIN_ROLE_CODE))
+}
+
 export function preserveCatalogFields(existing = {}, incoming = {}) {
   const merged = { ...existing, ...incoming }
   for (const key of CATALOG_FIELDS) {
@@ -33,4 +41,23 @@ export function historyRowLabels(session = {}, isAdmin = false) {
     owner,
     readOnly: session.read_only_on_web === true
   }
+}
+
+export function sessionOwnerName(session = {}) {
+  return String(
+    session.owner_display_name
+    || session.owner_username
+    || session.owner_user_id
+    || ''
+  ).trim()
+}
+
+export function sidebarOwnerBadge(
+  session = {},
+  currentUserId = '',
+  { includeCurrentUser = false } = {}
+) {
+  const ownerId = String(session.owner_user_id || '').trim()
+  if (!includeCurrentUser && currentUserId && ownerId === String(currentUserId).trim()) return ''
+  return sessionOwnerName(session)
 }

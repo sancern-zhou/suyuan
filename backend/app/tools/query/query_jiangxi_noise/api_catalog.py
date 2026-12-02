@@ -284,6 +284,7 @@ API_CATALOG: dict[str, dict[str, Any]] = {
         "keywords": ["考核", "报告", "研判", "城市"],
         "route": "assessment_report",
         "returns": "考核报告数据",
+        "note": "平台 2026-11 口径调整：超标事件不再按平台限值二次过滤（设备判定超标即全部纳入），限值仅用于计算展示超标差值；与历史数据对比时注意口径变化",
         "params": {
             "CityCode": {"type": "string", "required": True, "desc": "城市编码"},
             "TimePoint": {"type": "datetime", "required": True, "desc": "周期内任一时间点"},
@@ -558,7 +559,189 @@ API_CATALOG: dict[str, dict[str, Any]] = {
         },
         "example": {"TimePoint": ["2026-07-01 00:00:00", "2026-07-31 00:00:00"], "AreaType": 2},
     },
+    # —— 城市级报表（2026-11 平台新增） ——
+    "city_compliance_forecast": {
+        "summary": "城市达标率预测：按[预测开始日,结束日]窗口统计各市及全省分功能区昼夜达标率（年初累计口径展望）",
+        "keywords": ["预测", "达标率", "展望", "全年", "城市", "功能区"],
+        "route": "city_compliance_forecast",
+        "returns": "各城市行+全省行，每行含 total/zone1/zone2/zone3/zone4a 的昼/夜达标率",
+        "note": "统计窗口=[预测开始日期, 结束日期]；非模型预测，窗口内无数据的日期不参与（未来日期无数据即空）；仅统计 1/2/3/4a 类功能区站点",
+        "params": {
+            "CityCodes": {"type": "string_list", "required": True, "desc": "城市编码列表"},
+            "ForecastStartDate": {
+                "type": "datetime",
+                "required": True,
+                "desc": "预测开始日期（统计窗口起点）",
+            },
+            "EndDate": {
+                "type": "datetime",
+                "required": True,
+                "desc": "时间范围结束日期（统计窗口终点）",
+            },
+            "StartDate": {
+                "type": "datetime",
+                "required": False,
+                "desc": "时间范围起始日期（仅校验用，不能晚于预测开始日期）",
+            },
+            "DataType": _DATA_TYPE,
+        },
+        "example": {
+            "CityCodes": ["360100", "360200"],
+            "ForecastStartDate": "2026-11-01 00:00:00",
+            "EndDate": "2026-12-31 00:00:00",
+            "DataType": 1,
+        },
+    },
+    "city_noise_quality_report": {
+        "summary": "城市功能区报表：按月统计各市分功能区昼/夜达标率与站点数（含同比）",
+        "keywords": ["功能区", "报表", "月报", "达标率", "城市", "声环境质量"],
+        "route": "city_noise_quality_report",
+        "returns": "各城市行（total/zone1~zone4a 的站点数与昼/夜达标率）+全省汇总与同比行",
+        "params": {
+            "Month": {
+                "type": "datetime",
+                "required": True,
+                "desc": "目标月份内任一日期（按所在自然月统计）",
+            },
+            "CityCodes": {"type": "string_list", "required": True, "desc": "城市编码列表"},
+            "DataType": _DATA_TYPE,
+        },
+        "example": {"Month": "2026-11-15 00:00:00", "CityCodes": ["360100"], "DataType": 1},
+    },
+    "city_night_compliance_report": {
+        "summary": "夜间功能区报表：各市夜间达标率对比年度目标值与差值，分功能区拆分",
+        "keywords": ["夜间", "达标率", "目标", "考核", "差值", "报表"],
+        "route": "city_night_compliance_report",
+        "returns": "各城市行（站点数/目标夜间达标率/实际夜间达标率/目标差值/各功能区夜间达标率）+全省行+同比变化行（百分点）",
+        "note": "起止日期不可跨年（起始默认所在年 1 月 1 日）；年度目标值来自平台夜间达标目标配置",
+        "params": {
+            "EndDate": {"type": "datetime", "required": True, "desc": "结束日期"},
+            "StartDate": {
+                "type": "datetime",
+                "required": False,
+                "desc": "开始日期；留空=所在年 1 月 1 日，不可跨年",
+            },
+            "CityCodes": {"type": "string_list", "required": True, "desc": "城市编码列表"},
+            "DataType": _DATA_TYPE,
+        },
+        "example": {
+            "EndDate": "2026-11-30 00:00:00",
+            "CityCodes": ["360100", "360200"],
+            "DataType": 1,
+        },
+    },
     # —— 运维域查询 ——
+    "city_network_rate": {
+        "summary": "城市联网率统计：各市站点应传/实传条数、联网率、去年同期与同比变化",
+        "keywords": ["联网率", "联网", "在线率", "数据质量", "应传", "实传"],
+        "route": "city_network_rate",
+        "returns": "各市联网率行（站点数/应传/实传/联网率/去年同期联网率/同比变化）+全省行",
+        "note": "按小时数据口径统计；返回全部城市（无需分页）",
+        "params": {
+            "TimePoint": {
+                "type": "datetime_list",
+                "required": True,
+                "desc": "统计范围 [开始日期, 结束日期]（必须恰好两个）",
+            },
+        },
+        "example": {"TimePoint": ["2026-11-01 00:00:00", "2026-11-30 00:00:00"]},
+    },
+    "station_dynamic_trend": {
+        "summary": "子站实时趋势：多站点近 10/30 分钟分钟值或 1/6 小时小时值噪声曲线",
+        "keywords": ["实时", "趋势", "曲线", "分钟值", "动态", "最新"],
+        "route": "station_dynamic_trend",
+        "returns": "按时间升序的噪声值点列表（站点/时间/值/标记）",
+        "params": {
+            "StationCodes": {
+                "type": "string_list",
+                "required": True,
+                "desc": "站点编码列表（须为角色可用站点）",
+            },
+            "TimeInterval": {
+                "type": "int",
+                "required": False,
+                "default": 10,
+                "enum": {"10分钟": 10, "30分钟": 30, "1小时": 60, "6小时": 360},
+                "desc": "查询回看范围：10/30 分钟查分钟值，1/6 小时查小时值",
+            },
+            "DataType": _DATA_TYPE,
+        },
+        "example": {"StationCodes": ["1737A"], "TimeInterval": 30},
+    },
+    "station_dynamic_detail": {
+        "summary": "子站实时详情（单站）：在线状态、当前噪声与近 20 分钟统计、近 60 秒秒值曲线",
+        "keywords": ["实时", "详情", "单站", "秒级", "当前噪声"],
+        "route": "station_dynamic_detail",
+        "returns": "单站详情（在线状态/当前噪声/最近数据时间/均值最大最小值/秒值点列）",
+        "params": {
+            "stationCode": {"type": "string", "required": True, "desc": "站点编码"},
+        },
+        "example": {"stationCode": "1737A"},
+    },
+    "station_dynamic_online": {
+        "summary": "子站在线状态总览：全部站点在线/离线计数与逐站当前噪声",
+        "keywords": ["在线", "离线", "联网", "状态", "总览"],
+        "route": "station_dynamic_online",
+        "returns": "在线状态汇总（总数/在线/离线）+逐站列表（当前噪声/最近数据时间；75 分钟内有数据判在线）",
+        "params": {},
+        "example": {},
+    },
+    "station_dynamic_alarms": {
+        "summary": "子站最近告警：站点告警列表（默认最近 24 小时，按触发时间倒序）",
+        "keywords": ["告警", "报警", "最新", "实时"],
+        "route": "station_dynamic_alarms",
+        "returns": "告警列表（类型/子类/描述/预警状态/触发时间/最后检出时间）",
+        "params": {
+            "StationCodes": {
+                "type": "string_list",
+                "required": False,
+                "desc": "站点编码列表；留空=全部角色可用站点",
+            },
+            "StartTime": {
+                "type": "datetime",
+                "required": False,
+                "desc": "开始时间；留空=结束时间前 24 小时",
+            },
+            "EndTime": {"type": "datetime", "required": False, "desc": "结束时间；留空=当前"},
+            "MaxResultCount": {
+                "type": "int",
+                "required": False,
+                "default": 20,
+                "desc": "最多返回条数",
+            },
+        },
+        "example": {"MaxResultCount": 20},
+    },
+    "city_audit_calendar": {
+        "summary": "城市审核进度日历：各市逐日审核待办分布（缺失/待审核/待初审/待终审）",
+        "keywords": ["审核", "进度", "日历", "待审核", "初审", "终审", "缺测"],
+        "route": "city_audit_calendar",
+        "returns": "按城市（可逐日）的审核进度行（站点数/应审/缺失/待审核/待初审/待终审）",
+        "note": "不传时间默认查当天；TimeType=any_range 时按城市聚合整个时间范围",
+        "params": {
+            "TimePoint": {
+                "type": "datetime_list",
+                "required": False,
+                "desc": "日期范围 [开始, 结束]（闭区间，最多两个）；留空=当天",
+            },
+            "TimeType": {
+                "type": "int",
+                "required": False,
+                "enum": {
+                    "hour": 1,
+                    "day": 2,
+                    "week": 3,
+                    "month": 4,
+                    "quarter": 5,
+                    "half_year": 6,
+                    "year": 7,
+                    "any_range": 8,
+                },
+                "desc": "报表类型；any_range=按城市聚合整个范围，其余按日输出",
+            },
+        },
+        "example": {"TimePoint": ["2026-11-01 00:00:00", "2026-11-30 00:00:00"], "TimeType": 8},
+    },
     "substation_blank_records": {
         "summary": "子站空白(缺测)记录分页：数据缺失时段清单",
         "keywords": ["子站", "空白", "缺测", "记录", "运维"],

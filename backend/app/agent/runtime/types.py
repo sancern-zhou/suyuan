@@ -87,6 +87,9 @@ class RunState:
     deferred_tool_names: frozenset = field(default_factory=frozenset)
     discovered_tools: set[str] = field(default_factory=set)
     last_tool_turn_housekeeping_only: bool = False
+    # 上一轮工具调用签名集合（tool + 规范化 args）。纯重复轮（签名集合与上一轮
+    # 完全相同）即便全部成功也不计进展，供无进展熔断兜住"重复成功调用"型空转。
+    last_round_tool_signatures: Optional[frozenset] = None
     last_loop_block_signature: Optional[str] = None
     last_missing_tool_signature: Optional[str] = None
     fixed_workflow_progress: Dict[str, Any] = field(default_factory=dict)

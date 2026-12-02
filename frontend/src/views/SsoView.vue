@@ -17,7 +17,6 @@ import { useRoute, useRouter } from 'vue-router'
 
 import { useAuthStore } from '@/auth/authStore.js'
 import { safeRedirect } from '@/auth/routerGuard.js'
-import { goToLogin } from '@/auth/platformLogin.js'
 import { exchangeSsoTicket, normalizeSsoExchange } from '@/auth/sso.js'
 
 const auth = useAuthStore()
@@ -26,7 +25,7 @@ const router = useRouter()
 const failed = ref('')
 
 function goLogin() {
-  goToLogin(router, { path: '/login', query: { redirect: safeRedirect(route.query.redirect) } })
+  void router.replace({ path: '/login', query: { redirect: safeRedirect(route.query.redirect) } })
 }
 
 onMounted(async () => {
