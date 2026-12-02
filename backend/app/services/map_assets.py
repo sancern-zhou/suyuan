@@ -13,7 +13,7 @@
 - ``normalize_map_series_data``：把 map 系列 ``[name, value]`` 数组/字典数据
   转换为 ECharts map 系列要求的 ``{name, value}`` 结构；
 - ``canonicalize_map_series_data``：把数据项名称对齐到 GeoJSON 要素名（支持区县
-  短名如“禹州”->“禹州市”、带父级前缀如“许昌市魏都区”->“魏都区”）；
+  短名与全名互配（如“甲” -> “甲市”）、带父级前缀的名称（如“某市甲区” -> “甲区”）；
 - ``attach_map_assets``：chart-spec 快照序列化前内嵌 ``mapAssets``（map 名 -> GeoJSON），
   供离线端（App 内置 WebView）直接注册地图。
 """
@@ -111,7 +111,7 @@ _ADMIN_SUFFIXES = (
 
 
 def _district_key(value: Any) -> str:
-    """行政区名归一化：去空白与尾部行政级别后缀（禹州市/禹州 -> 禹州）。"""
+    """行政区名归一化：去空白与尾部行政级别后缀（甲市/甲 -> 甲）。"""
     text = str(value or "").strip().replace(" ", "").replace("　", "")
     if not text:
         return ""
@@ -379,7 +379,7 @@ def _canonical_name(
     key = _district_key(text)
     if key in by_key:
         return by_key[key]
-    # 数据可能带父级前缀（如“许昌市魏都区”），取被包含的最长要素名。
+    # 数据可能带父级前缀（如“某市甲区”），取被包含的最长要素名。
     contained = [name for name in feature_names if name in text]
     if contained:
         return max(contained, key=len)

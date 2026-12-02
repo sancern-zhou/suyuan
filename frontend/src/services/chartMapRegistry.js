@@ -30,7 +30,7 @@ const ADMIN_SUFFIXES = [
   '自治县', '自治旗', '市辖区', '地区', '盟', '省', '市', '县', '区', '旗',
 ]
 
-// 行政区名归一化：去空白与尾部行政级别后缀（禹州市/禹州 -> 禹州）。
+// 行政区名归一化：去空白与尾部行政级别后缀（甲市/甲 -> 甲）。
 export function districtKey(value) {
   const text = String(value ?? '').trim().replace(/[ 　]/g, '')
   if (!text) return ''
