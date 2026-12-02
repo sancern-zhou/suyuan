@@ -171,6 +171,19 @@ backend:
     - key: xuchang_districts
       aliases: [xuchang, xuchang_districts, xuchang_district, 许昌, 许昌市, 许昌区县, 许昌市区县]
       path: backend/app/tools/visualization/create_business_chart/assets/xuchang_district_boundaries.geojson
+      # 3 个功能区无行政边界：按站点坐标叠加散点（与静态区县地图同口径），不伪造边界。
+      points:
+        东城区:
+          - [113.845149, 34.023483]
+          - [113.916100, 34.022300]
+          - [113.855260, 34.044667]
+          - [113.907350, 33.966720]
+          - [113.922025, 34.059214]
+        开发区:
+          - [113.798000, 33.998009]
+          - [113.782300, 33.983330]
+        示范区:
+          - [113.854800, 34.085700]
   tools:
     - get_gems_image
     - get_sentinel5p_image
