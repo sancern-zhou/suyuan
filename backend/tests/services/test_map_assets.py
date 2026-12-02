@@ -17,9 +17,9 @@ def _district_fc() -> dict:
     return {
         "type": "FeatureCollection",
         "features": [
-            {"type": "Feature", "properties": {"name": "魏都区", "adcode": 411002}, "geometry": {"type": "Polygon", "coordinates": []}},
-            {"type": "Feature", "properties": {"name": "禹州市", "adcode": 411081}, "geometry": {"type": "Polygon", "coordinates": []}},
-            {"type": "Feature", "properties": {"name": "襄城县", "adcode": 411025}, "geometry": {"type": "Polygon", "coordinates": []}},
+            {"type": "Feature", "properties": {"name": "甲区", "adcode": 990002}, "geometry": {"type": "Polygon", "coordinates": []}},
+            {"type": "Feature", "properties": {"name": "乙市", "adcode": 990081}, "geometry": {"type": "Polygon", "coordinates": []}},
+            {"type": "Feature", "properties": {"name": "丙县", "adcode": 990025}, "geometry": {"type": "Polygon", "coordinates": []}},
         ],
     }
 
@@ -142,33 +142,33 @@ def test_canonicalize_map_series_data_aligns_district_short_names():
         "series": [
             {
                 "type": "map",
-                "map": "许昌市",
+                "map": "示例市",
                 "data": [
-                    {"name": "禹州", "value": 1},
-                    {"name": "许昌市魏都区", "value": 2},
-                    {"name": "示范区", "value": 3},
+                    {"name": "乙", "value": 1},
+                    {"name": "某市甲区", "value": 2},
+                    {"name": "功能区丁", "value": 3},
                 ],
             }
         ]
     }
-    canonicalize_map_series_data(option, _district_fc(), map_name="许昌市")
+    canonicalize_map_series_data(option, _district_fc(), map_name="示例市")
     assert [item["name"] for item in option["series"][0]["data"]] == [
-        "禹州市",
-        "魏都区",
-        "示范区",
+        "乙市",
+        "甲区",
+        "功能区丁",
     ]
 
 
 def test_canonicalize_map_series_data_keeps_non_target_maps_untouched():
     option = {
         "series": [
-            {"type": "map", "map": "许昌市", "data": [{"name": "禹州", "value": 1}]},
-            {"type": "map", "map": "河南省", "data": [{"name": "禹州", "value": 2}]},
+            {"type": "map", "map": "示例市", "data": [{"name": "乙", "value": 1}]},
+            {"type": "map", "map": "示例省", "data": [{"name": "乙", "value": 2}]},
         ]
     }
-    canonicalize_map_series_data(option, _district_fc(), map_name="许昌市")
-    assert option["series"][0]["data"][0]["name"] == "禹州市"
-    assert option["series"][1]["data"][0]["name"] == "禹州"
+    canonicalize_map_series_data(option, _district_fc(), map_name="示例市")
+    assert option["series"][0]["data"][0]["name"] == "乙市"
+    assert option["series"][1]["data"][0]["name"] == "乙"
 
 
 def test_configured_boundary_asset_resolves_by_alias_and_feature_name(monkeypatch, tmp_path):
@@ -176,12 +176,12 @@ def test_configured_boundary_asset_resolves_by_alias_and_feature_name(monkeypatc
 
     path = tmp_path / "districts.geojson"
     path.write_text(json.dumps(_district_fc(), ensure_ascii=False), encoding="utf-8")
-    asset = map_assets._BoundaryAsset("xuchang_districts", ("xuchang", "许昌市"), path)
+    asset = map_assets._BoundaryAsset("sample_districts", ("sample", "示例市"), path)
     monkeypatch.setattr(map_assets, "_configured_boundary_assets", lambda: (asset,))
     map_assets._configured_alias_map.cache_clear()
     map_assets._load_boundary_asset.cache_clear()
     try:
-        for name in ("许昌市", "许昌", "xuchang", "Xuchang", "禹州市"):
+        for name in ("示例市", "示例", "sample", "Sample", "乙市"):
             boundaries = map_assets.boundaries_for_region(name)
             assert boundaries is not None, name
             assert len(boundaries["features"]) == 3
