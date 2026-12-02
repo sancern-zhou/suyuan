@@ -9,7 +9,7 @@ import pytest
 from app.fetchers.xuchang_town_high_value_alert import XuchangTownHighValueAlertFetcher
 from app.scenarios.xuchang_town_high_value.config import HighValueConfig
 from app.scenarios.xuchang_town_high_value.detector import detect_high_value_groups
-from app.scenarios.xuchang_town_high_value.message import render_message
+from app.scenarios.xuchang_town_high_value.message import message_evidence, render_message
 from app.scenarios.xuchang_town_high_value.state import AlertStateStore
 
 HOUR = datetime(2026, 11, 24, 14)
@@ -429,6 +429,55 @@ def test_structured_county_and_station_type_reach_detector_and_llm():
     assert evidence["stations"][0]["county_name"] == "鄢陵县"
 
 
+def test_regional_background_records_higher_neighbour_county():
+    rows = persistent_rows(high_pm25=[90])
+    for row in rows:
+        row["PM10"] = 40
+    for index in range(8):
+        rows.append({
+            "Tsno": f"xc-{index}", "StationName": f"襄城站{index}",
+            "CollectionTime": HOUR, "PM25": 115, "PM10": 40,
+            "CountyName": "襄城县",
+        })
+    _, groups = detect_high_value_groups(rows)
+    group = groups[0]
+    assert group["pollutant"] == "PM2.5"
+    regional = group["regional"]
+    assert regional["station_count"] == 19
+    assert regional["max_value"] == 115.0
+    assert regional["max_county_name"] == "襄城县"
+    item = group["stations"][0]
+    assert item["is_regional_max"] is False
+    assert item["regional_max_value"] == 115.0
+    assert item["regional_median"] is not None
+    assert message_evidence(group, {})["regional"]["max_value"] == 115.0
+
+
+def test_regional_background_ignores_equipment_extreme_station():
+    rows = persistent_rows(high_pm25=[90])
+    for row in rows:
+        row["PM10"] = 40
+    for index, value in enumerate([20, 22, 24, 26, 28, 30, 32, 34]):
+        rows.append({
+            "Tsno": f"xc-{index}", "StationName": f"襄城站{index}",
+            "CollectionTime": HOUR, "PM25": value, "PM10": 40,
+            "CountyName": "襄城县",
+        })
+    rows.append({
+        "Tsno": "xc-bad", "StationName": "襄城异常站",
+        "CollectionTime": HOUR, "PM25": 960, "PM10": 40,
+        "CountyName": "襄城县",
+    })
+    _, groups = detect_high_value_groups(rows)
+    alerts = [item for group in groups for item in group["alerts"]]
+    assert any(
+        item["equipment_reason"] == "moderate_or_worse_extreme_outlier"
+        for item in alerts
+    )
+    assert groups[0]["regional"]["max_value"] == 90.0
+    assert groups[0]["regional"]["max_county_name"] == "鄢陵县"
+
+
 def test_light_pollution_extreme_level_gap_is_not_equipment_anomaly():
     rows = regional_rows([111])
     _, groups = detect_high_value_groups(persistent_regional_rows(rows))
@@ -507,6 +556,7 @@ async def test_llm_receives_structured_evidence_and_organizes_text():
     message = await render_message(groups[0], {}, llm=llm)
     assert message.startswith("【乡镇高值提醒】")
     assert '"stations"' in llm.request and '"weather"' in llm.request
+    assert '"regional"' in llm.request
     assert '"value": 90.0' in llm.request and '"baseline"' in llm.request
 
 

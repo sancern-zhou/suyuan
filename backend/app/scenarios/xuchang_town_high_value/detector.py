@@ -79,6 +79,145 @@ def _time(row: dict[str, Any]) -> datetime | None:
         return None
 
 
+def _measure_candidates(
+    county_candidates: dict[str, list[dict[str, Any]]],
+    *, pollutant: str, config: HighValueConfig,
+) -> dict[str, list[dict[str, Any]]]:
+    """按区县内其他站中位数计算相对指标与设备异常标记；有效站不足的区县不判定。"""
+    measured: dict[str, list[dict[str, Any]]] = {}
+    for county, peers in county_candidates.items():
+        if len(peers) < config.minimum_peer_stations + 1:
+            continue
+        relative_threshold = (
+            config.sparse_peer_relative_difference
+            if len(peers) < config.sparse_peer_threshold
+            else config.min_relative_difference
+        )
+        for candidate in peers:
+            value = candidate["value"]
+            peer_values = [item["value"] for item in peers if item is not candidate]
+            baseline = median(peer_values)
+            absolute = value - baseline
+            relative = absolute / baseline if baseline > 0 else (math.inf if absolute > 0 else 0.0)
+            level = pollution_level(pollutant, value)
+            peer_level = pollution_level(pollutant, baseline)
+            level_difference = level - peer_level
+            deviations = [abs(peer - baseline) for peer in peer_values]
+            mad = median(deviations)
+            modified_z = 0.6745 * (value - baseline) / mad if mad > 0 else None
+            equipment_reason = None
+            # 轻度污染仍可能是用户关注的孤立高值，不因相对等级差或 z 值误删。
+            # 中度及以上且与周边至少相差 2 级，同时仍须是极端空间离群。
+            if (
+                level >= 3
+                and level_difference >= config.equipment_level_difference
+                and modified_z is not None
+                and modified_z >= config.equipment_modified_z
+            ):
+                equipment_reason = "moderate_or_worse_extreme_outlier"
+            measured.setdefault(county, []).append({
+                "row": candidate["row"],
+                "value": value,
+                "baseline": baseline,
+                "absolute_difference": absolute,
+                "relative_difference": relative,
+                "relative_threshold": relative_threshold,
+                "level": level,
+                "peer_level": peer_level,
+                "level_difference": level_difference,
+                "modified_z": modified_z,
+                "peer_count": len(peer_values),
+                "equipment_reason": equipment_reason,
+            })
+    return measured
+
+
+def _regional_background(
+    county_candidates: dict[str, list[dict[str, Any]]],
+    measured: dict[str, list[dict[str, Any]]],
+) -> dict[str, Any] | None:
+    """同小时同因子全市有效站背景，排除设备异常站，供高值提醒交代区域态势。
+
+    告警判定仍是区县内相对离群；区域背景仅作“周边是否整体更高”的上下文，
+    避免把区域传输叠加误读成本站全市最高，也避免单个坏点主导背景值。
+    """
+    equipment_ids = {
+        _station_id(item["row"])
+        for peers in measured.values()
+        for item in peers
+        if item["equipment_reason"] is not None
+    }
+    valid = [
+        (item["value"], item)
+        for peers in county_candidates.values()
+        for item in peers
+        if _station_id(item["row"]) not in equipment_ids
+    ]
+    if not valid:
+        return None
+    values = [value for value, _ in valid]
+    max_value = max(values)
+    max_item = next(item for value, item in valid if value == max_value)
+    return {
+        "station_count": len(values),
+        "median": median(values),
+        "max_value": max_value,
+        "max_station_name": _station_name(max_item["row"]),
+        "max_county_name": _county(max_item["row"]) or None,
+    }
+
+
+def _county_alerts(
+    items: list[dict[str, Any]],
+    *, rows: list[dict[str, Any]], column: str, hour: datetime,
+    minimum_concentration: float, config: HighValueConfig,
+    regional: dict[str, Any] | None,
+) -> list[dict[str, Any]]:
+    alerts: list[dict[str, Any]] = []
+    regional_median = (regional or {}).get("median")
+    regional_max = (regional or {}).get("max_value")
+    for item in items:
+        row = item["row"]
+        if item["equipment_reason"] is None and (
+            item["value"] < minimum_concentration
+            or item["level"] < 2
+            or item["level_difference"] < config.min_level_difference
+            or item["absolute_difference"] < config.min_absolute_difference
+            or item["relative_difference"] < item["relative_threshold"]
+            or not _is_persistent(
+                rows, station_id=_station_id(row), column=column,
+                hour=hour, hours=config.consecutive_hours, minimum=minimum_concentration,
+            )
+        ):
+            continue
+        alerts.append({
+            "station_id": _station_id(row),
+            "station_name": _station_name(row),
+            "county_name": _county(row) or None,
+            "station_type": str(row.get("StationType") or row.get("station_type") or "").strip() or None,
+            "value": item["value"],
+            "baseline": item["baseline"],
+            "absolute_difference": item["absolute_difference"],
+            "relative_difference": item["relative_difference"],
+            "relative_threshold": item["relative_threshold"],
+            "minimum_concentration": minimum_concentration,
+            "consecutive_hours": config.consecutive_hours,
+            "level": item["level"],
+            "level_name": LEVEL_NAMES[item["level"]],
+            "peer_level": item["peer_level"],
+            "peer_level_name": LEVEL_NAMES[item["peer_level"]],
+            "level_difference": item["level_difference"],
+            "modified_z": item["modified_z"],
+            "peer_count": item["peer_count"],
+            "equipment_suspected": item["equipment_reason"] is not None,
+            "equipment_reason": item["equipment_reason"],
+            "regional_median": regional_median,
+            "regional_max_value": regional_max,
+            "is_regional_max": regional_max is not None and item["value"] >= regional_max,
+        })
+    return alerts
+
+
 def detect_high_value_groups(
     rows: list[dict[str, Any]],
     *,
@@ -94,6 +233,8 @@ def detect_high_value_groups(
     modified z 仅作设备异常证据；设备异常保留中度及以上、与周边至少相差 2 个污染等级
     且 modified z 极高的极端离群，单小时即可识别，不受连续高值条件限制。
     大范围候选中若只有一站达到轻度及以上，该站优先单独提醒。
+    每组附带同小时同因子全市区域背景（中位数与最高站，排除设备异常站），
+    仅用于交代周边态势，不改变区县内相对离群的判定口径。
     """
     config = config or HighValueConfig()
     valid_hours = [value for row in rows if (value := _time(row)) is not None]
@@ -111,87 +252,29 @@ def detect_high_value_groups(
                 if county in CENTRAL_URBAN_COUNTIES:
                     county = CENTRAL_URBAN_BASELINE
                 county_candidates.setdefault(county, []).append({"row": row, "value": value})
-        alerts: list[dict[str, Any]] = []
         minimum_concentration = _minimum_concentration(pollutant, config)
-        for peers in county_candidates.values():
-            if len(peers) < config.minimum_peer_stations + 1:
-                continue
-            relative_threshold = (
-                config.sparse_peer_relative_difference
-                if len(peers) < config.sparse_peer_threshold
-                else config.min_relative_difference
+        measured = _measure_candidates(county_candidates, pollutant=pollutant, config=config)
+        regional = _regional_background(county_candidates, measured)
+        for items in measured.values():
+            alerts = _county_alerts(
+                items, rows=rows, column=column, hour=latest,
+                minimum_concentration=minimum_concentration, config=config, regional=regional,
             )
-            for candidate in peers:
-                value = candidate["value"]
-                peer_values = [item["value"] for item in peers if item is not candidate]
-                baseline = median(peer_values)
-                absolute = value - baseline
-                relative = absolute / baseline if baseline > 0 else (math.inf if absolute > 0 else 0.0)
-                level = pollution_level(pollutant, value)
-                peer_level = pollution_level(pollutant, baseline)
-                level_difference = level - peer_level
-                deviations = [abs(peer - baseline) for peer in peer_values]
-                mad = median(deviations)
-                modified_z = 0.6745 * (value - baseline) / mad if mad > 0 else None
-                equipment_reason = None
-                # 轻度污染仍可能是用户关注的孤立高值，不因相对等级差或 z 值误删。
-                # 中度及以上且与周边至少相差 2 级，同时仍须是极端空间离群。
-                if (
-                    level >= 3
-                    and level_difference >= config.equipment_level_difference
-                    and modified_z is not None
-                    and modified_z >= config.equipment_modified_z
-                ):
-                    equipment_reason = "moderate_or_worse_extreme_outlier"
-                if equipment_reason is None and (
-                    value < minimum_concentration
-                    or level < 2
-                    or level_difference < config.min_level_difference
-                    or absolute < config.min_absolute_difference
-                    or relative < relative_threshold
-                    or not _is_persistent(
-                        rows, station_id=_station_id(candidate["row"]), column=column,
-                        hour=latest, hours=config.consecutive_hours, minimum=minimum_concentration,
-                    )
-                ):
-                    continue
-                row = candidate["row"]
-                alerts.append({
-                    "station_id": _station_id(row),
-                    "station_name": _station_name(row),
-                    "county_name": _county(row) or None,
-                    "station_type": str(row.get("StationType") or row.get("station_type") or "").strip() or None,
-                    "value": value,
-                    "baseline": baseline,
-                    "absolute_difference": absolute,
-                    "relative_difference": relative,
-                    "relative_threshold": relative_threshold,
-                    "minimum_concentration": minimum_concentration,
-                    "consecutive_hours": config.consecutive_hours,
-                    "level": level,
-                    "level_name": LEVEL_NAMES[level],
-                    "peer_level": peer_level,
-                    "peer_level_name": LEVEL_NAMES[peer_level],
-                    "level_difference": level_difference,
-                    "modified_z": modified_z,
-                    "peer_count": len(peer_values),
-                    "equipment_suspected": equipment_reason is not None,
-                    "equipment_reason": equipment_reason,
-                })
-        if not alerts:
-            continue
-        alerts.sort(key=lambda item: (item["station_id"], item["station_name"]))
-        deliverable = [item for item in alerts if not item["equipment_suspected"]]
-        polluted = [item for item in deliverable if item["level"] >= 2]
-        if len(deliverable) > config.max_alert_stations and len(polluted) == 1:
-            deliverable = polluted
-        groups.append({
-            "group_id": f"{latest:%Y%m%d%H}-{pollutant}",
-            "pollutant": pollutant,
-            "hour": latest,
-            "alerts": alerts,
-            "stations": deliverable,
-            "delivery_mode": "aggregate",
-            "out_of_scope": len(deliverable) > config.max_alert_stations,
-        })
+            if not alerts:
+                continue
+            alerts.sort(key=lambda item: (item["station_id"], item["station_name"]))
+            deliverable = [item for item in alerts if not item["equipment_suspected"]]
+            polluted = [item for item in deliverable if item["level"] >= 2]
+            if len(deliverable) > config.max_alert_stations and len(polluted) == 1:
+                deliverable = polluted
+            groups.append({
+                "group_id": f"{latest:%Y%m%d%H}-{pollutant}",
+                "pollutant": pollutant,
+                "hour": latest,
+                "regional": regional,
+                "alerts": alerts,
+                "stations": deliverable,
+                "delivery_mode": "aggregate",
+                "out_of_scope": len(deliverable) > config.max_alert_stations,
+            })
     return latest, groups
