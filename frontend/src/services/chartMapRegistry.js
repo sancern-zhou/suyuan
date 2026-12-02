@@ -1,0 +1,290 @@
+// 共享 ECharts 地图渲染支持：为 chart-spec 解析地图 GeoJSON 并把系列数据
+// 规范为 ECharts map 系列要求的 {name, value} 结构。
+//
+// 数据来源优先级：
+// 1. chart-spec 快照内嵌的 `mapAssets`（发布时由后端注入省级边界，App 离线可用）；
+// 2. 共享资产接口 `/api/map-assets?region=<名称>`（全国/单省，历史快照兜底，仅 Web）。
+//
+// 本模块不导入 echarts，依赖经 createChartMapRegistrar 注入，便于单测。
+
+export const MAP_ASSET_ENDPOINT = '/api/map-assets'
+
+const NATIONAL_KEYS = new Set([
+  '', 'china', 'zhongguo', '中国', '全国', 'all', 'national', 'country',
+])
+
+export function normalizeMapKey(value) {
+  return String(value ?? '').trim().toLowerCase().replace(/\s+/g, '')
+}
+
+export function normalizeRegionName(value) {
+  return String(value ?? '').trim().replace(/(特别行政区|维吾尔自治区|壮族自治区|回族自治区|自治区|省|市)$/u, '')
+}
+
+function normalizeCityKey(value) {
+  return String(value ?? '').trim().replace(/(自治州|地区|盟|市)$/u, '')
+}
+
+function isMapSeries(series) {
+  return Boolean(series && typeof series === 'object'
+    && (series.type === 'map' || (!series.type && series.map)))
+}
+
+function seriesList(layer) {
+  if (!layer || typeof layer !== 'object') return []
+  const series = layer.series
+  if (Array.isArray(series)) return series
+  if (series && typeof series === 'object') return [series]
+  return []
+}
+
+function geoList(layer) {
+  if (!layer || typeof layer !== 'object') return []
+  const geo = layer.geo
+  if (Array.isArray(geo)) return geo
+  if (geo && typeof geo === 'object') return [geo]
+  return []
+}
+
+// 收集 option（含 timeline options/baseOption 与 geo 组件）引用的全部地图名。
+export function collectMapNames(option) {
+  const names = []
+  const seen = new Set()
+  const walk = layer => {
+    if (!layer || typeof layer !== 'object') return
+    for (const series of seriesList(layer)) {
+      if (isMapSeries(series) && series.map) {
+        const name = String(series.map)
+        if (!seen.has(name)) {
+          seen.add(name)
+          names.push(name)
+        }
+      }
+    }
+    for (const geo of geoList(layer)) {
+      if (geo && geo.map) {
+        const name = String(geo.map)
+        if (!seen.has(name)) {
+          seen.add(name)
+          names.push(name)
+        }
+      }
+    }
+    if (layer.baseOption) walk(layer.baseOption)
+    if (Array.isArray(layer.options)) layer.options.forEach(walk)
+  }
+  walk(option)
+  return names
+}
+
+// ECharts map 系列只认数据项的 name 字段；[name, value] 数组与
+// {城市: 值} 字典都不会命中区域。timeline 层 series 按 base 序号对齐。
+function normalizeSeriesData(series) {
+  const data = series.data
+  if (Array.isArray(data)) {
+    let changed = false
+    const converted = data.map(item => {
+      if (Array.isArray(item) && item.length && typeof item[0] === 'string') {
+        changed = true
+        return { name: item[0], value: item.length > 1 ? item[1] : null }
+      }
+      return item
+    })
+    if (changed) series.data = converted
+  } else if (data && typeof data === 'object') {
+    series.data = Object.entries(data).map(([name, value]) => ({ name, value }))
+  }
+}
+
+export function normalizeMapSeriesData(option) {
+  if (!option || typeof option !== 'object') return option
+  const baseSeries = seriesList(option)
+  const mapFlags = baseSeries.map(isMapSeries)
+  baseSeries.forEach(series => {
+    if (isMapSeries(series)) normalizeSeriesData(series)
+  })
+  if (Array.isArray(option.options)) {
+    option.options.forEach(layer => {
+      seriesList(layer).forEach((series, index) => {
+        if (isMapSeries(series) || mapFlags[index]) normalizeSeriesData(series)
+      })
+    })
+  }
+  return option
+}
+
+// 收集指定地图系列的全部城市名（含 timeline 各帧），用于视野自适应。
+export function collectMapCityNames(option, mapName) {
+  const target = String(mapName)
+  const names = new Set()
+  const matches = series => isMapSeries(series)
+    && (!series.map || String(series.map) === target)
+  const addFrom = series => {
+    const data = Array.isArray(series?.data) ? series.data : []
+    data.forEach(item => {
+      const name = item && typeof item === 'object' && !Array.isArray(item)
+        ? item.name
+        : Array.isArray(item) ? item[0] : null
+      if (typeof name === 'string' && name) names.add(name)
+    })
+  }
+  const baseSeries = seriesList(option)
+  baseSeries.forEach(series => {
+    if (matches(series)) addFrom(series)
+  })
+  if (Array.isArray(option.options)) {
+    option.options.forEach(layer => {
+      seriesList(layer).forEach((series, index) => {
+        if (matches(series) || (baseSeries[index] && matches(baseSeries[index]))) addFrom(series)
+      })
+    })
+  }
+  return [...names]
+}
+
+function eachCoordinate(geometry, visit) {
+  const walk = value => {
+    if (!Array.isArray(value)) return
+    if (typeof value[0] === 'number' && typeof value[1] === 'number') {
+      visit(value)
+      return
+    }
+    value.forEach(walk)
+  }
+  walk(geometry?.coordinates)
+}
+
+// 由城市名匹配要素计算 [左上, 右下] 地理包围盒（ECharts boundingCoords 口径）。
+export function computeGeoBounds(geojson, cityNames) {
+  if (!geojson || geojson.type !== 'FeatureCollection'
+    || !Array.isArray(cityNames) || !cityNames.length) return null
+  const wanted = new Set(cityNames.map(normalizeCityKey))
+  let minLng = Infinity
+  let maxLng = -Infinity
+  let minLat = Infinity
+  let maxLat = -Infinity
+  let matched = 0
+  for (const feature of geojson.features || []) {
+    const name = feature?.properties?.name
+    if (typeof name !== 'string' || !wanted.has(normalizeCityKey(name))) continue
+    matched += 1
+    eachCoordinate(feature.geometry, ([lng, lat]) => {
+      if (!Number.isFinite(lng) || !Number.isFinite(lat)) return
+      minLng = Math.min(minLng, lng)
+      maxLng = Math.max(maxLng, lng)
+      minLat = Math.min(minLat, lat)
+      maxLat = Math.max(maxLat, lat)
+    })
+  }
+  if (!matched || !Number.isFinite(minLng)) return null
+  return [[minLng, maxLat], [maxLng, minLat]]
+}
+
+// 把包围盒写到该地图的 map 系列与 geo 组件上；已设置 center/zoom/boundingCoords 的不覆盖。
+export function applyMapBounds(option, mapName, bounds) {
+  if (!option || !bounds) return option
+  const target = String(mapName)
+  const apply = entry => {
+    if (!entry || typeof entry !== 'object') return
+    if (entry.boundingCoords || entry.center != null || entry.zoom != null) return
+    entry.boundingCoords = bounds
+  }
+  const baseSeries = seriesList(option)
+  baseSeries.forEach(series => {
+    if (isMapSeries(series) && String(series.map) === target) apply(series)
+  })
+  geoList(option).forEach(geo => {
+    if (geo && String(geo.map) === target) apply(geo)
+  })
+  if (Array.isArray(option.options)) {
+    option.options.forEach(layer => {
+      seriesList(layer).forEach((series, index) => {
+        const base = baseSeries[index]
+        const hit = (isMapSeries(series) && (!series.map || String(series.map) === target))
+          || (base && isMapSeries(base) && String(base.map) === target)
+        if (hit) apply(series)
+      })
+    })
+  }
+  return option
+}
+
+export function lookupMapAsset(mapAssets, name) {
+  if (!mapAssets || typeof mapAssets !== 'object') return null
+  const direct = mapAssets[name]
+  if (direct) return direct
+  const key = normalizeMapKey(name)
+  for (const [assetName, geojson] of Object.entries(mapAssets)) {
+    if (normalizeMapKey(assetName) === key) return geojson
+  }
+  return null
+}
+
+// 按名称解析并注册地图：先查省级接口，未知名回落全国边界；
+// 同名并发请求共享一次抓取，失败后允许重试。
+export function createChartMapRegistrar({ fetchImpl, hasMap, registerMap, endpoint = MAP_ASSET_ENDPOINT }) {
+  const geoCache = new Map()
+  const pending = new Map()
+
+  const register = (name, geojson) => {
+    if (!geojson || geojson.type !== 'FeatureCollection') {
+      throw new Error(`invalid map geojson for ${name}`)
+    }
+    registerMap(name, geojson)
+    geoCache.set(normalizeMapKey(name), geojson)
+    return geojson
+  }
+
+  const ensure = name => {
+    const key = normalizeMapKey(name)
+    if (geoCache.has(key)) return Promise.resolve(geoCache.get(key))
+    if (pending.has(key)) return pending.get(key)
+    const task = (async () => {
+      let response = await fetchImpl(`${endpoint}?region=${encodeURIComponent(name)}`)
+      if (response.status === 404) response = await fetchImpl(endpoint)
+      if (!response.ok) throw new Error(`map asset request failed: HTTP ${response.status}`)
+      const geojson = await response.json()
+      return register(name, geojson)
+    })()
+    pending.set(key, task)
+    const cleanup = () => pending.delete(key)
+    task.then(cleanup, cleanup)
+    return task
+  }
+
+  const lookup = name => geoCache.get(normalizeMapKey(name)) || null
+
+  return { ensure, register, lookup }
+}
+
+// 渲染前准备：注册全部地图（优先快照内嵌 mapAssets）并按数据城市自适应视野。
+// 任一地图解析失败不阻断其余渲染（ECharts 自身会对未注册地图告警）。
+export async function prepareChartMapOption(option, { mapAssets, registrar } = {}) {
+  if (!option || typeof option !== 'object') return option
+  const names = collectMapNames(option)
+  if (!names.length) return option
+  normalizeMapSeriesData(option)
+  for (const name of names) {
+    let geojson = null
+    const inline = lookupMapAsset(mapAssets, name)
+    if (inline) {
+      try {
+        geojson = registrar?.register ? registrar.register(name, inline) : inline
+      } catch {
+        geojson = null
+      }
+    }
+    if (!geojson && registrar?.ensure) {
+      try {
+        geojson = await registrar.ensure(name)
+      } catch {
+        geojson = null
+      }
+    }
+    if (geojson) {
+      const bounds = computeGeoBounds(geojson, collectMapCityNames(option, name))
+      if (bounds) applyMapBounds(option, name, bounds)
+    }
+  }
+  return option
+}
