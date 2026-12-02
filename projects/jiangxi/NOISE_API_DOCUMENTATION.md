@@ -15,8 +15,11 @@
 
 平台访问要求：
 
-- Token 端点：`GET /api/noiseproduct/AirCityBaseCommon/GetExternalApiToken`
-- Token 参数：`UserName`、`SecretKey`
+- 内网部署实际使用本地认证服务 OAuth2 password 授权换取令牌：
+  `POST /api/auth/oauth/token`（`client_id`/`client_secret` 固定为 `NOISE`，
+  `grant_type=password`，`username`/`password` 用 SM4-CBC 加密后 Base64 提交）。
+- 外网备用 Token 端点：`GET /api/noiseproduct/AirCityBaseCommon/GetExternalApiToken`
+  （参数 `UserName`、`SecretKey`，内网常不可达）。
 - 数据请求头：`Authorization: Bearer <token>`
 - 必需请求头：`syscode: NOISE`
 - 时间格式：`YYYY-MM-DD HH:MM:SS`

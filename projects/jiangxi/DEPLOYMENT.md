@@ -98,9 +98,17 @@ python scripts/probe_jiangxi_noise_apis.py --env-file .env --timeout 20
 ```
 
 令牌获取顺序与运行时客户端一致：`JIANGXI_NOISE_AUTH_TOKEN`（静态 Web token）→
-`JIANGXI_NOISE_AUTH_BASE_URL` + `JIANGXI_NOISE_AUTH_USERNAME`（本地认证服务
-`/api/auth/token/get`）→ `GetExternalApiToken`（外网换取，江西内网常不可达）。
+`JIANGXI_NOISE_AUTH_BASE_URL` + `JIANGXI_NOISE_AUTH_USERNAME` +
+`JIANGXI_NOISE_AUTH_PASSWORD`（本地认证服务 OAuth2 password 授权
+`/api/auth/oauth/token`）→ `GetExternalApiToken`（外网换取，江西内网常不可达）。
 仅配本地认证服务即可运行，无需 `JIANGXI_NOISE_USERNAME`/`SECRET_KEY`。
+
+> 2026-11 认证服务升级说明：旧版 `platform-authentication` 提供的便捷端点
+> `GET /api/auth/token/get?secretName=<用户名>` 仅按用户名签发 JWT、不校验密码，
+> 已在升级中移除（请求返回 404）。现改用标准 `/api/auth/oauth/token`：
+> `client_id`/`client_secret` 取认证库 `sys_business_system` 中 `system_code`/
+> `app_secret` 为 `NOISE` 的记录，`grant_type=password`，`username`/`password`
+> 使用 SM4-CBC（密钥 `GJwsXX_BzW=gJWJW`，PKCS7）加密后 Base64 提交。
 
 判定口径：`200`/`400`/`500` 视为已发版；平台用 `403 + msg` 承载业务校验失败
 （如"请选择统计期次"、"流程设计不存在"）也算已发版；无业务消息的 `401/403`

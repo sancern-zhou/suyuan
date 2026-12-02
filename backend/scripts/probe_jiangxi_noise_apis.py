@@ -33,7 +33,10 @@ if str(BACKEND_DIR) not in sys.path:
 
 import httpx  # noqa: E402
 
-from app.external_apis.jiangxi_noise_api_client import JiangxiNoiseDataClient  # noqa: E402
+from app.external_apis.jiangxi_noise_api_client import (  # noqa: E402
+    JiangxiNoiseDataClient,
+    _sm4_encrypt_base64,
+)
 
 
 def _load_catalog() -> dict[str, Any]:
@@ -130,14 +133,22 @@ async def fetch_token(client: httpx.AsyncClient, env: dict[str, str]) -> str:
         return static_token
     auth_base_url = (env.get("JIANGXI_NOISE_AUTH_BASE_URL") or "").strip().rstrip("/")
     auth_username = (env.get("JIANGXI_NOISE_AUTH_USERNAME") or "").strip()
+    auth_password = (env.get("JIANGXI_NOISE_AUTH_PASSWORD") or "").strip()
     if auth_base_url and auth_username:
-        response = await client.get(
+        response = await client.post(
             f"{auth_base_url}{JiangxiNoiseDataClient.LOCAL_TOKEN_ENDPOINT}",
-            params={"secretName": auth_username},
+            data={
+                "client_id": JiangxiNoiseDataClient.AUTH_CLIENT_ID,
+                "client_secret": JiangxiNoiseDataClient.AUTH_CLIENT_SECRET,
+                "grant_type": JiangxiNoiseDataClient.AUTH_GRANT_TYPE,
+                "username": _sm4_encrypt_base64(auth_username),
+                "password": _sm4_encrypt_base64(auth_password),
+            },
             headers={"syscode": "NOISE"},
         )
         payload = response.json()
-        token = payload.get("result") if payload.get("success") else None
+        result = payload.get("result") if payload.get("success") else None
+        token = result.get("accessToken") if isinstance(result, dict) else None
         if not isinstance(token, str) or not token.strip():
             raise RuntimeError(f"本地认证换取失败：{payload}")
         return token.strip()

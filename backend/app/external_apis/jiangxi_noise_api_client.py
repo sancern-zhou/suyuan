@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import os
 import time
 from collections.abc import Iterable
@@ -11,8 +12,29 @@ from zoneinfo import ZoneInfo
 
 import httpx
 import structlog
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 logger = structlog.get_logger()
+
+# 江西噪声平台本地认证服务（platform-authentication）oauth/token 的
+# password 授权模式要求用户名和密码使用 SM4-CBC 加密后以 Base64 提交。
+# 密钥与 IV 取自 platform-authentication 的 SM4Utils.SECRET_KEY。
+_JIANGXI_AUTH_SM4_KEY = b"GJwsXX_BzW=gJWJW"
+_JIANGXI_AUTH_SM4_BLOCK_SIZE = 16
+
+
+def _sm4_encrypt_base64(plaintext: str) -> str:
+    """按江西认证服务口径做 SM4-CBC/PKCS7 加密并返回 Base64 字符串。"""
+    data = plaintext.encode("utf-8")
+    padding = _JIANGXI_AUTH_SM4_BLOCK_SIZE - len(data) % _JIANGXI_AUTH_SM4_BLOCK_SIZE
+    data += bytes([padding]) * padding
+    cipher = Cipher(
+        algorithms.SM4(_JIANGXI_AUTH_SM4_KEY),
+        modes.CBC(_JIANGXI_AUTH_SM4_KEY),
+    )
+    encryptor = cipher.encryptor()
+    encrypted = encryptor.update(data) + encryptor.finalize()
+    return base64.b64encode(encrypted).decode("ascii")
 
 SHANGHAI_TZ = ZoneInfo("Asia/Shanghai")
 
@@ -76,12 +98,20 @@ class JiangxiNoiseDataClient:
 
     TOKEN_ENDPOINT = "/api/noiseproduct/AirCityBaseCommon/GetExternalApiToken"
 
-    # 本地认证服务令牌端点：江西噪声平台为本地内网部署，GetExternalApiToken
-    # 会转发到不可达的外网链路，因此直连本地认证服务换取令牌。
-    LOCAL_TOKEN_ENDPOINT = "/api/auth/token/get"
+    # 本地认证服务令牌端点（OAuth2 password 授权模式）：江西噪声平台为本地内网
+    # 部署，GetExternalApiToken 会转发到不可达的外网链路，因此直连本地认证服务
+    # 换取 Bearer 令牌。旧版认证服务提供的便捷端点 /api/auth/token/get 已在
+    # 2026-11 升级中移除，改用标准 oauth/token 端点。
+    LOCAL_TOKEN_ENDPOINT = "/api/auth/oauth/token"
 
-    # 本地令牌缓存有效期（秒）。认证服务对同一 secretName 返回稳定令牌，
-    # 过期后数据接口返回 401，客户端会自动重新换取。
+    # OAuth 客户端凭据对应认证库 sys_business_system 中 system_code/app_secret
+    # 为 NOISE 的记录（环境噪声在线监测数据联网及综合管理平台）。
+    AUTH_CLIENT_ID = "NOISE"
+    AUTH_CLIENT_SECRET = "NOISE"
+    AUTH_GRANT_TYPE = "password"
+
+    # 本地令牌缓存有效期（秒）。认证服务返回的令牌有效期约 3600 秒，
+    # 这里提前于过期时间刷新，避免数据接口返回 401。
     TOKEN_CACHE_SECONDS = 1800.0
 
     API_ENDPOINTS = {
@@ -475,12 +505,14 @@ class JiangxiNoiseDataClient:
         auth_token: str = "",
         auth_base_url: str = "",
         auth_username: str | None = None,
+        auth_password: str | None = None,
     ) -> None:
         base_url = base_url.strip().rstrip("/")
         username = username.strip()
         secret_key = secret_key.strip()
         auth_base_url = auth_base_url.strip().rstrip("/")
         auth_username = (auth_username or "").strip() if auth_username is not None else ""
+        auth_password = (auth_password or "").strip() if auth_password is not None else ""
         if not base_url:
             raise JiangxiNoiseClientError(
                 "configuration_error",
@@ -490,6 +522,11 @@ class JiangxiNoiseDataClient:
             raise JiangxiNoiseClientError(
                 "configuration_error",
                 "缺少环境变量 JIANGXI_NOISE_AUTH_USERNAME",
+            )
+        if auth_base_url and auth_username and not auth_password:
+            raise JiangxiNoiseClientError(
+                "configuration_error",
+                "缺少环境变量 JIANGXI_NOISE_AUTH_PASSWORD",
             )
         if not (auth_base_url and auth_username):
             if not username:
@@ -520,6 +557,7 @@ class JiangxiNoiseDataClient:
         self._token: str | None = self._auth_token or None
         self.auth_base_url = auth_base_url
         self.auth_username = auth_username
+        self.auth_password = auth_password
         self._token_issued_at: float = 0.0
 
     @property
@@ -536,6 +574,7 @@ class JiangxiNoiseDataClient:
         auth_token = os.getenv("JIANGXI_NOISE_AUTH_TOKEN", "")
         auth_base_url = os.getenv("JIANGXI_NOISE_AUTH_BASE_URL", "")
         auth_username = os.getenv("JIANGXI_NOISE_AUTH_USERNAME", "")
+        auth_password = os.getenv("JIANGXI_NOISE_AUTH_PASSWORD", "")
         timeout_value = os.getenv("JIANGXI_NOISE_TIMEOUT_SECONDS", "30")
         try:
             timeout = float(timeout_value)
@@ -552,6 +591,7 @@ class JiangxiNoiseDataClient:
             auth_token=auth_token,
             auth_base_url=auth_base_url,
             auth_username=auth_username or None,
+            auth_password=auth_password or None,
         )
 
     def _create_http_client(self) -> httpx.AsyncClient:
@@ -623,12 +663,18 @@ class JiangxiNoiseDataClient:
         logger.info("jiangxi_noise_authenticated")
 
     async def _authenticate_local(self, client: httpx.AsyncClient) -> None:
-        """直连本地认证服务换取 Bearer 令牌，不经过外网链路。"""
+        """直连本地认证服务（OAuth2 password 授权）换取 Bearer 令牌。"""
         try:
-            response = await client.get(
+            response = await client.post(
                 f"{self.auth_base_url}{self.LOCAL_TOKEN_ENDPOINT}",
                 headers={"syscode": "NOISE"},
-                params={"secretName": self.auth_username},
+                data={
+                    "client_id": self.AUTH_CLIENT_ID,
+                    "client_secret": self.AUTH_CLIENT_SECRET,
+                    "grant_type": self.AUTH_GRANT_TYPE,
+                    "username": _sm4_encrypt_base64(self.auth_username),
+                    "password": _sm4_encrypt_base64(self.auth_password),
+                },
             )
         except httpx.TimeoutException as exc:
             raise JiangxiNoiseClientError(
@@ -648,11 +694,13 @@ class JiangxiNoiseDataClient:
             )
 
         payload = self._decode_json(response)
-        token = payload.get("result") if payload.get("success") else None
+        result = payload.get("result") if payload.get("success") else None
+        token = result.get("accessToken") if isinstance(result, dict) else None
         if not isinstance(token, str) or not token.strip():
+            detail = payload.get("msg") if isinstance(payload.get("msg"), str) else ""
             raise JiangxiNoiseClientError(
                 "authentication_failed",
-                "江西噪声平台本地认证失败",
+                f"江西噪声平台本地认证失败{('：' + detail) if detail else ''}",
             )
         self._token = token.strip()
         self._token_issued_at = time.monotonic()
