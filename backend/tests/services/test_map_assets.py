@@ -176,7 +176,12 @@ def test_configured_boundary_asset_resolves_by_alias_and_feature_name(monkeypatc
 
     path = tmp_path / "districts.geojson"
     path.write_text(json.dumps(_district_fc(), ensure_ascii=False), encoding="utf-8")
-    asset = map_assets._BoundaryAsset("sample_districts", ("sample", "示例市"), path)
+    asset = map_assets._BoundaryAsset(
+        "sample_districts",
+        ("sample", "示例市"),
+        path,
+        {"功能区丁": [[113.1, 34.1], [113.2, 34.2]]},
+    )
     monkeypatch.setattr(map_assets, "_configured_boundary_assets", lambda: (asset,))
     map_assets._configured_alias_map.cache_clear()
     map_assets._load_boundary_asset.cache_clear()
@@ -185,6 +190,9 @@ def test_configured_boundary_asset_resolves_by_alias_and_feature_name(monkeypatc
             boundaries = map_assets.boundaries_for_region(name)
             assert boundaries is not None, name
             assert len(boundaries["features"]) == 3
+        assert map_assets.boundaries_for_region("示例市")["pointRegions"] == {
+            "功能区丁": [[113.1, 34.1], [113.2, 34.2]]
+        }
     finally:
         map_assets._configured_alias_map.cache_clear()
         map_assets._load_boundary_asset.cache_clear()

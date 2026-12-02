@@ -147,6 +147,9 @@ class MapBoundaryAsset(StrictModel):
     key: str
     aliases: list[str] = Field(default_factory=list)
     path: str
+    # 无行政边界的功能区点位：名称 -> [[lon, lat], ...]（如许昌东城区/开发区/示范区）。
+    # 前端在这些坐标上叠加按值着色的散点，不伪造边界。
+    points: dict[str, list[list[float]]] = Field(default_factory=dict)
 
     @field_validator("key")
     @classmethod
@@ -157,6 +160,27 @@ class MapBoundaryAsset(StrictModel):
     @classmethod
     def validate_aliases(cls, value: list[str]) -> list[str]:
         return unique([str(alias).strip() for alias in value if str(alias).strip()])
+
+    @field_validator("points")
+    @classmethod
+    def validate_points(cls, value: dict[str, list[list[float]]]) -> dict[str, list[list[float]]]:
+        normalized: dict[str, list[list[float]]] = {}
+        for raw_name, raw_points in value.items():
+            name = str(raw_name).strip()
+            if not name:
+                raise ValueError("point region name must not be empty")
+            if not isinstance(raw_points, list) or not raw_points:
+                raise ValueError(f"point region {name!r} requires at least one coordinate")
+            points: list[list[float]] = []
+            for raw_point in raw_points:
+                if not isinstance(raw_point, (list, tuple)) or len(raw_point) != 2:
+                    raise ValueError(f"point region {name!r} coordinates must be [lon, lat]")
+                lon, lat = float(raw_point[0]), float(raw_point[1])
+                if not (-180 <= lon <= 180 and -90 <= lat <= 90):
+                    raise ValueError(f"point region {name!r} coordinate out of range: {raw_point}")
+                points.append([lon, lat])
+            normalized[name] = points
+        return normalized
 
     @field_validator("path")
     @classmethod
