@@ -18,6 +18,31 @@ def _hour_key(value: Any) -> str:
 
 CAPTURE_LAYERS = ["national", "townships", "shengkong", "office"]
 
+# 高德 JSAPI 2.0 的能力检测在 headless Linux 下会把地图降级为 2D 栅格渲染（pitch 失效、
+# 小数 zoom 被吸附到整级导致市界裁边），2.5D 截图必须绕过两道检测：
+# 1) 平台白名单：Linux 被归为 "other"，除非 window.forceWebGL = true 否则一律 2D；
+# 2) 软件渲染器黑名单：UNMASKED_RENDERER 含 "SwiftShader" 直接判定不支持 WebGL。
+# 截图环境为 Chromium + SwiftShader 软件 WebGL（实测可正常渲染 3D），这里把渲染器
+# 字符串掩盖为常见独显，并显式强制 WebGL。
+CAPTURE_WEBGL_ENV = """
+(() => {
+  window.forceWebGL = true;
+  const FAKE_RENDERER = 'ANGLE (Intel, Intel(R) UHD Graphics 630 Direct3D11 vs_5_0 ps_5_0, D3D11)';
+  const patch = (proto) => {
+    if (!proto || proto.__spoofed) return;
+    proto.__spoofed = true;
+    const orig = proto.getParameter;
+    proto.getParameter = function (p) {
+      if (p === 0x9246 || p === this.RENDERER) return FAKE_RENDERER;
+      if (p === 0x9245 || p === this.VENDOR) return 'Google Inc. (Intel)';
+      return orig.call(this, p);
+    };
+  };
+  patch(window.WebGLRenderingContext && WebGLRenderingContext.prototype);
+  patch(window.WebGL2RenderingContext && WebGL2RenderingContext.prototype);
+})();
+"""
+
 
 def capture_township_hour_map(
     hour: datetime,
@@ -58,14 +83,22 @@ def capture_township_hour_map(
     )
     output.parent.mkdir(parents=True, exist_ok=True)
     with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(headless=True, args=["--no-sandbox"])
+        browser = playwright.chromium.launch(
+            headless=True,
+            # 2.5D 视角需要 WebGL：headless 下依赖 SwiftShader 软件渲染。
+            # 新版 Chromium（≥137）要求显式允许软件 WebGL 才不降级 2D，
+            # 旧版本会忽略该参数。
+            args=["--no-sandbox", "--enable-unsafe-swiftshader"],
+        )
         try:
             context = browser.new_context(
                 # 画布尺寸与 StationMapPanel 的 CAPTURE_CANVAS 保持一致：
-                # 平面视角按市界精确取景（像素级留白），市界占约九成画面且完整不裁边
+                # 2.5D 视角按市界投影实测取景（像素级留白），市界完整不裁边
                 viewport={"width": 1600, "height": 1200}, device_scale_factor=1
             )
             page = context.new_page()
+            # 须在页面脚本执行前注入：高德能力检测在 JSAPI 主脚本加载时一次性完成
+            page.add_init_script(CAPTURE_WEBGL_ENV)
             page.set_default_timeout(90_000)
             page.goto(url, wait_until="domcontentloaded", timeout=90_000)
             page.wait_for_function(
@@ -75,6 +108,10 @@ def capture_township_hour_map(
             state = page.evaluate("() => window.__XUCHANG_BIGSCREEN_CAPTURE__")
             if state.get("page") != "bigscreen" or state.get("townshipGranularity") != "hour":
                 raise RuntimeError("dashboard capture state mismatch")
+            # 前端取景失败（如 WebGL 不可用降级 2D）时显式失败，不能把
+            # 降级/未取景的平面图推给用户
+            if state.get("captureError"):
+                raise RuntimeError(f"dashboard capture view failed: {state['captureError']}")
             if state.get("metric") != metric or state.get("layers") != CAPTURE_LAYERS:
                 raise RuntimeError("dashboard capture layer mismatch")
             if not state.get("townshipCount"):

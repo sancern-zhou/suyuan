@@ -23,8 +23,15 @@ def test_alert_capture_uses_all_station_layers():
     screenshot = (FRONTEND.parent / "backend/app/scenarios/xuchang_town_high_value/screenshot.py").read_text()
     assert 'CAPTURE_LAYERS = ["national", "townships", "shengkong", "office"]' in screenshot
     assert '"layers": ",".join(CAPTURE_LAYERS)' in screenshot
-    # 画布尺寸与前端 CAPTURE_CANVAS 一致，平面取景后市界完整不裁边
+    # 画布尺寸与前端 CAPTURE_CANVAS 一致，2.5D 取景后市界完整不裁边
     assert '{"width": 1600, "height": 1200}' in screenshot
+    # headless 浏览器需软件 WebGL 支撑 2.5D 视角；高德在 Linux/软件渲染器下
+    # 会降级 2D，须经 init script 强制 WebGL 并掩盖渲染器字符串，且须在页面脚本前注入
+    assert "--enable-unsafe-swiftshader" in screenshot
+    assert "window.forceWebGL = true" in screenshot
+    assert "page.add_init_script(CAPTURE_WEBGL_ENV)" in screenshot
+    # 前端取景失败（WebGL 降级 2D）时截图脚本显式报错，不发降级平面图
+    assert "captureError" in screenshot
 
 
 def test_map_renders_district_borders_and_light_blue_city_fill():
@@ -34,20 +41,28 @@ def test_map_renders_district_borders_and_light_blue_city_fill():
     assert "strokeColor: '#a5dce4', strokeWeight: 1.4" in panel
 
 
-def test_capture_frames_city_boundary_flat_without_tilt():
-    """截图平面视角按市界取景：许昌东西扁平，倾斜构图站点分布不均、两侧空白多。"""
+def test_capture_frames_city_boundary_in_2_5d_view():
+    """推送截图要求 2.5D 视角且市界完整不裁边。"""
     panel = (FRONTEND / "src/components/xuchang/bigscreen/StationMapPanel.vue").read_text()
     assert "fitCaptureBounds()" in panel
-    # 取景须按 Web Mercator 自行解算连续 zoom：setBounds 会吸附整级 zoom，
-    # 取景框溢出画布会裁掉遮罩层边缘
+    # 2.5D 透视投影非线性，无法解析解算 zoom：以市界边界点实际投影为准
+    # 二分搜索取景 zoom，再把投影包围盒移中，二者交替迭代至收敛
     assert "setZoomAndCenter" in panel and "Math.log2" in panel
+    assert "projectedBoundaryBox" in panel and "boundaryInsideFrame" in panel
+    assert "searchZoom()" in panel and "recenter()" in panel
     assert "CAPTURE_CANVAS" in panel and "CAPTURE_PAD" in panel
+    # setPitch 须立即生效：动画过渡会被紧随的 setZoomAndCenter 打断而静默失效
+    assert "map.setPitch(CAPTURE_PITCH, true)" in panel
     # 截图标题带数据时刻
     assert "captureTimeLabel" in panel
     # 取景须等市界加载完成，且 ready 在取景后才发出（截图页以 ready 判定可截图）
     assert "await boundaryLoaded" in panel
     assert "captureFramed" in panel
-    # 2.5D 仅保留为交互切换按钮，capture 模式不自动触发
+    # 取景后等卫星瓦片重载完成，不发空白底图
+    assert "waitForMapTilesSettled" in panel
+    # WebGL 降级 2D（setPitch 不存在）时经 captureError 显式失败，不发平面图
+    assert "emitCaptureError" in panel
+    # 2.5D 切换按钮仅保留为交互控件，capture 模式不显示
     assert 'v-if="pitchAvailable && !capture"' in panel
     capture_block = panel.split("if (props.capture) {")[1].split("await nextTick()")[0]
     assert "fitCaptureBounds()" in capture_block

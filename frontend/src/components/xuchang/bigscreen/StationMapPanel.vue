@@ -363,7 +363,7 @@ const toggleViewMode = () => {
 // 1) 以平面留白公式的 zoom 为上界（横向约束更紧），二分搜索"市界所有边界
 //    点投影后完整落在画布留白框内"的最大 zoom，市界完整不裁边；
 // 2) 再把投影包围盒平移到留白框中心（顶部留白给标题、底部留白给图层控件）；
-//    透视投影下平移会轻微改变投影，每次移中后复查，包不住则降 zoom 重试。
+//    平移会改变透视分布，故与 1) 交替迭代数轮后收敛，市界尽量铺满留白框。
 // 不用 map.setBounds：它会把 zoom 吸附到整级，取景框可能溢出画布，边缘被裁。
 // 画布尺寸须与 screenshot.py 的 viewport（1600×1200）保持一致。
 const CAPTURE_CANVAS = { width: 1600, height: 1200 }
@@ -401,8 +401,10 @@ const boundaryInsideFrame = box => (
 
 const fitCaptureBounds = () => {
   if (!map || !boundaryBounds || !boundaryPoints.length) return
-  if (typeof map.setRotation === 'function') map.setRotation(0)
-  map.setPitch(CAPTURE_PITCH)
+  // immediately=true 立即生效：不传时 setPitch 走动画过渡，会被紧随其后的
+  // setZoomAndCenter 打断而静默失效（pitch 退回 0，截图仍是平面视角）
+  if (typeof map.setRotation === 'function') map.setRotation(0, true)
+  map.setPitch(CAPTURE_PITCH, true)
   const sw = boundaryBounds.getSouthWest()
   const ne = boundaryBounds.getNorthEast()
   const lngSpan = ne.getLng() - sw.getLng()
@@ -413,32 +415,40 @@ const fitCaptureBounds = () => {
     Math.log2(((CAPTURE_CANVAS.width - CAPTURE_PAD.x * 2) * 360) / (lngSpan * 256)),
     Math.log2(((CAPTURE_CANVAS.height - CAPTURE_PAD.top - CAPTURE_PAD.bottom) * 2 * Math.PI) / (mercSpan * 256))
   )
-  const center = [(sw.getLng() + ne.getLng()) / 2, (sw.getLat() + ne.getLat()) / 2]
-  let low = 6
-  let high = flatZoom + 0.5
-  for (let step = 0; step < 18; step += 1) {
-    const zoom = (low + high) / 2
-    map.setZoomAndCenter(zoom, center, true)
-    if (boundaryInsideFrame(projectedBoundaryBox())) low = zoom
-    else high = zoom
+  const frameCenterY = (CAPTURE_PAD.top + CAPTURE_CANVAS.height - CAPTURE_PAD.bottom) / 2
+  let center = [(sw.getLng() + ne.getLng()) / 2, (sw.getLat() + ne.getLat()) / 2]
+  let zoom = 6
+  // 在当前 center 下二分搜索"市界所有边界点投影落在留白框内"的最大 zoom
+  const searchZoom = () => {
+    let low = 6
+    let high = flatZoom + 0.5
+    for (let step = 0; step < 18; step += 1) {
+      const mid = (low + high) / 2
+      map.setZoomAndCenter(mid, center, true)
+      if (boundaryInsideFrame(projectedBoundaryBox())) low = mid
+      else high = mid
+    }
+    return low
   }
-  // 居中平移：把市界投影包围盒移到留白框中心，复查不通过则降 zoom 重来
-  let zoom = low
-  for (let step = 0; step < 15; step += 1) {
+  // 把市界投影包围盒平移到留白框中心（顶部留白给标题、底部给图层控件）
+  const recenter = () => {
     map.setZoomAndCenter(zoom, center, true)
     const box = projectedBoundaryBox()
-    if (!boundaryInsideFrame(box)) {
-      zoom -= 0.15
-      continue
-    }
-    const frameCenterY = (CAPTURE_PAD.top + CAPTURE_CANVAS.height - CAPTURE_PAD.bottom) / 2
-    map.setCenter(map.containerToLngLat([
+    const moved = map.containerToLngLat([
       (box.minX + box.maxX) / 2,
       CAPTURE_CANVAS.height / 2 - frameCenterY + (box.minY + box.maxY) / 2
-    ]))
-    if (boundaryInsideFrame(projectedBoundaryBox())) return
-    zoom -= 0.15
+    ])
+    center = [moved.getLng ? moved.getLng() : moved.lng, moved.getLat ? moved.getLat() : moved.lat]
   }
+  // 居中与取景交替迭代：透视投影下平移 center 会改变投影分布（近处放大、
+  // 远处压缩），每轮居中后以新 center 重新二分搜索最大可行 zoom，市界尽量
+  // 铺满留白框；最后一轮搜索后直接应用，保证最终画面在当前 center 下包住市界
+  for (let round = 0; round < 3; round += 1) {
+    zoom = searchZoom()
+    recenter()
+  }
+  zoom = searchZoom()
+  map.setZoomAndCenter(zoom, center, true)
 }
 
 // 取景（zoom/pitch/center 连续变更）后高德要重载卫星瓦片；等 'complete'
