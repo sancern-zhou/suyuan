@@ -70,14 +70,23 @@ TABLE_TIME_RANGES: dict[str, str] = {
     "Station": "许昌站点目录（覆盖有限，站名可能为空）",
     "SsfbCityHour": "2026-10-09 起，河南 18 城市组逐小时（含济源）",
     "SsfbCityDay": "2026-10-03 起，河南 18 城市组逐日（含济源）",
-    "SsfbSiteHour": "2026-10-09 起，许昌县级站逐小时",
-    "SsfbSiteDay": "2026-10-08 起，许昌县级站逐日",
+    "SsfbSiteHour": "2026-10-09 起，河南县级站逐小时（全省 18 市表，非仅许昌；"
+                    "许昌仅禹州/襄城/鄢陵/长葛各 2 站入库；County 为全省短名，"
+                    "示范区/开发区/城乡一体化示范区跨市同名，按 County 过滤必须带 City 条件）",
+    "SsfbSiteDay": "2026-10-08 起，河南县级站逐日（全省 18 市表；County 跨市同名，"
+                   "按 County 过滤示范区/开发区等必须带 City 条件）",
     "SsfbCountyHour": "2026-10-10 起，河南区县逐小时（189 区县含济源+功能区，"
                        "与省平台'区县'页签同源同口径；County/City 名称直接在行内；"
                        "County 使用短名如示范区/开发区/东城区；区县过程/对比优先 "
                        "xuchang_cube_metrics 的 SsfbCountyHour，避免误读基表重复行；"
-                       "区县排名无物理表，可用窗口函数对基表现算）",
-    "SsfbCountyDay": "2026-10-09 起，河南区县逐日（次日白天陆续发布，个别区县偏晚靠回看补齐）",
+                       "区县排名无物理表，可用窗口函数对基表现算；"
+                       "全省表 County 简称跨市同名：示范区=许昌/濮阳/商丘/驻马店、"
+                       "开发区=许昌/安阳/三门峡/驻马店，另有 8 市的城乡一体化示范区"
+                       "与 5 市的高新区；按 County 过滤示范区/开发区等必须同时带 "
+                       "City='许昌市'，许昌示范区没有'城乡一体化示范区'口径）",
+    "SsfbCountyDay": "2026-10-09 起，河南区县逐日（次日白天陆续发布，个别区县偏晚靠回看补齐；"
+                     "全省 18 市表，示范区/开发区/城乡一体化示范区 County 简称跨市同名，"
+                     "按 County 过滤必须带 City 条件，许昌示范区口径=示范区）",
     "SsfbCityRanking": "2026-10-09 起（每日 06:10 对官方发布日值排序，仅 daily）",
     "CountyMonthReport": "2020-01 ~ 2026-09，许昌 10 县市区官方月报统计（剔除沙尘；"
                          "Scope=month 当月/cum 1-N月累计；重污染天 2023 起才有；"
@@ -144,6 +153,21 @@ COLUMN_CALIBER_NOTES: Dict[str, str] = {
                     "表述规范：只说'倒序排名第N位（污染第N重）'，禁止换算为"
                     "'第N好/由好到差第N名'，禁止得出'空气较好/表现最优'类结论",
 }
+
+
+# 全省同源 Ssfb 区县/站点表的跨市同名 County 简称（2026-12 实测 SsfbDimDistrict）。
+# 背景：许昌示范区 NO2 曾被 County='示范区' 的 4 市混合均值稀释约 11 μg/m³，
+# 且库里不存在"许昌市城乡一体化示范区"——该名是外地市功能区简称。
+# 按 County 过滤下列简称且 SQL 未限定 City 时直接拒绝，防止跨市混算。
+AMBIGUOUS_COUNTY_CITIES: dict[str, str] = {
+    "示范区": "许昌市、濮阳市、商丘市、驻马店市",
+    "城乡一体化示范区": "开封市、平顶山市、安阳市、鹤壁市、焦作市、漯河市、南阳市、周口市",
+    "开发区": "许昌市、安阳市、三门峡市、驻马店市",
+    "高新区": "郑州市、平顶山市、新乡市、南阳市、驻马店市",
+}
+_PROVINCE_WIDE_SSFB_TABLES = {"SsfbCountyHour", "SsfbCountyDay", "SsfbSiteHour", "SsfbSiteDay"}
+_SQL_STRING_LITERAL_RE = re.compile(r"'([^']*)'")
+_CITY_COLUMN_RE = re.compile(r"\bcity\b", re.IGNORECASE)
 
 
 def _append_caliber_notes(summary: str, columns: Any) -> str:
@@ -390,6 +414,16 @@ class ExecuteCrawlerSQLQueryTool(LLMTool):
             return {"success": False, "data": [], "summary": limit_error}
 
         referenced_tables = self.sql_validator.extract_tables(normalized_sql)
+
+        caliber_error = self._guard_county_caliber(normalized_sql, referenced_tables)
+        if caliber_error is not None:
+            logger.info(
+                "crawler_sql_ambiguous_county_rejected",
+                table=caliber_error.get("county_caliber", {}).get("table"),
+                counties=sorted(caliber_error.get("county_caliber", {}).get("ambiguous_counties", {})),
+                session_id=getattr(context, "session_id", "unknown") if context else "unknown",
+            )
+            return caliber_error
 
         window_error = await self._guard_time_window(normalized_sql, referenced_tables)
         if window_error is not None:
@@ -667,6 +701,55 @@ class ExecuteCrawlerSQLQueryTool(LLMTool):
                 "requested_start": requested_start.isoformat(),
                 "requested_end": requested_end.isoformat(),
                 "suggested_date": suggested.isoformat(),
+            },
+        }
+
+    def _guard_county_caliber(
+        self, sql: str, referenced_tables: list[str]
+    ) -> Optional[dict[str, Any]]:
+        """全省 Ssfb 表的跨市同名区县硬校验。
+
+        SsfbCounty*/SsfbSite* 覆盖河南 18 市，County 使用全省短名：示范区/开发区/
+        城乡一体化示范区/高新区被多个市共用（许昌示范区是简称"示范区"，无
+        "城乡一体化示范区"口径）。SQL 按 County 过滤这些简称但全文未引用 City
+        列时直接拒绝，要求补 City 条件（错误信息给出同名市清单，可自愈）。
+        纯静态检查，不访问数据库，无 fail-open 风险。
+        """
+        if len(referenced_tables) != 1:
+            return None
+        canonical = _canonical_crawler_table(referenced_tables[0])
+        if canonical not in _PROVINCE_WIDE_SSFB_TABLES:
+            return None
+        if _CITY_COLUMN_RE.search(sql):
+            return None
+        literals = {
+            match.group(1).strip()
+            for match in _SQL_STRING_LITERAL_RE.finditer(sql)
+        }
+        ambiguous = sorted(literals & set(AMBIGUOUS_COUNTY_CITIES))
+        if not ambiguous:
+            return None
+        owners = "；".join(
+            f"{name}={AMBIGUOUS_COUNTY_CITIES[name]}" for name in ambiguous
+        )
+        return {
+            "success": False,
+            "data": [],
+            "error_code": "ambiguous_county_missing_city",
+            "summary": (
+                "区县口径校验未通过：Ssfb* 为全省 18 市同源表，County 简称跨市同名"
+                f"（{owners}）。当前 SQL 未限定 City，直接执行会把外地同名区县与"
+                "目标市混算——真实案例：许昌示范区 NO2 被同名 4 市均值稀释约 "
+                "11 μg/m³，且许昌示范区不存在'城乡一体化示范区'口径。请在 WHERE "
+                "中补充 City 条件：单市用 City='许昌市'，跨市对比用 City IN (...) "
+                "并按 City 分组输出；做全市域排名时也请显式写出城市集合。"
+            ),
+            "county_caliber": {
+                "table": canonical,
+                "ambiguous_counties": {
+                    name: AMBIGUOUS_COUNTY_CITIES[name].split("、")
+                    for name in ambiguous
+                },
             },
         }
 
