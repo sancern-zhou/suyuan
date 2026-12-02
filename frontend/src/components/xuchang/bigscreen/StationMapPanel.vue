@@ -93,6 +93,8 @@ let AMap = null
 let map = null
 let boundaryPolygons = []
 let boundaryBounds = null
+// 市界边界点集合：2.5D 截图取景按这些点的实际投影包住市界
+let boundaryPoints = []
 const INIT_CENTER = [113.852, 34.028]
 const INIT_ZOOM = 10.5
 const markerGroups = { national: [], townships: [], shengkong: [], office: [] }
@@ -355,30 +357,103 @@ const toggleViewMode = () => {
   }
 }
 
-// 截图取景：平面视角按市界精确铺满。许昌市界东西扁平（Mercator 宽高比≈1.45），
-// 2.5D 倾斜会纵向透视压缩、放大两侧空白，截图不再使用。
-// 不用 map.setBounds：它会把 zoom 吸附到整级，取景框可能溢出画布，遮罩层边缘被裁；
-// 这里按 Web Mercator 自行解算连续 zoom，以像素级留白精确包住市界：
-// 顶部留白给标题、底部留白给图层控件、横向留少量卫星底图边缘。
+// 截图取景：2.5D 倾斜视角按市界取景（推送截图明确要求 2.5D 视角）。
+// 透视投影非线性（远处压缩、近处放大），无法像平面视角那样按 Mercator
+// 解析解算 zoom，这里以实际投影为准迭代搜索：
+// 1) 以平面留白公式的 zoom 为上界（横向约束更紧），二分搜索"市界所有边界
+//    点投影后完整落在画布留白框内"的最大 zoom，市界完整不裁边；
+// 2) 再把投影包围盒平移到留白框中心（顶部留白给标题、底部留白给图层控件）；
+//    透视投影下平移会轻微改变投影，每次移中后复查，包不住则降 zoom 重试。
+// 不用 map.setBounds：它会把 zoom 吸附到整级，取景框可能溢出画布，边缘被裁。
 // 画布尺寸须与 screenshot.py 的 viewport（1600×1200）保持一致。
 const CAPTURE_CANVAS = { width: 1600, height: 1200 }
 const CAPTURE_PAD = { top: 100, bottom: 48, x: 72 }
+const CAPTURE_PITCH = 50
+
+// AMap 1.4/2.0 的 Pixel/LngLat 返回形态不同，统一取 [x, y]
+const toPixelPair = pixel => {
+  if (Array.isArray(pixel)) return [pixel[0], pixel[1]]
+  if (typeof pixel?.getX === 'function') return [pixel.getX(), pixel.getY()]
+  return [pixel.x, pixel.y]
+}
+
+const projectedBoundaryBox = () => {
+  let minX = Infinity
+  let minY = Infinity
+  let maxX = -Infinity
+  let maxY = -Infinity
+  for (const [lng, lat] of boundaryPoints) {
+    const [x, y] = toPixelPair(map.lngLatToContainer(new AMap.LngLat(lng, lat)))
+    if (x < minX) minX = x
+    if (x > maxX) maxX = x
+    if (y < minY) minY = y
+    if (y > maxY) maxY = y
+  }
+  return { minX, minY, maxX, maxY }
+}
+
+const boundaryInsideFrame = box => (
+  box.minX >= CAPTURE_PAD.x
+  && box.maxX <= CAPTURE_CANVAS.width - CAPTURE_PAD.x
+  && box.minY >= CAPTURE_PAD.top
+  && box.maxY <= CAPTURE_CANVAS.height - CAPTURE_PAD.bottom
+)
+
 const fitCaptureBounds = () => {
-  if (!map || !boundaryBounds) return
+  if (!map || !boundaryBounds || !boundaryPoints.length) return
+  if (typeof map.setRotation === 'function') map.setRotation(0)
+  map.setPitch(CAPTURE_PITCH)
   const sw = boundaryBounds.getSouthWest()
   const ne = boundaryBounds.getNorthEast()
   const lngSpan = ne.getLng() - sw.getLng()
   const merc = lat => Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI) / 360))
   const mercSpan = merc(ne.getLat()) - merc(sw.getLat())
-  const widthZoom = Math.log2(
-    ((CAPTURE_CANVAS.width - CAPTURE_PAD.x * 2) * 360) / (lngSpan * 256)
-  )
-  const heightZoom = Math.log2(
-    ((CAPTURE_CANVAS.height - CAPTURE_PAD.top - CAPTURE_PAD.bottom) * 2 * Math.PI) / (mercSpan * 256)
+  // 平面留白 zoom 作为二分上界：透视纵向压缩只会让纵向更宽松，上界略加余量
+  const flatZoom = Math.min(
+    Math.log2(((CAPTURE_CANVAS.width - CAPTURE_PAD.x * 2) * 360) / (lngSpan * 256)),
+    Math.log2(((CAPTURE_CANVAS.height - CAPTURE_PAD.top - CAPTURE_PAD.bottom) * 2 * Math.PI) / (mercSpan * 256))
   )
   const center = [(sw.getLng() + ne.getLng()) / 2, (sw.getLat() + ne.getLat()) / 2]
-  map.setZoomAndCenter(Math.min(widthZoom, heightZoom), center, true)
+  let low = 6
+  let high = flatZoom + 0.5
+  for (let step = 0; step < 18; step += 1) {
+    const zoom = (low + high) / 2
+    map.setZoomAndCenter(zoom, center, true)
+    if (boundaryInsideFrame(projectedBoundaryBox())) low = zoom
+    else high = zoom
+  }
+  // 居中平移：把市界投影包围盒移到留白框中心，复查不通过则降 zoom 重来
+  let zoom = low
+  for (let step = 0; step < 15; step += 1) {
+    map.setZoomAndCenter(zoom, center, true)
+    const box = projectedBoundaryBox()
+    if (!boundaryInsideFrame(box)) {
+      zoom -= 0.15
+      continue
+    }
+    const frameCenterY = (CAPTURE_PAD.top + CAPTURE_CANVAS.height - CAPTURE_PAD.bottom) / 2
+    map.setCenter(map.containerToLngLat([
+      (box.minX + box.maxX) / 2,
+      CAPTURE_CANVAS.height / 2 - frameCenterY + (box.minY + box.maxY) / 2
+    ]))
+    if (boundaryInsideFrame(projectedBoundaryBox())) return
+    zoom -= 0.15
+  }
 }
+
+// 取景（zoom/pitch/center 连续变更）后高德要重载卫星瓦片；等 'complete'
+// 再发 ready，避免截图截到空白或拼接中的底图。'complete' 在 zoom 变更后
+// 偶发不触发，限时放行，不能让推送任务永远等不到。
+const waitForMapTilesSettled = () => new Promise(resolve => {
+  let settled = false
+  const finish = () => {
+    if (settled) return
+    settled = true
+    resolve()
+  }
+  map.once('complete', finish)
+  setTimeout(finish, 2500)
+})
 
 const METRIC_LABELS = Object.fromEntries(metricOptions.map(item => [item.key, item.label]))
 
@@ -527,6 +602,19 @@ const notifyReady = () => {
   }
 }
 
+// 截图取景失败上报：captureError 随 ready 事件写入 window.__XUCHANG_BIGSCREEN_CAPTURE__，
+// 截图脚本读到后以明确错误终止，而不是把降级/未取景的图推给用户
+const emitCaptureError = message => {
+  emit('ready', {
+    townshipGranularity: markerGranularity.value,
+    townshipDataTime: townshipDataTime.value,
+    townshipCount: activeStations.value.townships.length,
+    metric: displayMetric.value,
+    layers: visibleLayers.value,
+    captureError: message
+  })
+}
+
 // 许昌市及六个标准行政区边界本地打包，截图不依赖在线行政区查询。
 const geometryRings = geometry => {
   if (geometry?.type === 'Polygon') return [geometry.coordinates[0]]
@@ -568,9 +656,10 @@ const renderCityBoundary = async () => {
       strokeColor: '#3fc8d4', strokeWeight: 2.5, strokeOpacity: 0.95,
       fillColor: '#75c9f2', fillOpacity: 0.22, zIndex: 52
     })
-    // 记录市界范围，供 2.5D 视角切换时自适应视野
+    // 记录市界范围与边界点，供 2.5D 截图取景（投影实测包住市界）
     const all = cityRings.flat()
     if (!all.length) return
+    boundaryPoints = all
     boundaryBounds = new AMap.Bounds(
       [Math.min(...all.map(p => p[0])), Math.min(...all.map(p => p[1]))],
       [Math.max(...all.map(p => p[0])), Math.max(...all.map(p => p[1]))]
@@ -612,12 +701,16 @@ onMounted(async () => {
     mapReady = true
     renderMarkers()
     if (props.capture) {
-      // 平面视角按市界取景（许昌市界东西扁平，倾斜构图站点分布不均、
-      // 两侧空白多）；取景完成后才发 ready，确保 Playwright 截到的是
-      // 市界铺满后的画面。市界加载失败时保持初始视野兜底。
       await boundaryLoaded
-      fitCaptureBounds()
-      captureFramed = true
+      // 推送截图明确要求 2.5D 视角：headless 浏览器 WebGL 不可用时高德会
+      // 静默降级 2D 渲染（setPitch 不存在），此时显式失败而不是悄悄发平面图
+      if (!pitchAvailable.value) {
+        emitCaptureError('当前浏览器 WebGL 不可用，地图降级为 2D 渲染，无法生成 2.5D 视角截图')
+      } else {
+        fitCaptureBounds()
+        await waitForMapTilesSettled()
+        captureFramed = true
+      }
     }
     await nextTick()
     notifyReady()
@@ -631,6 +724,7 @@ onBeforeUnmount(() => {
   clearMarkers()
   boundaryPolygons = []
   boundaryBounds = null
+  boundaryPoints = []
   map?.destroy()
   map = null
 })
