@@ -182,6 +182,109 @@ export function canonicalizeMapSeriesNames(option, geojson, mapName) {
   return option
 }
 
+function visualMapPieces(option) {
+  const visualMap = Array.isArray(option?.visualMap) ? option.visualMap[0] : option?.visualMap
+  return Array.isArray(visualMap?.pieces) ? visualMap.pieces : []
+}
+
+function pieceColorForValue(pieces, value) {
+  const number = Number(value)
+  if (!Number.isFinite(number)) return null
+  for (const piece of pieces) {
+    if (!piece) continue
+    const lower = piece.gte != null ? number >= piece.gte
+      : piece.gt != null ? number > piece.gt
+        : piece.min != null ? number >= piece.min : true
+    const upper = piece.lte != null ? number <= piece.lte
+      : piece.lt != null ? number < piece.lt
+        : piece.max != null ? number <= piece.max : true
+    if (lower && upper) return piece.color || null
+  }
+  return null
+}
+
+// 无行政边界的功能区（geojson.pointRegions）叠加为 markPoint 散点：
+// 每个功能区一个中心标签点 + 若干站点小圆点，按 visualMap 分级着色。
+// 仅用于无边界区域，不伪造多边形。
+export function applyMapPointOverlays(option, geojson, mapName) {
+  const regions = geojson?.pointRegions
+  if (!option || typeof option !== 'object'
+    || !regions || typeof regions !== 'object') return option
+  const pointsByRegion = new Map()
+  Object.entries(regions).forEach(([name, coords]) => {
+    const points = (Array.isArray(coords) ? coords : [])
+      .filter(coord => Array.isArray(coord)
+        && Number.isFinite(Number(coord[0])) && Number.isFinite(Number(coord[1])))
+      .map(coord => [Number(coord[0]), Number(coord[1])])
+    if (points.length) pointsByRegion.set(name, points)
+  })
+  if (!pointsByRegion.size) return option
+  const pieces = visualMapPieces(option)
+  const target = String(mapName)
+  const matches = series => isMapSeries(series) && String(series.map || '') === target
+  const build = data => {
+    const entries = []
+    ;(Array.isArray(data) ? data : []).forEach(item => {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) return
+      const points = pointsByRegion.get(item.name)
+      if (!points) return
+      const value = item.value
+      const color = pieceColorForValue(pieces, value) || '#5470c6'
+      const center = [
+        points.reduce((sum, point) => sum + point[0], 0) / points.length,
+        points.reduce((sum, point) => sum + point[1], 0) / points.length,
+      ]
+      entries.push({
+        name: item.name,
+        value,
+        coord: center,
+        symbol: 'circle',
+        symbolSize: 11,
+        itemStyle: { color, borderColor: '#ffffff', borderWidth: 1 },
+        label: {
+          show: true,
+          position: 'top',
+          formatter: `${item.name} ${value}`,
+          color: '#111827',
+          fontSize: 10,
+          backgroundColor: 'rgba(255,255,255,0.75)',
+          padding: [1, 2],
+          borderRadius: 2,
+        },
+      })
+      points.forEach(coord => {
+        entries.push({
+          name: item.name,
+          value,
+          coord,
+          symbol: 'circle',
+          symbolSize: 6,
+          itemStyle: { color, borderColor: '#ffffff', borderWidth: 1 },
+          label: { show: false },
+        })
+      })
+    })
+    return entries
+  }
+  const baseSeries = seriesList(option)
+  const flags = baseSeries.map(matches)
+  if (!flags.some(Boolean)) return option
+  const baseEntries = build(baseSeries.find((series, index) => flags[index])?.data)
+  baseSeries.forEach((series, index) => {
+    if (flags[index]) series.markPoint = { data: baseEntries }
+  })
+  if (Array.isArray(option.options)) {
+    option.options.forEach(layer => {
+      seriesList(layer).forEach((series, index) => {
+        if (flags[index] || matches(series)) {
+          series.markPoint = { data: build(series.data) }
+        }
+      })
+    })
+  }
+  return option
+}
+
 // 收集指定地图系列的全部城市名（含 timeline 各帧），用于视野自适应。
 export function collectMapCityNames(option, mapName) {
   const target = String(mapName)
@@ -352,6 +455,7 @@ export async function prepareChartMapOption(option, { mapAssets, registrar } = {
     }
     if (geojson) {
       canonicalizeMapSeriesNames(option, geojson, name)
+      applyMapPointOverlays(option, geojson, name)
       const bounds = computeGeoBounds(geojson, collectMapCityNames(option, name))
       if (bounds) applyMapBounds(option, name, bounds)
     }

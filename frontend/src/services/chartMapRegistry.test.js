@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   applyMapBounds,
+  applyMapPointOverlays,
   canonicalizeMapSeriesNames,
   collectMapCityNames,
   collectMapNames,
@@ -50,6 +51,55 @@ test('districtKey strips administrative suffixes', () => {
   assert.equal(districtKey('魏都区'), '魏都')
   assert.equal(districtKey('禹州'), '禹州')
   assert.equal(districtKey(''), '')
+})
+
+test('applyMapPointOverlays adds value-colored center and station markers', () => {
+  const geo = {
+    ...districtGeo,
+    pointRegions: {
+      示范区: [[113.85, 34.08], [113.9, 34.05]],
+      开发区: [[113.79, 33.99]],
+    },
+  }
+  const option = {
+    visualMap: {
+      type: 'piecewise',
+      pieces: [
+        { min: 0, max: 50, color: '#00e400' },
+        { min: 50, max: 100, color: '#ff7e00' },
+      ],
+    },
+    series: [{
+      type: 'map',
+      map: '许昌市',
+      data: [{ name: '禹州市', value: 30 }, { name: '示范区', value: 80 }],
+    }],
+    options: [{
+      series: [{ data: [{ name: '禹州市', value: 40 }, { name: '开发区', value: 20 }] }],
+    }],
+  }
+  applyMapPointOverlays(option, geo, '许昌市')
+  const base = option.series[0].markPoint.data
+  // 示范区：中心标签点 + 2 个站点 = 3 个标记，按 80 取第二档颜色。
+  assert.equal(base.length, 3)
+  assert.deepEqual(base[0].coord, [113.875, 34.065])
+  assert.equal(base[0].itemStyle.color, '#ff7e00')
+  assert.equal(base[0].label.show, true)
+  assert.equal(base[1].label.show, false)
+  const frame = option.options[0].series[0].markPoint.data
+  // 开发区：中心 + 1 站点 = 2 个标记，按 20 取第一档颜色。
+  assert.equal(frame.length, 2)
+  assert.equal(frame[0].itemStyle.color, '#00e400')
+})
+
+test('applyMapPointOverlays ignores geojson without pointRegions or other maps', () => {
+  const option = { series: [{ type: 'map', map: '许昌市', data: [{ name: '示范区', value: 1 }] }] }
+  applyMapPointOverlays(option, districtGeo, '许昌市')
+  assert.equal(option.series[0].markPoint, undefined)
+
+  const other = { series: [{ type: 'map', map: '河南省', data: [{ name: '示范区', value: 1 }] }] }
+  applyMapPointOverlays(other, { ...districtGeo, pointRegions: { 示范区: [[113.8, 34.0]] } }, '许昌市')
+  assert.equal(other.series[0].markPoint, undefined)
 })
 
 test('canonicalizeMapSeriesNames aligns short district names but leaves unknown zones', () => {

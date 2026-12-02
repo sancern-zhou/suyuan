@@ -152,6 +152,7 @@ class _BoundaryAsset:
     key: str
     aliases: tuple[str, ...]
     path: Path
+    points: dict[str, list[list[float]]] | None = None
 
 
 @lru_cache(maxsize=1)
@@ -173,7 +174,14 @@ def _configured_boundary_assets() -> tuple[_BoundaryAsset, ...]:
         path = (root / spec.path).resolve()
         if not path.is_relative_to(root) or not path.is_file():
             continue
-        assets.append(_BoundaryAsset(spec.key, tuple(spec.aliases), path))
+        assets.append(
+            _BoundaryAsset(
+                spec.key,
+                tuple(spec.aliases),
+                path,
+                {name: [list(point) for point in points] for name, points in spec.points.items()},
+            )
+        )
     return tuple(assets)
 
 
@@ -218,6 +226,9 @@ def _load_boundary_asset(asset_key: str) -> dict[str, Any] | None:
         return None
     if not isinstance(data, dict) or data.get("type") != "FeatureCollection":
         return None
+    if asset.points:
+        # 无行政边界的功能区点位随资产下发；ECharts 注册地图时忽略该扩展字段。
+        data.setdefault("pointRegions", asset.points)
     return data
 
 
