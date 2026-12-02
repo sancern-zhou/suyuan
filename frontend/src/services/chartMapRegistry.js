@@ -25,6 +25,23 @@ function normalizeCityKey(value) {
   return String(value ?? '').trim().replace(/(自治州|地区|盟|市)$/u, '')
 }
 
+const ADMIN_SUFFIXES = [
+  '特别行政区', '维吾尔自治区', '壮族自治区', '回族自治区', '自治区',
+  '自治县', '自治旗', '市辖区', '地区', '盟', '省', '市', '县', '区', '旗',
+]
+
+// 行政区名归一化：去空白与尾部行政级别后缀（禹州市/禹州 -> 禹州）。
+export function districtKey(value) {
+  const text = String(value ?? '').trim().replace(/[ 　]/g, '')
+  if (!text) return ''
+  for (const suffix of ADMIN_SUFFIXES) {
+    if (text.endsWith(suffix) && text.length > suffix.length) {
+      return text.slice(0, -suffix.length)
+    }
+  }
+  return text
+}
+
 function isMapSeries(series) {
   return Boolean(series && typeof series === 'object'
     && (series.type === 'map' || (!series.type && series.map)))
@@ -107,6 +124,58 @@ export function normalizeMapSeriesData(option) {
     option.options.forEach(layer => {
       seriesList(layer).forEach((series, index) => {
         if (isMapSeries(series) || mapFlags[index]) normalizeSeriesData(series)
+      })
+    })
+  }
+  return option
+}
+
+// 把 map 数据项名称对齐到 GeoJSON 要素名（支持区县短名/带父级前缀）。
+export function canonicalizeMapSeriesNames(option, geojson, mapName) {
+  if (!option || typeof option !== 'object'
+    || !geojson || geojson.type !== 'FeatureCollection') return option
+  const names = (geojson.features || [])
+    .map(feature => feature?.properties?.name)
+    .filter(name => typeof name === 'string' && name.trim())
+  if (!names.length) return option
+  const exact = new Set(names)
+  const byKey = new Map()
+  names.forEach(name => {
+    const key = districtKey(name)
+    if (!byKey.has(key)) byKey.set(key, name)
+  })
+  const canonical = value => {
+    const text = String(value ?? '').trim()
+    if (!text) return text
+    if (exact.has(text)) return text
+    const key = districtKey(text)
+    if (byKey.has(key)) return byKey.get(key)
+    const contained = names.filter(name => text.includes(name))
+    return contained.length
+      ? contained.sort((a, b) => b.length - a.length)[0]
+      : text
+  }
+  const target = mapName == null ? null : String(mapName)
+  const matches = series => isMapSeries(series)
+    && (target == null || String(series.map || '') === target)
+  const canonicalizeSeries = series => {
+    const data = Array.isArray(series?.data) ? series.data : []
+    data.forEach(item => {
+      if (item && typeof item === 'object' && !Array.isArray(item)
+        && typeof item.name === 'string') {
+        item.name = canonical(item.name)
+      }
+    })
+  }
+  const baseSeries = seriesList(option)
+  const flags = baseSeries.map(matches)
+  baseSeries.forEach((series, index) => {
+    if (flags[index]) canonicalizeSeries(series)
+  })
+  if (Array.isArray(option.options)) {
+    option.options.forEach(layer => {
+      seriesList(layer).forEach((series, index) => {
+        if (flags[index] || matches(series)) canonicalizeSeries(series)
       })
     })
   }
@@ -282,6 +351,7 @@ export async function prepareChartMapOption(option, { mapAssets, registrar } = {
       }
     }
     if (geojson) {
+      canonicalizeMapSeriesNames(option, geojson, name)
       const bounds = computeGeoBounds(geojson, collectMapCityNames(option, name))
       if (bounds) applyMapBounds(option, name, bounds)
     }

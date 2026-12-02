@@ -2,10 +2,12 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   applyMapBounds,
+  canonicalizeMapSeriesNames,
   collectMapCityNames,
   collectMapNames,
   computeGeoBounds,
   createChartMapRegistrar,
+  districtKey,
   lookupMapAsset,
   normalizeMapSeriesData,
   prepareChartMapOption,
@@ -31,6 +33,42 @@ const timelineOption = () => ({
   timeline: { data: ['00:00', '01:00'] },
   series: [{ type: 'map', map: 'henan', data: [['郑州市', 42]] }],
   options: [{ series: [{ data: [['洛阳市', 44]] }] }],
+})
+
+const districtGeo = {
+  type: 'FeatureCollection',
+  features: [
+    { type: 'Feature', properties: { name: '魏都区' }, geometry: { type: 'Polygon', coordinates: [[[113.8, 34.0], [113.85, 34.05]]] } },
+    { type: 'Feature', properties: { name: '禹州市' }, geometry: { type: 'Polygon', coordinates: [[[113.4, 34.1], [113.5, 34.2]]] } },
+    { type: 'Feature', properties: { name: '襄城县' }, geometry: { type: 'Polygon', coordinates: [[[113.4, 33.8], [113.5, 33.9]]] } },
+  ],
+}
+
+test('districtKey strips administrative suffixes', () => {
+  assert.equal(districtKey('禹州市'), '禹州')
+  assert.equal(districtKey('襄城县'), '襄城')
+  assert.equal(districtKey('魏都区'), '魏都')
+  assert.equal(districtKey('禹州'), '禹州')
+  assert.equal(districtKey(''), '')
+})
+
+test('canonicalizeMapSeriesNames aligns short district names but leaves unknown zones', () => {
+  const option = {
+    series: [{
+      type: 'map',
+      map: '许昌市',
+      data: [
+        { name: '禹州', value: 1 },
+        { name: '许昌市魏都区', value: 2 },
+        { name: '示范区', value: 3 },
+      ],
+    }],
+  }
+  canonicalizeMapSeriesNames(option, districtGeo, '许昌市')
+  assert.deepEqual(
+    option.series[0].data.map(item => item.name),
+    ['禹州市', '魏都区', '示范区'],
+  )
 })
 
 test('collectMapNames walks timeline layers and geo components', () => {
