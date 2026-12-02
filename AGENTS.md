@@ -43,6 +43,17 @@
 - 构建完成后按部署环境的静态资源服务方式重新加载或发布前端资源。
 
 - 禁止在项目根目录直接执行 `npm run build`，禁止维护第二套前端 bundle。
+
+- 本机（许昌部署机，4C/15G，内存长期紧张、swap 常年占满）部署纪律：
+  - `backend/restart_server.sh`（阻塞约 2 分钟直到 health 通过）与 `npm run build:standalone`、pytest 等重命令**严禁并发**，必须串行并等待上一条命令完全退出。
+  - 构建/测试等重命令用 systemd-run 包内存上限：`systemd-run --scope -p MemoryMax=3G npm run build:standalone`；pytest 用 `-p MemoryMax=2G`。
+  - 重命令执行前先 `free -m`；`available` 低于 2G 时不启动新的构建/重启/pytest。
+  - 整机护栏：`/etc/cron.d/suyan-oom-guard`（每分钟检查，MemAvailable<1500MB 时杀 oom_score 最高的非受保护进程）；opencode 容器限 3G；suyuan-web 限 MemoryMax=5G。2026-12-02 上午的整机卡死即构建与重启并发所致，勿重演。
+  - **PyTorch 已换 CPU 版**（2026-12-02）：`torch 2.14.0+cpu`，单进程 import 从 647MB 降到 258MB；nvidia-*/triton pip 包已卸载。**勿再安装 cu 版本或 nvidia-* 依赖**（回滚记录在 /root/torch_migration_backup.txt）。服务 unit 的 LD_PRELOAD 保留 torch 库预载（aarch64 TLS 规避），已去掉 nvpl 条目。
+  - uvicorn web 已从 `--workers 3` 调整为 `--workers 2`；swap 已扩至 12G（/dev/dm-1 4G + /swapfile 8G，fstab 持久化），2026-12-02 13:00 已排空积压。
+  - `suyan-embedding.service` unit 文件曾被宿主安全机制异常删除并已重建（2026-12-02）；若再遇 unit 文件失踪，用 `systemctl cat` 核对并从本文档记录恢复。
+
+
 - 每个项目的 web 进程与 worker 进程必须成对启动（worker 缺失时 fetchers/scheduled-tasks 等接口会 503）。
 - 本机即广东项目的部署机（Windows，工作树 `M:\suyuan-guangdong`，分支 `project/guangdong`）。全部组件为 WinSW Windows 服务（配置在 `M:\suyuan-tools\winsvcs\`，开机自启、崩溃自动重启），用 `net start|stop <服务名>` 或 `deploy-local\start-web.bat`、`deploy-local\stop-all.bat` 等脚本操作，禁止在前台 shell 里长期挂进程：
 
