@@ -69,6 +69,18 @@ def test_guangdong_query_mode_is_monitoring_query_chart_agent():
     assert override.get("welcome", {}).get("features")
 
 
+def test_guangdong_ops_modes_renamed_for_user_clarity():
+    """2026-12-02 业务要求：运维侧两模式更名，突出问数生图与风险分析定位。"""
+    overrides = _guangdong_context().manifest.frontend.agent_mode_overrides
+    gd_query = overrides["gd_query"]
+    assert gd_query.get("name") == "运维问数生图智能体"
+    assert gd_query.get("short_name") == "运维问数"
+    assert "运维数据查询" in gd_query.get("description", "")
+    operations_analysis = overrides["operations_analysis"]
+    assert operations_analysis.get("name") == "运维操作风险分析智能体"
+    assert "风险" in operations_analysis.get("description", "")
+
+
 def test_guangdong_office_mode_is_first_class():
     """office 开放为前台一级模式：前台声明、展示、场景入口与项目提示词齐全。"""
     manifest = _guangdong_context().manifest
