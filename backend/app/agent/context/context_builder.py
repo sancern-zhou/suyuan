@@ -12,7 +12,7 @@ import json
 import structlog
 from datetime import datetime
 
-from ..memory.context_compressor import ContextCompressor
+from ..memory.context_compressor import ContextCompressor, is_compact_memory_message
 from ...utils.token_budget import COMPRESSION_THRESHOLD_RATIO, token_budget_manager
 
 logger = structlog.get_logger()
@@ -326,13 +326,12 @@ class SimplifiedContextBuilder:
     ) -> None:
         messages = conversation_history or []
         has_summary = any(
-            message.get("type") == "compact_memory"
-            or bool((message.get("metadata") or {}).get("compact_memory"))
+            is_compact_memory_message(message)
             for message in messages
             if isinstance(message, dict)
         )
         has_recent = any(
-            isinstance(message, dict) and message.get("type") != "compact_memory"
+            isinstance(message, dict) and not is_compact_memory_message(message)
             for message in messages
         )
         active_by_name = {
@@ -1008,13 +1007,28 @@ class SimplifiedContextBuilder:
         def _over(msgs: List[Dict[str, Any]]) -> bool:
             return self._estimate_messages_tokens(msgs) > max_allowed
 
+        def _is_anchor(msg: Dict[str, Any]) -> bool:
+            content = msg.get("content")
+            return (
+                isinstance(content, str)
+                and content.lstrip().startswith(ContextCompressor.ANCHOR_LABEL)
+            )
+
         if not messages or len(messages) <= 2 or not _over(messages):
             return messages
-        keep_tail = len(messages)
-        trimmed = messages
-        while keep_tail > 2 and _over(trimmed):
-            keep_tail -= 1
-            trimmed = [messages[0]] + messages[-(keep_tail - 1):]
+
+        pinned = [
+            msg for msg in messages
+            if is_compact_memory_message(msg) or _is_anchor(msg)
+        ]
+        if not pinned:
+            pinned = [messages[0]]
+        pinned_ids = {id(msg) for msg in pinned}
+        non_pinned = [msg for msg in messages if id(msg) not in pinned_ids]
+        trimmed = pinned + non_pinned
+        while len(non_pinned) > 1 and _over(trimmed):
+            non_pinned = non_pinned[1:]
+            trimmed = pinned + non_pinned
         if trimmed is not messages:
             logger.warning(
                 "compact_floor_enforced",

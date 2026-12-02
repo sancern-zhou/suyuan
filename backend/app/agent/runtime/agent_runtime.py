@@ -19,6 +19,7 @@ from .finalizer import Finalizer
 from .observation_processor import ObservationProcessor
 from .tool_coordinator import ToolCoordinator
 from .tool_classification import HOUSEKEEPING_TOOL_NAMES, all_housekeeping_tools
+from .tool_loop_guard import build_no_progress_reminder
 from .transcript_repairer import TranscriptRepairer
 from .types import PlannerResult, RunState, ToolCall
 from .cancellation import AgentRunCancelled, cancellation_registry
@@ -40,8 +41,9 @@ from ..workflow.mode_workflows import (
 logger = structlog.get_logger()
 
 # 无进展熔断阈值（硬编码，与 ToolLoopGuard 同风格）：连续 N 轮既无成功工具结果
-# 也无正文输出即判停。无步数上限模式下，它接管原迭代上限的失控保护职能
-# （仅交互路径启用；time_budget 节点有自己的空转检测）。
+# 也无正文输出即进入倒数。无步数上限模式下，它接管原迭代上限的失控保护职能
+# （仅交互路径启用；time_budget 节点有自己的空转检测）。达到阈值时先注入
+# 一条调整提醒并放行一轮，仍无进展才真正熔断。
 NO_PROGRESS_ITERATION_LIMIT = 8
 
 
@@ -311,6 +313,17 @@ class AgentRuntime:
                         # 交互路径的无进展熔断（time_budget 路径有自己的空转检测）
                         no_progress_count += 1
                         if no_progress_count >= NO_PROGRESS_ITERATION_LIMIT:
+                            if not state.no_progress_reminder_sent:
+                                # 熔断前最后一次调整机会：与 ToolLoopGuard 共用提醒
+                                # 注入通道，放行一轮；仍无进展才真正熔断。
+                                state.no_progress_reminder_sent = True
+                                self._queue_no_progress_reminder(state, no_progress_count)
+                                logger.warning(
+                                    "agent_runtime_no_progress_reminder",
+                                    iteration=state.iteration,
+                                    consecutive_no_progress=no_progress_count,
+                                )
+                                continue
                             logger.warning(
                                 "agent_runtime_no_progress_breaker",
                                 iteration=state.iteration,
@@ -325,6 +338,7 @@ class AgentRuntime:
                             return
                     else:
                         no_progress_count = 0
+                        state.no_progress_reminder_sent = False
                     deterministic_error_count = 0
                     last_transient_error = None
                 except AgentRunCancelled:
@@ -1002,10 +1016,11 @@ class AgentRuntime:
             return
 
         # 用户中途输入代表新意图：重置工具连击计数与纯重复轮基准，明确指示下的重试不受罚
-        loop_guard = getattr(self.tool_coordinator, "loop_guard", None)
+        loop_guard = getattr(getattr(self, "tool_coordinator", None), "loop_guard", None)
         if loop_guard is not None:
             loop_guard.reset()
         state.last_round_tool_signatures = None
+        state.no_progress_reminder_sent = False
 
         self._ensure_user_message_written(state)
         messages: List[str] = []
@@ -2099,9 +2114,18 @@ class AgentRuntime:
                     f"custom Agent 工具状态已变化: {unavailable['result'].get('error')}"
                 )
 
+    def _queue_no_progress_reminder(self, state: RunState, count: int) -> None:
+        """熔断前提醒：优先并入 ToolLoopGuard 的排队/注入通道，保持单一出口。"""
+        loop_guard = getattr(getattr(self, "tool_coordinator", None), "loop_guard", None)
+        if loop_guard is not None and hasattr(loop_guard, "queue_no_progress_reminder"):
+            loop_guard.queue_no_progress_reminder(count)
+            self._drain_loop_guard_reminders(state)
+            return
+        self.writer.add_user_message(f"【系统提醒】{build_no_progress_reminder(count)}")
+
     def _drain_loop_guard_reminders(self, state: RunState) -> None:
         """循环守卫提醒以用户消息注入下一轮上下文（对齐 ZCode system-reminder 注入）。"""
-        loop_guard = getattr(self.tool_coordinator, "loop_guard", None)
+        loop_guard = getattr(getattr(self, "tool_coordinator", None), "loop_guard", None)
         if loop_guard is None:
             return
         reminders = loop_guard.drain_pending_reminders()

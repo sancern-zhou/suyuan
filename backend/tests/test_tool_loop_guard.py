@@ -100,3 +100,14 @@ def test_reminder_carries_redirection_hint():
     (reminder,) = guard.drain_pending_reminders()
     assert "wait_seconds" in reminder
     assert "改道" in reminder
+
+
+def test_no_progress_reminder_uses_same_queue_and_injection_channel():
+    """无进展熔断前的提醒与工具连击提醒共用排队/注入通道。"""
+    guard = ToolLoopGuard()
+    guard.queue_no_progress_reminder(8)
+    (reminder,) = guard.drain_pending_reminders()
+    assert "连续 8 轮" in reminder
+    assert "熔断前给你一次调整机会" in reminder
+    assert "不要再次发起完全相同的调用" in reminder
+    assert guard.drain_pending_reminders() == []

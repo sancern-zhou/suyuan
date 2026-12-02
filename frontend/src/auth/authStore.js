@@ -10,6 +10,7 @@ import {
   stripEntryToken,
 } from './entryToken.js'
 import { createOAuthApi, createSessionApi, isJwtShape } from './oauthApi.js'
+import { readPlatformAccessToken } from './platformBridge.js'
 import { browserAuthStorage } from './storage.js'
 
 
@@ -25,6 +26,7 @@ export function createAuthSession({
   loginUrl = '',
   oauthApi = createOAuthApi(),
   sessionApi = { me: token => api.currentUser(token) },
+  platformTokenProvider = () => readPlatformAccessToken(),
   entryLocation = typeof globalThis.location !== 'undefined' ? globalThis.location : null,
   entryHistory = hasBrowserHistory ? globalThis.history : null
 }) {
@@ -130,19 +132,34 @@ export function createAuthSession({
         entryUser = undefined
       }
       if (entryUser) return entryUser
-      if (!this.token) return null
-      this.loading = true
-      try {
-        const response = await sessionApi.me(this.token)
-        this.user = response.result
-        storage.writeSession({ token: this.token, sysCode, user: this.user })
-        return this.user
-      } catch (error) {
-        this.clear()
-        throw error
-      } finally {
-        this.loading = false
+
+      if (this.token) {
+        this.loading = true
+        try {
+          const response = await sessionApi.me(this.token)
+          this.user = response.result
+          storage.writeSession({ token: this.token, sysCode, user: this.user })
+          return this.user
+        } catch {
+          // 存量会话失效：清掉后继续尝试同一部署域下的平台免登录
+          this.clear()
+        } finally {
+          this.loading = false
+        }
       }
+
+      // 统一鉴权平台以新标签页打开本应用（同在 117.159.53.11:60787 源下）时，
+      // 平台登录令牌写在 localStorage(pro__Access-Token)，本应用直接采用它
+      // 通过公司网关换取会话，实现门户登录后免二次登录。
+      try {
+        const platformToken = platformTokenProvider()
+        if (platformToken && platformToken !== this.token) {
+          return await this.establishEntryIdentity(platformToken)
+        }
+      } catch {
+        // 平台令牌不可用则回落登录页
+      }
+      return null
     },
 
     async login(credentials) {

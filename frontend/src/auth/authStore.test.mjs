@@ -68,6 +68,52 @@ test('bootstrap reuses a same-origin platform token and logout clears local stat
 })
 
 
+test('bootstrap adopts the same-origin platform token when there is no local session', async () => {
+  const raw = memoryStorage()
+  const storage = createAuthStorage(raw)
+  const calls = []
+  const api = {
+    currentUser: async token => {
+      calls.push(token)
+      return { result: { id: 'u9', userName: 'wangwu', token } }
+    }
+  }
+  const session = createAuthSession({
+    api,
+    storage,
+    sysCode: 'SUYUAN',
+    platformTokenProvider: () => 'portal-token'
+  })
+
+  const user = await session.bootstrap()
+
+  assert.equal(user.id, 'u9')
+  assert.equal(session.token, 'portal-token')
+  assert.deepEqual(calls, ['portal-token'])
+  assert.equal(raw.dump()['Access-Token'], 'portal-token')
+})
+
+test('bootstrap falls back to login when the platform token is rejected', async () => {
+  const raw = memoryStorage()
+  const storage = createAuthStorage(raw)
+  const api = {
+    currentUser: async () => {
+      throw new Error('rejected')
+    }
+  }
+  const session = createAuthSession({
+    api,
+    storage,
+    sysCode: 'SUYUAN',
+    platformTokenProvider: () => 'expired-token'
+  })
+
+  assert.equal(await session.bootstrap(), null)
+  assert.equal(session.token, '')
+  assert.deepEqual(raw.dump(), {})
+})
+
+
 test('adoptSession persists an externally issued token and skips the login API', async () => {
   const raw = memoryStorage()
   const storage = createAuthStorage(raw)
