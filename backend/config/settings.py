@@ -353,7 +353,7 @@ class Settings(BaseSettings):
     dashboard_api_prefix: str = Field(
         default="",
         description=(
-            "部署级直连令牌放行的只读 API 前缀（如 /api/xuchang-dashboard）；"
+            "部署级直连令牌放行的只读 API 前缀（如 /api/dashboard）；"
             "与 dashboard_access_token 成对配置，空=禁用（默认）"
         ),
     )
@@ -363,21 +363,6 @@ class Settings(BaseSettings):
             "静态直连令牌：非空时允许携带 ?access_token= 的 GET 请求免网关登录"
             "访问 dashboard_api_prefix 下的只读接口（大屏设备开机即显）；"
             "空=禁用（默认）。路由层仍需复核同一令牌"
-        ),
-    )
-    xuchang_wechat_push_api_prefix: str = Field(
-        default="",
-        description=(
-            "部署级机器令牌放行的 API 前缀（如 /api/xuchang-wechat-push）；"
-            "与 xuchang_wechat_push_token 成对配置，空=禁用（默认）"
-        ),
-    )
-    xuchang_wechat_push_token: str = Field(
-        default="",
-        description=(
-            "静态机器令牌：非空时允许携带 Authorization: Bearer 的 GET/POST 免"
-            "网关登录访问 xuchang_wechat_push_api_prefix 下的接口（微信群 RPA "
-            "推送 agent 取消息/回执）；空=禁用（默认）。路由层仍需复核同一令牌"
         ),
     )
     auth_docs_public: bool = Field(

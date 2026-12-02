@@ -33,20 +33,6 @@ test('default project enables core and legacy', () => {
 })
 
 
-test('xuchang project enables only its declared business modules', () => {
-  const config = loadProjectBuildConfig({ projectId: 'xuchang', repoRoot })
-
-  assert.deepEqual(config.modules, ['core', 'legacy', 'satellite', 'shared-conversations', 'xuchang-air-quality', 'xuchang-satellite'])
-  assert.deepEqual(config.frontend.agentModes, ['assistant', 'query', 'knowledge', 'expert', 'report'])
-  assert.equal(config.frontend.defaultAgentMode, 'query')
-  assert.equal(config.frontend.agentPlatformLayout, 'scenes')
-  assert.deepEqual(config.frontend.agentScenes, ['monitoring'])
-  assert.deepEqual(config.frontend.agentSceneOverrides, {
-    monitoring: { modeIds: ['assistant', 'query', 'knowledge', 'expert', 'report'] }
-  })
-  assert.deepEqual(config.frontend.sidebarAgentModes, [])
-})
-
 test('jiangxi project uses the reduced noise interface', () => {
   const config = loadProjectBuildConfig({ projectId: 'jiangxi', repoRoot })
 
@@ -142,5 +128,49 @@ test('agent scene override mode ids must reference known modes', () => {
   assert.throws(
     () => loadProjectBuildConfig({ projectId: 'demo', repoRoot: tempRoot }),
     /unknown agent mode/
+  )
+})
+
+test('agent scene overrides accept project-scoped name and description', () => {
+  const tempRoot = resolve(import.meta.dirname, '../../../tmp/opencode/manifest-test')
+  mkdirSync(resolve(tempRoot, 'projects/demo'), { recursive: true })
+  mkdirSync(resolve(tempRoot, 'modules'), { recursive: true })
+  writeFileSync(resolve(tempRoot, 'projects/demo/project.yaml'), [
+    'schema_version: 1',
+    'project: demo',
+    'frontend:',
+    '  agent_scene_overrides:',
+    '    office:',
+    '      name: 日常办公',
+    '      description: 日常事务办理与内容创作',
+    '    monitoring:',
+    '      mode_ids: [query]',
+    ''
+  ].join('\n'))
+
+  const config = loadProjectBuildConfig({ projectId: 'demo', repoRoot: tempRoot })
+  assert.deepEqual(config.frontend.agentSceneOverrides, {
+    office: { modeIds: [], name: '日常办公', description: '日常事务办理与内容创作' },
+    monitoring: { modeIds: ['query'] }
+  })
+})
+
+test('agent scene override name and description must be non-empty strings', () => {
+  const tempRoot = resolve(import.meta.dirname, '../../../tmp/opencode/manifest-test')
+  mkdirSync(resolve(tempRoot, 'projects/demo'), { recursive: true })
+  mkdirSync(resolve(tempRoot, 'modules'), { recursive: true })
+  writeFileSync(resolve(tempRoot, 'projects/demo/project.yaml'), [
+    'schema_version: 1',
+    'project: demo',
+    'frontend:',
+    '  agent_scene_overrides:',
+    '    office:',
+    '      name: "  "',
+    ''
+  ].join('\n'))
+
+  assert.throws(
+    () => loadProjectBuildConfig({ projectId: 'demo', repoRoot: tempRoot }),
+    /agent_scene_overrides\.office\.name must be a non-empty string/
   )
 })

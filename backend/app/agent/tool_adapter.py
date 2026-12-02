@@ -23,6 +23,7 @@ from app.agent.context.data_result_policy import (
     shape_data_result_for_context,
 )
 from app.agent.context.data_shape import compact_shape
+from app.utils.sql_filter_coverage import augment_sql_result_with_filter_coverage
 
 # 单一工具注册源
 from app.tools import global_tool_registry
@@ -324,6 +325,10 @@ async def call_llm_tool(tool_name: str, *args, **kwargs) -> Dict[str, Any]:
         # 标准化返回格式（符合UDF v1.0）
         execution_time = (datetime.now() - start_time).total_seconds()
         public_result = _standardize_tool_result(tool_name, result, execution_time)
+        public_result = augment_sql_result_with_filter_coverage(
+            public_result,
+            exec_kwargs.get("sql"),
+        )
         result_success = bool(public_result.get("success", False))
         result_error_summary = ""
         if not result_success:

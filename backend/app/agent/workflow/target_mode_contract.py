@@ -41,7 +41,7 @@ TARGET_MODE_CONTRACTS: dict[str, dict[str, str]] = {
         "outputs": "结构化数据文件（file_path）+ 站点清单、数据口径、时间范围和缺口说明。",
         "warning": (
             "运行时限定批量取数、可选归一化、交付三个阶段，最多一次失败项补查。"
-            "国控站直接 SQL 查询无需解析目录；乡镇站编码不可猜，先 xuchang_station_catalog 解析再调 query_airdata_platform。"
+            "国控站直接 SQL 查询无需解析目录；乡镇站编码不可猜，先按项目目录工具解析再调 query_airdata_platform。"
             "站点表字段契约已注入上下文，写 SQL 前逐字核对，不要试探字段。"
         ),
     },

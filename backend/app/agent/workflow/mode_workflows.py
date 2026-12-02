@@ -28,7 +28,6 @@ _MONITORING_QUERY_TOOLS = (
     "execute_crawler_sql_query",
     "execute_postgres_sql_query",
     "query_airdata_platform",
-    "xuchang_station_catalog",
     "airdata_calc_report_summary",
 )
 
@@ -36,7 +35,6 @@ _MONITORING_QUERY_TOOLS = (
 # （编码不可猜，该串行为必要轮次）。目录工具与中台工具必须成对配置。
 _MONITORING_STATION_QUERY_TOOLS = (
     "execute_crawler_sql_query",
-    "xuchang_station_catalog",
     "query_airdata_platform",
 )
 
@@ -55,7 +53,6 @@ _FORECAST_QUERY_TOOLS = (
     "get_current_weather",
     "get_weather_forecast",
     "query_airdata_platform",
-    "xuchang_station_catalog",
     "execute_postgres_sql_query",
 )
 
@@ -171,7 +168,7 @@ _QUERY_WORKFLOW_SPECS: dict[str, dict[str, Any]] = {
         "scope_line": (
             "聚焦站点层级取数：国控站小时/日历史用采集库 SQL 直接查询"
             "（StationHour/StationDay，按名称或区域 LIKE 过滤，无需解析目录）；"
-            "乡镇站与中台口径数据先用 xuchang_station_catalog 解析编码"
+            "乡镇站与中台口径数据先用项目提供的站点目录工具解析编码"
             "（支持按名称模糊、按区县展开下辖站点），再调 query_airdata_platform 查询。"
         ),
         "contract_tables": _STATION_CONTRACT_TABLES,

@@ -5,6 +5,7 @@
 复用SQLValidator进行安全验证。
 """
 
+from dataclasses import dataclass, field
 from typing import Dict, Any, Optional, TYPE_CHECKING, List
 import asyncio
 import pyodbc
@@ -40,10 +41,6 @@ MONITORING_SQL_TABLES = [
     'CurrentAirQuality',
     'OpenMeteoAirQualityForecast72h',
     'dbo.OpenMeteoAirQualityForecast72h',
-    'XuchangNmcHourlyWeatherForecast',
-    'dbo.XuchangNmcHourlyWeatherForecast',
-    'XuchangWeatherComDailyForecast',
-    'dbo.XuchangWeatherComDailyForecast',
     'dat_weather_hour',
     'dat_zhongda_station_minute',
     'dat_zhongda_station_hour',
@@ -73,14 +70,8 @@ AIR_QUALITY_SCHEMA_GUIDE = (
     "城市/区划名称与代码从项目上下文获取，不得把 {city_name}/{city_code} 模板变量原样写进 SQL；"
     "不同表的城市字段不同，禁止跨表套用字段名。"
     "\n【数据源优先级】城市小时优先中大审核表 dat_zhongda_city_hour（滞后约1天），"
-    "覆盖不足再用 CityAQIPublishHistory 补最新；城市日仅 CityDayAQIPublishHistory（缺济源，"
-    "最新日值改用 xuchang_cube_metrics）；站点5分钟数据中大独有。"
-    "\n【预报数据源优先级】未来逐3小时气象预报优先 XuchangNmcHourlyWeatherForecast（NMC 官方，7天）；"
-    "中国天气网日预报与之同源归并。"
-    "\n【气象边界】许昌气象实况与历史网格用 get_weather_data（本工具无许昌气象表，"
-    "dat_weather_hour 无许昌数据）；边界层高度/短波辐射缺口直接 get_weather_forecast；"
-    "许昌城区 1-15 日日预报只查 XuchangWeatherComDailyForecast（city_code='101180401'，"
-    "已含温度/天气/风向风力，勿再叠加其他源）。"
+    "覆盖不足再用 CityAQIPublishHistory 补最新；城市日仅 CityDayAQIPublishHistory；"
+    "站点5分钟数据中大独有。"
     "\n【字段陷阱】PM2.5 列名=PM2_5（非 PM25）；日值列带 _24h 后缀（臭氧为 O3_8h_24h）；"
     "中大表城市字段=area、站点=station_code、时间=time_point，须过滤 data_table_type='Act' "
     "AND parameter_type='gp'；无效值站点表 -99 / 城市表 -999，统计前必须排除；"
@@ -111,14 +102,28 @@ def _load_sql_tool_options(project_id: str | None) -> dict[str, Any]:
 
 # describe_table 结果中注入的表级口径注记：写明建表机制推导出的查询硬规则，
 # 让模型一次写对 SQL，不做防御性冗余查询（如对唯一索引表再去重）。
-TABLE_CALIBER_NOTES = {
-    "XuchangNmcHourlyWeatherForecast": (
-        "口径注记：本表 (station_id, forecast_time) 唯一（唯一索引 + MERGE upsert），"
-        "每个预报时刻只保留最新起报的一行，publish_time 即该行当前起报时点——"
-        "查询无需按 publish_time 去重，不要写 MAX(publish_time) 子查询或 JOIN；"
-        "远期时段 publish_time 停留在较早起报属正常（NMC 滚动翻新，近端新、远端旧）。"
-    ),
-}
+TABLE_CALIBER_NOTES: dict[str, str] = {}
+
+
+@dataclass
+class OpsSQLContract:
+    """项目侧注入的运维源库查询契约。
+
+    共享工具只提供通用加载/校验机制（SELECT-only、白名单、describe_table、
+    行数上限、结果元数据）；具体表清单与业务说明由项目 provider 注入
+    （如广东由 data-ops access_policy 契约派生），避免在共享层维护项目表清单。
+
+    - allowed_tables: 源库白名单表名（源库原名，大小写敏感）
+    - schema_description: 工具描述中的路由与白名单说明（渐进式：长尾表靠 describe_table）
+    - table_notes: 小写表名 -> 注入 describe_table 结果的表级业务说明
+      （业务键/时间字段/查询红线；错误与空结果互斥语义等）
+    - data_source_label: 查询成功结果 metadata.data_source 的标识
+    """
+
+    allowed_tables: List[str]
+    schema_description: str
+    table_notes: Dict[str, str] = field(default_factory=dict)
+    data_source_label: str = "source_sqlserver"
 
 
 OPS_SQL_TABLES = [
@@ -472,6 +477,16 @@ class BaseSQLQueryTool(LLMTool):
             bare_name = table_name.split(".")[-1]
             caliber_note = TABLE_CALIBER_NOTES.get(table_name) or TABLE_CALIBER_NOTES.get(bare_name, "")
             note_section = f"\n{caliber_note}\n" if caliber_note else ""
+            # 项目契约注入的表级业务说明（业务键/时间字段/查询红线）
+            contract = getattr(self, "_contract", None)
+            if contract is not None:
+                contract_note = (
+                    contract.table_notes.get(table_name.lower())
+                    or contract.table_notes.get(bare_name.lower())
+                    or ""
+                )
+                if contract_note:
+                    note_section += f"\n{contract_note}\n"
 
             # 获取1条最新数据样例（尝试通过日期字段排序）
             sample_sql = self._build_sample_sql(full_table_name, columns)
@@ -617,6 +632,30 @@ class BaseSQLQueryTool(LLMTool):
             # independent read-only query tools can actually execute in parallel.
             results = await asyncio.to_thread(self._execute_query, safe_sql, database)
 
+            # 项目契约工具（源库直查）的结果元数据：数据来源、查询时点、
+            # 行数与截断状态显式声明——命中行数上限不得被当作完整结果。
+            source_meta: Dict[str, Any] = {}
+            truncated_note = ""
+            contract = getattr(self, "_contract", None)
+            if contract is not None:
+                effective_limit = limit if limit is not None else self.DEFAULT_LIMIT
+                hit_cap = len(results) >= effective_limit
+                from datetime import datetime
+                source_meta = {
+                    "data_source": contract.data_source_label,
+                    "database": database,
+                    "queried_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                    "row_count": len(results),
+                    "row_limit": effective_limit,
+                    "truncated": hit_cap,
+                    "coverage_status": "row_limit_hit" if hit_cap else "complete",
+                }
+                if hit_cap:
+                    truncated_note = (
+                        f"（注意：结果命中 {effective_limit} 行上限，可能不完整；"
+                        "请分页、分批或加业务键/时间范围缩小范围后重查，不得当作完整结果使用）"
+                    )
+
             logger.info(
                 "sql_query_success",
                 database=database,
@@ -673,9 +712,10 @@ class BaseSQLQueryTool(LLMTool):
                         "file_path": file_path,    # 完整数据文件路径
                         "count": len(results),
                         "sample_count": len(sample_data),
-                        "summary": f"查询到{len(results)}条记录（已外部化，返回样本{len(sample_data)}条）{shape_suffix}",
+                        "summary": f"查询到{len(results)}条记录（已外部化，返回样本{len(sample_data)}条）{shape_suffix}{truncated_note}",
                         "data_shape": data_shape,
                         "metadata": {
+                            **source_meta,
                             "database": database,
                             "columns": columns,
                             "externalized": True,
@@ -693,9 +733,10 @@ class BaseSQLQueryTool(LLMTool):
                 "data": results,
                 "file_path": file_path,
                 "count": len(results),
-                "summary": f"查询到{len(results)}条记录{shape_suffix}",
+                "summary": f"查询到{len(results)}条记录{shape_suffix}{truncated_note}",
                 "data_shape": data_shape,
                 "metadata": {
+                    **source_meta,
                     "hint": "如果结果中包含英文代码值（如Fault、Check等），请转换为中文向用户展示"
                 }
             }
@@ -963,8 +1004,7 @@ class ExecuteSQLQueryTool(BaseSQLQueryTool):
             "硬约束：只允许 SELECT（禁写/DDL）；最大返回 1000 条；中文字符串加 N 前缀（如 N'广东'），"
             "分页用 TOP 不支持 LIMIT。database 默认 XcAiDb；质控/站点基础信息用 AirPollutionAnalysis。"
             "字段不确定先 describe_table；高频表口径硬规则见下。"
-            "\n【常用表索引】XcAiDb：WeatherForecast7Day(7天预报)/XuchangNmcHourlyWeatherForecast"
-            "(NMC逐3小时气象)/XuchangWeatherComDailyForecast(许昌1-15日)/CityAQIPublishHistory·"
+            "\n【常用表索引】XcAiDb：WeatherForecast7Day(7天预报)/CityAQIPublishHistory·"
             "CityDayAQIPublishHistory(城市小时·日)/CurrentAirQuality(当前+今明摘要)/"
             "dat_zhongda_station_minute·hour·city_hour(中大平台)/city_168_statistics_*·"
             "province_statistics_*(全国省级统计)/noise_city_compliance_*(噪声)。"
@@ -986,9 +1026,14 @@ class ExecuteSQLQueryTool(BaseSQLQueryTool):
 
 
 class ExecuteOpsSQLQueryTool(BaseSQLQueryTool):
-    """运维模式专用SQL查询工具。"""
+    """运维模式专用SQL查询工具。
 
-    def __init__(self):
+    支持项目契约注入（contract 参数）：白名单、工具描述与 describe_table
+    表级业务说明由项目 provider 提供；不传时使用共享默认契约（OPS_SQL_TABLES
+    + 历史内置表说明），行为与历史版本一致。
+    """
+
+    def __init__(self, contract: Optional[OpsSQLContract] = None):
         from config.settings import Settings
         settings = Settings()
         # 配置了独立运维库（OPS_SQLSERVER_HOST）时，工具整体切换到运维库连接，
@@ -998,7 +1043,26 @@ class ExecuteOpsSQLQueryTool(BaseSQLQueryTool):
         allowed_databases = (
             [ops_database] if self._use_ops_connection else None
         )
-        schema_description = (
+        if contract is None:
+            contract = OpsSQLContract(
+                allowed_tables=list(OPS_SQL_TABLES),
+                schema_description=self._default_schema_description(ops_database),
+            )
+        self._contract = contract
+        schema_description = contract.schema_description
+        super().__init__(
+            tool_name="execute_ops_sql_query",
+            tool_description="Execute operations SQL queries on SQL Server database or get table structure",
+            schema_description=schema_description,
+            allowed_tables=contract.allowed_tables,
+            default_database=ops_database,
+            allowed_databases=allowed_databases,
+            allow_information_schema_sql=False,
+        )
+
+    @staticmethod
+    def _default_schema_description(ops_database: str) -> str:
+        return (
             "运维表单SQL Server查询工具。支持二选一：describe_table查看表结构，或sql执行SELECT查询。"
             "用于运维模式查询工单、站点设备、周检、双周、月检、季检、现场巡检等运维表单。"
             "不确定字段/表结构时先用describe_table动态查询，不要依赖记忆中的字段名。"
@@ -1091,15 +1155,6 @@ class ExecuteOpsSQLQueryTool(BaseSQLQueryTool):
             "\n- qa_standardmateriallog：标准物质日志"
             "\n- qa_standardmaterialstorage：标准物质库存/存储"
             "\n\n提示：使用describe_table可查看白名单表的完整字段结构。空气质量监测统计请使用execute_sql_query。"
-        )
-        super().__init__(
-            tool_name="execute_ops_sql_query",
-            tool_description="Execute operations SQL queries on SQL Server database or get table structure",
-            schema_description=schema_description,
-            allowed_tables=OPS_SQL_TABLES,
-            default_database=ops_database,
-            allowed_databases=allowed_databases,
-            allow_information_schema_sql=False,
         )
 
     def _get_connection_string(self, database: str) -> str:

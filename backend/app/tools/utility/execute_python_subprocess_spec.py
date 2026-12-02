@@ -200,7 +200,10 @@ async def test_execute_python_publishes_matplotlib_as_one_visual_group():
     assert resources[1].renderer.value == "image"
     assert resources[1].parent_key == resources[0].resource_key
     assert "/api/image/" not in result["summary"]
-    assert "Do not place this server path" in result["llm_resume"]["tool_hint"]
+    tool_hint = result["llm_resume"]["tool_hint"]
+    # 收缩路径形态：提示不再携带发布前的绝对路径，内嵌只认 [[chart:…]] 标记。
+    assert "/root/" not in tool_hint
+    assert "[[chart:" in tool_hint
 
 
 @pytest.mark.asyncio
