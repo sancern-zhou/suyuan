@@ -1,0 +1,123 @@
+# -*- coding: utf-8 -*-
+"""共享地图资产服务（app.services.map_assets）单元测试。"""
+
+from app.services.map_assets import (
+    attach_map_assets,
+    boundaries_for_region,
+    collect_map_series_names,
+    normalize_map_series_data,
+    resolve_province_adcode,
+)
+
+
+def _timeline_map_option() -> dict:
+    return {
+        "timeline": {"data": ["00:00", "01:00"]},
+        "series": [{"type": "map", "map": "henan", "data": [["郑州市", 42.0]]}],
+        "options": [{"series": [{"data": [["洛阳市", 44.0]]}]}],
+    }
+
+
+def test_resolve_province_adcode_accepts_full_name_short_pinyin_and_adcode():
+    assert resolve_province_adcode("河南省") == 410000
+    assert resolve_province_adcode("河南") == 410000
+    assert resolve_province_adcode("henan") == 410000
+    assert resolve_province_adcode("Henan") == 410000
+    assert resolve_province_adcode("410000") == 410000
+    assert resolve_province_adcode("41") == 410000
+    assert resolve_province_adcode("内蒙古自治区") == 150000
+    assert resolve_province_adcode("内蒙古") == 150000
+    assert resolve_province_adcode("新疆维吾尔自治区") == 650000
+    assert resolve_province_adcode("香港特别行政区") == 810000
+    assert resolve_province_adcode("香港") == 810000
+    assert resolve_province_adcode("陕西") == 610000
+    assert resolve_province_adcode("山西") == 140000
+
+
+def test_resolve_province_adcode_rejects_national_and_unknown_names():
+    assert resolve_province_adcode("china") is None
+    assert resolve_province_adcode("中国") is None
+    assert resolve_province_adcode("") is None
+    assert resolve_province_adcode(None) is None
+    assert resolve_province_adcode("亚特兰蒂斯省") is None
+
+
+def test_boundaries_for_region_returns_full_national_asset():
+    national = boundaries_for_region(None)
+    assert national["type"] == "FeatureCollection"
+    assert len(national["features"]) >= 330
+    # 全国别名共享同一缓存对象。
+    assert boundaries_for_region("china") is national
+    assert boundaries_for_region("中国") is national
+
+
+def test_boundaries_for_region_filters_single_province():
+    henan = boundaries_for_region("henan")
+    assert henan is not None
+    names = [feature["properties"]["name"] for feature in henan["features"]]
+    assert len(names) == 18
+    assert "许昌市" in names
+    assert "济源市" in names
+    assert all(
+        feature["properties"]["province_adcode"] == 410000
+        for feature in henan["features"]
+    )
+    # 全名/拼音/adcode 命中同一缓存对象。
+    assert boundaries_for_region("河南") is henan
+    assert boundaries_for_region("HENAN") is henan
+    assert boundaries_for_region("410000") is henan
+
+
+def test_boundaries_for_region_unknown_region_returns_none():
+    assert boundaries_for_region("atlantis") is None
+    assert boundaries_for_region("亚特兰蒂斯") is None
+
+
+def test_collect_map_series_names_walks_timeline_layers_and_geo():
+    option = _timeline_map_option()
+    option["geo"] = {"map": "china"}
+    assert collect_map_series_names(option) == ["henan", "china"]
+    assert collect_map_series_names({"series": [{"type": "bar", "data": [1]}]}) == []
+
+
+def test_normalize_map_series_data_converts_pairs_in_timeline_layers():
+    option = _timeline_map_option()
+    normalize_map_series_data(option)
+    assert option["series"][0]["data"] == [{"name": "郑州市", "value": 42.0}]
+    assert option["options"][0]["series"][0]["data"] == [{"name": "洛阳市", "value": 44.0}]
+
+
+def test_normalize_map_series_data_converts_name_value_dict():
+    option = {"series": [{"type": "map", "map": "henan", "data": {"郑州市": 42}}]}
+    normalize_map_series_data(option)
+    assert option["series"][0]["data"] == [{"name": "郑州市", "value": 42}]
+
+
+def test_normalize_map_series_data_keeps_non_map_series_untouched():
+    option = {"series": [{"type": "line", "data": [["2026-12-02", 42]]}]}
+    normalize_map_series_data(option)
+    assert option["series"][0]["data"] == [["2026-12-02", 42]]
+
+
+def test_attach_map_assets_embeds_resolved_province_geojson():
+    spec = {"id": "v1", "type": "map", "title": "河南省", "data": _timeline_map_option()}
+    attached = attach_map_assets(spec)
+    assert "mapAssets" in attached
+    henan = attached["mapAssets"]["henan"]
+    assert henan["type"] == "FeatureCollection"
+    assert len(henan["features"]) == 18
+    # 数据规范化同步进快照，且原 spec 不被修改。
+    assert attached["data"]["series"][0]["data"] == [{"name": "郑州市", "value": 42.0}]
+    assert "mapAssets" not in spec
+
+
+def test_attach_map_assets_skips_without_map_series_or_known_region():
+    bar_spec = {"data": {"series": [{"type": "bar", "data": [1]}]}}
+    assert attach_map_assets(bar_spec) is bar_spec
+    unknown_spec = {"data": {"series": [{"type": "map", "map": "atlantis", "data": []}]}}
+    assert attach_map_assets(unknown_spec) is unknown_spec
+
+
+def test_attach_map_assets_does_not_embed_national_asset():
+    spec = {"data": {"series": [{"type": "map", "map": "china", "data": []}]}}
+    assert attach_map_assets(spec) is spec
