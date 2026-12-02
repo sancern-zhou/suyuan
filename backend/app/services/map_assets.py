@@ -7,9 +7,13 @@
 
 职责：
 - ``resolve_province_adcode``：区域名归一化解析为省级 adcode；
-- ``boundaries_for_region``：全国或单省边界 FeatureCollection（带缓存）；
+- ``boundaries_for_region``：全国、项目声明的下级行政区（区县）资产或单省边界
+  FeatureCollection（带缓存），项目资产在 projects/<id>/project.yaml 的
+  ``backend.map_boundary_assets`` 声明，共享层不写死项目地名；
 - ``normalize_map_series_data``：把 map 系列 ``[name, value]`` 数组/字典数据
   转换为 ECharts map 系列要求的 ``{name, value}`` 结构；
+- ``canonicalize_map_series_data``：把数据项名称对齐到 GeoJSON 要素名（支持区县
+  短名如“禹州”->“禹州市”、带父级前缀如“许昌市魏都区”->“魏都区”）；
 - ``attach_map_assets``：chart-spec 快照序列化前内嵌 ``mapAssets``（map 名 -> GeoJSON），
   供离线端（App 内置 WebView）直接注册地图。
 """
@@ -17,6 +21,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -86,6 +91,36 @@ def _normalize_text(value: Any) -> str:
     return str(value or "").strip().lower().replace(" ", "")
 
 
+_ADMIN_SUFFIXES = (
+    "特别行政区",
+    "维吾尔自治区",
+    "壮族自治区",
+    "回族自治区",
+    "自治区",
+    "自治县",
+    "自治旗",
+    "市辖区",
+    "地区",
+    "盟",
+    "省",
+    "市",
+    "县",
+    "区",
+    "旗",
+)
+
+
+def _district_key(value: Any) -> str:
+    """行政区名归一化：去空白与尾部行政级别后缀（禹州市/禹州 -> 禹州）。"""
+    text = str(value or "").strip().replace(" ", "").replace("　", "")
+    if not text:
+        return ""
+    for suffix in _ADMIN_SUFFIXES:
+        if text.endswith(suffix) and len(text) > len(suffix):
+            return text[: -len(suffix)]
+    return text
+
+
 def resolve_province_adcode(value: Any) -> int | None:
     """把区域输入（省全名/简称/拼音/adcode 前缀）解析为省级 adcode。"""
     text = _normalize_text(value)
@@ -112,6 +147,78 @@ def _national_boundaries() -> dict[str, Any]:
     return china_city_boundaries()
 
 
+@dataclass(frozen=True)
+class _BoundaryAsset:
+    key: str
+    aliases: tuple[str, ...]
+    path: Path
+
+
+@lru_cache(maxsize=1)
+def _configured_boundary_assets() -> tuple[_BoundaryAsset, ...]:
+    """项目声明的下级行政区边界资产（projects/<id>/project.yaml）。
+
+    读取失败或资产缺失时静默跳过：共享层不得因项目配置问题阻断其它地图。
+    """
+    try:
+        from config.settings import settings
+        from app.project_config.loader import load_project_context, repository_root
+
+        manifest = load_project_context(settings.project_id).manifest
+        root = repository_root().resolve()
+    except Exception:
+        return ()
+    assets: list[_BoundaryAsset] = []
+    for spec in manifest.backend.map_boundary_assets:
+        path = (root / spec.path).resolve()
+        if not path.is_relative_to(root) or not path.is_file():
+            continue
+        assets.append(_BoundaryAsset(spec.key, tuple(spec.aliases), path))
+    return tuple(assets)
+
+
+def _alias_keys(value: Any) -> set[str]:
+    text = _normalize_text(value)
+    keys = {text} if text else set()
+    base = _normalize_text(_district_key(value))
+    if base:
+        keys.add(base)
+    return keys
+
+
+@lru_cache(maxsize=1)
+def _configured_alias_map() -> dict[str, _BoundaryAsset]:
+    mapping: dict[str, _BoundaryAsset] = {}
+    for asset in _configured_boundary_assets():
+        for alias in (asset.key, *asset.aliases):
+            for key in _alias_keys(alias):
+                mapping.setdefault(key, asset)
+        # 资产内要素名（区县全名）也可作为地图名解析到该资产。
+        try:
+            data = json.loads(asset.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        for feature in data.get("features") or []:
+            name = (feature.get("properties") or {}).get("name")
+            for key in _alias_keys(name):
+                mapping.setdefault(key, asset)
+    return mapping
+
+
+@lru_cache(maxsize=16)
+def _configured_boundaries(key: str) -> dict[str, Any] | None:
+    asset = _configured_alias_map().get(key)
+    if asset is None:
+        return None
+    try:
+        data = json.loads(asset.path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or data.get("type") != "FeatureCollection":
+        return None
+    return data
+
+
 @lru_cache(maxsize=64)
 def _province_boundaries(adcode: int) -> dict[str, Any] | None:
     features = [
@@ -125,13 +232,19 @@ def _province_boundaries(adcode: int) -> dict[str, Any] | None:
 
 
 def boundaries_for_region(region: str | None = None) -> dict[str, Any] | None:
-    """全国（None/全国别名）或单省边界 FeatureCollection；未知区域返回 None。
+    """全国、项目区县资产或单省边界的 FeatureCollection；未知区域返回 None。
 
-    缓存键为 adcode，省全名/简称/拼音/数字前缀命中同一对象。
+    解析顺序：全国别名 -> 项目声明区县资产（key/别名/要素名）-> 省级 adcode。
+    命中同一资产的省全名/简称/拼音/数字前缀共享同一缓存对象。
     """
     text = _normalize_text(region)
     if text in NATIONAL_ALIASES:
         return _national_boundaries()
+    configured = _configured_boundaries(text) or _configured_boundaries(
+        _normalize_text(_district_key(text))
+    )
+    if configured is not None:
+        return configured
     adcode = resolve_province_adcode(text)
     if adcode is None:
         return None
@@ -139,7 +252,9 @@ def boundaries_for_region(region: str | None = None) -> dict[str, Any] | None:
 
 
 def available_region_names() -> list[str]:
-    return [full_name for _, full_name, _ in PROVINCE_CATALOG]
+    names = [full_name for _, full_name, _ in PROVINCE_CATALOG]
+    names.extend(asset.key for asset in _configured_boundary_assets())
+    return names
 
 
 def _is_map_series(series: Any) -> bool:
@@ -235,8 +350,84 @@ def normalize_map_series_data(option: Any) -> Any:
     return option
 
 
+def _feature_names(geojson: dict[str, Any]) -> list[str]:
+    names: list[str] = []
+    for feature in geojson.get("features") or []:
+        name = (feature.get("properties") or {}).get("name")
+        if isinstance(name, str) and name.strip():
+            names.append(name.strip())
+    return names
+
+
+def _canonical_name(
+    value: Any, exact: set[str], by_key: dict[str, str], feature_names: list[str]
+) -> str:
+    text = str(value or "").strip()
+    if not text:
+        return text
+    if text in exact:
+        return text
+    key = _district_key(text)
+    if key in by_key:
+        return by_key[key]
+    # 数据可能带父级前缀（如“许昌市魏都区”），取被包含的最长要素名。
+    contained = [name for name in feature_names if name in text]
+    if contained:
+        return max(contained, key=len)
+    return text
+
+
+def _canonicalize_series(
+    series: dict[str, Any], exact: set[str], by_key: dict[str, str], feature_names: list[str]
+) -> None:
+    data = series.get("data")
+    if not isinstance(data, list):
+        return
+    for item in data:
+        if isinstance(item, dict) and isinstance(item.get("name"), str):
+            item["name"] = _canonical_name(item["name"], exact, by_key, feature_names)
+
+
+def canonicalize_map_series_data(
+    option: Any, geojson: dict[str, Any], map_name: str | None = None
+) -> Any:
+    """把 map 数据项名称对齐到 GeoJSON 要素名（支持区县短名/带父级前缀）。
+
+    仅处理目标地图的系列（``map_name`` 为空时处理全部 map 系列），timeline 层
+    按 base 序号对齐；非 map 系列不动。
+    """
+    if not isinstance(option, dict) or not isinstance(geojson, dict):
+        return option
+    feature_names = _feature_names(geojson)
+    if not feature_names:
+        return option
+    exact = set(feature_names)
+    by_key: dict[str, str] = {}
+    for name in feature_names:
+        by_key.setdefault(_district_key(name), name)
+    target = None if map_name is None else str(map_name)
+
+    def _match(series: dict[str, Any]) -> bool:
+        return _is_map_series(series) and (
+            target is None or str(series.get("map") or "") == target
+        )
+
+    base_items = _series_items(option)
+    base_flags = [_match(series) for series in base_items]
+    for series, hit in zip(base_items, base_flags, strict=False):
+        if hit:
+            _canonicalize_series(series, exact, by_key, feature_names)
+    layers = option.get("options")
+    if isinstance(layers, list):
+        for layer in layers:
+            for index, series in enumerate(_series_items(layer)):
+                if (index < len(base_flags) and base_flags[index]) or _match(series):
+                    _canonicalize_series(series, exact, by_key, feature_names)
+    return option
+
+
 def attach_map_assets(spec: dict[str, Any]) -> dict[str, Any]:
-    """chart-spec 快照发布前内嵌 ``mapAssets``（map 名 -> 省级 GeoJSON）。
+    """chart-spec 快照发布前内嵌 ``mapAssets``（map 名 -> 区域 GeoJSON）。
 
     仅当快照 ``data`` 含地图系列且解析成功时注入；全国地图（体积 ~3MB）不内嵌，
     由前端经共享资产接口按需获取。返回新字典，不修改入参。
@@ -255,6 +446,7 @@ def attach_map_assets(spec: dict[str, Any]) -> dict[str, Any]:
         boundaries = boundaries_for_region(name)
         if boundaries is not None:
             assets[name] = boundaries
+            canonicalize_map_series_data(option, boundaries, map_name=name)
     if not assets:
         return spec
     attached = dict(spec)
