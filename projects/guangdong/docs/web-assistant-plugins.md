@@ -21,6 +21,7 @@
 | `guangdong_ops_metrics`（项目） | 工单、告警、巡检、设备、绩效的**聚合**指标，口径唯一，带数据时点与质量状态；写 `guangdong_sync.query_audit` 审计 | `query_guangdong_ops_metrics` | 开 | `guangdong-ops-metrics-answers` |
 | `knowledge_base`（共享） | 检索当前账号可读知识库、读原文并登记会话资源；图谱只读检索 | 常驻：`knowledge_qa_workflow`、`knowledge_document_reader`；按需：`knowledge_graph_query` | 开 | `knowledge-evidence-answering` |
 | `charts`（共享） | 结构化数据生成趋势/对比/堆积/占比图与专用业务图型，**写会话资源**，不外发 | `create_data_chart`、`create_business_chart` | 开 | `data-chart-delivery` |
+| `office_reader`（项目） | 读取 Word/PPT 并回答、摘录与整理，轻量阅读不委派 | `read_docx`、`read_pptx` | 开 | `office-document-reading` |
 | `compute`（共享） | 通用 Python 与文件操作、自定义 ECharts。Windows 部署为普通子进程，无独立低权限沙箱 | `execute_python`、`write_file`、`list_directory`、`search_files`；按需 `execute_echarts_python`、`grep` | **关**（受控） | — |
 | `report_package`（共享） | 报告包文件生成，写会话沙箱 | `create_report_package`，依赖 `compute`、`charts` | **关**（受控） | — |
 | `report_publish`（共享） | 对外发布到智能报告中心，**每次调用需用户确认** | `publish_report`，依赖 `report_package` | **关**（受控） | — |
@@ -29,15 +30,15 @@
 配套说明：
 
 - **5 分钟级精细取数**不进助手插件，由 `query_monitoring_station` 固定问数工作者承接；**超站组分批量取数**由 `query_component` 承接；**轨迹与输送研判**由专家工作者承接。
-- **工单审核**委派 `ops`（规则筛查 + 人工复核链路不变）；**站点故障诊断**委派 `station_fault_diagnosis`（图谱 + 站点/设备/告警证据）；**跨域风险核验**用 `gd_ops_data_*` 叶节点与 `gd_ops_risk_analysis` 组 DAG，沿用项目声明的并发 3、节点 12、重试 3、补图 2、总时长 1800 秒。
-- **PPT、画板**沿工作空间升级；**办公材料**交 `office`；**正式报告**交回平台「报告」模式与复核入口，不在对话里冒充正式成稿。
+- **工单审核**委派 `ops`（规则筛查 + 人工复核链路不变）；**站点故障诊断**委派 `station_fault_diagnosis`；**运维操作风险分析**可整体委派 `operations_analysis`，也可由助手自己用 `gd_ops_data_*` 叶节点与 `gd_ops_risk_analysis` 组 DAG（并发 3、节点 12、重试 3、补图 2、总时长 1800 秒）。
+- **PPT、画板**沿工作空间升级；**办公材料**：轻量阅读与摘录直做（`office_reader`），格式化制作与批量加工走 DAG 的 `office` 节点；**正式报告**交回平台「报告」模式与复核入口。
 
 ## 3. 路由决策（助手如何判断执行方式）
 
-1. 正式报告：整理材料、口径与待确认问题后，引导到平台「报告」模式。`query`/`expert`/`report` 主模式不能作为子 Agent。
-2. 范围清楚、当前能力能在对话内交付的，直接做（取数 → 核算 → 图表 → 资源交付）。
-3. 需要专业能力、独立上下文或长时后台执行的单项任务，委派**一个**专业子 Agent（如单域审核、单站诊断、专题分析）；同源同口径的批量查询合并成一次委派。
-4. 只有存在值得并行的独立证据分支，或确有先后依赖时，才组织 DAG；跨域核验让各证据分支独立取数，父助手合并结论。
+1. 正式报告先整理材料、口径与待确认问题，再引导到平台「报告」模式。`query`/`expert`/`report` 主模式不能作为子 Agent。
+2. **轻任务直接做**：办公文档阅读与整理、监测与运维取数、知识问答、专家分析、报告正文都在对话内完成（取数 → 核算 → 图表 → 资源交付）。轻任务单次委派的固定开销（子 Agent 冷启动 + 父 Agent 两轮整合）远大于任务本身。
+3. **只有重任务才单次委派**（`assistant_sub_agent_modes` 硬约束）：`ops` 工单审核、`station_fault_diagnosis` 站点故障诊断、`operations_analysis` 运维操作风险分析。其它目标在 `call_sub_agent` 的 schema 枚举里就不出现，盲调也会被拒绝并给出替代路径。
+4. **需要并行证据分支或先后依赖时用 DAG**：叶节点仍可使用 `query_monitoring_*`、`query_component`、`expert_*`、`office` 与 `gd_ops_*`——办公的格式化制作与批量加工、组分批量取数、专题分析都走这里，而不是单次委派。
 5. 没有可执行路径时说明缺什么能力或输入，不虚构结果。
 
 数据边界：插件未开放的明细、人员字段或对外写操作，不通过委派、脚本或网页检索绕过；只有该专业路径本身对当前用户开放时才委派，并保留其审核与交付约束。
@@ -69,30 +70,36 @@
 
 | 项 | 字符 |
 | --- | --- |
-| 助手基础集（20 工具，Web 去掉 `spawn`） | 29,586 |
-| 默认六包（16 常驻 + 12 按需存根 + `tool_search`） | 32,077 |
-| **合计 / 上限** | **61,663 / 65,000（余量 3,337）** |
+| 助手基础集（20 工具，Web 去掉 `spawn`，单次委派枚举收敛后） | 27,820 |
+| 默认七包（18 常驻 + 12 按需存根 + `tool_search`） | 33,305 |
+| **合计 / 上限** | **61,125 / 65,000（余量 3,875）** |
+
+入口实测：监测分析 59,292（余量 5,708）、运维管理 40,380（余量 24,620）。单次委派白名单还带来额外节省：`call_sub_agent` 的目标描述从全量子模式契约缩到 3 个重任务，基础集少约 1.8K。
 
 受控账号同时开启 `compute` + `report_package` + `report_publish` 会超出 65K，运行时按依赖顺序从后向前丢弃并记录 `over_budget`。**验证发布链路时先关闭气象包（约 7.6K）腾预算**，确认设置页里 `report_publish` 处于已启用且未被预算丢弃。
 
 ## 6. 部署与验收
 
 1. 更新工作树后重启 `suyuan-web` 与 `suyuan-worker`（注册表、清单与提示词都在进程内装配）；前端按 `frontend/` 的 `PROJECT=guangdong npm run build:standalone` 构建发布。
-2. 设置 → 插件：确认六个默认包为开，逐项关闭再开启验证下一轮生效；`gis_spatial` 显示未开放原因；开启 `report_publish` 而没开依赖时能看到依赖提示。
+2. 设置 → 插件：确认七个默认包为开，逐项关闭再开启验证下一轮生效；`gis_spatial` 显示未开放原因；开启 `report_publish` 而没开依赖时能看到依赖提示。
 3. 输入区切换「监测分析 / 运维管理 / 综合」：设置页应显示当前入口；监测入口问运维指标、运维入口问空气质量时，应提示切换入口而不是编造能力；运维入口内开启计算 + 报告包 + 发布不应再触发预算丢弃。
-3. 固定题验收（记录右侧面板调用轨迹）：
+4. 固定题验收（记录右侧面板调用轨迹）：
 
 | 提问 | 期望路径 |
 | --- | --- |
 | 广州今年 PM2.5 同比怎么样，并画趋势 | 直做：`query_city_standard_yoy_report` + `query_gd_suncere_city_day` → `create_data_chart`，答案带时段、口径与单位 |
 | 按市对比今年故障工单完成率 | 直做：`query_guangdong_ops_metrics`（先 `describe_cube='WorkOrder'`），过滤 `orderType in Fault/SupFault`，声明完成率分母含作废 |
 | 查断数处置规程并给出处 | 直做：`knowledge_qa_workflow` → 必要时 `knowledge_document_reader`，给文档名与知识库出处 |
+| 读一下这份周报 Word，列出三条主要问题 | 直做：`read_docx`，**不得出现 call_sub_agent**；摘录带文档名与位置 |
 | 审核上周例行工单 | 单委派：`call_sub_agent` → `ops`，规则清单与人工复核结论回传 |
-| 核验上月工单与告警的风险线索 | DAG：`run_agent_workflow`，工单与告警独立取数节点 + 风险分析节点，父助手合并并声明缺口 |
+| ××站昨天数据异常，诊断原因 | 单委派：`call_sub_agent` → `station_fault_diagnosis`，候选原因与证据回传 |
+| 核验上月工单与告警的风险线索 | 单委派 `operations_analysis`，或助手自行组 DAG：工单与告警独立取数节点 + 风险分析节点，父助手合并并声明缺口 |
+| 把这十份记录整理成正式格式文档 | DAG：`run_agent_workflow` 的 `office` 节点，模板与验收要求随 goal 传递 |
+
+**轻任务不委派**：上述直做用例的执行轨迹里不应出现 `call_sub_agent`；`call_sub_agent` 的 `target_mode` 枚举只有 `ops`、`station_fault_diagnosis`、`operations_analysis`，手动指定 `office`/`knowledge` 等会被拒绝并提示直做或 DAG。
 
 4. 反向用例：要求「按工单创建人统计」应被拒并指引专业路径；App 端与定时任务不出现插件工具；无权限知识库 ID 不返回内容；发布确认点「取消」不发布、同一确认不能消费两次。
 5. 原模式抽查：直连 `gd_query`、`ops`、`query`、`report` 各跑一个既有问题，工具与答数口径应与本次改动前一致。
-
 ## 7. 回归命令
 
 ```bash

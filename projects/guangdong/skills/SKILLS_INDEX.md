@@ -12,6 +12,7 @@
 - [guangdong-meteorology-lookup](projects/guangdong/skills/guangdong-meteorology-lookup/SKILL.md) - 区分广东气象实况、历史与预报，选择 NMC 观测、ERA5 历史网格或 Open-Meteo 预报，并正确处理时间、单位和缺数。
 - [guangdong-ops-metrics-answers](projects/guangdong/skills/guangdong-ops-metrics-answers/SKILL.md) - 用语义层受限聚合回答广东工单、告警、巡检、设备与绩效指标问题，包括口径声明、成员选择、分组过滤和结果交付。
 - [guangdong-station-lookup](projects/guangdong/skills/guangdong-station-lookup/SKILL.md) - 核对广东监测站点的名称、监测平台编码、城市区县，以及超级站的组分监测能力。适用于站名简称、同名站区分、编码核验和“某市有没有组分站”。
+- [office-document-reading](projects/guangdong/skills/office-document-reading/SKILL.md) - 在对话里直接读取 Word 与 PPT 文档并回答、摘录或整理，区分轻量阅读与需要 DAG 办公节点的格式化制作和批量加工。
 - [运维风险监管报告](projects/guangdong/skills/operations-risk-prevention-report/SKILL.md) - 面向广东省运维风险线索扫描与风险防范报告，覆盖故障处置与超时在办、重复故障聚集、告警通知集中、巡检超期、绩效异常波动、设备生命周期与连续缺数等方向，输出确定问题与疑似线索分级清单及人工复核建议。
 - [智能事件研判（未接入）](projects/guangdong/skills/smart-event-judgment/SKILL.md) - 江苏智能事件中心专用技能，依赖事件线索包、证据包和事件中心数据库。广东部署当前未接入智能事件中心，暂不启用。
 - [站点故障诊断](projects/guangdong/skills/station-alarm-diagnosis/SKILL.md) - 广东站点故障诊断。按站点、设备、时间窗口和异常现象，结合工单处置记录、设备生命周期、告警通知、站点监测数据和知识图谱线索，给出候选原因排序、支持与反证证据、缺失信息和现场处置建议。

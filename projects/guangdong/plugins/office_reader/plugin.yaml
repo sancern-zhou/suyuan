@@ -1,0 +1,9 @@
+id: office_reader
+name: 办公文档阅读
+version: 1
+risk: read
+default_enabled: true
+description: 读取当前会话里的 Word 与 PPT 文档，用于回答、摘录与整理；不做批量加工与正式格式化文档制作。
+tools:
+  resident: [read_docx, read_pptx]
+skills: [office-document-reading]

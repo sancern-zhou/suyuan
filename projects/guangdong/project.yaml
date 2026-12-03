@@ -343,10 +343,15 @@ backend:
   #   验证报告包归属与发布确认链路。report_publish 依赖 report_package，
   #   report_package 依赖 compute 与 charts，启用时需分别打开。
   # 不开放：gis_spatial（地图交互依赖问数工作区的渲染与回执链）。
+  # 助手单次委派白名单（2026-12-03）：轻任务不再委派——办公、取数、知识问答、
+  # 专家分析与报告正文由助手直做，存在独立证据分支或依赖时用 DAG；
+  # 只有工单审核、故障诊断、运维操作风险分析这类重任务才 call_sub_agent。
+  # DAG 叶节点集合不受本字段影响；未声明的项目保持共享默认委派行为。
+  assistant_sub_agent_modes: [ops, station_fault_diagnosis, operations_analysis]
   plugins:
     host_modes: [assistant]
-    enabled: [guangdong_monitoring_stations, air_monitoring, meteorology, guangdong_ops_metrics, knowledge_base, charts, compute, report_package, report_publish]
-    default_enabled: [guangdong_monitoring_stations, air_monitoring, meteorology, guangdong_ops_metrics, knowledge_base, charts]
+    enabled: [guangdong_monitoring_stations, air_monitoring, meteorology, guangdong_ops_metrics, knowledge_base, charts, office_reader, compute, report_package, report_publish]
+    default_enabled: [guangdong_monitoring_stations, air_monitoring, meteorology, guangdong_ops_metrics, knowledge_base, charts, office_reader]
     # 入口预设（2026-12-03）：同一助手运行时，只换默认能力集合与一小段场景说明。
     # 缺省/未带 entry_id = 综合入口（上面的 enabled/default_enabled），行为不变。
     # 监测入口只省约 2K（运维指标包本来就小）；运维入口省约 21K，并且把计算、
@@ -355,8 +360,8 @@ backend:
       - id: monitoring
         name: 监测分析
         description: 空气质量、气象与站点问答，监测数据取数与图表
-        plugins: [guangdong_monitoring_stations, air_monitoring, meteorology, knowledge_base, charts]
-        default_enabled: [guangdong_monitoring_stations, air_monitoring, meteorology, knowledge_base, charts]
+        plugins: [guangdong_monitoring_stations, air_monitoring, meteorology, knowledge_base, charts, office_reader]
+        default_enabled: [guangdong_monitoring_stations, air_monitoring, meteorology, knowledge_base, charts, office_reader]
         prompt: >-
           本入口面向监测分析：空气质量报表与同比、监测取数、气象实况与预报、站点名录、规程知识与图表交付。
           运维工单、告警、巡检与绩效指标不属于本入口默认能力；用户需要时提示切换到「运维管理」入口，
@@ -364,8 +369,8 @@ backend:
       - id: operations
         name: 运维管理
         description: 运维指标、工单审核、故障诊断与跨域风险核验
-        plugins: [guangdong_monitoring_stations, guangdong_ops_metrics, knowledge_base, charts, compute, report_package, report_publish]
-        default_enabled: [guangdong_monitoring_stations, guangdong_ops_metrics, knowledge_base, charts]
+        plugins: [guangdong_monitoring_stations, guangdong_ops_metrics, knowledge_base, charts, office_reader, compute, report_package, report_publish]
+        default_enabled: [guangdong_monitoring_stations, guangdong_ops_metrics, knowledge_base, charts, office_reader]
         prompt: >-
           本入口面向运维管理：工单、告警、巡检、设备与绩效的聚合指标，规程知识与图表交付；
           例行或故障工单审核委派 ops，站点故障诊断委派 station_fault_diagnosis，
@@ -564,6 +569,14 @@ backend:
   # target_mode 子代理契约的项目声明：组分问数/组分专家新契约 + expert_analysis
   # boundary 指向组分专家 + office 压缩包能力（字段级覆盖保留共享默认其余字段）。
   target_mode_contracts:
+    # 助手重任务委派目标（assistant_sub_agent_modes）：主模式也可被单次委派，
+    # 委派后按各自提示词与工具白名单执行，不再开放轻量任务委派。
+    station_fault_diagnosis:
+      positioning: 站点故障诊断：按站点、设备、时间窗口与异常现象，结合工单处置记录、设备生命周期、告警通知、站点监测数据与知识图谱线索，给出候选原因排序、支持与反证证据、缺失信息和现场处置建议。
+      boundary: 只诊断与取证，不作责任认定、不生成正式报告；证据不足时列出缺口与现场核验建议，不用推测补全。
+    operations_analysis:
+      positioning: 运维操作风险分析：组织项目运维子模式完成跨域取数、专题分析与风险线索核验，输出确定问题与疑似线索分级清单及人工复核建议。
+      boundary: 不新增数据源、不代替人工复核；证据不足只报线索与缺口，正式报告交回平台报告入口。
     query_component:
       positioning: 组分问数 Agent：面向广东省超级站组分数据（水溶性离子、碳组分、地壳元素、微量元素/重金属、VOCs 类别与物种、OFP、PM2.5 官方重构）的取数与整理。
       scope: 超站组分站点的离子、OC/EC、地壳元素、微量元素、VOCs 类别与 117 物种、类别 OFP 时序、物种 OFP Top10 与累计贡献、官方九组分重构的小时数据，多站点批量取数、占比与简单统计核算、数据质量口径与缺口说明。

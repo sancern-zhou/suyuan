@@ -15,6 +15,7 @@ DEFAULT_PACKS = (
     "guangdong_ops_metrics",
     "knowledge_base",
     "charts",
+    "office_reader",
 )
 # 对受控账号开放、默认不装载的能力。
 OPT_IN_PACKS = ("compute", "report_package", "report_publish")
@@ -151,6 +152,7 @@ def test_entries_are_declared_and_scope_the_default_surface():
     monitoring = catalog.for_entry("monitoring")
     assert {plugin.id for plugin in monitoring.plugins} == {
         "guangdong_monitoring_stations", "air_monitoring", "meteorology", "knowledge_base", "charts",
+        "office_reader",
     }
     assert all(plugin.base_enabled for plugin in monitoring.plugins)
     reason = monitoring.unavailable_reason("guangdong_ops_metrics")
@@ -215,6 +217,40 @@ def test_entry_prompt_is_an_optional_web_assistant_section():
     assert "## 当前入口" in focused
     assert "本入口面向监测分析。" in focused
     assert "不是权限边界" in focused
+
+
+def test_single_delegation_is_reserved_for_heavy_tasks():
+    """轻任务直做或 DAG；只有审核/诊断/风险分析开放 call_sub_agent。"""
+    from app.agent.workflow.delegation import delegation_error
+
+    for mode in ("ops", "station_fault_diagnosis", "operations_analysis"):
+        assert delegation_error("assistant", [mode], channel="sub_agent") is None
+    for mode in ("office", "knowledge", "query_monitoring_city", "expert_analysis", "ppt"):
+        error = delegation_error("assistant", [mode], channel="sub_agent")
+        assert error and "重任务" in error, mode
+
+    # DAG 叶节点集合不受单次委派白名单影响。
+    assert delegation_error("assistant", ["query_monitoring_city"], channel="workflow") is None
+    assert delegation_error("assistant", ["gd_ops_data_workorder"], channel="workflow") is None
+    # 平台主模式仍然不能作为子 Agent。
+    assert delegation_error("assistant", ["report"], channel="sub_agent") is not None
+
+
+def test_sub_agent_schema_only_offers_the_declared_heavy_modes():
+    from app.agent.tool_adapter import get_tool_schemas
+
+    schemas = {
+        schema["name"]: schema
+        for schema in get_tool_schemas(mode="assistant", allowed_tool_names=["call_sub_agent", "run_agent_workflow"])
+    }
+    direct = schemas["call_sub_agent"]["parameters"]["properties"]["target_mode"]["enum"]
+    assert direct == ["ops", "station_fault_diagnosis", "operations_analysis"]
+    description = schemas["call_sub_agent"]["parameters"]["properties"]["target_mode"]["description"]
+    assert "站点故障诊断" in description and "运维操作风险分析" in description
+
+    dag = schemas["run_agent_workflow"]["parameters"]["properties"]["workflow"]["properties"]["nodes"]["items"]["properties"]["target_mode"]["enum"]
+    assert "query_monitoring_city" in dag and "gd_ops_data_workorder" in dag
+    assert "operations_analysis" not in dag
 
 
 def test_entry_prompt_reaches_the_web_assistant_system_prompt():

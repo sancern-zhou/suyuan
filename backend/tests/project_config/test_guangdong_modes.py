@@ -335,12 +335,12 @@ def test_ops_mode_is_audit_focused_with_lean_whitelist():
 
 
 def test_assistant_parent_scopes_project_children_with_shared_set():
-    """助手混合父模式：可直接单点委派 gd_ops 工作流子模式，共享子模式保留。"""
+    """助手混合父模式：DAG 保留 gd_ops 与共享叶节点，单次委派收敛到重任务。"""
     manifest = _guangdong_context().manifest
     children = set(manifest.backend.agent_workflow_modes)
     assert set(manifest.backend.agent_workflow_parents["assistant"].child_modes) == children
 
-    # 项目子模式放行；共享可委派子模式与 office 保留；工作台主入口仍不可子调用
+    # DAG（默认 channel=workflow）：项目子模式与共享叶节点放行；工作台主入口仍不可子调用
     assert delegation_error("assistant", ["gd_ops_data_workorder"]) is None
     assert delegation_error("assistant", ["gd_ops_risk_analysis"]) is None
     assert delegation_error("assistant", ["office"]) is None
@@ -353,11 +353,14 @@ def test_assistant_parent_scopes_project_children_with_shared_set():
     direct = schemas["call_sub_agent"]["parameters"]["properties"]["target_mode"]
     dag = schemas["run_agent_workflow"]["parameters"]["properties"]["workflow"][
         "properties"]["nodes"]["items"]["properties"]["target_mode"]
-    assert children <= set(direct["enum"])
-    assert {"office", "knowledge", "query_monitoring_station", "ppt", "board", "ops"} <= set(direct["enum"])
-    assert set(direct["enum"]) == set(dag["enum"])
-    # 一行制定位与项目子模式契约要求进入 call_sub_agent；DAG 工具描述不被覆盖
-    assert "gd_ops_data_workorder：" in direct["description"]
+    # 轻任务不再单次委派；重任务白名单同时是授权（含项目主模式）。
+    assert direct["enum"] == ["ops", "station_fault_diagnosis", "operations_analysis"]
+    assert children <= set(dag["enum"])
+    assert {"office", "knowledge", "query_monitoring_station", "ppt", "board", "ops"} <= set(dag["enum"])
+    # 重任务定位与边界进入 call_sub_agent；DAG 工具描述不被覆盖
+    assert "站点故障诊断：" in direct["description"]
+    assert "运维操作风险分析：" in direct["description"]
+    assert "gd_ops_data_workorder：" not in direct["description"]
     assert "项目子模式的 goal" in schemas["call_sub_agent"]["description"]
     assert "项目子模式的 goal" not in schemas["run_agent_workflow"]["description"]
 
