@@ -25,13 +25,24 @@ def is_leaf_mode(mode: str) -> bool:
     return mode in LEAF_MODES or mode in child_modes()
 
 
-def delegation_error(parent_mode: str, target_modes: list[str]) -> str | None:
+def assistant_sub_agent_mode_list() -> list[str] | None:
+    """项目声明的助手单次委派白名单（保留声明顺序）；未声明返回 None。"""
+    from app.agent.workflow.project_policy import active_backend
+
+    declared = active_backend().assistant_sub_agent_modes
+    return list(declared) if declared is not None else None
+
+
+def assistant_sub_agent_modes() -> frozenset[str] | None:
+    declared = assistant_sub_agent_mode_list()
+    return frozenset(declared) if declared is not None else None
+
+
+def delegation_error(parent_mode: str, target_modes: list[str], *, channel: str = "workflow") -> str | None:
     from app.agent.workflow.project_policy import child_modes, parent_policy
 
     if parent_mode == "social" or "social" in target_modes:
         return "social 模式已移除；助手主模式为 assistant，办公子模式为 office。"
-    if "office" in target_modes and parent_mode != "assistant":
-        return "office 是助手模式的办公子 Agent，仅允许由 assistant 助手委派。"
     if "assistant" in target_modes:
         return "助手模式负责用户交互与协调，不作为子 Agent 调用。"
     primary_targets = sorted(set(target_modes) & PRIMARY_ONLY_MODES)
@@ -41,6 +52,23 @@ def delegation_error(parent_mode: str, target_modes: list[str]) -> str | None:
             "请按职责使用 query_monitoring_station、query_monitoring_city、query_forecast、query_component、"
             "expert_meteorology、expert_analysis、expert_component，当前父 Agent 负责整合与报告交付。"
         )
+    if parent_mode == "assistant" and channel == "sub_agent":
+        declared = assistant_sub_agent_modes()
+        if declared is not None:
+            # 项目把单次委派收敛到重任务：轻任务直做或 DAG，避免简单问题背上
+            # 子 Agent 冷启动与父 Agent 两轮整合的固定开销。白名单可包含项目
+            # 主模式（如 station_fault_diagnosis），因此它同时是授权而非仅过滤。
+            invalid = sorted(set(target_modes) - declared)
+            if invalid:
+                return (
+                    f"本部署助手只对重任务开放单次委派：{', '.join(sorted(declared))}；"
+                    f"越界模式：{', '.join(invalid)}。"
+                    "办公、取数、知识问答、专家分析与报告正文由助手直接完成；"
+                    "存在独立证据分支或先后依赖时使用 run_agent_workflow 组织 DAG。"
+                )
+            return None
+    if "office" in target_modes and parent_mode != "assistant":
+        return "office 是助手模式的办公子 Agent，仅允许由 assistant 助手委派。"
     if is_leaf_mode(parent_mode):
         return f"精简子 Agent {parent_mode} 只执行本节点任务，不支持再次委派或 DAG 编排。"
     project_policy = parent_policy(parent_mode)

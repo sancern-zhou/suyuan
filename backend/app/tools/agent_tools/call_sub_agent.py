@@ -582,7 +582,7 @@ class CallSubAgentTool(LLMTool):
         try:
             # 获取父Agent模式
             parent_mode = self._get_parent_mode(context)
-            boundary_error = delegation_error(parent_mode, [str(target_mode)])
+            boundary_error = delegation_error(parent_mode, [str(target_mode)], channel="sub_agent")
             if boundary_error:
                 refusal_metadata = (
                     dict(getattr(context, "runtime_metadata", {}) or {})
