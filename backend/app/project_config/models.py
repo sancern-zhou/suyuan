@@ -323,6 +323,11 @@ class BackendManifest(StrictModel):
     # 插件机制的项目声明（backend.plugins）。None = 未开放：助手工具集与现状
     # 逐字节一致；声明后插件才成为助手工具集的组成部分。
     plugins: PluginsManifest | None = None
+    # 助手「单次委派」白名单（call_sub_agent）。声明后 assistant 主循环只能把列出的
+    # 重任务委派给子 Agent（如工单审核/故障诊断/运维风险分析），轻任务直做或 DAG；
+    # DAG（run_agent_workflow）的叶节点集合不受本字段影响。缺省 None = 不裁剪，
+    # 沿用共享 PARENT_CHILD_MODES，其它项目与其它父模式零行为变化。
+    assistant_sub_agent_modes: list[str] | None = None
     # 共享"数据源地图"提示词段落开关：地图本质是"域 → 工具/表"的路由知识，
     # 会写入工具名。项目把路由契约完整放进工具 schema（如声环境 SQL 工具描述）
     # 时可关闭，避免系统提示词出现工具选型。

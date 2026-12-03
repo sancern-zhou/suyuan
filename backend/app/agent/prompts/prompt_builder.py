@@ -10,6 +10,7 @@ from .assistant_role_contract import (
     ASSISTANT_MEDIA_CONTRACT,
     ASSISTANT_ROLE_CONTRACT,
     WEB_ASSISTANT_ROLE_CONTRACT,
+    web_assistant_role_contract,
 )
 from .ppt_prompt import build_ppt_prompt
 from .expert_prompt import (
@@ -234,7 +235,7 @@ def _build_react_system_prompt(
     # 助手定位为环境监测分析与运维管理智能体：职责与执行边界在项目提示词覆盖之后仍然生效。
     task_contract = ""
     if mode == "assistant":
-        role_contract = WEB_ASSISTANT_ROLE_CONTRACT if web_assistant_interactive else ASSISTANT_ROLE_CONTRACT
+        role_contract = web_assistant_role_contract() if web_assistant_interactive else ASSISTANT_ROLE_CONTRACT
         task_contract = role_contract + ASSISTANT_MEDIA_CONTRACT
     project_prompt = load_project_mode_prompt(mode)
     if project_prompt is not None:
