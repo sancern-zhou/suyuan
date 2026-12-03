@@ -618,6 +618,15 @@ const allModules = [
     requiredModule: 'legacy'
   },
   {
+    id: 'plugin-management',
+    name: '插件',
+    abbr: '插件',
+    desc: '按需启用对话中的专业能力',
+    badge: '设置',
+    isAction: true,
+    requiredModule: 'legacy'
+  },
+  {
     id: 'quick-prompts-management',
     name: '常用问题',
     abbr: '常用',
@@ -696,6 +705,7 @@ const sidebarAgentModeEntries = projectConfig.sidebarAgentModes
 const SETTINGS_MODULE_IDS = Object.freeze([
   'session-history',
   'skills-management',
+  'plugin-management',
   'quick-prompts-management',
   'scheduled-tasks',
   'tools-management',
@@ -790,6 +800,16 @@ const moduleIcons = {
       <path d="M12 4 5 7.5l7 3.5 7-3.5L12 4Z" />
       <path d="M5 12l7 3.5L19 12" />
       <path d="M5 16.5 12 20l7-3.5" />
+    </svg>
+  `,
+  'plugin-management': `
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M9.5 4v3M14.5 4v3" />
+      <rect x="7" y="7" width="10" height="6" rx="1.5" />
+      <path d="M10.5 13v2.5a1.5 1.5 0 0 1-3 0" />
+      <path d="M13.5 13v4.5a1.5 1.5 0 0 0 3 0" />
+      <rect x="3" y="8" width="3" height="5" rx="1.5" />
+      <rect x="18" y="8" width="3" height="5" rx="1.5" />
     </svg>
   `,
   fetchers: `

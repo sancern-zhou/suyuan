@@ -43,7 +43,13 @@ if TYPE_CHECKING:
 
 logger = structlog.get_logger()
 
-PERSONAL_MEMORY_MODES = {"assistant", "enforcement_exam"}
+# 保留个人长期记忆与档案的模式：召回个人记忆、注入 USER.md 档案与个人偏好名称。
+# 助手已重新定位为面向环境监测分析和运维管理的智能体，不保留人格与个人事管理，
+# 因此不在其列。
+PERSONAL_MEMORY_MODES = {"enforcement_exam"}
+# 会话按用户隔离存储的模式：个人记忆模式之外，加上使用外部传入
+# assistant_memory_store 的助手模式（只借用其用户隔离的会话存储，不召回个人记忆）。
+USER_ISOLATED_SESSION_MODES = PERSONAL_MEMORY_MODES | {"assistant"}
 HUMAN_FEEDBACK_DETAILS_MARKER = "本次反馈明细（请据此总结经验）："
 MEMORY_CONSOLIDATION_BATCH_SIZE = 10
 MEMORY_CONSOLIDATION_TRIGGER_COUNT = 50
@@ -79,7 +85,7 @@ def _human_feedback_learning_mode(user_query: str, fallback: str) -> str:
     if not isinstance(learning_mode, str) or not learning_mode.strip():
         return fallback
     learning_mode = learning_mode.strip()
-    if learning_mode in PERSONAL_MEMORY_MODES or learning_mode == "memory_consolidator":
+    if learning_mode in USER_ISOLATED_SESSION_MODES or learning_mode == "memory_consolidator":
         return fallback
     try:
         from app.agent.prompts.tool_registry import get_tools_by_mode
@@ -163,6 +169,37 @@ class ReActAgent:
             logger.warning("report_final_review_prompt_load_failed", error=str(exc))
             override = None
         return override or ReActAgent.REPORT_FINAL_REVIEW_PROMPT
+
+    @staticmethod
+    async def _resolve_host_plugins(
+        manual_mode: Optional[str],
+        assistant_user_preferences: Optional[dict],
+    ) -> Optional[Any]:
+        """插件宿主模式：按「项目默认 + 用户覆盖」解析本轮生效的插件工具集。
+
+        项目未声明 ``backend.plugins``、或该模式不是插件宿主时返回 None（零行为
+        变化）。清单读取与注册表核验是同步文件/内存操作，放线程执行，不占事件循环。
+        """
+        if not manual_mode:
+            return None
+        from app.agent.plugins.runtime import resolve_host_plugins
+
+        overrides = (assistant_user_preferences or {}).get("plugin_enabled")
+        resolution = await asyncio.to_thread(
+            resolve_host_plugins,
+            manual_mode,
+            overrides if isinstance(overrides, dict) else None,
+        )
+        if resolution is None:
+            return None
+        logger.info(
+            "host_plugins_resolved",
+            mode=manual_mode,
+            enabled=[plugin.id for plugin in resolution.enabled.plugins],
+            auto_enabled=list(resolution.auto_enabled),
+            over_budget=list(resolution.over_budget),
+        )
+        return resolution.enabled
 
     @staticmethod
     def _select_auto_profile(
@@ -421,12 +458,8 @@ class ReActAgent:
         selected_resource_refs: Optional[List[StoredResource]] = None,
         user_identifier: Optional[str] = None,  # ✅ 新增：用户标识（可选）
         assistant_memory_store: Optional[Any] = None,  # ✅ 新增：社交模式外部传入的memory_store（用户隔离）
-        assistant_user_preferences: Optional[dict] = None,  # ✅ 新增：社交模式用户偏好（仅助手模式使用）
-        assistant_soul_file_path: Optional[str] = None,  # ✅ 新增：社交模式 soul.md 文件路径
-        assistant_user_file_path: Optional[str] = None,  # ✅ 新增：社交模式 USER.md 文件路径
-        assistant_heartbeat_file_path: Optional[str] = None,  # ✅ 新增：社交模式 HEARTBEAT.md 文件路径
-        assistant_soul_context: Optional[str] = None,  # ✅ 新增：社交模式 soul.md 内容（助理灵魂档案，仅助手模式使用）
-        assistant_user_context: Optional[str] = None,  # ✅ 新增：社交模式用户上下文（USER.md内容，仅助手模式使用）
+        assistant_user_preferences: Optional[dict] = None,  # 社交模式用户偏好（仅保留个人记忆的模式使用）
+        assistant_user_context: Optional[str] = None,  # 社交模式用户上下文（USER.md 内容，仅保留个人记忆的模式使用）
         board_context: Optional[Dict[str, Any]] = None,  # 画板模式 draw.io 上下文
         map_context: Optional[Dict[str, Any]] = None,  # 问数模式地图交互上下文
         skip_auto_followup: bool = False,  # 自动复核轮显式跳过再次触发
@@ -434,6 +467,7 @@ class ReActAgent:
         session_storage_mode: Optional[str] = None,
         extra_tool_names: Optional[List[str]] = None,
         runtime_metadata: Optional[Dict[str, Any]] = None,
+        plugin_publish_grant: Optional[Dict[str, Any]] = None,
     ) -> AsyncGenerator[Dict[str, Any], None]:
         """
         分析用户查询（主入口）
@@ -452,12 +486,10 @@ class ReActAgent:
             attachments: 附件列表 [{file_id, name, type, url}]
             user_identifier: 用户标识（用于跨会话记忆，可选）
             assistant_memory_store: 社交模式外部传入的memory_store（已含用户隔离），避免社交模式走UnifiedMemoryManager的共享路径
-            assistant_user_preferences: 社交模式用户偏好配置（仅助手模式使用，用于动态提示词）
-            assistant_soul_file_path: 社交模式 soul.md 文件路径（仅助手模式使用）
-            assistant_user_file_path: 社交模式 USER.md 文件路径（仅助手模式使用）
-            assistant_soul_context: 社交模式 soul.md 内容（助理灵魂档案，仅助手模式使用）
-            assistant_user_context: 社交模式用户上下文内容（USER.md，仅助手模式使用，包含用户档案信息）
+            assistant_user_preferences: 社交模式用户偏好配置（仅保留个人记忆的模式使用，如执法备考的助教名称）
+            assistant_user_context: 社交模式用户上下文内容（USER.md，仅保留个人记忆的模式使用，包含用户档案信息）
             extra_tool_names: 本次运行临时追加暴露的工具名，不修改模式默认工具白名单
+            plugin_publish_grant: 用户确认某次对外发布调用后的一次性授权（仅插件宿主模式使用，见 app/agent/plugins/runtime.py）
 
         Yields:
             流式事件：
@@ -472,11 +504,11 @@ class ReActAgent:
         memory_snapshot_created = False
         active_run_id = None
 
-        if self.enable_memory and manual_mode in PERSONAL_MEMORY_MODES and assistant_memory_store is None:
+        if self.enable_memory and manual_mode in USER_ISOLATED_SESSION_MODES and assistant_memory_store is None:
             raise ValueError("Assistant memory requires a user-scoped memory store")
 
-        # ✅ 社交模式：使用外部传入的assistant_memory_store（用户隔离），不走UnifiedMemoryManager
-        if self.enable_memory and manual_mode in PERSONAL_MEMORY_MODES and assistant_memory_store is not None:
+        # 用户隔离会话：使用外部传入的 assistant_memory_store，不走 UnifiedMemoryManager。
+        if self.enable_memory and manual_mode in USER_ISOLATED_SESSION_MODES and assistant_memory_store is not None:
             memory_store = assistant_memory_store
             try:
                 memory_store.create_snapshot()
@@ -484,24 +516,25 @@ class ReActAgent:
             except Exception as e:
                 logger.warning("failed_to_create_memory_snapshot", error=str(e))
 
-            # 社交模式：完整注入用户隔离 MEMORY.md，并单独追加 daily notes 历史会话召回。
-            try:
-                from .memory.active_memory_retriever import build_memory_context
+            # 个人记忆召回只属于保留个人记忆的模式；助手不召回个人长期记忆。
+            if manual_mode in PERSONAL_MEMORY_MODES:
+                try:
+                    from .memory.active_memory_retriever import build_memory_context
 
-                # 记忆注入要读 MEMORY.md 并扫描/加锁整个 facts 目录，放到线程里
-                # 执行；to_thread 会带上当前 context，快照语义不变。
-                memory_context = await asyncio.to_thread(
-                    build_memory_context,
-                    memory_store=assistant_memory_store,
-                    query=user_query,
-                    recent_messages=initial_messages or [],
-                )
-            except ModuleNotFoundError as e:
-                logger.warning("active_memory_retriever_missing_fallback", error=str(e))
-                memory_context = assistant_memory_store.get_memory_context()
-            unified_user_id = None  # 社交模式不走通用记忆整合
+                    # 记忆注入要读 MEMORY.md 并扫描/加锁整个 facts 目录，放到线程里
+                    # 执行；to_thread 会带上当前 context，快照语义不变。
+                    memory_context = await asyncio.to_thread(
+                        build_memory_context,
+                        memory_store=assistant_memory_store,
+                        query=user_query,
+                        recent_messages=initial_messages or [],
+                    )
+                except ModuleNotFoundError as e:
+                    logger.warning("active_memory_retriever_missing_fallback", error=str(e))
+                    memory_context = assistant_memory_store.get_memory_context()
+            unified_user_id = None  # 用户隔离会话不走通用记忆整合
 
-        elif self.enable_memory and manual_mode and manual_mode not in PERSONAL_MEMORY_MODES:
+        elif self.enable_memory and manual_mode and manual_mode not in USER_ISOLATED_SESSION_MODES:
             # 非社交模式不按用户隔离；统一使用模式级共享记忆。
             unified_user_id = "global"
             memory_mode = manual_mode or "expert"
@@ -580,6 +613,13 @@ class ReActAgent:
             manual_mode=manual_mode,
             storage_mode=session_storage_mode or manual_mode,
         )
+        # 对外发布的一次性授权只经 analyze 参数传入，不留在 Agent 侧会话元数据里：
+        # 否则本轮结束保存会把用过的授权带回元数据（见 app/agent/plugins/runtime.py）。
+        agent_session_metadata = getattr(getattr(memory_manager, "session", None), "metadata", None)
+        if isinstance(agent_session_metadata, dict):
+            from app.agent.plugins.runtime import PUBLISH_GRANT_METADATA_KEY
+
+            agent_session_metadata.pop(PUBLISH_GRANT_METADATA_KEY, None)
         resource_service = SessionResourceService.database()
         from .task.task_models import TaskList
 
@@ -611,8 +651,14 @@ class ReActAgent:
         run_executor.session_storage_mode = session_storage_mode or manual_mode
         run_executor.user_identifier = user_identifier
         run_executor.assistant_memory_store = memory_store if manual_mode == "assistant" else None
-        run_executor.assistant_profile_path = assistant_user_file_path if manual_mode == "assistant" else None
         run_executor.runtime_metadata = dict(runtime_metadata or {})
+        run_executor.plugin_publish_grant = plugin_publish_grant if isinstance(plugin_publish_grant, dict) else None
+        # 插件宿主模式：基础集 ∪ 已启用插件的工具（项目未开放插件时为 None，零行为变化）。
+        plugin_tools = await self._resolve_host_plugins(manual_mode, assistant_user_preferences)
+        if plugin_tools is not None:
+            from app.agent.plugins.runtime import inject_plugin_tools
+
+            inject_plugin_tools(run_executor, plugin_tools)
         latest_resource_version: int | None = None
         resource_failures: list[dict[str, Any]] = []
         published_resource_ids: list[str] = []
@@ -790,14 +836,10 @@ class ReActAgent:
                     mode=manual_mode
                 )
 
-            # ✅ 设置社交上下文到上下文构建器（仅助手模式使用）
+            # ✅ 设置社交上下文到上下文构建器（仅保留个人记忆的模式，如执法备考）
             # 同时设置记忆工具的用户上下文（确保 remember_fact 等工具写入正确的用户隔离路径）
             if manual_mode in PERSONAL_MEMORY_MODES:
                 react_loop.context_builder.user_preferences = assistant_user_preferences
-                react_loop.context_builder.soul_file_path = assistant_soul_file_path  # ✅ 传递 soul.md 文件路径
-                react_loop.context_builder.user_file_path = assistant_user_file_path  # ✅ 传递 USER.md 文件路径
-                react_loop.context_builder.heartbeat_file_path = assistant_heartbeat_file_path  # ✅ 传递 HEARTBEAT.md 文件路径
-                react_loop.context_builder.soul_context = assistant_soul_context  # ✅ 传递 soul.md 内容
                 react_loop.context_builder.user_context = assistant_user_context  # ✅ 传递用户上下文（USER.md）
 
                 # ✅ 设置记忆工具的用户上下文（确保写入正确的用户隔离路径）
@@ -821,14 +863,11 @@ class ReActAgent:
                 logger.debug(
                     "social_memory_context_set",
                     memory_file_path=react_loop.context_builder.memory_file_path,
-                    soul_file_path=react_loop.context_builder.soul_file_path,  # ✅ 新增日志
-                    user_file_path=react_loop.context_builder.user_file_path,  # ✅ 新增日志
                     has_user_preferences=assistant_user_preferences is not None,
-                    has_soul_context=assistant_soul_context is not None,  # ✅ 新增日志
                     has_user_context=assistant_user_context is not None,  # ✅ 新增日志
                     social_user_id=social_user_id
                 )
-            elif manual_mode:
+            elif manual_mode and manual_mode != "assistant":
                 # 非社交模式也可能直接暴露 remember_fact/replace_memory/remove_memory。
                 # 设置模式上下文，避免工具降级写入默认 social 记忆目录。
                 try:

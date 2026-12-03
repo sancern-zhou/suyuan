@@ -1,0 +1,11 @@
+id: meteorology
+name: 气象与预报
+description: 查询实时天气、天气预报、观测气象与气象轨迹分析；只读气象数据，不查空气质量监测数据，不成图、不写报告。
+version: 1
+risk: read
+default_enabled: true
+tools:
+  resident: [get_weather_data, get_current_weather, get_weather_forecast, get_observed_meteorology]
+  deferred: [get_platform_weather_image, meteorological_trajectory_analysis]
+requires: []
+skills: []

@@ -1,0 +1,11 @@
+id: air_monitoring
+name: 空气质量监测数据
+description: 查询城市与站点的空气质量监测数据、标准报表和排名汇总；只读监测数据，不做气象分析、不成图、不写报告。项目专属数据源由项目扩展补入。
+version: 1
+risk: read
+default_enabled: true
+tools:
+  resident: [query_xcai_city_history, execute_sql_query, query_national_province_air_quality]
+  deferred: [execute_postgres_sql_query, analyze_city_pollutant_rankings]
+requires: []
+skills: []

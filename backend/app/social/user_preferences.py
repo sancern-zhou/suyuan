@@ -85,20 +85,49 @@ class UserPreferences:
                            error=str(e))
 
     def _save(self) -> None:
-        """保存用户偏好到文件"""
         try:
-            self._preferences["updated_at"] = datetime.now().isoformat()
-            if not self._preferences["created_at"]:
-                self._preferences["created_at"] = self._preferences["updated_at"]
-
-            with open(self.preferences_file, 'w', encoding='utf-8') as f:
-                json.dump(self._preferences, f, ensure_ascii=False, indent=2)
-
+            self._write_preferences()
             logger.info("preferences_saved", user_id=self.user_id)
         except Exception as e:
             logger.error("failed_to_save_preferences",
-                        user_id=self.user_id,
-                        error=str(e))
+                           user_id=self.user_id,
+                           error=str(e))
+
+    def _write_preferences(self) -> None:
+        """落盘；IO 错误直接抛出，由调用方决定是否吞掉。"""
+        self._preferences["updated_at"] = datetime.now().isoformat()
+        if not self._preferences["created_at"]:
+            self._preferences["created_at"] = self._preferences["updated_at"]
+
+        with open(self.preferences_file, 'w', encoding='utf-8') as f:
+            json.dump(self._preferences, f, ensure_ascii=False, indent=2)
+
+    def get_plugin_overrides(self) -> Dict[str, bool]:
+        """用户对插件启用状态的覆盖：插件 id → 是否启用。
+
+        未登记的插件取项目默认（见 app/agent/plugins）。只有布尔值生效，
+        文件里的其他形态一律忽略。
+        """
+        overrides = self._preferences.get("plugin_enabled")
+        if not isinstance(overrides, dict):
+            return {}
+        return {
+            str(plugin_id): bool(value)
+            for plugin_id, value in overrides.items()
+            if isinstance(value, bool)
+        }
+
+    def set_plugin_enabled(self, plugin_id: str, enabled: bool) -> None:
+        """覆盖一个插件的启用状态并落盘；保存失败会抛出，不静默丢弃用户操作。
+
+        插件开关独立于助理人设偏好，不触发 soul.md 重生成。
+        """
+        overrides = self._preferences.get("plugin_enabled")
+        if not isinstance(overrides, dict):
+            overrides = {}
+        overrides[plugin_id] = bool(enabled)
+        self._preferences["plugin_enabled"] = overrides
+        self._write_preferences()
 
     def is_new_user(self) -> bool:
         """

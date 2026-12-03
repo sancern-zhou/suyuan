@@ -11,6 +11,7 @@ from typing import Any
 
 from app.utils.path_config import get_data_registry
 from app.agent.context.data_files import resolve_data_path
+from app.services.map_assets import attach_map_assets
 
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".svg"}
 
@@ -399,7 +400,8 @@ def resources_for_visuals(
             continue
         chart_dir = (get_data_registry() / "charts").resolve()
         chart_dir.mkdir(parents=True, exist_ok=True)
-        safe_spec = _safe_spec_payload(visual)
+        # map 系列在快照序列化时内嵌省级 GeoJSON（mapAssets），保证 Web/App 离线可渲染。
+        safe_spec = attach_map_assets(_safe_spec_payload(visual))
         # Producer output is staging data. The session service publishes its own
         # immutable copy, so the payload ID need not name any file or resource.
         with NamedTemporaryFile(mode="w", suffix=".json", dir=chart_dir, encoding="utf-8", delete=False) as spec:

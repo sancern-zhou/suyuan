@@ -23,6 +23,14 @@ from app.agent.active_contexts import (
     effective_active_context_items,
     resolve_active_contexts,
 )
+from app.agent.plugins.runtime import (
+    PUBLISH_CONFIRMATION_CAPABILITY,
+    PUBLISH_CONFIRMATION_GRANT,
+    PUBLISH_GRANT_METADATA_KEY,
+    build_publish_grant,
+    normalize_publish_descriptor,
+    take_publish_grant,
+)
 from app.agent.runtime.detached_stream import RunEventStream
 from app.agent.session import Session, get_session_manager
 from app.agent.session.workspace_routing import (
@@ -937,6 +945,9 @@ async def analyze_stream(
 
             analyze_kwargs.update(web_assistant_context(user))
             analyze_kwargs["runtime_metadata"]["authenticated_account"] = assistant_account_context(user)
+            # 本入口能把「publish 类插件工具的用户确认 → 一次性授权 → 下一轮请求」走通
+            # （interaction_required → resolve_agent_interaction → plugin_publish_grant）。
+            analyze_kwargs["runtime_metadata"][PUBLISH_CONFIRMATION_CAPABILITY] = PUBLISH_CONFIRMATION_GRANT
             if request.page_context is not None:
                 analyze_kwargs["runtime_metadata"]["page_context"] = request.page_context.model_dump(
                     exclude_none=True
@@ -1272,6 +1283,12 @@ async def analyze_stream(
                 if request.mode == "query" and request.map_context:
                     session.metadata = merge_map_scene_metadata(session.metadata, request.map_context)
                 session.metadata = dict(session.metadata or {})
+                # 对外发布的一次性授权：用户在交互解决端点确认后写入会话元数据，
+                # 本轮请求取出并随 analyze 传入；元数据随即去掉该键（随下方保存落盘），
+                # 不留在会话元数据里被后续保存回放。
+                publish_grant = take_publish_grant(session.metadata)
+                if request.mode == "assistant" and isinstance(publish_grant, dict):
+                    analyze_kwargs["plugin_publish_grant"] = publish_grant
                 session.metadata[ACTIVE_CONTEXTS_KEY] = active_contexts_payload
 
                 # 只保存/刷新会话元数据，不在首个 SSE 事件前同步历史消息。
@@ -1349,6 +1366,7 @@ async def analyze_stream(
                         if event_type == "interaction_required":
                             interaction_data = event.get("data") or {}
                             if interaction_data.get("kind") == "structured_question":
+                                publish_descriptor = normalize_publish_descriptor(interaction_data)
                                 interaction = {
                                     "interaction_id": f"interaction_{uuid.uuid4().hex}",
                                     "kind": "structured_question",
@@ -1359,6 +1377,9 @@ async def analyze_stream(
                                     # 后前端提交回复依赖该字段（否则被静默拦截）。
                                     "session_id": actual_session_id,
                                 }
+                                if publish_descriptor is not None:
+                                    # publish 类插件工具的确认提问：解决端点据此落一次性授权。
+                                    interaction["plugin_publish"] = publish_descriptor
                                 session.metadata["pending_interaction"] = interaction
                                 if not await session_manager.save_session_metadata(session):
                                     raise RuntimeError("interaction_request_save_failed")
@@ -1956,7 +1977,14 @@ async def resolve_agent_interaction(
             raise HTTPException(status_code=422, detail="invalid_question_decision")
 
     promotion = pending.get("promotion") if isinstance(pending.get("promotion"), dict) else None
+    # publish 类插件工具的确认提问：用户选择「同意执行」时落一次性授权，由下一次
+    # 对话请求取出并传入运行（与参数摘要绑定，只对这一次调用有效）。
+    publish_grant = (
+        build_publish_grant(pending, validated_answers) if validated_answers is not None else None
+    )
     session.metadata.pop("pending_interaction", None)
+    if publish_grant is not None:
+        session.metadata[PUBLISH_GRANT_METADATA_KEY] = publish_grant
     session.metadata["last_interaction"] = {
         "interaction_id": interaction_id,
         "decision": request.decision,

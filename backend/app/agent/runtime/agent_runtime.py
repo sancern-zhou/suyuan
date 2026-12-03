@@ -199,6 +199,7 @@ class AgentRuntime:
         （mode 烘焙进实例），走 submit_result 同款 executor 注册表动态注入 +
         _allowed_tool_names_for_state 补名 + _run_planner_stream 回填路径，
         不进全局注册表，非 opt-in 模式不产生任何泄漏。
+        插件宿主模式下，已启用插件的延迟工具同样进存根集与检索候选。
         """
         from app.agent.prompts.tool_registry import (
             compute_deferred_tool_names,
@@ -209,16 +210,32 @@ class AgentRuntime:
             config = resolve_deferred_tool_config(state.mode)
         except Exception:  # noqa: BLE001 — 配置解析异常退回现状行为
             logger.warning("deferred_tools_resolve_failed", mode=state.mode)
-            return frozenset()
-        if config is None:
-            return frozenset()
-        deferred_names = compute_deferred_tool_names(state.mode, config)
+            config = None
+        deferred_names = (
+            compute_deferred_tool_names(state.mode, config) if config is not None else frozenset()
+        )
+        # 已启用插件的延迟工具并入存根集（插件机制 §5.1）：完整 schema 作为
+        # tool_search 的额外候选。项目未开放插件时 plugin_tools 为 None，行为不变。
+        plugin_tools = getattr(self.executor, "plugin_tools", None)
+        plugin_candidates: Dict[str, Dict[str, Any]] = {}
+        if plugin_tools is not None and plugin_tools.deferred_tools:
+            from app.agent.tool_adapter import get_tool_schemas
+
+            plugin_candidates = {
+                schema["name"]: schema
+                for schema in get_tool_schemas(
+                    mode=state.mode, allowed_tool_names=list(plugin_tools.deferred_tools)
+                )
+            }
+            deferred_names = frozenset(deferred_names) | frozenset(plugin_candidates)
         registry = getattr(self.executor, "tool_registry", None)
         if not deferred_names or not isinstance(registry, dict):
             return frozenset()
         from app.tools.agent_tools.tool_search_tool import ToolSearchTool
 
-        registry["tool_search"] = ToolSearchTool(mode=state.mode)
+        registry["tool_search"] = ToolSearchTool(
+            mode=state.mode, extra_candidates=plugin_candidates
+        )
         # 失败兜底（tool_coordinator）经 executor.runtime_metadata 读取运行模式。
         metadata = getattr(self.executor, "runtime_metadata", None)
         if isinstance(metadata, dict):
@@ -227,7 +244,8 @@ class AgentRuntime:
             "deferred_tools_enabled",
             mode=state.mode,
             deferred_count=len(deferred_names),
-            always_on=sorted(config.always_on),
+            always_on=sorted(config.always_on) if config is not None else [],
+            plugin_deferred_count=len(plugin_candidates),
         )
         return deferred_names
 
@@ -1504,6 +1522,13 @@ class AgentRuntime:
         names = list(get_tools_by_mode(state.mode).keys())
         if state.mode not in {"assistant", "office"}:
             names.extend(self.config.extra_tool_names or [])
+        # 已启用插件的工具（react_agent 注入 executor 注册表后）：resident 取完整
+        # schema、deferred 先取完整 schema 再由 _run_planner_stream 存根化。
+        # 按插件 id 排序追加在宿主基础集之后（插件机制 §5.1）。
+        plugin_tools = getattr(getattr(self, "executor", None), "plugin_tools", None)
+        if plugin_tools is not None:
+            names.extend(plugin_tools.resident_tools)
+            names.extend(plugin_tools.deferred_tools)
         # 结构化交付：call_sub_agent 给带 result_schema 的子会话动态注入
         # submit_result（不在模式白名单里）。它已注入 child registry 时必须
         # 进入候选名单，否则阶段过滤会把交付工具整体滤掉。

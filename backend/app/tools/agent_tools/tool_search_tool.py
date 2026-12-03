@@ -17,8 +17,9 @@ api_catalog 三件套（project/jiangxi-noise）：目录常驻、契约按需�
   该工具时由 agent_runtime 记入 RunState.discovered_tools 并经会话历史
   派生跨轮次持久（collect_called_deferred_tools），下一轮换回全 schema
   常驻，避免"契约双份占上下文"。
-- 检索范围限定本模式存根化候选集（含项目接管/追加后的有效白名单），
-  always_on 与永不存根工具已全 schema 可见，无需检索。
+- 检索范围限定本模式存根化候选集（含项目接管/追加后的有效白名单）与
+  已启用插件的延迟工具之并集；always_on 与永不存根工具已全 schema 可见，
+  无需检索。
 """
 
 from __future__ import annotations
@@ -26,7 +27,7 @@ from __future__ import annotations
 import difflib
 import json
 import re
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from app.tools.base.tool_interface import ToolCategory
 
@@ -131,8 +132,11 @@ def rank_with_fallback(query: str, candidates: Dict[str, Dict[str, Any]]) -> Lis
 class ToolSearchTool:
     """每个 opt-in 运行动态构造一次：持有运行模式并检索其存根化工具。"""
 
-    def __init__(self, mode: str) -> None:
+    def __init__(self, mode: str, extra_candidates: Optional[Dict[str, Dict[str, Any]]] = None) -> None:
         self.mode = mode
+        # 模式之外的存根候选（已启用插件的延迟工具）：{name: 完整 schema}，
+        # 与模式候选取并集；非插件宿主运行为空。
+        self.extra_candidates = dict(extra_candidates or {})
         self.name = "tool_search"
         self.description = (
             "检索本模式下参数契约未常驻（存根化）的工具并返回完整参数定义。"
@@ -169,21 +173,27 @@ class ToolSearchTool:
         return self.execute(*args, **kwargs)
 
     def _deferred_candidates(self) -> Dict[str, Dict[str, Any]]:
-        """本模式存根化候选的 {name: 完整 schema}（含该模式的 schema 适配）。"""
+        """本模式存根化候选的 {name: 完整 schema}（含该模式的 schema 适配）。
+
+        模式自身的候选与已启用插件的延迟工具（extra_candidates）取并集。
+        """
         from app.agent.prompts.tool_registry import (
             compute_deferred_tool_names,
             resolve_deferred_tool_config,
         )
         from app.agent.tool_adapter import get_tool_schemas
 
+        candidates: Dict[str, Dict[str, Any]] = {}
         config = resolve_deferred_tool_config(self.mode)
-        if config is None:
-            return {}
-        deferred = compute_deferred_tool_names(self.mode, config)
-        if not deferred:
-            return {}
-        schemas = get_tool_schemas(mode=self.mode)
-        return {schema["name"]: schema for schema in schemas if schema["name"] in deferred}
+        if config is not None:
+            deferred = compute_deferred_tool_names(self.mode, config)
+            if deferred:
+                schemas = get_tool_schemas(mode=self.mode)
+                candidates = {
+                    schema["name"]: schema for schema in schemas if schema["name"] in deferred
+                }
+        candidates.update(self.extra_candidates)
+        return candidates
 
     @staticmethod
     def _budgeted_matches(

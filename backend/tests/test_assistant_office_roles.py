@@ -57,7 +57,7 @@ def test_office_is_a_leaf_child_of_assistant_and_retains_explicit_session_reuse(
     assert not tool._should_auto_reuse_session("office", "existing-office-session", False, False)
     assert get_tools_by_mode("assistant") != get_tools_by_mode("office")
     assert get_agent_profile("assistant").allow_delegation
-    assert "助手模式（assistant）" in build_react_system_prompt("assistant")
+    assert "面向环境监测分析和运维管理的智能体" in build_react_system_prompt("assistant")
 
 
 @pytest.mark.parametrize("mode", ["assistant", "office"])

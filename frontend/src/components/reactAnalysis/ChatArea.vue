@@ -41,13 +41,6 @@
 
       <div class="actions-right-group">
         <button
-          v-if="agentMode === 'assistant'"
-          type="button"
-          class="panel-toggle-btn assistant-panel-trigger"
-          title="事项与建议"
-          @click="$emit('open-assistant')"
-        >事项与建议</button>
-        <button
           v-if="hasVizContent"
           type="button"
           class="panel-toggle-btn"
@@ -371,7 +364,6 @@ const emit = defineEmits([
   'close-interaction',
   'open-trajectory',
   'open-memory',
-  'open-assistant',
   'toggle-left-sidebar',
   'new-conversation'
 ])

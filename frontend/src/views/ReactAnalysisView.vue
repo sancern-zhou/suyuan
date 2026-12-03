@@ -65,7 +65,6 @@
       @update:left-sidebar-collapsed="leftSidebarCollapsed = $event"
       @update:layout-ref="layoutRef = $event"
       @send="handlePageSend"
-      @assistant-continue="handleAssistantContinue"
       @pause="handlePause"
       @update:use-reranker="handleRerankerChange"
       @select-message="selectMessage"
@@ -429,14 +428,6 @@ const handleLoadSessionAndClosePanel = async (sessionId) => {
   return restored
 }
 
-const handleAssistantContinue = async ({ query, sessionId }) => {
-  if (store.currentState.isAnalyzing) return
-  const restored = await handleLoadSessionAndClosePanel(sessionId)
-  if (!query?.trim()) return
-  if (!restored || currentConversationPolicy.value.readOnly || store.currentState.isAnalyzing) return
-  await handleSend({ query, agentMode: 'assistant' })
-}
-
 const handleSessionRestoreAndClosePanel = async (sessionId) => {
   const isAssistant = sessionId.startsWith('assistant_') || floating.conversations.some(row => row.session_id === sessionId)
   if (isAssistant && floating.enabled && route.query.workspace !== 'full') {
@@ -613,6 +604,9 @@ const handleSidebarAction = async (actionId) => {
     case 'skills-management':
       console.log('[ReactAnalysisView] Showing skills-management panel')
       showManagementPanel('skills-management')
+      break
+    case 'plugin-management':
+      showManagementPanel('plugin-management')
       break
     case 'quick-prompts-management':
       showManagementPanel('quick-prompts-management')

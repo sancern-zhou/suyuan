@@ -26,8 +26,6 @@ from app.agent.workflow.delegation import build_delegation_contract
 from .knowledge_prompt import build_knowledge_prompt
 from .report_prompt import build_report_prompt
 from .assistant_prompt import build_assistant_prompt
-from .assistant_task_contract import ASSISTANT_TASK_CONTRACT
-from .assistant_coaching_contract import ASSISTANT_COACHING_CONTRACT
 from .board_prompt import build_board_prompt
 from .ops_prompt import build_ops_prompt
 from .graph_prompt import build_graph_prompt
@@ -181,14 +179,8 @@ def _build_react_system_prompt(
     available_tools: Optional[List[str]] = None,
     user_preferences: Optional[dict] = None,
     memory_file_path: Optional[str] = None,
-    soul_file_path: Optional[str] = None,  # ✅ 新增：soul.md 文件路径
-    user_file_path: Optional[str] = None,  # ✅ 新增：USER.md 文件路径
-    heartbeat_file_path: Optional[str] = None,  # ✅ 新增：HEARTBEAT.md 文件路径
     memory_context: Optional[str] = None,  # ✅ 记忆上下文内容（MEMORY.md）
-    soul_context: Optional[str] = None,  # ✅ 新增：soul.md 内容（助理灵魂档案）
-    user_context: Optional[str] = None,  # ✅ 新增：用户上下文内容（USER.md）
-    heartbeat_context: Optional[str] = None,  # ✅ 新增：HEARTBEAT.md 当前内容
-    backend_host: Optional[str] = None,  # ✅ 新增：网关地址（仅助手模式使用）
+    user_context: Optional[str] = None,  # ✅ 用户档案上下文（仅执法备考模式使用）
     board_context: Optional[dict] = None,  # 画板模式 draw.io 上下文
 ) -> str:
     """
@@ -197,16 +189,11 @@ def _build_react_system_prompt(
     Args:
         mode: Agent模式 ("assistant" | "ppt" | "expert" | "query" | "report" | "office" | "ops")
         available_tools: 可用工具列表（如果为None，自动加载该模式的所有工具）
-        user_preferences: 用户偏好配置（仅助手模式使用）
-        memory_file_path: 用户记忆文件路径（仅助手模式使用）
-        soul_file_path: soul.md 文件路径（仅助手模式使用）
-        user_file_path: USER.md 文件路径（仅助手模式使用）
-        heartbeat_file_path: HEARTBEAT.md 文件路径（仅助手模式使用）
+        user_preferences: 用户偏好配置（仅执法备考模式使用；助手无人格，不消费该参数）
+        memory_file_path: 模式记忆文件路径
         memory_context: 记忆上下文内容（从快照获取，直接注入到系统提示词）
-        soul_context: soul.md 内容（助理灵魂档案，仅助手模式使用）
-        user_context: 用户上下文内容（从USER.md获取，仅助手模式使用）
-        heartbeat_context: HEARTBEAT.md 当前内容（仅助手模式使用）
-        backend_host: 网关地址（仅助手模式使用，优先使用API_BASE_URL配置，用于生成公网分享链接）
+        user_context: 用户档案上下文（仅执法备考模式使用；助手不保留个人档案）
+        board_context: 画板模式 draw.io 上下文
 
     Returns:
         系统提示词字符串
@@ -232,20 +219,13 @@ def _build_react_system_prompt(
         tool_count=len(filtered_tools),
         has_user_preferences=user_preferences is not None,
         memory_file_path=memory_file_path,
-        soul_file_path=soul_file_path,  # ✅ 新增日志
-        user_file_path=user_file_path,  # ✅ 新增日志
         has_memory_context=memory_context is not None,
-        has_soul_context=soul_context is not None,  # ✅ 新增日志
-        has_user_context=user_context is not None,  # ✅ 新增日志
-        has_heartbeat_context=heartbeat_context is not None,
+        has_user_context=user_context is not None,
         has_board_context=board_context is not None,
     )
 
-    task_contract = ASSISTANT_TASK_CONTRACT if mode == "assistant" and "manage_assistant_tasks" in filtered_tools else ""
-    if mode == "assistant" and "manage_assistant_coaching" in filtered_tools:
-        task_contract += ASSISTANT_COACHING_CONTRACT
-    if mode == "assistant":
-        task_contract += ASSISTANT_ROLE_CONTRACT + ASSISTANT_MEDIA_CONTRACT
+    # 助手定位为环境监测分析与运维管理智能体：职责与执行边界在项目提示词覆盖之后仍然生效。
+    task_contract = (ASSISTANT_ROLE_CONTRACT + ASSISTANT_MEDIA_CONTRACT) if mode == "assistant" else ""
     project_prompt = load_project_mode_prompt(mode)
     if project_prompt is not None:
         return _with_platform_contracts(
@@ -287,19 +267,7 @@ def _build_react_system_prompt(
     elif mode == "report":
         return _with_platform_contracts(build_report_prompt(filtered_tools, memory_context, memory_file_path))
     elif mode == "assistant":
-        return _with_platform_contracts(build_assistant_prompt(
-            filtered_tools,
-            user_preferences,
-            memory_file_path,
-            soul_file_path,
-            user_file_path,
-            heartbeat_file_path,
-            memory_context,
-            soul_context,
-            user_context,
-            heartbeat_context,
-            backend_host,
-        ) + task_contract)
+        return _with_platform_contracts(build_assistant_prompt(filtered_tools) + task_contract)
     elif mode == "enforcement_exam":
         return _with_platform_contracts(build_enforcement_exam_prompt(
             filtered_tools,
