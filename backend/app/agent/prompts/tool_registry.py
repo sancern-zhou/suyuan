@@ -406,8 +406,8 @@ ASSISTANT_TOOL_NAMES = [
     # 认证身份归属任务，wait_task 同键校验。
     "spawn",
     "wait_task",
-    # 运维质询：仅白名单用户可成功调用（工具内运行时校验）
-    "query_runtime_anomalies",
+    # 运行异常查询 query_runtime_anomalies 属定时任务工具配置（custom 任务按
+    # tool_names 从全局注册表取工具），不进助手白名单。
 ]
 
 # ===== 生态环境执法备考模式（微信专业场景） =====

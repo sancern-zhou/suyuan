@@ -23,13 +23,12 @@ PERSONAL_AFFAIRS_TOOLS = {
     "manage_assistant_tasks",
     "manage_assistant_coaching",
 }
-# 任务协调与专业能力：委派运行管理、后台派发、历史检索、运维质询。
+# 任务协调与专业能力：委派运行管理、后台派发、历史检索。
 PROFESSIONAL_TOOLS = {
     "manage_assistant_runs",
     "spawn",
     "wait_task",
     "session_search",
-    "query_runtime_anomalies",
     "call_sub_agent",
     "run_agent_workflow",
     "list_skills",
@@ -57,6 +56,8 @@ def test_assistant_whitelist_has_no_personal_affairs_tools(monkeypatch, project)
 
     assert tools.isdisjoint(PERSONAL_AFFAIRS_TOOLS)
     assert PROFESSIONAL_TOOLS <= tools
+    # 运行异常查询属定时任务工具配置，不随助手常驻。
+    assert "query_runtime_anomalies" not in tools
 
 
 def test_project_declarations_cannot_restore_personal_tools(monkeypatch):
