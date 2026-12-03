@@ -29,7 +29,11 @@ def web_assistant_context(user):
 
 
 def assistant_personal_context(memory_id):
-    """Bind a server-resolved identity to its personal documents and memory."""
+    """Bind a server-resolved identity to its isolated assistant session store.
+
+    助手定位为环境监测分析与运维管理智能体，不保留人格与个人档案：这里不再加载
+    soul.md / USER.md。``assistant_user_preferences`` 只承载用户级开关（如插件启用）。
+    """
     from app.agent.memory.memory_store import ImprovedMemoryStore
     from app.social.user_preferences import UserPreferences
 
@@ -38,11 +42,6 @@ def assistant_personal_context(memory_id):
         "user_identifier": memory_id,
         "assistant_memory_store": ImprovedMemoryStore(user_id=memory_id, mode="assistant"),
         "assistant_user_preferences": manager.get_preferences() or {},
-        "assistant_soul_file_path": str(manager.soul_file.resolve()),
-        "assistant_user_file_path": str(manager.user_file.resolve()),
-        "assistant_heartbeat_file_path": str(manager.heartbeat_file.resolve()),
-        "assistant_soul_context": manager.load_soul_md(),
-        "assistant_user_context": manager.load_user_md(),
     }
 
 

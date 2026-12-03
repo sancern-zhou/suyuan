@@ -33,8 +33,8 @@ import { useAssistantFloatingStore } from '@/stores/assistantFloating.js'
 import AssistantFloatingPanel from './AssistantFloatingPanel.vue'
 import { projectConfig } from '@/config/projectConfig.js'
 
-// 助手人设名随项目配置（frontend.assistant_name），缺省「助手」。
-const assistantName = projectConfig.assistantName
+// 助手是面向环境监测分析和运维管理的智能体，不使用可配置人设名。
+const assistantName = '智能体'
 const ballTitle = `打开${assistantName}（可拖动）`
 const floating = useAssistantFloatingStore()
 const router = useRouter()

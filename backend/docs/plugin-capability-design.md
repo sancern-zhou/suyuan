@@ -1,9 +1,24 @@
 # 能力插件（Capability Plugin）设计
 
-> 状态：**已实施（第 1、2 步）**。清单与加载、运行时（有效工具集、单工具超时、`publish` 确认）、API 与前端设置页已合入实现；第 3 步（提示词改写、方法技能、场景预设、广东试点）待做。文中行号仍以 `main@f9ab1c1fc` 为准，代码落点见附录 B。
+> 状态：**已实施（第 1、2 步）**。清单与加载、运行时（有效工具集、单工具超时、`publish` 确认）、API 与前端设置页已合入实现；第 3 步（方法技能、场景预设、广东试点）待做。文中行号仍以 `main@f9ab1c1fc` 为准，代码落点见附录 B。
 > 基线：`main@f9ab1c1fc`（文中行号以此为准）。
 > 关联：[assistant-single-door-plan.md](./assistant-single-door-plan.md)。本文是其增补：在"委派子 Agent"与"引导去工作空间"之外补第三条执行通道——**插件直载**。
 > 方法论：以 ZCode 插件机制的实际实现为基准，只迁成熟的、已经在其生产环境跑过的机制，不自创层。§0.3 列出逐条取舍。
+
+## 助手定位调整（2026-12-03）
+
+助手重新定位为**面向环境监测分析和运维管理的智能体**，不再保留人格与个人事管理：
+
+| 移除 | 位置 |
+| --- | --- |
+| 人格：`soul.md` 灵魂定义、`assistant_name` / `assistant_personality`、USER.md 档案、"像朋友一样"表述、浮窗人设名 | `assistant_prompt.py`、`assistant_role_contract.py`、`context_builder.py`、`web_assistant.py`、`social_app_routes.py`、前端浮窗 |
+| 个人事工具：`manage_assistant_memory`、`manage_assistant_schedule`、`send_notification`、`manage_assistant_tasks`、`manage_assistant_coaching` | `ASSISTANT_TOOL_NAMES`（项目覆盖也恢复不了） |
+| 个人事提示词：`ASSISTANT_TASK_CONTRACT`、`ASSISTANT_COACHING_CONTRACT` 两个契约模块 | 已删除；`build_assistant_prompt` 不再接收记忆/档案/人设参数 |
+| 个人事接口：`/api/assistant/tasks`、`/suggestions` 及其动作 | `assistant_routes.py`（会话同步、通知、追问直通保留） |
+| 个人事实召回：助手不再注入 MEMORY.md / 个人事实索引 | `react_agent.py`（用户隔离会话存储保留） |
+| 前端：事项与建议面板、入口、`AssistantPanel.vue` | `ChatArea`、`MainLayout`、`AssistantFloatingPanel` |
+
+提示词改为"定位 + 回复方式 + 执行方式判断"（§19 的规则原文进入 `ASSISTANT_ROLE_CONTRACT`），逐场景的 `target_mode` 路由文案删除，改由委派工具描述承载（与本文 §9.1 一致）。执法备考模式（`enforcement_exam`）仍保留个人记忆与 USER.md 档案，不受影响。
 
 ## 实施与设计的差异记录（2026-12-03）
 
@@ -363,7 +378,7 @@ ZCode 的 `@插件` 是 capability hint：用户消息里持久化 `[@Name](plug
 
 ## 13. 初始划分
 
-助手基础集不变：现有 20 个工具加 3 个动态工具（`ask_user_question`、`manage_assistant_tasks`、`manage_assistant_coaching`）。
+助手基础集（2026-12-03 定位调整后）：`list_session_resources`、`publish_session_file`、`read_session_resource`、`read_file`、`edit_file`、`list_skills`、`view_skill`、`call_sub_agent`、`run_agent_workflow`、`web_search`、`web_fetch`、`manage_assistant_runs`、`session_search`、`ask_user_question`、`spawn`、`wait_task`、`query_runtime_anomalies`。助手定位为面向环境监测分析和运维管理的智能体：`manage_assistant_memory`、`manage_assistant_schedule`、`send_notification`、`manage_assistant_tasks`、`manage_assistant_coaching` 五个个人事工具已移出（提示词、上下文层、事项/建议接口、前端入口同步移除）。
 
 | 插件 | risk | resident | deferred | requires | 开放给助手 |
 | --- | --- | --- | --- | --- | --- |

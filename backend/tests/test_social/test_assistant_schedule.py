@@ -323,19 +323,20 @@ async def test_tool_uses_authenticated_worker_ipc_and_rejects_background_mutatio
     assert len(calls) == 1
 
 
-def test_only_one_assistant_scheduling_tool_is_exposed(monkeypatch):
+def test_assistant_exposes_no_scheduling_tool(monkeypatch):
+    """提醒与后台计划属于个人事管理，已移出助手能力（定时任务由管理端维护）。"""
     from app.agent.prompts.tool_registry import get_tools_by_mode
 
-    for project in ("default",):
-        monkeypatch.setattr(settings, "project_id", project)
-        tools = get_tools_by_mode("assistant")
-        assert "manage_assistant_schedule" in tools
-        assert {
-            "schedule_task",
-            "create_scheduled_task",
-            "manage_scheduled_tasks",
-            "manage_assistant_followups",
-        }.isdisjoint(tools)
+    monkeypatch.setattr(settings, "project_id", "default")
+    tools = get_tools_by_mode("assistant")
+
+    assert {
+        "manage_assistant_schedule",
+        "schedule_task",
+        "create_scheduled_task",
+        "manage_scheduled_tasks",
+        "manage_assistant_followups",
+    }.isdisjoint(tools)
 
 
 @pytest.mark.asyncio

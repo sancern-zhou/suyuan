@@ -81,9 +81,8 @@ async def system(tmp_path, monkeypatch):
     catalog = SimpleNamespace(find=find, require_write=require_write)
     app = FastAPI()
     app.include_router(routes.router)
+    # 事项与建议接口已随个人事工具移除；任务服务仍用于造数（通知与运维通报复用同一批表）。
     app.dependency_overrides[routes.task_service] = lambda: tasks
-    app.dependency_overrides[routes.followup_service] = lambda: followups
-    app.dependency_overrides[routes.coaching_service] = lambda: coaching
     app.dependency_overrides[get_conversation_catalog] = lambda: catalog
     app.dependency_overrides[require_current_user] = lambda: ALICE
     with web_assistant_request("web-session", ALICE, "Track my inspection", "create-a"):
@@ -125,98 +124,29 @@ async def system(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_http_owner_and_project_isolation_even_for_admin(system, monkeypatch):
+async def test_personal_matter_routes_are_gone_with_their_tools(system):
+    """事项与建议随个人事工具一起移出助手能力，接口不再存在。"""
     client = system.client
-    assert len((await client.get("/api/assistant/tasks")).json()["tasks"]) == 1
-    assert len((await client.get("/api/assistant/suggestions")).json()["suggestions"]) == 1
-    system.app.dependency_overrides[require_current_user] = lambda: BOB
-    assert (await client.get("/api/assistant/tasks")).json()["tasks"] == []
-    assert (await client.get(f"/api/assistant/tasks/{system.task['task_id']}")).status_code == 404
-    assert (
-        await client.post(
-            f"/api/assistant/suggestions/{system.suggestion['suggestion_id']}/actions",
-            json={"action": "accept", "expected_version": 1},
-        )
-    ).status_code == 404
-    system.app.dependency_overrides[require_current_user] = lambda: ALICE
-    monkeypatch.setattr(settings, "project_id", "other")
-    assert (await client.get("/api/assistant/tasks")).json()["tasks"] == []
-    del system.app.dependency_overrides[require_current_user]
-    assert (await client.get("/api/assistant/tasks")).status_code == 401
-
-
-@pytest.mark.asyncio
-async def test_feedback_complete_stop_and_conflicts_are_real_transactions(system):
-    path = f"/api/assistant/tasks/{system.task['task_id']}/actions"
-    response = await system.client.post(
-        path,
-        json={
-            "action": "feedback",
-            "expected_version": 1,
-            "text": "The site has stopped production",
-        },
-    )
-    assert response.status_code == 200
-    task = (await system.client.get(path.removesuffix("/actions"))).json()["task"]
-    assert task["version"] == 2 and "stopped production" in task["events"][-1]["user_message"]
-    assert (
-        await system.client.post(path, json={"action": "cancel", "expected_version": 1})
-    ).status_code == 409
-    assert (
-        await system.client.post(path, json={"action": "complete", "expected_version": 2})
-    ).status_code == 400
-    assert (
-        await system.client.post(
-            path, json={"action": "cancel", "expected_version": 2, "owner_user_id": "bob"}
-        )
-    ).status_code == 422
-    assert (
-        await system.client.post(path, json={"action": "stop_followups", "expected_version": 2})
-    ).status_code == 200
-    response = await system.client.post(
-        path,
-        json={"action": "complete", "expected_version": 3, "text": "Verified findings delivered"},
-    )
-    assert response.json()["task"]["status"] == "completed"
-    with pytest.raises(PermissionError):
-        require_assistant_request("web-session")
-
-
-@pytest.mark.asyncio
-async def test_source_revalidation_and_disabled_tool_prevent_ui_bypass(system, monkeypatch):
-    path = f"/api/assistant/tasks/{system.task['task_id']}/actions"
-    system.source.source = ConversationSource.SOCIAL
-    assert (
-        await system.client.post(path, json={"action": "cancel", "expected_version": 1})
-    ).status_code == 404
-    system.source.source = ConversationSource.WEB
-    from app.agent.prompts import tool_registry
-
-    monkeypatch.setattr(
-        tool_registry, "_get_project_disabled_tool_names", lambda: ["manage_assistant_tasks"]
-    )
-    assert (
-        await system.client.post(path, json={"action": "cancel", "expected_version": 1})
-    ).status_code == 403
+    for method, path in (
+        ("get", "/api/assistant/tasks"),
+        ("get", f"/api/assistant/tasks/{system.task['task_id']}"),
+        ("get", "/api/assistant/suggestions"),
+        ("post", f"/api/assistant/tasks/{system.task['task_id']}/actions"),
+        ("post", f"/api/assistant/suggestions/{system.suggestion['suggestion_id']}/actions"),
+    ):
+        assert (await getattr(client, method)(path)).status_code == 404, path
+    # 服务端数据仍在（定时任务与运维通报复用同一批表），只是不再有助手侧入口
     assert (await system.tasks.get("default", "alice", system.task["task_id"]))["version"] == 1
 
 
 @pytest.mark.asyncio
-async def test_accept_is_only_choice_and_dismiss_is_persistent(system):
-    path = f"/api/assistant/suggestions/{system.suggestion['suggestion_id']}/actions"
-    for _ in range(2):
-        response = await system.client.post(path, json={"action": "accept", "expected_version": 1})
-        assert response.status_code == 200
-        assert response.json()["execution_state"] == "not_started"
-        assert response.json()["suggestion"]["version"] == 2
-    assert len(await system.tasks.list("default", "alice")) == 1
-    assert (
-        await system.client.post(path, json={"action": "dismiss", "expected_version": 2})
-    ).status_code == 400
-    system.capabilities.clear()
-    assert (
-        await system.client.post(path, json={"action": "accept", "expected_version": 2})
-    ).status_code == 400
+async def test_notifications_stay_owner_scoped(system):
+    """通知保留：承载定时任务执行回执与 watchdog 运维通报。"""
+    response = await system.client.get("/api/assistant/notifications")
+    assert response.status_code == 200
+    assert response.json()["notifications"] == []
+    system.app.dependency_overrides[require_current_user] = lambda: BOB
+    assert (await system.client.get("/api/assistant/notifications")).status_code == 200
 
 
 @pytest.mark.asyncio

@@ -114,15 +114,15 @@ def test_social_mode_has_no_chart_or_report_executor(monkeypatch):
     assert "validate_report_package" not in tools
 
 
-def test_social_prompt_hands_reports_to_professional_mode():
+def test_assistant_prompt_keeps_reports_in_the_report_mode():
     prompt = build_assistant_prompt(
         ["create_business_chart", "create_report_package", "call_sub_agent"],
     )
 
-    assert "正式报告引导用户进入报告主模式" in prompt
-    assert "助手不直接生成业务图表或正式报告" in prompt
-    assert 'target_mode="office"' in prompt
-    assert "target_mode=\"report\"" not in prompt
+    assert "报告在报告模式或委派内完成" in prompt
+    assert "不让办公子 Agent 代替专业执行器" in prompt
+    # 逐场景的委派路由由委派工具描述承载，提示词不再写死 target_mode
+    assert "target_mode" not in prompt
 
 
 def test_ops_prompt_discovers_active_audit_skill_without_hardcoded_shared_path():

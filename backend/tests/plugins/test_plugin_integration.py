@@ -132,6 +132,26 @@ def test_failed_plugin_toggle_save_is_not_swallowed(preferences_file):
 # ---------------------------------------------------------------- 身份键
 
 
+def test_web_assistant_memory_id_is_the_identity_used_for_memory_and_preferences(monkeypatch):
+    from app.auth.models import CurrentUser
+
+    captured = {}
+
+    def fake_context(memory_id):
+        captured["memory_id"] = memory_id
+        return {"user_identifier": memory_id}
+
+    monkeypatch.setattr(web_assistant_module, "assistant_personal_context", fake_context)
+    user = CurrentUser(id="alice", username="alice", display_name="Alice")
+
+    assert web_assistant_module.web_assistant_context(user)["user_identifier"] == (
+        web_assistant_module.web_assistant_memory_id(user)
+    )
+    assert captured["memory_id"].startswith("web:") and "alice" not in captured["memory_id"]
+    other = CurrentUser(id="bob", username="bob", display_name="Bob")
+    assert web_assistant_module.web_assistant_memory_id(other) != captured["memory_id"]
+
+
 # ---------------------------------------------------------------- 技能兼容性
 
 

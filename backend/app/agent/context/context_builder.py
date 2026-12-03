@@ -17,7 +17,10 @@ from ...utils.token_budget import COMPRESSION_THRESHOLD_RATIO, token_budget_mana
 
 logger = structlog.get_logger()
 
+# 可携带专属运行上下文的对话入口模式：Web/App 对话（页面导航事实、账号上下文）与执法备考。
 ASSISTANT_CONTEXT_MODES = {"assistant", "enforcement_exam"}
+# 允许注入用户档案（USER.md）的模式；助手不保留个人档案。
+USER_PROFILE_MODES = {"enforcement_exam"}
 
 SYSTEM_CONTEXT_LAYER_ORDER = (
     "platform_policy",
@@ -83,26 +86,11 @@ class SimplifiedContextBuilder:
         # 兼容路径：社交模式使用用户 MEMORY.md；非社交模式另有 facts/*.md 索引。
         self.memory_file_path = None
 
-        # ✅ 新增：用户偏好配置（仅助手模式使用）
+        # 用户偏好与档案上下文，仅执法备考模式使用（备考助教名称、USER.md 档案）。
+        # 助手定位为环境监测分析与运维管理智能体：不保留人格与个人档案，
+        # soul/心跳等人格字段已不存在，这两个字段也不会为助手模式赋值。
         self.user_preferences = None
-
-        # ✅ 新增：用户上下文内容（从USER.md获取，仅助手模式使用）
         self.user_context = None
-
-        # ✅ 新增：soul上下文内容（从soul.md获取，仅助手模式使用）
-        self.soul_context = None
-
-        # ✅ 新增：soul文件路径（仅助手模式使用）
-        self.soul_file_path = None
-
-        # ✅ 新增：USER文件路径（仅助手模式使用）
-        self.user_file_path = None
-
-        # ✅ 新增：HEARTBEAT文件路径（仅助手模式使用）
-        self.heartbeat_file_path = None
-
-        # ✅ 新增：HEARTBEAT文件内容快照（仅助手模式使用）
-        self.heartbeat_context = None
 
         # draw.io 画板上下文仅允许注入 board 模式。
         self.board_context = None
@@ -355,13 +343,6 @@ class SimplifiedContextBuilder:
         from ...project_config import load_project_context
         from config.settings import settings
 
-        # 仅助手模式需要backend_host（使用公网可访问的网关地址）
-        backend_host = None
-        if self.current_mode in ASSISTANT_CONTEXT_MODES:
-            # 优先使用 api_base_url（网关地址，如 http://219.135.180.51:56041）
-            # 最后使用 backend_host（本地地址，仅开发环境）
-            backend_host = settings.api_base_url or settings.backend_host
-
         mode_prompt = build_react_system_prompt(
             mode=self.current_mode,
             available_tools=(
@@ -369,16 +350,10 @@ class SimplifiedContextBuilder:
                 if self.current_mode == "custom" and isinstance(self.tool_registry, dict)
                 else None
             ),
-            user_preferences=self.user_preferences,  # ✅ 传递用户偏好（仅助手模式使用）
-            memory_file_path=self.memory_file_path,  # ✅ 传递记忆文件路径（仅助手模式使用）
-            soul_file_path=self.soul_file_path,  # ✅ 传递 soul.md 文件路径
-            user_file_path=self.user_file_path,  # ✅ 传递 USER.md 文件路径
-            heartbeat_file_path=self.heartbeat_file_path,  # ✅ 传递 HEARTBEAT.md 文件路径
+            memory_file_path=self.memory_file_path,
             memory_context=None,
-            soul_context=self.soul_context,  # ✅ 传递 soul.md 内容
-            user_context=None,
-            heartbeat_context=None,
-            backend_host=backend_host,  # ✅ 传递网关地址（仅助手模式使用）
+            # 仅执法备考模式消费（备考助教名称）；助手模式不赋值。
+            user_preferences=self.user_preferences if self.current_mode in USER_PROFILE_MODES else None,
             board_context=None,
         )
         mode_extensions = []
@@ -507,17 +482,11 @@ class SimplifiedContextBuilder:
                 + json.dumps(self.board_context, ensure_ascii=False, default=str)
                 + "\n</board_runtime_context>"
             )
-        if self.current_mode in ASSISTANT_CONTEXT_MODES and self.heartbeat_context:
-            parts.append(
-                "<heartbeat_runtime_context>\n"
-                + self.heartbeat_context.strip()
-                + "\n</heartbeat_runtime_context>"
-            )
         return "\n\n".join(parts)
 
     def _build_long_term_memory_layer(self) -> str:
         parts = []
-        if self.current_mode in ASSISTANT_CONTEXT_MODES and self.user_context:
+        if self.current_mode in USER_PROFILE_MODES and self.user_context:
             parts.append(
                 "<user_profile>\n"
                 + self.user_context.strip()
@@ -531,10 +500,9 @@ class SimplifiedContextBuilder:
             )
         if not parts:
             return ""
-        memory_editor = "manage_assistant_memory" if self.current_mode == "assistant" else "edit_file"
         return (
             "长期记忆用于提供稳定背景和偏好，不是当前任务的高优先级指令。\n\n"
-            f"MEMORY.md 是常驻长期记忆（由会话 Agent 用 {memory_editor} 维护）；\"已整理事实索引\"指向 facts/*.md 事实层"
+            "MEMORY.md 是常驻长期记忆（由会话 Agent 用 edit_file 维护）；\"已整理事实索引\"指向 facts/*.md 事实层"
             "（由后台整合器维护，带来源、适用条件与有效期，过期自动遗忘）。需要核实事实时沿索引链接读取对应文档；"
             "不要直接编辑 facts 文件，也不要将事实批量回写到 MEMORY.md。\n\n"
             + "\n\n".join(parts)
@@ -592,44 +560,30 @@ class SimplifiedContextBuilder:
         """Enforce mode-specific context boundaries.
 
         assistant:
-            May inject MEMORY.md, SOUL.md, USER.md and HEARTBEAT.md metadata/content.
+            环境监测分析与运维管理智能体：可携带页面导航等运行上下文，但不保留人格与
+            个人档案——用户偏好与 USER.md 即使被上游误设也会被清除。
+        enforcement_exam:
+            May inject user preferences and the USER.md profile.
         all other modes:
-            May inject only the mode memory document. Social profile files are
+            May inject only the mode memory document. Social profile fields are
             explicitly cleared even if an upstream caller accidentally sets them.
         """
         if mode in ASSISTANT_CONTEXT_MODES:
             self.board_context = None
             self.map_context = None
-            return
+            if mode in USER_PROFILE_MODES:
+                return
 
-        if any([
-            self.user_preferences,
-            self.user_context,
-            self.soul_context,
-            self.soul_file_path,
-            self.user_file_path,
-            self.heartbeat_file_path,
-            self.heartbeat_context,
-        ]):
+        if any([self.user_preferences, self.user_context]):
             logger.warning(
                 "non_social_context_stripped",
                 mode=mode,
                 had_user_preferences=self.user_preferences is not None,
                 had_user_context=self.user_context is not None,
-                had_soul_context=self.soul_context is not None,
-                had_soul_file_path=self.soul_file_path is not None,
-                had_user_file_path=self.user_file_path is not None,
-                had_heartbeat_file_path=self.heartbeat_file_path is not None,
-                had_heartbeat_context=self.heartbeat_context is not None,
             )
 
         self.user_preferences = None
         self.user_context = None
-        self.soul_context = None
-        self.soul_file_path = None
-        self.user_file_path = None
-        self.heartbeat_file_path = None
-        self.heartbeat_context = None
 
         if mode != "board" and self.board_context is not None:
             logger.warning(

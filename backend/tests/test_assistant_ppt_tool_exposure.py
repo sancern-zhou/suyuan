@@ -62,9 +62,10 @@ def test_assistant_mode_does_not_expose_retired_word_or_office_xml_tools():
     assert retired_tools.isdisjoint(ASSISTANT_TOOL_ORDER)
 
 
-def test_assistant_prompt_routes_ppt_through_skill_pipeline():
-    """PPT 管线退役后：助手提示词把 PPT 制作交给 ppt 模式（技能路线），不指向已删工具。"""
+def test_assistant_prompt_does_not_name_deleted_ppt_tools():
+    """PPT 管线退役后，提示词不指向已删工具；PPT 能力经委派工具描述到达。"""
     prompt = build_assistant_prompt(list(ASSISTANT_TOOL_ORDER))
     assert "create_pptx_with_ppt_master" not in prompt
     assert "manage_editable_ppt" not in prompt
-    assert "PPT" in prompt or "ppt" in prompt
+    # 提示词只写执行方式判断，不写具体子模式路由
+    assert "target_mode" not in prompt
