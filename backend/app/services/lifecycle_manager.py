@@ -179,7 +179,12 @@ def _xuchang_fetcher_factories() -> dict:
             "xuchang_pollution_cause_trigger_fetcher": XuchangPollutionCauseTriggerFetcher,
             "xuchang_monthly_review_evidence_fetcher": XuchangMonthlyReviewEvidenceFetcher,
             "xuchang_enterprise_clue_weekly_fetcher": XuchangEnterpriseClueWeeklyFetcher,
-            "xuchang_town_high_value_alert_fetcher": XuchangTownHighValueAlertFetcher,
+            "xuchang_town_high_value_alert_fetcher": lambda: XuchangTownHighValueAlertFetcher(
+                phase="early"
+            ),
+            "xuchang_town_high_value_shengkong_fetcher": lambda: XuchangTownHighValueAlertFetcher(
+                phase="shengkong"
+            ),
         })
     return factories
 

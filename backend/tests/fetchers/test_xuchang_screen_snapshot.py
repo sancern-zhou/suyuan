@@ -752,7 +752,7 @@ def test_screen_snapshot_fetcher_is_registered_for_xuchang():
     fetchers = lifecycle_manager._configured_fetchers(context)
 
     assert [fetcher.name for fetcher in fetchers] == ["xuchang_screen_snapshot_fetcher"]
-    assert fetchers[0].schedule == "6-56/5 * * * *"
+    assert fetchers[0].schedule == "6-56/5,19 * * * *"
 
 
 def test_assets_scanner_picks_latest_per_kind_with_window(registry, monkeypatch):
@@ -795,3 +795,54 @@ def test_assets_scanner_picks_latest_per_kind_with_window(registry, monkeypatch)
     assert all("job-old" not in item["asset_path"] for item in assets)
     # 按 mtime 倒序，最新的 job-b 优先于 job-a
     assert assets[0]["asset_path"].endswith("job-b.regional-paths.png")
+
+
+@pytest.mark.asyncio
+async def test_snapshot_hides_shengkong_not_on_township_hour(monkeypatch):
+    """乡镇/办事处已切到当前小时而省控仍是上一小时时，快照里省控留空。"""
+    fetcher = XuchangScreenSnapshotFetcher(now_factory=lambda: NOW)
+
+    async def townships_hour():
+        return [{"station_name": "乡镇站", "data_time": "2026-10-24T15:00:00"}]
+
+    async def office_hour():
+        return [{"station_name": "办事处", "data_time": "2026-10-24T15:00:00"}]
+
+    async def shengkong():
+        return [
+            {"station_name": "上小时省控", "data_time": "2026-10-24T14:00:00"},
+            {"station_name": "当前省控", "data_time": "2026-10-24T15:00:00"},
+        ]
+
+    monkeypatch.setattr(fetcher, "_national_stations", lambda *a, **k: [])
+    monkeypatch.setattr(fetcher, "_national_hour_stations", lambda *a, **k: [])
+    monkeypatch.setattr(fetcher, "_township_stations", townships_hour)
+    monkeypatch.setattr(fetcher, "_township_hour_stations", townships_hour)
+    monkeypatch.setattr(fetcher, "_office_hour_stations", office_hour)
+    monkeypatch.setattr(fetcher, "_office_stations", office_hour)
+    monkeypatch.setattr(fetcher, "_shengkong_stations", shengkong)
+
+    async def no_counties():
+        return []
+
+    monkeypatch.setattr(fetcher, "_county_stations", no_counties)
+
+    stations = await fetcher._stations(set())
+    assert [item["station_name"] for item in stations["shengkong"]] == ["当前省控"]
+    assert [item["station_name"] for item in stations["shengkong_hour"]] == ["当前省控"]
+    assert [item["station_name"] for item in stations["office_hour"]] == ["办事处"]
+
+    async def stale_office():
+        return [{"station_name": "上小时办事处", "data_time": "2026-10-24T14:00:00"}]
+
+    monkeypatch.setattr(fetcher, "_office_hour_stations", stale_office)
+    stations = await fetcher._stations(set())
+    assert stations["office_hour"] == []
+
+    async def stale_only():
+        return [{"station_name": "上小时省控", "data_time": "2026-10-24T14:00:00"}]
+
+    monkeypatch.setattr(fetcher, "_shengkong_stations", stale_only)
+    stations = await fetcher._stations(set())
+    assert stations["shengkong"] == []
+    assert stations["shengkong_hour"] == []

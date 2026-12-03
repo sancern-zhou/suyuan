@@ -26,10 +26,19 @@ async def render_message(
         from app.services.llm_service import llm_service
         llm = llm_service
     evidence = json.dumps(message_evidence(group, weather), ensure_ascii=False, indent=2)
+    alert_scope = group.get("alert_scope")
+    is_shengkong = alert_scope == "shengkong"
+    is_supplement = alert_scope == "supplement"
+    if is_shengkong:
+        title, scope = "【省控高值提醒】", "省控站"
+    elif is_supplement:
+        title, scope = "【高值补充提醒】", "高值站"
+    else:
+        title, scope = "【乡镇高值提醒】", "乡镇及办事处站"
     system = (
         "你是许昌市空气质量站点高值提醒编辑。证据包是唯一事实来源，不得补充、推断或修改任何数字。"
-        "请用简洁、自然、适合微信工作群的中文组织一条【乡镇高值提醒】。"
-        "同一污染物的全部高值站合并为一条，不得拆成多条；写清数据小时、站点名称、PM2.5或PM10实时小时浓度（微克/立方米）；"
+        f"请用简洁、自然、适合微信工作群的中文组织一条{title}。"
+        f"同一污染物的全部高值{scope}合并为一条，不得拆成多条；写清数据小时、站点名称、PM2.5或PM10实时小时浓度（微克/立方米）；"
         "每个站点均按GB 3095—2026过渡限值达到轻度污染及以上、连续高值，"
         "并与所在区县其他站点的小时中位数比较判定为空间离群；"
         "regional 是同小时、同污染物全市有效站点的区域背景，含中位数、最高站浓度、站名和区县。"

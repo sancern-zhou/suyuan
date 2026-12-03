@@ -159,6 +159,16 @@ def _naive_local(value: Any) -> Optional[datetime]:
     return parsed
 
 
+def _same_hour(left: Any, right: Any) -> bool:
+    """两个时间是否落在同一小时；任一方缺失按不相同处理。"""
+    a, b = _parse_dt(left), _parse_dt(right)
+    if a is None or b is None:
+        return False
+    return a.replace(minute=0, second=0, microsecond=0) == b.replace(
+        minute=0, second=0, microsecond=0
+    )
+
+
 def _flat(rows: List[Dict[str, Any]], cube: str) -> List[Dict[str, Any]]:
     """把 Cube 行的 `Cube.member` 键剥离为裸成员名。"""
     result: List[Dict[str, Any]] = []
@@ -205,7 +215,9 @@ class XuchangScreenSnapshotFetcher(DataFetcher):
         super().__init__(
             name="xuchang_screen_snapshot_fetcher",
             description="许昌数据大屏快照聚合（Cube 语义层+预报表+告警/播报）",
-            schedule="6-56/5 * * * *",
+            # 常规 5 分钟一跑；额外 :19 一跑，确保 :19 省控补报能拿到 :17 刚入库的
+            # 当前小时省控图层（:16 快照仍是上一小时省控，不能用于补报截图）。
+            schedule="6-56/5,19 * * * *",
             version="1.0.0",
         )
         self.now_factory = now_factory
@@ -983,6 +995,22 @@ class XuchangScreenSnapshotFetcher(DataFetcher):
         except Exception as exc:
             logger.warning("xuchang_screen_office_hour_failed", error=str(exc))
         shengkong = await self._shengkong_stations()
+        # 省控 :17 才入库：乡镇/办事处已切到当前小时而省控仍是上一小时时，
+        # 快照里直接留空，避免大屏把两个小时的站点读成同一时刻。
+        reference_time = (
+            _text(townships_hour[0].get("data_time")) if townships_hour else None
+        ) or (_text(office_hour[0].get("data_time")) if office_hour else None)
+        if reference_time:
+            shengkong = [
+                item for item in shengkong
+                if _same_hour(item.get("data_time"), reference_time)
+            ]
+            # 办事处小时也应跟乡镇同一小时；抓取失败留下上一小时时同样留空。
+            if townships_hour:
+                office_hour = [
+                    item for item in office_hour
+                    if _same_hour(item.get("data_time"), reference_time)
+                ]
         shengkong_hour = [{**item, "granularity": "hour"} for item in shengkong]
         office = await self._office_stations()
         # counties（区县代表点）已从地图下线（2026-11-23 改为真实省控/办事处站），
