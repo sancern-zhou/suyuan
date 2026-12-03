@@ -6,7 +6,11 @@ ReAct系统提示词构建器（多模式架构）
 
 from typing import Literal, List, Optional
 from .office_prompt import build_office_prompt
-from .assistant_role_contract import ASSISTANT_MEDIA_CONTRACT, ASSISTANT_ROLE_CONTRACT
+from .assistant_role_contract import (
+    ASSISTANT_MEDIA_CONTRACT,
+    ASSISTANT_ROLE_CONTRACT,
+    WEB_ASSISTANT_ROLE_CONTRACT,
+)
 from .ppt_prompt import build_ppt_prompt
 from .expert_prompt import (
     build_expert_analysis_prompt,
@@ -182,6 +186,9 @@ def _build_react_system_prompt(
     memory_context: Optional[str] = None,  # ✅ 记忆上下文内容（MEMORY.md）
     user_context: Optional[str] = None,  # ✅ 用户档案上下文（仅执法备考模式使用）
     board_context: Optional[dict] = None,  # 画板模式 draw.io 上下文
+    *,
+    web_assistant_interactive: bool = False,
+    assistant_entry_prompt: str = "",
 ) -> str:
     """
     构建ReAct系统提示词（多模式架构）
@@ -225,7 +232,10 @@ def _build_react_system_prompt(
     )
 
     # 助手定位为环境监测分析与运维管理智能体：职责与执行边界在项目提示词覆盖之后仍然生效。
-    task_contract = (ASSISTANT_ROLE_CONTRACT + ASSISTANT_MEDIA_CONTRACT) if mode == "assistant" else ""
+    task_contract = ""
+    if mode == "assistant":
+        role_contract = WEB_ASSISTANT_ROLE_CONTRACT if web_assistant_interactive else ASSISTANT_ROLE_CONTRACT
+        task_contract = role_contract + ASSISTANT_MEDIA_CONTRACT
     project_prompt = load_project_mode_prompt(mode)
     if project_prompt is not None:
         return _with_platform_contracts(
@@ -267,7 +277,11 @@ def _build_react_system_prompt(
     elif mode == "report":
         return _with_platform_contracts(build_report_prompt(filtered_tools, memory_context, memory_file_path))
     elif mode == "assistant":
-        return _with_platform_contracts(build_assistant_prompt(filtered_tools) + task_contract)
+        return _with_platform_contracts(
+            build_assistant_prompt(filtered_tools, web_assistant_interactive=web_assistant_interactive,
+                                   entry_prompt=assistant_entry_prompt)
+            + task_contract
+        )
     elif mode == "enforcement_exam":
         return _with_platform_contracts(build_enforcement_exam_prompt(
             filtered_tools,

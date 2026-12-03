@@ -2946,6 +2946,7 @@ export const useReactStore = defineStore('react', {
           gridResolution: gridResolution,  // 网格分辨率选项
           isInterruption: isInterruption,  // ✅ 传递中断标志
           previousPausedRunId: sessionState.pendingPausedRunId,
+          publishInteractionId: options.publishInteractionId,
           agentMode: requestMode,  // ✅ 原生 custom 会话按原生模式请求，其余用视图模式
           knowledgeBaseIds: knowledgeBaseIds,  // ✅ 传递知识库ID列表
           modelTier,

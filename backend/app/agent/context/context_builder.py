@@ -105,6 +105,9 @@ class SimplifiedContextBuilder:
         # 客户端来源标记（"web" | "app"），由请求入口经 runtime_metadata 透传。
         # 为 None 时（定时任务、子Agent 未标记等）不渲染客户端差异层。
         self.client_channel: Optional[str] = None
+        self.web_assistant_interactive = False
+        # Web 助手入口预设的场景说明；空串 = 综合入口，不附加段落。
+        self.assistant_entry_prompt = ""
         self.session_storage_mode: Optional[str] = None
         self.authenticated_account = None
 
@@ -355,6 +358,8 @@ class SimplifiedContextBuilder:
             # 仅执法备考模式消费（备考助教名称）；助手模式不赋值。
             user_preferences=self.user_preferences if self.current_mode in USER_PROFILE_MODES else None,
             board_context=None,
+            web_assistant_interactive=self.web_assistant_interactive,
+            assistant_entry_prompt=self.assistant_entry_prompt,
         )
         mode_extensions = []
         if (

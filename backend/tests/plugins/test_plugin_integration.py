@@ -4,12 +4,13 @@ import inspect
 import json
 import threading
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 import yaml
 
 from app.agent.plugins import runtime as runtime_module
-from app.agent.plugins.runtime import PUBLISH_GRANT_METADATA_KEY, take_publish_grant
+from app.auth.models import CurrentUser
 from app.agent.prompts.tool_registry import get_tools_by_mode
 from app.project_config.models import BackendManifest, PluginsManifest, ProjectManifest
 from app.social import user_preferences as user_preferences_module
@@ -159,11 +160,13 @@ async def test_skill_compatibility_follows_the_effective_tool_set(monkeypatch):
     from app.api import skills_routes
 
     base = set(get_tools_by_mode("assistant"))
+    web_user = CurrentUser(id="web-user", username="web-user", display_name="Web User")
+    app_user = web_user.model_copy(update={"auth_source": "app"})
 
-    # 未指定模式：不做兼容性判断（现状）
-    assert await skills_routes._effective_tools(None, object()) is None
-    # 匿名请求：只看宿主基础集
+    assert await skills_routes._effective_tools(None, web_user) is None
     assert await skills_routes._effective_tools("assistant", None) == base
+    assert await skills_routes._effective_tools("assistant", app_user) == base
+    assert await skills_routes._effective_tools("office", web_user) == set(get_tools_by_mode("office"))
 
     seen = {}
 
@@ -174,7 +177,10 @@ async def test_skill_compatibility_follows_the_effective_tool_set(monkeypatch):
         def get_plugin_overrides(self):
             return {"alpha": True}
 
-    def fake_resolve(host_mode, overrides):
+        def get_preferences(self):
+            return {}
+
+    def fake_resolve(host_mode, overrides, *, entry_id=None):
         seen["resolve_args"] = (host_mode, overrides)
         return SimpleNamespace(
             enabled=SimpleNamespace(resident_tools=("plugin_read",), deferred_tools=("plugin_lazy",))
@@ -184,22 +190,21 @@ async def test_skill_compatibility_follows_the_effective_tool_set(monkeypatch):
     monkeypatch.setattr(user_preferences_module, "UserPreferences", Manager)
     monkeypatch.setattr(web_assistant_module, "web_assistant_memory_id", lambda user: "memory-1")
 
-    tools = await skills_routes._effective_tools("assistant", object())
+    tools = await skills_routes._effective_tools("assistant", web_user)
 
-    # 基础集 ∪ 当前用户已启用插件的工具（延迟工具同样调得到，算可用）
-    assert tools == base | {"plugin_read", "plugin_lazy"}
+    # Base tools plus the enabled plugin tools, including deferred tools.
+    assert tools == (base - {"spawn"}) | {"plugin_read", "plugin_lazy"}
     assert seen == {"memory_id": "memory-1", "resolve_args": ("assistant", {"alpha": True})}
 
-    # 项目未开放插件（解析为 None）：退回基础集
-    monkeypatch.setattr(runtime_module, "resolve_host_plugins", lambda mode, overrides: None)
-    assert await skills_routes._effective_tools("assistant", object()) == base
+    monkeypatch.setattr(runtime_module, "resolve_host_plugins", lambda mode, overrides, entry_id=None: None)
+    assert await skills_routes._effective_tools("assistant", web_user) == base - {"spawn"}
 
 
 # ---------------------------------------------------------------- 对话入口
 
 
 def _capture_resolve(seen, outcome):
-    def fake_resolve(host_mode, overrides, *, project_id=None):
+    def fake_resolve(host_mode, overrides, *, project_id=None, entry_id=None):
         seen.setdefault("calls", []).append((host_mode, overrides, project_id))
         seen["thread"] = threading.current_thread().name
         return outcome
@@ -253,17 +258,97 @@ def test_analyze_accepts_a_one_shot_publish_grant():
     assert inspect.signature(ReActAgent.analyze).parameters["plugin_publish_grant"].default is None
 
 
-def test_take_publish_grant_removes_the_grant_from_session_metadata():
-    grant = {"plugin": "publisher", "tool": "release", "args_digest": "digest-1"}
+@pytest.mark.parametrize(
+    ("mode", "metadata", "is_web"),
+    [
+        ("assistant", {"client_channel": "web", "web_assistant_interactive": True}, True),
+        ("assistant", {"client_channel": "web"}, False),
+        ("assistant", {"client_channel": "app"}, False),
+        ("assistant", {"web_assistant_interactive": "true"}, False),
+        ("assistant", {"web_assistant_interactive": True, "scheduled_task": {"id": "schedule"}}, False),
+        ("assistant", {"web_assistant_interactive": True, "agent_depth": 1}, False),
+        ("assistant", {"web_assistant_interactive": True, "background": True}, False),
+        ("office", {"web_assistant_interactive": True}, False),
+    ],
+)
+async def test_web_only_runtime_controls_spawn_and_plugin_resolution(monkeypatch, tmp_path, mode, metadata, is_web):
+    from app.agent import react_agent
+    from app.agent.memory import session_memory
+    from app.agent.memory.hybrid_manager import HybridMemoryManager
+    from app.agent.prompts import tool_registry
+    from app.agent.runtime.agent_runtime import AgentRuntime
+    from app.agent.session import session_resolver
+    from config.settings import settings
 
-    # 取出即删除：之后的会话保存不会再把它带回元数据
-    metadata = {"pending_interaction": {}, PUBLISH_GRANT_METADATA_KEY: dict(grant)}
-    assert take_publish_grant(metadata) == grant
-    assert metadata == {"pending_interaction": {}}
-    assert take_publish_grant(metadata) is None
+    monkeypatch.setattr(settings, "project_id", "default")
+    # Include spawn in deferred discovery so the Web guard covers schema lookup as well.
+    monkeypatch.setattr(settings, "agent_deferred_tools_enabled", True)
+    monkeypatch.setitem(tool_registry.DEFERRED_TOOL_MODES, "assistant", ["wait_task"])
+    resolver = AsyncMock(return_value=None)
+    monkeypatch.setattr(react_agent.ReActAgent, "_resolve_host_plugins", resolver)
+    monkeypatch.setattr(session_resolver, "load_session_for_mode", AsyncMock(return_value=None))
+    monkeypatch.setattr(session_memory, "get_sessions_dir", lambda: tmp_path)
+    memory = HybridMemoryManager(session_id="web-isolation-test")
+    memory.session.metadata = {runtime_module.PUBLISH_GRANT_METADATA_KEY: {"tool": "stale"}}
+    mock_service = SimpleNamespace(list_resources=AsyncMock(return_value=SimpleNamespace(resources=[])))
+    monkeypatch.setattr(react_agent.SessionResourceService, "database", lambda: mock_service)
+    spawn = AsyncMock(return_value={"success": True})
+    agent = react_agent.ReActAgent(tool_registry={"spawn": spawn}, enable_memory=False)
+    monkeypatch.setattr(agent, "_get_or_create_session", AsyncMock(return_value=(memory.session_id, memory, True)))
+    consume = AsyncMock(return_value=True)
+    grant = {"consume": consume}
+    captured = {}
 
-    assert take_publish_grant({}) is None
-    assert take_publish_grant(None) is None
-    # 字段不全的授权无效，同样被移除
-    broken = {PUBLISH_GRANT_METADATA_KEY: {"tool": "release"}}
-    assert take_publish_grant(broken) is None and broken == {}
+    class GuardProbeLoop(react_agent.ReActLoop):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs, enable_agent_logging=False)
+
+        async def run(self, **kwargs):
+            captured["executor"] = self.executor
+            captured["rendered_flag"] = self.context_builder.web_assistant_interactive
+            async for event in super().run(**kwargs):
+                yield event
+
+    async def planner_stream(self, *, tools, system_prompt, **kwargs):
+        captured["schemas"] = {tool["name"] for tool in tools}
+        captured["system_prompt"] = system_prompt
+        yield {"type": "action", "data": {
+            "action": {"type": "PLAIN_TEXT_REPLY", "answer": "done"},
+        }}
+
+    monkeypatch.setattr(react_agent, "ReActLoop", GuardProbeLoop)
+    monkeypatch.setattr(react_agent.ReActPlanner, "think_and_action_streaming", planner_stream)
+    monkeypatch.setattr(AgentRuntime, "_absorb_background_delegations", _no_delegation_events)
+    grant_metadata = dict(metadata)
+    events = [event async for event in react_agent.ReActAgent.analyze.__wrapped__(
+        agent, user_query="test", manual_mode=mode, runtime_metadata=grant_metadata,
+        plugin_publish_grant=grant, max_iterations=1,
+    )]
+    assert any(event["type"] == "complete" for event in events), events
+    executor = captured["executor"]
+    assert executor.web_assistant_interactive is is_web
+    assert captured["rendered_flag"] is is_web
+    # Tool context is the source of child metadata. The turn flag must never be forwarded.
+    assert "web_assistant_interactive" not in executor._create_execution_context(1).runtime_metadata
+    assert grant_metadata == metadata
+    assert runtime_module.PUBLISH_GRANT_METADATA_KEY not in memory.session.metadata
+    if is_web:
+        resolver.assert_awaited_once_with("assistant", None, entry_id=None)
+        assert executor.plugin_publish_grant is grant
+    else:
+        resolver.assert_not_awaited()
+        assert executor.plugin_publish_grant is None
+
+    legacy_spawn = mode == "assistant" and not is_web
+    assert ("spawn" in captured["schemas"]) is legacy_spawn
+    assert ("wait_task" in captured["schemas"]) is (mode == "assistant")
+    result = await executor.execute_tool("spawn", {"task": "probe"})
+    assert result["success"] is legacy_spawn
+    assert spawn.await_count == int(legacy_spawn)
+    if mode == "assistant":
+        assert ("spawn" in executor.tool_registry["tool_search"]._deferred_candidates()) is legacy_spawn
+
+
+async def _no_delegation_events(*args, **kwargs):
+    if False:
+        yield

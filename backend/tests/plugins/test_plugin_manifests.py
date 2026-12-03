@@ -23,7 +23,7 @@ from app.agent.plugins.models import (
     PluginRisk,
     schema_chars,
 )
-from app.agent.plugins.runtime import host_base_schema_chars, resolve_enabled_plugins
+from app.agent.plugins.runtime import host_initial_schema_budget, resolve_enabled_plugins
 from app.agent.tool_adapter import (
     DEFERRED_STUB_SCHEMA_CHAR_FLOOR,
     get_tool_schemas,
@@ -72,13 +72,18 @@ def _shared_manifests():
     }
 
 
-def _projects_on_main():
+def _project_ids():
     projects = repository_root() / "projects"
     return sorted(path.name for path in projects.iterdir() if (path / "project.yaml").is_file())
 
 
 def _open_all_shared_plugins(monkeypatch, enabled=ASSISTANT_PLUGINS):
-    """在当前项目声明上叠加"开放全部共享插件"，清单内容不变。"""
+    """叠加"开放全部共享插件"的项目声明，清单内容不变。
+
+    固定到 default 项目：本组守的是**共享目录**的可用性与预算。项目分支可以用
+    项目清单整体替换同名共享清单（如广东的空气/气象工具集更大），那是项目自己的
+    预算约束，由项目侧测试守护，不应让共享守门随 ambient project 漂移。
+    """
     real = loader_module.load_project_context
 
     def fake(project_id, *, repo_root=None):
@@ -94,9 +99,7 @@ def _open_all_shared_plugins(monkeypatch, enabled=ASSISTANT_PLUGINS):
         )
 
     monkeypatch.setattr(loader_module, "load_project_context", fake)
-    return load_plugin_catalog(
-        _active_project_id(), tool_schema=_tool_schema, skill_ids=lambda: frozenset()
-    )
+    return load_plugin_catalog("default", tool_schema=_tool_schema)
 
 
 def _active_project_id():
@@ -160,9 +163,12 @@ def test_gis_spatial_is_defined_but_not_default_enabled():
 # ---------------------------------------------------------------- 零行为变化
 
 
-def test_projects_on_main_do_not_open_plugins_yet():
-    """项目未声明 backend.plugins 时机制完全不介入；项目在自己的分支上开放。"""
-    for project_id in _projects_on_main():
+def test_default_and_unconfigured_projects_keep_plugins_off():
+    """仅对未开放的项目断言空目录，项目分支可自行声明试点。"""
+    assert loader_module.load_project_context("default").manifest.backend.plugins is None
+    for project_id in _project_ids():
+        if loader_module.load_project_context(project_id).manifest.backend.plugins is not None:
+            continue
         catalog = load_plugin_catalog(project_id)
 
         assert catalog.declared is False, project_id
@@ -177,8 +183,10 @@ def test_all_shared_plugins_are_available_when_the_project_opts_in(monkeypatch):
 
     assert catalog.host_modes == ("assistant",)
     assert {plugin.id for plugin in catalog.plugins} == ASSISTANT_PLUGINS
-    # 不可用原因不静默吞掉：这里只应有"项目未开放"的 gis_spatial
-    assert [(item.id, item.reason.value) for item in catalog.unavailable] == [("gis_spatial", "not_enabled")]
+    shared_unavailable = [
+        (item.id, item.reason.value) for item in catalog.unavailable if item.id in SHARED_PLUGIN_IDS
+    ]
+    assert shared_unavailable == [("gis_spatial", "not_enabled")]
     # 依赖在前、同层按 id：report_package 的 compute/charts 必须排在它前面
     order = [plugin.id for plugin in catalog.plugins]
     assert order.index("compute") < order.index("report_package")
@@ -197,21 +205,16 @@ def test_each_plugin_fits_its_own_resident_budget(monkeypatch):
 
 def test_enabled_plugins_and_host_base_fit_the_total_budget(monkeypatch):
     catalog = _open_all_shared_plugins(monkeypatch)
-    base_chars = host_base_schema_chars("assistant")
+    base_chars, search_chars = host_initial_schema_budget("assistant")
     assert base_chars <= HOST_TOOL_SCHEMA_TOTAL_CAP
 
-    default = resolve_enabled_plugins(catalog, None, host_schema_chars=base_chars)
-    assert {plugin.id for plugin in default.enabled.plugins} == ASSISTANT_PLUGINS
-    assert default.over_budget == () and default.auto_enabled == ()
-    total = base_chars + default.enabled.resident_schema_chars
-    assert total <= HOST_TOOL_SCHEMA_TOTAL_CAP
-
-    # 用户把全部插件都打开也在预算内：不会被运行时挤出
-    everything = resolve_enabled_plugins(
-        catalog, {plugin_id: True for plugin_id in SHARED_PLUGIN_IDS}, host_schema_chars=base_chars
-    )
-    assert everything.over_budget == ()
-    assert base_chars + everything.enabled.resident_schema_chars <= HOST_TOOL_SCHEMA_TOTAL_CAP
+    for overrides in (None, dict.fromkeys(SHARED_PLUGIN_IDS, True)):
+        resolution = resolve_enabled_plugins(
+            catalog, overrides, host_schema_chars=base_chars, tool_search_extra_chars=search_chars,
+        )
+        assert {plugin.id for plugin in resolution.enabled.plugins} == ASSISTANT_PLUGINS
+        assert resolution.over_budget == () and not resolution.blocked_dependencies
+        assert resolution.base_schema_chars + resolution.plugins_schema_chars <= HOST_TOOL_SCHEMA_TOTAL_CAP
 
 
 def test_resident_tools_get_full_schemas_in_the_host_mode(monkeypatch):
@@ -287,5 +290,6 @@ def test_path_layout_matches_the_design():
         "__init__.py",
         "loader.py",
         "models.py",
+        "publish_approval.py",
         "runtime.py",
     ]

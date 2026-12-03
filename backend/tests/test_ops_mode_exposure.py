@@ -27,7 +27,7 @@ def test_ops_mode_is_reachable_from_assistant_and_social_tools():
 
     assert "call_sub_agent" in assistant_tools
     assert "call_sub_agent" in social_tools
-    assert "spawn" not in social_tools
+    assert "spawn" in social_tools  # Web 顶层助手在运行时单独隐藏，社交端保留。
     # 运维模式不再暴露 SQL 取数，改走 ops_audit_fetch_dataset/ops_audit_inspect
     sql_tools = {"execute_postgres_sql_query"}
     assert sql_tools.isdisjoint(ops_tools)

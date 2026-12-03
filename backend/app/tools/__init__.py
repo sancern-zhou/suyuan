@@ -22,6 +22,7 @@ LLM Tools
 3. Visualization Tools - 可视化工具（生成图表和地图配置）
    - execute_echarts_python - 生成前端交互式 ECharts 图表
    - create_business_chart - 绘制特定业务图型和固定报告模板
+   - create_data_chart - 用结构化数据绘制趋势、对比与占比图（不执行代码）
    - generate_map - 生成高德地图配置
 
 4. Task Management Tools - 任务管理工具（housekeeping状态管理）
@@ -516,6 +517,13 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
             logger.info("tool_loaded", tool="guangdong_query_metrics")
         except ImportError as e:
             logger.warning("tool_import_failed", tool="guangdong_query_metrics", error=str(e))
+        # Web 助手受限聚合入口：成员受允许名单约束，口径、质量门与审计同上。
+        try:
+            from app.tools.query.guangdong_ops_metrics.tool import QueryGuangdongOpsMetricsTool
+            registry.register(QueryGuangdongOpsMetricsTool(), priority=47)
+            logger.info("tool_loaded", tool="query_guangdong_ops_metrics")
+        except ImportError as e:
+            logger.warning("tool_import_failed", tool="query_guangdong_ops_metrics", error=str(e))
 
     # 广东站点目录查询（provider + tool 成对注册进共享站点目录服务，模式同许昌）
     if is_project_tool_enabled(context, "legacy", "guangdong_station_catalog"):
@@ -795,6 +803,13 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
         logger.info("tool_loaded", tool="create_business_chart")
     except ImportError as e:
         logger.warning("tool_import_failed", tool="create_business_chart", error=str(e))
+
+    try:
+        from app.tools.visualization.create_data_chart import CreateDataChartTool
+        registry.register(CreateDataChartTool(), priority=214)
+        logger.info("tool_loaded", tool="create_data_chart")
+    except ImportError as e:
+        logger.warning("tool_import_failed", tool="create_data_chart", error=str(e))
 
     try:
         from app.tools.analysis.station_operation_daily import StationOperationDailyTool

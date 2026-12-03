@@ -23,7 +23,7 @@ from .tool_loop_guard import build_no_progress_reminder
 from .transcript_repairer import TranscriptRepairer
 from .types import PlannerResult, RunState, ToolCall
 from .cancellation import AgentRunCancelled, cancellation_registry
-from .mode_capabilities import supports_native_multimodal
+from .mode_capabilities import WEB_ASSISTANT_HIDDEN_TOOLS, supports_native_multimodal
 from .ownership import run_ownership_registry
 from .steering import steering_registry
 from .time_budget import TimeBudget
@@ -228,13 +228,15 @@ class AgentRuntime:
                 )
             }
             deferred_names = frozenset(deferred_names) | frozenset(plugin_candidates)
+        hidden_tools = self._web_assistant_hidden_tools(state)
+        deferred_names = deferred_names - hidden_tools
         registry = getattr(self.executor, "tool_registry", None)
         if not deferred_names or not isinstance(registry, dict):
             return frozenset()
         from app.tools.agent_tools.tool_search_tool import ToolSearchTool
 
         registry["tool_search"] = ToolSearchTool(
-            mode=state.mode, extra_candidates=plugin_candidates
+            mode=state.mode, extra_candidates=plugin_candidates, excluded_names=hidden_tools,
         )
         # 失败兜底（tool_coordinator）经 executor.runtime_metadata 读取运行模式。
         metadata = getattr(self.executor, "runtime_metadata", None)
@@ -1514,6 +1516,11 @@ class AgentRuntime:
                 error=str(exc),
             )
 
+    def _web_assistant_hidden_tools(self, state: RunState) -> frozenset[str]:
+        if state.mode == "assistant" and getattr(self.executor, "web_assistant_interactive", False) is True:
+            return WEB_ASSISTANT_HIDDEN_TOOLS
+        return frozenset()
+
     def _allowed_tool_names_for_state(self, state: RunState) -> Optional[List[str]]:
         if state.mode == "custom" and hasattr(self.executor, "tool_registry"):
             return list(self.executor.tool_registry.keys())
@@ -1563,7 +1570,8 @@ class AgentRuntime:
                 for name in ("submit_result", "escalate", "report_finding")
             ):
                 return None
-        return list(dict.fromkeys(names))
+        hidden_tools = self._web_assistant_hidden_tools(state)
+        return list(dict.fromkeys(name for name in names if name not in hidden_tools))
 
     def _fixed_workflow_blocked_observation(
         self,

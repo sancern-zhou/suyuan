@@ -23,7 +23,7 @@ from .memory.hybrid_manager import HybridMemoryManager
 from .core.loop import ReActLoop
 from .core.planner import ReActPlanner
 from .core.executor import ToolExecutor
-from .runtime.mode_capabilities import supports_native_multimodal
+from .runtime.mode_capabilities import WEB_ASSISTANT_HIDDEN_TOOLS, supports_native_multimodal
 from .runtime.session_advisory_lock import serialize_agent_session
 from .resources.runtime import (
     event_turn_sequence,
@@ -174,6 +174,7 @@ class ReActAgent:
     async def _resolve_host_plugins(
         manual_mode: Optional[str],
         assistant_user_preferences: Optional[dict],
+        entry_id: Optional[str] = None,
     ) -> Optional[Any]:
         """插件宿主模式：按「项目默认 + 用户覆盖」解析本轮生效的插件工具集。
 
@@ -189,12 +190,14 @@ class ReActAgent:
             resolve_host_plugins,
             manual_mode,
             overrides if isinstance(overrides, dict) else None,
+            entry_id=entry_id,
         )
         if resolution is None:
             return None
         logger.info(
             "host_plugins_resolved",
             mode=manual_mode,
+            entry=entry_id,
             enabled=[plugin.id for plugin in resolution.enabled.plugins],
             auto_enabled=list(resolution.auto_enabled),
             over_budget=list(resolution.over_budget),
@@ -634,6 +637,22 @@ class ReActAgent:
             task_list=run_task_list,
             llm_planner=run_planner,
         )
+        run_executor.runtime_metadata = dict(runtime_metadata or {})
+        # Child turns inherit tool-context metadata. Consume this request-only flag here,
+        # so a delegation cannot inherit the privilege even if its target mode changes.
+        web_requested = run_executor.runtime_metadata.pop("web_assistant_interactive", None)
+        web_assistant_interactive = (
+            web_requested is True
+            and manual_mode == "assistant"
+            and not run_executor.runtime_metadata.get("scheduled_task")
+            and not run_executor.runtime_metadata.get("background")
+            and not run_executor.runtime_metadata.get("agent_depth")
+        )
+        run_executor.web_assistant_interactive = web_assistant_interactive
+        # 入口预设只在 Web 助手生效；其它入口与模式看不到这层配置。
+        assistant_entry = (
+            run_executor.runtime_metadata.get("assistant_entry") if web_assistant_interactive else None
+        )
         if manual_mode in {"assistant", "office"}:
             from app.agent.prompts.tool_registry import get_tools_by_mode
 
@@ -651,14 +670,19 @@ class ReActAgent:
         run_executor.session_storage_mode = session_storage_mode or manual_mode
         run_executor.user_identifier = user_identifier
         run_executor.assistant_memory_store = memory_store if manual_mode == "assistant" else None
-        run_executor.runtime_metadata = dict(runtime_metadata or {})
-        run_executor.plugin_publish_grant = plugin_publish_grant if isinstance(plugin_publish_grant, dict) else None
-        # 插件宿主模式：基础集 ∪ 已启用插件的工具（项目未开放插件时为 None，零行为变化）。
-        plugin_tools = await self._resolve_host_plugins(manual_mode, assistant_user_preferences)
-        if plugin_tools is not None:
-            from app.agent.plugins.runtime import inject_plugin_tools
+        run_executor.plugin_publish_grant = None
+        if web_assistant_interactive:
+            if isinstance(plugin_publish_grant, dict):
+                run_executor.plugin_publish_grant = plugin_publish_grant
+            plugin_tools = await self._resolve_host_plugins(
+                manual_mode, assistant_user_preferences, entry_id=assistant_entry
+            )
+            if plugin_tools is not None:
+                from app.agent.plugins.runtime import inject_plugin_tools
 
-            inject_plugin_tools(run_executor, plugin_tools)
+                inject_plugin_tools(run_executor, plugin_tools)
+            for name in WEB_ASSISTANT_HIDDEN_TOOLS:
+                run_executor.tool_registry.pop(name, None)
         latest_resource_version: int | None = None
         resource_failures: list[dict[str, Any]] = []
         published_resource_ids: list[str] = []
@@ -718,6 +742,14 @@ class ReActAgent:
                 extra_tool_names=list(dict.fromkeys(extra_tool_names or [])),
             )
 
+            react_loop.context_builder.web_assistant_interactive = web_assistant_interactive
+            if web_assistant_interactive and assistant_entry:
+                from config.settings import settings
+                from app.agent.plugins.loader import assistant_entry_prompt
+
+                react_loop.context_builder.assistant_entry_prompt = assistant_entry_prompt(
+                    settings.project_id, assistant_entry
+                )
             run_executor.configure_resource_tracking(
                 service=resource_service,
                 context_builder=react_loop.context_builder,

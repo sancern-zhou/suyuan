@@ -132,8 +132,15 @@ def rank_with_fallback(query: str, candidates: Dict[str, Dict[str, Any]]) -> Lis
 class ToolSearchTool:
     """每个 opt-in 运行动态构造一次：持有运行模式并检索其存根化工具。"""
 
-    def __init__(self, mode: str, extra_candidates: Optional[Dict[str, Dict[str, Any]]] = None) -> None:
+    def __init__(
+        self,
+        mode: str,
+        extra_candidates: Optional[Dict[str, Dict[str, Any]]] = None,
+        *,
+        excluded_names: frozenset[str] = frozenset(),
+    ) -> None:
         self.mode = mode
+        self.excluded_names = excluded_names
         # 模式之外的存根候选（已启用插件的延迟工具）：{name: 完整 schema}，
         # 与模式候选取并集；非插件宿主运行为空。
         self.extra_candidates = dict(extra_candidates or {})
@@ -193,6 +200,8 @@ class ToolSearchTool:
                     schema["name"]: schema for schema in schemas if schema["name"] in deferred
                 }
         candidates.update(self.extra_candidates)
+        for name in self.excluded_names:
+            candidates.pop(name, None)
         return candidates
 
     @staticmethod

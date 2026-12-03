@@ -32,6 +32,20 @@
 
 另有一处待第 3 步验证的差异：`reason_code=plugin_blocked` 已加入 `route_decisions.REASON_CODES`，复用 `agent_route_decisions` 表（无迁移）。
 
+## 实施校准（2026-12-03 第二批：Web 助手与广东能力包）
+
+第二批把机制收敛到 **Web 助手单一宿主**，并一次交付广东默认能力包。以下为实际行为，与上文冲突处以本节为准：
+
+1. **宿主与端**。插件只对 Web 助手生效（`runtime_metadata.web_assistant_interactive`，由 `/api/agent/analyze` 在 `mode=assistant` 且非 App 用户时写入）。App 端 `GET /api/plugins` 返回空目录、`PUT` 拒绝；平台专业模式、定时任务、后台与子 Agent 一律不装载插件。Web 助手里 `spawn` 属于隐藏工具，插件清单也不得声明。
+2. **工具与插件并存**。工具在全局注册表只实现和注册一次；平台专业模式继续用自己的白名单引用；Web 助手一轮的工具集 = 基础集 ∪ 已启用插件工具，同一工具只出现一次。`backend.plugins.extensions` 只能向同名插件并集追加工具，项目清单按 id 整体替换共享清单。
+3. **依赖不自动启用**（§4.1 修订）。`requires` 只表达可用性约束：依赖未被项目默认或用户开关独立启用时，该插件本轮不装载，API 返回 `dependency_not_enabled` / `required_by_enabled_plugins`，运行结果带 `blocked_dependencies`。可用性沿依赖链传递。
+4. **预算按初始 schema 列表计算**（§12 修订）。`HOST_TOOL_SCHEMA_TOTAL_CAP=65000` 覆盖「基础集（去掉隐藏工具、含存根）+ 已启用插件的常驻与存根 + 首次引入的 `tool_search`」。超限时按依赖拓扑序从后向前丢弃，保留的插件不会失去依赖，并记录 `over_budget`。广东默认六包实测 61,663 字符，余量 3,337（`tests/project_config/test_guangdong_plugins.py` 守门）。
+5. **发布授权跨 worker**（§8.3 修订）。确认卡在 Redis 登记 `pending`（项目+用户+会话+交互四维键，TTL 900 秒）；用户同意后经 Lua CAS 转为 `approved`，工具执行前原子消费为 `consumed`。参数摘要变化、授权过期、重复消费、非 Web 交互入口与无人值守都拒绝执行；Redis 不可用视为未发布。授权不再经会话元数据回传。
+6. **数据授权仍在能力接口**。插件开关控制助手直载，不构成新的行级/列级权限体系；委派不扩大同一用户可达的专业路径。广东运维指标另设受限聚合入口 `query_guangdong_ops_metrics`：同一份允许名单约束目录、度量、分组、时间维度、过滤、排序与结果投影，人员、金额与高基数标识成员不开放直载。
+7. **知识库 Web 入口校验**。`/api/agent/analyze` 把服务端认证账号 ID 写入 `runtime_metadata.authenticated_user_id`（不进模型上下文），知识检索、原文读取与图谱查询据此按「存储范围可见 + 公开或本人所有」校验；图谱在所有带上下文的入口至少应用存储范围过滤。助手记忆哈希身份不参与知识库归属判断。
+8. **能力包划分修正**：`create_data_chart`（结构化数据 → 趋势/对比/堆积/占比图，不执行代码）与 `create_business_chart` 组成 `charts`；通用脚本 `execute_echarts_python` 从 `charts` 移到 `compute`。广东默认启用站点名录、空气质量监测、气象与预报、运维指标、知识库、业务图表六包，`compute`/`report_package`/`report_publish` 仅受控账号显式开启，`gis_spatial` 不开放。能力清单与验收步骤见 `projects/guangdong/docs/web-assistant-plugins.md`。
+9. **入口预设已实施，场景预设页未做**（§14 修订）。`backend.plugins.entries` 声明入口：`plugins`（该入口可用的插件子集）+ `default_enabled`（入口默认装载）+ 可选 `prompt`（≤1000 字场景说明，附加在助手契约之后）。未带 `entry_id` 或 `general` = 内置综合入口，行为与未声明 entries 完全一致。入口存于用户偏好 `assistant_entry`，`PUT /api/plugins/entry` 切换、`GET /api/plugins` 按当前入口返回可用集合；`/api/agent/analyze` 接受 `entry_id` 并校验已声明。入口不是权限边界，不新增 Agent 模式。前端为输入区分段切换器（`AssistantEntrySwitch.vue`），选择经 `entry_id` 随请求传递。`@插件` 面板分组与 `assistant_capabilities.py` 的 `plugin` 一类仍未做，能力发现沿用 `list_skills`/`view_skill` 与生效插件目录。
+
 ## 0. 定义、目标与终态
 
 ### 0.1 定义
@@ -162,7 +176,7 @@ skills: [knowledge_qa]           # 插件自带的方法（目录见 §3.3）
 | `tools.resident` | 1–12 个，不重复 | 始终以完整 schema 出现。 |
 | `tools.deferred` | 0–40 个，不重复，与 resident 不相交且合计不超过 25 个 | 以存根出现，经 `tool_search` 取契约。 |
 | `tools_timeout` | 可选，工具名到秒数，1–600 | 单工具超时覆盖。 |
-| `requires` | 插件 id 列表，无环 | 启用时一并启用；禁用时若有依赖则拒绝。 |
+| `requires` | 插件 id 列表，无环 | 不自动启用：依赖须分别启用，未启用则该插件本轮不装载；禁用时若有依赖则拒绝。 |
 | `skills` | 技能 id 列表 | 插件自带的方法，随插件进入技能目录。 |
 
 刻意不设：人格（`prompt`/`persona`）、记忆、模型档位、专属界面、激活策略。理由与 ZCode 一致：插件是能力包，不是角色。
@@ -226,7 +240,7 @@ backend:
         deferred: [...]
 ```
 
-用户覆盖存于 `UserPreferences`（`user_preferences.py`）的一个键 `plugin_enabled`：插件 id 到布尔。未登记时取项目默认：项目声明了 `default_enabled` 列表则查表，否则回退到插件清单的 `default_enabled`。已有 `web_assistant_context` 按助手身份解析该存储，Web 与 App 共用。项目 `disabled` 与不可用状态优先级高于用户开关。
+用户覆盖存于 `UserPreferences`（`user_preferences.py`）的一个键 `plugin_enabled`：插件 id 到布尔。未登记时取项目默认：项目声明了 `default_enabled` 列表则查表，否则回退到插件清单的 `default_enabled`。已有 `web_assistant_context` 按助手身份解析该存储；2026-12-03 起插件只对 Web 助手开放，App 端不参与（见「实施校准」第 1 条）。项目 `disabled` 与不可用状态优先级高于用户开关。
 
 ### 4.3 生效时点
 
@@ -370,7 +384,7 @@ ZCode 的 `@插件` 是 capability hint：用户消息里持久化 `[@Name](plug
 | --- | --- | --- |
 | `description` | 160 字 | 拒绝加载 |
 | 插件常驻工具 schema 合计 | 30K 字符每插件 | 拒绝加载 |
-| 启用插件常驻 schema 总量 | 65K 字符，沿用 `MODE_TOOL_TOTAL_CAP` | 启用时校验，超限拒绝并提示禁用其他插件 |
+| 宿主初始 schema 总量（基础集 + 已启用插件常驻与存根 + `tool_search`） | 65K 字符 `HOST_TOOL_SCHEMA_TOTAL_CAP` | 组装时校验，超限按依赖序从后向前丢弃并记录 `over_budget` |
 | 存根 | 3K 字符每存根，沿用现有上限 | 守门测试 |
 | 技能正文 | 60K 字符每篇，同 ZCode 的 100K 量级 | 读取时截断 |
 | 技能目录每行 | 不超过 200 字符 | 守门测试 |
@@ -386,12 +400,14 @@ ZCode 的 `@插件` 是 capability hint：用户消息里持久化 `[@Name](plug
 | `air_monitoring` 空气质量监测数据 | read | `query_xcai_city_history`、`execute_sql_query`、`query_national_province_air_quality` | `execute_postgres_sql_query`、`analyze_city_pollutant_rankings` | 无 | 是 |
 | `meteorology` 气象与预报 | read | `get_weather_data`、`get_current_weather`、`get_weather_forecast`、`get_observed_meteorology` | `get_platform_weather_image`、`meteorological_trajectory_analysis` | 无 | 是 |
 | `knowledge_base` 知识库 | read | `knowledge_qa_workflow`、`knowledge_document_reader` | `knowledge_graph_query` | 无 | 是 |
-| `compute` 计算 | write | `execute_python`、`write_file`、`list_directory`、`search_files` | `grep` | 无 | 是 |
-| `charts` 业务图表 | write | `create_business_chart` | `execute_echarts_python` | 无 | 是 |
+| `compute` 计算 | write | `execute_python`、`write_file`、`list_directory`、`search_files` | `execute_echarts_python`、`grep` | 无 | 是 |
+| `charts` 业务图表 | write | `create_business_chart`、`create_data_chart` | 无 | 无 | 是 |
 | `report_package` 报告包 | write | `create_report_package` | 无 | compute、charts | 是 |
 | `report_publish` 报告发布 | publish | `publish_report` | 无 | report_package | 是 |
 | `ops_data` 运维业务数据 | read | 见附录 C | 见附录 C | 无 | 广东 |
 | `ops_audit` 运维工单审核 | write | 见附录 C | 见附录 C | ops_data | 广东 |
+
+2026-12-03 广东实际落地与上表附录 C 的设想不同：`air_monitoring`、`meteorology` 用项目清单整体替换共享清单（广东自有报表与气象工具），运维数据为项目插件 `guangdong_ops_metrics`（受限聚合），工单审核与故障诊断经委派 `ops`、`station_fault_diagnosis` 承接，不新增 `ops_data`/`ops_audit`/`fault_diagnosis` 插件。逐包清单见 `projects/guangdong/docs/web-assistant-plugins.md`。
 | `fault_diagnosis` 站点故障诊断 | write | 见附录 C | 见附录 C | ops_data、knowledge_base | 广东 |
 | `gis_spatial` GIS 空间分析 | read | `spatial_analysis`、`spatial_interpolation`、`get_map_program_receipt` | `resolve_map_data_asset`、`create_map_point_asset`、`visual_interaction`、`wait_map_program_receipt` | 无 | 否，见 §17 |
 
@@ -426,7 +442,7 @@ frontend:
       prompt: "例如：查询广州本月 PM2.5 日均浓度，并与去年同期对比"
 ```
 
-点击预设等于新建助手会话、临时启用该组插件、预选技能、预填提示。这是单入口方案 F2 的落地形式。
+点击预设等于新建助手会话、临时启用该组插件、预选技能、预填提示。这是单入口方案 F2 的落地形式。**（2026-12-03：预设未实施，暂不作为试点路径；能力经默认启用与用户开关到达。）**
 
 ## 15. 文件布局与分支归属
 
@@ -513,7 +529,7 @@ projects/<project>/plugins/<id>/plugin.yaml
 4. 需要专属界面多轮编辑（幻灯片、画板），委派并申请工作空间升级。
 5. 没有任何路径能完成，如实说明缺什么能力。
 
-`assistant_capabilities.py` 的能力目录相应增加 `plugin` 一类，指令为"已启用插件，直接使用"；`workspace` 一类的指令从"向用户给出专业模式与可用提问文本"改为"委派并申请工作空间升级"。
+`assistant_capabilities.py` 的能力目录相应增加 `plugin` 一类，指令为"已启用插件，直接使用"；`workspace` 一类的指令从"向用户给出专业模式与可用提问文本"改为"委派并申请工作空间升级"。**（2026-12-03：未采用该改造，能力发现沿用生效插件目录与 `list_skills`/`view_skill`，见「实施校准」第 9 条。）**
 
 ## 20. 效率保障
 
@@ -674,7 +690,7 @@ projects/<project>/plugins/<id>/plugin.yaml
 | `app/agent/plugins/{models,loader,runtime}.py` | 新增：清单模型、目录加载与不变式校验、启用解析/工具注入/超时/publish 确认（已实施） |
 | `app/agent/plugins/manifests/*.yaml` | 新增：8 个共享插件清单（已实施） |
 | `frontend/src/components/management/PluginManagementPanel.vue` | 新增：插件设置页（已实施，侧栏「插件」入口） |
-| `assistant_capabilities.py` | 增加 `plugin` 一类，改写 `workspace` 指令 |
+| `assistant_capabilities.py` | ~~增加 `plugin` 一类，改写 `workspace` 指令~~（2026-12-03 未做，见「实施校准」第 9 条） |
 | `assistant_role_contract.py`、`assistant_prompt.py` | 按 §9.1 改写 |
 | 前端新增 | 插件设置页；二期 `@` 面板分组 |
 | `test_agent_mode_context_budget.py` | 增加插件预算用例 |
@@ -747,7 +763,7 @@ frontend:
       prompt: "生成本月运维分析报告"
 ```
 
-预设只是"临时启用这一组插件 + 预选技能 + 预填提示"，不改变用户的启用配置。
+预设只是"临时启用这一组插件 + 预选技能 + 预填提示"，不改变用户的启用配置。**（2026-12-03：未实施。）**
 
 ### C.5 需要泛化的模式键
 

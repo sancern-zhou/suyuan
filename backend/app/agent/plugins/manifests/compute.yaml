@@ -1,11 +1,11 @@
 id: compute
 name: 计算
-description: 在会话沙箱内执行 Python 做数据处理与计算，并提供写文件、列目录、搜索文件等文件操作；只写会话沙箱，不访问外部系统。
-version: 1
+description: 在会话沙箱内执行 Python 做数据处理、计算与自定义图表，并提供写文件、列目录、搜索文件等文件操作；只写会话沙箱，不访问外部系统。
+version: 2
 risk: write
 default_enabled: true
 tools:
   resident: [execute_python, write_file, list_directory, search_files]
-  deferred: [grep]
+  deferred: [execute_echarts_python, grep]
 requires: []
 skills: []

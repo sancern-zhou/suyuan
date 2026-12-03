@@ -93,7 +93,12 @@ def test_known_bloat_prone_tools_stay_within_cap(tool_name, cap):
     if not seen:
         from config.settings import settings
 
-        if settings.project_id == "guangdong":
+        tool_project = {
+            "execute_guangdong_mart_sql": "guangdong",
+            "guangdong_query_metrics": "guangdong",
+            "xuchang_cube_metrics": "xuchang",
+        }.get(tool_name)
+        if tool_project is None or settings.project_id == tool_project:
             pytest.fail(
                 f"{tool_name} 未在任何模式注册——确认工具是否改名，并同步更新 PER_TOOL_SCHEMA_CAPS"
             )

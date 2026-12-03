@@ -218,6 +218,33 @@ class PluginExtensionDeclaration(StrictModel):
         return self
 
 
+class PluginEntryDeclaration(StrictModel):
+    """助手入口预设（backend.plugins.entries）：同一助手运行时的一组能力默认集合。
+
+    入口不是新的 Agent 模式，不改提示词主体与权限模型，只回答两件事：
+    这个入口能用哪些插件（``plugins``，项目 enabled 的子集），以及默认装哪些
+    （``default_enabled``，入口 plugins 的子集）。``prompt`` 是可选的一小段场景
+    说明，附加在助手契约之后，不承载工具用法。
+    """
+
+    id: str
+    name: str = Field(min_length=1, max_length=20)
+    description: str = Field(default="", max_length=160)
+    plugins: list[str] = Field(min_length=1)
+    default_enabled: list[str] = Field(default_factory=list)
+    prompt: str = Field(default="", max_length=1000)
+
+    _valid_id = field_validator("id")(validate_identifier)
+    _valid_plugins = field_validator("plugins")(unique_identifiers)
+    _valid_default = field_validator("default_enabled")(unique_identifiers)
+
+    @model_validator(mode="after")
+    def validate_subset(self):
+        if set(self.default_enabled) - set(self.plugins):
+            raise ValueError("entry default_enabled must be a subset of entry plugins")
+        return self
+
+
 class PluginsManifest(StrictModel):
     """插件机制的宿主项目声明（backend.plugins）。
 
@@ -232,6 +259,8 @@ class PluginsManifest(StrictModel):
     # None = 回退到各插件清单的 default_enabled；显式给出时必须是 enabled 的子集。
     default_enabled: list[str] | None = None
     extensions: dict[str, PluginExtensionDeclaration] = Field(default_factory=dict)
+    # 入口预设；空列表 = 只有默认的综合入口，行为与未声明一致。
+    entries: list[PluginEntryDeclaration] = Field(default_factory=list)
 
     _valid_host_modes = field_validator("host_modes")(unique_identifiers)
     _valid_enabled = field_validator("enabled")(unique_identifiers)
@@ -245,6 +274,15 @@ class PluginsManifest(StrictModel):
             raise ValueError("plugins cannot be both enabled and disabled")
         if self.default_enabled is not None and set(self.default_enabled) - set(self.enabled):
             raise ValueError("plugins.default_enabled must be declared in plugins.enabled")
+        entry_ids = [entry.id for entry in self.entries]
+        if len(set(entry_ids)) != len(entry_ids):
+            raise ValueError("duplicate plugin entry id")
+        if "general" in entry_ids and len(self.entries) > 1:
+            raise ValueError("entry id 'general' is reserved for the built-in default entry")
+        for entry in self.entries:
+            unknown = set(entry.plugins) - set(self.enabled)
+            if unknown:
+                raise ValueError(f"entry {entry.id!r} references plugins outside plugins.enabled: {sorted(unknown)}")
         return self
 
 

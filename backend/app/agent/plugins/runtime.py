@@ -10,14 +10,16 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
+from redis.exceptions import RedisError
 import structlog
 
 from app.agent.plugins.loader import load_plugin_catalog
 from app.agent.plugins.models import (
     HOST_TOOL_SCHEMA_TOTAL_CAP,
+    PLUGIN_HOST_MODE,
     AvailablePlugin,
     EnabledPlugins,
     PluginCatalog,
@@ -27,74 +29,106 @@ from app.agent.plugins.models import (
 
 logger = structlog.get_logger(__name__)
 
-# 用户确认对外发布后，会话元数据里存放一次性授权的键（由交互解决端点写入，
-# 由下一次对话请求取出并传入运行；不随会话元数据回写，避免旧副本重放）。
+# 旧版会话授权字段，仅用于清理历史元数据。Web 助手授权以 Redis 为准。
 PUBLISH_GRANT_METADATA_KEY = "plugin_publish_grant"
-
-# 入口能力标记：只有能把「用户确认 → 一次性授权 → 下一轮请求带入」走通的对话入口，
-# 才在 runtime_metadata 里声明 ``publish_confirmation = "grant"``。其余入口
-# （App 渠道、内部调用）调用 publish 类工具会被直接拒绝并说明原因，不会陷入确认循环。
-PUBLISH_CONFIRMATION_CAPABILITY = "publish_confirmation"
-PUBLISH_CONFIRMATION_GRANT = "grant"
-
 
 @dataclass(frozen=True)
 class EnablementResolution:
-    """一次启用解析的结果：生效的插件工具集，以及为此自动一并启用/挤出的插件。"""
+    """生效工具集、未满足的依赖与初始 schema 预算。"""
 
     enabled: EnabledPlugins
-    auto_enabled: Tuple[str, ...] = ()
+    auto_enabled: Tuple[str, ...] = ()  # 兼容旧的运行日志字段；依赖不会再自动启用。
     over_budget: Tuple[str, ...] = ()
+    blocked_dependencies: Mapping[str, Tuple[str, ...]] = field(default_factory=dict)
+    base_schema_chars: int = 0
+    plugins_schema_chars: int = 0
+
+
+def _tool_search_schema(host_mode: str) -> Dict[str, Any]:
+    from app.tools.agent_tools.tool_search_tool import ToolSearchTool
+
+    return ToolSearchTool(mode=host_mode).get_function_schema()
+
+
+def host_initial_schema_budget(host_mode: str) -> Tuple[int, int]:
+    """返回基础列表体积及插件首次引入 ToolSearch 的增量。"""
+    from app.agent.prompts.tool_registry import (
+        compute_deferred_tool_names,
+        get_tools_by_mode,
+        resolve_deferred_tool_config,
+    )
+    from app.agent.runtime.mode_capabilities import WEB_ASSISTANT_HIDDEN_TOOLS
+    from app.agent.tool_adapter import apply_deferred_tool_stubs, get_tool_schemas
+
+    hidden_tools = WEB_ASSISTANT_HIDDEN_TOOLS if host_mode == PLUGIN_HOST_MODE else frozenset()
+    names = [name for name in get_tools_by_mode(host_mode) if name not in hidden_tools]
+    config = resolve_deferred_tool_config(host_mode)
+    deferred = compute_deferred_tool_names(host_mode, config) - hidden_tools if config else frozenset()
+    schemas, _, _ = apply_deferred_tool_stubs(
+        get_tool_schemas(mode=host_mode, allowed_tool_names=names), deferred_names=deferred
+    )
+    search_schema = _tool_search_schema(host_mode)
+    if deferred:
+        schemas.append(search_schema)
+    return len(json.dumps(schemas, ensure_ascii=False, default=str)), (
+        0 if deferred else schema_chars(search_schema) + 2
+    )
 
 
 def host_base_schema_chars(host_mode: str) -> int:
-    """宿主基础集的 schema 总字符数（与运行时组装同源，含项目的模式接管与禁用）。"""
-    from app.agent.prompts.tool_registry import get_tools_by_mode
-    from app.agent.tool_adapter import get_tool_schemas
-
-    names = list(get_tools_by_mode(host_mode).keys())
-    return sum(schema_chars(schema) for schema in get_tool_schemas(mode=host_mode, allowed_tool_names=names))
+    """Web 助手在无插件且无历史发现时的初始基础 schema 列表体积。"""
+    return host_initial_schema_budget(host_mode)[0]
 
 
 def resolve_enabled_plugins(
     catalog: PluginCatalog,
     user_overrides: Optional[Mapping[str, bool]],
     *,
-    host_schema_chars: int = 0,
+    host_schema_chars: int = 2,
+    tool_search_extra_chars: Optional[int] = None,
 ) -> EnablementResolution:
-    """项目默认 + 用户覆盖 → 本轮生效的插件。
+    """依赖必须由项目默认或用户开关独立启用，预算按首个 schema 列表计算。
 
-    - 用户覆盖优先于 ``base_enabled``；项目硬禁用与不可用已在目录层排除，用户改不了。
-    - 启用某插件时其 ``requires`` 一并启用。
-    - 常驻 schema 总量（宿主基础集 + 已启用插件）不超过 ``HOST_TOOL_SCHEMA_TOTAL_CAP``；
-      超出时从后往前挤出（被依赖者排在前面，先挤出的总是依赖方），并告警。
+    目录按依赖在前排序；预算超限时从后向前移除，保留的插件不会失去依赖。
     """
     overrides = user_overrides or {}
-    requested: Dict[str, bool] = {}
+    selected: List[AvailablePlugin] = []
+    selected_ids: set[str] = set()
+    blocked_dependencies: Dict[str, Tuple[str, ...]] = {}
     for plugin in catalog.plugins:
         override = overrides.get(plugin.id)
-        requested[plugin.id] = plugin.base_enabled if not isinstance(override, bool) else override
-    auto_enabled: List[str] = []
-    for plugin in catalog.plugins:
-        if not requested[plugin.id]:
+        requested = override if isinstance(override, bool) else plugin.base_enabled
+        if not requested:
             continue
-        for dependency in plugin.requires:
-            if dependency in requested and not requested[dependency]:
-                requested[dependency] = True
-                auto_enabled.append(dependency)
+        blockers = tuple(dependency for dependency in plugin.requires if dependency not in selected_ids)
+        if blockers:
+            blocked_dependencies[plugin.id] = blockers
+            continue
+        selected.append(plugin)
+        selected_ids.add(plugin.id)
 
-    selected = [plugin for plugin in catalog.plugins if requested[plugin.id]]
-    total = host_schema_chars + sum(plugin.resident_schema_chars for plugin in selected)
+    deferred_plugins = sum(bool(plugin.deferred) for plugin in selected)
+    search_cost = tool_search_extra_chars
+    if search_cost is None:
+        search_cost = schema_chars(_tool_search_schema(PLUGIN_HOST_MODE)) + 2 if deferred_plugins else 0
+    plugins_chars = sum(plugin.initial_schema_chars for plugin in selected)
+    if deferred_plugins:
+        plugins_chars += search_cost
+
     over_budget: List[str] = []
-    while total > HOST_TOOL_SCHEMA_TOTAL_CAP and selected:
+    while host_schema_chars + plugins_chars > HOST_TOOL_SCHEMA_TOTAL_CAP and selected:
         dropped = selected.pop()
         over_budget.append(dropped.id)
-        total -= dropped.resident_schema_chars
+        plugins_chars -= dropped.initial_schema_chars
+        if dropped.deferred:
+            deferred_plugins -= 1
+            if not deferred_plugins:
+                plugins_chars -= search_cost
     if over_budget:
         logger.warning(
             "plugin_budget_exceeded",
             dropped=over_budget,
-            total_chars=total,
+            total_chars=host_schema_chars + plugins_chars,
             cap=HOST_TOOL_SCHEMA_TOTAL_CAP,
         )
 
@@ -121,8 +155,10 @@ def resolve_enabled_plugins(
     )
     return EnablementResolution(
         enabled=enabled,
-        auto_enabled=tuple(sorted(auto_enabled)),
         over_budget=tuple(over_budget),
+        blocked_dependencies=blocked_dependencies,
+        base_schema_chars=host_schema_chars,
+        plugins_schema_chars=plugins_chars,
     )
 
 
@@ -131,20 +167,27 @@ def resolve_host_plugins(
     user_overrides: Optional[Mapping[str, bool]],
     *,
     project_id: Optional[str] = None,
+    entry_id: Optional[str] = None,
 ) -> Optional[EnablementResolution]:
     """宿主模式的插件启用解析；项目未开放插件机制或该模式不是宿主时返回 None。
 
     同步函数（读清单文件与注册表），在 async 代码里经 ``asyncio.to_thread`` 调用。
+    ``entry_id`` 是助手入口预设：只收敛默认集合，不改变权限模型。
     """
     from config.settings import settings
 
+    if host_mode != PLUGIN_HOST_MODE:
+        return None
     catalog = load_plugin_catalog(project_id or settings.project_id)
     if host_mode not in catalog.host_modes:
         return None
+    catalog = catalog.for_entry(entry_id)
+    host_schema_chars, tool_search_extra_chars = host_initial_schema_budget(host_mode)
     return resolve_enabled_plugins(
         catalog,
         user_overrides,
-        host_schema_chars=host_base_schema_chars(host_mode),
+        host_schema_chars=host_schema_chars,
+        tool_search_extra_chars=tool_search_extra_chars,
     )
 
 
@@ -182,7 +225,9 @@ def _audit_plugin_blocked(context: Any, *, plugin_id: str, tool_name: str, cause
     )
 
 
-def build_publish_confirmation(plugin: AvailablePlugin, tool_name: str, digest: str) -> Dict[str, Any]:
+def build_publish_confirmation(
+    plugin: AvailablePlugin, tool_name: str, digest: str, target: str = "",
+) -> Dict[str, Any]:
     """``publish`` 工具的确认提问（复用 ask_user_question 的结构化提问通道）。
 
     ``approve_option_index`` 指向「同意执行」选项；交互解决端点据此落一次性授权，
@@ -202,6 +247,7 @@ def build_publish_confirmation(plugin: AvailablePlugin, tool_name: str, digest: 
                     {
                         "question": (
                             f"「{plugin.manifest.name}」插件请求执行 {tool_name}。"
+                            f"{target}"
                             "该操作会改变外部系统或对外发送内容，是否执行？"
                         ),
                         "header": "发布确认",
@@ -220,27 +266,6 @@ def build_publish_confirmation(plugin: AvailablePlugin, tool_name: str, digest: 
                 },
             },
         },
-    }
-
-
-def take_publish_grant(session_metadata: Optional[Mapping[str, Any]]) -> Optional[Dict[str, Any]]:
-    """对话请求入口调用：从会话元数据取出一次性授权并移除。
-
-    取出即从元数据删除——它只经 ``analyze(plugin_publish_grant=...)`` 进入本轮运行，
-    不留在会话元数据里被后续保存回放。字段不全的授权视为无效。
-    """
-    if not isinstance(session_metadata, dict):
-        return None
-    grant = session_metadata.pop(PUBLISH_GRANT_METADATA_KEY, None)
-    if not (
-        isinstance(grant, Mapping)
-        and all(isinstance(grant.get(key), str) and grant[key] for key in ("tool", "args_digest"))
-    ):
-        return None
-    return {
-        "plugin": grant.get("plugin"),
-        "tool": grant["tool"],
-        "args_digest": grant["args_digest"],
     }
 
 
@@ -284,9 +309,9 @@ async def _publish_gate(
     plugin: AvailablePlugin,
     tool_name: str,
     digest: str,
+    target: str,
 ) -> Optional[Dict[str, Any]]:
     """返回非 None 表示不执行工具、改返回该观察。"""
-    metadata = getattr(context, "runtime_metadata", None) or {}
     if context is None or _is_unattended(context):
         _audit_plugin_blocked(context, plugin_id=plugin.id, tool_name=tool_name, cause="unattended")
         return {
@@ -298,7 +323,7 @@ async def _publish_gate(
                 "无人值守任务不能执行，请在结果中说明需要用户确认的事项。"
             ),
         }
-    if metadata.get(PUBLISH_CONFIRMATION_CAPABILITY) != PUBLISH_CONFIRMATION_GRANT:
+    if getattr(executor, "web_assistant_interactive", False) is not True:
         _audit_plugin_blocked(context, plugin_id=plugin.id, tool_name=tool_name, cause="entry_unsupported")
         return {
             "success": False,
@@ -310,17 +335,20 @@ async def _publish_gate(
             ),
         }
     grant = getattr(executor, "plugin_publish_grant", None)
-    if (
-        isinstance(grant, dict)
-        and grant.get("tool") == tool_name
-        and grant.get("args_digest") == digest
-    ):
-        executor.plugin_publish_grant = None  # 一次性授权，用后即清
-        return None
+    consume = grant.get("consume") if isinstance(grant, dict) else None
+    if callable(consume):
+        try:
+            if await consume(plugin.id, tool_name, digest):
+                executor.plugin_publish_grant = None
+                return None
+        except RedisError:
+            _audit_plugin_blocked(context, plugin_id=plugin.id, tool_name=tool_name, cause="store_unavailable")
+            return {"success": False, "status": "failed", "data": {},
+                    "summary": "发布确认服务暂不可用，本次未发布。"}
     _audit_plugin_blocked(
         context, plugin_id=plugin.id, tool_name=tool_name, cause="awaiting_confirmation"
     )
-    return build_publish_confirmation(plugin, tool_name, digest)
+    return build_publish_confirmation(plugin, tool_name, digest, target)
 
 
 def wrap_plugin_tool(
@@ -341,16 +369,21 @@ def wrap_plugin_tool(
     async def plugin_tool(*args: Any, **kwargs: Any) -> Any:
         context = kwargs.get("__execution_context")
         if publish:
+            report_id = kwargs.get("report_id") if tool_name == "publish_report" else None
+            target = f"报告编号：{report_id[:160]}。" if isinstance(report_id, str) else ""
             gate = await _publish_gate(
                 executor,
                 context,
                 plugin=plugin,
                 tool_name=tool_name,
                 digest=_args_digest(args, kwargs),
+                target=target,
             )
             if gate is not None:
                 return gate
 
+        logger.info("assistant_plugin_tool_started", plugin=plugin.id, tool=tool_name,
+                    session_id=getattr(context, "session_id", None))
         outcome: Dict[str, bool] = {"inner_raised": False}
 
         async def guarded() -> Any:
