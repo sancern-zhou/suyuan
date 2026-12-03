@@ -7,7 +7,11 @@ from fastapi import HTTPException
 from app.auth.identity_matching import visible_owner_ids
 from app.auth.models import CurrentUser
 
-from .schemas import ConversationCatalogRecord, ConversationSource
+from .schemas import (
+    ConversationCatalogRecord,
+    ConversationClientChannel,
+    ConversationSource,
+)
 
 # 项目级定时任务的执行会话统一登记在 system 名下（见 projects/*/scheduled_tasks/*.json），
 # 属于任务调度中心的共享资产：全部登录用户可查看并继续对话，但管理（删除）仅限 owner/管理员。
@@ -28,6 +32,7 @@ class ConversationCatalogService:
         mode: str | None,
         title: str | None,
         read_only_on_web: bool = False,
+        client_channel: ConversationClientChannel = ConversationClientChannel.WEB,
     ) -> ConversationCatalogRecord:
         return await self.register_identity(
             session_id=session_id,
@@ -38,6 +43,7 @@ class ConversationCatalogService:
             mode=mode,
             title=title,
             read_only_on_web=read_only_on_web,
+            client_channel=client_channel,
         )
 
     async def register_identity(
@@ -51,6 +57,7 @@ class ConversationCatalogService:
         mode: str | None,
         title: str | None,
         read_only_on_web: bool = False,
+        client_channel: ConversationClientChannel = ConversationClientChannel.WEB,
     ) -> ConversationCatalogRecord:
         existing = await self.repository.get(session_id)
         if existing:
@@ -75,6 +82,7 @@ class ConversationCatalogService:
                 owner_username=owner_username,
                 owner_display_name=owner_display_name,
                 source=source,
+                client_channel=client_channel,
                 mode=mode,
                 title=title,
                 read_only_on_web=read_only_on_web,

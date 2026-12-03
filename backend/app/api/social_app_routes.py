@@ -29,7 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.identity_matching import owner_matches, primary_owner_id
 from app.conversations.dependencies import get_conversation_catalog
-from app.conversations.schemas import ConversationSource
+from app.conversations.schemas import ConversationClientChannel, ConversationSource
 from app.db.database import get_db
 from app.knowledge_base.models import UploadedFile
 from app.agent.resources.resource_service import SessionResourceService
@@ -1172,6 +1172,7 @@ async def _register_app_session(
         owner_username=identity.account_id,
         owner_display_name=identity.display_name,
         source=ConversationSource.WEB,
+        client_channel=ConversationClientChannel.APP,
         mode=mode,
         title=None,
         read_only_on_web=False,

@@ -7,7 +7,7 @@ import pytest
 from fastapi import HTTPException
 
 from app.api import social_app_routes as routes
-from app.conversations.schemas import ConversationSource
+from app.conversations.schemas import ConversationClientChannel, ConversationSource
 from app.conversations.service import ConversationCatalogService
 from app.social.app_identity import AppIdentity
 
@@ -28,6 +28,7 @@ async def test_app_creates_owned_database_draft_and_web_can_continue(app_transcr
     row = records[result["session_id"]]
     assert row.owner_user_id == "42"
     assert row.source == ConversationSource.WEB
+    assert row.client_channel == ConversationClientChannel.APP
     assert not row.read_only_on_web
     assert await catalog.require_write(row.session_id, identity.as_current_user()) == row
     assert await app_transcript_db.load_session(row.session_id) is not None
@@ -43,6 +44,7 @@ async def test_new_upload_session_is_also_owned_database_draft(app_transcript_db
     sid = await routes._ensure_session(None, identity, None, "assistant")
     assert (await app_transcript_db.load_session(sid)).metadata["mode"] == "assistant"
     assert catalog.register_identity.call_args.kwargs["owner_user_id"] == "42"
+    assert catalog.register_identity.call_args.kwargs["client_channel"] == ConversationClientChannel.APP
 
 
 @pytest.mark.asyncio

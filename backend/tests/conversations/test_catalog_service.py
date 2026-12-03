@@ -2,7 +2,11 @@ import pytest
 from fastapi import HTTPException
 
 from app.auth.models import CurrentUser
-from app.conversations.schemas import ConversationCatalogRecord, ConversationSource
+from app.conversations.schemas import (
+    ConversationCatalogRecord,
+    ConversationClientChannel,
+    ConversationSource,
+)
 from app.conversations.service import ConversationCatalogService
 
 
@@ -299,3 +303,57 @@ async def test_delete_removes_unified_session_resources_when_configured():
     )
     assert await service.delete("s1") is True
     assert deleted_resources == ["s1"]
+
+
+@pytest.mark.asyncio
+async def test_register_defaults_to_web_client_channel():
+    repository = FakeRepository()
+    service = ConversationCatalogService(repository)
+    user = CurrentUser(id="u1", username="u1", display_name="U1")
+
+    record = await service.register(
+        session_id="s1",
+        user=user,
+        source=ConversationSource.WEB,
+        mode="assistant",
+        title="hello",
+    )
+
+    assert record.client_channel == ConversationClientChannel.WEB
+
+
+@pytest.mark.asyncio
+async def test_register_persists_explicit_app_client_channel():
+    repository = FakeRepository()
+    service = ConversationCatalogService(repository)
+    user = CurrentUser(id="u1", username="u1", display_name="U1")
+
+    record = await service.register(
+        session_id="s1",
+        user=user,
+        source=ConversationSource.WEB,
+        mode="assistant",
+        title="hello",
+        client_channel=ConversationClientChannel.APP,
+    )
+
+    assert record.client_channel == ConversationClientChannel.APP
+    assert (await repository.get("s1")).client_channel == ConversationClientChannel.APP
+
+
+@pytest.mark.asyncio
+async def test_register_keeps_existing_client_channel_when_session_is_reused():
+    repository = FakeRepository([row()])
+    service = ConversationCatalogService(repository)
+    user = CurrentUser(id="u1", username="u1", display_name="U1")
+
+    record = await service.register(
+        session_id="s1",
+        user=user,
+        source=ConversationSource.WEB,
+        mode="assistant",
+        title="renamed",
+        client_channel=ConversationClientChannel.APP,
+    )
+
+    assert record.client_channel == ConversationClientChannel.WEB
