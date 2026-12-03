@@ -15,6 +15,7 @@
 | 个人事工具：`manage_assistant_memory`、`manage_assistant_schedule`、`send_notification`、`manage_assistant_tasks`、`manage_assistant_coaching` | `ASSISTANT_TOOL_NAMES`（项目覆盖也恢复不了） |
 | 个人事提示词：`ASSISTANT_TASK_CONTRACT`、`ASSISTANT_COACHING_CONTRACT` 两个契约模块 | 已删除；`build_assistant_prompt` 不再接收记忆/档案/人设参数 |
 | 个人事接口：`/api/assistant/tasks`、`/suggestions` 及其动作 | `assistant_routes.py`（会话同步、通知、追问直通保留） |
+| 平台定时任务（创建/管理/查结果）**不在移除范围** | 属于业务能力而非个人事管理：`create_scheduled_task`、`manage_scheduled_tasks`、`query_scheduled_task_results` 进助手工具集 |
 | 个人事实召回：助手不再注入 MEMORY.md / 个人事实索引 | `react_agent.py`（用户隔离会话存储保留） |
 | 前端：事项与建议面板、入口、`AssistantPanel.vue` | `ChatArea`、`MainLayout`、`AssistantFloatingPanel` |
 
@@ -378,7 +379,7 @@ ZCode 的 `@插件` 是 capability hint：用户消息里持久化 `[@Name](plug
 
 ## 13. 初始划分
 
-助手基础集（2026-12-03 定位调整后）：`list_session_resources`、`publish_session_file`、`read_session_resource`、`read_file`、`edit_file`、`list_skills`、`view_skill`、`call_sub_agent`、`run_agent_workflow`、`web_search`、`web_fetch`、`manage_assistant_runs`、`session_search`、`ask_user_question`、`spawn`、`wait_task`、`query_runtime_anomalies`。助手定位为面向环境监测分析和运维管理的智能体：`manage_assistant_memory`、`manage_assistant_schedule`、`send_notification`、`manage_assistant_tasks`、`manage_assistant_coaching` 五个个人事工具已移出（提示词、上下文层、事项/建议接口、前端入口同步移除）。
+助手基础集（2026-12-03 定位调整后）：`list_session_resources`、`publish_session_file`、`read_session_resource`、`read_file`、`edit_file`、`list_skills`、`view_skill`、`call_sub_agent`、`run_agent_workflow`、`web_search`、`web_fetch`、`manage_assistant_runs`、`session_search`、`ask_user_question`、`create_scheduled_task`、`manage_scheduled_tasks`、`query_scheduled_task_results`、`spawn`、`wait_task`、`query_runtime_anomalies`。助手定位为面向环境监测分析和运维管理的智能体：`manage_assistant_memory`、`manage_assistant_schedule`、`send_notification`、`manage_assistant_tasks`、`manage_assistant_coaching` 五个个人事工具已移出（提示词、上下文层、事项/建议接口、前端入口同步移除）。
 
 | 插件 | risk | resident | deferred | requires | 开放给助手 |
 | --- | --- | --- | --- | --- | --- |

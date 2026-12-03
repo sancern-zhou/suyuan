@@ -397,6 +397,11 @@ ASSISTANT_TOOL_NAMES = [
     "manage_assistant_runs",
     "session_search",
     "ask_user_question",
+    # 定时任务：创建、列表/详情/改/启停/删/立即执行/历史、结构化执行结论。
+    # 归属由服务端会话目录解析（session_identity），不接受模型传入的用户身份。
+    "create_scheduled_task",
+    "manage_scheduled_tasks",
+    "query_scheduled_task_results",
     # 长任务后台派发（不阻塞对话）与进度查询；spawn 的 Web 路径按服务端
     # 认证身份归属任务，wait_task 同键校验。
     "spawn",

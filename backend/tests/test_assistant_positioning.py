@@ -42,6 +42,10 @@ PROFESSIONAL_TOOLS = {
     "web_search",
     "web_fetch",
     "ask_user_question",
+    # 定时任务管理：平台级能力，与个人事管理（提醒/事项跟进）无关。
+    "create_scheduled_task",
+    "manage_scheduled_tasks",
+    "query_scheduled_task_results",
 }
 
 
@@ -89,9 +93,11 @@ def test_assistant_prompt_carries_no_persona_or_personal_management():
         "个人档案",
         "事项",
         "使用教练",
-        "提醒",
         "MEMORY.md",
         "USER.md",
+        # 个人提醒工具名；"到点提醒"作为定时任务的一种用法是合法的，不在此列
+        "manage_assistant_schedule",
+        "send_notification",
     ):
         assert marker not in prompt, marker
 
