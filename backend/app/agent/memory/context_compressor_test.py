@@ -9,7 +9,7 @@ from app.agent.tool_adapter import _standardize_tool_result
 
 
 class FakeLLMClient:
-    def __init__(self, response: str = "Goal\n- Continue the original task."):
+    def __init__(self, response: str = "<memory>Goal\n- Continue the original task.</memory>"):
         self.response = response
         self.calls = []
 
@@ -102,7 +102,7 @@ def _long_history():
 
 @pytest.mark.asyncio
 async def test_force_compaction_creates_plain_text_memory_and_keeps_recent_tool_pair():
-    client = FakeLLMClient("Goal\n- Find matching tenders.\n\nEvidence and results\n- data:1 was used.")
+    client = FakeLLMClient("<memory>Goal\n- Find matching tenders.\n\nEvidence and results\n- data:1 was used.</memory>")
     compressor = ContextCompressor(client)
 
     compacted = await compressor.compress(
@@ -139,7 +139,7 @@ async def test_force_compaction_creates_plain_text_memory_and_keeps_recent_tool_
         for msg in compacted
     )
     assert client.calls
-    assert "Return plain text only" in client.calls[0]["messages"][0]["content"]
+    assert "Return only the <memory> block" in client.calls[0]["messages"][0]["content"]
 
 
 @pytest.mark.asyncio
@@ -203,7 +203,7 @@ def test_extract_user_anchor_normalizes_existing_anchor_prefix():
 
 @pytest.mark.asyncio
 async def test_recompaction_outputs_single_canonical_anchor():
-    client = FakeLLMClient("Goal\n- Continue the original task.")
+    client = FakeLLMClient("<memory>Goal\n- Continue the original task.</memory>")
     compressor = ContextCompressor(client)
     messages = [
         {
@@ -832,3 +832,68 @@ def test_content_to_text_preserves_workflow_findings_and_full_results_pointer():
     plain_large = json.dumps({"rows": [{"value": "x" * 4000}]}, ensure_ascii=False)
     rendered_plain = compressor._content_to_text(plain_large, max_chars=3000)
     assert rendered_plain.endswith("...[truncated]")
+
+
+def test_extract_user_anchor_prefers_existing_anchor_over_llm_format_compact_memory():
+    compressor = ContextCompressor(FakeLLMClient())
+    compact_memory = ContextCompressor.COMPACT_MEMORY_PREFIX + "Goal\n- Previous summary."
+    anchor = f"{ContextCompressor.ANCHOR_PREFIX}结合许昌学院站点数据谋划项目"
+
+    extracted = compressor._extract_user_anchor([
+        {"role": "user", "content": compact_memory},
+        {"role": "user", "content": anchor},
+        {"role": "user", "content": "后续补充要求"},
+    ])
+
+    assert extracted == [{"type": "user", "role": "user", "content": anchor}]
+
+
+def test_extract_user_anchor_skips_llm_format_compact_memory_without_type():
+    compressor = ContextCompressor(FakeLLMClient())
+    compact_memory = ContextCompressor.COMPACT_MEMORY_PREFIX + "Goal\n- Previous summary."
+
+    extracted = compressor._extract_user_anchor([
+        {"role": "user", "content": compact_memory},
+        {"role": "user", "content": "结合许昌学院站点数据谋划项目"},
+    ])
+
+    assert extracted == [{
+        "type": "user",
+        "role": "user",
+        "content": f"{ContextCompressor.ANCHOR_PREFIX}结合许昌学院站点数据谋划项目",
+    }]
+
+
+@pytest.mark.asyncio
+async def test_compaction_accepts_only_memory_envelope():
+    client = FakeLLMClient("We need answer. **目标**\n- leaked preamble")
+    compressor = ContextCompressor(client)
+
+    with pytest.raises(ValueError, match="missing <memory> block"):
+        await compressor._harness_compact(
+            messages_to_compress=_long_history(),
+            protected_messages=[],
+            anchor_messages=[{"type": "user", "role": "user", "content": "original-task"}],
+            original_count=1,
+        )
+
+
+@pytest.mark.asyncio
+async def test_compaction_extracts_memory_envelope_and_discards_outside_text():
+    client = FakeLLMClient(
+        "We need answer.\n<memory>**Goal**\n- Keep the original task.</memory>\ntrailing reasoning"
+    )
+    compressor = ContextCompressor(client)
+
+    result = await compressor._harness_compact(
+        messages_to_compress=_long_history(),
+        protected_messages=[],
+        anchor_messages=[{"type": "user", "role": "user", "content": "original-task"}],
+        original_count=1,
+    )
+
+    compact_memory = result[0]
+    assert compact_memory["type"] == "compact_memory"
+    assert "**Goal**" in compact_memory["content"]
+    assert "We need answer" not in compact_memory["content"]
+    assert "trailing reasoning" not in compact_memory["content"]

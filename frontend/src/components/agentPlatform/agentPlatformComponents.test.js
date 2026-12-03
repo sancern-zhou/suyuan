@@ -280,18 +280,23 @@ test('scene headings are primary sections without a nested container surface', a
   assert.doesNotMatch(source, /\.scene-section \{[^}]*padding/)
 })
 
-test('scene catalog honors the project scene whitelist', async () => {
+test('scene catalog follows the project scene order, not the shared catalog order', async () => {
   const source = await readComponent('AgentPlatform.vue')
 
   assert.match(source, /projectConfig\.agentScenes/)
-  assert.match(source, /AGENT_SCENES\.filter\(scene => sceneIds\.includes\(scene\.id\)\)/)
+  // 项目声明顺序即展示顺序：按 sceneIds 逐个取场景；filter 只能做白名单、会丢项目排序。
+  assert.match(source, /sceneIds\.map\(id => AGENT_SCENES\.find\(scene => scene\.id === id\)\)\.filter\(Boolean\)/)
+  assert.doesNotMatch(source, /AGENT_SCENES\.filter\(scene => sceneIds\.includes/)
 })
 
 test('scene catalog applies project scene card overrides on top of the shared scenes', async () => {
   const source = await readComponent('AgentPlatform.vue')
 
   assert.match(source, /projectConfig\.agentSceneOverrides\?\.\[scene\.id\]/)
-  assert.match(source, /override\?\.modeIds\?\.length \? \{ \.\.\.scene, modeIds: override\.modeIds \} : scene/)
+  // 场景名/简介/模式清单均可按项目覆盖，未覆盖字段回落共享场景目录。
+  assert.match(source, /override\.name \? \{ name: override\.name \} : \{\}/)
+  assert.match(source, /override\.description \? \{ description: override\.description \} : \{\}/)
+  assert.match(source, /override\.modeIds\?\.length \? \{ modeIds: override\.modeIds \} : \{\}/)
 })
 
 test('empty chat resolves complete welcome copy from the selected agent catalog entry', async () => {

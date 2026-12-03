@@ -1,5 +1,9 @@
 <template>
   <div class="input-area">
+    <AssistantEntrySwitch
+      v-if="composerAgentMode === 'assistant'"
+      :disabled="disabled || isAnalyzing"
+    />
     <div class="input-container" :class="{ 'has-quick-prompts': quickPrompts.length }">
       <div v-if="quickPrompts.length" class="smart-event-quick-prompts" aria-label="常用问题">
         <button
@@ -307,7 +311,7 @@
                 ref="fileInputRef"
                 type="file"
                 @change="handleFileSelect"
-                accept="image/*,.pdf,.txt,.md,.html,.htm,.json,.csv,.docx,.xlsx,.pptx"
+                accept="image/*,.pdf,.txt,.md,.html,.htm,.json,.csv,.docx,.xlsx,.pptx,.doc,.xls,.ppt,.zip"
               />
               <span class="upload-icon" aria-hidden="true">
                 <svg viewBox="0 0 24 24">
@@ -361,6 +365,7 @@ import { useReactStore } from '@/stores/reactStore'
 import { AGENT_MODE_IDS } from '@/config/agentModes.js'
 import { projectConfig } from '@/config/projectConfig.js'
 import KnowledgeBaseSelector from '@/components/knowledge/KnowledgeBaseSelector.vue'
+import AssistantEntrySwitch from '@/components/AssistantEntrySwitch.vue'
 import AuthenticatedImage from '@/components/AuthenticatedImage.vue'
 import { uploadChatFile, validateFile, createImagePreview, getFileUrl } from '@/services/uploadApi'
 import { transcribeVoice } from '@/services/voiceApi.js'

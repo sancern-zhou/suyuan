@@ -75,7 +75,6 @@
         @toggle-viz-panel="handleToggleVizPanel"
         @open-trajectory="handleTabChange('trajectory')"
         @open-memory="memoryDialogOpen = true"
-        @open-assistant="assistantPanelOpen = true"
         @new-web-conversation="$emit('new-web-conversation')"
         @resolve-interaction="$emit('resolve-interaction', $event)"
         @close-interaction="$emit('close-interaction')"
@@ -187,6 +186,11 @@
             @close="$emit('close-management-panel')"
           />
 
+          <PluginManagementPanel
+            v-else-if="managementPanel === 'plugin-management'"
+            @close="$emit('close-management-panel')"
+          />
+
           <QuickPromptsPanel
             v-else-if="managementPanel === 'quick-prompts-management'"
             @close="$emit('close-management-panel')"
@@ -200,13 +204,6 @@
           </ChatArea>
         </div>
 
-        <AssistantPanel
-          v-if="assistantPanelOpen && agentMode === 'assistant'"
-          :is-analyzing="isAnalyzing"
-          :read-only="conversationReadOnly"
-          @close="assistantPanelOpen = false"
-          @continue="$emit('assistant-continue', $event)"
-        />
         <!-- 模式记忆查看/编辑对话框 -->
         <ModeMemoryDialog
           :visible="memoryDialogOpen && agentMode !== 'assistant'"
@@ -297,7 +294,6 @@ import ChatArea from './ChatArea.vue'
 import RightPanelContainer from './RightPanelContainer.vue'
 import WidthResizer from './WidthResizer.vue'
 import ModeMemoryDialog from './dialogs/ModeMemoryDialog.vue'
-import AssistantPanel from './AssistantPanel.vue'
 import KnowledgeBasePanel from '@/components/management/KnowledgeBasePanel.vue'
 import FetchersPanel from '@/components/management/FetchersPanel.vue'
 import ScheduledTasksPanel from '@/components/management/ScheduledTasksPanel.vue'
@@ -309,6 +305,7 @@ import SharedConversationsPanel from '@/components/management/SharedConversation
 import PlatformGuidePanel from '@/components/management/PlatformGuidePanel.vue'
 import ToolsManagementPanel from '@/components/management/ToolsManagementPanel.vue'
 import SkillsManagementPanel from '@/components/management/SkillsManagementPanel.vue'
+import PluginManagementPanel from '@/components/management/PluginManagementPanel.vue'
 import QuickPromptsPanel from '@/components/management/QuickPromptsPanel.vue'
 import FileManagerPanel from '@/components/FileManagerPanel.vue'
 import { useAuthStore } from '@/auth/authStore.js'
@@ -321,7 +318,6 @@ const TaskSchedulerCenter = projectConfig.project === 'jiangsu-ops'
 
 const auth = useAuthStore()
 const isAdmin = computed(() => isAdminUser(auth.user))
-const assistantPanelOpen = ref(false)
 
 // 共享对话报告停靠面板：与聊天右侧面板同款交互（拖拽调宽/展开收起/新窗口）
 const sharedReportView = ref(null)
@@ -592,7 +588,6 @@ const emit = defineEmits([
   'stop-drag',
   'reset-width',
   'tab-change',
-  'assistant-continue',
   'board-xml-change',
   'board-selection-change',
   'board-snapshot-confirm',
@@ -644,7 +639,7 @@ const memoryDialogOpen = ref(false)
 watch(() => props.managementPanel, (panel) => {
   if (panel !== 'shared-conversations') sharedReportView.value = null
 })
-watch(() => props.agentMode, () => { assistantPanelOpen.value = false; memoryDialogOpen.value = false })
+watch(() => props.agentMode, () => { memoryDialogOpen.value = false })
 
 // 右侧面板展开状态（用于ChatArea的展开/隐藏按钮）
 const rightPanelExpanded = computed(() => rightPanelShown.value)

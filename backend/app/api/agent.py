@@ -5,6 +5,7 @@ ReAct Agent 的 REST API 路由
 """
 
 from fastapi import APIRouter, HTTPException, Body, Depends, Query, Request
+from redis.exceptions import RedisError
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
 from typing import Optional, List, Dict, Any, Literal
 from datetime import datetime, timezone
@@ -23,6 +24,11 @@ from app.agent.active_contexts import (
     effective_active_context_items,
     resolve_active_contexts,
 )
+from app.agent.plugins.runtime import (
+    build_publish_grant,
+    normalize_publish_descriptor,
+)
+from app.agent.plugins.publish_approval import PublishApprovalStore
 from app.agent.runtime.detached_stream import RunEventStream
 from app.agent.session import Session, get_session_manager
 from app.agent.session.workspace_routing import (
@@ -61,6 +67,14 @@ from app.api.tool_routes import router as tool_router
 logger = structlog.get_logger()
 
 router = APIRouter(prefix="/api/agent", tags=["agent"])
+
+
+def _publish_approval_store(raw_request: Request, user: CurrentUser, session_id: str, interaction_id: str):
+    return PublishApprovalStore(
+        getattr(raw_request.app.state, "auth_redis", None),
+        project_id=settings.project_id, user_id=user.id,
+        session_id=session_id, interaction_id=interaction_id,
+    )
 
 
 def _safe_preview(value: Any, max_chars: int = 100) -> str:
@@ -541,6 +555,12 @@ class AgentAnalyzeRequest(BaseModel):
         validation_alias=AliasChoices("map_context", "mapContext"),
         description="问数模式地图交互上下文，仅 mode=query 时传入，例如 {current_program, events}"
     )
+    publish_interaction_id: Optional[str] = Field(
+        None, pattern=r"^interaction_[0-9a-f]{32}$", description="Web 助手已批准的发布确认 ID",
+    )
+    entry_id: Optional[str] = Field(
+        None, pattern=r"^[a-z][a-z0-9_]{0,47}$", description="Web 助手入口预设（能力组合），仅 mode=assistant 时消费",
+    )
     page_context: Optional[AssistantPageContext] = Field(
         None,
         description="Web 助手浮窗当前页面导航事实，仅 mode=assistant 时消费",
@@ -689,6 +709,51 @@ def select_agent_instance(request):
     if request.assistant_mode == "data-visualization-expert":
         return data_viz_agent_instance
     return multi_expert_agent_instance
+
+
+# 定时任务 custom 会话续聊用的固定工具集 Agent，按工具集元组缓存。
+_custom_continuation_agents: dict[tuple, Any] = {}
+
+
+def resolve_custom_session_tool_names(session_metadata: dict) -> Optional[List[str]]:
+    """Resolve the fixed custom tool set for continuing a scheduled custom session.
+
+    Newer sessions persist the full set as ``scheduled_task_custom_tools``;
+    older ones fall back to the current task definition.
+    """
+    persisted = session_metadata.get("scheduled_task_custom_tools")
+    if (
+        isinstance(persisted, list)
+        and persisted
+        and all(isinstance(name, str) and name for name in persisted)
+    ):
+        return list(dict.fromkeys(persisted))
+    task_id = session_metadata.get("scheduled_task_id")
+    if not task_id:
+        return None
+    from app.scheduled_tasks.storage import TaskStorage
+
+    task = TaskStorage().get(str(task_id))
+    if task is None or task.execution_mode != "custom":
+        return None
+    return list(dict.fromkeys(task.tool_names or []))
+
+
+def get_custom_continuation_agent(tool_names: List[str]):
+    """Build (or reuse) a fixed-toolset agent matching the executor's custom runs."""
+    key = tuple(tool_names)
+    agent = _custom_continuation_agents.get(key)
+    if agent is None:
+        from app.scheduled_tasks.executor.task_executor import (
+            build_runtime_custom_tool_registry,
+        )
+
+        agent = create_react_agent(
+            tool_registry=build_runtime_custom_tool_registry(tool_names),
+            enable_memory=False,
+        )
+        _custom_continuation_agents[key] = agent
+    return agent
 
 logger.info(
     "agent_instances_created",
@@ -886,12 +951,34 @@ async def analyze_stream(
                 "client_channel": "app" if getattr(user, "auth_source", "") == "app" else "web"
             },
         }
+        web_assistant = request.mode == "assistant" and getattr(user, "auth_source", "") != "app"
         if request.mode == "assistant":
             from app.social.assistant_identity import assistant_account_context
             from app.social.web_assistant import web_assistant_context
 
             analyze_kwargs.update(web_assistant_context(user))
             analyze_kwargs["runtime_metadata"]["authenticated_account"] = assistant_account_context(user)
+            if web_assistant:
+                analyze_kwargs["runtime_metadata"]["web_assistant_interactive"] = True
+                # 知识库等资源的归属校验用服务端认证账号 ID，不用客户端 user_id，
+                # 也不用助手记忆派生的哈希身份。仅写入运行时元数据，不进模型上下文。
+                analyze_kwargs["runtime_metadata"]["authenticated_user_id"] = user.id
+                entry_id = request.entry_id or (
+                    analyze_kwargs["assistant_user_preferences"] or {}
+                ).get("assistant_entry")
+                if entry_id and entry_id != "general":
+                    from app.agent.plugins.loader import assistant_entries
+                    from app.project_config.loader import load_project_context
+
+                    declared = assistant_entries(
+                        load_project_context(settings.project_id).manifest.backend.plugins
+                    )
+                    if entry_id not in {entry.id for entry in declared}:
+                        raise HTTPException(
+                            status_code=400,
+                            detail={"error": "unknown_assistant_entry", "message": f"当前项目未声明入口：{entry_id}"},
+                        )
+                    analyze_kwargs["runtime_metadata"]["assistant_entry"] = entry_id
             if request.page_context is not None:
                 analyze_kwargs["runtime_metadata"]["page_context"] = request.page_context.model_dump(
                     exclude_none=True
@@ -971,6 +1058,60 @@ async def analyze_stream(
                 }
                 analyze_kwargs["extra_tool_names"] = list(dict.fromkeys(persisted_tools))
 
+        # A native custom session (scheduled task with a fixed tool registry)
+        # keeps its own runtime on every continuation: mode and tools belong to
+        # the session, not to whichever chat view the user opened it from.
+        # board/ppt keep the override because workspace promotion legitimately
+        # moves a session into those runtimes.
+        effective_manual_mode = request.mode or "expert"
+        custom_realigned = (
+            preloaded_session is not None
+            and isinstance(preloaded_session.metadata, dict)
+            and preloaded_session.metadata.get("mode") == "custom"
+            and request.mode not in {"board", "ppt"}
+        )
+        if custom_realigned:
+            persisted_context = preloaded_session.metadata.get("scheduled_task_context")
+            if not (
+                isinstance(persisted_context, dict)
+                and persisted_context.get("task_id")
+                and persisted_context.get("execution_id")
+            ):
+                raise HTTPException(status_code=409, detail="scheduled_context_incomplete")
+            custom_tool_names = resolve_custom_session_tool_names(preloaded_session.metadata)
+            if not custom_tool_names:
+                raise HTTPException(status_code=409, detail="scheduled_custom_tools_unresolved")
+            missing_tools = sorted(set(custom_tool_names) - set(global_tool_registry.list_tools()))
+            if missing_tools:
+                raise HTTPException(
+                    status_code=409,
+                    detail={"code": "scheduled_context_tools_unavailable", "tools": missing_tools},
+                )
+            agent = get_custom_continuation_agent(custom_tool_names)
+            effective_manual_mode = "custom"
+            analyze_kwargs["manual_mode"] = "custom"
+            analyze_kwargs["session_storage_mode"] = "custom"
+            analyze_kwargs["runtime_metadata"] = {
+                **(analyze_kwargs.get("runtime_metadata") or {}),
+                "scheduled_task": persisted_context,
+            }
+            # assistant 视图发来的上下文（个人记忆/灵魂档案等）只对 assistant
+            # 运行时生效，续聊 custom 会话时不得带入。
+            for assistant_key in [key for key in analyze_kwargs if key.startswith("assistant_")]:
+                analyze_kwargs.pop(assistant_key)
+            analyze_kwargs["extra_tool_names"] = list(dict.fromkeys([
+                *(analyze_kwargs.get("extra_tool_names") or []),
+                *custom_tool_names,
+            ]))
+            logger.info(
+                "agent_analyze_custom_session_continued",
+                session_id=actual_session_id,
+                requested_mode=request.mode,
+                tools=custom_tool_names,
+            )
+        elif request.mode == "custom":
+            raise HTTPException(status_code=400, detail="custom_mode_requires_custom_session")
+
         requested_active_contexts = (
             [item.model_dump(exclude_none=True) for item in request.active_contexts]
             if request.active_contexts is not None
@@ -982,16 +1123,20 @@ async def analyze_stream(
             request.skill_ids,
         )
 
-        # Skill dependencies are loaded only for this run. They remain absent
-        # from the assistant's default tool schema and are validated against
-        # the globally registered tools before being appended as extras.
+        # Web assistant skills use capabilities already available to the user.
+        # Preserve the existing on-demand tool behavior in other modes.
         requested_skill_items = [
             item for item in effective_active_contexts if item["type"] == "skill"
         ]
         on_demand_tool_names: list[str] = []
+        available_skill_tools = None
 
         try:
-            if requested_skill_items:
+            if requested_skill_items and web_assistant and not analyze_kwargs["runtime_metadata"].get("scheduled_task"):
+                from app.api.skills_routes import _effective_tools
+
+                available_skill_tools = await _effective_tools("assistant", user)
+            elif requested_skill_items:
                 skill_probe = load_skill_selection(requested_skill_items[0]["id"])
                 registered_tool_names = set(global_tool_registry.list_tools())
                 on_demand_tool_names = [
@@ -1014,9 +1159,15 @@ async def analyze_stream(
             )
             resolved_active_contexts = resolve_active_contexts(
                 effective_active_contexts,
-                mode=request.mode or "expert",
+                # custom 不是共享模式白名单里的键；custom 工具集已通过
+                # extra_tool_names 并入，这里用 expert 作为白名单基线。
+                mode="expert" if effective_manual_mode == "custom" else (effective_manual_mode or "expert"),
                 resources=available_resources,
-                extra_tool_names=on_demand_tool_names,
+                extra_tool_names=list(dict.fromkeys([
+                    *(analyze_kwargs.get("extra_tool_names") or []),
+                    *on_demand_tool_names,
+                ])),
+                available_tools=available_skill_tools,
             )
         except FileNotFoundError as exc:
             raise HTTPException(status_code=422, detail="selected_skill_not_found") from exc
@@ -1168,6 +1319,11 @@ async def analyze_stream(
                 if request.mode == "query" and request.map_context:
                     session.metadata = merge_map_scene_metadata(session.metadata, request.map_context)
                 session.metadata = dict(session.metadata or {})
+                if web_assistant and request.publish_interaction_id:
+                    approval = _publish_approval_store(
+                        raw_request, user, actual_session_id, request.publish_interaction_id,
+                    )
+                    analyze_kwargs["plugin_publish_grant"] = {"consume": approval.consume}
                 session.metadata[ACTIVE_CONTEXTS_KEY] = active_contexts_payload
 
                 # 只保存/刷新会话元数据，不在首个 SSE 事件前同步历史消息。
@@ -1245,16 +1401,29 @@ async def analyze_stream(
                         if event_type == "interaction_required":
                             interaction_data = event.get("data") or {}
                             if interaction_data.get("kind") == "structured_question":
+                                publish_descriptor = normalize_publish_descriptor(interaction_data)
                                 interaction = {
                                     "interaction_id": f"interaction_{uuid.uuid4().hex}",
                                     "kind": "structured_question",
                                     "title": interaction_data.get("title") or "需要你的选择",
                                     "questions": interaction_data["questions"],
-                                    "mode": request.mode,
+                                    "mode": effective_manual_mode,
                                     # 持久化对象必须带 session_id：sync/restore 恢复
                                     # 后前端提交回复依赖该字段（否则被静默拦截）。
                                     "session_id": actual_session_id,
                                 }
+                                if publish_descriptor is not None:
+                                    if not web_assistant:
+                                        raise RuntimeError("publish_confirmation_entry_unsupported")
+                                    approval = _publish_approval_store(
+                                        raw_request, user, actual_session_id, interaction["interaction_id"],
+                                    )
+                                    if not await approval.register(
+                                        publish_descriptor["plugin"], publish_descriptor["tool"],
+                                        publish_descriptor["args_digest"],
+                                    ):
+                                        raise RuntimeError("publish_confirmation_registration_failed")
+                                    interaction["plugin_publish"] = publish_descriptor
                                 session.metadata["pending_interaction"] = interaction
                                 if not await session_manager.save_session_metadata(session):
                                     raise RuntimeError("interaction_request_save_failed")
@@ -1807,6 +1976,7 @@ async def resolve_agent_interaction(
     request: AgentInteractionResolution,
     user: CurrentUser = Depends(require_current_user),
     catalog: ConversationCatalogService = Depends(get_conversation_catalog),
+    raw_request: Request = None,
 ):
     """Resolve a pending user interaction such as workspace approval."""
     await catalog.require_write(session_id, user)
@@ -1816,6 +1986,17 @@ async def resolve_agent_interaction(
         raise HTTPException(status_code=404, detail="session_not_found")
 
     pending = session.metadata.get("pending_interaction") if isinstance(session.metadata, dict) else None
+    if isinstance(pending, dict) and pending.get("interaction_id") == interaction_id and "plugin_publish" in pending:
+        if raw_request is None or user.auth_source == "app":
+            raise HTTPException(409, "publish_confirmation_unavailable")
+        try:
+            async with session_advisory_lock(session_id, wait_timeout=2):
+                return await _resolve_web_publish_interaction(
+                    raw_request, user, session_manager, session_id, interaction_id, request,
+                )
+        except SessionRunConflict as exc:
+            raise HTTPException(409, "session_run_in_progress") from exc
+
     # App transport acknowledgements remain idempotent even when answered on Web.
     if request.decision in {"answer", "reject"}:
         from app.api.social_app_routes import get_app_run_store
@@ -1883,6 +2064,58 @@ async def resolve_agent_interaction(
             if request.decision == "approve" and isinstance(pending, dict)
             else None
         ),
+    }
+
+
+async def _resolve_web_publish_interaction(
+    raw_request: Request, user: CurrentUser, session_manager, session_id: str,
+    interaction_id: str, request: AgentInteractionResolution,
+) -> dict:
+    session = await session_manager.load_session(session_id)
+    pending = (session.metadata or {}).get("pending_interaction") if session else None
+    if (
+        not isinstance(pending, dict) or pending.get("interaction_id") != interaction_id
+        or pending.get("kind") != "structured_question" or pending.get("mode") != "assistant"
+    ):
+        raise HTTPException(409, "publish_confirmation_already_resolved_or_expired")
+    descriptor = normalize_publish_descriptor(pending)
+    if descriptor is None:
+        raise HTTPException(409, "publish_confirmation_unavailable")
+    answers = None
+    if request.decision == "answer":
+        try:
+            answers = validate_answers(pending["questions"], request.answers or [])
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(422, str(exc)) from exc
+    elif request.decision != "reject":
+        raise HTTPException(422, "invalid_question_decision")
+
+    approved = build_publish_grant(pending, answers or []) is not None
+    approval = _publish_approval_store(raw_request, user, session_id, interaction_id)
+    try:
+        resolved = await approval.resolve(
+            descriptor["plugin"], descriptor["tool"], descriptor["args_digest"], approved=approved,
+        )
+    except RedisError as exc:
+        raise HTTPException(503, "publish_confirmation_store_unavailable") from exc
+    if not resolved:
+        raise HTTPException(409, "publish_confirmation_already_resolved_or_expired")
+
+    session.metadata.pop("pending_interaction", None)
+    session.metadata["last_interaction"] = {
+        "interaction_id": interaction_id, "decision": request.decision,
+        "response": request.response, "answers": answers,
+        "resolved_at": datetime.now(timezone.utc).isoformat(),
+    }
+    if not await session_manager.save_session_metadata(session):
+        raise HTTPException(500, "interaction_resolution_save_failed")
+    return {
+        "status": "resolved", "request_id": f"answer:{interaction_id}",
+        "interaction_id": interaction_id, "decision": request.decision,
+        "workspace_mode": session.metadata.get("workspace_mode"),
+        "resume_query": format_answers(pending["questions"], answers) if approved else None,
+        "mode": "assistant", "pending_request": None,
+        **({"publish_interaction_id": interaction_id} if approved else {}),
     }
 
 

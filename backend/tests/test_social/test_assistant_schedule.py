@@ -323,19 +323,25 @@ async def test_tool_uses_authenticated_worker_ipc_and_rejects_background_mutatio
     assert len(calls) == 1
 
 
-def test_only_one_assistant_scheduling_tool_is_exposed(monkeypatch):
+def test_assistant_keeps_platform_scheduling_but_not_personal_reminders(monkeypatch):
+    """个人提醒属于个人事管理已移除；平台定时任务（建/管/查结果）保留为助手能力。"""
     from app.agent.prompts.tool_registry import get_tools_by_mode
 
-    for project in ("default",):
-        monkeypatch.setattr(settings, "project_id", project)
-        tools = get_tools_by_mode("assistant")
-        assert "manage_assistant_schedule" in tools
-        assert {
-            "schedule_task",
-            "create_scheduled_task",
-            "manage_scheduled_tasks",
-            "manage_assistant_followups",
-        }.isdisjoint(tools)
+    monkeypatch.setattr(settings, "project_id", "default")
+    tools = set(get_tools_by_mode("assistant"))
+
+    # 个人事管理的提醒/跟进不再出现
+    assert {
+        "manage_assistant_schedule",
+        "manage_assistant_followups",
+        "schedule_task",
+    }.isdisjoint(tools)
+    # 平台定时任务保留
+    assert {
+        "create_scheduled_task",
+        "manage_scheduled_tasks",
+        "query_scheduled_task_results",
+    } <= tools
 
 
 @pytest.mark.asyncio

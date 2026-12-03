@@ -56,7 +56,7 @@ from app.utils.path_config import (
     resolve_agent_path,
     is_agent_sensitive_path,
 )
-from app.utils.font_utils import BROWSER_CHART_FONT_FAMILY, select_preferred_chinese_font_path, get_font_manager
+from app.utils.font_utils import select_preferred_chinese_font_path, get_font_manager
 from app.utils.visual_ids import new_visual_id
 from app.tools.visualization.create_business_chart.theme import REPORT_THEME, SERIES_COLORS, matplotlib_report_style
 
@@ -1884,13 +1884,13 @@ def artifact_path(filename: str) -> str:
         if data_refs:
             llm_resume["file_paths"] = [ref["file_path"] for ref in data_refs]
         if visual_refs and "tool_hint" not in llm_resume:
-            first_visual_path = visual_refs[0].get("tool_path")
-            if first_visual_path:
-                llm_resume["tool_hint"] = (
-                    f"Use read_file(path='{first_visual_path}', as_multimodal_attachment=true) "
-                    "to inspect this image. Do not place this server path in your reply; "
-                    "reference the published session resource instead."
-                )
+            # 不在提示中携带发布前的绝对路径（images/、charts/tmp*.json）：
+            # 图表检查与内嵌一律以发布后的 chart_references 规范路径与标记为准。
+            llm_resume["tool_hint"] = (
+                "图表已发布到统一会话资源目录；内嵌位置复制本结果中的 [[chart:…]] 标记"
+                "（见 chart_references），定稿前可按其 path 字段 read_file 检查成图。"
+                "回复中不得出现服务器路径或资源 ID。"
+            )
         if llm_resume:
             result["llm_resume"] = llm_resume
 
@@ -2161,63 +2161,19 @@ def artifact_path(filename: str) -> str:
         generator: str,
     ) -> List[Dict[str, Any]]:
         """Convert parsed ECharts options into frontend visuals."""
-        from app.utils.echarts_layout import normalize_echarts_layout
-        from app.utils.echarts_legend import ensure_echarts_legend
-        from app.utils.echarts_theme import apply_echarts_report_theme
+        from app.tools.visualization.echarts_visual import build_echarts_visuals
 
-        visuals: List[Dict[str, Any]] = []
-        for index, echarts_data in enumerate(echarts_options):
-            try:
-                echarts_data = apply_echarts_report_theme(echarts_data)
-                echarts_data = ensure_echarts_legend(echarts_data)
-                echarts_data = normalize_echarts_layout(echarts_data)
-                echarts_data["textStyle"] = {
-                    **(echarts_data.get("textStyle") or {}),
-                    "fontFamily": BROWSER_CHART_FONT_FAMILY,
-                }
-                chart_type = self._detect_echarts_chart_type(echarts_data)
-                display_title = self._detect_echarts_title(echarts_data, chart_type)
-                visuals.append({
-                    "id": new_visual_id("echarts", index),
-                    "type": chart_type,
-                    "title": display_title,
-                    "data": echarts_data,
-                    "meta": {
-                        "generator": generator,
-                        "schema_version": "echarts_standard"
-                    }
-                })
-                logger.info(
-                    "echarts_format_added",
-                    chart_type=chart_type,
-                    display_title=display_title,
-                    has_title_text="title" in echarts_data,
-                    data_format=list(echarts_data.keys()) if isinstance(echarts_data, dict) else type(echarts_data).__name__
-                )
-            except Exception as e:
-                logger.warning(
-                    "echarts_processing_failed",
-                    error=str(e),
-                    echarts_data=echarts_data
-                )
-        return visuals
+        return build_echarts_visuals(echarts_options, generator=generator)
 
     def _detect_echarts_chart_type(self, echarts_data: Dict[str, Any]) -> str:
-        series_list = echarts_data.get("series")
-        if isinstance(series_list, list) and len(series_list) > 0:
-            first_series = series_list[0]
-            if isinstance(first_series, dict):
-                series_type = first_series.get("type", "chart").lower()
-                if first_series.get("coordinateSystem") == "polar":
-                    return f"polar_{series_type}"
-                return series_type
-        return "chart"
+        from app.tools.visualization.echarts_visual import detect_echarts_chart_type
+
+        return detect_echarts_chart_type(echarts_data)
 
     def _detect_echarts_title(self, echarts_data: Dict[str, Any], chart_type: str) -> str:
-        echarts_title = echarts_data.get("title", {})
-        if isinstance(echarts_title, dict):
-            return echarts_title.get("text", f"{chart_type.upper()}图表")
-        return echarts_title or f"{chart_type.upper()}图表"
+        from app.tools.visualization.echarts_visual import detect_echarts_title
+
+        return detect_echarts_title(echarts_data, chart_type)
 
     def _inject_data_context(self, code: str, context, input_files=None) -> str:
         """
@@ -2633,10 +2589,22 @@ def _suyuan_configure_matplotlib_chinese_font(force_default=False):
         if not selected_name:
             return
         merged_fonts = [selected_name] + [f for f in current_fonts if f != selected_name]
-        _suyuan_plt.rcParams['font.family'] = 'sans-serif'
+        family_chain = [selected_name]
+        for _candidate in ('Microsoft YaHei', 'SimHei', 'SimSun', 'Noto Sans CJK SC', 'WenQuanYi Micro Hei', 'DejaVu Sans'):
+            if _candidate in family_chain:
+                continue
+            try:
+                _suyuan_font_manager.findfont(_suyuan_font_manager.FontProperties(family=[_candidate]), fallback_to_default=False)
+                family_chain.append(_candidate)
+            except Exception:
+                pass
+        # font.family 必须是具体字体族列表：matplotlib>=3.7 按字形逐个回退，
+        # 首选字体缺字形（−、³、μ、–）时落到后续字体；'sans-serif' 通用族无回退。
+        _suyuan_plt.rcParams['font.family'] = family_chain
         _suyuan_plt.rcParams['font.sans-serif'] = merged_fonts
         _suyuan_plt.rcParams['axes.unicode_minus'] = False
-        _SUYUAN_CHINESE_FONT_PROP = selected_prop
+        _SUYUAN_CHINESE_FONT_PROP = _suyuan_font_manager.FontProperties(
+            family=family_chain + [f for f in merged_fonts if f not in family_chain])
         _SUYUAN_LAST_CONFIGURED_FONT = selected_name
     except Exception:
         pass

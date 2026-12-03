@@ -10,7 +10,7 @@ from app.agent.workflow.target_mode_contract import target_mode_values
 from config.settings import settings
 
 
-@pytest.mark.parametrize("project", ["default", "xuchang"])
+@pytest.mark.parametrize("project", ["default", "guangdong"])
 def test_assistant_and_office_roles_cannot_be_expanded_by_project_tools(monkeypatch, project):
     from app.agent.prompts import tool_registry
 
@@ -25,14 +25,14 @@ def test_assistant_and_office_roles_cannot_be_expanded_by_project_tools(monkeypa
         "knowledge_qa_workflow",
         "knowledge_document_reader",
         "bash",
-        "spawn",
+        "manage_assistant_memory",
     }
     for mode in ("assistant", "office"):
         assert forbidden.isdisjoint(get_tools_by_mode(mode))
     assert "execute_python" not in get_tools_by_mode("assistant")
     assert {"read_file", "edit_file"}.issubset(get_tools_by_mode("assistant"))
-    assert "wait_task" not in get_tools_by_mode("assistant")
-    assert {"manage_assistant_memory", "manage_assistant_runs"}.issubset(get_tools_by_mode("assistant"))
+    assert {"spawn", "wait_task", "manage_assistant_runs"}.issubset(get_tools_by_mode("assistant"))
+    assert {"spawn", "wait_task"}.isdisjoint(get_tools_by_mode("office"))
     assert "execute_python" in get_tools_by_mode("office")
     assert {"call_sub_agent", "run_agent_workflow"}.isdisjoint(get_tools_by_mode("office"))
     monkeypatch.setattr(
@@ -57,7 +57,7 @@ def test_office_is_a_leaf_child_of_assistant_and_retains_explicit_session_reuse(
     assert not tool._should_auto_reuse_session("office", "existing-office-session", False, False)
     assert get_tools_by_mode("assistant") != get_tools_by_mode("office")
     assert get_agent_profile("assistant").allow_delegation
-    assert "助手模式（assistant）" in build_react_system_prompt("assistant")
+    assert "面向环境监测分析和运维管理的智能体" in build_react_system_prompt("assistant")
 
 
 @pytest.mark.parametrize("mode", ["assistant", "office"])
@@ -78,7 +78,7 @@ def test_extra_tools_cannot_restore_professional_execution(mode):
     assert "submit_result" in tools
 
 
-@pytest.mark.parametrize("project", ["default", "jiangsu-ops"])
+@pytest.mark.parametrize("project", ["default", "guangdong", "jiangsu-ops"])
 def test_assistant_media_contract_survives_project_prompt_overrides(monkeypatch, project):
     from app.agent.prompts.assistant_role_contract import ASSISTANT_MEDIA_CONTRACT
 
@@ -89,3 +89,28 @@ def test_assistant_media_contract_survives_project_prompt_overrides(monkeypatch,
         assert "所有图片、图表、文件必须主动发送给用户" not in prompt
         assert "{backend_host} + 相对路径" not in prompt
     assert "不使用通用 read_file、edit_file" not in prompt
+
+
+def test_web_assistant_routes_formal_reports_to_the_platform_and_keeps_workspace_handoffs(monkeypatch):
+    from app.agent.prompts import prompt_builder
+    from config.settings import settings
+
+    # 共享默认契约：未声明 assistant_sub_agent_modes 的项目保持轻任务可委派。
+    # 广东的重任务委派版由项目侧测试守护。
+    monkeypatch.setattr(settings, "project_id", "default")
+    monkeypatch.setattr(prompt_builder, "load_project_mode_prompt", lambda mode: "项目自定义助手提示词")
+    web_prompt = build_react_system_prompt("assistant", web_assistant_interactive=True)
+    legacy_prompt = build_react_system_prompt("assistant")
+
+    assert "项目自定义助手提示词" in web_prompt
+    assert "引导用户到项目已开放的「报告」模式完成" in web_prompt
+    assert web_prompt.index("1. 正式报告") < web_prompt.index("2. 范围清楚")
+    assert "3. 一个任务需要专业能力" in web_prompt
+    assert "4. 只有存在值得并行" in web_prompt
+    assert "报告在报告模式或委派内完成" not in web_prompt
+    assert "报告在报告模式或委派内完成" in legacy_prompt
+    for mode in ("report", "query", "expert"):
+        assert delegation_error("assistant", [mode])
+    for mode in ("ppt", "board"):
+        assert delegation_error("assistant", [mode]) is None
+    assert "幻灯片和画板沿用工作空间升级" in web_prompt

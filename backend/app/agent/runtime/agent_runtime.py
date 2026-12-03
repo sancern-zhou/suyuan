@@ -19,10 +19,11 @@ from .finalizer import Finalizer
 from .observation_processor import ObservationProcessor
 from .tool_coordinator import ToolCoordinator
 from .tool_classification import HOUSEKEEPING_TOOL_NAMES, all_housekeeping_tools
+from .tool_loop_guard import build_no_progress_reminder
 from .transcript_repairer import TranscriptRepairer
 from .types import PlannerResult, RunState, ToolCall
 from .cancellation import AgentRunCancelled, cancellation_registry
-from .mode_capabilities import supports_native_multimodal
+from .mode_capabilities import WEB_ASSISTANT_HIDDEN_TOOLS, supports_native_multimodal
 from .ownership import run_ownership_registry
 from .steering import steering_registry
 from .time_budget import TimeBudget
@@ -40,8 +41,9 @@ from ..workflow.mode_workflows import (
 logger = structlog.get_logger()
 
 # 无进展熔断阈值（硬编码，与 ToolLoopGuard 同风格）：连续 N 轮既无成功工具结果
-# 也无正文输出即判停。无步数上限模式下，它接管原迭代上限的失控保护职能
-# （仅交互路径启用；time_budget 节点有自己的空转检测）。
+# 也无正文输出即进入倒数。无步数上限模式下，它接管原迭代上限的失控保护职能
+# （仅交互路径启用；time_budget 节点有自己的空转检测）。达到阈值时先注入
+# 一条调整提醒并放行一轮，仍无进展才真正熔断。
 NO_PROGRESS_ITERATION_LIMIT = 8
 
 
@@ -197,6 +199,7 @@ class AgentRuntime:
         （mode 烘焙进实例），走 submit_result 同款 executor 注册表动态注入 +
         _allowed_tool_names_for_state 补名 + _run_planner_stream 回填路径，
         不进全局注册表，非 opt-in 模式不产生任何泄漏。
+        插件宿主模式下，已启用插件的延迟工具同样进存根集与检索候选。
         """
         from app.agent.prompts.tool_registry import (
             compute_deferred_tool_names,
@@ -207,16 +210,34 @@ class AgentRuntime:
             config = resolve_deferred_tool_config(state.mode)
         except Exception:  # noqa: BLE001 — 配置解析异常退回现状行为
             logger.warning("deferred_tools_resolve_failed", mode=state.mode)
-            return frozenset()
-        if config is None:
-            return frozenset()
-        deferred_names = compute_deferred_tool_names(state.mode, config)
+            config = None
+        deferred_names = (
+            compute_deferred_tool_names(state.mode, config) if config is not None else frozenset()
+        )
+        # 已启用插件的延迟工具并入存根集（插件机制 §5.1）：完整 schema 作为
+        # tool_search 的额外候选。项目未开放插件时 plugin_tools 为 None，行为不变。
+        plugin_tools = getattr(self.executor, "plugin_tools", None)
+        plugin_candidates: Dict[str, Dict[str, Any]] = {}
+        if plugin_tools is not None and plugin_tools.deferred_tools:
+            from app.agent.tool_adapter import get_tool_schemas
+
+            plugin_candidates = {
+                schema["name"]: schema
+                for schema in get_tool_schemas(
+                    mode=state.mode, allowed_tool_names=list(plugin_tools.deferred_tools)
+                )
+            }
+            deferred_names = frozenset(deferred_names) | frozenset(plugin_candidates)
+        hidden_tools = self._web_assistant_hidden_tools(state)
+        deferred_names = deferred_names - hidden_tools
         registry = getattr(self.executor, "tool_registry", None)
         if not deferred_names or not isinstance(registry, dict):
             return frozenset()
         from app.tools.agent_tools.tool_search_tool import ToolSearchTool
 
-        registry["tool_search"] = ToolSearchTool(mode=state.mode)
+        registry["tool_search"] = ToolSearchTool(
+            mode=state.mode, extra_candidates=plugin_candidates, excluded_names=hidden_tools,
+        )
         # 失败兜底（tool_coordinator）经 executor.runtime_metadata 读取运行模式。
         metadata = getattr(self.executor, "runtime_metadata", None)
         if isinstance(metadata, dict):
@@ -225,7 +246,8 @@ class AgentRuntime:
             "deferred_tools_enabled",
             mode=state.mode,
             deferred_count=len(deferred_names),
-            always_on=sorted(config.always_on),
+            always_on=sorted(config.always_on) if config is not None else [],
+            plugin_deferred_count=len(plugin_candidates),
         )
         return deferred_names
 
@@ -311,6 +333,17 @@ class AgentRuntime:
                         # 交互路径的无进展熔断（time_budget 路径有自己的空转检测）
                         no_progress_count += 1
                         if no_progress_count >= NO_PROGRESS_ITERATION_LIMIT:
+                            if not state.no_progress_reminder_sent:
+                                # 熔断前最后一次调整机会：与 ToolLoopGuard 共用提醒
+                                # 注入通道，放行一轮；仍无进展才真正熔断。
+                                state.no_progress_reminder_sent = True
+                                self._queue_no_progress_reminder(state, no_progress_count)
+                                logger.warning(
+                                    "agent_runtime_no_progress_reminder",
+                                    iteration=state.iteration,
+                                    consecutive_no_progress=no_progress_count,
+                                )
+                                continue
                             logger.warning(
                                 "agent_runtime_no_progress_breaker",
                                 iteration=state.iteration,
@@ -325,6 +358,7 @@ class AgentRuntime:
                             return
                     else:
                         no_progress_count = 0
+                        state.no_progress_reminder_sent = False
                     deterministic_error_count = 0
                     last_transient_error = None
                 except AgentRunCancelled:
@@ -1002,10 +1036,11 @@ class AgentRuntime:
             return
 
         # 用户中途输入代表新意图：重置工具连击计数与纯重复轮基准，明确指示下的重试不受罚
-        loop_guard = getattr(self.tool_coordinator, "loop_guard", None)
+        loop_guard = getattr(getattr(self, "tool_coordinator", None), "loop_guard", None)
         if loop_guard is not None:
             loop_guard.reset()
         state.last_round_tool_signatures = None
+        state.no_progress_reminder_sent = False
 
         self._ensure_user_message_written(state)
         messages: List[str] = []
@@ -1481,6 +1516,11 @@ class AgentRuntime:
                 error=str(exc),
             )
 
+    def _web_assistant_hidden_tools(self, state: RunState) -> frozenset[str]:
+        if state.mode == "assistant" and getattr(self.executor, "web_assistant_interactive", False) is True:
+            return WEB_ASSISTANT_HIDDEN_TOOLS
+        return frozenset()
+
     def _allowed_tool_names_for_state(self, state: RunState) -> Optional[List[str]]:
         if state.mode == "custom" and hasattr(self.executor, "tool_registry"):
             return list(self.executor.tool_registry.keys())
@@ -1489,6 +1529,13 @@ class AgentRuntime:
         names = list(get_tools_by_mode(state.mode).keys())
         if state.mode not in {"assistant", "office"}:
             names.extend(self.config.extra_tool_names or [])
+        # 已启用插件的工具（react_agent 注入 executor 注册表后）：resident 取完整
+        # schema、deferred 先取完整 schema 再由 _run_planner_stream 存根化。
+        # 按插件 id 排序追加在宿主基础集之后（插件机制 §5.1）。
+        plugin_tools = getattr(getattr(self, "executor", None), "plugin_tools", None)
+        if plugin_tools is not None:
+            names.extend(plugin_tools.resident_tools)
+            names.extend(plugin_tools.deferred_tools)
         # 结构化交付：call_sub_agent 给带 result_schema 的子会话动态注入
         # submit_result（不在模式白名单里）。它已注入 child registry 时必须
         # 进入候选名单，否则阶段过滤会把交付工具整体滤掉。
@@ -1514,12 +1561,17 @@ class AgentRuntime:
                 if name in phase_tools or name in {"submit_result", "escalate", "report_finding", "tool_search"}
             ]
         elif not self.config.extra_tool_names and state.mode not in {"assistant", "office"}:
-            # names 与模式白名单完全一致时返回 None（get_tool_schemas 按 mode
-            # 自行取白名单，等价但省一次列表）；deferred 模式注入了 tool_search，
-            # 名单已超出白名单，必须显式返回让 _run_planner_stream 回填其 schema。
-            if "tool_search" not in names:
+            # 无固定工作流时 None 表示回退到模式默认工具集；但动态注入的
+            # 交付工具（submit_result/escalate/report_finding）与 deferred 模式
+            # 注入的 tool_search 都不在模式白名单里，必须在回退前显式保留，
+            # 否则 _run_planner_stream 的动态 schema 补齐循环会空转，模型看不到它们。
+            if "tool_search" not in names and not any(
+                name in executor_registry
+                for name in ("submit_result", "escalate", "report_finding")
+            ):
                 return None
-        return list(dict.fromkeys(names))
+        hidden_tools = self._web_assistant_hidden_tools(state)
+        return list(dict.fromkeys(name for name in names if name not in hidden_tools))
 
     def _fixed_workflow_blocked_observation(
         self,
@@ -2095,9 +2147,18 @@ class AgentRuntime:
                     f"custom Agent 工具状态已变化: {unavailable['result'].get('error')}"
                 )
 
+    def _queue_no_progress_reminder(self, state: RunState, count: int) -> None:
+        """熔断前提醒：优先并入 ToolLoopGuard 的排队/注入通道，保持单一出口。"""
+        loop_guard = getattr(getattr(self, "tool_coordinator", None), "loop_guard", None)
+        if loop_guard is not None and hasattr(loop_guard, "queue_no_progress_reminder"):
+            loop_guard.queue_no_progress_reminder(count)
+            self._drain_loop_guard_reminders(state)
+            return
+        self.writer.add_user_message(f"【系统提醒】{build_no_progress_reminder(count)}")
+
     def _drain_loop_guard_reminders(self, state: RunState) -> None:
         """循环守卫提醒以用户消息注入下一轮上下文（对齐 ZCode system-reminder 注入）。"""
-        loop_guard = getattr(self.tool_coordinator, "loop_guard", None)
+        loop_guard = getattr(getattr(self, "tool_coordinator", None), "loop_guard", None)
         if loop_guard is None:
             return
         reminders = loop_guard.drain_pending_reminders()

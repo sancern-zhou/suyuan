@@ -1,6 +1,7 @@
 import { accountGeneration, assertAccountGeneration } from '../auth/accountSession.js'
 import { authFetch } from '@/auth/http.js'
 import { buildAnalyzeRequestBody } from './reactRequestBody.js'
+import { assistantEntryStore } from '../stores/assistantEntryStore.js'
 import { acceptStreamResponse } from './streamAcceptance.js'
 export { buildAnalyzeRequestBody } from './reactRequestBody.js'
 // ReAct Agent API客户端
@@ -41,7 +42,10 @@ class ReactAgentAPI {
       userIdentifier = null,  // ✅ 用户标识（跨会话持久化）
       isInterruption = false,
       previousPausedRunId = null,
+      publishInteractionId = null,
       pageContext = null,
+      // Web 助手入口预设：未显式传入时用用户当前选择的入口。
+      entryId = assistantEntryStore.currentEntry,
       requestKey = sessionId,
       onAccepted,
       onRejected,
@@ -65,7 +69,9 @@ class ReactAgentAPI {
       userIdentifier,
       isInterruption,
       previousPausedRunId,
-      pageContext
+      publishInteractionId,
+      pageContext,
+      entryId
     })
 
     return this._streamRequest(

@@ -74,6 +74,20 @@ Do not guess or rewrite a path. Reuse the exact path returned by the producing t
 - 横轴名称（`xAxis.name`）放在横轴右侧，例如 `"xAxis": {"name": "时间", "nameLocation": "end", "nameGap": 30}`。
 - 图例必须紧贴横坐标刻度文字下方，不得与刻度重叠；渲染器会自动设置 `legend.bottom` 与 `grid.bottom`，无需自行估算图例与刻度的间距。
 
+## 地图图表（series.type = "map"）
+
+- 省/市级填色地图直接输出 map 系列：`series: [{"type": "map", "map": "<区域>", "data": [...]}]`；
+  逐小时播放用 `timeline` + `options`（每帧 `series[0].data` 与 base 同结构），`visualMap` 分级着色。
+- `map` 名称支持任意省份的全名/简称/拼音/adcode（如 `"河南"`/`"henan"`/`"410000"`）与全国
+  （`"china"`/`"中国"`）；前端会按需注册对应 GeoJSON，禁止引用外部地图库、瓦片或 CDN。
+- `data` 必须是 `[{"name": "郑州市", "value": 42}, ...]` 对象数组，`name` 与城市全名
+  （带"市"）一致才能命中边界区域；`[name, value]` 数组会被自动兼容转换，但优先写对象。
+- 区县地图：`map` 用城市名（如 `"许昌市"`/`"xuchang"`），前端按项目区县边界资产解析；
+  `name` 可用区县短名（如 `禹州`/`襄城`）或全名，会自动对齐到边界要素。
+  无行政边界的功能区（如示范区/东城区/开发区）不要伪造边界；项目配置了点位时前端会
+  自动叠加按值着色的散点并在图上标注数值，缺失点位时才改用表格或站点散点说明。
+- 缺测城市不要补 0；让该时次地图上该城市不着色即可。
+
 ## 最小正确示例
 
 ```json

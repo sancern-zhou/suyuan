@@ -33,7 +33,11 @@ export function createProjectConfig(value) {
   const agentSceneOverrides = Object.freeze(Object.fromEntries(
     Object.entries(value.frontend.agentSceneOverrides || {}).map(([scene, override]) => [
       scene,
-      Object.freeze({ modeIds: Object.freeze([...(override.modeIds || [])]) })
+      Object.freeze({
+        ...(override.name === undefined ? {} : { name: override.name }),
+        ...(override.description === undefined ? {} : { description: override.description }),
+        modeIds: Object.freeze([...(override.modeIds || [])])
+      })
     ])
   ))
   const rawPlatformGuide = value.frontend.platformGuide

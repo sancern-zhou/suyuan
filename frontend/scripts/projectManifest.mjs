@@ -19,7 +19,7 @@ const AGENT_MODE_OVERRIDE_KEYS = new Set([
   'icon_paths',
   'iconPaths'
 ])
-const AGENT_SCENE_OVERRIDE_KEYS = new Set(['mode_ids', 'modeIds'])
+const AGENT_SCENE_OVERRIDE_KEYS = new Set(['mode_ids', 'modeIds', 'name', 'description'])
 
 
 function readYaml(path) {
@@ -123,7 +123,16 @@ function normalizeAgentSceneOverrides(value = {}) {
     for (const modeId of modeIds) {
       if (!AGENT_MODE_IDS.has(modeId)) throw new Error(`unknown agent mode: ${modeId}`)
     }
-    overrides[sceneId] = { modeIds }
+    const override = { modeIds }
+    // 场景名与简介可按项目定制（如“办公”→“日常办公”）；缺省回落共享场景目录。
+    for (const field of ['name', 'description']) {
+      if (rawOverride[field] === undefined) continue
+      if (typeof rawOverride[field] !== 'string' || !rawOverride[field].trim()) {
+        throw new Error(`frontend.agent_scene_overrides.${sceneId}.${field} must be a non-empty string`)
+      }
+      override[field] = rawOverride[field]
+    }
+    overrides[sceneId] = override
   }
   return overrides
 }

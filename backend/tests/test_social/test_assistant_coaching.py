@@ -309,19 +309,19 @@ async def test_tool_missing_catalog_owner_fails_closed(database, monkeypatch):
     assert not result["success"]
 
 
-def test_shared_contract_survives_project_override_but_respects_disabled(monkeypatch):
+def test_coaching_contract_is_gone_even_for_project_overrides(monkeypatch):
+    """使用指导建议已移出助手能力：项目覆盖也恢复不了工具与提示词段落。"""
     from app.agent.prompts import prompt_builder, tool_registry
 
     monkeypatch.setattr(prompt_builder, "load_project_mode_prompt", lambda mode: "Project prompt")
     monkeypatch.setattr(
-        tool_registry, "_get_project_tool_names_by_mode", lambda mode: ["read_file"]
+        tool_registry,
+        "_get_project_tool_names_by_mode",
+        lambda mode: ["read_file", "manage_assistant_coaching"],
     )
     monkeypatch.setattr(tool_registry, "_get_project_disabled_tool_names", lambda: [])
-    assert "项目 Agent 使用教练" in prompt_builder.build_react_system_prompt("assistant")
-    assert "manage_assistant_coaching" not in tool_registry.get_tools_by_mode("expert")
-    monkeypatch.setattr(
-        tool_registry, "_get_project_disabled_tool_names", lambda: ["manage_assistant_coaching"]
-    )
+
+    assert "manage_assistant_coaching" not in tool_registry.get_tools_by_mode("assistant")
     assert "项目 Agent 使用教练" not in prompt_builder.build_react_system_prompt("assistant")
 
 
