@@ -113,6 +113,12 @@ class ToolExecutor:
         # Consumed by sandboxed tools as a staging allowlist.
         self.authorized_input_paths: List[str] = []
 
+        # 插件运行时状态（仅插件宿主模式的运行设置，见 app/agent/plugins/runtime.py）：
+        # plugin_tools 是本轮生效的插件工具集；plugin_publish_grant 是用户确认
+        # 对外发布后的一次性授权，随请求传入、用后即清。
+        self.plugin_tools: Optional[Any] = None
+        self.plugin_publish_grant: Optional[Dict[str, Any]] = None
+
         # Initialize DataContextManager if memory_manager provided
         if memory_manager:
             from app.agent.context.data_context_manager import DataContextManager

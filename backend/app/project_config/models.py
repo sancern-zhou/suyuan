@@ -32,6 +32,12 @@ def unique_string_lists(value: dict[str, list[str]]) -> dict[str, list[str]]:
     return value
 
 
+def unique_identifiers(values: list[str]) -> list[str]:
+    for value in values:
+        validate_identifier(value)
+    return unique(values)
+
+
 class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -191,6 +197,57 @@ class MapBoundaryAsset(StrictModel):
         return text
 
 
+class PluginExtensionDeclaration(StrictModel):
+    """项目对共享插件的工具扩展（backend.plugins.extensions）。
+
+    resident/deferred 并集合并进同名共享插件，仍受插件划分（任一工具最多
+    属于一个插件）与预算约束。项目专属工具元组只允许出现在
+    projects/<id>/project.yaml，共享清单不写死任何项目的工具路由。
+    """
+
+    resident: list[str] = Field(default_factory=list)
+    deferred: list[str] = Field(default_factory=list)
+
+    _unique_resident = field_validator("resident")(unique)
+    _unique_deferred = field_validator("deferred")(unique)
+
+    @model_validator(mode="after")
+    def validate_disjoint_tools(self):
+        if set(self.resident) & set(self.deferred):
+            raise ValueError("extension resident and deferred tools must be disjoint")
+        return self
+
+
+class PluginsManifest(StrictModel):
+    """插件机制的宿主项目声明（backend.plugins）。
+
+    整节缺省（None）= 本项目未开放插件机制，运行时零行为变化。声明后
+    ``enabled`` 是本项目的插件候选集（共享清单与项目清单都在内，未列入即
+    not_enabled）；``disabled`` 为项目硬禁用，优先于用户开关。
+    """
+
+    host_modes: list[str] = Field(default_factory=lambda: ["assistant"])
+    enabled: list[str] = Field(default_factory=list)
+    disabled: list[str] = Field(default_factory=list)
+    # None = 回退到各插件清单的 default_enabled；显式给出时必须是 enabled 的子集。
+    default_enabled: list[str] | None = None
+    extensions: dict[str, PluginExtensionDeclaration] = Field(default_factory=dict)
+
+    _valid_host_modes = field_validator("host_modes")(unique_identifiers)
+    _valid_enabled = field_validator("enabled")(unique_identifiers)
+    _valid_disabled = field_validator("disabled")(unique_identifiers)
+    _valid_default_enabled = field_validator("default_enabled")(unique_identifiers)
+    _valid_extensions = field_validator("extensions")(valid_identifier_map)
+
+    @model_validator(mode="after")
+    def validate_enablement(self):
+        if set(self.enabled) & set(self.disabled):
+            raise ValueError("plugins cannot be both enabled and disabled")
+        if self.default_enabled is not None and set(self.default_enabled) - set(self.enabled):
+            raise ValueError("plugins.default_enabled must be declared in plugins.enabled")
+        return self
+
+
 class BackendManifest(StrictModel):
     tools: list[str] = Field(default_factory=list)
     disabled_tools: list[str] = Field(default_factory=list)
@@ -225,6 +282,9 @@ class BackendManifest(StrictModel):
     # full schemas stay resident ("always_on").  Project declarations take
     # precedence over the shared DEFERRED_TOOL_MODES table.
     agent_mode_deferred_tools: dict[str, list[str]] = Field(default_factory=dict)
+    # 插件机制的项目声明（backend.plugins）。None = 未开放：助手工具集与现状
+    # 逐字节一致；声明后插件才成为助手工具集的组成部分。
+    plugins: PluginsManifest | None = None
     # 共享"数据源地图"提示词段落开关：地图本质是"域 → 工具/表"的路由知识，
     # 会写入工具名。项目把路由契约完整放进工具 schema（如声环境 SQL 工具描述）
     # 时可关闭，避免系统提示词出现工具选型。

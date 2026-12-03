@@ -4,9 +4,13 @@
 技能是MD文档，描述多步骤工作流。
 """
 
+from __future__ import annotations
+
+import asyncio
+
 from fastapi import APIRouter, Depends, HTTPException
 
-from app.auth.dependencies import require_admin_user
+from app.auth.dependencies import optional_current_user, require_admin_user
 from app.agent.selection_context import active_skill_dirs
 from app.services.skills_index import generate_skills_index
 from app.tools.utility.skill_management.skill_paths import (
@@ -26,8 +30,38 @@ def _active_skill_paths():
         return DRAFTS_DIR.parent, DRAFTS_DIR
     return active_skill_paths()
 
+async def _effective_tools(mode: str | None, user) -> set[str] | None:
+    """技能兼容性按有效工具集计算：宿主基础集 ∪ 当前用户已启用插件的工具。
+
+    未指定模式时不做兼容性判断（现状）；匿名请求只看基础集。
+    """
+    if not mode:
+        return None
+    from app.agent.prompts.tool_registry import get_tools_by_mode
+
+    tools = set(get_tools_by_mode(mode))
+    if user is None:
+        return tools
+    from app.agent.plugins.runtime import resolve_host_plugins
+    from app.social.user_preferences import UserPreferences
+    from app.social.web_assistant import web_assistant_memory_id
+
+    def _plugin_tools() -> set[str]:
+        overrides = UserPreferences(web_assistant_memory_id(user)).get_plugin_overrides()
+        resolution = resolve_host_plugins(mode, overrides)
+        if resolution is None:
+            return set()
+        return set(resolution.enabled.resident_tools) | set(resolution.enabled.deferred_tools)
+
+    return tools | await asyncio.to_thread(_plugin_tools)
+
+
 @router.get("")
-async def list_skills(keyword: str = None, mode: str = None):
+async def list_skills(
+    keyword: str = None,
+    mode: str = None,
+    user=Depends(optional_current_user),
+):
     """
     列出所有技能文档
 
@@ -51,10 +85,9 @@ async def list_skills(keyword: str = None, mode: str = None):
         result = await tool.execute(keyword=keyword)
 
         if result.get("success"):
-            from app.agent.prompts.tool_registry import get_tools_by_mode
             from app.agent.selection_context import describe_skill_item
 
-            available_tools = set(get_tools_by_mode(mode)) if mode else None
+            available_tools = await _effective_tools(mode, user)
             data = dict(result["data"])
             data["skills"] = [
                 describe_skill_item(item, available_tools=available_tools)

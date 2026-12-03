@@ -165,6 +165,37 @@ class ReActAgent:
         return override or ReActAgent.REPORT_FINAL_REVIEW_PROMPT
 
     @staticmethod
+    async def _resolve_host_plugins(
+        manual_mode: Optional[str],
+        assistant_user_preferences: Optional[dict],
+    ) -> Optional[Any]:
+        """插件宿主模式：按「项目默认 + 用户覆盖」解析本轮生效的插件工具集。
+
+        项目未声明 ``backend.plugins``、或该模式不是插件宿主时返回 None（零行为
+        变化）。清单读取与注册表核验是同步文件/内存操作，放线程执行，不占事件循环。
+        """
+        if not manual_mode:
+            return None
+        from app.agent.plugins.runtime import resolve_host_plugins
+
+        overrides = (assistant_user_preferences or {}).get("plugin_enabled")
+        resolution = await asyncio.to_thread(
+            resolve_host_plugins,
+            manual_mode,
+            overrides if isinstance(overrides, dict) else None,
+        )
+        if resolution is None:
+            return None
+        logger.info(
+            "host_plugins_resolved",
+            mode=manual_mode,
+            enabled=[plugin.id for plugin in resolution.enabled.plugins],
+            auto_enabled=list(resolution.auto_enabled),
+            over_budget=list(resolution.over_budget),
+        )
+        return resolution.enabled
+
+    @staticmethod
     def _select_auto_profile(
         manual_mode: Optional[str],
     ) -> Optional[str]:
@@ -434,6 +465,7 @@ class ReActAgent:
         session_storage_mode: Optional[str] = None,
         extra_tool_names: Optional[List[str]] = None,
         runtime_metadata: Optional[Dict[str, Any]] = None,
+        plugin_publish_grant: Optional[Dict[str, Any]] = None,
     ) -> AsyncGenerator[Dict[str, Any], None]:
         """
         分析用户查询（主入口）
@@ -458,6 +490,7 @@ class ReActAgent:
             assistant_soul_context: 社交模式 soul.md 内容（助理灵魂档案，仅助手模式使用）
             assistant_user_context: 社交模式用户上下文内容（USER.md，仅助手模式使用，包含用户档案信息）
             extra_tool_names: 本次运行临时追加暴露的工具名，不修改模式默认工具白名单
+            plugin_publish_grant: 用户确认某次对外发布调用后的一次性授权（仅插件宿主模式使用，见 app/agent/plugins/runtime.py）
 
         Yields:
             流式事件：
@@ -575,6 +608,13 @@ class ReActAgent:
             manual_mode=manual_mode,
             storage_mode=session_storage_mode or manual_mode,
         )
+        # 对外发布的一次性授权只经 analyze 参数传入，不留在 Agent 侧会话元数据里：
+        # 否则本轮结束保存会把用过的授权带回元数据（见 app/agent/plugins/runtime.py）。
+        agent_session_metadata = getattr(getattr(memory_manager, "session", None), "metadata", None)
+        if isinstance(agent_session_metadata, dict):
+            from app.agent.plugins.runtime import PUBLISH_GRANT_METADATA_KEY
+
+            agent_session_metadata.pop(PUBLISH_GRANT_METADATA_KEY, None)
         resource_service = SessionResourceService.database()
         from .task.task_models import TaskList
 
@@ -608,6 +648,13 @@ class ReActAgent:
         run_executor.assistant_memory_store = memory_store if manual_mode == "assistant" else None
         run_executor.assistant_profile_path = assistant_user_file_path if manual_mode == "assistant" else None
         run_executor.runtime_metadata = dict(runtime_metadata or {})
+        run_executor.plugin_publish_grant = plugin_publish_grant if isinstance(plugin_publish_grant, dict) else None
+        # 插件宿主模式：基础集 ∪ 已启用插件的工具（项目未开放插件时为 None，零行为变化）。
+        plugin_tools = await self._resolve_host_plugins(manual_mode, assistant_user_preferences)
+        if plugin_tools is not None:
+            from app.agent.plugins.runtime import inject_plugin_tools
+
+            inject_plugin_tools(run_executor, plugin_tools)
         latest_resource_version: int | None = None
         resource_failures: list[dict[str, Any]] = []
         published_resource_ids: list[str] = []

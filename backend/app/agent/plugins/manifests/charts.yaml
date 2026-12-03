@@ -1,0 +1,11 @@
+id: charts
+name: 业务图表
+description: 生成业务图表与 ECharts 图表，产物登记为会话资源；只生成图表，不取监测数据、不写报告正文。
+version: 1
+risk: write
+default_enabled: true
+tools:
+  resident: [create_business_chart]
+  deferred: [execute_echarts_python]
+requires: []
+skills: []

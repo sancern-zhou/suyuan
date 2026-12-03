@@ -12,14 +12,20 @@ def web_assistant_recipient(owner):
     return "web:account:" + sha256(owner.encode()).hexdigest()
 
 
-def web_assistant_context(user):
-    # Filesystem-safe and collision-resistant; never trust a client user_id.
+def web_assistant_memory_id(user):
+    """当前用户的助手身份标识：文件系统安全、抗碰撞；不信任客户端传入的 user_id。
+
+    记忆、个人文档与用户偏好（含插件启用开关）都以此键归属。
+    """
     from app.auth.identity_matching import primary_owner_id
 
     owner = primary_owner_id(user.id)
     source = "company" if owner != user.id or user.auth_source == "company" else user.auth_source
-    memory_id = "web:" + sha256(f"{source}\0{owner}".encode()).hexdigest()
-    return assistant_personal_context(memory_id)
+    return "web:" + sha256(f"{source}\0{owner}".encode()).hexdigest()
+
+
+def web_assistant_context(user):
+    return assistant_personal_context(web_assistant_memory_id(user))
 
 
 def assistant_personal_context(memory_id):

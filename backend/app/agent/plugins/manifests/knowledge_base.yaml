@@ -1,0 +1,11 @@
+id: knowledge_base
+name: 知识库
+description: 检索授权知识库并给出带出处的回答，覆盖制度、标准与业务资料，含知识图谱查询；不查监测数据，不做成因研判。
+version: 1
+risk: read
+default_enabled: true
+tools:
+  resident: [knowledge_qa_workflow, knowledge_document_reader]
+  deferred: [knowledge_graph_query]
+requires: []
+skills: []
