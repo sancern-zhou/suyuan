@@ -22,6 +22,7 @@ LLM Tools
 3. Visualization Tools - 可视化工具（生成图表和地图配置）
    - execute_echarts_python - 生成前端交互式 ECharts 图表
    - create_business_chart - 绘制特定业务图型和固定报告模板
+   - create_data_chart - 用结构化数据绘制趋势、对比与占比图（不执行代码）
    - generate_map - 生成高德地图配置
 
 4. Task Management Tools - 任务管理工具（housekeeping状态管理）
@@ -228,9 +229,47 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
     except ImportError as e:
         logger.warning("tool_import_failed", tool="get_pm25_crustal", error=str(e))
 
-    # 广东超站组分查询二期（species/OFP/recovery/trace）模块本体与注册块
-    # 位于 project/guangdong 的 backend/app/tools/guangdong/component_query/（按项目门控注册）；
-    # 共享 main 上不存在这些模块，不再保留必然 ImportError 的死注册块。
+    # ========================================
+    # Super-station Component Query Tools (Phase 2: species/OFP/recovery/trace)
+    # 广东超站组分查询二期，模块本体在 backend/app/tools/guangdong/component_query/，
+    # 仅广东部署注册（工具名不变，project.yaml 白名单按名引用不受迁移影响）。
+    # ========================================
+
+    if getattr(context.manifest, "project", "") == "guangdong":
+        try:
+            from app.tools.guangdong.component_query.get_vocs_species.tool import GetVOCsSpeciesTool
+            registry.register(GetVOCsSpeciesTool(), priority=66)
+            logger.info("tool_loaded", tool="get_vocs_species")
+        except ImportError as e:
+            logger.warning("tool_import_failed", tool="get_vocs_species", error=str(e))
+
+        try:
+            from app.tools.guangdong.component_query.get_vocs_ofp.tool import GetVOCsOFPTool
+            registry.register(GetVOCsOFPTool(), priority=67)
+            logger.info("tool_loaded", tool="get_vocs_ofp")
+        except ImportError as e:
+            logger.warning("tool_import_failed", tool="get_vocs_ofp", error=str(e))
+
+        try:
+            from app.tools.guangdong.component_query.get_ofp_top10.tool import GetOFPTop10Tool
+            registry.register(GetOFPTop10Tool(), priority=68)
+            logger.info("tool_loaded", tool="get_ofp_top10")
+        except ImportError as e:
+            logger.warning("tool_import_failed", tool="get_ofp_top10", error=str(e))
+
+        try:
+            from app.tools.guangdong.component_query.get_pm25_recovery.tool import GetPM25RecoveryTool
+            registry.register(GetPM25RecoveryTool(), priority=69)
+            logger.info("tool_loaded", tool="get_pm25_recovery")
+        except ImportError as e:
+            logger.warning("tool_import_failed", tool="get_pm25_recovery", error=str(e))
+
+        try:
+            from app.tools.guangdong.component_query.get_pm25_trace.tool import GetPM25TraceTool
+            registry.register(GetPM25TraceTool(), priority=71)
+            logger.info("tool_loaded", tool="get_pm25_trace")
+        except ImportError as e:
+            logger.warning("tool_import_failed", tool="get_pm25_trace", error=str(e))
 
     try:
         from app.tools.query.get_nearby_stations.tool import GetNearbyStationsTool
@@ -389,9 +428,35 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
         from config.settings import Settings
 
         if Settings().ops_sqlserver_configured:
-            from app.tools.query.execute_sql_query.tool import ExecuteOpsSQLQueryTool
+            # 广东：源库直查契约由 data-ops access_policy 派生（直查改造 6.2）——
+            # 白名单覆盖策略内全部 source_only/hybrid 表 + 源库原生长尾表，
+            # describe_table 注入业务键/时间字段/查询红线。契约加载失败回退默认
+            # 契约（历史白名单）并高声告警：注册失败会让 ops 模式完全失去源库
+            # 通道，fail-open 到历史行为比直接不可用可取，但必须留痕排查。
+            ops_contract = None
+            if getattr(context.manifest, "project", "") == "guangdong":
+                try:
+                    from app.tools.query.guangdong_ops_source_contract import (
+                        GuangdongOpsSQLQueryTool,
+                        build_guangdong_ops_contract,
+                    )
+                    ops_contract = build_guangdong_ops_contract()
+                    logger.info(
+                        "ops_sql_contract_loaded",
+                        source="guangdong_access_policy",
+                        tables=len(ops_contract.allowed_tables),
+                        notes=len(ops_contract.table_notes),
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("ops_sql_contract_load_failed", error=str(exc))
+            if ops_contract is not None:
+                # 广东：子类在通用执行外补充 ops_source_query_* 结构化事件（6.8）
+                registry.register(
+                    GuangdongOpsSQLQueryTool(contract=ops_contract), priority=47)
+            else:
+                from app.tools.query.execute_sql_query.tool import ExecuteOpsSQLQueryTool
 
-            registry.register(ExecuteOpsSQLQueryTool(), priority=47)
+                registry.register(ExecuteOpsSQLQueryTool(), priority=47)
             logger.info("tool_loaded", tool="execute_ops_sql_query")
     except (ImportError, RuntimeError, OSError) as e:
         logger.warning("tool_import_failed", tool="execute_ops_sql_query", error=str(e))
@@ -731,6 +796,13 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
         logger.info("tool_loaded", tool="create_business_chart")
     except ImportError as e:
         logger.warning("tool_import_failed", tool="create_business_chart", error=str(e))
+
+    try:
+        from app.tools.visualization.create_data_chart import CreateDataChartTool
+        registry.register(CreateDataChartTool(), priority=214)
+        logger.info("tool_loaded", tool="create_data_chart")
+    except ImportError as e:
+        logger.warning("tool_import_failed", tool="create_data_chart", error=str(e))
 
     try:
         from app.tools.analysis.station_operation_daily import StationOperationDailyTool

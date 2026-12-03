@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import Any, Dict, Mapping, Optional, Tuple
 
@@ -16,6 +16,7 @@ from pydantic import Field, field_validator, model_validator
 
 from app.project_config.models import StrictModel, unique
 
+PLUGIN_HOST_MODE = "assistant"
 PLUGIN_ID_PATTERN = re.compile(r"^[a-z][a-z0-9_]{1,47}$")
 
 # 规模约束（设计 §3.1）。
@@ -163,6 +164,12 @@ class AvailablePlugin:
     resident_schema_chars: int
     # 没有用户覆盖时是否启用：项目 default_enabled 列表优先，其次清单 default_enabled。
     base_enabled: bool
+    deferred_schema_chars: int = 0
+
+    @property
+    def initial_schema_chars(self) -> int:
+        # 每条 schema 分摊两个字符（列表边界或 ``, `` 分隔符）。
+        return self.resident_schema_chars + self.deferred_schema_chars + 2 * (len(self.resident) + len(self.deferred))
 
     @property
     def id(self) -> str:
@@ -187,12 +194,28 @@ class AvailablePlugin:
 
 
 @dataclass(frozen=True)
+class AssistantEntry:
+    """助手入口预设：同一助手运行时的一组能力默认集合，不是新的 Agent 模式。"""
+
+    id: str
+    name: str
+    description: str = ""
+    plugins: Tuple[str, ...] = ()
+    default_enabled: Tuple[str, ...] = ()
+    prompt: str = ""
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {"id": self.id, "name": self.name, "description": self.description}
+
+
+@dataclass(frozen=True)
 class PluginCatalog:
     """一个项目的插件全貌：可用插件与不可用原因。项目未开放插件机制时两者皆空。"""
 
     host_modes: Tuple[str, ...]
     plugins: Tuple[AvailablePlugin, ...]
     unavailable: Tuple[UnavailablePlugin, ...]
+    entries: Tuple[AssistantEntry, ...] = ()
 
     @property
     def declared(self) -> bool:
@@ -209,6 +232,38 @@ class PluginCatalog:
             if item.id == plugin_id:
                 return item
         return None
+
+    def entry(self, entry_id: Optional[str]) -> Optional[AssistantEntry]:
+        """入口 id → 预设；空值与 'general' 指内置综合入口（全部项目开放插件）。"""
+        if not entry_id or entry_id == "general":
+            return None
+        return next((item for item in self.entries if item.id == entry_id), None)
+
+    def for_entry(self, entry_id: Optional[str]) -> "PluginCatalog":
+        """按入口收敛可用插件并重算默认启用；未知入口回退综合入口。"""
+        entry = self.entry(entry_id)
+        if entry is None:
+            return self
+        allowed = set(entry.plugins)
+        defaults = set(entry.default_enabled)
+        plugins = tuple(
+            replace(plugin, base_enabled=plugin.id in defaults)
+            for plugin in self.plugins
+            if plugin.id in allowed
+        )
+        moved = tuple(
+            UnavailablePlugin(
+                plugin.id, UnavailableReason.NOT_ENABLED, "该能力属于其他入口", plugin.manifest.name
+            )
+            for plugin in self.plugins
+            if plugin.id not in allowed
+        )
+        return PluginCatalog(
+            host_modes=self.host_modes,
+            plugins=plugins,
+            unavailable=tuple(sorted([*self.unavailable, *moved], key=lambda item: item.id)),
+            entries=self.entries,
+        )
 
 
 EMPTY_CATALOG = PluginCatalog(host_modes=(), plugins=(), unavailable=())

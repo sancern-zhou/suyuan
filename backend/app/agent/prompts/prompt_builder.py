@@ -6,11 +6,21 @@ ReAct系统提示词构建器（多模式架构）
 
 from typing import Literal, List, Optional
 from .office_prompt import build_office_prompt
-from .assistant_role_contract import ASSISTANT_MEDIA_CONTRACT, ASSISTANT_ROLE_CONTRACT
+from .assistant_role_contract import (
+    ASSISTANT_MEDIA_CONTRACT,
+    ASSISTANT_ROLE_CONTRACT,
+    WEB_ASSISTANT_ROLE_CONTRACT,
+)
 from .ppt_prompt import build_ppt_prompt
-from .expert_prompt import build_expert_analysis_prompt, build_expert_meteorology_prompt, build_expert_prompt
+from .expert_prompt import (
+    build_expert_analysis_prompt,
+    build_expert_component_prompt,
+    build_expert_meteorology_prompt,
+    build_expert_prompt,
+)
 from .query_prompt import build_query_prompt
 from .query_data_prompt import (
+    build_query_component_prompt,
     build_query_forecast_prompt,
     build_query_monitoring_city_prompt,
     build_query_monitoring_prompt,
@@ -120,11 +130,13 @@ AgentMode = Literal[
     "expert",
     "expert_meteorology",
     "expert_analysis",
+    "expert_component",
     "query",
     "query_monitoring",
     "query_monitoring_station",
     "query_monitoring_city",
     "query_forecast",
+    "query_component",
     "knowledge",
     "report",
     "enforcement_exam",
@@ -141,7 +153,7 @@ AgentMode = Literal[
 
 
 # 数据源地图对取数/研判/编排模式生效；纯产出型模式（ppt/board 等）不需要。
-DATA_SOURCE_MAP_MODES = {"query", "query_monitoring", "query_monitoring_station", "query_monitoring_city", "query_forecast", "expert", "expert_meteorology", "expert_analysis", "report"}
+DATA_SOURCE_MAP_MODES = {"query", "query_monitoring", "query_monitoring_station", "query_monitoring_city", "query_forecast", "query_component", "expert", "expert_meteorology", "expert_analysis", "expert_component", "report"}
 
 
 def _with_data_source_map(prompt: str, mode: str) -> str:
@@ -174,6 +186,9 @@ def _build_react_system_prompt(
     memory_context: Optional[str] = None,  # ✅ 记忆上下文内容（MEMORY.md）
     user_context: Optional[str] = None,  # ✅ 用户档案上下文（仅执法备考模式使用）
     board_context: Optional[dict] = None,  # 画板模式 draw.io 上下文
+    *,
+    web_assistant_interactive: bool = False,
+    assistant_entry_prompt: str = "",
 ) -> str:
     """
     构建ReAct系统提示词（多模式架构）
@@ -217,7 +232,10 @@ def _build_react_system_prompt(
     )
 
     # 助手定位为环境监测分析与运维管理智能体：职责与执行边界在项目提示词覆盖之后仍然生效。
-    task_contract = (ASSISTANT_ROLE_CONTRACT + ASSISTANT_MEDIA_CONTRACT) if mode == "assistant" else ""
+    task_contract = ""
+    if mode == "assistant":
+        role_contract = WEB_ASSISTANT_ROLE_CONTRACT if web_assistant_interactive else ASSISTANT_ROLE_CONTRACT
+        task_contract = role_contract + ASSISTANT_MEDIA_CONTRACT
     project_prompt = load_project_mode_prompt(mode)
     if project_prompt is not None:
         return _with_platform_contracts(
@@ -239,6 +257,8 @@ def _build_react_system_prompt(
         return _with_platform_contracts(build_expert_meteorology_prompt(filtered_tools, memory_context, memory_file_path))
     elif mode == "expert_analysis":
         return _with_platform_contracts(build_expert_analysis_prompt(filtered_tools, memory_context, memory_file_path))
+    elif mode == "expert_component":
+        return _with_platform_contracts(build_expert_component_prompt(filtered_tools, memory_context, memory_file_path))
     elif mode == "query":
         return _with_platform_contracts(build_query_prompt(filtered_tools, memory_context, memory_file_path)
                                         + build_delegation_contract(mode, filtered_tools))
@@ -250,12 +270,18 @@ def _build_react_system_prompt(
         return _with_platform_contracts(build_query_monitoring_city_prompt(filtered_tools, memory_context, memory_file_path))
     elif mode == "query_forecast":
         return _with_platform_contracts(build_query_forecast_prompt(filtered_tools, memory_context, memory_file_path))
+    elif mode == "query_component":
+        return _with_platform_contracts(build_query_component_prompt(filtered_tools, memory_context, memory_file_path))
     elif mode == "knowledge":
         return _with_platform_contracts(build_knowledge_prompt(filtered_tools, memory_context, memory_file_path))
     elif mode == "report":
         return _with_platform_contracts(build_report_prompt(filtered_tools, memory_context, memory_file_path))
     elif mode == "assistant":
-        return _with_platform_contracts(build_assistant_prompt(filtered_tools) + task_contract)
+        return _with_platform_contracts(
+            build_assistant_prompt(filtered_tools, web_assistant_interactive=web_assistant_interactive,
+                                   entry_prompt=assistant_entry_prompt)
+            + task_contract
+        )
     elif mode == "enforcement_exam":
         return _with_platform_contracts(build_enforcement_exam_prompt(
             filtered_tools,

@@ -10,7 +10,7 @@
           <button
             type="button"
             class="icon-btn"
-            :disabled="loading"
+            :disabled="loading || busy !== null"
             title="刷新插件列表"
             @click="loadPlugins"
           >
@@ -49,24 +49,25 @@
               <div class="plugin-title">
                 <span class="plugin-name">{{ plugin.name }}</span>
                 <span class="risk-badge" :class="`risk-${plugin.risk}`">{{ riskLabel(plugin.risk) }}</span>
-                <span v-if="plugin.userOverride === null || plugin.userOverride === undefined" class="default-chip">
-                  {{ plugin.defaultEnabled ? '默认启用' : '默认停用' }}
+                <span v-if="plugin.user_override === null || plugin.user_override === undefined" class="default-chip">
+                  {{ plugin.default_enabled ? '默认启用' : '默认停用' }}
                 </span>
-                <span v-else-if="plugin.userOverride !== plugin.defaultEnabled" class="default-chip custom">自选</span>
+                <span v-else-if="plugin.user_override !== plugin.default_enabled" class="default-chip custom">自选</span>
               </div>
               <p class="plugin-description">{{ plugin.description }}</p>
               <p class="plugin-meta">
                 <span v-if="plugin.requires.length">依赖：{{ plugin.requires.join('、') }}</span>
-                <span v-if="plugin.requiredBy.length">被依赖：{{ plugin.requiredBy.join('、') }}</span>
+                <span v-if="plugin.required_by.length">被依赖：{{ plugin.required_by.join('、') }}</span>
                 <span>常驻 {{ plugin.resident.length }} 个工具<template v-if="plugin.deferred.length">，按需 {{ plugin.deferred.length }} 个</template></span>
               </p>
+              <p v-if="plugin.disabled_reason" class="row-error">{{ plugin.disabled_reason.detail }}</p>
               <p v-if="rowError === plugin.id" class="row-error">{{ rowErrorMessage }}</p>
             </div>
             <label class="switch">
               <input
                 type="checkbox"
                 :checked="plugin.enabled"
-                :disabled="busy === plugin.id"
+                :disabled="busy !== null"
                 :aria-label="`启用插件 ${plugin.name}`"
                 @change="toggle(plugin, $event)"
               />
@@ -98,6 +99,8 @@ const busy = ref(null)
 const hostModes = ref([])
 const plugins = ref([])
 const unavailable = ref([])
+const entries = ref([])
+const currentEntry = ref('general')
 const rowError = ref(null)
 const rowErrorMessage = ref('')
 
@@ -108,9 +111,14 @@ const enabledCountLabel = computed(() => {
   return `${enabled}/${total} 已启用`
 })
 
+const currentEntryName = computed(() => (
+  entries.value.find(entry => entry.id === currentEntry.value)?.name || '综合'
+))
+
 const hostHint = computed(() => {
   if (!hostModes.value.length) return ''
-  return `插件在${hostModes.value.map(mode => mode === 'assistant' ? '助手' : mode).join('、')}对话中生效；启用或停用从下一轮对话开始。`
+  const entryPart = entries.value.length ? `当前入口：${currentEntryName.value}，可在对话输入区切换。` : ''
+  return `插件用于 Web 助手。${entryPart}开关从下一轮对话开始生效。`
 })
 
 const RISK_LABELS = { read: '只读', write: '可写', publish: '对外发布' }
@@ -130,9 +138,11 @@ async function loadPlugins() {
   rowError.value = null
   try {
     const payload = await getPlugins()
-    hostModes.value = payload.data?.hostModes || []
+    hostModes.value = payload.data?.host_modes || []
     plugins.value = payload.data?.plugins || []
     unavailable.value = payload.data?.unavailable || []
+    entries.value = payload.data?.entries || []
+    currentEntry.value = payload.data?.current_entry || 'general'
   } catch (error) {
     rowError.value = ''
     rowErrorMessage.value = error.message || '获取插件列表失败'
@@ -147,9 +157,11 @@ async function toggle(plugin, event) {
   rowError.value = null
   try {
     const payload = await setPluginEnabled(plugin.id, enabled)
-    hostModes.value = payload.data?.hostModes || hostModes.value
+    hostModes.value = payload.data?.host_modes || hostModes.value
     plugins.value = payload.data?.plugins || plugins.value
     unavailable.value = payload.data?.unavailable || unavailable.value
+    entries.value = payload.data?.entries || entries.value
+    currentEntry.value = payload.data?.current_entry || currentEntry.value
   } catch (error) {
     // 开关回弹到服务端状态；409 的 message 说明原因（依赖、预算、不可用）
     event.target.checked = !enabled

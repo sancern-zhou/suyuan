@@ -30,30 +30,31 @@ def _active_skill_paths():
         return DRAFTS_DIR.parent, DRAFTS_DIR
     return active_skill_paths()
 
-async def _effective_tools(mode: str | None, user) -> set[str] | None:
-    """技能兼容性按有效工具集计算：宿主基础集 ∪ 当前用户已启用插件的工具。
 
-    未指定模式时不做兼容性判断（现状）；匿名请求只看基础集。
-    """
+async def _effective_tools(mode: str | None, user) -> set[str] | None:
+    """Use the Web assistant's tools for authenticated Web assistant requests."""
     if not mode:
         return None
     from app.agent.prompts.tool_registry import get_tools_by_mode
 
     tools = set(get_tools_by_mode(mode))
-    if user is None:
+    if mode != "assistant" or user is None or user.auth_source == "app":
         return tools
     from app.agent.plugins.runtime import resolve_host_plugins
+    from app.agent.runtime.mode_capabilities import WEB_ASSISTANT_HIDDEN_TOOLS
     from app.social.user_preferences import UserPreferences
     from app.social.web_assistant import web_assistant_memory_id
 
     def _plugin_tools() -> set[str]:
-        overrides = UserPreferences(web_assistant_memory_id(user)).get_plugin_overrides()
-        resolution = resolve_host_plugins(mode, overrides)
+        preferences = UserPreferences(web_assistant_memory_id(user))
+        overrides = preferences.get_plugin_overrides()
+        entry = preferences.get_preferences().get("assistant_entry")
+        resolution = resolve_host_plugins(mode, overrides, entry_id=entry)
         if resolution is None:
             return set()
         return set(resolution.enabled.resident_tools) | set(resolution.enabled.deferred_tools)
 
-    return tools | await asyncio.to_thread(_plugin_tools)
+    return (tools | await asyncio.to_thread(_plugin_tools)) - WEB_ASSISTANT_HIDDEN_TOOLS
 
 
 @router.get("")

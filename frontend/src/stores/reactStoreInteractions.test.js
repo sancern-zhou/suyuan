@@ -58,3 +58,12 @@ test('agentMode falls back through resolution, interaction, state then global mo
     'expert'
   )
 })
+
+test('publish approval ID comes only from the server response', () => {
+  const options = { interaction: { interaction_id: 'it-1', mode: 'assistant' } }
+  assert.equal('publishInteractionId' in buildQuestionResumeOptions(options), false)
+  assert.equal(buildQuestionResumeOptions({
+    ...options,
+    resolution: { publish_interaction_id: 'it-1' }
+  }).publishInteractionId, 'it-1')
+})

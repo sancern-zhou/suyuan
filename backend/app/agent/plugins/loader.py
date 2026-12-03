@@ -11,13 +11,16 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Optional
+from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Optional, Tuple
 
 import structlog
 from pydantic import ValidationError
 
 from app.agent.plugins.models import (
+    EMPTY_CATALOG,
+    PLUGIN_HOST_MODE,
     PLUGIN_RESIDENT_SCHEMA_CHAR_CAP,
+    AssistantEntry,
     AvailablePlugin,
     PluginCatalog,
     PluginManifest,
@@ -63,20 +66,19 @@ class _Entry:
     extended: bool = False
 
 
-def _registered_tool_schema(tool_name: str) -> Optional[Dict[str, Any]]:
-    """已注册、未被运行时禁用、且允许向 Agent 暴露的工具 schema；否则 None。"""
-    from app.agent.prompts.tool_registry import (
-        AGENT_HIDDEN_TOOL_NAMES,
-        AGENT_INTERNAL_TOOL_NAMES,
-    )
-    from app.agent.tool_adapter import global_tool_registry
+def _registered_tool_schemas(tool_names: List[str]) -> Dict[str, Dict[str, Any]]:
+    """用 planner 同一入口读取已注册、可见且有效的助手工具 schema。"""
+    from app.agent.tool_adapter import get_tool_schemas
 
-    if tool_name in AGENT_HIDDEN_TOOL_NAMES or tool_name in AGENT_INTERNAL_TOOL_NAMES:
-        return None
-    tool = global_tool_registry.get_tool(tool_name)
-    if tool is None or not tool.is_available():
-        return None
-    return tool.get_function_schema()
+    return {
+        schema["name"]: schema for schema in get_tool_schemas(
+            mode=PLUGIN_HOST_MODE, allowed_tool_names=tool_names
+        )
+    }
+
+
+def _registered_tool_schema(tool_name: str) -> Optional[Dict[str, Any]]:
+    return _registered_tool_schemas([tool_name]).get(tool_name)
 
 
 def _published_skill_ids() -> FrozenSet[str]:
@@ -213,9 +215,8 @@ def _validate_partition(entries: List[_Entry]) -> None:
             owner[tool_name] = entry.id
 
 
-def _validate_dependencies(entries: List[_Entry]) -> None:
+def _validate_dependencies(entries: List[_Entry], known: set[str]) -> None:
     """I3：requires 指向已声明的插件，且依赖无环。"""
-    known = {entry.id for entry in entries}
     graph: Dict[str, List[str]] = {}
     for entry in entries:
         unknown = [name for name in entry.manifest.requires if name not in known]
@@ -228,7 +229,7 @@ def _validate_dependencies(entries: List[_Entry]) -> None:
     cycles: List[List[str]] = []
     stack: List[str] = []
 
-    def visit(node: str) -> bool:
+    def visit(node: str) -> None:
         state[node] = 1
         stack.append(node)
         for dependency in graph.get(node, []):
@@ -252,24 +253,31 @@ def _validate_dependencies(entries: List[_Entry]) -> None:
                 _fail(entry, detail)
 
 
-def _validate_host_base(entries: List[_Entry], declared: PluginsManifest) -> None:
-    """I2：插件工具不得与宿主模式的基础集重叠。"""
+def _assistant_host_base(declared: PluginsManifest) -> Optional[FrozenSet[str]]:
+    """兼容既有 host_modes 配置，仅 assistant 作为插件宿主。"""
     from app.agent.prompts.tool_registry import get_tools_by_mode
 
-    base_by_mode: Dict[str, FrozenSet[str]] = {}
+    assistant_base = None
     for host_mode in declared.host_modes:
         try:
-            base_by_mode[host_mode] = frozenset(get_tools_by_mode(host_mode).keys())
+            base = get_tools_by_mode(host_mode)
         except ValueError as exc:
             raise ProjectConfigError(
                 f"plugins.host_modes references unknown mode {host_mode!r}"
             ) from exc
+        if host_mode == PLUGIN_HOST_MODE:
+            assistant_base = frozenset(base)
+    return assistant_base
+
+
+def _validate_host_base(entries: List[_Entry], base: FrozenSet[str]) -> None:
+    """I2：插件工具不得与宿主模式的基础集重叠。"""
+    from app.agent.runtime.mode_capabilities import WEB_ASSISTANT_HIDDEN_TOOLS
+
     for entry in entries:
-        for host_mode, base in base_by_mode.items():
-            overlap = sorted(set(entry.manifest.all_tools) & base)
-            if overlap:
-                _fail(entry, f"tools already belong to host mode {host_mode!r}: {overlap}")
-                break
+        overlap = sorted(set(entry.manifest.all_tools) & (base | WEB_ASSISTANT_HIDDEN_TOOLS))
+        if overlap:
+            _fail(entry, f"tools already belong to host mode {PLUGIN_HOST_MODE!r}: {overlap}")
 
 
 def _validate_skills(entries: List[_Entry], skill_ids: Callable[[], FrozenSet[str]]) -> None:
@@ -313,9 +321,11 @@ def _resolve_availability(
     entries: Dict[str, _Entry],
     declared: PluginsManifest,
     project_disabled_tools: Iterable[str],
-    tool_schema: Callable[[str], Optional[Dict[str, Any]]],
+    tool_schema: Optional[Callable[[str], Optional[Dict[str, Any]]]],
 ) -> Tuple[List[AvailablePlugin], List[UnavailablePlugin]]:
     """可用性三事实：声明成立 → 工具齐备且预算内 → 依赖可用。"""
+    from app.agent.tool_adapter import apply_deferred_tool_stubs
+
     disabled_tools = set(project_disabled_tools)
     unavailable: List[UnavailablePlugin] = []
     candidates: List[_Entry] = []
@@ -337,15 +347,16 @@ def _resolve_availability(
         else:
             candidates.append(entry)
 
+    names = sorted({name for entry in candidates for name in entry.manifest.all_tools} - disabled_tools)
+    schemas = (
+        {name: schema for name in names if (schema := tool_schema(name)) is not None}
+        if tool_schema is not None
+        else _registered_tool_schemas(names)
+    )
     ready: List[AvailablePlugin] = []
     for entry in candidates:
         manifest = entry.manifest
-        schemas = {name: tool_schema(name) for name in manifest.all_tools}
-        missing = [
-            name
-            for name in manifest.tools.resident
-            if schemas.get(name) is None or name in disabled_tools
-        ]
+        missing = [name for name in manifest.tools.resident if name not in schemas]
         if missing:
             unavailable.append(
                 UnavailablePlugin(
@@ -357,11 +368,7 @@ def _resolve_availability(
             )
             continue
         # deferred 缺项只剔除该工具并告警，不影响插件可用（设计 §4.1）。
-        deferred = tuple(
-            name
-            for name in manifest.tools.deferred
-            if schemas.get(name) is not None and name not in disabled_tools
-        )
+        deferred = tuple(name for name in manifest.tools.deferred if name in schemas)
         dropped = sorted(set(manifest.tools.deferred) - set(deferred))
         if dropped:
             logger.warning(
@@ -381,6 +388,9 @@ def _resolve_availability(
                 )
             )
             continue
+        initial_deferred, _, _ = apply_deferred_tool_stubs(
+            [schemas[name] for name in deferred], deferred_names=frozenset(deferred)
+        )
         base_enabled = (
             entry.id in declared.default_enabled
             if declared.default_enabled is not None
@@ -395,13 +405,14 @@ def _resolve_availability(
                 deferred=deferred,
                 resident_schema_chars=resident_chars,
                 base_enabled=base_enabled,
+                deferred_schema_chars=sum(schema_chars(schema) for schema in initial_deferred),
             )
         )
 
-    ready_ids = {plugin.id for plugin in ready}
     resolved: List[AvailablePlugin] = []
-    for plugin in ready:
-        blockers = [name for name in plugin.requires if name not in ready_ids]
+    resolved_ids: set[str] = set()
+    for plugin in _topological_order(ready):
+        blockers = [name for name in plugin.requires if name not in resolved_ids]
         if blockers:
             unavailable.append(
                 UnavailablePlugin(
@@ -413,9 +424,10 @@ def _resolve_availability(
             )
         else:
             resolved.append(plugin)
+            resolved_ids.add(plugin.id)
 
     unavailable.sort(key=lambda item: item.id)
-    return _topological_order(resolved), unavailable
+    return resolved, unavailable
 
 
 def _report(project_id: str, catalog: PluginCatalog) -> None:
@@ -443,14 +455,17 @@ def load_plugin_catalog(
     project_id: str,
     *,
     repo_root: Optional[Path] = None,
-    tool_schema: Callable[[str], Optional[Dict[str, Any]]] = _registered_tool_schema,
+    tool_schema: Optional[Callable[[str], Optional[Dict[str, Any]]]] = None,
     skill_ids: Callable[[], FrozenSet[str]] = _published_skill_ids,
 ) -> PluginCatalog:
-    """构建项目的插件目录。项目未声明 ``backend.plugins`` 时返回空目录。"""
+    """构建项目的助手插件目录。项目未开放助手宿主时返回空目录。"""
     context = load_project_context(project_id, repo_root=repo_root)
     declared = context.manifest.backend.plugins
     if declared is None:
-        return PluginCatalog(host_modes=(), plugins=(), unavailable=())
+        return EMPTY_CATALOG
+    base = _assistant_host_base(declared)
+    if base is None:
+        return EMPTY_CATALOG
 
     root = (repo_root or repository_root()).resolve()
     entries = _load_entries(root, project_id)
@@ -459,17 +474,46 @@ def load_plugin_catalog(
     loaded = list(entries.values())
     _validate_forbidden_tools(_valid(loaded))
     _validate_partition(_valid(loaded))
-    _validate_dependencies(_valid(loaded))
-    _validate_host_base(_valid(loaded), declared)
+    # 一个已声明但无效的依赖属于可用性问题，而非引用了不存在的清单。
+    _validate_dependencies(_valid(loaded), set(entries))
+    _validate_host_base(_valid(loaded), base)
     _validate_skills(_valid(loaded), skill_ids)
 
     plugins, unavailable = _resolve_availability(
         entries, declared, context.manifest.backend.disabled_tools, tool_schema
     )
     catalog = PluginCatalog(
-        host_modes=tuple(declared.host_modes),
+        host_modes=(PLUGIN_HOST_MODE,),
         plugins=tuple(plugins),
         unavailable=tuple(unavailable),
+        entries=assistant_entries(declared),
     )
     _report(project_id, catalog)
     return catalog
+
+
+def assistant_entries(declared: Optional[PluginsManifest]) -> Tuple[AssistantEntry, ...]:
+    if declared is None:
+        return ()
+    return tuple(
+        AssistantEntry(
+            id=entry.id,
+            name=entry.name,
+            description=entry.description,
+            plugins=tuple(entry.plugins),
+            default_enabled=tuple(entry.default_enabled),
+            prompt=entry.prompt.strip(),
+        )
+        for entry in declared.entries
+    )
+
+
+def assistant_entry_prompt(project_id: str, entry_id: Optional[str]) -> str:
+    """入口的场景说明（只读项目声明，不加载工具目录），供助手提示词附加。"""
+    if not entry_id or entry_id == "general":
+        return ""
+    declared = load_project_context(project_id).manifest.backend.plugins
+    for entry in assistant_entries(declared):
+        if entry.id == entry_id:
+            return entry.prompt
+    return ""

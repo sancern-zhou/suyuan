@@ -6,7 +6,7 @@
 
 import pytest
 
-from app.agent.plugins.models import UnavailableReason
+from app.agent.plugins.models import UnavailableReason, schema_chars
 from app.project_config.loader import ProjectConfigError
 
 
@@ -227,16 +227,33 @@ def test_i2_plugin_tools_cannot_overlap_host_base(plugin_repo):
     assert "host mode 'assistant'" in alpha.detail and base_tool in alpha.detail
 
 
-def test_i2_only_checked_for_declared_host_modes(plugin_repo):
-    from app.agent.prompts.tool_registry import get_tools_by_mode
-
-    # 取一个只在 office 基础集、不在 expert 基础集里的工具
-    office_only = sorted(set(get_tools_by_mode("office")) - set(get_tools_by_mode("expert")))
-    assert office_only, "office 基础集应包含 expert 没有的工具"
-    plugin_repo.manifest("alpha", tools={"resident": [office_only[0]]})
+def test_non_assistant_only_configuration_has_no_active_catalog(plugin_repo):
+    plugin_repo.manifest("alpha")
     plugin_repo.declare({"host_modes": ["expert"], "enabled": ["alpha"]})
 
-    assert [plugin.id for plugin in plugin_repo.load().plugins] == ["alpha"]
+    catalog = plugin_repo.load()
+
+    assert catalog.declared is False
+    assert catalog.host_modes == catalog.plugins == catalog.unavailable == ()
+
+
+def test_mixed_host_configuration_checks_only_assistant_overlap(plugin_repo):
+    from app.agent.plugins.loader import FORBIDDEN_PLUGIN_TOOL_NAMES
+    from app.agent.prompts.tool_registry import (
+        AGENT_HIDDEN_TOOL_NAMES, AGENT_INTERNAL_TOOL_NAMES, get_tools_by_mode,
+    )
+
+    expert_only = sorted(
+        set(get_tools_by_mode("expert")) - set(get_tools_by_mode("assistant"))
+        - FORBIDDEN_PLUGIN_TOOL_NAMES - AGENT_HIDDEN_TOOL_NAMES - AGENT_INTERNAL_TOOL_NAMES - {"spawn"}
+    )
+    plugin_repo.manifest("alpha", tools={"resident": [expert_only[0]]})
+    plugin_repo.declare({"host_modes": ["expert", "assistant"], "enabled": ["alpha"]})
+
+    catalog = plugin_repo.load()
+
+    assert catalog.host_modes == ("assistant",)
+    assert [plugin.id for plugin in catalog.plugins] == ["alpha"]
 
 
 def test_unknown_host_mode_is_a_project_config_error(plugin_repo):
@@ -347,17 +364,48 @@ def test_resident_schema_budget_is_per_plugin(plugin_repo):
     assert alpha.reason is UnavailableReason.BUDGET_EXCEEDED
 
 
-def test_unavailable_dependency_propagates(plugin_repo):
-    plugin_repo.manifest("alpha", tools={"resident": ["gone_tool"]})
-    plugin_repo.schemas.pop("gone_tool")
-    plugin_repo.manifest("beta", requires=["alpha"])
-    plugin_repo.declare({"enabled": ["alpha", "beta"]})
+def test_initial_deferred_budget_uses_planner_stubs_and_exemptions(plugin_repo):
+    from app.agent.tool_adapter import make_stub_schema
 
-    unavailable = _unavailable(plugin_repo.load())
+    plugin_repo.manifest("alpha", tools={"resident": ["full"], "deferred": ["small", "large", "gone"]})
+    plugin_repo.schemas["large"]["parameters"]["properties"]["q"]["description"] = "参数" * 1_000
+    plugin_repo.schemas.pop("gone")
+    plugin_repo.declare({"enabled": ["alpha"]})
 
-    assert unavailable["alpha"].reason is UnavailableReason.TOOL_MISSING
-    assert unavailable["beta"].reason is UnavailableReason.DEPENDENCY_UNAVAILABLE
-    assert "alpha" in unavailable["beta"].detail
+    plugin = plugin_repo.load().get("alpha")
+
+    assert plugin.resident_schema_chars == schema_chars(plugin_repo.schemas["full"])
+    assert plugin.deferred_schema_chars == (
+        schema_chars(plugin_repo.schemas["small"]) + schema_chars(make_stub_schema(plugin_repo.schemas["large"]))
+    )
+
+
+@pytest.mark.parametrize("reason", [UnavailableReason.TOOL_MISSING, UnavailableReason.INVALID_MANIFEST,
+                                    UnavailableReason.NOT_ENABLED, UnavailableReason.BUDGET_EXCEEDED])
+def test_unavailable_dependency_propagates_transitively(plugin_repo, reason):
+    path = plugin_repo.manifest("zeta")
+    enabled = ["alpha", "middle", "zeta"]
+    if reason is UnavailableReason.TOOL_MISSING:
+        plugin_repo.schemas.pop("zeta_tool")
+    elif reason is UnavailableReason.INVALID_MANIFEST:
+        path.write_text("id: [broken", encoding="utf-8")
+    elif reason is UnavailableReason.NOT_ENABLED:
+        enabled.remove("zeta")
+    else:
+        plugin_repo.schemas["zeta_tool"]["description"] = "字" * 30_001
+    plugin_repo.manifest("alpha", requires=["middle"])
+    plugin_repo.manifest("middle", requires=["zeta"])
+    plugin_repo.declare({"enabled": enabled})
+
+    catalog = plugin_repo.load()
+    unavailable = _unavailable(catalog)
+
+    assert catalog.plugins == ()
+    assert unavailable["zeta"].reason is reason
+    assert unavailable["middle"].reason is UnavailableReason.DEPENDENCY_UNAVAILABLE
+    assert "zeta" in unavailable["middle"].detail
+    assert unavailable["alpha"].reason is UnavailableReason.DEPENDENCY_UNAVAILABLE
+    assert "middle" in unavailable["alpha"].detail
 
 
 def test_plugins_are_ordered_requires_first_then_by_id(plugin_repo):

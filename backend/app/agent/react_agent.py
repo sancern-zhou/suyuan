@@ -23,7 +23,7 @@ from .memory.hybrid_manager import HybridMemoryManager
 from .core.loop import ReActLoop
 from .core.planner import ReActPlanner
 from .core.executor import ToolExecutor
-from .runtime.mode_capabilities import supports_native_multimodal
+from .runtime.mode_capabilities import WEB_ASSISTANT_HIDDEN_TOOLS, supports_native_multimodal
 from .runtime.session_advisory_lock import serialize_agent_session
 from .resources.runtime import (
     event_turn_sequence,
@@ -174,6 +174,7 @@ class ReActAgent:
     async def _resolve_host_plugins(
         manual_mode: Optional[str],
         assistant_user_preferences: Optional[dict],
+        entry_id: Optional[str] = None,
     ) -> Optional[Any]:
         """插件宿主模式：按「项目默认 + 用户覆盖」解析本轮生效的插件工具集。
 
@@ -189,12 +190,14 @@ class ReActAgent:
             resolve_host_plugins,
             manual_mode,
             overrides if isinstance(overrides, dict) else None,
+            entry_id=entry_id,
         )
         if resolution is None:
             return None
         logger.info(
             "host_plugins_resolved",
             mode=manual_mode,
+            entry=entry_id,
             enabled=[plugin.id for plugin in resolution.enabled.plugins],
             auto_enabled=list(resolution.auto_enabled),
             over_budget=list(resolution.over_budget),
@@ -521,10 +524,13 @@ class ReActAgent:
                 try:
                     from .memory.active_memory_retriever import build_memory_context
 
-                    memory_context = build_memory_context(
+                    # 记忆注入要读 MEMORY.md 并扫描/加锁整个 facts 目录，放到线程里
+                    # 执行；to_thread 会带上当前 context，快照语义不变。
+                    memory_context = await asyncio.to_thread(
+                        build_memory_context,
                         memory_store=assistant_memory_store,
                         query=user_query,
-                        recent_messages=initial_messages or []
+                        recent_messages=initial_messages or [],
                     )
                 except ModuleNotFoundError as e:
                     logger.warning("active_memory_retriever_missing_fallback", error=str(e))
@@ -547,7 +553,9 @@ class ReActAgent:
                 memory_store.create_snapshot()
                 memory_snapshot_created = True
                 from .memory.active_memory_retriever import build_memory_context
-                memory_context = build_memory_context(memory_store, user_query)
+                memory_context = await asyncio.to_thread(
+                    build_memory_context, memory_store, user_query
+                )
 
         # ✅ 统一：记录记忆注入日志
         if memory_context:
@@ -629,6 +637,22 @@ class ReActAgent:
             task_list=run_task_list,
             llm_planner=run_planner,
         )
+        run_executor.runtime_metadata = dict(runtime_metadata or {})
+        # Child turns inherit tool-context metadata. Consume this request-only flag here,
+        # so a delegation cannot inherit the privilege even if its target mode changes.
+        web_requested = run_executor.runtime_metadata.pop("web_assistant_interactive", None)
+        web_assistant_interactive = (
+            web_requested is True
+            and manual_mode == "assistant"
+            and not run_executor.runtime_metadata.get("scheduled_task")
+            and not run_executor.runtime_metadata.get("background")
+            and not run_executor.runtime_metadata.get("agent_depth")
+        )
+        run_executor.web_assistant_interactive = web_assistant_interactive
+        # 入口预设只在 Web 助手生效；其它入口与模式看不到这层配置。
+        assistant_entry = (
+            run_executor.runtime_metadata.get("assistant_entry") if web_assistant_interactive else None
+        )
         if manual_mode in {"assistant", "office"}:
             from app.agent.prompts.tool_registry import get_tools_by_mode
 
@@ -646,14 +670,19 @@ class ReActAgent:
         run_executor.session_storage_mode = session_storage_mode or manual_mode
         run_executor.user_identifier = user_identifier
         run_executor.assistant_memory_store = memory_store if manual_mode == "assistant" else None
-        run_executor.runtime_metadata = dict(runtime_metadata or {})
-        run_executor.plugin_publish_grant = plugin_publish_grant if isinstance(plugin_publish_grant, dict) else None
-        # 插件宿主模式：基础集 ∪ 已启用插件的工具（项目未开放插件时为 None，零行为变化）。
-        plugin_tools = await self._resolve_host_plugins(manual_mode, assistant_user_preferences)
-        if plugin_tools is not None:
-            from app.agent.plugins.runtime import inject_plugin_tools
+        run_executor.plugin_publish_grant = None
+        if web_assistant_interactive:
+            if isinstance(plugin_publish_grant, dict):
+                run_executor.plugin_publish_grant = plugin_publish_grant
+            plugin_tools = await self._resolve_host_plugins(
+                manual_mode, assistant_user_preferences, entry_id=assistant_entry
+            )
+            if plugin_tools is not None:
+                from app.agent.plugins.runtime import inject_plugin_tools
 
-            inject_plugin_tools(run_executor, plugin_tools)
+                inject_plugin_tools(run_executor, plugin_tools)
+            for name in WEB_ASSISTANT_HIDDEN_TOOLS:
+                run_executor.tool_registry.pop(name, None)
         latest_resource_version: int | None = None
         resource_failures: list[dict[str, Any]] = []
         published_resource_ids: list[str] = []
@@ -713,6 +742,14 @@ class ReActAgent:
                 extra_tool_names=list(dict.fromkeys(extra_tool_names or [])),
             )
 
+            react_loop.context_builder.web_assistant_interactive = web_assistant_interactive
+            if web_assistant_interactive and assistant_entry:
+                from config.settings import settings
+                from app.agent.plugins.loader import assistant_entry_prompt
+
+                react_loop.context_builder.assistant_entry_prompt = assistant_entry_prompt(
+                    settings.project_id, assistant_entry
+                )
             run_executor.configure_resource_tracking(
                 service=resource_service,
                 context_builder=react_loop.context_builder,
@@ -1435,7 +1472,11 @@ class ReActAgent:
             "   - remember_fact: 添加新事实（必须带 source_ref 与 applies_when）",
             "   - replace_memory: 更新已过时或被修正的事实",
             "   - remove_memory: 删除错误事实",
-            "4. 对包含 human_feedback 的对话，先检索当前模式案例库；如果反馈形成了可复用判断，使用 agent_case_library 记录案例，案例内容由你依据反馈总结，避免重复记录",
+            "4. 对包含 human_feedback 的对话，先用 agent_case_library 的 search 检索当前模式案例库，再决定是否 record：",
+            "   - 案例以用户真实反馈为准：user_feedback 引用用户对各条目的判定与原话理由（无理由如实注明），不得用流程描述替代；",
+            "   - lesson 必须是判定型经验（下次遇到什么证据应如何判定，写明规则/字段/设备依据）；",
+            "   - 报告生成等流程性内容不入案例库；scenario 固定传 ops_work_order_audit；",
+            "   - 会话 Agent 已记录过的本轮判定不再重记；纯程序性确认（无新判定信息）不记录",
             "5. 给出简洁总结（不超过50字）",
             "",
             "**注意事项**：",

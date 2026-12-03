@@ -23,7 +23,7 @@ from .tool_loop_guard import build_no_progress_reminder
 from .transcript_repairer import TranscriptRepairer
 from .types import PlannerResult, RunState, ToolCall
 from .cancellation import AgentRunCancelled, cancellation_registry
-from .mode_capabilities import supports_native_multimodal
+from .mode_capabilities import WEB_ASSISTANT_HIDDEN_TOOLS, supports_native_multimodal
 from .ownership import run_ownership_registry
 from .steering import steering_registry
 from .time_budget import TimeBudget
@@ -228,13 +228,15 @@ class AgentRuntime:
                 )
             }
             deferred_names = frozenset(deferred_names) | frozenset(plugin_candidates)
+        hidden_tools = self._web_assistant_hidden_tools(state)
+        deferred_names = deferred_names - hidden_tools
         registry = getattr(self.executor, "tool_registry", None)
         if not deferred_names or not isinstance(registry, dict):
             return frozenset()
         from app.tools.agent_tools.tool_search_tool import ToolSearchTool
 
         registry["tool_search"] = ToolSearchTool(
-            mode=state.mode, extra_candidates=plugin_candidates
+            mode=state.mode, extra_candidates=plugin_candidates, excluded_names=hidden_tools,
         )
         # 失败兜底（tool_coordinator）经 executor.runtime_metadata 读取运行模式。
         metadata = getattr(self.executor, "runtime_metadata", None)
@@ -1514,6 +1516,11 @@ class AgentRuntime:
                 error=str(exc),
             )
 
+    def _web_assistant_hidden_tools(self, state: RunState) -> frozenset[str]:
+        if state.mode == "assistant" and getattr(self.executor, "web_assistant_interactive", False) is True:
+            return WEB_ASSISTANT_HIDDEN_TOOLS
+        return frozenset()
+
     def _allowed_tool_names_for_state(self, state: RunState) -> Optional[List[str]]:
         if state.mode == "custom" and hasattr(self.executor, "tool_registry"):
             return list(self.executor.tool_registry.keys())
@@ -1554,12 +1561,17 @@ class AgentRuntime:
                 if name in phase_tools or name in {"submit_result", "escalate", "report_finding", "tool_search"}
             ]
         elif not self.config.extra_tool_names and state.mode not in {"assistant", "office"}:
-            # names 与模式白名单完全一致时返回 None（get_tool_schemas 按 mode
-            # 自行取白名单，等价但省一次列表）；deferred 模式注入了 tool_search，
-            # 名单已超出白名单，必须显式返回让 _run_planner_stream 回填其 schema。
-            if "tool_search" not in names:
+            # 无固定工作流时 None 表示回退到模式默认工具集；但动态注入的
+            # 交付工具（submit_result/escalate/report_finding）与 deferred 模式
+            # 注入的 tool_search 都不在模式白名单里，必须在回退前显式保留，
+            # 否则 _run_planner_stream 的动态 schema 补齐循环会空转，模型看不到它们。
+            if "tool_search" not in names and not any(
+                name in executor_registry
+                for name in ("submit_result", "escalate", "report_finding")
+            ):
                 return None
-        return list(dict.fromkeys(names))
+        hidden_tools = self._web_assistant_hidden_tools(state)
+        return list(dict.fromkeys(name for name in names if name not in hidden_tools))
 
     def _fixed_workflow_blocked_observation(
         self,

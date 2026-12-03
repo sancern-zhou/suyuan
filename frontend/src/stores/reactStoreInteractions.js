@@ -9,6 +9,7 @@ export function buildQuestionResumeOptions({ resolution, interaction, interactio
     agentMode: resolution?.mode || interaction?.mode || interactionState?.mode || currentMode,
     synthetic: true,
     syntheticMeta: { source: 'structured_question_resume', interaction_id: interaction?.interaction_id },
+    ...(resolution?.publish_interaction_id ? { publishInteractionId: resolution.publish_interaction_id } : {}),
     queuedAlreadyShown: true,
     preserveCurrentMode: Boolean(externalTarget)
   }
