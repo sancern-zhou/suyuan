@@ -9,11 +9,14 @@ from config.settings import settings
 
 def test_henan_city_map_uses_new_standard_breakpoints_by_metric():
     from app.tools.visualization.create_business_chart.domain.henan_city_map import (
+        COLORS,
         LEVELS,
         NEW_STANDARD_CONCENTRATION_BREAKS,
         _metric_key,
     )
+    from app.utils.environment_charts import AQI_COLORS
 
+    assert COLORS == list(AQI_COLORS)
     assert LEVELS == (50, 100, 150, 200, 300)
     assert NEW_STANDARD_CONCENTRATION_BREAKS["PM2_5"] == (35, 60, 115, 150, 250)
     assert NEW_STANDARD_CONCENTRATION_BREAKS["PM10"] == (50, 120, 250, 350, 420)

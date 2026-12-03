@@ -21,10 +21,12 @@ from matplotlib.patches import Patch, Polygon as MplPolygon
 from matplotlib.path import Path as MplPath
 
 from app.tools.visualization.create_business_chart.text import normalize_matplotlib_label_text
+from app.utils.environment_charts import AQI_COLORS
 from app.utils.font_utils import apply_font_to_figure, configure_chinese_font
 
 DEFAULT_BOUNDARY_ASSET = Path(__file__).resolve().parents[1] / "assets" / "china_city_boundaries.geojson"
-COLORS = ["#10b981", "#f2e600", "#f59e0b", "#ef4444", "#7c3aed", "#991b1b"]
+# HJ 633-2026 appendix-A six-level palette, shared with execute_python charts.
+COLORS = list(AQI_COLORS)
 LEVELS = (50, 100, 150, 200, 300)
 # HJ 633-2026 concentration breakpoints at IAQI 50/100/150/200/300.
 # CO is mg/m3; the other pollutants are ug/m3. AQI itself uses LEVELS above.
