@@ -1,0 +1,10 @@
+id: meteorology
+name: 广东气象与预报
+version: 2
+risk: read
+default_enabled: true
+description: 查广东 21 地市的 NMC 观测、ERA5 历史气象与天气预报，以及站点级气象与风廓线；轨迹与输送研判由专业工作者承接。
+tools:
+  resident: [get_current_weather, get_weather_forecast, get_weather_data]
+  deferred: [get_universal_meteorology, get_platform_weather_image]
+skills: [guangdong-meteorology-lookup]

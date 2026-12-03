@@ -234,6 +234,13 @@ class GuangdongQueryMetricsTool(LLMTool):
         return cubes.pop(), None
 
     # ------------------------------------------------------------ 执行
+    # 审计记录里的查询范围标记；受限入口（Web 助手）覆盖为自己的取值。
+    audit_scope = "full"
+
+    def _project_rows(self, cube: str, results: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """结果投影钩子：默认原样返回，受限入口按允许成员裁剪后再截断。"""
+        return results
+
     async def execute(
         self,
         context: Optional["ExecutionContext"] = None,
@@ -266,7 +273,7 @@ class GuangdongQueryMetricsTool(LLMTool):
         try:
             base_url = os.getenv("CUBE_API_URL", "http://127.0.0.1:4611/cubejs-api/v1")
             body = await query_cube(base_url, os.getenv("CUBE_API_SECRET", ""), query)
-            results = flatten_rows(body)
+            results = self._project_rows(cube, flatten_rows(body))
             results, truncated = truncate_rows(results, requested_limit)
             row_count = len(results)
 
@@ -389,7 +396,7 @@ class GuangdongQueryMetricsTool(LLMTool):
             "agent_mode": str(getattr(context, "agent_mode", "") or "") if context else "",
             "tool": self.tool_name,
             "dataset": f"cube:{cube}" if cube else "cube:?",
-            "params": json.dumps({"query": query, "status": status},
+            "params": json.dumps({"query": query, "status": status, "scope": self.audit_scope},
                                  ensure_ascii=False, default=str)[:4000],
             "row_count": row_count,
             "truncated": truncated,

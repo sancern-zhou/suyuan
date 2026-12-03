@@ -1,0 +1,9 @@
+id: guangdong_ops_metrics
+name: 广东运维指标
+version: 1
+risk: read
+default_enabled: true
+description: 按城市、站点、类型或时间聚合查询广东工单、告警、巡检、设备与绩效指标，口径唯一并带数据时点与质量状态；不含人员、金额与明细取证。
+tools:
+  resident: [query_guangdong_ops_metrics]
+skills: [guangdong-ops-metrics-answers]

@@ -1,0 +1,9 @@
+id: guangdong_monitoring_stations
+name: 广东站点名录
+version: 2
+risk: read
+default_enabled: true
+description: 查广东监测平台站点的名称、编码、城市和区县，以及超级站组分监测能力与站点清单；不含运维单位与人员台账。
+tools:
+  resident: [monitoring_station_catalog, component_station_catalog]
+skills: [guangdong-station-lookup]

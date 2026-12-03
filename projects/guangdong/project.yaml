@@ -331,6 +331,46 @@ frontend:
     - 运维工单审核当前不支持工单流转操作；组分站台账信息缺口会在结论中如实声明。
     - 运维分析报告为多智能体编排任务，全流程一般需要 10 分钟以上，生成期间可先处理其他事项，完成后在会话中查看。
 backend:
+  # Web 助手能力插件（2026-12-03 一次定义并启用常用能力）。
+  # enabled = 本项目开放的候选集；default_enabled = 普通用户缺省装载的能力，
+  # 用户仍可在插件设置里关闭，下一轮对话生效。requires 不自动启用依赖。
+  # 默认六包：站点名录、空气质量监测、气象与预报、运维指标、知识库、业务图表。
+  # 仅授权给受控账号的选项（默认不装载，用户显式开启后生效）：
+  # - compute：execute_python 通用脚本执行。Windows 部署为普通子进程，无独立
+  #   低权限沙箱，沿原工作台配置，默认不随助手装载。
+  # - report_package / report_publish：报告包与对外发布（publish 每次仍需用户
+  #   确认）。正式报告默认交回平台「报告」模式及复核入口，这两包留给受控账号
+  #   验证报告包归属与发布确认链路。report_publish 依赖 report_package，
+  #   report_package 依赖 compute 与 charts，启用时需分别打开。
+  # 不开放：gis_spatial（地图交互依赖问数工作区的渲染与回执链）。
+  plugins:
+    host_modes: [assistant]
+    enabled: [guangdong_monitoring_stations, air_monitoring, meteorology, guangdong_ops_metrics, knowledge_base, charts, compute, report_package, report_publish]
+    default_enabled: [guangdong_monitoring_stations, air_monitoring, meteorology, guangdong_ops_metrics, knowledge_base, charts]
+    # 入口预设（2026-12-03）：同一助手运行时，只换默认能力集合与一小段场景说明。
+    # 缺省/未带 entry_id = 综合入口（上面的 enabled/default_enabled），行为不变。
+    # 监测入口只省约 2K（运维指标包本来就小）；运维入口省约 21K，并且把计算、
+    # 报告包与发布放进同一入口后仍有余量，解决综合入口"全开超预算"的问题。
+    entries:
+      - id: monitoring
+        name: 监测分析
+        description: 空气质量、气象与站点问答，监测数据取数与图表
+        plugins: [guangdong_monitoring_stations, air_monitoring, meteorology, knowledge_base, charts]
+        default_enabled: [guangdong_monitoring_stations, air_monitoring, meteorology, knowledge_base, charts]
+        prompt: >-
+          本入口面向监测分析：空气质量报表与同比、监测取数、气象实况与预报、站点名录、规程知识与图表交付。
+          运维工单、告警、巡检与绩效指标不属于本入口默认能力；用户需要时提示切换到「运维管理」入口，
+          或在本入口插件设置中开启对应能力。组分批量取数交 query_component 固定问数工作者。
+      - id: operations
+        name: 运维管理
+        description: 运维指标、工单审核、故障诊断与跨域风险核验
+        plugins: [guangdong_monitoring_stations, guangdong_ops_metrics, knowledge_base, charts, compute, report_package, report_publish]
+        default_enabled: [guangdong_monitoring_stations, guangdong_ops_metrics, knowledge_base, charts]
+        prompt: >-
+          本入口面向运维管理：工单、告警、巡检、设备与绩效的聚合指标，规程知识与图表交付；
+          例行或故障工单审核委派 ops，站点故障诊断委派 station_fault_diagnosis，
+          跨工单与告警的风险核验用项目运维子模式组织 DAG。空气质量与气象监测取数不属于本入口默认能力，
+          用户需要时提示切换到「监测分析」入口。报告包与对外发布默认关闭，开启后每次发布仍需用户确认。
   # 广东项目自有技能库：优先加载本目录，再叠加共享 backend/docs/skills。
   # 江苏分支技能已引入本地，后续按广东工具与口径改写。
   skills_dir: projects/guangdong/skills
@@ -836,6 +876,8 @@ backend:
   tools:
   - execute_guangdong_mart_sql
   - guangdong_query_metrics
+  # Web 助手受限聚合入口（人员/金额/明细不在允许名单内）
+  - query_guangdong_ops_metrics
   # 三套站点体系各一工具，共用 station_directory 底座：
   # guangdong=运维台账(dim_station) / monitoring=监测平台站点地理快照 / component=组分接口清单(geo_mappings)
   - guangdong_station_catalog

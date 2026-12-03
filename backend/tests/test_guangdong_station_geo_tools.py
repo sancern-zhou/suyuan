@@ -212,3 +212,58 @@ async def test_component_resolver_blocks_uncapable_stations_for_vocs():
     )
     assert error is None
     assert station == "牛牯岭"
+
+
+def test_guangdong_monitoring_station_plugin_is_assistant_only_and_default_on():
+    from app.agent.plugins.loader import load_plugin_catalog
+    from app.agent.plugins.models import PluginRisk
+    from app.agent.plugins.runtime import resolve_host_plugins
+    from app.agent.selection_context import load_skill_selection
+
+    plugin_id = "guangdong_monitoring_stations"
+    skill_id = "guangdong-station-lookup"
+    catalog = load_plugin_catalog("guangdong")
+    assert catalog.host_modes == ("assistant",)
+    plugin = catalog.get(plugin_id)
+    assert plugin.source == "project"
+    assert plugin.risk is PluginRisk.READ
+    assert plugin.base_enabled is True
+    assert plugin.resident == ("monitoring_station_catalog", "component_station_catalog")
+    assert plugin.deferred == plugin.requires == ()
+    assert plugin.manifest.skills == [skill_id]
+    assert load_plugin_catalog("default").get(plugin_id) is None
+
+    assert "monitoring_station_catalog" not in get_tools_by_mode("assistant")
+    assert "monitoring_station_catalog" in get_tools_by_mode("query")
+    assert resolve_host_plugins("query", {plugin_id: True}, project_id="guangdong") is None
+    default = resolve_host_plugins("assistant", {}, project_id="guangdong").enabled
+    opted_out = resolve_host_plugins("assistant", {plugin_id: False}, project_id="guangdong").enabled
+    assert set(plugin.resident) <= set(default.resident_tools)
+    assert not set(plugin.resident) & set(opted_out.resident_tools)
+    assert default.publish_tools == ()
+
+    with pytest.raises(ValueError, match="missing required tools: monitoring_station_catalog"):
+        load_skill_selection(skill_id, available_tools=set(opted_out.resident_tools))
+    skill = load_skill_selection(skill_id, available_tools=set(default.resident_tools))
+    assert skill.required_tools == ["monitoring_station_catalog", "component_station_catalog"]
+
+
+@pytest.mark.asyncio
+async def test_guangdong_monitoring_station_plugin_lookup_returns_only_station_metadata():
+    from app.tools.guangdong.monitoring_station_catalog.tool import MonitoringStationCatalogTool
+
+    tool = MonitoringStationCatalogTool()
+    assert set(tool.get_function_schema()["parameters"]["properties"]) == {
+        "stations", "station_codes", "cities", "districts", "station_types", "limit",
+    }
+    result = await tool.execute(stations=["麓湖"], cities=["广州市"])
+    assert result["status"] == "success"
+    (station,) = result["data"]
+    assert (station["station_name"], station["station_code"], station["city"], station["district"]) == (
+        "麓湖", "1010A", "广州市", "白云区",
+    )
+    assert set(station) == {
+        "station_code", "station_name", "city", "district", "station_type", "station_category",
+        "data_domains", "longitude", "latitude", "address", "unique_code", "admin_code",
+    }
+    assert set(result) == {"status", "success", "data", "metadata", "summary"}

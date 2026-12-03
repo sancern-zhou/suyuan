@@ -358,19 +358,16 @@ def test_assistant_parent_scopes_project_children_with_shared_set():
     assert set(direct["enum"]) == set(dag["enum"])
     # 一行制定位与项目子模式契约要求进入 call_sub_agent；DAG 工具描述不被覆盖
     assert "gd_ops_data_workorder：" in direct["description"]
-    assert "项目工作流子模式" in schemas["call_sub_agent"]["description"]
-    assert "项目工作流子模式" not in schemas["run_agent_workflow"]["description"]
+    assert "项目子模式的 goal" in schemas["call_sub_agent"]["description"]
+    assert "项目子模式的 goal" not in schemas["run_agent_workflow"]["description"]
 
 
 def test_assistant_whitelist_excludes_send_notification():
-    """2026-11-04 业务决策：助手去掉 send_notification（项目级禁用，共享白名单保留）。"""
+    """个人事项工具移除后，广东助手的白名单和 schema 均不展示发送通知。"""
     tools = get_tools_by_mode("assistant")
     assert "send_notification" not in tools
     schemas = {s["name"]: s for s in get_tool_schemas(mode="assistant")}
     assert "send_notification" not in schemas
-    # 许昌等微信渠道部署不受影响：共享白名单仍声明该工具
-    from app.agent.prompts.tool_registry import ASSISTANT_TOOL_ORDER
-    assert "send_notification" in ASSISTANT_TOOL_ORDER
 
 
 def test_crawler_sql_query_disabled_for_guangdong():
