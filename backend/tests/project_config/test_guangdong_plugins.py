@@ -220,14 +220,16 @@ def test_entry_prompt_is_an_optional_web_assistant_section():
 
 
 def test_single_delegation_is_reserved_for_heavy_tasks():
-    """轻任务直做或 DAG；只有审核/诊断/风险分析开放 call_sub_agent。"""
+    """轻任务直做或 DAG；只有审核/诊断开放 call_sub_agent，运维风险分析由助手直接编排 DAG。"""
     from app.agent.workflow.delegation import delegation_error
 
-    for mode in ("ops", "station_fault_diagnosis", "operations_analysis"):
+    for mode in ("ops", "station_fault_diagnosis"):
         assert delegation_error("assistant", [mode], channel="sub_agent") is None
-    for mode in ("office", "knowledge", "query_monitoring_city", "expert_analysis", "ppt"):
+    # operations_analysis 是纯编排父模式：助手不整体委派，盲调被拒并指向 DAG。
+    for mode in ("office", "knowledge", "query_monitoring_city", "expert_analysis", "ppt", "operations_analysis"):
         error = delegation_error("assistant", [mode], channel="sub_agent")
         assert error and "重任务" in error, mode
+    assert "run_agent_workflow" in delegation_error("assistant", ["operations_analysis"], channel="sub_agent")
 
     # DAG 叶节点集合不受单次委派白名单影响。
     assert delegation_error("assistant", ["query_monitoring_city"], channel="workflow") is None
@@ -244,13 +246,21 @@ def test_sub_agent_schema_only_offers_the_declared_heavy_modes():
         for schema in get_tool_schemas(mode="assistant", allowed_tool_names=["call_sub_agent", "run_agent_workflow"])
     }
     direct = schemas["call_sub_agent"]["parameters"]["properties"]["target_mode"]["enum"]
-    assert direct == ["ops", "station_fault_diagnosis", "operations_analysis"]
+    assert direct == ["ops", "station_fault_diagnosis"]
     description = schemas["call_sub_agent"]["parameters"]["properties"]["target_mode"]["description"]
-    assert "站点故障诊断" in description and "运维操作风险分析" in description
+    assert "站点故障诊断" in description and "运维操作风险分析" not in description
 
-    dag = schemas["run_agent_workflow"]["parameters"]["properties"]["workflow"]["properties"]["nodes"]["items"]["properties"]["target_mode"]["enum"]
+    dag_schema = schemas["run_agent_workflow"]
+    dag = dag_schema["parameters"]["properties"]["workflow"]["properties"]["nodes"]["items"]["properties"]["target_mode"]["enum"]
     assert "query_monitoring_city" in dag and "gd_ops_data_workorder" in dag
     assert "operations_analysis" not in dag
+    # 运维风险分析由助手直接编排：gd_ops 节点目录随 DAG 工具描述下发，
+    # 风险核验的路由规则与技能指引写进风险分析节点的一行制定位。
+    catalog = dag_schema["description"]
+    assert "operations_analysis" not in catalog
+    for node in ("gd_ops_data_workorder", "gd_ops_regular_analysis", "gd_ops_risk_analysis"):
+        assert f"- {node}：" in catalog
+    assert "风险核验类问题必须用本节点" in catalog and "operations-risk-prevention-report" in catalog
 
 
 def test_entry_prompt_reaches_the_web_assistant_system_prompt():

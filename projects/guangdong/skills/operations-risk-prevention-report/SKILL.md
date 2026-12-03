@@ -41,12 +41,13 @@ required_tools:
 
 ## 编排方式
 
-- 由 `operations_analysis` 父 Agent 加载；父 Agent 只做拆解、委派、口径核对、结论分级和报告收口。
+- 由运维分析的编排者加载：平台的 `operations_analysis` 模式，或 Web 助手（运维管理入口）；编排者只做拆解、委派、口径核对、结论分级和报告收口。
 - 数据准备按域委派：工单 `gd_ops_data_workorder`、告警 `gd_ops_data_alarm`、巡检 `gd_ops_data_inspection`、绩效 `gd_ops_data_performance`、设备 `gd_ops_data_device`、站点台账 `gd_ops_data_station`、平台到报率 `gd_ops_data_rates`；跨域风险拆成多个域节点再整合。
 - 风险假设核验委派 `gd_ops_risk_analysis`，要求给出支持证据、反证和替代解释；确定性核算可复用 `gd_ops_regular_analysis`。
-- 简单问题用 `call_sub_agent`；正式报告或复杂交叉核验用 `run_agent_workflow`。
-- 预算：并发 3、累计节点 12、重试 3、补图 2 次、累计 1200 秒；不另建工作流绕过预算。
-- 父 Agent 把日期、对象、指标定义、分母、阈值和数据盲区写入节点任务契约；一个分析节点只回答一个问题。
+- 平台 `operations_analysis` 模式：简单问题用 `call_sub_agent`，正式报告或复杂交叉核验用 `run_agent_workflow`。
+- Web 助手：跨域风险核验统一用 `run_agent_workflow` 组织 `gd_ops_*` 节点并自行整合；助手不单次委派 `gd_ops_*` 节点，也不整体委派 `operations_analysis`。
+- 预算：并发 3、累计节点 12、重试 3、补图 2 次、累计 1800 秒；不另建工作流绕过预算。
+- 编排者把日期、对象、指标定义、分母、阈值和数据盲区写入节点任务契约；一个分析节点只回答一个问题。
 
 ## 可开展的风险分析（指引，非全集）
 
@@ -88,6 +89,8 @@ required_tools:
 - 当前未接入或不可用的数据：人员到站签到与轨迹、门禁记录、智能事件中心、质控任务明细与单站质控曲线、停运审批主表（历史停运主表已停更）、站点在线离线历史状态。高值时段离线/停电合规缺少停电报备与动环数据，只能做到报率和告警分布线索。相关方向只能列为数据盲区，不得推测补造。
 
 ## 报告交付
+
+Web 助手未开启报告包插件时不做报告收口：在对话内交付结论与图表，正式报告引导到平台「运维操作风险分析」模式。开启后按下列步骤生成。
 
 1. 先读 `backend/app/tools/report/report_package/references/index.md`。
 2. 组织完整 `report.qmd`；图表由分析节点生成静态图片后作为 `assets` 传入。

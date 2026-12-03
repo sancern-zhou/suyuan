@@ -354,12 +354,13 @@ def test_assistant_parent_scopes_project_children_with_shared_set():
     dag = schemas["run_agent_workflow"]["parameters"]["properties"]["workflow"][
         "properties"]["nodes"]["items"]["properties"]["target_mode"]
     # 轻任务不再单次委派；重任务白名单同时是授权（含项目主模式）。
-    assert direct["enum"] == ["ops", "station_fault_diagnosis", "operations_analysis"]
+    # operations_analysis 是纯编排父模式，不由助手单次委派（运维风险分析走 DAG）。
+    assert direct["enum"] == ["ops", "station_fault_diagnosis"]
     assert children <= set(dag["enum"])
     assert {"office", "knowledge", "query_monitoring_station", "ppt", "board", "ops"} <= set(dag["enum"])
     # 重任务定位与边界进入 call_sub_agent；DAG 工具描述不被覆盖
     assert "站点故障诊断：" in direct["description"]
-    assert "运维操作风险分析：" in direct["description"]
+    assert "运维操作风险分析：" not in direct["description"]
     assert "gd_ops_data_workorder：" not in direct["description"]
     assert "项目子模式的 goal" in schemas["call_sub_agent"]["description"]
     assert "项目子模式的 goal" not in schemas["run_agent_workflow"]["description"]

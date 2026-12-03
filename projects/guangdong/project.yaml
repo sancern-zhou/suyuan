@@ -345,9 +345,13 @@ backend:
   # 不开放：gis_spatial（地图交互依赖问数工作区的渲染与回执链）。
   # 助手单次委派白名单（2026-12-03）：轻任务不再委派——办公、取数、知识问答、
   # 专家分析与报告正文由助手直做，存在独立证据分支或依赖时用 DAG；
-  # 只有工单审核、故障诊断、运维操作风险分析这类重任务才 call_sub_agent。
+  # 只有工单审核、站点故障诊断这类助手自己没有数据能力的专业执行模式才 call_sub_agent。
+  # 2026-12-03 调整：运维操作风险分析不再整体委派 operations_analysis——它不带取数
+  # 工具，职责就是拆任务、跑 gd_ops DAG、整合，而助手拥有同一套 DAG 权限（见
+  # agent_workflow_parents.assistant）；改由助手直接编排并整合，追问可在原工作流补图，
+  # 避免两层编排与两次整合。正式的风险防范报告交回平台「运维操作风险分析」模式。
   # DAG 叶节点集合不受本字段影响；未声明的项目保持共享默认委派行为。
-  assistant_sub_agent_modes: [ops, station_fault_diagnosis, operations_analysis]
+  assistant_sub_agent_modes: [ops, station_fault_diagnosis]
   plugins:
     host_modes: [assistant]
     enabled: [guangdong_monitoring_stations, air_monitoring, meteorology, guangdong_ops_metrics, knowledge_base, charts, office_reader, compute, report_package, report_publish]
@@ -373,8 +377,12 @@ backend:
         default_enabled: [guangdong_monitoring_stations, guangdong_ops_metrics, knowledge_base, charts, office_reader]
         prompt: >-
           本入口面向运维管理：工单、告警、巡检、设备与绩效的聚合指标，规程知识与图表交付；
-          例行或故障工单审核委派 ops，站点故障诊断委派 station_fault_diagnosis，
-          跨工单与告警的风险核验用项目运维子模式组织 DAG。空气质量与气象监测取数不属于本入口默认能力，
+          例行或故障工单审核委派 ops，站点故障诊断委派 station_fault_diagnosis。
+          运维风险分析由你直接编排：用项目运维子模式组织 DAG 并自行整合，不整体委派 operations_analysis；
+          编排前先读技能 operations-risk-prevention-report，沿用其中的风险方向、口径硬约束与结论边界，
+          每个数值写明统计对象、时间范围与分母，不出现表名、字段名与工具名，疑似线索只建议核查、不作责任认定。
+          正式的风险防范报告交回平台「运维操作风险分析」模式；仅当用户已开启报告包插件时，才在对话内按技能的报告交付流程生成。
+          空气质量与气象监测取数不属于本入口默认能力，
           用户需要时提示切换到「监测分析」入口。报告包与对外发布默认关闭，开启后每次发布仍需用户确认。
   # 广东项目自有技能库：优先加载本目录，再叠加共享 backend/docs/skills。
   # 江苏分支技能已引入本地，后续按广东工具与口径改写。
@@ -438,7 +446,7 @@ backend:
     gd_ops_data_rates: projects/guangdong/prompts/internal/gd_ops_data_rates.md
     gd_ops_regular_analysis: projects/guangdong/prompts/internal/gd_ops_regular_analysis.md
     gd_ops_risk_analysis: projects/guangdong/prompts/internal/gd_ops_risk_analysis.md
-  # workflow 子模式仅由 operations_analysis 委派，不出现在前台。
+  # workflow 子模式由 operations_analysis 与助手（DAG）委派，不出现在前台。
   # 参照江苏 2026-10-12 按数据域拆子模式的做法：每个子模式只在
   # agent_mode_tools 暴露本域工具，父 Agent 无法把跨域任务塞给单个节点。
   # 2026-12-02 删除子 Agent 步数上限（不再声明 max_iterations = None）：
@@ -487,14 +495,15 @@ backend:
       outputs: 结构化 findings、evidence、uncertainties、data_gaps 与资源引用
       timeout_seconds: 420
     gd_ops_regular_analysis:
-      positioning: 常态监管专题分析
+      # positioning 与 boundary 以一行制进入父 Agent 的节点目录：写明分工，让编排者按问题类型选节点。
+      positioning: 常态监管专题分析：回答一个运维监管问题（确定性核算、异常清单、管理解释与图表）；风险假设核验归 gd_ops_risk_analysis，不在此混合处理
       scope: 复用共享数据回答一个运维问题（确定性核算、异常清单、管理解释与图表）
       boundary: 不重新查询业务来源、不作因果或责任认定、不成稿
       outputs: 结构化 findings、evidence、uncertainties、data_gaps 与资源引用；分析图表随节点交付
       # D6：分析子 agent 超时下限 900s（2026-11-05，实测跨节点数据分析 8–12 分钟）
       timeout_seconds: 900
     gd_ops_risk_analysis:
-      positioning: 风险线索专题分析
+      positioning: 风险线索专题分析：核验一个风险假设，列支持证据、反证与替代解释；风险核验类问题必须用本节点，方法见技能 operations-risk-prevention-report
       require_counter_evidence: true
       scope: 复用共享数据核验一个风险假设，列支持证据、反证与替代解释
       boundary: 证据不足只报线索和缺口，不认定违规、不自行补查或成稿
@@ -571,12 +580,11 @@ backend:
   target_mode_contracts:
     # 助手重任务委派目标（assistant_sub_agent_modes）：主模式也可被单次委派，
     # 委派后按各自提示词与工具白名单执行，不再开放轻量任务委派。
+    # operations_analysis 不在此声明（2026-12-03）：它是纯编排父模式，助手既不单次
+    # 委派它，也不能把它当 DAG 节点；运维风险分析由助手直接编排 gd_ops 子模式完成。
     station_fault_diagnosis:
       positioning: 站点故障诊断：按站点、设备、时间窗口与异常现象，结合工单处置记录、设备生命周期、告警通知、站点监测数据与知识图谱线索，给出候选原因排序、支持与反证证据、缺失信息和现场处置建议。
       boundary: 只诊断与取证，不作责任认定、不生成正式报告；证据不足时列出缺口与现场核验建议，不用推测补全。
-    operations_analysis:
-      positioning: 运维操作风险分析：组织项目运维子模式完成跨域取数、专题分析与风险线索核验，输出确定问题与疑似线索分级清单及人工复核建议。
-      boundary: 不新增数据源、不代替人工复核；证据不足只报线索与缺口，正式报告交回平台报告入口。
     query_component:
       positioning: 组分问数 Agent：面向广东省超级站组分数据（水溶性离子、碳组分、地壳元素、微量元素/重金属、VOCs 类别与物种、OFP、PM2.5 官方重构）的取数与整理。
       scope: 超站组分站点的离子、OC/EC、地壳元素、微量元素、VOCs 类别与 117 物种、类别 OFP 时序、物种 OFP Top10 与累计贡献、官方九组分重构的小时数据，多站点批量取数、占比与简单统计核算、数据质量口径与缺口说明。
