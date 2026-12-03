@@ -282,6 +282,11 @@ backend/docs/skills/*
 !backend/docs/*.md
 !backend/docs/third_party/
 !backend/docs/skills/station-operation-daily/
+# Web 助手插件引用的共享方法技能（charts / knowledge_base 清单声明，缺文件会导致插件不可用）
+!backend/docs/skills/data-chart-delivery/
+!backend/docs/skills/data-chart-delivery/**
+!backend/docs/skills/knowledge-evidence-answering/
+!backend/docs/skills/knowledge-evidence-answering/**
 # scripts/ 锚定到仓库根：原规则任意深度匹配，曾命中 frontend/scripts 构建工具
 # 与 Bidding-Information-Crawling/scripts
 /scripts/
