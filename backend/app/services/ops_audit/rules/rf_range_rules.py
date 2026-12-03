@@ -177,7 +177,8 @@ def _check_weekly_structured_ranges(
             value = converted_value
         if _is_value_in_spec(value, spec):
             continue
-        if not raw_unit and _flow_unit_rescue_in_spec(value, spec):
+        alternative_flow = None if raw_unit else _flow_unit_alternative(value, spec)
+        if alternative_flow and _is_value_in_spec(alternative_flow[1], spec):
             # 填表单位站点级双义（同型号 48i 有站填 mL/min 面板读数、有站填 L/min）：
             # 无单位读数按另一流量单位读法落在范围内时属单位歧义，不判工单问题，
             # 出技术诊断留痕（2026-11 海丰牛黄山 400 vs 新丰丰城 0.996 双向实证）。
@@ -188,8 +189,8 @@ def _check_weekly_structured_ranges(
                     "raw_value": form.get(field_name),
                     "readings": {
                         "as_spec_unit": value,
-                        "alternative_unit": "ml/min" if _canonical_unit(spec.get("unit")) == "l/min" else "l/min",
-                        "alternative_value": value / 1000.0 if _canonical_unit(spec.get("unit")) == "l/min" else value * 1000.0,
+                        "alternative_unit": alternative_flow[0],
+                        "alternative_value": alternative_flow[1],
                     },
                     "range": _range_spec_text({"min": spec.get("min"), "max": spec.get("max"), "operator": spec.get("operator"), "unit": spec.get("unit")}),
                 }
@@ -817,6 +818,7 @@ def _structured_range_spec_for_field(
     spec = (
         _inline_range_spec_for_field(form, field_name)
         or _inline_range_spec_for_label(form, field_config.get("label") or field_name)
+        or _model_range_spec_for_field(form, field_config, brand)
         or (field_config.get("ranges") or {}).get(brand)
         or (field_config.get("ranges") or {}).get("default")
     )
@@ -882,17 +884,48 @@ def _field_model_uncovered(model_text: Any, field_config: dict[str, Any]) -> boo
     return any(_model_matches(model_text, pattern) for pattern in patterns)
 
 
-def _flow_unit_rescue_in_spec(value: float, spec: dict[str, Any]) -> bool:
-    """无单位流量读数的 L/min↔mL/min 双义救援：另一读法落在范围内即视为单位歧义。
+def _model_range_spec_for_field(
+    form: dict[str, Any],
+    field_config: dict[str, Any],
+    brand: str,
+) -> dict[str, Any] | None:
+    """型号级阈值（新版设备说明书口径，优先于品牌级阈值）。
 
-    仅在两种读法中恰有一种命中时成立；两种都越界（真故障）或原读法已
-    在范围内（根本不会走到这里）不受影响，不会吞掉真实越界。
+    配置形态：
+        model_ranges:
+          ESA:
+            O342E: {min: 500, max: 3000, unit: mV}
+
+    仅当品牌命中且型号子串命中时生效。表单自带的“厂家文件范围”类
+    inline 文本仍优先（见 _structured_range_spec_for_field 的解析顺序）。
+    """
+    model_ranges = field_config.get("model_ranges") or {}
+    if not brand or not isinstance(model_ranges, dict):
+        return None
+    brand_model_ranges = model_ranges.get(brand)
+    if not isinstance(brand_model_ranges, dict) or not brand_model_ranges:
+        return None
+    model_text = _profile_model_text(form)
+    for model_pattern, spec in brand_model_ranges.items():
+        if isinstance(spec, dict) and _model_matches(model_text, model_pattern):
+            return dict(spec)
+    return None
+
+
+def _flow_unit_alternative(value: float, spec: dict[str, Any]) -> tuple[str, float] | None:
+    """无单位流量读数的另一种流量单位读法（L/min ↔ mL/min ↔ L/h）。
+
+    仅在两种读法中恰有一种命中时用于“单位歧义救援”：两种都越界（真故障）
+    或原读法已在范围内（根本不会走到这里）不受影响，不会吞掉真实越界。
     """
     unit = _canonical_unit(spec.get("unit"))
-    if unit not in {"l/min", "ml/min"}:
-        return False
-    alternative = value / 1000.0 if unit == "l/min" else value * 1000.0
-    return _is_value_in_spec(alternative, spec)
+    if unit == "l/min":
+        return "ml/min", value / 1000.0
+    if unit == "ml/min":
+        return "l/min", value * 1000.0
+    if unit == "l/h":
+        return "l/min", value * 60.0
+    return None
 
 
 def _comparison_text_satisfies_spec(value: Any, spec: dict[str, Any]) -> bool | None:
@@ -948,7 +981,7 @@ def _extract_value_unit(value: Any) -> str:
     text = str(value)
     match = re.search(
         r"(In-Hg-A|inHgA|inHg|in-Hg|hPa|HPA|KPa|kPa|mmHg|TORR|torr|PSIA|psia|"
-        r"ml/min|mL/min|l/min|L/min|sccm|SCCM|scc|SLPM|mV|V|%)",
+        r"ml/min|mL/min|l/min|L/min|mL/h|L/h|lph|LPH|sccm|SCCM|scc|SLPM|mA|mV|V|%|℃|°C)",
         text,
         flags=re.IGNORECASE,
     )
@@ -981,8 +1014,10 @@ def _convert_unit(value: float, source_unit: Any, target_unit: Any) -> float | N
     if source in pressure_to_kpa and target in pressure_to_kpa:
         return value * pressure_to_kpa[source] / pressure_to_kpa[target]
     factors = {
-        "l/min": {"ml/min": 1000.0},
-        "ml/min": {"l/min": 0.001},
+        "l/min": {"ml/min": 1000.0, "l/h": 60.0, "ml/h": 60000.0},
+        "ml/min": {"l/min": 0.001, "l/h": 0.06, "ml/h": 60.0},
+        "l/h": {"l/min": 1.0 / 60.0, "ml/min": 1000.0 / 60.0, "ml/h": 1000.0},
+        "ml/h": {"l/h": 0.001, "ml/min": 1.0 / 60.0, "l/min": 1.0 / 60000.0},
         "v": {"mv": 1000.0},
         "mv": {"v": 0.001},
     }
@@ -1002,10 +1037,18 @@ def _canonical_unit(unit: Any) -> str:
         return "l/min"
     if lower in {"ml/min", "mlpm", "sccm", "scc"}:
         return "ml/min"
+    if lower in {"l/h", "l/hr", "lph"}:
+        return "l/h"
+    if lower in {"ml/h", "ml/hr"}:
+        return "ml/h"
+    if lower == "ma":
+        return "ma"
     if lower == "v":
         return "v"
     if lower == "mv":
         return "mv"
+    if lower in {"℃", "°c", "celsius"}:
+        return "celsius"
     if lower == "kpa":
         return "kpa"
     if lower == "hpa":

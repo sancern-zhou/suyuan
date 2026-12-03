@@ -16,6 +16,11 @@
 #    projects/guangdong/docs/audit-rule-source-governance.md。
 # 5) 旧配置 check_value_fields/brand_ranges 引用了平台不存在的 DISPLAYVALUE/MEASUREVALUE/SENSORVALUE 列，
 #    已下线（2026-11-04）；保留 gas_type_mapping 供 RF_RANGE_BY_GAS_TYPE_MISMATCH 使用。
+# 6) 型号级阈值（2026-12）：ESA 新版 e 型号（O342e/AC32e/AF22e/CO12e）参数来自业务提供的
+#    《ESA新旧版周巡检工单参数范围汇总表》，为说明书物理量口径（hPa/L/h/mA/℃），与平台视图
+#    旧版 m 型号的 mV 信号口径不同；用字段级 model_ranges 建模，仅在型号命中时覆盖品牌阈值。
+#    AC32e 说明书无明确范围，登记 uncovered_models 不做阈值比对。
+#    新旧口径核对与待确认项见 projects/guangdong/docs/audit-rule-source-governance.md §9。
 
 # 公共品牌别名（单一来源；profile 内 brand_aliases 可覆盖）
 # “TH”在历史数据里既可能是天虹也可能是赛默飞：代码按型号 2001H-2004H 判天虹，否则 THERMO。
@@ -62,6 +67,10 @@ co_weekly_check_profiles:
       - key: measurement_signal
         label: 测量信号
         field: GYCHECKVALUE
+        # 新版 CO12e：测量信号 50～1200 mA（《ESA新旧版周巡检工单参数范围汇总表》2026-12）
+        model_ranges:
+          ESA:
+            CO12E: {min: 50, max: 1200, unit: mA}
         ranges:
           API: {min: 2500, max: 4800, unit: mV}
           FPI: {min: 1, max: 4, unit: V}
@@ -71,6 +80,10 @@ co_weekly_check_profiles:
       - key: reference_signal
         label: 参比信号
         field: PMTCHECKVALUE
+        # 新版 CO12e：参比信号 50～1200 mA
+        model_ranges:
+          ESA:
+            CO12E: {min: 50, max: 1200, unit: mA}
         ranges:
           API: {min: 2500, max: 4800, unit: mV}
           FPI: {min: 1, max: 4, unit: V}
@@ -90,6 +103,10 @@ co_weekly_check_profiles:
       - key: sample_pressure
         label: 采样压力
         field: CYYLCHECKVALUE
+        # 新版 CO12e：采样压力 800～1200 hPa
+        model_ranges:
+          ESA:
+            CO12E: {min: 800, max: 1200, unit: hPa}
         ranges:
           API: {min: 25, max: 35, unit: In-Hg-A}
           EC: {min: 430, max: 800, unit: TORR}
@@ -105,6 +122,10 @@ co_weekly_check_profiles:
       - key: sample_flow
         label: 采样流量
         field: CYLLCHECKVALUE
+        # 新版 CO12e：采样流量 5～90 L/h
+        model_ranges:
+          ESA:
+            CO12E: {min: 5, max: 90, unit: L/h}
         ranges:
           API: {min: 720, max: 880, unit: ml/min}
           EC: {min: 0.5, max: 1.1, unit: L/min}
@@ -129,6 +150,10 @@ co_weekly_check_profiles:
       - key: optical_temperature
         label: 光室温度
         field: GSWDCHECKVALUE
+        # 新版 CO12e：光室温度 44～48 ℃
+        model_ranges:
+          ESA:
+            CO12E: {min: 44, max: 48, unit: ℃}
         ranges:
           API: {min: 46, max: 50, unit: ℃}
           FPI: {min: 47, max: 49, unit: ℃}
@@ -144,6 +169,10 @@ co_weekly_check_profiles:
         # AQMS-400 相关轮实测 ~58℃（2026-11 普宁城东 58.02，运维反馈"统计有误"），
         # FPI 66-70 阈值不适用该型号，型号范围待业务确认前不做阈值比对。
         uncovered_models: [AQMS-400]
+        # 新版 CO12e：相关轮温度 44～48 ℃（旧版无该参数，m 型号不建模）
+        model_ranges:
+          ESA:
+            CO12E: {min: 44, max: 48, unit: ℃}
         ranges:
           API: {min: 66, max: 70, unit: ℃}
           FPI: {min: 66, max: 70, unit: ℃}
@@ -184,6 +213,10 @@ o3_weekly_check_profiles:
       - key: measurement_signal_a
         label: 测量信号A
         field: GYCHECKVALUE
+        # 新版 O342e：测量/参比信号 500～3000 mV（旧版 O342m 为 500～4800 mV）
+        model_ranges: &o3_signal_model_ranges
+          ESA:
+            O342E: {min: 500, max: 3000, unit: mV}
         ranges: &o3_signal_ranges
           API: {min: 2500, max: 4800, unit: mV}
           FPI: {min: 1.5, max: 4.096, unit: V}
@@ -194,19 +227,26 @@ o3_weekly_check_profiles:
       - key: measurement_signal_b
         label: 测量信号B
         field: GYBCHECKVALUE
+        model_ranges: *o3_signal_model_ranges
         ranges: *o3_signal_ranges
       - key: reference_signal_a
         label: 参比信号A
         field: ZWDCHECKVALUE
+        model_ranges: *o3_signal_model_ranges
         ranges: *o3_signal_ranges
       - key: reference_signal_b
         label: 参比信号B
         field: ZWDBCHECKVALUE
+        model_ranges: *o3_signal_model_ranges
         ranges: *o3_signal_ranges
       # :209-212 压力（样气压力）；API“环境压力-2 In-Hg-A”语义模糊，保留现口径
       - key: sample_pressure
         label: 压力
         field: CYYLCHECKVALUE
+        # 新版 O342e：样气压力 300～1200 hPa
+        model_ranges:
+          ESA:
+            O342E: {min: 300, max: 1200, unit: hPa}
         ranges:
           API: {max: 32, unit: In-Hg-A, operator: "<="}
           EC: {min: 400, max: 800, unit: TORR}
@@ -219,6 +259,10 @@ o3_weekly_check_profiles:
       - key: sample_flow_a
         label: 采样流量A
         field: CYLLCHECKVALUE
+        # 新版 O342e：采样流量 30～90 L/h
+        model_ranges: &o3_flow_model_ranges
+          ESA:
+            O342E: {min: 30, max: 90, unit: L/h}
         ranges: &o3_flow_ranges
           API: {min: 720, max: 880, unit: ml/min}
           EC: {min: 0.25, max: 0.55, unit: LPM}
@@ -230,11 +274,16 @@ o3_weekly_check_profiles:
       - key: sample_flow_b
         label: 采样流量B
         field: CYLLBCHECKVALUE
+        model_ranges: *o3_flow_model_ranges
         ranges: *o3_flow_ranges
       # :235-238 样品温度（光室内温度）；源码未给聚光/EC 阈值
       - key: sample_temperature
         label: 样品温度
         field: FYCHECKVALUE
+        # 新版 O342e：样品温度 5～45 ℃
+        model_ranges:
+          ESA:
+            O342E: {min: 5, max: 45, unit: ℃}
         ranges:
           API: {min: 10, max: 50, unit: ℃}
           THERMO: {min: 15, max: 45, unit: ℃}
@@ -273,6 +322,8 @@ nox_weekly_check_profiles:
       - key: sample_flow
         label: 采样流量
         field: CYLLCHECKVALUE
+        # AC32e（新版）说明书无明确范围，不做阈值比对（2026-12 参数范围汇总表）
+        uncovered_models: [AC32E]
         ranges:
           API: {min: 450, max: 550, unit: ml/min}
           EC: {min: 0.35, max: 0.7, unit: SLPM}
@@ -296,6 +347,8 @@ nox_weekly_check_profiles:
       - key: reference_pmt_signal
         label: 参考PMT信号
         field: PMTCHECKVALUE
+        # AC32e（新版）说明书无明确范围，不做阈值比对（2026-12 参数范围汇总表）
+        uncovered_models: [AC32E]
         ranges:
           API: {min: 0, max: 5000, unit: mV}
           ESA: {min: 0, max: 9999, unit: mV}
@@ -305,6 +358,8 @@ nox_weekly_check_profiles:
       - key: high_voltage
         label: 高压电源
         field: GYCHECKVALUE
+        # AC32e（新版）说明书无明确范围，不做阈值比对（2026-12 参数范围汇总表）
+        uncovered_models: [AC32E]
         ranges:
           API: {min: 450, max: 900, unit: V}
           EC: {min: 640, max: 700, unit: V}
@@ -317,6 +372,8 @@ nox_weekly_check_profiles:
       - key: reaction_temperature
         label: 反应室温度
         field: FYCHECKVALUE
+        # AC32e（新版）说明书无明确范围，不做阈值比对（2026-12 参数范围汇总表）
+        uncovered_models: [AC32E]
         ranges:
           API: {min: 49, max: 51, unit: ℃}
           EC: {min: 47, max: 53, unit: ℃}
@@ -329,6 +386,8 @@ nox_weekly_check_profiles:
       - key: converter_temperature
         label: 转化炉温度
         field: ZHLCHECKVALUE
+        # AC32e（新版）说明书无明确范围，不做阈值比对（2026-12 参数范围汇总表）
+        uncovered_models: [AC32E]
         ranges:
           API: {min: 310, max: 320, unit: ℃}
           EC: {min: 315, max: 335, unit: ℃}
@@ -342,6 +401,8 @@ nox_weekly_check_profiles:
       - key: reaction_pressure
         label: 反应室压力
         field: FYSHICHECKVALUE
+        # AC32e（新版）说明书无明确范围，不做阈值比对（2026-12 参数范围汇总表）
+        uncovered_models: [AC32E]
         ranges:
           API: {max: 10, operator: "<", unit: In-Hg-A}
           FPI: {min: 0, max: 15, unit: psia}
@@ -352,7 +413,8 @@ nox_weekly_check_profiles:
         label: 采样压力
         field: CYYLCHECKVALUE
         # AC32e 该字段填报口径与 ESA 408-610mV 档案不符（2026-11 惠来惠城 192.2531 无单位，
-        # 运维反馈"数值读取有误"），型号口径待业务确认前不做阈值比对。
+        # 运维反馈"数值读取有误"）；2026-12 参数范围汇总表确认新版设备说明书无明确范围，
+        # 型号口径不做阈值比对。
         uncovered_models: [AC32E]
         ranges:
           API: {min: 25, max: 30, unit: In-Hg-A}
@@ -409,6 +471,10 @@ so2_weekly_check_profiles:
       - key: sample_pressure
         label: 采样压力
         field: CYYLCHECKVALUE
+        # 新版 AF22e：采样压力 800～1200 hPa
+        model_ranges:
+          ESA:
+            AF22E: {min: 800, max: 1200, unit: hPa}
         ranges:
           API: {min: 25, max: 30, unit: In-Hg-A}
           FPI: {min: 7, max: 15, unit: PSIA}
@@ -421,6 +487,10 @@ so2_weekly_check_profiles:
       - key: sample_flow
         label: 室采样流量
         field: CYLLCHECKVALUE
+        # 新版 AF22e：采样流量 5～90 L/h
+        model_ranges:
+          ESA:
+            AF22E: {min: 5, max: 90, unit: L/h}
         ranges:
           API: {min: 585, max: 715, unit: ml/min}
           TH: {min: 300, max: 800, unit: ml/min}
@@ -443,6 +513,10 @@ so2_weekly_check_profiles:
       - key: uv_lamp_intensity
         label: 紫外灯光强
         field: ZWDCHECKVALUE
+        # 新版 AF22e：紫外灯光强 ≥130（汇总表未标注单位，按数值口径比对；单位待业务确认）
+        model_ranges:
+          ESA:
+            AF22E: {min: 130, operator: ">="}
         ranges:
           API: {min: 700, max: 4000, unit: mV}
           FPI: {min: 1.5, max: 4.096, unit: V}
@@ -476,6 +550,10 @@ so2_weekly_check_profiles:
       - key: high_voltage
         label: 高压电源
         field: GYCHECKVALUE
+        # 新版 AF22e：高压电源 1600～4000 mV（厂家指导范围）
+        model_ranges:
+          ESA:
+            AF22E: {min: 1600, max: 4000, unit: mV}
         ranges:
           API: {min: 400, max: 900, unit: V}
           FPI: {min: 400, max: 900, unit: V}
@@ -488,6 +566,10 @@ so2_weekly_check_profiles:
       - key: reaction_temperature
         label: 反应室温度
         field: FYCHECKVALUE
+        # 新版 AF22e：反应室温度 48～52 ℃
+        model_ranges:
+          ESA:
+            AF22E: {min: 48, max: 52, unit: ℃}
         ranges:
           API: {min: 49, max: 51, unit: ℃}
           FPI: {min: 45, max: 55, unit: ℃}

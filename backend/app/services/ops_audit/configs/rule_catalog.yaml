@@ -202,7 +202,7 @@ rules:
     category: 表单结果合理性
     default_severity: 高
     scope: RF_W_GASEOUSCHECK_CO/RF_W_GASEOUSCHECK_NOX/RF_W_GASEOUSCHECK_O3/RF_W_GASEOUSCHECK_SO2/RF_W_PMCHECK/RF_M_GASEOUSFLOWCHECK
-    rationale: 检查值超出对应品牌正常范围，或月度气体流量显示值、测量值超出表单流量范围文本解析出的上下限，需核对单位、复测或补充异常处理记录。
+    rationale: 检查值超出对应品牌/型号正常范围（型号级阈值优先于品牌阈值），或月度气体流量显示值、测量值超出表单流量范围文本解析出的上下限，需核对单位、复测或补充异常处理记录。
   - rule_id: RF_RANGE_UNIT_MISMATCH
     name: RF 表单检查值单位与正常范围单位不一致
     category: 一致性
