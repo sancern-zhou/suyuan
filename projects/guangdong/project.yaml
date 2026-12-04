@@ -367,8 +367,8 @@ backend:
     host_modes: [assistant]
     # 2026-12-04 办公文档阅读拆分为 Word 文档/电子表格/演示文档三插件（对标
     # ZCode documents/spreadsheets/presentations）：每个插件=阅读工具（resident）
-    # + 创作技能 + 验收工具（deferred）。电子表格配新 read_xlsx 工具（项目级注册）；
-    # validate_office 归 Word（兼管 xlsx 回读校验）、validate_pptx 归演示。
+    # + 创作技能 + 验收工具（deferred）。read_xlsx 已上收共享 Office 工具区无条件
+    # 注册；validate_office 归 Word（兼管 xlsx 回读校验）、validate_pptx 归演示。
     enabled: [guangdong_monitoring_stations, air_monitoring, meteorology, guangdong_ops_metrics, knowledge_base, charts, word_document, spreadsheet, presentation, compute, report_package, report_publish]
     # 2026-12-04 放开 compute 与 report_package 进默认集合（deferred 默认档改造
     # 后预算充裕）；report_publish 仍默认关（对外发布逐次确认）。
@@ -932,8 +932,6 @@ backend:
   tools:
   - execute_guangdong_mart_sql
   - guangdong_query_metrics
-  # 电子表格阅读（openpyxl 只读预览，spreadsheet 插件；Word/PPT 阅读 read_docx/read_pptx 为共享注册）
-  - read_xlsx
   # Web 助手受限聚合入口（人员/金额/明细不在允许名单内）
   - query_guangdong_ops_metrics
   # 三套站点体系各一工具，共用 station_directory 底座：
