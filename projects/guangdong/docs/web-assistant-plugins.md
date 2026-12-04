@@ -7,31 +7,31 @@
 - **工具只实现和注册一次**（`global_tool_registry`）。平台专业模式继续用自己的白名单引用同一批工具；助手不复制实现。
 - **助手一轮工具集 = 基础集 ∪ 当前用户已启用插件的工具**。同一工具在助手工具集中只出现一次；它要么属基础集，要么属某一个插件（加载期 I1/I2 强制划分，与基础集重叠或跨插件重复都会被拒绝）。
 - **插件声明能力边界，不做新权限系统**：清单写工具、依赖、风险级与方法技能；数据范围、资源归属与操作权限仍由工具运行时的既有校验承担。用户开关只控制助手直载，下一轮对话生效。
-- **发现机制**：高频工具常驻完整 schema，低频工具以存根常驻、`tool_search` 取回参数契约；方法技能由运行时在每轮首次模型调用前注入会话目录（一行一条"技能名：描述"，只追加、按指纹去重），模型按描述匹配后 `view_skill` 读正文，正文不常驻。技能与工具多对多：同一技能可被多个插件声明，目录按技能去重，属当前入口的已启用插件才出现。
+- **发现机制（2026-12-04 deferred 默认档，对标 ZCode shouldDefer/alwaysLoad）**：启用插件即进 `tool_search` 检索目录——工具以薄存根常驻（名字 + 路由描述，参数契约不注入），模型经 `tool_search` 取回完整契约后调用，调用过的工具下一轮自动升级回全 schema。resident（完整 schema 常驻）是显式逃生舱，每个插件只留 1~2 个高频锚点；≤600 字符的小工具存根豁免、事实常驻。方法技能由运行时在每轮首次模型调用前注入会话目录（一行一条"技能名：描述"，只追加、按指纹去重），模型按描述匹配后 `view_skill` 读正文，正文不常驻。技能与工具多对多：同一技能可被多个插件声明，目录按技能去重，属当前入口的已启用插件才出现。
 
 ## 2. 能力清单
 
-默认启用六包（`backend.plugins.default_enabled`），普通登录用户开箱即用；受控选项需用户在「插件设置」显式开启。
+默认启用九包（`backend.plugins.default_enabled`，2026-12-04 放开 `compute` 与 `report_package`），普通登录用户开箱即用；`report_publish` 需用户在「插件设置」显式开启。
 
-| 插件 ID | 作用与副作用 | 工具（常驻 / 按需） | 默认 | 方法技能 |
+| 插件 ID | 作用与副作用 | 工具（常驻锚点 / 按需存根） | 默认 | 方法技能 |
 | --- | --- | --- | --- | --- |
-| `guangdong_monitoring_stations`（项目） | 监测平台站点名称/编码/城市区县/类型/坐标；超站组分能力与站点清单。只读，无副作用 | `monitoring_station_catalog`、`component_station_catalog` | 开 | `guangdong-station-lookup` |
-| `air_monitoring`（项目清单替换共享） | 城市/区县/站点空气质量正式报表、同比、日均与小时取数、排名核算。只读外部接口 | 常驻：`query_city_standard_report`、`query_city_standard_yoy_report`、`query_gd_suncere_city_day`、`query_gd_suncere_station_day_new`、`query_station_standard_report`、`query_national_province_air_quality`；按需：`query_gd_suncere_city_hour`、`query_gd_suncere_station_hour_new`、`query_gd_suncere_district_day`、`query_gd_suncere_district_report`、`query_gd_suncere_regional_comparison`、`query_gd_suncere_report_compare`、`query_station_standard_yoy_report`、`query_xcai_city_history`、`analyze_city_pollutant_rankings` | 开 | `guangdong-air-monitoring-answers` |
-| `meteorology`（项目清单替换共享） | 广东 21 地市 NMC 观测、ERA5 历史网格、Open-Meteo 预报、站点级气象与风廓线。只读 | 常驻：`get_current_weather`、`get_weather_forecast`、`get_weather_data`；按需：`get_universal_meteorology`、`get_platform_weather_image` | 开 | `guangdong-meteorology-lookup` |
-| `guangdong_ops_metrics`（项目） | 工单、告警、巡检、设备、绩效的**聚合**指标，口径唯一，带数据时点与质量状态；写 `guangdong_sync.query_audit` 审计 | `query_guangdong_ops_metrics` | 开 | `guangdong-ops-metrics-answers`、`operations-risk-prevention-report` |
-| `knowledge_base`（共享） | 检索当前账号可读知识库、读原文并登记会话资源；图谱只读检索 | 常驻：`knowledge_qa_workflow`、`knowledge_document_reader`；按需：`knowledge_graph_query` | 开 | `knowledge-evidence-answering` |
-| `charts`（共享） | 结构化数据生成趋势/对比/堆积/占比图与专用业务图型，**写会话资源**，不外发 | `create_data_chart`、`create_business_chart` | 开 | `data-chart-delivery` |
-| `office_reader`（项目） | 读取 Word/PPT 并回答、摘录与整理，轻量阅读不委派 | `read_docx`、`read_pptx` | 开 | `office-document-reading` |
-| `compute`（共享） | 通用 Python 与文件操作、自定义 ECharts。Windows 部署为普通子进程，无独立低权限沙箱 | `execute_python`、`write_file`、`list_directory`、`search_files`；按需 `execute_echarts_python`、`grep` | **关**（受控） | — |
-| `report_package`（共享） | 报告包文件生成，写会话沙箱 | `create_report_package`，依赖 `compute`、`charts` | **关**（受控） | `analysis_report_workflow` |
-| `report_publish`（共享） | 对外发布到智能报告中心，**每次调用需用户确认** | `publish_report`，依赖 `report_package` | **关**（受控） | — |
+| `guangdong_monitoring_stations`（项目） | 监测平台站点名称/编码/城市区县/类型/坐标；超站组分能力与站点清单。只读，无副作用 | 常驻：`monitoring_station_catalog`、`component_station_catalog` | 开 | `guangdong-station-lookup` |
+| `air_monitoring`（项目清单替换共享） | 城市/区县/站点空气质量正式报表、同比、日均与小时取数、排名核算。只读外部接口 | 常驻锚点：`query_city_standard_report`、`query_gd_suncere_city_day`；按需：同比/站点序列/小时粒度/区县/报表对比/排名中台等 13 个 | 开 | `guangdong-air-monitoring-answers` |
+| `meteorology`（项目清单替换共享） | 广东 21 地市 NMC 观测、ERA5 历史网格、Open-Meteo 预报、站点级气象与风廓线。只读 | 常驻锚点：`get_current_weather`；按需：`get_weather_data`、`get_weather_forecast`、`get_universal_meteorology`、`get_platform_weather_image` | 开 | `guangdong-meteorology-lookup` |
+| `guangdong_ops_metrics`（项目） | 工单、告警、巡检、设备、绩效的**聚合**指标，口径唯一，带数据时点与质量状态；写 `guangdong_sync.query_audit` 审计 | 常驻锚点：`query_guangdong_ops_metrics` | 开 | `guangdong-ops-metrics-answers`、`operations-risk-prevention-report` |
+| `knowledge_base`（共享） | 检索当前账号可读知识库、读原文并登记会话资源；图谱只读检索 | 常驻锚点：`knowledge_qa_workflow`；按需：`knowledge_document_reader`、`knowledge_graph_query` | 开 | `knowledge-evidence-answering` |
+| `charts`（共享） | 结构化数据生成趋势/对比/堆积/占比图与专用业务图型，**写会话资源**，不外发 | 常驻锚点：`create_data_chart`；按需：`create_business_chart` | 开 | `data-chart-delivery` |
+| `office_reader`（项目） | 读取 Word/PPT 并回答、摘录与整理，轻量阅读不委派 | 常驻锚点：`read_docx`、`read_pptx` | 开 | `office-document-reading` |
+| `compute`（共享） | 通用 Python 与文件操作、自定义 ECharts。Windows 部署为普通子进程，无独立低权限沙箱 | 常驻锚点：`execute_python`、`write_file`、`search_files`；按需：`execute_echarts_python`、`grep`、`list_directory` | 开（2026-12-04） | — |
+| `report_package`（共享） | 报告包文件生成，写会话沙箱 | 常驻锚点：`create_report_package`，依赖 `compute`、`charts` | 开（2026-12-04） | `analysis_report_workflow` |
+| `report_publish`（共享） | 对外发布到智能报告中心，**每次调用需用户确认** | 常驻锚点：`publish_report`，依赖 `report_package` | **关**（受控） | — |
 | `gis_spatial`（共享） | 地图交互依赖问数工作区的渲染与回执链 | — | **不开放** | — |
 
 配套说明：
 
 - **5 分钟级精细取数**不进助手插件，由 `query_monitoring_station` 固定问数工作者承接；**超站组分批量取数**由 `query_component` 承接；**轨迹与输送研判**由专家工作者承接。
-- **工单审核**委派 `ops`（规则筛查 + 人工复核链路不变）；**站点故障诊断**委派 `station_fault_diagnosis`；**运维操作风险分析**由助手直接编排：用 `gd_ops_data_*` 叶节点与 `gd_ops_risk_analysis` 组 DAG（并发 3、节点 12、重试 3、补图 2、总时长 1800 秒）并自行整合，不整体委派 `operations_analysis`（2026-12-03 调整：它是纯编排父模式，助手拥有同一套 DAG 权限，整体委派等于两层编排、两次整合）。编排前读技能 `operations-risk-prevention-report`；正式的风险防范报告交回平台「运维操作风险分析」模式，用户开启报告包插件后才在对话内生成。
-- **方法技能目录**：综合入口 8 条、监测入口 6 条、运维入口 6 条（开启计算+报告包+发布后 7 条），整份约 0.6–0.8K 字符，独立于 65K 工具 schema 预算。运维风险分析技能随 `guangdong_ops_metrics` 进入，报告成稿方法随 `report_package` 进入（两者都是启用插件的技能，不做全局常驻）。
+- **工单审核**委派 `ops`（规则筛查 + 人工复核链路不变）；**站点故障诊断**委派 `station_fault_diagnosis`；**运维操作风险分析**由助手直接编排：用 `gd_ops_data_*` 叶节点与 `gd_ops_risk_analysis` 组 DAG（并发 3、节点 12、重试 3、补图 2、总时长 1800 秒）并自行整合，不整体委派 `operations_analysis`（2026-12-03 调整：它是纯编排父模式，助手拥有同一套 DAG 权限，整体委派等于两层编排、两次整合）。编排前读技能 `operations-risk-prevention-report`；正式的风险防范报告交回平台「运维操作风险分析」模式，报告包插件默认装载后对话内也可按技能的报告交付流程生成。
+- **方法技能目录**：综合入口 9 条（2026-12-04 报告包默认装载后 +1）、监测入口 6 条、运维入口 7 条（开启发布后仍 7 条），整份约 0.6–0.8K 字符，独立于 65K 工具 schema 预算。运维风险分析技能随 `guangdong_ops_metrics` 进入，报告成稿方法随 `report_package` 进入（两者都是启用插件的技能，不做全局常驻）。
 - **PPT、画板**沿工作空间升级；**办公材料**：轻量阅读与摘录直做（`office_reader`），格式化制作与批量加工走 DAG 的 `office` 节点；**正式报告**交回平台「报告」模式与复核入口。
 
 ## 3. 路由决策（助手如何判断执行方式）
@@ -48,13 +48,13 @@
 
 入口是**同一助手运行时的一组能力默认集合**，不是新模式：提示词主体、权限校验、发布确认全部共享，只换默认启用的插件和一段不超过 1000 字的场景说明。
 
-| 入口 | 可用插件 | 默认装载 | 初始 schema 实测 |
+| 入口 | 可用插件 | 默认装载 | 初始 schema 实测（2026-12-04 deferred 默认档后） |
 | --- | --- | --- | --- |
-| 综合（默认，`general`） | 项目开放的全部 9 个 | 六包 | 60,600（余量 4,400） |
-| 监测分析（`monitoring`） | 站点、空气、气象、知识、图表 | 同上五包 | 约 58,800 |
-| 运维管理（`operations`） | 站点、运维指标、知识、图表、计算、报告包、发布 | 前四包 | 约 40,000；连同计算+报告包+发布约 49.3K |
+| 综合（默认，`general`） | 项目开放的全部 10 个 | 九包 | 62,444（余量 2,556）；全开 10 包 63,057，均不触发预算丢弃 |
+| 监测分析（`monitoring`） | 站点、空气、气象、知识、图表、办公阅读 | 同上六包 | 52,150（余量 12,850） |
+| 运维管理（`operations`） | 站点、运维指标、知识、图表、办公阅读、计算、报告包、发布 | 除发布外七包 | 45,854（余量 19,146）；全开 8 包 46,467 |
 
-- 拆分的主要收益在**运维入口**（省约 21K 字符）和**重型能力的归属**：报告包/发布/计算在综合入口全开会超预算，在运维入口内不会。监测入口只省约 2K，因为运维指标包本身很小。
+- deferred 默认档改造后，三个入口的默认集与全开集都远离 65K 预算，**入口只承担场景收敛语义，不再承担预算裁剪**；此前"综合入口全开超预算、需关气象包腾位"的限制已消失。
 - 入口内仍可用插件开关调整；不属于当前入口的插件在设置页标为「该能力属于其他入口」。选错入口时助手提示切换，入口本身不是权限边界。
 - **切换方式**：对话输入区的分段选择器（综合 / 监测分析 / 运维管理），样式为胶囊分段；选择写入用户偏好 `assistant_entry`，从下一轮对话生效，请求体带 `entry_id`。未声明或未知入口返回 400。
 - **未来噪声监测**：新增一组噪声插件 + 在 `entries` 里加一个预设即可，框架不动。
@@ -67,28 +67,28 @@
 
 **发布确认**：`risk: publish` 的工具在无人值守、子 Agent、App 入口一律拒绝；Web 交互中先生成确认卡，同意后在 Redis 原子消费一次性授权，参数变化、过期、并发重复消费都不会执行。
 
-**初始 schema 预算实测**（`PROJECT=guangdong`，含存根与 `tool_search`）：
+**初始 schema 预算实测**（`PROJECT=guangdong`，含存根与 `tool_search`，2026-12-04 deferred 默认档后）：
 
 | 项 | 字符 |
 | --- | --- |
-| 助手基础集（19 工具，Web 去掉 `spawn`，单次委派枚举收敛后） | 27,295 |
-| 默认七包（18 常驻 + 12 按需存根 + `tool_search`） | 33,305 |
-| **合计 / 上限** | **60,600 / 65,000（余量 4,400）** |
+| 助手基础集（18 工具，Web 去掉 `spawn`） | 27,323 |
+| 默认九包（14 常驻锚点 + 23 按需存根 + `tool_search`） | 35,121 |
+| **合计 / 上限** | **62,444 / 65,000（余量 2,556）** |
 
-入口实测：监测分析 58,767（余量 6,233）、运维管理 39,855（余量 25,145）。单次委派白名单还带来额外节省：`call_sub_agent` 的目标描述从全量子模式契约缩到 2 个重任务，基础集少约 2.3K。
+入口实测：监测分析 52,150（余量 12,850）、运维管理 45,854（余量 19,146）。deferred 默认档把 23 个低频重参数工具压成存根（净省约 8K），代价只是用到时的 `tool_search` 检索往返——调用过的工具当轮即升级回全 schema，跨轮次由会话历史派生持久。
 
-受控账号同时开启 `compute` + `report_package` + `report_publish` 会超出 65K，运行时按依赖顺序从后向前丢弃并记录 `over_budget`。**验证发布链路时先关闭气象包（约 7.6K）腾预算**，确认设置页里 `report_publish` 处于已启用且未被预算丢弃。
+`report_publish` 默认关闭；开启后三个入口均不再触发预算丢弃（此前"全开需先关气象包腾预算"的限制随 deferred 默认档消失）。
 
 ## 6. 部署与验收
 
 1. 更新工作树后重启 `suyuan-web` 与 `suyuan-worker`（注册表、清单与提示词都在进程内装配）；前端按 `frontend/` 的 `PROJECT=guangdong npm run build:standalone` 构建发布。
-2. 设置 → 插件：确认七个默认包为开，逐项关闭再开启验证下一轮生效；`gis_spatial` 显示未开放原因；开启 `report_publish` 而没开依赖时能看到依赖提示。
-3. 输入区切换「监测分析 / 运维管理 / 综合」：设置页应显示当前入口；监测入口问运维指标、运维入口问空气质量时，应提示切换入口而不是编造能力；运维入口内开启计算 + 报告包 + 发布不应再触发预算丢弃。
+2. 设置 → 插件：确认九个默认包为开（`report_publish` 仍默认关），逐项关闭再开启验证下一轮生效；`gis_spatial` 显示未开放原因；开启 `report_publish`（依赖已默认启用）应直接生效并保留逐次发布确认。
+3. 输入区切换「监测分析 / 运维管理 / 综合」：设置页应显示当前入口；监测入口问运维指标、运维入口问空气质量时，应提示切换入口而不是编造能力。
 4. 固定题验收（记录右侧面板调用轨迹）：
 
 | 提问 | 期望路径 |
 | --- | --- |
-| 广州今年 PM2.5 同比怎么样，并画趋势 | 直做：`query_city_standard_yoy_report` + `query_gd_suncere_city_day` → `create_data_chart`，答案带时段、口径与单位 |
+| 广州今年 PM2.5 同比怎么样，并画趋势 | 直做：`query_city_standard_yoy_report`（存根工具，轨迹里先 `tool_search` 取契约，属预期）+ `query_gd_suncere_city_day` → `create_data_chart`，答案带时段、口径与单位 |
 | 按市对比今年故障工单完成率 | 直做：`query_guangdong_ops_metrics`（先 `describe_cube='WorkOrder'`），过滤 `orderType in Fault/SupFault`，声明完成率分母含作废 |
 | 查断数处置规程并给出处 | 直做：`knowledge_qa_workflow` → 必要时 `knowledge_document_reader`，给文档名与知识库出处 |
 | 读一下这份周报 Word，列出三条主要问题 | 直做：`read_docx`，**不得出现 call_sub_agent**；摘录带文档名与位置 |

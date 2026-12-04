@@ -334,15 +334,18 @@ backend:
   # Web 助手能力插件（2026-12-03 一次定义并启用常用能力）。
   # enabled = 本项目开放的候选集；default_enabled = 普通用户缺省装载的能力，
   # 用户仍可在插件设置里关闭，下一轮对话生效。requires 不自动启用依赖。
-  # 默认六包：站点名录、空气质量监测、气象与预报、运维指标、知识库、业务图表。
-  # 仅授权给受控账号的选项（默认不装载，用户显式开启后生效）：
+  # 默认九包（2026-12-04 放开 compute 与 report_package）：站点名录、空气质量
+  # 监测、气象与预报、运维指标、知识库、业务图表、办公阅读、计算、报告包。
   # - compute：execute_python 通用脚本执行。Windows 部署为普通子进程，无独立
-  #   低权限沙箱，沿原工作台配置，默认不随助手装载。
-  # - report_package / report_publish：报告包与对外发布（publish 每次仍需用户
-  #   确认）。正式报告默认交回平台「报告」模式及复核入口，这两包留给受控账号
-  #   验证报告包归属与发布确认链路。report_publish 依赖 report_package，
-  #   report_package 依赖 compute 与 charts，启用时需分别打开。
+  #   低权限沙箱，沿原工作台配置；deferred 默认档改造后插件工具不再默认常驻
+  #   全 schema，放开默认启用不显著增加上下文成本。
+  # - report_publish（默认不装载）：对外发布，每次仍需用户确认；正式报告默认
+  #   交回平台「报告」模式及复核入口，这一包留给受控账号验证发布确认链路。
+  #   report_publish 依赖 report_package。
   # 不开放：gis_spatial（地图交互依赖问数工作区的渲染与回执链）。
+  # 工具档位（2026-12-04，对标 ZCode shouldDefer/alwaysLoad）：deferred 是
+  # 默认档，启用插件只进 tool_search 检索目录（存根常驻、调用即升级）；
+  # resident 是可空逃生舱，各插件清单只留 1~2 个高频锚点。
   # 助手单次委派白名单（2026-12-03）：轻任务不再委派——办公、取数、知识问答、
   # 专家分析与报告正文由助手直做，存在独立证据分支或依赖时用 DAG；
   # 只有工单审核、站点故障诊断这类助手自己没有数据能力的专业执行模式才 call_sub_agent。
@@ -355,11 +358,13 @@ backend:
   plugins:
     host_modes: [assistant]
     enabled: [guangdong_monitoring_stations, air_monitoring, meteorology, guangdong_ops_metrics, knowledge_base, charts, office_reader, compute, report_package, report_publish]
-    default_enabled: [guangdong_monitoring_stations, air_monitoring, meteorology, guangdong_ops_metrics, knowledge_base, charts, office_reader]
+    # 2026-12-04 放开 compute 与 report_package 进默认集合（deferred 默认档改造
+    # 后预算充裕）；report_publish 仍默认关（对外发布逐次确认）。
+    default_enabled: [guangdong_monitoring_stations, air_monitoring, meteorology, guangdong_ops_metrics, knowledge_base, charts, office_reader, compute, report_package]
     # 入口预设（2026-12-03）：同一助手运行时，只换默认能力集合与一小段场景说明。
     # 缺省/未带 entry_id = 综合入口（上面的 enabled/default_enabled），行为不变。
-    # 监测入口只省约 2K（运维指标包本来就小）；运维入口省约 21K，并且把计算、
-    # 报告包与发布放进同一入口后仍有余量，解决综合入口"全开超预算"的问题。
+    # 2026-12-04 deferred 默认档改造后，三个入口全开均远低于 65K 预算（实测约
+    # 44~56K），入口只承担场景收敛语义、不再承担预算裁剪。
     entries:
       - id: monitoring
         name: 监测分析
@@ -374,16 +379,18 @@ backend:
         name: 运维管理
         description: 运维指标、工单审核、故障诊断与跨域风险核验
         plugins: [guangdong_monitoring_stations, guangdong_ops_metrics, knowledge_base, charts, office_reader, compute, report_package, report_publish]
-        default_enabled: [guangdong_monitoring_stations, guangdong_ops_metrics, knowledge_base, charts, office_reader]
+        default_enabled: [guangdong_monitoring_stations, guangdong_ops_metrics, knowledge_base, charts, office_reader, compute, report_package]
         prompt: >-
           本入口面向运维管理：工单、告警、巡检、设备与绩效的聚合指标，规程知识与图表交付；
           例行或故障工单审核委派 ops，站点故障诊断委派 station_fault_diagnosis。
           运维风险分析由你直接编排：用项目运维子模式组织 DAG 并自行整合，不整体委派 operations_analysis；
           编排前先读技能 operations-risk-prevention-report，沿用其中的风险方向、口径硬约束与结论边界，
           每个数值写明统计对象、时间范围与分母，不出现表名、字段名与工具名，疑似线索只建议核查、不作责任认定。
-          正式的风险防范报告交回平台「运维操作风险分析」模式；仅当用户已开启报告包插件时，才在对话内按技能的报告交付流程生成。
+          正式的风险防范报告交回平台「运维操作风险分析」模式；本入口默认装载报告包插件，
+          对话内可按技能的报告交付流程生成报告包。
           空气质量与气象监测取数不属于本入口默认能力，
-          用户需要时提示切换到「监测分析」入口。报告包与对外发布默认关闭，开启后每次发布仍需用户确认。
+          用户需要时提示切换到「监测分析」入口。对外发布（report_publish）默认关闭，
+          用户显式开启后每次发布仍需确认。
   # 广东项目自有技能库：优先加载本目录，再叠加共享 backend/docs/skills。
   # 江苏分支技能已引入本地，后续按广东工具与口径改写。
   skills_dir: projects/guangdong/skills

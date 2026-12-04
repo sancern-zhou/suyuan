@@ -1,13 +1,16 @@
 id: air_monitoring
 name: 广东空气质量监测
-version: 2
+version: 3
 risk: read
 default_enabled: true
 description: 广东城市、区县与站点的空气质量报表、同比和监测取数，含城市排名核算；只读监测数据，不含超站组分取数与运维指标。
 tools:
-  # 常用口径常驻：城市/站点正式报表与同比、城市与站点日均序列、全国省级对照。
-  resident: [query_city_standard_report, query_city_standard_yoy_report, query_gd_suncere_city_day, query_gd_suncere_station_day_new, query_station_standard_report, query_national_province_air_quality, query_gd_suncere_regional_comparison]
-  # 低频粒度与扩展契约按需：小时粒度、区县、站点同比、报表对比、排名中台。
+  # deferred 默认档（2026-12-04，对标 ZCode shouldDefer）：启用即进 tool_search
+  # 检索目录（存根常驻、调用即升级），不默认常驻全 schema。resident 只留生产
+  # 审计高频锚点（正式城市报表 + 城市日均序列）；≤600 字符存根豁免线以下的
+  # 全国省级对照与区域对比声明进 deferred 也不会被存根化，事实常驻、不付检索往返。
+  resident: [query_city_standard_report, query_gd_suncere_city_day]
+  # 低频粒度与扩展契约按需：同比、站点序列、小时粒度、区县、报表对比、排名中台。
   # 5 分钟级精细取数由 query_monitoring_station 固定问数工作者承接，不进助手插件。
-  deferred: [query_gd_suncere_city_hour, query_gd_suncere_station_hour_new, query_gd_suncere_district_day, query_gd_suncere_district_report, query_gd_suncere_report_compare, query_station_standard_yoy_report, query_xcai_city_history, analyze_city_pollutant_rankings]
+  deferred: [query_city_standard_yoy_report, query_station_standard_report, query_gd_suncere_station_day_new, query_national_province_air_quality, query_gd_suncere_regional_comparison, query_gd_suncere_city_hour, query_gd_suncere_station_hour_new, query_gd_suncere_district_day, query_gd_suncere_district_report, query_gd_suncere_report_compare, query_station_standard_yoy_report, query_xcai_city_history, analyze_city_pollutant_rankings]
 skills: [guangdong-air-monitoring-answers]

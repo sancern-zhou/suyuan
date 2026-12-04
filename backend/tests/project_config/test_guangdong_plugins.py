@@ -16,9 +16,13 @@ DEFAULT_PACKS = (
     "knowledge_base",
     "charts",
     "office_reader",
+    "compute",
+    "report_package",
 )
-# 对受控账号开放、默认不装载的能力。
-OPT_IN_PACKS = ("compute", "report_package", "report_publish")
+# 对受控账号开放、默认不装载的能力（对外发布逐次确认）。
+OPT_IN_PACKS = ("report_publish",)
+# 默认包里不带方法技能的（纯执行能力，无配套方法文档）。
+PACKS_WITHOUT_SKILLS = frozenset({"compute"})
 
 
 @pytest.fixture(autouse=True)
@@ -51,7 +55,8 @@ def test_every_default_tool_is_registered_and_skills_are_published():
     for plugin in catalog.plugins:
         if plugin.id not in DEFAULT_PACKS:
             continue
-        assert plugin.manifest.skills, f"{plugin.id} 缺方法技能"
+        if plugin.id not in PACKS_WITHOUT_SKILLS:
+            assert plugin.manifest.skills, f"{plugin.id} 缺方法技能"
         assert set(plugin.manifest.skills) <= published
         schemas = _registered_tool_schemas(list(plugin.resident + plugin.deferred))
         assert set(schemas) == set(plugin.resident + plugin.deferred)
@@ -69,7 +74,12 @@ def test_default_initial_schema_budget_keeps_headroom():
     assert HOST_TOOL_SCHEMA_TOTAL_CAP - total >= 2000, total
 
 
-def test_sensitive_or_unsandboxed_tools_stay_out_of_the_default_surface():
+def test_sensitive_tools_stay_out_of_the_default_surface():
+    """敏感工具（人员反查、全量 Cube、直连 SQL、对外发布）不进助手默认面。
+
+    compute（execute_python）与 report_package 随 deferred 默认档改造默认启用
+    （2026-12-04），不再是默认排除项；发布与台账类仍然排除。
+    """
     enabled = _resolve().enabled
     tools = set(enabled.resident_tools) | set(enabled.deferred_tools)
     assert not tools & {
@@ -77,17 +87,18 @@ def test_sensitive_or_unsandboxed_tools_stay_out_of_the_default_surface():
         "execute_guangdong_mart_sql",
         "execute_ops_sql_query",
         "guangdong_station_catalog",  # 运维台账，含人员反查
-        "execute_python",
-        "execute_echarts_python",
-        "create_report_package",
         "publish_report",
         "knowledge_graph_build",
         "spawn",
     }
     assert enabled.publish_tools == ()
     assert "query_guangdong_ops_metrics" in enabled.resident_tools
-    assert "create_data_chart" in enabled.resident_tools
     assert "knowledge_graph_query" in enabled.deferred_tools
+    # deferred 默认档：各插件只留锚点，其余工具以存根常驻。
+    assert "execute_python" in enabled.resident_tools
+    assert "create_report_package" in enabled.resident_tools
+    assert "create_data_chart" in enabled.resident_tools
+    assert "create_business_chart" in enabled.deferred_tools
 
 
 def test_platform_modes_do_not_gain_assistant_only_tools():
@@ -109,22 +120,24 @@ def test_turning_off_a_default_pack_removes_only_its_tools():
 
 
 def test_report_publish_requires_its_dependencies_to_be_enabled_separately():
+    # compute 与 report_package 已默认启用（2026-12-04），直接开发布即可用；
+    # 依赖被关掉时逐级拦截的语义不变。
     resolution = _resolve({"report_publish": True})
+    assert "publish_report" in resolution.enabled.publish_tools
+
+    resolution = _resolve({"report_package": False, "report_publish": True})
     assert resolution.enabled.publish_tools == ()
     assert resolution.blocked_dependencies["report_publish"] == ("report_package",)
 
-    resolution = _resolve({"report_package": True, "report_publish": True})
-    assert "report_package" in resolution.blocked_dependencies
+    resolution = _resolve({"compute": False, "report_package": True, "report_publish": True})
     assert resolution.blocked_dependencies["report_package"] == ("compute",)
-
-    resolution = _resolve({"compute": True, "report_package": True, "report_publish": True})
-    # 全开可能受 65K 初始预算限制；只要没被预算丢弃，发布工具必须带确认标记。
-    if "report_publish" not in resolution.over_budget:
-        assert "publish_report" in resolution.enabled.publish_tools
+    assert resolution.blocked_dependencies["report_publish"] == ("report_package",)
 
 
 def test_project_deferred_tools_are_worth_stubbing():
-    """与共享守门同规则：小于存根豁免线的工具应常驻，存根本身不超 3K。"""
+    """与共享守门同规则：deferred 默认档下，超过存根豁免线（600 字符）的工具
+    必须被存根化且存根不超 3K；≤600 的小工具声明进 deferred 合法——存根豁免
+    让它保持全 schema（事实常驻、不付检索往返），不强制挪回 resident。"""
     from app.agent.plugins.models import schema_chars
     from app.agent.tool_adapter import (
         DEFERRED_STUB_SCHEMA_CHAR_FLOOR,
@@ -141,7 +154,8 @@ def test_project_deferred_tools_are_worth_stubbing():
         }
         for name in plugin.deferred:
             schema = schemas[name]
-            assert schema_chars(schema) > DEFERRED_STUB_SCHEMA_CHAR_FLOOR, f"{plugin.id}.{name} 太小，应常驻"
+            if schema_chars(schema) <= DEFERRED_STUB_SCHEMA_CHAR_FLOOR:
+                continue
             assert schema_chars(make_stub_schema(schema)) <= 3000, f"{plugin.id}.{name} 存根过大"
 
 
@@ -168,6 +182,8 @@ def test_entries_are_declared_and_scope_the_default_surface():
 
 
 def test_entry_budgets_match_the_measured_headroom():
+    """deferred 默认档改造后（2026-12-04），入口只承担场景收敛语义：
+    三个入口默认集与全开集都须远离 65K 预算，不再有"全开丢插件"的裁剪行为。"""
     base, _ = host_initial_schema_budget("assistant")
     combined = _resolve()
     monitoring = _entry_resolution("monitoring")
@@ -175,9 +191,20 @@ def test_entry_budgets_match_the_measured_headroom():
     for resolution in (combined, monitoring, operations):
         assert resolution.over_budget == ()
         assert base + resolution.plugins_schema_chars <= HOST_TOOL_SCHEMA_TOTAL_CAP
-    # 监测入口省得少（运维指标包很小），运维入口才是主要收益。
+    # 入口裁掉的包仍然体现在更小的初始 schema 上。
     assert monitoring.plugins_schema_chars < combined.plugins_schema_chars
-    assert operations.plugins_schema_chars < combined.plugins_schema_chars - 20000
+    assert operations.plugins_schema_chars < combined.plugins_schema_chars
+
+    # 全开也不触发预算裁剪（deferred 默认档后常驻面大幅缩小）。
+    for entry_id, allowed in (
+        ("monitoring", ["guangdong_monitoring_stations", "air_monitoring", "meteorology",
+                        "knowledge_base", "charts", "office_reader"]),
+        ("operations", ["guangdong_monitoring_stations", "guangdong_ops_metrics", "knowledge_base",
+                        "charts", "office_reader", "compute", "report_package", "report_publish"]),
+    ):
+        full = _entry_resolution(entry_id, dict.fromkeys(allowed, True))
+        assert full.over_budget == (), entry_id
+        assert base + full.plugins_schema_chars <= HOST_TOOL_SCHEMA_TOTAL_CAP, entry_id
 
 
 def _entry_resolution(entry_id, overrides=None):
