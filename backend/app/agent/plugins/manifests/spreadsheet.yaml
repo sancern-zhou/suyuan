@@ -1,0 +1,11 @@
+id: spreadsheet
+name: 电子表格
+version: 1
+risk: read
+default_enabled: true
+description: 读取当前会话里的 Excel 工作簿（sheet 结构、表头与数据预览）；批量加工与创作走 xlsx_authoring 技能（execute_python + openpyxl）。
+tools:
+  resident: [read_xlsx]
+  deferred: []
+requires: []
+skills: [xlsx_authoring]

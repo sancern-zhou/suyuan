@@ -287,6 +287,8 @@ backend/docs/skills/*
 !backend/docs/skills/data-chart-delivery/**
 !backend/docs/skills/knowledge-evidence-answering/
 !backend/docs/skills/knowledge-evidence-answering/**
+!backend/docs/skills/office-document-reading/
+!backend/docs/skills/office-document-reading/**
 # scripts/ 锚定到仓库根：原规则任意深度匹配，曾命中 frontend/scripts 构建工具
 # 与 Bidding-Information-Crawling/scripts
 /scripts/

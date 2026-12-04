@@ -1,0 +1,11 @@
+id: word_document
+name: Word 文档
+version: 1
+risk: read
+default_enabled: true
+description: 读取当前会话里的 Word 文档并回答、摘录与整理；配合 docx_authoring 技能用 python-docx 创作非公文文档，validate_office 做渲染级验收。正式公文走 create_report_package。
+tools:
+  resident: [read_docx]
+  deferred: [validate_office]
+requires: []
+skills: [docx_authoring, office-document-reading]
