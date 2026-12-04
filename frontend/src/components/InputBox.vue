@@ -2721,23 +2721,23 @@ defineExpose({
   }
 }
 
+/* 语音输入/播报：与"+"一致的 ghost 圆角风格，无独立边框 */
 .voice-button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   width: 32px;
   height: 32px;
-  border: 1px solid #d8deea;
-  border-radius: 6px;
-  background: #fff;
-  color: #526173;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: #7c8db5;
   cursor: pointer;
-  transition: all 0.2s;
+  transition: background 0.2s, color 0.2s;
 
   &:hover:not(:disabled) {
-    border-color: #1976D2;
+    background: #f5f5f5;
     color: #1976D2;
-    background: #f4f9ff;
   }
 
   &:disabled {
@@ -2746,7 +2746,6 @@ defineExpose({
   }
 
   &.recording {
-    border-color: #d32f2f;
     color: #d32f2f;
     background: #fff5f5;
   }
@@ -2757,15 +2756,14 @@ defineExpose({
   }
 
   &.active {
-    border-color: #1976D2;
     color: #1976D2;
     background: #e3f2fd;
   }
 }
 
 .voice-icon {
-  width: 17px;
-  height: 17px;
+  width: 18px;
+  height: 18px;
   fill: none;
   stroke: currentColor;
   stroke-width: 1.8;
@@ -2774,27 +2772,30 @@ defineExpose({
 }
 
 .send-icon {
-  width: 20px;
-  height: 20px;
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
-/* 参考新版对话页：右下角圆形发送键 */
+/* 右下角圆形发送键（ZCode 式）：空输入为浅灰待命态，可发送时深色实心 */
 .send-button {
-  width: 36px;
-  height: 36px;
+  width: 32px;
+  height: 32px;
   border-radius: 50%;
   background: #24324a;
-  color: white;
-  box-shadow: 0 2px 8px rgba(36, 50, 74, 0.28);
+  color: #fff;
 
   &:hover:not(:disabled) {
     background: #16223a;
   }
 
   &:disabled {
-    background: #e0e0e0;
-    color: #999;
-    box-shadow: none;
+    background: #eef0f4;
+    color: #b6bfd0;
   }
 }
 
@@ -2810,14 +2811,15 @@ defineExpose({
   }
 
   &:disabled {
-    background: #e0e0e0;
-    color: #999;
+    background: #eef0f4;
+    color: #b6bfd0;
   }
 }
 
 .pause-button {
   width: auto;
   padding: 0 12px;
+  border-radius: 18px;
   background: #FF5722;
   color: white;
 
@@ -2826,8 +2828,8 @@ defineExpose({
   }
 
   &:disabled {
-    background: #e0e0e0;
-    color: #999;
+    background: #eef0f4;
+    color: #b6bfd0;
   }
 }
 
