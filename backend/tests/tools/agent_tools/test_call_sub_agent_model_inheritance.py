@@ -40,6 +40,12 @@ def _context(parent_llm_service, model_chain=None):
 @pytest.mark.parametrize("target_mode", ["ops", "office"])
 @pytest.mark.parametrize("client_channel", ["web", "app"])
 async def test_sub_agent_explicitly_inherits_parent_model_chain(monkeypatch, target_mode, client_channel):
+    # 本用例只验证模型链继承：把助手单次委派白名单固定为包含被测目标，不受部署项目
+    # 声明的重任务白名单影响（项目声明 assistant_sub_agent_modes 后 office 不可单次委派）。
+    monkeypatch.setattr(
+        "app.agent.workflow.delegation.assistant_sub_agent_mode_list",
+        lambda: ["ops", "office"],
+    )
     parent_service = SimpleNamespace(
         provider="bailian",
         model="deepseek-v4-pro",
