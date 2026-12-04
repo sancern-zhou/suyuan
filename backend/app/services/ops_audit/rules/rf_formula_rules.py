@@ -165,6 +165,9 @@ def _add_quarter_gas_flow_target_point_issue(
         "violations": violations[:20],
     }
     first = violations[0]
+    setpoint_note = ""
+    if first.get("setpoint_field") and first.get("setpoint_value") is not None:
+        setpoint_note = f"（分配阀设定值 {first['setpoint_field']}={first['setpoint_value']}）"
     add_issue(
         issues,
         QUARTER_GAS_FLOW_TARGET_POINT_RULE_ID,
@@ -174,6 +177,7 @@ def _add_quarter_gas_flow_target_point_issue(
         (
             f"季度气体流量检查未按指定流量点检查: {first.get('field')}="
             f"{first.get('actual')}，应接近{first.get('expected_target')}({first.get('point')}点)"
+            f"{setpoint_note}"
         ),
         json.dumps(evidence, ensure_ascii=False, default=str),
     )
@@ -384,6 +388,21 @@ def _check_quarter_gas_flow(table: str, form: dict[str, Any]) -> list[dict[str, 
 
 
 def _check_quarter_gas_flow_target_points(table: str, form: dict[str, Any]) -> list[dict[str, Any]]:
+    """Check that each selected flow point was actually run at its nominal setpoint.
+
+    Judged on ``DF_Qm_{point}`` (standard-gas flow after the dynamic calibrator
+    curve, always in the point's own unit) rather than the raw valve reading
+    ``DF_Valuve_{point}``: the valve is dialled and then corrected, so 21.1 on a
+    20% point delivering 19.86 L/min is a correctly executed point, not a wrong
+    point (罗定罗光 CH2611181794979723142 反馈).  In the current corpus the two
+    fields disagree at 7 (raw) vs 12 (corrected) point-cases; the raw-only hit is
+    that false positive, while corrected-only hits are real ~8% setpoint drift
+    (梅华西路 CH2611061793948989149) that the raw reading hides.
+
+    Falls back to the raw valve reading only when the corrected flow is absent.
+    Zero/blank readings mean the point was not executed and are skipped.
+    """
+
     violations = []
     point_targets = {
         "85": 8500,
@@ -394,12 +413,14 @@ def _check_quarter_gas_flow_target_points(table: str, form: dict[str, Any]) -> l
         "20": 20,
     }
     for point, expected in point_targets.items():
-        field = f"DF_Valuve_{point}"
-        if field not in form:
+        setpoint_field = f"DF_Valuve_{point}"
+        corrected_field = f"DF_Qm_{point}"
+        setpoint = _num(form.get(setpoint_field))
+        corrected = _num(form.get(corrected_field))
+        actual = corrected if corrected is not None and corrected > 0 else setpoint
+        if actual is None or actual <= 0:
             continue
-        actual = _num(form.get(field))
-        if actual is None:
-            continue
+        field = corrected_field if corrected is not None and corrected > 0 else setpoint_field
         tolerance = max(abs(expected) * 0.05, 0.5)
         if abs(actual - expected) <= tolerance:
             continue
@@ -411,6 +432,8 @@ def _check_quarter_gas_flow_target_points(table: str, form: dict[str, Any]) -> l
                 "actual": actual,
                 "expected_target": expected,
                 "allowed_tolerance": round(tolerance, 6),
+                "setpoint_field": setpoint_field,
+                "setpoint_value": setpoint,
                 "violation_type": "target_point_mismatch",
             }
         )

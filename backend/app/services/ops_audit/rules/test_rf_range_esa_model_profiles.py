@@ -149,3 +149,32 @@ def test_esa_new_flow_range_treats_unitless_reading_as_unit_ambiguity():
     readings = evidence["fields"][0]["readings"]
     assert readings["alternative_unit"] == "l/min"
     assert readings["alternative_value"] == pytest.approx(48.0)
+
+
+@pytest.mark.parametrize(
+    "table,pollutant,field,value,model",
+    [
+        # CO12e 站点 1557 实测 579.619 / 608.740 是 mL/min 面板读数（=34.8/36.5 L/h）
+        ("RF_W_GASEOUSCHECK_CO", "CO", "CYLLCHECKVALUE", "579.619", "CO12e"),
+        ("RF_W_GASEOUSCHECK_CO", "CO", "CYLLCHECKVALUE", "608.740", "CO12e"),
+        ("RF_W_GASEOUSCHECK_SO2", "SO2", "CYLLCHECKVALUE", "766.67", "AF22e"),
+    ],
+)
+def test_esa_new_flow_range_also_rescues_ml_per_min_reading(table, pollutant, field, value, model):
+    """L/h 规格下无单位读数还有 mL/min 读法：落到 5～90 L/h 的同样只出单位歧义诊断。"""
+
+    issues = _check(table, pollutant, field, value, model=model)
+    assert "RF_RANGE_OUT_OF_SPEC" not in _rule_ids(issues)
+    ambiguous = next(issue for issue in issues if issue.rule_id == "RF_RANGE_UNIT_AMBIGUOUS_FLOW")
+    evidence = json.loads(ambiguous.evidence)
+    readings = evidence["fields"][0]["readings"]
+    assert readings["alternative_unit"] == "ml/min"
+    assert readings["alternative_value"] == pytest.approx(float(value) / 1000.0 * 60.0, rel=1e-3)
+
+
+def test_esa_new_flow_range_with_explicit_unit_is_not_rescued():
+    """带单位的 222.9 L/h 是明确越界，不能被单位歧义救援吞掉。"""
+
+    issues = _check("RF_W_GASEOUSCHECK_CO", "CO", "CYLLCHECKVALUE", "222.9l/h", model="CO12e")
+    assert "RF_RANGE_OUT_OF_SPEC" in _rule_ids(issues)
+    assert "RF_RANGE_UNIT_AMBIGUOUS_FLOW" not in _rule_ids(issues)

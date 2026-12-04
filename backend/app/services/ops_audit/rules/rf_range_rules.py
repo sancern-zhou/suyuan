@@ -177,8 +177,15 @@ def _check_weekly_structured_ranges(
             value = converted_value
         if _is_value_in_spec(value, spec):
             continue
-        alternative_flow = None if raw_unit else _flow_unit_alternative(value, spec)
-        if alternative_flow and _is_value_in_spec(alternative_flow[1], spec):
+        alternative_flow = next(
+            (
+                candidate
+                for candidate in ([] if raw_unit else _flow_unit_alternatives(value, spec))
+                if _is_value_in_spec(candidate[1], spec)
+            ),
+            None,
+        )
+        if alternative_flow:
             # 填表单位站点级双义（同型号 48i 有站填 mL/min 面板读数、有站填 L/min）：
             # 无单位读数按另一流量单位读法落在范围内时属单位歧义，不判工单问题，
             # 出技术诊断留痕（2026-11 海丰牛黄山 400 vs 新丰丰城 0.996 双向实证）。
@@ -912,20 +919,24 @@ def _model_range_spec_for_field(
     return None
 
 
-def _flow_unit_alternative(value: float, spec: dict[str, Any]) -> tuple[str, float] | None:
-    """无单位流量读数的另一种流量单位读法（L/min ↔ mL/min ↔ L/h）。
+def _flow_unit_alternatives(value: float, spec: dict[str, Any]) -> list[tuple[str, float]]:
+    """无单位流量读数的其他流量单位读法（L/min ↔ mL/min ↔ L/h）。
 
-    仅在两种读法中恰有一种命中时用于“单位歧义救援”：两种都越界（真故障）
-    或原读法已在范围内（根本不会走到这里）不受影响，不会吞掉真实越界。
+    L/h 规格（新版 ESA e 型号）要同时看两种读法：按 L/min 读（×60）与按
+    mL/min 读（×60/1000）。工单实测两种都存在——站点 1444 填 0.8（L/min 读法
+    48 L/h 合格）、站点 1558 填 579.619（mL/min 读法 34.8 L/h 合格），
+    只回算 L/min 会把后者误判成越界（2026-12 核对）。
     """
     unit = _canonical_unit(spec.get("unit"))
     if unit == "l/min":
-        return "ml/min", value / 1000.0
+        return [("ml/min", value / 1000.0)]
     if unit == "ml/min":
-        return "l/min", value * 1000.0
+        return [("l/min", value * 1000.0)]
     if unit == "l/h":
-        return "l/min", value * 60.0
-    return None
+        return [("l/min", value * 60.0), ("ml/min", value * 60.0 / 1000.0)]
+    if unit == "ml/h":
+        return [("l/min", value / 60000.0), ("ml/min", value / 60.0)]
+    return []
 
 
 def _comparison_text_satisfies_spec(value: Any, spec: dict[str, Any]) -> bool | None:

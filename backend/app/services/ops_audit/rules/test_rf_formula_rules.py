@@ -109,3 +109,76 @@ def test_expired_calibration_evidence_and_message_include_human_readable_dates()
         "流量计校准有效期至2026-07-08 00:00:00，"
         "本次检查时间为2026-07-09 15:15:00"
     )
+
+
+def test_quarter_flow_point_judged_on_corrected_flow_not_valve_setpoint():
+    """罗定罗光 CH2611181794979723142：设定值 21.1，修正后 19.856 属正常 20 点。"""
+
+    issues = []
+    order = {"WORKINGORDERCODE": "CH2611181794979723142"}
+    form = {
+        "WORKINGORDERCODE": "CH2611181794979723142",
+        "DF_Valuve_20": "21.1",
+        "DF_Qm_20": "19.856",
+        "RF_Valuve_20": "22.82",
+        "RF_Qs_20": "19.817",
+    }
+
+    check_rf_formula_values(order, [("RF_Q_GaseousFlowCheck", form)], issues)
+
+    assert [issue for issue in issues if issue.rule_id == "RF_Q_GASEOUS_FLOW_TARGET_POINT_MISMATCH"] == []
+
+
+def test_quarter_flow_point_flags_corrected_drift_even_when_setpoint_is_exact():
+    """梅华西路 CH2611061793948989149：设定值精准，修正后 8% 漂移是真问题。"""
+
+    issues = []
+    order = {"WORKINGORDERCODE": "CH2611061793948989149"}
+    form = {
+        "WORKINGORDERCODE": "CH2611061793948989149",
+        "DF_Valuve_85": "8503",
+        "DF_Qm_85": "9192.056",
+        "DF_Valuve_60": "6000",
+        "DF_Qm_60": "6486.313",
+    }
+
+    check_rf_formula_values(order, [("RF_Q_GaseousFlowCheck", form)], issues)
+
+    matching = [issue for issue in issues if issue.rule_id == "RF_Q_GASEOUS_FLOW_TARGET_POINT_MISMATCH"]
+    assert len(matching) == 1
+    violation = json.loads(matching[0].evidence)["violations"][0]
+    assert violation["field"] == "DF_Qm_85"
+    assert violation["setpoint_field"] == "DF_Valuve_85"
+    assert violation["setpoint_value"] == 8503
+
+
+def test_quarter_flow_point_falls_back_to_setpoint_when_corrected_flow_missing():
+    issues = []
+    order = {"WORKINGORDERCODE": "WO-NO-CORRECTED"}
+    form = {
+        "WORKINGORDERCODE": "WO-NO-CORRECTED",
+        "DF_Valuve_35": "2000",
+    }
+
+    check_rf_formula_values(order, [("RF_Q_GaseousFlowCheck", form)], issues)
+
+    matching = [issue for issue in issues if issue.rule_id == "RF_Q_GASEOUS_FLOW_TARGET_POINT_MISMATCH"]
+    assert len(matching) == 1
+    violation = json.loads(matching[0].evidence)["violations"][0]
+    assert violation["field"] == "DF_Valuve_35"
+
+
+def test_quarter_flow_point_skips_unexecuted_points():
+    issues = []
+    order = {"WORKINGORDERCODE": "WO-ZERO-POINTS"}
+    form = {
+        "WORKINGORDERCODE": "WO-ZERO-POINTS",
+        "DF_Valuve_60": "0",
+        "DF_Qm_60": "0",
+        "DF_Valuve_35": "/",
+        "DF_Qm_35": "NaN",
+    }
+
+    check_rf_formula_values(order, [("RF_Q_GaseousFlowCheck", form)], issues)
+
+    assert [issue for issue in issues if issue.rule_id == "RF_Q_GASEOUS_FLOW_TARGET_POINT_MISMATCH"] == []
