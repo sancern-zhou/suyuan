@@ -372,6 +372,19 @@ def _resolve_availability(
                 plugin=entry.id,
                 tools=dropped,
             )
+        # 空壳规则：剪裁后一个可用工具都不剩的插件按缺工具处理，
+        # 不允许"已启用但零可调用面"的静默空壳（deferred 默认档后新增）。
+        if not manifest.tools.resident and not deferred:
+            unavailable.append(
+                UnavailablePlugin(
+                    entry.id,
+                    UnavailableReason.TOOL_MISSING,
+                    "no declared tool is registered or enabled "
+                    f"(all of {sorted(manifest.all_tools)} missing/disabled)",
+                    entry.name,
+                )
+            )
+            continue
         resident_chars = sum(schema_chars(schemas[name]) for name in manifest.tools.resident)
         if resident_chars > PLUGIN_RESIDENT_SCHEMA_CHAR_CAP:
             unavailable.append(

@@ -1,11 +1,13 @@
 id: air_monitoring
 name: 空气质量监测数据
 description: 查询城市与站点的空气质量监测数据、标准报表和排名汇总；只读监测数据，不做气象分析、不成图、不写报告。项目专属数据源由项目扩展补入。
-version: 1
+version: 2
 risk: read
 default_enabled: true
+# deferred 默认档（对标 ZCode shouldDefer）：仅全国省级对照这个通用锚点常驻，
+# 其余取数入口以存根常驻、经 tool_search 取参数契约后调用。
 tools:
-  resident: [query_xcai_city_history, execute_sql_query, query_national_province_air_quality]
-  deferred: [execute_postgres_sql_query, analyze_city_pollutant_rankings]
+  resident: [query_national_province_air_quality]
+  deferred: [execute_sql_query, query_xcai_city_history, execute_postgres_sql_query, analyze_city_pollutant_rankings]
 requires: []
 skills: []

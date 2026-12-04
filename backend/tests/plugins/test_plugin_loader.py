@@ -347,6 +347,32 @@ def test_missing_deferred_tool_is_dropped_without_affecting_the_plugin(plugin_re
     assert catalog.get("alpha").deferred == ("lazy_a",)
 
 
+def test_all_deferred_tools_missing_makes_plugin_unavailable(plugin_repo):
+    # deferred 默认档下的空壳规则：剪裁后一个可用工具都不剩的插件按缺工具
+    # 处理，不允许"已启用但零可调用面"的静默空壳。
+    plugin_repo.manifest("alpha", tools={"deferred": ["lazy_a", "gone_tool"]})
+    plugin_repo.schemas.pop("gone_tool")
+    plugin_repo.schemas.pop("lazy_a")
+    plugin_repo.declare({"enabled": ["alpha"]})
+
+    alpha = _unavailable(plugin_repo.load())["alpha"]
+
+    assert alpha.reason is UnavailableReason.TOOL_MISSING
+    assert "gone_tool" in alpha.detail
+
+
+def test_all_deferred_manifest_resolves_when_tools_are_registered(plugin_repo):
+    # resident 为空的合法清单：插件可用、全部工具进 deferred 档。
+    plugin_repo.manifest("alpha", tools={"deferred": ["lazy_a", "lazy_b"]})
+    plugin_repo.declare({"enabled": ["alpha"]})
+
+    catalog = plugin_repo.load()
+
+    assert catalog.unavailable == ()
+    plugin = catalog.get("alpha")
+    assert plugin.resident == () and plugin.deferred == ("lazy_a", "lazy_b")
+
+
 def test_project_disabled_tools_count_as_missing(plugin_repo):
     plugin_repo.manifest("alpha", tools={"resident": ["alpha_read"], "deferred": ["alpha_lazy"]})
     plugin_repo.declare({"enabled": ["alpha"]}, disabled_tools=["alpha_read"])

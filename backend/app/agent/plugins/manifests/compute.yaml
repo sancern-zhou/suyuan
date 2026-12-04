@@ -1,11 +1,13 @@
 id: compute
 name: 计算
 description: 在会话沙箱内执行 Python 做数据处理、计算与自定义图表，并提供写文件、列目录、搜索文件等文件操作；只写会话沙箱，不访问外部系统。
-version: 2
+version: 3
 risk: write
 default_enabled: true
+# deferred 默认档：执行与交付锚点常驻；write_file/search_files 在 600 字符
+# 存根豁免线以下，声明进 deferred 也不会被存根化，放 resident 更诚实。
 tools:
-  resident: [execute_python, write_file, list_directory, search_files]
-  deferred: [execute_echarts_python, grep]
+  resident: [execute_python, write_file, search_files]
+  deferred: [execute_echarts_python, grep, list_directory]
 requires: []
 skills: []
