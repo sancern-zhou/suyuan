@@ -1572,6 +1572,20 @@ async def analyze_stream(
                             if isinstance(chunk, str) and chunk:
                                 partial_answer_chunks.append(chunk)
 
+                        elif event["type"] == "skill_catalog":
+                            # 运行时技能目录公告：落成独立转写行（跨回合、跨 worker 可见，
+                            # 回放时保留指纹），不转发给前端——聊天界面只渲染已知类型。
+                            event_data = event.get("data") or {}
+                            conversation_history.append(
+                                {
+                                    "type": "skill_catalog",
+                                    "content": event_data.get("content", ""),
+                                    "data": {"fingerprints": list(event_data.get("fingerprints") or [])},
+                                    "timestamp": event_data.get("timestamp")
+                                    or datetime.now().isoformat(),
+                                }
+                            )
+
                         elif event["type"] == "synthetic_user_message":
                             event_data = event.get("data") or {}
                             synthetic_message = {

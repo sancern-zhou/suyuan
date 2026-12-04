@@ -65,6 +65,8 @@ class RunState:
     response_streamed: bool = False
     assistant_message_written: bool = False
     user_message_written: bool = False
+    # 本回合是否已尝试公告技能目录（每回合只尝试一次，避免重复内容）。
+    skill_catalog_announced: bool = False
     has_seen_tool_use: bool = False
     workflow_sources: List[Any] = field(default_factory=list)
     # ❌ 移除：workflow_visuals（不再使用，visuals从tool_result获取）
