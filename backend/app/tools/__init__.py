@@ -973,6 +973,13 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
         logger.warning("tool_import_failed", tool="validate_office", error=str(e))
 
     try:
+        from app.tools.office.read_xlsx_tool import ReadXlsxTool
+        registry.register(ReadXlsxTool(), priority=346)
+        logger.info("tool_loaded", tool="read_xlsx")
+    except ImportError as e:
+        logger.warning("tool_import_failed", tool="read_xlsx", error=str(e))
+
+    try:
         from app.tools.office.wecom_cli import WeComCliTool
         registry.register(WeComCliTool(), priority=354)
         logger.info("tool_loaded", tool="wecom_cli")

@@ -154,8 +154,12 @@ def _query_definition(
 
 
 
-# 各固定问数工作流的构建规格（工具集可被项目声明合并/扩展）。
-_QUERY_WORKFLOW_SPECS: dict[str, dict[str, Any]] = {
+# 共享构建规格底表：只有字面量声明的问数工作流，不含任何部署项目声明。
+# _QUERY_WORKFLOW_SPECS 是合并了部署项目 fixed_query_workflow_tools 声明的
+# 工作副本；底表单独保留，让声明合并可重复执行（测试切换 settings.project_id
+# 后重放 _apply_declared_fixed_query_workflows 即可得到该项目的合并态，
+# 不残留上个项目的声明）。
+_SHARED_QUERY_WORKFLOW_SPECS: dict[str, dict[str, Any]] = {
     "query_monitoring": {
         "tools": _MONITORING_QUERY_TOOLS,
         "title": "空气质量监测固定问数流程",
@@ -191,6 +195,11 @@ _QUERY_WORKFLOW_SPECS: dict[str, dict[str, Any]] = {
     },
 }
 
+# 工作副本：spec 值均为不可变元素（tuple/str），浅拷贝即可隔离声明合并的改动。
+_QUERY_WORKFLOW_SPECS: dict[str, dict[str, Any]] = {
+    workflow_id: dict(spec) for workflow_id, spec in _SHARED_QUERY_WORKFLOW_SPECS.items()
+}
+
 _QUERY_TOOL_SETS: dict[str, tuple[str, ...]] = {
     workflow_id: spec["tools"] for workflow_id, spec in _QUERY_WORKFLOW_SPECS.items()
 }
@@ -216,11 +225,21 @@ def _load_declared_fixed_query_workflows() -> dict[str, Any]:
 
 
 def _apply_declared_fixed_query_workflows(declared: Mapping[str, Any]) -> None:
-    """把声明合并进构建规格并（重）注册全部固定问数工作流（幂等）。
+    """以共享规格底表为基准重建工作副本，合并声明并（重）注册全部问数工作流。
 
     已注册 id：tools 并集；未注册 id 且声明 title：按声明注册新工作流。
-    catalog.register 为覆盖语义，重复应用安全。
+    catalog.register 为覆盖语义。可重复调用：先从共享底表重建工作副本再合并
+    声明——同一项目重复应用幂等；测试在切换 settings.project_id 后重放本
+    函数即得到该项目的合并态，不残留上个项目的声明。
     """
+    _QUERY_WORKFLOW_SPECS.clear()
+    _QUERY_WORKFLOW_SPECS.update(
+        {workflow_id: dict(spec) for workflow_id, spec in _SHARED_QUERY_WORKFLOW_SPECS.items()}
+    )
+    _QUERY_TOOL_SETS.clear()
+    _QUERY_TOOL_SETS.update(
+        {workflow_id: spec["tools"] for workflow_id, spec in _QUERY_WORKFLOW_SPECS.items()}
+    )
     for workflow_id, declaration in declared.items():
         spec = _QUERY_WORKFLOW_SPECS.setdefault(
             workflow_id,
@@ -234,6 +253,11 @@ def _apply_declared_fixed_query_workflows(declared: Mapping[str, Any]) -> None:
         if declaration.contract_tables:
             spec["contract_tables"] = tuple(declaration.contract_tables)
         _QUERY_TOOL_SETS[workflow_id] = spec["tools"]
+    _register_query_workflows()
+
+
+def _register_query_workflows() -> None:
+    """按当前工作副本（重）注册全部固定问数工作流（catalog 覆盖语义）。"""
     for workflow_id, spec in _QUERY_WORKFLOW_SPECS.items():
         context_block = (
             _table_contract_block(tuple(spec["contract_tables"]))

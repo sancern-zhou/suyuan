@@ -230,6 +230,23 @@ test('sidebar agent modes must be declared agent modes', () => {
   )
 })
 
+test('sidebar agent modes accept the assistant entry backing the new task shortcut', () => {
+  const tempRoot = resolve(import.meta.dirname, '../../../tmp/opencode/manifest-test')
+  mkdirSync(resolve(tempRoot, 'projects/demo'), { recursive: true })
+  mkdirSync(resolve(tempRoot, 'modules'), { recursive: true })
+  writeFileSync(resolve(tempRoot, 'projects/demo/project.yaml'), [
+    'schema_version: 1',
+    'project: demo',
+    'frontend:',
+    '  agent_modes: [assistant]',
+    '  sidebar_agent_modes: [assistant]',
+    ''
+  ].join('\n'))
+
+  const config = loadProjectBuildConfig({ projectId: 'demo', repoRoot: tempRoot })
+  assert.deepEqual(config.frontend.sidebarAgentModes, ['assistant'])
+})
+
 test('unknown agent scene override ids fail validation', () => {
   const tempRoot = resolve(import.meta.dirname, '../../../tmp/opencode/manifest-test')
   mkdirSync(resolve(tempRoot, 'projects/demo'), { recursive: true })

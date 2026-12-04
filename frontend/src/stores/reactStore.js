@@ -55,8 +55,19 @@ import {
   enqueueUserInput,
   hasShownClientMessage,
   peekNextQueuedInput,
+  pauseQueuedInputs,
   queueIncomingBehindPendingAndTakeNext,
+  removeQueuedInput,
+  reorderQueuedInput,
+  resumeQueuedInputs,
+  updateQueuedInputText,
 } from './reactStoreQueue.js'
+import {
+  FOLLOWUP_DELIVERY,
+  isSteerableMode,
+  readFollowupPreference,
+  resolveFollowupDelivery
+} from '../components/followupDelivery.js'
 import { restoreMapScene } from './reactStoreMapScene.js'
 import { normalizeRestoredMessages } from './sessionContent.js'
 import { fatalErrorDisplayText, isSilentErrorEvent } from './reactStoreErrorEvents.js'
@@ -391,6 +402,9 @@ const createEmptyModeState = () => ({
   interventionQueue: [],
   pendingUserInputs: [],
   pendingSteeringInputs: [],
+  // 队列暂停（用户中断/响应出错）：暂停后不自动续跑，等用户点「继续」
+  queuePaused: false,
+  queuePauseReason: null,
 
   // 消息分页加载状态
   pagination: {
@@ -833,6 +847,9 @@ export const useReactStore = defineStore('react', {
         interventionQueue: modeState.interventionQueue,
         pendingUserInputs: modeState.pendingUserInputs,
         pendingSteeringInputs: modeState.pendingSteeringInputs,
+        // 暂停状态必须一起持久化：否则刷新后队列会自动开跑（用户停止的意图丢失）。
+        queuePaused: modeState.queuePaused === true,
+        queuePauseReason: modeState.queuePauseReason || null,
         streamingAnswerMessageId: modeState.streamingAnswerMessageId,
         _forceRenderCount: modeState._forceRenderCount
       }
@@ -1906,6 +1923,10 @@ export const useReactStore = defineStore('react', {
             break
           }
           addMessage('error', `错误: ${data?.error || '未知错误'}`, data)
+          if (targetState.pendingUserInputs?.length) {
+            pauseQueuedInputs(targetState, 'error')
+            this._persistModeState(targetMode)
+          }
           break
         }
 
@@ -1923,6 +1944,39 @@ export const useReactStore = defineStore('react', {
             agentMode: targetMode,
             queuedAlreadyShown: true,
             timestamp: data?.timestamp || new Date().toISOString()
+          })
+          // 用户主动中断：队列暂停等用户确认，不自动连发下一轮（ZCode 同语义）。
+          if (targetState.pendingUserInputs?.length) {
+            pauseQueuedInputs(targetState, 'stopped')
+          }
+          this._persistModeState(targetMode)
+          break
+        }
+
+        case 'steering_deferred': {
+          // 运行在应用补充输入前已终止：后端把残留引导输入退回，转成普通排队项。
+          const deferredInputs = Array.isArray(data?.inputs) ? data.inputs : []
+          let promoted = 0
+          for (const item of deferredInputs) {
+            const inputId = String(item?.input_id || '')
+            const message = String(item?.message || '').trim()
+            if (!message) continue
+            const queued = fallbackSteeringInputToQueue(
+              targetState,
+              message,
+              inputId || `deferred_${Date.now()}`
+            )
+            if (queued) promoted += 1
+          }
+          // 兜底：未带 input_id 的历史残留（如断线期间错过的 steering_applied）
+          promoteUnappliedSteeringInputsToQueue(targetState, {
+            agentMode: targetMode,
+            queuedAlreadyShown: true,
+            timestamp: data?.timestamp || new Date().toISOString()
+          })
+          console.log('[event:steering_deferred] 引导输入已退回排队', {
+            count: deferredInputs.length,
+            promoted
           })
           this._persistModeState(targetMode)
           break
@@ -1943,6 +1997,10 @@ export const useReactStore = defineStore('react', {
             queuedAlreadyShown: true,
             timestamp: data?.timestamp || new Date().toISOString()
           })
+          // 致命错误后队列同样暂停，避免故障态连发。
+          if (targetState.pendingUserInputs?.length) {
+            pauseQueuedInputs(targetState, 'error')
+          }
           this._persistModeState(targetMode)
           break
         }
@@ -2775,8 +2833,23 @@ export const useReactStore = defineStore('react', {
         return
       }
 
+      // 运行中追加消息的投递方式：偏好 → 模式默认 → Ctrl/Cmd+Enter 反转；
+      // 结构化选择（技能/上下文）不适合注入进行中的一轮，强制排队。
+      const followupDelivery = hasStructuredSelection
+        ? FOLLOWUP_DELIVERY.QUEUE
+        : resolveFollowupDelivery({
+            mode: requestMode,
+            preference: readFollowupPreference(requestMode),
+            modifierPressed: options.followupModifier === true
+          })
+
       if (sessionState.isAnalyzing) {
-        if (requestMode === 'assistant' && !hasStructuredSelection && sessionState.sessionId) {
+        if (
+          followupDelivery === FOLLOWUP_DELIVERY.GUIDE &&
+          isSteerableMode(requestMode) &&
+          !hasStructuredSelection &&
+          sessionState.sessionId
+        ) {
           await this.steerActiveAnalysis(query, sessionState)
           if (typeof onAccepted === 'function') onAccepted()
           return
@@ -2804,6 +2877,7 @@ export const useReactStore = defineStore('react', {
         sessionState.currentMessage = ''
         console.log('[startAnalysis] 当前模式运行中，用户输入已排队', {
           mode: actualMode,
+          delivery: followupDelivery,
           queuedCount: sessionState.pendingUserInputs.length
         })
         this._persistModeState(actualMode)
@@ -2812,6 +2886,8 @@ export const useReactStore = defineStore('react', {
       }
 
       if (!dequeuedInput && sessionState.pendingUserInputs?.length) {
+        // 用户主动发新消息视为继续交互：解除暂停（否则队首会被永久卡住）。
+        if (sessionState.queuePaused) resumeQueuedInputs(sessionState)
         const next = queueIncomingBehindPendingAndTakeNext(sessionState, {
           query,
           options: {
@@ -2983,6 +3059,10 @@ export const useReactStore = defineStore('react', {
             agentMode: actualMode,
             queuedAlreadyShown: true
           })
+          // 响应异常时暂停队列，避免在故障状态下连发后续消息（ZCode 同语义）。
+          if (sessionState.pendingUserInputs?.length) {
+            pauseQueuedInputs(sessionState, 'error')
+          }
           this._persistModeState(actualMode)
         }
       }
@@ -3055,6 +3135,8 @@ export const useReactStore = defineStore('react', {
     },
 
     async _runNextQueuedInput(sessionState, actualMode) {
+      // 队列暂停（用户停止/响应出错）时不再自动续跑，等用户点「继续」。
+      if (sessionState.queuePaused) return
       const next = peekNextQueuedInput(sessionState)
       if (!next) return
 
@@ -3071,6 +3153,81 @@ export const useReactStore = defineStore('react', {
           this._persistModeState(actualMode)
         }
       })
+    },
+
+    /** 删除队列中的一条待发送消息（面板「删除」）。 */
+    removeQueuedInput(clientMessageId, targetState = this.currentState) {
+      const removed = removeQueuedInput(targetState, clientMessageId)
+      if (removed) this._persistModeState(targetState.mode || this.currentMode)
+      return !!removed
+    },
+
+    /** 队列重排（面板拖拽/上下移动）：移到 beforeClientMessageId 之前，null 表示队尾。 */
+    moveQueuedInput(clientMessageId, beforeClientMessageId = null, targetState = this.currentState) {
+      const moved = reorderQueuedInput(targetState, clientMessageId, beforeClientMessageId)
+      if (moved) this._persistModeState(targetState.mode || this.currentMode)
+      return moved
+    },
+
+    /** 编辑排队消息正文（面板「编辑」保存）。 */
+    editQueuedInput(clientMessageId, text, targetState = this.currentState) {
+      const updated = updateQueuedInputText(targetState, clientMessageId, text)
+      if (updated) this._persistModeState(targetState.mode || this.currentMode)
+      return !!updated
+    },
+
+    /**
+     * 立即发送某条排队消息（面板「立即」）：移出队列后，
+     * 运行中且模式可引导时下发 steer 注入当前轮；空闲时直接开新一轮。
+     * 运行中但模式不可引导时，把它提到队首并解除暂停，等本轮结束先发它。
+     */
+    async sendQueuedInputNow(clientMessageId, targetState = this.currentState) {
+      const index = (targetState.pendingUserInputs || [])
+        .findIndex(item => item?.clientMessageId === clientMessageId)
+      if (index === -1) return false
+      const mode = targetState.pendingUserInputs[index]?.options?.agentMode ||
+        targetState.mode || this.currentMode
+
+      if (targetState.isAnalyzing && targetState.sessionId && isSteerableMode(mode)) {
+        const [item] = targetState.pendingUserInputs.splice(index, 1)
+        // 引导会由 steering 气泡重新呈现（pending → applied），先移除排队气泡避免重复。
+        if (Array.isArray(targetState.messages)) {
+          targetState.messages = targetState.messages.filter(message => (
+            !(message?.type === 'user' && message?.clientMessageId === clientMessageId)
+          ))
+        }
+        this._persistModeState(mode)
+        await this.steerActiveAnalysis(item.query, targetState)
+        return true
+      }
+
+      if (targetState.isAnalyzing) {
+        // 不可引导：提升到队首，本轮结束后优先执行。
+        const [item] = targetState.pendingUserInputs.splice(index, 1)
+        targetState.pendingUserInputs.unshift(item)
+        if (targetState.queuePaused) resumeQueuedInputs(targetState)
+        this._persistModeState(mode)
+        return true
+      }
+
+      const [item] = targetState.pendingUserInputs.splice(index, 1)
+      this._persistModeState(mode)
+      await this.startAnalysis(item.query, {
+        ...item.options,
+        agentMode: mode,
+        dequeuedInput: true
+      })
+      return true
+    },
+
+    /** 继续队列（面板「继续」）：清暂停标志并按顺序唤起队首。 */
+    async resumeQueue(targetState = this.currentState) {
+      const next = resumeQueuedInputs(targetState)
+      this._persistModeState(targetState.mode || this.currentMode)
+      if (!next) return false
+      if (targetState.isAnalyzing) return true
+      await this._runNextQueuedInput(targetState, targetState.mode || this.currentMode)
+      return true
     },
 
     // 继续分析（新问题）

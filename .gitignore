@@ -287,6 +287,8 @@ backend/docs/skills/*
 !backend/docs/skills/data-chart-delivery/**
 !backend/docs/skills/knowledge-evidence-answering/
 !backend/docs/skills/knowledge-evidence-answering/**
+!backend/docs/skills/office-document-reading/
+!backend/docs/skills/office-document-reading/**
 # scripts/ 锚定到仓库根：原规则任意深度匹配，曾命中 frontend/scripts 构建工具
 # 与 Bidding-Information-Crawling/scripts
 /scripts/
@@ -329,6 +331,8 @@ backend/.env.*
 !backend/.env.production.template
 frontend/dist-*/
 backend/backend_data_registry*/
+# 会话/验收调试产物（会话运行原文、验收脚本、核对清单等本地文件）
+backend/output/
 deploy/postgres/backups/
 deploy/postgres/.env
 # nginx -p 前缀目录下的运行时临时目录（client_body/proxy 缓冲），删掉会让代理请求报错

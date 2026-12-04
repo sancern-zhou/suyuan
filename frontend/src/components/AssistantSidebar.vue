@@ -16,6 +16,20 @@
     <!-- 核心工作入口固定在 header 下方 -->
     <div class="primary-navigation">
       <div class="new-session-section">
+        <!-- 新建任务：项目声明 assistant 快捷入口时展示，直达助手模式的新对话，固定排在平台入口之前 -->
+        <button
+          v-if="newTaskEntry"
+          class="module-card"
+          :class="{ active: isActive(newTaskEntry.action) }"
+          type="button"
+          @click="handleModuleSelect(newTaskEntry.action)"
+          :title="isCollapsed ? newTaskEntry.title : ''"
+        >
+          <span class="module-icon" v-html="getModuleIcon(newTaskEntry.icon)"></span>
+          <div v-if="!isCollapsed" class="module-info">
+            <p class="module-title">{{ newTaskEntry.title }}</p>
+          </div>
+        </button>
         <button
           class="module-card"
           :class="{ active: isActive('agent-platform') }"
@@ -693,14 +707,20 @@ const showSharedConversations = projectConfig.hasModule('shared-conversations')
 const showBigScreen = projectConfig.hasModule('xuchang-air-quality')
 
 const SIDEBAR_AGENT_MODE_ENTRIES = {
+  // 助手快捷入口即「新建任务」：点击直达助手模式的新对话。
+  assistant: { action: 'new-task', title: '新建任务', icon: 'new-task' },
   query: { action: 'query-dashboard', title: '智能问数', icon: 'query-dashboard' },
   knowledge: { action: 'knowledge-qa', title: '知识问答', icon: 'knowledge-qa' },
   expert: { action: 'expert-analysis', title: '专家分析', icon: 'expert-analysis' }
 }
 
-const sidebarAgentModeEntries = projectConfig.sidebarAgentModes
+const sidebarAgentEntries = projectConfig.sidebarAgentModes
   .map(modeId => ({ id: modeId, ...SIDEBAR_AGENT_MODE_ENTRIES[modeId] }))
   .filter(mode => mode.action)
+
+// 新建任务固定排在平台入口之前，其余模式快捷入口排在平台入口之后。
+const newTaskEntry = sidebarAgentEntries.find(mode => mode.id === 'assistant') || null
+const sidebarAgentModeEntries = sidebarAgentEntries.filter(mode => mode.id !== 'assistant')
 
 const SETTINGS_MODULE_IDS = Object.freeze([
   'session-history',
@@ -835,6 +855,13 @@ const moduleIcons = {
       <path d="M13 6.5h7v7h-7z" />
       <path d="M4 15h7v4H4z" />
       <path d="M13 15h7v4h-7z" />
+    </svg>
+  `,
+  'new-task': `
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <rect x="3" y="3" width="18" height="18" rx="3.5" />
+      <path d="M12 8v8" />
+      <path d="M8 12h8" />
     </svg>
   `,
   'platform-guide': `
