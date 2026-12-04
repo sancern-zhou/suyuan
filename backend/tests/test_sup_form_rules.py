@@ -1406,3 +1406,90 @@ def test_range_any_of_branch_passes_when_any_branch_matches():
                         {"drift": "50"}, profile, issues)
     assert len(issues) == 1
     assert issues[0].rule_id == RANGE_RULE_ID
+
+
+def test_date_pair_expiry_on_same_day_as_later_check_passes():
+    """吴川振文 CH2611161794819739828：有效期 2026-11-16 当天 17:03 做的检查不算过期。
+
+    表单日期字段是自然日（解析为 00:00:00），检查时间落在同一天更晚时刻，
+    逐时刻比较会把当天检查误判过期。
+    """
+
+    form = {
+        "RULEITEMTAG": "Sup_RF_Week_NMHCQC",
+        "POLLUTANTTYPE": "NMHC",
+        "CHECKDATE": "2026-11-16 17:03:53",
+        "time1": "2025-11-17 00:00:00",
+        "time2": "2026-11-16 00:00:00",
+        "time3": "2026-10-30 00:00:00",
+        "time4": "2026-11-30 00:00:00",
+    }
+    issues = _run(form)
+
+    assert DATE_RULE_ID not in _rule_ids(issues)
+
+
+def test_date_pair_expiry_after_check_day_still_hits():
+    form = {
+        "RULEITEMTAG": "Sup_RF_Week_NMHCQC",
+        "POLLUTANTTYPE": "NMHC",
+        "CHECKDATE": "2026-07-01 08:30:00",
+        "time1": "2026-05-01 00:00:00",
+        "time2": "2026-06-30 00:00:00",
+    }
+    issues = _run(form)
+
+    matched = [issue for issue in issues if issue.rule_id == DATE_RULE_ID]
+    assert len(matched) == 1
+    kinds = {item["kind"] for item in json.loads(matched[0].evidence)["violations"]}
+    assert "expired_before_checkdate" in kinds
+
+
+def test_date_pair_next_before_prev_flags_suspected_year_typo():
+    """黄埔港 CH2611201795174295473：下次检定 2026-06-14 早于上次 2026-06-15。
+
+    源库 35 条同类记录全部符合"起始日 +1 年 -1 天"的漏打年份特征，应按
+    年份笔误提示并给候选纠正值，而不是只报区间反向。
+    """
+
+    form = {
+        "RULEITEMTAG": "Sup_RF_AmbientTemperature",
+        "POLLUTANTTYPE": "PM1",
+        "CHECKDATE": "2026-11-20 00:00:00",
+        "t_prevdate": "2026-06-15 00:00:00",
+        "t_nextdate": "2027-06-14 00:00:00",
+        "p_prevdate": "2026-06-15 00:00:00",
+        "p_nextdate": "2026-06-14 00:00:00",
+        "p_r_standard": "104.07",
+        "p_r_prevvalue": "102.72",
+        "p_r_nextvalue": "102.72",
+    }
+    issues = _run(form)
+
+    matched = [issue for issue in issues if issue.rule_id == DATE_RULE_ID]
+    assert len(matched) == 1
+    violation = json.loads(matched[0].evidence)["violations"][0]
+    assert violation["kind"] == "end_before_start"
+    assert violation["label"] == "参考气压计校准有效期"
+    assert violation["suspected_year_typo"] is True
+    assert violation["candidate_end"].startswith("2027-06-14")
+    assert "疑为年份录入笔误" in matched[0].message
+    assert "2027-06-14" in matched[0].message
+
+
+def test_date_pair_next_before_prev_without_year_pattern_keeps_plain_text():
+    form = {
+        "RULEITEMTAG": "Sup_RF_Week_HONOCheck",
+        "POLLUTANTTYPE": "HONO",
+        "CHECKDATE": "2026-07-01 00:00:00",
+        "time1": "2026-05-01 00:00:00",
+        "time2": "2025-01-01 00:00:00",
+    }
+    issues = _run(form)
+
+    matched = [issue for issue in issues if issue.rule_id == DATE_RULE_ID]
+    assert len(matched) == 1
+    violation = json.loads(matched[0].evidence)["violations"][0]
+    assert violation["kind"] == "end_before_start"
+    assert "suspected_year_typo" not in violation
+    assert "有效期 2025-01-01" in matched[0].message

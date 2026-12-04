@@ -510,14 +510,12 @@ def check_date_columns(
                 # 同日占位（常见于未真实维护日期对的表单），不判区间。
                 continue
             if end < start:
-                violations.append(
-                    {"kind": "end_before_start", "label": label, "start": str(start), "end": str(end)}
-                )
+                violations.append(_end_before_start_violation(label, start, end))
                 continue
             valid_intervals = [int(item) for item in spec.get("valid_intervals_days") or []]
             if valid_intervals:
                 tolerance = int(spec.get("interval_tolerance_days") or 0)
-                actual_days = (end - start).days
+                actual_days = (_as_date(end) - _as_date(start)).days
                 if not any(abs(actual_days - expected) <= tolerance for expected in valid_intervals):
                     violations.append(
                         {
@@ -531,7 +529,15 @@ def check_date_columns(
                         }
                     )
                     continue
-            if spec.get("must_cover_checkdate") and check_date is not None and end < check_date:
+            # 有效期字段按自然日记录、截止日当天仍有效：end 被解析为 00:00:00，
+            # 检查时间可能落在同一天更晚的时刻，逐时刻比较会把当天做的检查误判过期
+            # （吴川振文 CH2611161794819739828：有效期 2026-11-16、检查 17:03:53）。
+            # 与 rf_calibration_date_rules 同期口径统一，按日期粒度比较。
+            if (
+                spec.get("must_cover_checkdate")
+                and check_date is not None
+                and _as_date(end) < _as_date(check_date)
+            ):
                 violations.append(
                     {
                         "kind": "expired_before_checkdate",
@@ -544,7 +550,12 @@ def check_date_columns(
             continue
         single_rule = str(spec.get("single_date_rule") or "").strip()
         single_value = end if end is not None else start
-        if single_rule == "not_future" and check_date is not None and single_value > check_date:
+        # 单日期同样按自然日比较（同日不判越界），与有效期覆盖口径一致。
+        if (
+            single_rule == "not_future"
+            and check_date is not None
+            and _as_date(single_value) > _as_date(check_date)
+        ):
             violations.append(
                 {
                     "kind": "date_after_checkdate",
@@ -553,7 +564,11 @@ def check_date_columns(
                     "checkdate": str(check_date),
                 }
             )
-        if single_rule == "not_past" and check_date is not None and single_value < check_date:
+        if (
+            single_rule == "not_past"
+            and check_date is not None
+            and _as_date(single_value) < _as_date(check_date)
+        ):
             violations.append(
                 {
                     "kind": "date_before_checkdate",
@@ -597,6 +612,35 @@ def check_date_columns(
         f"{profile.get('display_name') or tag}：{first['label']}日期异常（{_date_violation_text(first)}）",
         json.dumps(evidence, ensure_ascii=False, default=str),
     )
+
+
+def _end_before_start_violation(label: str, start: datetime, end: datetime) -> dict[str, Any]:
+    """Build an end_before_start violation, flagging likely missing-year typos.
+
+    Most real rows where the next date precedes the previous one are one-year
+    typos (source DB: 35/35 such rows are within two weeks of the previous date
+    and satisfy ``end + 1 year > start``), e.g. 黄埔港 CH2611201795174295473
+    stores 2026-06-15 → 2026-06-14 while the co-located thermometer row on the
+    same form holds 2027-06-14. Reporting it as a plain reversed range reads
+    like the audit miscounted the year, so the suspected correction is carried
+    in evidence for a self-serve fix. Only near-adjacent pairs get a suggested
+    value; larger reversals keep the plain wording.
+    """
+    violation: dict[str, Any] = {
+        "kind": "end_before_start",
+        "label": label,
+        "start": str(start),
+        "end": str(end),
+    }
+    gap_days = (_as_date(start) - _as_date(end)).days
+    try:
+        shifted = end.replace(year=end.year + 1)
+    except ValueError:
+        shifted = end.replace(year=end.year + 1, day=28)
+    if 0 < gap_days <= 60 and shifted > start:
+        violation["suspected_year_typo"] = True
+        violation["candidate_end"] = _as_date(shifted).isoformat()
+    return violation
 
 
 def check_abnormal_columns(
@@ -647,6 +691,11 @@ def check_abnormal_columns(
 def _date_violation_text(item: dict[str, Any]) -> str:
     kind = item.get("kind")
     if kind == "end_before_start":
+        if item.get("suspected_year_typo"):
+            return (
+                f"{item['label']}下次日期 {item['end']} 早于上次日期 {item['start']}，"
+                f"疑为年份录入笔误（按 1 年周期应为 {item['candidate_end']}），请核对证书原件"
+            )
         return f"有效期 {item['end']} 早于起始日期 {item['start']}"
     if kind == "interval_not_standard":
         return (
