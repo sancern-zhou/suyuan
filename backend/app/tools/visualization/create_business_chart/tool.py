@@ -411,7 +411,6 @@ class CreateBusinessChartTool(LLMTool):
                 continue
             local_path = visual.get("local_path")
             visual_file_path = visual.get("file_path")
-            image_url = visual.get("image_url")
             visual_id = visual.get("id")
             visual_title = visual.get("title")
             tool_path = local_path or visual_file_path
@@ -420,7 +419,6 @@ class CreateBusinessChartTool(LLMTool):
                 id=visual_id,
                 type=visual.get("type") or "image",
                 title=visual_title,
-                image_url=image_url,
                 local_path=local_path,
                 file_path=visual_file_path,
                 chart_type=result.get("metadata", {}).get("chart_type"),
@@ -446,7 +444,6 @@ class CreateBusinessChartTool(LLMTool):
                         "id": visual_id,
                         "title": visual_title,
                         "tool_path": str(path),
-                        "image_url": image_url,
                     }
                 )
 

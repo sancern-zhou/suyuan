@@ -685,11 +685,12 @@ class ExecutePythonTool(LLMTool):
                             )
 
                             # ✅ 添加到 visuals 字段（顶层，前端渲染使用）
+                            # /api/image/{image_id} 已废弃（见 docs/chart-aliases.md）：
+                            # 只回落地路径，交付走发布后的 [[chart:<路径>]] 标记。
                             result.setdefault("visuals", []).append({
                                 "id": chart_id,
                                 "type": "image",
                                 "title": f"图表 {Path(chart_path).stem}",
-                                "image_url": image_info["url"],
                                 "data": {
                                     "image_id": image_info["image_id"],
                                     "local_path": image_info["local_path"],  # 图片缓存真实本地路径
@@ -1844,7 +1845,7 @@ def artifact_path(filename: str) -> str:
                 continue
             visual_data = visual.get("data") if isinstance(visual.get("data"), dict) else {}
             visual_meta = visual.get("meta") if isinstance(visual.get("meta"), dict) else {}
-            image_url = visual.get("image_url") or visual_data.get("url") or visual_data.get("image_url") or visual_meta.get("image_url")
+            # 不携带 /api/image/{image_id}：该通道已废弃，内联只认 [[chart:<路径>]] 标记。
             local_path = visual.get("local_path") or visual_data.get("local_path") or visual_meta.get("local_path")
             file_path = visual.get("file_path") or visual_data.get("source_file_path") or visual_data.get("file_path") or visual_meta.get("file_path")
             visual_refs.append(
@@ -1852,7 +1853,6 @@ def artifact_path(filename: str) -> str:
                     id=visual.get("id"),
                     type=visual.get("type"),
                     title=visual.get("title"),
-                    image_url=image_url,
                     local_path=local_path,
                     file_path=file_path,
                 )
