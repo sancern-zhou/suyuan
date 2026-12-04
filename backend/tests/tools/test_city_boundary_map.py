@@ -242,6 +242,9 @@ def test_level_color_anchors_and_continuous_interpolation():
     import numpy as np
     from matplotlib.colors import to_rgb
 
+    from app.utils.environment_charts import AQI_COLORS
+
+    assert COLORS == list(AQI_COLORS)
     anchors = _level_color_anchors([50, 100, 150, 200, 300])
     assert anchors == [25.0, 75.0, 125.0, 175.0, 250.0, 350.0]  # 顶档锚点=300+前档宽一半
 

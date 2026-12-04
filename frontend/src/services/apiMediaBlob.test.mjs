@@ -31,6 +31,24 @@ test('sameOriginApiMediaPath accepts every same-origin API media path', () => {
   assert.equal(sameOriginApiMediaPath('/api/signed-media/token-1'), '/api/signed-media/token-1')
 })
 
+test('sameOriginApiMediaPath accepts server-emitted gateway-prefixed content URLs', () => {
+  const gatewayBase = '/suyuan/api/suyuan'
+  const contentUrl = `${gatewayBase}/sessions/session-1/resources/resource-1/content?preview_ticket=ticket-1`
+  assert.equal(
+    sameOriginApiMediaPath(contentUrl, { apiBaseUrl: gatewayBase }),
+    contentUrl
+  )
+  assert.equal(
+    sameOriginApiMediaPath(`${gatewayBase}/upload/file-1`, { apiBaseUrl: gatewayBase }),
+    `${gatewayBase}/upload/file-1`
+  )
+  // 默认配置（/api/suyuan）下的网关前缀地址同样放行。
+  assert.equal(
+    sameOriginApiMediaPath('/api/suyuan/sessions/session-1/resources/resource-1/content?preview_ticket=ticket-1'),
+    '/api/suyuan/sessions/session-1/resources/resource-1/content?preview_ticket=ticket-1'
+  )
+})
+
 test('sameOriginApiMediaPath preserves legacy placeholders at the compatibility boundary', () => {
   assert.equal(sameOriginApiMediaPath('[IMAGE:chart_1]'), '/api/image/chart_1')
 })
@@ -40,6 +58,12 @@ test('sameOriginApiMediaPath rejects non-API and external sources', () => {
   assert.equal(sameOriginApiMediaPath('assets/chart.png'), null)
   assert.equal(sameOriginApiMediaPath('data:image/png;base64,abc'), null)
   assert.equal(sameOriginApiMediaPath('/api/'), null)
+  assert.equal(
+    sameOriginApiMediaPath('/suyuan/api/other/sessions/session-1/resources/r/content', {
+      apiBaseUrl: '/suyuan/api/suyuan'
+    }),
+    null
+  )
 })
 
 test('loadApiMediaObjectUrl fetches API media through the supplied authenticated client', async () => {
@@ -63,6 +87,24 @@ test('loadApiMediaObjectUrl fetches API media through the supplied authenticated
   assert.deepEqual(calls, ['/api/html-artifacts/artifact-1/assets/diagram.svg'])
   assert.equal(created.length, 1)
   assert.equal(created[0].type, 'image/png')
+})
+
+test('loadApiMediaObjectUrl loads gateway-prefixed resource content URLs', async () => {
+  const contentUrl = '/suyuan/api/suyuan/sessions/session-1/resources/resource-1/content?preview_ticket=ticket-1'
+  const calls = []
+  const blob = new Blob(['png'], { type: 'image/png' })
+
+  const url = await loadApiMediaObjectUrl(contentUrl, {
+    apiBaseUrl: '/suyuan/api/suyuan',
+    fetchMedia: async path => {
+      calls.push(path)
+      return new Response(blob, { headers: { 'Content-Type': 'image/png' } })
+    },
+    createObjectURL: () => 'blob:gateway-resource'
+  })
+
+  assert.equal(url, 'blob:gateway-resource')
+  assert.deepEqual(calls, [contentUrl])
 })
 
 test('loadApiMediaObjectUrl preserves an encoded Unicode image ID for the gateway request', async () => {
