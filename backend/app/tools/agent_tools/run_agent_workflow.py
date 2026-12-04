@@ -97,7 +97,13 @@ def _orchestration_skill_hint() -> str:
         "（领域拆分、并行/合并判据、图表随节点产出、预算调优），本描述只保留硬约束。\n"
     )
 
-WORKFLOW_SCHEMA_DESCRIPTION = (
+# 描述主体不随项目变化，import 期构建一次；末尾的 target_mode 契约目录
+# 属 import 期项目派生内容，必须由 build_workflow_schema_description() 在
+# schema 装配时按当前合并态重取——固化在模块常量里会让测试切换项目后
+# （见 tests/conftest.py rebind_project_bound_state）目录停留在旧项目。
+_ORCHESTRATION_SKILL_HINT = _orchestration_skill_hint()
+
+_WORKFLOW_SCHEMA_DESCRIPTION_BODY = (
     "提交一个有向无环 Agent 工作流（DAG）：节点可并行执行，只有依赖节点成功后才会执行下游节点；"
     "适合问数、专家研判、多源数据分析和分阶段报告任务。编排由你自主决定：按分析问题规划节点数量、"
     "每个节点的 target_mode 与 goal；无依赖节点并行，需要上游产物或结论的节点用 dependencies 表达。"
@@ -107,7 +113,7 @@ WORKFLOW_SCHEMA_DESCRIPTION = (
     "数据缺口由子代理经 data_gaps 如实上报，上一轮失败信息由重试上下文携带，不靠 goal 复读。"
     "节点可用可选 phase 字段打用户可读的阶段名（如'取数与质检'/'气象分箱研判'/'整合成稿'），"
     "同阶段节点共用一个名字，面板按阶段分组展示故事线。\n"
-    + _orchestration_skill_hint()
+    + _ORCHESTRATION_SKILL_HINT
     + "**硬约束**：固定问数节点失败项最多补查一次；不要教写 SQL。"
     "环境统计值（均值/分位数/达标率等）由数据源完成计算：优先统计接口，库内有现成统计字段/聚合表时直接读取；"
     "禁止让子代理经 SQL 工具取原始明细后自行汇总计算统计值——自算必有口径与精度偏差，数据缺口如实上报，不得自行估算补齐。"
@@ -132,8 +138,17 @@ WORKFLOW_SCHEMA_DESCRIPTION = (
     "findings 中的数值可直接引用；各节点完整结果已落盘并在 full_results.path，"
     "assistant 通过 read_session_resource / manage_assistant_runs 读取，其他有文件权限的模式用 read_file 一次整读。"
     f"示例：{WORKFLOW_DAG_EXAMPLE}\n\n"
-    f"{build_target_mode_contract()}"
 )
+
+
+def build_workflow_schema_description() -> str:
+    """按当前 target_mode 契约合并态组装 DAG 工具描述。
+
+    target_mode_values / build_target_mode_contract 每次读取项目配置与契约
+    工作副本；get_function_schema 每轮装配 schema 时调用本函数，部署项目
+    声明的 gd_ops 等节点目录随合并态下发，不在 import 期固化。
+    """
+    return _WORKFLOW_SCHEMA_DESCRIPTION_BODY + build_target_mode_contract()
 
 
 def _result_envelope(result: Any) -> Mapping[str, Any]:
@@ -553,8 +568,7 @@ class RunAgentWorkflowTool(LLMTool):
         schema = deepcopy(super().get_function_schema())
         properties = schema["parameters"]["properties"]
         properties["workflow"]["properties"]["nodes"]["items"]["properties"]["target_mode"]["enum"] = target_mode_values()
-        # WORKFLOW_SCHEMA_DESCRIPTION 已内嵌 target_mode 契约，不再二次拼接。
-        schema["description"] = WORKFLOW_SCHEMA_DESCRIPTION
+        schema["description"] = build_workflow_schema_description()
         return schema
 
     def __init__(self) -> None:
@@ -565,7 +579,7 @@ class RunAgentWorkflowTool(LLMTool):
             requires_context=True,
             function_schema={
                 "name": "run_agent_workflow",
-                "description": WORKFLOW_SCHEMA_DESCRIPTION,
+                "description": build_workflow_schema_description(),
                     "parameters": {
                         "type": "object",
                         "properties": {
