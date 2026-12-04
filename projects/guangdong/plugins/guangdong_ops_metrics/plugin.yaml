@@ -6,4 +6,6 @@ default_enabled: true
 description: 按城市、站点、类型或时间聚合查询广东工单、告警、巡检、设备与绩效指标，口径唯一并带数据时点与质量状态；不含人员、金额与明细取证。
 tools:
   resident: [query_guangdong_ops_metrics]
-skills: [guangdong-ops-metrics-answers]
+# 技能是独立资源：本插件声明两类方法——聚合指标问答，以及运维风险分析（助手直接
+# 编排 gd_ops DAG 时按此技能的思路、口径与结论边界执行）。同一技能也可被其他插件声明。
+skills: [guangdong-ops-metrics-answers, operations-risk-prevention-report]

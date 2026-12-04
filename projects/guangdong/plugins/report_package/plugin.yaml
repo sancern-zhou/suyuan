@@ -1,0 +1,11 @@
+id: report_package
+name: 报告包
+description: 把会话内的数据、图表与文稿收口为正式报告包文件；只写会话沙箱，不对外发布，发布由「报告发布」插件承担。
+version: 1
+risk: write
+default_enabled: true
+tools:
+  resident: [create_report_package]
+requires: [compute, charts]
+# 技能是独立资源：启用报告包时把报告成稿方法带进会话目录（助手按目录匹配后 view_skill）。
+skills: [analysis_report_workflow]
