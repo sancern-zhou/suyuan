@@ -364,6 +364,16 @@ class JiangsuQueryMetricsTool(LLMTool):
 
     DEFAULT_LIMIT = 50
     MAX_LIMIT = 1000
+    # 审计记录里的查询范围标记；受限入口（Web 助手）覆盖为自己的取值。
+    audit_scope = "full"
+
+    def _catalog(self) -> Dict[str, Dict[str, List[Dict[str, str]]]]:
+        """校验与 describe 共用的语义目录；受限入口覆盖为过滤后的可见目录。"""
+        return CATALOG
+
+    def _project_rows(self, cube: str, results: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """结果投影钩子：默认原样返回，受限入口按允许成员裁剪后再截断。"""
+        return results
 
     def __init__(self):
         self.tool_name = "jiangsu_query_metrics"
@@ -446,7 +456,7 @@ class JiangsuQueryMetricsTool(LLMTool):
         if "." not in member:
             return None
         cube, name = member.split(".", 1)
-        part = CATALOG.get(cube)
+        part = self._catalog().get(cube)
         if not part:
             return None
         key = "measures" if kind == "measure" else "dimensions"
@@ -486,6 +496,42 @@ class JiangsuQueryMetricsTool(LLMTool):
         return cubes.pop(), None
 
     # ------------------------------------------------------------ 执行
+    async def _describe(self, context, describe_cube: str) -> Dict[str, Any]:
+        """只查目录不取数；受限入口覆盖为可见目录并补充助手所需的指引。"""
+        started = time.monotonic()
+        status, error = "ok", None
+        try:
+            catalog = self._catalog()
+            if describe_cube not in catalog:
+                status = "error"
+                error = f"unknown cube: {describe_cube}"
+                return {"success": False, "summary": f"未知 Cube: {describe_cube}。允许: {', '.join(catalog)}"}
+            semantic = cube_metadata(describe_cube, catalog)
+            payload = {
+                "success": True,
+                "cube": describe_cube,
+                "semantic_context": {
+                    "registry_version": semantic.get("registry_version", 0),
+                    "dataset": semantic.get("dataset"),
+                    "grain": semantic.get("grain"),
+                    "applicability": semantic.get("applicability"),
+                    "source_window": semantic.get("source_window"),
+                    "freshness_slo": semantic.get("freshness_slo"),
+                    "limitations": semantic.get("limitations", []),
+                    "metric_definitions": semantic.get("measures", {}),
+                    "quality_guidance": quality_guidance("unknown"),
+                },
+                "summary": f"{describe_cube} 指标定义（registry v{semantic.get('registry_version', 0)}）",
+            }
+            contract_errors = validate_result("metric_definition", payload)
+            if contract_errors:
+                logger.warning("jiangsu_metric_definition_contract_violation", errors=contract_errors)
+            return payload
+        finally:
+            await self._audit(context, describe_cube,
+                              {"describe_cube": describe_cube}, 0, status, error,
+                              False, int((time.monotonic() - started) * 1000))
+
     async def execute(
         self,
         context: Optional["ExecutionContext"] = None,
@@ -501,38 +547,7 @@ class JiangsuQueryMetricsTool(LLMTool):
         **kwargs,
     ) -> Dict[str, Any]:
         if describe_cube:
-            started = time.monotonic()
-            status, error = "ok", None
-            try:
-                if describe_cube not in CATALOG:
-                    status = "error"
-                    error = f"unknown cube: {describe_cube}"
-                    return {"success": False, "summary": f"未知 Cube: {describe_cube}。允许: {', '.join(CATALOG)}"}
-                semantic = cube_metadata(describe_cube, CATALOG)
-                payload = {
-                    "success": True,
-                    "cube": describe_cube,
-                    "semantic_context": {
-                        "registry_version": semantic.get("registry_version", 0),
-                        "dataset": semantic.get("dataset"),
-                        "grain": semantic.get("grain"),
-                        "applicability": semantic.get("applicability"),
-                        "source_window": semantic.get("source_window"),
-                        "freshness_slo": semantic.get("freshness_slo"),
-                        "limitations": semantic.get("limitations", []),
-                        "metric_definitions": semantic.get("measures", {}),
-                        "quality_guidance": quality_guidance("unknown"),
-                    },
-                    "summary": f"{describe_cube} 指标定义（registry v{semantic.get('registry_version', 0)}）",
-                }
-                contract_errors = validate_result("metric_definition", payload)
-                if contract_errors:
-                    logger.warning("jiangsu_metric_definition_contract_violation", errors=contract_errors)
-                return payload
-            finally:
-                await self._audit(context, describe_cube,
-                                  {"describe_cube": describe_cube}, 0, status, error,
-                                  False, int((time.monotonic() - started) * 1000))
+            return await self._describe(context, describe_cube)
         cube, err = self._validate(measures, dimensions, time_dimension, filters)
         if err:
             return {"success": False, "data": None, "summary": f"参数校验失败: {err}"}
@@ -578,17 +593,17 @@ class JiangsuQueryMetricsTool(LLMTool):
                 if "error" in body:
                     raise RuntimeError(f"语义层错误: {body['error']}")
 
-            results = [
+            results = self._project_rows(cube, [
                 {k: (v.get("value") if isinstance(v, dict) else v)
                  for k, v in row.items()}
                 for row in body.get("data", [])
-            ]
+            ])
             truncated = len(results) > requested_limit
             results = results[:requested_limit]
             row_count = len(results)
             data_as_of = await self._data_as_of(cube)
             quality_status, quality_checks = await self._quality_status(cube)
-            semantic = cube_metadata(cube, CATALOG)
+            semantic = cube_metadata(cube, self._catalog())
             requested_metrics = {}
             for member in measures or []:
                 metric_name = member.split(".", 1)[-1]
@@ -729,7 +744,7 @@ class JiangsuQueryMetricsTool(LLMTool):
                     str(getattr(context, "agent_mode", "") or "") if context else "",
                     self.tool_name,
                     f"cube:{cube}" if cube else "cube:?",
-                    json.dumps({"query": query, "status": status},
+                    json.dumps({"query": query, "status": status, "scope": self.audit_scope},
                                ensure_ascii=False, default=str)[:4000],
                     row_count,
                     truncated,
