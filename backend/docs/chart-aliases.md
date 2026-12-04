@@ -12,7 +12,7 @@
 | 路径→ID（写入前） | 已实现（`finalizer`） |
 | **ID→路径（喂模型前）** | **已实现**：`session_memory.chart_path_by_resource_id` + `project_chart_ids_to_paths`，发布时与目录加载时回填 |
 | **合法资源 ID 校验透传** | **已实现**：`normalize_chart_placeholders` 按归属 + `inline_chart` 校验后保留 |
-| 目录投影不泄漏图表资源 ID | **待实现**：`resource_map` 的 chart 兄弟成员仍以 ID 行出现 |
+| 目录投影不泄漏图表资源 ID | **已实现**：`resource_map.CHART_RESOURCE_KEYS`，chart-spec/chart-image 行不再输出裸 ID |
 | 工具停止回填 `/api/image` | 已实现（`create_business_chart` / `execute_python` / `aqi_calendar`），有守门测试 |
 | 提示词中的 `/api/image` 指引 | **待清理**：`ops_prompt`、`report_prompt` 仍在教模型用该写法 |
 | `prompt_builder` 的"或使用会话资源 ID"歧义 | **待收敛**：该语对图表内联不适用 |
