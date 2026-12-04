@@ -1,4 +1,6 @@
-"""江苏 Web 助手能力包：真实清单、默认启用、初始 schema 预算与平台隔离。"""
+"""江苏 Web 助手能力包：真实清单、默认启用、入口预设、初始 schema 预算与平台隔离。"""
+
+from pathlib import Path
 
 import pytest
 
@@ -10,18 +12,28 @@ from app.agent.workflow.project_policy import parent_policy
 from app.project_config.loader import load_project_context
 from config.settings import settings
 
+REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_PACKS = (
     "jiangsu_ops_metrics",
     "jiangsu_monitoring_data",
-    "office_reader",
+    "word_document",
+    "spreadsheet",
+    "presentation",
     "knowledge_base",
     "charts",
+    "compute",
+    "report_package",
 )
-# 对受控账号开放、默认不装载的能力。
-OPT_IN_PACKS = ("compute", "report_package", "report_publish", "meteorology")
+# 对受控账号开放、默认不装载的能力：对外发布逐次确认；气象依赖外部天气服务。
+OPT_IN_PACKS = ("report_publish", "meteorology")
 # 项目未开放：江苏监测取数走 jiangsu_monitoring_data；地图交互依赖问数工作区。
 NOT_OFFERED = ("air_monitoring", "gis_spatial")
-PROJECT_PACKS = ("jiangsu_ops_metrics", "jiangsu_monitoring_data", "office_reader")
+PROJECT_PACKS = ("jiangsu_ops_metrics", "jiangsu_monitoring_data")
+# 办公阅读拆为共享层三插件（main 9322660f）：阅读工具常驻，创作技能与验收工具随包。
+OFFICE_PACKS = ("word_document", "spreadsheet", "presentation")
+PACKS_WITHOUT_SKILLS = frozenset({"compute", "report_package", "report_publish", "meteorology"})
+# 入口预设（对齐广东 2026-12-04）：只换默认能力集合与一小段场景说明，不是新 Agent 模式。
+ENTRY_IDS = ("monitoring", "operations", "knowledge")
 
 PROJECT_MODES = (
     "ops",
@@ -37,8 +49,13 @@ PROJECT_MODES = (
 
 
 @pytest.fixture(autouse=True)
-def _jiangsu_project(monkeypatch):
+def _jiangsu_project(monkeypatch, rebind_project_bound_state):
+    """补丁项目身份后按当前项目重建 import 期项目绑定状态（见 conftest 的
+    rebind_project_bound_state）：全局工具注册表与项目声明合并在模块首次 import 时按当时的
+    settings.project_id 固化，不重建则组合运行时项目工具可能缺席。"""
     monkeypatch.setattr(settings, "project_id", "jiangsu-ops")
+    with rebind_project_bound_state():
+        yield
 
 
 def _resolve(overrides=None):
@@ -67,7 +84,8 @@ def test_every_default_tool_is_registered_and_skills_are_published():
     for plugin in catalog.plugins:
         if plugin.id not in DEFAULT_PACKS:
             continue
-        assert plugin.manifest.skills, f"{plugin.id} 缺方法技能"
+        if plugin.id not in PACKS_WITHOUT_SKILLS:
+            assert plugin.manifest.skills, f"{plugin.id} 缺方法技能"
         assert set(plugin.manifest.skills) <= published
         schemas = _registered_tool_schemas(list(plugin.resident + plugin.deferred))
         assert set(schemas) == set(plugin.resident + plugin.deferred)
@@ -85,7 +103,9 @@ def test_default_initial_schema_budget_keeps_headroom():
     assert HOST_TOOL_SCHEMA_TOTAL_CAP - total >= 5000, total
 
 
-def test_unrestricted_or_write_tools_stay_out_of_the_default_surface():
+def test_default_surface_keeps_unrestricted_data_and_platform_writes_out():
+    """默认面的写能力只有会话沙箱内的计算、报告包与办公验收（2026-12-04 对齐广东）；
+    平台数据写操作、人员明细、不受限的全量取数入口与对外发布都不在默认面。"""
     enabled = _resolve().enabled
     tools = set(enabled.resident_tools) | set(enabled.deferred_tools)
     assert not tools & {
@@ -100,14 +120,13 @@ def test_unrestricted_or_write_tools_stay_out_of_the_default_surface():
         "jiangsu_prepare_device_control",
         "jiangsu_execute_device_control",
         "jiangsu_prepare_fault_work_order",
-        "execute_python",
-        "execute_echarts_python",
-        "create_report_package",
-        "publish_report",
+        "publish_report",  # 对外发布：受控选项，逐次确认
         "knowledge_graph_build",
         "spawn",
     }
     assert enabled.publish_tools == ()
+    assert {"execute_python", "create_report_package", "read_xlsx"} <= set(enabled.resident_tools)
+    assert {"validate_office", "validate_pptx"} <= set(enabled.deferred_tools)
     assert "query_jiangsu_ops_metrics" in enabled.resident_tools
     assert "jiangsu_query_statistics" in enabled.resident_tools
     assert "create_data_chart" in enabled.resident_tools
@@ -148,18 +167,21 @@ def test_opt_in_packs_can_be_enabled_together_within_budget():
     assert base + resolution.plugins_schema_chars <= HOST_TOOL_SCHEMA_TOTAL_CAP
 
 
-def test_report_publish_requires_its_dependencies_to_be_enabled_separately():
-    resolution = _resolve({"report_publish": True})
+def test_publish_and_report_package_still_respect_their_dependencies():
+    """依赖包默认启用，但 requires 不自动启用：用户关掉依赖后，受依赖的包被拦截并给出原因。"""
+    resolution = _resolve({"report_publish": True, "report_package": False})
     assert resolution.enabled.publish_tools == ()
     assert resolution.blocked_dependencies["report_publish"] == ("report_package",)
 
-    resolution = _resolve({"report_package": True, "report_publish": True})
+    resolution = _resolve({"compute": False})
     assert "report_package" in resolution.blocked_dependencies
     assert resolution.blocked_dependencies["report_package"] == ("compute",)
+    assert "create_report_package" not in resolution.enabled.resident_tools
 
 
 def test_project_deferred_tools_are_worth_stubbing():
-    """与共享守门同规则：小于存根豁免线的工具应常驻，存根本身不超 3K。"""
+    """江苏项目包的按需工具与共享守门同规则：小于存根豁免线的工具应常驻，存根本身不超 3K。
+    共享清单（如 word_document 的 validate_office 低于豁免线）由 main 的共享守门负责。"""
     from app.agent.plugins.models import schema_chars
     from app.agent.tool_adapter import (
         DEFERRED_STUB_SCHEMA_CHAR_FLOOR,
@@ -168,7 +190,7 @@ def test_project_deferred_tools_are_worth_stubbing():
     )
 
     for plugin in load_plugin_catalog("jiangsu-ops").plugins:
-        if not plugin.deferred:
+        if plugin.id not in PROJECT_PACKS or not plugin.deferred:
             continue
         schemas = {
             schema["name"]: schema
@@ -217,6 +239,9 @@ def test_declared_method_skills_are_discoverable_and_readable():
         "jiangsu-ops-metrics-answers",
         "jiangsu-monitoring-data-answers",
         "office-document-reading",
+        "docx_authoring",
+        "xlsx_authoring",
+        "pptx_authoring",
     }
     entries = discover_skills(skill_ids)
     assert [entry.skill_id for entry in entries] == sorted(skill_ids)
@@ -224,6 +249,108 @@ def test_declared_method_skills_are_discoverable_and_readable():
         assert len(entry.description) >= 20 and entry.description != "暂无描述", entry.skill_id
         result = asyncio.run(ViewSkillTool().execute(name=entry.skill_id))
         assert result["success"] is True, entry.skill_id
+
+
+def _entry_overrides(entry, all_on):
+    return {plugin_id: True for plugin_id in entry.plugins} if all_on else None
+
+
+def test_office_packs_use_the_shared_manifests_and_drop_the_project_copy():
+    """办公阅读拆为共享层三插件；项目目录不再保留重复的 office_reader 清单与同名技能。"""
+    assert not (REPO_ROOT / "projects/jiangsu-ops/plugins/office_reader").exists()
+    assert not (REPO_ROOT / "projects/jiangsu-ops/skills/office-document-reading").exists()
+    assert (REPO_ROOT / "backend/docs/skills/office-document-reading/SKILL.md").is_file()
+    assert set(OFFICE_PACKS) <= {plugin.id for plugin in load_plugin_catalog("jiangsu-ops").plugins}
+    enabled = _resolve().enabled
+    assert {"read_docx", "read_pptx", "read_xlsx"} <= set(enabled.resident_tools)
+    assert {"validate_office", "validate_pptx"} <= set(enabled.deferred_tools)
+
+
+def test_entry_presets_converge_monitoring_operations_and_knowledge():
+    """三个入口各管一个场景；只有知识问答入口首轮预取证据包；综合与未知入口不附加说明。"""
+    from app.agent.plugins.loader import assistant_entries, assistant_entry_view
+
+    declared = load_project_context("jiangsu-ops").manifest.backend.plugins
+    entries = {entry.id: entry for entry in assistant_entries(declared)}
+    assert list(entries) == list(ENTRY_IDS)
+    assert assistant_entry_view("jiangsu-ops", None) is None
+    assert assistant_entry_view("jiangsu-ops", "general") is None
+    assert assistant_entry_view("jiangsu-ops", "no-such-entry") is None
+
+    knowledge = entries["knowledge"]
+    assert knowledge.first_turn_evidence is True
+    assert set(knowledge.plugins) == {"knowledge_base", "charts"}
+    assert entries["monitoring"].first_turn_evidence is False
+    assert entries["operations"].first_turn_evidence is False
+
+    # 场景边界：监测入口默认不带运维指标，运维入口默认不带监测取数，知识入口只留检索与图表。
+    assert "jiangsu_ops_metrics" not in entries["monitoring"].plugins
+    assert "jiangsu_monitoring_data" in entries["monitoring"].default_enabled
+    # 气象在监测入口可用但默认关（依赖外部天气服务）。
+    assert "meteorology" in entries["monitoring"].plugins
+    assert "meteorology" not in entries["monitoring"].default_enabled
+    assert "jiangsu_ops_metrics" not in entries["knowledge"].plugins
+    assert "jiangsu_monitoring_data" in entries["operations"].plugins
+    assert "jiangsu_monitoring_data" not in entries["operations"].default_enabled
+    assert "jiangsu_ops_metrics" in entries["operations"].default_enabled
+    # 对外发布在运维入口可用但默认关；监测入口不开放运维指标与报告包。
+    assert "report_publish" in entries["operations"].plugins
+    assert "report_publish" not in entries["operations"].default_enabled
+    assert not {"jiangsu_ops_metrics", "report_package", "report_publish"} & set(entries["monitoring"].plugins)
+
+    for entry in entries.values():
+        assert set(entry.default_enabled) <= set(entry.plugins) <= set(declared.enabled), entry.id
+        assert 0 < len(entry.prompt) <= 1000, entry.id
+
+
+def test_every_entry_fits_the_budget_with_headroom():
+    """入口只承担场景收敛，不承担预算裁剪：默认集与全开集都要留出余量。"""
+    base, _ = host_initial_schema_budget("assistant")
+    declared = load_project_context("jiangsu-ops").manifest.backend.plugins
+    for entry in declared.entries:
+        for all_on in (False, True):
+            resolution = resolve_host_plugins(
+                "assistant", _entry_overrides(entry, all_on), project_id="jiangsu-ops", entry_id=entry.id
+            )
+            assert resolution.over_budget == (), (entry.id, all_on)
+            assert dict(resolution.blocked_dependencies) == {}, (entry.id, all_on)
+            total = base + resolution.plugins_schema_chars
+            assert total <= HOST_TOOL_SCHEMA_TOTAL_CAP, (entry.id, all_on, total)
+            assert HOST_TOOL_SCHEMA_TOTAL_CAP - total >= 5000, (entry.id, all_on, total)
+
+
+def _skill_required_tools():
+    from app.agent.selection_context import active_skill_dirs
+    from app.tools.utility.skill_management.skill_paths import iter_skill_documents, parse_skill_metadata
+
+    required = {}
+    for directory in active_skill_dirs():
+        for path in iter_skill_documents(Path(directory)):
+            skill_id = path.parent.name if path.name == "SKILL.md" else path.stem
+            if skill_id not in required:
+                required[skill_id] = set(parse_skill_metadata(path.read_text(encoding="utf-8"), path.name).get("required_tools") or [])
+    return required
+
+
+def test_announced_skills_have_their_required_tools_in_every_entry():
+    """公告给模型的方法技能，其必需工具必须在该入口的默认工具面内（基础集 ∪ 默认启用插件），
+    否则模型读到技能却无工具可用。"""
+    from app.agent.plugins.loader import assistant_entries
+    from app.agent.runtime.mode_capabilities import WEB_ASSISTANT_HIDDEN_TOOLS
+
+    base_tools = {name for name in get_tools_by_mode("assistant") if name not in WEB_ASSISTANT_HIDDEN_TOOLS}
+    required = _skill_required_tools()
+    surfaces = [("general", None)] + [(entry.id, entry.id) for entry in assistant_entries(
+        load_project_context("jiangsu-ops").manifest.backend.plugins
+    )]
+    for label, entry_id in surfaces:
+        resolution = resolve_host_plugins("assistant", None, project_id="jiangsu-ops", entry_id=entry_id)
+        tools = base_tools | set(resolution.enabled.resident_tools) | set(resolution.enabled.deferred_tools)
+        announced = [skill_id for plugin in resolution.enabled.plugins for skill_id in plugin.manifest.skills]
+        assert announced, label
+        for skill_id in announced:
+            assert skill_id in required, (label, skill_id)
+            assert required[skill_id] <= tools, (label, skill_id, sorted(required[skill_id] - tools))
 
 
 def test_single_delegation_is_reserved_for_heavy_tasks():

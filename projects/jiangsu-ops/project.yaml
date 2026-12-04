@@ -486,25 +486,72 @@ backend:
   # Web 助手能力插件（2026-12-04 对齐广东；机制与归属见 backend/docs/plugin-capability-design.md）。
   # enabled = 本项目开放的候选集；default_enabled = 普通用户缺省装载的能力，用户仍可在
   # 插件设置里关闭，下一轮对话生效。requires 不自动启用依赖，启用时需分别打开。
-  # 默认五包：江苏运维指标、江苏站点监测数据、知识库、业务图表、办公文档阅读。
+  # 默认九包：江苏运维指标、江苏站点监测数据、知识库、业务图表、Word 文档、电子表格、
+  # 演示文档、计算、报告包。
+  # - 办公阅读拆为共享层三插件（word_document / spreadsheet / presentation，main 9322660f）：
+  #   每个插件 = 阅读工具（常驻）+ 创作技能 + 验收工具（按需）；read_xlsx 已上收共享层。
+  # - 2026-12-04 对齐广东放开 compute 与 report_package 进默认集合：deferred 默认档后预算
+  #   充裕；办公三插件的创作技能依赖 execute_python 与验收工具，不放开则默认面只能读不能写。
+  #   execute_python 在 Linux 部署为 Bubblewrap 沙箱；报告包只写会话沙箱。
   # 受控选项（默认不装载，用户显式开启后生效）：
-  # - compute：execute_python 通用脚本执行；Linux 部署为 Bubblewrap 沙箱，沿原工作台配置。
-  # - report_package / report_publish：报告包与对外发布（publish 每次仍需用户确认）；
-  #   正式报告默认交回平台「运维分析报告」模式及复核入口。
+  # - report_publish：对外发布到智能报告中心，每次发布仍需用户确认；正式报告默认交回
+  #   平台「运维分析报告」模式及复核入口。
   # - meteorology：气象实况与预报，依赖外部天气服务，条件可用。
   # 不开放：air_monitoring（江苏监测取数走 jiangsu_monitoring_data）、gis_spatial
   # （地图交互依赖问数工作区的渲染与回执链）。
   # 默认面不含：全量 jiangsu_query_metrics / execute_jiangsu_mart_sql / execute_ops_sql_query
   # （成员与明细不受限）；站点台账 jiangsu_fetch_station_directory（返回平台原始全字段，
   # 是否含人员信息尚未核实）；设备反控、工单草稿等写操作。需要时委派专业智能体。
-  # 助手单次委派白名单：轻任务不再委派——监测取数、运维指标、知识问答、办公阅读、图表
-  # 交付由助手直做，存在独立证据分支或依赖时组织 DAG；只有工单审核、站点故障诊断这类
+  # 助手单次委派白名单：轻任务不再委派——监测取数、运维指标、知识问答、办公阅读与创作、
+  # 图表交付由助手直做，存在独立证据分支或依赖时组织 DAG；只有工单审核、站点故障诊断这类
   # 重任务才 call_sub_agent。DAG 叶节点集合不受本字段影响；未声明的项目保持共享默认。
   assistant_sub_agent_modes: [ops, station_fault_diagnosis]
   plugins:
     host_modes: [assistant]
-    enabled: [jiangsu_ops_metrics, jiangsu_monitoring_data, office_reader, knowledge_base, charts, compute, report_package, report_publish, meteorology]
-    default_enabled: [jiangsu_ops_metrics, jiangsu_monitoring_data, office_reader, knowledge_base, charts]
+    enabled: [jiangsu_ops_metrics, jiangsu_monitoring_data, word_document, spreadsheet, presentation, knowledge_base, charts, compute, report_package, report_publish, meteorology]
+    default_enabled: [jiangsu_ops_metrics, jiangsu_monitoring_data, word_document, spreadsheet, presentation, knowledge_base, charts, compute, report_package]
+    # 入口预设（2026-12-04 对齐广东）：同一助手运行时，只换默认能力集合与一小段场景说明；
+    # 缺省/未带 entry_id = 综合入口（上面的 enabled/default_enabled）。入口不是新 Agent 模式，
+    # 也不是权限边界；各入口全开均远低于 65K 预算，入口只承担场景收敛语义。
+    # 知识问答入口声明 first_turn_evidence：复用知识问答模式的首轮固定预取（知识库召回 +
+    # 网页检索证据包注入系统上下文），该机制插件无法替代；仅首轮（会话无历史）预取。
+    entries:
+      - id: monitoring
+        name: 监测分析
+        description: 空气质量与监测数据问答，统计、取数与图表
+        plugins: [jiangsu_monitoring_data, meteorology, knowledge_base, charts, word_document, spreadsheet, presentation, compute]
+        default_enabled: [jiangsu_monitoring_data, knowledge_base, charts, word_document, spreadsheet, presentation, compute]
+        prompt: >-
+          本入口面向监测分析：江苏城市、区县与站点空气监测数据的均值浓度、排名、综合指数、传输率、
+          有效率等统计问答，分钟、小时、日均明细取数，以及图表交付；规程知识与办公文档读写同样可用。
+          运维工单、告警、巡检与运维指标不属于本入口默认能力；用户需要时提示切换到「运维管理」入口，
+          不虚构能力或数据。
+      - id: operations
+        name: 运维管理
+        description: 运维指标、工单审核、故障诊断与跨域风险核验
+        plugins: [jiangsu_ops_metrics, jiangsu_monitoring_data, knowledge_base, charts, word_document, spreadsheet, presentation, compute, report_package, report_publish]
+        default_enabled: [jiangsu_ops_metrics, knowledge_base, charts, word_document, spreadsheet, presentation, compute, report_package]
+        prompt: >-
+          本入口面向运维管理：江苏故障工单、告警、巡检、质控、站点健康与设备指标的聚合统计，
+          规程知识与图表交付；智能工单审核委派 ops，站点故障诊断委派 station_fault_diagnosis。
+          运维风险分析由你直接编排：用项目运维子模式组织工作流并自行整合，不整体委派 operations_analysis；
+          编排前先读技能 operations-risk-prevention-report，沿用其中的风险方向、口径硬约束与结论边界，
+          每个数值写明统计对象、时间范围与分母，不出现表名、字段名与工具名，疑似线索只建议核查、不作责任认定。
+          正式的运维分析报告交回平台「运维分析报告」模式；本入口默认装载报告包，对话内可按技能的
+          报告交付流程生成报告包。空气质量统计问答不属于本入口默认能力，用户需要时提示切换到
+          「监测分析」入口。对外发布默认关闭，用户显式开启后每次发布仍需确认。
+      - id: knowledge
+        name: 知识问答
+        description: 江苏运维规程与业务知识问答，首轮自动检索证据包
+        first_turn_evidence: true
+        plugins: [knowledge_base, charts]
+        default_enabled: [knowledge_base, charts]
+        prompt: >-
+          本入口面向知识问答：江苏运维规程、标准制度、设备资料与业务文档的答疑与解读。首轮问题已自动
+          检索授权知识库与公开网页，证据包在系统上下文 knowledge_evidence 层；回答必须基于证据并标注
+          来源出处，证据不足或用户追问时继续补检索并更新出处，不得编造数据或结论。
+          成稿风格参考技能 knowledge-evidence-answering。监测取数、工单运维等数据类需求不属于本入口，
+          请提示切换到「监测分析」或「运维管理」入口。
   # 单次委派目标的子代理契约：一行制定位与边界，完整职责由各模式提示词承载。
   # operations_analysis 不在此声明：它既不单次委派，也不能当 DAG 节点（纯编排父模式）。
   target_mode_contracts:

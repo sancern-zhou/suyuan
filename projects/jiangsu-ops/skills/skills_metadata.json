@@ -223,17 +223,6 @@
         "jiangsu_query_statistics",
         "jiangsu_resolve_geography"
       ]
-    },
-    "office-document-reading": {
-      "enabled": true,
-      "aliases": [
-        "读文档",
-        "办公文档摘录"
-      ],
-      "required_tools": [
-        "read_docx",
-        "read_pptx"
-      ]
     }
   }
 }
