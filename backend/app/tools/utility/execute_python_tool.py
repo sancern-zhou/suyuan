@@ -416,6 +416,7 @@ class ExecutePythonTool(LLMTool):
             code = self._inject_artifact_path_helper(code)
             code = self._inject_data_context(code, context, input_files=declared_inputs)
             code = self._inject_matplotlib_save_support(code)
+            code = self._inject_environment_palette_support(code)
             code = self._inject_excel_helpers(code)
 
             logger.info(
@@ -2806,6 +2807,33 @@ def save_chart(fig, filename, dpi=None, bbox_inches='tight', facecolor='white'):
         )
         return injected_code
 
+    def _inject_environment_palette_support(self, code: str) -> str:
+        """Inject the standard environment-chart palette into the ECharts sandbox.
+
+        execute_echarts_python 画污染浓度地图等环境浓度图时复用与
+        create_business_chart 同源的 HJ 633-2026 附录 A 标准配色，不让模型自拟
+        颜色；matplotlib 分支已在 _inject_matplotlib_save_support 注入同名
+        helper，这里只补 ECharts 分支（不依赖 matplotlib import 触发）。
+        """
+        if not self.enable_echarts_visuals:
+            return code
+        if "from app.utils.environment_charts import" in code:
+            return code
+        palette_support_code = """# ===== 环境浓度标准配色（自动注入；与 create_business_chart 同源，HJ 633-2026 附录A） =====
+from app.utils.environment_charts import (
+    AQI_COLORS, AQI_LABELS, AQI_LEVEL_BREAKS, MISSING_COLOR,
+    aqi_color, level_index, level_color, text_color_for, get_six_level_scale,
+)
+
+"""
+        injected_code = palette_support_code + "\n" + code
+        logger.info(
+            "environment_palette_injection_completed",
+            original_length=len(code),
+            injected_length=len(injected_code),
+        )
+        return injected_code
+
     def _inject_excel_helpers(self, code: str) -> str:
         """
         条件性注入 Excel 辅助函数（仅检测到需要时才注入）
@@ -3624,6 +3652,7 @@ class ExecuteEChartsPythonTool(ExecutePythonTool):
         self.description = (
             "执行 Python 代码并将 stdout 中的一行一个纯 JSON ECharts option 转换为前端交互式图表。"
             "用于生成前端交互式 ECharts 图表（柱状图/折线图/散点图/饼图/3D图/地图等）。"
+            "污染浓度/AQI 等环境浓度地图必须复用注入的标准配色 helper（get_six_level_scale/level_color/aqi_color，与 create_business_chart 同源 HJ 633-2026 六级），禁止自拟颜色。"
             "⚠️ **图表选择策略**："
             "① 已支持的专用业务图型 → 所有模式必须使用 create_business_chart，禁止用 Python/ECharts 重绘替代；此规则优先于模式默认工具；"
             "其他通用图：问数模式优先使用 execute_echarts_python；专家/报告模式优先使用 execute_python，ECharts 辅助交互探索；"
@@ -3719,6 +3748,9 @@ class ExecuteEChartsPythonTool(ExecutePythonTool):
                 "需要正文或 Word/QMD 报告静态图时，通用图通过 execute_python 绘制，已支持的业务图型必须使用 create_business_chart。"
                 "布局要求：图例（legend）水平置于横坐标刻度下方（不得与刻度重叠），"
                 "纵轴名称（yAxis.name）置于图表左侧，横轴名称（xAxis.name）置于横轴右侧。"
+                "污染浓度/AQI 地图必须用注入的标准配色（get_six_level_scale 组装 visualMap 分级，"
+                "level_color/aqi_color 逐点着色；与 create_business_chart 同源 HJ 633-2026 附录A），"
+                "禁止自拟渐变色，详见手册污染浓度/AQI 标准配色章节。"
                 "多图时输出多行纯 JSON。禁止输出 CHART_1: 前缀、Markdown 代码块、解释文字包裹 JSON。"
                 "数据分析、清洗、中间计算和文件生成请使用 execute_python。"
             ),
