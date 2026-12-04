@@ -45,7 +45,6 @@
       :background-runs="state.backgroundDelegation?.runs || []"
       agent-mode="assistant"
       :placeholder="inputPlaceholder"
-      :hide-entry-switch="!(state.messages || []).length"
       @send="send"
       @pause="store.pauseAnalysis(state)"
     />

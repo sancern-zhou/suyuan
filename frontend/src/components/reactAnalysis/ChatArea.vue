@@ -214,7 +214,6 @@
       :assistant-mode="assistantMode"
       :agent-mode="agentMode"
       :use-reranker="useReranker"
-      :hide-entry-switch="!messages.length"
       @send="$emit('send', $event)"
       @pause="$emit('pause')"
       @update:useReranker="$emit('update:useReranker', $event)"
