@@ -55,7 +55,8 @@
         v-if="getMessageType(message) === 'user'"
         class="message user-message"
         :class="{
-          'steering-pending': isPendingSteeringMessage(message)
+          'steering-pending': isPendingSteeringMessage(message),
+          'queued-message': isQueuedMessage(message)
         }"
       >
         <!-- 附件显示 -->
@@ -97,13 +98,26 @@
             v-if="isPendingSteeringMessage(message)"
             class="user-message-status"
             role="status"
-            aria-label="等待 Agent 接收"
+            aria-label="等待引导当前任务"
           >
             <span class="pending-steering-icon" aria-hidden="true">
               <span></span>
               <span></span>
               <span></span>
             </span>
+            <span class="user-message-status-text">等待引导当前任务…</span>
+          </div>
+          <div
+            v-else-if="isQueuedMessage(message)"
+            class="user-message-status"
+            role="status"
+            aria-label="待发送"
+          >
+            <span class="queued-status-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" /><path d="M12 8v4l3 2" /></svg>
+            </span>
+            <span class="user-message-status-text">待发送</span>
+            <span v-if="isSteeringFallbackQueued(message)" class="user-message-status-extra">已改为排队</span>
           </div>
           <div
             class="user-message-text"
@@ -752,6 +766,14 @@ const isProcessExpanded = (messageId) => {
 const getMessageContent = (message) => message?.content ?? message?.content_preview ?? ''
 
 const isPendingSteeringMessage = (message) => message?.steering && message?.steeringStatus === 'pending'
+// 已在队列中等待发送的普通用户气泡（区别于已注入运行中任务的 steering 气泡）。
+const isQueuedMessage = (message) => (
+  message?.type === 'user' && message?.queued === true && !isPendingSteeringMessage(message)
+)
+const isSteeringFallbackQueued = (message) => (
+  isQueuedMessage(message) &&
+  (message?.data?.source === 'steering_fallback' || message?.data?.source === 'steering_unapplied')
+)
 
 const getUserMessageText = (content) => contentToString(content).trim()
 
@@ -1743,11 +1765,49 @@ const downloadPreviewedImage = async () => {
     opacity: 0.82;
   }
 
+  /* 已入队待发送：虚线灰底 + 弱化，视觉上明确「还没发出去」 */
+  &.queued-message {
+    background: #f7f8fa;
+    border-style: dashed;
+    border-color: #b7c0cc;
+    color: #6b7280;
+    opacity: 0.82;
+  }
+
   .user-message-status {
     margin-bottom: 4px;
     display: inline-flex;
     align-items: center;
+    gap: 5px;
     height: 14px;
+
+    .user-message-status-text {
+      font-size: 11px;
+      color: #8b95a5;
+      line-height: 1;
+    }
+
+    .user-message-status-extra {
+      font-size: 11px;
+      color: #a98b4f;
+      line-height: 1;
+    }
+
+    .queued-status-icon {
+      display: inline-flex;
+      align-items: center;
+      color: #9aa7bd;
+
+      svg {
+        width: 12px;
+        height: 12px;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 1.8;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+      }
+    }
 
     .pending-steering-icon {
       display: inline-flex;

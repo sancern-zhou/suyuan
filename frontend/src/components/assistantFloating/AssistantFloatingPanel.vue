@@ -42,11 +42,19 @@
       :disabled="policy.readOnly"
       :is-analyzing="!!state.isAnalyzing"
       :pending-steering-inputs="state.pendingSteeringInputs || []"
+      :pending-queue="state.pendingUserInputs || []"
+      :queue-paused="state.queuePaused === true"
+      :queue-pause-reason="state.queuePauseReason || ''"
       :background-runs="state.backgroundDelegation?.runs || []"
       agent-mode="assistant"
       :placeholder="inputPlaceholder"
       @send="send"
       @pause="store.pauseAnalysis(state)"
+      @queue-move="({ clientMessageId, beforeClientMessageId }) => store.moveQueuedInput(clientMessageId, beforeClientMessageId, state)"
+      @queue-remove="clientMessageId => store.removeQueuedInput(clientMessageId, state)"
+      @queue-send-now="clientMessageId => store.sendQueuedInputNow(clientMessageId, state)"
+      @queue-edit="({ clientMessageId, text }) => store.editQueuedInput(clientMessageId, text, state)"
+      @queue-resume="store.resumeQueue(state)"
     />
   </section>
 </template>

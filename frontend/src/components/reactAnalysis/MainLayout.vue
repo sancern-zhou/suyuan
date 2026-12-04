@@ -29,6 +29,9 @@
         :agent-mode="agentMode"
         :messages="messages"
         :pending-steering-inputs="pendingSteeringInputs"
+        :pending-queue="pendingQueue"
+        :queue-paused="queuePaused"
+        :queue-pause-reason="queuePauseReason"
         :pending-interaction="pendingInteraction"
         :background-delegation="backgroundDelegation"
         :interaction-resolving="interactionResolving"
@@ -53,6 +56,11 @@
         :left-sidebar-collapsed="leftSidebarCollapsed"
         @send="handleSend"
         @pause="handlePause"
+        @queue-move="$emit('queue-move', $event)"
+        @queue-remove="$emit('queue-remove', $event)"
+        @queue-send-now="$emit('queue-send-now', $event)"
+        @queue-edit="$emit('queue-edit', $event)"
+        @queue-resume="$emit('queue-resume')"
         @update:useReranker="handleRerankerChange"
         @toggle-left-sidebar="handleToggleLeftSidebar"
         @new-conversation="handleNewConversation"
@@ -336,6 +344,18 @@ const props = defineProps({
     type: Array,
     default: () => []
   },
+  pendingQueue: {
+    type: Array,
+    default: () => []
+  },
+  queuePaused: {
+    type: Boolean,
+    default: false
+  },
+  queuePauseReason: {
+    type: String,
+    default: ''
+  },
   pendingInteraction: {
     type: Object,
     default: null
@@ -527,6 +547,11 @@ const emit = defineEmits([
   'update:layout-ref',
   'send',
   'pause',
+  'queue-move',
+  'queue-remove',
+  'queue-send-now',
+  'queue-edit',
+  'queue-resume',
   'update:useReranker',
   'select-message',
   'load-more',
