@@ -25,6 +25,7 @@
       <template v-else>
         <div class="conversation-workspace">
           <ChatArea
+        ref="chatAreaRef"
         :agent-mode="agentMode"
         :messages="messages"
         :pending-steering-inputs="pendingSteeringInputs"
@@ -575,6 +576,7 @@ const emit = defineEmits([
 ])
 
 const layoutRef = ref(null)
+const chatAreaRef = ref(null)
 
 // 模式记忆对话框（查看/编辑当前 agentMode 的长期记忆）
 const memoryDialogOpen = ref(false)
@@ -754,7 +756,11 @@ const handleEra5DateChange = (date) => {
   emit('update:era5HistoricalDate', date)
 }
 
-defineExpose({ layoutRef })
+defineExpose({
+  layoutRef,
+  // 新建对话时清空输入区草稿与技能选择（InputBox.clearDraft 的转发）
+  clearComposerDraft: () => chatAreaRef.value?.clearComposerDraft?.()
+})
 </script>
 
 <style scoped>

@@ -1,5 +1,11 @@
 <template>
-  <div v-if="entries.length" class="assistant-entry-switch" role="tablist" aria-label="助手入口">
+  <div
+    v-if="entries.length"
+    class="assistant-entry-switch"
+    :class="variant === 'hero' ? 'assistant-entry-switch--hero' : ''"
+    role="tablist"
+    aria-label="助手入口"
+  >
     <button
       v-for="entry in options"
       :key="entry.id"
@@ -24,7 +30,9 @@ import {
 } from '../stores/assistantEntryStore.js'
 
 const props = defineProps({
-  disabled: { type: Boolean, default: false }
+  disabled: { type: Boolean, default: false },
+  // compact：输入区上方的紧凑胶囊；hero：新对话页居中的大号 APP 风格胶囊。
+  variant: { type: String, default: 'compact' }
 })
 const emit = defineEmits(['changed'])
 
@@ -87,5 +95,30 @@ async function select(entryId) {
 .entry-pill:disabled {
   cursor: not-allowed;
   opacity: 0.6;
+}
+
+/* 新对话页居中的大号胶囊：参考 APP 首屏场景入口，第一视觉即可注意到入口选择。 */
+.assistant-entry-switch--hero {
+  gap: 12px;
+  padding: 6px;
+  margin: 0;
+  background: transparent;
+}
+.assistant-entry-switch--hero .entry-pill {
+  padding: 12px 32px;
+  font-size: 15px;
+  line-height: 22px;
+  background: var(--bg-secondary, #f1f2f4);
+  color: var(--text-primary, #374151);
+  transition: background 0.15s ease, color 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease;
+}
+.assistant-entry-switch--hero .entry-pill:hover:not(:disabled) {
+  background: #e8eaee;
+  transform: translateY(-1px);
+}
+.assistant-entry-switch--hero .entry-pill.active {
+  background: #24324a;
+  color: #ffffff;
+  box-shadow: 0 4px 14px rgba(36, 50, 74, 0.28);
 }
 </style>

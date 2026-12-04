@@ -57,6 +57,8 @@ export function createProjectConfig(value) {
     brandName: value.frontend.brandName ?? '风清气智',
     assistantName: value.frontend.assistantName || '助手',
     defaultModelTier: value.frontend.defaultModelTier || 'flash',
+    // 登录后默认直接进入助手模式聊天页（跳过智能体平台门户）；仅项目声明开启时生效。
+    assistantLanding: value.frontend.assistantLanding === true,
     features,
     agentModeIds,
     defaultAgentMode,
@@ -83,9 +85,10 @@ const injected = typeof __SUYUAN_PROJECT_CONFIG__ === 'undefined'
       frontend: {
         theme: 'default',
         brandName: '风清气智',
-        features: {},
-        agentModes: ['assistant', 'ppt', 'expert', 'query', 'knowledge', 'report', 'board', 'ops'],
-        defaultAgentMode: 'assistant',
+      features: {},
+      agentModes: ['assistant', 'ppt', 'expert', 'query', 'knowledge', 'report', 'board', 'ops'],
+      defaultAgentMode: 'assistant',
+      assistantLanding: false,
         agentModeOverrides: {},
         agentSceneOverrides: {},
         agentPlatformLayout: 'scenes',

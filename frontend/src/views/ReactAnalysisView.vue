@@ -106,7 +106,7 @@
       @restore-session="handleSessionRestoreAndClosePanel"
       @toggle-session-case="handleToggleSessionCase"
       @delete-sessions="deleteSessions"
-      @new-web-conversation="startNewWebConversation"
+      @new-web-conversation="handleNewWebConversation"
       @toggle-viz-panel="toggleVizPanel"
       @preview-message-attachment="openMessageAttachmentPreview"
       @resolve-interaction="handleInteractionResolve"
@@ -163,6 +163,7 @@ import { PANEL_SIZES } from '@/utils/constants'
 import { confirmResourcePreviewLeave } from '@/services/resourcePreviewLeaveGuard.js'
 import { AGENT_MODE_IDS } from '@/config/agentModes.js'
 import { projectConfig, resolveProjectDefaultAgentMode } from '@/config/projectConfig.js'
+import { assistantEntryStore, resetAssistantEntryToGeneral } from '@/stores/assistantEntryStore.js'
 import {
   getRunningAgentSessionId,
   isAgentModeRunning,
@@ -310,9 +311,31 @@ const chatAreaDragOver = ref(false)
 const useReranker = ref(false)
 const scheduledTasksRefreshing = ref(false)
 const mainLayoutRef = ref(null)
-const workspace = ref(route.query.assistant === '1' ? 'chat' : 'platform')
+// assistant_landing 项目（如广东）：登录/回到新对话页时直接进入助手聊天页，不再先落平台门户。
+const workspace = ref(
+  (route.query.assistant === '1' || projectConfig.assistantLanding) ? 'chat' : 'platform'
+)
 const selectingAgentMode = ref('')
 const agentPlatformError = ref('')
+
+// 新对话页落地（assistant_landing 项目）：强制回到默认（助手）模式并重置回综合入口，
+// 保证"每次进来都从助手·综合开始"。恢复既有会话（/session/:id）不触发。
+const applyAssistantLanding = () => {
+  if (!projectConfig.assistantLanding) return
+  if (store.currentMode !== defaultAgentMode) {
+    store.switchMode(defaultAgentMode)
+  }
+  if (assistantEntryStore.currentEntry !== 'general') {
+    resetAssistantEntryToGeneral()
+  }
+}
+
+// 新建 Web 对话：清空输入区草稿与技能选择，保证干净的新对话状态
+const handleNewWebConversation = async () => {
+  const started = await startNewWebConversation()
+  if (started) mainLayoutRef.value?.clearComposerDraft?.()
+  return started
+}
 const resolvingInteractionId = ref(null)
 const interactionResolving = computed(() => (
   Boolean(store.pendingInteraction?.interaction_id)
@@ -468,8 +491,13 @@ watch(
     }
     hideManagementPanel()
     resetPanelState()
-    workspace.value = route.query.assistant === '1' ? 'chat' : 'platform'
-    if (route.query.assistant === '1') floating.activate()
+    workspace.value = (route.query.assistant === '1' || projectConfig.assistantLanding) ? 'chat' : 'platform'
+    if (route.query.assistant === '1') {
+      floating.activate()
+    } else {
+      // 回到新对话页：assistant_landing 项目重置回助手·综合入口
+      applyAssistantLanding()
+    }
   }
 )
 watch(
@@ -610,6 +638,9 @@ const handleSidebarAction = async (actionId) => {
       console.log('[ReactAnalysisView] Restarting session')
       if (newTaskMode !== store.currentMode) store.switchMode(newTaskMode)
       store.restart()
+      // 新建对话回到助手模式与综合入口，与登录落地同规则
+      if (assistantEntryStore.currentEntry !== 'general') resetAssistantEntryToGeneral()
+      mainLayoutRef.value?.clearComposerDraft?.()
       hideManagementPanel()
       resetPanelState()
       agentPlatformError.value = ''
@@ -764,6 +795,9 @@ onMounted(async () => {
     await queueRouteSessionRestore(route.params.id)
   } else if (route.query.assistant === '1') {
     floating.activate()
+  } else {
+    // 首次进入新对话页：assistant_landing 项目默认助手模式 + 综合入口
+    applyAssistantLanding()
   }
   if (route.query.preview_resource && currentModeSessionId.value) {
     await openMessageAttachmentPreview({ sessionId: currentModeSessionId.value, resourceId: route.query.preview_resource })

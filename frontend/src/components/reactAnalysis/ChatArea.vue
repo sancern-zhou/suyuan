@@ -214,6 +214,7 @@
       :assistant-mode="assistantMode"
       :agent-mode="agentMode"
       :use-reranker="useReranker"
+      :hide-entry-switch="!messages.length"
       @send="$emit('send', $event)"
       @pause="$emit('pause')"
       @update:useReranker="$emit('update:useReranker', $event)"
@@ -534,7 +535,8 @@ const handleFilesDrop = async (files) => {
 
 defineExpose({
   focusInput,
-  handleFilesDrop
+  handleFilesDrop,
+  clearComposerDraft: () => inputBoxRef.value?.clearDraft?.()
 })
 </script>
 
