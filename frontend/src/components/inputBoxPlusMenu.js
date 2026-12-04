@@ -1,7 +1,7 @@
 // 输入框「+」菜单（ZCode 式：触发按钮 + 向上浮层 + 二级子面板）的纯逻辑。
 // 组件层只负责渲染与事件绑定；数据归一化、分区切换、失败回弹在这里便于 node --test 覆盖。
 
-export const PLUS_MENU_SECTIONS = ['main', 'plugins', 'skills']
+export const PLUS_MENU_SECTIONS = ['main', 'plugins', 'skills', 'interaction']
 
 /** 打开菜单/切换分区；分区非法时回落主菜单。 */
 export function resolvePlusMenuSection(section) {

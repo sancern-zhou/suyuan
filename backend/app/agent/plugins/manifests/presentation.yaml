@@ -1,0 +1,11 @@
+id: presentation
+name: 演示文档
+version: 1
+risk: read
+default_enabled: true
+description: 读取当前会话里的 PPT 文档并回答、摘录与整理；配合 pptx_authoring 技能用 python-pptx 创作演示文稿，validate_pptx 做渲染级验收。
+tools:
+  resident: [read_pptx]
+  deferred: [validate_pptx]
+requires: []
+skills: [pptx_authoring, office-document-reading]

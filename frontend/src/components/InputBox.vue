@@ -2,6 +2,22 @@
   <div class="input-area">
     <!-- 入口切换只保留在新建对话页的居中胶囊（ReActMessageList 欢迎区），输入框顶部不再展示 -->
     <div class="input-container" :class="{ 'has-quick-prompts': quickPrompts.length }">
+      <!-- 待发送队列（ZCode 式面板）：拖拽排序 / 编辑 / 删除 / 立发 / 暂停继续 -->
+      <PendingQueuePanel
+        :items="pendingQueue"
+        :paused="queuePaused"
+        :pause-reason="queuePauseReason"
+        :can-steer-now="isAnalyzing && canSteerWhileRunning"
+        @move="(id, beforeId) => emit('queue-move', { clientMessageId: id, beforeClientMessageId: beforeId })"
+        @remove="id => emit('queue-remove', id)"
+        @send-now="id => emit('queue-send-now', id)"
+        @edit="id => beginQueueEdit(id)"
+        @resume="emit('queue-resume')"
+      />
+      <div v-if="editingQueueItem" class="queue-editing-bar" role="status">
+        <span>正在编辑排队消息</span>
+        <button type="button" class="queue-editing-cancel" @click="cancelQueueEdit">取消</button>
+      </div>
       <div v-if="quickPrompts.length" class="smart-event-quick-prompts" aria-label="常用问题">
         <button
           v-for="prompt in quickPrompts"
@@ -161,6 +177,9 @@
           :placeholder="placeholder"
           :disabled="disabled"
           @keydown="handleKeydown"
+          @keydown.ctrl="syncModifier"
+          @keydown.meta="syncModifier"
+          @keyup="resetModifier"
           @input="handleInput"
           @focus="handleFocus"
           @blur="handleBlur"
@@ -237,6 +256,16 @@
                       <path d="m9 18 6-6-6-6" />
                     </svg>
                   </button>
+                  <button type="button" class="plus-menu-item" role="menuitem" @click="openPlusSection('interaction')">
+                    <svg class="plus-item-icon" viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="M4 7h10M18 7h2M4 17h4M12 17h8M8 4v6M16 14v6" />
+                    </svg>
+                    <span>运行中发送方式</span>
+                    <span class="plus-item-value">{{ followupPreferenceLabel }}</span>
+                    <svg class="plus-item-caret" viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="m9 18 6-6-6-6" />
+                    </svg>
+                  </button>
                 </template>
 
                 <div v-else-if="plusMenuSection === 'plugins'" class="plus-submenu">
@@ -276,6 +305,41 @@
                     </template>
                   </div>
                   <div class="plus-submenu-footer">插件开关对下一轮对话生效</div>
+                </div>
+
+                <div v-else-if="plusMenuSection === 'interaction'" class="plus-submenu">
+                  <div class="plus-submenu-header">
+                    <button type="button" class="plus-back" aria-label="返回主菜单" @click="backToPlusMain">
+                      <svg viewBox="0 0 24 24" aria-hidden="true">
+                        <path d="m15 18-6-6 6-6" />
+                      </svg>
+                    </button>
+                    <span class="plus-submenu-title">运行中发送方式</span>
+                  </div>
+                  <div class="plus-submenu-body">
+                    <div class="plus-submenu-tip">
+                      在 Agent 运行时把后续操作加入队列，或引导至下一轮工具调用后运行。
+                    </div>
+                    <button
+                      v-for="option in followupPreferenceOptions"
+                      :key="option.value"
+                      type="button"
+                      class="plus-interaction-row"
+                      :class="{ active: option.active, disabled: option.disabled }"
+                      :disabled="option.disabled"
+                      :title="option.disabled ? '当前模式不支持引导，只能排队' : ''"
+                      @click="setFollowupPreference(option.value)"
+                    >
+                      <span class="plus-interaction-radio" aria-hidden="true"></span>
+                      <span class="plus-interaction-info">
+                        <span class="plus-interaction-name">{{ option.label }}</span>
+                        <span class="plus-interaction-desc">{{ option.description }}</span>
+                      </span>
+                    </button>
+                  </div>
+                  <div class="plus-submenu-footer">
+                    当前模式：{{ activeComposerModeLabel }}；Ctrl + Enter 可临时切换另一种方式
+                  </div>
                 </div>
 
                 <div v-else class="plus-submenu">
@@ -459,7 +523,7 @@
                 <path d="M12 19V5" />
                 <path d="m5 12 7-7 7 7" />
               </svg>
-              <span v-else>{{ runningActionLabel }}</span>
+              <span v-else>{{ followupPresentation.label }}</span>
             </button>
             <button
               v-if="isAnalyzing"
@@ -483,7 +547,7 @@
 import { ref, watch, nextTick, computed, onMounted, onBeforeUnmount } from 'vue'
 import { useKnowledgeBaseStore } from '@/stores/knowledgeBaseStore'
 import { useReactStore } from '@/stores/reactStore'
-import { AGENT_MODE_IDS } from '@/config/agentModes.js'
+import { AGENT_MODES, AGENT_MODE_IDS } from '@/config/agentModes.js'
 import { projectConfig } from '@/config/projectConfig.js'
 import KnowledgeBaseSelector from '@/components/knowledge/KnowledgeBaseSelector.vue'
 import AuthenticatedImage from '@/components/AuthenticatedImage.vue'
@@ -491,6 +555,14 @@ import { uploadChatFile, validateFile, createImagePreview, getFileUrl } from '@/
 import { transcribeVoice } from '@/services/voiceApi.js'
 import { getPlugins, setPluginEnabled } from '@/api/pluginManagement.js'
 import { getPendingSteeringDisplay } from '@/components/inputBoxPendingSteering.js'
+import PendingQueuePanel from '@/components/reactAnalysis/PendingQueuePanel.vue'
+import {
+  FOLLOWUP_DELIVERY,
+  isSteerableMode,
+  readFollowupPreference,
+  sendButtonPresentation,
+  writeFollowupPreference
+} from '@/components/followupDelivery.js'
 import {
   buildPlusMenuSkillRows,
   extractAssistantEntryLabel,
@@ -563,6 +635,19 @@ const props = defineProps({
     type: Array,
     default: () => []
   },
+  // 待发送队列（面板渲染用）；空数组时不显示面板
+  pendingQueue: {
+    type: Array,
+    default: () => []
+  },
+  queuePaused: {
+    type: Boolean,
+    default: false
+  },
+  queuePauseReason: {
+    type: String,
+    default: ''
+  },
   backgroundRuns: {
     type: Array,
     default: () => []
@@ -585,7 +670,17 @@ const props = defineProps({
   }
 })
 
-const emit = defineEmits(['update:modelValue', 'send', 'pause', 'update:useReranker'])
+const emit = defineEmits([
+  'update:modelValue',
+  'send',
+  'pause',
+  'update:useReranker',
+  'queue-move',
+  'queue-remove',
+  'queue-send-now',
+  'queue-edit',
+  'queue-resume'
+])
 
 const textareaRef = ref(null)
 const fileInputRef = ref(null)
@@ -1063,7 +1158,24 @@ const contextUsageSummary = computed(() => {
   if (!usage || contextUsagePercent.value === null) return ''
   return `${formatContextTokens(usage.contextTokens)} / ${formatContextTokens(usage.contextWindow)} (${contextUsagePercent.value}%)`
 })
-const canSteerWhileRunning = computed(() => props.isAnalyzing && reactStore.currentMode === 'assistant')
+const activeComposerMode = computed(() => props.agentMode || reactStore.currentMode || 'assistant')
+// 运行中追加消息的投递偏好（localStorage，账号级）：undefined → 按模式默认。
+const followupPreference = ref(readFollowupPreference(activeComposerMode.value))
+watch(activeComposerMode, (mode) => {
+  followupPreference.value = readFollowupPreference(mode)
+})
+// Ctrl/Cmd 按住时按钮文案实时反映「本次会变成另一种投递方式」。
+const followupModifierPressed = ref(false)
+const followupPresentation = computed(() => sendButtonPresentation({
+  running: props.isAnalyzing,
+  mode: activeComposerMode.value,
+  preference: followupPreference.value,
+  modifierPressed: followupModifierPressed.value,
+  isApplePlatform: typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || '')
+}))
+const canSteerWhileRunning = computed(() => (
+  props.isAnalyzing && isSteerableMode(activeComposerMode.value)
+))
 // 阶段 B 追问直通：非分析态且会话只有一个活跃子委派时，发送即转交给该任务。
 // 用户点"作为新任务"后对同一 run 抑制提示（按 run_id 记忆，新任务自动恢复）。
 const directThroughRun = computed(() => {
@@ -1090,7 +1202,7 @@ const directThroughLabel = computed(() => {
   return goal ? goal.slice(0, 40) : (run.target_mode || '后台任务')
 })
 const sendActionTitle = computed(() => {
-  if (props.isAnalyzing) return runningActionTitle.value
+  if (props.isAnalyzing) return followupPresentation.value.title
   if (directThroughRun.value) return '转交给运行中的任务 (Enter)'
   return '发送 (Enter)'
 })
@@ -1116,8 +1228,6 @@ const boardSyncMessage = computed(() => {
   }
   return ''
 })
-const runningActionLabel = computed(() => canSteerWhileRunning.value ? '追加' : '排队')
-const runningActionTitle = computed(() => canSteerWhileRunning.value ? '追加指令 (Enter)' : '排队发送 (Enter)')
 const pendingSteeringDisplay = computed(() => getPendingSteeringDisplay(props.pendingSteeringInputs))
 const voiceButtonTitle = computed(() => {
   if (isTranscribing.value) return '语音转文字中'
@@ -1141,6 +1251,65 @@ const actionButtonDisabled = computed(() => {
 const toggleKnowledgeBase = () => {
   showKnowledgeBaseSelector.value = !showKnowledgeBaseSelector.value
 }
+
+// ---- 排队消息编辑（ZCode composerEdit 语义）----
+// 点「编辑」把待发送内容取回输入框，原件暂存；保存时由父级回写队列，取消时还原。
+const editingQueueItem = ref(null)
+
+const findQueuedItem = (clientMessageId) => (
+  (props.pendingQueue || []).find(item => item?.clientMessageId === clientMessageId) || null
+)
+
+const beginQueueEdit = (clientMessageId) => {
+  const item = findQueuedItem(clientMessageId)
+  if (!item) return
+  editingQueueItem.value = { clientMessageId, originalText: String(item.query || '') }
+  localValue.value = String(item.query || '')
+  nextTick(() => {
+    autoResize()
+    textareaRef.value?.focus()
+  })
+}
+
+const cancelQueueEdit = () => {
+  editingQueueItem.value = null
+}
+
+const setFollowupPreference = (value) => {
+  const mode = activeComposerMode.value
+  if (!writeFollowupPreference(mode, value)) return
+  followupPreference.value = value
+  closePlusMenu()
+}
+
+// 未设置偏好时显示模式默认（不是空值），让用户知道当前实际行为。
+const effectiveFollowupValue = computed(() => (
+  followupPreference.value || (isSteerableMode(activeComposerMode.value)
+    ? FOLLOWUP_DELIVERY.GUIDE
+    : FOLLOWUP_DELIVERY.QUEUE)
+))
+const followupPreferenceLabel = computed(() => (
+  effectiveFollowupValue.value === FOLLOWUP_DELIVERY.GUIDE ? '引导当前任务' : '排队'
+))
+const followupPreferenceOptions = computed(() => ([
+  {
+    value: FOLLOWUP_DELIVERY.GUIDE,
+    label: '引导',
+    description: '把输入注入正在运行的一轮，在下一个工具调用边界生效（仅助手/办公模式支持）。',
+    active: effectiveFollowupValue.value === FOLLOWUP_DELIVERY.GUIDE,
+    disabled: !isSteerableMode(activeComposerMode.value)
+  },
+  {
+    value: FOLLOWUP_DELIVERY.QUEUE,
+    label: '队列',
+    description: '把输入加入发送队列，等当前回复结束后按顺序自动继续。',
+    active: effectiveFollowupValue.value === FOLLOWUP_DELIVERY.QUEUE,
+    disabled: false
+  }
+]))
+const activeComposerModeLabel = computed(() => AGENT_MODES.find(
+  mode => mode.id === activeComposerMode.value
+)?.name || activeComposerMode.value)
 
 const autoResize = () => {
   const textarea = textareaRef.value
@@ -1345,11 +1514,22 @@ const handleKeydown = (e) => {
 
   if (e.key === 'Enter' && !e.shiftKey) {
     e.preventDefault()
+    // Ctrl/Cmd+Enter 运行时反转默认投递方式（引导 ↔ 排队），与 ZCode 一致。
+    followupModifierPressed.value = props.isAnalyzing && (e.ctrlKey || e.metaKey)
     handleSend()
   } else if (e.key === 'Escape' && props.isAnalyzing) {
     e.preventDefault()
     handlePause()
   }
+}
+
+// 按住 Ctrl/Cmd 时按钮文案即时切换；keydown/keyup 同步，发送后重置。
+const syncModifier = (event) => {
+  followupModifierPressed.value = Boolean(event?.ctrlKey || event?.metaKey)
+}
+
+const resetModifier = () => {
+  followupModifierPressed.value = false
 }
 
 const handleFocus = () => {
@@ -1380,6 +1560,16 @@ const handleSend = async () => {
 
   // 获取选中的知识库ID列表
   const knowledgeBaseIds = kbStore.selectedIds
+
+  // 编辑排队消息时 Enter 即保存：回写队列项并退出编辑态，不发新一轮。
+  if (editingQueueItem.value) {
+    const { clientMessageId } = editingQueueItem.value
+    const text = localValue.value
+    editingQueueItem.value = null
+    localValue.value = ''
+    emit('queue-edit', { clientMessageId, text })
+    return
+  }
 
   const activeAgentMode = validAgentModes.includes(reactStore.currentMode)
     ? reactStore.currentMode
@@ -1456,6 +1646,8 @@ const handleSend = async () => {
       activeContextsLoaded: activeContextsLoaded.value,
       activeContextsDirty: activeContextsDirty.value
     }),
+    // Ctrl/Cmd+Enter 运行时反转默认投递方式；普通 Enter 由偏好/模式默认决定。
+    followupModifier: followupModifierPressed.value,
     onAccepted: reconcileAcceptedActiveContexts,
     onRejected: restoreRejectedDraft
   }
@@ -2437,6 +2629,108 @@ defineExpose({
   stroke-width: 2;
   stroke-linecap: round;
   stroke-linejoin: round;
+}
+
+.plus-item-value {
+  margin-left: auto;
+  font-size: 12px;
+  color: #8b95a5;
+}
+
+/* 「运行中发送方式」二级面板：单选行 */
+.plus-interaction-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.plus-interaction-row:hover {
+  background: #f2f5f9;
+}
+
+.plus-interaction-row.active {
+  border-color: #c9d8ee;
+  background: #f5f9ff;
+}
+
+.plus-interaction-row.disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.plus-interaction-row.disabled:hover {
+  background: transparent;
+}
+
+.plus-interaction-radio {
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+  margin-top: 3px;
+  border: 1.5px solid #b6c1cf;
+  border-radius: 50%;
+  background: #fff;
+}
+
+.plus-interaction-row.active .plus-interaction-radio {
+  border-color: #3f7fdb;
+  box-shadow: inset 0 0 0 3px #fff, inset 0 0 0 8px #3f7fdb;
+}
+
+.plus-interaction-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.plus-interaction-name {
+  font-size: 13px;
+  color: #24324a;
+}
+
+.plus-interaction-desc {
+  font-size: 12px;
+  line-height: 17px;
+  color: #7d8899;
+}
+
+/* 正在编辑排队消息提示条 */
+.queue-editing-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: #eef4ff;
+  border: 1px solid #cfe0fb;
+  font-size: 12px;
+  color: #2f6fd0;
+}
+
+.queue-editing-bar span {
+  flex: 1;
+  min-width: 0;
+}
+
+.queue-editing-cancel {
+  flex-shrink: 0;
+  padding: 2px 9px;
+  border: 1px solid #c5d8f5;
+  border-radius: 6px;
+  background: #fff;
+  color: #2f6fd0;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
 }
 
 /* 二级子面板：与主菜单同宽（菜单宽度随内容放大），列表区滚动 */

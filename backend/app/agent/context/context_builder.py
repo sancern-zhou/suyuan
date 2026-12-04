@@ -98,8 +98,9 @@ class SimplifiedContextBuilder:
         # 问数模式地图交互上下文，仅 query 模式允许注入。
         self.map_context = None
 
-        # 知识问答模式首轮固定预取证据包（knowledge_evidence.py 生成），
-        # 仅 knowledge 模式首轮由 runtime 注入；为 None 时该层不渲染。
+        # 知识问答首轮固定预取证据包（knowledge_evidence.py 生成），
+        # knowledge 模式或声明 first_turn_evidence 的助手入口首轮由 runtime 注入；
+        # 为 None 时该层不渲染。
         self.knowledge_evidence_context: Optional[str] = None
 
         # 客户端来源标记（"web" | "app"），由请求入口经 runtime_metadata 透传。
@@ -108,6 +109,9 @@ class SimplifiedContextBuilder:
         self.web_assistant_interactive = False
         # Web 助手入口预设的场景说明；空串 = 综合入口，不附加段落。
         self.assistant_entry_prompt = ""
+        # 本轮助手入口要求首轮固定预取知识证据包：react_agent 按入口声明置位，
+        # agent_runtime 在首轮（会话无历史）据此触发 knowledge_evidence 预取。
+        self.first_turn_evidence = False
         self.session_storage_mode: Optional[str] = None
         self.authenticated_account = None
 

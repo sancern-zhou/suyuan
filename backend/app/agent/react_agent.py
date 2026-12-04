@@ -745,11 +745,12 @@ class ReActAgent:
             react_loop.context_builder.web_assistant_interactive = web_assistant_interactive
             if web_assistant_interactive and assistant_entry:
                 from config.settings import settings
-                from app.agent.plugins.loader import assistant_entry_prompt
+                from app.agent.plugins.loader import assistant_entry_view
 
-                react_loop.context_builder.assistant_entry_prompt = assistant_entry_prompt(
-                    settings.project_id, assistant_entry
-                )
+                entry_view = assistant_entry_view(settings.project_id, assistant_entry)
+                if entry_view:
+                    react_loop.context_builder.assistant_entry_prompt = entry_view.prompt
+                    react_loop.context_builder.first_turn_evidence = entry_view.first_turn_evidence
             run_executor.configure_resource_tracking(
                 service=resource_service,
                 context_builder=react_loop.context_builder,
@@ -763,6 +764,20 @@ class ReActAgent:
                         resource_page.resources,
                         query=user_query,
                     )
+                    # 历史以资源 ID 落库；喂 LLM 前需把 ID 投影回路径标记。
+                    # 会话恢复时（新进程、无运行期映射）用目录回填。
+                    from app.agent.resources.resource_service import inline_chart_path
+
+                    chart_map = getattr(
+                        getattr(memory_manager, "session", None),
+                        "chart_path_by_resource_id",
+                        None,
+                    )
+                    if isinstance(chart_map, dict):
+                        for stored in resource_page.resources:
+                            chart_path = inline_chart_path(stored)
+                            if chart_path:
+                                chart_map[stored.resource_id] = chart_path
                     # Bridge durable catalog files (uploads etc.) into the sandbox
                     # staging allowlist so execute_python can open them without
                     # relying on code-string path scanning.

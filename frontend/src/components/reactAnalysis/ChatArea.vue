@@ -206,6 +206,9 @@
       ref="inputBoxRef"
       v-model="inputValue"
       :pending-steering-inputs="pendingSteeringInputs"
+      :pending-queue="pendingQueue"
+      :queue-paused="queuePaused"
+      :queue-pause-reason="queuePauseReason"
       :background-runs="backgroundDelegation?.runs || []"
       :session-id="sessionId"
       :disabled="inputDisabled || readOnly"
@@ -216,6 +219,11 @@
       :use-reranker="useReranker"
       @send="$emit('send', $event)"
       @pause="$emit('pause')"
+      @queue-move="$emit('queue-move', $event)"
+      @queue-remove="$emit('queue-remove', $event)"
+      @queue-send-now="$emit('queue-send-now', $event)"
+      @queue-edit="$emit('queue-edit', $event)"
+      @queue-resume="$emit('queue-resume')"
       @update:useReranker="$emit('update:useReranker', $event)"
     />
   </div>
@@ -253,6 +261,18 @@ const props = defineProps({
   pendingSteeringInputs: {
     type: Array,
     default: () => []
+  },
+  pendingQueue: {
+    type: Array,
+    default: () => []
+  },
+  queuePaused: {
+    type: Boolean,
+    default: false
+  },
+  queuePauseReason: {
+    type: String,
+    default: ''
   },
   pendingInteraction: {
     type: Object,
@@ -351,6 +371,11 @@ const props = defineProps({
 const emit = defineEmits([
   'send',
   'pause',
+  'queue-move',
+  'queue-remove',
+  'queue-send-now',
+  'queue-edit',
+  'queue-resume',
   'update:useReranker',
   'select-message',
   'load-more',

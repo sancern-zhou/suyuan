@@ -62,6 +62,8 @@ export function useConversationActions(store, { getState = null, preserveCurrent
       activeContexts: Array.isArray(payload.activeContexts) ? payload.activeContexts : null,
       messageAttachments: payload.messageAttachments || [],
       pageContext: payload.pageContext || null,
+      // Ctrl/Cmd+Enter 运行时反转默认投递方式（引导 ↔ 排队）。
+      followupModifier: payload.followupModifier === true,
       preserveCurrentMode,
       onAccepted: payload.onAccepted,
       onRejected: payload.onRejected
@@ -180,5 +182,8 @@ export function useConversationActions(store, { getState = null, preserveCurrent
     return result.success
   }
 
-  return { handleSend, restore, doRestoreSession, currentConversationPolicy }
+  // 作废进行中的会话恢复（如新建任务）：迟到的恢复结果不得覆盖刚建立的新对话状态。
+  const cancelPendingRestore = () => { restoreRequestToken += 1 }
+
+  return { handleSend, restore, doRestoreSession, currentConversationPolicy, cancelPendingRestore }
 }

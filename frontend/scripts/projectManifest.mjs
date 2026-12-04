@@ -7,7 +7,7 @@ import { parse } from 'yaml'
 const IDENTIFIER = /^[a-z][a-z0-9_-]*$/
 const AGENT_MODE_IDS = new Set(['assistant', 'ppt', 'expert', 'query', 'knowledge', 'jiangsu_query', 'smart_inspection', 'operations_analysis', 'device_control', 'station_fault_diagnosis', 'smart_event_external', 'smart_event_instrument', 'report', 'chart', 'board', 'ops'])
 const AGENT_SCENE_IDS = new Set(['office', 'monitoring', 'operations'])
-const SIDEBAR_AGENT_MODE_IDS = new Set(['query', 'knowledge', 'expert'])
+const SIDEBAR_AGENT_MODE_IDS = new Set(['query', 'knowledge', 'expert', 'assistant'])
 const AGENT_PLATFORM_LAYOUTS = new Set(['scenes', 'environment-grid', 'coordinator'])
 const AGENT_MODE_OVERRIDE_KEYS = new Set([
   'name',

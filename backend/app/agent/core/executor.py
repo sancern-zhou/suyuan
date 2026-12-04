@@ -18,7 +18,7 @@ V3 Updates (并行执行):
 - 支持并行执行多个独立工具调用 (execute_tools_parallel)
 """
 
-from typing import Dict, Any, Optional, Callable, List, TYPE_CHECKING, Union
+from typing import Dict, Any, Optional, Callable, Iterable, List, TYPE_CHECKING, Union
 import structlog
 import traceback
 import asyncio
@@ -299,6 +299,19 @@ class ToolExecutor:
         """Set durable catalog file inputs staged into sandboxed tools."""
         self.authorized_input_paths = list(dict.fromkeys(p for p in paths if p))
 
+    def _remember_chart_id_paths(self, stored_resources: Iterable[Any]) -> None:
+        """记录本会话图表的 ID→路径，供会话记忆在喂 LLM 前把 ID 投影回路径。"""
+        session = getattr(self.memory_manager, "session", None)
+        mapping = getattr(session, "chart_path_by_resource_id", None)
+        if not isinstance(mapping, dict):
+            return
+        from app.agent.resources.resource_service import inline_chart_path
+
+        for stored in stored_resources:
+            path = inline_chart_path(stored)
+            if path:
+                mapping[stored.resource_id] = path
+
     async def _persist_boundary_resources(
         self,
         *,
@@ -388,6 +401,7 @@ class ToolExecutor:
             if chart_references:
                 value["chart_references"] = chart_references
                 attach_published_node_charts(value, stored_resources)
+            self._remember_chart_id_paths(stored_resources)
             return {
                 "durable": True,
                 "version": max(

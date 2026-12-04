@@ -5,13 +5,17 @@
 """
 
 from datetime import datetime
+from pathlib import Path
 
-from app.agent.resources.resource_map import project_agent_resource_map
+from app.agent.resources.resource_map import CHART_RESOURCE_KEYS, project_agent_resource_map
 from app.agent.resources.resource_service import StoredResource
+from app.utils.path_config import get_data_registry
 
-SNAPSHOT_PATH = (
-    "/root/suyuan/backend/backend_data_registry/sessions/resource_content/"
-    "chart_snapshots/74ec7090a/782bd16ee32c.png"
+# 用数据注册表内的真实路径：normalize_chart_path 只接受项目内或合法的
+# 绝对路径，写死的 POSIX 前缀在 Windows 上会被判为相对路径。
+SNAPSHOT_PATH = str(
+    get_data_registry()
+    / "sessions/resource_content/chart_snapshots/74ec7090a/782bd16ee32c.png"
 )
 
 
@@ -48,8 +52,36 @@ def test_chart_row_hides_resource_id_and_shows_path_marker():
     text = project_agent_resource_map([_stored()])
 
     assert "- chart | matplotlib_demo.png | " in text
-    assert "[[chart:backend/backend_data_registry/sessions/resource_content/chart_snapshots/74ec7090a/782bd16ee32c.png]]" in text
+    # 标记给的是项目相对路径（PROJECT_ROOT 为基准），不是绝对路径。
+    assert "[[chart:backend/backend_data_registry/sessions/resource_content/" \
+           "chart_snapshots/74ec7090a/782bd16ee32c.png]]" in text
     assert "a" * 32 not in text
+
+
+def test_chart_group_sibling_member_does_not_leak_resource_id():
+    """图表组的非内联兄弟成员（chart-spec / chart-image）不得输出裸 resource_id。
+
+    32 位哈希进入上下文后，模型会拿它与快照目录哈希拼接成"看起来像 ID"的
+    字符串（2026-12-04 两次事故即此形态）。
+    """
+    spec = _stored(
+        resource_id="c" * 32,
+        resource_key="chart-spec",
+        relation="primary",
+        kind="visual",
+        label="广东省PM2.5小时浓度分布",
+        locator={"path": str(get_data_registry() / "charts/spec-abc.json")},
+        format="json",
+        media_type="application/json",
+        renderer="chart",
+        metadata={},
+    )
+    text = project_agent_resource_map([spec])
+
+    chart_line = next(line for line in text.splitlines() if line.startswith("- chart |"))
+    assert "c" * 32 not in chart_line
+    assert "广东省PM2.5小时浓度分布" in chart_line
+    assert CHART_RESOURCE_KEYS >= {spec.resource_key}
 
 
 def test_non_chart_row_keeps_resource_id():

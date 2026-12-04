@@ -310,6 +310,9 @@ class PluginEntryDeclaration(StrictModel):
     plugins: list[str] = Field(min_length=1)
     default_enabled: list[str] = Field(default_factory=list)
     prompt: str = Field(default="", max_length=1000)
+    # 为 true 时该入口的首轮对话自动预取知识证据包（RAG 召回 + 网页检索注入系统
+    # 上下文），复用知识问答模式的固定预取机制；仅 assistant 宿主消费。
+    first_turn_evidence: bool = False
 
     _valid_id = field_validator("id")(validate_identifier)
     _valid_plugins = field_validator("plugins")(unique_identifiers)

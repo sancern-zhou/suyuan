@@ -244,6 +244,42 @@ test('new task defaults to the project default agent on the platform and preserv
   assert.match(source, /store\.restart\(\)/)
 })
 
+test('sidebar offers new task as the assistant quick entry ahead of the agent platform', async () => {
+  const sidebar = await readSource('../AssistantSidebar.vue')
+  const analysisView = await readSource('../../views/ReactAnalysisView.vue')
+  const sessionManagement = await readSource('../../composables/reactAnalysis/useSessionManagement.js')
+  const conversationActions = await readSource('../../composables/reactAnalysis/useConversationActions.js')
+  const manifest = await readSource('../../../scripts/projectManifest.mjs')
+
+  // 仅项目在 sidebar_agent_modes 声明 assistant 时出现，未声明的项目侧栏零变化。
+  assert.match(manifest, /SIDEBAR_AGENT_MODE_IDS = new Set\(\[[^\]]*'assistant'[^\]]*\]\)/)
+  assert.match(sidebar, /assistant: \{ action: 'new-task', title: '新建任务', icon: 'new-task' \}/)
+  assert.match(sidebar, /const newTaskEntry = sidebarAgentEntries\.find\(mode => mode\.id === 'assistant'\) \|\| null/)
+  assert.match(sidebar, /sidebarAgentEntries\.filter\(mode => mode\.id !== 'assistant'\)/)
+  assert.match(sidebar, /'new-task': `/)
+
+  // 固定排在平台入口之前。
+  const newTaskIndex = sidebar.indexOf('v-if="newTaskEntry"')
+  const platformIndex = sidebar.indexOf("isActive('agent-platform')")
+  assert.ok(newTaskIndex >= 0)
+  assert.ok(platformIndex > newTaskIndex)
+
+  // 点击直达助手模式的新对话：切助手模式、重置会话、回到综合入口。
+  assert.match(analysisView, /case 'new-task':[\s\S]*store\.switchMode\('assistant'\)[\s\S]*store\.restart\(\)[\s\S]*resetAssistantEntryToGeneral\(\)/)
+  // 从历史会话页发起时回到新对话页路由，并作废进行中的会话恢复。
+  assert.match(analysisView, /router\.push\(\{ name: 'analysis' \}\)/)
+  assert.match(analysisView, /cancelPendingRestore\(\)/)
+  assert.match(conversationActions, /const cancelPendingRestore = \(\) => \{ restoreRequestToken \+= 1 \}/)
+  assert.match(sessionManagement, /cancelPendingRestore/)
+  // 聊天区显示助手对话时高亮「新建任务」。
+  assert.match(analysisView, /return 'new-task'/)
+  assert.match(analysisView, /:active-module="sidebarActiveModule"/)
+  // 视图必须绑定 router（历史会话页发起新建任务要回到新对话页路由）。
+  assert.match(analysisView, /const route = useRoute\(\)\s*\nconst router = useRouter\(\)/)
+  // 从其他模式切进助手不会重挂载消息区，需补拉一次入口清单以渲染首屏胶囊。
+  assert.match(analysisView, /if \(!assistantEntryStore\.entries\.length\) void loadAssistantEntries\(\)/)
+})
+
 test('conversation workspace no longer exposes inline agent mode switching', async () => {
   const inputBox = await readSource('../InputBox.vue')
   const chatArea = await readSource('../reactAnalysis/ChatArea.vue')

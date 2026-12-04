@@ -15,6 +15,9 @@
       :agent-platform-error="agentPlatformError"
       :messages="currentModeMessages"
       :pending-steering-inputs="currentModePendingSteeringInputs"
+      :pending-queue="currentModePendingQueue"
+      :queue-paused="currentModeQueuePaused"
+      :queue-pause-reason="currentModeQueuePauseReason"
       :pending-interaction="store.pendingInteraction"
       :background-delegation="store.backgroundDelegation"
       :interaction-resolving="interactionResolving"
@@ -32,7 +35,7 @@
       :human-feedback="store.pendingHumanFeedback"
       :human-feedback-submitting="store.isHumanFeedbackSubmitting"
       :human-feedback-error="store.humanFeedbackSubmitError"
-      :active-module="workspace === 'platform' ? 'agent-platform' : (workspace === 'forecast' ? 'air-quality-forecast' : (workspace === 'task-center' ? 'task-scheduler-center' : (workspace === 'bigscreen' ? 'big-screen' : (managementPanel === 'task-workspace' && taskWorkspaceTask ? `task-workspace:${taskWorkspaceTask.task_id}` : activeAssistant))))"
+      :active-module="sidebarActiveModule"
       :task-workspace-entries="taskWorkspaceEntries"
       :task-workspace-task="taskWorkspaceTask"
       :smart-event-command="smartEventCommand"
@@ -70,6 +73,11 @@
       @update:layout-ref="layoutRef = $event"
       @send="handlePageSend"
       @pause="handlePause"
+      @queue-move="handleQueueMove"
+      @queue-remove="handleQueueRemove"
+      @queue-send-now="handleQueueSendNow"
+      @queue-edit="handleQueueEdit"
+      @queue-resume="handleQueueResume"
       @update:use-reranker="handleRerankerChange"
       @select-message="selectMessage"
       @load-more="handleLoadMore"
@@ -163,6 +171,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useReactStore } from '@/stores/reactStore'
 import AssistantConversationSync from '@/components/reactAnalysis/AssistantConversationSync.vue'
 import { useAssistantFloatingStore } from '@/stores/assistantFloating.js'
+import { useSessionResourceStore } from '@/stores/sessionResourceStore.js'
 import { buildAssistantPageContext } from '@/services/assistantPageContext.js'
 import { useKnowledgeBaseStore } from '@/stores/knowledgeBaseStore'
 import { useScheduledTasksStore } from '@/stores/scheduledTasks'
@@ -176,7 +185,7 @@ import { PANEL_SIZES } from '@/utils/constants'
 import { confirmResourcePreviewLeave } from '@/services/resourcePreviewLeaveGuard.js'
 import { AGENT_MODE_IDS } from '@/config/agentModes.js'
 import { projectConfig, resolveProjectDefaultAgentMode } from '@/config/projectConfig.js'
-import { assistantEntryStore, resetAssistantEntryToGeneral } from '@/stores/assistantEntryStore.js'
+import { assistantEntryStore, loadAssistantEntries, resetAssistantEntryToGeneral } from '@/stores/assistantEntryStore.js'
 import {
   getRunningAgentSessionId,
   isAgentModeRunning,
@@ -208,6 +217,7 @@ const route = useRoute()
 const router = useRouter()
 const store = useReactStore()
 const floating = useAssistantFloatingStore()
+const resourceStore = useSessionResourceStore()
 const defaultAgentMode = resolveProjectDefaultAgentMode(projectConfig, AGENT_MODE_IDS)
 // 问数入口按项目启用情况选择模式：江苏使用 jiangsu_query，其他项目使用共享 query 模式。
 const queryAgentMode = projectConfig.agentModeIds.includes('jiangsu_query') ? 'jiangsu_query' : 'query'
@@ -266,6 +276,7 @@ const {
   handleLoadSession,
   refreshSessionHistory,
   applyAssistantConversations,
+  cancelPendingRestore,
   handleSessionCleanup,
   deleteSessions,
   handleToggleSessionCase,
@@ -346,6 +357,19 @@ const workspace = ref(
 const selectingAgentMode = ref('')
 const agentPlatformError = ref('')
 
+// 左侧栏高亮项：整页工作区优先；聊天区里的助手对话对应「新建任务」入口。
+const sidebarActiveModule = computed(() => {
+  if (workspace.value === 'platform') return 'agent-platform'
+  if (workspace.value === 'forecast') return 'air-quality-forecast'
+  if (workspace.value === 'bigscreen') return 'big-screen'
+  if (workspace.value === 'task-center') return 'task-scheduler-center'
+  if (managementPanel.value === 'task-workspace' && taskWorkspaceTask.value) {
+    return `task-workspace:${taskWorkspaceTask.value.task_id}`
+  }
+  if (workspace.value === 'chat' && !managementPanel.value && store.currentMode === 'assistant') return 'new-task'
+  return activeAssistant.value
+})
+
 // 新对话页落地（assistant_landing 项目）：强制回到默认（助手）模式并重置回综合入口，
 // 保证"每次进来都从助手·综合开始"。恢复既有会话（/session/:id）不触发。
 const applyAssistantLanding = () => {
@@ -411,6 +435,9 @@ const currentModeSessionId = computed(() => store.currentState.sessionId)
 const currentModeIsAnalyzing = computed(() => store.currentState.isAnalyzing)
 const currentModeCurrentMessage = computed(() => store.currentState.currentMessage)
 const currentModePendingSteeringInputs = computed(() => store.currentState.pendingSteeringInputs || [])
+const currentModePendingQueue = computed(() => store.currentState.pendingUserInputs || [])
+const currentModeQueuePaused = computed(() => store.currentState.queuePaused === true)
+const currentModeQueuePauseReason = computed(() => store.currentState.queuePauseReason || '')
 const runningAgentModes = computed(() => (
   AGENT_MODE_IDS.filter(mode => isAgentModeRunning(mode, store))
 ))
@@ -565,6 +592,31 @@ const handleRerankerChange = (value) => {
 }
 
 const handlePageSend = payload => handleSend({ ...payload, pageContext: buildAssistantPageContext(route) })
+
+// 待发送队列操作（面板拖拽排序 / 删除 / 立即发送 / 编辑 / 继续）。
+const handleQueueMove = ({ clientMessageId, beforeClientMessageId }) => {
+  store.moveQueuedInput(clientMessageId, beforeClientMessageId)
+}
+const handleQueueRemove = (clientMessageId) => {
+  store.removeQueuedInput(clientMessageId)
+}
+const handleQueueSendNow = async (clientMessageId) => {
+  try {
+    await store.sendQueuedInputNow(clientMessageId)
+  } catch (error) {
+    console.error('[pending-queue] 立即发送失败:', error)
+  }
+}
+const handleQueueEdit = ({ clientMessageId, text }) => {
+  store.editQueuedInput(clientMessageId, text)
+}
+const handleQueueResume = async () => {
+  try {
+    await store.resumeQueue()
+  } catch (error) {
+    console.error('[pending-queue] 继续队列失败:', error)
+  }
+}
 
 const handleAgentSelect = async (mode) => {
   if (selectingAgentMode.value) return false
@@ -1000,6 +1052,30 @@ const handleSidebarAction = async (actionId) => {
       hideManagementPanel()
       resetPanelState()
       agentPlatformError.value = ''
+      break
+    case 'new-task':
+      if (!await confirmResourcePreviewLeave()) return
+      // 作废进行中的会话恢复，避免迟到的历史会话覆盖刚建的新任务
+      cancelPendingRestore()
+      // 从历史会话页发起时回到新对话页路由，避免地址栏仍指向旧会话
+      if (route.name === 'session') {
+        await router.push({ name: 'analysis' })
+        // 等路由监听器复位工作区后再落地聊天页（未声明 assistant_landing 的项目会先回平台门户）
+        await nextTick()
+        workspace.value = 'chat'
+      }
+      if (store.currentMode !== 'assistant') store.switchMode('assistant')
+      store.restart()
+      // 新任务从综合入口开始，与登录落地同规则
+      if (assistantEntryStore.currentEntry !== 'general') resetAssistantEntryToGeneral()
+      // 首屏居中入口胶囊按入口清单渲染：从别的模式切进助手不会重挂载消息区，
+      // 这里补一次拉取（store 内已有缓存与并发去重，已加载过不会重复请求）。
+      if (!assistantEntryStore.entries.length) void loadAssistantEntries()
+      mainLayoutRef.value?.clearComposerDraft?.()
+      hideManagementPanel()
+      resetPanelState()
+      // 新任务尚未建会话，右侧资源面板不得继续挂着旧会话的文件
+      resourceStore.activateSession(null)
       break
   }
   console.log('[ReactAnalysisView] managementPanel value after action:', managementPanel.value)

@@ -42,6 +42,9 @@ SHARED_PLUGIN_IDS = frozenset(
         "charts",
         "report_package",
         "report_publish",
+        "word_document",
+        "spreadsheet",
+        "presentation",
         "gis_spatial",
     }
 )
