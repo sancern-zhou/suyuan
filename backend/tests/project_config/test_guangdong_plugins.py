@@ -15,7 +15,9 @@ DEFAULT_PACKS = (
     "guangdong_ops_metrics",
     "knowledge_base",
     "charts",
-    "office_reader",
+    "word_document",
+    "spreadsheet",
+    "presentation",
     "compute",
     "report_package",
 )
@@ -71,7 +73,11 @@ def test_default_initial_schema_budget_keeps_headroom():
     assert dict(resolution.blocked_dependencies) == {}
     assert total <= HOST_TOOL_SCHEMA_TOTAL_CAP
     # 余量不足会让基础工具描述的日常调整静默挤掉靠后的能力包。
-    assert HOST_TOOL_SCHEMA_TOTAL_CAP - total >= 2000, total
+    # 2026-12-04 余量演进（原守护线 2000）：办公创作验收工具归 Word/演示插件
+    # （validate_office 全量 525 + validate_pptx 存根 249）→ 1621；电子表格插件
+    # read_xlsx 全量 338 → 1283。守护线降为 1100；再次下滑应优先瘦基础/插件
+    # schema（如 execute_python 3538 字符描述），不得继续加包。
+    assert HOST_TOOL_SCHEMA_TOTAL_CAP - total >= 1100, total
 
 
 def test_sensitive_tools_stay_out_of_the_default_surface():
@@ -159,14 +165,34 @@ def test_project_deferred_tools_are_worth_stubbing():
             assert schema_chars(make_stub_schema(schema)) <= 3000, f"{plugin.id}.{name} 存根过大"
 
 
+def test_office_authoring_validation_tools_reach_every_entry():
+    """docx/xlsx_authoring 要 validate_office、pptx_authoring 要 validate_pptx：
+    两个工具不在助手基础白名单与共享清单，按文档类型归 Word 文档/演示文档插件
+    （deferred 档），电子表格插件带 read_xlsx 阅读工具；带办公插件的入口（综合/
+    监测分析/运维管理）默认集都补齐创作技能的 required_tools（技能兼容判定把
+    deferred 计为已有）。知识问答入口不带办公插件，见入口集合测试的单独断言。"""
+    catalog = load_plugin_catalog("guangdong")
+    by_id = {plugin.id: plugin for plugin in catalog.plugins}
+    assert "validate_office" in by_id["word_document"].deferred
+    assert "validate_pptx" in by_id["presentation"].deferred
+    assert "read_xlsx" in by_id["spreadsheet"].resident
+    from app.agent.prompts.tool_registry import get_tools_by_mode
+
+    host_base = set(get_tools_by_mode("assistant"))
+    for entry_id in (None, "monitoring", "operations"):
+        resolution = _entry_resolution(entry_id)
+        tools = host_base | set(resolution.enabled.resident_tools) | set(resolution.enabled.deferred_tools)
+        assert {"read_file", "execute_python", "validate_office", "validate_pptx"} <= tools, entry_id
+
+
 def test_entries_are_declared_and_scope_the_default_surface():
     catalog = load_plugin_catalog("guangdong")
-    assert {entry.id for entry in catalog.entries} == {"monitoring", "operations"}
+    assert {entry.id for entry in catalog.entries} == {"monitoring", "operations", "knowledge"}
 
     monitoring = catalog.for_entry("monitoring")
     assert {plugin.id for plugin in monitoring.plugins} == {
         "guangdong_monitoring_stations", "air_monitoring", "meteorology", "knowledge_base", "charts",
-        "office_reader",
+        "word_document", "spreadsheet", "presentation", "compute",
     }
     assert all(plugin.base_enabled for plugin in monitoring.plugins)
     reason = monitoring.unavailable_reason("guangdong_ops_metrics")
@@ -180,27 +206,48 @@ def test_entries_are_declared_and_scope_the_default_surface():
     # 受控包在运维入口内可用，但不默认装载。
     assert operations.get("report_publish").base_enabled is False
 
+    # 知识问答入口：最小插件集合，知识检索工具以 knowledge_base 插件为载体；
+    # 监测/运维数据插件不属于本入口。
+    knowledge = catalog.for_entry("knowledge")
+    assert {plugin.id for plugin in knowledge.plugins} == {"knowledge_base", "charts"}
+    assert all(plugin.base_enabled for plugin in knowledge.plugins)
+    assert "knowledge_qa_workflow" in {
+        tool for plugin in knowledge.plugins for tool in plugin.resident
+    }
+    reason = knowledge.unavailable_reason("air_monitoring")
+    assert reason is not None and "其他入口" in reason.detail
+    assert "query_guangdong_ops_metrics" in {
+        tool for plugin in operations.plugins for tool in plugin.resident
+    }
+    assert operations.get("air_monitoring") is None
+    # 受控包在运维入口内可用，但不默认装载。
+    assert operations.get("report_publish").base_enabled is False
+
 
 def test_entry_budgets_match_the_measured_headroom():
     """deferred 默认档改造后（2026-12-04），入口只承担场景收敛语义：
-    三个入口默认集与全开集都须远离 65K 预算，不再有"全开丢插件"的裁剪行为。"""
+    各入口默认集与全开集都须远离 65K 预算，不再有"全开丢插件"的裁剪行为。"""
     base, _ = host_initial_schema_budget("assistant")
     combined = _resolve()
     monitoring = _entry_resolution("monitoring")
     operations = _entry_resolution("operations")
-    for resolution in (combined, monitoring, operations):
+    knowledge = _entry_resolution("knowledge")
+    for resolution in (combined, monitoring, operations, knowledge):
         assert resolution.over_budget == ()
         assert base + resolution.plugins_schema_chars <= HOST_TOOL_SCHEMA_TOTAL_CAP
     # 入口裁掉的包仍然体现在更小的初始 schema 上。
     assert monitoring.plugins_schema_chars < combined.plugins_schema_chars
     assert operations.plugins_schema_chars < combined.plugins_schema_chars
+    assert knowledge.plugins_schema_chars < combined.plugins_schema_chars
 
     # 全开也不触发预算裁剪（deferred 默认档后常驻面大幅缩小）。
     for entry_id, allowed in (
         ("monitoring", ["guangdong_monitoring_stations", "air_monitoring", "meteorology",
-                        "knowledge_base", "charts", "office_reader"]),
+                        "knowledge_base", "charts", "word_document", "spreadsheet",
+                        "presentation", "compute"]),
         ("operations", ["guangdong_monitoring_stations", "guangdong_ops_metrics", "knowledge_base",
-                        "charts", "office_reader", "compute", "report_package", "report_publish"]),
+                        "charts", "word_document", "spreadsheet", "presentation", "compute",
+                        "report_package", "report_publish"]),
     ):
         full = _entry_resolution(entry_id, dict.fromkeys(allowed, True))
         assert full.over_budget == (), entry_id
@@ -231,6 +278,23 @@ def test_general_and_unknown_entries_keep_the_combined_defaults():
     assert _entry_resolution(None).enabled.resident_tools == combined.resident_tools
     # 未知入口不静默改变默认集：回退综合（API 层会对未知入口返回 400）。
     assert _entry_resolution("not_declared").enabled.resident_tools == combined.resident_tools
+
+
+def test_knowledge_entry_declares_first_turn_evidence():
+    """知识问答入口声明首轮固定预取（RAG 召回 + 网页检索证据包注入系统上下文），
+    复用 knowledge 模式的固定预取机制；其余入口与综合入口不声明。"""
+    from app.agent.plugins.loader import assistant_entry_view
+
+    knowledge = assistant_entry_view("guangdong", "knowledge")
+    assert knowledge is not None
+    assert knowledge.name == "知识问答"
+    assert knowledge.first_turn_evidence is True
+    for entry_id in ("monitoring", "operations"):
+        assert assistant_entry_view("guangdong", entry_id).first_turn_evidence is False
+    # 综合入口与未声明入口没有声明视图。
+    assert assistant_entry_view("guangdong", "general") is None
+    assert assistant_entry_view("guangdong", None) is None
+    assert assistant_entry_view("guangdong", "not_declared") is None
 
 
 def test_entry_prompt_is_an_optional_web_assistant_section():

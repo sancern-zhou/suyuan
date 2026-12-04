@@ -15,7 +15,10 @@ frontend:
   assistant_landing: true
   # 2026-10-28 按业务要求左侧功能入口不再展示“智能问数”；问数能力仍保留在
   # 智能体平台场景与 query/gd_query 模式中，本项只控制侧栏快捷入口。
-  sidebar_agent_modes: []
+  # 2026-12-04 左侧功能入口新增「新建任务」：assistant 快捷入口点击直达助手模式的
+  # 新对话（综合入口），固定排在「智能体平台」之前；其余模式快捷入口仍不展示。
+  sidebar_agent_modes:
+  - assistant
   agent_modes:
   - assistant
   - office
@@ -337,11 +340,13 @@ backend:
   # Web 助手能力插件（2026-12-03 一次定义并启用常用能力）。
   # enabled = 本项目开放的候选集；default_enabled = 普通用户缺省装载的能力，
   # 用户仍可在插件设置里关闭，下一轮对话生效。requires 不自动启用依赖。
-  # 默认九包（2026-12-04 放开 compute 与 report_package）：站点名录、空气质量
-  # 监测、气象与预报、运维指标、知识库、业务图表、办公阅读、计算、报告包。
+  # 默认十一包（2026-12-04 放开 compute 与 report_package，办公阅读拆分为
+  # Word 文档/电子表格/演示文档三插件）：站点名录、空气质量监测、气象与预报、
+  # 运维指标、知识库、业务图表、Word 文档、电子表格、演示文档、计算、报告包。
   # - compute：execute_python 通用脚本执行。Windows 部署为普通子进程，无独立
   #   低权限沙箱，沿原工作台配置；deferred 默认档改造后插件工具不再默认常驻
-  #   全 schema，放开默认启用不显著增加上下文成本。
+  #   全 schema，放开默认启用不显著增加上下文成本。validate_office/validate_pptx
+  #   归 Word 文档/演示文档插件（deferred），不再由 compute 承载。
   # - report_publish（默认不装载）：对外发布，每次仍需用户确认；正式报告默认
   #   交回平台「报告」模式及复核入口，这一包留给受控账号验证发布确认链路。
   #   report_publish 依赖 report_package。
@@ -360,10 +365,14 @@ backend:
   assistant_sub_agent_modes: [ops, station_fault_diagnosis]
   plugins:
     host_modes: [assistant]
-    enabled: [guangdong_monitoring_stations, air_monitoring, meteorology, guangdong_ops_metrics, knowledge_base, charts, office_reader, compute, report_package, report_publish]
+    # 2026-12-04 办公文档阅读拆分为 Word 文档/电子表格/演示文档三插件（对标
+    # ZCode documents/spreadsheets/presentations）：每个插件=阅读工具（resident）
+    # + 创作技能 + 验收工具（deferred）。电子表格配新 read_xlsx 工具（项目级注册）；
+    # validate_office 归 Word（兼管 xlsx 回读校验）、validate_pptx 归演示。
+    enabled: [guangdong_monitoring_stations, air_monitoring, meteorology, guangdong_ops_metrics, knowledge_base, charts, word_document, spreadsheet, presentation, compute, report_package, report_publish]
     # 2026-12-04 放开 compute 与 report_package 进默认集合（deferred 默认档改造
     # 后预算充裕）；report_publish 仍默认关（对外发布逐次确认）。
-    default_enabled: [guangdong_monitoring_stations, air_monitoring, meteorology, guangdong_ops_metrics, knowledge_base, charts, office_reader, compute, report_package]
+    default_enabled: [guangdong_monitoring_stations, air_monitoring, meteorology, guangdong_ops_metrics, knowledge_base, charts, word_document, spreadsheet, presentation, compute, report_package]
     # 入口预设（2026-12-03）：同一助手运行时，只换默认能力集合与一小段场景说明。
     # 缺省/未带 entry_id = 综合入口（上面的 enabled/default_enabled），行为不变。
     # 2026-12-04 deferred 默认档改造后，三个入口全开均远低于 65K 预算（实测约
@@ -372,8 +381,9 @@ backend:
       - id: monitoring
         name: 监测分析
         description: 空气质量、气象与站点问答，监测数据取数与图表
-        plugins: [guangdong_monitoring_stations, air_monitoring, meteorology, knowledge_base, charts, office_reader]
-        default_enabled: [guangdong_monitoring_stations, air_monitoring, meteorology, knowledge_base, charts, office_reader]
+        # 2026-12-04 办公三插件进入本入口：办公阅读配对创作能力，Word/Excel/PPT 技能可选。
+        plugins: [guangdong_monitoring_stations, air_monitoring, meteorology, knowledge_base, charts, word_document, spreadsheet, presentation, compute]
+        default_enabled: [guangdong_monitoring_stations, air_monitoring, meteorology, knowledge_base, charts, word_document, spreadsheet, presentation, compute]
         prompt: >-
           本入口面向监测分析：空气质量报表与同比、监测取数、气象实况与预报、站点名录、规程知识与图表交付。
           运维工单、告警、巡检与绩效指标不属于本入口默认能力；用户需要时提示切换到「运维管理」入口，
@@ -381,8 +391,8 @@ backend:
       - id: operations
         name: 运维管理
         description: 运维指标、工单审核、故障诊断与跨域风险核验
-        plugins: [guangdong_monitoring_stations, guangdong_ops_metrics, knowledge_base, charts, office_reader, compute, report_package, report_publish]
-        default_enabled: [guangdong_monitoring_stations, guangdong_ops_metrics, knowledge_base, charts, office_reader, compute, report_package]
+        plugins: [guangdong_monitoring_stations, guangdong_ops_metrics, knowledge_base, charts, word_document, spreadsheet, presentation, compute, report_package, report_publish]
+        default_enabled: [guangdong_monitoring_stations, guangdong_ops_metrics, knowledge_base, charts, word_document, spreadsheet, presentation, compute, report_package]
         prompt: >-
           本入口面向运维管理：工单、告警、巡检、设备与绩效的聚合指标，规程知识与图表交付；
           例行或故障工单审核委派 ops，站点故障诊断委派 station_fault_diagnosis。
@@ -394,6 +404,21 @@ backend:
           空气质量与气象监测取数不属于本入口默认能力，
           用户需要时提示切换到「监测分析」入口。对外发布（report_publish）默认关闭，
           用户显式开启后每次发布仍需确认。
+      # 2026-12-04 新增知识问答入口：first_turn_evidence 复用知识问答模式的首轮
+      # 固定预取机制（RAG 召回 + 网页检索证据包注入系统上下文），该机制插件无法
+      # 替代；插件集合最小化（知识库 + 图表），监测/运维取数类需求提示切换入口。
+      - id: knowledge
+        name: 知识问答
+        description: 规程标准与业务知识问答，首轮自动检索证据包
+        first_turn_evidence: true
+        plugins: [knowledge_base, charts]
+        default_enabled: [knowledge_base, charts]
+        prompt: >-
+          本入口面向知识问答：制度、标准、规程与业务资料的答疑与解读。首轮问题已自动检索
+          授权知识库与公开网页，证据包在系统上下文 knowledge_evidence 层；回答必须基于证据
+          并标注来源出处，证据不足或用户追问时继续补检索并更新出处，不得编造数据或结论。
+          成稿风格参考技能 knowledge-evidence-answering。监测取数、工单运维等数据类需求
+          不属于本入口，请提示切换到「监测分析」或「运维管理」入口。
   # 广东项目自有技能库：优先加载本目录，再叠加共享 backend/docs/skills。
   # 江苏分支技能已引入本地，后续按广东工具与口径改写。
   skills_dir: projects/guangdong/skills
@@ -907,6 +932,8 @@ backend:
   tools:
   - execute_guangdong_mart_sql
   - guangdong_query_metrics
+  # 电子表格阅读（openpyxl 只读预览，spreadsheet 插件；Word/PPT 阅读 read_docx/read_pptx 为共享注册）
+  - read_xlsx
   # Web 助手受限聚合入口（人员/金额/明细不在允许名单内）
   - query_guangdong_ops_metrics
   # 三套站点体系各一工具，共用 station_directory 底座：

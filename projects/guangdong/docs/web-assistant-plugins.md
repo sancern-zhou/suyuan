@@ -11,7 +11,7 @@
 
 ## 2. 能力清单
 
-默认启用九包（`backend.plugins.default_enabled`，2026-12-04 放开 `compute` 与 `report_package`），普通登录用户开箱即用；`report_publish` 需用户在「插件设置」显式开启。
+默认启用十一包（`backend.plugins.default_enabled`，2026-12-04 放开 `compute` 与 `report_package`，并把 `office_reader` 拆分为 Word 文档/电子表格/演示文档三插件，对标 ZCode documents/spreadsheets/presentations），普通登录用户开箱即用；`report_publish` 需用户在「插件设置」显式开启。
 
 | 插件 ID | 作用与副作用 | 工具（常驻锚点 / 按需存根） | 默认 | 方法技能 |
 | --- | --- | --- | --- | --- |
@@ -21,8 +21,10 @@
 | `guangdong_ops_metrics`（项目） | 工单、告警、巡检、设备、绩效的**聚合**指标，口径唯一，带数据时点与质量状态；写 `guangdong_sync.query_audit` 审计 | 常驻锚点：`query_guangdong_ops_metrics` | 开 | `guangdong-ops-metrics-answers`、`operations-risk-prevention-report` |
 | `knowledge_base`（共享） | 检索当前账号可读知识库、读原文并登记会话资源；图谱只读检索 | 常驻锚点：`knowledge_qa_workflow`；按需：`knowledge_document_reader`、`knowledge_graph_query` | 开 | `knowledge-evidence-answering` |
 | `charts`（共享） | 结构化数据生成趋势/对比/堆积/占比图与专用业务图型，**写会话资源**，不外发 | 常驻锚点：`create_data_chart`；按需：`create_business_chart` | 开 | `data-chart-delivery` |
-| `office_reader`（项目） | 读取 Word/PPT 并回答、摘录与整理，轻量阅读不委派 | 常驻锚点：`read_docx`、`read_pptx` | 开 | `office-document-reading` |
-| `compute`（共享） | 通用 Python 与文件操作、自定义 ECharts。Windows 部署为普通子进程，无独立低权限沙箱 | 常驻锚点：`execute_python`、`write_file`、`search_files`；按需：`execute_echarts_python`、`grep`、`list_directory` | 开（2026-12-04） | — |
+| `word_document`（项目，2026-12-04 由 office_reader 拆出） | 读取 Word 文档并回答、摘录与整理；docx_authoring 创作（python-docx，非公文）+ validate_office 渲染级验收 | 常驻锚点：`read_docx`；按需：`validate_office` | 开 | `docx_authoring`、`office-document-reading` |
+| `spreadsheet`（项目，2026-12-04 由 office_reader 拆出） | 读取 Excel 工作簿（sheet 清单、表头与数据预览，新增 `read_xlsx`）；批量加工与创作走 xlsx_authoring 技能 | 常驻锚点：`read_xlsx` | 开 | `xlsx_authoring` |
+| `presentation`（项目，2026-12-04 由 office_reader 拆出） | 读取 PPT 文档并回答、摘录与整理；pptx_authoring 创作（python-pptx）+ validate_pptx 渲染级验收 | 常驻锚点：`read_pptx`；按需：`validate_pptx` | 开 | `pptx_authoring`、`office-document-reading` |
+| `compute`（共享） | 通用 Python 与文件操作、自定义 ECharts。Windows 部署为普通子进程，无独立低权限沙箱。validate_office/validate_pptx 已移入 Word/演示插件，不再由 compute 承载 | 常驻锚点：`execute_python`、`write_file`、`search_files`；按需：`execute_echarts_python`、`grep`、`list_directory` | 开（2026-12-04） | — |
 | `report_package`（共享） | 报告包文件生成，写会话沙箱 | 常驻锚点：`create_report_package`，依赖 `compute`、`charts` | 开（2026-12-04） | `analysis_report_workflow` |
 | `report_publish`（共享） | 对外发布到智能报告中心，**每次调用需用户确认** | 常驻锚点：`publish_report`，依赖 `report_package` | **关**（受控） | — |
 | `gis_spatial`（共享） | 地图交互依赖问数工作区的渲染与回执链 | — | **不开放** | — |
@@ -31,8 +33,8 @@
 
 - **5 分钟级精细取数**不进助手插件，由 `query_monitoring_station` 固定问数工作者承接；**超站组分批量取数**由 `query_component` 承接；**轨迹与输送研判**由专家工作者承接。
 - **工单审核**委派 `ops`（规则筛查 + 人工复核链路不变）；**站点故障诊断**委派 `station_fault_diagnosis`；**运维操作风险分析**由助手直接编排：用 `gd_ops_data_*` 叶节点与 `gd_ops_risk_analysis` 组 DAG（并发 3、节点 12、重试 3、补图 2、总时长 1800 秒）并自行整合，不整体委派 `operations_analysis`（2026-12-03 调整：它是纯编排父模式，助手拥有同一套 DAG 权限，整体委派等于两层编排、两次整合）。编排前读技能 `operations-risk-prevention-report`；正式的风险防范报告交回平台「运维操作风险分析」模式，报告包插件默认装载后对话内也可按技能的报告交付流程生成。
-- **方法技能目录**：综合入口 9 条（2026-12-04 报告包默认装载后 +1）、监测入口 6 条、运维入口 7 条（开启发布后仍 7 条），整份约 0.6–0.8K 字符，独立于 65K 工具 schema 预算。运维风险分析技能随 `guangdong_ops_metrics` 进入，报告成稿方法随 `report_package` 进入（两者都是启用插件的技能，不做全局常驻）。
-- **PPT、画板**沿工作空间升级；**办公材料**：轻量阅读与摘录直做（`office_reader`），格式化制作与批量加工走 DAG 的 `office` 节点；**正式报告**交回平台「报告」模式与复核入口。
+- **方法技能目录**：综合入口 12 条（2026-12-04 办公三插件各带创作技能 +3）、监测入口 9 条、运维入口 10 条（开启发布后仍 10 条），整份约 0.9–1.1K 字符，独立于 65K 工具 schema 预算。运维风险分析技能随 `guangdong_ops_metrics` 进入，报告成稿方法随 `report_package` 进入，创作方法随 Word/电子表格/演示插件进入（都是启用插件的技能，不做全局常驻）。
+- **PPT、画板**沿工作空间升级；**办公材料**：轻量阅读与摘录直做（Word 文档/演示插件），非公文创作与验收直做（对应创作技能），格式化制作与批量加工走 DAG 的 `office` 节点；**正式报告**交回平台「报告」模式与复核入口。
 
 ## 3. 路由决策（助手如何判断执行方式）
 
@@ -50,13 +52,17 @@
 
 | 入口 | 可用插件 | 默认装载 | 初始 schema 实测（2026-12-04 deferred 默认档后） |
 | --- | --- | --- | --- |
-| 综合（默认，`general`） | 项目开放的全部 10 个 | 九包 | 62,444（余量 2,556）；全开 10 包 63,057，均不触发预算丢弃 |
-| 监测分析（`monitoring`） | 站点、空气、气象、知识、图表、办公阅读 | 同上六包 | 52,150（余量 12,850） |
-| 运维管理（`operations`） | 站点、运维指标、知识、图表、办公阅读、计算、报告包、发布 | 除发布外七包 | 45,854（余量 19,146）；全开 8 包 46,467 |
+| 综合（默认，`general`） | 项目开放的全部 12 个 | 十一包 | 63,717（余量 1,283）；全开 12 包 64,330，均不触发预算丢弃 |
+| 监测分析（`monitoring`） | 站点、空气、气象、知识、图表、Word 文档、电子表格、演示文档、计算 | 同上九包 | 59,759（余量 5,241） |
+| 运维管理（`operations`） | 站点、运维指标、知识、图表、Word 文档、电子表格、演示文档、计算、报告包、发布 | 除发布外九包 | 47,127（余量 17,873） |
+| 知识问答（`knowledge`，2026-12-04 新增） | 知识库、图表 | 两包 | 31,940（余量 33,060） |
 
-- deferred 默认档改造后，三个入口的默认集与全开集都远离 65K 预算，**入口只承担场景收敛语义，不再承担预算裁剪**；此前"综合入口全开超预算、需关气象包腾位"的限制已消失。
+- 2026-12-04 办公创作闭环：`validate_office` 归 Word 文档插件、`validate_pptx` 归演示文档插件（均 deferred 档），电子表格插件新增 `read_xlsx` 阅读工具（项目级注册）；三个创作技能的 `required_tools` 在三个入口默认集全部补齐。综合入口余量 1,283，预算守护线降为 1,100（`test_guangdong_plugins.py::test_default_initial_schema_budget_keeps_headroom`，演进：原 2000 → 验收工具 1621 → read_xlsx 1283），再下滑应优先瘦基础/插件 schema（如 `execute_python` 描述）。
+
+- deferred 默认档改造后，各入口的默认集与全开集都远离 65K 预算，**入口只承担场景收敛语义，不再承担预算裁剪**；此前"综合入口全开超预算、需关气象包腾位"的限制已消失。
+- 2026-12-04 新增**知识问答**入口：声明 `first_turn_evidence` 后，首轮问题自动检索授权知识库与公开网页，把证据包注入系统上下文 `knowledge_evidence` 层——复用知识问答模式（`knowledge` 模式）的固定预取机制（`agent_runtime` 门控 + 入口声明开关），插件无法替代该机制。仅首轮（会话无历史）预取；追问轮由模型按需补检索（`knowledge_qa_workflow` 经知识库插件可用）。插件集合最小化（知识库 + 图表），监测/运维取数类需求提示切换入口。
 - 入口内仍可用插件开关调整；不属于当前入口的插件在设置页标为「该能力属于其他入口」。选错入口时助手提示切换，入口本身不是权限边界。
-- **切换方式**：对话输入区的分段选择器（综合 / 监测分析 / 运维管理），样式为胶囊分段；选择写入用户偏好 `assistant_entry`，从下一轮对话生效，请求体带 `entry_id`。未声明或未知入口返回 400。
+- **切换方式**：对话输入区的分段选择器（综合 / 监测分析 / 运维管理 / 知识问答），样式为胶囊分段；选择写入用户偏好 `assistant_entry`，从下一轮对话生效，请求体带 `entry_id`。未声明或未知入口返回 400。
 - **未来噪声监测**：新增一组噪声插件 + 在 `entries` 里加一个预设即可，框架不动。
 
 ## 5. 权限与预算
@@ -75,7 +81,7 @@
 | 默认九包（14 常驻锚点 + 23 按需存根 + `tool_search`） | 35,121 |
 | **合计 / 上限** | **62,444 / 65,000（余量 2,556）** |
 
-入口实测：监测分析 52,150（余量 12,850）、运维管理 45,854（余量 19,146）。deferred 默认档把 23 个低频重参数工具压成存根（净省约 8K），代价只是用到时的 `tool_search` 检索往返——调用过的工具当轮即升级回全 schema，跨轮次由会话历史派生持久。
+入口实测：监测分析 52,150（余量 12,850）、运维管理 45,854（余量 19,146）、知识问答 31,940（余量 33,060）。deferred 默认档把 23 个低频重参数工具压成存根（净省约 8K），代价只是用到时的 `tool_search` 检索往返——调用过的工具当轮即升级回全 schema，跨轮次由会话历史派生持久。
 
 `report_publish` 默认关闭；开启后三个入口均不再触发预算丢弃（此前"全开需先关气象包腾预算"的限制随 deferred 默认档消失）。
 
