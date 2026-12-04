@@ -21,6 +21,7 @@ DEFAULT_PACKS = (
 OPT_IN_PACKS = ("compute", "report_package", "report_publish", "meteorology")
 # 项目未开放：江苏监测取数走 jiangsu_monitoring_data；地图交互依赖问数工作区。
 NOT_OFFERED = ("air_monitoring", "gis_spatial")
+PROJECT_PACKS = ("jiangsu_ops_metrics", "jiangsu_monitoring_data", "office_reader")
 
 PROJECT_MODES = (
     "ops",
@@ -177,6 +178,52 @@ def test_project_deferred_tools_are_worth_stubbing():
             schema = schemas[name]
             assert schema_chars(schema) > DEFERRED_STUB_SCHEMA_CHAR_FLOOR, f"{plugin.id}.{name} 太小，应常驻"
             assert schema_chars(make_stub_schema(schema)) <= 3000, f"{plugin.id}.{name} 存根过大"
+
+
+def test_project_resident_tools_follow_the_anchor_principle():
+    """与共享守门同规则（设计 §13）：按需是默认档，项目包常驻只放至多 3 个高频锚点，
+    单个常驻工具不超过 4K 字符。主入口常驻是为了轻任务直做不多付一轮检索往返。"""
+    from app.agent.plugins.models import schema_chars
+    from app.agent.tool_adapter import get_tool_schemas
+
+    for plugin in load_plugin_catalog("jiangsu-ops").plugins:
+        if plugin.id not in PROJECT_PACKS:
+            continue
+        assert len(plugin.resident) <= 3, plugin.id
+        schemas = {
+            schema["name"]: schema
+            for schema in get_tool_schemas(mode="assistant", allowed_tool_names=list(plugin.resident))
+        }
+        for name in plugin.resident:
+            assert schema_chars(schemas[name]) <= 4_000, f"{plugin.id}.{name} 作为常驻工具过大"
+
+
+def test_declared_method_skills_are_discoverable_and_readable():
+    """会话技能目录只公告已启用插件 skills 声明的技能，按 id 读 frontmatter（不经索引）；
+    公告的每一条都必须有可路由的描述，且能经 view_skill 读到正文。"""
+    import asyncio
+
+    from app.agent.skills.listing import discover_skills
+    from app.tools.utility.skill_management.view_skill_tool import ViewSkillTool
+
+    skill_ids = list(dict.fromkeys(
+        skill_id
+        for plugin in load_plugin_catalog("jiangsu-ops").plugins
+        for skill_id in plugin.manifest.skills
+    ))
+    assert set(skill_ids) == {
+        "data-chart-delivery",
+        "knowledge-evidence-answering",
+        "jiangsu-ops-metrics-answers",
+        "jiangsu-monitoring-data-answers",
+        "office-document-reading",
+    }
+    entries = discover_skills(skill_ids)
+    assert [entry.skill_id for entry in entries] == sorted(skill_ids)
+    for entry in entries:
+        assert len(entry.description) >= 20 and entry.description != "暂无描述", entry.skill_id
+        result = asyncio.run(ViewSkillTool().execute(name=entry.skill_id))
+        assert result["success"] is True, entry.skill_id
 
 
 def test_single_delegation_is_reserved_for_heavy_tasks():
