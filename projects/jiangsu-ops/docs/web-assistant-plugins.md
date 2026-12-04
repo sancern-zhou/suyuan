@@ -94,7 +94,7 @@
 
 ## 7. 部署与验收
 
-1. 拉取后重启 `web` 与 `worker`（成对；注册表、清单、项目契约与提示词都在进程内装配，`target_mode_contracts` 在模块导入时按 `PROJECT` 合并）。前端在 `frontend/` 执行 `PROJECT=jiangsu-ops npm run build:standalone`。
+1. 拉取后重启 `web` 与 `worker`（成对；注册表、清单、项目契约与提示词都在进程内装配，`target_mode_contracts` 在模块导入时按 `PROJECT` 合并）。前端在 `frontend/` 执行 `PROJECT=jiangsu-ops npm run build:standalone`（构建前确认第 9 节所列的设备反控图标在位）。
 2. 设置 → 插件：确认五个默认包为开，逐项关闭再开启验证下一轮生效；`air_monitoring`、`gis_spatial` 显示未开放原因；只开 `report_publish` 不开依赖时能看到依赖提示。
 3. 固定题验收（记录右侧面板调用轨迹）：
 
@@ -135,3 +135,4 @@ cd ../frontend && PROJECT=jiangsu-ops npm run test:agent-platform && PROJECT=jia
 - **站点台账**未进默认面（见第 2 节），开放前需在部署侧核实原始字段。
 - **个人事能力**随 main 移除：助手的待办、日程、教练、记忆、通知工具不再提供，项目覆盖也恢复不了；平台定时任务的创建、管理与查结果保留。江苏微信渠道的助手会话合并后需回归一次。
 - **`office_reader` 与广东重复声明**：内容全是共享工具，适合日后升为共享清单；升级时广东、江苏两边的项目清单一并删除，避免同 id 清单与技能重复。
+- **前端干净检出无法构建**（存量问题，2026-12-04 首次在干净工作树构建时发现，与助手能力包无关）：`DeviceControlStatePanel.vue` 引用的 9 个图标 `frontend/src/assets/devicecontrol/*.png` 被仓库 `.gitignore` 的 `*.png` 规则吞掉、从未入库（放行规则 `!frontend/src/assets/*.png` 只覆盖一层）。图标只可能还在江苏部署机的工作树里：取回后 `git add -f` 提交，或先在 main 把放行规则放宽为 `!frontend/src/assets/**/*.png`。除这 9 个文件外，构建与构建后检查均已通过（当时用的是临时占位图，验证后已删除、未入库）。
