@@ -4,7 +4,7 @@
 
 ## 0. 实施状态
 
-本文件既定义目标契约，也标注落地进度。**标记"待实现"的条目尚未生效，不得据本文件假定系统已如此行为。**
+本文件既定义目标契约，也标注落地进度。除 `/api/image` 路由下线（待观察无流量）外，其余条目均已生效；新增行为前请先对照本表。
 
 | 条目 | 状态 |
 |---|---|
@@ -14,8 +14,8 @@
 | **合法资源 ID 校验透传** | **已实现**：`normalize_chart_placeholders` 按归属 + `inline_chart` 校验后保留 |
 | 目录投影不泄漏图表资源 ID | **已实现**：`resource_map.CHART_RESOURCE_KEYS`，chart-spec/chart-image 行不再输出裸 ID |
 | 工具停止回填 `/api/image` | 已实现（`create_business_chart` / `execute_python` / `aqi_calendar`），有守门测试 |
-| 提示词中的 `/api/image` 指引 | **待清理**：`ops_prompt`、`report_prompt` 仍在教模型用该写法 |
-| `prompt_builder` 的"或使用会话资源 ID"歧义 | **待收敛**：该语对图表内联不适用 |
+| 提示词中的 `/api/image` 指引 | **已清理**：`ops_prompt`、`report_prompt` 改为复制路径标记 |
+| `prompt_builder` 的"或使用会话资源 ID"歧义 | **已收敛**：拆成文件交付用 file_path、图表内联用标记两句 |
 | `/api/image` 路由下线 | 待观察 7 天无流量后执行 |
 
 ## 1. 两种身份
