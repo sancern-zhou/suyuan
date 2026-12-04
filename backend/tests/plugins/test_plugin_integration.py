@@ -130,6 +130,26 @@ def test_failed_plugin_toggle_save_is_not_swallowed(preferences_file):
         manager.set_plugin_enabled("alpha", True)
 
 
+def test_assistant_entry_round_trips_through_real_preferences(preferences_file):
+    """入口是用户偏好键：写入后另一实例能读到，且不丢其它偏好。
+
+    路由测试用替身替换了 UserPreferences，真实存储的键白名单与落盘路径只有这里覆盖。
+    """
+    manager = _load(preferences_file)
+    manager.set_preferences(assistant_name="小助手", assistant_entry="monitoring")
+
+    reloaded = _load(preferences_file)
+    assert reloaded.get_preferences()["assistant_entry"] == "monitoring"
+    assert reloaded.get_preferences()["assistant_name"] == "小助手"
+
+    # 换入口不丢插件开关，也不触发 soul.md 之外的状态文件
+    reloaded.set_plugin_enabled("alpha", True)
+    reloaded.set_preferences(assistant_entry="operations")
+    saved = _load(preferences_file)
+    assert saved.get_preferences()["assistant_entry"] == "operations"
+    assert saved.get_plugin_overrides() == {"alpha": True}
+
+
 # ---------------------------------------------------------------- 身份键
 
 

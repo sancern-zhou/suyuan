@@ -29,6 +29,7 @@
 2. **`report_package` 拆为两个插件**（§13 修订）。设计把 `create_report_package`（写会话沙箱）与 `publish_report`（对外发布）放在同一个 `publish` 插件里，违反 §2 判据 1（读数据与对外发布不能同插件），且会让每次生成报告包都要用户确认。实现为 `report_package`（write，requires compute/charts）与 `report_publish`（publish，仅 `publish_report`，requires report_package）。
 3. **`project.yaml` 不设 `default_enabled` 列表时的回退语义**（§4.2 修订）。声明为 `None` 时逐插件回退到清单的 `default_enabled`，而不是"等于 `enabled`"——广东开放 `ops_data` 但希望默认关闭时，不必复制整个 enabled 列表。
 4. **存根收益实测定档**（§13 修订）。按 `make_stub_schema` 实测：低于存根豁免线（600 字符）的工具放 deferred 永远不会被存根（`write_file` 480、`search_files` 590、`get_map_program_receipt` 411），移入 resident；`list_directory`（609，仅省 357 字符）同为高频文件操作，入 resident。档位由预算测试约束，实施时按实测调整是 §13 的既定原则。
+5. **deferred 默认档**（§3.1、§13 修订，2026-12 第二批）。对标 ZCode `shouldDefer`/`alwaysLoad`：deferred 是默认档，启用插件只进 `tool_search` 检索目录（存根常驻），`resident` 放宽为可空的 alwaysLoad 逃生舱（0–12，锚点原则 ≤3 个）。全空清单拒绝；剪裁后零工具的插件判 `tool_missing` 空壳规则（§4.1）。never-stub 边界工具（`tool_search`/`ask_user_question`/`submit_result`/`escalate`/`report_finding`）由既有 I2/I4 禁止项拒绝承载。
 
 另有一处待第 3 步验证的差异：`reason_code=plugin_blocked` 已加入 `route_decisions.REASON_CODES`，复用 `agent_route_decisions` 表（无迁移）。
 
@@ -158,8 +159,8 @@ version: 1
 risk: read                       # read | write | publish
 default_enabled: true            # 项目默认是否对该用户启用（ZCode defaultEnabled）
 tools:
-  resident: [knowledge_qa_workflow, knowledge_document_reader]
-  deferred: [knowledge_graph_query]
+  resident: [knowledge_qa_workflow]    # 锚点（可空）：高频主入口 + ≤600 字符小工具
+  deferred: [knowledge_document_reader, knowledge_graph_query]   # 默认档
 tools_timeout:                   # 可选，缺省 120 秒（ZCode 单工具超时）
   knowledge_qa_workflow: 180
 requires: []
@@ -174,8 +175,8 @@ skills: [knowledge_qa]           # 插件自带的方法（目录见 §3.3）
 | `version` | 整数，不小于 1 | 工具集或方法变更时递增。 |
 | `risk` | `read` / `write` / `publish` | 授权边界。`publish` 的工具在执行时需用户确认（§8.3）。 |
 | `default_enabled` | 布尔 | 项目默认值。用户覆盖优先（§4）。 |
-| `tools.resident` | 1–12 个，不重复 | 始终以完整 schema 出现。 |
-| `tools.deferred` | 0–40 个，不重复，与 resident 不相交且合计不超过 25 个 | 以存根出现，经 `tool_search` 取契约。 |
+| `tools.resident` | 0–12 个，不重复，可为空 | **alwaysLoad 逃生舱**（对标 ZCode）：始终以完整 schema 出现。只放高频锚点与 ≤600 字符存根豁免线以下的小工具（豁免线以下声明进 deferred 也不会被存根化）。 |
+| `tools.deferred` | 0–40 个，不重复，与 resident 不相交且合计不超过 25 个 | **默认档**：启用插件即进 `tool_search` 检索目录，以存根常驻（≤600 字符豁免），经 `tool_search` 取契约；模型实际调用后自动升级回全 schema。 |
 | `tools_timeout` | 可选，工具名到秒数，1–600 | 单工具超时覆盖。 |
 | `requires` | 插件 id 列表，无环 | 不自动启用：依赖须分别启用，未启用则该插件本轮不装载；禁用时若有依赖则拒绝。 |
 | `skills` | 技能 id 列表 | 插件自带的方法，随插件进入技能目录。 |
@@ -216,7 +217,7 @@ backend/app/agent/plugins/skills/<plugin-id>/<skill-id>/SKILL.md
 | 事实 | 含义 | 判定方 |
 | --- | --- | --- |
 | 声明 | 清单存在且通过 schema 校验 | 部署 |
-| 可用 | 声明成立，且 `tools.resident` 全部已注册、未被项目 `disabled_tools` 禁用、依赖可用 | 部署 |
+| 可用 | 声明成立，且 `tools.resident` 全部已注册、未被项目 `disabled_tools` 禁用、依赖可用；deferred 缺项只剔除该工具告警；剪裁后 resident+deferred 全空则判 `tool_missing`（不允许"启用但零可调用面"的空壳） | 部署 |
 | 启用 | 可用插件对当前用户生效 | 用户（默认值来自 `default_enabled`） |
 
 不可用原因枚举：`not_enabled`、`invalid_manifest`、`tool_missing`、`dependency_unavailable`、`budget_exceeded`。不可用的插件不进工具集，但 `GET /api/plugins` 列出原因，不静默吞掉。
@@ -323,6 +324,18 @@ ZCode 的 `@插件` 是 capability hint：用户消息里持久化 `[@Name](plug
 
 `backend.plugins.host_modes` 可配置，默认只有 `assistant`。定时任务与子 Agent 不开放：定时任务已有稳定的模式绑定（`execution_mode`），改造收益低；子 Agent 的能力面已在委派契约里定义。
 
+## 7.6 技能目录公告（2026-12-04）
+
+插件与技能是多对多：技能是独立资源，插件清单的 `skills` 只表示"启用该插件时，这些方法技能进入会话目录"，
+不表示"这些工具只能配这个技能"；同一技能可被多个插件声明，目录按技能去重。
+
+- 公告形式：每个用户回合首次模型调用前，把尚未公告过的技能渲染成一行一条"技能名：描述"，作为一条运行时消息追加进会话历史。不进系统提示词，不占工具 schema 预算（上限 65K）。
+- 只追加：每行带指纹，已公告的行不再重复；描述变化产生新指纹时重发该行；技能停用不通知。
+- 压缩补发：上下文压缩会把目录行折进摘要或重建为普通消息，指纹随之丢失；下一轮按"未公告"补齐，实现无需额外的存活探测。
+- 可见性：目录行只在模型上下文里，聊天界面不渲染（前端只处理已知消息类型）。
+- 规模：单条描述最多 250 字符；整份超 8,000 字符时降级为只列技能名。
+- 与 ZCode 的差异：ZCode 用独立 attachment 通道并按保留段精确补齐；本项目复用会话转写行，压缩后退化为整份补发，功能等价。
+
 ## 8. 执行与安全
 
 ### 8.1 授权
@@ -414,7 +427,7 @@ ZCode 的 `@插件` 是 capability hint：用户消息里持久化 `[@Name](plug
 
 实施修订（见文首"实施与设计的差异记录"）：`air_monitoring` 只保留 main 上跨项目可注册的工具，其余由广东 extensions 补入；`report_package` 拆为 write 的报告包与 publish 的报告发布；低收益存根的工具移入 resident。共享清单已落盘于 `backend/app/agent/plugins/manifests/`。
 
-resident 与 deferred 的拆分在实施时按实测 schema 大小调整，由 §12 的预算测试约束。拆分原则：高频且参数简单的放 resident；参数多、描述长、低频的放 deferred。
+resident 与 deferred 的拆分在实施时按实测 schema 大小调整，由 §12 的预算测试约束。拆分原则（deferred 默认档，2026-12 修订，对标 ZCode shouldDefer/alwaysLoad）：**deferred 是默认档，resident 是例外**——resident 只放每插件 1~3 个高频锚点与 ≤600 字符存根豁免线以下的小工具（豁免线以下声明进 deferred 也不会被存根化，放 resident 更诚实）；其余工具一律 deferred，以存根常驻、经 `tool_search` 取契约、调用即升级。启用插件 ≠ 常驻其工具 schema。
 
 共享清单不含任何项目专属工具。项目专属工具由项目 `extensions` 补入（§15）。
 

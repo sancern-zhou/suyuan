@@ -281,20 +281,16 @@ def _validate_host_base(entries: List[_Entry], base: FrozenSet[str]) -> None:
 
 
 def _validate_skills(entries: List[_Entry], skill_ids: Callable[[], FrozenSet[str]]) -> None:
-    """I5：skills 必须是已发布技能，且同一个技能只归属一个插件。"""
+    """I5：skills 必须是已发布技能。
+
+    同一技能允许被多个插件声明：技能是独立资源，插件只决定它在何时随目录出现，
+    目录装配时按技能去重（先声明的插件优先），因此这里不再判归属唯一。
+    """
     published = skill_ids()
-    owner: Dict[str, str] = {}
     for entry in sorted(entries, key=lambda item: item.id):
         missing = [skill for skill in entry.manifest.skills if skill not in published]
         if missing:
             _fail(entry, f"skills are not published: {missing}")
-            continue
-        for skill in entry.manifest.skills:
-            first = owner.get(skill)
-            if first is not None:
-                _fail(entry, f"skill {skill!r} is already declared by plugin {first!r}")
-                break
-            owner[skill] = entry.id
 
 
 def _topological_order(available: Iterable[AvailablePlugin]) -> List[AvailablePlugin]:
@@ -376,6 +372,19 @@ def _resolve_availability(
                 plugin=entry.id,
                 tools=dropped,
             )
+        # 空壳规则：剪裁后一个可用工具都不剩的插件按缺工具处理，
+        # 不允许"已启用但零可调用面"的静默空壳（deferred 默认档后新增）。
+        if not manifest.tools.resident and not deferred:
+            unavailable.append(
+                UnavailablePlugin(
+                    entry.id,
+                    UnavailableReason.TOOL_MISSING,
+                    "no declared tool is registered or enabled "
+                    f"(all of {sorted(manifest.all_tools)} missing/disabled)",
+                    entry.name,
+                )
+            )
+            continue
         resident_chars = sum(schema_chars(schemas[name]) for name in manifest.tools.resident)
         if resident_chars > PLUGIN_RESIDENT_SCHEMA_CHAR_CAP:
             unavailable.append(

@@ -199,7 +199,9 @@ def test_each_plugin_fits_its_own_resident_budget(monkeypatch):
 
     for plugin in catalog.plugins:
         assert plugin.resident_schema_chars <= PLUGIN_RESIDENT_SCHEMA_CHAR_CAP, plugin.id
-        assert 1 <= len(plugin.resident) <= 12, plugin.id
+        # deferred 默认档（设计 §13 锚点原则）：resident 是 alwaysLoad 逃生舱，
+        # 只放高频锚点与 ≤600 字符存根豁免线以下的小工具，至多 3 个。
+        assert len(plugin.resident) <= 3, plugin.id
         assert len(plugin.resident) + len(plugin.deferred) <= 25, plugin.id
 
 
@@ -248,12 +250,16 @@ def test_every_deferred_tool_is_worth_stubbing_and_fits_the_stub_budget(monkeypa
         if name not in schemas:
             continue  # 注册受环境门控的工具，当前环境未注册
         full_chars = schema_chars(schemas[name])
-        assert full_chars > DEFERRED_STUB_SCHEMA_CHAR_FLOOR, f"{name} 太小，应改为 resident"
+        if full_chars <= DEFERRED_STUB_SCHEMA_CHAR_FLOOR:
+            # ≤600 字符的小工具声明进 deferred 合法：存根豁免让它保持全 schema
+            # （事实常驻、不付检索往返），默认档下不强制挪回 resident。
+            continue
         assert schema_chars(make_stub_schema(schemas[name])) <= STUB_SCHEMA_CAP, name
 
 
 def test_tool_partition_matches_the_schema_size_guideline(monkeypatch):
-    """高频且参数简单的常驻；参数多、描述长的延迟。常驻单工具不超过 4K 字符。"""
+    """锚点原则（设计 §13）：deferred 是默认档，resident 只放高频锚点与
+    ≤600 字符小工具；常驻单工具不超过 4K 字符。"""
     catalog = _open_all_shared_plugins(monkeypatch)
 
     for plugin in catalog.plugins:

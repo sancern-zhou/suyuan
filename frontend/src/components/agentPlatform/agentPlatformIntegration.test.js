@@ -222,7 +222,9 @@ test('chat workspace passes the selected agent to the welcome area for every age
 test('analysis view defaults to the platform and opens chat through explicit flows', async () => {
   const source = await readSource('../../views/ReactAnalysisView.vue')
 
-  assert.match(source, /const workspace = ref\(route\.query\.assistant === '1' \? 'chat' : 'platform'\)/)
+  // 默认（项目未声明 assistant_landing）仍落平台门户；声明后登录直达助手聊天页。
+  assert.match(source, /\(route\.query\.assistant === '1' \|\| projectConfig\.assistantLanding\) \? 'chat' : 'platform'/)
+  assert.match(source, /applyAssistantLanding/)
   assert.match(source, /resolveAgentSelection/)
   assert.match(source, /workspace\.value = 'chat'/)
   assert.match(source, /workspace\.value = 'platform'/)

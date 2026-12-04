@@ -1,4 +1,4 @@
-import { authFetch } from '../auth/http.js'
+import { apiBasePath, authFetch, configuredApiBase } from '../auth/http.js'
 
 
 const SAME_ORIGIN_API_PREFIX = '/api/'
@@ -26,13 +26,21 @@ function legacyImagePlaceholderPath(source) {
 }
 
 
-export function sameOriginApiMediaPath(source) {
+export function sameOriginApiMediaPath(source, { apiBaseUrl = configuredApiBase() } = {}) {
   if (typeof source !== 'string') return null
 
   const legacyPath = legacyImagePlaceholderPath(source)
   if (legacyPath) return legacyPath
 
   if (source.startsWith(SAME_ORIGIN_API_PREFIX) && source.length > SAME_ORIGIN_API_PREFIX.length) {
+    return source
+  }
+
+  // 服务端下发的资源地址（如资源 content_url）已带外部网关前缀
+  // （apiBaseUrl，例如 /suyuan/api/suyuan），同样属于同源 API 媒体；
+  // authFetch 的 gatewayUrl 对这类地址幂等，原样放行即可。
+  const basePath = apiBasePath(apiBaseUrl)
+  if (basePath && source.startsWith(`${basePath}/`)) {
     return source
   }
 
@@ -48,10 +56,11 @@ function normaliseImageContentType(contentType) {
 
 
 export async function loadApiMediaObjectUrl(source, {
+  apiBaseUrl = configuredApiBase(),
   fetchMedia = authFetch,
   createObjectURL = value => URL.createObjectURL(value)
 } = {}) {
-  const path = sameOriginApiMediaPath(source)
+  const path = sameOriginApiMediaPath(source, { apiBaseUrl })
   if (!path) {
     throw new Error(`Unsupported same-origin API media source: ${source}`)
   }

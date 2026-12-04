@@ -534,7 +534,8 @@ const handleFilesDrop = async (files) => {
 
 defineExpose({
   focusInput,
-  handleFilesDrop
+  handleFilesDrop,
+  clearComposerDraft: () => inputBoxRef.value?.clearDraft?.()
 })
 </script>
 

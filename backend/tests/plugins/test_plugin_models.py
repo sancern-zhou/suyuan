@@ -37,6 +37,16 @@ def test_minimal_declaration_has_zcode_defaults():
     assert manifest.all_tools == ("demo_tool",)
 
 
+def test_resident_is_optional_and_deferred_is_the_default_tier():
+    # deferred 默认档（对标 ZCode shouldDefer）：resident 可为空——启用插件
+    # 只进 tool_search 检索目录，不默认常驻全 schema；全空清单仍然拒绝。
+    all_deferred = _manifest(tools={"deferred": ["d0", "d1"]})
+    assert all_deferred.tools.resident == []
+    assert all_deferred.all_tools == ("d0", "d1")
+    with pytest.raises(ValidationError):
+        _manifest(tools={"resident": [], "deferred": []})
+
+
 @pytest.mark.parametrize("bad_id", ["Demo", "1abc", "a-b", "a", "x" * 49, "demo.plugin"])
 def test_plugin_id_must_match_pattern(bad_id):
     with pytest.raises(ValidationError):
@@ -63,8 +73,9 @@ def test_name_and_description_limits():
 
 
 def test_tool_count_limits():
+    # resident 允许为空（deferred 默认档），但 resident + deferred 至少 1 个
     with pytest.raises(ValidationError):
-        _manifest(tools={"resident": []})
+        _manifest(tools={"resident": [], "deferred": []})
     with pytest.raises(ValidationError):
         _manifest(tools={"resident": [f"t{i}" for i in range(MAX_RESIDENT_TOOLS + 1)]})
     with pytest.raises(ValidationError):
@@ -83,6 +94,21 @@ def test_tool_count_limits():
             "deferred": [f"d{i}" for i in range(MAX_PLUGIN_TOOLS - 5)],
         }
     )
+    _manifest(tools={"resident": [], "deferred": [f"d{i}" for i in range(MAX_PLUGIN_TOOLS)]})
+
+
+def test_never_stub_boundary_tools_are_rejected_at_load():
+    # 交互/交付边界工具（tool_registry 永不存根名单）不得由插件承载：
+    # tool_search/submit_result/escalate/report_finding 走 loader I4 保留名，
+    # ask_user_question 走 I2 宿主基础集重叠——这里只锚定 5 个名字全部被覆盖，
+    # 具体错误面由 test_plugin_loader 的 I2/I4 用例守护。
+    from app.agent.prompts.tool_registry import DEFERRED_NEVER_STUB_TOOL_NAMES
+    from app.agent.plugins.loader import FORBIDDEN_PLUGIN_TOOL_NAMES
+    from app.agent.prompts.tool_registry import get_tools_by_mode
+
+    host_base = set(get_tools_by_mode("assistant"))
+    for name in DEFERRED_NEVER_STUB_TOOL_NAMES:
+        assert name in FORBIDDEN_PLUGIN_TOOL_NAMES or name in host_base, name
 
 
 def test_tools_are_partitioned_without_duplicates():

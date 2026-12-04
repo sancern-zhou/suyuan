@@ -301,7 +301,7 @@ def test_i3_circular_requires_invalidate_every_plugin_in_the_cycle(plugin_repo):
     assert unavailable["beta"].reason is UnavailableReason.DEPENDENCY_UNAVAILABLE
 
 
-def test_i5_skills_must_be_published_and_owned_by_one_plugin(plugin_repo):
+def test_i5_skills_must_be_published_and_may_be_shared_across_plugins(plugin_repo):
     plugin_repo.manifest("alpha", skills=["missing_skill"])
     plugin_repo.declare({"enabled": ["alpha"]})
 
@@ -310,14 +310,16 @@ def test_i5_skills_must_be_published_and_owned_by_one_plugin(plugin_repo):
     assert alpha.reason is UnavailableReason.INVALID_MANIFEST
     assert "not published" in alpha.detail
 
+    # 技能是独立资源：同一技能可被多个插件声明，两个插件都可用，
+    # 目录装配时按技能去重（见 tests/plugins/test_skill_catalog.py）。
     plugin_repo.manifest("alpha", skills=["shared_skill"])
     plugin_repo.manifest("beta", skills=["shared_skill", "beta_skill"])
     plugin_repo.declare({"enabled": ["alpha", "beta"]})
 
     catalog = plugin_repo.load(skill_ids=lambda: frozenset({"shared_skill", "beta_skill"}))
 
-    assert [plugin.id for plugin in catalog.plugins] == ["alpha"]
-    assert "already declared by plugin 'alpha'" in _unavailable(catalog)["beta"].detail
+    assert [plugin.id for plugin in catalog.plugins] == ["alpha", "beta"]
+    assert catalog.unavailable == ()
 
 
 # ---------------------------------------------------------------- 可用性：工具与预算
@@ -343,6 +345,32 @@ def test_missing_deferred_tool_is_dropped_without_affecting_the_plugin(plugin_re
 
     assert catalog.unavailable == ()
     assert catalog.get("alpha").deferred == ("lazy_a",)
+
+
+def test_all_deferred_tools_missing_makes_plugin_unavailable(plugin_repo):
+    # deferred 默认档下的空壳规则：剪裁后一个可用工具都不剩的插件按缺工具
+    # 处理，不允许"已启用但零可调用面"的静默空壳。
+    plugin_repo.manifest("alpha", tools={"deferred": ["lazy_a", "gone_tool"]})
+    plugin_repo.schemas.pop("gone_tool")
+    plugin_repo.schemas.pop("lazy_a")
+    plugin_repo.declare({"enabled": ["alpha"]})
+
+    alpha = _unavailable(plugin_repo.load())["alpha"]
+
+    assert alpha.reason is UnavailableReason.TOOL_MISSING
+    assert "gone_tool" in alpha.detail
+
+
+def test_all_deferred_manifest_resolves_when_tools_are_registered(plugin_repo):
+    # resident 为空的合法清单：插件可用、全部工具进 deferred 档。
+    plugin_repo.manifest("alpha", tools={"deferred": ["lazy_a", "lazy_b"]})
+    plugin_repo.declare({"enabled": ["alpha"]})
+
+    catalog = plugin_repo.load()
+
+    assert catalog.unavailable == ()
+    plugin = catalog.get("alpha")
+    assert plugin.resident == () and plugin.deferred == ("lazy_a", "lazy_b")
 
 
 def test_project_disabled_tools_count_as_missing(plugin_repo):

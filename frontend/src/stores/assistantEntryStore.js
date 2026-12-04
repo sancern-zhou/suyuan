@@ -44,3 +44,19 @@ export async function chooseAssistantEntry(entryId) {
   assistantEntryStore.loaded = true
   return assistantEntryStore
 }
+
+/**
+ * 重置回内置综合入口：登录落地 / 新建对话时调用，保证每次进来都从综合开始。
+ * 服务端偏好一并重置（下一轮按综合入口组装）；失败不阻塞页面，仅记录告警，
+ * 后端在偏好缺失时同样按综合入口兜底。
+ */
+export async function resetAssistantEntryToGeneral() {
+  assistantEntryStore.currentEntry = 'general'
+  try {
+    await setAssistantEntry('general')
+    assistantEntryStore.loaded = true
+  } catch (error) {
+    console.warn('[assistantEntry] 重置综合入口失败，本轮按本地综合入口组装:', error)
+  }
+  return assistantEntryStore
+}

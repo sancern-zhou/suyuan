@@ -1750,6 +1750,23 @@ class SessionMemory:
                             loaded_count += 1
                         else:
                             skipped_count += 1
+                    elif msg_type == "skill_catalog":
+                        # 运行时公告的技能目录：模型可见，但不是用户发言；
+                        # 保留指纹元数据，供只追加的增量公告判断已公告行。
+                        content = msg.get("content", "")
+                        if content:
+                            self.conversation_history.append(
+                                ConversationTurn(
+                                    role="user",
+                                    content=content,
+                                    timestamp=timestamp,
+                                    type="skill_catalog",
+                                    data=(msg.get("data") if isinstance(msg.get("data"), dict) else None),
+                                )
+                            )
+                            loaded_count += 1
+                        else:
+                            skipped_count += 1
                     elif msg_type == "user":
                         # user 类型（前端格式）
                         content = msg.get("content", "")
@@ -1802,6 +1819,40 @@ class SessionMemory:
             final_history_length=len(self.conversation_history),
             previous_history_length=len(self.conversation_history) - loaded_count
         )
+
+    def add_skill_catalog(
+        self,
+        content: str,
+        fingerprints: List[str],
+    ) -> None:
+        """Record one runtime skill-catalog announcement in the model-visible history.
+
+        行类型是 ``skill_catalog``：模型可见（回放后作为一条运行时消息），聊天界面
+        不渲染（前端只处理已知类型），也不会被误认成用户发言。
+        """
+        self._append_conversation_turn(
+            "user",
+            content,
+            type="skill_catalog",
+            data={"fingerprints": list(fingerprints)},
+        )
+
+    def announced_skill_catalog_fingerprints(self) -> set[str]:
+        """已进入当前生效历史的目录行指纹；压缩后行随摘要消失即自动失效。
+
+        除带 ``type`` 的记录外，也按正文反推指纹：压缩重建会让目录行退化成普通
+        消息（类型与元数据丢失），正文仍在，按行重算即可继续去重。
+        """
+        from app.agent.skills.listing import catalog_fingerprints_from_content
+
+        fingerprints: set[str] = set()
+        for turn in self.conversation_history:
+            data = getattr(turn, "data", None) or {}
+            fingerprints.update(str(item) for item in (data.get("fingerprints") or []))
+            content = getattr(turn, "content", None)
+            if isinstance(content, str) and content:
+                fingerprints.update(catalog_fingerprints_from_content(content))
+        return fingerprints
 
     def _append_conversation_turn(self, role: str, content: str | List[Dict[str, Any]], thought: Optional[str] = None, type: Optional[str] = None, data: Optional[Dict[str, Any]] = None) -> None:
         self.conversation_history.append(

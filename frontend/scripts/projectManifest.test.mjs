@@ -20,6 +20,7 @@ test('default project enables core and legacy', () => {
     brandLink: null,
     assistantName: null,
     defaultModelTier: null,
+    assistantLanding: false,
     features: {},
     agentModes: ['assistant', 'ppt', 'expert', 'query', 'report', 'chart', 'board', 'ops'],
     defaultAgentMode: 'assistant',

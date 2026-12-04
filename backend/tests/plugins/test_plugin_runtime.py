@@ -121,6 +121,23 @@ def test_resolve_uses_project_default_then_user_override():
     assert _ids(resolve_enabled_plugins(catalog, {"off": "yes"})) == ["keep"]
 
 
+def test_resolve_tolerates_all_deferred_plugins():
+    # resident 为空的合法清单：启用、注入、发布门与预算统计全链路不依赖常驻档。
+    lazy = _plugin("lazy", resident=(), deferred=("lazy_a", "lazy_b"))
+    catalog = _catalog(lazy)
+
+    outcome = resolve_enabled_plugins(catalog, None)
+
+    assert _ids(outcome) == ["lazy"]
+    enabled = outcome.enabled
+    assert enabled.resident_tools == ()
+    assert enabled.deferred_tools == ("lazy_a", "lazy_b")
+    assert enabled.plugin_id_for("lazy_a") == "lazy"
+    # 会计不变式：插件侧 = 初始 schema（存根档）+ 首个 tool_search 入口
+    search_cost = schema_chars(ToolSearchTool(mode="assistant").get_function_schema()) + 2
+    assert outcome.plugins_schema_chars == lazy.initial_schema_chars + search_cost
+
+
 @pytest.mark.parametrize("base_override", [{}, {"base": False}])
 def test_resolve_does_not_enable_dependencies_even_transitively(base_override):
     base = _plugin("base", base_enabled=False, risk="publish")
