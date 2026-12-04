@@ -363,6 +363,37 @@ backend:
   # 避免两层编排与两次整合。正式的风险防范报告交回平台「运维操作风险分析」模式。
   # DAG 叶节点集合不受本字段影响；未声明的项目保持共享默认委派行为。
   assistant_sub_agent_modes: [ops, station_fault_diagnosis]
+  # 交互地图市级底图（2026-12-04）：广东 21 个地级市的下级行政区边界，供
+  # execute_echarts_python 的 geo / series.map 按城市名引用（如 map: "广州市"）。
+  # 未声明的地名前端会回退注册全国边界、画出全国地图，新增可用地级市须在此声明。
+  # 产出（backend 目录，DataV GeoAtlas，与全国资产同源）：
+  #   python -m app.tools.visualization.create_business_chart.provision_boundaries \
+  #     --adcodes <逗号分隔 adcode> --out-dir projects/guangdong/assets/boundaries
+  # key 只能是小写英文标识符；中文全名/简称/adcode 走 aliases（adcode 须加引号，
+  # 否则被解析成整数而校验失败）；资产内的区县名也可直接作为地图名。
+  # 东莞、中山不设区，数据源无区县一级，只有市域轮廓。
+  map_boundary_assets:
+    - {key: guangzhou, aliases: [广州市, 广州, "440100"], path: projects/guangdong/assets/boundaries/440100.geojson}
+    - {key: shaoguan, aliases: [韶关市, 韶关, "440200"], path: projects/guangdong/assets/boundaries/440200.geojson}
+    - {key: shenzhen, aliases: [深圳市, 深圳, "440300"], path: projects/guangdong/assets/boundaries/440300.geojson}
+    - {key: zhuhai, aliases: [珠海市, 珠海, "440400"], path: projects/guangdong/assets/boundaries/440400.geojson}
+    - {key: shantou, aliases: [汕头市, 汕头, "440500"], path: projects/guangdong/assets/boundaries/440500.geojson}
+    - {key: foshan, aliases: [佛山市, 佛山, "440600"], path: projects/guangdong/assets/boundaries/440600.geojson}
+    - {key: jiangmen, aliases: [江门市, 江门, "440700"], path: projects/guangdong/assets/boundaries/440700.geojson}
+    - {key: zhanjiang, aliases: [湛江市, 湛江, "440800"], path: projects/guangdong/assets/boundaries/440800.geojson}
+    - {key: maoming, aliases: [茂名市, 茂名, "440900"], path: projects/guangdong/assets/boundaries/440900.geojson}
+    - {key: zhaoqing, aliases: [肇庆市, 肇庆, "441200"], path: projects/guangdong/assets/boundaries/441200.geojson}
+    - {key: huizhou, aliases: [惠州市, 惠州, "441300"], path: projects/guangdong/assets/boundaries/441300.geojson}
+    - {key: meizhou, aliases: [梅州市, 梅州, "441400"], path: projects/guangdong/assets/boundaries/441400.geojson}
+    - {key: shanwei, aliases: [汕尾市, 汕尾, "441500"], path: projects/guangdong/assets/boundaries/441500.geojson}
+    - {key: heyuan, aliases: [河源市, 河源, "441600"], path: projects/guangdong/assets/boundaries/441600.geojson}
+    - {key: yangjiang, aliases: [阳江市, 阳江, "441700"], path: projects/guangdong/assets/boundaries/441700.geojson}
+    - {key: qingyuan, aliases: [清远市, 清远, "441800"], path: projects/guangdong/assets/boundaries/441800.geojson}
+    - {key: dongguan, aliases: [东莞市, 东莞, "441900"], path: projects/guangdong/assets/boundaries/441900.geojson}
+    - {key: zhongshan, aliases: [中山市, 中山, "442000"], path: projects/guangdong/assets/boundaries/442000.geojson}
+    - {key: chaozhou, aliases: [潮州市, 潮州, "445100"], path: projects/guangdong/assets/boundaries/445100.geojson}
+    - {key: jieyang, aliases: [揭阳市, 揭阳, "445200"], path: projects/guangdong/assets/boundaries/445200.geojson}
+    - {key: yunfu, aliases: [云浮市, 云浮, "445300"], path: projects/guangdong/assets/boundaries/445300.geojson}
   plugins:
     host_modes: [assistant]
     # 2026-12-04 办公文档阅读拆分为 Word 文档/电子表格/演示文档三插件（对标
