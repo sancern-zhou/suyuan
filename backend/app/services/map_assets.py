@@ -213,7 +213,9 @@ def _configured_alias_map() -> dict[str, _BoundaryAsset]:
     return mapping
 
 
-@lru_cache(maxsize=16)
+# 容量须容纳单个项目声明的全部资产（广东 21 个地级市），否则遍历各市时逐个挤出、反复读盘，
+# 同一资产的别名也不再命中同一缓存对象。
+@lru_cache(maxsize=64)
 def _load_boundary_asset(asset_key: str) -> dict[str, Any] | None:
     asset = next(
         (item for item in _configured_boundary_assets() if item.key == asset_key), None
