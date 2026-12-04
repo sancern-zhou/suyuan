@@ -745,11 +745,12 @@ class ReActAgent:
             react_loop.context_builder.web_assistant_interactive = web_assistant_interactive
             if web_assistant_interactive and assistant_entry:
                 from config.settings import settings
-                from app.agent.plugins.loader import assistant_entry_prompt
+                from app.agent.plugins.loader import assistant_entry_view
 
-                react_loop.context_builder.assistant_entry_prompt = assistant_entry_prompt(
-                    settings.project_id, assistant_entry
-                )
+                entry_view = assistant_entry_view(settings.project_id, assistant_entry)
+                if entry_view:
+                    react_loop.context_builder.assistant_entry_prompt = entry_view.prompt
+                    react_loop.context_builder.first_turn_evidence = entry_view.first_turn_evidence
             run_executor.configure_resource_tracking(
                 service=resource_service,
                 context_builder=react_loop.context_builder,

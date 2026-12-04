@@ -277,7 +277,8 @@ class AgentRuntime:
             self.planner.is_interruption = self.config.is_interruption
             self.writer.load_initial_history_if_needed(initial_messages)
 
-            if (state.mode or "").lower() == "knowledge":
+            # 知识问答模式，或声明 first_turn_evidence 的助手入口：首轮固定预取证据包。
+            if (state.mode or "").lower() == "knowledge" or self.context_builder.first_turn_evidence:
                 await self._prefetch_knowledge_evidence(state)
 
             yield self.events.start(state)
@@ -472,7 +473,7 @@ class AgentRuntime:
                 yield event
 
     async def _prefetch_knowledge_evidence(self, state: RunState) -> None:
-        """知识问答模式首轮固定预取：检索证据包注入系统上下文。
+        """知识问答模式/知识问答助手入口首轮固定预取：检索证据包注入系统上下文。
 
         仅首轮（会话无历史）执行；追问轮由 agent 按需自行调 workflow 补检索。
         失败静默降级——agent 退回原有的自主调 knowledge_qa_workflow 路径。

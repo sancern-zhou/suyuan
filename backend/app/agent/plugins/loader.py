@@ -512,17 +512,27 @@ def assistant_entries(declared: Optional[PluginsManifest]) -> Tuple[AssistantEnt
             plugins=tuple(entry.plugins),
             default_enabled=tuple(entry.default_enabled),
             prompt=entry.prompt.strip(),
+            first_turn_evidence=entry.first_turn_evidence,
         )
         for entry in declared.entries
     )
 
 
-def assistant_entry_prompt(project_id: str, entry_id: Optional[str]) -> str:
-    """入口的场景说明（只读项目声明，不加载工具目录），供助手提示词附加。"""
+def assistant_entry_view(project_id: str, entry_id: Optional[str]) -> Optional[AssistantEntry]:
+    """入口声明视图（场景说明 + first_turn_evidence 等声明字段）。
+
+    只读项目声明，不加载工具目录；综合入口（general/空）与未声明入口返回 None。
+    """
     if not entry_id or entry_id == "general":
-        return ""
+        return None
     declared = load_project_context(project_id).manifest.backend.plugins
     for entry in assistant_entries(declared):
         if entry.id == entry_id:
-            return entry.prompt
-    return ""
+            return entry
+    return None
+
+
+def assistant_entry_prompt(project_id: str, entry_id: Optional[str]) -> str:
+    """入口的场景说明（只读项目声明，不加载工具目录），供助手提示词附加。"""
+    entry = assistant_entry_view(project_id, entry_id)
+    return entry.prompt if entry else ""

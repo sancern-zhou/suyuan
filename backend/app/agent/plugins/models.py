@@ -212,6 +212,8 @@ class AssistantEntry:
     plugins: Tuple[str, ...] = ()
     default_enabled: Tuple[str, ...] = ()
     prompt: str = ""
+    # 该入口首轮对话是否固定预取知识证据包（声明模型同名字段的运行时透传）。
+    first_turn_evidence: bool = False
 
     def to_dict(self) -> Dict[str, Any]:
         return {"id": self.id, "name": self.name, "description": self.description}
