@@ -8,7 +8,7 @@
 
 | 层 | 内容 |
 | --- | --- |
-| 共享层（main，已合并至 `afac3d88`） | 插件机制、助手重定位（面向环境监测分析与运维管理，移除人格与个人事管理）、入口预设与 `first_turn_evidence` 首轮知识证据预取（`259d6be3`）、单次委派白名单、插件工具按需默认档（`23b69a3c`）、会话技能目录播报（`753f3241`）、办公文档三插件上收共享层（`9322660f`） |
+| 共享层（main，已合并至 `673493a0`） | 插件机制、助手重定位（面向环境监测分析与运维管理，移除人格与个人事管理）、入口预设与 `first_turn_evidence` 首轮知识证据预取（`259d6be3`）、单次委派白名单、插件工具按需默认档（`23b69a3c`）、会话技能目录播报（`753f3241`）、办公文档三插件上收共享层（`9322660f`） |
 | 项目工具 | `query_jiangsu_ops_metrics`：运维指标受限聚合入口（`backend/app/tools/query/jiangsu_ops_metrics/`） |
 | 项目清单 | `projects/jiangsu-ops/plugins/*/plugin.yaml`：江苏运维指标、江苏站点监测数据；办公阅读直接用共享层的 Word 文档 / 电子表格 / 演示文档三插件 |
 | 项目配置 | `project.yaml` 的 `backend.plugins`（含 `entries` 入口预设）、`assistant_sub_agent_modes`、`agent_workflow_parents.assistant`、`target_mode_contracts` |
