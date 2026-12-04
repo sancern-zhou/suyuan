@@ -302,6 +302,8 @@ export function loadProjectBuildConfig({ projectId, repoRoot }) {
       // 助手浮窗人设名与默认模型档位：项目级部署决策，缺省回落共享默认值。
       assistantName: manifest.frontend?.assistant_name ?? null,
       defaultModelTier: manifest.frontend?.default_model_tier ?? null,
+      // 登录后直接进入助手模式聊天页（跳过智能体平台门户），仅声明开启的项目生效。
+      assistantLanding: manifest.frontend?.assistant_landing === true,
       features: manifest.frontend?.features ?? {},
       agentModes,
       defaultAgentMode,

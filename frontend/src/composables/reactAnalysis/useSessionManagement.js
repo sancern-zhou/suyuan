@@ -11,6 +11,7 @@ import { compareConversationRecency, filterConversationHistory, localConversatio
 import { projectConfig, resolveProjectDefaultAgentMode } from '@/config/projectConfig.js'
 import { KNOWN_AGENT_MODE_IDS } from '@/components/agentPlatform/workspacePolicy.js'
 import { useSessionResourceStore } from '@/stores/sessionResourceStore.js'
+import { resetAssistantEntryToGeneral } from '@/stores/assistantEntryStore.js'
 import { confirmResourcePreviewLeave } from '@/services/resourcePreviewLeaveGuard.js'
 import {
   listSessions,
@@ -185,6 +186,8 @@ export function useSessionManagement(store) {
       store.switchMode(defaultAgentMode)
     }
     store.reset()
+    // 新对话回到综合入口（与登录落地同规则），入口选择只到下一次新建为止。
+    resetAssistantEntryToGeneral()
     resourceStore.activateSession(null)
     store.currentState.conversationAccess = {
       source: 'web',

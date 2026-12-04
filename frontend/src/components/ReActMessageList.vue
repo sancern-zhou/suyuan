@@ -2,20 +2,29 @@
   <div class="message-viewport">
     <div class="react-message-list" ref="messagesContainer" @scroll.passive="handleUserScroll">
       <div class="message-list-content" ref="messagesContent" @click.capture="handleContentClick">
-    <!-- 欢迎消息 -->
-    <div v-if="messages.length === 0 && !hideWelcome" class="welcome-message">
-      <h2>{{ welcomeContent.title }}</h2>
-      <p>{{ welcomeContent.description }}</p>
-      <ul class="welcome-capabilities">
-        <li
-          v-for="(feature, index) in welcomeContent.features"
-          :key="index"
-          class="welcome-capability"
-        >
-          {{ feature }}
-        </li>
-      </ul>
-      <p class="hint">{{ welcomeContent.example }}</p>
+    <!-- 欢迎消息：助手模式空会话显示居中入口胶囊（新对话页首屏），其余模式保持文案欢迎块 -->
+    <div
+      v-if="messages.length === 0 && !hideWelcome"
+      class="welcome-message"
+      :class="{ 'welcome-message--hero': showEntryHero }"
+    >
+      <template v-if="showEntryHero">
+        <AssistantEntrySwitch variant="hero" class="welcome-entry-hero" />
+      </template>
+      <template v-else>
+        <h2>{{ welcomeContent.title }}</h2>
+        <p>{{ welcomeContent.description }}</p>
+        <ul class="welcome-capabilities">
+          <li
+            v-for="(feature, index) in welcomeContent.features"
+            :key="index"
+            class="welcome-capability"
+          >
+            {{ feature }}
+          </li>
+        </ul>
+        <p class="hint">{{ welcomeContent.example }}</p>
+      </template>
     </div>
 
     <!-- 加载更多按钮 -->
@@ -342,6 +351,8 @@ import {
 } from '@/services/messageAttachmentPreview.js'
 import { getAgentMode } from '@/config/agentModes.js'
 import { projectConfig } from '@/config/projectConfig.js'
+import { assistantEntryStore, loadAssistantEntries } from '@/stores/assistantEntryStore.js'
+import AssistantEntrySwitch from './AssistantEntrySwitch.vue'
 import {
   formatRunningElapsed,
   getAgentProgressStatus,
@@ -692,6 +703,18 @@ const welcomeContent = computed(() => {
     features: agent.welcome.features,
     example: agent.welcome.example
   }
+})
+
+// 助手模式 + 项目声明了入口清单：空会话首屏只展示居中入口胶囊（新对话页改版）。
+// 未声明入口的项目保持原欢迎文案，零行为变化。
+const showEntryHero = computed(() => (
+  props.agentMode === 'assistant' && assistantEntryStore.entries.length > 0
+))
+
+// 入口清单原由输入区顶部的紧凑切换器拉取；空会话下它被 hideEntrySwitch 隐藏，
+// hero 场景在这里补一次拉取（store 内部有并发去重，重复调用无副作用）。
+onMounted(() => {
+  if (props.agentMode === 'assistant') loadAssistantEntries()
 })
 
 // 执行中的过程消息：只显示当前用户消息之后、最终答案到达之前的过程。
@@ -1592,6 +1615,14 @@ const downloadPreviewedImage = async () => {
     font-size: 13px;
     font-style: normal;
   }
+}
+
+/* 新对话页 hero：仅居中入口胶囊（auto 外边距在 flex 容器内同时水平垂直居中） */
+.welcome-message--hero {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 48px 20px;
 }
 
 .scroll-bottom-button {

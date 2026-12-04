@@ -19,6 +19,7 @@ test('default project enables core and legacy', () => {
     brandName: '风清气智',
     assistantName: null,
     defaultModelTier: null,
+    assistantLanding: false,
     features: {},
     agentModes: ['assistant', 'ppt', 'expert', 'query', 'report', 'chart', 'board', 'ops'],
     defaultAgentMode: 'assistant',

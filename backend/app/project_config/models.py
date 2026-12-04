@@ -59,6 +59,9 @@ class FrontendManifest(StrictModel):
     assistant_name: str | None = None
     # 默认模型档位（如 auto/flash），仅供前端发送兜底消费，后端透传不解释。
     default_model_tier: str | None = None
+    # 登录后默认直接进入助手模式聊天页（跳过智能体平台门户）。仅供前端消费，
+    # 后端透传不解释；未声明的项目保持原门户落地行为。
+    assistant_landing: bool = False
     features: dict[str, bool] = Field(default_factory=dict)
     agent_modes: list[str] = Field(default_factory=list)
     default_agent_mode: str | None = None
