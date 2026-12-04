@@ -12,7 +12,7 @@ export const AGENT_MODES = Object.freeze([
         '检索授权知识库并给出带出处的回答',
         '生成业务图表与正式报告'
       ],
-      example: '例如："查询广州本月 PM2.5 日均浓度，并与去年同期对比"'
+      example: '例如："查询本月 PM2.5 日均浓度，并与去年同期对比"'
     },
     tags: ['监测分析', '运维管理'],
     accent: '#2878ff',

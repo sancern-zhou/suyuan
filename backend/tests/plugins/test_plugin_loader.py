@@ -301,7 +301,7 @@ def test_i3_circular_requires_invalidate_every_plugin_in_the_cycle(plugin_repo):
     assert unavailable["beta"].reason is UnavailableReason.DEPENDENCY_UNAVAILABLE
 
 
-def test_i5_skills_must_be_published_and_owned_by_one_plugin(plugin_repo):
+def test_i5_skills_must_be_published_and_may_be_shared_across_plugins(plugin_repo):
     plugin_repo.manifest("alpha", skills=["missing_skill"])
     plugin_repo.declare({"enabled": ["alpha"]})
 
@@ -310,14 +310,16 @@ def test_i5_skills_must_be_published_and_owned_by_one_plugin(plugin_repo):
     assert alpha.reason is UnavailableReason.INVALID_MANIFEST
     assert "not published" in alpha.detail
 
+    # 技能是独立资源：同一技能可被多个插件声明，两个插件都可用，
+    # 目录装配时按技能去重（见 tests/plugins/test_skill_catalog.py）。
     plugin_repo.manifest("alpha", skills=["shared_skill"])
     plugin_repo.manifest("beta", skills=["shared_skill", "beta_skill"])
     plugin_repo.declare({"enabled": ["alpha", "beta"]})
 
     catalog = plugin_repo.load(skill_ids=lambda: frozenset({"shared_skill", "beta_skill"}))
 
-    assert [plugin.id for plugin in catalog.plugins] == ["alpha"]
-    assert "already declared by plugin 'alpha'" in _unavailable(catalog)["beta"].detail
+    assert [plugin.id for plugin in catalog.plugins] == ["alpha", "beta"]
+    assert catalog.unavailable == ()
 
 
 # ---------------------------------------------------------------- 可用性：工具与预算

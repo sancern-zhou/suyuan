@@ -47,8 +47,20 @@ def test_parent_tools_and_project_prompt_receive_delegation_guidance(monkeypatch
 
 
 def test_leaf_registries_strip_both_delegation_tools():
-    for mode in LEAF_MODES:
-        assert not {"run_agent_workflow", "call_sub_agent"}.intersection(get_tools_by_mode(mode))
+    checked = set()
+    for mode in sorted(LEAF_MODES):
+        try:
+            tools = get_tools_by_mode(mode)
+        except ValueError as exc:
+            # LEAF_MODES 是跨部署并集：项目专属叶模式（如广东组分问数/组分专家）
+            # 由项目分支声明，未声明的部署没有对应注册表，无从校验。只放行
+            # 「恰为该模式未注册」这一种情况，其余异常照常失败。
+            assert str(exc) == f"Unknown mode: {mode}", (mode, exc)
+            continue
+        assert not {"run_agent_workflow", "call_sub_agent"}.intersection(tools), mode
+        checked.add(mode)
+    # 共享叶模式必须在当前部署可查，防止上面的跳过把整个循环静默放空。
+    assert {"query_forecast", "expert_analysis", "office"} <= checked
     restricted = build_child_capability_policy(allow_delegation=False).filter_registry(
         {"run_agent_workflow": object(), "call_sub_agent": object(), "execute_python": object()},
     )

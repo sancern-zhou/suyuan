@@ -256,7 +256,12 @@ async def test_real_web_stream_uses_social_and_scopes_original_human_request(mon
     monkeypatch.setattr(
         web_assistant,
         "web_assistant_context",
-        lambda user: {"user_identifier": "server-memory-key", "assistant_memory_store": memory},
+        # 与真实 web_assistant_context 的返回契约一致：入口预设查找会读用户级开关。
+        lambda user: {
+            "user_identifier": "server-memory-key",
+            "assistant_memory_store": memory,
+            "assistant_user_preferences": {},
+        },
     )
     monkeypatch.setattr(
         routes,

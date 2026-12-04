@@ -291,7 +291,7 @@ class ListSkillsTool(LLMTool):
         """获取 Function Calling Schema"""
         return {
             "name": "list_skills",
-            "description": "列出技能文档（MD教程），不是工具列表；可按 keyword 搜索最佳实践。",
+            "description": "检索可用技能目录（不是工具列表）。已启用的技能会直接列在会话目录里；本工具用于按关键词进一步筛选方法与流程类技能。",
             "parameters": {
                 "type": "object",
                 "properties": {

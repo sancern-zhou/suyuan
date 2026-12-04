@@ -16,8 +16,9 @@ class ViewSkillTool(LLMTool):
         super().__init__(
             name="view_skill",
             description=(
-                "读取技能文档完整内容。用于在 list_skills 找到相关技能后查看详细流程；"
-                "支持按技能标题（如「分析报告通用工作流」）或文件名读取；"
+                "读取技能正文并按其中的方法完成任务。可用技能以一行一条的形式列在会话目录里："
+                "任务匹配某个技能的描述时，先调用本工具读取正文再动手，不要凭经验替代。"
+                "支持按技能名（目录里的名字）、技能标题或文件名读取；"
                 "默认只读正式技能，include_drafts=true 时也可读取候选草稿。"
             ),
             category=ToolCategory.QUERY,
@@ -25,7 +26,9 @@ class ViewSkillTool(LLMTool):
             requires_context=False,
             function_schema={
                 "name": "view_skill",
-                "description": "读取指定技能文档的完整内容，支持按技能标题或文件名查找。",
+                "description": (
+                    "读取技能正文。可用技能已在会话目录中列出；任务匹配某条描述时先读它再执行。"
+                ),
                 "parameters": {
                     "type": "object",
                     "properties": {

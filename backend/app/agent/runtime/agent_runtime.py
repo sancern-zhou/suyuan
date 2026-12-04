@@ -501,6 +501,9 @@ class AgentRuntime:
     async def _run_iteration(self, state: RunState) -> AsyncGenerator[Dict[str, Any], None]:
         # 时间预算空转检测输入：本轮工具调用数（各分支覆写）
         state.last_turn_tool_calls = 0
+        # 用户回合首次迭代前公告可用技能目录（只追加，不占系统提示词与工具 schema）。
+        async for event in self._announce_skill_catalog(state):
+            yield event
         context_result, conversation_history = await self._build_context(state)
         attachments = self._effective_attachments(state)
         self._record_visual_context(state, attachments)
@@ -2212,6 +2215,56 @@ class AgentRuntime:
     @staticmethod
     def _board_completion_block_reason(state: RunState) -> Optional[str]:
         return None
+
+    async def _announce_skill_catalog(self, state: RunState) -> AsyncGenerator[Dict[str, Any], None]:
+        """向会话历史公告尚未公告过的可用技能行（只追加，见 app/agent/skills/listing.py）。
+
+        对照 ZCode 的 skills_listing：清单只进会话历史、不进系统提示词与工具 schema；
+        每行带指纹，已公告的行不再重复。本项目上下文压缩会把旧公告折进摘要，指纹随之
+        丢失，于是下一轮按"未公告"补齐缺失的行（等价 ZCode 的保留段作用域内补发）。
+
+        触发条件：用户回合首次迭代、工具表里有 view_skill（否则模型无法按目录读取）、
+        当前有生效的插件技能。事件由 api 层转成转写行落库，不转发给前端。
+        """
+        if state.iteration != 0 or state.skill_catalog_announced:
+            return
+        executor = getattr(self, "executor", None)
+        registry = getattr(executor, "tool_registry", None)
+        if not isinstance(registry, dict) or "view_skill" not in registry:
+            return
+        plugin_tools = getattr(executor, "plugin_tools", None)
+        plugins = getattr(plugin_tools, "plugins", None)
+        if not plugins:
+            return
+        # 同一技能可能被多个插件声明（技能是独立资源），按技能去重后只公告一行。
+        skill_ids = list(
+            dict.fromkeys(
+                skill_id for plugin in plugins for skill_id in plugin.manifest.skills
+            )
+        )
+        state.skill_catalog_announced = True
+        if not skill_ids:
+            return
+        from app.agent.skills.listing import collect_catalog_delta, discover_skills
+
+        entries = await asyncio.to_thread(discover_skills, skill_ids)
+        announced = self.memory.session.announced_skill_catalog_fingerprints()
+        delta = collect_catalog_delta(entries, announced)
+        if delta is None:
+            return
+        content, fingerprints, skill_ids_announced = delta
+        # 同时写进会话内存（本回合模型可见、跨回合随历史回放）与转写（落库）。
+        self.memory.session.add_skill_catalog(content, list(fingerprints))
+        logger.info(
+            "skill_catalog_announced",
+            session_id=state.session_id,
+            skills=list(skill_ids_announced),
+            lines=len(fingerprints),
+        )
+        yield {
+            "type": "skill_catalog",
+            "data": {"content": content, "fingerprints": list(fingerprints)},
+        }
 
     def _ensure_user_message_written(self, state: RunState) -> None:
         """Persist the current user turn exactly once, after planning context is built."""
