@@ -1,9 +1,6 @@
 <template>
   <div class="input-area">
-    <AssistantEntrySwitch
-      v-if="composerAgentMode === 'assistant' && !hideEntrySwitch"
-      :disabled="disabled || isAnalyzing"
-    />
+    <!-- 入口切换只保留在新建对话页的居中胶囊（ReActMessageList 欢迎区），输入框顶部不再展示 -->
     <div class="input-container" :class="{ 'has-quick-prompts': quickPrompts.length }">
       <div v-if="quickPrompts.length" class="quick-prompts" aria-label="常用问题">
         <button
@@ -489,7 +486,6 @@ import { useReactStore } from '@/stores/reactStore'
 import { AGENT_MODE_IDS } from '@/config/agentModes.js'
 import { projectConfig } from '@/config/projectConfig.js'
 import KnowledgeBaseSelector from '@/components/knowledge/KnowledgeBaseSelector.vue'
-import AssistantEntrySwitch from '@/components/AssistantEntrySwitch.vue'
 import AuthenticatedImage from '@/components/AuthenticatedImage.vue'
 import { uploadChatFile, validateFile, createImagePreview, getFileUrl } from '@/services/uploadApi'
 import { transcribeVoice } from '@/services/voiceApi.js'
@@ -586,11 +582,6 @@ const props = defineProps({
   sessionId: {
     type: String,
     default: ''
-  },
-  // 空会话首屏由欢迎区展示居中入口胶囊时置 true，避免输入区顶部重复出现入口切换。
-  hideEntrySwitch: {
-    type: Boolean,
-    default: false
   }
 })
 

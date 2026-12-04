@@ -711,8 +711,8 @@ const showEntryHero = computed(() => (
   props.agentMode === 'assistant' && assistantEntryStore.entries.length > 0
 ))
 
-// 入口清单原由输入区顶部的紧凑切换器拉取；空会话下它被 hideEntrySwitch 隐藏，
-// hero 场景在这里补一次拉取（store 内部有并发去重，重复调用无副作用）。
+// 入口切换只保留在此处（新建对话页首屏）；此处补一次清单拉取，
+// store 内部有并发去重，重复调用无副作用。
 onMounted(() => {
   if (props.agentMode === 'assistant') loadAssistantEntries()
 })
