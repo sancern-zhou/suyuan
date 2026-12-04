@@ -10,7 +10,8 @@ docs/sup-audit-cases/cases-20260921-0930.txt 案例 4）。
 
 比对维度（任一不符 → 人工核验任务，中严重度，不直接判失败）：
 - 地点：站点名与水印地点的字符重合度；
-- 坐标：站点经纬度配置且水印含坐标时按距离判定（组分站台账缺失时自动跳过）；
+- 坐标：站点经纬度可用且水印含坐标时按距离判定（组分站台账普遍缺失，缺失时由
+  sup_station_geo 回退 geo_mappings.station_coordinates 静态目录补齐，仍无坐标的站点跳过）；
 - 时间：水印时间应落在检查日前 time_window_days 天窗口内。
 
 识别失败输出技术诊断（不进报告问题清单），与主网视觉规则口径一致。
@@ -148,6 +149,7 @@ def run_sup_watermark_task(task: dict[str, Any], issues: list[Issue]) -> None:
         "station": {
             "station_id": station_meta.get("station_id"),
             "station_name": station_meta.get("station_name"),
+            "coordinates_source": station_meta.get("coordinates_source"),
         },
         "mismatches": mismatches,
         "needs_manual_review": True,

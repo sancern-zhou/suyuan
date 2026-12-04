@@ -70,6 +70,7 @@ from app.services.ops_audit.rules.multipoint_curve_visual_rules import (  # noqa
 )
 from app.services.ops_audit.semantic.ocr_adapter import flow_visual_provider_summary  # noqa: E402
 from app.services.ops_audit.rules.o3_transfer_quality_rules import check_o3_transfer_quality_values  # noqa: E402
+from app.services.ops_audit.sup_station_geo import fill_missing_station_coordinates  # noqa: E402
 from app.services.ops_audit.rules.o3_value_pass_xls_rules import (  # noqa: E402
     build_o3_upper_standard_history_conflicts,
     check_o3_value_pass_xls_values,
@@ -704,12 +705,14 @@ def _station_meta_by_id(stations: list[dict[str, Any]]) -> dict[str, dict[str, A
                     "运维单位",
                 ],
             ),
-            # 组分站水印试点用：城市/地址参与地点比对，坐标参与距离比对（组分站常缺失）。
+            # 组分站水印试点用：城市/地址参与地点比对，坐标参与距离比对（组分站台账
+            # 常缺失，缺失时由 sup_station_geo 从 geo_mappings.station_coordinates 回退补齐）。
             "city_name": _first_non_empty(station, ["CITYNAME", "CityName", "city_name", "cityname", "CITY", "city"]),
             "address": _first_non_empty(station, ["ADDRESS", "Address", "address"]),
             "longitude": _first_non_empty(station, ["LONGITUDE", "Longitude", "longitude"]),
             "latitude": _first_non_empty(station, ["LATITUDE", "Latitude", "latitude"]),
         }
+    fill_missing_station_coordinates(meta)
     return meta
 
 
