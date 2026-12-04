@@ -51,6 +51,11 @@ def test_guangdong_frontend_modes_have_overrides():
         assert override.get("welcome", {}).get("features"), mode
 
 
+def test_guangdong_assistant_landing_enabled():
+    """2026-12-04 新对话页改版：登录后默认直接进入助手模式聊天页。"""
+    assert _guangdong_context().manifest.frontend.assistant_landing is True
+
+
 def test_guangdong_platform_scene_order_and_names():
     """2026-12-01 业务要求：运维管理列在监测分析之前，办公场景更名"日常办公"。"""
     manifest = _guangdong_context().manifest

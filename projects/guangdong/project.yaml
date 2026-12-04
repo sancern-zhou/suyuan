@@ -10,6 +10,9 @@ frontend:
     era5HistoricalBackfill: false
     # 全站助手浮球/浮窗：登录后任意非公开页面可见（App 根节点挂载）。
     assistant_floating: true
+  # 2026-12-04 新对话页改版：登录后默认直接进入助手模式聊天页（综合入口），
+  # 不再先落智能体平台门户；门户仍可从侧边栏「智能体平台」进入。
+  assistant_landing: true
   # 2026-10-28 按业务要求左侧功能入口不再展示“智能问数”；问数能力仍保留在
   # 智能体平台场景与 query/gd_query 模式中，本项只控制侧栏快捷入口。
   sidebar_agent_modes: []
