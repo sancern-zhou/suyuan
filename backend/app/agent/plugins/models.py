@@ -45,7 +45,14 @@ class PluginRisk(str, Enum):
 
 
 class PluginTools(StrictModel):
-    resident: list[str] = Field(min_length=1, max_length=MAX_RESIDENT_TOOLS)
+    """工具档位（设计 §3.1，对标 ZCode shouldDefer/alwaysLoad）。
+
+    deferred 是默认档：启用插件只进 ``tool_search`` 检索目录（存根常驻），
+    不默认常驻全 schema。resident 是显式逃生舱（ZCode ``alwaysLoad``）：
+    只放高频锚点与 ≤600 字符存根豁免线以下的小工具，可为空。
+    """
+
+    resident: list[str] = Field(default_factory=list, max_length=MAX_RESIDENT_TOOLS)
     deferred: list[str] = Field(default_factory=list, max_length=MAX_DEFERRED_TOOLS)
 
     _unique_resident = field_validator("resident")(unique)
@@ -60,6 +67,8 @@ class PluginTools(StrictModel):
                 f"plugin declares {len(self.resident) + len(self.deferred)} tools; "
                 f"at most {MAX_PLUGIN_TOOLS} are allowed"
             )
+        if not self.resident and not self.deferred:
+            raise ValueError("plugin must declare at least one tool (resident or deferred)")
         return self
 
 

@@ -1,11 +1,12 @@
 id: knowledge_base
 name: 知识库
 description: 检索授权知识库并给出带出处的回答，覆盖制度、标准与业务资料，含知识图谱查询；不查监测数据，不做成因研判。
-version: 2
+version: 3
 risk: read
 default_enabled: true
+# deferred 默认档：知识问答主入口锚点常驻，文档阅读与图谱查询按需取契约。
 tools:
-  resident: [knowledge_qa_workflow, knowledge_document_reader]
-  deferred: [knowledge_graph_query]
+  resident: [knowledge_qa_workflow]
+  deferred: [knowledge_document_reader, knowledge_graph_query]
 requires: []
 skills: [knowledge-evidence-answering]

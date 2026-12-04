@@ -1,12 +1,12 @@
 id: charts
 name: 业务图表
 description: 用结构化数据生成趋势、对比、堆积与占比图，以及风玫瑰等专用业务图型，产物登记为会话资源；不取监测数据，不写报告正文。
-version: 2
+version: 3
 risk: write
 default_enabled: true
+# deferred 默认档：通用数据图锚点常驻，业务专用图型按需取契约。
 tools:
-  resident: [create_data_chart, create_business_chart]
-  # 通用脚本执行不属于图表授权面，归 compute（execute_echarts_python）。
-  deferred: []
+  resident: [create_data_chart]
+  deferred: [create_business_chart]
 requires: []
 skills: [data-chart-delivery]
