@@ -12,8 +12,14 @@ from config.settings import settings
 
 
 @pytest.fixture(autouse=True)
-def _guangdong_project(monkeypatch):
+def _guangdong_project(monkeypatch, rebind_project_bound_state):
+    """补丁项目身份后按当前项目重建 import 期项目绑定状态（见 conftest 的
+    rebind_project_bound_state）：本文件模块级 import tool_adapter，收集期即
+    以默认项目构建全局工具注册表与 target_mode 契约，不重建则项目工具与
+    委派契约缺席（组合运行与单文件运行都会失败）。"""
     monkeypatch.setattr(settings, "project_id", "guangdong")
+    with rebind_project_bound_state():
+        yield
 
 
 def _guangdong_context():
@@ -54,6 +60,11 @@ def test_guangdong_frontend_modes_have_overrides():
 def test_guangdong_assistant_landing_enabled():
     """2026-12-04 新对话页改版：登录后默认直接进入助手模式聊天页。"""
     assert _guangdong_context().manifest.frontend.assistant_landing is True
+
+
+def test_guangdong_sidebar_declares_new_task_entry():
+    """2026-12-04 左侧功能入口新增「新建任务」：assistant 快捷入口直达助手模式新对话。"""
+    assert _guangdong_context().manifest.frontend.sidebar_agent_modes == ["assistant"]
 
 
 def test_guangdong_platform_scene_order_and_names():

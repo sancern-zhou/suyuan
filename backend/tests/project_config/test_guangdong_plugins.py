@@ -28,8 +28,15 @@ PACKS_WITHOUT_SKILLS = frozenset({"compute"})
 
 
 @pytest.fixture(autouse=True)
-def _guangdong_project(monkeypatch):
+def _guangdong_project(monkeypatch, rebind_project_bound_state):
+    """补丁项目身份后按当前项目重建 import 期项目绑定状态（见 conftest 的
+    rebind_project_bound_state）：全局工具注册表与 target_mode 契约都在模块
+    首次 import 时按当时的 settings.project_id 固化，收集期任何先触达这些
+    模块的测试（如 test_agent_mode_context_budget.py）都会让本项目工具与
+    委派契约缺席，组合运行必失败。"""
     monkeypatch.setattr(settings, "project_id", "guangdong")
+    with rebind_project_bound_state():
+        yield
 
 
 def _resolve(overrides=None):
