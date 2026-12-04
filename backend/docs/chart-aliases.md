@@ -10,8 +10,8 @@
 |---|---|
 | 两种身份分工（§1–§3） | 已确立 |
 | 路径→ID（写入前） | 已实现（`finalizer`） |
-| ID→路径（喂模型前） | **待实现**：历史仍以 ID 存、以 ID 喂模型，是当前 ID 误用的主因 |
-| 合法资源 ID 校验透传 | **待实现**：需回合 `0f1f0283`（现在合法 ID 会被判成【图表不可用】） |
+| **ID→路径（喂模型前）** | **已实现**：`session_memory.chart_path_by_resource_id` + `project_chart_ids_to_paths`，发布时与目录加载时回填 |
+| **合法资源 ID 校验透传** | **已实现**：`normalize_chart_placeholders` 按归属 + `inline_chart` 校验后保留 |
 | 目录投影不泄漏图表资源 ID | **待实现**：`resource_map` 的 chart 兄弟成员仍以 ID 行出现 |
 | 工具停止回填 `/api/image` | 已实现（`create_business_chart` / `execute_python` / `aqi_calendar`），有守门测试 |
 | 提示词中的 `/api/image` 指引 | **待清理**：`ops_prompt`、`report_prompt` 仍在教模型用该写法 |

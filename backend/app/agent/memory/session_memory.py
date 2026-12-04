@@ -152,6 +152,38 @@ def _todo_status_counts(items: Any) -> Dict[str, int]:
     return counts
 
 
+def _project_chart_history(
+    messages: List[Dict[str, Any]], path_by_resource_id: Dict[str, str]
+) -> List[Dict[str, Any]]:
+    """把历史里的图表资源 ID 投影回路径标记（仅作用于喂 LLM 的副本）。"""
+    from app.agent.resources.chart_placeholders import project_chart_ids_to_paths
+
+    def project(value: Any) -> Any:
+        if isinstance(value, str):
+            return project_chart_ids_to_paths(value, path_by_resource_id)
+        if isinstance(value, list):
+            return [
+                {**block, "text": project(block["text"])}
+                if isinstance(block, dict) and isinstance(block.get("text"), str)
+                else block
+                for block in value
+            ]
+        return value
+
+    projected = [
+        {**message, "content": project(message.get("content"))}
+        for message in messages
+    ]
+    logger.info(
+        "chart_ids_projected_to_paths",
+        mapped_ids=len(path_by_resource_id),
+        messages_with_markers=sum(
+            1 for message in projected if "[[chart:" in str(message.get("content") or "")
+        ),
+    )
+    return projected
+
+
 def _compact_todo_items(items: Any, max_items: int = 8) -> List[Dict[str, Any]]:
     if not isinstance(items, list):
         return []
@@ -742,6 +774,9 @@ class SessionMemory:
         self.data_files: Dict[str, str] = {}
         self.conversation_history: List[ConversationTurn] = []
         self.llm_source_until_sequence: Optional[int] = None
+        # 图表资源 ID → 项目相对路径。历史以 ID 落库（客户端按 ID 取图），
+        # 喂 LLM 前投影回路径标记，避免模型把"写 ID"学成成功先例。
+        self.chart_path_by_resource_id: Dict[str, str] = {}
 
         logger.info(
             "session_memory_initialized",
@@ -2142,6 +2177,10 @@ class SessionMemory:
             })
 
         messages = repair_tool_result_pairing(messages, strategy=repair_strategy)
+
+        if self.chart_path_by_resource_id:
+            # 模型只应看到路径标记；历史里是资源 ID（客户端取图用）。
+            messages = _project_chart_history(messages, self.chart_path_by_resource_id)
 
         logger.info(
             "get_messages_for_llm_success",
