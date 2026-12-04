@@ -34,7 +34,7 @@ export function useSessionManagement(store) {
   let autoRefreshTimer = null
   let refreshInFlight = null
   let restoreRequestToken = 0
-  const { handleSend, restore, doRestoreSession, currentConversationPolicy } = useConversationActions(store, {
+  const { handleSend, restore, doRestoreSession, currentConversationPolicy, cancelPendingRestore } = useConversationActions(store, {
     onSettled: () => refreshSessionHistory({ silent: true })
   })
 
@@ -360,6 +360,7 @@ export function useSessionManagement(store) {
     handleSessionRestore,
     handleLoadSession,
     doRestoreSession,
+    cancelPendingRestore,
     startNewWebConversation,
 
     // 会话历史
