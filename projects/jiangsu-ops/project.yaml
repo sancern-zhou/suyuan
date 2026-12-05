@@ -313,6 +313,7 @@ backend:
     - jiangsu_resolve_geography
     - jiangsu_fetch_alarm_records
     - jiangsu_smart_event_workspace
+    - jiangsu_fetch_event_judgment
     - jiangsu_fetch_attendance_records
     - jiangsu_analyze_work_order_tracks
     - jiangsu_fetch_station_directory
@@ -839,6 +840,7 @@ backend:
       - jiangsu_fetch_station_directory
       - jiangsu_fetch_alarm_records
       - jiangsu_smart_event_workspace
+      - jiangsu_fetch_event_judgment
       - jiangsu_fetch_station_alarm_logs
       - jiangsu_fetch_fault_work_orders
       - jiangsu_fetch_fault_work_order_detail

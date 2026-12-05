@@ -65,7 +65,7 @@ function world() {
       decision: 'needs_action', comment: 'PM10 突升与站房门禁记录同时出现，建议派单现场核查。', level: 'P2'
     })
   ]
-  return { records, decisions: [], packRequests: {}, eventRequests: {}, resultQueries: [], sessionRequests: [], resourceRequests: [] }
+  return { records, decisions: [], packRequests: {}, eventRequests: {}, resultQueries: [], sessionRequests: [], resourceRequests: [], analyzeCalls: [] }
 }
 
 // 会话消息：用户提问、过程消息（页签不展开）、助手结论。
@@ -228,10 +228,20 @@ async function open(page, { workbench, panel, code }) {
       state.sessionRequests.push(sessionMessages[1])
       return json({ messages: conversationOf(sessionMessages[1]), has_more: false, total_count: 3, oldest_sequence: 1 })
     }
-    const sessionResources = /\/sessions\/(sess_[^/]+)\/resources$/.exec(pathname)
+    const sessionResources = /\/sessions\/([^/]+)\/resources$/.exec(pathname)
     if (sessionResources) {
       state.resourceRequests.push(sessionResources[1])
       return json({ session_id: sessionResources[1], resources: [], total: 0, next_cursor: null })
+    }
+
+    // 工作台对话浮窗：回流式应答，session_id 回传请求里的那个，事件才落回同一条对话
+    if (pathname.endsWith('/agent/analyze')) {
+      const body = route.request().postDataJSON()
+      state.analyzeCalls.push(body)
+      const sessionId = body.session_id || 'workbench-conversation'
+      return route.fulfill({ contentType: 'text/event-stream', body:
+        `data: ${JSON.stringify({ type: 'start', data: { session_id: sessionId, mode: body.mode } })}\n\n` +
+        `data: ${JSON.stringify({ type: 'complete', data: { session_id: sessionId, answer: `关于 ${body.work_item?.subject_id} 的研判结论：证据一致。` } })}\n\n` })
     }
 
     // 执行记录只能按任务和日期段查
@@ -435,6 +445,80 @@ test('智能事件研判：决策后自动进入下一条；退回后留在原�
     ['confirm', ''], ['reject', '现场核查后补充说明']
   ])
 
+  expect(unexpected).toEqual([])
+  expect(errors).toEqual([])
+})
+
+// 工作台自己的对话浮窗：点浮球展开、发问时带上当前事件、切换事件后对话沿用同一条会话，
+// 断点续问靠每条消息里的工作项事实（work_item），不在前端切换会话。
+test('智能事件研判对话浮窗：浮球展开、发问带当前事件、切换事件后对话延续、新建对话清空', async ({ page }) => {
+  const { state, errors, unexpected } = await open(page, { workbench: 'jiangsu-smart-event-review' })
+  const ball = page.locator('.floating-ball')
+  const panel = page.locator('.wbc')
+  const textarea = panel.getByLabel('向智能体提问')
+
+  // 工作台有自己的浮球；助手浮窗没有出现在这个夹具里（夹具只挂外壳，不挂应用壳）
+  await expect(ball).toHaveCount(1)
+  await expect(page.locator('.assistant-floating-host')).toHaveCount(0)
+  // 首次出现时在助手浮球的位置附近（默认距右 24、距下 180）
+  const style = await ball.getAttribute('style')
+  expect(style).toContain('right: 24px')
+  expect(style).toContain('bottom: 180px')
+
+  await ball.click()
+  await expect(panel).toBeVisible()
+  await expect(panel.locator('.wbc-titles strong')).toHaveText('研判智能体')
+  await expect(panel.locator('.wbc-item')).toHaveText('靖江站疑似仪器故障')
+  await expect(textarea).toBeFocused()
+
+  // 问一句：请求模式是场景声明的智能体，工作项事实是当前事件
+  await textarea.fill('这个事件为什么判成仪器故障？')
+  await textarea.press('Enter')
+  await expect(panel.locator('.message-row.user')).toContainText('这个事件为什么判成仪器故障？')
+  await expect(panel.locator('.message-row.assistant')).toContainText('关于 EVT-2 的研判结论：证据一致。')
+  expect(state.analyzeCalls).toHaveLength(1)
+  const first = state.analyzeCalls[0]
+  expect(first.mode).toBe('station_fault_diagnosis')
+  expect(first.work_item).toEqual({
+    workbench_id: 'jiangsu-smart-event-review',
+    workbench_title: '智能事件研判',
+    kind: 'smart_event',
+    subject_id: 'EVT-2',
+    review_id: 'review_EVT-2',
+    title: '靖江站疑似仪器故障',
+    stage: 'review',
+    decision: 'approve'
+  })
+
+  // 切换事件：浮窗不关、对话不断，只是"当前事件"变了；会话仍是同一条
+  await page.locator('.wbq-option').nth(1).click()
+  await expect(panel.locator('.wbc-item')).toHaveText('泰兴站疑似站房环境影响')
+  await textarea.fill('当前事件的研判依据是什么？')
+  await textarea.press('Enter')
+  await expect(panel.locator('.message-row.user')).toHaveCount(2)
+  expect(state.analyzeCalls).toHaveLength(2)
+  const second = state.analyzeCalls[1]
+  expect(second.work_item.subject_id).toBe('EVT-1')
+  // 同一条会话：前端把第一轮的 session_id 带回来
+  expect(second.session_id).toBe(first.session_id)
+  expect(second.session_id).toBeTruthy()
+
+  // 收起后浮球回来，再点开对话还在
+  await panel.getByRole('button', { name: '收起对话浮窗' }).click()
+  await expect(panel).toHaveCount(0)
+  await expect(ball).toBeVisible()
+  await ball.click()
+  await expect(panel.locator('.message-row.user')).toHaveCount(2)
+
+  // 新建对话：清空消息，下一条从新会话开始
+  await panel.getByRole('button', { name: '新建对话' }).click()
+  await expect(panel.locator('.message-row')).toHaveCount(0)
+  await textarea.fill('重新开始：这条事件的结论是什么？')
+  await textarea.press('Enter')
+  await expect(panel.locator('.message-row.user')).toHaveCount(1)
+  expect(state.analyzeCalls).toHaveLength(3)
+  expect(state.analyzeCalls[2].session_id).not.toBe(first.session_id)
+  // 工作台上跑完这一轮不会触发任何意料之外的接口
   expect(unexpected).toEqual([])
   expect(errors).toEqual([])
 })

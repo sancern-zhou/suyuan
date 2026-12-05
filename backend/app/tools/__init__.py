@@ -585,6 +585,15 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
         except ImportError as e:
             logger.warning("tool_import_failed", tool="jiangsu_smart_event_workspace", error=str(e))
 
+    if is_project_tool_enabled(context, "legacy", "jiangsu_fetch_event_judgment"):
+        try:
+            from app.tools.jiangsu.event_judgment import JiangsuEventJudgmentTool
+
+            registry.register(JiangsuEventJudgmentTool(), priority=51)
+            logger.info("tool_loaded", tool="jiangsu_fetch_event_judgment")
+        except ImportError as e:
+            logger.warning("tool_import_failed", tool="jiangsu_fetch_event_judgment", error=str(e))
+
     if any(is_project_tool_enabled(context, "legacy", tool_name) for tool_name in {
         "jiangsu_fetch_attendance_records", "jiangsu_fetch_station_directory",
         "jiangsu_query_operations_graph", "jiangsu_analyze_work_order_tracks",

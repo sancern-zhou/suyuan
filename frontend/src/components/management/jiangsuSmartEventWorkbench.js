@@ -22,5 +22,8 @@ registerWorkbench({
     // 主工作面的"关联任务"卡片用 openTab('tasks', 卡片) 打开，随带的卡片决定定位到哪一轮
     { id: 'tasks', label: '任务执行详情', component: JiangsuWorkbenchTaskTab },
     { id: 'conversation', label: '对话记录', component: JiangsuWorkbenchConversationTab }
-  ]
+  ],
+  // 工作台自己的对话浮窗：边看事件边追问研判结论与过程，对话跨事件延续。
+  // 细节由指定智能体按 event_id 用 jiangsu_fetch_event_judgment 自取，这里只声明用哪个模式。
+  conversation: { agentMode: 'station_fault_diagnosis', title: '研判智能体' }
 })

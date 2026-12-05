@@ -30,8 +30,8 @@ test('只留用户提问与助手回答，过程消息与空消息不展开', ()
   const views = toMessageViews(messages)
   assert.deepEqual(views.map(view => view.role), ['user', 'assistant', 'user'])
   assert.equal(views[1].text, '建议退回。')
-  // 用户消息不展开附件
-  assert.deepEqual(views[2], { role: 'user', text: '', images: [], files: [] })
+  // 用户消息不展开附件；queued 是共享模块统一加的排队标记，只读页签不涉及队列
+  assert.deepEqual(views[2], { role: 'user', text: '', queued: false, images: [], files: [] })
 })
 
 test('助手回答里的图片与附件分开；被正文引用的内联图表不再重复列成图片', () => {
@@ -133,4 +133,19 @@ test('两个场景包注册了对话记录页签，页签复用共享的消息�
   assert.match(tab, /<ConversationMessageList v-else :views="views" :chart-resources="chartResources" \/>/)
   // 只读：不提供任何输入框或发送动作
   assert.doesNotMatch(tab, /<textarea|<input/)
+})
+
+test('智能事件工作台声明了对话浮窗，工单审核暂不接入；浮窗用的是研判智能体', () => {
+  const smart = read('jiangsuSmartEventWorkbench.js')
+  assert.match(smart, /conversation: \{ agentMode: 'station_fault_diagnosis', title: '研判智能体' \}/)
+  // 浮窗细节由智能体按 event_id 自取，声明里不带数据逻辑
+  assert.doesNotMatch(smart, /conversation: [\s\S]{0,200}fetch/)
+
+  // 工单审核工作台这一期不接对话浮窗（决策与追问的对象不同）
+  assert.doesNotMatch(read('jiangsuFaultWorkOrderReviewWorkbench.js'), /conversation:/)
+
+  // 消息整理上移到共享骨架后，项目模块只再导出，不另存一份实现
+  const helpers = read('jiangsuWorkbenchConversation.js')
+  assert.match(helpers, /export \{\s*isRenderableMessage,\s*messageRole,\s*messageText,\s*toMessageViews\s*\} from '\.\.\/workbench\/workbenchConversation\.js'/)
+  assert.doesNotMatch(helpers, /chartReferenceIds/)
 })
