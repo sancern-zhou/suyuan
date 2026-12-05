@@ -174,6 +174,53 @@ test('页签随当前项变化，对新的项不可用时自动关闭', async ()
   assert.equal(workbench.activeTab, null)
 })
 
+test('页签可以随带上下文打开；换了工作项、页签不可用或关闭后上下文清空', async () => {
+  const workbench = createWorkbench({
+    queue: {
+      fetch: async () => ({
+        items: [row('a', 'review', { source: 'rerun' }), row('b', 'review'), row('c', 'review', { source: 'rerun' })]
+      }),
+      stageOf: item => item.stage,
+      sourceOf: item => item.source
+    },
+    tabs: [
+      { id: 'history', label: '历史', component: DetailTab, when: item => item.source === 'rerun' },
+      { id: 'notes', label: '备注', component: DetailTab }
+    ]
+  })
+  await workbench.load()
+  assert.equal(workbench.tabPayload, null)
+
+  workbench.openTab('history', { round: 2 })
+  assert.equal(workbench.activeTab.id, 'history')
+  assert.equal(workbench.tabPayload.round, 2)
+
+  // 上下文属于打开时的那个工作项：换了项就清空，即使页签对新项仍然可用
+  workbench.openTab('notes', { note: 'x' })
+  workbench.select('b')
+  await nextTick()
+  assert.equal(workbench.activeTab.id, 'notes')
+  assert.equal(workbench.tabPayload, null)
+
+  // 换到页签不可用的项：页签关闭，上下文一并清空
+  workbench.select('a')
+  await nextTick()
+  workbench.openTab('history', { round: 1 })
+  workbench.select('b')
+  await nextTick()
+  assert.equal(workbench.activeTab, null)
+  assert.equal(workbench.tabPayload, null)
+
+  workbench.openTab('notes', { note: 'y' })
+  workbench.closeTab()
+  assert.equal(workbench.tabPayload, null)
+
+  // 没有声明的页签打不开，也不会留下上下文
+  workbench.openTab('missing', { note: 'z' })
+  assert.equal(workbench.activeTabId, null)
+  assert.equal(workbench.tabPayload, null)
+})
+
 test('队列到页尾时翻到下一页，回到页首时翻回上一页', async () => {
   const all = Array.from({ length: 60 }, (_, index) => row(`r${String(index).padStart(2, '0')}`, 'review'))
   const workbench = createWorkbench({

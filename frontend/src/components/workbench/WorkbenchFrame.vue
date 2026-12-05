@@ -122,6 +122,7 @@
               :is="wb.activeTab.component"
               :key="`${wb.activeTab.id}:${wb.currentItem.subjectId}`"
               :item="wb.currentItem"
+              v-bind="tabPayloadProps"
             />
           </div>
         </aside>
@@ -158,6 +159,9 @@ const decision = computed(() => {
   return !config.when || config.when(wb.currentItem) ? config : null
 })
 const itemTitle = computed(() => wb.currentItem.title || wb.currentItem.subjectId)
+// 页签组件按需声明 payload（openTab 时随带的上下文）。没有上下文时不传这个 prop，
+// 免得它作为属性落到页签组件的根元素上。
+const tabPayloadProps = computed(() => (wb.tabPayload === null ? {} : { payload: wb.tabPayload }))
 const queueStyle = computed(() => (wb.layout.queueCollapsed ? null : { flexBasis: `${wb.layout.queueWidth}px` }))
 const sideStyle = computed(() => ({ flexBasis: `${wb.layout.sideWidth}px` }))
 

@@ -19,6 +19,12 @@ test('外壳只把当前工作项交给场景组件，自身不出现任何项�
   }
 })
 
+test('页签组件只在有随带上下文时收到 payload', () => {
+  const frame = read('WorkbenchFrame.vue')
+  assert.match(frame, /:is="wb\.activeTab\.component"[\s\S]*?:item="wb\.currentItem"[\s\S]*?v-bind="tabPayloadProps"/)
+  assert.match(frame, /wb\.tabPayload === null \? \{\} : \{ payload: wb\.tabPayload \}/)
+})
+
 test('切换工作台时宿主以定义 id 作 key，让外壳整体重建', () => {
   assert.match(read('WorkbenchFrame.vue'), /:key="wb\.currentItem\.subjectId"/)
   const layout = fs.readFileSync(path.join(import.meta.dirname, '..', 'reactAnalysis', 'MainLayout.vue'), 'utf8')
