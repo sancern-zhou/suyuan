@@ -162,7 +162,7 @@ DSH 第三方插件市场里名称或描述带 workbench 的插件有三百多�
 | 队列机制：调用取数、渲染筛选控件、按阶段排序、计数、选中、上一条 / 下一条 | 取数函数，筛选与列的声明 |
 | 阶段词表与呈现：五态的名称、顺序、颜色 | 从业务事实推导阶段 |
 | 处置后流程：刷新当前项、按策略进入下一条 | 调决策接口，以及处置后的业务动作 |
-| 页签机制：注册、开关、随当前项联动 | 页签里的内容 |
+| 页签机制：注册、开关、随当前项联动、打开时随带上下文 | 页签里的内容 |
 
 ### 5.2 组成
 
@@ -216,13 +216,14 @@ registerWorkbench({
 - 筛选类型四种：`select`、`text`、`date`、`dateRange`。`select` 的 `options` 可以是数组，也可以是 `{ 取值: 显示名 }` 映射。
 - 列是 `{ key, label, width?, format? }`。`stage` 与 `source` 两列由骨架渲染成标记；`occurredAt` 默认按浏览器时区显示到分钟，需要别的口径时给 `format`。声明了 `width` 的列在空间不够时按比例收缩，没声明的列平分剩余宽度且至少保留 96px，标题列不会被挤没。
 - 替换默认队列的组件用 `useWorkbenchContext()` 取状态，可聚焦的列表容器加 `data-workbench-queue`，处置后焦点会归还给它。
+- 页签组件接收 `{ item, payload? }`。主工作面用 `useWorkbenchContext().openTab(tabId, payload)` 打开页签时可以随带一份上下文（例如从"关联任务"的某一张卡片进入时的那一张任务），页签按需声明 `payload`。上下文属于打开时的那个工作项：换了工作项或关闭页签后为空。
 - 阶段筛选是骨架自带的控件，场景没有声明任何筛选时也始终可用。
 - 队列默认视图不含 `done`。
 - 骨架里不出现任何项目判断，也不内置任何取数接口。
 
 ### 5.4 骨架状态与交互
 
-- 状态每个工作台一份：`filters`、`stageFilter`、`items`、`currentId`、`activeTabId`、`layout`。由 `WorkbenchFrame` 创建并提供给各区域，区域不另存。
+- 状态每个工作台一份：`filters`、`stageFilter`、`items`、`currentId`、`activeTabId`、`tabPayload`、`layout`。由 `WorkbenchFrame` 创建并提供给各区域，区域不另存。
 - 排序：`review` → `blocked` → `working` → `queued` → `done`，组内按 `occurredAt` 倒序，时间无法解析的排在同阶段最后。
 - 键盘：队列获得焦点后，上 / 下方向键移动选中，Home / End 跳到两端；决策提交后焦点回到队列。
 - 处置后的去向：从刚处置的那一条的位置往后找下一条仍等人的项，走到队尾再从队首接着找，但不回到刚处置的那一条。去向在刷新前算好，所以刚处置的项退出默认视图后不会错位。
