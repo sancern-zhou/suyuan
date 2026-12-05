@@ -195,4 +195,9 @@ test('对话浮窗由场景声明才会出现，发送时带上工作项事实�
   assert.match(panel, /store\.pauseAnalysis\(state\.value\)/)
   assert.match(panel, /store\.resetModeConversation\(props\.agentMode\)/)
   assert.match(panel, /resolvePendingInteraction\(\{ \.\.\.resolution, targetState: state\.value \}\)/)
+
+  // reactApi.analyze 用白名单转交参数：这里漏了 workItem，请求体里就不会有它。
+  const reactApi = fs.readFileSync(path.join(import.meta.dirname, '../../services/reactApi.js'), 'utf8')
+  assert.match(reactApi, /workItem = null/)
+  assert.match(reactApi, /pageContext,\s*workItem,/)
 })
