@@ -92,6 +92,12 @@ export function useWorkbench(definition, { storage = defaultStorage() } = {}) {
       items.value = normalized
       total.value = Number.isInteger(result?.total) && result.total >= 0 ? result.total : normalized.length
       reportedCounts.value = result?.counts && typeof result.counts === 'object' ? { ...result.counts } : null
+      // 重新取数后当前页可能已经不存在（例如处置完了末页最后一条）。不停在空页上：
+      // 回到末页重新取，否则前面几页的项也看不到，刷新也回不去。
+      if (page.value > pageCount.value) {
+        page.value = pageCount.value
+        return load({ preferredId })
+      }
       settleSelection(preferredId)
     } catch (cause) {
       if (seq !== loadSeq) return

@@ -198,6 +198,28 @@ test('队列到页尾时翻到下一页，回到页首时翻回上一页', async
   assert.equal(workbench.currentId, 'r49')
 })
 
+test('重新取数后当前页已不存在时回到末页，不停在空页上', async () => {
+  let all = Array.from({ length: 60 }, (_, index) => row(`r${String(index).padStart(2, '0')}`, 'review'))
+  const workbench = createWorkbench({
+    queue: {
+      fetch: async ({ offset, limit }) => ({ items: all.slice(offset, offset + limit), total: all.length }),
+      stageOf: item => item.stage
+    }
+  })
+  await workbench.load()
+  workbench.select('r49')
+  await workbench.next()
+  assert.equal(workbench.page, 2)
+
+  // 停在末页时处置完了这一页的项（或别处归档、日期条件滚动了），前面的页还有项
+  all = all.slice(0, 50)
+  await workbench.load()
+  assert.equal(workbench.page, 1)
+  assert.equal(workbench.visibleItems.length, 50)
+  assert.equal(workbench.currentId, 'r00')
+  assert.equal(workbench.loading, false)
+})
+
 test('场景给出的各阶段数量优先于本页统计，total 缺省取本页条数', async () => {
   const reported = createWorkbench({
     queue: {
