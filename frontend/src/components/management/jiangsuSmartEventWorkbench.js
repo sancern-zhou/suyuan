@@ -6,6 +6,7 @@ import { listTaskReviews } from '@/services/taskReviewsApi.js'
 import JiangsuWorkbenchSmartEventSurface from './JiangsuWorkbenchSmartEventSurface.vue'
 import JiangsuWorkbenchReviewDecision from './JiangsuWorkbenchReviewDecision.vue'
 import JiangsuWorkbenchTaskTab from './JiangsuWorkbenchTaskTab.vue'
+import JiangsuWorkbenchConversationTab from './JiangsuWorkbenchConversationTab.vue'
 import { createSmartEventReviewQueue } from './jiangsuReviewWorkbenchQueue.js'
 
 registerWorkbench({
@@ -17,6 +18,9 @@ registerWorkbench({
     component: JiangsuWorkbenchSmartEventSurface,
     decision: { component: JiangsuWorkbenchReviewDecision, when: item => item.stage === 'review' }
   },
-  // 主工作面的"关联任务"卡片用 openTab('tasks', 卡片) 打开，随带的卡片决定定位到哪一轮
-  tabs: [{ id: 'tasks', label: '任务执行详情', component: JiangsuWorkbenchTaskTab }]
+  tabs: [
+    // 主工作面的"关联任务"卡片用 openTab('tasks', 卡片) 打开，随带的卡片决定定位到哪一轮
+    { id: 'tasks', label: '任务执行详情', component: JiangsuWorkbenchTaskTab },
+    { id: 'conversation', label: '对话记录', component: JiangsuWorkbenchConversationTab }
+  ]
 })

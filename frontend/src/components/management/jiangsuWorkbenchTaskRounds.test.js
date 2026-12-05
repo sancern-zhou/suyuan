@@ -89,7 +89,7 @@ test('工单审核只有一次来源执行；查不到与查询失败分开标�
 
 test('两个场景包都注册了任务执行详情页签，关联任务卡片经主工作面在右区打开它', () => {
   for (const name of ['jiangsuFaultWorkOrderReviewWorkbench.js', 'jiangsuSmartEventWorkbench.js']) {
-    assert.match(read(name), /tabs: \[\{ id: 'tasks', label: '任务执行详情', component: JiangsuWorkbenchTaskTab \}\]/, name)
+    assert.match(read(name), /\{ id: 'tasks', label: '任务执行详情', component: JiangsuWorkbenchTaskTab \}/, name)
   }
   const surface = read('JiangsuWorkbenchSmartEventSurface.vue')
   assert.match(surface, /@open-task="openTaskTab"/)

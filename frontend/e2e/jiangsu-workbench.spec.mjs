@@ -65,8 +65,15 @@ function world() {
       decision: 'needs_action', comment: 'PM10 突升与站房门禁记录同时出现，建议派单现场核查。', level: 'P2'
     })
   ]
-  return { records, decisions: [], packRequests: {}, eventRequests: {}, resultQueries: [] }
+  return { records, decisions: [], packRequests: {}, eventRequests: {}, resultQueries: [], sessionRequests: [], resourceRequests: [] }
 }
+
+// 会话消息：用户提问、过程消息（页签不展开）、助手结论。
+const conversationOf = sessionId => [
+  { sequence_number: 1, type: 'user', content: `请审核 ${sessionId} 对应的业务对象` },
+  { sequence_number: 2, type: 'thought', content: '先看证据包' },
+  { sequence_number: 3, type: 'final', content: '**结论**：申报与曲线一致，建议归档。' }
+]
 
 // 事件任务卡片：每一轮研判一张。EVT-1 跑过两轮（第一轮失败），EVT-2 一轮。
 const eventCards = {
@@ -182,7 +189,8 @@ async function open(page, { workbench, panel, code }) {
       return json({ reviews: state.records.map(listShape), total: state.records.length })
     }
     const review = recordBy(/\/task-reviews\/(review_[^/]+)$/)
-    if (review) return json({ review })
+    // 审核详情按权限解析后给出执行会话；列表接口不带这个字段
+    if (review) return json({ review: { ...review, conversation_session_id: `sess_${review.subject_id}` } })
 
     if (pathname.endsWith('/work-order-reviews')) return json({ orders: [], statuses: ['待归档'], total: 0 })
     const source = /\/work-order-reviews\/([^/]+)\/sources\/([^/]+)$/.exec(pathname)
@@ -212,6 +220,18 @@ async function open(page, { workbench, panel, code }) {
     // 详情加载时总会取一次视频截图；没有视频证据时接口回 404
     if (/\/smart-events\/EVT-[^/]+\/video-image$/.test(pathname)) {
       return route.fulfill({ status: 404, json: { detail: 'video_not_found' } })
+    }
+
+    // 对话记录页签：会话消息按 sequence 倒序分页，资源目录给出会话里的图表
+    const sessionMessages = /\/sessions\/(sess_[^/]+)\/messages$/.exec(pathname)
+    if (sessionMessages) {
+      state.sessionRequests.push(sessionMessages[1])
+      return json({ messages: conversationOf(sessionMessages[1]), has_more: false, total_count: 3, oldest_sequence: 1 })
+    }
+    const sessionResources = /\/sessions\/(sess_[^/]+)\/resources$/.exec(pathname)
+    if (sessionResources) {
+      state.resourceRequests.push(sessionResources[1])
+      return json({ session_id: sessionResources[1], resources: [], total: 0, next_cursor: null })
     }
 
     // 执行记录只能按任务和日期段查
@@ -278,7 +298,21 @@ test('故障工单审核：选一条 → 看证据 → 决策 → 自动进入�
   await expect(side).toHaveCount(0)
   await expect(code).toHaveText('FA-3')
 
-  // 决策栏只有人工处理表单：审核标题、AI 结论、依据都在上方，不重复
+  // 对话记录页签：只读展示这次执行的会话，过程消息不展开；返回后仍是同一条
+  await page.locator('.wb-tab-trigger', { hasText: '对话记录' }).click()
+  await expect(side.locator('.wb-side-tab.is-active')).toHaveText('对话记录')
+  const conversation = side.locator('.wb-conversation-tab')
+  await expect(conversation.locator('.message-row')).toHaveCount(2)
+  await expect(conversation.locator('.message-row.user')).toContainText('请审核 sess_FA-3 对应的业务对象')
+  await expect(conversation.locator('.message-row.assistant')).toContainText('申报与曲线一致，建议归档')
+  await expect(conversation).not.toContainText('先看证据包')
+  await expect(conversation.locator('textarea, input')).toHaveCount(0)
+  // 会话来自审核详情解析的 conversation_session_id
+  expect(state.sessionRequests).toContain('sess_FA-3')
+  expect(state.resourceRequests).toContain('sess_FA-3')
+  await side.getByRole('button', { name: '关闭附属材料' }).click()
+  await expect(side).toHaveCount(0)
+  await expect(code).toHaveText('FA-3')
   await expect(bar.getByRole('heading', { name: '人工处理' })).toBeVisible()
   await expect(bar.getByRole('button', { name: '确认归档' })).toBeVisible()
   await expect(bar.getByRole('button', { name: '退回工单' })).toBeVisible()

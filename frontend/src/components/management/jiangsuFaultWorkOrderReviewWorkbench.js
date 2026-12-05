@@ -5,6 +5,7 @@ import { listTaskReviews } from '@/services/taskReviewsApi.js'
 import JiangsuWorkbenchFaultWorkOrderSurface from './JiangsuWorkbenchFaultWorkOrderSurface.vue'
 import JiangsuWorkbenchReviewDecision from './JiangsuWorkbenchReviewDecision.vue'
 import JiangsuWorkbenchTaskTab from './JiangsuWorkbenchTaskTab.vue'
+import JiangsuWorkbenchConversationTab from './JiangsuWorkbenchConversationTab.vue'
 import { createWorkOrderReviewQueue } from './jiangsuReviewWorkbenchQueue.js'
 
 registerWorkbench({
@@ -16,6 +17,10 @@ registerWorkbench({
     component: JiangsuWorkbenchFaultWorkOrderSurface,
     decision: { component: JiangsuWorkbenchReviewDecision, when: item => item.stage === 'review' }
   },
-  // 产出本次审核的那一次 AI 研判执行
-  tabs: [{ id: 'tasks', label: '任务执行详情', component: JiangsuWorkbenchTaskTab }]
+  tabs: [
+    // 产出本次审核的那一次 AI 研判执行
+    { id: 'tasks', label: '任务执行详情', component: JiangsuWorkbenchTaskTab },
+    // 那次执行的会话记录（只读）
+    { id: 'conversation', label: '对话记录', component: JiangsuWorkbenchConversationTab }
+  ]
 })
