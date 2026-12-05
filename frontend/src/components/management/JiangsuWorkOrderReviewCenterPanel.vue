@@ -1,6 +1,6 @@
 <template>
   <section class="wor-panel" aria-label="故障工单审核工作台">
-    <header class="wor-header">
+    <header v-if="!hosted" class="wor-header">
       <div class="wor-title">
         <h3>故障工单审核</h3>
         <p>按故障日期查看工单、AI 研判与证据</p>
@@ -124,7 +124,7 @@
           <span class="status-badge" :class="statusClass(entry.status)">{{ entry.status || '待审核' }}</span>
         </header>
 
-        <p class="action-hint">人工操作（确认归档 / 退回工单，退回需说明原因）统一在任务调度中心的审核卡片中进行，本页仅作证据查看。</p>
+        <p class="action-hint">{{ DECISION_HINT }}</p>
 
         <div class="workbench-layout">
           <aside class="workbench-index" aria-label="审核目录">
@@ -488,7 +488,7 @@
 </template>
 
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed, inject, ref, watch } from 'vue'
 import MarkdownRenderer from '@/components/MarkdownRenderer.vue'
 import JiangsuWeatherReviewChart from '@/components/visualization/JiangsuWeatherReviewChart.vue'
 import QcTaskDetailPanel from '@/components/visualization/QcTaskDetailPanel.vue'
@@ -534,6 +534,7 @@ import {
   DETAIL_CONTENT_KEYS,
   DETAIL_STEP_KEYS,
 } from '@/services/jiangsuWorkOrderReviewLabels.js'
+import { WORKBENCH_CONTEXT } from '@/components/workbench/useWorkbench.js'
 
 const props = defineProps({
   workspaceCommand: { type: Object, default: null },
@@ -544,6 +545,13 @@ const props = defineProps({
   listReturnCloses: { type: Boolean, default: false },
 })
 const emit = defineEmits(['close'])
+
+// 作为工作台主工作面嵌入时（骨架提供上下文），标题栏与"到任务调度中心去操作"的指引都不再适用：
+// 人工处置由工作台底部常驻的决策栏承担。其余入口没有该上下文，行为不变。
+const hosted = Boolean(inject(WORKBENCH_CONTEXT, null))
+const DECISION_HINT = hosted
+  ? '人工处置（确认归档 / 退回工单，退回需说明原因）在工作台底部的审核栏中进行。'
+  : '人工操作（确认归档 / 退回工单，退回需说明原因）统一在任务调度中心的审核卡片中进行，本页仅作证据查看。'
 
 const SECTION_LABELS = {
   work_order: '工单信息',

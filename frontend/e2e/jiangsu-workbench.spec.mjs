@@ -1,0 +1,321 @@
+import { expect, test } from 'playwright/test'
+
+// 江苏两个场景工作台的验收：选一条 → 看证据 → 决策 → 自动进入下一条，全程不离开工作台；
+// 以及两个详情面板在工作台之外保持原有呈现。接口按后端契约模拟：列表接口只返回基础字段
+// （没有 sections），人工处置的校验规则与 services/task_review.py 的 decide_review 一致。
+
+const LIST_KEYS = ['review_id', 'task_id', 'task_name', 'execution_id', 'category', 'title', 'summary',
+  'status', 'updated_at', 'version', 'subject_id', 'decision', 'review_basis', 'data_impact']
+const DECISION_LABELS = { approve: '建议通过', reject: '建议退回', needs_evidence: '需要补证', needs_action: '需要处置' }
+const at = hour => `2026-12-05T${String(hour).padStart(2, '0')}:00:00+08:00`
+const listShape = record => Object.fromEntries(LIST_KEYS.filter(key => key in record).map(key => [key, record[key]]))
+const EXPECTED_4XX = ['/decision', '/video-image']
+
+function makeReview({ category, subjectId, title, site, hour, decision, comment, dataImpact = [], level }) {
+  return {
+    review_id: `review_${subjectId}`, task_id: `task_${category}`, task_name: category,
+    execution_id: `run_${subjectId}`, category, subject_id: subjectId, title, site_name: site,
+    summary: comment, status: 'pending_review', version: 1, decision, comment,
+    review_basis: ['SOP-01'], checks: [], data_impact: dataImpact, evidence: [], actions: [],
+    sections: [{ title: category === '工单审核' ? '故障事实' : '事件类型与等级', fields: [
+      { label: '申报情况', value: '运维已填报处理反馈' },
+      { key: 'suggested_level', label: '建议等级', value: level || 'P2' }
+    ] }],
+    updated_at: at(hour), human_decision: null
+  }
+}
+
+// 与后端 decide_review 相同的三条校验：版本一致、退回必填意见、涉及剔除必须核验区间。
+function applyDecision(record, body) {
+  if (body.version !== record.version) return '结果已更新，请刷新后审核'
+  if (body.action === 'reject' && !String(body.comment || '').trim()) return '退回工单必须填写审核意见说明原因'
+  const excludes = [...record.data_impact, ...body.data_impact].some(item => ['exclude', 'partial_exclude'].includes(item.decision))
+  if (body.action === 'confirm' && excludes && !body.intervals_confirmed) return '涉及数据剔除，必须人工核验时间区间与合理性'
+  record.status = body.action === 'confirm' ? 'archived' : 'rejected'
+  record.human_decision = { ...body, actor: { username: '审核员' }, occurred_at: at(12) }
+  record.version += 1
+  record.updated_at = at(12)
+  return null
+}
+
+// 一条审核结果同时对应三种视图：列表行、详情记录，以及项目侧的业务对象（证据包 / 事件）。
+function world() {
+  const records = [
+    makeReview({
+      category: '工单审核', subjectId: 'FA-3', title: '兴化站 自动质控跨度不合格工单审核', site: '兴化站', hour: 11,
+      decision: 'reject', comment: '首检跨度不合格，建议退回并修正剔除申报。',
+      dataImpact: [{ pollutant: 'NO', station_code: 'XH', granularity: 'hour', decision: 'keep', basis: '无数据影响' }]
+    }),
+    makeReview({
+      category: '工单审核', subjectId: 'FA-2', title: '靖江站 故障期间数据缺失工单审核', site: '靖江站', hour: 10,
+      decision: 'approve', comment: '申报的故障时段与监测曲线一致，建议归档并剔除受影响时段。',
+      dataImpact: [{ pollutant: 'SO2', station_code: 'JJ', granularity: 'hour', decision: 'partial_exclude',
+        start: '2026-12-04T08:00:00+08:00', end: '2026-12-04T10:00:00+08:00', basis: '期间污染物浓度归零', boundary_sources: ['小时值'] }]
+    }),
+    makeReview({
+      category: '工单审核', subjectId: 'FA-1', title: '泰兴站 采样管路堵塞工单审核', site: '泰兴站', hour: 9,
+      decision: 'needs_evidence', comment: '缺少恢复复测记录，需要补证。'
+    }),
+    makeReview({
+      category: '智能事件', subjectId: 'EVT-2', title: '靖江站疑似仪器故障', site: '靖江站', hour: 11,
+      decision: 'approve', comment: 'SO2 与 NO 同步归零且站房温度异常，判定为仪器故障，无数据影响。', level: 'P3'
+    }),
+    makeReview({
+      category: '智能事件', subjectId: 'EVT-1', title: '泰兴站疑似站房环境影响', site: '泰兴站', hour: 10,
+      decision: 'needs_action', comment: 'PM10 突升与站房门禁记录同时出现，建议派单现场核查。', level: 'P2'
+    })
+  ]
+  return { records, decisions: [], packRequests: {}, eventRequests: {} }
+}
+
+const packOf = record => {
+  const entry = {
+    working_order_code: record.subject_id, title: record.title, site_name: record.site_name,
+    pollutant: record.data_impact[0]?.pollutant || 'NO',
+    window_start: '2026-12-04 08:00:00', window_end: '2026-12-04 12:00:00',
+    status: { archived: '已归档', rejected: '已退回' }[record.status] || '待归档'
+  }
+  const human = record.human_decision
+  return {
+    entry,
+    index: {
+      ...entry,
+      judgment: {
+        review_id: record.review_id, version: record.version, decision: record.decision,
+        decision_label: DECISION_LABELS[record.decision], comment: record.comment,
+        data_impact: record.data_impact, sections: record.sections, review_basis: record.review_basis,
+        title: record.title, summary: record.summary, judged_at: record.updated_at
+      },
+      // 与后端 apply_human_decision 回写的操作记录一致
+      operations: human ? [{ action: human.action, label: human.action === 'confirm' ? '归档' : '退回',
+        comment: human.comment, actor: human.actor, at: human.occurred_at, source: 'task_review_decision' }] : [],
+      sources: { work_order: { status: 'success', record_count: 1, summary: '工单 1 条' } }
+    }
+  }
+}
+
+const eventOf = record => ({
+  event_id: record.subject_id, event_name: record.title, site_name: record.site_name, site_id: record.subject_id,
+  event_type: '疑似仪器故障',
+  // 智能事件的业务状态：人工退回后仍是待复核（等待增量研判），与 jiangsuReviewStatus 一致
+  event_status: record.status === 'archived' ? '已归档' : '待复核',
+  review_id: record.review_id, archived: record.status === 'archived',
+  latest_occurrence_time: '2026-12-04 09:00:00', event_start_time: '2026-12-04 08:00:00', event_end_time: '2026-12-04 10:00:00',
+  ai_event_type: '疑似仪器故障', ai_suggested_level: record.sections[0].fields[1].value,
+  ai_judgment: { final_response: record.comment }, judgment_history: [], operation_records: [],
+  evidence_package: { sources: {}, gaps: [] }
+})
+
+// 装上接口模拟并打开夹具页。没有模拟到的请求记入 unexpected：场景包不该调用列表与详情之外的接口。
+async function open(page, { workbench, panel, code }) {
+  const state = world()
+  const errors = []
+  const unexpected = []
+  page.on('pageerror', error => errors.push(error.message))
+  page.on('console', message => {
+    if (message.type() !== 'error') return
+    // 开发服务器的热更新连接被浏览器的本地网络访问策略拦截，与被测代码无关。
+    if (/WebSocket connection to 'ws:\/\/127\.0\.0\.1|\[vite\] failed to connect to websocket|your current setup:|\(browser\) 127\.0\.0\.1:|Check out your Vite \/ network configuration/.test(message.text())) return
+    // 浏览器对 4xx 响应一律记一条资源加载失败；这两类 4xx 是用例有意触发的——校验不通过的处置、没有视频证据。
+    if (/^Failed to load resource/.test(message.text()) && EXPECTED_4XX.some(suffix => message.location().url.endsWith(suffix))) return
+    errors.push(message.text())
+  })
+  await page.route('**/api/**', async route => {
+    const url = new URL(route.request().url())
+    const { pathname } = url
+    // 源码模块的路径里也有 /api/（src/api/*），不是接口请求
+    if (pathname.includes('/src/api/')) return route.continue()
+    const json = payload => route.fulfill({ json: payload })
+    const recordBy = regex => state.records.find(record => record.review_id === regex.exec(pathname)?.[1])
+
+    const decision = recordBy(/\/task-reviews\/(review_[^/]+)\/decision$/)
+    if (decision) {
+      const body = route.request().postDataJSON()
+      const problem = applyDecision(decision, body)
+      if (problem) return route.fulfill({ status: 400, json: { detail: problem } })
+      state.decisions.push(body)
+      return json({ review: decision })
+    }
+    if (pathname.endsWith('/task-reviews')) {
+      return json({ reviews: state.records.map(listShape), total: state.records.length })
+    }
+    const review = recordBy(/\/task-reviews\/(review_[^/]+)$/)
+    if (review) return json({ review })
+
+    if (pathname.endsWith('/work-order-reviews')) return json({ orders: [], statuses: ['待归档'], total: 0 })
+    const source = /\/work-order-reviews\/([^/]+)\/sources\/([^/]+)$/.exec(pathname)
+    if (source) {
+      return json({ source: source[2], data: { order: { orderTitle: source[1] }, attachments: [] } })
+    }
+    const pack = /\/work-order-reviews\/([^/]+)$/.exec(pathname)
+    if (pack) {
+      state.packRequests[pack[1]] = (state.packRequests[pack[1]] || 0) + 1
+      return json(packOf(state.records.find(item => item.subject_id === pack[1])))
+    }
+
+    if (pathname.endsWith('/smart-events')) {
+      return json({ events: [], page: 1, total: 0, stats: { total: 0, pending: 0, stations: 0 }, filters: { statuses: [], types: [], levels: [] } })
+    }
+    if (pathname.endsWith('/smart-events/demo-window')) return json({})
+    if (pathname.endsWith('/smart-events/config/current')) return json({ config: {} })
+    if (pathname.endsWith('/smart-events/tasks')) return json({ tasks: [] })
+    const event = /\/smart-events\/(EVT-[^/]+)$/.exec(pathname)?.[1]
+    if (event) {
+      state.eventRequests[event] = (state.eventRequests[event] || 0) + 1
+      return json({ event: eventOf(state.records.find(record => record.subject_id === event)), platform_order_types: [] })
+    }
+    // 详情加载时总会取一次视频截图；没有视频证据时接口回 404
+    if (/\/smart-events\/EVT-[^/]+\/video-image$/.test(pathname)) {
+      return route.fulfill({ status: 404, json: { detail: 'video_not_found' } })
+    }
+
+    unexpected.push(`${route.request().method()} ${pathname}${url.search}`)
+    return route.fulfill({ status: 404, json: { detail: 'unexpected request' } })
+  })
+  const attributes = workbench ? `data-workbench="${workbench}"` : `data-panel="${panel}" data-code="${code}"`
+  await page.route('**/__workbench_e2e__', route => route.fulfill({
+    contentType: 'text/html',
+    body: `<div id="app" ${attributes} style="height:900px"></div><script type="module" src="/e2e/jiangsuWorkbenchHarness.js"></script>`
+  }))
+  await page.goto('/__workbench_e2e__')
+  return { state, errors, unexpected }
+}
+
+const stageBadge = page => page.locator('.wb-item-head .wb-stage')
+
+test('故障工单审核：选一条 → 看证据 → 决策 → 自动进入下一条，全程不离开工作台', async ({ page }) => {
+  const { state, errors, unexpected } = await open(page, { workbench: 'jiangsu-fault-work-order-review' })
+  const rows = page.locator('.wbq-option')
+  const code = page.locator('.wb-work .detail-header .order-code')
+  const bar = page.locator('.wb-decision')
+
+  // 队列只收工单审核，默认视图不含已结束，按完成时间倒序；行上带 AI 建议
+  await expect(page.locator('.wb-title')).toHaveText('故障工单审核')
+  await expect(page.locator('.wb-count')).toHaveText('待我处理 3')
+  await expect(rows).toHaveCount(3)
+  await expect(rows.first()).toContainText('兴化站')
+  await expect(rows.first()).toContainText('建议退回')
+  await page.evaluate(() => { window.__frame = document.querySelector('.workbench') })
+
+  // 选中队首：证据包详情直接在主工作面里，不再跳到另一个页面
+  await expect(code).toHaveText('FA-3')
+  await expect(page.locator('#wor-section-judgment')).toContainText('首检跨度不合格')
+  await expect(page.locator('.wb-work .action-hint')).toContainText('在工作台底部的审核栏中进行')
+  await expect(page.locator('.wor-header')).toHaveCount(0)
+
+  // 决策栏只有人工处理表单：审核标题、AI 结论、依据都在上方，不重复
+  await expect(bar.getByRole('heading', { name: '人工处理' })).toBeVisible()
+  await expect(bar.getByRole('button', { name: '确认归档' })).toBeVisible()
+  await expect(bar.getByRole('button', { name: '退回工单' })).toBeVisible()
+  await expect(bar.locator('.review-header')).toBeHidden()
+  await expect(bar).not.toContainText('首检跨度不合格', { useInnerText: true })
+  await expect(bar).not.toContainText('兴化站 自动质控跨度不合格工单审核', { useInnerText: true })
+
+  // 退回必须说明原因：沿用审核卡片自身的校验，不会发出请求
+  await bar.getByRole('button', { name: '退回工单' }).click()
+  await expect(bar.getByRole('alert')).toContainText('退回工单必须填写审核意见说明原因')
+  expect(state.decisions).toHaveLength(0)
+
+  // 在队列里选第二条，确认归档；涉及数据剔除时后端要求先核验区间
+  await rows.nth(1).click()
+  await expect(code).toHaveText('FA-2')
+  await bar.getByRole('button', { name: '确认归档' }).click()
+  await expect(bar.getByRole('alert')).toContainText('涉及数据剔除，必须人工核验时间区间与合理性')
+  await bar.getByLabel('已核验结论中涉及的数据剔除区间及合理性').check()
+  await bar.getByRole('button', { name: '确认归档' }).click()
+
+  await expect(rows).toHaveCount(2)
+  await expect(page.locator('.wb-count')).toHaveText('待我处理 2')
+  // 自动进入刚处置那条之后下一条仍等人的工单，而不是回到队首
+  await expect(code).toHaveText('FA-1')
+  await expect(page.locator('.wb-item-title')).toHaveText('泰兴站 采样管路堵塞工单审核')
+  await expect(bar.getByRole('button', { name: '确认归档' })).toBeVisible()
+  // 焦点交还队列，方向键可以直接继续
+  expect(await page.evaluate(() => document.activeElement?.hasAttribute('data-workbench-queue'))).toBe(true)
+  await page.getByRole('button', { name: '上一条', exact: true }).click()
+  await expect(code).toHaveText('FA-3')
+  expect(state.decisions).toEqual([
+    expect.objectContaining({ action: 'confirm', version: 1, intervals_confirmed: true, decision: 'approve' })
+  ])
+
+  // 切到已结束：刚处置的工单在这里，证据包状态已同步，没有决策栏
+  await page.locator('.wbq-filter', { hasText: '阶段' }).locator('select').selectOption('done')
+  await expect(rows).toHaveCount(1)
+  await expect(code).toHaveText('FA-2')
+  await expect(stageBadge(page)).toHaveText('已结束')
+  await expect(page.locator('.wb-work .detail-header .status-badge')).toHaveText('已归档')
+  await expect(page.locator('.wb-decision')).toHaveCount(0)
+
+  // 全程没有离开工作台：外壳一直是同一个元素
+  expect(await page.evaluate(() => document.querySelector('.workbench') === window.__frame)).toBe(true)
+  // 每换到一条只取一次证据包：处置后进入下一条时不多取一遍
+  expect(state.packRequests).toEqual({ 'FA-3': 2, 'FA-2': 2, 'FA-1': 1 })
+  expect(unexpected).toEqual([])
+  expect(errors).toEqual([])
+})
+
+test('智能事件研判：决策后自动进入下一条；退回后留在原项，详情按最新状态重新取数', async ({ page }) => {
+  const { state, errors, unexpected } = await open(page, { workbench: 'jiangsu-smart-event-review' })
+  const rows = page.locator('.wbq-option')
+  const eventName = page.locator('.wb-work .event-detail .detail-header h3')
+  const work = page.locator('.wb-work')
+  const bar = page.locator('.wb-decision')
+
+  await expect(page.locator('.wb-title')).toHaveText('智能事件研判')
+  await expect(rows).toHaveCount(2)
+  await expect(eventName).toHaveText('靖江站疑似仪器故障')
+  await expect(page.locator('#smart-evidence-judgment')).toContainText('判定为仪器故障')
+
+  // 工作台内：没有面板自带的标题栏；派单、反馈仍在详情里；审核与归档改由决策栏承担；
+  // 关联任务要跳到任务执行工作区，工作台里暂未接入，不列出
+  await expect(work.locator('.panel-header')).toHaveCount(0)
+  await expect(work.getByRole('button', { name: '派单处理' })).toBeVisible()
+  await expect(work.getByRole('button', { name: '事件反馈' })).toBeVisible()
+  await expect(work.getByRole('button', { name: '审核与归档' })).toHaveCount(0)
+  await expect(work.locator('.workbench-index-item', { hasText: '关联任务' })).toHaveCount(0)
+
+  // 确认归档后进入下一条待处理的事件
+  await bar.getByRole('button', { name: '确认归档' }).click()
+  await expect(rows).toHaveCount(1)
+  await expect(eventName).toHaveText('泰兴站疑似站房环境影响')
+
+  // 退回最后一条：智能事件退回后仍是待复核，留在原项；证据详情要按最新状态重新取数
+  const detailRequests = () => state.eventRequests['EVT-1']
+  // 进入下一条时只取一次详情
+  expect(detailRequests()).toBe(1)
+  const before = detailRequests()
+  await bar.getByPlaceholder('确认归档可不填；退回工单必须说明原因，意见将随工单打回给运维人员').fill('现场核查后补充说明')
+  await bar.getByRole('button', { name: '退回工单' }).click()
+  await expect(bar.getByRole('heading', { name: '人工处理记录' })).toBeVisible()
+  await expect(rows).toHaveCount(1)
+  await expect(stageBadge(page)).toHaveText('待我处理')
+  await expect(eventName).toHaveText('泰兴站疑似站房环境影响')
+  await expect.poll(detailRequests).toBe(before + 1)
+  expect(state.decisions.map(body => [body.action, body.comment])).toEqual([
+    ['confirm', ''], ['reject', '现场核查后补充说明']
+  ])
+
+  expect(unexpected).toEqual([])
+  expect(errors).toEqual([])
+})
+
+test('工单审核面板在工作台之外保持原有呈现（任务调度中心「查看详情」直达）', async ({ page }) => {
+  const { unexpected, errors } = await open(page, { panel: 'work-order', code: 'FA-3' })
+  await expect(page.locator('.wor-header h3')).toHaveText('故障工单审核')
+  await expect(page.locator('.detail-header .order-code')).toHaveText('FA-3')
+  await expect(page.locator('.action-hint')).toHaveText(
+    '人工操作（确认归档 / 退回工单，退回需说明原因）统一在任务调度中心的审核卡片中进行，本页仅作证据查看。')
+  expect(unexpected).toEqual([])
+  expect(errors).toEqual([])
+})
+
+test('智能事件面板在工作台之外保持原有呈现（任务调度中心「查看详情」直达）', async ({ page }) => {
+  const { unexpected, errors } = await open(page, { panel: 'smart-event', code: 'EVT-1' })
+  await expect(page.locator('.panel-header h2')).toHaveText('智能事件详情')
+  await expect(page.getByRole('button', { name: '返回列表' })).toBeVisible()
+  await expect(page.locator('.event-detail .detail-header h3')).toHaveText('泰兴站疑似站房环境影响')
+  await expect(page.getByRole('button', { name: '审核与归档' })).toBeVisible()
+  await expect(page.locator('.workbench-index-item', { hasText: '关联任务' })).toHaveCount(1)
+  expect(unexpected).toEqual([])
+  expect(errors).toEqual([])
+})

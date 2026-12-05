@@ -1,6 +1,6 @@
 <template>
   <section ref="rootRef" class="smart-event-center" :class="{ 'detail-mode': viewMode !== 'list', 'workbench-fit': workbenchActive }">
-    <header class="panel-header">
+    <header v-if="!hosted" class="panel-header">
       <div class="panel-title">
         <i class="title-mark"></i>
         <h2>{{ viewMode === 'list' ? '智能事件中心' : viewMode === 'config' ? '事件中心配置' : '智能事件详情' }}</h2>
@@ -288,7 +288,7 @@
                     <div class="disposal-actions">
                       <button type="button" class="disposal-button primary" :disabled="!['待复核', '已反馈'].includes(selectedEvent.event_status)" @click="openDispatchPage">派单处理</button>
                       <button type="button" class="disposal-button" :disabled="!['待复核', '待反馈', '已反馈'].includes(selectedEvent.event_status)" @click="openFeedbackDialog">事件反馈</button>
-                      <button type="button" class="disposal-button" @click="reviewDialogVisible = true" :disabled="!selectedEvent.review_id">审核与归档</button>
+                        <button v-if="!hosted" type="button" class="disposal-button" @click="reviewDialogVisible = true" :disabled="!selectedEvent.review_id">审核与归档</button>
                     </div>
                     <div class="operation-history-block" aria-label="操作历史">
                       <h4>操作历史</h4>
@@ -469,13 +469,14 @@
 import { eventAlarmRows, groupAlarmRows } from './jiangsuEventAlarms.js'
 import TaskReviewPanel from '@/components/reviews/TaskReviewPanel.vue'
 import { jiangsuJudgmentDetails } from './jiangsuJudgmentPresentation.js'
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, inject, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { authFetch } from '@/auth/http'
 import * as echarts from 'echarts'
 import MarkdownRenderer from '@/components/MarkdownRenderer.vue'
 import { getTaskReview } from '@/services/taskReviewsApi.js'
 import { CHART_PRIMARY, CHART_ALARM } from '@/services/chart/chartColors'
 import { CHART_COMPARISON_PAIRS, switcherPollutantGroups } from '@/components/visualization/reviewTimeSeriesData.js'
+import { WORKBENCH_CONTEXT } from '@/components/workbench/useWorkbench.js'
 import {
   dispatchJiangsuSmartEventOrder,
   getJiangsuSmartEvent,
@@ -499,6 +500,11 @@ const props = defineProps({
   showListActions: { type: Boolean, default: true }
 })
 const emit = defineEmits(['close', 'open-task', 'open-judgment-conversation'])
+
+// 作为工作台主工作面嵌入时（骨架提供上下文），标题栏不再显示；人工处置由工作台底部常驻的
+// 决策栏承担，"审核与归档"弹窗不再重复出现；"关联任务"要跳到任务执行工作区，在工作台里
+// 暂未接入（P1 的右区页签），先不列出，避免出现点了没有去处的入口。其余入口没有该上下文，行为不变。
+const hosted = Boolean(inject(WORKBENCH_CONTEXT, null))
 
 const DEFAULT_LIST_TIME_FORMATTER = new Intl.DateTimeFormat('en-CA', {
   timeZone: 'Asia/Shanghai',
@@ -839,7 +845,7 @@ const workbenchSections = computed(() => [
   { key: 'judgment', label: 'AI研判结果', index: evidenceSourceEntries.value.length + 2, value: { status: judgment.value?.final_response ? 'success' : 'empty', success: Boolean(judgment.value?.final_response) } },
   { key: 'disposal', label: '处置操作', index: evidenceSourceEntries.value.length + 3, value: { status: selectedEvent.value?.archived ? 'success' : 'empty', success: Boolean(selectedEvent.value?.archived) } },
   { key: 'tasks', label: '关联任务', index: evidenceSourceEntries.value.length + 4, value: { status: tasks.value.length ? 'success' : 'empty', success: tasks.value.length > 0 } },
-])
+].filter(section => !hosted || section.key !== 'tasks'))
 const detailAlarmRows = computed(() => eventAlarmRows(selectedEvent.value))
 const detailAlarmGroups = computed(() => groupAlarmRows(detailAlarmRows.value))
 const alarmGroupTimeText = group => {
