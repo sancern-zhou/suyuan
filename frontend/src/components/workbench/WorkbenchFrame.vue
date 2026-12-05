@@ -128,6 +128,9 @@
         </aside>
       </template>
     </div>
+
+    <!-- 场景声明了对话能力时，工作台有自己的对话浮球与浮窗；它跨工作项延续，所以挂在四区之外 -->
+    <WorkbenchConversationHost v-if="definition.conversation" :definition="definition" />
   </section>
 </template>
 
@@ -137,6 +140,7 @@ import WidthResizer from '@/components/reactAnalysis/WidthResizer.vue'
 import { WORKBENCH_CONTEXT, useWorkbench } from './useWorkbench.js'
 import { WORKBENCH_SOURCE_LABELS, WORKBENCH_STAGE_LABELS } from './workbenchCore.js'
 import { listWorkbenches } from './workbenchRegistry.js'
+import WorkbenchConversationHost from './WorkbenchConversationHost.vue'
 import WorkbenchQueue from './WorkbenchQueue.vue'
 
 const props = defineProps({

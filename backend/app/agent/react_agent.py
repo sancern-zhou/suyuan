@@ -861,6 +861,9 @@ class ReActAgent:
                 if manual_mode == "assistant" and isinstance(page_context, dict)
                 else None
             )
+            # 工作项事实不限模式：场景给哪个智能体开了对话浮窗，就随哪个模式的请求进来。
+            work_item = (runtime_metadata or {}).get("work_item")
+            react_loop.context_builder.work_item = dict(work_item) if isinstance(work_item, dict) else None
 
             if manual_mode in {"query", "graph"} and map_context:
                 react_loop.context_builder.map_context = map_context

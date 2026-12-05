@@ -483,6 +483,37 @@ class AssistantPageContext(BaseModel):
         return self
 
 
+class WorkItemContext(BaseModel):
+    """场景工作台对话浮窗随提问提交的当前工作项事实。
+
+    只带定位用的字段：工作台、工作项业务编号、所处阶段与处置进度。研判结论、
+    过程和证据不在这里，由智能体按需用工具取。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    workbench_id: str = Field(min_length=1, max_length=64)
+    workbench_title: Optional[str] = Field(default=None, min_length=1, max_length=100)
+    kind: Optional[str] = Field(default=None, min_length=1, max_length=32)
+    subject_id: str = Field(min_length=1, max_length=160)
+    review_id: Optional[str] = Field(default=None, min_length=1, max_length=80)
+    title: Optional[str] = Field(default=None, min_length=1, max_length=200)
+    stage: Optional[str] = Field(default=None, min_length=1, max_length=16)
+    decision: Optional[str] = Field(default=None, min_length=1, max_length=32)
+
+    @model_validator(mode="after")
+    def strip_fields(self) -> "WorkItemContext":
+        for field in type(self).model_fields:
+            value = getattr(self, field)
+            if value is None:
+                continue
+            stripped = value.strip()
+            if not stripped:
+                raise ValueError(f"{field} cannot be empty")
+            setattr(self, field, stripped)
+        return self
+
+
 class AgentAnalyzeRequest(BaseModel):
     """Agent 分析请求"""
     model_config = ConfigDict(
@@ -564,6 +595,10 @@ class AgentAnalyzeRequest(BaseModel):
     page_context: Optional[AssistantPageContext] = Field(
         None,
         description="Web 助手浮窗当前页面导航事实，仅 mode=assistant 时消费",
+    )
+    work_item: Optional[WorkItemContext] = Field(
+        None,
+        description="场景工作台对话浮窗的当前工作项事实，只进本轮上下文、不进历史；不限模式",
     )
     model_tier: Optional[str] = Field(
         None,
@@ -983,6 +1018,11 @@ async def analyze_stream(
                 analyze_kwargs["runtime_metadata"]["page_context"] = request.page_context.model_dump(
                     exclude_none=True
                 )
+        # 工作项事实跟着场景声明的智能体模式走，不属于助手专属分支。
+        if request.work_item is not None:
+            analyze_kwargs["runtime_metadata"]["work_item"] = request.work_item.model_dump(
+                exclude_none=True
+            )
         if request.mode == "board" and request.board_context:
             analyze_kwargs["board_context"] = request.board_context
             current_xml = request.board_context.get("current_xml") or request.board_context.get("currentXml") or ""

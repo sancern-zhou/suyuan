@@ -62,6 +62,8 @@ export function useConversationActions(store, { getState = null, preserveCurrent
       activeContexts: Array.isArray(payload.activeContexts) ? payload.activeContexts : null,
       messageAttachments: payload.messageAttachments || [],
       pageContext: payload.pageContext || null,
+      // 工作台对话浮窗随消息带上的当前工作项事实（只进当轮上下文，不进历史）。
+      workItem: payload.workItem || null,
       // Ctrl/Cmd+Enter 运行时反转默认投递方式（引导 ↔ 排队）。
       followupModifier: payload.followupModifier === true,
       preserveCurrentMode,

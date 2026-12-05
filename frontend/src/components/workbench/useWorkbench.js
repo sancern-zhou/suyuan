@@ -1,7 +1,7 @@
 import { computed, inject, reactive, ref, watch } from 'vue'
 import {
-  LAYOUT_DEFAULTS,
   countByStage,
+  defaultLayout,
   filterByStage,
   nextActionableId,
   nextId,
@@ -203,7 +203,7 @@ export function useWorkbench(definition, { storage = defaultStorage() } = {}) {
   }
 
   function resetLayout() {
-    layout.value = { ...LAYOUT_DEFAULTS }
+    layout.value = defaultLayout()
     writeLayout(storage, definition.id, layout.value)
   }
 
