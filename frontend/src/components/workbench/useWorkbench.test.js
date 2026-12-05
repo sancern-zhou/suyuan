@@ -1,0 +1,232 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { nextTick } from 'vue'
+
+import { LAYOUT_DEFAULTS } from './workbenchCore.js'
+import { useWorkbench } from './useWorkbench.js'
+
+const WorkSurface = { render() {} }
+const DetailTab = { render() {} }
+
+const row = (subjectId, stage, extra = {}) => ({ subjectId, stage, ...extra })
+
+function createWorkbench(overrides = {}) {
+  return useWorkbench({
+    id: 'demo',
+    title: '演示',
+    queue: {
+      fetch: async () => ({ items: [] }),
+      stageOf: item => item.stage,
+      sourceOf: item => item.source
+    },
+    work: { component: WorkSurface },
+    ...overrides
+  }, { storage: null })
+}
+
+function workbenchOver(rows) {
+  return createWorkbench({
+    queue: { fetch: async () => ({ items: rows.map(item => ({ ...item })) }), stageOf: item => item.stage }
+  })
+}
+
+const ids = workbench => workbench.visibleItems.map(item => item.subjectId)
+
+test('加载后按阶段排序并选中队首，统计各阶段数量', async () => {
+  const workbench = workbenchOver([row('a', 'done'), row('b', 'working'), row('c', 'review')])
+  await workbench.load()
+  assert.deepEqual(ids(workbench), ['c', 'b'])
+  assert.equal(workbench.currentId, 'c')
+  assert.equal(workbench.total, 3)
+  assert.equal(workbench.position, 1)
+  assert.deepEqual(workbench.counts, { review: 1, blocked: 0, working: 1, queued: 0, done: 1 })
+})
+
+test('只有切到已结束才看到已结束的项', async () => {
+  const workbench = workbenchOver([row('a', 'done'), row('b', 'review')])
+  await workbench.load()
+  assert.deepEqual(ids(workbench), ['b'])
+  await workbench.setStageFilter('done')
+  assert.deepEqual(ids(workbench), ['a'])
+  assert.equal(workbench.currentId, 'a')
+  await workbench.setStageFilter('')
+  assert.equal(workbench.currentId, 'b')
+})
+
+test('上一条/下一条在队列内移动，两端不可再移', async () => {
+  const workbench = workbenchOver([row('a', 'review'), row('b', 'review'), row('c', 'working')])
+  await workbench.load()
+  assert.equal(workbench.hasPrev, false)
+  await workbench.next()
+  assert.equal(workbench.currentId, 'b')
+  await workbench.next()
+  assert.equal(workbench.currentId, 'c')
+  assert.equal(workbench.hasNext, false)
+  await workbench.next()
+  assert.equal(workbench.currentId, 'c')
+  await workbench.prev()
+  assert.equal(workbench.currentId, 'b')
+  await workbench.prev()
+  await workbench.prev()
+  assert.equal(workbench.currentId, 'a')
+})
+
+test('处置后进入刚处置那条之后下一条仍等人的项，而不是简单回到队首', async () => {
+  const rows = [row('a', 'working'), row('b', 'review'), row('c', 'review'), row('d', 'review')]
+  const workbench = workbenchOver(rows)
+  await workbench.load()
+  workbench.select('c')
+  rows.find(item => item.subjectId === 'c').stage = 'done'
+  await workbench.onDecided({ action: 'confirm' })
+  assert.deepEqual(ids(workbench), ['b', 'd', 'a'])
+  assert.equal(workbench.currentId, 'd')
+})
+
+test('只剩一条待处理时处置后落到队列剩余的首位', async () => {
+  const rows = [row('only', 'review'), row('other', 'working')]
+  const workbench = workbenchOver(rows)
+  await workbench.load()
+  rows[0].stage = 'done'
+  await workbench.onDecided({})
+  assert.deepEqual(ids(workbench), ['other'])
+  assert.equal(workbench.currentId, 'other')
+})
+
+test('场景可以用 afterDecide 改写处置后的去向', async () => {
+  const received = []
+  const rows = [row('a', 'review'), row('b', 'review')]
+  const workbench = createWorkbench({
+    queue: { fetch: async () => ({ items: rows.map(item => ({ ...item })) }), stageOf: item => item.stage },
+    afterDecide: async (item, result) => {
+      received.push([item.subjectId, result])
+      return { advance: false }
+    }
+  })
+  await workbench.load()
+  await workbench.onDecided({ action: 'reject' })
+  assert.deepEqual(received, [['a', { action: 'reject' }]])
+  assert.equal(workbench.currentId, 'a')
+  assert.equal(workbench.deciding, false)
+})
+
+test('取数失败时保留上一次的列表并显式报错', async () => {
+  let failing = false
+  const workbench = createWorkbench({
+    queue: {
+      fetch: async () => {
+        if (failing) throw new Error('网络异常')
+        return { items: [row('a', 'review')] }
+      },
+      stageOf: item => item.stage
+    }
+  })
+  await workbench.load()
+  failing = true
+  await workbench.load()
+  assert.equal(workbench.error, '网络异常')
+  assert.deepEqual(ids(workbench), ['a'])
+  assert.equal(workbench.currentId, 'a')
+  assert.equal(workbench.loading, false)
+})
+
+test('先发后到的取数结果被丢弃', async () => {
+  let resolveSlow
+  const workbench = createWorkbench({
+    queue: {
+      fetch: ({ filters }) => (filters.slow
+        ? new Promise(resolve => { resolveSlow = resolve })
+        : Promise.resolve({ items: [row('fast', 'review')] })),
+      stageOf: item => item.stage
+    }
+  })
+  const slow = workbench.setFilters({ slow: true })
+  await workbench.setFilters({ slow: false })
+  assert.deepEqual(ids(workbench), ['fast'])
+  assert.equal(workbench.loading, false)
+
+  resolveSlow({ items: [row('slow', 'review')] })
+  await slow
+  assert.deepEqual(ids(workbench), ['fast'])
+  assert.equal(workbench.loading, false)
+})
+
+test('页签随当前项变化，对新的项不可用时自动关闭', async () => {
+  const workbench = createWorkbench({
+    queue: {
+      fetch: async () => ({ items: [row('a', 'review', { source: 'rerun' }), row('b', 'review')] }),
+      stageOf: item => item.stage,
+      sourceOf: item => item.source
+    },
+    tabs: [{ id: 'history', label: '历史', component: DetailTab, when: item => item.source === 'rerun' }]
+  })
+  await workbench.load()
+  workbench.openTab('history')
+  assert.equal(workbench.activeTab.id, 'history')
+
+  workbench.select('b')
+  await nextTick()
+  assert.deepEqual(workbench.tabs, [])
+  assert.equal(workbench.activeTabId, null)
+
+  workbench.openTab('history')
+  assert.equal(workbench.activeTabId, null)
+  workbench.closeTab()
+  assert.equal(workbench.activeTab, null)
+})
+
+test('队列到页尾时翻到下一页，回到页首时翻回上一页', async () => {
+  const all = Array.from({ length: 60 }, (_, index) => row(`r${String(index).padStart(2, '0')}`, 'review'))
+  const workbench = createWorkbench({
+    queue: {
+      fetch: async ({ offset, limit }) => ({ items: all.slice(offset, offset + limit), total: all.length }),
+      stageOf: item => item.stage
+    }
+  })
+  await workbench.load()
+  assert.equal(workbench.page, 1)
+  assert.equal(workbench.visibleItems.length, 50)
+  assert.equal(workbench.pageCount, 2)
+
+  workbench.select('r49')
+  await workbench.next()
+  assert.equal(workbench.page, 2)
+  assert.equal(workbench.visibleItems.length, 10)
+  assert.equal(workbench.currentId, 'r50')
+
+  await workbench.prev()
+  assert.equal(workbench.page, 1)
+  assert.equal(workbench.currentId, 'r49')
+})
+
+test('场景给出的各阶段数量优先于本页统计，total 缺省取本页条数', async () => {
+  const reported = createWorkbench({
+    queue: {
+      fetch: async () => ({ items: [row('a', 'review')], total: 120, counts: { review: 7, done: 90 } }),
+      stageOf: item => item.stage
+    }
+  })
+  await reported.load()
+  assert.equal(reported.total, 120)
+  assert.equal(reported.counts.review, 7)
+  assert.equal(reported.counts.done, 90)
+  assert.equal(reported.counts.working, 0)
+
+  const plain = workbenchOver([row('a', 'review'), row('b', 'review')])
+  await plain.load()
+  assert.equal(plain.total, 2)
+})
+
+test('布局按工作台记忆', () => {
+  const store = new Map()
+  const storage = { getItem: key => store.get(key) ?? null, setItem: (key, value) => store.set(key, value) }
+  const options = { storage }
+  const first = useWorkbench({ id: 'layout-demo', queue: { stageOf: () => 'review' }, work: {} }, options)
+  first.setLayout({ queueWidth: 300, queueCollapsed: true })
+  first.toggleQueue()
+
+  const second = useWorkbench({ id: 'layout-demo', queue: { stageOf: () => 'review' }, work: {} }, options)
+  assert.deepEqual({ ...second.layout }, { queueWidth: 300, queueCollapsed: false, sideWidth: 420 })
+  second.resetLayout()
+  assert.equal(second.layout.queueWidth, LAYOUT_DEFAULTS.queueWidth)
+  assert.equal(JSON.parse(store.get('workbench.layout.v1.layout-demo')).queueWidth, LAYOUT_DEFAULTS.queueWidth)
+})
