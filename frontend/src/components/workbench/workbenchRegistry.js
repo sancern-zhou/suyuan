@@ -1,0 +1,91 @@
+// 工作台注册表：场景包在应用启动时注册，应用壳与侧栏只读注册表，不认识具体场景。
+
+const registry = new Map()
+
+const isComponent = value => typeof value === 'function' || Boolean(value && typeof value === 'object')
+
+const FILTER_TYPES = Object.freeze(['select', 'text', 'date', 'dateRange'])
+
+// 返回问题列表而不是逐个抛错，接入时一次看全。
+export function validateWorkbenchDefinition(definition) {
+  if (!definition || typeof definition !== 'object') return ['定义不是对象']
+  const problems = []
+  if (definition.id !== undefined && (typeof definition.id !== 'string' || !definition.id.trim())) {
+    problems.push('id 必须是非空字符串')
+  }
+  if (definition.title === undefined || typeof definition.title !== 'string' || !definition.title.trim()) {
+    problems.push('title 必须是非空字符串')
+  }
+  if (definition.order !== undefined && !Number.isFinite(definition.order)) problems.push('order 必须是有限数字')
+
+  const { queue } = definition
+  if (!queue || typeof queue.fetch !== 'function') problems.push('queue.fetch 必须是函数')
+  if (!queue || typeof queue.stageOf !== 'function') problems.push('queue.stageOf 必须是函数')
+  if (queue?.sourceOf !== undefined && typeof queue.sourceOf !== 'function') problems.push('queue.sourceOf 必须是函数')
+  if (queue?.component != null && !isComponent(queue.component)) problems.push('queue.component 必须是组件')
+  if (queue?.filters !== undefined && !Array.isArray(queue.filters)) problems.push('queue.filters 必须是数组')
+  for (const [index, filter] of (queue?.filters || []).entries()) {
+    if (typeof filter?.key !== 'string' || !filter.key) problems.push(`queue.filters[${index}].key 必须是非空字符串`)
+    if (typeof filter?.label !== 'string' || !filter.label) problems.push(`queue.filters[${index}].label 必须是非空字符串`)
+    if (!FILTER_TYPES.includes(filter?.type)) {
+      problems.push(`queue.filters[${index}].type 必须是 ${FILTER_TYPES.join(' / ')} 之一`)
+    }
+  }
+  if (queue?.columns !== undefined && !Array.isArray(queue.columns)) problems.push('queue.columns 必须是数组')
+  for (const [index, column] of (queue?.columns || []).entries()) {
+    if (typeof column?.key !== 'string' || !column.key) problems.push(`queue.columns[${index}].key 必须是非空字符串`)
+    if (typeof column?.label !== 'string' || !column.label) problems.push(`queue.columns[${index}].label 必须是非空字符串`)
+  }
+
+  const { work } = definition
+  if (!work || !isComponent(work.component)) problems.push('work.component 必须是组件')
+  if (work?.decision != null) {
+    if (!isComponent(work.decision.component)) problems.push('work.decision.component 必须是组件')
+    if (work.decision.when !== undefined && typeof work.decision.when !== 'function') {
+      problems.push('work.decision.when 必须是函数')
+    }
+  }
+
+  if (definition.tabs !== undefined && !Array.isArray(definition.tabs)) problems.push('tabs 必须是数组')
+  const tabIds = new Set()
+  for (const [index, tab] of (definition.tabs || []).entries()) {
+    if (typeof tab?.id !== 'string' || !tab.id) problems.push(`tabs[${index}].id 必须是非空字符串`)
+    if (tabIds.has(tab?.id)) problems.push(`tabs[${index}].id 重复：${tab?.id}`)
+    tabIds.add(tab?.id)
+    if (typeof tab?.label !== 'string' || !tab.label) problems.push(`tabs[${index}].label 必须是非空字符串`)
+    if (!isComponent(tab?.component)) problems.push(`tabs[${index}].component 必须是组件`)
+    if (tab?.when !== undefined && typeof tab.when !== 'function') problems.push(`tabs[${index}].when 必须是函数`)
+  }
+  if (definition.afterDecide !== undefined && typeof definition.afterDecide !== 'function') {
+    problems.push('afterDecide 必须是函数')
+  }
+  return problems
+}
+
+export function registerWorkbench(definition) {
+  const problems = validateWorkbenchDefinition(definition)
+  if (problems.length) throw new Error(`工作台定义不合法：${problems.join('；')}`)
+  // 重复注册会让侧栏出现两个同名入口，属于接入错误，不静默覆盖。
+  if (registry.has(definition.id)) throw new Error(`工作台 ${definition.id} 重复注册`)
+  registry.set(definition.id, definition)
+  return definition
+}
+
+export function getWorkbench(id) {
+  return registry.get(id) || null
+}
+
+// 声明了 order 的按 order 升序排在前面，没声明的按注册先后排在后面。
+const orderOf = definition => (Number.isFinite(definition.order) ? definition.order : Infinity)
+
+export function listWorkbenches() {
+  return [...registry.values()]
+    .map((definition, index) => ({ definition, index }))
+    .sort((a, b) => (orderOf(a.definition) - orderOf(b.definition)) || (a.index - b.index))
+    .map(entry => entry.definition)
+}
+
+// 仅供测试隔离与场景包重载时清空注册表。
+export function resetWorkbenches() {
+  registry.clear()
+}

@@ -1,0 +1,185 @@
+// 工作台骨架的纯逻辑：不依赖 Vue，供 useWorkbench 调用，并用 node --test 覆盖。
+
+// 队列排序使用的阶段词表，数组顺序即置顶顺序：等人的排最前，已结束的排最后。
+export const WORKBENCH_STAGES = Object.freeze(['review', 'blocked', 'working', 'queued', 'done'])
+
+export const WORKBENCH_STAGE_LABELS = Object.freeze({
+  review: '待我处理',
+  blocked: '受阻',
+  working: '处理中',
+  queued: '待开始',
+  done: '已结束'
+})
+
+// 工作项来源：谁把它放进队列的。
+export const WORKBENCH_SOURCES = Object.freeze(['auto', 'manual', 'rerun'])
+
+export const WORKBENCH_SOURCE_LABELS = Object.freeze({
+  auto: '自动研判',
+  manual: '手动派发',
+  rerun: '退回后重跑'
+})
+
+// 阶段筛选：空串是默认视图（不含已结束），all 是全部。
+export const ALL_STAGES = 'all'
+
+export function isValidStage(stage) {
+  return WORKBENCH_STAGES.includes(stage)
+}
+
+export function stageMatches(stage, stageFilter) {
+  if (!stageFilter) return stage !== 'done'
+  if (stageFilter === ALL_STAGES) return true
+  return stage === stageFilter
+}
+
+export function normalizeStageFilter(value) {
+  if (value === undefined || value === null || value === '') return ''
+  if (value === ALL_STAGES || isValidStage(value)) return value
+  throw new Error(`未知的阶段筛选值 ${JSON.stringify(value)}，合法值为空、${ALL_STAGES} 或 ${WORKBENCH_STAGES.join(' / ')}`)
+}
+
+function describe(value) {
+  const text = JSON.stringify(value) ?? String(value)
+  return text.length > 200 ? `${text.slice(0, 200)}…` : text
+}
+
+// 场景取回的行在入口处归一化。缺字段或阶段不合法直接报错，不静默丢弃：
+// 少一行时使用者无从察觉，宁可让队列报错。
+export function normalizeItem(raw, stageOf, sourceOf) {
+  if (!raw || typeof raw !== 'object') throw new Error(`工作项不是对象：${describe(raw)}`)
+  const subjectId = String(raw.subjectId ?? '').trim()
+  if (!subjectId) throw new Error(`工作项缺少 subjectId：${describe(raw)}`)
+  const stage = stageOf ? stageOf(raw) : undefined
+  if (!isValidStage(stage)) {
+    throw new Error(`工作项 ${subjectId} 的阶段 ${describe(stage)} 不合法，stageOf 必须返回 ${WORKBENCH_STAGES.join(' / ')} 之一`)
+  }
+  const rawSource = sourceOf ? sourceOf(raw) : undefined
+  const source = rawSource === undefined || rawSource === null ? '' : String(rawSource)
+  if (source && !WORKBENCH_SOURCES.includes(source)) {
+    throw new Error(`工作项 ${subjectId} 的来源 ${describe(source)} 不合法，sourceOf 必须返回 ${WORKBENCH_SOURCES.join(' / ')} 之一或不返回`)
+  }
+  return {
+    ...raw,
+    subjectId,
+    title: String(raw.title ?? ''),
+    site: String(raw.site ?? ''),
+    occurredAt: String(raw.occurredAt ?? ''),
+    stage,
+    source
+  }
+}
+
+export function normalizeItems(raws, { stageOf, sourceOf } = {}) {
+  if (!Array.isArray(raws)) throw new Error(`队列取数结果不是数组：${describe(raws)}`)
+  const items = []
+  const seen = new Set()
+  for (const raw of raws) {
+    const item = normalizeItem(raw, stageOf, sourceOf)
+    // 同一工作台内以 subjectId 标识工作项，重复会让选中与上一条/下一条指向不明。
+    if (seen.has(item.subjectId)) throw new Error(`队列里 subjectId 重复：${item.subjectId}`)
+    seen.add(item.subjectId)
+    items.push(item)
+  }
+  return items
+}
+
+function occurredTime(item) {
+  const time = Date.parse(item.occurredAt)
+  // 无法解析的时间排在同阶段最后，不替它猜一个时间。
+  return Number.isNaN(time) ? -Infinity : time
+}
+
+export function sortItems(items) {
+  return [...items].sort((a, b) => {
+    const rankDiff = WORKBENCH_STAGES.indexOf(a.stage) - WORKBENCH_STAGES.indexOf(b.stage)
+    if (rankDiff !== 0) return rankDiff
+    return occurredTime(b) - occurredTime(a)
+  })
+}
+
+export function filterByStage(items, stageFilter) {
+  return items.filter(item => stageMatches(item.stage, stageFilter))
+}
+
+export function countByStage(items) {
+  const counts = Object.fromEntries(WORKBENCH_STAGES.map(stage => [stage, 0]))
+  for (const item of items) counts[item.stage] += 1
+  return counts
+}
+
+// 上一条/下一条按队列显示顺序移动，不循环。当前项不在列表里时不推算位置，
+// 交给调用方重新落位。
+export function nextId(items, currentId) {
+  if (!currentId) return items[0]?.subjectId ?? null
+  const index = items.findIndex(item => item.subjectId === currentId)
+  if (index < 0) return null
+  return items[index + 1]?.subjectId ?? null
+}
+
+export function prevId(items, currentId) {
+  if (!currentId) return null
+  const index = items.findIndex(item => item.subjectId === currentId)
+  if (index <= 0) return null
+  return items[index - 1].subjectId
+}
+
+// 处置后的去向：从刚处置的那一条的位置往后找下一条仍等人的项，走到队尾再从队首
+// 接着找，但不回到刚处置的那一条。
+export function nextActionableId(items, currentId, stages = ['review']) {
+  const index = items.findIndex(item => item.subjectId === currentId)
+  if (index < 0) return items.find(item => stages.includes(item.stage))?.subjectId ?? null
+  for (let step = 1; step < items.length; step += 1) {
+    const item = items[(index + step) % items.length]
+    if (stages.includes(item.stage)) return item.subjectId
+  }
+  return null
+}
+
+export function visibleTabs(tabs, item) {
+  if (!item) return []
+  return (Array.isArray(tabs) ? tabs : []).filter(tab => !tab.when || tab.when(item))
+}
+
+// 默认宽度按"标题列 + 三个固定列"估计；放不下时固定列按比例收缩，使用者可拖拽调宽。
+export const LAYOUT_DEFAULTS = Object.freeze({ queueWidth: 360, queueCollapsed: false, sideWidth: 420 })
+
+const LAYOUT_LIMITS = Object.freeze({ queueWidth: [220, 560], sideWidth: [280, 720] })
+
+export function layoutStorageKey(workbenchId) {
+  return `workbench.layout.v1.${workbenchId}`
+}
+
+// 只认已知的三个字段并夹到合法区间：存储里的旧值或被改过的值不能把布局弄坏。
+export function sanitizeLayout(value) {
+  const source = value && typeof value === 'object' && !Array.isArray(value) ? value : {}
+  const width = key => {
+    const [min, max] = LAYOUT_LIMITS[key]
+    const raw = Number(source[key])
+    if (!Number.isFinite(raw)) return LAYOUT_DEFAULTS[key]
+    return Math.min(max, Math.max(min, Math.round(raw)))
+  }
+  return {
+    queueWidth: width('queueWidth'),
+    queueCollapsed: source.queueCollapsed === true,
+    sideWidth: width('sideWidth')
+  }
+}
+
+// 布局只是偏好，读写失败（隐私模式、配额满）时退回默认值，不影响工作台本身。
+export function readLayout(storage, workbenchId) {
+  try {
+    const raw = storage?.getItem(layoutStorageKey(workbenchId))
+    return sanitizeLayout(raw ? JSON.parse(raw) : null)
+  } catch {
+    return { ...LAYOUT_DEFAULTS }
+  }
+}
+
+export function writeLayout(storage, workbenchId, layout) {
+  try {
+    storage?.setItem(layoutStorageKey(workbenchId), JSON.stringify(sanitizeLayout(layout)))
+  } catch {
+    // 写不进去只意味着下次进来回到默认布局。
+  }
+}
