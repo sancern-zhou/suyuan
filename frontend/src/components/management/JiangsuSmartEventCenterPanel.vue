@@ -502,8 +502,7 @@ const props = defineProps({
 const emit = defineEmits(['close', 'open-task', 'open-judgment-conversation'])
 
 // 作为工作台主工作面嵌入时（骨架提供上下文），标题栏不再显示；人工处置由工作台底部常驻的
-// 决策栏承担，"审核与归档"弹窗不再重复出现；"关联任务"要跳到任务执行工作区，在工作台里
-// 暂未接入（P1 的右区页签），先不列出，避免出现点了没有去处的入口。其余入口没有该上下文，行为不变。
+// 决策栏承担，"审核与归档"弹窗不再重复出现。其余入口没有该上下文，行为不变。
 const hosted = Boolean(inject(WORKBENCH_CONTEXT, null))
 
 const DEFAULT_LIST_TIME_FORMATTER = new Intl.DateTimeFormat('en-CA', {
@@ -845,7 +844,7 @@ const workbenchSections = computed(() => [
   { key: 'judgment', label: 'AI研判结果', index: evidenceSourceEntries.value.length + 2, value: { status: judgment.value?.final_response ? 'success' : 'empty', success: Boolean(judgment.value?.final_response) } },
   { key: 'disposal', label: '处置操作', index: evidenceSourceEntries.value.length + 3, value: { status: selectedEvent.value?.archived ? 'success' : 'empty', success: Boolean(selectedEvent.value?.archived) } },
   { key: 'tasks', label: '关联任务', index: evidenceSourceEntries.value.length + 4, value: { status: tasks.value.length ? 'success' : 'empty', success: tasks.value.length > 0 } },
-].filter(section => !hosted || section.key !== 'tasks'))
+])
 const detailAlarmRows = computed(() => eventAlarmRows(selectedEvent.value))
 const detailAlarmGroups = computed(() => groupAlarmRows(detailAlarmRows.value))
 const alarmGroupTimeText = group => {

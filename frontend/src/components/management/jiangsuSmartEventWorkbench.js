@@ -1,10 +1,11 @@
 // 智能事件工作台（场景包）：队列取 task_reviews 里的智能事件研判结果，主工作面嵌入事件详情
-// （派单、反馈、增量研判仍在详情内进行），决策栏复用审核卡片的人工处理表单。
-// 被引入时完成注册，见 src/workbenchEntries.js。
+// （派单、反馈、增量研判仍在详情内进行），决策栏复用审核卡片的人工处理表单；
+// 右区页签放各轮研判的执行详情。被引入时完成注册，见 src/workbenchEntries.js。
 import { registerWorkbench } from '@/components/workbench/workbenchRegistry.js'
 import { listTaskReviews } from '@/services/taskReviewsApi.js'
 import JiangsuWorkbenchSmartEventSurface from './JiangsuWorkbenchSmartEventSurface.vue'
 import JiangsuWorkbenchReviewDecision from './JiangsuWorkbenchReviewDecision.vue'
+import JiangsuWorkbenchTaskTab from './JiangsuWorkbenchTaskTab.vue'
 import { createSmartEventReviewQueue } from './jiangsuReviewWorkbenchQueue.js'
 
 registerWorkbench({
@@ -15,5 +16,7 @@ registerWorkbench({
   work: {
     component: JiangsuWorkbenchSmartEventSurface,
     decision: { component: JiangsuWorkbenchReviewDecision, when: item => item.stage === 'review' }
-  }
+  },
+  // 主工作面的"关联任务"卡片用 openTab('tasks', 卡片) 打开，随带的卡片决定定位到哪一轮
+  tabs: [{ id: 'tasks', label: '任务执行详情', component: JiangsuWorkbenchTaskTab }]
 })

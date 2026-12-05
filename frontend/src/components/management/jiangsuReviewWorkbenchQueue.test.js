@@ -182,5 +182,4 @@ test('两个详情面板只在工作台内改变呈现，现有入口的文案�
   assert.match(smartEvent, /const hosted = Boolean\(inject\(WORKBENCH_CONTEXT, null\)\)/)
   assert.match(smartEvent, /<header v-if="!hosted" class="panel-header">/)
   assert.match(smartEvent, /<button v-if="!hosted" type="button" class="disposal-button" @click="reviewDialogVisible = true"/)
-  assert.match(smartEvent, /\.filter\(section => !hosted \|\| section\.key !== 'tasks'\)/)
 })

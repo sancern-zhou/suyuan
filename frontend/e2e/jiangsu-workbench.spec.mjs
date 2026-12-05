@@ -65,8 +65,50 @@ function world() {
       decision: 'needs_action', comment: 'PM10 突升与站房门禁记录同时出现，建议派单现场核查。', level: 'P2'
     })
   ]
-  return { records, decisions: [], packRequests: {}, eventRequests: {} }
+  return { records, decisions: [], packRequests: {}, eventRequests: {}, resultQueries: [] }
 }
+
+// 事件任务卡片：每一轮研判一张。EVT-1 跑过两轮（第一轮失败），EVT-2 一轮。
+const eventCards = {
+  'EVT-1': [
+    { task_id: 'task:evt1-r1', event_id: 'EVT-1', task_type: 'ai_judgment', scheduled_task_id: 'sched-ai',
+      title: 'AI研判：泰兴站疑似站房环境影响', status: '执行失败', execution_id: 'run_EVT-1-r1',
+      created_at: at(8), updated_at: at(8), automatic_attempts: 3, retry_exhausted: true },
+    { task_id: 'task:evt1-r2', event_id: 'EVT-1', task_type: 'ai_judgment', scheduled_task_id: 'sched-ai',
+      title: 'AI研判：泰兴站疑似站房环境影响', status: '已完成', execution_id: 'run_EVT-1',
+      created_at: at(9), updated_at: at(10), final_response: 'PM10 突升与站房门禁记录同时出现，建议派单现场核查。' }
+  ],
+  'EVT-2': [
+    { task_id: 'task:evt2-r1', event_id: 'EVT-2', task_type: 'ai_judgment', scheduled_task_id: 'sched-ai',
+      title: 'AI研判：靖江站疑似仪器故障', status: '已完成', execution_id: 'run_EVT-2',
+      created_at: at(10), updated_at: at(11), final_response: 'SO2 与 NO 同步归零且站房温度异常，判定为仪器故障，无数据影响。' }
+  ]
+}
+
+// 定时任务的执行记录（/scheduled-tasks/results 的条目）。
+const executionResult = (executionId, taskId, overrides = {}) => ({
+  execution_id: executionId, task_id: taskId, task_name: taskId === 'sched-ai' ? '智能事件AI研判' : '故障工单审核',
+  session_id: null, status: 'success', started_at: at(10), completed_at: at(10),
+  station_id: 'TX', station_name: '泰兴市监测站', conclusion: '', has_report: false, has_broadcast: false, ...overrides
+})
+const executionResults = [
+  executionResult('run_EVT-1-r1', 'sched-ai', { status: 'failed', started_at: at(8), completed_at: at(8) }),
+  executionResult('run_EVT-1', 'sched-ai', {
+    conclusion: 'PM10 突升与站房门禁记录同时出现，建议派单现场核查。',
+    has_report: true, report_preview_url: '/api/scheduled-tasks/results/run_EVT-1/report/_t/ticket-evt1/report.html', preview_ticket: 'ticket-evt1',
+    has_broadcast: true, broadcast_message: '处置提醒：请核实站房门禁'
+  }),
+  executionResult('run_EVT-2', 'sched-ai', {
+    station_id: 'JJ', station_name: '靖江市监测站',
+    has_report: true, report_preview_url: '/api/scheduled-tasks/results/run_EVT-2/report/_t/ticket-evt2/report.html', preview_ticket: 'ticket-evt2'
+  }),
+  executionResult('run_FA-3', 'task_工单审核', {
+    started_at: at(11), completed_at: at(11), conclusion: '首检跨度不合格，建议退回。',
+    has_report: true, report_preview_url: '/api/scheduled-tasks/results/run_FA-3/report/_t/ticket-fa3/report.html', preview_ticket: 'ticket-fa3'
+  }),
+  executionResult('run_FA-2', 'task_工单审核'),
+  executionResult('run_FA-1', 'task_工单审核')
+]
 
 const packOf = record => {
   const entry = {
@@ -158,7 +200,10 @@ async function open(page, { workbench, panel, code }) {
     }
     if (pathname.endsWith('/smart-events/demo-window')) return json({})
     if (pathname.endsWith('/smart-events/config/current')) return json({ config: {} })
-    if (pathname.endsWith('/smart-events/tasks')) return json({ tasks: [] })
+    if (pathname.endsWith('/smart-events/tasks')) {
+      const tasks = eventCards[url.searchParams.get('event_id')] || []
+      return json({ tasks, total: tasks.length })
+    }
     const event = /\/smart-events\/(EVT-[^/]+)$/.exec(pathname)?.[1]
     if (event) {
       state.eventRequests[event] = (state.eventRequests[event] || 0) + 1
@@ -167,6 +212,18 @@ async function open(page, { workbench, panel, code }) {
     // 详情加载时总会取一次视频截图；没有视频证据时接口回 404
     if (/\/smart-events\/EVT-[^/]+\/video-image$/.test(pathname)) {
       return route.fulfill({ status: 404, json: { detail: 'video_not_found' } })
+    }
+
+    // 执行记录只能按任务和日期段查
+    if (pathname.endsWith('/scheduled-tasks/results')) {
+      state.resultQueries.push(url)
+      const results = executionResults.filter(record => record.task_id === url.searchParams.get('task_id'))
+      return json({ results, total: results.length, page: 1, page_size: results.length, total_pages: 1 })
+    }
+    if (/\/scheduled-tasks\/results\/[^/]+\/report\/formats$/.test(pathname)) {
+      const executionId = pathname.split('/').at(-3)
+      return json({ formats: [{ format: 'pdf', label: 'PDF 文档', filename: 'report.pdf', size_bytes: 2048,
+        url: `/api/scheduled-tasks/results/${executionId}/report/report.pdf` }] })
     }
 
     unexpected.push(`${route.request().method()} ${pathname}${url.search}`)
@@ -202,6 +259,24 @@ test('故障工单审核：选一条 → 看证据 → 决策 → 自动进入�
   await expect(page.locator('#wor-section-judgment')).toContainText('首检跨度不合格')
   await expect(page.locator('.wb-work .action-hint')).toContainText('在工作台底部的审核栏中进行')
   await expect(page.locator('.wor-header')).toHaveCount(0)
+
+  // 右区页签：产出本次审核的那一次执行。从页签返回后仍在同一条
+  const side = page.locator('.wb-side')
+  await page.locator('.wb-tab-trigger', { hasText: '任务执行详情' }).click()
+  await expect(side).toBeVisible()
+  await expect(side.locator('.wb-side-tab.is-active')).toHaveText('任务执行详情')
+  const sourceRound = side.locator('.wb-task-round')
+  await expect(sourceRound).toHaveCount(1)
+  await expect(sourceRound).toContainText('本次审核的来源执行')
+  await expect(sourceRound).toContainText('首检跨度不合格，建议退回。')
+  await expect(sourceRound.getByRole('link', { name: '查看报告' })).toHaveAttribute('href', /run_FA-3\/report\/_t\/ticket-fa3/)
+  // 执行记录接口只能按任务和日期段查：按本次审核的时间取段，再按执行 ID 认领
+  const query = state.resultQueries[0].searchParams
+  expect(query.get('task_id')).toBe('task_工单审核')
+  expect([query.get('start'), query.get('end')]).toEqual(['2026-12-03T00:00:00', '2026-12-06T23:59:59'])
+  await side.getByRole('button', { name: '关闭附属材料' }).click()
+  await expect(side).toHaveCount(0)
+  await expect(code).toHaveText('FA-3')
 
   // 决策栏只有人工处理表单：审核标题、AI 结论、依据都在上方，不重复
   await expect(bar.getByRole('heading', { name: '人工处理' })).toBeVisible()
@@ -272,12 +347,43 @@ test('智能事件研判：决策后自动进入下一条；退回后留在原�
   await expect(work.getByRole('button', { name: '派单处理' })).toBeVisible()
   await expect(work.getByRole('button', { name: '事件反馈' })).toBeVisible()
   await expect(work.getByRole('button', { name: '审核与归档' })).toHaveCount(0)
-  await expect(work.locator('.workbench-index-item', { hasText: '关联任务' })).toHaveCount(0)
+
+  // 关联任务留在工作面里：点卡片在右区页签里打开这一轮的执行详情，当前工作项不变
+  await expect(work.locator('.workbench-index-item', { hasText: '关联任务' })).toHaveCount(1)
+  const side = page.locator('.wb-side')
+  const focused = side.locator('.wb-task-round.is-focused')
+  await work.locator('.task-card').first().click()
+  await expect(side).toBeVisible()
+  await expect(side.locator('.wb-side-tab.is-active')).toHaveText('任务执行详情')
+  await expect(focused).toContainText('第 1 轮')
+  await expect(focused).toContainText('本轮审核来源')
+  await expect(focused).toContainText('已完成')
+  await expect(focused.getByRole('link', { name: '查看报告' })).toHaveAttribute('href', /run_EVT-2\/report\/_t\/ticket-evt2/)
+  await expect(eventName).toHaveText('靖江站疑似仪器故障')
+  await side.getByRole('button', { name: '关闭附属材料' }).click()
+  await expect(side).toHaveCount(0)
+  await expect(eventName).toHaveText('靖江站疑似仪器故障')
 
   // 确认归档后进入下一条待处理的事件
   await bar.getByRole('button', { name: '确认归档' }).click()
   await expect(rows).toHaveCount(1)
   await expect(eventName).toHaveText('泰兴站疑似站房环境影响')
+
+  // 不带上下文打开页签：列出全部研判轮次，标出哪一轮产出了本次审核
+  await page.locator('.wb-tab-trigger', { hasText: '任务执行详情' }).click()
+  const rounds = side.locator('.wb-task-round')
+  await expect(rounds).toHaveCount(2)
+  await expect(rounds.nth(0)).toContainText('第 1 轮')
+  await expect(rounds.nth(0)).toContainText('执行失败')
+  await expect(rounds.nth(0)).toContainText('已达重试上限，请人工处理')
+  await expect(rounds.nth(1)).toContainText('本轮审核来源')
+  await expect(focused).toHaveCount(0)
+  // 页签开着时又从另一张卡片进入：定位到那一轮
+  await work.locator('.task-card').first().click()
+  await expect(focused).toContainText('第 1 轮')
+  await expect(focused).toContainText('执行失败')
+  await side.getByRole('button', { name: '关闭附属材料' }).click()
+  await expect(side).toHaveCount(0)
 
   // 退回最后一条：智能事件退回后仍是待复核，留在原项；证据详情要按最新状态重新取数
   const detailRequests = () => state.eventRequests['EVT-1']
