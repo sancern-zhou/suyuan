@@ -33,6 +33,12 @@
         @open-review-detail="$emit('open-review-detail', $event)"
         @open-event-detail="$emit('open-event-detail', $event)"
       />
+      <WorkbenchFrame
+        v-else-if="workspace === 'workbench' && workbenchDefinition"
+        :key="workbenchDefinition.id"
+        :definition="workbenchDefinition"
+        @switch="$emit('switch-workbench', $event)"
+      />
       <template v-else>
         <div class="conversation-workspace">
           <ChatArea
@@ -298,6 +304,8 @@ import { defineAsyncComponent, ref, computed, watch, onBeforeUnmount } from 'vue
 import { listSessionWorkflows } from '@/services/workflowApi.js'
 import AssistantSidebar from '@/components/AssistantSidebar.vue'
 import AgentPlatform from '@/components/agentPlatform/AgentPlatform.vue'
+import WorkbenchFrame from '@/components/workbench/WorkbenchFrame.vue'
+import { getWorkbench } from '@/components/workbench/workbenchRegistry.js'
 import { projectConfig } from '@/config/projectConfig.js'
 import ChatArea from './ChatArea.vue'
 import RightPanelContainer from './RightPanelContainer.vue'
@@ -371,6 +379,11 @@ const props = defineProps({
   workspace: {
     type: String,
     default: 'platform'
+  },
+  // workspace 为 workbench 时要打开的工作台 id
+  workbenchId: {
+    type: String,
+    default: ''
   },
   runningAgentModes: {
     type: Array,
@@ -590,10 +603,16 @@ const props = defineProps({
   }
 })
 
+// 工作台只认注册表：没有注册场景包的项目取不到定义，这一档工作区不会被进入。
+const workbenchDefinition = computed(() => (
+  props.workspace === 'workbench' && props.workbenchId ? getWorkbench(props.workbenchId) : null
+))
+
 const emit = defineEmits([
   'update:activeModule',
   'update:leftSidebarCollapsed',
   'update:layout-ref',
+  'switch-workbench',
   'send',
   'pause',
   'queue-move',
