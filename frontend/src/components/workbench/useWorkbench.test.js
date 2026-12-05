@@ -294,7 +294,9 @@ test('布局按工作台记忆', () => {
   first.toggleQueue()
 
   const second = useWorkbench({ id: 'layout-demo', queue: { stageOf: () => 'review' }, work: {} }, options)
-  assert.deepEqual({ ...second.layout }, { queueWidth: 300, queueCollapsed: false, sideWidth: 420 })
+  assert.deepEqual({ ...second.layout }, {
+    queueWidth: 300, queueCollapsed: false, sideWidth: 420, conversationBall: { x: 24, y: 180 }
+  })
   second.resetLayout()
   assert.equal(second.layout.queueWidth, LAYOUT_DEFAULTS.queueWidth)
   assert.equal(JSON.parse(store.get('workbench.layout.v1.layout-demo')).queueWidth, LAYOUT_DEFAULTS.queueWidth)

@@ -59,6 +59,20 @@ export function validateWorkbenchDefinition(definition) {
   if (definition.afterDecide !== undefined && typeof definition.afterDecide !== 'function') {
     problems.push('afterDecide 必须是函数')
   }
+
+  // 对话浮窗：agentMode 是场景声明的智能体，title 是浮窗与浮球上的名字。
+  const { conversation } = definition
+  if (conversation !== undefined) {
+    if (!conversation || typeof conversation !== 'object') problems.push('conversation 必须是对象')
+    else {
+      if (typeof conversation.agentMode !== 'string' || !conversation.agentMode.trim()) {
+        problems.push('conversation.agentMode 必须是非空字符串')
+      }
+      if (conversation.title !== undefined && (typeof conversation.title !== 'string' || !conversation.title.trim())) {
+        problems.push('conversation.title 必须是非空字符串')
+      }
+    }
+  }
   return problems
 }
 

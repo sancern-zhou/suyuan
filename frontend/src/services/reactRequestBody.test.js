@@ -45,6 +45,14 @@ test('only assistant requests carry a sanitized page context', () => {
   assert.equal('page_context' in buildAnalyzeRequestBody('查询', { agentMode: 'query', pageContext }), false)
 })
 
+test('工作项事实随任何场景声明的模式带上，没有工作项时不占请求体', () => {
+  const workItem = { workbench_id: 'demo', kind: 'demo_event', subject_id: 'EV-001', stage: 'review' }
+  for (const mode of ['assistant', 'query', 'expert', 'station_fault_diagnosis']) {
+    assert.deepEqual(buildAnalyzeRequestBody('这个事件为什么判成仪器故障', { agentMode: mode, workItem }).work_item, workItem)
+  }
+  assert.equal('work_item' in buildAnalyzeRequestBody('查询', { agentMode: 'query' }), false)
+})
+
 test('carries the previous paused run barrier into the next normal turn', () => {
   const body = buildAnalyzeRequestBody('继续刚才的数据分析', {
     sessionId: 'assistant_session_1',

@@ -142,15 +142,29 @@ export function visibleTabs(tabs, item) {
 }
 
 // 默认宽度按"标题列 + 三个固定列"估计；放不下时固定列按比例收缩，使用者可拖拽调宽。
-export const LAYOUT_DEFAULTS = Object.freeze({ queueWidth: 360, queueCollapsed: false, sideWidth: 420 })
+// conversationBall 是对话浮球距视口右侧与底部的偏移，默认停在助手浮球（右 24、下 112）的上方。
+export const LAYOUT_DEFAULTS = Object.freeze({
+  queueWidth: 360,
+  queueCollapsed: false,
+  sideWidth: 420,
+  conversationBall: Object.freeze({ x: 24, y: 180 })
+})
 
 const LAYOUT_LIMITS = Object.freeze({ queueWidth: [220, 560], sideWidth: [280, 720] })
+// 浮球偏移的下限与浮球自身的边距一致；上限只挡住离谱的值，真正的边界由浮球按视口夹取。
+const BALL_OFFSET_LIMITS = Object.freeze([8, 10000])
 
 export function layoutStorageKey(workbenchId) {
   return `workbench.layout.v1.${workbenchId}`
 }
 
-// 只认已知的三个字段并夹到合法区间：存储里的旧值或被改过的值不能把布局弄坏。
+// 每次给一份新的默认布局：嵌套的浮球位置不能让各工作台共用同一个对象。
+export function defaultLayout() {
+  return { ...LAYOUT_DEFAULTS, conversationBall: { ...LAYOUT_DEFAULTS.conversationBall } }
+}
+
+// 只认已知的字段并夹到合法区间：存储里的旧值或被改过的值不能把布局弄坏。
+// 旧的存储里没有 conversationBall，按默认位置处理。
 export function sanitizeLayout(value) {
   const source = value && typeof value === 'object' && !Array.isArray(value) ? value : {}
   const width = key => {
@@ -159,10 +173,18 @@ export function sanitizeLayout(value) {
     if (!Number.isFinite(raw)) return LAYOUT_DEFAULTS[key]
     return Math.min(max, Math.max(min, Math.round(raw)))
   }
+  const ball = source.conversationBall && typeof source.conversationBall === 'object' ? source.conversationBall : {}
+  const offset = axis => {
+    const [min, max] = BALL_OFFSET_LIMITS
+    const raw = Number(ball[axis])
+    if (!Number.isFinite(raw)) return LAYOUT_DEFAULTS.conversationBall[axis]
+    return Math.min(max, Math.max(min, Math.round(raw)))
+  }
   return {
     queueWidth: width('queueWidth'),
     queueCollapsed: source.queueCollapsed === true,
-    sideWidth: width('sideWidth')
+    sideWidth: width('sideWidth'),
+    conversationBall: { x: offset('x'), y: offset('y') }
   }
 }
 
@@ -172,7 +194,7 @@ export function readLayout(storage, workbenchId) {
     const raw = storage?.getItem(layoutStorageKey(workbenchId))
     return sanitizeLayout(raw ? JSON.parse(raw) : null)
   } catch {
-    return { ...LAYOUT_DEFAULTS }
+    return defaultLayout()
   }
 }
 

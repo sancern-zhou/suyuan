@@ -5,6 +5,7 @@ import {
   ALL_STAGES,
   LAYOUT_DEFAULTS,
   countByStage,
+  defaultLayout,
   filterByStage,
   layoutStorageKey,
   nextActionableId,
@@ -114,21 +115,49 @@ test('布局只认已知字段并夹到合法区间', () => {
   assert.deepEqual(sanitizeLayout([1, 2]), { ...LAYOUT_DEFAULTS })
   assert.deepEqual(
     sanitizeLayout({ queueWidth: 10, sideWidth: 99999, queueCollapsed: 'yes', extra: 1 }),
-    { queueWidth: 220, sideWidth: 720, queueCollapsed: false }
+    { queueWidth: 220, sideWidth: 720, queueCollapsed: false, conversationBall: { x: 24, y: 180 } }
   )
   assert.deepEqual(
     sanitizeLayout({ queueWidth: '400.6', queueCollapsed: true }),
-    { queueWidth: 401, queueCollapsed: true, sideWidth: LAYOUT_DEFAULTS.sideWidth }
+    {
+      queueWidth: 401,
+      queueCollapsed: true,
+      sideWidth: LAYOUT_DEFAULTS.sideWidth,
+      conversationBall: { x: 24, y: 180 }
+    }
   )
+})
+
+test('对话浮球的位置随布局记忆：旧的存储里没有它时取默认，坏值被夹回', () => {
+  assert.deepEqual(sanitizeLayout({}).conversationBall, { x: 24, y: 180 })
+  assert.deepEqual(sanitizeLayout({ conversationBall: { x: '96.6', y: 40 } }).conversationBall, { x: 97, y: 40 })
+  assert.deepEqual(sanitizeLayout({ conversationBall: { x: -5, y: 'abc' } }).conversationBall, { x: 8, y: 180 })
+  assert.deepEqual(sanitizeLayout({ conversationBall: 'nope' }).conversationBall, { x: 24, y: 180 })
+})
+
+test('每次给出的默认布局互不共用同一个浮球位置对象', () => {
+  const first = defaultLayout()
+  const second = readLayout({ getItem: () => null }, 'wb')
+  first.conversationBall.x = 500
+  assert.equal(second.conversationBall.x, 24)
+  assert.equal(sanitizeLayout(null).conversationBall.x, 24)
 })
 
 test('布局读写经存储往返，内容损坏或存储不可用时退回默认值', () => {
   const store = new Map()
   const storage = { getItem: key => store.get(key) ?? null, setItem: (key, value) => store.set(key, value) }
-  writeLayout(storage, 'wb', { queueWidth: 333.4, queueCollapsed: true, sideWidth: 500 })
-  assert.equal(store.get(layoutStorageKey('wb')), JSON.stringify({ queueWidth: 333, queueCollapsed: true, sideWidth: 500 }))
-  assert.deepEqual(readLayout(storage, 'wb'), { queueWidth: 333, queueCollapsed: true, sideWidth: 500 })
+  const ball = { x: 96, y: 240 }
+  writeLayout(storage, 'wb', { queueWidth: 333.4, queueCollapsed: true, sideWidth: 500, conversationBall: ball })
+  assert.equal(
+    store.get(layoutStorageKey('wb')),
+    JSON.stringify({ queueWidth: 333, queueCollapsed: true, sideWidth: 500, conversationBall: { x: 96, y: 240 } })
+  )
+  assert.deepEqual(readLayout(storage, 'wb'), { queueWidth: 333, queueCollapsed: true, sideWidth: 500, conversationBall: { x: 96, y: 240 } })
   assert.deepEqual(readLayout(storage, 'other'), { ...LAYOUT_DEFAULTS })
+
+  // 升级前存下的布局没有浮球位置：读出来时补默认值，其余保持不变。
+  store.set(layoutStorageKey('old'), JSON.stringify({ queueWidth: 400, queueCollapsed: true, sideWidth: 500 }))
+  assert.deepEqual(readLayout(storage, 'old'), { queueWidth: 400, queueCollapsed: true, sideWidth: 500, conversationBall: { x: 24, y: 180 } })
 
   store.set(layoutStorageKey('wb'), '{broken')
   assert.deepEqual(readLayout(storage, 'wb'), { ...LAYOUT_DEFAULTS })

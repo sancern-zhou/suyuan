@@ -73,6 +73,16 @@ test('同一 id 重复注册被拒绝，不静默覆盖', () => {
   assert.equal(getWorkbench('demo').title, '演示工作台')
 })
 
+test('对话浮窗声明：agentMode 必填，title 可选但给了就必须是非空字符串', () => {
+  assert.deepEqual(validateWorkbenchDefinition(definition({ conversation: { agentMode: 'ops', title: '研判智能体' } })), [])
+  assert.deepEqual(validateWorkbenchDefinition(definition({ conversation: { agentMode: 'ops' } })), [])
+  assert.deepEqual(validateWorkbenchDefinition(definition({ conversation: 'ops' })), ['conversation 必须是对象'])
+  assert.deepEqual(
+    validateWorkbenchDefinition(definition({ conversation: { agentMode: ' ', title: '' } })),
+    ['conversation.agentMode 必须是非空字符串', 'conversation.title 必须是非空字符串']
+  )
+})
+
 test('列表先按 order 升序，order 相同或未设置时保持注册先后', () => {
   registerWorkbench(definition({ id: 'c', title: '丙' }))
   registerWorkbench(definition({ id: 'a', title: '甲', order: 1 }))
