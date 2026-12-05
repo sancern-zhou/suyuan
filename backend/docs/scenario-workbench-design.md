@@ -284,7 +284,7 @@ registerWorkbench({
 | 工单审核工作台（列表 + 证据详情） | `management/JiangsuWorkOrderReviewCenterPanel.vue` | 详情视图作为工单场景包的主工作面（经 `workspaceCommand` 定位到工单），去掉"仅作证据查看"；列表并入队列 |
 | 智能事件中心（列表 + 配置 + 详情工作台） | `management/JiangsuSmartEventCenterPanel.vue` | 详情视图作为事件场景包的主工作面（经 `initialEventId` 定位）；配置页保留为独立入口；列表并入队列 |
 | 人工处理表单（确认归档 / 退回） | `reviews/TaskReviewPanel.vue` | P0b：复用紧凑卡片，决策栏里只保留人工处理表单（其余分区与主工作面重复，用样式隐去）；P1：把人工处理表单拆成独立的决策栏组件，`TaskReviewPanel` 改为复用它。现有三处使用不变 |
-| "进入对话区" | `views/ReactAnalysisView.vue:759` | P1：右区"对话记录"页签，不离开工作台 |
+| "进入对话区" | `views/ReactAnalysisView.vue:759` | P1-2 已完成：右区"对话记录"页签只读展示这次执行的会话；需要在对话里继续追问时仍走原入口 |
 | 关联任务 → 任务执行工作区 | `management/TaskExecutionWorkspace.vue` | P1-1 已完成：右区"任务执行详情"页签按当前工作项取数，不复用宽表格；`TaskExecutionWorkspace` 本身不动 |
 | 对话右侧页签里的两份详情 | `reactAnalysis/RightPanelContainer.vue:265-283` | 保持不变；与工作台共用同一详情组件 |
 
@@ -296,7 +296,7 @@ registerWorkbench({
 | --- | --- | --- | --- |
 | P0a 骨架（已实施） | 5.2 的文件与测试；注册入口；应用壳的工作区与侧栏接入点 | main：`frontend/src/components/workbench/`、`workbenchEntries.js`、`reactAnalysis/MainLayout.vue`、`AssistantSidebar.vue`、`views/ReactAnalysisView.vue`、`main.js` | 单元测试与构建通过；未注册场景时界面无变化 |
 | P0b 首批场景包（已实施） | 故障工单审核、智能事件两个场景包：队列映射、嵌入现有详情视图、决策栏、上一条 / 下一条 | `project/jiangsu-ops`：`management/jiangsuFaultWorkOrderReviewWorkbench.js`、`jiangsuSmartEventWorkbench.js`，并在 `workbenchEntries.js` 注册 | 选一条 → 看证据 → 决策 → 自动进入下一条，全程不离开工作台；现有三个入口行为不变，可整体回退 |
-| P1 右区页签与决策栏（进行中：任务执行详情已完成） | 对话记录（只读）、任务执行详情、事件对比、操作历史，随当前工作项联动；拆出独立决策栏组件 | 复用详情组件内的对比、历史视图 | 从队列进页签再返回，当前工作项不变 |
+| P1 右区页签与决策栏（进行中：任务执行详情、对话记录已完成） | 事件对比、操作历史；拆出独立决策栏组件 | 复用详情组件内的对比、历史视图 | 从队列进页签再返回，当前工作项不变 |
 | P2 队列补全与统一阶段 | 队列纳入研判中 / 未研判的事件与无 AI 研判的工单；阶段推导收敛为一处；按阶段在服务端筛选分页；队列行增加"来源"列 | 后端新增队列查询接口；替代 SQL CASE 与 `jiangsuReviewStatus` 两处实现 | 推导测试：各种事实组合 → 阶段断言，重启后一致；队列默认视图为待我处理 |
 | P3 页签注册表（按需） | 骨架页签与对话右侧页签统一为注册式；三套 `ui_command` 处理器收敛为资源地址 + 页签类型注册；`RightPanelContainer.vue:461-471` 的项目判断去除 | 共享层先提交 main，项目分支保留场景包 | 第二个项目接入一个新场景时不改骨架代码 |
 
@@ -327,7 +327,7 @@ P3 另有两个候选，是否做取决于第九节的待定结论：
 
 1. **入口位置。** 骨架已让侧栏自动列出已注册的工作台；是否替换任务调度中心入口，P0b 验收后定。
 2. **队列范围。** `task_reviews` 现有四类结果：工单审核、智能事件、故障诊断、数据审核（`scheduled_tasks/jiangsu_default_tasks.py`）。骨架就位后，后两类接入只是新增场景包，做不做是业务判断。
-3. **对话记录的只读渲染。** 现有链路是把会话装回对话区；页签内只读展示需要确认复用哪个消息渲染组件（共享对话面板有消息渲染，可参考 `management/SharedConversationsPanel.vue`），P1 实施时确认。
+3. ~~**对话记录的只读渲染。**~~ 已定（P1-2）：抽出共享的 `ConversationMessageList`，共享对话面板与工作台页签共用同一份消息渲染。
 4. **权限。** 两类操作的可见范围沿用既有鉴权，骨架不新增权限模型。
 5. **批量处置。** Defender 的 Action center 允许多选同类动作一次批准。智能事件的"待归档"（P3 等级）是否适合批量确认，需要业务判断；若要做，是骨架队列的能力。
 6. **第三种人工处置。** `task_reviews` 的人工动作已收敛为确认归档、退回两个。是否需要"标注 / 暂缓"这类不改变流转的处置。
@@ -427,6 +427,26 @@ P3 另有两个候选，是否做取决于第九节的待定结论：
 验证：`test:event-tasks` 新增 5 项（日期段、翻页认领、轮次整理、查不到与查询失败分开、页签注册与卡片接入），累计 107 项；端到端 4 项通过（工单：页签里的来源执行、报告链接、按任务与日期段取数的参数、关闭后回到同一条；智能事件：点卡片在页签里定位到那一轮、不带上下文时列出全部轮次并标出来源、页签开着时再从另一张卡片进入会重新定位）；`PROJECT=jiangsu-ops npm run build:standalone` 通过，构建后检查符合规范；完整应用截图核对过 420px 侧栏下的轮次卡片。
 
 遗留：页签里的轮次卡片只有一句摘要；完整的执行轨迹（消息级）仍在对话区，留给 P1-2 的"对话记录"页签。
+
+### P1-2 右区"对话记录"只读页签（2026-12-05，`project/jiangsu-ops`）
+
+共享层（main `8a568a32`）：从 `SharedConversationsPanel` 抽出 `components/ConversationMessageList.vue`——消息呈现（头像、Markdown、内联图表、鉴权图片、附件下载、图片灯箱）集中一处，面板与新页签共用同一份实现，避免两套渲染漂移。面板只保留自己的消息整理逻辑与模板。
+
+场景侧：
+
+| 文件 | 职责 |
+| --- | --- |
+| `jiangsuWorkbenchConversation.js` | 按工作项解析执行会话（列表接口不带会话，只有审核详情按权限给出 `conversation_session_id`）；按 sequence 倒序分页往前翻、按序拼成一段；只留用户提问与助手回答，过程消息不展开；内联图表被正文引用时不再重复列图 |
+| `JiangsuWorkbenchConversationTab.vue` | 页签：只读呈现，无输入框；复用 `ConversationMessageList` |
+| 两个场景包 | `tabs` 增加 `{ id: 'conversation', label: '对话记录' }` |
+
+几处定下来的做法：
+
+- **不做成"进入对话区"的替身**：页签只读，不给输入框，也不恢复会话到对话区。要在对话里继续追问，仍走原来的"进入对话区"入口。
+- **页签自己解析会话**：队列行不带 `conversation_session_id`，若在为每行取详情会拖慢队列；改为进入页签时按 `reviewId` 取一次审核详情。
+- **回溯有上限**：最多往前翻 5 页（每页 100 条），超出时在页签顶部注明"只显示最近的对话记录"，避免长会话把侧栏拖慢。
+
+验证：`test:event-tasks` 新增 7 项（消息筛选、图片与附件分离与内联图表去重、倒序分页拼接、页数上限截断、会话解析、资源索引、页签注册与只读断言），累计 114 项；`inline-charts.spec.mjs` 3 项通过（抽取前后共享对话面板的渲染未回退）；`jiangsu-workbench.spec.mjs` 4 项通过（工单流程新增页签：只读、过程消息不展开、会话与资源按审核解析、关闭后仍在同一条）；`PROJECT=jiangsu-ops npm run build:standalone` 通过，构建后检查符合规范；完整应用截图核对过 420px 侧栏下的对话页签。
 
 ## 参考来源
 
