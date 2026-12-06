@@ -275,20 +275,12 @@ async def call_llm_tool(tool_name: str, *args, **kwargs) -> Dict[str, Any]:
         if data_context_manager is not None:
             requires_context = tool_data.get("requires_context", False) if tool_data else False
 
-            # ✅ 只为数据分析工具注入 data_context_manager
-            # 判断逻辑：
-            # 1. requires_context=True（数据分析工具）
-            # 2. 且工具没有 requires_task_list 属性（排除任务管理工具）
-            tool_instance = tool_data.get("tool") if tool_data else None
-            requires_task_list = getattr(tool_instance, "requires_task_list", False) if tool_instance else False
-
-            if requires_context and not requires_task_list and 'data_context_manager' not in exec_kwargs:
+            if requires_context and 'data_context_manager' not in exec_kwargs:
                 exec_kwargs['data_context_manager'] = data_context_manager
                 logger.debug(
                     "data_context_manager_injected",
                     tool=tool_name,
                     requires_context=requires_context,
-                    requires_task_list=requires_task_list
                 )
 
         # 执行工具

@@ -51,8 +51,20 @@ async def assistant_conversations(
 async def assistant_conversation_sync(
     session_id: str, user: AuthenticatedUser, revision: int | None = Query(None, ge=0),
 ):
+    from app.agent.task.todo_store import InvalidTodoSessionId, read_todos
     from app.conversations.assistant_sync import AssistantConversationSync
-    return await AssistantConversationSync().snapshot(user, session_id, revision=revision)
+
+    snapshot = await AssistantConversationSync().snapshot(user, session_id, revision=revision)
+    try:
+        snapshot["todos"] = await read_todos(snapshot["session_id"])
+    except InvalidTodoSessionId:
+        snapshot["todos"] = []
+    except (OSError, ValueError) as exc:
+        structlog.get_logger(__name__).warning(
+            "session_todos_sync_failed", session_id=session_id, error_type=type(exc).__name__,
+        )
+        raise HTTPException(500, "session_todos_unavailable") from None
+    return snapshot
 
 
 @router.post("/conversations/{session_id}/read")

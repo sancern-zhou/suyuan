@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
+from uuid import uuid4
 from typing import Any
 
 import structlog
@@ -46,9 +48,10 @@ class LLMExpertAgentRunner:
         except Exception as exc:
             raise RuntimeError(f"ReAct expert runner unavailable for {expert.expert_id}: {exc}") from exc
 
+        expert_session_slug = re.sub(r"[^A-Za-z0-9_-]+", "_", expert.expert_id).strip("_-") or "expert"
         async for event in agent.analyze(
             user_query=prompt,
-            session_id=f"expert_deliberation_{expert.expert_id}_{round_index}",
+            session_id=f"expert_deliberation_{expert_session_slug}_{round_index}_{uuid4().hex}",
             enhance_with_history=False,
             reset_session=True,
             manual_mode=deliberation_mode,
@@ -77,12 +80,7 @@ class LLMExpertAgentRunner:
             mode_tools = set(get_tools_by_mode(expert.deliberation_mode).keys())
         except Exception:
             mode_tools = set()
-        allowed = (set(expert.tool_whitelist) & mode_tools) | {
-            "TaskCreate",
-            "TaskUpdate",
-            "TaskList",
-            "TaskGet",
-        }
+        allowed = (set(expert.tool_whitelist) | {"TodoRead", "TodoWrite"}) & mode_tools
         return {name: tool for name, tool in registry.items() if name in allowed}
 
     def _build_prompt(
@@ -307,6 +305,8 @@ class LLMExpertAgentRunner:
             if data.get("is_error"):
                 continue
             tool_name = str(data.get("tool_name") or data.get("tool_use_id") or "tool")
+            if tool_name in {"TodoRead", "TodoWrite"}:
+                continue
             result = data.get("result")
             statement = self._summarize_tool_result(tool_name, result)
             facts.append(

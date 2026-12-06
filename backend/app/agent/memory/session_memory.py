@@ -126,32 +126,6 @@ def _strip_server_resource_ids_for_llm(value: Any) -> Any:
     return projected
 
 
-def _todo_status_counts(items: Any) -> Dict[str, int]:
-    if not isinstance(items, list):
-        return {
-            "total_count": 0,
-            "completed_count": 0,
-            "in_progress_count": 0,
-            "pending_count": 0,
-        }
-
-    counts = {
-        "total_count": len(items),
-        "completed_count": 0,
-        "in_progress_count": 0,
-        "pending_count": 0,
-    }
-    for item in items:
-        status = item.get("status") if isinstance(item, dict) else None
-        if status == "completed":
-            counts["completed_count"] += 1
-        elif status == "in_progress":
-            counts["in_progress_count"] += 1
-        elif status == "pending":
-            counts["pending_count"] += 1
-    return counts
-
-
 def _project_chart_history(
     messages: List[Dict[str, Any]], path_by_resource_id: Dict[str, str]
 ) -> List[Dict[str, Any]]:
@@ -182,83 +156,6 @@ def _project_chart_history(
         ),
     )
     return projected
-
-
-def _compact_todo_items(items: Any, max_items: int = 8) -> List[Dict[str, Any]]:
-    if not isinstance(items, list):
-        return []
-
-    compacted: List[Dict[str, Any]] = []
-    for item in items[:max_items]:
-        if not isinstance(item, dict):
-            continue
-        compacted.append({
-            "content": _truncate_string(str(item.get("content", "")), 180),
-            "status": item.get("status"),
-        })
-    if len(items) > max_items:
-        compacted.append({
-            "_truncated": True,
-            "original_count": len(items),
-            "sampled_count": len(compacted),
-        })
-    return compacted
-
-
-def _is_todowrite_result(result: Any) -> bool:
-    if not isinstance(result, dict):
-        return False
-    metadata = result.get("metadata")
-    return isinstance(metadata, dict) and metadata.get("generator") == "TodoWrite"
-
-
-def _compact_todowrite_result_for_history(result: Dict[str, Any]) -> Dict[str, Any]:
-    data = result.get("data") if isinstance(result.get("data"), dict) else {}
-    active_items = data.get("active_items") if isinstance(data, dict) else []
-    submitted_items = data.get("new_items") or data.get("items")
-
-    counts = {
-        "total_count": result.get("total_count"),
-        "completed_count": result.get("completed_count"),
-        "in_progress_count": result.get("in_progress_count"),
-        "pending_count": result.get("pending_count"),
-    }
-    if not all(isinstance(value, int) for value in counts.values()):
-        counts = _todo_status_counts(submitted_items)
-
-    all_completed = bool(result.get("all_completed") or data.get("all_completed"))
-    no_op = bool(result.get("no_op") or data.get("no_op"))
-    changed = bool(data.get("changed", not no_op))
-
-    active_summary = _compact_todo_items(active_items)
-    summary = result.get("summary")
-    if not summary:
-        if all_completed:
-            summary = "Legacy task list completed; active task list cleared."
-        elif no_op:
-            summary = "Legacy task list unchanged; continue business work."
-        else:
-            summary = "Legacy task list updated."
-    else:
-        summary = str(summary).replace("TodoWrite", "legacy task list")
-
-    return {
-        "status": result.get("status", "success"),
-        "success": bool(result.get("success", True)),
-        "tool_name": "LegacyTaskState",
-        "housekeeping": True,
-        "no_op": no_op,
-        "all_completed": all_completed,
-        "changed": changed,
-        **counts,
-        "active_items": active_summary,
-        "summary": summary,
-        "metadata": {
-            "generator": "legacy_task_state",
-            "history_compacted": True,
-            "omitted_fields": ["rendered", "items", "old_items", "new_items"],
-        },
-    }
 
 
 def _prepare_tool_input_for_history(tool_name: str, tool_input: Any) -> Any:
@@ -632,17 +529,6 @@ def _minimal_tool_result(value: Any) -> Dict[str, Any]:
 
 
 def _prepare_tool_result_for_history(result: Dict[str, Any]) -> Dict[str, Any]:
-    if _is_todowrite_result(result):
-        compacted_todo = _compact_todowrite_result_for_history(result)
-        logger.info(
-            "todowrite_tool_result_compacted_for_history",
-            no_op=compacted_todo.get("no_op"),
-            all_completed=compacted_todo.get("all_completed"),
-            active_count=len(compacted_todo.get("active_items", [])),
-            total_count=compacted_todo.get("total_count"),
-        )
-        return compacted_todo
-
     compacted = _strip_server_resource_ids_for_llm(_compact_tool_result_value(result))
     if isinstance(compacted, dict) and _tool_result_value_was_truncated(compacted):
         compacted = dict(compacted)
@@ -1027,40 +913,6 @@ class SessionMemory:
     # ------------------------------------------------------------------ #
     # Convenience helpers
     # ------------------------------------------------------------------ #
-    def update_todo(
-        self,
-        completed: List[str],
-        pending: List[str],
-        data_status: Optional[Dict[str, str]] = None,
-    ) -> str:
-        """Render and persist a TODO markdown document."""
-
-        sections = ["# Task Progress\n"]
-
-        if completed:
-            sections.append("\n## Completed\n")
-            sections.extend(f"- [x] {item}\n" for item in completed)
-
-        if pending:
-            sections.append("\n## Pending\n")
-            sections.extend(f"- [ ] {item}\n" for item in pending)
-
-        if data_status:
-            status_labels = {
-                "completed": "[done]",
-                "in_progress": "[doing]",
-            }
-            sections.append("\n## Data Collection Status\n")
-            for name, status in data_status.items():
-                label = status_labels.get(status, "[paused]")
-                sections.append(f"- {label} {name}\n")
-
-        return self.save_data_to_file(
-            "".join(sections),
-            "todo",
-            file_format="md",
-        )
-
     def update_agent_context(
         self,
         goal: str,
@@ -1251,7 +1103,7 @@ class SessionMemory:
             "is_error": is_error,
             "result": history_result
         }
-        if isinstance(result, dict) and not _is_todowrite_result(result):
+        if isinstance(result, dict):
             # In-memory stash for fresh-result projection; never persisted and
             # dropped when history is rebuilt (restore/compression) — those
             # turns then fall back to the compacted form above.
@@ -1396,11 +1248,10 @@ class SessionMemory:
             }
 
         # Fresh-result stash: verbatim results for current-run projection.
-        # Todowrite keeps its dedicated compaction and is excluded.
         raw_entries = [
             {"tool_use_id": te["tool_use_id"], "raw": te["result"]}
             for te in tool_executions
-            if isinstance(te.get("result"), dict) and not _is_todowrite_result(te["result"])
+            if isinstance(te.get("result"), dict)
         ]
         if raw_entries:
             data_field["raw_results"] = raw_entries
@@ -1785,9 +1636,8 @@ class SessionMemory:
                             loaded_count += 1
                         else:
                             skipped_count += 1
-                    elif msg_type == "skill_catalog":
-                        # 运行时公告的技能目录：模型可见，但不是用户发言；
-                        # 保留指纹元数据，供只追加的增量公告判断已公告行。
+                    elif msg_type in {"skill_catalog", "todo_reminder"}:
+                        # 模型可见的运行时公告，不作为普通用户发言展示。
                         content = msg.get("content", "")
                         if content:
                             self.conversation_history.append(
@@ -1795,7 +1645,7 @@ class SessionMemory:
                                     role="user",
                                     content=content,
                                     timestamp=timestamp,
-                                    type="skill_catalog",
+                                    type=msg_type,
                                     data=(msg.get("data") if isinstance(msg.get("data"), dict) else None),
                                 )
                             )
@@ -1854,6 +1704,10 @@ class SessionMemory:
             final_history_length=len(self.conversation_history),
             previous_history_length=len(self.conversation_history) - loaded_count
         )
+
+    def add_todo_reminder(self, content: str) -> None:
+        """Record a model-visible reminder without creating a user utterance."""
+        self._append_conversation_turn("user", content, type="todo_reminder")
 
     def add_skill_catalog(
         self,

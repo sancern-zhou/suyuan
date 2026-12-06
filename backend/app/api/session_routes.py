@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.session import get_session_manager
 from app.agent.runtime.detached_stream import RunEventStream
+from app.agent.task.todo_store import InvalidTodoSessionId, read_todos
 from app.boards.models import Board
 from app.auth.dependencies import require_current_user
 from app.auth.models import CurrentUser
@@ -513,6 +514,16 @@ async def restore_session(
         logger.error("[会话恢复] 会话未找到", session_id=session_id)
         raise HTTPException(status_code=404, detail="session_not_found")
 
+    try:
+        todos = await read_todos(row.session_id)
+    except InvalidTodoSessionId:
+        todos = []
+    except (OSError, ValueError) as exc:
+        logger.warning(
+            "session_todos_restore_failed", session_id=row.session_id, error_type=type(exc).__name__,
+        )
+        raise HTTPException(status_code=500, detail="session_todos_unavailable") from None
+
     normalized_session = result.get("normalized_session")
     if normalized_session is not None:
         resource_version = 0
@@ -534,6 +545,7 @@ async def restore_session(
         _ensure_pending_interaction_session_id(normalized_session, session_id)
         normalized_session["resource_counts"] = resource_counts
         normalized_session["resource_version"] = resource_version
+        normalized_session["todos"] = todos
         active_run = await _resolve_active_run(request, session_id)
         if active_run:
             normalized_session["active_run"] = active_run
@@ -585,7 +597,7 @@ async def restore_session(
     # 清理特殊浮点值，防止 JSON 序列化错误
     session_data = _sanitize_floats(session_data)
 
-    restored_session = {**session_data, **row.model_dump(mode="json")}
+    restored_session = {**session_data, **row.model_dump(mode="json"), "todos": todos}
     restored_session = await _attach_drawio_board_summary(
         restored_session,
         session_id=session_id,

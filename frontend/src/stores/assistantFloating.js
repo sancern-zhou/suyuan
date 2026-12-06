@@ -141,6 +141,7 @@ export const useAssistantFloatingStore = defineStore('assistantFloating', () => 
       if (current.isAnalyzing) return
       const sessionId = current.sessionId
       const messages = current.messages
+      const todos = current.todos
       const snapshot = await syncAssistantConversation(sessionId, revision)
       if (epoch !== accountGeneration() || state.value !== current || current.isAnalyzing || current.messages !== messages) return
       current.pendingInteraction = snapshot.pending_interaction || null
@@ -149,8 +150,8 @@ export const useAssistantFloatingStore = defineStore('assistantFloating', () => 
           ? { phase: 'running', runs: snapshot.background_runs }
           : current.backgroundDelegation?.phase === 'running' ? null : current.backgroundDelegation
       }
+      mergeAssistantSnapshot(current, snapshot, todos)
       if (!snapshot.unchanged) {
-        mergeAssistantSnapshot(current, snapshot)
         revision = snapshot.revision
         await nextTick()
         if (epoch !== accountGeneration() || state.value !== current || current.isAnalyzing) return

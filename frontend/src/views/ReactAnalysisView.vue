@@ -32,6 +32,7 @@
       :total-message-count="store.currentState.pagination.totalMessageCount"
       :loading-more="store.currentState.pagination.loadingMore"
       :session-id="currentModeSessionId"
+      :todos="store.currentState.todos"
       :expert-results="currentModeExpertResults"
       :human-feedback="store.pendingHumanFeedback"
       :human-feedback-submitting="store.isHumanFeedbackSubmitting"

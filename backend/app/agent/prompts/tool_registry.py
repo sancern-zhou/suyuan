@@ -393,6 +393,8 @@ GRAPH_TOOL_NAMES = [
 # （个人记忆与档案、提醒与后台计划、事项跟进、使用指导建议、主动通知）。
 # 这些能力所属的工具不进本白名单，项目覆盖也无法恢复（见 get_tools_by_mode）。
 ASSISTANT_TOOL_NAMES = [
+    "TodoRead",
+    "TodoWrite",
     "list_session_resources",
     "publish_session_file",
     "read_session_resource",
@@ -461,10 +463,8 @@ DELIBERATION_METEOROLOGY_TOOL_NAMES = [
     "get_observed_meteorology",
     "meteorological_trajectory_analysis",
     "analyze_trajectory_sources",
-    "TaskCreate",
-    "TaskUpdate",
-    "TaskList",
-    "TaskGet",
+    "TodoRead",
+    "TodoWrite",
     # 正式报告包（HTML/DOCX/QMD）生成
     "create_report_package",
 ]
@@ -473,10 +473,8 @@ DELIBERATION_MONITORING_TOOL_NAMES = [
     "list_session_resources",
     "publish_session_file",
     "execute_python",
-    "TaskCreate",
-    "TaskUpdate",
-    "TaskList",
-    "TaskGet",
+    "TodoRead",
+    "TodoWrite",
     # 正式报告包（HTML/DOCX/QMD）生成
     "create_report_package",
 ]
@@ -495,10 +493,8 @@ DELIBERATION_CHEMISTRY_TOOL_NAMES = [
     "calculate_crustal",
     "calculate_trace",
     "execute_python",
-    "TaskCreate",
-    "TaskUpdate",
-    "TaskList",
-    "TaskGet",
+    "TodoRead",
+    "TodoWrite",
     # 正式报告包（HTML/DOCX/QMD）生成
     "create_report_package",
 ]
@@ -513,10 +509,8 @@ DELIBERATION_REVIEWER_TOOL_NAMES = [
     "list_directory",
     "search_files",
     "execute_python",
-    "TaskCreate",
-    "TaskUpdate",
-    "TaskList",
-    "TaskGet",
+    "TodoRead",
+    "TodoWrite",
     # 正式报告包（HTML/DOCX/QMD）生成
     "create_report_package",
 ]
@@ -803,6 +797,8 @@ def get_tool_order_by_mode(mode: str) -> List[str]:
 
 # 永不存根：交付边界与交互工具必须全 schema 常驻（存根收益小、代价高）。
 DEFERRED_NEVER_STUB_TOOL_NAMES = frozenset({
+    "TodoRead",
+    "TodoWrite",
     "tool_search",
     "ask_user_question",
     "submit_result",

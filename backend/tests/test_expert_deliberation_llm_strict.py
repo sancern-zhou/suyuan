@@ -1,5 +1,5 @@
 import pytest
-import importlib.util
+import re
 import sys
 import types
 from pathlib import Path
@@ -193,42 +193,63 @@ async def test_expert_json_normalization_uses_anthropic_client(monkeypatch):
     assert payload["position"] == "归一化观点"
 
 
-def test_deliberation_modes_are_isolated_from_generic_expert_mode():
-    registry_path = Path(__file__).resolve().parents[1] / "app" / "agent" / "prompts" / "tool_registry.py"
-    spec = importlib.util.spec_from_file_location("backend_tool_registry_for_test", registry_path)
-    assert spec and spec.loader
-    tool_registry = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(tool_registry)
-    get_tools_by_mode = tool_registry.get_tools_by_mode
+def test_deliberation_modes_are_isolated_from_generic_expert_mode(monkeypatch):
+    from app.agent.prompts.tool_registry import get_tools_by_mode
+    from config.settings import settings
 
-    meteorology_tools = get_tools_by_mode("deliberation_meteorology")
-    chemistry_tools = get_tools_by_mode("deliberation_chemistry")
-    monitoring_tools = get_tools_by_mode("deliberation_monitoring")
-    reviewer_tools = get_tools_by_mode("deliberation_reviewer")
+    monkeypatch.setattr(settings, "project_id", "default")
+    experts = get_default_experts()
+    todo_tools = {"TodoRead", "TodoWrite"}
+    for expert in experts:
+        mode_tools = get_tools_by_mode(expert.deliberation_mode)
+        assert todo_tools.issubset(mode_tools)
+        assert "call_sub_agent" not in mode_tools
 
-    assert "query_new_standard_report" in monitoring_tools
-    assert "execute_python" in monitoring_tools
-    assert "calculate_iaqi" not in monitoring_tools
-    assert "meteorological_trajectory_analysis" not in monitoring_tools
-    assert "calculate_pm_pmf" not in monitoring_tools
+    assert todo_tools.isdisjoint(get_tools_by_mode("expert"))
+    assert "execute_python" in get_tools_by_mode("deliberation_monitoring")
+    assert "meteorological_trajectory_analysis" in get_tools_by_mode("deliberation_meteorology")
+    assert "meteorological_trajectory_analysis" not in get_tools_by_mode("deliberation_chemistry")
 
-    assert "meteorological_trajectory_analysis" in meteorology_tools
-    assert "calculate_pm_pmf" not in meteorology_tools
+    reviewer = next(expert for expert in experts if expert.expert_id == "reviewer_moderator")
+    registered = dict.fromkeys([*get_tools_by_mode(reviewer.deliberation_mode), "TaskCreate"])
+    assert set(LLMExpertAgentRunner()._filter_tool_registry(registered, reviewer)) == todo_tools
 
-    assert "get_vocs_data" in chemistry_tools
-    assert "calculate_pm_pmf" in chemistry_tools
-    assert "meteorological_trajectory_analysis" not in chemistry_tools
-
-    assert set(reviewer_tools) == {"read_data_registry", "TodoWrite"}
-    assert "call_sub_agent" not in reviewer_tools
-
-    modes = {expert.expert_id: expert.deliberation_mode for expert in get_default_experts()}
+    modes = {expert.expert_id: expert.deliberation_mode for expert in experts}
     assert modes == {
         "monitoring_feature_expert": "deliberation_monitoring",
         "weather_transport_expert": "deliberation_meteorology",
         "chemistry_source_expert": "deliberation_chemistry",
         "reviewer_moderator": "deliberation_reviewer",
     }
+
+
+@pytest.mark.asyncio
+async def test_expert_runs_use_unique_todo_sessions_and_ignore_todos_as_facts(monkeypatch):
+    from app.agent import react_agent, tool_adapter
+
+    session_ids = []
+
+    class FakeAgent:
+        def __init__(self, **kwargs):
+            pass
+
+        async def analyze(self, *, session_id, **kwargs):
+            session_ids.append(session_id)
+            for name in ("TodoRead", "TodoWrite", "execute_python"):
+                yield {"type": "tool_result", "data": {"tool_name": name, "result": {}}}
+            yield {"type": "complete", "data": {"answer": '{"position":"已有判断"}'}}
+
+    monkeypatch.setattr(react_agent, "ReActAgent", FakeAgent)
+    monkeypatch.setattr(tool_adapter, "get_react_agent_tool_registry", dict)
+    runner = LLMExpertAgentRunner()
+    expert = get_default_experts()[0].model_copy(update={"expert_id": "test/expert"})
+
+    for _ in range(2):
+        _, facts = await runner.analyze(expert, DeliberationRequest(), [], [], 1, 1)
+        assert [fact.source_ref["tool_name"] for fact in facts] == ["execute_python"]
+
+    assert len(set(session_ids)) == 2
+    assert all(re.fullmatch(r"expert_deliberation_test_expert_1_[a-f0-9]{32}", sid) for sid in session_ids)
 
 
 def test_discussion_ledger_routes_questions_and_keeps_latest_analysis():

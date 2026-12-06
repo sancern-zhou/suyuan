@@ -458,7 +458,6 @@ def test_run_executor_injects_bound_memory_into_tool_context(context):
     executor = ToolExecutor.__new__(ToolExecutor)
     executor.memory_manager = SimpleNamespace(session_id=context.session_id)
     executor.data_context_manager = SimpleNamespace()
-    executor.task_list = None
     executor.llm_planner = None
     executor.runtime_mode = "assistant"
     executor.session_storage_mode = "channel"

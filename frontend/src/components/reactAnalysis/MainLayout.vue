@@ -61,6 +61,7 @@
         ref="chatAreaRef"
         :agent-mode="agentMode"
         :messages="messages"
+        :todos="todos"
         :pending-steering-inputs="pendingSteeringInputs"
         :pending-queue="pendingQueue"
         :queue-paused="queuePaused"
@@ -415,6 +416,10 @@ const props = defineProps({
   },
   // Store状态
   messages: {
+    type: Array,
+    default: () => []
+  },
+  todos: {
     type: Array,
     default: () => []
   },

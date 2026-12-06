@@ -147,23 +147,24 @@ def test_budget_downgrades_oldest_result_first(tmp_path):
     assert "call_old" not in injected_ids  # 总预算耗尽，最旧的不做 verbatim 投影
 
 
-def test_todowrite_result_excluded_from_fresh_projection(tmp_path):
+def test_todowrite_snapshot_survives_fresh_projection(tmp_path):
     session = _make_session(tmp_path)
+    todos = [{"content": "任务", "status": "in_progress", "priority": "high"}]
     todowrite_result = {
         "status": "success",
         "success": True,
-        "data": {"active_items": [{"content": "任务", "status": "in_progress"}]},
+        "data": {"oldTodos": [], "todos": todos},
         "metadata": {"generator": "TodoWrite"},
         "summary": "已更新任务清单",
-        "total_count": 1,
     }
     session.add_user_message("规划任务")
     _add_tool_result(session, "call_todo", todowrite_result, tool_name="TodoWrite")
 
     content = _tool_result_contents(session.get_messages_for_llm())[-1]
     payload = json.loads(content)
-    # Todowrite keeps its dedicated compacted form (no raw injection).
-    assert "active_items" not in payload.get("data", {})
+    assert payload["data"]["todos"] == todos
+    assert payload["data"]["oldTodos"] == []
+    assert payload["metadata"]["generator"] == "TodoWrite"
 
 
 def test_minimal_tool_result_keeps_chunk_map(tmp_path, monkeypatch):
