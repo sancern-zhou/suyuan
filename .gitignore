@@ -37,7 +37,7 @@ data/
 *.jpg
 *.jpeg
 # 前端源码资产不属临时文件，显式放行（打包进 bundle 的二维码等）
-!frontend/src/assets/*.png
+!frontend/src/assets/**/*.png
 !frontend/public/*.png
 !android-native/app/src/main/res/**/*.png
 *.html
