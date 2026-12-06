@@ -37,10 +37,11 @@ def test_jiangsu_declares_assistant_mode_and_reviewed_tools():
 def test_jiangsu_assistant_mode_loads_project_prompt_and_tool_surface(monkeypatch):
     monkeypatch.setattr(settings, "project_id", "jiangsu-ops")
 
-    # 交互提问由共享层自动追加（INTERACTIVE_QUESTION_MODES）；角色白名单补充技能
-    # 发现、单次委派、后台任务与平台定时任务管理（main 2026-12-03 角色契约：个人事
-    # 的记忆/日程/待办/教练/通知工具已移出助手，项目覆盖也恢复不了）。
+    # 交互提问由共享层自动追加（INTERACTIVE_QUESTION_MODES）；角色白名单补充
+    # 会话计划清单、技能发现、单次委派、后台任务与平台定时任务管理。
     role_extras = [
+        "TodoRead",
+        "TodoWrite",
         "list_skills",
         "view_skill",
         "call_sub_agent",
