@@ -1626,6 +1626,16 @@ async def analyze_stream(
                                 }
                             )
 
+                        elif event["type"] == "todo_reminder":
+                            event_data = event.get("data") or {}
+                            conversation_history.append({
+                                "type": "todo_reminder",
+                                "role": "user",
+                                "content": event_data.get("content", ""),
+                                "timestamp": event_data.get("timestamp") or datetime.now().isoformat(),
+                            })
+                            continue
+
                         elif event["type"] == "synthetic_user_message":
                             event_data = event.get("data") or {}
                             synthetic_message = {

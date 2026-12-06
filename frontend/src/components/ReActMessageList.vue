@@ -4,7 +4,7 @@
       <div class="message-list-content" ref="messagesContent" @click.capture="handleContentClick">
     <!-- 欢迎消息：助手模式空会话显示居中入口胶囊（新对话页首屏），其余模式保持文案欢迎块 -->
     <div
-      v-if="messages.length === 0 && !hideWelcome"
+      v-if="messages.length === 0 && !todos.length && !hideWelcome"
       class="welcome-message"
       :class="{ 'welcome-message--hero': showEntryHero }"
     >
@@ -288,6 +288,7 @@
       </div>
     </div>
 
+    <TodoStatusArea :key="sessionId" :todos="todos" />
     <details v-if="isAnalyzing && liveThoughtItems.length" class="assistant-live-thoughts">
       <summary>查看思考内容</summary>
       <div class="assistant-thought-content"><div v-for="thought in liveThoughtItems" :key="thought.id">{{ thought.content }}</div></div>
@@ -374,6 +375,7 @@ import {
 } from './agentPlatform/agentProgressPresentation.js'
 import MarkdownRenderer from './MarkdownRenderer.vue'
 import ReplyOutcomeCards from './ReplyOutcomeCards.vue'
+import TodoStatusArea from './TodoStatusArea.vue'
 import { indexInlineChartResources } from '@/services/inlineChartResources.js'
 import AuthenticatedImage from './AuthenticatedImage.vue'
 import {
@@ -417,6 +419,10 @@ const contentToString = (content) => {
 
 const props = defineProps({
   messages: {
+    type: Array,
+    default: () => []
+  },
+  todos: {
     type: Array,
     default: () => []
   },

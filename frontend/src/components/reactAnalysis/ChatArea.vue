@@ -170,6 +170,7 @@
     <ReActMessageList
       v-show="!showManagementPanel"
       :messages="messages"
+      :todos="todos"
       :is-analyzing="isAnalyzing"
       :show-reflexion="showReflexion"
       :reflexion-count="reflexionCount"
@@ -255,6 +256,10 @@ const handleShareSession = async () => {
 
 const props = defineProps({
   messages: {
+    type: Array,
+    default: () => []
+  },
+  todos: {
     type: Array,
     default: () => []
   },

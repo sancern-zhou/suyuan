@@ -26,7 +26,7 @@ LLM Tools
    - generate_map - 生成高德地图配置
 
 4. Task Management Tools - 任务管理工具（housekeeping状态管理）
-   - TaskCreate / TaskUpdate / TaskList / TaskGet - 增量管理当前会话任务清单
+   - TodoRead / TodoWrite - 读取与整体替换当前会话待办快照
 
 **工具选择决策：**
 - 问数模式主要绘图、前端交互式图表 → execute_echarts_python
@@ -1290,20 +1290,12 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
     # ========================================
 
     try:
-        from app.tools.task_management.task_tools import (
-            task_create_tool,
-            task_get_tool,
-            task_list_tool,
-            task_update_tool,
-        )
-        registry.register(task_create_tool, priority=381)
-        registry.register(task_update_tool, priority=382)
-        registry.register(task_list_tool, priority=383)
-        registry.register(task_get_tool, priority=384)
-        logger.info("tool_loaded", tool="TaskCreate")
-        logger.info("tool_loaded", tool="TaskUpdate")
-        logger.info("tool_loaded", tool="TaskList")
-        logger.info("tool_loaded", tool="TaskGet")
+        from app.tools.task_management.task_tools import todo_read_tool, todo_write_tool
+
+        registry.register(todo_read_tool, priority=381)
+        registry.register(todo_write_tool, priority=382)
+        logger.info("tool_loaded", tool="TodoRead")
+        logger.info("tool_loaded", tool="TodoWrite")
     except ImportError as e:
         logger.warning("tool_import_failed", tool="task_management", error=str(e))
 

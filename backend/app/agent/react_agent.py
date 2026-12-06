@@ -405,10 +405,6 @@ class ReActAgent:
             self.memory_manager = UnifiedMemoryManager()
             logger.info("unified_memory_manager_created")
 
-        # 初始化任务列表（用于 TaskCreate/TaskUpdate/TaskList/TaskGet 工具）
-        from .task.task_models import TaskList
-        self.task_list = TaskList()
-
         # 初始化工具执行器
         self.executor = ToolExecutor(tool_registry=tool_registry)
 
@@ -624,9 +620,6 @@ class ReActAgent:
 
             agent_session_metadata.pop(PUBLISH_GRANT_METADATA_KEY, None)
         resource_service = SessionResourceService.database()
-        from .task.task_models import TaskList
-
-        run_task_list = TaskList()
         run_planner = ReActPlanner(
             tool_registry=self.planner.tool_registry,
             llm_client=self.planner.llm_service,
@@ -634,7 +627,6 @@ class ReActAgent:
         )
         run_executor = self.executor.clone_for_run(
             memory_manager,
-            task_list=run_task_list,
             llm_planner=run_planner,
         )
         run_executor.runtime_metadata = dict(runtime_metadata or {})

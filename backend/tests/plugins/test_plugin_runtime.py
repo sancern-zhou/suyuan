@@ -779,7 +779,6 @@ def _stream_runtime(executor):
     runtime._raise_if_cancelled = lambda: None
     runtime._tool_names_to_suppress = lambda state: []
     runtime._fixed_workflow_blocked_observation = lambda *a, **k: None
-    runtime._suppressed_housekeeping_observation = lambda *a, **k: None
     runtime._effective_attachments = lambda state: []
     runtime._record_visual_context = lambda *a, **k: None
     runtime._persist_context_usage = _noop_persist

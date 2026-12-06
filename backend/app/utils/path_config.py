@@ -72,6 +72,13 @@ def is_agent_sensitive_path(path: str | Path) -> bool:
         return True
     if name.endswith(_AGENT_SENSITIVE_NAME_SUFFIXES) or name.startswith("id_rsa"):
         return True
+    # Session-owned plan state must be accessed through TodoRead/TodoWrite.
+    if name.lower() == "todos.json" or name.lower().startswith(".todos-"):
+        if (
+            resolved.parent.name.lower().startswith("agent_session_")
+            and resolved.parent.parent == get_sessions_dir().resolve()
+        ):
+            return True
     parts = {p.lower() for p in resolved.parts}
     return bool(parts & {".git", ".ssh", ".gnupg"})
 
