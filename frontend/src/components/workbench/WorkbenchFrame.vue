@@ -122,11 +122,15 @@
               :is="wb.activeTab.component"
               :key="`${wb.activeTab.id}:${wb.currentItem.subjectId}`"
               :item="wb.currentItem"
+              v-bind="tabPayloadProps"
             />
           </div>
         </aside>
       </template>
     </div>
+
+    <!-- 场景声明了对话能力时，工作台有自己的对话浮球与浮窗；它跨工作项延续，所以挂在四区之外 -->
+    <WorkbenchConversationHost v-if="definition.conversation" :definition="definition" />
   </section>
 </template>
 
@@ -136,6 +140,7 @@ import WidthResizer from '@/components/reactAnalysis/WidthResizer.vue'
 import { WORKBENCH_CONTEXT, useWorkbench } from './useWorkbench.js'
 import { WORKBENCH_SOURCE_LABELS, WORKBENCH_STAGE_LABELS } from './workbenchCore.js'
 import { listWorkbenches } from './workbenchRegistry.js'
+import WorkbenchConversationHost from './WorkbenchConversationHost.vue'
 import WorkbenchQueue from './WorkbenchQueue.vue'
 
 const props = defineProps({
@@ -158,6 +163,9 @@ const decision = computed(() => {
   return !config.when || config.when(wb.currentItem) ? config : null
 })
 const itemTitle = computed(() => wb.currentItem.title || wb.currentItem.subjectId)
+// 页签组件按需声明 payload（openTab 时随带的上下文）。没有上下文时不传这个 prop，
+// 免得它作为属性落到页签组件的根元素上。
+const tabPayloadProps = computed(() => (wb.tabPayload === null ? {} : { payload: wb.tabPayload }))
 const queueStyle = computed(() => (wb.layout.queueCollapsed ? null : { flexBasis: `${wb.layout.queueWidth}px` }))
 const sideStyle = computed(() => ({ flexBasis: `${wb.layout.sideWidth}px` }))
 

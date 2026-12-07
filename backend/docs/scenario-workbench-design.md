@@ -1,6 +1,6 @@
 # 场景工作台设计：智能事件研判与故障工单审核
 
-> 状态：方向已确认。P0a 骨架已实施（2026-12-05，未提交）；场景包未开始。本文定义概念、原则、骨架、信息架构与分期，
+> 状态：方向已确认。P0a 骨架已提交（2026-12-05，main `dcda5772`）；P0b 首批场景包已在 `project/jiangsu-ops` 实现（2026-12-05）。本文定义概念、原则、骨架、信息架构与分期，
 > 实施情况见第十二节。
 >
 > 来源：对 DeepSeek Harness（`deepseek-ai/deepseek-harness`，master `841f76d`，dsh 0.2.3-alpha.3）外壳及其原型
@@ -114,8 +114,9 @@ DSH 第三方插件市场里名称或描述带 workbench 的插件有三百多�
 | 左：队列 | 找到下一件要做的事 | 按统一阶段分组，"待我处理"置顶；列与筛选由场景声明 |
 | 中：主工作面 | 完成这一件 | 工作项标题与状态、上一条 / 下一条；审核目录 + 证据分区 + AI 结论；决策栏常驻底部 |
 | 右：页签 | 这件事的附属材料，按需打开 | 对话记录（只读）、任务执行详情、事件对比、操作历史 |
+| 浮窗（可选） | 边看边问 | 工作台自己的浮球，点开是与指定智能体的对话窗；跨工作项延续，不属于上面任何一区 |
 
-主工作面以证据而非对话为中心：审核员的首要对象是证据与 AI 结论，对话记录是追溯材料。
+主工作面以证据而非对话为中心：审核员的首要对象是证据与 AI 结论，对话记录是追溯材料。对结论有疑问时的追问走浮窗对话，不占用四个区。
 
 ### 4.2 当前工作项
 
@@ -162,7 +163,8 @@ DSH 第三方插件市场里名称或描述带 workbench 的插件有三百多�
 | 队列机制：调用取数、渲染筛选控件、按阶段排序、计数、选中、上一条 / 下一条 | 取数函数，筛选与列的声明 |
 | 阶段词表与呈现：五态的名称、顺序、颜色 | 从业务事实推导阶段 |
 | 处置后流程：刷新当前项、按策略进入下一条 | 调决策接口，以及处置后的业务动作 |
-| 页签机制：注册、开关、随当前项联动 | 页签里的内容 |
+| 页签机制：注册、开关、随当前项联动、打开时随带上下文 | 页签里的内容 |
+| 对话浮窗（场景声明后）：浮球与浮窗、取用该智能体模式的当前会话、随消息注入当前工作项事实、浮球位置记忆 | 用哪个智能体模式、浮窗的名字；让智能体能按业务编号取到结论与过程的工具 |
 
 ### 5.2 组成
 
@@ -175,7 +177,12 @@ DSH 第三方插件市场里名称或描述带 workbench 的插件有三百多�
 | `workbenchCore.js` | 纯逻辑，不依赖 Vue：工作项归一化与校验、阶段词表与排序、上一条 / 下一条、处置后的去向、可见页签、布局读写 |
 | `useWorkbench.js` | 状态与交互：取数、选中、处置后流程、页签、布局；`useWorkbenchContext()` 供区域组件取用 |
 | `workbenchRegistry.js` | 注册表：`registerWorkbench(定义)`、`getWorkbench(id)`、`listWorkbenches()`；定义不合法时一次报全所有问题 |
-| 四个 `*.test.js` | 用 `node --test` 运行，入口 `npm run test:workbench` |
+| `workbenchConversation.js` | 对话浮窗的纯逻辑：当前工作项 → 工作项事实、该模式的会话状态取用、只读消息视图、发送键判定 |
+| `WorkbenchConversationHost.vue` | 对话浮窗的宿主：浮球、浮窗外壳、Esc 收起、浮球位置记忆；`definition.conversation` 存在且有当前工作项时才渲染 |
+| `WorkbenchConversationPanel.vue` | 浮窗内容：消息列表、进度、输入框、停止、新建对话、展开到对话区、待答交互 |
+| 五个 `*.test.js` | 用 `node --test` 运行，入口 `npm run test:workbench` |
+
+浮球与浮窗外壳本身是另一处共享件，落在 `frontend/src/components/floating/`：`FloatingBall.vue`（可拖动浮球）、`FloatingWindow.vue`（右侧固定浮窗）、`floatingBall.js`（夹取与拖动换算的纯逻辑）。它们是从助手浮窗宿主 `assistantFloating/AssistantFloatingHost.vue` 里抽出来的，助手浮窗改为组合这两个组件，行为不变。
 
 另有一个共享的注册入口 `frontend/src/workbenchEntries.js`：main 上只有说明注释，项目分支合并后在此按包名 import 自己的场景包。
 
@@ -205,6 +212,9 @@ registerWorkbench({
     },
   },
   tabs: [{ id: 'conversation', label: '对话记录', component: ConversationTab, when: item => !!item.sessionId }],
+  // 可选：工作台自己的对话浮窗。agentMode 是场景声明的智能体模式，必须在该项目的模式表里；
+  // title 是浮窗与浮球上的名字，不写则为"对话"
+  conversation: { agentMode: 'station_fault_diagnosis', title: '研判智能体' },
   // 可选：处置后的流程。默认刷新队列并进入下一条"待我处理"；返回 { advance: false } 则留在原项
   afterDecide: async (item, result) => ({ advance: true }),
 })
@@ -216,19 +226,28 @@ registerWorkbench({
 - 筛选类型四种：`select`、`text`、`date`、`dateRange`。`select` 的 `options` 可以是数组，也可以是 `{ 取值: 显示名 }` 映射。
 - 列是 `{ key, label, width?, format? }`。`stage` 与 `source` 两列由骨架渲染成标记；`occurredAt` 默认按浏览器时区显示到分钟，需要别的口径时给 `format`。声明了 `width` 的列在空间不够时按比例收缩，没声明的列平分剩余宽度且至少保留 96px，标题列不会被挤没。
 - 替换默认队列的组件用 `useWorkbenchContext()` 取状态，可聚焦的列表容器加 `data-workbench-queue`，处置后焦点会归还给它。
+- 页签组件接收 `{ item, payload? }`。主工作面用 `useWorkbenchContext().openTab(tabId, payload)` 打开页签时可以随带一份上下文（例如从"关联任务"的某一张卡片进入时的那一张任务），页签按需声明 `payload`。上下文属于打开时的那个工作项：换了工作项或关闭页签后为空。
 - 阶段筛选是骨架自带的控件，场景没有声明任何筛选时也始终可用。
 - 队列默认视图不含 `done`。
 - 骨架里不出现任何项目判断，也不内置任何取数接口。
+- `conversation.agentMode` 不在项目的模式表里时浮窗不出现：发到别的模式上，回话的就不是场景声明的那个智能体。
+- 场景给工作台开对话浮窗时，要保证该模式的智能体能按工作项的业务编号取到结论与过程（项目侧提供工具、在模式提示词里写明路由）；骨架只负责把"当前工作项是哪一条"带到当轮上下文。
 
 ### 5.4 骨架状态与交互
 
-- 状态每个工作台一份：`filters`、`stageFilter`、`items`、`currentId`、`activeTabId`、`layout`。由 `WorkbenchFrame` 创建并提供给各区域，区域不另存。
+- 状态每个工作台一份：`filters`、`stageFilter`、`items`、`currentId`、`activeTabId`、`tabPayload`、`layout`。由 `WorkbenchFrame` 创建并提供给各区域，区域不另存。
 - 排序：`review` → `blocked` → `working` → `queued` → `done`，组内按 `occurredAt` 倒序，时间无法解析的排在同阶段最后。
 - 键盘：队列获得焦点后，上 / 下方向键移动选中，Home / End 跳到两端；决策提交后焦点回到队列。
 - 处置后的去向：从刚处置的那一条的位置往后找下一条仍等人的项，走到队尾再从队首接着找，但不回到刚处置的那一条。去向在刷新前算好，所以刚处置的项退出默认视图后不会错位。
-- 翻页：队列到页尾且还有下一页时，下一条自动翻页；页首的上一条自动翻回。
+- 翻页：队列到页尾且还有下一页时，下一条自动翻页；页首的上一条自动翻回。重新取数后当前页已不存在时回到末页。
 - 取数失败时保留上一次的列表并在顶栏下显式报错，不清空；先发后到的取数结果被丢弃。
-- 布局记忆：队列宽度（默认 360）与折叠状态、附属材料宽度（默认 420），按工作台 id 存 `localStorage`（`workbench.layout.v1.<id>`）。附属材料默认收起，从工作项标题栏的页签按钮打开。当前工作项不持久化，刷新回到队列首位；深链接见第九节。
+- 布局记忆：队列宽度（默认 360）与折叠状态、附属材料宽度（默认 420）、对话浮球位置（默认距右 24、距下 180，在助手浮球上方），按工作台 id 存 `localStorage`（`workbench.layout.v1.<id>`）。附属材料默认收起，从工作项标题栏的页签按钮打开。当前工作项不持久化，刷新回到队列首位；深链接见第九节。
+- 对话浮窗：
+  - 会话取用与助手浮窗同一口径：先用该智能体模式的当前会话，没有会话时用该模式的草稿状态，首次打开时从本地存储恢复。不切换全局当前模式，页面上正在用的模式不受影响。
+  - 对话跨工作项延续。切换工作项时浮窗不关、对话不断，变的只是"当前工作项"。
+  - 每条消息随带一块工作项事实（请求体 `work_item`：工作台 id 与名称、工作项类型、业务编号、审核编号、标题、阶段、处置结论，各有长度上限，空字段不带）。后端把它渲染进本轮第一条用户消息（`<work_item>`，按不可信事实处理并转义尖括号），不写入历史。所以换项后不会留下上一个工作项的信息，也不会越聊越占上下文。
+  - 浮窗只显示用户提问与助手回答，过程消息不展开；运行中给一行进度和停止按钮。消息渲染与只读页签共用 `ConversationMessageList`。
+  - "新建对话"清掉该模式的当前对话；"展开到对话区"跳到该会话的完整页面。
 
 ### 5.5 接入
 
@@ -240,8 +259,8 @@ registerWorkbench({
 
 ### 5.6 测试与验收
 
-- 纯逻辑与注册表、状态模块用 `node --test` 覆盖，入口 `npm run test:workbench`：归一化与校验、阶段排序、上一条 / 下一条、处置后的去向、页签、翻页、先发后到的结果丢弃、布局读写、定义校验。另有守门测试：骨架目录里不得出现项目标识，侧栏入口只来自注册表。
-- 骨架在 main 上没有真实场景，界面验收用一个不入库的演示场景包做过一遍，见第十二节。真实场景包接入后的验收在 P0b 进行。
+- 纯逻辑与注册表、状态模块用 `node --test` 覆盖，入口 `npm run test:workbench`：归一化与校验、阶段排序、上一条 / 下一条、处置后的去向、页签、翻页、先发后到的结果丢弃、布局读写（含浮球位置）、定义校验、工作项事实与会话状态取用、浮窗的接入方式。浮球的夹取与拖动换算在 `test:agent-platform` 里覆盖。另有守门测试：骨架目录里不得出现项目标识，侧栏入口只来自注册表。
+- 骨架在 main 上没有真实场景，界面验收用一个不入库的演示场景包做过一遍，见第十二节。真实场景包的验收用例随场景包落在项目分支（`frontend/e2e/jiangsu-workbench.spec.mjs`）。
 
 ## 六、统一阶段
 
@@ -282,9 +301,9 @@ registerWorkbench({
 | 任务调度中心 | `coordinator/TaskSchedulerCenter.vue` | 它的筛选与行操作是首批场景包队列的参照；整页入口在 P0b 验收后决定去留 |
 | 工单审核工作台（列表 + 证据详情） | `management/JiangsuWorkOrderReviewCenterPanel.vue` | 详情视图作为工单场景包的主工作面（经 `workspaceCommand` 定位到工单），去掉"仅作证据查看"；列表并入队列 |
 | 智能事件中心（列表 + 配置 + 详情工作台） | `management/JiangsuSmartEventCenterPanel.vue` | 详情视图作为事件场景包的主工作面（经 `initialEventId` 定位）；配置页保留为独立入口；列表并入队列 |
-| 人工处理表单（确认归档 / 退回） | `reviews/TaskReviewPanel.vue` | P0b：紧凑卡片整体作决策栏；P1：把人工处理表单拆成独立的决策栏组件，`TaskReviewPanel` 改为复用它。现有三处使用不变 |
-| "进入对话区" | `views/ReactAnalysisView.vue:759` | P1：右区"对话记录"页签，不离开工作台 |
-| 关联任务 → 任务执行工作区 | `management/TaskExecutionWorkspace.vue` | P1：右区"任务执行详情"页签 |
+| 人工处理表单（确认归档 / 退回） | `reviews/TaskReviewPanel.vue` | P0b：复用紧凑卡片，决策栏里只保留人工处理表单（其余分区与主工作面重复，用样式隐去）；P1：把人工处理表单拆成独立的决策栏组件，`TaskReviewPanel` 改为复用它。现有三处使用不变 |
+| "进入对话区" | `views/ReactAnalysisView.vue:759` | P1-2 已完成：右区"对话记录"页签只读展示这次执行的会话。P1-3 已完成：追问改走工作台的对话浮窗；要去完整页面时用浮窗头部的"展开到对话区"，原入口保留 |
+| 关联任务 → 任务执行工作区 | `management/TaskExecutionWorkspace.vue` | P1-1 已完成：右区"任务执行详情"页签按当前工作项取数，不复用宽表格；`TaskExecutionWorkspace` 本身不动 |
 | 对话右侧页签里的两份详情 | `reactAnalysis/RightPanelContainer.vue:265-283` | 保持不变；与工作台共用同一详情组件 |
 
 后端在 P0、P1 不新增审核逻辑：决策仍走 `task_reviews` 决策流与项目钩子（证据包同步、平台工单流转、会话反馈、退回重跑）。P2 需要新增一个按阶段筛选分页的队列查询接口。
@@ -294,8 +313,9 @@ registerWorkbench({
 | 期 | 内容 | 落点 | 验收 |
 | --- | --- | --- | --- |
 | P0a 骨架（已实施） | 5.2 的文件与测试；注册入口；应用壳的工作区与侧栏接入点 | main：`frontend/src/components/workbench/`、`workbenchEntries.js`、`reactAnalysis/MainLayout.vue`、`AssistantSidebar.vue`、`views/ReactAnalysisView.vue`、`main.js` | 单元测试与构建通过；未注册场景时界面无变化 |
-| P0b 首批场景包 | 故障工单审核、智能事件两个场景包：队列映射、嵌入现有详情视图、决策栏、上一条 / 下一条 | `project/jiangsu-ops`：`management/jiangsuFaultWorkOrderReviewWorkbench.js`、`jiangsuSmartEventWorkbench.js`，并在 `workbenchEntries.js` 注册 | 选一条 → 看证据 → 决策 → 自动进入下一条，全程不离开工作台；现有三个入口行为不变，可整体回退 |
-| P1 右区页签与决策栏 | 对话记录（只读）、任务执行详情、事件对比、操作历史，随当前工作项联动；拆出独立决策栏组件 | 复用 `TaskExecutionWorkspace` 与详情组件内的对比、历史视图 | 从队列进页签再返回，当前工作项不变 |
+| P0b 首批场景包（已实施） | 故障工单审核、智能事件两个场景包：队列映射、嵌入现有详情视图、决策栏、上一条 / 下一条 | `project/jiangsu-ops`：`management/jiangsuFaultWorkOrderReviewWorkbench.js`、`jiangsuSmartEventWorkbench.js`，并在 `workbenchEntries.js` 注册 | 选一条 → 看证据 → 决策 → 自动进入下一条，全程不离开工作台；现有三个入口行为不变，可整体回退 |
+| P1 右区页签与决策栏（进行中：任务执行详情、对话记录、对话浮窗已完成） | 事件对比、操作历史；拆出独立决策栏组件 | 复用详情组件内的对比、历史视图 | 从队列进页签再返回，当前工作项不变 |
+| P1-3 对话浮窗（已实施） | 工作台自己的浮球与浮窗：与场景声明的智能体对话，跨工作项延续；骨架是通用能力，场景包声明一行即接入。首批只接智能事件研判 | main：`components/floating/`、`components/workbench/` 的对话浮窗三件、`work_item` 全链路；`project/jiangsu-ops`：取数工具、提示词路由、场景包声明 | 边看事件边追问研判过程与原因；切换事件后对话不断，智能体知道"当前事件"换成了哪一条；助手浮窗行为不变 |
 | P2 队列补全与统一阶段 | 队列纳入研判中 / 未研判的事件与无 AI 研判的工单；阶段推导收敛为一处；按阶段在服务端筛选分页；队列行增加"来源"列 | 后端新增队列查询接口；替代 SQL CASE 与 `jiangsuReviewStatus` 两处实现 | 推导测试：各种事实组合 → 阶段断言，重启后一致；队列默认视图为待我处理 |
 | P3 页签注册表（按需） | 骨架页签与对话右侧页签统一为注册式；三套 `ui_command` 处理器收敛为资源地址 + 页签类型注册；`RightPanelContainer.vue:461-471` 的项目判断去除 | 共享层先提交 main，项目分支保留场景包 | 第二个项目接入一个新场景时不改骨架代码 |
 
@@ -303,8 +323,8 @@ P0b 的两个场景包怎么落：
 
 | 场景包 | 队列取数 | 阶段映射（P0b） | 主工作面 | 决策栏 |
 | --- | --- | --- | --- | --- |
-| 故障工单审核 | `listTaskReviews()` 过滤 工单审核，沿用任务调度中心的筛选口径 | `pending_review` → `review`；`archived`、`rejected` → `done` | `JiangsuWorkOrderReviewCenterPanel`，`workspaceCommand` 定位，`show-list-actions=false` | `TaskReviewPanel` 紧凑卡片 |
-| 智能事件 | 同上，过滤 智能事件 | 现有 `jiangsuReviewStatus` 的 待复核 / 待归档 / 待反馈 → `review`；已归档 → `done` | `JiangsuSmartEventCenterPanel`，`initialEventId` 定位，`show-list-actions=false` | 同上；派单、反馈、增量研判仍在主工作面内 |
+| 故障工单审核 | `listTaskReviews()` 过滤 工单审核，沿用任务调度中心的筛选口径 | `pending_review` → `review`；`archived`、`rejected` → `done` | `JiangsuWorkOrderReviewCenterPanel`，`workspaceCommand` 定位，`show-list-actions=false` | `TaskReviewPanel` 紧凑卡片，只保留人工处理表单 |
+| 智能事件 | 同上，过滤 智能事件 | 现有 `jiangsuReviewStatus` 的 待复核 / 待归档 / 待反馈 → `review`；已归档 → `done` | `JiangsuSmartEventCenterPanel`，`initialEventId` 停在详情视图，`workspaceCommand` 定位，`show-list-actions=false` | 同上；派单、反馈、增量研判仍在主工作面内 |
 
 P0b 的队列沿用现有取数方式（一次拉 1000 条、前端过滤，`coordinator/TaskSchedulerCenter.vue:182`），规模问题留给 P2。
 
@@ -321,12 +341,13 @@ P3 另有两个候选，是否做取决于第九节的待定结论：
 
 - **一个骨架，每个场景一个工作台。** 所有工作台共用骨架，不为每个场景重复开发框架（2026-12-05）。
 - **第一步做骨架。** 骨架先于场景包定义并落地在 main，场景包在项目分支接入（2026-12-05）。
+- **追问走工作台自己的对话浮窗。** 复用助手浮窗的浮球与浮窗机制，是工作台的一路对话，不是接着某一条的执行会话续聊：对话跨工作项延续，只随消息注入有限的当前工作项事实，结论、过程与证据由智能体按需用工具取（2026-12-05，P1-3）。
 
 待定：
 
 1. **入口位置。** 骨架已让侧栏自动列出已注册的工作台；是否替换任务调度中心入口，P0b 验收后定。
 2. **队列范围。** `task_reviews` 现有四类结果：工单审核、智能事件、故障诊断、数据审核（`scheduled_tasks/jiangsu_default_tasks.py`）。骨架就位后，后两类接入只是新增场景包，做不做是业务判断。
-3. **对话记录的只读渲染。** 现有链路是把会话装回对话区；页签内只读展示需要确认复用哪个消息渲染组件（共享对话面板有消息渲染，可参考 `management/SharedConversationsPanel.vue`），P1 实施时确认。
+3. ~~**对话记录的只读渲染。**~~ 已定（P1-2）：抽出共享的 `ConversationMessageList`，共享对话面板与工作台页签共用同一份消息渲染。
 4. **权限。** 两类操作的可见范围沿用既有鉴权，骨架不新增权限模型。
 5. **批量处置。** Defender 的 Action center 允许多选同类动作一次批准。智能事件的"待归档"（P3 等级）是否适合批量确认，需要业务判断；若要做，是骨架队列的能力。
 6. **第三种人工处置。** `task_reviews` 的人工动作已收敛为确认归档、退回两个。是否需要"标注 / 暂缓"这类不改变流转的处置。
@@ -334,7 +355,8 @@ P3 另有两个候选，是否做取决于第九节的待定结论：
 
 ## 十、分支归属
 
-- 骨架属共享层，归 `main`：`frontend/src/components/workbench/` 下全部文件、`frontend/src/workbenchEntries.js`，以及 `MainLayout.vue`、`AssistantSidebar.vue`、`ReactAnalysisView.vue`、`main.js`、`package.json` 的接入点。
+- 骨架属共享层，归 `main`：`frontend/src/components/workbench/` 下全部文件、`frontend/src/components/floating/`（浮球与浮窗外壳）、`frontend/src/workbenchEntries.js`，以及 `MainLayout.vue`、`AssistantSidebar.vue`、`ReactAnalysisView.vue`、`main.js`、`package.json` 的接入点。工作项事实的全链路（请求体 `work_item`、`AgentAnalyzeRequest.work_item`、`<work_item>` 当前轮渲染）同属共享层。
+- 让智能体按业务编号取到结论与过程的工具、模式提示词里的路由说明，是项目资产，落在项目分支带项目名的路径下。
 - P0b–P2 是江苏单项目需求，落在 `project/jiangsu-ops`：场景包与 `Jiangsu*CenterPanel.vue` 同目录，按现有做法以文件名前缀标识项目；`workbenchEntries.js` 是混合文件，main 保持为空，项目分支合并后只叠加自己的 import。
 - 现有共享路径里的项目组件（`coordinator/TaskSchedulerCenter.vue`、`reactAnalysis/RightPanelContainer.vue` 的项目页签）本方案不扩大其耦合，P3 时一并归位。
 - 本文属 `backend/docs`，归 main。
@@ -348,7 +370,7 @@ P3 另有两个候选，是否做取决于第九节的待定结论：
 
 ## 十二、实施记录
 
-### P0a 骨架（2026-12-05，main，未提交）
+### P0a 骨架（2026-12-05，main，`dcda5772`）
 
 新增 `frontend/src/components/workbench/` 下八个文件（五个实现、四个测试）和 `frontend/src/workbenchEntries.js`；接入点改了 `reactAnalysis/MainLayout.vue`、`AssistantSidebar.vue`、`views/ReactAnalysisView.vue`、`main.js`，`package.json` 增 `test:workbench`。
 
@@ -366,6 +388,86 @@ P3 另有两个候选，是否做取决于第九节的待定结论：
 实现中定下来、文档已同步的契约细节：`order` 字段；`fetch` 可返回 `counts`，`total` 可省略；筛选类型与列的字段；替换队列组件用 `useWorkbenchContext()` 取状态。
 
 未做：真实场景包（P0b）；骨架页签与对话右侧页签的统一（P3）。
+
+### P0b 首批场景包（2026-12-05，`project/jiangsu-ops`）
+
+新增 `frontend/src/components/management/` 下：
+
+| 文件 | 职责 |
+| --- | --- |
+| `jiangsuReviewWorkbenchQueue.js` | 两个场景共用的队列逻辑，不依赖 Vue 与接口模块：审核结果行到工作项的映射、阶段推导、筛选口径、取数与分页 |
+| `jiangsuFaultWorkOrderReviewWorkbench.js`、`jiangsuSmartEventWorkbench.js` | 两个场景包，被引入时注册 |
+| `JiangsuWorkbenchFaultWorkOrderSurface.vue`、`JiangsuWorkbenchSmartEventSurface.vue` | 主工作面：把工作项翻译成现有详情面板的定位命令 |
+| `JiangsuWorkbenchReviewDecision.vue` | 决策栏 |
+| `jiangsuWorkbenchSurface.js` | 两个主工作面包装组件共用的"处置后留在原项时重新取数" |
+
+`frontend/src/workbenchEntries.js` 加两行 import。两个详情面板各加一个工作台宿主态（`inject(WORKBENCH_CONTEXT, null)`），只在工作台内生效。
+
+实现中定下来的几处：
+
+- **队列取数**沿用任务调度中心的方式（一次 1000 条、前端过滤），但排序在切片之前做，翻页时各页接的是同一个全局顺序；各阶段数量按场景筛选后的全量统计，所以无论当前看哪个阶段，顶栏的"待我处理"都准确。
+- **默认不带完成日期条件。** 任务调度中心默认近三日，是因为它的列表混着已归档记录；工作台默认视图本来就不含已结束，待办再按日期截断会把滞留的项藏起来。
+- 列表接口不返回 `sections`，"待归档（P3）"在队列行上区分不出来，与任务调度中心一致；事件状态筛选只列 待复核 / 待反馈 / 已归档。
+- **决策栏没有照搬整张紧凑卡片。** 卡片里的标题、AI 结论、依据、附件在主工作面都有，整张放进底部栏每次都要滚动才够得到按钮。现在只保留人工处理表单，其余分区用样式隐去；类名属于 `TaskReviewPanel` 的内部结构，P1 拆出独立决策栏组件时移除这段样式。
+- **两个详情面板在工作台内的变化**：工单面板不显示自带标题栏，"到任务调度中心去操作"的指引改为指向底部决策栏；智能事件面板不显示自带标题栏和"审核与归档"弹窗入口。派单、反馈、增量研判仍在详情内进行。（"关联任务"在 P0b 时因无去处暂时隐藏，P1-1 接入右区页签后恢复。）
+- 处置后进入下一条时骨架按工作项重建主工作面；处置后仍留在原项时（例如正在看"全部"阶段，或智能事件退回后仍是待复核），由场景包重建详情，让它按最新状态重新取数。
+- 骨架顺带修了一处：停在末页时处置完这一页的项，重新取数后页码越界，队列停在空页上且刷新回不去。现在回到末页重新取。
+
+验证：
+
+- `npm run test:event-tasks` 里新增 12 项：阶段推导、取数排序与分页、筛选口径、文案与任务调度中心及审核卡片一致（比对源码防漂移）、队列定义通过骨架校验、接入与宿主态的源码断言。
+- `frontend/e2e/jiangsu-workbench.spec.mjs`（Playwright + Chrome，接口按后端契约模拟）4 项通过：工单流程（退回必填意见、涉及剔除先核验、自动进入下一条、焦点回到队列、切到已结束）、智能事件流程（退回后留在原项并重新取数）、两个面板在工作台之外保持原有呈现。并做了反向验证：去掉防重复取数的保护后，前两项以"详情被取了两次"失败。
+- 用模拟登录态启动完整应用走了一遍：侧栏出现两个入口，顶栏可互切，1366×768 下决策栏不需要滚动。
+- `PROJECT=jiangsu-ops npm run build:standalone` 通过，构建后检查符合规范。
+
+遗留：
+
+- 主工作面内的派单、反馈、增量研判之后队列不会自动刷新，要点顶栏的"刷新"。
+- 江苏分支 `.gitignore` 的 `*.png` 吞掉了 `DeviceControlStatePanel.vue` 引用的 9 个图标，干净检出无法启动开发服务也无法构建；本次验证用的是临时占位图，验证后已删除。
+- 分支上原有的 3 项失败测试与本次无关（管理目录 2 项、画板渲染器守门 1 项）；4 个江苏面板的旧端到端用例引用的是改名前的组件路径，早已失效。
+
+### P1-1 右区"任务执行详情"页签（2026-12-05，`project/jiangsu-ops`）
+
+骨架侧（main `591e0dde`）：`openTab(tabId, payload)` 可以随带一份上下文，页签组件按需声明 `payload`；上下文属于打开时的那个工作项，换了工作项、页签对新项不可用或关闭页签后为空。
+
+场景侧：
+
+| 文件 | 职责 |
+| --- | --- |
+| `jiangsuWorkbenchTaskRounds.js` | 把当前工作项对应的执行记录整理成"轮次"：以执行时间为中心取日期段按 ID 认领记录；智能事件按任务卡片列出全部研判轮次并标出产出本次审核的那一轮；工单审核只有一次来源执行 |
+| `JiangsuWorkbenchTaskTab.vue` | 页签：轮次卡片（状态、时间、自动尝试与重试上限、结论摘要）、查看报告（新标签页）、广播内容、下载列表 |
+| 两个场景包 | 注册 `tabs: [{ id: 'tasks', label: '任务执行详情' }]` |
+| `JiangsuWorkbenchSmartEventSurface.vue` | 智能事件的"关联任务"卡片改为 `openTab('tasks', 卡片)`，不再跳到整页任务工作区 |
+
+几处定下来的做法：
+
+- **没有照搬 `TaskExecutionWorkspace`**。它是按调度任务列全部执行记录的 8 列宽表格（默认只看近三日），放进 420px 的侧栏既挤，又会混入其他站点、其他事件的记录。页签按当前工作项取数，用窄栏里的轮次列表呈现；报告在新标签页里打开，下载与广播图片带上预览票据（`<a>`/`<img>` 带不上登录头）。
+- **执行记录接口没有"按执行 ID 取单条"**，只能按任务和日期段查。页签以审核的完成时间为中心取日期段（向前两天、向后一天，覆盖排队与执行早于提交审核的情况），再按执行 ID 认领；段内多于一页时翻页找，找不到与查询失败在页面上分开说。
+- 智能事件面板里"关联任务"重新列出（P0b 时因无去处而隐藏），点击后的去向是右区页签。
+
+验证：`test:event-tasks` 新增 5 项（日期段、翻页认领、轮次整理、查不到与查询失败分开、页签注册与卡片接入），累计 107 项；端到端 4 项通过（工单：页签里的来源执行、报告链接、按任务与日期段取数的参数、关闭后回到同一条；智能事件：点卡片在页签里定位到那一轮、不带上下文时列出全部轮次并标出来源、页签开着时再从另一张卡片进入会重新定位）；`PROJECT=jiangsu-ops npm run build:standalone` 通过，构建后检查符合规范；完整应用截图核对过 420px 侧栏下的轮次卡片。
+
+遗留：页签里的轮次卡片只有一句摘要；完整的执行轨迹（消息级）仍在对话区，留给 P1-2 的"对话记录"页签。
+
+### P1-2 右区"对话记录"只读页签（2026-12-05，`project/jiangsu-ops`）
+
+共享层（main `8a568a32`）：从 `SharedConversationsPanel` 抽出 `components/ConversationMessageList.vue`——消息呈现（头像、Markdown、内联图表、鉴权图片、附件下载、图片灯箱）集中一处，面板与新页签共用同一份实现，避免两套渲染漂移。面板只保留自己的消息整理逻辑与模板。
+
+场景侧：
+
+| 文件 | 职责 |
+| --- | --- |
+| `jiangsuWorkbenchConversation.js` | 按工作项解析执行会话（列表接口不带会话，只有审核详情按权限给出 `conversation_session_id`）；按 sequence 倒序分页往前翻、按序拼成一段；只留用户提问与助手回答，过程消息不展开；内联图表被正文引用时不再重复列图 |
+| `JiangsuWorkbenchConversationTab.vue` | 页签：只读呈现，无输入框；复用 `ConversationMessageList` |
+| 两个场景包 | `tabs` 增加 `{ id: 'conversation', label: '对话记录' }` |
+
+几处定下来的做法：
+
+- **不做成"进入对话区"的替身**：页签只读，不给输入框，也不恢复会话到对话区。要在对话里继续追问，仍走原来的"进入对话区"入口。
+- **页签自己解析会话**：队列行不带 `conversation_session_id`，若在为每行取详情会拖慢队列；改为进入页签时按 `reviewId` 取一次审核详情。
+- **回溯有上限**：最多往前翻 5 页（每页 100 条），超出时在页签顶部注明"只显示最近的对话记录"，避免长会话把侧栏拖慢。
+
+验证：`test:event-tasks` 新增 7 项（消息筛选、图片与附件分离与内联图表去重、倒序分页拼接、页数上限截断、会话解析、资源索引、页签注册与只读断言），累计 114 项；`inline-charts.spec.mjs` 3 项通过（抽取前后共享对话面板的渲染未回退）；`jiangsu-workbench.spec.mjs` 4 项通过（工单流程新增页签：只读、过程消息不展开、会话与资源按审核解析、关闭后仍在同一条）；`PROJECT=jiangsu-ops npm run build:standalone` 通过，构建后检查符合规范；完整应用截图核对过 420px 侧栏下的对话页签。
 
 ## 参考来源
 

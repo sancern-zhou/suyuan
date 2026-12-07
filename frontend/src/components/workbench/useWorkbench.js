@@ -1,7 +1,7 @@
 import { computed, inject, reactive, ref, watch } from 'vue'
 import {
-  LAYOUT_DEFAULTS,
   countByStage,
+  defaultLayout,
   filterByStage,
   nextActionableId,
   nextId,
@@ -44,6 +44,9 @@ export function useWorkbench(definition, { storage = defaultStorage() } = {}) {
   const stageFilter = ref('')
   const currentId = ref(null)
   const activeTabId = ref(null)
+  // 打开页签时随带的上下文，例如从"关联任务"的某一张卡片进入时，那一张任务。
+  // 它属于打开时的那个工作项：换了工作项或关闭页签就清空。
+  const tabPayload = ref(null)
   const layout = ref(readLayout(storage, definition.id))
   // 只认最后一次发出的取数请求，避免快速切换筛选时先发的慢请求覆盖后发的结果。
   let loadSeq = 0
@@ -61,7 +64,13 @@ export function useWorkbench(definition, { storage = defaultStorage() } = {}) {
 
   // 当前项换了以后，原来打开的页签可能对新的项不可用。
   watch(tabs, list => {
-    if (!list.some(tab => tab.id === activeTabId.value)) activeTabId.value = null
+    if (!list.some(tab => tab.id === activeTabId.value)) {
+      activeTabId.value = null
+      tabPayload.value = null
+    }
+  })
+  watch(currentId, () => {
+    tabPayload.value = null
   })
 
   // 首选的项还在就选它；否则保留当前项；再否则落到队列首位。
@@ -92,6 +101,12 @@ export function useWorkbench(definition, { storage = defaultStorage() } = {}) {
       items.value = normalized
       total.value = Number.isInteger(result?.total) && result.total >= 0 ? result.total : normalized.length
       reportedCounts.value = result?.counts && typeof result.counts === 'object' ? { ...result.counts } : null
+      // 重新取数后当前页可能已经不存在（例如处置完了末页最后一条）。不停在空页上：
+      // 回到末页重新取，否则前面几页的项也看不到，刷新也回不去。
+      if (page.value > pageCount.value) {
+        page.value = pageCount.value
+        return load({ preferredId })
+      }
       settleSelection(preferredId)
     } catch (cause) {
       if (seq !== loadSeq) return
@@ -165,12 +180,17 @@ export function useWorkbench(definition, { storage = defaultStorage() } = {}) {
     error.value = message
   }
 
-  function openTab(tabId) {
-    if (tabs.value.some(tab => tab.id === tabId)) activeTabId.value = tabId
+  // payload 是随页签交给页签组件的上下文，见 WorkbenchFrame。
+  function openTab(tabId, payload = null) {
+    if (tabs.value.some(tab => tab.id === tabId)) {
+      activeTabId.value = tabId
+      tabPayload.value = payload
+    }
   }
 
   function closeTab() {
     activeTabId.value = null
+    tabPayload.value = null
   }
 
   function setLayout(patch) {
@@ -183,7 +203,7 @@ export function useWorkbench(definition, { storage = defaultStorage() } = {}) {
   }
 
   function resetLayout() {
-    layout.value = { ...LAYOUT_DEFAULTS }
+    layout.value = defaultLayout()
     writeLayout(storage, definition.id, layout.value)
   }
 
@@ -206,6 +226,7 @@ export function useWorkbench(definition, { storage = defaultStorage() } = {}) {
     tabs,
     activeTabId,
     activeTab,
+    tabPayload,
     layout,
     visibleItems,
     load,

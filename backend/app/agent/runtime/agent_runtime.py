@@ -18,7 +18,6 @@ from .event_bus import RuntimeEventBus
 from .finalizer import Finalizer
 from .observation_processor import ObservationProcessor
 from .tool_coordinator import ToolCoordinator
-from .tool_classification import HOUSEKEEPING_TOOL_NAMES, all_housekeeping_tools
 from .tool_loop_guard import build_no_progress_reminder
 from .transcript_repairer import TranscriptRepairer
 from .types import PlannerResult, RunState, ToolCall
@@ -45,6 +44,30 @@ logger = structlog.get_logger()
 # （仅交互路径启用；time_budget 节点有自己的空转检测）。达到阈值时先注入
 # 一条调整提醒并放行一轮，仍无进展才真正熔断。
 NO_PROGRESS_ITERATION_LIMIT = 8
+TODO_REMINDER_INTERVAL = 10
+_TODO_REMINDER_PREFIX = "【系统提醒】计划清单"
+
+
+def _todo_messages_since_activity(messages: List[Dict[str, Any]]) -> int:
+    """Seed the counter once from the available restored history."""
+    count = 0
+    for message in reversed(messages):
+        content = message.get("content")
+        if message.get("role") == "user" and isinstance(content, str) and content.startswith(_TODO_REMINDER_PREFIX):
+            break
+        if message.get("role") != "assistant":
+            continue
+        if isinstance(content, list) and any(
+            isinstance(block, dict)
+            and block.get("type") == "tool_use"
+            and block.get("name") == "TodoWrite"
+            for block in content
+        ):
+            break
+        count += 1
+        if count >= TODO_REMINDER_INTERVAL:
+            break
+    return count
 
 
 def _records_have_progress(records) -> bool:
@@ -81,9 +104,15 @@ def _round_progress(records, previous_signatures: frozenset | None) -> tuple[boo
     此规则让无进展熔断能兜住「重复成功调用」型空转）。空记录轮（压缩/纯文本）
     不改变基准。
     """
-    signatures = _round_tool_signatures(records)
+    # A plan update is bookkeeping, not a new business result. Keep the
+    # previous business signature through Todo-only rounds as well.
+    business_records = [
+        record for record in (records or [])
+        if not isinstance(record, dict) or record.get("tool_name") not in {"TodoRead", "TodoWrite"}
+    ]
+    signatures = _round_tool_signatures(business_records)
     pure_repeat = bool(signatures) and signatures == previous_signatures
-    progress = _records_have_progress(records) and not pure_repeat
+    progress = _records_have_progress(business_records) and not pure_repeat
     return progress, (signatures or previous_signatures)
 
 
@@ -179,7 +208,11 @@ class AgentRuntime:
             from app.services.model_trajectory import trajectory_scope
             with trajectory_scope(state.session_id, run_id=state.run_id):
                 async for event in self._run(state, initial_messages):
-                    yield self._with_run_identity(state, event)
+                    event = self._with_run_identity(state, event)
+                    todo_update = self._todo_update_from_result(state, event)
+                    yield event
+                    if todo_update is not None:
+                        yield self._with_run_identity(state, todo_update)
         finally:
             await steering_registry.unregister(state.session_id, state.run_id)
 
@@ -537,6 +570,7 @@ class AgentRuntime:
 
         action = planner_result.action or {"type": "ERROR", "error": "no action"}
         action_type = action.get("type", "ERROR")
+        self._count_todo_response(state, action)
 
         if streaming_tool_executor.total_count > 0 and action_type in ("TOOL_CALL", "TOOL_CALLS"):
             state.last_turn_tool_calls = streaming_tool_executor.total_count
@@ -595,10 +629,7 @@ class AgentRuntime:
         if action_type in ("TOOL_CALL", "TOOL_CALLS"):
             self._raise_if_cancelled()
             state.last_turn_tool_calls = 1
-            suppressed_observation = (
-                self._fixed_workflow_blocked_observation(state, action)
-                or self._suppressed_housekeeping_observation(state, action)
-            )
+            suppressed_observation = self._fixed_workflow_blocked_observation(state, action)
             if suppressed_observation is not None:
                 tool_call_id = action.get("tool_call_id", f"fallback_{action.get('tool', '')}")
                 tool_name = action.get("tool", "")
@@ -620,7 +651,6 @@ class AgentRuntime:
                 state.progress_seq += 1
             self._capture_multimodal_attachments(state, observation)
             self._capture_drawio_board_context(state, observation)
-            self._apply_housekeeping_policy(state, action, observation)
             self._ensure_user_message_written(state)
             self.writer.add_tool_exchange(records, planner_result)
             self.writer.add_iteration(planner_result.thought, action, observation)
@@ -1225,7 +1255,6 @@ class AgentRuntime:
             if isinstance(schema, dict) and schema.get("name"):
                 tool_schemas.append(schema)
         suppressed_tool_names = self._tool_names_to_suppress(state)
-        state.suppress_tool_names_current_turn = suppressed_tool_names
         if suppressed_tool_names:
             original_count = len(tool_schemas)
             tool_schemas = [
@@ -1239,6 +1268,13 @@ class AgentRuntime:
                 original_tool_count=original_count,
                 filtered_tool_count=len(tool_schemas),
             )
+        if "TodoWrite" in executor_registry and any(
+            schema.get("name") == "TodoWrite" for schema in tool_schemas
+        ):
+            reminder = await self._maybe_todo_reminder(state, conversation_history)
+            if reminder:
+                conversation_history = [*conversation_history, {"role": "user", "content": reminder}]
+                yield {"type": "todo_reminder", "data": {"content": reminder}}
         if state.deferred_tool_names:
             from app.agent.tool_adapter import (
                 apply_deferred_tool_stubs,
@@ -1415,10 +1451,7 @@ class AgentRuntime:
                     "tool_call_id": tool_use_id,
                     "args": tool_input,
                 }
-                suppressed_observation = (
-                    self._fixed_workflow_blocked_observation(state, tool_action)
-                    or self._suppressed_housekeeping_observation(state, tool_action)
-                )
+                suppressed_observation = self._fixed_workflow_blocked_observation(state, tool_action)
                 if preparation_error is not None:
                     streaming_tool_executor.addCompletedTool(
                         tool_use_id=tool_use_id,
@@ -1765,80 +1798,67 @@ class AgentRuntime:
         }
 
     def _tool_names_to_suppress(self, state: RunState) -> set[str]:
-        """Hide housekeeping tools after terminal/no-progress state updates."""
-        suppressed = set(state.suppress_tool_names_next_turn)
-        state.suppress_tool_names_next_turn.clear()
+        """Hide interactive questions in non-interactive execution contexts."""
         runtime_metadata = getattr(self.executor, "runtime_metadata", {}) or {}
         if runtime_metadata.get("scheduled_task") or runtime_metadata.get("agent_depth", 0) > 0:
-            suppressed.add("ask_user_question")
-        return suppressed
+            return {"ask_user_question"}
+        return set()
 
-    def _suppressed_housekeeping_observation(
-        self,
-        state: RunState,
-        action: Dict[str, Any],
-    ) -> Optional[Dict[str, Any]]:
-        """Short-circuit housekeeping tools that were hidden for the current LLM turn."""
-        tool_names: list[str] = []
-        if action.get("type") == "TOOL_CALLS":
-            tool_names = [
-                tool.get("tool", "")
-                for tool in action.get("tools", [])
-                if isinstance(tool, dict)
-            ]
-        elif action.get("type") == "TOOL_CALL":
-            tool_names = [action.get("tool", "")]
-
-        suppressed = [
-            tool_name
-            for tool_name in tool_names
-            if tool_name in state.suppress_tool_names_current_turn
-            and tool_name in HOUSEKEEPING_TOOL_NAMES
-        ]
-        if not suppressed:
+    async def _maybe_todo_reminder(
+        self, state: RunState, conversation_history: List[Dict[str, Any]]
+    ) -> Optional[str]:
+        """Remind the model after ten assistant responses without a write or reminder."""
+        if state.todo_messages_since_activity is None:
+            state.todo_messages_since_activity = _todo_messages_since_activity(conversation_history)
+        if state.todo_messages_since_activity < TODO_REMINDER_INTERVAL:
             return None
 
-        return {
-            "status": "blocked",
-            "success": False,
-            "suppressed_tool_call": True,
-            "error": "suppressed_housekeeping_tool_call",
-            "data": {
-                "tool_name": suppressed[0],
-                "suppressed_tools": suppressed,
-                "iteration": state.iteration,
-            },
-            "summary": (
-                f"状态管理工具 {suppressed[0]} 本轮已被系统抑制，"
-                "不要重复更新任务状态；请执行真实业务工具，或直接给出最终回答。"
-            ),
-        }
+        from app.agent.task.todo_store import InvalidTodoSessionId, read_todos
 
-    def _apply_housekeeping_policy(
-        self,
-        state: RunState,
-        action: Dict[str, Any],
-        observation: Dict[str, Any],
-    ) -> None:
-        """Classify housekeeping-only turns and suppress repeated state updates."""
-        if action.get("type") == "TOOL_CALLS":
-            tool_names = [
-                tool.get("tool", "")
-                for tool in action.get("tools", [])
-                if isinstance(tool, dict)
-            ]
-        elif action.get("type") == "TOOL_CALL":
-            tool_names = [action.get("tool", "")]
-        else:
-            tool_names = []
+        state.todo_messages_since_activity = 0
+        try:
+            todos = await read_todos(state.session_id)
+        except InvalidTodoSessionId:
+            return None
+        except (OSError, ValueError) as exc:
+            logger.warning("todo_reminder_read_failed", session_id=state.session_id, error_type=type(exc).__name__)
+            return None
 
-        housekeeping_only = all_housekeeping_tools(tool_names)
-        state.last_tool_turn_housekeeping_only = housekeeping_only
-        if not housekeeping_only:
+        reminder = (
+            f"{_TODO_REMINDER_PREFIX}已有一段时间未更新。"
+            "如果当前工作适合跟踪进度，请按需使用 TodoWrite 更新，或清理已过时的清单。"
+            "这只是一条轻量提醒，不适用时直接忽略。"
+        )
+        if todos:
+            reminder += "\n当前清单：" + json.dumps(todos, ensure_ascii=False)
+        self.writer.add_todo_reminder(reminder)
+        return reminder
+
+    def _count_todo_response(self, state: RunState, action: Dict[str, Any]) -> None:
+        if state.todo_messages_since_activity is None:
             return
+        if action.get("type") not in {"TOOL_CALL", "TOOL_CALLS", "PLAIN_TEXT_REPLY"}:
+            return
+        if any(name == "TodoWrite" for name, _ in self._planner_action_tool_calls(action)):
+            state.todo_messages_since_activity = 0
+        else:
+            state.todo_messages_since_activity += 1
 
-        state.suppress_tool_names_next_turn.update(HOUSEKEEPING_TOOL_NAMES)
-        return
+    def _todo_update_from_result(self, state: RunState, event: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        if event.get("type") != "tool_result":
+            return None
+        data = event.get("data") or {}
+        if data.get("session_id") != state.session_id or data.get("run_id") != state.run_id:
+            return None
+        if data.get("tool_name") != "TodoWrite" or data.get("is_error"):
+            return None
+        result = data.get("result") or {}
+        if not isinstance(result, dict) or result.get("success") is not True:
+            return None
+        payload = result.get("data") or {}
+        if not isinstance(payload, dict) or not isinstance(payload.get("todos"), list):
+            return None
+        return self.events.todo_update(state, payload["todos"])
 
     async def _fallback_non_streaming(
         self,
@@ -1936,7 +1956,6 @@ class AgentRuntime:
             state.progress_seq += 1
         self._capture_multimodal_attachments(state, observation)
         self._capture_drawio_board_context(state, observation)
-        self._apply_housekeeping_policy(state, action, observation)
         self._ensure_user_message_written(state)
         self.writer.add_tool_exchange(records, planner_result)
         self.writer.add_iteration(planner_result.thought, action, observation)

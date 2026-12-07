@@ -45,6 +45,8 @@ class ReactAgentAPI {
       previousPausedRunId = null,
       publishInteractionId = null,
       pageContext = null,
+      // 场景工作台对话浮窗随消息带上的当前工作项事实。
+      workItem = null,
       // Web 助手入口预设：未显式传入时用用户当前选择的入口。
       entryId = assistantEntryStore.currentEntry,
       requestKey = sessionId,
@@ -72,6 +74,7 @@ class ReactAgentAPI {
       previousPausedRunId,
       publishInteractionId,
       pageContext,
+      workItem,
       entryId
     })
 

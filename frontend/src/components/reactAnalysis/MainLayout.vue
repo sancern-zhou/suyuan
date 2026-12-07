@@ -13,6 +13,22 @@
 
     <!-- 主分析面板 -->
     <div class="analysis-panel" ref="layoutRef">
+      <!-- 全页工作区（无对话区顶栏）的侧栏开关：布局层常驻入口，参考 ZCode 的 shell 级 burger 按钮 -->
+      <button
+        v-if="isFullPageWorkspace"
+        type="button"
+        class="floating-sidebar-toggle"
+        @click="handleToggleLeftSidebar"
+        :title="leftSidebarCollapsed ? '展开侧边栏' : '收起侧边栏'"
+        :aria-label="leftSidebarCollapsed ? '展开侧边栏' : '收起侧边栏'"
+      >
+        <svg class="sidebar-toggle-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <rect width="18" height="18" x="3" y="3" rx="2" />
+          <path d="M9 3v18" />
+          <path v-if="leftSidebarCollapsed" d="m14 9 3 3-3 3" />
+          <path v-else d="m16 15-3-3 3-3" />
+        </svg>
+      </button>
       <AgentPlatform
         v-if="workspace === 'platform'"
         :running-modes="runningAgentModes"
@@ -34,6 +50,7 @@
         ref="chatAreaRef"
         :agent-mode="agentMode"
         :messages="messages"
+        :todos="todos"
         :pending-steering-inputs="pendingSteeringInputs"
         :pending-queue="pendingQueue"
         :queue-paused="queuePaused"
@@ -353,6 +370,10 @@ const props = defineProps({
     type: Array,
     default: () => []
   },
+  todos: {
+    type: Array,
+    default: () => []
+  },
   pendingSteeringInputs: {
     type: Array,
     default: () => []
@@ -557,6 +578,14 @@ const props = defineProps({
 // 工作台只认注册表：没有注册场景包的项目取不到定义，这一档工作区不会被进入。
 const workbenchDefinition = computed(() => (
   props.workspace === 'workbench' && props.workbenchId ? getWorkbench(props.workbenchId) : null
+))
+
+// 是否处于无对话区顶栏的全页工作区（平台门户/调度中心/工作台）。
+// 这些工作区没有 ChatArea 的侧栏开关，改由布局层的常驻按钮提供收起/展开入口。
+const isFullPageWorkspace = computed(() => (
+  props.workspace === 'platform'
+  || (props.workspace === 'task-center' && Boolean(TaskSchedulerCenter))
+  || (props.workspace === 'workbench' && Boolean(workbenchDefinition.value))
 ))
 
 const emit = defineEmits([
@@ -821,6 +850,44 @@ defineExpose({
   display: flex;
   height: 100%;
   overflow: hidden;
+  position: relative;
+}
+
+/* 全页工作区的常驻侧栏开关：浮在内容左上角，半透明白底保证压在任意内容上仍可读 */
+.floating-sidebar-toggle {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  z-index: 30;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  background: rgba(255, 255, 255, 0.78);
+  color: #64748b;
+  cursor: pointer;
+  border-radius: 8px;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.12);
+  backdrop-filter: blur(4px);
+  transition: background-color 0.2s, color 0.2s;
+}
+
+.floating-sidebar-toggle:hover {
+  background: rgba(255, 255, 255, 0.95);
+  color: var(--text-1);
+}
+
+.floating-sidebar-toggle .sidebar-toggle-icon {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 .forecast-workspace {

@@ -241,10 +241,14 @@ async def test_csv_upload_remains_preview_only(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_social_restore_exposes_unified_resource_counts(monkeypatch):
+async def test_social_restore_exposes_unified_resource_counts(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(session_routes.settings, "data_registry_dir", str(tmp_path))
+
     class RestoreCatalog:
-        async def require_read(self, *_args, **_kwargs):
-            return type("Row", (), {"source": "social"})()
+        async def require_read(self, session_id, user):
+            return SimpleNamespace(source="social", session_id=session_id)
 
     class Adapter:
         async def restore(self, *_args, **_kwargs):
@@ -269,6 +273,7 @@ async def test_social_restore_exposes_unified_resource_counts(monkeypatch):
 
     result = await session_routes.restore_session(
         session_id="social-session",
+        request=SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace())),
         user=object(),
         catalog=RestoreCatalog(),
         adapters=Adapters(),

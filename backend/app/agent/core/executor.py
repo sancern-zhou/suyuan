@@ -81,7 +81,6 @@ class ToolExecutor:
         self,
         tool_registry: Optional[Dict[str, Callable]] = None,
         memory_manager: Optional["HybridMemoryManager"] = None,
-        task_list: Optional[Any] = None,
         llm_planner: Optional[Any] = None,  # ✅ 新增：用于call_sub_agent
         event_bus: Optional[Any] = None  # Phase 3.1: 事件总线
     ):
@@ -92,14 +91,12 @@ class ToolExecutor:
             tool_registry: 工具注册表
                 格式: {"tool_name": callable_function}
             memory_manager: 混合内存管理器（用于创建 DataContextManager）
-            task_list: 任务列表实例（用于任务管理工具）
             llm_planner: LLM规划器（用于call_sub_agent创建子Agent）
             event_bus: 事件总线（Phase 3.1: 用于工具生命周期事件）
         """
         self.tool_registry = tool_registry if tool_registry is not None else {}
         self.memory_manager = memory_manager
         self.data_context_manager: Optional["DataContextManager"] = None
-        self.task_list = task_list
         self.llm_planner = llm_planner  # ✅ 存储llm_planner
         self.event_bus = event_bus  # Phase 3.1: 存储事件总线
         self.runtime_mode: Optional[str] = None
@@ -224,36 +221,9 @@ class ToolExecutor:
             total_tools=len(self.tool_registry)
         )
 
-    def set_memory_manager(self, memory_manager: "HybridMemoryManager", task_list: Optional[Any] = None):
-        """
-        动态设置 memory_manager 并初始化 DataContextManager
-
-        用于在 ToolExecutor 创建后更新 memory_manager (例如在 analyze() 中)
-
-        Args:
-            memory_manager: 混合内存管理器
-            task_list: 任务列表实例（可选）
-        """
+    def set_memory_manager(self, memory_manager: "HybridMemoryManager"):
+        """Bind the memory manager and its data context to this executor."""
         self.memory_manager = memory_manager
-
-        # 初始化 DataContextManager
-        if memory_manager and not self.data_context_manager:
-            from app.agent.context.data_context_manager import DataContextManager
-            self.data_context_manager = DataContextManager(memory_manager)
-            logger.info(
-                "data_context_manager_initialized_in_set_memory_manager",
-                session_id=memory_manager.session_id
-            )
-
-        # 更新 task_list（如果提供）
-        if task_list is not None:
-            self.task_list = task_list
-            logger.debug(
-                "task_list_updated_in_executor",
-                has_task_list=True
-            )
-
-        # Initialize DataContextManager
         from app.agent.context.data_context_manager import DataContextManager
         self.data_context_manager = DataContextManager(memory_manager)
 
@@ -266,19 +236,16 @@ class ToolExecutor:
     def clone_for_run(
         self,
         memory_manager: "HybridMemoryManager",
-        task_list: Optional[Any] = None,
         llm_planner: Optional[Any] = None,
     ) -> "ToolExecutor":
         """Create a run-scoped executor with isolated execution context.
 
-        Tool definitions are shared as immutable callables, while per-session
-        state such as memory_manager/data_context_manager/task_list is bound to
-        the returned executor only.
+        Tool definitions are shared as immutable callables, while memory and
+        data context are bound to the returned executor only.
         """
         cloned = ToolExecutor(
             tool_registry=dict(self.tool_registry),
             memory_manager=memory_manager,
-            task_list=task_list if task_list is not None else self.task_list,
             llm_planner=llm_planner if llm_planner is not None else self.llm_planner,
             event_bus=self.event_bus,
         )
@@ -1097,7 +1064,6 @@ class ToolExecutor:
                 session_id=self.memory_manager.session_id,
                 iteration=iteration,
                 data_manager=self.data_context_manager,
-                task_list=self.task_list
             )
 
             # ✅ 为 call_sub_agent 工具添加额外的依赖
@@ -1117,7 +1083,6 @@ class ToolExecutor:
                 "execution_context_created",
                 session_id=context.session_id,
                 iteration=iteration,
-                has_task_list=self.task_list is not None,
                 has_scheduled_task_context=bool(context.scheduled_task_context),
             )
             return context
