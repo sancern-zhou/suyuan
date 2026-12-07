@@ -61,6 +61,28 @@ async def test_component_catalog_resolves_guangzhou_component_stations():
     # 能力标注随目录透传到 data_domains（无能力的对比方站为空元组）
     assert all(isinstance(record.data_domains, tuple) for record in records)
 
+    # 经纬度随静态增补目录（station_coordinates）透传：38 站全量覆盖——
+    # 台账同名直接命中 + 派生站随母站同址回退（对比方括注/尾随序号）
+    coordinates = _geo_mappings()["station_coordinates"]
+    by_name = {record.station_name: record for record in records}
+    assert all(r.longitude is not None and r.latitude is not None for r in records)
+    chetianhu = by_name["从化天湖"]
+    assert (chetianhu.longitude, chetianhu.latitude) == (
+        float(coordinates["从化天湖"]["lon"]),
+        float(coordinates["从化天湖"]["lat"]),
+    )
+    mother = by_name["鹤山花果山"]
+    for derived_name in (
+        "鹤山花果山 3",
+        "鹤山花果山 (对比方 1)",
+        "鹤山花果山 (对比方 2)",
+    ):
+        derived = by_name[derived_name]
+        assert (derived.longitude, derived.latitude) == (
+            mother.longitude,
+            mother.latitude,
+        )
+
     guangzhou = await provider.list_stations(StationQuery.create(cities=["广州"]))
     assert sorted((r.station_name, r.station_code) for r in guangzhou) == [
         ("从化天湖", "1004b"),
@@ -112,6 +134,9 @@ async def test_catalog_tools_return_stable_payload():
     assert {"station_name", "city", "district", "station_category"} <= set(component["data"][0])
     # 能力标注进 payload：data_domains 为规范域，component_capabilities 为中文标签
     assert {"data_domains", "component_capabilities"} <= set(component["data"][0])
+    # 经纬度进 payload（静态增补目录，广州三站均有坐标）
+    assert {"longitude", "latitude"} <= set(component["data"][0])
+    assert all(item["longitude"] is not None for item in component["data"])
 
     # 深圳有组分站（莲花山，VOCs）但无水溶性离子——按"颗粒物组分"过滤必须
     # 得到带解释的 empty，而不是把"没有这类组分站"误报成"没有组分站"。

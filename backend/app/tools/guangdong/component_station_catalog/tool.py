@@ -49,10 +49,12 @@ _ALL_TYPE_TOKENS = frozenset({"全部", "所有", "all", "*", "any"})
 
 _TOOL_SUMMARY = (
     "广东超站组分体系站点地理查询。按站点名称（模糊/简称）、组分站点编码（以 b 结尾）、"
-    "城市或区县解析组分站，返回站点名称、组分站点编码、城市/区县归属与组分监测能力标注"
+    "城市或区县解析组分站，返回站点名称、组分站点编码、城市/区县归属、经纬度"
+    "（longitude/latitude，来自部署侧静态增补目录，派生站随母站同址，个别站可能缺坐标）"
+    "与组分监测能力标注"
     "（data_domains：vocs=VOCs组分、pm25=PM2.5组分，含水溶性离子/碳组分/地壳元素/微量元素/质量重构）。"
     "覆盖组分取数接口支持的 38 个超站组分站点（与 get_vocs_*/get_pm25_* 工具同一清单，"
-    "对比方派生站随母站归属）。注意：VOCs 属性站与颗粒物组分站不是同一批站，"
+    "对比方派生站随母站归属与同址）。注意：VOCs 属性站与颗粒物组分站不是同一批站，"
     "全省仅少数珠三角站点具备 VOCs 监测能力（多数城市只有 PM2.5 组分站），"
     "回答'某城市有无 VOCs 站/颗粒物组分站'必须按 component_types 过滤，不要按站名猜。"
     "用户按城市询问组分数据时，先用本工具展开该城市下辖组分站，"
@@ -137,7 +139,7 @@ class ComponentStationCatalogTool(LLMTool):
             description="Resolve Guangdong super-station component station directory",
             category=ToolCategory.QUERY,
             function_schema=function_schema,
-            version="1.1.0",
+            version="1.2.0",
             requires_context=False,
         )
 
