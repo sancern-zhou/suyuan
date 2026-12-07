@@ -34,8 +34,10 @@ from app.project_config.models import PluginsManifest, ProjectContext
 
 # 清单 id 是稳定标识（设计 §3.1）；这份名单即 main 上共享插件的权威集合。
 # 2026-12-07 全量工具目录：除宿主基础集外每个已注册工具都归属一个插件，共享
-# 清单相应从 11 个扩到 23 个。新增的 12 个全部 default_enabled: false——只写
+# 清单相应从 11 个扩到 22 个。新增的 11 个全部 default_enabled: false——只写
 # main 上无条件注册的工具（项目声明门控的工具放项目清单，如广东 5 分钟取数）。
+# environment_satellite 声明后其三个工具被 main 注册表清理判定死面摘除
+# （2026-12-07 chore(tools)），包随之下线，待有存活工具再重新声明。
 SHARED_PLUGIN_IDS = frozenset(
     {
         "air_monitoring",
@@ -50,7 +52,6 @@ SHARED_PLUGIN_IDS = frozenset(
         "presentation",
         "gis_spatial",
         # ---- 2026-12-07 全量工具目录新增 ----
-        "environment_satellite",
         "analysis_computation",
         "knowledge_ingest",
         "document_parsing",
@@ -67,7 +68,6 @@ SHARED_PLUGIN_IDS = frozenset(
 # 全量目录新增的包：只声明、默认不装载。
 FULL_CATALOG_PLUGIN_IDS = frozenset(
     {
-        "environment_satellite",
         "analysis_computation",
         "knowledge_ingest",
         "document_parsing",
@@ -203,7 +203,7 @@ def test_publish_risk_is_limited_to_the_plugins_that_publish():
     assert by_id["report_package"].all_tools == ("create_report_package",)
     assert by_id["social_messaging"].risk is PluginRisk.PUBLISH
     assert set(by_id["social_messaging"].all_tools) == {
-        "send_notification", "broadcast_social_users", "wecom_cli",
+        "send_notification", "broadcast_social_users",
     }
     publishers = [
         plugin_id for plugin_id, manifest in sorted(by_id.items())

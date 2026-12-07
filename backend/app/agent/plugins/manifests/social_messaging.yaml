@@ -1,6 +1,6 @@
 id: social_messaging
 name: 社交消息
-description: 社交渠道对外消息：向当前对话用户发送通知、向指定 App 或微信用户广播、调用企业微信 CLI；会对外发送内容，每次调用前需要用户确认。
+description: 社交渠道对外消息：向当前对话用户发送通知、向指定 App 或微信用户广播；会对外发送内容，每次调用前需要用户确认。
 version: 1
 risk: publish
 default_enabled: false
@@ -8,6 +8,7 @@ tools:
   # 只放"对外发送"类工具：publish 风格会让包内每个工具逐次确认，非外发的
   # 社交定时任务与历史对话检索归 personal_memory，不混在这里。
   resident: []
-  deferred: [send_notification, broadcast_social_users, wecom_cli]
+  # wecom_cli 已随 main 注册表清理摘除（2026-12-07 chore(tools) 判定死面）。
+  deferred: [send_notification, broadcast_social_users]
 requires: []
 skills: []
