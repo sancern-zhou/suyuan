@@ -31,15 +31,18 @@ export const SMART_EVENT_STATUS_OPTIONS = [...new Set(
   ['pending_review', 'in_disposal', 'archived', 'rejected'].map(status => smartEventStatusOf({ category: SMART_EVENT_CATEGORY, status }))
 )]
 
+const KEYWORD_FILTER = { key: 'keyword', label: '搜索', type: 'text', placeholder: '搜索站点、标题或编号' }
 const DECISION_FILTER = { key: 'decision', label: '审核建议', type: 'select', options: REVIEW_DECISION_LABELS }
 const DATE_FILTER = { key: 'dateRange', label: '完成日期', type: 'dateRange' }
 
 export const WORK_ORDER_QUEUE_FILTERS = [
+  KEYWORD_FILTER,
   DECISION_FILTER,
   { key: 'impact', label: '数据处置', type: 'select', options: IMPACT_DECISION_LABELS },
   DATE_FILTER
 ]
 export const SMART_EVENT_QUEUE_FILTERS = [
+  KEYWORD_FILTER,
   DECISION_FILTER,
   { key: 'status', label: '事件状态', type: 'select', options: SMART_EVENT_STATUS_OPTIONS },
   DATE_FILTER
@@ -62,6 +65,11 @@ export function localDay(value) {
 }
 
 export function matchesReviewFilters(review, filters = {}, statusOf) {
+  if (filters.keyword) {
+    const haystack = [review.subject_id, review.title, review.site_name, review.site_id, review.summary]
+      .filter(Boolean).join(' ').toLowerCase()
+    if (!haystack.includes(String(filters.keyword).trim().toLowerCase())) return false
+  }
   if (filters.decision && review.decision !== filters.decision) return false
   if (filters.impact && !(review.data_impact || []).some(impact => impact?.decision === filters.impact)) return false
   if (filters.status && statusOf && statusOf(review) !== filters.status) return false
@@ -84,7 +92,7 @@ export function toWorkItem(review, kind, stageOf) {
     subjectId,
     reviewId: review.review_id,
     title: String(review.title ?? ''),
-    site: '',
+    site: String(review.site_name ?? review.site_id ?? ''),
     occurredAt: String(review.updated_at ?? ''),
     decision: review.decision || '',
     review,

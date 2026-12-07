@@ -268,17 +268,17 @@ async function open(page, { workbench, panel, code }) {
   return { state, errors, unexpected }
 }
 
-const stageBadge = page => page.locator('.wb-item-head .wb-stage')
-
 test('故障工单审核：选一条 → 看证据 → 决策 → 自动进入下一条，全程不离开工作台', async ({ page }) => {
   const { state, errors, unexpected } = await open(page, { workbench: 'jiangsu-fault-work-order-review' })
   const rows = page.locator('.wbq-option')
   const code = page.locator('.wb-work .detail-header .order-code')
   const bar = page.locator('.wb-decision')
 
+  // 紧凑外壳：骨架不渲染标题行与工作项工具行（首屏整段留给证据时间线），换条都在队列里。
   // 队列只收工单审核，默认视图不含已结束，按完成时间倒序；行上带 AI 建议
-  await expect(page.locator('.wb-title')).toHaveText('故障工单审核')
-  await expect(page.locator('.wb-count')).toHaveText('待我处理 3')
+  await expect(page.locator('.wb-header')).toHaveCount(0)
+  await expect(page.locator('.wb-item-head')).toHaveCount(0)
+  await expect(page.locator('.wb-queue-title em')).toHaveText('3')
   await expect(rows).toHaveCount(3)
   await expect(rows.first()).toContainText('兴化站')
   await expect(rows.first()).toContainText('建议退回')
@@ -287,43 +287,9 @@ test('故障工单审核：选一条 → 看证据 → 决策 → 自动进入�
   // 选中队首：证据包详情直接在主工作面里，不再跳到另一个页面
   await expect(code).toHaveText('FA-3')
   await expect(page.locator('#wor-section-judgment')).toContainText('首检跨度不合格')
-  await expect(page.locator('.wb-work .action-hint')).toContainText('在工作台底部的审核栏中进行')
+  await expect(page.locator('.wb-work .action-hint')).toHaveCount(0)
   await expect(page.locator('.wor-header')).toHaveCount(0)
-
-  // 右区页签：产出本次审核的那一次执行。从页签返回后仍在同一条
-  const side = page.locator('.wb-side')
-  await page.locator('.wb-tab-trigger', { hasText: '任务执行详情' }).click()
-  await expect(side).toBeVisible()
-  await expect(side.locator('.wb-side-tab.is-active')).toHaveText('任务执行详情')
-  const sourceRound = side.locator('.wb-task-round')
-  await expect(sourceRound).toHaveCount(1)
-  await expect(sourceRound).toContainText('本次审核的来源执行')
-  await expect(sourceRound).toContainText('首检跨度不合格，建议退回。')
-  await expect(sourceRound.getByRole('link', { name: '查看报告' })).toHaveAttribute('href', /run_FA-3\/report\/_t\/ticket-fa3/)
-  // 执行记录接口只能按任务和日期段查：按本次审核的时间取段，再按执行 ID 认领
-  const query = state.resultQueries[0].searchParams
-  expect(query.get('task_id')).toBe('task_工单审核')
-  expect([query.get('start'), query.get('end')]).toEqual(['2026-12-03T00:00:00', '2026-12-06T23:59:59'])
-  await side.getByRole('button', { name: '关闭附属材料' }).click()
-  await expect(side).toHaveCount(0)
-  await expect(code).toHaveText('FA-3')
-
-  // 对话记录页签：只读展示这次执行的会话，过程消息不展开；返回后仍是同一条
-  await page.locator('.wb-tab-trigger', { hasText: '对话记录' }).click()
-  await expect(side.locator('.wb-side-tab.is-active')).toHaveText('对话记录')
-  const conversation = side.locator('.wb-conversation-tab')
-  await expect(conversation.locator('.message-row')).toHaveCount(2)
-  await expect(conversation.locator('.message-row.user')).toContainText('请审核 sess_FA-3 对应的业务对象')
-  await expect(conversation.locator('.message-row.assistant')).toContainText('申报与曲线一致，建议归档')
-  await expect(conversation).not.toContainText('先看证据包')
-  await expect(conversation.locator('textarea, input')).toHaveCount(0)
-  // 会话来自审核详情解析的 conversation_session_id
-  expect(state.sessionRequests).toContain('sess_FA-3')
-  expect(state.resourceRequests).toContain('sess_FA-3')
-  await side.getByRole('button', { name: '关闭附属材料' }).click()
-  await expect(side).toHaveCount(0)
-  await expect(code).toHaveText('FA-3')
-  await expect(bar.getByRole('heading', { name: '人工处理' })).toBeVisible()
+  await expect(bar.locator('textarea')).toBeVisible()
   await expect(bar.getByRole('button', { name: '确认归档' })).toBeVisible()
   await expect(bar.getByRole('button', { name: '退回工单' })).toBeVisible()
   await expect(bar.locator('.review-header')).toBeHidden()
@@ -344,14 +310,13 @@ test('故障工单审核：选一条 → 看证据 → 决策 → 自动进入�
   await bar.getByRole('button', { name: '确认归档' }).click()
 
   await expect(rows).toHaveCount(2)
-  await expect(page.locator('.wb-count')).toHaveText('待我处理 2')
   // 自动进入刚处置那条之后下一条仍等人的工单，而不是回到队首
   await expect(code).toHaveText('FA-1')
-  await expect(page.locator('.wb-item-title')).toHaveText('泰兴站 采样管路堵塞工单审核')
   await expect(bar.getByRole('button', { name: '确认归档' })).toBeVisible()
   // 焦点交还队列，方向键可以直接继续
   expect(await page.evaluate(() => document.activeElement?.hasAttribute('data-workbench-queue'))).toBe(true)
-  await page.getByRole('button', { name: '上一条', exact: true }).click()
+  // 没有上一条/下一条按钮了：从队列选回第一条
+  await rows.first().click()
   await expect(code).toHaveText('FA-3')
   expect(state.decisions).toEqual([
     expect.objectContaining({ action: 'confirm', version: 1, intervals_confirmed: true, decision: 'approve' })
@@ -361,13 +326,12 @@ test('故障工单审核：选一条 → 看证据 → 决策 → 自动进入�
   await page.locator('.wbq-filter', { hasText: '阶段' }).locator('select').selectOption('done')
   await expect(rows).toHaveCount(1)
   await expect(code).toHaveText('FA-2')
-  await expect(stageBadge(page)).toHaveText('已结束')
   await expect(page.locator('.wb-work .detail-header .status-badge')).toHaveText('已归档')
   await expect(page.locator('.wb-decision')).toHaveCount(0)
 
   // 全程没有离开工作台：外壳一直是同一个元素
   expect(await page.evaluate(() => document.querySelector('.workbench') === window.__frame)).toBe(true)
-  // 每换到一条只取一次证据包：处置后进入下一条时不多取一遍
+  // 每换到一条只取一次证据包：处置后自动进入下一条不多取，从队列选回会重取
   expect(state.packRequests).toEqual({ 'FA-3': 2, 'FA-2': 2, 'FA-1': 1 })
   expect(unexpected).toEqual([])
   expect(errors).toEqual([])
@@ -380,20 +344,23 @@ test('智能事件研判：决策后自动进入下一条；退回后留在原�
   const work = page.locator('.wb-work')
   const bar = page.locator('.wb-decision')
 
-  await expect(page.locator('.wb-title')).toHaveText('智能事件研判')
+  // 紧凑外壳：骨架不渲染标题行与工作项工具行，首屏整段留给事件时间线
+  await expect(page.locator('.wb-header')).toHaveCount(0)
+  await expect(page.locator('.wb-item-head')).toHaveCount(0)
   await expect(rows).toHaveCount(2)
   await expect(eventName).toHaveText('靖江站疑似仪器故障')
-  await expect(page.locator('#smart-evidence-judgment')).toContainText('判定为仪器故障')
+  // 研判结论在顶部摘要条里；完整分节依据在「AI 梳理」页签
+  await expect(page.getByRole('region', { name: 'AI 研判摘要' })).toContainText('判定为仪器故障')
 
-  // 工作台内：没有面板自带的标题栏；派单、反馈仍在详情里；审核与归档改由决策栏承担；
+  // 工作台内：没有面板自带的标题栏；派单、反馈在「处置」页签里；审核与归档改由决策栏承担；
   // 关联任务要跳到任务执行工作区，工作台里暂未接入，不列出
   await expect(work.locator('.panel-header')).toHaveCount(0)
+  await work.getByRole('tab', { name: '处置' }).click()
   await expect(work.getByRole('button', { name: '派单处理' })).toBeVisible()
   await expect(work.getByRole('button', { name: '事件反馈' })).toBeVisible()
   await expect(work.getByRole('button', { name: '审核与归档' })).toHaveCount(0)
 
-  // 关联任务留在工作面里：点卡片在右区页签里打开这一轮的执行详情，当前工作项不变
-  await expect(work.locator('.workbench-index-item', { hasText: '关联任务' })).toHaveCount(1)
+  // 关联任务留在「处置」页签里：点卡片在右区页签里打开这一轮的执行详情，当前工作项不变
   const side = page.locator('.wb-side')
   const focused = side.locator('.wb-task-round.is-focused')
   await work.locator('.task-card').first().click()
@@ -413,17 +380,15 @@ test('智能事件研判：决策后自动进入下一条；退回后留在原�
   await expect(rows).toHaveCount(1)
   await expect(eventName).toHaveText('泰兴站疑似站房环境影响')
 
-  // 不带上下文打开页签：列出全部研判轮次，标出哪一轮产出了本次审核
-  await page.locator('.wb-tab-trigger', { hasText: '任务执行详情' }).click()
+  // 换条后面板重建，回到「处置」页签再从卡片打开页签：列出全部研判轮次，标出哪一轮产出了本次审核
+  await work.getByRole('tab', { name: '处置' }).click()
+  await work.locator('.task-card').first().click()
   const rounds = side.locator('.wb-task-round')
   await expect(rounds).toHaveCount(2)
   await expect(rounds.nth(0)).toContainText('第 1 轮')
   await expect(rounds.nth(0)).toContainText('执行失败')
   await expect(rounds.nth(0)).toContainText('已达重试上限，请人工处理')
   await expect(rounds.nth(1)).toContainText('本轮审核来源')
-  await expect(focused).toHaveCount(0)
-  // 页签开着时又从另一张卡片进入：定位到那一轮
-  await work.locator('.task-card').first().click()
   await expect(focused).toContainText('第 1 轮')
   await expect(focused).toContainText('执行失败')
   await side.getByRole('button', { name: '关闭附属材料' }).click()
@@ -434,11 +399,11 @@ test('智能事件研判：决策后自动进入下一条；退回后留在原�
   // 进入下一条时只取一次详情
   expect(detailRequests()).toBe(1)
   const before = detailRequests()
-  await bar.getByPlaceholder('确认归档可不填；退回工单必须说明原因，意见将随工单打回给运维人员').fill('现场核查后补充说明')
-  await bar.getByRole('button', { name: '退回工单' }).click()
+  await bar.getByPlaceholder('确认归档可不填；退回重判请说明证据缺口、结论冲突或需要修正的事件类型与等级').fill('现场核查后补充说明')
+  await bar.getByRole('button', { name: '退回重判' }).click()
   await expect(bar.getByRole('heading', { name: '人工处理记录' })).toBeVisible()
   await expect(rows).toHaveCount(1)
-  await expect(stageBadge(page)).toHaveText('待我处理')
+  await expect(page.locator('.wb-work .detail-header .status-badge')).toHaveText('待复核')
   await expect(eventName).toHaveText('泰兴站疑似站房环境影响')
   await expect.poll(detailRequests).toBe(before + 1)
   expect(state.decisions.map(body => [body.action, body.comment])).toEqual([
@@ -447,6 +412,44 @@ test('智能事件研判：决策后自动进入下一条；退回后留在原�
 
   expect(unexpected).toEqual([])
   expect(errors).toEqual([])
+})
+
+test('视觉验收：工单首屏与数据区间展开时主操作始终在视口内', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await open(page, { workbench: 'jiangsu-fault-work-order-review' })
+  const bar = page.locator('.wb-decision')
+  const confirm = bar.getByRole('button', { name: '确认归档' })
+  await expect(page.locator('.wb-work .detail-header .order-code')).toHaveText('FA-3')
+  await expect(page.getByRole('region', { name: 'AI 研判摘要' })).toBeVisible()
+  await expect(confirm).toBeVisible()
+  await page.screenshot({ path: testInfo.outputPath('fault-workbench-1440.png'), fullPage: true })
+
+  await page.locator('.wbq-option').nth(1).click()
+  await expect(page.locator('.wb-work .detail-header .order-code')).toHaveText('FA-2')
+  await bar.locator('.data-impact-section > summary').click()
+  await expect(bar.locator('.data-impact-section fieldset')).toBeVisible()
+  const box = await confirm.boundingBox()
+  expect(box).not.toBeNull()
+  expect(box.y + box.height).toBeLessThanOrEqual(920)
+  await page.screenshot({ path: testInfo.outputPath('fault-data-impact-1440.png'), fullPage: true })
+})
+
+test('视觉验收：事件摘要、证据工具栏与任务侧栏层级清晰', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await open(page, { workbench: 'jiangsu-smart-event-review' })
+  const bar = page.locator('.wb-decision')
+  await expect(page.locator('.wb-work .event-detail .detail-header h3')).toHaveText('靖江站疑似仪器故障')
+  await expect(page.getByRole('region', { name: 'AI 研判摘要' })).toBeVisible()
+  await expect(page.getByRole('button', { name: '重新获取证据' })).toBeVisible()
+  await expect(bar.getByRole('button', { name: '确认归档' })).toBeVisible()
+  await page.screenshot({ path: testInfo.outputPath('event-workbench-1440.png'), fullPage: true })
+
+  // 关联任务在「处置」页签里，点卡片打开右区的任务执行详情
+  await page.locator('.wb-work').getByRole('tab', { name: '处置' }).click()
+  await page.locator('.wb-work .task-card').first().click()
+  await expect(page.locator('.wb-side')).toBeVisible()
+  await expect(page.locator('.wb-side-tab.is-active')).toHaveText('任务执行详情')
+  await page.screenshot({ path: testInfo.outputPath('event-task-side-1440.png'), fullPage: true })
 })
 
 // 工作台自己的对话浮窗：点浮球展开、发问时带上当前事件、切换事件后对话沿用同一条会话，
@@ -523,6 +526,47 @@ test('智能事件研判对话浮窗：浮球展开、发问带当前事件、�
   expect(errors).toEqual([])
 })
 
+// 刷新页面后浮窗续聊。会话指针（activeSessionByMode）只在内存里，刷新后浮窗从本地存储恢复草稿：
+// 草稿带着旧会话 ID、内存里却没有对应的会话状态，而续聊事件按 session_id 落进 sessionStates。
+// 发送前不把草稿收编为会话状态的话，运行态留在草稿、终态落到另一个对象，
+// 浮窗会一直停在「正在分析…」，尽管后端早已回答完。
+test('智能事件研判对话浮窗：刷新后接着本地存储恢复的会话续聊，回答照常收尾', async ({ page }) => {
+  // 会话状态按账号作用域落本地存储；夹具不挂应用壳（没有登录流程），直接给出账号身份
+  await page.addInitScript(() => {
+    void import('/src/auth/accountSession.js').then(({ setAccountIdentity }) => setAccountIdentity({ id: 'reviewer' }))
+  })
+  const ball = page.locator('.floating-ball')
+  const panel = page.locator('.wbc')
+  const textarea = panel.getByLabel('向智能体提问')
+
+  const { state, errors, unexpected } = await open(page, { workbench: 'jiangsu-smart-event-review' })
+  await ball.click()
+  await textarea.fill('这个事件为什么判成仪器故障？')
+  await textarea.press('Enter')
+  await expect(panel.locator('.message-row.assistant')).toContainText('关于 EVT-2 的研判结论：证据一致。')
+  const sessionId = state.analyzeCalls[0].session_id
+
+  // 刷新：会话指针随内存清空，浮窗重开时从本地存储接回上一条会话
+  await page.reload()
+  await expect(ball).toBeVisible()
+  await ball.click()
+  await expect(panel.locator('.message-row.user')).toHaveCount(1)
+  await expect(panel.locator('.message-row.assistant')).toContainText('关于 EVT-2 的研判结论：证据一致。')
+
+  await textarea.fill('刷新后接着问：结论还成立吗？')
+  await textarea.press('Enter')
+  await expect(panel.locator('.message-row.user')).toHaveCount(2)
+  // 终态事件落回浮窗观察的那份状态：回答出现、进度行消失、发送键回来
+  await expect(panel.locator('.message-row.assistant')).toHaveCount(2)
+  await expect(panel.locator('.wbc-progress')).toHaveCount(0)
+  await expect(panel.getByRole('button', { name: '停止' })).toHaveCount(0)
+  expect(state.analyzeCalls).toHaveLength(2)
+  expect(state.analyzeCalls[1].session_id).toBe(sessionId)
+  expect(state.analyzeCalls[1].mode).toBe('station_fault_diagnosis')
+  expect(unexpected).toEqual([])
+  expect(errors).toEqual([])
+})
+
 test('工单审核面板在工作台之外保持原有呈现（任务调度中心「查看详情」直达）', async ({ page }) => {
   const { unexpected, errors } = await open(page, { panel: 'work-order', code: 'FA-3' })
   await expect(page.locator('.wor-header h3')).toHaveText('故障工单审核')
@@ -538,8 +582,10 @@ test('智能事件面板在工作台之外保持原有呈现（任务调度中�
   await expect(page.locator('.panel-header h2')).toHaveText('智能事件详情')
   await expect(page.getByRole('button', { name: '返回列表' })).toBeVisible()
   await expect(page.locator('.event-detail .detail-header h3')).toHaveText('泰兴站疑似站房环境影响')
+  // 派单 / 反馈 / 审核与归档与关联任务收在「处置」页签里
+  await page.getByRole('tab', { name: '处置' }).click()
   await expect(page.getByRole('button', { name: '审核与归档' })).toBeVisible()
-  await expect(page.locator('.workbench-index-item', { hasText: '关联任务' })).toHaveCount(1)
+  await expect(page.locator('.task-card')).toHaveCount(2)
   expect(unexpected).toEqual([])
   expect(errors).toEqual([])
 })

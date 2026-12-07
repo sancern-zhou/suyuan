@@ -50,15 +50,13 @@ test('weather section switches pollutants and clamps axis to observed range', as
   })
   await page.route('**/__wor_weather_test__', route => route.fulfill({
     contentType: 'text/html',
-    body: `<div id="app" style="height:900px"></div><script type="module">
-      import { createApp, h, reactive } from '/node_modules/.vite/deps/vue.js'
-      import Panel from '/src/components/management/WorkOrderReviewCenterPanel.vue'
-      window.panelProps = reactive({ workspaceCommand: { type: 'open_work_order_review', working_order_code: 'FA-TEST' }, showListActions: false })
-      window.panelApp = createApp({ render: () => h(Panel, window.panelProps) })
-      window.panelApp.mount('#app')
-    </script>`,
+    body: `<div id="app" style="height:900px"></div>
+      <script>window.__WORK_ORDER_CODE__ = 'FA-TEST'</script>
+      <script type="module" src="/e2e/jiangsuWorkOrderReviewHarness.js"></script>`,
   }))
   await page.goto('/__wor_weather_test__')
+  // 证据按页签组织：各来源的完整曲线在「其他证据」页里，首屏是事件脉络
+  await page.getByRole('tab', { name: '其他证据' }).click()
 
   await expect(page.getByText('站点污染物与气象时序', { exact: true })).toBeVisible()
   await expect(page.locator('#wor-section-weather .weather-chart canvas')).toBeVisible()

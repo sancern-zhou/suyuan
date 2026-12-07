@@ -13,6 +13,8 @@ registerWorkbench({
   id: 'jiangsu-smart-event-review',
   title: '智能事件研判',
   order: 2,
+  // 紧凑外壳：骨架不渲染标题行与工作项工具行，首屏整段留给事件时间线（换条在左侧队列）
+  chrome: 'compact',
   queue: createSmartEventReviewQueue(listTaskReviews),
   work: {
     component: JiangsuWorkbenchSmartEventSurface,

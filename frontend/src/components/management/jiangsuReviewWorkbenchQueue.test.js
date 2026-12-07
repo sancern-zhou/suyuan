@@ -51,7 +51,7 @@ test('队列只收本类别的审核结果，先排序再分页，各阶段数�
   const rows = [
     review({ review_id: 'r1', subject_id: 'FA1', updated_at: '2026-12-05T09:00:00+08:00' }),
     review({ review_id: 'r2', subject_id: 'FA2', status: 'archived', updated_at: '2026-12-05T10:00:00+08:00' }),
-    review({ review_id: 'r3', subject_id: 'FA3', updated_at: '2026-12-05T11:00:00+08:00' }),
+    review({ review_id: 'r3', subject_id: 'FA3', site_name: '泰兴站', updated_at: '2026-12-05T11:00:00+08:00' }),
     event({ review_id: 'r4', subject_id: 'EVT1', updated_at: '2026-12-05T12:00:00+08:00' }),
     review({ review_id: 'r2', subject_id: 'FA2', status: 'archived' })
   ]
@@ -69,6 +69,7 @@ test('队列只收本类别的审核结果，先排序再分页，各阶段数�
   assert.deepEqual(pending.counts, { review: 2, blocked: 0, working: 0, queued: 0, done: 1 })
   assert.equal(pending.items[0].reviewId, 'r3')
   assert.equal(pending.items[0].kind, 'fault_work_order')
+  assert.equal(pending.items[0].site, '泰兴站')
   assert.equal(queue.stageOf(pending.items[0]), 'review')
 
   const all = await queue.fetch({ filters: {}, stage: 'all', offset: 2, limit: 2 })
@@ -89,6 +90,11 @@ test('筛选口径与任务调度中心一致：审核建议、数据处置、�
   assert.equal(matchesReviewFilters(row, { decision: 'approve' }), false)
   assert.equal(matchesReviewFilters(row, { impact: 'partial_exclude' }), true)
   assert.equal(matchesReviewFilters(row, { impact: 'keep' }), false)
+  const searchable = review({ site_name: '兴化站', title: '自动质控跨度不合格', summary: '建议修正剔除申报' })
+  assert.equal(matchesReviewFilters(searchable, { keyword: '兴化' }), true)
+  assert.equal(matchesReviewFilters(searchable, { keyword: 'fa1' }), true)
+  assert.equal(matchesReviewFilters(searchable, { keyword: '剔除申报' }), true)
+  assert.equal(matchesReviewFilters(searchable, { keyword: '不存在的站点' }), false)
   assert.equal(localDay(row.updated_at), '2026-12-03')
   assert.equal(matchesReviewFilters(row, { dateRange: { start: '2026-12-03', end: '2026-12-03' } }), true)
   assert.equal(matchesReviewFilters(row, { dateRange: { start: '2026-12-04' } }), false)

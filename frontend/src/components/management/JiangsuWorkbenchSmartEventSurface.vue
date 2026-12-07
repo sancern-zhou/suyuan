@@ -4,6 +4,7 @@
     :initial-event-id="item.subjectId"
     :workspace-command="command"
     :show-list-actions="false"
+    :review-context="item.review"
     @open-task="openTaskTab"
   />
 </template>
