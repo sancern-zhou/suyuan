@@ -69,13 +69,7 @@ __all__ = [
     "WORKFLOW_TOOLS_REGISTRY"
 ]
 
-# 延迟导入工作流工具类
-try:
-    from .deep_trace_workflow import DeepTraceWorkflow
-    register_workflow_tool(DeepTraceWorkflow)
-except ImportError as e:
-    print(f"Failed to import DeepTraceWorkflow: {e}")
-
+# 延迟导入工作流工具类（quick_trace 广东分支已移除，deep_trace 随 main 清理删除）
 try:
     from .knowledge_qa_workflow import KnowledgeQAWorkflow
     register_workflow_tool(KnowledgeQAWorkflow)

@@ -188,8 +188,8 @@ class TestGetWeatherDataAdapter:
         assert len(inferences) > 0
 
 
-class TestGetAirQualityAdapter:
-    """Test Input Adapter for get_air_quality tool"""
+class TestGetCurrentWeatherAdapter:
+    """Test Input Adapter for get_current_weather tool"""
 
     def setup_method(self):
         """Setup test adapter instance"""
@@ -202,7 +202,7 @@ class TestGetAirQualityAdapter:
         }
 
         result, report = self.adapter.normalize(
-            tool_name="get_air_quality",
+            tool_name="get_current_weather",
             raw_args=raw_args,
             context=None
         )
@@ -216,7 +216,7 @@ class TestGetAirQualityAdapter:
 
         with pytest.raises(InputValidationError) as exc_info:
             self.adapter.normalize(
-                tool_name="get_air_quality",
+                tool_name="get_current_weather",
                 raw_args=raw_args,
                 context=None
             )
@@ -231,7 +231,7 @@ class TestGetAirQualityAdapter:
         }
 
         result, report = self.adapter.normalize(
-            tool_name="get_air_quality",
+            tool_name="get_current_weather",
             raw_args=raw_args,
             context=None
         )

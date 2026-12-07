@@ -2,9 +2,7 @@
 
 from datetime import datetime, timedelta
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
 
-import httpx
 import pytest
 import pytest_asyncio
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -18,15 +16,10 @@ from app.social.assistant_followup_models import (
 )
 from app.social.assistant_plans import AssistantPlanService, PlanCommand
 from app.social.assistant_notification_models import AssistantNotificationDB
-from app.social.assistant_request import (
-    AssistantRequest,
-    begin_assistant_request,
-    end_assistant_request,
-)
+from app.social.assistant_request import AssistantRequest
 from app.social.assistant_task_models import AssistantTaskDB, AssistantTaskEventDB
 from app.social.assistant_tasks import AssistantTaskService, TaskConflict, TaskNotFound
 from app.social.web_assistant import web_assistant_recipient
-from app.tools.social.assistant_schedule.tool import ManageAssistantScheduleTool
 from config.settings import settings
 
 USER = CurrentUser(id="alice", username="alice", display_name="Alice")
@@ -289,40 +282,6 @@ def test_schema_rejects_ambiguous_or_unauthorized_requests(fields):
         PlanCommand.model_validate(values)
 
 
-@pytest.mark.asyncio
-async def test_tool_uses_authenticated_worker_ipc_and_rejects_background_mutation(monkeypatch):
-    import app.tools.social.assistant_schedule.tool as module
-
-    monkeypatch.setattr(module, "resolve_task_user", AsyncMock(return_value=USER))
-    calls = []
-
-    def handler(request):
-        calls.append(request)
-        return httpx.Response(200, json={"plans": [], "total": 0})
-
-    tool = ManageAssistantScheduleTool(
-        lambda **kw: httpx.AsyncClient(transport=httpx.MockTransport(handler), **kw)
-    )
-    context = SimpleNamespace(session_id="session-a", scheduled_task_context=None)
-    assert (await tool.execute(context, action="list"))["success"]
-    assert calls[0].url.path == "/internal/assistant-schedule"
-    assert "x-suyuan-current-user" in calls[0].headers
-    args = dict(
-        action="create",
-        purpose="remind",
-        instructions="test",
-        schedule={"kind": "interval", "interval_minutes": 30},
-    )
-    assert not (await tool.execute(context, **args))["success"]
-    token = begin_assistant_request("session-a", "remind me")
-    try:
-        context.scheduled_task_context = {"task_id": "job"}
-        assert not (await tool.execute(context, **args))["success"]
-    finally:
-        end_assistant_request(token)
-    assert len(calls) == 1
-
-
 def test_assistant_keeps_platform_scheduling_but_not_personal_reminders(monkeypatch):
     """个人提醒属于个人事管理已移除；平台定时任务（建/管/查结果）保留为助手能力。"""
     from app.agent.prompts.tool_registry import get_tools_by_mode
@@ -342,63 +301,6 @@ def test_assistant_keeps_platform_scheduling_but_not_personal_reminders(monkeypa
         "manage_scheduled_tasks",
         "query_scheduled_task_results",
     } <= tools
-
-
-@pytest.mark.asyncio
-async def test_real_worker_route_revalidates_session_and_registers_plan(plans, monkeypatch):
-    import app.tools.social.assistant_schedule.tool as tool_module
-    from app.api import assistant_plan_routes as routes
-    from app.conversations import ConversationSource, dependencies
-    from app.lifecycle.social_worker_api import create_social_worker_api_app
-
-    catalog = SimpleNamespace(
-        find=AsyncMock(
-            return_value=SimpleNamespace(
-                owner_user_id=USER.id,
-                source=ConversationSource.WEB,
-            )
-        )
-    )
-    monkeypatch.setattr(dependencies, "get_conversation_catalog", lambda: catalog)
-    monkeypatch.setattr(routes, "get_conversation_catalog", lambda: catalog)
-    monkeypatch.setattr(tool_module, "resolve_task_user", AsyncMock(return_value=USER))
-    monkeypatch.setattr(settings, "social_worker_internal_token", "test-worker-key")
-    app = create_social_worker_api_app(SimpleNamespace(), internal_token="test-worker-key")
-    app.dependency_overrides[routes.plan_service] = lambda: plans
-    tool = ManageAssistantScheduleTool(
-        lambda **kw: httpx.AsyncClient(transport=httpx.ASGITransport(app=app), **kw)
-    )
-    context = SimpleNamespace(session_id="session-a", scheduled_task_context=None)
-    token = begin_assistant_request("session-a", "Remind me every thirty minutes", "route-test")
-    try:
-        result = await tool.execute(
-            context,
-            action="create",
-            purpose="remind",
-            instructions="Follow up",
-            schedule={"kind": "interval", "interval_minutes": 30},
-        )
-        assert result["success"], result
-        plan = result["data"]["plan"]
-        assert plan["state"] == "active"
-        catalog.find.return_value = SimpleNamespace(
-            owner_user_id="bob", source=ConversationSource.WEB
-        )
-        result = await tool.execute(context, action="get", plan_id=plan["plan_id"])
-        assert result["http_status"] == 404
-    finally:
-        end_assistant_request(token)
-    async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://worker"
-    ) as client:
-        result = await client.post(
-            "/internal/assistant-schedule",
-            json={
-                "source_session_id": "session-a",
-                "command": {"action": "list"},
-            },
-        )
-        assert result.status_code == 403
 
 
 @pytest.mark.asyncio
