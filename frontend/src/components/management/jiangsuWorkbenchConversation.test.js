@@ -124,15 +124,12 @@ test('取到消息与资源后一起整理，资源按会话作用域建索引',
   assert.deepEqual([...withResources.chartResources.keys()], ['res-1'])
 })
 
-test('两个场景包注册了对话记录页签，页签复用共享的消息列表组件', () => {
+test('两个工作台都不再注册对话记录页签：会话回放统一去任务调度中心，工作台内只有浮窗', () => {
   for (const name of ['jiangsuFaultWorkOrderReviewWorkbench.js', 'jiangsuSmartEventWorkbench.js']) {
-    assert.match(read(name), /\{ id: 'conversation', label: '对话记录', component: JiangsuWorkbenchConversationTab \}/, name)
+    assert.doesNotMatch(read(name), /id: 'conversation'/, name)
+    assert.doesNotMatch(read(name), /JiangsuWorkbenchConversationTab/, name)
   }
-  const tab = read('JiangsuWorkbenchConversationTab.vue')
-  assert.match(tab, /import ConversationMessageList from '@\/components\/ConversationMessageList\.vue'/)
-  assert.match(tab, /<ConversationMessageList v-else :views="views" :chart-resources="chartResources" \/>/)
-  // 只读：不提供任何输入框或发送动作
-  assert.doesNotMatch(tab, /<textarea|<input/)
+  assert.doesNotMatch(read('jiangsuSmartEventWorkbench.js'), /id: 'tasks'/)
 })
 
 test('智能事件工作台声明了对话浮窗，工单审核暂不接入；浮窗用的是研判智能体', () => {

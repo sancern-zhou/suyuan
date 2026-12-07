@@ -352,47 +352,28 @@ test('智能事件研判：决策后自动进入下一条；退回后留在原�
   // 研判结论在顶部摘要条里；完整分节依据在「AI 梳理」页签
   await expect(page.getByRole('region', { name: 'AI 研判摘要' })).toContainText('判定为仪器故障')
 
-  // 工作台内：没有面板自带的标题栏；派单、反馈在「处置」页签里；审核与归档改由决策栏承担；
-  // 关联任务要跳到任务执行工作区，工作台里暂未接入，不列出
+  // 工作台内：没有面板自带的标题栏；派单、反馈在「处置」页签里；审核与归档改由决策栏承担
   await expect(work.locator('.panel-header')).toHaveCount(0)
   await work.getByRole('tab', { name: '处置' }).click()
   await expect(work.getByRole('button', { name: '派单处理' })).toBeVisible()
   await expect(work.getByRole('button', { name: '事件反馈' })).toBeVisible()
   await expect(work.getByRole('button', { name: '审核与归档' })).toHaveCount(0)
 
-  // 关联任务留在「处置」页签里：点卡片在右区页签里打开这一轮的执行详情，当前工作项不变
-  const side = page.locator('.wb-side')
-  const focused = side.locator('.wb-task-round.is-focused')
-  await work.locator('.task-card').first().click()
-  await expect(side).toBeVisible()
-  await expect(side.locator('.wb-side-tab.is-active')).toHaveText('任务执行详情')
-  await expect(focused).toContainText('第 1 轮')
-  await expect(focused).toContainText('本轮审核来源')
-  await expect(focused).toContainText('已完成')
-  await expect(focused.getByRole('link', { name: '查看报告' })).toHaveAttribute('href', /run_EVT-2\/report\/_t\/ticket-evt2/)
-  await expect(eventName).toHaveText('靖江站疑似仪器故障')
-  await side.getByRole('button', { name: '关闭附属材料' }).click()
-  await expect(side).toHaveCount(0)
-  await expect(eventName).toHaveText('靖江站疑似仪器故障')
+  // 关联任务卡片只读展示轮次状态：任务执行详情页签已下线，轮次与报告统一去任务调度中心
+  await expect(work.locator('.task-card.is-static').first()).toContainText('AI研判')
+  await expect(work.getByText('研判执行详情与报告在任务调度中心查看。')).toBeVisible()
+  await expect(page.locator('.wb-side')).toHaveCount(0)
 
   // 确认归档后进入下一条待处理的事件
   await bar.getByRole('button', { name: '确认归档' }).click()
   await expect(rows).toHaveCount(1)
   await expect(eventName).toHaveText('泰兴站疑似站房环境影响')
 
-  // 换条后面板重建，回到「处置」页签再从卡片打开页签：列出全部研判轮次，标出哪一轮产出了本次审核
+  // 换条后面板重建，「处置」页签里的任务卡片依旧只读，不出现侧栏页签
   await work.getByRole('tab', { name: '处置' }).click()
-  await work.locator('.task-card').first().click()
-  const rounds = side.locator('.wb-task-round')
-  await expect(rounds).toHaveCount(2)
-  await expect(rounds.nth(0)).toContainText('第 1 轮')
-  await expect(rounds.nth(0)).toContainText('执行失败')
-  await expect(rounds.nth(0)).toContainText('已达重试上限，请人工处理')
-  await expect(rounds.nth(1)).toContainText('本轮审核来源')
-  await expect(focused).toContainText('第 1 轮')
-  await expect(focused).toContainText('执行失败')
-  await side.getByRole('button', { name: '关闭附属材料' }).click()
-  await expect(side).toHaveCount(0)
+  await expect(work.locator('.task-card.is-static').first()).toBeVisible()
+  await expect(work.locator('.task-card.is-static')).toHaveCount(2)
+  await expect(page.locator('.wb-side')).toHaveCount(0)
 
   // 退回最后一条：智能事件退回后仍是待复核，留在原项；证据详情要按最新状态重新取数
   const detailRequests = () => state.eventRequests['EVT-1']
@@ -443,13 +424,11 @@ test('视觉验收：事件摘要、证据工具栏与任务侧栏层级清晰',
   await expect(page.getByRole('button', { name: '重新获取证据' })).toBeVisible()
   await expect(bar.getByRole('button', { name: '确认归档' })).toBeVisible()
   await page.screenshot({ path: testInfo.outputPath('event-workbench-1440.png'), fullPage: true })
-
-  // 关联任务在「处置」页签里，点卡片打开右区的任务执行详情
+  // 任务执行详情页签已下线：处置页签里的任务卡片只读，不出现右区侧栏
   await page.locator('.wb-work').getByRole('tab', { name: '处置' }).click()
-  await page.locator('.wb-work .task-card').first().click()
-  await expect(page.locator('.wb-side')).toBeVisible()
-  await expect(page.locator('.wb-side-tab.is-active')).toHaveText('任务执行详情')
-  await page.screenshot({ path: testInfo.outputPath('event-task-side-1440.png'), fullPage: true })
+  await expect(page.locator('.wb-work .task-card.is-static').first()).toBeVisible()
+  await expect(page.locator('.wb-side')).toHaveCount(0)
+  await page.screenshot({ path: testInfo.outputPath('event-disposal-1440.png'), fullPage: true })
 })
 
 // 工作台自己的对话浮窗：点浮球展开、发问时带上当前事件、切换事件后对话沿用同一条会话，

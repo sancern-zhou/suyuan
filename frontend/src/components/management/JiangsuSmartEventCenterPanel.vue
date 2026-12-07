@@ -614,11 +614,21 @@
             </div>
             <div class="tl-page-card">
               <div class="task-section">
-                <button v-for="task in tasks" :key="task.task_id" type="button" class="task-card" @click="$emit('open-task', task)">
+                <!-- 工作台内任务执行详情页签已下线：卡片只读展示轮次状态，报告与会话回放去任务调度中心；
+                     管理面板（任务调度中心「查看详情」）保留进入任务工作区的跳转 -->
+                <component
+                  :is="hosted ? 'div' : 'button'"
+                  v-for="task in tasks"
+                  :key="task.task_id"
+                  :class="['task-card', { 'is-static': hosted }]"
+                  v-bind="hosted ? {} : { type: 'button' }"
+                  @click="hosted ? null : $emit('open-task', task)"
+                >
                   <span><strong>{{ task.title || 'AI 研判任务' }}</strong><small>{{ task.status || '待执行' }}<template v-if="task.automatic_attempts"> · 已自动尝试 {{ task.automatic_attempts }} 次</template><template v-if="task.retry_exhausted"> · 已达重试上限，请人工处理</template><template v-else-if="task.next_retry_at"> · 下次重试 {{ formatTime(task.next_retry_at) }}</template></small></span>
-                  <span class="task-arrow">进入任务 →</span>
-                </button>
+                  <span v-if="!hosted" class="task-arrow">进入任务 →</span>
+                </component>
                 <p v-if="!tasks.length" class="source-empty">暂无关联研判任务</p>
+                <p v-else-if="hosted" class="judgment-done-note">研判执行详情与报告在任务调度中心查看。</p>
               </div>
             </div>
           </section>
@@ -3312,6 +3322,9 @@ applyDemoFreezeWindow().then(() => loadEvents())
   transition: border-color 0.2s ease, box-shadow 0.2s ease;
 }
 .task-card:hover { border-color: var(--color-primary); box-shadow: 0 1px 2px rgba(31, 42, 68, 0.06); }
+/* 工作台内的只读卡片：不响应悬停，也不像可点击的样子 */
+.task-card.is-static { cursor: default; }
+.task-card.is-static:hover { border-color: var(--border-2); box-shadow: none; }
 .task-card span:first-child { display: grid; gap: 4px; }
 .task-card small { color: var(--text-3); font-size: 12px; }
 .task-arrow { white-space: nowrap; color: var(--color-primary); font-size: 12px; }
