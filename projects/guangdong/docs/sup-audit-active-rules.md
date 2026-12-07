@@ -166,6 +166,18 @@ HONO 耗材更换、HP 精度/可比性、OCEC 采样流量/氦甲烷/有机碳�
 2026-11-02 实跑 287 条（81% 为温湿度误报）→ 治理后 30 条 → 建档四批后 33 条，
 新增命中均为真实问题（NH3 整行错位、设备蠕动泵超流量、日巡检/NH3 及时性等）。
 
+**2026-12-07 时间窗误报（上文"时间合理性 9 条"在组分站的实际生效范围收窄）**：
+组分站周报 3 条 `RF_CHECK_TIME_OUTSIDE_RANGE` 经源库 `Operation_SC_GD` 逐行核对全为
+结构性误报——SUP 分表的 `starttime`/`endtime` 只存日期选值（时刻恒 00:00:00，
+NH3ResponseTime 311/316 行 start==end），`checkdate` 是保存时自动戳（带时刻的行与
+`CreateTime` 精确到毫秒相等）。主网判据在这些表上不成立，按它扫全库会命中
+NH3ResponseTime 56 行、NH3DeviceMultipoint 55 行、NH3InstrumentPrecision 23 行、
+NH3InstrumentDetectionLimit 31 行。已在 `rules/base.py:is_sup_form_table()` +
+`rf_time_rules.py` 入口跳过 SUP_ 表（同时覆盖三个时长类规则），组分站时间口径只由
+`SUP_DATE_REASONABLENESS` / `SUP_CYCLE_TIMELINESS` 承担。回归保护见
+`tests/test_sup_false_positive_guards.py`。同批修复报告"RF表单（中文名称待配置）"：
+`rf_form_display_name` 增加大小写无关索引与 `_NOy` 后缀回落，组分站 80 张表单表全部有中文名。
+
 ---
 
 ## 五、如何复验
