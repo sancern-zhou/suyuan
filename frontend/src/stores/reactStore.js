@@ -63,6 +63,7 @@ import {
   updateQueuedInputText,
 } from './reactStoreQueue.js'
 import { shouldActivateStartedSession } from './reactStoreSessionActivation.js'
+import { adoptDraftSession } from './reactStoreSessionAdoption.js'
 import {
   FOLLOWUP_DELIVERY,
   isSteerableMode,
@@ -625,6 +626,11 @@ export const useReactStore = defineStore('react', {
       return sessionState
     },
 
+    // 把带会话 ID 的模式草稿收编为会话状态并回填会话指针，不切换全局 currentMode（说明见 reactStoreSessionAdoption.js）。
+    _adoptDraftSession(mode) {
+      return adoptDraftSession(this, mode, createEmptyModeState)
+    },
+
     _addMessageToState(targetState, type, content, data = null, attachments = null, extraFields = {}) {
       const message = {
         id: `msg_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`,
@@ -685,7 +691,9 @@ export const useReactStore = defineStore('react', {
       if (!targetSession?.isAnalyzing && !this.modeStates[newMode]?.isAnalyzing) {
         delete this.activeSessionByMode[newMode]
         Object.assign(this.modeStates[newMode], createEmptyModeState())
-        localStorage.removeItem(`mode-state-${newMode}`)
+        // 持久化的键按账号作用域生成（与 _persistModeState 同一把钥匙），裸键删不掉旧会话
+        const savedStateKey = accountStateKey(projectConfig.project.id, `mode-state-${newMode}`)
+        if (savedStateKey) localStorage.removeItem(savedStateKey)
       }
 
       console.log('[switchMode] Mode switched successfully')
@@ -2857,6 +2865,12 @@ export const useReactStore = defineStore('react', {
       let sessionState = activeSessionId && this.sessionStates[activeSessionId]
         ? this.sessionStates[activeSessionId]
         : (this.modeStates[sessionStateMode] || this.currentState)
+      // 草稿带着会话 ID、内存里却没有对应的会话状态（页面刷新后从本地存储恢复的草稿）：
+      // 运行事件按 session_id 路由到 sessionStates[sessionId]，发送前先把草稿收编为会话状态，
+      // 运行态与终态才落在同一个对象上。
+      if (sessionState === this.modeStates[sessionStateMode] && sessionState.sessionId) {
+        sessionState = this._adoptDraftSession(sessionStateMode)
+      }
       if (sessionState.sessionId) {
         const sessionMode = VALID_MODES.includes(sessionState.mode)
           ? sessionState.mode
