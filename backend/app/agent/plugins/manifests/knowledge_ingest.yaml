@@ -1,0 +1,11 @@
+id: knowledge_ingest
+name: 知识入库
+description: 把文档向量化存入知识库，创建、查询、取消与重试知识图谱构建任务；会写入知识库，不检索监测数据、不做问答。
+version: 1
+risk: write
+default_enabled: false
+tools:
+  resident: []
+  deferred: [vectorize_document, knowledge_graph_build]
+requires: []
+skills: []

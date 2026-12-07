@@ -1,0 +1,11 @@
+id: developer_tools
+name: 开发调试
+description: 在项目目录执行 Shell 命令、托管 CLI 与终端会话、浏览器自动化、工具定义校验与会话任务列表；高风险，仅供受控开发账号按需启用。
+version: 1
+risk: write
+default_enabled: false
+tools:
+  resident: []
+  deferred: [bash, cli_session, terminal_session, browser, validate_tool, TaskCreate, TaskGet, TaskList, TaskUpdate]
+requires: []
+skills: []
