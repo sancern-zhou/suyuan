@@ -35,12 +35,19 @@ def _clean_wakeup_state(monkeypatch):
 
     assistant_wakeup._PENDING_WAKES.clear()
     assistant_wakeup._DRAINING.clear()
+    assistant_wakeup._DELIVERY_FAILURES.clear()
     yield
     tasks = list(assistant_wakeup._DRAIN_TASKS)
     for task in tasks:
-        task.cancel()
+        try:
+            task.cancel()
+        except RuntimeError:
+            # 用例的事件循环已关闭：任务无法再运行，直接丢弃引用以免泄漏到后续用例。
+            pass
+    assistant_wakeup._DRAIN_TASKS.clear()
     assistant_wakeup._PENDING_WAKES.clear()
     assistant_wakeup._DRAINING.clear()
+    assistant_wakeup._DELIVERY_FAILURES.clear()
     cancellation_registry._store = original_store
 
 
@@ -73,6 +80,23 @@ async def _wait_until(predicate, timeout: float = 2.0) -> bool:
             return True
         await asyncio.sleep(0.02)
     return predicate()
+
+
+def _terminal_hook(done) -> None:
+    """与生产 finished(done) 回调同形的终态钩子入口。"""
+    from app.social.assistant_runs import _request_wake_after_terminal
+
+    _request_wake_after_terminal(getattr(done, "_assistant_run_record", None) or {})
+
+
+async def _drain_idle() -> None:
+    """等当前事件循环上的 drain 任务全部退出（含退避重试排期）。"""
+    from app.social import assistant_wakeup
+
+    loop = asyncio.get_running_loop()
+    tasks = [task for task in assistant_wakeup._DRAIN_TASKS if task.get_loop() is loop]
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 @pytest.mark.asyncio
@@ -155,6 +179,10 @@ async def test_busy_session_waits_then_wakes(monkeypatch):
         # 活跃回合未结束：唤醒卡在 register 排队，未进入合成入口。
         await asyncio.sleep(0.15)
         assert not started.is_set()
+        # 让路而非顶替：在跑回合的取消事件未被置位，取消原因也未被改写
+        # （旧实现在此以 superseded_by_new_run 取消在跑回合，再等它收尾）。
+        assert not handle.is_set()
+        assert await cancellation_registry.pause_reason("s-busy", handle) is None
         await cancellation_registry.unregister("s-busy", handle)
         assert await _wait_until(started.is_set)
         assert not appended
@@ -165,6 +193,258 @@ async def test_busy_session_waits_then_wakes(monkeypatch):
         assert record["wake_message_id"] == "msg_9"
     finally:
         release.set()
+
+
+@pytest.mark.asyncio
+async def test_waiting_wake_skips_results_absorbed_by_active_turn(monkeypatch):
+    """排队期间在跑回合吸收了结果：唤醒排到之后重判即跳过，不补发重复摘要。"""
+    from app.agent.runtime.cancellation import cancellation_registry
+    from app.social import assistant_wakeup
+
+    record = _record("delegation_e2", "s-absorbed")
+    synthesized: list = []
+
+    async def fake_synthesize(session_id, owner, records, cancel_event):
+        synthesized.append(list(records))
+        return "不应被调用"
+
+    async def fail_append(session_id, answer, records, wake_id):
+        raise AssertionError("已同回合吸收的结果不应再补发摘要")
+
+    monkeypatch.setattr(assistant_wakeup, "_resolve_owner", _fake_owner)
+    monkeypatch.setattr(assistant_wakeup, "_synthesize_wake_reply", fake_synthesize)
+    monkeypatch.setattr(assistant_wakeup, "_append_wake_reply", fail_append)
+
+    handle = await cancellation_registry.register("s-absorbed")
+    try:
+        assistant_wakeup.request_delegation_wakeup(record)
+        await asyncio.sleep(0.15)
+        assert not synthesized
+        # 在跑回合的交付边界就地认领，随后自然收尾。
+        record["wake_state"] = "absorbed_in_turn"
+        await cancellation_registry.unregister("s-absorbed", handle)
+        await _drain_idle()
+    finally:
+        if "s-absorbed" in cancellation_registry._handles:
+            await cancellation_registry.unregister(
+                "s-absorbed", cancellation_registry._handles["s-absorbed"].cancel_event
+            )
+    assert not synthesized
+    assert record["wake_state"] == "absorbed_in_turn"
+    assert "s-absorbed" not in assistant_wakeup._DRAINING
+
+
+@pytest.mark.asyncio
+async def test_delivery_boundary_claims_record_queued_by_terminal_callback(monkeypatch):
+    """生产时序下交付边界仍须认领。
+
+    终态回调（done callback）总是先于 asyncio.wait 的等待方恢复：认领时记录
+    已是 pending（已入队、唤醒回合正让路排队）。旧守卫 `not wake_state` 此时
+    不认领，回合结束后等待中的唤醒会就同一结果再补发一份摘要。
+    """
+    from app.social import assistant_runs, assistant_wakeup
+    from app.social.assistant_runs import AssistantRunService, _PENDING_BY_SESSION
+
+    record = _record("delegation_n", "s-order")
+    requested: list = []
+    monkeypatch.setattr(
+        assistant_wakeup, "request_delegation_wakeup", lambda item: requested.append(item)
+    )
+    monkeypatch.setattr(assistant_runs, "_persist_wake_state", lambda record: None)
+    gate = asyncio.Event()
+
+    async def job():
+        await gate.wait()
+
+    task = asyncio.ensure_future(job())
+    task._assistant_run_record = record
+    task.add_done_callback(_terminal_hook)
+    _PENDING_BY_SESSION.setdefault("s-order", set()).add(task)
+    try:
+        service = object.__new__(AssistantRunService)
+        waiting = asyncio.ensure_future(service.wait_for_session_runs("s-order", timeout=2.0))
+        await asyncio.sleep(0.05)
+        gate.set()
+        results, pending = await waiting
+        assert pending == 0 and len(results) == 1
+        assert requested == [record]
+        assert record["wake_state"] == "absorbed_in_turn"
+    finally:
+        _PENDING_BY_SESSION.pop("s-order", None)
+
+
+@pytest.mark.asyncio
+async def test_tool_round_boundary_claims_record_queued_by_terminal_callback(monkeypatch):
+    """工具轮次边界把已完成结果注入本回合，等同交付边界吸收：同样认领。"""
+    from app.social import assistant_runs, assistant_wakeup
+    from app.social.assistant_runs import AssistantRunService, _PENDING_BY_SESSION
+
+    record = _record("delegation_n2", "s-order2")
+    requested: list = []
+    monkeypatch.setattr(
+        assistant_wakeup, "request_delegation_wakeup", lambda item: requested.append(item)
+    )
+    monkeypatch.setattr(assistant_runs, "_persist_wake_state", lambda record: None)
+
+    async def job():
+        pass
+
+    task = asyncio.ensure_future(job())
+    task._assistant_run_record = record
+    task.add_done_callback(_terminal_hook)
+    _PENDING_BY_SESSION.setdefault("s-order2", set()).add(task)
+    try:
+        await asyncio.sleep(0.05)
+        service = object.__new__(AssistantRunService)
+        results, pending = await service.collect_completed_runs("s-order2")
+        assert pending == 0 and len(results) == 1
+        assert requested == [record]
+        assert record["wake_state"] == "absorbed_in_turn"
+    finally:
+        _PENDING_BY_SESSION.pop("s-order2", None)
+
+
+@pytest.mark.asyncio
+async def test_synthesis_failure_falls_back_to_digest(monkeypatch):
+    """合成异常（取消除外）降级直写摘要卡：返回即投递，结果不滞留。"""
+    from app.social import assistant_wakeup
+
+    record = _record("delegation_o", "s-fallback")
+    appended: list = []
+
+    async def failing_synthesize(session_id, owner, records, cancel_event):
+        raise RuntimeError("model gateway down")
+
+    async def fake_append(session_id, answer, records, wake_id):
+        appended.append(answer)
+        return "msg_2"
+
+    monkeypatch.setattr(assistant_wakeup, "_resolve_owner", _fake_owner)
+    monkeypatch.setattr(assistant_wakeup, "_synthesize_wake_reply", failing_synthesize)
+    monkeypatch.setattr(assistant_wakeup, "_append_wake_reply", fake_append)
+    monkeypatch.setattr(assistant_wakeup, "_persist_record", lambda record: None)
+    await asyncio.wait_for(assistant_wakeup._run_wake_turn("s-fallback", [record]), timeout=2.0)
+    assert appended and "后台委派已返回结果" in appended[0]
+    assert record["wake_state"] == "promoted"
+
+
+@pytest.mark.asyncio
+async def test_delivery_failure_backs_off_then_recovers(monkeypatch):
+    """投递失败后按退避重试直至成功，而不是退出沿"见 pending 即续排"原地死循环。"""
+    from app.social import assistant_runs, assistant_wakeup
+
+    record = _record("delegation_p", "s-retry")
+    attempts: list = []
+
+    async def fake_synthesize(session_id, owner, records, cancel_event):
+        return "整合结论"
+
+    async def append_failing_once(session_id, answer, records, wake_id):
+        attempts.append(asyncio.get_running_loop().time())
+        if len(attempts) == 1:
+            raise RuntimeError("database unavailable")
+        return "msg_3"
+
+    monkeypatch.setattr(assistant_wakeup, "WAKE_RETRY_BASE_SECONDS", 0.2)
+    monkeypatch.setattr(assistant_runs, "_persist_wake_state", lambda record: None)
+    monkeypatch.setattr(assistant_wakeup, "_resolve_owner", _fake_owner)
+    monkeypatch.setattr(assistant_wakeup, "_synthesize_wake_reply", fake_synthesize)
+    monkeypatch.setattr(assistant_wakeup, "_append_wake_reply", append_failing_once)
+    monkeypatch.setattr(assistant_wakeup, "_persist_record", lambda record: None)
+    # 走生产入口：终态钩子置 pending 并入队。
+    assistant_runs._request_wake_after_terminal(record)
+    await asyncio.sleep(0.1)
+    # 首次失败后进入退避（0.2s），期间没有原地重试，记录仍待投递。
+    assert len(attempts) == 1
+    assert record["wake_state"] == "pending"
+    assert assistant_wakeup.pending_wakeup_count("s-retry") == 1
+    assert await _wait_until(lambda: record.get("wake_state") == "promoted", timeout=3.0)
+    await _drain_idle()
+    # 退避结束后重试一次即成功，投递成功清零连续失败计数。
+    assert len(attempts) == 2
+    assert attempts[1] - attempts[0] >= 0.15
+    assert record["wake_message_id"] == "msg_3"
+    assert assistant_wakeup.pending_wakeup_count("s-retry") == 0
+    assert "s-retry" not in assistant_wakeup._DELIVERY_FAILURES
+
+
+@pytest.mark.asyncio
+async def test_delivery_failure_discards_at_cap(monkeypatch):
+    """持续投递失败达到上限：收口 discarded 留痕，停止重试。"""
+    from app.social import assistant_runs, assistant_wakeup
+
+    record = _record("delegation_p2", "s-cap")
+    attempts: list = []
+
+    async def fake_synthesize(session_id, owner, records, cancel_event):
+        return "整合结论"
+
+    async def failing_append(session_id, answer, records, wake_id):
+        attempts.append(answer)
+        raise RuntimeError("database unavailable")
+
+    monkeypatch.setattr(assistant_wakeup, "WAKE_RETRY_BASE_SECONDS", 0.01)
+    monkeypatch.setattr(assistant_wakeup, "WAKE_RETRY_MAX_SECONDS", 0.02)
+    monkeypatch.setattr(assistant_runs, "_persist_wake_state", lambda record: None)
+    monkeypatch.setattr(assistant_wakeup, "_resolve_owner", _fake_owner)
+    monkeypatch.setattr(assistant_wakeup, "_synthesize_wake_reply", fake_synthesize)
+    monkeypatch.setattr(assistant_wakeup, "_append_wake_reply", failing_append)
+    monkeypatch.setattr(assistant_wakeup, "_persist_record", lambda record: None)
+    assistant_runs._request_wake_after_terminal(record)
+    assert await _wait_until(lambda: record.get("wake_state") == "discarded", timeout=3.0)
+    await _drain_idle()
+    assert len(attempts) == assistant_wakeup.WAKE_DELIVERY_MAX_FAILURES
+    assert record["wake_state_reason"] == "wake_delivery_failed"
+    assert assistant_wakeup.pending_wakeup_count("s-cap") == 0
+    assert "s-cap" not in assistant_wakeup._DELIVERY_FAILURES
+
+
+@pytest.mark.asyncio
+async def test_wake_synthesis_builds_valid_identity_and_bounded_turn(monkeypatch):
+    """合成入口真实跑到 agent.analyze：身份可构造、迭代有界、取消事件透传。
+
+    回归：CurrentUser 的 username/display_name 是必填字符串，此前传 None 使
+    每次唤醒合成都在构造处抛 ValidationError。
+    """
+    from types import SimpleNamespace
+
+    from app.agent import react_agent
+    from app.agent.runtime.cancellation import cancellation_registry
+    from app.social import assistant_wakeup, web_assistant
+
+    seen: dict = {}
+
+    class FakeAgent:
+        def __init__(self, **kwargs):
+            seen["agent_max_iterations"] = kwargs.get("max_iterations")
+
+        async def analyze(self, prompt, **kwargs):
+            seen["prompt"] = prompt
+            seen.update(kwargs)
+            yield {"type": "agent_finish", "data": {"answer": "整合结论"}}
+
+    monkeypatch.setattr(react_agent, "create_react_agent", FakeAgent)
+    monkeypatch.setattr(
+        web_assistant, "web_assistant_context", lambda user: {"user_identifier": user.id}
+    )
+    cancel_event = await cancellation_registry.register("s-identity")
+    try:
+        answer = await asyncio.wait_for(
+            assistant_wakeup._synthesize_wake_reply(
+                "s-identity", "user-1", [_record("delegation_q", "s-identity")], cancel_event
+            ),
+            timeout=2.0,
+        )
+    finally:
+        await cancellation_registry.unregister("s-identity", cancel_event)
+    assert answer == "整合结论"
+    assert "<task-notification>" in seen["prompt"]
+    assert seen["manual_mode"] == "assistant"
+    assert seen["session_id"] == "s-identity"
+    assert seen["cancel_event"] is cancel_event
+    assert seen["user_identifier"] == "user-1"
+    assert seen["max_iterations"] == assistant_wakeup.WAKE_SYNTHESIS_MAX_ITERATIONS
+    assert seen["agent_max_iterations"] == assistant_wakeup.WAKE_SYNTHESIS_MAX_ITERATIONS
 
 
 @pytest.mark.asyncio
