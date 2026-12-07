@@ -945,8 +945,9 @@ backend:
     - execute_python
     - create_business_chart
   # 2026-11-04 业务确认助手去掉 send_notification：Web/App 正常交付走会话资源
-  # 卡片与内联预览（助手契约明示"不必另发 send_notification"），提醒类外发统一
-  # 经 manage_assistant_schedule 的服务端投递；本部署助手无微信主动外发场景。
+  # 卡片与内联预览（助手契约明示"不必另发 send_notification"），提醒类需求统一
+  # 走 create_scheduled_task 建定时任务（2026-12-07 起原 manage_assistant_schedule
+  # 工具已随共享层死工具清理删除，本部署从未启用）；本部署助手无微信主动外发场景。
   # 共享白名单保留该工具（许昌等微信渠道部署仍依赖），此处仅项目级禁用。
   #
   # 2026-11-05 禁用 execute_crawler_sql_query：采集库（StationHour/StationDay，
