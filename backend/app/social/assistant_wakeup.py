@@ -4,12 +4,12 @@
 
 - 完成即入账本（委派记录 wake_state）、唤醒走统一 drain 门；模型不再负责轮询，
   ``manage_assistant_runs`` 保留为人工查询通道。
-- 活跃回合让路：drain 经 ``cancellation_registry.register`` 排队在跑回合之后，
-  同回合的交付边界等待（wait_for_session_runs）优先吸收并就地标记
-  ``absorbed_in_turn``；被新用户消息顶掉的唤醒回合按尝试上限重排，
-  用户主动 Stop 则丢弃——通知不静默丢失。
+- 活跃回合让路：drain 经 ``cancellation_registry.register(supersede=False)`` 排队
+  在跑回合之后、绝不打断它；在跑回合多会在交付边界/工具轮次边界就地吸收结果并
+  标记 ``absorbed_in_turn``，唤醒回合排到之后重判一次即跳过。被新用户消息顶掉的
+  唤醒回合按尝试上限重排，用户主动 Stop 则丢弃——通知不静默丢失。
 - 返回=投递（D5）：通知只带摘要卡 + 缺口 + 产物指针，完整结果仍按需读取；
-  合成失败时降级直写摘要卡，结果不滞留。
+  合成失败时降级直写摘要卡，结果不滞留；投递失败按退避重试、连续失败封顶收口。
 - 后台事件不能代用户授权：唤醒回合不带 assistant request 上下文，不能续委派。
 """
 
@@ -28,6 +28,17 @@ logger = structlog.get_logger()
 
 # 被用户消息连续顶掉的重试上限；超过后降级为 discarded（可经 manage_assistant_runs 查询）。
 WAKE_MAX_ATTEMPTS = 3
+# 唤醒回合是单轮有界合成而非开放执行，迭代上界收紧（对齐定时回灌 _synthesize_reply）。
+WAKE_SYNTHESIS_MAX_ITERATIONS = 6
+# 投递失败（落库/会话锁等基础设施异常）后的重试退避：指数增长、封顶；连续失败
+# 达到上限收口 discarded 留痕。绝不原地重试——退出沿的"见 pending 即续排"遇
+# 持续失败会变成每毫秒一轮的死循环（2026-12-07：4 小时 380 万次失败）。
+WAKE_RETRY_BASE_SECONDS = 1.0
+WAKE_RETRY_MAX_SECONDS = 60.0
+WAKE_DELIVERY_MAX_FAILURES = 5
+
+# 唤醒账本终态：已认领（同回合吸收）、已投递、已丢弃，三者都不再投递。
+_WAKE_SETTLED = frozenset({"absorbed_in_turn", "promoted", "discarded"})
 
 # 会话 → 待唤醒委派记录（进程内登记，持有 record 引用；吸收方就地改 wake_state
 # 后 drain 侧即时可见）。进程崩溃后磁盘残留 pending 不自动补投（与上游 ZCode
@@ -35,6 +46,8 @@ WAKE_MAX_ATTEMPTS = 3
 _PENDING_WAKES: dict[str, list] = {}
 _DRAINING: set[str] = set()
 _DRAIN_TASKS: set[asyncio.Task] = set()
+# 会话 → 连续投递失败次数（投递成功即清零）。
+_DELIVERY_FAILURES: dict[str, int] = {}
 
 _TERMINAL_WAKEABLE = {"succeeded", "failed", "partial"}
 
@@ -54,40 +67,60 @@ def pending_wakeup_count(session_id: str) -> int:
     return len(_PENDING_WAKES.get(session_id) or ())
 
 
-def _schedule_drain(session_id: str) -> None:
+def _schedule_drain(session_id: str, *, retry_delay: float = 0.0) -> None:
     if session_id in _DRAINING:
         return
-    task = asyncio.ensure_future(_drain_session(session_id))
+    task = asyncio.ensure_future(_drain_session(session_id, retry_delay=retry_delay))
     _DRAIN_TASKS.add(task)
     task.add_done_callback(_DRAIN_TASKS.discard)
 
 
-async def _drain_session(session_id: str) -> None:
+async def _drain_session(session_id: str, *, retry_delay: float = 0.0) -> None:
     # 单飞 drain gate：同会话串行；退出沿发现新 pending 再续排（对齐 ZCode
     # drainRuntimeCommandQueue 的 finally 重查语义）。
     if session_id in _DRAINING:
         return
     _DRAINING.add(session_id)
+    next_delay = 0.0
     try:
+        if retry_delay > 0:
+            # 退避期间保持 draining：新到的唤醒不再并发起 drain，退避结束后一并带走。
+            await asyncio.sleep(retry_delay)
         while True:
             batch = _take_pending_batch(session_id)
             if not batch:
+                _DELIVERY_FAILURES.pop(session_id, None)
                 return
             try:
                 await _run_wake_turn(session_id, batch)
             except asyncio.CancelledError:
                 raise
             except Exception:
-                # 投递失败（合成/落库异常）：记录留在队首等下一次触发重试，
-                # 本轮 drain 结束，避免原地死循环烧模型。
+                # 投递失败（落库/会话锁等异常）：记录留在队首按退避重试；连续
+                # 失败达上限则收口 discarded 留痕，绝不原地重试。
                 logger.exception("delegation_wake_turn_failed", session_id=session_id)
+                failures = _DELIVERY_FAILURES.get(session_id, 0) + 1
+                if failures >= WAKE_DELIVERY_MAX_FAILURES:
+                    for record in reversed(batch):
+                        _set_wake_state(record, "discarded", reason="wake_delivery_failed")
+                    _DELIVERY_FAILURES.pop(session_id, None)
+                    logger.error(
+                        "delegation_wake_delivery_abandoned",
+                        session_id=session_id,
+                        failures=failures,
+                    )
+                    return
+                _DELIVERY_FAILURES[session_id] = failures
                 for record in reversed(batch):
                     _requeue_front(session_id, record)
+                next_delay = min(
+                    WAKE_RETRY_MAX_SECONDS, WAKE_RETRY_BASE_SECONDS * (2 ** (failures - 1))
+                )
                 return
     finally:
         _DRAINING.discard(session_id)
         if _PENDING_WAKES.get(session_id):
-            _schedule_drain(session_id)
+            _schedule_drain(session_id, retry_delay=next_delay)
 
 
 def _take_pending_batch(session_id: str) -> list:
@@ -101,13 +134,18 @@ def _requeue_front(session_id: str, record: dict) -> None:
     _PENDING_WAKES.setdefault(session_id, []).insert(0, record)
 
 
+def _needs_wake(record: dict) -> bool:
+    """记录是否仍待唤醒：已认领、已投递、已丢弃或委派已取消的不再投递。"""
+    return record.get("wake_state") not in _WAKE_SETTLED and record.get("status") != "cancelled"
+
+
 async def _run_wake_turn(session_id: str, records: list) -> None:
     from app.agent.runtime.cancellation import AgentRunCancelled, cancellation_registry
     from app.agent.runtime.session_advisory_lock import SessionRunConflict, session_advisory_lock
 
     eligible: list[dict] = []
     for record in records:
-        if record.get("wake_state") in {"absorbed_in_turn", "promoted", "discarded"}:
+        if record.get("wake_state") in _WAKE_SETTLED:
             continue
         if record.get("status") == "cancelled":
             _set_wake_state(record, "discarded", reason="delegation_cancelled")
@@ -129,17 +167,36 @@ async def _run_wake_turn(session_id: str, records: list) -> None:
         for record in eligible:
             _set_wake_state(record, "discarded", reason="owner_unresolved")
         return
-    # register 会在会话仍有在跑回合时排队等待——这即"活跃回合让路"；
-    # 同回合交付边界吸收方此刻会把记录就地改为 absorbed_in_turn。
-    cancel_event = await cancellation_registry.register(session_id)
+    # 活跃回合让路：同会话有在跑回合时排队等它自然收尾，绝不打断它（顶替
+    # 取消是新用户回合的语义）。在跑回合多已在交付边界/工具轮次边界就地吸收
+    # 了这些结果（置 absorbed_in_turn），所以排到之后重判一次，只投递仍待唤醒
+    # 的——同回合之外不再补发一份重复摘要。
+    cancel_event = await cancellation_registry.register(session_id, supersede=False)
     try:
+        eligible = [record for record in eligible if _needs_wake(record)]
+        if not eligible:
+            logger.info(
+                "delegation_wake_skipped_absorbed_in_turn",
+                session_id=session_id,
+                wake_id=wake_id,
+            )
+            return
         try:
             # 会话咨询锁补齐跨 worker 互斥（3 uvicorn worker 下用户回合可能
             # 落在其他进程）；等待上限与交付边界对齐，超时收口 discarded。
             async with session_advisory_lock(
                 session_id, wait_timeout=float(settings.assistant_delegation_wait_seconds)
             ):
-                answer = await _synthesize_wake_reply(session_id, owner, eligible, cancel_event)
+                try:
+                    answer = await _synthesize_wake_reply(session_id, owner, eligible, cancel_event)
+                except AgentRunCancelled:
+                    raise
+                except Exception:
+                    # 合成失败降级直写摘要卡（D5：返回即投递，结果不滞留）。
+                    logger.exception(
+                        "delegation_wake_synthesis_failed", session_id=session_id, wake_id=wake_id
+                    )
+                    answer = ""
         except SessionRunConflict:
             for record in eligible:
                 _set_wake_state(record, "discarded", reason="session_lock_timeout")
@@ -228,14 +285,18 @@ async def _synthesize_wake_reply(
         await cancellation_registry.attach_run_task(session_id, task)
         await cancellation_registry.arm_run_task(session_id, cancel_event)
 
-    user = CurrentUser(id=owner, username=None, display_name=None)
+    # 与定时回灌 _synthesize_reply 同形：唤醒不带用户资料，仅以 owner 绑定个人
+    # 上下文。CurrentUser 的 username/display_name 是必填字符串，传 None 会在
+    # 构造处抛 ValidationError——唤醒合成因此从未成功过（2026-12-07 排查）。
+    user = CurrentUser(id=owner, username="", display_name="")
     prompt = build_wake_prompt(records)
     answer = ""
-    agent = create_react_agent()
+    agent = create_react_agent(max_iterations=WAKE_SYNTHESIS_MAX_ITERATIONS)
     async for event in agent.analyze(
         prompt,
         session_id=session_id,
         manual_mode="assistant",
+        max_iterations=WAKE_SYNTHESIS_MAX_ITERATIONS,
         cancel_event=cancel_event,
         **web_assistant_context(user),
     ):

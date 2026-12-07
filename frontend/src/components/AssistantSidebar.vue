@@ -721,7 +721,6 @@ const showSharedConversations = projectConfig.hasModule('shared-conversations')
 // 数据大屏按项目模块声明显隐：project.yaml modules 含 xuchang-air-quality 才展示。
 // 已开放给全部登录用户，不再限超级管理员。
 const showBigScreen = projectConfig.hasModule('xuchang-air-quality')
-
 // 工作台入口只来自注册表（见 workbenchEntries.js）。注册在应用挂载前完成，这里读一次即可。
 const workbenches = listWorkbenches()
 

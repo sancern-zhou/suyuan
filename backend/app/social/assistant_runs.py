@@ -188,6 +188,10 @@ class AssistantRunService:
         if not tasks:
             return [], 0
         done, pending = await asyncio.wait(tasks, timeout=0)
+        for task in done:
+            # 结果注入了本回合，等同交付边界吸收：就地认领，等待中的唤醒回合
+            # 不再就同一结果补发摘要。
+            _claim_absorbed_in_turn(getattr(task, "_assistant_run_record", None))
         return [self._result_from_task(task) for task in done], len(pending)
 
     async def wait_for_run(
@@ -242,11 +246,7 @@ class AssistantRunService:
         done, pending = await asyncio.wait(tasks, timeout=timeout)
         results = []
         for task in done:
-            record = getattr(task, "_assistant_run_record", None) or {}
-            if record and not record.get("wake_state"):
-                # 交付边界吸收方就地认领：阻止完成回调把同一结果再唤醒一轮。
-                record["wake_state"] = "absorbed_in_turn"
-                _persist_wake_state(record)
+            _claim_absorbed_in_turn(getattr(task, "_assistant_run_record", None))
             results.append(self._result_from_task(task))
         return results, len(pending)
 
@@ -565,6 +565,18 @@ class AssistantRunService:
 
         kwargs["_on_session_started"] = started
         return kwargs
+
+
+def _claim_absorbed_in_turn(record: dict | None) -> None:
+    """回合内吸收了后台委派结果时就地认领，唤醒通路据此让路。
+
+    终态回调（done callback）总是先于 asyncio.wait 的等待方恢复，所以认领时
+    wake_state 多半已是 pending（已入队、唤醒回合正让路排队）——同样要认领，
+    否则回合结束时会就同一结果再补发一份重复摘要。已投递/已丢弃的终态不覆盖。
+    """
+    if record and record.get("wake_state") in (None, "", "pending"):
+        record["wake_state"] = "absorbed_in_turn"
+        _persist_wake_state(record)
 
 
 def _persist_wake_state(record: dict) -> None:

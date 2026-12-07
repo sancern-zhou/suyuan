@@ -38,18 +38,18 @@
         @select="$emit('select-agent', $event)"
         @select-task="handleTaskWorkspaceSelect"
       />
+      <WorkbenchFrame
+        v-else-if="workspace === 'workbench' && workbenchDefinition"
+        :key="workbenchDefinition.id"
+        :definition="workbenchDefinition"
+        @switch="$emit('switch-workbench', $event)"
+      />
       <component
         :is="TaskSchedulerCenter"
         v-else-if="workspace === 'task-center' && TaskSchedulerCenter"
         :running-modes="runningAgentModes"
         @select-task="handleTaskWorkspaceSelect"
         @select-review="$emit('select-review', $event)"
-      />
-      <WorkbenchFrame
-        v-else-if="workspace === 'workbench' && workbenchDefinition"
-        :key="workbenchDefinition.id"
-        :definition="workbenchDefinition"
-        @switch="$emit('switch-workbench', $event)"
       />
       <template v-else>
         <div class="conversation-workspace">
