@@ -37,7 +37,25 @@ function createWidgetRouter() {
   })
 }
 
+// 一次性清理拖动协议 v1 写坏的存量位置：坐标系错位 bug 会把折叠 iframe 的
+// pose 写成视口左上极限（球被钉在左上角）。姿态键由宿主加载脚本维护，两者
+// 同源共享 localStorage；修复后位置只在真实拖动结束时写入。检测为脏值时删除，
+// 加载脚本下次导航按默认右下角摆放。注意：用户主动把球拖到左上角极限也会命中
+// 该特征，误判的代价仅是下次加载回到默认位置。
+function discardCorruptWidgetPose() {
+  const poseKey = 'suyuan-guangdong:assistant-widget-pose'
+  try {
+    const saved = JSON.parse(window.localStorage.getItem(poseKey) || 'null')
+    if (!saved || !Number.isFinite(saved.right) || !Number.isFinite(saved.bottom)) return
+    const host = window.parent !== window ? window.parent : window
+    if (Number(saved.right) >= host.innerWidth - 96 && Number(saved.bottom) >= host.innerHeight - 96) {
+      window.localStorage.removeItem(poseKey)
+    }
+  } catch { /* 位置损坏或不可用：忽略 */ }
+}
+
 async function bootstrap() {
+  discardCorruptWidgetPose()
   discardLegacyConversationState(window.localStorage)
   const app = createApp(defineComponent({
     setup() {
