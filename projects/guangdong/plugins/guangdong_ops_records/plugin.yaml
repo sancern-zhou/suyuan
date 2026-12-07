@@ -1,0 +1,15 @@
+id: guangdong_ops_records
+name: 广东运维记录
+version: 1
+risk: read
+default_enabled: false
+description: 广东运维台账与记录明细：站点与运维单位台账、设备台账、运维工单数据集与源库表单直查、语义层全量 Cube、站点运行日报；含人员与单据明细，按需启用。
+tools:
+  # resident 只留最高频前置锚点：站点→编码/运维单位解析。明细 SQL 与全量 Cube
+  # 参数契约大、调用频率低，走 deferred 存根（tool_search 按需取契约）。
+  # execute_ops_sql_query 仅在配置了 OPS_SQLSERVER_* 的部署注册；未注册时
+  # 由加载器按 deferred 缺项剔除，不影响插件其余工具可用。
+  resident: [guangdong_station_catalog]
+  deferred: [execute_guangdong_mart_sql, guangdong_query_metrics, execute_ops_sql_query, station_operation_daily]
+requires: []
+skills: []

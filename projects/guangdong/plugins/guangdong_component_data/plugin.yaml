@@ -1,0 +1,13 @@
+id: guangdong_component_data
+name: 广东超站组分
+version: 1
+risk: read
+default_enabled: false
+description: 广东超级站组分取数：VOCs 类别与 117 物种、OFP 时序与 Top10、PM2.5 水溶性离子、碳组分、地壳元素、微量元素与官方九组分重构；只取数，不做成因研判。
+tools:
+  # 组分批量取数由 query_component 固定问数工作者承接；助手需要直接取数时
+  # 按需启用，全部走 deferred 存根（参数契约大、单站单物种调用频率低）。
+  resident: []
+  deferred: [get_vocs_data, get_vocs_species, get_vocs_ofp, get_ofp_top10, get_pm25_ionic, get_pm25_carbon, get_pm25_crustal, get_pm25_recovery, get_pm25_trace]
+requires: []
+skills: []

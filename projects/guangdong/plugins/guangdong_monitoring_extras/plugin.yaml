@@ -1,0 +1,18 @@
+id: guangdong_monitoring_extras
+name: 广东监测扩展取数
+version: 1
+risk: read
+default_enabled: false
+description: 广东监测与气象的低频扩展取数入口：城市空气质量通用查询、站点 5 分钟精细数据、周边站点解析、地面观测气象；只读取数，不做成因研判。
+tools:
+  # 全量工具目录（2026-12-07）：这 4 个入口此前不属于任何插件。get_5min_data
+  # 在 main 上由项目声明门控注册（backend.tools 的 legacy 开关），不属"跨项目
+  # 可注册"，因此整包放项目清单而不是共享清单。
+  # 不并入默认启用的 air_monitoring/meteorology：二者初始 schema 已逼近预算
+  # 上限（综合入口余量约 1.2K），并入会把办公文档包挤出默认面。
+  resident: []
+  # get_air_quality/get_nearby_stations 已随 main 注册表清理摘除（2026-12-07
+  # chore(tools) 判定死面，被项目工具/固定问数工作流取代）。
+  deferred: [get_5min_data, get_observed_meteorology]
+requires: []
+skills: []

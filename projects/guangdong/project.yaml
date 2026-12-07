@@ -400,32 +400,62 @@ backend:
     # ZCode documents/spreadsheets/presentations）：每个插件=阅读工具（resident）
     # + 创作技能 + 验收工具（deferred）。read_xlsx 已上收共享 Office 工具区无条件
     # 注册；validate_office 归 Word（兼管 xlsx 回读校验）、validate_pptx 归演示。
-    enabled: [guangdong_monitoring_stations, air_monitoring, meteorology, guangdong_ops_metrics, knowledge_base, charts, word_document, spreadsheet, presentation, compute, report_package, report_publish]
+    #
+    # 2026-12-07 全量工具目录：插件成为助手能力的唯一来源——除宿主基础集外，
+    # 每个已注册工具都归属一个插件，是否生效只看启用，不再靠"没进插件"隐藏能力
+    # （此前运维明细、组分取数、遥感与专业计算等 79 个工具无插件归属，助手只能
+    # 委派取证，如 2026-12-07 莲花山设备管路清洗查询被迫走 ops 子会话）。
+    # 新增包默认不装载（default_enabled 未列），由入口预设与用户开关决定。
+    # 不进本部署 enabled 的清单（声明存在、项目未开放）：developer_tools/
+    # personal_memory/platform_ops/social_messaging/regional_business_data/
+    # enforcement_exam/gis_spatial——开发调试、个人事（2026-12 已移出助手）、
+    # 运行监控自愈、社交渠道外发、其他区域业务数据与地图交互界面。
+    #
+    # 预算提醒：2026-12-07 宿主基础集 deferred 化（assistant 声明，净省约 12K）
+    # + execute_python 描述去重（-461）后，综合入口默认面余量约 12.8K。
+    # 在综合入口打开较大的包仍会按拓扑序从后向前裁剪（如挤掉 word_document）；
+    # 运维记录、组分取数等请在对应入口里开启（全量工具目录后"全开"必然超预算，
+    # 一百多个工具的 schema，与余量大小无关）。
+    enabled: [guangdong_monitoring_stations, air_monitoring, meteorology, guangdong_ops_metrics, guangdong_ops_records, guangdong_ops_audit, guangdong_component_data, knowledge_base, charts, word_document, spreadsheet, presentation, compute, report_package, report_publish, analysis_computation, knowledge_ingest, document_parsing, visual_artifacts, task_coordination, guangdong_monitoring_extras]
     # 2026-12-04 放开 compute 与 report_package 进默认集合（deferred 默认档改造
     # 后预算充裕）；report_publish 仍默认关（对外发布逐次确认）。
     default_enabled: [guangdong_monitoring_stations, air_monitoring, meteorology, guangdong_ops_metrics, knowledge_base, charts, word_document, spreadsheet, presentation, compute, report_package]
+    # 项目扩展：把被项目版清单遮住的共享工具补回广东生效集，避免它们在广东无归属。
+    # 共享版 meteorology 带 meteorological_trajectory_analysis、共享版 air_monitoring
+    # 带 execute_postgres_sql_query；广东项目版按 id 整体替换后这两个工具失去归属方，
+    # 分别并入专业计算与区域业务数据包（后者在广东不开放，仅保留归属）。
+    extensions:
+      analysis_computation:
+        deferred: [meteorological_trajectory_analysis]
+      regional_business_data:
+        deferred: [execute_postgres_sql_query]
     # 入口预设（2026-12-03）：同一助手运行时，只换默认能力集合与一小段场景说明。
     # 缺省/未带 entry_id = 综合入口（上面的 enabled/default_enabled），行为不变。
-    # 2026-12-04 deferred 默认档改造后，三个入口全开均远低于 65K 预算（实测约
-    # 44~56K），入口只承担场景收敛语义、不再承担预算裁剪。
+    # 2026-12-04 deferred 默认档改造后入口默认集均远低于 65K；2026-12-07 全量
+    # 工具目录后"全开"必然超预算（一百多个工具的 schema），按设计从后向前裁剪，
+    # 入口默认集本身仍零裁剪（见 tests/project_config/test_guangdong_plugins.py）。
     entries:
       - id: monitoring
         name: 监测分析
         description: 空气质量、气象与站点问答，监测数据取数与图表
         # 2026-12-04 办公三插件进入本入口：办公阅读配对创作能力，Word/Excel/PPT 技能可选。
-        plugins: [guangdong_monitoring_stations, air_monitoring, meteorology, knowledge_base, charts, word_document, spreadsheet, presentation, compute]
+        plugins: [guangdong_monitoring_stations, air_monitoring, meteorology, knowledge_base, charts, word_document, spreadsheet, presentation, compute, guangdong_component_data, guangdong_monitoring_extras, analysis_computation, document_parsing, visual_artifacts]
         default_enabled: [guangdong_monitoring_stations, air_monitoring, meteorology, knowledge_base, charts, word_document, spreadsheet, presentation, compute]
         prompt: >-
           本入口面向监测分析：空气质量报表与同比、监测取数、气象实况与预报、站点名录、规程知识与图表交付。
           运维工单、告警、巡检与绩效指标不属于本入口默认能力；用户需要时提示切换到「运维管理」入口，
-          或在本入口插件设置中开启对应能力。组分批量取数交 query_component 固定问数工作者。
+          或在本入口插件设置中开启对应能力。超站组分取数与专业计算可在插件设置中开启，
+          未开启时组分批量取数交 query_component 固定问数工作者。
       - id: operations
         name: 运维管理
         description: 运维指标、工单审核、故障诊断与跨域风险核验
-        plugins: [guangdong_monitoring_stations, guangdong_ops_metrics, knowledge_base, charts, word_document, spreadsheet, presentation, compute, report_package, report_publish]
-        default_enabled: [guangdong_monitoring_stations, guangdong_ops_metrics, knowledge_base, charts, word_document, spreadsheet, presentation, compute, report_package]
+        plugins: [guangdong_monitoring_stations, guangdong_ops_metrics, guangdong_ops_records, guangdong_ops_audit, knowledge_base, charts, word_document, spreadsheet, presentation, compute, report_package, report_publish, guangdong_monitoring_extras, analysis_computation, document_parsing, visual_artifacts]
+        # 2026-12-07：运维记录明细默认装载——站点台账、设备台账、工单数据集与
+        # 源库表单是"某台仪器最近一次维护"这类单点问题的唯一数据通路，此前无插件
+        # 归属，助手只能委派 ops 取证。工单审核链路仍默认委派 ops。
+        default_enabled: [guangdong_monitoring_stations, guangdong_ops_metrics, guangdong_ops_records, knowledge_base, charts, word_document, spreadsheet, presentation, compute, report_package]
         prompt: >-
-          本入口面向运维管理：工单、告警、巡检、设备与绩效的聚合指标，规程知识与图表交付；
+          本入口面向运维管理：工单、告警、巡检、设备与绩效的聚合指标与记录明细，规程知识与图表交付；
           例行或故障工单审核委派 ops，站点故障诊断委派 station_fault_diagnosis。
           运维风险分析由你直接编排：用项目运维子模式组织 DAG 并自行整合，不整体委派 operations_analysis；
           编排前先读技能 operations-risk-prevention-report，沿用其中的风险方向、口径硬约束与结论边界，
@@ -1098,6 +1128,31 @@ backend:
       # 交付边界小工具：≤600 豁免线内，显式列出防描述日后增长越过豁免线。
       - write_file
       - publish_session_file
+    assistant:
+      # Web 助手宿主基础集 deferred 化（2026-12-07）：综合入口余量 353 字符已贴
+      # 守门线，基础白名单里的低频编排/工作台工具改存根常驻（name+路由在，参数
+      # 契约经运行时注入的 tool_search 按需取回，盲调失败自动附完整契约自愈）。
+      # 量化（7 工具实测）：全量 19,852 → 存根 7,888 字符，净省约 11,964；
+      # tool_search 已随插件 deferred 存根每轮注入，宿主存根零新增注入成本。
+      # always_on 保留高频读写、会话资源交付边界与技能发现锚点（全 schema 常驻）：
+      - read_file
+      - edit_file
+      - list_session_resources
+      - read_session_resource
+      - publish_session_file
+      - view_skill
+      - list_skills
+      - session_search
+      - web_search
+      - web_fetch
+      # 存根化候选（= 基础白名单 - always_on - 共享 DEFERRED_NEVER_STUB_TOOL_NAMES，
+      # 无需在此列出）：run_agent_workflow（DAG 参数契约按需，节点目录路由仍在
+      # 存根描述里）、call_sub_agent（desc 仅一行路由，委派属低频重任务）、
+      # create_scheduled_task / manage_scheduled_tasks / query_scheduled_task_results
+      # （工作台任务族：前端工作台走 REST 直连，会话内建任务为低频）、
+      # wait_task / manage_assistant_runs（后台运行管理）。
+      # TodoRead/TodoWrite/ask_user_question 由共享永不存根集合兜底；
+      # spawn 由 WEB_ASSISTANT_HIDDEN_TOOLS 隐藏，本就不在助手基础面。
   # 未 opt-in 的项目模式及理由（2026-11-16 审计）：
   # - station_fault_diagnosis：会话库零会话（诊断走定时 custom 模式），无生产
   #   调用数据支撑 always_on 选型，待该模式有真实使用后再按审计落地；
@@ -1107,9 +1162,10 @@ backend:
   # - gd_ops_data_* 九个子模式：主力 7 工具必须 always_on，可存根面仅
   #   list_session_resources（933 字符），净省不足 1K，且子模式跑在委派路径
   #   上延迟敏感。
-  # 共享模式名（query/expert/report/assistant/office）受共享守门测试
-  # test_resolver_defaults_off_for_all_modes 约束，项目分支直接声明会打破该
-  # 测试；如需 opt-in 须先在 main 更新该测试（按清单感知项目声明）再合并。
+  # 共享模式名中 assistant 已于 2026-12-07 opt-in（见上）。共享守门测试
+  # test_resolver_defaults_off_for_all_modes 以"空声明项目上下文"断言共享表
+  # 默认零 opt-in，不读真实清单，项目分支声明不影响该测试（其余共享模式
+  # query/expert/report/office 仍未 opt-in）。
 knowledge:
   collections: []
   # 运行时把该绑定名解析为启用图谱的知识库 id；station_fault_diagnosis 依赖。

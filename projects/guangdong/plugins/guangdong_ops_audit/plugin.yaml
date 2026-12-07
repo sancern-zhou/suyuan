@@ -1,0 +1,12 @@
+id: guangdong_ops_audit
+name: 广东工单审核
+version: 1
+risk: write
+default_enabled: false
+description: 广东运维工单审核链路：抽取对齐工单、流程、RF 表单与附件数据集，按规则执行非视觉与图片视觉审核，查看证据、清单对账与月度复盘统计。
+tools:
+  # 审核属重任务，默认仍委派 ops 模式；助手需要直接执行审核时按需启用。
+  resident: []
+  deferred: [ops_audit_fetch_dataset, ops_audit_run_rules, ops_audit_inspect, ops_audit_reconcile_checklist, ops_audit_retrospective_stats]
+requires: []
+skills: [ops_work_order_audit]

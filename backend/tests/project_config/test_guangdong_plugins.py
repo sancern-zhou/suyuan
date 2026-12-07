@@ -21,8 +21,35 @@ DEFAULT_PACKS = (
     "compute",
     "report_package",
 )
-# 对受控账号开放、默认不装载的能力（对外发布逐次确认）。
-OPT_IN_PACKS = ("report_publish",)
+# 项目开放、默认不装载的能力包。2026-12-07 全量工具目录：插件成为助手能力的
+# 唯一来源，除宿主基础集外每个已注册工具都归属一个插件；新增包默认不装载，
+# 由入口预设与用户开关决定。report_publish 对外发布逐次确认。
+OPT_IN_PACKS = (
+    "report_publish",
+    "guangdong_ops_records",
+    "guangdong_ops_audit",
+    "guangdong_component_data",
+    "analysis_computation",
+    "knowledge_ingest",
+    "document_parsing",
+    "visual_artifacts",
+    "task_coordination",
+    "guangdong_monitoring_extras",
+)
+# 清单存在但本部署不开放的插件（声明可见、项目未开放）：开发调试、个人事
+# （2026-12 已移出助手）、运行监控自愈、社交渠道外发、其他区域业务数据、
+# 执法备考与地图交互界面。它们同样覆盖各自工具，只是不进本项目的 enabled。
+NOT_OFFERED_PACKS = (
+    "developer_tools",
+    "personal_memory",
+    "platform_ops",
+    "social_messaging",
+    "regional_business_data",
+    "enforcement_exam",
+    "gis_spatial",
+)
+# 各入口默认装载哪些包由 project.yaml 的 entries 决定；新增包里只有运维记录
+# 明细进默认面（见 test_sensitive_packs_stay_out_of_the_operations_entry_default）。
 # 默认包里不带方法技能的（纯执行能力，无配套方法文档）。
 PACKS_WITHOUT_SKILLS = frozenset({"compute"})
 
@@ -54,6 +81,61 @@ def test_default_capability_packs_are_available_and_default_enabled():
 
     gis = catalog.unavailable_reason("gis_spatial")
     assert gis is not None and gis.reason is UnavailableReason.NOT_ENABLED
+    # 清单存在但项目未开放的包：可见、不可用，用户开关也开不出来。
+    for plugin_id in NOT_OFFERED_PACKS:
+        reason = catalog.unavailable_reason(plugin_id)
+        assert reason is not None and reason.reason is UnavailableReason.NOT_ENABLED, plugin_id
+
+
+def test_every_registered_tool_belongs_to_a_plugin_or_host():
+    """全量工具目录的核心守卫（2026-12-07）：除宿主保留集外，注册表里每个工具
+    都必须归属一个插件——归属是声明事实，与插件是否启用无关。
+
+    此前 79 个工具无插件归属，助手看不见这些能力（设备维护记录明细、超站组分、
+    遥感、专业计算等），只能委派取证。新增工具若忘记归包，这里立即失败。
+    """
+    from app.agent.plugins import loader as loader_module
+    from app.agent.plugins.loader import FORBIDDEN_PLUGIN_TOOL_NAMES
+    from app.agent.prompts.tool_registry import (
+        AGENT_HIDDEN_TOOL_NAMES,
+        AGENT_INTERNAL_TOOL_NAMES,
+        ASSISTANT_TOOL_NAMES,
+    )
+    from app.agent.runtime.mode_capabilities import WEB_ASSISTANT_HIDDEN_TOOLS
+    from app.agent.tool_adapter import NATIVE_MULTIMODAL_HIDDEN_TOOLS
+    from app.project_config.loader import load_project_context, repository_root
+    from app.tools import create_global_tool_registry
+
+    reserved = (
+        set(ASSISTANT_TOOL_NAMES)
+        | {"ask_user_question"}
+        | WEB_ASSISTANT_HIDDEN_TOOLS
+        | NATIVE_MULTIMODAL_HIDDEN_TOOLS
+        | AGENT_HIDDEN_TOOL_NAMES
+        | AGENT_INTERNAL_TOOL_NAMES
+        | FORBIDDEN_PLUGIN_TOOL_NAMES
+    )
+    context = load_project_context("guangdong")
+    registry = create_global_tool_registry(context)
+    registered = {item["tool"].name for item in registry.get_all_tools()}
+
+    # 取广东生效清单：项目版按 id 整体替换共享版（被替换的共享工具靠 extensions
+    # 并回），含 not_enabled 的包——它们同样承接自己的工具。无效清单的工具不计入
+    # 归属，所以先断言没有无效清单，否则孤儿判定会漏掉整包。
+    assert context.manifest.backend.plugins is not None
+    entries = loader_module._load_entries(repository_root(), "guangdong")
+    loader_module._apply_extensions(entries, context.manifest.backend.plugins.extensions)
+    invalid = sorted(entry.id for entry in entries.values() if entry.manifest is None)
+    assert invalid == [], f"清单无效，其工具不参与归属判定：{invalid}"
+    declared: set[str] = set()
+    for entry in entries.values():
+        assert entry.manifest is not None
+        declared |= set(entry.manifest.all_tools)
+
+    orphans = sorted(registered - reserved - declared)
+    assert orphans == [], f"以下工具既不属于宿主保留集，也未归属任何插件：{orphans}"
+    # 反向：清单不得声明宿主保留工具（加载器 I2/I4 也会拒，这里提前给出可读失败）。
+    assert not (declared & reserved), sorted(declared & reserved)
 
 
 def test_every_default_tool_is_registered_and_skills_are_published():
@@ -84,10 +166,64 @@ def test_default_initial_schema_budget_keeps_headroom():
     # （validate_office 全量 525 + validate_pptx 存根 249）→ 1621；电子表格插件
     # read_xlsx 全量 338 → 1283。守护线降为 1100；再次下滑应优先瘦基础/插件
     # schema（如 execute_python 3538 字符描述），不得继续加包。
+    # 2026-12-07 全量工具目录：默认 11 包不变。新工具一律归入默认不装载的包
+    # （见 OPT_IN_PACKS），不得往默认启用的包里追加——曾把 4 个扩展取数工具并入
+    # air_monitoring/meteorology，直接挤掉办公三包。
     # 2026-12-07 晚：合并 main 注册表演进（工作台/任务工具注册，抵消死面清理后
-    # 基础面净涨），实测余量仅 410，守护线由 1100 降为 350；再下滑必须优先瘦
-    # 基础/插件 schema（如 execute_python 3538 字符描述），不得往默认面加内容。
-    assert HOST_TOOL_SCHEMA_TOTAL_CAP - total >= 350, total
+    # 基础面净涨），实测余量仅 410，守护线由 1100 降为 350。余量已接近底线：
+    # 再下滑必须优先瘦基础/插件 schema（如 execute_python 3538 字符描述，
+    # 归属共享层应回合 main 处理），不得往默认面加任何内容。
+    # 2026-12-07 宿主 deferred 化：assistant 声明（agent_mode_deferred_tools）把
+    # 工作台/编排低频 7 工具存根化（全量 19,852 → 存根 7,888，净省约 11,964），
+    # 共享层 execute_python 描述与手册/参数说明去重（3,538→3,077）。余量 353 →
+    # 约 12.8K，守护线提回 8000；再下滑仍应优先瘦 schema，不得往默认面加内容。
+    assert HOST_TOOL_SCHEMA_TOTAL_CAP - total >= 8_000, total
+
+
+def test_assistant_host_deferred_declaration_stubs_the_task_family():
+    """assistant 宿主基础集 deferred 化（2026-12-07）：工作台/编排低频工具存根
+    常驻，高频读写与交付/技能发现锚点保持全 schema。
+
+    守门点：always_on 必须覆盖高频锚点（漏掉会让日常工具反付检索往返）；
+    有效存根面（扣除宿主隐藏工具后）精确等于工作台/编排 7 件——多一件即误伤
+    高频面，少一件即预算回落。spawn 在白名单内但被 WEB_ASSISTANT_HIDDEN_TOOLS
+    隐藏，不进助手基础面。
+    """
+    from app.agent.prompts.tool_registry import (
+        DEFERRED_NEVER_STUB_TOOL_NAMES,
+        compute_deferred_tool_names,
+        resolve_deferred_tool_config,
+    )
+
+    config = resolve_deferred_tool_config("assistant")
+    assert config is not None, "assistant 未在 agent_mode_deferred_tools 声明"
+    assert {
+        "read_file",
+        "edit_file",
+        "list_session_resources",
+        "read_session_resource",
+        "publish_session_file",
+        "view_skill",
+        "list_skills",
+        "session_search",
+        "web_search",
+        "web_fetch",
+    } <= config.always_on
+    deferred = compute_deferred_tool_names("assistant", config)
+    assert not deferred & DEFERRED_NEVER_STUB_TOOL_NAMES
+    # compute 是模式通用语义，不含宿主隐藏扣除；与 host_initial_schema_budget /
+    # _setup_deferred_tools 同口径，扣除 WEB_ASSISTANT_HIDDEN_TOOLS 后断言有效面。
+    from app.agent.runtime.mode_capabilities import WEB_ASSISTANT_HIDDEN_TOOLS
+
+    assert deferred - WEB_ASSISTANT_HIDDEN_TOOLS == {
+        "run_agent_workflow",
+        "call_sub_agent",
+        "create_scheduled_task",
+        "manage_scheduled_tasks",
+        "query_scheduled_task_results",
+        "wait_task",
+        "manage_assistant_runs",
+    }
 
 
 def test_sensitive_tools_stay_out_of_the_default_surface():
@@ -95,6 +231,8 @@ def test_sensitive_tools_stay_out_of_the_default_surface():
 
     compute（execute_python）与 report_package 随 deferred 默认档改造默认启用
     （2026-12-04），不再是默认排除项；发布与台账类仍然排除。
+    2026-12-07：这些工具已归属 guangdong_ops_records（运维入口默认装载、综合
+    入口默认关），"不进默认面"由插件开关而非"没有插件"来保证。
     """
     enabled = _resolve().enabled
     tools = set(enabled.resident_tools) | set(enabled.deferred_tools)
@@ -115,6 +253,60 @@ def test_sensitive_tools_stay_out_of_the_default_surface():
     assert "create_report_package" in enabled.resident_tools
     assert "create_data_chart" in enabled.resident_tools
     assert "create_business_chart" in enabled.deferred_tools
+    # 综合入口默认不装任何新增包（含 report_publish）；它们全部由开关控制。
+    assert not {plugin.id for plugin in enabled.plugins} & set(OPT_IN_PACKS)
+
+
+def test_new_packs_are_reachable_by_user_switch():
+    """新增包"只看是否启用"：项目已开放，用户显式打开即可用，无需改代码。
+
+    逐包在有余量的入口里打开。综合入口默认面已逼近预算上限，一次打开全部
+    新增包必然按拓扑序裁剪（见 test_entry_budgets_match_the_measured_headroom），
+    那是预算行为而不是可达性问题，不在这里混为一谈。
+    """
+    cases = (
+        # 设备维护记录明细链路（莲花山管路清洗类问题的唯一数据通路）。
+        ("operations", "guangdong_ops_records",
+         {"guangdong_station_catalog", "execute_guangdong_mart_sql", "guangdong_query_metrics",
+          "station_operation_daily"}),
+        ("operations", "guangdong_ops_audit",
+         {"ops_audit_fetch_dataset", "ops_audit_run_rules", "ops_audit_inspect"}),
+        ("monitoring", "guangdong_component_data",
+         {"get_vocs_data", "get_vocs_species", "get_ofp_top10", "get_pm25_recovery"}),
+        ("operations", "analysis_computation",
+         {"calculate_vocs_pmf", "calculate_reconstruction", "meteorological_trajectory_analysis"}),
+        ("monitoring", "guangdong_monitoring_extras",
+         {"get_5min_data", "get_observed_meteorology"}),
+        ("monitoring", "visual_artifacts",
+         {"create_html_artifact", "create_drawio_board"}),
+        ("operations", "document_parsing", {"parse_pdf"}),
+    )
+    for entry_id, plugin_id, expected in cases:
+        resolution = _entry_resolution(entry_id, {plugin_id: True})
+        assert plugin_id in {plugin.id for plugin in resolution.enabled.plugins}, (entry_id, plugin_id)
+        tools = set(resolution.enabled.resident_tools) | set(resolution.enabled.deferred_tools)
+        assert expected <= tools, (entry_id, plugin_id, sorted(expected - tools))
+
+
+def test_ops_records_declares_the_source_db_query_tool():
+    """源库表单直查是"某台仪器最近一次维护"的落点（半年维护记录存于
+    dbo.Sup_RF_Common）。它只在配置了 OPS_SQLSERVER_* 的部署注册，必须声明为
+    deferred：resident 缺项会让整个插件判 tool_missing，deferred 缺项只剔除该工具。"""
+    from app.agent.plugins.loader import load_plugin_catalog
+
+    plugin = load_plugin_catalog("guangdong").get("guangdong_ops_records")
+    assert plugin is not None
+    assert "execute_ops_sql_query" in plugin.manifest.tools.deferred
+    assert "execute_ops_sql_query" not in plugin.manifest.tools.resident
+
+
+def test_sensitive_packs_stay_out_of_the_operations_entry_default():
+    """运维入口默认装运维记录明细，但工单审核链路与对外发布仍默认关。"""
+    operations = _entry_resolution("operations").enabled
+    tools = set(operations.resident_tools) | set(operations.deferred_tools)
+    assert "guangdong_station_catalog" in operations.resident_tools
+    assert {"execute_guangdong_mart_sql", "guangdong_query_metrics"} <= set(operations.deferred_tools)
+    assert not tools & {"ops_audit_fetch_dataset", "ops_audit_run_rules", "publish_report"}
 
 
 def test_platform_modes_do_not_gain_assistant_only_tools():
@@ -203,8 +395,14 @@ def test_entries_are_declared_and_scope_the_default_surface():
     assert {plugin.id for plugin in monitoring.plugins} == {
         "guangdong_monitoring_stations", "air_monitoring", "meteorology", "knowledge_base", "charts",
         "word_document", "spreadsheet", "presentation", "compute",
+        # 2026-12-07 全量工具目录：入口内可用、默认不装载的扩展能力。
+        "guangdong_component_data", "guangdong_monitoring_extras",
+        "analysis_computation", "document_parsing", "visual_artifacts",
     }
-    assert all(plugin.base_enabled for plugin in monitoring.plugins)
+    assert {plugin.id for plugin in monitoring.plugins if plugin.base_enabled} == {
+        "guangdong_monitoring_stations", "air_monitoring", "meteorology", "knowledge_base", "charts",
+        "word_document", "spreadsheet", "presentation", "compute",
+    }
     reason = monitoring.unavailable_reason("guangdong_ops_metrics")
     assert reason is not None and "其他入口" in reason.detail
 
@@ -215,6 +413,9 @@ def test_entries_are_declared_and_scope_the_default_surface():
     assert operations.get("air_monitoring") is None
     # 受控包在运维入口内可用，但不默认装载。
     assert operations.get("report_publish").base_enabled is False
+    # 运维记录明细默认装载（单点设备/维护记录问题的数据通路）；审核链路默认关。
+    assert operations.get("guangdong_ops_records").base_enabled is True
+    assert operations.get("guangdong_ops_audit").base_enabled is False
 
     # 知识问答入口：最小插件集合，知识检索工具以 knowledge_base 插件为载体；
     # 监测/运维数据插件不属于本入口。
@@ -235,8 +436,13 @@ def test_entries_are_declared_and_scope_the_default_surface():
 
 
 def test_entry_budgets_match_the_measured_headroom():
-    """deferred 默认档改造后（2026-12-04），入口只承担场景收敛语义：
-    各入口默认集与全开集都须远离 65K 预算，不再有"全开丢插件"的裁剪行为。"""
+    """默认集在预算内且不被裁剪；全开允许裁剪，但裁剪必须有序、无依赖断裂。
+
+    2026-12-04 的旧断言是"全开也不触发裁剪"——那是插件只有十来个时的产物。
+    2026-12-07 全量工具目录后，全开意味着一百多个工具的 schema，必然超过 65K；
+    预算行为是按依赖拓扑序从后向前丢弃、保留的插件不失去依赖（设计 §12）。
+    这里守住的是：默认集零裁剪、裁剪后仍在预算内、不制造依赖断裂。
+    """
     base, _ = host_initial_schema_budget("assistant")
     combined = _resolve()
     monitoring = _entry_resolution("monitoring")
@@ -244,23 +450,20 @@ def test_entry_budgets_match_the_measured_headroom():
     knowledge = _entry_resolution("knowledge")
     for resolution in (combined, monitoring, operations, knowledge):
         assert resolution.over_budget == ()
+        assert dict(resolution.blocked_dependencies) == {}
         assert base + resolution.plugins_schema_chars <= HOST_TOOL_SCHEMA_TOTAL_CAP
     # 入口裁掉的包仍然体现在更小的初始 schema 上。
     assert monitoring.plugins_schema_chars < combined.plugins_schema_chars
     assert operations.plugins_schema_chars < combined.plugins_schema_chars
     assert knowledge.plugins_schema_chars < combined.plugins_schema_chars
 
-    # 全开也不触发预算裁剪（deferred 默认档后常驻面大幅缩小）。
-    for entry_id, allowed in (
-        ("monitoring", ["guangdong_monitoring_stations", "air_monitoring", "meteorology",
-                        "knowledge_base", "charts", "word_document", "spreadsheet",
-                        "presentation", "compute"]),
-        ("operations", ["guangdong_monitoring_stations", "guangdong_ops_metrics", "knowledge_base",
-                        "charts", "word_document", "spreadsheet", "presentation", "compute",
-                        "report_package", "report_publish"]),
-    ):
+    # 全开：允许超预算裁剪，但结果必须回到预算内，且只裁用户这次打开的包。
+    catalog = load_plugin_catalog("guangdong")
+    for entry_id in (None, "monitoring", "operations"):
+        allowed = [plugin.id for plugin in catalog.for_entry(entry_id).plugins]
         full = _entry_resolution(entry_id, dict.fromkeys(allowed, True))
-        assert full.over_budget == (), entry_id
+        assert set(full.over_budget) <= set(allowed), entry_id
+        assert dict(full.blocked_dependencies) == {}, entry_id
         assert base + full.plugins_schema_chars <= HOST_TOOL_SCHEMA_TOTAL_CAP, entry_id
 
 
