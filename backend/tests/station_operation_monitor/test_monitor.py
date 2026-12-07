@@ -289,10 +289,10 @@ def test_unrecoverable_requires_attributable_confirmation(tmp_path):
     cfg['unrecoverable_confirmations']=[confirmation]
     r=generate_report(cfg,now=end+timedelta(minutes=30),root=tmp_path,refresh=False)
     import json
-    assert json.load(open(r['report_input_path']))['entries'][0]['backfill_status']=='待回补'
+    assert json.load(open(r['report_input_path'],encoding='utf-8'))['entries'][0]['backfill_status']=='待回补'
     confirmation['evidence']='工单TEST-001的核实记录'
     r=generate_report(cfg,now=end+timedelta(minutes=30),root=tmp_path,refresh=False)
-    assert json.load(open(r['report_input_path']))['entries'][0]['backfill_status']=='无法回补'
+    assert json.load(open(r['report_input_path'],encoding='utf-8'))['entries'][0]['backfill_status']=='无法回补'
 
 
 def test_continuously_offline_events_remain_after_three_report_days(tmp_path):
@@ -319,7 +319,7 @@ def test_record_feedback_closes_tracking_and_fills_reason(tmp_path):
     assert feedback['record']['code']=='B' and feedback['matched_events']
     result=generate_report(cfg,now=end+timedelta(minutes=40),root=tmp_path,refresh=False)
     import json
-    entries=json.load(open(result['report_input_path']))['entries']
+    entries=json.load(open(result['report_input_path'],encoding='utf-8'))['entries']
     assert entries and entries[0]['issue_reason']=='光缆中断'
     assert entries[0]['backfill_status']=='无法回补'
     from docx import Document
@@ -330,7 +330,7 @@ def test_record_feedback_closes_tracking_and_fills_reason(tmp_path):
     assert '数据无法回补' in table_text and '李四' not in table_text
     # Feedback recorded before the report day closes tracking entirely.
     result2=generate_report(cfg,now=end+timedelta(days=1,minutes=40),root=tmp_path,refresh=False)
-    assert not json.load(open(result2['report_input_path']))['entries']
+    assert not json.load(open(result2['report_input_path'],encoding='utf-8'))['entries']
 
 
 def test_unrecoverable_feedback_stops_pending_refetch(tmp_path):
@@ -525,7 +525,7 @@ def test_fixed_template_rejects_extra_content(tmp_path):
     end=BASE+timedelta(days=1);ingest(store,BASE,end,rows(BASE,end))
     data=report(store,end);output=tmp_path/'日报.docx'
     write_word(data,{'template_path':str(source),'prepared_by':'其他编制','reviewed_by':'其他校核'},output)
-    assert json.loads(output.with_suffix('.format.json').read_text())['checks']['fixed_content']
+    assert json.loads(output.with_suffix('.format.json').read_text(encoding='utf-8'))['checks']['fixed_content']
     document=Document(output)
     assert document.paragraphs[10].text == '编制：许凡                              校核：张涛'
     assert document.paragraphs[11].text == '主送：省生态环境厅监测处                抄送：各驻市站'

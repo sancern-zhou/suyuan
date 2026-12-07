@@ -123,7 +123,8 @@ def run_rule_engine(
                     encoding="utf-8",
                 )
             except OSError as exc:
-                logger.warning("ops_audit_evidence_result_write_failed", error=str(exc))
+                logger.warning("ops_audit_evidence_result_write_failed",
+                               extra={"error": str(exc)})
     else:
         report_input = build_report_input(final_issue_list, source_path=final_issue_list_path)
 
@@ -204,7 +205,9 @@ def inspect_rule_engine(
     elif mode == "risk":
         selected = [record for record in records if record.get("audit_level") == risk_level]
     elif mode == "semantic_candidates":
-        semantic_rule_ids = rules_for_review_stage("semantic_remark")
+        semantic_rule_ids = rules_for_review_stage("semantic_remark") | rules_for_review_stage(
+            "attachment_semantic_review"
+        )
         selected = [
             record
             for record in records

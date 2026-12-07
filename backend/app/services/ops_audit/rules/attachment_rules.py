@@ -77,6 +77,18 @@ def build_attachment_inventory(
                 {
                     "source": source,
                     "name": _first_present(record, _name_fields()),
+                    "filepath": _first_present(
+                        record,
+                        [
+                            "FILEPATH",
+                            "filepath",
+                            "FilePath",
+                            "FILE_PATH",
+                            "file_path",
+                            "URL",
+                            "url",
+                        ],
+                    ),
                     "typecode": _first_present(record, ["TYPECODE", "typecode", "TypeCode", "FUNCTIONCODE", "functioncode"]),
                     "created_at": _first_present(record, ["CREATEDATE", "createdate", "CreateDate", "UPLOADTIME", "uploadtime"]),
                     "descriptor": descriptor[:500],

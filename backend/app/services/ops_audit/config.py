@@ -131,9 +131,12 @@ DEFAULT_AUDIT_WINDOW = {
         # 业务口径：周一审核上上周完整自然周（周一至周日）创建的工单，不限完成状态
         # （Finish/Doing/Wait，不含作废单），不约束完成时间；滞后完成的工单由后续
         # 运行时点按创建窗口自然补齐覆盖。
+        # merge_month_end：完整周为当月最后一个完整周、当月剩余日期不足一个完整周
+        # 时，窗口扩展到月末一次审完；下一轮只承接跨月周中属于新月份的日期。
         "anchor_weekday": "Monday",
         "created_start_offset_days": 14,
         "created_end_offset_days": 7,
+        "merge_month_end": True,
         "finish_start_offset_days": None,
         "finish_end_offset_days": None,
         "require_finished_in_window": False,
@@ -489,6 +492,14 @@ DEFAULT_RULE_CATALOG = [
         "rationale": "档案标注日期对（配制/校准日期→有效期）应落在标准周期档位且覆盖检查日期，异常日期说明填报或维护超期。",
     },
     {
+        "rule_id": "SUP_CHECKDATE_OVERWRITTEN_BY_SAVE",
+        "name": "组分站表单检查日期被保存动作覆盖",
+        "category": "时间合理性",
+        "default_severity": "中",
+        "scope": "组分站表单（checkdate 由保存写入）",
+        "rationale": "检查日期等于最后保存日期且晚于全部作业日期（校准/起止）时，说明后续编辑把检查日期冲成了保存日期，作业日期才是事实；该覆盖还会让周期及时性按 0 滞后通过。",
+    },
+    {
         "rule_id": "SUP_CYCLE_TIMELINESS",
         "name": "组分站周期表单填写不及时（表单侧口径）",
         "category": "时间合理性",
@@ -578,6 +589,18 @@ DEFAULT_RULE_REVIEW_STAGES = {
             "RF_TW_REMARK_LOW_VALUE",
             "RF_Q_PENDING_NO_REMARK",
             "RF_ABNORMAL_VALUE_NO_REMARK",
+        ],
+        # 附件读数类图片识别规则（视觉读数值与表单值比对）统一先经 LLM 语义复核再定稿。
+        # 水印/日期类视觉规则仍走现有视觉待人工复核路径，本阶段暂不纳入；
+        # manual_visual_review 规则本身只输出"待人工复核"，不经该阶段。
+        # 必须排在 flow_visual 之前（review_stage_for_rule 按首个命中阶段返回）；
+        # flow_visual 保留用于视觉证据强度门槛。
+        "attachment_semantic_review": [
+            "ATTACHMENT_PM_FLOW_CALIBRATION_VALUE_MISMATCH",
+            "ATTACHMENT_GAS_FLOW_DISPLAY_VALUE_MISMATCH",
+            "ATTACHMENT_GAS_FLOW_MEASURED_VALUE_MISMATCH",
+            "ATTACHMENT_PM_MEMBRANE_VALUE_MISMATCH",
+            "ATTACHMENT_PM_TEMP_PRESSURE_VALUE_MISMATCH",
         ],
         "flow_visual": [
             "ATTACHMENT_PM_FLOW_CALIBRATION_VALUE_MISMATCH",

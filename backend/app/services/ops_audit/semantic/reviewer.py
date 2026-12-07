@@ -13,11 +13,16 @@ from datetime import datetime
 from hashlib import sha1
 from typing import Any
 
+import structlog
+
 from app.agent.memory.agent_case_library import AgentCaseLibrary
 from app.services.llm_service import LLMService, llm_service
 from app.services.ops_audit.config import load_semantic_review_profiles, rules_for_review_stage
+from app.services.ops_audit.semantic.document_text import extract_pdf_text_excerpts
 from app.services.ops_audit.semantic.ocr_adapter import extract_attachment_text
 from app.services.ops_audit.semantic.prompts import (
+    ATTACHMENT_ISSUE_REVIEW_PROMPT,
+    ATTACHMENT_ISSUE_SEMANTIC_JSON_PROMPT,
     ATTACHMENT_QUALITY_JSON_PROMPT,
     ATTACHMENT_REVIEW_PROMPT,
     FILENAME_BATCH_SEMANTIC_JSON_PROMPT,
@@ -31,9 +36,13 @@ from app.services.ops_audit.semantic.prompts import (
 )
 from app.services.ops_audit.issue_linking import issue_link_metadata
 
+logger = structlog.get_logger()
+
 
 REMARK_REVIEW_RULE_IDS = rules_for_review_stage("semantic_remark")
-ATTACHMENT_REVIEW_RULE_IDS: set[str] = set()
+ATTACHMENT_SEMANTIC_REVIEW_RULE_IDS = rules_for_review_stage("attachment_semantic_review")
+# 兼容旧命名：附件图片/视觉识别规则统一走 LLM 语义复核。
+ATTACHMENT_REVIEW_RULE_IDS = ATTACHMENT_SEMANTIC_REVIEW_RULE_IDS
 SPECIALIZED_REMARK_REVIEW_RULE_IDS = {
     "RF_NO_DEVICE_WITHOUT_REMARK",
     "RF_PM_TAPE_USAGE_INVALID",
@@ -41,7 +50,7 @@ SPECIALIZED_REMARK_REVIEW_RULE_IDS = {
 }
 GENERIC_REMARK_REVIEW_RULE_IDS = REMARK_REVIEW_RULE_IDS - SPECIALIZED_REMARK_REVIEW_RULE_IDS
 
-SEMANTIC_REVIEW_RULE_IDS = REMARK_REVIEW_RULE_IDS | ATTACHMENT_REVIEW_RULE_IDS
+SEMANTIC_REVIEW_RULE_IDS = REMARK_REVIEW_RULE_IDS | ATTACHMENT_SEMANTIC_REVIEW_RULE_IDS
 
 SEMANTIC_PROFILES = load_semantic_review_profiles()
 _SEMANTIC_CACHE: dict[str, dict[str, Any]] = {}
@@ -53,7 +62,13 @@ SEMANTIC_CASE_LIMIT = 6
 
 STATION_MAINTAIN_TYPE_DEFINITIONS = {
     "particle_clock_photo": "颗粒物仪器、监测仪器或仪器显示数据及时间相关现场照片",
-    "data_logger_clock_photo": "数据采集仪、数采仪显示数据及时间或时间一致性相关现场照片",
+    # 站房数采通常运行在数据采集工控机上，现场照片常直接命名为"工控机"；
+    # 类型定义必须显式承认该业务俗称，否则文件名语义复核会把工控机照片判成
+    # 数采时钟缺失（2026-12-07 吴川振文/吴川梅岭误报复盘）。
+    "data_logger_clock_photo": (
+        "数据采集仪、数采仪、数据采集工控机（工控机，含数采系统屏幕显示数据及时间）"
+        "显示数据及时间或时间一致性相关现场照片"
+    ),
     "filter_cleaning_photo": "空调滤网、仪器防尘网、过滤网、滤膜网清洗相关现场照片",
 }
 
@@ -104,6 +119,10 @@ _DATA_LOGGER_FILENAME_TOKENS = (
     "时间一致性",
     "时钟一致性",
     "数据和时间一致",
+    # 站房数采系统运行在数据采集工控机上，现场照片常直接命名为"工控机"。
+    # 文件名复核只按名称判断、不推断图片内容，缺此别名仍会把工控机照片
+    # 误判成数采时钟缺失（2026-12-07 吴川振文/吴川梅岭）。
+    "工控机",
 )
 
 
@@ -342,7 +361,7 @@ def check_attachment_value_consistency(attachment_path: str, form_value: str) ->
 
 
 def build_semantic_review_tasks(audit: dict[str, Any]) -> dict[str, Any]:
-    """Build remark-closure semantic review tasks for follow-up."""
+    """Build remark-closure and attachment-image semantic review tasks."""
 
     tasks = []
     for record in audit.get("records", []):
@@ -354,47 +373,61 @@ def build_semantic_review_tasks(audit: dict[str, Any]) -> dict[str, Any]:
         if not matched_issues:
             continue
 
-        attachment_rules = [
-            issue.get("rule_id")
+        attachment_issues = [
+            issue
             for issue in matched_issues
-            if issue.get("rule_id") in ATTACHMENT_REVIEW_RULE_IDS
+            if issue.get("rule_id") in ATTACHMENT_SEMANTIC_REVIEW_RULE_IDS
         ]
-        remark_rules = [
-            issue.get("rule_id")
+        remark_issues = [
+            issue
             for issue in matched_issues
-            if issue.get("rule_id") in REMARK_REVIEW_RULE_IDS
+            if issue.get("rule_id") not in ATTACHMENT_SEMANTIC_REVIEW_RULE_IDS
         ]
 
-        if attachment_rules and not remark_rules:
-            review_kind = "attachment_visual"
-            prompt = ATTACHMENT_REVIEW_PROMPT
-            focus = sorted(set(attachment_rules))
-        elif remark_rules and not attachment_rules:
-            review_kind = "remark_semantics"
-            prompt = REMARK_REVIEW_PROMPT
-            focus = sorted(set(remark_rules))
-        else:
-            review_kind = "mixed"
-            prompt = ATTACHMENT_REVIEW_PROMPT
-            focus = sorted({issue["rule_id"] for issue in matched_issues})
+        if remark_issues:
+            tasks.append(
+                {
+                    "working_order_code": record["working_order_code"],
+                    "station_id": record["station_id"],
+                    "order_type": record["order_type"],
+                    "maintenance_type": record["maintenance_type"],
+                    "finish_time": record["finish_time"],
+                    "review_kind": "remark_semantics",
+                    "semantic_focus": sorted(
+                        {issue["rule_id"] for issue in remark_issues}
+                    ),
+                    "review_issues": remark_issues,
+                    "evidence_summary": _build_evidence_summary(record, remark_issues),
+                    "confidence_hint": _confidence_hint(record, remark_issues),
+                    "model_judgment": "needs_review",
+                    "prompt": REMARK_REVIEW_PROMPT,
+                    "attachment_review_rules": record.get("attachment_review_rules", []),
+                }
+            )
 
-        tasks.append(
-            {
-                "working_order_code": record["working_order_code"],
-                "station_id": record["station_id"],
-                "order_type": record["order_type"],
-                "maintenance_type": record["maintenance_type"],
-                "finish_time": record["finish_time"],
-                "review_kind": review_kind,
-                "semantic_focus": focus,
-                "review_issues": matched_issues,
-                "evidence_summary": _build_evidence_summary(record, matched_issues),
-                "confidence_hint": _confidence_hint(record, matched_issues),
-                "model_judgment": "needs_review",
-                "prompt": prompt,
-                "attachment_review_rules": record.get("attachment_review_rules", []),
-            }
-        )
+        # 附件图片/视觉识别规则按"工单+规则+附件"拆成独立复核项：
+        # 同一工单可能有多个图片识别问题，逐项结论才能分别确认/撤销/转人工。
+        for index, issue in enumerate(attachment_issues):
+            code = record["working_order_code"]
+            tasks.append(
+                {
+                    "working_order_code": code,
+                    "station_id": record["station_id"],
+                    "order_type": record["order_type"],
+                    "maintenance_type": record["maintenance_type"],
+                    "finish_time": record["finish_time"],
+                    "review_kind": "attachment_issue_semantic",
+                    "semantic_focus": [str(issue.get("rule_id"))],
+                    "review_issues": [issue],
+                    "evidence_summary": _build_evidence_summary(record, [issue]),
+                    "confidence_hint": _confidence_hint(record, [issue]),
+                    "model_judgment": "needs_review",
+                    "prompt": ATTACHMENT_ISSUE_REVIEW_PROMPT,
+                    "attachment_review_rules": record.get("attachment_review_rules", []),
+                    "review_item_id": _attachment_review_item_id(code, issue, index),
+                    "source_issue": issue,
+                }
+            )
 
     return {
         "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -402,6 +435,23 @@ def build_semantic_review_tasks(audit: dict[str, Any]) -> dict[str, Any]:
         "task_count": len(tasks),
         "tasks": tasks,
     }
+
+
+def _attachment_review_item_id(
+    working_order_code: str, issue: dict[str, Any], index: int
+) -> str:
+    """Stable per-issue identity for attachment image recognition reviews."""
+
+    evidence = _issue_evidence(issue)
+    return "::".join(
+        [
+            str(working_order_code or ""),
+            str(issue.get("rule_id") or ""),
+            str(issue.get("field") or ""),
+            str(evidence.get("filename") or evidence.get("source") or ""),
+            str(index),
+        ]
+    )
 
 
 def build_semantic_review_results(
@@ -437,11 +487,16 @@ def build_semantic_review_results(
         for result in batch_results.values()
         if result.get("working_order_code")
     }
+    handled_keys = set(batch_results)
     results.extend(batch_results.values())
 
     for task in tasks:
         code = task.get("working_order_code")
-        if code in handled_codes:
+        review_item_id = str(task.get("review_item_id") or "")
+        if review_item_id:
+            if review_item_id in handled_keys:
+                continue
+        elif code in handled_codes:
             continue
         # 未被批次覆盖的任务按边界约束降级为待人工确认，不做关键词兜底判定。
         unhandled = _fallback_semantic_results(
@@ -467,26 +522,51 @@ def _review_batch_semantic_tasks(
     rf_forms_by_code: dict[str, list[tuple[str, dict[str, Any]]]],
 ) -> dict[str, dict[str, Any]]:
     results: dict[str, dict[str, Any]] = {}
+    attachment_issue_tasks = [
+        task
+        for task in tasks
+        if task.get("review_kind") == "attachment_issue_semantic"
+    ]
+    remaining_tasks = [
+        task
+        for task in tasks
+        if task.get("review_kind") != "attachment_issue_semantic"
+    ]
     order_description_tasks = [
-        task for task in tasks if _is_order_description_review(task.get("semantic_focus", []))
+        task
+        for task in remaining_tasks
+        if _is_order_description_review(task.get("semantic_focus", []))
     ]
     no_device_tasks = [
         task
-        for task in tasks
+        for task in remaining_tasks
         if "RF_NO_DEVICE_WITHOUT_REMARK" in set(task.get("semantic_focus", []))
     ]
     pm_tape_tasks = [
-        task for task in tasks if "RF_PM_TAPE_USAGE_INVALID" in set(task.get("semantic_focus", []))
+        task
+        for task in remaining_tasks
+        if "RF_PM_TAPE_USAGE_INVALID" in set(task.get("semantic_focus", []))
     ]
     filename_attachment_tasks = [
         task
-        for task in tasks
+        for task in remaining_tasks
         if "ATTACHMENT_STATION_MAINTAIN_PHOTO_SEMANTIC_MISSING"
         in set(task.get("semantic_focus", []))
     ]
-    remark_tasks = _expand_generic_remark_tasks(tasks)
+    remark_tasks = _expand_generic_remark_tasks(remaining_tasks)
 
     batch_calls = [
+        (
+            attachment_issue_tasks,
+            _review_attachment_issue_tasks_batch,
+            (
+                attachment_issue_tasks,
+                audit_records,
+                dataset_orders,
+                details_by_code,
+                rf_forms_by_code,
+            ),
+        ),
         (
             order_description_tasks,
             _review_order_description_tasks_batch,
@@ -1449,6 +1529,152 @@ def _limit_supported_rule_ids(result: dict[str, Any], rule_id: str) -> None:
         result["can_promote_to_final_issue"] = False
 
 
+def _review_attachment_issue_tasks_batch(
+    tasks: list[dict[str, Any]],
+    audit_records: dict[str, dict[str, Any]],
+    dataset_orders: dict[str, dict[str, Any]],
+    details_by_code: dict[str, list[dict[str, Any]]],
+    rf_forms_by_code: dict[str, list[tuple[str, dict[str, Any]]]],
+) -> dict[str, dict[str, Any]]:
+    """LLM-review image-recognition findings before they enter the final list."""
+
+    if not tasks:
+        return {}
+    items = [_attachment_issue_review_payload(task) for task in tasks]
+    raw = _call_semantic_llm_json(
+        ATTACHMENT_ISSUE_SEMANTIC_JSON_PROMPT,
+        json.dumps({"items": items}, ensure_ascii=False, default=str),
+        context={
+            "review_kind": "attachment_issue_batch",
+            "rule_ids": sorted(
+                {str(task.get("semantic_focus", [""])[0]) for task in tasks}
+            ),
+        },
+    )
+    parsed_by_id = _batch_results_by_key(raw, "review_item_id")
+    results: dict[str, dict[str, Any]] = {}
+    for task in tasks:
+        review_item_id = str(task.get("review_item_id") or "")
+        rule_id = str((task.get("semantic_focus") or [""])[0])
+        parsed = parsed_by_id.get(review_item_id, {})
+        verdict = str(parsed.get("verdict") or "").strip().lower()
+        confidence = _bounded_confidence(parsed.get("confidence"), default=0.0)
+        reason = str(parsed.get("reason") or "").strip()
+        source_issue = task.get("source_issue")
+        if not isinstance(source_issue, dict):
+            source_issue = _first_focus_issue(task, rule_id)
+        original_message = str(
+            (source_issue or {}).get("message") or "附件图片识别问题"
+        )
+        if verdict == "confirmed" and confidence >= 0.7:
+            judgment = "confirmed_issue"
+            conclusion = (
+                f"{original_message}（语义复核确认"
+                f"{'：' + reason if reason else ''}）"
+            )
+            problem_description = original_message
+        elif verdict == "cleared" and confidence >= 0.7:
+            judgment = "cleared"
+            conclusion = (
+                "附件图片识别问题经语义复核不成立："
+                f"{reason or '证据显示规则结论不成立'}。"
+            )
+            problem_description = ""
+        else:
+            judgment = "needs_followup"
+            conclusion = (
+                "附件图片识别结果语义复核未完成或无法确认，转人工核验："
+                f"{reason or '证据不足或模型未返回有效结论'}。"
+            )
+            problem_description = conclusion
+        remark_review = {
+            "is_complete": judgment == "cleared",
+            "has_cause": judgment == "confirmed_issue",
+            "has_action": judgment == "confirmed_issue",
+            "has_result": judgment == "confirmed_issue",
+            "problem_description": problem_description,
+            "confidence": confidence,
+            "remark": json.dumps(parsed, ensure_ascii=False, default=str),
+        }
+        evidence_text = json.dumps(
+            {
+                "review_item_id": review_item_id,
+                "rule_id": rule_id,
+                "verdict": verdict,
+                "reason": reason,
+                "confidence": confidence,
+                "original_message": original_message,
+            },
+            ensure_ascii=False,
+            default=str,
+        )
+        code = str(task.get("working_order_code") or "")
+        result = _build_semantic_task_result(
+            task,
+            audit_records.get(code, {}),
+            dataset_orders.get(code, {}),
+            judgment,
+            conclusion,
+            confidence,
+            remark_review,
+            [],
+            evidence_text,
+        )
+        result["attachment_issue_review"] = {
+            "verdict": verdict or "missing",
+            "reason": reason,
+            "original_message": original_message,
+        }
+        result["supported_rule_ids"] = (
+            [rule_id] if judgment == "confirmed_issue" and rule_id else []
+        )
+        result["can_promote_to_final_issue"] = bool(result["supported_rule_ids"])
+        results[review_item_id or code] = result
+    return results
+
+
+def _attachment_issue_review_payload(task: dict[str, Any]) -> dict[str, Any]:
+    """Build a bounded text payload: review evidence, never re-OCR the image."""
+
+    source_issue = task.get("source_issue")
+    if not isinstance(source_issue, dict):
+        rule_id = str((task.get("semantic_focus") or [""])[0])
+        source_issue = _first_focus_issue(task, rule_id)
+    evidence = _issue_evidence(source_issue)
+    compact = {
+        key: value
+        for key, value in evidence.items()
+        if key not in _ATTACHMENT_REVIEW_EXCLUDED_EVIDENCE_KEYS
+    }
+    serialized = json.dumps(compact, ensure_ascii=False, default=str)
+    if len(serialized) > _ATTACHMENT_REVIEW_EVIDENCE_BUDGET:
+        compact = {
+            "_truncated": True,
+            "_excerpt": serialized[:_ATTACHMENT_REVIEW_EVIDENCE_BUDGET],
+        }
+    return {
+        "review_item_id": task.get("review_item_id"),
+        "working_order_code": task.get("working_order_code"),
+        "rule_id": source_issue.get("rule_id"),
+        "message": source_issue.get("message"),
+        "field": source_issue.get("field"),
+        "attachment": {
+            "filename": evidence.get("filename")
+            or evidence.get("attachment_filename"),
+            "source": evidence.get("source")
+            or evidence.get("attachment_original_path"),
+            "types": evidence.get("types"),
+        },
+        "vision_confidence": evidence.get("vision_confidence"),
+        "vision_reason": evidence.get("vision_reason"),
+        "evidence": compact,
+    }
+
+
+_ATTACHMENT_REVIEW_EXCLUDED_EVIDENCE_KEYS = {"vision_data", "evidence_images"}
+_ATTACHMENT_REVIEW_EVIDENCE_BUDGET = 6000
+
+
 def _review_filename_attachment_tasks_batch(
     tasks: list[dict[str, Any]],
     audit_records: dict[str, dict[str, Any]],
@@ -1461,6 +1687,7 @@ def _review_filename_attachment_tasks_batch(
     items = []
     required_types_by_code: dict[str, list[str]] = {}
     filenames_by_code: dict[str, list[str]] = {}
+    attachment_texts_by_code: dict[str, list[dict[str, Any]]] = {}
     for task in tasks:
         code = str(task.get("working_order_code") or "")
         issue = _first_focus_issue(task, "ATTACHMENT_STATION_MAINTAIN_PHOTO_SEMANTIC_MISSING")
@@ -1468,28 +1695,45 @@ def _review_filename_attachment_tasks_batch(
         required_types = [
             str(item) for item in evidence.get("required_types", []) if str(item).strip()
         ]
+        sample_attachments = [
+            item for item in evidence.get("sample_attachments", []) if isinstance(item, dict)
+        ]
         filenames = [
             str(item.get("name") or item.get("descriptor"))
-            for item in evidence.get("sample_attachments", [])
-            if isinstance(item, dict) and (item.get("name") or item.get("descriptor"))
+            for item in sample_attachments
+            if item.get("name") or item.get("descriptor")
         ]
         required_types_by_code[code] = required_types
         filenames_by_code[code] = filenames
-        rf_remarks = _station_maintain_rf_remarks(rf_forms_by_code.get(code, []))
-        items.append(
+        # 汇总 PDF 的检查项目标题/说明常是唯一可用证据；文件名只有车牌/月份。
+        # 仅提取文本层，失败 fail-open，不阻断其他任务。
+        attachment_texts = [
             {
-                "working_order_code": code,
-                "required_types": required_types,
-                "type_definitions": {
-                    key: STATION_MAINTAIN_TYPE_DEFINITIONS[key]
-                    for key in required_types
-                    if key in STATION_MAINTAIN_TYPE_DEFINITIONS
-                },
-                "filenames": filenames,
-                "rf_remarks": rf_remarks,
-                "exemption_review_required": bool(rf_remarks.strip()),
+                "filename": item.get("filename"),
+                "text": item.get("text"),
+                "page_count": item.get("page_count"),
             }
-        )
+            for item in extract_pdf_text_excerpts(sample_attachments)
+            if item.get("status") == "success" and str(item.get("text") or "").strip()
+        ]
+        if attachment_texts:
+            attachment_texts_by_code[code] = attachment_texts
+        rf_remarks = _station_maintain_rf_remarks(rf_forms_by_code.get(code, []))
+        item = {
+            "working_order_code": code,
+            "required_types": required_types,
+            "type_definitions": {
+                key: STATION_MAINTAIN_TYPE_DEFINITIONS[key]
+                for key in required_types
+                if key in STATION_MAINTAIN_TYPE_DEFINITIONS
+            },
+            "filenames": filenames,
+            "rf_remarks": rf_remarks,
+            "exemption_review_required": bool(rf_remarks.strip()),
+        }
+        if attachment_texts:
+            item["attachment_texts"] = attachment_texts
+        items.append(item)
     raw = _call_semantic_llm_json(
         FILENAME_BATCH_SEMANTIC_JSON_PROMPT,
         json.dumps({"items": items}, ensure_ascii=False, default=str),
@@ -1551,6 +1795,15 @@ def _review_filename_attachment_tasks_batch(
                     },
                     "uncertain_types": uncertain_types,
                 }
+        if attachment_texts_by_code.get(code):
+            parsed = _apply_station_maintain_attachment_text_evidence(
+                parsed,
+                attachment_texts_by_code[code],
+                required_types_by_code.get(code, []),
+            )
+            missing_types = [
+                str(item) for item in (parsed.get("missing_types") or []) if str(item).strip()
+            ]
         if bool(parsed.get("is_exempt")) and confidence >= 0.7:
             judgment = "cleared"
             conclusion = f"站点设备维护现场照片要求已豁免：{parsed.get('exemption_reason') or '语义复核确认存在合理豁免说明'}。"
@@ -1578,7 +1831,7 @@ def _review_filename_attachment_tasks_batch(
             }
         else:
             judgment = "cleared"
-            conclusion = "附件文件名语义已覆盖站点设备维护现场照片要求。"
+            conclusion = "附件文件名或PDF文本语义已覆盖站点设备维护现场照片要求。"
             remark_review = {
                 "is_complete": True,
                 "has_cause": True,
@@ -1606,6 +1859,86 @@ def _review_filename_attachment_tasks_batch(
             results[code], "ATTACHMENT_STATION_MAINTAIN_PHOTO_SEMANTIC_MISSING"
         )
     return results
+
+
+_STATION_MAINTAIN_CLOCK_TEXT_RE = re.compile(
+    r"(?:仪器|分析仪)?时钟(?:及|和|、|与)(?:数采仪|数据采集仪)时钟"
+)
+_STATION_MAINTAIN_FILTER_EXEMPT_TEXT_RE = re.compile(
+    r"(?:滤网|过滤网|防尘网)[^。；\n]{0,80}(?:无需|不需|不用)[^。；\n]{0,30}"
+    r"(?:每月|每个月|月度)?(?:清理|清洗|执行)"
+)
+
+
+def _apply_station_maintain_attachment_text_evidence(
+    parsed: dict[str, Any],
+    text_items: list[dict[str, Any]],
+    required_types: list[str],
+) -> dict[str, Any]:
+    """用 PDF 文本层的检查项目标题/豁免说明消解文件名语义误判。
+
+    文件名只有车牌/月份时，模型看不到 PDF 内页。汇总 PDF 文本层明确出现
+    "仪器时钟及数采仪时钟检查"或"滤网保存干净完好无需每个月清理"时，把
+    对应类型从缺失中移除；仅在模型仍判缺失时兜底，不覆盖模型已有的明确
+    豁免结论。
+    """
+
+    required = {str(item) for item in required_types if str(item).strip()}
+    if not required or not text_items:
+        return parsed
+    combined = "".join(str(item.get("text") or "") for item in text_items)
+    normalized = re.sub(r"\s+", "", combined)
+    if not normalized:
+        return parsed
+
+    covered_types = dict(parsed.get("covered_types") or {})
+    missing_types = [
+        str(item) for item in (parsed.get("missing_types") or []) if str(item).strip()
+    ]
+    uncertain_types = [
+        str(item) for item in (parsed.get("uncertain_types") or []) if str(item).strip()
+    ]
+    text_evidence = dict(parsed.get("attachment_text_evidence") or {})
+    exemption_reasons: list[str] = []
+
+    clock_match = _STATION_MAINTAIN_CLOCK_TEXT_RE.search(normalized)
+    if clock_match:
+        clock_evidence = f"PDF文本：{clock_match.group(0)[:80]}"
+        for attachment_type in ("particle_clock_photo", "data_logger_clock_photo"):
+            if attachment_type not in required:
+                continue
+            if not covered_types.get(attachment_type):
+                covered_types[attachment_type] = [clock_evidence]
+            missing_types = [item for item in missing_types if item != attachment_type]
+            uncertain_types = [item for item in uncertain_types if item != attachment_type]
+        text_evidence["clock_check_title"] = clock_match.group(0)[:120]
+
+    filter_match = _STATION_MAINTAIN_FILTER_EXEMPT_TEXT_RE.search(normalized)
+    if filter_match and "filter_cleaning_photo" in required:
+        missing_types = [item for item in missing_types if item != "filter_cleaning_photo"]
+        uncertain_types = [item for item in uncertain_types if item != "filter_cleaning_photo"]
+        text_evidence["filter_exemption_text"] = filter_match.group(0)[:160]
+        exemption_reasons.append("PDF文本说明滤网/防尘网无需每月清洗")
+
+    if not text_evidence:
+        return parsed
+
+    logger.info(
+        "ops_audit_station_maintain_text_evidence",
+        evidence=text_evidence,
+        missing_types=missing_types,
+    )
+    result = {
+        **parsed,
+        "covered_types": covered_types,
+        "missing_types": missing_types,
+        "uncertain_types": uncertain_types,
+        "attachment_text_evidence": text_evidence,
+    }
+    if not missing_types and exemption_reasons and not parsed.get("is_exempt"):
+        result["is_exempt"] = True
+        result["exemption_reason"] = "；".join(exemption_reasons)
+    return result
 
 
 def _station_maintain_rf_remarks(rf_forms: list[tuple[str, dict[str, Any]]]) -> str:
@@ -2270,13 +2603,28 @@ def _build_reviewed_issue_list(
     issues: list[dict[str, Any]] = []
     semantic_focus = task.get("semantic_focus", [])
     if remark_review and judgment != "cleared":
+        is_attachment_issue = task.get("review_kind") == "attachment_issue_semantic"
+        source_issue = task.get("source_issue")
+        if not isinstance(source_issue, dict):
+            source_issue = _first_focus_issue(task, str((semantic_focus or [""])[0]))
+        evidence = _issue_evidence(source_issue)
         issues.append(
             {
-                "kind": "remark",
+                "kind": "attachment_issue" if is_attachment_issue else "remark",
                 "focus": semantic_focus,
                 "is_complete": remark_review.get("is_complete"),
                 "confidence": remark_review.get("confidence"),
                 "problem_description": remark_review.get("problem_description"),
+                **(
+                    {
+                        "filename": evidence.get("filename")
+                        or evidence.get("attachment_filename"),
+                        "source": evidence.get("source")
+                        or evidence.get("attachment_original_path"),
+                    }
+                    if is_attachment_issue
+                    else {}
+                ),
             }
         )
     for review in attachment_reviews:

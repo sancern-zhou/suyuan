@@ -262,7 +262,30 @@ SUP_FORM_NAMES: dict[str, str] = {
     "Sup_RF_thybMonthMaintain": "thyb 仪器月维护记录",
     "Sup_RF_thybQuarterMaintain": "thyb 仪器季维护记录",
     "Sup_RF_thybYearMaintain": "thyb 仪器年维护记录",
+    # NOy 族与按周期分表的族：物理表名带 _NOy 后缀或是不带周期后缀的族名，
+    # 键必须与源库 RULEITEMTAG 完全一致（大小写无关索引会兜住表名形态）。
+    "Sup_RF_DeviceMultipoint": "设备多点校准记录（NOy 族）",
+    "Sup_RF_InstrumentDetectionLimit": "仪器检出限记录（NOy 族）",
+    "Sup_RF_AnalyzerInspection_NOy": "分析仪巡检记录（NOy 族）",
+    "Sup_RF_ConversionRate_NOy": "转化率检查记录（NOy 族）",
+    "Sup_RF_MonthDeviceMaintain_NOy": "设备月维护记录（NOy 族）",
+    "Sup_RF_StandardMaterial_NOy": "标准物质检查记录（NOy 族）",
+    "Sup_RF_TraceabilityDLivery_NOy": "量值溯源传递记录（NOy 族）",
+    # 族表按 RuleItemTag 的周期后缀登记（如 _Week/_Month），物理表名不带后缀，
+    # 这里补族级兜底名，避免落到"RF表单（中文名称待配置）"。
+    "Sup_RF_MonitorInspection": "监测仪巡检记录（BC 族）",
+    "Sup_RF_PM1MonitorInspection": "PM1 监测仪巡检记录",
+    "Sup_RF_Turbidimeter": "浊度仪记录",
+    "Sup_RF_VisibilityMeter": "能见度仪记录",
+    "Sup_RF_CO2Analyzerinspection": "CO2 分析仪巡检记录",
+    "Sup_RF_N2OAnalyzerinspection": "N2O 分析仪巡检记录",
+    "Sup_RF_NH3AnalyzerInspection": "NH3 分析仪巡检记录",
+    "Sup_RF_WaterSolubleIonsBlankCheck": "水溶性离子空白核查记录",
+    "Sup_RF_WaterSolubleIonsCalibration": "水溶性离子校准曲线记录",
+    "Sup_RF_WaterSolubleIonsSingleCheck": "水溶性离子单点核查记录",
 }
+
+_SUP_FORM_NAMES_UPPER: dict[str, str] = {}
 
 
 def sup_form_display_name(tag: str | None) -> str | None:
@@ -274,10 +297,41 @@ def sup_form_display_name(tag: str | None) -> str | None:
     return SUP_FORM_NAMES.get(tag, f"组分站表单（{tag}，中文名称待配置）")
 
 
+def _sup_form_names_by_upper() -> dict[str, str]:
+    """SUP_FORM_NAMES keyed by upper-case name.
+
+    Component-station forms are registered under their RULEITEMTAG (CamelCase,
+    e.g. ``Sup_RF_NH3ResponseTimeInspection``) while issue evidence carries the
+    physical table (``SUP_RF_NH3RESPONSETIMEINSPECTION``). Upper-casing bridges
+    the two spellings without a second hand-maintained dictionary.
+    """
+
+    index = _SUP_FORM_NAMES_UPPER
+    if not index:
+        index = {str(key).upper(): value for key, value in SUP_FORM_NAMES.items()}
+        _SUP_FORM_NAMES_UPPER.update(index)
+    return _SUP_FORM_NAMES_UPPER
+
+
 def rf_form_display_name(rf_table: str | None) -> str | None:
     if not rf_table:
         return None
     table = str(rf_table).strip()
     if not table:
         return None
-    return RF_FORM_NAMES.get(table, "RF表单（中文名称待配置）")
+    name = RF_FORM_NAMES.get(table)
+    if name:
+        return name
+    # 组分站表单的物理表名（SUP_RF_*）与登记名（RULEITEMTAG）仅大小写不同，
+    # 精确匹配落空时回落到大小写无关索引，避免报告出现"RF表单（中文名称待配置）"。
+    upper = table.upper()
+    index = _sup_form_names_by_upper()
+    if upper in index:
+        return index[upper]
+    # NOy 族分表的物理表名带 _NOy 后缀，RULEITEMTAG 不带
+    # （Sup_RF_DeviceMultipoint_NOy 行的 tag 是 Sup_RF_DeviceMultipoint）。
+    if upper.endswith("_NOY"):
+        stripped = index.get(upper[: -len("_NOY")])
+        if stripped:
+            return stripped
+    return "RF表单（中文名称待配置）"

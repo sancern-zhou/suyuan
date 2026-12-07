@@ -1,0 +1,15 @@
+id: analysis_computation
+name: 专业计算
+description: 组分与气象的专业计算：碳组分、地壳元素、水溶性离子、微量元素、PM2.5 重构与 VOCs 源解析；只做计算，不取监测数据、不成图。
+version: 1
+risk: write
+default_enabled: false
+tools:
+  resident: []
+  # meteorological_trajectory_analysis 在共享层归 meteorology（共享版已声明）；
+  # 广东项目版 meteorology 未带它，由 project.yaml 的 extensions 补回本包。
+  # deep_trace_workflow/download_gfs_data/process_gfs_data 已随 main 注册表清理
+  # 摘除（2026-12-07 chore(tools) 判定无模式引用的死面），不再声明。
+  deferred: [calculate_carbon, calculate_crustal, calculate_reconstruction, calculate_soluble, calculate_trace, calculate_vocs_pmf]
+requires: []
+skills: []

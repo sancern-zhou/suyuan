@@ -1,0 +1,16 @@
+id: regional_business_data
+name: 区域业务数据
+description: 特定部署的区域业务数据只读查询：企业运输管控（道闸与货运车辆通行）、招投标公告明细；按部署启用。
+version: 1
+risk: read
+default_enabled: false
+tools:
+  resident: []
+  # execute_postgres_sql_query 在共享层归 air_monitoring（共享版已声明）；
+  # 广东项目版 air_monitoring 未带它，由 project.yaml 的 extensions 补回本包。
+  # execute_bigdata_sql_query 已随 main 注册表清理摘除（2026-12-07 chore(tools)
+  # 判定死面，被项目工具/固定问数工作流取代）；execute_postgres_sql_query 由
+  # project.yaml 的 extensions 补回本包。
+  deferred: [zhiliao_tender_detail]
+requires: []
+skills: []

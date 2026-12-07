@@ -170,7 +170,7 @@ def _task(tmp_path, candidates):
 
 
 def test_issue_review_persists_image_and_emits_report_evidence(monkeypatch, tmp_path):
-    monkeypatch.setattr(rules.requests, "get", lambda *args, **kwargs: _Response())
+    monkeypatch.setattr(rules, "guarded_get", lambda *args, **kwargs: _Response())
 
     def fake_extract(source, *, provider, task, prompt):
         assert provider == "flow_visual"
@@ -205,12 +205,12 @@ def test_issue_review_persists_image_and_emits_report_evidence(monkeypatch, tmp_
     assert evidence["attachment_local_path"].startswith(str(tmp_path.resolve()))
     assert rules.Path(evidence["attachment_local_path"]).read_bytes() == b"image-bytes"
     assert rules.Path(evidence["model_result_path"]).is_file()
-    saved_model_result = json.loads(rules.Path(evidence["model_result_path"]).read_text())
+    saved_model_result = json.loads(rules.Path(evidence["model_result_path"]).read_text(encoding="utf-8"))
     assert saved_model_result["raw_response"]["id"] == "vision-response-1"
 
 
 def test_pass_and_insufficient_evidence_do_not_emit_issue(monkeypatch, tmp_path):
-    monkeypatch.setattr(rules.requests, "get", lambda *args, **kwargs: _Response())
+    monkeypatch.setattr(rules, "guarded_get", lambda *args, **kwargs: _Response())
     results = iter(
         [
             {
@@ -237,7 +237,7 @@ def test_pass_and_insufficient_evidence_do_not_emit_issue(monkeypatch, tmp_path)
 
 
 def test_missing_multipoint_watermark_or_station_is_manual_review(monkeypatch, tmp_path):
-    monkeypatch.setattr(rules.requests, "get", lambda *args, **kwargs: _Response())
+    monkeypatch.setattr(rules, "guarded_get", lambda *args, **kwargs: _Response())
 
     def fake_extract(source, *, provider, task, prompt):
         assert "期望站点名称为：英德城南" in prompt
@@ -269,7 +269,7 @@ def test_missing_multipoint_watermark_or_station_is_manual_review(monkeypatch, t
 
 
 def test_issue_review_takes_precedence_over_pass(monkeypatch, tmp_path):
-    monkeypatch.setattr(rules.requests, "get", lambda *args, **kwargs: _Response())
+    monkeypatch.setattr(rules, "guarded_get", lambda *args, **kwargs: _Response())
     results = iter(
         [
             {
@@ -311,7 +311,7 @@ def test_no_curve_and_invalid_model_output_are_insufficient_evidence(monkeypatch
     assert evidence["report_classification"] == "资料不足待人工复核"
     assert evidence["reason_code"] == "NOT_MULTIPOINT_CURVE"
 
-    monkeypatch.setattr(rules.requests, "get", lambda *args, **kwargs: _Response())
+    monkeypatch.setattr(rules, "guarded_get", lambda *args, **kwargs: _Response())
     monkeypatch.setattr(
         rules,
         "extract_attachment_json",
@@ -349,7 +349,7 @@ def _dataset_with_curve():
 
 
 def test_audit_dataset_schedules_multipoint_review_only_when_visual_enabled(monkeypatch, tmp_path):
-    monkeypatch.setattr(rules.requests, "get", lambda *args, **kwargs: _Response())
+    monkeypatch.setattr(rules, "guarded_get", lambda *args, **kwargs: _Response())
     monkeypatch.setattr(
         rules,
         "extract_attachment_json",

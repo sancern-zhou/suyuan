@@ -33,6 +33,11 @@ from app.project_config.loader import repository_root
 from app.project_config.models import PluginsManifest, ProjectContext
 
 # 清单 id 是稳定标识（设计 §3.1）；这份名单即 main 上共享插件的权威集合。
+# 2026-12-07 全量工具目录：除宿主基础集外每个已注册工具都归属一个插件，共享
+# 清单相应从 11 个扩到 22 个。新增的 11 个全部 default_enabled: false——只写
+# main 上无条件注册的工具（项目声明门控的工具放项目清单，如广东 5 分钟取数）。
+# environment_satellite 声明后其三个工具被 main 注册表清理判定死面摘除
+# （2026-12-07 chore(tools)），包随之下线，待有存活工具再重新声明。
 SHARED_PLUGIN_IDS = frozenset(
     {
         "air_monitoring",
@@ -46,6 +51,34 @@ SHARED_PLUGIN_IDS = frozenset(
         "spreadsheet",
         "presentation",
         "gis_spatial",
+        # ---- 2026-12-07 全量工具目录新增 ----
+        "analysis_computation",
+        "knowledge_ingest",
+        "document_parsing",
+        "visual_artifacts",
+        "task_coordination",
+        "developer_tools",
+        "personal_memory",
+        "platform_ops",
+        "social_messaging",
+        "regional_business_data",
+        "enforcement_exam",
+    }
+)
+# 全量目录新增的包：只声明、默认不装载。
+FULL_CATALOG_PLUGIN_IDS = frozenset(
+    {
+        "analysis_computation",
+        "knowledge_ingest",
+        "document_parsing",
+        "visual_artifacts",
+        "task_coordination",
+        "developer_tools",
+        "personal_memory",
+        "platform_ops",
+        "social_messaging",
+        "regional_business_data",
+        "enforcement_exam",
     }
 )
 # 设计 §13：对助手开放的共享插件（gis_spatial 仅定义、暂不开放）。
@@ -133,6 +166,19 @@ def test_every_manifest_tool_is_registered_on_main():
     assert unknown == {}, f"清单引用了 main 上未注册的工具: {unknown}"
 
 
+def test_full_catalog_packs_are_declared_but_not_default_enabled():
+    """全量目录新增的包：声明存在、默认不装载、不带 resident（全部 deferred 存根），
+    是否生效只看项目 enabled 与用户开关。"""
+    manifests = _shared_manifests()
+
+    assert FULL_CATALOG_PLUGIN_IDS <= set(manifests)
+    for plugin_id in FULL_CATALOG_PLUGIN_IDS:
+        manifest = manifests[plugin_id]
+        assert manifest.default_enabled is False, plugin_id
+        assert manifest.tools.resident == [], plugin_id
+        assert manifest.requires == [], plugin_id
+
+
 def test_gated_tools_are_really_gated_not_misspelled():
     # 门控名单不是拼写错误的藏身处：这些工具在 tools 包里必须有定义。
     tools_package = repository_root() / "backend" / "app" / "tools"
@@ -143,18 +189,31 @@ def test_gated_tools_are_really_gated_not_misspelled():
         ), f"{tool_name} 在 app/tools 下找不到定义"
 
 
-def test_publish_risk_is_limited_to_the_plugin_that_publishes():
-    """读数据与对外发布不在同一个插件里（设计 §2 判据 1）：发布必须逐次确认。"""
+def test_publish_risk_is_limited_to_the_plugins_that_publish():
+    """读数据与对外发布不在同一个插件里（设计 §2 判据 1）：发布必须逐次确认。
+
+    publish 风格会让包内**每个**工具逐次确认，所以 publish 包里只能放"对外发送"
+    类工具；社交定时任务、历史对话检索这类非外发工具不进 social_messaging。
+    """
     by_id = _shared_manifests()
 
     assert by_id["report_publish"].risk is PluginRisk.PUBLISH
     assert by_id["report_publish"].all_tools == ("publish_report",)
     assert by_id["report_package"].risk is PluginRisk.WRITE
     assert by_id["report_package"].all_tools == ("create_report_package",)
-    assert [plugin_id for plugin_id, manifest in by_id.items() if manifest.risk is PluginRisk.PUBLISH] == [
-        "report_publish"
+    assert by_id["social_messaging"].risk is PluginRisk.PUBLISH
+    assert set(by_id["social_messaging"].all_tools) == {
+        "send_notification", "broadcast_social_users",
+    }
+    publishers = [
+        plugin_id for plugin_id, manifest in sorted(by_id.items())
+        if manifest.risk is PluginRisk.PUBLISH
     ]
+    assert publishers == ["report_publish", "social_messaging"]
     assert by_id["report_publish"].requires == ["report_package"]
+    # 非外发工具不得落在 publish 包里（否则每次调用都要用户确认）。
+    for plugin_id in ("social_messaging", "report_publish"):
+        assert not set(by_id[plugin_id].all_tools) & {"schedule_task", "search_history"}
 
 
 def test_gis_spatial_is_defined_but_not_default_enabled():
@@ -208,18 +267,68 @@ def test_each_plugin_fits_its_own_resident_budget(monkeypatch):
         assert len(plugin.resident) + len(plugin.deferred) <= 25, plugin.id
 
 
-def test_enabled_plugins_and_host_base_fit_the_total_budget(monkeypatch):
+def test_default_shared_packs_and_host_base_fit_the_total_budget(monkeypatch):
+    """默认装载的共享包 + 基础集：预算内、零裁剪、无依赖阻断。"""
     catalog = _open_all_shared_plugins(monkeypatch)
     base_chars, search_chars = host_initial_schema_budget("assistant")
     assert base_chars <= HOST_TOOL_SCHEMA_TOTAL_CAP
 
-    for overrides in (None, dict.fromkeys(SHARED_PLUGIN_IDS, True)):
-        resolution = resolve_enabled_plugins(
-            catalog, overrides, host_schema_chars=base_chars, tool_search_extra_chars=search_chars,
+    resolution = resolve_enabled_plugins(
+        catalog, None, host_schema_chars=base_chars, tool_search_extra_chars=search_chars,
+    )
+    assert resolution.over_budget == () and not resolution.blocked_dependencies
+    assert resolution.base_schema_chars + resolution.plugins_schema_chars <= HOST_TOOL_SCHEMA_TOTAL_CAP
+
+
+def test_all_shared_packs_on_is_trimmed_back_inside_the_budget(monkeypatch):
+    """全量工具目录（2026-12-07）后，"全部共享包同时打开"必然超过 65K。
+
+    此前这里断言全开也零裁剪——那是共享清单只有 11 个包时的产物。预算的设计
+    行为（设计 §12）是：按依赖拓扑序从后向前丢弃，结果回到预算内，且**保留的
+    插件不会失去依赖**。本用例守住这三条，而不是假装全开放得下。
+    """
+    catalog = _open_all_shared_plugins(monkeypatch)
+    base_chars, search_chars = host_initial_schema_budget("assistant")
+
+    resolution = resolve_enabled_plugins(
+        catalog, dict.fromkeys(SHARED_PLUGIN_IDS, True),
+        host_schema_chars=base_chars, tool_search_extra_chars=search_chars,
+    )
+    assert base_chars + resolution.plugins_schema_chars <= HOST_TOOL_SCHEMA_TOTAL_CAP
+    assert not resolution.blocked_dependencies
+    # 只裁用户这次打开的包；有裁剪必须留痕，不静默。
+    assert set(resolution.over_budget) <= ASSISTANT_PLUGINS
+    loaded = {plugin.id for plugin in resolution.enabled.plugins}
+    if loaded < ASSISTANT_PLUGINS:
+        assert resolution.over_budget
+    # 依赖被裁掉时，依赖它的包必须已经不在保留集里。
+    for plugin in resolution.enabled.plugins:
+        assert set(plugin.requires) <= loaded, plugin.id
+
+
+def test_all_shared_deferred_tools_fit_the_stub_budget(monkeypatch):
+    """全量目录新增包在默认解析里不装载，存根预算守门要看"全开"时的 deferred：
+    任一工具存根不得超过 3K，否则 tool_search 检索目录会被单个工具撑大。"""
+    catalog = _open_all_shared_plugins(monkeypatch)
+    base_chars, search_chars = host_initial_schema_budget("assistant")
+    resolution = resolve_enabled_plugins(
+        catalog, dict.fromkeys(SHARED_PLUGIN_IDS, True),
+        host_schema_chars=base_chars, tool_search_extra_chars=search_chars,
+    )
+    schemas = {
+        schema["name"]: schema
+        for schema in get_tool_schemas(
+            mode="assistant", allowed_tool_names=list(resolution.enabled.deferred_tools)
         )
-        assert {plugin.id for plugin in resolution.enabled.plugins} == ASSISTANT_PLUGINS
-        assert resolution.over_budget == () and not resolution.blocked_dependencies
-        assert resolution.base_schema_chars + resolution.plugins_schema_chars <= HOST_TOOL_SCHEMA_TOTAL_CAP
+    }
+
+    for name in resolution.enabled.deferred_tools:
+        if name not in schemas:
+            continue  # 注册受环境门控的工具，当前环境未注册
+        full_chars = schema_chars(schemas[name])
+        if full_chars <= DEFERRED_STUB_SCHEMA_CHAR_FLOOR:
+            continue
+        assert schema_chars(make_stub_schema(schemas[name])) <= STUB_SCHEMA_CAP, name
 
 
 def test_resident_tools_get_full_schemas_in_the_host_mode(monkeypatch):

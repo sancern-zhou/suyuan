@@ -1385,8 +1385,25 @@ form_profiles:
         unit: mmHg
         confirmed: true
 
-  # CX 变体共用同一张分表与同一套题目项列，档案合并复用。
-  Sup_RF_NH3CalibrationCX: *sup_nh3_calibration_profile
+  # CX 变体与 TE 共用同一张分表与同一套题目项列，但**量程口径不同，不可复用锚档案**。
+  # 2026-12-07 全量实证（dbo.sup_rf_nh3calibration，ruleitemtag=Sup_RF_NH3CalibrationCX，
+  # 南沙科大 创行科技 CX-ammonia-650 / 131P2170007，15 行）：按 TE-17i 区间判，
+  # 15/15 行四项全部"越界"——sites 不会连续三个月每周四项全错且从不备注，属口径错配。
+  # 证据：
+  # - string6 反应室温度历史恒定 49.99~50.01：CX 类机型该参数正常范围为 48-52℃
+  #   （05-nh3-pm1-...md「半年维护·仪器参数」），300-350℃ 是 TE 的参数定义；
+  # - string1 采样流量历史 460~844，量级为 mL/min（0.35~0.9 LPM = 350~900 mL/min），
+  #   换算后落在区间内，规则未做单位归一时会整列误判；
+  # - string7 转化炉历史 318~825.10 与 string8 反应室压力恒 2.20，同样不适用 TE 区间。
+  # 故 CX 单独建档：只保留周期及时性口径，数值区间待业务确认 CX 型真实量程与单位后
+  # 再落（confirmed: false 预留）。宁可不判，不套错档位造成每周系统性误报。
+  Sup_RF_NH3CalibrationCX:
+    display_name: NH3 分析仪校准记录（CX 型）
+    category: month_check
+    cycle: month
+    max_fill_lag_days: 31
+    # range_columns 待确认：采样流量/反应室温度/转化炉温度/反应室压力
+    # 需先与业务确认 CX-ammonia 系列的标称区间与填报单位（L/min 与 mL/min 并存）。
 
   # ── 日常巡检（sup_rf_dailyinspection 分表，2026-11-09 建档）─────────────────
   # 依据：opa-source-field-mappings.md（cshtml 标签逐列映射）+ 平台校验器 required 清单。

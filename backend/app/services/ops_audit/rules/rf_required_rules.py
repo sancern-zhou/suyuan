@@ -11,7 +11,7 @@ from app.services.ops_audit.config import (
     load_rf_field_profiles,
 )
 from app.services.ops_audit.models import Issue
-from app.services.ops_audit.rules.base import add_issue
+from app.services.ops_audit.rules.base import add_issue, is_sup_form_table
 
 LOW_VALUE_REMARKS = load_low_value_remarks()
 RF_FIELD_PROFILES = load_rf_field_profiles()
@@ -20,8 +20,7 @@ RF_FIELD_PROFILES = load_rf_field_profiles()
 # sup_form_profiles.yaml 里单独建档，不走主网字段档案。主网温湿度字段清单里的
 # 通用列名（temperature/humidity）在 sup_rf_pm1monitorinspection 等分表上恰好
 # 同名但恒为空列（源库全量 NULL），按主网口径判定会产生 100% 命中的结构性误报，
-# 因此主网温湿度规则跳过 SUP_ 前缀表。
-SUP_FORM_TABLE_PREFIX = "SUP_"
+# 因此主网温湿度规则跳过 SUP_ 前缀表。前缀常量与判定函数集中在 rules/base.py。
 
 
 def check_rf_required_fields(
@@ -202,7 +201,7 @@ def _check_env_temp_humidity(
 ) -> None:
     """Check for missing indoor temperature and humidity fields."""
 
-    if table.startswith(SUP_FORM_TABLE_PREFIX):
+    if is_sup_form_table(table):
         return
     if has_order_env_temp_humidity:
         return
@@ -289,7 +288,7 @@ def _has_complete_env_temp_humidity(forms: list[tuple[str, dict[str, Any]]]) -> 
     temp_fields = RF_FIELD_PROFILES.get("temperature_fields", [])
     humidity_fields = RF_FIELD_PROFILES.get("humidity_fields", [])
     for table, form in forms:
-        if form.get("_query_error") or table.startswith(SUP_FORM_TABLE_PREFIX):
+        if form.get("_query_error") or is_sup_form_table(table):
             continue
         has_temp = any(
             actual_field and _has_meaningful_env_value(value)

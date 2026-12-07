@@ -31,6 +31,13 @@ REQUIRED_RULE_ID = "SUP_REQUIRED_VALUE_EMPTY"
 DATE_RULE_ID = "SUP_DATE_REASONABLENESS"
 TIMELINESS_RULE_ID = "SUP_CYCLE_TIMELINESS"
 ABNORMAL_RULE_ID = "SUP_ABNORMAL_NO_REMARK"
+CHECKDATE_OVERWRITE_RULE_ID = "SUP_CHECKDATE_OVERWRITTEN_BY_SAVE"
+
+# 检查日期被保存动作覆盖的判定列：作业日期事实（校准日期与起止日期）。
+# 2026-12-07 业务确认：组分站表单的 checkdate 由保存动作写入，后续编辑会把
+# 作业日期冲成保存日期（新峰 CH2611271795750220444：校准/起止/稳定/回降全为
+# 11-27，checkdate 被冲成 11-29 00:00:00，而 11-29 正是 UpdateTime 的日期）。
+JOB_DATE_COLUMNS = ("calibrationdate", "starttime", "endtime")
 
 # 与 attachment_rules.ATTACHMENT_PROFILE 相同的模块级加载模式；测试可通过
 # reload_sup_form_profiles() 刷新。
@@ -108,6 +115,7 @@ def check_sup_form_rules(
         check_range_columns(order, table, tag, form, profile, issues)
         check_required_value_columns(order, table, tag, form, profile, issues)
         check_date_columns(order, table, tag, form, profile, issues)
+        check_checkdate_overwrite(order, table, tag, form, profile, issues)
         check_abnormal_columns(order, table, tag, form, profile, issues)
         check_cycle_timeliness(order, table, tag, form, profile, common_files, task_items, issues)
 
@@ -363,6 +371,10 @@ def check_range_columns(
             "working_order_code": order.get("WORKINGORDERCODE"),
             "ruleitemtag": tag,
             "with_remark": False,
+            # 备注列在表单里真实存在且为空，与"备注信息未取得"是两种状态：
+            # 前者应显示"未填写"，后者才是数据缺失。候选集为空（表单根本没有
+            # 备注列）时不传该键，让下游保持 unavailable。
+            **_range_remark_evidence(form, profile),
             "violations": without_remark[:20],
         }
         first = without_remark[0]
@@ -385,6 +397,7 @@ def check_range_columns(
             "with_remark": True,
             "needs_semantic_review": True,
             "review_basis": "超范围但已填写备注，需人工复核备注是否说明合理原因及处置结果。",
+            **_range_remark_evidence(form, profile),
             "violations": with_remark[:20],
         }
         first = with_remark[0]
@@ -610,6 +623,92 @@ def check_date_columns(
         "高",
         f"sup_rf_common.{tag}.{first.get('label', 'date')}",
         f"{profile.get('display_name') or tag}：{first['label']}日期异常（{_date_violation_text(first)}）",
+        json.dumps(evidence, ensure_ascii=False, default=str),
+    )
+
+
+# ---------------------------------------------------------------------------
+# 检查日期被保存动作覆盖（SUP_CHECKDATE_OVERWRITTEN_BY_SAVE）
+# ---------------------------------------------------------------------------
+
+
+def check_checkdate_overwrite(
+    order: dict[str, Any],
+    table: str,
+    tag: str,
+    form: dict[str, Any],
+    profile: dict[str, Any],
+    issues: list[Issue],
+) -> None:
+    """Detect checkdate that a later save overwrote with the save date.
+
+    组分站表单的 checkdate 由保存动作写入（源库实证：checkdate 带时刻的行与
+    CreateTime 精确到毫秒相等）。作业日期（calibrationdate/starttime/endtime）
+    是表单里手工填的事实，后续编辑再保存时 checkdate 会被冲成当天日期，于是
+    报表呈现"检查日期晚于作业日期"。2026-12-07 业务确认新峰 CH2611271795750220444
+    即此形态：作业 11-27 完成，checkdate 被存成 11-29。
+
+    判据要求三个条件同时成立，避免把"作业确实晚于校准日期"和"按日期粒度
+    记录的常规填报"判成覆盖：
+    1. checkdate 为日期粒度（00:00:00）——带时刻的值本身就是保存时间戳；
+    2. checkdate 等于 UpdateTime 的日期且 UpdateTime 晚于 CreateTime 的日期
+       ——证明确有一次跨日的重新保存；
+    3. 作业日期列全部早于 checkdate（哨兵 1900-01-01 视为缺失）。
+
+    连带影响：check_cycle_timeliness 用 checkdate 算填写滞后，被覆盖后滞后
+    恒为 0，晚填会被洗白。evidence 里给出按作业日期重算的真实滞后。
+    """
+
+    check_date = parse_form_date(_form_value(form, "checkdate"))
+    create_time = parse_form_date(_form_value(form, "createtime"))
+    update_time = parse_form_date(_form_value(form, "updatetime"))
+    if check_date is None or create_time is None or update_time is None:
+        return
+    if check_date.time() != datetime.min.time():
+        return
+    if _as_date(update_time) <= _as_date(create_time):
+        return
+    if _as_date(check_date) != _as_date(update_time):
+        return
+
+    form_dates = {
+        column: parse_form_date(_form_value(form, column))
+        for column in JOB_DATE_COLUMNS
+    }
+    job_dates = {
+        column: value
+        for column, value in form_dates.items()
+        if value is not None and value.year >= 2000
+    }
+    if not job_dates:
+        return
+    if not all(_as_date(check_date) > _as_date(value) for value in job_dates.values()):
+        return
+
+    earliest_job = min(_as_date(value) for value in job_dates.values())
+    actual_lag_days = (_as_date(update_time) - earliest_job).days
+    evidence = {
+        "working_order_code": order.get("WORKINGORDERCODE"),
+        "ruleitemtag": tag,
+        "checkdate": str(check_date),
+        "create_time": str(create_time),
+        "update_time": str(update_time),
+        "job_dates": {column: str(value) for column, value in job_dates.items()},
+        "actual_lag_days": actual_lag_days,
+        "timeliness_understated": True,
+    }
+    date_text = "、".join(f"{column}={_as_date(value)}" for column, value in job_dates.items())
+    add_issue(
+        issues,
+        CHECKDATE_OVERWRITE_RULE_ID,
+        "时间合理性",
+        "中",
+        f"sup_rf_common.{tag}.checkdate",
+        (
+            f"{profile.get('display_name') or tag}：检查日期 {_as_date(check_date)} 等于最后保存日期"
+            f"（{update_time}），但作业日期为 {date_text}，检查日期疑似被保存动作覆盖；"
+            f"按作业日期实际滞后 {actual_lag_days} 天，请核对并更正检查日期"
+        ),
         json.dumps(evidence, ensure_ascii=False, default=str),
     )
 
@@ -941,6 +1040,39 @@ def column_remark_text(form: dict[str, Any], remark_column: Any) -> str:
     return " ".join(dict.fromkeys(parts))
 
 
+def _range_remark_evidence(form: dict[str, Any], profile: dict[str, Any]) -> dict[str, Any]:
+    """Return ``remark_candidates`` only when the form actually carries remark columns."""
+
+    candidates = _range_remark_candidates(form, profile)
+    return {"remark_candidates": candidates} if candidates else {}
+
+
+def _range_remark_candidates(form: dict[str, Any], profile: dict[str, Any]) -> dict[str, Any]:
+    """Collect the remark columns that exist on the form, keeping empty values.
+
+    Empty values are kept on purpose: an existing-but-empty remark column means the
+    operator left it blank ("未填写"), which is different from the column not being
+    collected at all ("备注信息未取得").
+    """
+
+    fields: list[str] = []
+    for spec in profile.get("range_columns") or []:
+        remark_column = spec.get("remark_column")
+        columns = remark_column if isinstance(remark_column, (list, tuple)) else [remark_column]
+        fields.extend(str(column) for column in columns if column)
+    fields.extend(_FORM_REMARK_FIELDS)
+    # 候选集必须与 column_remark_text 的豁免口径一致（spec.remark_column + 通用备注列），
+    # 否则会出现"规则判无备注、报告显示已填写"的矛盾。分表里未与该题号绑定的
+    # remarkN 不在此列。
+    candidates: dict[str, Any] = {}
+    for field in dict.fromkeys(fields):
+        for key in (field, field.lower(), field.upper()):
+            if key in form:
+                candidates[key] = form.get(key)
+                break
+    return candidates
+
+
 def _form_device_brand(form: dict[str, Any]) -> str:
     """Return the device brand of a sup form row (form value first, uppercase key second)."""
 
@@ -1031,3 +1163,20 @@ def parse_form_date(value: Any) -> datetime | None:
 
 def _as_date(value: datetime | date) -> date:
     return value.date() if isinstance(value, datetime) else value
+
+
+def _form_value(form: dict[str, Any], column: str) -> Any:
+    """Read a form column case-insensitively.
+
+    Component-station rows keep the source casing, which is neither all-upper nor
+    all-lower for some columns (``CalibrationDATE``, ``StartTime``). A three-case
+    lookup misses those, so compare on casefold.
+    """
+
+    if column in form and form[column] not in (None, ""):
+        return form[column]
+    target = column.casefold()
+    for key, value in form.items():
+        if str(key).casefold() == target and value not in (None, ""):
+            return value
+    return None

@@ -57,8 +57,8 @@ rules:
     name: RF 表单检查时间不在开始结束时间内
     category: 时间合理性
     default_severity: 高
-    scope: RF_*
-    rationale: 检查时间应落在表单记录的开始时间与结束时间之间。
+    scope: RF_*（组分站 SUP_ 前缀表不适用）
+    rationale: 检查时间应落在表单记录的开始时间与结束时间之间；起止时间只填日期时按日期比较。组分站表单的 starttime/endtime 是日期占位（时刻恒 00:00:00、多数行 start==end）且 checkdate 是保存自动戳，该判据不成立，整表跳过；组分站时间口径见 SUP_DATE_REASONABLENESS、SUP_CYCLE_TIMELINESS、SUP_CHECKDATE_OVERWRITTEN_BY_SAVE。
   - rule_id: RF_WEEKLY_STATION_DURATION_TOO_SHORT
     name: 每周巡检进出站房时间未超过10分钟
     category: 时间合理性
@@ -370,7 +370,7 @@ rules:
     category: 表单数值逻辑
     default_severity: 高
     scope: RF_Q_GaseousFlowCheck
-    rationale: 季度气体流量检查的目标点字段应与字段名指定的流量点一致，35/60/85 点对应约 3500/6000/8500，20/50/80 点对应约 20/50/80；偏离过大说明未按指定零气或标气流量点检查。
+    rationale: 季度气体流量检查的目标点值是"满量程百分比"，期望值=百分比×作业满量程：35/60/85 点按 0-10000 ccm 计约 3500/6000/8500；20/50/80 点按该站低量程流量计满量程计（0-100 为 20/50/80，0-50 为 10/25/40）。满量程由本表已填点位自洽推断（容差 2%），单点或互不自洽时按 0-100 基线判定；偏离过大说明未按指定零气或标气流量点检查。
   - rule_id: RF_Q_GASEOUS_FLOW_ENV_HUMIDITY_OUT_OF_RANGE
     name: 季度气体流量检查室内湿度超范围
     category: 表单结果合理性

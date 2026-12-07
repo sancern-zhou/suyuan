@@ -387,3 +387,214 @@ def test_data_logger_clock_photo_accepts_time_consistency_filename(monkeypatch):
 
     assert result["judgment"] == "cleared"
     assert result["can_promote_to_final_issue"] is False
+
+
+def test_station_maintenance_pdf_text_covers_clock_and_filter_exemption(monkeypatch):
+    # 2026-11-28 流动监测车1：唯一附件是《粤ABK983 11月任务.pdf》，文件名
+    # 看不出内容，但 PDF 文本层明确有"仪器时钟及数采仪时钟检查"和
+    # "滤网保存干净完好无需每个月清理"。应据此清除误报。
+    captured_payload = {}
+
+    def fake_llm(_prompt, payload, **_kwargs):
+        captured_payload.update(__import__("json").loads(payload))
+        return {
+            "results": [
+                {
+                    "working_order_code": "WO-PDF",
+                    "is_exempt": False,
+                    "covered_types": {},
+                    "missing_types": [
+                        "particle_clock_photo",
+                        "data_logger_clock_photo",
+                        "filter_cleaning_photo",
+                    ],
+                    "uncertain_types": [],
+                    "evidence": [],
+                    "confidence": 0.9,
+                }
+            ]
+        }
+
+    monkeypatch.setattr(reviewer, "_call_semantic_llm_json", fake_llm)
+    monkeypatch.setattr(
+        reviewer,
+        "extract_pdf_text_excerpts",
+        lambda *args, **kwargs: [
+            {
+                "filename": "粤ABK983 11月任务.pdf",
+                "filepath": "/WebFiles/2026/11/28/Check/RF_M_StationDeviceMaintain/x.pdf",
+                "status": "success",
+                "page_count": 13,
+                "text": (
+                    "监测车1（粤ABK983）本月无出车任务，由于设备常年停机不运行空调及"
+                    "仪器滤网保存干净完好无需每个月清理。\n"
+                    "仪器时钟及数采仪时钟检查：\n"
+                    "清洁切割器："
+                ),
+            }
+        ],
+    )
+
+    audit = _audit_with_attachment_candidate(
+        "WO-PDF",
+        [
+            {
+                "name": "粤ABK983 11月任务.pdf",
+                "filepath": "/WebFiles/2026/11/28/Check/RF_M_StationDeviceMaintain/x.pdf",
+            }
+        ],
+    )
+    result = reviewer._review_filename_attachment_tasks_batch(
+        [_photo_task(audit, "WO-PDF")], {}, {}, {}, {}
+    )["WO-PDF"]
+
+    assert result["judgment"] == "cleared"
+    assert result["can_promote_to_final_issue"] is False
+    item = captured_payload["items"][0]
+    assert item["attachment_texts"][0]["filename"] == "粤ABK983 11月任务.pdf"
+    assert "仪器时钟及数采仪时钟检查" in item["attachment_texts"][0]["text"]
+
+    final_list = build_final_issue_list(
+        audit, {"results": [result]}
+    )
+    assert not [
+        entry
+        for entry in final_list["items"]
+        if entry["rule_id"] == "ATTACHMENT_STATION_MAINTAIN_PHOTO_SEMANTIC_MISSING"
+    ]
+
+
+def test_station_maintenance_pdf_text_without_clock_title_keeps_clock_missing(monkeypatch):
+    # 文本层只有"清洁切割器"，不能据此推断时钟照片已覆盖；时钟缺失仍应上报。
+    monkeypatch.setattr(
+        reviewer,
+        "_call_semantic_llm_json",
+        lambda *args, **kwargs: {
+            "results": [
+                {
+                    "working_order_code": "WO-PDF-NO-CLOCK",
+                    "is_exempt": False,
+                    "covered_types": {"filter_cleaning_photo": ["过滤网清洗.jpg"]},
+                    "missing_types": ["particle_clock_photo", "data_logger_clock_photo"],
+                    "uncertain_types": [],
+                    "confidence": 0.9,
+                }
+            ]
+        },
+    )
+    monkeypatch.setattr(
+        reviewer,
+        "extract_pdf_text_excerpts",
+        lambda *args, **kwargs: [
+            {
+                "filename": "监测车月任务.pdf",
+                "status": "success",
+                "text": "清洁切割器：",
+            }
+        ],
+    )
+
+    audit = _audit_with_attachment_candidate(
+        "WO-PDF-NO-CLOCK",
+        [{"name": "监测车月任务.pdf", "filepath": "/WebFiles/x.pdf"}],
+    )
+    result = reviewer._review_filename_attachment_tasks_batch(
+        [_photo_task(audit, "WO-PDF-NO-CLOCK")], {}, {}, {}, {}
+    )["WO-PDF-NO-CLOCK"]
+
+    assert result["judgment"] == "confirmed_issue"
+    assert "particle_clock_photo" in result["conclusion"]
+    assert "data_logger_clock_photo" in result["conclusion"]
+
+
+def test_station_maintenance_pdf_text_filter_exemption_keeps_clock_missing(monkeypatch):
+    # 文本层只说明滤网无需每月清洗，没有时钟检查标题：只豁免滤网类型，
+    # 时钟缺失仍应上报，不能把整单标成已豁免。
+    monkeypatch.setattr(
+        reviewer,
+        "_call_semantic_llm_json",
+        lambda *args, **kwargs: {
+            "results": [
+                {
+                    "working_order_code": "WO-PDF-FILTER-ONLY",
+                    "is_exempt": False,
+                    "covered_types": {},
+                    "missing_types": [
+                        "particle_clock_photo",
+                        "data_logger_clock_photo",
+                        "filter_cleaning_photo",
+                    ],
+                    "uncertain_types": [],
+                    "confidence": 0.9,
+                }
+            ]
+        },
+    )
+    monkeypatch.setattr(
+        reviewer,
+        "extract_pdf_text_excerpts",
+        lambda *args, **kwargs: [
+            {
+                "filename": "监测车月任务.pdf",
+                "status": "success",
+                "text": "由于设备常年停机，仪器滤网保存干净完好无需每个月清理。",
+            }
+        ],
+    )
+
+    audit = _audit_with_attachment_candidate(
+        "WO-PDF-FILTER-ONLY",
+        [{"name": "监测车月任务.pdf", "filepath": "/WebFiles/x.pdf"}],
+    )
+    result = reviewer._review_filename_attachment_tasks_batch(
+        [_photo_task(audit, "WO-PDF-FILTER-ONLY")], {}, {}, {}, {}
+    )["WO-PDF-FILTER-ONLY"]
+
+    assert result["judgment"] == "confirmed_issue"
+    assert "particle_clock_photo" in result["conclusion"]
+    assert "data_logger_clock_photo" in result["conclusion"]
+    assert "filter_cleaning_photo" not in result["conclusion"]
+
+
+def test_data_logger_clock_photo_accepts_data_acquisition_pc_filename(monkeypatch):
+    # 2026-12-07 吴川振文/吴川梅岭：站房数采运行在数据采集工控机上，现场照片
+    # 常直接命名为"工控机.jpg"，照片内容即数采系统屏幕（含系统日期时间）。
+    # 文件名语义复核不能把该照片判成数采时钟缺失。
+    monkeypatch.setattr(
+        reviewer,
+        "_call_semantic_llm_json",
+        lambda *args, **kwargs: {
+            "results": [
+                {
+                    "working_order_code": "WO-PC",
+                    "is_exempt": False,
+                    "covered_types": {
+                        "particle_clock_photo": ["PM10检查.jpg"],
+                        "filter_cleaning_photo": ["空调滤网.jpg", "防尘网.jpg"],
+                    },
+                    "missing_types": ["data_logger_clock_photo"],
+                    "uncertain_types": [],
+                    "confidence": 0.75,
+                }
+            ]
+        },
+    )
+
+    audit = _audit_with_attachment_candidate("WO-PC")
+    evidence = __import__("json").loads(audit["records"][0]["scoring_issues"][0]["evidence"])
+    evidence["sample_attachments"] = [
+        {"name": "工控机.jpg"},
+        {"name": "PM10检查.jpg"},
+        {"name": "空调滤网.jpg"},
+        {"name": "防尘网.jpg"},
+    ]
+    audit["records"][0]["scoring_issues"][0]["evidence"] = __import__("json").dumps(
+        evidence, ensure_ascii=False
+    )
+    result = reviewer._review_filename_attachment_tasks_batch(
+        [_photo_task(audit, "WO-PC")], {}, {}, {}, {}
+    )["WO-PC"]
+
+    assert "工控机" in reviewer.STATION_MAINTAIN_TYPE_DEFINITIONS["data_logger_clock_photo"]
+    assert result["judgment"] == "cleared"
+    assert result["can_promote_to_final_issue"] is False

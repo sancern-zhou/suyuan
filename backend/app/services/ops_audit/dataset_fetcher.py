@@ -117,6 +117,10 @@ def fetch_dataset_hybrid(filter_config: WorkOrderDatasetFilter) -> dict[str, Any
             )
         # 与显式站点过滤取并集（两者语义都是范围缩小）
         filter_config.station_ids = sorted(set(resolved) | set(station_ids))
+        # 单位已解析为站点集合：清空单位过滤再下传。fetch_dataset 的守卫只拦
+        # "未解析"的单位名，不清空会把已解析的批次一并拦下；单位名与解析
+        # 缺口仍经下方 query_info / coverage 回传。
+        filter_config.operation_units = None
 
     dataset = fetch_dataset(filter_config, sup_mode=sup_mode, dims_source="local")
     dataset["query_info"]["data_source_mode"] = "hybrid"
@@ -328,6 +332,7 @@ def _apply_window_defaults(request: DatasetFetchRequest) -> DatasetFetchRequest:
         finish_end_offset_days=(
             int(finish_end_offset) if finish_end_offset is not None else None
         ),
+        merge_month_end=bool(window_config.get("merge_month_end", True)),
     )
     request.create_time_start = window.create_time_start
     request.create_time_end = window.create_time_end
