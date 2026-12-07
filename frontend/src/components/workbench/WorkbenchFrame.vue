@@ -1,0 +1,559 @@
+<template>
+  <section :class="['workbench', { 'is-dragging': dragging }]" aria-label="工作台">
+    <header class="wb-header">
+      <div class="wb-heading">
+        <h1 class="wb-title">{{ definition.title }}</h1>
+        <span class="wb-count" :class="{ 'is-urgent': wb.counts.review > 0 }">待我处理 {{ wb.counts.review }}</span>
+        <span v-if="wb.total > 0" class="wb-total">共 {{ wb.total }} 条</span>
+      </div>
+      <nav v-if="others.length" class="wb-switch" aria-label="切换工作台">
+        <button
+          v-for="other in others"
+          :key="other.id"
+          type="button"
+          class="wb-switch-btn"
+          @click="$emit('switch', other.id)"
+        >{{ other.title }}</button>
+      </nav>
+      <button type="button" class="wb-tool" :disabled="wb.loading" @click="wb.load()">{{ wb.loading ? '加载中…' : '刷新' }}</button>
+    </header>
+
+    <p v-if="wb.error" class="wb-error" role="alert">
+      <span>{{ wb.error }}</span>
+      <button type="button" @click="wb.load()">重试</button>
+    </p>
+
+    <div ref="bodyRef" class="wb-body">
+      <aside
+        :class="['wb-queue', { 'is-collapsed': wb.layout.queueCollapsed }]"
+        :style="queueStyle"
+        aria-label="工作项队列"
+      >
+        <div class="wb-queue-head">
+          <button
+            type="button"
+            class="wb-fold"
+            :aria-expanded="!wb.layout.queueCollapsed"
+            :title="wb.layout.queueCollapsed ? '展开队列' : '收起队列'"
+            @click="wb.toggleQueue()"
+          >{{ wb.layout.queueCollapsed ? '»' : '«' }}</button>
+          <span v-if="!wb.layout.queueCollapsed" class="wb-queue-title">队列</span>
+        </div>
+        <component
+          :is="definition.queue.component"
+          v-if="!wb.layout.queueCollapsed && definition.queue.component"
+        />
+        <WorkbenchQueue
+          v-else-if="!wb.layout.queueCollapsed"
+          :filters="definition.queue.filters || []"
+          :columns="definition.queue.columns || []"
+        />
+      </aside>
+      <WidthResizer v-if="!wb.layout.queueCollapsed" @start-drag="startDrag('queue')" @reset="wb.resetLayout()" />
+
+      <main class="wb-main">
+        <template v-if="wb.currentItem">
+          <header class="wb-item-head">
+            <div class="wb-item-heading">
+              <span class="wb-stage" :data-stage="wb.currentItem.stage">{{ WORKBENCH_STAGE_LABELS[wb.currentItem.stage] }}</span>
+              <h2 class="wb-item-title" :title="itemTitle">{{ itemTitle }}</h2>
+              <span v-if="wb.currentItem.site" class="wb-item-meta">{{ wb.currentItem.site }}</span>
+              <span v-if="wb.currentItem.source" class="wb-item-meta">{{ WORKBENCH_SOURCE_LABELS[wb.currentItem.source] }}</span>
+            </div>
+            <!-- 附属材料收起时在这里打开页签；打开后由附属材料栏自己的页签条切换与关闭 -->
+            <div v-if="wb.tabs.length && !wb.activeTab" class="wb-tab-triggers" aria-label="附属材料">
+              <button
+                v-for="tab in wb.tabs"
+                :key="tab.id"
+                type="button"
+                class="wb-tab-trigger"
+                @click="wb.openTab(tab.id)"
+              >{{ tab.label }}</button>
+            </div>
+            <div class="wb-nav">
+              <button type="button" :disabled="!wb.hasPrev || wb.loading" @click="wb.prev()">上一条</button>
+              <span class="wb-position">{{ wb.position }} / {{ wb.visibleItems.length }}</span>
+              <button type="button" :disabled="!wb.hasNext || wb.loading" @click="wb.next()">下一条</button>
+            </div>
+          </header>
+
+          <div class="wb-work">
+            <component
+              :is="definition.work.component"
+              :key="wb.currentItem.subjectId"
+              :item="wb.currentItem"
+            />
+          </div>
+
+          <footer v-if="decision" class="wb-decision" aria-label="处置">
+            <component
+              :is="decision.component"
+              :item="wb.currentItem"
+              @decided="handleDecided"
+            />
+          </footer>
+        </template>
+
+        <div v-else class="wb-empty" aria-live="polite">
+          <p v-if="wb.loading">正在加载队列…</p>
+          <p v-else-if="wb.error">队列暂时不可用，请重试。</p>
+          <p v-else>队列里没有待处理的项。</p>
+        </div>
+      </main>
+
+      <template v-if="wb.activeTab">
+        <WidthResizer @start-drag="startDrag('side')" @reset="wb.resetLayout()" />
+        <aside class="wb-side" :style="sideStyle" aria-label="工作项附属材料">
+          <div class="wb-side-head" role="tablist" aria-label="附属材料">
+            <button
+              v-for="tab in wb.tabs"
+              :key="tab.id"
+              type="button"
+              role="tab"
+              class="wb-side-tab"
+              :class="{ 'is-active': tab.id === wb.activeTabId }"
+              :aria-selected="tab.id === wb.activeTabId"
+              @click="wb.openTab(tab.id)"
+            >{{ tab.label }}</button>
+            <button type="button" class="wb-side-close" aria-label="关闭附属材料" @click="wb.closeTab()">×</button>
+          </div>
+          <div class="wb-side-body">
+            <component
+              :is="wb.activeTab.component"
+              :key="`${wb.activeTab.id}:${wb.currentItem.subjectId}`"
+              :item="wb.currentItem"
+              v-bind="tabPayloadProps"
+            />
+          </div>
+        </aside>
+      </template>
+    </div>
+
+    <!-- 场景声明了对话能力时，工作台有自己的对话浮球与浮窗；它跨工作项延续，所以挂在四区之外 -->
+    <WorkbenchConversationHost v-if="definition.conversation" :definition="definition" />
+  </section>
+</template>
+
+<script setup>
+import { computed, onMounted, provide, ref } from 'vue'
+import WidthResizer from '@/components/reactAnalysis/WidthResizer.vue'
+import { WORKBENCH_CONTEXT, useWorkbench } from './useWorkbench.js'
+import { WORKBENCH_SOURCE_LABELS, WORKBENCH_STAGE_LABELS } from './workbenchCore.js'
+import { listWorkbenches } from './workbenchRegistry.js'
+import WorkbenchConversationHost from './WorkbenchConversationHost.vue'
+import WorkbenchQueue from './WorkbenchQueue.vue'
+
+const props = defineProps({
+  // 场景包注册的定义。切换工作台时宿主以 definition.id 作 key，让本组件整体重建。
+  definition: { type: Object, required: true }
+})
+
+const emit = defineEmits(['switch'])
+
+const wb = useWorkbench(props.definition)
+provide(WORKBENCH_CONTEXT, wb)
+
+const bodyRef = ref(null)
+const dragging = ref(false)
+
+const others = listWorkbenches().filter(definition => definition.id !== props.definition.id)
+const decision = computed(() => {
+  const config = props.definition.work.decision
+  if (!config) return null
+  return !config.when || config.when(wb.currentItem) ? config : null
+})
+const itemTitle = computed(() => wb.currentItem.title || wb.currentItem.subjectId)
+// 页签组件按需声明 payload（openTab 时随带的上下文）。没有上下文时不传这个 prop，
+// 免得它作为属性落到页签组件的根元素上。
+const tabPayloadProps = computed(() => (wb.tabPayload === null ? {} : { payload: wb.tabPayload }))
+const queueStyle = computed(() => (wb.layout.queueCollapsed ? null : { flexBasis: `${wb.layout.queueWidth}px` }))
+const sideStyle = computed(() => ({ flexBasis: `${wb.layout.sideWidth}px` }))
+
+onMounted(() => {
+  wb.load()
+})
+
+async function handleDecided(result) {
+  try {
+    await wb.onDecided(result)
+  } catch (cause) {
+    wb.reportError(cause?.message || String(cause))
+  }
+  // 处置后把焦点交还队列，方向键可以直接移到下一条。
+  bodyRef.value?.querySelector('[data-workbench-queue]')?.focus()
+}
+
+// 与布局壳里共享报告面板同款的拖拽调宽。
+function startDrag(region) {
+  return event => {
+    event.preventDefault()
+    const rect = bodyRef.value?.getBoundingClientRect()
+    if (!rect) return
+    dragging.value = true
+    const onMove = moveEvent => {
+      const width = region === 'queue' ? moveEvent.clientX - rect.left : rect.right - moveEvent.clientX
+      wb.setLayout(region === 'queue' ? { queueWidth: width } : { sideWidth: width })
+    }
+    const onUp = () => {
+      dragging.value = false
+      window.removeEventListener('mousemove', onMove)
+      window.removeEventListener('mouseup', onUp)
+    }
+    window.addEventListener('mousemove', onMove)
+    window.addEventListener('mouseup', onUp)
+  }
+}
+</script>
+
+<style scoped>
+.workbench {
+  display: flex;
+  flex: 1 1 0%;
+  flex-direction: column;
+  min-width: 0;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg-layout);
+  color: var(--text-1);
+}
+
+.workbench.is-dragging {
+  user-select: none;
+  cursor: col-resize;
+}
+
+.wb-header {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 16px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--border-2);
+  background: var(--bg-container);
+}
+
+.wb-heading {
+  display: flex;
+  flex: 1 1 0%;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.wb-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.wb-count,
+.wb-total {
+  font-size: 12px;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+
+.wb-count.is-urgent {
+  padding: 1px 8px;
+  border-radius: var(--radius-pill);
+  background: rgba(250, 173, 20, 0.16);
+  color: #ad6800;
+}
+
+.wb-switch {
+  display: flex;
+  gap: 4px;
+}
+
+.wb-switch-btn,
+.wb-tool {
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--border-3);
+  border-radius: var(--radius-sm);
+  background: var(--bg-container);
+  color: var(--text-2);
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.wb-switch-btn:hover:not(:disabled),
+.wb-tool:hover:not(:disabled) {
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+}
+
+.wb-tool:disabled {
+  color: var(--text-3);
+  cursor: not-allowed;
+}
+
+.wb-error {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0;
+  padding: 6px 16px;
+  background: rgba(245, 34, 45, 0.08);
+  color: #cf1322;
+  font-size: 13px;
+}
+
+.wb-error button {
+  flex: none;
+  height: 24px;
+  padding: 0 10px;
+  border: 1px solid currentColor;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.wb-body {
+  display: flex;
+  flex: 1 1 0%;
+  min-height: 0;
+}
+
+.wb-queue {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--bg-container);
+}
+
+.wb-queue.is-collapsed {
+  flex-basis: 36px;
+  align-items: center;
+}
+
+.wb-queue-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--border-1);
+}
+
+.wb-queue-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.wb-fold {
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-2);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.wb-fold:hover {
+  background: var(--bg-hover);
+  color: var(--color-primary);
+}
+
+.wb-main {
+  display: flex;
+  flex: 1 1 0%;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--bg-container);
+}
+
+.wb-item-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 16px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--border-2);
+}
+
+.wb-item-heading {
+  display: flex;
+  flex: 1 1 0%;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.wb-stage {
+  flex: none;
+  padding: 1px 8px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-hover);
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-2);
+}
+
+.wb-stage[data-stage="review"] {
+  background: rgba(250, 173, 20, 0.16);
+  color: #ad6800;
+}
+
+.wb-stage[data-stage="blocked"] {
+  background: rgba(245, 34, 45, 0.12);
+  color: #cf1322;
+}
+
+.wb-stage[data-stage="working"] {
+  background: var(--color-primary-bg);
+  color: var(--color-primary-active);
+}
+
+.wb-item-title {
+  margin: 0;
+  overflow: hidden;
+  font-size: 14px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wb-item-meta {
+  flex: none;
+  font-size: 12px;
+  color: var(--text-3);
+}
+
+.wb-tab-triggers,
+.wb-nav {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+}
+
+.wb-tab-trigger,
+.wb-nav button {
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--border-3);
+  border-radius: var(--radius-sm);
+  background: var(--bg-container);
+  color: var(--text-2);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.wb-tab-trigger:hover:not(:disabled),
+.wb-nav button:hover:not(:disabled) {
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+}
+
+.wb-nav button:disabled {
+  color: var(--text-3);
+  cursor: not-allowed;
+}
+
+.wb-position {
+  min-width: 48px;
+  font-size: 12px;
+  color: var(--text-3);
+  text-align: center;
+}
+
+.wb-work {
+  flex: 1 1 0%;
+  min-height: 0;
+  overflow: auto;
+}
+
+.wb-decision {
+  flex: none;
+  max-height: 46%;
+  overflow: auto;
+  border-top: 1px solid var(--border-2);
+  background: var(--bg-muted);
+}
+
+.wb-empty {
+  display: grid;
+  flex: 1 1 0%;
+  place-content: center;
+  color: var(--text-3);
+  font-size: 13px;
+}
+
+.wb-empty p {
+  margin: 0;
+}
+
+.wb-side {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--bg-container);
+}
+
+.wb-side-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  height: 36px;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--border-1);
+}
+
+.wb-side-tab {
+  height: 26px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.wb-side-tab.is-active {
+  background: var(--color-primary-bg);
+  color: var(--color-primary);
+}
+
+.wb-side-close {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  margin-left: auto;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-2);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.wb-side-close:hover {
+  background: var(--bg-hover);
+}
+
+.wb-side-body {
+  flex: 1 1 0%;
+  min-height: 0;
+  overflow: auto;
+}
+</style>

@@ -40,13 +40,15 @@
       </div>
 
       <div class="actions-right-group">
+        <!-- 常驻开关：无内容时禁用而非隐藏，保持顶栏布局稳定、入口可预期 -->
         <button
-          v-if="hasVizContent"
           type="button"
           class="panel-toggle-btn"
+          :disabled="!hasVizContent"
           @click="handleToggleVizPanel"
-          :title="rightPanelExpanded ? '隐藏右侧面板' : '显示右侧面板'"
-          :aria-label="rightPanelExpanded ? '隐藏右侧面板' : '显示右侧面板'"
+          :title="!hasVizContent ? '当前会话暂无可展示的内容（图表/文档/调用轨迹等）' : rightPanelExpanded ? '隐藏右侧面板' : '显示右侧面板'"
+          :aria-label="!hasVizContent ? '当前会话暂无可展示的内容' : rightPanelExpanded ? '隐藏右侧面板' : '显示右侧面板'"
+          :aria-disabled="!hasVizContent"
         >
           <svg class="panel-toggle-icon" viewBox="0 0 24 24" aria-hidden="true">
             <rect width="18" height="18" x="3" y="3" rx="2" />
@@ -170,6 +172,7 @@
     <ReActMessageList
       v-show="!showManagementPanel"
       :messages="messages"
+      :todos="todos"
       :is-analyzing="isAnalyzing"
       :show-reflexion="showReflexion"
       :reflexion-count="reflexionCount"
@@ -255,6 +258,10 @@ const handleShareSession = async () => {
 
 const props = defineProps({
   messages: {
+    type: Array,
+    default: () => []
+  },
+  todos: {
     type: Array,
     default: () => []
   },
@@ -785,6 +792,16 @@ defineExpose({
 .panel-toggle-btn:hover {
   background: var(--bg-muted);
   color: var(--text-1);
+}
+
+.panel-toggle-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.panel-toggle-btn:disabled:hover {
+  background: transparent;
+  color: #64748b;
 }
 
 .assistant-panel-trigger {

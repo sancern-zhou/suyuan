@@ -361,6 +361,7 @@ const createEmptyModeState = () => ({
   // 对话
   messages: [],
   currentMessage: '',
+  todos: [],
 
   // 分析状态（maxIterations: null = 无步数上限，靠后端上下文压缩续跑）
   isComplete: false,
@@ -908,6 +909,10 @@ export const useReactStore = defineStore('react', {
       }
     },
 
+    setTodos(todos, targetState = this.currentState) {
+      targetState.todos = Array.isArray(todos) ? todos : []
+    },
+
     /**
      * 设置当前模式的消息列表（用于会话恢复）
      */
@@ -1024,6 +1029,7 @@ export const useReactStore = defineStore('react', {
         this.setMessages(sessionData.conversation_history)
       }
 
+      this.setTodos(sessionData.todos)
       restoreMapScene(this.currentState, sessionData)
 
       if (sessionData.last_result) {
@@ -1434,7 +1440,7 @@ export const useReactStore = defineStore('react', {
     },
 
     // 处理ReAct事件（根据sessionId路由到正确的模式）
-    handleEvent(event) {
+    handleEvent(event, streamState = null) {
       console.log('[handleEvent] ========================================')
       console.log('[handleEvent] Received event:', event.type)
       console.log('[handleEvent] event.data:', event.data)
@@ -1480,6 +1486,16 @@ export const useReactStore = defineStore('react', {
           isAnalyzing: this.modeStates[eventMode]?.isAnalyzing,
           messageCount: this.modeStates[eventMode]?.messages?.length
         })
+      }
+
+      // A plan frame must belong to an existing session and its live run.
+      if (type === 'todo_update') {
+        const state = this.sessionStates[sessionId]
+        if (data?.session_id && data.run_id && Array.isArray(data.todos) && state?.isAnalyzing &&
+            (!streamState || streamState === state) && shouldApplyRunEvent(state, event)) {
+          this.setTodos(data.todos, state)
+        }
+        return
       }
 
       const targetState = sessionId
@@ -2790,6 +2806,7 @@ export const useReactStore = defineStore('react', {
         activeContexts = null,
         messageAttachments = [],
         pageContext = null,
+        workItem = null,
         preserveCurrentMode = false,
         queuedAlreadyShown = false,
         dequeuedInput = false,
@@ -2935,6 +2952,16 @@ export const useReactStore = defineStore('react', {
         sessionState.sessionRound = 1
         sessionState.finalAnswers = []
       } else {
+        // Cached mode state may predate registration by session ID. Use the same state
+        // for the request and all incoming events, including the plan snapshot.
+        const sessionId = sessionState.sessionId
+        if (this.sessionStates[sessionId] !== sessionState) {
+          if (!this.sessionStates[sessionId]) {
+            Object.assign(this._ensureSessionState(sessionId, actualMode), sessionState)
+          }
+          this.activeSessionByMode[sessionStateMode] = sessionId
+          sessionState = this.sessionStates[sessionId]
+        }
         if (preserveCurrentMode) {
           sessionState.sessionRound = Math.max(sessionState.sessionRound + 1, 1)
           sessionState.isAnalyzing = false
@@ -3030,6 +3057,7 @@ export const useReactStore = defineStore('react', {
           contextRefs,
           activeContexts,
           pageContext: actualMode === 'assistant' ? pageContext : null,
+          workItem,
           ...(boardContext !== null ? { boardContext } : {}),
           ...(mapContext !== null ? { mapContext } : {}),
           onAccepted,
@@ -3037,8 +3065,8 @@ export const useReactStore = defineStore('react', {
           onEvent: (event) => {
             if (accountEpoch !== accountGeneration()) return
             if (!event.data) event.data = {}
-            if (!event.data.session_id) event.data.session_id = sessionState.sessionId
-            this.handleEvent(event)
+            if (!event.data.session_id && event.type !== 'todo_update') event.data.session_id = sessionState.sessionId
+            this.handleEvent(event, sessionState)
           }
         })
 
@@ -3086,11 +3114,13 @@ export const useReactStore = defineStore('react', {
       try {
         await agentAPI.followRunStream(sessionId, {
           requestKey: sessionId,
+          streamId: options.streamId,
           onEvent: (event) => {
-            if (accountEpoch !== accountGeneration() || !observeRunStreamEvent(tracker, event)) return
+            if (accountEpoch !== accountGeneration() || this.sessionStates[sessionId] !== sessionState ||
+                !observeRunStreamEvent(tracker, event)) return
             if (!event.data) event.data = {}
-            if (!event.data.session_id) event.data.session_id = sessionId
-            this.handleEvent(event)
+            if (!event.data.session_id && event.type !== 'todo_update') event.data.session_id = sessionId
+            this.handleEvent(event, sessionState)
           }
         })
       } catch (error) {

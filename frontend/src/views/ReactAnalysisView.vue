@@ -10,6 +10,7 @@
     <MainLayout
       ref="mainLayoutRef"
       :workspace="workspace"
+      :workbench-id="workbenchId"
       :running-agent-modes="runningAgentModes"
       :selecting-agent-mode="selectingAgentMode"
       :agent-platform-error="agentPlatformError"
@@ -31,6 +32,7 @@
       :total-message-count="store.currentState.pagination.totalMessageCount"
       :loading-more="store.currentState.pagination.loadingMore"
       :session-id="currentModeSessionId"
+      :todos="store.currentState.todos"
       :expert-results="currentModeExpertResults"
       :human-feedback="store.pendingHumanFeedback"
       :human-feedback-submitting="store.isHumanFeedbackSubmitting"
@@ -81,6 +83,7 @@
       @assistant-select="handleAssistantSelect"
       @sidebar-action="handleSidebarAction"
       @select-agent="handleAgentSelect"
+      @switch-workbench="workbenchId = $event"
       @load-session="handleLoadSessionAndClosePanel"
       @start-drag="startDragging"
       @stop-drag="stopDragging"
@@ -330,6 +333,8 @@ const workspace = ref(
 )
 const selectingAgentMode = ref('')
 const agentPlatformError = ref('')
+// 当前打开的工作台；workspace 为 workbench 时按它从注册表取场景定义。
+const workbenchId = ref('')
 
 // 左侧栏高亮项：整页工作区优先；聊天区里的助手对话对应「新建任务」入口。
 const sidebarActiveModule = computed(() => {
@@ -337,6 +342,7 @@ const sidebarActiveModule = computed(() => {
   if (workspace.value === 'forecast') return 'air-quality-forecast'
   if (workspace.value === 'bigscreen') return 'big-screen'
   if (workspace.value === 'task-center') return 'task-scheduler-center'
+  if (workspace.value === 'workbench') return `workbench:${workbenchId.value}`
   if (managementPanel.value === 'task-workspace' && taskWorkspaceTask.value) {
     return `task-workspace:${taskWorkspaceTask.value.task_id}`
   }
@@ -601,6 +607,14 @@ const handleTodoReviewOpen = async (review) => {
 }
 
 const handleSidebarAction = async (actionId) => {
+  if (typeof actionId === 'object' && actionId?.type === 'workbench') {
+    if (!await confirmResourcePreviewLeave()) return
+    hideManagementPanel()
+    resetPanelState()
+    workbenchId.value = actionId.workbenchId
+    workspace.value = 'workbench'
+    return
+  }
   if (typeof actionId === 'object' && actionId?.type === 'task-workspace') {
     await scheduledTasksStore.fetchTasks()
     const task = scheduledTasksStore.tasks.find(item => item.task_id === actionId.taskId)

@@ -101,61 +101,17 @@
         </button>
       </div>
       <div class="detail-body">
-        <div
-          v-for="(view, index) in messageViews"
-          :key="index"
-          class="message-row"
-          :class="view.role"
-        >
-          <span class="message-avatar" :class="view.role">{{ view.role === 'user' ? '问' : '答' }}</span>
-          <div class="message-main">
-            <div class="message-content">
-            <template v-if="view.role === 'user'">{{ view.text }}</template>
-            <template v-else>
-              <MarkdownRenderer :content="view.text" :chart-resources="inlineCharts" />
-              <div
-                v-for="attachment in view.images"
-                :key="attachment.url"
-                class="board-chart"
-                @click="openImageLightbox(view, attachment)"
-              >
-                <img
-                  v-if="authedImageUrls[attachment.url]"
-                  :src="authedImageUrls[attachment.url]"
-                  :alt="imageLabel(attachment)"
-                />
-                <span v-else-if="authedImageFailed[attachment.url]" class="panel-hint">图片加载失败</span>
-                <span v-else class="panel-hint">图片加载中…</span>
-              </div>
-              <div v-if="view.files.length" class="message-files">
-                <a
-                  v-for="attachment in view.files"
-                  :key="attachment.resource_id || attachment.url"
-                  href="#"
-                  @click.prevent="downloadAttachment(attachment)"
-                >📎 {{ attachment.filename || '附件' }}</a>
-              </div>
-            </template>
-            </div>
-          </div>
-        </div>
+        <ConversationMessageList :views="messageViews" :chart-resources="inlineCharts" />
       </div>
     </template>
 
-    <ImageLightbox
-      v-model:visible="lightboxVisible"
-      :images="lightboxImages"
-      v-model:start-index="lightboxStartIndex"
-    />
   </div>
 </template>
 
 <script setup>
 import { computed, reactive, ref, watch, onBeforeUnmount } from 'vue'
 import { useAuthStore } from '@/auth/authStore.js'
-import { authFetch } from '@/auth/http.js'
-import MarkdownRenderer from '@/components/MarkdownRenderer.vue'
-import ImageLightbox from '@/components/ImageLightbox.vue'
+import ConversationMessageList from '@/components/ConversationMessageList.vue'
 import { getAgentMode } from '@/config/agentModes.js'
 import { projectConfig } from '@/config/projectConfig.js'
 import { chartReferenceIds } from '@/services/chartReferencePattern.js'
@@ -276,10 +232,6 @@ function fileAttachments(message) {
   )
 }
 
-function imageLabel(attachment) {
-  return attachment.filename || '图片'
-}
-
 // The share's own catalog also serves references to resources from earlier turns.
 const inlineCharts = computed(() => indexInlineChartResources(
   activeShare.value?.resources, 'shared-conversations', activeShare.value?.share_id
@@ -301,22 +253,7 @@ const messageViews = computed(() => {
   })
 })
 
-const lightboxVisible = ref(false)
-const lightboxImages = ref([])
-const lightboxStartIndex = ref(0)
 const reportFrameUrl = ref('')
-
-function openImageLightbox(view, attachment) {
-  const src = authedImageUrls[attachment.url]
-  if (!src) return
-  const images = view.images
-    .filter(image => authedImageUrls[image.url])
-    .map(image => ({ src: authedImageUrls[image.url], alt: imageLabel(image) }))
-  if (!images.length) return
-  lightboxImages.value = images
-  lightboxStartIndex.value = Math.max(0, images.findIndex(img => img.src === src))
-  lightboxVisible.value = true
-}
 
 async function reload() {
   loading.value = true
@@ -354,69 +291,15 @@ async function openDetail(share) {
   }
 }
 
-// 图片/附件接口需要认证头，<img>/<a> 无法携带，改为 authFetch 取回字节。
-const authedImageUrls = reactive({})
-const authedImageFailed = reactive({})
-let authedImageToken = 0
-
-async function loadAuthedImages(views) {
-  const token = authedImageToken
-  const urls = new Set(views.flatMap(view => view.images.map(attachment => attachment.url)))
-  for (const url of urls) {
-    if (authedImageUrls[url] || authedImageFailed[url]) continue
-    try {
-      const response = await authFetch(url)
-      if (!response.ok) throw new Error(`HTTP ${response.status}`)
-      const blob = await response.blob()
-      if (token !== authedImageToken) return
-      authedImageUrls[url] = URL.createObjectURL(blob)
-    } catch {
-      if (token !== authedImageToken) return
-      authedImageFailed[url] = true
-    }
-  }
-}
-
-watch(messageViews, (views) => {
-  releaseAuthedImages()
-  if (views.length) loadAuthedImages(views)
-})
-
+// 消息的呈现（头像、Markdown、内联图表、鉴权图片、附件、灯箱）由 ConversationMessageList 负责，
+// 这里只把分享的内容整理成它的输入。
 watch(activeShare, (share) => {
   if (!share) emit('report-close')
 })
 
-function releaseAuthedImages() {
-  for (const url of Object.keys(authedImageUrls)) {
-    URL.revokeObjectURL(authedImageUrls[url])
-    delete authedImageUrls[url]
-  }
-  for (const url of Object.keys(authedImageFailed)) delete authedImageFailed[url]
-}
-
 onBeforeUnmount(() => {
   emit('report-close')
-  releaseAuthedImages()
 })
-
-async function downloadAttachment(attachment) {
-  if (!attachment?.url) return
-  try {
-    const response = await authFetch(attachment.url)
-    if (!response.ok) throw new Error(`HTTP ${response.status}`)
-    const blob = await response.blob()
-    const href = URL.createObjectURL(blob)
-    const link = document.createElement('a')
-    link.href = href
-    link.download = attachment.filename || '附件'
-    document.body.appendChild(link)
-    link.click()
-    link.remove()
-    URL.revokeObjectURL(href)
-  } catch (err) {
-    error.value = err?.message || '附件下载失败'
-  }
-}
 
 async function withdraw(share) {
   if (!window.confirm(`确定撤回分享「${share.title}」吗？`)) return
@@ -782,111 +665,5 @@ reload()
   animation: boardFadeIn 0.22s ease;
 }
 
-.message-row {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-}
-
-.message-avatar {
-  flex: 0 0 auto;
-  width: 28px;
-  height: 28px;
-  border-radius: 50%;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 13px;
-  font-weight: 600;
-  color: white;
-  margin-top: 2px;
-}
-
-.message-avatar.user {
-  background: #4c8bf5;
-}
-
-.message-avatar.assistant {
-  background: linear-gradient(135deg, #00b8a9, #2dc3a5);
-}
-
-.message-main {
-  min-width: 0;
-  border-radius: 14px;
-  padding: 12px 14px;
-}
-
-.message-row.user {
-  justify-content: flex-end;
-}
-
-.message-row.user .message-main {
-  max-width: 78%;
-  background: #e8f1fc;
-  border: 1px solid #d3e5fa;
-  border-radius: 14px 14px 4px 14px;
-}
-
-.message-row.user .message-avatar {
-  order: 2;
-}
-
-.message-row.assistant .message-main {
-  flex: 1;
-  background: white;
-  border: 1px solid var(--border-2, #e9edf4);
-  box-shadow: 0 1px 4px rgba(31, 45, 61, 0.06);
-  border-radius: 4px 14px 14px 14px;
-}
-
-.message-content {
-  font-size: 14px;
-  line-height: 1.75;
-  color: var(--text-1, #2f3a4c);
-  word-break: break-word;
-}
-
-.message-images {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 8px;
-}
-
-.message-images img {
-  max-width: 100%;
-  border: 1px solid var(--border-2);
-  border-radius: 6px;
-}
-
-/* 内联图表：与历史对话 MarkdownRenderer 的 img 样式保持一致 */
-.board-chart {
-  margin: 12px auto;
-  max-width: min(100%, 760px);
-}
-
-.board-chart img {
-  max-width: 100%;
-  max-height: 58vh;
-  width: auto;
-  height: auto;
-  display: block;
-  margin: 0 auto;
-  object-fit: contain;
-  border-radius: 6px;
-  cursor: zoom-in;
-  transition: transform 0.2s;
-}
-
-.board-chart img:hover {
-  transform: scale(1.02);
-}
-
-.message-files {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  margin-top: 8px;
-  font-size: 13px;
-}
+/* 消息行与内联图表的样式随渲染一起移到了 ConversationMessageList */
 </style>

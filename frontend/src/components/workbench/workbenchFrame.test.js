@@ -1,0 +1,52 @@
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+import { test } from 'node:test'
+
+const read = name => fs.readFileSync(path.join(import.meta.dirname, name), 'utf8')
+
+test('外壳只把当前工作项交给场景组件，自身不出现任何项目判断', () => {
+  const frame = read('WorkbenchFrame.vue')
+  assert.match(frame, /:is="definition\.work\.component"[\s\S]*?:item="wb\.currentItem"/)
+  assert.match(frame, /:is="decision\.component"[\s\S]*?:item="wb\.currentItem"[\s\S]*?@decided="handleDecided"/)
+  assert.match(frame, /上一条/)
+  assert.match(frame, /下一条/)
+  assert.match(frame, /provide\(WORKBENCH_CONTEXT, wb\)/)
+
+  for (const name of fs.readdirSync(import.meta.dirname)) {
+    if (!/\.(vue|js)$/.test(name) || name.endsWith('.test.js')) continue
+    assert.doesNotMatch(read(name), /jiangsu|guangdong|xuchang|projectConfig/, `${name} 里出现了项目标识`)
+  }
+})
+
+test('页签组件只在有随带上下文时收到 payload', () => {
+  const frame = read('WorkbenchFrame.vue')
+  assert.match(frame, /:is="wb\.activeTab\.component"[\s\S]*?:item="wb\.currentItem"[\s\S]*?v-bind="tabPayloadProps"/)
+  assert.match(frame, /wb\.tabPayload === null \? \{\} : \{ payload: wb\.tabPayload \}/)
+})
+
+test('切换工作台时宿主以定义 id 作 key，让外壳整体重建', () => {
+  assert.match(read('WorkbenchFrame.vue'), /:key="wb\.currentItem\.subjectId"/)
+  const layout = fs.readFileSync(path.join(import.meta.dirname, '..', 'reactAnalysis', 'MainLayout.vue'), 'utf8')
+  assert.match(layout, /<WorkbenchFrame[\s\S]*?:key="workbenchDefinition\.id"[\s\S]*?@switch="\$emit\('switch-workbench', \$event\)"/)
+})
+
+test('默认队列按声明的筛选与列渲染，方向键移动选中', () => {
+  const queue = read('WorkbenchQueue.vue')
+  assert.match(queue, /role="listbox"/)
+  assert.match(queue, /ArrowDown: \(\) => wb\.next\(\)/)
+  assert.match(queue, /ArrowUp: \(\) => wb\.prev\(\)/)
+  assert.match(queue, /v-for="filter in filterDefs"/)
+  assert.match(queue, /v-for="column in columns"/)
+  assert.match(queue, /@keydown="onKeydown"/)
+  // 阶段筛选是骨架自带的控件：场景没有声明筛选时也必须可用，否则只有已结束项的工作台会是一座空城
+  assert.doesNotMatch(queue, /v-if="filterDefs\.length"/)
+  assert.match(queue, /<span>阶段<\/span>/)
+})
+
+test('侧栏的工作台入口只来自注册表', () => {
+  const sidebar = fs.readFileSync(path.join(import.meta.dirname, '..', 'AssistantSidebar.vue'), 'utf8')
+  assert.match(sidebar, /import \{ listWorkbenches \} from '\.\/workbench\/workbenchRegistry\.js'/)
+  assert.match(sidebar, /const workbenches = listWorkbenches\(\)/)
+  assert.match(sidebar, /v-for="workbench in workbenches"[\s\S]*?\{ type: 'workbench', workbenchId: workbench\.id \}/)
+})

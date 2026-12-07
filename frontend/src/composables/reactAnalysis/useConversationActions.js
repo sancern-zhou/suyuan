@@ -1,4 +1,5 @@
 import { computed } from 'vue'
+import { accountGeneration } from '../../auth/accountSession.js'
 import { useSessionResourceStore } from '@/stores/sessionResourceStore.js'
 // 相对导入：本模块会被 node --test 直测，别名仅在 vite 下可解析。
 import { projectConfig } from '../../config/projectConfig.js'
@@ -62,6 +63,8 @@ export function useConversationActions(store, { getState = null, preserveCurrent
       activeContexts: Array.isArray(payload.activeContexts) ? payload.activeContexts : null,
       messageAttachments: payload.messageAttachments || [],
       pageContext: payload.pageContext || null,
+      // 工作台对话浮窗随消息带上的当前工作项事实（只进当轮上下文，不进历史）。
+      workItem: payload.workItem || null,
       // Ctrl/Cmd+Enter 运行时反转默认投递方式（引导 ↔ 排队）。
       followupModifier: payload.followupModifier === true,
       preserveCurrentMode,
@@ -73,6 +76,30 @@ export function useConversationActions(store, { getState = null, preserveCurrent
       return true
     } finally {
       await onSettled()
+    }
+  }
+
+  const reattachRestoredSession = async (state, sessionId, restoredMode, streamId) => {
+    const epoch = accountGeneration()
+    try {
+      await store.reattachActiveRun(sessionId, { mode: restoredMode, streamId })
+    } catch (error) {
+      console.warn('[会话恢复] 接回运行中任务失败:', error)
+    }
+
+    // Replay can briefly replace the restored plan with an earlier write. Reconcile once
+    // when the stream settles, including when the run ended before we could attach.
+    const isCurrentSession = () => epoch === accountGeneration() &&
+      store.sessionStates[sessionId] === state && !state.isAnalyzing
+    if (!isCurrentSession()) return
+    const todos = state.todos
+    try {
+      const result = await restoreSession(sessionId, { messageLimit: 1 })
+      if (isCurrentSession() && state.todos === todos && Array.isArray(result?.session?.todos)) {
+        store.setTodos(result.session.todos, state)
+      }
+    } catch (error) {
+      console.warn('[会话恢复] 刷新计划清单失败:', error)
     }
   }
 
@@ -91,7 +118,7 @@ export function useConversationActions(store, { getState = null, preserveCurrent
       const restoredBoard = sessionData.metadata?.drawio_board || sessionData.drawio_board || null
       const activeRun = sessionData.active_run || null
       const hasActiveRun = !!(activeRun && (activeRun.stream_id || activeRun === true))
-      if (rawMessages.length === 0 && !restoredBoard?.board_id && !hasActiveRun) {
+      if (rawMessages.length === 0 && !restoredBoard?.board_id && !hasActiveRun && !sessionData.todos?.length) {
         throw new Error('该历史会话没有可恢复的消息，消息持久化可能失败')
       }
       const seenFinalIds = new Set()
@@ -114,6 +141,7 @@ export function useConversationActions(store, { getState = null, preserveCurrent
         read_only_on_web: sessionData.read_only_on_web === true
       }
       store.setMessages(messages)
+      store.setTodos(sessionData.todos)
       store.currentState.pendingInteraction = sessionData.metadata?.pending_interaction || null
       if (restoredMode === 'board' && restoredBoard?.board_id &&
           typeof store.ensureDrawioBoardState === 'function' && typeof store.loadDrawioBoardVersions === 'function') {
@@ -137,9 +165,7 @@ export function useConversationActions(store, { getState = null, preserveCurrent
       }
       chooseRestoredResource(resourceStore, sessionId)
       if (hasActiveRun) {
-        store.reattachActiveRun(sessionId, { mode: restoredMode }).catch(error => {
-          console.warn('[会话恢复] 接回运行中任务失败:', error)
-        })
+        void reattachRestoredSession(store.sessionStates[sessionId], sessionId, restoredMode, activeRun.stream_id)
       }
       if (sessionData.has_more_messages !== undefined || sessionData.total_message_count !== undefined) {
         store.setPagination({

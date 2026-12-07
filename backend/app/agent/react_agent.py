@@ -405,10 +405,6 @@ class ReActAgent:
             self.memory_manager = UnifiedMemoryManager()
             logger.info("unified_memory_manager_created")
 
-        # 初始化任务列表（用于 TaskCreate/TaskUpdate/TaskList/TaskGet 工具）
-        from .task.task_models import TaskList
-        self.task_list = TaskList()
-
         # 初始化工具执行器
         self.executor = ToolExecutor(tool_registry=tool_registry)
 
@@ -624,9 +620,6 @@ class ReActAgent:
 
             agent_session_metadata.pop(PUBLISH_GRANT_METADATA_KEY, None)
         resource_service = SessionResourceService.database()
-        from .task.task_models import TaskList
-
-        run_task_list = TaskList()
         run_planner = ReActPlanner(
             tool_registry=self.planner.tool_registry,
             llm_client=self.planner.llm_service,
@@ -634,7 +627,6 @@ class ReActAgent:
         )
         run_executor = self.executor.clone_for_run(
             memory_manager,
-            task_list=run_task_list,
             llm_planner=run_planner,
         )
         run_executor.runtime_metadata = dict(runtime_metadata or {})
@@ -861,6 +853,9 @@ class ReActAgent:
                 if manual_mode == "assistant" and isinstance(page_context, dict)
                 else None
             )
+            # 工作项事实不限模式：场景给哪个智能体开了对话浮窗，就随哪个模式的请求进来。
+            work_item = (runtime_metadata or {}).get("work_item")
+            react_loop.context_builder.work_item = dict(work_item) if isinstance(work_item, dict) else None
 
             if manual_mode in {"query", "graph"} and map_context:
                 react_loop.context_builder.map_context = map_context
