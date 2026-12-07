@@ -160,6 +160,10 @@ frontend:
     - smart_event_external
     - smart_event_instrument
   default_agent_mode: ops
+  # 2026-12-06 侧栏「新建任务」快捷入口：固定排在智能体平台之前，点击直达助手模式的新对话
+  # （回到综合入口）。江苏未开 assistant_landing，首页仍是「苏环智管」统筹页，由该入口进入助手。
+  sidebar_agent_modes:
+    - assistant
   # Web 首页由“苏环智管”统筹场景承载；专业智能体保留为按需进入的二级工作区。
   agent_platform_layout: coordinator
   coordinator:
@@ -516,31 +520,11 @@ backend:
     # 也不是权限边界；各入口全开均远低于 65K 预算，入口只承担场景收敛语义。
     # 知识问答入口声明 first_turn_evidence：复用知识问答模式的首轮固定预取（知识库召回 +
     # 网页检索证据包注入系统上下文），该机制插件无法替代；仅首轮（会话无历史）预取。
+    # 2026-12-06 收敛：江苏平台是单一运维域（场景清单无「监测分析」），监测取数与工单告警常出现在
+    # 同一个值班问题里，不再拆分「监测分析 / 运维管理」两个聚焦入口——两者的能力面与默认集都是综合
+    # 入口的子集，场景说明的主要作用是互相引导切换。只保留知识问答入口（首轮预取只有入口能开）；
+    # 编排与交付约束由 prompts/assistant.md 与 assistant_sub_agent_modes 承担。
     entries:
-      - id: monitoring
-        name: 监测分析
-        description: 空气质量与监测数据问答，统计、取数与图表
-        plugins: [jiangsu_monitoring_data, meteorology, knowledge_base, charts, word_document, spreadsheet, presentation, compute]
-        default_enabled: [jiangsu_monitoring_data, knowledge_base, charts, word_document, spreadsheet, presentation, compute]
-        prompt: >-
-          本入口面向监测分析：江苏城市、区县与站点空气监测数据的均值浓度、排名、综合指数、传输率、
-          有效率等统计问答，分钟、小时、日均明细取数，以及图表交付；规程知识与办公文档读写同样可用。
-          运维工单、告警、巡检与运维指标不属于本入口默认能力；用户需要时提示切换到「运维管理」入口，
-          不虚构能力或数据。
-      - id: operations
-        name: 运维管理
-        description: 运维指标、工单审核、故障诊断与跨域风险核验
-        plugins: [jiangsu_ops_metrics, jiangsu_monitoring_data, knowledge_base, charts, word_document, spreadsheet, presentation, compute, report_package, report_publish]
-        default_enabled: [jiangsu_ops_metrics, knowledge_base, charts, word_document, spreadsheet, presentation, compute, report_package]
-        prompt: >-
-          本入口面向运维管理：江苏故障工单、告警、巡检、质控、站点健康与设备指标的聚合统计，
-          规程知识与图表交付；智能工单审核委派 ops，站点故障诊断委派 station_fault_diagnosis。
-          运维风险分析由你直接编排：用项目运维子模式组织工作流并自行整合，不整体委派 operations_analysis；
-          编排前先读技能 operations-risk-prevention-report，沿用其中的风险方向、口径硬约束与结论边界，
-          每个数值写明统计对象、时间范围与分母，不出现表名、字段名与工具名，疑似线索只建议核查、不作责任认定。
-          正式的运维分析报告交回平台「运维分析报告」模式；本入口默认装载报告包，对话内可按技能的
-          报告交付流程生成报告包。空气质量统计问答不属于本入口默认能力，用户需要时提示切换到
-          「监测分析」入口。对外发布默认关闭，用户显式开启后每次发布仍需确认。
       - id: knowledge
         name: 知识问答
         description: 江苏运维规程与业务知识问答，首轮自动检索证据包
@@ -552,7 +536,7 @@ backend:
           检索授权知识库与公开网页，证据包在系统上下文 knowledge_evidence 层；回答必须基于证据并标注
           来源出处，证据不足或用户追问时继续补检索并更新出处，不得编造数据或结论。
           成稿风格参考技能 knowledge-evidence-answering。监测取数、工单运维等数据类需求不属于本入口，
-          请提示切换到「监测分析」或「运维管理」入口。
+          请提示切换到「综合」入口。
   # 单次委派目标的子代理契约：一行制定位与边界，完整职责由各模式提示词承载。
   # operations_analysis 不在此声明：它既不单次委派，也不能当 DAG 节点（纯编排父模式）。
   target_mode_contracts:

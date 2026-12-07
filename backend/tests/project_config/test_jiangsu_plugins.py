@@ -32,8 +32,9 @@ PROJECT_PACKS = ("jiangsu_ops_metrics", "jiangsu_monitoring_data")
 # 办公阅读拆为共享层三插件（main 9322660f）：阅读工具常驻，创作技能与验收工具随包。
 OFFICE_PACKS = ("word_document", "spreadsheet", "presentation")
 PACKS_WITHOUT_SKILLS = frozenset({"compute", "report_package", "report_publish", "meteorology"})
-# 入口预设（对齐广东 2026-12-04）：只换默认能力集合与一小段场景说明，不是新 Agent 模式。
-ENTRY_IDS = ("monitoring", "operations", "knowledge")
+# 入口预设：只换默认能力集合与一小段场景说明，不是新 Agent 模式。2026-12-06 收敛后江苏是
+# 单一运维域，只保留知识问答入口（首轮预取只有入口能开）；「监测分析 / 运维管理」不再拆分。
+ENTRY_IDS = ("knowledge",)
 
 PROJECT_MODES = (
     "ops",
@@ -266,8 +267,9 @@ def test_office_packs_use_the_shared_manifests_and_drop_the_project_copy():
     assert {"validate_office", "validate_pptx"} <= set(enabled.deferred_tools)
 
 
-def test_entry_presets_converge_monitoring_operations_and_knowledge():
-    """三个入口各管一个场景；只有知识问答入口首轮预取证据包；综合与未知入口不附加说明。"""
+def test_entry_presets_keep_only_knowledge():
+    """江苏是单一运维域，只保留知识问答入口：它首轮预取证据包，数据类需求引导回综合；
+    综合与未知入口不附加说明。"""
     from app.agent.plugins.loader import assistant_entries, assistant_entry_view
 
     declared = load_project_context("jiangsu-ops").manifest.backend.plugins
@@ -280,23 +282,12 @@ def test_entry_presets_converge_monitoring_operations_and_knowledge():
     knowledge = entries["knowledge"]
     assert knowledge.first_turn_evidence is True
     assert set(knowledge.plugins) == {"knowledge_base", "charts"}
-    assert entries["monitoring"].first_turn_evidence is False
-    assert entries["operations"].first_turn_evidence is False
+    # 场景说明引导切换到的入口必须存在：已下线的聚焦入口不得再被引用，否则模型把用户导向被拒的入口。
+    assert not {"monitoring", "operations"} & set(entries)
+    assert "「监测分析」" not in knowledge.prompt and "「运维管理」" not in knowledge.prompt
 
-    # 场景边界：监测入口默认不带运维指标，运维入口默认不带监测取数，知识入口只留检索与图表。
-    assert "jiangsu_ops_metrics" not in entries["monitoring"].plugins
-    assert "jiangsu_monitoring_data" in entries["monitoring"].default_enabled
-    # 气象在监测入口可用但默认关（依赖外部天气服务）。
-    assert "meteorology" in entries["monitoring"].plugins
-    assert "meteorology" not in entries["monitoring"].default_enabled
-    assert "jiangsu_ops_metrics" not in entries["knowledge"].plugins
-    assert "jiangsu_monitoring_data" in entries["operations"].plugins
-    assert "jiangsu_monitoring_data" not in entries["operations"].default_enabled
-    assert "jiangsu_ops_metrics" in entries["operations"].default_enabled
-    # 对外发布在运维入口可用但默认关；监测入口不开放运维指标与报告包。
-    assert "report_publish" in entries["operations"].plugins
-    assert "report_publish" not in entries["operations"].default_enabled
-    assert not {"jiangsu_ops_metrics", "report_package", "report_publish"} & set(entries["monitoring"].plugins)
+    # 监测取数与运维指标在综合入口同为默认能力，值班问题不需要在聚焦入口之间来回切换。
+    assert set(PROJECT_PACKS) <= set(declared.default_enabled)
 
     for entry in entries.values():
         assert set(entry.default_enabled) <= set(entry.plugins) <= set(declared.enabled), entry.id
