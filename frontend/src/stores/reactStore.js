@@ -48,7 +48,12 @@ import {
   removePendingSteeringInput
 } from './reactStoreSteering.js'
 import { getEventRunId, shouldApplyRunEvent } from './reactStoreRunOwnership.js'
-import { createRunStreamTracker, observeRunStreamEvent, shouldReportMissingRunProgress } from './reactStoreRunReattach.js'
+import {
+  createRunStreamTracker,
+  endedWithoutTerminal,
+  observeRunStreamEvent,
+  shouldReportMissingRunProgress
+} from './reactStoreRunReattach.js'
 import { buildQuestionResumeOptions } from './reactStoreInteractions.js'
 import {
   acknowledgeQueuedInput,
@@ -78,6 +83,9 @@ const DEFAULT_AGENT_MODE = resolveProjectDefaultAgentMode(projectConfig, VALID_M
 const API_BASE_URL = (import.meta.env?.VITE_API_BASE_URL || '/api').replace(/\/$/, '')
 const drawioDraftTimers = new Map()
 const DRAWIO_DRAFT_DEBOUNCE_MS = 1000
+// 会话状态 → 最新一轮分析的流序号：分析流返回时据此判断"仍是本轮在收尾"，
+// 避免同会话上更新的分析流接管后，旧流的返回被误判为未收尾而抢先收口。
+const analysisStreamSeqs = new WeakMap()
 
 const cancelDrawioDraftSave = (boardId) => {
   const timer = drawioDraftTimers.get(boardId)
@@ -361,6 +369,7 @@ const createEmptyModeState = () => ({
   // 对话
   messages: [],
   currentMessage: '',
+  todos: [],
 
   // 分析状态（maxIterations: null = 无步数上限，靠后端上下文压缩续跑）
   isComplete: false,
@@ -908,6 +917,10 @@ export const useReactStore = defineStore('react', {
       }
     },
 
+    setTodos(todos, targetState = this.currentState) {
+      targetState.todos = Array.isArray(todos) ? todos : []
+    },
+
     /**
      * 设置当前模式的消息列表（用于会话恢复）
      */
@@ -1024,6 +1037,7 @@ export const useReactStore = defineStore('react', {
         this.setMessages(sessionData.conversation_history)
       }
 
+      this.setTodos(sessionData.todos)
       restoreMapScene(this.currentState, sessionData)
 
       if (sessionData.last_result) {
@@ -1434,7 +1448,7 @@ export const useReactStore = defineStore('react', {
     },
 
     // 处理ReAct事件（根据sessionId路由到正确的模式）
-    handleEvent(event) {
+    handleEvent(event, streamState = null) {
       console.log('[handleEvent] ========================================')
       console.log('[handleEvent] Received event:', event.type)
       console.log('[handleEvent] event.data:', event.data)
@@ -1480,6 +1494,16 @@ export const useReactStore = defineStore('react', {
           isAnalyzing: this.modeStates[eventMode]?.isAnalyzing,
           messageCount: this.modeStates[eventMode]?.messages?.length
         })
+      }
+
+      // A plan frame must belong to an existing session and its live run.
+      if (type === 'todo_update') {
+        const state = this.sessionStates[sessionId]
+        if (data?.session_id && data.run_id && Array.isArray(data.todos) && state?.isAnalyzing &&
+            (!streamState || streamState === state) && shouldApplyRunEvent(state, event)) {
+          this.setTodos(data.todos, state)
+        }
+        return
       }
 
       const targetState = sessionId
@@ -2790,6 +2814,7 @@ export const useReactStore = defineStore('react', {
         activeContexts = null,
         messageAttachments = [],
         pageContext = null,
+        workItem = null,
         preserveCurrentMode = false,
         queuedAlreadyShown = false,
         dequeuedInput = false,
@@ -2935,6 +2960,16 @@ export const useReactStore = defineStore('react', {
         sessionState.sessionRound = 1
         sessionState.finalAnswers = []
       } else {
+        // Cached mode state may predate registration by session ID. Use the same state
+        // for the request and all incoming events, including the plan snapshot.
+        const sessionId = sessionState.sessionId
+        if (this.sessionStates[sessionId] !== sessionState) {
+          if (!this.sessionStates[sessionId]) {
+            Object.assign(this._ensureSessionState(sessionId, actualMode), sessionState)
+          }
+          this.activeSessionByMode[sessionStateMode] = sessionId
+          sessionState = this.sessionStates[sessionId]
+        }
         if (preserveCurrentMode) {
           sessionState.sessionRound = Math.max(sessionState.sessionRound + 1, 1)
           sessionState.isAnalyzing = false
@@ -3011,7 +3046,11 @@ export const useReactStore = defineStore('react', {
 
         // 调用新架构 ReAct Agent
         if (accountEpoch !== accountGeneration()) return
-        await agentAPI.analyze(query, {
+        const streamSeq = (analysisStreamSeqs.get(sessionState) || 0) + 1
+        analysisStreamSeqs.set(sessionState, streamSeq)
+        // 镜像流 id（stream_open 携带）：流中断后按它从断点接回，只补发漏掉的尾部。
+        let detachedStreamId = null
+        const streamEnd = await agentAPI.analyze(query, {
           sessionId: sessionState.sessionId,
           requestKey: sessionState.sessionId,
           userIdentifier: this.userIdentifier,  // ✅ 传递用户标识（跨会话持久化）
@@ -3030,6 +3069,7 @@ export const useReactStore = defineStore('react', {
           contextRefs,
           activeContexts,
           pageContext: actualMode === 'assistant' ? pageContext : null,
+          workItem,
           ...(boardContext !== null ? { boardContext } : {}),
           ...(mapContext !== null ? { mapContext } : {}),
           onAccepted,
@@ -3037,12 +3077,24 @@ export const useReactStore = defineStore('react', {
           onEvent: (event) => {
             if (accountEpoch !== accountGeneration()) return
             if (!event.data) event.data = {}
-            if (!event.data.session_id) event.data.session_id = sessionState.sessionId
-            this.handleEvent(event)
+            if (!event.data.session_id && event.type !== 'todo_update') event.data.session_id = sessionState.sessionId
+            if (event.type === 'stream_open' && event.data.stream_id) {
+              detachedStreamId = event.data.stream_id
+            }
+            this.handleEvent(event, sessionState)
           }
         })
 
-        if (accountEpoch === accountGeneration()) await this._runNextQueuedInput(sessionState, actualMode)
+        if (accountEpoch !== accountGeneration()) return
+        if (endedWithoutTerminal(sessionState, streamSeq, analysisStreamSeqs.get(sessionState))) {
+          await this._settleStreamWithoutTerminal(sessionState, actualMode, {
+            accountEpoch,
+            streamId: detachedStreamId,
+            lastEventId: streamEnd?.lastEventId || null
+          })
+          if (accountEpoch !== accountGeneration()) return
+        }
+        await this._runNextQueuedInput(sessionState, actualMode)
       } catch (error) {
         // 检查是否为用户主动取消
         if (error.name === 'AbortError' || error.message === 'The user aborted a request.') {
@@ -3068,6 +3120,44 @@ export const useReactStore = defineStore('react', {
       }
     },
 
+    // 分析流结束却没等到业务终态事件（连接被掐断/服务重启/运行被顶替后镜像闭合）：
+    // 先带断点接回一次——运行可能仍在后端跑，或终态事件只是没送达，补齐尾部即可
+    // 正常收口；接回仍无终态则按空闲收口，交由会话同步轮询拉取服务端真实终态。
+    // 不收口的后果：isAnalyzing 永远为 true，进度行冻在最后一帧，且轮询同步被
+    // isAnalyzing 守卫拦下，浮窗/工作区永远学不到服务端真相（2026-12-07 浮窗卡死）。
+    async _settleStreamWithoutTerminal(sessionState, actualMode, { accountEpoch, streamId = null, lastEventId = null } = {}) {
+      if (streamId) {
+        const tracker = createRunStreamTracker()
+        try {
+          await agentAPI.followRunStream(sessionState.sessionId, {
+            requestKey: sessionState.sessionId,
+            streamId,
+            lastId: lastEventId || null,
+            onEvent: (event) => {
+              if (accountEpoch !== accountGeneration() || !observeRunStreamEvent(tracker, event)) return
+              if (!event.data) event.data = {}
+              if (!event.data.session_id) event.data.session_id = sessionState.sessionId
+              this.handleEvent(event, sessionState)
+            }
+          })
+        } catch (error) {
+          console.warn('[settleStream] 断点接回失败，转空闲收口:', error?.message || error)
+        }
+        // 真终态已应用（或期间用户停止/新流接管）：handleEvent 已收口，无需再处理。
+        if (tracker.sawTerminal || !sessionState.isAnalyzing) return
+      }
+      // 运行已不可跟随（无 stream_id / 接回失败 / 镜像丢失）：按空闲收口。
+      sessionState.isAnalyzing = false
+      if (actualMode === 'board' && sessionState.board) sessionState.board.readOnly = false
+      freezeActiveAssistantOutput(sessionState, { reason: 'stream_lost' }, contentToString)
+      sessionState.activeRunId = null
+      promoteUnappliedSteeringInputsToQueue(sessionState, {
+        agentMode: actualMode,
+        queuedAlreadyShown: true
+      })
+      this._persistModeState(actualMode)
+    },
+
     // 接回仍在运行的 detached run：回放+跟随事件流，实时恢复进度展示。
     // 用于历史会话恢复（运行中会话的消息在终态才落库，恢复到 0 条属预期）。
     // 注意：本方法会阻塞到 run 终止/流结束，调用方不应 await 其完成。
@@ -3086,11 +3176,13 @@ export const useReactStore = defineStore('react', {
       try {
         await agentAPI.followRunStream(sessionId, {
           requestKey: sessionId,
+          streamId: options.streamId,
           onEvent: (event) => {
-            if (accountEpoch !== accountGeneration() || !observeRunStreamEvent(tracker, event)) return
+            if (accountEpoch !== accountGeneration() || this.sessionStates[sessionId] !== sessionState ||
+                !observeRunStreamEvent(tracker, event)) return
             if (!event.data) event.data = {}
-            if (!event.data.session_id) event.data.session_id = sessionId
-            this.handleEvent(event)
+            if (!event.data.session_id && event.type !== 'todo_update') event.data.session_id = sessionId
+            this.handleEvent(event, sessionState)
           }
         })
       } catch (error) {

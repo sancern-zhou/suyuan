@@ -22,6 +22,9 @@ class ConversationWriter:
     def add_user_message(self, content: Any) -> None:
         self.session.add_user_message(content)
 
+    def add_todo_reminder(self, content: str) -> None:
+        self.session.add_todo_reminder(content)
+
     def add_tool_exchange(
         self,
         tool_executions: List[Dict[str, Any]],

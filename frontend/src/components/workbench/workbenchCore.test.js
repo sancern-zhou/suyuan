@@ -1,0 +1,171 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+
+import {
+  ALL_STAGES,
+  LAYOUT_DEFAULTS,
+  countByStage,
+  defaultLayout,
+  filterByStage,
+  layoutStorageKey,
+  nextActionableId,
+  nextId,
+  normalizeItems,
+  normalizeStageFilter,
+  prevId,
+  readLayout,
+  sanitizeLayout,
+  sortItems,
+  visibleTabs,
+  writeLayout
+} from './workbenchCore.js'
+
+const item = (subjectId, stage, occurredAt = '') => ({ subjectId, stage, occurredAt })
+
+test('默认视图不含已结束，阶段筛选只留对应阶段，all 显示全部', () => {
+  const items = [item('a', 'review'), item('b', 'done'), item('c', 'working')]
+  assert.deepEqual(filterByStage(items, '').map(row => row.subjectId), ['a', 'c'])
+  assert.deepEqual(filterByStage(items, 'done').map(row => row.subjectId), ['b'])
+  assert.deepEqual(filterByStage(items, ALL_STAGES).map(row => row.subjectId), ['a', 'b', 'c'])
+})
+
+test('排序先按阶段置顶顺序，同阶段按时间倒序，时间无法解析的排最后', () => {
+  const items = [
+    item('done', 'done', '2026-12-05T10:00:00Z'),
+    item('queued-old', 'queued', '2026-12-01T00:00:00Z'),
+    item('review-late', 'review', '2026-12-03T00:00:00Z'),
+    item('queued-unknown', 'queued', ''),
+    item('blocked', 'blocked', '2026-12-02T00:00:00Z'),
+    item('review-early', 'review', '2026-12-04T00:00:00Z'),
+    item('queued-new', 'queued', '2026-12-05T00:00:00Z')
+  ]
+  assert.deepEqual(sortItems(items).map(row => row.subjectId), [
+    'review-early', 'review-late', 'blocked', 'queued-new', 'queued-old', 'queued-unknown', 'done'
+  ])
+})
+
+test('归一化补全字段，并用场景函数映射阶段与来源', () => {
+  const items = normalizeItems(
+    [{ subjectId: ' FA123 ', title: '故障工单', site: '站点A', occurredAt: '2026-12-05T00:00:00Z' }],
+    { stageOf: () => 'review', sourceOf: () => 'manual' }
+  )
+  assert.deepEqual(items, [{
+    subjectId: 'FA123', title: '故障工单', site: '站点A', occurredAt: '2026-12-05T00:00:00Z', stage: 'review', source: 'manual'
+  }])
+  assert.deepEqual(normalizeItems([{ subjectId: 'x' }], { stageOf: () => 'done' }), [
+    { subjectId: 'x', title: '', site: '', occurredAt: '', stage: 'done', source: '' }
+  ])
+})
+
+test('缺字段、阶段或来源不合法、编号重复时直接报错，不静默丢行', () => {
+  assert.throws(() => normalizeItems([{ title: '没有编号' }], { stageOf: () => 'review' }), /缺少 subjectId/)
+  assert.throws(() => normalizeItems([{ subjectId: 'a' }], { stageOf: () => 'pending' }), /阶段 "pending" 不合法/)
+  assert.throws(
+    () => normalizeItems([{ subjectId: 'a' }], { stageOf: () => 'review', sourceOf: () => 'robot' }),
+    /来源 "robot" 不合法/
+  )
+  assert.throws(() => normalizeItems([{ subjectId: 'a' }, { subjectId: 'a' }], { stageOf: () => 'review' }), /subjectId 重复/)
+  assert.throws(() => normalizeItems(null, { stageOf: () => 'review' }), /不是数组/)
+})
+
+test('上一条/下一条按显示顺序移动且不循环', () => {
+  const items = [item('a', 'review'), item('b', 'review'), item('c', 'working')]
+  assert.equal(nextId(items, null), 'a')
+  assert.equal(nextId(items, 'a'), 'b')
+  assert.equal(nextId(items, 'c'), null)
+  assert.equal(nextId(items, 'zzz'), null)
+  assert.equal(prevId(items, null), null)
+  assert.equal(prevId(items, 'a'), null)
+  assert.equal(prevId(items, 'b'), 'a')
+})
+
+test('处置后进入下一条仍等人的项：队尾没有就回到队首，但不回到刚处置的那一条', () => {
+  const items = [item('a', 'review'), item('b', 'working'), item('c', 'review'), item('d', 'queued')]
+  assert.equal(nextActionableId(items, 'a'), 'c')
+  assert.equal(nextActionableId(items, 'c'), 'a')
+  assert.equal(nextActionableId(items, 'b'), 'c')
+  assert.equal(nextActionableId([item('only', 'review'), item('other', 'done')], 'only'), null)
+  assert.equal(nextActionableId([item('a', 'review'), item('x', 'review')], 'missing'), 'a')
+})
+
+test('页签按当前项过滤，没有当前项时为空', () => {
+  const tabs = [{ id: 'a', label: 'A' }, { id: 'b', label: 'B', when: row => row.source === 'rerun' }]
+  assert.deepEqual(visibleTabs(tabs, null), [])
+  assert.deepEqual(visibleTabs(tabs, item('x', 'review')).map(tab => tab.id), ['a'])
+  assert.deepEqual(visibleTabs(tabs, { ...item('x', 'review'), source: 'rerun' }).map(tab => tab.id), ['a', 'b'])
+  assert.deepEqual(visibleTabs(undefined, item('x', 'review')), [])
+})
+
+test('阶段筛选值只接受空、all 或五个阶段之一', () => {
+  assert.equal(normalizeStageFilter(''), '')
+  assert.equal(normalizeStageFilter(undefined), '')
+  assert.equal(normalizeStageFilter('review'), 'review')
+  assert.equal(normalizeStageFilter('all'), 'all')
+  assert.throws(() => normalizeStageFilter('finished'), /未知的阶段筛选值/)
+})
+
+test('各阶段计数', () => {
+  assert.deepEqual(countByStage([item('a', 'review'), item('b', 'review'), item('c', 'done')]), {
+    review: 2, blocked: 0, working: 0, queued: 0, done: 1
+  })
+})
+
+test('布局只认已知字段并夹到合法区间', () => {
+  assert.deepEqual(sanitizeLayout(null), { ...LAYOUT_DEFAULTS })
+  assert.deepEqual(sanitizeLayout([1, 2]), { ...LAYOUT_DEFAULTS })
+  assert.deepEqual(
+    sanitizeLayout({ queueWidth: 10, sideWidth: 99999, queueCollapsed: 'yes', extra: 1 }),
+    { queueWidth: 220, sideWidth: 720, queueCollapsed: false, conversationBall: { x: 24, y: 180 } }
+  )
+  assert.deepEqual(
+    sanitizeLayout({ queueWidth: '400.6', queueCollapsed: true }),
+    {
+      queueWidth: 401,
+      queueCollapsed: true,
+      sideWidth: LAYOUT_DEFAULTS.sideWidth,
+      conversationBall: { x: 24, y: 180 }
+    }
+  )
+})
+
+test('对话浮球的位置随布局记忆：旧的存储里没有它时取默认，坏值被夹回', () => {
+  assert.deepEqual(sanitizeLayout({}).conversationBall, { x: 24, y: 180 })
+  assert.deepEqual(sanitizeLayout({ conversationBall: { x: '96.6', y: 40 } }).conversationBall, { x: 97, y: 40 })
+  assert.deepEqual(sanitizeLayout({ conversationBall: { x: -5, y: 'abc' } }).conversationBall, { x: 8, y: 180 })
+  assert.deepEqual(sanitizeLayout({ conversationBall: 'nope' }).conversationBall, { x: 24, y: 180 })
+})
+
+test('每次给出的默认布局互不共用同一个浮球位置对象', () => {
+  const first = defaultLayout()
+  const second = readLayout({ getItem: () => null }, 'wb')
+  first.conversationBall.x = 500
+  assert.equal(second.conversationBall.x, 24)
+  assert.equal(sanitizeLayout(null).conversationBall.x, 24)
+})
+
+test('布局读写经存储往返，内容损坏或存储不可用时退回默认值', () => {
+  const store = new Map()
+  const storage = { getItem: key => store.get(key) ?? null, setItem: (key, value) => store.set(key, value) }
+  const ball = { x: 96, y: 240 }
+  writeLayout(storage, 'wb', { queueWidth: 333.4, queueCollapsed: true, sideWidth: 500, conversationBall: ball })
+  assert.equal(
+    store.get(layoutStorageKey('wb')),
+    JSON.stringify({ queueWidth: 333, queueCollapsed: true, sideWidth: 500, conversationBall: { x: 96, y: 240 } })
+  )
+  assert.deepEqual(readLayout(storage, 'wb'), { queueWidth: 333, queueCollapsed: true, sideWidth: 500, conversationBall: { x: 96, y: 240 } })
+  assert.deepEqual(readLayout(storage, 'other'), { ...LAYOUT_DEFAULTS })
+
+  // 升级前存下的布局没有浮球位置：读出来时补默认值，其余保持不变。
+  store.set(layoutStorageKey('old'), JSON.stringify({ queueWidth: 400, queueCollapsed: true, sideWidth: 500 }))
+  assert.deepEqual(readLayout(storage, 'old'), { queueWidth: 400, queueCollapsed: true, sideWidth: 500, conversationBall: { x: 24, y: 180 } })
+
+  store.set(layoutStorageKey('wb'), '{broken')
+  assert.deepEqual(readLayout(storage, 'wb'), { ...LAYOUT_DEFAULTS })
+
+  const denied = {
+    getItem() { throw new Error('denied') },
+    setItem() { throw new Error('quota') }
+  }
+  assert.doesNotThrow(() => writeLayout(denied, 'wb', LAYOUT_DEFAULTS))
+  assert.deepEqual(readLayout(denied, 'wb'), { ...LAYOUT_DEFAULTS })
+})

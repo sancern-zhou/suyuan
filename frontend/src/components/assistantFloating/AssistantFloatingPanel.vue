@@ -14,6 +14,7 @@
     </div>
     <ReActMessageList
       :messages="state.messages || []"
+      :todos="state.todos"
       :is-analyzing="!!state.isAnalyzing"
       :show-reflexion="!!state.showReflexion"
       :reflexion-count="state.reflexionCount || 0"
