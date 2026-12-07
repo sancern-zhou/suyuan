@@ -15,8 +15,6 @@ from app.auth.dependencies import require_current_user
 from app.auth.models import CurrentUser
 from app.conversations import ConversationSource
 from app.conversations.dependencies import get_conversation_catalog
-from app.social.assistant_coaching import AssistantCoachingService
-from app.social.assistant_coaching_models import AssistantCoachingOwnerDB, AssistantSuggestionDB
 from app.social.assistant_followup_models import (
     AssistantOutboxDB,
     AssistantRunDB,
@@ -53,8 +51,6 @@ async def system(tmp_path, monkeypatch):
         AssistantNotificationDB,
         SessionDB,
         SessionMessageDB,
-        AssistantCoachingOwnerDB,
-        AssistantSuggestionDB,
     ]
     async with engine.begin() as conn:
         for model in tables:
@@ -66,8 +62,6 @@ async def system(tmp_path, monkeypatch):
         session.add(SessionDB(session_id="web-session", query="Track my inspection", mode="assistant"))
         await session.commit()
     tasks, followups = AssistantTaskService(factory), AssistantFollowupService(factory)
-    capabilities = {"tool:read_file": {"kind": "tool", "target": "read_file", "revision": "v1"}}
-    coaching = AssistantCoachingService(factory, lambda: capabilities)
     source = SimpleNamespace(owner_user_id="alice", source=ConversationSource.WEB)
 
     async def find(session_id):
@@ -93,17 +87,6 @@ async def system(tmp_path, monkeypatch):
             goal="Inspection review",
             completion_criteria="Verified findings delivered",
         )
-        suggestion = (
-            await coaching.propose(
-                "default",
-                "alice",
-                require_assistant_request("web-session"),
-                capability_id="tool:read_file",
-                goal="Review uploaded notes",
-                reason="Evidence is in the notes",
-                suggested_prompt="Review the supplied notes",
-            )
-        )["suggestion"]
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"
     ) as client:
@@ -113,10 +96,7 @@ async def system(tmp_path, monkeypatch):
             tasks=tasks,
             followups=followups,
             factory=factory,
-            coaching=coaching,
-            capabilities=capabilities,
             task=task,
-            suggestion=suggestion,
             catalog=catalog,
             source=source,
         )
@@ -132,7 +112,6 @@ async def test_personal_matter_routes_are_gone_with_their_tools(system):
         ("get", f"/api/assistant/tasks/{system.task['task_id']}"),
         ("get", "/api/assistant/suggestions"),
         ("post", f"/api/assistant/tasks/{system.task['task_id']}/actions"),
-        ("post", f"/api/assistant/suggestions/{system.suggestion['suggestion_id']}/actions"),
     ):
         assert (await getattr(client, method)(path)).status_code == 404, path
     # 服务端数据仍在（定时任务与运维通报复用同一批表），只是不再有助手侧入口

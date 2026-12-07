@@ -46,6 +46,8 @@ nul
 # 前端构建入口与图表调试页是仓库文件，不放行会被新同名文件静默忽略
 !frontend/index.html
 !frontend/chart.html
+# frontend/guangdong/widget.html：广东浮球 widget 构建入口（文件在 project/guangdong）
+!frontend/guangdong/widget.html
 
 # Root-level Markdown documents may contain local notes or sensitive details.
 /*.md

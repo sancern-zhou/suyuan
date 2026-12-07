@@ -21,7 +21,7 @@ class WaitTaskTool(LLMTool):
         function_schema = {
             "name": "wait_task",
             "description": (
-                "等待后台任务完成，避免反复轮询状态。适用于 cli_session 返回的 cli_task_*、"
+                "等待后台任务完成，避免反复轮询状态。适用于 "
                 "spawn 返回的 spawn_task_*、助手委派返回的 delegation_*；默认自动识别任务类型。"
             ),
             "parameters": {

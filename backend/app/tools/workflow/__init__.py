@@ -71,10 +71,10 @@ __all__ = [
 
 # 延迟导入工作流工具类
 try:
-    from .deep_trace_workflow import DeepTraceWorkflow
-    register_workflow_tool(DeepTraceWorkflow)
+    from .quick_trace_workflow import QuickTraceWorkflow
+    register_workflow_tool(QuickTraceWorkflow)
 except ImportError as e:
-    print(f"Failed to import DeepTraceWorkflow: {e}")
+    print(f"Failed to import QuickTraceWorkflow: {e}")
 
 try:
     from .knowledge_qa_workflow import KnowledgeQAWorkflow
