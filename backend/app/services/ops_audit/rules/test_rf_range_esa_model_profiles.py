@@ -86,13 +86,23 @@ def _rule_ids(issues):
         ("RF_W_GASEOUSCHECK_SO2", "SO2", "CYYLCHECKVALUE", "1300", "AF22e", True),
         ("RF_W_GASEOUSCHECK_SO2", "SO2", "CYLLCHECKVALUE", "60", "AF22e", False),
         ("RF_W_GASEOUSCHECK_SO2", "SO2", "CYLLCHECKVALUE", "3", "AF22e", True),
-        # SO2 AF22e：紫外灯光强 ≥130（汇总表未标单位）
+        # SO2 AF22e：紫外灯光强 ≥130 mV（汇总表未标单位，站点 mV 口径读数佐证量纲）
         ("RF_W_GASEOUSCHECK_SO2", "SO2", "ZWDCHECKVALUE", "150", "AF22e", False),
         ("RF_W_GASEOUSCHECK_SO2", "SO2", "ZWDCHECKVALUE", "130", "AF22e", False),
         ("RF_W_GASEOUSCHECK_SO2", "SO2", "ZWDCHECKVALUE", "120", "AF22e", True),
+        # 带单位读数：131 mV 合格、120 mV 越界、5 V=5000 mV 合格、0.05 V=50 mV 越界
+        ("RF_W_GASEOUSCHECK_SO2", "SO2", "ZWDCHECKVALUE", "131mv", "AF22e", False),
+        ("RF_W_GASEOUSCHECK_SO2", "SO2", "ZWDCHECKVALUE", "130.7mv", "AF22e", False),
+        ("RF_W_GASEOUSCHECK_SO2", "SO2", "ZWDCHECKVALUE", "120mv", "AF22e", True),
+        ("RF_W_GASEOUSCHECK_SO2", "SO2", "ZWDCHECKVALUE", "129.7mv", "AF22e", True),
+        # 无单位读数按 V 面板口径读（<10 V）：站点 1444/1445/1520 长期填 2.6/2.7
+        ("RF_W_GASEOUSCHECK_SO2", "SO2", "ZWDCHECKVALUE", "2.7", "AF22e", False),
+        ("RF_W_GASEOUSCHECK_SO2", "SO2", "ZWDCHECKVALUE", "2.6", "AF22e", False),
+        ("RF_W_GASEOUSCHECK_SO2", "SO2", "ZWDCHECKVALUE", "2.7V", "AF22e", False),
         # 旧版 AF22m 紫外灯光强保留 2.0～9.0 V 口径
         ("RF_W_GASEOUSCHECK_SO2", "SO2", "ZWDCHECKVALUE", "5 V", "AF22m", False),
-        ("RF_W_GASEOUSCHECK_SO2", "SO2", "ZWDCHECKVALUE", "5 V", "AF22e", True),
+        ("RF_W_GASEOUSCHECK_SO2", "SO2", "ZWDCHECKVALUE", "5 V", "AF22e", False),
+        ("RF_W_GASEOUSCHECK_SO2", "SO2", "ZWDCHECKVALUE", "0.05 V", "AF22e", True),
         # SO2 AF22e：高压电源 1600～4000 mV / 反应室温度 48～52 ℃
         ("RF_W_GASEOUSCHECK_SO2", "SO2", "GYCHECKVALUE", "2000", "AF22e", False),
         ("RF_W_GASEOUSCHECK_SO2", "SO2", "GYCHECKVALUE", "1500", "AF22e", True),

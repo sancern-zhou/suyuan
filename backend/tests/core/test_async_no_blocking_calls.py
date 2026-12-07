@@ -58,6 +58,13 @@ BLOCKING_METHOD_NAMES = {
     "_query_station_day_data_segments",
 }
 
+# 跨文件同步函数的裸名登记（from ... import 形式）；这些函数内部做同步
+# 源库查询（pyodbc），async 作用域内必须经 to_thread 调用。
+BLOCKING_FUNCTION_NAMES = {
+    # app/services/ops_work_order_audit.py：源库 pyodbc 取数，单次可达数十秒
+    "fetch_ops_audit_dataset",
+}
+
 # 把调用明确调度到线程的入口；其参数表达式不扫描。
 OFFLOAD_HELPER_NAMES = {"to_thread", "run_in_executor"}
 
@@ -168,6 +175,10 @@ class ModuleInfo:
                 names = BLOCKING_MODULE_CALLS.get(module)
                 if names and original in names:
                     return ("api", f"{module}.{original}")
+                if original in BLOCKING_FUNCTION_NAMES:
+                    return ("api", f"{module}.{original}")
+            if func.id in BLOCKING_FUNCTION_NAMES:
+                return ("api", func.id)
             if func.id in BLOCKING_MODULE_CALLS.get("urllib.request", ()):
                 return ("api", func.id)
             if func.id in self.functions and func.id not in self.alias_to_import:

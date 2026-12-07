@@ -210,7 +210,88 @@ def test_weekly_station_duration_is_reported_as_deterministic_audit_issue():
     }
 
 
-def test_pm_week_sample_tube_temperature_status_yes_is_normal_without_remark():
+def test_date_only_window_does_not_flag_same_day_check_time():
+    """起止时间只有日期（00:00:00）时按日期比较（2026-12-07 组分站复盘）。
+
+    直接做 datetime 比较会让同日任何时分都"晚于 00:00:00 结束时间"，属规则缺陷。
+    组分站 SUP_ 表已整表跳过该规则，这里用主网表单锁住日期粒度判据本身。
+    """
+
+    issues: list[Issue] = []
+    form = {
+        "WORKINGORDERCODE": "CH2611281795859323021",
+        "CHECKDATE": "2026-11-30 17:24:48",
+        "StartTime": "2026-11-30 00:00:00",
+        "EndTime": "2026-11-30 00:00:00",
+    }
+
+    check_rf_time_ranges(
+        _order("CH2611281795859323021"),
+        [("RF_W_PMCHECK", form)],
+        issues,
+    )
+
+    assert "RF_CHECK_TIME_OUTSIDE_RANGE" not in _issue_ids(issues)
+
+
+def test_date_only_window_still_flags_check_time_on_another_day():
+    """窗口只有日期时，跨日仍要判出——不能把真实问题一起放过。
+
+    用主网表单验证判据本身：组分站 SUP_ 表已整表跳过该规则（starttime/endtime
+    是日期占位、checkdate 是保存时自动戳，见 test_sup_false_positive_guards），
+    因此这里改用主网表锁住"纯日期窗口按日期比较"的行为。
+    """
+
+    issues: list[Issue] = []
+    form = {
+        "WORKINGORDERCODE": "CH2611271795750220444",
+        "CHECKDATE": "2026-11-29 00:00:00",
+        "StartTime": "2026-11-27 00:00:00",
+        "EndTime": "2026-11-27 00:00:00",
+    }
+
+    check_rf_time_ranges(
+        _order("CH2611271795750220444"),
+        [("RF_W_PMCHECK", form)],
+        issues,
+    )
+
+    hits = [i for i in issues if i.rule_id == "RF_CHECK_TIME_OUTSIDE_RANGE"]
+    assert len(hits) == 1
+    evidence = json.loads(hits[0].evidence)
+    assert evidence["comparison_basis"] == "date"
+    assert evidence["window_date_only"] is True
+
+
+def test_real_time_window_keeps_datetime_comparison():
+    """窗口带真实时分时保持原有 datetime 判据，不因上面的修复放宽。"""
+
+    issues: list[Issue] = []
+    form = {
+        "WORKINGORDERCODE": "CH2605131778673426846",
+        "CHECKDATE": "2026-05-13 13:35:00",
+        "STARTTIME": "2026-05-13 13:30:00",
+        "ENDTIME": "2026-05-13 13:32:00",
+    }
+
+    check_rf_time_ranges(_order("CH2605131778673426846"), [("RF_W_ANYFORM", form)], issues)
+
+    hit = next(i for i in issues if i.rule_id == "RF_CHECK_TIME_OUTSIDE_RANGE")
+    evidence = json.loads(hit.evidence)
+    assert evidence["comparison_basis"] == "datetime"
+    assert evidence["window_date_only"] is False
+
+
+def test_sup_form_physical_table_name_resolves_to_chinese_name():
+    """组分站物理表名（SUP_RF_*）应映射到 RULEITEMTAG 登记的中文表单名。"""
+
+    from app.services.ops_audit.rf_form_names import rf_form_display_name
+
+    assert (
+        rf_form_display_name("SUP_RF_NH3RESPONSETIMEINSPECTION") == "NH3 响应时间检查记录"
+    )
+    assert rf_form_display_name("RF_W_GASEOUSCHECK_O3").startswith("臭氧（O3）")
+    assert rf_form_display_name("SUP_RF_UNKNOWN_TABLE") == "RF表单（中文名称待配置）"
     issues: list[Issue] = []
     forms = [
         (

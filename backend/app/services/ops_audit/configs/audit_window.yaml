@@ -4,9 +4,16 @@ audit_window:
   # 周一运行时锚点=当天（本周一），创建窗口 = [anchor-14天, anchor-7天)，
   # 即上上周一至上周日的完整自然周（如 2026-10-26 运行审核 10-12~10-18 创建的工单）；
   # 滞后完成的工单由后续运行按创建窗口自然补齐覆盖。
+  #
+  # 月末残缺周（merge_month_end=true）：
+  #   若该完整周是当月最后一个完整周、当月剩余日期不足一个完整周，窗口终点
+  #   扩展至下月 1 日 00:00，一次性完成当月剩余日期审核（如 2026-11-02 运行
+  #   审核 10-19~10-31 创建的工单）；下一轮只承接跨月周中属于新月份的日期，
+  #   不重复审核（如 2026-11-09 运行只审核 11-01，随后 11-16 恢复常规窗口）。
   anchor_weekday: Monday
   created_start_offset_days: 14
   created_end_offset_days: 7
+  merge_month_end: true
   finish_start_offset_days: null
   finish_end_offset_days: null
   require_finished_in_window: false

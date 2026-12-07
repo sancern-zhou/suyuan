@@ -316,7 +316,7 @@ def test_report_merges_linked_rules_without_merging_other_abnormalities(tmp_path
     result = _apply(tmp_path, source, review, [
         {"issue_id": item["issue_id"], "decision": "retain", "reason": "证据确认"} for item in source["items"]
     ])
-    report = json.loads(Path(result["report_input_path"]).read_text())
+    report = json.loads(Path(result["report_input_path"]).read_text(encoding="utf-8"))
     assert len(report["items"]) == (2 if extra else 1)
     row = report["items"][0]
     assert row["rule_ids"] == ["RF_RANGE_OUT_OF_SPEC", "RF_ABNORMAL_VALUE_NO_REMARK"]
@@ -354,7 +354,7 @@ def test_legacy_order_only_record_key_merges_only_with_unique_record(tmp_path: P
     result = _apply(tmp_path, source, build_review_input(source), [
         {"issue_id": item["issue_id"], "decision": "retain", "reason": "证据确认"} for item in source["items"]
     ])
-    report = json.loads(Path(result["report_input_path"]).read_text())
+    report = json.loads(Path(result["report_input_path"]).read_text(encoding="utf-8"))
     assert len(report["items"]) == (3 if ambiguous else 1)
 
 

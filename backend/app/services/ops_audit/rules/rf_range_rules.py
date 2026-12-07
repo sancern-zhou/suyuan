@@ -868,6 +868,16 @@ def _convert_structured_value_to_spec_unit(
         return numeric * 1000.0
     if not raw_unit and key == "sample_pressure" and brand == "XH" and target_unit == "kpa" and 20 <= numeric <= 35:
         return _convert_unit(numeric, "inHg", "kPa")
+    # 字段级「无单位读数按另一量纲读」声明（spec 的 unitless_as_unit/unitless_below）：
+    # 该字段现场存在仪表面板量与信号量两套填法且站点长期稳定（如 AF22e 紫外灯光强
+    # V 口径 2.6/2.7 与 mV 口径 131/219 并存），无单位读数落在量级阈值内即按声明
+    # 单位换算。阈值化声明只在读数小到不可能以规格单位读出时生效，
+    # 不会吞掉「120」这类真越界（120 mV 仍判超限）。
+    unitless_unit = spec.get("unitless_as_unit")
+    unitless_below = spec.get("unitless_below")
+    if not raw_unit and unitless_unit and unitless_below is not None:
+        if abs(numeric) < float(unitless_below):
+            return _convert_unit(numeric, unitless_unit, spec.get("unit"))
     return None
 
 

@@ -7,7 +7,9 @@ from typing import Any
 
 from app.services.ops_audit.config import rules_for_review_stage
 
-SEMANTIC_RULE_IDS = rules_for_review_stage("semantic_remark")
+SEMANTIC_RULE_IDS = rules_for_review_stage("semantic_remark") | rules_for_review_stage(
+    "attachment_semantic_review"
+)
 
 
 def build_semantic_candidates(audit: dict[str, Any]) -> dict[str, Any]:

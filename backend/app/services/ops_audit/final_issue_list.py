@@ -14,10 +14,19 @@ from app.services.ops_audit.issue_linking import (
     is_abnormal_fact_rule,
     issue_link_metadata,
 )
-from app.services.ops_audit.rf_form_names import rf_form_display_name
+from app.services.ops_audit.rf_form_names import rf_form_display_name, sup_form_display_name
 
 EXCLUDED_RULE_IDS = rules_for_review_stage("excluded")
 SEMANTIC_REMARK_RULE_IDS = rules_for_review_stage("semantic_remark")
+ATTACHMENT_SEMANTIC_REVIEW_RULE_IDS = rules_for_review_stage(
+    "attachment_semantic_review"
+)
+SEMANTIC_REVIEW_STAGES = {
+    "future_ocr",
+    "semantic_remark",
+    "technical_diagnostic",
+    "attachment_semantic_review",
+}
 
 
 def _orphan_semantic_review(issue: dict[str, Any]) -> bool:
@@ -31,7 +40,11 @@ def _orphan_semantic_review(issue: dict[str, Any]) -> bool:
     """
 
     rule_id = str(issue.get("rule_id") or "")
-    if rule_id in SEMANTIC_REMARK_RULE_IDS or is_abnormal_fact_rule(rule_id):
+    if (
+        rule_id in SEMANTIC_REMARK_RULE_IDS
+        or rule_id in ATTACHMENT_SEMANTIC_REVIEW_RULE_IDS
+        or is_abnormal_fact_rule(rule_id)
+    ):
         return False
     evidence = _parse_evidence(issue.get("evidence"))
     return evidence.get("needs_semantic_review") is True
@@ -55,7 +68,7 @@ def build_final_issue_list(
             if _should_exclude_issue(issue):
                 continue
             stage = review_stage_for_rule(issue.get("rule_id"))
-            if stage in {"future_ocr", "semantic_remark", "technical_diagnostic"}:
+            if stage in SEMANTIC_REVIEW_STAGES:
                 continue
             item = _issue_item(record, issue, stage)
             key = _item_key(item)
@@ -187,6 +200,10 @@ def _issue_item(record: dict[str, Any], issue: dict[str, Any], stage: str) -> di
     # 中文表名映射不到时回落到要求名称，避免报告出现"RF表单（中文名称待配置）"。
     requirement_name = str(evidence_data.get("requirement_name") or "").strip()
     rf_form_name = rf_form_display_name(rf_table)
+    # 组分站表单的中文名按 RULEITEMTAG 登记，物理表名匹配不到时用证据里的 tag 再解析
+    # 一次（否则报告显示"RF表单（中文名称待配置）"而非"NH3 响应时间检查记录"）。
+    if rf_form_name == "RF表单（中文名称待配置）":
+        rf_form_name = sup_form_display_name(evidence_data.get("ruleitemtag")) or rf_form_name
     if requirement_name and rf_form_name == "RF表单（中文名称待配置）":
         rf_form_name = requirement_name
     item = {
@@ -374,6 +391,8 @@ def _semantic_item(
         return None
 
     rf_table = result.get("rf_table") or _rf_table_from_field(result.get("field"))
+    stage = review_stage_for_rule(rule_id)
+    is_attachment_issue = rule_id in ATTACHMENT_SEMANTIC_REVIEW_RULE_IDS
     return {
         "working_order_code": result.get("working_order_code"),
         "station_id": _context_value(result, record_context, "station_id"),
@@ -388,8 +407,8 @@ def _semantic_item(
         "pollutant_type": result.get("pollutant_type"),
         "field_label": result.get("field_label"),
         "rule_id": rule_id,
-        "category": "异常说明问题",
-        "review_stage": "semantic_remark",
+        "category": "附件质量问题" if is_attachment_issue else "异常说明问题",
+        "review_stage": stage,
         "source": "semantic_review",
         "field": result.get("field") or "remark_closure",
         "message": _semantic_problem_description(result),
@@ -418,7 +437,7 @@ def _semantic_item_from_source_issue(
             "maintenance_type": _context_value(result, record_context, "maintenance_type"),
         },
         source_issue,
-        "semantic_remark",
+        review_stage_for_rule(rule_id),
     )
     base["source"] = "semantic_review"
     base["confidence"] = result.get("confidence")

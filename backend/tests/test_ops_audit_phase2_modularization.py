@@ -47,7 +47,10 @@ def test_attachment_requirements_are_config_driven():
 def test_rule_review_stages_separate_current_semantic_and_future_ocr():
     assert "RF_Q_PENDING_NO_REMARK" in rules_for_review_stage("semantic_remark")
     assert review_stage_for_rule("ATTACHMENT_REPORT_MISSING") == "future_ocr"
-    assert review_stage_for_rule("ATTACHMENT_PM_FLOW_CALIBRATION_VALUE_MISMATCH") == "flow_visual"
+    assert (
+        review_stage_for_rule("ATTACHMENT_PM_FLOW_CALIBRATION_VALUE_MISMATCH")
+        == "attachment_semantic_review"
+    )
     assert review_stage_for_rule("ATTACHMENT_FLOW_VISUAL_DIAGNOSTIC") == "technical_diagnostic"
     assert review_stage_for_rule("RF_RANGE_UNIT_MISMATCH") == "technical_diagnostic"
     assert review_stage_for_rule("RF_MISSING") == "deterministic"

@@ -166,7 +166,7 @@ class OpsAuditFetchDatasetTool(LLMTool):
                         },
                         "audit_window_preset": {
                             "type": "string",
-                            "description": "审核窗口预设：weekly_created 按自然周回看上上周一 00:00 至上周一 00:00 创建的工单（不限完成状态，周一运行审核上上周完整周，如 2026-10-26 运行审核 10-12~10-18 创建的工单）；none 关闭默认窗口。仅用于周期审核/周审核窗口，不用于用户要求某段时间完成/办结的工单。",
+                            "description": "审核窗口预设：weekly_created 按自然周回看上上周一 00:00 至上周一 00:00 创建的工单（不限完成状态，周一运行审核上上周完整周，如 2026-10-26 运行审核 10-12~10-18 创建的工单；若该完整周为月末最后一个完整周、当月剩余日期不足一个完整周，窗口自动扩展至月末一次审完，如 2026-11-02 运行审核 10-19~10-31，下一轮只承接跨月周中属于新月份的日期）；none 关闭默认窗口。仅用于周期审核/周审核窗口，不用于用户要求某段时间完成/办结的工单。",
                         },
                         "evidence_level": {
                             "type": "string",
@@ -245,24 +245,25 @@ class OpsAuditFetchDatasetTool(LLMTool):
         **_: Any,
     ) -> Dict[str, Any]:
         try:
-            result = fetch_ops_audit_dataset(
-                OpsWorkOrderAuditConfig(
-                    limit=max(1, min(int(limit or 200), 3000)),
-                    order_statuses=_merge_single_and_many(None, order_statuses),
-                    create_time_start=create_time_start,
-                    create_time_end=create_time_end,
-                    finish_time_start=finish_time_start,
-                    finish_time_end=finish_time_end,
-                    audit_window_preset=audit_window_preset,
-                    station_ids=_merge_single_and_many(station_id, station_ids),
-                    operation_units=_as_list(operation_units),
-                    order_types=_merge_single_and_many(order_type, order_types),
-                    maintenance_types=_merge_single_and_many(maintenance_type, maintenance_types),
-                    working_order_codes=_as_list(working_order_codes),
-                    evidence_level=evidence_level,
-                    output_dir=_effective_audit_output_dir(context, output_dir),
-                )
+            config = OpsWorkOrderAuditConfig(
+                limit=max(1, min(int(limit or 200), 3000)),
+                order_statuses=_merge_single_and_many(None, order_statuses),
+                create_time_start=create_time_start,
+                create_time_end=create_time_end,
+                finish_time_start=finish_time_start,
+                finish_time_end=finish_time_end,
+                audit_window_preset=audit_window_preset,
+                station_ids=_merge_single_and_many(station_id, station_ids),
+                operation_units=_as_list(operation_units),
+                order_types=_merge_single_and_many(order_type, order_types),
+                maintenance_types=_merge_single_and_many(maintenance_type, maintenance_types),
+                working_order_codes=_as_list(working_order_codes),
+                evidence_level=evidence_level,
+                output_dir=_effective_audit_output_dir(context, output_dir),
             )
+            # 源库取数为同步 pyodbc（单次可达数十秒）：不得占用事件循环
+            # （AGENTS.md 后台任务与事件循环隔离），与规则工具一致走线程。
+            result = await asyncio.to_thread(fetch_ops_audit_dataset, config)
             summary_text = self._summary_text(result)
             result["summary_text"] = summary_text
             return _standard_success(self.name, summary_text, result)

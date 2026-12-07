@@ -13,6 +13,7 @@ import pytest
 from app.services.ops_audit.models import Issue
 from app.services.ops_audit.rules.sup_form_rules import (
     ABNORMAL_RULE_ID,
+    CHECKDATE_OVERWRITE_RULE_ID,
     DATE_RULE_ID,
     FORMULA_RULE_ID,
     RANGE_RULE_ID,
@@ -1036,18 +1037,73 @@ def test_nh3_calibration_out_of_range_hits():
     assert labels == {"反应室温度", "转化炉温度", "反应室压力"}
 
 
-def test_nh3_calibration_cx_variant_reuses_profile():
-    """CX 变体共用同一张分表与同一套题目项列，档案合并复用。"""
+def test_nh3_calibration_cx_variant_does_not_reuse_te_ranges():
+    """CX 变体不得套用 TE-17i 区间（2026-12-07 南沙科大 CX-ammonia-650 复盘）。
+
+    全量 15 行按 TE 区间判 15/15 四项全越界：CX 反应室温度恒 49.99~50.01（正常
+    48-52℃）、采样流量 460~844 为 mL/min 量级。CX 档案暂不落数值区间，待业务
+    确认量程与单位后再补。
+    """
 
     issues = _run_nh3(
         {
             "RULEITEMTAG": "Sup_RF_NH3CalibrationCX",
-            "WORKINGORDERCODE": "CH_NH3CX",
-            "CHECKDATE": "2026-10-20",
-            "string6": "95.4",
+            "WORKINGORDERCODE": "CH2611281795859446956",
+            "DEVICEBRAND": "创行科技",
+            "DEVICEMODEL": "CX-ammonia-650",
+            "CHECKDATE": "2026-11-30 18:12:59",
+            "string1": "460.09",
+            "string6": "50",
+            "string7": "825",
+            "string8": "2.20",
         }
     )
-    assert [i for i in issues if i.rule_id == RANGE_RULE_ID]
+    assert [i for i in issues if i.rule_id == RANGE_RULE_ID] == []
+
+
+def test_nh3_calibration_cx_profile_still_tracks_cycle_timeliness():
+    """CX 档案保留周期及时性口径，不是空档案。"""
+
+    from app.services.ops_audit.config import load_sup_form_profiles
+
+    profile = load_sup_form_profiles()["form_profiles"]["Sup_RF_NH3CalibrationCX"]
+    assert profile["cycle"] == "month"
+    assert profile["max_fill_lag_days"] == 31
+    assert profile["display_name"] == "NH3 分析仪校准记录（CX 型）"
+
+
+def test_nh3_calibration_range_issue_reports_remark_as_missing_when_column_blank():
+    """备注列存在但为空 => 未填写；下游据此显示"未填写"而非"备注信息未取得"。"""
+
+    issues = _run_nh3(
+        {
+            "RULEITEMTAG": "Sup_RF_NH3Calibration",
+            "WORKINGORDERCODE": "CH_NH3_REMARK",
+            "CHECKDATE": "2026-10-31",
+            "string1": "791.64",
+            "REMARK": "",
+            "remark1": "",
+        }
+    )
+    hit = next(i for i in issues if i.rule_id == RANGE_RULE_ID)
+    evidence = json.loads(hit.evidence)
+    assert "remark_candidates" in evidence
+    assert all(not str(value or "").strip() for value in evidence["remark_candidates"].values())
+
+
+def test_nh3_calibration_range_issue_omits_remark_candidates_without_columns():
+    """表单没有备注列时不伪造候选集，让报告保持"备注信息未取得"。"""
+
+    issues = _run_nh3(
+        {
+            "RULEITEMTAG": "Sup_RF_NH3Calibration",
+            "WORKINGORDERCODE": "CH_NH3_NO_REMARK",
+            "CHECKDATE": "2026-10-31",
+            "string1": "791.64",
+        }
+    )
+    hit = next(i for i in issues if i.rule_id == RANGE_RULE_ID)
+    assert "remark_candidates" not in json.loads(hit.evidence)
 
 
 def test_daily_inspection_has_no_numeric_range_rule():
@@ -1493,3 +1549,109 @@ def test_date_pair_next_before_prev_without_year_pattern_keeps_plain_text():
     assert violation["kind"] == "end_before_start"
     assert "suspected_year_typo" not in violation
     assert "有效期 2025-01-01" in matched[0].message
+
+
+# ---------------------------------------------------------------------------
+# SUP_CHECKDATE_OVERWRITTEN_BY_SAVE（2026-12-07 业务确认）
+#
+# 组分站表单的 checkdate 由保存动作写入。运维 11-27 完成作业、11-29 才重新
+# 保存时，checkdate 被冲成 11-29，报表看起来像"检查日期晚于作业日期"。
+# 新峰 CH2611271795750220444 即此形态；覆盖还会让周期及时性按 0 滞后通过。
+# ---------------------------------------------------------------------------
+
+
+def _overwrite_form(**overrides):
+    form = {
+        "RULEITEMTAG": "Sup_RF_NH3ResponseTimeInspection",
+        "POLLUTANTTYPE": "NH3",
+        "CHECKDATE": "2026-11-29 00:00:00",
+        "CREATETIME": "2026-11-27 11:30:20",
+        "UPDATETIME": "2026-11-29 00:07:21",
+        "calibrationdate": "2026-11-27 00:00:00",
+        "starttime": "2026-11-27 00:00:00",
+        "endtime": "2026-11-27 00:00:00",
+    }
+    form.update(overrides)
+    return form
+
+
+def test_checkdate_overwrite_flags_save_date_replacing_job_date():
+    issues = _run(_overwrite_form())
+
+    matched = [issue for issue in issues if issue.rule_id == CHECKDATE_OVERWRITE_RULE_ID]
+    assert len(matched) == 1
+    evidence = json.loads(matched[0].evidence)
+    assert evidence["checkdate"] == "2026-11-29 00:00:00"
+    assert evidence["update_time"] == "2026-11-29 00:07:21"
+    assert evidence["actual_lag_days"] == 2
+    assert evidence["timeliness_understated"] is True
+    assert evidence["job_dates"]["calibrationdate"].startswith("2026-11-27")
+    assert "检查日期疑似被保存动作覆盖" in matched[0].message
+
+
+def test_checkdate_overwrite_skips_timestamped_checkdate():
+    """带时刻的 checkdate 本身就是保存时间戳，不是手工填的作业日期。"""
+
+    issues = _run(_overwrite_form(CHECKDATE="2026-11-29 00:07:21"))
+    assert CHECKDATE_OVERWRITE_RULE_ID not in _rule_ids(issues)
+
+
+def test_checkdate_overwrite_skips_single_save_session():
+    """创建与保存同日（未跨日重存）不构成覆盖。"""
+
+    issues = _run(_overwrite_form(UPDATETIME="2026-11-27 18:20:00"))
+    assert CHECKDATE_OVERWRITE_RULE_ID not in _rule_ids(issues)
+
+
+def test_checkdate_overwrite_skips_when_a_job_date_matches_checkdate():
+    """有作业日期与检查日期同日时，检查日期是被正确填写的。"""
+
+    issues = _run(
+        _overwrite_form(starttime="2026-11-29 00:00:00", endtime="2026-11-29 00:00:00")
+    )
+    assert CHECKDATE_OVERWRITE_RULE_ID not in _rule_ids(issues)
+
+
+def test_checkdate_overwrite_skips_sentinel_dates():
+    """1900-01-01 是空值哨兵，不应被当成作业日期参与比较。"""
+
+    issues = _run(
+        _overwrite_form(starttime="1900-01-01 00:00:00", endtime="1900-01-01 00:00:00")
+    )
+    matched = [issue for issue in issues if issue.rule_id == CHECKDATE_OVERWRITE_RULE_ID]
+    assert len(matched) == 1
+    evidence = json.loads(matched[0].evidence)
+    assert "starttime" not in evidence["job_dates"]
+    assert evidence["job_dates"]["calibrationdate"].startswith("2026-11-27")
+
+
+def test_checkdate_overwrite_requires_update_time():
+    issues = _run(_overwrite_form(UPDATETIME=None))
+    assert CHECKDATE_OVERWRITE_RULE_ID not in _rule_ids(issues)
+
+
+def test_checkdate_overwrite_uses_rule_catalog_category():
+    from app.services.ops_audit.rule_taxonomy import issue_category
+
+    assert issue_category(CHECKDATE_OVERWRITE_RULE_ID, "时间合理性") == "时间合理性问题"
+
+
+def test_checkdate_overwrite_reads_mixed_case_source_columns():
+    """源库列名既非全大写也非全小写（CalibrationDATE/StartTime），查找必须大小写无关。"""
+
+    form = {
+        "RULEITEMTAG": "Sup_RF_NH3ResponseTimeInspection",
+        "CheckDate": "2026-11-29 00:00:00",
+        "CreateTime": "2026-11-27 11:30:20",
+        "UpdateTime": "2026-11-29 00:07:21",
+        "CalibrationDATE": "2026-11-27 00:00:00",
+        "StartTime": "2026-11-27 00:00:00",
+        "EndTime": "2026-11-27 00:00:00",
+    }
+    issues = _run(form)
+
+    matched = [issue for issue in issues if issue.rule_id == CHECKDATE_OVERWRITE_RULE_ID]
+    assert len(matched) == 1
+    evidence = json.loads(matched[0].evidence)
+    assert set(evidence["job_dates"]) == {"calibrationdate", "starttime", "endtime"}
+    assert evidence["actual_lag_days"] == 2

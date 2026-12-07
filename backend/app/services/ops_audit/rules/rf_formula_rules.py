@@ -15,6 +15,10 @@ PRESSURE_TRUE_VALUE_RULE_ID = "RF_Q_GASEOUSFLOWCHECK_PRESSURE_TRUE_VALUE_MISMATC
 MONTHLY_GAS_FLOW_ERROR_RANGE_RULE_ID = "RF_M_GASEOUSFLOWCHECK_ERROR_OUT_OF_RANGE"
 PM_MEMBRANE_ERROR_RANGE_RULE_ID = "RF_PM_MEMBRANE_ERROR_OUT_OF_RANGE"
 QUARTER_GAS_FLOW_TARGET_POINT_RULE_ID = "RF_Q_GASEOUS_FLOW_TARGET_POINT_MISMATCH"
+# 季度流量点：字段名里的数字是"满量程百分比"，期望值 = 百分比 × 作业满量程。
+# 高点三档共用 0-10000 ccm MFC；低点三档存在 0-100 与 0-50 ccm 两种规格。
+_QUARTER_HIGH_FLOW_POINTS = {"85": 85.0, "60": 60.0, "35": 35.0}
+_QUARTER_LOW_FLOW_POINTS = {"80": 80.0, "50": 50.0, "20": 20.0}
 SKIP_TOKENS = {"", "/", "-", "nan", "none", "null", "无", "无该项指标", "不适用", "未填写"}
 
 
@@ -401,43 +405,85 @@ def _check_quarter_gas_flow_target_points(table: str, form: dict[str, Any]) -> l
 
     Falls back to the raw valve reading only when the corrected flow is absent.
     Zero/blank readings mean the point was not executed and are skipped.
+
+    Nominal values are percentages of the working full scale, not absolute
+    constants: high points are 85/60/35% of a 0-10000 (ccm) mass flow controller,
+    low points 80/50/20% of either a 0-100 or 0-50 MFC.  Assuming 100 for the low
+    range misreported every 50-sccm station: 贵屿子站 CH2611251795589135034 and
+    1549 run 80/50/20% as 39.98/24.99/9.98 with matching on-site photos, yet the
+    hardcoded 80/50/20 flagged them as wrong points.  The full scale is therefore
+    inferred from the points actually filled in (they must all agree within 2%,
+    which needs at least two points); otherwise the legacy 100/10000 baseline is
+    kept so a mis-keyed or drifting point is still reported.
     """
 
     violations = []
-    point_targets = {
-        "85": 8500,
-        "60": 6000,
-        "35": 3500,
-        "80": 80,
-        "50": 50,
-        "20": 20,
-    }
-    for point, expected in point_targets.items():
-        setpoint_field = f"DF_Valuve_{point}"
-        corrected_field = f"DF_Qm_{point}"
-        setpoint = _num(form.get(setpoint_field))
-        corrected = _num(form.get(corrected_field))
-        actual = corrected if corrected is not None and corrected > 0 else setpoint
-        if actual is None or actual <= 0:
+    for points, full_scales in (
+        (_QUARTER_HIGH_FLOW_POINTS, (10000.0,)),
+        (_QUARTER_LOW_FLOW_POINTS, (100.0, 50.0)),
+    ):
+        readings = {}
+        for point in points:
+            setpoint = _num(form.get(f"DF_Valuve_{point}"))
+            corrected = _num(form.get(f"DF_Qm_{point}"))
+            actual = corrected if corrected is not None and corrected > 0 else setpoint
+            if actual is None or actual <= 0:
+                continue
+            field = (
+                f"DF_Qm_{point}"
+                if corrected is not None and corrected > 0
+                else f"DF_Valuve_{point}"
+            )
+            readings[point] = {"actual": actual, "field": field, "setpoint": setpoint}
+        if not readings:
             continue
-        field = corrected_field if corrected is not None and corrected > 0 else setpoint_field
-        tolerance = max(abs(expected) * 0.05, 0.5)
-        if abs(actual - expected) <= tolerance:
-            continue
-        violations.append(
-            {
-                "rf_table": table,
-                "field": field,
-                "point": point,
-                "actual": actual,
-                "expected_target": expected,
-                "allowed_tolerance": round(tolerance, 6),
-                "setpoint_field": setpoint_field,
-                "setpoint_value": setpoint,
-                "violation_type": "target_point_mismatch",
-            }
-        )
+        full_scale = _infer_quarter_flow_full_scale(readings, points, full_scales)
+        for point, reading in readings.items():
+            expected = points[point] / 100.0 * full_scale
+            tolerance = max(abs(expected) * 0.05, 0.5)
+            if abs(reading["actual"] - expected) <= tolerance:
+                continue
+            violations.append(
+                {
+                    "rf_table": table,
+                    "field": reading["field"],
+                    "point": point,
+                    "actual": reading["actual"],
+                    "expected_target": round(expected, 6),
+                    "allowed_tolerance": round(tolerance, 6),
+                    "full_scale": round(full_scale, 6),
+                    "setpoint_field": f"DF_Valuve_{point}",
+                    "setpoint_value": reading["setpoint"],
+                    "violation_type": "target_point_mismatch",
+                }
+            )
     return violations
+
+
+def _infer_quarter_flow_full_scale(
+    readings: dict[str, dict[str, Any]],
+    points: dict[str, float],
+    full_scales: tuple[float, ...],
+) -> float:
+    """Pick the working full scale the filled points agree on, else the baseline.
+
+    Each reading implies ``actual / (point% / 100)``.  A known scale is accepted
+    when every filled point in the group lines up with it (2%), because the
+    cross-point consistency is itself the evidence.  A single filled point cannot
+    tell a 50-sccm station's correct 20% (9.98) from a 100-sccm station's
+    mis-keyed 20% (10), so it falls back to ``full_scales[0]`` and still reports
+    the drift/mis-keying rather than explaining it away.
+    """
+
+    implied = [
+        reading["actual"] / (points[point] / 100.0) for point, reading in readings.items()
+    ]
+    if len(implied) < 2:
+        return full_scales[0]
+    for full_scale in full_scales:
+        if all(abs(value - full_scale) / full_scale <= 0.02 for value in implied):
+            return full_scale
+    return full_scales[0]
 
 
 def _check_quarter_pressure_true_value(table: str, form: dict[str, Any]) -> list[dict[str, Any]]:

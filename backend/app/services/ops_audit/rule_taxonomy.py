@@ -65,6 +65,7 @@ def issue_category(rule_id: str | None, category: str | None = None) -> str:
         "RF_HY_ENV_HUMIDITY_CALIBRATION_DATE_INVALID",
         "SUP_DATE_REASONABLENESS",
         "SUP_CYCLE_TIMELINESS",
+        "SUP_CHECKDATE_OVERWRITTEN_BY_SAVE",
     }:
         return "时间合理性问题"
     if rule in {

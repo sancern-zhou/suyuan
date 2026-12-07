@@ -108,7 +108,7 @@ def test_archive_visual_evidence_downloads_remote_source(tmp_path: Path, monkeyp
 
     monkeypatch.setenv("OPS_ATTACHMENT_BASE_URL", "https://attachments.example")
     monkeypatch.setattr(
-        "app.services.ops_audit.visual_evidence.requests.get",
+        "app.services.ops_audit.visual_evidence.guarded_get",
         lambda url, timeout: Response(),
     )
     audit = {
@@ -184,6 +184,25 @@ def test_archive_visual_evidence_deduplicates_same_source_within_one_issue(
     assert len(evidence["evidence_images"]) == 1
 
 
+def _confirmed_attachment_semantic(issue: dict, code: str = "WO-1") -> dict:
+    """Build the minimal LLM-review result required to promote an image finding."""
+
+    return {
+        "results": [
+            {
+                "working_order_code": code,
+                "judgment": "confirmed_issue",
+                "supported_rule_ids": [issue["rule_id"]],
+                "can_promote_to_final_issue": True,
+                "confidence": 0.92,
+                "conclusion": "语义复核确认附件图片识别问题成立。",
+                "source_issue": issue,
+                "evidence_summary": {"sample_issues": [issue]},
+            }
+        ]
+    }
+
+
 def test_final_issue_list_exposes_archived_visual_evidence() -> None:
     evidence_images = [
         {
@@ -223,7 +242,9 @@ def test_final_issue_list_exposes_archived_visual_evidence() -> None:
         ]
     }
 
-    result = build_final_issue_list(audit)
+    result = build_final_issue_list(
+        audit, _confirmed_attachment_semantic(audit["records"][0]["scoring_issues"][0])
+    )
 
     assert result["items"][0]["evidence_images"] == evidence_images
 

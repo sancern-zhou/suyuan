@@ -1388,14 +1388,26 @@ def _first_present(record: dict[str, Any], fields: list[str]) -> Any:
 def _number(value: Any) -> float | None:
     if value is None:
         return None
+    if isinstance(value, (int, float)):
+        # 单元格直接给出数值（含科学计数法如 4.28949333422995e-05）时不走文本正则，
+        # 否则尾数被截断、指数丢失，把 4.29e-05 误读成 4.29（田心山 CH2611231795440713129）。
+        return None if value != value else float(value)
     text = str(value).strip()
     if not text or text in {"/", "-", "无", "NA", "N/A"}:
         return None
     text = text.replace("％", "%")
-    match = re.search(r"[-+]?\d+(?:\.\d+)?", text)
+    try:
+        return float(text)
+    except ValueError:
+        pass
+    # 文本形态也要接受指数：附件单元格可能以文本存储 "4.289e-05"/"1.2E-3"。
+    match = re.search(r"[-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?", text)
     if not match:
         return None
-    return float(match.group(0))
+    try:
+        return float(match.group(0))
+    except ValueError:
+        return None
 
 
 def _is_explicit_not_applicable(value: Any) -> bool:

@@ -203,7 +203,7 @@ def test_explanation_cannot_survive_excluded_or_pending_fact(tmp_path, fact_deci
         {"issue_id": source["items"][1]["issue_id"], "decision": "retain", "reason": "missing remark"},
     ], expected_source_sha256=issue_list_sha256(source))
     assert result["retained_count"] == 0
-    decisions = json.loads((tmp_path / "latest_finished_work_orders_review_decisions.json").read_text())
+    decisions = json.loads((tmp_path / "latest_finished_work_orders_review_decisions.json").read_text(encoding="utf-8"))
     assert decisions["decisions"][1]["decision"] == expected
 
 

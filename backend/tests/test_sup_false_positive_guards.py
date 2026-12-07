@@ -20,6 +20,7 @@ from app.services.ops_audit.rules.form_presence_rules import (
     check_form_data_missing,
 )
 from app.services.ops_audit.rules.rf_required_rules import check_rf_required_fields
+from app.services.ops_audit.rules.rf_time_rules import check_rf_time_ranges
 
 
 def _env_temp_issues(form, table):
@@ -101,5 +102,88 @@ def test_form_data_missing_silent_when_forms_present():
     issues = _form_missing_issues(
         {"WORKINGORDERCODE": "CH_OK", "DDWORKINGORDERSTATUS": "Finish"},
         [("SUP_RF_COMMON", {"WORKINGORDERCODE": "CH_OK"})],
+    )
+    assert issues == []
+
+
+# ---------------------------------------------------------------------------
+# 2026-12-07 时间窗误报复盘
+#
+# 组分站周报出现 3 条 RF_CHECK_TIME_OUTSIDE_RANGE，源库实查全部为结构性误报：
+# sup_rf_* 分表的 starttime/endtime 只存日期选值（时刻恒 00:00:00，多数行
+# start==end），checkdate 是保存时自动戳（CheckDate 带时刻的行与 CreateTime
+# 精确到毫秒相等）。主网"检查时间落在起止时间内"的判据在这些表上不成立。
+# ---------------------------------------------------------------------------
+
+
+def _time_issues(form, table):
+    issues = []
+    check_rf_time_ranges({"WORKINGORDERCODE": "CH_TEST"}, [(table, form)], issues)
+    return [issue for issue in issues if issue.rule_id == "RF_CHECK_TIME_OUTSIDE_RANGE"]
+
+
+def test_main_net_time_window_still_flags_outside_check_time():
+    """主网表单时间窗规则本身未被削掉（确认护栏只针对 SUP 表）。"""
+
+    form = {
+        "CHECKTIME": "2026-05-26 19:00:00",
+        "STARTTIME": "2026-05-26 13:30:00",
+        "ENDTIME": "2026-05-26 14:30:00",
+    }
+    assert len(_time_issues(form, "RF_W_PMCHECK")) == 1
+
+
+def test_sup_form_skips_main_net_time_window_rule():
+    """组分站分表的日期占位 + 自动戳组合不应被主网时间窗判为问题。"""
+
+    # 新峰 CH2611271795750220444 原始行：CheckDate 为 11-29 保存戳，
+    # StartTime/EndTime 是 11-27 的日期占位（两者相等）。
+    for table, form in (
+        (
+            "SUP_RF_NH3RESPONSETIMEINSPECTION",
+            {
+                "CHECKDATE": "2026-11-29 00:00:00",
+                "STARTTIME": "2026-11-27 00:00:00",
+                "ENDTIME": "2026-11-27 00:00:00",
+            },
+        ),
+        (
+            "SUP_RF_NH3RESPONSETIMEINSPECTION",
+            {
+                "CHECKDATE": "2026-11-30 17:24:48",
+                "STARTTIME": "2026-11-30 00:00:00",
+                "ENDTIME": "2026-11-30 00:00:00",
+            },
+        ),
+        (
+            "SUP_RF_DEVICEMULTIPOINT_NOY",
+            {
+                "CHECKDATE": "2026-11-25 17:38:15",
+                "STARTTIME": "2026-11-25 00:00:00",
+                "ENDTIME": "2026-11-25 00:00:00",
+            },
+        ),
+    ):
+        assert _time_issues(form, table) == [], f"{table} 被主网时间窗规则误命中"
+
+
+def test_sup_form_skips_weekly_and_multipoint_duration_rules():
+    """同一护栏覆盖同文件里的时长类规则，避免 SUP 表按主网时长口径误判。"""
+
+    order = {
+        "WORKINGORDERCODE": "CH_TEST",
+        "DDWORKINGORDERTYPE": "Check",
+        "MAINTENANCETYPE": "Week",
+    }
+    issues = []
+    check_rf_time_ranges(
+        order,
+        [
+            (
+                "SUP_RF_W_INSPECTIONSUMMARY",
+                {"STATIONINTIME": "2026-11-27 09:00:00", "STATIONOUTTIME": "2026-11-27 09:03:00"},
+            )
+        ],
+        issues,
     )
     assert issues == []

@@ -11,7 +11,10 @@ from app.services.ops_audit.semantic.reviewer import _call_semantic_llm_json
 
 STATION_MAINTAIN_TYPE_DEFINITIONS = {
     "particle_clock_photo": "颗粒物仪器时钟、时间、显示数据或颗粒物仪器检查相关现场照片",
-    "data_logger_clock_photo": "数据采集仪、数采仪时钟、时间、显示数据或时间一致性相关现场照片",
+    "data_logger_clock_photo": (
+        "数据采集仪、数采仪、数据采集工控机（工控机）时钟、时间、显示数据"
+        "或时间一致性相关现场照片"
+    ),
     "filter_cleaning_photo": "空调滤网、仪器防尘网、过滤网、滤膜网清洗相关现场照片",
 }
 

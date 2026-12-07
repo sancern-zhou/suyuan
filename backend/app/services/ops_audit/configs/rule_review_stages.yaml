@@ -9,6 +9,18 @@ stages:
     - RF_PM_TAPE_USAGE_INVALID
     - RF_PM_PRESSURE_UNIT_MISMATCH
     - ATTACHMENT_STATION_MAINTAIN_PHOTO_SEMANTIC_MISSING
+  # 附件读数类图片识别规则（视觉读数值与表单值比对）统一先经 LLM 语义复核再定稿：
+  # confirmed 才进入正式问题清单，cleared 撤销，uncertain 转人工核验。
+  # 水印/日期类视觉规则仍走现有视觉待人工复核路径，本阶段暂不纳入；
+  # manual_visual_review 规则本身只输出"待人工复核"，不经该阶段。
+  # 本阶段必须排在 flow_visual 之前，review_stage_for_rule 按首个命中阶段返回；
+  # flow_visual 仍保留，用于视觉证据强度门槛。
+  attachment_semantic_review:
+    - ATTACHMENT_PM_FLOW_CALIBRATION_VALUE_MISMATCH
+    - ATTACHMENT_GAS_FLOW_DISPLAY_VALUE_MISMATCH
+    - ATTACHMENT_GAS_FLOW_MEASURED_VALUE_MISMATCH
+    - ATTACHMENT_PM_MEMBRANE_VALUE_MISMATCH
+    - ATTACHMENT_PM_TEMP_PRESSURE_VALUE_MISMATCH
   flow_visual:
     - ATTACHMENT_PM_FLOW_CALIBRATION_VALUE_MISMATCH
     - ATTACHMENT_GAS_FLOW_DISPLAY_VALUE_MISMATCH

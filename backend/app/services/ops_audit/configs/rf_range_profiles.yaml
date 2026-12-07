@@ -513,10 +513,19 @@ so2_weekly_check_profiles:
       - key: uv_lamp_intensity
         label: 紫外灯光强
         field: ZWDCHECKVALUE
-        # 新版 AF22e：紫外灯光强 ≥130（汇总表未标注单位，按数值口径比对；单位待业务确认）
+        # 新版 AF22e：紫外灯光强 ≥130 mV（《ESA新旧版周巡检工单参数范围汇总表》未标单位，
+        # 按 mV 建模：站点 1557/1558 明写 219mv/131mv 佐证下限量纲）。
+        # 现场同一型号存在 V 面板口径填法：1444/1445/1520 长期填 2.6/2.7（并明确写过 2.7V），
+        # 2.6 V = 2600 mV 实为合格。无单位读数 <10 时按 V 读，避免把 V 口径判成超限；
+        # 读数 10~130 的无单位值仍按 mV 判越界（如 129.7mv 属真实灯衰减）。
         model_ranges:
           ESA:
-            AF22E: {min: 130, operator: ">="}
+            AF22E:
+              min: 130
+              operator: ">="
+              unit: mV
+              unitless_as_unit: V
+              unitless_below: 10
         ranges:
           API: {min: 700, max: 4000, unit: mV}
           FPI: {min: 1.5, max: 4.096, unit: V}

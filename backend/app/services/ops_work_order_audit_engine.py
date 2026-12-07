@@ -1015,7 +1015,7 @@ def fetch_dataset(
                             ),
                         }
                         logger.warning("ops_audit_sup_table_not_order_addressable",
-                                       table=table, error=message)
+                                       extra={"table": table, "error": message})
                         continue
                     error_rows = [{"_query_error": message}]
                     selected_rows, stats = _select_rf_forms_with_filter_stats(table_key, error_rows)
@@ -1052,7 +1052,8 @@ def fetch_dataset(
                 form_table_outcomes["SUP_MTC_TASKITEM"] = {
                     "status": "error", "rows": 0, "error": str(exc),
                 }
-                logger.warning("ops_audit_source_sup_taskitems_failed", error=str(exc))
+                logger.warning("ops_audit_source_sup_taskitems_failed",
+                               extra={"error": str(exc)})
         else:
             for table in RF_TABLES:
                 try:

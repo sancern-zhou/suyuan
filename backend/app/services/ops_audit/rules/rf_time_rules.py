@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from app.services.ops_audit.config import load_rf_field_profiles
 from app.services.ops_audit.models import Issue
-from app.services.ops_audit.rules.base import add_issue
+from app.services.ops_audit.rules.base import add_issue, is_sup_form_table
 
 RF_FIELD_PROFILES = load_rf_field_profiles()
 TIME_ONLY_WINDOW_TABLES = {"RF_TW_PmFlowCalibrate", "RF_TW_PmFlowCheck"}
@@ -37,10 +37,17 @@ def check_rf_time_ranges(
     - RF_CHECK_TIME_OUTSIDE_RANGE: Check time is outside the start/end time range
 
     The rule is configurable via rf_field_profiles.yaml.
+
+    组分站表单（SUP_ 前缀表）不在此判定：其 starttime/endtime 只存日期选值
+    （时刻恒 00:00:00、多数行 start==end），checkdate 是保存时自动戳，主网
+    "检查时间落在起止时间内"的判据不成立，命中即结构性误报。组分站的时间
+    一致性问题由 sup_form_rules 的日期一致性口径处理。
     """
 
     for table, form in forms:
         if form.get("_query_error"):
+            continue
+        if is_sup_form_table(table):
             continue
 
         _check_time_outside_range(order, table, form, issues)
@@ -198,20 +205,31 @@ def _check_time_outside_range(
     if not check_time:
         return
 
-    if start_time and end_time:
-        if start_time <= check_time <= end_time:
+    # 起止时间字段只填了日期（00:00:00）时窗口退化为"单日"，而检查时间往往带时分。
+    # 直接做 datetime 比较会让同日任何时分（如 17:24:48）都"晚于 00:00:00 结束时间"，
+    # 2026-12-07 组分站审核因此产生 2 条同形误报。窗口为纯日期时改按日期比较；
+    # 检查时间跨日（如 11-29 vs 11-27）仍照常判出。
+    compare_check, compare_start, compare_end, window_date_only = _comparison_values(
+        check_time, start_time, end_time
+    )
+
+    if compare_start is not None and compare_end is not None:
+        if compare_start <= compare_check <= compare_end:
             return
 
         evidence = {
             "working_order_code": order.get("WORKINGORDERCODE"),
             "rf_table": table,
+            "ruleitemtag": _form_item_tag(form),
             "check_time": _format_time(check_time),
             "start_time": _format_time(start_time),
             "end_time": _format_time(end_time),
             "time_range_hours": _hours_between(start_time, end_time),
+            "window_date_only": window_date_only,
+            "comparison_basis": "date" if window_date_only else "datetime",
         }
 
-        direction = "早于" if check_time < start_time else "晚于"
+        direction = "早于" if compare_check < compare_start else "晚于"
         add_issue(
             issues,
             "RF_CHECK_TIME_OUTSIDE_RANGE",
@@ -221,13 +239,15 @@ def _check_time_outside_range(
             f"RF表单检查时间{_format_time(check_time)}{direction}开始结束时间范围({_format_time(start_time)} 至 {_format_time(end_time)})",
             json.dumps(evidence, ensure_ascii=False, default=str),
         )
-    elif start_time and check_time < start_time:
+    elif compare_start is not None and compare_check < compare_start:
             evidence = {
                 "working_order_code": order.get("WORKINGORDERCODE"),
                 "rf_table": table,
                 "check_time": _format_time(check_time),
                 "start_time": _format_time(start_time),
                 "end_time": None,
+                "window_date_only": window_date_only,
+                "comparison_basis": "date" if window_date_only else "datetime",
             }
             add_issue(
                 issues,
@@ -238,13 +258,15 @@ def _check_time_outside_range(
                 f"RF表单检查时间{_format_time(check_time)}早于开始时间{_format_time(start_time)}",
                 json.dumps(evidence, ensure_ascii=False, default=str),
             )
-    elif end_time and check_time > end_time:
+    elif compare_end is not None and compare_check > compare_end:
             evidence = {
                 "working_order_code": order.get("WORKINGORDERCODE"),
                 "rf_table": table,
                 "check_time": _format_time(check_time),
                 "start_time": None,
                 "end_time": _format_time(end_time),
+                "window_date_only": window_date_only,
+                "comparison_basis": "date" if window_date_only else "datetime",
             }
             add_issue(
                 issues,
@@ -255,6 +277,40 @@ def _check_time_outside_range(
                 f"RF表单检查时间{_format_time(check_time)}晚于结束时间{_format_time(end_time)}",
                 json.dumps(evidence, ensure_ascii=False, default=str),
             )
+
+
+def _form_item_tag(form: dict[str, Any]) -> str | None:
+    """Return the RULEITEMTAG of a form row (component-station forms key on it)."""
+
+    for key in ("RULEITEMTAG", "ruleitemtag", "RuleItemTag"):
+        value = form.get(key)
+        if value is not None and str(value).strip():
+            return str(value).strip()
+    return None
+
+
+def _comparison_values(
+    check_time: datetime,
+    start_time: datetime | None,
+    end_time: datetime | None,
+) -> tuple[date | datetime, date | None, date | None, bool]:
+    """Return values used for the window comparison, plus a date-only flag.
+
+    A start/end pair that carries no clock component (both at 00:00:00) means the
+    form only records a date, not a time window. Comparing a timestamped check
+    time against it would flag every same-day entry after midnight. In that case
+    the comparison collapses to the calendar date.
+    """
+
+    window_date_only = bool(
+        start_time
+        and end_time
+        and start_time.time() == end_time.time() == datetime.min.time()
+        and start_time.date() == end_time.date()
+    )
+    if window_date_only:
+        return check_time.date(), start_time.date(), end_time.date(), True
+    return check_time, start_time, end_time, False
 
 
 def _check_time_only_window(
