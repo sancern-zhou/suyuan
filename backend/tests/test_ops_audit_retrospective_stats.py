@@ -352,6 +352,23 @@ def test_recheck_ledger_records_append_validly(tmp_path: Path) -> None:
     assert written[0]["feedback_id"] == "db_recheck:2026-10"
 
 
+def test_recheck_month_and_scope_isolation(tmp_path: Path) -> None:
+    rows = [
+        _record(outcome="rejected", execution_ref="task_a/run", rule="RF_A"),
+        _record(outcome="rejected", execution_ref="task_b/run", rule="RF_A"),
+        _record(outcome="rejected", execution_ref="task_a/old", rule="RF_A",
+                recorded_at="2026-09-30T23:59:59"),
+    ]
+    dataset = {"orders": [{"working_order_code": r["order_code"]} for r in rows]}
+    fetch = _fake_fetch({}, {r["order_code"] for r in rows}, dataset)
+    runs = [run_db_recheck(rows, month="2026-10", task_id=task,
+                           fetch_and_run=fetch, baseline_dataset_for=lambda _: None,
+                           output_dir=tmp_path) for task in ("task_a", "task_b")]
+    assert [run["eligible_count"] for run in runs] == [1, 1]
+    assert runs[0]["archive_path"] != runs[1]["archive_path"]
+    assert runs[0]["ledger_records"][0]["feedback_id"] != runs[1]["ledger_records"][0]["feedback_id"]
+
+
 # ---------------------------------------------------------------- task scoping
 
 def test_task_id_scope_excludes_other_tasks() -> None:

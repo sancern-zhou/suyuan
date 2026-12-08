@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from app.services.ops_audit.config import load_rule_catalog, rules_for_review_stage
+from app.services.ops_audit.evaluation_replay import freeze_original_audit
 from app.services.ops_audit.evidence_builder import build_dataset_evidence, build_inspection_item
 from app.services.ops_audit.final_issue_list import build_final_issue_list
 from app.services.ops_audit.review_artifacts import (
@@ -61,6 +62,7 @@ def run_rule_engine(
     enable_visual: bool = True,
     enable_non_visual: bool = True,
     visual_rule_id: str | None = None,
+    source_execution: dict | None = None,
 ) -> dict[str, Any]:
     """Run selected audit rule families, classify issues, and persist outputs."""
 
@@ -113,15 +115,20 @@ def run_rule_engine(
             report_input_path,
             source_path=final_issue_list_path,
         )
+        original_snapshot = freeze_original_audit(
+            output_dir, dataset=dataset, audit=audit, final=final_issue_list,
+            semantic=semantic_review_results, report_input=report_input,
+            source_execution=source_execution,
+        )
         # 证据包（6.4）：规则结果副本写入执行证据目录（不可变留痕）
         evidence_dir = (dataset.get("evidence") or {}).get("dir")
         if evidence_dir:
             evidence_result = Path(evidence_dir) / "audit_result.json"
             try:
-                evidence_result.write_text(
-                    json.dumps(final_issue_list, ensure_ascii=False, indent=2),
-                    encoding="utf-8",
-                )
+                with evidence_result.open("x", encoding="utf-8") as handle:
+                    json.dump(final_issue_list, handle, ensure_ascii=False, indent=2)
+            except FileExistsError:
+                pass
             except OSError as exc:
                 logger.warning("ops_audit_evidence_result_write_failed",
                                extra={"error": str(exc)})
@@ -135,6 +142,7 @@ def run_rule_engine(
 
     return {
         "success": True,
+        "original_snapshot_path": str(original_snapshot) if persist_outputs else None,
         "audit_result_path": str(audit_path),
         "semantic_candidates_path": str(candidates_path),
         "semantic_review_tasks_path": str(semantic_review_path),

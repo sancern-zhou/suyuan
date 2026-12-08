@@ -255,6 +255,10 @@ def classify_llm_failure(err: object) -> LLMFailure:
         # 本地基础设施错误（进程内多事件循环误用 asyncio 原语），与远端
         # provider 健康无关：可切换候选，但绝不给远端 provider 打冷却。
         return LLMFailure("local_runtime", status, code, message)
+    # 本地预算硬校验（ContextBudgetExceeded）按类型归为上下文溢出：
+    # 同负载换候选没有意义，正确处置是交运行时压缩后重跑。
+    if name == "ContextBudgetExceeded":
+        return LLMFailure("context_overflow", status, code, message)
     if is_context_overflow_message(message):
         return LLMFailure("context_overflow", status, code, message)
     if is_media_fetch_failure_message(message):

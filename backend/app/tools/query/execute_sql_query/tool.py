@@ -800,6 +800,7 @@ class BaseSQLQueryTool(LLMTool):
             # 4. 数据外部化：超过24条记录时采样
             sample_data = results
             file_path = None
+            save_warning = None
             data_shape = await self._build_data_shape(results, sql, database)
             shape_suffix = shape_summary_suffix(data_shape)
 
@@ -824,6 +825,8 @@ class BaseSQLQueryTool(LLMTool):
                             "data_shape": data_shape,
                         }
                     )
+                    if not file_path:
+                        raise RuntimeError("save_data returned no resource path")
 
                     # 智能采样：前12条 + 后12条（Head-Tail采样）
                     sample_count = 24
@@ -844,6 +847,7 @@ class BaseSQLQueryTool(LLMTool):
                         "success": True,
                         "data": sample_data,  # 只返回样本数据
                         "file_path": file_path,    # 完整数据文件路径
+                        "record_count": len(results),
                         "count": len(results),
                         "sample_count": len(sample_data),
                         "summary": f"查询到{len(results)}条记录（已外部化，返回样本{len(sample_data)}条）{shape_suffix}{truncated_note}",
@@ -858,16 +862,23 @@ class BaseSQLQueryTool(LLMTool):
                     }
                 except Exception as save_error:
                     logger.warning("sql_query_save_failed", error=str(save_error))
-                    # 外部化失败，降级到返回全部数据
+                    # 外部化失败，保留完整查询行，并明确告知消费者不得把它当作已落盘样本。
                     file_path = None
+                    save_warning = {
+                        "code": "DATA_SAVE_FAILED",
+                        "message": "完整结果保存失败；完整查询数据仍在当前返回结果中。",
+                        "detail": f"{type(save_error).__name__}: {save_error}"[:300],
+                    }
 
             # 未外部化，返回全部数据
             return {
                 "success": True,
                 "data": results,
-                "file_path": file_path,
+                "record_count": len(results),
                 "count": len(results),
-                "summary": f"查询到{len(results)}条记录{shape_suffix}{truncated_note}",
+                "warnings": [save_warning] if save_warning else [],
+                "summary": f"查询到{len(results)}条记录{shape_suffix}{truncated_note}"
+                + (f"；{save_warning['message']}" if save_warning else ""),
                 "data_shape": data_shape,
                 "metadata": {
                     **source_meta,

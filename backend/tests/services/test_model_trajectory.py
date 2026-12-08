@@ -153,3 +153,37 @@ async def test_stream_consumer_can_start_another_call_without_suppressing_it(sto
         await stream.aclose()
     assert len(store.read("parent")["records"]) == 2
     assert store.read("child")["records"][0]["source"] == "subagent"
+
+
+@pytest.mark.asyncio
+async def test_json_response_records_actual_model_and_normalized_usage(store, monkeypatch):
+    import json
+    from app.services.llm_service import LLMService
+
+    service = LLMService()
+    service.provider = "fake"
+    service.model = "fixture-json-model"
+    service.api_mode = "chat_completions"
+    service.request_fallbacks = ""
+    monkeypatch.setattr("app.services.llm_service.get_cooldown_failure", lambda provider: None)
+
+    async def invoke(prompt, max_retries):
+        assert prompt == "verify evidence"
+        trajectory.record_json_trajectory_usage({
+            "prompt_tokens": 20, "completion_tokens": 4,
+            "prompt_tokens_details": {"cached_tokens": 3},
+        })
+        return {"verdict": "issue"}
+
+    monkeypatch.setattr(service, "_call_llm_with_json_response_once", invoke)
+    with trajectory.trajectory_scope("audit-session", run_id="audit-run", source="ops_audit_semantic"):
+        assert await service.call_llm_with_json_response("verify evidence", max_retries=1) == {"verdict": "issue"}
+    record, = store.read("audit-session")["records"]
+    assert record["source"] == "ops_audit_semantic"
+    assert record["run_id"] == "audit-run"
+    assert record["model"] == "fixture-json-model"
+    assert record["request"]["messages"] == [{"role": "user", "content": "verify evidence"}]
+    assert json.loads(record["response"]["content"][0]["text"]) == {"verdict": "issue"}
+    assert record["response"]["usage"]["input_tokens"] == 20
+    assert record["response"]["usage"]["output_tokens"] == 4
+    assert record["response"]["usage"]["cache_read_input_tokens"] == 3

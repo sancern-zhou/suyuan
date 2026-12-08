@@ -374,6 +374,8 @@ def _stats_sync(
             records,
             month=month_key,
             output_dir=get_memory_dir() / "ops" / "audit" / "recheck",
+            task_id=task_id,
+            rule_prefix=rule_prefix,
         )
         _append_recheck_ledger(recheck)
     archive_dir = get_memory_dir() / "ops" / "audit" / "retrospective"

@@ -9,6 +9,7 @@ import re
 import threading
 from concurrent.futures import TimeoutError
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextvars import copy_context
 from datetime import datetime
 from hashlib import sha1
 from typing import Any
@@ -627,7 +628,7 @@ def _review_batch_semantic_tasks(
         max_workers=min(4, len(active_calls)), thread_name_prefix="ops-semantic-batch"
     )
     future_to_call = {
-        executor.submit(fn, *args): (task_group, fn.__name__)
+        executor.submit(copy_context().run, fn, *args): (task_group, fn.__name__)
         for task_group, fn, args in active_calls
     }
     try:
@@ -936,6 +937,9 @@ def _review_remark_tasks_batch(
     dataset_orders: dict[str, dict[str, Any]],
     details_by_code: dict[str, list[dict[str, Any]]],
     rf_forms_by_code: dict[str, list[tuple[str, dict[str, Any]]]],
+    *,
+    prompt_override: str | None = None,
+    llm_json=None,
 ) -> dict[str, dict[str, Any]]:
     if not tasks:
         return {}
@@ -978,8 +982,9 @@ def _review_remark_tasks_batch(
         )
     if not items:
         return results
-    raw = _call_semantic_llm_json(
-        REMARK_BATCH_SEMANTIC_JSON_PROMPT,
+    call = _call_semantic_llm_json if llm_json is None else llm_json
+    raw = call(
+        REMARK_BATCH_SEMANTIC_JSON_PROMPT if prompt_override is None else prompt_override,
         json.dumps({"items": items}, ensure_ascii=False, default=str),
         context={"review_kind": "remark_semantics_batch"},
     )
@@ -2261,10 +2266,13 @@ def _context_with_agent_case_guidance(
 def _run_async_llm_json(prompt: str) -> dict[str, Any]:
     async def call() -> dict[str, Any]:
         service = LLMService(request_timeout_seconds=SEMANTIC_LLM_CALL_TIMEOUT_SECONDS)
-        return await asyncio.wait_for(
-            service.call_llm_with_json_response(prompt=prompt, max_retries=1),
-            timeout=SEMANTIC_LLM_CALL_TIMEOUT_SECONDS,
-        )
+        from app.services.model_trajectory import trajectory_scope
+
+        with trajectory_scope(source="ops_audit_semantic"):
+            return await asyncio.wait_for(
+                service.call_llm_with_json_response(prompt=prompt, max_retries=1),
+                timeout=SEMANTIC_LLM_CALL_TIMEOUT_SECONDS,
+            )
 
     try:
         asyncio.get_running_loop()
@@ -2281,7 +2289,7 @@ def _run_async_llm_json(prompt: str) -> dict[str, Any]:
         except BaseException as exc:
             error = exc
 
-    thread = threading.Thread(target=runner, daemon=True)
+    thread = threading.Thread(target=copy_context().run, args=(runner,), daemon=True)
     thread.start()
     thread.join(timeout=SEMANTIC_LLM_CALL_TIMEOUT_SECONDS)
     if thread.is_alive():
