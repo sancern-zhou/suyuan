@@ -34,6 +34,14 @@
   R4 policy 枚举合法；source_only/hybrid 必须能解析出源表名（dbo.<原名>）。
   R5 同步批次清单（sync-all.cmd / sync-daily.cmd）与策略一致性由
      --check-sync-lists 单独校验（发布后批次清单不得再含 source_only 表）。
+  R6 进入源库白名单（source_only/hybrid）的每张表都必须登记中文名 name_cn
+     （2026-12-08 运维语义治理：execute_ops_sql_query 的表目录与表单路由以它为
+     表级语义的唯一来源，缺名的表模型只能按命名惯例猜）。
+
+表级语义字段（source_access 块或 registry 条目）：
+  - name_cn         中文名（源库白名单表必填）；grain 粒度一句话（可选）；
+  - business_keys   查询应携带的业务键；time_fields 可用的时间字段；
+  - note            表级业务说明；数据集 yaml 的 routing_note 在未写 note 时等同 note。
 
 用法:
   python gen_access_policy.py                 # 编译并写入 generated/access_policy.json
@@ -159,10 +167,13 @@ def load_dataset_policies() -> dict[str, dict]:
         policies[name] = {
             "policy": policy,
             "source_table": source_access.get("source_table"),
+            "name_cn": str(source_access.get("name_cn") or "").strip() or None,
+            "grain": str(source_access.get("grain") or "").strip() or None,
             "business_keys": source_access.get("business_keys") or [],
             "time_fields": source_access.get("time_fields") or [],
             "category": source_access.get("category"),
-            "note": source_access.get("note"),
+            # 数据集 yaml 历史上写的是 routing_note；未单独写 note 时以它为表级说明。
+            "note": source_access.get("note") or source_access.get("routing_note"),
             "declared_in": f"datasets/{path.name}",
         }
     return policies
@@ -185,6 +196,8 @@ def load_registry() -> dict[str, dict]:
         entries[name.strip().lower()] = {
             "policy": policy,
             "source_table": item.get("source_table"),
+            "name_cn": (str(item.get("name_cn") or "")).strip() or None,
+            "grain": (str(item.get("grain") or "")).strip() or None,
             "business_keys": item.get("business_keys") or [],
             "time_fields": item.get("time_fields") or [],
             "category": item.get("category"),
@@ -282,6 +295,18 @@ def compile_policy() -> dict:
             source_name = ods_tables.get(name, name)
             entry["source_table"] = f"dbo.{source_name}"
 
+    # R6 源库白名单表必须登记中文名：它是 execute_ops_sql_query 表目录与表单路由的
+    # 唯一表级语义来源，缺名的表模型只能按命名惯例猜（2026-12-08 复盘）。
+    unnamed = sorted(
+        name for name, entry in merged.items()
+        if entry["policy"] in ("source_only", "hybrid") and not entry.get("name_cn")
+    )
+    if unnamed:
+        errors.append(
+            "以下源库白名单表未登记中文名 name_cn（datasets/*.yaml 的 source_access 块或 "
+            "_source_table_registry.yaml 条目）：" + ", ".join(unnamed)
+        )
+
     # R2 保留模型不得引用 source_only 表
     for model, refs in sorted(kept_deps.items()):
         bad = sorted(
@@ -312,6 +337,8 @@ def compile_policy() -> dict:
         tables_out[name] = {
             "policy": entry["policy"],
             "source_table": entry.get("source_table") or f"dbo.{ods_tables.get(name, name)}",
+            "name_cn": entry.get("name_cn"),
+            "grain": entry.get("grain"),
             "business_keys": entry.get("business_keys") or [],
             "time_fields": entry.get("time_fields") or [],
             "category": entry.get("category"),
@@ -382,6 +409,7 @@ def main() -> int:
             print(f"  {name}:")
             print(f"    policy: source_only  # TODO 核对")
             print(f"    source_table: dbo.{source_name}")
+            print(f"    name_cn: TODO 中文名")
             print(f"    category: TODO")
         return 0
 

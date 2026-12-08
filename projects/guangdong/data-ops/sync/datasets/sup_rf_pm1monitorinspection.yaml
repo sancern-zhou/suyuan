@@ -188,5 +188,6 @@ guide: >-
 access_policy: source_only
 source_access:
   source_table: dbo.Sup_RF_PM1MonitorInspection
+  name_cn: "PM1 监测仪巡检记录"
   business_keys: [workingordercode]
   category: form

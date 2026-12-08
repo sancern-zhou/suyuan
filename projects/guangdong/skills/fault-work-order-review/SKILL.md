@@ -29,14 +29,14 @@ required_tools:
 1. **解析站点**：用户给的是站点名称或简称时，先用 `guangdong_station_catalog` 解析站点编码、城市、站点类型、运维单位和人员；不得把站点名当编码猜测关联。组分站无运维单位/人员的缺口如实声明。
 2. **读取工单主记录**：`execute_guangdong_mart_sql` 查 `mart_work_order_analysis`，按 `working_order_code` 或站点+时间范围定位，取工单类型、状态、创建/完成时间、响应/处理/修复时长、故障根因、重复故障标记、附件计数、费用、设备编码和站点归属。
 3. **核对流程链**：`working_order_details` 按工单号取全部流程步骤，核对步骤是否完整、开始与结束时间是否倒置、处理人、故障原因和处理描述。首个 `FaultProcess` 步骤开始时间为"到站"代理口径；工单已完成但流程缺处理步骤或缺少有效闭环说明时列为疑点。
-4. **核对附件与表单**：`wo_commonfile_links` 按工单号统计附件数量与类型；需要看表单内容时按表单类型查对应表（`rf_w_*`、`sup_rf_common` 等，长尾表单用 ODS 兜底契约并先 `describe_table`）。附件完整率只覆盖附件索引，附件本体在源系统，不得据此断言照片内容。
+4. **核对附件与表单**：`wo_commonfile_links` 按工单号统计附件数量与类型；需要看表单内容时用 `execute_ops_sql_query` 直查源库——先 `describe_table='tables'` 取表目录（表名+中文名），表单类型标签（RuleItemTag）用 `describe_table='<标签或中文表单名>'` 取承载表与过滤条件（通用宽表 `Sup_RF_Common` 按 RuleItemTag 区分）。附件完整率只覆盖附件索引，附件本体在源系统，不得据此断言照片内容。
 5. **核对告警与设备事件**：同站点、同时间窗查 `mart_alarm_notify_analysis` 的告警类型与时间分布；查 `mart_device_lifecycle_analysis` 的启停、检定和更新事件；当前告警态势查 `mart_station_alarm_status`，只能表述为"推送范围内"。
 6. **站点监测佐证**：需要核对断数、突变或恢复时间时，用 `query_gd_suncere_station_hour_new` 或 `query_gd_suncere_station_day_new` 取同站点、最小必要时间窗的小时/日数据。监测数据只作佐证，不与工单数据混算，不把时间吻合直接写成因果。
 7. **实时状态核对**：工单当前流转状态或刚发生的变化用 `execute_ops_sql_query` 直查运维源库，结论以源库为准并说明数据截至时间；本地数据集为非实时同步层。
 
 ## 审核口径（硬约束）
 
-- 工单历史窗口为今年，今年之前不可查；查询必须带 LIMIT 并只查白名单表。
+- 本地同步层（mart）工单窗口为今年；更早历史与字段级取证用 `execute_ops_sql_query` 直查源库（不受本地窗口限制）；查询必须带行数上限并只查白名单表。
 - 故障单没有计划完成时间，超期不可评估；不得输出故障单超期率。
 - 响应类指标仅故障单可评估，到站=首个故障处理步骤开始。
 - 重复故障=同站同设备前 30 天存在其他故障单，仅故障单口径。

@@ -20,5 +20,7 @@ guide: sup_mtc_taskitem（一行 = 一个组分网任务项）：id/pwtaskid 等
 access_policy: hybrid
 source_access:
   source_table: dbo.Sup_Mtc_TaskItem
+  name_cn: "组分网运维任务项"
+  grain: "一行 = 一个任务项"
   category: analysis
   routing_note: 组分网巡检任务项实时核对走源库直查；本地副本供巡检分析契约与本地查询。

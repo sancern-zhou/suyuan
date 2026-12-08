@@ -47,10 +47,10 @@ def test_seed_entity_inventory(seed):
     counts = {}
     for entity in seed["entities"]:
         counts[entity["entity_type"]] = counts.get(entity["entity_type"], 0) + 1
-    # 42 张契约表全部入图；7 个数据域；6 个查询路由工具；registry 全部指标
+    # 42 张契约表全部入图；7 个数据域；7 个查询路由工具（2026-12-08 新增源库直查）；registry 全部指标
     assert counts.get("MartTable") == 42
     assert counts.get("Domain") == 7
-    assert counts.get("QueryTool") == 6
+    assert counts.get("QueryTool") == 7
     assert counts.get("Metric") == 24
     local_ids = [entity["local_id"] for entity in seed["entities"]]
     assert len(local_ids) == len(set(local_ids)), "实体 local_id 重复"

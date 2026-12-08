@@ -20,6 +20,7 @@ guide: rf_w_pmcheck（一行 = 一张 PM 检查表单）：rfwpmcheckid/workingo
 access_policy: source_only
 source_access:
   source_table: dbo.RF_W_PMCHECK
+  name_cn: "颗粒物PM10/PM2.5自动监测分析仪运行状况检查记录表（每周）"
   business_keys: [workingordercode]
   time_fields: [createdate]
   category: form

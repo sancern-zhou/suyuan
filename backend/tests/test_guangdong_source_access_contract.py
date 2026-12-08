@@ -136,3 +136,48 @@ def test_sync_table_guard_blocks_source_only():
     assert "source_only" in source and "access_policy.json" in source, (
         "sync_table.py 未接入停写守门"
     )
+
+
+def test_r6_whitelist_tables_must_have_name_cn():
+    """R6 不变式：进入源库白名单（source_only/hybrid）的每张表都登记了中文名。"""
+    policy = _load_policy()
+    unnamed = sorted(
+        name for name in policy.get("source_query_whitelist", [])
+        if not str((policy["tables"].get(name) or {}).get("name_cn") or "").strip()
+    )
+    assert not unnamed, f"白名单表缺中文名 name_cn: {unnamed[:10]}（共 {len(unnamed)}）"
+
+
+def test_r6_compiler_rejects_whitelist_table_without_name_cn(tmp_path):
+    """R6 负向：清空一张 registry-only 表的 name_cn，编译必须失败并点名该表。"""
+    import shutil
+
+    policy = _load_policy()
+    registry_only = sorted(
+        name for name in policy["source_query_whitelist"]
+        if str((policy["tables"][name].get("declared_in") or "")).endswith("source_table_registry.yaml")
+    )
+    assert registry_only, "夹具前提：白名单里有仅登记在 _source_table_registry.yaml 的表"
+    probe = registry_only[0]
+    source_name = str(policy["tables"][probe]["source_table"]).split(".")[-1]
+    source_name_cn = str(policy["tables"][probe]["name_cn"])
+
+    shutil.copytree(SYNC_DIR, tmp_path / "sync")
+    shutil.copytree(SYNC_DIR.parent / "dbt", tmp_path / "dbt")
+    registry = tmp_path / "sync" / "datasets" / "_source_table_registry.yaml"
+    text = registry.read_text(encoding="utf-8")
+    needle = f'    name_cn: "{source_name_cn}"'
+    assert needle in text, f"夹具前提：registry 里登记了 {probe} 的中文名"
+    registry.write_text(text.replace(needle, '    name_cn: ""'), encoding="utf-8")
+
+    # 调临时副本（_run_compiler 固定指向仓库内路径）
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(REPO_ROOT / "backend") + os.pathsep + env.get("PYTHONPATH", "")
+    env.setdefault("PYTHONIOENCODING", "utf-8")
+    result = subprocess.run(
+        [sys.executable, str(tmp_path / "sync" / "gen_access_policy.py"), "--check"],
+        capture_output=True, text=True, env=env, cwd=str(tmp_path), timeout=120,
+        encoding="utf-8", errors="replace",
+    )
+    assert result.returncode == 1
+    assert "未登记中文名 name_cn" in result.stderr and probe in result.stderr

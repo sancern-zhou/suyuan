@@ -1,6 +1,6 @@
 {
  "version": 1,
- "generated_at": "2026-10-31 16:10",
+ "generated_at": "2026-12-08 09:19",
  "kb_binding_key": "data_semantics",
  "prompt_version": "guangdong_data_semantics_seed_v1",
  "extractor_name": "guangdong_data_semantics_seeder",
@@ -94,10 +94,11 @@
    "description": "一条告警通知记录（含短信/邮件发送渠道）",
    "attributes": {
     "数据域": "告警",
+    "访问策略": "hybrid",
     "freshness_slo": "60分钟（高频链路）",
     "owner": "广东运维平台组"
    },
-   "evidence_text": "alm_alarm（一条告警通知记录（含短信/邮件发送渠道））"
+   "evidence_text": "alm_alarm（一条告警通知记录（含短信/邮件发送渠道））；原始事实走源库直查 execute_ops_sql_query"
   },
   {
    "local_id": "table_alm_home",
@@ -109,6 +110,7 @@
    "description": "一个站点的当前告警态势（快照）",
    "attributes": {
     "数据域": "告警",
+    "访问策略": "local_derived",
     "freshness_slo": "26小时",
     "owner": "广东运维平台组"
    },
@@ -124,6 +126,7 @@
    "description": "一行 = 一台设备（device_id）",
    "attributes": {
     "数据域": "设备",
+    "访问策略": "local_dimension",
     "freshness_slo": "26小时",
     "owner": "广东运维平台组"
    },
@@ -139,6 +142,7 @@
    "description": "一行 = 一个站点（station_id）",
    "attributes": {
     "数据域": "站点与组织",
+    "访问策略": "local_dimension",
     "freshness_slo": "26小时",
     "owner": "广东运维平台组"
    },
@@ -154,6 +158,7 @@
    "description": "一行 = 一个站点×一个责任人（station_id + user_id）",
    "attributes": {
     "数据域": "站点与组织",
+    "访问策略": "local_dimension",
     "freshness_slo": "26小时",
     "owner": "广东运维平台组"
    },
@@ -169,6 +174,7 @@
    "description": "一行 = 一个平台账号（user_id）",
    "attributes": {
     "数据域": "站点与组织",
+    "访问策略": "local_dimension",
     "freshness_slo": "26小时",
     "owner": "广东运维平台组"
    },
@@ -184,10 +190,11 @@
    "description": "一条设备状态/事件日志",
    "attributes": {
     "数据域": "设备",
+    "访问策略": "hybrid",
     "freshness_slo": "60分钟（高频链路）",
     "owner": "广东运维平台组"
    },
-   "evidence_text": "log_device（一条设备状态/事件日志）"
+   "evidence_text": "log_device（一条设备状态/事件日志）；原始事实走源库直查 execute_ops_sql_query"
   },
   {
    "local_id": "table_mart_alarm_notify_analysis",
@@ -199,6 +206,7 @@
    "description": "一条告警通知（站点/城市/类型已宽表化）",
    "attributes": {
     "数据域": "告警",
+    "访问策略": "local_derived",
     "freshness_slo": "60分钟（高频链路）",
     "owner": "广东运维平台组"
    },
@@ -214,6 +222,7 @@
    "description": "一条设备状态/事件日志（维度已宽表化）",
    "attributes": {
     "数据域": "设备",
+    "访问策略": "local_derived",
     "freshness_slo": "60分钟（高频链路）",
     "owner": "广东运维平台组"
    },
@@ -229,6 +238,7 @@
    "description": "一个计划任务项（完成/超期/转工单已预计算）",
    "attributes": {
     "数据域": "巡检",
+    "访问策略": "local_derived",
     "freshness_slo": "26小时",
     "owner": "广东运维平台组"
    },
@@ -244,6 +254,7 @@
    "description": "一行 = 一个站点×月的绩效月度考核（ospsid）",
    "attributes": {
     "数据域": "绩效",
+    "访问策略": "local_derived",
     "freshness_slo": "26小时",
     "owner": "广东运维平台组"
    },
@@ -259,6 +270,7 @@
    "description": "一个站点的当前告警态势",
    "attributes": {
     "数据域": "告警",
+    "访问策略": "local_derived",
     "freshness_slo": "26小时",
     "owner": "广东运维平台组"
    },
@@ -274,6 +286,7 @@
    "description": "一行 = 一张运维工单（源表 dbo.working_orders.id）",
    "attributes": {
     "数据域": "工单",
+    "访问策略": "local_derived",
     "freshness_slo": "60分钟",
     "owner": "广东运维平台组"
    },
@@ -289,10 +302,11 @@
    "description": "一张工单关联的一个任务项",
    "attributes": {
     "数据域": "巡检",
+    "访问策略": "hybrid",
     "freshness_slo": "26小时",
     "owner": "广东运维平台组"
    },
-   "evidence_text": "mtc_ordertaskitem（一张工单关联的一个任务项）"
+   "evidence_text": "mtc_ordertaskitem（一张工单关联的一个任务项）；原始事实走源库直查 execute_ops_sql_query"
   },
   {
    "local_id": "table_opa_datareceiverate",
@@ -304,6 +318,7 @@
    "description": "一条到报率统计记录",
    "attributes": {
     "数据域": "绩效",
+    "访问策略": "local_derived",
     "freshness_slo": "26小时",
     "owner": "广东运维平台组"
    },
@@ -319,6 +334,7 @@
    "description": "一行 = 工单一个流程步骤的绩效得分（id）",
    "attributes": {
     "数据域": "绩效",
+    "访问策略": "local_derived",
     "freshness_slo": "26小时",
     "owner": "广东运维平台组"
    },
@@ -334,6 +350,7 @@
    "description": "一行 = 站点×月绩效考核记录（ospsid）",
    "attributes": {
     "数据域": "绩效",
+    "访问策略": "local_derived",
     "freshness_slo": "26小时",
     "owner": "广东运维平台组"
    },
@@ -349,10 +366,11 @@
    "description": "一个站点一个周期的一条计划任务",
    "attributes": {
     "数据域": "巡检",
+    "访问策略": "hybrid",
     "freshness_slo": "26小时",
     "owner": "广东运维平台组"
    },
-   "evidence_text": "pw_task（一个站点一个周期的一条计划任务）"
+   "evidence_text": "pw_task（一个站点一个周期的一条计划任务）；原始事实走源库直查 execute_ops_sql_query"
   },
   {
    "local_id": "table_pw_taskitem",
@@ -364,10 +382,11 @@
    "description": "一个计划任务项",
    "attributes": {
     "数据域": "巡检",
+    "访问策略": "hybrid",
     "freshness_slo": "26小时",
     "owner": "广东运维平台组"
    },
-   "evidence_text": "pw_taskitem（一个计划任务项）"
+   "evidence_text": "pw_taskitem（一个计划任务项）；原始事实走源库直查 execute_ops_sql_query"
   },
   {
    "local_id": "table_qul_qualitydate",
@@ -379,10 +398,11 @@
    "description": "一条质控评价日期记录",
    "attributes": {
     "数据域": "质控",
+    "访问策略": "source_only",
     "freshness_slo": "26小时",
     "owner": "广东运维平台组"
    },
-   "evidence_text": "qul_qualitydate（一条质控评价日期记录）"
+   "evidence_text": "qul_qualitydate（一条质控评价日期记录）；原始事实走源库直查 execute_ops_sql_query"
   },
   {
    "local_id": "table_rf_w_gaseouscheck_co",
@@ -394,10 +414,11 @@
    "description": "一张 CO 气态检查表单",
    "attributes": {
     "数据域": "巡检",
+    "访问策略": "source_only",
     "freshness_slo": "26小时",
     "owner": "广东运维平台组"
    },
-   "evidence_text": "rf_w_gaseouscheck_co（一张 CO 气态检查表单）"
+   "evidence_text": "rf_w_gaseouscheck_co（一张 CO 气态检查表单）；原始事实走源库直查 execute_ops_sql_query"
   },
   {
    "local_id": "table_rf_w_gaseouscheck_nox",
@@ -409,10 +430,11 @@
    "description": "一张 NOX 气态检查表单",
    "attributes": {
     "数据域": "巡检",
+    "访问策略": "source_only",
     "freshness_slo": "26小时",
     "owner": "广东运维平台组"
    },
-   "evidence_text": "rf_w_gaseouscheck_nox（一张 NOX 气态检查表单）"
+   "evidence_text": "rf_w_gaseouscheck_nox（一张 NOX 气态检查表单）；原始事实走源库直查 execute_ops_sql_query"
   },
   {
    "local_id": "table_rf_w_gaseouscheck_o3",
@@ -424,10 +446,11 @@
    "description": "一张 O3 气态检查表单",
    "attributes": {
     "数据域": "巡检",
+    "访问策略": "source_only",
     "freshness_slo": "26小时",
     "owner": "广东运维平台组"
    },
-   "evidence_text": "rf_w_gaseouscheck_o3（一张 O3 气态检查表单）"
+   "evidence_text": "rf_w_gaseouscheck_o3（一张 O3 气态检查表单）；原始事实走源库直查 execute_ops_sql_query"
   },
   {
    "local_id": "table_rf_w_gaseouscheck_so2",
@@ -439,10 +462,11 @@
    "description": "一张 SO2 气态检查表单",
    "attributes": {
     "数据域": "巡检",
+    "访问策略": "source_only",
     "freshness_slo": "26小时",
     "owner": "广东运维平台组"
    },
-   "evidence_text": "rf_w_gaseouscheck_so2（一张 SO2 气态检查表单）"
+   "evidence_text": "rf_w_gaseouscheck_so2（一张 SO2 气态检查表单）；原始事实走源库直查 execute_ops_sql_query"
   },
   {
    "local_id": "table_rf_w_inspection",
@@ -454,10 +478,11 @@
    "description": "一张巡检表单提交",
    "attributes": {
     "数据域": "巡检",
+    "访问策略": "source_only",
     "freshness_slo": "26小时",
     "owner": "广东运维平台组"
    },
-   "evidence_text": "rf_w_inspection（一张巡检表单提交）"
+   "evidence_text": "rf_w_inspection（一张巡检表单提交）；原始事实走源库直查 execute_ops_sql_query"
   },
   {
    "local_id": "table_rf_w_inspectionsummary",
@@ -469,10 +494,11 @@
    "description": "一张巡检汇总表单",
    "attributes": {
     "数据域": "巡检",
+    "访问策略": "source_only",
     "freshness_slo": "26小时",
     "owner": "广东运维平台组"
    },
-   "evidence_text": "rf_w_inspectionsummary（一张巡检汇总表单）"
+   "evidence_text": "rf_w_inspectionsummary（一张巡检汇总表单）；原始事实走源库直查 execute_ops_sql_query"
   },
   {
    "local_id": "table_rf_w_otherdevicecheck",
@@ -484,10 +510,11 @@
    "description": "一张其他设备检查表单",
    "attributes": {
     "数据域": "巡检",
+    "访问策略": "source_only",
     "freshness_slo": "26小时",
     "owner": "广东运维平台组"
    },
-   "evidence_text": "rf_w_otherdevicecheck（一张其他设备检查表单）"
+   "evidence_text": "rf_w_otherdevicecheck（一张其他设备检查表单）；原始事实走源库直查 execute_ops_sql_query"
   },
   {
    "local_id": "table_rf_w_pmcheck",
@@ -499,10 +526,11 @@
    "description": "一张 PM 检查表单",
    "attributes": {
     "数据域": "巡检",
+    "访问策略": "source_only",
     "freshness_slo": "26小时",
     "owner": "广东运维平台组"
    },
-   "evidence_text": "rf_w_pmcheck（一张 PM 检查表单）"
+   "evidence_text": "rf_w_pmcheck（一张 PM 检查表单）；原始事实走源库直查 execute_ops_sql_query"
   },
   {
    "local_id": "table_sec_blackoutreportdetail",
@@ -514,10 +542,11 @@
    "description": "一条停运时段明细",
    "attributes": {
     "数据域": "质控",
+    "访问策略": "source_only",
     "freshness_slo": "26小时",
     "owner": "广东运维平台组"
    },
-   "evidence_text": "sec_blackoutreportdetail（一条停运时段明细）"
+   "evidence_text": "sec_blackoutreportdetail（一条停运时段明细）；原始事实走源库直查 execute_ops_sql_query"
   },
   {
    "local_id": "table_sec_blackoutreporttimespan",
@@ -529,10 +558,11 @@
    "description": "一条停运时间跨度",
    "attributes": {
     "数据域": "质控",
+    "访问策略": "source_only",
     "freshness_slo": "26小时",
     "owner": "广东运维平台组"
    },
-   "evidence_text": "sec_blackoutreporttimespan（一条停运时间跨度）"
+   "evidence_text": "sec_blackoutreporttimespan（一条停运时间跨度）；原始事实走源库直查 execute_ops_sql_query"
   },
   {
    "local_id": "table_sec_qcblackout",
@@ -544,10 +574,11 @@
    "description": "一个站点一月的质控停运汇总",
    "attributes": {
     "数据域": "质控",
+    "访问策略": "source_only",
     "freshness_slo": "26小时",
     "owner": "广东运维平台组"
    },
-   "evidence_text": "sec_qcblackout（一个站点一月的质控停运汇总）"
+   "evidence_text": "sec_qcblackout（一个站点一月的质控停运汇总）；原始事实走源库直查 execute_ops_sql_query"
   },
   {
    "local_id": "table_sup_devicedaycheck",
@@ -559,10 +590,11 @@
    "description": "一台设备一个检查日的记录",
    "attributes": {
     "数据域": "巡检",
+    "访问策略": "source_only",
     "freshness_slo": "26小时",
     "owner": "广东运维平台组"
    },
-   "evidence_text": "sup_devicedaycheck（一台设备一个检查日的记录）"
+   "evidence_text": "sup_devicedaycheck（一台设备一个检查日的记录）；原始事实走源库直查 execute_ops_sql_query"
   },
   {
    "local_id": "table_sup_mtc_taskitem",
@@ -574,10 +606,11 @@
    "description": "一个组分网任务项",
    "attributes": {
     "数据域": "巡检",
+    "访问策略": "hybrid",
     "freshness_slo": "26小时",
     "owner": "广东运维平台组"
    },
-   "evidence_text": "sup_mtc_taskitem（一个组分网任务项）"
+   "evidence_text": "sup_mtc_taskitem（一个组分网任务项）；原始事实走源库直查 execute_ops_sql_query"
   },
   {
    "local_id": "table_sup_rf_ambienttemperature",
@@ -589,10 +622,11 @@
    "description": "一行 = 一条温压核查记录（id）",
    "attributes": {
     "数据域": "巡检",
+    "访问策略": "source_only",
     "freshness_slo": "2小时",
     "owner": "广东运维平台组"
    },
-   "evidence_text": "sup_rf_ambienttemperature（一行 = 一条温压核查记录（id））"
+   "evidence_text": "sup_rf_ambienttemperature（一行 = 一条温压核查记录（id））；原始事实走源库直查 execute_ops_sql_query"
   },
   {
    "local_id": "table_sup_rf_common",
@@ -604,10 +638,11 @@
    "description": "一张非故障单的表单体（题目项展开为列）",
    "attributes": {
     "数据域": "巡检",
+    "访问策略": "source_only",
     "freshness_slo": "60分钟（高频链路）",
     "owner": "广东运维平台组"
    },
-   "evidence_text": "sup_rf_common（一张非故障单的表单体（题目项展开为列））"
+   "evidence_text": "sup_rf_common（一张非故障单的表单体（题目项展开为列））；原始事实走源库直查 execute_ops_sql_query"
   },
   {
    "local_id": "table_sup_rf_deviceflowcheck",
@@ -619,10 +654,11 @@
    "description": "一行 = 一条设备流量核查/校准记录（id）",
    "attributes": {
     "数据域": "巡检",
+    "访问策略": "source_only",
     "freshness_slo": "2小时",
     "owner": "广东运维平台组"
    },
-   "evidence_text": "sup_rf_deviceflowcheck（一行 = 一条设备流量核查/校准记录（id））"
+   "evidence_text": "sup_rf_deviceflowcheck（一行 = 一条设备流量核查/校准记录（id））；原始事实走源库直查 execute_ops_sql_query"
   },
   {
    "local_id": "table_sup_rf_monitorinspection",
@@ -634,10 +670,11 @@
    "description": "一行 = 一条监测仪巡检记录（id）",
    "attributes": {
     "数据域": "巡检",
+    "访问策略": "source_only",
     "freshness_slo": "2小时",
     "owner": "广东运维平台组"
    },
-   "evidence_text": "sup_rf_monitorinspection（一行 = 一条监测仪巡检记录（id））"
+   "evidence_text": "sup_rf_monitorinspection（一行 = 一条监测仪巡检记录（id））；原始事实走源库直查 execute_ops_sql_query"
   },
   {
    "local_id": "table_sup_rf_pm1monitorinspection",
@@ -649,10 +686,11 @@
    "description": "一行 = 一条 PM1 巡检记录（id）",
    "attributes": {
     "数据域": "巡检",
+    "访问策略": "source_only",
     "freshness_slo": "2小时",
     "owner": "广东运维平台组"
    },
-   "evidence_text": "sup_rf_pm1monitorinspection（一行 = 一条 PM1 巡检记录（id））"
+   "evidence_text": "sup_rf_pm1monitorinspection（一行 = 一条 PM1 巡检记录（id））；原始事实走源库直查 execute_ops_sql_query"
   },
   {
    "local_id": "table_wo_commonfile",
@@ -664,10 +702,11 @@
    "description": "一行 = 一条附件记录（wcfid）",
    "attributes": {
     "数据域": "工单",
+    "访问策略": "source_only",
     "freshness_slo": "60分钟",
     "owner": "广东运维平台组"
    },
-   "evidence_text": "wo_commonfile（一行 = 一条附件记录（wcfid））"
+   "evidence_text": "wo_commonfile（一行 = 一条附件记录（wcfid））；原始事实走源库直查 execute_ops_sql_query"
   },
   {
    "local_id": "table_wo_commonfile_links",
@@ -679,10 +718,11 @@
    "description": "一行 = 一条附件索引（id）",
    "attributes": {
     "数据域": "工单",
+    "访问策略": "hybrid",
     "freshness_slo": "60分钟",
     "owner": "广东运维平台组"
    },
-   "evidence_text": "wo_commonfile_links（一行 = 一条附件索引（id））"
+   "evidence_text": "wo_commonfile_links（一行 = 一条附件索引（id））；原始事实走源库直查 execute_ops_sql_query"
   },
   {
    "local_id": "table_working_order_details",
@@ -694,10 +734,11 @@
    "description": "一行 = 工单一个流程步骤（id）",
    "attributes": {
     "数据域": "工单",
+    "访问策略": "hybrid",
     "freshness_slo": "26小时（新步骤小时级可见）",
     "owner": "广东运维平台组"
    },
-   "evidence_text": "working_order_details（一行 = 工单一个流程步骤（id））"
+   "evidence_text": "working_order_details（一行 = 工单一个流程步骤（id））；原始事实走源库直查 execute_ops_sql_query"
   },
   {
    "local_id": "table_working_orders",
@@ -709,10 +750,11 @@
    "description": "一行 = 一张运维工单（working_order_code 唯一业务号）",
    "attributes": {
     "数据域": "工单",
+    "访问策略": "hybrid",
     "freshness_slo": "60分钟",
     "owner": "广东运维平台组"
    },
-   "evidence_text": "working_orders（一行 = 一张运维工单（working_order_code 唯一业务号））"
+   "evidence_text": "working_orders（一行 = 一张运维工单（working_order_code 唯一业务号））；原始事实走源库直查 execute_ops_sql_query"
   },
   {
    "local_id": "tool_semantic_metrics",
@@ -733,13 +775,27 @@
    "name": "运维明细受控SQL",
    "aliases": [
     "execute_guangdong_mart_sql",
-    "execute_ops_sql_query",
-    "明细",
-    "取证"
+    "明细"
    ],
-   "description": "guangdong_mart 42 张契约表字段级查询 + guangdong_ods 兜底表（引用写全限定名），SELECT-only 白名单；明细、自定义聚合、字段取证用它，写 SQL 前先 describe_table 取契约。",
+   "description": "guangdong_mart 42 张契约表字段级查询（本地同步层，SELECT-only 白名单）；明细与自定义聚合用它，写 SQL 前先 describe_table 取契约；原始表单/质控/字段级取证与本地窗口前历史改走源库直查（execute_ops_sql_query）。",
    "attributes": {},
    "evidence_text": "运维明细受控SQL"
+  },
+  {
+   "local_id": "tool_source_sql",
+   "entity_type": "QueryTool",
+   "name": "源库原始表单直查",
+   "aliases": [
+    "execute_ops_sql_query",
+    "源库",
+    "原始表单",
+    "字段级取证",
+    "表单类型",
+    "RuleItemTag"
+   ],
+   "description": "运维源库（Operation_SC_GD）受控直查：原始表单、质控、工单流程与附件的字段级证据、实时状态核对与本地窗口前历史，唯一事实源。表名先 describe_table='tables' 取全量目录（表名+中文名）；表单类型（RuleItemTag，多数不是物理表）用 describe_table='<标签或中文名>'取承载表、过滤条件与列语义；'forms' 列出在用表单类型。",
+   "attributes": {},
+   "evidence_text": "源库原始表单直查"
   },
   {
    "local_id": "tool_monitor_api",
@@ -1569,6 +1625,13 @@
    "evidence_text": "巡检 -> tool_mart_sql"
   },
   {
+   "source_local_id": "domain_巡检",
+   "target_local_id": "tool_source_sql",
+   "relation_type": "query_via",
+   "description": "巡检 类问题优先经 tool_source_sql",
+   "evidence_text": "巡检 -> tool_source_sql"
+  },
+  {
    "source_local_id": "domain_工单",
    "target_local_id": "tool_semantic_metrics",
    "relation_type": "query_via",
@@ -1581,6 +1644,13 @@
    "relation_type": "query_via",
    "description": "工单 类问题优先经 tool_mart_sql",
    "evidence_text": "工单 -> tool_mart_sql"
+  },
+  {
+   "source_local_id": "domain_工单",
+   "target_local_id": "tool_source_sql",
+   "relation_type": "query_via",
+   "description": "工单 类问题优先经 tool_source_sql",
+   "evidence_text": "工单 -> tool_source_sql"
   },
   {
    "source_local_id": "domain_站点与组织",
@@ -1625,11 +1695,25 @@
    "evidence_text": "设备 -> tool_mart_sql"
   },
   {
+   "source_local_id": "domain_设备",
+   "target_local_id": "tool_source_sql",
+   "relation_type": "query_via",
+   "description": "设备 类问题优先经 tool_source_sql",
+   "evidence_text": "设备 -> tool_source_sql"
+  },
+  {
    "source_local_id": "domain_质控",
    "target_local_id": "tool_mart_sql",
    "relation_type": "query_via",
    "description": "质控 类问题优先经 tool_mart_sql",
    "evidence_text": "质控 -> tool_mart_sql"
+  },
+  {
+   "source_local_id": "domain_质控",
+   "target_local_id": "tool_source_sql",
+   "relation_type": "query_via",
+   "description": "质控 类问题优先经 tool_source_sql",
+   "evidence_text": "质控 -> tool_source_sql"
   },
   {
    "source_local_id": "metric_alarmnotify_count",

@@ -21,5 +21,7 @@ guide: sup_devicedaycheck（一行 = 设备×日检查）：id/deviceid/stationi
 access_policy: source_only
 source_access:
   source_table: dbo.Sup_DeviceDayCheck
+  name_cn: "组分网设备日检查记录"
+  grain: "一行 = 设备×日的检查记录"
   category: form
   routing_note: 组分站设备日核查（质控）唯一事实源为源库；本地同步与透传建模退出。

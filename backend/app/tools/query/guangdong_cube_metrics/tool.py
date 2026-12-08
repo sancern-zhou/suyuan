@@ -204,7 +204,9 @@ class GuangdongQueryMetricsTool(LLMTool):
         if not measures:
             return None, "measures 不能为空"
         hint = ("describe_cube='cubes' 列出全部 Cube;"
-                "describe_cube='<Cube名>' 取该 Cube 的成员目录")
+                "describe_cube='<Cube名>' 取该 Cube 的成员目录。"
+                "表单/字段级原始记录不在语义层：走 execute_ops_sql_query，"
+                "并先用 describe_table='tables' 取表目录（表单类型 RuleItemTag 用 describe_table='<标签>' 取承载表）")
         cubes = set()
         for m in measures:
             c = self._member_cube(catalog, m, "measure")

@@ -22,5 +22,7 @@ guide: alm_alarm（一行 = 一条告警通知）：维度 alarm_id/station_id/s
 access_policy: hybrid
 source_access:
   source_table: dbo.ALM_ALARM
+  name_cn: "站点告警通知流水"
+  grain: "一行 = 一条告警通知"
   category: analysis
   routing_note: 告警实时态势核对走源库直查；本地副本仅为告警通知类型整理（mart_alarm_notify_analysis）。告警无处理闭环限制不变。

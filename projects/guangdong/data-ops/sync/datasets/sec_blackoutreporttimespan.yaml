@@ -20,6 +20,8 @@ guide: sec_blackoutreporttimespan（一行 = 一条停运跨度）：id/sdt/edt(
 access_policy: source_only
 source_access:
   source_table: dbo.SEC_BlackOutReportTimespan
+  name_cn: "停运报告时段表"
+  grain: "一行 = 一条停运时段"
   business_keys: [workingordercode]
   time_fields: [createdate]
   category: form

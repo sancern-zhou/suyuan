@@ -21,6 +21,8 @@ guide: sec_blackoutreportdetail（一行 = 一条停运明细）：id/blackoutre
 access_policy: source_only
 source_access:
   source_table: dbo.SEC_BlackOutReportDetail
+  name_cn: "停运报告明细（站点×污染物×时点）"
+  grain: "一行 = 一条停运时点明细"
   business_keys: [workingordercode]
   time_fields: [createdate]
   category: form

@@ -87,6 +87,8 @@ guide: working_orders（一行 = 一张运维工单，全类型含作废单）�
 access_policy: hybrid
 source_access:
   source_table: dbo.working_orders
+  name_cn: "运维工单主表（视图）"
+  grain: "一行 = 一张运维工单"
   business_keys: [workingorderid, workingordercode]
   time_fields: [createtime, updatetime]
   category: analysis
