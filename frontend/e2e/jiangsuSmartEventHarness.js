@@ -9,7 +9,6 @@
 import { createApp, h, reactive } from 'vue'
 import '../src/styles/tokens.css'
 import '../src/styles/main.scss'
-import '../src/styles/components.scss'
 import JiangsuSmartEventCenterPanel from '../src/components/management/JiangsuSmartEventCenterPanel.vue'
 
 const code = window.__SMART_EVENT_CODE__ || ''
