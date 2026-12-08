@@ -77,6 +77,8 @@ class ListSkillsTool(LLMTool):
             version="1.0.0",
             requires_context=False
         )
+        # 执行层管理员技能过滤需要运行时身份（executor 经 __execution_context 注入）。
+        self.wants_context = True
 
         # 技能目录路径：主目录（索引/写入位置）+ 组合搜索目录（项目目录 + 共享库）
         from app.tools.utility.skill_management.skill_paths import active_skill_paths
@@ -89,6 +91,7 @@ class ListSkillsTool(LLMTool):
         self,
         keyword: Optional[str] = None,
         category: Optional[str] = None,
+        context: Any = None,
         **kwargs
     ) -> Dict[str, Any]:
         """
@@ -135,6 +138,17 @@ class ListSkillsTool(LLMTool):
                 index_available = False
             else:
                 index_available = True
+
+            # 3b. 项目声明为仅管理员的技能：非管理员不可见（连名字都不返回）。
+            from app.agent.admin_scope import admin_only_skills, is_admin_context
+
+            if not is_admin_context(context):
+                hidden_skills = admin_only_skills()
+                if hidden_skills:
+                    skills = [
+                        skill for skill in skills
+                        if self._skill_id_of(skill) not in hidden_skills
+                    ]
 
             # 4. 关键词过滤
             if keyword:
@@ -286,6 +300,12 @@ class ListSkillsTool(LLMTool):
             return f"找到 {count} 个与 \"{keyword}\" 相关的技能文档"
         else:
             return f"找到 {count} 个技能文档"
+
+    @staticmethod
+    def _skill_id_of(skill: Dict[str, Any]) -> str:
+        """从技能条目反推目录公告使用的技能 id（与 listing.skill_id_from_path 一致）。"""
+        path = Path(str(skill.get("file") or "").replace("\\", "/"))
+        return path.parent.name if path.name == "SKILL.md" else path.stem
 
     def get_function_schema(self) -> Dict[str, Any]:
         """获取 Function Calling Schema"""
