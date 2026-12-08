@@ -380,6 +380,30 @@ def test_assistant_parent_scopes_project_children_with_shared_set():
     assert "gd_ops_data_workorder：" not in direct["description"]
     assert "项目子模式的 goal" in schemas["call_sub_agent"]["description"]
     assert "项目子模式的 goal" not in schemas["run_agent_workflow"]["description"]
+    # DAG 叶节点集合写入描述正文：模型读描述，enum 收窄不可见（2026-12-07 莲花山
+    # 案例中模型照描述尾部全量契约目录提交清单外语义的节点）
+    assert (
+        f"本部署 assistant 可编排的 DAG 叶节点 target_mode：{', '.join(dag['enum'])}"
+        in schemas["run_agent_workflow"]["description"]
+    )
+
+
+def test_workflow_node_execution_not_constrained_by_single_delegation_whitelist():
+    """回归守护（2026-12-07）：单次委派白名单不得约束 DAG 叶节点执行。
+
+    白名单收敛的只是 call_sub_agent 直调（channel=sub_agent）；DAG 节点执行
+    走 workflow 通道，与顶层提交校验同一集合。若通道误用，gd_ops 叶节点会
+    在提交层放行、执行层被拒，助手 DAG 白跑后秒失败。
+    """
+    assert (
+        delegation_error("assistant", ["gd_ops_data_workorder"], channel="sub_agent")
+        is not None
+    )
+    assert (
+        delegation_error("assistant", ["gd_ops_data_workorder"], channel="workflow")
+        is None
+    )
+    assert delegation_error("assistant", ["office"], channel="workflow") is None
 
 
 def test_assistant_whitelist_excludes_send_notification():
