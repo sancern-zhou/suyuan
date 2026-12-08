@@ -12,6 +12,7 @@ deployment server (single governance source; keep both in sync).
 
 import re
 import time
+from difflib import get_close_matches
 from pathlib import Path
 from typing import Any, Dict, List, Optional, TYPE_CHECKING
 
@@ -85,6 +86,29 @@ ODS_TABLES, ODS_SCHEMA_GUIDE = _load_ods_contract()
 ODS_TABLE_SET = set(ODS_TABLES)
 MART_TABLE_SET = set(MART_TABLES)
 
+# describe_table 取全量表目录的关键词（对齐共享 execute_sql_query 的表目录机制）
+TABLE_INDEX_KEYWORDS = frozenset({"tables", "all", "index", "目录", "全部", "表目录", "表清单"})
+
+# GUIDE 块表名速查行：mart 为「- 表名（说明）」，ODS 为「- 表名：说明」
+_BULLET_LABEL_RE = re.compile(r"^-\s*\*?([a-zA-Z_]\w*)\s*[:：（(]\s*(.*)$")
+
+
+def _parse_table_guides(guide_text: str) -> Dict[str, str]:
+    """从契约 GUIDE 块解析 表名→中文速查（'tables' 目录与未知表纠错提示用）。"""
+    guides: Dict[str, str] = {}
+    for line in guide_text.splitlines():
+        match = _BULLET_LABEL_RE.match(line.strip())
+        if not match:
+            continue
+        table = match.group(1).lower()
+        label = re.split(r"[）)：:；;，,。]", match.group(2))[0].strip()
+        if label:
+            guides[table] = label[:48]
+    return guides
+
+
+TABLE_GUIDES = {**_parse_table_guides(MART_SCHEMA_GUIDE), **_parse_table_guides(ODS_SCHEMA_GUIDE)}
+
 class ExecuteJiangsuOpsSQLQueryTool(LLMTool):
     """对 jiangsu_mart 主题数据集执行受控 SELECT 查询。"""
 
@@ -111,8 +135,9 @@ class ExecuteJiangsuOpsSQLQueryTool(LLMTool):
                     "describe_table": {
                         "type": "string",
                         "description": (
-                            "查看数据集字段结构（与sql二选一），输入白名单中的表名；"
-                            "返回按序的『列名:类型』列表"
+                            "查看数据集字段结构（与sql二选一）。"
+                            "传 'tables' 一次返回全量白名单表目录（表名+中文速查）；"
+                            "传具体表名返回按序的『列名:类型』列表"
                         ),
                     },
                     "sql": {
@@ -153,12 +178,13 @@ class ExecuteJiangsuOpsSQLQueryTool(LLMTool):
 
         if describe_table is not None:
             raw = describe_table.strip()
+            if raw.lower() in TABLE_INDEX_KEYWORDS:
+                return await self._table_catalog(context)
             table = raw.split(".")[-1].strip().lower()
             schema = self._schema_of(table)
             started = time.monotonic()
             if schema is None:
-                summary = (f"表 {describe_table} 不在白名单中。"
-                           f"允许: {', '.join(MART_TABLES + ODS_TABLES)}")
+                summary = self._unknown_table_summary(raw)
                 await self._audit(
                     context, None, 0, "rejected", summary, False,
                     int((time.monotonic() - started) * 1000),
@@ -211,6 +237,66 @@ class ExecuteJiangsuOpsSQLQueryTool(LLMTool):
             self._mart_dsn(),
             server_settings={"search_path": "jiangsu_mart,jiangsu_ods"},
         )
+
+    async def _table_catalog(self, context: Optional["ExecutionContext"]) -> Dict[str, Any]:
+        """describe_table='tables'：一次返回全量白名单目录（表名+中文速查），错误即目录的前置入口。"""
+        started = time.monotonic()
+
+        def _block(names: List[str]) -> str:
+            return "\n".join(
+                f"- {name}（{TABLE_GUIDES[name]}）" if name in TABLE_GUIDES else f"- {name}"
+                for name in names
+            )
+
+        payload = {
+            "success": True,
+            "data": {
+                "jiangsu_mart": {
+                    "count": len(MART_TABLES),
+                    "tables": _block(MART_TABLES),
+                },
+                "jiangsu_ods": {
+                    "count": len(ODS_TABLES),
+                    "tables": _block(ODS_TABLES),
+                },
+            },
+            "summary": (
+                f"白名单共 {len(MART_TABLES) + len(ODS_TABLES)} 张表："
+                f"jiangsu_mart 派生契约层 {len(MART_TABLES)} 张、"
+                f"jiangsu_ods 兜底层 {len(ODS_TABLES)} 张（表名+中文速查）；"
+                "字段结构用 describe_table='表名' 按需取，SQL 生成先读契约 GUIDE。"
+            ),
+        }
+        await self._audit(
+            context, None, 0, "ok", None, False,
+            int((time.monotonic() - started) * 1000),
+            describe_table="tables", dataset="catalog",
+        )
+        return payload
+
+    @staticmethod
+    def _unknown_table_summary(name: str) -> str:
+        """未知表的错误即目录：给相近表名并指向 'tables' 目录，不倾倒整份白名单。"""
+        close = get_close_matches(name.lower(), MART_TABLES + ODS_TABLES, n=3, cutoff=0.4)
+        hints = [f"相近表名: {', '.join(close)}"] if close else []
+        hints.append("describe_table='tables' 返回全部白名单表目录（表名+中文速查）")
+        return f"表 {name} 不在白名单中。" + "；".join(hints) + "。"
+
+    def _disallowed_table_hint(self, sql: str) -> str:
+        """SQL 引用了非白名单表时给相近表名与目录入口，让模型同一轮自纠。失败静默。"""
+        try:
+            disallowed = self.sql_validator.disallowed_tables(sql)
+        except Exception:  # noqa: BLE001
+            return ""
+        if not disallowed:
+            return ""
+        close: List[str] = []
+        for name in disallowed:
+            close.extend(get_close_matches(name.lower(), MART_TABLES + ODS_TABLES, n=2, cutoff=0.4))
+        hint = f"非白名单表: {', '.join(disallowed)}。"
+        if close:
+            hint += f" 相近表名: {', '.join(sorted(set(close)))}；"
+        return f" {hint} describe_table='tables' 可取全量目录。"
 
     async def _describe_table(self, table: str, schema: str = "jiangsu_mart") -> Dict[str, Any]:
         conn = await self._connect()
@@ -277,7 +363,7 @@ class ExecuteJiangsuOpsSQLQueryTool(LLMTool):
                 return {
                     "success": False,
                     "data": [],
-                    "summary": f"SQL验证失败: {error_msg}",
+                    "summary": f"SQL验证失败: {error_msg}{self._disallowed_table_hint(sql)}",
                 }
 
             # 行数上限用外层包裹强制，不依赖LLM写LIMIT；多取一行用于判定是否被截断
