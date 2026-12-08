@@ -10,7 +10,7 @@ from typing import Any
 
 import structlog
 
-from app.external_apis.gems_open_api_client import GemsOpenApiClient
+from app.fetchers.satellite.gems_open_api_client import GemsOpenApiClient
 from app.fetchers.base.fetcher_interface import DataFetcher
 from app.services.data_registry import DataRegistryService, data_registry
 from app.services.image_cache import ImageCache, get_image_cache

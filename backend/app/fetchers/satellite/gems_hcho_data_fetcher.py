@@ -8,7 +8,7 @@ import os
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from app.external_apis.gems_open_api_client import GemsOpenApiClient
+from app.fetchers.satellite.gems_open_api_client import GemsOpenApiClient
 from app.fetchers.base.fetcher_interface import DataFetcher
 from app.services.data_registry import DataRegistryService, data_registry
 from app.services.gems_netcdf_renderer import GemsNetcdfRenderer
