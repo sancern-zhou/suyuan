@@ -127,10 +127,22 @@ QUERY_TOOLS = [
     {
         "local_id": "tool_mart_sql",
         "name": "运维明细受控SQL",
-        "aliases": ["execute_guangdong_mart_sql", "execute_ops_sql_query", "明细", "取证"],
+        "aliases": ["execute_guangdong_mart_sql", "明细"],
         "description": (
-            "guangdong_mart 42 张契约表字段级查询 + guangdong_ods 兜底表（引用写全限定名），"
-            "SELECT-only 白名单；明细、自定义聚合、字段取证用它，写 SQL 前先 describe_table 取契约。"
+            "guangdong_mart 42 张契约表字段级查询（本地同步层，SELECT-only 白名单）；"
+            "明细与自定义聚合用它，写 SQL 前先 describe_table 取契约；"
+            "原始表单/质控/字段级取证与本地窗口前历史改走源库直查（execute_ops_sql_query）。"
+        ),
+    },
+    {
+        "local_id": "tool_source_sql",
+        "name": "源库原始表单直查",
+        "aliases": ["execute_ops_sql_query", "源库", "原始表单", "字段级取证", "表单类型", "RuleItemTag"],
+        "description": (
+            "运维源库（Operation_SC_GD）受控直查：原始表单、质控、工单流程与附件的字段级证据、"
+            "实时状态核对与本地窗口前历史，唯一事实源。表名先 describe_table='tables' 取全量目录"
+            "（表名+中文名）；表单类型（RuleItemTag，多数不是物理表）用 describe_table='<标签或中文名>'"
+            "取承载表、过滤条件与列语义；'forms' 列出在用表单类型。"
         ),
     },
     {
@@ -176,13 +188,13 @@ QUERY_TOOLS = [
 
 # 域 -> 查询工具 的默认路由
 DOMAIN_QUERY_VIA = {
-    "工单": ["tool_semantic_metrics", "tool_mart_sql"],
+    "工单": ["tool_semantic_metrics", "tool_mart_sql", "tool_source_sql"],
     "告警": ["tool_semantic_metrics", "tool_mart_sql"],
-    "巡检": ["tool_semantic_metrics", "tool_mart_sql"],
+    "巡检": ["tool_semantic_metrics", "tool_mart_sql", "tool_source_sql"],
     "绩效": ["tool_semantic_metrics", "tool_mart_sql"],
-    "设备": ["tool_semantic_metrics", "tool_mart_sql"],
+    "设备": ["tool_semantic_metrics", "tool_mart_sql", "tool_source_sql"],
     "站点与组织": ["tool_station_catalog", "tool_mart_sql"],
-    "质控": ["tool_mart_sql"],
+    "质控": ["tool_mart_sql", "tool_source_sql"],
 }
 
 
@@ -211,6 +223,15 @@ def _source_stamp() -> str:
     return dt.datetime.fromtimestamp(latest).strftime("%Y-%m-%d %H:%M")
 
 
+def _load_access_policies() -> dict[str, str]:
+    """表级访问策略（gen_access_policy.py 产物）；产物缺失时返回空（图谱不标注）。"""
+    access_path = SYNC_DIR / "generated" / "access_policy.json"
+    if not access_path.is_file():
+        return {}
+    tables = json.load(io.open(access_path, encoding="utf-8")).get("tables") or {}
+    return {table: str(item.get("policy") or "") for table, item in tables.items()}
+
+
 def build_seed() -> dict:
     """从 datasets/*.yaml + registry.yaml 构建确定性图谱种子。"""
     docs = {}
@@ -227,6 +248,9 @@ def build_seed() -> dict:
 
     registry = load_yaml(REGISTRY_PATH)
     cubes = registry.get("cubes") or {}
+    # 表级访问策略（gen_access_policy.py 产物）：source_only/hybrid 的表原始事实已收敛到源库，
+    # 图谱实体如实标注，避免问数入口仍把本地表当作唯一事实源。
+    access_policies = _load_access_policies()
 
     entities: list[dict] = []
     relations: list[dict] = []
@@ -246,10 +270,12 @@ def build_seed() -> dict:
             "evidence_text": f"数据域 {domain}",
         })
 
-    # 2) 契约表实体 + belongs_to / query_via
+    # 2) 契约表实体 + belongs_to / query_via（按 access_policy 标注访问策略）
     for table, domain in sorted(TABLE_DOMAIN.items()):
         doc = docs[table]
         grain = _clean(doc.get("grain") or doc.get("summary") or doc.get("description") or "", 140)
+        policy = access_policies.get(table)
+        source_fact = policy in ("source_only", "hybrid")
         entities.append({
             "local_id": f"table_{table}",
             "entity_type": "MartTable",
@@ -258,10 +284,14 @@ def build_seed() -> dict:
             "description": grain or f"广东运维数仓契约表 {table}",
             "attributes": {
                 "数据域": domain,
+                "访问策略": policy or "",
                 "freshness_slo": _clean(doc.get("freshness_slo") or "", 40),
                 "owner": _clean(doc.get("owner") or "", 40),
             },
-            "evidence_text": f"{table}（{grain}）",
+            "evidence_text": (
+                f"{table}（{grain}）"
+                + ("；原始事实走源库直查 execute_ops_sql_query" if source_fact else "")
+            ),
         })
         relations.append({
             "source_local_id": f"table_{table}",
@@ -371,6 +401,7 @@ def build_document(seed: dict, cubes: dict | None = None) -> str:
     """渲染种子锚点文档（上传知识库后由 graph_seed_sync 确定性建图）。"""
     if cubes is None:
         cubes = (load_yaml(REGISTRY_PATH).get("cubes") or {})
+    access_policies = _load_access_policies()
     docs = {
         fn[:-5]: load_yaml(os.path.join(YAML_DIR, fn))
         for fn in sorted(os.listdir(YAML_DIR))
@@ -426,7 +457,9 @@ def build_document(seed: dict, cubes: dict | None = None) -> str:
         for table in tables:
             doc = docs.get(table) or {}
             grain = _clean(doc.get("grain") or doc.get("summary") or "", 100)
-            lines.append(f"- {table}（{grain}）")
+            policy = access_policies.get(table)
+            note = "；原始事实走源库直查 execute_ops_sql_query" if policy in ("source_only", "hybrid") else ""
+            lines.append(f"- {table}（{grain}）{note}")
         lines.append("")
     return "\n".join(lines)
 

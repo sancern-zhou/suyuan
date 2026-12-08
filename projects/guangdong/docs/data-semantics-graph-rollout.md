@@ -10,9 +10,9 @@
 
 | 资产 | 来源（单一真相） | 说明 |
 | --- | --- | --- |
-| 7 个数据域、42 张契约表、108 条关系 | `data-ops/sync/datasets/*.yaml` | 生成物：`data-ops/graph/graph_seed.json` + `data-ops/graph/广东数据语义契约.md` |
+| 7 个数据域、42 张契约表、112 条关系 | `data-ops/sync/datasets/*.yaml` | 生成物：`data-ops/graph/graph_seed.json` + `data-ops/graph/广东数据语义契约.md` |
 | 24 个指标口径（含分子分母血缘） | `data-ops/semantic/registry.yaml` | 同名指标按 cube 前缀消歧（工单超期率/巡检超期率） |
-| 6 个查询路由工具（策展别名） | `gen_graph_seed.py` 内 `QUERY_TOOLS` | 改动须同步 `prompts/gd_query.md` 数据路由节 |
+| 7 个查询路由工具（策展别名；2026-12-08 新增源库直查 `tool_source_sql`，`tool_mart_sql` 移除源库别名） | `gen_graph_seed.py` 内 `QUERY_TOOLS` | 改动须同步 `prompts/gd_query.md` 数据路由节 |
 | 站点台账（约 432 站/地市/运维单位） | 运行时 `dim_station`（站点目录缓存） | 同步时由 `station_seed.py` 并入，不入提交的种子 JSON |
 
 ### 上线步骤（部署环境执行一次）
