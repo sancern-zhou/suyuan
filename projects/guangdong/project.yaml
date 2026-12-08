@@ -363,6 +363,16 @@ backend:
   # 避免两层编排与两次整合。正式的风险防范报告交回平台「运维操作风险分析」模式。
   # DAG 叶节点集合不受本字段影响；未声明的项目保持共享默认委派行为。
   assistant_sub_agent_modes: [ops, station_fault_diagnosis]
+  # 管理员专属能力（2026-12-08）：工单审核评测承载冻结取证、源库回查与规则候选
+  # 实验，涉及生产规则变更依据，按业务要求只对管理员开放。
+  # 非管理员：工具不进模式工具名单/deferred 集合/tool_search 候选，执行层再按
+  # 运行时身份硬校验（自定义会话与旧会话回放也绕不过）；技能从目录公告、
+  # list_skills、view_skill 和"显式选中即注入正文"通道一并剔除。
+  # 管理员身份只认运维平台登录账号（AUTH_OPERATION_ADMIN_USERNAMES）。
+  admin_only_tools:
+    - gd_ops_audit_evaluation
+  admin_only_skills:
+    - gd-ops-audit-evaluation
   # 交互地图市级底图（2026-12-04）：广东 21 个地级市的下级行政区边界，供
   # execute_echarts_python 的 geo / series.map 按城市名引用（如 map: "广州市"）。
   # 未声明的地名前端会回退注册全国边界、画出全国地图，新增可用地级市须在此声明。
