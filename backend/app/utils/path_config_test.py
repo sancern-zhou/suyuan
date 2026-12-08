@@ -1,4 +1,5 @@
 from pathlib import Path
+import sys
 
 import pytest
 
@@ -26,6 +27,7 @@ def test_agent_path_contract_rejects_blank_and_detects_escape(tmp_path, monkeypa
     assert not path_config.is_path_within(tmp_path.parent / "outside.txt", [tmp_path])
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="断言的是 POSIX 对 Windows 路径的拒绝语义")
 def test_agent_path_contract_rejects_foreign_windows_path_on_posix():
     with pytest.raises(ValueError, match="different operating system"):
         path_config.resolve_agent_path(r"D:\\溯源\\data\\document.pdf")
@@ -42,13 +44,13 @@ async def test_read_file_allows_configured_registry_outside_project_root(
     upload.parent.mkdir(parents=True)
     upload.write_text("attachment body", encoding="utf-8")
 
-    monkeypatch.setattr(read_file_tool, "PROJECT_ROOT", project_root)
-    monkeypatch.setattr(read_file_tool, "get_data_registry", lambda: registry)
+    monkeypatch.setattr(path_config, "PROJECT_ROOT", project_root)
+    monkeypatch.setattr(path_config, "get_data_registry", lambda: registry)
 
     tool = read_file_tool.ReadFileTool()
     result = await tool.execute(path=str(upload))
 
-    assert registry.resolve() in tool.allowed_dirs
+    assert registry.resolve() in [Path(d).resolve() for d in tool.allowed_dirs]
     assert result["success"] is True
     assert result["data"]["content"] == "attachment body"
 

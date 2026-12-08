@@ -20,7 +20,6 @@ DAILY_NOTE_INTERNAL_PROTOCOL_PATTERNS = (
     re.compile(r"\btool_use\b", re.IGNORECASE),
     re.compile(r"\btool_result\b", re.IGNORECASE),
     re.compile(r"\btool_name\b", re.IGNORECASE),
-    re.compile(r"\bcli_session\b", re.IGNORECASE),
     re.compile(r"\btool_loop_detected\b", re.IGNORECASE),
     re.compile(r"['\"]type['\"]\s*:\s*['\"]tool_", re.IGNORECASE),
     re.compile(r"^\s*[-*]?\s*\*\*助手\*\*:\s*收到，当前状态已了解"),

@@ -815,13 +815,10 @@ async def analyze_stream(
     实时返回 ReAct Agent 的思考、行动、观察过程。
 
     **可用工具**:
-    - Query Tools (7个):
-      - get_air_quality - 空气质量查询
+    - Query Tools:
       - get_weather_data - 气象数据查询
       - get_weather_forecast - 天气预报查询
       - get_current_weather - 实时天气查询
-      - get_fire_hotspots - 火点数据查询
-      - get_dust_data - 扬尘数据查询
       - get_component_data - 组分数据查询（广东省超级站）
 
     - Visualization Tools:

@@ -7,11 +7,9 @@ Office Automation Tools
 - PPT 读取、PPT Master 生成/续改/渲染和验证
 - Word 读取由 read_file/read_docx 负责，助手模式不再暴露 Word 编辑工具
 - Excel 操作通过 execute_python 配合 openpyxl/pandas/xlsxwriter 完成
-- 企业微信能力通过官方 wecom-cli 调用（WeComCliTool）
 
 工具列表：
 - ReadPptxTool: 读取 PPTX 内容
-- WeComCliTool: 官方企业微信 CLI 包装工具
 - soffice: LibreOffice 沙箱适配（跨平台）
 
 Excel操作说明：
@@ -25,10 +23,8 @@ validate_pptx 渲染验收 + 视觉自评，双过后交付。
 """
 
 from .read_pptx_tool import ReadPptxTool
-from .wecom_cli import WeComCliTool
 
 
 __all__ = [
     'ReadPptxTool',
-    'WeComCliTool',
 ]

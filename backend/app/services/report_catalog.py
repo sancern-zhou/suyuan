@@ -2,9 +2,6 @@
 from __future__ import annotations
 
 from datetime import datetime
-from pathlib import Path
-
-from sqlalchemy import select
 
 from app.db.database import async_session
 from app.db.report_package_model import ReportPackageDB
@@ -43,24 +40,3 @@ async def publish_report_meta(meta: dict) -> None:
         entry.extra_metadata = {k: v for k, v in meta.items() if k not in {"files"}}
         entry.updated_at = _dt(meta.get("updated_at")) or now
         await session.commit()
-
-
-async def list_report_packages(*, report_type=None, format_name=None, start_time=None, end_time=None):
-    async with async_session() as session:
-        result = await session.execute(select(ReportPackageDB).order_by(ReportPackageDB.updated_at.desc()))
-        entries = list(result.scalars())
-    start = _dt(start_time)
-    end = _dt(end_time)
-    output = []
-    for entry in entries:
-        files = entry.files if isinstance(entry.files, dict) else {}
-        if report_type and entry.report_type != report_type:
-            continue
-        if format_name and format_name not in files:
-            continue
-        if start and entry.updated_at and entry.updated_at < start:
-            continue
-        if end and entry.updated_at and entry.updated_at > end:
-            continue
-        output.append(entry)
-    return output

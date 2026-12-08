@@ -629,11 +629,11 @@ const workbenchDefinition = computed(() => (
   props.workspace === 'workbench' && props.workbenchId ? getWorkbench(props.workbenchId) : null
 ))
 
-// 是否处于无对话区顶栏的全页工作区（平台门户/调度中心/工作台）。
+// 是否处于无对话区顶栏的全页工作区（平台门户/工作台）。
 // 这些工作区没有 ChatArea 的侧栏开关，改由布局层的常驻按钮提供收起/展开入口。
+// （调度中心 TaskSchedulerCenter 属项目分支按需动态引入的组件，main 不内置该工作区。）
 const isFullPageWorkspace = computed(() => (
   props.workspace === 'platform'
-  || (props.workspace === 'task-center' && Boolean(TaskSchedulerCenter))
   || (props.workspace === 'workbench' && Boolean(workbenchDefinition.value))
 ))
 
