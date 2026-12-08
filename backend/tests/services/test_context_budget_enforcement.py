@@ -60,6 +60,44 @@ def test_estimate_ignores_base64_payload_and_reserves_media_cost():
     assert estimated < 5000
 
 
+def test_estimate_tolerates_list_typed_json_schema_type():
+    """JSON Schema 可空联合 "type": ["string", "null"] 不能令预算估算崩溃。
+
+    曾因对 set 做成员检查时哈希 list 抛 TypeError: unhashable type: 'list'，
+    含此类工具 schema 的会话每次 LLM 调用都失败（2026-12-08 线上对话不可用）。
+    """
+    from app.utils.token_budget import estimate_final_request_input_tokens
+
+    tools = [
+        {
+            "name": "manage_scheduled_tasks",
+            "description": "定时任务管理",
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "skill_id": {"type": ["string", "null"], "description": "技能 ID"},
+                },
+            },
+        }
+    ]
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "查一下"},
+                {"type": "image_url", "image_url": {"url": "https://example.com/a.png", "detail": "high"}},
+            ],
+        }
+    ]
+    with_image = estimate_final_request_input_tokens(messages, tools=tools, model="deepseek-v4-flash")
+    without_image = estimate_final_request_input_tokens(
+        [{"role": "user", "content": [{"type": "text", "text": "查一下"}]}],
+        tools=tools, model="deepseek-v4-flash",
+    )
+    # 图片识别未被破坏："detail":"high" 的图片按 1024 计入媒体成本
+    assert with_image - without_image >= 1024
+
+
 def test_output_limits_never_inflate_implicit_default():
     """预算机制只收敛显式上限；未指定时发送端保持 None、预留默认额度。"""
     from app.services.llm_service import DEFAULT_OUTPUT_RESERVE_TOKENS, LLMService
