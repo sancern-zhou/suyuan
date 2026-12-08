@@ -44,9 +44,11 @@ test('默认队列按声明的筛选与列渲染，方向键移动选中', () =>
   assert.match(queue, /<span>阶段<\/span>/)
 })
 
-test('侧栏的工作台入口只来自注册表', () => {
+test('侧栏的工作台入口只来自注册表，声明 adminOnly 的工作台仅管理员可见', () => {
   const sidebar = fs.readFileSync(path.join(import.meta.dirname, '..', 'AssistantSidebar.vue'), 'utf8')
   assert.match(sidebar, /import \{ listWorkbenches \} from '\.\/workbench\/workbenchRegistry\.js'/)
-  assert.match(sidebar, /const workbenches = listWorkbenches\(\)/)
+  // 侧栏对注册表结果按 adminOnly 过滤，口径与设置菜单一致（isAdminUser）。
+  // 场景包不写死项目判断：可见性由定义声明 adminOnly + 侧栏统一过滤实现。
+  assert.match(sidebar, /const workbenches = computed\(\(\) => listWorkbenches\(\)\.filter\(workbench => !workbench\.adminOnly \|\| isAdmin\.value\)\)/)
   assert.match(sidebar, /v-for="workbench in workbenches"[\s\S]*?\{ type: 'workbench', workbenchId: workbench\.id \}/)
 })

@@ -821,7 +821,8 @@ const modules = filterSidebarModules(allModules, projectConfig.hasModule)
 const showSharedConversations = projectConfig.hasModule('shared-conversations')
 
 // 工作台入口只来自注册表（见 workbenchEntries.js）。注册在应用挂载前完成，这里读一次即可。
-const workbenches = listWorkbenches()
+// 声明 adminOnly 的工作台仅管理员可见，口径与上方设置菜单的 adminOnly 一致（isAdminUser）。
+const workbenches = computed(() => listWorkbenches().filter(workbench => !workbench.adminOnly || isAdmin.value))
 
 const SIDEBAR_AGENT_MODE_ENTRIES = {
   // 助手快捷入口即「新建任务」：点击直达助手模式的新对话。
