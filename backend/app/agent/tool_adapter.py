@@ -550,6 +550,19 @@ def _convert_to_standard_format(result: Dict[str, Any], tool_name: str, executio
                 }
             standard_result[key] = value
 
+        # 无 data/visuals 的结果，内容可以全在顶层自定义键上（语义目录 describe 类：
+        # cube/semantic_context/time_dimensions/value_dictionary/cubes）。上面是白名单
+        # 透传，这些键会被整块丢弃——曾导致 describe_cube 只剩一句 summary 进模型上下文，
+        # 模型拿不到成员目录而误判"该能力不存在"（2026-12-07 莲花山设备维护查询）。
+        # 这里把剩余未处理键收进 data，保证任何工具的非 data 载荷都能被模型看到。
+        if data is None and visuals is None:
+            handled = set(standard_result) | {
+                "status", "success", "metadata", "summary", "data", "visuals", "plugin",
+            }
+            residual = {key: value for key, value in result.items() if key not in handled}
+            if residual:
+                data = residual
+
         # 添加数据字段（优先使用visuals，如果不存在则使用data）
         if visuals is not None:
             standard_result["visuals"] = visuals
