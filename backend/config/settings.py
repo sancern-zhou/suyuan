@@ -533,21 +533,9 @@ class Settings(BaseSettings):
         default="http://180.184.91.74:9095",
         description="Station and district query API base URL"
     )
-    monitoring_data_api_url: str = Field(
-        default="http://180.184.91.74:9091",
-        description="Monitoring data API URL"
-    )
-    vocs_data_api_url: str = Field(
-        default="http://180.184.91.74:9092",
-        description="VOCs component data API URL"
-    )
     particulate_data_api_url: str = Field(
         default="http://180.184.91.74:9093",
         description="Particulate component data API URL"
-    )
-    meteorological_api_url: str = Field(
-        default="http://180.184.30.94/api/AiDataService/ReportApplication/UserReportDataQuery/Query",
-        description="Meteorological data API URL"
     )
 
     # API Keys
@@ -558,14 +546,6 @@ class Settings(BaseSettings):
     amap_public_key: Optional[str] = Field(
         default=None,
         description="AMap (Gaode) public API key"
-    )
-    
-    # NOAA HYSPLIT API Key
-    # 获取方式: 发送邮件至 hysplit.support@noaa.gov 说明用途即可
-    # 文档: https://www.ready.noaa.gov/READYmetapi.php
-    noaa_hysplit_api_key: Optional[str] = Field(
-        default=None,
-        description="NOAA HYSPLIT READY API key (email hysplit.support@noaa.gov to obtain)"
     )
 
     # LLM Configuration
