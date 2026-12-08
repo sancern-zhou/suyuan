@@ -2,19 +2,28 @@
   <div class="message-viewport">
     <div class="react-message-list" ref="messagesContainer" @scroll.passive="handleUserScroll">
       <div class="message-list-content" ref="messagesContent" @click.capture="handleContentClick">
-    <!-- 欢迎消息 -->
-    <div v-if="messages.length === 0 && !hideWelcome" class="welcome-message">
-      <h2>{{ welcomeContent.title }}</h2>
-      <p>{{ welcomeContent.description }}</p>
-      <ul class="welcome-capabilities">
-        <li
-          v-for="(feature, index) in welcomeContent.features"
-          :key="index"
-          class="welcome-capability"
-        >
-          {{ feature }}
-        </li>
-      </ul>
+    <!-- 欢迎消息：助手模式空会话显示居中入口胶囊（新对话页首屏），其余模式保持文案欢迎块 -->
+    <div
+      v-if="messages.length === 0 && !todos.length && !hideWelcome"
+      class="welcome-message"
+      :class="{ 'welcome-message--hero': showEntryHero }"
+    >
+      <template v-if="showEntryHero">
+        <AssistantEntrySwitch variant="hero" class="welcome-entry-hero" />
+      </template>
+      <template v-else>
+        <h2>{{ welcomeContent.title }}</h2>
+        <p>{{ welcomeContent.description }}</p>
+        <ul class="welcome-capabilities">
+          <li
+            v-for="(feature, index) in welcomeContent.features"
+            :key="index"
+            class="welcome-capability"
+          >
+            {{ feature }}
+          </li>
+        </ul>
+      </template>
     </div>
 
     <!-- 加载更多按钮 -->
@@ -45,7 +54,8 @@
         v-if="getMessageType(message) === 'user'"
         class="message user-message"
         :class="{
-          'steering-pending': isPendingSteeringMessage(message)
+          'steering-pending': isPendingSteeringMessage(message),
+          'queued-message': isQueuedMessage(message)
         }"
       >
         <!-- 附件显示 -->
@@ -87,13 +97,26 @@
             v-if="isPendingSteeringMessage(message)"
             class="user-message-status"
             role="status"
-            aria-label="等待 Agent 接收"
+            aria-label="等待引导当前任务"
           >
             <span class="pending-steering-icon" aria-hidden="true">
               <span></span>
               <span></span>
               <span></span>
             </span>
+            <span class="user-message-status-text">等待引导当前任务…</span>
+          </div>
+          <div
+            v-else-if="isQueuedMessage(message)"
+            class="user-message-status"
+            role="status"
+            aria-label="待发送"
+          >
+            <span class="queued-status-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" /><path d="M12 8v4l3 2" /></svg>
+            </span>
+            <span class="user-message-status-text">待发送</span>
+            <span v-if="isSteeringFallbackQueued(message)" class="user-message-status-extra">已改为排队</span>
           </div>
           <div
             class="user-message-text"
@@ -264,6 +287,7 @@
       </div>
     </div>
 
+    <TodoStatusArea :key="sessionId" :todos="todos" />
     <details v-if="isAnalyzing && liveThoughtItems.length" class="assistant-live-thoughts">
       <summary>查看思考内容</summary>
       <div class="assistant-thought-content"><div v-for="thought in liveThoughtItems" :key="thought.id">{{ thought.content }}</div></div>
@@ -341,6 +365,8 @@ import {
 } from '@/services/messageAttachmentPreview.js'
 import { getAgentMode } from '@/config/agentModes.js'
 import { projectConfig } from '@/config/projectConfig.js'
+import { assistantEntryStore, loadAssistantEntries } from '@/stores/assistantEntryStore.js'
+import AssistantEntrySwitch from './AssistantEntrySwitch.vue'
 import {
   formatRunningElapsed,
   getAgentProgressStatus,
@@ -348,6 +374,7 @@ import {
 } from './agentPlatform/agentProgressPresentation.js'
 import MarkdownRenderer from './MarkdownRenderer.vue'
 import ReplyOutcomeCards from './ReplyOutcomeCards.vue'
+import TodoStatusArea from './TodoStatusArea.vue'
 import { indexInlineChartResources } from '@/services/inlineChartResources.js'
 import AuthenticatedImage from './AuthenticatedImage.vue'
 import {
@@ -391,6 +418,10 @@ const contentToString = (content) => {
 
 const props = defineProps({
   messages: {
+    type: Array,
+    default: () => []
+  },
+  todos: {
     type: Array,
     default: () => []
   },
@@ -692,6 +723,18 @@ const welcomeContent = computed(() => {
   }
 })
 
+// 助手模式 + 项目声明了入口清单：空会话首屏只展示居中入口胶囊（新对话页改版）。
+// 未声明入口的项目保持原欢迎文案，零行为变化。
+const showEntryHero = computed(() => (
+  props.agentMode === 'assistant' && assistantEntryStore.entries.length > 0
+))
+
+// 入口切换只保留在此处（新建对话页首屏）；此处补一次清单拉取，
+// store 内部有并发去重，重复调用无副作用。
+onMounted(() => {
+  if (props.agentMode === 'assistant') loadAssistantEntries()
+})
+
 // 执行中的过程消息：只显示当前用户消息之后、最终答案到达之前的过程。
 const executingProcessMessages = computed(() => {
   return getExecutingProcessMessages(props.messages)
@@ -727,6 +770,14 @@ const isProcessExpanded = (messageId) => {
 const getMessageContent = (message) => message?.content ?? message?.content_preview ?? ''
 
 const isPendingSteeringMessage = (message) => message?.steering && message?.steeringStatus === 'pending'
+// 已在队列中等待发送的普通用户气泡（区别于已注入运行中任务的 steering 气泡）。
+const isQueuedMessage = (message) => (
+  message?.type === 'user' && message?.queued === true && !isPendingSteeringMessage(message)
+)
+const isSteeringFallbackQueued = (message) => (
+  isQueuedMessage(message) &&
+  (message?.data?.source === 'steering_fallback' || message?.data?.source === 'steering_unapplied')
+)
 
 const getUserMessageText = (content) => contentToString(content).trim()
 
@@ -1585,6 +1636,14 @@ const downloadPreviewedImage = async () => {
   }
 }
 
+/* 新对话页 hero：仅居中入口胶囊（auto 外边距在 flex 容器内同时水平垂直居中） */
+.welcome-message--hero {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 48px 20px;
+}
+
 .scroll-bottom-button {
   position: absolute;
   bottom: 14px;
@@ -1703,11 +1762,49 @@ const downloadPreviewedImage = async () => {
     opacity: 0.82;
   }
 
+  /* 已入队待发送：虚线灰底 + 弱化，视觉上明确「还没发出去」 */
+  &.queued-message {
+    background: #f7f8fa;
+    border-style: dashed;
+    border-color: #b7c0cc;
+    color: #6b7280;
+    opacity: 0.82;
+  }
+
   .user-message-status {
     margin-bottom: 4px;
     display: inline-flex;
     align-items: center;
+    gap: 5px;
     height: 14px;
+
+    .user-message-status-text {
+      font-size: 11px;
+      color: #8b95a5;
+      line-height: 1;
+    }
+
+    .user-message-status-extra {
+      font-size: 11px;
+      color: #a98b4f;
+      line-height: 1;
+    }
+
+    .queued-status-icon {
+      display: inline-flex;
+      align-items: center;
+      color: #9aa7bd;
+
+      svg {
+        width: 12px;
+        height: 12px;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 1.8;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+      }
+    }
 
     .pending-steering-icon {
       display: inline-flex;

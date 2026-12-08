@@ -202,6 +202,27 @@
         "validate_report_package",
         "publish_report"
       ]
+    },
+    "jiangsu-ops-metrics-answers": {
+      "enabled": true,
+      "aliases": [
+        "运维指标问答",
+        "工单响应率统计"
+      ],
+      "required_tools": [
+        "query_jiangsu_ops_metrics"
+      ]
+    },
+    "jiangsu-monitoring-data-answers": {
+      "enabled": true,
+      "aliases": [
+        "监测数据问答",
+        "均值浓度排名"
+      ],
+      "required_tools": [
+        "jiangsu_query_statistics",
+        "jiangsu_resolve_geography"
+      ]
     }
   }
 }

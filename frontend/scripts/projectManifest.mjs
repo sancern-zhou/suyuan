@@ -7,7 +7,7 @@ import { parse } from 'yaml'
 const IDENTIFIER = /^[a-z][a-z0-9_-]*$/
 const AGENT_MODE_IDS = new Set(['assistant', 'ppt', 'expert', 'query', 'knowledge', 'jiangsu_query', 'smart_inspection', 'operations_analysis', 'device_control', 'station_fault_diagnosis', 'smart_event_external', 'smart_event_instrument', 'report', 'chart', 'board', 'ops'])
 const AGENT_SCENE_IDS = new Set(['office', 'monitoring', 'operations'])
-const SIDEBAR_AGENT_MODE_IDS = new Set(['query', 'knowledge', 'expert'])
+const SIDEBAR_AGENT_MODE_IDS = new Set(['query', 'knowledge', 'expert', 'assistant'])
 const AGENT_PLATFORM_LAYOUTS = new Set(['scenes', 'environment-grid', 'coordinator'])
 const AGENT_MODE_OVERRIDE_KEYS = new Set([
   'name',
@@ -19,7 +19,7 @@ const AGENT_MODE_OVERRIDE_KEYS = new Set([
   'icon_paths',
   'iconPaths'
 ])
-const AGENT_SCENE_OVERRIDE_KEYS = new Set(['mode_ids', 'modeIds'])
+const AGENT_SCENE_OVERRIDE_KEYS = new Set(['mode_ids', 'modeIds', 'name', 'description'])
 
 
 function readYaml(path) {
@@ -123,7 +123,16 @@ function normalizeAgentSceneOverrides(value = {}) {
     for (const modeId of modeIds) {
       if (!AGENT_MODE_IDS.has(modeId)) throw new Error(`unknown agent mode: ${modeId}`)
     }
-    overrides[sceneId] = { modeIds }
+    const override = { modeIds }
+    // 场景名与简介可按项目定制（如“办公”→“日常办公”）；缺省回落共享场景目录。
+    for (const field of ['name', 'description']) {
+      if (rawOverride[field] === undefined) continue
+      if (typeof rawOverride[field] !== 'string' || !rawOverride[field].trim()) {
+        throw new Error(`frontend.agent_scene_overrides.${sceneId}.${field} must be a non-empty string`)
+      }
+      override[field] = rawOverride[field]
+    }
+    overrides[sceneId] = override
   }
   return overrides
 }
@@ -322,6 +331,8 @@ export function loadProjectBuildConfig({ projectId, repoRoot }) {
       // 助手浮窗人设名与默认模型档位：项目级部署决策，缺省回落共享默认值。
       assistantName: manifest.frontend?.assistant_name ?? null,
       defaultModelTier: manifest.frontend?.default_model_tier ?? null,
+      // 登录后直接进入助手模式聊天页（跳过智能体平台门户），仅声明开启的项目生效。
+      assistantLanding: manifest.frontend?.assistant_landing === true,
       features: manifest.frontend?.features ?? {},
       agentModes,
       defaultAgentMode,

@@ -305,13 +305,16 @@ def test_assistant_tool_boundary_and_prompt(monkeypatch):
 
     monkeypatch.setattr(settings, "project_id", "default")
     tools = get_tools_by_mode("assistant")
-    assert {"manage_assistant_memory", "manage_assistant_runs"}.issubset(tools)
+    # 委派运行管理保留；个人记忆与档案随人格一并移除。
+    assert "manage_assistant_runs" in tools
+    assert "manage_assistant_memory" not in tools
     assert {"read_file", "edit_file"}.issubset(tools)
-    assert {"wait_task", "bash"}.isdisjoint(tools)
+    # wait_task 是保留的后台任务等待工具；bash 不进助手工具集
+    assert "bash" not in tools and "wait_task" in tools
     assert "edit_file" in get_tools_by_mode("office")
     prompt = build_react_system_prompt("assistant", memory_file_path="/private/MEMORY.md")
-    assert "直接使用 edit_file" not in prompt
-    assert "manage_assistant_memory" in prompt
+    assert "manage_assistant_memory" not in prompt
+    assert "MEMORY.md" not in prompt
 
 
 @pytest.mark.asyncio
@@ -455,7 +458,6 @@ def test_run_executor_injects_bound_memory_into_tool_context(context):
     executor = ToolExecutor.__new__(ToolExecutor)
     executor.memory_manager = SimpleNamespace(session_id=context.session_id)
     executor.data_context_manager = SimpleNamespace()
-    executor.task_list = None
     executor.llm_planner = None
     executor.runtime_mode = "assistant"
     executor.session_storage_mode = "channel"

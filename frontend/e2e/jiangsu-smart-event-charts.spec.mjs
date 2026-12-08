@@ -24,16 +24,12 @@ test('evidence charts render after opening detail and remounting their container
   })
   await page.route('**/__jiangsu_chart_test__', route => route.fulfill({
     contentType: 'text/html',
-    body: `<div id="app" style="height:900px"></div><script type="module">
-      import { createApp, h, reactive } from '/node_modules/.vite/deps/vue.js'
-      import Panel from '/src/components/management/SmartEventCenterPanel.vue'
-      window.panelProps = reactive({ workspaceCommand: null })
-      window.panelApp = createApp({ render: () => h(Panel, window.panelProps) })
-      window.panelApp.mount('#app')
-    </script>`,
+    body: `<div id="app" style="height:900px"></div><script type="module" src="/e2e/jiangsuSmartEventHarness.js"></script>`,
   }))
   await page.goto('/__jiangsu_chart_test__')
   await page.getByRole('button', { name: '查看详情', exact: true }).click()
+  // 证据图表都在「其他证据」页签下（默认页签是事件脉络时间线）
+  await page.getByRole('tab', { name: '其他证据' }).click()
 
   // 10-24 起监测源不在详情页单独成区（小时数据统一走片区对比呈现），图表只剩区域差异柱状图
   const readCharts = () => page.evaluate(async () => {
@@ -53,10 +49,12 @@ test('evidence charts render after opening detail and remounting their container
 
   await page.getByRole('button', { name: '返回列表', exact: true }).click()
   await page.getByRole('button', { name: '查看详情', exact: true }).click()
+  await page.getByRole('tab', { name: '其他证据' }).click()
   await expectCharts()
   await page.evaluate(() => { window.panelProps.workspaceCommand = { type: 'show_operation_history', event_id: 'chart-event' } })
   await expect(page.getByRole('region', { name: '事件操作历史', exact: true })).toBeVisible()
   await page.evaluate(() => { window.panelProps.workspaceCommand = { type: 'open_event_detail', event_id: 'chart-event' } })
+  await page.getByRole('tab', { name: '其他证据' }).click()
   await expectCharts()
   await page.evaluate(() => window.panelApp.unmount())
   expect(errors).toEqual([])
@@ -81,11 +79,7 @@ test('event list requests ten summaries and pages without waiting for background
   })
   await page.route('**/__jiangsu_page_test__', route => route.fulfill({
     contentType: 'text/html',
-    body: `<div id="app"></div><script type="module">
-      import { createApp } from '/node_modules/.vite/deps/vue.js'
-      import Panel from '/src/components/management/SmartEventCenterPanel.vue'
-      createApp(Panel).mount('#app')
-    </script>`,
+    body: `<div id="app" style="height:900px"></div><script type="module" src="/e2e/jiangsuSmartEventHarness.js"></script>`,
   }))
   await page.goto('/__jiangsu_page_test__')
   await expect(page.locator('.event-table tbody tr')).toHaveCount(10)
@@ -122,11 +116,7 @@ test('summary cards follow filtered results and stay full-set totals across page
   })
   await page.route('**/__jiangsu_stats_test__', route => route.fulfill({
     contentType: 'text/html',
-    body: `<div id="app"></div><script type="module">
-      import { createApp } from '/node_modules/.vite/deps/vue.js'
-      import Panel from '/src/components/management/SmartEventCenterPanel.vue'
-      createApp(Panel).mount('#app')
-    </script>`,
+    body: `<div id="app" style="height:900px"></div><script type="module" src="/e2e/jiangsuSmartEventHarness.js"></script>`,
   }))
   await page.goto('/__jiangsu_stats_test__')
   await expect(page.locator('.metric-total strong')).toHaveText('100')
@@ -165,15 +155,12 @@ test('event detail appears while its task request is still pending', async ({ pa
   })
   await page.route('**/__jiangsu_detail_test__', route => route.fulfill({
     contentType: 'text/html',
-    body: `<div id="app" style="height:900px"></div><script type="module">
-      import { createApp } from '/node_modules/.vite/deps/vue.js'
-      import Panel from '/src/components/management/SmartEventCenterPanel.vue'
-      createApp(Panel).mount('#app')
-    </script>`,
+    body: `<div id="app" style="height:900px"></div><script type="module" src="/e2e/jiangsuSmartEventHarness.js"></script>`,
   }))
   try {
     await page.goto('/__jiangsu_detail_test__')
     await page.getByRole('button', { name: '查看详情', exact: true }).click()
+    await page.getByRole('tab', { name: '其他证据' }).click()
     await expect(page.locator('.delta-canvas canvas')).toBeVisible()
     await expect(page.getByText('正在加载详情...', { exact: true })).toHaveCount(0)
   } finally {
@@ -206,16 +193,11 @@ test('weather chart switches pollutant groups with same-station verification cur
   })
   await page.route('**/__jiangsu_weather_switch_test__', route => route.fulfill({
     contentType: 'text/html',
-    body: `<div id="app" style="height:900px"></div><script type="module">
-      import { createApp, h, reactive } from '/node_modules/.vite/deps/vue.js'
-      import Panel from '/src/components/management/SmartEventCenterPanel.vue'
-      window.panelProps = reactive({ workspaceCommand: null })
-      window.panelApp = createApp({ render: () => h(Panel, window.panelProps) })
-      window.panelApp.mount('#app')
-    </script>`,
+    body: `<div id="app" style="height:900px"></div><script type="module" src="/e2e/jiangsuSmartEventHarness.js"></script>`,
   }))
   await page.goto('/__jiangsu_weather_switch_test__')
   await page.getByRole('button', { name: '查看详情', exact: true }).click()
+  await page.getByRole('tab', { name: '其他证据' }).click()
 
   const readWeather = () => page.evaluate(async () => {
     const echarts = await import('/node_modules/.vite/deps/echarts.js')

@@ -8,8 +8,9 @@ from config.settings import settings
 
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-# 2026-10-21 随 main 合入 assistant 角色契约：项目只声明角色白名单内的能力，
-# 专业执行（写文件/图表/报告包/PPT/知识库问答）收敛到委托路径。
+# 助手基础工具面由共享 ASSISTANT_TOOL_NAMES 角色白名单收敛，项目声明不扩权；
+# 监测取数、运维指标、图表、知识问答等专业能力经「能力插件」进入（test_jiangsu_plugins）。
+# run_agent_workflow 是 agent_workflow_parents.assistant 的校验要求：助手直接编排运维 DAG。
 EXPECTED_TOOLS = [
     "list_session_resources",
     "read_session_resource",
@@ -18,6 +19,7 @@ EXPECTED_TOOLS = [
     "edit_file",
     "web_search",
     "web_fetch",
+    "run_agent_workflow",
 ]
 
 
@@ -36,22 +38,26 @@ def test_jiangsu_assistant_mode_loads_project_prompt_and_tool_surface(monkeypatc
     monkeypatch.setattr(settings, "project_id", "jiangsu-ops")
 
     # 交互提问由共享层自动追加（INTERACTIVE_QUESTION_MODES）；角色白名单补充
-    # 记忆/技能/委托/日程能力，任务与教练管理固定殿后（main 2026-10 角色契约）。
+    # 会话计划清单、技能发现、单次委派、后台任务与平台定时任务管理。
     role_extras = [
-        "manage_assistant_memory",
+        "TodoRead",
+        "TodoWrite",
         "list_skills",
         "view_skill",
         "call_sub_agent",
-        "run_agent_workflow",
-        "manage_assistant_schedule",
-        "send_notification",
         "manage_assistant_runs",
         "session_search",
-        "manage_assistant_tasks",
-        "manage_assistant_coaching",
+        "create_scheduled_task",
+        "manage_scheduled_tasks",
+        "query_scheduled_task_results",
+        "spawn",
+        "wait_task",
     ]
     assert get_tool_order("assistant") == EXPECTED_TOOLS + ["ask_user_question"] + role_extras
     prompt = build_react_system_prompt("assistant")
+
+    for removed in ("manage_assistant_memory", "manage_assistant_schedule", "send_notification"):
+        assert removed not in get_tool_order("assistant")
 
     assert "江苏省运维审核管理服务平台" in prompt
     assert "read_session_resource" in prompt

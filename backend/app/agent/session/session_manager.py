@@ -11,6 +11,7 @@ from typing import Dict, List, Optional
 from datetime import datetime, timedelta
 
 from .models import Session, SessionInfo
+from app.agent.task.todo_store import InvalidTodoSessionId, delete_todos_sync
 from app.utils.path_config import get_sessions_dir
 
 logger = structlog.get_logger()
@@ -254,6 +255,13 @@ class SessionManager:
             是否删除成功
         """
         try:
+            # Todo 快照固定在 sessions 目录，与可自定义的会话存储路径无关。
+            # 先清理快照，失败时保留会话文件供过期清理重试。
+            try:
+                delete_todos_sync(session_id)
+            except InvalidTodoSessionId:
+                pass  # 旧会话 ID 不支持 Todo 快照，继续清理会话文件。
+
             # 从内存删除
             if session_id in self.sessions:
                 del self.sessions[session_id]
@@ -268,8 +276,8 @@ class SessionManager:
 
             return True
 
-        except Exception as e:
-            logger.error(f"Failed to delete session {session_id}: {e}")
+        except Exception as exc:
+            logger.error("file_session_delete_failed", session_id=session_id, error_type=type(exc).__name__)
             return False
 
     def list_sessions(
@@ -362,8 +370,7 @@ class SessionManager:
                     session = Session(**session_data)
 
                     # 检查是否过期
-                    if session.updated_at < cutoff_date:
-                        self.delete_session(session.session_id)
+                    if session.updated_at < cutoff_date and self.delete_session(session.session_id):
                         deleted_count += 1
 
                 except Exception as e:

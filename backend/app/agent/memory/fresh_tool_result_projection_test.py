@@ -147,23 +147,24 @@ def test_budget_downgrades_oldest_result_first(tmp_path):
     assert "call_old" not in injected_ids  # 总预算耗尽，最旧的不做 verbatim 投影
 
 
-def test_todowrite_result_excluded_from_fresh_projection(tmp_path):
+def test_todowrite_snapshot_survives_fresh_projection(tmp_path):
     session = _make_session(tmp_path)
+    todos = [{"content": "任务", "status": "in_progress", "priority": "high"}]
     todowrite_result = {
         "status": "success",
         "success": True,
-        "data": {"active_items": [{"content": "任务", "status": "in_progress"}]},
+        "data": {"oldTodos": [], "todos": todos},
         "metadata": {"generator": "TodoWrite"},
         "summary": "已更新任务清单",
-        "total_count": 1,
     }
     session.add_user_message("规划任务")
     _add_tool_result(session, "call_todo", todowrite_result, tool_name="TodoWrite")
 
     content = _tool_result_contents(session.get_messages_for_llm())[-1]
     payload = json.loads(content)
-    # Todowrite keeps its dedicated compacted form (no raw injection).
-    assert "active_items" not in payload.get("data", {})
+    assert payload["data"]["todos"] == todos
+    assert payload["data"]["oldTodos"] == []
+    assert payload["metadata"]["generator"] == "TodoWrite"
 
 
 def test_minimal_tool_result_keeps_chunk_map(tmp_path, monkeypatch):
@@ -206,3 +207,99 @@ def test_truncate_string_keeps_head_and_tail():
     assert truncated.startswith("HEAD")
     assert truncated.endswith("TAIL")
     assert "truncated" in truncated
+
+
+def _chart_tool_result():
+    snapshot_path = (
+        "backend/backend_data_registry/sessions/resource_content/"
+        "chart_snapshots/74ec7090a/782bd16ee32c.png"
+    )
+    return {
+        "status": "success",
+        "success": True,
+        "metadata": {"tool_name": "execute_python", "generator": "execute_python"},
+        "summary": "✅ 工具已执行完成，图表已登记到统一资源目录。",
+        "resources": [
+            {
+                "kind": "visual",
+                "resource_key": "chart-spec",
+                "label": "图表 demo",
+                "locator": {"path": "/root/suyuan/backend/backend_data_registry/charts/tmpdemo.json"},
+                "renderer": "chart",
+            },
+            {
+                "kind": "file",
+                "resource_key": "chart-image",
+                "label": "matplotlib_demo.png",
+                "locator": {"path": "/root/suyuan/backend/backend_data_registry/images/matplotlib_demo.png"},
+                "renderer": "image",
+                "metadata": {"inline_chart": True},
+            },
+            {
+                "kind": "data",
+                "resource_key": "data:json",
+                "label": "result.json",
+                "locator": {"path": "/root/suyuan/backend/backend_data_registry/sessions/agent_session_s/data/result.json"},
+                "renderer": "file",
+            },
+        ],
+        "refs": {
+            "visuals": [{
+                "id": "matplotlib_demo",
+                "tool_path": "/root/suyuan/backend/backend_data_registry/images/matplotlib_demo.png",
+            }],
+        },
+        "visuals": [{
+            "id": "matplotlib_demo",
+            "type": "image",
+            "title": "图表 demo",
+            "image_url": "/api/image/matplotlib_demo",
+            "data": {"local_path": "/root/suyuan/backend/backend_data_registry/images/matplotlib_demo.png"},
+            "meta": {"file_path": "/root/suyuan/backend/backend_data_registry/images/demo.png"},
+        }],
+        "resource_tracking": {
+            "durable": True,
+            "version": 15,
+            "resource_ids": ["a" * 32, "b" * 32],
+            "resource_group_ids": ["c" * 32],
+        },
+        "chart_references": [{
+            "label": "matplotlib_demo.png",
+            "path": snapshot_path,
+            "marker": f"[[chart:{snapshot_path}]]",
+        }],
+    }
+
+
+def test_chart_path_forms_converged_for_llm(tmp_path):
+    """静态图统一文件路径：LLM 视图剔除发布前路径与资源 ID，只留标记。"""
+    session = _make_session(tmp_path)
+    session.add_user_message("画一张趋势图")
+    _add_tool_result(session, "call_chart_1", _chart_tool_result(), tool_name="execute_python")
+
+    payload = json.loads(_tool_result_contents(session.get_messages_for_llm())[-1])
+
+    # 图表成员声明整体退出 LLM 视图；数据文件行保留
+    assert [item["resource_key"] for item in payload["resources"]] == ["data:json"]
+    # visuals 只保留展示字段，refs.visuals 与资源 ID 不进入视图
+    assert payload["visuals"] == [{"type": "image", "title": "图表 demo"}]
+    assert "visuals" not in payload.get("refs", {})
+    assert payload["resource_tracking"] == {"durable": True}
+    serialized = json.dumps(payload, ensure_ascii=False)
+    assert "/root/suyuan/backend/backend_data_registry/images/matplotlib_demo.png" not in serialized
+    assert "tmpdemo.json" not in serialized
+    assert "a" * 32 not in serialized
+    # 唯一交付形态：已发布的规范路径标记
+    assert payload["chart_references"][0]["marker"].startswith("[[chart:backend/")
+
+
+def test_chart_only_resources_dropped_entirely_for_llm():
+    from app.agent.memory.session_memory import _strip_server_resource_ids_for_llm
+
+    projected = _strip_server_resource_ids_for_llm({
+        "resources": [
+            {"resource_key": "chart-spec", "locator": {"path": "/tmp/a.json"}},
+            {"resource_key": "chart-image", "locator": {"path": "/tmp/a.png"}},
+        ],
+    })
+    assert "resources" not in projected

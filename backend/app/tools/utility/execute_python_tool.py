@@ -56,7 +56,7 @@ from app.utils.path_config import (
     resolve_agent_path,
     is_agent_sensitive_path,
 )
-from app.utils.font_utils import BROWSER_CHART_FONT_FAMILY, select_preferred_chinese_font_path, get_font_manager
+from app.utils.font_utils import select_preferred_chinese_font_path, get_font_manager
 from app.utils.visual_ids import new_visual_id
 from app.tools.visualization.create_business_chart.theme import REPORT_THEME, SERIES_COLORS, matplotlib_report_style
 
@@ -416,6 +416,7 @@ class ExecutePythonTool(LLMTool):
             code = self._inject_artifact_path_helper(code)
             code = self._inject_data_context(code, context, input_files=declared_inputs)
             code = self._inject_matplotlib_save_support(code)
+            code = self._inject_environment_palette_support(code)
             code = self._inject_excel_helpers(code)
 
             logger.info(
@@ -685,11 +686,12 @@ class ExecutePythonTool(LLMTool):
                             )
 
                             # ✅ 添加到 visuals 字段（顶层，前端渲染使用）
+                            # /api/image/{image_id} 已废弃（见 docs/chart-aliases.md）：
+                            # 只回落地路径，交付走发布后的 [[chart:<路径>]] 标记。
                             result.setdefault("visuals", []).append({
                                 "id": chart_id,
                                 "type": "image",
                                 "title": f"图表 {Path(chart_path).stem}",
-                                "image_url": image_info["url"],
                                 "data": {
                                     "image_id": image_info["image_id"],
                                     "local_path": image_info["local_path"],  # 图片缓存真实本地路径
@@ -1844,7 +1846,7 @@ def artifact_path(filename: str) -> str:
                 continue
             visual_data = visual.get("data") if isinstance(visual.get("data"), dict) else {}
             visual_meta = visual.get("meta") if isinstance(visual.get("meta"), dict) else {}
-            image_url = visual.get("image_url") or visual_data.get("url") or visual_data.get("image_url") or visual_meta.get("image_url")
+            # 不携带 /api/image/{image_id}：该通道已废弃，内联只认 [[chart:<路径>]] 标记。
             local_path = visual.get("local_path") or visual_data.get("local_path") or visual_meta.get("local_path")
             file_path = visual.get("file_path") or visual_data.get("source_file_path") or visual_data.get("file_path") or visual_meta.get("file_path")
             visual_refs.append(
@@ -1852,7 +1854,6 @@ def artifact_path(filename: str) -> str:
                     id=visual.get("id"),
                     type=visual.get("type"),
                     title=visual.get("title"),
-                    image_url=image_url,
                     local_path=local_path,
                     file_path=file_path,
                 )
@@ -1884,13 +1885,13 @@ def artifact_path(filename: str) -> str:
         if data_refs:
             llm_resume["file_paths"] = [ref["file_path"] for ref in data_refs]
         if visual_refs and "tool_hint" not in llm_resume:
-            first_visual_path = visual_refs[0].get("tool_path")
-            if first_visual_path:
-                llm_resume["tool_hint"] = (
-                    f"Use read_file(path='{first_visual_path}', as_multimodal_attachment=true) "
-                    "to inspect this image. Do not place this server path in your reply; "
-                    "reference the published session resource instead."
-                )
+            # 不在提示中携带发布前的绝对路径（images/、charts/tmp*.json）：
+            # 图表检查与内嵌一律以发布后的 chart_references 规范路径与标记为准。
+            llm_resume["tool_hint"] = (
+                "图表已发布到统一会话资源目录；内嵌位置复制本结果中的 [[chart:…]] 标记"
+                "（见 chart_references），定稿前可按其 path 字段 read_file 检查成图。"
+                "回复中不得出现服务器路径或资源 ID。"
+            )
         if llm_resume:
             result["llm_resume"] = llm_resume
 
@@ -2112,6 +2113,40 @@ def artifact_path(filename: str) -> str:
                         options.append(chart_data)
                         continue
 
+                if isinstance(chart_data, dict) and isinstance(chart_data.get("baseOption"), dict):
+                    base_option = chart_data["baseOption"]
+                    timeline_frames = chart_data.get("options")
+                    timeline_option = {
+                        key: value for key, value in chart_data.items()
+                        if key not in ("baseOption", "options")
+                    }
+                    timeline_option.update(base_option)
+                    if isinstance(timeline_frames, list):
+                        timeline_option["options"] = timeline_frames
+                        if not isinstance(timeline_option.get("series"), list):
+                            first_frame_series = next(
+                                (
+                                    frame["series"]
+                                    for frame in timeline_frames
+                                    if isinstance(frame, dict) and isinstance(frame.get("series"), list)
+                                ),
+                                None,
+                            )
+                            if first_frame_series is not None:
+                                timeline_option["series"] = json.loads(json.dumps(first_frame_series))
+                    if isinstance(timeline_option.get("series"), list):
+                        logger.info(
+                            "echarts_format_detected",
+                            format="timeline",
+                            chart_type=timeline_option["series"][0].get("type", "unknown") if timeline_option["series"] else "unknown",
+                            has_xAxis="xAxis" in timeline_option,
+                            has_yAxis="yAxis" in timeline_option,
+                            series_count=len(timeline_option["series"]),
+                            frame_count=len(timeline_frames) if isinstance(timeline_frames, list) else 0,
+                        )
+                        options.append(timeline_option)
+                        continue
+
                 # ✅ 检测方式2：嵌套格式（包含 echarts_option 字段）
                 if isinstance(chart_data, dict) and "echarts_option" in chart_data:
                     echarts_option = chart_data["echarts_option"]
@@ -2161,63 +2196,19 @@ def artifact_path(filename: str) -> str:
         generator: str,
     ) -> List[Dict[str, Any]]:
         """Convert parsed ECharts options into frontend visuals."""
-        from app.utils.echarts_layout import normalize_echarts_layout
-        from app.utils.echarts_legend import ensure_echarts_legend
-        from app.utils.echarts_theme import apply_echarts_report_theme
+        from app.tools.visualization.echarts_visual import build_echarts_visuals
 
-        visuals: List[Dict[str, Any]] = []
-        for index, echarts_data in enumerate(echarts_options):
-            try:
-                echarts_data = apply_echarts_report_theme(echarts_data)
-                echarts_data = ensure_echarts_legend(echarts_data)
-                echarts_data = normalize_echarts_layout(echarts_data)
-                echarts_data["textStyle"] = {
-                    **(echarts_data.get("textStyle") or {}),
-                    "fontFamily": BROWSER_CHART_FONT_FAMILY,
-                }
-                chart_type = self._detect_echarts_chart_type(echarts_data)
-                display_title = self._detect_echarts_title(echarts_data, chart_type)
-                visuals.append({
-                    "id": new_visual_id("echarts", index),
-                    "type": chart_type,
-                    "title": display_title,
-                    "data": echarts_data,
-                    "meta": {
-                        "generator": generator,
-                        "schema_version": "echarts_standard"
-                    }
-                })
-                logger.info(
-                    "echarts_format_added",
-                    chart_type=chart_type,
-                    display_title=display_title,
-                    has_title_text="title" in echarts_data,
-                    data_format=list(echarts_data.keys()) if isinstance(echarts_data, dict) else type(echarts_data).__name__
-                )
-            except Exception as e:
-                logger.warning(
-                    "echarts_processing_failed",
-                    error=str(e),
-                    echarts_data=echarts_data
-                )
-        return visuals
+        return build_echarts_visuals(echarts_options, generator=generator)
 
     def _detect_echarts_chart_type(self, echarts_data: Dict[str, Any]) -> str:
-        series_list = echarts_data.get("series")
-        if isinstance(series_list, list) and len(series_list) > 0:
-            first_series = series_list[0]
-            if isinstance(first_series, dict):
-                series_type = first_series.get("type", "chart").lower()
-                if first_series.get("coordinateSystem") == "polar":
-                    return f"polar_{series_type}"
-                return series_type
-        return "chart"
+        from app.tools.visualization.echarts_visual import detect_echarts_chart_type
+
+        return detect_echarts_chart_type(echarts_data)
 
     def _detect_echarts_title(self, echarts_data: Dict[str, Any], chart_type: str) -> str:
-        echarts_title = echarts_data.get("title", {})
-        if isinstance(echarts_title, dict):
-            return echarts_title.get("text", f"{chart_type.upper()}图表")
-        return echarts_title or f"{chart_type.upper()}图表"
+        from app.tools.visualization.echarts_visual import detect_echarts_title
+
+        return detect_echarts_title(echarts_data, chart_type)
 
     def _inject_data_context(self, code: str, context, input_files=None) -> str:
         """
@@ -2633,10 +2624,22 @@ def _suyuan_configure_matplotlib_chinese_font(force_default=False):
         if not selected_name:
             return
         merged_fonts = [selected_name] + [f for f in current_fonts if f != selected_name]
-        _suyuan_plt.rcParams['font.family'] = 'sans-serif'
+        family_chain = [selected_name]
+        for _candidate in ('Microsoft YaHei', 'SimHei', 'SimSun', 'Noto Sans CJK SC', 'WenQuanYi Micro Hei', 'DejaVu Sans'):
+            if _candidate in family_chain:
+                continue
+            try:
+                _suyuan_font_manager.findfont(_suyuan_font_manager.FontProperties(family=[_candidate]), fallback_to_default=False)
+                family_chain.append(_candidate)
+            except Exception:
+                pass
+        # font.family 必须是具体字体族列表：matplotlib>=3.7 按字形逐个回退，
+        # 首选字体缺字形（−、³、μ、–）时落到后续字体；'sans-serif' 通用族无回退。
+        _suyuan_plt.rcParams['font.family'] = family_chain
         _suyuan_plt.rcParams['font.sans-serif'] = merged_fonts
         _suyuan_plt.rcParams['axes.unicode_minus'] = False
-        _SUYUAN_CHINESE_FONT_PROP = selected_prop
+        _SUYUAN_CHINESE_FONT_PROP = _suyuan_font_manager.FontProperties(
+            family=family_chain + [f for f in merged_fonts if f not in family_chain])
         _SUYUAN_LAST_CONFIGURED_FONT = selected_name
     except Exception:
         pass
@@ -2799,6 +2802,33 @@ def save_chart(fig, filename, dpi=None, bbox_inches='tight', facecolor='white'):
         injected_code = save_support_code + "\n" + code
         logger.info(
             "matplotlib_save_injection_completed",
+            original_length=len(code),
+            injected_length=len(injected_code),
+        )
+        return injected_code
+
+    def _inject_environment_palette_support(self, code: str) -> str:
+        """Inject the standard environment-chart palette into the ECharts sandbox.
+
+        execute_echarts_python 画污染浓度地图等环境浓度图时复用与
+        create_business_chart 同源的 HJ 633-2026 附录 A 标准配色，不让模型自拟
+        颜色；matplotlib 分支已在 _inject_matplotlib_save_support 注入同名
+        helper，这里只补 ECharts 分支（不依赖 matplotlib import 触发）。
+        """
+        if not self.enable_echarts_visuals:
+            return code
+        if "from app.utils.environment_charts import" in code:
+            return code
+        palette_support_code = """# ===== 环境浓度标准配色（自动注入；与 create_business_chart 同源，HJ 633-2026 附录A） =====
+from app.utils.environment_charts import (
+    AQI_COLORS, AQI_LABELS, AQI_LEVEL_BREAKS, MISSING_COLOR,
+    aqi_color, level_index, level_color, text_color_for, get_six_level_scale,
+)
+
+"""
+        injected_code = palette_support_code + "\n" + code
+        logger.info(
+            "environment_palette_injection_completed",
             original_length=len(code),
             injected_length=len(injected_code),
         )
@@ -3622,6 +3652,7 @@ class ExecuteEChartsPythonTool(ExecutePythonTool):
         self.description = (
             "执行 Python 代码并将 stdout 中的一行一个纯 JSON ECharts option 转换为前端交互式图表。"
             "用于生成前端交互式 ECharts 图表（柱状图/折线图/散点图/饼图/3D图/地图等）。"
+            "污染浓度/AQI 等环境浓度地图必须复用注入的标准配色 helper（get_six_level_scale/level_color/aqi_color，与 create_business_chart 同源 HJ 633-2026 六级），禁止自拟颜色。"
             "⚠️ **图表选择策略**："
             "① 已支持的专用业务图型 → 所有模式必须使用 create_business_chart，禁止用 Python/ECharts 重绘替代；此规则优先于模式默认工具；"
             "其他通用图：问数模式优先使用 execute_echarts_python；专家/报告模式优先使用 execute_python，ECharts 辅助交互探索；"
@@ -3717,6 +3748,9 @@ class ExecuteEChartsPythonTool(ExecutePythonTool):
                 "需要正文或 Word/QMD 报告静态图时，通用图通过 execute_python 绘制，已支持的业务图型必须使用 create_business_chart。"
                 "布局要求：图例（legend）水平置于横坐标刻度下方（不得与刻度重叠），"
                 "纵轴名称（yAxis.name）置于图表左侧，横轴名称（xAxis.name）置于横轴右侧。"
+                "污染浓度/AQI 地图必须用注入的标准配色（get_six_level_scale 组装 visualMap 分级，"
+                "level_color/aqi_color 逐点着色；与 create_business_chart 同源 HJ 633-2026 附录A），"
+                "禁止自拟渐变色，详见手册污染浓度/AQI 标准配色章节。"
                 "多图时输出多行纯 JSON。禁止输出 CHART_1: 前缀、Markdown 代码块、解释文字包裹 JSON。"
                 "数据分析、清洗、中间计算和文件生成请使用 execute_python。"
             ),

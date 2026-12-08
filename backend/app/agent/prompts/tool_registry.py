@@ -389,14 +389,17 @@ GRAPH_TOOL_NAMES = [
 ]
 
 # ===== 助手模式工具（Web / App / 社交渠道） =====
+# 助手定位为面向环境监测分析和运维管理的智能体：没有人格，也不承载个人事管理
+# （个人记忆与档案、提醒与后台计划、事项跟进、使用指导建议、主动通知）。
+# 这些能力所属的工具不进本白名单，项目覆盖也无法恢复（见 get_tools_by_mode）。
 ASSISTANT_TOOL_NAMES = [
+    "TodoRead",
+    "TodoWrite",
     "list_session_resources",
     "publish_session_file",
     "read_session_resource",
     "read_file",
     "edit_file",
-    # Personal documents use server-bound memory operations.
-    "manage_assistant_memory",
     "list_skills",
     "view_skill",
     # Delegation and durable task coordination.
@@ -404,18 +407,21 @@ ASSISTANT_TOOL_NAMES = [
     "run_agent_workflow",
     "web_search",
     "web_fetch",
-    # 呼吸式特有工具
-    "manage_assistant_schedule",
-    "send_notification",
+    # 委派运行管理与会话历史检索
     "manage_assistant_runs",
     "session_search",
     "ask_user_question",
+    # 定时任务：创建、列表/详情/改/启停/删/立即执行/历史、结构化执行结论。
+    # 归属由服务端会话目录解析（session_identity），不接受模型传入的用户身份。
+    "create_scheduled_task",
+    "manage_scheduled_tasks",
+    "query_scheduled_task_results",
     # 长任务后台派发（不阻塞对话）与进度查询；spawn 的 Web 路径按服务端
     # 认证身份归属任务，wait_task 同键校验。
     "spawn",
     "wait_task",
-    # 运维质询：仅白名单用户可成功调用（工具内运行时校验）
-    "query_runtime_anomalies",
+    # 运行异常查询 query_runtime_anomalies 属定时任务工具配置（custom 任务按
+    # tool_names 从全局注册表取工具），不进助手白名单。
 ]
 
 # ===== 生态环境执法备考模式（微信专业场景） =====
@@ -457,10 +463,8 @@ DELIBERATION_METEOROLOGY_TOOL_NAMES = [
     "get_observed_meteorology",
     "meteorological_trajectory_analysis",
     "analyze_trajectory_sources",
-    "TaskCreate",
-    "TaskUpdate",
-    "TaskList",
-    "TaskGet",
+    "TodoRead",
+    "TodoWrite",
     # 正式报告包（HTML/DOCX/QMD）生成
     "create_report_package",
 ]
@@ -469,10 +473,8 @@ DELIBERATION_MONITORING_TOOL_NAMES = [
     "list_session_resources",
     "publish_session_file",
     "execute_python",
-    "TaskCreate",
-    "TaskUpdate",
-    "TaskList",
-    "TaskGet",
+    "TodoRead",
+    "TodoWrite",
     # 正式报告包（HTML/DOCX/QMD）生成
     "create_report_package",
 ]
@@ -491,10 +493,8 @@ DELIBERATION_CHEMISTRY_TOOL_NAMES = [
     "calculate_crustal",
     "calculate_trace",
     "execute_python",
-    "TaskCreate",
-    "TaskUpdate",
-    "TaskList",
-    "TaskGet",
+    "TodoRead",
+    "TodoWrite",
     # 正式报告包（HTML/DOCX/QMD）生成
     "create_report_package",
 ]
@@ -509,10 +509,8 @@ DELIBERATION_REVIEWER_TOOL_NAMES = [
     "list_directory",
     "search_files",
     "execute_python",
-    "TaskCreate",
-    "TaskUpdate",
-    "TaskList",
-    "TaskGet",
+    "TodoRead",
+    "TodoWrite",
     # 正式报告包（HTML/DOCX/QMD）生成
     "create_report_package",
 ]
@@ -716,10 +714,6 @@ def get_tools_by_mode(mode: str) -> Dict[str, str]:
         role_tools = ASSISTANT_TOOL_NAMES if mode == "assistant" else OFFICE_TOOL_NAMES
         tool_names = list(dict.fromkeys([*tool_names, *role_tools]))
         tool_names = [name for name in tool_names if name in role_tools or name == "ask_user_question"]
-    if mode == "assistant" and "manage_assistant_tasks" not in tool_names:
-        tool_names.append("manage_assistant_tasks")
-    if mode == "assistant" and "manage_assistant_coaching" not in tool_names:
-        tool_names.append("manage_assistant_coaching")
     tools = _build_tool_dict(tool_names)
 
     disabled_tools = _get_project_disabled_tool_names()
@@ -803,6 +797,8 @@ def get_tool_order_by_mode(mode: str) -> List[str]:
 
 # 永不存根：交付边界与交互工具必须全 schema 常驻（存根收益小、代价高）。
 DEFERRED_NEVER_STUB_TOOL_NAMES = frozenset({
+    "TodoRead",
+    "TodoWrite",
     "tool_search",
     "ask_user_question",
     "submit_result",

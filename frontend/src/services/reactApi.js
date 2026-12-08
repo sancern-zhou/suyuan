@@ -1,6 +1,7 @@
 import { accountGeneration, assertAccountGeneration } from '../auth/accountSession.js'
 import { authFetch } from '@/auth/http.js'
 import { buildAnalyzeRequestBody } from './reactRequestBody.js'
+import { assistantEntryStore } from '../stores/assistantEntryStore.js'
 import { acceptStreamResponse } from './streamAcceptance.js'
 export { buildAnalyzeRequestBody } from './reactRequestBody.js'
 // ReAct Agent API客户端
@@ -41,7 +42,12 @@ class ReactAgentAPI {
       userIdentifier = null,  // ✅ 用户标识（跨会话持久化）
       isInterruption = false,
       previousPausedRunId = null,
+      publishInteractionId = null,
       pageContext = null,
+      // 场景工作台对话浮窗随消息带上的当前工作项事实。
+      workItem = null,
+      // Web 助手入口预设：未显式传入时用用户当前选择的入口。
+      entryId = assistantEntryStore.currentEntry,
       requestKey = sessionId,
       onAccepted,
       onRejected,
@@ -65,7 +71,10 @@ class ReactAgentAPI {
       userIdentifier,
       isInterruption,
       previousPausedRunId,
-      pageContext
+      publishInteractionId,
+      pageContext,
+      workItem,
+      entryId
     })
 
     return this._streamRequest(
@@ -125,7 +134,9 @@ class ReactAgentAPI {
   // 接回仍在运行的 detached run 事件流（GET /agent/stream）
   // 用于页面刷新/历史会话恢复时，重新跟随运行中任务的实时进度
   async followRunStream(sessionId, options = {}) {
-    const { requestKey = sessionId, onEvent, onAccepted } = options
+    const { requestKey = sessionId, streamId, onEvent, onAccepted } = options
+    const params = new URLSearchParams({ session_id: sessionId })
+    if (streamId) params.set('stream_id', streamId)
     if (this.controllers.has(requestKey)) {
       this.controllers.get(requestKey).abort()
       this.controllers.delete(requestKey)
@@ -137,7 +148,7 @@ class ReactAgentAPI {
 
     try {
       const response = await authFetch(
-        `${API_BASE_URL}/agent/stream?session_id=${encodeURIComponent(sessionId)}`,
+        `${API_BASE_URL}/agent/stream?${params}`,
         {
           method: 'GET',
           headers: { Accept: 'text/event-stream' },

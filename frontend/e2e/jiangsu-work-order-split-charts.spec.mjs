@@ -53,15 +53,13 @@ test('multi-pollutant hourly series split into one chart per pollutant', async (
   })
   await page.route('**/__wor_split_test__', route => route.fulfill({
     contentType: 'text/html',
-    body: `<div id="app" style="height:900px"></div><script type="module">
-      import { createApp, h, reactive } from '/node_modules/.vite/deps/vue.js'
-      import Panel from '/src/components/management/WorkOrderReviewCenterPanel.vue'
-      window.panelProps = reactive({ workspaceCommand: { type: 'open_work_order_review', working_order_code: 'FA-SPLIT' }, showListActions: false })
-      window.panelApp = createApp({ render: () => h(Panel, window.panelProps) })
-      window.panelApp.mount('#app')
-    </script>`,
+    body: `<div id="app" style="height:900px"></div>
+      <script>window.__WORK_ORDER_CODE__ = 'FA-SPLIT'</script>
+      <script type="module" src="/e2e/jiangsuWorkOrderReviewHarness.js"></script>`,
   }))
   await page.goto('/__wor_split_test__')
+  // 证据按页签组织：各来源的完整曲线在「其他证据」页里，首屏是事件脉络
+  await page.getByRole('tab', { name: '其他证据' }).click()
 
   // 拆图标题：NO↔NO2 互为配对合并为一张，O3 单独一张
   await expect(page.locator('#wor-section-station_hour')).toBeVisible()

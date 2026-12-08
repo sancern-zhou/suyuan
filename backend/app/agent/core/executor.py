@@ -18,7 +18,7 @@ V3 Updates (并行执行):
 - 支持并行执行多个独立工具调用 (execute_tools_parallel)
 """
 
-from typing import Dict, Any, Optional, Callable, List, TYPE_CHECKING, Union
+from typing import Dict, Any, Optional, Callable, Iterable, List, TYPE_CHECKING, Union
 import structlog
 import traceback
 import asyncio
@@ -81,7 +81,6 @@ class ToolExecutor:
         self,
         tool_registry: Optional[Dict[str, Callable]] = None,
         memory_manager: Optional["HybridMemoryManager"] = None,
-        task_list: Optional[Any] = None,
         llm_planner: Optional[Any] = None,  # ✅ 新增：用于call_sub_agent
         event_bus: Optional[Any] = None  # Phase 3.1: 事件总线
     ):
@@ -92,14 +91,12 @@ class ToolExecutor:
             tool_registry: 工具注册表
                 格式: {"tool_name": callable_function}
             memory_manager: 混合内存管理器（用于创建 DataContextManager）
-            task_list: 任务列表实例（用于任务管理工具）
             llm_planner: LLM规划器（用于call_sub_agent创建子Agent）
             event_bus: 事件总线（Phase 3.1: 用于工具生命周期事件）
         """
         self.tool_registry = tool_registry if tool_registry is not None else {}
         self.memory_manager = memory_manager
         self.data_context_manager: Optional["DataContextManager"] = None
-        self.task_list = task_list
         self.llm_planner = llm_planner  # ✅ 存储llm_planner
         self.event_bus = event_bus  # Phase 3.1: 存储事件总线
         self.runtime_mode: Optional[str] = None
@@ -112,6 +109,12 @@ class ToolExecutor:
         # File inputs from the durable session resource catalog (uploads etc.).
         # Consumed by sandboxed tools as a staging allowlist.
         self.authorized_input_paths: List[str] = []
+
+        # 插件运行时状态（仅插件宿主模式的运行设置，见 app/agent/plugins/runtime.py）：
+        # plugin_tools 是本轮生效的插件工具集；plugin_publish_grant 是用户确认
+        # 对外发布后的一次性授权，随请求传入、用后即清。
+        self.plugin_tools: Optional[Any] = None
+        self.plugin_publish_grant: Optional[Dict[str, Any]] = None
 
         # Initialize DataContextManager if memory_manager provided
         if memory_manager:
@@ -218,36 +221,9 @@ class ToolExecutor:
             total_tools=len(self.tool_registry)
         )
 
-    def set_memory_manager(self, memory_manager: "HybridMemoryManager", task_list: Optional[Any] = None):
-        """
-        动态设置 memory_manager 并初始化 DataContextManager
-
-        用于在 ToolExecutor 创建后更新 memory_manager (例如在 analyze() 中)
-
-        Args:
-            memory_manager: 混合内存管理器
-            task_list: 任务列表实例（可选）
-        """
+    def set_memory_manager(self, memory_manager: "HybridMemoryManager"):
+        """Bind the memory manager and its data context to this executor."""
         self.memory_manager = memory_manager
-
-        # 初始化 DataContextManager
-        if memory_manager and not self.data_context_manager:
-            from app.agent.context.data_context_manager import DataContextManager
-            self.data_context_manager = DataContextManager(memory_manager)
-            logger.info(
-                "data_context_manager_initialized_in_set_memory_manager",
-                session_id=memory_manager.session_id
-            )
-
-        # 更新 task_list（如果提供）
-        if task_list is not None:
-            self.task_list = task_list
-            logger.debug(
-                "task_list_updated_in_executor",
-                has_task_list=True
-            )
-
-        # Initialize DataContextManager
         from app.agent.context.data_context_manager import DataContextManager
         self.data_context_manager = DataContextManager(memory_manager)
 
@@ -260,19 +236,16 @@ class ToolExecutor:
     def clone_for_run(
         self,
         memory_manager: "HybridMemoryManager",
-        task_list: Optional[Any] = None,
         llm_planner: Optional[Any] = None,
     ) -> "ToolExecutor":
         """Create a run-scoped executor with isolated execution context.
 
-        Tool definitions are shared as immutable callables, while per-session
-        state such as memory_manager/data_context_manager/task_list is bound to
-        the returned executor only.
+        Tool definitions are shared as immutable callables, while memory and
+        data context are bound to the returned executor only.
         """
         cloned = ToolExecutor(
             tool_registry=dict(self.tool_registry),
             memory_manager=memory_manager,
-            task_list=task_list if task_list is not None else self.task_list,
             llm_planner=llm_planner if llm_planner is not None else self.llm_planner,
             event_bus=self.event_bus,
         )
@@ -292,6 +265,19 @@ class ToolExecutor:
     def set_authorized_input_paths(self, paths: List[str]) -> None:
         """Set durable catalog file inputs staged into sandboxed tools."""
         self.authorized_input_paths = list(dict.fromkeys(p for p in paths if p))
+
+    def _remember_chart_id_paths(self, stored_resources: Iterable[Any]) -> None:
+        """记录本会话图表的 ID→路径，供会话记忆在喂 LLM 前把 ID 投影回路径。"""
+        session = getattr(self.memory_manager, "session", None)
+        mapping = getattr(session, "chart_path_by_resource_id", None)
+        if not isinstance(mapping, dict):
+            return
+        from app.agent.resources.resource_service import inline_chart_path
+
+        for stored in stored_resources:
+            path = inline_chart_path(stored)
+            if path:
+                mapping[stored.resource_id] = path
 
     async def _persist_boundary_resources(
         self,
@@ -382,6 +368,7 @@ class ToolExecutor:
             if chart_references:
                 value["chart_references"] = chart_references
                 attach_published_node_charts(value, stored_resources)
+            self._remember_chart_id_paths(stored_resources)
             return {
                 "durable": True,
                 "version": max(
@@ -844,6 +831,13 @@ class ToolExecutor:
         ]
         for reference in references:
             lines.extend((reference["label"][:80], reference["marker"]))
+        # 检查指引只给已登记的规范路径（可解析、可 read_file）；模型可见的
+        # 图表路径形态统一收敛到这一种，防止引用发布前的中间路径。
+        paths = ", ".join(f"'{reference['path']}'" for reference in references[:3])
+        lines.append(
+            f"检查成图可 read_file(path={paths}, as_multimodal_attachment=true)；"
+            "回复内嵌图表只原样复制上述标记，正文中不得出现服务器路径或图表资源 ID。"
+        )
         observation["summary"] = "\n".join(line for line in lines if line)
 
     def _normalize_result(
@@ -1070,7 +1064,6 @@ class ToolExecutor:
                 session_id=self.memory_manager.session_id,
                 iteration=iteration,
                 data_manager=self.data_context_manager,
-                task_list=self.task_list
             )
 
             # ✅ 为 call_sub_agent 工具添加额外的依赖
@@ -1090,7 +1083,6 @@ class ToolExecutor:
                 "execution_context_created",
                 session_id=context.session_id,
                 iteration=iteration,
-                has_task_list=self.task_list is not None,
                 has_scheduled_task_context=bool(context.scheduled_task_context),
             )
             return context

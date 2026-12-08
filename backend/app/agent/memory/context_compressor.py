@@ -6,10 +6,35 @@
 
 from typing import List, Dict, Any
 import json
+import re
 import structlog
 from app.services.model_trajectory import trajectory_source
 
 logger = structlog.get_logger()
+
+COMPACT_MEMORY_MARKER = "<compact_memory_context>"
+
+
+def is_compact_memory_message(message: Any) -> bool:
+    """True when a message is internal compaction state, not a user turn."""
+    if not isinstance(message, dict):
+        return False
+    if message.get("type") == "compact_memory":
+        return True
+    metadata = message.get("metadata")
+    if isinstance(metadata, dict) and metadata.get("compact_memory"):
+        return True
+    content = message.get("content", "")
+    return isinstance(content, str) and content.lstrip().startswith(COMPACT_MEMORY_MARKER)
+
+
+_MEMORY_BLOCK_PATTERN = re.compile(r"<memory>\s*(.*?)\s*</memory>", re.IGNORECASE | re.DOTALL)
+
+
+def extract_memory_block(text: str) -> str:
+    """Return the model's memory body from the required <memory> envelope."""
+    match = _MEMORY_BLOCK_PATTERN.search(str(text or ""))
+    return match.group(1).strip() if match else ""
 
 
 class ContextCompressor:
@@ -27,7 +52,7 @@ class ContextCompressor:
     ANCHOR_PREFIX = ANCHOR_LABEL + "\n"
 
     COMPACT_MEMORY_PROMPT = """You compress older tool-using agent history into short working memory for continued execution.
-Return plain text only. Do not call tools. Do not invent facts.
+Return only the <memory> block described below. Do not call tools. Do not invent facts.
 
 Original task:
 {original_task}
@@ -45,6 +70,12 @@ Rules:
 - Mention uncertainty when details may need to be re-read from files or tool results.
 - Merge any prior compressed memory with the newer history below into one refreshed memory.
 - Deduplicate repeated sections and do not repeat earlier summaries verbatim.
+- Do not include analysis, planning, or meta commentary.
+- Output only the memory body wrapped exactly as:
+<memory>
+...sections...
+</memory>
+- Do not write anything before <memory> or after </memory>.
 - The session history and persisted files remain authoritative.
 
 {prior_memory_block}
@@ -227,6 +258,8 @@ Older history to compress:
     def _anchor_text_from_message(self, msg: Dict[str, Any]) -> str:
         if self._message_kind(msg) != "user":
             return ""
+        if self._is_compact_memory_message(msg):
+            return ""
 
         text = self._content_to_text(msg.get("content", ""), max_chars=4000).strip()
         if not text or text.startswith("[系统提示]"):
@@ -278,7 +311,14 @@ Older history to compress:
         ]
 
     def _extract_user_anchor(self, messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        """Preserve the first substantive user request as an anchor for compaction."""
+        """Preserve the original user request across repeated compactions."""
+        for msg in messages:
+            if not self._is_existing_anchor_message(msg):
+                continue
+            anchor_text = self._anchor_text_from_message(msg)
+            if anchor_text:
+                return [self._anchor_message(anchor_text)]
+
         for msg in messages:
             anchor_text = self._anchor_text_from_message(msg)
             if anchor_text:
@@ -287,14 +327,7 @@ Older history to compress:
         return []
 
     def _is_compact_memory_message(self, msg: Dict[str, Any]) -> bool:
-        content = msg.get("content", "")
-        return (
-            msg.get("type") == "compact_memory"
-            or (
-                isinstance(content, str)
-                and content.lstrip().startswith("<compact_memory_context>")
-            )
-        )
+        return is_compact_memory_message(msg)
 
     def _split_existing_compact_memory(
         self,
@@ -470,8 +503,9 @@ Older history to compress:
         else:
             chat_params["timeout"] = 300.0
             summary_text = str(await self.llm_client.chat(**chat_params) or "").strip()
+        summary_text = extract_memory_block(summary_text)
         if not summary_text:
-            raise ValueError("context compaction summary call returned empty text")
+            raise ValueError("context compaction summary call missing <memory> block")
 
         compact_memory = self._create_compact_memory_message(
             summary_text=summary_text,
@@ -858,125 +892,8 @@ Older history to compress:
                 truncated = truncated[:last_period + 1]
             return f"{truncated}... [已截断，原始长度: {len(text)} 字符]"
 
-        def todo_counts(items: Any) -> Dict[str, int]:
-            if not isinstance(items, list):
-                return {
-                    "total_count": 0,
-                    "completed_count": 0,
-                    "in_progress_count": 0,
-                    "pending_count": 0,
-                }
-            counts = {
-                "total_count": len(items),
-                "completed_count": 0,
-                "in_progress_count": 0,
-                "pending_count": 0,
-            }
-            for item in items:
-                status = item.get("status") if isinstance(item, dict) else None
-                if status == "completed":
-                    counts["completed_count"] += 1
-                elif status == "in_progress":
-                    counts["in_progress_count"] += 1
-                elif status == "pending":
-                    counts["pending_count"] += 1
-            return counts
-
-        def compact_todo_items(items: Any, max_items: int = 8) -> List[Dict[str, Any]]:
-            if not isinstance(items, list):
-                return []
-            compacted = []
-            for item in items[:max_items]:
-                if not isinstance(item, dict):
-                    continue
-                content = str(item.get("content", ""))
-                compacted.append({
-                    "content": content[:180] + ("..." if len(content) > 180 else ""),
-                    "status": item.get("status"),
-                })
-            if len(items) > max_items:
-                compacted.append({
-                    "_truncated": True,
-                    "original_count": len(items),
-                    "sampled_count": len(compacted),
-                })
-            return compacted
-
-        def compact_todowrite_payload(payload: Dict[str, Any]) -> Dict[str, Any] | None:
-            metadata = payload.get("metadata")
-            if not (
-                payload.get("tool_name") == "TodoWrite"
-                or payload.get("tool") == "TodoWrite"
-                or (isinstance(metadata, dict) and metadata.get("generator") == "TodoWrite")
-            ):
-                return None
-
-            data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
-            active_items = data.get("active_items") or payload.get("active_items") or []
-            submitted_items = data.get("new_items") or data.get("items") or payload.get("items")
-            counts = {
-                "total_count": payload.get("total_count"),
-                "completed_count": payload.get("completed_count"),
-                "in_progress_count": payload.get("in_progress_count"),
-                "pending_count": payload.get("pending_count"),
-            }
-            if not all(isinstance(value, int) for value in counts.values()):
-                counts = todo_counts(submitted_items)
-
-            summary = payload.get("summary", "Legacy task housekeeping result compacted.")
-            summary = str(summary).replace("TodoWrite", "legacy task list")
-            return {
-                "status": payload.get("status", "success"),
-                "success": bool(payload.get("success", True)),
-                "tool_name": "LegacyTaskState",
-                "housekeeping": True,
-                "no_op": bool(payload.get("no_op") or data.get("no_op")),
-                "all_completed": bool(payload.get("all_completed") or data.get("all_completed")),
-                **counts,
-                "active_items": compact_todo_items(active_items),
-                "summary": summary,
-                "metadata": {
-                    "generator": "legacy_task_state",
-                    "history_compacted": True,
-                    "omitted_fields": ["rendered", "items", "old_items", "new_items"],
-                },
-            }
-
-        def compact_todowrite_content(value: Any) -> tuple[Any, bool]:
-            if not isinstance(value, str):
-                return value, False
-            try:
-                payload = json.loads(value)
-            except Exception:
-                return value, False
-            if not isinstance(payload, dict):
-                return value, False
-            compacted = compact_todowrite_payload(payload)
-            if compacted is None:
-                return value, False
-            return json.dumps(compacted, ensure_ascii=False, default=str), True
-
-        def compact_todowrite_tool_use_blocks(value: Any) -> tuple[Any, bool]:
-            if not isinstance(value, list):
-                return value, False
-            changed = False
-            blocks = []
-            for block in value:
-                if not isinstance(block, dict) or block.get("type") != "tool_use" or block.get("name") != "TodoWrite":
-                    blocks.append(block)
-                    continue
-                block_copy = dict(block)
-                block_copy["name"] = "TaskList"
-                block_copy["input"] = {}
-                blocks.append(block_copy)
-                changed = True
-            return blocks, changed
-
         def truncate_tool_result_blocks(value: Any, max_chars: int) -> tuple[Any, bool]:
             if isinstance(value, str):
-                compacted_content, compacted = compact_todowrite_content(value)
-                if compacted:
-                    return compacted_content, True
                 if len(value) <= max_chars:
                     return value, False
                 return truncate_text(value, max_chars), True
@@ -991,12 +908,6 @@ Older history to compress:
 
                     block_copy = dict(block)
                     block_content = block_copy.get("content")
-                    compacted_content, compacted = compact_todowrite_content(block_content)
-                    if compacted:
-                        block_copy["content"] = compacted_content
-                        changed = True
-                        blocks.append(block_copy)
-                        continue
                     if content_char_len(block_content) > max_chars:
                         content_text = (
                             block_content
@@ -1033,12 +944,6 @@ Older history to compress:
 
             # 处理 action/tool_use 类型（可选：精简参数）
             elif msg_type in ('action', 'tool_use'):
-                compacted_content, changed = compact_todowrite_tool_use_blocks(content)
-                if changed:
-                    msg_copy['content'] = compacted_content
-                    truncated_count += 1
-                    result.append(msg_copy)
-                    continue
                 if content_char_len(content) > 1000 and isinstance(content, str):
                     # 保留工具名和前500字符参数
                     msg_copy['content'] = content[:1000] + "... [参数已精简]"

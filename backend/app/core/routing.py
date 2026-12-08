@@ -76,6 +76,11 @@ ROUTER_REGISTRY = [
         description="Session resource delivery",
         owner="core",
     ),
+    RouterSpec(
+        "app.api.map_asset_routes",
+        description="Shared GeoJSON map assets for interactive charts",
+        owner="core",
+    ),
     RouterSpec("app.boards.routes", description="Draw.io board versions"),
     RouterSpec("app.api.knowledge_qa", description="Knowledge QA"),
     RouterSpec(
@@ -100,6 +105,7 @@ ROUTER_REGISTRY = [
     RouterSpec("app.api.shared_conversation_routes", description="Shared conversation board", owner="core"),
     RouterSpec("app.api.file_manager_routes", prefix="/api", description="File manager"),
     RouterSpec("app.api.skills_routes", optional=True, description="Skills management"),
+    RouterSpec("app.api.plugin_routes", description="Plugin enablement", owner="core"),
     RouterSpec("app.api.exam_routes", optional=True, description="Exam question review"),
     RouterSpec(
         "app.api.jiangsu_work_order_routes",

@@ -39,7 +39,6 @@ class UserPreferences:
         # 用户ID转换（避免特殊字符）
         safe_user_id = user_id.replace(":", "_")
         self.preferences_file = self.data_dir / f"{safe_user_id}.json"
-        self.waiting_preferences_file = self.data_dir / f"{safe_user_id}_waiting.flag"  # 状态标记文件
 
         # 默认偏好（助理定义模式）
         self._preferences = {
@@ -84,21 +83,41 @@ class UserPreferences:
                            user_id=self.user_id,
                            error=str(e))
 
-    def _save(self) -> None:
-        """保存用户偏好到文件"""
-        try:
-            self._preferences["updated_at"] = datetime.now().isoformat()
-            if not self._preferences["created_at"]:
-                self._preferences["created_at"] = self._preferences["updated_at"]
+    def _write_preferences(self) -> None:
+        """落盘；IO 错误直接抛出，由调用方决定是否吞掉。"""
+        self._preferences["updated_at"] = datetime.now().isoformat()
+        if not self._preferences["created_at"]:
+            self._preferences["created_at"] = self._preferences["updated_at"]
 
-            with open(self.preferences_file, 'w', encoding='utf-8') as f:
-                json.dump(self._preferences, f, ensure_ascii=False, indent=2)
+        with open(self.preferences_file, 'w', encoding='utf-8') as f:
+            json.dump(self._preferences, f, ensure_ascii=False, indent=2)
 
-            logger.info("preferences_saved", user_id=self.user_id)
-        except Exception as e:
-            logger.error("failed_to_save_preferences",
-                        user_id=self.user_id,
-                        error=str(e))
+    def get_plugin_overrides(self) -> Dict[str, bool]:
+        """用户对插件启用状态的覆盖：插件 id → 是否启用。
+
+        未登记的插件取项目默认（见 app/agent/plugins）。只有布尔值生效，
+        文件里的其他形态一律忽略。
+        """
+        overrides = self._preferences.get("plugin_enabled")
+        if not isinstance(overrides, dict):
+            return {}
+        return {
+            str(plugin_id): bool(value)
+            for plugin_id, value in overrides.items()
+            if isinstance(value, bool)
+        }
+
+    def set_plugin_enabled(self, plugin_id: str, enabled: bool) -> None:
+        """覆盖一个插件的启用状态并落盘；保存失败会抛出，不静默丢弃用户操作。
+
+        插件开关独立于助理人设偏好，不触发 soul.md 重生成。
+        """
+        overrides = self._preferences.get("plugin_enabled")
+        if not isinstance(overrides, dict):
+            overrides = {}
+        overrides[plugin_id] = bool(enabled)
+        self._preferences["plugin_enabled"] = overrides
+        self._write_preferences()
 
     def is_new_user(self) -> bool:
         """
@@ -120,12 +139,12 @@ class UserPreferences:
 
     def set_preferences(self, **kwargs) -> None:
         """
-        设置用户偏好（助理定义模式）
+        设置用户偏好（助理定义模式 + 助手入口）
 
         Args:
-            **kwargs: 偏好键值对（assistant_name/assistant_personality）
+            **kwargs: 偏好键值对（assistant_name/assistant_personality/assistant_entry）
         """
-        valid_keys = {"assistant_name", "assistant_personality"}
+        valid_keys = {"assistant_name", "assistant_personality", "assistant_entry"}
         for key, value in kwargs.items():
             if key in valid_keys:
                 self._preferences[key] = value
@@ -134,16 +153,13 @@ class UserPreferences:
                              user_id=self.user_id,
                              key=key)
 
-        self._save()
+        self._write_preferences()
 
         # ✅ 保存偏好后生成soul.md
         self._generate_soul_md()
 
         # ✅ USER.md 现在由 ImprovedMemoryStore 自动创建和管理
         # Agent 通过文件工具（edit_file/read_file）主动维护用户档案
-
-        # ✅ 清除等待状态
-        self.clear_waiting_preferences()
 
     def _generate_soul_md(self) -> None:
         """

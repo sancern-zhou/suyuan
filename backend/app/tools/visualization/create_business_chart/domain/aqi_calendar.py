@@ -653,12 +653,12 @@ def generate_calendar_from_data_id(
     cities : List[str], optional
         城市列表（默认为广东省21个城市）
     return_url : bool
-        True: 返回图片URL（推荐，/api/image/{image_id}）
+        True: 返回图片落地文件绝对路径（推荐）
         False: 返回base64字符串（兼容旧代码）
 
     返回：
     ---
-    str : 图片URL或base64编码的PNG图片
+    str : 图片文件路径或base64编码的PNG图片
 
     异常：
     ---
@@ -666,16 +666,16 @@ def generate_calendar_from_data_id(
 
     示例：
     ---
-    >>> # 推荐用法：返回图片URL
+    >>> # 推荐用法：返回图片文件路径
     >>> from app.tools.visualization.create_business_chart.domain.aqi_calendar import generate_calendar_from_data_id
     >>>
-    >>> image_url = generate_calendar_from_data_id(
+    >>> image_path = generate_calendar_from_data_id(
     ...     data_id="air_quality_unified:v1:xxx",
     ...     year=2026,
     ...     month=4,
     ...     pollutant="PM10"
     ... )
-    >>> print(f"图片已生成: {image_url}")
+    >>> print(f"图片已生成: {image_path}")
     >>>
     >>> # 兼容旧代码：返回base64
     >>> img_base64 = generate_calendar_from_data_id(
@@ -777,7 +777,8 @@ def generate_calendar_from_data_id(
 
     # 根据参数决定返回格式
     if return_url:
-        # 保存到图片缓存，返回URL
+        # 保存到图片缓存，返回落地文件路径（/api/image/{image_id} 已废弃，
+        # 交付走发布后的 [[chart:<路径>]] 标记，见 docs/chart-aliases.md）
         from app.services.image_cache import get_image_cache
         import base64
         # get_image_cache返回ImageCache实例
@@ -785,8 +786,7 @@ def generate_calendar_from_data_id(
         # ImageCache.save需要base64字符串，不是bytes
         image_base64 = base64.b64encode(image_bytes).decode('utf-8')
         result = cache.save(image_base64)
-        image_id = result['image_id']
-        return f"/api/image/{image_id}"
+        return result['local_path']
     else:
         # 返回base64字符串（兼容旧代码）
         import base64

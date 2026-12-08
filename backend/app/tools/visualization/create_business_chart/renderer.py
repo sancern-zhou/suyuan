@@ -1282,13 +1282,13 @@ def _cache_figure(fig, chart_id: str, title: str) -> Dict[str, Any]:
     encoded = base64.b64encode(buffer.getvalue()).decode("utf-8")
     image_id = _safe_chart_id(chart_id)
     cached = get_image_cache().save(encoded, chart_id=image_id)
+    # /api/image/{image_id} 已废弃（见 docs/chart-aliases.md）：只回落地路径，
+    # 交付一律走发布后的 [[chart:<路径>]] 标记。
     return {
         "id": cached["image_id"],
         "image_id": cached["image_id"],
         "title": title,
         "type": "image",
-        "url": cached["url"],
-        "image_url": cached["url"],
         "local_path": cached["local_path"],
         "size_kb": cached["size_kb"],
     }

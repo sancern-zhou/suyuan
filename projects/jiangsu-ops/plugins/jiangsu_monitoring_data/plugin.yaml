@@ -1,0 +1,11 @@
+id: jiangsu_monitoring_data
+name: 江苏站点监测数据
+version: 1
+risk: read
+default_enabled: true
+description: 查询江苏空气监测站的平台统计口径（均值浓度、排名、综合指数、传输率、有效率）与站点、城市、区县的分钟、小时、日均明细；只读监测数据，不涉及运维工单与审核。
+tools:
+  # 统计结果与区域编码解析高频且参数简单，常驻；三类明细取数低频、参数契约重，按需取回。
+  resident: [jiangsu_query_statistics, jiangsu_resolve_geography]
+  deferred: [jiangsu_fetch_station_data, jiangsu_fetch_city_data, jiangsu_fetch_district_data]
+skills: [jiangsu-monitoring-data-answers]

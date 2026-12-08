@@ -329,12 +329,9 @@ def test_social_contract_applies_to_project_override_and_respects_disabled_tool(
     )
     prompt = prompt_builder.build_react_system_prompt("assistant")
     assert "Project-specific assistant" in prompt
-    assert "持续事项与交办边界" in prompt
-    assert "manage_assistant_tasks" in tool_registry.get_tools_by_mode("assistant")
-    monkeypatch.setattr(
-        tool_registry, "_get_project_disabled_tool_names", lambda: ["manage_assistant_tasks"]
-    )
-    assert "持续事项与交办边界" not in prompt_builder.build_react_system_prompt("assistant")
+    # 持续事项已移出助手能力：项目覆盖也带不回事项段落与工具
+    assert "持续事项与交办边界" not in prompt
+    assert "manage_assistant_tasks" not in tool_registry.get_tools_by_mode("assistant")
     assert "manage_assistant_tasks" not in tool_registry.get_tools_by_mode("expert")
 
 

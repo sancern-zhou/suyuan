@@ -119,50 +119,15 @@ class ReadFileTool(LLMTool):
 
 ---
 
-### 3. 任务管理工具
+### 3. 会话待办工具
 
-**特征**：
-- 管理当前会话的任务清单状态
-- housekeeping 工具，不代表业务进展
-- 不涉及数据管理，不应连续重复调用
-
-**架构要求**：
-- ✅ `requires_context=True`，通过 `ExecutionContext.get_task_list()` 访问 TaskList
-- ✅ 增量更新模式，TaskCreate 创建任务，TaskUpdate 更新单个任务
-- ✅ 返回 `taskId/updatedFields/statusChange/no_op` 等结构化状态
-- ✅ 支持 `activeForm`
-
-**工具列表**：
-- `TaskCreate` - 创建当前会话任务
-- `TaskUpdate` - 更新单个任务字段或状态
-- `TaskList` - 列出当前会话任务
-- `TaskGet` - 按 ID 获取单个任务
-
-**代码示例**：
-```python
-class TaskUpdateTool(LLMTool):
-    def __init__(self):
-        super().__init__(
-            name="TaskUpdate",
-            description="更新单个任务（housekeeping状态管理，增量模式）",
-            category=ToolCategory.TASK_MANAGEMENT,
-            requires_context=True,
-        )
-
-    async def execute(
-        self,
-        context: ExecutionContext,
-        taskId: str,
-        status: str | None = None,
-    ) -> Dict[str, Any]:
-        task_list = context.get_task_list()
-        task = task_list.update(taskId, status=status)
-        return {
-            "status": "success",
-            "data": {"task": task.to_dict()},
-            "summary": "..."
-        }
-```
+- `TodoRead({})` 读取当前会话快照；`TodoWrite({todos: [...]})` 整体替换，`[]` 清空。
+- 仅复杂多步骤工作确有跟踪价值时调用，简单查询不调用，并避免连续待办工具调用。
+- 待办仅作 housekeeping 跟踪，不代表业务进展；真实业务完成后保留 `completed`，不得提前标记完成；整体替换时清除过期计划。
+- 项目建议一次只标记一个 `in_progress`，但并行待办允许。
+- 待办字段为 `content`（非空字符串）、`status`（`pending` / `in_progress` / `completed`）、`priority`（`high` / `medium` / `low`）；不使用 ID、依赖或硬性数量限制。
+- 工具通过 `wants_context` 取得当前执行上下文，仅根据其 `session_id` 访问会话快照；不接受模型提供的用户、会话或路径参数。
+- 快照位于会话目录 `todos.json`，整体替换采用同目录原子写入；输入校验失败不改动旧快照。
 
 ---
 

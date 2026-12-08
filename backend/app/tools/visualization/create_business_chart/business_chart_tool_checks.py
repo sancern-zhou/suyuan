@@ -74,6 +74,8 @@ def test_schema_stays_compact_and_points_to_progressive_references():
     assert "reference_lines" in properties["options"]["description"]
     assert "wind_direction_convention" in properties["options"]["description"]
     assert "east_u/north_v" in properties["options"]["description"]
+    assert "longitude/latitude 的站点记录" in schema["description"]
+    assert "须≥8点且仅示意不得当实测场" in schema["description"]
 
 
 def test_reference_paths_include_specialized_chart_type_documents():
@@ -107,6 +109,9 @@ def test_reference_paths_include_specialized_chart_type_documents():
     assert "wind_timeseries" in wind_timeseries_text
     assert "meteorological_from" in wind_timeseries_text
     assert "city_boundary_map" in city_boundary_map_text
+    assert "Station-level IDW" in city_boundary_map_text
+    assert "`options.clip_region`" in city_boundary_map_text
+    assert "station-level concentration/AQI" in index_text  # 路由行按 76 列硬换行
     assert "Supply at least one of `data` or `file_path`" in index_text
     assert "current session" in index_text
     assert "not infer arbitrary record fields" in index_text
@@ -162,6 +167,57 @@ async def test_city_boundary_map_renders_cross_province_records_from_asset():
     assert metadata["groups"] == []
     assert metadata["breaks"] == [50, 100, 150, 200, 300]
     assert metadata["classification_basis"] == "AQI"
+
+
+@pytest.mark.asyncio
+async def test_city_boundary_map_renders_station_idw_from_asset():
+    stations = [
+        ("广雅中学", "广州市", 113.2347, 23.1422, 88),
+        ("荔园", "深圳市", 114.06, 22.55, 41),
+        ("吉大", "珠海市", 113.58, 22.27, 30),
+        ("霞湖", "汕头市", 116.68, 23.35, 37),
+        ("湾梁", "佛山市", 113.12, 23.02, 62),
+        ("市八中", "韶关市", 113.60, 24.81, 26),
+        ("珠宝屯", "湛江市", 110.36, 21.27, 29),
+        ("端州", "肇庆市", 112.47, 23.05, 33),
+        ("圭峰西", "江门市", 113.08, 22.58, 22),
+        ("健康路", "茂名市", 110.93, 21.66, 22),
+    ]
+    data = {
+        "metric": "AQI",
+        "stations": [
+            {"name": name, "city": city, "longitude": lon, "latitude": lat, "aqi": aqi}
+            for name, city, lon, lat, aqi in stations
+        ],
+    }
+    result = await CreateBusinessChartTool().execute(
+        chart_id="city_boundary_map_station_case",
+        chart_type="city_boundary_map",
+        title="广东省站点 AQI 空间插值示意",
+        data=data,
+        options={"render_mode": "idw"},
+    )
+
+    assert result["success"] is True
+    assert Path(result["visuals"][0]["local_path"]).exists()
+    metadata = result["metadata"]
+    assert metadata["applied_chart_type"] == "city_boundary_map"
+    assert metadata["scope"] == "station_level" and metadata["seed_kind"] == "station"
+    assert metadata["station_count"] == 10 and metadata["unmatched_record_count"] == 0
+    assert metadata["city_count"] == 10  # 默认着色范围 = 站点所在城市并集
+    assert metadata["idw"]["clip"] == "cities" and metadata["idw"]["seed_count"] == 10
+    assert metadata["idw"]["stations_outside_region"] == 0
+
+    province = await CreateBusinessChartTool().execute(
+        chart_id="city_boundary_map_station_province_case",
+        chart_type="city_boundary_map",
+        title="广东省站点 AQI 空间插值示意",
+        data=data,
+        options={"render_mode": "idw", "clip_region": ["广东"]},
+    )
+    assert province["success"] is True
+    assert province["metadata"]["city_count"] == 21  # 省名 → 该省全部地级市
+    assert province["metadata"]["idw"]["clip_region"] == ["广东"]
 
 
 def test_city_boundary_map_constants_match_hj633_grading():

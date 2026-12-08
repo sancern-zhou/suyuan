@@ -1,6 +1,6 @@
 <template>
   <section ref="rootRef" class="smart-event-center" :class="{ 'detail-mode': viewMode !== 'list', 'workbench-fit': workbenchActive }">
-    <header class="panel-header">
+    <header v-if="!hosted" class="panel-header">
       <div class="panel-title">
         <i class="title-mark"></i>
         <h2>{{ viewMode === 'list' ? '智能事件中心' : viewMode === 'config' ? '事件中心配置' : '智能事件详情' }}</h2>
@@ -194,22 +194,467 @@
             </div>
             <span class="status-badge">{{ selectedEvent.event_status || '未研判' }}</span>
           </header>
-          <section class="evidence-detail-board" aria-label="证据明细">
-            <div class="workbench-layout">
-              <aside class="workbench-index" aria-label="证据目录">
-                <div class="workbench-index-title">证据目录</div>
-                <button v-for="section in workbenchSections" :key="section.key" type="button" class="workbench-index-item" :class="{ active: activeEvidenceKey === section.key }" @click="scrollToEvidence(section.key)">
-                  <span>{{ section.index }}. {{ section.label }}</span>
-                  <i class="index-state" :class="sourceStatusClass(section.value)"></i>
-                </button>
-              </aside>
+          <p
+            v-if="actionMessage || error"
+            class="detail-action-message"
+            :class="{ 'is-error': error }"
+            :role="error ? 'alert' : 'status'"
+          >{{ error || actionMessage }}</p>
+          <div class="tl-summary">
+            <JiangsuReviewDecisionSummary
+              kind="smart-event"
+              :decision="reviewContext?.decision"
+              :comment="judgmentSummary"
+              :impacts="reviewContext?.data_impact || []"
+              :event="selectedEvent"
+            />
+          </div>
 
-              <main ref="evidenceContent" class="workbench-content" @scroll.passive="updateActiveEvidence">
-                <article v-for="section in workbenchSections" :id="`smart-evidence-${section.key}`" :key="section.key" class="workbench-section">
-                  <header class="workbench-section-header">
-                    <h3>{{ section.index }}. {{ section.label }}</h3>
-                    <span v-if="section.key !== 'event'" class="source-status" :class="sourceStatusClass(section.value)">{{ sourceStatus(section.value) }}</span>
+          <div class="tl-tabbar">
+            <nav class="tl-tabs" role="tablist" aria-label="研判内容">
+              <button
+                v-for="tab in detailTabs"
+                :key="tab.key"
+                type="button"
+                role="tab"
+                class="tl-tab"
+                :class="{ 'is-active': activeTab === tab.key }"
+                :aria-selected="activeTab === tab.key"
+                @click="activeTab = tab.key"
+              >
+                {{ tab.label }}
+                <em v-if="tab.badge" :class="{ 'is-alert': tab.alert }">{{ tab.badge }}</em>
+              </button>
+            </nav>
+            <!-- 时间线带里颜色与形状的含义：只在"事件脉络"页签下出现，不占时间线带自己的高度 -->
+            <span v-if="activeTab === 'timeline'" class="tl-legend" aria-hidden="true">
+              <i class="tl-legend-dot tone-clue"></i>线索告警
+              <i class="tl-legend-dot tone-judge"></i>AI 研判
+              <i class="tl-legend-dot tone-process"></i>运维处置
+              <i v-if="hasQcNodes" class="tl-legend-dot tone-pass"></i>合格
+              <i v-if="hasQcNodes" class="tl-legend-dot tone-fail"></i>不合格
+              <i class="tl-legend-bar tone-exclude"></i>剔除
+              <i class="tl-legend-bar tone-uncertain"></i>待补证
+              <i class="tl-legend-bar tone-keep"></i>保留
+            </span>
+            <!-- 证据刷新是全局动作：任何页签都能重新抓包；图例只描述时间线带的颜色语义 -->
+            <button type="button" class="tl-source-refresh" :disabled="evidenceBusy" @click="collectEvidence">
+              {{ evidenceBusy ? '正在重新获取…' : '重新获取证据' }}
+            </button>
+          </div>
+
+          <!-- 事件脉络：左栏是时间线带 + 同轴小时曲线 + 时刻切片，右栏随选中节点切换 -->
+          <div v-show="activeTab === 'timeline'" ref="evidenceRef" class="tl-evidence">
+            <div class="tl-time">
+              <JiangsuTimelineBand
+                class="tl-band"
+                :nodes="timelineNodes"
+                :range="timelineScale"
+                :selected-id="selectedNodeId"
+                :hover-at="hoverTime"
+                :mark-at="sliceTime"
+                :card-width="160"
+                :inset="TIMELINE_INSET"
+                :empty-hints="TIMELINE_EMPTY_HINTS"
+                @select="selectNode"
+              />
+              <JiangsuTimelineHourChart
+                :title="chartTitle"
+                :series="timelineSeries"
+                :unit="activePollutantMeta?.unit || ''"
+                :range="timelineScale"
+                :inset="TIMELINE_INSET"
+                :intervals="timelineIntervals"
+                :window="eventWindow"
+                :nodes="timelineNodes"
+                :focus="selectedNode"
+                :mark-at="sliceTime"
+                :tools-width="chartPollutants.length > 1 ? pollutantSwitchWidth : 0"
+                @pick="sliceTime = $event"
+                @hover="hoverTime = $event"
+              >
+                <template v-if="chartPollutants.length > 1" #tools>
+                  <div class="pollutant-switch" role="group" aria-label="小时曲线污染物切换">
+                    <button
+                      v-for="item in chartPollutants"
+                      :key="item.key"
+                      type="button"
+                      :class="{ active: activePollutantKey === item.key }"
+                      :aria-pressed="activePollutantKey === item.key"
+                      @click="chartPollutantKey = item.key"
+                    >
+                      <i class="switch-swatch" :style="{ background: item.key === activePollutantKey ? '#1677ff' : '#d48806' }"></i>{{ item.code }}
+                    </button>
+                  </div>
+                </template>
+              </JiangsuTimelineHourChart>
+
+              <!-- 时刻切片：选中节点（或点曲线）所在小时，目标污染物的本站与同区值。
+                   证据区较矮时只留主数据一行，城市气象这类背景数据收进右侧的"展开" -->
+              <dl
+                v-if="timeSlice.length"
+                class="tl-slice"
+                :class="{ 'is-collapsed': sliceCollapsed, 'is-popover': compactEvidence && sliceExpanded }"
+                aria-label="时刻切片"
+              >
+                <div class="tl-slice-at">
+                  <dt>时刻</dt>
+                  <dd>{{ sliceLabel }}</dd>
+                </div>
+                <div
+                  v-for="item in timeSlice"
+                  :key="item.key"
+                  :class="['is-' + item.key, { 'is-missing': item.missing, 'is-secondary': item.secondary }]"
+                >
+                  <dt>{{ item.label }}</dt>
+                  <dd>{{ item.value }}</dd>
+                </div>
+                <span class="tl-slice-actions">
+                  <button
+                    v-if="compactEvidence && timeSlice.some(item => item.secondary)"
+                    type="button"
+                    class="tl-slice-reset"
+                    :aria-expanded="sliceExpanded"
+                    @click="sliceExpanded = !sliceExpanded"
+                  >{{ sliceExpanded ? '收起 ▴' : '气象 ▾' }}</button>
+                  <button v-if="sliceTime !== null" type="button" class="tl-slice-reset" @click="sliceTime = null">回到节点时刻</button>
+                </span>
+              </dl>
+              <p v-else-if="sliceHour !== null" class="tl-slice is-empty">
+                {{ sliceLabel }}：这一小时没有数据
+                <button v-if="sliceTime !== null" type="button" class="tl-slice-reset" @click="sliceTime = null">回到节点时刻</button>
+              </p>
+            </div>
+
+            <aside class="tl-node" aria-label="节点证据">
+              <!-- 未选中节点：事件概况与证据来源 -->
+              <template v-if="!selectedNode">
+                <header class="tl-node-head">
+                  <strong>事件概况</strong>
+                  <span class="muted">点选时间线上的节点，这里切换对应证据</span>
+                </header>
+                <dl class="tl-kv">
+                  <dt>事件窗口</dt>
+                  <dd>{{ eventWindowText }}</dd>
+                  <dt>AI 事件类型</dt>
+                  <dd>{{ selectedEvent.ai_event_type || selectedEvent.event_type || '待研判' }}</dd>
+                  <dt>建议等级</dt>
+                  <dd>{{ selectedEvent.ai_suggested_level || '待研判' }}</dd>
+                  <dt>数据影响</dt>
+                  <dd>{{ displayDataImpact(selectedEvent) }}</dd>
+                  <dt>研判轮次</dt>
+                  <dd>{{ judgmentRounds || '待研判' }}</dd>
+                </dl>
+                <section class="tl-node-block">
+                  <h5>证据来源</h5>
+                  <ul class="tl-source-list">
+                    <li v-for="entry in evidenceSourceEntries" :key="entry.key">
+                      <i class="tl-source-dot" :class="`st-${anchorStateOf(entry.value)}`"></i>
+                      <span>{{ entry.label }}</span>
+                      <em>{{ sourceStatus(entry.value) }}</em>
+                    </li>
+                  </ul>
+                </section>
+              </template>
+
+              <template v-else>
+                <header class="tl-node-head" :class="`tone-${selectedNode.tone}`">
+                  <div class="tl-node-meta">
+                    <span class="tl-node-kind">{{ kindLabel(selectedNode) }} · {{ originLabel(selectedNode) }}</span>
+                    <time>{{ nodeTimeText }}</time>
+                  </div>
+                  <strong>{{ selectedNode.title }}</strong>
+                </header>
+
+                <!-- 线索告警：事件的原点 -->
+                <template v-if="selectedNode.kind === 'clue'">
+                  <dl class="tl-kv">
+                    <dt>告警类型</dt>
+                    <dd>{{ selectedNode.type || '—' }}</dd>
+                    <template v-if="selectedNode.source">
+                      <dt>线索来源</dt>
+                      <dd>{{ selectedNode.source }}</dd>
+                    </template>
+                    <template v-if="selectedNode.category">
+                      <dt>线索类别</dt>
+                      <dd>{{ selectedNode.category }}</dd>
+                    </template>
+                  </dl>
+                  <section class="tl-node-block">
+                    <h5>告警内容</h5>
+                    <p class="tl-pre">{{ selectedNode.content }}</p>
+                  </section>
+                </template>
+
+                <!-- AI 研判轮次 -->
+                <template v-else-if="selectedNode.kind === 'judgment'">
+                  <dl class="tl-kv">
+                    <dt>完成时间</dt>
+                    <dd>{{ formatTime(selectedNode.at) }}</dd>
+                  </dl>
+                  <section v-if="selectedNode.response" class="tl-node-block">
+                    <h5>研判结论</h5>
+                    <p class="tl-pre">{{ selectedNode.response }}</p>
+                  </section>
+                  <section class="tl-node-block">
+                    <button type="button" class="link-btn" @click="activeTab = 'narrative'">查看完整 AI 梳理</button>
+                  </section>
+                </template>
+
+                <!-- 质控记录：证据包只保留严重类型，出现即需要解释的质控事实 -->
+                <template v-else-if="selectedNode.kind === 'qc'">
+                  <dl class="tl-kv">
+                    <dt>结果</dt>
+                    <dd>
+                      <span class="chip" :class="selectedNode.tone === 'pass' ? 'ok' : (selectedNode.tone === 'fail' ? 'bad' : 'neutral')">{{ selectedNode.resultText }}</span>
+                    </dd>
+                    <template v-if="selectedNode.station">
+                      <dt>站点</dt>
+                      <dd>{{ selectedNode.station }}</dd>
+                    </template>
+                  </dl>
+                  <section class="tl-node-block">
+                    <p>严重质控结果是研判必须解释的事实；同日的其他质控操作见「其他证据」。</p>
+                    <button type="button" class="link-btn" @click="jumpSource('qc_history')">查看质控操作记录</button>
+                  </section>
+                </template>
+
+                <!-- 仪器状态异常 -->
+                <template v-else-if="selectedNode.kind === 'instrument'">
+                  <dl v-if="selectedNode.unit" class="tl-kv">
+                    <dt>单位</dt>
+                    <dd>{{ selectedNode.unit }}</dd>
+                  </dl>
+                  <section v-if="selectedNode.abnormal.length" class="tl-node-block">
+                    <h5>异常点（{{ selectedNode.abnormal.length }}）</h5>
+                    <ul class="tl-list">
+                      <li v-for="(point, index) in selectedNode.abnormal.slice(0, 6)" :key="index">
+                        {{ formatTime(point.t) }} {{ point.v }}<template v-if="point.m">（{{ point.m }}）</template>
+                      </li>
+                    </ul>
+                  </section>
+                  <section class="tl-node-block">
+                    <button type="button" class="link-btn" @click="jumpSource('instrument_status')">查看仪器状态明细</button>
+                  </section>
+                </template>
+
+                <!-- 数据处置：核定区间、依据与合理性 -->
+                <template v-else-if="selectedNode.kind === 'disposition' && selectedNode.impact">
+                  <dl class="tl-kv">
+                    <dt>判定依据</dt>
+                    <dd class="tl-pre">{{ selectedNode.impact.basis }}</dd>
+                    <template v-if="selectedNode.impact.boundary_sources?.length">
+                      <dt>边界来源</dt>
+                      <dd>
+                        <ol class="tl-list">
+                          <li v-for="(item, n) in selectedNode.impact.boundary_sources" :key="n">{{ item }}</li>
+                        </ol>
+                      </dd>
+                    </template>
+                  </dl>
+                  <section v-if="nodeImpactFacts.count" class="tl-node-block">
+                    <h5>区间内小时值</h5>
+                    <p>{{ factsText(nodeImpactFacts) }}</p>
+                  </section>
+                </template>
+
+                <!-- 运维工单（合规检索）：同日已有的人工处置 -->
+                <template v-else-if="selectedNode.kind === 'compliance'">
+                  <dl class="tl-kv">
+                    <template v-if="selectedNode.orderCode">
+                      <dt>工单号</dt>
+                      <dd>{{ selectedNode.orderCode }}</dd>
+                    </template>
+                    <template v-if="selectedNode.orderType">
+                      <dt>类型</dt>
+                      <dd>{{ selectedNode.orderType }}</dd>
+                    </template>
+                    <template v-if="selectedNode.orderStatus">
+                      <dt>状态</dt>
+                      <dd>{{ selectedNode.orderStatus }}</dd>
+                    </template>
+                    <template v-if="selectedNode.who">
+                      <dt>处理人</dt>
+                      <dd>{{ selectedNode.who }}</dd>
+                    </template>
+                  </dl>
+                  <section class="tl-node-block">
+                    <button type="button" class="link-btn" @click="jumpSource('compliance')">查看运维工单检索</button>
+                  </section>
+                </template>
+
+                <!-- 门禁记录 -->
+                <template v-else-if="selectedNode.kind === 'door'">
+                  <dl class="tl-kv">
+                    <template v-if="selectedNode.doorName">
+                      <dt>门禁点</dt>
+                      <dd>{{ selectedNode.doorName }}</dd>
+                    </template>
+                    <template v-if="selectedNode.eventType">
+                      <dt>事件类型</dt>
+                      <dd>{{ selectedNode.eventType }}</dd>
+                    </template>
+                  </dl>
+                </template>
+
+                <!-- 处置操作：谁在什么时候做了什么 -->
+                <template v-else-if="selectedNode.kind === 'operation'">
+                  <dl class="tl-kv">
+                    <dt>操作人</dt>
+                    <dd>{{ selectedNode.who || '系统' }}</dd>
+                  </dl>
+                  <section v-if="selectedNode.summary" class="tl-node-block">
+                    <h5>说明</h5>
+                    <p class="tl-pre">{{ selectedNode.summary }}</p>
+                  </section>
+                  <section v-if="operationOrderCode" class="tl-node-block">
+                    <h5>平台工单</h5>
+                    <p>{{ operationOrderCode }}</p>
+                  </section>
+                </template>
+              </template>
+            </aside>
+          </div>
+
+          <!-- 核验项：AI 研判自查的核验结论，不通过、待补证在前并展开 -->
+          <section v-if="activeTab === 'checks'" class="tl-page" aria-label="核验项">
+            <p v-if="!reviewChecks.length" class="source-empty">
+              {{ reviewContext ? '本轮审核没有列核验项。' : '当前入口没有关联审核结果；完成研判并提交审核结论后，这里会展示核验项。' }}
+            </p>
+            <template v-else>
+              <p class="tl-page-lead">AI 研判自查核验项 · 共 {{ reviewChecks.length }} 项</p>
+              <details
+                v-for="group in checkGroups"
+                :key="group.key"
+                class="tl-check-group"
+                :class="`is-${group.key}`"
+                :open="group.key !== 'pass'"
+              >
+                <summary>
+                  <h4>{{ group.label }}</h4>
+                  <span>{{ group.items.length }} 项</span>
+                </summary>
+                <article v-for="(check, index) in group.items" :key="`${group.key}-${index}`" class="tl-check">
+                  <header>
+                    <span class="chip" :class="checkChipClass(check.status)">{{ checkStatusLabel(check.status) }}</span>
+                    <strong>{{ check.name }}</strong>
+                    <span class="tl-check-scope">{{ checkScopeLabel(check.scope) }}</span>
                   </header>
+                  <p>{{ check.basis }}</p>
+                  <p v-if="check.missing_evidence?.length" class="tl-check-missing">
+                    <b>缺少证据</b>{{ check.missing_evidence.join('、') }}
+                  </p>
+                </article>
+              </details>
+            </template>
+          </section>
+
+          <!-- AI 梳理：研判结论全文、分项依据与轮次记录 -->
+          <section v-if="activeTab === 'narrative'" class="tl-page tl-narrative" aria-label="AI 梳理">
+            <p v-if="selectedEvent.data_impact_conflict" class="delta-note" role="status">{{ selectedEvent.data_impact_conflict_note }}</p>
+            <template v-if="judgment?.final_response">
+              <div class="tl-page-card">
+                <header class="section-head">
+                  <h4>研判结论</h4>
+                  <span class="muted">{{ formatTime(judgment.completed_at || judgment.updated_at) }}</span>
+                </header>
+                <div v-if="judgmentText" class="j-note"><MarkdownRenderer :content="judgmentText" :streaming="false" /></div>
+                <p v-else class="source-empty">本轮研判没有留下结论文本。</p>
+              </div>
+              <details v-if="judgmentDetails.length" :key="selectedEvent.event_id" class="judgment-details tl-page-card">
+                <summary>完整研判分析与依据</summary>
+                <section v-for="item in judgmentDetails" :key="item.key">
+                  <h4>{{ item.label }}</h4>
+                  <MarkdownRenderer :content="item.value" :streaming="false" />
+                </section>
+              </details>
+            </template>
+            <div v-else class="tl-page-card">
+              <p class="muted">当前状态为{{ selectedEvent?.event_status || '未研判' }}：系统已完成线索归并和标签保留，AI 研判完成后将写入事件名称、事件类型、数据影响、事件等级和摘要说明。</p>
+            </div>
+            <div v-if="!selectedEvent?.archived" class="disposal-actions judgment-actions tl-page-card">
+              <button v-if="!hasCompletedJudgment(selectedEvent) || selectedEvent?.pending_delta" type="button" class="disposal-button" :disabled="isAiBusy(String(selectedEvent?.event_id || ''))" @click="dispatchAiJudgment(selectedEvent)">
+                {{ isAiBusy(String(selectedEvent?.event_id || '')) ? '研判中…' : (judgment?.final_response ? 'AI 增量研判' : '执行 AI 研判') }}
+              </button>
+              <p v-else class="judgment-done-note">AI 研判已完成，不再提供手动研判入口；后续合并新线索或提交事件反馈时会自动发起增量研判。</p>
+            </div>
+            <div v-if="selectedEvent?.pending_delta" class="delta-note">本事件在上一轮研判后合并了 {{ (selectedEvent.pending_delta.clue_ids || []).length }} 条新线索，触发 AI 研判将进行增量研判。</div>
+            <div v-if="judgmentHistory.length" class="judgment-history tl-page-card">
+              <h4>研判轮次记录（共 {{ judgmentHistory.length + (judgment?.final_response ? 1 : 0) }} 轮）</h4>
+              <ol>
+                <li v-for="item in judgmentHistory" :key="`${item.round}-${item.task_id || item.archived_at}`">
+                  <strong>第 {{ item.round }} 轮</strong>
+                  <span>{{ formatTime(item.completed_at || item.archived_at) }}</span>
+                  <MarkdownRenderer :content="item.final_response" :streaming="false" />
+                </li>
+              </ol>
+            </div>
+          </section>
+
+          <!-- 处置：派单 / 反馈 / 审核归档入口，操作历史与关联任务 -->
+          <section v-if="activeTab === 'disposal'" class="tl-page" aria-label="处置操作">
+            <div class="tl-page-card">
+              <div v-show="!selectedEvent.archived" class="disposal-actions">
+                <button type="button" class="disposal-button primary" :disabled="!['待复核', '已反馈'].includes(selectedEvent.event_status)" @click="openDispatchPage">派单处理</button>
+                <button type="button" class="disposal-button" :disabled="!['待复核', '待反馈', '已反馈'].includes(selectedEvent.event_status)" @click="openFeedbackDialog">事件反馈</button>
+                <button v-if="!hosted" type="button" class="disposal-button" @click="reviewDialogVisible = true" :disabled="!selectedEvent.review_id">审核与归档</button>
+              </div>
+              <p v-if="selectedEvent.archived" class="judgment-done-note">事件已归档，处置入口已关闭；历史操作见下方记录。</p>
+              <div class="operation-history-block" aria-label="操作历史">
+                <h4>操作历史</h4>
+                <p v-if="!operationRecords.length" class="source-empty">暂无处置记录</p>
+                <ol v-else class="operation-list">
+                  <li v-for="(record, index) in operationRecords" :key="record.operation_id || index">
+                    <strong>{{ operationActionLabel(record.action) }}</strong>
+                    <span>{{ record.summary }}</span>
+                    <small>{{ formatTime(record.created_at) }} · {{ record.actor?.username || '系统' }}</small>
+                  </li>
+                </ol>
+              </div>
+            </div>
+            <div class="tl-page-card">
+              <div class="task-section">
+                <!-- 工作台内任务执行详情页签已下线：卡片只读展示轮次状态，报告与会话回放去任务调度中心；
+                     管理面板（任务调度中心「查看详情」）保留进入任务工作区的跳转 -->
+                <component
+                  :is="hosted ? 'div' : 'button'"
+                  v-for="task in tasks"
+                  :key="task.task_id"
+                  :class="['task-card', { 'is-static': hosted }]"
+                  v-bind="hosted ? {} : { type: 'button' }"
+                  @click="hosted ? null : $emit('open-task', task)"
+                >
+                  <span><strong>{{ task.title || 'AI 研判任务' }}</strong><small>{{ task.status || '待执行' }}<template v-if="task.automatic_attempts"> · 已自动尝试 {{ task.automatic_attempts }} 次</template><template v-if="task.retry_exhausted"> · 已达重试上限，请人工处理</template><template v-else-if="task.next_retry_at"> · 下次重试 {{ formatTime(task.next_retry_at) }}</template></small></span>
+                  <span v-if="!hosted" class="task-arrow">进入任务 →</span>
+                </component>
+                <p v-if="!tasks.length" class="source-empty">暂无关联研判任务</p>
+                <p v-else-if="hosted" class="judgment-done-note">研判执行详情与报告在任务调度中心查看。</p>
+              </div>
+            </div>
+          </section>
+
+          <!-- 其他证据：事件基础信息与各来源的完整数据；来源导航吸顶，点一下滚到对应来源 -->
+          <section v-if="activeTab === 'sources'" ref="sourcesPageRef" class="tl-page tl-sources" aria-label="其他证据">
+            <nav class="tl-source-nav" aria-label="证据来源">
+              <button
+                v-for="anchor in sourceAnchors"
+                :key="anchor.key"
+                type="button"
+                :class="`st-${anchor.state}`"
+                @click="scrollToSource(anchor.key)"
+              ><i></i>{{ anchor.label }}</button>
+            </nav>
+            <p class="tl-page-lead">共 {{ evidenceSourceEntries.length }} 类来源 · 失败、无记录与暂不可用分别标识</p>
+            <article
+              v-for="section in sourceSections"
+              :id="`smart-evidence-${section.key}`"
+              :key="section.key"
+              class="workbench-section"
+            >
+              <header class="workbench-section-header">
+                <h3>{{ section.label }}</h3>
+                <span v-if="section.key !== 'event'" class="source-status" :class="sourceStatusClass(section.value)">{{ sourceStatus(section.value) }}</span>
+              </header>
 
                   <template v-if="section.key === 'event'">
                     <div class="event-grid">
@@ -251,65 +696,6 @@
                       </div>
                     </div>
                   </template>
-
-                  <section v-else-if="section.key === 'judgment'" class="special-panel judgment" aria-label="AI研判结果">
-                    <p v-if="selectedEvent.data_impact_conflict" class="delta-note" role="status">{{ selectedEvent.data_impact_conflict_note }}</p>
-                    <template v-if="judgment?.final_response">
-                      <div v-if="judgmentText" class="j-note"><MarkdownRenderer :content="judgmentText" :streaming="false" /></div>
-                      <details v-if="judgmentDetails.length" :key="selectedEvent.event_id" class="judgment-details">
-                        <summary>完整研判分析与依据</summary>
-                        <section v-for="item in judgmentDetails" :key="item.key">
-                          <h4>{{ item.label }}</h4>
-                          <MarkdownRenderer :content="item.value" :streaming="false" />
-                        </section>
-                      </details>
-                    </template>
-                    <p v-else class="muted">当前状态为{{ selectedEvent?.event_status || '未研判' }}：系统已完成线索归并和标签保留，AI 研判完成后将写入事件名称、事件类型、数据影响、事件等级和摘要说明。</p>
-                    <div v-if="!selectedEvent?.archived" class="disposal-actions judgment-actions">
-                      <button v-if="!hasCompletedJudgment(selectedEvent) || selectedEvent?.pending_delta" type="button" class="disposal-button" :disabled="isAiBusy(String(selectedEvent?.event_id || ''))" @click="dispatchAiJudgment(selectedEvent)">
-                        {{ isAiBusy(String(selectedEvent?.event_id || '')) ? '研判中…' : (judgment?.final_response ? 'AI 增量研判' : '执行 AI 研判') }}
-                      </button>
-                      <p v-else class="judgment-done-note">AI 研判已完成，不再提供手动研判入口；后续合并新线索或提交事件反馈时会自动发起增量研判。</p>
-                    </div>
-                    <div v-if="selectedEvent?.pending_delta" class="delta-note">本事件在上一轮研判后合并了 {{ (selectedEvent.pending_delta.clue_ids || []).length }} 条新线索，触发 AI 研判将进行增量研判。</div>
-                    <div v-if="judgmentHistory.length" class="judgment-history">
-                      <h4>研判轮次记录（共 {{ judgmentHistory.length + (judgment?.final_response ? 1 : 0) }} 轮）</h4>
-                      <ol>
-                        <li v-for="item in judgmentHistory" :key="`${item.round}-${item.task_id || item.archived_at}`">
-                          <strong>第 {{ item.round }} 轮</strong>
-                          <span>{{ formatTime(item.completed_at || item.archived_at) }}</span>
-                          <MarkdownRenderer :content="item.final_response" :streaming="false" />
-                        </li>
-                      </ol>
-                    </div>
-                  </section>
-
-                  <section v-else-if="section.key === 'disposal'" v-show="!selectedEvent.archived" class="special-panel confirmation" aria-label="处置操作">
-                    <div class="disposal-actions">
-                      <button type="button" class="disposal-button primary" :disabled="!['待复核', '已反馈'].includes(selectedEvent.event_status)" @click="openDispatchPage">派单处理</button>
-                      <button type="button" class="disposal-button" :disabled="!['待复核', '待反馈', '已反馈'].includes(selectedEvent.event_status)" @click="openFeedbackDialog">事件反馈</button>
-                      <button type="button" class="disposal-button" @click="reviewDialogVisible = true" :disabled="!selectedEvent.review_id">审核与归档</button>
-                    </div>
-                    <div class="operation-history-block" aria-label="操作历史">
-                      <h4>操作历史</h4>
-                      <p v-if="!operationRecords.length" class="source-empty">暂无处置记录</p>
-                      <ol v-else class="operation-list">
-                        <li v-for="(record, index) in operationRecords" :key="record.operation_id || index">
-                          <strong>{{ operationActionLabel(record.action) }}</strong>
-                          <span>{{ record.summary }}</span>
-                          <small>{{ formatTime(record.created_at) }} · {{ record.actor?.username || '系统' }}</small>
-                        </li>
-                      </ol>
-                    </div>
-                  </section>
-
-                  <section v-else-if="section.key === 'tasks'" class="special-panel task-section" aria-label="关联研判任务">
-                    <button v-for="task in tasks" :key="task.task_id" type="button" class="task-card" @click="$emit('open-task', task)">
-                      <span><strong>{{ task.title || 'AI 研判任务' }}</strong><small>{{ task.status || '待执行' }}<template v-if="task.automatic_attempts"> · 已自动尝试 {{ task.automatic_attempts }} 次</template><template v-if="task.retry_exhausted"> · 已达重试上限，请人工处理</template><template v-else-if="task.next_retry_at"> · 下次重试 {{ formatTime(task.next_retry_at) }}</template></small></span>
-                      <span class="task-arrow">进入任务 →</span>
-                    </button>
-                    <p v-if="!tasks.length" class="source-empty">暂无关联研判任务</p>
-                  </section>
 
                   <template v-else>
                     <p v-if="section.key === 'instrument_status'" class="source-summary">目标污染物：{{ selectedEvent.evidence_package?.collection_policy?.instrument_target_pollutants?.join('、') || '未识别' }}</p>
@@ -367,19 +753,21 @@
                         <p v-else class="source-empty">暂无气象时序数据，无法绘制气象图</p>
                       </div>
                       <div v-if="sourceRows(section).length" class="source-table-wrap">
-                        <table class="source-table"><thead><tr><th v-for="column in sourceColumns(section)" :key="column.key">{{ column.label }}</th></tr></thead><tbody><tr v-for="(row, index) in (section.key === 'instrument_status' ? sourceRows(section) : sourceRows(section).slice(0, 12))" :key="index"><td v-for="column in sourceColumns(section)" :key="column.key">{{ displayCell(row, column.key) }}</td></tr></tbody></table>
+                        <table class="source-table"><thead><tr><th v-for="column in sourceColumns(section)" :key="column.key">{{ column.label }}</th></tr></thead><tbody><tr v-for="(row, index) in visibleSourceRows(section)" :key="index"><td v-for="column in sourceColumns(section)" :key="column.key" :title="displayCell(row, column.key)">{{ displayCell(row, column.key) }}</td></tr></tbody></table>
                       </div>
                     </template>
 
                     <div v-else-if="sourceRows(section).length" class="source-table-wrap" :class="{ 'monitoring-table-wrap': section.key === 'instrument_status' }">
-                      <table class="source-table"><thead><tr><th v-for="column in sourceColumns(section)" :key="column.key">{{ column.label }}</th></tr></thead><tbody><tr v-for="(row, index) in (section.key === 'instrument_status' ? sourceRows(section) : sourceRows(section).slice(0, 12))" :key="index"><td v-for="column in sourceColumns(section)" :key="column.key">{{ displayCell(row, column.key) }}</td></tr></tbody></table>
+                      <table class="source-table"><thead><tr><th v-for="column in sourceColumns(section)" :key="column.key">{{ column.label }}</th></tr></thead><tbody><tr v-for="(row, index) in visibleSourceRows(section)" :key="index"><td v-for="column in sourceColumns(section)" :key="column.key" :title="displayCell(row, column.key)">{{ displayCell(row, column.key) }}</td></tr></tbody></table>
                     </div>
                     <p v-else class="source-empty">暂无{{ section.label }}数据</p>
+                    <div v-if="sourceRowExpandable(section)" class="source-rows-disclosure">
+                      <span>{{ expandedEvidenceKeys.has(section.key) ? `已展示全部 ${sourceRows(section).length} 条记录` : `当前展示前 12 条样例，共 ${sourceRows(section).length} 条记录` }}</span>
+                      <button type="button" @click="toggleEvidenceRows(section.key)">{{ expandedEvidenceKeys.has(section.key) ? '收起为样例' : '查看全部记录' }}</button>
+                    </div>
                   </template>
                 </article>
-              </main>
-            </div>
-          </section>
+            </section>
         </template>
       </section>
       <div v-if="dispatchDialogVisible" class="archive-overlay" role="dialog" aria-modal="true" aria-label="工单派发">
@@ -469,13 +857,24 @@
 import { eventAlarmRows, groupAlarmRows } from './jiangsuEventAlarms.js'
 import TaskReviewPanel from '@/components/reviews/TaskReviewPanel.vue'
 import { jiangsuJudgmentDetails } from './jiangsuJudgmentPresentation.js'
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, onUnmounted, ref, watch } from 'vue'
 import { authFetch } from '@/auth/http'
 import * as echarts from 'echarts'
 import MarkdownRenderer from '@/components/MarkdownRenderer.vue'
+import JiangsuReviewDecisionSummary from './JiangsuReviewDecisionSummary.vue'
+import JiangsuTimelineBand from './JiangsuTimelineBand.vue'
+import JiangsuTimelineHourChart from './JiangsuTimelineHourChart.vue'
+import { NODE_ORIGIN_LABELS, fmtClock, fmtDay, fmtSpanFull, hourlyFacts } from './jiangsuWorkOrderTimeline.js'
+import {
+  POLLUTANT_KEYS, SMART_EVENT_KIND_LABELS, buildSmartEventNodes,
+  chartPoints, nearbyHourly, operationActionLabel, pollutantByCode, pollutantMeta,
+  recordPollutant, smartEventRange, smartEventSlice, smartEventWindow,
+  stationHourly, targetPollutant,
+} from './jiangsuSmartEventTimeline.js'
 import { getTaskReview } from '@/services/taskReviewsApi.js'
 import { CHART_PRIMARY, CHART_ALARM } from '@/services/chart/chartColors'
 import { CHART_COMPARISON_PAIRS, switcherPollutantGroups } from '@/components/visualization/reviewTimeSeriesData.js'
+import { WORKBENCH_CONTEXT } from '@/components/workbench/useWorkbench.js'
 import {
   dispatchJiangsuSmartEventOrder,
   getJiangsuSmartEvent,
@@ -496,9 +895,14 @@ const props = defineProps({
   conversationState: { type: Object, default: () => ({ reviewId: '', busy: false, error: '' }) },
   // 对话右侧 tab 置 false：定位是当前事件的证据包展示，隐藏顶栏「返回列表」；
   // 整页管理面板保持默认 true，返回列表仍是常规导航
-  showListActions: { type: Boolean, default: true }
+  showListActions: { type: Boolean, default: true },
+  reviewContext: { type: Object, default: null }
 })
 const emit = defineEmits(['close', 'open-task', 'open-judgment-conversation'])
+
+// 作为工作台主工作面嵌入时（骨架提供上下文），标题栏不再显示；人工处置由工作台底部常驻的
+// 决策栏承担，"审核与归档"弹窗不再重复出现。其余入口没有该上下文，行为不变。
+const hosted = Boolean(inject(WORKBENCH_CONTEXT, null))
 
 const DEFAULT_LIST_TIME_FORMATTER = new Intl.DateTimeFormat('en-CA', {
   timeZone: 'Asia/Shanghai',
@@ -591,8 +995,6 @@ const aiBusyIds = ref(new Set())
 watch(() => props.conversationState, state => {
   actionMessage.value = state?.error || ''
 })
-const activeEvidenceKey = ref('event')
-const evidenceContent = ref(null)
 const videoImageUrls = ref({})
 const previewImageUrl = ref('')
 const judgment = computed(() => selectedEvent.value?.ai_judgment || null)
@@ -833,12 +1235,9 @@ const evidenceSourceEntries = computed(() => {
   })
   return entries
 })
-const workbenchSections = computed(() => [
-  { key: 'event', label: '事件基础信息', value: { status: 'success', success: true }, index: 1 },
-  ...evidenceSourceEntries.value.map((entry, index) => ({ ...entry, index: index + 2 })),
-  { key: 'judgment', label: 'AI研判结果', index: evidenceSourceEntries.value.length + 2, value: { status: judgment.value?.final_response ? 'success' : 'empty', success: Boolean(judgment.value?.final_response) } },
-  { key: 'disposal', label: '处置操作', index: evidenceSourceEntries.value.length + 3, value: { status: selectedEvent.value?.archived ? 'success' : 'empty', success: Boolean(selectedEvent.value?.archived) } },
-  { key: 'tasks', label: '关联任务', index: evidenceSourceEntries.value.length + 4, value: { status: tasks.value.length ? 'success' : 'empty', success: tasks.value.length > 0 } },
+const sourceSections = computed(() => [
+  { key: 'event', label: '事件基础信息', value: { status: 'success', success: true } },
+  ...evidenceSourceEntries.value,
 ])
 const detailAlarmRows = computed(() => eventAlarmRows(selectedEvent.value))
 const detailAlarmGroups = computed(() => groupAlarmRows(detailAlarmRows.value))
@@ -922,16 +1321,7 @@ const statusClass = event => {
   return 'pending'
 }
 
-const OPERATION_ACTION_LABELS = {
-  dispatch_order: '派单处置',
-  platform_dispatch: '平台工单创建',
-  platform_order_sync: '平台工单流转',
-  event_feedback: '事件反馈',
-  archive_event: '事件归档',
-  confirm_ai_judgment: '人工确认研判',
-  save_ai_judgment_draft: '保存确认草稿',
-}
-const operationActionLabel = action => OPERATION_ACTION_LABELS[action] || action || '事件操作'
+// 动作词表在 jiangsuSmartEventTimeline.js（时间线节点与操作历史共用同一套，防漂移）
 
 const sourceStatus = source => {
   if (!source) return '未抓取'
@@ -1025,6 +1415,20 @@ const sourceRows = section => {
   }
   return []
 }
+const expandedEvidenceKeys = ref(new Set())
+const visibleSourceRows = section => {
+  const rows = sourceRows(section)
+  if (section.key === 'instrument_status' || expandedEvidenceKeys.value.has(section.key)) return rows
+  return rows.slice(0, 12)
+}
+const sourceRowExpandable = section => !['instrument_status', 'video', 'comparison'].includes(section.key)
+  && sourceRows(section).length > 12
+const toggleEvidenceRows = key => {
+  const next = new Set(expandedEvidenceKeys.value)
+  if (next.has(key)) next.delete(key)
+  else next.add(key)
+  expandedEvidenceKeys.value = next
+}
 const sourceColumns = source => {
   return sourceColumnDefinitions[source?.key] || []
 }
@@ -1035,7 +1439,7 @@ const displayCell = (row, column) => {
     return formatTime(value)
   }
   if (typeof value === 'object') return JSON.stringify(value)
-  return String(value).length > 72 ? `${String(value).slice(0, 72)}…` : String(value)
+  return String(value)
 }
 
 const deltaChartRef = ref(null)
@@ -1052,16 +1456,8 @@ const POLLUTANT_SERIES = [
   { key: 'co', label: 'CO' },
   { key: 'o3', label: 'O3' },
 ]
-const recordPollutant = (row, key) => {
-  if (!row) return null
-  for (const candidate of [key, key.toUpperCase(), key.toLowerCase()]) {
-    if (row[candidate] != null && row[candidate] !== '') {
-      const value = Number(row[candidate])
-      return Number.isFinite(value) && value > -900 ? value : null
-    }
-  }
-  return null
-}
+// recordPollutant（记录行取污染物值，-99 一类缺测填充过滤）在 jiangsuSmartEventTimeline.js，
+// 时间线曲线与气象图共用同一份。
 const hourlyRecords = computed(() => {
   const data = selectedEvent.value?.evidence_package?.sources?.monitoring?.data?.station_hour?.data
   return Array.isArray(data) ? data.filter(row => row && typeof row === 'object').slice().sort((a, b) => String(a.timePoint || '').localeCompare(String(b.timePoint || ''))) : []
@@ -1312,6 +1708,168 @@ const weatherChartOption = computed(() => {
   }
 })
 watch(() => selectedEvent.value?.event_id, () => { weatherPollutant.value = '' })
+
+// ---- 时间线视图（事件脉络）----
+// 时间线是详情页的导航：范围取事件所在自然日，与同轴小时曲线共用横轴（左右留白一致）。
+// 轴上是系统与数据（线索告警、AI 研判轮次、质控、仪器状态、数据处置），轴下是人的处置
+// （运维工单、门禁、派单反馈）。点选节点后，右侧面板与曲线上的竖线随之切换。
+const TIMELINE_INSET = Object.freeze({ left: 48, right: 12 })
+const TIMELINE_EMPTY_HINTS = Object.freeze({
+  system: '这一天没有带时间的系统记录与数据处置',
+  people: '这一天没有运维工单、门禁与处置操作',
+})
+const activeTab = ref('timeline')
+const selectedNodeId = ref(null)
+const hoverTime = ref(null)
+// 点曲线上的某一刻后，时刻切片固定到那个小时；换节点后回到节点自己的时刻
+const sliceTime = ref(null)
+const chartPollutantKey = ref('')
+
+const timelineNodes = computed(() => buildSmartEventNodes({
+  event: selectedEvent.value,
+  review: props.reviewContext,
+  evidencePackage: selectedEvent.value?.evidence_package,
+}))
+const timelineScale = computed(() => smartEventRange(selectedEvent.value, timelineNodes.value))
+const eventWindow = computed(() => smartEventWindow(selectedEvent.value))
+// 数据处置区间在曲线上画成阴影（剔除红 / 待补证橙）
+const timelineIntervals = computed(() => timelineNodes.value
+  .filter(node => node.kind === 'disposition')
+  .map(node => ({ id: node.id, start: node.start, end: node.end ?? node.start, title: node.title, tone: node.tone })))
+const selectedNode = computed(() => timelineNodes.value.find(node => node.id === selectedNodeId.value) || null)
+const hasQcNodes = computed(() => timelineNodes.value.some(node => node.kind === 'qc'))
+
+// 进入事件时默认选中事件原点（线索）；有需要人工解释的数据处置时优先它。证据重新取数后
+// 选中项不存在时重新挑。
+const pickSmartDefaultNode = nodes => nodes.find(node => node.kind === 'disposition' && ['exclude', 'uncertain'].includes(node.tone))
+  || nodes.find(node => node.kind === 'clue')
+  || nodes[0]
+  || null
+watch(timelineNodes, nodes => {
+  if (!nodes.some(node => node.id === selectedNodeId.value)) selectedNodeId.value = pickSmartDefaultNode(nodes)?.id ?? null
+}, { immediate: true })
+watch(selectedNodeId, () => { sliceTime.value = null })
+watch(() => selectedEvent.value?.event_id, () => {
+  hoverTime.value = null
+  sliceTime.value = null
+  chartPollutantKey.value = ''
+})
+
+function selectNode(id) {
+  selectedNodeId.value = id
+}
+
+// 小时曲线：目标污染物的本站曲线 + 同区周边均值对比曲线；目标污染物缺数时退到第一个有数的
+const siteCode = computed(() => String(selectedEvent.value?.site_id || ''))
+const eventTargetPollutant = computed(() => targetPollutant(selectedEvent.value, selectedEvent.value?.evidence_package))
+const chartPollutants = computed(() => POLLUTANT_KEYS.filter(item => hourlyRecords.value.some(row => recordPollutant(row, item.key) != null)))
+const activePollutantKey = computed(() => {
+  if (chartPollutants.value.some(item => item.key === chartPollutantKey.value)) return chartPollutantKey.value
+  if (eventTargetPollutant.value && chartPollutants.value.some(item => item.key === eventTargetPollutant.value.key)) return eventTargetPollutant.value.key
+  return chartPollutants.value[0]?.key || ''
+})
+const activePollutantMeta = computed(() => pollutantMeta(activePollutantKey.value))
+const chartTitle = computed(() => [selectedEvent.value?.site_name || selectedEvent.value?.site_id || '', activePollutantMeta.value?.code || '']
+  .filter(Boolean).join(' '))
+const timelineSeries = computed(() => {
+  const meta = activePollutantMeta.value
+  if (!meta) return []
+  const series = [{ name: '本站', color: '#1677ff', unit: meta.unit, points: chartPoints(stationHourly(hourlyRecords.value, meta.key)) }]
+  const near = nearbyHourly(comparisonRecords.value, meta.key, siteCode.value)
+  if (near.length) series.push({ name: '同区均值', color: '#d48806', unit: meta.unit, points: chartPoints(near) })
+  return series
+})
+// 右上角污染物切换占多宽，图例让开这段（与工单审核同算法）
+const pollutantSwitchWidth = computed(() => chartPollutants.value.reduce((sum, item) => sum + String(item.code).length * 7 + 30, 0))
+
+const floorHour = time => {
+  const date = new Date(time)
+  date.setMinutes(0, 0, 0)
+  return date.getTime()
+}
+const sliceHour = computed(() => sliceTime.value ?? selectedNode.value?.start ?? null)
+const sliceLabel = computed(() => (sliceHour.value === null ? '' : `${fmtDay(sliceHour.value)} ${fmtClock(floorHour(sliceHour.value))}`))
+const timeSlice = computed(() => (sliceHour.value === null ? [] : smartEventSlice(sliceHour.value, {
+  hourlyRecords: hourlyRecords.value,
+  comparisonRecords: comparisonRecords.value,
+  weatherRecords: weatherRecords.value,
+  pollutant: activePollutantKey.value,
+  targetCode: siteCode.value,
+})))
+
+const kindLabel = node => SMART_EVENT_KIND_LABELS[node.kind] || node.kind
+const originLabel = node => NODE_ORIGIN_LABELS[node.origin] || node.origin
+const nodeTimeText = computed(() => (selectedNode.value ? fmtSpanFull(selectedNode.value.start, selectedNode.value.end) : ''))
+const eventWindowText = computed(() => {
+  const window = eventWindow.value
+  return window ? fmtSpanFull(window.start, window.end) : '未记录'
+})
+
+// 数据处置节点区间内的小时值事实（按处置的污染物取数）
+const nodeImpactFacts = computed(() => {
+  const node = selectedNode.value
+  if (node?.kind !== 'disposition') return {}
+  const meta = pollutantByCode(node.pollutant)
+  if (!meta) return {}
+  return hourlyFacts(stationHourly(hourlyRecords.value, meta.key), node.start, node.end ?? node.start, meta.unit)
+})
+
+const factsText = facts => [
+  `${facts.count} 个小时值${facts.missing ? `，缺测 ${facts.missing}` : ''}`,
+  facts.peak
+    ? `峰值 ${facts.peak.value}（${fmtClock(facts.peak.time)}）、谷值 ${facts.low.value}（${fmtClock(facts.low.time)}）、均值 ${Math.round(facts.mean * 100) / 100}`
+    : '',
+].filter(Boolean).join('；') + (facts.unit ? ` ${facts.unit}` : '')
+
+// 处置操作节点里的平台工单号（派单回执与工单流转都带）
+const operationOrderCode = computed(() => {
+  const details = selectedNode.value?.kind === 'operation' ? selectedNode.value.details : null
+  return String(details?.work_order_code || details?.result?.work_order_code || details?.order_code || '') || ''
+})
+
+// 证据区较矮时，时刻切片只留主数据一行：城市气象这类背景数据收进"展开"，把高度让给
+// 时间线带与曲线。阈值含义与工单审核一致（带最矮 144px + 曲线 170px + 三行切片 62px）。
+const COMPACT_EVIDENCE_HEIGHT = 376
+const evidenceRef = ref(null)
+const compactEvidence = ref(false)
+const sliceExpanded = ref(false)
+const sliceCollapsed = computed(() => compactEvidence.value && !sliceExpanded.value)
+let evidenceObserver = null
+// 证据区随详情视图创建与销毁（v-show 不销毁，但列表态挂载时它还不存在）：等元素出现再挂观察器
+watch(evidenceRef, (element, previous) => {
+  if (!element) return
+  evidenceObserver ||= new ResizeObserver(([entry]) => {
+    // 页签切走时证据区不显示（高度为 0），这时不改判定
+    if (entry.contentRect.height > 0) compactEvidence.value = entry.contentRect.height < COMPACT_EVIDENCE_HEIGHT
+  })
+  if (previous) evidenceObserver.unobserve(previous)
+  evidenceObserver.observe(element)
+}, { immediate: true })
+onBeforeUnmount(() => evidenceObserver?.disconnect())
+
+// 核验项：来自审核结果（工作台把 review 传进 reviewContext）；不通过、待补证在前并展开
+const CHECK_GROUPS = [['fail', '不通过'], ['uncertain', '不确定 / 待补证'], ['pass', '通过'], ['not_applicable', '不适用']]
+const reviewChecks = computed(() => Array.isArray(props.reviewContext?.checks) ? props.reviewContext.checks : [])
+const checkGroups = computed(() => CHECK_GROUPS
+  .map(([key, label]) => ({ key, label, items: reviewChecks.value.filter(check => check.status === key) }))
+  .filter(group => group.items.length))
+const checkAlertCount = computed(() => reviewChecks.value
+  .filter(check => check.status === 'fail' || check.status === 'uncertain' || check.missing_evidence?.length).length)
+const checkChipClass = status => ({ pass: 'ok', fail: 'bad' }[status] || 'neutral')
+const checkStatusLabel = status => ({ pass: '通过', fail: '不通过', uncertain: '待补证', not_applicable: '不适用' }[status] || status || '—')
+const checkScopeLabel = scope => ({ core: '核心项' }[scope] || '')
+
+const detailTabs = computed(() => [
+  { key: 'timeline', label: '事件脉络' },
+  {
+    key: 'checks', label: '核验项',
+    badge: reviewChecks.value.length ? (checkAlertCount.value ? `${checkAlertCount.value} 项需关注` : `${reviewChecks.value.length} 项`) : '',
+    alert: checkAlertCount.value > 0,
+  },
+  { key: 'narrative', label: 'AI 梳理', badge: judgment.value?.final_response ? '' : '未研判', alert: false },
+  { key: 'disposal', label: '处置', badge: tasks.value.length ? String(tasks.value.length) : '', alert: false },
+  { key: 'sources', label: '其他证据' },
+])
 const renderCharts = () => {
   deltaChartInstance = ensureChart(deltaChartRef.value, deltaChartInstance, deltaChartOption.value)
   comparisonChartInstance = ensureChart(comparisonChartRef.value, comparisonChartInstance, comparisonChartOption.value)
@@ -1348,12 +1906,15 @@ const SHANGHAI_DATE_TIME_FORMATTER = new Intl.DateTimeFormat('en-CA', {
   hourCycle: 'h23',
 })
 const formatTime = value => {
-  if (!value) return '时间未知'
-  const text = String(value).trim()
+  if (value == null || value === '') return '时间未知'
+  // 时间线节点里的是毫秒时刻，其余是平台返回的时间串
+  const text = typeof value === 'number'
+    ? new Date(value).toISOString()
+    : String(value).trim()
   const naiveDateTime = text.match(/^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})(?::(\d{2}))?$/)
   if (naiveDateTime) return `${naiveDateTime[1]} ${naiveDateTime[2]}:${naiveDateTime[3] || '00'}`
   const date = value instanceof Date ? value : new Date(text)
-  if (Number.isNaN(date.getTime())) return text
+  if (Number.isNaN(date.getTime())) return typeof value === 'number' ? text : String(value)
   const parts = Object.fromEntries(SHANGHAI_DATE_TIME_FORMATTER.formatToParts(date).map(part => [part.type, part.value]))
   return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}:${parts.second}`
 }
@@ -1453,30 +2014,32 @@ const backToList = () => {
   error.value = ''
 }
 
-const scrollToEvidence = key => {
-  activeEvidenceKey.value = key
-  const container = evidenceContent.value
+// 「其他证据」页的来源导航：页签内滚动到对应来源；节点面板的"查看完整明细"也走这里（jumpSource）。
+const sourcesPageRef = ref(null)
+const anchorStateOf = value => ({ ok: 'ok', empty: 'empty', bad: 'warn' }[sourceStatusClass(value)] || 'empty')
+const sourceAnchors = computed(() => sourceSections.value.map(section => ({
+  key: section.key, label: section.label, state: anchorStateOf(section.value),
+})))
+
+function scrollToSource(key) {
+  const container = sourcesPageRef.value
   const target = document.getElementById(`smart-evidence-${key}`)
-  if (container && target) {
-    const containerTop = container.getBoundingClientRect().top
-    const targetTop = target.getBoundingClientRect().top
-    const nextTop = container.scrollTop + targetTop - containerTop
-    container.scrollTo({ top: Math.max(0, nextTop), behavior: 'smooth' })
-  }
+  if (!container || !target) return
+  const offset = target.getBoundingClientRect().top - container.getBoundingClientRect().top
+  container.scrollTo({ top: Math.max(0, container.scrollTop + offset - 44), behavior: 'smooth' })
 }
-const updateActiveEvidence = () => {
-  const container = evidenceContent.value
-  if (!container) return
-  const sections = [...container.querySelectorAll('.workbench-section')]
-  const containerTop = container.getBoundingClientRect().top
-  const current = sections.filter(section => section.getBoundingClientRect().top <= containerTop + 8).at(-1) || sections[0]
-  if (current?.id) activeEvidenceKey.value = current.id.replace('smart-evidence-', '')
+
+// 从节点面板跳到「其他证据」里的对应来源：先切页签，等页签挂载后再滚动
+const jumpSource = key => {
+  activeTab.value = 'sources'
+  nextTick(() => scrollToSource(key))
 }
 
 const collectEvidence = async () => {
   if (!selectedEvent.value || evidenceBusy.value) return
   evidenceBusy.value = true
   error.value = ''
+  actionMessage.value = ''
   try {
     const payload = await collectJiangsuSmartEventEvidence(selectedEvent.value.event_id)
     selectedEvent.value = payload.event || selectedEvent.value
@@ -1637,6 +2200,29 @@ const applySyncedEvents = payload => {
   applyListPage(payload)
 }
 
+const refreshCurrentDetail = async () => {
+  const eventId = String(selectedId.value || '')
+  if (!eventId || viewMode.value !== 'detail' || workspaceMode.value !== 'detail' || detailLoading.value) return
+  try {
+    const detail = await getJiangsuSmartEvent(eventId, { refresh: false })
+    if (eventId !== String(selectedId.value || '') || !detail.event) return
+    const current = selectedEvent.value || {}
+    const signature = event => JSON.stringify([
+      event.updated_at,
+      event.event_status,
+      event.ai_judgment?.final_response,
+      (event.operation_records || []).length,
+    ])
+    const responseChanged = Boolean(detail.event.ai_judgment?.final_response)
+      && current.ai_judgment?.final_response !== detail.event.ai_judgment?.final_response
+    if (signature(current) === signature(detail.event)) return
+    selectedEvent.value = detail.event
+    if (responseChanged) actionMessage.value = 'AI 研判结果已更新，当前详情已同步'
+  } catch {
+    // 后台刷新失败保留当前详情，下一轮继续；主动操作错误仍由操作入口显式反馈。
+  }
+}
+
 const pollSyncStatus = async (generation = syncGeneration) => {
   syncPollTimer = null
   try {
@@ -1644,6 +2230,7 @@ const pollSyncStatus = async (generation = syncGeneration) => {
     if (generation !== syncGeneration) return
     if (payload.source_metadata?.last_sync?.synced_at) lastSync.value = payload.source_metadata.last_sync.synced_at
     applySyncedEvents(payload)
+    await refreshCurrentDetail()
   } catch (err) {
     // 后台读取失败时保留列表，下次轮询重试。
   }
@@ -1677,31 +2264,36 @@ onUnmounted(() => {
 
 watch(() => props.initialEventId, value => { if (value && value !== selectedId.value) openDetail(value) })
 
-// Agent 焦点值到固定详情证据分区的映射；未命中时不强行滚动
+// Agent 焦点值到详情页签（与页内分区）的映射；未命中时不强行切换
 const EVIDENCE_FOCUS_TARGETS = {
-  alarm: 'event',
-  event: 'event',
-  base: 'event',
-  timeline: 'monitoring',
-  monitoring: 'monitoring',
-  data: 'monitoring',
-  weather: 'weather',
-  video: 'video',
-  judgment: 'judgment',
-  ai: 'judgment',
-  impact: 'judgment',
-  disposal: 'disposal',
-  operation: 'disposal',
-  task: 'tasks',
-  tasks: 'tasks',
+  alarm: { tab: 'timeline' },
+  event: { tab: 'timeline' },
+  base: { tab: 'timeline' },
+  timeline: { tab: 'timeline' },
+  monitoring: { tab: 'timeline' },
+  data: { tab: 'timeline' },
+  weather: { tab: 'sources', section: 'weather' },
+  video: { tab: 'sources', section: 'video' },
+  judgment: { tab: 'narrative' },
+  ai: { tab: 'narrative' },
+  impact: { tab: 'narrative' },
+  disposal: { tab: 'disposal' },
+  operation: { tab: 'disposal' },
+  task: { tab: 'disposal' },
+  tasks: { tab: 'disposal' },
 }
 const focusEvidenceSection = async () => {
   const focusKey = String(evidenceFocus.value || '').trim().toLowerCase()
   if (!focusKey) return
   const target = EVIDENCE_FOCUS_TARGETS[focusKey]
-  if (!target || !workbenchSections.value.some(section => section.key === target)) return
+  if (!target) return
   await nextTick()
-  scrollToEvidence(target)
+  activeTab.value = target.tab
+  if (target.section) {
+    // 页签用 v-if 挂载，切过去后等一拍再滚动
+    await nextTick()
+    scrollToSource(target.section)
+  }
 }
 
 // immediate：面板首次挂载（含右侧面板被 AI 命令打开）时也要消费当前命令
@@ -1987,6 +2579,17 @@ applyDemoFreezeWindow().then(() => loadEvents())
 }
 .type-menu-actions button:hover { border-color: var(--color-primary); color: var(--color-primary); }
 .action-message { color: var(--text-2); font-size: 12px; }
+.detail-action-message {
+  flex: none;
+  margin: 0 16px 10px;
+  padding: 8px 12px;
+  border: 1px solid #b7eb8f;
+  border-radius: 6px;
+  background: #f6ffed;
+  color: #237804;
+  font-size: 13px;
+}
+.detail-action-message.is-error { border-color: #ffccc7; background: #fff1f0; color: #cf1322; }
 .list-action-message { display: block; padding: 0 16px 8px; background: var(--bg-container); }
 
 /* ========== 5. 统计条 ========== */
@@ -2124,77 +2727,505 @@ applyDemoFreezeWindow().then(() => loadEvents())
 }
 .detail-header h3 { max-width: 600px; margin: 0; font-size: 16px; font-weight: 600; }
 .detail-header p { margin: 5px 0 0; color: var(--text-2); font-size: 12px; }
-.status-badge { flex: none; border: 1px solid #ffe58f; border-radius: 4px; padding: 3px 9px; color: var(--color-warning-text); background: var(--color-warning-bg); font-size: 12px; }
-.muted { color: var(--text-2); font-size: 12px; }
-
-/* ========== 9. 证据工作台 ========== */
-.evidence-detail-board { display: flex; flex-direction: column; flex: 1; min-height: 0; margin-top: 0; border: 0; border-radius: 0; background: transparent; }
-.workbench-layout { display: flex; flex: 1; min-height: 0; overflow: hidden; background: #f5f7fa; }
-.workbench-index {
-  flex: 0 0 196px;
-  height: 100%;
-  box-sizing: border-box;
-  overflow-y: auto;
-  margin: 0 12px;
-  border-radius: 0 0 8px 8px;
-  background: var(--bg-muted);
-  padding: 0 8px 12px;
-}
-.workbench-index-title { margin: 0 -8px 8px; padding: 12px 16px; color: var(--text-1); font-size: 14px; font-weight: 600; background: transparent; }
-.workbench-index-item {
+.source-rows-disclosure {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
-  width: 100%;
-  min-height: 40px;
+  gap: 12px;
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 5px;
+  background: #f8fafc;
+  color: #64748b;
+  font-size: 12px;
+}
+.source-rows-disclosure button { padding: 0; border: 0; background: transparent; color: #0958d9; font: inherit; cursor: pointer; }
+.source-rows-disclosure button:hover { text-decoration: underline; }
+.status-badge { flex: none; border: 1px solid #ffe58f; border-radius: 4px; padding: 3px 9px; color: var(--color-warning-text); background: var(--color-warning-bg); font-size: 12px; }
+.muted { color: var(--text-2); font-size: 12px; }
+
+/* ========== 9. 时间线视图（事件脉络）与页签 ========== */
+/* 详情页在 detail-mode 下已占满视口（根节点定高），内容区改成纵向 flex：
+   头部与页签行固定高度，「事件脉络」的证据区与「其他证据」等页签各自内部滚动 */
+.event-detail {
+  display: flex;
+  flex: 1 1 0%;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  padding: 0 16px 12px;
+}
+.event-detail .detail-header { flex: none; margin: 0 -16px; }
+.detail-mode .event-detail { flex: 1 1 0%; min-height: 0; }
+
+/* 结论条 */
+.tl-summary { flex: none; }
+.tl-summary :deep(.review-summary) { margin: 0; }
+
+/* 页签行：左边是页签，右边（仅"事件脉络"页）是图例、（"其他证据"页）是重新获取证据 */
+.tl-tabbar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  border-bottom: 1px solid var(--border-2);
+}
+
+.tl-tabs {
+  display: flex;
+  flex: none;
+  min-width: 0;
+  gap: 2px;
+}
+
+.tl-tab {
+  height: 30px;
+  padding: 0 12px;
   border: 0;
-  border-left: 3px solid transparent;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: var(--text-size-sm, 13px);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.tl-tab:hover { color: var(--color-primary); }
+
+.tl-tab.is-active {
+  color: var(--color-primary);
+  font-weight: var(--font-weight-semibold, 600);
+  box-shadow: inset 0 -2px 0 var(--color-primary);
+}
+
+.tl-tab em {
+  margin-left: 5px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--bg-muted);
+  color: var(--text-3);
+  font-size: 12px;
+  font-style: normal;
+  font-weight: 400;
+  white-space: nowrap;
+}
+
+.tl-tab em.is-alert {
+  background: var(--color-warning-bg, #fff7e6);
+  color: var(--color-warning-text, #ad6800);
+}
+
+.tl-source-refresh {
+  flex: none;
+  height: 26px;
+  margin-left: auto;
+  padding: 0 11px;
+  border: 1px solid #91caff;
+  border-radius: 5px;
+  background: #f0f7ff;
+  color: #0958d9;
+  font: 12px var(--font-family);
+  cursor: pointer;
+}
+.tl-source-refresh:hover:not(:disabled) { border-color: #1677ff; background: #e6f4ff; }
+.tl-source-refresh:disabled { opacity: 0.65; cursor: wait; }
+
+.tl-legend {
+  display: inline-flex;
+  flex: 1 1 0%;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  min-width: 0;
+  padding-right: 8px;
+  color: var(--text-3);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.tl-legend > i { margin-left: 10px; }
+.tl-legend > i:first-child { margin-left: 0; }
+.tl-legend-dot,
+.tl-legend-bar { flex: none; background: var(--tone, #94a3b8); }
+.tl-legend-dot { width: 8px; height: 8px; border-radius: 50%; }
+.tl-legend-bar { width: 14px; height: 5px; border-radius: 2px; }
+.tl-legend .tone-pass { --tone: var(--color-success, #1e7f46); }
+.tl-legend .tone-fail { --tone: var(--color-danger, #cf1322); }
+.tl-legend .tone-clue { --tone: var(--color-danger, #cf1322); }
+.tl-legend .tone-judge { --tone: #1677ff; }
+.tl-legend .tone-process { --tone: #2563c4; }
+.tl-legend .tone-exclude { --tone: #d4380d; }
+.tl-legend .tone-uncertain { --tone: #d48806; }
+.tl-legend .tone-keep { --tone: #389e0d; }
+
+/* 图例是锦上添花（节点面板的色条已标注类别）；视口不够宽时整段让位，页签行保持一行 */
+@media (max-width: 1599px) {
+  .tl-legend { display: none; }
+}
+
+.tl-evidence {
+  display: grid;
+  flex: 1 1 0%;
+  grid-template-columns: minmax(0, 1fr) minmax(280px, 34%);
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--border-2);
+  border-radius: var(--radius-md, 8px);
+  background: var(--bg-container);
+}
+
+/* 时间线带按"放得下所有行"向详情区要高度，空间不够时被压缩到每侧一行加折叠入口，余下都给曲线 */
+.tl-time {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  border-right: 1px solid var(--border-2);
+}
+
+.tl-slice {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
+  margin: 0;
+  padding: 4px 8px 5px 12px;
+  border-top: 1px solid var(--border-1);
+  background: var(--bg-muted);
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.tl-slice > div {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+}
+
+.tl-slice dt { color: var(--text-3); }
+.tl-slice dd { margin: 0; font-weight: 500; }
+.tl-slice-at dd {
+  color: var(--text-1);
+  font-family: var(--font-mono, Consolas, monospace);
+  font-weight: 600;
+}
+.tl-slice .is-missing dd { color: var(--color-danger); }
+.tl-slice.is-empty { color: var(--text-3); }
+/* 证据区较矮时收起气象这类背景数据，切片保持一行不换行：
+   各项不压缩，放不下时只让最长的"同区均值"省略，右侧的展开入口始终可见 */
+.tl-slice.is-collapsed { flex-wrap: nowrap; }
+.tl-slice.is-collapsed > .is-secondary { display: none; }
+.tl-slice.is-collapsed > div { flex: none; white-space: nowrap; }
+.tl-slice.is-collapsed > .is-nearby { flex: 0 1 auto; min-width: 0; }
+.tl-slice.is-collapsed > .is-nearby dd { overflow: hidden; text-overflow: ellipsis; }
+/* 矮屏下展开气象：展开后的两行盖在曲线底部的横轴上，不把证据区撑出滚动条 */
+.tl-slice.is-popover {
+  position: absolute;
+  z-index: 3;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  border-bottom: 0;
+  box-shadow: 0 -6px 14px rgba(31, 42, 68, .12);
+}
+.tl-slice-actions {
+  display: inline-flex;
+  flex: none;
+  align-items: baseline;
+  gap: 12px;
+  margin-left: auto;
+  white-space: nowrap;
+}
+/* 点过曲线后切片停在点选的小时：给出回到节点时刻的入口 */
+.tl-slice-reset {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-primary);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.tl-node {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+/* 节点面板的标题条：左侧色条取节点类别的颜色（与时间线上的标记同色） */
+.tl-node-head {
+  --tone: var(--color-primary);
+  display: grid;
+  flex: none;
+  gap: 3px;
+  padding: 9px 14px 8px;
+  border-bottom: 1px solid var(--border-1);
+  border-left: 3px solid var(--tone);
+}
+
+.tl-node-head.tone-process { --tone: #2563c4; }
+.tl-node-head.tone-pass { --tone: var(--color-success, #1e7f46); }
+.tl-node-head.tone-fail,
+.tl-node-head.tone-clue { --tone: var(--color-danger, #cf1322); }
+.tl-node-head.tone-unknown { --tone: #94a3b8; }
+.tl-node-head.tone-judge { --tone: #1677ff; }
+.tl-node-head.tone-exclude { --tone: #d4380d; }
+.tl-node-head.tone-uncertain { --tone: #d48806; }
+.tl-node-head.tone-keep { --tone: #389e0d; }
+.tl-node-head.tone-missing { --tone: #64748b; }
+
+/* 第一行：节点类别与来源在左、时间在右；第二行：节点名称 */
+.tl-node-meta {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 10px;
+}
+.tl-node-kind { color: var(--text-3); font-size: 12px; white-space: nowrap; }
+.tl-node-head strong { color: var(--text-1); font-size: 13px; font-weight: var(--font-weight-semibold, 600); }
+.tl-node-head time { color: var(--text-2); font-family: var(--font-mono, Consolas, monospace); font-size: 12px; text-align: right; }
+
+.tl-kv {
+  display: grid;
+  /* 标签列随最长的标签撑开（不少于 72px），不折成两行 */
+  grid-template-columns: minmax(72px, max-content) minmax(0, 1fr);
+  gap: 8px 10px;
+  margin: 0;
+  padding: 10px 14px;
+}
+
+.tl-kv dt { color: var(--text-3); font-size: 12px; }
+.tl-kv dd {
+  margin: 0;
+  color: var(--text-1);
+  font-size: 12px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.tl-pre { white-space: pre-wrap; }
+
+.tl-list { margin: 0; padding-left: 18px; }
+.tl-list li + li { margin-top: 3px; }
+
+.tl-node-block {
+  display: grid;
+  gap: 6px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--border-1);
+}
+.tl-node-block h5 { margin: 0; color: var(--text-2); font-size: 12px; font-weight: 600; }
+.tl-node-block p { margin: 0; color: var(--text-2); font-size: 12px; line-height: 1.6; }
+.tl-node-block .link-btn { justify-self: start; }
+
+.link-btn {
+  align-self: flex-start;
+  border: 0;
+  background: transparent;
+  color: var(--color-primary);
+  cursor: pointer;
+  padding: 0;
+  font-size: 12px;
+  font-family: inherit;
+}
+
+.link-btn:hover { text-decoration: underline; }
+
+.tl-source-list {
+  display: grid;
+  gap: 5px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.tl-source-list li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-1);
+  font-size: 12px;
+}
+.tl-source-list em { margin-left: auto; color: var(--text-3); font-size: 12px; font-style: normal; }
+.tl-source-dot,
+.tl-source-nav i {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text-disabled, #c0c8d4);
+}
+.tl-source-dot.st-ok,
+.tl-source-nav .st-ok i { background: var(--color-success); }
+.tl-source-dot.st-warn,
+.tl-source-nav .st-warn i { background: var(--color-warning, #d7a84e); }
+
+/* 时间线以外的页签（核验项 / AI 梳理 / 处置 / 其他证据）：占满剩余高度，各自滚动 */
+.tl-page {
+  display: flex;
+  flex: 1 1 0%;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  overflow: auto;
+  padding-right: 4px;
+}
+
+.tl-page-lead { flex: none; margin: 0; color: var(--text-3); font-size: 12px; }
+
+.tl-page-card {
+  flex: none;
+  border: 1px solid var(--border-2);
+  border-radius: var(--radius-md, 8px);
+  background: var(--bg-container);
+  padding: 12px 16px;
+}
+.tl-page-card .section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 0 0 8px;
+}
+.tl-page-card .section-head h4 { margin: 0; color: var(--text-1); font-size: 13px; font-weight: 600; }
+
+/* 核验项分组：左侧色条给出该组的结论色（不通过红、待补证橙、通过绿） */
+.tl-check-group {
+  flex: none;
+  border: 1px solid var(--border-2);
+  border-left: 3px solid var(--border-3, #d9d9d9);
+  border-radius: var(--radius-md, 8px);
+  background: var(--bg-container);
+}
+.tl-check-group.is-fail { border-left-color: var(--color-danger); }
+.tl-check-group.is-uncertain { border-left-color: #d48806; }
+.tl-check-group.is-pass { border-left-color: var(--color-success); }
+
+.tl-check-group > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px;
+  color: var(--text-1);
+  cursor: pointer;
+  list-style: none;
+}
+.tl-check-group > summary::-webkit-details-marker { display: none; }
+.tl-check-group > summary h4 { margin: 0; font-size: 13px; font-weight: var(--font-weight-semibold, 600); }
+.tl-check-group > summary span { color: var(--text-3); font-size: 12px; }
+
+.tl-check { padding: 8px 12px; border-top: 1px solid var(--border-1); }
+.tl-check header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.tl-check header strong { color: var(--text-1); font-size: 12px; }
+.tl-check-scope { margin-left: auto; color: var(--text-3); font-size: 12px; }
+.tl-check p {
+  margin: 5px 0 0;
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.tl-check-missing { padding: 5px 8px; border-radius: 4px; background: var(--color-warning-bg, #fffbe6); color: var(--color-warning-text, #ad6800) !important; }
+.tl-check-missing b { margin-right: 8px; font-weight: 600; }
+
+/* 事件脉络页小时曲线的污染物切换器（与气象图/对比图右上角切换同款），色标与曲线同色 */
+.pollutant-switch {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
   border-radius: 4px;
+  padding: 2px;
+  background: #f5f7fa;
+}
+
+.pollutant-switch button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 48px;
+  border: 0;
+  border-radius: 4px;
+  padding: 5px 8px;
   background: transparent;
   color: var(--text-2);
   cursor: pointer;
-  padding: 8px 10px;
-  text-align: left;
-  font-size: 13px;
+  font-size: 12px;
   font-family: inherit;
-  transition: background 0.15s ease, color 0.15s ease;
+  transition: all 0.15s ease;
 }
-.workbench-index-item:hover { background: var(--color-primary-bg); color: var(--color-primary); }
-.workbench-index-item.active { border-left-color: var(--color-primary); background: var(--color-primary-bg); color: var(--color-primary); font-weight: 500; }
-.workbench-index-item.active .index-state { border-color: var(--color-primary-bg); }
-.index-state { flex: 0 0 8px; width: 8px; height: 8px; box-sizing: border-box; border: 2px solid var(--bg-muted); border-radius: 50%; background: var(--text-disabled); }
-.index-state.ok { background: var(--color-success); }
-.index-state.empty { background: var(--color-warning); }
-.index-state.bad { background: var(--color-danger); }
-.workbench-content {
-  flex: 1;
-  min-width: 0;
-  height: 100%;
-  box-sizing: border-box;
-  overflow-y: auto;
-  padding: 0 0 24px;
-  background: #f5f7fa;
-  scroll-behavior: smooth;
-  scroll-padding-top: 0;
-}
-.workbench-section {
-  scroll-margin-top: 0;
-  margin: 0 0 12px;
-  border-radius: 8px;
+
+.pollutant-switch button.active {
   background: var(--bg-container);
-  box-shadow: 0 1px 2px rgba(31, 42, 68, 0.06);
-  padding: 0 16px 16px;
+  color: var(--color-primary);
+  box-shadow: 0 1px 3px rgba(31, 42, 68, 0.14);
+  font-weight: 600;
 }
-.workbench-section:first-child { padding-top: 0; }
-.workbench-section .special-panel { margin: 0; padding: 0; border: 0; background: transparent; }
+
+.pollutant-switch .switch-swatch {
+  width: 12px;
+  height: 3px;
+  border-radius: 2px;
+  flex: 0 0 auto;
+}
+
+/* 「其他证据」页：来源导航吸顶，点一下在页内滚到对应来源 */
+.tl-source-nav {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 6px 8px;
+  border: 1px solid var(--border-2);
+  border-radius: var(--radius-md, 8px);
+  background: var(--bg-container);
+}
+
+.tl-source-nav button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--border-3);
+  border-radius: 999px;
+  background: var(--bg-container);
+  color: var(--text-2);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.tl-source-nav button:hover {
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+}
+
+/* 来源卡片沿用原证据工作台的样式（workbench-section），只是放进 tl-sources 页内滚动 */
+.tl-sources .workbench-section { scroll-margin-top: 46px; }
+.workbench-section {
+  flex: none;
+  margin: 0;
+  border: 1px solid var(--border-2);
+  border-radius: var(--radius-md, 8px);
+  background: var(--bg-container);
+  padding: 12px 16px 16px;
+}
 .workbench-section-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  min-height: 44px;
-  margin: 0 -16px 12px;
-  padding: 0 16px;
+  min-height: 36px;
+  margin: 0 0 12px;
+  padding-bottom: 8px;
   border-bottom: 1px solid var(--border-1);
 }
 .workbench-section-header h3 { margin: 0; color: var(--text-1); font-size: 14px; font-weight: 600; }
@@ -2205,7 +3236,7 @@ applyDemoFreezeWindow().then(() => loadEvents())
 .source-summary { margin: 0 0 8px; color: var(--text-2); font-size: 12px; line-height: 1.6; }
 .source-meta { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding: 0 0 10px; color: var(--text-3); font-size: 12px; }
 
-/* ========== 10. 事件信息网格 / 告警内容 / 线索标签 ========== */
+/* ========== 9b. 事件信息网格 / 告警内容 / 线索标签 ========== */
 .event-grid { display: grid; grid-template-columns: repeat(2, minmax(240px, 1fr)); }
 .event-grid-item { display: grid; grid-template-columns: 90px minmax(0, 1fr); min-width: 0; border-bottom: 1px solid var(--border-1); }
 .event-grid-item span, .event-grid-item strong {
@@ -2291,6 +3322,9 @@ applyDemoFreezeWindow().then(() => loadEvents())
   transition: border-color 0.2s ease, box-shadow 0.2s ease;
 }
 .task-card:hover { border-color: var(--color-primary); box-shadow: 0 1px 2px rgba(31, 42, 68, 0.06); }
+/* 工作台内的只读卡片：不响应悬停，也不像可点击的样子 */
+.task-card.is-static { cursor: default; }
+.task-card.is-static:hover { border-color: var(--border-2); box-shadow: none; }
 .task-card span:first-child { display: grid; gap: 4px; }
 .task-card small { color: var(--text-3); font-size: 12px; }
 .task-arrow { white-space: nowrap; color: var(--color-primary); font-size: 12px; }
@@ -2298,9 +3332,9 @@ applyDemoFreezeWindow().then(() => loadEvents())
 /* ========== 13. 数据源表格 / 图表 / 对比 / 视频 ========== */
 .source-table-wrap { width: 100%; overflow: auto; border: 1px solid var(--table-row-line); border-radius: 4px; }
 .source-table { width: 100%; min-width: 720px; border-collapse: collapse; table-layout: auto; }
-.source-table th, .source-table td { border-right: 1px solid var(--table-row-line); border-bottom: 1px solid var(--table-row-line); padding: 8px 10px; text-align: left; white-space: nowrap; font-size: 12px; }
-.source-table th { position: sticky; top: 0; z-index: 1; color: var(--table-header-text); background: var(--table-header-bg); font-weight: var(--font-weight-semibold); }
-.source-table td { max-width: 360px; overflow: hidden; color: var(--text-1); text-overflow: ellipsis; }
+.source-table th, .source-table td { border-right: 1px solid var(--table-row-line); border-bottom: 1px solid var(--table-row-line); padding: 8px 10px; text-align: left; font-size: 12px; }
+.source-table th { position: sticky; top: 0; z-index: 1; color: var(--table-header-text); background: var(--table-header-bg); font-weight: var(--font-weight-semibold); white-space: nowrap; }
+.source-table td { max-width: 360px; color: var(--text-1); line-height: 1.55; white-space: normal; word-break: break-word; vertical-align: top; }
 .source-table tbody tr:nth-child(2n) { background: var(--table-zebra); }
 .source-table tbody tr:hover { background: var(--color-primary-bg); }
 .source-table tr:last-child td { border-bottom: 0; }
@@ -2464,31 +3498,40 @@ applyDemoFreezeWindow().then(() => loadEvents())
 .history-list li small { color: var(--text-3); font-size: 11px; }
 
 /* ========== 17. 工作台纵向撑满（workbench-fit） ========== */
-.smart-event-center.workbench-fit { display: flex; flex-direction: column; overflow: hidden; }
+/* 工作台主工作面（hosted）里根节点不再自己滚动，详情页纵向撑满：页签区固定，
+   事件脉络与其他页签各自内部滚动。骨架没有外层 16px 内边距可供 detail-mode 的
+   负 margin 抵消，先归零，否则标题会被顶出滚动区裁掉 */
+.smart-event-center.workbench-fit {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+}
 .workbench-fit .event-detail { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .workbench-fit .detail-header { flex: none; }
-.workbench-fit .evidence-detail-board { display: flex; flex-direction: column; flex: 1; min-height: 0; }
-.workbench-fit .workbench-layout { flex: 1; min-height: 0; }
-.workbench-fit .workbench-index { margin: 0 12px 12px; }
-.workbench-fit .workbench-section:last-child { margin-bottom: 0; }
 
 /* ========== 18. 滚动条（对齐参考产品） ========== */
 .smart-event-center::-webkit-scrollbar,
 .event-table-wrap::-webkit-scrollbar,
-.workbench-content::-webkit-scrollbar,
-.workbench-index::-webkit-scrollbar,
+.tl-time::-webkit-scrollbar,
+.tl-node::-webkit-scrollbar,
+.tl-page::-webkit-scrollbar,
 .source-table-wrap::-webkit-scrollbar,
 .type-menu::-webkit-scrollbar { width: 8px; height: 8px; }
 .smart-event-center::-webkit-scrollbar-thumb,
 .event-table-wrap::-webkit-scrollbar-thumb,
-.workbench-content::-webkit-scrollbar-thumb,
-.workbench-index::-webkit-scrollbar-thumb,
+.tl-time::-webkit-scrollbar-thumb,
+.tl-node::-webkit-scrollbar-thumb,
+.tl-page::-webkit-scrollbar-thumb,
 .source-table-wrap::-webkit-scrollbar-thumb,
 .type-menu::-webkit-scrollbar-thumb { background: var(--scrollbar-thumb); border: 1px solid var(--border-2); border-radius: 8px; }
 .smart-event-center::-webkit-scrollbar-thumb:hover,
 .event-table-wrap::-webkit-scrollbar-thumb:hover,
-.workbench-content::-webkit-scrollbar-thumb:hover,
-.workbench-index::-webkit-scrollbar-thumb:hover,
+.tl-time::-webkit-scrollbar-thumb:hover,
+.tl-node::-webkit-scrollbar-thumb:hover,
+.tl-page::-webkit-scrollbar-thumb:hover,
 .source-table-wrap::-webkit-scrollbar-thumb:hover { background: #a3b4cd; }
 
 /* ========== 19. 响应式 ========== */
@@ -2512,8 +3555,10 @@ applyDemoFreezeWindow().then(() => loadEvents())
   .workbench-section-header { margin-right: -10px; margin-left: -10px; padding-right: 10px; padding-left: 10px; }
   .event-grid { grid-template-columns: 1fr; }
   .comparison-analysis-grid { grid-template-columns: 1fr; }
+  .tl-evidence { display: block; overflow: visible; }
+  .tl-node { border-top: 1px solid var(--border-2); }
   .smart-event-center.workbench-fit { display: block; overflow: auto; }
-  .workbench-fit .event-detail, .workbench-fit .evidence-detail-board { display: block; flex: none; }
-  .workbench-fit .workbench-layout { display: block; flex: none; height: auto; min-height: 0; }
+  .workbench-fit .event-detail { display: block; flex: none; }
+  .tl-page { overflow: visible; }
 }
 </style>

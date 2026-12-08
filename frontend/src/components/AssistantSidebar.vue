@@ -30,6 +30,20 @@
     <!-- 核心工作入口固定在 header 下方 -->
     <div class="primary-navigation">
       <div class="new-session-section">
+        <!-- 新建任务：项目声明 assistant 快捷入口时展示，直达助手模式的新对话，固定排在平台入口之前 -->
+        <button
+          v-if="newTaskEntry"
+          class="module-card"
+          :class="{ active: isActive(newTaskEntry.action) }"
+          type="button"
+          @click="handleModuleSelect(newTaskEntry.action)"
+          :title="isCollapsed ? newTaskEntry.title : ''"
+        >
+          <span class="module-icon" v-html="getModuleIcon(newTaskEntry.icon)"></span>
+          <div v-if="!isCollapsed" class="module-info">
+            <p class="module-title">{{ newTaskEntry.title }}</p>
+          </div>
+        </button>
         <button
           class="module-card"
           :class="{ active: isActive('agent-platform') }"
@@ -40,32 +54,6 @@
           <span class="module-icon" v-html="getModuleIcon('agent-platform')"></span>
           <div v-if="!isCollapsed" class="module-info">
             <p class="module-title">{{ platformEntryLabel }}</p>
-          </div>
-        </button>
-        <button
-          v-if="projectConfig.project === 'jiangsu-ops'"
-          class="module-card"
-          :class="{ active: isActive('task-scheduler-center') }"
-          type="button"
-          @click="handleModuleSelect('task-scheduler-center')"
-          :title="isCollapsed ? '任务调度中心' : ''"
-        >
-          <span class="module-icon" v-html="getModuleIcon('task-scheduler-center')"></span>
-          <div v-if="!isCollapsed" class="module-info">
-            <p class="module-title">任务调度中心</p>
-          </div>
-        </button>
-        <button
-          v-if="projectConfig.project === 'jiangsu-ops'"
-          class="module-card"
-          :class="{ active: isActive('smart-events') }"
-          type="button"
-          @click="handleModuleSelect('smart-events')"
-          :title="isCollapsed ? '智能事件中心' : ''"
-        >
-          <span class="module-icon" v-html="getModuleIcon('scheduled-tasks')"></span>
-          <div v-if="!isCollapsed" class="module-info">
-            <p class="module-title">智能事件中心</p>
           </div>
         </button>
         <button
@@ -106,6 +94,21 @@
           <span class="module-icon" v-html="getModuleIcon('scheduled-tasks')"></span>
           <div v-if="!isCollapsed" class="module-info">
             <p class="module-title">{{ task.workspace_entry?.title || task.name }}</p>
+          </div>
+        </button>
+        <!-- 工作台：只列出启动时已注册的场景包；没有注册的项目不出现这一组，界面不变 -->
+        <button
+          v-for="workbench in workbenches"
+          :key="workbench.id"
+          class="module-card"
+          :class="{ active: isActive(`workbench:${workbench.id}`) }"
+          type="button"
+          @click="$emit('action', { type: 'workbench', workbenchId: workbench.id })"
+          :title="isCollapsed ? workbench.title : ''"
+        >
+          <span class="module-icon" v-html="getModuleIcon('workbench')"></span>
+          <div v-if="!isCollapsed" class="module-info">
+            <p class="module-title">{{ workbench.title }}</p>
           </div>
         </button>
         <button
@@ -407,6 +410,7 @@ import {
 } from './conversationListPolicy.js'
 import { AGENT_MODE_IDS, getAgentMode } from '@/config/agentModes.js'
 import { filterSidebarModules } from './sidebarProjectModules.js'
+import { listWorkbenches } from './workbench/workbenchRegistry.js'
 import { isAdminUser, sidebarOwnerBadge } from './management/sessionHistoryAccess.js'
 import AppDownloadQrcodeDialog from '@/components/AppDownloadQrcodeDialog.vue'
 
@@ -746,6 +750,15 @@ const allModules = [
     requiredModule: 'legacy'
   },
   {
+    id: 'plugin-management',
+    name: '插件',
+    abbr: '插件',
+    desc: '按需启用对话中的专业能力',
+    badge: '设置',
+    isAction: true,
+    requiredModule: 'legacy'
+  },
+  {
     id: 'quick-prompts-management',
     name: '常用问题',
     abbr: '常用',
@@ -807,19 +820,29 @@ const modules = filterSidebarModules(allModules, projectConfig.hasModule)
 // 共享对话按项目模块声明显隐：project.yaml modules 含 shared-conversations 才展示。
 const showSharedConversations = projectConfig.hasModule('shared-conversations')
 
+// 工作台入口只来自注册表（见 workbenchEntries.js）。注册在应用挂载前完成，这里读一次即可。
+const workbenches = listWorkbenches()
+
 const SIDEBAR_AGENT_MODE_ENTRIES = {
+  // 助手快捷入口即「新建任务」：点击直达助手模式的新对话。
+  assistant: { action: 'new-task', title: '新建任务', icon: 'new-task' },
   query: { action: 'query-dashboard', title: '智能问数', icon: 'query-dashboard' },
   knowledge: { action: 'knowledge-qa', title: '知识问答', icon: 'knowledge-qa' },
   expert: { action: 'expert-analysis', title: '专家分析', icon: 'expert-analysis' }
 }
 
-const sidebarAgentModeEntries = projectConfig.sidebarAgentModes
+const sidebarAgentEntries = projectConfig.sidebarAgentModes
   .map(modeId => ({ id: modeId, ...SIDEBAR_AGENT_MODE_ENTRIES[modeId] }))
   .filter(mode => mode.action)
+
+// 新建任务固定排在平台入口之前，其余模式快捷入口排在平台入口之后。
+const newTaskEntry = sidebarAgentEntries.find(mode => mode.id === 'assistant') || null
+const sidebarAgentModeEntries = sidebarAgentEntries.filter(mode => mode.id !== 'assistant')
 
 const SETTINGS_MODULE_IDS = Object.freeze([
   'session-history',
   'skills-management',
+  'plugin-management',
   'quick-prompts-management',
   'scheduled-tasks',
   'tools-management',
@@ -922,6 +945,16 @@ const moduleIcons = {
       <path d="M9 10h.01M12 10h.01M15 10h.01" />
     </svg>
   `,
+  'plugin-management': `
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M9.5 4v3M14.5 4v3" />
+      <rect x="7" y="7" width="10" height="6" rx="1.5" />
+      <path d="M10.5 13v2.5a1.5 1.5 0 0 1-3 0" />
+      <path d="M13.5 13v4.5a1.5 1.5 0 0 0 3 0" />
+      <rect x="3" y="8" width="3" height="5" rx="1.5" />
+      <rect x="18" y="8" width="3" height="5" rx="1.5" />
+    </svg>
+  `,
   fetchers: `
     <svg viewBox="0 0 24 24" aria-hidden="true">
       <path d="M4 7h16" />
@@ -937,14 +970,6 @@ const moduleIcons = {
       <path d="M12 8v4l3 2" />
       <path d="M5 4 3 6" />
       <path d="m19 4 2 2" />
-    </svg>
-  `,
-  'task-scheduler-center': `
-    <svg viewBox="0 0 24 24">
-      <path d="M4 6.5h7v7H4z" />
-      <path d="M13 6.5h7v7h-7z" />
-      <path d="M4 15h7v4H4z" />
-      <path d="M13 15h7v4h-7z" />
     </svg>
   `,
   'smart-inspection': `
@@ -1008,6 +1033,20 @@ const moduleIcons = {
       <path d="M7 9.5a4 4 0 1 1 8 0v3a4 4 0 0 1-8 0v-3Z" />
       <path d="M15 11h1.5a3.5 3.5 0 0 1 0 7H14" />
       <path d="M7 11H5.5a3.5 3.5 0 0 0 0 7H10" />
+    </svg>
+  `,
+  'new-task': `
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <rect x="3" y="3" width="18" height="18" rx="3.5" />
+      <path d="M12 8v8" />
+      <path d="M8 12h8" />
+    </svg>
+  `,
+  'workbench': `
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <rect x="3" y="4" width="7" height="16" rx="1.5" />
+      <path d="M14 6.5h7v5h-7z" />
+      <path d="M14 14.5h7v3h-7z" />
     </svg>
   `,
   'platform-guide': `

@@ -38,6 +38,13 @@ def scope_delegation_schema(schema, parent_mode):
     for mode in sorted(shared_children):
         if mode not in PRIMARY_ONLY_MODES and mode not in enabled_modes:
             enabled_modes.append(mode)
+    if schema["name"] == "call_sub_agent" and parent_mode == "assistant":
+        from app.agent.workflow.delegation import assistant_sub_agent_mode_list
+
+        declared = assistant_sub_agent_mode_list()
+        if declared is not None:
+            # 单次委派收敛到项目声明的重任务集合（可含项目主模式）；DAG 不受影响。
+            enabled_modes = list(declared)
     target["enum"] = enabled_modes
     from app.agent.workflow.target_mode_contract import TARGET_MODE_CONTRACTS
 
@@ -46,7 +53,14 @@ def scope_delegation_schema(schema, parent_mode):
     contracts = {**TARGET_MODE_CONTRACTS, **child_modes()}
 
     def _contract_field(mode: str, name: str) -> str:
-        spec = contracts[mode]
+        spec = contracts.get(mode)
+        if spec is None:
+            # 白名单可引入尚未写委派契约的项目主模式：不阻断助手 schema 装配，
+            # 但必须留痕，由项目补 target_mode_contracts。
+            import structlog
+
+            structlog.get_logger().warning("delegation_contract_missing", mode=mode)
+            return "项目声明的委派目标，职责与边界见该模式提示词"
         value = spec.get(name) if isinstance(spec, dict) else getattr(spec, name)
         return str(value).strip().rstrip("。")
 

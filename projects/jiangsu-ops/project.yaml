@@ -7,7 +7,8 @@ modules:
 frontend:
   theme: default
   brand_name: 苏环运智
-  # 助手浮窗人设名：浮球/面板标题/占位文案统一显示「苏小环」，不显示通用「助手」。
+  # 助手名称配置。2026-12-04 合并 main 后，浮球与浮窗标题改由共享层固定文案，不再读取
+  # 此项；配置暂保留，是否恢复项目化名称待定。
   assistant_name: 苏小环
   # 默认模型档位为自动档（7634ffa2 同批决策），配置化后共享层回落 flash。
   default_model_tier: auto
@@ -159,6 +160,10 @@ frontend:
     - smart_event_external
     - smart_event_instrument
   default_agent_mode: ops
+  # 2026-12-06 侧栏「新建任务」快捷入口：固定排在智能体平台之前，点击直达助手模式的新对话
+  # （回到综合入口）。江苏未开 assistant_landing，首页仍是「苏环智管」统筹页，由该入口进入助手。
+  sidebar_agent_modes:
+    - assistant
   # Web 首页由“苏环智管”统筹场景承载；专业智能体保留为按需进入的二级工作区。
   agent_platform_layout: coordinator
   coordinator:
@@ -291,7 +296,8 @@ frontend:
         - 运维报告
         - 监管分析
 backend:
-  # 江苏部署只从项目目录加载 Skill，不会泄露共享部署的技能。
+  # 江苏项目技能库：项目目录优先，再叠加共享 backend/docs/skills（共享层按此顺序合成技能
+  # 搜索路径，共享插件的方法技能位于共享目录）。
   skills_dir: projects/jiangsu-ops/skills
   # 江苏部署仅启动项目自有抓取器，不加载共享抓取脚本。
   fetchers:
@@ -311,6 +317,7 @@ backend:
     - jiangsu_resolve_geography
     - jiangsu_fetch_alarm_records
     - jiangsu_smart_event_workspace
+    - jiangsu_fetch_event_judgment
     - jiangsu_fetch_attendance_records
     - jiangsu_analyze_work_order_tracks
     - jiangsu_fetch_station_directory
@@ -459,11 +466,92 @@ backend:
       # 8-10 节点 × 并发 3 的整图合法用时上限接近 40 分钟，2400 会在深任务下重演
       # "总预算掐断"。放宽到系统默认 3600s；空转仍由节点级空转熔断与收尾窗口兜底。
       timeout_seconds: 3600
+    # 2026-12-04 Web 助手直接编排运维 DAG（对齐广东）：operations_analysis 是纯编排
+    # 父模式（不取数，职责即拆任务、跑子模式、整合），助手拥有同一套项目子模式权限；
+    # 整体委派等于两层编排、两次整合，追问还要靠子会话续聊。风险核验类问题由助手
+    # 直接组织 jiangsu_ops 子模式，本助手整合结论；正式报告仍交回平台「运维分析报告」
+    # 模式及其复核入口。预算与 operations_analysis 一致（江苏数据域节点实测偏慢）。
+    assistant:
+      child_modes:
+        - jiangsu_ops_data_workorder
+        - jiangsu_ops_data_alarm
+        - jiangsu_ops_data_inspection
+        - jiangsu_ops_data_qc
+        - jiangsu_ops_data_device
+        - jiangsu_ops_data_station
+        - jiangsu_ops_data_rates
+        - jiangsu_ops_regular_analysis
+        - jiangsu_ops_risk_analysis
+        - jiangsu_ops_evidence
+      max_concurrency: 3
+      max_nodes: 16
+      max_retries: 3
+      max_extensions: 2
+      timeout_seconds: 3600
+  # Web 助手能力插件（2026-12-04 对齐广东；机制与归属见 backend/docs/plugin-capability-design.md）。
+  # enabled = 本项目开放的候选集；default_enabled = 普通用户缺省装载的能力，用户仍可在
+  # 插件设置里关闭，下一轮对话生效。requires 不自动启用依赖，启用时需分别打开。
+  # 默认九包：江苏运维指标、江苏站点监测数据、知识库、业务图表、Word 文档、电子表格、
+  # 演示文档、计算、报告包。
+  # - 办公阅读拆为共享层三插件（word_document / spreadsheet / presentation，main 9322660f）：
+  #   每个插件 = 阅读工具（常驻）+ 创作技能 + 验收工具（按需）；read_xlsx 已上收共享层。
+  # - 2026-12-04 对齐广东放开 compute 与 report_package 进默认集合：deferred 默认档后预算
+  #   充裕；办公三插件的创作技能依赖 execute_python 与验收工具，不放开则默认面只能读不能写。
+  #   execute_python 在 Linux 部署为 Bubblewrap 沙箱；报告包只写会话沙箱。
+  # 受控选项（默认不装载，用户显式开启后生效）：
+  # - report_publish：对外发布到智能报告中心，每次发布仍需用户确认；正式报告默认交回
+  #   平台「运维分析报告」模式及复核入口。
+  # - meteorology：气象实况与预报，依赖外部天气服务，条件可用。
+  # 不开放：air_monitoring（江苏监测取数走 jiangsu_monitoring_data）、gis_spatial
+  # （地图交互依赖问数工作区的渲染与回执链）。
+  # 默认面不含：全量 jiangsu_query_metrics / execute_jiangsu_mart_sql / execute_ops_sql_query
+  # （成员与明细不受限）；站点台账 jiangsu_fetch_station_directory（返回平台原始全字段，
+  # 是否含人员信息尚未核实）；设备反控、工单草稿等写操作。需要时委派专业智能体。
+  # 助手单次委派白名单：轻任务不再委派——监测取数、运维指标、知识问答、办公阅读与创作、
+  # 图表交付由助手直做，存在独立证据分支或依赖时组织 DAG；只有工单审核、站点故障诊断这类
+  # 重任务才 call_sub_agent。DAG 叶节点集合不受本字段影响；未声明的项目保持共享默认。
+  assistant_sub_agent_modes: [ops, station_fault_diagnosis]
+  plugins:
+    host_modes: [assistant]
+    enabled: [jiangsu_ops_metrics, jiangsu_monitoring_data, word_document, spreadsheet, presentation, knowledge_base, charts, compute, report_package, report_publish, meteorology]
+    default_enabled: [jiangsu_ops_metrics, jiangsu_monitoring_data, word_document, spreadsheet, presentation, knowledge_base, charts, compute, report_package]
+    # 入口预设（2026-12-04 对齐广东）：同一助手运行时，只换默认能力集合与一小段场景说明；
+    # 缺省/未带 entry_id = 综合入口（上面的 enabled/default_enabled）。入口不是新 Agent 模式，
+    # 也不是权限边界；各入口全开均远低于 65K 预算，入口只承担场景收敛语义。
+    # 知识问答入口声明 first_turn_evidence：复用知识问答模式的首轮固定预取（知识库召回 +
+    # 网页检索证据包注入系统上下文），该机制插件无法替代；仅首轮（会话无历史）预取。
+    # 2026-12-06 收敛：江苏平台是单一运维域（场景清单无「监测分析」），监测取数与工单告警常出现在
+    # 同一个值班问题里，不再拆分「监测分析 / 运维管理」两个聚焦入口——两者的能力面与默认集都是综合
+    # 入口的子集，场景说明的主要作用是互相引导切换。只保留知识问答入口（首轮预取只有入口能开）；
+    # 编排与交付约束由 prompts/assistant.md 与 assistant_sub_agent_modes 承担。
+    entries:
+      - id: knowledge
+        name: 知识问答
+        description: 江苏运维规程与业务知识问答，首轮自动检索证据包
+        first_turn_evidence: true
+        plugins: [knowledge_base, charts]
+        default_enabled: [knowledge_base, charts]
+        prompt: >-
+          本入口面向知识问答：江苏运维规程、标准制度、设备资料与业务文档的答疑与解读。首轮问题已自动
+          检索授权知识库与公开网页，证据包在系统上下文 knowledge_evidence 层；回答必须基于证据并标注
+          来源出处，证据不足或用户追问时继续补检索并更新出处，不得编造数据或结论。
+          成稿风格参考技能 knowledge-evidence-answering。监测取数、工单运维等数据类需求不属于本入口，
+          请提示切换到「综合」入口。
+  # 单次委派目标的子代理契约：一行制定位与边界，完整职责由各模式提示词承载。
+  # operations_analysis 不在此声明：它既不单次委派，也不能当 DAG 节点（纯编排父模式）。
+  target_mode_contracts:
+    ops:
+      positioning: 智能工单审核：面向江苏省控站点的故障工单审核（省中心节点复核、数据是否剔除）与例行工单审核（巡检、现场检查、校准、质控、质量保证、数据录入），完成规则筛查与人工复核辅助并出具审核报告，也承接工单清单与详单查询。
+      boundary: 只做审核与取证并输出可人工确认的结论，不执行设备反控、不派发工单；仅查询工单清单或详单、不做审核时按工单查询处理。
+    station_fault_diagnosis:
+      positioning: 站点故障诊断：面向单站设备故障、断数、异常值、站房告警和质控异常，汇集可追溯证据，提出处置方案并生成待人工确认的工单草案。
+      boundary: 只诊断与取证，不关闭告警、不执行设备反控、不接入运维到站与考勤数据；工单草案须人工确认后才推送，不得声称已创建或已派单。
   agent_mode_tools:
-    # 2026-10-21 随 main 合入 assistant/office 角色契约：assistant 只承担协调、
-    # 材料阅读与任务委托，专业执行（写文件/图表/报告包/PPT/知识库问答）由角色
-    # 白名单强制收敛，项目配置无法越界（越界项会被运行时静默过滤）。
-    # 交互提问 ask_user_question 与任务/教练管理由共享层自动追加，无需在此声明。
+    # 助手基础工具面由共享 ASSISTANT_TOOL_NAMES 角色白名单收敛，项目声明不扩权
+    # （越界项运行时静默过滤）。监测取数、运维指标、图表、知识问答等专业能力经
+    # 「能力插件」进入：一轮工具集 = 基础集 ∪ 当前用户已启用插件的工具。
+    # 此处声明 run_agent_workflow 是 agent_workflow_parents.assistant 的校验要求
+    # （工作流父模式必须声明该工具）。交互提问与平台定时任务管理由共享层自动追加。
     assistant:
       - list_session_resources
       - read_session_resource
@@ -472,6 +560,7 @@ backend:
       - edit_file
       - web_search
       - web_fetch
+      - run_agent_workflow
     smart_event_external:
       - read_file
       - jiangsu_smart_event_workspace
@@ -735,6 +824,7 @@ backend:
       - jiangsu_fetch_station_directory
       - jiangsu_fetch_alarm_records
       - jiangsu_smart_event_workspace
+      - jiangsu_fetch_event_judgment
       - jiangsu_fetch_station_alarm_logs
       - jiangsu_fetch_fault_work_orders
       - jiangsu_fetch_fault_work_order_detail

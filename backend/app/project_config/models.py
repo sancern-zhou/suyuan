@@ -1,4 +1,5 @@
 import re
+from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -29,6 +30,12 @@ def unique_string_lists(value: dict[str, list[str]]) -> dict[str, list[str]]:
         validate_identifier(key)
         unique(values)
     return value
+
+
+def unique_identifiers(values: list[str]) -> list[str]:
+    for value in values:
+        validate_identifier(value)
+    return unique(values)
 
 
 class StrictModel(BaseModel):
@@ -103,6 +110,9 @@ class FrontendManifest(StrictModel):
     assistant_name: str | None = None
     # 默认模型档位（如 auto/flash），仅供前端发送兜底消费，后端透传不解释。
     default_model_tier: str | None = None
+    # 登录后默认直接进入助手模式聊天页（跳过智能体平台门户）。仅供前端消费，
+    # 后端透传不解释；未声明的项目保持原门户落地行为。
+    assistant_landing: bool = False
     features: dict[str, bool] = Field(default_factory=dict)
     agent_modes: list[str] = Field(default_factory=list)
     default_agent_mode: str | None = None
@@ -210,6 +220,152 @@ class FixedQueryWorkflowToolsDeclaration(StrictModel):
     contract_tables: list[str] = Field(default_factory=list)
 
 
+class MapBoundaryAsset(StrictModel):
+    """项目级下级行政区（区县）边界资产。
+
+    共享交互地图按 key/aliases（以及资产内要素名）解析区域名；项目分支只声明
+    资产路径与别名，共享层不写死任何项目地名。路径为仓库相对路径。
+    """
+
+    key: str
+    aliases: list[str] = Field(default_factory=list)
+    path: str
+    # 无行政边界的功能区点位：名称 -> [[lon, lat], ...]（如许昌东城区/开发区/示范区）。
+    # 前端在这些坐标上叠加按值着色的散点，不伪造边界。
+    points: dict[str, list[list[float]]] = Field(default_factory=dict)
+
+    @field_validator("key")
+    @classmethod
+    def validate_key(cls, value: str) -> str:
+        return validate_identifier(value)
+
+    @field_validator("aliases")
+    @classmethod
+    def validate_aliases(cls, value: list[str]) -> list[str]:
+        return unique([str(alias).strip() for alias in value if str(alias).strip()])
+
+    @field_validator("points")
+    @classmethod
+    def validate_points(cls, value: dict[str, list[list[float]]]) -> dict[str, list[list[float]]]:
+        normalized: dict[str, list[list[float]]] = {}
+        for raw_name, raw_points in value.items():
+            name = str(raw_name).strip()
+            if not name:
+                raise ValueError("point region name must not be empty")
+            if not isinstance(raw_points, list) or not raw_points:
+                raise ValueError(f"point region {name!r} requires at least one coordinate")
+            points: list[list[float]] = []
+            for raw_point in raw_points:
+                if not isinstance(raw_point, (list, tuple)) or len(raw_point) != 2:
+                    raise ValueError(f"point region {name!r} coordinates must be [lon, lat]")
+                lon, lat = float(raw_point[0]), float(raw_point[1])
+                if not (-180 <= lon <= 180 and -90 <= lat <= 90):
+                    raise ValueError(f"point region {name!r} coordinate out of range: {raw_point}")
+                points.append([lon, lat])
+            normalized[name] = points
+        return normalized
+
+    @field_validator("path")
+    @classmethod
+    def validate_path(cls, value: str) -> str:
+        text = str(value).strip()
+        if not text or Path(text).is_absolute() or ".." in Path(text).parts:
+            raise ValueError("map boundary asset path must be repository-relative")
+        return text
+
+
+class PluginExtensionDeclaration(StrictModel):
+    """项目对共享插件的工具扩展（backend.plugins.extensions）。
+
+    resident/deferred 并集合并进同名共享插件，仍受插件划分（任一工具最多
+    属于一个插件）与预算约束。项目专属工具元组只允许出现在
+    projects/<id>/project.yaml，共享清单不写死任何项目的工具路由。
+    """
+
+    resident: list[str] = Field(default_factory=list)
+    deferred: list[str] = Field(default_factory=list)
+
+    _unique_resident = field_validator("resident")(unique)
+    _unique_deferred = field_validator("deferred")(unique)
+
+    @model_validator(mode="after")
+    def validate_disjoint_tools(self):
+        if set(self.resident) & set(self.deferred):
+            raise ValueError("extension resident and deferred tools must be disjoint")
+        return self
+
+
+class PluginEntryDeclaration(StrictModel):
+    """助手入口预设（backend.plugins.entries）：同一助手运行时的一组能力默认集合。
+
+    入口不是新的 Agent 模式，不改提示词主体与权限模型，只回答两件事：
+    这个入口能用哪些插件（``plugins``，项目 enabled 的子集），以及默认装哪些
+    （``default_enabled``，入口 plugins 的子集）。``prompt`` 是可选的一小段场景
+    说明，附加在助手契约之后，不承载工具用法。
+    """
+
+    id: str
+    name: str = Field(min_length=1, max_length=20)
+    description: str = Field(default="", max_length=160)
+    plugins: list[str] = Field(min_length=1)
+    default_enabled: list[str] = Field(default_factory=list)
+    prompt: str = Field(default="", max_length=1000)
+    # 为 true 时该入口的首轮对话自动预取知识证据包（RAG 召回 + 网页检索注入系统
+    # 上下文），复用知识问答模式的固定预取机制；仅 assistant 宿主消费。
+    first_turn_evidence: bool = False
+
+    _valid_id = field_validator("id")(validate_identifier)
+    _valid_plugins = field_validator("plugins")(unique_identifiers)
+    _valid_default = field_validator("default_enabled")(unique_identifiers)
+
+    @model_validator(mode="after")
+    def validate_subset(self):
+        if set(self.default_enabled) - set(self.plugins):
+            raise ValueError("entry default_enabled must be a subset of entry plugins")
+        return self
+
+
+class PluginsManifest(StrictModel):
+    """插件机制的宿主项目声明（backend.plugins）。
+
+    整节缺省（None）= 本项目未开放插件机制，运行时零行为变化。声明后
+    ``enabled`` 是本项目的插件候选集（共享清单与项目清单都在内，未列入即
+    not_enabled）；``disabled`` 为项目硬禁用，优先于用户开关。
+    """
+
+    host_modes: list[str] = Field(default_factory=lambda: ["assistant"])
+    enabled: list[str] = Field(default_factory=list)
+    disabled: list[str] = Field(default_factory=list)
+    # None = 回退到各插件清单的 default_enabled；显式给出时必须是 enabled 的子集。
+    default_enabled: list[str] | None = None
+    extensions: dict[str, PluginExtensionDeclaration] = Field(default_factory=dict)
+    # 入口预设；空列表 = 只有默认的综合入口，行为与未声明一致。
+    entries: list[PluginEntryDeclaration] = Field(default_factory=list)
+
+    _valid_host_modes = field_validator("host_modes")(unique_identifiers)
+    _valid_enabled = field_validator("enabled")(unique_identifiers)
+    _valid_disabled = field_validator("disabled")(unique_identifiers)
+    _valid_default_enabled = field_validator("default_enabled")(unique_identifiers)
+    _valid_extensions = field_validator("extensions")(valid_identifier_map)
+
+    @model_validator(mode="after")
+    def validate_enablement(self):
+        if set(self.enabled) & set(self.disabled):
+            raise ValueError("plugins cannot be both enabled and disabled")
+        if self.default_enabled is not None and set(self.default_enabled) - set(self.enabled):
+            raise ValueError("plugins.default_enabled must be declared in plugins.enabled")
+        entry_ids = [entry.id for entry in self.entries]
+        if len(set(entry_ids)) != len(entry_ids):
+            raise ValueError("duplicate plugin entry id")
+        if "general" in entry_ids and len(self.entries) > 1:
+            raise ValueError("entry id 'general' is reserved for the built-in default entry")
+        for entry in self.entries:
+            unknown = set(entry.plugins) - set(self.enabled)
+            if unknown:
+                raise ValueError(f"entry {entry.id!r} references plugins outside plugins.enabled: {sorted(unknown)}")
+        return self
+
+
 class BackendManifest(StrictModel):
     tools: list[str] = Field(default_factory=list)
     disabled_tools: list[str] = Field(default_factory=list)
@@ -244,6 +400,14 @@ class BackendManifest(StrictModel):
     # full schemas stay resident ("always_on").  Project declarations take
     # precedence over the shared DEFERRED_TOOL_MODES table.
     agent_mode_deferred_tools: dict[str, list[str]] = Field(default_factory=dict)
+    # 插件机制的项目声明（backend.plugins）。None = 未开放：助手工具集与现状
+    # 逐字节一致；声明后插件才成为助手工具集的组成部分。
+    plugins: PluginsManifest | None = None
+    # 助手「单次委派」白名单（call_sub_agent）。声明后 assistant 主循环只能把列出的
+    # 重任务委派给子 Agent（如工单审核/故障诊断/运维风险分析），轻任务直做或 DAG；
+    # DAG（run_agent_workflow）的叶节点集合不受本字段影响。缺省 None = 不裁剪，
+    # 沿用共享 PARENT_CHILD_MODES，其它项目与其它父模式零行为变化。
+    assistant_sub_agent_modes: list[str] | None = None
     # 共享"数据源地图"提示词段落开关：地图本质是"域 → 工具/表"的路由知识，
     # 会写入工具名。项目把路由契约完整放进工具 schema（如声环境 SQL 工具描述）
     # 时可关闭，避免系统提示词出现工具选型。
@@ -264,6 +428,9 @@ class BackendManifest(StrictModel):
     fixed_query_workflow_tools: dict[str, FixedQueryWorkflowToolsDeclaration] = Field(
         default_factory=dict
     )
+    # 项目级下级行政区（区县）边界资产：共享交互地图按 key/aliases 解析并注册，
+    # 共享层不写死项目地名。
+    map_boundary_assets: list[MapBoundaryAsset] = Field(default_factory=list)
     # target_mode 子代理契约的项目声明：已有契约按字段覆盖，新 mode id 直接
     # 注册（如广东组分问数/组分专家）。共享契约不写死任何项目子模式。
     target_mode_contracts: dict[str, dict[str, str]] = Field(default_factory=dict)
@@ -295,6 +462,13 @@ class BackendManifest(StrictModel):
     _unique_agent_mode_tools = field_validator("agent_mode_tools")(unique_string_lists)
     _unique_agent_mode_extra_tools = field_validator("agent_mode_extra_tools")(unique_string_lists)
     _unique_agent_mode_deferred_tools = field_validator("agent_mode_deferred_tools")(unique_string_lists)
+
+    @model_validator(mode="after")
+    def validate_map_boundary_assets(self):
+        keys = [asset.key for asset in self.map_boundary_assets]
+        if len(keys) != len(set(keys)):
+            raise ValueError("duplicate map_boundary_assets keys are not allowed")
+        return self
 
     @model_validator(mode="after")
     def validate_weather_history_worker(self):

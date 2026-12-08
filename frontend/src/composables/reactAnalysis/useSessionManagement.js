@@ -11,6 +11,7 @@ import { compareConversationRecency, filterConversationHistory, localConversatio
 import { AGENT_MODE_IDS } from '@/config/agentModes.js'
 import { projectConfig, resolveProjectDefaultAgentMode } from '@/config/projectConfig.js'
 import { useSessionResourceStore } from '@/stores/sessionResourceStore.js'
+import { resetAssistantEntryToGeneral } from '@/stores/assistantEntryStore.js'
 import { confirmResourcePreviewLeave } from '@/services/resourcePreviewLeaveGuard.js'
 import {
   listSessions,
@@ -33,7 +34,7 @@ export function useSessionManagement(store) {
   let autoRefreshTimer = null
   let refreshInFlight = null
   let restoreRequestToken = 0
-  const { handleSend, restore, doRestoreSession, currentConversationPolicy } = useConversationActions(store, {
+  const { handleSend, restore, doRestoreSession, currentConversationPolicy, cancelPendingRestore } = useConversationActions(store, {
     onSettled: () => refreshSessionHistory({ silent: true })
   })
 
@@ -183,6 +184,8 @@ export function useSessionManagement(store) {
       store.switchMode(defaultAgentMode)
     }
     store.reset()
+    // 新对话回到综合入口（与登录落地同规则），入口选择只到下一次新建为止。
+    resetAssistantEntryToGeneral()
     resourceStore.activateSession(null)
     store.currentState.conversationAccess = {
       source: 'web',
@@ -357,6 +360,7 @@ export function useSessionManagement(store) {
     handleSessionRestore,
     handleLoadSession,
     doRestoreSession,
+    cancelPendingRestore,
     startNewWebConversation,
 
     // 会话历史

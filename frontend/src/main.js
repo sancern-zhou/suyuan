@@ -15,6 +15,7 @@ import { registerVitePreloadRecovery } from './services/vitePreloadRecovery.js'
 import './styles/tokens.css'
 import './styles/main.scss'
 import './styles/components.scss'
+import './workbenchEntries.js'
 
 registerVitePreloadRecovery()
 

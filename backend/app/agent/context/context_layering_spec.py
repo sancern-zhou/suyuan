@@ -48,9 +48,10 @@ def test_system_context_uses_one_explicit_precedence_order():
 
     kwargs = build_mode_prompt.call_args.kwargs
     assert kwargs["memory_context"] is None
-    assert kwargs["user_context"] is None
-    assert kwargs["heartbeat_context"] is None
     assert kwargs["board_context"] is None
+    # 助手不保留人格与个人档案：不向提示词构建器传用户偏好，也不传档案上下文
+    assert kwargs["user_preferences"] is None
+    assert "user_context" not in kwargs
     assert [item["name"] for item in builder.last_context_layers] == list(
         SYSTEM_CONTEXT_LAYER_ORDER
     )
@@ -137,7 +138,8 @@ def test_board_state_is_only_in_the_session_resources_layer():
     assert build_mode_prompt.call_args.kwargs["board_context"] is None
 
 
-def test_social_profile_and_memory_are_not_hidden_in_mode_prompt():
+def test_assistant_never_injects_a_user_profile_layer():
+    """助手是环境监测分析与运维管理智能体：上游即使误设档案，也不进上下文。"""
     builder = SimplifiedContextBuilder(Mock(), Mock(), {})
     builder.current_mode = "assistant"
     builder.user_context = "user-profile-marker"
@@ -149,11 +151,25 @@ def test_social_profile_and_memory_are_not_hidden_in_mode_prompt():
     ) as build_mode_prompt:
         prompt = builder._build_system_prompt()
 
-    assert prompt.count("user-profile-marker") == 1
+    assert "user-profile-marker" not in prompt
     assert prompt.count("memory-marker") == 1
     assert _layer_position(prompt, "mode_policy") < _layer_position(prompt, "long_term_memory")
-    assert build_mode_prompt.call_args.kwargs["user_context"] is None
     assert build_mode_prompt.call_args.kwargs["memory_context"] is None
+    assert "user_context" not in build_mode_prompt.call_args.kwargs
+
+
+def test_exam_mode_keeps_its_profile_layer():
+    builder = SimplifiedContextBuilder(Mock(), Mock(), {})
+    builder.current_mode = "enforcement_exam"
+    builder.user_context = "user-profile-marker"
+
+    with patch(
+        "app.agent.prompts.prompt_builder.build_react_system_prompt",
+        return_value="mode-marker",
+    ):
+        prompt = builder._build_system_prompt()
+
+    assert prompt.count("user-profile-marker") == 1
 
 
 @pytest.mark.parametrize("mode", [
@@ -192,7 +208,7 @@ def test_compacted_history_places_summary_before_anchor_and_recent_messages():
     llm_client.anthropic_client = None
 
     async def _chat(**_kwargs):
-        return "summary-marker"
+        return "<memory>summary-marker</memory>"
 
     llm_client.chat = _chat
     compressor = ContextCompressor(llm_client)
@@ -329,3 +345,30 @@ def test_later_planner_iterations_do_not_repeat_current_turn_attachment_facts():
 
     assert "本轮用户附件" not in result["user_conversation"]
     assert "index (1).html" not in result["user_conversation"]
+
+
+def test_compact_floor_keeps_summary_and_anchor_pinned():
+    builder = SimplifiedContextBuilder(Mock(), Mock(), {})
+    builder.max_context_tokens = 10
+    builder.compression_threshold = 0.5
+    builder._estimate_messages_tokens = lambda messages: len(messages)
+
+    compact = {
+        "type": "compact_memory",
+        "role": "user",
+        "content": ContextCompressor.COMPACT_MEMORY_PREFIX + "summary-marker",
+    }
+    anchor = {
+        "role": "user",
+        "content": ContextCompressor.ANCHOR_PREFIX + "original-task",
+    }
+    recent = [
+        {"role": "user", "content": f"user-{index}"}
+        for index in range(8)
+    ]
+
+    trimmed = builder._enforce_compact_floor([compact, anchor] + recent)
+
+    assert compact in trimmed
+    assert anchor in trimmed
+    assert len(trimmed) < 10

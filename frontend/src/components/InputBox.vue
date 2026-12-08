@@ -1,6 +1,23 @@
 <template>
   <div class="input-area">
+    <!-- 入口切换只保留在新建对话页的居中胶囊（ReActMessageList 欢迎区），输入框顶部不再展示 -->
     <div class="input-container" :class="{ 'has-quick-prompts': quickPrompts.length }">
+      <!-- 待发送队列（ZCode 式面板）：拖拽排序 / 编辑 / 删除 / 立发 / 暂停继续 -->
+      <PendingQueuePanel
+        :items="pendingQueue"
+        :paused="queuePaused"
+        :pause-reason="queuePauseReason"
+        :can-steer-now="isAnalyzing && canSteerWhileRunning"
+        @move="(id, beforeId) => emit('queue-move', { clientMessageId: id, beforeClientMessageId: beforeId })"
+        @remove="id => emit('queue-remove', id)"
+        @send-now="id => emit('queue-send-now', id)"
+        @edit="id => beginQueueEdit(id)"
+        @resume="emit('queue-resume')"
+      />
+      <div v-if="editingQueueItem" class="queue-editing-bar" role="status">
+        <span>正在编辑排队消息</span>
+        <button type="button" class="queue-editing-cancel" @click="cancelQueueEdit">取消</button>
+      </div>
       <div v-if="quickPrompts.length" class="smart-event-quick-prompts" aria-label="常用问题">
         <button
           v-for="prompt in quickPrompts"
@@ -160,6 +177,9 @@
           :placeholder="placeholder"
           :disabled="disabled"
           @keydown="handleKeydown"
+          @keydown.ctrl="syncModifier"
+          @keydown.meta="syncModifier"
+          @keyup="resetModifier"
           @input="handleInput"
           @focus="handleFocus"
           @blur="handleBlur"
@@ -174,6 +194,188 @@
         </div>
 
         <div class="input-footer">
+          <div ref="plusMenuRootRef" class="footer-group footer-left">
+            <button
+              type="button"
+              class="plus-menu-trigger"
+              :class="{ active: plusMenuOpen }"
+              :disabled="disabled || isAnalyzing"
+              title="添加文件、插件与技能"
+              aria-label="添加文件、插件与技能"
+              :aria-expanded="plusMenuOpen"
+              aria-haspopup="menu"
+              @click="togglePlusMenu"
+            >
+              <svg viewBox="0 0 24 24" class="plus-menu-icon" aria-hidden="true">
+                <template v-if="!plusMenuOpen">
+                  <path d="M12 5v14" />
+                  <path d="M5 12h14" />
+                </template>
+                <template v-else>
+                  <path d="m6 6 12 12" />
+                  <path d="m18 6-12 12" />
+                </template>
+              </svg>
+            </button>
+
+            <!-- "+" 菜单（ZCode 式：触发按钮 + 向上浮层 + 二级子面板）；duration 用定时器收尾，
+                 避免 APP 内核/后台标签页节流 transitionend 导致菜单卡在过渡态无法关闭 -->
+            <transition name="plus-menu-fade" :duration="150">
+              <div v-if="plusMenuOpen" class="plus-menu" role="menu" aria-label="添加文件、插件与技能">
+                <template v-if="plusMenuSection === 'main'">
+                  <button type="button" class="plus-menu-item" role="menuitem" @click="handlePlusUpload">
+                    <svg class="plus-item-icon" viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48" />
+                    </svg>
+                    <span>上传文件</span>
+                  </button>
+                  <button
+                    v-if="showPlusPluginsItem"
+                    type="button"
+                    class="plus-menu-item"
+                    role="menuitem"
+                    @click="openPlusSection('plugins')"
+                  >
+                    <svg class="plus-item-icon" viewBox="0 0 24 24" aria-hidden="true">
+                      <rect x="3" y="3" width="7" height="7" rx="1.5" />
+                      <rect x="14" y="3" width="7" height="7" rx="1.5" />
+                      <rect x="3" y="14" width="7" height="7" rx="1.5" />
+                      <rect x="14" y="14" width="7" height="7" rx="1.5" />
+                    </svg>
+                    <span>启用插件</span>
+                    <svg class="plus-item-caret" viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="m9 18 6-6-6-6" />
+                    </svg>
+                  </button>
+                  <button type="button" class="plus-menu-item" role="menuitem" @click="openPlusSection('skills')">
+                    <svg class="plus-item-icon" viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z" />
+                    </svg>
+                    <span>选择技能</span>
+                    <svg class="plus-item-caret" viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="m9 18 6-6-6-6" />
+                    </svg>
+                  </button>
+                  <button type="button" class="plus-menu-item" role="menuitem" @click="openPlusSection('interaction')">
+                    <svg class="plus-item-icon" viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="M4 7h10M18 7h2M4 17h4M12 17h8M8 4v6M16 14v6" />
+                    </svg>
+                    <span>运行中发送方式</span>
+                    <span class="plus-item-value">{{ followupPreferenceLabel }}</span>
+                    <svg class="plus-item-caret" viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="m9 18 6-6-6-6" />
+                    </svg>
+                  </button>
+                </template>
+
+                <div v-else-if="plusMenuSection === 'plugins'" class="plus-submenu">
+                  <div class="plus-submenu-header">
+                    <button type="button" class="plus-back" aria-label="返回主菜单" @click="backToPlusMain">
+                      <svg viewBox="0 0 24 24" aria-hidden="true">
+                        <path d="m15 18-6-6 6-6" />
+                      </svg>
+                    </button>
+                    <span class="plus-submenu-title">启用插件 · {{ plusEntryLabel }}</span>
+                  </div>
+                  <div class="plus-submenu-body">
+                    <div v-if="plusPluginsLoading" class="plus-submenu-tip">加载中…</div>
+                    <div v-else-if="plusPluginsError" class="plus-submenu-tip error">{{ plusPluginsError }}</div>
+                    <template v-else>
+                      <div v-if="!plusPlugins.length" class="plus-submenu-tip">当前入口没有可用插件</div>
+                      <div v-for="plugin in plusPlugins" :key="plugin.id" class="plus-plugin-row">
+                        <div class="plus-plugin-info">
+                          <span class="plus-plugin-name" :title="plugin.name">{{ plugin.name }}</span>
+                          <span class="plus-plugin-desc" :title="plugin.description">{{ plugin.description }}</span>
+                        </div>
+                        <label
+                          class="plus-switch"
+                          :title="plugin.disabledReason?.detail || '切换后下一轮对话生效'"
+                        >
+                          <input
+                            type="checkbox"
+                            :checked="plugin.enabled"
+                            @change="togglePlusPlugin(plugin, $event)"
+                          />
+                          <span class="plus-switch-track" aria-hidden="true"></span>
+                        </label>
+                      </div>
+                      <div v-if="plusPluginActionError" class="plus-plugin-error" role="alert">
+                        {{ plusPluginActionError }}
+                      </div>
+                    </template>
+                  </div>
+                  <div class="plus-submenu-footer">插件开关对下一轮对话生效</div>
+                </div>
+
+                <div v-else-if="plusMenuSection === 'interaction'" class="plus-submenu">
+                  <div class="plus-submenu-header">
+                    <button type="button" class="plus-back" aria-label="返回主菜单" @click="backToPlusMain">
+                      <svg viewBox="0 0 24 24" aria-hidden="true">
+                        <path d="m15 18-6-6 6-6" />
+                      </svg>
+                    </button>
+                    <span class="plus-submenu-title">运行中发送方式</span>
+                  </div>
+                  <div class="plus-submenu-body">
+                    <div class="plus-submenu-tip">
+                      在 Agent 运行时把后续操作加入队列，或引导至下一轮工具调用后运行。
+                    </div>
+                    <button
+                      v-for="option in followupPreferenceOptions"
+                      :key="option.value"
+                      type="button"
+                      class="plus-interaction-row"
+                      :class="{ active: option.active, disabled: option.disabled }"
+                      :disabled="option.disabled"
+                      :title="option.disabled ? '当前模式不支持引导，只能排队' : ''"
+                      @click="setFollowupPreference(option.value)"
+                    >
+                      <span class="plus-interaction-radio" aria-hidden="true"></span>
+                      <span class="plus-interaction-info">
+                        <span class="plus-interaction-name">{{ option.label }}</span>
+                        <span class="plus-interaction-desc">{{ option.description }}</span>
+                      </span>
+                    </button>
+                  </div>
+                  <div class="plus-submenu-footer">
+                    当前模式：{{ activeComposerModeLabel }}；Ctrl + Enter 可临时切换另一种方式
+                  </div>
+                </div>
+
+                <div v-else class="plus-submenu">
+                  <div class="plus-submenu-header">
+                    <button type="button" class="plus-back" aria-label="返回主菜单" @click="backToPlusMain">
+                      <svg viewBox="0 0 24 24" aria-hidden="true">
+                        <path d="m15 18-6-6 6-6" />
+                      </svg>
+                    </button>
+                    <span class="plus-submenu-title">选择技能</span>
+                  </div>
+                  <div class="plus-submenu-body">
+                    <div v-if="plusSkillsLoading" class="plus-submenu-tip">加载中…</div>
+                    <div v-else-if="plusSkillsError" class="plus-submenu-tip error">{{ plusSkillsError }}</div>
+                    <template v-else>
+                      <div v-if="!plusSkills.length" class="plus-submenu-tip">当前模式没有可用技能</div>
+                      <button
+                        v-for="skill in plusSkills"
+                        :key="skill.id"
+                        type="button"
+                        class="plus-skill-row"
+                        :disabled="!skill.compatible"
+                        :title="skill.disabledTitle"
+                        @click="choosePlusSkill(skill)"
+                      >
+                        <span class="plus-skill-name">{{ skill.name }}</span>
+                        <span class="plus-skill-desc">{{ skill.description }}</span>
+                      </button>
+                    </template>
+                  </div>
+                  <div class="plus-submenu-footer">也可以在输入框输入 / 直接调用</div>
+                </div>
+              </div>
+            </transition>
+          </div>
+
           <div class="action-group">
             <div
               v-if="contextUsagePercent !== null"
@@ -275,6 +477,20 @@
             <button
               v-if="showVoiceControls"
               class="voice-button"
+              :class="{ active: voiceOutputEnabled }"
+              @click="toggleVoiceOutput"
+              title="切换AI回复语音播报"
+            >
+              <svg viewBox="0 0 24 24" class="voice-icon">
+                <path d="M4 9v6h4l5 4V5L8 9H4Z"/>
+                <path d="M16 9.5a4 4 0 0 1 0 5"/>
+                <path d="M18.5 7a7 7 0 0 1 0 10"/>
+              </svg>
+            </button>
+
+            <button
+              v-if="showVoiceInput"
+              class="voice-button"
               :class="{ recording: isRecording, processing: isTranscribing }"
               @click="toggleRecording"
               :disabled="props.disabled || isTranscribing"
@@ -288,41 +504,13 @@
               </svg>
             </button>
 
-            <button
-              v-if="showVoiceControls"
-              class="voice-button"
-              :class="{ active: voiceOutputEnabled }"
-              @click="toggleVoiceOutput"
-              title="切换AI回复语音播报"
-            >
-              <svg viewBox="0 0 24 24" class="voice-icon">
-                <path d="M4 9v6h4l5 4V5L8 9H4Z"/>
-                <path d="M16 9.5a4 4 0 0 1 0 5"/>
-                <path d="M18.5 7a7 7 0 0 1 0 10"/>
-              </svg>
-            </button>
-
-            <label class="upload-label" title="上传文件或图片">
-              <input
-                ref="fileInputRef"
-                type="file"
-                @change="handleFileSelect"
-                accept="image/*,.pdf,.txt,.md,.html,.htm,.json,.csv,.docx,.xlsx,.pptx"
-              />
-              <span class="upload-icon" aria-hidden="true">
-                <svg viewBox="0 0 24 24">
-                  <path
-                    d="M12 16V4"
-                  />
-                  <path
-                    d="m7 9 5-5 5 5"
-                  />
-                  <path
-                    d="M5 16v2.5A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5V16"
-                  />
-                </svg>
-              </span>
-            </label>
+            <input
+              ref="fileInputRef"
+              type="file"
+              class="upload-input"
+              @change="handleFileSelect"
+              accept="image/*,.pdf,.txt,.md,.html,.htm,.json,.csv,.docx,.xlsx,.pptx,.doc,.xls,.ppt,.zip"
+            />
 
             <button
               class="action-button"
@@ -332,9 +520,10 @@
               :title="sendActionTitle"
             >
               <svg v-if="!isAnalyzing" viewBox="0 0 24 24" class="send-icon">
-                <path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z" fill="currentColor"/>
+                <path d="M12 19V5" />
+                <path d="m5 12 7-7 7 7" />
               </svg>
-              <span v-else>{{ runningActionLabel }}</span>
+              <span v-else>{{ followupPresentation.label }}</span>
             </button>
             <button
               v-if="isAnalyzing"
@@ -355,16 +544,32 @@
 </template>
 
 <script setup>
-import { ref, watch, nextTick, computed, onMounted } from 'vue'
+import { ref, watch, nextTick, computed, onMounted, onBeforeUnmount } from 'vue'
 import { useKnowledgeBaseStore } from '@/stores/knowledgeBaseStore'
 import { useReactStore } from '@/stores/reactStore'
-import { AGENT_MODE_IDS } from '@/config/agentModes.js'
+import { AGENT_MODES, AGENT_MODE_IDS } from '@/config/agentModes.js'
 import { projectConfig } from '@/config/projectConfig.js'
 import KnowledgeBaseSelector from '@/components/knowledge/KnowledgeBaseSelector.vue'
 import AuthenticatedImage from '@/components/AuthenticatedImage.vue'
 import { uploadChatFile, validateFile, createImagePreview, getFileUrl } from '@/services/uploadApi'
 import { transcribeVoice } from '@/services/voiceApi.js'
+import { getPlugins, setPluginEnabled } from '@/api/pluginManagement.js'
 import { getPendingSteeringDisplay } from '@/components/inputBoxPendingSteering.js'
+import PendingQueuePanel from '@/components/reactAnalysis/PendingQueuePanel.vue'
+import {
+  FOLLOWUP_DELIVERY,
+  isSteerableMode,
+  readFollowupPreference,
+  sendButtonPresentation,
+  writeFollowupPreference
+} from '@/components/followupDelivery.js'
+import {
+  buildPlusMenuSkillRows,
+  extractAssistantEntryLabel,
+  extractPluginToggleMessage,
+  normalizePlusMenuPlugins,
+  resolvePlusMenuSection
+} from '@/components/inputBoxPlusMenu.js'
 import {
   CONTEXT_RING_CIRCUMFERENCE,
   buildContextUsageSegments,
@@ -398,7 +603,8 @@ import {
   createVoiceFilename,
   getPreferredRecordingMimeType,
   getVoiceRecordingAvailability,
-  shouldShowVoiceControls
+  shouldShowVoiceControls,
+  supportsVoiceInput
 } from '@/components/voiceMode.js'
 import {
   getEffectiveModelTier,
@@ -429,6 +635,19 @@ const props = defineProps({
     type: Array,
     default: () => []
   },
+  // 待发送队列（面板渲染用）；空数组时不显示面板
+  pendingQueue: {
+    type: Array,
+    default: () => []
+  },
+  queuePaused: {
+    type: Boolean,
+    default: false
+  },
+  queuePauseReason: {
+    type: String,
+    default: ''
+  },
   backgroundRuns: {
     type: Array,
     default: () => []
@@ -451,7 +670,17 @@ const props = defineProps({
   }
 })
 
-const emit = defineEmits(['update:modelValue', 'send', 'pause', 'update:useReranker'])
+const emit = defineEmits([
+  'update:modelValue',
+  'send',
+  'pause',
+  'update:useReranker',
+  'queue-move',
+  'queue-remove',
+  'queue-send-now',
+  'queue-edit',
+  'queue-resume'
+])
 
 const textareaRef = ref(null)
 const fileInputRef = ref(null)
@@ -758,8 +987,139 @@ const activeModelTierMode = computed(() => (
 ))
 const showModelTierSelector = computed(() => shouldShowModelTierSelector(activeModelTierMode.value))
 const showVoiceControls = computed(() => shouldShowVoiceControls(composerAgentMode.value))
+// 语音输入（录音转文字）：问数与助手模式都可用，复用同一条转写链路
+const showVoiceInput = computed(() => supportsVoiceInput(composerAgentMode.value))
 // 知识库选择仅知识问答模式需要；其他模式（含浮窗助手）不显示入口
 const showKnowledgeBaseToggle = computed(() => composerAgentMode.value === 'knowledge')
+// 插件开关只对 Web 助手模式有意义（host_modes=assistant）
+const showPlusPluginsItem = computed(() => composerAgentMode.value === 'assistant')
+
+// ===== 「+」菜单（ZCode 式下拉：外点/Esc 关闭 + 二级子面板） =====
+const plusMenuRootRef = ref(null)
+const plusMenuOpen = ref(false)
+const plusMenuSection = ref('main')
+const plusPlugins = ref([])
+const plusPluginsLoading = ref(false)
+const plusPluginsError = ref('')
+const plusPluginActionError = ref('')
+const plusEntryLabel = ref('综合')
+const plusSkills = ref([])
+const plusSkillsLoading = ref(false)
+const plusSkillsError = ref('')
+let plusMenuOutsideHandler = null
+let plusMenuKeydownHandler = null
+
+const attachPlusMenuDismiss = () => {
+  plusMenuOutsideHandler = (event) => {
+    if (plusMenuRootRef.value && !plusMenuRootRef.value.contains(event.target)) closePlusMenu()
+  }
+  plusMenuKeydownHandler = (event) => {
+    if (event.key === 'Escape') closePlusMenu()
+  }
+  document.addEventListener('mousedown', plusMenuOutsideHandler)
+  document.addEventListener('keydown', plusMenuKeydownHandler)
+}
+
+const detachPlusMenuDismiss = () => {
+  if (plusMenuOutsideHandler) {
+    document.removeEventListener('mousedown', plusMenuOutsideHandler)
+    plusMenuOutsideHandler = null
+  }
+  if (plusMenuKeydownHandler) {
+    document.removeEventListener('keydown', plusMenuKeydownHandler)
+    plusMenuKeydownHandler = null
+  }
+}
+
+const togglePlusMenu = () => {
+  if (plusMenuOpen.value) {
+    closePlusMenu()
+    return
+  }
+  plusMenuOpen.value = true
+  plusMenuSection.value = 'main'
+  plusPluginActionError.value = ''
+  attachPlusMenuDismiss()
+}
+
+const closePlusMenu = () => {
+  plusMenuOpen.value = false
+  plusMenuSection.value = 'main'
+  detachPlusMenuDismiss()
+}
+
+const openPlusSection = (section) => {
+  plusMenuSection.value = resolvePlusMenuSection(section)
+  if (plusMenuSection.value === 'plugins') loadPlusPlugins()
+  if (plusMenuSection.value === 'skills') loadPlusSkills()
+}
+
+const backToPlusMain = () => {
+  plusMenuSection.value = 'main'
+}
+
+onBeforeUnmount(() => {
+  detachPlusMenuDismiss()
+})
+
+const handlePlusUpload = () => {
+  closePlusMenu()
+  fileInputRef.value?.click()
+}
+
+const loadPlusPlugins = async () => {
+  plusPluginsLoading.value = true
+  plusPluginsError.value = ''
+  plusPluginActionError.value = ''
+  try {
+    const payload = await getPlugins()
+    plusPlugins.value = normalizePlusMenuPlugins(payload)
+    plusEntryLabel.value = extractAssistantEntryLabel(payload)
+  } catch (error) {
+    plusPluginsError.value = '插件加载失败，请稍后重试'
+    console.error('[InputBox] plus menu plugins load failed:', error)
+  } finally {
+    plusPluginsLoading.value = false
+  }
+}
+
+const togglePlusPlugin = async (plugin, event) => {
+  const enabled = event.target.checked
+  const previous = plugin.enabled
+  plugin.enabled = enabled
+  try {
+    await setPluginEnabled(plugin.id, enabled)
+    plusPluginActionError.value = ''
+  } catch (error) {
+    plugin.enabled = previous
+    event.target.checked = previous
+    plusPluginActionError.value = extractPluginToggleMessage(error)
+    console.error('[InputBox] plus menu plugin toggle failed:', error)
+  }
+}
+
+const loadPlusSkills = async () => {
+  plusSkillsLoading.value = true
+  plusSkillsError.value = ''
+  try {
+    plusSkills.value = buildPlusMenuSkillRows(
+      normalizeSkills(await getSkillsList(null, composerAgentMode.value))
+    )
+  } catch (error) {
+    plusSkillsError.value = '技能加载失败，请稍后重试'
+    console.error('[InputBox] plus menu skills load failed:', error)
+  } finally {
+    plusSkillsLoading.value = false
+  }
+}
+
+const choosePlusSkill = (skill) => {
+  if (skill.compatible === false) return
+  selectedSkill.value = { ...skill }
+  markActiveContextsDirty()
+  closePlusMenu()
+  nextTick(() => textareaRef.value?.focus())
+}
 const contextUsage = computed(() => reactStore.currentState?.contextUsage || null)
 const contextUsagePercent = computed(() => contextUsagePercentOf(
   contextUsage.value?.contextTokens,
@@ -798,7 +1158,24 @@ const contextUsageSummary = computed(() => {
   if (!usage || contextUsagePercent.value === null) return ''
   return `${formatContextTokens(usage.contextTokens)} / ${formatContextTokens(usage.contextWindow)} (${contextUsagePercent.value}%)`
 })
-const canSteerWhileRunning = computed(() => props.isAnalyzing && reactStore.currentMode === 'assistant')
+const activeComposerMode = computed(() => props.agentMode || reactStore.currentMode || 'assistant')
+// 运行中追加消息的投递偏好（localStorage，账号级）：undefined → 按模式默认。
+const followupPreference = ref(readFollowupPreference(activeComposerMode.value))
+watch(activeComposerMode, (mode) => {
+  followupPreference.value = readFollowupPreference(mode)
+})
+// Ctrl/Cmd 按住时按钮文案实时反映「本次会变成另一种投递方式」。
+const followupModifierPressed = ref(false)
+const followupPresentation = computed(() => sendButtonPresentation({
+  running: props.isAnalyzing,
+  mode: activeComposerMode.value,
+  preference: followupPreference.value,
+  modifierPressed: followupModifierPressed.value,
+  isApplePlatform: typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || '')
+}))
+const canSteerWhileRunning = computed(() => (
+  props.isAnalyzing && isSteerableMode(activeComposerMode.value)
+))
 // 阶段 B 追问直通：非分析态且会话只有一个活跃子委派时，发送即转交给该任务。
 // 用户点"作为新任务"后对同一 run 抑制提示（按 run_id 记忆，新任务自动恢复）。
 const directThroughRun = computed(() => {
@@ -825,7 +1202,7 @@ const directThroughLabel = computed(() => {
   return goal ? goal.slice(0, 40) : (run.target_mode || '后台任务')
 })
 const sendActionTitle = computed(() => {
-  if (props.isAnalyzing) return runningActionTitle.value
+  if (props.isAnalyzing) return followupPresentation.value.title
   if (directThroughRun.value) return '转交给运行中的任务 (Enter)'
   return '发送 (Enter)'
 })
@@ -851,8 +1228,6 @@ const boardSyncMessage = computed(() => {
   }
   return ''
 })
-const runningActionLabel = computed(() => canSteerWhileRunning.value ? '追加' : '排队')
-const runningActionTitle = computed(() => canSteerWhileRunning.value ? '追加指令 (Enter)' : '排队发送 (Enter)')
 const pendingSteeringDisplay = computed(() => getPendingSteeringDisplay(props.pendingSteeringInputs))
 const voiceButtonTitle = computed(() => {
   if (isTranscribing.value) return '语音转文字中'
@@ -876,6 +1251,65 @@ const actionButtonDisabled = computed(() => {
 const toggleKnowledgeBase = () => {
   showKnowledgeBaseSelector.value = !showKnowledgeBaseSelector.value
 }
+
+// ---- 排队消息编辑（ZCode composerEdit 语义）----
+// 点「编辑」把待发送内容取回输入框，原件暂存；保存时由父级回写队列，取消时还原。
+const editingQueueItem = ref(null)
+
+const findQueuedItem = (clientMessageId) => (
+  (props.pendingQueue || []).find(item => item?.clientMessageId === clientMessageId) || null
+)
+
+const beginQueueEdit = (clientMessageId) => {
+  const item = findQueuedItem(clientMessageId)
+  if (!item) return
+  editingQueueItem.value = { clientMessageId, originalText: String(item.query || '') }
+  localValue.value = String(item.query || '')
+  nextTick(() => {
+    autoResize()
+    textareaRef.value?.focus()
+  })
+}
+
+const cancelQueueEdit = () => {
+  editingQueueItem.value = null
+}
+
+const setFollowupPreference = (value) => {
+  const mode = activeComposerMode.value
+  if (!writeFollowupPreference(mode, value)) return
+  followupPreference.value = value
+  closePlusMenu()
+}
+
+// 未设置偏好时显示模式默认（不是空值），让用户知道当前实际行为。
+const effectiveFollowupValue = computed(() => (
+  followupPreference.value || (isSteerableMode(activeComposerMode.value)
+    ? FOLLOWUP_DELIVERY.GUIDE
+    : FOLLOWUP_DELIVERY.QUEUE)
+))
+const followupPreferenceLabel = computed(() => (
+  effectiveFollowupValue.value === FOLLOWUP_DELIVERY.GUIDE ? '引导当前任务' : '排队'
+))
+const followupPreferenceOptions = computed(() => ([
+  {
+    value: FOLLOWUP_DELIVERY.GUIDE,
+    label: '引导',
+    description: '把输入注入正在运行的一轮，在下一个工具调用边界生效（仅助手/办公模式支持）。',
+    active: effectiveFollowupValue.value === FOLLOWUP_DELIVERY.GUIDE,
+    disabled: !isSteerableMode(activeComposerMode.value)
+  },
+  {
+    value: FOLLOWUP_DELIVERY.QUEUE,
+    label: '队列',
+    description: '把输入加入发送队列，等当前回复结束后按顺序自动继续。',
+    active: effectiveFollowupValue.value === FOLLOWUP_DELIVERY.QUEUE,
+    disabled: false
+  }
+]))
+const activeComposerModeLabel = computed(() => AGENT_MODES.find(
+  mode => mode.id === activeComposerMode.value
+)?.name || activeComposerMode.value)
 
 const autoResize = () => {
   const textarea = textareaRef.value
@@ -1080,11 +1514,22 @@ const handleKeydown = (e) => {
 
   if (e.key === 'Enter' && !e.shiftKey) {
     e.preventDefault()
+    // Ctrl/Cmd+Enter 运行时反转默认投递方式（引导 ↔ 排队），与 ZCode 一致。
+    followupModifierPressed.value = props.isAnalyzing && (e.ctrlKey || e.metaKey)
     handleSend()
   } else if (e.key === 'Escape' && props.isAnalyzing) {
     e.preventDefault()
     handlePause()
   }
+}
+
+// 按住 Ctrl/Cmd 时按钮文案即时切换；keydown/keyup 同步，发送后重置。
+const syncModifier = (event) => {
+  followupModifierPressed.value = Boolean(event?.ctrlKey || event?.metaKey)
+}
+
+const resetModifier = () => {
+  followupModifierPressed.value = false
 }
 
 const handleFocus = () => {
@@ -1115,6 +1560,16 @@ const handleSend = async () => {
 
   // 获取选中的知识库ID列表
   const knowledgeBaseIds = kbStore.selectedIds
+
+  // 编辑排队消息时 Enter 即保存：回写队列项并退出编辑态，不发新一轮。
+  if (editingQueueItem.value) {
+    const { clientMessageId } = editingQueueItem.value
+    const text = localValue.value
+    editingQueueItem.value = null
+    localValue.value = ''
+    emit('queue-edit', { clientMessageId, text })
+    return
+  }
 
   const activeAgentMode = validAgentModes.includes(reactStore.currentMode)
     ? reactStore.currentMode
@@ -1191,6 +1646,8 @@ const handleSend = async () => {
       activeContextsLoaded: activeContextsLoaded.value,
       activeContextsDirty: activeContextsDirty.value
     }),
+    // Ctrl/Cmd+Enter 运行时反转默认投递方式；普通 Enter 由偏好/模式默认决定。
+    followupModifier: followupModifierPressed.value,
     onAccepted: reconcileAcceptedActiveContexts,
     onRejected: restoreRejectedDraft
   }
@@ -1500,9 +1957,22 @@ const handleFilesDrop = async (files) => {
 }
 
 // 暴露方法给父组件
+// 新建对话时清空输入区草稿与技能选择（已上传附件绑定会话，不在此清理）
+const clearDraft = () => {
+  localValue.value = ''
+  emit('update:modelValue', '')
+  if (selectedSkill.value) {
+    selectedSkill.value = null
+    markActiveContextsDirty()
+  }
+  closePlusMenu()
+  autoResize()
+}
+
 defineExpose({
   focus,
-  handleFilesDrop
+  handleFilesDrop,
+  clearDraft
 })
 </script>
 
@@ -1828,6 +2298,10 @@ defineExpose({
   border-top: 1px solid #f2f4f8;
 }
 
+.footer-left {
+  flex-shrink: 0;
+}
+
 .action-group {
   display: flex;
   align-items: center;
@@ -2032,37 +2506,449 @@ defineExpose({
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
 }
 
-.upload-label {
+/* 上传入口收进「+」菜单后，file input 仅作隐藏载体 */
+.upload-input {
+  display: none;
+}
+
+/* ===== 「+」菜单（ZCode 式） ===== */
+.footer-group {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.plus-menu-trigger {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   width: 32px;
   height: 32px;
-  border-radius: 6px;
+  border: none;
+  border-radius: 8px;
   color: #7c8db5;
   background: transparent;
   cursor: pointer;
-  user-select: none;
-  transition: background 0.2s;
+  transition: background 0.2s, color 0.2s;
 
-  &:hover {
-    background: var(--bg-hover);
-    color: var(--color-primary);
+  &:hover:not(:disabled) {
+    background: #f5f5f5;
+    color: #1976D2;
+  }
+
+  &:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+
+  &.active {
+    background: #eef2f8;
+    color: #24324a;
   }
 }
 
-.upload-label input {
-  display: none;
+.plus-menu-icon {
+  width: 20px;
+  height: 20px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
-.upload-icon svg {
+.plus-menu {
+  position: absolute;
+  bottom: calc(100% + 10px);
+  left: 0;
+  z-index: 80;
+  min-width: 208px;
+  padding: 6px;
+  border: 1px solid #e4e9f2;
+  border-radius: 14px;
+  background: #fff;
+  box-shadow: 0 16px 40px rgba(31, 42, 68, 0.16);
+}
+
+.plus-menu-fade-enter-active,
+.plus-menu-fade-leave-active {
+  transition: opacity 0.14s ease, transform 0.14s ease;
+}
+
+.plus-menu-fade-enter-from,
+.plus-menu-fade-leave-to {
+  opacity: 0;
+  transform: translateY(6px) scale(0.98);
+}
+
+.plus-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 12px;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  color: #24324a;
+  font-size: 14px;
+  line-height: 20px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.15s ease;
+
+  &:hover:not(:disabled) {
+    background: #f2f5f9;
+  }
+
+  &:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+}
+
+.plus-item-icon {
   width: 18px;
   height: 18px;
+  flex-shrink: 0;
   stroke: currentColor;
   fill: none;
   stroke-width: 1.8;
   stroke-linecap: round;
   stroke-linejoin: round;
+}
+
+.plus-item-caret {
+  width: 15px;
+  height: 15px;
+  margin-left: auto;
+  flex-shrink: 0;
+  stroke: #9aa7bd;
+  fill: none;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.plus-item-value {
+  margin-left: auto;
+  font-size: 12px;
+  color: #8b95a5;
+}
+
+/* 「运行中发送方式」二级面板：单选行 */
+.plus-interaction-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.plus-interaction-row:hover {
+  background: #f2f5f9;
+}
+
+.plus-interaction-row.active {
+  border-color: #c9d8ee;
+  background: #f5f9ff;
+}
+
+.plus-interaction-row.disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.plus-interaction-row.disabled:hover {
+  background: transparent;
+}
+
+.plus-interaction-radio {
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+  margin-top: 3px;
+  border: 1.5px solid #b6c1cf;
+  border-radius: 50%;
+  background: #fff;
+}
+
+.plus-interaction-row.active .plus-interaction-radio {
+  border-color: #3f7fdb;
+  box-shadow: inset 0 0 0 3px #fff, inset 0 0 0 8px #3f7fdb;
+}
+
+.plus-interaction-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.plus-interaction-name {
+  font-size: 13px;
+  color: #24324a;
+}
+
+.plus-interaction-desc {
+  font-size: 12px;
+  line-height: 17px;
+  color: #7d8899;
+}
+
+/* 正在编辑排队消息提示条 */
+.queue-editing-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: #eef4ff;
+  border: 1px solid #cfe0fb;
+  font-size: 12px;
+  color: #2f6fd0;
+}
+
+.queue-editing-bar span {
+  flex: 1;
+  min-width: 0;
+}
+
+.queue-editing-cancel {
+  flex-shrink: 0;
+  padding: 2px 9px;
+  border: 1px solid #c5d8f5;
+  border-radius: 6px;
+  background: #fff;
+  color: #2f6fd0;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+/* 二级子面板：与主菜单同宽（菜单宽度随内容放大），列表区滚动 */
+.plus-submenu {
+  display: flex;
+  flex-direction: column;
+  min-width: 264px;
+  max-width: 320px;
+}
+
+.plus-submenu-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px 8px;
+  border-bottom: 1px solid #eef1f6;
+}
+
+.plus-back {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: #7c8db5;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+
+  &:hover {
+    background: #f2f5f9;
+    color: #24324a;
+  }
+
+  svg {
+    width: 16px;
+    height: 16px;
+    stroke: currentColor;
+    fill: none;
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+}
+
+.plus-submenu-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: #24324a;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.plus-submenu-body {
+  max-height: 280px;
+  overflow-y: auto;
+  padding: 6px 2px;
+}
+
+.plus-submenu-tip {
+  padding: 14px 8px;
+  font-size: 13px;
+  color: #7c8db5;
+  text-align: center;
+
+  &.error {
+    color: #d32f2f;
+  }
+}
+
+.plus-submenu-footer {
+  padding: 8px 10px 2px;
+  border-top: 1px solid #eef1f6;
+  font-size: 12px;
+  color: #8a94a6;
+}
+
+.plus-plugin-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px;
+  border-radius: 10px;
+
+  &:hover {
+    background: #f7f9fc;
+  }
+}
+
+.plus-plugin-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.plus-plugin-name {
+  font-size: 13px;
+  font-weight: 500;
+  color: #24324a;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.plus-plugin-desc {
+  font-size: 12px;
+  line-height: 1.5;
+  color: #8a94a6;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.plus-plugin-error {
+  margin: 6px 8px 2px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #fff5f5;
+  color: #d32f2f;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+/* 开关样式（对齐 PluginManagementPanel 的 switch） */
+.plus-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  cursor: pointer;
+
+  input {
+    position: absolute;
+    opacity: 0;
+    width: 0;
+    height: 0;
+  }
+
+  .plus-switch-track {
+    width: 36px;
+    height: 20px;
+    border-radius: 999px;
+    background: #cdd6e4;
+    transition: background 0.2s ease;
+    position: relative;
+
+    &::after {
+      content: '';
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      background: #fff;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.25);
+      transition: transform 0.2s ease;
+    }
+  }
+
+  input:checked + .plus-switch-track {
+    background: #1976D2;
+
+    &::after {
+      transform: translateX(16px);
+    }
+  }
+
+  input:focus-visible + .plus-switch-track {
+    outline: 2px solid #1976D2;
+    outline-offset: 2px;
+  }
+}
+
+.plus-skill-row {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+  width: 100%;
+  padding: 8px 10px;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.15s ease;
+
+  &:hover:not(:disabled) {
+    background: #f7f9fc;
+  }
+
+  &:disabled {
+    cursor: not-allowed;
+    opacity: 0.55;
+  }
+}
+
+.plus-skill-name {
+  font-size: 13px;
+  font-weight: 500;
+  color: #24324a;
+}
+
+.plus-skill-desc {
+  font-size: 12px;
+  line-height: 1.5;
+  color: #8a94a6;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 
 .kb-toggle-button {
@@ -2117,23 +3003,23 @@ defineExpose({
   }
 }
 
+/* 语音输入/播报：与"+"一致的 ghost 圆角风格，无独立边框 */
 .voice-button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   width: 32px;
   height: 32px;
-  border: 1px solid var(--border-2);
-  border-radius: 6px;
-  background: var(--bg-container);
-  color: var(--text-2);
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: #7c8db5;
   cursor: pointer;
-  transition: all 0.2s;
+  transition: background 0.2s, color 0.2s;
 
   &:hover:not(:disabled) {
-    border-color: var(--color-primary);
-    color: var(--color-primary);
-    background: #f4f9ff;
+    background: #f5f5f5;
+    color: #1976D2;
   }
 
   &:disabled {
@@ -2142,7 +3028,6 @@ defineExpose({
   }
 
   &.recording {
-    border-color: #d32f2f;
     color: #d32f2f;
     background: #fff5f5;
   }
@@ -2153,15 +3038,14 @@ defineExpose({
   }
 
   &.active {
-    border-color: var(--color-primary);
-    color: var(--color-primary);
-    background: var(--color-primary-bg);
+    color: #1976D2;
+    background: #e3f2fd;
   }
 }
 
 .voice-icon {
-  width: 17px;
-  height: 17px;
+  width: 18px;
+  height: 18px;
   fill: none;
   stroke: currentColor;
   stroke-width: 1.8;
@@ -2172,26 +3056,36 @@ defineExpose({
 .send-icon {
   width: 18px;
   height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
+/* 右下角圆形发送键（ZCode 式）：空输入为浅灰待命态，可发送时深色实心 */
 .send-button {
-  background: var(--color-primary);
-  color: white;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: #24324a;
+  color: #fff;
 
   &:hover:not(:disabled) {
-    background: var(--color-primary-active);
+    background: #16223a;
   }
 
   &:disabled {
-    background: var(--border-2);
-    color: var(--text-3);
+    background: #eef0f4;
+    color: #b6bfd0;
   }
 }
 
 .steer-button {
   width: auto;
   padding: 0 12px;
-  background: var(--color-primary);
+  border-radius: 18px;
+  background: #1976D2;
   color: white;
 
   &:hover:not(:disabled) {
@@ -2199,14 +3093,15 @@ defineExpose({
   }
 
   &:disabled {
-    background: var(--border-2);
-    color: var(--text-3);
+    background: #eef0f4;
+    color: #b6bfd0;
   }
 }
 
 .pause-button {
   width: auto;
   padding: 0 12px;
+  border-radius: 18px;
   background: #FF5722;
   color: white;
 
@@ -2215,8 +3110,8 @@ defineExpose({
   }
 
   &:disabled {
-    background: var(--border-2);
-    color: var(--text-3);
+    background: #eef0f4;
+    color: #b6bfd0;
   }
 }
 
@@ -2234,6 +3129,14 @@ defineExpose({
     flex-direction: column;
     gap: 8px;
     padding: 6px 8px 8px;
+  }
+
+  .footer-left {
+    align-self: flex-start;
+  }
+
+  .plus-menu {
+    bottom: calc(100% + 14px);
   }
 
   .action-group {

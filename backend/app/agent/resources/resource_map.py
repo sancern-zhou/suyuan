@@ -10,6 +10,11 @@ from .resource_service import StoredResource, project_inline_chart
 
 _NON_CATALOG_INPUT_TOOLS = {"list_directory", "search_files", "grep", "web_search", "web_fetch"}
 
+# 图表成员（配置与图片）。它们的内联标记由 inline_chart 成员提供，非内联的
+# 兄弟成员不得以裸 resource_id 出现在上下文里：32 位哈希一旦进入模型视野，
+# 模型会把它当可用引用并与快照目录哈希拼接（2026-12-04 事故）。
+CHART_RESOURCE_KEYS = frozenset({"chart-spec", "chart-image"})
+
 
 def _locator_key(resource: StoredResource) -> tuple[tuple[str, str], ...]:
     return tuple(sorted((str(key), str(value)) for key, value in resource.locator.items()))
@@ -100,16 +105,25 @@ def project_agent_resource_map(
         summary = str(metadata.get("summary") or "").strip().replace("\n", " ")[:120]
         mime = str(metadata.get("mime_type") or "")
         details = "; ".join(part for part in (mime, summary) if part)
-        line = f"- {item.resource_id} | roles={','.join(roles)} | {item.kind} | {item.label}"
         charts = [
             reference for candidate in grouped.get(_locator_key(item), [])
             if (reference := project_inline_chart(candidate)) is not None
         ]
         chart = charts[0] if len(charts) == 1 else None
         if chart:
-            line += f" | {chart['marker']}"
-        elif access_path := resource_access_path(item):
-            line += f" | path={access_path}"
+            # 静态图统一文件路径标记，不暴露 resource_id，避免模型拼出
+            # [[chart:<资源ID>]] 形态；目录行只给可解析的路径标记。
+            line = f"- chart | {item.label} | {chart['marker']}"
+        elif item.resource_key in CHART_RESOURCE_KEYS:
+            # 图表组的非内联兄弟成员（如只有配置没有图片的 chart-spec）：
+            # 只给标签与访问路径，绝不输出裸 resource_id。
+            line = f"- chart | {item.label} | roles={','.join(roles)} | {item.kind}"
+            if access_path := resource_access_path(item):
+                line += f" | path={access_path}"
+        else:
+            line = f"- {item.resource_id} | roles={','.join(roles)} | {item.kind} | {item.label}"
+            if access_path := resource_access_path(item):
+                line += f" | path={access_path}"
         if details:
             line += f" | {details}"
         shape_line = _data_shape_fragment(metadata)

@@ -71,9 +71,9 @@ session_manager = get_session_manager()
 
 # Child execution uses office and the registered professional leaf modes.
 AgentMode = Literal[
-    "office", "query", "query_monitoring", "query_monitoring_station", "query_monitoring_city", "query_forecast", "report", "assistant", "expert",
+    "office", "query", "query_monitoring", "query_monitoring_station", "query_monitoring_city", "query_forecast", "query_component", "report", "assistant", "expert",
 
-    "expert_meteorology", "expert_analysis", "ops", "board", "ppt", "knowledge",
+    "expert_meteorology", "expert_analysis", "expert_component", "ops", "board", "ppt", "knowledge",
 ]
 
 def _resolve_child_max_iterations(target_mode: str, requested: Optional[int]) -> Optional[int]:
@@ -584,7 +584,7 @@ class CallSubAgentTool(LLMTool):
         try:
             # 获取父Agent模式
             parent_mode = self._get_parent_mode(context)
-            boundary_error = delegation_error(parent_mode, [str(target_mode)])
+            boundary_error = delegation_error(parent_mode, [str(target_mode)], channel="sub_agent")
             if boundary_error:
                 refusal_metadata = (
                     dict(getattr(context, "runtime_metadata", {}) or {})
@@ -1057,7 +1057,7 @@ class CallSubAgentTool(LLMTool):
                     + "\n\n## 结果交付协议\n"
                     + "分析完成后必须调用 `submit_result` 工具提交结构化结果（字段结构见工具定义），"
                     + "然后用一句话简述结论即可结束。未调用 submit_result 直接结束视为未完成交付，"
-                    + "将触发重试。\n"
+                    + "将触发重试。证据足以回答任务问题即应交付，不要为追求完整性用尽迭代预算。\n"
                 )
             # 升级提问（escalate）：工作流节点子 Agent 可以向用户提出阻塞性澄清
             # 问题（问数口径/统计范围/时间边界），只挂起本节点、其余节点照常跑；
@@ -1631,7 +1631,9 @@ class CallSubAgentTool(LLMTool):
         if result_schema:
             parts.append(
                 "## 结构化结果协议（必须遵守）\n"
-                "最终回复必须包含一个可解析的 JSON 对象，放在 ```json 代码块中；除 JSON 外可以附简短说明。\n"
+                "交付必须通过 `submit_result` 工具完成，字段结构见该工具的参数定义；"
+                "不要在正文里输出 JSON 代码块，正文只需一句话总结结论。\n"
+                "字段参考（仅用于调用 submit_result，不是正文格式）：\n"
                 f"```json\n{json.dumps(result_schema, ensure_ascii=False, indent=2)}\n```\n"
             )
 

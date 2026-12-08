@@ -99,11 +99,11 @@ class CreateBusinessChartTool(LLMTool):
             f"采用两层规范：先读公共入口 references/index.md={reference_paths['index']}，"
             "再且仅按选定 chart_type 读取一份对应图型文档；无需另读输入、A4 或布局规范。"
             "必须通过 data 或 file_path 至少提供一种数据输入。"
-            "仅支持污染物/AQI 日历、污染物风玫瑰、风场污染物叠加时序、气象五要素时序和城市级行政区填色地图。"
+            "仅支持污染物/AQI 日历、污染物风玫瑰、风场污染物叠加时序、气象五要素时序、行政区填色地图和站点/城市点 IDW 插值示意地图。"
             "常规柱状、折线、散点、饼图、分布、热力图及自定义组合图不由本工具绘制；"
             "问数交互图使用 execute_echarts_python，静态分析及报告图使用 execute_python。"
             "city_boundary_map 绘制全国任意城市集合的行政区填色地图（adcode/城市名匹配、视野随数据自适应、可选分组边框；"
-            "options.render_mode=idw 可选城市点插值示意，须≥8城且仅示意不得当实测场）；"
+            "options.render_mode=idw 为 IDW 插值示意：采样点为城市点，或带 longitude/latitude 的站点记录，须≥8点且仅示意不得当实测场）；"
             "weather_timeseries 绘制连续 1–7 天风向、风速、温度、降水概率、湿度五要素，禁止叠加污染物或重叠不同日期曲线；"
             "气象背景叠加污染物使用 wind_timeseries；纯风向频率图使用 Python，不得用占位浓度制作污染物风玫瑰。"
             "现成业务图可作为组合报告素材复用；尚未覆盖的自定义分析、分面、多子图和科研图表使用 execute_python + matplotlib/seaborn。"
@@ -411,7 +411,6 @@ class CreateBusinessChartTool(LLMTool):
                 continue
             local_path = visual.get("local_path")
             visual_file_path = visual.get("file_path")
-            image_url = visual.get("image_url")
             visual_id = visual.get("id")
             visual_title = visual.get("title")
             tool_path = local_path or visual_file_path
@@ -420,7 +419,6 @@ class CreateBusinessChartTool(LLMTool):
                 id=visual_id,
                 type=visual.get("type") or "image",
                 title=visual_title,
-                image_url=image_url,
                 local_path=local_path,
                 file_path=visual_file_path,
                 chart_type=result.get("metadata", {}).get("chart_type"),
@@ -446,7 +444,6 @@ class CreateBusinessChartTool(LLMTool):
                         "id": visual_id,
                         "title": visual_title,
                         "tool_path": str(path),
-                        "image_url": image_url,
                     }
                 )
 
@@ -463,13 +460,14 @@ class CreateBusinessChartTool(LLMTool):
             llm_resume["source_file_path"] = file_path
         if generated_visuals:
             llm_resume["generated_visuals"] = generated_visuals
-            first_path = generated_visuals[0].get("tool_path")
-            if first_path:
-                llm_resume["tool_hint"] = (
-                    f"Use read_file(path='{first_path}', as_multimodal_attachment=true) "
-                    "to inspect this image internally. Do not place this server "
-                    "path in the final answer or Markdown image URL; the chart is "
-                    "published through session resources."
-                )
+            # 不携带发布前的绝对路径：内嵌与检查一律以发布后的
+            # chart_references 规范路径与 [[chart:…]] 标记为准。
+            llm_resume["tool_hint"] = (
+                "The chart is published through session resources. Inline placement "
+                "copies the [[chart:…]] marker from chart_references exactly; inspect "
+                "the image with read_file on its published path "
+                "(as_multimodal_attachment=true). Do not place any server path or "
+                "resource ID in the final answer or Markdown image URL."
+            )
         if llm_resume:
             result["llm_resume"] = llm_resume

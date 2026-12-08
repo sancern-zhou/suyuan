@@ -69,16 +69,14 @@ async function openWorkbench(page, minute = source, pollutant = 'NO') {
   })
   await page.route('**/__wor_five_minute_test__', route => route.fulfill({
     contentType: 'text/html',
-    body: `<meta charset="utf-8"><div id="app" style="height:900px"></div><script type="module">
-      import { createApp, h } from '/node_modules/.vite/deps/vue.js'
-      import Panel from '/src/components/management/WorkOrderReviewCenterPanel.vue'
-      import '/src/styles/tokens.css'
-      createApp({ render: () => h(Panel, { workspaceCommand: { type:'open_work_order_review', working_order_code:'${CODE}' }, showListActions:false }) }).mount('#app')
-    </script>`,
+    body: `<meta charset="utf-8"><div id="app" style="height:900px"></div>
+      <script>window.__WORK_ORDER_CODE__ = '${CODE}'</script>
+      <script type="module" src="/e2e/jiangsuWorkOrderReviewHarness.js"></script>`,
   }))
   await page.goto('/__wor_five_minute_test__')
-  await expect(page.getByRole('button', { name: '4. 5分钟原始监测', exact: true })).toBeVisible()
-  await page.getByRole('button', { name: '4. 5分钟原始监测', exact: true }).click()
+  // 证据按页签组织：各来源的完整数据在「其他证据」页里，页内的来源导航可滚到对应来源
+  await page.getByRole('tab', { name: '其他证据' }).click()
+  await page.locator('.tl-source-nav').getByRole('button', { name: '5分钟原始监测', exact: true }).click()
   return errors
 }
 
@@ -128,7 +126,8 @@ test('minute card shows real coverage, QC diamonds, raw flags and window control
   await card.getByRole('checkbox', { name:'仅看质控标识' }).uncheck()
   await expect(card.locator('canvas')).toBeVisible()
   await card.getByRole('button', { name:'查看对应小时曲线', exact:true }).click()
-  await expect(page.getByRole('button', { name:'3. 污染物小时时序', exact:true })).toHaveClass(/active/)
+  // 页内滚到「污染物小时时序」这一节
+  await expect(page.locator('#wor-section-station_hour')).toBeInViewport()
   expect(errors).toEqual([])
 })
 
@@ -152,7 +151,7 @@ test('PM10 minute series never plots a legacy PM2.5 field as its comparison', as
 test('PM2.5 order defaults to an explicit no-minute-data notice instead of another pollutant curve', async ({ page }) => {
   const errors = await openWorkbench(page, source, 'PM2.5')
   const card = page.locator('#wor-section-station_5minute')
-  await expect(card.getByText('PM2.5 没有5分钟数据，请查看上方小时曲线；可切换查看本站其他污染物的5分钟证据。')).toBeVisible()
+  await expect(card.getByText('PM2.5 没有5分钟数据，请查看「事件脉络」页的小时曲线；可切换查看本站其他污染物的5分钟证据。')).toBeVisible()
   await expect(card.locator('canvas')).toHaveCount(0)
   await card.getByRole('button', { name:'NO/NO2', exact:true }).click()
   await expect(card.locator('canvas')).toBeVisible()

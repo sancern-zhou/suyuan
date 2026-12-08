@@ -1,0 +1,11 @@
+id: jiangsu_ops_metrics
+name: 江苏运维指标
+version: 1
+risk: read
+default_enabled: true
+description: 按城市、站点、类型或时间聚合查询江苏故障工单、告警、巡检、质控、站点健康、设备生命周期与动环指标，口径唯一并带数据时点与质量状态；不含人员、单条任务与设备标识。
+tools:
+  # 受限聚合入口：同一份允许名单约束目录、度量、分组、时间维度、过滤、排序与投影。
+  # 全量 jiangsu_query_metrics 与 execute_jiangsu_mart_sql 不进助手，明细取证走专业节点。
+  resident: [query_jiangsu_ops_metrics]
+skills: [jiangsu-ops-metrics-answers]

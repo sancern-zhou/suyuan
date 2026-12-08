@@ -100,7 +100,9 @@ test('fixed event detail exposes confirmation and archive controls', () => {
   // 归档弹窗使用紧凑模式：隐藏检查项、数据影响区间明细与证据材料，避免信息过载。
   assert.match(source, /<TaskReviewPanel :review-id="selectedEvent\.review_id" compact/)
   assert.match(source, /refreshSelectedReview/)
-  assert.match(source, /label: '处置操作'/)
+  // 处置入口收在「处置」页签：派单 / 反馈 / 审核归档 + 操作历史 + 关联任务
+  assert.match(source, /key: 'disposal', label: '处置'/)
+  assert.match(source, /aria-label="处置操作"/)
   assert.match(source, /派单处理/)
   assert.match(source, /工单内容/)
   assert.match(source, /dispatchDialogVisible/)
@@ -126,17 +128,31 @@ test('disposal area submits dispatch order, incremental feedback, and archive co
   assert.match(source, /暂无处置记录/)
 })
 
-test('fixed event detail presents old workbench style evidence sections', () => {
-  assert.match(source, /workbench-index/)
-  assert.match(source, /workbench-content/)
-  assert.match(source, /证据目录/)
+test('event review detail is organized around a horizontal event timeline with tabbed evidence', () => {
+  // 主视图是横向时间线带 + 同轴小时曲线 + 时刻切片，右栏随选中节点切换证据
+  assert.match(source, /<JiangsuTimelineBand/)
+  assert.match(source, /:empty-hints="TIMELINE_EMPTY_HINTS"/)
+  assert.match(source, /<JiangsuTimelineHourChart/)
+  assert.match(source, /aria-label="节点证据"/)
+  assert.match(source, /aria-label="时刻切片"/)
+  // 页签：事件脉络 / 核验项 / AI 梳理 / 处置 / 其他证据
+  assert.match(source, /key: 'timeline', label: '事件脉络'/)
+  assert.match(source, /key: 'checks', label: '核验项'/)
+  assert.match(source, /key: 'narrative', label: 'AI 梳理'/)
+  assert.match(source, /key: 'sources', label: '其他证据'/)
+  // 「其他证据」页：来源导航吸顶，点一下在页内滚到对应来源
+  assert.match(source, /tl-source-nav/)
   assert.match(source, /事件基础信息/)
+  assert.match(source, /sourceAnchors/)
+  assert.match(source, /function scrollToSource/)
+  assert.match(source, /aria-label="证据来源"/)
   assert.doesNotMatch(source, /抓取\/更新证据包/)
   assert.match(source, /sourceStatusClass/)
   assert.match(source, /查询时间窗口|time_range/)
   assert.match(source, /暂无.*数据/)
   assert.match(source, /sourceColumnDefinitions/)
-  assert.match(source, /getBoundingClientRect\(\)\.top <= containerTop \+ 8/)
+  // 来源列表与节点面板共用同一份来源状态（ok / empty / warn）
+  assert.match(source, /const anchorStateOf/)
   // 详情内容区不再注入固定高度的伪元素，避免证据内容后出现空白占位。
   assert.doesNotMatch(source, /workbench-content::after/)
   // 动环门控未命中时证据源返回 skipped，详情页按中性状态展示而非获取失败。
@@ -230,7 +246,7 @@ test('regional comparison owns delta bars while raw monitoring remains hidden ev
   assert.match(source, /POLLUTANT_SERIES/)
   assert.match(source, /WEATHER_SERIES/)
   assert.match(source, /recordPollutant/)
-  assert.match(source, /temperature: 4, humidity: 4, pressure: 5/)
+  assert.match(source, /temperature: windSpeedAxis \+ 2, humidity: windSpeedAxis \+ 2, pressure: windSpeedAxis \+ 3/)
   assert.match(source, /name: '气温 \(℃\) \/ 湿度 \(%\)'/)
   assert.match(source, /name: '气压 \(hPa\)', position: 'right'/)
   assert.match(source, /axisLabel: \{ show: gridIndex === 2/)
@@ -344,4 +360,15 @@ test('dispatch dialog submits a platform-defined alarm order type', () => {
   assert.match(source, /order_type: dispatchOrder\.value\.orderType/)
   assert.match(source, /platformOrderTypeOptions\.value = detail\.platform_order_types/)
   assert.match(source, /orderType: selectedEvent\.value\?\.platform_order_type \|\| 'InstrumentFault'/)
+})
+
+test('detail feedback, evidence refresh and complete row disclosure remain visible', () => {
+  assert.match(source, /class="detail-action-message"/)
+  assert.match(source, /@click="collectEvidence"/)
+  assert.match(source, /重新获取证据/)
+  assert.match(source, /当前展示前 12 条样例/)
+  assert.match(source, /查看全部记录/)
+  assert.match(source, /const refreshCurrentDetail = async \(\) =>/)
+  assert.match(source, /await refreshCurrentDetail\(\)/)
+  assert.match(source, /AI 研判结果已更新，当前详情已同步/)
 })

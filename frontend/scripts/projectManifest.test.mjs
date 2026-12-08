@@ -20,6 +20,7 @@ test('default project enables core and legacy', () => {
     brandLink: null,
     assistantName: null,
     defaultModelTier: null,
+    assistantLanding: false,
     features: {},
     agentModes: ['assistant', 'ppt', 'expert', 'query', 'report', 'chart', 'board', 'ops'],
     defaultAgentMode: 'assistant',
@@ -130,6 +131,23 @@ test('sidebar agent modes must be declared agent modes', () => {
   )
 })
 
+test('sidebar agent modes accept the assistant entry backing the new task shortcut', () => {
+  const tempRoot = resolve(import.meta.dirname, '../../../tmp/opencode/manifest-test')
+  mkdirSync(resolve(tempRoot, 'projects/demo'), { recursive: true })
+  mkdirSync(resolve(tempRoot, 'modules'), { recursive: true })
+  writeFileSync(resolve(tempRoot, 'projects/demo/project.yaml'), [
+    'schema_version: 1',
+    'project: demo',
+    'frontend:',
+    '  agent_modes: [assistant]',
+    '  sidebar_agent_modes: [assistant]',
+    ''
+  ].join('\n'))
+
+  const config = loadProjectBuildConfig({ projectId: 'demo', repoRoot: tempRoot })
+  assert.deepEqual(config.frontend.sidebarAgentModes, ['assistant'])
+})
+
 test('unknown agent scene override ids fail validation', () => {
   const tempRoot = resolve(import.meta.dirname, '../../../tmp/opencode/manifest-test')
   mkdirSync(resolve(tempRoot, 'projects/demo'), { recursive: true })
@@ -167,5 +185,49 @@ test('agent scene override mode ids must reference known modes', () => {
   assert.throws(
     () => loadProjectBuildConfig({ projectId: 'demo', repoRoot: tempRoot }),
     /unknown agent mode/
+  )
+})
+
+test('agent scene overrides accept project-scoped name and description', () => {
+  const tempRoot = resolve(import.meta.dirname, '../../../tmp/opencode/manifest-test')
+  mkdirSync(resolve(tempRoot, 'projects/demo'), { recursive: true })
+  mkdirSync(resolve(tempRoot, 'modules'), { recursive: true })
+  writeFileSync(resolve(tempRoot, 'projects/demo/project.yaml'), [
+    'schema_version: 1',
+    'project: demo',
+    'frontend:',
+    '  agent_scene_overrides:',
+    '    office:',
+    '      name: 日常办公',
+    '      description: 日常事务办理与内容创作',
+    '    monitoring:',
+    '      mode_ids: [query]',
+    ''
+  ].join('\n'))
+
+  const config = loadProjectBuildConfig({ projectId: 'demo', repoRoot: tempRoot })
+  assert.deepEqual(config.frontend.agentSceneOverrides, {
+    office: { modeIds: [], name: '日常办公', description: '日常事务办理与内容创作' },
+    monitoring: { modeIds: ['query'] }
+  })
+})
+
+test('agent scene override name and description must be non-empty strings', () => {
+  const tempRoot = resolve(import.meta.dirname, '../../../tmp/opencode/manifest-test')
+  mkdirSync(resolve(tempRoot, 'projects/demo'), { recursive: true })
+  mkdirSync(resolve(tempRoot, 'modules'), { recursive: true })
+  writeFileSync(resolve(tempRoot, 'projects/demo/project.yaml'), [
+    'schema_version: 1',
+    'project: demo',
+    'frontend:',
+    '  agent_scene_overrides:',
+    '    office:',
+    '      name: "  "',
+    ''
+  ].join('\n'))
+
+  assert.throws(
+    () => loadProjectBuildConfig({ projectId: 'demo', repoRoot: tempRoot }),
+    /agent_scene_overrides\.office\.name must be a non-empty string/
   )
 })

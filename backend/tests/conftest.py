@@ -25,10 +25,79 @@ os.environ.setdefault("TASK_REVIEW_STORAGE", "file")
 os.environ.setdefault("SMART_EVENT_STORAGE", "file")
 os.environ.setdefault("SCHEDULED_TASK_EXECUTION_STORAGE", "file")
 
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from types import SimpleNamespace as NS
 import pytest
 import pytest_asyncio
+
+
+@contextmanager
+def _rebound_project_bound_state():
+    """按当前 settings.project_id 重建 import 期项目绑定状态，退出还原。
+
+    部分模块在首次 import 时即按当时的 settings.project_id 固化项目状态：
+    - app.tools 构建全局工具注册表，tool_adapter 等模块又以
+      ``from app.tools import global_tool_registry`` 持有该实例的模块级引用；
+    - target_mode_contract 合并部署项目声明的 target_mode 契约到模块级字典；
+    - mode_workflows 合并部署项目声明的固定问数工作流工具集并注册进 catalog。
+    任何在收集期触达这些模块的测试都会把状态钉死在当时的部署项目上，使
+    fixture 只改 settings.project_id 的项目专属测试（如
+    project_config/test_guangdong_plugins.py）组合运行时项目工具/契约缺席。
+    这里重建注册表并换绑 sys.modules 中所有仍指向旧实例的引用、重放项目
+    声明合并；后续懒 import 的模块自然拿到新状态。退出时全部还原。
+    app.tools 未导入时本 helper 会触发首次构建（约十几秒，仅发生一次），
+    已导入时重建约 0.3s。
+    """
+    import app.tools as tools_module
+    from app.agent.workflow import mode_workflows as mode_workflows_module
+    from app.agent.workflow.target_mode_contract import (
+        TARGET_MODE_CONTRACTS,
+        _apply_declared_target_mode_contracts,
+    )
+    from app.tools import create_global_tool_registry
+
+    old_registry = tools_module.global_tool_registry
+    new_registry = create_global_tool_registry()
+    holders = [
+        module
+        for module in list(sys.modules.values())
+        if getattr(module, "global_tool_registry", None) is old_registry
+    ]
+    for module in holders:
+        module.global_tool_registry = new_registry
+
+    contracts_snapshot = dict(TARGET_MODE_CONTRACTS)
+    _apply_declared_target_mode_contracts()
+    specs_snapshot = {
+        workflow_id: dict(spec)
+        for workflow_id, spec in mode_workflows_module._QUERY_WORKFLOW_SPECS.items()
+    }
+    tool_sets_snapshot = dict(mode_workflows_module._QUERY_TOOL_SETS)
+    mode_workflows_module._apply_declared_fixed_query_workflows(
+        mode_workflows_module._load_declared_fixed_query_workflows()
+    )
+    try:
+        yield new_registry
+    finally:
+        for module in holders:
+            module.global_tool_registry = old_registry
+        TARGET_MODE_CONTRACTS.clear()
+        TARGET_MODE_CONTRACTS.update(contracts_snapshot)
+        mode_workflows_module._QUERY_WORKFLOW_SPECS.clear()
+        mode_workflows_module._QUERY_WORKFLOW_SPECS.update(specs_snapshot)
+        mode_workflows_module._QUERY_TOOL_SETS.clear()
+        mode_workflows_module._QUERY_TOOL_SETS.update(tool_sets_snapshot)
+        mode_workflows_module._register_query_workflows()
+
+
+@pytest.fixture
+def rebind_project_bound_state():
+    """提供按当前项目重建 import 期项目绑定状态的上下文管理器。
+
+    用法：先打补丁 settings.project_id，再 ``with rebind_project_bound_state():``
+    包住测试执行（顺序不能反，重建读取的就是当时的 project_id）。
+    """
+    return _rebound_project_bound_state
 
 
 @pytest_asyncio.fixture
