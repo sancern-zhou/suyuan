@@ -7,6 +7,6 @@ description: 广东运维工单审核链路：抽取对齐工单、流程、RF �
 tools:
   # 审核属重任务，默认仍委派 ops 模式；助手需要直接执行审核时按需启用。
   resident: []
-  deferred: [ops_audit_fetch_dataset, ops_audit_run_rules, ops_audit_inspect, ops_audit_reconcile_checklist, ops_audit_retrospective_stats]
+  deferred: [ops_audit_fetch_dataset, ops_audit_run_rules, ops_audit_inspect, ops_audit_reconcile_checklist, ops_audit_retrospective_stats, gd_ops_audit_evaluation]
 requires: []
 skills: [ops_work_order_audit]

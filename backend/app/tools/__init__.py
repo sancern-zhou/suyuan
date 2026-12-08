@@ -434,6 +434,16 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
     # 广东运维工单数据集 SQL 查询 + 指标语义层（guangdong 分支专属模块，仅 guangdong 项目加载）
     if getattr(context.manifest, "project", "") == "guangdong":
         try:
+            from app.agent.evaluation.jobs import register_evaluation_handler
+            from app.tools.guangdong.ops_audit_evaluation import (
+                JOB_KIND, GuangdongOpsAuditEvaluationTool, run_audit_evaluation_job,
+            )
+            registry.register(GuangdongOpsAuditEvaluationTool(), priority=52)
+            register_evaluation_handler("guangdong", JOB_KIND, run_audit_evaluation_job)
+            logger.info("tool_loaded", tool="gd_ops_audit_evaluation")
+        except ImportError as e:
+            logger.warning("tool_import_failed", tool="gd_ops_audit_evaluation", error=str(e))
+        try:
             from app.tools.query.guangdong_ops_sql_query.tool import ExecuteGuangdongMartSQLTool
             registry.register(ExecuteGuangdongMartSQLTool(), priority=47)
             logger.info("tool_loaded", tool="execute_guangdong_mart_sql")
