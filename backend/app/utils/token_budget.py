@@ -381,7 +381,11 @@ def estimate_final_request_input_tokens(messages, tools=None, provider=None, mod
     def visit(value):
         nonlocal media_cost
         if isinstance(value, dict):
-            if value.get("type") in {"image", "image_url"}:
+            # JSON Schema 可空联合类型的 "type" 是 list（如 ["string", "null"]），
+            # 必须用 tuple 成员检查（==比较）：set 成员检查会对 list 哈希并抛
+            # TypeError: unhashable type: 'list'，令含此类工具 schema 的会话
+            # 每次 LLM 调用都失败。
+            if value.get("type") in ("image", "image_url"):
                 media_cost += 1024 if str(value).lower().find("high") >= 0 else 768
             for child in value.values():
                 visit(child)
