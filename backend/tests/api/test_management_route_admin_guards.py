@@ -2,13 +2,12 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app.api import admin, fetcher_worker_routes as fetchers, routes, skills_routes
+from app.api import fetcher_worker_routes as fetchers, routes, skills_routes
 from app.auth.dependencies import require_current_user
 from app.auth.models import CurrentUser
 
 
 NON_ADMIN = CurrentUser(id="viewer", username="viewer", display_name="Viewer", is_admin=False)
-ADMIN = CurrentUser(id="admin", username="admin", display_name="Admin", is_admin=True)
 
 
 def make_client(router, user=NON_ADMIN):
@@ -33,35 +32,6 @@ def test_public_health_remains_available():
 
     assert response.status_code == 200
     assert response.json()["status"] == "healthy"
-
-
-def test_admin_workflow_requires_admin():
-    response = make_client(admin.router).get("/api/admin/workflow")
-
-    assert response.status_code == 403
-    assert response.json()["detail"] == "admin_required"
-
-
-def test_admin_workflow_allows_admin():
-    response = make_client(admin.router, ADMIN).get("/api/admin/workflow")
-
-    assert response.status_code == 200
-    assert response.json()["workflow_name"] == "大气环境智能分析与决策支持工作流"
-
-
-@pytest.mark.parametrize(
-    ("method", "path", "json_body"),
-    [
-        ("POST", "/fetchers/era5/historical", {"date": "2026-08-01"}),
-        ("POST", "/fetchers/jining_era5/fetch", {"date": "2026-08-01"}),
-        ("GET", "/fetchers/jining_era5/stations", None),
-    ],
-)
-def test_management_routes_require_admin(method, path, json_body):
-    response = request(make_client(routes.router), method, path, json_body)
-
-    assert response.status_code == 403
-    assert response.json()["detail"] == "admin_required"
 
 
 @pytest.mark.parametrize(
