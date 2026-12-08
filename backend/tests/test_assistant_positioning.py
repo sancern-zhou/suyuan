@@ -1,7 +1,8 @@
 """助手定位：面向环境监测分析和运维管理的智能体，不保留人格与个人事管理。
 
 守三件事：个人事工具不进助手白名单（项目覆盖也恢复不了）、人格与个人档案不进
-上下文、助手不召回个人长期记忆。执法备考模式仍保留个人记忆与档案，不受影响。
+上下文、个人记忆为显式自维护形态（注入两层记忆 + 记忆工具常驻，无自动整合、
+无 USER.md 档案）。执法备考模式仍保留个人记忆与档案，不受影响。
 """
 
 from unittest.mock import Mock
@@ -12,7 +13,11 @@ from app.agent.context.context_builder import SimplifiedContextBuilder
 from app.agent.prompts import tool_registry
 from app.agent.prompts.prompt_builder import build_react_system_prompt
 from app.agent.prompts.tool_registry import get_tools_by_mode
-from app.agent.react_agent import PERSONAL_MEMORY_MODES, USER_ISOLATED_SESSION_MODES
+from app.agent.react_agent import (
+    MEMORY_RECALL_MODES,
+    PERSONAL_MEMORY_MODES,
+    USER_ISOLATED_SESSION_MODES,
+)
 from config.settings import settings
 
 # 个人事管理：个人记忆与档案、提醒与后台计划、主动通知、事项跟进、使用指导建议。
@@ -94,13 +99,35 @@ def test_assistant_prompt_carries_no_persona_or_personal_management():
         "个人档案",
         "事项",
         "使用教练",
-        "MEMORY.md",
         "USER.md",
         # 个人提醒工具名；"到点提醒"作为定时任务的一种用法是合法的，不在此列
         "manage_assistant_schedule",
         "send_notification",
     ):
         assert marker not in prompt, marker
+
+
+def test_assistant_whitelist_carries_explicit_memory_tools():
+    # 个人记忆显式自维护三件套：常驻白名单，项目覆盖无法移除由交集过滤器保证。
+    tools = set(get_tools_by_mode("assistant"))
+
+    assert {"remember_fact", "replace_memory", "remove_memory"} <= tools
+
+
+def test_assistant_prompt_carries_memory_contract_only_with_path():
+    no_path = build_react_system_prompt("assistant")
+    with_path = build_react_system_prompt("assistant", memory_file_path="backend_data_registry/social/memory/web_x/MEMORY.md")
+
+    assert "个人记忆" not in no_path
+    assert "个人记忆（自维护）" in with_path
+    assert "backend_data_registry/social/memory/web_x/MEMORY.md" in with_path
+    # 常驻层走 edit_file 维护；事实层经工具维护、索引只读。
+    assert "edit_file" in with_path
+    assert "remember_fact" in with_path
+    assert "valid_until" in with_path
+    # 档案仍不回归：契约里只有 MEMORY.md，没有 USER.md。
+    assert "USER.md" not in with_path
+    assert "个人档案" not in with_path
 
 
 def test_assistant_still_delegates_office_work_and_keeps_media_rules():
@@ -152,10 +179,27 @@ def test_assistant_never_renders_a_user_profile_layer():
     assert builder._build_long_term_memory_layer() == ""
 
 
+def test_assistant_renders_memory_layer_but_not_user_profile():
+    builder = _builder()
+    builder.current_mode = "assistant"
+    builder.user_context = "姓名：张三"
+    builder.memory_context = "## 长期记忆\n- 用户负责 A、B 站点"
+
+    builder._apply_mode_context_policy("assistant")
+
+    layer = builder._build_long_term_memory_layer()
+    assert "<memory_document>" in layer
+    assert "A、B 站点" in layer
+    assert "<user_profile>" not in layer
+
+
 def test_assistant_uses_isolated_session_storage_without_personal_memory():
     assert "assistant" not in PERSONAL_MEMORY_MODES
     assert PERSONAL_MEMORY_MODES == {"enforcement_exam"}
     assert USER_ISOLATED_SESSION_MODES == {"assistant", "enforcement_exam"}
+    # 个人记忆召回恢复为显式自维护形态：assistant 在召回集合中，档案集合不收。
+    assert "assistant" in MEMORY_RECALL_MODES
+    assert MEMORY_RECALL_MODES == {"assistant", "enforcement_exam"}
 
 
 async def test_web_assistant_context_no_longer_loads_persona_files(tmp_path, monkeypatch):

@@ -1,9 +1,9 @@
 """
 记忆添加工具（remember_fact）
 
-后台记忆整合器专用：把蒸馏出的稳定事实写入事实层（facts/*.md，带来源、
-适用条件与可选失效日期，过期自动遗忘）。常驻长期记忆（MEMORY.md）由
-会话 Agent 通过 edit_file 直接维护，不经过本工具。
+把稳定事实写入事实层（facts/*.md，带来源、适用条件与可选失效日期，过期自动
+遗忘）。后台记忆整合器与助手模式的显式自维护共用本工具；常驻长期记忆
+（MEMORY.md）由会话 Agent 通过 edit_file 直接维护，不经过本工具。
 """
 
 from pathlib import Path
@@ -24,17 +24,18 @@ _memory_context: ContextVar[tuple[str | None, str | None]] = ContextVar(
 
 class RememberFactTool(LLMTool):
     """
-    记忆添加工具（后台整合器专用，写事实层 facts/*.md）
+    记忆添加工具（写事实层 facts/*.md）
 
     使用场景：
-    - 整合器从 dreaming 候选中筛出稳定、可长期复用的信息
+    - 后台记忆整合器从 dreaming 候选中筛出稳定、可长期复用的信息
+    - 助手模式显式自维护：记录该用户时间敏感、易变的事实
     - 时间敏感信息必须携带 valid_until
     """
 
     def __init__(self):
         super().__init__(
             name="remember_fact",
-            description="写入事实层记忆（facts/*.md，后台整合专用；带来源与适用条件，可选失效日期）",
+            description="写入事实层记忆（facts/*.md；带来源与适用条件，可选失效日期，过期自动遗忘）",
             category=ToolCategory.TASK_MANAGEMENT,
             function_schema=self._build_schema(),  # ✅ 传递 schema
             version="1.0.0",
@@ -61,7 +62,7 @@ class RememberFactTool(LLMTool):
         """构建工具schema"""
         return {
             "name": "remember_fact",
-            "description": "写入事实层记忆（facts/*.md，后台整合专用；带来源与适用条件，可选失效日期）",
+            "description": "写入事实层记忆（facts/*.md；带来源与适用条件，可选失效日期，过期自动遗忘）",
             "parameters": {
                 "type": "object",
                 "properties": {

@@ -1,8 +1,8 @@
 """
 记忆替换工具（replace_memory）
 
-后台记忆整合器专用：更新事实层（facts/*.md）中的既有事实。
-常驻长期记忆（MEMORY.md）由会话 Agent 通过 edit_file 直接维护。
+更新事实层（facts/*.md）中的既有事实。后台记忆整合器与助手模式的显式自维护
+共用本工具；常驻长期记忆（MEMORY.md）由会话 Agent 通过 edit_file 直接维护。
 """
 
 from pathlib import Path
@@ -23,7 +23,7 @@ _memory_context: ContextVar[tuple[str | None, str | None]] = ContextVar(
 
 class ReplaceMemoryTool(LLMTool):
     """
-    记忆替换工具（后台整合器专用，写事实层 facts/*.md）
+    记忆替换工具（写事实层 facts/*.md）
 
     使用场景：
     - 事实层中的信息已过时或被修正
@@ -33,7 +33,7 @@ class ReplaceMemoryTool(LLMTool):
     def __init__(self):
         super().__init__(
             name="replace_memory",
-            description="更新事实层记忆（facts/*.md）中的既有事实（后台整合专用）",
+            description="更新事实层记忆（facts/*.md）中的既有事实",
             category=ToolCategory.TASK_MANAGEMENT,
             function_schema=self._build_schema(),  # ✅ 传递 schema
             version="1.0.0",
@@ -42,7 +42,7 @@ class ReplaceMemoryTool(LLMTool):
 
     @classmethod
     def set_memory_context(cls, mode: str, user_id: str = None):
-        """设置当前的记忆上下文（由记忆整合Agent调用）"""
+        """设置当前的记忆上下文（由运行时按模式/用户在会话启动时调用）"""
         _memory_context.set((mode, user_id))
 
     @classmethod
@@ -54,7 +54,7 @@ class ReplaceMemoryTool(LLMTool):
         """构建工具schema"""
         return {
             "name": "replace_memory",
-            "description": "更新事实层记忆（facts/*.md）中的既有事实（后台整合专用）",
+            "description": "更新事实层记忆（facts/*.md）中的既有事实",
             "parameters": {
                 "type": "object",
                 "properties": {
