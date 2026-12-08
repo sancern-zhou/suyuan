@@ -33,14 +33,6 @@ export const listSessionResources = (sessionId, filters = {}) => {
   return request(query ? `${url}?${query}` : url)
 }
 
-export const resourceContentUrl = (sessionId, resourceId, { directory = false } = {}) => (
-  `${BASE_URL}/${encodeURIComponent(sessionId)}/resources/${encodeURIComponent(resourceId)}/content${directory ? '/' : ''}`
-)
-
-export const resourceDownloadUrl = (sessionId, resourceId) => (
-  `${resourceContentUrl(sessionId, resourceId)}?disposition=attachment`
-)
-
 export const invokeResourceAction = (actionUrl, payload = {}) => request(actionUrl, {
   method: 'POST',
   body: JSON.stringify(payload)

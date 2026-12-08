@@ -37,6 +37,19 @@ def test_public_health_remains_available():
 @pytest.mark.parametrize(
     ("method", "path", "json_body"),
     [
+        ("POST", "/fetchers/era5/historical", {"date": "2026-08-01"}),
+    ],
+)
+def test_management_routes_require_admin(method, path, json_body):
+    response = request(make_client(routes.router), method, path, json_body)
+
+    assert response.status_code == 403
+    assert response.json()["detail"] == "admin_required"
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "json_body"),
+    [
         ("GET", "/api/fetchers/status", None),
         ("POST", "/api/fetchers/trigger/example", None),
         ("POST", "/api/fetchers/pause/example", None),

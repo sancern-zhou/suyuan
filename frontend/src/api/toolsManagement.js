@@ -20,19 +20,6 @@ export async function getToolsList() {
 }
 
 /**
- * 获取单个工具详情
- * @param {string} toolName - 工具名称
- * @returns {Promise<Object>}
- */
-export async function getToolDetail(toolName) {
-  const response = await authFetch(`${API_BASE}/tools/${encodeURIComponent(toolName)}`)
-  if (!response.ok) {
-    throw new Error(`获取工具详情失败: ${response.statusText}`)
-  }
-  return response.json()
-}
-
-/**
  * 更新工具状态
  * @param {string} toolName - 工具名称
  * @param {boolean} enabled - 是否启用
@@ -48,18 +35,6 @@ export async function updateToolStatus(toolName, enabled) {
   })
   if (!response.ok) {
     throw new Error(`更新工具状态失败: ${response.statusText}`)
-  }
-  return response.json()
-}
-
-/**
- * 获取所有工具类别
- * @returns {Promise<Object>}
- */
-export async function getToolsCategories() {
-  const response = await authFetch(`${API_BASE}/tools/categories`)
-  if (!response.ok) {
-    throw new Error(`获取工具类别失败: ${response.statusText}`)
   }
   return response.json()
 }

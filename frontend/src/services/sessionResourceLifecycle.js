@@ -37,15 +37,6 @@ export function chooseRestoredResource(resourceStore, sessionId) {
   return { group, resource, targetTab: targetTab(group) }
 }
 
-export async function restoreSessionResources(resourceStore, sessionId, expectedVersion = 0) {
-  if (!sessionId) return null
-  resourceStore.activateSession(sessionId)
-  await resourceStore.loadCatalog(sessionId, { minimumVersion: expectedVersion })
-  if (resourceStore.activeSessionId !== sessionId) return null
-  await resourceStore.refreshIfNewer(sessionId, expectedVersion)
-  return chooseRestoredResource(resourceStore, sessionId)
-}
-
 export function applyResourceStreamEvent(resourceStore, event) {
   if (event?.type !== 'resources_changed') return null
   const payload = event.data || event

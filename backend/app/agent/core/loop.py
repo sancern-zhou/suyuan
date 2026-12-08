@@ -137,25 +137,5 @@ class ReActLoop:
             event["mode"] = self.current_mode
             yield event
 
-    def get_memory_stats(self) -> Dict[str, Any]:
-        session = self.memory.session
-        return {
-            "working_iterations": len(getattr(self.memory, "recent_iterations", [])),
-            "compressed_iterations": len(getattr(session, "compressed_iterations", [])),
-            "data_files": len(getattr(session, "data_files", [])),
-            "session_id": self.memory.session_id,
-        }
-
-    def get_agent_log_summary(self) -> Optional[Dict[str, Any]]:
-        if self.agent_logger:
-            return self.agent_logger.get_run_summary()
-        return None
-
-    def get_enhanced_stats(self) -> Dict[str, Any]:
-        stats = self.get_memory_stats()
-        if self.agent_logger:
-            stats["current_run"] = self.agent_logger.get_run_summary()
-        return stats
-
     def __repr__(self) -> str:
         return f"<ReActLoop session={self.memory.session_id} max_iter={self.max_iterations}>"

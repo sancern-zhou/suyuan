@@ -193,32 +193,6 @@ class ReactAgentAPI {
     })
   }
 
-  // 简单查询（非流式）；maxIterations 为 null 时不传（后端默认无步数上限）
-  async simpleQuery(query, maxIterations = null) {
-    const url = `${API_BASE_URL}/agent/query`
-    const body = { query }
-    if (maxIterations !== null) body.max_iterations = maxIterations
-
-    try {
-      const response = await authFetch(url, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(body)
-      })
-
-      if (!response.ok) {
-        throw new Error(`HTTP error! status: ${response.status}`)
-      }
-
-      return await response.json()
-    } catch (error) {
-      console.error('Query failed:', error)
-      throw error
-    }
-  }
-
   // 获取工具列表
   async getTools() {
     const url = `${API_BASE_URL}/agent/tools`

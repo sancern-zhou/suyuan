@@ -128,8 +128,6 @@ class ToolExecutor:
         # 只在未提供 tool_registry 时才注册内置工具
         if tool_registry is None:
             self._register_builtin_tools()
-        else:
-            self._register_special_tools()
 
         logger.info(
             "tool_executor_initialized",
@@ -180,7 +178,6 @@ class ToolExecutor:
                 count=len(real_tools)
             )
 
-            self._register_special_tools()
 
         except ImportError as e:
             logger.warning(
@@ -194,10 +191,6 @@ class ToolExecutor:
                 error=str(e),
                 exc_info=True
             )
-
-    def _register_special_tools(self):
-        """保留扩展点；Anthropic 原生格式下不注册完成类伪工具。"""
-        logger.info("special_tools_registered", tools=[])
 
     def register_tool(self, name: str, func: Callable):
         """
