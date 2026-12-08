@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import asyncio
+from typing import Optional
 
 import pytest
 
@@ -112,7 +113,8 @@ def test_with_guides_describe_existing_table_shows_chinese_name_and_note(guided_
         {"COLUMN_NAME": "CREATETIME", "DATA_TYPE": "datetime", "CHARACTER_MAXIMUM_LENGTH": None, "IS_NULLABLE": "YES"},
     ]
 
-    def fake_query(sql: str, database: str) -> list:
+    # 江苏侧 _execute_query 带可选 parameters 参数（共享测试在江苏分支的适配）
+    def fake_query(sql: str, database: str, parameters: Optional[list] = None) -> list:
         if "INFORMATION_SCHEMA.TABLES" in sql:
             return [{"TABLE_SCHEMA": "dbo"}]
         if "INFORMATION_SCHEMA.COLUMNS" in sql:

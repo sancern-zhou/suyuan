@@ -23,7 +23,6 @@ def test_default_project_loads_legacy_module():
         "expert",
         "query",
         "report",
-        "chart",
         "board",
         "ops",
     ]
@@ -76,10 +75,11 @@ def test_jiangsu_project_owns_station_fault_automation_surfaces():
     assert context.manifest.backend.fetchers == [
         "jiangsu_station_fault_event",
         "jiangsu_fault_work_order_review_event",
-        "jiangsu_fault_work_order_review_rerun",
+        "jiangsu_fault_work_order_review_feedback",
         "task_review_feedback",
         "jiangsu_nmc_observed_weather",
         "jiangsu_smart_event_alarm_sync",
+        "jiangsu_smart_event_platform_sync",
         "jiangsu_data_audit_review_event",
     ]
     assert "execute_sql_query" in context.manifest.backend.agent_mode_tools["jiangsu_query"]
