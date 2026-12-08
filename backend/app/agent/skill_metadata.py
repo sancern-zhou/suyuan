@@ -1,7 +1,6 @@
 """Published composer metadata for selectable skills."""
 
 SKILL_METADATA = {
-    "air_quality_data_quality_analysis": {"enabled": True, "aliases": [], "required_tools": []},
     "analysis_report_workflow": {
         "enabled": True,
         "aliases": ["分析报告工作流", "报告生成工作流", "通用报告技能"],
@@ -28,23 +27,6 @@ SKILL_METADATA = {
             "grep",
         ],
     },
-    "city_pollution_process_analysis": {"enabled": True, "aliases": [], "required_tools": []},
-    "fault_work_order_analysis": {
-        "enabled": True,
-        "aliases": ["故障工单分析"],
-        "required_tools": [
-            "ops_audit_fetch_dataset", "execute_ops_sql_query", "execute_python",
-            "create_business_chart", "create_report_package",
-        ],
-    },
-    "operation_availability_root_cause_analysis": {
-        "enabled": True,
-        "aliases": ["运维有效率归因", "断数故障归因"],
-        "required_tools": [
-            "call_sub_agent", "ops_audit_fetch_dataset", "ops_audit_run_rules",
-            "execute_ops_sql_query",
-        ],
-    },
     "ops_work_order_audit": {
         "enabled": True,
         "aliases": ["运维工单审核"],
@@ -60,13 +42,6 @@ SKILL_METADATA = {
             "ops_audit_reconcile_checklist", "ops_audit_retrospective_stats",
             "read_file", "write_file",
         ],
-    },
-    "pollution_alert_classification": {"enabled": True, "aliases": [], "required_tools": []},
-    "pollution_fault_diagnosis": {"enabled": True, "aliases": [], "required_tools": []},
-    "ppt_master_workflow": {
-        "enabled": True,
-        "aliases": [],
-        "required_tools": ["read_file"],
     },
     "pptx_authoring": {
         "enabled": True,
@@ -90,22 +65,6 @@ SKILL_METADATA = {
         "required_tools": ["read_file", "execute_python", "validate_office"],
     },
     "routine_monitoring_analysis_expert": {"enabled": True, "aliases": [], "required_tools": []},
-    "skill_template": {"enabled": False, "aliases": [], "required_tools": []},
-    "top3_city_identification_rules": {"enabled": True, "aliases": [], "required_tools": []},
-    "上个月污染特征与溯源分析": {
-        "enabled": True, "aliases": [], "required_tools": ["call_sub_agent"],
-    },
-    "广东省空气质量形势分析汇报PPT": {
-        "enabled": True,
-        "aliases": [],
-        # 2026-11 起 PPT 管线退役，改走 pptx_authoring 技能路线（技能正文需在 project/guangdong 分支同步更新）
-        "required_tools": ["create_business_chart", "read_file", "execute_python", "validate_pptx"],
-    },
-    "抓取生态环境部全国环境空气质量状况页面和图片技能": {
-        "enabled": True,
-        "aliases": [],
-        "required_tools": ["browser", "write_file", "create_report_package"],
-    },
     "生态环境招投标市场分析": {
         "enabled": True,
         "aliases": ["招投标市场分析", "招投标半月报", "招投标月报", "招投标市场日报生成", "招投标日报"],
@@ -116,13 +75,5 @@ SKILL_METADATA = {
             "execute_python", "create_business_chart",
             "create_report_package",
         ],
-    },
-    "昨日污染特征与溯源分析": {
-        "enabled": True, "aliases": [], "required_tools": ["call_sub_agent"],
-    },
-    "污染推理分析": {
-        "enabled": True,
-        "aliases": ["污染深度推理"],
-        "required_tools": ["read_file", "call_sub_agent", "write_file"],
     },
 }

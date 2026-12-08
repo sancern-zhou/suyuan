@@ -12,7 +12,6 @@ frontend:
     - expert
     - query
     - report
-    - chart
     - board
     - ops
   agent_platform_layout: scenes
