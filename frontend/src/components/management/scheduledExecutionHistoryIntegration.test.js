@@ -147,11 +147,12 @@ test('report modal swaps fullscreen toggle for a multi-format download dropdown'
 })
 
 
-test('results view opens the report with the preview ticket through the content endpoint', () => {
+test('results view prefers the issued report preview URL and falls back to a ticket URL', () => {
   const source = readSource('./ScheduledTaskResultsView.vue')
 
   assert.match(source, /record\.has_report/)
-  assert.match(source, /record\?\.preview_ticket/)
+  assert.match(source, /if \(record\.report_preview_url\) return gatewayUrl\(record\.report_preview_url\)/)
+  assert.match(source, /if \(!record\.preview_ticket\) return ''/)
   assert.match(source, /\/report\/_t\/\$\{encodeURIComponent\(record\.preview_ticket\)\}\/report\.html/)
 })
 

@@ -6,10 +6,8 @@ fallback for transient capacity errors and auth rejections (relay gateways
 often return 403 transiently), and keep context-overflow errors on the
 compaction path instead of moving them to another model.
 """
-import asyncio
 import re
 import time
-import weakref
 from dataclasses import dataclass
 from typing import Iterable, Optional
 
@@ -61,42 +59,14 @@ class LLMResponseRejectedError(Exception):
         self.reason = reason
         self.attempts = attempts or []
         super().__init__(reason)
-_pool_semaphores: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
-_pool_semaphore_limits: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
+
+
 _cooldowns: dict[str, tuple[float, LLMFailure]] = {}
 # provider -> (连续失败次数, 最近一次失败时间戳)。用于指数退避：同一 provider 在
 # 短窗口内反复失败（网关故障、key 过期、payload 持续超限）时，冷却时长按 60→120→
 # 240→480→900s 翻倍，避免 60s 固定冷却过期后立刻撞回故障节点空烧一整个
 # first-token 超时（2026-11-11 14:02-14:18 一次 run 因此拖长 4~5 倍）。
 _failure_streaks: dict[str, tuple[int, float]] = {}
-
-
-def _pool_key(provider: Optional[str] = None, model: Optional[str] = None) -> str:
-    provider_key = (provider or "global").strip().lower() or "global"
-    model_key = (model or "").strip().lower()
-    return f"{provider_key}:{model_key}" if model_key else provider_key
-
-
-def get_llm_pool_semaphore(provider: Optional[str] = None, model: Optional[str] = None) -> asyncio.Semaphore:
-    """Deprecated: 固定信号量已被 AIMD 治理器取代（app.services.llm_concurrency）。
-
-    仅为向后兼容保留；新的模型请求一律走 ``llm_request_slot``。
-    """
-    key = _pool_key(provider, model)
-    limit = max(1, int(getattr(settings, "llm_global_max_concurrency", 2) or 2))
-    loop = asyncio.get_running_loop()
-    semaphores = _pool_semaphores.setdefault(loop, {})
-    limits = _pool_semaphore_limits.setdefault(loop, {})
-    if key not in semaphores or limits.get(key) != limit:
-        semaphores[key] = asyncio.Semaphore(limit)
-        limits[key] = limit
-        logger.info("llm_pool_concurrency_configured", pool_key=key, limit=limit)
-    return semaphores[key]
-
-
-def get_global_llm_semaphore() -> asyncio.Semaphore:
-    """Backward-compatible alias for the default pool."""
-    return get_llm_pool_semaphore()
 
 
 def parse_fallback_candidates(

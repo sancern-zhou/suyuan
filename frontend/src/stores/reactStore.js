@@ -124,24 +124,6 @@ export const extractMapProgram = (data = {}) => data?.map_program ||
   data?.result?.metadata?.map_program ||
   null
 
-export const buildMapContext = (targetState = {}, options = {}) => {
-  const { consume = true, limit = 10 } = options
-  const events = Array.isArray(targetState.mapEvents) ? targetState.mapEvents : []
-  if (events.length === 0) return null
-
-  const selectedEvents = events.slice(-limit)
-  if (consume) {
-    targetState.mapEvents = []
-  }
-
-  return {
-    type: 'map_context',
-    session_id: targetState.sessionId || selectedEvents[selectedEvents.length - 1]?.session_id || null,
-    current_program: targetState.currentMapProgram || null,
-    events: selectedEvents
-  }
-}
-
 export const applyMapProgramMetadata = (targetState, data = {}) => {
   const mapProgram = extractMapProgram(data)
   if (mapProgram) {

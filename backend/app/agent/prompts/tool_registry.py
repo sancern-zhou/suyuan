@@ -762,11 +762,6 @@ def get_tool_order(mode: str) -> List[str]:
     return list(get_tools_by_mode(mode).keys())
 
 
-def get_tool_order_by_mode(mode: str) -> List[str]:
-    """Compatibility alias for callers that name the mode explicitly."""
-    return get_tool_order(mode)
-
-
 # ========================================
 # Deferred Tools（tool_search 按需注入 schema）
 # ========================================

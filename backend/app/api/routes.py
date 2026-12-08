@@ -29,11 +29,5 @@ async def health_check():
     }
 
 
-@router.options("/config")
-async def config_options():
-    """Handle OPTIONS preflight request for /config endpoint."""
-    return {}
-
-
 # Canonical tools API (mounted under /api by core.routing).
 router.include_router(tool_router)

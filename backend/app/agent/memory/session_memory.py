@@ -954,11 +954,6 @@ class SessionMemory:
             lines.append(f"{index}. {item['summary']}\n")
         return "".join(lines)
 
-    def get_file_references(self) -> Dict[str, str]:
-        """Expose the mapping between data identifiers and file paths."""
-
-        return dict(self.data_files)
-
     def compact_completed_drawio_turns_for_next_user_turn(self) -> None:
         """Compact completed draw.io XML before a new user turn starts.
 

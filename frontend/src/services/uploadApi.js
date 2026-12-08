@@ -70,38 +70,6 @@ export async function uploadChatFile(file, sessionId, mode = 'assistant') {
 }
 
 /**
- * 获取文件信息
- * @param {string} fileId - 文件ID
- * @returns {Promise<Object>} 文件信息
- */
-export async function getFileInfo(fileId) {
-  const response = await authFetch(`/api/upload/${fileId}/info`);
-
-  if (!response.ok) {
-    throw new Error('获取文件信息失败');
-  }
-
-  return await response.json();
-}
-
-/**
- * 删除上传的文件
- * @param {string} fileId - 文件ID
- * @returns {Promise<Object>} 删除结果
- */
-export async function deleteChatFile(fileId) {
-  const response = await authFetch(`/api/upload/${fileId}`, {
-    method: 'DELETE',
-  });
-
-  if (!response.ok) {
-    throw new Error('删除文件失败');
-  }
-
-  return await response.json();
-}
-
-/**
  * 获取文件URL
  * @param {string} fileId - 文件ID
  * @returns {string} 文件访问URL
@@ -226,12 +194,3 @@ export function createImagePreview(file) {
     reader.readAsDataURL(file);
   });
 }
-
-export default {
-  uploadChatFile,
-  getFileInfo,
-  deleteChatFile,
-  getFileUrl,
-  validateFile,
-  createImagePreview,
-};
