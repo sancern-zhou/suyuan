@@ -493,6 +493,24 @@ class ToolExecutor:
                 "available_tools": available_tools
             }
 
+        # Step 1b: 管理员专属工具执行层硬校验。schema/名单层已把工具从非管理员
+        # 面前隐藏，这里再按运行时认证身份拦截一次——自定义会话、旧会话回放、
+        # 子 Agent 继承的工具名都无法绕过。身份只认服务端写入的运行时标志；
+        # execution_context 缺失时回退到 executor 自身的元数据（同一来源）。
+        from app.agent.admin_scope import (
+            admin_only_tools,
+            denied_tool_result,
+            is_admin_context,
+            is_admin_runtime,
+        )
+
+        if tool_name in admin_only_tools():
+            is_admin = is_admin_context(execution_context) or is_admin_runtime(
+                getattr(self, "runtime_metadata", None)
+            )
+            if not is_admin:
+                return denied_tool_result(tool_name)
+
         # Step 2: 执行工具
         try:
             tool_func = self.tool_registry[tool_name]

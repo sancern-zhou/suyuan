@@ -46,8 +46,16 @@ class ViewSkillTool(LLMTool):
                 },
             },
         )
+        # 执行层管理员技能校验需要运行时身份（executor 经 __execution_context 注入）。
+        self.wants_context = True
 
-    async def execute(self, name: str, include_drafts: bool = False, **kwargs) -> Dict[str, Any]:
+    async def execute(
+        self,
+        name: str,
+        include_drafts: bool = False,
+        context: Any = None,
+        **kwargs
+    ) -> Dict[str, Any]:
         skills_dir = drafts_dir = None
         search_dirs: list = []
         try:
@@ -70,6 +78,20 @@ class ViewSkillTool(LLMTool):
             content = skill_file.read_text(encoding="utf-8")
             metadata = parse_skill_metadata(content, skill_file.name)
             is_draft = drafts_dir.resolve() in skill_file.resolve().parents
+
+            # 项目声明为仅管理员的技能：非管理员即使拿到 id 也读不到正文。
+            from app.agent.admin_scope import admin_only_skills, is_admin_context
+
+            if (
+                not is_admin_context(context)
+                and self._skill_id(skill_file) in admin_only_skills()
+            ):
+                return {
+                    "success": False,
+                    "error": f"skill_admin_only: {name}",
+                    "summary": "该技能仅对管理员开放，当前账号无权读取。",
+                    "admin_only": True,
+                }
 
             return {
                 "success": True,
@@ -109,3 +131,8 @@ class ViewSkillTool(LLMTool):
                 "error": str(exc),
                 "summary": f"读取技能失败：{str(exc)[:80]}",
             }
+
+    @staticmethod
+    def _skill_id(skill_file: Path) -> str:
+        """与目录公告一致的技能 id：目录包取目录名，平铺文件取文件名。"""
+        return skill_file.parent.name if skill_file.name == "SKILL.md" else skill_file.stem
