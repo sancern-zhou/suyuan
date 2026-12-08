@@ -24,7 +24,6 @@ class RouterSpec:
 
 
 ROUTER_REGISTRY = [
-    RouterSpec("app.api.report_library_routes", description="Smart report library", owner="core"),
     RouterSpec("app.api.assistant_routes", description="Shared assistant Web workspace", owner="core"),
     RouterSpec("app.api.task_review_routes", description="Unified human task review", owner="core"),
     RouterSpec(
@@ -55,7 +54,6 @@ ROUTER_REGISTRY = [
         description="External SSO session reuse",
         owner="core",
     ),
-    RouterSpec("app.api.admin", description="Admin interface"),
     RouterSpec("app.api.agent", description="ReAct Agent API"),
     RouterSpec("app.api.agent_memory_routes", description="Agent mode memory view/edit", owner="core"),
     RouterSpec("app.api.human_feedback_routes", description="Agent human feedback"),
@@ -66,7 +64,6 @@ ROUTER_REGISTRY = [
     RouterSpec("app.api.knowledge_scene_routes", prefix="/api", description="Knowledge Scene API"),
     RouterSpec("app.api.report_generation", prefix="/api", description="Report generation"),
     RouterSpec("app.api.expert_deliberation", prefix="/api", description="Expert deliberation"),
-    RouterSpec("app.api.monitoring", description="LLM monitoring"),
     RouterSpec("app.api.image_routes", prefix="/api", description="Image cache API"),
     RouterSpec("app.api.session_routes", description="Session management"),
     RouterSpec("app.api.workflow_routes", description="Agent workflow inspection and cancellation"),
