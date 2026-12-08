@@ -111,3 +111,15 @@ C:\Users\Administrator\Tools\PortableGit\bin\git.exe pull
 cd frontend && set PATH=M:\suyuan-tools\node;%PATH% && call npm run build:standalone
 deploy-local\stop-all.bat && deploy-local\start-web.bat && deploy-local\start-worker.bat && deploy-local\start-frontend.bat
 ```
+
+## 后端服务停止卡死（venv 启动器间接层，2026-12-07 事故与修复）
+
+**症状**：`net stop suyuan-worker` 报 2189（服务未及时响应停止请求）、`sc stop` 报 1061，wrapper 日志（`backend\logs\suyuan-worker.wrapper.log`）里**没有**对应时间的 "Stopping suyuan-worker" 行——SCM 停止请求根本没到达服务进程。
+
+**根因**：服务 XML 用 venv 的 `Scripts\python.exe` 启动。该文件是启动器外壳，真实解释器是它派生的孙进程（wrapper 日志里的 PID ≠ 持端口 PID），WinSW 的停止信号与强杀树都可能到不了真实解释器；SCM 停止请求悬空后控制通道卡死，后续 `net stop` 全部 2189、`sc stop` 全部 1061。
+
+**修复（2026-12-07，已落地）**：
+- worker / web / embedding 三个服务 XML 弃用 venv 启动器，改基础解释器直启 + `PYTHONPATH` 指向 venv site-packages（`M:\suyuan-tools\winsvcs\<服务>\<服务>.xml`，改动前备份 `.bak.20261207`）。worker 另加 `<stoptimeout>30 sec</stoptimeout>` 给运行中任务留退出时间。worker 已重启验证；web/embedding 下次自然重启生效。
+- `restart-backend.bat` 增加 SCM 卡死自愈：net stop 32s 未停时按端口 LISTENING PID 强杀（用 PowerShell `Stop-Process`——`taskkill` 会卡 WMI 超时）→ 清 wrapper 残留 → `sc stop` 促清算 → 轮询 STOPPED 后照常拉起。
+
+**人工兜底**（自愈也失败时）：PowerShell `Stop-Process -Id <持端口PID> -Force` → `sc stop <服务名>` 等到 STOPPED → `net start`。验证服务树单 PID：wrapper 日志里 "Started process <pid>" 应与 `netstat` 持端口 PID 一致（新 XML 生效后必然一致）。

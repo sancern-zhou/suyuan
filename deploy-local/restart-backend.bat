@@ -62,20 +62,55 @@ sc query %SVC% | findstr "RUNNING" >nul
 if errorlevel 1 goto :stopped
 set /a WAITED=WAITED+4
 if %WAITED% geq 32 (
-    echo [ERROR] %SVC% still RUNNING after net stop retries ^(SCM refused the stop, e.g. error 2189^).
-    echo         Stop it from an elevated console session on the server, or reboot at a quiet hour.
-    set FAILED=1
-    exit /b 1
+    echo [WARN] SCM refused the stop ^(2026-12-07 incident: venv launcher PID indirection
+    echo        wedges the control channel - net stop 2189 / sc stop 1061, wrapper log has
+    echo        no "Stopping" line^). Forcing recovery...
+    goto :force_recover
 )
 ping -n 5 127.0.0.1 >nul
 goto :wait_stop
 
+:force_recover
+rem -- Self-heal for the wedged SCM stop (see service XML comment 2026-12-07).
+rem -- 1) kill the REAL interpreter holding the port: taskkill can hang on its WMI
+rem --    name lookup, use PowerShell Stop-Process instead.
+for /f "tokens=5" %%p in ('netstat -ano ^| findstr /R ":%PORT%[^0-9]" ^| findstr "LISTENING"') do (
+    echo   force-killing port %PORT% listener pid %%p
+    powershell -NoProfile -Command "Stop-Process -Id %%p -Force -ErrorAction Continue" >nul 2>&1
+)
+rem -- 2) kill leftover wrapper/launcher processes (image name = service id).
+for /f "tokens=2" %%p in ('tasklist ^| findstr /I "%SVC%.exe"') do (
+    echo   force-killing leftover wrapper pid %%p
+    powershell -NoProfile -Command "Stop-Process -Id %%p -Force -ErrorAction Continue" >nul 2>&1
+)
+rem -- 3) nudge SCM to reconcile (stop request goes through once the handle is
+rem --    gone), then poll for STOPPED with a bounded wait.
+sc stop %SVC% >nul 2>&1
+set /a RECW=0
+:rec_wait
+sc query %SVC% | findstr "STOPPED" >nul
+if not errorlevel 1 (
+    echo   %SVC% reconciled to STOPPED after force recovery.
+    goto :stopped
+)
+set /a RECW=RECW+5
+if %RECW% geq 60 (
+    echo [ERROR] %SVC% not STOPPED after force recovery ^(SCM still wedged^).
+    echo         Manual intervention needed: Task Manager kill, or reboot at a quiet hour.
+    set FAILED=1
+    exit /b 1
+)
+ping -n 6 127.0.0.1 >nul
+goto :rec_wait
+
 :stopped
 rem -- 2) kill leftover listeners (orphan workers) on the port --
+rem -- PowerShell Stop-Process, not taskkill: taskkill's WMI name lookup can hang
+rem -- and silently do nothing on wedged python processes (2026-12-07 incident).
 set /a KILLED=0
 for /f "tokens=5" %%p in ('netstat -ano ^| findstr /R ":%PORT%[^0-9]" ^| findstr "LISTENING"') do (
     echo   killing leftover listener pid %%p
-    taskkill /F /PID %%p >nul 2>&1
+    powershell -NoProfile -Command "Stop-Process -Id %%p -Force -ErrorAction Continue" >nul 2>&1
     set /a KILLED=KILLED+1
 )
 if %KILLED% gtr 0 ping -n 4 127.0.0.1 >nul
