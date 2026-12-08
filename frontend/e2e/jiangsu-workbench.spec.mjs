@@ -561,10 +561,10 @@ test('智能事件面板在工作台之外保持原有呈现（任务调度中�
   await expect(page.locator('.panel-header h2')).toHaveText('智能事件详情')
   await expect(page.getByRole('button', { name: '返回列表' })).toBeVisible()
   await expect(page.locator('.event-detail .detail-header h3')).toHaveText('泰兴站疑似站房环境影响')
-  // 派单 / 反馈 / 审核与归档与关联任务收在「处置」页签里
-  await page.getByRole('tab', { name: '处置' }).click()
+  // 原版研判中心布局：处置与关联任务直接在证据分区里，不在页签里；
+  // 时间线版工作台面板是另一份组件（JiangsuSmartEventWorkbenchPanel），两版并存
   await expect(page.getByRole('button', { name: '审核与归档' })).toBeVisible()
-  await expect(page.locator('.task-card')).toHaveCount(2)
+  await expect(page.locator('.workbench-index-item', { hasText: '关联任务' })).toHaveCount(1)
   expect(unexpected).toEqual([])
   expect(errors).toEqual([])
 })
