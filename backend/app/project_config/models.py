@@ -341,6 +341,12 @@ class BackendManifest(StrictModel):
     # 共享"环境空气质量标准过渡阶段"段落开关：非大气项目（如声环境）关闭，
     # 避免把 PM10/PM2.5 限值写进不相关的系统提示词。
     air_quality_standard_transition: bool = True
+    # 仅管理员可用的工具与技能（项目声明）。列出的工具不进非管理员的工具
+    # schema、工具名单与 tool_search 候选，执行层再按运行时认证身份硬校验
+    # （提示词/委派/自定义会话都绕不过）；技能同理从目录公告、list_skills 与
+    # view_skill 中剔除。缺省空列表 = 不限制，其它项目零行为变化。
+    admin_only_tools: list[str] = Field(default_factory=list)
+    admin_only_skills: list[str] = Field(default_factory=list)
     agent_workflow_modes: dict[str, WorkflowModeManifest] = Field(default_factory=dict)
     agent_workflow_parents: dict[str, WorkflowParentManifest] = Field(default_factory=dict)
     # Per-tool project options for shared tools (e.g. execute_sql_query
@@ -388,6 +394,8 @@ class BackendManifest(StrictModel):
     _unique_agent_mode_tools = field_validator("agent_mode_tools")(unique_string_lists)
     _unique_agent_mode_extra_tools = field_validator("agent_mode_extra_tools")(unique_string_lists)
     _unique_agent_mode_deferred_tools = field_validator("agent_mode_deferred_tools")(unique_string_lists)
+    _unique_admin_only_tools = field_validator("admin_only_tools")(unique)
+    _unique_admin_only_skills = field_validator("admin_only_skills")(unique)
 
     @model_validator(mode="after")
     def validate_map_boundary_assets(self):
