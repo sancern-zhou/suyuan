@@ -247,6 +247,10 @@ def classify_llm_failure(err: object) -> LLMFailure:
         # 上游流被截断/零内容块：本轮没有可用输出，换候选重放即可，
         # 不该把它当成 provider 级故障（不打 cooldown）。
         return LLMFailure("invalid_response", None, None, message)
+    # 本地预算硬校验（ContextBudgetExceeded）按类型归为上下文溢出：
+    # 同负载换候选没有意义，正确处置是交运行时空压缩后重跑。
+    if name == "ContextBudgetExceeded":
+        return LLMFailure("context_overflow", status, code, message)
     if is_context_overflow_message(message):
         return LLMFailure("context_overflow", status, code, message)
     if is_media_fetch_failure_message(message):

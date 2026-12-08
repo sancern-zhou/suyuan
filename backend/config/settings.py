@@ -557,6 +557,24 @@ class Settings(BaseSettings):
         default=200000,
         description="上下文窗口大小（tokens）：token_budget_manager 压缩预算与 context_usage 指示器的单一事实源",
     )
+    llm_model_budgets: Dict[str, Dict[str, int]] = Field(
+        default={},
+        description='Explicit provider/model token budgets, keyed by "provider/model" or model with context_window/input_limit/output_limit',
+    )
+    llm_model_budgets_use_builtin_profiles: bool = Field(
+        default=True,
+        description="未显式配置时按内置模型族档案估算窗口/输出上限；关闭后未知模型一律沿用 LLM_CONTEXT_WINDOW_TOKENS",
+    )
+    llm_agent_context_budget_enforced: bool = Field(
+        default=False,
+        description="启用 Agent 最终 LLM 候选请求的输入/输出预算硬校验；默认关闭以保持旧调用兼容",
+    )
+    llm_compact_summary_max_tokens: int = Field(
+        default=8192, ge=1, description="上下文压缩摘要首轮最大输出 tokens",
+    )
+    llm_compact_summary_retry_max_tokens: int = Field(
+        default=16384, ge=1, description="上下文压缩摘要重试最大输出 tokens",
+    )
     doubao_api_key: Optional[str] = Field(default=None, description="Doubao-compatible gateway API key")
     doubao_base_url: str = Field(
         default="https://doubao.best/v1",

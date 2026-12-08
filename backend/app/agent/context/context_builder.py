@@ -242,7 +242,10 @@ class SimplifiedContextBuilder:
             )
 
             # ✅ 修复：直接压缩 conversation_history 并持久化到 session
-            compressed_history = await self._compress_and_persist_history(conversation_history)
+            compressed_history = await self._compress_and_persist_history(
+                conversation_history,
+                fixed_tokens=system_tokens + user_tokens,
+            )
 
             # 用压缩后的历史重新构建 user_conversation
             user_conversation = self._build_user_conversation(
@@ -967,18 +970,32 @@ class SimplifiedContextBuilder:
         messages = self.memory.session.get_messages_for_llm()
         if not messages:
             return False
+        before_tokens = self._estimate_messages_tokens(messages)
         compacted = await self._compress_and_persist_history(messages, force_reason=reason)
         if compacted is None:
             return False
-        return len(compacted) < len(messages)
+        after_tokens = self._estimate_messages_tokens(compacted)
+        # 以实际上下文体积判断进展：摘要重排后条数可能相同甚至更多，
+        # 但内容显著缩短时仍应继续，避免误判"无法缩减"而终止运行。
+        return after_tokens < before_tokens or len(compacted) < len(messages)
 
-    def _enforce_compact_floor(self, messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    def _enforce_compact_floor(
+        self,
+        messages: List[Dict[str, Any]],
+        *,
+        fixed_tokens: int = 0,
+    ) -> List[Dict[str, Any]]:
         """收敛硬下限：LLM 摘要后仍超阈值时确定性丢弃中段。
 
         保留首条（压缩产物中的 compact_memory/锚点）+ 最近尾部，逐条收缩
         直至回到阈值内——防止"摘要本身膨胀→每轮空转压缩"的不收敛循环。
+
+        Args:
+            fixed_tokens: 每条请求固定占用（系统提示、当前用户内容、工具 schema
+                等不参与压缩的部分）；历史目标预算需先扣除它，否则固定上下文
+                较大的模式会在历史仍可压缩时提前丢消息。
         """
-        max_allowed = int(self.max_context_tokens * self.compression_threshold)
+        max_allowed = max(1024, int(self.max_context_tokens * self.compression_threshold) - max(0, fixed_tokens))
 
         def _over(msgs: List[Dict[str, Any]]) -> bool:
             return self._estimate_messages_tokens(msgs) > max_allowed
@@ -1019,6 +1036,7 @@ class SimplifiedContextBuilder:
         conversation_history: Optional[List[Dict[str, Any]]],
         *,
         force_reason: str = "context_tokens_exceeded",
+        fixed_tokens: int = 0,
     ) -> Optional[List[Dict[str, Any]]]:
         """
         压缩对话历史并持久化到 session
@@ -1036,14 +1054,31 @@ class SimplifiedContextBuilder:
             return None
 
         try:
-            # 使用 LLM 压缩对话历史
-            compressed_messages = await self.compressor.compress(
+            # 使用 LLM 压缩对话历史（目标值供压缩器做 Token 感知的保留段选择）
+            compressed_messages = await self._compress_with_history_target(
                 conversation_history,
-                force=True,
-                force_reason=force_reason
+                force_reason=force_reason,
+                fixed_tokens=fixed_tokens,
             )
             # 收敛硬下限：摘要后仍超阈值则确定性丢弃中段，保证压缩必然收敛
-            compressed_messages = self._enforce_compact_floor(compressed_messages)
+            compressed_messages = self._enforce_compact_floor(
+                compressed_messages,
+                fixed_tokens=fixed_tokens,
+            )
+            # 丢中段可能拆开 tool_use/tool_result 配对：修复成协议合法的历史，
+            # 否则下一次请求会被 provider 判 400（协议错误）而非可压缩的溢出。
+            try:
+                from ..memory.tool_protocol_repair import repair_tool_result_pairing
+
+                compressed_messages = repair_tool_result_pairing(
+                    compressed_messages, strategy="conservative"
+                )
+            except Exception as repair_exc:
+                logger.warning(
+                    "compact_history_pairing_repair_failed",
+                    session_id=self.memory.session_id,
+                    error=str(repair_exc),
+                )
 
             # ✅ 关键修复：将压缩后的消息写回 session
             self.memory.session.update_messages(compressed_messages)
@@ -1081,6 +1116,57 @@ class SimplifiedContextBuilder:
             )
 
             return truncated
+
+    async def _compress_with_history_target(
+        self,
+        conversation_history: List[Dict[str, Any]],
+        *,
+        force_reason: str,
+        fixed_tokens: int,
+    ) -> List[Dict[str, Any]]:
+        """调用压缩器；history_target_tokens 由压缩器按 Token 预算选择保留段。"""
+        import inspect
+
+        kwargs: Dict[str, Any] = {"force": True, "force_reason": force_reason}
+        try:
+            parameters = inspect.signature(self.compressor.compress).parameters
+        except (TypeError, ValueError):
+            parameters = {}
+        if "history_target_tokens" in parameters:
+            kwargs["history_target_tokens"] = self._history_target_tokens(fixed_tokens)
+        return await self.compressor.compress(conversation_history, **kwargs)
+
+    def _history_target_tokens(self, fixed_tokens: int = 0) -> int:
+        """历史部分可用的目标 Token：压缩线扣除固定上下文后再留一层余量。"""
+        allowed = int(self.max_context_tokens * self.compression_threshold) - max(0, fixed_tokens)
+        return max(4096, int(allowed * 0.9))
+
+    def apply_model_budget(self, provider: Optional[str] = None, model: Optional[str] = None) -> None:
+        """按本轮实际模型的输入窗口与压缩线刷新构建器预算（未配置模型沿用全局默认）。"""
+        try:
+            from ...utils.token_budget import resolve_model_budget
+
+            budget = resolve_model_budget(provider, model)
+        except Exception as exc:  # 预算解析不可用时不阻断主链，退回全局默认
+            logger.warning("model_budget_resolve_failed", provider=provider, model=model, error=str(exc))
+            return
+        window = int(getattr(budget, "context_window", 0) or 0)
+        if window <= 0:
+            return
+        # 全局配置是部署上限：取 min(模型窗口, 全局窗口)，避免更小的模型窗口
+        # 被撑回全局值（两者同源时结果不变）。
+        global_window = int(token_budget_manager.max_context_tokens or 0)
+        self.max_context_tokens = min(window, global_window) if global_window > 0 else window
+        self.safety_buffer = int(getattr(budget, "safety_margin", self.safety_buffer) or 0)
+        compact_threshold = getattr(budget, "compact_threshold", None)
+        if isinstance(compact_threshold, (int, float)) and compact_threshold > 0:
+            # <=1 视为比例（0.8）；>1 视为绝对 Token 压缩线，换算回比例。
+            ratio = float(compact_threshold)
+            if ratio > 1:
+                ratio = ratio / window
+            self.compression_threshold = min(0.95, max(0.5, ratio))
+        self.budget_provider = provider
+        self.budget_model = model
 
     async def _save_llm_compact_state(
         self,

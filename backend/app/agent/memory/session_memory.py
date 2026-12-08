@@ -429,7 +429,9 @@ def _compact_tool_result_value(value: Any, *, path: str = "") -> Any:
 
 def _tool_result_value_was_truncated(value: Any) -> bool:
     if isinstance(value, str):
-        return "\n\n...[truncated " in value
+        # _truncate_head_tail 的标记是 "...[truncated N chars]"（前有单个换行），
+        # 兼容历史版本可能出现的双换行写法。
+        return "...[truncated " in value
     if isinstance(value, list):
         return any(_tool_result_value_was_truncated(item) for item in value)
     if isinstance(value, dict):
@@ -1439,6 +1441,7 @@ class SessionMemory:
         projector.compressed_iterations = []
         projector.data_files = {}
         projector.conversation_history = []
+        projector.chart_path_by_resource_id = {}
         projector.load_history_messages(messages)
         return projector.get_messages_for_llm(repair_strategy="conservative")
 
@@ -1857,74 +1860,144 @@ class SessionMemory:
         self,
         turns: List["ConversationTurn"],
     ) -> Dict[int, Dict[str, str]]:
-        """把新鲜窗口之外的超大 tool_result 块收缩为存根。
+        """把新鲜窗口之外的历史超长 tool_result 收缩为带引用的存根。
 
-        子 agent 多轮循环中 36 个工具结果全量驻留历史是上下文膨胀的主因
-        （实测单会话 11 万+ tokens）。存根保留 summary/file_path/data_id，
-        模型需要完整数据时按 file_path 重新读取，而不是重复查询。
+        存根有界保留原结果中明确出现的文件路径、资源 ID 与摘要；新鲜窗口内的
+        结果不在此收缩（由 raw 注入预算决定注入原样还是存储层压缩版）。
         """
         plan: Dict[int, Dict[str, str]] = {}
         fresh_start = self._fresh_window_start_index(turns)
         for index, turn in enumerate(turns):
-            if index >= fresh_start:
-                continue
             if turn.type != "tool_result" or not isinstance(turn.content, list):
                 continue
+            in_fresh_window = index >= fresh_start
+            raw_entries = (turn.data or {}).get("raw_results")
+            raw_ids = {
+                entry.get("tool_use_id")
+                for entry in raw_entries
+                if isinstance(entry, dict) and isinstance(entry.get("tool_use_id"), str)
+            } if isinstance(raw_entries, list) else set()
             for block in turn.content:
                 if not isinstance(block, dict) or block.get("type") != "tool_result":
                     continue
+                tool_use_id = block.get("tool_use_id")
                 content = block.get("content")
-                if not isinstance(content, str) or len(content) <= STALE_RESULT_KEEP_CHARS:
+                # 新鲜窗口内以存储层 JSON 上限为准（正常结果原样保留）；
+                # 窗口外历史轮以更紧的存根阈值为准。
+                keep_limit = MAX_TOOL_RESULT_JSON_CHARS if in_fresh_window else STALE_RESULT_KEEP_CHARS
+                if not isinstance(content, str) or len(content) <= keep_limit:
                     continue
-                stub = self._result_stub(content)
-                plan.setdefault(index, {})[block.get("tool_use_id")] = stub
+                if in_fresh_window and tool_use_id in raw_ids:
+                    # 本轮原始结果存在：由 raw 注入预算决定原样还是存储层压缩版。
+                    continue
+                if in_fresh_window:
+                    # 恢复出来的当前工作集结果没有 raw 暂存：用与存储层一致的
+                    # 结构化压缩版兜底（保留 data 摘要与字段），只有压缩无效时才存根化。
+                    bounded = self._bounded_restored_result(content)
+                    if bounded is not None:
+                        plan.setdefault(index, {})[tool_use_id] = bounded
+                        continue
+                plan.setdefault(index, {})[tool_use_id] = self._result_stub(content)
         return plan
+
+    @staticmethod
+    def _bounded_restored_result(content: str) -> Optional[str]:
+        """恢复历史的超长结果：优先结构化压缩（保留 data 摘要），否则返回 None。"""
+        try:
+            parsed = json.loads(content)
+        except Exception:
+            return None
+        if not isinstance(parsed, dict):
+            return None
+        try:
+            compacted = _prepare_tool_result_for_history(parsed)
+            serialized = _serialize_tool_result_json(compacted)
+        except Exception:
+            return None
+        if not isinstance(serialized, str) or len(serialized) >= len(content):
+            return None
+        return serialized
 
     @staticmethod
     def _result_stub(content: str) -> str:
         summary = ""
-        file_path = ""
-        data_id = ""
+        file_paths: List[str] = []
+        data_ids: List[str] = []
+        resource_ids: List[str] = []
 
-        def first_value(value: Any, keys: tuple[str, ...]) -> str:
+        def add_strings(target: List[str], value: Any) -> None:
+            if len(target) >= 5:
+                return
+            values = value if isinstance(value, list) else [value]
+            for item in values:
+                if isinstance(item, str) and item.strip() and item not in target:
+                    target.append(item)
+                    if len(target) >= 5:
+                        return
+
+        def collect(value: Any) -> None:
+            if isinstance(value, list):
+                for item in value:
+                    collect(item)
+                return
             if not isinstance(value, dict):
-                return ""
-            for key in keys:
-                candidate = value.get(key)
-                if candidate:
-                    return str(candidate)
-            return ""
-
+                return
+            # Only fields whose contracts explicitly identify readable files,
+            # registry data, or session resources are projected. Display-only
+            # visual IDs/paths are intentionally not treated as data references.
+            for key in ("file_path", "report_file_path", "file_paths", "report_file_paths",
+                        "data_file_paths", "source_file_paths", "source_report_file_paths",
+                        "declared_data_file_paths"):
+                add_strings(file_paths, value.get(key))
+            for key in ("data_id", "report_data_id", "data_ids"):
+                add_strings(data_ids, value.get(key))
+            for key in ("resource_id", "resource_ids"):
+                add_strings(resource_ids, value.get(key))
+            for key in ("llm_resume", "metadata", "data", "result", "resource_ref",
+                        "resource_refs"):
+                collect(value.get(key))
+            refs = value.get("refs")
+            if isinstance(refs, dict):
+                # Ignore refs.visuals: their paths/IDs identify display artifacts,
+                # not readable data files or session-resource handles.
+                collect(refs.get("files"))
+                file_refs = refs.get("files")
+                if isinstance(file_refs, list):
+                    for ref in file_refs:
+                        if isinstance(ref, dict):
+                            add_strings(file_paths, ref.get("path"))
+                collect(refs.get("data"))
 
         try:
             payload = json.loads(content)
             if isinstance(payload, dict):
                 summary = str(payload.get("summary") or "")[:300]
-                file_path = first_value(payload, ("file_path", "report_file_path"))
-                data_id = first_value(payload, ("data_id", "report_data_id"))
-                data = payload.get("data")
-                if isinstance(data, dict):
-                    file_path = file_path or str(data.get("file_path") or "")
-                    data_id = data_id or first_value(data, ("data_id", "report_data_id"))
-                    result = data.get("result")
-                    if isinstance(result, dict):
-                        file_path = file_path or first_value(result, ("file_path", "report_file_path"))
-                        data_id = data_id or first_value(result, ("data_id", "report_data_id"))
+                collect(payload)
         except Exception:  # noqa: BLE001 — 非结构化内容直接整体截断
             summary = _truncate_head_tail(content, 300)
         stub: Dict[str, Any] = {
             "tool_result_truncated": True,
             "summary": summary,
             "note": (
-                "早期工具结果已摘要化以控制上下文长度；"
-                "需要完整数据时按 file_path/data_id 用 read_file/load_data 读取，"
-                "不要让上游重复执行查询。"
+                "早期工具结果已摘要化以控制上下文长度；仅可回读下列原结果中明确返回的引用，"
+                "不要猜路径、资源 ID 或重复执行上游查询。文件路径可用 read_file，"
+                "或在 execute_python 中用 load_data(file_path=...)；resource_id 用 "
+                "read_session_resource(resource_id=...)。data_id 仅在当前模式提供了对应资产读取能力时使用；"
+                "否则不要把它当作文件路径，也不要猜测读取工具。"
             ),
         }
-        if file_path:
-            stub["file_path"] = file_path
-        if data_id:
-            stub["data_id"] = data_id
+        if file_paths:
+            stub["file_path"] = file_paths[0]
+            if len(file_paths) > 1:
+                stub["file_paths"] = file_paths
+        if data_ids:
+            stub["data_id"] = data_ids[0]
+            if len(data_ids) > 1:
+                stub["data_ids"] = data_ids
+        if resource_ids:
+            stub["resource_id"] = resource_ids[0]
+            if len(resource_ids) > 1:
+                stub["resource_ids"] = resource_ids
         return json.dumps(stub, ensure_ascii=False)
 
     def get_messages_for_llm(self, *, repair_strategy: str = "api_safe") -> List[Dict[str, Any]]:
@@ -1957,7 +2030,7 @@ class SessionMemory:
         fresh_raw_plan = self._plan_fresh_raw_injection(all_turns)
         stale_downgrade_plan = self._plan_stale_result_downgrade(all_turns)
         projection_plan: Dict[int, Dict[str, str]] = {}
-        for plan_part in (stale_downgrade_plan, fresh_raw_plan):
+        for plan_part in (fresh_raw_plan, stale_downgrade_plan):
             for turn_index, turn_plan in plan_part.items():
                 projection_plan.setdefault(turn_index, {}).update(turn_plan)
 

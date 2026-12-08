@@ -94,7 +94,7 @@ def test_large_unexternalized_data_is_persisted_before_sampling():
     persisted = persist_large_inline_data(
         {"success": True, "data": records, "metadata": {}},
         context=context,
-        tool_name="query_example",
+        tool_name="execute_sql_query",
     )
     shaped = shape_data_result_for_context(persisted)
 
@@ -102,3 +102,76 @@ def test_large_unexternalized_data_is_persisted_before_sampling():
     assert context.saved[0] == records
     assert len(shaped["data"]) == INLINE_RECORD_LIMIT
     assert shaped["data_complete"] is False
+
+
+def test_legacy_data_id_and_count_are_treated_as_externalized_sample():
+    sample = _records(5)
+    result = shape_data_result_for_context({
+        "success": True,
+        "data": sample,
+        "data_id": "/data/session/query.json",
+        "count": 500,
+        "metadata": {},
+    })
+
+    assert result["data"] == sample
+    assert result["file_path"] == "/data/session/query.json"
+    assert result["data_complete"] is False
+    assert result["record_count"] == 500
+    assert result["returned_records"] == 5
+    assert result["sample_strategy"] == "provided_sample"
+
+
+def test_failed_or_non_boolean_success_results_are_not_shaped():
+    records = _records(INLINE_RECORD_LIMIT + 1)
+    for result in (
+        {"success": False, "data": records},
+        {"success": "true", "data": records},
+        {"success": True, "status": "failed", "data": records},
+    ):
+        assert shape_data_result_for_context(result) is result
+
+
+def test_table_index_directory_is_exempt_from_record_shaping():
+    groups = [{"group": f"group-{index}", "tables": "table"} for index in range(30)]
+    result = {
+        "success": True,
+        "mode": "table_index",
+        "data": {"total": 30, "groups": groups},
+    }
+
+    assert shape_data_result_for_context(result) is result
+    assert result["data"]["groups"] == groups
+
+
+def test_persistence_policy_does_not_externalize_unrelated_large_objects():
+    class Context:
+        def save_data(self, data, schema, metadata):
+            raise AssertionError("non-SQL result should not be externalized")
+
+    payload = {"items": _records(INLINE_RECORD_LIMIT + 1)}
+    result = {"success": True, "data": payload, "metadata": {}}
+
+    assert persist_large_inline_data(
+        result,
+        context=Context(),
+        tool_name="generic_report_tool",
+    ) is result
+
+
+def test_persist_failure_preserves_data_and_adds_clear_warning():
+    class Context:
+        def save_data(self, data, schema, metadata):
+            raise OSError("registry unavailable")
+
+    records = _records(INLINE_RECORD_LIMIT + 1)
+    result = persist_large_inline_data(
+        {"success": True, "data": records, "summary": "query complete", "metadata": {}},
+        context=Context(),
+        tool_name="execute_sql_query",
+    )
+
+    assert result["data"] == records
+    assert result["warnings"][0]["code"] == "DATA_SAVE_FAILED"
+    assert "保存" in result["warnings"][0]["message"]
+    assert "未能保存" in result["summary"]
