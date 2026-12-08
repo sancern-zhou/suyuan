@@ -144,13 +144,6 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
     # ========================================
 
     try:
-        from app.tools.query.get_air_quality.tool import GetAirQualityTool
-        registry.register(GetAirQualityTool(), priority=10)
-        logger.info("tool_loaded", tool="get_air_quality")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="get_air_quality", error=str(e))
-
-    try:
         from app.tools.query.get_weather_data.tool import GetWeatherDataTool
         registry.register(GetWeatherDataTool(), priority=20)
         logger.info("tool_loaded", tool="get_weather_data")
@@ -311,13 +304,6 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
     #     logger.info("tool_loaded", tool="query_national_city_air_quality")
     # except ImportError as e:
     #     logger.warning("tool_import_failed", tool="query_national_city_air_quality", error=str(e))
-
-    try:
-        from app.tools.query.get_satellite_data.tool import GetSatelliteDataTool
-        registry.register(GetSatelliteDataTool(), priority=43)
-        logger.info("tool_loaded", tool="get_satellite_data")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="get_satellite_data", error=str(e))
 
     if is_project_tool_enabled(context, "satellite", "get_gems_image"):
         try:
