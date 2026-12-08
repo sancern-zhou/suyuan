@@ -417,6 +417,9 @@ OPS_TOOL_NAMES = [
     "ops_audit_fetch_dataset",
     "ops_audit_run_rules",
     "ops_audit_inspect",
+    # 审核复盘（ops_audit_retrospective 技能 required_tools 声明）
+    "ops_audit_reconcile_checklist",
+    "ops_audit_retrospective_stats",
     "agent_case_library",
     "knowledge_graph_query",
     "execute_ops_sql_query",

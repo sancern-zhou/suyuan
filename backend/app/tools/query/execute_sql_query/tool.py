@@ -6,6 +6,7 @@
 """
 
 from dataclasses import dataclass, field
+from difflib import get_close_matches
 from typing import Dict, Any, Optional, TYPE_CHECKING, List
 import asyncio
 import pyodbc
@@ -117,12 +118,18 @@ class OpsSQLContract:
     - schema_description: 工具描述中的路由与白名单说明（渐进式：长尾表靠 describe_table）
     - table_notes: 小写表名 -> 注入 describe_table 结果的表级业务说明
       （业务键/时间字段/查询红线；错误与空结果互斥语义等）
+    - table_guides: 小写表名 -> 中文速查（表的中文名）。提供后 describe_table='tables'
+      返回全量表目录，单表 describe 的表头带中文名，未知表名错误改为相近表名/中文名
+      并指向目录，不再向模型倾倒裸白名单。
+    - table_groups: 分组标签 -> 表名列表（目录的展示分组与顺序；未列入的表归入"其他"）。
     - data_source_label: 查询成功结果 metadata.data_source 的标识
     """
 
     allowed_tables: List[str]
     schema_description: str
     table_notes: Dict[str, str] = field(default_factory=dict)
+    table_guides: Dict[str, str] = field(default_factory=dict)
+    table_groups: Dict[str, List[str]] = field(default_factory=dict)
     data_source_label: str = "source_sqlserver"
 
 
@@ -252,6 +259,122 @@ class BaseSQLQueryTool(LLMTool):
     # 默认返回记录数限制
     DEFAULT_LIMIT = 50
 
+    # describe_table 取全量表目录的关键词；仅在项目契约提供 table_guides 时生效，
+    # 未提供 guides 的部署保持历史行为（白名单写在工具说明里）。
+    TABLE_INDEX_KEYWORDS = frozenset({"tables", "all", "index", "目录", "全部", "表目录", "表清单"})
+    # 目录分块的单块字符上限：模型侧对单个字符串字段做 8K 截断，留出余量。
+    TABLE_INDEX_BLOCK_CHARS = 6000
+
+    def _contract_table_guides(self) -> Dict[str, str]:
+        contract = getattr(self, "_contract", None)
+        return dict(getattr(contract, "table_guides", None) or {})
+
+    def _describe_param_description(self) -> str:
+        text = "查看表结构（与sql二选一），输入目标表名"
+        if self._contract_table_guides():
+            text += (
+                "；输入 'tables' 一次返回全部白名单表目录（表名 + 中文名），"
+                "不确定表名时先取目录，不要按命名惯例猜表名"
+            )
+        return text
+
+    def _is_table_index_request(self, describe_table: str) -> bool:
+        return (
+            str(describe_table or "").strip().lower() in self.TABLE_INDEX_KEYWORDS
+            and bool(self._contract_table_guides())
+        )
+
+    def _table_guide_of(self, table_name: str) -> str:
+        guides = self._contract_table_guides()
+        bare = str(table_name or "").split(".")[-1].strip().strip("[]").lower()
+        return guides.get(bare, "")
+
+    def _unknown_table_summary(self, table_name: str) -> str:
+        """未知表名的自愈提示；无中文目录的项目保持倾倒白名单的历史行为。"""
+        allowed = list(self.sql_validator.ALLOWED_TABLES)
+        guides = self._contract_table_guides()
+        if not guides:
+            return f"表 '{table_name}' 不在白名单中。可用表: {', '.join(allowed)}"
+        by_lower = {name.lower(): name for name in allowed}
+        close_tables = [
+            by_lower[match]
+            for match in get_close_matches(table_name.lower(), list(by_lower), n=3, cutoff=0.5)
+        ]
+        name_to_table: Dict[str, str] = {}
+        for lower, guide in guides.items():
+            name_to_table.setdefault(guide, by_lower.get(lower, lower))
+        close_names = [
+            f"{match}（{name_to_table[match]}）"
+            for match in get_close_matches(table_name, list(name_to_table), n=3, cutoff=0.5)
+        ]
+        hints = []
+        if close_tables:
+            hints.append("相近表名：" + "、".join(close_tables))
+        if close_names:
+            hints.append("相近中文名：" + "、".join(close_names))
+        return (
+            f"表 '{table_name}' 不在白名单中。"
+            + ("；".join(hints) + "。" if hints else "")
+            + f" describe_table='tables' 返回全部 {len(allowed)} 张表目录（表名 + 中文名）。"
+        )
+
+    def _disallowed_table_hint(self, sql: str) -> str:
+        """SQL 引用了非白名单表时的自愈提示（同步方法，项目可覆写为访问表单类型目录）。
+
+        无中文目录的部署返回空串，沿用校验器原文（含完整白名单）；有目录时给相近表名/
+        中文名并指向目录，不再把整份白名单倒进报错——那等于鼓励模型靠写错表名拉清单。
+        """
+        if not self._contract_table_guides():
+            return ""
+        return " ".join(self._unknown_table_summary(name) for name in self.sql_validator.disallowed_tables(sql))
+
+    def _describe_table_index(self) -> Dict[str, Any]:
+        """全量表目录：白名单表 + 契约中文速查。纯契约数据，不查库。
+
+        模型侧对工具结果里的列表只保留前 24 项、对单个字符串截到 8K，因此目录按
+        契约分组打包成若干文本块（每块一行一表：表名=中文名），不返回逐表对象列表。
+        """
+        allowed = list(self.sql_validator.ALLOWED_TABLES)
+        guides = self._contract_table_guides()
+        allowed_lower = {name.lower() for name in allowed}
+        sections: List[tuple] = []
+        grouped: set = set()
+        for label, members in (getattr(self._contract, "table_groups", None) or {}).items():
+            names = [n for n in members if n.lower() in allowed_lower and n.lower() not in grouped]
+            grouped.update(name.lower() for name in names)
+            if names:
+                sections.append((label, names))
+        rest = [name for name in allowed if name.lower() not in grouped]
+        if rest:
+            sections.append(("其他" if grouped else "全部表", rest))
+
+        blocks: List[Dict[str, Any]] = []
+        for label, names in sections:
+            chunk: List[str] = []
+            used = 0
+            part = 1
+            for name in names:
+                line = f"{name}={guides.get(name.lower(), '') or '（未命名）'}"
+                if chunk and used + len(line) + 1 > self.TABLE_INDEX_BLOCK_CHARS:
+                    blocks.append({"group": f"{label}（{part}）", "count": len(chunk), "tables": "\n".join(chunk)})
+                    chunk, used, part = [], 0, part + 1
+                chunk.append(line)
+                used += len(line) + 1
+            suffix = f"（{part}）" if part > 1 else ""
+            blocks.append({"group": label + suffix, "count": len(chunk), "tables": "\n".join(chunk)})
+
+        overview = "、".join(f"{label} {len(names)} 张" for label, names in sections)
+        return {
+            "success": True,
+            "mode": "table_index",
+            "data": {"total": len(allowed), "groups": blocks},
+            "summary": (
+                f"源库白名单共 {len(allowed)} 张表：{overview}。"
+                "每行一张表：等号左侧是表名（SQL 中直接使用），右侧是中文名；"
+                "逐表字段结构与业务说明用 describe_table='表名'。"
+            ),
+        }
+
     def __init__(
         self,
         *,
@@ -286,7 +409,7 @@ class BaseSQLQueryTool(LLMTool):
                 "properties": {
                     "describe_table": {
                         "type": "string",
-                        "description": "查看表结构（与sql二选一），输入目标表名"
+                        "description": self._describe_param_description()
                     },
                     "sql": {
                         "type": "string",
@@ -366,6 +489,8 @@ class BaseSQLQueryTool(LLMTool):
             }
 
         # 判断是查看表结构还是执行SQL
+        if describe_table and self._is_table_index_request(describe_table):
+            return await asyncio.to_thread(self._describe_table_index)
         if describe_table:
             alternate_hint = self._alternate_table_hint([describe_table])
             if alternate_hint:
@@ -394,7 +519,7 @@ class BaseSQLQueryTool(LLMTool):
             return {
                 "success": False,
                 "data": None,
-                "summary": f"表 '{table_name}' 不在白名单中。可用表: {', '.join(self.sql_validator.ALLOWED_TABLES)}"
+                "summary": self._unknown_table_summary(table_name)
             }
 
         # 过滤掉系统视图
@@ -477,6 +602,9 @@ class BaseSQLQueryTool(LLMTool):
             bare_name = table_name.split(".")[-1]
             caliber_note = TABLE_CALIBER_NOTES.get(table_name) or TABLE_CALIBER_NOTES.get(bare_name, "")
             note_section = f"\n{caliber_note}\n" if caliber_note else ""
+            # 契约中文速查：模型按业务词从表目录定位到表后，先确认是不是要找的那张
+            table_guide = self._table_guide_of(bare_name)
+            guide_line = f"\n中文名: {table_guide}" if table_guide else ""
             # 项目契约注入的表级业务说明（业务键/时间字段/查询红线）
             contract = getattr(self, "_contract", None)
             if contract is not None:
@@ -523,7 +651,7 @@ class BaseSQLQueryTool(LLMTool):
                     "columns": columns,
                     "sample_data": sample_data[0] if sample_data else None
                 },
-                "summary": f"""表名: {full_table_name} (数据库: {database})
+                "summary": f"""表名: {full_table_name} (数据库: {database}){guide_line}
 
 字段列表:
 {fields_text}
@@ -582,7 +710,7 @@ class BaseSQLQueryTool(LLMTool):
             sql = self.sql_validator.normalize_sql(sql)
 
             # 运维模式不允许通过 information_schema 做表名发现式查询。
-            # 查看单表字段请走 describe_table，表名必须来自工具说明中的白名单。
+            # 查看单表字段请走 describe_table，表名以工具说明/表目录为准。
             if not self.allow_information_schema_sql:
                 referenced_tables = self.sql_validator.extract_tables(sql)
                 information_schema_tables = [
@@ -596,9 +724,13 @@ class BaseSQLQueryTool(LLMTool):
                         "summary": (
                             "运维模式不允许表名发现式查询，不能直接查询 "
                             f"{', '.join(information_schema_tables)}。"
-                            "请只使用 execute_ops_sql_query 工具说明中列出的白名单表单；"
-                            "如果字段不确定，请调用 "
-                            "execute_ops_sql_query(describe_table='白名单表名', database='AirPollutionAnalysis') "
+                            + (
+                                "白名单表用 describe_table='tables' 一次取全量目录（表名 + 中文名）；"
+                                if self._contract_table_guides()
+                                else "请只使用 execute_ops_sql_query 工具说明中列出的白名单表单；"
+                            )
+                            + "如果字段不确定，请调用 "
+                            f"execute_ops_sql_query(describe_table='白名单表名', database='{database}') "
                             "查看该表字段和样例。"
                         ),
                     }
@@ -614,12 +746,14 @@ class BaseSQLQueryTool(LLMTool):
                 alternate_hint = self._alternate_table_hint(
                     self.sql_validator.extract_tables(sql)
                 )
+                # 非白名单表：有目录的部署给相近表名/承载表（项目钩子可能访问目录，隔离到线程）
+                table_hint = await asyncio.to_thread(self._disallowed_table_hint, sql)
                 return {
                     "success": False,
                     "data": [],
                     "summary": alternate_hint or (
-                        f"SQL验证失败: {error_msg}。请使用 "
-                        f"{self.tool_name}(describe_table='表名', database='{database}') "
+                        f"SQL验证失败: {table_hint or error_msg + '。'}"
+                        f"请使用 {self.tool_name}(describe_table='表名', database='{database}') "
                         "查看正确的表结构信息。"
                     ),
                 }
