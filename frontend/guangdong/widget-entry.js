@@ -11,7 +11,6 @@ import { useAssistantFloatingStore } from '@/stores/assistantFloating.js'
 import AssistantWidgetHost from './AssistantWidgetHost.vue'
 import '@/styles/tokens.css'
 import '@/styles/main.scss'
-import '@/styles/components.scss'
 
 registerVitePreloadRecovery()
 

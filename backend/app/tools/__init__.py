@@ -542,7 +542,7 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
 
     # 城市标准报表工具（直接调用统计查询 API，不本地重算）
     try:
-        from app.tools.query.query_city_standard_report.tool import (
+        from app.tools.guangdong.city_standard_report.tool import (
             QueryCityStandardReportTool,
             QueryCityStandardYoyReportTool,
         )
@@ -554,7 +554,7 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
         logger.warning("tool_import_failed", tool="query_city_standard_report", error=str(e))
 
     try:
-        from app.tools.query.query_station_standard_report.tool import (
+        from app.tools.guangdong.station_standard_report.tool import (
             QueryStationStandardReportTool,
             QueryStationStandardYoyReportTool,
         )

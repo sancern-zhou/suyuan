@@ -576,7 +576,7 @@ class ConsultationFileFetcher(DataFetcher):
     @staticmethod
     def _historical_standard_label(year: int) -> str:
         """Return the standard label used by historical concentration queries."""
-        from app.tools.query.query_city_standard_report.tool import DEFAULT_NEW_STANDARD_START
+        from app.tools.guangdong.city_standard_report.tool import DEFAULT_NEW_STANDARD_START
 
         return "新标准" if year >= DEFAULT_NEW_STANDARD_START.year else "旧标准"
 
@@ -639,7 +639,7 @@ class ConsultationFileFetcher(DataFetcher):
         ns_type: Optional[int] = None,
     ) -> List[Dict[str, Any]]:
         """调用统一的城市统计报表工具。"""
-        from app.tools.query.query_city_standard_report.tool import execute_query_city_standard_report
+        from app.tools.guangdong.city_standard_report.tool import execute_query_city_standard_report
 
         query_result = await execute_query_city_standard_report(
             cities=cities or GUANGDONG_CITIES,
@@ -676,7 +676,7 @@ class ConsultationFileFetcher(DataFetcher):
         使用新版 query_city_standard_yoy_report；完整接口字段从 report_data_id 的 raw
         视图读取，避免使用默认 reporting 视图时丢失 cityName/pM2_5_Decimal 等填表字段。
         """
-        from app.tools.query.query_city_standard_report.tool import execute_query_city_standard_yoy_report
+        from app.tools.guangdong.city_standard_report.tool import execute_query_city_standard_yoy_report
 
         query_result = await execute_query_city_standard_yoy_report(
             cities=cities or GUANGDONG_CITIES,
