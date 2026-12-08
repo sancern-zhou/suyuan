@@ -195,16 +195,22 @@ def test_assistant_tool_boundary_and_prompt(monkeypatch):
 
     monkeypatch.setattr(settings, "project_id", "default")
     tools = get_tools_by_mode("assistant")
-    # 委派运行管理保留；个人记忆与档案随人格一并移除。
+    # 委派运行管理保留；旧个人事工具（manage_assistant_memory 等）不回。
     assert "manage_assistant_runs" in tools
     assert "manage_assistant_memory" not in tools
     assert {"read_file", "edit_file"}.issubset(tools)
+    # 个人记忆显式自维护三件套常驻。
+    assert {"remember_fact", "replace_memory", "remove_memory"}.issubset(tools)
     # wait_task 是保留的后台任务等待工具；bash 不进助手工具集
     assert "bash" not in tools and "wait_task" in tools
     assert "edit_file" in get_tools_by_mode("office")
+    # 传入记忆路径时提示词携带自维护契约（路径经 format_agent_path 归一化后注入），
+    # 但不含档案与旧工具痕迹。
     prompt = build_react_system_prompt("assistant", memory_file_path="/private/MEMORY.md")
     assert "manage_assistant_memory" not in prompt
-    assert "MEMORY.md" not in prompt
+    assert "个人记忆（自维护）" in prompt
+    assert "MEMORY.md" in prompt
+    assert "USER.md" not in prompt
 
 
 @pytest.mark.asyncio
