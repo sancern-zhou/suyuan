@@ -574,6 +574,81 @@ def test_pm25_hourly_marked_baseline_hour_breaks_ds():
     assert [c for c in outcome.candidates if c["rule_type"] == "sudden_rise" and c["station_id"] == "a"] == []
 
 
+def _pm25_decline_rebound_rows(current_a: float) -> tuple[list[dict[str, Any]], datetime]:
+    """复现 2026-12-03 09:00 望田路111号：131→118→112→98→64 后反弹。
+
+    其余站点维持低位（当前 59~73），保证 a 能过邻站同向与剔除极值均值条件。
+    """
+    hour = datetime(2026, 12, 3, 9, 0, tzinfo=TZ)
+    rows: list[dict[str, Any]] = []
+    for sid in STATIONS:
+        history = (
+            [120.0] * 15 + [131.0, 118.0, 112.0, 98.0, 64.0]
+            if sid == "a" else [60.0] * 20
+        )
+        start = hour - timedelta(hours=len(history))
+        rows.extend(_hour_rows(
+            [(start + timedelta(hours=index), value) for index, value in enumerate(history)],
+            sid,
+        ))
+    current = {"a": current_a, "b": 59.0, "c": 73.0, "d": 60.0, "e": 69.0, "f": 63.0}
+    for sid in STATIONS:
+        rows.append(_row(sid, hour, {"pm25": current[sid]}, source="hour"))
+    return rows, hour
+
+
+def test_pm25_ds_decline_rebound_marked_digest():
+    # 连续下降 4 小时后仅回补 25%（64→81，前序跌幅 67），且仍低于 24h 中位
+    # 120 的 90%（108）→ 标注低值反弹，推送链降级 digest。
+    rows, hour = _pm25_decline_rebound_rows(81.0)
+    config = AirAlertRuleConfig(mr_enabled=False)
+    outcome = evaluate_pm25_hourly_cycle(
+        rows, target_hour=hour, config=config, states=MemStates(),
+    )
+    rises = [c for c in outcome.candidates if c["rule_type"] == "sudden_rise"]
+    assert len(rises) == 1 and rises[0]["station_id"] == "a"
+    detail = rises[0]["detail"]
+    assert detail["alert_subtype"] == "low_value_rebound"
+    assert detail["rebound_tier"] == "digest"
+    assert detail["decline_run"] == 4
+    assert detail["retrace_ratio"] == pytest.approx(17 / 67, abs=0.001)
+    assert rises[0]["alert_subtype"] == "low_value_rebound"
+
+
+def test_pm25_ds_rebound_past_half_of_drop_still_pushes():
+    # 同样连降后反弹，但已回补前序跌幅的 50% 以上（64→98，34/67≈51%）
+    # → 不判低值反弹，保持正常推送。
+    rows, hour = _pm25_decline_rebound_rows(98.0)
+    config = AirAlertRuleConfig(mr_enabled=False)
+    outcome = evaluate_pm25_hourly_cycle(
+        rows, target_hour=hour, config=config, states=MemStates(),
+    )
+    rises = [c for c in outcome.candidates if c["rule_type"] == "sudden_rise"]
+    assert len(rises) == 1 and rises[0]["station_id"] == "a"
+    assert "alert_subtype" not in rises[0]
+    assert rises[0]["detail"].get("rebound_tier") is None
+
+
+def test_low_value_rebound_digest_suppressed_by_push_chain(tmp_path):
+    rows, hour = _pm25_decline_rebound_rows(81.0)
+    config = AirAlertRuleConfig(mr_enabled=False)
+    outcome = evaluate_pm25_hourly_cycle(
+        rows, target_hour=hour, config=config, states=MemStates(),
+    )
+    log_store = PushLogStore(tmp_path)
+    pushed, suppressed, _summary = apply_push_chain(
+        list(outcome.candidates), store=AlertStateStore(tmp_path),
+        config=config, now=hour + timedelta(minutes=10),
+        log_store=log_store, recovery_metrics=outcome.recovery_metrics,
+    )
+    assert pushed == []
+    assert [item["reason"] for item in suppressed] == ["low_value_rebound"]
+    log_file = next(iter((tmp_path / "push_log").glob("*.jsonl")))
+    entries = [json.loads(line) for line in log_file.read_text(encoding="utf-8").strip().splitlines()]
+    assert entries[0]["reason"] == "low_value_rebound"
+    assert entries[0]["alert_subtype"] == "low_value_rebound"
+
+
 def test_pm25_hourly_cl_three_hours():
     # 连续 3 小时上涨 40→55→65→75，基线取起点前一小时 40：
     # 累计 35 ≥ max(40×0.5, 25)=25，各段 15/10/10 ≥ 5.25 → 触发。

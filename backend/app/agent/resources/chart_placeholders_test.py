@@ -1,3 +1,4 @@
+from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
@@ -9,10 +10,11 @@ from app.agent.resources.chart_placeholders import (
     normalize_chart_placeholders,
     redact_chart_paths,
 )
-from app.agent.resources.resource_service import normalize_chart_path
+from app.agent.resources.resource_service import StoredResource, normalize_chart_path
 from app.agent.runtime.event_bus import RuntimeEventBus
 from app.agent.runtime.finalizer import Finalizer
 from app.agent.runtime.types import RunState
+from app.utils.path_config import PROJECT_ROOT
 
 IMAGE = "a" * 32
 SPEC = "b" * 32
@@ -39,6 +41,59 @@ class Catalog:
     async def get_resources_by_ids(self, session_id, ids):
         assert session_id == "owned"
         return []
+
+
+def _stored(resource_id, relative_path, *, inline_chart=True):
+    recorded = datetime(2026, 12, 3, 10, 0, 0)
+    return StoredResource(
+        resource_id=resource_id,
+        session_id="owned",
+        group_id="g",
+        parent_resource_id=None,
+        resource_key="chart-image",
+        relation="rendition",
+        kind="file",
+        role="output",
+        label="owned.png",
+        locator={"path": str(PROJECT_ROOT / relative_path)},
+        format="png",
+        media_type="image/png",
+        renderer="image",
+        capabilities=["preview"],
+        metadata={"inline_chart": inline_chart},
+        tool_name="create_business_chart",
+        run_id="r",
+        turn_sequence=1,
+        version=1,
+        status="active",
+        created_at=recorded,
+        updated_at=recorded,
+    )
+
+
+class OwnedCatalog(Catalog):
+    async def get_resources_by_ids(self, session_id, ids):
+        assert session_id == "owned"
+        owned = {
+            IMAGE: _stored(IMAGE, "backend/snapshots/owned.png"),
+            SPEC: _stored(SPEC, "backend/snapshots/owned.json"),
+        }
+        return [owned[resource_id] for resource_id in ids if resource_id in owned]
+
+
+@pytest.mark.asyncio
+async def test_owned_id_markers_survive_renormalization():
+    text = f"图\n{marker(IMAGE)}\n交互\n{marker(SPEC)}"
+    assert await normalize_chart_placeholders(text, "owned", OwnedCatalog()) == text
+
+
+@pytest.mark.asyncio
+async def test_owned_non_inline_id_marker_still_unavailable():
+    class NonInlineCatalog(OwnedCatalog):
+        async def get_resources_by_ids(self, session_id, ids):
+            return [_stored(IMAGE, "backend/snapshots/owned.png", inline_chart=False) for _ in ids]
+
+    assert await normalize_chart_placeholders(marker(IMAGE), "owned", NonInlineCatalog()) == CHART_UNAVAILABLE
 
 
 @pytest.mark.asyncio

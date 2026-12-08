@@ -227,6 +227,10 @@ def _candidate(
             rise_ratio=detail.get("rise_ratio"),
             rise_percent=detail.get("rise_percent"),
         )
+    if detail.get("alert_subtype"):
+        alert["alert_subtype"] = detail["alert_subtype"]
+    if detail.get("rebound_tier"):
+        alert["rebound_tier"] = detail["rebound_tier"]
     return alert
 
 
@@ -340,6 +344,66 @@ def trimmed_peer_mean(
     return mean(peers[1:-1])
 
 
+def low_value_rebound_context(
+    value: float,
+    baseline_value: float | None,
+    history_values: list[float] | None,
+    pollutant: str,
+    level_name: str | None,
+    config: AirAlertRuleConfig,
+) -> dict[str, Any] | None:
+    """识别“连续下降后轻微反弹”的低值反弹（2026-12-03 定版）。
+
+    判定只用当前及历史信息：在前序窗口中找连续下降段（末值即基线），
+    反弹幅度占前序跌幅的比例（``retrace_ratio``）小于阈值，且当前值仍
+    明显低于近 24 小时中位水平时，视为低值反弹。返回的特征会写入 DS
+    detail，供推送链降级 digest；不满足时为 ``is_low_value_rebound=False``。
+    """
+    if not config.ds_rebound_guard_enabled:
+        return None
+    if pollutant not in (config.ds_rebound_pollutants or ()):
+        return None
+    if baseline_value is None or not history_values:
+        return None
+    values = [float(item) for item in history_values]
+    if len(values) < max(int(config.ds_rebound_min_values), 3):
+        return None
+    if values[-1] != value:
+        values.append(float(value))
+    baseline_index = len(values) - 2
+    lookback = max(int(config.ds_rebound_lookback_hours), 1)
+    decline_run = 0
+    index = baseline_index
+    while index >= 1 and decline_run < lookback and values[index] < values[index - 1]:
+        decline_run += 1
+        index -= 1
+    peak = values[index] if decline_run > 0 else None
+    drop = (peak - baseline_value) if peak is not None else 0.0
+    retrace = ((value - baseline_value) / drop) if drop > 0 else None
+    trailing_median = median(values)
+    code = LEVEL_CODES.get(str(level_name)) if level_name else None
+    max_level_code = int(config.ds_rebound_max_level_code or 0)
+    detail: dict[str, Any] = {
+        "decline_run": decline_run,
+        "decline_peak": round(peak, 3) if peak is not None else None,
+        "decline_drop": round(drop, 3),
+        "retrace_ratio": round(retrace, 3) if retrace is not None else None,
+        "trailing_median": round(trailing_median, 3),
+        "median_ratio": round(value / trailing_median, 3) if trailing_median > 0 else None,
+        "rebound_max_level_code": max_level_code,
+    }
+    is_rebound = (
+        retrace is not None
+        and decline_run >= max(int(config.ds_rebound_decline_hours), 1)
+        and retrace < float(config.ds_rebound_max_retrace)
+        and trailing_median > 0
+        and value < float(config.ds_rebound_max_median_ratio) * trailing_median
+        and (max_level_code <= 0 or (code is not None and code <= max_level_code))
+    )
+    detail["is_low_value_rebound"] = is_rebound
+    return detail
+
+
 def rule_ds(
     value: float,
     baseline_value: float | None,
@@ -348,12 +412,14 @@ def rule_ds(
     config: AirAlertRuleConfig,
     peer_same_direction_count: int = 0,
     peer_trimmed_mean: float | None = None,
+    history_values: list[float] | None = None,
 ) -> tuple[int, dict[str, Any]]:
     """单点突升：Δ >= MAX(基线 × 比例, 绝对增量)，单窗口成立。
 
     附加条件（需求方补充，2026-11-13）：本站告警时段浓度需严格高于同组
     其余站点剔除极值后的均值（``peer_trimmed_mean``）；该值为 None 时
-    （对照站不足）条件不启用。
+    （对照站不足）条件不启用。``history_values`` 提供时追加低值反弹识别，
+    命中者仍产出候选，由推送链按 ``rebound_tier=digest`` 抑制外发。
     """
     if baseline_value is None or baseline_value < 0 or level_name is None:
         return 0, {}
@@ -379,7 +445,16 @@ def rule_ds(
     if peer_trimmed_mean is not None and not gt1(value, peer_trimmed_mean):
         detail["suppressed_reason"] = "peer_trimmed_mean_not_exceeded"
         return 0, detail
-    if delta >= 0 and ge1(delta, threshold):
+    hit = delta >= 0 and ge1(delta, threshold)
+    if hit:
+        rebound = low_value_rebound_context(
+            value, baseline_value, history_values, pollutant, level_name, config,
+        )
+        if rebound is not None:
+            detail.update(rebound)
+            if rebound["is_low_value_rebound"]:
+                detail["alert_subtype"] = "low_value_rebound"
+                detail["rebound_tier"] = "digest"
         return 1, detail
     return 0, detail
 
@@ -988,6 +1063,7 @@ def evaluate_five_minute_cycle(
                 hit, detail = rule_ds(
                     value, context["baseline"], pollutant, level, config, peer_same_direction,
                     peer_trimmed_mean=trimmed_peer_mean(all_values, station_id, config.ds_peer_trim_min_peers),
+                    history_values=[item for _slot, item in series_by_station.get(station_id, [])],
                 )
                 if hit:
                     outcome.candidates.append(_candidate(
@@ -1140,6 +1216,7 @@ def evaluate_pm25_hourly_cycle(
             hit, detail = rule_ds(
                 value, context["baseline"], pollutant, level, config, peer_same_direction,
                 peer_trimmed_mean=trimmed_peer_mean(all_values, station_id, config.ds_peer_trim_min_peers),
+                history_values=[item for _slot, item in series_by_station.get(station_id, [])],
             )
             if hit:
                 outcome.candidates.append(_candidate(

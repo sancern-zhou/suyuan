@@ -182,6 +182,45 @@ async def _ensure_coordinator_quick_prompts_schema(conn) -> None:
     logger.info("coordinator_quick_prompts_schema_ensured")
 
 
+async def ensure_conversation_catalog_client_channel(conn) -> None:
+    """Add and backfill the conversation origin channel on the catalog table.
+
+    App and Web share ``source='web'``; ``client_channel`` keeps the origin used
+    by the history list. App-created sessions use
+    ``{mode}_session_{timestamp}_{12 hex}`` ids (``SessionMapper.new_session_id``),
+    while Web ids end with 9 base36 chars or a backend 8-hex UUID prefix.
+    """
+    if conn.dialect.name != "postgresql":
+        return
+    try:
+        await conn.execute(text(
+            """
+            ALTER TABLE IF EXISTS conversation_catalog
+                ADD COLUMN IF NOT EXISTS client_channel VARCHAR(16)
+                NOT NULL DEFAULT 'web'
+            """
+        ))
+        await conn.execute(text(
+            """
+            UPDATE conversation_catalog
+            SET client_channel = 'app'
+            WHERE source = 'web'
+              AND client_channel = 'web'
+              AND session_id ~ '^[a-z_]+_session_[0-9]+_[0-9a-f]{12}$'
+            """
+        ))
+        logger.info("conversation_catalog_client_channel_ensured")
+    except Exception as exc:
+        message = str(exc).lower()
+        if "conversation_catalog" in message and (
+            "does not exist" in message or "undefinedtable" in message
+        ):
+            return
+        logger.warning(
+            "conversation_catalog_client_channel_migration_failed", error=str(exc)
+        )
+
+
 async def get_db() -> AsyncGenerator[AsyncSession, None]:
     """
     Dependency for FastAPI endpoints to get database session.
@@ -296,6 +335,7 @@ async def init_db():
         await _ensure_uploaded_files_schema(conn)
         await _ensure_session_resources_schema(conn)
         await _ensure_coordinator_quick_prompts_schema(conn)
+        await ensure_conversation_catalog_client_channel(conn)
     logger.info("database_initialized")
 
 

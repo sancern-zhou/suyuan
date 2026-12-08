@@ -5,7 +5,11 @@ import re
 
 import structlog
 
-from app.agent.resources.resource_service import SessionResourceService, normalize_chart_path
+from app.agent.resources.resource_service import (
+    SessionResourceService,
+    inline_chart_path,
+    normalize_chart_path,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -107,19 +111,25 @@ async def normalize_chart_placeholders(
     if not markers:
         return text
     values = {value for _, _, value in markers if value}
+    resource_ids = {value for value in values if RESOURCE_ID_PATTERN.fullmatch(value)}
     path_keys = {
-        value: key for value in values
-        if not RESOURCE_ID_PATTERN.fullmatch(value) and (key := normalize_chart_path(value))
+        value: key for value in values - resource_ids
+        if (key := normalize_chart_path(value))
     }
     replacements = {}
     try:
-        if session_id and path_keys:
+        if session_id and (path_keys or resource_ids):
             catalog = service or SessionResourceService.database()
-            matches = await catalog.find_inline_charts_by_paths(session_id, path_keys)
-            for value, key in path_keys.items():
-                records = matches.get(key, [])
-                if len(records) == 1:
-                    replacements[value] = records[0].resource_id
+            if path_keys:
+                matches = await catalog.find_inline_charts_by_paths(session_id, path_keys)
+                for value, key in path_keys.items():
+                    records = matches.get(key, [])
+                    if len(records) == 1:
+                        replacements[value] = records[0].resource_id
+            if resource_ids:
+                for resource in await catalog.get_resources_by_ids(session_id, resource_ids):
+                    if resource.resource_id in resource_ids and inline_chart_path(resource) is not None:
+                        replacements[resource.resource_id] = resource.resource_id
     except Exception:
         logger.exception("chart_reference_lookup_failed", session_id=session_id)
     if values - replacements.keys() or any(not value for _, _, value in markers):

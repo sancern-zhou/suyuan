@@ -1049,6 +1049,7 @@ class XuchangStationDeviationAlertService:
                     "target_pollutant": item["alert"].get("target_pollutant"),
                     "rule_type": item["alert"].get("rule_type"),
                     "air_quality_level": item["alert"].get("air_quality_level"),
+                    "alert_subtype": item["alert"].get("alert_subtype"),
                     "reason": item["reason"],
                 }
                 for item in suppressed

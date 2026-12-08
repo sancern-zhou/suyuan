@@ -129,14 +129,48 @@ def test_new_fetcher_schedule_does_not_collide_with_crawler_mysql_writers():
     for minute in [int(part) for part in "26,31,40,50".split(",")]:
         occupied.update(range(minute, minute + 4))  # transport 单轮拖尾
     occupied.update({5})                     # 乡镇小时
-    occupied.update(cron_minutes("6-56/5"))  # 大屏快照
+    occupied.update(cron_minutes("6-56/5") | {19})  # 大屏快照（含 :19 补报快照）
+    # 乡镇高值提醒 fetcher 只读 Crawler MySQL（不写），:07 早报 / :19 省控补报
+    # 与写入抓取器同分钟不构成写-写冲突，故不纳入本用例的写入冲突集合。
     for fetcher in (
         XuchangOfficeFiveMinuteFetcher(),
         XuchangOfficeHourFetcher(),
         XuchangShengkongStationFetcher(),
-        XuchangTownHighValueAlertFetcher(),
     ):
         minutes = cron_minutes(fetcher.schedule.split(" ")[0])
         for minute in minutes:
             assert minute not in occupied, (fetcher.name, minute)
             occupied.add(minute)
+
+
+def test_high_value_alert_two_phase_schedules():
+    early = XuchangTownHighValueAlertFetcher()
+    shengkong = XuchangTownHighValueAlertFetcher(phase="shengkong")
+    assert early.schedule == "7 * * * *"
+    assert shengkong.schedule == "19 * * * *"
+    assert early.include_shengkong is False
+    assert shengkong.include_shengkong is True
+
+
+def test_high_value_two_phase_fetchers_are_registered_for_xuchang():
+    from types import SimpleNamespace
+
+    from app.services import lifecycle_manager
+
+    context = SimpleNamespace(
+        enabled_modules={"legacy", "xuchang-air-quality"},
+        manifest=SimpleNamespace(
+            backend=SimpleNamespace(
+                fetchers=[
+                    "xuchang_town_high_value_alert_fetcher",
+                    "xuchang_town_high_value_shengkong_fetcher",
+                ],
+                weather_history=None,
+            )
+        ),
+    )
+    fetchers = lifecycle_manager._configured_fetchers(context)
+    assert [fetcher.name for fetcher in fetchers] == [
+        "xuchang_town_high_value_alert_fetcher",
+        "xuchang_town_high_value_shengkong_fetcher",
+    ]

@@ -1,4 +1,5 @@
 import re
+from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -136,6 +137,60 @@ class FixedQueryWorkflowToolsDeclaration(StrictModel):
     contract_tables: list[str] = Field(default_factory=list)
 
 
+class MapBoundaryAsset(StrictModel):
+    """项目级下级行政区（区县）边界资产。
+
+    共享交互地图按 key/aliases（以及资产内要素名）解析区域名；项目分支只声明
+    资产路径与别名，共享层不写死任何项目地名。路径为仓库相对路径。
+    """
+
+    key: str
+    aliases: list[str] = Field(default_factory=list)
+    path: str
+    # 无行政边界的功能区点位：名称 -> [[lon, lat], ...]（如许昌东城区/开发区/示范区）。
+    # 前端在这些坐标上叠加按值着色的散点，不伪造边界。
+    points: dict[str, list[list[float]]] = Field(default_factory=dict)
+
+    @field_validator("key")
+    @classmethod
+    def validate_key(cls, value: str) -> str:
+        return validate_identifier(value)
+
+    @field_validator("aliases")
+    @classmethod
+    def validate_aliases(cls, value: list[str]) -> list[str]:
+        return unique([str(alias).strip() for alias in value if str(alias).strip()])
+
+    @field_validator("points")
+    @classmethod
+    def validate_points(cls, value: dict[str, list[list[float]]]) -> dict[str, list[list[float]]]:
+        normalized: dict[str, list[list[float]]] = {}
+        for raw_name, raw_points in value.items():
+            name = str(raw_name).strip()
+            if not name:
+                raise ValueError("point region name must not be empty")
+            if not isinstance(raw_points, list) or not raw_points:
+                raise ValueError(f"point region {name!r} requires at least one coordinate")
+            points: list[list[float]] = []
+            for raw_point in raw_points:
+                if not isinstance(raw_point, (list, tuple)) or len(raw_point) != 2:
+                    raise ValueError(f"point region {name!r} coordinates must be [lon, lat]")
+                lon, lat = float(raw_point[0]), float(raw_point[1])
+                if not (-180 <= lon <= 180 and -90 <= lat <= 90):
+                    raise ValueError(f"point region {name!r} coordinate out of range: {raw_point}")
+                points.append([lon, lat])
+            normalized[name] = points
+        return normalized
+
+    @field_validator("path")
+    @classmethod
+    def validate_path(cls, value: str) -> str:
+        text = str(value).strip()
+        if not text or Path(text).is_absolute() or ".." in Path(text).parts:
+            raise ValueError("map boundary asset path must be repository-relative")
+        return text
+
+
 class BackendManifest(StrictModel):
     tools: list[str] = Field(default_factory=list)
     disabled_tools: list[str] = Field(default_factory=list)
@@ -190,6 +245,9 @@ class BackendManifest(StrictModel):
     fixed_query_workflow_tools: dict[str, FixedQueryWorkflowToolsDeclaration] = Field(
         default_factory=dict
     )
+    # 项目级下级行政区（区县）边界资产：共享交互地图按 key/aliases 解析并注册，
+    # 共享层不写死项目地名。
+    map_boundary_assets: list[MapBoundaryAsset] = Field(default_factory=list)
     # target_mode 子代理契约的项目声明：已有契约按字段覆盖，新 mode id 直接
     # 注册（如广东组分问数/组分专家）。共享契约不写死任何项目子模式。
     target_mode_contracts: dict[str, dict[str, str]] = Field(default_factory=dict)
@@ -221,6 +279,13 @@ class BackendManifest(StrictModel):
     _unique_agent_mode_tools = field_validator("agent_mode_tools")(unique_string_lists)
     _unique_agent_mode_extra_tools = field_validator("agent_mode_extra_tools")(unique_string_lists)
     _unique_agent_mode_deferred_tools = field_validator("agent_mode_deferred_tools")(unique_string_lists)
+
+    @model_validator(mode="after")
+    def validate_map_boundary_assets(self):
+        keys = [asset.key for asset in self.map_boundary_assets]
+        if len(keys) != len(set(keys)):
+            raise ValueError("duplicate map_boundary_assets keys are not allowed")
+        return self
 
     @model_validator(mode="after")
     def validate_weather_history_worker(self):

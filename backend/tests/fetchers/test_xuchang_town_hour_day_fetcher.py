@@ -171,18 +171,15 @@ def test_new_fetcher_schedule_does_not_collide_with_crawler_mysql_writers():
         XuchangOfficeHourFetcher,
         XuchangShengkongStationFetcher,
     )
-    from app.fetchers.xuchang_town_high_value_alert import (
-        XuchangTownHighValueAlertFetcher,
-    )
-
     hour_fetcher = XuchangTownAirDataFetcher(data_kind="hour")
     day_fetcher = XuchangTownAirDataFetcher(data_kind="day")
+    # 乡镇高值提醒只读 Crawler MySQL（不写），:07 早报与乡镇 5 分钟写入同分钟
+    # 不构成写-写冲突，故不纳入本用例的写入冲突集合。
     fetchers = (
         hour_fetcher,
         day_fetcher,
         XuchangOfficeHourFetcher(),
         XuchangShengkongStationFetcher(),
-        XuchangTownHighValueAlertFetcher(),
     )
     for fetcher in fetchers:
         for spec in fetcher.schedule.split(" ")[0].split(","):

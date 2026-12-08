@@ -165,6 +165,25 @@ frontend:
 backend:
   # 项目专属技能目录（SKILL.md 声明式技能）；解析时组合共享库 backend/docs/skills，项目目录优先。
   skills_dir: projects/xuchang/skills
+  # 交互地图区县边界：许昌 6 个官方行政区（魏都/建安/鄢陵/襄城/禹州/长葛）。
+  # 示范区/东城区/开发区为功能区、无行政边界，不参与面填色（用表格或站点散点展示）。
+  map_boundary_assets:
+    - key: xuchang_districts
+      aliases: [xuchang, xuchang_districts, xuchang_district, 许昌, 许昌市, 许昌区县, 许昌市区县]
+      path: backend/app/tools/visualization/create_business_chart/assets/xuchang_district_boundaries.geojson
+      # 3 个功能区无行政边界：按站点坐标叠加散点（与静态区县地图同口径），不伪造边界。
+      points:
+        东城区:
+          - [113.845149, 34.023483]
+          - [113.916100, 34.022300]
+          - [113.855260, 34.044667]
+          - [113.907350, 33.966720]
+          - [113.922025, 34.059214]
+        开发区:
+          - [113.798000, 33.998009]
+          - [113.782300, 33.983330]
+        示范区:
+          - [113.854800, 34.085700]
   tools:
     - get_gems_image
     - get_sentinel5p_image
@@ -464,8 +483,10 @@ backend:
     - xuchang_monthly_review_evidence_fetcher
     # ②企业核查线索周报（代理口径，CEMS 接入前）：每周一上风向筛查线索（APP）
     - xuchang_enterprise_clue_weekly_fetcher
-    # 乡镇站 PM2.5/PM10 小时高值：单因子 1~2 站逐站提醒，>2 站聚合一条并附小时地图
+    # 乡镇/办事处 PM2.5/PM10 小时高值早报（:07 判定、约 :08 到群，不等省控）
     - xuchang_town_high_value_alert_fetcher
+    # 省控站高值补报（:20，使用 :18 快照；省控未触发则静默）
+    - xuchang_town_high_value_shengkong_fetcher
     - gems_xuchang_image_fetcher
   weather_history:
     bootstrap_days: 90

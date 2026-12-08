@@ -2112,6 +2112,40 @@ def artifact_path(filename: str) -> str:
                         options.append(chart_data)
                         continue
 
+                if isinstance(chart_data, dict) and isinstance(chart_data.get("baseOption"), dict):
+                    base_option = chart_data["baseOption"]
+                    timeline_frames = chart_data.get("options")
+                    timeline_option = {
+                        key: value for key, value in chart_data.items()
+                        if key not in ("baseOption", "options")
+                    }
+                    timeline_option.update(base_option)
+                    if isinstance(timeline_frames, list):
+                        timeline_option["options"] = timeline_frames
+                        if not isinstance(timeline_option.get("series"), list):
+                            first_frame_series = next(
+                                (
+                                    frame["series"]
+                                    for frame in timeline_frames
+                                    if isinstance(frame, dict) and isinstance(frame.get("series"), list)
+                                ),
+                                None,
+                            )
+                            if first_frame_series is not None:
+                                timeline_option["series"] = json.loads(json.dumps(first_frame_series))
+                    if isinstance(timeline_option.get("series"), list):
+                        logger.info(
+                            "echarts_format_detected",
+                            format="timeline",
+                            chart_type=timeline_option["series"][0].get("type", "unknown") if timeline_option["series"] else "unknown",
+                            has_xAxis="xAxis" in timeline_option,
+                            has_yAxis="yAxis" in timeline_option,
+                            series_count=len(timeline_option["series"]),
+                            frame_count=len(timeline_frames) if isinstance(timeline_frames, list) else 0,
+                        )
+                        options.append(timeline_option)
+                        continue
+
                 # ✅ 检测方式2：嵌套格式（包含 echarts_option 字段）
                 if isinstance(chart_data, dict) and "echarts_option" in chart_data:
                     echarts_option = chart_data["echarts_option"]

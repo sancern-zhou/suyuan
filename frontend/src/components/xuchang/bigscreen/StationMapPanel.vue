@@ -121,17 +121,48 @@ const townshipStations = computed(() => props.stations?.townships || [])
 const townshipHourStations = computed(() => props.stations?.townships_hour || [])
 const activeTownships = computed(() => markerGranularity.value === 'hour' ? townshipHourStations.value : townshipStations.value)
 const metricLabel = computed(() => metricOptions.find(item => item.key === displayMetric.value)?.label || displayMetric.value)
+// 小时图层对齐：以乡镇/办事处当前小时为基准，省控站没更新到同一小时就不画，
+// 避免乡镇已是 10 点、省控仍是 9 点被读成同一时刻。
+const hourKey = value => String(value || '').replace('T', ' ').slice(0, 13)
+const firstDataTime = list => (list || []).map(item => item.data_time || item.dataTime).find(Boolean) || ''
+const hourReference = computed(
+  () => firstDataTime(townshipHourStations.value) || firstDataTime(props.stations?.office_hour)
+)
+const alignedHourRows = rows => {
+  const reference = hourKey(hourReference.value)
+  if (!reference) return rows || []
+  return (rows || []).filter(item => hourKey(item.data_time || item.dataTime) === reference)
+}
+const currentShengkong = computed(() => {
+  if (markerGranularity.value !== 'hour') return []
+  return alignedHourRows(props.stations?.shengkong_hour || [])
+})
+const currentOffice = computed(() => {
+  if (markerGranularity.value !== 'hour') return props.stations?.office || []
+  return alignedHourRows(props.stations?.office_hour || [])
+})
 const activeStations = computed(() => {
   const suffix = markerGranularity.value === 'hour' ? '_hour' : ''
   return {
     national: props.stations?.[`national${suffix}`] || [],
     townships: activeTownships.value,
     // 许昌市空气质量管控平台省控站只有小时数据，5 分钟模式没有对应观测值。
-    shengkong: markerGranularity.value === 'hour' ? (props.stations?.shengkong_hour || []) : [],
-    office: props.stations?.[`office${suffix}`] || []
+    shengkong: currentShengkong.value,
+    office: currentOffice.value
   }
 })
-const townshipDataTime = computed(() => Object.values(activeStations.value).flat().map(item => item.data_time || item.dataTime).find(Boolean) || '')
+// 截图标题/校验只取本轮实际展示图层的时间，避免隐藏的国控/省控旧数据
+// 把标题和“当前小时”校验带偏。
+const townshipDataTime = computed(() => {
+  const keys = visibleLayers.value.length ? visibleLayers.value : Object.keys(activeStations.value)
+  for (const key of keys) {
+    const value = (activeStations.value[key] || [])
+      .map(item => item.data_time || item.dataTime)
+      .find(Boolean)
+    if (value) return value
+  }
+  return ''
+})
 // 截图标题附数据时刻：推送图必须能看出数值属于哪个时刻（对齐旧平台做法）
 const captureTimeLabel = computed(() => {
   const match = String(townshipDataTime.value || '').match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})/)

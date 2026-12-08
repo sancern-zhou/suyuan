@@ -144,7 +144,13 @@ class TownHourRepository:
         )
         return {str(code).strip(): str(name).strip() for code, name in await cursor.fetchall()}
 
-    async def latest_rows(self, *, now: datetime, lookback_hours: int = 6) -> list[dict[str, Any]]:
+    async def latest_rows(
+        self,
+        *,
+        now: datetime,
+        lookback_hours: int = 6,
+        include_shengkong: bool = True,
+    ) -> list[dict[str, Any]]:
         parsed = make_url(self.url)
         connection = await aiomysql.connect(
             host=parsed.host or "127.0.0.1",
@@ -159,7 +165,11 @@ class TownHourRepository:
                 names = await self._station_names(cursor)
             async with connection.cursor(aiomysql.DictCursor) as cursor:
                 office_rows = await self._office_hour_rows(cursor, now, lookback_hours)
-                shengkong_rows = await self._shengkong_hour_rows(cursor, now, lookback_hours)
+                # 首轮（早报）不等省控：省控 ~:17 才入库，早报只用乡镇+办事处小时值。
+                shengkong_rows = (
+                    await self._shengkong_hour_rows(cursor, now, lookback_hours)
+                    if include_shengkong else []
+                )
                 await cursor.execute(QUERY, (now - timedelta(hours=lookback_hours), now))
                 rows = list(await cursor.fetchall())
         finally:
