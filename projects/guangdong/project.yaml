@@ -1176,9 +1176,14 @@ knowledge:
     # 供问数入口确定性实体链接（graph_entry_context）使用。
     data_semantics: 广东数据语义
   # 声明哪些 Agent 模式在每轮入口做图谱实体链接注入；未声明的项目/模式不受影响。
+  # 2026-12-08 加入 assistant：助手三入口（综合/监测分析/运维管理）直做取数与问数
+  # 共享同一套口径/路由痛点，而 data_semantics 本身是跨域数仓语义目录（含
+  # 告警/巡检/工单域）；注入层未命中即空串、失败降级，知识入口误注成本可忽略。
+  # 按入口差异化（如知识入口豁免、换绑定）待真实需求出现再扩 per-entry 声明。
   graph_entry_modes:
   - gd_query
   - query
+  - assistant
 scheduled_tasks:
 - gd_station_operation_daily
 - gd_station_operation_hourly_collect

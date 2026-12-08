@@ -39,7 +39,7 @@ def _guangdong_project(monkeypatch):
 
 def test_guangdong_manifest_declares_graph_entry():
     manifest = load_project_context("guangdong").manifest.knowledge
-    assert manifest.graph_entry_modes == ["gd_query", "query"]
+    assert manifest.graph_entry_modes == ["gd_query", "query", "assistant"]
     assert manifest.bindings.get("data_semantics") == "广东数据语义"
 
 
