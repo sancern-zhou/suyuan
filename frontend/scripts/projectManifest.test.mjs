@@ -21,7 +21,7 @@ test('default project enables core and legacy', () => {
     defaultModelTier: null,
     assistantLanding: false,
     features: {},
-    agentModes: ['assistant', 'ppt', 'expert', 'query', 'report', 'chart', 'board', 'ops'],
+    agentModes: ['assistant', 'ppt', 'expert', 'query', 'report', 'board', 'ops'],
     defaultAgentMode: 'assistant',
     agentModeOverrides: {},
     agentSceneOverrides: {},

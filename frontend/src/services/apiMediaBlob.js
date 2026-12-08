@@ -84,33 +84,6 @@ export async function loadApiMediaObjectUrl(source, {
 }
 
 
-function readBlobWithFileReader(blob) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onload = () => resolve(reader.result)
-    reader.onerror = () => reject(reader.error || new Error('Failed to read image Blob'))
-    reader.readAsDataURL(blob)
-  })
-}
-
-
-export async function objectUrlToDataUrl(objectUrl, {
-  fetchObjectUrl = value => fetch(value),
-  readBlobAsDataUrl = readBlobWithFileReader
-} = {}) {
-  const response = await fetchObjectUrl(objectUrl)
-  if (!response.ok) {
-    throw new Error(`Object URL request failed: HTTP ${response.status}`)
-  }
-
-  const dataUrl = await readBlobAsDataUrl(await response.blob())
-  if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) {
-    throw new Error('Object URL did not produce an image data URL')
-  }
-  return dataUrl
-}
-
-
 export function createLatestMediaObjectUrlLoader({
   loadObjectUrl = loadApiMediaObjectUrl,
   revokeObjectURL = value => URL.revokeObjectURL(value)

@@ -17,10 +17,6 @@ export function normalizeMapKey(value) {
   return String(value ?? '').trim().toLowerCase().replace(/\s+/g, '')
 }
 
-export function normalizeRegionName(value) {
-  return String(value ?? '').trim().replace(/(特别行政区|维吾尔自治区|壮族自治区|回族自治区|自治区|省|市)$/u, '')
-}
-
 function normalizeCityKey(value) {
   return String(value ?? '').trim().replace(/(自治州|地区|盟|市)$/u, '')
 }
