@@ -9,7 +9,6 @@
 - [工单审核自我迭代复盘技能](backend/docs/skills/ops_audit_retrospective.md) - 工单审核反馈闭环：清单对账（通道2）的编排与全量/部分声明口径、月度复盘（通道3 回库分诊 + 只读复盘报告）的报告契约。用于用户提交核对清单的对账落账，以及月度复盘定时任务的统计消费与报告撰写；普通工单查询与审核执行不使用本技能。
 - [运维工单审核分析技能](backend/docs/skills/ops_work_order_audit.md) - 审核运维工单并生成可追溯的最终问题清单或正式审核报告，正式报告仅输出审核范围和问题工单明细。用于指定时间或范围内工单的规则筛查、抽样复核、语义复核、命中解释、问题清单整理和审核报告生成；普通工单查询不使用本技能。
 - [PPT 设计与生成技能](backend/docs/skills/pptx_authoring.md) - 用 execute_python 编写 python-pptx 代码自由创作高质量可交付 PPTX：版式系统、字号阶梯、环保主题配色与图表规范，配合 validate_pptx 渲染验收闭环（生成→检查→修复）。
-- [常规监测分析](backend/docs/skills/routine_monitoring_analysis_expert.md) - 用于空气质量分析中的常规监测事实梳理、AQI 口径判断、污染物变化分析、区域同步性分析和风险提示。该 skill 专注于业务知识和分析逻辑，不绑定具体城市、文件名、报告模板或子 Agent 返回格式。
 - [Excel 表格设计技能](backend/docs/skills/xlsx_authoring.md) - 用 execute_python + openpyxl 设计高质量可交付 Excel（台账/汇总表/附表）：sheet 组织、表头样式、列宽与数字格式规范，继承 data_manual Excel 规则，配合 validate_office 读回校验闭环。
 - [生态环境招投标市场分析](backend/docs/skills/生态环境招投标市场分析.md) - 面向广东旭诚科技有限公司市场分析人员和大气环境产品经理的可追溯分析报告工作流，覆盖招投标市场研究、数据分析、洞察提炼和 Word/PPT/HTML/Excel 交付。
 - [数据图表交付](backend/docs/skills/data-chart-delivery/SKILL.md) - 把已取到的结构化数据整理成趋势、对比、堆积或占比图：选图型、整理分类与数值序列、处理缺数，并按会话资源标记交付图表。

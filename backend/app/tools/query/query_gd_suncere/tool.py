@@ -4742,7 +4742,7 @@ async def execute_query_standard_comparison(
 
     try:
         # 步骤1：分别调用新标准和旧标准统计报表。统计报表工具不保存日报明细。
-        from app.tools.query.query_new_standard_report.tool import execute_query_new_standard_report
+        from app.tools.guangdong.new_standard_report.tool import execute_query_new_standard_report
         from app.tools.query.query_gd_suncere.tool_city_day_old_standard_report import execute_query_old_standard_report
         from app.tools.query.report_data_package import attach_report_data_id, save_report_data_package
 
@@ -4826,7 +4826,7 @@ async def execute_query_standard_comparison(
         # 计算全省汇总对比（多城市查询时）
         if len(cities) > 1:
             # 导入全省汇总计算函数
-            from app.tools.query.query_new_standard_report.tool import calculate_province_wide_stats
+            from app.tools.guangdong.new_standard_report.tool import calculate_province_wide_stats
 
             # 提取新旧标准的全省数据
             new_standard_province_data = {

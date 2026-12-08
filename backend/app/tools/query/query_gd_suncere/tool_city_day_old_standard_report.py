@@ -46,7 +46,7 @@ from app.tools.query.report_data_package import (
     save_report_data_package,
     stats_dict_to_view_rows,
 )
-from app.tools.query.query_new_standard_report.tool import (
+from app.tools.guangdong.new_standard_report.tool import (
     calculate_date_segments,
     query_day_data_by_segment,
 )
