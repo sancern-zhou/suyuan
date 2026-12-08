@@ -185,9 +185,9 @@ def test_assistant_host_deferred_declaration_stubs_the_task_family():
     常驻，高频读写与交付/技能发现锚点保持全 schema。
 
     守门点：always_on 必须覆盖高频锚点（漏掉会让日常工具反付检索往返）；
-    有效存根面（扣除宿主隐藏工具后）精确等于工作台/编排 7 件——多一件即误伤
-    高频面，少一件即预算回落。spawn 在白名单内但被 WEB_ASSISTANT_HIDDEN_TOOLS
-    隐藏，不进助手基础面。
+    有效存根面（扣除宿主隐藏工具后）精确等于工作台/编排 7 件 + 个人记忆三件套
+    （2026-12-08，低频显式维护）——多一件即误伤高频面，少一件即预算回落。
+    spawn 在白名单内但被 WEB_ASSISTANT_HIDDEN_TOOLS 隐藏，不进助手基础面。
     """
     from app.agent.prompts.tool_registry import (
         DEFERRED_NEVER_STUB_TOOL_NAMES,
@@ -223,6 +223,11 @@ def test_assistant_host_deferred_declaration_stubs_the_task_family():
         "query_scheduled_task_results",
         "wait_task",
         "manage_assistant_runs",
+        # 个人记忆三件套（2026-12-08 入宿主白名单）：低频显式维护工具，存根常驻、
+        # 契约经 tool_search 按需取回，盲调失败自动附完整契约自愈。
+        "remember_fact",
+        "replace_memory",
+        "remove_memory",
     }
 
 
