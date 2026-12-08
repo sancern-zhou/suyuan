@@ -573,9 +573,9 @@ backend:
       outputs: 结构化 findings、evidence、uncertainties、data_gaps 与资源引用
       timeout_seconds: 420
     gd_ops_data_device:
-      positioning: 设备数据准备
+      positioning: 设备台账与生命周期事件数据准备（设备状态、启停、更换等台账类事件）
       scope: 设备生命周期事件、周期检查执行与启停事件统计；事件动作中文映射，状态枚举保留原文
-      boundary: 只取数和确定性整理，不作风险认定；未匹配站点/设备的记录不得静默丢弃；跨域取数列入 data_gaps
+      boundary: 只取数和确定性整理，不作风险认定；维护/校准/清洗/管路保养等原始表单记录归 gd_ops_data_workorder（源库直查），不在此取；未匹配站点/设备的记录不得静默丢弃；跨域取数列入 data_gaps
       outputs: 结构化 findings、evidence、uncertainties、data_gaps 与资源引用
       timeout_seconds: 420
     gd_ops_data_station:

@@ -20,6 +20,7 @@ guide: rf_w_gaseouscheck_o3（一行 = 一张 O3 气态检查表单）：rfwgase
 access_policy: source_only
 source_access:
   source_table: dbo.RF_W_GASEOUSCHECK_O3
+  name_cn: "臭氧（O3）分析仪运行状况检查记录表（每周）"
   business_keys: [workingordercode]
   time_fields: [createdate]
   category: form

@@ -128,6 +128,17 @@
         "签到轨迹分析"
       ],
       "required_tools": []
+    },
+    "guangdong-ops-source-evidence": {
+      "enabled": true,
+      "aliases": [
+        "源库取证",
+        "原始表单取证",
+        "表单类型取证"
+      ],
+      "required_tools": [
+        "execute_ops_sql_query"
+      ]
     }
   }
 }

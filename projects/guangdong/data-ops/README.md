@@ -114,5 +114,27 @@ python projects/guangdong/data-ops/semantic/gen_semantic_artifacts.py --check
 python projects/guangdong/data-ops/sync/dq_check.py   # 运行时环境
 ```
 
+## 源库直查的表与表单类型目录（2026-12-08 运维语义治理）
+
+源库白名单 202 张表与 302 种表单类型（RuleItemTag）的模型可见目录，三层分工：
+
+- **表目录**：每张白名单表在 `datasets/*.yaml` 的 `source_access` 块或
+  `datasets/_source_table_registry.yaml` 登记 `name_cn`（必填）与 `grain`（可选），
+  `gen_access_policy.py` 编译进 `generated/access_policy.json`；运行时由
+  `backend/app/tools/query/guangdong_ops_source_contract.py` 注入 `execute_ops_sql_query`，
+  `describe_table='tables'` 一次取全量目录（表名=中文名，按类别分组）。
+- **表单类型目录**：`backend/app/tools/query/guangdong_ops_source_catalog.py`，名称来源
+  优先级 rf_form_names.py → sup_form_profiles.display_name → 源库字典
+  RF_RULEITEM / Sup_RF_RULEITEM；承载关系（通用宽表 Sup_RF_Common / 周期计划表 /
+  共用分表）按源库实时分布进程内缓存 6 小时。
+  `describe_table='<RuleItemTag 或中文表单名>'` 直接返回承载表、过滤条件与列语义。
+- **门禁与审计**：R6（白名单表必须登记 name_cn）进 `gen_access_policy.py --check`；
+  `audit_ops_form_catalog.py`（dq 每日）复核"在用表单类型无中文名 → FAIL、
+  人工名与字典名实质冲突 → WARN（需业务确认）"。
+
+补名/改名流程：只改登记 yaml → `python gen_access_policy.py` 重新生成 → `--check` 通过后提交；
+新表接入不带 `name_cn` 编译即失败。源库已不存在的表名登记在
+`guangdong_ops_source_contract.py` 的 `SOURCE_ABSENT_TABLES`（构建契约时剔除并打启动告警）。
+
 业务语义字典（工单类型、故障原因、站点网络）见 `../docs/work-order-semantics/`；
 运维模式提示词的口径展示见 `../prompts/ops.md`。

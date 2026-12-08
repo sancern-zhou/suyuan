@@ -22,5 +22,7 @@ guide: pw_taskitem（一行 = 一个计划任务项）：pwtaskitemid/pwtaskid(�
 access_policy: hybrid
 source_access:
   source_table: dbo.PW_TASKITEM
+  name_cn: "运维计划任务项"
+  grain: "一行 = 一个计划任务项"
   category: analysis
   routing_note: 巡检任务项实时核对走源库直查；本地副本仅为 mart_inspection_task_analysis。

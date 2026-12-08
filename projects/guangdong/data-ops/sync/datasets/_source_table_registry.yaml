@@ -10,37 +10,43 @@ tables:
     policy: source_only
     category: form_sup
     source_table: dbo.Sup_RF_AnalyzerInspection_NOy
+    name_cn: "分析仪巡检记录（NOy 族）"
     business_keys: [workingordercode]
     note: 2026-12-01 源库探查补登记——NOy 分析仪检查表单，此前从未入 sources.yml 未同步；直查改造后由源库直查覆盖。
   sup_rf_devicemultipoint_noy:
     policy: source_only
     category: form_sup
     source_table: dbo.Sup_RF_DeviceMultipoint_NOy
+    name_cn: "NOy 分析仪多点校准记录表"
     business_keys: [workingordercode]
     note: 2026-12-01 源库探查补登记——NOy 设备多点校准表单。
   sup_rf_instrumentdetectionlimit_noy:
     policy: source_only
     category: form_sup
     source_table: dbo.Sup_RF_InstrumentDetectionLimit_NOy
+    name_cn: "NOy 分析仪精密度/正确度审核记录表"
     business_keys: [workingordercode]
     note: 2026-12-01 源库探查补登记——NOy 仪器检出限表单。
   sup_rf_standardmaterial_noy:
     policy: source_only
     category: form_sup
     source_table: dbo.Sup_RF_StandardMaterial_NOy
+    name_cn: "标准物质检查记录（NOy 族）"
     business_keys: [workingordercode]
     note: 2026-12-01 源库探查补登记——NOy 标准物质表单。
   sup_rf_traceabilitydlivery_noy:
     policy: source_only
     category: form_sup
     source_table: dbo.Sup_RF_TraceabilityDlivery_NOy
+    name_cn: "量值溯源传递记录（NOy 族）"
     business_keys: [workingordercode]
     note: 2026-12-01 源库探查补登记——NOy 量值传递表单（源表名 Dlivery 为源系统拼写）。
   sec_blackoutreport:
     policy: source_only
     category: misc_source
     source_table: dbo.SEC_BlackOutReport
-    note: 历史停运报告主表（2019 年后停更，库面残留）；从未入 sources.yml，随直查改造登记为源库可查。
+    name_cn: "停运报告主表（2019 年后停更）"
+    note: 历史停运报告主表（2019 年后停更，库面残留）；从未入 sources.yml，随直查改造登记为源库可查；2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。
   base_device:
     source_table: dbo.base_device
     policy: local_dimension
@@ -51,697 +57,896 @@ tables:
     category: master
   drt_beta:
     source_table: dbo.DRT_Beta
+    name_cn: "β射线法PM2.5监测仪比对记录（DRT）"
     policy: source_only
     category: misc_source
+    note: 2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。
   drt_gasanalyzer:
     source_table: dbo.DRT_GasAnalyzer
+    name_cn: "二氧化硫/一氧化碳/臭氧分析仪比对记录（DRT）"
     policy: source_only
     category: misc_source
+    note: 2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。
   drt_gasanalyzer_fiveparameters:
     source_table: dbo.DRT_GasAnalyzer_FiveParameters
+    name_cn: "气象五参数仪比对记录（DRT）"
     policy: source_only
     category: misc_source
+    note: 2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。
   drt_gasanalyzer_nox:
     source_table: dbo.DRT_GasAnalyzer_NOX
+    name_cn: "氮氧化物分析仪比对记录（DRT）"
     policy: source_only
     category: misc_source
+    note: 2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。
   drt_teom:
     source_table: dbo.DRT_Teom
+    name_cn: "微量振荡天平法颗粒物监测仪比对记录（DRT）"
     policy: source_only
     category: misc_source
+    note: 2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。
   pw_unitplan:
     source_table: dbo.PW_UNITPLAN
+    name_cn: "运维单位巡检计划"
     policy: source_only
     category: misc_source
-    note: 巡检 unit plan 原值；保留分析不用，停同步。
+    note: 巡检 unit plan 原值；保留分析不用，停同步；2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。
   rf_bcmonitorinspection:
     source_table: dbo.RF_BCMonitorInspection
+    name_cn: "BC（黑碳）监测仪巡查记录表（周/月/半年/年检共用，按 FormType 区分周期）"
+    grain: "一行 = 一次巡查"
     policy: source_only
     category: form_mainnet
     business_keys: [workingordercode]
+    note: 本表无 RuleItemTag 列；RF_BCMonitorInspection_Week/_Month/_HalfYear/_Year 四种表单类型共用本表，周期变体记在 FormType 列（2026-12-08 源库实测）。中文名待业务确认。
   rf_hy_environmenthumidity:
     source_table: dbo.RF_HY_EnvironmentHumidity
+    name_cn: "环境湿度校准记录表（半年）"
     policy: source_only
     category: form_mainnet
     business_keys: [workingordercode]
   rf_hy_gaseouscalidevicecheck:
     source_table: dbo.RF_HY_GASEOUSCALIDEVICECHECK
+    name_cn: "气态校准设备检查记录表"
     policy: source_only
     category: form_mainnet
     business_keys: [workingordercode]
   rf_hy_humidity:
     source_table: dbo.RF_HY_Humidity
+    name_cn: "颗粒物温度、压力校准记录表"
     policy: source_only
     category: form_mainnet
     business_keys: [workingordercode]
   rf_hy_noxconversionrate:
     source_table: dbo.RF_HY_NOXCONVERSIONRATE
+    name_cn: "氮氧化物分析仪钼炉转化率记录表"
     policy: source_only
     category: form_mainnet
     business_keys: [workingordercode]
   rf_hy_o3valuepass:
     source_table: dbo.RF_HY_O3VALUEPASS
+    name_cn: "臭氧（O3）校准仪（工作标准）量值传递记录表（每季度）"
     policy: source_only
     category: form_mainnet
     business_keys: [workingordercode]
   rf_hy_stationdevicemaintain:
     source_table: dbo.RF_HY_STATIONDEVICEMAINTAIN
+    name_cn: "站点设备半年维护记录"
     policy: source_only
     category: form_mainnet
     business_keys: [workingordercode]
   rf_hy_visibilitycali:
     source_table: dbo.RF_HY_VISIBILITYCALI
+    name_cn: "能见度分析仪校准记录表"
     policy: source_only
     category: form_mainnet
     business_keys: [workingordercode]
   rf_m_gaseouscalicheck:
     source_table: dbo.rf_m_gaseouscalicheck
+    name_cn: "气态分析仪校准检查记录表（月度）"
     policy: source_only
     category: form_mainnet
     business_keys: [workingordercode]
   rf_m_gaseouscalidevicecheck:
     source_table: dbo.rf_m_gaseouscalidevicecheck
+    name_cn: "气态校准设备检查记录表（月度）"
     policy: source_only
     category: form_mainnet
     business_keys: [workingordercode]
   rf_m_gaseousflowcheck:
     source_table: dbo.rf_m_gaseousflowcheck
+    name_cn: "气态分析仪流量检查记录表（月度）"
     policy: source_only
     category: form_mainnet
     business_keys: [workingordercode]
   rf_m_manualcomparison:
     source_table: dbo.rf_m_manualcomparison
+    name_cn: "手工比对记录表（月度）"
     policy: source_only
     category: form_mainnet
     business_keys: [workingordercode]
   rf_m_manualcomparisondetail:
     source_table: dbo.rf_m_manualcomparisondetail
+    name_cn: "手工比对明细记录表（月度）"
     policy: source_only
     category: form_mainnet
     business_keys: [workingordercode]
   rf_m_membraneweighing:
     source_table: dbo.rf_m_membraneweighing
+    name_cn: "滤膜称重记录表（月度）"
     policy: source_only
     category: form_mainnet
     business_keys: [workingordercode]
   rf_m_pmdevicemaintain:
     source_table: dbo.rf_m_pmdevicemaintain
+    name_cn: "颗粒物仪器维护记录表（月度）"
     policy: source_only
     category: form_mainnet
     business_keys: [workingordercode]
   rf_m_stationdevicemaintain:
     source_table: dbo.rf_m_stationdevicemaintain
+    name_cn: "站点设备维护记录表（月度）"
     policy: source_only
     category: form_mainnet
     business_keys: [workingordercode]
   rf_m_stationmaintaincheck:
     source_table: dbo.rf_m_stationmaintaincheck
+    name_cn: "站房维护检查记录表（月度）"
     policy: source_only
     category: form_mainnet
     business_keys: [workingordercode]
   rf_pm1monitorinspection:
     source_table: dbo.RF_PM1MonitorInspection
+    name_cn: "PM1 监测仪巡查记录表（周/月/季/半年检共用，按 FormType 区分周期）"
+    grain: "一行 = 一次巡查"
     policy: source_only
     category: form_mainnet
     business_keys: [workingordercode]
+    note: 本表无 RuleItemTag 列；RF_PM1MonitorInspection_Week/_Month/_Quarter/_HalfYear 四种表单类型共用本表，周期变体记在 FormType 列（2026-12-08 源库实测）。中文名待业务确认。
   rf_q_gaseousflowcheck:
     source_table: dbo.rf_q_gaseousflowcheck
+    name_cn: "气态分析仪流量检查记录表（季度）"
     policy: source_only
     category: form_mainnet
     business_keys: [workingordercode]
   rf_q_gaseousmultipoint_co:
     source_table: dbo.rf_q_gaseousmultipoint_co
+    name_cn: "一氧化碳（CO）分析仪多点校准记录表（季度）"
     policy: source_only
     category: form_mainnet
     business_keys: [workingordercode]
   rf_q_gaseousmultipoint_no2:
     source_table: dbo.rf_q_gaseousmultipoint_no2
+    name_cn: "二氧化氮（NO2）分析仪多点校准记录表（季度）"
     policy: source_only
     category: form_mainnet
     business_keys: [workingordercode]
   rf_q_gaseousmultipoint_o3:
     source_table: dbo.rf_q_gaseousmultipoint_o3
+    name_cn: "臭氧（O3）分析仪多点校准记录表（季度）"
     policy: source_only
     category: form_mainnet
     business_keys: [workingordercode]
   rf_q_gaseousmultipoint_so2:
     source_table: dbo.rf_q_gaseousmultipoint_so2
+    name_cn: "二氧化硫（SO2）分析仪多点校准记录表（季度）"
     policy: source_only
     category: form_mainnet
     business_keys: [workingordercode]
   rf_q_gaseousprecision_co:
     source_table: dbo.rf_q_gaseousprecision_co
+    name_cn: "一氧化碳（CO）分析仪精密度检查记录表（季度）"
     policy: source_only
     category: form_mainnet
     business_keys: [workingordercode]
   rf_q_gaseousprecision_no2:
     source_table: dbo.rf_q_gaseousprecision_no2
+    name_cn: "二氧化氮（NO2）分析仪精密度检查记录表（季度）"
     policy: source_only
     category: form_mainnet
     business_keys: [workingordercode]
   rf_q_gaseousprecision_o3:
     source_table: dbo.rf_q_gaseousprecision_o3
+    name_cn: "臭氧（O3）分析仪精密度检查记录表（季度）"
     policy: source_only
     category: form_mainnet
     business_keys: [workingordercode]
   rf_q_gaseousprecision_so2:
     source_table: dbo.rf_q_gaseousprecision_so2
+    name_cn: "二氧化硫（SO2）分析仪精密度检查记录表（季度）"
     policy: source_only
     category: form_mainnet
     business_keys: [workingordercode]
   rf_q_longopticalpath_no2:
     source_table: dbo.rf_q_longopticalpath_no2
+    name_cn: "二氧化氮（NO2）长光程分析仪检查记录表（季度）"
     policy: source_only
     category: form_mainnet
     business_keys: [workingordercode]
   rf_q_longopticalpath_o3:
     source_table: dbo.rf_q_longopticalpath_o3
+    name_cn: "臭氧（O3）长光程分析仪检查记录表（季度）"
     policy: source_only
     category: form_mainnet
     business_keys: [workingordercode]
   rf_q_longopticalpath_so2:
     source_table: dbo.rf_q_longopticalpath_so2
+    name_cn: "二氧化硫（SO2）长光程分析仪检查记录表（季度）"
     policy: source_only
     category: form_mainnet
     business_keys: [workingordercode]
   rf_q_pm10runstatuscheck:
     source_table: dbo.rf_q_pm10runstatuscheck
+    name_cn: "PM10分析仪运行状态检查记录表（季度）"
     policy: source_only
     category: form_mainnet
     business_keys: [workingordercode]
   rf_q_pm25runstatuscheck:
     source_table: dbo.rf_q_pm25runstatuscheck
+    name_cn: "PM2.5分析仪运行状态检查记录表（季度）"
     policy: source_only
     category: form_mainnet
     business_keys: [workingordercode]
   rf_q_pmpressure:
     source_table: dbo.rf_q_pmpressure
+    name_cn: "颗粒物压力检查记录表（季度）"
     policy: source_only
     category: form_mainnet
     business_keys: [workingordercode]
   rf_q_stationdeviceclean:
     source_table: dbo.rf_q_stationdeviceclean
+    name_cn: "站点设备清洁记录表（季度）"
     policy: source_only
     category: form_mainnet
     business_keys: [workingordercode]
   rf_q_stationmaintaincheck:
     source_table: dbo.rf_q_stationmaintaincheck
+    name_cn: "站房维护检查记录表（季度）"
     policy: source_only
     category: form_mainnet
     business_keys: [workingordercode]
   rf_ruleitemtask:
     source_table: dbo.RF_RuleItemTask
+    name_cn: "主网表单周期计划表（站点×表单类型）"
+    grain: "一行 = 一个站点对一个表单类型的周期计划；PrevOrderCode/PrevDate 为上一工单号与日期"
     policy: source_only
     category: form_mainnet
     business_keys: [workingordercode]
+    note: 2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。
   rf_sec_inspection:
     source_table: dbo.RF_SEC_INSPECTION
+    name_cn: "现场巡检检查单"
     policy: source_only
     category: form_mainnet
     business_keys: [workingordercode]
   rf_sec_instrumentrecord:
     source_table: dbo.RF_SEC_INSTRUMENTRECORD
+    name_cn: "振荡天平法仪器记录表"
     policy: source_only
     category: form_mainnet
     business_keys: [workingordercode]
   rf_sec_monitoringcheck:
     source_table: dbo.RF_SEC_MONITORINGCHECK
+    name_cn: "气态污染物监测仪器检查表表"
     policy: source_only
     category: form_mainnet
     business_keys: [workingordercode]
   rf_tw_cleancuttinghead:
     source_table: dbo.rf_tw_cleancuttinghead
+    name_cn: "颗粒物切割头清洗记录表（两周）"
     policy: source_only
     category: form_mainnet
     business_keys: [workingordercode]
   rf_tw_pmflowcalibrate:
     source_table: dbo.rf_tw_pmflowcalibrate
+    name_cn: "颗粒物流量校准记录表（两周）"
     policy: source_only
     category: form_mainnet
     business_keys: [workingordercode]
   rf_tw_pmflowcheck:
     source_table: dbo.rf_tw_pmflowcheck
+    name_cn: "颗粒物流量检查记录表（两周）"
     policy: source_only
     category: form_mainnet
     business_keys: [workingordercode]
   rf_w_graincalibrationcheck_pm10:
     source_table: dbo.rf_w_graincalibrationcheck_pm10
+    name_cn: "PM10颗粒物校准检查记录表（每周）"
     policy: source_only
     category: form_mainnet
     business_keys: [workingordercode]
   rf_w_graincalibrationcheck_pm25:
     source_table: dbo.rf_w_graincalibrationcheck_pm25
+    name_cn: "PM2.5颗粒物校准检查记录表（每周）"
     policy: source_only
     category: form_mainnet
     business_keys: [workingordercode]
   rf_w_graincalibrationcheckattach:
     source_table: dbo.rf_w_graincalibrationcheckattach
+    name_cn: "颗粒物校准检查附件表（每周）"
     policy: source_only
     category: form_mainnet
     business_keys: [workingordercode]
   rf_w_longopticalpath:
     source_table: dbo.rf_w_longopticalpath
+    name_cn: "长光程分析仪运行状况检查记录表（每周）"
     policy: source_only
     category: form_mainnet
     business_keys: [workingordercode]
   rf_w_standard_all:
     source_table: dbo.rf_w_standard_all
+    name_cn: "标准物质检查记录表（每周）"
     policy: source_only
     category: form_mainnet
     business_keys: [workingordercode]
   rf_y_devicechange:
     source_table: dbo.RF_Y_DEVICECHANGE
+    name_cn: "设备更换记录表（年度）"
     policy: source_only
     category: form_mainnet
     business_keys: [workingordercode]
   rf_y_devicerepair:
     source_table: dbo.RF_Y_DEVICEREPAIR
+    name_cn: "设备维修记录表（年度）"
     policy: source_only
     category: form_mainnet
     business_keys: [workingordercode]
   rf_y_preventivemaintenance:
     source_table: dbo.RF_Y_PreventiveMaintenance
+    name_cn: "预防性维护记录表（年度）"
     policy: source_only
     category: form_mainnet
     business_keys: [workingordercode]
   sec_checkscore:
     source_table: dbo.SEC_CHECKSCORE
+    name_cn: "运维情况现场质控检查评分表"
     policy: source_only
     category: form_mainnet
     business_keys: [workingordercode]
   sec_checkscore_sx:
     source_table: dbo.SEC_CHECKSCORE_SX
+    name_cn: "现场质控检查评分表（SX 旧版，仅数行历史数据）"
     policy: source_only
     category: form_mainnet
     business_keys: [workingordercode]
+    note: 2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。
   sec_checkscore_sxnew:
     source_table: dbo.SEC_CHECKSCORE_SXNEW
+    name_cn: "现场质控检查评分表（SX 新版，仅十余行历史数据）"
     policy: source_only
     category: form_mainnet
     business_keys: [workingordercode]
+    note: 2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。
   sec_configdata:
     source_table: dbo.Sec_ConfigData
+    name_cn: "现场检查项评分与整改记录（主网，ConfigId 区分检查项）"
+    grain: "一行 = 一个工单的一个检查项"
     policy: source_only
     category: form_mainnet
     business_keys: [workingordercode]
+    note: 2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。
   sec_flightcheck:
     source_table: dbo.SEC_FlightCheck
+    name_cn: "飞行检查记录"
+    grain: "一行 = 一次飞行检查"
     policy: source_only
     category: form_mainnet
     business_keys: [workingordercode]
+    note: 2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。
   sec_scoresheet:
     source_table: dbo.SEC_ScoreSheet
+    name_cn: "现场检查评分表（主网）"
+    grain: "一行 = 一张评分表"
     policy: source_only
     category: form_mainnet
     business_keys: [workingordercode]
+    note: 2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。
   sup_contractsetting:
     source_table: dbo.Sup_ContractSetting
+    name_cn: "合同站点设置"
     policy: source_only
     category: misc_source
-    note: 合同站点设置原值；停同步，源库可查。
+    note: 合同站点设置原值；停同步，源库可查；2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。
   sup_device:
     source_table: dbo.Sup_Device
+    name_cn: "组分站设备台账"
+    grain: "一行 = 一台组分站设备"
     policy: source_only
     category: misc_source
-    note: 设备台账补充原值；dim_device 只用 base_device；本地审核旧路径引用随 hybrid 切换改走源库。
+    note: 设备台账补充原值；dim_device 只用 base_device；本地审核旧路径引用随 hybrid 切换改走源库；2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。
   sup_devicelog:
     source_table: dbo.Sup_DeviceLog
+    name_cn: "组分网设备日志"
+    grain: "一行 = 一条设备事件日志"
     policy: source_only
     category: misc_source
-    note: 设备日志原值；无保留模型引用，停同步。
+    note: 设备日志原值；无保留模型引用，停同步；2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。
   sup_devicemodel:
     source_table: dbo.Sup_DeviceModel
+    name_cn: "组分网设备型号字典"
     policy: source_only
     category: misc_source
-    note: 设备型号字典原值；无保留模型引用，停同步。
+    note: 设备型号字典原值；无保留模型引用，停同步；2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。
   sup_effectrate:
     source_table: dbo.Sup_EffectRate
+    name_cn: "数据获取率/有效率平台原值（站点×月）"
+    grain: "一行 = 一个站点一个月"
     policy: source_only
     category: misc_source
-    note: 有效率平台原值；到报率/绩效走保留的 opa_* 通道，本表停同步。
+    note: 有效率平台原值；到报率/绩效走保留的 opa_* 通道，本表停同步；2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。
   sup_monthreport:
     source_table: dbo.Sup_MonthReport
+    name_cn: "组分网月度报告提交记录"
     policy: source_only
     category: misc_source
+    note: 2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。
   sup_mtc_device:
     source_table: dbo.Sup_Mtc_Device
     policy: local_dimension
     category: master
   sup_nmhc_curveverificationpoint:
     source_table: dbo.Sup_NMHC_CurveVerificationPoint
+    name_cn: "甲烷/非甲烷总烃质控曲线核查点数据"
+    grain: "一行 = 一个标气核查点"
     policy: source_only
     category: qc_sup
+    note: 2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。
   sup_nmhc_systemblank:
     source_table: dbo.Sup_NMHC_SystemBlank
+    name_cn: "甲烷/非甲烷总烃系统空白与检出限记录"
     policy: source_only
     category: qc_sup
+    note: 2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。
   sup_powerfailurereport:
     source_table: dbo.Sup_PowerFailureReport
+    name_cn: "组分网停运/停电报告主表"
+    grain: "一行 = 一份报告"
     policy: source_only
     category: form_sup
+    note: 2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。
   sup_powerfailurereportdetail:
     source_table: dbo.Sup_PowerFailureReportDetail
+    name_cn: "组分网停运/停电报告明细（设备×时点）"
+    grain: "一行 = 一个设备时点"
     policy: source_only
     category: form_sup
+    note: 2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。
   sup_pw_task:
     source_table: dbo.Sup_Pw_Task
+    name_cn: "组分网巡检计划"
     policy: source_only
     category: misc_source
-    note: 组分网巡检计划原值；保留巡检分析只用 pw_task/pw_taskitem，本表停同步。
+    note: 组分网巡检计划原值；保留巡检分析只用 pw_task/pw_taskitem，本表停同步；2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。
   sup_pw_taskitem:
     source_table: dbo.sup_Pw_TaskItem
+    name_cn: "组分网巡检任务项"
     policy: source_only
     category: misc_source
-    note: 组分网巡检任务项原值；同上停同步，源库可查。
+    note: 组分网巡检任务项原值；同上停同步，源库可查；2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。
   sup_quarterlyreportupload:
     source_table: dbo.Sup_QuarterlyReportUpload
+    name_cn: "组分网季度报告上传记录"
     policy: source_only
     category: form_sup
+    note: 2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。
   sup_referencematerial:
     source_table: dbo.Sup_ReferenceMaterial
+    name_cn: "组分网标准物质台账"
     policy: source_only
     category: misc_source
+    note: 2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。
   sup_rf_bcyearmaintain:
     source_table: dbo.Sup_RF_BCYearMaintain
+    name_cn: "BC（黑碳）年度维护记录"
     policy: source_only
     category: form_sup
   sup_rf_calibration_noy:
     source_table: dbo.Sup_RF_Calibration_NOy
+    name_cn: "NOy 分析仪运行状况检查/校准记录表"
     policy: source_only
     category: form_sup
   sup_rf_channelflowcalibration:
     source_table: dbo.Sup_RF_ChannelFlowCalibration
+    name_cn: "通道流量校准记录"
     policy: source_only
     category: form_sup
   sup_rf_chromatotecflowcheck:
     source_table: dbo.Sup_RF_ChromatotecFlowCheck
+    name_cn: "Chromatotec 分析仪流量检查记录"
     policy: source_only
     category: form_sup
   sup_rf_chromatotecmonthmaintain:
     source_table: dbo.Sup_RF_ChromatotecMonthMaintain
+    name_cn: "Chromatotec 分析仪月维护记录"
     policy: source_only
     category: form_sup
   sup_rf_chromatotecquartermaintain:
     source_table: dbo.Sup_RF_ChromatotecQuarterMaintain
+    name_cn: "Chromatotec 分析仪季维护记录"
     policy: source_only
     category: form_sup
   sup_rf_chromatotecweekcheck:
     source_table: dbo.Sup_RF_ChromatotecWeekCheck
+    name_cn: "Chromatotec 分析仪周检查记录"
     policy: source_only
     category: form_sup
   sup_rf_co2analyzerinspection:
     source_table: dbo.Sup_RF_Co2Analyzerinspection
+    name_cn: "CO2 分析仪巡检记录"
     policy: source_only
     category: form_sup
   sup_rf_co2devicemaintain:
     source_table: dbo.Sup_RF_CO2DeviceMaintain
+    name_cn: "CO2 分析仪设备维护记录"
     policy: source_only
     category: form_sup
   sup_rf_co2halfyeardevicemaintain:
     source_table: dbo.Sup_RF_CO2HalfYearDeviceMaintain
+    name_cn: "CO2 分析仪半年维护记录"
     policy: source_only
     category: form_sup
   sup_rf_co2inspection:
     source_table: dbo.Sup_RF_CO2Inspection
+    name_cn: "CO2 分析仪检查记录"
     policy: source_only
     category: form_sup
   sup_rf_co2mulitypointcheck_q:
     source_table: dbo.Sup_RF_CO2MulityPointCheck_Q
+    name_cn: "CO2 分析仪多点核查记录（季度，待业务确认）"
     policy: source_only
     category: form_sup
   sup_rf_co2yeardevicemaintain:
     source_table: dbo.Sup_RF_CO2YearDeviceMaintain
+    name_cn: "CO2 分析仪年度维护记录"
     policy: source_only
     category: form_sup
   sup_rf_conversionrate_noy:
     source_table: dbo.Sup_RF_ConversionRate_NOy
+    name_cn: "转化率检查记录（NOy 族）"
     policy: source_only
     category: form_sup
   sup_rf_dailyinspection:
     source_table: dbo.Sup_RF_DailyInspection
+    name_cn: "设备日常巡检记录（组分网）"
     policy: source_only
     category: form_sup
   sup_rf_equipmentmaintenance:
     source_table: dbo.Sup_RF_EquipmentMaintenance
+    name_cn: "设备维护记录（组分网）"
     policy: source_only
     category: form_sup
   sup_rf_equipmentstatus:
     source_table: dbo.Sup_RF_EquipmentStatus
+    name_cn: "设备状态记录（组分网）"
     policy: source_only
     category: form_sup
   sup_rf_gacmonthmaintain:
     source_table: dbo.Sup_RF_GACMonthMaintain
+    name_cn: "GAC 月维护记录"
     policy: source_only
     category: form_sup
   sup_rf_gacquartermaintain:
     source_table: dbo.Sup_RF_GACQuarterMaintain
+    name_cn: "GAC 季维护记录"
     policy: source_only
     category: form_sup
   sup_rf_gacweekmaintain:
     source_table: dbo.Sup_RF_GACWeekMaintain
+    name_cn: "GAC 周维护记录"
     policy: source_only
     category: form_sup
   sup_rf_gacweekmaintainbymarga:
     source_table: dbo.Sup_RF_GACWeekMaintainByMARGA
+    name_cn: "GAC（MARGA）周维护记录"
     policy: source_only
     category: form_sup
   sup_rf_gacyearmaintain:
     source_table: dbo.Sup_RF_GACYearMaintain
+    name_cn: "GAC 年维护记录"
     policy: source_only
     category: form_sup
   sup_rf_heavymetalinspection:
     source_table: dbo.Sup_RF_HeavyMetalInspection
+    name_cn: "重金属分析仪巡检记录"
     policy: source_only
     category: form_sup
   sup_rf_leakageratecalibration_i:
     source_table: dbo.Sup_RF_LeakageRateCalibration_i
+    name_cn: "泄漏率校准记录"
     policy: source_only
     category: form_sup
   sup_rf_maintenancerecord:
     source_table: dbo.Sup_RF_MaintenanceRecord
+    name_cn: "维护记录（组分网）"
     policy: source_only
     category: form_sup
   sup_rf_monthdevicemaintain_noy:
     source_table: dbo.Sup_RF_MonthDeviceMaintain_NOy
+    name_cn: "设备月维护记录（NOy 族）"
     policy: source_only
     category: form_sup
   sup_rf_monthnephelometercheck:
     source_table: dbo.Sup_RF_MonthNepheloMeterCheck
+    name_cn: "浊度仪月检查记录"
     policy: source_only
     category: form_sup
   sup_rf_multicalibration:
     source_table: dbo.Sup_RF_MultiCalibration
+    name_cn: "多点（多量程）校准记录"
     policy: source_only
     category: form_sup
   sup_rf_n2oanalyzerinspection:
     source_table: dbo.Sup_RF_N2OAnalyzerinspection
+    name_cn: "N2O 分析仪巡检记录"
     policy: source_only
     category: form_sup
   sup_rf_nephelometercalibration:
     source_table: dbo.Sup_RF_NepheloMeterCalibration
+    name_cn: "浊度仪校准记录"
     policy: source_only
     category: form_sup
   sup_rf_nh3analyzerinspection:
     source_table: dbo.Sup_RF_NH3AnalyzerInspection
+    name_cn: "NH3 分析仪巡检记录"
     policy: source_only
     category: form_sup
   sup_rf_nh3calibration:
     source_table: dbo.Sup_RF_NH3Calibration
+    name_cn: "NH3 分析仪校准记录"
     policy: source_only
     category: form_sup
   sup_rf_nh3conversionrate:
     source_table: dbo.Sup_RF_NH3ConversionRate
+    name_cn: "NH3 分析仪转化率检查记录"
     policy: source_only
     category: form_sup
   sup_rf_nh3devicemultipoint:
     source_table: dbo.Sup_RF_NH3DeviceMultipoint
+    name_cn: "NH3 设备多点校准记录"
     policy: source_only
     category: form_sup
   sup_rf_nh3gaseouscalidevicecheck:
     source_table: dbo.Sup_RF_NH3GASEOUSCALIDEVICECHECK
+    name_cn: "NH3 气体校准设备检查记录"
     policy: source_only
     category: form_sup
   sup_rf_nh3instrumentdetectionlimit:
     source_table: dbo.Sup_RF_NH3InstrumentDetectionLimit
+    name_cn: "NH3 仪器检出限记录"
     policy: source_only
     category: form_sup
   sup_rf_nh3instrumentprecision:
     source_table: dbo.Sup_RF_NH3InstrumentPrecision
+    name_cn: "NH3 仪器精密度记录"
     policy: source_only
     category: form_sup
   sup_rf_nh3monthdevicemaintain:
     source_table: dbo.Sup_RF_NH3MonthDeviceMaintain
+    name_cn: "NH3 设备月维护记录"
     policy: source_only
     category: form_sup
   sup_rf_nh3responsetimeinspection:
     source_table: dbo.Sup_RF_NH3ResponseTimeInspection
+    name_cn: "NH3 响应时间检查记录"
     policy: source_only
     category: form_sup
   sup_rf_nmhc_qualitycontroldatadetail:
     source_table: dbo.Sup_RF_NMHC_QualityControlDataDetail
+    name_cn: "甲烷/非甲烷总烃质控数据明细"
     policy: source_only
     category: form_sup
+    note: 2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。
   sup_rf_o3laserradarcalibration:
     source_table: dbo.Sup_RF_O3LaserRadarCalibration
+    name_cn: "O3 激光雷达校准记录"
     policy: source_only
     category: form_sup
   sup_rf_o3laserradarcheck:
     source_table: dbo.Sup_RF_O3LaserRadarCheck
+    name_cn: "O3 激光雷达检查记录"
     policy: source_only
     category: form_sup
   sup_rf_o3laserradarmaintenance:
     source_table: dbo.Sup_RF_O3LaserRadarMaintenance
+    name_cn: "O3 激光雷达维护记录"
     policy: source_only
     category: form_sup
   sup_rf_ocechalfyearcheck:
     source_table: dbo.Sup_RF_OCECHalfYearCheck
+    name_cn: "OCEC 半年检查记录"
     policy: source_only
     category: form_sup
   sup_rf_ocecmonthcheck:
     source_table: dbo.Sup_RF_OCECMonthCheck
+    name_cn: "OCEC 月检查记录"
     policy: source_only
     category: form_sup
   sup_rf_ocecmultipointcheck:
     source_table: dbo.Sup_RF_OCECMultipointCheck
+    name_cn: "OCEC 多点核查记录"
     policy: source_only
     category: form_sup
   sup_rf_ocecquarterhcheck:
     source_table: dbo.Sup_RF_OCECQuarterhCheck
+    name_cn: "OCEC 季度检查记录"
     policy: source_only
     category: form_sup
   sup_rf_ocecsinglecheck:
     source_table: dbo.Sup_RF_OCECSingleCheck
+    name_cn: "OCEC 单点核查记录"
     policy: source_only
     category: form_sup
   sup_rf_ocecweekcheck:
     source_table: dbo.Sup_RF_OCECWeekCheck
+    name_cn: "OCEC 周检查记录"
     policy: source_only
     category: form_sup
   sup_rf_ocecyearcheck:
     source_table: dbo.Sup_RF_OCECYearCheck
+    name_cn: "OCEC 年检查记录"
     policy: source_only
     category: form_sup
   sup_rf_ptrmsweekcheck:
     source_table: dbo.Sup_RF_PTRMSWeekCheck
+    name_cn: "PTR-MS 周检查记录"
     policy: source_only
     category: form_sup
   sup_rf_quarterlyequipment:
     source_table: dbo.Sup_RF_QuarterlyEquipment
+    name_cn: "季度设备检查记录（组分网）"
     policy: source_only
     category: form_sup
   sup_rf_repairerecord:
     source_table: dbo.Sup_RF_RepaireRecord
+    name_cn: "维修记录（组分网）"
     policy: source_only
     category: form_sup
   sup_rf_ruleitemtask:
     source_table: dbo.Sup_RF_RuleItemTask
+    name_cn: "组分网表单周期计划表（设备×表单类型）"
+    grain: "一行 = 一台设备对一个表单类型的周期计划；PrevOrderCode/PrevDate 为上一工单号与日期"
     policy: source_only
     category: form_sup
+    note: 2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。
   sup_rf_speedmetermaintain:
     source_table: dbo.Sup_RF_SpeedMeterMaintain
+    name_cn: "风速仪维护记录"
     policy: source_only
     category: form_sup
   sup_rf_thybhalfyearmaintain:
     source_table: dbo.Sup_RF_thybHalfYearMaintain
+    name_cn: "thyb 仪器半年维护记录"
     policy: source_only
     category: form_sup
   sup_rf_thybmonthmaintain:
     source_table: dbo.Sup_RF_thybMonthMaintain
+    name_cn: "thyb 仪器月维护记录"
     policy: source_only
     category: form_sup
   sup_rf_thybquartermaintain:
     source_table: dbo.Sup_RF_thybQuarterMaintain
+    name_cn: "thyb 仪器季维护记录"
     policy: source_only
     category: form_sup
   sup_rf_thybweekcheck:
     source_table: dbo.Sup_RF_thybWeekCheck
+    name_cn: "thyb 仪器周检查记录（待业务确认）"
     policy: source_only
     category: form_sup
   sup_rf_thybyearmaintain:
     source_table: dbo.Sup_RF_thybYearMaintain
+    name_cn: "thyb 仪器年维护记录"
     policy: source_only
     category: form_sup
   sup_rf_turbidimeter:
     source_table: dbo.Sup_RF_Turbidimeter
+    name_cn: "浊度仪记录"
     policy: source_only
     category: form_sup
   sup_rf_urgmonthmaintain:
     source_table: dbo.Sup_RF_URGMonthMaintain
+    name_cn: "URG 月维护记录"
     policy: source_only
     category: form_sup
   sup_rf_urgquartermaintain:
     source_table: dbo.Sup_RF_URGQuarterMaintain
+    name_cn: "URG 季维护记录"
     policy: source_only
     category: form_sup
   sup_rf_urgweekmaintain:
     source_table: dbo.Sup_RF_URGWeekMaintain
+    name_cn: "URG 周维护记录"
     policy: source_only
     category: form_sup
   sup_rf_urgyearmaintain:
     source_table: dbo.Sup_RF_URGYearMaintain
+    name_cn: "URG 年维护记录"
     policy: source_only
     category: form_sup
   sup_rf_visibilitymeter:
     source_table: dbo.Sup_RF_VisibilityMeter
+    name_cn: "能见度仪记录"
     policy: source_only
     category: form_sup
   sup_rf_vocqualitycontroldatadetail:
     source_table: dbo.Sup_RF_VOCQualityControlDataDetail
+    name_cn: "VOCs 质控数据明细（物种响应与曲线）"
     policy: source_only
     category: form_sup
+    note: 2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。
   sup_rf_watersolubleionsblankcheck:
     source_table: dbo.Sup_RF_WaterSolubleIonsBlankCheck
+    name_cn: "水溶性离子空白核查记录"
     policy: source_only
     category: form_sup
   sup_rf_watersolubleionscalibration:
     source_table: dbo.Sup_RF_WaterSolubleIonsCalibration
+    name_cn: "水溶性离子校准曲线记录"
     policy: source_only
     category: form_sup
   sup_rf_watersolubleionssinglecheck:
     source_table: dbo.Sup_RF_WaterSolubleIonsSingleCheck
+    name_cn: "水溶性离子单点核查记录"
     policy: source_only
     category: form_sup
   sup_rf_week_radiationrecord:
     source_table: dbo.Sup_RF_Week_RadiationRecord
+    name_cn: "辐射周检查记录"
     policy: source_only
     category: form_sup
   sup_rf_year_radiationcalibration:
     source_table: dbo.Sup_RF_Year_RadiationCalibration
+    name_cn: "辐射年校准记录"
     policy: source_only
     category: form_sup
   sup_rf_zerospancalibration:
     source_table: dbo.Sup_RF_ZeroSpanCalibration
+    name_cn: "零点/跨度校准记录"
     policy: source_only
     category: form_sup
   sup_scoresheet:
     source_table: dbo.Sup_ScoreSheet
+    name_cn: "现场检查评分表（组分网）"
+    grain: "一行 = 一张评分表"
     policy: source_only
     category: form_sup
+    note: 2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。
   sup_sec_configdata:
     source_table: dbo.Sup_Sec_ConfigData
+    name_cn: "现场检查项评分与整改记录（组分网，ConfigId 区分检查项）"
+    grain: "一行 = 一个工单的一个检查项"
     policy: source_only
     category: form_sup
+    note: 2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。
   sup_vocs_curveverificationpoint:
     source_table: dbo.Sup_VOCs_CurveVerificationPoint
+    name_cn: "VOCs 曲线核查点数据"
+    grain: "一行 = 一个标气核查点"
     policy: source_only
     category: qc_sup
+    note: 2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。
   sup_vocs_internalstandard:
     source_table: dbo.Sup_VOCs_InternalStandard
+    name_cn: "VOCs 内标响应记录"
     policy: source_only
     category: qc_sup
+    note: 2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。
   sup_vocs_systemblank:
     source_table: dbo.Sup_VOCs_SystemBlank
+    name_cn: "VOCs 系统空白与检出限记录"
     policy: source_only
     category: qc_sup
+    note: 2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。
   sys_department:
     source_table: dbo.sys_department
     policy: local_dimension
     category: master
   sys_departmentstation:
     source_table: dbo.SYS_DEPARTMENTSTATION
+    name_cn: "部门-站点关联"
     policy: source_only
     category: misc_source
-    note: 部门-站点映射原值；无保留模型引用，停同步，源库可查。
+    note: 部门-站点映射原值；无保留模型引用，停同步，源库可查；2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。
   sys_user:
     source_table: dbo.sys_user
     policy: local_dimension

@@ -46,6 +46,8 @@ guide: >-
 access_policy: hybrid
 source_access:
   source_table: dbo.working_order_details
+  name_cn: "运维工单流程明细（视图）"
+  grain: "一行 = 工单一个流程步骤"
   business_keys: [workingordercode]
   category: analysis
   routing_note: 流程明细取证走源库直查；本地副本仅为 mart_work_order_analysis 构建依赖。

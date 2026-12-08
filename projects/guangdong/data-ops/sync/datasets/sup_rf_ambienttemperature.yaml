@@ -127,5 +127,6 @@ guide: >-
 access_policy: source_only
 source_access:
   source_table: dbo.Sup_RF_AmbientTemperature
+  name_cn: "仪器环境温度和压力校准记录"
   business_keys: [workingordercode]
   category: form

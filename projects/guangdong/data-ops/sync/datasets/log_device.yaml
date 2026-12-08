@@ -21,5 +21,7 @@ guide: log_device（一行 = 一条设备事件日志）：devicelogid/deviceid/
 access_policy: hybrid
 source_access:
   source_table: dbo.LOG_DEVICE
+  name_cn: "设备状态与事件日志"
+  grain: "一行 = 一条设备事件"
   category: analysis
   routing_note: 设备生命周期事件核对走源库直查；本地副本仅为 mart_device_lifecycle_analysis。

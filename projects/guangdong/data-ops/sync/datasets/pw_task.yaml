@@ -21,5 +21,7 @@ guide: pw_task（一行 = 一条计划任务）：pwtaskid(主键)/rulename(规�
 access_policy: hybrid
 source_access:
   source_table: dbo.PW_TASK
+  name_cn: "运维计划任务（站点×周期）"
+  grain: "一行 = 一个站点一个周期的一条计划任务"
   category: analysis
   routing_note: 巡检计划实时核对走源库直查；本地副本仅为 mart_inspection_task_analysis。

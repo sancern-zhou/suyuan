@@ -20,6 +20,7 @@ guide: rf_w_gaseouscheck_so2（一行 = 一张 SO2 气态检查表单）：rfwga
 access_policy: source_only
 source_access:
   source_table: dbo.RF_W_GASEOUSCHECK_SO2
+  name_cn: "二氧化硫（SO2）分析仪运行状况检查记录表（每周）"
   business_keys: [workingordercode]
   time_fields: [createdate]
   category: form

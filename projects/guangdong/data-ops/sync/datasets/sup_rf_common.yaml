@@ -22,6 +22,9 @@ guide: sup_rf_common（一行 = 一张非故障单表单体，306 列）：id/wo
 access_policy: source_only
 source_access:
   source_table: dbo.Sup_RF_Common
-  business_keys: [workingordercode]
+  name_cn: "组分网通用表单宽表（多种表单类型按 RuleItemTag 区分）"
+  grain: "一行 = 一次表单提交；表单类型见 RuleItemTag，题目项列为通用命名（String1..150 等），含义随表单类型变化"
+  business_keys: [workingordercode, stationid, deviceid, ruleitemtag]
+  time_fields: [checkdate, createtime]
   category: form
   routing_note: 组分网通用表单唯一事实源为源库，按工单号直查；本地同步与透传建模退出。

@@ -237,6 +237,16 @@ async def check_access_policy(pg, results):
     await record(pg, results, "contract", "access_policy_sync_lists", status, detail)
 
 
+async def check_ops_form_catalog(pg, results):
+    """表单类型目录名称覆盖审计（2026-12-08 运维语义治理）。
+
+    在用表单类型（宽表/共用分表/计划表里行数>0 的 RuleItemTag）必须有中文名
+    （人工字典/表单档案/源库字典任一来源），否则模型按业务词找不到这张表单；
+    人工名与源库字典名不一致报 WARN（需业务确认）。经 audit_ops_form_catalog.py。"""
+    status, detail = await _run_generator_check("audit_ops_form_catalog.py")
+    await record(pg, results, "contract", "ops_form_catalog", status, detail)
+
+
 async def check_graph_seed_drift(pg, results):
     """图谱种子防漂移: graph_seed.json / 广东数据语义契约.md 必须与
     datasets/*.yaml + semantic/registry.yaml 一致（gen_graph_seed.py --check）。"""
@@ -378,6 +388,7 @@ async def main() -> int:
         await check_heartbeat(pg, results)
         await check_contract_drift(pg, results)
         await check_access_policy(pg, results)
+        await check_ops_form_catalog(pg, results)
         await check_graph_seed_drift(pg, results)
         await check_semantic_catalog_drift(pg, results)
         await check_ods_fallback(pg, results)

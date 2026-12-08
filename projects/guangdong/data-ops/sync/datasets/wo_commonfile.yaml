@@ -22,6 +22,8 @@ guide: wo_commonfile（一行 = 一条附件记录）：wcfid(主键)/refid(工�
 access_policy: source_only
 source_access:
   source_table: dbo.WO_COMMONFILE
+  name_cn: "工单附件与表单文件主表"
+  grain: "一行 = 一条文件记录"
   business_keys: [workingordercode]
   category: form
   routing_note: 附件正文唯一事实源为源库，按工单号直查；本地同步与透传建模退出。

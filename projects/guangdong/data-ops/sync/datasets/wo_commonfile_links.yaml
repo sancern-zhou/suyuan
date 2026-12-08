@@ -33,6 +33,8 @@ guide: >-
 access_policy: hybrid
 source_access:
   source_table: dbo.wo_commonfile_links
+  name_cn: "工单附件索引（视图）"
+  grain: "一行 = 一条附件记录"
   business_keys: [workingordercode]
   category: analysis
   routing_note: 附件索引计数本地保留（mart 依赖）；附件明细与本体取证走源库（wo_commonfile_links / WO_COMMONFILE）。

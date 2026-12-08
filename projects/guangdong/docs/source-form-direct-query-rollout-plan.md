@@ -484,3 +484,37 @@ rows=0/query_error/截断/失败四态区分、不回退、证据包不可变、
     query_audit 原样保留。
 - 清理后库面：guangdong_ods 21 张、guangdong_mart 23 张，与访问契约
   kept_sync 集合一致。
+
+### 表与表单类型目录（2026-12-08 运维语义治理）
+
+12-07「莲花山甲烷/非甲烷总烃最近一次管路清洗」复盘（委派 4 次、每次 8~10 分钟：
+46 次 describe、45 条 SQL，时间都花在"找"上）：模型缺"业务词 → 表单类型 → 承载表 →
+列语义"，且源库白名单 203 张表无中文名、三处提示词指向"工具说明中列出的白名单"（不存在）。
+本轮把 §6.1 第 4 项（业务用途 + 表—工具路由）收口，并补上"表单类型"这一层：
+
+- **表目录**：全部白名单表登记 `name_cn`（R6 门禁进 `gen_access_policy.py --check`；
+  132 人工名 + 4 字典派生 + 53 起草待业务确认），`describe_table='tables'` 一次取全量
+  目录（202 张，约 9K 字符，按类别分组）；共享层 `execute_sql_query/tool.py` 新增
+  `table_guides` 机制（无 guides 的项目零行为变化）。
+- **表单类型目录**：新模块 `backend/app/tools/query/guangdong_ops_source_catalog.py`，
+  名称三级来源（rf_form_names → 表单档案 display_name → 源库字典
+  RF_RULEITEM / Sup_RF_RULEITEM）；承载关系按源库实测缓存 6h（通用宽表 Sup_RF_Common
+  94 tag、周期计划表 Sup_RF_RuleItemTask 151 / RF_RuleItemTask 33、共用分表 8 张按
+  RuleItemTag + 2 张主网按 FormType）；`describe_table='<标签或中文表单名>'` 一次返回
+  承载表、过滤条件、SQL 模板与列语义；`describe_table='forms'` 列出 141 种在用表单类型。
+- **自愈式报错**：SQL 把表单类型标签当表名 → 一条报错给出承载表与可照抄的改写；
+  未知表名给相近表/表单类型 + 字典检索指引，不再倾倒整份白名单；源库已不存在的
+  5 个白名单名剔除（`SOURCE_ABSENT_TABLES`，启动告警）。
+- **字典表进白名单**：RF_RULEITEM / Sup_RF_RULEITEM / SYS_DATADICTIONARY /
+  SYS_DATADICTIONARYITEMS（先查字典再查数据）。
+- **门禁**：`sync/audit_ops_form_catalog.py` 进 `dq_check.py`（白名单表/在用表单类型
+  无中文名 FAIL；人工名与字典名实质冲突 WARN——实测 42 条待业务确认，含
+  GreenHouseCheck 家族字典名"碳通量监系统运行状况表"、Sup_RF_Attex_Check="温廓线巡检记录"
+  等与人工名差异较大的映射）。
+- **图谱对齐**：`QUERY_TOOLS` 新增 `tool_source_sql`（源库直查路由），`tool_mart_sql`
+  移除 `execute_ops_sql_query` 别名；契约表实体按 access_policy 标注访问策略。
+- **新技能** `guangdong-ops-source-evidence`（源库表单取证：目录 → 表单类型 → 承载表 →
+  周期计划 → 业务词映射），登记启用并在工具描述点名。
+- **验证**：backend tests 91+ 全过（契约/目录/共享层/R6 门禁/异步守门）；四个 describe
+  入口实机冒烟（宽表 describe 68.5K→14.1K 模型侧全量可见；索引 9~12K）；事故问题路径
+  手工复演一次 describe 直达。服务重启与对话端到端重放待维护窗口。

@@ -20,6 +20,7 @@ guide: rf_w_gaseouscheck_nox（一行 = 一张 NOX 气态检查表单）：rfwga
 access_policy: source_only
 source_access:
   source_table: dbo.RF_W_GASEOUSCHECK_NOX
+  name_cn: "氮氧化物（NOx）分析仪运行状况检查记录表（每周）"
   business_keys: [workingordercode]
   time_fields: [createdate]
   category: form

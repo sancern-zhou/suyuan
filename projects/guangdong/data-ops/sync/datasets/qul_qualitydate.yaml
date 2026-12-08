@@ -20,5 +20,6 @@ guide: qul_qualitydate（一行 = 一条质控评价日期）：qualitydateid/st
 access_policy: source_only
 source_access:
   source_table: dbo.QUL_QUALITYDATE
+  name_cn: "质控评价日期记录"
   category: form
   routing_note: 质控记录唯一事实源为源库，按站点/时间直查；本地同步与透传建模退出。

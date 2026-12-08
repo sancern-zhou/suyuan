@@ -195,5 +195,6 @@ guide: >-
 access_policy: source_only
 source_access:
   source_table: dbo.Sup_RF_DeviceFlowCheck
+  name_cn: "仪器采样流量核查校准记录"
   business_keys: [workingordercode]
   category: form

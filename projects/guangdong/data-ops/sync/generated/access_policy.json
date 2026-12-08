@@ -3,10 +3,12 @@
     "alm_alarm": {
       "policy": "hybrid",
       "source_table": "dbo.ALM_ALARM",
+      "name_cn": "站点告警通知流水",
+      "grain": "一行 = 一条告警通知",
       "business_keys": [],
       "time_fields": [],
       "category": "analysis",
-      "note": null,
+      "note": "告警实时态势核对走源库直查；本地副本仅为告警通知类型整理（mart_alarm_notify_analysis）。告警无处理闭环限制不变。",
       "declared_in": "datasets/alm_alarm.yaml",
       "in_sync_batch": true,
       "referenced_by_kept_models": [
@@ -17,10 +19,12 @@
     "alm_home": {
       "policy": "local_derived",
       "source_table": "dbo.Alm_Home",
+      "name_cn": null,
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "analysis",
-      "note": null,
+      "note": "城市覆盖补充与告警推送范围口径不变；城市态势仍只代表推送范围。",
       "declared_in": "datasets/alm_home.yaml",
       "in_sync_batch": true,
       "referenced_by_kept_models": [
@@ -32,6 +36,8 @@
     "base_device": {
       "policy": "local_dimension",
       "source_table": "dbo.base_device",
+      "name_cn": null,
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "master",
@@ -45,6 +51,8 @@
     "base_station": {
       "policy": "local_dimension",
       "source_table": "dbo.base_station",
+      "name_cn": null,
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "master",
@@ -58,6 +66,8 @@
     "dim_device": {
       "policy": "local_dimension",
       "source_table": "dbo.dim_device",
+      "name_cn": null,
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "analysis",
@@ -69,10 +79,12 @@
     "dim_station": {
       "policy": "local_dimension",
       "source_table": "dbo.dim_station",
+      "name_cn": null,
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "analysis",
-      "note": null,
+      "note": "站点统一目录（主网/组分网、城市、运维单位）不退化；运维单位过滤先经本地维度解析为站点集合。",
       "declared_in": "datasets/dim_station.yaml",
       "in_sync_batch": false,
       "referenced_by_kept_models": []
@@ -80,6 +92,8 @@
     "dim_station_user": {
       "policy": "local_dimension",
       "source_table": "dbo.dim_station_user",
+      "name_cn": null,
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "analysis",
@@ -91,6 +105,8 @@
     "dim_user": {
       "policy": "local_dimension",
       "source_table": "dbo.dim_user",
+      "name_cn": null,
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "analysis",
@@ -102,10 +118,12 @@
     "drt_beta": {
       "policy": "source_only",
       "source_table": "dbo.DRT_Beta",
+      "name_cn": "β射线法PM2.5监测仪比对记录（DRT）",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "misc_source",
-      "note": null,
+      "note": "2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。",
       "declared_in": "datasets/source_table_registry.yaml",
       "in_sync_batch": false,
       "referenced_by_kept_models": []
@@ -113,10 +131,12 @@
     "drt_gasanalyzer": {
       "policy": "source_only",
       "source_table": "dbo.DRT_GasAnalyzer",
+      "name_cn": "二氧化硫/一氧化碳/臭氧分析仪比对记录（DRT）",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "misc_source",
-      "note": null,
+      "note": "2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。",
       "declared_in": "datasets/source_table_registry.yaml",
       "in_sync_batch": false,
       "referenced_by_kept_models": []
@@ -124,10 +144,12 @@
     "drt_gasanalyzer_fiveparameters": {
       "policy": "source_only",
       "source_table": "dbo.DRT_GasAnalyzer_FiveParameters",
+      "name_cn": "气象五参数仪比对记录（DRT）",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "misc_source",
-      "note": null,
+      "note": "2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。",
       "declared_in": "datasets/source_table_registry.yaml",
       "in_sync_batch": false,
       "referenced_by_kept_models": []
@@ -135,10 +157,12 @@
     "drt_gasanalyzer_nox": {
       "policy": "source_only",
       "source_table": "dbo.DRT_GasAnalyzer_NOX",
+      "name_cn": "氮氧化物分析仪比对记录（DRT）",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "misc_source",
-      "note": null,
+      "note": "2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。",
       "declared_in": "datasets/source_table_registry.yaml",
       "in_sync_batch": false,
       "referenced_by_kept_models": []
@@ -146,10 +170,12 @@
     "drt_teom": {
       "policy": "source_only",
       "source_table": "dbo.DRT_Teom",
+      "name_cn": "微量振荡天平法颗粒物监测仪比对记录（DRT）",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "misc_source",
-      "note": null,
+      "note": "2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。",
       "declared_in": "datasets/source_table_registry.yaml",
       "in_sync_batch": false,
       "referenced_by_kept_models": []
@@ -157,10 +183,12 @@
     "log_device": {
       "policy": "hybrid",
       "source_table": "dbo.LOG_DEVICE",
+      "name_cn": "设备状态与事件日志",
+      "grain": "一行 = 一条设备事件",
       "business_keys": [],
       "time_fields": [],
       "category": "analysis",
-      "note": null,
+      "note": "设备生命周期事件核对走源库直查；本地副本仅为 mart_device_lifecycle_analysis。",
       "declared_in": "datasets/log_device.yaml",
       "in_sync_batch": true,
       "referenced_by_kept_models": [
@@ -171,6 +199,8 @@
     "mart_alarm_notify_analysis": {
       "policy": "local_derived",
       "source_table": "dbo.mart_alarm_notify_analysis",
+      "name_cn": null,
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "analysis",
@@ -182,6 +212,8 @@
     "mart_device_lifecycle_analysis": {
       "policy": "local_derived",
       "source_table": "dbo.mart_device_lifecycle_analysis",
+      "name_cn": null,
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "analysis",
@@ -193,10 +225,12 @@
     "mart_inspection_task_analysis": {
       "policy": "local_derived",
       "source_table": "dbo.mart_inspection_task_analysis",
+      "name_cn": null,
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "analysis",
-      "note": null,
+      "note": "巡检监管状态派生指标继续本地刷新，口径不变。",
       "declared_in": "datasets/mart_inspection_task_analysis.yaml",
       "in_sync_batch": false,
       "referenced_by_kept_models": []
@@ -204,10 +238,12 @@
     "mart_performance_analysis": {
       "policy": "local_derived",
       "source_table": "dbo.mart_performance_analysis",
+      "name_cn": null,
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "analysis",
-      "note": null,
+      "note": "绩效分析继续使用平台原值（opa_*），不因直查改造变成自算。",
       "declared_in": "datasets/mart_performance_analysis.yaml",
       "in_sync_batch": false,
       "referenced_by_kept_models": []
@@ -215,6 +251,8 @@
     "mart_station_alarm_status": {
       "policy": "local_derived",
       "source_table": "dbo.mart_station_alarm_status",
+      "name_cn": null,
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "analysis",
@@ -226,10 +264,12 @@
     "mart_work_order_analysis": {
       "policy": "local_derived",
       "source_table": "dbo.mart_work_order_analysis",
+      "name_cn": null,
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "analysis",
-      "note": null,
+      "note": "工单派生指标（响应/超期/重复故障/附件计数）继续本地刷新，口径不变。",
       "declared_in": "datasets/mart_work_order_analysis.yaml",
       "in_sync_batch": false,
       "referenced_by_kept_models": []
@@ -237,10 +277,12 @@
     "mtc_ordertaskitem": {
       "policy": "hybrid",
       "source_table": "dbo.MTC_ORDERTASKITEM",
+      "name_cn": "工单关联任务项",
+      "grain": "一行 = 工单的一个任务项",
       "business_keys": [],
       "time_fields": [],
       "category": "analysis",
-      "note": null,
+      "note": "任务项原值实时核对走源库直查；本地副本供巡检分析契约与本地查询。",
       "declared_in": "datasets/mtc_ordertaskitem.yaml",
       "in_sync_batch": true,
       "referenced_by_kept_models": [
@@ -250,10 +292,12 @@
     "opa_datareceiverate": {
       "policy": "local_derived",
       "source_table": "dbo.OPA_DataReceiveRate",
+      "name_cn": null,
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "analysis",
-      "note": null,
+      "note": "到报率平台原值可报告通道保留，不因直查改造变成自算。",
       "declared_in": "datasets/opa_datareceiverate.yaml",
       "in_sync_batch": true,
       "referenced_by_kept_models": [
@@ -263,6 +307,8 @@
     "opa_performance": {
       "policy": "local_derived",
       "source_table": "dbo.opa_performance",
+      "name_cn": null,
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "analysis",
@@ -276,6 +322,8 @@
     "opa_stationperformancescore": {
       "policy": "local_derived",
       "source_table": "dbo.opa_stationperformancescore",
+      "name_cn": null,
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "analysis",
@@ -290,10 +338,12 @@
     "pw_task": {
       "policy": "hybrid",
       "source_table": "dbo.PW_TASK",
+      "name_cn": "运维计划任务（站点×周期）",
+      "grain": "一行 = 一个站点一个周期的一条计划任务",
       "business_keys": [],
       "time_fields": [],
       "category": "analysis",
-      "note": null,
+      "note": "巡检计划实时核对走源库直查；本地副本仅为 mart_inspection_task_analysis。",
       "declared_in": "datasets/pw_task.yaml",
       "in_sync_batch": true,
       "referenced_by_kept_models": [
@@ -304,10 +354,12 @@
     "pw_taskitem": {
       "policy": "hybrid",
       "source_table": "dbo.PW_TASKITEM",
+      "name_cn": "运维计划任务项",
+      "grain": "一行 = 一个计划任务项",
       "business_keys": [],
       "time_fields": [],
       "category": "analysis",
-      "note": null,
+      "note": "巡检任务项实时核对走源库直查；本地副本仅为 mart_inspection_task_analysis。",
       "declared_in": "datasets/pw_taskitem.yaml",
       "in_sync_batch": true,
       "referenced_by_kept_models": [
@@ -318,10 +370,12 @@
     "pw_unitplan": {
       "policy": "source_only",
       "source_table": "dbo.PW_UNITPLAN",
+      "name_cn": "运维单位巡检计划",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "misc_source",
-      "note": "巡检 unit plan 原值；保留分析不用，停同步。",
+      "note": "巡检 unit plan 原值；保留分析不用，停同步；2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。",
       "declared_in": "datasets/source_table_registry.yaml",
       "in_sync_batch": false,
       "referenced_by_kept_models": []
@@ -329,10 +383,12 @@
     "qul_qualitydate": {
       "policy": "source_only",
       "source_table": "dbo.QUL_QUALITYDATE",
+      "name_cn": "质控评价日期记录",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form",
-      "note": null,
+      "note": "质控记录唯一事实源为源库，按站点/时间直查；本地同步与透传建模退出。",
       "declared_in": "datasets/qul_qualitydate.yaml",
       "in_sync_batch": false,
       "referenced_by_kept_models": []
@@ -340,12 +396,14 @@
     "rf_bcmonitorinspection": {
       "policy": "source_only",
       "source_table": "dbo.RF_BCMonitorInspection",
+      "name_cn": "BC（黑碳）监测仪巡查记录表（周/月/半年/年检共用，按 FormType 区分周期）",
+      "grain": "一行 = 一次巡查",
       "business_keys": [
         "workingordercode"
       ],
       "time_fields": [],
       "category": "form_mainnet",
-      "note": null,
+      "note": "本表无 RuleItemTag 列；RF_BCMonitorInspection_Week/_Month/_HalfYear/_Year 四种表单类型共用本表，周期变体记在 FormType 列（2026-12-08 源库实测）。中文名待业务确认。",
       "declared_in": "datasets/source_table_registry.yaml",
       "in_sync_batch": false,
       "referenced_by_kept_models": []
@@ -353,6 +411,8 @@
     "rf_hy_environmenthumidity": {
       "policy": "source_only",
       "source_table": "dbo.RF_HY_EnvironmentHumidity",
+      "name_cn": "环境湿度校准记录表（半年）",
+      "grain": null,
       "business_keys": [
         "workingordercode"
       ],
@@ -366,6 +426,8 @@
     "rf_hy_gaseouscalidevicecheck": {
       "policy": "source_only",
       "source_table": "dbo.RF_HY_GASEOUSCALIDEVICECHECK",
+      "name_cn": "气态校准设备检查记录表",
+      "grain": null,
       "business_keys": [
         "workingordercode"
       ],
@@ -379,6 +441,8 @@
     "rf_hy_humidity": {
       "policy": "source_only",
       "source_table": "dbo.RF_HY_Humidity",
+      "name_cn": "颗粒物温度、压力校准记录表",
+      "grain": null,
       "business_keys": [
         "workingordercode"
       ],
@@ -392,6 +456,8 @@
     "rf_hy_noxconversionrate": {
       "policy": "source_only",
       "source_table": "dbo.RF_HY_NOXCONVERSIONRATE",
+      "name_cn": "氮氧化物分析仪钼炉转化率记录表",
+      "grain": null,
       "business_keys": [
         "workingordercode"
       ],
@@ -405,6 +471,8 @@
     "rf_hy_o3valuepass": {
       "policy": "source_only",
       "source_table": "dbo.RF_HY_O3VALUEPASS",
+      "name_cn": "臭氧（O3）校准仪（工作标准）量值传递记录表（每季度）",
+      "grain": null,
       "business_keys": [
         "workingordercode"
       ],
@@ -418,6 +486,8 @@
     "rf_hy_stationdevicemaintain": {
       "policy": "source_only",
       "source_table": "dbo.RF_HY_STATIONDEVICEMAINTAIN",
+      "name_cn": "站点设备半年维护记录",
+      "grain": null,
       "business_keys": [
         "workingordercode"
       ],
@@ -431,6 +501,8 @@
     "rf_hy_visibilitycali": {
       "policy": "source_only",
       "source_table": "dbo.RF_HY_VISIBILITYCALI",
+      "name_cn": "能见度分析仪校准记录表",
+      "grain": null,
       "business_keys": [
         "workingordercode"
       ],
@@ -444,6 +516,8 @@
     "rf_m_gaseouscalicheck": {
       "policy": "source_only",
       "source_table": "dbo.rf_m_gaseouscalicheck",
+      "name_cn": "气态分析仪校准检查记录表（月度）",
+      "grain": null,
       "business_keys": [
         "workingordercode"
       ],
@@ -457,6 +531,8 @@
     "rf_m_gaseouscalidevicecheck": {
       "policy": "source_only",
       "source_table": "dbo.rf_m_gaseouscalidevicecheck",
+      "name_cn": "气态校准设备检查记录表（月度）",
+      "grain": null,
       "business_keys": [
         "workingordercode"
       ],
@@ -470,6 +546,8 @@
     "rf_m_gaseousflowcheck": {
       "policy": "source_only",
       "source_table": "dbo.rf_m_gaseousflowcheck",
+      "name_cn": "气态分析仪流量检查记录表（月度）",
+      "grain": null,
       "business_keys": [
         "workingordercode"
       ],
@@ -483,6 +561,8 @@
     "rf_m_manualcomparison": {
       "policy": "source_only",
       "source_table": "dbo.rf_m_manualcomparison",
+      "name_cn": "手工比对记录表（月度）",
+      "grain": null,
       "business_keys": [
         "workingordercode"
       ],
@@ -496,6 +576,8 @@
     "rf_m_manualcomparisondetail": {
       "policy": "source_only",
       "source_table": "dbo.rf_m_manualcomparisondetail",
+      "name_cn": "手工比对明细记录表（月度）",
+      "grain": null,
       "business_keys": [
         "workingordercode"
       ],
@@ -509,6 +591,8 @@
     "rf_m_membraneweighing": {
       "policy": "source_only",
       "source_table": "dbo.rf_m_membraneweighing",
+      "name_cn": "滤膜称重记录表（月度）",
+      "grain": null,
       "business_keys": [
         "workingordercode"
       ],
@@ -522,6 +606,8 @@
     "rf_m_pmdevicemaintain": {
       "policy": "source_only",
       "source_table": "dbo.rf_m_pmdevicemaintain",
+      "name_cn": "颗粒物仪器维护记录表（月度）",
+      "grain": null,
       "business_keys": [
         "workingordercode"
       ],
@@ -535,6 +621,8 @@
     "rf_m_stationdevicemaintain": {
       "policy": "source_only",
       "source_table": "dbo.rf_m_stationdevicemaintain",
+      "name_cn": "站点设备维护记录表（月度）",
+      "grain": null,
       "business_keys": [
         "workingordercode"
       ],
@@ -548,6 +636,8 @@
     "rf_m_stationmaintaincheck": {
       "policy": "source_only",
       "source_table": "dbo.rf_m_stationmaintaincheck",
+      "name_cn": "站房维护检查记录表（月度）",
+      "grain": null,
       "business_keys": [
         "workingordercode"
       ],
@@ -561,12 +651,14 @@
     "rf_pm1monitorinspection": {
       "policy": "source_only",
       "source_table": "dbo.RF_PM1MonitorInspection",
+      "name_cn": "PM1 监测仪巡查记录表（周/月/季/半年检共用，按 FormType 区分周期）",
+      "grain": "一行 = 一次巡查",
       "business_keys": [
         "workingordercode"
       ],
       "time_fields": [],
       "category": "form_mainnet",
-      "note": null,
+      "note": "本表无 RuleItemTag 列；RF_PM1MonitorInspection_Week/_Month/_Quarter/_HalfYear 四种表单类型共用本表，周期变体记在 FormType 列（2026-12-08 源库实测）。中文名待业务确认。",
       "declared_in": "datasets/source_table_registry.yaml",
       "in_sync_batch": false,
       "referenced_by_kept_models": []
@@ -574,6 +666,8 @@
     "rf_q_gaseousflowcheck": {
       "policy": "source_only",
       "source_table": "dbo.rf_q_gaseousflowcheck",
+      "name_cn": "气态分析仪流量检查记录表（季度）",
+      "grain": null,
       "business_keys": [
         "workingordercode"
       ],
@@ -587,6 +681,8 @@
     "rf_q_gaseousmultipoint_co": {
       "policy": "source_only",
       "source_table": "dbo.rf_q_gaseousmultipoint_co",
+      "name_cn": "一氧化碳（CO）分析仪多点校准记录表（季度）",
+      "grain": null,
       "business_keys": [
         "workingordercode"
       ],
@@ -600,6 +696,8 @@
     "rf_q_gaseousmultipoint_no2": {
       "policy": "source_only",
       "source_table": "dbo.rf_q_gaseousmultipoint_no2",
+      "name_cn": "二氧化氮（NO2）分析仪多点校准记录表（季度）",
+      "grain": null,
       "business_keys": [
         "workingordercode"
       ],
@@ -613,6 +711,8 @@
     "rf_q_gaseousmultipoint_o3": {
       "policy": "source_only",
       "source_table": "dbo.rf_q_gaseousmultipoint_o3",
+      "name_cn": "臭氧（O3）分析仪多点校准记录表（季度）",
+      "grain": null,
       "business_keys": [
         "workingordercode"
       ],
@@ -626,6 +726,8 @@
     "rf_q_gaseousmultipoint_so2": {
       "policy": "source_only",
       "source_table": "dbo.rf_q_gaseousmultipoint_so2",
+      "name_cn": "二氧化硫（SO2）分析仪多点校准记录表（季度）",
+      "grain": null,
       "business_keys": [
         "workingordercode"
       ],
@@ -639,6 +741,8 @@
     "rf_q_gaseousprecision_co": {
       "policy": "source_only",
       "source_table": "dbo.rf_q_gaseousprecision_co",
+      "name_cn": "一氧化碳（CO）分析仪精密度检查记录表（季度）",
+      "grain": null,
       "business_keys": [
         "workingordercode"
       ],
@@ -652,6 +756,8 @@
     "rf_q_gaseousprecision_no2": {
       "policy": "source_only",
       "source_table": "dbo.rf_q_gaseousprecision_no2",
+      "name_cn": "二氧化氮（NO2）分析仪精密度检查记录表（季度）",
+      "grain": null,
       "business_keys": [
         "workingordercode"
       ],
@@ -665,6 +771,8 @@
     "rf_q_gaseousprecision_o3": {
       "policy": "source_only",
       "source_table": "dbo.rf_q_gaseousprecision_o3",
+      "name_cn": "臭氧（O3）分析仪精密度检查记录表（季度）",
+      "grain": null,
       "business_keys": [
         "workingordercode"
       ],
@@ -678,6 +786,8 @@
     "rf_q_gaseousprecision_so2": {
       "policy": "source_only",
       "source_table": "dbo.rf_q_gaseousprecision_so2",
+      "name_cn": "二氧化硫（SO2）分析仪精密度检查记录表（季度）",
+      "grain": null,
       "business_keys": [
         "workingordercode"
       ],
@@ -691,6 +801,8 @@
     "rf_q_longopticalpath_no2": {
       "policy": "source_only",
       "source_table": "dbo.rf_q_longopticalpath_no2",
+      "name_cn": "二氧化氮（NO2）长光程分析仪检查记录表（季度）",
+      "grain": null,
       "business_keys": [
         "workingordercode"
       ],
@@ -704,6 +816,8 @@
     "rf_q_longopticalpath_o3": {
       "policy": "source_only",
       "source_table": "dbo.rf_q_longopticalpath_o3",
+      "name_cn": "臭氧（O3）长光程分析仪检查记录表（季度）",
+      "grain": null,
       "business_keys": [
         "workingordercode"
       ],
@@ -717,6 +831,8 @@
     "rf_q_longopticalpath_so2": {
       "policy": "source_only",
       "source_table": "dbo.rf_q_longopticalpath_so2",
+      "name_cn": "二氧化硫（SO2）长光程分析仪检查记录表（季度）",
+      "grain": null,
       "business_keys": [
         "workingordercode"
       ],
@@ -730,6 +846,8 @@
     "rf_q_pm10runstatuscheck": {
       "policy": "source_only",
       "source_table": "dbo.rf_q_pm10runstatuscheck",
+      "name_cn": "PM10分析仪运行状态检查记录表（季度）",
+      "grain": null,
       "business_keys": [
         "workingordercode"
       ],
@@ -743,6 +861,8 @@
     "rf_q_pm25runstatuscheck": {
       "policy": "source_only",
       "source_table": "dbo.rf_q_pm25runstatuscheck",
+      "name_cn": "PM2.5分析仪运行状态检查记录表（季度）",
+      "grain": null,
       "business_keys": [
         "workingordercode"
       ],
@@ -756,6 +876,8 @@
     "rf_q_pmpressure": {
       "policy": "source_only",
       "source_table": "dbo.rf_q_pmpressure",
+      "name_cn": "颗粒物压力检查记录表（季度）",
+      "grain": null,
       "business_keys": [
         "workingordercode"
       ],
@@ -769,6 +891,8 @@
     "rf_q_stationdeviceclean": {
       "policy": "source_only",
       "source_table": "dbo.rf_q_stationdeviceclean",
+      "name_cn": "站点设备清洁记录表（季度）",
+      "grain": null,
       "business_keys": [
         "workingordercode"
       ],
@@ -782,6 +906,8 @@
     "rf_q_stationmaintaincheck": {
       "policy": "source_only",
       "source_table": "dbo.rf_q_stationmaintaincheck",
+      "name_cn": "站房维护检查记录表（季度）",
+      "grain": null,
       "business_keys": [
         "workingordercode"
       ],
@@ -795,12 +921,14 @@
     "rf_ruleitemtask": {
       "policy": "source_only",
       "source_table": "dbo.RF_RuleItemTask",
+      "name_cn": "主网表单周期计划表（站点×表单类型）",
+      "grain": "一行 = 一个站点对一个表单类型的周期计划；PrevOrderCode/PrevDate 为上一工单号与日期",
       "business_keys": [
         "workingordercode"
       ],
       "time_fields": [],
       "category": "form_mainnet",
-      "note": null,
+      "note": "2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。",
       "declared_in": "datasets/source_table_registry.yaml",
       "in_sync_batch": false,
       "referenced_by_kept_models": []
@@ -808,6 +936,8 @@
     "rf_sec_inspection": {
       "policy": "source_only",
       "source_table": "dbo.RF_SEC_INSPECTION",
+      "name_cn": "现场巡检检查单",
+      "grain": null,
       "business_keys": [
         "workingordercode"
       ],
@@ -821,6 +951,8 @@
     "rf_sec_instrumentrecord": {
       "policy": "source_only",
       "source_table": "dbo.RF_SEC_INSTRUMENTRECORD",
+      "name_cn": "振荡天平法仪器记录表",
+      "grain": null,
       "business_keys": [
         "workingordercode"
       ],
@@ -834,6 +966,8 @@
     "rf_sec_monitoringcheck": {
       "policy": "source_only",
       "source_table": "dbo.RF_SEC_MONITORINGCHECK",
+      "name_cn": "气态污染物监测仪器检查表表",
+      "grain": null,
       "business_keys": [
         "workingordercode"
       ],
@@ -847,6 +981,8 @@
     "rf_tw_cleancuttinghead": {
       "policy": "source_only",
       "source_table": "dbo.rf_tw_cleancuttinghead",
+      "name_cn": "颗粒物切割头清洗记录表（两周）",
+      "grain": null,
       "business_keys": [
         "workingordercode"
       ],
@@ -860,6 +996,8 @@
     "rf_tw_pmflowcalibrate": {
       "policy": "source_only",
       "source_table": "dbo.rf_tw_pmflowcalibrate",
+      "name_cn": "颗粒物流量校准记录表（两周）",
+      "grain": null,
       "business_keys": [
         "workingordercode"
       ],
@@ -873,6 +1011,8 @@
     "rf_tw_pmflowcheck": {
       "policy": "source_only",
       "source_table": "dbo.rf_tw_pmflowcheck",
+      "name_cn": "颗粒物流量检查记录表（两周）",
+      "grain": null,
       "business_keys": [
         "workingordercode"
       ],
@@ -886,6 +1026,8 @@
     "rf_w_gaseouscheck_co": {
       "policy": "source_only",
       "source_table": "dbo.RF_W_GASEOUSCHECK_CO",
+      "name_cn": "一氧化碳（CO）分析仪运行状况检查记录表（每周）",
+      "grain": null,
       "business_keys": [
         "workingordercode"
       ],
@@ -901,6 +1043,8 @@
     "rf_w_gaseouscheck_nox": {
       "policy": "source_only",
       "source_table": "dbo.RF_W_GASEOUSCHECK_NOX",
+      "name_cn": "氮氧化物（NOx）分析仪运行状况检查记录表（每周）",
+      "grain": null,
       "business_keys": [
         "workingordercode"
       ],
@@ -916,6 +1060,8 @@
     "rf_w_gaseouscheck_o3": {
       "policy": "source_only",
       "source_table": "dbo.RF_W_GASEOUSCHECK_O3",
+      "name_cn": "臭氧（O3）分析仪运行状况检查记录表（每周）",
+      "grain": null,
       "business_keys": [
         "workingordercode"
       ],
@@ -931,6 +1077,8 @@
     "rf_w_gaseouscheck_so2": {
       "policy": "source_only",
       "source_table": "dbo.RF_W_GASEOUSCHECK_SO2",
+      "name_cn": "二氧化硫（SO2）分析仪运行状况检查记录表（每周）",
+      "grain": null,
       "business_keys": [
         "workingordercode"
       ],
@@ -946,6 +1094,8 @@
     "rf_w_graincalibrationcheck_pm10": {
       "policy": "source_only",
       "source_table": "dbo.rf_w_graincalibrationcheck_pm10",
+      "name_cn": "PM10颗粒物校准检查记录表（每周）",
+      "grain": null,
       "business_keys": [
         "workingordercode"
       ],
@@ -959,6 +1109,8 @@
     "rf_w_graincalibrationcheck_pm25": {
       "policy": "source_only",
       "source_table": "dbo.rf_w_graincalibrationcheck_pm25",
+      "name_cn": "PM2.5颗粒物校准检查记录表（每周）",
+      "grain": null,
       "business_keys": [
         "workingordercode"
       ],
@@ -972,6 +1124,8 @@
     "rf_w_graincalibrationcheckattach": {
       "policy": "source_only",
       "source_table": "dbo.rf_w_graincalibrationcheckattach",
+      "name_cn": "颗粒物校准检查附件表（每周）",
+      "grain": null,
       "business_keys": [
         "workingordercode"
       ],
@@ -985,6 +1139,8 @@
     "rf_w_inspection": {
       "policy": "source_only",
       "source_table": "dbo.RF_W_INSPECTION",
+      "name_cn": "巡检记录表（每周）",
+      "grain": null,
       "business_keys": [
         "workingordercode"
       ],
@@ -992,7 +1148,7 @@
         "createdate"
       ],
       "category": "form",
-      "note": null,
+      "note": "巡检表单唯一事实源为源库，按工单号直查；本地同步与透传建模退出。",
       "declared_in": "datasets/rf_w_inspection.yaml",
       "in_sync_batch": false,
       "referenced_by_kept_models": []
@@ -1000,6 +1156,8 @@
     "rf_w_inspectionsummary": {
       "policy": "source_only",
       "source_table": "dbo.RF_W_INSPECTIONSUMMARY",
+      "name_cn": "巡检汇总表（每周）",
+      "grain": null,
       "business_keys": [
         "workingordercode"
       ],
@@ -1015,6 +1173,8 @@
     "rf_w_longopticalpath": {
       "policy": "source_only",
       "source_table": "dbo.rf_w_longopticalpath",
+      "name_cn": "长光程分析仪运行状况检查记录表（每周）",
+      "grain": null,
       "business_keys": [
         "workingordercode"
       ],
@@ -1028,6 +1188,8 @@
     "rf_w_otherdevicecheck": {
       "policy": "source_only",
       "source_table": "dbo.RF_W_OTHERDEVICECHECK",
+      "name_cn": "其他设备运行状况检查记录表（每周）",
+      "grain": null,
       "business_keys": [
         "workingordercode"
       ],
@@ -1043,6 +1205,8 @@
     "rf_w_pmcheck": {
       "policy": "source_only",
       "source_table": "dbo.RF_W_PMCHECK",
+      "name_cn": "颗粒物PM10/PM2.5自动监测分析仪运行状况检查记录表（每周）",
+      "grain": null,
       "business_keys": [
         "workingordercode"
       ],
@@ -1058,6 +1222,8 @@
     "rf_w_standard_all": {
       "policy": "source_only",
       "source_table": "dbo.rf_w_standard_all",
+      "name_cn": "标准物质检查记录表（每周）",
+      "grain": null,
       "business_keys": [
         "workingordercode"
       ],
@@ -1071,6 +1237,8 @@
     "rf_y_devicechange": {
       "policy": "source_only",
       "source_table": "dbo.RF_Y_DEVICECHANGE",
+      "name_cn": "设备更换记录表（年度）",
+      "grain": null,
       "business_keys": [
         "workingordercode"
       ],
@@ -1084,6 +1252,8 @@
     "rf_y_devicerepair": {
       "policy": "source_only",
       "source_table": "dbo.RF_Y_DEVICEREPAIR",
+      "name_cn": "设备维修记录表（年度）",
+      "grain": null,
       "business_keys": [
         "workingordercode"
       ],
@@ -1097,6 +1267,8 @@
     "rf_y_preventivemaintenance": {
       "policy": "source_only",
       "source_table": "dbo.RF_Y_PreventiveMaintenance",
+      "name_cn": "预防性维护记录表（年度）",
+      "grain": null,
       "business_keys": [
         "workingordercode"
       ],
@@ -1110,10 +1282,12 @@
     "sec_blackoutreport": {
       "policy": "source_only",
       "source_table": "dbo.SEC_BlackOutReport",
+      "name_cn": "停运报告主表（2019 年后停更）",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "misc_source",
-      "note": "历史停运报告主表（2019 年后停更，库面残留）；从未入 sources.yml，随直查改造登记为源库可查。",
+      "note": "历史停运报告主表（2019 年后停更，库面残留）；从未入 sources.yml，随直查改造登记为源库可查；2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。",
       "declared_in": "datasets/source_table_registry.yaml",
       "in_sync_batch": false,
       "referenced_by_kept_models": []
@@ -1121,6 +1295,8 @@
     "sec_blackoutreportdetail": {
       "policy": "source_only",
       "source_table": "dbo.SEC_BlackOutReportDetail",
+      "name_cn": "停运报告明细（站点×污染物×时点）",
+      "grain": "一行 = 一条停运时点明细",
       "business_keys": [
         "workingordercode"
       ],
@@ -1128,7 +1304,7 @@
         "createdate"
       ],
       "category": "form",
-      "note": null,
+      "note": "停运报告明细唯一事实源为源库，按工单号直查；本地同步与透传建模退出。",
       "declared_in": "datasets/sec_blackoutreportdetail.yaml",
       "in_sync_batch": false,
       "referenced_by_kept_models": []
@@ -1136,6 +1312,8 @@
     "sec_blackoutreporttimespan": {
       "policy": "source_only",
       "source_table": "dbo.SEC_BlackOutReportTimespan",
+      "name_cn": "停运报告时段表",
+      "grain": "一行 = 一条停运时段",
       "business_keys": [
         "workingordercode"
       ],
@@ -1151,6 +1329,8 @@
     "sec_checkscore": {
       "policy": "source_only",
       "source_table": "dbo.SEC_CHECKSCORE",
+      "name_cn": "运维情况现场质控检查评分表",
+      "grain": null,
       "business_keys": [
         "workingordercode"
       ],
@@ -1164,12 +1344,14 @@
     "sec_checkscore_sx": {
       "policy": "source_only",
       "source_table": "dbo.SEC_CHECKSCORE_SX",
+      "name_cn": "现场质控检查评分表（SX 旧版，仅数行历史数据）",
+      "grain": null,
       "business_keys": [
         "workingordercode"
       ],
       "time_fields": [],
       "category": "form_mainnet",
-      "note": null,
+      "note": "2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。",
       "declared_in": "datasets/source_table_registry.yaml",
       "in_sync_batch": false,
       "referenced_by_kept_models": []
@@ -1177,12 +1359,14 @@
     "sec_checkscore_sxnew": {
       "policy": "source_only",
       "source_table": "dbo.SEC_CHECKSCORE_SXNEW",
+      "name_cn": "现场质控检查评分表（SX 新版，仅十余行历史数据）",
+      "grain": null,
       "business_keys": [
         "workingordercode"
       ],
       "time_fields": [],
       "category": "form_mainnet",
-      "note": null,
+      "note": "2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。",
       "declared_in": "datasets/source_table_registry.yaml",
       "in_sync_batch": false,
       "referenced_by_kept_models": []
@@ -1190,12 +1374,14 @@
     "sec_configdata": {
       "policy": "source_only",
       "source_table": "dbo.Sec_ConfigData",
+      "name_cn": "现场检查项评分与整改记录（主网，ConfigId 区分检查项）",
+      "grain": "一行 = 一个工单的一个检查项",
       "business_keys": [
         "workingordercode"
       ],
       "time_fields": [],
       "category": "form_mainnet",
-      "note": null,
+      "note": "2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。",
       "declared_in": "datasets/source_table_registry.yaml",
       "in_sync_batch": false,
       "referenced_by_kept_models": []
@@ -1203,12 +1389,14 @@
     "sec_flightcheck": {
       "policy": "source_only",
       "source_table": "dbo.SEC_FlightCheck",
+      "name_cn": "飞行检查记录",
+      "grain": "一行 = 一次飞行检查",
       "business_keys": [
         "workingordercode"
       ],
       "time_fields": [],
       "category": "form_mainnet",
-      "note": null,
+      "note": "2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。",
       "declared_in": "datasets/source_table_registry.yaml",
       "in_sync_batch": false,
       "referenced_by_kept_models": []
@@ -1216,10 +1404,12 @@
     "sec_qcblackout": {
       "policy": "source_only",
       "source_table": "dbo.SEC_QcBlackOut",
+      "name_cn": "质控停运月度汇总（站点×月）",
+      "grain": "一行 = 站点×月的质控停运汇总",
       "business_keys": [],
       "time_fields": [],
       "category": "form",
-      "note": null,
+      "note": "质控停运申请唯一事实源为源库；本地同步与透传建模退出。",
       "declared_in": "datasets/sec_qcblackout.yaml",
       "in_sync_batch": false,
       "referenced_by_kept_models": []
@@ -1227,12 +1417,14 @@
     "sec_scoresheet": {
       "policy": "source_only",
       "source_table": "dbo.SEC_ScoreSheet",
+      "name_cn": "现场检查评分表（主网）",
+      "grain": "一行 = 一张评分表",
       "business_keys": [
         "workingordercode"
       ],
       "time_fields": [],
       "category": "form_mainnet",
-      "note": null,
+      "note": "2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。",
       "declared_in": "datasets/source_table_registry.yaml",
       "in_sync_batch": false,
       "referenced_by_kept_models": []
@@ -1240,10 +1432,12 @@
     "sup_contractsetting": {
       "policy": "source_only",
       "source_table": "dbo.Sup_ContractSetting",
+      "name_cn": "合同站点设置",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "misc_source",
-      "note": "合同站点设置原值；停同步，源库可查。",
+      "note": "合同站点设置原值；停同步，源库可查；2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。",
       "declared_in": "datasets/source_table_registry.yaml",
       "in_sync_batch": false,
       "referenced_by_kept_models": []
@@ -1251,10 +1445,12 @@
     "sup_device": {
       "policy": "source_only",
       "source_table": "dbo.Sup_Device",
+      "name_cn": "组分站设备台账",
+      "grain": "一行 = 一台组分站设备",
       "business_keys": [],
       "time_fields": [],
       "category": "misc_source",
-      "note": "设备台账补充原值；dim_device 只用 base_device；本地审核旧路径引用随 hybrid 切换改走源库。",
+      "note": "设备台账补充原值；dim_device 只用 base_device；本地审核旧路径引用随 hybrid 切换改走源库；2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。",
       "declared_in": "datasets/source_table_registry.yaml",
       "in_sync_batch": false,
       "referenced_by_kept_models": []
@@ -1262,10 +1458,12 @@
     "sup_devicedaycheck": {
       "policy": "source_only",
       "source_table": "dbo.Sup_DeviceDayCheck",
+      "name_cn": "组分网设备日检查记录",
+      "grain": "一行 = 设备×日的检查记录",
       "business_keys": [],
       "time_fields": [],
       "category": "form",
-      "note": null,
+      "note": "组分站设备日核查（质控）唯一事实源为源库；本地同步与透传建模退出。",
       "declared_in": "datasets/sup_devicedaycheck.yaml",
       "in_sync_batch": false,
       "referenced_by_kept_models": []
@@ -1273,10 +1471,12 @@
     "sup_devicelog": {
       "policy": "source_only",
       "source_table": "dbo.Sup_DeviceLog",
+      "name_cn": "组分网设备日志",
+      "grain": "一行 = 一条设备事件日志",
       "business_keys": [],
       "time_fields": [],
       "category": "misc_source",
-      "note": "设备日志原值；无保留模型引用，停同步。",
+      "note": "设备日志原值；无保留模型引用，停同步；2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。",
       "declared_in": "datasets/source_table_registry.yaml",
       "in_sync_batch": false,
       "referenced_by_kept_models": []
@@ -1284,10 +1484,12 @@
     "sup_devicemodel": {
       "policy": "source_only",
       "source_table": "dbo.Sup_DeviceModel",
+      "name_cn": "组分网设备型号字典",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "misc_source",
-      "note": "设备型号字典原值；无保留模型引用，停同步。",
+      "note": "设备型号字典原值；无保留模型引用，停同步；2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。",
       "declared_in": "datasets/source_table_registry.yaml",
       "in_sync_batch": false,
       "referenced_by_kept_models": []
@@ -1295,10 +1497,12 @@
     "sup_effectrate": {
       "policy": "source_only",
       "source_table": "dbo.Sup_EffectRate",
+      "name_cn": "数据获取率/有效率平台原值（站点×月）",
+      "grain": "一行 = 一个站点一个月",
       "business_keys": [],
       "time_fields": [],
       "category": "misc_source",
-      "note": "有效率平台原值；到报率/绩效走保留的 opa_* 通道，本表停同步。",
+      "note": "有效率平台原值；到报率/绩效走保留的 opa_* 通道，本表停同步；2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。",
       "declared_in": "datasets/source_table_registry.yaml",
       "in_sync_batch": false,
       "referenced_by_kept_models": []
@@ -1306,10 +1510,12 @@
     "sup_monthreport": {
       "policy": "source_only",
       "source_table": "dbo.Sup_MonthReport",
+      "name_cn": "组分网月度报告提交记录",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "misc_source",
-      "note": null,
+      "note": "2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。",
       "declared_in": "datasets/source_table_registry.yaml",
       "in_sync_batch": false,
       "referenced_by_kept_models": []
@@ -1317,6 +1523,8 @@
     "sup_mtc_device": {
       "policy": "local_dimension",
       "source_table": "dbo.Sup_Mtc_Device",
+      "name_cn": null,
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "master",
@@ -1330,10 +1538,12 @@
     "sup_mtc_taskitem": {
       "policy": "hybrid",
       "source_table": "dbo.Sup_Mtc_TaskItem",
+      "name_cn": "组分网运维任务项",
+      "grain": "一行 = 一个任务项",
       "business_keys": [],
       "time_fields": [],
       "category": "analysis",
-      "note": null,
+      "note": "组分网巡检任务项实时核对走源库直查；本地副本供巡检分析契约与本地查询。",
       "declared_in": "datasets/sup_mtc_taskitem.yaml",
       "in_sync_batch": true,
       "referenced_by_kept_models": []
@@ -1341,10 +1551,12 @@
     "sup_nmhc_curveverificationpoint": {
       "policy": "source_only",
       "source_table": "dbo.Sup_NMHC_CurveVerificationPoint",
+      "name_cn": "甲烷/非甲烷总烃质控曲线核查点数据",
+      "grain": "一行 = 一个标气核查点",
       "business_keys": [],
       "time_fields": [],
       "category": "qc_sup",
-      "note": null,
+      "note": "2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。",
       "declared_in": "datasets/source_table_registry.yaml",
       "in_sync_batch": false,
       "referenced_by_kept_models": []
@@ -1352,10 +1564,12 @@
     "sup_nmhc_systemblank": {
       "policy": "source_only",
       "source_table": "dbo.Sup_NMHC_SystemBlank",
+      "name_cn": "甲烷/非甲烷总烃系统空白与检出限记录",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "qc_sup",
-      "note": null,
+      "note": "2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。",
       "declared_in": "datasets/source_table_registry.yaml",
       "in_sync_batch": false,
       "referenced_by_kept_models": []
@@ -1363,10 +1577,12 @@
     "sup_powerfailurereport": {
       "policy": "source_only",
       "source_table": "dbo.Sup_PowerFailureReport",
+      "name_cn": "组分网停运/停电报告主表",
+      "grain": "一行 = 一份报告",
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
-      "note": null,
+      "note": "2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。",
       "declared_in": "datasets/source_table_registry.yaml",
       "in_sync_batch": false,
       "referenced_by_kept_models": []
@@ -1374,10 +1590,12 @@
     "sup_powerfailurereportdetail": {
       "policy": "source_only",
       "source_table": "dbo.Sup_PowerFailureReportDetail",
+      "name_cn": "组分网停运/停电报告明细（设备×时点）",
+      "grain": "一行 = 一个设备时点",
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
-      "note": null,
+      "note": "2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。",
       "declared_in": "datasets/source_table_registry.yaml",
       "in_sync_batch": false,
       "referenced_by_kept_models": []
@@ -1385,10 +1603,12 @@
     "sup_pw_task": {
       "policy": "source_only",
       "source_table": "dbo.Sup_Pw_Task",
+      "name_cn": "组分网巡检计划",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "misc_source",
-      "note": "组分网巡检计划原值；保留巡检分析只用 pw_task/pw_taskitem，本表停同步。",
+      "note": "组分网巡检计划原值；保留巡检分析只用 pw_task/pw_taskitem，本表停同步；2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。",
       "declared_in": "datasets/source_table_registry.yaml",
       "in_sync_batch": false,
       "referenced_by_kept_models": []
@@ -1396,10 +1616,12 @@
     "sup_pw_taskitem": {
       "policy": "source_only",
       "source_table": "dbo.sup_Pw_TaskItem",
+      "name_cn": "组分网巡检任务项",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "misc_source",
-      "note": "组分网巡检任务项原值；同上停同步，源库可查。",
+      "note": "组分网巡检任务项原值；同上停同步，源库可查；2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。",
       "declared_in": "datasets/source_table_registry.yaml",
       "in_sync_batch": false,
       "referenced_by_kept_models": []
@@ -1407,10 +1629,12 @@
     "sup_quarterlyreportupload": {
       "policy": "source_only",
       "source_table": "dbo.Sup_QuarterlyReportUpload",
+      "name_cn": "组分网季度报告上传记录",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
-      "note": null,
+      "note": "2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。",
       "declared_in": "datasets/source_table_registry.yaml",
       "in_sync_batch": false,
       "referenced_by_kept_models": []
@@ -1418,10 +1642,12 @@
     "sup_referencematerial": {
       "policy": "source_only",
       "source_table": "dbo.Sup_ReferenceMaterial",
+      "name_cn": "组分网标准物质台账",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "misc_source",
-      "note": null,
+      "note": "2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。",
       "declared_in": "datasets/source_table_registry.yaml",
       "in_sync_batch": false,
       "referenced_by_kept_models": []
@@ -1429,6 +1655,8 @@
     "sup_rf_ambienttemperature": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_AmbientTemperature",
+      "name_cn": "仪器环境温度和压力校准记录",
+      "grain": null,
       "business_keys": [
         "workingordercode"
       ],
@@ -1442,6 +1670,8 @@
     "sup_rf_analyzerinspection_noy": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_AnalyzerInspection_NOy",
+      "name_cn": "分析仪巡检记录（NOy 族）",
+      "grain": null,
       "business_keys": [
         "workingordercode"
       ],
@@ -1455,6 +1685,8 @@
     "sup_rf_bcyearmaintain": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_BCYearMaintain",
+      "name_cn": "BC（黑碳）年度维护记录",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -1466,6 +1698,8 @@
     "sup_rf_calibration_noy": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_Calibration_NOy",
+      "name_cn": "NOy 分析仪运行状况检查/校准记录表",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -1477,6 +1711,8 @@
     "sup_rf_channelflowcalibration": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_ChannelFlowCalibration",
+      "name_cn": "通道流量校准记录",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -1488,6 +1724,8 @@
     "sup_rf_chromatotecflowcheck": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_ChromatotecFlowCheck",
+      "name_cn": "Chromatotec 分析仪流量检查记录",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -1499,6 +1737,8 @@
     "sup_rf_chromatotecmonthmaintain": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_ChromatotecMonthMaintain",
+      "name_cn": "Chromatotec 分析仪月维护记录",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -1510,6 +1750,8 @@
     "sup_rf_chromatotecquartermaintain": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_ChromatotecQuarterMaintain",
+      "name_cn": "Chromatotec 分析仪季维护记录",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -1521,6 +1763,8 @@
     "sup_rf_chromatotecweekcheck": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_ChromatotecWeekCheck",
+      "name_cn": "Chromatotec 分析仪周检查记录",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -1532,6 +1776,8 @@
     "sup_rf_co2analyzerinspection": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_Co2Analyzerinspection",
+      "name_cn": "CO2 分析仪巡检记录",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -1543,6 +1789,8 @@
     "sup_rf_co2devicemaintain": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_CO2DeviceMaintain",
+      "name_cn": "CO2 分析仪设备维护记录",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -1554,6 +1802,8 @@
     "sup_rf_co2halfyeardevicemaintain": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_CO2HalfYearDeviceMaintain",
+      "name_cn": "CO2 分析仪半年维护记录",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -1565,6 +1815,8 @@
     "sup_rf_co2inspection": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_CO2Inspection",
+      "name_cn": "CO2 分析仪检查记录",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -1576,6 +1828,8 @@
     "sup_rf_co2mulitypointcheck_q": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_CO2MulityPointCheck_Q",
+      "name_cn": "CO2 分析仪多点核查记录（季度，待业务确认）",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -1587,6 +1841,8 @@
     "sup_rf_co2yeardevicemaintain": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_CO2YearDeviceMaintain",
+      "name_cn": "CO2 分析仪年度维护记录",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -1598,12 +1854,20 @@
     "sup_rf_common": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_Common",
+      "name_cn": "组分网通用表单宽表（多种表单类型按 RuleItemTag 区分）",
+      "grain": "一行 = 一次表单提交；表单类型见 RuleItemTag，题目项列为通用命名（String1..150 等），含义随表单类型变化",
       "business_keys": [
-        "workingordercode"
+        "workingordercode",
+        "stationid",
+        "deviceid",
+        "ruleitemtag"
       ],
-      "time_fields": [],
+      "time_fields": [
+        "checkdate",
+        "createtime"
+      ],
       "category": "form",
-      "note": null,
+      "note": "组分网通用表单唯一事实源为源库，按工单号直查；本地同步与透传建模退出。",
       "declared_in": "datasets/sup_rf_common.yaml",
       "in_sync_batch": false,
       "referenced_by_kept_models": []
@@ -1611,6 +1875,8 @@
     "sup_rf_conversionrate_noy": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_ConversionRate_NOy",
+      "name_cn": "转化率检查记录（NOy 族）",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -1622,6 +1888,8 @@
     "sup_rf_dailyinspection": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_DailyInspection",
+      "name_cn": "设备日常巡检记录（组分网）",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -1633,6 +1901,8 @@
     "sup_rf_deviceflowcheck": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_DeviceFlowCheck",
+      "name_cn": "仪器采样流量核查校准记录",
+      "grain": null,
       "business_keys": [
         "workingordercode"
       ],
@@ -1646,6 +1916,8 @@
     "sup_rf_devicemultipoint_noy": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_DeviceMultipoint_NOy",
+      "name_cn": "NOy 分析仪多点校准记录表",
+      "grain": null,
       "business_keys": [
         "workingordercode"
       ],
@@ -1659,6 +1931,8 @@
     "sup_rf_equipmentmaintenance": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_EquipmentMaintenance",
+      "name_cn": "设备维护记录（组分网）",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -1670,6 +1944,8 @@
     "sup_rf_equipmentstatus": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_EquipmentStatus",
+      "name_cn": "设备状态记录（组分网）",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -1681,6 +1957,8 @@
     "sup_rf_gacmonthmaintain": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_GACMonthMaintain",
+      "name_cn": "GAC 月维护记录",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -1692,6 +1970,8 @@
     "sup_rf_gacquartermaintain": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_GACQuarterMaintain",
+      "name_cn": "GAC 季维护记录",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -1703,6 +1983,8 @@
     "sup_rf_gacweekmaintain": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_GACWeekMaintain",
+      "name_cn": "GAC 周维护记录",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -1714,6 +1996,8 @@
     "sup_rf_gacweekmaintainbymarga": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_GACWeekMaintainByMARGA",
+      "name_cn": "GAC（MARGA）周维护记录",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -1725,6 +2009,8 @@
     "sup_rf_gacyearmaintain": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_GACYearMaintain",
+      "name_cn": "GAC 年维护记录",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -1736,6 +2022,8 @@
     "sup_rf_heavymetalinspection": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_HeavyMetalInspection",
+      "name_cn": "重金属分析仪巡检记录",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -1747,6 +2035,8 @@
     "sup_rf_instrumentdetectionlimit_noy": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_InstrumentDetectionLimit_NOy",
+      "name_cn": "NOy 分析仪精密度/正确度审核记录表",
+      "grain": null,
       "business_keys": [
         "workingordercode"
       ],
@@ -1760,6 +2050,8 @@
     "sup_rf_leakageratecalibration_i": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_LeakageRateCalibration_i",
+      "name_cn": "泄漏率校准记录",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -1771,6 +2063,8 @@
     "sup_rf_maintenancerecord": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_MaintenanceRecord",
+      "name_cn": "维护记录（组分网）",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -1782,6 +2076,8 @@
     "sup_rf_monitorinspection": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_MonitorInspection",
+      "name_cn": "监测仪巡检记录（BC 族）",
+      "grain": null,
       "business_keys": [
         "workingordercode"
       ],
@@ -1795,6 +2091,8 @@
     "sup_rf_monthdevicemaintain_noy": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_MonthDeviceMaintain_NOy",
+      "name_cn": "设备月维护记录（NOy 族）",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -1806,6 +2104,8 @@
     "sup_rf_monthnephelometercheck": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_MonthNepheloMeterCheck",
+      "name_cn": "浊度仪月检查记录",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -1817,6 +2117,8 @@
     "sup_rf_multicalibration": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_MultiCalibration",
+      "name_cn": "多点（多量程）校准记录",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -1828,6 +2130,8 @@
     "sup_rf_n2oanalyzerinspection": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_N2OAnalyzerinspection",
+      "name_cn": "N2O 分析仪巡检记录",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -1839,6 +2143,8 @@
     "sup_rf_nephelometercalibration": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_NepheloMeterCalibration",
+      "name_cn": "浊度仪校准记录",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -1850,6 +2156,8 @@
     "sup_rf_nh3analyzerinspection": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_NH3AnalyzerInspection",
+      "name_cn": "NH3 分析仪巡检记录",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -1861,6 +2169,8 @@
     "sup_rf_nh3calibration": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_NH3Calibration",
+      "name_cn": "NH3 分析仪校准记录",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -1872,6 +2182,8 @@
     "sup_rf_nh3conversionrate": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_NH3ConversionRate",
+      "name_cn": "NH3 分析仪转化率检查记录",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -1883,6 +2195,8 @@
     "sup_rf_nh3devicemultipoint": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_NH3DeviceMultipoint",
+      "name_cn": "NH3 设备多点校准记录",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -1894,6 +2208,8 @@
     "sup_rf_nh3gaseouscalidevicecheck": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_NH3GASEOUSCALIDEVICECHECK",
+      "name_cn": "NH3 气体校准设备检查记录",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -1905,6 +2221,8 @@
     "sup_rf_nh3instrumentdetectionlimit": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_NH3InstrumentDetectionLimit",
+      "name_cn": "NH3 仪器检出限记录",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -1916,6 +2234,8 @@
     "sup_rf_nh3instrumentprecision": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_NH3InstrumentPrecision",
+      "name_cn": "NH3 仪器精密度记录",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -1927,6 +2247,8 @@
     "sup_rf_nh3monthdevicemaintain": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_NH3MonthDeviceMaintain",
+      "name_cn": "NH3 设备月维护记录",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -1938,6 +2260,8 @@
     "sup_rf_nh3responsetimeinspection": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_NH3ResponseTimeInspection",
+      "name_cn": "NH3 响应时间检查记录",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -1949,10 +2273,12 @@
     "sup_rf_nmhc_qualitycontroldatadetail": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_NMHC_QualityControlDataDetail",
+      "name_cn": "甲烷/非甲烷总烃质控数据明细",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
-      "note": null,
+      "note": "2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。",
       "declared_in": "datasets/source_table_registry.yaml",
       "in_sync_batch": false,
       "referenced_by_kept_models": []
@@ -1960,6 +2286,8 @@
     "sup_rf_o3laserradarcalibration": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_O3LaserRadarCalibration",
+      "name_cn": "O3 激光雷达校准记录",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -1971,6 +2299,8 @@
     "sup_rf_o3laserradarcheck": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_O3LaserRadarCheck",
+      "name_cn": "O3 激光雷达检查记录",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -1982,6 +2312,8 @@
     "sup_rf_o3laserradarmaintenance": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_O3LaserRadarMaintenance",
+      "name_cn": "O3 激光雷达维护记录",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -1993,6 +2325,8 @@
     "sup_rf_ocechalfyearcheck": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_OCECHalfYearCheck",
+      "name_cn": "OCEC 半年检查记录",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -2004,6 +2338,8 @@
     "sup_rf_ocecmonthcheck": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_OCECMonthCheck",
+      "name_cn": "OCEC 月检查记录",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -2015,6 +2351,8 @@
     "sup_rf_ocecmultipointcheck": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_OCECMultipointCheck",
+      "name_cn": "OCEC 多点核查记录",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -2026,6 +2364,8 @@
     "sup_rf_ocecquarterhcheck": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_OCECQuarterhCheck",
+      "name_cn": "OCEC 季度检查记录",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -2037,6 +2377,8 @@
     "sup_rf_ocecsinglecheck": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_OCECSingleCheck",
+      "name_cn": "OCEC 单点核查记录",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -2048,6 +2390,8 @@
     "sup_rf_ocecweekcheck": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_OCECWeekCheck",
+      "name_cn": "OCEC 周检查记录",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -2059,6 +2403,8 @@
     "sup_rf_ocecyearcheck": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_OCECYearCheck",
+      "name_cn": "OCEC 年检查记录",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -2070,6 +2416,8 @@
     "sup_rf_pm1monitorinspection": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_PM1MonitorInspection",
+      "name_cn": "PM1 监测仪巡检记录",
+      "grain": null,
       "business_keys": [
         "workingordercode"
       ],
@@ -2083,6 +2431,8 @@
     "sup_rf_ptrmsweekcheck": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_PTRMSWeekCheck",
+      "name_cn": "PTR-MS 周检查记录",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -2094,6 +2444,8 @@
     "sup_rf_quarterlyequipment": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_QuarterlyEquipment",
+      "name_cn": "季度设备检查记录（组分网）",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -2105,6 +2457,8 @@
     "sup_rf_repairerecord": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_RepaireRecord",
+      "name_cn": "维修记录（组分网）",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -2116,10 +2470,12 @@
     "sup_rf_ruleitemtask": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_RuleItemTask",
+      "name_cn": "组分网表单周期计划表（设备×表单类型）",
+      "grain": "一行 = 一台设备对一个表单类型的周期计划；PrevOrderCode/PrevDate 为上一工单号与日期",
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
-      "note": null,
+      "note": "2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。",
       "declared_in": "datasets/source_table_registry.yaml",
       "in_sync_batch": false,
       "referenced_by_kept_models": []
@@ -2127,6 +2483,8 @@
     "sup_rf_speedmetermaintain": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_SpeedMeterMaintain",
+      "name_cn": "风速仪维护记录",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -2138,6 +2496,8 @@
     "sup_rf_standardmaterial_noy": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_StandardMaterial_NOy",
+      "name_cn": "标准物质检查记录（NOy 族）",
+      "grain": null,
       "business_keys": [
         "workingordercode"
       ],
@@ -2151,6 +2511,8 @@
     "sup_rf_thybhalfyearmaintain": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_thybHalfYearMaintain",
+      "name_cn": "thyb 仪器半年维护记录",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -2162,6 +2524,8 @@
     "sup_rf_thybmonthmaintain": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_thybMonthMaintain",
+      "name_cn": "thyb 仪器月维护记录",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -2173,6 +2537,8 @@
     "sup_rf_thybquartermaintain": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_thybQuarterMaintain",
+      "name_cn": "thyb 仪器季维护记录",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -2184,6 +2550,8 @@
     "sup_rf_thybweekcheck": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_thybWeekCheck",
+      "name_cn": "thyb 仪器周检查记录（待业务确认）",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -2195,6 +2563,8 @@
     "sup_rf_thybyearmaintain": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_thybYearMaintain",
+      "name_cn": "thyb 仪器年维护记录",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -2206,6 +2576,8 @@
     "sup_rf_traceabilitydlivery_noy": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_TraceabilityDlivery_NOy",
+      "name_cn": "量值溯源传递记录（NOy 族）",
+      "grain": null,
       "business_keys": [
         "workingordercode"
       ],
@@ -2219,6 +2591,8 @@
     "sup_rf_turbidimeter": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_Turbidimeter",
+      "name_cn": "浊度仪记录",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -2230,6 +2604,8 @@
     "sup_rf_urgmonthmaintain": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_URGMonthMaintain",
+      "name_cn": "URG 月维护记录",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -2241,6 +2617,8 @@
     "sup_rf_urgquartermaintain": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_URGQuarterMaintain",
+      "name_cn": "URG 季维护记录",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -2252,6 +2630,8 @@
     "sup_rf_urgweekmaintain": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_URGWeekMaintain",
+      "name_cn": "URG 周维护记录",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -2263,6 +2643,8 @@
     "sup_rf_urgyearmaintain": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_URGYearMaintain",
+      "name_cn": "URG 年维护记录",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -2274,6 +2656,8 @@
     "sup_rf_visibilitymeter": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_VisibilityMeter",
+      "name_cn": "能见度仪记录",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -2285,10 +2669,12 @@
     "sup_rf_vocqualitycontroldatadetail": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_VOCQualityControlDataDetail",
+      "name_cn": "VOCs 质控数据明细（物种响应与曲线）",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
-      "note": null,
+      "note": "2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。",
       "declared_in": "datasets/source_table_registry.yaml",
       "in_sync_batch": false,
       "referenced_by_kept_models": []
@@ -2296,6 +2682,8 @@
     "sup_rf_watersolubleionsblankcheck": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_WaterSolubleIonsBlankCheck",
+      "name_cn": "水溶性离子空白核查记录",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -2307,6 +2695,8 @@
     "sup_rf_watersolubleionscalibration": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_WaterSolubleIonsCalibration",
+      "name_cn": "水溶性离子校准曲线记录",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -2318,6 +2708,8 @@
     "sup_rf_watersolubleionssinglecheck": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_WaterSolubleIonsSingleCheck",
+      "name_cn": "水溶性离子单点核查记录",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -2329,6 +2721,8 @@
     "sup_rf_week_radiationrecord": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_Week_RadiationRecord",
+      "name_cn": "辐射周检查记录",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -2340,6 +2734,8 @@
     "sup_rf_year_radiationcalibration": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_Year_RadiationCalibration",
+      "name_cn": "辐射年校准记录",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -2351,6 +2747,8 @@
     "sup_rf_zerospancalibration": {
       "policy": "source_only",
       "source_table": "dbo.Sup_RF_ZeroSpanCalibration",
+      "name_cn": "零点/跨度校准记录",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
@@ -2362,10 +2760,12 @@
     "sup_scoresheet": {
       "policy": "source_only",
       "source_table": "dbo.Sup_ScoreSheet",
+      "name_cn": "现场检查评分表（组分网）",
+      "grain": "一行 = 一张评分表",
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
-      "note": null,
+      "note": "2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。",
       "declared_in": "datasets/source_table_registry.yaml",
       "in_sync_batch": false,
       "referenced_by_kept_models": []
@@ -2373,10 +2773,12 @@
     "sup_sec_configdata": {
       "policy": "source_only",
       "source_table": "dbo.Sup_Sec_ConfigData",
+      "name_cn": "现场检查项评分与整改记录（组分网，ConfigId 区分检查项）",
+      "grain": "一行 = 一个工单的一个检查项",
       "business_keys": [],
       "time_fields": [],
       "category": "form_sup",
-      "note": null,
+      "note": "2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。",
       "declared_in": "datasets/source_table_registry.yaml",
       "in_sync_batch": false,
       "referenced_by_kept_models": []
@@ -2384,10 +2786,12 @@
     "sup_vocs_curveverificationpoint": {
       "policy": "source_only",
       "source_table": "dbo.Sup_VOCs_CurveVerificationPoint",
+      "name_cn": "VOCs 曲线核查点数据",
+      "grain": "一行 = 一个标气核查点",
       "business_keys": [],
       "time_fields": [],
       "category": "qc_sup",
-      "note": null,
+      "note": "2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。",
       "declared_in": "datasets/source_table_registry.yaml",
       "in_sync_batch": false,
       "referenced_by_kept_models": []
@@ -2395,10 +2799,12 @@
     "sup_vocs_internalstandard": {
       "policy": "source_only",
       "source_table": "dbo.Sup_VOCs_InternalStandard",
+      "name_cn": "VOCs 内标响应记录",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "qc_sup",
-      "note": null,
+      "note": "2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。",
       "declared_in": "datasets/source_table_registry.yaml",
       "in_sync_batch": false,
       "referenced_by_kept_models": []
@@ -2406,10 +2812,12 @@
     "sup_vocs_systemblank": {
       "policy": "source_only",
       "source_table": "dbo.Sup_VOCs_SystemBlank",
+      "name_cn": "VOCs 系统空白与检出限记录",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "qc_sup",
-      "note": null,
+      "note": "2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。",
       "declared_in": "datasets/source_table_registry.yaml",
       "in_sync_batch": false,
       "referenced_by_kept_models": []
@@ -2417,6 +2825,8 @@
     "sys_department": {
       "policy": "local_dimension",
       "source_table": "dbo.sys_department",
+      "name_cn": null,
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "master",
@@ -2432,10 +2842,12 @@
     "sys_departmentstation": {
       "policy": "source_only",
       "source_table": "dbo.SYS_DEPARTMENTSTATION",
+      "name_cn": "部门-站点关联",
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "misc_source",
-      "note": "部门-站点映射原值；无保留模型引用，停同步，源库可查。",
+      "note": "部门-站点映射原值；无保留模型引用，停同步，源库可查；2026-12-08 目录补登记——中文名按表名、列结构与数据集说明起草，待业务确认。",
       "declared_in": "datasets/source_table_registry.yaml",
       "in_sync_batch": false,
       "referenced_by_kept_models": []
@@ -2443,6 +2855,8 @@
     "sys_user": {
       "policy": "local_dimension",
       "source_table": "dbo.sys_user",
+      "name_cn": null,
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "master",
@@ -2457,6 +2871,8 @@
     "sys_userstation": {
       "policy": "local_dimension",
       "source_table": "dbo.SYS_USERSTATION",
+      "name_cn": null,
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "master",
@@ -2470,6 +2886,8 @@
     "v_cityandregionanddepartment": {
       "policy": "local_dimension",
       "source_table": "dbo.v_cityandregionanddepartment",
+      "name_cn": null,
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "master",
@@ -2483,6 +2901,8 @@
     "v_supcityandregionanddepartment": {
       "policy": "local_dimension",
       "source_table": "dbo.v_supcityandregionanddepartment",
+      "name_cn": null,
+      "grain": null,
       "business_keys": [],
       "time_fields": [],
       "category": "master",
@@ -2496,12 +2916,14 @@
     "wo_commonfile": {
       "policy": "source_only",
       "source_table": "dbo.WO_COMMONFILE",
+      "name_cn": "工单附件与表单文件主表",
+      "grain": "一行 = 一条文件记录",
       "business_keys": [
         "workingordercode"
       ],
       "time_fields": [],
       "category": "form",
-      "note": null,
+      "note": "附件正文唯一事实源为源库，按工单号直查；本地同步与透传建模退出。",
       "declared_in": "datasets/wo_commonfile.yaml",
       "in_sync_batch": false,
       "referenced_by_kept_models": []
@@ -2509,12 +2931,14 @@
     "wo_commonfile_links": {
       "policy": "hybrid",
       "source_table": "dbo.wo_commonfile_links",
+      "name_cn": "工单附件索引（视图）",
+      "grain": "一行 = 一条附件记录",
       "business_keys": [
         "workingordercode"
       ],
       "time_fields": [],
       "category": "analysis",
-      "note": null,
+      "note": "附件索引计数本地保留（mart 依赖）；附件明细与本体取证走源库（wo_commonfile_links / WO_COMMONFILE）。",
       "declared_in": "datasets/wo_commonfile_links.yaml",
       "in_sync_batch": true,
       "referenced_by_kept_models": [
@@ -2524,12 +2948,14 @@
     "working_order_details": {
       "policy": "hybrid",
       "source_table": "dbo.working_order_details",
+      "name_cn": "运维工单流程明细（视图）",
+      "grain": "一行 = 工单一个流程步骤",
       "business_keys": [
         "workingordercode"
       ],
       "time_fields": [],
       "category": "analysis",
-      "note": null,
+      "note": "流程明细取证走源库直查；本地副本仅为 mart_work_order_analysis 构建依赖。",
       "declared_in": "datasets/working_order_details.yaml",
       "in_sync_batch": true,
       "referenced_by_kept_models": [
@@ -2539,6 +2965,8 @@
     "working_orders": {
       "policy": "hybrid",
       "source_table": "dbo.working_orders",
+      "name_cn": "运维工单主表（视图）",
+      "grain": "一行 = 一张运维工单",
       "business_keys": [
         "workingorderid",
         "workingordercode"
@@ -2548,7 +2976,7 @@
         "updatetime"
       ],
       "category": "analysis",
-      "note": null,
+      "note": "工单字段级证据与实时在办状态核对走 execute_ops_sql_query 直查源库（不受本地今年窗口限制）；本地副本仅为 mart_work_order_analysis 构建依赖。",
       "declared_in": "datasets/working_orders.yaml",
       "in_sync_batch": true,
       "referenced_by_kept_models": [

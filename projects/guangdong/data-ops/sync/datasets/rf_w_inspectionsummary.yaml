@@ -20,6 +20,7 @@ guide: rf_w_inspectionsummary（一行 = 一张巡检汇总表单）：rfwinspec
 access_policy: source_only
 source_access:
   source_table: dbo.RF_W_INSPECTIONSUMMARY
+  name_cn: "巡检汇总表（每周）"
   business_keys: [workingordercode]
   time_fields: [createdate]
   category: form

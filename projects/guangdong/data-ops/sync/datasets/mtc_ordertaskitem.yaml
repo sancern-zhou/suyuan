@@ -21,5 +21,7 @@ guide: mtc_ordertaskitem（一行 = 工单一个任务项）：ordertaskitemid/w
 access_policy: hybrid
 source_access:
   source_table: dbo.MTC_ORDERTASKITEM
+  name_cn: "工单关联任务项"
+  grain: "一行 = 工单的一个任务项"
   category: analysis
   routing_note: 任务项原值实时核对走源库直查；本地副本供巡检分析契约与本地查询。
