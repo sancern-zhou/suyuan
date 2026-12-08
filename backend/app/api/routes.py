@@ -31,12 +31,6 @@ async def health_check():
     }
 
 
-@router.options("/config")
-async def config_options():
-    """Handle OPTIONS preflight request for /config endpoint."""
-    return {}
-
-
 # =============== ERA5 历史数据补采 API ===============
 
 class ERA5HistoricalFetchRequest(BaseModel):

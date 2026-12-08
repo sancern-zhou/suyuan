@@ -23,7 +23,6 @@ from app.services.llm_failover import (
     LLMResponseRejectedError,
     classify_llm_failure,
     get_cooldown_failure,
-    get_llm_pool_semaphore,
     mark_provider_cooldown,
     parse_fallback_candidates,
     reset_provider_failures,
