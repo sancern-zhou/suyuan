@@ -1,6 +1,6 @@
 ---
 name: Agent工作流编排细则
-description: 使用 run_agent_workflow 编排 DAG 前的领域拆分、并行/合并判据、图表随节点产出、预算调优与结果消费细则。编排多节点取数/研判/分阶段报告任务前查看；单一取数或一次性委派不需要本技能。
+description: 使用 run_agent_workflow 编排 DAG 的必读细则：goal 写法、领域拆分、并行/合并判据、硬约束红线、result_schema/when 字段用法、图表随节点产出、结果消费、预算调优与 DAG 示例。编排多节点取数/研判/分阶段报告任务前必须查看；单一取数或一次性委派不需要本技能。
 aliases:
   - 工作流编排细则
   - DAG编排细则
@@ -11,7 +11,22 @@ required_tools:
 
 # Agent 工作流编排细则
 
-工具描述只保留硬约束；本技能承载编排方法论。首次编排 DAG 前通读一次即可。
+工具描述只保留路由、必填字段与业务红线；本技能承载编排方法、字段用法与示例。首次编排 DAG 前通读一次。
+
+## 工具调用顺序
+
+1. `describe_mode='modes'` 一行速查全部可委派子模式的定位与边界；确定候选后 `describe_mode='<模式名>'` 读取该模式完整契约（定位/能做/边界/产出/注意）。子模式契约不在工具描述中内联。
+2. 按下方领域拆分与并行判据规划节点、依赖与阶段（phase 可选，同阶段节点共用用户可读名字，面板按阶段分组展示故事线）。
+3. 提交 `workflow{nodes[...]}`；每个节点必填唯一 task_id、target_mode、goal，依赖用 dependencies 表达。
+
+## 硬约束（红线）
+
+- **统计值由数据源完成计算**：均值/分位数/达标率等优先走统计接口，库内有现成统计字段/聚合表时直接读取；禁止让子代理取原始明细后自行汇总计算（自算必有口径与精度偏差），数据缺口如实上报，不得自行估算补齐。
+- **固定问数节点失败项最多补查一次**；任务书写清口径即可，不要在 goal 里教写 SQL。
+- **一个专家节点只回答一个独立问题**，多个问题拆成多个并行节点。
+- **节点超时与迭代预算由系统按模式默认管理**，编排不配置（不传 max_iterations/timeout_seconds）。
+- **DAG 禁止综合主模式子节点**（query/expert/report；可用子模式以委派边界校验与叶节点清单为准）；当前父 Agent 是唯一整合与成稿者，领域路由由项目编排提示词承载。
+- **图表属分工不属于交付形态**：需要图表的分析节点在 goal 的分工部分点名图表产出；禁止 DAG 完成后由父 Agent 重新绘制分析图表。
 
 ## 领域拆分规则
 
@@ -46,18 +61,33 @@ goal 冗余会直接推高整张 DAG 参数的体积与失真率；压缩信息�
 
 - 固定问数工作流由运行时控制为最多 20 轮（acquire 4 + normalize 15 + deliver 1），失败项最多补查一次；DAG 可为问数节点收紧 max_iterations，但运行时会把低于 8 的值抬到 8。任务书写清时间范围、区域与指标口径即可，不要在任务书里教写 SQL。
 - 交付物粒度：每个节点承载 2~3 项强耦合必交物（最多 5 项）；一个专家节点只回答一个分析问题；计算结果、对应图表和证据摘要可算同一问题的交付物。专家节点 task_contract.deliverables 最多 3 项，超过必须拆成多个并行节点。
-- 首试给紧凑预算，把余量留给重试：重试自动续用子会话、迭代与超时各放大 50%（迭代封顶 120、超时封顶 1 小时）。
+- 首试给紧凑预算，把余量留给重试：重试自动续用子会话、迭代与超时各放大 50%（迭代封顶 120、超时封顶 1 小时），预算不足不会直接失败。
 - 聚合、分箱、相关性等含图表的计算密集专家节点请放宽首试预算：max_iterations≥25、timeout_seconds≥1200。
 
 ## 结果消费
 
-- 工具返回每个节点的紧凑 result_envelope（status/summary/findings/evidence/data_gaps）与血缘清单；findings 是报告取数来源，其中的数值可直接引用。
+- 工具返回每个节点的紧凑 result_envelope（status/summary/findings/evidence/data_gaps）与血缘清单；findings 是报告取数来源，其中的数值可直接引用。子代理可在结果中用可选 data_gaps 声明真实证据缺口。
+- 节点视图 `published_charts` 列出已发布到本会话的图表：聊天答复原样复制其 marker；静态图片路径可作为报告的 image assets。
 - 各节点完整结果已落盘并在 full_results.path：assistant 助手通过 read_session_resource 读取已登记资源，或用 manage_assistant_runs 读取委派结果；其他有文件权限的模式用 read_file 一次整读，禁止分页反复读同一文件。
 - 据此判断覆盖范围与缺口并整合结论，不对子节点过程做重复全量复核。
 
+## 字段用法（result_schema / data_gaps / 跨节点）
+
+- result_schema 仅在下游节点需要机器可读消费或 when 条件要引用上游字段时提供，纯取数节点不传。
+- 需要落盘文件的节点在 result_schema 声明 deliverables 数组（{path, format, fields}）：子 Agent 提交时回填真实路径，运行时按实际文件核对，不符会在原子会话内被退回重交（修复轮）；核验通过的路径自动并入节点 file_paths 供下游消费。
+- 跨节点只传结论与真实文件路径，不内联大数据；文件格式由实际产物决定，不用于推断证据完整性。
+
 ## 条件、辅助节点与资源契约（简要）
 
-- 条件节点用 when 声明 source_task_id（必须是直接依赖）、path（上游结果点分路径）、op、value；支持 all/any/not 组合；条件为假跳过该分支，缺少比较证据会报告失败，不猜测真假。
+- 条件节点用 when 声明 source_task_id（必须是直接依赖）、path（上游结果点分路径）、op、value；支持 all/any/not 组合；条件为假跳过该分支，缺少比较证据会报告失败，不猜测真假。上游 result_schema 必须要求该字段。
 - 辅助节点显式 required=false；下游只有 dependency_policy=allow_partial 才能消费部分上游，且至少一个成功上游。收到 partial 时参考 delivery.gaps，交付已有成果并说明缺口；不能把缺失数据当零、编造结论或默认重新取数。
 - input_contracts 按 source_task_id 校验上游资源，output_contract 校验本节点产物；只声明 kind/format/fields（可从文件机械核对：后缀、CSV 表头、小型 JSON 键）。format 必须是具体文件格式（csv/json/qmd），禁填 "file"；粒度、时间范围、单位、口径没有元数据写入通道，声明会被解析期拒绝——写进节点 goal 与 result_schema 字段描述。
-- 需要交付文件的节点在 result_schema 声明 deliverables 数组（{path, format, fields}）：子 Agent 提交时回填真实路径，运行时按实际文件核对，不符会在原子会话内被退回重交（修复轮）；核验通过的路径自动并入节点 file_paths 供下游消费。
+
+## DAG 示例
+
+```json
+{"workflow": {"workflow_id": "air-quality-report", "nodes": [
+  {"task_id": "station-data", "target_mode": "query_monitoring_station", "goal": "查询指定站点和时间范围的站点小时监测数据"},
+  {"task_id": "weather-data", "target_mode": "query_forecast", "goal": "获取同期地面气象观测与预报数据"},
+  {"task_id": "cause-analysis", "target_mode": "expert_analysis", "goal": "基于上游数据完成污染成因研判，输出结论、证据和缺口", "dependencies": ["station-data", "weather-data"]}], "max_concurrency": 4}}
+```
