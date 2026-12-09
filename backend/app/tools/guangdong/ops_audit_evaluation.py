@@ -21,8 +21,9 @@ from app.agent.evaluation.store import _canonical_json
 from app.tools.base.tool_interface import LLMTool, ToolCategory
 from app.utils.path_config import format_agent_path, get_data_registry, resolve_agent_path
 from .ops_audit_eval_cases import (
-    FINAL_STAGE, RANGE_STAGE, RANGE_RULE, LABEL_STATES, VALID_CAUSES,
-    additional_range_checks, build_cases, evidence_identity, evidence_value, field_path, historical_outputs, issues_from_audit,
+    FINAL_STAGE, RANGE_STAGE, RULE_STAGE, RANGE_RULE, LABEL_STATES, VALID_CAUSES,
+    additional_range_checks, build_cases, build_rule_cases, additional_rule_issues, rule_outputs,
+    evidence_identity, evidence_value, field_path, historical_outputs, issues_from_audit,
     make_case, order_code, order_evidence, orders, paired_comparison, range_outputs,
     score_case, summarize,
 )
@@ -606,12 +607,129 @@ def _candidate_profiles(baseline: dict, args: dict) -> dict:
     return candidate
 
 
+def _rule_candidate_config(snapshot: dict, args: dict, variant: str) -> dict:
+    """规则阶段候选：整份文件覆盖（config_files）或在部署现状上按路径打补丁（config_changes）。
+
+    冻结快照没有存当期全部规则的 YAML（只有量程一份），所以基线取部署当前配置并显式记录，
+    候选的 diff 只在两者之间发生——这一点写进 manifest，避免谎称"审核当期配置"。
+    """
+    from app.services.ops_audit import config as config_module
+    from app.services.ops_audit.eval_replay_config import deployment_config_files
+    from .ops_audit_eval_replay_runner import ALLOWED_CONFIG_FILES
+
+    supplied, changes = args.get("config_files"), args.get("config_changes")
+    if variant == "baseline" and (supplied is not None or changes is not None):
+        raise ValueError("基准实验使用部署当前规则配置，不能同时提供候选修改")
+    if variant == "candidate" and supplied is None and not changes:
+        raise ValueError("候选实验须提供 config_files 或 config_changes")
+    if supplied is not None:
+        if not isinstance(supplied, dict) or not supplied:
+            raise ValueError("config_files 须为非空对象")
+        unknown = sorted(set(supplied) - set(ALLOWED_CONFIG_FILES))
+        if unknown:
+            raise ValueError(f"不允许替换的配置文件：{'、'.join(unknown)}")
+        files = {name: str(text) for name, text in supplied.items()}
+    else:
+        files = deployment_config_files()
+    if changes:
+        import yaml
+
+        for change in changes:
+            path = change.get("path") if isinstance(change, dict) else None
+            if not isinstance(path, list) or len(path) < 2 or "value" not in change:
+                raise ValueError("配置修改需要至少两段 path 与 value")
+            name = path[0]
+            if name not in files:
+                raise ValueError(f"配置文件不在可修改范围：{name}")
+            document = yaml.safe_load(files[name]) or {}
+            node = document
+            for key in path[1:-1]:
+                if isinstance(node, list) and type(key) is int and 0 <= key < len(node):
+                    node = node[key]
+                elif isinstance(node, dict) and key in node:
+                    node = node[key]
+                else:
+                    raise ValueError(f"不存在的配置路径：{'/'.join(map(str, path))}")
+            last = path[-1]
+            if isinstance(node, list) and type(last) is int and 0 <= last < len(node):
+                node[last] = change["value"]
+            elif isinstance(node, dict) and isinstance(last, str):
+                node[last] = change["value"]
+            else:
+                raise ValueError(f"无效的配置目标：{'/'.join(map(str, path))}")
+            files[name] = yaml.safe_dump(document, allow_unicode=True, sort_keys=False)
+    _canonical_json(files)
+    return {"files": files, "baseline_origin": "deployment_current" if changes else "candidate_supplied"}
+
+
+def _prepare_rule_stage(store: EvaluationStore, dataset: dict, snapshot: dict, stage: str) -> tuple[dict, dict]:
+    """规则阶段的固定案例集合要在提交时算好并随数据集版本一起冻结。"""
+    if stage != RULE_STAGE:
+        return dataset, snapshot
+    if dataset.get("cases") and all(case.get("stage") == RULE_STAGE for case in dataset["cases"]):
+        return dataset, snapshot
+    from .ops_audit_eval_replay_runner import ReplayRequest, run_subprocess
+
+    baseline = run_subprocess(ReplayRequest(dataset=snapshot["dataset"], order_codes=list(snapshot["orders"])))
+    if not baseline.ok:
+        raise ValueError(f"基准重跑失败，无法确定固定案例集合：{baseline.status}")
+    cases = build_rule_cases(snapshot, baseline.issues)
+    if not cases:
+        raise ValueError("规则阶段没有可评测的案例")
+    # 基准重跑结果同时留档：候选比较要拿它当基线，不能每次重跑。
+    baseline_id = store.put("rule_baseline", {
+        "snapshot_id": dataset["snapshot_id"], "issues": baseline.issues,
+        "order_count": baseline.order_count, "failed_orders": baseline.failed_orders,
+        "config_sha256": baseline.config_sha256, "code_versions": baseline.code_versions,
+        "case_count": len(cases),
+    })
+    return {**dataset, "cases": cases, "rule_baseline_id": baseline_id}, snapshot
+
+
+def _registered_worktree(path: Any) -> Path | None:
+    """候选代码工作树：只接受本仓库已登记的 worktree，避免执行任意路径下的代码。"""
+    if not path:
+        return None
+    candidate = Path(str(path)).resolve()
+    registry = _registered_worktrees()
+    if registry and candidate not in registry:
+        raise ValueError("候选代码工作树不在本仓库已登记的工作树列表中")
+    if not (candidate / "backend" / "app").is_dir():
+        raise ValueError("候选代码工作树须是含 backend/app 的仓库工作树")
+    return candidate
+
+
+def _registered_worktrees() -> set[Path]:
+    """从 .git/worktrees 读取已登记工作树；读取不到时退化为只允许当前仓库根。"""
+    from app.utils.path_config import PROJECT_ROOT
+
+    roots = {PROJECT_ROOT.resolve()}
+    try:
+        listing = subprocess_worktree_list(PROJECT_ROOT)
+    except Exception:
+        listing = []
+    roots.update(path.resolve() for path in listing if (path / "backend" / "app").is_dir())
+    return roots
+
+
+def subprocess_worktree_list(root: Path) -> list[Path]:
+    """读取 git worktree 列表；用参数数组调用，没有 shell 拼接。"""
+    import subprocess
+
+    completed = subprocess.run(["git", "-C", str(root), "worktree", "list", "--porcelain"],
+                               capture_output=True, text=True, timeout=15)
+    if completed.returncode != 0:
+        return []
+    return [Path(line.split(" ", 1)[1]) for line in completed.stdout.splitlines() if line.startswith("worktree ")]
+
+
 def _submit(store: EvaluationStore, args: dict, action: str) -> dict:
     dataset_id = args.get("dataset_id", "")
     dataset, snapshot = _load_pair(store, dataset_id)
-    stage = FINAL_STAGE if action == "score" else RANGE_STAGE
+    requested_stage = args.get("stage")
+    stage = FINAL_STAGE if action == "score" else (requested_stage or RANGE_STAGE)
     variant = "historical" if action == "score" else args.get("variant", "baseline")
-    profiles = None
+    profiles, rule_config = None, None
     if stage == RANGE_STAGE:
         if variant not in {"baseline", "candidate"} or not snapshot.get("range_profiles"):
             raise ValueError("候选重放需要冻结的规则配置及 baseline/candidate 版本")
@@ -622,15 +740,25 @@ def _submit(store: EvaluationStore, args: dict, action: str) -> dict:
             raise ValueError("基准实验使用原始冻结配置")
         if variant == "candidate":
             profiles = _candidate_profiles(profiles, args)
+    elif stage == RULE_STAGE:
+        # 确定性规则阶段：配置按整份文件替换，或按路径在冻结快照上打补丁。
+        if variant not in {"baseline", "candidate"}:
+            raise ValueError("规则阶段实验需要 baseline 或 candidate 版本")
+        rule_config = _rule_candidate_config(snapshot, args, variant)
+    elif stage != FINAL_STAGE:
+        raise ValueError(f"不支持的评测阶段：{stage}")
+    dataset, snapshot = _prepare_rule_stage(store, dataset, snapshot, stage)
     selected_id, _ = _stage_dataset(store, dataset_id, dataset, snapshot, stage)
     profile_id = store.put("profile", {"profiles": profiles}) if profiles is not None else None
+    config_id = store.put("rule_config", rule_config) if rule_config is not None else None
     execution_snapshot = {"source_snapshot_id": dataset["snapshot_id"], "variant": variant,
-                          "stage": stage, "profile_id": profile_id, "versions": _versions()}
+                          "stage": stage, "profile_id": profile_id, "config_id": config_id,
+                          "code_worktree": args.get("code_worktree"), "versions": _versions()}
     execution_id = store.put("snapshot", execution_snapshot)
     job = get_evaluation_jobs().submit(store.project_id, store.owner_id, JOB_KIND,
                                        {"dataset_id": selected_id, "snapshot_id": execution_id})
     return {"job_id": job.job_id, "status": job.status, "dataset_id": selected_id,
-            "profile_id": profile_id, "variant": variant, "stage": stage}
+            "profile_id": profile_id, "config_id": config_id, "variant": variant, "stage": stage}
 
 
 def _prepare_run(store: EvaluationStore, job: EvaluationJob) -> tuple[dict, dict, dict, RunManifest]:
@@ -656,6 +784,25 @@ def _prepare_run(store: EvaluationStore, job: EvaluationJob) -> tuple[dict, dict
         additional = additional_range_checks(dataset["cases"], replay)
         diagnostics = {"additional_range_checks": additional, "failed_orders": replay["failed_orders"]}
         kind = "rule_model"
+    elif stage == RULE_STAGE:
+        # 确定性规则阶段在独立子进程里重跑，配置与代码都不污染本进程。
+        from .ops_audit_eval_replay_runner import ReplayRequest, run_subprocess
+
+        config = store.get("rule_config", execution["config_id"]) if execution.get("config_id") else None
+        worktree = _registered_worktree(execution.get("code_worktree"))
+        replay = run_subprocess(
+            ReplayRequest(dataset=snapshot["dataset"], order_codes=list(snapshot["orders"]),
+                          config_files=(config or {}).get("files") or {}),
+            worktree=worktree,
+        )
+        if not replay.ok:
+            raise EvaluationRequestError(f"规则阶段重跑失败：{replay.status}")
+        output = rule_outputs(dataset["cases"], replay.issues, replay.failed_orders)
+        additional = additional_rule_issues(dataset["cases"], replay.issues)
+        diagnostics = {"additional_rule_issues": additional, "failed_orders": replay.failed_orders,
+                       "config_sha256": replay.config_sha256, "config_applied": replay.config_applied,
+                       "replayed_code_versions": replay.code_versions, "order_count": replay.order_count}
+        kind = "rule_model"
     elif stage == FINAL_STAGE and variant == "historical":
         output = historical_outputs(dataset["cases"], snapshot)
         kind = "task_result"
@@ -664,6 +811,7 @@ def _prepare_run(store: EvaluationStore, job: EvaluationJob) -> tuple[dict, dict
     versions = {"code": execution["versions"], "source_code": snapshot.get("code_versions"),
                 "profiles_sha256": _digest(profiles) if profiles is not None else None,
                 "profile_id": execution["profile_id"], "model": None, "variant": variant,
+                "config_id": execution.get("config_id"), "code_worktree": execution.get("code_worktree"),
                 "source_snapshot_id": dataset["snapshot_id"], "dataset_digest": snapshot.get("dataset_digest"),
                 "source_execution": snapshot.get("source_execution"), "execution_attempt": job.attempt,
                 "source_range_checker_matches": (
@@ -672,11 +820,20 @@ def _prepare_run(store: EvaluationStore, job: EvaluationJob) -> tuple[dict, dict
                 )}
     details = {}
     if diagnostics:
-        additional = diagnostics["additional_range_checks"]
-        details = {"diagnostics_id": store.put("replay_details", diagnostics),
-                   "additional_check_count": len(additional),
-                   "additional_hit_count": sum(row["status"] == "issue" for row in additional),
-                   "failed_order_count": len(diagnostics["failed_orders"])}
+        if stage == RULE_STAGE:
+            additional = diagnostics["additional_rule_issues"]
+            details = {"diagnostics_id": store.put("replay_details", diagnostics),
+                       "additional_check_count": len(additional), "additional_hit_count": len(additional),
+                       "failed_order_count": len(diagnostics["failed_orders"]),
+                       "config_applied": diagnostics["config_applied"],
+                       "config_sha256": diagnostics["config_sha256"],
+                       "replayed_code_versions": diagnostics["replayed_code_versions"]}
+        else:
+            additional = diagnostics["additional_range_checks"]
+            details = {"diagnostics_id": store.put("replay_details", diagnostics),
+                       "additional_check_count": len(additional),
+                       "additional_hit_count": sum(row["status"] == "issue" for row in additional),
+                       "failed_order_count": len(diagnostics["failed_orders"])}
     manifest = RunManifest(EvaluationTarget(kind, snapshot["audit_digest"]), EVALUATOR, stage, versions,
                            source_trace=snapshot.get("source_trace"), job_id=job.job_id,
                            execution_details=details)
@@ -727,7 +884,10 @@ def _compare(store: EvaluationStore, args: dict) -> dict:
     candidate, _, after = _run_details(store, candidate_id)
     require_comparable_runs(baseline, candidate)
     left, right = baseline["manifest"]["versions"], candidate["manifest"]["versions"]
-    if (left["variant"], right["variant"]) != ("baseline", "candidate") or left["code"] != right["code"]:
+    if (left["variant"], right["variant"]) != ("baseline", "candidate"):
+        raise ValueError("请比较同一冻结数据集的基准、候选实验")
+    # 代码版本必须一致，除非候选显式声明了另一份工作树——那种情况下的差异就是被评测对象本身。
+    if left["code"] != right["code"] and not right.get("code_worktree"):
         raise ValueError("请比较同一代码版本和冻结数据集的基准、候选配置实验")
     result = paired_comparison(dataset["cases"], before, after, baseline["outputs"], candidate["outputs"])
     left_details = baseline["manifest"].get("execution_details", {})
@@ -739,6 +899,14 @@ def _compare(store: EvaluationStore, args: dict) -> dict:
         result["review_blockers"].append("checks_outside_frozen_cohort")
     if any(details.get("failed_order_count") for details in (left_details, right_details)):
         result["review_blockers"].append("replay_failed_orders")
+    # 代码工作树实验：代码与配置指纹必须随比较一起落档，人工审阅时要能对上具体版本。
+    if right.get("code_worktree"):
+        result["review_blockers"].append("candidate_code_worktree")
+    result["code_versions"] = {"baseline": left.get("code"), "candidate": right.get("code"),
+                               "candidate_worktree": right.get("code_worktree")}
+    result["config"] = {"baseline_sha256": left_details.get("config_sha256"),
+                        "candidate_sha256": right_details.get("config_sha256"),
+                        "candidate_applied": right_details.get("config_applied")}
     comparison = {"baseline_run_id": baseline_id, "candidate_run_id": candidate_id,
                   "dataset_id": baseline["dataset_id"], "dataset_name": dataset.get("name"),
                   "task_id": dataset.get("task_id"), "source_execution": dataset.get("source_execution"),
@@ -792,7 +960,7 @@ class GuangdongOpsAuditEvaluationTool(LLMTool):
                                  "audit_path": {"type": "string"}, "dataset_path": {"type": "string"}, "legacy": {"type": "boolean"},
                                  "name": {"type": "string"}, "order_codes": {"type": "array", "items": {"type": "string"}},
                                  "dataset_id": {"type": "string"}, "order_code": {"type": "string"}, "case_id": {"type": "string"}, "field": {"type": "string"},
-                                 "stage": {"type": "string", "enum": [FINAL_STAGE, RANGE_STAGE]},
+                                 "stage": {"type": "string", "enum": [FINAL_STAGE, RANGE_STAGE, RULE_STAGE]},
                                  "kind": {"type": "string", "enum": list(WORKLIST_KINDS)},
                                  "rule_id": {"type": "string"}, "case_scope": {"type": "string"},
                                  "scope": {"type": "string", "enum": ["order", "rule", "category"]}, "category": {"type": "string"},
@@ -804,6 +972,13 @@ class GuangdongOpsAuditEvaluationTool(LLMTool):
                                      "path": {"type": "array", "items": {"oneOf": [{"type": "string"}, {"type": "integer"}]}},
                                      "value": {},
                                  }, "required": ["path", "value"]}},
+                                 "config_files": {"type": "object", "description": "候选实验：整份替换规则配置（文件名 → 文本）"},
+                                 "config_changes": {"type": "array", "description": "候选实验：按路径修改规则配置",
+                                                    "items": {"type": "object", "properties": {
+                                                        "path": {"type": "array", "items": {"oneOf": [{"type": "string"}, {"type": "integer"}]}},
+                                                        "value": {},
+                                                    }, "required": ["path", "value"]}},
+                                 "code_worktree": {"type": "string", "description": "候选代码工作树（须为本仓库已登记工作树）"},
                                  "job_id": {"type": "string"}, "run_id": {"type": "string"}, "baseline_run_id": {"type": "string"}, "candidate_run_id": {"type": "string"},
                                  "task_id": {"type": "string"}, "month": {"type": "string"}, "offset": {"type": "integer"}, "limit": {"type": "integer"}, "before": {"type": "string"},
                              }, "required": ["action"]}},

@@ -13,6 +13,8 @@ from app.agent.evaluation.store import _canonical_json
 
 RANGE_STAGE = "rf_weekly_range"
 FINAL_STAGE = "final_issue_list"
+# 确定性规则阶段：工单 × 规则 × 表单 × 字段，覆盖周检量程之外的全部确定性规则。
+RULE_STAGE = "rule_deterministic"
 RANGE_RULE = "RF_RANGE_OUT_OF_SPEC"
 LABEL_STATES = {"issue", "no_issue", "unknown"}
 VALID_CAUSES = {
@@ -400,3 +402,68 @@ def paired_comparison(cases: list[dict], baseline: dict[str, dict], candidate: d
             "coverage_changed": bool(changes["lost_coverage"] or changes["gained_coverage"]),
             "review_blockers": blockers,
             "baseline_full": summarize(list(baseline.values())), "candidate_full": summarize(list(candidate.values()))}
+
+
+def rule_case_key(row: dict) -> tuple:
+    """确定性规则阶段的判定单位：工单 + 规则 + 表单 + 字段。
+
+    案例里存去前缀的字段名与表名；规则输出里是 rf.<表>.<字段> 路径。两者必须落在
+    同一口径上比较，否则命中永远对不上案例。
+    """
+    path = str(row.get("field") or "")
+    parts = path.split(".") if path.startswith("rf.") else []
+    field = str(row.get("rf_field") or "") or (parts[-1] if parts else path)
+    if field.startswith("rf."):
+        field = field.rsplit(".", 1)[-1]
+    table = str(row.get("rf_table") or row.get("table") or "") or (parts[1] if len(parts) >= 3 else "")
+    # 案例用 order_code，规则输出用 working_order_code：同一判定单位必须两种都认。
+    code = str(row.get("working_order_code") or row.get("order_code") or "")
+    return (code, str(row.get("rule_id") or ""), table, field)
+
+
+def build_rule_cases(snapshot: dict, baseline_issues: list[dict]) -> list[dict]:
+    """固定案例集合 = 历史审核已报问题键 ∪ 基准重跑问题键。
+
+    取并集而不是交集：候选移除的历史问题要能算作"漏报"，候选新增的问题要能被发现
+    并单列为超出固定范围。
+    """
+    recorded = issues_from_audit(snapshot.get("final") or {})
+    keys: dict[tuple, dict] = {}
+    for source in ([{**row, "rf_field": row.get("rf_field")} for row in recorded], baseline_issues):
+        for row in source:
+            key = rule_case_key(row)
+            # 工单与规则是判定单位的最小必需项；表单/字段可以缺（规则级问题没有具体表单）。
+            if not key[0] or not key[1]:
+                continue
+            keys.setdefault(key, row)
+    cases = []
+    for (code, rule_id, table, field), row in sorted(keys.items()):
+        case = make_case(RULE_STAGE, code, "rule_field", rule_id=rule_id, table=table or None, field=field or None)
+        case["severity"] = row.get("severity")
+        cases.append(case)
+    return cases
+
+
+def rule_outputs(cases: list[dict], issues: list[dict], failed_orders: dict) -> dict[str, dict]:
+    """规则阶段的预测：固定集合内命中即 issue，未命中即 no_issue；候选新增键单列。"""
+    hits = defaultdict(list)
+    for row in issues:
+        hits[rule_case_key(row)].append(row)
+    scope = {rule_case_key(case) for case in cases}
+    outputs = {}
+    for case in cases:
+        key = rule_case_key(case)
+        if key[0] in failed_orders:
+            outputs[case["id"]] = {"prediction": "failed", "reason": failed_orders[key[0]]}
+        elif hits.get(key):
+            outputs[case["id"]] = {"prediction": "issue", "reason": "reported",
+                                   "messages": [row.get("message") for row in hits[key][:3]]}
+        else:
+            outputs[case["id"]] = {"prediction": "no_issue", "reason": "not_reported_by_rules"}
+    return outputs
+
+
+def additional_rule_issues(cases: list[dict], issues: list[dict]) -> list[dict]:
+    """候选在固定案例集合之外新增的问题。这些必须在比较时单列，不能静默计入。"""
+    scope = {rule_case_key(case) for case in cases}
+    return [row for row in issues if rule_case_key(row) not in scope]
