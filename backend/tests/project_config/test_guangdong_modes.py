@@ -440,3 +440,19 @@ def test_assistant_scoped_contract_converges_routing_to_tool_descriptions(monkey
     assert "run_agent_workflow 描述里的判据" in web_prompt
     for leaked in ("create_report_package", "python-docx", "validate_office", "output_formats"):
         assert leaked not in web_prompt, leaked
+
+
+def test_report_prompt_keeps_business_caliber_but_not_tool_call_details():
+    """报告提示词里工具调用细节收敛；广东专属字段口径保留。"""
+    prompt = build_react_system_prompt("report")
+
+    # 广东专属业务口径：必须保留（工具描述是跨项目共享的，装不下区域字段名）
+    assert "pM2_5_Decimal" in prompt
+    # 排名工具的调用细节应交由工具描述承载
+    assert "view='cities'" not in prompt
+    assert "并列时 PM2.5、O3、NO2 从低到高" not in prompt
+    # 工具不可用时不得点名（避免指向不存在的能力）
+    from app.agent.prompts.tool_registry import get_tools_by_mode
+
+    if "analyze_city_pollutant_rankings" not in get_tools_by_mode("report"):
+        assert "analyze_city_pollutant_rankings" not in prompt
