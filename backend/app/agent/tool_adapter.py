@@ -291,36 +291,46 @@ async def call_llm_tool(tool_name: str, *args, **kwargs) -> Dict[str, Any]:
                     requires_task_list=requires_task_list
                 )
 
+        from app.tools.utility.file_read_state import session_read_scope
+
         # 执行工具
-        # 根据 requires_context 标志决定是否传递 ExecutionContext
-        if execution_context is not None and requires_context:
-            # 数据分析工具：需要 ExecutionContext
-            # execute(self, context, ...)
-            result = await tool.execute(execution_context, **exec_kwargs)
-            logger.debug(
-                "tool_executed_with_context",
-                tool=tool_name,
-                has_context=True
-            )
-        else:
-            # 办公助手工具、任务管理工具：不需要 ExecutionContext
-            # execute(self, **kwargs)
-            # wants_context：签名按 kwargs 接收 context 的工具（如 edit_file
-            # 的源码修复授权需要定时任务上下文，但保持位置参数兼容）。
-            tool_instance = tool_data.get("tool") if tool_data else None
-            if (
-                execution_context is not None
-                and getattr(tool_instance, "wants_context", False)
-                and "context" not in exec_kwargs
-            ):
-                exec_kwargs["context"] = execution_context
-            result = await tool.execute(**exec_kwargs)
-            logger.debug(
-                "tool_executed_without_context",
-                tool=tool_name,
-                has_context=False,
-                requires_context=requires_context
-            )
+        # 文件读取状态按会话隔离：避免新会话拿到“重复读取已省略”的存根但
+        # 上下文里并没有上一次正文，导致模型误以为已经读取过。
+        session_id = (
+            getattr(execution_context, "session_id", None)
+            if execution_context is not None
+            else None
+        )
+        with session_read_scope(session_id):
+            # 根据 requires_context 标志决定是否传递 ExecutionContext
+            if execution_context is not None and requires_context:
+                # 数据分析工具：需要 ExecutionContext
+                # execute(self, context, ...)
+                result = await tool.execute(execution_context, **exec_kwargs)
+                logger.debug(
+                    "tool_executed_with_context",
+                    tool=tool_name,
+                    has_context=True
+                )
+            else:
+                # 办公助手工具、任务管理工具：不需要 ExecutionContext
+                # execute(self, **kwargs)
+                # wants_context：签名按 kwargs 接收 context 的工具（如 edit_file
+                # 的源码修复授权需要定时任务上下文，但保持位置参数兼容）。
+                tool_instance = tool_data.get("tool") if tool_data else None
+                if (
+                    execution_context is not None
+                    and getattr(tool_instance, "wants_context", False)
+                    and "context" not in exec_kwargs
+                ):
+                    exec_kwargs["context"] = execution_context
+                result = await tool.execute(**exec_kwargs)
+                logger.debug(
+                    "tool_executed_without_context",
+                    tool=tool_name,
+                    has_context=False,
+                    requires_context=requires_context
+                )
 
         # 标准化返回格式（符合UDF v1.0）
         execution_time = (datetime.now() - start_time).total_seconds()
