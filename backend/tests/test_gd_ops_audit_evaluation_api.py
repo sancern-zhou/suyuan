@@ -1,0 +1,201 @@
+"""标注页接口：管理员守卫、冻结、诊断/清单读取、人工判定写入与评分提交。"""
+from copy import deepcopy
+from types import SimpleNamespace
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from app.agent.evaluation import EvaluationStore
+from app.auth.dependencies import require_current_user
+from app.auth.models import CurrentUser
+from app.services.ops_audit.rules.rf_range_rules import RANGE_PROFILES
+from app.tools.guangdong import ops_audit_eval_diagnostics as diag
+from app.tools.guangdong import ops_audit_evaluation as evaluation
+from app.tools.guangdong.ops_audit_eval_cases import (
+    FINAL_STAGE, RANGE_RULE, RANGE_STAGE, build_cases, make_case, order_evidence,
+)
+
+ADMIN = CurrentUser(id="ops-suncereltd", username="suncereltd", display_name="管理员", is_admin=True)
+VIEWER = CurrentUser(id="viewer", username="viewer", display_name="普通用户", is_admin=False)
+TABLE = "RF_W_GASEOUSCHECK_CO"
+
+
+@pytest.fixture
+def page(tmp_path, monkeypatch):
+    from app.api import gd_ops_audit_evaluation_routes as routes
+    from app.agent.evaluation.jobs import EvaluationJobs
+
+    monkeypatch.setattr(evaluation, "get_data_registry", lambda: tmp_path)
+    monkeypatch.setattr(routes, "get_data_registry", lambda: tmp_path)
+    queue = EvaluationJobs(tmp_path / "evaluations")
+    monkeypatch.setattr(evaluation, "get_evaluation_jobs", lambda: queue)
+
+    profiles = deepcopy(RANGE_PROFILES)
+    field = profiles["co_weekly_check_profiles"][TABLE]["fields"][0]
+    spec = field["ranges"]["API"]
+    unit, top = spec["unit"], spec["max"]
+    values = {"WO-1": top + 100, "WO-2": top + 50, "WO-3": spec["min"]}
+    rows = [{"WORKINGORDERCODE": code, "DEVICEBRAND": "API", "POLLUTANTTYPE": "CO", "DEVICEMODEL": "T400",
+             field["field"]: f"{values[code]} {unit}"} for code in values]
+    dataset = {"orders": [{"WORKINGORDERCODE": code} for code in values], "rf_forms": {TABLE: rows},
+               "coverage": {"status": "complete"}}
+    range_text = f'{spec["min"]}-{spec["max"]} {unit}'
+    issue = lambda code: {"rule_id": RANGE_RULE, "assessment": "candidate_issue", "severity": "高",
+                          "category": "数值逻辑问题", "field": f"rf.{TABLE}.{field['field']}",
+                          "message": f"CO周检查值({values[code]})超出API品牌正常范围",
+                          "evidence": '{"rf_table": "%s", "brand": "API", "field": "%s", "observed_value": {"raw_value": "%s %s"}, '
+                                      '"expected_range": {"text": "%s"}}' % (TABLE, field["field"], values[code], unit, range_text)}
+    kept = {"working_order_code": "WO-1", "issue_id": "issue-wo-1", "rule_id": RANGE_RULE, "rf_table": TABLE,
+            "rf_field": field["field"], "field_label": "参比信号", "message": "参比信号越界",
+            "review_stage": "semantic_remark",
+            "decision_evidence": {"brand": "API", "raw_value": f"{values['WO-1']} {unit}", "expected_range": range_text}}
+    cleared = [{"working_order_code": "WO-2", "issue_id": "issue-wo-2", "rule_id": RANGE_RULE, "rf_table": TABLE,
+                "rf_field": field["field"], "field_label": "参比信号", "message": "参比信号越界",
+                "review_stage": "semantic_remark",
+                "decision_evidence": {"brand": "API", "raw_value": f"{values['WO-2']} {unit}", "expected_range": range_text},
+                "semantic_exclusion": {"reason": "厂家备案范围覆盖该读数"}}]
+    snapshot = {
+        "original_audit": {"records": [
+            {"working_order_code": "WO-1", "operation_unit": "甲单位", "audit_level": "有问题", "scoring_issues": [issue("WO-1")]},
+            {"working_order_code": "WO-2", "operation_unit": "甲单位", "audit_level": "有问题", "scoring_issues": [issue("WO-2")]},
+            {"working_order_code": "WO-3", "operation_unit": "乙单位", "audit_level": "", "scoring_issues": []},
+        ]},
+        "final": {"items": [kept], "semantic_excluded_items": cleared, "rule_counts": {RANGE_RULE: 1},
+                  "last_human_feedback": {"decisions": []}, "affected_order_count": 1},
+        "dataset": dataset, "orders": order_evidence(dataset), "range_profiles": profiles,
+        "audit_digest": "page-fixture",
+    }
+    store = EvaluationStore(tmp_path / "evaluations", evaluation.PROJECT_ID, ADMIN.id)
+    snapshot = {**snapshot, "owner_id": ADMIN.id, "project_id": evaluation.PROJECT_ID}
+    snapshot_id = store.put("snapshot", snapshot)
+    dataset_id = evaluation._save_dataset(store, snapshot_id, snapshot, build_cases(snapshot), dataset_name="标注页夹具")
+    return SimpleNamespace(routes=routes, store=store, queue=queue, dataset_id=dataset_id, snapshot=snapshot,
+                           field=field["field"], values=values, tmp_path=tmp_path)
+
+
+def make_client(user=ADMIN):
+    from app.api import gd_ops_audit_evaluation_routes as routes
+
+    app = FastAPI()
+    app.include_router(routes.router)
+    app.dependency_overrides[require_current_user] = lambda: user
+    return TestClient(app)
+
+
+def test_every_route_rejects_non_admin(page):
+    client = make_client(VIEWER)
+    for method, path in (("get", "/api/gd/ops-audit-evaluation/datasets"),
+                         ("get", f"/api/gd/ops-audit-evaluation/datasets/{page.dataset_id}/diagnostics"),
+                         ("get", f"/api/gd/ops-audit-evaluation/datasets/{page.dataset_id}/worklist"),
+                         ("post", f"/api/gd/ops-audit-evaluation/datasets/{page.dataset_id}/labels")):
+        kwargs = {"json": {"case_ids": ["x"], "label": "issue"}} if method == "post" else {}
+        response = getattr(client, method)(path, **kwargs)
+        assert response.status_code == 403 and response.json()["detail"] == "admin_required"
+
+
+def test_diagnostics_and_worklist_carry_progress(page):
+    client = make_client()
+    diagnostics = client.get(f"/api/gd/ops-audit-evaluation/datasets/{page.dataset_id}/diagnostics")
+    assert diagnostics.status_code == 200
+    assert diagnostics.json()["rule_funnel"]["totals"]["semantic_excluded"] == 1
+    listed = client.get(f"/api/gd/ops-audit-evaluation/datasets/{page.dataset_id}/worklist")
+    assert listed.status_code == 200
+    kinds = [item["kind"] for item in listed.json()["items"]]
+    assert kinds[0] == "range_kept" and "range_cleared" in kinds
+    assert listed.json()["progress"]["labeled"] == 0
+    progress = client.get(f"/api/gd/ops-audit-evaluation/datasets/{page.dataset_id}/progress")
+    assert progress.json()["progress"]["cases"] == listed.json()["totals"]["cases"]
+
+
+def test_case_evidence_renders_field_and_final_item(page):
+    client = make_client()
+    kept = client.get(f"/api/gd/ops-audit-evaluation/datasets/{page.dataset_id}/worklist").json()["items"][0]
+    case_id = kept["case_ids"][0]
+    evidence = client.get(f"/api/gd/ops-audit-evaluation/datasets/{page.dataset_id}/cases/{case_id}")
+    assert evidence.status_code == 200
+    body = evidence.json()
+    assert body["field"]["check_status"] == "issue"
+    assert body["field"]["raw_value"] == f"{page.values['WO-1']} mV"
+    assert body["field"]["expected_range"]["max"] == RANGE_PROFILES["co_weekly_check_profiles"][TABLE]["fields"][0]["ranges"]["API"]["max"]
+    assert body["final_items"][0]["status"] == "reported"
+    assert body["label"]["label"] == "unknown"
+    missing = client.get(f"/api/gd/ops-audit-evaluation/datasets/{page.dataset_id}/cases/not-a-case")
+    assert missing.status_code == 404
+
+
+def test_labels_create_new_version_and_can_be_revised(page):
+    client = make_client()
+    worklist = client.get(f"/api/gd/ops-audit-evaluation/datasets/{page.dataset_id}/worklist").json()
+    kept_case = worklist["items"][0]["case_ids"][0]
+    payload = {"case_ids": [kept_case], "label": "issue", "cause": "rule_scope",
+               "standard_ref": "RF 周检量程规范 §3", "note": "参比信号 1.0 V 超出厂家备案下限，判真问题"}
+    first = client.post(f"/api/gd/ops-audit-evaluation/datasets/{page.dataset_id}/labels", json=payload)
+    assert first.status_code == 200, first.text
+    body = first.json()
+    assert body["parent_id"] == page.dataset_id and body["dataset_id"] != page.dataset_id
+    dataset = page.store.get("dataset", body["dataset_id"])
+    labeled = next(case for case in dataset["cases"] if case["id"] == kept_case)
+    assert labeled["label"]["label"] == "issue"
+    assert labeled["label"]["source"] == "human_feedback"
+    assert labeled["label"]["reviewer"]["user_id"] == ADMIN.id
+    assert labeled["label"]["evidence"] == [{"path": f"WO-1.rf_forms.{TABLE}.0.{page.field}",
+                                             "source": "original_snapshot", "value": f"{page.values['WO-1']} mV"}]
+    index = evaluation.dataset_index_entry(page.store, body["dataset_id"])
+    assert index["name"] == "标注页夹具" and index["parent_id"] == page.dataset_id
+    revised = client.post(f"/api/gd/ops-audit-evaluation/datasets/{body['dataset_id']}/labels",
+                          json={**payload, "label": "no_issue", "note": "复核后确认厂家备案范围覆盖该读数"})
+    assert revised.status_code == 200, revised.text
+    again = next(case for case in page.store.get("dataset", revised.json()["dataset_id"])["cases"] if case["id"] == kept_case)
+    assert again["label"]["label"] == "no_issue"
+    assert again["label"]["supersedes"]["label"] == "issue"
+    listing = client.get("/api/gd/ops-audit-evaluation/datasets").json()["datasets"]
+    head = next(row for row in listing if row["task_id"] is None and row["name"] == "标注页夹具")
+    assert head["dataset_id"] == revised.json()["dataset_id"]
+    assert head["versions"][0] == revised.json()["dataset_id"] and len(head["versions"]) == 3
+
+
+def test_group_label_writes_many_cases_in_one_version(page):
+    client = make_client()
+    worklist = client.get(f"/api/gd/ops-audit-evaluation/datasets/{page.dataset_id}/worklist").json()
+    cleared = next(item for item in worklist["items"] if item["kind"] == "range_cleared")
+    response = client.post(f"/api/gd/ops-audit-evaluation/datasets/{page.dataset_id}/labels",
+                           json={"case_ids": cleared["case_ids"], "label": "no_issue", "cause": "rule_scope",
+                                 "standard_ref": "厂家备案量程 0-4.096V", "note": "整组按厂家备案口径判为非问题"})
+    assert response.status_code == 200, response.text
+    dataset = page.store.get("dataset", response.json()["dataset_id"])
+    assert all(case["label"]["label"] == "no_issue" for case in dataset["cases"] if case["id"] in cleared["case_ids"])
+    progress = client.get(f"/api/gd/ops-audit-evaluation/datasets/{response.json()['dataset_id']}/progress").json()
+    assert progress["progress"]["labeled"] == len(cleared["case_ids"])
+
+
+def test_label_requires_standard_and_note(page):
+    client = make_client()
+    worklist = client.get(f"/api/gd/ops-audit-evaluation/datasets/{page.dataset_id}/worklist").json()
+    case_id = worklist["items"][0]["case_ids"][0]
+    missing = client.post(f"/api/gd/ops-audit-evaluation/datasets/{page.dataset_id}/labels",
+                          json={"case_ids": [case_id], "label": "issue", "note": ""})
+    assert missing.status_code == 400 and "业务规范依据" in missing.json()["detail"]
+    unknown = client.post(f"/api/gd/ops-audit-evaluation/datasets/{page.dataset_id}/labels",
+                          json={"case_ids": [case_id], "label": "unknown", "note": "证据不足"})
+    assert unknown.status_code == 200, unknown.text
+
+
+def test_score_submits_job_for_the_worker(page):
+    client = make_client()
+    response = client.post(f"/api/gd/ops-audit-evaluation/datasets/{page.dataset_id}/score", json={})
+    assert response.status_code == 200, response.text
+    job_id = response.json()["job_id"]
+    status = client.get(f"/api/gd/ops-audit-evaluation/jobs/{job_id}")
+    assert status.status_code == 200 and status.json()["status"] == "queued"
+    runs = client.get(f"/api/gd/ops-audit-evaluation/datasets/{page.dataset_id}/runs").json()["runs"]
+    assert runs and runs[0]["job_id"] == job_id and runs[0]["status"] == "queued"
+    rejected = client.post(f"/api/gd/ops-audit-evaluation/datasets/{page.dataset_id}/score", json={"stage": "rf_weekly_range"})
+    assert rejected.status_code == 400
+
+
+def test_other_admin_cannot_read_someone_elses_dataset(page):
+    client = make_client(CurrentUser(id="ops-other", username="other", display_name="另一管理员", is_admin=True))
+    response = client.get(f"/api/gd/ops-audit-evaluation/datasets/{page.dataset_id}/diagnostics")
+    # 存储按人隔离：别人的工件在这个 owner 作用域里不存在，与不存在的工件表现一致。
+    assert response.status_code == 404 and response.json()["detail"] == "artifact_not_found"

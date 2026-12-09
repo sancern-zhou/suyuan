@@ -32,6 +32,8 @@ from .ops_audit_eval_diagnostics import (
 
 PROJECT_ID = "guangdong"
 JOB_KIND = "ops_audit_evaluation"
+# 常规站与组分站的例行工单审核；标注页只列这两类任务。
+AUDIT_TASK_IDS = frozenset({"gd_routine_work_order_audit", "gd_sup_station_work_order_audit"})
 EVALUATOR = EvaluatorVersion("guangdong.ops_audit", "2", "code")
 
 
@@ -92,7 +94,8 @@ def _authorized_source(context: Any, path: str, owner: str, task_id: str = "") -
         raise ValueError("无法核实工件所属的定时任务及执行记录")
     scheduled = getattr(context, "scheduled_task_context", None) or {}
     own_execution = (parts[0], parts[1]) == (scheduled.get("task_id"), scheduled.get("execution_id"))
-    if not own_execution and not _can_view_task(task, CurrentUser(id=owner, username=owner, display_name=owner)):
+    if not own_execution and not _can_view_task(task, getattr(context, "current_user", None)
+                                               or CurrentUser(id=owner, username=owner, display_name=owner)):
         raise ValueError("当前用户无权读取该任务的执行工件")
     if not resolved.is_file():
         raise FileNotFoundError("任务审核工件不存在")
@@ -100,7 +103,7 @@ def _authorized_source(context: Any, path: str, owner: str, task_id: str = "") -
                       "execution_id": execution.execution_id}
 
 
-def _discover_executions(store: EvaluationStore, args: dict) -> dict:
+def _discover_executions(store: EvaluationStore, args: dict, context: Any = None) -> dict:
     from app.api.scheduled_task_routes import _can_view_task
     from app.auth.models import CurrentUser
     from app.scheduled_tasks.service import get_scheduled_task_service
@@ -110,7 +113,7 @@ def _discover_executions(store: EvaluationStore, args: dict) -> dict:
         raise ValueError("请指定工单审核任务 task_id")
     service = get_scheduled_task_service()
     task = service.get_task(task_id)
-    user = CurrentUser(id=store.owner_id, username=store.owner_id, display_name=store.owner_id)
+    user = getattr(context, "current_user", None) or CurrentUser(id=store.owner_id, username=store.owner_id, display_name=store.owner_id)
     if task is None or not _can_view_task(task, user):
         raise ValueError("审核任务不存在或当前用户无权查看")
     limit = min(50, max(1, int(args.get("limit", 10))))
@@ -164,13 +167,39 @@ def _save_dataset(store: EvaluationStore, snapshot_id: str, snapshot: dict, case
     if len({case["id"] for case in cases}) != len(cases):
         raise ValueError("评测案例 ID 重复")
     name = dataset_name or "工单审核评测"
-    return store.put("dataset", {
+    payload = {
         "schema_version": 2, "owner_id": store.owner_id, "project_id": store.project_id,
         "snapshot_id": snapshot_id, "task_id": snapshot.get("task_id"),
         "source_execution": snapshot.get("source_execution", {}),
         "name": name, "dataset_key": _digest({"snapshot_id": snapshot_id, "name": name}),
         "parent_id": parent_id, "created_at": _now(), "cases": cases,
-    })
+    }
+    did = store.put("dataset", payload)
+    _index_dataset(store, did, payload)
+    return did
+
+
+def _index_dataset(store: EvaluationStore, dataset_id: str, dataset: dict) -> dict:
+    """轻量索引：列数据集版本族、关联作业时不必整份加载案例数组。
+
+    索引工件按内容寻址，id 与数据集 id 不同，因此用 dataset_id 键查找（见 dataset_index_entry）。
+    """
+    entry = {
+        "dataset_id": dataset_id, "case_count": len(dataset.get("cases") or []),
+        **{key: dataset.get(key) for key in ("parent_id", "dataset_key", "name", "snapshot_id", "task_id", "created_at", "stage")},
+    }
+    store.put("dataset_index", entry)
+    return entry
+
+
+def dataset_index_entry(store: EvaluationStore, dataset_id: str) -> dict:
+    """按数据集 id 取轻量索引；旧数据集没有索引时回退到整份读取并补建索引。"""
+    for artifact_id in store.list_ids("dataset_index"):
+        entry = store.get("dataset_index", artifact_id)
+        if isinstance(entry, dict) and entry.get("dataset_id") == dataset_id:
+            return entry
+    dataset = store.get("dataset", dataset_id)
+    return _index_dataset(store, dataset_id, dataset)
 
 
 def _panel_labels(snapshot: dict, path: Path, cases: list[dict]) -> None:
@@ -383,6 +412,16 @@ def _label(store: EvaluationStore, context: Any, dataset_id: str, dataset: dict,
     case = _select_case(cases, snapshot, args)
     if case["label"].get("source") == "human_feedback":
         raise ValueError("已核实的人工标签应通过人工反馈修订")
+    source_status = _apply_label(store, context, dataset, snapshot, case, args)
+    did = _save_dataset(store, dataset["snapshot_id"], snapshot, cases,
+                        parent_id=dataset_id, dataset_name=dataset.get("name"))
+    return {"dataset_id": did, "snapshot_id": dataset["snapshot_id"], "case_id": case["id"],
+            "label": args.get("label"), "source_status": source_status}
+
+
+def _apply_label(store: EvaluationStore, context: Any, dataset: dict, snapshot: dict, case: dict, args: dict,
+                 *, reviewer: dict | None = None) -> str:
+    """校验一条判定并写到 case["label"]，不落盘。传入 reviewer 时记为标注页的人工判定。"""
     label = args.get("label")
     if label not in LABEL_STATES:
         raise ValueError("标签须为 issue / no_issue / unknown")
@@ -430,14 +469,20 @@ def _label(store: EvaluationStore, context: Any, dataset_id: str, dataset: dict,
         after_values = matched_values(verified["current"], current_paths)
         if not any(before_values[key] != after_values[key] for key in before_values.keys() & after_values.keys()):
             raise ValueError("漂移证据须对应同一业务字段或同一已核实主键的表单行，且值确实不同")
-    case["label"] = {"label": label, "source": "agent_submitted_feedback", "evidence": evidence,
-                     "standard_ref": standard, "note": note, "cause": cause, "recorded_at": _now(),
-                     "author": store.owner_id, "session_id": getattr(context, "session_id", None),
-                     "verification_id": verification_id, "source_status": source_status}
-    did = _save_dataset(store, dataset["snapshot_id"], snapshot, cases,
-                        parent_id=dataset_id, dataset_name=dataset.get("name"))
-    return {"dataset_id": did, "snapshot_id": dataset["snapshot_id"], "case_id": case["id"],
-            "label": label, "source_status": source_status}
+    previous = case.get("label") or {}
+    record = {"label": label, "evidence": evidence, "standard_ref": standard, "note": note, "cause": cause,
+              "recorded_at": _now(), "author": store.owner_id,
+              "session_id": getattr(context, "session_id", None),
+              "verification_id": verification_id, "source_status": source_status}
+    if reviewer is None:
+        record["source"] = "agent_submitted_feedback"
+    else:
+        # 人工判定可以修订此前的人工判定；被取代的判定留在版本链上可追溯。
+        record.update(source="human_feedback", channel="labeling_page", reviewer=reviewer)
+        if previous.get("source") == "human_feedback":
+            record["supersedes"] = {key: previous.get(key) for key in ("label", "cause", "author", "recorded_at")}
+    case["label"] = record
+    return source_status
 
 
 def _stage_dataset(store: EvaluationStore, dataset_id: str, dataset: dict, snapshot: dict, stage: str) -> tuple[str, list[dict]]:
@@ -453,7 +498,9 @@ def _stage_dataset(store: EvaluationStore, dataset_id: str, dataset: dict, snaps
     if len(cases) > 10000:
         raise ValueError("单次实验最多评测 10000 项，请按 order_codes 冻结抽样批次")
     selected = {**dataset, "cases": cases, "parent_id": dataset_id, "stage": stage}
-    return store.put("dataset", selected), cases
+    selected_id = store.put("dataset", selected)
+    _index_dataset(store, selected_id, selected)
+    return selected_id, cases
 
 
 def _load_versions() -> dict:
@@ -747,6 +794,7 @@ class GuangdongOpsAuditEvaluationTool(LLMTool):
                                  "dataset_id": {"type": "string"}, "order_code": {"type": "string"}, "case_id": {"type": "string"}, "field": {"type": "string"},
                                  "stage": {"type": "string", "enum": [FINAL_STAGE, RANGE_STAGE]},
                                  "kind": {"type": "string", "enum": list(WORKLIST_KINDS)},
+                                 "rule_id": {"type": "string"}, "case_scope": {"type": "string"},
                                  "scope": {"type": "string", "enum": ["order", "rule", "category"]}, "category": {"type": "string"},
                                  "label": {"type": "string", "enum": sorted(LABEL_STATES)}, "evidence": {"type": "array", "items": {"type": "string"}},
                                  "standard_ref": {"type": "string"}, "note": {"type": "string"}, "cause": {"type": "string", "enum": sorted(VALID_CAUSES)},
@@ -830,7 +878,9 @@ class GuangdongOpsAuditEvaluationTool(LLMTool):
                 ref = run["manifest"].get("execution_details", {}).get("diagnostics_id")
                 details = store.get("replay_details", ref) if ref else {}
                 return {"run_id": args["run_id"], **_page(details.get("additional_range_checks", []), args)}
-            selected = [case for case in dataset["cases"] if (not args.get("order_code") or case["order_code"] == args["order_code"])]
+            selected = [case for case in dataset["cases"] if (not args.get("order_code") or case["order_code"] == args["order_code"])
+                        and (not args.get("rule_id") or case.get("rule_id") == args["rule_id"])
+                        and (not args.get("case_scope") or case.get("scope") == args["case_scope"])]
             groups = defaultdict(list)
             for case in dataset["cases"]:
                 groups[case["scope"]].append(scores[case["id"]])
@@ -840,9 +890,9 @@ class GuangdongOpsAuditEvaluationTool(LLMTool):
         dataset_id = args.get("dataset_id", "")
         dataset, snapshot = _load_pair(store, dataset_id)
         if action == "diagnose":
-            return {"dataset_id": dataset_id, **_diagnose(store, dataset, snapshot)}
+            return {"dataset_id": dataset_id, **_diagnose(store, dataset, lambda: snapshot)}
         if action == "worklist":
-            worklist_id, record = load_worklist(store, dataset, snapshot)
+            worklist_id, record = load_worklist(store, dataset, lambda: snapshot)
             items = with_progress(record["items"], dataset)
             selected = [item for item in items if not args.get("kind") or item["kind"] == args["kind"]]
             return {"worklist_id": worklist_id, "dataset_id": dataset_id, "totals": record["totals"],
@@ -901,4 +951,5 @@ class GuangdongOpsAuditEvaluationTool(LLMTool):
         raise ValueError("未知评测操作")
 
 
-__all__ = ["GuangdongOpsAuditEvaluationTool", "run_audit_evaluation_job", "JOB_KIND"]
+__all__ = ["GuangdongOpsAuditEvaluationTool", "run_audit_evaluation_job", "JOB_KIND",
+           "PROJECT_ID", "AUDIT_TASK_IDS"]

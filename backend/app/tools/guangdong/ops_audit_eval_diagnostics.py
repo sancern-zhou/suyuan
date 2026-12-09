@@ -444,9 +444,11 @@ def case_evidence(snapshot: dict, case: dict, index: _Index | None = None, check
                     return source.get(name)
         return None
 
+    # 只保留案例自带的标识键：清单里的案例尚未入集时，要靠它原样重建出同一个案例 ID。
     result: dict[str, Any] = {
-        "case": {key: case.get(key) for key in (
-            "id", "stage", "scope", "rule_id", "order_code", "table", "row_index", "field", "issue_id", "severity", "category")},
+        "case": {key: case[key] for key in (
+            "id", "stage", "scope", "rule_id", "order_code", "table", "row_index", "field", "issue_id", "severity", "category")
+            if key in case},
         "order": {
             "working_order_code": code, "station_name": order_field("station_name", "STATIONNAME", "station_name"),
             "operation_unit": order_field("operation_unit", "OPERATIONUNIT", "operation_unit"),
@@ -667,30 +669,49 @@ def progress_summary(items: list[dict]) -> dict:
     }
 
 
-def _cached(store, kind: str, snapshot_id: str, version: int, build) -> tuple[str, dict]:
+def find_artifact(store, kind: str, snapshot_id: str, version: int) -> tuple[str, dict] | None:
+    """按（快照, 结构版本）找已缓存的诊断或清单，不触发重建。"""
     for artifact_id in store.list_ids(kind):
         record = store.get(kind, artifact_id)
         if isinstance(record, dict) and record.get("snapshot_id") == snapshot_id and record.get("schema_version") == version:
             return artifact_id, record
+    return None
+
+
+def _cached(store, kind: str, snapshot_id: str, version: int, build) -> tuple[str, dict]:
+    found = find_artifact(store, kind, snapshot_id, version)
+    if found is not None:
+        return found
     record = build()
     return store.put(kind, record), record
 
 
-def diagnose(store, dataset: dict, snapshot: dict) -> dict:
-    """诊断按快照缓存：同一冻结快照不重复计算，结果也不随数据集版本变化。"""
+def resolve_case_evidence(snapshot: dict, case: dict, cached: dict | None = None) -> dict:
+    """清单里已有的证据直接复用；清单外的案例现算，并带上当前标签。"""
+    if cached is not None:
+        return {**cached, "label": case.get("label")}
+    checks = _range_checks(snapshot) if case.get("scope") == "rf_field" else {}
+    return {**case_evidence(snapshot, case, None, checks), "label": case.get("label")}
+
+
+def diagnose(store, dataset: dict, load_snapshot) -> dict:
+    """诊断按快照缓存：同一冻结快照不重复计算，结果也不随数据集版本变化。
+
+    load_snapshot 是延迟加载器：命中缓存时不加载体积很大的冻结快照。
+    """
     snapshot_id = dataset["snapshot_id"]
 
     def build() -> dict:
-        return {"schema_version": DIAGNOSTICS_SCHEMA_VERSION, "snapshot_id": snapshot_id, **compute_diagnostics(snapshot)}
+        return {"schema_version": DIAGNOSTICS_SCHEMA_VERSION, "snapshot_id": snapshot_id, **compute_diagnostics(load_snapshot())}
 
     artifact_id, record = _cached(store, "diagnostics", snapshot_id, DIAGNOSTICS_SCHEMA_VERSION, build)
     return {"diagnostics_id": artifact_id, **record}
 
 
-def load_worklist(store, dataset: dict, snapshot: dict) -> tuple[str, dict]:
+def load_worklist(store, dataset: dict, load_snapshot) -> tuple[str, dict]:
     snapshot_id = dataset["snapshot_id"]
 
     def build() -> dict:
-        return {"schema_version": WORKLIST_SCHEMA_VERSION, "snapshot_id": snapshot_id, **build_worklist(snapshot)}
+        return {"schema_version": WORKLIST_SCHEMA_VERSION, "snapshot_id": snapshot_id, **build_worklist(load_snapshot())}
 
     return _cached(store, "worklist", snapshot_id, WORKLIST_SCHEMA_VERSION, build)
