@@ -1247,6 +1247,7 @@ class QueryGDSuncereDistrictReportTool(LLMTool):
         super().__init__(
             name="query_gd_suncere_district_report",
             description="Query Guangdong district statistical report data - Suncere API",
+            summary="广东区县统计报表（月度/年度/任意时段）。",
             category=ToolCategory.QUERY,
             function_schema=function_schema,
             version="1.0.0",

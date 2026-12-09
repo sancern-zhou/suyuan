@@ -1457,6 +1457,7 @@ class QueryCityStandardYoyReportTool(LLMTool):
         super().__init__(
             name="query_city_standard_yoy_report",
             description="Query Guangdong city standard YoY comparative report via Suncere API",
+            summary="广东城市同比/环比报表（当前值、对比值、增幅、排名）。",
             category=ToolCategory.QUERY,
             function_schema=function_schema,
             version="1.0.0",

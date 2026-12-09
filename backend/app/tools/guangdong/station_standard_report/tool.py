@@ -537,6 +537,7 @@ class QueryStationStandardReportTool(LLMTool):
         super().__init__(
             name="query_station_standard_report",
             description="Query Guangdong station standard statistical report via Suncere API",
+            summary="广东站点口径统计报表（新/旧国标）。",
             category=ToolCategory.QUERY,
             function_schema=function_schema,
             version="1.0.0",
@@ -631,6 +632,7 @@ class QueryStationStandardYoyReportTool(LLMTool):
         super().__init__(
             name="query_station_standard_yoy_report",
             description="Query Guangdong station standard YoY comparative report via Suncere API",
+            summary="广东站点口径同比/环比报表。",
             category=ToolCategory.QUERY,
             function_schema=function_schema,
             version="1.0.0",
