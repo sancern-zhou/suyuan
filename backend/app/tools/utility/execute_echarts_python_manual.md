@@ -87,6 +87,8 @@ Do not guess or rewrite a path. Reuse the exact path returned by the producing t
   无行政边界的功能区（如示范区/东城区/开发区）不要伪造边界；项目配置了点位时前端会
   自动叠加按值着色的散点并在图上标注数值，缺失点位时才改用表格或站点散点说明。
 - 缺测城市不要补 0；让该时次地图上该城市不着色即可。
+- 交互：前端默认给地图开启 `roam`（拖拽平移与滚轮缩放），option 无需显式设置；
+  确需禁用时才写 `"roam": false`。
 
 ### 污染浓度/AQI 标准配色（已内置，无需自行配置颜色）
 
