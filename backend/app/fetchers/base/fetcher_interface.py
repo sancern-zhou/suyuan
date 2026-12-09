@@ -4,7 +4,7 @@ Data Fetcher Interface
 数据获取后台的基础接口
 """
 from abc import ABC, abstractmethod
-from datetime import datetime
+from datetime import date, datetime
 from typing import Optional
 from enum import Enum
 import asyncio
@@ -39,7 +39,8 @@ class DataFetcher(ABC):
         name: str,
         description: str,
         schedule: str,  # Cron表达式
-        version: str = "1.0.0"
+        version: str = "1.0.0",
+        daily_failure_limit: Optional[int] = None,
     ):
         self.name = name
         self.description = description
@@ -48,6 +49,11 @@ class DataFetcher(ABC):
         self.enabled = True
         self.status = FetcherStatus.IDLE
         self._run_lock = asyncio.Lock()
+        # None 表示不限；设为 N 时，连续失败 N 次后当天不再重试，次日首个
+        # 调度周期自动恢复。计数随执行结果在进程内维护，不跨进程持久化。
+        self.daily_failure_limit = daily_failure_limit
+        self._consecutive_failures = 0
+        self._paused_on_date: Optional[date] = None
 
     @abstractmethod
     async def fetch_and_store(self):
@@ -61,6 +67,21 @@ class DataFetcher(ABC):
     def is_available(self) -> bool:
         """检查Fetcher是否可用"""
         return self.enabled and self.status == FetcherStatus.IDLE
+
+    def _paused_today(self) -> bool:
+        """是否因连续失败而在当天剩余时间暂停重试。
+
+        跨天后自动解除暂停并清零计数。未配置 ``daily_failure_limit`` 时恒为
+        False。
+        """
+        if self.daily_failure_limit is None or self._paused_on_date is None:
+            return False
+        if datetime.now().date() > self._paused_on_date:
+            self._paused_on_date = None
+            self._consecutive_failures = 0
+            logger.info("fetcher_daily_pause_expired", fetcher=self.name)
+            return False
+        return True
 
     def disable(self, reason: str = ""):
         """禁用Fetcher"""
@@ -92,6 +113,15 @@ class DataFetcher(ABC):
 
     async def _run_once(self):
         """Run one protected fetch cycle."""
+        if self._paused_today():
+            logger.warning(
+                "fetcher_paused_until_next_day",
+                fetcher=self.name,
+                consecutive_failures=self._consecutive_failures,
+                paused_on=str(self._paused_on_date),
+            )
+            return
+
         # 自动恢复机制：如果状态是 ERROR，重置为 IDLE 再执行
         if self.status == FetcherStatus.ERROR and self.enabled:
             logger.info(
@@ -116,6 +146,8 @@ class DataFetcher(ABC):
         try:
             await self.fetch_and_store()
             self.status = FetcherStatus.IDLE
+            self._consecutive_failures = 0
+            self._paused_on_date = None
             record_fetcher_run(
                 fetcher=self.name,
                 started_at=started_at,
@@ -127,6 +159,18 @@ class DataFetcher(ABC):
             logger.info("fetcher_completed", fetcher=self.name)
         except Exception as e:
             self.status = FetcherStatus.ERROR
+            self._consecutive_failures += 1
+            if (
+                self.daily_failure_limit is not None
+                and self._consecutive_failures >= self.daily_failure_limit
+            ):
+                self._paused_on_date = datetime.now().date()
+                logger.warning(
+                    "fetcher_paused_after_consecutive_failures",
+                    fetcher=self.name,
+                    consecutive_failures=self._consecutive_failures,
+                    resume_after=str(self._paused_on_date),
+                )
             record_fetcher_run(
                 fetcher=self.name,
                 started_at=started_at,

@@ -64,6 +64,8 @@ def test_record_from_row_drops_invalid_rows():
 def test_fetcher_schedule_and_window():
     fetcher = XuchangTownFiveMinuteFetcher()
     assert fetcher.schedule == "2-57/5 * * * *"
+    # 连续两轮失败后当天不再重试
+    assert fetcher.daily_failure_limit == 2
     start, end = fetcher._window(datetime(2026, 10, 27, 15, 0))
     assert (end - start).total_seconds() == 180 * 60
 
