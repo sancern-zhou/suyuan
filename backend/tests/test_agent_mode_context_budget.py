@@ -36,6 +36,9 @@ PER_TOOL_SCHEMA_CAPS: Dict[str, int] = {
     "execute_guangdong_mart_sql": 2_500,   # 实测 ~1.3K；契约走 describe_table
     "guangdong_query_metrics": 2_500,      # 实测 ~1.9K；语义目录走 describe_cube + 生成产物
     "xuchang_cube_metrics": 2_500,         # 语义目录走 describe_cube + 生成产物（同 guangdong 范式）
+    # 2026-12-09 绘图细则去重后实测 ~2.4K（原 3.1K，问数模式剥离手册句后 ~1.8K）；
+    # 细则只在 execute_python_chart_manual.md，参数里只留阅读指针/落盘方式/红线。
+    "execute_python": 2_600,
     "run_agent_workflow": 5_000,           # 实测 default ~3.8K / guangdong assistant ~4.5K（含叶节点清单，描述 ~1K）；正文迁 view_skill、契约走 describe_mode
     "call_sub_agent": 7_500,               # 实测 ~6.0K；子模式契约一行制
 }
