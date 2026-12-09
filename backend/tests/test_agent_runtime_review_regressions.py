@@ -241,6 +241,8 @@ async def test_native_stream_fallback_only_before_any_observable_event(monkeypat
         def _build_anthropic_api_params(self, **kwargs): return {"messages": kwargs["messages"]}
         def provider_http_timeout(self, **kwargs): return 1
         def _is_context_overflow_error(self, error): return False
+        # 直接委托真实实现：预算收敛规则随生产代码演进，桩里复刻会再次漂移失配。
+        _resolve_output_limits = staticmethod(LLMService._resolve_output_limits)
 
     monkeypatch.setattr("app.services.llm_service.get_cooldown_failure", lambda provider: None)
     monkeypatch.setattr("app.services.llm_service.mark_provider_cooldown", lambda *args: None)
