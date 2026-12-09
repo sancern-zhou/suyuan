@@ -219,3 +219,74 @@ async def test_candidate_profile_validation_and_worker_registration(frozen_audit
     cancelled = await _call(context, "cancel", job_id=queued["job_id"])
     assert cancelled["status"] == "cancelled"
     assert await queue.poll_once(module.PROJECT_ID, _handlers[module.PROJECT_ID]) is None
+
+
+def test_legacy_snapshot_scores_negative_samples_when_coverage_is_complete():
+    """2026-12-09 真实验收回归：legacy 导入但数据完整时，未报工单必须判为 no_issue。
+
+    真实环境的历史审核工件全部走 legacy 导入路径，没有 original_audit_* 快照。
+    修复前 `complete` 硬绑 `not legacy`，导致负样本一律 unsupported、召回率无法
+    计算。完整性应由数据本身（coverage + 非视觉规则开关 + 逐单覆盖）判定。
+    """
+    from app.tools.guangdong.ops_audit_eval_cases import build_cases, historical_outputs
+
+    snapshot = {
+        "legacy": True,
+        "dataset": {"coverage": {"status": "complete", "failed_tables": [], "empty_tables": ["RF_X"]}},
+        "audit_options": {"enable_non_visual": True},
+        "original_audit": {"records": [{"working_order_code": "WO-A"}, {"working_order_code": "WO-B"}]},
+        "final": {"items": []},
+        "orders": {"WO-A": {"rf_forms": {}}, "WO-B": {"rf_forms": {}}},
+    }
+    cases = build_cases(snapshot)
+    outputs = historical_outputs(cases, snapshot)
+
+    by_order = {}
+    for case in cases:
+        if case["scope"] == "order":
+            by_order[case["order_code"]] = outputs[case["id"]]
+    assert by_order["WO-A"]["prediction"] == "no_issue"
+    assert by_order["WO-A"]["reason"] == "not_reported_in_complete_output"
+    assert by_order["WO-B"]["prediction"] == "no_issue"
+
+
+def test_legacy_snapshot_without_coverage_still_unsupported():
+    """coverage 不完整的 legacy 工件不得放宽：仍判 unsupported。"""
+    from app.tools.guangdong.ops_audit_eval_cases import build_cases, historical_outputs
+
+    snapshot = {
+        "legacy": True,
+        "dataset": {"coverage": {"status": "incomplete", "failed_tables": ["RF_Y"]}},
+        "audit_options": {"enable_non_visual": True},
+        "original_audit": {"records": [{"working_order_code": "WO-A"}]},
+        "final": {"items": []},
+        "orders": {"WO-A": {"rf_forms": {}}},
+    }
+    cases = build_cases(snapshot)
+    outputs = historical_outputs(cases, snapshot)
+    order_cases = [c for c in cases if c["scope"] == "order"]
+    assert order_cases
+    for case in order_cases:
+        assert outputs[case["id"]]["prediction"] == "unsupported"
+
+
+def test_uncovered_order_is_not_scored_as_no_issue():
+    """逐单未覆盖时即便整体 coverage 完整也不能判 no_issue（逐单把关）。"""
+    from app.tools.guangdong.ops_audit_eval_cases import build_cases, historical_outputs
+
+    snapshot = {
+        "legacy": True,
+        "dataset": {"coverage": {"status": "complete", "failed_tables": []}},
+        "audit_options": {"enable_non_visual": True},
+        # 只覆盖 WO-A，WO-B 无审核记录
+        "original_audit": {"records": [{"working_order_code": "WO-A"}]},
+        "final": {"items": []},
+        "orders": {"WO-A": {"rf_forms": {}}, "WO-B": {"rf_forms": {}}},
+    }
+    cases = build_cases(snapshot)
+    outputs = historical_outputs(cases, snapshot)
+    by_order = {c["order_code"]: outputs[c["id"]] for c in cases if c["scope"] == "order"}
+    assert by_order.get("WO-A", {}).get("prediction") == "no_issue"
+    # WO-B 若出现在案例里，必须是 unsupported
+    if "WO-B" in by_order:
+        assert by_order["WO-B"]["prediction"] == "unsupported"

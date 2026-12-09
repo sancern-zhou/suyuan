@@ -218,6 +218,7 @@ def _freeze(store: EvaluationStore, context: Any, args: dict) -> dict:
     if not isinstance(package, dict):
         raise ValueError("审核工件必须为 JSON 对象")
     frozen = path.name.startswith("original_audit_") and isinstance(package.get("dataset"), dict)
+    profile_origin = None
     if frozen:
         if path.stem != "original_audit_" + sha256(raw).hexdigest():
             raise ValueError("原始审核快照内容校验失败")
@@ -241,6 +242,19 @@ def _freeze(store: EvaluationStore, context: Any, args: dict) -> dict:
             if original_provenance != provenance or original.parent != path.parent:
                 raise ValueError("历史确定性审核明细与清单归属不一致")
             audit = json.loads(original.read_text(encoding="utf-8"))
+            # 历史工件没有冻结量程配置（审核当期未落盘），但确定性审核里确实执行过
+            # 量程规则。要让候选实验可复现，必须冻结一份配置；这里读取部署环境当前
+            # 生效的 rf_range_profiles.yaml，并显式记录 origin=deployment_current，
+            # 不谎称"审核当期配置"——真实漂移风险由该标注暴露给比较结果。
+            # 2026-12-09 真实验收发现：此前 legacy 冻结恒为 None，候选实验整体不可用。
+            if audit:
+                from app.services.ops_audit.evaluation_replay import (
+                    RANGE_PROFILES as _DEPLOY_RANGE_PROFILES,
+                    _json_profile,
+                )
+
+                profiles = _json_profile(_DEPLOY_RANGE_PROFILES)
+                profile_origin = "deployment_current"
     else:
         raise ValueError("请提供 original_snapshot_path；缺少原始快照的历史工件须显式 legacy=true")
     selected = args.get("order_codes")
@@ -258,6 +272,11 @@ def _freeze(store: EvaluationStore, context: Any, args: dict) -> dict:
         "original_snapshot_path": format_agent_path(path), "dataset": dataset, "original_audit": audit,
         "final": final, "semantic": semantic, "report_input": report_input, "orders": evidence,
         "range_profiles": profiles, "code_versions": package.get("code_versions", {}) if frozen else {},
+        # 量程配置来源：原生快照为冻结于审核当期（None）；legacy 导入读部署当前
+        # 配置，标 deployment_current，不冒充当期冻结。
+        "range_profiles_origin": (
+            None if profiles is None else (profile_origin or "frozen_at_audit")
+        ),
         "audit_options": {key: (package.get("source_execution") or {}).get(key, (audit.get("audit_info") or {}).get(key))
                           for key in ("enable_non_visual", "enable_visual")},
         "legacy": not frozen,

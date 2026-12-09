@@ -231,7 +231,14 @@ def historical_outputs(cases: list[dict], snapshot: dict) -> dict[str, dict]:
     pending_orders.update(order_code(row) for row in final.get("pending_semantic_reviews", []))
     covered_orders = {order_code(row) for row in snapshot["original_audit"].get("records", [])}
     coverage = snapshot["dataset"].get("coverage") or {}
-    complete = (not snapshot.get("legacy") and coverage.get("status") == "complete"
+    # 「未报即无问题」只有在能证明审核确实覆盖过该工单时才成立。判定依据是
+    # 数据本身的完整性，而不是导入方式：历史遗留工件同样会从同目录加载确定性
+    # 审核明细（见 _freeze 的 legacy 分支），此时 covered_orders 非空、coverage
+    # 完整，结论与原生冻结等价。曾以 `not legacy` 一刀切，导致真实环境（全部走
+    # legacy 导入）的负样本一律 unsupported、召回率无法计算——2026-12-09 验收发现。
+    # 逐单是否被覆盖由下方 `code in covered_orders` 继续把关，未覆盖的工件不会
+    # 被误判为 no_issue。
+    complete = (coverage.get("status") == "complete"
                 and not coverage.get("failed_tables") and not coverage.get("unit_resolution_gap")
                 and snapshot.get("audit_options", {}).get("enable_non_visual") is not False)
     outputs = {}
