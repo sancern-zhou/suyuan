@@ -14,7 +14,7 @@ import structlog
 
 from app.agent.workflow.protocol import strip_embedded_json_blocks
 from app.agent.workflow.resource_handoff import result_resource_declarations
-from app.agent.workflow.target_mode_contract import build_target_mode_contract, target_mode_values
+from app.agent.workflow.target_mode_contract import target_mode_values
 from app.agent.workflow import route_decisions
 from app.agent.workflow.coordinator import WorkflowCoordinator, WorkflowNodeSpec
 from app.agent.workflow.delegation import delegation_error
@@ -71,17 +71,10 @@ _DEFAULT_EXPERT_NODE_TIMEOUTS = {
 }
 
 
-WORKFLOW_DAG_EXAMPLE = (
-    '{"workflow": {"workflow_id": "air-quality-report", "nodes": ['
-    '{"task_id": "station-data", "target_mode": "query_monitoring_station", "goal": "查询指定站点和时间范围的站点小时监测数据"}, '
-    '{"task_id": "weather-data", "target_mode": "query_forecast", "goal": "获取同期地面气象观测与预报数据"}, '
-    '{"task_id": "cause-analysis", "target_mode": "expert_analysis", '
-    '"goal": "基于上游数据完成污染成因研判，输出结论、证据和缺口", '
-    '"dependencies": ["station-data", "weather-data"]}]}, "max_concurrency": 4}'
-)
-
-# 编排方法论（领域拆分、并行/合并判据、预算调优）迁入项目技能，按需加载；
-# 技能不存在（其他部署）时降级为不引用，描述中的硬约束自足。
+# 编排方法与硬约束细则（goal 写法、领域拆分、并行/合并判据、result_schema/when
+# 语法、图表随节点产出、结果消费、预算调优、DAG 示例）迁入项目技能按需加载：
+# 工具描述只保留路由、必填字段、阅读指引与业务红线。技能不存在（其他部署）
+# 时降级为首试可用的精简描述。
 _ORCHESTRATION_SKILL_ID = "agent-workflow-orchestration"
 
 
@@ -91,64 +84,48 @@ def _orchestration_skill_hint() -> str:
 
         load_skill_selection(_ORCHESTRATION_SKILL_ID)
     except Exception:  # noqa: BLE001
-        return ""
+        return (
+            "下游节点需要机器可读消费或 when 条件要引用上游字段时再传 result_schema；"
+            "需要落盘交付的节点在 result_schema 中声明 deliverables（{path}）。\n"
+        )
     return (
-        f"首次编排前先 view_skill('{_ORCHESTRATION_SKILL_ID}') 查看编排细则"
-        "（领域拆分、并行/合并判据、图表随节点产出、预算调优），本描述只保留硬约束。\n"
+        f"提交前必须先 view_skill('{_ORCHESTRATION_SKILL_ID}') 读取编排细则"
+        "（goal 写法、领域拆分、并行/合并判据、硬约束、result_schema/when 语法、"
+        "图表随节点产出、结果消费、预算调优与 DAG 示例），再按本描述约束提交。\n"
     )
 
-# 描述主体不随项目变化，import 期构建一次；末尾的 target_mode 契约目录
-# 属 import 期项目派生内容，必须由 build_workflow_schema_description() 在
-# schema 装配时按当前合并态重取——固化在模块常量里会让测试切换项目后
-# （见 tests/conftest.py rebind_project_bound_state）目录停留在旧项目。
-_ORCHESTRATION_SKILL_HINT = _orchestration_skill_hint()
 
-_WORKFLOW_SCHEMA_DESCRIPTION_BODY = (
-    "提交一个有向无环 Agent 工作流（DAG）：节点可并行执行，只有依赖节点成功后才会执行下游节点；"
-    "适合问数、专家研判、多源数据分析和分阶段报告任务。编排由你自主决定：按分析问题规划节点数量、"
-    "每个节点的 target_mode 与 goal；无依赖节点并行，需要上游产物或结论的节点用 dependencies 表达。"
-    "每个节点必须有唯一 task_id、target_mode、goal。goal 只写目标与分工：回答什么问题、时间范围、区域、粒度（按市/按站）；"
-    "不定义字段、统计口径与交付形态——字段与口径由子代理按其数据源与工具决定，交付由子代理按其提示词契约自行给出（一段结论说明文字亦可）；"
-    "全 DAG 通用的规范标准与历史教训不逐节点复写——统一成图标准子 Agent 作图工具手册已内置，"
-    "数据缺口由子代理经 data_gaps 如实上报，上一轮失败信息由重试上下文携带，不靠 goal 复读。"
-    "节点可用可选 phase 字段打用户可读的阶段名（如'取数与质检'/'气象分箱研判'/'整合成稿'），"
-    "同阶段节点共用一个名字，面板按阶段分组展示故事线。\n"
-    + _ORCHESTRATION_SKILL_HINT
-    + "**硬约束**：固定问数节点失败项最多补查一次；不要教写 SQL。"
-    "环境统计值（均值/分位数/达标率等）由数据源完成计算：优先统计接口，库内有现成统计字段/聚合表时直接读取；"
-    "禁止让子代理经 SQL 工具取原始明细后自行汇总计算统计值——自算必有口径与精度偏差，数据缺口如实上报，不得自行估算补齐。"
-    "一个专家节点只回答一个独立问题，多个问题拆成多个并行节点。"
-    "节点超时与迭代预算由系统按模式默认管理，编排无需配置。"
-    "节点视图 published_charts 列出已发布到本会话的图表。聊天答复原样复制 marker；静态图片路径可作为报告的 image assets。"
-    "需要图表的分析节点，在 goal 的分工部分点名图表产出（图表属分工安排，不属于交付形态约束），"
-    "禁止 DAG 完成后由父 Agent 重新绘制分析图表。"
-    "DAG 禁止综合主模式子节点（query/expert/report，可用子模式以委派边界校验为准）；"
-    "当前父 Agent 是唯一整合与成稿者。领域路由由项目编排提示词承载。\n"
-    "goal 写清目标与分工即可，不罗列预期交付清单；result_schema 仅在下游节点需要机器可读消费或 when 条件要引用上游字段时提供，"
-    "纯取数节点不传。子 Agent 可在结果中用可选 data_gaps 声明真实证据缺口。"
-    "需要落盘文件的节点在 result_schema 中声明 deliverables 数组（{path}：子 Agent 提交时回填真实路径，"
-    "运行时只核对文件真实存在，路径无效会被退回修复轮重交）。"
-    "重试自动续用子会话并放宽预算，预算不足不会直接失败。"
-    "条件节点用 when 声明 source_task_id（必须是直接依赖）、path（上游结果的点分路径）、op、value；"
-    "支持 all/any/not 组合；条件为假会跳过该分支，缺少比较证据会报告失败，不猜测真假。"
-    "辅助节点显式 required=false；下游只有 dependency_policy=allow_partial 才能消费部分上游，"
-    "收到 partial 时按 delivery.gaps 交付已有成果并说明缺口，不能把缺失数据当作零或默认重新取数。\n"
-    "跨节点只传结论与真实文件路径，不内联大数据；文件格式由实际产物决定，不用于推断证据完整性。\n"
-    "工具返回每个节点的紧凑 result_envelope（status/summary/findings/evidence/data_gaps）与血缘清单，"
-    "findings 中的数值可直接引用；各节点完整结果已落盘并在 full_results.path，"
-    "assistant 通过 read_session_resource / manage_assistant_runs 读取，其他有文件权限的模式用 read_file 一次整读。"
-    f"示例：{WORKFLOW_DAG_EXAMPLE}\n\n"
+# 描述主体与部署项目无关；技能指针按当前项目合并态在 schema 装配时重取，
+# 不在 import 期固化——测试切换项目后（tests/conftest.py
+# rebind_project_bound_state）仍需正确降级到精简描述。
+_WORKFLOW_SCHEMA_DESCRIPTION_HEAD = (
+    "提交一个 DAG 工作流：节点按 dependencies 并行或串行执行，适合问数、专家研判、"
+    "多源数据分析与分阶段报告等需要多子 Agent 协作的任务；单一取数或单问题委派直接用 call_sub_agent。"
+    "编排由你自主决定节点数量、target_mode 与 goal：每个节点必须有唯一 task_id、target_mode、goal，"
+    "无依赖节点并行，需要上游产物或结论的节点用 dependencies 表达。"
+    "target_mode 先 describe_mode='modes' 速查可用子模式，编排前用 describe_mode='<模式名>' "
+    "读取该模式完整契约（定位/能做/边界/产出）。\n"
+)
+
+_WORKFLOW_SCHEMA_DESCRIPTION_REDLINES = (
+    "**红线**：环境统计值（均值/分位数/达标率等）由数据源完成计算——优先统计接口、"
+    "库内有现成统计字段/聚合表时直接读取，禁止子代理取原始明细后自行汇总计算，数据缺口如实上报；"
+    "query/expert/report 主模式不作子节点；当前父 Agent 是唯一整合与成稿者。\n"
 )
 
 
 def build_workflow_schema_description() -> str:
-    """按当前 target_mode 契约合并态组装 DAG 工具描述。
+    """组装 DAG 工具描述：路由 + 技能/describe_mode 阅读指引 + 业务红线。
 
-    target_mode_values / build_target_mode_contract 每次读取项目配置与契约
-    工作副本；get_function_schema 每轮装配 schema 时调用本函数，部署项目
-    声明的 gd_ops 等节点目录随合并态下发，不在 import 期固化。
+    编排方法与模式契约均不内联：正文细则由项目技能承载（view_skill 按需读取），
+    target_mode 契约由 describe_mode 按需披露。本工具属低频调用，固定注入只
+    保留路由与红线（预算守门 tests/test_agent_mode_context_budget.py）。
     """
-    return _WORKFLOW_SCHEMA_DESCRIPTION_BODY + build_target_mode_contract()
+    return (
+        _WORKFLOW_SCHEMA_DESCRIPTION_HEAD
+        + _orchestration_skill_hint()
+        + _WORKFLOW_SCHEMA_DESCRIPTION_REDLINES
+    )
 
 
 def _result_envelope(result: Any) -> Mapping[str, Any]:
@@ -654,7 +631,7 @@ class RunAgentWorkflowTool(LLMTool):
                                             "target_mode": {
                                                 "type": "string",
                                                 "enum": target_mode_values(),
-                                                "description": "目标 Agent 模式；能力与工具边界见工具说明。",
+                                                "description": "目标 Agent 模式；编排前用 describe_mode='<模式名>' 查看该模式定位与边界。",
                                             },
                                             "goal": {"type": "string"},
                                             "context": {"type": "string"},

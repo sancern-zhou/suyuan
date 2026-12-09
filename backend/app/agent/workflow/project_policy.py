@@ -74,7 +74,7 @@ def scope_delegation_schema(schema, parent_mode):
         schema["description"] = (
             str(schema.get("description") or "").rstrip()
             + f"\n本部署 {parent_mode} 可编排的 DAG 叶节点 target_mode：{', '.join(enabled_modes)}；"
-            "描述内其余子模式仅作能力速查，不在该集合内的节点提交即被拒绝。"
+            "不在该集合内的节点提交即被拒绝。"
         )
         return schema
 
