@@ -12,13 +12,19 @@ import threading
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
+from functools import partial
 from typing import Callable, Dict, Any, Optional, Tuple, AsyncGenerator, List
 import structlog
 from config.settings import settings
 import httpx
 from app.utils.llm_context_logger import get_llm_context_logger
 from app.services.model_trajectory import (
-    trace_model_call, update_trajectory_provider, record_json_trajectory_usage, plain,
+    plain,
+    record_json_trajectory_usage,
+    record_provider_request,
+    record_request_budget,
+    trace_model_call,
+    update_trajectory_provider,
 )
 from app.services.llm_failover import (
     LLMFailoverError,
@@ -52,6 +58,19 @@ SYSTEM_CACHE_CHECKPOINT_KEY = "_suyuan_cache_checkpoint"
 # 只影响"是否放得下"的判断，不改变请求里实际发送的输出上限（保持 None，
 # 由 provider 自身默认决定），避免预算机制悄悄放大生成长度。
 DEFAULT_OUTPUT_RESERVE_TOKENS = 16384
+
+
+def _check_candidate_context_budget(service, messages, tools, reserved_output_tokens, system):
+    try:
+        result = check_request_budget(
+            messages, tools, service.provider, service.model,
+            max_output_tokens=reserved_output_tokens, severity="hard", system=system,
+        )
+    except ContextBudgetExceeded as exc:
+        record_request_budget(exc, within_budget=False)
+        raise
+    record_request_budget(result, within_budget=True)
+
 
 _llm_request_state: ContextVar[Optional[Dict[str, Any]]] = ContextVar(
     "llm_request_state",
@@ -2124,6 +2143,7 @@ class LLMService:
 
                 # 🔥 使用流式API（600秒超时）
                 async with httpx.AsyncClient(timeout=self.provider_http_timeout(streaming=True, total=stream_timeout)) as client:
+                    await record_provider_request(self, payload)
                     async with client.stream("POST", url, headers=headers, json=payload) as response:
                         response.raise_for_status()
 
@@ -2338,6 +2358,7 @@ class LLMService:
             try:
                 timeout = self.provider_http_timeout()
                 async with httpx.AsyncClient(timeout=timeout) as client:
+                    await record_provider_request(self, payload)
                     response = await client.post(url, headers=headers, json=payload)
                     response.raise_for_status()
                     data = response.json()
@@ -3062,6 +3083,7 @@ class LLMService:
             stream_collect=True,
         )
         timeout = self.provider_http_timeout(streaming=True)
+        on_request = partial(record_provider_request, self)
         async with httpx.AsyncClient(timeout=timeout) as client:
             try:
                 return await collect_chat_completions_stream(
@@ -3071,6 +3093,7 @@ class LLMService:
                     payload=payload,
                     model=self.model,
                     first_block_timeout=self.first_token_timeout_seconds,
+                    on_request=on_request,
                 )
             except ToolCallArgumentsError as exc:
                 if not tools or not exc.tool_name:
@@ -3083,22 +3106,24 @@ class LLMService:
                     tool_call_id=exc.tool_call_id,
                     stream_collect=True,
                 )
+                retry_payload = self._build_chat_completions_payload(
+                    messages=messages,
+                    tools=tools,
+                    max_tokens=max_tokens,
+                    temperature=temperature,
+                    system=system,
+                    stream=True,
+                    tool_choice=self._named_tool_choice(exc.tool_name),
+                )
                 return await collect_chat_completions_stream(
                     client=client,
                     url=url,
                     headers=headers,
-                    payload=self._build_chat_completions_payload(
-                        messages=messages,
-                        tools=tools,
-                        max_tokens=max_tokens,
-                        temperature=temperature,
-                        system=system,
-                        stream=True,
-                        tool_choice=self._named_tool_choice(exc.tool_name),
-                    ),
+                    payload=retry_payload,
                     model=self.model,
                     empty_retry=False,
                     first_block_timeout=self.first_token_timeout_seconds,
+                    on_request=on_request,
                 )
 
     async def _chat_completions_create(
@@ -3142,6 +3167,7 @@ class LLMService:
         )
         timeout = self.provider_http_timeout()
         async with httpx.AsyncClient(timeout=timeout) as client:
+            await record_provider_request(self, payload)
             response = await client.post(url, headers=headers, json=payload)
             response.raise_for_status()
             raw_response = response.json()
@@ -3166,6 +3192,7 @@ class LLMService:
                     tool_name=exc.tool_name,
                     tool_call_id=exc.tool_call_id,
                 )
+                await record_provider_request(self, retry_payload)
                 retry_response = await client.post(url, headers=headers, json=retry_payload)
                 retry_response.raise_for_status()
         return convert_chat_response_to_anthropic(retry_response.json())
@@ -3216,6 +3243,7 @@ class LLMService:
             return pending
 
         async with httpx.AsyncClient(timeout=timeout) as client:
+            await record_provider_request(self, payload)
             async with client.stream("POST", url, headers=headers, json=payload) as response:
                 response.raise_for_status()
                 async for line in response.aiter_lines():
@@ -3333,10 +3361,7 @@ class LLMService:
                     candidate_budget, max_tokens, max_output_tokens
                 )
                 if enforce_context_budget or settings.llm_agent_context_budget_enforced:
-                    check_request_budget(
-                        messages, tools, self.provider, self.model,
-                        max_output_tokens=reserve_output_tokens, severity="hard", system=system,
-                    )
+                    _check_candidate_context_budget(self, messages, tools, reserve_output_tokens, system)
                 # Fallback chains may mix Anthropic-compatible and
                 # Chat-Completions providers (for example DeepSeek -> Doubao).
                 # The chain switches provider state between attempts, so select
@@ -3352,6 +3377,7 @@ class LLMService:
                         max_tokens=candidate_max_tokens,
                         temperature=temperature,
                         system=system,
+                        thinking=thinking,
                     )
                 if not self.anthropic_client:
                     raise RuntimeError(
@@ -3374,6 +3400,7 @@ class LLMService:
                     has_tools=bool(api_params.get("tools")),
                 )
                 update_trajectory_provider(self)
+                await record_provider_request(self, api_params)
                 return await self.anthropic_client.messages.create(**api_params)
 
             if validate is not None:
@@ -3553,6 +3580,9 @@ class LLMService:
                     max_tokens=max_tokens,
                     temperature=temperature,
                     system=system,
+                    enforce_context_budget=enforce_context_budget,
+                    max_output_tokens=max_output_tokens,
+                    thinking=thinking,
                 ):
                     yield event
             finally:
@@ -3567,6 +3597,9 @@ class LLMService:
                     max_tokens=max_tokens,
                     temperature=temperature,
                     system=system,
+                    enforce_context_budget=enforce_context_budget,
+                    max_output_tokens=max_output_tokens,
+                    thinking=thinking,
                 ):
                     yield event
             return
@@ -3624,10 +3657,7 @@ class LLMService:
                         candidate_budget, max_tokens, max_output_tokens
                     )
                     if budget_enforced:
-                        check_request_budget(
-                            messages, tools, self.provider, self.model,
-                            max_output_tokens=reserve_output_tokens, severity="hard", system=system,
-                        )
+                        _check_candidate_context_budget(self, messages, tools, reserve_output_tokens, system)
                     if self.api_mode == "chat_completions":
                         async with llm_request_slot(self.provider, self.model):
                             async for event in self._chat_completions_stream(
@@ -3685,6 +3715,7 @@ class LLMService:
                             operation="anthropic_stream",
                             wait_ms=round((time.monotonic() - pool_wait_started) * 1000, 2),
                         )
+                        await record_provider_request(self, api_params)
                         async with self.anthropic_client.messages.stream(
                             **api_params,
                             timeout=self.provider_http_timeout(streaming=True),

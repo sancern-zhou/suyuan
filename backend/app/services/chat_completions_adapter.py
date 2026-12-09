@@ -321,6 +321,22 @@ def _parse_arguments(
     return parsed
 
 
+def _normalize_reported_usage(usage: Any) -> Dict[str, int]:
+    """Preserve omission and explicit zero as distinct provider responses."""
+    if not isinstance(usage, dict):
+        return {}
+    details = usage.get("prompt_tokens_details")
+    cached = details.get("cached_tokens") if isinstance(details, dict) else None
+    if cached is None:
+        cached = usage.get("prompt_cache_hit_tokens")
+    values = {
+        "input_tokens": usage.get("prompt_tokens"),
+        "output_tokens": usage.get("completion_tokens"),
+        "cache_read_input_tokens": cached,
+    }
+    return {key: count for key, count in values.items() if type(count) is int and count >= 0}
+
+
 def convert_chat_response_to_anthropic(response: Dict[str, Any]) -> Dict[str, Any]:
     choices = response.get("choices") or []
     choice = choices[0] if choices else {}
@@ -352,7 +368,7 @@ def convert_chat_response_to_anthropic(response: Dict[str, Any]) -> Dict[str, An
             })
         )
 
-    usage = response.get("usage") or {}
+    usage = _normalize_reported_usage(response.get("usage"))
     if not content_blocks:
         # 非流式同样可能拿到空正文（思考吃满预算）：不能当成功返回。
         raise EmptyCompletionError(
@@ -362,12 +378,7 @@ def convert_chat_response_to_anthropic(response: Dict[str, Any]) -> Dict[str, An
     return {
         "content": content_blocks,
         "model": response.get("model", ""),
-        "usage": {
-            "input_tokens": usage.get("prompt_tokens", 0),
-            "output_tokens": usage.get("completion_tokens", 0),
-            **({"cache_read_input_tokens": (usage.get("prompt_tokens_details") or {}).get("cached_tokens", usage.get("prompt_cache_hit_tokens", 0))}
-               if usage.get("prompt_tokens_details") or "prompt_cache_hit_tokens" in usage else {}),
-        },
+        "usage": usage,
         "stop_reason": map_finish_reason(choice.get("finish_reason")),
     }
 
@@ -398,7 +409,7 @@ class ChatCompletionsStreamAdapter:
         return [
             {
                 "type": "message_start",
-                "data": {"usage": {"input_tokens": 0, "output_tokens": 0}},
+                "data": {"usage": {}},
             }
         ]
 
@@ -545,11 +556,7 @@ class ChatCompletionsStreamAdapter:
                 "type": "message_delta",
                 "data": {
                     "stop_reason": map_finish_reason(self.finish_reason),
-                    "usage": {
-                        "input_tokens": self.usage.get("prompt_tokens", 0),
-                        "output_tokens": self.usage.get("completion_tokens", 0),
-                        "cache_read_input_tokens": (self.usage.get("prompt_tokens_details") or {}).get("cached_tokens", self.usage.get("prompt_cache_hit_tokens", 0)),
-                    },
+                    "usage": _normalize_reported_usage(self.usage),
                 },
             }
         )

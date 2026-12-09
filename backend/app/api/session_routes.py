@@ -367,6 +367,54 @@ async def get_model_trajectory(
     )
 
 
+@router.get("/{session_id}/context-trajectory")
+async def get_context_trajectory(
+    session_id: str,
+    run_id: Optional[str] = Query(default=None, min_length=1, max_length=128),
+    before: Optional[str] = Query(default=None, max_length=64),
+    limit: int = Query(default=50, ge=1, le=100),
+    user: CurrentUser = Depends(require_current_user),
+    catalog: ConversationCatalogService = Depends(get_conversation_catalog),
+):
+    await catalog.require_read(session_id, user)
+    import asyncio
+    from app.services.context_trajectory import ContextTrajectoryStore
+
+    return await asyncio.to_thread(
+        ContextTrajectoryStore().read, session_id, run_id=run_id, before=before, limit=limit, scan_limit=5000,
+    )
+
+
+@router.get("/{session_id}/context-trajectory/assessment")
+async def get_context_assessment(
+    session_id: str,
+    run_id: str = Query(min_length=1, max_length=128),
+    before: Optional[str] = Query(default=None, max_length=64),
+    limit: int = Query(default=25, ge=1, le=50),
+    user: CurrentUser = Depends(require_current_user),
+    catalog: ConversationCatalogService = Depends(get_conversation_catalog),
+):
+    await catalog.require_read(session_id, user)
+    import asyncio
+    from app.agent.evaluation.context_assessment import assess_context_page
+
+    return await asyncio.to_thread(assess_context_page, session_id, run_id, before=before, limit=limit)
+
+
+@router.get("/{session_id}/context-trajectory/summary")
+async def get_context_run_summary(
+    session_id: str,
+    run_id: str = Query(min_length=1, max_length=128),
+    user: CurrentUser = Depends(require_current_user),
+    catalog: ConversationCatalogService = Depends(get_conversation_catalog),
+):
+    await catalog.require_read(session_id, user)
+    import asyncio
+    from app.agent.evaluation.context_assessment import assess_context_run
+
+    return await asyncio.to_thread(assess_context_run, session_id, run_id)
+
+
 @router.get("/{session_id}/messages")
 async def get_session_messages(
     session_id: str,

@@ -532,10 +532,22 @@ class ToolExecutor:
 
             # Inject runtime context under an internal name so tool schemas can
             # still expose user-facing parameters named "context" (e.g. grep).
-            if execution_context:
-                result = await tool_func(__execution_context=execution_context, **tool_args)
-            else:
-                result = await tool_func(**tool_args)
+            from app.services.context_trajectory import current_context_step
+            from app.services.model_trajectory import trajectory_tool_scope
+
+            run_id = getattr(self, "resource_run_id", None)
+            step = current_context_step(run_id=run_id) if run_id else None
+            started = time.monotonic() if step is not None else None
+            try:
+                with trajectory_tool_scope(tool_call_id):
+                    if execution_context:
+                        result = await tool_func(__execution_context=execution_context, **tool_args)
+                    else:
+                        result = await tool_func(**tool_args)
+            finally:
+                if step is not None and started is not None:
+                    step.record("tool_attempt", tool=tool_name, tool_call_id=tool_call_id,
+                                duration_ms=round((time.monotonic() - started) * 1000, 2))
 
             # Step 4: 标准化返回结果
             observation = self._normalize_result(tool_name, result)
