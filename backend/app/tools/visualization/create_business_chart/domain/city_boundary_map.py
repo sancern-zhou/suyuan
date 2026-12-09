@@ -43,6 +43,12 @@ CONCENTRATION_BREAKS = {
     "O3_8h": (100, 160, 215, 265, 800),
 }
 LEVEL_LABELS = ("优", "良", "轻度", "中度", "重度", "严重")
+# 适用 HJ 633-2026 六级标准配色与等级图例的指标白名单：AQI 与六参数。
+# 其他指标（VOCs、苯系物等）无标准分级，不得自动套用标准等级色与等级图例；
+# 仅在调用方显式提供自定义 breaks 时以中性色带 + 数值区间图例渲染。
+STANDARD_SIX_LEVEL_METRICS = frozenset({"AQI", "PM2_5", "PM10", "SO2", "NO2", "CO", "O3_8h"})
+# 自定义分档（custom breaks）的中性连续色带：viridis 六档采样，与 HJ 633 等级色明显区分。
+GENERIC_BAND_COLORS = ("#440154", "#414487", "#2a788e", "#22a884", "#7ad151", "#fde725")
 GROUP_PRIMARY_EDGE = "#111827"
 GROUP_PRIMARY_WIDTH = 1.4
 GROUP_SECONDARY_EDGE = "#475569"
@@ -93,6 +99,15 @@ def _color_index(value: float, breaks: list[float]) -> int:
         if value <= threshold:
             return index
     return len(breaks)
+
+
+def _band_interval_labels(breaks: list[float]) -> tuple[str, ...]:
+    """自定义分档的数值区间图例标签（不使用 HJ 633 等级词，避免暗示标准分级）。"""
+    labels = [f"≤{breaks[0]:g}"]
+    for index in range(1, len(breaks)):
+        labels.append(f"{breaks[index - 1]:g}~{breaks[index]:g}")
+    labels.append(f">{breaks[-1]:g}")
+    return tuple(labels)
 
 
 def _records(data: dict[str, Any]) -> list[dict[str, Any]]:
@@ -226,7 +241,11 @@ def _resolve_breaks(data: dict[str, Any], options: dict[str, Any], metric_key: s
         if isinstance(exc, ValueError) and "递增" in str(exc):
             raise
         raise ValueError("breaks 必须是数字数组。") from None
-    raise ValueError(f"不支持的污染物指标：{metric_key}，请提供 options.breaks（5 个递增阈值）。")
+    raise ValueError(
+        f"未内置指标 {metric_key} 的标准分级：HJ 633-2026 六级标准配色与等级图例仅适用 AQI 与六参数"
+        "（PM2.5、PM10、O3、SO2、NO2、CO）；其他指标（如 VOCs）请提供 options.breaks"
+        "（5 个递增阈值），将以中性色带与数值区间图例渲染，不使用标准等级色。"
+    )
 
 
 def _boundary_feature_collections(
@@ -594,7 +613,7 @@ def _place_station_labels(
 
 
 def _level_color_anchors(breaks: list[float]) -> list[float]:
-    """六级色锚点值：各档中值 + 顶档外推值（AQI → [25, 75, 125, 175, 250, 400]）。
+    """分档色锚点值：各档中值 + 顶档外推值（AQI → [25, 75, 125, 175, 250, 400]）。
 
     连续色映射用：等级色作为控制点锚在这些代表值上，档间线性过渡。
     """
@@ -605,12 +624,17 @@ def _level_color_anchors(breaks: list[float]) -> list[float]:
     return values
 
 
-def _continuous_level_colors(zi: "np.ndarray", anchors: list[float]) -> "np.ndarray":
-    """插值场 → 连续 RGB：六级 HJ 633 色作锚点、档间线性插值（np.interp 端外截断）。"""
+def _continuous_level_colors(zi: "np.ndarray", anchors: list[float], colors: list[str] | None = None) -> "np.ndarray":
+    """插值场 → 连续 RGB：分档色作锚点、档间线性插值（np.interp 端外截断）。
+
+    colors 缺省为 HJ 633 六级标准色（标准分级专用）；自定义分档传中性色带。
+    """
+    if colors is None:
+        colors = COLORS
     anchor_arr = np.asarray(anchors, dtype=float)
     rgb = np.empty(zi.shape + (3,), dtype=float)
     for channel in range(3):
-        control = np.array([to_rgb(color)[channel] for color in COLORS], dtype=float)
+        control = np.array([to_rgb(color)[channel] for color in colors], dtype=float)
         rgb[..., channel] = np.interp(zi, anchor_arr, control)
     return rgb
 
@@ -626,10 +650,12 @@ def _paint_idw_surface(
     all_features: list[dict[str, Any]] | None = None,
     clip_mode: str = "cities",
     thin_dots: bool = True,
+    scale_colors: list[str] | None = None,
 ) -> tuple[int, int]:
-    """IDW 插值示意面：采样点反距离加权插值 → 六级色锚点连续色带 → 陆地/行政区并集裁剪。
+    """IDW 插值示意面：采样点反距离加权插值 → 分档色锚点连续色带 → 陆地/行政区并集裁剪。
 
     seeds 为采样点（anchor 经纬度 + value），城市点（行政区中心）与站点经纬度点通用。
+    色带跟随调用方分档口径：标准分级（AQI/六参数）用 HJ 633 六级色，自定义 breaks 用中性色带。
     clip_mode="land" 时插值面铺满视野内全部陆地、沿海岸线精确裁剪（参考主流 AQI 分布图
     观感）；否则仅 clip_rings（数据城市或 clip_region 行政区并集）内着色，采样点之间均为
     连续过渡。数据面颜色仅为示意，不得当作模式网格或实测场引用（图内带角标）。
@@ -689,7 +715,7 @@ def _paint_idw_surface(
         inside[start:stop] = chunk_inside.reshape(stop - start, grid_nx)
 
     rgba = np.zeros((*grid_x.shape, 4), dtype=np.float32)
-    rgba[..., :3] = _continuous_level_colors(zi.astype(float), _level_color_anchors(breaks))
+    rgba[..., :3] = _continuous_level_colors(zi.astype(float), _level_color_anchors(breaks), scale_colors)
     rgba[..., 3] = inside
     ax.imshow(
         rgba, extent=(min_lon, max_lon, min_lat, max_lat),
@@ -743,6 +769,10 @@ def render_city_boundary_map(
     metric_explicit = bool(data.get("metric") or options.get("metric"))
     metric_key = _metric_key(metric)
     breaks, classification_basis = _resolve_breaks(data, options, metric_key)
+    # 标准六级色与等级图例只跟随内置标准分级表（AQI/六参数默认口径）；
+    # 自定义 breaks 一律中性色带 + 数值区间图例，非标准指标永不自动套用 HJ 633 标准渲染。
+    standard_scale = classification_basis != "custom"
+    scale_colors = COLORS if standard_scale else GENERIC_BAND_COLORS
     render_mode = str(options.get("render_mode") or "choropleth").strip().lower()
     if render_mode not in ("choropleth", "idw"):
         raise ValueError("render_mode 仅支持 choropleth（默认行政区填色）或 idw（城市点或站点经纬度点插值示意）。")
@@ -950,6 +980,7 @@ def render_city_boundary_map(
             ax, collected + stations, breaks, (min_lon, max_lon, min_lat, max_lat),
             clip_rings=_entry_rings(outline_entries), outline_entries=outline_entries,
             all_features=all_features, clip_mode=effective_clip, thin_dots=not stations,
+            scale_colors=scale_colors,
         )
         if skipped_dots:
             warnings.append(
@@ -958,7 +989,7 @@ def render_city_boundary_map(
     else:
         rendered_polygons = 0
         for entry in collected:
-            color = COLORS[_color_index(entry["value"], breaks)]
+            color = scale_colors[_color_index(entry["value"], breaks)]
             edge = GROUP_PRIMARY_EDGE if entry["is_primary"] else GROUP_SECONDARY_EDGE
             linewidth = GROUP_PRIMARY_WIDTH if entry["is_primary"] else GROUP_SECONDARY_WIDTH
             for ring in entry["rings"]:
@@ -1014,16 +1045,21 @@ def render_city_boundary_map(
     if station_unplaced:
         warnings.append(f"{station_unplaced} 个站点标签因过密未标注。")
 
-    aqi_handles = [
+    if standard_scale:
+        legend_labels = LEVEL_LABELS
+        legend_title = "AQI 分级" if metric_key == "AQI" else f"{metric} 浓度分级"
+    else:
+        legend_labels = _band_interval_labels(breaks)
+        legend_title = f"{metric} 浓度分布"
+    level_handles = [
         plt.Line2D(
             [0], [0], marker="s", linestyle="", markerfacecolor=color,
             markeredgecolor="#64748b", markersize=9, label=label,
         )
-        for color, label in zip(COLORS, LEVEL_LABELS, strict=True)
+        for color, label in zip(scale_colors, legend_labels, strict=True)
     ]
-    legend_title = "AQI 分级" if metric_key == "AQI" else f"{metric} 浓度分级"
     if len(groups) > 1:
-        # 先建分组图例并固定为 artist，再让 AQI 图例作为坐标轴图例——
+        # 先建分组图例并固定为 artist，再让分级图例作为坐标轴图例——
         # 后一次 ax.legend() 会顶掉前一次，两组图例需分开持有。
         ring_handles = [
             Patch(facecolor="#cbd5e1", edgecolor=GROUP_PRIMARY_EDGE, linewidth=GROUP_PRIMARY_WIDTH, label=f"{primary_group}"),
@@ -1034,7 +1070,7 @@ def render_city_boundary_map(
         )
         ax.add_artist(group_legend)
     ax.legend(
-        handles=aqi_handles, loc="lower left", ncol=3, frameon=False,
+        handles=level_handles, loc="lower left", ncol=3, frameon=False,
         fontsize=8, title=str(normalize_matplotlib_label_text(legend_title)),
     )
     if render_mode == "idw":
@@ -1077,7 +1113,8 @@ def render_city_boundary_map(
         "boundary_asset": boundary_asset,
         "breaks": breaks,
         "classification_basis": classification_basis,
-        "level_labels": list(LEVEL_LABELS),
+        "color_scale": "hj633_six_level" if standard_scale else "generic_band",
+        "level_labels": list(legend_labels),
         "groups": groups,
         "render_mode": render_mode,
         "value_mode": value_mode,

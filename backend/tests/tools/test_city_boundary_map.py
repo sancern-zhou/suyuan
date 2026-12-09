@@ -16,6 +16,7 @@ from PIL import Image
 from app.tools.visualization.create_business_chart.domain.city_boundary_map import (
     COLORS,
     DEFAULT_BOUNDARY_ASSET,
+    LEVEL_LABELS,
     _continuous_level_colors,
     _level_color_anchors,
     _record_lonlat,
@@ -145,10 +146,74 @@ def test_custom_breaks_must_be_five_ascending_numbers():
 
 
 def test_unknown_metric_requires_breaks():
-    with pytest.raises(ValueError, match="breaks"):
+    with pytest.raises(ValueError, match="仅适用 AQI 与六参数"):
         _render_inline(
             {"metric": "VOCs", "records": [{"adcode": 320100, "value": 10}]},
         )
+
+
+def test_nonstandard_metric_with_custom_breaks_renders_generic_band():
+    """VOCs 等非标准指标：自定义 breaks 可渲染，但不套 HJ 633 标准等级色与图例。"""
+    image_base64, metadata, _ = _render_inline(
+        {"metric": "VOCs", "records": [
+            {"adcode": 320100, "value": 10},
+            {"adcode": 370800, "value": 25},
+            {"adcode": 310000, "value": 60},
+        ]},
+        {"breaks": [15, 30, 45, 60, 75]},
+    )
+
+    assert image_base64
+    assert metadata["classification_basis"] == "custom"
+    assert metadata["color_scale"] == "generic_band"
+    # 图例为数值区间，不含 HJ 633 等级词
+    assert metadata["level_labels"] == ["≤15", "15~30", "30~45", "45~60", "60~75", ">75"]
+    assert not any("优" in label or "良" in label for label in metadata["level_labels"])
+    # 中性色带与 HJ 633 标准色板明显区分
+    assert metadata["breaks"] == [15, 30, 45, 60, 75]
+
+
+def test_standard_metric_default_scale_keeps_hj633_legend():
+    """AQI/六参数默认口径：保持标准六级色与等级图例。"""
+    _, metadata, _ = _render_inline(
+        {"metric": "PM2.5", "records": [
+            {"adcode": 320100, "value": 20},
+            {"adcode": 370800, "value": 70},
+            {"adcode": 310000, "value": 130},
+        ]}
+    )
+
+    assert metadata["classification_basis"] == "HJ 633-2026 concentration breakpoints"
+    assert metadata["color_scale"] == "hj633_six_level"
+    assert metadata["level_labels"] == list(LEVEL_LABELS)
+
+
+def test_nonstandard_metric_idw_uses_generic_band():
+    """IDW 插值模式同样分流：VOCs 自定义 breaks 用中性色带。"""
+    data = {"geojson": _grid_geojson(10), "metric": "VOCs", "records": _idw_records(10)}
+    _, metadata, _ = render_city_boundary_map(
+        "VOCs 插值", data, {"render_mode": "idw", "breaks": [10, 20, 30, 40, 50]}, "word"
+    )
+
+    assert metadata["classification_basis"] == "custom"
+    assert metadata["color_scale"] == "generic_band"
+    assert "优" not in "".join(metadata["level_labels"])
+
+
+def test_standard_metric_custom_breaks_lose_class_legend():
+    """标准指标显式自定义 breaks：断点非标准分级，等级词图例一并让位于区间图例。"""
+    _, metadata, _ = _render_inline(
+        {"metric": "PM2.5", "records": [
+            {"adcode": 320100, "value": 10},
+            {"adcode": 370800, "value": 40},
+            {"adcode": 310000, "value": 80},
+        ]},
+        {"breaks": [15, 35, 55, 75, 95]},
+    )
+
+    assert metadata["classification_basis"] == "custom"
+    assert metadata["color_scale"] == "generic_band"
+    assert metadata["level_labels"] == ["≤15", "15~35", "35~55", "55~75", "75~95", ">95"]
 
 
 def test_missing_input_records_raises():
