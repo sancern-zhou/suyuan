@@ -26,6 +26,29 @@ def update_trajectory_provider(service):
     if capture and capture.record:
         capture.record.update(provider=service.provider, model=service.model,
                               token_usage_mode="anthropic" if getattr(service, "api_mode", "") == "anthropic_messages" else "chat_completions")
+        if capture.json_response:
+            capture.record["request"]["temperature"] = getattr(service, "temperature", None)
+
+
+def record_json_trajectory_usage(usage):
+    capture = _capturing.get()
+    if not capture or not capture.record or not capture.json_response:
+        return
+    if not isinstance(usage, dict):
+        capture.usage = {}
+        return
+    normalized = plain(usage)
+    if "prompt_tokens" in usage:
+        normalized["input_tokens"] = usage["prompt_tokens"]
+    if "completion_tokens" in usage:
+        normalized["output_tokens"] = usage["completion_tokens"]
+    cached = usage.get("prompt_cache_hit_tokens")
+    details = usage.get("prompt_tokens_details")
+    if isinstance(details, dict):
+        cached = details.get("cached_tokens", cached)
+    if cached is not None:
+        normalized["cache_read_input_tokens"] = cached
+    capture.usage = normalized
 
 
 @contextmanager
@@ -48,6 +71,11 @@ def trajectory_scope(session_id=None, *, run_id=None, source=None):
             # GC aclose），此时 token 无法复位；跳过即可，旧的 scope 值随
             # 遗弃上下文一并失效，不能让清理链路在这里中断。
             pass
+
+
+def current_trajectory_ref():
+    scope = _scope.get() or {}
+    return {key: scope[key] for key in ("session_id", "root_session_id", "run_id") if scope.get(key)}
 
 
 def plain(value):
@@ -112,6 +140,7 @@ class Capture:
         self.blocks = {}
         self.fragments = {}
         self.usage = {}
+        self.json_response = "prompt" in arguments
         self.last_snapshot = self.started
         if not scope or not scope.get("session_id"):
             return
@@ -120,9 +149,14 @@ class Capture:
             "started_at": datetime.now(timezone.utc).isoformat(), "status": "running",
             "source": scope["kind"], "provider": service.provider, "model": service.model,
             "token_usage_mode": "anthropic" if getattr(service, "api_mode", "") == "anthropic_messages" else "chat_completions",
-            "request": plain({key: arguments[key] for key in ("messages", "system", "tools", "max_tokens", "temperature") if key in arguments}),
+            "request": plain({key: arguments[key] for key in ("messages", "system", "tools", "max_tokens", "temperature", "prompt") if key in arguments}),
             "response": {"content": [], "usage": {}},
         }
+        if self.json_response:
+            request = self.record["request"]
+            request["messages"] = [{"role": "user", "content": request.pop("prompt")}]
+            request["temperature"] = getattr(service, "temperature", None)
+            self.record["response_format"] = "parsed_json"
 
     def feed(self, event, service):
         if not self.record:
@@ -169,7 +203,12 @@ class Capture:
     def finish(self, response=None, *, error=None, cancelled=False):
         if not self.record:
             return
-        if response is not None:
+        if response is not None and self.json_response:
+            self.record["response"] = {
+                "content": [{"type": "text", "text": json.dumps(plain(response), ensure_ascii=False, default=str)}],
+                "usage": self.usage,
+            }
+        elif response is not None:
             normalized = plain(response)
             self.record["response"] = normalized if isinstance(normalized, dict) else {"content": [{"type": "text", "text": str(normalized)}]}
             self.record["model"] = self.record["response"].get("model") or self.record["model"]

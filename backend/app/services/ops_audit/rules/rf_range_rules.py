@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from typing import Any
 
@@ -25,6 +26,10 @@ def check_rf_range_values(
     order: dict[str, Any],
     forms: list[tuple[str, dict[str, Any]]],
     issues: list[Issue],
+    *,
+    range_profiles: dict[str, Any] | None = None,
+    range_checks: list[dict[str, Any]] | None = None,
+    weekly_only: bool = False,
 ) -> None:
     """Check RF form range values for completeness and validity.
 
@@ -36,28 +41,37 @@ def check_rf_range_values(
     The rule is configurable via rf_range_profiles.yaml.
     """
 
-    check_value_fields = RANGE_PROFILES.get("check_value_fields", {})
-    brand_ranges = RANGE_PROFILES.get("brand_ranges", {})
-    gas_type_mapping = RANGE_PROFILES.get("gas_type_mapping", {})
+    profiles = RANGE_PROFILES if range_profiles is None else range_profiles
+    check_value_fields = profiles.get("check_value_fields", {})
+    brand_ranges = profiles.get("brand_ranges", {})
+    gas_type_mapping = profiles.get("gas_type_mapping", {})
     structured_weekly_profiles = {}
-    structured_weekly_profiles.update(RANGE_PROFILES.get("o3_weekly_check_profiles", {}))
-    structured_weekly_profiles.update(RANGE_PROFILES.get("co_weekly_check_profiles", {}))
-    structured_weekly_profiles.update(RANGE_PROFILES.get("nox_weekly_check_profiles", {}))
-    structured_weekly_profiles.update(RANGE_PROFILES.get("so2_weekly_check_profiles", {}))
-    structured_weekly_profiles.update(RANGE_PROFILES.get("pm_weekly_check_profiles", {}))
+    structured_weekly_profiles.update(profiles.get("o3_weekly_check_profiles", {}))
+    structured_weekly_profiles.update(profiles.get("co_weekly_check_profiles", {}))
+    structured_weekly_profiles.update(profiles.get("nox_weekly_check_profiles", {}))
+    structured_weekly_profiles.update(profiles.get("so2_weekly_check_profiles", {}))
+    structured_weekly_profiles.update(profiles.get("pm_weekly_check_profiles", {}))
 
     if not check_value_fields:
         return
 
+    row_counts: dict[str, int] = {}
     for table, form in forms:
+        row_index = row_counts.get(table, 0)
+        row_counts[table] = row_index + 1
         if form.get("_query_error"):
             continue
 
-        if table == "RF_M_GASEOUSFLOWCHECK":
+        if not weekly_only and table == "RF_M_GASEOUSFLOWCHECK":
             _check_monthly_gaseous_flow_range_missing(order, table, form, issues)
             _check_monthly_gaseous_flow_range_text(order, table, form, issues)
 
-        _check_weekly_structured_ranges(order, table, form, structured_weekly_profiles, issues)
+        _check_weekly_structured_ranges(
+            order, table, form, structured_weekly_profiles, issues,
+            range_checks=range_checks, row_index=row_index,
+        )
+        if weekly_only:
+            continue
 
         if table not in check_value_fields:
             continue
@@ -77,6 +91,9 @@ def _check_weekly_structured_ranges(
     form: dict[str, Any],
     profiles: dict[str, Any],
     issues: list[Issue],
+    *,
+    range_checks: list[dict[str, Any]] | None = None,
+    row_index: int = 0,
 ) -> None:
     profile = profiles.get(table)
     if not profile:
@@ -108,6 +125,26 @@ def _check_weekly_structured_ranges(
         # into a business abnormal-value issue.
         return
 
+    def record_check(field: str, status: str, spec: dict[str, Any], value: Any) -> None:
+        if range_checks is not None:
+            bounds = [spec[key] for key in ("min", "max") if spec.get(key) is not None]
+            try:
+                if not bounds or not all(math.isfinite(float(bound)) for bound in bounds) or not math.isfinite(value):
+                    return
+                operator = str(spec.get("operator") or "").strip()
+                if (operator in {">", ">="} and spec.get("min") is None
+                        or operator in {"<", "<="} and spec.get("max") is None
+                        or len(bounds) == 2 and float(bounds[0]) > float(bounds[1])):
+                    return
+            except (TypeError, ValueError, OverflowError):
+                return
+            range_checks.append({
+                "working_order_code": str(order.get("WORKINGORDERCODE") or ""),
+                "rule_id": "RF_RANGE_OUT_OF_SPEC", "table": table, "row_index": row_index,
+                "field": field, "status": status, "raw_value": form.get(field),
+                "normalized_value": value, "expected_range": dict(spec),
+            })
+
     out_of_spec_values = []
     for field_config in profile.get("fields", []):
         field_name = str(field_config.get("field") or "")
@@ -123,6 +160,7 @@ def _check_weekly_structured_ranges(
             continue
         comparison_result = _comparison_text_satisfies_spec(form.get(field_name), spec)
         if comparison_result is True:
+            record_check(field_name, "no_issue", spec, value)
             continue
         raw_unit = _extract_value_unit(form.get(field_name))
         unit_status = _unit_comparison_status(raw_unit, spec.get("unit"))
@@ -144,7 +182,9 @@ def _check_weekly_structured_ranges(
         if converted_value is not None:
             value = converted_value
         if _is_value_in_spec(value, spec):
+            record_check(field_name, "no_issue", spec, value)
             continue
+        record_check(field_name, "issue", spec, value)
         out_of_spec_values.append(
             {
                 "field": field_name,

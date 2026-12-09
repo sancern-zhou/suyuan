@@ -299,7 +299,8 @@ def _build_react_system_prompt(
     elif mode == "assistant":
         return _with_platform_contracts(
             build_assistant_prompt(filtered_tools, web_assistant_interactive=web_assistant_interactive,
-                                   entry_prompt=assistant_entry_prompt)
+                                   entry_prompt=assistant_entry_prompt,
+                                   memory_file_path=memory_file_path)
             + task_contract
         )
     elif mode == "enforcement_exam":

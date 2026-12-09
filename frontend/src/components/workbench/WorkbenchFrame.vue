@@ -27,7 +27,43 @@
     </p>
 
     <div ref="bodyRef" class="wb-body">
+      <!-- 队列浮层模式（场景声明 queue.overlay）：左侧不再固定占栏，触发器悬停展开、点击固定，
+           选中工作项或 Esc 后自动收起；左栏空间让给场景面板（如原始工单内容） -->
+      <div
+        v-if="queueOverlay"
+        class="wb-queue-overlay"
+        @pointerenter="cancelQueueClose"
+        @pointerleave="scheduleQueueClose"
+      >
+        <button
+          type="button"
+          class="wb-queue-trigger"
+          :aria-expanded="queueOpen"
+          aria-label="工作项队列"
+          @pointerenter="openQueue()"
+          @click="toggleQueuePin"
+        >队列 <em>{{ wb.visibleItems.length }}</em></button>
+        <div
+          v-if="queueOpen"
+          class="wb-queue-pop"
+          role="dialog"
+          aria-label="工作项队列"
+          @keydown.esc.stop="closeQueue"
+          @click="onQueueClick"
+        >
+          <component
+            :is="definition.queue.component"
+            v-if="definition.queue.component"
+          />
+          <WorkbenchQueue
+            v-else
+            :filters="definition.queue.filters || []"
+            :columns="definition.queue.columns || []"
+          />
+        </div>
+      </div>
       <aside
+        v-else
         :class="['wb-queue', { 'is-collapsed': wb.layout.queueCollapsed }]"
         :style="queueStyle"
         aria-label="工作项队列"
@@ -52,9 +88,9 @@
           :columns="definition.queue.columns || []"
         />
       </aside>
-      <WidthResizer v-if="!wb.layout.queueCollapsed" @start-drag="startDrag('queue')" @reset="wb.resetLayout()" />
+      <WidthResizer v-if="!queueOverlay && !wb.layout.queueCollapsed" @start-drag="startDrag('queue')" @reset="wb.resetLayout()" />
 
-      <main class="wb-main">
+      <main class="wb-main" :class="{ 'has-queue-overlay': queueOverlay }">
         <template v-if="wb.currentItem">
           <header v-if="!compact" class="wb-item-head">
             <div class="wb-item-heading">
@@ -138,7 +174,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, provide, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
 import WidthResizer from '@/components/reactAnalysis/WidthResizer.vue'
 import { WORKBENCH_CONTEXT, useWorkbench } from './useWorkbench.js'
 import { WORKBENCH_SOURCE_LABELS, WORKBENCH_STAGE_LABELS } from './workbenchCore.js'
@@ -173,6 +209,37 @@ const itemTitle = computed(() => wb.currentItem.title || wb.currentItem.subjectI
 const tabPayloadProps = computed(() => (wb.tabPayload === null ? {} : { payload: wb.tabPayload }))
 const queueStyle = computed(() => (wb.layout.queueCollapsed ? null : { flexBasis: `${wb.layout.queueWidth}px` }))
 const sideStyle = computed(() => ({ flexBasis: `${wb.layout.sideWidth}px` }))
+
+// 队列浮层：悬停展开（延时收起给移进浮层留时间），点击固定；选中工作项后自动收起
+const queueOverlay = computed(() => Boolean(props.definition.queue?.overlay))
+const queueOpen = ref(false)
+const queuePinned = ref(false)
+let queueCloseTimer = null
+function openQueue() {
+  cancelQueueClose()
+  queueOpen.value = true
+}
+function toggleQueuePin() {
+  if (queueOpen.value && queuePinned.value) { closeQueue(); return }
+  openQueue()
+  queuePinned.value = true
+}
+function closeQueue() {
+  cancelQueueClose()
+  queueOpen.value = false
+  queuePinned.value = false
+}
+function cancelQueueClose() { clearTimeout(queueCloseTimer) }
+function scheduleQueueClose() {
+  cancelQueueClose()
+  if (queuePinned.value) return
+  queueCloseTimer = setTimeout(() => { queueOpen.value = false }, 220)
+}
+// 浮层只在用户点选工作项后收起：筛选/翻页会改变当前项，但那是继续浏览队列，不收
+function onQueueClick(event) {
+  if (event.target.closest('.wbq-option')) closeQueue()
+}
+onBeforeUnmount(cancelQueueClose)
 
 onMounted(() => {
   wb.load()
@@ -342,6 +409,54 @@ function startDrag(region) {
 .wb-queue.is-collapsed {
   flex-basis: 36px;
   align-items: center;
+}
+
+/* 队列浮层：触发器是页面左缘垂直居中的把手，不占用内容区、不压任何功能按钮；
+   内容区整体右移把手宽度，浮层从把手旁展开 */
+.wb-main.has-queue-overlay { padding-left: 30px; }
+.wb-queue-overlay {
+  position: absolute;
+  z-index: 40;
+  top: 50%;
+  left: 0;
+  transform: translateY(-50%);
+}
+.wb-queue-trigger {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 12px 5px;
+  border: 1px solid var(--border-3);
+  border-left: 0;
+  border-radius: 0 8px 8px 0;
+  background: var(--bg-container);
+  box-shadow: 2px 0 8px rgba(31, 42, 68, 0.08);
+  color: var(--text-2);
+  font-size: 12px;
+  writing-mode: vertical-rl;
+  cursor: pointer;
+}
+.wb-queue-trigger:hover, .wb-queue-trigger[aria-expanded="true"] {
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+}
+.wb-queue-trigger em { font-style: normal; color: var(--text-3); }
+.wb-queue-pop {
+  position: absolute;
+  top: 0;
+  left: 30px;
+  transform: translateY(-50%);
+  display: flex;
+  flex-direction: column;
+  width: 360px;
+  max-width: 80vw;
+  height: min(560px, calc(100vh - 180px));
+  overflow: auto;
+  border: 1px solid var(--border-2);
+  border-radius: 10px;
+  background: var(--bg-container);
+  box-shadow: 0 12px 32px rgba(31, 42, 68, 0.16);
 }
 
 .wb-queue-head {

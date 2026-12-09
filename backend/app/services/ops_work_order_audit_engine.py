@@ -1969,13 +1969,14 @@ def audit_dataset(
             wo_commonfile_by_code.get(str(code), [])
         )
 
+        range_checks: list[dict[str, Any]] = []
         if enable_non_visual:
             check_workflow_completeness(order, details, issues)
             check_modular_lifecycle_closure(order, details, forms, issues)
             check_rf_required_fields(order, forms, issues)
             check_rf_time_ranges(order, forms, issues)
             check_rf_unit_values(order, forms, issues)
-            check_rf_range_values(order, forms, issues)
+            check_rf_range_values(order, forms, issues, range_checks=range_checks)
             check_rf_formula_values(order, forms, issues)
             check_rf_environment_humidity_values(order, forms, issues)
             check_rf_multipoint_values(
@@ -2096,6 +2097,7 @@ def audit_dataset(
                 "plan_finish_time": order.get("PLANFINISHTIME"),
                 "issue_count": len(issues_for_record),
                 "issues": [asdict(issue) for issue in issues_for_record],
+                "range_checks": range_checks,
                 "workflow_steps": [d.get("PROCESSSTEP") for d in details_by_code.get(code, [])],
                 "rf_tables": sorted({table for table, _ in forms_by_code.get(code, [])}),
                 "rf_attachment_typecodes": sorted(set(attachment_rf_typecodes)),
