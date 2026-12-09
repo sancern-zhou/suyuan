@@ -115,21 +115,3 @@ def test_web_assistant_routes_formal_reports_to_the_platform_and_keeps_workspace
     for mode in ("ppt", "board"):
         assert delegation_error("assistant", [mode]) is None
     assert "幻灯片和画板沿用工作空间升级" in web_prompt
-
-
-def test_guangdong_scoped_contract_converges_routing_to_tool_descriptions(monkeypatch):
-    """广东重任务委派版：提示词不写工具路由，只指向工具描述。"""
-    from app.agent.prompts import prompt_builder
-    from config.settings import settings
-
-    monkeypatch.setattr(settings, "project_id", "guangdong")
-    monkeypatch.setattr(prompt_builder, "load_project_mode_prompt", lambda mode: "项目自定义助手提示词")
-    web_prompt = build_react_system_prompt("assistant", web_assistant_interactive=True)
-
-    # 分工原则保留在提示词
-    assert "办公文档阅读与整理、监测与运维取数、知识问答、专家分析、报告正文与文档制作都由你直接完成" in web_prompt
-    assert "只有重任务才委派" in web_prompt
-    # 具体路由指向工具描述，提示词不再复述判据与文档做法
-    assert "run_agent_workflow 描述里的判据" in web_prompt
-    for leaked in ("create_report_package", "python-docx", "validate_office", "output_formats"):
-        assert leaked not in web_prompt, leaked

@@ -424,3 +424,19 @@ def test_crawler_sql_query_disabled_for_guangdong():
     # 站点取数仍保留报表包视图与目录解析，取数能力不因禁用而缺失
     station_tools = get_tools_by_mode("query_monitoring_station")
     assert {"query_station_standard_report", "monitoring_station_catalog"} <= set(station_tools)
+
+
+def test_assistant_scoped_contract_converges_routing_to_tool_descriptions(monkeypatch):
+    """重任务委派版助手提示词：提示词不写工具路由，只指向工具描述。"""
+    from app.agent.prompts import prompt_builder
+
+    monkeypatch.setattr(prompt_builder, "load_project_mode_prompt", lambda mode: "项目自定义助手提示词")
+    web_prompt = build_react_system_prompt("assistant", web_assistant_interactive=True)
+
+    # 分工原则保留在提示词
+    assert "办公文档阅读与整理、监测与运维取数、知识问答、专家分析、报告正文与文档制作都由你直接完成" in web_prompt
+    assert "只有重任务才委派" in web_prompt
+    # 具体路由指向工具描述，提示词不再复述判据与文档做法
+    assert "run_agent_workflow 描述里的判据" in web_prompt
+    for leaked in ("create_report_package", "python-docx", "validate_office", "output_formats"):
+        assert leaked not in web_prompt, leaked
