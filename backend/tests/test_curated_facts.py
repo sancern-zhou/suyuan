@@ -75,7 +75,7 @@ def test_curated_facts_index_purges_expired_files(tmp_path):
 
 
 async def test_remember_fact_routes_to_mode_facts_dir(tmp_path, monkeypatch):
-    """三件套为后台整合器专用：非社交上下文写入该模式 facts/*.md。"""
+    """三件套服务记忆维护流程（整合器/助手自维护）：非社交上下文写入该模式 facts/*.md。"""
     import app.tools.social.remember_fact.tool as remember_mod
 
     monkeypatch.setattr("app.agent.memory.memory_paths.get_memory_dir", lambda: tmp_path)
@@ -96,12 +96,12 @@ async def test_remember_fact_routes_to_mode_facts_dir(tmp_path, monkeypatch):
 
 
 async def test_remember_fact_routes_to_social_user_facts_dir(tmp_path, monkeypatch):
-    """社交整合：事实写入社交用户隔离目录下的 facts/*.md，而非 MEMORY.md。"""
+    """用户隔离会话（assistant）：事实写入用户隔离目录下的 facts/*.md，而非 MEMORY.md。"""
     import app.tools.social.remember_fact.tool as remember_mod
 
     monkeypatch.setattr("app.agent.memory.memory_paths.get_social_memory_dir", lambda: tmp_path)
     try:
-        remember_mod._memory_context.set(("social", "wx:oUser_1"))
+        remember_mod._memory_context.set(("assistant", "wx:oUser_1"))
         result = await remember_mod.RememberFactTool().execute(
             fact="用户偏好简洁回复",
             category="用户偏好",

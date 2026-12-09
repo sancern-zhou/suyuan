@@ -17,6 +17,7 @@ except ImportError:  # pragma: no cover - 仅 Windows 本地测试路径
     _fcntl_stub.LOCK_EX = 2
     _fcntl_stub.LOCK_SH = 1
     _fcntl_stub.LOCK_UN = 8
+    _fcntl_stub.LOCK_NB = 4  # 与 Linux fcntl 常量一致；curated_facts 以 EX|NB 非阻塞轮询
     _fcntl_stub.flock = lambda *args, **kwargs: None
     sys.modules["fcntl"] = _fcntl_stub
 

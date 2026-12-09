@@ -1,6 +1,6 @@
 id: personal_memory
 name: 个人记忆
-description: 本人事实层记忆读写与提醒计划；助手自 2026-12 起默认不承载个人事管理，仅受控账号按需启用。
+description: 遗留提醒计划工具承载包；个人记忆三件套已归宿主 assistant 常驻白名单（显式自维护），插件仅保留 schedule_task 的声明归属。任何项目均未默认开放。
 version: 1
 risk: write
 default_enabled: false
@@ -8,6 +8,8 @@ tools:
   resident: []
   # manage_assistant_* 与 search_history 已随 main 注册表清理摘除（2026-12-07
   # chore(tools) 判定死面，被 manage_assistant_runs/create_scheduled_task 取代）。
-  deferred: [remember_fact, replace_memory, remove_memory, schedule_task]
+  # remember_fact/replace_memory/remove_memory 自 2026-12-08 起进入 ASSISTANT_TOOL_NAMES
+  # 宿主保留集；插件清单与宿主保留集互斥（loader I2/I4），故不再在此声明。
+  deferred: [schedule_task]
 requires: []
 skills: []

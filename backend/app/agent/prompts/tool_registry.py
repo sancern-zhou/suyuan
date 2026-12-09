@@ -453,8 +453,11 @@ GRAPH_TOOL_NAMES = [
 
 # ===== 助手模式工具（Web / App / 社交渠道） =====
 # 助手定位为面向环境监测分析和运维管理的智能体：没有人格，也不承载个人事管理
-# （个人记忆与档案、提醒与后台计划、事项跟进、使用指导建议、主动通知）。
+# （USER.md 档案、提醒与后台计划、事项跟进、使用指导建议、主动通知）。
 # 这些能力所属的工具不进本白名单，项目覆盖也无法恢复（见 get_tools_by_mode）。
+# 例外：个人记忆已恢复为"显式自维护"形态（无自动整合）——助手按当前用户维护
+# MEMORY.md（edit_file）与 facts 事实层（remember_fact/replace_memory/
+# remove_memory，写入用户隔离工作区，见 react_agent 的记忆工具上下文）。
 ASSISTANT_TOOL_NAMES = [
     "TodoRead",
     "TodoWrite",
@@ -463,6 +466,10 @@ ASSISTANT_TOOL_NAMES = [
     "read_session_resource",
     "read_file",
     "edit_file",
+    # 个人记忆显式自维护三件套（只写事实层 facts/*.md；常驻层 MEMORY.md 走 edit_file）。
+    "remember_fact",
+    "replace_memory",
+    "remove_memory",
     "list_skills",
     "view_skill",
     # Delegation and durable task coordination.
