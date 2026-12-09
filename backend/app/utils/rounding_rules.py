@@ -75,7 +75,7 @@ ROUNDING_PRECISION = {
     },
     # 其他指标（中间计算值）
     'other': {
-        'composite_index': 2,      # 综合指数，保留2位
+        'composite_index': 3,      # 综合指数，保留3位
         'single_index': 3,         # 单项质量指数，保留3位
     }
 }

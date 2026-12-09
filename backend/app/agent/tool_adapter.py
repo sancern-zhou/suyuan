@@ -115,7 +115,7 @@ def _native_multimodal_read_file_schema(schema: Dict[str, Any]) -> Dict[str, Any
     multimodal_schema["description"] = (
         "读取文件或目录内容，支持文本分页、PDF、DOCX、PPTX、Word XML、Markdown。"
         "不要读取查询或分析工具返回的会话数据文件：少量结果已由查询工具完整返回，大量结果的处理使用 execute_python，避免占用模型上下文。"
-        "图片文件默认以原生多模态附件返回；如需兼容旧的 OCR/图片分析流程，才设置 as_multimodal_attachment=false。"
+        "图片文件默认以原生多模态附件返回，并同时附带 data.analysis 内容摘要（由对话模型单独提取）；摘要与原生图片一起进入下一轮。如需兼容旧的 OCR/图片分析流程，才设置 as_multimodal_attachment=false。"
         "PDF/DOCX/PPTX 默认会生成前端可查看的预览；预览失败不影响文本读取。"
         "Excel文件不由 read_file 读取，需使用 execute_python。"
         "大文本默认100KB限制；分页读取按行范围读取，避免为小范围请求加载整个文件。"

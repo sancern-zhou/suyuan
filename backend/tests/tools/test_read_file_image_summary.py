@@ -1,0 +1,63 @@
+"""read_file 图片读取：同时返回对话模型摘要与原生图片附件。"""
+
+import base64
+
+import pytest
+
+from app.services import llm_service as llm_module
+from app.tools.utility.read_file_tool import ReadFileTool
+
+
+PNG_1X1 = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="
+)
+
+
+@pytest.mark.asyncio
+async def test_image_read_returns_conversation_summary_and_attachment(tmp_path, monkeypatch):
+    image_path = tmp_path / "chart.png"
+    image_path.write_bytes(PNG_1X1)
+    captured = {}
+
+    async def fake_chat_anthropic(**kwargs):
+        captured.update(kwargs)
+        return {"content": [{"type": "text", "text": "期次|城市|综合指数\n12/7|许昌|8.389"}]}
+
+    monkeypatch.setattr(llm_module.llm_service, "chat_anthropic", fake_chat_anthropic)
+
+    result = await ReadFileTool()._read_image_as_multimodal_attachment(
+        image_path, image_path.stat().st_size
+    )
+
+    assert result["success"] is True
+    assert result["data"]["analysis"] == "期次|城市|综合指数\n12/7|许昌|8.389"
+    assert result["data"]["analysis_source"] == "conversation_model"
+    assert result["attachments"][0]["type"] == "image"
+    assert result["attachments"][0]["local_path"] == str(image_path)
+
+    image_block, text_block = captured["messages"][0]["content"]
+    assert image_block["type"] == "image"
+    assert image_block["source"]["type"] == "base64"
+    assert "完整表头" in text_block["text"]
+    assert "不要计算" in text_block["text"]
+    assert captured["temperature"] == 0
+
+
+@pytest.mark.asyncio
+async def test_image_summary_failure_keeps_native_attachment(tmp_path, monkeypatch):
+    image_path = tmp_path / "chart.png"
+    image_path.write_bytes(PNG_1X1)
+
+    async def failing_chat_anthropic(**kwargs):
+        raise RuntimeError("model unavailable")
+
+    monkeypatch.setattr(llm_module.llm_service, "chat_anthropic", failing_chat_anthropic)
+
+    result = await ReadFileTool()._read_image_as_multimodal_attachment(
+        image_path, image_path.stat().st_size
+    )
+
+    assert result["success"] is True
+    assert "analysis" not in result["data"]
+    assert "model unavailable" in result["data"]["analysis_error"]
+    assert result["attachments"][0]["type"] == "image"

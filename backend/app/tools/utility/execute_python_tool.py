@@ -135,10 +135,14 @@ class ExecutePythonTool(LLMTool):
                 "（pptx_authoring / docx_authoring / xlsx_authoring，"
                 "或 read_file backend/docs/skills/ 下同名 .md）获取设计规范，"
                 "并用 validate_pptx（PPTX）/ validate_office（DOCX/XLSX）验收通过后才算交付。"
-                "数据/图表/报告三份规范手册位于 backend/app/tools/utility/ 下的 execute_python_data_manual.md、"
-                "execute_python_chart_manual.md、execute_python_report_manual.md；"
-                "配备 read_file 的模式在首次执行某类任务前必须先用 read_file 阅读对应手册（数据处理→data、绘图→chart、正式报告→report），不得凭记忆套用规范或限值；"
+                "数据/图表/报告/空气质量指数四份规范手册位于 backend/app/tools/utility/ 下的 execute_python_data_manual.md、"
+                "execute_python_chart_manual.md、execute_python_report_manual.md、execute_python_air_quality_index_manual.md；"
+                "配备 read_file 的模式在首次执行某类任务前必须先用 read_file 阅读对应手册（数据处理→data、绘图→chart、正式报告→report、单项指数/综合指数→air_quality_index），不得凭记忆套用规范或限值；"
                 "未配备 read_file 的模式依据描述要点直接编写脚本即可。"
+                "涉及空气质量单项指数/综合指数计算时，必须先阅读 backend/app/tools/utility/execute_python_air_quality_index_manual.md 再调用注入的 calculate_air_quality_index。"
+                "必须直接调用自动注入的 calculate_air_quality_index(concentrations, standard='new'|'old', data_type=...)，"
+                "按其固定流程（浓度修约→单项指数→修约3位→加权求和→综合指数保留3位）计算；"
+                "输入必须是未修约浓度，小数位少于修约要求会直接报错，不得自行补零或先修约，也不要手写修约、权重或综合指数逻辑。"
                 "⚠️ **图表选择策略**："
                 "① 已支持的专用业务图型 → 所有模式必须使用 create_business_chart，禁止用 Python/ECharts 重绘替代；此规则优先于模式默认工具；"
                 "② 其他通用/自定义图：专家/报告模式优先使用 execute_python，自动应用统一报告主题；问数模式优先使用 execute_echarts_python；"
@@ -2404,6 +2408,30 @@ def save_data(data, schema: str = 'python_result', metadata=None, version: str =
         pass
     return file_path
 
+# ===== 空气质量单项指数/综合指数固定计算口径 =====
+def calculate_air_quality_index(concentrations, standard='new', data_type=None):
+    """按固定口径计算单项指数与综合指数。
+
+    流程：先修约污染物浓度 → 计算单项指数 Ii=Ci/Si → 单项指数修约3位
+    → 按权重加权求和 → 综合指数修约3位。
+
+    Args:
+        concentrations: dict，六项浓度，键支持 PM2_5/PM2.5/PM10/SO2/NO2/CO/O3/O3_8h。
+        standard: 'new'（HJ 663-2026 加权）或 'old'（HJ 663-2013 等权）。
+        data_type: 浓度修约类型，默认新标准 statistical_data、旧标准 statistical_data_old；
+            原始/日数据可传 raw_data。
+
+    Returns:
+        dict：concentrations/single_indices/weighted_indices/composite_index 等。
+
+    注意：必须传入未修约浓度；尾随零用字符串（如 '0.800'）。输入小数位少于
+    修约要求时会抛出 ConcentrationPrecisionError，不得补零或先自行修约。
+    """
+    from app.utils.air_quality_index import calculate_air_quality_index as _calculate
+    return _calculate(concentrations, standard=standard, data_type=data_type)
+
+calculate_composite_index = calculate_air_quality_index
+
 # ===== 数据访问上下文注入完成 =====
 
 '''
@@ -3574,10 +3602,15 @@ def merge_excel_with_charts(file_paths, output_path):
                 "通过 load_data(file_path) 加载，较大计算结果通过 save_data(...) 保存为新的 file_path，避免直接输出大量明细。"
                 "如果任务只是查看文件、搜索文本、检查进程或调用现成 CLI，优先使用 bash；"
                 "需要循环、条件分支、解析转换、程序化处理或可靠地产出文件时，优先使用 execute_python。"
-                "数据/图表/报告规范手册位于 backend/app/tools/utility/ 下的 execute_python_data_manual.md、"
-                "execute_python_chart_manual.md、execute_python_report_manual.md；"
-                "配备 read_file 的模式在首次执行某类任务前必须先用 read_file 阅读对应手册（数据处理→data、绘图→chart、正式报告→report），不得凭记忆套用规范或限值；"
+                "数据/图表/报告/空气质量指数规范手册位于 backend/app/tools/utility/ 下的 execute_python_data_manual.md、"
+                "execute_python_chart_manual.md、execute_python_report_manual.md、execute_python_air_quality_index_manual.md；"
+                "配备 read_file 的模式在首次执行某类任务前必须先用 read_file 阅读对应手册（数据处理→data、绘图→chart、正式报告→report、单项指数/综合指数→air_quality_index），不得凭记忆套用规范或限值；"
                 "未配备 read_file 的模式依据下文要点直接编写脚本。"
+                "涉及空气质量单项指数/综合指数计算时，必须先阅读 backend/app/tools/utility/execute_python_air_quality_index_manual.md，"
+                "再调用注入的 calculate_air_quality_index，禁止手写修约、权重或综合指数逻辑。"
+                "必须直接调用自动注入的 calculate_air_quality_index(concentrations, standard='new'|'old', data_type=...)，"
+                "其内部固定执行：浓度修约→单项指数→修约3位→加权求和→综合指数保留3位；"
+                "输入必须是未修约浓度，小数位少于修约要求会直接报错，不得补零或先自行修约。"
                 "每次调用是独立环境，变量和文件挂载不跨调用保留；每次读取输入文件都须通过 input_files 声明。"
                 "声明文件经会话权限校验后挂载，代码中的 input_files 列表提供规范化绝对路径，支持循环读取和路径运算。"
                 "用 load_data(file_path) 读取会话数据文件，"
@@ -3633,6 +3666,9 @@ def merge_excel_with_charts(file_paths, output_path):
                             "再保存到 output_path，禁止自行拼接绝对输出路径。"
                             "结构化结果若需被后续调用或其他工具读取，代码必须使用 path = save_data(data, schema=...)；"
                             "只能向后续工具传递该返回值，不能传递其他文件写入方式产生的中间路径。"
+                            "涉及空气质量单项指数/综合指数计算时，禁止手写修约、权重或综合指数逻辑，必须调用注入的 calculate_air_quality_index；"
+                            "输入必须是未修约浓度（尾随零用字符串，如 '0.800'），小数位少于修约要求会直接报错，不得补零或先自行修约。"
+                            "首次计算前必须先用 read_file 阅读 backend/app/tools/utility/execute_python_air_quality_index_manual.md。"
                         )
                     },
                     "timeout": {

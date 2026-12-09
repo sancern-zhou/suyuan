@@ -61,3 +61,16 @@ async def test_artifact_path_file_is_collected_and_persisted(tmp_path):
     assert result["data"]["file_name"] == "daily-report.xlsx"
     assert Path(result["file_path"]).is_file()
     assert result["resources"]
+
+
+def test_schema_routes_air_quality_index_to_manual_and_fixed_helper():
+    schema = ExecutePythonTool().get_function_schema()
+    description = schema["description"]
+    code_description = schema["parameters"]["properties"]["code"]["description"]
+
+    assert "execute_python_air_quality_index_manual.md" in description
+    assert "calculate_air_quality_index" in description
+    assert "禁止手写修约、权重或综合指数逻辑" in description
+    assert "calculate_air_quality_index" in code_description
+    assert "小数位少于修约要求会直接报错" in code_description
+    assert "execute_python_air_quality_index_manual.md" in code_description

@@ -86,7 +86,30 @@ AIR_QUALITY_STANDARD_TRANSITION_CONTRACT = (
 )
 
 
-def _with_platform_contracts(prompt: str) -> str:
+AIR_QUALITY_COMPOSITE_INDEX_CONTRACT = (
+    "## 空气质量综合指数计算口径\n"
+    "综合指数按 HJ 663-2026 新标准加权计算：先算各污染物单项指数 Ii = Ci / Si（Ci 为评价时段浓度，"
+    "Si 取年均标准限值，CO 单位 mg/m³），再按权重加权求和："
+    "综合指数 = 3×I(PM2.5) + 2×I(O3-8h) + 2×I(NO2) + 1×I(PM10) + 1×I(SO2) + 1×I(CO)。"
+    "年均标准限值：PM2.5 30、PM10 60、SO2 60、NO2 40、O3-8h 160（μg/m³），CO 4 mg/m³。"
+    "按 HJ 663-2013 旧标准计算时，各污染物权重均为 1，即综合指数 = ΣIi。"
+    "综合指数越低表示空气质量越好；引用综合指数时必须注明采用新标准加权还是旧标准等权口径，不得混用。"
+    "\n### 数值修约规范\n"
+    "统一按 GB/T 8170-2008 四舍六入五成双（银行家舍入）处理，不得改用普通四舍五入。"
+    "污染物浓度：原始/日数据 PM2.5、PM10、SO2、NO2、O3 取整，CO 保留1位；"
+    "统计值（月/季/年及百分位）六项均保留1位、CO 保留2位，旧标准统计值除 CO 保留1位外均取整；"
+    "对外最终输出 PM2.5、CO 保留1位，其余取整。"
+    "空气质量分指数 IAQI 按 HJ 633 向上取整，AQI = max(IAQI) 同样向上取整；"
+    "单项质量指数 Ii = Ci/Si 保留3位；综合指数按单项指数3位加权求和后保留3位。"
+    "上述修约全部由固定计算流程完成，调用方不得自行提前修约；浓度输入小数位少于修约要求时直接报错，"
+    "应改用未修约的原始/统计值，不得补零或先自行修约。"
+)
+
+# 综合指数加权口径只在取数/研判/成稿模式生效，避免污染办公、助手等无关模式。
+AIR_QUALITY_COMPOSITE_INDEX_MODES = {"query", "expert", "report"}
+
+
+def _with_platform_contracts(mode: str, prompt: str) -> str:
     # 受众契约按项目解析；项目未声明时回退共享中性默认。解析失败按配置
     # 错误抛出（与 mode_prompt_files 同策略）：配了文件但缺失属于部署错误。
     audience = load_project_audience_contract() or AUDIENCE_CONTRACT
@@ -94,6 +117,8 @@ def _with_platform_contracts(prompt: str) -> str:
     sections = [prompt.rstrip(), audience]
     if air_quality_transition:
         sections.append(AIR_QUALITY_STANDARD_TRANSITION_CONTRACT)
+        if mode in AIR_QUALITY_COMPOSITE_INDEX_MODES:
+            sections.append(AIR_QUALITY_COMPOSITE_INDEX_CONTRACT)
     sections.extend([FILESYSTEM_PATH_CONTRACT, MANUAL_FEEDBACK_CONTRACT])
     return "\n\n".join(sections).rstrip()
 
@@ -240,42 +265,42 @@ def _build_react_system_prompt(
         task_contract += ASSISTANT_ROLE_CONTRACT + ASSISTANT_MEDIA_CONTRACT
     project_prompt = load_project_mode_prompt(mode)
     if project_prompt is not None:
-        return _with_platform_contracts(
+        return _with_platform_contracts(mode,
             (project_prompt if mode == "assistant" else _with_memory_file_contract(project_prompt, memory_file_path)) + task_contract
             + build_delegation_contract(mode, filtered_tools)
         )
 
     # 根据模式构建Prompt（✅ 统一传递所有路径和上下文）
     if mode == "custom":
-        return _with_platform_contracts(build_custom_prompt(filtered_tools))
+        return _with_platform_contracts(mode, build_custom_prompt(filtered_tools))
     if mode == "office":
-        return _with_platform_contracts(build_office_prompt(filtered_tools, memory_context, memory_file_path))
+        return _with_platform_contracts(mode, build_office_prompt(filtered_tools, memory_context, memory_file_path))
     elif mode == "ppt":
-        return _with_platform_contracts(build_ppt_prompt(filtered_tools, memory_context, memory_file_path))
+        return _with_platform_contracts(mode, build_ppt_prompt(filtered_tools, memory_context, memory_file_path))
     elif mode == "expert":
-        return _with_platform_contracts(build_expert_prompt(filtered_tools, memory_context, memory_file_path)
+        return _with_platform_contracts(mode, build_expert_prompt(filtered_tools, memory_context, memory_file_path)
                                         + build_delegation_contract(mode, filtered_tools))
     elif mode == "expert_meteorology":
-        return _with_platform_contracts(build_expert_meteorology_prompt(filtered_tools, memory_context, memory_file_path))
+        return _with_platform_contracts(mode, build_expert_meteorology_prompt(filtered_tools, memory_context, memory_file_path))
     elif mode == "expert_analysis":
-        return _with_platform_contracts(build_expert_analysis_prompt(filtered_tools, memory_context, memory_file_path))
+        return _with_platform_contracts(mode, build_expert_analysis_prompt(filtered_tools, memory_context, memory_file_path))
     elif mode == "query":
-        return _with_platform_contracts(build_query_prompt(filtered_tools, memory_context, memory_file_path)
+        return _with_platform_contracts(mode, build_query_prompt(filtered_tools, memory_context, memory_file_path)
                                         + build_delegation_contract(mode, filtered_tools))
     elif mode == "query_monitoring":
-        return _with_platform_contracts(build_query_monitoring_prompt(filtered_tools, memory_context, memory_file_path))
+        return _with_platform_contracts(mode, build_query_monitoring_prompt(filtered_tools, memory_context, memory_file_path))
     elif mode == "query_monitoring_station":
-        return _with_platform_contracts(build_query_monitoring_station_prompt(filtered_tools, memory_context, memory_file_path))
+        return _with_platform_contracts(mode, build_query_monitoring_station_prompt(filtered_tools, memory_context, memory_file_path))
     elif mode == "query_monitoring_city":
-        return _with_platform_contracts(build_query_monitoring_city_prompt(filtered_tools, memory_context, memory_file_path))
+        return _with_platform_contracts(mode, build_query_monitoring_city_prompt(filtered_tools, memory_context, memory_file_path))
     elif mode == "query_forecast":
-        return _with_platform_contracts(build_query_forecast_prompt(filtered_tools, memory_context, memory_file_path))
+        return _with_platform_contracts(mode, build_query_forecast_prompt(filtered_tools, memory_context, memory_file_path))
     elif mode == "knowledge":
-        return _with_platform_contracts(build_knowledge_prompt(filtered_tools, memory_context, memory_file_path))
+        return _with_platform_contracts(mode, build_knowledge_prompt(filtered_tools, memory_context, memory_file_path))
     elif mode == "report":
-        return _with_platform_contracts(build_report_prompt(filtered_tools, memory_context, memory_file_path))
+        return _with_platform_contracts(mode, build_report_prompt(filtered_tools, memory_context, memory_file_path))
     elif mode == "assistant":
-        return _with_platform_contracts(build_assistant_prompt(
+        return _with_platform_contracts(mode, build_assistant_prompt(
             filtered_tools,
             user_preferences,
             memory_file_path,
@@ -289,33 +314,33 @@ def _build_react_system_prompt(
             backend_host,
         ) + task_contract)
     elif mode == "enforcement_exam":
-        return _with_platform_contracts(build_enforcement_exam_prompt(
+        return _with_platform_contracts(mode, build_enforcement_exam_prompt(
             filtered_tools,
             user_preferences=user_preferences,
             user_context=user_context,
         ))
     elif mode == "board":
-        return _with_platform_contracts(build_board_prompt(
+        return _with_platform_contracts(mode, build_board_prompt(
             filtered_tools,
             memory_context,
             memory_file_path,
             board_context,
         ))
     elif mode == "ops":
-        return _with_platform_contracts(build_ops_prompt(filtered_tools, memory_context, memory_file_path))
+        return _with_platform_contracts(mode, build_ops_prompt(filtered_tools, memory_context, memory_file_path))
     elif mode == "graph":
-        return _with_platform_contracts(build_graph_prompt(filtered_tools, memory_context, memory_file_path))
+        return _with_platform_contracts(mode, build_graph_prompt(filtered_tools, memory_context, memory_file_path))
     elif mode == "deliberation_meteorology":
-        return _with_platform_contracts(build_deliberation_meteorology_prompt(filtered_tools, memory_context, memory_file_path))
+        return _with_platform_contracts(mode, build_deliberation_meteorology_prompt(filtered_tools, memory_context, memory_file_path))
     elif mode == "deliberation_monitoring":
-        return _with_platform_contracts(build_deliberation_monitoring_prompt(filtered_tools, memory_context, memory_file_path))
+        return _with_platform_contracts(mode, build_deliberation_monitoring_prompt(filtered_tools, memory_context, memory_file_path))
     elif mode == "deliberation_chemistry":
-        return _with_platform_contracts(build_deliberation_chemistry_prompt(filtered_tools, memory_context, memory_file_path))
+        return _with_platform_contracts(mode, build_deliberation_chemistry_prompt(filtered_tools, memory_context, memory_file_path))
     elif mode == "deliberation_reviewer":
-        return _with_platform_contracts(build_deliberation_reviewer_prompt(filtered_tools, memory_context, memory_file_path))
+        return _with_platform_contracts(mode, build_deliberation_reviewer_prompt(filtered_tools, memory_context, memory_file_path))
     elif mode == "memory_consolidator":
         from .memory_consolidator_prompt import build_memory_consolidator_prompt
-        return _with_platform_contracts(build_memory_consolidator_prompt(filtered_tools))
+        return _with_platform_contracts(mode, build_memory_consolidator_prompt(filtered_tools))
     else:
         raise ValueError(f"Unknown mode: {mode}")
 

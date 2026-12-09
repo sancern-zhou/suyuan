@@ -63,6 +63,19 @@ Excel 最小示例：
     workbook.save(output_path)
     print(output_path)
 
+## 空气质量单项指数与综合指数
+
+涉及空气质量单项指数（Ii=Ci/Si）或综合指数时，禁止手写修约和加权逻辑，直接使用自动注入的 `calculate_air_quality_index`（别名 `calculate_composite_index`）：
+
+    result = calculate_air_quality_index(
+        {"PM2_5": "41.78", "PM10": "63.4", "SO2": "5.9", "NO2": "15.69", "CO": "0.800", "O3_8h": "153.8"},
+        standard="new",                 # new=HJ 663-2026 加权；old=HJ 663-2013 等权
+        data_type="statistical_data",   # 统计值；原始/日数据用 raw_data
+    )
+    result["composite_index"]           # 已按固定流程修约保留 3 位
+
+固定流程：污染物浓度修约 → 单项指数 Ii=Ci/Si → 单项指数修约 3 位 → 按权重（PM2.5=3、O3=2、NO2=2，其余=1）加权求和 → 综合指数修约 3 位。修约统一为 GB/T 8170-2008 四舍六入五成双，由固定流程完成，调用方不得自行提前修约；输入小数位少于修约要求时 helper 会直接报错，应改用未修约值而不是补零。返回值同时给出 `concentrations`、`single_indices`、`weighted_indices`、`missing_pollutants`，便于复核。
+
 ## 输出与核验
 
 - Excel、CSV、ZIP 等交付文件使用 artifact_path。
