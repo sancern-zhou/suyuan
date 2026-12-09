@@ -1657,7 +1657,8 @@ class ReActAgent:
                             from app.tools.utility.file_read_state import restore_read_state_from_history
 
                             restored_read_states = restore_read_state_from_history(
-                                saved_session.conversation_history
+                                saved_session.conversation_history,
+                                session_id=session_id,
                             )
                             if isinstance(saved_session.metadata, dict):
                                 source_until_sequence = saved_session.metadata.get("llm_source_until_sequence")
