@@ -563,13 +563,25 @@ def test_sub_agent_schema_only_offers_the_declared_heavy_modes():
     dag = dag_schema["parameters"]["properties"]["workflow"]["properties"]["nodes"]["items"]["properties"]["target_mode"]["enum"]
     assert "query_monitoring_city" in dag and "gd_ops_data_workorder" in dag
     assert "operations_analysis" not in dag
-    # 运维风险分析由助手直接编排：gd_ops 节点目录随 DAG 工具描述下发，
-    # 风险核验的路由规则与技能指引写进风险分析节点的一行制定位。
+    # 描述瘦身（main e10d0ee6d）后模式契约不内联：描述保留叶节点清单（模型读描述，
+    # enum 收窄不可见，2026-12-07 莲花山教训）并强制首次编排前 view_skill；
+    # gd_ops 节点目录与风险核验路由（原契约尾部内容）迁入编排技能。
     catalog = dag_schema["description"]
     assert "operations_analysis" not in catalog
-    for node in ("gd_ops_data_workorder", "gd_ops_regular_analysis", "gd_ops_risk_analysis"):
-        assert f"- {node}：" in catalog
-    assert "风险核验类问题必须用本节点" in catalog and "operations-risk-prevention-report" in catalog
+    assert "本部署 assistant 可编排的 DAG 叶节点 target_mode" in catalog
+    assert "view_skill('agent-workflow-orchestration')" in catalog
+
+    # gd_ops 目录漂移守护：project.yaml 声明的每个子模式与风险核验路由必须出现在技能中。
+    from pathlib import Path
+
+    from app.project_config.loader import load_project_context
+
+    children = list(load_project_context("guangdong").manifest.backend.agent_workflow_parents["assistant"].child_modes)
+    skill_path = Path(__file__).resolve().parents[3] / "projects" / "guangdong" / "skills" / "agent-workflow-orchestration" / "SKILL.md"
+    skill = skill_path.read_text(encoding="utf-8")
+    for node in children:
+        assert node in skill, f"gd_ops 目录漂移：编排技能未列出 {node}"
+    assert "风险核验类问题必须用本节点" in skill and "operations-risk-prevention-report" in skill
 
 
 def test_entry_prompt_reaches_the_web_assistant_system_prompt():

@@ -37,6 +37,22 @@ required_tools:
 - **报告编排硬禁令**：报告 DAG 禁止综合问数（query / query_monitoring）与综合 expert 子节点；监测历史按层级拆 `query_monitoring_station`（站点）或 `query_monitoring_city`（城市）。
 - **DAG 通用禁令**：query、expert、report 主模式不作子节点；当前父 Agent 是唯一整合与成稿者。
 
+## 项目专属运维子模式（gd_ops，助手直接编排）
+
+运维类问题由助手直接编排 gd_ops 节点，不再绕行 operations_analysis 主模式；目录与边界以 project.yaml `agent_workflow_modes` 为准，本处为编排速查（漂移由 backend/tests/project_config/test_guangdong_plugins.py 守护）。
+
+- **取数准备（7 个 data 节点，可并行；边界统一为只取数与确定性整理，不作风险认定、不生成正式报告，跨域取数列入 data_gaps 交父 Agent 委派）**：
+  - `gd_ops_data_workorder` 工单数据准备：全类型工单（含作废）的批量指标、受控明细与对齐；响应类仅故障单可评估。
+  - `gd_ops_data_alarm` 告警数据准备：告警通知流水四类分布、站点与城市覆盖、当前态势快照；通知无处理闭环，禁止输出未处理率与处理时长。
+  - `gd_ops_data_inspection` 巡检数据准备：任务项完成率、超期率、转工单率（按周期/监测项/站点/城市）；完成态滞后口径必须随交付声明。
+  - `gd_ops_data_performance` 绩效数据准备：站点×月考核得分排名、低分清单、质控合格率与金额四件套（合同/核减/扣款/实发）。
+  - `gd_ops_data_device` 设备台账与生命周期事件数据准备：状态、启停、更换等台账类事件；维护/校准等原始表单记录归 gd_ops_data_workorder。
+  - `gd_ops_data_station` 站点数据准备：站点名录、城市/区域归属、运维单位与处理人中文解析、设备台账关联。
+  - `gd_ops_data_rates` 平台率值数据准备：到报率统计及按站点/日期分布；率值以平台统计原值为准，禁止自算。
+- **整合分析（复用上游共享数据，禁止重新查询业务来源、不作责任认定、不成稿）**：
+  - `gd_ops_regular_analysis` 常态监管专题分析：回答一个运维监管问题（确定性核算、异常清单、管理解释与图表）；风险假设核验归 gd_ops_risk_analysis，不混合处理。
+  - `gd_ops_risk_analysis` 风险线索专题分析：核验一个风险假设，列支持证据、反证与替代解释；**风险核验类问题必须用本节点**，方法见技能 operations-risk-prevention-report；证据不足只报线索和缺口，不自行补查。
+
 ## 并行与合并判据
 
 - **同域多节点并行是默认模式**：同一领域的多个独立子分析拆成多个同 mode 节点（如 3 个 expert_analysis 分别做相关性/超标统计/时空对比，task_id 不同即可）。并行节点总耗时 ≈ 最慢节点；合并则全部串行相加。
