@@ -36,12 +36,12 @@ PER_TOOL_SCHEMA_CAPS: Dict[str, int] = {
     "execute_guangdong_mart_sql": 2_500,   # 实测 ~1.3K；契约走 describe_table
     "guangdong_query_metrics": 2_500,      # 实测 ~1.9K；语义目录走 describe_cube + 生成产物
     "xuchang_cube_metrics": 2_500,         # 语义目录走 describe_cube + 生成产物（同 guangdong 范式）
-    "run_agent_workflow": 11_000,          # 实测 ~9.6K；细则走 view_skill
+    "run_agent_workflow": 5_000,           # 实测 default ~3.8K / guangdong assistant ~4.5K（含叶节点清单，描述 ~1K）；正文迁 view_skill、契约走 describe_mode
     "call_sub_agent": 7_500,               # 实测 ~6.0K；子模式契约一行制
 }
 
 # ---- 全模式通用上限 ----
-SINGLE_TOOL_SCHEMA_CAP = 10_000      # 当前最大 run_agent_workflow ~9.6K
+SINGLE_TOOL_SCHEMA_CAP = 10_000      # 当前最大 call_sub_agent ~6.0K
 MODE_TOOL_TOTAL_CAP = 65_000         # 当前最大 query ~62.7K
 MODE_SYSTEM_PROMPT_CAP = 12_000      # 当前最大 report ~7.7K
 
