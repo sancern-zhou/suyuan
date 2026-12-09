@@ -563,7 +563,6 @@ def compact_parent_node_result(
             ],
             "artifacts": artifacts_view,
         },
-        "published_charts": published_charts,
         "file_paths": [str(p) for p in _seq(data.get("file_paths"))[:20]],
         "resource_ids": [
             str(ref.get("resource_id"))
