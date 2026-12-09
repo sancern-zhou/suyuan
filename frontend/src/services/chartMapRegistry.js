@@ -377,6 +377,27 @@ export function applyMapBounds(option, mapName, bounds) {
   return option
 }
 
+// 地图默认开启 roam（拖拽平移 + 滚轮缩放）；已显式设置的不覆盖，
+// timeline 各帧与 baseOption 同样补默认，帧切换后交互不失效。
+export function applyDefaultRoam(option) {
+  if (!option || typeof option !== 'object') return option
+  const apply = entry => {
+    if (!entry || typeof entry !== 'object') return
+    if (entry.roam == null) entry.roam = true
+  }
+  const walk = layer => {
+    if (!layer || typeof layer !== 'object') return
+    seriesList(layer).forEach(series => {
+      if (isMapSeries(series)) apply(series)
+    })
+    geoList(layer).forEach(apply)
+    if (layer.baseOption) walk(layer.baseOption)
+    if (Array.isArray(layer.options)) layer.options.forEach(walk)
+  }
+  walk(option)
+  return option
+}
+
 export function lookupMapAsset(mapAssets, name) {
   if (!mapAssets || typeof mapAssets !== 'object') return null
   const direct = mapAssets[name]
@@ -431,6 +452,7 @@ export async function prepareChartMapOption(option, { mapAssets, registrar } = {
   if (!option || typeof option !== 'object') return option
   const names = collectMapNames(option)
   if (!names.length) return option
+  applyDefaultRoam(option)
   normalizeMapSeriesData(option)
   for (const name of names) {
     let geojson = null
