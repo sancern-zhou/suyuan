@@ -134,9 +134,12 @@ def test_all_mode_context_budgets():
 
 
 # ---- deferred tools（tool_search 按需注入 schema）常驻预算 ----
-# 存根 = 路由描述 + 提示行 + 宽松参数对象；2026-11 实测最大存根 ~2.55K
-# （get_weather_data，描述本身偏大）。超限优先怀疑描述回归膨胀，其次才考虑调阈值。
-DEFERRED_STUB_SCHEMA_CAP = 3_000
+# 存根 = 一句路由摘要 + 提示行 + 宽松参数对象。2026-12-09 存根摘要化后实测
+# 最大存根 < 400 字符（此前保留整段描述，最大 ~2.55K）。超限优先怀疑有人把
+# 使用说明又塞回存根描述，其次才考虑调阈值。
+DEFERRED_STUB_SCHEMA_CAP = 800
+# 存根描述（摘要 + 提示行）上限：与 tool_adapter 同源，避免守门值与实现漂移。
+from app.agent.tool_adapter import DEFERRED_STUB_DESCRIPTION_CAP  # noqa: E402
 TOOL_SEARCH_SCHEMA_CAP = 1_000     # tool_search 自身 schema
 
 
@@ -196,4 +199,43 @@ def test_deferred_stub_resident_budget_under_synthetic_optin(monkeypatch):
             # 存根形态：宽松参数对象是存根的标志
             if size > DEFERRED_STUB_SCHEMA_CAP:
                 violations.append(f"stub {name}: {size} > {DEFERRED_STUB_SCHEMA_CAP}")
+            description_chars = len(schema.get("description") or "")
+            if description_chars > DEFERRED_STUB_DESCRIPTION_CAP:
+                violations.append(
+                    f"stub {name}: description {description_chars} > "
+                    f"{DEFERRED_STUB_DESCRIPTION_CAP}（存根只留路由摘要，用法走 tool_search）"
+                )
     assert not violations, "deferred 常驻预算超限：\n" + "\n".join(violations)
+
+
+def test_stub_summary_stays_thin_for_real_guangdong_tools():
+    """广东助手入口的真实存根：描述必须是摘要级，不得回退成整段使用说明。
+
+    2026-12-09 实测：35 个存根的描述共 17K 字符（比参数契约大 6 倍），
+    存根化只省了参数、没省描述。本测试用真实工具表守护摘要化成果。
+    """
+    from config.settings import settings
+
+    if settings.project_id != "guangdong":
+        pytest.skip("仅广东部署注册这批工具")
+    from app.agent.plugins.loader import load_plugin_catalog
+    from app.agent.prompts.tool_registry import (
+        compute_deferred_tool_names,
+        resolve_deferred_tool_config,
+    )
+    from app.agent.tool_adapter import apply_deferred_tool_stubs, get_tool_schemas
+
+    config = resolve_deferred_tool_config("assistant")
+    assert config is not None, "广东助手入口应已 opt-in deferred tools"
+    deferred = compute_deferred_tool_names("assistant", config)
+    stubbed, _, _ = apply_deferred_tool_stubs(
+        get_tool_schemas(mode="assistant"), deferred_names=deferred
+    )
+    descriptions = {
+        schema["name"]: len(schema.get("description") or "")
+        for schema in stubbed
+        if schema.get("parameters", {}).get("properties") == {}
+    }
+    assert descriptions, "助手入口应至少有一个被存根化的工具"
+    fat = {name: size for name, size in descriptions.items() if size > DEFERRED_STUB_DESCRIPTION_CAP}
+    assert not fat, f"存根描述超限，请给工具补 summary= 或压缩描述：{fat}"
