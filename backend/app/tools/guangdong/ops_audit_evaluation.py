@@ -26,6 +26,9 @@ from .ops_audit_eval_cases import (
     make_case, order_code, order_evidence, orders, paired_comparison, range_outputs,
     score_case, summarize,
 )
+from .ops_audit_eval_diagnostics import (
+    WORKLIST_KINDS, diagnose as _diagnose, load_worklist, progress_summary, with_progress,
+)
 
 PROJECT_ID = "guangdong"
 JOB_KIND = "ops_audit_evaluation"
@@ -738,11 +741,12 @@ class GuangdongOpsAuditEvaluationTool(LLMTool):
             description="广东工单审核评测：独立核验源数据、逐项标注、历史评分和冻结规则候选实验。",
             function_schema={"name": "gd_ops_audit_evaluation", "description": "工单评测与规则实验，先 view_skill: gd-ops-audit-evaluation。重放使用冻结数据；verify 只读回查指定工单。",
                              "parameters": {"type": "object", "properties": {
-                                 "action": {"type": "string", "enum": ["executions", "freeze", "datasets", "upgrade", "read", "cases", "verify", "label", "score", "run", "jobs", "job", "cancel", "result", "trace", "compare", "list"]},
+                                 "action": {"type": "string", "enum": ["executions", "freeze", "datasets", "upgrade", "read", "cases", "verify", "label", "score", "run", "jobs", "job", "cancel", "result", "trace", "compare", "list", "diagnose", "worklist"]},
                                  "audit_path": {"type": "string"}, "dataset_path": {"type": "string"}, "legacy": {"type": "boolean"},
                                  "name": {"type": "string"}, "order_codes": {"type": "array", "items": {"type": "string"}},
                                  "dataset_id": {"type": "string"}, "order_code": {"type": "string"}, "case_id": {"type": "string"}, "field": {"type": "string"},
                                  "stage": {"type": "string", "enum": [FINAL_STAGE, RANGE_STAGE]},
+                                 "kind": {"type": "string", "enum": list(WORKLIST_KINDS)},
                                  "scope": {"type": "string", "enum": ["order", "rule", "category"]}, "category": {"type": "string"},
                                  "label": {"type": "string", "enum": sorted(LABEL_STATES)}, "evidence": {"type": "array", "items": {"type": "string"}},
                                  "standard_ref": {"type": "string"}, "note": {"type": "string"}, "cause": {"type": "string", "enum": sorted(VALID_CAUSES)},
@@ -835,6 +839,14 @@ class GuangdongOpsAuditEvaluationTool(LLMTool):
                     **_page([{**case, "score": scores[case["id"]], "output": run["outputs"][case["id"]]} for case in selected], args)}
         dataset_id = args.get("dataset_id", "")
         dataset, snapshot = _load_pair(store, dataset_id)
+        if action == "diagnose":
+            return {"dataset_id": dataset_id, **_diagnose(store, dataset, snapshot)}
+        if action == "worklist":
+            worklist_id, record = load_worklist(store, dataset, snapshot)
+            items = with_progress(record["items"], dataset)
+            selected = [item for item in items if not args.get("kind") or item["kind"] == args["kind"]]
+            return {"worklist_id": worklist_id, "dataset_id": dataset_id, "totals": record["totals"],
+                    "progress": progress_summary(items), **_page(selected, args)}
         if action == "upgrade":
             if dataset.get("schema_version") == 2:
                 return {"dataset_id": dataset_id, "snapshot_id": dataset["snapshot_id"]}

@@ -314,9 +314,17 @@ def metric_summary(scores: list[dict]) -> dict:
 def summarize(scores: list[dict]) -> dict:
     result = metric_summary(scores)
     groups = defaultdict(list)
+    by_rule, by_cause = defaultdict(list), defaultdict(list)
     for score in scores:
-        groups[score.get("details", {}).get("source") or "unavailable"].append(score)
+        details = score.get("details", {})
+        groups[details.get("source") or "unavailable"].append(score)
+        # 按规则、按归因拆解，回答"哪条规则在误报、原因记在哪"。工单级案例没有规则号，不进 by_rule。
+        if details.get("rule_id"):
+            by_rule[details["rule_id"]].append(score)
+        by_cause[details.get("cause") or "unrecorded"].append(score)
     result["by_source"] = {source: metric_summary(group) for source, group in sorted(groups.items())}
+    result["by_rule"] = {rule_id: metric_summary(group) for rule_id, group in sorted(by_rule.items())}
+    result["by_cause"] = {cause: metric_summary(group) for cause, group in sorted(by_cause.items())}
     return result
 
 
@@ -370,8 +378,25 @@ def paired_comparison(cases: list[dict], baseline: dict[str, dict], candidate: d
     if not any(score.get("details", {}).get("source") == "human_feedback" for score in candidate.values()
                if score["status"] == "scored"):
         blockers.append("human_review_required")
+    # 把增减清单按规则归并：候选改动的影响落在哪条规则上一目了然。未变化的类别不进归并。
+    rule_of = {case["id"]: case.get("rule_id") for case in cases}
+    changes_by_rule: dict[str, dict[str, int]] = {}
+    for name, case_ids in changes.items():
+        if name.startswith("same_"):
+            continue
+        for case_id in case_ids:
+            rule_id = rule_of.get(case_id)
+            if rule_id:
+                counts = changes_by_rule.setdefault(rule_id, {})
+                counts[name] = counts.get(name, 0) + 1
+    rule_deltas = {}
+    for rule_id in sorted(set(before["by_rule"]) | set(after["by_rule"])):
+        left = before["by_rule"].get(rule_id) or metric_summary([])
+        right = after["by_rule"].get(rule_id) or metric_summary([])
+        rule_deltas[rule_id] = {key: right[key] - left[key] for key in ("tp", "fp", "fn", "tn")}
     return {"baseline": before, "candidate": after, "deltas": deltas, "paired_count": len(paired),
             "unpaired_count": len(cases) - len(paired), "changes": dict(changes),
+            "changes_by_rule": changes_by_rule, "rule_deltas": rule_deltas,
             "coverage_changed": bool(changes["lost_coverage"] or changes["gained_coverage"]),
             "review_blockers": blockers,
             "baseline_full": summarize(list(baseline.values())), "candidate_full": summarize(list(candidate.values()))}
