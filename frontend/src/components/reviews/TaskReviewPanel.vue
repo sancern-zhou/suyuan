@@ -3,7 +3,7 @@
     <p v-if="loading">正在读取审核结果…</p>
     <p v-if="error" role="alert">{{ error }} <button @click="load">刷新</button></p>
     <template v-if="review">
-      <header class="review-header"><div class="review-eyebrow"><span>{{ review.category }}</span><span class="status-pill">{{ (jiangsuReviewStatus(review) || statuses[review.status]) }}</span></div><h2>{{ review.title }}</h2><p>{{ review.summary }}</p></header>
+      <header class="review-header"><div class="review-eyebrow"><span>{{ review.category }}</span><span class="status-pill">{{ (opsAuditReviewStatus(review) || statuses[review.status]) }}</span></div><h2>{{ review.title }}</h2><p>{{ review.summary }}</p></header>
       <p class="review-reference">业务编号：{{ review.subject_id }} <span aria-hidden="true">·</span> {{ review.task_name }}</p>
 
       <!-- 工单审核紧凑卡片按"快速研判"定位裁剪：只保留故障处理反馈、附件图片、AI 结论与人工处理，
@@ -30,8 +30,8 @@
       <template v-if="!leanMode"><section v-for="(section, index) in review.sections" :key="index" class="review-section"><h3>{{ section.title }}</h3><dl><template v-for="(field, n) in section.fields" :key="n"><dt>{{ field.label }}</dt><dd class="text">{{ field.value }}</dd></template></dl></section></template>
       <section v-if="!leanMode && review.actions.length" class="review-section"><h3>处置建议</h3><ol><li v-for="(action, index) in review.actions" :key="index">{{ action }}</li></ol></section>
       <section v-if="!compact && review.evidence.length" class="review-section"><h3>证据材料</h3><button class="evidence-button" v-for="(item, index) in review.evidence" :key="index" @click="download(index)">{{ item.label }}</button></section>
-      <!-- 紧凑模式默认折叠区间明细，但不再隐藏人工修正入口。 -->
-      <details v-if="form.data_impact.length" class="review-section data-impact-section" :open="!compact">
+      <!-- 紧凑模式默认折叠区间明细，但不再隐藏人工修正入口；工单审核快速研判卡片（leanMode）仍整体隐藏，明细到工作台查看。 -->
+      <details v-if="!leanMode && form.data_impact.length" class="review-section data-impact-section" :open="!compact">
         <summary><span>数据影响与时间区间</span><small v-if="compact">{{ compactImpactSummary }}</small></summary>
         <fieldset v-for="(impact, index) in form.data_impact" :key="index" :disabled="!editable || submitting">
           <legend>{{ impact.pollutant }} · {{ impact.station_code }} · {{ impact.granularity }}</legend>
@@ -46,10 +46,10 @@
       <section v-if="leanMode" class="review-section conclusion"><h3>AI 结论 <span>{{ decisions[review.decision] }}</span></h3><p class="text">{{ review.comment }}</p></section>
       <p v-if="leanMode" class="lean-hint">事件脉络与完整审核依据、原始监测数据，请到工单审核工作台或对话工作区查看。</p>
       <form v-if="editable" @submit.prevent>
-        <h3>人工处理</h3>
-        <label>{{ opinionLabel }}<textarea v-model="form.comment" :disabled="submitting" :required="false" maxlength="4000" :placeholder="commentPlaceholder" /></label>
+        <h3>人工处理</h3><label>最终结论<select v-model="form.decision" :disabled="submitting"><option v-for="(label, value) in decisions" :key="value" :value="value">{{ label }}</option></select></label>
+        <label>审核意见<textarea v-model="form.comment" :disabled="submitting" required maxlength="4000" /></label>
         <label v-if="requiresConfirmation && !implicitIntervalConfirmation" class="interval-confirmation"><input v-model="form.intervals_confirmed" type="checkbox" :disabled="submitting" />已核验结论中涉及的数据剔除区间及合理性</label>
-        <footer><button class="confirm-button" :disabled="submitting" @click="submit('confirm')">确认归档</button><button class="reject-button" :disabled="submitting" @click="submit('reject')">{{ rejectActionLabel }}</button></footer>
+        <footer><template v-if="review.status === 'pending_review'"><button :disabled="submitting" @click="submit('confirm')">确认归档</button><button :disabled="submitting" @click="submit('start_disposal')">转入处置</button></template><button v-else :disabled="submitting" @click="submit('complete')">处置完成</button><button :disabled="submitting" @click="submit('reject')">退回修改</button></footer>
       </form>
       <section v-if="review.human_decision" class="review-section human-record"><h3>人工处理记录</h3><p>{{ review.human_decision.actor.username }} · {{ review.human_decision.occurred_at }}</p><p>{{ review.human_decision.comment }}</p></section>
     </template>
@@ -61,7 +61,7 @@
   </section>
 </template>
 <script setup>
-import { jiangsuReviewStatus } from '../management/jiangsuJudgmentPresentation.js'
+import { opsAuditReviewStatus } from '../management/opsAuditJudgmentPresentation.js'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { fetchReviewEvidenceUrl, getTaskReview, decideTaskReview, downloadReviewEvidence } from '@/services/taskReviewsApi.js'
 const props = defineProps({
@@ -88,14 +88,6 @@ const compactImpactSummary = computed(() => {
 
 const isWorkOrderReview = computed(() => props.compact && !!review.value &&
   (review.value.category === '工单审核' || String(review.value.subject_id || '').startsWith('FA')))
-const isSmartEventReview = computed(() => review.value?.category === '智能事件')
-const rejectActionLabel = computed(() => isSmartEventReview.value ? '退回重判' : '退回工单')
-const opinionLabel = computed(() => isSmartEventReview.value
-  ? '研判意见（退回重判必填，说明需要补充或修正的内容）'
-  : '审核意见（退回工单必填，说明原因）')
-const commentPlaceholder = computed(() => isSmartEventReview.value
-  ? '确认归档可不填；退回重判请说明证据缺口、结论冲突或需要修正的事件类型与等级'
-  : '确认归档可不填；退回工单必须说明原因，意见将随工单打回给运维人员')
 
 // 工单审核（业务编号 FA 开头或分类为工单审核，与后端 is_work_order_review 一致）在紧凑模式下
 // 按"快速研判卡片"呈现，与工单审核工作台的完整详情区分。
@@ -150,22 +142,19 @@ onBeforeUnmount(releaseAttachmentImages)
 function populate(value) {
   review.value = value
   const human = value.human_decision
-  form.value = { comment: human?.comment || '', data_impact: structuredClone(human?.data_impact || value.data_impact), intervals_confirmed: false }
+  form.value = { decision: human?.decision || value.decision, comment: human?.comment || '', data_impact: structuredClone(human?.data_impact || value.data_impact), intervals_confirmed: false }
 }
 async function load() {
   loading.value = true; error.value = ''; review.value = null
   try { populate((await getTaskReview(props.reviewId)).review) } catch (e) { error.value = e.message } finally { loading.value = false }
   void loadAttachmentImages()
 }
-// 人工决策只有确认归档/退回工单两个流转动作，结论轴由动作推导（后端同样收敛）。
 async function submit(action) {
-  if (action === 'reject' && !form.value.comment.trim()) {
-    error.value = isSmartEventReview.value ? '退回重判必须填写意见说明原因' : '退回工单必须填写审核意见说明原因'
-    return
-  }
+  if (!form.value.comment.trim()) { error.value = '请填写审核意见'; return }
   submitting.value = true; error.value = ''
-  const payload = { ...form.value, version: review.value.version, action, decision: action === 'reject' ? 'reject' : 'approve' }
-  if (props.implicitIntervalConfirmation) payload.intervals_confirmed = action === 'confirm'
+  const payload = { ...form.value, version: review.value.version, action }
+  // 宿主已在工作台时序图上核验剔除区间时，确认归档/处置完成直接携带核验结果（后端闸门不变）。
+  if (props.implicitIntervalConfirmation && ['confirm', 'complete'].includes(action)) payload.intervals_confirmed = true
   try { populate((await decideTaskReview(props.reviewId, payload)).review); emit('updated', review.value) }
   catch (e) { error.value = e.message } finally { submitting.value = false }
 }

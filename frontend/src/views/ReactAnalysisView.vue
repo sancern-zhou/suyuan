@@ -668,6 +668,9 @@ const handleSidebarAction = async (actionId) => {
     case 'quick-prompts-management':
       showManagementPanel('quick-prompts-management')
       break
+    case 'ops-audit-evaluation':
+      showManagementPanel('ops-audit-evaluation')
+      break
     case 'knowledge-base':
       console.log('[ReactAnalysisView] Showing knowledge-base panel')
       showManagementPanel('knowledge-base')
