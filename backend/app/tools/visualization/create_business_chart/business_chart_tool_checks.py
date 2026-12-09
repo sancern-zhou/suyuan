@@ -288,8 +288,9 @@ async def test_business_chart_returns_resource_refs_and_resume_hints():
     assert result["refs"]["visuals"][0]["tool_path"] == str(image_path)
     assert result["llm_resume"]["source_file_path"] == "/configured/data/root/sessions/agent_session_test/data/resource-refs.json"
     assert result["llm_resume"]["generated_visuals"][0]["tool_path"] == str(image_path)
-    assert str(image_path) in result["llm_resume"]["tool_hint"]
-    assert "Do not place this server path" in result["llm_resume"]["tool_hint"]
+    # resume 提示不携带发布前绝对路径（内嵌以 chart_references 规范路径与 [[chart:…]] 标记为准）
+    assert str(image_path) not in result["llm_resume"]["tool_hint"]
+    assert "Do not place any server path" in result["llm_resume"]["tool_hint"]
 
 
 @pytest.mark.asyncio
@@ -593,7 +594,7 @@ def test_dual_axis_line_uses_distinct_series_colors_across_axes():
         )
         left_color = ax.lines[0].get_color()
         right_color = fig.axes[1].lines[0].get_color()
-        assert (left_color, right_color) == SERIES_COLORS[:2]
+        assert [left_color, right_color] == SERIES_COLORS[:2]
         assert left_color != right_color
     finally:
         plt.close(fig)

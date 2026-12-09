@@ -20,6 +20,7 @@ class ManageAssistantRunsTool(LLMTool):
         super().__init__(
             name="manage_assistant_runs",
             description=description,
+            summary="跟踪本人委派的后台运行：查状态、读结果、取消、补充要求。",
             category=ToolCategory.TASK_MANAGEMENT,
             requires_context=True,
             function_schema={

@@ -831,22 +831,75 @@ def get_detailed_schemas_for_tools(
 # 反而让模型多付一轮 tool_search 往返。
 DEFERRED_STUB_SCHEMA_CHAR_FLOOR = 600
 
-_DEFERRED_STUB_HINT = (
-    "［参数契约未常驻］本工具的参数结构未注入本次请求："
-    "先调用 tool_search 查询本工具名获取完整参数契约，再按契约调用。"
-)
+# 存根描述上限（摘要 + 提示行整体）：存根只回答「这个工具能不能干这件事」，
+# 用法与契约走 tool_search 与工具文档。超过此长度说明又在往存根里塞使用说明
+# （2026-12-09 实测：35 个存根的描述共 17K 字符，比参数契约还大 6 倍，
+# 存根化只省了参数、没省描述）。
+DEFERRED_STUB_DESCRIPTION_CAP = 160
+
+_DEFERRED_STUB_HINT = "［参数契约未常驻］先 tool_search 查本工具名取完整契约。"
+
+_SENTENCE_SEPARATORS = ("。", "！", "？", ". ")
 
 
-def make_stub_schema(schema: Dict[str, Any]) -> Dict[str, Any]:
-    """把完整 schema 降为薄存根：保留 name 与路由描述，参数契约替换为宽松对象。
+def _first_sentence(text: str, limit: int) -> str:
+    """取描述首句作存根摘要；首句超限时按 limit 截断。
 
-    与「工具描述只放路由」的既有策略一致——描述（路由知识）常驻，
-    parameters（契约主体，瘦身运动后的上下文大头）按需。
+    中英混排：中文按句号/感叹/问号断句，英文按 ``. `` 断句；取最先出现且不超
+    限的断点，避免「首句本身 200 字」时在半截词上截断。
+    """
+    flat = " ".join((text or "").split())
+    if not flat:
+        return ""
+    ends = []
+    for separator in _SENTENCE_SEPARATORS:
+        index = flat.find(separator)
+        if index != -1:
+            ends.append(index + len(separator))
+    within = [end for end in ends if end <= limit]
+    return flat[: min(within)] if within else flat[:limit]
+
+
+def declared_stub_summary(tool_name: str) -> Optional[str]:
+    """工具声明的存根摘要（LLMTool.summary，带外字段，不进 provider schema）。
+
+    未声明、未注册或摘要为空时返回 None，由调用方回退到描述首句。
+    """
+    try:
+        tool_data = global_tool_registry.get_tool_data(tool_name)
+    except Exception:  # noqa: BLE001 — 摘要解析失败不阻断存根化
+        return None
+    tool = (tool_data or {}).get("tool")
+    summary = getattr(tool, "summary", None)
+    if isinstance(summary, str) and summary.strip():
+        return summary.strip()
+    return None
+
+
+def make_stub_schema(
+    schema: Dict[str, Any], summary: Optional[str] = None
+) -> Dict[str, Any]:
+    """把完整 schema 降为薄存根：name + 一句路由摘要，参数契约替换为宽松对象。
+
+    存根只承担路由判断（要不要用这个工具），不承担用法教学。完整描述与契约由
+    tool_search 按需返回——其候选集取全量 schema（见 ToolSearchTool._deferred_candidates），
+    不受存根瘦身影响，检索召回不退化。
+
+    Args:
+        schema: 完整 schema。
+        summary: 工具显式声明的一句摘要；为空时回退到描述首句。
     """
     description = schema.get("description") or ""
+    route_budget = DEFERRED_STUB_DESCRIPTION_CAP - len(_DEFERRED_STUB_HINT) - 1
+    declared = (summary or "").strip()
+    if declared:
+        # 显式摘要超预算同样是回退信号：截断保证上限是硬约束，守门测试会报出来。
+        route = declared if len(declared) <= route_budget else declared[:route_budget].rstrip()
+    else:
+        route = _first_sentence(description, route_budget)
     return {
-        "name": schema.get("name"),
-        "description": f"{description}\n{_DEFERRED_STUB_HINT}".strip(),
+        "name": schema.get("name") or schema.get("function", {}).get("name"),
+        "description": f"{route}\n{_DEFERRED_STUB_HINT}".strip(),
         # 宽松参数对象：模型盲调不被 schema 拦截（executor 按名分发，
         # 工具自行校验），失败时兜底注入完整 schema（错误信息即召回钩子）。
         "parameters": {"type": "object", "properties": {}, "additionalProperties": True},
@@ -911,7 +964,7 @@ def apply_deferred_tool_stubs(
         if name in deferred_names and name not in discovered:
             original_chars = len(json.dumps(schema, ensure_ascii=False, default=str))
             if original_chars > DEFERRED_STUB_SCHEMA_CHAR_FLOOR:
-                stub = make_stub_schema(schema)
+                stub = make_stub_schema(schema, declared_stub_summary(name))
                 stub_chars = len(json.dumps(stub, ensure_ascii=False, default=str))
                 saved_chars += original_chars - stub_chars
                 stubbed += 1

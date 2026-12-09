@@ -6,7 +6,16 @@ Beijing/Tianjin/Shanghai/Chongqing each render as one unit). Pass `records`
 with `adcode` (preferred, e.g. 320100) or `city` name plus a numeric `value`,
 or `cities` plus `values`; set `metric` to `AQI`, `PM2.5`, `PM10`, `O3`,
 `NO2`, `SO2`, or `CO`, or supply `options.breaks` (5 ascending thresholds)
-for any other measure. The renderer loads the versioned
+for any other measure. The HJ 633-2026 six-level coloring and the class
+legend (优/良/轻度/中度/重度/严重) apply ONLY to AQI and the six criteria
+pollutants listed above — never to other measures such as VOCs. When
+`options.breaks` is supplied (required for any non-standard metric), the map
+renders with a neutral band palette and numeric interval legend labels
+(`≤b1`, `b1~b2`, …, `>b5`) instead of the standard class colors and labels,
+so a non-standard measure can never be presented with the official AQI
+legend; the metadata reports `color_scale` (`hj633_six_level` vs
+`generic_band`) and the actual `level_labels`. The renderer loads the
+versioned
 `assets/china_city_boundaries.geojson` (rebuild with
 `provision_boundaries.py`, offline asset, no runtime download) by default, or
 uses an inline GeoJSON FeatureCollection supplied in
@@ -22,8 +31,11 @@ center city with a star. Optional interpolated-surface mode: set
 `options.render_mode: "idw"` to paint a smooth IDW field from the city
 centroid sample points instead of solid polygon fills (requires at least 8
 valid cities; the field is painted with a continuous color ramp anchored on
-the six HJ 633 class colors (smooth transitions between class anchor values,
-no hard band edges), clipped to the union of the data-city polygons by
+the class colors of the active scale — the six HJ 633 class colors for AQI
+and the six criteria pollutants (smooth transitions between class anchor
+values, no hard band edges), or the neutral band palette for custom-break
+measures (same rule as above: non-standard metrics never get the official
+class colors or legend) — clipped to the union of the data-city polygons by
 default (`options.idw_clip: "cities"` — areas outside the target cities stay
 white so extrapolation is never mistaken for data) or to all land in the
 viewport (`options.idw_clip: "land"`, coastline-precise like mainstream AQI

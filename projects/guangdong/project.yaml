@@ -5,7 +5,9 @@ modules:
 frontend:
   theme: default
   brand_name: 风清气智
-  features: {}
+  features:
+    # 工单审核评测标注页（管理员）：后端路由与前端管理面板按此开关显隐。
+    ops_audit_evaluation: true
   agent_modes:
     - assistant
     - ppt

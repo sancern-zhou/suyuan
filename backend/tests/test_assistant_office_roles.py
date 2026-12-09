@@ -105,8 +105,9 @@ def test_web_assistant_routes_formal_reports_to_the_platform_and_keeps_workspace
     assert "项目自定义助手提示词" in web_prompt
     assert "引导用户到项目已开放的「报告」模式完成" in web_prompt
     assert web_prompt.index("1. 正式报告") < web_prompt.index("2. 范围清楚")
-    assert "3. 一个任务需要专业能力" in web_prompt
-    assert "4. 只有存在值得并行" in web_prompt
+    # 委派判据已收敛到工具描述（call_sub_agent / run_agent_workflow）；
+    # 提示词只保留「直接做优先、必要时才委派」的分工原则（两版共有）。
+    assert "范围清楚且能用当前能力在对话内交付的任务，直接完成" in web_prompt
     assert "报告在报告模式或委派内完成" not in web_prompt
     assert "报告在报告模式或委派内完成" in legacy_prompt
     for mode in ("report", "query", "expert"):

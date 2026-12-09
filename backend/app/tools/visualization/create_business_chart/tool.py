@@ -104,6 +104,8 @@ class CreateBusinessChartTool(LLMTool):
             "问数交互图使用 execute_echarts_python，静态分析及报告图使用 execute_python。"
             "city_boundary_map 绘制全国任意城市集合的行政区填色地图（adcode/城市名匹配、视野随数据自适应、可选分组边框；"
             "options.render_mode=idw 为 IDW 插值示意：采样点为城市点，或带 longitude/latitude 的站点记录，须≥8点且仅示意不得当实测场）；"
+            "HJ 633 六级标准配色与等级图例仅适用 AQI 与六参数，其他指标（如 VOCs）不得自动套用，"
+            "须提供自定义 breaks 并以中性色带渲染（细则见图型文档）；"
             "weather_timeseries 绘制连续 1–7 天风向、风速、温度、降水概率、湿度五要素，禁止叠加污染物或重叠不同日期曲线；"
             "气象背景叠加污染物使用 wind_timeseries；纯风向频率图使用 Python，不得用占位浓度制作污染物风玫瑰。"
             "现成业务图可作为组合报告素材复用；尚未覆盖的自定义分析、分面、多子图和科研图表使用 execute_python + matplotlib/seaborn。"

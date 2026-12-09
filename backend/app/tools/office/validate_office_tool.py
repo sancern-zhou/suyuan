@@ -108,16 +108,21 @@ def _structure_issues(issues: List[Dict[str, Any]], severity_map: Dict[str, str]
     return structured
 
 
+_VALIDATE_OFFICE_DESCRIPTION = (
+    "校验 DOCX/XLSX 交付文件：docx 渲染页检（空白页/字体）+ 标题层级结构检查；"
+    "xlsx 读回校验（公式错误值/空表/表名/列宽/冻结窗格）。"
+    "返回 structured_issues 与 gate（passed/needs_revision/qa_failed）。"
+    "生成前先 view_skill: docx_authoring / xlsx_authoring。"
+    "gate 通过即交付：不追 1pt 级瑕疵、不为格式细节无限打磨反复返工。"
+    "要出正式长文或报告时，优先用 create_report_package 写 qmd 渲染，手写 python-docx 只在模板不适用时才用。"
+)
+
+
 class ValidateOfficeTool(LLMTool):
     def __init__(self):
         super().__init__(
             name="validate_office",
-            description=(
-                "校验 DOCX/XLSX 交付文件：docx 渲染页检（空白页/字体）+ 标题层级结构检查；"
-                "xlsx 读回校验（公式错误值/空表/表名/列宽/冻结窗格）。"
-                "返回 structured_issues 与 gate（passed/needs_revision/qa_failed）。"
-                "生成前先 view_skill: docx_authoring / xlsx_authoring。"
-            ),
+            description=_VALIDATE_OFFICE_DESCRIPTION,
             category=ToolCategory.QUERY,
             version="1.0.0",
             requires_context=False,
@@ -442,10 +447,7 @@ class ValidateOfficeTool(LLMTool):
     def get_function_schema(self) -> Dict[str, Any]:
         return {
             "name": "validate_office",
-            "description": (
-                "校验 DOCX/XLSX 交付文件并返回 structured_issues 与 gate。"
-                "docx：渲染页检（空白页/字体）+ 标题层级；xlsx：公式错误值/空表/表名/列宽/冻结窗格。"
-            ),
+            "description": _VALIDATE_OFFICE_DESCRIPTION,
             "parameters": {
                 "type": "object",
                 "properties": {
