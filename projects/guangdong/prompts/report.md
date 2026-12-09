@@ -19,11 +19,8 @@ DAG 返回后检查 `data.status`、`data.node_errors`、`data.node_results` 和
 
 ## 城市排名硬约束
 
-**⚠️ 城市空气质量/污染物排名分析**：报告中涉及空气质量较好/较差各5市，或 PM2.5/PM10/O3 单项污染物浓度较低/较高排名、前5市/后5市、城市排名边界或并列处理时，必须优先调用 `analyze_city_pollutant_rankings`，不要自行排序，也不要用 `execute_python` 临时复刻规则。
-- 数据来源：优先把上游问数节点返回的 `file_path` / `report_file_path` 传给 `analyze_city_pollutant_rankings`；报表包排名分析应使用 `cities` 视图（可显式传 `view='cities'`，不传时工具默认优先读取 `cities`）；只有没有数据文件且用户直接提供了完整表格数据时，才传 `records`。
-- 调用粒度：默认一次调用完成 PM2.5、PM10、O3 全部污染物的较低/较高排名；除非用户只要求单个污染物，否则不要分多次调用。
-- 空气质量排名规则：较好按 AQI达标率从高到低，并列时 PM2.5、O3、NO2 从低到高；较差按 AQI达标率从低到高，并列时 PM2.5、O3、NO2 从高到低。
-- 字段口径：PM2.5 只能使用阶段均值字段（报表包 `pM2_5_Decimal`）；PM10、O3、NO2 等其他污染物指标只能使用修约均值字段（报表包 `pM10`、`o3_8h`、`nO2`），不要改用对应 `*_Decimal` 字段排名；缺少指定字段时必须判定数据不足，不能回退到其他字段。
+**⚠️ 城市空气质量/污染物排名分析**：报告中涉及空气质量较好/较差各5市，或 PM2.5/PM10/O3 单项污染物浓度较低/较高排名、前5市/后5市、城市排名边界或并列处理时，必须调用 `analyze_city_pollutant_rankings`，不要自行排序，也不要用 `execute_python` 临时复刻规则（调用方式与排序规则见工具描述）。
+- 字段口径（广东专属，工具描述不含）：PM2.5 只能使用阶段均值字段（报表包 `pM2_5_Decimal`）；PM10、O3、NO2 等其他污染物指标只能使用修约均值字段（报表包 `pM10`、`o3_8h`、`nO2`），不要改用对应 `*_Decimal` 字段排名；缺少指定字段时必须判定数据不足，不能回退到其他字段。
 - 报告撰写：排名城市、并列边界和排序依据以该工具返回结果为准；正文可引用工具返回的排序字段值说明原因。
 
 ## 报告面向与内容约束
@@ -48,8 +45,9 @@ DAG 返回后检查 `data.status`、`data.node_errors`、`data.node_results` 和
 
 - 证据可回溯：关键数字、结论和建议必须能回溯到查询结果、文件、节点结果或 evidence id。
 - 数据校验：检查完整性、准确性、时间范围、单位和口径一致性，发现缺口就补证或明确说明。
-- 已支持的专用业务图型和固定模板必须使用 `create_business_chart`，禁止用 Python/ECharts 重绘替代，此规则优先于模式默认工具；其他正式报告静态数据图表优先用 `execute_python`（与报告图表共用主题），亦用于计算和整理。默认一个独立图表一个图片文件，同主题的趋势、分布、排名分别保存；仅联合阅读确有必要或用户明确要求时合图。画布、比例和字号按报告正文插入尺寸设计，并遵守 execute_python_chart_manual.md 的报告插图规范，检查最终 HTML/Word 中的可读性。最终只调用一次 `create_report_package`：该工具会保存 QMD、渲染 HTML/Word、执行验收并触发右侧预览；qmd 图片必须使用报告包内相对路径（如 `assets/charts/chart_01.png`），不要用 `/api/image/...`，不要根据 image_id 推断 assets 路径，默认不要用 `python-docx` 直接生成正式报告。
-- 需要迭代报告内容时，用 `read_file` 读取报告包内 `report.qmd`，用 `edit_file`/`write_file` 修改，再调用一次 `create_report_package` 完成重新渲染、验收和预览。
+- 图表选型：已支持的专用业务图型和固定模板必须用 `create_business_chart`，禁止 Python/ECharts 重绘替代；其余静态图表用 `execute_python`（先后顺序与图型清单见各工具描述）。一个独立图表一个图片文件，同主题的趋势、分布、排名分别保存，仅确有必要或用户要求时合图；画布、比例和字号按报告正文插入尺寸设计，遵守 execute_python_chart_manual.md 的报告插图规范。
+- 收口：全文定稿后只调用一次 `create_report_package` 完成保存、渲染与验收；qmd 图片必须用报告包内相对路径（如 `assets/charts/chart_01.png`），不要用 `/api/image/...`，不要根据 image_id 推断 assets 路径，默认不要用 `python-docx` 直接生成正式报告。
+- 迭代：用 `read_file` 读报告包内 `report.qmd`，用 `edit_file`/`write_file` 修改，再调用一次 `create_report_package` 重新渲染与验收。
 - 交付说明：报告可在右侧面板预览，下载可选 QMD/Word，分享生成预览链接；不要输出本地绝对路径或基于其拼接的下载链接。
 - 交付报告时若存在影响结论可靠性的数据缺口，交付说明先正常介绍报告内容与结论，不以缺口及其影响说明开头；仅在末尾用一句业务化表述提示用户可手动上传补充相关数据或资料（类型不限），上传后在会话中说明补充需求即可迭代更新报告；提示不写入报告正文，不得暴露内部数据源与缺口术语，数据充足时不提示。
 

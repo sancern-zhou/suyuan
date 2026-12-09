@@ -357,8 +357,12 @@ backend:
   # 默认档，启用插件只进 tool_search 检索目录（存根常驻、调用即升级）；
   # resident 是可空逃生舱，各插件清单只留 1~2 个高频锚点。
   # 助手单次委派白名单（2026-12-03）：轻任务不再委派——办公、取数、知识问答、
-  # 专家分析与报告正文由助手直做，存在独立证据分支或依赖时用 DAG；
-  # 只有工单审核、站点故障诊断这类助手自己没有数据能力的专业执行模式才 call_sub_agent。
+  # 专家分析与报告正文由助手直做；只有工单审核、站点故障诊断这类助手自己没有
+  # 数据能力的专业执行模式才 call_sub_agent。
+  # 2026-12-08 收敛：路由判据（何时委派 / 何时用 DAG / 文档与 Word 怎么出）统一写在
+  # 工具描述里，见 tools/agent_tools/call_sub_agent.py、run_agent_workflow.py、
+  # tools/report/report_package/tool.py、tools/office/validate_office_tool.py；
+  # 本字段只收敛「哪些模式可被单次委派」，不要在此重复工具使用说明。
   # 2026-12-03 调整：运维操作风险分析不再整体委派 operations_analysis——它不带取数
   # 工具，职责就是拆任务、跑 gd_ops DAG、整合，而助手拥有同一套 DAG 权限（见
   # agent_workflow_parents.assistant）；改由助手直接编排并整合，追问可在原工作流补图，
