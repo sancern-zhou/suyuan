@@ -17,7 +17,9 @@ import structlog
 from config.settings import settings
 import httpx
 from app.utils.llm_context_logger import get_llm_context_logger
-from app.services.model_trajectory import trace_model_call, update_trajectory_provider, plain
+from app.services.model_trajectory import (
+    trace_model_call, update_trajectory_provider, record_json_trajectory_usage, plain,
+)
 from app.services.llm_failover import (
     LLMFailoverError,
     LLMResponseRejectedError,
@@ -2190,6 +2192,7 @@ class LLMService:
         # 理论上不会到达这里，但为了类型检查完整性
         raise last_error
 
+    @trace_model_call
     async def call_llm_with_json_response(
         self,
         prompt: str,
@@ -2240,6 +2243,8 @@ class LLMService:
                     continue
 
                 try:
+                    update_trajectory_provider(self)
+                    record_json_trajectory_usage(None)
                     result = await self._run_llm_request_with_global_limit(
                         "json_response",
                         lambda: self._call_llm_with_json_response_once(prompt, max_retries=max_retries),
@@ -2336,6 +2341,7 @@ class LLMService:
                     response = await client.post(url, headers=headers, json=payload)
                     response.raise_for_status()
                     data = response.json()
+                    record_json_trajectory_usage(data.get("usage"))
 
                     # 提取响应内容
                     content = data.get("choices", [{}])[0].get("message", {}).get("content", "")
@@ -2449,6 +2455,7 @@ class LLMService:
                     messages=[{"role": "user", "content": prompt}],
                     temperature=self.temperature,
                 )
+                record_json_trajectory_usage(response.get("usage"))
                 content = self._extract_text_from_anthropic_content(response.get("content", []))
                 result = self._parse_json_response_content(content)
                 logger.info(

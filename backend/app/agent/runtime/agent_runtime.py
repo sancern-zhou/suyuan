@@ -264,7 +264,7 @@ class AgentRuntime:
                 )
             }
             deferred_names = frozenset(deferred_names) | frozenset(plugin_candidates)
-        hidden_tools = self._web_assistant_hidden_tools(state)
+        hidden_tools = self._web_assistant_hidden_tools(state) | self._admin_hidden_tools()
         deferred_names = deferred_names - hidden_tools
         registry = getattr(self.executor, "tool_registry", None)
         if not deferred_names or not isinstance(registry, dict):
@@ -1593,9 +1593,26 @@ class AgentRuntime:
             return WEB_ASSISTANT_HIDDEN_TOOLS
         return frozenset()
 
+    def _admin_hidden_tools(self) -> frozenset[str]:
+        """项目声明为仅管理员的工具：非管理员本轮完全不暴露。
+
+        以服务端写入的运行时身份判定（`admin_scope`），管理员返回空集，
+        项目未声明时同样立即返回空集——其它项目零行为变化。
+        """
+        from app.agent.admin_scope import is_admin_runtime, restricted_tools_for_admin
+
+        metadata = getattr(self.executor, "runtime_metadata", None)
+        return restricted_tools_for_admin(is_admin_runtime(metadata))
+
     def _allowed_tool_names_for_state(self, state: RunState) -> Optional[List[str]]:
         if state.mode == "custom" and hasattr(self.executor, "tool_registry"):
-            return list(self.executor.tool_registry.keys())
+            # 自定义会话的工具表来自持久化声明；管理员专属工具仍按当前身份裁剪，
+            # 避免旧会话把工具名带回非管理员。
+            from app.agent.admin_scope import filter_tool_names
+
+            return filter_tool_names(
+                list(self.executor.tool_registry.keys()), self._admin_hidden_tools()
+            )
         from app.agent.prompts.tool_registry import get_tools_by_mode
 
         names = list(get_tools_by_mode(state.mode).keys())
@@ -1642,7 +1659,7 @@ class AgentRuntime:
                 for name in ("submit_result", "escalate", "report_finding")
             ):
                 return None
-        hidden_tools = self._web_assistant_hidden_tools(state)
+        hidden_tools = self._web_assistant_hidden_tools(state) | self._admin_hidden_tools()
         return list(dict.fromkeys(name for name in names if name not in hidden_tools))
 
     def _fixed_workflow_blocked_observation(
@@ -2301,6 +2318,15 @@ class AgentRuntime:
                 skill_id for plugin in plugins for skill_id in plugin.manifest.skills
             )
         )
+        # 项目声明为仅管理员的技能：不进非管理员的目录公告（正文由
+        # view_skill/list_skills 与执行层分别把守，宣称层先不暴露）。
+        from app.agent.admin_scope import is_admin_runtime, restricted_skills_for_admin
+
+        hidden_skills = restricted_skills_for_admin(
+            is_admin_runtime(getattr(executor, "runtime_metadata", None))
+        )
+        if hidden_skills:
+            skill_ids = [skill_id for skill_id in skill_ids if skill_id not in hidden_skills]
         state.skill_catalog_announced = True
         if not skill_ids:
             return
