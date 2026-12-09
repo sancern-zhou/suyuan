@@ -103,6 +103,9 @@ ROUTER_REGISTRY = [
     RouterSpec("app.api.skills_routes", optional=True, description="Skills management"),
     RouterSpec("app.api.plugin_routes", description="Plugin enablement", owner="core"),
     RouterSpec("app.api.exam_routes", optional=True, description="Exam question review"),
+    # 项目专属路由：模块在项目分支，其他项目不导入，靠功能开关注册。
+    RouterSpec("app.api.gd_ops_audit_evaluation_routes", optional=True,
+               description="Guangdong work-order audit evaluation labeling", required_feature="ops_audit_evaluation"),
     # System routes are registered last to preserve app/main.py route ordering.
     RouterSpec("app.api.system", description="System routes", owner="core"),
 ]

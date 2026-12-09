@@ -10,6 +10,8 @@ frontend:
     era5HistoricalBackfill: false
     # 全站助手浮球/浮窗：登录后任意非公开页面可见（App 根节点挂载）。
     assistant_floating: true
+    # 工单审核评测标注页（管理员）：后端路由与前端管理面板按此开关显隐。
+    ops_audit_evaluation: true
   # 2026-12-04 新对话页改版：登录后默认直接进入助手模式聊天页（综合入口），
   # 不再先落智能体平台门户；门户仍可从侧边栏「智能体平台」进入。
   assistant_landing: true

@@ -710,10 +710,21 @@ const allModules = [
     badge: '工具',
     isAction: true,
     requiredModule: 'legacy'
+  },
+  {
+    id: 'ops-audit-evaluation',
+    name: '评测标注',
+    abbr: '评测',
+    desc: '按待标注清单复核工单审核结果',
+    adminOnly: true,
+    badge: '管理',
+    isAction: true,
+    requiredModule: 'legacy',
+    requiredFeature: 'ops_audit_evaluation'
   }
 ]
 
-const modules = filterSidebarModules(allModules, projectConfig.hasModule)
+const modules = filterSidebarModules(allModules, projectConfig.hasModule, projectConfig.hasFeature)
 
 // 共享对话按项目模块声明显隐：project.yaml modules 含 shared-conversations 才展示。
 const showSharedConversations = projectConfig.hasModule('shared-conversations')
@@ -831,6 +842,12 @@ const moduleIcons = {
       <path d="M4 20l8.8-8.8" />
       <path d="M9 4h4v4H9z" />
       <path d="M4 11h4v4H4z" />
+    </svg>
+  `,
+  'ops-audit-evaluation': `
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M4 6.5h9M4 12h6M4 17.5h7" />
+      <path d="m14.5 15.5 2.2 2.2 4.3-4.3" />
     </svg>
   `,
   'skills-management': `
