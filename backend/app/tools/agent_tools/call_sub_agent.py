@@ -160,7 +160,11 @@ class CallSubAgentTool(LLMTool):
         function_schema = {
             "name": "call_sub_agent",
             "description": (
-                "调用另一个 Agent 模式执行任务；继续旧会话需传 session_id。"
+                "把任务委派给一个专业子 Agent 模式执行，返回其结果与证据；继续旧会话需传 session_id。"
+                "只用于重任务：目标模式具备当前会话没有的专业数据或执行能力（如工单审核、站点故障诊断），"
+                "或需要独立上下文隔离大输出、长时后台执行。可委派目标以 target_mode 枚举为准，不在枚举里的任务不要委派。"
+                "取数、图表、知识问答、文档阅读与制作、报告正文能直接做就直接做，不要为此委派。"
+                "顺序多步骤或单件交付不需要 DAG；确需并行拆多个独立分支时用 run_agent_workflow。"
                 "office 办公任务默认不自动复用无关旧子会话。"
             ),
             "parameters": {

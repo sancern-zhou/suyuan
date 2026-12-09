@@ -99,6 +99,10 @@ def _orchestration_skill_hint() -> str:
 # 不在 import 期固化——测试切换项目后（tests/conftest.py
 # rebind_project_bound_state）仍需正确降级到精简描述。
 _WORKFLOW_SCHEMA_DESCRIPTION_HEAD = (
+    "【何时才用】DAG 只买两样东西：并行加速与上下文隔离，代价是多轮模型调用与结果整合。"
+    "必须同时满足才用：①任务重到单节点做不完或会耗尽上下文；②能拆成真正并行的独立分支。"
+    "顺序执行的多个步骤、单件交付、只是步骤多或耗时长，都不构成 DAG 理由——那些直接做，或必要时单次 call_sub_agent。"
+    "有新增能力的工作直接做；已有专门工具的活（取数、文档制作、报告正文）用那个工具。\n"
     "提交一个 DAG 工作流：节点按 dependencies 并行或串行执行，适合问数、专家研判、"
     "多源数据分析与分阶段报告等需要多子 Agent 协作的任务；单一取数或单问题委派直接用 call_sub_agent。"
     "编排由你自主决定节点数量、target_mode 与 goal：每个节点必须有唯一 task_id、target_mode、goal，"

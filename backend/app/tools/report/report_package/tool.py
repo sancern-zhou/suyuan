@@ -457,6 +457,12 @@ class CreateReportPackageTool(LLMTool):
                 "创建正式 Quarto ReportPackage；调用前读 "
                 "backend/app/tools/report/report_package/references/index.md。"
                 "禁止 R 和 /api/image；资源传真实路径到 assets。"
+                "需要交付结构化长文或正式报告时优先用本工具：写一次 report.qmd，"
+                "output_formats 传 ['html','docx'] 一次渲染 HTML 与 DOCX，无需手写 python-docx 排版，"
+                "也不要交给 office 子 Agent 做单件排版。"
+                "用户没指定交付格式时优先给 HTML 预览（可在线阅读、便于修改）并说明可按需出 DOCX；"
+                "确实不确定时先问一句，不要默认埋头做 Word。"
+                "简单或临时文档不必建报告包，直接用 write_file/execute_python 生成。"
             ),
             category=ToolCategory.REPORTING,
             version="1.0.0",

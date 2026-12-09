@@ -133,9 +133,34 @@ def test_assistant_prompt_carries_memory_contract_only_with_path():
 def test_assistant_still_delegates_office_work_and_keeps_media_rules():
     prompt = build_react_system_prompt("assistant")
 
-    assert "格式化文档制作、批量加工交给 office 子 Agent" in prompt
-    assert "manage_assistant_runs 查询真实状态" in prompt
+    # 路由判据收敛到工具描述（2026-12-08）：提示词不再写具体工具使用说明。
+    assert "格式化文档制作、批量加工交给 office 子 Agent" not in prompt
+    assert "manage_assistant_runs 查询真实状态" not in prompt
+    # 不越界写二进制文档这条护栏仍留在提示词（属输出规范）。
+    assert "edit_file 不用于直接修改 Word、Excel、PDF" in prompt
     assert "[[chart:已发布文件路径]]" in prompt
+
+
+def test_tool_routing_lives_in_tool_descriptions_not_the_prompt():
+    """工具选择策略的唯一写入点是工具描述，避免提示词与描述两处对齐。"""
+    from app.tools.agent_tools.call_sub_agent import CallSubAgentTool
+    from app.tools.agent_tools.run_agent_workflow import RunAgentWorkflowTool
+    from app.tools.report.report_package.tool import CreateReportPackageTool
+
+    sub_desc = CallSubAgentTool().function_schema["description"]
+    assert "只用于重任务" in sub_desc
+    assert "不要为此委派" in sub_desc
+
+    workflow_desc = RunAgentWorkflowTool().function_schema["description"]
+    assert "【何时才用】" in workflow_desc
+    assert "真正并行的独立分支" in workflow_desc
+    assert "都不构成 DAG 理由" in workflow_desc
+
+    report_desc = CreateReportPackageTool().function_schema["description"]
+    assert "优先用本工具" in report_desc
+    assert "output_formats" in report_desc
+    # 交付格式判断落在这里，不在系统提示词
+    assert "HTML 预览" in report_desc
 
 
 def _builder():

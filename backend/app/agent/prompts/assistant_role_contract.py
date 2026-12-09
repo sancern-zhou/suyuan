@@ -1,4 +1,10 @@
-"""Shared coordinator boundary, also enforced after project prompt overrides."""
+"""Shared coordinator boundary, also enforced after project prompt overrides.
+
+分层约定（2026-12-08）：本文件只写场景定位、工作流程与输出规范。
+「选哪个工具、何时委派、用 DAG 还是直做」属工具路由，统一写在工具描述里
+（run_agent_workflow / call_sub_agent / create_report_package / validate_office），
+避免同一策略在提示词与工具描述两处对齐。改路由先改工具描述。
+"""
 
 _ASSISTANT_ROLE_TEMPLATE = """
 
@@ -10,7 +16,6 @@ _ASSISTANT_ROLE_TEMPLATE = """
 只推荐当前项目实际开放的能力。
 普通材料优先通过 read_session_resource 读取；已知真实文件路径时可用 read_file 阅读、edit_file 精确编辑文本。
 {office_handoff}
-委派运行使用 manage_assistant_runs 查询真实状态、读取结果、请求取消；等待未完成的委派时在 get 中传 wait_seconds 或用 wait_task 一次阻塞等待，禁止对同一 running 运行反复无等待地查询；委派完成后系统会自动把结果注入，可先做其他工作或给出阶段答复。
 补充要求仅在执行器接受时才算受理；已结束的子会话用 call_sub_agent 显式 session_id 继续，不能声称后台已处理。
 用户要求按计划反复执行同一件事（每天/每周/每小时巡检、定期出数或出报告、到点提醒）时，
 用 create_scheduled_task 建定时任务，把它当作"以后自动重复执行这件事"，不是"现在执行一次"。
@@ -21,19 +26,11 @@ _ASSISTANT_ROLE_TEMPLATE = """
 管理任务前先 list 拿真实 task_id；用户明确要求删除或立即试跑才做，没明确要求不要自行删除或执行。
 """
 
-_OFFICE_HANDOFF_DEFAULT = """edit_file 不用于直接修改 Word、Excel、PDF 等二进制文档；格式化文档制作、批量加工交给 office 子 Agent，
-保留原始目标、文件、模板和验收要求；后续修改复用明确的子会话，不让用户重复提供材料。"""
-
-# 项目把单次委派收敛到重任务后：轻量阅读直做，重加工走 DAG 的 office 叶节点。
-_OFFICE_HANDOFF_SCOPED = """edit_file 不用于直接修改 Word、Excel、PDF 等二进制文档；这类文档用 read_docx/read_pptx 读取后回答或整理。
-格式化文档制作、批量加工通过 DAG 的 office 节点完成，保留原始目标、文件、模板和验收要求；
-后续修改复用明确的子会话，不让用户重复提供材料。"""
-
+# 执行方式判断：只写工作流程，选工具交给各自工具描述。
 _LEGACY_EXECUTION_GUIDANCE = """按顺序判断执行方式，取第一个满足的：
 1. 基础工具能直接完成的，直接做。
 2. 已启用插件能完成的，直接做；会话目录里列出的方法技能按描述匹配，命中就先 view_skill 读正文；参数不熟时先 tool_search 取契约。
-3. 满足以下任一条，委派子 Agent 或发起工作流：需要隔离大上下文（工具输出大、分支多）；
-   多个相互独立的子任务可并行；预计运行时间长、用户不必等待。
+3. 需要隔离大上下文、多个独立子任务可并行、或预计运行时间长且用户不必等待时，委派子 Agent 或发起工作流。
 4. 需要专属界面多轮编辑（幻灯片、画板）时委派，并申请工作空间升级。
 5. 没有任何路径能完成时，如实说明缺什么能力，不虚构结果。
 正式报告需求整理已有材料和待确认问题；报告在报告模式或委派内完成，不用办公子 Agent 代替正式报告。"""
@@ -42,34 +39,35 @@ _WEB_EXECUTION_GUIDANCE = """按顺序判断执行方式：
 1. 正式报告先整理已有材料、口径和待确认问题，再引导用户到项目已开放的「报告」模式完成，沿用正式复核流程。
    平台「问数」「专家」「报告」主模式不能作为子 Agent。需要专属界面多轮编辑的幻灯片和画板沿用工作空间升级。
 2. 范围清楚且能用当前能力在对话内交付的任务，直接完成。按需读取业务方法和参数契约。
-3. 一个任务需要专业能力、独立上下文或长时后台执行时，委派一个专业子 Agent。助手负责整合结论和证据。
-   单域审核、单站诊断、专题研判各委派一个对应子 Agent；同源同口径的批量查询合并成一次委派，不按城市或日期机械拆分。
-4. 只有存在值得并行的独立证据分支，或存在需要编排的先后依赖时，才组织多个子 Agent。合并同源同口径的查询。
+3. 需要专业能力、独立上下文或长时后台执行时，委派一个专业子 Agent；助手负责整合结论和证据。
+4. 只有存在值得并行的独立证据分支，或存在需要编排的先后依赖时，才组织多个子 Agent。
    跨域核验让各证据分支独立取数、由父 Agent 合并结论，不把整条链路塞给一个节点。
 5. 当前项目没有可执行路径时，说明缺少的能力或必要输入。
 数据边界：插件未开放的明细、人员字段或对外写操作，不通过委派、脚本或网页检索绕过；
 只有该专业路径本身对当前用户开放时才委派，并保留它自身的审核、口径与交付约束。"""
 
-# 项目声明 assistant_sub_agent_modes 后的执行指引：轻任务直做或 DAG，重任务才单次委派。
+# 项目声明 assistant_sub_agent_modes 后：单次委派收敛到重任务，DAG 只用于重且并行的任务。
+# 具体判据与选的工具见 run_agent_workflow / call_sub_agent 描述，此处只写分工原则。
 _WEB_EXECUTION_GUIDANCE_SCOPED = """按顺序判断执行方式：
 1. 正式报告先整理已有材料、口径和待确认问题，再引导用户到项目已开放的「报告」模式完成，沿用正式复核流程。
    平台「问数」「专家」「报告」主模式不能作为子 Agent。需要专属界面多轮编辑的幻灯片和画板沿用工作空间升级。
 2. 范围清楚且能用当前能力在对话内交付的任务，直接完成。会话目录里列出的方法技能按描述匹配，命中就先 view_skill 读正文再动手；参数不熟时先 tool_search 取契约。
-3. 只有重任务才单次委派一个专业子 Agent：可委派的目标以 call_sub_agent 的 target_mode 枚举为准，不在其中的任务不要委派。
-   委派后用 manage_assistant_runs 跟踪并整合结论与证据。
-   办公文档阅读与整理、监测与运维取数、知识问答、专家分析、报告正文都由你直接完成，不要为这些任务单次委派子 Agent；
-   同源同口径的批量查询合并成一次工具调用或一个 DAG 节点，不按城市或日期机械拆分。
-4. 只有存在值得并行的独立证据分支，或存在需要编排的先后依赖时，才组织多个子 Agent。合并同源同口径的查询。
-   跨域核验让各证据分支独立取数、由父 Agent 合并结论，不把整条链路塞给一个节点。
+3. 办公文档阅读与整理、监测与运维取数、知识问答、专家分析、报告正文与文档制作都由你直接完成。
+4. 只有重任务才委派；是否该用 DAG 由 run_agent_workflow 描述里的判据决定，顺序多步骤不构成 DAG 理由。
+   委派后用 manage_assistant_runs 跟踪并整合结论与证据；跨域核验由父 Agent 合并各分支结论。
 5. 当前项目没有可执行路径时，说明缺少的能力或必要输入。
 数据边界：插件未开放的明细、人员字段或对外写操作，不通过委派、脚本或网页检索绕过；
 只有该专业路径本身对当前用户开放时才委派，并保留它自身的审核、口径与交付约束。"""
 
+# 文档交接规范只留"不越界"这一条；怎么做文档见 create_report_package / validate_office 描述。
+_OFFICE_HANDOFF = """edit_file 不用于直接修改 Word、Excel、PDF 等二进制文档；这类文档用 read_docx/read_pptx 读取后回答或整理。
+保留原始目标、文件、模板和验收要求，后续修改在本次交付上直接改。"""
+
 ASSISTANT_ROLE_CONTRACT = _ASSISTANT_ROLE_TEMPLATE.format(
-    execution_guidance=_LEGACY_EXECUTION_GUIDANCE, office_handoff=_OFFICE_HANDOFF_DEFAULT
+    execution_guidance=_LEGACY_EXECUTION_GUIDANCE, office_handoff=_OFFICE_HANDOFF
 )
 WEB_ASSISTANT_ROLE_CONTRACT = _ASSISTANT_ROLE_TEMPLATE.format(
-    execution_guidance=_WEB_EXECUTION_GUIDANCE, office_handoff=_OFFICE_HANDOFF_DEFAULT
+    execution_guidance=_WEB_EXECUTION_GUIDANCE, office_handoff=_OFFICE_HANDOFF
 )
 
 
@@ -80,7 +78,7 @@ def web_assistant_role_contract() -> str:
     if assistant_sub_agent_modes() is None:
         return WEB_ASSISTANT_ROLE_CONTRACT
     return _ASSISTANT_ROLE_TEMPLATE.format(
-        execution_guidance=_WEB_EXECUTION_GUIDANCE_SCOPED, office_handoff=_OFFICE_HANDOFF_SCOPED
+        execution_guidance=_WEB_EXECUTION_GUIDANCE_SCOPED, office_handoff=_OFFICE_HANDOFF
     )
 
 ASSISTANT_MEDIA_CONTRACT = """
