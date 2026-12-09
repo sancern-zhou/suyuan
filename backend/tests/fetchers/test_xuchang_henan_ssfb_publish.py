@@ -261,6 +261,32 @@ def test_city_fetcher_first_wave_without_day_hour_skips_days():
     assert client.calls[0][2] == "2026-10-16 03:00:00"
 
 
+@pytest.mark.parametrize("minute", [14, 20, 30])
+def test_city_fetcher_early_hour_non_last_wave_skips_days(minute):
+    """06:14/06:20/06:30 尚在 06:45 发布前/非末波，不抓日值。"""
+    client = _FakeClient()
+    fetcher = XuchangHenanSsfbCityPublishFetcher(
+        client=client,
+        storage=HenanSsfbMySqlStorage(url="mysql+aiomysql://u:p@127.0.0.1:13307/DataCrawler"),
+    )
+    fetcher._collect(datetime(2026, 10, 16, 6, minute, 0))
+    assert "days" not in [call[0] for call in client.calls]
+
+
+def test_city_fetcher_early_day_wave_fetches_days():
+    """06:55 末波在 06:45 发布后提前抓日值，07:14 首波仍保留复查。"""
+    client = _FakeClient()
+    fetcher = XuchangHenanSsfbCityPublishFetcher(
+        client=client,
+        storage=HenanSsfbMySqlStorage(url="mysql+aiomysql://u:p@127.0.0.1:13307/DataCrawler"),
+    )
+    fetcher._collect(datetime(2026, 10, 16, 6, 55, 0))
+    assert [call[0] for call in client.calls] == ["hours", "days"]
+    assert client.calls[0][2] == "2026-10-16 04:00:00"
+    assert client.calls[1][2] == "2026-10-14"
+    assert client.calls[1][3] == "2026-10-15"
+
+
 def test_city_fetcher_night_reconcile_window():
     client = _FakeClient()
     fetcher = XuchangHenanSsfbCityPublishFetcher(
@@ -359,6 +385,22 @@ def test_site_fetcher_day_hour_first_wave_fetches_days():
     site_calls = [call for call in client.calls if call[0].startswith("site_")]
     assert [call[0] for call in site_calls] == ["site_hours", "site_days", "site_days"]
     assert site_calls[0][2] == "2026-10-16 10:00:00"
+    assert [(call[2], call[3]) for call in site_calls[1:]] == [
+        ("2026-10-14", "2026-10-14"), ("2026-10-15", "2026-10-15"),
+    ]
+
+
+def test_site_fetcher_early_day_wave_fetches_days():
+    """站点日值同样在 06:57 末波提前抓取，07:16 首波复查。"""
+    client = _FakeClient()
+    fetcher = XuchangHenanSsfbSitePublishFetcher(
+        client=client,
+        storage=HenanSsfbMySqlStorage(url="mysql+aiomysql://u:p@127.0.0.1:13307/DataCrawler"),
+    )
+    fetcher._collect(datetime(2026, 10, 16, 6, 57, 0))
+    site_calls = [call for call in client.calls if call[0].startswith("site_")]
+    assert [call[0] for call in site_calls] == ["site_hours", "site_days", "site_days"]
+    assert site_calls[0][2] == "2026-10-16 04:00:00"
     assert [(call[2], call[3]) for call in site_calls[1:]] == [
         ("2026-10-14", "2026-10-14"), ("2026-10-15", "2026-10-15"),
     ]

@@ -143,6 +143,29 @@ def test_county_fetcher_day_hours_follow_first_wave():
     assert [call[0] for call in client.calls] == ["hours"]
 
 
+@pytest.mark.parametrize("minute", [18, 24])
+def test_county_fetcher_early_hour_non_last_wave_skips_days(minute):
+    """06:18/06:24 尚在 06:45 发布前/非末波，不抓日值。"""
+    client = _FakeClient()
+    fetcher = _make_fetcher(client, HenanCountyMySqlStorage(
+        url="mysql+aiomysql://u:p@127.0.0.1:13307/DataCrawler"))
+    fetcher._collect(datetime(2026, 10, 16, 6, minute, 0))
+    assert "days" not in [call[0] for call in client.calls]
+
+
+def test_county_fetcher_early_day_wave_fetches_days():
+    """06:59 末波在 06:45 发布后提前抓日值，07:18 首波仍保留复查。"""
+    client = _FakeClient()
+    fetcher = _make_fetcher(client, HenanCountyMySqlStorage(
+        url="mysql+aiomysql://u:p@127.0.0.1:13307/DataCrawler"))
+    fetcher._collect(datetime(2026, 10, 16, 6, 59, 0))
+    assert [call[0] for call in client.calls] == ["hours", "days", "days"]
+    assert client.calls[0][2] == "2026-10-16 04:00:00"
+    assert [(call[2], call[3]) for call in client.calls[1:]] == [
+        ("2026-10-14", "2026-10-14"), ("2026-10-15", "2026-10-15"),
+    ]
+
+
 def test_county_fetcher_night_reconcile_uses_two_day_window():
     """00:18 夜间对账走 2 天回看（190 组 ×3 天会触发平台 HTTP 500）。"""
     client = _FakeClient()
