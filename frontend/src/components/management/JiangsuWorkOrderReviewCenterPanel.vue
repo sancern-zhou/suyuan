@@ -126,7 +126,8 @@
                  左缩进留给骨架的队列浮层触发器，二者同行不重叠 -->
             <h4 class="wor-order-title" :title="entry.title">{{ workOrderData.order?.orderTitle || workOrderData.wo?.orderTitle || entry.title }}</h4>
             <!-- 版式复制运维平台故障工单详情页（FaultOrder.vue）：步骤条 → 工单类型 → 工单信息 →
-                 故障设备 → 处理过程 → 附件；平台详情未展示的其余登记字段收进"其他信息"，不丢审核可用信息 -->
+                 故障设备 → 步骤处理（故障处理/运维单位复核）→ 日志表 → 附件；
+                 平台详情未展示的其余登记字段收进"其他信息"，不丢审核可用信息 -->
             <ol v-if="woSteps.length" class="wor-wo-step" aria-label="工单步骤">
               <li v-for="(step, index) in woSteps" :key="index" class="wor-wo-step-item" :class="{ 'is-done': step.statusKey !== 'pending' }">
                 <div class="wor-wo-step-inner">
@@ -161,19 +162,53 @@
                 </div>
               </dl>
             </template>
-            <section v-if="filingDetails.length" class="wor-order-section">
-              <h5 class="wor-wo-heading">处理过程</h5>
-              <ol class="history-list">
-                <li v-for="(item, index) in filingDetails" :key="index">
-                  <strong>{{ item.step || '运维备注' }}</strong>
-                  <span>{{ item.content }}</span>
-                  <small>{{ [item.user, item.time ? formatTime(item.time) : ''].filter(Boolean).join(' · ') }}</small>
-                </li>
-              </ol>
-            </section>
-            <section v-if="woAttachments.length" class="wor-order-section">
-              <h5 class="wor-wo-heading">附件（{{ woAttachments.length }}）</h5>
-              <JiangsuWorkOrderAttachments :attachments="woAttachments" @preview="previewUrl = $event" />
+            <!-- 步骤处理：平台 FaultStepList 的只读版——故障处理看 是否作废/远程处理/处理方式/处理说明，
+                 运维单位审核/审批看 是否通过/审核说明，处理人/时间在提交后展示，附件按步骤挂 -->
+            <template v-for="section in woStepSections" :key="section.key">
+              <h5 class="wor-wo-heading">{{ section.title }}</h5>
+              <dl v-if="section.rows.length" class="wor-order-facts is-rows">
+                <div v-for="field in section.rows" :key="field.key" class="wor-order-fact">
+                  <dt>{{ field.label }}</dt>
+                  <dd>{{ field.value }}</dd>
+                </div>
+              </dl>
+              <JiangsuWorkOrderAttachments v-if="section.attachments.length" :attachments="section.attachments" @preview="previewUrl = $event" />
+            </template>
+            <!-- 日志表：平台 OrderLogs 的 8 列只读表格；窄栏放不下时横向滑动 -->
+            <template v-if="woLogs.length">
+              <h5 class="wor-wo-heading">日志表</h5>
+              <div class="wor-wo-table-wrap">
+                <table class="wor-wo-table">
+                  <thead>
+                    <tr>
+                      <th>序号</th>
+                      <th>步骤</th>
+                      <th>处理人</th>
+                      <th>开始时间</th>
+                      <th>结束时间</th>
+                      <th>说明</th>
+                      <th>处理状态</th>
+                      <th>超时信息</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr v-for="log in woLogs" :key="log.index">
+                      <td>{{ log.index }}</td>
+                      <td>{{ log.step }}</td>
+                      <td>{{ log.user }}</td>
+                      <td>{{ log.start ? factValue(log.start) : '' }}</td>
+                      <td>{{ log.end ? factValue(log.end) : '' }}</td>
+                      <td class="is-text">{{ log.remark }}</td>
+                      <td>{{ log.status }}</td>
+                      <td>{{ log.over }}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </template>
+            <section v-if="orphanAttachments.length" class="wor-order-section">
+              <h5 class="wor-wo-heading">附件（{{ orphanAttachments.length }}）</h5>
+              <JiangsuWorkOrderAttachments :attachments="orphanAttachments" @preview="previewUrl = $event" />
             </section>
             <template v-if="extraOrderFacts.length">
               <h5 class="wor-wo-heading">其他信息</h5>
@@ -1817,12 +1852,84 @@ const woAttachments = computed(() => (workOrderData.value.attachments || [])
       index,
       name,
       type,
+      // 平台附件自带 functionCode/typeCode（FaultProcess/FaultReview/FaultApprove），按步骤挂附件表用
+      typeCode: String(attachment?.typeCode || attachment?.type_code || ''),
       status: attachmentFailures.value.has(index) ? 'load_failed' : (attachment?.download_status || 'pending'),
       isImage,
       size: attachment?.size_bytes || 0,
       url: attachmentUrls.value[index] || null,
     }
   }))
+
+// 步骤处理章节（平台 FaultStepList）：按 stepList 的 orderDetailDto 只读复刻。
+// 故障处理看 是否作废/远程处理/处理方式/更换时间/处理说明，审核审批看 是否通过/审核说明，
+// 处理人/处理时间在提交后展示；CreateOrder 是建单步骤，平台不在步骤处理区展示。
+const STEP_PROCESS_TYPE_LABELS = { 1: '现场维修', 2: '返厂维修', 3: '换回原机', 4: '其他' }
+const woStepSections = computed(() => (workOrderData.value.workFlowInfo?.stepList || [])
+  .map((step, index) => {
+    const dto = step?.orderDetailDto
+    const formCode = String(step?.formCode || '')
+    if (!dto || typeof dto !== 'object' || formCode === 'CreateOrder') return null
+    const fault = dto.faultDto && typeof dto.faultDto === 'object' ? dto.faultDto : {}
+    const rows = []
+    const push = (label, value) => {
+      if (value == null || String(value).trim() === '') return
+      rows.push({ key: `${formCode}-${rows.length}`, label, value: factValue(value) })
+    }
+    if (formCode === 'FaultProcess') {
+      if (dto.isCancel != null) push('是否作废', dto.isCancel ? '是（工单结束）' : '否')
+      if (fault.isRemote != null) push('远程处理', Number(fault.isRemote) ? '是（工单结束）' : '否')
+      if (!Number(fault.isRemote) && dto.faultProcessType != null) {
+        push('处理方式', STEP_PROCESS_TYPE_LABELS[Number(dto.faultProcessType)] || dto.faultProcessType)
+      }
+      push('更换时间', fault.changeTime)
+      push('处理说明', dto.submitRemark)
+    }
+    if (formCode === 'FaultReview' || formCode === 'FaultApprove') {
+      if (dto.isSubmit) push('是否通过', dto.processStatus ? '通过' : '不通过')
+      push('审核说明', dto.submitRemark)
+    }
+    if (dto.isSubmit) {
+      push('处理人', dto.processUserName)
+      push('处理时间', dto.processTimeStr)
+    }
+    // 平台按 typeCode 把附件挂到各自步骤的附件表
+    const attachments = woAttachments.value.filter(item => item.typeCode && item.typeCode === formCode)
+    if (!rows.length && !attachments.length) return null
+    return {
+      key: String(step.guid || `step-${index}`),
+      title: String(dto.processStepName || step.taskName || '').trim() || '工单步骤',
+      rows,
+      attachments,
+    }
+  })
+  .filter(Boolean))
+
+// 日志表（平台 OrderLogs）：details 行完整字段——序号/步骤/处理人/开始时间/结束时间/说明/处理状态/超时信息
+const woLogs = computed(() => (workOrderData.value.details || [])
+  .map((row, index) => {
+    if (!row || typeof row !== 'object') return null
+    const pick = keys => keys.map(key => row[key]).find(value => value != null && value !== '') || ''
+    const log = {
+      index: index + 1,
+      step: pick(DETAIL_STEP_KEYS),
+      user: pick(DETAIL_USER_KEYS),
+      start: pick(['processSdtTime', 'sdtTime', 'createTime']),
+      end: pick(['processEdtTime', 'edtTime']),
+      remark: pick(DETAIL_CONTENT_KEYS),
+      status: row.isSubmit ? (row.processStatus ? '通过' : '不通过') : '',
+      over: pick(['overRemark']),
+    }
+    if (!log.step && !log.user && !log.remark && !log.start && !log.end) return null
+    return log
+  })
+  .filter(Boolean))
+
+// 步骤章节已挂过的附件不再在整单附件块里重复
+const orphanAttachments = computed(() => {
+  const grouped = new Set(woStepSections.value.flatMap(section => section.attachments.map(item => item.index)))
+  return woAttachments.value.filter(item => !grouped.has(item.index))
+})
 
 function releaseAttachmentUrls() {
   Object.values(attachmentUrls.value).forEach(url => URL.revokeObjectURL(url))
@@ -2367,6 +2474,34 @@ loadOrders()
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+/* 日志表：平台 working-order-table（表头 #e3effc、边框 #becad7）；窄栏放不下时横向滑动 */
+.wor-wo-table-wrap {
+  margin-top: 2px;
+  overflow-x: auto;
+}
+.wor-wo-table {
+  width: 100%;
+  min-width: 620px;
+  border-collapse: collapse;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-1);
+}
+.wor-wo-table th,
+.wor-wo-table td {
+  padding: 4px 6px;
+  border: 1px solid #becad7;
+  text-align: center;
+  vertical-align: top;
+}
+.wor-wo-table th {
+  background: #e3effc;
+  font-weight: bold;
+  white-space: nowrap;
+}
+/* 单元格不换行：列宽由内容撑开，超出部分交给外层横向滑条 */
+.wor-wo-table td { white-space: nowrap; }
+.wor-wo-table td.is-text { min-width: 120px; text-align: left; white-space: normal; word-break: break-all; }
 .is-workbench .detail-header { align-items: center; }
 .is-workbench .detail-heading {
   display: flex;

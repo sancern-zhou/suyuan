@@ -170,16 +170,28 @@ const faultReviewSources = {
       },
       workFlowInfo: { stepList: [
         { guid: 'step-create', taskName: '创建工单', formCode: 'CreateOrder', rank: 1 },
-        { guid: 'step-process', taskName: '故障处理', formCode: 'FaultProcess', rank: 2 },
-        { guid: 'step-review', taskName: '工单审核', formCode: 'FaultReview', rank: 3 },
+        { guid: 'step-process', taskName: '故障处理', formCode: 'FaultProcess', rank: 2, orderDetailDto: {
+          isShow: true, isSubmit: true, isCancel: false, faultProcessType: 1,
+          submitRemark: '检查采样管路并处理。', processUserName: '李处置', processTimeStr: faultHour(10),
+          faultDto: { isRemote: 0 },
+        } },
+        { guid: 'step-review', taskName: '工单审核', formCode: 'FaultReview', rank: 3, orderDetailDto: {
+          isShow: true, isSubmit: true, processStatus: true,
+          submitRemark: '复核通过，同意按申报剔除。', processUserName: '赵审核', processTimeStr: '2026-12-06T09:00:00+08:00',
+        } },
         { guid: 'step-approve', taskName: '工单审批', formCode: 'FaultApprove', rank: 4 },
       ] },
       faultDevice: { deviceTypeName: '自动监测设备', deviceBrand: '聚光科技', deviceCode: 'XH-AQM-01', deviceModel: 'AQMS-3000' },
       details: [
-        { processStep: 'FaultProcess', processStepName: '现场维修', processUserName: '李处置', processTimeStr: faultHour(10), submitRemark: '检查采样管路并处理。' },
-        { processStepName: '恢复复测', processTimeStr: faultHour(11), submitRemark: '恢复后完成复测。' },
+        { processStep: 'FaultProcess', processStepName: '现场维修', processUserName: '李处置',
+          processSdtTime: '2026-12-04T09:30:00+08:00', processEdtTime: faultHour(10),
+          processTimeStr: faultHour(10), submitRemark: '检查采样管路并处理。', isSubmit: true, processStatus: true },
+        { processStepName: '恢复复测', processUserName: '李处置', processSdtTime: faultHour(10),
+          processEdtTime: faultHour(11), processTimeStr: faultHour(11), submitRemark: '恢复后完成复测。', isSubmit: true, processStatus: true },
         // 真实工单的运维单位复核多发生在取证窗口（这里是 12-04 08~12 时）之后，时间轴上画不到
-        { processStepName: '运维单位复核', processTimeStr: '2026-12-06T09:00:00+08:00', submitRemark: '复核通过。' }
+        { processStepName: '运维单位复核', processUserName: '赵审核', processSdtTime: '2026-12-06T08:00:00+08:00',
+          processEdtTime: '2026-12-06T09:00:00+08:00', processTimeStr: '2026-12-06T09:00:00+08:00',
+          submitRemark: '复核通过。', isSubmit: true, processStatus: true, overRemark: '超时 2 小时' }
       ],
       attachments: []
     },
@@ -409,7 +421,19 @@ test('故障工单审核：队列浮层按需展开收起，左栏原始工单�
   await expect(pane).toContainText('NO 首检跨度异常，申请核验故障时段。')
   await expect(pane).toContainText('故障设备')
   await expect(pane).toContainText('XH-AQM-01')
-  await expect(pane).toContainText('处理过程')
+  // 步骤处理章节（平台 FaultStepList）：故障处理方式、审核结论与处理人
+  await expect(pane).toContainText('处理方式')
+  await expect(pane).toContainText('现场维修')
+  await expect(pane).toContainText('是否通过')
+  await expect(pane).toContainText('复核通过，同意按申报剔除。')
+  // 日志表（平台 OrderLogs）：8 列表头、处理状态与超时信息
+  await expect(pane).toContainText('日志表')
+  await expect(pane.locator('.wor-wo-table th')).toHaveText(
+    ['序号', '步骤', '处理人', '开始时间', '结束时间', '说明', '处理状态', '超时信息'])
+  await expect(pane.locator('.wor-wo-table')).toContainText('超时 2 小时')
+  await expect(pane.locator('.wor-wo-table')).toContainText('通过')
+  // 窄栏放不下 8 列表格：横向滑条可拖动
+  expect(await pane.locator('.wor-wo-table-wrap').evaluate(el => el.scrollWidth > el.clientWidth)).toBe(true)
   await expect(pane).toContainText('检查采样管路并处理。')
   await expect(pane).not.toContainText('FA-3')
   await expect(pane.locator('.wor-order-facts dt').filter({ hasText: /^标题$/ })).toHaveCount(0)
