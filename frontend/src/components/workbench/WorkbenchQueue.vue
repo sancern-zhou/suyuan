@@ -99,7 +99,7 @@
         >
           <template v-if="reviewCards && column.key === 'title'">
             <span class="wbq-card-heading">{{ cellText(column, item) }}</span>
-            <span class="wbq-card-meta">{{ itemSite(item) }} · {{ displayShortTime(item.occurredAt) }}</span>
+            <span class="wbq-card-meta">{{ itemMeta(item) }}</span>
           </template>
           <span v-else-if="column.key === 'stage'" class="wbq-stage" :data-stage="item.stage">{{ WORKBENCH_STAGE_LABELS[item.stage] }}</span>
           <span v-else-if="reviewCards && column.key === 'decision'" class="wbq-decision" :data-decision="item.decision">{{ cellText(column, item) }}</span>
@@ -189,7 +189,9 @@ const displayShortTime = value => {
   })
 }
 
-const itemSite = item => item.site || item.review?.site_name || item.review?.site_id || item.subjectId
+// 取不到站点时只显示时间：业务对象编号是系统内部标识，不拿来顶替站点给用户看
+const itemSite = item => item.site || item.review?.site_name || item.review?.site_id || ''
+const itemMeta = item => [itemSite(item), displayShortTime(item.occurredAt)].filter(Boolean).join(' · ')
 
 const cellText = (column, item) => {
   if (column.format) return String(column.format(item) ?? '')

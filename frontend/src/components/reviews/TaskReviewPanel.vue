@@ -48,7 +48,7 @@
       <form v-if="editable" @submit.prevent>
         <h3>人工处理</h3>
         <label>{{ opinionLabel }}<textarea v-model="form.comment" :disabled="submitting" :required="false" maxlength="4000" :placeholder="commentPlaceholder" /></label>
-        <label v-if="requiresConfirmation" class="interval-confirmation"><input v-model="form.intervals_confirmed" type="checkbox" :disabled="submitting" />已核验结论中涉及的数据剔除区间及合理性</label>
+        <label v-if="requiresConfirmation && !implicitIntervalConfirmation" class="interval-confirmation"><input v-model="form.intervals_confirmed" type="checkbox" :disabled="submitting" />已核验结论中涉及的数据剔除区间及合理性</label>
         <footer><button class="confirm-button" :disabled="submitting" @click="submit('confirm')">确认归档</button><button class="reject-button" :disabled="submitting" @click="submit('reject')">{{ rejectActionLabel }}</button></footer>
       </form>
       <section v-if="review.human_decision" class="review-section human-record"><h3>人工处理记录</h3><p>{{ review.human_decision.actor.username }} · {{ review.human_decision.occurred_at }}</p><p>{{ review.human_decision.comment }}</p></section>
@@ -64,7 +64,12 @@
 import { jiangsuReviewStatus } from '../management/jiangsuJudgmentPresentation.js'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { fetchReviewEvidenceUrl, getTaskReview, decideTaskReview, downloadReviewEvidence } from '@/services/taskReviewsApi.js'
-const props = defineProps({ reviewId: { type: String, required: true }, compact: { type: Boolean, default: false } })
+const props = defineProps({
+  reviewId: { type: String, required: true },
+  compact: { type: Boolean, default: false },
+  // 剔除区间已在工作台时序图上核验时置 true：不再单独勾选，点「确认归档」即视为已核验
+  implicitIntervalConfirmation: { type: Boolean, default: false },
+})
 const emit = defineEmits(['updated'])
 const review = ref(null), loading = ref(false), submitting = ref(false), error = ref('')
 const form = ref({ comment: '', data_impact: [], intervals_confirmed: false })
@@ -160,6 +165,7 @@ async function submit(action) {
   }
   submitting.value = true; error.value = ''
   const payload = { ...form.value, version: review.value.version, action, decision: action === 'reject' ? 'reject' : 'approve' }
+  if (props.implicitIntervalConfirmation) payload.intervals_confirmed = action === 'confirm'
   try { populate((await decideTaskReview(props.reviewId, payload)).review); emit('updated', review.value) }
   catch (e) { error.value = e.message } finally { submitting.value = false }
 }
