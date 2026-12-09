@@ -159,10 +159,24 @@ const faultReviewSources = {
       points: faultPoints([42, 24, null, 18, 21]), comparison_points: faultPoints([35, 18, 0, 16, 19])
     },
     work_order: {
-      order: { orderTitle: '兴化站自动质控跨度不合格', createTime: faultHour(8) },
-      wo: { orderContent: 'NO 首检跨度异常，申请核验故障时段。' },
+      // 左栏按运维平台详情版式展示：工单信息、步骤条（stepList+details 推导进度）与故障设备都要有数据
+      order: { orderTitle: '兴化站自动质控跨度不合格', createTime: faultHour(8), currentPointFormCode: 'FaultReview' },
+      wo: {
+        workingOrderCode: 'GD202612040001', orderTitle: '兴化站自动质控跨度不合格',
+        province: '江苏省', city: '泰州市', stationName: '兴化站',
+        createTime: faultHour(8), createUserName: '王建单',
+        orderContent: 'NO 首检跨度异常，申请核验故障时段。',
+        orderTypeStr: '故障工单', orderStatusStr: '处理中',
+      },
+      workFlowInfo: { stepList: [
+        { guid: 'step-create', taskName: '创建工单', formCode: 'CreateOrder', rank: 1 },
+        { guid: 'step-process', taskName: '故障处理', formCode: 'FaultProcess', rank: 2 },
+        { guid: 'step-review', taskName: '工单审核', formCode: 'FaultReview', rank: 3 },
+        { guid: 'step-approve', taskName: '工单审批', formCode: 'FaultApprove', rank: 4 },
+      ] },
+      faultDevice: { deviceTypeName: '自动监测设备', deviceBrand: '聚光科技', deviceCode: 'XH-AQM-01', deviceModel: 'AQMS-3000' },
       details: [
-        { processStepName: '现场维修', processTimeStr: faultHour(10), submitRemark: '检查采样管路并处理。' },
+        { processStep: 'FaultProcess', processStepName: '现场维修', processUserName: '李处置', processTimeStr: faultHour(10), submitRemark: '检查采样管路并处理。' },
         { processStepName: '恢复复测', processTimeStr: faultHour(11), submitRemark: '恢复后完成复测。' },
         // 真实工单的运维单位复核多发生在取证窗口（这里是 12-04 08~12 时）之后，时间轴上画不到
         { processStepName: '运维单位复核', processTimeStr: '2026-12-06T09:00:00+08:00', submitRemark: '复核通过。' }
@@ -385,9 +399,16 @@ test('故障工单审核：队列浮层按需展开收起，左栏原始工单�
   await expect(page.locator('.wb-work .wor-tab-meta')).toContainText('待归档')
   await expect(page.locator('.wb-work #wor-section-judgment')).toHaveCount(0)
   await expect(page.getByRole('button', { name: '完整意见' })).toHaveCount(0)
-  // 左栏是原始工单（平台详单字段与处理过程），不显示工单编码，详单里不再重复标题字段
+  // 左栏按运维平台故障工单详情版式：步骤条 → 工单类型 → 工单信息（工单号/站点/建单人/工单内容/工单状态）
+  // → 故障设备 → 处理过程；调度中心的条目编号（FA-3）不在左栏出现，标题字段不重复
   await expect(pane).toBeVisible()
+  await expect(pane.getByRole('list', { name: '工单步骤' }).locator('.wor-wo-step-title'))
+    .toHaveText(['创建工单', '故障处理', '工单审核', '工单审批'])
+  await expect(pane).toContainText('GD202612040001')
+  await expect(pane).toContainText('江苏省 - 泰州市 - 兴化站')
   await expect(pane).toContainText('NO 首检跨度异常，申请核验故障时段。')
+  await expect(pane).toContainText('故障设备')
+  await expect(pane).toContainText('XH-AQM-01')
   await expect(pane).toContainText('处理过程')
   await expect(pane).toContainText('检查采样管路并处理。')
   await expect(pane).not.toContainText('FA-3')
@@ -508,9 +529,9 @@ test('AI 梳理挂到事件节点：浮窗 AI 解读、工作台无 AI 梳理页
   await page.keyboard.press('Escape')
   await expect(faultDialog).toBeHidden()
 
-  // 取证窗口之外的运维单位复核画不到时间轴上：作为小标签列在事件带标题行里，悬停同样带 AI 解读，
-  // 固定后图上不画光标（窗口外没有对应的小时读数）
-  const tail = timeline.getByRole('button', { name: '12-06 09:00 运维单位复核', exact: true })
+  // 取证窗口之外的运维单位复核画不到时间轴上：作为小标签列在事件带标题行里（显示名统一为
+  // 「运维复核」，与事件带的 displayTitle 一致），悬停同样带 AI 解读，固定后图上不画光标（窗口外没有对应的小时读数）
+  const tail = timeline.getByRole('button', { name: '12-06 09:00 运维复核', exact: true })
   await expect(tail).toBeVisible()
   await tail.hover()
   await expect(tooltip).toContainText('AI 解读')

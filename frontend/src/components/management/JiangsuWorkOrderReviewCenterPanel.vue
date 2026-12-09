@@ -125,14 +125,44 @@
             <!-- 工单标题只在左栏顶部出现一次（详单里的"标题"字段已过滤）；
                  左缩进留给骨架的队列浮层触发器，二者同行不重叠 -->
             <h4 class="wor-order-title" :title="entry.title">{{ workOrderData.order?.orderTitle || workOrderData.wo?.orderTitle || entry.title }}</h4>
-            <dl class="wor-order-facts">
-              <template v-for="field in orderFacts" :key="field.key">
-                <dt>{{ field.label }}</dt>
-                <dd>{{ field.value }}</dd>
-              </template>
-            </dl>
+            <!-- 版式复制运维平台故障工单详情页（FaultOrder.vue）：步骤条 → 工单类型 → 工单信息 →
+                 故障设备 → 处理过程 → 附件；平台详情未展示的其余登记字段收进"其他信息"，不丢审核可用信息 -->
+            <ol v-if="woSteps.length" class="wor-wo-step" aria-label="工单步骤">
+              <li v-for="(step, index) in woSteps" :key="index" class="wor-wo-step-item" :class="{ 'is-done': step.statusKey !== 'pending' }">
+                <div class="wor-wo-step-inner">
+                  <span class="wor-wo-step-icon" :class="`is-icon${step.icon}`" aria-hidden="true"></span>
+                  <span class="wor-wo-step-title">{{ step.name }}</span>
+                  <span v-if="step.user" class="wor-wo-step-sub">{{ step.user }}</span>
+                  <span v-if="step.time" class="wor-wo-step-sub is-date">{{ shortStepDate(step.time) }}</span>
+                  <span v-else-if="step.statusText === '进行中'" class="wor-wo-step-sub is-doing">{{ step.statusText }}</span>
+                </div>
+              </li>
+            </ol>
+            <p v-if="woInfoType" class="wor-wo-maintitle">{{ woInfoType }}</p>
+            <template v-if="woInfoFacts.length">
+              <h5 class="wor-wo-heading">工单信息</h5>
+              <dl class="wor-order-facts is-rows">
+                <div v-for="field in woInfoFacts" :key="field.key" class="wor-order-fact">
+                  <dt>{{ field.label }}</dt>
+                  <dd>{{ field.value }}</dd>
+                </div>
+              </dl>
+            </template>
+            <template v-for="section in deviceSections" :key="section.key">
+              <h5 class="wor-wo-heading">{{ section.label }}</h5>
+              <dl class="wor-order-facts is-rows">
+                <div v-for="field in section.entries" :key="field.key" class="wor-order-fact">
+                  <dt>{{ field.label }}</dt>
+                  <dd>{{ field.value }}</dd>
+                </div>
+                <div v-if="section.key === 'faultDevice' && woSymptomFact" class="wor-order-fact">
+                  <dt>{{ woSymptomFact.label }}</dt>
+                  <dd>{{ woSymptomFact.value }}</dd>
+                </div>
+              </dl>
+            </template>
             <section v-if="filingDetails.length" class="wor-order-section">
-              <h5>处理过程</h5>
+              <h5 class="wor-wo-heading">处理过程</h5>
               <ol class="history-list">
                 <li v-for="(item, index) in filingDetails" :key="index">
                   <strong>{{ item.step || '运维备注' }}</strong>
@@ -142,9 +172,18 @@
               </ol>
             </section>
             <section v-if="woAttachments.length" class="wor-order-section">
-              <h5>附件（{{ woAttachments.length }}）</h5>
+              <h5 class="wor-wo-heading">附件（{{ woAttachments.length }}）</h5>
               <JiangsuWorkOrderAttachments :attachments="woAttachments" @preview="previewUrl = $event" />
             </section>
+            <template v-if="extraOrderFacts.length">
+              <h5 class="wor-wo-heading">其他信息</h5>
+              <dl class="wor-order-facts">
+                <template v-for="field in extraOrderFacts" :key="field.key">
+                  <dt>{{ field.label }}</dt>
+                  <dd>{{ field.value }}</dd>
+                </template>
+              </dl>
+            </template>
             <p v-if="sourceCache.work_order?.status === 'failed' || sourceCache.work_order?.meta?.status === 'failed'" class="source-empty">原始工单获取失败，请重试。</p>
           </div>
         </aside>
@@ -1649,11 +1688,57 @@ const woFacts = computed(() => {
     .slice(0, 32)
 })
 
-// 工作台左栏「原始工单」：与运维平台详单同源的字段。工单编码是平台内部编号，不展示
+// 工作台左栏「原始工单」的兜底字段集：与运维平台详单同源，先滤掉编码类字段与"标题"，
+// 再由下方 extraOrderFacts 滤掉复制平台版式时已展示的字段，收进"其他信息"。
 const orderFacts = computed(() => woFacts.value.filter(field =>
   !['workingOrderCode', 'workOrderCode', 'orderCode', 'orderNo', 'workOrderNo'].includes(field.key)
   && !/工单(号|编码)/.test(field.label)
   && field.label !== '标题'))
+
+// 运维平台详情页「工单信息」分区（FaultOrder.vue 同款行名与行序）：工单号/站点/建单时间/建单人/工单内容/工单状态；
+// 工单标题在左栏顶部只出现一次，平台详情页顶部的大标题（orderTypeStr）缩为居中小标题。
+const woMerged = computed(() => ({ ...workOrderData.value.order, ...workOrderData.value.wo }))
+const woInfoType = computed(() => {
+  const raw = woMerged.value.orderTypeStr || woMerged.value.orderType
+  if (raw == null || String(raw).trim() === '') return ''
+  const text = factValue(raw)
+  return SERIALIZER_NOISE.test(text) ? '' : text
+})
+const woInfoFacts = computed(() => {
+  const data = woMerged.value
+  const station = [data.province, data.city, data.stationName || data.siteName]
+    .map(part => String(part ?? '').trim()).filter(Boolean)
+  const rows = [
+    { key: 'workingOrderCode', label: '工单号', value: data.workingOrderCode },
+    { key: 'station', label: '站点', value: [...new Set(station)].join(' - ') || entry.value.site_name || '' },
+    { key: 'createTime', label: '建单时间', value: data.createTime },
+    { key: 'createUserName', label: '建单人', value: data.createUserName },
+    { key: 'orderContent', label: '工单内容', value: data.orderContent },
+    { key: 'orderStatus', label: '工单状态', value: data.orderStatusStr || data.orderStatus || data.statusStr },
+  ]
+  return rows
+    .filter(row => row.value != null && String(row.value).trim() !== '')
+    .map(row => ({ ...row, value: factValue(row.value) }))
+    .filter(row => !SERIALIZER_NOISE.test(row.value))
+})
+
+// 故障现象行照运维平台放在「故障设备」分区末尾（本项目标签表把 otherContent 登记为"补充内容"，此处按平台行名显示）
+const woSymptomFact = computed(() => {
+  const value = woMerged.value.otherContent
+  if (value == null || String(value).trim() === '') return null
+  const text = factValue(value)
+  return SERIALIZER_NOISE.test(text) ? null : { key: 'otherContent', label: '故障现象', value: text }
+})
+
+// 复制平台版式已覆盖的字段不再进「其他信息」，避免重复
+const WO_COPIED_FACT_KEYS = new Set([
+  'workingOrderCode', 'workOrderCode', 'orderCode', 'orderNo', 'workOrderNo', 'orderTitle',
+  'orderType', 'orderTypeStr', 'createTime', 'createUserName', 'orderContent',
+  'orderStatus', 'orderStatusStr', 'statusStr',
+  'province', 'city', 'stationName', 'stationCode', 'stationCodeStr', 'siteName',
+  'otherContent', 'currentPoint', 'prevPoint', 'currentPointName',
+])
+const extraOrderFacts = computed(() => orderFacts.value.filter(field => !WO_COPIED_FACT_KEYS.has(field.key)))
 
 const FILING_FIELDS = ['faultPhenomenon', 'faultReason', 'orderContent', 'describe', 'otherContent', 'dealContent', 'treatAdvice', 'remark']
 const filingFacts = computed(() => {
@@ -1668,24 +1753,32 @@ const deviceSections = computed(() => Object.entries(DEVICE_SECTION_LABELS)
 
 // 流程节点：stepList 是工作流定义（status/ createTime 都是模板信息，不能当进度与时间用），
 // 进度按 details 里的 processStep 是否已处理判断，当前节点取 order.currentPointFormCode。
+// 步骤条按运维平台详情页展示：图标按 formCode 选（work-icon1~4 与平台同源），处理人/时间取 details。
+const STEP_ICON_BY_FORM = { CreateOrder: 1, FaultProcess: 2, FaultReview: 3, FaultApprove: 4 }
 const woSteps = computed(() => {
   const data = workOrderData.value
   const steps = data.workFlowInfo?.stepList || []
-  const currentNodeCode = String(data.order?.currentPointFormCode || '').trim()
+  const currentNodeCode = String(data.order?.currentPointFormCode || data.wo?.currentPointFormCode || '').trim()
   const processedAt = new Map()
+  const processedBy = new Map()
   ;(data.details || []).forEach(row => {
     const code = String(row?.processStep || '').trim()
     if (!code) return
     const time = row.processTimeStr || row.processEdtTime || row.processSdtTime || ''
-    if (!processedAt.has(code) || String(time) > String(processedAt.get(code))) processedAt.set(code, time)
+    if (!processedAt.has(code) || String(time) > String(processedAt.get(code))) {
+      processedAt.set(code, time)
+      processedBy.set(code, String(row.processUserName || row.handlerName || row.userName || '').trim())
+    }
   })
   return steps
-    .map(step => {
+    .map((step, index) => {
       const code = String(step?.formCode || '').trim()
       const done = processedAt.has(code)
       const active = !done && code && code === currentNodeCode
       return {
         name: String(step?.taskName || step?.name || '').trim(),
+        icon: STEP_ICON_BY_FORM[code] || Math.min(index + 1, 4),
+        user: processedBy.get(code) || '',
         statusText: done ? '已完成' : (active ? '进行中' : '待处理'),
         statusKey: done ? 'ok' : (active ? 'info' : 'pending'),
         time: done ? processedAt.get(code) : '',
@@ -1774,6 +1867,13 @@ function pad(value) {
 function shortTime(value) {
   const text = String(value || '')
   return text.length >= 16 ? text.slice(5, 16) : text
+}
+
+// 步骤条日期用短格式（MM-DD HH:mm），完整时间在处理过程里有
+function shortStepDate(value) {
+  const parsed = new Date(value)
+  if (!Number.isFinite(parsed.getTime())) return String(value)
+  return `${pad(parsed.getMonth() + 1)}-${pad(parsed.getDate())} ${pad(parsed.getHours())}:${pad(parsed.getMinutes())}`
 }
 
 function formatTime(value) {
@@ -2158,8 +2258,115 @@ loadOrders()
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.wor-order-section { margin-top: 14px; }
-.wor-order-section h5 { margin: 0 0 6px; font-size: 13px; color: var(--text-2); }
+.wor-order-section { margin: 0; }
+/* —— 运维平台故障工单详情版式（FaultOrder.vue 1000px 版适配 330px 窄栏）—— */
+/* 步骤条：平台 working-order-step 的节点圆标与连接线；已处理/进行中彩色，未处理灰显 */
+.wor-wo-step {
+  display: flex;
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+  user-select: none;
+}
+.wor-wo-step-item {
+  position: relative;
+  display: flex;
+  flex: 1;
+  justify-content: center;
+  text-align: center;
+  opacity: 0.4;
+  filter: grayscale(100%);
+}
+.wor-wo-step-item.is-done { opacity: 1; filter: grayscale(0); }
+.wor-wo-step-item::before,
+.wor-wo-step-item::after {
+  content: '';
+  position: absolute;
+  top: 16px;
+  width: calc(50% - 33px);
+  height: 2px;
+  background-color: #3d95f2;
+}
+.wor-wo-step-item::before { left: 0; }
+.wor-wo-step-item::after { right: 0; }
+.wor-wo-step-item:first-child::before,
+.wor-wo-step-item:last-child::after { display: none; }
+.wor-wo-step-inner {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 66px;
+}
+.wor-wo-step-icon {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background-color: #3d95f2;
+  background-size: cover;
+}
+.wor-wo-step-icon.is-icon1 { background-image: url('../../assets/workorder/work-icon1.png'); }
+.wor-wo-step-icon.is-icon2 { background-image: url('../../assets/workorder/work-icon2.png'); }
+.wor-wo-step-icon.is-icon3 { background-image: url('../../assets/workorder/work-icon3.png'); }
+.wor-wo-step-icon.is-icon4 { background-image: url('../../assets/workorder/work-icon4.png'); }
+.wor-wo-step-title {
+  margin-top: 2px;
+  font-size: 11px;
+  font-weight: bold;
+  line-height: 15px;
+  color: var(--text-1);
+  white-space: nowrap;
+}
+.wor-wo-step-sub {
+  max-width: 66px;
+  font-size: 10px;
+  line-height: 13px;
+  color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wor-wo-step-sub.is-date { color: var(--text-3); }
+.wor-wo-step-sub.is-doing { color: #3d95f2; }
+/* 平台详情页顶部的大标题（工单类型）在窄栏缩为居中小标题 */
+.wor-wo-maintitle { margin: 8px 0 0; text-align: center; font-size: 13px; color: var(--text-2); }
+/* 分区标题：平台 working-order-title 的蓝色左竖条样式 */
+.wor-wo-heading {
+  height: 16px;
+  margin: 14px 0 8px;
+  padding-left: 12px;
+  font-size: 13px;
+  line-height: 16px;
+  font-weight: bold;
+  color: var(--text-1);
+  border-left: 5px solid #488fff;
+}
+/* 字段行：平台 working-order-content 的「标签两端对齐＋：」同行行式 */
+.wor-order-facts.is-rows { padding-left: 2px; }
+.wor-order-fact {
+  display: flex;
+  align-items: flex-start;
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 18px;
+}
+.wor-order-fact dt {
+  /* 64px 放得下 4 字标签＋全角冒号不折行；两端对齐是平台 order-text 的行式 */
+  flex: 0 0 64px;
+  margin-top: 0;
+  color: var(--text-2);
+  text-align: justify;
+  text-align-last: justify;
+}
+.wor-order-fact dt::after { content: '：'; }
+.wor-order-fact dd {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  color: var(--text-1);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .is-workbench .detail-header { align-items: center; }
 .is-workbench .detail-heading {
   display: flex;
