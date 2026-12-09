@@ -62,6 +62,9 @@ def make_client(user=None, catalog=None, adapters=None, redis=None):
         ("POST", "/api/sessions/other/restore"),
         ("GET", "/api/sessions/other/messages"),
         ("GET", "/api/sessions/other/model-trajectory"),
+        ("GET", "/api/sessions/other/context-trajectory"),
+        ("GET", "/api/sessions/other/context-trajectory/assessment?run_id=run-1"),
+        ("GET", "/api/sessions/other/context-trajectory/summary?run_id=run-1"),
         ("POST", "/api/sessions/other/save"),
         ("POST", "/api/sessions/other/case"),
         ("DELETE", "/api/sessions/other/case"),
@@ -106,6 +109,37 @@ def test_model_trajectory_endpoint_reads_only_authorized_session_and_validates_l
     assert response.status_code == 200
     assert response.json()["records"] == [record]
     assert make_client(catalog=Catalog()).get("/api/sessions/owned/model-trajectory?limit=101").status_code == 422
+
+
+def test_context_trajectory_reads_matching_run_under_session_permission(tmp_path):
+    from app.services.context_trajectory import ContextTrajectoryStore
+
+    class Catalog:
+        async def require_read(self, session_id, user):
+            assert session_id == "owned"
+            assert user.id == "u1"
+
+    store = ContextTrajectoryStore()
+    record = {
+        "session_id": "owned", "run_id": "requested", "phase": "iteration",
+        "step_id": "00000000000000000001-" + "0" * 32, "events": [],
+    }
+    assert store.directory.parent == tmp_path
+    store.write(record)
+    store.write({**record, "step_id": "00000000000000000002-" + "0" * 32, "run_id": "another"})
+    client = make_client(catalog=Catalog())
+    path = "/api/sessions/owned/context-trajectory"
+    assert client.get(path, params={"limit": 1, "run_id": "requested"}).json()["records"] == [record]
+    report = client.get(f"{path}/assessment", params={"run_id": "requested"}).json()
+    assert report["status"] == "available"
+    assert report["step_count"] == 1
+    assert report["checks"] == {"pass": 0, "fail": 0, "unknown": 1}
+    assert client.get(f"{path}/assessment").status_code == 422
+    summary = client.get(f"{path}/summary", params={"run_id": "requested"})
+    assert summary.status_code == 200
+    assert summary.json()["coverage"]["session_steps"] == 1
+    assert summary.json()["run"]["status"] == "unknown"
+    assert client.get(f"{path}/summary").status_code == 422
 
 
 def test_cleanup_is_admin_only():

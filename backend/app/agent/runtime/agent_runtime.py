@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import aclosing
 from dataclasses import dataclass
 import asyncio
 from pathlib import Path
@@ -11,6 +12,8 @@ from typing import Any, AsyncGenerator, Dict, List, Optional
 from uuid import uuid4
 
 import structlog
+
+from app.services.context_trajectory import capture_context_step, current_context_step
 
 from .assistant_stream_buffer import AssistantStreamBuffer
 from .conversation_writer import ConversationWriter
@@ -210,12 +213,19 @@ class AgentRuntime:
         try:
             from app.services.model_trajectory import trajectory_scope
             with trajectory_scope(state.session_id, run_id=state.run_id):
-                async for event in self._run(state, initial_messages):
-                    event = self._with_run_identity(state, event)
-                    todo_update = self._todo_update_from_result(state, event)
-                    yield event
-                    if todo_update is not None:
-                        yield self._with_run_identity(state, todo_update)
+                async with capture_context_step(
+                    state.session_id, state.run_id, state.mode, 0,
+                    phase="run", cancellation_error=AgentRunCancelled,
+                ) as run_step:
+                    async with aclosing(self._run(state, initial_messages)) as events:
+                        async for event in events:
+                            event = self._with_run_identity(state, event)
+                            if event.get("type") in {"complete", "fatal_error", "interrupted"}:
+                                await run_step.record_runtime_event(event)
+                            todo_update = self._todo_update_from_result(state, event)
+                            yield event
+                            if todo_update is not None:
+                                yield self._with_run_identity(state, todo_update)
         finally:
             await steering_registry.unregister(state.session_id, state.run_id)
 
@@ -315,7 +325,10 @@ class AgentRuntime:
 
             # 知识问答模式，或声明 first_turn_evidence 的助手入口：首轮固定预取证据包。
             if (state.mode or "").lower() == "knowledge" or self.context_builder.first_turn_evidence:
-                await self._prefetch_knowledge_evidence(state)
+                async with capture_context_step(
+                    state.session_id, state.run_id, state.mode, state.iteration, phase="knowledge_prefetch"
+                ):
+                    await self._prefetch_knowledge_evidence(state)
 
             yield self.events.start(state)
 
@@ -359,11 +372,17 @@ class AgentRuntime:
                 state.iteration += 1
                 progress_seq_before = state.progress_seq
                 try:
-                    async for event in self._apply_steering_inputs(state):
-                        yield event
-                    async for event in self._run_iteration(state):
-                        self._raise_if_cancelled()
-                        yield event
+                    async with capture_context_step(
+                        state.session_id, state.run_id, state.mode, state.iteration,
+                        cancellation_error=AgentRunCancelled,
+                    ) as step:
+                        async for event in self._apply_steering_inputs(state):
+                            await step.record_runtime_event(event)
+                            yield event
+                        async for event in self._run_iteration(state):
+                            self._raise_if_cancelled()
+                            await step.record_runtime_event(event)
+                            yield event
                     if time_budget is not None:
                         time_budget.on_turn_end(had_tool_call=state.last_turn_tool_calls > 0)
                     elif not state.task_completed and state.progress_seq == progress_seq_before:
@@ -445,7 +464,11 @@ class AgentRuntime:
                         # 不计入熔断计数；压缩无法再缩（如 system prompt 自身超限）
                         # 或恢复次数封顶才终止，避免"压缩仍不够→每轮重跑"空转。
                         state.context_budget_compactions += 1
-                        compacted = await self._force_compact_for_overflow(state)
+                        async with capture_context_step(
+                            state.session_id, state.run_id, state.mode, state.iteration, phase="overflow_recovery"
+                        ) as recovery:
+                            compacted = await self._force_compact_for_overflow(state)
+                            recovery.record("overflow_recovery", reduced=compacted)
                         if compacted and state.context_budget_compactions <= MAX_CONTEXT_BUDGET_COMPACTIONS:
                             continue
                         terminal_error = RuntimeError(
@@ -519,9 +542,12 @@ class AgentRuntime:
         仅首轮（会话无历史）执行；追问轮由 agent 按需自行调 workflow 补检索。
         失败静默降级——agent 退回原有的自主调 knowledge_qa_workflow 路径。
         """
+        step = current_context_step()
         try:
             history = self.memory.session.get_messages_for_llm()
             if history:
+                if step is not None:
+                    step.record("knowledge_prefetch", outcome="skipped_existing_history")
                 return
             from app.agent.context.knowledge_evidence import build_first_turn_evidence
 
@@ -532,7 +558,11 @@ class AgentRuntime:
             )
             if evidence:
                 self.context_builder.knowledge_evidence_context = evidence
+            if step is not None:
+                step.record("knowledge_prefetch", outcome="evidence_ready" if evidence else "empty")
         except Exception as exc:
+            if step is not None:
+                step.record("knowledge_prefetch", outcome="failed", error_type=type(exc).__name__)
             logger.warning(
                 "knowledge_evidence_prefetch_failed",
                 session_id=state.session_id,
@@ -1288,6 +1318,7 @@ class AgentRuntime:
             if reminder:
                 conversation_history = [*conversation_history, {"role": "user", "content": reminder}]
                 yield {"type": "todo_reminder", "data": {"content": reminder}}
+        stubbed_names = set()
         if state.deferred_tool_names:
             from app.agent.tool_adapter import (
                 apply_deferred_tool_stubs,
@@ -1300,11 +1331,15 @@ class AgentRuntime:
                 collect_called_deferred_tools(conversation_history, state.deferred_tool_names)
                 | state.discovered_tools
             )
+            full_schemas = tool_schemas
             tool_schemas, stub_count, stub_saved_chars = apply_deferred_tool_stubs(
-                tool_schemas,
+                full_schemas,
                 deferred_names=state.deferred_tool_names,
                 discovered_names=discovered_names,
             )
+            stubbed_names = {
+                stub["name"] for full, stub in zip(full_schemas, tool_schemas) if full is not stub
+            }
             if stub_count:
                 logger.info(
                     "deferred_stubs_applied",
@@ -1339,7 +1374,7 @@ class AgentRuntime:
             total_without_tools=context_tokens.get("total"),
             total_with_tools_est=(context_tokens.get("total") or 0) + tool_schema_tokens_est,
         )
-        self.context_diagnostics.log_report(
+        diagnostics = self.context_diagnostics.log_report(
             mode=state.mode,
             iteration=state.iteration,
             context_tokens=context_tokens,
@@ -1347,6 +1382,17 @@ class AgentRuntime:
             conversation_history=conversation_history,
             context_layers=context_result.get("context_layers"),
         )
+        step = current_context_step()
+        if step is not None and diagnostics is not None:
+            await step.record_assembly(
+                diagnostics,
+                context_result.get("system_prompt_blocks") or context_result.get("system_prompt"),
+                context_result.get("user_conversation", ""),
+                tool_schemas,
+                stubbed_names,
+                context_result.get("dynamic_sources") or {},
+                conversation_history,
+            )
         streaming_tool_executor = StreamingToolExecutor(
             tool_executor=self.executor,
             tool_registry=self.executor.tool_registry if hasattr(self.executor, "tool_registry") else {},
@@ -1451,6 +1497,8 @@ class AgentRuntime:
                 if state.deferred_tool_names and tool_name in state.deferred_tool_names:
                     if tool_name not in state.discovered_tools:
                         state.discovered_tools.add(tool_name)
+                        if step is not None and tool_name in stubbed_names:
+                            step.record("tool_upgrade", tool=tool_name, tool_call_id=tool_use_id)
                         logger.info(
                             "deferred_tool_upgraded_on_call",
                             mode=state.mode,
@@ -2302,7 +2350,7 @@ class AgentRuntime:
         触发条件：用户回合首次迭代、工具表里有 view_skill（否则模型无法按目录读取）、
         当前有生效的插件技能。事件由 api 层转成转写行落库，不转发给前端。
         """
-        if state.iteration != 0 or state.skill_catalog_announced:
+        if state.iteration != 1 or state.skill_catalog_announced:
             return
         executor = getattr(self, "executor", None)
         registry = getattr(executor, "tool_registry", None)

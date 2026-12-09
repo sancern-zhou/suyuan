@@ -509,6 +509,9 @@ The full session history and persisted files remain authoritative.
         summary_text = ""
         response_metadata = {}
         retry_instruction = ""
+        from app.services.context_trajectory import current_context_step
+
+        step = current_context_step()
         attempts = (max_tokens, retry_max_tokens)
         for attempt, token_limit in enumerate(attempts, start=1):
             chat_params = {
@@ -556,6 +559,8 @@ The full session history and persisted files remain authoritative.
                     outcome = "interrupted"
                 else:
                     outcome = "invalid_format"
+            if step is not None:
+                step.record("compaction_summary_attempt", attempt=attempt, outcome=outcome, max_tokens=token_limit)
             logger.info(
                 "context_compaction_summary_attempt",
                 attempt=attempt,

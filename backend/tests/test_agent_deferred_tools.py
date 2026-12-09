@@ -549,6 +549,31 @@ async def test_planner_stream_applies_stubs_and_backfills_tool_search():
     assert state.context_breakdown["tools"] > 0
 
 
+async def test_planner_records_the_visible_deferred_schema(tmp_path, monkeypatch):
+    from app.agent.context.context_diagnostics import ContextDiagnostics
+    from app.services import context_trajectory
+
+    store = context_trajectory.ContextTrajectoryStore(tmp_path)
+    monkeypatch.setattr(context_trajectory, "ContextTrajectoryStore", lambda: store)
+    allowed = ["run_agent_workflow", "read_file", "tool_search"]
+    runtime, captured = _make_stub_runtime(allowed, registry={"tool_search": ToolSearchTool(mode="query")})
+    runtime.context_diagnostics = ContextDiagnostics()
+    state = RunState(session_id="s", user_query="q", mode="query", iteration=1)
+    state.deferred_tool_names = frozenset({"run_agent_workflow"})
+
+    async with context_trajectory.capture_context_step(state.session_id, state.run_id, state.mode, state.iteration):
+        await _drive_planner_stream(runtime, state)
+
+    step, = store.read(state.session_id)["records"]
+    assembly, = step["events"]
+    assert assembly["type"] == "assembly"
+    recorded = {item["name"]: item for item in assembly["tools"]}
+    assert recorded["run_agent_workflow"]["stub"] is True
+    assert recorded["read_file"]["stub"] is recorded["tool_search"]["stub"] is False
+    for schema in captured["tools"]:
+        assert recorded[schema["name"]]["schema_sha256"] == context_trajectory.content_digest(schema)
+
+
 async def test_planner_stream_upgrades_discovered_tool_to_full_schema():
     allowed = ["run_agent_workflow", "tool_search"]
     runtime, captured = _make_stub_runtime(allowed, registry={"tool_search": ToolSearchTool(mode="query")})
