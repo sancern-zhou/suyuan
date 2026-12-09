@@ -3,6 +3,7 @@
     :key="revision"
     :workspace-command="command"
     :show-list-actions="false"
+    :archived-review-id="item.review?.status === 'archived' ? item.reviewId : ''"
   />
 </template>
 

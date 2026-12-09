@@ -1,0 +1,619 @@
+<template>
+  <section ref="surface" class="fault-timeline" aria-label="事件脉络" @keydown.esc="dismiss">
+    <div class="fault-tools">
+      <div class="fault-title">
+        <strong>本站小时趋势</strong>
+        <span v-if="range">取证 {{ fmtSpanFull(evidenceWindow?.start ?? range.start, evidenceWindow?.end ?? range.end) }}</span>
+      </div>
+      <div class="fault-controls" aria-label="证据对照" role="group">
+        <button v-if="hasPeers" type="button" :aria-pressed="showPeers" @click="peersChoice = !showPeers">同站互证</button>
+        <button v-if="band" type="button" :aria-pressed="showBand" :title="band.label" @click="bandChoice = !showBand">同域对照</button>
+        <label v-if="weatherTracks.length" class="fault-weather">
+          <select v-model="weatherKey" aria-label="气象">
+            <option value="">气象</option>
+            <option v-for="item in weatherTracks" :key="item.id" :value="item.id">{{ item.label }}</option>
+          </select>
+        </label>
+        <button ref="filingButton" type="button" class="fault-filing-button" :aria-expanded="filingOpen" @click="toggleFiling">运维填报</button>
+      </div>
+    </div>
+
+    <div class="fault-scroll-shell" ref="shell">
+      <div ref="viewport" class="fault-scroll" @scroll="clearPreview">
+        <div
+          v-if="range"
+          ref="stage"
+          class="fault-stage"
+          tabindex="0"
+          aria-label="时序图，方向键查看小时值，回车固定证据"
+          @pointermove="onPointerMove"
+          @pointerleave="deferClose"
+          :aria-describedby="current && !current.groupId && !current.interval && !pinned ? tooltipId : undefined"
+          @keydown.left.self.prevent="stepHour(-1)"
+          @keydown.right.self.prevent="stepHour(1)"
+          @keydown.enter.self.prevent="pinCurrentHour"
+          @focus.self="setInitialHour"
+          @blur.self="deferClose"
+        >
+          <div ref="eventBand" class="fault-events" :style="{ paddingInline: `${LEFT}px ${rightPad}px` }">
+            <div class="fault-event-legend">
+              <span>事件</span>
+              <button v-if="hasMoreEvents" type="button" :aria-expanded="showEvents" @click="showEvents = !showEvents">
+                {{ showEvents ? '收起其他事件' : '更多事件' }}
+              </button>
+            </div>
+            <div class="fault-event-track" @click="onPlotClick">
+              <button
+                v-for="group in eventGroups"
+                :key="group.id"
+                type="button"
+                data-evidence-point
+                class="fault-event"
+                :class="{ 'is-fail': group.nodes.some(node => node.tone === 'fail'), 'is-active': current?.groupId === group.id }"
+                :style="{ left: `${ratioOf(group.at) * 100}%` }"
+                :aria-label="eventLabel(group)"
+                :aria-describedby="current?.groupId === group.id && !pinned ? tooltipId : undefined"
+                @pointerenter="previewGroup(group, $event)"
+                @pointerleave="deferClose"
+                @focus="previewGroup(group, $event)"
+                @blur="deferClose"
+                @click.stop="pinGroup(group, $event)"
+              >
+                <span v-if="group.nodes.length > 1">{{ group.nodes.length }}</span>
+                <span v-else class="fault-event-dot"></span>
+              </button>
+            </div>
+            <div v-if="!eventGroups.length" class="fault-no-event">窗口内暂无带时间的事件</div>
+            <ul v-if="showEvents && outsideEvents.length" class="fault-outside-events" aria-label="取证窗口外的事件">
+              <li v-for="node in outsideEvents" :key="node.id"><time>{{ fmtDayClock(node.at) }}</time> {{ node.title }} <small>窗口外</small></li>
+            </ul>
+          </div>
+
+          <div @click="onPlotClick">
+          <JiangsuFaultReviewPlot
+            :tracks="visibleTracks"
+            :range="range"
+            :window="evidenceWindow"
+            :row-height="rowHeight"
+              :width="width"
+            :left="LEFT"
+            :right="rightPad"
+              :cursor-time="current?.at ?? null"
+              :empty-text="emptyText"
+              :current-interval="current?.interval?.id"
+              :tooltip-id="!pinned ? tooltipId : ''"
+              @preview-interval="previewInterval"
+              @pin-interval="pinInterval"
+              @leave="deferClose"
+            />
+          </div>
+        </div>
+        <p v-else class="fault-no-range">暂无可定位到时序图的取证时间。</p>
+      </div>
+
+      <div
+        v-if="current && !filingOpen"
+        :id="tooltipId"
+        ref="popup"
+        class="fault-popup"
+        :style="popupStyle"
+        :role="pinned ? 'dialog' : 'tooltip'"
+        :aria-label="pinned ? '时序证据' : undefined"
+        @pointerenter="cancelClose"
+        @pointerleave="deferClose"
+      >
+        <header class="fault-popup-heading">
+          <strong>{{ popupTime }}</strong>
+          <button v-if="pinned" ref="closePoint" type="button" class="fault-close" aria-label="关闭时序证据" @click="closeEvidence(true)">×</button>
+        </header>
+        <template v-if="current.interval">
+          <p class="fault-popup-event"><strong>{{ current.interval.pollutant }} {{ current.interval.label }}</strong><small>{{ current.interval.sourceLabel }}</small></p>
+          <p v-if="pinned && current.interval.basis" class="fault-popup-note">{{ current.interval.basis }}</p>
+          <p v-if="pinned && current.interval.boundarySources.length" class="fault-popup-note">边界来源 · {{ current.interval.boundarySources.join('、') }}</p>
+          <p v-if="pinned && current.interval.reasonableness" class="fault-popup-note">
+            区间{{ current.interval.reasonableness }}<template v-if="current.interval.reasonablenessBasis"> · {{ current.interval.reasonablenessBasis }}</template>
+          </p>
+        </template>
+        <template v-else>
+          <div v-for="node in popupEvents" :key="node.id" class="fault-popup-event">
+            <strong>{{ node.title }}<template v-if="node.resultText"> · {{ node.resultText }}</template></strong>
+            <small v-if="pinned && node.at !== current.at">{{ fmtDayClock(node.at) }}</small>
+            <p v-if="pinned && node.remark" class="fault-popup-note">{{ node.remark }}</p>
+            <button v-if="pinned && node.kind === 'qc'" type="button" class="fault-text-button" @click="openQc(node)">查看质控详情</button>
+          </div>
+          <small v-if="!pinned && current.nodes.length > 1" class="fault-popup-hint">另有 {{ current.nodes.length - 1 }} 条事件，点击查看</small>
+        </template>
+        <dl v-if="readings.length" class="fault-readings">
+          <div v-for="item in readings" :key="item.id">
+            <dt>{{ item.label }} <small>{{ fmtClock(item.at) }}</small></dt>
+            <dd>{{ item.value === null ? (item.covered ? '缺测' : '未取证') : `${item.value} ${item.unit}` }}</dd>
+          </div>
+          <small v-if="!pinned && allReadings.length > readings.length" class="fault-popup-hint">另有 {{ allReadings.length - readings.length }} 项小时值</small>
+        </dl>
+        <template v-if="pinned">
+          <button v-if="!current.interval && current.nodes.some(node => node.kind === 'process')" type="button" class="fault-text-button" @click="toggleFiling">查看运维填报</button>
+          <button v-if="minuteEvidence?.series.length" type="button" class="fault-text-button" :aria-expanded="minuteOpen" @click="minuteOpen = !minuteOpen">
+            {{ minuteOpen ? '收起 5 分钟原始曲线' : '查看 5 分钟原始曲线' }}
+          </button>
+          <ReviewTimeSeriesChart
+            v-if="minuteOpen && minuteEvidence?.series.length"
+            :series="minuteEvidence.series"
+            :initial-window="[minuteEvidence.focus.start, minuteEvidence.focus.end]"
+            :source-label="minuteEvidence.sourceLabel"
+            granularity="5min"
+            :height="174"
+          />
+        </template>
+      </div>
+
+      <aside v-if="filingOpen" class="fault-filing" role="dialog" aria-label="运维填报">
+        <header class="fault-popup-heading">
+          <strong>运维填报</strong>
+          <button ref="closeFiling" type="button" class="fault-close" aria-label="关闭运维填报" @click="toggleFiling">×</button>
+        </header>
+        <div class="fault-filing-content"><slot name="filing" /></div>
+      </aside>
+    </div>
+
+    <div v-if="impactLegend.length || skippedTracks.length || keptPollutants.length || pendingImpacts.length || humanDecisionError" class="fault-footnote">
+      <span v-for="source in impactLegend" :key="source.key" class="fault-legend-item">
+        <i :class="`is-${source.key}`" aria-hidden="true"></i>{{ source.label }}
+      </span>
+      <div v-if="skippedTracks.length || keptPollutants.length || pendingImpacts.length || humanDecisionError" class="fault-footnote-notes">
+        <span v-if="skippedTracks.length" class="fault-skipped" :title="`${skippedTracks.map(track => track.code).join('、')}：窗口内无小时数据`">无小时数据 {{ skippedTracks.map(track => track.code).join('、') }}</span>
+        <span v-if="keptPollutants.length" class="fault-skipped" :title="`${keptPollutants.join('、')}：AI 建议保留，曲线在「其他证据」里查看`">AI 建议保留 {{ keptPollutants.join('、') }}</span>
+        <button v-if="pendingImpacts.length" type="button" class="fault-text-button fault-impact-note" @click="showImpactNote">{{ pendingImpacts.length }} 项区间待查</button>
+        <span v-if="humanDecisionError" class="fault-impact-note" role="status">{{ humanDecisionError }}</span>
+      </div>
+    </div>
+    <div v-if="impactNoteOpen" class="fault-impact-popover" role="dialog" aria-label="待核数据区间">
+      <header class="fault-popup-heading">
+        <strong>待核数据区间</strong>
+        <button ref="closeImpact" type="button" class="fault-close" aria-label="关闭待核数据区间" @click="hideImpactNote">×</button>
+      </header>
+      <p v-for="item in pendingImpacts" :key="item.id">
+        {{ item.sourceLabel }} · {{ item.pollutant || '污染物待核' }} · {{ item.label }}
+        <small>{{ item.timeText || '起止时间待核' }}</small>
+        <small v-if="!item.stationMatches">其他站点 · {{ item.station }}</small>
+        <small v-else-if="item.granularity !== 'hour'">非小时处置</small>
+        <small v-else-if="item.plot">取证窗口外</small>
+      </p>
+    </div>
+  </section>
+</template>
+
+<script setup>
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
+import JiangsuFaultReviewPlot from './JiangsuFaultReviewPlot.vue'
+import ReviewTimeSeriesChart from '../visualization/ReviewTimeSeriesChart.vue'
+import { buildFiveMinuteSeries, supportsFiveMinutePollutant } from '../visualization/reviewFiveMinuteData.js'
+import { buildTimelineNodes, fmtClock, fmtDayClock, fmtSpanFull, nodeFocus, toTime } from './jiangsuWorkOrderTimeline.js'
+import {
+  faultBandSeries, faultEventGroups, faultHourAt, faultHourTracks, faultLayout, faultPollutant,
+  faultReviewEvents, faultReviewImpacts, faultReviewRange, faultVisibleTracks, faultWeatherTracks,
+} from './jiangsuFaultReviewTimeline.js'
+
+const props = defineProps({
+  entry: { type: Object, required: true },
+  index: { type: Object, required: true },
+  workOrder: { type: Object, required: true },
+  stationHour: { type: Object, required: true },
+  hourStatus: { type: String, default: '' },
+  minuteData: { type: Object, required: true },
+  qcTasks: { type: Array, required: true },
+  alarms: { type: Array, default: () => [] },
+  bandData: { type: Object, default: null },
+  weather: { type: Object, default: null },
+  humanDecision: { type: Object, default: null },
+  humanDecisionError: { type: String, default: '' },
+})
+const emit = defineEmits(['open-qc'])
+const LEFT = 53
+const RIGHT = 18
+const HOUR = 3600000
+const tooltipId = `fault-evidence-${useId()}`
+const surface = ref(null)
+const shell = ref(null)
+const viewport = ref(null)
+const stage = ref(null)
+const eventBand = ref(null)
+const popup = ref(null)
+const closePoint = ref(null)
+const filingButton = ref(null)
+const closeFiling = ref(null)
+const closeImpact = ref(null)
+const width = ref(0)
+const availableHeight = ref(0)
+const eventBandHeight = ref(0)
+// 互证曲线与同域对照：只有一个指标待核时默认都显示（并在同一张图里）；多个指标时默认收起、按需展开。
+// choice 记录用户的点选，null 表示还没点过、取默认
+const peersChoice = ref(null)
+const bandChoice = ref(null)
+const weatherKey = ref('')
+const showEvents = ref(false)
+const filingOpen = ref(false)
+const impactNoteOpen = ref(false)
+const current = ref(null)
+const pinned = ref(false)
+const minuteOpen = ref(false)
+let observer
+let closeTimer
+let trigger
+let impactTrigger
+let suppressFocus = false
+let dismissedPoint = ''
+const pointKey = point => point ? (point.interval?.id || point.groupId || `hour:${point.at}`) : ''
+
+const impacts = computed(() => faultReviewImpacts({
+  ai: props.index.judgment?.data_impact || [],
+  humanDecision: props.humanDecision,
+  stationCodes: [props.entry.site_id, props.index.station?.station_id, props.index.station?.station_code],
+}))
+const events = computed(() => faultReviewEvents(buildTimelineNodes({
+  workOrder: props.workOrder, qcTasks: props.qcTasks,
+}), props.workOrder, props.alarms))
+const evidenceWindow = computed(() => {
+  const start = toTime(props.entry.window_start)
+  const end = toTime(props.entry.window_end)
+  return start !== null && end !== null && end >= start ? { start, end } : null
+})
+const range = computed(() => faultReviewRange(props.entry, events.value, props.stationHour, impacts.value))
+const tracks = computed(() => range.value ? faultHourTracks({
+  data: props.stationHour, entry: props.entry, impacts: impacts.value, range: range.value,
+}) : [])
+const mainTracks = computed(() => faultVisibleTracks(tracks.value))
+const peers = computed(() => tracks.value.filter(track => track.supporting))
+const hasPeers = computed(() => peers.value.length > 0)
+const band = computed(() => range.value ? faultBandSeries(props.bandData || {}, tracks.value[0], range.value) : null)
+const weatherTracks = computed(() => range.value && props.weather ? faultWeatherTracks(props.weather, range.value) : [])
+const single = computed(() => mainTracks.value.visible.length === 1)
+const showPeers = computed(() => peersChoice.value ?? single.value)
+const showBand = computed(() => bandChoice.value ?? single.value)
+const visibleTracks = computed(() => {
+  const weatherTrack = weatherTracks.value.find(track => track.id === weatherKey.value)
+  return [...faultLayout(mainTracks.value.visible, peers.value, band.value, { peers: showPeers.value, band: showBand.value }),
+    ...(weatherTrack ? [weatherTrack] : [])]
+})
+// 有行并进了单位不同的互证曲线（如 CO 与 PM2.5）时，图组件会给它配右侧纵轴：
+// 所有行一起多留右边距，横轴、事件带与区间标记仍然上下对齐
+const rightPad = computed(() => RIGHT + (visibleTracks.value.some(track => (track.companions || []).some(peer => peer.unit !== track.unit)) ? 30 : 0))
+const skippedTracks = computed(() => mainTracks.value.skipped)
+// AI 给了"保留/缺失无需剔除"但默认不出行的指标：留一句说明，曲线在「其他证据」里可查
+const keptPollutants = computed(() => [...new Set(impacts.value
+  .filter(item => item.localHour && ['keep', 'missing_no_delete'].includes(item.decision)
+    && !mainTracks.value.visible.some(track => track.code === item.pollutant))
+  .map(item => item.pollutant))])
+const hasMoreEvents = computed(() => events.value.some(node => !node.core || node.at < range.value.start || node.at > range.value.end))
+const eventGroups = computed(() => range.value ? faultEventGroups(events.value.filter(node => node.core || showEvents.value), range.value, width.value - LEFT - rightPad.value) : [])
+const outsideEvents = computed(() => events.value.filter(node => node.at < range.value.start || node.at > range.value.end))
+const rowHeight = computed(() => {
+  const rows = Math.max(visibleTracks.value.length, 1)
+  // 行多（工单点名了全站指标）时压低每一行，少滚动一些
+  return Math.max(rows > 4 ? 84 : 100, Math.floor((availableHeight.value - eventBandHeight.value - 28) / rows))
+})
+const emptyText = computed(() => ({
+  failed: '小时证据获取失败', skipped: '未采集小时证据', unavailable: '小时证据暂不可用',
+}[props.hourStatus] || (props.index.sources?.station_hour ? '窗口内无小时观测' : '未采集小时证据')))
+const legendItems = [{ key: 'ai', label: 'AI 建议' }, { key: 'human', label: '人工核定' }]
+const impactLegend = computed(() => legendItems.filter(source => visibleTracks.value.some(track => track.intervals.some(item => item.source === source.key))))
+const pendingImpacts = computed(() => impacts.value.filter(item => (item.exclusion || item.uncertain)
+  && !visibleTracks.value.some(track => track.intervals.some(interval => interval.id === item.id))))
+const ratioOf = at => Math.min(1, Math.max(0, (at - range.value.start) / (range.value.end - range.value.start)))
+const eventLabel = group => [fmtDayClock(group.at), group.lead.title, group.lead.resultText,
+  group.nodes.length > 1 ? `共 ${group.nodes.length} 条事件` : ''].filter(Boolean).join(' ')
+const popupTime = computed(() => current.value.interval?.timeText || fmtDayClock(current.value.at))
+const popupEvents = computed(() => {
+  const point = current.value
+  return pinned.value ? point.nodes : [point.lead || point.nodes[0]].filter(Boolean)
+})
+const allReadings = computed(() => {
+  const point = current.value
+  if (!point || point.interval) return []
+  const at = faultHourAt(point.at)
+  if (at < range.value.start || at > range.value.end) return []
+  const covered = !evidenceWindow.value || (at >= evidenceWindow.value.start && at <= evidenceWindow.value.end)
+  // 并进这一行的互证曲线与同域中位跟在主指标后面，读数顺序与图例一致
+  const readingOf = (track, id = track.id, label = track.label, unit = track.unit) => ({ id, label, unit, at, covered, value: track.readAt.get(at) ?? null })
+  return visibleTracks.value.flatMap(track => [
+    readingOf(track),
+    ...(track.companions || []).map(peer => readingOf(peer)),
+    ...(track.band ? [readingOf({ readAt: track.band.readAt }, 'peer-median', track.band.series.name, track.band.series.unit)] : []),
+  ])
+})
+const readings = computed(() => pinned.value ? allReadings.value : allReadings.value.slice(0, 2))
+const minuteEvidence = computed(() => {
+  const point = current.value
+  if (!pinned.value || !point) return null
+  const anomaly = point.interval || point.lead || point.nodes[0] || { start: point.at }
+  const pollutant = faultPollutant(anomaly.pollutant) || tracks.value[0]?.code
+  if (!pollutant || !supportsFiveMinutePollutant(pollutant)) return null
+  const { series } = buildFiveMinuteSeries(props.minuteData, { target: pollutant, mode: 'full' })
+  const target = series.find(item => item.code === pollutant)
+  if (!target) return null
+  const focus = nodeFocus(anomaly)
+  const points = target.points.filter(point => {
+    const at = toTime(point.time)
+    return at !== null && at >= focus.start && at <= focus.end
+  })
+  if (!points.some(point => point.value != null && point.value !== '')) return null
+  return { focus, series: [{ ...target, points }], sourceLabel: props.minuteData.coverage?.data_type_label || '原始监测' }
+})
+const popupStyle = computed(() => {
+  const point = current.value
+  const leftOfPoint = LEFT + ratioOf(point.at) * Math.max(0, width.value - LEFT - rightPad.value)
+  const blockWidth = Math.max(1, Math.min(pinned.value ? 336 : 234, width.value - 24))
+  const left = leftOfPoint + blockWidth + 16 <= width.value ? leftOfPoint + 8 : leftOfPoint - blockWidth - 8
+  const top = Math.max(6, Math.min(point.y - 22, availableHeight.value - (pinned.value ? 286 : 152)))
+  return {
+    width: `${blockWidth}px`,
+    left: `${Math.max(8, Math.min(left, width.value - blockWidth - 8))}px`,
+    top: `${top}px`, maxHeight: `${Math.max(24, availableHeight.value - top - 6)}px`,
+  }
+})
+
+function cancelClose() { clearTimeout(closeTimer) }
+function clearPreview() {
+  cancelClose()
+  if (!pinned.value) current.value = null
+}
+function deferClose(event) {
+  if (event?.type === 'pointerleave' && (popup.value?.contains(event.relatedTarget)
+    || document.activeElement === event.currentTarget)) return
+  cancelClose()
+  dismissedPoint = ''
+  if (!pinned.value) closeTimer = setTimeout(clearPreview, 190)
+}
+function yAt(event) {
+  const rect = shell.value.getBoundingClientRect()
+  return /^(pointer|click)/.test(event?.type) ? event.clientY - rect.top : (event?.currentTarget?.getBoundingClientRect().top ?? rect.top + 60) - rect.top
+}
+function preview(point) {
+  if (pinned.value || filingOpen.value || impactNoteOpen.value || suppressFocus || pointKey(point) === dismissedPoint) return
+  cancelClose()
+  dismissedPoint = ''
+  if (pointKey(current.value) !== pointKey(point)) current.value = point
+}
+function pin(point, target) {
+  if (!point || filingOpen.value) return
+  cancelClose()
+  if (pinned.value && target && target === trigger && pointKey(current.value) === pointKey(point)) {
+    closeEvidence(true)
+    return
+  }
+  trigger = target
+  impactNoteOpen.value = false
+  minuteOpen.value = false
+  current.value = point
+  pinned.value = true
+  nextTick(() => closePoint.value?.focus({ preventScroll: true }))
+}
+function closeEvidence(restoreFocus = false) {
+  cancelClose()
+  const lastTrigger = trigger
+  trigger = null
+  current.value = null
+  pinned.value = false
+  minuteOpen.value = false
+  if (restoreFocus && lastTrigger) {
+    suppressFocus = true
+    lastTrigger.focus({ preventScroll: true })
+    suppressFocus = false
+  }
+}
+const groupPoint = (group, event) => ({ at: group.at, lead: group.lead, nodes: group.nodes, groupId: group.id, y: yAt(event) })
+const intervalPoint = (interval, event) => ({ at: interval.start, nodes: [], interval, y: yAt(event) })
+const previewGroup = (group, event) => preview(groupPoint(group, event))
+const pinGroup = (group, event) => pin(groupPoint(group, event), event.currentTarget)
+const previewInterval = (interval, event) => preview(intervalPoint(interval, event))
+const pinInterval = (interval, event) => pin(intervalPoint(interval, event), event.currentTarget)
+
+function pointAtPointer(event) {
+  const plotWidth = width.value - LEFT - rightPad.value
+  if (!stage.value || !range.value || plotWidth <= 0) return null
+  const x = event.clientX - stage.value.getBoundingClientRect().left - LEFT
+  if (x < 0 || x > plotWidth) return null
+  const adjacent = eventGroups.value.find(group => Math.abs(ratioOf(group.at) * plotWidth - x) <= 8)
+  if (adjacent) return groupPoint(adjacent, event)
+  const { start, end } = range.value
+  const first = Math.ceil(start / HOUR) * HOUR
+  const last = faultHourAt(end)
+  if (first > last) return null
+  const rounded = Math.round((start + (x / plotWidth) * (end - start)) / HOUR) * HOUR
+  return hourPoint(Math.min(last, Math.max(first, rounded)), yAt(event))
+}
+const hourPoint = (at, y = 76) => ({ at, nodes: events.value.filter(node => node.at === at), y })
+function onPointerMove(event) {
+  if (event.pointerType === 'touch' || event.target.closest('[data-evidence-point]') || !event.target.closest('.fault-plot, .fault-event-track')) return
+  const point = pointAtPointer(event)
+  if (point) preview(point)
+  else deferClose()
+}
+function onPlotClick(event) {
+  pin(pointAtPointer(event), stage.value)
+}
+function setInitialHour() {
+  if (current.value || !range.value) return
+  const at = Math.ceil(range.value.start / HOUR) * HOUR
+  if (at <= range.value.end) preview(hourPoint(at))
+}
+function stepHour(step) {
+  dismissedPoint = ''
+  if (!current.value) { setInitialHour(); return }
+  const at = faultHourAt(current.value.at) + step * HOUR
+  if (at >= range.value.start && at <= range.value.end) preview(hourPoint(at))
+}
+function pinCurrentHour() {
+  if (!current.value) { dismissedPoint = ''; setInitialHour() }
+  pin(current.value, stage.value)
+}
+function toggleFiling() {
+  filingOpen.value = !filingOpen.value
+  if (filingOpen.value) {
+    clearPreview()
+    impactNoteOpen.value = false
+    nextTick(() => closeFiling.value?.focus({ preventScroll: true }))
+  } else {
+    nextTick(() => (pinned.value ? closePoint.value : filingButton.value)?.focus({ preventScroll: true }))
+  }
+}
+function showImpactNote(event) {
+  closeEvidence()
+  filingOpen.value = false
+  impactTrigger = event.currentTarget
+  impactNoteOpen.value = true
+  nextTick(() => closeImpact.value?.focus({ preventScroll: true }))
+}
+function hideImpactNote() {
+  impactNoteOpen.value = false
+  const lastTrigger = impactTrigger
+  impactTrigger = null
+  lastTrigger?.focus({ preventScroll: true })
+}
+function dismiss(event) {
+  if (impactNoteOpen.value) hideImpactNote()
+  else if (filingOpen.value) toggleFiling()
+  else if (current.value) {
+    dismissedPoint = pointKey(current.value)
+    closeEvidence(pinned.value)
+  } else return
+  event.stopPropagation()
+}
+function dismissHoverOutside(event) {
+  if (event.key === 'Escape' && current.value && !pinned.value && !surface.value?.contains(event.target)) dismiss(event)
+}
+function openQc(node) {
+  closeEvidence()
+  emit('open-qc', node.id)
+}
+function measure() {
+  const element = viewport.value
+  if (!element?.clientWidth || !element.clientHeight) return
+  width.value = element.clientWidth
+  availableHeight.value = element.clientHeight
+  eventBandHeight.value = eventBand.value?.offsetHeight || 0
+}
+onMounted(() => {
+  observer = new ResizeObserver(measure)
+  observer.observe(viewport.value)
+  if (eventBand.value) observer.observe(eventBand.value)
+  document.addEventListener('keydown', dismissHoverOutside)
+  measure()
+})
+watch([showPeers, showBand, weatherKey, showEvents], clearPreview)
+onBeforeUnmount(() => {
+  document.removeEventListener('keydown', dismissHoverOutside)
+  observer?.disconnect()
+  cancelClose()
+})
+</script>
+
+<style scoped>
+.fault-timeline {
+  position: relative;
+  display: flex;
+  flex: 1 1 0%;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  border: 1px solid var(--border-2, #e3eaf2);
+  border-radius: var(--radius-md, 8px);
+  background: var(--bg-container, #fff);
+  color: var(--text-1, #24354a);
+}
+.fault-tools, .fault-footnote { display: flex; flex-wrap: wrap; align-items: center; flex: none; gap: 8px 14px; padding: 8px 12px; }
+.fault-tools { justify-content: space-between; border-bottom: 1px solid var(--border-2); }
+.fault-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 10px; }
+.fault-title strong { font-size: 13px; }
+.fault-title span { color: var(--text-3); font-size: 11px; font-variant-numeric: tabular-nums; }
+.fault-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.fault-controls button, .fault-weather select {
+  min-height: 28px;
+  border: 1px solid var(--border-2, #d7e1ed);
+  border-radius: 5px;
+  padding: 3px 8px;
+  background: var(--bg-container, #fff);
+  color: var(--text-2, #41546b);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.fault-controls button[aria-pressed='true'], .fault-weather select:focus-visible { color: #215d9b; border-color: #85afd7; background: #edf5ff; }
+.fault-controls .fault-filing-button { color: #245991; border-color: #a4bcda; font-weight: 600; }
+.fault-scroll-shell { position: relative; min-height: 0; flex: 1 1 0%; }
+.fault-scroll { height: 100%; overflow: auto; scrollbar-gutter: stable; }
+.fault-stage { position: relative; min-height: 100%; }
+.fault-stage:focus-visible { outline: 2px solid #256da9; outline-offset: -3px; }
+.fault-events { position: relative; min-height: 48px; padding-block: 5px 9px; }
+.fault-event-legend { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 18px; padding-bottom: 5px; color: var(--text-3); font-size: 11px; }
+.fault-event-legend button, .fault-text-button { border: 0; padding: 0; background: none; color: #285d94; font: inherit; cursor: pointer; }
+.fault-event-legend button:hover, .fault-text-button:hover { text-decoration: underline; }
+.fault-event-track { position: relative; height: 20px; }
+.fault-event-track::before { content: ''; position: absolute; inset: 9px 0 auto; height: 1px; background: #d6e1ed; }
+.fault-event {
+  position: absolute;
+  inset-block-start: 0;
+  display: inline-grid;
+  place-items: center;
+  box-sizing: border-box;
+  min-width: 22px;
+  min-height: 20px;
+  padding: 0 4px;
+  transform: translateX(-50%);
+  border: 1px solid #bad0e7;
+  border-radius: 12px;
+  color: #2c649c;
+  background: #f0f6fe;
+  font: 600 10px var(--font-mono, monospace);
+  cursor: pointer;
+}
+.fault-event-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.fault-event.is-fail { color: #aa3730; border-color: #e7b6ad; background: #fff1ee; }
+.fault-event:hover, .fault-event.is-active, .fault-event:focus-visible { border-color: currentColor; box-shadow: 0 0 0 2px #d8e8f9; }
+.fault-no-event { position: absolute; left: 64px; top: 26px; background: var(--bg-container); padding: 0 5px; font-size: 11px; color: var(--text-3); pointer-events: none; }
+.fault-no-range { padding: 18px; color: var(--text-3); }
+.fault-outside-events { max-height: 110px; margin: 5px 0 0; padding: 4px 0 4px 16px; overflow: auto; font-size: 12px; }
+.fault-outside-events time, .fault-outside-events small { color: var(--text-3); }
+.fault-popup, .fault-filing, .fault-impact-popover {
+  position: absolute;
+  z-index: 5;
+  box-sizing: border-box;
+  border: 1px solid #c8d7e8;
+  border-radius: 8px;
+  background: var(--bg-container, #fff);
+  box-shadow: 0 6px 20px #1e3d6024;
+  font-size: 12px;
+}
+.fault-popup { padding: 9px 11px; max-height: calc(100% - 10px); overflow: auto; }
+.fault-popup-heading { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.fault-popup-heading strong { color: var(--text-1); font-size: 13px; }
+.fault-close { display: grid; place-items: center; min-width: 26px; height: 26px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--text-2); font: 18px/1 sans-serif; cursor: pointer; }
+.fault-close:hover { background: var(--bg-muted); }
+.fault-popup-event { margin: 5px 0 0; overflow-wrap: anywhere; }
+.fault-popup-event small { margin-left: 5px; color: var(--text-3); }
+.fault-popup-note { margin: 4px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.fault-popup .fault-text-button { margin: 4px 10px 2px 0; }
+.fault-popup-hint { color: var(--text-3); }
+.fault-readings { margin: 6px 0 0; padding-top: 3px; border-top: 1px solid var(--border-2); }
+.fault-readings > div { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; margin: 2px 0; }
+.fault-readings dt small { margin-left: 4px; color: var(--text-3); font-variant-numeric: tabular-nums; }
+.fault-readings dd { margin: 0; font-variant-numeric: tabular-nums; }
+.fault-filing { display: flex; flex-direction: column; width: min(380px, calc(100% - 16px)); inset: 7px 8px 7px auto; }
+.fault-filing > header { padding: 8px 12px; border-bottom: 1px solid var(--border-2); }
+.fault-filing-content { padding: 10px 12px; overflow: auto; }
+.fault-footnote { padding-block: 5px; font-size: 11px; border-top: 1px solid var(--border-2); }
+.fault-legend-item { display: inline-flex; align-items: center; gap: 4px; color: var(--text-2); }
+.fault-legend-item i { width: 13px; height: 6px; border-radius: 2px; }
+.fault-legend-item .is-ai { background: #eeb66b; }
+.fault-legend-item .is-human { background: #73c5b6; }
+.fault-footnote-notes { display: flex; flex: 1 1 auto; flex-wrap: wrap; align-items: center; gap: 4px 14px; min-width: 0; }
+.fault-legend-item ~ .fault-footnote-notes { padding-left: 14px; border-left: 1px solid var(--border-2); }
+.fault-skipped { min-width: 0; overflow: hidden; color: var(--text-3); text-overflow: ellipsis; white-space: nowrap; }
+.fault-impact-note { color: #956217; }
+.fault-impact-popover { inset: auto auto 34px 8px; width: min(330px, calc(100% - 16px)); max-height: calc(100% - 42px); overflow: auto; padding: 9px 12px; }
+.fault-impact-popover p { margin: 6px 0; }
+.fault-impact-popover small { display: block; color: var(--text-3); }
+@media (max-width: 680px) {
+  .fault-tools { gap: 6px; padding: 6px 8px; }
+  .fault-title span { font-size: 10px; }
+}
+</style>

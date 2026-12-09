@@ -167,7 +167,8 @@ test('主工作面用定位命令嵌入现有详情视图，不带列表操作',
 
 test('决策栏复用审核卡片的紧凑模式并上抛处置结果', () => {
   const decision = read('JiangsuWorkbenchReviewDecision.vue')
-  assert.match(decision, /<TaskReviewPanel :review-id="item\.reviewId" compact @updated="emit\('decided', \$event\)"/)
+  // 剔除区间已在工作台时序图上核验：决策栏不再单独勾选，点「确认归档」即视为已核验
+  assert.match(decision, /<TaskReviewPanel :review-id="item\.reviewId" compact implicit-interval-confirmation @updated="emit\('decided', \$event\)"/)
   for (const [name, source] of [
     ['jiangsuFaultWorkOrderReviewWorkbench.js', read('jiangsuFaultWorkOrderReviewWorkbench.js')],
     ['jiangsuSmartEventWorkbench.js', read('jiangsuSmartEventWorkbench.js')]

@@ -1,6 +1,6 @@
 <template>
   <div class="wb-review-decision">
-    <TaskReviewPanel :review-id="item.reviewId" compact @updated="emit('decided', $event)" />
+    <TaskReviewPanel :review-id="item.reviewId" compact implicit-interval-confirmation @updated="emit('decided', $event)" />
   </div>
 </template>
 
@@ -116,21 +116,10 @@ const emit = defineEmits(['decided'])
   line-height: 20px;
   resize: vertical;
 }
-.wb-review-decision :deep(form > .interval-confirmation) {
-  display: flex;
-  grid-column: 1;
-  align-items: center;
-  gap: 6px;
-  margin: 0;
-  color: #ad6800;
-  font-size: 12px;
-  font-weight: 400;
-}
-.wb-review-decision :deep(form > .interval-confirmation input) { margin: 0; }
 .wb-review-decision :deep(footer) {
   display: flex;
   grid-column: 2;
-  grid-row: 1 / span 2;
+  grid-row: 1;
   align-self: end;
   align-items: center;
   gap: 8px;
