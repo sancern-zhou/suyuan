@@ -7,7 +7,7 @@ from app.agent.memory.session_memory import (
     _minimal_tool_result,
     _prepare_tool_result_for_history,
 )
-from app.agent.tool_adapter import _convert_to_standard_format
+from app.agent.tool_adapter import _convert_to_standard_format, _standardize_tool_result
 from app.tools.utility.execute_python_tool import _python_success_summary
 
 
@@ -146,3 +146,73 @@ def test_executor_no_longer_resamples_query_tool_data():
     }
     normalized = executor._normalize_result("get_weather_data", result)
     assert len(normalized["data"]) == 32
+
+
+def test_standardize_keeps_describe_payload_without_data_field():
+    """无 data/visuals 的语义目录结果，内容必须进 data 而不是只剩 summary。
+
+    2026-12-07 回归：query_guangdong_ops_metrics 的 describe_cube 返回顶层
+    cube/semantic_context/time_dimensions/value_dictionary，规范化只保留 core 字段，
+    模型看不到成员目录，误判该能力缺失后改走委派取证。
+    """
+    describe = {
+        "success": True,
+        "cube": "DeviceLifecycle",
+        "semantic_context": {
+            "metric_definitions": {"checkEventCount": {"grain": "事件"}},
+            "grain": "事件",
+            "applicability": "周期检查执行情况",
+        },
+        "time_dimensions": ["DeviceLifecycle.eventTime"],
+        "value_dictionary": None,
+        "summary": "DeviceLifecycle 可查成员与口径目录",
+    }
+
+    standardized = _standardize_tool_result("query_guangdong_ops_metrics", describe, 0.1)
+
+    assert standardized["status"] == "success"
+    payload = standardized["data"]
+    assert payload["cube"] == "DeviceLifecycle"
+    assert payload["semantic_context"]["metric_definitions"]["checkEventCount"]
+    assert payload["time_dimensions"] == ["DeviceLifecycle.eventTime"]
+    assert "value_dictionary" in payload
+
+
+def test_standardize_keeps_cube_index_payload():
+    cube_index = {
+        "success": True,
+        "mode": "cube_index",
+        "total": 2,
+        "cubes": [{"cube": "WorkOrder"}, {"cube": "DeviceLifecycle"}],
+        "summary": "共 2 个可查 Cube",
+    }
+
+    standardized = _standardize_tool_result("query_guangdong_ops_metrics", cube_index, 0.1)
+
+    assert [item["cube"] for item in standardized["data"]["cubes"]] == ["WorkOrder", "DeviceLifecycle"]
+
+
+def test_standardize_leaves_udf_payload_untouched():
+    payload = {
+        "status": "success",
+        "success": True,
+        "data": [{"a": 1}],
+        "metadata": {"tool_name": "x"},
+        "summary": "ok",
+    }
+
+    assert _standardize_tool_result("x", payload, 0.1) is payload
+
+
+def test_standardize_prefers_explicit_data_over_residual_keys():
+    payload = {
+        "success": True,
+        "data": {"rows": [1, 2]},
+        "count": 2,
+        "summary": "ok",
+    }
+
+    standardized = _standardize_tool_result("get_weather_data", payload, 0.1)
+
+    assert standardized["data"] == {"rows": [1, 2]}
+    assert "count" not in standardized["data"]

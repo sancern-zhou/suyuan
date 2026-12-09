@@ -1,0 +1,574 @@
+import { dataImpactLabel, DETAIL_CONTENT_KEYS } from '../../services/jiangsuWorkOrderReviewLabels.js'
+import { finiteObservation, normalizeReviewPoints, POLLUTANT_UNIT_OVERRIDES, CHART_COMPARISON_PAIRS } from '../visualization/reviewTimeSeriesData.js'
+import { hourlyWeatherPoints, weatherParameters } from '../visualization/jiangsuWeatherSeries.js'
+import { fmtClock, fmtDay, fmtSpanFull, timelineRange, toTime } from './jiangsuWorkOrderTimeline.js'
+
+const HOUR = 3600000
+const DAY = 24 * HOUR
+const COLORS = ['#246dba', '#0e8576', '#725bb5', '#aa581e', '#a63e68', '#417348']
+const EXCLUSIONS = new Set(['exclude', 'partial_exclude'])
+const OUTCOMES = new Set(['keep', 'missing_no_delete', 'not_applicable'])
+const SOURCE_LABELS = { ai: 'AI 建议', human: '人工核定' }
+
+const POLLUTANT_ALIASES = {
+  PM25: 'PM2.5', PM2_5: 'PM2.5',
+  '二氧化硫': 'SO2', '二氧化氮': 'NO2', '一氧化氮': 'NO', '氮氧化物': 'NOX',
+  '一氧化碳': 'CO', '臭氧': 'O3', '细颗粒物': 'PM2.5', '可吸入颗粒物': 'PM10', '颗粒物': 'PM10',
+}
+
+export function faultPollutant(value) {
+  const code = String(value ?? '').trim().toUpperCase().replace(/₂/g, '2').replace(/₃/g, '3')
+  return POLLUTANT_ALIASES[code] || code
+}
+
+// 真实工单里多个污染物常写在同一项（"NO2/NOX"、"其他因子（PM10、PM2.5、SO2）"）：
+// 取出其中各自的指标代码；写法认不出来时返回空数组。
+export function faultPollutantList(value) {
+  const text = String(value ?? '').toUpperCase().replace(/₂/g, '2').replace(/₃/g, '3')
+  const codes = [...(text.match(/[A-Z][A-Z0-9._]*/g) || []),
+    ...Object.keys(POLLUTANT_ALIASES).filter(name => /[^\x00-\x7f]/.test(name) && text.includes(name))]
+  return [...new Set(codes.map(faultPollutant))]
+}
+
+// 小时处置的终点有整点（不含）与 xx:59:59（含到整点）两种写法，统一成整点（不含）：
+// 否则同一个"19 时剔除"有的显示成 ~20:00、有的显示成 ~19:59
+function exclusiveEnd(end, granularity) {
+  if (end === null || granularity !== 'hour') return end
+  const date = new Date(end)
+  if (date.getMilliseconds() || date.getMinutes() !== 59) return end
+  if (date.getSeconds() === 59) return end + 1000
+  return date.getSeconds() === 0 ? end + 60000 : end
+}
+
+export function faultReviewImpacts({ ai = [], humanDecision = null, stationCodes = [] } = {}) {
+  const knownStations = new Set(stationCodes.filter(Boolean).map(code => String(code).trim().toUpperCase()))
+  const human = humanDecision?.action === 'confirm' ? humanDecision.data_impact || [] : []
+  return Object.entries({ ai, human }).flatMap(([source, items]) => items.filter(Boolean).flatMap((item, index) => {
+    const start = toTime(item.start)
+    const end = exclusiveEnd(toTime(item.end), item.granularity || 'hour')
+    const station = String(item.station_code || '').trim().toUpperCase()
+    const stationMatches = !station || !knownStations.size || knownStations.has(station)
+    const granularity = item.granularity || 'hour'
+    const exclusion = EXCLUSIONS.has(item.decision)
+    const hasInterval = start !== null && end !== null && end >= start
+    // 一条处置写了多个污染物时拆成每个指标一项，各自落到自己的曲线上
+    const codes = faultPollutantList(item.pollutant)
+    return (codes.length ? codes : ['']).map((pollutant, n) => ({
+      id: `${source}:${index}${codes.length > 1 ? `:${n}` : ''}`,
+      source, sourceLabel: SOURCE_LABELS[source], pollutant, station, start, end,
+      label: dataImpactLabel(item.decision), decision: item.decision, exclusion, hasInterval,
+      stationMatches, granularity, localHour: stationMatches && granularity === 'hour',
+      plot: Boolean(pollutant && stationMatches && granularity === 'hour' && hasInterval
+        && (exclusion || item.decision === 'needs_evidence')),
+      uncertain: item.decision === 'needs_evidence',
+      basis: item.basis || '', boundarySources: item.boundary_sources || [],
+      reasonableness: { pass: '合理', uncertain: '不确定', fail: '不合理' }[item.reasonableness_status],
+      reasonablenessBasis: item.reasonableness_basis || '',
+      timeText: hasInterval ? fmtSpanFull(start, end) : '',
+    }))
+  }))
+}
+
+export function faultHourTracks({ data = {}, entry = {}, impacts = [], range } = {}) {
+  const primary = faultPollutantList(data.pollutant || entry.pollutant)[0] || ''
+  const declared = faultPollutant(data.pollutant)
+  const comparison = faultPollutant(data.comparison_pollutant || (data.pm25_points?.length ? 'PM2.5' : ''))
+  const pointsByCode = new Map(Object.entries(data.extra_points || {}).map(([code, points]) => [faultPollutant(code), points]))
+  if (primary && data.points?.length) pointsByCode.set(primary, data.points)
+  if (comparison && comparison !== primary && (data.comparison_points?.length || data.pm25_points?.length)) {
+    pointsByCode.set(comparison, data.comparison_points?.length ? data.comparison_points : data.pm25_points)
+  }
+  const inWindow = ([time, value]) => value !== null && time >= range.start && time <= range.end
+  // 出图主体：主目标、工单文本点名的指标、有待核区间（剔除/补证）的指标。
+  // AI 对其余同站指标给出的"保留"不占图的高度，那些曲线在「其他证据」里仍可查。
+  const reviewCodes = impacts.filter(item => item.localHour && (item.exclusion || item.uncertain)).map(item => item.pollutant)
+  const mainCodes = [...new Set([
+    ...faultPollutantList(data.pollutant || entry.pollutant),
+    ...faultPollutantList(Array.isArray(data.pollutants) ? data.pollutants.join('、') : data.pollutants), ...reviewCodes,
+  ].filter(Boolean))]
+  const rows = new Map()
+  const unitOf = code => POLLUTANT_UNIT_OVERRIDES[code] || (code === declared ? data.unit : '') || 'μg/m³'
+  const trackOf = (code, position, supporting) => {
+    const points = (pointsByCode.get(code) || []).filter(point => {
+      const time = toTime(point?.time)
+      return time !== null && time >= range.start && time <= range.end
+    })
+    const samples = normalizeReviewPoints(points, 'hour')
+    const relevant = impacts.filter(item => item.pollutant === code && item.localHour)
+    const onAxis = item => (item.start === item.end
+      ? item.start >= range.start && item.start <= range.end
+      : item.start < range.end && item.end > range.start)
+    // 行首把这一行上的每条处置都写出来，待核的（剔除、补证）排在前：
+    // 同一行常常既有"保留"也有单点剔除，只写"保留"会让人以为这个指标没有要核的区间
+    const withDay = range.end - range.start > DAY
+    const span = (start, end) => {
+      const day = withDay ? `${fmtDay(start)} ` : ''
+      if (end === start) return `${day}${fmtClock(start)}`
+      const endDay = withDay && fmtDay(start) !== fmtDay(end) ? `${fmtDay(end)} ` : ''
+      return `${day}${fmtClock(start)}~${endDay}${fmtClock(end)}`
+    }
+    const notes = relevant
+      .filter(item => (item.plot && onAxis(item)) || OUTCOMES.has(item.decision))
+      .map(item => ({
+        id: item.id, source: item.source, flagged: item.exclusion || item.uncertain,
+        text: [item.hasInterval ? span(item.start, item.end) : '', item.label].filter(Boolean).join(' '),
+        title: `${item.sourceLabel} ${item.label} ${item.timeText}`.trim(),
+      }))
+      .sort((left, right) => Number(right.flagged) - Number(left.flagged))
+    const notesBySource = [...new Set(notes.map(note => note.source))]
+      .map(source => ({ source, label: SOURCE_LABELS[source], notes: notes.filter(note => note.source === source) }))
+    // 人工照 AI 建议确认（区间完全一致）时只写一句，不把同样的区间再列一遍
+    const [aiNotes, humanNotes] = notesBySource
+    if (humanNotes && JSON.stringify(aiNotes.notes.map(note => note.text)) === JSON.stringify(humanNotes.notes.map(note => note.text))) {
+      humanNotes.notes = [{ id: 'human:same', text: '同 AI 建议', title: `${humanNotes.label} 同 AI 建议` }]
+    }
+    return {
+      id: code || 'station', code, label: code || '本站', unit: code ? unitOf(code) : '',
+      color: COLORS[position % COLORS.length], supporting,
+      points, samples, hasData: samples.some(inWindow),
+      readAt: new Map(samples),
+      intervals: relevant.filter(item => item.plot && onAxis(item)),
+      notes,
+      notesBySource,
+    }
+  }
+  for (const code of mainCodes.length ? mainCodes : ['']) rows.set(code, trackOf(code, rows.size, false))
+  for (const code of mainCodes) {
+    const pair = CHART_COMPARISON_PAIRS[code] || (code === primary ? comparison : '')
+    if (!pair || rows.has(pair)) continue
+    const track = trackOf(pair, rows.size, true)
+    if (track.hasData) rows.set(pair, track)
+  }
+  return [...rows.values()]
+}
+
+// 默认画出有观测或有待核区间的行；主目标恒留（空着也是一项结论），互证行由页面单独开关。
+// 没曲线也没区间的其余污染物记入 skipped，页面用一句话说明，不占图的高度。
+export function faultVisibleTracks(tracks) {
+  const visible = []
+  const skipped = []
+  for (const [index, track] of tracks.entries()) {
+    if (track.supporting) continue
+    ;(index === 0 || track.hasData || track.intervals.length ? visible : skipped).push(track)
+  }
+  return { visible, skipped }
+}
+
+// 行的排布。只有一个指标待核时，同站互证曲线与同域中位都并进它这一行（同一张图里对照着看）；
+// 多个指标待核时才各占一行：同域中位落在主指标那一行，互证曲线另起一行。
+// 并进来的互证曲线单位不同时（如 CO 与 PM2.5），由图组件给它配右侧纵轴。
+export function faultLayout(main, peers = [], band = null, { peers: showPeers = false, band: showBand = false } = {}) {
+  const [primary, ...rest] = main
+  if (!primary) return []
+  const merged = rest.length === 0 && showPeers
+  const topline = showBand && band ? { ...primary, band } : primary
+  return [{ ...topline, companions: merged ? peers : [] }, ...rest, ...(merged ? [] : (showPeers ? peers : []))]
+}
+
+export function faultBandSeries(band = {}, primaryTrack, range) {
+  if (!primaryTrack?.code) return null
+  const explicit = faultPollutant(band.pollutant)
+  if (explicit && explicit !== primaryTrack.code) return null
+  const rows = (band.band || []).filter(row => {
+    const time = toTime(row.time)
+    return time !== null && time >= range.start && time <= range.end
+  })
+  const median = rows.map(row => ({ time: row.time, value: finiteObservation(row.median) }))
+  if (!median.some(point => point.value !== null)) return null
+  const scope = band.scope === 'same_city' ? '同城' : (band.scope === 'same_district' || band.scope === 'same_county' ? '同区县' : '同域')
+  const bounds = rows.map(row => [toTime(row.time), finiteObservation(row.min), finiteObservation(row.max)])
+    .sort((left, right) => left[0] - right[0])
+  const valid = ([, low, high]) => low !== null && high !== null && high >= low
+  const rangeSegments = []
+  for (let i = 1; i < bounds.length; i++) {
+    const previous = bounds[i - 1]
+    const point = bounds[i]
+    if (point[0] - previous[0] !== HOUR || !valid(previous) || !valid(point)) continue
+    if (previous[1] < previous[2] || point[1] < point[2]) rangeSegments.push([...previous, ...point])
+  }
+  return {
+    label: `${scope}${band.district_name ? ` · ${band.district_name}` : ''}`,
+    series: {
+      name: `${scope}${rangeSegments.length ? '中位' : '对照'}`,
+      color: '#64748b', unit: primaryTrack.unit, points: median, dashed: true,
+    },
+    readAt: new Map(median.map(point => [toTime(point.time), point.value])),
+    rangeSegments,
+  }
+}
+
+export function faultWeatherTracks(weather = {}, range) {
+  const data = (weather.rows || []).map(row => ({ ...row, timePoint: row.timePoint || row.time }))
+  const format = time => new Date(time).toISOString()
+  const payload = { start: format(range.start), end: format(range.end), data }
+  return weatherParameters.map(({ key, label, unit }) => {
+    const samples = hourlyWeatherPoints(payload, key).map(([time, raw]) => [time,
+      key === 'windDirection' && (raw < 0 || raw > 360) ? null : raw])
+    return {
+      id: key, label, unit, color: '#64748b', intervals: [], weather: true,
+      points: samples.map(([time, value]) => ({ time: format(time), value })),
+      hasData: samples.some(([, value]) => value !== null), readAt: new Map(samples),
+      scatter: key === 'windDirection',
+    }
+  }).filter(track => track.hasData)
+}
+
+function detailRemark(node, details = []) {
+  const row = details.find((item, index) => item && `process:${item.id ?? index}` === node.id)
+  return DETAIL_CONTENT_KEYS.map(key => row?.[key]).find(value => typeof value === 'string' && value.trim()) || ''
+}
+
+// 流转主干的三类里程碑，命中的是默认显示的核心节点。省平台工单的恢复确认步骤叫"运维单位复核"
+const PROCESS_MILESTONES = [
+  /发现|报修|故障上报|建单|下发/,
+  /接单|维修|维护|处置|处理/,
+  /复测|恢复|复核|办结|完结/,
+]
+
+export function faultReviewEvents(nodes, workOrder = {}, alarms = []) {
+  const source = { ...workOrder.order, ...workOrder.wo }
+  const records = nodes.filter(node => node.kind !== 'disposition').map(node => ({
+    ...node, at: node.at ?? node.start, core: node.kind === 'qc' && node.outcome === 'fail',
+    remark: node.remark || (node.kind === 'process' ? detailRemark(node, workOrder.details) : ''),
+  })).sort((left, right) => left.at - right.at)
+  const processes = records.filter(node => node.kind === 'process')
+  const observed = new Set(processes.map(node => node.at))
+  const add = (id, title, rawTime) => {
+    const at = toTime(rawTime)
+    if (at === null || observed.has(at)) return
+    observed.add(at)
+    records.push({ id, title, kind: 'process', origin: 'system', tone: 'process', at, start: at, core: true })
+  }
+  add('created', '工单创建', source.createTime)
+  add('closed', '平台办结', source.finishTime || source.completeTime)
+  for (const pattern of PROCESS_MILESTONES) {
+    const items = processes.filter(node => pattern.test(node.title))
+    if (items.length) {
+      items[0].core = true
+      if (items.length > 1) items.at(-1).core = true
+    }
+  }
+  if (processes.length && !processes.some(node => node.core)) {
+    processes[0].core = true
+    processes.at(-1).core = true
+  }
+  const lastFailByCode = new Map()
+  for (const node of records) {
+    if (node.kind === 'qc' && node.outcome === 'fail') lastFailByCode.set(faultPollutant(node.pollutant), node.at)
+  }
+  for (const [code, at] of lastFailByCode) {
+    const retest = records.find(node => node.kind === 'qc' && node.outcome === 'pass' && node.at >= at
+      && faultPollutant(node.pollutant) === code)
+    if (retest) retest.core = true
+  }
+  const seen = new Set()
+  for (const [index, alarm] of alarms.entries()) {
+    const at = toTime(alarm?.alarmTime || alarm?.time)
+    const title = alarm?.alarmContent || alarm?.description || alarm?.alarmName || alarm?.content
+    if (at === null || !title) continue
+    // 采集到的告警日志里同一条告警常重复出现 2~4 行，同一时刻的同名告警只留一个
+    const key = `${at}|${title}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    records.push({ id: `alarm:${index}`, kind: 'alarm', title, at, start: at, core: false })
+  }
+  return records.sort((left, right) => left.at - right.at)
+}
+
+export function faultReviewRange(entry, events, hourData = {}, impacts = []) {
+  const start = toTime(entry.window_start)
+  const end = toTime(entry.window_end)
+  // 建议剔除的区间伸到取证窗口外时，横轴一并盖住它：要核验的边界不能只留在"窗口外"的备注里
+  const bounds = impacts.filter(item => item.plot).flatMap(item => [item.start, item.end])
+  // 取证窗口缺失或无效时，退到事件与曲线自己的时间跨度
+  const series = [hourData.points || [], hourData.comparison_points || [], ...Object.values(hourData.extra_points || {})]
+  const timestamps = [...events.map(node => node.at), ...series.flat().map(point => toTime(point?.time))]
+    .filter(time => time !== null)
+  const times = start !== null && end !== null && end >= start ? [start, end, ...bounds] : [...timestamps, ...bounds]
+  if (!times.length) return null
+  const first = Math.min(...times)
+  const last = Math.max(...times)
+  // 只有一个时间点时左右各放宽，图不会因为宽度为零而画不出来
+  return timelineRange(first < last ? first : first - 1, first < last ? last : last + 1)
+}
+
+export const faultHourAt = time => Math.floor(time / HOUR) * HOUR
+
+// ---- AI 梳理 → 事件脉络节点 ------------------------------------------------
+//
+// 两路信号，结构化优先，都是确定性挂载：
+//
+// 1. 结构化（输出契约的「事件脉络」节）：LLM 为每个脉络节点写一条解读，key 固定为
+//    event_<节点>[@<该节点的时刻>]（fault 故障开始 / created 工单创建 / fix_start 处置开始 /
+//    fix_end 处置结束 / recovered 数据恢复 / retest 复核确认 / closed 平台办结）。同 key 只能
+//    一条（后端把带 key 的字段当结果字段，重复即校验失败）；时刻与既有工单节点一致时合并挂载，
+//    工单记录里没有的节点按时刻合成新节点，与下方曲线共用同一横轴。
+// 2. 文本兜底（存量包没有这一节）：字段名先得认出是哪一步的描述（建单 / 处置 / 恢复复测），
+//    该步只有一个节点时直接挂；有多个同类节点时用值内时间消歧，分不清就不挂。值里全是
+//    时间的数据事实（异常时段、剔除范围）不参与——宁缺毋错。
+//
+// 挂不上节点的留在 rest，由「AI 解读」弹窗兜底展示，不丢内容。
+
+const NARRATIVE_EVENT = /^event_(fault|created|fix|fix_start|fix_end|recovered|retest|closed)(?:@(.+))?$/
+// 工单记录里没有的节点（故障开始/数据恢复取自监测数据判定、处置开始取自记录开始时刻）由前端
+// 按给定时刻合成，与曲线共用同一横轴；其余节点是工单流转记录，时刻合并挂载
+const NARRATIVE_CHAIN_TITLES = {
+  fault: '故障开始', created: '工单创建', fix: '故障处理', fix_start: '故障处理开始',
+  fix_end: '故障处理结束', recovered: '数据恢复', retest: '运维复核', closed: '平台办结',
+}
+const NARRATIVE_TIME = /(?:(20\d{2})[-/年])?(?:(\d{1,2})[-/月](\d{1,2})[日]?)?\s*(\d{1,2}):(\d{2})(?::(\d{2}))?/g
+// 字段名 → 阶段。多个里程碑词都出现时取最后出现的（"处置后恢复"归恢复复测）。
+// 建单一类包含工单因何而来（异常表现、申报现象、工单标题）
+const NARRATIVE_FIELD_STAGES = [
+  { key: 'created', pattern: /创建时间|建单时间|报修时间|派单时间|下单时间|时间线|流程节点|关键时间|流转|工单标题|工单描述|异常表现|故障现象|异常现象|申报现象|申报内容|工单申报/ },
+  { key: 'fix', pattern: /处置|维修|维护|抢修|检修|接单|处理|现场(检查|核查)/ },
+  { key: 'retest', pattern: /恢复|复测|复核/ },
+  { key: 'closed', pattern: /办结|完结|关闭工单/ },
+]
+// 数据处置（含"O3处置""其他参数处置"这类写法）、处置建议、给人工的后续建议是结论，不是步骤描述
+const NARRATIVE_NOT_STEP = /数据.{0,8}处置|处置.{0,6}(数据|结论|建议|意见|核定|申报)|核定处置|处置(建议|结论|意见|核定|申报)|建议处置|处理(建议|意见|结论|方案)|参数处置|因子处置|PM\d[\d._]?处置|(?:SO2|NO2?|NOx|CO|O3)处置|建议|推荐|后续|跟踪|关注/
+// 靠节标题外推时，讲标识、对比、气象这类事实的字段不算步骤描述
+const NARRATIVE_TOPICAL = /标识|边界|剔除|保留|对比|气象|缺口|结论|同区|污染物|站房|动环|告警|质控|数据|站点|设备/
+// 节标题只有在整节只讲这一步时才外推到字段名认不出的字段（"处置""恢复验证"）；
+// "处置与恢复""故障事实与处置"这类复合标题不外推
+const NARRATIVE_TITLE_STAGES = [
+  { key: 'fix', pattern: /^(?:故障|现场|运维)?(?:处置|处理|维修|维护|抢修|检修)(?:过程|记录|经过|动作|情况|说明|内容|措施|结果|时间)?$/ },
+  { key: 'retest', pattern: /^(?:数据|故障)?(?:恢复|复测|复核)(?:过程|记录|经过|验证|情况|结果|表现|时间|时点)?$/ },
+]
+const NARRATIVE_TOLERANCE = 2 * HOUR
+const NARRATIVE_AMBIGUOUS = 15 * 60000
+// key 时刻与既有节点时刻相差在这个范围内视为同一时刻的抄写变体（毫秒尾数、空格差异），直接合并
+const NARRATIVE_SAME_MOMENT = 30 * 1000
+const NARRATIVE_IDENTITY = ['work_order_no', 'sop_id']
+const narrativeKey = field => String(field?.key || '').trim()
+
+// 字段值里的时间，三种写法：带年份的是绝对时刻；"9月20日 05:00""10-19 17:00" 只有月日，年份取离
+// 节点最近的那个；裸时钟跟在前面带日期的时间后面就归到那一天，否则借用节点自己的日期。
+function narrativeTimes(text) {
+  const times = []
+  let dated
+  for (const match of String(text || '').matchAll(NARRATIVE_TIME)) {
+    const [, year, month, day, hour, minute, second] = match
+    const clock = [Number(hour), Number(minute), Number(second || 0)]
+    if (clock[0] > 23 || clock[1] > 59 || clock[2] > 59) continue
+    if (year) {
+      const at = new Date(Number(year), Number(month) - 1, Number(day), ...clock).getTime()
+      if (!Number.isFinite(at)) continue
+      times.push({ at })
+      dated = { month: Number(month), day: Number(day) }
+    } else if (month) {
+      if (Number(month) > 12 || Number(day) > 31) continue
+      times.push(dated = { month: Number(month), day: Number(day), clock })
+    } else {
+      times.push({ ...dated, clock })
+    }
+  }
+  return times
+}
+
+const narrativeDated = time => time.at !== undefined || time.month !== undefined
+
+const narrativeDelta = (time, nodeAt) => {
+  if (time.at !== undefined) return Math.abs(time.at - nodeAt)
+  let at = nodeAt
+  if (time.month !== undefined) {
+    const base = new Date(nodeAt).getFullYear()
+    at = [base - 1, base, base + 1]
+      .map(year => new Date(year, time.month - 1, time.day, ...time.clock).getTime())
+      .reduce((nearest, candidate) => Math.abs(candidate - nodeAt) < Math.abs(nearest - nodeAt) ? candidate : nearest)
+  }
+  const date = new Date(at)
+  date.setHours(...time.clock, 0)
+  return Math.abs(date.getTime() - nodeAt)
+}
+
+function narrativeStage(text, stages) {
+  let found = ''
+  let offset = -1
+  for (const stage of stages) {
+    const match = stage.pattern.exec(text)
+    if (match && match.index >= offset) {
+      found = stage.key
+      offset = match.index
+    }
+  }
+  return found
+}
+
+// 阶段 → 既有候选节点，里程碑语义与 faultReviewEvents 的 PROCESS_MILESTONES 一致：created / closed 是
+// 它补的固定节点，创建时刻与流转记录重合时退到"创建工单"那条记录。省中心审核是审核员自己的
+// 环节，AI 研读不到它，不算恢复复测。fault / fix_start 在工单记录里没有对应节点，永远走合成
+function narrativeCandidates(stage, processes) {
+  if (stage === 'fault' || stage === 'fix_start' || stage === 'recovered') return []
+  if (stage === 'created') {
+    const created = processes.find(node => node.id === 'created')
+      || processes.find(node => node.id !== 'closed' && /创建|建单/.test(node.title))
+    return created ? [created] : []
+  }
+  if (stage === 'closed') return processes.filter(node => node.id === 'closed')
+  const pattern = PROCESS_MILESTONES[stage === 'fix' || stage === 'fix_end' ? 1 : 2]
+  return processes.filter(node => node.id !== 'created' && node.id !== 'closed' && pattern.test(node.title))
+}
+
+// 结构化条目的 key 时间：能直接解析的最好，写法不规范时按字段值里的时间写法再认一次
+function narrativeKeyTime(rawTime) {
+  const at = toTime(rawTime)
+  if (at !== null) return { at }
+  return narrativeTimes(rawTime).find(narrativeDated) || null
+}
+
+export function faultNarrativeByNode(sections = [], events = []) {
+  const processes = events.filter(node => node.kind === 'process')
+  const byNode = {}
+  const rest = []
+  const attach = (node, text) => {
+    if (!byNode[node.id]) byNode[node.id] = { title: node.title, text }
+    else if (!byNode[node.id].text.includes(text)) byNode[node.id].text += `\n${text}`
+  }
+  const keep = (title, field) => {
+    let group = rest.find(item => item.title === title)
+    if (!group) rest.push(group = { title, fields: [] })
+    group.fields.push({ label: String(field.label || '').trim(), value: String(field.value).trim() })
+  }
+  // 工单号 / SOP 编号是身份信息（完整工单里都有），不当地解读挂到节点上
+  const live = sections.filter(section => section && Array.isArray(section.fields))
+    .map(section => ({ title: section.title, fields: section.fields.filter(field => field
+      && String(field.value ?? '').trim() && !NARRATIVE_IDENTITY.includes(narrativeKey(field))) }))
+    .filter(section => section.fields.length)
+
+  if (live.some(section => section.fields.some(field => NARRATIVE_EVENT.test(narrativeKey(field))))) {
+    // 结构化事件脉络：key 里带时刻的按时刻落位——同一时刻（抄写变体误差内）已有节点直接挂
+    // （节点位置仍以工单记录为准）；该阶段有既有节点时挂容差内最近的；工单记录里没有的节点
+    // （故障开始、处置开始…）按给定时刻合成新节点，与曲线同一横轴。其余区块整体留在 rest
+    const chainNodes = []
+    for (const section of live) {
+      for (const field of section.fields) {
+        const [, stage, rawAt] = NARRATIVE_EVENT.exec(narrativeKey(field)) || []
+        const text = String(field.value).trim()
+        if (!stage) { keep(section.title, field); continue }
+        const time = narrativeKeyTime(rawAt)
+        if (time) {
+          // 同时刻常有 core 固定节点与非 core 流转记录并存（如 工单创建+创建工单）：优先挂
+          // core——默认显示的节点上，解读才看得见
+          const sameMoment = events.map(node => ({ node, delta: narrativeDelta(time, node.at) }))
+            .sort((left, right) => (left.node.core ? 0 : 1) - (right.node.core ? 0 : 1) || left.delta - right.delta)[0]
+          if (sameMoment && sameMoment.delta <= NARRATIVE_SAME_MOMENT) {
+            attach(sameMoment.node, text)
+            continue
+          }
+        }
+        const candidates = narrativeCandidates(stage, processes)
+        const ranked = candidates.map(node => ({ node, delta: time ? narrativeDelta(time, node.at) : 0 }))
+          .sort((left, right) => left.delta - right.delta)
+        if (ranked[0] && (time ? ranked[0].delta <= NARRATIVE_TOLERANCE : candidates.length === 1)) {
+          attach(ranked[0].node, text)
+          continue
+        }
+        if (time) {
+          const at = time.at !== undefined ? time.at : null
+          if (at !== null) {
+            const node = {
+              id: `chain:${stage}:${at}`, title: NARRATIVE_CHAIN_TITLES[stage] || stage,
+              kind: 'process', origin: 'ai', tone: 'process', at, start: at, core: true, remark: '',
+            }
+            chainNodes.push(node)
+            attach(node, text)
+            continue
+          }
+        }
+        keep(section.title, field)
+      }
+    }
+    chainNodes.sort((left, right) => left.at - right.at)
+    return { byNode, rest, nodes: chainNodes, structured: true }
+  }
+
+  for (const section of live) {
+    for (const field of section.fields) {
+      const label = String(field.label || '').trim()
+      const value = String(field.value).trim()
+      const own = NARRATIVE_NOT_STEP.test(label) ? '' : narrativeStage(label, NARRATIVE_FIELD_STAGES)
+      const stage = own || (NARRATIVE_NOT_STEP.test(section.title) || NARRATIVE_TOPICAL.test(label) ? ''
+        : narrativeStage(section.title, NARRATIVE_TITLE_STAGES))
+      const candidates = stage ? narrativeCandidates(stage, processes) : []
+      // 同类节点跨天时，没有日期上下文的裸时钟说不清是哪天，不拿来消歧
+      const times = narrativeTimes(value)
+      const sameDay = candidates.length < 2 || fmtDay(candidates[0].at) === fmtDay(candidates.at(-1).at)
+      const usable = sameDay ? times : times.filter(narrativeDated)
+      const ranked = candidates.map(node => ({ node, delta: Math.min(...usable.map(time => narrativeDelta(time, node.at)), Infinity) }))
+        .sort((left, right) => left.delta - right.delta)
+      // 同类节点多个时，值内时间得贴得上且明显更靠近其中一个才算分清
+      const settled = candidates.length === 1 || Boolean(ranked[0]) && usable.length > 0 && ranked[0].delta <= NARRATIVE_TOLERANCE
+        && (ranked[1].delta > NARRATIVE_TOLERANCE || ranked[1].delta - ranked[0].delta >= NARRATIVE_AMBIGUOUS)
+      if (settled) attach(ranked[0].node, !label || value.startsWith(label) ? value : `${label}：${value}`)
+      else keep(section.title, field)
+    }
+  }
+  return { byNode, rest, nodes: [], structured: false }
+}
+
+// 事件节点的分类图标与色调：不点开浮窗也能认出节点类型。
+// kind 同时用作样式钩子（图标与标记的颜色）
+export function faultNodeIcon(node = {}) {
+  const id = String(node.id || '')
+  const title = String(node.title || '')
+  if (id.startsWith('chain:fault:')) return { kind: 'fault', icon: '⚡', label: '故障开始' }
+  if (id.startsWith('chain:fix_start:')) return { kind: 'fix-start', icon: '🔧', label: '处置开始' }
+  if (id.startsWith('chain:fix_end:')) return { kind: 'fix-end', icon: '✔', label: '处置结束' }
+  if (id.startsWith('chain:recovered:')) return { kind: 'recovered', icon: '📈', label: '数据恢复' }
+  if (node.kind === 'qc') {
+    return node.outcome === 'fail'
+      ? { kind: 'qc-fail', icon: '✕', label: '质控不合格' }
+      : { kind: 'qc', icon: '✓', label: '质控合格' }
+  }
+  if (node.kind === 'alarm') return { kind: 'alarm', icon: '⚠', label: '站房/设备告警' }
+  if (id === 'closed' || /办结|完结/.test(title)) return { kind: 'closed', icon: '🏁', label: '平台办结' }
+  if (id === 'created' || /创建|建单/.test(title)) return { kind: 'created', icon: '📄', label: '工单创建' }
+  if (/复测|恢复|复核/.test(title)) return { kind: 'retest', icon: '🔍', label: '运维复核' }
+  return { kind: 'fix', icon: '🛠', label: '故障处理记录' }
+}
+
+// 事件带标题行的图例：脉络节点的图标与简称（告警/质控在「更多事件」里，不占这行）
+export const FAULT_NODE_LEGEND = [
+  { kind: 'fault', icon: '⚡', short: '故障开始' },
+  { kind: 'created', icon: '📄', short: '建单' },
+  { kind: 'fix-start', icon: '🔧', short: '处置开始' },
+  { kind: 'fix-end', icon: '✔', short: '处置结束' },
+  { kind: 'recovered', icon: '📈', short: '恢复' },
+  { kind: 'retest', icon: '🔍', short: '运维复核' },
+  { kind: 'closed', icon: '🏁', short: '办结' },
+]
+
+// 默认聚焦视野：故障开始 → 数据恢复（结构化脉络的合成节点）。前后各留一段边距让两端不贴边，
+// 钳制在全程范围内；没有这两个节点（存量包、未研判）时不聚焦，显示全程。
+export function faultFocusWindow(chainNodes = [], range) {
+  if (!range) return null
+  const fault = chainNodes.find(node => node.id.startsWith('chain:fault:'))
+  const recovered = chainNodes.find(node => node.id.startsWith('chain:recovered:'))
+  if (!fault || !recovered) return null
+  let [start, end] = [fault.at, recovered.at]
+  if (end < start) [start, end] = [end, start]
+  const pad = Math.max(HOUR, (end - start) * 0.12)
+  start = Math.max(range.start, start - pad)
+  end = Math.min(range.end, end + pad)
+  return end > start ? { start, end } : null
+}
+
+// Cluster nearby markers by screen distance, retaining exact times in the cluster.
+export function faultEventGroups(events, range, width, minimumGap = 30) {
+  const groups = []
+  const span = range.end - range.start
+  for (const node of events) {
+    if (node.at < range.start || node.at > range.end) continue
+    const last = groups.at(-1)
+    if (last && (node.at - last.nodes.at(-1).at) * Math.max(1, width) / span < minimumGap) {
+      last.nodes.push(node)
+    } else {
+      groups.push({ id: node.id, nodes: [node] })
+    }
+  }
+  return groups.map(group => {
+    const lead = group.nodes.find(node => node.tone === 'fail') || group.nodes[0]
+    return { ...group, lead, at: lead.at }
+  })
+}

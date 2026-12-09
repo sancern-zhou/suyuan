@@ -55,6 +55,6 @@ description: 审核江苏省中心故障工单事件。用于从审核事件证�
 提交前读取并严格遵循 [通用提交协议](projects/jiangsu-ops/skills/fault-work-order-review/references/output-contract.md)。
 
 - 工单结论和数据影响分别填写 `decision` 与 `data_impact`；两者必须联动：`approve` 要求 `data_impact` 与工单填报的剔除申报完全一致，否则结论为 `reject`。
-- 核验项填写 `checks`；事实摘要与设备信息填写 `sections`；真实证据文件填写 `evidence`。
+- 核验项填写 `checks`；事实摘要与设备信息填写 `sections`（其中的「事件脉络」一节按工单步骤逐条写，约定见输出契约）；真实证据文件填写 `evidence`。
 - 剔除区间、边界来源、合理性直接填写在对应 `data_impact` 项，不重复维护区间数组。
 - 同一轮审核只提交一次，以工具返回结果判断是否创建待办。

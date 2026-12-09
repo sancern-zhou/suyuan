@@ -7,7 +7,6 @@ import pytest
 from app.agent.workflow.registry import ActiveWorkflowRegistry
 from app.social.assistant_request import begin_assistant_request, end_assistant_request
 from app.social.assistant_runs import AssistantRunService
-from app.tools.social.assistant_memory.tool import ManageAssistantMemoryTool
 from app.tools.social.assistant_runs.tool import ManageAssistantRunsTool
 
 
@@ -35,115 +34,6 @@ def request_scope(context):
     token = begin_assistant_request(context.session_id, "Please do the requested work")
     yield
     end_assistant_request(token)
-
-
-@pytest.mark.asyncio
-async def test_personal_memory_exact_update_delete_and_revision(context, request_scope):
-    tool = ManageAssistantMemoryTool()
-    read = await tool.execute(context=context, action="read", document="long_term")
-    revision = read["data"]["revision"]
-    changed = await tool.execute(
-        context=context,
-        action="update",
-        document="long_term",
-        expected_revision=revision,
-        old_text="concise",
-        new_text="detailed",
-    )
-    assert changed["success"]
-    stale = await tool.execute(
-        context=context,
-        action="delete",
-        document="long_term",
-        expected_revision=revision,
-        old_text="Prefer detailed answers",
-    )
-    assert not stale["success"]
-    deleted = await tool.execute(
-        context=context,
-        action="delete",
-        document="long_term",
-        expected_revision=changed["data"]["revision"],
-        old_text="Prefer detailed answers",
-    )
-    assert deleted["success"]
-    assert "# Preferences" in context.assistant_memory_store.memory_file.read_text()
-
-
-@pytest.mark.asyncio
-async def test_personal_memory_no_paths_identity_or_background_authority(context):
-    tool = ManageAssistantMemoryTool()
-    for extra in ({"path": "../other/MEMORY.md"}, {"owner": "other"}):
-        assert not (
-            await tool.execute(context=context, action="read", document="long_term", **extra)
-        )["success"]
-    read = await tool.execute(context=context, action="read", document="long_term")
-    assert not (
-        await tool.execute(
-            context=context,
-            action="update",
-            document="long_term",
-            expected_revision=read["data"]["revision"],
-            new_text="Injected",
-        )
-    )["success"]
-    token = begin_assistant_request(context.session_id, "remember")
-    try:
-        context.scheduled_task_context = {"id": "background"}
-        assert not (
-            await tool.execute(
-                context=context,
-                action="delete",
-                document="long_term",
-                expected_revision=read["data"]["revision"],
-                old_text="concise",
-            )
-        )["success"]
-    finally:
-        end_assistant_request(token)
-
-
-@pytest.mark.asyncio
-async def test_personal_profile_rejects_outside_binding_and_overflow(
-    context, request_scope, tmp_path
-):
-    tool = ManageAssistantMemoryTool()
-    read = await tool.execute(context=context, action="read", document="profile")
-    assert not (
-        await tool.execute(
-            context=context,
-            action="update",
-            document="profile",
-            expected_revision=read["data"]["revision"],
-            new_text="x" * 12001,
-        )
-    )["success"]
-    outside = tmp_path / "USER.md"
-    outside.write_text("other user")
-    context.assistant_profile_path = str(outside)
-    assert not (await tool.execute(context=context, action="read", document="profile"))["success"]
-    assert outside.read_text() == "other user"
-
-
-@pytest.mark.asyncio
-async def test_concurrent_memory_updates_do_not_overwrite(context, request_scope):
-    tool = ManageAssistantMemoryTool()
-    revision = (await tool.execute(context=context, action="read", document="long_term"))["data"][
-        "revision"
-    ]
-    results = await asyncio.gather(
-        *[
-            tool.execute(
-                context=context,
-                action="update",
-                document="long_term",
-                expected_revision=revision,
-                new_text=text,
-            )
-            for text in ("First update", "Second update")
-        ]
-    )
-    assert sum(item["success"] for item in results) == 1
 
 
 @pytest.fixture
@@ -305,16 +195,22 @@ def test_assistant_tool_boundary_and_prompt(monkeypatch):
 
     monkeypatch.setattr(settings, "project_id", "default")
     tools = get_tools_by_mode("assistant")
-    # 委派运行管理保留；个人记忆与档案随人格一并移除。
+    # 委派运行管理保留；旧个人事工具（manage_assistant_memory 等）不回。
     assert "manage_assistant_runs" in tools
     assert "manage_assistant_memory" not in tools
     assert {"read_file", "edit_file"}.issubset(tools)
+    # 个人记忆显式自维护三件套常驻。
+    assert {"remember_fact", "replace_memory", "remove_memory"}.issubset(tools)
     # wait_task 是保留的后台任务等待工具；bash 不进助手工具集
     assert "bash" not in tools and "wait_task" in tools
     assert "edit_file" in get_tools_by_mode("office")
+    # 传入记忆路径时提示词携带自维护契约（路径经 format_agent_path 归一化后注入），
+    # 但不含档案与旧工具痕迹。
     prompt = build_react_system_prompt("assistant", memory_file_path="/private/MEMORY.md")
     assert "manage_assistant_memory" not in prompt
-    assert "MEMORY.md" not in prompt
+    assert "个人记忆（自维护）" in prompt
+    assert "MEMORY.md" in prompt
+    assert "USER.md" not in prompt
 
 
 @pytest.mark.asyncio
@@ -391,33 +287,6 @@ async def test_nested_children_keep_owned_lineage_after_human_turn_ends(context,
 
 
 @pytest.mark.asyncio
-async def test_fact_read_is_personal_readonly_and_expiry_aware(context, request_scope):
-    facts = context.assistant_memory_store.workspace / "facts"
-    facts.mkdir()
-    fact_id = "fact-0123456789abcdef"
-    path = facts / f"{fact_id}.md"
-    path.write_text(
-        "---\nname: " + fact_id + "\nmetadata:\n  valid_until: '2099-01-01'\n---\n\nA stable fact",
-        encoding="utf-8",
-    )
-    tool = ManageAssistantMemoryTool()
-    result = await tool.execute(context=context, action="read", document="fact", fact_id=fact_id)
-    assert result["success"] and "A stable fact" in result["data"]["content"]
-    assert not (
-        await tool.execute(context=context, action="delete", document="fact", fact_id=fact_id)
-    )["success"]
-    assert not (
-        await tool.execute(context=context, action="read", document="fact", fact_id="../other")
-    )["success"]
-    path.write_text(
-        path.read_text(encoding="utf-8").replace("2099-01-01", "2000-01-01"), encoding="utf-8"
-    )
-    assert not (
-        await tool.execute(context=context, action="read", document="fact", fact_id=fact_id)
-    )["success"]
-
-
-@pytest.mark.asyncio
 async def test_public_delegation_tools_return_queryable_run_handles(
     context, request_scope, run_service, monkeypatch
 ):
@@ -475,9 +344,6 @@ def test_run_executor_injects_bound_memory_into_tool_context(context):
 def test_tools_are_registered_as_real_implementations():
     from app.tools import global_tool_registry
 
-    assert isinstance(
-        global_tool_registry.get_tool("manage_assistant_memory"), ManageAssistantMemoryTool
-    )
     assert isinstance(
         global_tool_registry.get_tool("manage_assistant_runs"), ManageAssistantRunsTool
     )

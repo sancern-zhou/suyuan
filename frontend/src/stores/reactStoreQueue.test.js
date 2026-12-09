@@ -4,34 +4,17 @@ import assert from 'node:assert/strict'
 import {
   acknowledgeQueuedInput,
   enqueueUserInput,
-  isQueuePaused,
   pauseQueuedInputs,
   peekNextQueuedInput,
   queueIncomingBehindPendingAndTakeNext,
   removeQueuedInput,
   reorderQueuedInput,
   resumeQueuedInputs,
-  takeNextQueuedInput,
   updateQueuedInputText
 } from './reactStoreQueue.js'
 
 
-test('keeps repeated text as distinct FIFO queue entries', () => {
-  const state = { pendingUserInputs: [], messages: [] }
-  enqueueUserInput(state, { query: '重复' })
-  enqueueUserInput(state, { query: '重复' })
-
-  const first = takeNextQueuedInput(state)
-  const second = takeNextQueuedInput(state)
-
-  assert.equal(first.query, '重复')
-  assert.equal(second.query, '重复')
-  assert.notEqual(first.clientMessageId, second.clientMessageId)
-  assert.equal(takeNextQueuedInput(state), null)
-})
-
-
-test('preserves structured selection options when dequeuing', () => {
+test('preserves structured selection options when queueing', () => {
   const state = { pendingUserInputs: [], messages: [] }
   enqueueUserInput(state, {
     query: '',
@@ -42,7 +25,7 @@ test('preserves structured selection options when dequeuing', () => {
     }
   })
 
-  const next = takeNextQueuedInput(state)
+  const next = peekNextQueuedInput(state)
 
   assert.deepEqual(next.options.skillIds, ['skill-1'])
   assert.deepEqual(next.options.activeContexts, [{ type: 'skill', id: 'skill-1' }])
@@ -162,12 +145,12 @@ test('pausing keeps queued content and resuming returns the head item', () => {
   const firstId = enqueueUserInput(state, { query: '暂停中的一' })
 
   assert.equal(pauseQueuedInputs(state, 'stopped'), true)
-  assert.equal(isQueuePaused(state), true)
+  assert.equal(state.queuePaused, true)
   assert.equal(state.queuePauseReason, 'stopped')
   assert.equal(state.pendingUserInputs.length, 1)
 
   const head = resumeQueuedInputs(state)
   assert.equal(head.clientMessageId, firstId)
-  assert.equal(isQueuePaused(state), false)
+  assert.equal(state.queuePaused, false)
   assert.equal(state.queuePauseReason, null)
 })

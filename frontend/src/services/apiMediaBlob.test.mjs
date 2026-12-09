@@ -4,7 +4,6 @@ import assert from 'node:assert/strict'
 import {
   createLatestMediaObjectUrlLoader,
   loadApiMediaObjectUrl,
-  objectUrlToDataUrl,
   sameOriginApiMediaPath
 } from './apiMediaBlob.js'
 
@@ -249,21 +248,4 @@ test('clearing the latest image loader invalidates a pending direct-source reque
 
   assert.deepEqual(published, [])
   assert.deepEqual(revoked, ['blob:stale'])
-})
-
-test('objectUrlToDataUrl preserves the screenshot capture data URL contract', async () => {
-  const imageBlob = new Blob(['captured-image'], { type: 'image/png' })
-  const calls = []
-
-  const result = await objectUrlToDataUrl('blob:chart-1', {
-    fetchObjectUrl: async url => {
-      calls.push(url)
-      return new Response(imageBlob)
-    },
-    readBlobAsDataUrl: async blob => `data:${blob.type};base64,${'a'.repeat(120)}`
-  })
-
-  assert.deepEqual(calls, ['blob:chart-1'])
-  assert.match(result, /^data:image\/png;base64,/)
-  assert.ok(result.length > 100)
 })

@@ -12,6 +12,7 @@ import asyncio
 import hashlib
 import json
 import re
+import threading
 from contextlib import contextmanager
 from datetime import datetime
 from typing import Any
@@ -90,8 +91,24 @@ def _store_lock():
             fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
-def _load_store() -> dict[str, Any]:
-    path = _store_path()
+# store.json 的进程内读缓存，存 (路径, 文件版本, 清单)。清单只经 atomic_json 原子替换，
+# 文件版本（inode + 大小 + mtime_ns）不变则内容不变：命中直接返回，读请求不再逐个
+# 抢文件锁、重复解析几百 KB 的 JSON——工作台打开一张工单会并发读索引、8 个证据分文件
+# 和若干附件，此前每个请求都排一次独占锁。
+_store_cache: dict[str, tuple[Any, tuple[int, int, int], dict[str, Any]] | None] = {"entry": None}
+_store_cache_guard = threading.Lock()
+
+
+def _store_revision(path) -> tuple[int, int, int] | None:
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    return (stat.st_ino, stat.st_size, stat.st_mtime_ns)
+
+
+def _read_store(path) -> dict[str, Any]:
+    """读取并解析磁盘上的清单；不加锁、不读写缓存（写路径持锁时用）。"""
     if not path.exists():
         return {"schema_version": SCHEMA, "orders": {}}
     try:
@@ -103,10 +120,41 @@ def _load_store() -> dict[str, Any]:
     return payload
 
 
+def _cached_store(path) -> dict[str, Any] | None:
+    """缓存里存着该路径当前文件版本的清单时返回它，否则返回 None。"""
+    cached = _store_cache["entry"]
+    revision = _store_revision(path)
+    if (cached is not None and cached[0] == path and revision is not None
+            and cached[1] == revision):
+        return cached[2]
+    return None
+
+
+def _load_store() -> dict[str, Any]:
+    """读路径取清单；返回值是缓存共享的，调用方只读、不得修改。"""
+    path = _store_path()
+    store = _cached_store(path)
+    if store is not None:
+        return store
+    with _store_cache_guard:
+        # 同一进程里只放一个线程去读；排在后面的等它刷新完直接命中缓存，不去抢文件锁
+        store = _cached_store(path)
+        if store is not None:
+            return store
+        with _store_lock():
+            store = _read_store(path)
+            revision = _store_revision(path)
+        # 空结果不进缓存（读失败时 _read_store 也返回空清单，不能让它顶掉好数据）
+        if revision is not None and store.get("orders"):
+            _store_cache["entry"] = (path, revision, store)
+        return store
+
+
 def _save_store(store: dict[str, Any]) -> None:
     from app.services.jiangsu_smart_event_store import atomic_json
 
     atomic_json(_store_path(), store)
+    _store_cache["entry"] = None
 
 
 def _normalise_sources(sources: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
@@ -189,7 +237,8 @@ def save_evidence(package: dict[str, Any]) -> dict[str, Any]:
     package.setdefault("collected_at", _now())
     package.setdefault("operations", [])
     with _store_lock():
-        store = _load_store()
+        # 写路径持锁读磁盘上的最新清单，不走读缓存（缓存可能落后于其他进程的写入）
+        store = _read_store(_store_path())
         previous = store["orders"].get(code) or {}
         previous_package = _read_package(previous) if previous else {}
         # 重新采集保留既有 AI/人工状态与操作记录（存于上一个证据包），只刷新证据数据。
@@ -215,7 +264,7 @@ def save_evidence(package: dict[str, Any]) -> dict[str, Any]:
 
 def _persist_package_update(code: str, mutate) -> dict[str, Any]:
     with _store_lock():
-        store = _load_store()
+        store = _read_store(_store_path())
         entry = store["orders"].get(code)
         if not entry:
             raise KeyError(code)
@@ -309,8 +358,7 @@ def has_order(code: str) -> bool:
     key = str(code or "").strip()
     if not key:
         return False
-    with _store_lock():
-        return key in _load_store()["orders"]
+    return key in _load_store()["orders"]
 
 
 def apply_human_decision(review: dict[str, Any], decision: dict[str, Any]) -> dict[str, Any]:
@@ -408,9 +456,7 @@ def record_operation(code: str, action: str, comment: str = "", actor: dict[str,
 def list_orders(limit: int = 50, offset: int = 0, status: str | None = None,
                 keyword: str | None = None, start_date: str | None = None,
                 end_date: str | None = None) -> dict[str, Any]:
-    with _store_lock():
-        store = _load_store()
-        entries = list(store["orders"].values())
+    entries = list(_load_store()["orders"].values())
     keyword_text = str(keyword or "").strip().casefold()
     start_day = str(start_date or "").strip() or None
     end_day = str(end_date or "").strip() or None
@@ -441,12 +487,13 @@ def list_orders(limit: int = 50, offset: int = 0, status: str | None = None,
 
 
 def get_order(code: str) -> dict[str, Any]:
-    with _store_lock():
-        store = _load_store()
-        entry = store["orders"].get(str(code or "").strip())
+    entry = _load_store()["orders"].get(str(code or "").strip())
     if not entry:
         raise KeyError(code)
-    package = _read_package(entry)
+    index_path = resolve_agent_path(entry.get("index_path"))
+    # 详情只返回索引（来源明细由 sources 接口按需读取），只读 index.json：
+    # 此前经 _read_package 把 8 个分文件全部读进来再丢掉 data，质控分文件单个可达 MB 级。
+    package = json.loads(index_path.read_text(encoding="utf-8")) if index_path.exists() else {}
     index = {k: v for k, v in package.items() if k != "sources"}
     index["sources"] = {
         name: {k: v for k, v in (source or {}).items() if k != "data"}
@@ -459,9 +506,7 @@ def get_order_source(code: str, name: str) -> dict[str, Any]:
     name = str(name or "").strip()
     if not SOURCE_NAME_PATTERN.match(name):
         raise ValueError("无效的来源名称")
-    with _store_lock():
-        store = _load_store()
-        entry = store["orders"].get(str(code or "").strip())
+    entry = _load_store()["orders"].get(str(code or "").strip())
     if not entry:
         raise KeyError(code)
     source_path = resolve_agent_path(entry.get("index_path")).parent / "sources" / f"{name}.json"

@@ -5,10 +5,11 @@
 """
 from __future__ import annotations
 
-from typing import Literal
+import json
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 
 from app.auth.dependencies import require_current_user
@@ -25,6 +26,19 @@ from app.utils.path_config import get_data_registry, is_path_within, resolve_age
 router = APIRouter(prefix="/api/jiangsu/work-order-reviews", tags=["jiangsu-work-order-reviews"])
 
 
+def _json(payload: Any) -> Response:
+    """证据接口的响应体可达 MB 级（质控分文件单个 1~2MB），在接口线程里直接序列化。
+
+    返回 dict 时 FastAPI 会在事件循环上做 jsonable_encoder（1MB 约 100ms），打开一张
+    工单的并发证据源请求依次占住循环，同进程其他请求跟着排队。证据数据读自 JSON
+    文件、都是 JSON 原生类型，序列化口径与默认 JSONResponse 一致。
+    """
+    return Response(
+        json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(",", ":")),
+        media_type="application/json",
+    )
+
+
 def _order_or_404(code: str) -> dict:
     try:
         return get_order(code)
@@ -39,19 +53,19 @@ def index(limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0),
           status: str | None = None, keyword: str | None = None,
           start_date: str | None = None, end_date: str | None = None,
           user: CurrentUser = Depends(require_current_user)):
-    return list_orders(limit=limit, offset=offset, status=status, keyword=keyword,
-                       start_date=start_date, end_date=end_date)
+    return _json(list_orders(limit=limit, offset=offset, status=status, keyword=keyword,
+                             start_date=start_date, end_date=end_date))
 
 
 @router.get("/{code}")
 def detail(code: str, user: CurrentUser = Depends(require_current_user)):
-    return _order_or_404(code)
+    return _json(_order_or_404(code))
 
 
 @router.get("/{code}/sources/{name}")
 def source(code: str, name: str, user: CurrentUser = Depends(require_current_user)):
     try:
-        return get_order_source(code, name)
+        return _json(get_order_source(code, name))
     except KeyError:
         raise HTTPException(404, "source_not_found") from None
     except ValueError as exc:

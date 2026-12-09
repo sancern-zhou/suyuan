@@ -48,8 +48,13 @@ logger = structlog.get_logger()
 # 因此不在其列。
 PERSONAL_MEMORY_MODES = {"enforcement_exam"}
 # 会话按用户隔离存储的模式：个人记忆模式之外，加上使用外部传入
-# assistant_memory_store 的助手模式（只借用其用户隔离的会话存储，不召回个人记忆）。
+# assistant_memory_store 的助手模式（只借用其用户隔离的会话存储）。
 USER_ISOLATED_SESSION_MODES = PERSONAL_MEMORY_MODES | {"assistant"}
+# 注入个人记忆召回（MEMORY.md 全文 + facts 索引）的模式。助手已恢复显式自维护
+# 个人记忆：每轮注入该用户工作区的两层记忆，由会话 Agent 用 edit_file（MEMORY.md）
+# 与 remember_fact/replace_memory/remove_memory（facts）自行维护；不接入后台
+# 自动整合（unified_user_id 恒为 None，整合调度对本模式不可达）。
+MEMORY_RECALL_MODES = PERSONAL_MEMORY_MODES | {"assistant"}
 HUMAN_FEEDBACK_DETAILS_MARKER = "本次反馈明细（请据此总结经验）："
 MEMORY_CONSOLIDATION_BATCH_SIZE = 10
 MEMORY_CONSOLIDATION_TRIGGER_COUNT = 50
@@ -515,8 +520,8 @@ class ReActAgent:
             except Exception as e:
                 logger.warning("failed_to_create_memory_snapshot", error=str(e))
 
-            # 个人记忆召回只属于保留个人记忆的模式；助手不召回个人长期记忆。
-            if manual_mode in PERSONAL_MEMORY_MODES:
+            # 个人记忆召回：档案模式（exam）与显式自维护的助手模式。
+            if manual_mode in MEMORY_RECALL_MODES:
                 try:
                     from .memory.active_memory_retriever import build_memory_context
 
@@ -878,11 +883,13 @@ class ReActAgent:
                     mode=manual_mode
                 )
 
-            # ✅ 设置社交上下文到上下文构建器（仅保留个人记忆的模式，如执法备考）
-            # 同时设置记忆工具的用户上下文（确保 remember_fact 等工具写入正确的用户隔离路径）
-            if manual_mode in PERSONAL_MEMORY_MODES:
-                react_loop.context_builder.user_preferences = assistant_user_preferences
-                react_loop.context_builder.user_context = assistant_user_context  # ✅ 传递用户上下文（USER.md）
+            # ✅ 用户隔离会话的记忆工具上下文（确保 remember_fact 等工具写入正确的
+            # 用户隔离路径）：档案模式（exam）与显式自维护的助手模式。
+            if manual_mode in USER_ISOLATED_SESSION_MODES:
+                # USER.md 档案与个人偏好名称仅注入保留个人记忆的模式；助手不注入档案。
+                if manual_mode in PERSONAL_MEMORY_MODES:
+                    react_loop.context_builder.user_preferences = assistant_user_preferences
+                    react_loop.context_builder.user_context = assistant_user_context  # ✅ 传递用户上下文（USER.md）
 
                 # ✅ 设置记忆工具的用户上下文（确保写入正确的用户隔离路径）
                 from app.tools.social.remember_fact.tool import RememberFactTool
@@ -1108,8 +1115,9 @@ class ReActAgent:
                     )
 
             # ✅ 后台记忆整合（新增，与上下文压缩完全分离）
-            # ⚠️ 社交模式的记忆整合由 agent_bridge.py 负责（使用用户隔离的 assistant_memory_store），
-            #    此处只为非社交模式触发整合
+            # ⚠️ 用户隔离会话（exam/assistant）不在此触发：exam 原由渠道侧驱动、
+            #    已随 agent_bridge.py 移除；助手按决策不做自动整合，其记忆由会话
+            #    Agent 用 edit_file 与 remember_fact 等工具显式自维护。
             if unified_user_id and manual_mode and manual_mode not in PERSONAL_MEMORY_MODES:
                 try:
                     learning_mode = _human_feedback_learning_mode(user_query, manual_mode)

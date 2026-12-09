@@ -16,9 +16,10 @@ def test_jiangsu_project_explicitly_starts_only_its_fetcher():
     assert _fetcher_names("jiangsu-ops") == [
         "jiangsu_station_fault_event",
         "jiangsu_fault_work_order_review_event",
-        "jiangsu_fault_work_order_review_rerun",
+        "jiangsu_fault_work_order_review_feedback",
         "task_review_feedback",
         "jiangsu_nmc_observed_weather_fetcher",
         "jiangsu_smart_event_alarm_sync",
+        "jiangsu_smart_event_platform_sync",
         "jiangsu_data_audit_review_event",
     ]

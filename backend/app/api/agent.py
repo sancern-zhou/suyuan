@@ -815,13 +815,10 @@ async def analyze_stream(
     实时返回 ReAct Agent 的思考、行动、观察过程。
 
     **可用工具**:
-    - Query Tools (7个):
-      - get_air_quality - 空气质量查询
+    - Query Tools:
       - get_weather_data - 气象数据查询
       - get_weather_forecast - 天气预报查询
       - get_current_weather - 实时天气查询
-      - get_fire_hotspots - 火点数据查询
-      - get_dust_data - 扬尘数据查询
       - get_component_data - 组分数据查询（广东省超级站）
 
     - Visualization Tools:
@@ -983,7 +980,11 @@ async def analyze_stream(
             # 客户端来源随 runtime_metadata 全链路透传（含子Agent），
             # 供提示词按 App/Web 端差异化（图表形态、回复详略）。
             "runtime_metadata": {
-                "client_channel": "app" if getattr(user, "auth_source", "") == "app" else "web"
+                "client_channel": "app" if getattr(user, "auth_source", "") == "app" else "web",
+                # 管理员专属能力（项目清单 admin_only_tools / admin_only_skills）的
+                # 唯一可信来源：认证中间件解析出的 CurrentUser.is_admin。本端点在此
+                # 重建 runtime_metadata，客户端请求体透传的同名字段一律被丢弃。
+                "authenticated_is_admin": bool(getattr(user, "is_admin", False)),
             },
         }
         web_assistant = request.mode == "assistant" and getattr(user, "auth_source", "") != "app"
@@ -1226,6 +1227,15 @@ async def analyze_stream(
             raise HTTPException(status_code=503, detail="resource_store_unavailable") from exc
 
         selected_skill = resolved_active_contexts.skill
+        # 项目声明为仅管理员的技能：非管理员显式选中也不能注入正文，否则
+        # view_skill 的把守会被这条"选中即注入"的通道绕过。
+        if selected_skill is not None and not analyze_kwargs["runtime_metadata"].get(
+            "authenticated_is_admin"
+        ):
+            from app.agent.admin_scope import admin_only_skills
+
+            if getattr(selected_skill, "skill_id", "") in admin_only_skills():
+                raise HTTPException(status_code=403, detail={"code": "skill_admin_only"})
         active_contexts_payload = active_contexts_metadata(
             resolved_active_contexts.items,
             updated_at=active_context_request_started_at,

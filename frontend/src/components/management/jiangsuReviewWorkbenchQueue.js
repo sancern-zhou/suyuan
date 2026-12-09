@@ -101,11 +101,13 @@ export function toWorkItem(review, kind, stageOf) {
 }
 
 // 队列取数：沿用任务调度中心的方式，一次拉全量（接口上限 1000 条）后在前端过滤与分页，
-// 规模问题留给服务端分页（P2）。排序在切片之前做，翻页时各页衔接的是同一个全局顺序；
+// 规模问题留给服务端分页（P2）。类别例外——队列只收本类别，直接让接口按类别过滤
+// （loadReviews(offset, category)），故障诊断、运维值守等其他类别的记录不拉回前端再丢。
+// 排序在切片之前做，翻页时各页衔接的是同一个全局顺序；
 // 各阶段数量按场景筛选后的全量统计，所以无论当前看哪个阶段，顶栏的"待我处理"都准确。
 export function createReviewQueue({ category, kind, stageOf, statusOf, filters, columns, loadReviews }) {
   async function fetch({ filters: active = {}, stage = '', offset, limit }) {
-    const payload = await loadReviews()
+    const payload = await loadReviews(0, category)
     if (!Array.isArray(payload?.reviews)) throw new Error('审核结果列表格式不正确')
     // 同一 review_id 只留一条，与任务调度中心一致。
     const reviews = [...new Map(payload.reviews.map(review => [review.review_id, review])).values()]

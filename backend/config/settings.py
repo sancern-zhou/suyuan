@@ -544,21 +544,9 @@ class Settings(BaseSettings):
         default="http://180.184.91.74:9095",
         description="Station and district query API base URL"
     )
-    monitoring_data_api_url: str = Field(
-        default="http://180.184.91.74:9091",
-        description="Monitoring data API URL"
-    )
-    vocs_data_api_url: str = Field(
-        default="http://180.184.91.74:9092",
-        description="VOCs component data API URL"
-    )
     particulate_data_api_url: str = Field(
         default="http://180.184.91.74:9093",
         description="Particulate component data API URL"
-    )
-    meteorological_api_url: str = Field(
-        default="http://180.184.30.94/api/AiDataService/ReportApplication/UserReportDataQuery/Query",
-        description="Meteorological data API URL"
     )
 
     # API Keys
@@ -570,14 +558,6 @@ class Settings(BaseSettings):
         default=None,
         description="AMap (Gaode) public API key"
     )
-    
-    # NOAA HYSPLIT API Key
-    # 获取方式: 发送邮件至 hysplit.support@noaa.gov 说明用途即可
-    # 文档: https://www.ready.noaa.gov/READYmetapi.php
-    noaa_hysplit_api_key: Optional[str] = Field(
-        default=None,
-        description="NOAA HYSPLIT READY API key (email hysplit.support@noaa.gov to obtain)"
-    )
 
     # LLM Configuration
     llm_provider: str = Field(
@@ -587,6 +567,24 @@ class Settings(BaseSettings):
     llm_context_window_tokens: int = Field(
         default=200000,
         description="上下文窗口大小（tokens）：token_budget_manager 压缩预算与 context_usage 指示器的单一事实源",
+    )
+    llm_model_budgets: Dict[str, Dict[str, int]] = Field(
+        default={},
+        description='Explicit provider/model token budgets, keyed by "provider/model" or model with context_window/input_limit/output_limit',
+    )
+    llm_model_budgets_use_builtin_profiles: bool = Field(
+        default=True,
+        description="未显式配置时按内置模型族档案估算窗口/输出上限；关闭后未知模型一律沿用 LLM_CONTEXT_WINDOW_TOKENS",
+    )
+    llm_agent_context_budget_enforced: bool = Field(
+        default=False,
+        description="启用 Agent 最终 LLM 候选请求的输入/输出预算硬校验；默认关闭以保持旧调用兼容",
+    )
+    llm_compact_summary_max_tokens: int = Field(
+        default=8192, ge=1, description="上下文压缩摘要首轮最大输出 tokens",
+    )
+    llm_compact_summary_retry_max_tokens: int = Field(
+        default=16384, ge=1, description="上下文压缩摘要重试最大输出 tokens",
     )
     doubao_api_key: Optional[str] = Field(default=None, description="Doubao-compatible gateway API key")
     doubao_base_url: str = Field(

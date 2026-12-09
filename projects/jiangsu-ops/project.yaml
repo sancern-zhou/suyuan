@@ -663,6 +663,8 @@ backend:
       - create_report_package
     # 2026-09-23 专家研判场景暂时下线（方案未定）：模式已从 agent_modes 移除，
     # 此键改名后不再被任何模式命中；恢复时把键名改回 expert 并在 agent_modes 加回。
+    # analyze_upwind_enterprises 工具已删除（2026-12-08 清理，历史实现见 git），
+    # 恢复时需按当时的注册表重建或替换该取数能力。
     expert_offline:
       - list_session_resources
       - publish_session_file
@@ -691,7 +693,6 @@ backend:
       - calculate_trace
       - meteorological_trajectory_analysis
       - analyze_trajectory_sources
-      - analyze_upwind_enterprises
       - predict_air_quality
       - knowledge_graph_query
       - generate_map

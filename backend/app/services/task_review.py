@@ -161,14 +161,14 @@ def _parse_db_datetime(value):
     return parsed
 
 
-def _db_record_to_dict(row) -> dict:
+def _db_column_value(value):
     from datetime import datetime as _datetime
 
-    data = {}
-    for col in row.__table__.columns:
-        value = getattr(row, col.name)
-        data[col.name] = value.isoformat() if isinstance(value, _datetime) else value
-    return data
+    return value.isoformat() if isinstance(value, _datetime) else value
+
+
+def _db_record_to_dict(row) -> dict:
+    return {col.name: _db_column_value(getattr(row, col.name)) for col in row.__table__.columns}
 
 
 async def _db_load_review(review_id: str) -> dict | None:
@@ -305,7 +305,8 @@ async def _db_pending_feedback_reviews() -> list[dict]:
         return [_db_record_to_dict(row) for row in rows]
 
 
-async def _db_list_reviews_payload(*, pending_only=True, category=None, limit=100, offset=0) -> dict:
+async def _db_list_reviews_payload(*, pending_only=True, category=None, limit=100, offset=0,
+                                   columns=None) -> dict:
     from sqlalchemy import distinct, func, select
 
     from app.db.models.jiangsu_task_review_db import TaskReviewDB
@@ -316,18 +317,24 @@ async def _db_list_reviews_payload(*, pending_only=True, category=None, limit=10
         # 在 SQLAlchemy 2.x 里会渲染成 WHERE NULL 导致恒空，必须跳过。
         where = _db_filters(pending_only, category, None)
         count_stmt = select(func.count(TaskReviewDB.review_id))
-        stmt = select(TaskReviewDB)
+        # 指定 columns 时只投影这些列：列表接口用不到 history/submission 等大 JSON 列，
+        # 整批拉回来解码再丢掉是秒级开销。
+        stmt = (select(TaskReviewDB) if columns is None
+                else select(*(getattr(TaskReviewDB, name) for name in columns)))
         if where is not None:
             count_stmt = count_stmt.where(where)
             stmt = stmt.where(where)
         total = (await session.execute(count_stmt)).scalar_one()
         stmt = stmt.order_by(TaskReviewDB.updated_at.desc()).offset(offset).limit(limit)
-        rows = (await session.execute(stmt)).scalars().all()
+        result = await session.execute(stmt)
+        rows = result.scalars().all() if columns is None else result.all()
         categories = sorted({row[0] for row in (await session.execute(
             select(distinct(TaskReviewDB.category))
         )).all() if row[0]})
-    return {"records": [_db_record_to_dict(row) for row in rows],
-            "total": total, "categories": categories}
+    records = ([_db_record_to_dict(row) for row in rows] if columns is None
+               else [{key: _db_column_value(value) for key, value in row._mapping.items()}
+                     for row in rows])
+    return {"records": records, "total": total, "categories": categories}
 
 
 def load_review(review_id):
@@ -419,13 +426,17 @@ def list_categories() -> list[str]:
     return sorted({record["category"] for record in list_reviews(pending_only=False)})
 
 
-def list_reviews_payload(*, pending_only=True, category=None, limit=100, offset=0) -> dict:
+def list_reviews_payload(*, pending_only=True, category=None, limit=100, offset=0,
+                         columns=None) -> dict:
+    """审核记录列表；``columns`` 给定时每条记录只保留这些字段。"""
     if _use_db():
         from app.db.sync_bridge import run_db
 
         return run_db(_db_list_reviews_payload(pending_only=pending_only, category=category,
-                                               limit=limit, offset=offset))
+                                               limit=limit, offset=offset, columns=columns))
     records = list_reviews(pending_only=pending_only, category=category)
+    if columns is not None:
+        records = [{key: record[key] for key in columns if key in record} for record in records]
     return {"records": records[offset:offset + limit], "total": len(records), "categories": list_categories()}
 
 

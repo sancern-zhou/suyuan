@@ -1,6 +1,7 @@
 import { accountGeneration, assertAccountGeneration } from '../auth/accountSession.js'
 import { authFetch } from '@/auth/http.js'
 import { buildAnalyzeRequestBody } from './reactRequestBody.js'
+import { readSseStream } from './sseStreamReader.js'
 import { assistantEntryStore } from '../stores/assistantEntryStore.js'
 import { acceptStreamResponse } from './streamAcceptance.js'
 export { buildAnalyzeRequestBody } from './reactRequestBody.js'
@@ -112,7 +113,8 @@ class ReactAgentAPI {
       acceptStreamResponse(response, onAccepted)
       accepted = true
 
-      await this._readSseStream(response, onEvent)
+      // 返回流结束时的最后事件 id：流未以终态事件收尾时，store 用它从断点接回。
+      return await this._readSseStream(response, onEvent)
     } catch (error) {
       if (error.name === 'AbortError') {
         console.log('Request was aborted')
@@ -132,11 +134,11 @@ class ReactAgentAPI {
   }
 
   // 接回仍在运行的 detached run 事件流（GET /agent/stream）
-  // 用于页面刷新/历史会话恢复时，重新跟随运行中任务的实时进度
+  // 用于页面刷新/历史会话恢复时，重新跟随运行中任务的实时进度。
+  // streamId + lastId：断点续接——只回放 lastId 之后的事件（含运行已结束但
+  // 终态事件没送达的尾部）；缺省则解析会话活跃 run 并从头回放。
   async followRunStream(sessionId, options = {}) {
-    const { requestKey = sessionId, streamId, onEvent, onAccepted } = options
-    const params = new URLSearchParams({ session_id: sessionId })
-    if (streamId) params.set('stream_id', streamId)
+    const { requestKey = sessionId, onEvent, onAccepted, streamId = null, lastId = null } = options
     if (this.controllers.has(requestKey)) {
       this.controllers.get(requestKey).abort()
       this.controllers.delete(requestKey)
@@ -145,6 +147,10 @@ class ReactAgentAPI {
     const controller = new AbortController()
     this.controllers.set(requestKey, controller)
     this.controller = controller
+
+    const params = new URLSearchParams({ session_id: sessionId })
+    if (streamId) params.set('stream_id', streamId)
+    if (lastId) params.set('last_id', lastId)
 
     try {
       const response = await authFetch(
@@ -176,69 +182,15 @@ class ReactAgentAPI {
     }
   }
 
-  // 内部方法：读取 SSE 响应体并按事件分发
-  async _readSseStream(response, onEvent) {
+  // 内部方法：读取 SSE 响应体并按事件分发；返回 { lastEventId } 供断点续接
+  _readSseStream(response, onEvent) {
     const generation = accountGeneration()
-    const reader = response.body.getReader()
-    const decoder = new TextDecoder()
-    let buffer = ''
-
-    while (true) {
-      const { done, value } = await reader.read()
-      assertAccountGeneration(generation)
-
-      if (done) {
-        break
-      }
-
-      buffer += decoder.decode(value, { stream: true })
-      const lines = buffer.split('\n')
-      buffer = lines.pop() // 保存不完整的行
-
-      for (const line of lines) {
-        if (line.startsWith('data: ')) {
-          const data = line.slice(6).trim()
-          if (data) {
-            try {
-              // 清理JSON字符串中的无效值
-              const sanitizedData = this.sanitizeJSONString(data)
-              const event = JSON.parse(sanitizedData)
-              if (onEvent && typeof onEvent === 'function') {
-                onEvent(event)
-              }
-            } catch (e) {
-              console.error('Failed to parse SSE data:', data, e)
-            }
-          }
-        }
-      }
-    }
-  }
-
-  // 简单查询（非流式）；maxIterations 为 null 时不传（后端默认无步数上限）
-  async simpleQuery(query, maxIterations = null) {
-    const url = `${API_BASE_URL}/agent/query`
-    const body = { query }
-    if (maxIterations !== null) body.max_iterations = maxIterations
-
-    try {
-      const response = await authFetch(url, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(body)
-      })
-
-      if (!response.ok) {
-        throw new Error(`HTTP error! status: ${response.status}`)
-      }
-
-      return await response.json()
-    } catch (error) {
-      console.error('Query failed:', error)
-      throw error
-    }
+    return readSseStream(response, {
+      onEvent,
+      sanitize: data => this.sanitizeJSONString(data),
+      onRead: () => assertAccountGeneration(generation),
+      onParseError: (data, error) => console.error('Failed to parse SSE data:', data, error)
+    })
   }
 
   // 获取工具列表

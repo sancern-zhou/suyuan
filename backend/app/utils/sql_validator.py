@@ -252,21 +252,15 @@ class SQLValidator:
             return sql[1:-1].strip()
         return sql
 
-    def _validate_table_names(self, sql: str) -> Tuple[bool, str]:
+    def disallowed_tables(self, sql: str) -> List[str]:
         """
-        验证表名是否在白名单中
+        返回 SQL 中不在白名单内的表名（小写；CTE 名与已放行前缀不计）
 
-        Args:
-            sql: SQL查询语句
-
-        Returns:
-            (is_valid, error_message): 验证结果和错误信息
+        与 _validate_table_names 共用同一判定，供调用方给非白名单表出自愈提示
+        （如表单类型标签 → 承载表、相近表名），避免把整份白名单倒进报错。
         """
         sql = self.normalize_sql(sql)
         referenced_tables = self.extract_tables(sql)
-        if not referenced_tables:
-            return True, ""
-
         allowed_tables = {table.lower() for table in self.ALLOWED_TABLES}
         allowed_prefixes = tuple(
             prefix.lower() for prefix in self.ALLOWED_TABLE_PREFIXES
@@ -289,6 +283,19 @@ class SQLValidator:
             ):
                 continue
             disallowed_tables.append(table)
+        return disallowed_tables
+
+    def _validate_table_names(self, sql: str) -> Tuple[bool, str]:
+        """
+        验证表名是否在白名单中
+
+        Args:
+            sql: SQL查询语句
+
+        Returns:
+            (is_valid, error_message): 验证结果和错误信息
+        """
+        disallowed_tables = self.disallowed_tables(sql)
 
         if disallowed_tables:
             if self._prefix_whitelist_enabled:

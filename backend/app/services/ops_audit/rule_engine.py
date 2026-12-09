@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from app.services.ops_audit.config import load_rule_catalog, rules_for_review_stage
+from app.services.ops_audit.evaluation_replay import freeze_original_audit
 from app.services.ops_audit.evidence_builder import build_dataset_evidence, build_inspection_item
 from app.services.ops_audit.final_issue_list import build_final_issue_list
 from app.services.ops_audit.review_artifacts import (
@@ -58,6 +59,7 @@ def run_rule_engine(
     enable_visual: bool = True,
     enable_non_visual: bool = True,
     visual_rule_id: str | None = None,
+    source_execution: dict | None = None,
 ) -> dict[str, Any]:
     """Run selected audit rule families, classify issues, and persist outputs."""
 
@@ -105,6 +107,11 @@ def run_rule_engine(
             report_input_path,
             source_path=final_issue_list_path,
         )
+        original_snapshot = freeze_original_audit(
+            output_dir, dataset=dataset, audit=audit, final=final_issue_list,
+            semantic=semantic_review_results, report_input=report_input,
+            source_execution=source_execution,
+        )
     else:
         report_input = build_report_input(final_issue_list, source_path=final_issue_list_path)
 
@@ -115,6 +122,7 @@ def run_rule_engine(
 
     return {
         "success": True,
+        "original_snapshot_path": str(original_snapshot) if persist_outputs else None,
         "audit_result_path": str(audit_path),
         "semantic_candidates_path": str(candidates_path),
         "semantic_review_tasks_path": str(semantic_review_path),

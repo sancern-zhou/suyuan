@@ -120,6 +120,9 @@ class RunState:
     # 上一次截断失败的指纹（工具名 + 已收字符数）。指纹与上次相同说明模型
     # 又生成了同等长度的参数、且在同一位置被掐断——继续重试只会空转。
     last_truncated_signature: Optional[str] = None
+    # 上下文预算超限后的强制压缩次数（本地硬预算拦截与 provider 溢出共用）；
+    # 封顶防止"压缩仍不够→每轮重跑"的无界循环。
+    context_budget_compactions: int = 0
 
     def timestamp(self) -> str:
         return datetime.now().isoformat()

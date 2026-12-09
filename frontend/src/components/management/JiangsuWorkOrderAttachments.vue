@@ -11,7 +11,7 @@
         <img :src="att.url" :alt="att.name" loading="lazy" />
       </button>
       <a v-else-if="att.status === 'success' && att.url" class="attachment-file" :href="att.url" :download="att.name">{{ att.name }}</a>
-      <span v-else class="attachment-file is-muted">{{ att.name }}（{{ att.status }}）</span>
+      <span v-else class="attachment-file is-muted">{{ att.name }}（{{ stateLabel(att) }}）</span>
       <figcaption>
         {{ att.name }}
         <em v-if="att.size">{{ Math.round(att.size / 1024) }} KB</em>
@@ -25,6 +25,10 @@
 // 时间线视图的节点面板与「其他证据」页共用，入参是主工作面整理好的附件列表。
 defineProps({ attachments: { type: Array, default: () => [] } })
 const emit = defineEmits(['preview'])
+
+// 状态用中文说明，不露枚举原值；已下载但文件还在取的写"加载中"
+const STATUS_LABELS = { pending: '待下载', failed: '下载失败', load_failed: '加载失败' }
+const stateLabel = att => (att.status === 'success' ? '加载中' : (STATUS_LABELS[att.status] || '未就绪'))
 </script>
 
 <style scoped>

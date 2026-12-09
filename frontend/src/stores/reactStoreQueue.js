@@ -76,11 +76,6 @@ export const enqueueUserInput = (
   return clientMessageId
 }
 
-export const takeNextQueuedInput = (state) => {
-  if (!state?.pendingUserInputs?.length) return null
-  return state.pendingUserInputs.shift() || null
-}
-
 export const peekNextQueuedInput = (state) => {
   if (!state?.pendingUserInputs?.length) return null
   return state.pendingUserInputs[0] || null
@@ -160,5 +155,3 @@ export const resumeQueuedInputs = (state) => {
   state.queuePauseReason = null
   return peekNextQueuedInput(state)
 }
-
-export const isQueuePaused = (state) => state?.queuePaused === true

@@ -584,7 +584,16 @@ class CallSubAgentTool(LLMTool):
         try:
             # 获取父Agent模式
             parent_mode = self._get_parent_mode(context)
-            boundary_error = delegation_error(parent_mode, [str(target_mode)], channel="sub_agent")
+            # DAG 节点执行沿用 workflow 通道校验：assistant_sub_agent_modes 单次委派
+            # 白名单只收敛 call_sub_agent 直调，不约束 DAG 叶节点（AGENTS.md 与项目
+            # 声明均明确"DAG 叶节点集合不受影响"，顶层提交校验也按 workflow 通道）。
+            # 否则收敛型部署（广东）的 gd_ops/office 叶节点在提交层放行、执行层被拒，
+            # 整个 DAG 白跑后秒失败（2026-12-07 莲花山工单审核 DAG 连续 3 次如此）。
+            boundary_error = delegation_error(
+                parent_mode,
+                [str(target_mode)],
+                channel="workflow" if kwargs.get("_workflow_node") else "sub_agent",
+            )
             if boundary_error:
                 refusal_metadata = (
                     dict(getattr(context, "runtime_metadata", {}) or {})

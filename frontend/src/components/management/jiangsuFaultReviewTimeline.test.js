@@ -1,0 +1,356 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { buildTimelineNodes, fmtClock, fmtDay, toTime } from './jiangsuWorkOrderTimeline.js'
+import { faultBandSeries, faultFocusWindow, faultHourTracks, faultLayout, faultNarrativeByNode, faultNodeIcon, faultPollutantList, faultReviewEvents, faultReviewImpacts, faultReviewRange, faultVisibleTracks } from './jiangsuFaultReviewTimeline.js'
+
+const time = hour => `2026-12-04T${String(hour).padStart(2, '0')}:00:00+08:00`
+const range = { start: toTime(time(8)), end: toTime(time(13)) }
+const points = (...values) => values.map((value, index) => ({ time: time(8 + index), value }))
+const suggested = { pollutant: 'NO', decision: 'partial_exclude', station_code: 'S1', start: time(8), end: time(11) }
+
+test('主图分开污染物和区间，保留真实零值及缺小时断点', () => {
+  const impacts = faultReviewImpacts({
+    ai: [suggested, { ...suggested, pollutant: 'NO₂', end: time(10) }, { ...suggested, pollutant: 'O3', station_code: 'S2' }],
+    humanDecision: { action: 'confirm', data_impact: [{ ...suggested, end: time(10) }] },
+    stationCodes: ['S1'],
+  })
+  const rows = faultHourTracks({ range, impacts, data: {
+    pollutant: 'NO', comparison_pollutant: 'NO2', points: points(6, 0, 10, 13).filter((_, index) => index !== 2),
+    comparison_points: points(20, 13, 16, 24), extra_points: { O3: points(15, 21) },
+  } })
+  assert.deepEqual(rows.map(row => row.code), ['NO', 'NO2'])
+  assert.equal(rows[0].readAt.get(toTime(time(9))), 0)
+  assert.equal(rows[0].readAt.get(toTime(time(10))), null)
+  assert.deepEqual(rows.map(row => row.intervals.map(item => [item.source, item.end])), [
+    [['ai', toTime(time(11))], ['human', toTime(time(10))]], [['ai', toTime(time(10))]],
+  ])
+})
+
+test('主指标缺测时仍提供其他待核指标，互证默认为辅助并保留各自单位', () => {
+  const rows = faultHourTracks({ range, data: {
+    pollutant: 'CO', unit: 'mg/m³', pollutants: ['CO', 'NO'], points: points(null),
+    extra_points: { NO: points(9), NO2: points(28) },
+  } })
+  assert.deepEqual(rows.map(row => [row.code, row.unit, row.hasData, row.supporting]), [
+    ['CO', 'mg/m³', false, false], ['NO', 'μg/m³', true, false], ['NO2', 'μg/m³', true, true],
+  ])
+})
+
+test('退回的人工意见不画成核定区间，缺边界或归属的建议不画到其他污染物', () => {
+  const impacts = faultReviewImpacts({ ai: [{ ...suggested, pollutant: '' }, { ...suggested, start: null }],
+    humanDecision: { action: 'reject', data_impact: [suggested] } })
+  assert.deepEqual(impacts.map(item => [item.source, item.plot]), [['ai', false], ['ai', false]])
+})
+
+test('同域范围只连接有效连续小时，并与主指标口径一致', () => {
+  const band = { pollutant: 'NO', scope: 'same_city', band: [8, 9, 11, 12].map(hour => ({ time: time(hour), min: 4, median: 7, max: 9 })) }
+  assert.equal(faultBandSeries(band, { code: 'NO2' }, range), null)
+  const comparison = faultBandSeries(band, { code: 'NO', unit: 'μg/m³' }, range)
+  assert.equal(comparison.series.name, '同城中位')
+  assert.deepEqual(comparison.rangeSegments.map(([start, , , end]) => [start, end]), [
+    [toTime(time(8)), toTime(time(9))], [toTime(time(11)), toTime(time(12))],
+  ])
+})
+
+test('只从有记录的时间生成节点，办结和处置原文分别保留来源', () => {
+  const workOrder = { order: { createTime: time(8), finishTime: time(13) }, details: [
+    { processTimeStr: time(9), processStepName: '故障处理', processContent: '清洗采样管路' },
+    // 省平台工单的恢复确认步骤叫"运维单位复核"：是流转主干，默认显示
+    { processTimeStr: time(12), processStepName: '运维单位复核' },
+    { processTimeStr: time(12.5), processStepName: '省中心审核' },
+    { processStepName: '口头反馈已恢复' },
+  ] }
+  const nodes = buildTimelineNodes({ workOrder, qcTasks: [
+    { qcType: '首检', sStart: time(8), poll: 'NO', qc_result: '不合格' },
+    { qcType: '复测', sStart: time(11), poll: 'NO', qc_result: '合格' },
+  ] })
+  const events = faultReviewEvents(nodes, workOrder, [{ alarmTime: time(10), alarmContent: '电源告警' }])
+  assert.deepEqual(events.filter(item => item.core).map(item => item.title), ['首检', '工单创建', '故障处理', '复测', '运维单位复核', '平台办结'])
+  assert.equal(events.find(item => item.title === '故障处理').remark, '清洗采样管路')
+  assert.deepEqual(faultReviewRange({}, events), range)
+  assert.equal(faultReviewRange({}, []), null)
+})
+
+// 真实工单里 AI 常把多个污染物写进同一条处置，或对全站每项都给"保留"
+test('一条处置写了多个污染物时拆到各自指标；只给"保留"的指标不占图的高度', () => {
+  const impacts = faultReviewImpacts({ ai: [
+    { ...suggested, pollutant: '其他因子（PM10、PM2.5、SO2、NO2、NOX、CO）', decision: 'keep', start: undefined, end: undefined },
+    { ...suggested, pollutant: 'NO2/NOX' },
+  ] })
+  assert.deepEqual(impacts.map(item => [item.pollutant, item.decision]), [
+    ['PM10', 'keep'], ['PM2.5', 'keep'], ['SO2', 'keep'], ['NO2', 'keep'], ['NOX', 'keep'], ['CO', 'keep'],
+    ['NO2', 'partial_exclude'], ['NOX', 'partial_exclude'],
+  ])
+  const rows = faultHourTracks({ range, impacts, data: {
+    pollutant: 'NO', points: points(9, 8, 7),
+    extra_points: { SO2: points(4, 4, 4), NO2: points(20, 18, 0), NOX: points(40, 38, 10) },
+  } })
+  const { visible, skipped } = faultVisibleTracks(rows)
+  assert.deepEqual(visible.map(row => [row.code, row.intervals.length]), [['NO', 0], ['NO2', 1], ['NOX', 1]])
+  assert.deepEqual(skipped, [])
+  assert.deepEqual(faultPollutantList('全站参数（SO2、NOX、NO、PM10、PM2.5、CO、O3）'), ['SO2', 'NOX', 'NO', 'PM10', 'PM2.5', 'CO', 'O3'])
+  assert.deepEqual(faultPollutantList('二氧化硫、氮氧化物'), ['SO2', 'NOX'])
+  assert.deepEqual(faultPollutantList(''), [])
+})
+
+test('工单点名的指标写成一串时拆开；没曲线也没区间的留一句话，主目标空着也占一行', () => {
+  const named = faultHourTracks({ range, data: { pollutant: 'NO', pollutants: ['NO', 'SO2、CO、O3'], points: points(9, 8, 7) } })
+  const { visible, skipped } = faultVisibleTracks(named)
+  assert.deepEqual(visible.map(row => row.code), ['NO'])
+  assert.deepEqual(skipped.map(row => row.code), ['SO2', 'CO', 'O3'])
+  // 主目标整串点名、自己的序列为空：按第一个指标出图，曲线取自 extra_points，不被空序列盖掉
+  const station = faultHourTracks({ range, data: {
+    pollutant: '全站参数（SO2、NO2）', unit: 'μg/m³', points: [],
+    extra_points: { SO2: points(5, 6, 7), NO2: points(8, 9, 10) },
+  } })
+  assert.deepEqual(faultVisibleTracks(station).visible.map(row => [row.code, row.hasData, row.unit]), [['SO2', true, 'μg/m³'], ['NO2', true, 'μg/m³']])
+})
+
+test('横轴盖住伸到取证窗口外的建议区间；没有区间时仍按取证窗口', () => {
+  const impacts = faultReviewImpacts({ ai: [{ ...suggested, start: time(6), end: time(10) }] })
+  assert.deepEqual(faultReviewRange({ window_start: time(8), window_end: time(13) }, [], {}, impacts),
+    { start: toTime(time(6)), end: toTime(time(13)) })
+  assert.deepEqual(faultReviewRange({ window_start: time(8), window_end: time(13) }, [], {}, []), range)
+  // 起止相同的退化窗口左右各放宽半小时，图不会因为宽度为零而画不出来
+  assert.deepEqual(faultReviewRange({ window_start: time(8), window_end: time(8) }, [], {}),
+    { start: toTime(time(8)) - 1800000, end: toTime(time(8)) + 1800000 })
+})
+
+// 真实工单常见：同一指标 11–12 时"保留"、13 时单点"部分剔除"。行首两条都写，待核的在前
+test('行首结论列出该行的每条处置，待核的排在前；跨日时带日期；重复告警只留一条', () => {
+  const keep = { pollutant: 'SO2', decision: 'keep', station_code: 'S1', start: time(9), end: time(10) }
+  const impacts = faultReviewImpacts({ ai: [keep, { ...keep, decision: 'partial_exclude', start: time(11), end: time(11) }],
+    humanDecision: { action: 'confirm', data_impact: [{ ...keep, decision: 'partial_exclude' }] } })
+  const clock = hour => fmtClock(toTime(time(hour)))
+  const day = fmtDay(toTime(time(9)))
+  const [row] = faultHourTracks({ range, impacts, data: { pollutant: 'SO2', points: points(4, 4, 4) } })
+  assert.deepEqual(row.notesBySource.map(group => [group.label, group.notes.map(note => [note.text, note.flagged])]), [
+    ['AI 建议', [[`${clock(11)} 部分剔除`, true], [`${clock(9)}~${clock(10)} 保留`, false]]],
+    ['人工核定', [[`${clock(9)}~${clock(10)} 部分剔除`, true]]],
+  ])
+  const [wide] = faultHourTracks({ range: { start: toTime(time(8)), end: toTime(time(8)) + 2 * 86400000 }, impacts,
+    data: { pollutant: 'SO2', points: points(4, 4, 4) } })
+  assert.deepEqual(wide.notesBySource[0].notes.map(note => note.text), [
+    `${day} ${clock(11)} 部分剔除`, `${day} ${clock(9)}~${clock(10)} 保留`,
+  ])
+  const alarms = [{ alarmTime: time(9), alarmContent: '电源告警' }, { alarmTime: time(9), alarmContent: '电源告警' }, { alarmTime: time(10), alarmContent: '电源告警' }]
+  assert.deepEqual(faultReviewEvents([], {}, alarms).map(node => node.at), [toTime(time(9)), toTime(time(10))])
+})
+
+// 终点写成 xx:59:59（含到整点）的小时处置与写成整点（不含）的是同一个意思；人工照 AI 确认时不重复罗列
+test('xx:59:59 的终点按整点显示；人工核定的区间与 AI 完全一致时行首只写"同 AI 建议"', () => {
+  const inclusive = { pollutant: 'NO', decision: 'partial_exclude', station_code: 'S1', start: time(9), end: '2026-12-04T09:59:59+08:00' }
+  const through = { ...inclusive, start: time(10), end: '2026-12-04T10:59:00+08:00' }
+  const same = faultReviewImpacts({ ai: [inclusive, through],
+    humanDecision: { action: 'confirm', data_impact: [inclusive, through] } })
+  assert.deepEqual(same.filter(item => item.source === 'ai').map(item => item.end), [toTime(time(10)), toTime(time(11))])
+  assert.equal(same.find(item => item.source === 'human').timeText, same.find(item => item.source === 'ai').timeText)
+  const clock = hour => fmtClock(toTime(time(hour)))
+  const [row] = faultHourTracks({ range, impacts: same, data: { pollutant: 'NO', points: points(4, 4, 4) } })
+  assert.deepEqual(row.notesBySource.map(group => [group.label, group.notes.map(note => note.text)]), [
+    ['AI 建议', [`${clock(9)}~${clock(10)} 部分剔除`, `${clock(10)}~${clock(11)} 部分剔除`]],
+    ['人工核定', ['同 AI 建议']],
+  ])
+  // 非小时处置的终点保持原样
+  const minute = faultReviewImpacts({ ai: [{ ...inclusive, granularity: '5min' }] })
+  assert.equal(minute[0].end, toTime('2026-12-04T09:59:59+08:00'))
+})
+
+// 只有一个指标待核时，同站互证曲线与同域中位并进同一张图（单位不同也并进去，由图组件配右侧纵轴）；
+// 多个指标待核时才各占一行
+test('行排布：单指标时互证与同域并进同一行，多指标时各占一行', () => {
+  const primary = { code: 'PM10', unit: 'μg/m³' }
+  const other = { code: 'NO', unit: 'μg/m³' }
+  const peer = { code: 'PM2.5', unit: 'μg/m³', supporting: true }
+  const band = { series: { name: '同城中位' }, rangeSegments: [] }
+  assert.deepEqual(faultLayout([primary], [peer], band, { peers: true, band: true }),
+    [{ ...primary, band, companions: [peer] }])
+  assert.deepEqual(faultLayout([primary], [peer], band), [{ ...primary, companions: [] }])
+  assert.deepEqual(faultLayout([primary, other], [peer], band, { peers: true, band: true }),
+    [{ ...primary, band, companions: [] }, other, peer])
+  assert.deepEqual(faultLayout([primary, other], [peer], band, {}), [{ ...primary, companions: [] }, other])
+  const coPeer = { code: 'CO', unit: 'mg/m³', supporting: true }
+  assert.deepEqual(faultLayout([primary], [peer, coPeer], null, { peers: true }), [{ ...primary, companions: [peer, coPeer] }])
+  assert.deepEqual(faultLayout([], [peer]), [])
+})
+
+// 节点分类图标：不点开浮窗也能认出节点类型
+test('faultNodeIcon：按节点类型给图标', () => {
+  assert.equal(faultNodeIcon({ id: 'chain:fault:1' }).kind, 'fault')
+  assert.equal(faultNodeIcon({ id: 'chain:fix_start:1' }).kind, 'fix-start')
+  assert.equal(faultNodeIcon({ id: 'chain:fix_end:1' }).kind, 'fix-end')
+  assert.equal(faultNodeIcon({ id: 'chain:recovered:1' }).kind, 'recovered')
+  assert.equal(faultNodeIcon({ id: 'created', title: '工单创建' }).kind, 'created')
+  assert.equal(faultNodeIcon({ id: 'closed', title: '平台办结' }).kind, 'closed')
+  assert.equal(faultNodeIcon({ id: 'process:1', title: '故障处理' }).kind, 'fix')
+  assert.equal(faultNodeIcon({ id: 'process:2', title: '运维单位复核' }).kind, 'retest')
+  assert.equal(faultNodeIcon({ id: 'qc:1', kind: 'qc', outcome: 'fail' }).kind, 'qc-fail')
+  assert.equal(faultNodeIcon({ id: 'alarm:1', kind: 'alarm' }).kind, 'alarm')
+})
+
+// 时间滑条的默认聚焦视野：故障开始→数据恢复（合成节点），留边距、钳制全程；没有合成节点不聚焦
+test('faultFocusWindow：默认聚焦故障开始→数据恢复', () => {
+  const range = { start: toTime(time(6)), end: toTime(time(20)) }
+  const nodes = [
+    { id: `chain:fault:${toTime('2026-12-04T08:20:00+08:00')}`, at: toTime('2026-12-04T08:20:00+08:00') },
+    { id: `chain:recovered:${toTime('2026-12-04T11:30:00+08:00')}`, at: toTime('2026-12-04T11:30:00+08:00') },
+  ]
+  // 跨度 3h10m，边距取 max(1h, 12%) = 1h
+  assert.deepEqual(faultFocusWindow(nodes, range), {
+    start: toTime('2026-12-04T07:20:00+08:00'), end: toTime('2026-12-04T12:30:00+08:00'),
+  })
+  assert.equal(faultFocusWindow([], range), null)
+  assert.equal(faultFocusWindow(nodes, null), null)
+  // 小窗口下边距被钳制：退化为全程
+  assert.deepEqual(faultFocusWindow(nodes, { start: toTime(time(8)), end: toTime(time(12)) }),
+    { start: toTime(time(8)), end: toTime(time(12)) })
+})
+
+// AI 梳理挂到事件节点：LLM 结构化「事件脉络」按 key 确定性挂载（主路径）；存量包只认步骤类字段名，
+// 同类节点多个时用值内时间消歧，分不清、认不出的进 rest
+test('faultNarrativeByNode：结构化事件脉络按 key 挂载，存量兜底宁缺毋错', () => {
+  const workOrder = { order: { createTime: time(8) }, details: [
+    { processTimeStr: time(10), processStepName: '现场维修' },
+    { processTimeStr: time(11), processStepName: '恢复复测' },
+  ] }
+  const events = faultReviewEvents(buildTimelineNodes({ workOrder }), workOrder)
+  // 结构化事件脉络：工单记录里有的节点按时刻合并挂载；故障开始/处置开始/数据恢复是监测数据
+  // 或记录开始时刻，工单记录里没有，按给定时刻合成新节点（与曲线同一横轴）
+  const chain = faultNarrativeByNode([
+    { title: '工单信息', fields: [
+      { key: 'work_order_no', label: '工单号', value: 'FA1' },
+      { key: 'sop_id', label: '审核 SOP', value: 'SOP-02' },
+    ] },
+    { title: '事件脉络', fields: [
+      { key: 'event_fault@2026-12-04T04:00:00+08:00', label: '故障开始', value: '04 时起小时值异常。' },
+      { key: `event_created@${time(8)}`, label: '工单创建', value: 'PM2.5 凌晨 4 时起异常高值，省中心建单。' },
+      { key: 'event_fix_start@2026-12-04T09:30:00+08:00', label: '处置开始', value: '09:30 进场检查。' },
+      { key: `event_fix_end@${time(10)}`, label: '处置结束', value: '更换采样管路，10:30 完成现场维修。' },
+      { key: 'event_recovered@2026-12-04T11:30:00+08:00', label: '数据恢复', value: '11:30 起小时值回归常态。' },
+      { key: 'event_retest', label: '恢复复核', value: '复测合格，数据回稳。' },
+      { key: `event_closed@${time(13)}`, label: '平台办结', value: '复核通过后办结。' },
+    ] },
+    { title: '故障事实', fields: [{ label: '异常表现', value: 'PM2.5 自 04 时起升高。' }] },
+  ], events)
+  assert.equal(chain.structured, true)
+  const chainId = (stage, iso) => `chain:${stage}:${toTime(iso)}`
+  assert.deepEqual(Object.keys(chain.byNode).sort(), [
+    chainId('closed', '2026-12-04T13:00:00+08:00'), chainId('fault', '2026-12-04T04:00:00+08:00'),
+    chainId('fix_start', '2026-12-04T09:30:00+08:00'), chainId('recovered', '2026-12-04T11:30:00+08:00'),
+    'created', 'process:0', 'process:1',
+  ])
+  // 合成的脉络节点：标题取节点名，带时刻，默认显示
+  assert.deepEqual(chain.nodes.map(node => [node.id, node.title]), [
+    [chainId('fault', '2026-12-04T04:00:00+08:00'), '故障开始'],
+    [chainId('fix_start', '2026-12-04T09:30:00+08:00'), '故障处理开始'],
+    [chainId('recovered', '2026-12-04T11:30:00+08:00'), '数据恢复'],
+    [chainId('closed', '2026-12-04T13:00:00+08:00'), '平台办结'],
+  ])
+  assert.equal(chain.byNode.created.text, 'PM2.5 凌晨 4 时起异常高值，省中心建单。')
+  // 处置结束与现场维修记录同一时刻 → 合并到记录节点；复核无时间 → 唯一候选挂载
+  assert.equal(chain.byNode['process:0'].text, '更换采样管路，10:30 完成现场维修。')
+  assert.equal(chain.byNode['process:1'].text, '复测合格，数据回稳。')
+  assert.deepEqual(chain.rest, [
+    { title: '故障事实', fields: [{ label: '异常表现', value: 'PM2.5 自 04 时起升高。' }] },
+  ])
+
+  // 旧语法（event_fix）兼容：在同类节点之间按 key 里的时间取容差内最近的
+  const pinned = faultNarrativeByNode([{ title: '事件脉络', fields: [
+    { key: 'event_fix@2026-12-04T10:18:00+08:00', label: '故障处理', value: '更换采样泵。' },
+  ] }], faultReviewEvents(buildTimelineNodes({ workOrder: {
+    order: { createTime: time(8) }, details: [
+      { processTimeStr: time(10), processStepName: '现场维修' },
+      { processTimeStr: '2026-12-04T10:20:00+08:00', processStepName: '故障处理' },
+    ],
+  } }), { order: { createTime: time(8) }, details: [
+    { processTimeStr: time(10), processStepName: '现场维修' },
+    { processTimeStr: '2026-12-04T10:20:00+08:00', processStepName: '故障处理' },
+  ] }))
+  assert.deepEqual(Object.keys(pinned.byNode), ['process:1'])
+
+  // 同一刻并存 core 固定节点与非 core 流转记录（真实包的 工单创建+创建工单，createTime 带毫秒）：
+  // 同时刻合并优先 core——挂到默认显示的节点上，解读才看得见
+  const dupOrder = { order: { createTime: '2026-12-04T08:00:00.803+08:00' }, details: [
+    { processTimeStr: time(8), processStepName: '创建工单' },
+    { processTimeStr: time(10), processStepName: '故障处理' },
+  ] }
+  const dupEvents = faultReviewEvents(buildTimelineNodes({ workOrder: dupOrder }), dupOrder)
+  assert.ok(dupEvents.some(node => node.id === 'created'))
+  const dupCreated = faultNarrativeByNode([{ title: '事件脉络', fields: [
+    { key: `event_created@${time(8)}`, label: '工单创建', value: '建单。' },
+  ] }], dupEvents)
+  assert.deepEqual(Object.keys(dupCreated.byNode), ['created'])
+
+  // 存量包（没有事件脉络节）：字段名认出步骤、该步只有一个节点就挂；节标题单讲这一步时才外推到
+  // 认不出的字段名。数据处置类结论、复合标题下的设备状态、身份字段都不挂
+  const legacy = faultNarrativeByNode([
+    { title: '工单信息', fields: [
+      { key: 'work_order_no', label: '工单号', value: 'FA1' },
+      { label: '创建时间', value: '建单2026-12-04 08:03（李四）；运维单位复核2026-12-04 11:05' },
+      { label: '工单标题', value: 'PM2.5 凌晨 4 时出异常高值' },
+      { label: '工单状态', value: '已办结' },
+    ] },
+    { title: '处置与恢复', fields: [
+      { label: '处置方式', value: '更换采样管路，10:05 完成现场维修。' },
+      { label: '数据处置', value: '10:00~11:00 小时数据部分剔除' },
+      { label: '设备状态', value: '运行正常' },
+    ] },
+    { title: '处置', fields: [
+      { label: '附件证据', value: '现场照片 3 张。' },
+      { label: '标识情况', value: '小时数据带标识。' },
+    ] },
+    { title: '数据影响核定', fields: [{ label: '小时数据', value: '9~11 时剔除，与曲线一致' }] },
+  ], events)
+  assert.equal(legacy.structured, false)
+  assert.deepEqual(legacy.byNode, {
+    created: { title: '工单创建', text: '创建时间：建单2026-12-04 08:03（李四）；运维单位复核2026-12-04 11:05\n工单标题：PM2.5 凌晨 4 时出异常高值' },
+    'process:0': { title: '现场维修', text: '处置方式：更换采样管路，10:05 完成现场维修。\n附件证据：现场照片 3 张。' },
+  })
+  assert.deepEqual(legacy.rest.map(section => [section.title, section.fields.map(field => field.label)]), [
+    ['工单信息', ['工单状态']], ['处置与恢复', ['数据处置', '设备状态']], ['处置', ['标识情况']], ['数据影响核定', ['小时数据']],
+  ])
+
+  // 同类节点有两个：值内时间贴得上且明显更靠近其中一个才挂；夹在中间分不清、没有时间的都不硬挂
+  const twice = { order: { createTime: time(8) }, details: [
+    { processTimeStr: time(10), processStepName: '现场维修' },
+    { processTimeStr: '2026-12-04T10:20:00+08:00', processStepName: '故障处理' },
+  ] }
+  const twiceNodes = faultReviewEvents(buildTimelineNodes({ workOrder: twice }), twice)
+  const split = faultNarrativeByNode([{ title: '处置经过', fields: [
+    { label: '处置动作', value: '10:10 到场处置。' },
+    { label: '处置记录', value: '10:22 更换采样泵。' },
+    { label: '处置说明', value: '现场更换采样管路。' },
+  ] }], twiceNodes)
+  assert.deepEqual(Object.keys(split.byNode), ['process:1'])
+  assert.equal(split.byNode['process:1'].text, '处置记录：10:22 更换采样泵。')
+  assert.deepEqual(split.rest[0].fields.map(field => field.label), ['处置动作', '处置说明'])
+  // 同类节点跨天：没有日期的裸时钟说不清是哪天；跟在带日期时间后面的归到那一天，不按节点日期解释
+  //（真实包里"09-16 08:55 起恢复…09:00 为 1.03"曾因 09:00 巧合挂到别的日期的节点上）
+  const cross = { order: { createTime: time(8) }, details: [
+    { processTimeStr: time(10), processStepName: '现场维修' },
+    { processTimeStr: '2026-12-06T10:20:00+08:00', processStepName: '故障处理' },
+  ] }
+  const crossNodes = faultReviewEvents(buildTimelineNodes({ workOrder: cross }), cross)
+  const far = faultNarrativeByNode([{ title: '处置经过', fields: [
+    { label: '处置记录', value: '2026-12-01 08:55 起恢复；小时值 09:00 为 1.0' },
+    { label: '处置动作', value: '10:22 更换采样泵。' },
+    { label: '处置说明', value: '2026-12-06 10:22 更换采样泵。' },
+  ] }], crossNodes)
+  assert.deepEqual(Object.keys(far.byNode), ['process:1'])
+  assert.equal(far.byNode['process:1'].text, '处置说明：2026-12-06 10:22 更换采样泵。')
+  assert.deepEqual(far.rest[0].fields.map(field => field.label), ['处置记录', '处置动作'])
+  // 只有月日的写法（"12-04 10:00、18:00"）同样是带日期的：两次处置各贴一个节点时说明讲的是两步，不硬挂；
+  // 只贴得上后一次的才挂到后一次
+  const pair = { order: { createTime: time(8) }, details: [
+    { processTimeStr: time(10), processStepName: '现场维修' },
+    { processTimeStr: '2026-12-04T18:00:00+08:00', processStepName: '故障处理' },
+  ] }
+  const pairNodes = faultReviewEvents(buildTimelineNodes({ workOrder: pair }), pair)
+  const both = faultNarrativeByNode([{ title: '处置经过', fields: [
+    { label: '处置动作', value: '进站检查（处置记录 12-04 10:00、18:00 两次提交）。' },
+    { label: '处置记录', value: '18:02 补传照片。' },
+  ] }], pairNodes)
+  assert.deepEqual(Object.keys(both.byNode), ['process:1'])
+  assert.equal(both.byNode['process:1'].text, '处置记录：18:02 补传照片。')
+  assert.deepEqual(both.rest[0].fields.map(field => field.label), ['处置动作'])
+})

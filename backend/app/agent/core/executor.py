@@ -128,8 +128,6 @@ class ToolExecutor:
         # 只在未提供 tool_registry 时才注册内置工具
         if tool_registry is None:
             self._register_builtin_tools()
-        else:
-            self._register_special_tools()
 
         logger.info(
             "tool_executor_initialized",
@@ -180,7 +178,6 @@ class ToolExecutor:
                 count=len(real_tools)
             )
 
-            self._register_special_tools()
 
         except ImportError as e:
             logger.warning(
@@ -194,10 +191,6 @@ class ToolExecutor:
                 error=str(e),
                 exc_info=True
             )
-
-    def _register_special_tools(self):
-        """保留扩展点；Anthropic 原生格式下不注册完成类伪工具。"""
-        logger.info("special_tools_registered", tools=[])
 
     def register_tool(self, name: str, func: Callable):
         """
@@ -499,6 +492,24 @@ class ToolExecutor:
                 "summary": f"❌ 工具 {tool_name} 未注册",
                 "available_tools": available_tools
             }
+
+        # Step 1b: 管理员专属工具执行层硬校验。schema/名单层已把工具从非管理员
+        # 面前隐藏，这里再按运行时认证身份拦截一次——自定义会话、旧会话回放、
+        # 子 Agent 继承的工具名都无法绕过。身份只认服务端写入的运行时标志；
+        # execution_context 缺失时回退到 executor 自身的元数据（同一来源）。
+        from app.agent.admin_scope import (
+            admin_only_tools,
+            denied_tool_result,
+            is_admin_context,
+            is_admin_runtime,
+        )
+
+        if tool_name in admin_only_tools():
+            is_admin = is_admin_context(execution_context) or is_admin_runtime(
+                getattr(self, "runtime_metadata", None)
+            )
+            if not is_admin:
+                return denied_tool_result(tool_name)
 
         # Step 2: 执行工具
         try:
@@ -857,10 +868,6 @@ class ToolExecutor:
         """
         # 如果工具已经返回标准格式
         if isinstance(result, dict) and "success" in result:
-            # ✅ 增强：为失败的参数错误添加详细提示
-            if not result.get("success", True):
-                result = self._enhance_error_with_hint(tool_name, result)
-
             # 添加摘要（如果没有）
             # 对于返回 result 字段的工具（详细结果已传递给LLM），不需要添加 summary
             if "summary" not in result and "result" not in result:
@@ -943,80 +950,6 @@ class ToolExecutor:
 
         if isinstance(data, str):
             return f"✅ {tool_name} 成功，返回 {len(data)} 字符"
-
-    def _enhance_error_with_hint(
-        self,
-        tool_name: str,
-        result: Dict[str, Any]
-    ) -> Dict[str, Any]:
-        """
-        为工具执行失败的结果增强错误消息，添加参数提示
-
-        策略：
-        - 检测参数错误
-        - 添加参数提示（bash工具除外）
-        - 保持错误消息简洁但信息完整
-
-        Args:
-            tool_name: 工具名称
-            result: 工具返回的原始结果
-
-        Returns:
-            增强后的结果字典
-        """
-        # bash工具不需要参数提示
-        if tool_name == "bash":
-            return result
-
-        error = result.get("error", "")
-        error_type = result.get("error_type", "")
-
-        # 检测是否是参数错误
-        is_param_error = (
-            "不支持的" in error or
-            "无效" in error or
-            "Invalid" in error_type or
-            "Missing" in error_type or
-            "required" in error.lower() or
-            "参数" in error
-        )
-
-        if is_param_error:
-            # 提取工具的参数信息（如果有的话）
-            tool_info = self._get_tool_param_info(tool_name, result)
-            param_hint = tool_info.get("hint", "")
-            valid_values = tool_info.get("valid_values", "")
-
-            # 构建增强的错误消息
-            enhanced_error = error
-
-            if param_hint:
-                enhanced_error += f"\n\n{param_hint}"
-
-            if valid_values:
-                enhanced_error += f"\n\n支持的值: {', '.join(valid_values)}"
-
-            result["error"] = enhanced_error
-
-        return result
-
-    def _get_tool_param_info(self, tool_name: str, result: Dict[str, Any] = None) -> Dict[str, Any]:
-        """
-        获取工具的参数信息（用于生成错误提示）
-
-        Args:
-            tool_name: 工具名称
-            result: 工具执行结果（可选，用于从错误消息推断参数类型）
-
-        Returns:
-            {
-                "hint": "参数说明",
-                "valid_values": ["end", "start", ...]
-            }
-        """
-        return {}
-
-        return f"✅ {tool_name} 成功"
 
     def list_available_tools(self) -> List[str]:
         """

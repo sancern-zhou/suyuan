@@ -44,6 +44,9 @@ logger = structlog.get_logger()
 # （仅交互路径启用；time_budget 节点有自己的空转检测）。达到阈值时先注入
 # 一条调整提醒并放行一轮，仍无进展才真正熔断。
 NO_PROGRESS_ITERATION_LIMIT = 8
+# 上下文预算超限后的强制压缩上限：每次失败都会重跑压缩，但必须封顶，
+# 防止固定上下文（system+工具 schema）本身超限时无界空转。
+MAX_CONTEXT_BUDGET_COMPACTIONS = 3
 TODO_REMINDER_INTERVAL = 10
 _TODO_REMINDER_PREFIX = "【系统提醒】计划清单"
 
@@ -261,7 +264,7 @@ class AgentRuntime:
                 )
             }
             deferred_names = frozenset(deferred_names) | frozenset(plugin_candidates)
-        hidden_tools = self._web_assistant_hidden_tools(state)
+        hidden_tools = self._web_assistant_hidden_tools(state) | self._admin_hidden_tools()
         deferred_names = deferred_names - hidden_tools
         registry = getattr(self.executor, "tool_registry", None)
         if not deferred_names or not isinstance(registry, dict):
@@ -438,12 +441,17 @@ class AgentRuntime:
                             yield event
                         return
                     if self._is_context_overflow_error(exc):
-                        # 上下文溢出→强制压缩后继续下一轮，不计入熔断计数；
-                        # 压缩无法再缩（如 system prompt 自身超限）才终止。
+                        # 上下文溢出（含本地预算硬校验拦截）→强制压缩后继续下一轮，
+                        # 不计入熔断计数；压缩无法再缩（如 system prompt 自身超限）
+                        # 或恢复次数封顶才终止，避免"压缩仍不够→每轮重跑"空转。
+                        state.context_budget_compactions += 1
                         compacted = await self._force_compact_for_overflow(state)
-                        if compacted:
+                        if compacted and state.context_budget_compactions <= MAX_CONTEXT_BUDGET_COMPACTIONS:
                             continue
-                        terminal_error = RuntimeError(f"上下文超限且压缩后无法继续缩减，运行已停止：{exc}")
+                        terminal_error = RuntimeError(
+                            "上下文超限且压缩后无法继续缩减，运行已停止："
+                            f"{exc}（第 {state.context_budget_compactions} 次压缩）"
+                        )
                         self._ensure_user_message_written(state)
                         deferred_event = await self._close_steering_event(state)
                         if deferred_event:
@@ -1186,6 +1194,11 @@ class AgentRuntime:
         if state.last_observation:
             latest_observation = self._format_observation(state.last_observation)
 
+        # 按本轮实际模型刷新构建器预算（未配置模型沿用全局 200K 默认）。
+        self.context_builder.apply_model_budget(
+            getattr(self.config, "llm_provider", None),
+            getattr(self.config, "llm_model", None),
+        )
         conversation_history = self.memory.session.get_messages_for_llm()
         context_result = await self.context_builder.build_for_thought_action(
             query=state.user_query,
@@ -1512,16 +1525,38 @@ class AgentRuntime:
         ):
             from config.settings import settings
 
+            context_window = settings.llm_context_window_tokens
+            compact_threshold_tokens = None
+            try:
+                from app.utils.token_budget import resolve_model_budget
+
+                budget = resolve_model_budget(
+                    getattr(self.config, "llm_provider", None),
+                    getattr(self.config, "llm_model", None),
+                )
+                profile_window = int(getattr(budget, "context_window", 0) or 0)
+                if profile_window > 0:
+                    global_window = int(settings.llm_context_window_tokens or 0)
+                    context_window = min(profile_window, global_window) if global_window > 0 else profile_window
+                    ratio = getattr(budget, "compact_threshold", None)
+                    if isinstance(ratio, (int, float)) and ratio > 0:
+                        ratio = float(ratio) if ratio <= 1 else float(ratio) / profile_window
+                        compact_threshold_tokens = int(context_window * ratio)
+            except Exception:
+                pass
+
             estimate = {
                 "input_tokens": int(state.context_estimate_tokens),
                 "cache_read_input_tokens": 0,
                 "cache_creation_input_tokens": 0,
                 "context_tokens": int(state.context_estimate_tokens),
-                "context_window": settings.llm_context_window_tokens,
+                "context_window": context_window,
                 "model": self.config.llm_model,
                 "timestamp": datetime.now().isoformat(),
                 "estimated": True,
             }
+            if compact_threshold_tokens:
+                estimate["compact_threshold_tokens"] = compact_threshold_tokens
             if state.context_breakdown:
                 estimate["breakdown"] = dict(state.context_breakdown)
             state.last_context_usage = estimate
@@ -1558,9 +1593,26 @@ class AgentRuntime:
             return WEB_ASSISTANT_HIDDEN_TOOLS
         return frozenset()
 
+    def _admin_hidden_tools(self) -> frozenset[str]:
+        """项目声明为仅管理员的工具：非管理员本轮完全不暴露。
+
+        以服务端写入的运行时身份判定（`admin_scope`），管理员返回空集，
+        项目未声明时同样立即返回空集——其它项目零行为变化。
+        """
+        from app.agent.admin_scope import is_admin_runtime, restricted_tools_for_admin
+
+        metadata = getattr(self.executor, "runtime_metadata", None)
+        return restricted_tools_for_admin(is_admin_runtime(metadata))
+
     def _allowed_tool_names_for_state(self, state: RunState) -> Optional[List[str]]:
         if state.mode == "custom" and hasattr(self.executor, "tool_registry"):
-            return list(self.executor.tool_registry.keys())
+            # 自定义会话的工具表来自持久化声明；管理员专属工具仍按当前身份裁剪，
+            # 避免旧会话把工具名带回非管理员。
+            from app.agent.admin_scope import filter_tool_names
+
+            return filter_tool_names(
+                list(self.executor.tool_registry.keys()), self._admin_hidden_tools()
+            )
         from app.agent.prompts.tool_registry import get_tools_by_mode
 
         names = list(get_tools_by_mode(state.mode).keys())
@@ -1607,7 +1659,7 @@ class AgentRuntime:
                 for name in ("submit_result", "escalate", "report_finding")
             ):
                 return None
-        hidden_tools = self._web_assistant_hidden_tools(state)
+        hidden_tools = self._web_assistant_hidden_tools(state) | self._admin_hidden_tools()
         return list(dict.fromkeys(name for name in names if name not in hidden_tools))
 
     def _fixed_workflow_blocked_observation(
@@ -2104,10 +2156,14 @@ class AgentRuntime:
     def _is_context_overflow_error(error: Exception) -> bool:
         from app.agent.workflow.model_failure_policy import (
             CONTEXT_EXCEEDED,
+            is_context_budget_exceeded,
             resolve_model_failure_policy,
         )
 
-        return resolve_model_failure_policy(error).action == CONTEXT_EXCEEDED
+        # 本地预算硬校验拦截与 provider 溢出走同一条恢复链。
+        return is_context_budget_exceeded(error) or (
+            resolve_model_failure_policy(error).action == CONTEXT_EXCEEDED
+        )
 
     async def _force_compact_for_overflow(self, state: RunState) -> bool:
         """provider 上下文溢出后的强制压缩：成功缩减返回 True 供循环继续。"""
@@ -2262,6 +2318,15 @@ class AgentRuntime:
                 skill_id for plugin in plugins for skill_id in plugin.manifest.skills
             )
         )
+        # 项目声明为仅管理员的技能：不进非管理员的目录公告（正文由
+        # view_skill/list_skills 与执行层分别把守，宣称层先不暴露）。
+        from app.agent.admin_scope import is_admin_runtime, restricted_skills_for_admin
+
+        hidden_skills = restricted_skills_for_admin(
+            is_admin_runtime(getattr(executor, "runtime_metadata", None))
+        )
+        if hidden_skills:
+            skill_ids = [skill_id for skill_id in skill_ids if skill_id not in hidden_skills]
         state.skill_catalog_announced = True
         if not skill_ids:
             return

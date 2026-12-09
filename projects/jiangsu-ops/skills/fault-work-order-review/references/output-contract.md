@@ -12,11 +12,22 @@
 - `decision`：`approve`、`reject` 或 `needs_evidence`。`approve` 是对工单整体的结论：异常事实、处置、恢复与工单填报的数据剔除申报全部与核定结论一致；剔除申报不一致时必须用 `reject`，不得"建议通过 + 另行提示数据处置"。
 - `comment`：审核意见，面向人工快速研判，固定两段：第一段写明审核是否通过与处置意见（如"建议通过，归档""建议退回，需补充×××"）；第二段用一句话说明核心原因。若建议剔除数据，另起一段仅列剔除污染物与时间段（精确到小时区间）。事实一致性、逻辑一致性、缺口与下一步分析一律写入 `checks` 与 `sections`，不得塞进 `comment`。
 - `review_basis`：例如 `["SOP-01"]`。
-- `checks`：核验项数组。每项包含 `name`、`status`、`basis`、`scope`、`missing_evidence`。`status` 为 `pass/fail/uncertain/not_applicable`；`scope` 为 `core/supporting/rebuttal`。至少一项，名称和依据非空。SOP-01 使用 M1–M6，SOP-02 使用 E1–E8，SOP-03 使用 T1–T7，并附中文名称。
+- `checks`：核验项数组。每项包含 `name`、`status`、`basis`、`scope`、`missing_evidence`。`status` 为 `pass/fail/uncertain/not_applicable`；`scope` 为 `core/supporting/rebuttal`。至少一项，名称和依据非空。SOP-01 使用 M1–M6，SOP-02 使用 E1–E8，SOP-03 使用 T1–T7，并附中文名称。`basis` 只写判据要点与指向（核对对象、依据类别、指向 sections 对应字段），不重抄 sections 里的完整数值序列与叙述——同一事实在详情区块写一遍，核验项只写判定了什么、依据是什么类别。
 - `data_impact`：按污染物填写数组；无数据影响可为空。
 - `evidence`：证据包、附件、图表文件的数组，每项为 `{"label":"说明","path":"文件路径"}`。文件须存在于当前数据目录；不填 URL 或虚构路径。
 - `actions`：人工下一步操作建议数组。
 - `sections`：通用详情区块数组，格式为 `{"title":"故障事实","fields":[{"label":"异常表现","value":"实际事实"}]}`。站点/设备、故障事实、处置、恢复、复测、传输、标识边界、同区对比均用区块表达，不新增顶层字段。值必须为文字，复杂事实分成多个字段。
+  - 另加一节 `{"title":"事件脉络","fields":[…]}`，审核工作台把它逐条挂到时序图上（与下方曲线共用同一时间轴），**每个节点一条**：`{"key":"event_<节点>@<该节点的时刻>","label":"<节点名>","value":"这一步发生了什么"}`。节点按时间顺序取：
+    - `event_fault@<异常起始整点>`：**故障开始**（必写）。写监测数据判定的异常起点（如小时序列开始异常的第一个整点），不是工单字段里的时间。
+    - `event_created@<createTime>`：工单创建。因何建单（异常表现与申报要点）。
+    - `event_fix_start@<故障处理记录 processSdtTime>`：处置开始。何时进场、开始做什么。
+    - `event_fix_end@<故障处理记录 processEdtTime 或 processTimeStr>`：处置结束。处置结论、维护与无效处理时段、附件是否对应；工单申报的剔除时段写在这里。
+    - `event_recovered@<数据恢复整点>`：**数据恢复**（必写）。按监测数据判定的恢复时点（如小时值回归常态的第一个整点），不是工单字段里的时间；补传类工单写平台数据恢复可见的时点。
+    - `event_retest@<运维单位复核 processTimeStr>`：**运维复核**。复测或复核结论。
+    - `event_closed@<finishTime>`：平台办结。办结依据。
+  - `@时间` 原样抄对应记录的时间；多轮处置或复核（退回重提）各写一条，时间用各自记录的——同一 `key` 在一次提交里只能出现一次。工单里没有记录的节点不写（如无办结记录就不写 `event_closed`）。每条 1~2 句只写本节点的事实，不重复其他区块的数值序列；核定剔除的时段与依据只写在数据处置/边界区块和 `data_impact`，不进事件脉络。同区对比、标识边界、证据缺口等不属于某个节点的内容留在各自区块。
+  - 「工单申报与核定」类区块只写 `工单申报` 与 `一致性` 两个字段：核定处置与剔除区间由 `data_impact` 承载，不在 sections 里重抄第二遍。
+  - 除 `work_order_no`、`sop_id` 与「事件脉络」外，其他字段不填 `key`。
 
 任务结果字段要求中，`sections.work_order_no` 与 `sections.sop_id` 为必填：在详情区块分别添加 `key="work_order_no"`（完整工单号）和 `key="sop_id"`（SOP-01、SOP-02 或 SOP-03）。工具校验失败时按错误修正并重新提交。
 

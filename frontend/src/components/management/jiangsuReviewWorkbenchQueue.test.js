@@ -167,13 +167,15 @@ test('主工作面用定位命令嵌入现有详情视图，不带列表操作',
 
 test('决策栏复用审核卡片的紧凑模式并上抛处置结果', () => {
   const decision = read('JiangsuWorkbenchReviewDecision.vue')
-  assert.match(decision, /<TaskReviewPanel :review-id="item\.reviewId" compact @updated="emit\('decided', \$event\)"/)
-  for (const [name, source] of [
-    ['jiangsuFaultWorkOrderReviewWorkbench.js', read('jiangsuFaultWorkOrderReviewWorkbench.js')],
-    ['jiangsuSmartEventWorkbench.js', read('jiangsuSmartEventWorkbench.js')]
-  ]) {
-    assert.match(source, /decision: \{ component: JiangsuWorkbenchReviewDecision, when: item => item\.stage === 'review' \}/, name)
-  }
+  // 剔除区间已在工作台时序图上核验：决策栏不再单独勾选，点「确认归档」即视为已核验
+  assert.match(decision, /<TaskReviewPanel :review-id="item\.reviewId" compact implicit-interval-confirmation @updated="emit\('decided', \$event\)"/)
+  // 故障工单审核工作台（2026-12-09 布局）不再挂决策区：左栏原始工单、队列浮层，决策在调度中心
+  const workOrder = read('jiangsuFaultWorkOrderReviewWorkbench.js')
+  assert.doesNotMatch(workOrder, /decision:/)
+  assert.match(workOrder, /overlay: true/)
+  // 智能事件研判工作台保留决策栏
+  assert.match(read('jiangsuSmartEventWorkbench.js'),
+    /decision: \{ component: JiangsuWorkbenchReviewDecision, when: item => item\.stage === 'review' \}/)
 })
 
 test('两个详情面板只在工作台内改变呈现，现有入口的文案与控件不变', () => {

@@ -268,6 +268,7 @@ class ReActPlanner:
         llm_provider: Optional[str] = None,
         llm_model: Optional[str] = None,
         auto_profile: Optional[str] = None,
+        enforce_context_budget: bool = True,
     ) -> Dict[str, Any]:
         """原生工具调用规划器（非流式）
 
@@ -322,6 +323,7 @@ class ReActPlanner:
                 provider=llm_provider,
                 model=llm_model,
                 auto_profile=auto_profile,
+                enforce_context_budget=enforce_context_budget,
             )
         except Exception as exc:
             retry_content = self._base64_retry_content(user_content, attachments)
@@ -370,7 +372,24 @@ class ReActPlanner:
         else:
             # OpenAI 兼容语义：input_tokens 已含缓存命中
             context_tokens = int(input_tokens)
-        context_window = token_budget_manager.max_context_tokens
+        # 优先用实际模型的窗口与压缩线（fallback/小窗口候选时不再沿用全局 200K）。
+        # 全局配置是部署上限：取 min(模型窗口, 全局窗口)，避免把更小的模型窗口
+        # 撑回全局值。
+        global_window = int(token_budget_manager.max_context_tokens or 0)
+        context_window = global_window
+        compact_ratio = COMPRESSION_THRESHOLD_RATIO
+        try:
+            from ...utils.token_budget import resolve_model_budget
+
+            budget = resolve_model_budget(None, model) if model else None
+            profile_window = int(getattr(budget, "context_window", 0) or 0)
+            if profile_window > 0:
+                context_window = min(profile_window, global_window) if global_window > 0 else profile_window
+                ratio = getattr(budget, "compact_threshold", None)
+                if isinstance(ratio, (int, float)) and ratio > 0:
+                    compact_ratio = float(ratio) if ratio <= 1 else float(ratio) / profile_window
+        except Exception:
+            pass
         cache_hit_rate = int(cache_read) / context_tokens if context_tokens > 0 else None
         return {
             "input_tokens": int(input_tokens),
@@ -378,7 +397,7 @@ class ReActPlanner:
             "cache_creation_input_tokens": int(cache_creation),
             "context_tokens": context_tokens,
             "context_window": context_window,
-            "compact_threshold_tokens": int(context_window * COMPRESSION_THRESHOLD_RATIO),
+            "compact_threshold_tokens": int(context_window * compact_ratio),
             "cache_hit_rate": round(cache_hit_rate, 4) if cache_hit_rate is not None else None,
             "model": model,
             "timestamp": datetime.utcnow().isoformat(),
@@ -398,6 +417,7 @@ class ReActPlanner:
         llm_provider: Optional[str] = None,
         llm_model: Optional[str] = None,
         auto_profile: Optional[str] = None,
+        enforce_context_budget: bool = True,
         _stream_retry_allowed: bool = True,
     ) -> AsyncGenerator[Dict[str, Any], None]:
         """流式规划器（按模式过滤 tools schema）
@@ -480,6 +500,7 @@ class ReActPlanner:
                 provider=llm_provider,
                 model=llm_model,
                 auto_profile=auto_profile,
+                enforce_context_budget=enforce_context_budget,
             ):
                 event_type = event["type"]
                 event_data = event["data"]
@@ -839,6 +860,13 @@ class ReActPlanner:
                 self._is_fetch_url_failure(e) and retry_content is not user_content
             )
             failure = classify_llm_failure(e)
+            if self._is_local_budget_exceeded(e):
+                # 本地预算硬校验拦截：同负载重投必然再被拦，直接交运行时要压缩后重跑。
+                logger.warning(
+                    "anthropic_planner_streaming_budget_exceeded_no_retry",
+                    error_type=type(e).__name__,
+                )
+                raise
             if isinstance(e, ToolCallArgumentsError) and e.truncated:
                 # 上游截断（无 finish_reason 即收流）是确定性失败：同负载重投
                 # 必然再被截断（实测 132 次请求逐字节相同）。直接交给运行时
@@ -870,9 +898,20 @@ class ReActPlanner:
                 llm_provider=llm_provider,
                 llm_model=llm_model,
                 auto_profile=auto_profile,
+                enforce_context_budget=enforce_context_budget,
                 _stream_retry_allowed=False,
             ):
                 yield event
+
+    @staticmethod
+    def _is_local_budget_exceeded(error: Exception) -> bool:
+        """本地上下文硬预算拦截（与 provider 溢出走同一条压缩恢复链）。"""
+        try:
+            from ...utils.token_budget import ContextBudgetExceeded
+
+            return isinstance(error, ContextBudgetExceeded)
+        except Exception:
+            return type(error).__name__ == "ContextBudgetExceeded"
 
     def _parse_anthropic_response(
         self,

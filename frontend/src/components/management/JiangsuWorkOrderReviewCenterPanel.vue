@@ -103,7 +103,7 @@
     </section>
 
     <!-- 详情视图 -->
-    <section v-else class="wor-detail-view">
+    <section v-else class="wor-detail-view" :class="{ 'is-workbench': hosted }">
       <div v-if="detailLoading" class="wor-state">
         <span class="spinner" aria-hidden="true"></span>
         <span>正在加载审核包…</span>
@@ -115,7 +115,42 @@
       </div>
 
       <template v-else>
-        <header class="detail-header">
+        <!-- 工作台两栏：左侧原始工单（与运维平台详单同源），右侧事件脉络等工作区。
+             工单标题在左栏顶部（只出现一次）；队列浮层触发器落在标题左端，不与功能按钮重叠。
+             非 hosted（调度中心/对话工作区）时两层容器 display:contents，独立详情布局不变。
+             内部不重排缩进：包裹层只承担布局，内容保持原样 -->
+        <div :class="['wor-panes', { 'is-hosted': hosted }]">
+        <aside v-if="hosted" class="wor-order-pane" aria-label="原始工单" :data-order-code="entry.working_order_code">
+          <div class="wor-order-scroll">
+            <!-- 工单标题只在左栏顶部出现一次（详单里的"标题"字段已过滤）；
+                 左缩进留给骨架的队列浮层触发器，二者同行不重叠 -->
+            <h4 class="wor-order-title" :title="entry.title">{{ workOrderData.order?.orderTitle || workOrderData.wo?.orderTitle || entry.title }}</h4>
+            <dl class="wor-order-facts">
+              <template v-for="field in orderFacts" :key="field.key">
+                <dt>{{ field.label }}</dt>
+                <dd>{{ field.value }}</dd>
+              </template>
+            </dl>
+            <section v-if="filingDetails.length" class="wor-order-section">
+              <h5>处理过程</h5>
+              <ol class="history-list">
+                <li v-for="(item, index) in filingDetails" :key="index">
+                  <strong>{{ item.step || '运维备注' }}</strong>
+                  <span>{{ item.content }}</span>
+                  <small>{{ [item.user, item.time ? formatTime(item.time) : ''].filter(Boolean).join(' · ') }}</small>
+                </li>
+              </ol>
+            </section>
+            <section v-if="woAttachments.length" class="wor-order-section">
+              <h5>附件（{{ woAttachments.length }}）</h5>
+              <JiangsuWorkOrderAttachments :attachments="woAttachments" @preview="previewUrl = $event" />
+            </section>
+            <p v-if="sourceCache.work_order?.status === 'failed' || sourceCache.work_order?.meta?.status === 'failed'" class="source-empty">原始工单获取失败，请重试。</p>
+          </div>
+        </aside>
+        <div class="wor-main-pane">
+        <!-- 独立详情（调度中心/对话工作区）保留原标题行；工作台的标题在通栏 -->
+        <header v-if="!hosted" class="detail-header">
           <div class="detail-heading">
             <strong class="order-code">{{ entry.working_order_code }}</strong>
             <h3>{{ entry.title || '故障工单审核' }}</h3>
@@ -124,7 +159,8 @@
           <span class="status-badge" :class="statusClass(entry.status)">{{ entry.status || '待审核' }}</span>
         </header>
 
-        <div id="wor-section-judgment" class="tl-summary">
+        <!-- 工作台不显示 AI 研判结论摘要条：结论统一在时间线的节点解读里展示（2026-12-09 用户定） -->
+        <div v-if="!hosted" id="wor-section-judgment" class="tl-summary">
           <JiangsuReviewDecisionSummary
             variant="strip"
             kind="work-order"
@@ -154,7 +190,7 @@
             </button>
           </nav>
           <!-- 时间线带里颜色与形状的含义：只在"事件脉络"页签下出现，不占时间线带自己的高度 -->
-          <span v-if="activeTab === 'evidence'" class="tl-legend" aria-hidden="true">
+          <span v-if="!hosted && activeTab === 'evidence'" class="tl-legend" aria-hidden="true">
             <i class="tl-legend-dot tone-pass"></i>合格
             <i class="tl-legend-dot tone-fail"></i>不合格
             <i class="tl-legend-dot tone-process"></i>工单节点
@@ -162,10 +198,61 @@
             <i class="tl-legend-bar tone-uncertain"></i>待补证
             <i class="tl-legend-bar tone-keep"></i>保留
           </span>
+          <!-- 工作台：AI 建议与工单状态放在页签行右端，不单独占行 -->
+          <span v-if="hosted" class="wor-tab-meta">
+            <span class="fault-review-suggestion" :class="`is-${judgment?.decision || 'pending'}`">AI · {{ reviewSuggestion }}</span>
+            <span class="status-badge" :class="statusClass(entry.status)">{{ entry.status || '待审核' }}</span>
+          </span>
         </div>
 
-        <!-- 事件脉络：左栏是时间线带 + 同轴小时曲线 + 时刻切片，右栏随选中节点切换 -->
-        <div v-show="activeTab === 'evidence'" ref="evidenceRef" class="tl-evidence">
+        <JiangsuFaultReviewTimeline
+          v-if="hosted && activeTab === 'evidence'"
+          :entry="entry"
+          :index="index"
+          :work-order="workOrderData"
+          :station-hour="stationHourData"
+          :hour-status="sourceCache.station_hour?.status || sourceCache.station_hour?.meta?.status || index.sources?.station_hour?.status"
+          :minute-data="fiveMinuteData"
+          :qc-tasks="qcTasks"
+          :alarms="sourceCache.alarms?.data?.alarm_logs"
+          :band-data="sourceCache.band?.data"
+          :weather="sourceCache.weather?.data"
+          :human-decision="humanDecision"
+          :human-decision-error="humanDecisionError"
+          :narrative="faultNarrative.byNode"
+          :chain-nodes="faultNarrative.nodes"
+          @open-qc="openTimelineQc"
+        >
+          <template #filing>
+            <dl v-if="filingFacts.length" class="fault-filing-facts">
+              <div v-for="field in filingFacts" :key="field.key">
+                <dt>{{ field.label }}</dt>
+                <dd>{{ field.value }}</dd>
+              </div>
+            </dl>
+            <section v-if="filingDetails.length" class="fault-filing-section">
+              <h4>运维处置记录</h4>
+              <ol class="history-list">
+                <li v-for="(item, index) in filingDetails" :key="index">
+                  <strong>{{ item.step || '运维备注' }}</strong>
+                  <span>{{ item.content }}</span>
+                  <small v-if="item.time">{{ formatTime(item.time) }}</small>
+                </li>
+              </ol>
+            </section>
+            <section v-if="woAttachments.length" class="fault-filing-section">
+              <h4>附件（{{ woAttachments.length }}）</h4>
+              <JiangsuWorkOrderAttachments :attachments="woAttachments" @preview="previewUrl = $event" />
+            </section>
+            <p v-if="!filingFacts.length && !filingDetails.length && !woAttachments.length" class="source-empty">
+              {{ sourceCache.work_order?.status === 'failed' || sourceCache.work_order?.meta?.status === 'failed' ? '运维填报获取失败' : '暂无运维填报内容' }}
+            </p>
+            <button v-if="!hosted && (woFacts.length || woDetails.length)" type="button" class="link-btn" @click="openFullFiling">查看完整工单</button>
+          </template>
+        </JiangsuFaultReviewTimeline>
+
+        <!-- 调度中心与对话工作区继续使用独立详情布局。 -->
+        <div v-if="!hosted" v-show="activeTab === 'evidence'" ref="evidenceRef" class="tl-evidence">
           <div class="tl-time">
             <JiangsuTimelineBand
               class="tl-band"
@@ -722,12 +809,23 @@
               </ol>
             </article>
         </section>
+        </div>
+        </div>
       </template>
     </section>
 
     <!-- 附件图片放大预览 -->
     <div v-if="previewUrl" class="dialog-mask image-mask" @click.self="previewUrl = null">
-      <img class="preview-image" :src="previewUrl" alt="附件预览" @click="previewUrl = null" />
+      <div class="preview-scroll" :class="{ 'is-tall': previewTall }" @click.self="previewUrl = null">
+        <img
+          :ref="measurePreview"
+          class="preview-image"
+          :src="previewUrl"
+          alt="附件预览"
+          @load="measurePreview($event.currentTarget)"
+          @click="previewUrl = null"
+        />
+      </div>
       <button type="button" class="ghost-btn close-btn preview-close" aria-label="关闭预览" @click="previewUrl = null">✕</button>
     </div>
   </section>
@@ -737,7 +835,10 @@
 import { computed, inject, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import MarkdownRenderer from '@/components/MarkdownRenderer.vue'
 import JiangsuReviewDecisionSummary from './JiangsuReviewDecisionSummary.vue'
+import JiangsuFaultReviewTimeline from './JiangsuFaultReviewTimeline.vue'
 import JiangsuTimelineHourChart from './JiangsuTimelineHourChart.vue'
+import { REVIEW_DECISION_LABELS } from './jiangsuReviewWorkbenchQueue.js'
+import { getTaskReview } from '@/services/taskReviewsApi.js'
 import JiangsuWeatherReviewChart from '@/components/visualization/JiangsuWeatherReviewChart.vue'
 import JiangsuWorkOrderAttachments from './JiangsuWorkOrderAttachments.vue'
 import JiangsuTimelineBand from './JiangsuTimelineBand.vue'
@@ -758,6 +859,7 @@ import {
   timelineRange,
   toTime,
 } from './jiangsuWorkOrderTimeline.js'
+import { faultNarrativeByNode, faultReviewEvents } from './jiangsuFaultReviewTimeline.js'
 import {
   areaPollutant,
   buildPollutantCharts,
@@ -806,6 +908,7 @@ const props = defineProps({
   // 整页模式（任务调度中心「查看详情」直达）置 true：「返回列表」直接关闭面板回到任务调度中心，
   // 不再展示组件内部的故障工单审核列表页
   listReturnCloses: { type: Boolean, default: false },
+  archivedReviewId: { type: String, default: '' },
 })
 const emit = defineEmits(['close'])
 
@@ -855,6 +958,13 @@ const actionError = ref('')
 const entry = computed(() => detail.value?.entry || {})
 const index = computed(() => detail.value?.index || {})
 const judgment = computed(() => index.value.judgment || null)
+const humanDecision = ref(null)
+const humanDecisionError = ref('')
+const reviewSuggestion = computed(() => REVIEW_DECISION_LABELS[judgment.value?.decision] || '待人工确认')
+const reviewExcerpt = computed(() => {
+  const text = String(judgment.value?.comment || '').trim().replace(/\s+/g, ' ')
+  return text.length > 76 ? `${text.slice(0, 75)}…` : text
+})
 // AI 时间线结论梳理（task_reviews.sections 回写）：工作台以"事件脉络"卡片展示，
 // 与快速研判卡片分工——卡片只留结论，详细脉络在这里与证据数据对照。
 const narrativeSections = computed(() => (judgment.value?.sections || [])
@@ -884,7 +994,8 @@ function tableColumns(key, rows) {
 const evidenceSections = computed(() => {
   const sources = index.value.sources || {}
   return Object.keys(SECTION_LABELS)
-    .filter(key => sources[key] || key === 'station_5minute')
+    // 工作台：原始工单内容固定在左栏展示，「其他证据」里不再重复工单信息
+    .filter(key => (sources[key] || key === 'station_5minute') && (!hosted || key !== 'work_order'))
     .map(key => {
       const source = sources[key] || { status: 'skipped', summary: '历史审核包未保存5分钟证据源' }
       const rows = tableRows(key)
@@ -1280,6 +1391,11 @@ const timelineNodes = computed(() => buildTimelineNodes({
   qcTasks: qcTasks.value,
   dataImpacts: judgment.value?.data_impact || [],
 }))
+// 事件脉络的事件带（工单流转/质控/告警；剔除区间已画在图上，faultReviewEvents 自行排除）
+const faultEvents = computed(() => faultReviewEvents(timelineNodes.value, workOrderData.value, sourceCache.value.alarms?.data?.alarm_logs))
+// AI 梳理（judgment.sections）挂到事件节点上：LLM 给的「事件脉络」结构节按 key 确定性挂载，
+// 没有这一节的存量包按步骤类字段名保守挂；挂不上的留在 rest，由「AI 解读」弹窗兜底展示
+const faultNarrative = computed(() => faultNarrativeByNode(judgment.value?.sections || [], faultEvents.value))
 const timelineScale = computed(() => timelineRange(entry.value.window_start, entry.value.window_end, timelineNodes.value))
 const timelineIntervals = computed(() => timelineNodes.value.filter(node => node.kind === 'disposition'))
 const selectedNode = computed(() => timelineNodes.value.find(node => node.id === selectedNodeId.value) || null)
@@ -1361,6 +1477,11 @@ const qcStepSummary = computed(() => {
     : `${steps.length} 步：${parts.join('、')}`
 })
 // 从质控节点跳到「其他证据」里同一任务的完整详情：先展开那一张，再滚到那张卡片
+function openTimelineQc(id) {
+  selectedNodeId.value = id
+  openQcDetail()
+}
+
 function openQcDetail() {
   const key = selectedNode.value?.task?.rId
   if (key !== undefined && key !== null && !expandedQcKeys.value.includes(key)) {
@@ -1434,11 +1555,13 @@ const reviewBasisText = computed(() => (judgment.value?.review_basis || []).join
 
 const tabs = computed(() => [
   { key: 'evidence', label: '事件脉络' },
-  {
+  // 工作台不显示核验项页签与「AI 梳理」页签：梳理内容挂到事件脉络节点（AI 解读）；
+  // 核验项与完整审核意见在任务调度中心的独立详情里看
+  ...(hosted ? [] : [{
     key: 'checks', label: '核验项',
     badge: checkAlertCount.value ? `${checkAlertCount.value} 项需关注` : '', alert: checkAlertCount.value > 0,
-  },
-  { key: 'narrative', label: 'AI 梳理', badge: judgment.value ? '' : '未研判', alert: false },
+  }]),
+  ...(hosted ? [] : [{ key: 'narrative', label: 'AI 梳理', badge: judgment.value ? '' : '未研判', alert: false }]),
   { key: 'sources', label: '其他证据' },
 ])
 
@@ -1458,7 +1581,17 @@ function scrollToSource(key, anchor = null) {
 }
 
 const attachmentUrls = ref({})
+// 下载成功但取文件失败的附件：卡片上写"加载失败"，不再显示成已就绪
+const attachmentFailures = ref(new Set())
 const previewUrl = ref(null)
+// 竖长的附件（手机截图的工作汇报、文档扫描）：缩到一屏高后字看不清，改为放宽后上下滚动
+const previewTall = ref(false)
+// 缩略图已经解码过同一张图时，大图的 load 会在监听挂上之前就触发：挂载时直接量一次
+function measurePreview(image) {
+  if (image?.complete && image.naturalWidth) {
+    previewTall.value = image.naturalHeight > image.naturalWidth * 1.25
+  }
+}
 
 // 平台序列化残留（如 wo.stationCode = System.Collections.Generic.List`1[System.String]）不展示。
 const SERIALIZER_NOISE = /^System\./
@@ -1516,6 +1649,19 @@ const woFacts = computed(() => {
     .slice(0, 32)
 })
 
+// 工作台左栏「原始工单」：与运维平台详单同源的字段。工单编码是平台内部编号，不展示
+const orderFacts = computed(() => woFacts.value.filter(field =>
+  !['workingOrderCode', 'workOrderCode', 'orderCode', 'orderNo', 'workOrderNo'].includes(field.key)
+  && !/工单(号|编码)/.test(field.label)
+  && field.label !== '标题'))
+
+const FILING_FIELDS = ['faultPhenomenon', 'faultReason', 'orderContent', 'describe', 'otherContent', 'dealContent', 'treatAdvice', 'remark']
+const filingFacts = computed(() => {
+  const data = { ...workOrderData.value.order, ...workOrderData.value.wo }
+  const fields = scalarFacts(Object.fromEntries(FILING_FIELDS.map(key => [key, data[key]])), [])
+  return fields.filter((field, index) => fields.findIndex(item => item.value === field.value) === index)
+})
+
 const deviceSections = computed(() => Object.entries(DEVICE_SECTION_LABELS)
   .map(([key, label]) => ({ key, label, entries: scalarFacts(workOrderData.value[key]).slice(0, 12) }))
   .filter(section => section.entries.length))
@@ -1560,18 +1706,25 @@ const woDetails = computed(() => (workOrderData.value.details || [])
     }
   })
   .filter(item => item && (item.content || item.time || item.user || item.step)))
+const filingDetails = computed(() => woDetails.value.filter(item => item.content))
+
+function openFullFiling() {
+  activeTab.value = 'sources'
+  nextTick(() => scrollToSource('work_order'))
+}
 
 const woAttachments = computed(() => (workOrderData.value.attachments || [])
   .map((attachment, index) => {
     const name = String(attachment?.fileName || `附件 ${index + 1}`)
     const type = String(attachment?.content_type || '')
+    // 平台把图片附件的类型写成 application/jpg 这类非 image/ 值，图片与否主要看扩展名
     const isImage = type.startsWith('image/')
-      || /\.(png|jpe?g|gif|bmp|webp)$/i.test(name)
+      || /\.(png|jpe?g|jfif|gif|bmp|webp)$/i.test(name)
     return {
       index,
       name,
       type,
-      status: attachment?.download_status || 'pending',
+      status: attachmentFailures.value.has(index) ? 'load_failed' : (attachment?.download_status || 'pending'),
       isImage,
       size: attachment?.size_bytes || 0,
       url: attachmentUrls.value[index] || null,
@@ -1581,7 +1734,9 @@ const woAttachments = computed(() => (workOrderData.value.attachments || [])
 function releaseAttachmentUrls() {
   Object.values(attachmentUrls.value).forEach(url => URL.revokeObjectURL(url))
   attachmentUrls.value = {}
+  attachmentFailures.value = new Set()
   previewUrl.value = null
+  previewTall.value = false
 }
 
 async function loadAttachmentUrls(code) {
@@ -1589,15 +1744,18 @@ async function loadAttachmentUrls(code) {
   const attachments = workOrderData.value.attachments || []
   if (!attachments.length) return
   const urls = {}
+  const failed = new Set()
   await Promise.all(attachments.map(async (attachment, index) => {
     if (attachment?.download_status !== 'success') return
     try {
       urls[index] = await fetchWorkOrderReviewAttachmentUrl(code, index)
     } catch {
-      // 单个附件加载失败不阻断整体展示，卡片显示原始状态
+      // 单个附件加载失败不阻断整体展示，卡片标出"加载失败"
+      failed.add(index)
     }
   }))
   attachmentUrls.value = urls
+  attachmentFailures.value = failed
 }
 
 const statusClass = status => ({
@@ -1666,12 +1824,14 @@ function changePage(target) {
   loadOrders()
 }
 
-async function loadSource(code, name) {
+async function loadSource(code, name, seq = null) {
   if (sourceCache.value[name]) return
   try {
     const payload = await getWorkOrderReviewSource(code, name)
+    if (seq !== null && seq !== openDetailSeq) return
     sourceCache.value = { ...sourceCache.value, [name]: payload }
   } catch (error) {
+    if (seq !== null && seq !== openDetailSeq) return
     sourceCache.value = {
       ...sourceCache.value,
       [name]: {
@@ -1698,7 +1858,12 @@ async function retrySource(name) {
   }
 }
 
+// 只认最后一次打开：队列里快速换条（或方向键连跳）时，先发慢回的响应不得把
+// 新工单的详情、证据源缓存覆盖成上一张工单的数据。
+let openDetailSeq = 0
+
 async function openDetail(code) {
+  const seq = ++openDetailSeq
   selectedCode.value = code
   detail.value = null
   sourceCache.value = {}
@@ -1713,17 +1878,35 @@ async function openDetail(code) {
   activeChart.value = ''
   sliceTime.value = null
   hoverTime.value = null
+  humanDecision.value = null
+  humanDecisionError.value = ''
   actionError.value = ''
   detailLoading.value = true
+  const archivedReviewId = hosted ? props.archivedReviewId : ''
+  const archivedReview = archivedReviewId ? getTaskReview(archivedReviewId).then(
+    payload => ({ review: payload.review }), () => ({ error: '人工核定记录获取失败' }),
+  ) : Promise.resolve(null)
   try {
-    detail.value = await getWorkOrderReview(code)
-    await Promise.all(Object.keys(SECTION_LABELS).filter(name => detail.value.index?.sources?.[name]).map(name => loadSource(code, name)))
-    await loadAttachmentUrls(code)
+    const payload = await getWorkOrderReview(code)
+    if (seq !== openDetailSeq) return
+    detail.value = payload
+    const sources = Object.keys(SECTION_LABELS).filter(name => detail.value.index?.sources?.[name])
+    const [record] = await Promise.all([archivedReview, ...sources.map(name => loadSource(code, name, seq))])
+    if (seq !== openDetailSeq) return
+    if (record?.review?.subject_id === code && record.review.human_decision) {
+      humanDecision.value = record.review.human_decision
+    } else if (record) {
+      humanDecisionError.value = record.error || '暂无该工单的人工核定记录'
+    }
+    // 附件图片 blob 只出现在填报卡片与「其他证据」里，不参与首屏：后台取齐后陆续补上，
+    // 不让"正在加载审核包"多等一轮图片下载。
+    loadAttachmentUrls(code).catch(() => {})
   } catch (error) {
+    if (seq !== openDetailSeq) return
     detail.value = null
     actionError.value = error.message
   } finally {
-    detailLoading.value = false
+    if (seq === openDetailSeq) detailLoading.value = false
   }
 }
 
@@ -1917,9 +2100,126 @@ loadOrders()
 .wor-detail-view {
   overflow: hidden;
 }
-/* 时间线视图：结论一行 → 页签 → 左栏（时间线带 + 同轴小时曲线 + 时刻切片）、右栏（节点面板） */
+.wor-detail-view.is-workbench {
+  gap: 7px;
+  padding: 9px 16px 11px;
+}
+/* 工作台两栏：左侧原始工单、右侧事件脉络。非 hosted 时两层容器 display:contents，不影响独立详情 */
+.wor-panes, .wor-main-pane { display: contents; }
+.wor-panes.is-hosted {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  gap: 0;
+}
+.wor-panes.is-hosted .wor-main-pane {
+  display: flex;
+  flex: 1 1 0%;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+  min-height: 0;
+  padding-left: 14px;
+}
+.wor-order-pane {
+  display: flex;
+  flex: 0 0 330px;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+/* 页签行右端的 AI 建议与状态（不单独占行） */
+.wor-tab-meta { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; flex: none; }
+.wor-order-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px 12px 14px;
+  border: 1px solid var(--border-2, #e2e8f0);
+  border-radius: 10px;
+  background: var(--bg-container);
+}
+.wor-order-title {
+  margin: 0 0 8px;
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--text-1);
+}
+.wor-order-facts { margin: 0; }
+.wor-order-facts dt {
+  margin-top: 8px;
+  color: var(--text-3);
+  font-size: 12px;
+}
+.wor-order-facts dd {
+  margin: 2px 0 0;
+  font-size: 12px;
+  line-height: 19px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.wor-order-section { margin-top: 14px; }
+.wor-order-section h5 { margin: 0 0 6px; font-size: 13px; color: var(--text-2); }
+.is-workbench .detail-header { align-items: center; }
+.is-workbench .detail-heading {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  min-width: 0;
+  gap: 8px;
+}
+.is-workbench .status-badge { flex: none; }
+.is-workbench .detail-heading h3 {
+  flex: 0 1 auto;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 时间线视图：标题行 → 页签 → 时间线图；独立详情沿用原摘要条 */
 .tl-summary { flex: none; }
 .tl-summary :deep(.review-summary) { margin: 0; }
+.is-workbench .tl-summary,
+.fault-review-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.fault-review-site { flex: none; max-width: 40%; overflow: hidden; color: var(--text-3); font-size: var(--text-size-xs); text-overflow: ellipsis; white-space: nowrap; }
+/* 原因文字占需要的宽度，放不下才省略；「完整意见」紧跟其后 */
+.fault-review-summary { flex: 0 1 auto; }
+.fault-review-suggestion {
+  flex: none;
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: var(--bg-container);
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.fault-review-suggestion.is-approve { background: #e5f3f7; color: #1a6582; }
+.fault-review-suggestion.is-reject { background: #fcece9; color: #a52e2a; }
+.fault-review-suggestion.is-needs_evidence,
+.fault-review-suggestion.is-needs_action { background: #fff3d9; color: #875509; }
+.fault-review-summary > p {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  margin: 0;
+  color: var(--text-2);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fault-review-summary > button { flex: none; }
+.fault-filing-facts { display: grid; gap: 9px; margin: 0 0 12px; }
+.fault-filing-facts dt { margin-bottom: 2px; color: var(--text-3); }
+.fault-filing-facts dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.fault-filing-section { margin-bottom: 10px; }
+.fault-filing-section h4 { margin: 0 0 5px; font-size: 13px; }
+.fault-filing-section .history-list span { white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* 页签行：左边是页签，右边（仅"事件脉络"页）是时间线带里颜色与形状的图例 */
 .tl-tabbar {
@@ -2978,6 +3278,52 @@ loadOrders()
 
 .image-mask {
   z-index: calc(var(--z-modal) + 1);
+}
+
+.narrative-mask {
+  z-index: calc(var(--z-modal) + 1);
+}
+
+.narrative-card {
+  display: flex;
+  flex-direction: column;
+  width: min(680px, 94vw);
+  max-height: 86vh;
+  box-sizing: border-box;
+  padding: 14px 18px 16px;
+  overflow: auto;
+  border-radius: 10px;
+  background: var(--bg-container);
+  box-shadow: var(--shadow-3);
+}
+
+.narrative-card .section-head { align-items: baseline; }
+.narrative-card .section-head .muted { flex: 1 1 auto; font-size: 12px; }
+.narrative-close { flex: none; }
+.narrative-comment { margin-top: 6px; }
+.narrative-rest-title { margin: 14px 0 6px; color: var(--text-2); font-size: 13px; }
+.narrative-rest { margin: 0 0 10px; padding: 8px 12px; border: 1px solid var(--border-2, #e2e8f0); border-radius: 8px; background: #f8fafc; }
+.narrative-rest h6 { margin: 0 0 4px; font-size: 12px; }
+.narrative-rest dl { margin: 0; }
+.narrative-rest dt { margin-top: 5px; color: var(--text-3); font-size: 12px; }
+.narrative-rest dd { margin: 1px 0 0; font-size: 12px; line-height: 19px; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.preview-scroll {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  max-height: 100%;
+  overflow: auto;
+}
+
+.preview-scroll.is-tall {
+  place-items: start center;
+  padding: 16px 0 40px;
+}
+
+.preview-scroll.is-tall .preview-image {
+  width: min(92vw, 1040px);
+  max-height: none;
 }
 
 .preview-image {

@@ -6,30 +6,6 @@ export const selectableSocialUsers = (users = []) => users.filter(user =>
 )
 
 
-export const buildExecutionModeOptions = (
-  projectModes = [],
-  currentMode = '',
-) => {
-  const options = projectModes.map(mode => {
-    const id = mode.id
-    return { value: id, label: `${id}（${mode.shortName || mode.name || id}）` }
-  })
-  options.push(
-    { value: 'office', label: 'office（办公模式）' },
-    { value: 'assistant', label: 'assistant（助手模式）' },
-    { value: 'custom', label: 'custom（自选工具）' },
-    { value: 'workflow', label: 'workflow（确定性工作流）' }
-  )
-  if (currentMode && !options.some(option => option.value === currentMode)) {
-    const label = `${currentMode}（当前任务模式）`
-    options.push({ value: currentMode, label })
-  }
-  return options.filter((option, index, values) => (
-    values.findIndex(candidate => candidate.value === option.value) === index
-  ))
-}
-
-
 export const applyTriggerDefaults = (form, triggerType, eventTypes = []) => {
   const previousMode = form.execution_mode
   form.trigger_type = triggerType
