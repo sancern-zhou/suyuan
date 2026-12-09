@@ -7,7 +7,10 @@ async function request(path, options) {
   return payload
 }
 // 任务调度中心要求已归档/已退回记录保留在列表中（用户要求），拉全量后由前端状态筛选聚焦待办。
-export const listTaskReviews = (offset = 0) => request(`?pending_only=false&limit=1000&offset=${offset}`)
+// category：只取某一类审核记录，不传则取全部类别。
+export const listTaskReviews = (offset = 0, category = '') => request(
+  `?pending_only=false&limit=1000&offset=${offset}${category ? `&category=${encodeURIComponent(category)}` : ''}`
+)
 export const getTaskReview = id => request(`/${encodeURIComponent(id)}`)
 export const decideTaskReview = (id, decision) => request(`/${encodeURIComponent(id)}/decision`, {
   method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(decision)

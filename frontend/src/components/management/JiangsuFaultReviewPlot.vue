@@ -1,5 +1,5 @@
 <template>
-  <div class="fault-plot" :style="{ height: `${height}px` }" role="region" aria-label="本站小时趋势">
+  <div class="fault-plot" :style="{ height: `${height}px` }" role="region" aria-label="本站小时趋势" :data-view-start="viewRange.start" :data-view-end="viewRange.end">
     <div ref="canvas" class="fault-canvas" aria-hidden="true"></div>
     <div
       v-for="(track, index) in tracks"
@@ -59,19 +59,23 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import * as echarts from 'echarts/core'
-import { GridComponent, MarkAreaComponent } from 'echarts/components'
+import { GridComponent, MarkAreaComponent, DataZoomComponent } from 'echarts/components'
 import { CustomChart, LineChart, ScatterChart } from 'echarts/charts'
 import { CanvasRenderer } from 'echarts/renderers'
 import { normalizeReviewPoints } from '../visualization/reviewTimeSeriesData.js'
 import { fmtClock, fmtDay, timelineTicks } from './jiangsuWorkOrderTimeline.js'
 
 const HOUR = 3600000
+// 底部滑条占位高度：刻度条（28）之下的时间滑条（24px 滑条 + 边距）
+const SLIDER_HEIGHT = 30
 
-echarts.use([GridComponent, MarkAreaComponent, CustomChart, LineChart, ScatterChart, CanvasRenderer])
+echarts.use([GridComponent, MarkAreaComponent, DataZoomComponent, CustomChart, LineChart, ScatterChart, CanvasRenderer])
 
 const props = defineProps({
   tracks: { type: Array, required: true },
   range: { type: Object, required: true },
+  // 当前可见视野（时间滑条缩放后的窗口，受控）；null 表示全程
+  view: { type: Object, default: null },
   // 取证窗口；横轴为盖住建议区间而外延时，窗口外的部分垫灰并注明
   window: { type: Object, default: null },
   rowHeight: { type: Number, required: true },
@@ -83,15 +87,17 @@ const props = defineProps({
   tooltipId: { type: String, default: '' },
   emptyText: { type: String, default: '窗口内无小时观测' },
 })
-const emit = defineEmits(['preview-interval', 'pin-interval', 'leave'])
+const emit = defineEmits(['preview-interval', 'pin-interval', 'leave', 'view-change'])
 const canvas = ref(null)
-const height = computed(() => props.tracks.length * props.rowHeight + 28)
+const height = computed(() => props.tracks.length * props.rowHeight + 28 + SLIDER_HEIGHT)
 const innerWidth = computed(() => Math.max(1, props.width - props.left - props.right))
-const ratioOf = time => Math.min(1, Math.max(0, (time - props.range.start) / (props.range.end - props.range.start)))
+// DOM 覆盖层（刻度、区间标记、光标）与事件带一样按当前视野定位，随滑条缩放
+const viewRange = computed(() => props.view || props.range)
+const ratioOf = time => Math.min(1, Math.max(0, (time - viewRange.value.start) / (viewRange.value.end - viewRange.value.start)))
 const timeX = time => props.left + ratioOf(time) * innerWidth.value
 const ticks = computed(() => {
-  const { start, end } = props.range
-  if (end - start > 24 * HOUR) return timelineTicks(props.range, innerWidth.value)
+  const { start, end } = viewRange.value
+  if (end - start > 24 * HOUR) return timelineTicks(viewRange.value, innerWidth.value)
   const hours = (end - start) / HOUR
   const target = Math.max(2, Math.floor(innerWidth.value / 64))
   const interval = ([1, 2, 3, 4, 6, 12, 24].find(step => hours / step <= target) || 24) * HOUR
@@ -209,20 +215,61 @@ function option() {
       axisLine: { show: true, onZero: false, lineStyle: { color: '#d5e0eb' } },
     })),
     yAxis,
+    // 时间滑条：底部滑条 + 图上滚轮缩放。只改轴范围（filterMode none），不过滤数据，
+    // markArea 区间与曲线连接性不受缩放影响。拖动平移交给滑条，图上按下拖动不触发平移，
+    // 避免与"点击固定证据"的交互打架
+    dataZoom: [
+      {
+        type: 'inside', xAxisIndex: grids.map((_, index) => index), filterMode: 'none',
+        zoomOnMouseWheel: true, moveOnMouseWheel: false, moveOnMouseMove: false,
+        startValue: viewRange.value.start, endValue: viewRange.value.end,
+      },
+      {
+        type: 'slider', xAxisIndex: grids.map((_, index) => index), filterMode: 'none',
+        // 两端手柄要大、好抓：滑条 24px 高、手柄热区加宽；窗口顶部不再放平移条
+        //（moveHandleSize 0），拖边界时不会误触成窗口平移。窗口主体仍可拖动平移
+        height: 24, bottom: 2, left: props.left, right: props.right,
+        borderColor: '#d5e0eb', backgroundColor: '#f7fafd', fillerColor: 'rgba(37, 109, 169, .10)',
+        handleSize: 26, handleStyle: { color: '#6d93b8', borderColor: '#5278a0' },
+        moveHandleSize: 0, brushSelect: false,
+        dataBackground: { lineStyle: { color: '#c8d6e5' }, areaStyle: { color: '#eef3f9' } },
+        selectedDataBackground: { lineStyle: { color: '#7ea4c9' }, areaStyle: { color: '#e3edf7' } },
+        textStyle: { color: '#64748b', fontSize: 10 },
+        startValue: viewRange.value.start, endValue: viewRange.value.end,
+      },
+    ],
     series,
   }
 }
 let chart = null
+let lastZoom = null
 function draw() {
   if (!chart || !props.width) return
   chart.resize({ width: props.width, height: height.value })
   chart.setOption(option(), { notMerge: true })
+  lastZoom = { start: viewRange.value.start, end: viewRange.value.end }
 }
 onMounted(() => {
   chart = echarts.init(canvas.value)
+  chart.on('dataZoom', () => {
+    const zoom = chart.getOption()?.dataZoom?.[0]
+    if (!zoom) return
+    const start = Number(zoom.startValue)
+    const end = Number(zoom.endValue)
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return
+    lastZoom = { start, end }
+    emit('view-change', { start, end })
+  })
   draw()
 })
 watch(() => [props.tracks, props.range, props.window, props.width, props.right, props.rowHeight], draw, { flush: 'post' })
+// 视野是受控状态：外部重置（切工单、聚焦默认窗口）时同步给图表；滑条拖出来的视野与
+// lastZoom 相同则不再回写，避免缩放过程中整图重绘
+watch(() => props.view, view => {
+  if (!chart || !view) return
+  if (lastZoom && Math.abs(lastZoom.start - view.start) < 1000 && Math.abs(lastZoom.end - view.end) < 1000) return
+  chart.dispatchAction({ type: 'dataZoom', startValue: view.start, endValue: view.end })
+})
 onBeforeUnmount(() => chart?.dispose())
 </script>
 
@@ -274,7 +321,7 @@ onBeforeUnmount(() => chart?.dispose())
 .fault-shared-axis {
   position: sticky;
   z-index: 4;
-  bottom: 0;
+  bottom: 30px;
   height: 28px;
   background: var(--bg-container, #fff);
   pointer-events: none;
@@ -282,5 +329,5 @@ onBeforeUnmount(() => chart?.dispose())
 }
 .fault-axis-ticks { position: absolute; top: 4px; }
 .fault-axis-ticks span { position: absolute; font: 11px var(--font-mono, monospace); white-space: nowrap; }
-.fault-cursor { position: absolute; z-index: 3; top: 0; bottom: 27px; border-left: 1px dashed #5278a0; pointer-events: none; }
+.fault-cursor { position: absolute; z-index: 3; top: 0; bottom: 57px; border-left: 1px dashed #5278a0; pointer-events: none; }
 </style>

@@ -1922,7 +1922,8 @@ class JiangsuSmartEventService:
         store = await asyncio.to_thread(self._load_store, event_ids={event_id})
         event = self._stored_event(store, event_id)
         if event is not None:
-            self._hydrate_evidence_package(event)
+            # 证据包回填是同步读盘（几百 KB），按事件循环纪律放线程
+            await asyncio.to_thread(self._hydrate_evidence_package, event)
         return event
 
     def list_tasks(self, *, event_id: str | None = None, status: str | None = None, limit: int = 100) -> list[dict[str, Any]]:

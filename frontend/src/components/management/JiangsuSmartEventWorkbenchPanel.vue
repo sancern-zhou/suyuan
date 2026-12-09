@@ -1940,14 +1940,14 @@ const selectEvent = async eventId => {
       platformOrderTypeOptions.value = detail.platform_order_types
     }
     loadVideoImages(eventId).catch(() => {})
+    // 审核记录（几百 KB）只用来给视频证据行对应审核证据序号，不参与详情首屏：
+    // 与任务列表一样后台取，不让"正在加载详情"多等一个串行请求。
     reviewEvidence.value = []
     if (selectedEvent.value?.review_id) {
-      try {
-        const review = await getTaskReview(selectedEvent.value.review_id)
+      getTaskReview(selectedEvent.value.review_id).then(review => {
+        // 旧审核记录已被移除时事件证据表照常可用
         if (requestId === detailRequestId) reviewEvidence.value = review.review?.evidence || []
-      } catch (_) {
-        // The event evidence table remains usable when an old review was removed.
-      }
+      }).catch(() => {})
     }
     if (eventConfig.value === null) loadEventConfig()
     actionMessage.value = ''

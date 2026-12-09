@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 from datetime import datetime, timedelta
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 from structlog import get_logger
 
@@ -28,6 +30,19 @@ from app.utils.path_config import get_data_registry, is_path_within, resolve_age
 
 router = APIRouter(prefix="/api/jiangsu/smart-events", tags=["jiangsu-smart-events"])
 logger = get_logger(__name__)
+
+
+def _json(payload: Any) -> Response:
+    """事件详情带完整证据包（几百 KB），在线程里直接序列化。
+
+    返回 dict 时 FastAPI 会在事件循环上做 jsonable_encoder（几百 KB 约 60ms），
+    这段时间同进程其他请求都在排队。证据数据读自 JSON 文件、都是 JSON 原生类型，
+    序列化口径与默认 JSONResponse 一致。
+    """
+    return Response(
+        json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(",", ":")),
+        media_type="application/json",
+    )
 
 
 @router.get("/{event_id}/video-image")
@@ -237,7 +252,9 @@ async def get_smart_event(
     order_type = str(event.get("platform_order_type") or "").strip() or resolve_platform_order_type(event)
     event["platform_order_type"] = order_type
     event["platform_order_type_label"] = platform_order_type_label(order_type)
-    return {"event": event, "platform_order_types": platform_order_type_catalog()}
+    return await asyncio.to_thread(
+        _json, {"event": event, "platform_order_types": platform_order_type_catalog()}
+    )
 
 
 @router.post("/{event_id}/evidence")

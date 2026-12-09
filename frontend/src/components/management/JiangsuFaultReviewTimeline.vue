@@ -37,7 +37,34 @@
         >
           <div ref="eventBand" class="fault-events" :style="{ paddingInline: `${LEFT}px ${rightPad}px` }">
             <div class="fault-event-legend">
-              <span>事件</span>
+              <!-- 节点图例：不同节点不同图标与颜色，不点开也能认出类型 -->
+              <span class="fault-node-legend" aria-label="节点图例">
+                <span v-for="item in nodeLegend" :key="item.kind" class="fault-node-legend-item">
+                  <i class="fault-event-icon" :data-kind="item.kind">{{ item.icon }}</i>{{ item.short }}
+                </span>
+              </span>
+              <!-- 取证窗口外的主干流转节点（复核、办结多发生在窗口之后）：时间轴画不到，列在标题行里，
+                   悬停与固定和带上的节点一样带 AI 解读 -->
+              <span v-if="tailEvents.length" class="fault-event-tail" aria-label="取证窗口外的流转节点">
+                <span>窗口外</span>
+                <button
+                  v-for="node in tailEvents"
+                  :key="node.id"
+                  type="button"
+                  data-evidence-point
+                  class="fault-tail-event"
+                  :class="{ 'is-active': current?.groupId === `tail:${node.id}` }"
+                  :aria-label="tailLabel(node)"
+                  :aria-describedby="current?.groupId === `tail:${node.id}` && !pinned ? tooltipId : undefined"
+                  @pointerenter="previewTail(node, $event)"
+                  @pointerleave="deferClose"
+                  @focus="previewTail(node, $event)"
+                  @blur="deferClose"
+                  @click.stop="pinTail(node, $event)"
+                >
+                  <i class="fault-event-icon" :data-kind="iconOf(node).kind">{{ iconOf(node).icon }}</i>{{ displayTitle(node) }} <time>{{ fmtDayClock(node.at) }}</time>
+                </button>
+              </span>
               <button v-if="hasMoreEvents" type="button" :aria-expanded="showEvents" @click="showEvents = !showEvents">
                 {{ showEvents ? '收起其他事件' : '更多事件' }}
               </button>
@@ -51,6 +78,7 @@
                 class="fault-event"
                 :class="{ 'is-fail': group.nodes.some(node => node.tone === 'fail'), 'is-active': current?.groupId === group.id }"
                 :style="{ left: `${ratioOf(group.at) * 100}%` }"
+                :data-kind="iconOf(group.lead).kind"
                 :aria-label="eventLabel(group)"
                 :aria-describedby="current?.groupId === group.id && !pinned ? tooltipId : undefined"
                 @pointerenter="previewGroup(group, $event)"
@@ -59,11 +87,13 @@
                 @blur="deferClose"
                 @click.stop="pinGroup(group, $event)"
               >
-                <span v-if="group.nodes.length > 1">{{ group.nodes.length }}</span>
-                <span v-else class="fault-event-dot"></span>
+                <template v-if="group.nodes.length > 1">
+                  <i class="fault-event-icon" :data-kind="iconOf(group.lead).kind">{{ iconOf(group.lead).icon }}</i><span class="fault-event-count">{{ group.nodes.length }}</span>
+                </template>
+                <i v-else class="fault-event-icon" :data-kind="iconOf(group.lead).kind">{{ iconOf(group.lead).icon }}</i>
               </button>
             </div>
-            <div v-if="!eventGroups.length" class="fault-no-event">窗口内暂无带时间的事件</div>
+            <div v-if="!eventGroups.length" class="fault-no-event">当前视野内暂无带时间的事件</div>
             <ul v-if="showEvents && outsideEvents.length" class="fault-outside-events" aria-label="取证窗口外的事件">
               <li v-for="node in outsideEvents" :key="node.id"><time>{{ fmtDayClock(node.at) }}</time> {{ node.title }} <small>窗口外</small></li>
             </ul>
@@ -73,18 +103,20 @@
           <JiangsuFaultReviewPlot
             :tracks="visibleTracks"
             :range="range"
+            :view="viewRange"
             :window="evidenceWindow"
             :row-height="rowHeight"
               :width="width"
             :left="LEFT"
             :right="rightPad"
-              :cursor-time="current?.at ?? null"
+              :cursor-time="cursorTime"
               :empty-text="emptyText"
               :current-interval="current?.interval?.id"
               :tooltip-id="!pinned ? tooltipId : ''"
               @preview-interval="previewInterval"
               @pin-interval="pinInterval"
               @leave="deferClose"
+              @view-change="onViewChange"
             />
           </div>
         </div>
@@ -116,12 +148,16 @@
         </template>
         <template v-else>
           <div v-for="node in popupEvents" :key="node.id" class="fault-popup-event">
-            <strong>{{ node.title }}<template v-if="node.resultText"> · {{ node.resultText }}</template></strong>
+            <strong><i class="fault-event-icon" :data-kind="iconOf(node).kind">{{ iconOf(node).icon }}</i> {{ displayTitle(node) }}<template v-if="node.resultText"> · {{ node.resultText }}</template></strong>
             <small v-if="pinned && node.at !== current.at">{{ fmtDayClock(node.at) }}</small>
+            <!-- AI 梳理挂到节点的解读：悬停给摘要，固定看全文 -->
+            <p v-if="narrative[node.id]" class="fault-popup-ai" :class="{ 'is-full': pinned }">
+              <span class="fault-ai-tag">AI 解读</span>{{ pinned ? narrative[node.id].text : narrativeBrief(node.id) }}
+            </p>
             <p v-if="pinned && node.remark" class="fault-popup-note">{{ node.remark }}</p>
             <button v-if="pinned && node.kind === 'qc'" type="button" class="fault-text-button" @click="openQc(node)">查看质控详情</button>
           </div>
-          <small v-if="!pinned && current.nodes.length > 1" class="fault-popup-hint">另有 {{ current.nodes.length - 1 }} 条事件，点击查看</small>
+          <small v-if="!pinned && current.nodes.length > popupEvents.length" class="fault-popup-hint">另有 {{ current.nodes.length - popupEvents.length }} 条事件，点击查看</small>
         </template>
         <dl v-if="readings.length" class="fault-readings">
           <div v-for="item in readings" :key="item.id">
@@ -189,8 +225,8 @@ import ReviewTimeSeriesChart from '../visualization/ReviewTimeSeriesChart.vue'
 import { buildFiveMinuteSeries, supportsFiveMinutePollutant } from '../visualization/reviewFiveMinuteData.js'
 import { buildTimelineNodes, fmtClock, fmtDayClock, fmtSpanFull, nodeFocus, toTime } from './jiangsuWorkOrderTimeline.js'
 import {
-  faultBandSeries, faultEventGroups, faultHourAt, faultHourTracks, faultLayout, faultPollutant,
-  faultReviewEvents, faultReviewImpacts, faultReviewRange, faultVisibleTracks, faultWeatherTracks,
+  faultBandSeries, faultEventGroups, faultFocusWindow, faultHourAt, faultHourTracks, faultLayout, faultPollutant,
+  FAULT_NODE_LEGEND, faultNodeIcon, faultReviewEvents, faultReviewImpacts, faultReviewRange, faultVisibleTracks, faultWeatherTracks,
 } from './jiangsuFaultReviewTimeline.js'
 
 const props = defineProps({
@@ -206,6 +242,10 @@ const props = defineProps({
   weather: { type: Object, default: null },
   humanDecision: { type: Object, default: null },
   humanDecisionError: { type: String, default: '' },
+  // AI 梳理按节点挂载（面板由 faultNarrativeByNode 算好）：nodeId → { title, text }
+  narrative: { type: Object, default: () => ({}) },
+  // 事件脉络里工单记录没有的节点（故障开始、处置开始…），面板按 LLM 给定的时刻合成，并入事件带
+  chainNodes: { type: Array, default: () => [] },
 })
 const emit = defineEmits(['open-qc'])
 const LEFT = 53
@@ -249,15 +289,27 @@ const impacts = computed(() => faultReviewImpacts({
   humanDecision: props.humanDecision,
   stationCodes: [props.entry.site_id, props.index.station?.station_id, props.index.station?.station_code],
 }))
-const events = computed(() => faultReviewEvents(buildTimelineNodes({
+const events = computed(() => [...faultReviewEvents(buildTimelineNodes({
   workOrder: props.workOrder, qcTasks: props.qcTasks,
-}), props.workOrder, props.alarms))
+}), props.workOrder, props.alarms), ...props.chainNodes].sort((left, right) => left.at - right.at))
 const evidenceWindow = computed(() => {
   const start = toTime(props.entry.window_start)
   const end = toTime(props.entry.window_end)
   return start !== null && end !== null && end >= start ? { start, end } : null
 })
 const range = computed(() => faultReviewRange(props.entry, events.value, props.stationHour, impacts.value))
+// 时间滑条的可见视野：用户拖过就用用户的；未拖过时默认聚焦「故障开始 → 数据恢复」
+//（chainNodes 到位前 focus 为 null，先显示全程，到位后自动聚焦），没有这两个节点则全程
+const zoomChoice = ref(null)
+const focusWindow = computed(() => faultFocusWindow(props.chainNodes, range.value))
+const viewRange = computed(() => zoomChoice.value || focusWindow.value || range.value)
+const onViewChange = view => {
+  // 图表初始化/重绘也会发 dataZoom：与当前视野相同的回写不算用户缩放，
+  // 否则 zoomChoice 被初始值占住，chainNodes 到位后的默认聚焦就失效了
+  const current = viewRange.value
+  if (current && Math.abs(view.start - current.start) < 1000 && Math.abs(view.end - current.end) < 1000) return
+  zoomChoice.value = view
+}
 const tracks = computed(() => range.value ? faultHourTracks({
   data: props.stationHour, entry: props.entry, impacts: impacts.value, range: range.value,
 }) : [])
@@ -283,13 +335,26 @@ const keptPollutants = computed(() => [...new Set(impacts.value
   .filter(item => item.localHour && ['keep', 'missing_no_delete'].includes(item.decision)
     && !mainTracks.value.visible.some(track => track.code === item.pollutant))
   .map(item => item.pollutant))])
-const hasMoreEvents = computed(() => events.value.some(node => !node.core || node.at < range.value.start || node.at > range.value.end))
-const eventGroups = computed(() => range.value ? faultEventGroups(events.value.filter(node => node.core || showEvents.value), range.value, width.value - LEFT - rightPad.value) : [])
-const outsideEvents = computed(() => events.value.filter(node => node.at < range.value.start || node.at > range.value.end))
+const isOutside = node => node.at < range.value.start || node.at > range.value.end
+// 取证窗口外的主干流转节点：真实工单的运维单位复核多发生在取证窗口（2~3 天）之后，时间轴画不到，
+// 但它们是脉络的一环，列在事件带标题行里；「更多事件」的窗口外清单不再重复列它们
+const tailEvents = computed(() => range.value ? events.value.filter(node => node.core && node.kind === 'process' && isOutside(node)) : [])
+const tailIds = computed(() => new Set(tailEvents.value.map(node => node.id)))
+const hasMoreEvents = computed(() => range.value && events.value.some(node => (!node.core || isOutside(node)) && !tailIds.value.has(node.id)))
+// 事件带只画当前视野内的事件：随时间滑条缩放，取证窗口外的核心流转节点仍由 tail 标签承担
+const eventGroups = computed(() => viewRange.value ? faultEventGroups(events.value.filter(node => node.core || showEvents.value), viewRange.value, width.value - LEFT - rightPad.value) : [])
+const outsideEvents = computed(() => range.value ? events.value.filter(node => isOutside(node) && !tailIds.value.has(node.id)) : [])
+const tailGroup = node => ({ id: `tail:${node.id}`, nodes: [node], lead: node, at: node.at })
+const tailLabel = node => [fmtDayClock(node.at), displayTitle(node), node.resultText].filter(Boolean).join(' ')
+// 节点分类图标与图例：不点开浮窗也能认出节点类型
+const iconOf = faultNodeIcon
+const nodeLegend = FAULT_NODE_LEGEND
+// 复核类节点的显示名统一为「运维复核」（平台原始步骤名是"运维单位复核"，语义相同、更简短）
+const displayTitle = node => iconOf(node).kind === 'retest' ? '运维复核' : node.title
 const rowHeight = computed(() => {
   const rows = Math.max(visibleTracks.value.length, 1)
-  // 行多（工单点名了全站指标）时压低每一行，少滚动一些
-  return Math.max(rows > 4 ? 84 : 100, Math.floor((availableHeight.value - eventBandHeight.value - 28) / rows))
+  // 行多（工单点名了全站指标）时压低每一行，少滚动一些；58 = 共享刻度条 28 + 时间滑条 30
+  return Math.max(rows > 4 ? 84 : 100, Math.floor((availableHeight.value - eventBandHeight.value - 58) / rows))
 })
 const emptyText = computed(() => ({
   failed: '小时证据获取失败', skipped: '未采集小时证据', unavailable: '小时证据暂不可用',
@@ -298,14 +363,24 @@ const legendItems = [{ key: 'ai', label: 'AI 建议' }, { key: 'human', label: '
 const impactLegend = computed(() => legendItems.filter(source => visibleTracks.value.some(track => track.intervals.some(item => item.source === source.key))))
 const pendingImpacts = computed(() => impacts.value.filter(item => (item.exclusion || item.uncertain)
   && !visibleTracks.value.some(track => track.intervals.some(interval => interval.id === item.id))))
-const ratioOf = at => Math.min(1, Math.max(0, (at - range.value.start) / (range.value.end - range.value.start)))
-const eventLabel = group => [fmtDayClock(group.at), group.lead.title, group.lead.resultText,
+const ratioOf = at => Math.min(1, Math.max(0, (at - viewRange.value.start) / (viewRange.value.end - viewRange.value.start)))
+const eventLabel = group => [fmtDayClock(group.at), displayTitle(group.lead), group.lead.resultText,
   group.nodes.length > 1 ? `共 ${group.nodes.length} 条事件` : ''].filter(Boolean).join(' ')
 const popupTime = computed(() => current.value.interval?.timeText || fmtDayClock(current.value.at))
+// 图上的光标只画取证窗口内的时间：窗口外的流转节点没有对应的小时读数
+const cursorTime = computed(() => current.value && range.value && !isOutside(current.value) ? current.value.at : null)
 const popupEvents = computed(() => {
   const point = current.value
-  return pinned.value ? point.nodes : [point.lead || point.nodes[0]].filter(Boolean)
+  if (pinned.value) return point.nodes
+  // 悬停只看领头的那条；同组里带 AI 解读的节点也一并列出，解读不因为排在后面而悬停不到
+  const lead = point.lead || point.nodes[0]
+  return [lead, ...point.nodes.filter(node => node !== lead && props.narrative[node.id])].filter(Boolean)
 })
+// 悬停摘要：只截一行左右，全文点开固定后看
+const narrativeBrief = id => {
+  const text = props.narrative[id]?.text || ''
+  return text.length > 60 ? `${text.slice(0, 59)}…` : text
+}
 const allReadings = computed(() => {
   const point = current.value
   if (!point || point.interval) return []
@@ -340,9 +415,11 @@ const minuteEvidence = computed(() => {
 })
 const popupStyle = computed(() => {
   const point = current.value
-  const leftOfPoint = LEFT + ratioOf(point.at) * Math.max(0, width.value - LEFT - rightPad.value)
   const blockWidth = Math.max(1, Math.min(pinned.value ? 336 : 234, width.value - 24))
-  const left = leftOfPoint + blockWidth + 16 <= width.value ? leftOfPoint + 8 : leftOfPoint - blockWidth - 8
+  // 开在点的右侧，放不下开左侧。窗口外的流转标签没有时间轴上的位置（box 是标签自己的位置），
+  // 弹窗贴着标签开，不盖住标签
+  const anchor = point.box ? point.box.right : LEFT + ratioOf(point.at) * Math.max(0, width.value - LEFT - rightPad.value)
+  const left = anchor + blockWidth + 16 <= width.value ? anchor + 8 : (point.box ? point.box.left : anchor) - blockWidth - 8
   const top = Math.max(6, Math.min(point.y - 22, availableHeight.value - (pinned.value ? 286 : 152)))
   return {
     width: `${blockWidth}px`,
@@ -401,11 +478,22 @@ function closeEvidence(restoreFocus = false) {
   }
 }
 const groupPoint = (group, event) => ({ at: group.at, lead: group.lead, nodes: group.nodes, groupId: group.id, y: yAt(event) })
+const tailPoint = (node, event) => {
+  const point = groupPoint(tailGroup(node), event)
+  const chip = event?.currentTarget?.getBoundingClientRect?.()
+  if (chip && stage.value) {
+    const origin = stage.value.getBoundingClientRect().left
+    point.box = { left: chip.left - origin, right: chip.right - origin }
+  }
+  return point
+}
 const intervalPoint = (interval, event) => ({ at: interval.start, nodes: [], interval, y: yAt(event) })
 const previewGroup = (group, event) => preview(groupPoint(group, event))
 const pinGroup = (group, event) => pin(groupPoint(group, event), event.currentTarget)
 const previewInterval = (interval, event) => preview(intervalPoint(interval, event))
 const pinInterval = (interval, event) => pin(intervalPoint(interval, event), event.currentTarget)
+const previewTail = (node, event) => preview(tailPoint(node, event))
+const pinTail = (node, event) => pin(tailPoint(node, event), event.currentTarget)
 
 function pointAtPointer(event) {
   const plotWidth = width.value - LEFT - rightPad.value
@@ -414,7 +502,7 @@ function pointAtPointer(event) {
   if (x < 0 || x > plotWidth) return null
   const adjacent = eventGroups.value.find(group => Math.abs(ratioOf(group.at) * plotWidth - x) <= 8)
   if (adjacent) return groupPoint(adjacent, event)
-  const { start, end } = range.value
+  const { start, end } = viewRange.value
   const first = Math.ceil(start / HOUR) * HOUR
   const last = faultHourAt(end)
   if (first > last) return null
@@ -432,15 +520,15 @@ function onPlotClick(event) {
   pin(pointAtPointer(event), stage.value)
 }
 function setInitialHour() {
-  if (current.value || !range.value) return
-  const at = Math.ceil(range.value.start / HOUR) * HOUR
-  if (at <= range.value.end) preview(hourPoint(at))
+  if (current.value || !viewRange.value) return
+  const at = Math.ceil(viewRange.value.start / HOUR) * HOUR
+  if (at <= viewRange.value.end) preview(hourPoint(at))
 }
 function stepHour(step) {
   dismissedPoint = ''
   if (!current.value) { setInitialHour(); return }
   const at = faultHourAt(current.value.at) + step * HOUR
-  if (at >= range.value.start && at <= range.value.end) preview(hourPoint(at))
+  if (at >= viewRange.value.start && at <= viewRange.value.end) preview(hourPoint(at))
 }
 function pinCurrentHour() {
   if (!current.value) { dismissedPoint = ''; setInitialHour() }
@@ -499,7 +587,7 @@ onMounted(() => {
   document.addEventListener('keydown', dismissHoverOutside)
   measure()
 })
-watch([showPeers, showBand, weatherKey, showEvents], clearPreview)
+watch([showPeers, showBand, weatherKey, showEvents, zoomChoice], clearPreview)
 onBeforeUnmount(() => {
   document.removeEventListener('keydown', dismissHoverOutside)
   observer?.disconnect()
@@ -547,6 +635,26 @@ onBeforeUnmount(() => {
 .fault-event-legend { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 18px; padding-bottom: 5px; color: var(--text-3); font-size: 11px; }
 .fault-event-legend button, .fault-text-button { border: 0; padding: 0; background: none; color: #285d94; font: inherit; cursor: pointer; }
 .fault-event-legend button:hover, .fault-text-button:hover { text-decoration: underline; }
+/* 窗口外的流转节点：标题行里的小标签，样式与带上的节点标记同源 */
+.fault-event-tail { display: flex; flex: 1 1 auto; flex-wrap: wrap; align-items: center; justify-content: center; gap: 2px 8px; min-width: 0; }
+.fault-event-legend .fault-tail-event {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 6px;
+  border: 1px solid #bad0e7;
+  border-radius: 10px;
+  color: #2c649c;
+  background: #f0f6fe;
+  line-height: 16px;
+}
+.fault-event-legend .fault-tail-event time { color: var(--text-3); font: 10px var(--font-mono, monospace); }
+.fault-event-legend .fault-tail-event .fault-event-dot { width: 6px; height: 6px; }
+.fault-event-legend .fault-tail-event:hover, .fault-event-legend .fault-tail-event.is-active, .fault-event-legend .fault-tail-event:focus-visible {
+  border-color: currentColor;
+  box-shadow: 0 0 0 2px #d8e8f9;
+  text-decoration: none;
+}
 .fault-event-track { position: relative; height: 20px; }
 .fault-event-track::before { content: ''; position: absolute; inset: 9px 0 auto; height: 1px; background: #d6e1ed; }
 .fault-event {
@@ -567,6 +675,23 @@ onBeforeUnmount(() => {
   cursor: pointer;
 }
 .fault-event-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+/* 节点分类图标：图标即类型，颜色随类别 */
+.fault-event-icon { font-style: normal; font-size: 12px; line-height: 1; }
+.fault-event-count { margin-left: 2px; font-size: 10px; }
+.fault-event .fault-event-icon { font-size: 12px; }
+.fault-event[data-kind="fault"] { color: #b03a2e; border-color: #e7b6ad; background: #fdf1ee; }
+.fault-event[data-kind="created"] { color: #2c649c; border-color: #bad0e7; background: #f0f6fe; }
+.fault-event[data-kind="fix"], .fault-event[data-kind="fix-start"] { color: #aa6a1e; border-color: #e8cda1; background: #fdf6ea; }
+.fault-event[data-kind="fix-end"], .fault-event[data-kind="recovered"] { color: #0c7668; border-color: #a9d8cf; background: #ecf7f4; }
+.fault-event[data-kind="retest"] { color: #725bb5; border-color: #cfc3ea; background: #f4f0fc; }
+.fault-event[data-kind="closed"] { color: #4b6478; border-color: #c3d0dc; background: #f0f4f8; }
+.fault-event[data-kind="alarm"] { color: #ad6800; border-color: #ecd3a0; background: #fff8e8; }
+.fault-event[data-kind="qc-fail"] { color: #aa3730; border-color: #e7b6ad; background: #fff1ee; }
+.fault-event[data-kind="qc"] { color: #0c7668; border-color: #a9d8cf; background: #ecf7f4; }
+/* 图例：事件带标题行左侧，图标+简称 */
+.fault-node-legend { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.fault-node-legend-item { display: inline-flex; align-items: center; gap: 3px; color: var(--text-3); white-space: nowrap; }
+.fault-node-legend-item .fault-event-icon { font-size: 11px; }
 .fault-event.is-fail { color: #aa3730; border-color: #e7b6ad; background: #fff1ee; }
 .fault-event:hover, .fault-event.is-active, .fault-event:focus-visible { border-color: currentColor; box-shadow: 0 0 0 2px #d8e8f9; }
 .fault-no-event { position: absolute; left: 64px; top: 26px; background: var(--bg-container); padding: 0 5px; font-size: 11px; color: var(--text-3); pointer-events: none; }
@@ -591,6 +716,9 @@ onBeforeUnmount(() => {
 .fault-popup-event { margin: 5px 0 0; overflow-wrap: anywhere; }
 .fault-popup-event small { margin-left: 5px; color: var(--text-3); }
 .fault-popup-note { margin: 4px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.fault-popup-ai { margin: 4px 0 0; color: var(--text-2); }
+.fault-popup-ai.is-full { white-space: pre-wrap; overflow-wrap: anywhere; }
+.fault-ai-tag { display: inline-block; margin-right: 6px; padding: 1px 5px; border-radius: 3px; background: #e8f1fb; color: #2b5f9e; font-size: 10px; vertical-align: 1px; }
 .fault-popup .fault-text-button { margin: 4px 10px 2px 0; }
 .fault-popup-hint { color: var(--text-3); }
 .fault-readings { margin: 6px 0 0; padding-top: 3px; border-top: 1px solid var(--border-2); }

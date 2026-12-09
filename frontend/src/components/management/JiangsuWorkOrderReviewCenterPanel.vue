@@ -115,16 +115,42 @@
       </div>
 
       <template v-else>
-        <!-- 工作台：AI 建议跟在标题同一行，下一行只放站点与一句审核原因。
-             工单编码是平台内部编号，审核员按站点和标题认工单，工作台里不展示（完整工单里仍可查到） -->
-        <header v-if="hosted" class="detail-header" :data-order-code="entry.working_order_code">
-          <div class="detail-heading">
-            <h3 :title="entry.title">{{ entry.title || '故障工单审核' }}</h3>
-            <span class="fault-review-suggestion" :class="`is-${judgment?.decision || 'pending'}`">AI · {{ reviewSuggestion }}</span>
+        <!-- 工作台两栏：左侧原始工单（与运维平台详单同源），右侧事件脉络等工作区。
+             工单标题在左栏顶部（只出现一次）；队列浮层触发器落在标题左端，不与功能按钮重叠。
+             非 hosted（调度中心/对话工作区）时两层容器 display:contents，独立详情布局不变。
+             内部不重排缩进：包裹层只承担布局，内容保持原样 -->
+        <div :class="['wor-panes', { 'is-hosted': hosted }]">
+        <aside v-if="hosted" class="wor-order-pane" aria-label="原始工单" :data-order-code="entry.working_order_code">
+          <div class="wor-order-scroll">
+            <!-- 工单标题只在左栏顶部出现一次（详单里的"标题"字段已过滤）；
+                 左缩进留给骨架的队列浮层触发器，二者同行不重叠 -->
+            <h4 class="wor-order-title" :title="entry.title">{{ workOrderData.order?.orderTitle || workOrderData.wo?.orderTitle || entry.title }}</h4>
+            <dl class="wor-order-facts">
+              <template v-for="field in orderFacts" :key="field.key">
+                <dt>{{ field.label }}</dt>
+                <dd>{{ field.value }}</dd>
+              </template>
+            </dl>
+            <section v-if="filingDetails.length" class="wor-order-section">
+              <h5>处理过程</h5>
+              <ol class="history-list">
+                <li v-for="(item, index) in filingDetails" :key="index">
+                  <strong>{{ item.step || '运维备注' }}</strong>
+                  <span>{{ item.content }}</span>
+                  <small>{{ [item.user, item.time ? formatTime(item.time) : ''].filter(Boolean).join(' · ') }}</small>
+                </li>
+              </ol>
+            </section>
+            <section v-if="woAttachments.length" class="wor-order-section">
+              <h5>附件（{{ woAttachments.length }}）</h5>
+              <JiangsuWorkOrderAttachments :attachments="woAttachments" @preview="previewUrl = $event" />
+            </section>
+            <p v-if="sourceCache.work_order?.status === 'failed' || sourceCache.work_order?.meta?.status === 'failed'" class="source-empty">原始工单获取失败，请重试。</p>
           </div>
-          <span class="status-badge" :class="statusClass(entry.status)">{{ entry.status || '待审核' }}</span>
-        </header>
-        <header v-else class="detail-header">
+        </aside>
+        <div class="wor-main-pane">
+        <!-- 独立详情（调度中心/对话工作区）保留原标题行；工作台的标题在通栏 -->
+        <header v-if="!hosted" class="detail-header">
           <div class="detail-heading">
             <strong class="order-code">{{ entry.working_order_code }}</strong>
             <h3>{{ entry.title || '故障工单审核' }}</h3>
@@ -133,14 +159,8 @@
           <span class="status-badge" :class="statusClass(entry.status)">{{ entry.status || '待审核' }}</span>
         </header>
 
-        <div v-if="hosted" id="wor-section-judgment" class="tl-summary">
-          <span class="fault-review-site">{{ entry.site_name || entry.site_id || '未设置站点' }}<template v-if="activeTab !== 'evidence'"> · {{ entry.pollutant || '未设置污染物' }} · {{ shortTime(entry.window_start) }} ~ {{ shortTime(entry.window_end) }}</template></span>
-          <section v-if="judgment" class="fault-review-summary" aria-label="AI 研判摘要">
-            <p :title="judgment.comment">{{ reviewExcerpt || '本次研判没有填写审核意见。' }}</p>
-            <button v-if="judgment.comment" type="button" class="link-btn" @click="activeTab = 'narrative'">完整意见</button>
-          </section>
-        </div>
-        <div v-else id="wor-section-judgment" class="tl-summary">
+        <!-- 工作台不显示 AI 研判结论摘要条：结论统一在时间线的节点解读里展示（2026-12-09 用户定） -->
+        <div v-if="!hosted" id="wor-section-judgment" class="tl-summary">
           <JiangsuReviewDecisionSummary
             variant="strip"
             kind="work-order"
@@ -178,6 +198,11 @@
             <i class="tl-legend-bar tone-uncertain"></i>待补证
             <i class="tl-legend-bar tone-keep"></i>保留
           </span>
+          <!-- 工作台：AI 建议与工单状态放在页签行右端，不单独占行 -->
+          <span v-if="hosted" class="wor-tab-meta">
+            <span class="fault-review-suggestion" :class="`is-${judgment?.decision || 'pending'}`">AI · {{ reviewSuggestion }}</span>
+            <span class="status-badge" :class="statusClass(entry.status)">{{ entry.status || '待审核' }}</span>
+          </span>
         </div>
 
         <JiangsuFaultReviewTimeline
@@ -194,6 +219,8 @@
           :weather="sourceCache.weather?.data"
           :human-decision="humanDecision"
           :human-decision-error="humanDecisionError"
+          :narrative="faultNarrative.byNode"
+          :chain-nodes="faultNarrative.nodes"
           @open-qc="openTimelineQc"
         >
           <template #filing>
@@ -220,7 +247,7 @@
             <p v-if="!filingFacts.length && !filingDetails.length && !woAttachments.length" class="source-empty">
               {{ sourceCache.work_order?.status === 'failed' || sourceCache.work_order?.meta?.status === 'failed' ? '运维填报获取失败' : '暂无运维填报内容' }}
             </p>
-            <button v-if="woFacts.length || woDetails.length" type="button" class="link-btn" @click="openFullFiling">查看完整工单</button>
+            <button v-if="!hosted && (woFacts.length || woDetails.length)" type="button" class="link-btn" @click="openFullFiling">查看完整工单</button>
           </template>
         </JiangsuFaultReviewTimeline>
 
@@ -782,6 +809,8 @@
               </ol>
             </article>
         </section>
+        </div>
+        </div>
       </template>
     </section>
 
@@ -830,6 +859,7 @@ import {
   timelineRange,
   toTime,
 } from './jiangsuWorkOrderTimeline.js'
+import { faultNarrativeByNode, faultReviewEvents } from './jiangsuFaultReviewTimeline.js'
 import {
   areaPollutant,
   buildPollutantCharts,
@@ -964,7 +994,8 @@ function tableColumns(key, rows) {
 const evidenceSections = computed(() => {
   const sources = index.value.sources || {}
   return Object.keys(SECTION_LABELS)
-    .filter(key => sources[key] || key === 'station_5minute')
+    // 工作台：原始工单内容固定在左栏展示，「其他证据」里不再重复工单信息
+    .filter(key => (sources[key] || key === 'station_5minute') && (!hosted || key !== 'work_order'))
     .map(key => {
       const source = sources[key] || { status: 'skipped', summary: '历史审核包未保存5分钟证据源' }
       const rows = tableRows(key)
@@ -1360,6 +1391,11 @@ const timelineNodes = computed(() => buildTimelineNodes({
   qcTasks: qcTasks.value,
   dataImpacts: judgment.value?.data_impact || [],
 }))
+// 事件脉络的事件带（工单流转/质控/告警；剔除区间已画在图上，faultReviewEvents 自行排除）
+const faultEvents = computed(() => faultReviewEvents(timelineNodes.value, workOrderData.value, sourceCache.value.alarms?.data?.alarm_logs))
+// AI 梳理（judgment.sections）挂到事件节点上：LLM 给的「事件脉络」结构节按 key 确定性挂载，
+// 没有这一节的存量包按步骤类字段名保守挂；挂不上的留在 rest，由「AI 解读」弹窗兜底展示
+const faultNarrative = computed(() => faultNarrativeByNode(judgment.value?.sections || [], faultEvents.value))
 const timelineScale = computed(() => timelineRange(entry.value.window_start, entry.value.window_end, timelineNodes.value))
 const timelineIntervals = computed(() => timelineNodes.value.filter(node => node.kind === 'disposition'))
 const selectedNode = computed(() => timelineNodes.value.find(node => node.id === selectedNodeId.value) || null)
@@ -1519,11 +1555,13 @@ const reviewBasisText = computed(() => (judgment.value?.review_basis || []).join
 
 const tabs = computed(() => [
   { key: 'evidence', label: '事件脉络' },
-  {
+  // 工作台不显示核验项页签与「AI 梳理」页签：梳理内容挂到事件脉络节点（AI 解读）；
+  // 核验项与完整审核意见在任务调度中心的独立详情里看
+  ...(hosted ? [] : [{
     key: 'checks', label: '核验项',
     badge: checkAlertCount.value ? `${checkAlertCount.value} 项需关注` : '', alert: checkAlertCount.value > 0,
-  },
-  { key: 'narrative', label: 'AI 梳理', badge: judgment.value ? '' : '未研判', alert: false },
+  }]),
+  ...(hosted ? [] : [{ key: 'narrative', label: 'AI 梳理', badge: judgment.value ? '' : '未研判', alert: false }]),
   { key: 'sources', label: '其他证据' },
 ])
 
@@ -1610,6 +1648,12 @@ const woFacts = computed(() => {
     })
     .slice(0, 32)
 })
+
+// 工作台左栏「原始工单」：与运维平台详单同源的字段。工单编码是平台内部编号，不展示
+const orderFacts = computed(() => woFacts.value.filter(field =>
+  !['workingOrderCode', 'workOrderCode', 'orderCode', 'orderNo', 'workOrderNo'].includes(field.key)
+  && !/工单(号|编码)/.test(field.label)
+  && field.label !== '标题'))
 
 const FILING_FIELDS = ['faultPhenomenon', 'faultReason', 'orderContent', 'describe', 'otherContent', 'dealContent', 'treatAdvice', 'remark']
 const filingFacts = computed(() => {
@@ -2060,6 +2104,62 @@ loadOrders()
   gap: 7px;
   padding: 9px 16px 11px;
 }
+/* 工作台两栏：左侧原始工单、右侧事件脉络。非 hosted 时两层容器 display:contents，不影响独立详情 */
+.wor-panes, .wor-main-pane { display: contents; }
+.wor-panes.is-hosted {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  gap: 0;
+}
+.wor-panes.is-hosted .wor-main-pane {
+  display: flex;
+  flex: 1 1 0%;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+  min-height: 0;
+  padding-left: 14px;
+}
+.wor-order-pane {
+  display: flex;
+  flex: 0 0 330px;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+/* 页签行右端的 AI 建议与状态（不单独占行） */
+.wor-tab-meta { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; flex: none; }
+.wor-order-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px 12px 14px;
+  border: 1px solid var(--border-2, #e2e8f0);
+  border-radius: 10px;
+  background: var(--bg-container);
+}
+.wor-order-title {
+  margin: 0 0 8px;
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--text-1);
+}
+.wor-order-facts { margin: 0; }
+.wor-order-facts dt {
+  margin-top: 8px;
+  color: var(--text-3);
+  font-size: 12px;
+}
+.wor-order-facts dd {
+  margin: 2px 0 0;
+  font-size: 12px;
+  line-height: 19px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.wor-order-section { margin-top: 14px; }
+.wor-order-section h5 { margin: 0 0 6px; font-size: 13px; color: var(--text-2); }
 .is-workbench .detail-header { align-items: center; }
 .is-workbench .detail-heading {
   display: flex;
@@ -3179,6 +3279,34 @@ loadOrders()
 .image-mask {
   z-index: calc(var(--z-modal) + 1);
 }
+
+.narrative-mask {
+  z-index: calc(var(--z-modal) + 1);
+}
+
+.narrative-card {
+  display: flex;
+  flex-direction: column;
+  width: min(680px, 94vw);
+  max-height: 86vh;
+  box-sizing: border-box;
+  padding: 14px 18px 16px;
+  overflow: auto;
+  border-radius: 10px;
+  background: var(--bg-container);
+  box-shadow: var(--shadow-3);
+}
+
+.narrative-card .section-head { align-items: baseline; }
+.narrative-card .section-head .muted { flex: 1 1 auto; font-size: 12px; }
+.narrative-close { flex: none; }
+.narrative-comment { margin-top: 6px; }
+.narrative-rest-title { margin: 14px 0 6px; color: var(--text-2); font-size: 13px; }
+.narrative-rest { margin: 0 0 10px; padding: 8px 12px; border: 1px solid var(--border-2, #e2e8f0); border-radius: 8px; background: #f8fafc; }
+.narrative-rest h6 { margin: 0 0 4px; font-size: 12px; }
+.narrative-rest dl { margin: 0; }
+.narrative-rest dt { margin-top: 5px; color: var(--text-3); font-size: 12px; }
+.narrative-rest dd { margin: 1px 0 0; font-size: 12px; line-height: 19px; white-space: pre-wrap; overflow-wrap: anywhere; }
 
 .preview-scroll {
   display: grid;

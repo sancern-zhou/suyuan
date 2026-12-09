@@ -1,6 +1,8 @@
 """Authenticated, task-independent human-review endpoints."""
+import json
+
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from app.auth.dependencies import require_current_user
@@ -15,6 +17,23 @@ from app.services.task_review import (
 from app.utils.path_config import get_data_registry, is_path_within, resolve_agent_path
 
 router = APIRouter(prefix="/api/task-reviews", tags=["task-reviews"])
+
+# 任务调度中心列表列绑定 subject_id/decision/review_basis/data_impact，
+# 缺了会显示成"—"或误报"无数据影响"；checks/sections/evidence 等大字段仍留详情接口。
+LIST_FIELDS = ("review_id", "task_id", "task_name", "execution_id", "category", "title", "summary",
+               "status", "updated_at", "version", "subject_id", "decision", "review_basis", "data_impact")
+
+
+def _json(payload) -> Response:
+    """列表一次返回上千条、响应体过 MB：在接口线程里直接序列化。
+
+    返回 dict 时 FastAPI 会在事件循环上做 jsonable_encoder，这百余毫秒里同进程的
+    其他请求都在排队。记录字段都是 JSON 原生类型，口径与默认 JSONResponse 一致。
+    """
+    return Response(
+        json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(",", ":")),
+        media_type="application/json",
+    )
 
 
 def get_record(review_id):
@@ -31,13 +50,11 @@ def get_record(review_id):
 def index(pending_only: bool = True, category: str | None = None,
           limit: int = Query(100, ge=1, le=1000), offset: int = Query(0, ge=0),
           user: CurrentUser = Depends(require_current_user)):
-    payload = list_reviews_payload(pending_only=pending_only, category=category, limit=limit, offset=offset)
-    # 任务调度中心列表列绑定 subject_id/decision/review_basis/data_impact，
-    # 缺了会显示成"—"或误报"无数据影响"；checks/sections/evidence 等大字段仍留详情接口。
-    keys = ("review_id", "task_id", "task_name", "execution_id", "category", "title", "summary",
-            "status", "updated_at", "version", "subject_id", "decision", "review_basis", "data_impact")
-    return {"reviews": [{key: record[key] for key in keys if key in record} for record in payload["records"]],
-            "total": payload["total"], "categories": payload["categories"]}
+    # 查询只投影列表用到的列：history/submission 等大 JSON 列不拉回来（全量约几十 MB）。
+    payload = list_reviews_payload(pending_only=pending_only, category=category, limit=limit, offset=offset,
+                                   columns=LIST_FIELDS)
+    return _json({"reviews": payload["records"],
+                  "total": payload["total"], "categories": payload["categories"]})
 
 
 @router.get("/{review_id}")

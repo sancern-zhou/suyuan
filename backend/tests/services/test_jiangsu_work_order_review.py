@@ -449,3 +449,89 @@ def test_declaration_check_skipped_without_evidence_pack(isolated_registry):
     """证据包尚未采集（如非江苏链路的工单审核）：不拦截，交由 SOP 语义约束。"""
     validate_removal_declaration_consistency(
         _exclusion_submission("FA-NEVER-COLLECTED"))
+
+
+def test_reads_follow_a_store_replaced_by_another_process(isolated_registry):
+    """读缓存按文件版本失效：其他进程（如 worker）改写清单后，读路径必须看到新内容。"""
+    from app.services import jiangsu_work_order_review as review_store
+    from app.services.jiangsu_smart_event_store import atomic_json
+
+    save_evidence(_sample_package())
+    assert list_orders()["total"] == 1  # 预热读缓存
+
+    # 模拟另一个进程的写入：不经本进程的 _save_store，直接原子替换 store.json
+    code = "FA-OTHER-PROCESS"
+    with review_store._store_lock():
+        store = review_store._read_store(review_store._store_path())
+        store["orders"][code] = {**store["orders"]["FA260914178938611578927"], "working_order_code": code}
+        atomic_json(review_store._store_path(), store)
+
+    assert sorted(row["working_order_code"] for row in list_orders()["orders"]) == sorted([code, "FA260914178938611578927"])
+    assert get_order(code)["entry"]["working_order_code"] == code
+
+
+def test_warm_reads_do_not_take_the_store_lock(isolated_registry, monkeypatch):
+    """读路径命中缓存后不再碰文件锁：打开工单时并发的证据源、附件请求不会在锁上排队。"""
+    from contextlib import contextmanager
+
+    from app.services import jiangsu_work_order_review as review_store
+
+    code = "FA260914178938611578927"
+    save_evidence(_sample_package())
+    list_orders()  # 预热读缓存
+
+    taken = []
+    real_lock = review_store._store_lock
+
+    @contextmanager
+    def counting_lock():
+        taken.append(1)
+        with real_lock():
+            yield
+
+    monkeypatch.setattr(review_store, "_store_lock", counting_lock)
+    for _ in range(3):
+        get_order(code)
+        get_order_source(code, "station_hour")
+        list_orders()
+    assert taken == []
+
+
+def test_concurrent_cold_reads_take_the_store_lock_once(isolated_registry, monkeypatch):
+    """缓存未命中时同一进程只去抢一次锁：其余线程等它刷新完直接命中缓存。"""
+    from concurrent.futures import ThreadPoolExecutor
+    from contextlib import contextmanager
+
+    from app.services import jiangsu_work_order_review as review_store
+
+    code = "FA260914178938611578927"
+    save_evidence(_sample_package())  # 写路径会清空读缓存
+
+    taken = []
+    real_lock = review_store._store_lock
+
+    @contextmanager
+    def counting_lock():
+        taken.append(1)
+        with real_lock():
+            yield
+
+    monkeypatch.setattr(review_store, "_store_lock", counting_lock)
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(lambda _: get_order_source(code, "station_hour"), range(8)))
+    assert len(taken) == 1
+
+
+def test_detail_reads_index_without_touching_source_files(isolated_registry):
+    """详情只读 index.json：证据分文件损坏不影响详情接口，分文件由 sources 接口按需读取。"""
+    from app.utils.path_config import resolve_agent_path
+
+    code = "FA260914178938611578927"
+    save_evidence(_sample_package())
+    index_path = resolve_agent_path(get_order(code)["entry"]["index_path"])
+    (index_path.parent / "sources" / "weather.json").write_text("not json", encoding="utf-8")
+
+    doc = get_order(code)
+    assert doc["index"]["sources"]["weather"] == {"status": "success", "record_count": 1}
+    with pytest.raises(ValueError):
+        get_order_source(code, "weather")

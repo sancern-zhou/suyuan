@@ -71,3 +71,20 @@ def test_detail_does_not_expose_unreadable_conversation(client, monkeypatch):
 
     assert response.status_code == 200
     assert response.json()['review']['conversation_session_id'] is None
+
+
+def test_list_rows_carry_only_list_fields_and_match_the_detail(client):
+    """列表只带列表页绑定的字段（history/checks 等大字段不查不传），取值与详情记录一致。"""
+    record = task_review.submit_review(dict(subject_id='FA1', category='工单审核', title='故障工单', summary='需核验',
+        decision='approve', comment='请核验', checks=[dict(name='事实', status='pass', basis='已核验')],
+        review_basis=['运维平台工单'], data_impact=[dict(pollutant='PM10', decision='keep', basis='数据有效')]),
+        dict(task_id='task', execution_id='run', task_name='工单审核'))
+
+    row = client.get('/api/task-reviews?pending_only=false').json()['reviews'][0]
+    detail = client.get('/api/task-reviews/' + record['review_id']).json()['review']
+
+    assert set(row) <= set(task_review_routes.LIST_FIELDS)
+    assert not {'checks', 'history', 'comment', 'submission', 'sections'} & set(row)
+    assert row == {key: detail[key] for key in row}
+    assert row['review_basis'] == ['运维平台工单']
+    assert row['data_impact'][0]['decision'] == 'keep'
