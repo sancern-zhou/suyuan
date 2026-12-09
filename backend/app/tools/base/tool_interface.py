@@ -71,9 +71,13 @@ class LLMTool(ABC):
         version: str = "1.0.0",
         requires_context: bool = False,
         concurrency_policy: Optional[str] = None,
+        summary: Optional[str] = None,
     ):
         self.name = name
         self.description = description
+        # 存根摘要：deferred tools 存根化时替代完整描述的一句路由说明（带外字段，
+        # 不进 provider schema）。未声明时由 make_stub_schema 取描述首句回退。
+        self.summary = summary
         self.category = category
         self.function_schema = function_schema
         self.version = version

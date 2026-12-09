@@ -23,6 +23,7 @@ from app.agent.prompts.tool_registry import (
 )
 from app.agent.runtime.types import RunState
 from app.agent.tool_adapter import (
+    DEFERRED_STUB_DESCRIPTION_CAP,
     DEFERRED_STUB_SCHEMA_CHAR_FLOOR,
     apply_deferred_tool_stubs,
     get_tool_schemas,
@@ -87,6 +88,65 @@ def test_make_stub_schema_keeps_routing_drops_params():
     assert "tool_search" in stub["description"]
     assert stub["parameters"] == {"type": "object", "properties": {}, "additionalProperties": True}
     assert _schema_size(stub) < _schema_size(schema)
+
+
+def test_stub_uses_first_sentence_not_full_description():
+    """存根只留一句路由摘要：整段使用说明不随存根常驻（用法走 tool_search）。"""
+    schema = {
+        "name": "report_tool",
+        "description": (
+            "【第一优先级】查询广东省城市同比/环比报表，返回当前值与增幅。"
+            "ns_type=2 表示新国标；ns_type=1 表示旧国标；跨 2025-01-01 时自动拆成两次查询。"
+            "reporting/data 是报告口径精简视图，缺少完整排名明细时读取 raw/result/cities 视图。"
+        ),
+        "parameters": {"type": "object", "properties": {"a": {"type": "string"}}},
+    }
+    stub = make_stub_schema(schema)
+    assert stub["description"].startswith("【第一优先级】查询广东省城市同比/环比报表")
+    assert "ns_type" not in stub["description"]
+    assert len(stub["description"]) <= DEFERRED_STUB_DESCRIPTION_CAP
+
+
+def test_stub_prefers_declared_summary_and_cuts_overlong_first_sentence():
+    # 首句本身超过路由预算：硬截断（此时应给工具补 summary=），但不带上整段描述
+    long_first_sentence = {
+        "name": "verbose_tool",
+        "description": (
+            "查询广东省城市同比/环比统计报表接口，直接调用联网接口"
+            "GetReportForRangeCompareListFilterAsync 返回当前值、对比值、增幅和排名等字段，"
+            "并按新旧国标自动拆分时段合并返回分段结果，不再本地计算同比统计报表，"
+            "同时补齐首要污染物天数与占比、各等级天数与占比、最大值以及全部小数字段，"
+            "这些尾部字段只在原始接口视图里存在，报告口径精简视图不包含它们。"
+        ),
+        "parameters": {"type": "object", "properties": {"a": {"type": "string"}}},
+    }
+    cut = make_stub_schema(long_first_sentence)
+    assert len(cut["description"]) <= DEFERRED_STUB_DESCRIPTION_CAP
+    assert "报告口径精简视图不包含它们" not in cut["description"]
+
+    explicit = make_stub_schema(long_first_sentence, summary="广东城市同比/环比报表。")
+    assert explicit["description"].startswith("广东城市同比/环比报表。")
+    assert "GetReportForRangeCompareListFilterAsync" not in explicit["description"]
+
+    # 首句在预算内：整句保留，不被截断
+    fitting = make_stub_schema({
+        "name": "fitting_tool",
+        "description": "广东城市同比/环比报表（当前值、对比值、增幅、排名）。ns_type=2 表示新国标。",
+        "parameters": {"type": "object", "properties": {"a": {"type": "string"}}},
+    })
+    assert fitting["description"].startswith("广东城市同比/环比报表（当前值、对比值、增幅、排名）。")
+    assert "ns_type" not in fitting["description"]
+
+
+def test_stub_handles_english_and_blank_descriptions():
+    english = {"name": "board_tool", "description": "Board-mode only. Create or edit the draw.io board. Use operation=create for new diagrams.", "parameters": {"type": "object", "properties": {}}}
+    stub = make_stub_schema(english)
+    assert stub["description"].startswith("Board-mode only.")
+    assert "operation=create" not in stub["description"]
+
+    blank = make_stub_schema({"name": "blank_tool", "description": "", "parameters": {"type": "object", "properties": {}}})
+    assert "tool_search" in blank["description"]
+    assert blank["name"] == "blank_tool"
 
 
 def test_apply_deferred_tool_stubs_exemptions():
