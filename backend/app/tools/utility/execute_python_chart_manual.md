@@ -61,8 +61,8 @@
 
 ## 环境领域配色与图例
 
-- AQI/IAQI 等级色使用：优 #00E400、良 #FFFF00、轻度 #FF7E00、中度 #FF0000、重度 #99004C、严重 #7E0023。
-- 缺测使用灰色 MISSING_COLOR，不能表示为“优”。
+- AQI/IAQI 等级色使用：优 #00E400、良 #FFFF00、轻度 #FF7E00、中度 #FF0000、重度 #99004C、严重 #7E0023。按 AQI/IAQI 数值取等级色时调用 aqi_color(value)，不要照此表自行硬编码区间判断。
+- 缺测使用灰色 MISSING_COLOR（aqi_color 对缺测值即返回它），不能表示为“优”。
 - 污染物浓度等级必须按污染物、平均时间、日期和单位调用 pollutant_color 或 get_pollutant_scale 映射；不能把浓度直接套入 AQI 数值区间。
 - 自定义等级热力图（含自绘月历格）必须用 get_six_level_scale 取六级断点，再按 level_color（或 ListedColormap+BoundaryNorm 固定边界）着色，文字用 text_color_for 选黑/白；禁止用 YlOrRd 等连续色图表达等级，也不能按数据 min–max 拉伸。
 - 日历图属于专用业务图型，必须使用 create_business_chart，不得在 execute_python 中重绘。
@@ -74,7 +74,7 @@
 
 - 有适用环境质量限值的浓度趋势或对比图必须标出标准线，并说明标准版本、阶段、等级、平均时间、数值和单位。
 - 先确认功能区适用等级，不能无依据默认二级。
-- 使用 get_environment_limit 获取限值；使用 add_standard_limit 绘制，并保证数据平均时间和单位匹配。
+- 标准限值线禁止凭记忆硬编码数值：必须调用 get_environment_limit 按数据日期、污染物、平均时间和等级获取限值，再用 add_standard_limit 绘制，并保证数据平均时间和单位匹配。
 - 小时数据与日均限值仅作参考时必须显式使用 reference_only=True，不能用于该小时数据的达标判定。
 - 管理目标、预警阈值和国家标准使用不同名称和线型，不能把内部目标标成国标限值。
 - 当前环境空气标准使用 GB 3095—2026 和 HJ 633—2026；数据日期不得早于 2026-03-01。

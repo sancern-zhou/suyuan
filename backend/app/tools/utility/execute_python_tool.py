@@ -3584,7 +3584,7 @@ def merge_excel_with_charts(file_paths, output_path):
                 "文件自动归档并发布到会话资源目录，复用返回的 file_path，不要再调用 publish_session_file。"
                 "已支持的专用业务图型在所有模式必须使用 create_business_chart，禁止用 Python/ECharts 重绘替代；此规则优先于模式默认工具；"
                 "其他通用图：专家/报告模式优先使用 execute_python（首次绘图前必须先读 execute_python_chart_manual.md，"
-                "绘图规范细节以手册与参数说明为准）；问数模式绘图优先使用 execute_echarts_python；"
+                "绘图规范细节以手册为准）；问数模式绘图优先使用 execute_echarts_python；"
                 "流程/架构图使用 call_sub_agent(target_mode='board') 调用画板Agent。"
                 "静态图只在对话正文展示，不进入右侧交互图面板：最终答复原样复制发布结果中的 [[chart:<已发布文件路径>]] 标记，"
                 "无标记产物经交付卡片展示，不要自行拼图片 URL 或本地路径。默认超时30秒。"
@@ -3600,21 +3600,16 @@ def merge_excel_with_charts(file_paths, output_path):
                     },
                     "code": {
                         "type": "string",
+                        # 绘图细则不在此内联，手册是唯一来源（2026-12-09 审计：全库 1151 次
+                        # 调用中绘图类仅 10%，而绘图调用前 86% 已读 chart 手册，内联细则对九成
+                        # 调用是无关注入）。此处只留阅读指针、落盘方式与硬红线；每句以「。」独立
+                        # 成句，问数模式 _remove_manual_sentences 才能只剥掉手册句、保留其余。
                         "description": (
-                            "要执行的 Python 代码。matplotlib 图片可用 save_chart(fig, filename) 或 fig.savefig(path) 保存；"
-                            "matplotlib 中文字体由系统自动设置，不要显式设置 SimHei、DejaVu Sans 等不支持中文的字体；"
-                            "工具默认应用共享报告配色、字号和轴线风格；可使用 REPORT_THEME、SERIES_COLORS、theme_color(role)。"
-                            "首次绘图前必须先用 read_file 阅读 backend/app/tools/utility/execute_python_chart_manual.md；"
-                            "环境图等级色按适用标准，图例默认在下方；"
-                            "浓度对比有适用限值时标出标准线，明确污染物、单位、平均时间、等级和数据日期。"
-                            "可直接使用 aqi_color、pollutant_color、get_pollutant_scale、get_six_level_scale、level_color、get_environment_limit、add_standard_limit、legend_below；"
+                            "要执行的 Python 代码。"
+                            "首次绘图前必须先用 read_file 阅读 backend/app/tools/utility/execute_python_chart_manual.md，"
+                            "图型选择、配色与等级色、标准线、尺寸与可读性均以手册为准。"
+                            "图用 save_chart(fig, filename) 或 fig.savefig(path) 保存。"
                             "标准限值线禁止凭记忆硬编码数值，必须调用 get_environment_limit/add_standard_limit 按数据日期获取限值并绘制，标注标准版本、适用阶段、区类、平均时间和单位。"
-                            "小时值不得直接按日均限值判断达标，缺失不填零，预测与实测区分。"
-                            "风向箭头须明确来向/去向，按真实角度绘制；等长方向箭头与按风速缩放的矢量箭头必须区分。"
-                            "seaborn.set_theme 后须在创建图表前调用 apply_report_style() 恢复主题。"
-                            "默认一个独立图表一个图片文件，可在一次调用中分别保存多个 Figure；仅联合阅读确有必要或用户明确要求时合图。"
-                            "报告图显式设置 figsize，未知模板时按约 5.8 英寸插入宽度设计，常规单图可用 (6.0, 3.8)。"
-                            "最终刻度/图例一般不小于 9 pt，PNG 显式用 save_chart(..., dpi=240)，按 backend/app/tools/utility/execute_python_chart_manual.md 检查缩放后可读性。"
                             "结构化结果若需被后续调用或其他工具读取，代码必须使用 path = save_data(data, schema=...)；"
                             "只能向后续工具传递该返回值，不能传递其他文件写入方式产生的中间路径。"
                             "Excel、Word、PDF 等交付文件必须先使用 output_path = artifact_path(filename)，"
