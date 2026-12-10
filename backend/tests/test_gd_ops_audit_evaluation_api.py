@@ -199,3 +199,66 @@ def test_other_admin_cannot_read_someone_elses_dataset(page):
     response = client.get(f"/api/gd/ops-audit-evaluation/datasets/{page.dataset_id}/diagnostics")
     # 存储按人隔离：别人的工件在这个 owner 作用域里不存在，与不存在的工件表现一致。
     assert response.status_code == 404 and response.json()["detail"] == "artifact_not_found"
+
+def test_audit_tasks_lists_only_freezable_audit_tasks(page, monkeypatch):
+    """回归：故障单任务名里含 work_order_audit，曾被模糊匹配列进下拉，
+    选中后 executions 按白名单拒绝，报"不存在或无权查看"（2026-12-10 线上）。"""
+    from types import SimpleNamespace as NS
+    from app.scheduled_tasks.service import get_scheduled_task_service
+
+    tasks = [NS(task_id="gd_routine_work_order_audit", name="例行工单审核（常规站）", enabled=True,
+                execution_mode="custom", last_run_at=None),
+             NS(task_id="gd_sup_station_work_order_audit", name="特气站工单审核", enabled=True,
+                execution_mode="custom", last_run_at=None),
+             NS(task_id="gd_fault_work_order_audit", name="故障工单审核", enabled=True,
+                execution_mode="custom", last_run_at=None)]
+    # list_audit_tasks 在路由模块里是模块级导入，必须 patch 路由模块的属性。
+    monkeypatch.setattr(page.routes, "get_scheduled_task_service",
+                        lambda: NS(list_tasks=lambda: tasks))
+
+    body = make_client().get("/api/gd/ops-audit-evaluation/audit-tasks").json()
+
+    assert [row["task_id"] for row in body["tasks"]] == [
+        "gd_routine_work_order_audit", "gd_sup_station_work_order_audit"]
+
+
+def test_executions_explains_unknown_user_and_non_freezable_task(page, monkeypatch):
+    """三种失败原因要分开说，否则"不存在/无权"会把排查引向权限。"""
+    from types import SimpleNamespace as NS
+    from app.scheduled_tasks.service import get_scheduled_task_service
+
+    # 与线上一致：系统任务，workspace_entry 存在（故障单的 entry 是 enabled=False）。
+    routine = NS(task_id="gd_routine_work_order_audit", name="例行", owner_user_id="system",
+                 created_by="user", workspace_entry=NS(enabled=True, title="例行工单审核"),
+                 broadcast_enabled=False, target_user_ids=[])
+    fault = NS(task_id="gd_fault_work_order_audit", name="故障", owner_user_id="system",
+               created_by="user", workspace_entry=NS(enabled=False, title="故障工单审核"),
+               broadcast_enabled=False, target_user_ids=[])
+    service = NS(list_tasks=lambda: [routine, fault])
+    service.get_task = lambda task_id: {"gd_routine_work_order_audit": routine,
+                                        "gd_fault_work_order_audit": fault}.get(task_id)
+    service.list_executions = lambda task_id, limit=10: []
+    # 工具模块内部自己 import 了该函数，patch 必须落在工具模块上。
+    monkeypatch.setattr("app.scheduled_tasks.service.get_scheduled_task_service", lambda: service)
+
+    # 白名单先行：任何不在白名单的 id（含根本不存在的）都给出可自愈的提示，
+    # 而不是含糊的"不存在或无权"。
+    missing = make_client().get("/api/gd/ops-audit-evaluation/executions?task_id=gd_nope")
+    assert missing.status_code == 400
+    assert "不是可评测的工单审核任务" in missing.json()["detail"]
+    assert "gd_routine_work_order_audit" in missing.json()["detail"]
+
+    blocked = make_client().get("/api/gd/ops-audit-evaluation/executions?task_id=gd_fault_work_order_audit")
+    assert blocked.status_code == 400
+    detail = blocked.json()["detail"]
+    assert "不是可评测的工单审核任务" in detail
+    assert "gd_routine_work_order_audit" in detail
+    assert "无权" not in detail  # 故障单对管理员不是权限问题
+
+    # 白名单内的任务不再报"不是可评测任务"，也不再报"无权查看"：它会被放行到
+    # 执行枚举阶段（本夹具的执行根在 tmp_path 下，枚举为空即可）。
+    ok = make_client().get("/api/gd/ops-audit-evaluation/executions?task_id=gd_routine_work_order_audit")
+    assert ok.status_code != 403
+    if ok.status_code == 400:
+        assert "不是可评测的工单审核任务" not in ok.json()["detail"]
+        assert "无权查看" not in ok.json()["detail"]

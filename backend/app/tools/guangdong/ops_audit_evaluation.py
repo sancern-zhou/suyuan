@@ -112,11 +112,21 @@ def _discover_executions(store: EvaluationStore, args: dict, context: Any = None
     task_id = str(args.get("task_id") or "")
     if not task_id:
         raise ValueError("请指定工单审核任务 task_id")
+    # 先判白名单再判权限：名字相近的任务（如 gd_fault_work_order_audit）不是审核
+    # 评测对象，它不产出 ops_audit 工件，冻结的前提就不存在。如果先走权限判定，
+    # 这类任务会被报成"无权查看"，把排查引向权限，而真实原因与权限无关。
+    if task_id not in AUDIT_TASK_IDS:
+        raise ValueError(
+            f"{task_id} 不是可评测的工单审核任务；可评测的任务为 "
+            + "、".join(sorted(AUDIT_TASK_IDS))
+        )
     service = get_scheduled_task_service()
     task = service.get_task(task_id)
     user = getattr(context, "current_user", None) or CurrentUser(id=store.owner_id, username=store.owner_id, display_name=store.owner_id)
-    if task is None or not _can_view_task(task, user):
-        raise ValueError("审核任务不存在或当前用户无权查看")
+    if task is None:
+        raise ValueError(f"定时任务不存在: {task_id}")
+    if not _can_view_task(task, user):
+        raise ValueError(f"当前用户无权查看该定时任务: {task_id}")
     limit = min(50, max(1, int(args.get("limit", 10))))
     registry = get_data_registry().resolve()
     rows = []

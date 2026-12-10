@@ -100,10 +100,17 @@ def _family_latest(entries: list[dict]) -> list[dict]:
 
 @router.get("/audit-tasks")
 async def list_audit_tasks(user: CurrentUser = Depends(require_admin_user)) -> dict:
+    """可冻结为评测数据的审核任务。
+
+    只列 evaluation.AUDIT_TASK_IDS 这一份权威白名单。此前还按 "work_order_audit"
+    模糊匹配，把不可评测的 gd_fault_work_order_audit 也列进了下拉，管理员选中后
+    executions 一进来就按白名单拒绝，报"审核任务不存在或当前用户无权查看"
+    （2026-12-10 线上反馈）。可评测任务必须是有 ops_audit 工件的审核任务，故障单
+    没有该工件，属另一类产物，不应出现在这里。
+    """
     def read() -> dict:
         service = get_scheduled_task_service()
-        tasks = [task for task in service.list_tasks()
-                 if task.task_id in evaluation.AUDIT_TASK_IDS or "work_order_audit" in task.task_id]
+        tasks = [task for task in service.list_tasks() if task.task_id in evaluation.AUDIT_TASK_IDS]
         return {"tasks": [{"task_id": task.task_id, "name": task.name, "enabled": task.enabled,
                            "execution_mode": task.execution_mode,
                            "last_run_at": task.last_run_at.isoformat() if task.last_run_at else None}
