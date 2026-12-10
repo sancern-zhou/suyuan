@@ -17,8 +17,11 @@ import structlog
 import yaml
 
 from app.utils.path_config import format_agent_path
+from app.agent.memory.memory_paths import memory_workspace
 
 logger = structlog.get_logger(__name__)
+
+_LOOKUP_LINE_LIMIT = 160
 
 
 class CuratedFactStore:
@@ -258,10 +261,49 @@ class CuratedFactStore:
                 f"来源：{metadata.get('source_ref', '未记录，待核验')}"
             )
             if len(lines) >= self.INDEX_LIMIT or used + len(line) > self.INDEX_CHAR_LIMIT:
-                lines.append("- 其余事实未载入；需要时查看记忆目录。")
+                # 事实目录不在仓库根下的同名位置：必须给出可解析路径，否则模型会按层名
+                # 猜 `facts` / `memory/facts` 而读不到（历史轨迹中为工具失败首因）。
+                lines.append(
+                    f"- 其余事实未载入；需要时用 list_directory 查看 `{format_agent_path(self.root)}`，"
+                    "再用 grep 或 read_file 按需读取，不要凭层名猜测目录。"
+                )
                 break
             lines.append(line)
             used += len(line)
         if not lines:
             return ""
         return "## 已整理事实索引\n" + "\n".join(lines)
+
+
+def facts_lookup_notes(
+    mode: str, user_id: str | None = None, *, char_limit: int = 12_000
+) -> str:
+    """Where a mode's fact layer really lives and what it already holds.
+
+    Layer names such as ``facts`` or ``memory`` are not readable paths: a prompt that
+    only names the layer sends the model looking for files that do not exist. The
+    injected index also stops at its char budget, so most facts of a large store are
+    invisible unless the model is told the directory to search.
+    """
+    store = CuratedFactStore(memory_workspace(mode, user_id))
+    today = date.today().isoformat()
+    records = sorted(
+        (record for record in store._records() if not store._is_expired(record, today)),
+        key=lambda record: record.get("metadata", {}).get("created_at", ""),
+        reverse=True,
+    )
+    lines = [f"事实目录（只读；写入只能用记忆管理工具）：`{format_agent_path(store.root)}`"]
+    if not records:
+        return "\n".join([*lines, "当前没有事实。"])
+    listed, used = [], 0
+    for record in records:
+        line = store._one_line(f"- {record.get('description', '')}", _LOOKUP_LINE_LIMIT)
+        if used + len(line) > char_limit:
+            break
+        listed.append(line)
+        used += len(line)
+    lines.append(f"已有事实 {len(records)} 条（按写入时间倒序，先列出 {len(listed)} 条）：")
+    lines.extend(listed)
+    if len(listed) < len(records):
+        lines.append(f"- 其余 {len(records) - len(listed)} 条未列出：在该目录内 grep 关键词确认，不要按层名猜路径。")
+    return "\n".join(lines)

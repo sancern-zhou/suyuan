@@ -38,6 +38,7 @@ from app.tools.resource_refs import build_file_ref
 from app.utils.path_config import (
     PROJECT_ROOT,
     agent_content_read_roots,
+    get_data_registry,
     is_agent_sensitive_path,
     is_path_within,
     resolve_agent_path,
@@ -98,6 +99,10 @@ class ReadFileTool(LLMTool):
 
     # 建议分页行数（用于大文件提示；未显式传 limit 时不自动分页）
     DEFAULT_LIMIT = 1000
+
+    # 提示词与技能按层名称呼记忆（facts / memory / .dreams）。层名不是仓库根下的
+    # 可读路径：读不到时要把模型引回索引链接，而不是让它换一个层名继续猜。
+    MEMORY_LAYER_NAMES = {"facts", "memory", ".dreams"}
 
     # 模型可见正文预览的字符预算（与 llm_resume.content_preview 一致）
     CONTENT_PREVIEW_CHARS = 2000
@@ -188,11 +193,7 @@ class ReadFileTool(LLMTool):
             # 2. 检查文件是否存在
             if not resolved_path.exists():
                 suggestions = self._suggest_similar_files(resolved_path)
-                hint = (
-                    f"同目录下存在名称相近的文件: {'、'.join(suggestions)}，请确认是否想读取其中之一"
-                    if suggestions
-                    else "请确认路径拼写，必要时先用 list_directory 查看目录内容"
-                )
+                hint = self._not_found_hint(path, suggestions)
                 return {
                     "success": False,
                     "data": {"error": "文件不存在", "suggestions": suggestions, "hint": hint},
@@ -315,6 +316,23 @@ class ReadFileTool(LLMTool):
                 "summary": f"无法访问目录: {dir_path.name}"
             }
 
+    def _not_found_hint(self, path: str, suggestions: list[str]) -> str:
+        if self._is_memory_layer_guess(path):
+            return (
+                "这是记忆的层名，不是可读路径。事实层按上下文“已整理事实索引”里的链接读取，"
+                "未载入的部分按索引末尾给出的目录查看；常驻记忆 MEMORY.md 的路径见系统说明。"
+            )
+        if suggestions:
+            return f"同目录下存在名称相近的文件: {'、'.join(suggestions)}，请确认是否想读取其中之一"
+        return "请确认路径拼写，必要时先用 list_directory 查看目录内容"
+
+    def _is_memory_layer_guess(self, path: str) -> bool:
+        """A bare layer name outside the data registry, as opposed to a real memory path."""
+        text = str(path or "").strip().replace("\\", "/").strip("/")
+        if not text or text.rsplit("/", 1)[-1] not in self.MEMORY_LAYER_NAMES:
+            return False
+        return get_data_registry().name.lower() not in text.lower()
+
     def _suggest_similar_files(self, resolved_path: Path) -> list[str]:
         """Suggest nearby filenames without attempting to read them automatically."""
         try:
@@ -323,7 +341,9 @@ class ReadFileTool(LLMTool):
                 return []
             target = resolved_path.name
             candidates = [entry.name for entry in parent.iterdir() if entry.name != target]
-            close = difflib.get_close_matches(target, candidates, n=3, cutoff=0.5)
+            # 0.6 keeps real typos (report.cvs -> report.csv) and drops unrelated
+            # neighbours of the same length (memory -> deploy at exactly 0.5).
+            close = difflib.get_close_matches(target, candidates, n=3, cutoff=0.6)
             if close:
                 return close
             stem = resolved_path.stem

@@ -14,6 +14,7 @@ import structlog
 from app.agent.workflow.registry import active_workflow_registry
 from app.social.assistant_request import require_assistant_request
 from app.tools.scheduled_tasks.session_identity import resolve_task_user
+from app.utils.argument_coercion import coerce_bool_flag, coerce_json_object
 from app.utils.path_config import get_data_registry, resolve_agent_path
 
 _LIVE_TASKS = set()
@@ -369,12 +370,15 @@ class AssistantRunService:
         project, owner = settings.project_id, user.id
         kwargs = dict(kwargs)
         raw_background = kwargs.pop("run_in_background", None)
+        # 委派负载可能整包被模型序列化成 JSON 字符串（历史轨迹实测）：不在这里
+        # 解析的话，goal 提取与下游 execute 都会按字符串处理而失败。
+        kwargs["workflow"] = coerce_json_object(kwargs.get("workflow")) or kwargs.get("workflow")
         # 阶段 B：助手委派默认后台执行（首轮先答复计划，结果在交付边界按
         # 内联/溢出策略整合）；显式传 false 才同步等待。开关可按部署回退。
-        if raw_background is None:
-            background = bool(settings.assistant_delegation_background_default)
-        else:
-            background = bool(raw_background)
+        # 布尔可能以字符串送达（"false"/"true"）：bool("false") 是 True，必须按字面读。
+        background = coerce_bool_flag(
+            raw_background, default=settings.assistant_delegation_background_default
+        )
         if kwargs.get("background_task_id") or kwargs.get("cancel_background_task"):
             raise ValueError("查询或停止委派请使用 manage_assistant_runs")
         run_id = "delegation_" + uuid4().hex
