@@ -356,10 +356,22 @@ def test_stream_adapter_converts_reasoning_text_and_tool_call_events():
         "type": "message_delta",
         "data": {
             "stop_reason": "tool_use",
-            "usage": {"input_tokens": 20, "output_tokens": 10, "cache_read_input_tokens": 0},
+            "usage": {"input_tokens": 20, "output_tokens": 10},
         },
     }
     assert events[-1] == {"type": "message_stop", "data": {}}
+
+
+def test_chat_usage_preserves_missing_fields_and_explicit_cache_zero():
+    reply = {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]}
+    assert convert_chat_response_to_anthropic(reply)["usage"] == {}
+    reply["usage"] = {"prompt_tokens": 3, "prompt_tokens_details": {"cached_tokens": 0}}
+    assert convert_chat_response_to_anthropic(reply)["usage"] == {"input_tokens": 3, "cache_read_input_tokens": 0}
+
+    adapter = ChatCompletionsStreamAdapter(model="fixture")
+    adapter.feed_chunk({"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}],
+                        "usage": reply["usage"]})
+    assert adapter.finish()[-2]["data"]["usage"] == {"input_tokens": 3, "cache_read_input_tokens": 0}
 
 
 def test_stream_adapter_waits_for_tool_call_finish_before_emitting_tool_use():

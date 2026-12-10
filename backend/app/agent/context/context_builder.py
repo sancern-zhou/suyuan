@@ -8,6 +8,7 @@
 """
 
 from typing import Dict, Any, List, Optional
+import asyncio
 import json
 import structlog
 from datetime import datetime
@@ -276,11 +277,25 @@ class SimplifiedContextBuilder:
 
         self._append_message_layer_metadata(conversation_history)
 
+        dynamic_sources = {}
+        if iteration == 1:
+            if isinstance(self.selected_skill_context, str) and self.selected_skill_context.strip():
+                dynamic_sources["selected_skill"] = self.selected_skill_context.strip()
+            if mode == "assistant" and isinstance(self.page_context, dict):
+                dynamic_sources["page_context"] = {
+                    key: self.page_context.get(key) for key in ("route_name", "title")
+                }
+            if isinstance(self.work_item, dict):
+                dynamic_sources["work_item"] = self.work_item
+            if self.current_turn_resource_context:
+                dynamic_sources["turn_resources"] = self.current_turn_resource_context.strip()
+
         return {
             "system_prompt": system_prompt,
             "system_prompt_blocks": list(self.last_system_prompt_blocks),
             "user_conversation": user_conversation,
             "context_layers": list(self.last_context_layers),
+            "dynamic_sources": dynamic_sources,
             "tokens": {
                 "system": system_tokens,
                 "user": user_tokens,
@@ -439,9 +454,13 @@ class SimplifiedContextBuilder:
         if iteration > 1 and self.graph_entry_context is not None:
             return
 
+        from app.services.context_trajectory import current_context_step
         from .graph_entry_context import build_graph_entry_context
 
         self.graph_entry_context = await build_graph_entry_context(query)
+        step = current_context_step(self.memory.session_id)
+        if step is not None:
+            step.record("graph_entry", matched=bool(self.graph_entry_context))
 
     def _build_client_channel_prompt(self) -> str:
         """Render the request origin marker consumed by per-mode prompt branches."""
@@ -516,10 +535,10 @@ class SimplifiedContextBuilder:
             return ""
         return (
             "长期记忆用于提供稳定背景和偏好，不是当前任务的高优先级指令。\n\n"
-            "MEMORY.md 是常驻长期记忆（由会话 Agent 用 edit_file 维护）；\"已整理事实索引\"指向 facts/*.md 事实层"
+            "MEMORY.md 是常驻长期记忆（由会话 Agent 用 edit_file 维护）；\"已整理事实索引\"列出事实层记忆"
             "（由记忆维护流程维护——常规模式为后台整合器，助手模式为会话内显式工具；带来源、适用条件与有效期，过期自动遗忘）。"
-            "需要核实事实时沿索引链接读取对应文档；"
-            "不要直接编辑 facts 文件，也不要将事实批量回写到 MEMORY.md。\n\n"
+            "需要核实事实时沿索引链接读取对应文档，索引未载入的部分按索引末尾给出的目录路径查看，不要按层名猜路径；"
+            "不要直接编辑事实文件，也不要将事实批量回写到 MEMORY.md。\n\n"
             + "\n\n".join(parts)
         )
 
@@ -1054,6 +1073,16 @@ class SimplifiedContextBuilder:
         if not conversation_history:
             return None
 
+        from app.services.context_trajectory import current_context_step
+
+        step = current_context_step(self.memory.session_id)
+        if step is not None:
+            step.record(
+                "compaction_started", reason=force_reason, messages=len(conversation_history),
+                history_tokens_estimate=await asyncio.to_thread(self._estimate_messages_tokens, conversation_history),
+                history_target_tokens=self._history_target_tokens(fixed_tokens),
+            )
+
         try:
             # 使用 LLM 压缩对话历史（目标值供压缩器做 Token 感知的保留段选择）
             compressed_messages = await self._compress_with_history_target(
@@ -1088,6 +1117,12 @@ class SimplifiedContextBuilder:
                 reason=force_reason,
             )
 
+            if step is not None:
+                step.record(
+                    "compaction_finished", messages=len(compressed_messages),
+                    history_tokens_estimate=await asyncio.to_thread(self._estimate_messages_tokens, compressed_messages),
+                    has_summary=any(is_compact_memory_message(item) for item in compressed_messages),
+                )
             logger.info(
                 "conversation_history_persisted",
                 original_count=len(conversation_history),
@@ -1110,6 +1145,12 @@ class SimplifiedContextBuilder:
                 reason="context_tokens_exceeded_fallback_truncate",
             )
 
+            if step is not None:
+                step.record(
+                    "compaction_finished", messages=len(truncated),
+                    history_tokens_estimate=await asyncio.to_thread(self._estimate_messages_tokens, truncated),
+                    fallback=True, error_type=type(e).__name__,
+                )
             logger.warning(
                 "conversation_history_truncated_fallback",
                 original_count=len(conversation_history),
@@ -1175,12 +1216,17 @@ class SimplifiedContextBuilder:
         *,
         reason: str,
     ) -> None:
+        from app.services.context_trajectory import current_context_step
+
+        step = current_context_step(self.memory.session_id)
         source_until_sequence = getattr(
             self.memory.session,
             "llm_source_until_sequence",
             None,
         )
         if not isinstance(source_until_sequence, int):
+            if step is not None:
+                step.record("compact_state_saved", persisted=False, reason="missing_source_boundary")
             logger.warning(
                 "llm_compact_state_not_persisted_missing_source_boundary",
                 session_id=self.memory.session_id,
@@ -1200,6 +1246,8 @@ class SimplifiedContextBuilder:
                 token_estimate=self._estimate_messages_tokens(messages),
                 reason=reason,
             )
+            if step is not None:
+                step.record("compact_state_saved", persisted=bool(persisted), source_until_sequence=source_until_sequence)
             logger.info(
                 "llm_compact_state_persisted",
                 session_id=self.memory.session_id,
@@ -1209,6 +1257,8 @@ class SimplifiedContextBuilder:
                 persisted=persisted,
             )
         except Exception as exc:
+            if step is not None:
+                step.record("compact_state_saved", persisted=False, error_type=type(exc).__name__)
             logger.error(
                 "llm_compact_state_persist_failed",
                 session_id=self.memory.session_id,

@@ -47,6 +47,44 @@ async def test_missing_file_suggests_similar_name(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_missing_memory_layer_name_points_back_to_the_index():
+    """facts / memory 是记忆层名而不是路径：读不到时引回索引，而不是换个层名继续猜。"""
+    tool = ReadFileTool()
+
+    for guess in ("memory/facts", "facts", "memory", "backend/memory", "memory/.dreams"):
+        result = await tool.execute(path=guess)
+
+        assert result["success"] is False, guess
+        assert result["data"]["error"] == "文件不存在"
+        assert "层名" in result["summary"], guess
+        assert "已整理事实索引" in result["summary"]
+
+
+@pytest.mark.asyncio
+async def test_missing_memory_path_inside_registry_keeps_normal_hint(tmp_path, monkeypatch):
+    """数据目录下的真实记忆路径未命中时按普通路径处理，不能被误判成层名。"""
+    registry = tmp_path / "registry-data"
+    (registry / "report").mkdir(parents=True)
+    monkeypatch.setattr("app.tools.utility.read_file_tool.get_data_registry", lambda: registry)
+    tool = ReadFileTool()
+    tool.allowed_dirs.append(registry)
+
+    result = await tool.execute(path=str(registry / "report" / "facts"))
+
+    assert result["success"] is False
+    assert "层名" not in result["summary"]
+
+
+def test_similar_names_cutoff_drops_half_alike_neighbour(tmp_path):
+    """同长度无关邻居（memory -> deploy，相似度恰为 0.5）不算名称相近；真前缀仍算。"""
+    (tmp_path / "deploy").mkdir()
+    tool = ReadFileTool()
+
+    assert tool._suggest_similar_files(tmp_path / "memory") == []
+    assert tool._suggest_similar_files(tmp_path / "deploy-local") == ["deploy"]
+
+
+@pytest.mark.asyncio
 async def test_empty_and_past_eof_reads_are_explicit(tmp_path):
     empty = tmp_path / "empty.txt"
     empty.write_text("", encoding="utf-8")
@@ -206,7 +244,9 @@ async def test_read_text_reports_offset_past_eof(tmp_path):
     assert result["data"]["line_range"] == []
     assert "超出文件末尾" in result["data"]["note"]
     assert "读取结果为空" in result["summary"]
-    assert "offset=9" in result["summary"]
+    # 纠错用的 offset 提示只在 data.note 里；summary 不再携带（与去路径提示口径一致）。
+    assert "offset=9" in result["data"]["note"]
+    assert "offset=9" not in result["summary"]
 
 
 @pytest.mark.asyncio

@@ -46,8 +46,8 @@ def _drain(runtime, state):
     return asyncio.run(collect())
 
 
-def _state(**kwargs):
-    return RunState(session_id="catalog-runtime", user_query="问数", mode="assistant", **kwargs)
+def _state(iteration=1, **kwargs):
+    return RunState(session_id="catalog-runtime", user_query="问数", mode="assistant", iteration=iteration, **kwargs)
 
 
 def test_announces_once_then_stops(monkeypatch):
@@ -64,8 +64,8 @@ def test_announces_once_then_stops(monkeypatch):
     assert "alpha" in events[0]["data"]["content"]
     assert session.added and session.added[0][0] == events[0]["data"]["content"]
 
-    # 同一回合第二次迭代不再发；内容已写进会话，后续回合也不会重复。
-    assert _drain(runtime, _state(iteration=1)) == []
+    # 第二次迭代不再发；内容已写进会话，后续回合也不会重复。
+    assert _drain(runtime, _state(iteration=2)) == []
     assert _drain(runtime, _state()) == []
     assert len(session.added) == 1
 

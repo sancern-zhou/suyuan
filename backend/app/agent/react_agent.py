@@ -66,6 +66,19 @@ def _memory_message_hash(message: Dict[str, Any]) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
+def _consolidation_facts_notes(mode: str, user_id: Optional[str]) -> str:
+    """Fact-layer pointer for one consolidation batch; empty when it cannot be read."""
+
+    from .memory.curated_facts import facts_lookup_notes
+
+    try:
+        return facts_lookup_notes(mode, user_id)
+    except (ValueError, OSError) as exc:
+        # 现状读不到不应让整合停摆：没有清单时整合器仍可按 MEMORY.md 判重后写入。
+        logger.warning("consolidation_facts_overview_unavailable", mode=mode, error=str(exc))
+        return ""
+
+
 def _is_human_feedback_resume(user_query: str) -> bool:
     """Identify the generic UI handoff that should trigger immediate Agent consolidation."""
 
@@ -1381,6 +1394,7 @@ class ReActAgent:
                     prompt = self._build_consolidation_prompt(
                         batch, mode, existing_memory,
                         source_session_id=session_id, start_index=start,
+                        facts_notes=_consolidation_facts_notes(mode, user_id),
                     )
                     from .memory_consolidator_factory import create_memory_consolidator_agent
                     consolidator_agent = create_memory_consolidator_agent()
@@ -1435,12 +1449,13 @@ class ReActAgent:
         *,
         source_session_id: str = "",
         start_index: int = 0,
+        facts_notes: str = "",
     ) -> str:
         """
         构建记忆整合提示词
 
         两层记忆契约：常驻 MEMORY.md 由会话 Agent 维护，此处仅作只读判重背景；
-        整合器只写事实层 facts/*.md（带来源、适用条件与可选失效日期）。
+        整合器只写事实层（每条事实一个文件，带来源、适用条件与可选失效日期）。
 
         Args:
             messages: 消息列表
@@ -1448,6 +1463,7 @@ class ReActAgent:
             existing_memory: 既有常驻记忆（MEMORY.md）内容，仅用于判重
             source_session_id: 来源会话 ID
             start_index: 本批消息在会话中的起始序号
+            facts_notes: 事实层现状（真实目录与已有事实清单），由调用方解析
 
         Returns:
             整合提示词
@@ -1458,7 +1474,7 @@ class ReActAgent:
         )
 
         prompt_parts = [
-            "请分析以下对话内容，把值得长期保留的稳定事实写入事实层记忆（facts/*.md）。",
+            "请分析以下对话内容，把值得长期保留的稳定事实写入事实层记忆。",
             "",
             "## 模式",
             mode,
@@ -1476,6 +1492,10 @@ class ReActAgent:
                 "```",
                 ""
             ])
+
+        # 事实层现状：只给层名会让整合器按 `facts`、`memory` 猜路径去读而失败。
+        if facts_notes.strip():
+            prompt_parts.extend(["## 事实层现状（只读）", facts_notes.strip(), ""])
 
         # 添加对话内容和任务
         prompt_parts.extend([
@@ -1498,7 +1518,12 @@ class ReActAgent:
             "5. 给出简洁总结（不超过50字）",
             "",
             "**注意事项**：",
-            "- 避免重复入库：先核对既有常驻记忆，再核对事实层是否已有相似事实（有则用 replace_memory）",
+            (
+                "- 避免重复入库：先核对既有常驻记忆，再核对上方事实层现状（有则用 replace_memory）；"
+                "清单未覆盖时在事实层现状给出的目录内 grep 关键词，不要按层名猜路径"
+                if facts_notes.strip()
+                else "- 避免重复入库：先核对既有常驻记忆，已有相似事实的用 replace_memory 更新"
+            ),
             "- 一次性的任务细节、临时数据、纯操作过程不要入库",
             "- 优先保留高价值信息（用户偏好 > 领域知识 > 模式方法论 > 环境信息）",
             ""

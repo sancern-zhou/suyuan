@@ -151,3 +151,85 @@ async def test_memory_tools_refuse_consolidator_target_mode(tmp_path, monkeypatc
     finally:
         for module in (remember_mod, replace_mod, remove_mod):
             module._memory_context.set((None, None))
+
+
+def test_curated_facts_index_truncation_note_gives_real_directory(tmp_path):
+    """索引装不下时给出真实目录：层名不是路径，否则其余事实对模型不可达。"""
+    from app.utils.path_config import format_agent_path
+
+    store = CuratedFactStore(tmp_path)
+    for index in range(60):
+        store.add(
+            fact=f"事实 {index}：" + "口径说明" * 40,
+            category="领域知识",
+            source_ref=f"session-{index}:" + "x" * 120,
+            applies_when="report 模式",
+        )
+
+    index = store.index()
+
+    assert "其余事实未载入" in index
+    assert format_agent_path(store.root) in index
+    assert "查看记忆目录" not in index
+
+
+def test_facts_lookup_notes_give_directory_and_skip_expired(tmp_path, monkeypatch):
+    """整合器现状：真实目录 + 未过期事实的描述清单。"""
+    from app.agent.memory.curated_facts import facts_lookup_notes
+    from app.agent.memory.memory_paths import memory_workspace
+    from app.utils.path_config import format_agent_path
+
+    monkeypatch.setattr("app.agent.memory.memory_paths.get_memory_dir", lambda: tmp_path)
+    store = CuratedFactStore(memory_workspace("report"))
+    store.add(
+        fact="长期有效的口径", category="project",
+        source_ref="session:1", applies_when="当前任务",
+    )
+    (store.root / "fact-expired0000000000.md").write_text(
+        "---\n"
+        "name: fact-expired0000000000\n"
+        "description: 临时口径，月底失效\n"
+        "metadata:\n"
+        "  type: project\n"
+        f"  valid_until: '{(date.today() - timedelta(days=1)).isoformat()}'\n"
+        "---\n\n"
+        "临时口径，月底失效\n",
+        encoding="utf-8",
+    )
+
+    notes = facts_lookup_notes("report")
+
+    assert f"`{format_agent_path(store.root)}`" in notes
+    assert "已有事实 1 条" in notes
+    assert "长期有效的口径" in notes
+    assert "临时口径" not in notes
+
+
+def test_facts_lookup_notes_report_how_many_are_not_listed(tmp_path, monkeypatch):
+    from app.agent.memory.curated_facts import facts_lookup_notes
+    from app.agent.memory.memory_paths import memory_workspace
+
+    monkeypatch.setattr("app.agent.memory.memory_paths.get_memory_dir", lambda: tmp_path)
+    store = CuratedFactStore(memory_workspace("report"))
+    for index in range(8):
+        store.add(
+            fact=f"事实 {index} " + "说明" * 60, category="领域知识",
+            source_ref="session:1", applies_when="当前任务",
+        )
+
+    notes = facts_lookup_notes("report", char_limit=300)
+
+    assert "已有事实 8 条" in notes
+    assert "先列出" in notes
+    assert "其余" in notes and "条未列出" in notes
+
+
+def test_facts_lookup_notes_for_empty_store(tmp_path, monkeypatch):
+    from app.agent.memory.curated_facts import facts_lookup_notes
+
+    monkeypatch.setattr("app.agent.memory.memory_paths.get_memory_dir", lambda: tmp_path)
+
+    notes = facts_lookup_notes("report")
+
+    assert "当前没有事实" in notes
+    assert "/facts`" in notes.replace("\\", "/")

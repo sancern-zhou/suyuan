@@ -22,7 +22,7 @@ class Service:
     @trajectory.trace_model_call
     async def stream(self, messages):
         events = [
-            {"type": "message_start", "data": {"usage": {"input_tokens": 20}}},
+            {"type": "message_start", "data": {"model": "upstream-version", "usage": {"input_tokens": 20}}},
             {"type": "content_block_start", "data": {"index": 0, "block": {"type": "thinking", "thinking": ""}}},
             {"type": "content_block_delta", "data": {"index": 0, "delta": {"type": "thinking_delta", "thinking": "consider"}}},
             {"type": "content_block_start", "data": {"index": 1, "block": {"type": "tool_use", "id": "a", "name": "query", "input": {}}}},
@@ -52,6 +52,7 @@ async def test_stream_assembles_thinking_tool_json_and_usage_without_changing_ev
         events = [event async for event in Service().stream([])]
     assert len(events) == 7
     record = store.read("stream-session")["records"][0]
+    assert record["model"] == record["response_model"] == "upstream-version"
     assert record["response"]["content"][0]["thinking"] == "consider"
     assert record["response"]["content"][1]["input"] == {"city": "南昌"}
     assert record["response"]["usage"]["input_tokens"] == 20
