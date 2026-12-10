@@ -29,9 +29,9 @@ test('every settings menu entry declares settingsGroup so it cannot be filtered 
   assert.ok(entries.length > 10, 'sidebar entry scan found too few entries')
 
   const inSettings = entries.filter(item => /settingsGroup: true/.test(item.body))
-  // 原有八个管理入口 + 评测标注
+  // 原有八个管理入口 + 评测标注 + 调用轨迹评测
   assert.deepEqual(inSettings.map(item => item.id).sort(), [
-    'fetchers', 'file-manager', 'ops-audit-evaluation', 'plugin-management',
+    'evaluation-trajectory', 'fetchers', 'file-manager', 'ops-audit-evaluation', 'plugin-management',
     'quick-prompts-management', 'scheduled-tasks', 'session-history',
     'skills-management', 'tools-management'
   ])

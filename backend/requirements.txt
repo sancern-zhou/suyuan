@@ -71,6 +71,7 @@ pymysql==1.1.1
 
 # Scheduling
 apscheduler==3.10.4
+portalocker>=2.7.0,<3.0.0  # Cross-process trajectory report job locks
 
 # Vector Database (for Agent long-term memory)
 qdrant-client==1.12.0

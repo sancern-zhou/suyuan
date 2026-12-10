@@ -730,6 +730,16 @@ const allModules = [
     isAction: true,
     requiredModule: 'legacy',
     requiredFeature: 'ops_audit_evaluation'
+  },
+  {
+    id: 'evaluation-trajectory',
+    settingsGroup: true,
+    name: '调用轨迹评测',
+    abbr: '轨迹',
+    desc: '全库模型调用报告与单次运行的调用轨迹诊断',
+    adminOnly: true,
+    badge: '管理',
+    isAction: true
   }
 ]
 
@@ -865,6 +875,13 @@ const moduleIcons = {
     <svg viewBox="0 0 24 24" aria-hidden="true">
       <path d="M4 6.5h9M4 12h6M4 17.5h7" />
       <path d="m14.5 15.5 2.2 2.2 4.3-4.3" />
+    </svg>
+  `,
+  'evaluation-trajectory': `
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M3.5 17.5 9 11l4 3.5 7.5-8" />
+      <path d="M15.5 6.5h5v5" />
+      <path d="M3.5 4.5v15h17" />
     </svg>
   `,
   'skills-management': `

@@ -7,10 +7,15 @@ from collections import Counter, defaultdict
 from app.services.context_trajectory import ContextTrajectoryStore, is_trajectory_record_id
 from app.services.model_trajectory import ModelTrajectoryStore
 
-EVALUATOR_VERSION = "2"
+EVALUATOR_NAME = "context_trajectory_checks"
+EVALUATOR_VERSION = "3"
 _MAX_RUN_STEPS = 1000
 _MAX_SESSION_SCAN = 5000
 _MAX_FINDING_EXAMPLES = 50
+_MAX_CHILD_RUNS = 100
+#: 两次调用之间出现这些事件，说明模型可见的历史已被改写或用户已介入，
+#: 原样重调不能再判定为冗余。
+_HISTORY_RESET_EVENTS = frozenset({"compaction_finished", "steering_applied"})
 
 
 def _finding(step: dict, key: str, status: str, **evidence) -> dict:
@@ -138,6 +143,13 @@ def _check_counts(findings: list[dict]) -> dict:
     return {status: counts[status] for status in ("pass", "fail", "unknown")}
 
 
+def _checks_by_name(findings: list[dict]) -> dict:
+    grouped: dict[str, list[dict]] = defaultdict(list)
+    for finding in findings:
+        grouped[finding["check"]].append(finding)
+    return {name: _check_counts(rows) for name, rows in sorted(grouped.items())}
+
+
 def _usage_totals(reported: list[dict]) -> dict:
     return {
         key: sum(usage[key] for usage in reported) if reported else None
@@ -175,7 +187,7 @@ def assess_context_page(
     reported = [call["usage"] for call in linked if call["usage_reported"]]
     return {
         "target": "agent_trace", "run_id": run_id,
-        "evaluator": {"name": "context_trajectory_checks", "version": EVALUATOR_VERSION, "method": "code"},
+        "evaluator": {"name": EVALUATOR_NAME, "version": EVALUATOR_VERSION, "method": "code"},
         "scope": "page",
         "status": "available" if page["records"] else "unknown",
         "step_count": len(page["records"]), "event_counts": dict(counts),
@@ -280,6 +292,181 @@ def _tool_totals(records: list[dict]) -> dict:
             "by_tool": {name: summarize(rows) for name, rows in sorted(groups.items())}}
 
 
+def _call_id(event: dict) -> str | None:
+    call_id = event.get("tool_call_id")
+    return call_id if isinstance(call_id, str) and call_id else None
+
+
+def _call_ref(call: dict) -> dict:
+    return {"step_id": call["step"]["step_id"], "tool_call_id": call["tool_call_id"]}
+
+
+def _earlier_deliveries(steps: ContextTrajectoryStore, session_id: str, before: str) -> tuple[dict, bool]:
+    """Contract deliveries recorded in the same session before this run, and whether that view is complete."""
+    page = steps.read(session_id, before=before, limit=_MAX_SESSION_SCAN, scan_limit=_MAX_SESSION_SCAN)
+    found: dict[str, tuple[str, str | None]] = {}
+    for record in page["records"]:
+        for event in record.get("events") or []:
+            if event["type"] == "tool_discovery":
+                for tool in event.get("tools") or []:
+                    found.setdefault(tool.get("name"), (record["step_id"], event.get("tool_call_id")))
+    return found, not (page["has_more"] or page["unreadable_records"] or any(
+        record.get("dropped_events") or any(
+            event["type"] in {"runtime_event_unavailable", "assembly_unavailable"}
+            for event in record.get("events") or []
+        ) for record in page["records"]
+    ))
+
+
+def _stub_findings(calls: list[dict], records: list[dict], session_id: str, steps: ContextTrajectoryStore) -> list[dict]:
+    """Report recorded contract delivery separately from execution outcome.
+
+    A failed call carries no structured error cause, so missing delivery cannot
+    establish a parameter-contract violation.
+    """
+    findings = []
+    earlier: dict | None = None
+    earlier_complete = False
+    for call in calls:
+        if not call["stub"]:
+            continue
+        delivery = call["delivered"]
+        if delivery is None:
+            if earlier is None:
+                earlier, earlier_complete = _earlier_deliveries(steps, session_id, records[0]["step_id"])
+            delivery = earlier.get(call["tool"])
+        if delivery is not None or call["success"] is True:
+            status = "pass"
+        else:
+            status = "unknown"
+        evidence = {
+            "tool": call["tool"], "tool_call_id": call["tool_call_id"],
+            "contract_delivered_before": delivery is not None,
+            "delivery": {"step_id": delivery[0], "tool_call_id": delivery[1]} if delivery else None,
+            "success": call["success"],
+        }
+        if status == "unknown":
+            evidence["reason"] = (
+                "result_unknown" if call["success"] is None else
+                "failure_cause_unknown" if earlier_complete else "session_history_incomplete"
+            )
+        findings.append(_finding(call["step"], "stub_call", status, **evidence))
+    return findings
+
+
+def _repeat_findings(calls: list[dict], records: list[dict]) -> list[dict]:
+    """Count identical inputs without assuming the tool's state or result stayed fixed."""
+    findings = []
+    previous: dict[tuple[str, str], dict] = {}
+    for call in calls:
+        if not call["input"]:
+            continue
+        prior = previous.get((call["tool"], call["input"]))
+        previous[(call["tool"], call["input"])] = call
+        if prior is None:
+            continue
+        reason = "repeat_necessity_unknown"
+        if prior["index"] == call["index"]:
+            reason = "same_iteration_calls"
+        elif any(
+            event["type"] in _HISTORY_RESET_EVENTS
+            for step in records[prior["index"] + 1:call["index"] + 1] for event in step.get("events") or []
+        ):
+            reason = "history_reset_between_calls"
+        findings.append(_finding(
+            call["step"], "tool_call_repeat", "unknown", tool=call["tool"],
+            tool_call_id=call["tool_call_id"], repeated=_call_ref(prior), reason=reason,
+        ))
+    return findings
+
+
+def _recovery_findings(calls: list[dict], records: list[dict]) -> list[dict]:
+    """An identical call in the next complete iteration can show a retry outcome.
+
+    Changed arguments, parallel candidates and gaps leave the task relationship
+    unresolved. Each matching call is consumed at most once.
+    """
+    by_step: dict[int, list[dict]] = defaultdict(list)
+    for call in calls:
+        by_step[call["index"]].append(call)
+    iterations = [index for index, step in enumerate(records) if step.get("phase") == "iteration"]
+    findings = []
+    for index, following in zip(iterations, [*iterations[1:], None]):
+        candidates = list(by_step[following]) if following is not None else []
+        for failed in (row for row in by_step[index] if row["success"] is False):
+            matches = [row for row in candidates if failed["input"] and (
+                row["tool"], row["input"]
+            ) == (failed["tool"], failed["input"])]
+            evidence = {"tool": failed["tool"], "tool_call_id": failed["tool_call_id"]}
+            status, reason = "unknown", "retry_relationship_unknown"
+            if len(matches) == 1:
+                retry = matches[0]
+                candidates.remove(retry)
+                evidence["retry"] = _call_ref(retry)
+                complete = (
+                    records[following].get("iteration") == records[index].get("iteration", -2) + 1
+                    and not any(step.get("dropped_events") or any(
+                        event["type"] in _HISTORY_RESET_EVENTS | {"runtime_event_unavailable"}
+                        for event in step.get("events") or []
+                    ) for step in records[index:following + 1])
+                )
+                if complete and retry["success"] is not None:
+                    status = "pass" if retry["success"] is True else "unknown"
+                    reason = "identical_retry_succeeded" if status == "pass" else "identical_retry_failed"
+                else:
+                    reason = "retry_evidence_incomplete"
+            findings.append(_finding(
+                failed["step"], "tool_failure_recovery", status, reason=reason, **evidence,
+            ))
+    return findings
+
+
+def _process_findings(
+    records: list[dict], session_id: str, steps: ContextTrajectoryStore,
+) -> tuple[list[dict], dict]:
+    """Run-scoped checks over recorded tool events; nothing is inferred beyond them."""
+    calls: list[dict] = []
+    outcomes: dict[tuple[str, str], bool | None] = {}
+    delivered: dict[str, tuple[str, str | None]] = {}
+    for index, step in enumerate(records):
+        delivered_before_step = dict(delivered)
+        events = step.get("events") or []
+        assembly = next((event for event in events if event["type"] == "assembly"), {})
+        stubs = {tool["name"] for tool in assembly.get("tools") or [] if tool.get("stub")}
+        for event in events:
+            kind = event["type"]
+            if kind == "tool_result" and _call_id(event):
+                outcomes[(step["step_id"], event["tool_call_id"])] = event.get("success")
+            elif kind == "tool_discovery":
+                for tool in event.get("tools") or []:
+                    delivered.setdefault(tool.get("name"), (step["step_id"], event.get("tool_call_id")))
+            elif kind == "tool_use" and event.get("tool") and _call_id(event):
+                calls.append({
+                    "index": index, "step": step, "tool": event["tool"], "tool_call_id": event["tool_call_id"],
+                    "input": event.get("input_sha256"), "stub": event["tool"] in stubs,
+                    "delivered": delivered_before_step.get(event["tool"]),
+                })
+    for call in calls:
+        call["success"] = outcomes.get((call["step"]["step_id"], call["tool_call_id"]))
+    findings = [
+        *_stub_findings(calls, records, session_id, steps),
+        *_repeat_findings(calls, records),
+        *_recovery_findings(calls, records),
+    ]
+    stub_calls = [call for call in calls if call["stub"]]
+    process = {
+        "tool_calls": len(calls),
+        "failed_tool_calls": sum(call["success"] is False for call in calls),
+        "repeated_tool_calls": sum(finding["check"] == "tool_call_repeat" for finding in findings),
+        "stub_calls": len(stub_calls),
+        "stub_calls_without_recorded_delivery": sum(
+            not finding["evidence"]["contract_delivered_before"]
+            for finding in findings if finding["check"] == "stub_call"
+        ),
+    }
+    return findings, process
+
+
 def _run_lifecycle(records: list[dict]) -> dict:
     root = next((step for step in reversed(records) if step["phase"] == "run"), None)
     delivery = next(
@@ -320,11 +507,13 @@ def assess_context_run(
                     step_refs[request_id].append((step, event))
                 else:
                     malformed_refs += 1
+    process_findings, process = _process_findings(records, session_id, steps)
+    findings.extend(process_findings)
 
     unreadable_models = 0
     model_scan_truncated = False
     calls: dict[str, dict] = {}
-    child_runs = set()
+    child_runs: dict[tuple[str, str], dict] = {}
     unlinked_local_calls = 0
     for index, model in enumerate(models.iter_session_records(session_id)):
         if index >= _MAX_SESSION_SCAN:
@@ -343,7 +532,12 @@ def assess_context_run(
         else:
             observation = _model_metrics(model, {"request_id": request_id}, linked=False)
         if (model.get("session_id"), model.get("run_id")) != (session_id, run_id):
-            child_runs.add((model.get("session_id"), model.get("run_id")))
+            child = child_runs.setdefault((model.get("session_id"), model.get("run_id")), {
+                "session_id": model.get("session_id"), "run_id": model.get("run_id"),
+                "parent_run_id": model.get("parent_run_id"), "parent_tool_call_id": model.get("parent_tool_call_id"),
+                "model_calls": 0,
+            })
+            child["model_calls"] += 1
             observation["child_run"] = True
         elif not linked:
             unlinked_local_calls += 1
@@ -368,11 +562,13 @@ def assess_context_run(
     by_source = defaultdict(list)
     for call in calls.values():
         by_source[call["source"] or "unknown"].append(call)
-    examples = [finding for finding in findings if finding["status"] != "pass"]
+    # Failures are what a reviewer opens a run for; unknowns must not push them out of the sample.
+    examples = [finding for finding in findings if finding["status"] == "fail"]
+    examples += [finding for finding in findings if finding["status"] == "unknown"]
     return {
         "target": "agent_trace", "scope": "run", "run_id": run_id,
         "status": "unknown" if not records and not calls else ("partial" if incomplete else "available"),
-        "evaluator": {"name": "context_trajectory_checks", "version": EVALUATOR_VERSION, "method": "code"},
+        "evaluator": {"name": EVALUATOR_NAME, "version": EVALUATOR_VERSION, "method": "code"},
         "run": lifecycle,
         "coverage": {
             "session_steps": len(records), "session_steps_truncated": page["has_more"],
@@ -384,10 +580,14 @@ def assess_context_run(
             "child_runs_with_model_records": len(child_runs),
             "child_model_calls": sum(bool(call.get("child_run")) for call in calls.values()),
         },
+        "child_runs": list(child_runs.values())[:_MAX_CHILD_RUNS],
+        "child_runs_truncated": len(child_runs) > _MAX_CHILD_RUNS,
         "event_counts": dict(event_counts),
         "models": _model_totals(list(calls.values()), partial=incomplete),
         "models_by_source": {name: _model_totals(rows, partial=incomplete) for name, rows in sorted(by_source.items())},
         "tools": _tool_totals(records),
-        "checks": _check_counts(findings), "finding_examples": examples[:_MAX_FINDING_EXAMPLES],
+        "process": process,
+        "checks": _check_counts(findings), "checks_by_name": _checks_by_name(findings),
+        "finding_examples": examples[:_MAX_FINDING_EXAMPLES],
         "finding_examples_truncated": len(examples) > _MAX_FINDING_EXAMPLES,
     }
