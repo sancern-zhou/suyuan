@@ -519,7 +519,7 @@ def summarize(
                 "groups": len(repeats),
                 "by_tool": dict(redundant_by_tool.most_common(12)),
                 "worst_groups": [
-                    {"count": count, "tool": key[2], "session": key[0][:48],
+                    {"count": count, "tool": key[2], "session": key[0], "run_id": key[1],
                      "input_head": input_heads.get(key) or key[3][:120]}
                     for key, count in sorted(repeats.items(), key=lambda item: -item[1])[:6]
                 ],
@@ -543,10 +543,11 @@ def summarize(
             }
             for key, buckets in durations.items()
         },
+        # Identifiers stay whole: the page links a row back to its run diagnosis.
         "largest_contexts": [
             {"msgs_chars": call.msgs_chars, "msgs_n": call.msgs_n, "source": call.source,
-             "started_at": call.started_at, "session_id": call.session_id[:48],
-             "run_id": call.run_id[:48], "tool_result_chars": call.parts.get("tool_result", 0),
+             "started_at": call.started_at, "session_id": call.session_id,
+             "run_id": call.run_id, "tool_result_chars": call.parts.get("tool_result", 0),
              "multimodal_chars": call.parts.get("multimodal", 0)}
             for call in largest
         ],
