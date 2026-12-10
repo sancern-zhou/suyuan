@@ -75,7 +75,14 @@ async def detail(review_id: str, user: CurrentUser = Depends(require_current_use
 
 @router.post("/{review_id}/decision")
 def decide(review_id: str, request: HumanDecision, user: CurrentUser = Depends(require_current_user)):
-    get_record(review_id)
+    record = get_record(review_id)
+    from config.settings import settings
+
+    if settings.project_id == "jiangsu-ops":
+        from app.services.jiangsu_work_order_review_workbench import is_fault_work_order_record
+
+        if is_fault_work_order_record(record):
+            raise HTTPException(409, "请在故障工单审核工作台反馈研判结果")
     try:
         return {"review": decide_review(review_id, request.model_dump(mode="json"),
                                         {"user_id": user.id, "username": user.username})}

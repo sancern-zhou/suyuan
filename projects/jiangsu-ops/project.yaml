@@ -343,6 +343,7 @@ backend:
     - jiangsu_fetch_qc_run_logs
     - jiangsu_fetch_qc_monitoring_curve
     - jiangsu_fetch_review_evidence
+    - jiangsu_submit_fault_work_order_review
     # 门禁与设备台账接口工具已下线（2026-09-22）：门禁平台无数据（实测5站31天0条）；
     # 设备台账公共部分改由 execute_jiangsu_mart_sql 查 jiangsu_mart.dim_device。
     # 智能事件中心 PostgreSQL 结构化查询（只读 SELECT，事件中心表白名单）。

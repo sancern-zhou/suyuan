@@ -47,24 +47,21 @@ async def start_scheduled_task_service() -> None:
         from app.scheduled_tasks import init_service, start_service
         from app.scheduled_tasks.event_result_hooks import register_event_result_handler
 
-        # 江苏智能事件结果落库回调：项目域经 event_result_hooks 订阅共享事件引擎
-        # （该机制本就为项目解耦设计），仅江苏部署注册；回调进程本地，web 与 worker
-        # 都执行本函数，注册语义不变。
+        agent_factory = create_react_agent
         if context.manifest.project == "jiangsu-ops":
             from app.services.jiangsu_smart_event import persist_scheduled_task_result
             from app.services.jiangsu_task_review_hooks import register_task_review_hooks
+            from app.tools.jiangsu.submit_fault_work_order_review import work_order_agent_factory
 
-            # 审核生命周期钩子（证据包同步/剔除申报硬校验/会话反馈/退回重跑）
-            # 同样仅在江苏部署注册；web 进程的审核 API 与 worker 的工具调用
-            # 都依赖本注册。
             register_task_review_hooks()
             register_event_result_handler(persist_scheduled_task_result)
+            agent_factory = work_order_agent_factory(create_react_agent)
 
         # 定时任务无人值守：默认无步数上限的交互式语义不适用，保留迭代
         # 兜底上限防止失控运行（任务编排可显式覆盖）。
         def _scheduled_agent_factory(**kwargs):
             kwargs.setdefault("max_iterations", 120)
-            return create_react_agent(**kwargs)
+            return agent_factory(**kwargs)
 
         service = init_service(agent_factory=_scheduled_agent_factory)
         from app.scheduled_tasks.jiangsu_default_tasks import ensure_project_default_tasks

@@ -293,7 +293,7 @@ const range = computed(() => faultReviewRange(props.entry, events.value, props.s
 // 时间滑条的可见视野：用户拖过就用用户的；未拖过时默认聚焦「故障开始 → 数据恢复」
 //（chainNodes 到位前 focus 为 null，先显示全程，到位后自动聚焦），没有这两个节点则全程
 const zoomChoice = ref(null)
-const focusWindow = computed(() => faultFocusWindow(props.chainNodes, range.value))
+const focusWindow = computed(() => faultFocusWindow(props.chainNodes, range.value, events.value))
 const viewRange = computed(() => zoomChoice.value || focusWindow.value || range.value)
 const onViewChange = view => {
   // 图表初始化/重绘也会发 dataZoom：与当前视野相同的回写不算用户缩放，

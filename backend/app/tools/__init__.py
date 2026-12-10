@@ -615,6 +615,11 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
         except ImportError as e:
             logger.warning("tool_import_failed", tool="jiangsu_fault_diagnosis_tools", error=str(e))
 
+    if is_project_tool_enabled(context, "legacy", "jiangsu_submit_fault_work_order_review"):
+        from app.tools.jiangsu.submit_fault_work_order_review import SubmitFaultWorkOrderReviewTool
+
+        registry.register(SubmitFaultWorkOrderReviewTool(), priority=54)
+
     if any(is_project_tool_enabled(context, "legacy", tool_name) for tool_name in {
         "jiangsu_ops_audit_fetch_dataset",
         "jiangsu_ops_audit_run_rules",

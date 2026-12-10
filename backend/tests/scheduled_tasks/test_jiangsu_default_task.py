@@ -73,17 +73,23 @@ def test_smart_event_default_task_uses_unified_judgment_skill():
     assert task.workspace_entry.enabled is True
 
 
-def test_work_order_review_default_task_targets_ops_mode_skill_and_submit_tool():
+def test_work_order_review_default_task_uses_custom_mode_and_compact_submit_tool():
     task = build_jiangsu_fault_work_order_review_task()
 
     assert task.task_id == "jiangsu_fault_work_order_review"
     assert task.event_type == "jiangsu.fault_work_order.review_requested"
-    assert task.execution_mode == "ops"
+    assert task.execution_mode == "custom"
+    assert set(task.tool_names) == {
+        "read_file", "jiangsu_fetch_station_data", "jiangsu_submit_fault_work_order_review",
+    }
     assert task.skill_id == "fault-work-order-review"
+    assert task.history_learning.enabled is True
+    assert task.result_requirements == []
     assert "payload.evidence_pack_path" in task.prompt
     assert "fault-work-order-review Skill" in task.prompt
-    assert "SOP-03" in task.prompt
-    assert "submit_task_review" in task.prompt
+    assert "feedback_path" in task.prompt
+    assert "jiangsu_submit_fault_work_order_review" in task.prompt
+    assert "submit_task_review" not in task.prompt
     assert "M1-M8" not in task.prompt
     assert "E1-E9" not in task.prompt
     assert task.workspace_entry.enabled is True
@@ -201,8 +207,6 @@ def test_default_task_result_requirements_are_task_specific():
     rules = {rule.field: rule for rule in smart.result_requirements}
     assert rules['sections.event_type'].allowed_values == ['仪器故障']
     assert rules['sections.suggested_level'].allowed_values == ['P0', 'P1', 'P2', 'P3', '待确认']
-    order = build_jiangsu_fault_work_order_review_task()
-    assert 'sections.work_order_no' in {rule.field for rule in order.result_requirements}
     station = build_jiangsu_station_fault_task()
     assert 'sections.verification_standard' in {rule.field for rule in station.result_requirements}
 

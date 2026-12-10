@@ -86,7 +86,9 @@ test('一条处置写了多个污染物时拆到各自指标；只给"保留"的
     extra_points: { SO2: points(4, 4, 4), NO2: points(20, 18, 0), NOX: points(40, 38, 10) },
   } })
   const { visible, skipped } = faultVisibleTracks(rows)
-  assert.deepEqual(visible.map(row => [row.code, row.intervals.length]), [['NO', 0], ['NO2', 1], ['NOX', 1]])
+  // NO/NO2/NOX 属同一测量链：合并成一行（NO2/NOX 作为伴随曲线），各自区间并入主行
+  assert.deepEqual(visible.map(row => [row.code, row.companions.map(peer => peer.code), row.intervals.length]),
+    [['NO', ['NO2', 'NOX'], 2]])
   assert.deepEqual(skipped, [])
   assert.deepEqual(faultPollutantList('全站参数（SO2、NOX、NO、PM10、PM2.5、CO、O3）'), ['SO2', 'NOX', 'NO', 'PM10', 'PM2.5', 'CO', 'O3'])
   assert.deepEqual(faultPollutantList('二氧化硫、氮氧化物'), ['SO2', 'NOX'])
@@ -124,14 +126,15 @@ test('行首结论列出该行的每条处置，待核的排在前；跨日时�
   const clock = hour => fmtClock(toTime(time(hour)))
   const day = fmtDay(toTime(time(9)))
   const [row] = faultHourTracks({ range, impacts, data: { pollutant: 'SO2', points: points(4, 4, 4) } })
+  // 后时标：批次 11:00 的时次展示为 10:00（覆盖 10—11 点）
   assert.deepEqual(row.notesBySource.map(group => [group.label, group.notes.map(note => [note.text, note.flagged])]), [
-    ['AI 建议', [[`${clock(11)} 部分剔除`, true], [`${clock(9)}~${clock(10)} 保留`, false]]],
-    ['人工核定', [[`${clock(9)}~${clock(10)} 部分剔除`, true]]],
+    ['AI 建议', [[`${clock(10)} 部分剔除`, true], [`${clock(8)}~${clock(9)} 保留`, false]]],
+    ['人工核定', [[`${clock(8)}~${clock(9)} 部分剔除`, true]]],
   ])
   const [wide] = faultHourTracks({ range: { start: toTime(time(8)), end: toTime(time(8)) + 2 * 86400000 }, impacts,
     data: { pollutant: 'SO2', points: points(4, 4, 4) } })
   assert.deepEqual(wide.notesBySource[0].notes.map(note => note.text), [
-    `${day} ${clock(11)} 部分剔除`, `${day} ${clock(9)}~${clock(10)} 保留`,
+    `${day} ${clock(10)} 部分剔除`, `${day} ${clock(8)}~${clock(9)} 保留`,
   ])
   const alarms = [{ alarmTime: time(9), alarmContent: '电源告警' }, { alarmTime: time(9), alarmContent: '电源告警' }, { alarmTime: time(10), alarmContent: '电源告警' }]
   assert.deepEqual(faultReviewEvents([], {}, alarms).map(node => node.at), [toTime(time(9)), toTime(time(10))])
@@ -148,7 +151,7 @@ test('xx:59:59 的终点按整点显示；人工核定的区间与 AI 完全一�
   const clock = hour => fmtClock(toTime(time(hour)))
   const [row] = faultHourTracks({ range, impacts: same, data: { pollutant: 'NO', points: points(4, 4, 4) } })
   assert.deepEqual(row.notesBySource.map(group => [group.label, group.notes.map(note => note.text)]), [
-    ['AI 建议', [`${clock(9)}~${clock(10)} 部分剔除`, `${clock(10)}~${clock(11)} 部分剔除`]],
+    ['AI 建议', [`${clock(8)}~${clock(9)} 部分剔除`, `${clock(9)}~${clock(10)} 部分剔除`]],
     ['人工核定', ['同 AI 建议']],
   ])
   // 非小时处置的终点保持原样
@@ -171,6 +174,10 @@ test('行排布：单指标时互证与同域并进同一行，多指标时各�
   assert.deepEqual(faultLayout([primary, other], [peer], band, {}), [{ ...primary, companions: [] }, other])
   const coPeer = { code: 'CO', unit: 'mg/m³', supporting: true }
   assert.deepEqual(faultLayout([primary], [peer, coPeer], null, { peers: true }), [{ ...primary, companions: [peer, coPeer] }])
+  // 主行自带的同族伴随曲线（NO 行的 NO2）在互证合并时保留
+  const withFamily = { code: 'NO', unit: 'μg/m³', companions: [{ code: 'NO2', family: true }] }
+  assert.deepEqual(faultLayout([withFamily], [peer], band, { peers: true, band: true }),
+    [{ ...withFamily, band, companions: [{ code: 'NO2', family: true }, peer] }])
   assert.deepEqual(faultLayout([], [peer]), [])
 })
 
@@ -219,6 +226,12 @@ test('faultFocusWindow：默认聚焦故障开始→数据恢复', () => {
   // 小窗口下边距被钳制：退化为全程
   assert.deepEqual(faultFocusWindow(nodes, { start: toTime(time(8)), end: toTime(time(12)) }),
     { start: toTime(time(8)), end: toTime(time(12)) })
+  // 没有明确故障开始（如质控跨度不合格单）：从第一个不合格质控节点开始，终点取全程末
+  const fail = { id: 'qc:0', kind: 'qc', outcome: 'fail', core: true, tone: 'fail', at: toTime(time(12)) }
+  const noFault = faultFocusWindow([], { start: toTime(time(6)), end: toTime(time(20)) }, [fail])
+  assert.deepEqual(noFault, { start: toTime(time(11)), end: toTime(time(20)) })
+  // 既无故障开始也无不合格节点：不聚焦，显示全程
+  assert.equal(faultFocusWindow([], { start: toTime(time(6)), end: toTime(time(20)) }, []), null)
 })
 
 // AI 梳理挂到事件节点：LLM 结构化「事件脉络」按 key 确定性挂载（主路径）；存量包只认步骤类字段名，

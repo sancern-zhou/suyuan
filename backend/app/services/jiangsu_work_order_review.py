@@ -40,7 +40,7 @@ _DECISION_STATUS = {
     "approve": "待归档",
     "confirm": "待归档",
     "needs_evidence": "待补证",
-    "reject": "已退回",
+    "reject": "待人工反馈",
 }
 _DECISION_LABELS = {
     "approve": "建议通过",
@@ -257,12 +257,29 @@ def save_evidence(package: dict[str, Any]) -> dict[str, Any]:
             package["status"] = "待审核"
         package["updated_at"] = _now()
         entry = _write_package(package)
+        _retain_review_pointer(previous, entry)
         store["orders"][code] = entry
         _save_store(store)
     return entry
 
 
-def _persist_package_update(code: str, mutate) -> dict[str, Any]:
+def _retain_review_pointer(previous: dict[str, Any], entry: dict[str, Any]) -> None:
+    if previous.get("review_id"):
+        entry.update(review_id=previous["review_id"], decision=previous.get("decision"))
+
+
+def link_review(code: str, record: dict[str, Any]) -> None:
+    """Publish the current review pointer without rewriting any evidence."""
+    with _store_lock():
+        store = _read_store(_store_path())
+        entry = store["orders"][code]
+        binding = {"review_id": record["review_id"], "decision": record["decision"], "status": "待人工反馈"}
+        if any(entry.get(key) != value for key, value in binding.items()):
+            entry.update(binding, updated_at=_now())
+            _save_store(store)
+
+
+def _persist_package_update(code: str, mutate, *, replace_review: bool = False) -> dict[str, Any]:
     with _store_lock():
         store = _read_store(_store_path())
         entry = store["orders"].get(code)
@@ -274,6 +291,8 @@ def _persist_package_update(code: str, mutate) -> dict[str, Any]:
         mutate(package)
         package["updated_at"] = _now()
         new_entry = _write_package(package)
+        if not replace_review:
+            _retain_review_pointer(entry, new_entry)
         store["orders"][code] = new_entry
         _save_store(store)
         return new_entry
@@ -320,7 +339,7 @@ def attach_judgment(code: str, review: dict[str, Any]) -> dict[str, Any]:
         # 剔除建议 → 图表标注区间：工单审核工作台的时序图按 mark_areas 高亮。
         package["mark_areas"] = _mark_areas_from_data_impact(submission.get("data_impact"))
 
-    return _persist_package_update(code, mutate)
+    return _persist_package_update(code, mutate, replace_review=True)
 
 
 def _mark_areas_from_data_impact(data_impact: Any) -> list[dict[str, Any]]:
@@ -453,7 +472,7 @@ def record_operation(code: str, action: str, comment: str = "", actor: dict[str,
     return _persist_package_update(code, mutate)
 
 
-def list_orders(limit: int = 50, offset: int = 0, status: str | None = None,
+def list_orders(limit: int | None = 50, offset: int = 0, status: str | None = None,
                 keyword: str | None = None, start_date: str | None = None,
                 end_date: str | None = None) -> dict[str, Any]:
     entries = list(_load_store()["orders"].values())
@@ -482,14 +501,20 @@ def list_orders(limit: int = 50, offset: int = 0, status: str | None = None,
         rows.append(entry)
     rows.sort(key=lambda item: str(item.get("updated_at") or ""), reverse=True)
     total = len(rows)
-    return {"orders": rows[offset:offset + limit], "total": total,
+    end = None if limit is None else offset + limit
+    return {"orders": rows[offset:end], "total": total,
             "statuses": sorted({str(entry.get("status") or "") for entry in entries if entry.get("status")})}
 
 
-def get_order(code: str) -> dict[str, Any]:
+def get_order_entry(code: str) -> dict[str, Any]:
     entry = _load_store()["orders"].get(str(code or "").strip())
     if not entry:
         raise KeyError(code)
+    return dict(entry)
+
+
+def get_order(code: str) -> dict[str, Any]:
+    entry = get_order_entry(code)
     index_path = resolve_agent_path(entry.get("index_path"))
     # 详情只返回索引（来源明细由 sources 接口按需读取），只读 index.json：
     # 此前经 _read_package 把 8 个分文件全部读进来再丢掉 data，质控分文件单个可达 MB 级。
@@ -517,7 +542,9 @@ def get_order_source(code: str, name: str) -> dict[str, Any]:
             "meta": {k: v for k, v in payload.items() if k != "data"}}
 
 
-def validate_removal_declaration_consistency(submission: dict[str, Any]) -> None:
+def validate_removal_declaration_consistency(
+    submission: dict[str, Any], *, work_order: dict[str, Any] | None = None,
+) -> None:
     """工单审核结论语义硬约束：通过=工单整体成立，含剔除申报一致。
 
     工单填报"无异常数据剔除/无需剔除"类声明、而 AI 结论同时建议剔除
@@ -533,13 +560,14 @@ def validate_removal_declaration_consistency(submission: dict[str, Any]) -> None
     code = str(submission.get("subject_id") or "").strip()
     if not code:
         return
-    try:
-        payload = get_order_source(code, "work_order")
-    except KeyError:
-        return
-    except Exception as exc:
-        logger.debug("removal_declaration_check_skipped", work_order_code=code, error=str(exc))
-        return
+    if work_order is None:
+        try:
+            work_order = get_order_source(code, "work_order").get("data") or {}
+        except KeyError:
+            return
+        except (OSError, ValueError) as exc:
+            logger.debug("removal_declaration_check_skipped", work_order_code=code, error=str(exc))
+            return
     hits: list[str] = []
 
     def _collect(value: Any) -> None:
@@ -552,7 +580,7 @@ def validate_removal_declaration_consistency(submission: dict[str, Any]) -> None
         elif isinstance(value, str) and _NO_EXCLUSION_DECLARATION_RE.search(value):
             hits.append(value)
 
-    _collect(payload.get("data") or {})
+    _collect(work_order)
     if hits:
         raise ValueError(
             "工单填报了「无异常数据剔除/无需剔除」类申报，而本次结论建议剔除监测数据："

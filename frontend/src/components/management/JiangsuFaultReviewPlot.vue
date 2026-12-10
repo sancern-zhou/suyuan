@@ -13,8 +13,8 @@
         <small>{{ track.unit }}</small>
         <small v-if="track.supporting">同站互证</small>
         <!-- 单指标时并进这一行的同站互证曲线：细线，图例跟在主指标后面 -->
-        <small v-for="peer in track.companions || []" :key="peer.id" class="fault-track-companion" :title="`${peer.label}${peer.weather ? '' : ' 同站互证'}${peer.notesBySource?.length ? `：${peer.notes.map(note => note.text).join('；')}` : ''}`">
-          <i class="fault-line-key" :style="{ background: peer.color }"></i>{{ peer.label }}<template v-if="peer.unit !== track.unit">（{{ peer.unit }}）</template><em v-if="!peer.weather">同站互证</em>
+        <small v-for="peer in track.companions || []" :key="peer.id" class="fault-track-companion" :title="`${peer.label}${peer.weather || peer.family ? '' : ' 同站互证'}${peer.notesBySource?.length ? `：${peer.notes.map(note => note.text).join('；')}` : ''}`">
+          <i class="fault-line-key" :style="{ background: peer.color }"></i>{{ peer.label }}<template v-if="peer.unit !== track.unit">（{{ peer.unit }}）</template><em v-if="!peer.weather && !peer.family">同站互证</em>
         </small>
         <template v-for="group in track.notesBySource || []" :key="group.source">
           <small class="fault-track-source">{{ group.label }}</small>
@@ -112,9 +112,10 @@ const tickStyle = time => {
   return { left: `${ratio * 100}%`, transform: ratio < 0.02 ? 'none' : (ratio > 0.98 ? 'translateX(-100%)' : 'translateX(-50%)') }
 }
 const intervalSources = track => ['ai', 'human'].filter(source => track.intervals.some(item => item.source === source))
+// 后时标：小时处置区间按平台标签存储，阴影位置用折算后的真实时段（displayStart/displayEnd）
 const intervalStyle = (track, interval) => ({
-  left: `${ratioOf(interval.start) * 100}%`,
-  width: `${(ratioOf(interval.end) - ratioOf(interval.start)) * 100}%`,
+  left: `${ratioOf(interval.displayStart ?? interval.start) * 100}%`,
+  width: `${(ratioOf(interval.displayEnd ?? interval.end) - ratioOf(interval.displayStart ?? interval.start)) * 100}%`,
   top: `${intervalSources(track).indexOf(interval.source) * 12}px`,
 })
 
@@ -214,8 +215,8 @@ function option() {
   const series = props.tracks.flatMap((track, index) => {
     const config = asLine(axisOf, track.id, track, index)
     const data = track.intervals.map(item => [
-      { xAxis: Math.max(item.start, props.range.start), itemStyle: { color: item.source === 'human' ? 'rgba(8, 123, 107, .09)' : 'rgba(180, 108, 20, .08)' } },
-      { xAxis: Math.min(item.end, props.range.end) },
+      { xAxis: Math.max(item.displayStart ?? item.start, props.range.start), itemStyle: { color: item.source === 'human' ? 'rgba(8, 123, 107, .09)' : 'rgba(180, 108, 20, .08)' } },
+      { xAxis: Math.min(item.displayEnd ?? item.end, props.range.end) },
     ])
     if (index === 0) data.push(...outsideWindowAreas())
     if (data.length) config.markArea = { silent: true, label: { show: false }, data }

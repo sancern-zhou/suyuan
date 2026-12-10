@@ -15,7 +15,7 @@
 
 ## 审核范围区分
 
-- **故障工单审核**（`Fault`，省中心节点复核、数据是否剔除）：先调用 `list_skills(keyword='故障工单审核')`，读取 `fault-work-order-review` 技能。
+- **故障工单审核**（`Fault`，省中心节点复核、数据是否剔除）：正式研判和人工反馈统一在「故障工单审核」工作台办理。对话可协助查询工单、解读证据。
 - **例行非故障工单审核**（巡检 `Check`、现场检查 `SECCheck`、校准 `Calibration`、质控 `QC`、质量保证 `QA`、数据录入 `DataEntry`）：调用 `list_skills(keyword='例行工单审核')`，读取 `ops-work-order-audit` 技能，按技能流程用 `jiangsu_ops_audit_fetch_dataset` → `jiangsu_ops_audit_run_rules` 取数并执行规则，再生成报告。
 - 仅查询工单清单或详单、不做审核时，按下方“工单查询/详单查询”处理。
 

@@ -53,19 +53,28 @@ export function faultReviewImpacts({ ai = [], humanDecision = null, stationCodes
     const hasInterval = start !== null && end !== null && end >= start
     // 一条处置写了多个污染物时拆成每个指标一项，各自落到自己的曲线上
     const codes = faultPollutantList(item.pollutant)
-    return (codes.length ? codes : ['']).map((pollutant, n) => ({
-      id: `${source}:${index}${codes.length > 1 ? `:${n}` : ''}`,
-      source, sourceLabel: SOURCE_LABELS[source], pollutant, station, start, end,
-      label: dataImpactLabel(item.decision), decision: item.decision, exclusion, hasInterval,
-      stationMatches, granularity, localHour: stationMatches && granularity === 'hour',
-      plot: Boolean(pollutant && stationMatches && granularity === 'hour' && hasInterval
-        && (exclusion || item.decision === 'needs_evidence')),
-      uncertain: item.decision === 'needs_evidence',
-      basis: item.basis || '', boundarySources: item.boundary_sources || [],
-      reasonableness: { pass: '合理', uncertain: '不确定', fail: '不合理' }[item.reasonableness_status],
-      reasonablenessBasis: item.reasonableness_basis || '',
-      timeText: hasInterval ? fmtSpanFull(start, end) : '',
-    }))
+    return (codes.length ? codes : ['']).map((pollutant, n) => {
+      // 江苏环境监测小时数据是后时标：平台标签 11:00 表示 10:00—11:00 的数据。data_impact 的
+      // start/end 按平台标签写（标签 11:00 的时次 = start 11:00、end 12:00），展示（时间轴阴影、
+      // 行首时间与弹窗文本）要折回真实时段——左移一小时，与审核员"11 点的数据指 10—11 点"的
+      // 口径一致。匹配小时读数仍用标签值
+      const shift = granularity === 'hour' && hasInterval ? HOUR : 0
+      return {
+        id: `${source}:${index}${codes.length > 1 ? `:${n}` : ''}`,
+        source, sourceLabel: SOURCE_LABELS[source], pollutant, station, start, end,
+        displayStart: start === null ? null : start - shift,
+        displayEnd: end === null ? null : end - shift,
+        label: dataImpactLabel(item.decision), decision: item.decision, exclusion, hasInterval,
+        stationMatches, granularity, localHour: stationMatches && granularity === 'hour',
+        plot: Boolean(pollutant && stationMatches && granularity === 'hour' && hasInterval
+          && (exclusion || item.decision === 'needs_evidence')),
+        uncertain: item.decision === 'needs_evidence',
+        basis: item.basis || '', boundarySources: item.boundary_sources || [],
+        reasonableness: { pass: '合理', uncertain: '不确定', fail: '不合理' }[item.reasonableness_status],
+        reasonablenessBasis: item.reasonableness_basis || '',
+        timeText: hasInterval ? fmtSpanFull(start - shift, end - shift) : '',
+      }
+    })
   }))
 }
 
@@ -111,7 +120,7 @@ export function faultHourTracks({ data = {}, entry = {}, impacts = [], range } =
       .filter(item => (item.plot && onAxis(item)) || OUTCOMES.has(item.decision))
       .map(item => ({
         id: item.id, source: item.source, flagged: item.exclusion || item.uncertain,
-        text: [item.hasInterval ? span(item.start, item.end) : '', item.label].filter(Boolean).join(' '),
+        text: [item.hasInterval ? span(item.displayStart ?? item.start, item.displayEnd ?? item.end) : '', item.label].filter(Boolean).join(' '),
         title: `${item.sourceLabel} ${item.label} ${item.timeText}`.trim(),
       }))
       .sort((left, right) => Number(right.flagged) - Number(left.flagged))
@@ -144,10 +153,62 @@ export function faultHourTracks({ data = {}, entry = {}, impacts = [], range } =
 
 // 默认画出有观测或有待核区间的行；主目标恒留（空着也是一项结论），互证行由页面单独开关。
 // 没曲线也没区间的其余污染物记入 skipped，页面用一句话说明，不占图的高度。
+// 同类污染物并进同一张图：NO/NO2/NOx 是同一测量链（NOx 分析仪），各占一行会把同一故障拆成
+// 多张图。合并时后续指标作为伴随曲线（family 标记，图例不显示「同站互证」），行首结论带上
+// 指标前缀，剔除区间条并入主行。
+const POLLUTANT_FAMILIES = { NO: 'nox', NO2: 'nox', NOX: 'nox' }
+export const faultPollutantFamily = code => {
+  const normalized = faultPollutant(code)
+  return POLLUTANT_FAMILIES[normalized] || normalized
+}
+
+export function faultFamilyTracks(tracks = []) {
+  const mains = new Map()
+  const merged = []
+  for (const track of tracks) {
+    const family = faultPollutantFamily(track.code)
+    const main = mains.get(family)
+    if (!main) {
+      const row = {
+        ...track,
+        companions: [...(track.companions || [])],
+        notes: [...(track.notes || [])],
+        notesBySource: (track.notesBySource || []).map(group => ({ ...group, notes: [...group.notes] })),
+        intervals: [...(track.intervals || [])],
+      }
+      mains.set(family, row)
+      merged.push(row)
+      continue
+    }
+    main.companions.push({ ...track, family: true })
+    main.hasData = main.hasData || track.hasData
+    main.intervals.push(...(track.intervals || []))
+    for (const note of track.notes || []) {
+      const extra = { ...note, id: `${note.id}:family`, text: `${track.code} ${note.text}`, title: `${track.code} ${note.title}` }
+      main.notes.push(extra)
+      let group = main.notesBySource.find(item => item.source === extra.source)
+      if (!group) {
+        group = { source: extra.source, label: SOURCE_LABELS[extra.source], notes: [] }
+        main.notesBySource.push(group)
+      }
+      group.notes.push(extra)
+    }
+  }
+  // 同族条目并入后仍按「待核的（剔除、补证）排在前」排序，与单指标行一致
+  for (const row of merged) {
+    row.notes.sort((left, right) => Number(right.flagged) - Number(left.flagged))
+    for (const group of row.notesBySource) {
+      group.notes.sort((left, right) => Number(right.flagged) - Number(left.flagged))
+    }
+  }
+  return merged
+}
+
 export function faultVisibleTracks(tracks) {
   const visible = []
   const skipped = []
-  for (const [index, track] of tracks.entries()) {
+  const merged = faultFamilyTracks(tracks)
+  for (const [index, track] of merged.entries()) {
     if (track.supporting) continue
     ;(index === 0 || track.hasData || track.intervals.length ? visible : skipped).push(track)
   }
@@ -162,7 +223,9 @@ export function faultLayout(main, peers = [], band = null, { peers: showPeers = 
   if (!primary) return []
   const merged = rest.length === 0 && showPeers
   const topline = showBand && band ? { ...primary, band } : primary
-  return [{ ...topline, companions: merged ? peers : [] }, ...rest, ...(merged ? [] : (showPeers ? peers : []))]
+  // 主行自带的伴随曲线（同族污染物，如 NO 行的 NO2）不能被互证合并覆盖
+  const companions = [...(primary.companions || []), ...(merged ? peers : [])]
+  return [{ ...topline, companions }, ...rest, ...(merged ? [] : (showPeers ? peers : []))]
 }
 
 export function faultBandSeries(band = {}, primaryTrack, range) {
@@ -557,15 +620,17 @@ export const FAULT_NODE_LEGEND = [
   { kind: 'closed', icon: '🏁', short: '省中心审核' },
 ]
 
-// 默认聚焦视野：故障开始 → 数据恢复（结构化脉络的合成节点）。前后各留一段边距让两端不贴边，
-// 钳制在全程范围内；没有这两个节点（存量包、未研判）时不聚焦，显示全程。
-export function faultFocusWindow(chainNodes = [], range) {
+// 默认聚焦视野：故障开始 → 数据恢复。没有明确故障开始时（如质控跨度不合格单），从第一个
+// 不合格质控节点开始；起点缺省时不聚焦，显示全程。前后留边距让两端不贴边，钳制在全程内
+export function faultFocusWindow(chainNodes = [], range, events = []) {
   if (!range) return null
   const fault = chainNodes.find(node => node.id.startsWith('chain:fault:'))
+  const firstFail = events.filter(node => node.core && node.tone === 'fail').sort((left, right) => left.at - right.at)[0]
   const recovered = chainNodes.find(node => node.id.startsWith('chain:recovered:'))
-  if (!fault || !recovered) return null
-  let [start, end] = [fault.at, recovered.at]
-  if (end < start) [start, end] = [end, start]
+  const startAnchor = fault?.at ?? firstFail?.at ?? null
+  if (startAnchor === null) return null
+  let start = startAnchor
+  let end = Math.max(recovered?.at ?? range.end, startAnchor)
   const pad = Math.max(HOUR, (end - start) * 0.12)
   start = Math.max(range.start, start - pad)
   end = Math.min(range.end, end + pad)

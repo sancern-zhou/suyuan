@@ -15,6 +15,16 @@ from app.fetchers.jiangsu_fault_work_order_review_event import (
 NOW = datetime.fromisoformat("2026-09-02T08:30:00+08:00")
 
 
+@pytest.fixture(autouse=True)
+def isolate_workbench_registry(tmp_path, monkeypatch):
+    from config.settings import settings
+
+    # The fetcher also ingests a split evidence package through the workbench store.
+    monkeypatch.setattr(settings, "data_registry_dir", str(tmp_path))
+    monkeypatch.setenv("TASK_REVIEW_STORAGE", "file")
+    monkeypatch.delenv("JIANGSU_DEMO_FREEZE_DATE", raising=False)
+
+
 def test_qc_task_refs_keeps_all_unique_target_pollutant_tasks_in_evidence_window():
     rows = [
         {
@@ -420,6 +430,7 @@ async def test_fetcher_publishes_qc_review_event_and_evidence_pack(tmp_path, mon
     assert result["published_events"] == 1
     assert events[0].event_type == EVENT_TYPE
     assert events[0].attributes["work_order_code"] == "FA260902001"
+    assert events[0].payload["review_submit_tool"] == "jiangsu_submit_fault_work_order_review"
     evidence_path = Path(events[0].payload["evidence_pack_path"])
     evidence = json.loads(evidence_path.read_text(encoding="utf-8"))
     assert evidence["sop_id"] == "SOP-01"
@@ -503,7 +514,7 @@ async def test_fetcher_routes_sop02_data_anomaly_event_and_slims_same_city_serie
     assert events[0].event_type == EVENT_TYPE
     assert events[0].attributes["sop_id"] == "SOP-02"
     assert "env_category" not in events[0].attributes
-    assert events[0].payload["review_submit_tool"] == "submit_task_review"
+    assert events[0].payload["review_submit_tool"] == "jiangsu_submit_fault_work_order_review"
     evidence_path = Path(events[0].payload["evidence_pack_path"])
     evidence = json.loads(evidence_path.read_text(encoding="utf-8"))
     assert evidence["sop_id"] == "SOP-02"
@@ -595,6 +606,7 @@ async def test_fetcher_routes_sop03_transmission_event_and_exposes_missing_evide
     assert result["sop03_candidates"] == 1
     assert result["published_events"] == 1
     assert events[0].attributes["sop_id"] == "SOP-03"
+    assert events[0].payload["review_submit_tool"] == "jiangsu_submit_fault_work_order_review"
     assert "transmission_category" not in events[0].attributes
     assert "transmission_category" not in events[0].payload
     evidence_path = Path(events[0].payload["evidence_pack_path"])

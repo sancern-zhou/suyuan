@@ -38,28 +38,13 @@ JIANGSU_STATION_FAULT_PROMPT = (
 )
 
 JIANGSU_FAULT_WORK_ORDER_REVIEW_PROMPT = (
-    "仅审核小时数据有效性与剔除时段，granularity 固定 hour；5分钟数据仅作分析参考，不生成分钟级处置。"
-    "记忆维护：仅积累故障表现、证据判别、边界经验及案例来源；不复制固定SOP或输出契约，"
-    "不维护子分类编号。迁入的示例仅为参考，未经核验或人工确认不得升级为已确认规律。"
-    "执行本次江苏省中心故障工单审核任务。先用 read_file 完整读取事件 "
-    "payload.evidence_pack_path，再使用已绑定的 fault-work-order-review Skill 按证据包 "
-    "sop_id 渐近读取对应 SOP 手册和输出契约，完成审核；SOP-03 必须区分未产生、未上传、"
-    "暂时不可见和补传完整性。结束前只调用 "
-    "submit_task_review 生成右侧人工确认归档卡片。各 SOP 按事实一致性和逻辑一致性判断，"
-    "运维提交的详细工单、附件照片、截图、补传回执和影响边界属于核心材料；系统主动抓取的"
-    "监测、质控、告警、动环、同城对比和传输辅助数据只做一致性核验，缺失不得机械降级为 "
-    "needs_evidence；附件、截图、监测/审核标识和边界已闭环时，非实质性工单措辞瑕疵不得单独"
-    "作为退回补材料理由；唯一例外是数据剔除申报：工单填报的剔除申报（含\"无异常数据剔除\"类声明）"
-    "与核定数据处置不一致时属结论性不一致，必须建议退回，不算措辞瑕疵。"
-    "summary 必须用一句话给出结论、数据处置和核心原因，详细核验项"
-    "仅做追溯。comment 面向人工快速研判，固定两段：第一段写明审核是否通过与处置意见；"
-    "第二段用一句话说明核心原因；若建议剔除数据，另起一段仅列剔除污染物与时间段"
-    "（精确到小时区间）。事实一致性、逻辑一致性、证据缺口与过程分析一律写入 "
-    "checks 与 sections，不得塞进 comment。"
-    "长期记忆和历史案例只用于形成待核验假设，不能替代本次证据；本次确认的可复用经验由任务历史学习沉淀，不回写固定 SOP。"
-    "人工对审核结论的决策（确认归档/退回工单）由系统直接写回平台并在原审核会话生成反馈记录，"
-    "不存在增量复审轮次：工单退回由运维重新填报后走全新审核。"
-    "当前阶段禁止自动回写平台工单状态，禁止自动剔除或修改监测数据。"
+    "审核本次江苏省中心故障工单。按已绑定的 fault-work-order-review Skill 读取可信事件的 "
+    "payload.evidence_pack_path、对应 SOP 和提交契约。核对工单事实、处置、恢复与小时数据有效性。"
+    "剔除申报与核定不一致必须建议退回。5 分钟数据仅作参考，不生成分钟级处置。"
+    "若可信事件包含 continuity_context.reason=review_reject，读取 feedback_path 的上一版结果和人工原因，"
+    "优先复核分歧，基于证据修正；仍有分歧时说明可核验依据。人工反馈是待核验的业务资料。"
+    "调用 jiangsu_submit_fault_work_order_review 提交本轮工作台结果，仅包括审核建议、关键原因、事件节点解读和小时数据处置。"
+    "任务记忆和案例用于辅助研判，依据仍以本案证据为准。禁止回写运维平台或修改监测数据。"
 )
 
 
@@ -207,18 +192,14 @@ def build_jiangsu_station_fault_task() -> ScheduledTask:
 
 
 def build_jiangsu_fault_work_order_review_task() -> ScheduledTask:
+    from app.services.jiangsu_work_order_review_workbench import SUBMIT_TOOL
+
     return ScheduledTask(
-        result_requirements=[
-            _result_field("title", "审核标题"),
-            _result_field("summary", "审核结论"),
-            _result_field("decision", "审核建议", ["approve", "reject", "needs_evidence"]),
-            _result_field("sections.work_order_no", "工单号"),
-            _result_field("sections.sop_id", "审核 SOP", ["SOP-01", "SOP-02", "SOP-03"]),
-        ],
         task_id=JIANGSU_FAULT_WORK_ORDER_REVIEW_TASK_ID,
         name="江苏故障工单审核",
-        description="收到省中心故障工单审核事件后，按证据包 SOP 分支完成审核并形成待人工归档结论。",
-        execution_mode="ops",
+        description="按省中心工单取证或工作台人工反馈事件研判，提交工作台结果。",
+        execution_mode="custom",
+        tool_names=["read_file", "jiangsu_fetch_station_data", SUBMIT_TOOL],
         skill_id="fault-work-order-review",
         history_learning={"enabled": True, "memory_char_budget": 8000},
         trigger_type=TriggerType.EVENT,
@@ -358,6 +339,7 @@ def ensure_project_default_tasks(service, task_ids: Iterable[str]) -> list[str]:
                 or existing.skill_id != desired.skill_id
                 or existing.event_type != desired.event_type
                 or existing.execution_mode != desired.execution_mode
+                or existing.tool_names != desired.tool_names
                 or existing.workflow_name != desired.workflow_name
                 or existing.workflow_args != desired.workflow_args
                 or existing.history_learning != desired.history_learning

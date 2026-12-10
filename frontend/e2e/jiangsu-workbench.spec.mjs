@@ -646,12 +646,13 @@ test('故障工单首页：待核污染物共用时间轴，默认不展开节�
   expect(Math.abs(await centerOf(work.locator('.fault-review-suggestion')) - await centerOf(work.locator('.wor-tab-meta .status-badge')))).toBeLessThan(4)
   await expect(timeline).toBeVisible()
   await expect(plot).toBeVisible()
-  await expect(plot.locator('.fault-track-heading strong')).toHaveText(['NO', 'NO2', '风速与风向', '温湿压'])
-  // 行首结论列出该指标的全部处置，待核的（剔除、补证）排在前，不只写"保留"
+  // NO/NO2 同属 NOx 测量链：合并成一行（NO2 作为伴随曲线），加气象两行默认显示
+  await expect(plot.locator('.fault-track-heading strong')).toHaveText(['NO', '风速与风向', '温湿压'])
+  // 行首结论列出该指标的全部处置（NO2 的带指标前缀），待核的（剔除、补证）排在前，不只写"保留"
   await expect(plot.locator('.fault-track').first().locator('.fault-track-outcome'))
-    .toHaveText([/^\d\d:\d\d~\d\d:\d\d 部分剔除$/, /^\d\d:\d\d~\d\d:\d\d 保留$/])
+    .toHaveText([/^\d\d:\d\d~\d\d:\d\d 部分剔除$/, /^NO2 .*需要补证$/, /^\d\d:\d\d~\d\d:\d\d 保留$/])
   await expect(plot.locator('.fault-track-outcome.is-flagged')).toHaveCount(2)
-  await expect(plot.locator('.fault-track-source')).toHaveText(['AI 建议', 'AI 建议'])
+  await expect(plot.locator('.fault-track-source')).toHaveText(['AI 建议'])
   await expect(plot.locator('.fault-shared-axis')).toHaveCount(1)
   await expect(plot.getByRole('button', { name: /AI 建议 NO 部分剔除/ })).toBeVisible()
   await expect(plot.getByRole('button', { name: /AI 建议 NO2 需要补证/ })).toBeVisible()
@@ -661,7 +662,8 @@ test('故障工单首页：待核污染物共用时间轴，默认不展开节�
   // 图表标题（本站小时趋势/取证时间）与运维填报入口已下线，只剩对照开关与气象
   await expect(timeline.locator('.fault-title')).toHaveCount(0)
   await expect(timeline.getByRole('button', { name: '运维填报', exact: true })).toHaveCount(0)
-  await expect(timeline.getByRole('button', { name: '同域对照', exact: true })).toHaveAttribute('aria-pressed', 'false')
+  // 单行（NO 族合并后）时同域对照默认显示
+  await expect(timeline.getByRole('button', { name: '同域对照', exact: true })).toHaveAttribute('aria-pressed', 'true')
   // 气象是组合开关按钮，没有下拉框
   await expect(timeline.getByRole('combobox', { name: '气象', exact: true })).toHaveCount(0)
   await expect(timeline.getByRole('button', { name: '风速与风向', exact: true })).toHaveAttribute('aria-pressed', 'true')
@@ -875,17 +877,19 @@ test('故障工单首页：对照开关与气象组合随工单复位', async ({
   await expect(timeline.getByRole('combobox', { name: '气象', exact: true })).toHaveCount(0)
   await expect(windToggle).toHaveAttribute('aria-pressed', 'true')
   await expect(climateToggle).toHaveAttribute('aria-pressed', 'true')
-  await expect(plot.locator('.fault-track-heading strong')).toHaveText(['NO', 'NO2', '风速与风向', '温湿压'])
+  await expect(plot.locator('.fault-track-heading strong')).toHaveText(['NO', '风速与风向', '温湿压'])
   // 温湿压组合行：温度为主曲线，湿度共轴、大气压右轴；风速与风向行的风向是箭头伴随序列
-  await expect(plot.locator('.fault-track').nth(3).locator('.fault-track-companion')).toHaveText(['湿度（%）', '大气压（hPa）'])
-  await expect(plot.locator('.fault-track').nth(2).locator('.fault-track-companion')).toHaveText(['风向（°）'])
-  await expect(plot.locator('.fault-track').nth(2)).not.toContainText('同站互证')
+  await expect(plot.locator('.fault-track').nth(2).locator('.fault-track-companion')).toHaveText(['湿度（%）', '大气压（hPa）'])
+  await expect(plot.locator('.fault-track').nth(1).locator('.fault-track-companion')).toHaveText(['风向（°）'])
+  await expect(plot.locator('.fault-track').nth(1)).not.toContainText('同站互证')
   // 关掉温湿压：行减少，开关状态同步
   await climateToggle.click()
   await expect(climateToggle).toHaveAttribute('aria-pressed', 'false')
-  await expect(plot.locator('.fault-track-heading strong')).toHaveText(['NO', 'NO2', '风速与风向'])
-  await band.click()
+  await expect(plot.locator('.fault-track-heading strong')).toHaveText(['NO', '风速与风向'])
+  // NO 族合并成单行后同域对照默认显示：点一下收起
   await expect(band).toHaveAttribute('aria-pressed', 'true')
+  await band.click()
+  await expect(band).toHaveAttribute('aria-pressed', 'false')
 
   // FA-2 无气象数据：没有气象开关，只剩 SO2 一行
   await openQueue(page)
@@ -894,13 +898,13 @@ test('故障工单首页：对照开关与气象组合随工单复位', async ({
   await expect(plot.locator('.fault-track-heading strong')).toHaveText(['SO2'])
   await expect(timeline.getByRole('button', { name: '风速与风向', exact: true })).toHaveCount(0)
 
-  // 切回 FA-3：开关与气象组合复位（组件按工单重建，气象默认显示）
+  // 切回 FA-3：开关与气象组合复位（组件按工单重建，气象默认显示、对照回到默认单行显示）
   await openQueue(page)
   await rows.filter({ hasText: '兴化站' }).click()
   await expect(code).toHaveAttribute('data-order-code', 'FA-3')
-  await expect(band).toHaveAttribute('aria-pressed', 'false')
+  await expect(band).toHaveAttribute('aria-pressed', 'true')
   await expect(climateToggle).toHaveAttribute('aria-pressed', 'true')
-  await expect(plot.locator('.fault-track-heading strong')).toHaveText(['NO', 'NO2', '风速与风向', '温湿压'])
+  await expect(plot.locator('.fault-track-heading strong')).toHaveText(['NO', '风速与风向', '温湿压'])
   expect(unexpected).toEqual([])
   expect(errors).toEqual([])
 })
@@ -915,11 +919,15 @@ test('单污染物异常：同站互证曲线与同域对照默认并在同一�
   const tooltip = timeline.getByRole('tooltip')
   const evidence = timeline.getByRole('dialog', { name: '时序证据', exact: true })
 
-  // FA-3 有 NO、NO2 两个指标待核：各占一行，加气象两行默认显示；对照默认收起
-  await expect(plot.locator('.fault-track')).toHaveCount(4)
-  await expect(band).toHaveAttribute('aria-pressed', 'false')
-  await expect(plot.locator('.fault-track').nth(2)).toContainText('风向')
-  await expect(plot.locator('.fault-track').nth(3)).toContainText('大气压')
+  // FA-3 有 NO、NO2 两个指标待核：同属 NOx 测量链合并成一行，加气象两行默认显示；
+  // 单行时同域对照默认显示
+  await expect(plot.locator('.fault-track')).toHaveCount(3)
+  await expect(band).toHaveAttribute('aria-pressed', 'true')
+  await expect(plot.locator('.fault-track').nth(1)).toContainText('风向')
+  await expect(plot.locator('.fault-track').nth(2)).toContainText('大气压')
+  // NO2 作为 NO 行的伴随曲线（同族，不标「同站互证」）
+  await expect(plot.locator('.fault-track').first().locator('.fault-track-companion')).toHaveText(['NO2'])
+  await expect(plot.locator('.fault-track').first()).not.toContainText('同站互证')
 
   await openQueue(page)
   await page.locator('.wbq-option').filter({ hasText: '靖江站' }).click()

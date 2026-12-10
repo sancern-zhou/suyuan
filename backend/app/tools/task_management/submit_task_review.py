@@ -44,6 +44,13 @@ class SubmitTaskReviewTool(LLMTool):
             submission = dict(kwargs)
             if not str(submission.get("comment") or "").strip() and str(submission.get("summary") or "").strip():
                 submission["comment"] = submission["summary"]
+            from config.settings import settings
+
+            if settings.project_id == "jiangsu-ops":
+                from app.services.jiangsu_work_order_review_workbench import is_fault_work_order_record
+
+                if is_fault_work_order_record({**submission, "task_id": source["task_id"]}):
+                    raise ValueError("故障工单研判由专用事件任务提交，请在故障工单审核工作台查看结果和反馈。")
             review = submit_review(submission, source)
             visual = review_visual(review)
             # 结果必须是标准 UDF 格式（metadata 齐全）：缺 metadata 会被 tool_adapter

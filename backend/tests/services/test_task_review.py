@@ -46,7 +46,7 @@ async def test_submit_tool_conversational_context_creates_review():
 
     tool = SubmitTaskReviewTool()
     submission = payload()
-    submission['subject_id'] = 'FA260914178938611578927'
+    submission.update(subject_id='daily-ops-check', category='运维值守')
     result = await tool.execute(context=SimpleNamespace(session_id='ops_session_1'), **submission)
     assert result['success'] is True
     review = service.load_review(result['data']['review_id'])
@@ -55,9 +55,7 @@ async def test_submit_tool_conversational_context_creates_review():
     assert review['execution_id'].startswith('chat-ops_session_1-')
 
     # 同一会话的下一轮提交递增版本，允许复审更新结论
-    resubmit = payload()
-    resubmit['subject_id'] = 'FA260914178938611578927'
-    resubmit['summary'] = '复审结论'
+    resubmit = {**submission, 'summary': '复审结论'}
     again = await tool.execute(context=SimpleNamespace(session_id='ops_session_1'), **resubmit)
     assert again['success'] is True
     assert again['data']['review_id'] == result['data']['review_id']
@@ -112,7 +110,8 @@ async def test_conversational_submit_writes_work_order_review_judgment(tmp_path,
     from app.services.jiangsu_task_review_hooks import _sync_evidence_listener
     from app.services.jiangsu_work_order_review import get_order, save_evidence
 
-    # 本测试断言的就是同步监听器的 judgment 写入行为——注册真实监听器。
+    # 保留旧记录的同步行为测试。江苏部署的新提交会改走专用工具。
+    monkeypatch.setattr(settings, 'project_id', 'default')
     monkeypatch.setattr(hooks_mod, "_decision_listeners", [_sync_evidence_listener])
     monkeypatch.setattr(settings, 'data_registry_dir', str(tmp_path))
     save_evidence({
@@ -144,7 +143,8 @@ async def test_submit_tool_blocks_approve_when_declaration_says_no_removal(tmp_p
     from app.services.jiangsu_task_review_hooks import _removal_declaration_validator
     from app.services.jiangsu_work_order_review import save_evidence
 
-    # 该契约由江苏提交校验器经注册表提供——本测试注册真实校验器验证阻断语义。
+    # 单独验证兼容提交适配器在注册项目校验器时的行为。
+    monkeypatch.setattr(settings, 'project_id', 'default')
     monkeypatch.setattr(hooks_mod, "_submission_validators", [_removal_declaration_validator])
     monkeypatch.setattr(settings, 'data_registry_dir', str(tmp_path))
     save_evidence({

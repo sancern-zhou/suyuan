@@ -346,7 +346,7 @@ def load_review(review_id):
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
 
 
-async def _db_load_reviews(review_ids: list[str]) -> dict[str, dict]:
+async def _db_load_reviews(review_ids: list[str], columns: tuple[str, ...] | None = None) -> dict[str, dict]:
     from sqlalchemy import select
 
     from app.db.models.jiangsu_task_review_db import TaskReviewDB
@@ -354,22 +354,26 @@ async def _db_load_reviews(review_ids: list[str]) -> dict[str, dict]:
 
     if not review_ids:
         return {}
+    fields = (TaskReviewDB,) if columns is None else tuple(getattr(TaskReviewDB, name) for name in columns)
     async with bridge_session() as session:
-        rows = (await session.execute(
-            select(TaskReviewDB).where(TaskReviewDB.review_id.in_(review_ids))
-        )).scalars().all()
-        return {row.review_id: _db_record_to_dict(row) for row in rows}
+        result = await session.execute(select(*fields).where(TaskReviewDB.review_id.in_(review_ids)))
+        if columns is None:
+            return {row.review_id: _db_record_to_dict(row) for row in result.scalars()}
+        return {row["review_id"]: {key: _db_column_value(value) for key, value in row.items()}
+                for row in result.mappings()}
 
 
-def load_reviews(review_ids) -> dict:
-    """Batch load review records by ID; missing IDs are absent from the result."""
+def load_reviews(review_ids, *, columns: tuple[str, ...] | None = None) -> dict:
+    """Batch load review records by ID, with an optional column projection."""
     ids = [rid for rid in review_ids if rid]
     if not ids:
         return {}
+    if columns is not None and "review_id" not in columns:
+        columns = ("review_id", *columns)
     if _use_db():
         from app.db.sync_bridge import run_db
 
-        return run_db(_db_load_reviews(ids))
+        return run_db(_db_load_reviews(ids, columns))
     result = {}
     for rid in ids:
         try:
@@ -377,7 +381,7 @@ def load_reviews(review_ids) -> dict:
         except ValueError:
             continue
         if record is not None:
-            result[rid] = record
+            result[rid] = record if columns is None else {key: record.get(key) for key in columns}
     return result
 
 

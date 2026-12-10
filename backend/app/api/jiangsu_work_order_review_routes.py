@@ -1,4 +1,4 @@
-"""故障工单审核工作台 API：证据包读取 + 人工操作（反馈/归档/退回）。
+"""故障工单审核工作台 API：证据包读取与按版本提交人工反馈。
 
 证据数据按来源拆分存储（见 services/jiangsu_work_order_review），
 前端工单审核 tab 从这里读取索引与分文件，避免一次性拉取大 JSON。
@@ -10,16 +10,16 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import FileResponse, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from app.auth.dependencies import require_current_user
+from app.auth.dependencies import require_admin_user, require_current_user
 from app.auth.models import CurrentUser
-from app.services import task_review
-from app.services.jiangsu_work_order_review import (
-    get_order,
-    get_order_source,
-    list_orders,
-    record_operation,
+from app.services.jiangsu_work_order_review import get_order_source
+from app.services.jiangsu_work_order_review_workbench import (
+    ReviewConflict,
+    list_workbench_orders,
+    submit_feedback,
+    workbench_order,
 )
 from app.utils.path_config import get_data_registry, is_path_within, resolve_agent_path
 
@@ -41,7 +41,7 @@ def _json(payload: Any) -> Response:
 
 def _order_or_404(code: str) -> dict:
     try:
-        return get_order(code)
+        return workbench_order(code)
     except KeyError:
         raise HTTPException(404, "work_order_review_not_found") from None
     except ValueError as exc:
@@ -53,8 +53,8 @@ def index(limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0),
           status: str | None = None, keyword: str | None = None,
           start_date: str | None = None, end_date: str | None = None,
           user: CurrentUser = Depends(require_current_user)):
-    return _json(list_orders(limit=limit, offset=offset, status=status, keyword=keyword,
-                             start_date=start_date, end_date=end_date))
+    return _json(list_workbench_orders(limit=limit, offset=offset, status=status, keyword=keyword,
+                                      start_date=start_date, end_date=end_date))
 
 
 @router.get("/{code}")
@@ -98,59 +98,30 @@ def attachment(code: str, index: int, user: CurrentUser = Depends(require_curren
     )
 
 
-class WorkOrderReviewOperationRequest(BaseModel):
-    action: Literal["feedback", "archive", "reject"]
-    comment: str = Field(default="", max_length=4000)
-    intervals_confirmed: bool = False
+class WorkOrderReviewFeedbackRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    review_id: str = Field(pattern=r"^review_[0-9a-f]{32}$")
+    version: int = Field(ge=1)
+    verdict: Literal["pass", "fail"]
+    reason: str = Field(default="", max_length=4000)
+
+    @model_validator(mode="after")
+    def require_failure_reason(self):
+        if self.verdict == "fail" and not self.reason:
+            raise ValueError("不通过时必须填写原因")
+        return self
 
 
-def _decision_via_task_review(code: str, payload: WorkOrderReviewOperationRequest,
-                              user: CurrentUser) -> bool:
-    """存在 AI 审核记录时走 task_reviews 决策流（版本校验 + 退回复审钩子）。
-
-    返回 True 表示已由 task_reviews 处理；False 表示无审核记录，退回简单状态流转。
-    """
-    payload_doc = _order_or_404(code)
-    review_id = (payload_doc.get("entry") or {}).get("review_id")
-    if not review_id:
-        return False
-    record = task_review.load_review(review_id)
-    if record is None:
-        return False
-    action = "confirm" if payload.action == "archive" else "reject"
-    if action == "reject" and not str(payload.comment or "").strip():
-        raise HTTPException(422, "退回工单必须填写审核意见说明原因")
-    allowed = {"pending_review": {"confirm", "reject"}, "in_disposal": {"confirm", "reject"}}
-    if action not in allowed.get(record.get("status"), set()):
-        raise HTTPException(409, f"当前审核状态 {record.get('status')} 不允许 {payload.action}")
-    decision = {
-        "version": record["version"],
-        "action": action,
-        "decision": "approve" if action == "confirm" else "reject",
-        "comment": payload.comment or ("人工归档确认" if action == "confirm" else ""),
-        "data_impact": record.get("data_impact") or [],
-        "intervals_confirmed": payload.intervals_confirmed,
-    }
+@router.post("/{code}/feedback")
+def feedback(code: str, payload: WorkOrderReviewFeedbackRequest,
+             user: CurrentUser = Depends(require_admin_user)):
     try:
-        task_review.decide_review(review_id, decision,
-                                  {"user_id": user.id, "username": user.username})
-    except ValueError as exc:
-        raise HTTPException(409, str(exc)) from exc
-    return True
-
-
-@router.post("/{code}/operations")
-def operations(code: str, payload: WorkOrderReviewOperationRequest,
-               user: CurrentUser = Depends(require_current_user)):
-    _order_or_404(code)
-    actor = {"user_id": user.id, "username": user.username}
-    if payload.action in {"archive", "reject"} and _decision_via_task_review(code, payload, user):
-        # decide_review 的同步钩子已回写证据包状态与操作记录。
-        return {"order": get_order(code)["entry"], "ok": True}
-    try:
-        record_operation(code, payload.action, payload.comment, actor)
+        entry = submit_feedback(
+            code, **payload.model_dump(), actor={"user_id": user.id, "username": user.username},
+        )
     except KeyError:
         raise HTTPException(404, "work_order_review_not_found") from None
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
-    return {"order": get_order(code)["entry"], "ok": True}
+    except ReviewConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return {"entry": entry}
