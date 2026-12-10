@@ -61,6 +61,7 @@ import structlog
 from app.core.logging import configure_logging
 from app.lifecycle.shutdown import run_shutdown
 from app.lifecycle.startup import run_startup
+from app.utils.parent_watchdog import arm_parent_exit_watchdog
 
 configure_logging()
 logger = structlog.get_logger()
@@ -69,6 +70,10 @@ logger = structlog.get_logger()
 # 清除它以免泄露到子进程（bubblewrap 沙箱等被迫加载 CUDA 库而启动失败）。
 if os.environ.pop("LD_PRELOAD", None):
     logger.info("ld_preload_cleared_for_child_processes")
+
+# Windows 服务进程：wrapper 被强杀时随父进程退出，避免孤儿继续占用 8011。
+# 仅在 SUYUAN_PARENT_EXIT_WATCHDOG=1 且 Windows 下生效（Linux nohup setsid 不受影响）。
+arm_parent_exit_watchdog()
 
 
 async def main() -> None:
