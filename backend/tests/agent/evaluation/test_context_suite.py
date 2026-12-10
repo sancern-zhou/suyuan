@@ -385,9 +385,14 @@ import sys
 
 attempts = []
 def guard(event, args):
-    # Windows asyncio uses a loopback socketpair for its event-loop wakeup pipe.
-    if event == 'socket.connect' and sys._getframe(1).f_code.co_name == '_fallback_socketpair':
-        return
+    # Windows asyncio uses socket.socketpair() for its event-loop wakeup pipe, which
+    # connects over loopback. CPython 3.12+ renamed that fallback to `_fallback_socketpair`,
+    # so match the enclosing function by name and file rather than one exact spelling.
+    if event == 'socket.connect':
+        frame = sys._getframe(1)
+        if (frame.f_code.co_name in ('socketpair', '_fallback_socketpair')
+                and frame.f_code.co_filename.endswith('socket.py')):
+            return
     if event in ('socket.connect', 'socket.getaddrinfo', 'socket.gethostbyname'):
         attempts.append(event)
         raise AssertionError(event)
