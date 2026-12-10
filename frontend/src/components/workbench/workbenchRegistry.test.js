@@ -40,6 +40,12 @@ test('定义不合法时一次报全所有问题', () => {
     title: '',
     queue: {
       fetch: null,
+      overlayWidth: 0,
+      first: 'yes',
+      rowActions: [
+        { key: '', label: '', when: 'no' },
+        { key: 'detail', label: '详情', close: true }
+      ],
       filters: [{ key: 'a', label: 'A', type: 'magic' }],
       columns: [{ label: '没有 key' }]
     },
@@ -52,6 +58,12 @@ test('定义不合法时一次报全所有问题', () => {
     'title 必须是非空字符串',
     'queue.fetch 必须是函数',
     'queue.stageOf 必须是函数',
+    'queue.overlayWidth 必须是正数',
+    'queue.first 必须是布尔值',
+    'queue.rowActions[0].key 必须是非空字符串',
+    'queue.rowActions[0].label 必须是非空字符串',
+    'queue.rowActions[0].when 必须是函数',
+    'queue.rowActions[0].run 必须是函数',
     'queue.filters[0].type 必须是 select / text / date / dateRange 之一',
     'queue.columns[0].key 必须是非空字符串',
     'work.component 必须是组件',
@@ -65,6 +77,20 @@ test('定义不合法时一次报全所有问题', () => {
     () => registerWorkbench(definition({ queue: { fetch: async () => ({ items: [] }) } })),
     /工作台定义不合法：queue\.stageOf 必须是函数/
   )
+})
+
+test('行内操作声明合法时通过校验，close/open 动作可以不提供 run', () => {
+  assert.deepEqual(validateWorkbenchDefinition(definition({
+    queue: {
+      ...definition().queue,
+      first: true,
+      rowActions: [
+        { key: 'pass', label: '通过', run: async () => {} },
+        { key: 'detail', label: '详情', open: true },
+        { key: 'close', label: '关闭', close: true }
+      ]
+    }
+  })), [])
 })
 
 test('同一 id 重复注册被拒绝，不静默覆盖', () => {

@@ -1,6 +1,12 @@
 // 不依赖 Vue 与接口模块（取数函数由场景包注入），可以直接用 node --test 覆盖。
 import { jiangsuReviewStatus } from './jiangsuJudgmentPresentation.js'
-import { workOrderReviewStatus } from '../../services/jiangsuWorkOrderReviewWorkspace.js'
+import { submitWorkOrderReviewFeedback } from '../../services/jiangsuWorkOrderReviewApi.js'
+import {
+  WORK_ORDER_REVIEW_STATUS,
+  workOrderFeedbackBody,
+  workOrderFeedbackTarget,
+  workOrderReviewStatus
+} from '../../services/jiangsuWorkOrderReviewWorkspace.js'
 import { countByStage, sortItems, stageMatches } from '../workbench/workbenchCore.js'
 
 export const SMART_EVENT_CATEGORY = '智能事件'
@@ -35,8 +41,25 @@ const KEYWORD_FILTER = { key: 'keyword', label: '搜索', type: 'text', placehol
 const DECISION_FILTER = { key: 'decision', label: '审核建议', type: 'select', options: REVIEW_DECISION_LABELS }
 const DATE_FILTER = { key: 'dateRange', label: '完成日期', type: 'dateRange' }
 
-export const WORK_ORDER_QUEUE_FILTERS = [
-  KEYWORD_FILTER,
+// 站点与审核状态沿用平台工单列表的筛选项口径，选项来自每次取数时的全量工单
+// （不是筛选后的当页结果），否则选中一个值后其他选项就会消失。
+const optionsFromValues = values => [...new Set(values.map(value => String(value ?? '').trim()).filter(Boolean))]
+  .sort((left, right) => left.localeCompare(right, 'zh-Hans'))
+  .map(value => ({ value, label: value }))
+const workOrderSiteOf = order => order.site_name || order.site_id || ''
+const siteOptionsOf = orders => optionsFromValues(orders.map(workOrderSiteOf))
+const statusOptionsOf = orders => {
+  const seen = new Set(orders.map(order => workOrderReviewStatus(order)).filter(Boolean))
+  const known = Object.values(WORK_ORDER_REVIEW_STATUS).filter(status => seen.has(status))
+  const extra = [...seen].filter(status => !known.includes(status))
+    .sort((left, right) => left.localeCompare(right, 'zh-Hans'))
+  return [...known, ...extra].map(status => ({ value: status, label: status }))
+}
+
+const workOrderQueueFilters = ({ siteOptions, statusOptions }) => [
+  { ...KEYWORD_FILTER, placeholder: '搜索工单号、站点或标题' },
+  { key: 'site', label: '站点', type: 'select', options: siteOptions },
+  { key: 'status', label: '审核状态', type: 'select', options: statusOptions },
   DECISION_FILTER,
   { key: 'impact', label: '数据处置', type: 'select', options: IMPACT_DECISION_LABELS },
   { ...DATE_FILTER, label: '更新时间' }
@@ -63,6 +86,55 @@ export function localDay(value) {
   if (!date || Number.isNaN(date.getTime())) return ''
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
 }
+
+const shortStamp = value => {
+  const date = value ? new Date(value) : null
+  if (!date || Number.isNaN(date.getTime())) return ''
+  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
+// 故障工单队列表格：按运维平台故障工单列表取可用字段（站点/工单号/标题/状态/时间），
+// 再补本工作台需要的 AI 建议；平台独有的工单节点、运维单位等队列接口不返回。
+const WORK_ORDER_QUEUE_COLUMNS = [
+  { key: 'site', label: '站点', width: 88, format: item => item.site || '—' },
+  { key: 'workingOrderCode', label: '工单号', width: 118, format: item => item.subjectId },
+  { key: 'title', label: '工单标题' },
+  { key: 'decision', label: 'AI 建议', width: 72, format: decisionLabel },
+  { key: 'stage', label: '审核状态', width: 88, format: item => workOrderReviewStatus(item.review) },
+  { key: 'occurredAt', label: '更新时间', width: 100, format: item => shortStamp(item.occurredAt) }
+]
+
+// 待人工反馈且版本完整时可以反馈；与详情页共用同一套 target/body 校验。
+const feedbackTargetOf = item => {
+  const order = item.review || {}
+  return workOrderFeedbackTarget(order, { review_id: order.review_id, version: order.review_version })
+}
+const runWorkOrderFeedback = async (item, verdict, reason = '') => {
+  const target = feedbackTargetOf(item)
+  if (!target) throw new Error('该工单当前不可反馈，请刷新后重试。')
+  await submitWorkOrderReviewFeedback(target.code, workOrderFeedbackBody(target, verdict, reason))
+}
+
+// 队列操作列（参考平台工单列表）：通过需二次确认，不通过就地填写原因，详情交给行点击展开。
+const WORK_ORDER_ROW_ACTIONS = [
+  {
+    key: 'pass', label: '通过', tone: 'pass',
+    when: item => Boolean(feedbackTargetOf(item)),
+    confirm: '确认通过该工单的 AI 研判？通过后工单将归档。',
+    submitLabel: '确认通过',
+    success: '已提交通过',
+    run: item => runWorkOrderFeedback(item, 'pass')
+  },
+  {
+    key: 'fail', label: '不通过', tone: 'fail',
+    when: item => Boolean(feedbackTargetOf(item)),
+    reason: { label: '不通过原因', placeholder: '说明需要补充的证据或修正的结论', required: true },
+    submitLabel: '提交并增量研判',
+    success: '已提交不通过，等待增量研判',
+    run: (item, { reason }) => runWorkOrderFeedback(item, 'fail', reason)
+  },
+  { key: 'detail', label: '详情', open: true }
+]
 
 export function matchesReviewFilters(review, filters = {}, statusOf) {
   if (filters.keyword) {
@@ -128,6 +200,8 @@ function matchesWorkOrderFilters(order, filters) {
   const keyword = filters.keyword?.trim().toLowerCase()
   if (keyword && ![order.working_order_code, order.title, order.site_name, order.site_id, order.pollutant]
     .some(value => String(value ?? '').toLowerCase().includes(keyword))) return false
+  if (filters.site && (order.site_name || order.site_id || '') !== filters.site) return false
+  if (filters.status && workOrderReviewStatus(order) !== filters.status) return false
   if (filters.decision && order.decision !== filters.decision) return false
   if (filters.impact && !order.data_impact_decisions?.includes(filters.impact)) return false
   const { start, end } = filters.dateRange || {}
@@ -137,6 +211,7 @@ function matchesWorkOrderFilters(order, filters) {
 }
 
 export function createWorkOrderReviewQueue(loadOrders) {
+  let optionUniverse = { sites: [], statuses: [] }
   async function fetch({ filters = {}, stage = '', offset, limit }) {
     const orders = new Map()
     for (let serverOffset = 0; ; serverOffset += ORDER_PAGE_SIZE) {
@@ -152,6 +227,11 @@ export function createWorkOrderReviewQueue(loadOrders) {
       }
       if (!payload.orders.length || serverOffset + ORDER_PAGE_SIZE >= payload.total) break
     }
+    const allOrders = [...orders.values()]
+    optionUniverse = {
+      sites: siteOptionsOf(allOrders),
+      statuses: statusOptionsOf(allOrders)
+    }
     const matched = [...orders].filter(([, order]) => matchesWorkOrderFilters(order, filters)).map(([code, order]) => ({
       kind: 'fault_work_order', subjectId: code, reviewId: order.review_id || '', review: order,
       title: order.title || code, site: order.site_name || order.site_id || '', occurredAt: order.updated_at || '',
@@ -161,10 +241,14 @@ export function createWorkOrderReviewQueue(loadOrders) {
     return { items: items.slice(offset, offset + limit), total: items.length, counts: countByStage(matched) }
   }
   return {
-    fetch, filters: WORK_ORDER_QUEUE_FILTERS, stageOf: item => workOrderStageOf(item.review),
-    columns: reviewColumns('工单').map(column => column.key === 'stage'
-      ? { ...column, label: '状态', format: item => workOrderReviewStatus(item.review) }
-      : column)
+    fetch,
+    filters: workOrderQueueFilters({
+      siteOptions: () => optionUniverse.sites,
+      statusOptions: () => optionUniverse.statuses
+    }),
+    stageOf: item => workOrderStageOf(item.review),
+    columns: WORK_ORDER_QUEUE_COLUMNS,
+    rowActions: WORK_ORDER_ROW_ACTIONS
   }
 }
 

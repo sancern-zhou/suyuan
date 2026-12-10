@@ -46,6 +46,16 @@ test('默认队列按声明的筛选与列渲染，方向键移动选中', () =>
   assert.match(queue, /<span>阶段<\/span>/)
 })
 
+test('队列优先场景先渲染全宽队列页，详情页用顶部图标下拉切换', () => {
+  const frame = read('WorkbenchFrame.vue')
+  assert.match(frame, /const showQueuePage = computed\(\(\) => queueFirst\.value && \(!detailOpen\.value \|\| !wb\.currentItem\)\)/)
+  assert.match(frame, /:data-queue-page="showQueuePage \? '' : undefined"/)
+  assert.match(frame, /class="wb-queue-topbar"/)
+  assert.match(frame, /aria-label="工作项队列"[\s\S]*?Chevrons/)
+  assert.match(frame, /class="wb-queue-pop is-top-dropdown"/)
+  assert.match(frame, /@open="openDetail"/)
+})
+
 test('侧栏的工作台入口只来自注册表，声明 adminOnly 的工作台仅管理员可见', () => {
   const sidebar = fs.readFileSync(path.join(import.meta.dirname, '..', 'AssistantSidebar.vue'), 'utf8')
   assert.match(sidebar, /import \{ listWorkbenches \} from '\.\/workbench\/workbenchRegistry\.js'/)

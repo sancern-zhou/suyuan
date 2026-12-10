@@ -271,13 +271,9 @@
               :entry="entry"
               :judgment-reason="judgmentReason"
               :judgment-version="judgment?.version"
-              :target="feedbackTarget"
-              :busy="feedbackBusy || awaitingFreshDetail"
-              @submit="submitFeedback"
             />
           </div>
         </div>
-        <p v-if="hosted && feedbackError" class="action-error" role="alert">{{ feedbackError }}</p>
         <p v-if="hosted && refreshError" class="action-error" role="alert">
           {{ refreshError }} <button type="button" class="link-btn" @click="refreshCurrentDetail">重试</button>
         </p>
@@ -934,14 +930,10 @@ import {
   getWorkOrderReviewSource,
   fetchWorkOrderReviewAttachmentUrl,
   listWorkOrderReviews,
-  submitWorkOrderReviewFeedback,
   waitForWorkOrderFeedback,
-  workOrderFeedbackPending,
 } from '@/services/jiangsuWorkOrderReviewApi.js'
 import {
   OPEN_FAULT_WORK_ORDER_WORKBENCH,
-  workOrderFeedbackBody,
-  workOrderFeedbackTarget,
   workOrderJudgmentReason,
   workOrderReviewStatus,
 } from '@/services/jiangsuWorkOrderReviewWorkspace.js'
@@ -972,7 +964,7 @@ const props = defineProps({
   listReturnCloses: { type: Boolean, default: false },
   feedbackEnabled: Boolean,
 })
-const emit = defineEmits(['close', 'feedback-saved'])
+const emit = defineEmits(['close'])
 
 const hosted = Boolean(inject(WORKBENCH_CONTEXT, null))
 const faultWorkbench = inject(OPEN_FAULT_WORK_ORDER_WORKBENCH, null)
@@ -1049,14 +1041,6 @@ const index = computed(() => detail.value?.index || {})
 const judgment = computed(() => index.value.judgment || null)
 const humanDecision = computed(() => detail.value?.human_decision || null)
 const judgmentReason = computed(() => workOrderJudgmentReason(judgment.value))
-const awaitingFreshDetail = ref(false)
-const blockedFeedback = ref(null)
-const feedbackError = ref('')
-const feedbackBusy = computed(() => workOrderFeedbackPending(selectedCode.value))
-const feedbackTarget = computed(() => {
-  const target = workOrderFeedbackTarget(entry.value, judgment.value)
-  return target && !(blockedFeedback.value?.review_id === target.review_id && blockedFeedback.value.version === target.version) ? target : null
-})
 const reviewSuggestion = computed(() => {
   const decision = judgment.value?.decision
   return REVIEW_DECISION_LABELS[decision] || decision || '待研判'
@@ -2151,10 +2135,7 @@ async function openDetail(code) {
   sliceTime.value = null
   hoverTime.value = null
   retryingSourceKeys.value = []
-  blockedFeedback.value = null
-  awaitingFreshDetail.value = false
   refreshInFlight = false
-  feedbackError.value = ''
   refreshError.value = ''
   actionError.value = ''
   detailLoading.value = true
@@ -2177,7 +2158,7 @@ async function openDetail(code) {
 // 轮询只读索引与状态。证据索引有变化时才重取分文件，保留时间线与当前页签。
 async function refreshCurrentDetail() {
   const code = selectedCode.value
-  if (!code || !detail.value || detailLoading.value || feedbackBusy.value || refreshInFlight) return
+  if (!code || !detail.value || detailLoading.value || refreshInFlight) return
   const seq = openDetailSeq
   const request = ++refreshSeq
   const isCurrent = () => seq === openDetailSeq && request === refreshSeq
@@ -2197,44 +2178,6 @@ async function refreshCurrentDetail() {
     if (isCurrent()) refreshError.value = `工单状态刷新失败：${error.message}`
   } finally {
     if (isCurrent()) refreshInFlight = false
-  }
-}
-
-async function submitFeedback(shown, verdict, reason) {
-  const target = feedbackTarget.value
-  if (!hosted || !props.feedbackEnabled || !target || !shown || feedbackBusy.value || awaitingFreshDetail.value) return
-  if (target.code !== shown.code || target.review_id !== shown.review_id || target.version !== shown.version) return
-  const seq = openDetailSeq
-  let body
-  try {
-    body = workOrderFeedbackBody(target, verdict, reason)
-  } catch (error) {
-    feedbackError.value = error.message
-    return
-  }
-  // 反馈提交前发出的 GET 即使晚到，也不能回退已确认的状态。
-  ++refreshSeq
-  refreshInFlight = false
-  awaitingFreshDetail.value = true
-  feedbackError.value = ''
-  try {
-    const { entry: updated } = await submitWorkOrderReviewFeedback(target.code, body)
-    if (seq !== openDetailSeq) return
-    if (updated?.working_order_code !== target.code) throw new Error('反馈响应与当前工单不匹配。')
-    detail.value = { ...detail.value, entry: updated }
-    emit('feedback-saved')
-  } catch (error) {
-    if (seq !== openDetailSeq) return
-    feedbackError.value = error.message
-    if (error.status === 409) {
-      blockedFeedback.value = target
-      emit('feedback-saved')
-    }
-  } finally {
-    if (seq === openDetailSeq) {
-      await refreshCurrentDetail()
-      if (seq === openDetailSeq) awaitingFreshDetail.value = false
-    }
   }
 }
 

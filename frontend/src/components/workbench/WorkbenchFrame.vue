@@ -27,6 +27,8 @@
     </p>
 
     <div ref="bodyRef" class="wb-body">
+      <!-- 队列优先场景（queue.first）不使用左侧队列栏/浮层，队列页与顶部下拉在 main 内渲染 -->
+      <template v-if="!queueFirst">
       <!-- 队列浮层模式（场景声明 queue.overlay）：左侧不再固定占栏，触发器悬停展开、点击固定，
            选中工作项或 Esc 后自动收起；左栏空间让给场景面板（如原始工单内容） -->
       <div
@@ -46,6 +48,7 @@
         <div
           v-if="queueOpen"
           class="wb-queue-pop"
+          :style="queueOverlayStyle"
           role="dialog"
           aria-label="工作项队列"
           @keydown.esc.stop="closeQueue"
@@ -59,6 +62,7 @@
             v-else
             :filters="definition.queue.filters || []"
             :columns="definition.queue.columns || []"
+            :row-actions="definition.queue.rowActions || []"
           />
         </div>
       </div>
@@ -86,11 +90,63 @@
           v-else-if="!wb.layout.queueCollapsed"
           :filters="definition.queue.filters || []"
           :columns="definition.queue.columns || []"
+          :row-actions="definition.queue.rowActions || []"
         />
       </aside>
       <WidthResizer v-if="!queueOverlay && !wb.layout.queueCollapsed" @start-drag="startDrag('queue')" @reset="wb.resetLayout()" />
+      </template>
 
-      <main class="wb-main" :class="{ 'has-queue-overlay': queueOverlay }">
+      <main
+        class="wb-main"
+        :class="{ 'has-queue-overlay': queueOverlay && !queueFirst, 'is-queue-page': showQueuePage }"
+        :data-queue-page="showQueuePage ? '' : undefined"
+      >
+        <!-- 队列优先：进入工作台先显示全宽队列页，点「详情」才进详情 -->
+        <template v-if="showQueuePage">
+          <WorkbenchQueue
+            :filters="definition.queue.filters || []"
+            :columns="definition.queue.columns || []"
+            :row-actions="definition.queue.rowActions || []"
+            platform
+            @open="openDetail"
+          />
+        </template>
+        <template v-else>
+          <!-- 详情页：队列收缩成顶部一条极窄栏，图标下拉展开，浮层只盖上半部分 -->
+          <header v-if="queueFirst" class="wb-queue-topbar">
+            <button
+              type="button"
+              class="wb-queue-toggle"
+              :aria-expanded="dropdownOpen"
+              aria-label="工作项队列"
+              :title="dropdownOpen ? '收起队列' : '展开队列'"
+              @click="toggleDropdown"
+            >
+              <ChevronsUp v-if="dropdownOpen" :size="18" aria-hidden="true" />
+              <ChevronsDown v-else :size="18" aria-hidden="true" />
+            </button>
+            <div v-if="wb.currentItem" class="wb-queue-current">
+              <strong :title="itemTitle">{{ itemTitle }}</strong>
+              <span v-if="wb.currentItem.site">{{ wb.currentItem.site }}</span>
+            </div>
+          </header>
+          <div
+            v-if="queueFirst && dropdownOpen"
+            class="wb-queue-pop is-top-dropdown"
+            role="dialog"
+            aria-label="工作项队列"
+            @keydown.esc.stop="closeDropdown"
+            @click="onQueueClick"
+          >
+            <WorkbenchQueue
+              :filters="definition.queue.filters || []"
+              :columns="definition.queue.columns || []"
+              :row-actions="definition.queue.rowActions || []"
+              platform
+              @open="openDetail"
+            />
+          </div>
+
         <template v-if="wb.currentItem">
           <header v-if="!compact" class="wb-item-head">
             <div class="wb-item-heading">
@@ -138,6 +194,7 @@
           <p v-else-if="wb.error">队列暂时不可用，请重试。</p>
           <p v-else>队列里没有待处理的项。</p>
         </div>
+        </template>
       </main>
 
       <template v-if="wb.activeTab">
@@ -175,6 +232,7 @@
 
 <script setup>
 import { computed, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
+import { ChevronsDown, ChevronsUp } from 'lucide-vue-next'
 import WidthResizer from '@/components/reactAnalysis/WidthResizer.vue'
 import { WORKBENCH_CONTEXT, useWorkbench } from './useWorkbench.js'
 import { WORKBENCH_SOURCE_LABELS, WORKBENCH_STAGE_LABELS } from './workbenchCore.js'
@@ -213,6 +271,41 @@ const itemTitle = computed(() => wb.currentItem.title || wb.currentItem.subjectI
 const tabPayloadProps = computed(() => (wb.tabPayload === null ? {} : { payload: wb.tabPayload }))
 const queueStyle = computed(() => (wb.layout.queueCollapsed ? null : { flexBasis: `${wb.layout.queueWidth}px` }))
 const sideStyle = computed(() => ({ flexBasis: `${wb.layout.sideWidth}px` }))
+// 浮层队列默认 360px；列数多的场景（如故障工单审核）在定义里声明更宽的值
+const queueOverlayStyle = computed(() => {
+  const width = Number(props.definition.queue?.overlayWidth)
+  return Number.isFinite(width) && width > 0 ? { width: `${width}px` } : null
+})
+
+// 队列优先：进入先显示全宽队列页，点「详情」才进详情；详情页队列收缩为顶部图标下拉。
+const queueFirst = computed(() => Boolean(props.definition.queue?.first))
+const detailOpen = ref(false)
+const dropdownOpen = ref(false)
+const showQueuePage = computed(() => queueFirst.value && (!detailOpen.value || !wb.currentItem))
+
+function openDetail(subjectId) {
+  wb.select(subjectId)
+  detailOpen.value = true
+  closeDropdown()
+}
+
+function toggleDropdown() {
+  dropdownOpen.value = !dropdownOpen.value
+}
+
+function closeDropdown() {
+  dropdownOpen.value = false
+}
+
+function onDocumentPointerDown(event) {
+  if (!dropdownOpen.value) return
+  if (event.target.closest?.('.wb-queue-pop') || event.target.closest?.('.wb-queue-toggle')) return
+  closeDropdown()
+}
+
+function onDocumentKeydown(event) {
+  if (event.key === 'Escape' && dropdownOpen.value) closeDropdown()
+}
 
 // 队列浮层：悬停展开（延时收起给移进浮层留时间），点击固定；选中工作项后自动收起
 const queueOverlay = computed(() => Boolean(props.definition.queue?.overlay))
@@ -241,16 +334,29 @@ function scheduleQueueClose() {
 }
 // 浮层只在用户点选工作项后收起：筛选/翻页会改变当前项，但那是继续浏览队列，不收
 function onQueueClick(event) {
-  if (event.target.closest('.wbq-option')) closeQueue()
+  if (!event.target.closest('.wbq-option')) return
+  if (queueFirst.value) closeDropdown()
+  else closeQueue()
 }
 let queueRefreshTimer
+let disposed = false
 onBeforeUnmount(() => {
+  disposed = true
   cancelQueueClose()
   clearInterval(queueRefreshTimer)
+  document.removeEventListener('pointerdown', onDocumentPointerDown)
+  document.removeEventListener('keydown', onDocumentKeydown)
 })
 
 onMounted(() => {
-  wb.load({ preferredId: props.initialSubjectId })
+  document.addEventListener('pointerdown', onDocumentPointerDown)
+  document.addEventListener('keydown', onDocumentKeydown)
+  void wb.load({ preferredId: props.initialSubjectId }).then(() => {
+    // 历史卡片/Chat 带工单号进入时直达该工单详情；普通入口停留在队列页
+    if (!disposed && props.initialSubjectId && wb.currentItem?.subjectId === props.initialSubjectId) {
+      detailOpen.value = true
+    }
+  })
   if (props.definition.queue.refreshInterval) {
     queueRefreshTimer = setInterval(() => {
       if (!document.hidden) void wb.load({ retainSelection: true })
@@ -466,9 +572,9 @@ function startDrag(region) {
   max-width: 80vw;
   height: min(560px, calc(100vh - 180px));
   overflow: auto;
-  border: 1px solid var(--border-2);
+  border: 1px solid var(--border-2, #e8e8e8);
   border-radius: 10px;
-  background: var(--bg-container);
+  background: var(--bg-container, #fff);
   box-shadow: 0 12px 32px rgba(31, 42, 68, 0.16);
 }
 
@@ -507,6 +613,7 @@ function startDrag(region) {
 }
 
 .wb-main {
+  position: relative;
   display: flex;
   flex: 1 1 0%;
   flex-direction: column;
@@ -514,6 +621,64 @@ function startDrag(region) {
   min-height: 0;
   background: var(--bg-container);
 }
+.wb-main.is-queue-page { padding: 0; }
+.wb-main.is-queue-page .wbq { flex: 1 1 0%; }
+
+/* 队列优先的详情页：顶栏只放图标开关与当前工单身份，队列在下拉浮层里 */
+.wb-queue-topbar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  height: 44px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--border-2);
+  background: var(--bg-layout);
+}
+.wb-queue-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+}
+.wb-queue-toggle:hover { background: var(--bg-hover); color: var(--color-primary); }
+.wb-queue-current { display: flex; min-width: 0; align-items: baseline; gap: 10px; }
+.wb-queue-current strong {
+  overflow: hidden;
+  color: var(--text-1);
+  font-size: 13px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wb-queue-current span { flex: none; color: var(--text-3); font-size: 12px; }
+.wb-queue-pop.is-top-dropdown {
+  z-index: 40;
+  top: 44px;
+  right: 0;
+  bottom: auto;
+  left: 0;
+  transform: none;
+  width: auto;
+  max-width: none;
+  height: auto;
+  max-height: 55%;
+  border-top: 0;
+  border-right: 0;
+  border-left: 0;
+  border-radius: 0 0 8px 8px;
+  box-shadow: 0 12px 24px rgba(31, 42, 68, 0.14);
+}
+/* 浮层高度随内容收缩，最多占 55%，下方始终留出详情；行多时列表内部滚动 */
+.wb-queue-pop.is-top-dropdown .wbq { flex: 0 0 auto; }
+.wb-queue-pop.is-top-dropdown .wbq-list { flex: 0 1 auto; max-height: calc(55vh - 190px); }
 
 .wb-item-head {
   display: flex;

@@ -1,4 +1,5 @@
-// 故障工单审核工作台：每个工单一条，当前研判及反馈位于证据包详情。
+// 故障工单审核工作台：进入先显示全宽队列页，点「详情」进详情页；详情页顶部用图标下拉切换工单。
+// 通过/不通过/详情在队列操作列，证据包详情展示研判与反馈记录。
 import { registerWorkbench } from '@/components/workbench/workbenchRegistry.js'
 import { listWorkOrderReviews } from '@/services/jiangsuWorkOrderReviewApi.js'
 import { FAULT_WORK_ORDER_WORKBENCH_ID } from '@/services/jiangsuWorkOrderReviewWorkspace.js'
@@ -13,7 +14,12 @@ registerWorkbench({
   chrome: 'compact',
   // 审核工作台仅管理员可见（侧栏按 isAdminUser 过滤 adminOnly 入口）
   adminOnly: true,
-  queue: { ...createWorkOrderReviewQueue(listWorkOrderReviews), overlay: true, refreshInterval: 15_000 },
+  // 队列优先：进入工作台先显示全宽队列页；详情页的队列收进顶部图标下拉。
+  queue: {
+    ...createWorkOrderReviewQueue(listWorkOrderReviews),
+    first: true,
+    refreshInterval: 15_000
+  },
   work: {
     component: JiangsuWorkbenchFaultWorkOrderSurface,
   }

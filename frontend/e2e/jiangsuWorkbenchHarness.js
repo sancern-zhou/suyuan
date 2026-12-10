@@ -17,7 +17,10 @@ const openCode = root.dataset.code
 createApp({
   render: () => {
     if (root.dataset.workbench) {
-      return h(WorkbenchFrame, { definition: getWorkbench(root.dataset.workbench) })
+      return h(WorkbenchFrame, {
+        definition: getWorkbench(root.dataset.workbench),
+        initialSubjectId: root.dataset.subject || ''
+      })
     }
     if (root.dataset.panel === 'work-order') {
       return h(JiangsuWorkOrderReviewCenterPanel, {

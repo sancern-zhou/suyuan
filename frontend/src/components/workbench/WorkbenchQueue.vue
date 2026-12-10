@@ -1,12 +1,12 @@
 <template>
-  <div class="wbq">
+  <div :class="['wbq', { 'is-platform': platform }]">
     <!-- 常用条件首屏直出，其余条件按需展开，避免筛选区挤占任务列表。 -->
     <div :class="['wbq-filters', { 'has-search': hasSearchFilter }]">
       <label
         v-for="filter in filterDefs"
         :key="filter.key"
         :class="['wbq-filter', { 'wbq-search-filter': isSearchFilter(filter), 'is-advanced': !isSearchFilter(filter) }]"
-        v-show="isSearchFilter(filter) || advancedOpen"
+        v-show="platform || isSearchFilter(filter) || advancedOpen"
       >
         <span>{{ filter.label }}</span>
         <select
@@ -59,13 +59,51 @@
         </select>
       </label>
       <button
-        v-if="advancedFilters.length"
+        v-if="advancedFilters.length && !platform"
         type="button"
         class="wbq-more"
         :aria-expanded="advancedOpen"
         @click="advancedOpen = !advancedOpen"
       >{{ advancedOpen ? '收起' : '筛选' }}<span v-if="activeAdvancedCount">{{ activeAdvancedCount }}</span></button>
     </div>
+
+    <p v-if="actionMessage" :class="['wbq-action-message', `is-${actionMessage.tone}`]" role="status">
+      {{ actionMessage.text }}
+    </p>
+
+    <form
+      v-if="actionPanel"
+      class="wbq-action-panel"
+      role="dialog"
+      :aria-label="`${actionPanel.action.label}操作`"
+      @submit.prevent="submitAction"
+      @keydown.esc.stop.prevent="cancelAction"
+    >
+      <p class="wbq-action-title">
+        <strong>{{ actionPanel.action.label }}</strong>
+        <span>{{ actionPanel.item.title }}</span>
+      </p>
+      <p v-if="actionPanel.action.confirm" class="wbq-action-confirm">{{ actionPanel.action.confirm }}</p>
+      <label v-if="actionPanel.action.reason" class="wbq-action-reason">
+        <span>{{ actionPanel.action.reason.label || '原因' }}</span>
+        <textarea
+          ref="reasonInput"
+          v-model="actionReason"
+          :disabled="actionBusy"
+          :placeholder="actionPanel.action.reason.placeholder || ''"
+          :required="actionPanel.action.reason.required !== false"
+          maxlength="4000"
+          rows="3"
+        />
+      </label>
+      <p v-if="actionError" class="wbq-action-error" role="alert">{{ actionError }}</p>
+      <div class="wbq-action-buttons">
+        <button type="button" :disabled="actionBusy" @click="cancelAction">取消</button>
+        <button type="submit" class="is-primary" :disabled="actionBusy || !canSubmitAction">
+          {{ actionBusy ? '提交中…' : (actionPanel.action.submitLabel || actionPanel.action.label) }}
+        </button>
+      </div>
+    </form>
 
     <div
       ref="listRef"
@@ -103,8 +141,18 @@
             <span class="wbq-card-meta">{{ itemMeta(item) }}</span>
           </template>
           <span v-else-if="column.key === 'stage'" class="wbq-stage" :data-stage="item.stage">{{ column.format ? cellText(column, item) : WORKBENCH_STAGE_LABELS[item.stage] }}</span>
-          <span v-else-if="reviewCards && column.key === 'decision'" class="wbq-decision" :data-decision="item.decision">{{ cellText(column, item) }}</span>
+          <span v-else-if="column.key === 'decision'" class="wbq-decision" :data-decision="item.decision">{{ cellText(column, item) }}</span>
           <span v-else-if="column.key === 'source' && item.source" class="wbq-source">{{ WORKBENCH_SOURCE_LABELS[item.source] }}</span>
+          <span v-else-if="column.key === '__actions'" class="wbq-actions">
+            <button
+              v-for="action in actionsOf(item)"
+              :key="action.key"
+              type="button"
+              :class="['wbq-action', action.tone ? `is-${action.tone}` : '']"
+              :disabled="actionBusy"
+              @click="onAction(action, item, $event)"
+            >{{ action.label }}</button>
+          </span>
           <template v-else>{{ cellText(column, item) }}</template>
         </span>
       </div>
@@ -121,15 +169,20 @@
 </template>
 
 <script setup>
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useWorkbenchContext } from './useWorkbench.js'
 import { WORKBENCH_SOURCE_LABELS, WORKBENCH_STAGES, WORKBENCH_STAGE_LABELS } from './workbenchCore.js'
 
 const props = defineProps({
   // 场景在定义的 queue 里声明的筛选与列。列留空时用骨架的默认四列。
   filters: { type: Array, default: () => [] },
-  columns: { type: Array, default: () => [] }
+  columns: { type: Array, default: () => [] },
+  // 行内操作（通过/不通过/详情等）：声明了就在表格末尾追加「操作」列。
+  rowActions: { type: Array, default: () => [] },
+  // 平台风格皮肤：队列优先的工作台用（蓝灰表格、中性文字、描边操作按钮）。
+  platform: Boolean
 })
+const emit = defineEmits(['open'])
 
 const DEFAULT_COLUMNS = Object.freeze([
   { key: 'title', label: '标题' },
@@ -140,7 +193,10 @@ const DEFAULT_COLUMNS = Object.freeze([
 const wb = useWorkbenchContext()
 const listRef = ref(null)
 const filterDefs = computed(() => props.filters || [])
-const columns = computed(() => (props.columns.length ? props.columns : DEFAULT_COLUMNS))
+const columns = computed(() => {
+  const base = props.columns.length ? props.columns : DEFAULT_COLUMNS
+  return props.rowActions.length ? [...base, { key: '__actions', label: '操作', width: 140 }] : base
+})
 const advancedOpen = ref(false)
 const isSearchFilter = filter => filter.type === 'text' && filter.key === 'keyword'
 const hasSearchFilter = computed(() => filterDefs.value.some(isSearchFilter))
@@ -157,6 +213,10 @@ const currentIndex = computed(() => wb.visibleItems.findIndex(item => item.subje
 
 const optionsOf = filter => {
   const { options } = filter
+  // 场景可以在定义里给函数，渲染时再算选项（如站点、审核状态按全量队列生成）。
+  if (typeof options === 'function') {
+    return options(wb).map(option => (option && typeof option === 'object' ? option : { value: option, label: option }))
+  }
   if (Array.isArray(options)) {
     return options.map(option => (option && typeof option === 'object' ? option : { value: option, label: option }))
   }
@@ -203,6 +263,92 @@ const cellText = (column, item) => {
 // 声明了 width 的列以该宽度为基准，空间不够时按比例收缩；没声明的列平分剩余宽度，
 // 但至少保留 min-width，保证标题列不会被固定列挤没。
 const cellStyle = column => (column.width ? { flex: `0 1 ${column.width}px` } : { flex: '1 1 96px', minWidth: '96px' })
+
+// 行内操作：声明 when 的动作只对匹配行显示；close 动作不拦冒泡，让行点击选中并把浮层收起。
+const actionPanel = ref(null)
+const actionReason = ref('')
+const actionError = ref('')
+const actionBusy = ref(false)
+const actionMessage = ref(null)
+const reasonInput = ref(null)
+let actionSeq = 0
+let actionMessageTimer = null
+
+const actionsOf = item => props.rowActions.filter(action => !action.when || action.when(item))
+const canSubmitAction = computed(() => {
+  const reason = actionPanel.value?.action?.reason
+  if (!reason || reason.required === false) return true
+  return Boolean(actionReason.value.trim())
+})
+
+function onAction(action, item, event) {
+  // 详情等 open 动作交给骨架：选中工作项并进入详情（下拉里同时收起浮层）
+  if (action.open) {
+    event.stopPropagation()
+    emit('open', item.subjectId)
+    return
+  }
+  if (!action.close) event.stopPropagation()
+  // close 动作交给行点击：选中工作项后由骨架收起浮层
+  if (action.close) return
+  actionError.value = ''
+  actionReason.value = ''
+  if (action.confirm || action.reason) {
+    actionPanel.value = { action, item }
+    if (action.reason) nextTick(() => reasonInput.value?.focus())
+    return
+  }
+  void runAction(action, item, {})
+}
+
+function cancelAction() {
+  if (actionBusy.value) return
+  actionPanel.value = null
+  actionReason.value = ''
+  actionError.value = ''
+}
+
+function submitAction() {
+  if (!actionPanel.value || actionBusy.value || !canSubmitAction.value) return
+  const { action, item } = actionPanel.value
+  void runAction(action, item, { reason: actionReason.value.trim() })
+}
+
+async function runAction(action, item, payload) {
+  if (typeof action.run !== 'function') return
+  const seq = ++actionSeq
+  actionBusy.value = true
+  actionError.value = ''
+  try {
+    await action.run(item, payload)
+    if (seq !== actionSeq) return
+    actionPanel.value = null
+    actionReason.value = ''
+    showActionMessage('ok', action.success || '操作成功')
+    await wb.load({ retainSelection: true })
+  } catch (error) {
+    if (seq !== actionSeq) return
+    const text = error?.message || '操作失败，请重试'
+    if (error?.status === 409) {
+      // 版本已被更新：收起面板，刷新队列让用户看到最新状态
+      actionPanel.value = null
+      showActionMessage('error', text)
+      await wb.load({ retainSelection: true })
+    } else {
+      actionError.value = text
+    }
+  } finally {
+    if (seq === actionSeq) actionBusy.value = false
+  }
+}
+
+function showActionMessage(tone, text) {
+  actionMessage.value = { tone, text }
+  clearTimeout(actionMessageTimer)
+  actionMessageTimer = setTimeout(() => { actionMessage.value = null }, 5000)
+}
+
+onBeforeUnmount(() => clearTimeout(actionMessageTimer))
 
 // 队列获得焦点时用方向键移动选中；Home/End 跳到两端。
 const onKeydown = event => {
@@ -313,6 +459,69 @@ watch(() => wb.currentId, async () => {
   font-style: normal;
 }
 
+/* 行内操作：表格操作列与就地确认/原因面板 */
+.wbq-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.wbq-action {
+  padding: 2px 6px;
+  border: 1px solid var(--border-2, #cbd5e1);
+  border-radius: 5px;
+  background: var(--bg-container, #fff);
+  color: var(--text-2, #334155);
+  font-size: 12px;
+  line-height: 18px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.wbq-action:hover { border-color: var(--color-primary, #1890ff); color: var(--color-primary, #1890ff); }
+.wbq-action:disabled { cursor: default; opacity: 0.5; }
+.wbq-action.is-pass { border-color: #98d3bd; background: #edf9f3; color: #126348; }
+.wbq-action.is-fail { border-color: #e6b5ae; background: #fff5f3; color: #9a332a; }
+.wbq-action-panel {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border-1, #f0f0f0);
+  background: var(--bg-muted, #f8fafc);
+}
+.wbq-action-title { display: flex; gap: 8px; align-items: baseline; margin: 0; font-size: 12px; color: var(--text-1, #1f2937); }
+.wbq-action-title span { overflow: hidden; color: var(--text-2, #475569); text-overflow: ellipsis; white-space: nowrap; }
+.wbq-action-confirm { margin: 0; color: var(--text-2, #475569); font-size: 12px; line-height: 18px; }
+.wbq-action-reason { display: flex; flex-direction: column; gap: 4px; color: var(--text-2, #475569); font-size: 12px; }
+.wbq-action-reason textarea {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid var(--border-2, #cbd5e1);
+  border-radius: 6px;
+  background: var(--bg-container, #fff);
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  resize: vertical;
+}
+.wbq-action-error { margin: 0; color: #cf1322; font-size: 12px; }
+.wbq-action-buttons { display: flex; justify-content: flex-end; gap: 6px; }
+.wbq-action-buttons button {
+  padding: 3px 10px;
+  border: 1px solid var(--border-2, #cbd5e1);
+  border-radius: 5px;
+  background: var(--bg-container, #fff);
+  color: var(--text-2, #334155);
+  font-size: 12px;
+  cursor: pointer;
+}
+.wbq-action-buttons button.is-primary { border-color: var(--color-primary, #1890ff); background: var(--color-primary, #1890ff); color: #fff; }
+.wbq-action-buttons button:disabled { cursor: default; opacity: 0.5; }
+.wbq-action-message { flex: none; margin: 0; padding: 8px 12px; border-bottom: 1px solid var(--border-1, #f0f0f0); font-size: 12px; }
+.wbq-action-message.is-ok { background: #edf9f3; color: #126348; }
+.wbq-action-message.is-error { background: #fff5f3; color: #9a332a; }
+
 .wbq-list {
   flex: 1 1 0%;
   min-height: 0;
@@ -380,6 +589,8 @@ watch(() => wb.currentId, async () => {
   font-size: 12px;
   font-weight: 500;
 }
+/* 表格模式的窄列：胶囊不撑破单元格 */
+.wbq-cell .wbq-decision { max-width: 100%; overflow: hidden; }
 .wbq-decision[data-decision="reject"] { background: #fff1f0; color: #cf1322; }
 .wbq-decision[data-decision="needs_evidence"],
 .wbq-decision[data-decision="needs_action"] { background: #fff7e6; color: #ad6800; }
@@ -505,4 +716,96 @@ watch(() => wb.currentId, async () => {
   color: var(--text-3);
   cursor: not-allowed;
 }
+
+/* —— 平台风格皮肤（队列优先工作台）：蓝灰表格、中性文字、描边操作按钮 —— */
+.wbq.is-platform { background: var(--bg-container); }
+.wbq.is-platform .wbq-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px 12px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--table-row-line, #c9def4);
+  background: var(--bg-container);
+}
+.wbq.is-platform .wbq-filter { flex: 1 1 150px; min-width: 130px; color: var(--text-2); }
+.wbq.is-platform .wbq-filter.is-advanced { grid-column: auto; }
+.wbq.is-platform .wbq-search-filter { flex: 2 1 240px; grid-column: auto; grid-row: auto; }
+.wbq.is-platform .wbq-stage-filter { flex: 0 0 120px; grid-column: auto; grid-row: auto; }
+.wbq.is-platform .wbq-search-filter > span,
+.wbq.is-platform .wbq-stage-filter > span { display: block; }
+.wbq.is-platform .wbq-filter select,
+.wbq.is-platform .wbq-filter input {
+  height: 30px;
+  border-color: var(--border-3);
+  border-radius: 4px;
+  font-size: 12px;
+}
+.wbq.is-platform .wbq-search-filter input { background: var(--bg-container); }
+.wbq.is-platform .wbq-head {
+  height: 40px;
+  border-bottom: 1px solid var(--table-border, #799fc4);
+  background: var(--table-header-bg, #e3effc);
+  color: var(--table-header-text, #124474);
+  font-weight: 600;
+}
+.wbq.is-platform .wbq-head span { text-align: center; }
+.wbq.is-platform .wbq-option {
+  min-height: 40px;
+  border-bottom: 1px solid var(--table-row-line, #c9def4);
+  background: var(--bg-container);
+}
+.wbq.is-platform .wbq-option:nth-child(even) { background: var(--table-zebra, #f7f9fc); }
+.wbq.is-platform .wbq-option:hover { background: #eef6ff; }
+.wbq.is-platform .wbq-option.is-selected {
+  background: var(--color-primary-bg);
+  box-shadow: inset 3px 0 0 var(--color-primary);
+}
+.wbq.is-platform .wbq-cell { color: var(--text-1); text-align: center; }
+/* 决策与状态收敛为纯文字，仅“待人工反馈”用主蓝提示可操作 */
+.wbq.is-platform .wbq-decision,
+.wbq.is-platform .wbq-decision[data-decision="reject"],
+.wbq.is-platform .wbq-decision[data-decision="needs_evidence"],
+.wbq.is-platform .wbq-decision[data-decision="needs_action"] {
+  display: inline;
+  min-height: 0;
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-1);
+  font-weight: 400;
+}
+.wbq.is-platform .wbq-stage,
+.wbq.is-platform .wbq-stage[data-stage="blocked"],
+.wbq.is-platform .wbq-stage[data-stage="working"] {
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text-2);
+}
+.wbq.is-platform .wbq-stage[data-stage="review"] { background: transparent; color: var(--color-primary); }
+.wbq.is-platform .wbq-stage[data-stage="done"] { color: var(--text-3); }
+/* 操作列：平台同款小号描边按钮（通过/详情蓝、 不通过红） */
+.wbq.is-platform .wbq-actions { gap: 6px; }
+.wbq.is-platform .wbq-action,
+.wbq.is-platform .wbq-action.is-pass {
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--color-primary);
+  border-radius: 4px;
+  background: #f6faff;
+  color: var(--color-primary);
+  font-size: 12px;
+  line-height: 22px;
+}
+.wbq.is-platform .wbq-action:hover { background: #fff; opacity: 0.85; }
+.wbq.is-platform .wbq-action.is-fail { border-color: #f9523e; background: #f6faff; color: #f9523e; }
+.wbq.is-platform .wbq-action-panel { background: var(--bg-muted); border-bottom-color: var(--border-2); }
+.wbq.is-platform .wbq-action-message.is-ok { background: var(--color-primary-bg); color: var(--color-primary-active); }
+.wbq.is-platform .wbq-action-message.is-error { background: var(--color-danger-bg); color: var(--color-danger); }
+.wbq.is-platform .wbq-pager {
+  justify-content: flex-end;
+  border-top: 1px solid var(--table-row-line, #c9def4);
+}
+.wbq.is-platform .wbq-pager button { border-color: var(--border-3); border-radius: 4px; }
 </style>

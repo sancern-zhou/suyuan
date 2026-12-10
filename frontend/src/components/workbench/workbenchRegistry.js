@@ -23,6 +23,13 @@ export function validateWorkbenchDefinition(definition) {
   if (!queue || typeof queue.stageOf !== 'function') problems.push('queue.stageOf 必须是函数')
   if (queue?.sourceOf !== undefined && typeof queue.sourceOf !== 'function') problems.push('queue.sourceOf 必须是函数')
   if (queue?.component != null && !isComponent(queue.component)) problems.push('queue.component 必须是组件')
+  if (queue?.overlayWidth !== undefined
+      && (!Number.isFinite(queue.overlayWidth) || queue.overlayWidth <= 0)) {
+    problems.push('queue.overlayWidth 必须是正数')
+  }
+  if (queue?.first !== undefined && typeof queue.first !== 'boolean') {
+    problems.push('queue.first 必须是布尔值')
+  }
   if (queue?.filters !== undefined && !Array.isArray(queue.filters)) problems.push('queue.filters 必须是数组')
   for (const [index, filter] of (queue?.filters || []).entries()) {
     if (typeof filter?.key !== 'string' || !filter.key) problems.push(`queue.filters[${index}].key 必须是非空字符串`)
@@ -35,6 +42,18 @@ export function validateWorkbenchDefinition(definition) {
   for (const [index, column] of (queue?.columns || []).entries()) {
     if (typeof column?.key !== 'string' || !column.key) problems.push(`queue.columns[${index}].key 必须是非空字符串`)
     if (typeof column?.label !== 'string' || !column.label) problems.push(`queue.columns[${index}].label 必须是非空字符串`)
+  }
+  if (queue?.rowActions !== undefined && !Array.isArray(queue.rowActions)) problems.push('queue.rowActions 必须是数组')
+  for (const [index, action] of (queue?.rowActions || []).entries()) {
+    if (typeof action?.key !== 'string' || !action.key) problems.push(`queue.rowActions[${index}].key 必须是非空字符串`)
+    if (typeof action?.label !== 'string' || !action.label) problems.push(`queue.rowActions[${index}].label 必须是非空字符串`)
+    if (action?.when !== undefined && typeof action.when !== 'function') problems.push(`queue.rowActions[${index}].when 必须是函数`)
+    if (action?.close !== true && action?.open !== true && typeof action?.run !== 'function') {
+      problems.push(`queue.rowActions[${index}].run 必须是函数`)
+    }
+    if (action?.reason !== undefined && (typeof action.reason !== 'object' || action.reason === null)) {
+      problems.push(`queue.rowActions[${index}].reason 必须是对象`)
+    }
   }
 
   const { work } = definition
