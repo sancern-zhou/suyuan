@@ -127,6 +127,12 @@ ROUTER_REGISTRY = [
         description="Jiangsu data-audit AI conclusions",
         owner="legacy",
     ),
+    RouterSpec(
+        "app.api.evaluation_trajectory_routes",
+        prefix="/api/evaluation",
+        description="Shared Agent trajectory evaluation",
+        owner="core",
+    ),
     # 项目专属路由：模块在项目分支，其他项目不导入，靠功能开关注册。
     RouterSpec("app.api.gd_ops_audit_evaluation_routes", optional=True,
                description="Guangdong work-order audit evaluation labeling", required_feature="ops_audit_evaluation"),

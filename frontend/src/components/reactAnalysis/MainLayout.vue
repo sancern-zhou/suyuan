@@ -227,6 +227,11 @@
             v-else-if="managementPanel === 'ops-audit-evaluation'"
             @close="$emit('close-management-panel')"
           />
+
+          <EvaluationTrajectoryPanel
+            v-else-if="managementPanel === 'evaluation-trajectory'"
+            @close="$emit('close-management-panel')"
+          />
         </template>
           </ChatArea>
         </div>
@@ -334,6 +339,7 @@ import SharedConversationsPanel from '@/components/management/SharedConversation
 import PlatformGuidePanel from '@/components/management/PlatformGuidePanel.vue'
 import ToolsManagementPanel from '@/components/management/ToolsManagementPanel.vue'
 import OpsAuditEvaluationPanel from '@/components/management/OpsAuditEvaluationPanel.vue'
+import EvaluationTrajectoryPanel from '@/components/management/EvaluationTrajectoryPanel.vue'
 import SkillsManagementPanel from '@/components/management/SkillsManagementPanel.vue'
 import PluginManagementPanel from '@/components/management/PluginManagementPanel.vue'
 import QuickPromptsPanel from '@/components/management/QuickPromptsPanel.vue'
