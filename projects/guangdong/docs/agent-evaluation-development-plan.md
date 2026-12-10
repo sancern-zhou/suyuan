@@ -75,3 +75,35 @@
 - 后端新增 23 项测试（诊断 13、接口 8、规则阶段 10，含重叠），连同既有评测、异步守门、路由唯一性、管理接口守卫共 131 项通过。前端 7 项契约测试、管理面板 49 项、项目配置 14 项通过，standalone 构建通过且产物校验通过。
 - 真实环境页面验证待部署机清理残留旧世代进程后执行：`Suyuan Guangdong Web` 服务进入 SCM 僵死状态（`sc stop` 报 1061），8000 端口叠加了多个世代，新接口被旧世代接住返回 404。代码侧已确认无误（进程内 `app.main` 注册了 15 条新路由）。
 - 调用轨迹层（第三阶段）不在本轮范围。
+
+## 调用轨迹评测首轮与优化落地（2026-12-10）
+
+第三阶段在部署机完成首轮真实数据评测，并按结论落地了三组修复。共享层改动回合 main（aca3bd56 / f39d43cf / 809fad8b / 7f4f3296），部署机脚本与本文档归 `project/guangdong`。
+
+### 首轮评测结论（17,398 条模型调用 / 708 会话 / 15,478 次工具调用，2026-10-23 ~ 12-09）
+
+- **上下文构成**：工具结果占 40.9%、工具 schema 16.4%、图片等非文本 12.8%；单次请求正文中位数 61% 是工具结果，p90 达 87%。
+- **工具失败率逐月上升**：10 月 8.0% → 11 月 11.3% → 12 月 12.0%；1,671 次失败中可归因的头号根因是模型按提示词里的**层名**（facts / memory / memory/facts）去读记忆路径（372+ 次，12 月仍活跃），其次是固定工作流阶段拦截、SQL 口径错误与上下文重发导致的失败包装。
+- **重复调用**：同 run 内同工具+同参数的调用 645 次（`execute_guangdong_mart_sql` 302、`execute_sql_query` 137、`execute_python` 115），多为失败后原样重试。
+- **用量上报缺口**：`scnet` 通道（anthropic 模式）4,634 次调用 input token 上报率约 0%，占用上报无法覆盖三分之一的调用。
+- **委派参数形态**：模型偶发把整包 DAG 序列化成 JSON 字符串（5 次）或把布尔传成字符串（6 次），前者直接崩溃、后者把显式同步等待误转后台。
+- **耗时**：go/go2 p50 ≈ 12s，scnet p50 ≈ 4s；上下文体积翻倍时长仅温和上升，单次请求最大 4.7M 字符（base64 图片重发）。
+
+### 按结论落地的修复（共享层，回合 main）
+
+1. **记忆层名不再当路径**（aca3bd56）：整合器提示词去掉层名路径；每个整合批次注入「事实层现状」（真实目录 + 已有事实清单，解析失败留痕不停摆）；事实索引截断尾注给出可解析目录；业务提示词统一为"沿索引链接读取，未载入部分按索引末尾目录查看"；`read_file` 对层名猜测读不到时引回索引，相近文件建议阈值 0.5→0.6（不再把 memory→deploy 当建议）。直接消灭头号失败根因，并让 report 模式 641 条事实中索引装不下的 563 条重新可达。
+2. **委派参数形态兼容**（f39d43cf）：`app/utils/argument_coercion` 收口字符串布尔与 JSON 字符串对象；`assistant_runs.launch` 先解析 workflow 再取 goal，`call_sub_agent` 非 assistant 通道与 `run_agent_workflow._execute_untracked` 同步收口。
+3. **服务重启孤儿根治**（809fad8b）：`app/utils/parent_watchdog` 让服务进程随父退出（实测 ~30ms），Windows + `SUYUAN_PARENT_EXIT_WATCHDOG=1` 才装载；部署机 web/worker 服务 XML 已配置该变量。配合 `deploy-local/restart-backend-tree.py`（按真实进程树重启，绕开 WMI 卡死与 netstat 假 PID）。
+4. **评测可复跑**（7f4f3296）：`app/agent/evaluation/model_trace_report` + CLI，生产库复测与人工下钻结论一致；后续重跑 `compare_reports` 即可量化改进。`test_context_suite` 的审计钩子改为按函数名+文件匹配 Windows asyncio loopback socketpair（3.11/3.12+ 双兼容）。
+
+### 部署机顺手修复（非评测结论，记录在案）
+
+- **pywin32 导入链断裂**：12-07 起 web/worker/embedding 改"基础解释器 + PYTHONPATH"直启后 `.pth` 不再生效，`qdrant_client → portalocker → pywintypes` 失败，worker 知识库索引每 10 秒失败一次（3 万+ 条日志）。已在三个服务 XML 的 PYTHONPATH 追加 `win32`、`win32\lib`、`pythonwin`、`pywin32_system32`（备份 `*.xml.bak.20261210`），worker 重启后 `qdrant_client_initialized` 正常。
+- **残留旧世代清理**：8000 端口 6 代孤儿 worker 已清空；web/worker 现为单代运行，看门狗变量配置后重启生效。
+
+### 本轮测试与验证状态
+
+- main 工作树：新增测试 27 项（记忆 9、参数收口 8、看门狗 3、轨迹报告 9，含场景重叠）全部通过；涉及模块回归 181 项通过，1 项既有 Windows 偶发（evaluation 并发写、杀毒/时序相关）不计入。
+- `test_context_suite` CLI 合成用例在本机（Python 3.11.9）恢复通过。
+- 广东工作树合并后回归：见下节更新记录。
+- **待复测**：修复生效后累积一周的新调用轨迹，用 `model_trace_report` 对比工具失败率（基线 12.0%）、层名读失败（基线 12 月 88 次/半月）与重复调用（基线 645 次）。

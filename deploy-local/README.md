@@ -40,6 +40,17 @@ Get-CimInstance Win32_Process -Filter "Name='python.exe'" |
 
 上述"停服务 → 清理端口孤儿 → 启动 → 验证"已固化为 `deploy-local\restart-backend.bat [web|worker|all]`（管理员会话运行）：net stop 重试 → taskkill 端口 LISTENING 残留 → 确认端口清空才启动 → 等待监听 + HTTP 探活；任一步不达标立即报错并尝试恢复原状，避免新旧两代进程并存监听同一端口、请求随机命中旧代码。
 
+**2026-12-10 补充（web 重启泄漏与树级重启工具）**：`restart-backend.bat` 的两条路径在本机都会失手——`net stop`/`taskkill` 走 WMI 会卡死；且 netstat 把 8000 监听 socket 记在**已退出**的 uvicorn 父进程 PID 上（socket 是 spawn 子进程继承的 AFD 句柄），按端口 PID 清理杀的是死 PID，活着的旧代 `spawn_main` worker 继续接请求（当天实测 8000 上叠了 6 代，`/context-trajectory` 新接口被旧代接住返回 404）。改用按真实进程树重启：
+
+```bat
+python deploy-local\restart-backend-tree.py suyuan-web 8000
+python deploy-local\restart-backend-tree.py suyuan-worker 8011
+```
+
+工具只走 toolhelp32 + TerminateProcess（wrapper → `-m uvicorn`/`-m app.worker` 主进程 → `spawn_main` 子进程），先停服务、确认端口清空再启动，最后校验"单一代际持有端口"。`--dry-run` 只打印进程树不动任何进程。根治手段见共享层 `app/utils/parent_watchdog.py`（`SUYUAN_PARENT_EXIT_WATCHDOG=1` 时服务进程在父进程死亡后 ~30ms 内自杀，已配进 winsvcs 的 web/worker XML）。
+
+**2026-12-10 补充（pywin32 导入链）**：web/worker/embedding 三个 XML 自 12-07 起"基础解释器 + `PYTHONPATH=venv site-packages`"直启，`.pth` 文件不再被处理，`pywin32.pth` 声明的 `win32`、`win32\lib`、`pythonwin`、`pywin32_system32` 缺失导致 `import pywintypes` 失败——`qdrant_client → portalocker` 整条链断掉，worker 知识库索引自 12-07 起每 10 秒失败一次（日志 3 万+ 条 `qdrant_client_init_failed: No module named 'pywintypes'`）。已在三个 XML 的 `PYTHONPATH` 追加上述四个目录（备份 `*.xml.bak.20261210`）；今后给这类 XML 加依赖目录时记得 `.pth` 不会生效。
+
 修改 WinSW XML 后需重新注册才生效：`winsvcs\<服务>\<服务>.exe stop` → `install`（覆盖安装）→ `start`。
 
 ## 统一入口网关（8092，公网 113.108.142.147:8093）
