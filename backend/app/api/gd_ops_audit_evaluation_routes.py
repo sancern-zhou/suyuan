@@ -2,6 +2,9 @@
 
 页面只服务管理员与评测工具同一个人工流程：冻结、诊断、待标注清单、判定写入、
 评分作业。所有存储访问都经评测工具与评测包，接口本身不复制业务逻辑。
+
+同一面板的「调用轨迹」页签（全库模型调用报告、按运行诊断）在
+`gd_trajectory_evaluation_routes`，挂在本文档 router 之下，共用管理员守卫。
 """
 from __future__ import annotations
 
@@ -15,6 +18,7 @@ from pydantic import BaseModel, Field
 
 from app.agent.evaluation import EvaluationStore
 from app.agent.evaluation.jobs import EvaluationRequestError
+from app.api.gd_trajectory_evaluation_routes import router as trajectory_router
 from app.api.scheduled_task_routes import _can_view_task
 from app.auth.dependencies import require_admin_user
 from app.auth.models import CurrentUser
@@ -28,6 +32,7 @@ from app.utils.path_config import get_data_registry
 
 router = APIRouter(prefix="/api/gd/ops-audit-evaluation", tags=["gd-ops-audit-evaluation"],
                    dependencies=[Depends(require_admin_user)])
+router.include_router(trajectory_router)
 logger = structlog.get_logger()
 
 
