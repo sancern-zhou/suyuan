@@ -117,18 +117,14 @@
 
       <template v-else>
         <!-- 工作台两栏：左侧原始工单（与运维平台详单同源），右侧事件脉络等工作区。
-             工单标题在左栏顶部（只出现一次）；队列浮层触发器落在标题左端，不与功能按钮重叠。
+             工单标题在左栏「工单信息」里（只出现一次）；队列浮层触发器悬在左栏边缘，不推挤内容。
              非 hosted（调度中心/对话工作区）时两层容器 display:contents，独立详情布局不变。
              内部不重排缩进：包裹层只承担布局，内容保持原样 -->
         <div :class="['wor-panes', { 'is-hosted': hosted }]">
         <aside v-if="hosted" class="wor-order-pane" aria-label="原始工单" :data-order-code="entry.working_order_code" :style="orderPaneStyle">
           <div class="wor-order-scroll">
-            <!-- 工单标题只在左栏顶部出现一次（详单里的"标题"字段已过滤）；
-                 左缩进留给骨架的队列浮层触发器，二者同行不重叠 -->
-            <h4 class="wor-order-title" :title="entry.title">{{ workOrderData.order?.orderTitle || workOrderData.wo?.orderTitle || entry.title }}</h4>
-            <!-- 版式复制运维平台故障工单详情页（FaultOrder.vue）：步骤条 → 工单类型 → 工单信息 →
-                 故障设备 → 步骤处理（故障处理/运维单位复核）→ 日志表 → 附件；
-                 平台详情未展示的其余登记字段收进"其他信息"，不丢审核可用信息 -->
+            <!-- 版式与运维平台故障工单详情页（FaultOrder.vue）一致：步骤条 → 工单类型 → 工单信息 →
+                 故障设备 → 步骤处理（故障处理/运维单位复核）→ 日志表；工单标题只在"工单信息"里出现一次 -->
             <ol v-if="woSteps.length" class="wor-wo-step" aria-label="工单步骤">
               <li v-for="(step, index) in woSteps" :key="index" class="wor-wo-step-item" :class="{ 'is-done': step.statusKey !== 'pending' }">
                 <div class="wor-wo-step-inner">
@@ -150,14 +146,15 @@
                 </div>
               </dl>
             </template>
-            <template v-for="section in deviceSections" :key="section.key">
-              <h5 class="wor-wo-heading">{{ section.label }}</h5>
+            <!-- 故障设备：平台详情页只展示设备类型/品牌/编号/型号四项，故障现象取工单补充内容 -->
+            <template v-if="woFaultDeviceFacts.length || woSymptomFact">
+              <h5 class="wor-wo-heading">故障设备</h5>
               <dl class="wor-order-facts is-rows">
-                <div v-for="field in section.entries" :key="field.key" class="wor-order-fact">
+                <div v-for="field in woFaultDeviceFacts" :key="field.key" class="wor-order-fact">
                   <dt>{{ field.label }}</dt>
                   <dd>{{ field.value }}</dd>
                 </div>
-                <div v-if="section.key === 'faultDevice' && woSymptomFact" class="wor-order-fact">
+                <div v-if="woSymptomFact" class="wor-order-fact">
                   <dt>{{ woSymptomFact.label }}</dt>
                   <dd>{{ woSymptomFact.value }}</dd>
                 </div>
@@ -207,19 +204,6 @@
                 </table>
               </div>
             </template>
-            <section v-if="orphanAttachments.length" class="wor-order-section">
-              <h5 class="wor-wo-heading">附件（{{ orphanAttachments.length }}）</h5>
-              <JiangsuWorkOrderAttachments :attachments="orphanAttachments" @preview="previewUrl = $event" />
-            </section>
-            <template v-if="extraOrderFacts.length">
-              <h5 class="wor-wo-heading">其他信息</h5>
-              <dl class="wor-order-facts">
-                <template v-for="field in extraOrderFacts" :key="field.key">
-                  <dt>{{ field.label }}</dt>
-                  <dd>{{ field.value }}</dd>
-                </template>
-              </dl>
-            </template>
             <p v-if="sourceCache.work_order?.status === 'failed' || sourceCache.work_order?.meta?.status === 'failed'" class="source-empty">原始工单获取失败，请重试。</p>
           </div>
         </aside>
@@ -227,7 +211,7 @@
              独立详情（非 hosted）没有两栏，不渲染 -->
         <WidthResizer v-if="hosted" :is-dragging="orderPaneDragging" @start-drag="startOrderPaneDrag" @reset="resetOrderPaneWidth" />
         <div class="wor-main-pane">
-        <!-- 独立详情（调度中心/对话工作区）保留原标题行；工作台的标题在通栏 -->
+        <!-- 独立详情（调度中心/对话工作区）保留原标题行；工作台的标题在左栏「工单信息」里 -->
         <header v-if="!hosted" class="detail-header">
           <div class="detail-heading">
             <strong class="order-code">{{ entry.working_order_code }}</strong>
@@ -1762,15 +1746,8 @@ const woFacts = computed(() => {
     .slice(0, 32)
 })
 
-// 工作台左栏「原始工单」的兜底字段集：与运维平台详单同源，先滤掉编码类字段与"标题"，
-// 再由下方 extraOrderFacts 滤掉复制平台版式时已展示的字段，收进"其他信息"。
-const orderFacts = computed(() => woFacts.value.filter(field =>
-  !['workingOrderCode', 'workOrderCode', 'orderCode', 'orderNo', 'workOrderNo'].includes(field.key)
-  && !/工单(号|编码)/.test(field.label)
-  && field.label !== '标题'))
-
-// 运维平台详情页「工单信息」分区（FaultOrder.vue 同款行名与行序）：工单号/站点/建单时间/建单人/工单内容/工单状态；
-// 工单标题在左栏顶部只出现一次，平台详情页顶部的大标题（orderTypeStr）缩为居中小标题。
+// 运维平台详情页「工单信息」分区（FaultOrder.vue 同款行名与行序）：工单号/站点/建单时间/建单人/
+// 工单标题/工单内容/工单状态；平台详情页顶部的大标题（orderTypeStr）缩为居中小标题。
 const woMerged = computed(() => ({ ...workOrderData.value.order, ...workOrderData.value.wo }))
 const woInfoType = computed(() => {
   const raw = woMerged.value.orderTypeStr || woMerged.value.orderType
@@ -1787,6 +1764,7 @@ const woInfoFacts = computed(() => {
     { key: 'station', label: '站点', value: [...new Set(station)].join(' - ') || entry.value.site_name || '' },
     { key: 'createTime', label: '建单时间', value: data.createTime },
     { key: 'createUserName', label: '建单人', value: data.createUserName },
+    { key: 'orderTitle', label: '工单标题', value: data.orderTitle || entry.value.title },
     { key: 'orderContent', label: '工单内容', value: data.orderContent },
     { key: 'orderStatus', label: '工单状态', value: data.orderStatusStr || data.orderStatus || data.statusStr },
   ]
@@ -1804,19 +1782,25 @@ const woSymptomFact = computed(() => {
   return SERIALIZER_NOISE.test(text) ? null : { key: 'otherContent', label: '故障现象', value: text }
 })
 
-// 复制平台版式已覆盖的字段不再进「其他信息」，避免重复
-const WO_COPIED_FACT_KEYS = new Set([
-  'workingOrderCode', 'workOrderCode', 'orderCode', 'orderNo', 'workOrderNo', 'orderTitle',
-  'orderType', 'orderTypeStr', 'createTime', 'createUserName', 'orderContent',
-  'orderStatus', 'orderStatusStr', 'statusStr',
-  'province', 'city', 'stationName', 'stationCode', 'stationCodeStr', 'siteName',
-  'otherContent', 'currentPoint', 'prevPoint', 'currentPointName',
-])
-const extraOrderFacts = computed(() => orderFacts.value.filter(field => !WO_COPIED_FACT_KEYS.has(field.key)))
-
 const deviceSections = computed(() => Object.entries(DEVICE_SECTION_LABELS)
   .map(([key, label]) => ({ key, label, entries: scalarFacts(workOrderData.value[key]).slice(0, 12) }))
   .filter(section => section.entries.length))
+
+// 故障设备行照平台详情页固定四项；更换设备放回「故障处理」步骤内（平台 FaultStepList 同款）
+const FAULT_DEVICE_FIELDS = [
+  ['deviceTypeName', '设备类型'],
+  ['deviceBrand', '设备品牌'],
+  ['deviceCode', '设备编号'],
+  ['deviceModel', '设备型号'],
+]
+const woFaultDeviceFacts = computed(() => {
+  const device = workOrderData.value.faultDevice
+  if (!device || typeof device !== 'object') return []
+  return FAULT_DEVICE_FIELDS
+    .filter(([key]) => device[key] != null && String(device[key]).trim() !== '')
+    .map(([key, label]) => ({ key, label, value: factValue(device[key]) }))
+    .filter(item => !SERIALIZER_NOISE.test(item.value))
+})
 
 // 流程节点：stepList 是工作流定义（status/ createTime 都是模板信息，不能当进度与时间用），
 // 进度按 details 里的 processStep 是否已处理判断，当前节点取 order.currentPointFormCode。
@@ -1888,6 +1872,15 @@ const woAttachments = computed(() => (workOrderData.value.attachments || [])
     }
   }))
 
+// 平台更换设备下拉的选中项：证据包只保留设备对象，展示类型/品牌/编号里可得的部分
+const changeDeviceText = computed(() => {
+  const device = workOrderData.value.changeDevice
+  if (device == null) return ''
+  if (typeof device !== 'object') return factValue(device)
+  return [device.deviceTypeName, device.deviceBrand, device.deviceCode]
+    .map(part => String(part ?? '').trim()).filter(Boolean).join(' / ')
+})
+
 // 步骤处理章节（平台 FaultStepList）：证据包里 stepList 通常只有任务定义、没有 orderDetailDto
 //（灌南单实测全为空），所以以工单流转记录 details 为主还原每个步骤的提交内容，stepList 的
 // orderDetailDto 存在时只补充 details 没有的字段（处理方式、远程处理、更换时间等）。
@@ -1908,23 +1901,31 @@ const woStepSections = computed(() => {
     const fault = dto?.faultDto && typeof dto.faultDto === 'object' ? dto.faultDto : {}
     if (formCode === 'FaultProcess') {
       if (row?.isCancel != null || dto?.isCancel != null) {
-        push('是否作废', (row?.isCancel ?? dto?.isCancel) ? '是（工单结束）' : '否')
+        push('是否作废', (row?.isCancel ?? dto?.isCancel) ? '是' : '否')
       }
-      if (fault.isRemote != null) push('远程处理', Number(fault.isRemote) ? '是（工单结束）' : '否')
+      if (fault.isRemote != null) push('远程处理', Number(fault.isRemote) ? '是' : '否')
       const processType = dto?.faultProcessType ?? row?.faultProcessType
-      if (!Number(fault.isRemote) && processType != null) {
-        push('处理方式', STEP_PROCESS_TYPE_LABELS[Number(processType)] || processType)
+      const processTypeNumber = processType == null ? null : Number(processType)
+      if (!Number(fault.isRemote) && processTypeNumber != null) {
+        push('处理方式', STEP_PROCESS_TYPE_LABELS[processTypeNumber] || processType)
       }
-      push('更换时间', fault.changeTime)
+      // 更换时间/更换设备照平台只在返厂维修(2)/换回原机(3)时出现；
+      // 证据包缺处理方式时按是否有更换记录兜底，避免已发生的更换信息丢失
+      const replacement = !Number(fault.isRemote) && (
+        processTypeNumber === 2 || processTypeNumber === 3
+        || (processTypeNumber == null && Boolean(changeDeviceText.value || fault.changeTime)))
+      if (replacement) {
+        push('更换时间', fault.changeTime)
+        push('更换设备', changeDeviceText.value)
+      }
       push('处理说明', row?.submitRemark || dto?.submitRemark || row?.processContent)
     } else if (formCode === 'FaultReview' || formCode === 'FaultApprove') {
       if (row?.isSubmit || dto?.isSubmit) {
         push('是否通过', (row?.processStatus ?? dto?.processStatus) ? '通过' : '不通过')
       }
       push('审核说明', row?.submitRemark || dto?.submitRemark)
-    } else {
-      push('处理说明', row?.submitRemark || dto?.submitRemark || row?.processContent)
     }
+    // 平台 FaultStepList 对其他步骤不渲染表单字段，只显示下面的处理人/处理时间
     const submit = row?.isSubmit ? row : (dto?.isSubmit ? dto : null)
     if (submit) {
       push('处理人', submit.processUserName)
@@ -1968,20 +1969,14 @@ const woLogs = computed(() => (workOrderData.value.details || [])
       start: pick(['processSdtTime', 'sdtTime', 'createTime']),
       end: pick(['processEdtTime', 'edtTime']),
       remark: pick(DETAIL_CONTENT_KEYS),
-      // 审核/审批步骤看通过与否，其他步骤（建单、故障处理）只说明已提交
-      status: row.isSubmit ? (/Review|Approve/.test(String(row.processStep || '')) ? (row.processStatus ? '通过' : '不通过') : '已提交') : '',
+      // 与平台 OrderLogs 一致：已提交的行按 processStatus 显示通过/不通过
+      status: row.isSubmit ? (row.processStatus ? '通过' : '不通过') : '',
       over: pick(['overRemark']),
     }
     if (!log.step && !log.user && !log.remark && !log.start && !log.end) return null
     return log
   })
   .filter(Boolean))
-
-// 步骤章节已挂过的附件不再在整单附件块里重复
-const orphanAttachments = computed(() => {
-  const grouped = new Set(woStepSections.value.flatMap(section => section.attachments.map(item => item.index)))
-  return woAttachments.value.filter(item => !grouped.has(item.index))
-})
 
 let attachmentLoadSeq = 0
 function releaseAttachmentUrls() {
@@ -2491,12 +2486,6 @@ if (!hosted && !selectedCode.value) loadOrders()
   border-radius: 10px;
   background: var(--bg-container);
 }
-.wor-order-title {
-  margin: 0 0 8px;
-  font-size: 14px;
-  line-height: 20px;
-  color: var(--text-1);
-}
 .wor-order-facts { margin: 0; }
 .wor-order-facts dt {
   margin-top: 8px;
@@ -2510,7 +2499,6 @@ if (!hosted && !selectedCode.value) loadOrders()
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.wor-order-section { margin: 0; }
 /* —— 运维平台故障工单详情版式（FaultOrder.vue 1000px 版适配 330px 窄栏）—— */
 /* 步骤条：平台 working-order-step 的节点圆标与连接线；已处理/进行中彩色，未处理灰显 */
 .wor-wo-step {

@@ -437,12 +437,11 @@ test('故障工单审核：队列浮层、左栏原始工单与详情内反馈',
   await expect(page.locator('.wb-work .tl-tabs')).not.toContainText('AI 梳理')
   await expect(page.locator('.wb-work .tl-tabs')).not.toContainText('其他证据')
 
-  // 默认选中队首。工单标题在左栏顶部（只出现一次）；AI 建议与状态在页签行右端；
-  // AI 研判结论摘要条不再显示（结论统一在时间线的节点解读里）
+  // 默认选中队首。工单标题在左栏「工单信息」里（与平台详情页一致，只出现一次）；
+  // AI 建议与状态在页签行右端；AI 研判结论摘要条不再显示（结论统一在时间线的节点解读里）
   await expect(code).toHaveAttribute('data-order-code', 'FA-3')
   const pane = page.getByRole('complementary', { name: '原始工单' })
-  await expect(pane.locator('.wor-order-title')).toBeVisible()
-  await expect(pane.locator('.wor-order-title')).toContainText('兴化站自动质控跨度不合格')
+  await expect(pane.locator('.wor-order-fact').filter({ hasText: '工单标题' })).toContainText('兴化站自动质控跨度不合格')
   await expect(page.locator('.wb-work .wor-top-title')).toHaveCount(0)
   await expect(page.locator('.wb-work .wor-tab-meta')).toContainText('AI · 建议退回')
   await expect(page.locator('.wb-work .wor-tab-meta')).toContainText('待人工反馈')
@@ -450,8 +449,9 @@ test('故障工单审核：队列浮层、左栏原始工单与详情内反馈',
   await expect(page.locator('.wor-tab-meta').getByRole('button', { name: '不通过', exact: true })).toBeVisible()
   await expect(page.locator('.wb-work #wor-section-judgment')).toHaveCount(0)
   await expect(page.getByRole('button', { name: '完整意见' })).toHaveCount(0)
-  // 左栏按运维平台故障工单详情版式：步骤条 → 工单类型 → 工单信息（工单号/站点/建单人/工单内容/工单状态）
-  // → 故障设备 → 处理过程；调度中心的条目编号（FA-3）不在左栏出现，标题字段不重复
+  // 左栏按运维平台故障工单详情版式：步骤条 → 工单类型 →
+  // 工单信息（工单号/站点/建单人/工单标题/工单内容/工单状态）→ 故障设备 → 处理过程；
+  // 调度中心的条目编号（FA-3）不在左栏出现
   await expect(pane).toBeVisible()
   await expect(pane.getByRole('list', { name: '工单步骤' }).locator('.wor-wo-step-title'))
     .toHaveText(['创建工单', '故障处理', '工单审核', '工单审批'])
@@ -475,7 +475,9 @@ test('故障工单审核：队列浮层、左栏原始工单与详情内反馈',
   expect(await pane.locator('.wor-wo-table-wrap').evaluate(el => el.scrollWidth > el.clientWidth)).toBe(true)
   await expect(pane).toContainText('检查采样管路并处理。')
   await expect(pane).not.toContainText('FA-3')
-  await expect(pane.locator('.wor-order-facts dt').filter({ hasText: /^标题$/ })).toHaveCount(0)
+  await expect(pane.locator('.wor-order-facts dt').filter({ hasText: /^工单标题$/ })).toHaveCount(1)
+  // 与平台详情页一致：不再有平台未展示字段的「其他信息」栏
+  await expect(pane).not.toContainText('其他信息')
 
   // 悬停展开浮层、点击固定；选中第二条后浮层自动收起、工作面切换，全程不离开工作台
   await page.evaluate(() => { window.__frame = document.querySelector('.workbench') })
@@ -636,8 +638,8 @@ test('故障工单首页：待核污染物共用时间轴，默认不展开节�
   await openQueue(page)
   await expect(page.locator('.wbq-option').first()).not.toContainText('FA-3')
   await page.getByRole('button', { name: '工作项队列', exact: true }).click()
-  // 标题在左栏工单顶部；AI 建议与状态在页签行右端、不单独占行；研判摘要条不再显示
-  await expect(work.locator('.wor-order-title')).toContainText('兴化站自动质控跨度不合格')
+  // 标题在左栏「工单信息」里；AI 建议与状态在页签行右端、不单独占行；研判摘要条不再显示
+  await expect(work.locator('.wor-order-fact').filter({ hasText: '工单标题' })).toContainText('兴化站自动质控跨度不合格')
   await expect(work.locator('#wor-section-judgment')).toHaveCount(0)
   const centerOf = locator => locator.evaluate(element => {
     const box = element.getBoundingClientRect()
@@ -1031,9 +1033,9 @@ test('视觉验收：原始工单栏与事件脉络同屏，队列浮层展开�
   await page.setViewportSize({ width: 1440, height: 900 })
   await open(page, { workbench: 'jiangsu-fault-work-order-review' })
   await expect(page.locator('.wb-work [data-order-code]')).toHaveAttribute('data-order-code', 'FA-3')
-  // 研判摘要条已移除，标题在左栏工单顶部；左栏原始工单、队列把手与时间线同屏
+  // 研判摘要条已移除，标题在左栏「工单信息」里；左栏原始工单、队列把手与时间线同屏
   await expect(page.getByRole('region', { name: 'AI 研判摘要' })).toHaveCount(0)
-  await expect(page.locator('.wb-work .wor-order-title')).toBeVisible()
+  await expect(page.getByRole('complementary', { name: '原始工单' })).toContainText('兴化站自动质控跨度不合格')
   // 左栏原始工单、队列触发器与时间线同屏；决策区已不在工作台
   const pane = page.getByRole('complementary', { name: '原始工单' })
   await expect(pane).toBeVisible()
