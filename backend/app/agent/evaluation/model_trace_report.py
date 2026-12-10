@@ -147,9 +147,15 @@ def _error_message(head: str) -> str | None:
         try:
             data = json.loads(head)
         except ValueError:
-            # Truncated JSON (long summaries): fall back to the summary key, else the raw text.
+            # Truncated JSON (long envelopes): take the summary, else the first named problem.
             found = re.search(r'"summary"\s*:\s*"((?:[^"\\]|\\.){0,160})', head)
-            return found.group(1)[:160] if found else head[:160]
+            if found:
+                return found.group(1)[:160]
+            code = re.search(r'"code"\s*:\s*"([^"]{1,80})"', head)
+            message = re.search(r'"message"\s*:\s*"((?:[^"\\]|\\.){0,120})', head)
+            named = "；".join(part for part in (code.group(1) if code else None,
+                                                message.group(1) if message else None) if part)
+            return (named or head)[:160]
         if not isinstance(data, dict):
             return head[:160]
         for key in ("summary", "result", "error", "message", "detail", "reason", "msg"):
