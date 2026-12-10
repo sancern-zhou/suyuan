@@ -640,6 +640,38 @@ def test_report_rows_link_back_to_their_run_with_whole_identifiers(tmp_path):
     assert [run["session_id"] for run in model_trace_report.index_runs(*scan_store(store)[:2])] == [session_id]
 
 
+def test_error_message_names_the_first_warning_of_a_list_envelope(tmp_path):
+    """没有 summary 的结果包只带告警列表：归因到第一条告警，而不是一串 JSON 原文。"""
+    store = ModelTrajectoryStore(directory=tmp_path)
+    envelope = {
+        "status": "empty", "success": False,
+        "warnings": [{"code": "HISTORY_BACKFILL_PENDING", "message": "广州市边界层高度仍有缺口；补采状态：pending。"}],
+    }
+    for index in range(2):
+        call_id = f"call-w{index}"
+        _write_call(
+            store, "session_w1", f"callw{index}", run_id="run-warn",
+            messages=[_tool_result(call_id, "ok")] if index else [{"role": "user", "content": "取数"}],
+            response={"content": [_tool_use(call_id, "get_weather_data", {"city": f"市{index}"})]},
+            started_at=f"2026-12-0{index + 1}T00:00:00+00:00",
+        )
+    _write_call(
+        store, "session_w1", "callw9", run_id="run-warn",
+        messages=[_tool_result("call-w0", json.dumps(envelope, ensure_ascii=False), is_error=True),
+                  _tool_result("call-w1", json.dumps(envelope, ensure_ascii=False), is_error=True)],
+        started_at="2026-12-03T00:00:00+00:00",
+    )
+
+    causes = build_report(store)["tool_calls"]["failure_causes"]
+
+    assert [cause["cause"] for cause in causes] == [
+        "HISTORY_BACKFILL_PENDING；广州市边界层高度仍有缺口；补采状态：pending。"]
+    assert causes[0]["count"] == 2
+    # 原始证据不归一数字，保留原样便于检索
+    run = model_trace_report.index_runs(*scan_store(store)[:2])[0]
+    assert run["failures"][0]["cause"].startswith("HISTORY_BACKFILL_PENDING；广州市边界层高度仍有缺口；补采状态：pending")
+
+
 def test_missing_store_directory_is_empty_report(tmp_path):
     report = build_report(ModelTrajectoryStore(directory=tmp_path / "absent"))
     assert report["overview"]["model_calls"] == 0
