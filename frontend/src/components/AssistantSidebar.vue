@@ -631,6 +631,7 @@ const allModules = [
   },
   {
     id: 'tools-management',
+    settingsGroup: true,
     name: '工具管理',
     abbr: '工具',
     desc: '查看和管理分析工具',
@@ -640,6 +641,7 @@ const allModules = [
   },
   {
     id: 'skills-management',
+    settingsGroup: true,
     name: '技能管理',
     abbr: '技能',
     desc: '查看和管理技能文档',
@@ -649,6 +651,7 @@ const allModules = [
   },
   {
     id: 'plugin-management',
+    settingsGroup: true,
     name: '插件',
     abbr: '插件',
     desc: '按需启用对话中的专业能力',
@@ -658,6 +661,7 @@ const allModules = [
   },
   {
     id: 'quick-prompts-management',
+    settingsGroup: true,
     name: '常用问题',
     abbr: '常用',
     desc: '维护首页和输入框常用问题',
@@ -668,6 +672,7 @@ const allModules = [
   },
   {
     id: 'fetchers',
+    settingsGroup: true,
     name: '数据管理',
     abbr: '数据',
     desc: '管理数据源和Fetchers',
@@ -677,6 +682,7 @@ const allModules = [
   },
   {
     id: 'scheduled-tasks',
+    settingsGroup: true,
     name: '定时任务',
     abbr: '任务',
     desc: '创建和管理定时任务',
@@ -686,6 +692,7 @@ const allModules = [
   },
   {
     id: 'session-history',
+    settingsGroup: true,
     name: '会话历史',
     abbr: '历史',
     desc: '查看和管理历史会话',
@@ -703,6 +710,7 @@ const allModules = [
   },
   {
     id: 'file-manager',
+    settingsGroup: true,
     name: '文件管理',
     abbr: '文件',
     desc: '管理员浏览和下载临时文件',
@@ -713,6 +721,7 @@ const allModules = [
   },
   {
     id: 'ops-audit-evaluation',
+    settingsGroup: true,
     name: '评测标注',
     abbr: '评测',
     desc: '按待标注清单复核工单审核结果',
@@ -751,7 +760,11 @@ const sidebarAgentEntries = projectConfig.sidebarAgentModes
 const newTaskEntry = sidebarAgentEntries.find(mode => mode.id === 'assistant') || null
 const sidebarAgentModeEntries = sidebarAgentEntries.filter(mode => mode.id !== 'assistant')
 
-const SETTINGS_MODULE_IDS = Object.freeze([
+// 系统管理菜单的成员由入口自身的 settingsGroup 声明，不再另维护一份 id 白名单：
+// 两个清单不同步时，入口会"配好了却看不见"（2026-12-10「评测标注」上线后从未
+// 出现在侧边栏，就是漏了白名单）。新增管理入口时在 allModules 里写 settingsGroup: true。
+// 菜单顺序沿用原有视觉顺序，未列出的新入口按 allModules 顺序排在最后。
+const SETTINGS_ORDER = [
   'session-history',
   'skills-management',
   'plugin-management',
@@ -760,14 +773,18 @@ const SETTINGS_MODULE_IDS = Object.freeze([
   'tools-management',
   'file-manager',
   'fetchers'
-])
-
-const settingsModules = computed(() => {
-  const byId = new Map(modules.map(module => [module.id, module]))
-  return SETTINGS_MODULE_IDS.map(id => byId.get(id)).filter(Boolean).filter(module => (
-    !module.adminOnly || isAdmin.value
-  ))
-})
+]
+const settingsModules = computed(() => modules
+  .filter(module => module.settingsGroup)
+  .filter(module => !module.adminOnly || isAdmin.value)
+  .sort((left, right) => {
+    const rank = id => {
+      const index = SETTINGS_ORDER.indexOf(id)
+      return index === -1 ? SETTINGS_ORDER.length : index
+    }
+    return rank(left.id) - rank(right.id)
+  })
+)
 
 const moduleIcons = {
   'shared-conversations': `
