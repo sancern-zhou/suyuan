@@ -99,10 +99,19 @@ test('trajectory panel reports store-wide failures and links each back to a run'
   }
 
   const api = await read('../../api/opsAuditEvaluation.js')
-  assert.match(api, /const TRAJECTORY = `\$\{BASE\}\/trajectory`/)
-  for (const path of ['`${TRAJECTORY}/report`', '`${TRAJECTORY}/runs`', '`${TRAJECTORY}/runs/assessment?']) {
+  // request() 自己会拼 BASE：trajectory 的路径必须是相对片段。上一版写成
+  // `${BASE}/trajectory` 导致线上 URL 前缀拼两遍、全部 404（而这条测试当时
+  // 正好把错误拼法断言成了契约），所以这里同时守住"相对"和"能被 request 消费"。
+  assert.match(api, /const TRAJECTORY = '\/trajectory'/)
+  assert.doesNotMatch(api, /const TRAJECTORY = `\$\{BASE\}/)
+  for (const path of ["request(`${TRAJECTORY}/report`)", "request(`${TRAJECTORY}/runs`)",
+    "request(`${TRAJECTORY}/runs/assessment?"]) {
     assert.ok(api.includes(path), path)
   }
+  // 所有导出函数都必须经 request() 发出，不允许自己拼 API_BASE_URL。
+  const trajectoryBlock = api.slice(api.indexOf('const TRAJECTORY'))
+  const selfBuilt = trajectoryBlock.match(/authFetch|API_BASE_URL/g)
+  assert.equal(selfBuilt, null, 'trajectory 请求必须统一走 request()')
   // 会话与运行标识进查询串必须转义。
   assert.match(api, /new URLSearchParams\(\{ session_id: sessionId, run_id: runId \}\)/)
 })
