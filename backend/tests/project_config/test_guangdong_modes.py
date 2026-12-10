@@ -456,3 +456,26 @@ def test_report_prompt_keeps_business_caliber_but_not_tool_call_details():
 
     if "analyze_city_pollutant_rankings" not in get_tools_by_mode("report"):
         assert "analyze_city_pollutant_rankings" not in prompt
+
+
+def test_unreachable_observed_meteorology_tool_stays_out_of_guangdong():
+    """小时气象观测接口（10.10.10.137:18405）本机不可达：调用轨迹 17 次全部连接超时。
+
+    与许昌一致做项目级禁用（同时挡住注册与各模式 schema）；原来靠它的模式改由
+    气象库 get_weather_data 承接，项目自己的清单与插件包不得再点名。
+    """
+    from app.agent.plugins.loader import load_plugin_catalog
+
+    backend = _guangdong_context().manifest.backend
+    assert "get_observed_meteorology" in backend.disabled_tools
+    for mode, names in {**backend.agent_mode_tools, **backend.agent_mode_extra_tools}.items():
+        assert "get_observed_meteorology" not in names, mode
+    for plugin in load_plugin_catalog("guangdong").plugins:
+        tools = set(plugin.manifest.tools.resident) | set(plugin.manifest.tools.deferred)
+        assert "get_observed_meteorology" not in tools, plugin.id
+
+    # 共享白名单仍点名该工具的四个模式：禁用后不可见，历史/实况气象有替代入口。
+    for mode in ("query", "expert", "expert_meteorology", "deliberation_meteorology"):
+        tools = set(get_tools_by_mode(mode))
+        assert "get_observed_meteorology" not in tools, mode
+        assert "get_weather_data" in tools, mode

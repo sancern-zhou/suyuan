@@ -843,7 +843,6 @@
    "name": "气象数据查询",
    "aliases": [
     "get_weather_data",
-    "get_observed_meteorology",
     "气象",
     "风玫瑰",
     "风速",

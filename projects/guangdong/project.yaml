@@ -840,9 +840,8 @@ backend:
     - query_station_standard_yoy_report
     - analyze_city_pollutant_rankings
     - station_operation_daily
-    # 气象实况与预报
+    # 气象实况与预报（小时观测接口 get_observed_meteorology 已项目级禁用，见 disabled_tools）
     - get_weather_data
-    - get_observed_meteorology
     - get_weather_forecast
     - get_current_weather
     # 超站组分取数
@@ -1005,9 +1004,15 @@ backend:
   # workflow_journal qingyuan-oct 两次 DAG 失败）。站点/城市历史数据走
   # query_gd_suncere_* 与 query_station_standard_report 系报表包视图。
   # 共享白名单保留该工具（许昌采集库部署仍依赖），此处仅项目级禁用。
+  # 2026-12-10 禁用 get_observed_meteorology：小时气象观测接口
+  # 10.10.10.137:18405 本机不可达，调用轨迹 17 次全部连接超时（每次白等 21 秒）。
+  # 历史/实况气象走气象库 get_weather_data（city_weather_history /
+  # nmc_observed_weather 定时抓取入库），预报走 get_weather_forecast；与许昌一致
+  # 只做项目级禁用，共享白名单不动。
   disabled_tools:
   - send_notification
   - execute_crawler_sql_query
+  - get_observed_meteorology
   tools:
   - execute_guangdong_mart_sql
   - guangdong_query_metrics
@@ -1077,9 +1082,15 @@ backend:
     - query_city_standard_report
     - query_city_standard_yoy_report
     - query_gd_suncere_district_report
+    # 2026-12-10 get_observed_meteorology 项目级禁用后，气象专家子代理与会商气象
+    # 专家的历史/实况气象查询由气象库 get_weather_data 承接（共享白名单里只有
+    # 那个已禁用的小时观测工具，没有 get_weather_data）。
+    expert_meteorology:
+    - get_weather_data
     deliberation_meteorology:
     - query_gd_suncere_city_hour
     - query_gd_suncere_station_hour_new
+    - get_weather_data
     deliberation_monitoring:
     - query_gd_suncere_city_hour
     - query_gd_suncere_city_day

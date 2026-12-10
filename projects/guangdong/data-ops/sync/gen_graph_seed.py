@@ -169,7 +169,7 @@ QUERY_TOOLS = [
     {
         "local_id": "tool_weather",
         "name": "气象数据查询",
-        "aliases": ["get_weather_data", "get_observed_meteorology", "气象", "风玫瑰", "风速", "降水", "天气"],
+        "aliases": ["get_weather_data", "气象", "风玫瑰", "风速", "降水", "天气"],
         "description": "气象观测/预报/历史数据查询，支持风玫瑰等专项输出。",
     },
     {

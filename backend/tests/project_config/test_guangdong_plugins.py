@@ -280,8 +280,8 @@ def test_new_packs_are_reachable_by_user_switch():
          {"get_vocs_data", "get_vocs_species", "get_ofp_top10", "get_pm25_recovery"}),
         ("operations", "analysis_computation",
          {"calculate_vocs_pmf", "calculate_reconstruction", "meteorological_trajectory_analysis"}),
-        ("monitoring", "guangdong_monitoring_extras",
-         {"get_5min_data", "get_observed_meteorology"}),
+        # get_observed_meteorology 已项目级禁用（接口不可达），包内只剩 5 分钟数据。
+        ("monitoring", "guangdong_monitoring_extras", {"get_5min_data"}),
         ("monitoring", "visual_artifacts",
          {"create_html_artifact", "create_drawio_board"}),
         ("operations", "document_parsing", {"parse_pdf"}),
