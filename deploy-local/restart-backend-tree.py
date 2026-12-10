@@ -1,19 +1,28 @@
 """Tree-safe restart of a WinSW-hosted backend service on this host.
 
-Why not restart-backend.bat: both its stop path (`net stop` + WinSW) and its
-port sweep (`taskkill` on netstat PIDs) go through WMI, which stalls on this
-host, and netstat attributes the listening socket to the *already exited*
-uvicorn supervisor — so the sweep force-kills a dead PID while the live orphan
-workers (spawn_main children) keep serving the previous code generation
-(2026-12-10 incident: 6 generations stacked on :8000, stale code answered).
+Why not plain `net stop` + a port sweep: both the SCM stop path and `taskkill`
+go through WMI, which stalls on this host, and netstat attributes the listening
+socket to the *already exited* uvicorn supervisor — so a sweep kills a dead PID
+while the live orphan workers (spawn_main children) keep serving the previous
+code generation (2026-12-10 incident: 6 generations stacked on :8000, stale code
+answered requests). Windows also allows rebinding an occupied port, so nothing
+fails loudly; the damage only shows up as "new endpoints 404 / old code answers".
 
 This tool walks the real process tree with toolhelp32 + TerminateProcess only:
-wrapper (suyuan-web.exe) -> python primary (-m uvicorn/-m app.worker) ->
-spawned workers. It stops the service, requires the port to be free, starts it
-again and verifies a single generation owns the port.
+wrapper (suyuan-web.exe / suyuan-worker.exe) -> python primary (-m uvicorn /
+-m app.worker) -> spawned workers. Order matters:
+
+1. stop the supervisor first, so it cannot respawn workers under us;
+2. give workers a grace period: with ``SUYUAN_PARENT_EXIT_WATCHDOG=1`` they exit
+   by themselves (~30ms), and the run reports how many did — that is the live
+   proof the watchdog is armed, not a claim;
+3. only then kill whatever still holds on;
+4. wait for the service to be STOPPED and the port to be free;
+5. start, then verify exactly one generation owns the port.
 
 usage:
   python deploy-local/restart-backend-tree.py <service> <port> [--dry-run] [--no-start]
+  python deploy-local/restart-backend-tree.py <service> <port> --check
 Requires an elevated prompt. Works for suyuan-web 8000 and suyuan-worker 8011.
 """
 from __future__ import annotations
@@ -32,6 +41,10 @@ PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 PROCESS_TERMINATE = 0x0001
 SYNCHRONIZE = 0x00100000
 STILL_ACTIVE = 259
+#: Time the parent watchdog needs to notice a dead parent (measured ~30ms).
+WATCHDOG_GRACE_SECONDS = 3.0
+#: WinSW exits by itself once its child is gone; give it room before reporting.
+WRAPPER_EXIT_SECONDS = 25.0
 
 k32 = ctypes.WinDLL("kernel32", use_last_error=True)
 ntdll = ctypes.WinDLL("ntdll")
@@ -100,7 +113,10 @@ def _alive(pid: int) -> bool:
 def _kill(pid: int) -> str:
     handle = k32.OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, False, pid)
     if not handle:
-        return "open_failed(%d)" % ctypes.get_last_error()
+        error = ctypes.get_last_error()
+        # 5 = ACCESS_DENIED: the WinSW wrapper runs under a different security
+        # context than this shell, and that is fine — it exits when its child does.
+        return "open_failed(%d%s)" % (error, ", 拒绝访问" if error == 5 else "")
     try:
         if not k32.TerminateProcess(handle, 1):
             return "terminate_failed(%d)" % ctypes.get_last_error()
@@ -135,7 +151,7 @@ def _listeners(port: int) -> set[int]:
     return pids
 
 
-def _wait(predicate, timeout: float, step: float = 2.0) -> bool:
+def _wait(predicate, timeout: float, step: float = 0.5) -> bool:
     deadline = time.time() + timeout
     while time.time() < deadline:
         if predicate():
@@ -173,14 +189,85 @@ def _report(service: str, port: int, label: str):
     return wrapper, primary, workers
 
 
+def _generation_ok(service: str, port: int) -> bool:
+    """Exactly one live supervisor generation owns the port."""
+    wrapper, primary, workers = _tree(service)
+    port_pids = _listeners(port)
+    strangers = {pid for pid in port_pids if pid not in primary | workers}
+    healthy = len(wrapper) == 1 and len(primary) == 1 and bool(port_pids) and not strangers
+    print("  single-generation check: %s" % (
+        "OK (wrapper %s, supervisor %s, workers %s)" % (sorted(wrapper), sorted(primary), sorted(workers))
+        if healthy else "FAILED (wrapper=%s primary=%s strangers=%s)"
+        % (sorted(wrapper), sorted(primary), sorted(strangers))), flush=True)
+    return healthy
+
+
+def _stop_generation(service: str, port: int) -> int:
+    wrapper, primary, workers = _tree(service)
+    if not primary and not workers:
+        print("  no live python for %s; nothing to kill" % service, flush=True)
+        return 0
+
+    # 1) Supervisor first: it is the one that respawns killed workers.
+    for pid in sorted(primary):
+        print("  kill supervisor %d -> %s" % (pid, _kill(pid)), flush=True)
+
+    # 2) Workers must now exit on their own when the parent watchdog is armed.
+    time.sleep(WATCHDOG_GRACE_SECONDS)
+    survivors = {pid for pid in workers if _alive(pid)}
+    self_exited = len(workers) - len(survivors)
+    if workers:
+        print("  workers: %d exited after parent death%s, %d survived" % (
+            self_exited, "（看门狗生效）" if self_exited else "", len(survivors)), flush=True)
+        if not self_exited and service_watchdog_configured(service) is False:
+            print("  [WARN] 服务 XML 未配置 SUYUAN_PARENT_EXIT_WATCHDOG=1，worker 不会随父进程退出"
+                  "（本次已逐个清理，但下次重启仍会泄漏）", flush=True)
+    for pid in sorted(survivors):
+        print("  kill worker %d -> %s" % (pid, _kill(pid)), flush=True)
+
+    # 3) The wrapper exits by itself once its child is gone; it cannot be killed
+    #    from this session (error 5) and must not be reported as a failure.
+    if wrapper and not _wait(lambda: not (_tree(service)[0]), WRAPPER_EXIT_SECONDS):
+        print("  [WARN] wrapper %s still alive after %.0fs (WinSW exits with its child); "
+              "SCM 停止请求会继续清算" % (sorted(wrapper), WRAPPER_EXIT_SECONDS), flush=True)
+    return 0
+
+
+def _watchdog_xml_candidates(service: str) -> list:
+    import os
+    from pathlib import Path
+    return [Path(r"M:\suyuan-tools\winsvcs") / service / f"{service}.xml",
+            Path(os.environ.get("WINSVCS_DIR", r"M:\suyuan-tools\winsvcs")) / f"{service}.xml"]
+
+
+def service_watchdog_configured(service: str) -> bool | None:
+    """Whether the service XML arms the parent-exit watchdog (None = XML not found).
+
+    Read from the WinSW XML, not this shell's environment: the service does not
+    inherit the operator's shell.
+    """
+    for path in _watchdog_xml_candidates(service):
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        return bool(re.search(r'name="SUYUAN_PARENT_EXIT_WATCHDOG"\s+value="1"', text))
+    return None
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("service")
     parser.add_argument("port", type=int)
-    parser.add_argument("--dry-run", action="store_true")
-    parser.add_argument("--no-start", action="store_true")
+    parser.add_argument("--dry-run", action="store_true", help="print the tree, touch nothing")
+    parser.add_argument("--no-start", action="store_true", help="stop the tree, do not start it")
+    parser.add_argument("--check", action="store_true", help="only verify a single generation owns the port")
     args = parser.parse_args()
     service, port = args.service, args.port
+
+    if args.check:
+        ok = _report(service, port, "check") and _generation_ok(service, port)
+        return 0 if ok else 1
 
     wrapper, primary, workers = _report(service, port, "before")
     if args.dry_run:
@@ -189,15 +276,11 @@ def main() -> int:
         for pid in sorted(workers):
             print("  worker ", pid, _cmdline(pid)[:120])
         return 0
-    if not primary:
-        print("[ERROR] no live %s primary process found; refusing to touch anything" % service)
+    if not primary and not workers:
+        print("[ERROR] no live %s python process found; refusing to touch anything" % service)
         return 2
 
-    # Supervisor first (it respawns killed workers), then workers, then the wrapper.
-    for label, pids in (("primary", sorted(primary)), ("worker", sorted(workers)),
-                        ("wrapper", sorted(wrapper))):
-        for pid in pids:
-            print("  kill %s %d -> %s" % (label, pid, _kill(pid)), flush=True)
+    _stop_generation(service, port)
     if not _wait(lambda: _state(service) == "STOPPED", 45):
         _run(["sc", "stop", service], 30)
         if not _wait(lambda: _state(service) == "STOPPED", 75):
@@ -221,12 +304,8 @@ def main() -> int:
     if not _wait(lambda: bool(_listeners(port)), 240):
         print("[ERROR] port %d not listening after 240s" % port)
         return 2
-    wrapper, primary, workers = _report(service, port, "after")
-    port_pids = _listeners(port)
-    strangers = {pid for pid in port_pids if pid not in primary | workers}
-    healthy = len(wrapper) == 1 and len(primary) == 1 and not strangers
-    print("  single-generation check: %s" % (
-        "OK" if healthy else "FAILED (unexpected owners: %s)" % sorted(strangers)), flush=True)
+    _report(service, port, "after")
+    healthy = _generation_ok(service, port)
     probe = socket.socket()
     probe.settimeout(8)
     try:

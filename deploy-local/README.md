@@ -23,12 +23,17 @@ web/worker 服务声明依赖 `suyuan-embedding`（WinSW `<depend>`），开机�
 常用操作：
 
 ```bat
-net start suyuan-web      & net start suyuan-worker & net start suyuan-frontend   :: 启动
-net stop suyuan-worker    & net stop suyuan-web     & net stop suyuan-frontend   :: 停止
-deploy-local\start-web.bat / stop-all.bat（内部即上述命令）
+deploy-local\restart-backend.bat            :: 重启 web + worker（唯一推荐方式）
+deploy-local\restart-backend.bat worker     :: 只重启 worker
+deploy-local\restart-backend.bat check      :: 只校验：每个后端端口是否只有一个世代持有
+deploy-local\restart-backend.bat --dry-run  :: 只打印进程树，不动任何进程
+deploy-local\start-web.bat                  :: 启动（已运行则跳过；端口被占则报错而不是叠一代）
+deploy-local\stop-all.bat                   :: 停止（后端走树级工具，前端 net stop）
 ```
 
-服务配置（WinSW）位于 `M:\suyuan-tools\winsvcs\`，修改 `.env` 后需 `net stop/start suyuan-web`、`suyuan-worker` 生效。
+**重启一律走 `restart-backend.bat`，禁止手工 `net stop` + `net start`。** 原因见下面两节：本机 `net stop`/`taskkill` 走 WMI 会卡死，netstat 又把监听 socket 记在已退出的父进程上，手工停重启很容易在 8000 上叠出新旧两代、请求随机命中旧代码（2026-12-10 实测叠了 6 代，新接口被旧代接住返回 404）。Windows 允许多进程绑定同一端口，所以这种错误不会报错，只会表现为“新功能没生效”。
+
+服务配置（WinSW）位于 `M:\suyuan-tools\winsvcs\`，修改 `.env` 或 XML 后需重启对应服务生效。
 
 **停止服务必须回收整个进程树**：venv 的 `Scripts\python.exe` 是启动器，会 exec 到 `python311\python.exe` 真实解释器，`app.worker` 实际跑在孙进程上。WinSW XML 缺少 `<stopparentprocessfirst>true</stopparentprocessfirst>` 时，`net stop` 只杀直接子进程，孙进程会变成孤儿继续占用 8011，导致后续每次启动都因 `Errno 10048` 端口占用失败、服务陷入分钟级重启循环。`suyuan-web` / `suyuan-cube-gd` 已配置该项，`suyuan-worker` 已于 2026-11-06 补上。若再遇到 `suyuan-worker` 反复重启且 8011 被占，用以下命令清理孤儿后再启动：
 
@@ -38,16 +43,25 @@ Get-CimInstance Win32_Process -Filter "Name='python.exe'" |
   ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
 ```
 
-上述"停服务 → 清理端口孤儿 → 启动 → 验证"已固化为 `deploy-local\restart-backend.bat [web|worker|all]`（管理员会话运行）：net stop 重试 → taskkill 端口 LISTENING 残留 → 确认端口清空才启动 → 等待监听 + HTTP 探活；任一步不达标立即报错并尝试恢复原状，避免新旧两代进程并存监听同一端口、请求随机命中旧代码。
+上述"停服务 → 清理端口孤儿 → 启动 → 验证"已固化为 `deploy-local\restart-backend.bat [web|worker|all|check]`（管理员会话运行），内部一律调用树级工具 `restart-backend-tree.py`（见下节），不再自己 `net stop` 或按端口 taskkill。
 
-**2026-12-10 补充（web 重启泄漏与树级重启工具）**：`restart-backend.bat` 的两条路径在本机都会失手——`net stop`/`taskkill` 走 WMI 会卡死；且 netstat 把 8000 监听 socket 记在**已退出**的 uvicorn 父进程 PID 上（socket 是 spawn 子进程继承的 AFD 句柄），按端口 PID 清理杀的是死 PID，活着的旧代 `spawn_main` worker 继续接请求（当天实测 8000 上叠了 6 代，`/context-trajectory` 新接口被旧代接住返回 404）。改用按真实进程树重启：
+**2026-12-10 补充（web 重启泄漏与树级重启工具）**：旧版 `restart-backend.bat` 的两条路径在本机都会失手——`net stop`/`taskkill` 走 WMI 会卡死；且 netstat 把 8000 监听 socket 记在**已退出**的 uvicorn 父进程 PID 上（socket 是 spawn 子进程继承的 AFD 句柄），按端口 PID 清理杀的是死 PID，活着的旧代 `spawn_main` worker 继续接请求（当天实测 8000 上叠了 6 代，`/context-trajectory` 新接口被旧代接住返回 404）。现在的做法是按真实进程树重启：
 
 ```bat
+deploy-local\restart-backend.bat check      :: 只校验单代（不会动进程）
+deploy-local\restart-backend.bat --dry-run  :: 只打印 wrapper / supervisor / worker 树
 python deploy-local\restart-backend-tree.py suyuan-web 8000
 python deploy-local\restart-backend-tree.py suyuan-worker 8011
 ```
 
-工具只走 toolhelp32 + TerminateProcess（wrapper → `-m uvicorn`/`-m app.worker` 主进程 → `spawn_main` 子进程），先停服务、确认端口清空再启动，最后校验"单一代际持有端口"。`--dry-run` 只打印进程树不动任何进程。根治手段见共享层 `app/utils/parent_watchdog.py`（`SUYUAN_PARENT_EXIT_WATCHDOG=1` 时服务进程在父进程死亡后 ~30ms 内自杀，已配进 winsvcs 的 web/worker XML）。
+工具只走 toolhelp32 + TerminateProcess（wrapper → `-m uvicorn`/`-m app.worker` 主进程 → `spawn_main` 子进程），顺序是：先停 supervisor（否则它会补杀 worker）→ 等 3 秒看 worker 是否随父退出 → 仍然活着的才强杀 → 等 STOPPED 且端口清空 → 启动 → 校验"单一代际持有端口"。几个刻意的取舍：
+
+- **看门狗生效与否由输出证明**：停止后打印 `workers: N exited after parent death（看门狗生效）, M survived`。M>0 且服务 XML 未配 `SUYUAN_PARENT_EXIT_WATCHDOG=1` 会额外告警——这条告警说明"下次重启还会泄漏"，必须去改 XML。
+- **wrapper 杀不动也不报错**：WinSW wrapper 在别的安全上下文里跑，本会话 `TerminateProcess` 会拿到 error 5；它的设计是子进程一死就自行退出，所以工具只等它退，不再尝试强杀，也不把 error 5 当失败。
+- **`--check` 可随时跑**：`restart-backend.bat check` 是"单代巡检"，输出 `single-generation check: OK (wrapper / supervisor / workers)`。判据是 1 个 wrapper + 1 个 supervisor + 端口上没有陌生 PID，缺一即失败——服务 RUNNING 但没有监听也算失败。
+- **`net start` 的 rc=2 不当失败**：WinSCM 的启动握手常超时（uvicorn 3 workers 冷启动约 30 秒），但 wrapper 实际会起来。工具改为等端口，只有端口一直不监听才失败。
+
+根治手段见共享层 `app/utils/parent_watchdog.py`（`SUYUAN_PARENT_EXIT_WATCHDOG=1` 时服务进程在父进程死亡后 ~30ms 内自杀，已配进 winsvcs 的 web/worker XML）。**改完 XML 后第一次重启才真正开始验证看门狗**：日志里应出现 `parent_exit_watchdog_armed`（启动时，每个进程一条），停止时应出现 `parent_exit_watchdog_firing`；两者都出现且 `restart-backend.bat check` 通过，才说明"以后重启不再泄漏"成立。
 
 **2026-12-10 补充（pywin32 导入链）**：web/worker/embedding 三个 XML 自 12-07 起"基础解释器 + `PYTHONPATH=venv site-packages`"直启，`.pth` 文件不再被处理，`pywin32.pth` 声明的 `win32`、`win32\lib`、`pythonwin`、`pywin32_system32` 缺失导致 `import pywintypes` 失败——`qdrant_client → portalocker` 整条链断掉，worker 知识库索引自 12-07 起每 10 秒失败一次（日志 3 万+ 条 `qdrant_client_init_failed: No module named 'pywintypes'`）。已在三个 XML 的 `PYTHONPATH` 追加上述四个目录（备份 `*.xml.bak.20261210`）；今后给这类 XML 加依赖目录时记得 `.pth` 不会生效。
 
@@ -120,8 +134,22 @@ python deploy-local\restart-backend-tree.py suyuan-worker 8011
 cd /d M:\suyuan-guangdong
 C:\Users\Administrator\Tools\PortableGit\bin\git.exe pull
 cd frontend && set PATH=M:\suyuan-tools\node;%PATH% && call npm run build:standalone
-deploy-local\stop-all.bat && deploy-local\start-web.bat && deploy-local\start-worker.bat && deploy-local\start-frontend.bat
+deploy-local\restart-backend.bat                 :: web + worker（含单代校验）
+deploy-local\start-web.bat frontend              :: 前端静态服务（构建产物已更新时）
 ```
+
+前端构建可以先用暂存目录避免"构建中产物不完整"的窗口，校验通过后再切换：
+
+```bat
+cd /d M:\suyuan-guangdong\frontend
+set VITE_BUILD_OUT_DIR=dist-staging
+call npm run build:standalone
+:: 产物校验（统一资源接口在、旧接口不在）
+findstr /C:"resources?presentation_type=document" dist-staging\assets\* >nul
+rmdir /s /q dist & move dist-staging dist
+```
+
+`frontend/dist-*` 已被 `.gitignore` 覆盖，暂存目录不会进仓库。
 
 ## 后端服务停止卡死（venv 启动器间接层，2026-12-07 事故与修复）
 

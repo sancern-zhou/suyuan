@@ -242,11 +242,15 @@
         <span class="muted">{{ num(rankedRuns.length) }} / {{ num(runs.length) }} 个运行 · 每个运行保留最近 10 条失败证据</span>
       </div>
       <table class="table">
-        <thead><tr><th>时间</th><th>来源</th><th class="num">模型调用</th><th class="num">工具调用</th><th class="num">失败</th>
+        <thead><tr><th>时间</th><th>会话 / 运行</th><th>来源</th><th class="num">模型调用</th><th class="num">工具调用</th><th class="num">失败</th>
             <th class="num">重复</th><th class="num">最大上下文</th><th>主要失败原因</th><th></th></tr></thead>
         <tbody>
           <tr v-for="run in rankedRuns" :key="runKey(run)" :class="{ active: isSelected(run) }">
             <td class="muted nowrap">{{ localTime(run.last_call) }}</td>
+            <td class="mono ids" :title="`${run.session_id}\n${run.run_id}`">
+              <span class="clip-id">{{ shortSession(run.session_id) }}</span>
+              <span class="muted">{{ run.run_id.slice(0, 8) }}</span>
+            </td>
             <td>{{ sourceLabel(run.source) }}</td>
             <td class="num">{{ num(run.model_calls) }}<span v-if="run.model_failures" class="muted"> ({{ num(run.model_failures) }} 失败)</span></td>
             <td class="num">{{ num(run.tool_calls) }}</td>
@@ -396,6 +400,7 @@ const STATUS_LABELS = { completed: '完成', cancelled: '已取消', failed: '�
 const CHECK_LABELS = { pass: '通过', fail: '未通过', unknown: '无法判定' }
 const CAUSE_PREVIEW = 12
 const RANK_LIMIT = 30
+const RANK_MATCH_LIMIT = 200
 // 距报告的数据截止时间超过这么多天没再出现，视为已消失。
 const RESOLVED_AFTER_DAYS = 7
 const SPARK = '▁▂▃▄▅▆▇█'
@@ -466,6 +471,7 @@ const causeRuns = computed(() => {
 })
 const rankedRuns = computed(() => {
   const needle = keyword.value.toLowerCase()
+  const filtering = Boolean(needle || causeFilter.value || sourceFilter.value)
   const rows = runs.value.filter(run => {
     if (sourceFilter.value && run.source !== sourceFilter.value) return false
     if (causeFilter.value && !(causeRuns.value.get(causeFilter.value) || new Set()).has(runKey(run))) return false
@@ -473,9 +479,9 @@ const rankedRuns = computed(() => {
     return [run.session_id, run.run_id, run.provider, run.model, ...run.failures.map(failure => `${failure.tool} ${failure.cause}`)]
       .some(text => (text || '').toLowerCase().includes(needle))
   })
-  // 索引本身按最近调用时间倒序；只有数值列需要重排。
-  return sortKey.value === 'last_call' ? rows.slice(0, RANK_LIMIT)
-    : rows.sort((a, b) => b[sortKey.value] - a[sortKey.value]).slice(0, RANK_LIMIT)
+  // 无筛选时按所选指标取前 N；有筛选时按时间列出全部命中（1,190 个运行里搜一个会话才有意义）。
+  if (filtering || sortKey.value === 'last_call') return rows.slice(0, filtering ? RANK_MATCH_LIMIT : RANK_LIMIT)
+  return rows.sort((a, b) => b[sortKey.value] - a[sortKey.value]).slice(0, RANK_LIMIT)
 })
 const coverageGaps = computed(() => {
   const coverage = summary.value?.coverage || {}
@@ -498,6 +504,15 @@ const seconds = value => {
 const localTime = value => (value ? new Date(value).toLocaleString('zh-CN', { hour12: false }) : '—')
 const day = value => (value ? value.slice(0, 10) : '—')
 const short = (value, size) => ((value || '').length > size ? `${value.slice(0, size)}…` : value || '—')
+// 会话 ID 常是 <模式>_session_<时间戳>_<随机串>：显示模式前缀 + 尾段，中间时间戳用 … 省略。
+const shortSession = value => {
+  const text = value || ''
+  const date = /_(\d{13,})_/.exec(text)
+  if (!date) return short(text, 34)
+  const head = text.slice(0, date.index)
+  const tail = text.slice(date.index + date[0].length)
+  return `${head}_…_${tail.length > 18 ? tail.slice(0, 8) + '…' + tail.slice(-8) : tail}`
+}
 const normalizeCause = message => String(message ?? '').replace(/\d+/g, 'N').slice(0, 160)
 const runKey = run => `${run.session_id}|${run.run_id}`
 const isSelected = run => selected.value && runKey(run) === runKey(selected.value)
@@ -613,7 +628,11 @@ function kpi(label, before, after, format, raw, unit, goodWhenUp) {
   return { label, before, after, format, raw, unit, goodWhenUp }
 }
 const tone = row => (!row.raw || row.goodWhenUp === null ? '' : (row.raw > 0) === row.goodWhenUp ? 'text-good' : 'text-bad')
-const signed = (value, unit) => (value === 0 ? '0' : `${value > 0 ? '+' : ''}${unit ? Math.abs(value).toFixed(1) : num(value)}${unit || ''}`)
+const signed = (value, unit) => {
+  if (value === 0) return '0'
+  const sign = value > 0 ? '+' : '-'
+  return unit ? `${sign}${Math.abs(value).toFixed(1)}${unit}` : sign + num(Math.abs(value))
+}
 
 function toggleCause(cause) {
   causeFilter.value = causeFilter.value === cause ? '' : cause
@@ -725,6 +744,8 @@ onBeforeUnmount(() => clearTimeout(timer))
 .muted { color: var(--text-3, #999); font-size: 11px; }
 .wrap { min-width: 160px; max-width: 360px; white-space: pre-wrap; word-break: break-word; }
 .clip { display: inline-block; max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+.ids { display: grid; gap: 1px; font-size: 11px; line-height: 1.35; }
+.ids .clip-id { display: block; max-width: 210px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nowrap { white-space: nowrap; }
 .break { word-break: break-all; }
 .text-warn { color: #8c5c08; }
