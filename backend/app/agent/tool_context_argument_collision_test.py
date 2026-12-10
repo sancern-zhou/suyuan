@@ -76,6 +76,70 @@ async def test_tool_input_named_context_is_not_shadowed_by_execution_context(mon
 
 
 @pytest.mark.asyncio
+async def test_tool_input_named_tool_name_is_not_shadowed_by_adapter_argument(monkeypatch):
+    """工具自身的业务参数可能就叫 tool_name（list_session_resources 按生成工具筛选）。
+
+    历史轨迹实测 6 次（11-01 至 11-17）：适配器的同名形参把它撞成 TypeError
+    "multiple values for argument 'tool_name'"，带该筛选条件的调用必然失败。
+    """
+    captured = {}
+
+    class FakeToolNameArgumentTool:
+        name = "fake_tool_name_arg_tool"
+        requires_context = False
+        category = None
+        version = "1.0.0"
+
+        def is_available(self):
+            return True
+
+        async def execute(self, tool_name=None, kind=None, **kwargs):
+            captured["tool_name"] = tool_name
+            captured["kind"] = kind
+            captured["kwargs"] = kwargs
+            return {"success": True, "data": {}, "summary": "ok"}
+
+    fake_tool = FakeToolNameArgumentTool()
+
+    def fake_get_tool_data(tool_name):
+        if tool_name != fake_tool.name:
+            return None
+        return {
+            "tool": fake_tool,
+            "metadata": {"description": "fake"},
+            "requires_context": False,
+        }
+
+    monkeypatch.setattr(
+        "app.agent.tool_adapter.global_tool_registry.list_tools",
+        lambda: [fake_tool.name],
+    )
+    monkeypatch.setattr(
+        "app.agent.tool_adapter.global_tool_registry.get_tool",
+        lambda tool_name: fake_tool if tool_name == fake_tool.name else None,
+    )
+    monkeypatch.setattr(
+        "app.agent.tool_adapter.global_tool_registry.get_tool_data",
+        fake_get_tool_data,
+    )
+
+    registry = get_react_agent_tool_registry()
+    executor = ToolExecutor(
+        tool_registry={fake_tool.name: registry[fake_tool.name]},
+        memory_manager=HybridMemoryManager(session_id="tool_name_arg_collision"),
+    )
+
+    result = await executor.execute_tool(
+        fake_tool.name,
+        {"tool_name": "get_vocs_data", "kind": "data"},
+    )
+
+    assert result["success"] is True
+    assert captured["tool_name"] == "get_vocs_data"
+    assert captured["kind"] == "data"
+
+
+@pytest.mark.asyncio
 async def test_call_llm_tool_keeps_context_keyword_for_context_aware_tools(monkeypatch):
     captured = {}
 

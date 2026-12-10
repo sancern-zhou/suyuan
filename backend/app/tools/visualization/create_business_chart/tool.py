@@ -7,6 +7,7 @@ from app.tools.base.tool_interface import LLMTool, ToolCategory
 from app.tools.resource_declarations import file_products, resources_for_visuals
 from app.tools.resource_refs import build_data_file_ref, build_file_ref, build_visual_ref, merge_refs
 from app.tools.visualization.create_business_chart.renderer import ChartDataError, SPECIALIZED_CHART_TYPES
+from app.utils.argument_coercion import coerce_json_object, coerce_json_value
 from app.utils.path_config import format_agent_path
 
 
@@ -217,6 +218,11 @@ class CreateBusinessChartTool(LLMTool):
         options: Optional[Dict[str, Any]] = None,
         **kwargs: Any,
     ) -> Dict[str, Any]:
+        # data / options / notes 可能被整体序列化成 JSON 字符串送达（历史轨迹实测）：
+        # dict("<json 文本>") 会抛 "dictionary update sequence element"。
+        data = coerce_json_object(data) or data
+        options = coerce_json_object(options) or options
+        notes = coerce_json_value(notes)
         opts = dict(options or {})
         if notes is not None:
             opts["notes"] = notes

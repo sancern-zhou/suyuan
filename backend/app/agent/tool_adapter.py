@@ -156,12 +156,14 @@ def convert_openai_to_anthropic_schema(tool_schema: Dict[str, Any]) -> Dict[str,
         "input_schema": tool_schema.get("parameters", {"type": "object", "properties": {}}),
     }
 
-async def call_llm_tool(tool_name: str, *args, **kwargs) -> Dict[str, Any]:
+async def call_llm_tool(tool_name: str, /, *args, **kwargs) -> Dict[str, Any]:
     """
     通用LLM工具调用适配器（符合UDF v1.0规范）
 
     Args:
-        tool_name: 工具名称（从 global_tool_registry 获取）
+        tool_name: 工具名称（从 global_tool_registry 获取）；仅位置参数——工具自身的
+            业务参数可能同名（如 list_session_resources 按生成工具筛选的 tool_name），
+            可按关键字传入时不加限定就会撞成 "multiple values for argument"
         context: ExecutionContext实例（可选）
         **kwargs: 工具参数
 
