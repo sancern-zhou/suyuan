@@ -618,6 +618,28 @@ def test_cli_writes_runs_index_next_to_the_report(tmp_path):
     assert index["runs"][0]["tool_calls"] == 1 and index["runs"][0]["failures"] == []
 
 
+def test_report_rows_link_back_to_their_run_with_whole_identifiers(tmp_path):
+    """会话 ID 可达 50+ 字符：报告里的标识不能截断，否则页面无法回链到运行诊断。"""
+    store = ModelTrajectoryStore(directory=tmp_path)
+    session_id = "expert_session_1796867471777_c1701ej8a_consolidation_10_20" + "_padding"
+    run_id = "09332941ffd2467d95e8e61a11bb6dfe" * 2
+    arguments = {"path": "x" * 300}
+    for index in range(2):
+        _write_call(
+            store, session_id, f"calll{index}", run_id=run_id,
+            messages=[{"role": "user", "content": "大" * 70_000}],
+            response={"content": [_tool_use(f"call-l{index}", "read_file", arguments)]},
+        )
+
+    report = build_report(store)
+
+    largest = report["largest_contexts"][0]
+    assert largest["session_id"] == session_id and largest["run_id"] == run_id
+    group = report["tool_calls"]["repeated_calls"]["worst_groups"][0]
+    assert group["session"] == session_id and group["run_id"] == run_id and group["count"] == 1  # 2 次相同调用 = 1 次冗余
+    assert [run["session_id"] for run in model_trace_report.index_runs(*scan_store(store)[:2])] == [session_id]
+
+
 def test_missing_store_directory_is_empty_report(tmp_path):
     report = build_report(ModelTrajectoryStore(directory=tmp_path / "absent"))
     assert report["overview"]["model_calls"] == 0
