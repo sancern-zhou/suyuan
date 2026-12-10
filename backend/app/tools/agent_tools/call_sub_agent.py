@@ -22,6 +22,7 @@ import uuid
 from app.tools.base.tool_interface import LLMTool, ToolCategory
 from app.agent.session.session_manager import get_session_manager
 from app.agent.session.models import Session
+from app.utils.argument_coercion import coerce_bool_flag
 from app.agent.session.workspace_routing import (
     build_workspace_approval_request,
     build_workspace_promotion,
@@ -391,7 +392,9 @@ class CallSubAgentTool(LLMTool):
                 "metadata": {"schema_version": "v2.0", "generator": "call_sub_agent"},
                 "summary": "参数验证失败",
             }
-        run_in_background = bool(kwargs.get("run_in_background", False))
+        # 字符串布尔同样出现在这里（非 assistant 通道不走 launch 的收口）：
+        # bool("false") 是 True，会把显式同步等待误转成进程内后台。
+        run_in_background = coerce_bool_flag(kwargs.get("run_in_background"), default=False)
         if not run_in_background:
             return await self._execute_foreground_as_subagent(context=context, **kwargs)
 

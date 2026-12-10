@@ -20,6 +20,7 @@ from app.agent.workflow.coordinator import WorkflowCoordinator, WorkflowNodeSpec
 from app.agent.workflow.delegation import delegation_error
 from app.agent.workflow.quota_resume import schedule_quota_resume
 from app.tools.base.tool_interface import LLMTool, ToolCategory
+from app.utils.argument_coercion import coerce_json_object
 
 
 logger = structlog.get_logger(__name__)
@@ -746,6 +747,9 @@ class RunAgentWorkflowTool(LLMTool):
         extension: Optional[Mapping[str, Any]] = None,
         **_: Any,
     ) -> Dict[str, Any]:
+        # 模型偶发把整包 DAG 序列化成 JSON 字符串送达（历史轨迹实测）：按对象
+        # 解析后照常执行，解析不出对象再走统一的参数错误提示。
+        workflow = coerce_json_object(workflow) or workflow
         if not isinstance(workflow, Mapping):
             return self._failure("请提供 workflow DAG 定义（workflow_id + nodes）")
         try:
