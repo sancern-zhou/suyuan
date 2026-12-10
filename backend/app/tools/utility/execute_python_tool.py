@@ -1789,13 +1789,15 @@ def artifact_path(filename: str) -> str:
                 return assigned_strings.get(value.id)
             return None
 
-        def is_existing_target(path: str) -> bool:
-            # 原地改写已有文件（如用 python-docx 修订报告包里的 report.docx）：
-            # 文件本来就在，不存在“产物丢在沙箱里”的问题，不触发未发布判定。
+        def is_in_place_edit(path: str) -> bool:
+            # 原地改写注册表里已有的文件（如用 python-docx 修订报告包里的 report.docx）：
+            # 修订直接落在原文件上，不存在“产物丢在沙箱里”的问题。注册表之外的路径
+            # （系统临时目录里的残留等）不算——那里本来就不是交付物位置。
             try:
-                return resolve_agent_path(path).is_file()
+                resolved = resolve_agent_path(path)
             except (OSError, ValueError):
                 return False
+            return resolved.is_file() and is_path_within(resolved, agent_declared_input_roots())
 
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
@@ -1807,7 +1809,7 @@ def artifact_path(filename: str) -> str:
             if not path or not path.lower().endswith(extensions):
                 continue
             if call_name.endswith((".save", ".to_excel", ".to_csv", ".write")):
-                if is_existing_target(path):
+                if is_in_place_edit(path):
                     continue
                 return True
             if call_name in {"open", "io.open"}:
@@ -1818,7 +1820,7 @@ def artifact_path(filename: str) -> str:
                     if keyword.arg == "mode" and isinstance(keyword.value, ast.Constant):
                         mode = keyword.value.value
                 if isinstance(mode, str) and any(flag in mode for flag in ("w", "a", "x")):
-                    if is_existing_target(path):
+                    if is_in_place_edit(path):
                         continue
                     return True
         return False
