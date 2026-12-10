@@ -6,6 +6,11 @@ risk: write
 default_enabled: true
 tools:
   resident: [create_report_package]
+# 正式报告包要渲染 HTML + DOCX 并验收：生产轨迹 53 次成功调用耗时 p50 62s /
+# p90 159s / 最大 190s，默认 120s 会把约三成正常打包掐断（2026-12-10 运维月报
+# 连续两次 tool_timeout）。项目清单整体替换共享清单，这里须与共享版保持一致。
+tools_timeout:
+  create_report_package: 600
 requires: [compute, charts]
 # 技能是独立资源：启用报告包时把报告成稿方法带进会话目录（助手按目录匹配后 view_skill）。
 skills: [analysis_report_workflow]
