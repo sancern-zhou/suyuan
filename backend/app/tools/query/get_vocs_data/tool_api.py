@@ -18,6 +18,7 @@ import structlog
 from app.tools.base.tool_interface import LLMTool, ToolCategory
 from app.utils.vocs_api_client import get_voc_api_client
 from app.utils.particulate_geo_matcher import get_particulate_geo_matcher
+from app.utils.query_window_limits import describe_span_rule, describe_time_granularity
 
 if TYPE_CHECKING:
     from app.agent.context import ExecutionContext
@@ -81,6 +82,7 @@ class GetVOCsDataTool(LLMTool):
                 "直接调用广东超站API获取结构化数据，支持站点名称自动映射编码。"
                 "用于VOCs组分分析和臭氧生成潜势(OFP)分析。"
                 "城市下辖VOCs站点需先用 resolve_station_geo 获取，本工具只查询指定站点。"
+                + describe_span_rule()
             ),
             "parameters": {
                 "type": "object",
@@ -109,7 +111,7 @@ class GetVOCsDataTool(LLMTool):
                     "table_type": {
                         "type": "integer",
                         "enum": [1, 2, 3, 5],
-                        "description": "统计类型：1小时（默认），2日，3月，5年"
+                        "description": describe_time_granularity(heading="统计类型")
                     },
                     "data_type": {
                         "type": "integer",
