@@ -667,6 +667,22 @@ def test_error_message_names_the_first_warning_of_a_list_envelope(tmp_path):
     assert [cause["cause"] for cause in causes] == [
         "HISTORY_BACKFILL_PENDING；广州市边界层高度仍有缺口；补采状态：pending。"]
     assert causes[0]["count"] == 2
+
+    # 结果包超过保留头长（2000 字符）时 JSON 已截断：仍按第一条告警归因。
+    long_envelope = {**envelope, "warnings": [
+        {"code": "HISTORY_BACKFILL_PENDING", "message": "广州市边界层高度仍有缺口；补采状态：pending。"},
+        *({"code": f"FILL_{index}", "message": "补" * 60} for index in range(60)),
+    ]}
+    assert len(json.dumps(long_envelope, ensure_ascii=False)) > 2000
+    _write_call(
+        store, "session_w2", "callwx", run_id="run-warn-long",
+        messages=[_tool_result("call-x", json.dumps(long_envelope, ensure_ascii=False), is_error=True)],
+        response={"content": [_tool_use("call-x", "get_weather_data", {"city": "市"})]},
+    )
+
+    merged = build_report(store)["tool_calls"]["failure_causes"][0]
+    assert merged["cause"] == "HISTORY_BACKFILL_PENDING；广州市边界层高度仍有缺口；补采状态：pending。"
+    assert merged["count"] == 3 and merged["tools"] == {"get_weather_data": 3}
     # 原始证据不归一数字，保留原样便于检索
     run = model_trace_report.index_runs(*scan_store(store)[:2])[0]
     assert run["failures"][0]["cause"].startswith("HISTORY_BACKFILL_PENDING；广州市边界层高度仍有缺口；补采状态：pending")
