@@ -1789,6 +1789,14 @@ def artifact_path(filename: str) -> str:
                 return assigned_strings.get(value.id)
             return None
 
+        def is_existing_target(path: str) -> bool:
+            # 原地改写已有文件（如用 python-docx 修订报告包里的 report.docx）：
+            # 文件本来就在，不存在“产物丢在沙箱里”的问题，不触发未发布判定。
+            try:
+                return resolve_agent_path(path).is_file()
+            except (OSError, ValueError):
+                return False
+
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
                 continue
@@ -1799,6 +1807,8 @@ def artifact_path(filename: str) -> str:
             if not path or not path.lower().endswith(extensions):
                 continue
             if call_name.endswith((".save", ".to_excel", ".to_csv", ".write")):
+                if is_existing_target(path):
+                    continue
                 return True
             if call_name in {"open", "io.open"}:
                 mode = None
@@ -1808,6 +1818,8 @@ def artifact_path(filename: str) -> str:
                     if keyword.arg == "mode" and isinstance(keyword.value, ast.Constant):
                         mode = keyword.value.value
                 if isinstance(mode, str) and any(flag in mode for flag in ("w", "a", "x")):
+                    if is_existing_target(path):
+                        continue
                     return True
         return False
 

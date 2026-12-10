@@ -20,7 +20,7 @@ from app.agent.workflow.coordinator import WorkflowCoordinator, WorkflowNodeSpec
 from app.agent.workflow.delegation import delegation_error
 from app.agent.workflow.quota_resume import schedule_quota_resume
 from app.tools.base.tool_interface import LLMTool, ToolCategory
-from app.utils.argument_coercion import coerce_json_object
+from app.utils.argument_coercion import coerce_json_object, coerce_json_value
 
 
 logger = structlog.get_logger(__name__)
@@ -131,6 +131,15 @@ def build_workflow_schema_description() -> str:
         + _orchestration_skill_hint()
         + _WORKFLOW_SCHEMA_DESCRIPTION_REDLINES
     )
+
+
+def _node_list(value: Any) -> list:
+    """把顶层 nodes 入参归一为节点列表：JSON 文本按文本解析，单个节点对象包成一元列表。"""
+    if isinstance(value, str):
+        value = coerce_json_value(value)
+    if isinstance(value, Mapping):
+        return [dict(value)]
+    return list(value) if isinstance(value, (list, tuple)) else []
 
 
 def _result_envelope(result: Any) -> Mapping[str, Any]:
@@ -738,6 +747,18 @@ class RunAgentWorkflowTool(LLMTool):
                 "metadata": {"schema_version": "workflow.v1", "generator": "run_agent_workflow"},
                 "summary": "子模式契约查询已返回",
             }
+        # 模型偶发把 DAG 的字段直接摊在顶层（workflow_id + nodes，nodes 还被序列化成
+        # JSON 字符串）而不包 workflow（历史轨迹实测）：编排意图明确，按 DAG 组装后
+        # 照常执行。
+        if kwargs.get("nodes") is not None and not isinstance(
+            coerce_json_object(kwargs.get("workflow")), Mapping
+        ):
+            nodes = _node_list(kwargs.pop("nodes"))
+            if nodes:
+                workflow = {"nodes": nodes}
+                if kwargs.get("workflow_id") is not None:
+                    workflow["workflow_id"] = kwargs.pop("workflow_id")
+                kwargs["workflow"] = workflow
         self._record_route_decision(context, kwargs)
         if getattr(context, "runtime_mode", None) == "assistant":
             from app.social.assistant_runs import AssistantRunService
