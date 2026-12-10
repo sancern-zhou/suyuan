@@ -1504,6 +1504,14 @@ class ExecutePythonTool(LLMTool):
             mpl_cache.mkdir(parents=True, exist_ok=True)
         except OSError:
             mpl_cache = working_path
+        # 子进程与 Web worker 用同一个 sys.executable，但服务可能以基础解释器 +
+        # PYTHONPATH 指向 venv site-packages 的方式启动：净化环境若只留 backend_shim
+        # 与 backend，venv 的 matplotlib/pandas 会随 PYTHONPATH 一起被丢掉。这里只
+        # 带回包目录，.env 变量与密钥仍然不继承。
+        package_roots = [
+            entry for entry in dict.fromkeys(sys.path)
+            if entry and "site-packages" in entry.lower() and os.path.isdir(entry)
+        ]
         env = {
             "PATH": os.pathsep.join(entry for entry in path_entries if entry),
             "SYSTEMROOT": os.environ.get("SYSTEMROOT", r"C:\Windows"),
@@ -1520,6 +1528,7 @@ class ExecutePythonTool(LLMTool):
             "PYTHONPATH": os.pathsep.join([
                 str(working_path / "backend_shim"),
                 str(Path(PROJECT_ROOT) / "backend"),
+                *package_roots,
             ]),
             "PYTHONDONTWRITEBYTECODE": "1",
             "PYTHONUNBUFFERED": "1",
