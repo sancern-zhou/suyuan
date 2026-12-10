@@ -1,0 +1,44 @@
+import { authFetch } from '../auth/http.js'
+
+const API_BASE_URL = ((import.meta.env && import.meta.env.VITE_API_BASE_URL) || '/api').replace(/\/$/, '')
+const BASE = `${API_BASE_URL}/evaluation/trajectory`
+
+async function request(path, options = {}) {
+  const response = await authFetch(`${BASE}${path}`, options)
+  if (!response.ok) {
+    const text = await response.text()
+    let detail = text
+    try {
+      detail = JSON.parse(text)?.detail ?? text
+    } catch {
+      // 非 JSON 错误体保留原文
+    }
+    throw new Error(typeof detail === 'string' ? detail : `请求失败（${response.status}）`)
+  }
+  return response.json()
+}
+
+const json = body => ({
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify(body)
+})
+
+// 会话与运行标识进查询串必须转义。
+export const runQuery = (sessionId, runId) =>
+  new URLSearchParams({ session_id: sessionId, run_id: runId }).toString()
+
+export const stepsQuery = (sessionId, runId, { before = null, limit = 25 } = {}) => {
+  const query = new URLSearchParams({ limit: String(limit) })
+  if (before) query.set('before', before)
+  return `${runQuery(sessionId, runId)}&${query}`
+}
+
+// 全库模型调用报告由 CLI 子进程生成（首次 3~5 分钟，之后约 1 分钟），页面只轮询状态；
+// 逐运行索引与报告同时产出。
+export const getReport = () => request('/report')
+export const startReport = since => request('/report', json({ since: since || null }))
+export const compareReport = () => request('/report/compare')
+export const listRuns = () => request('/runs')
+export const getAssessment = (sessionId, runId) => request(`/runs/assessment?${runQuery(sessionId, runId)}`)
+export const getSteps = (sessionId, runId, paging = {}) => request(`/runs/steps?${stepsQuery(sessionId, runId, paging)}`)
