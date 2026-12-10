@@ -38,6 +38,14 @@ def test_windows_fallback_builds_plain_subprocess_command(tmp_path):
     env = ExecutePythonTool._windows_sandbox_env(str(tmp_path))
     assert "PATH" in env and "SYSTEMROOT" in env
     assert str(tmp_path / "backend_shim") in env["PYTHONPATH"]
+    # 服务以基础解释器 + PYTHONPATH 指向 venv 启动时，子进程必须带回同一批包目录：
+    # 只留 backend_shim 与 backend 会让 venv 的 matplotlib/pandas 全部丢掉。
+    package_roots = {
+        entry for entry in sys.path
+        if entry and "site-packages" in entry.lower() and os.path.isdir(entry)
+    }
+    assert package_roots
+    assert package_roots <= set(env["PYTHONPATH"].split(os.pathsep))
     assert env["PYTHONDONTWRITEBYTECODE"] == "1"
     # 子进程必须按 UTF-8 写 stdout，否则中文（ECharts option 等）会变成 U+FFFD。
     assert env["PYTHONIOENCODING"] == "utf-8"
