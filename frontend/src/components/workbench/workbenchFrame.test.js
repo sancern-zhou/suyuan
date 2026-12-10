@@ -25,10 +25,12 @@ test('页签组件只在有随带上下文时收到 payload', () => {
   assert.match(frame, /wb\.tabPayload === null \? \{\} : \{ payload: wb\.tabPayload \}/)
 })
 
-test('切换工作台时宿主以定义 id 作 key，让外壳整体重建', () => {
+test('切换工作台或从历史入口定位工作项时，宿主重建外壳', () => {
   assert.match(read('WorkbenchFrame.vue'), /:key="wb\.currentItem\.subjectId"/)
   const layout = fs.readFileSync(path.join(import.meta.dirname, '..', 'reactAnalysis', 'MainLayout.vue'), 'utf8')
-  assert.match(layout, /<WorkbenchFrame[\s\S]*?:key="workbenchDefinition\.id"[\s\S]*?@switch="\$emit\('switch-workbench', \$event\)"/)
+  assert.match(layout, /<WorkbenchFrame[\s\S]*?:key="`\$\{workbenchDefinition\.id\}:\$\{workbenchSubjectId\}`"/)
+  assert.match(layout, /:initial-subject-id="workbenchSubjectId"/)
+  assert.match(layout, /@switch="\$emit\('switch-workbench', \$event\)"/)
 })
 
 test('默认队列按声明的筛选与列渲染，方向键移动选中', () => {

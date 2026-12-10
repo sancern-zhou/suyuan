@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { buildTimelineNodes, fmtClock, fmtDay, toTime } from './jiangsuWorkOrderTimeline.js'
-import { faultBandSeries, faultFocusWindow, faultHourTracks, faultLayout, faultNarrativeByNode, faultNodeIcon, faultPollutantList, faultReviewEvents, faultReviewImpacts, faultReviewRange, faultVisibleTracks } from './jiangsuFaultReviewTimeline.js'
+import { faultBandSeries, faultFocusWindow, faultHourTracks, faultWeatherTracks, faultLayout, faultNarrativeByNode, faultNodeIcon, faultPollutantList, faultReviewEvents, faultReviewImpacts, faultReviewRange, faultVisibleTracks } from './jiangsuFaultReviewTimeline.js'
 
 const time = hour => `2026-12-04T${String(hour).padStart(2, '0')}:00:00+08:00`
 const range = { start: toTime(time(8)), end: toTime(time(13)) }
@@ -174,6 +174,21 @@ test('行排布：单指标时互证与同域并进同一行，多指标时各�
   assert.deepEqual(faultLayout([], [peer]), [])
 })
 
+// 气象组合行：风速+风向箭头一组（风向带 arrow 标记），温度/湿度/大气压一组（湿度与温度共轴）
+test('faultWeatherTracks：气象按组合进时间线', () => {
+  const weather = { rows: [8, 9].map(hour => ({ timePoint: time(hour), windSpeed: 3.2, windDirection: 225, temperature: 18, humidity: 64, pressure: 1013 })) }
+  const range = { start: toTime(time(6)), end: toTime(time(20)) }
+  const tracks = faultWeatherTracks(weather, range)
+  assert.deepEqual(tracks.map(track => [track.id, track.label, track.unit]), [['wind', '风速与风向', 'm/s'], ['climate', '温湿压', '°C']])
+  assert.deepEqual(tracks[0].companions.map(peer => [peer.label, peer.arrow]), [['风向', true]])
+  assert.deepEqual(tracks[1].companions.map(peer => [peer.label, peer.shareAxis, peer.unit]),
+    [['湿度', true, '%'], ['大气压', false, 'hPa']])
+  // 缺风数据时只有温湿压组；缺整组数据返回空
+  const noWind = faultWeatherTracks({ rows: [{ timePoint: time(8), temperature: 18 }] }, range)
+  assert.deepEqual(noWind.map(track => track.id), ['climate'])
+  assert.deepEqual(faultWeatherTracks({ rows: [{ timePoint: time(8) }] }, range), [])
+})
+
 // 节点分类图标：不点开浮窗也能认出节点类型
 test('faultNodeIcon：按节点类型给图标', () => {
   assert.equal(faultNodeIcon({ id: 'chain:fault:1' }).kind, 'fault')
@@ -244,7 +259,7 @@ test('faultNarrativeByNode：结构化事件脉络按 key 挂载，存量兜底�
     [chainId('fault', '2026-12-04T04:00:00+08:00'), '故障开始'],
     [chainId('fix_start', '2026-12-04T09:30:00+08:00'), '故障处理开始'],
     [chainId('recovered', '2026-12-04T11:30:00+08:00'), '数据恢复'],
-    [chainId('closed', '2026-12-04T13:00:00+08:00'), '平台办结'],
+    [chainId('closed', '2026-12-04T13:00:00+08:00'), '省中心审核'],
   ])
   assert.equal(chain.byNode.created.text, 'PM2.5 凌晨 4 时起异常高值，省中心建单。')
   // 处置结束与现场维修记录同一时刻 → 合并到记录节点；复核无时间 → 唯一候选挂载

@@ -184,12 +184,16 @@ import WorkbenchQueue from './WorkbenchQueue.vue'
 
 const props = defineProps({
   // 场景包注册的定义。切换工作台时宿主以 definition.id 作 key，让本组件整体重建。
-  definition: { type: Object, required: true }
+  definition: { type: Object, required: true },
+  initialSubjectId: { type: String, default: '' }
 })
 
 const emit = defineEmits(['switch'])
 
-const wb = useWorkbench(props.definition)
+const wb = useWorkbench(props.definition, props.initialSubjectId ? {
+  initialFilters: { keyword: props.initialSubjectId, subjectId: props.initialSubjectId },
+  initialStage: 'all'
+} : {})
 provide(WORKBENCH_CONTEXT, wb)
 
 const bodyRef = ref(null)
@@ -239,10 +243,19 @@ function scheduleQueueClose() {
 function onQueueClick(event) {
   if (event.target.closest('.wbq-option')) closeQueue()
 }
-onBeforeUnmount(cancelQueueClose)
+let queueRefreshTimer
+onBeforeUnmount(() => {
+  cancelQueueClose()
+  clearInterval(queueRefreshTimer)
+})
 
 onMounted(() => {
-  wb.load()
+  wb.load({ preferredId: props.initialSubjectId })
+  if (props.definition.queue.refreshInterval) {
+    queueRefreshTimer = setInterval(() => {
+      if (!document.hidden) void wb.load({ retainSelection: true })
+    }, props.definition.queue.refreshInterval)
+  }
 })
 
 async function handleDecided(result) {

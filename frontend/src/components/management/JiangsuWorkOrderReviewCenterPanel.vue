@@ -86,7 +86,7 @@
                 <td>{{ order.site_name || order.site_id || '未设置站点' }}</td>
                 <td>{{ order.pollutant || '—' }}</td>
                 <td>{{ order.window_start ? `${shortTime(order.window_start)} ~ ${shortTime(order.window_end)}` : '—' }}</td>
-                <td><span class="status-badge" :class="statusClass(order.status)">{{ order.status || '待审核' }}</span></td>
+                <td><span class="status-badge" :class="statusClass(workOrderReviewStatus(order))">{{ workOrderReviewStatus(order) }}</span></td>
                 <td>
                   <button type="button" class="link-btn" @click.stop="openDetail(order.working_order_code)">详情</button>
                 </td>
@@ -103,15 +103,16 @@
     </section>
 
     <!-- 详情视图 -->
-    <section v-else class="wor-detail-view" :class="{ 'is-workbench': hosted }">
+    <section v-else class="wor-detail-view" :class="{ 'is-workbench': hosted, 'is-pane-dragging': orderPaneDragging }">
       <div v-if="detailLoading" class="wor-state">
         <span class="spinner" aria-hidden="true"></span>
         <span>正在加载审核包…</span>
       </div>
 
       <div v-else-if="!detail" class="empty-state">
-        <p class="empty-title">审核包不存在或已被清理</p>
-        <p class="empty-hint">请返回列表后重新选择工单。</p>
+        <p class="empty-title">暂时无法查看工单审核详情</p>
+        <button v-if="hosted" type="button" class="link-btn" @click="refreshView">重试</button>
+        <p v-else class="empty-hint">请返回列表后重新选择工单。</p>
       </div>
 
       <template v-else>
@@ -120,7 +121,7 @@
              非 hosted（调度中心/对话工作区）时两层容器 display:contents，独立详情布局不变。
              内部不重排缩进：包裹层只承担布局，内容保持原样 -->
         <div :class="['wor-panes', { 'is-hosted': hosted }]">
-        <aside v-if="hosted" class="wor-order-pane" aria-label="原始工单" :data-order-code="entry.working_order_code">
+        <aside v-if="hosted" class="wor-order-pane" aria-label="原始工单" :data-order-code="entry.working_order_code" :style="orderPaneStyle">
           <div class="wor-order-scroll">
             <!-- 工单标题只在左栏顶部出现一次（详单里的"标题"字段已过滤）；
                  左缩进留给骨架的队列浮层触发器，二者同行不重叠 -->
@@ -222,6 +223,9 @@
             <p v-if="sourceCache.work_order?.status === 'failed' || sourceCache.work_order?.meta?.status === 'failed'" class="source-empty">原始工单获取失败，请重试。</p>
           </div>
         </aside>
+        <!-- 左栏与右侧工作区之间的分割线：拖拽调宽、双击恢复默认 500（与骨架队列/侧栏的调整柄同款）；
+             独立详情（非 hosted）没有两栏，不渲染 -->
+        <WidthResizer v-if="hosted" :is-dragging="orderPaneDragging" @start-drag="startOrderPaneDrag" @reset="resetOrderPaneWidth" />
         <div class="wor-main-pane">
         <!-- 独立详情（调度中心/对话工作区）保留原标题行；工作台的标题在通栏 -->
         <header v-if="!hosted" class="detail-header">
@@ -230,7 +234,7 @@
             <h3>{{ entry.title || '故障工单审核' }}</h3>
             <p>{{ entry.site_name || entry.site_id || '未设置站点' }} · {{ entry.pollutant || '未设置污染物' }} · {{ shortTime(entry.window_start) }} ~ {{ shortTime(entry.window_end) }}</p>
           </div>
-          <span class="status-badge" :class="statusClass(entry.status)">{{ entry.status || '待审核' }}</span>
+          <span class="status-badge" :class="statusClass(workOrderReviewStatus(entry))">{{ workOrderReviewStatus(entry) }}</span>
         </header>
 
         <!-- 工作台不显示 AI 研判结论摘要条：结论统一在时间线的节点解读里展示（2026-12-09 用户定） -->
@@ -245,7 +249,10 @@
           />
         </div>
 
-        <p v-if="!hosted" class="action-hint">{{ DECISION_HINT }}</p>
+        <p v-if="!hosted" class="action-hint">
+          本页仅查看证据与研判结果。
+          <button v-if="canOpenWorkbench" type="button" class="link-btn" @click="faultWorkbench.open(selectedCode)">前往故障工单审核工作台</button>
+        </p>
 
         <div class="tl-tabbar">
           <nav class="tl-tabs" role="tablist" aria-label="审核内容">
@@ -272,12 +279,25 @@
             <i class="tl-legend-bar tone-uncertain"></i>待补证
             <i class="tl-legend-bar tone-keep"></i>保留
           </span>
-          <!-- 工作台：AI 建议与工单状态放在页签行右端，不单独占行 -->
-          <span v-if="hosted" class="wor-tab-meta">
+          <div v-if="hosted" class="wor-tab-meta">
             <span class="fault-review-suggestion" :class="`is-${judgment?.decision || 'pending'}`">AI · {{ reviewSuggestion }}</span>
-            <span class="status-badge" :class="statusClass(entry.status)">{{ entry.status || '待审核' }}</span>
-          </span>
+            <span class="status-badge" :class="statusClass(workOrderReviewStatus(entry))" role="status">{{ workOrderReviewStatus(entry) }}</span>
+            <JiangsuWorkOrderReviewFeedback
+              v-if="feedbackEnabled"
+              :entry="entry"
+              :judgment-reason="judgmentReason"
+              :judgment-version="judgment?.version"
+              :target="feedbackTarget"
+              :busy="feedbackBusy || awaitingFreshDetail"
+              @submit="submitFeedback"
+            />
+          </div>
         </div>
+        <p v-if="hosted && feedbackError" class="action-error" role="alert">{{ feedbackError }}</p>
+        <p v-if="hosted && refreshError" class="action-error" role="alert">
+          {{ refreshError }} <button type="button" class="link-btn" @click="refreshCurrentDetail">重试</button>
+        </p>
+        <p v-if="hosted && entry.rerun_error" class="action-error" role="alert">{{ entry.rerun_error }}</p>
 
         <JiangsuFaultReviewTimeline
           v-if="hosted && activeTab === 'evidence'"
@@ -292,38 +312,11 @@
           :band-data="sourceCache.band?.data"
           :weather="sourceCache.weather?.data"
           :human-decision="humanDecision"
-          :human-decision-error="humanDecisionError"
           :narrative="faultNarrative.byNode"
           :chain-nodes="faultNarrative.nodes"
           @open-qc="openTimelineQc"
-        >
-          <template #filing>
-            <dl v-if="filingFacts.length" class="fault-filing-facts">
-              <div v-for="field in filingFacts" :key="field.key">
-                <dt>{{ field.label }}</dt>
-                <dd>{{ field.value }}</dd>
-              </div>
-            </dl>
-            <section v-if="filingDetails.length" class="fault-filing-section">
-              <h4>运维处置记录</h4>
-              <ol class="history-list">
-                <li v-for="(item, index) in filingDetails" :key="index">
-                  <strong>{{ item.step || '运维备注' }}</strong>
-                  <span>{{ item.content }}</span>
-                  <small v-if="item.time">{{ formatTime(item.time) }}</small>
-                </li>
-              </ol>
-            </section>
-            <section v-if="woAttachments.length" class="fault-filing-section">
-              <h4>附件（{{ woAttachments.length }}）</h4>
-              <JiangsuWorkOrderAttachments :attachments="woAttachments" @preview="previewUrl = $event" />
-            </section>
-            <p v-if="!filingFacts.length && !filingDetails.length && !woAttachments.length" class="source-empty">
-              {{ sourceCache.work_order?.status === 'failed' || sourceCache.work_order?.meta?.status === 'failed' ? '运维填报获取失败' : '暂无运维填报内容' }}
-            </p>
-            <button v-if="!hosted && (woFacts.length || woDetails.length)" type="button" class="link-btn" @click="openFullFiling">查看完整工单</button>
-          </template>
-        </JiangsuFaultReviewTimeline>
+        />
+        <!-- 运维填报弹窗已下线：申报/处置记录/附件固定在左栏原始工单里展示 -->
 
         <!-- 调度中心与对话工作区继续使用独立详情布局。 -->
         <div v-if="!hosted" v-show="activeTab === 'evidence'" ref="evidenceRef" class="tl-evidence">
@@ -906,13 +899,15 @@
 </template>
 
 <script setup>
-import { computed, inject, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import MarkdownRenderer from '@/components/MarkdownRenderer.vue'
+import WidthResizer from '@/components/reactAnalysis/WidthResizer.vue'
+import { clampOrderPaneWidth, ORDER_PANE_DEFAULT_WIDTH, readOrderPaneWidth, writeOrderPaneWidth } from './jiangsuWorkOrderReviewPaneWidth.js'
 import JiangsuReviewDecisionSummary from './JiangsuReviewDecisionSummary.vue'
 import JiangsuFaultReviewTimeline from './JiangsuFaultReviewTimeline.vue'
 import JiangsuTimelineHourChart from './JiangsuTimelineHourChart.vue'
+import JiangsuWorkOrderReviewFeedback from './JiangsuWorkOrderReviewFeedback.vue'
 import { REVIEW_DECISION_LABELS } from './jiangsuReviewWorkbenchQueue.js'
-import { getTaskReview } from '@/services/taskReviewsApi.js'
 import JiangsuWeatherReviewChart from '@/components/visualization/JiangsuWeatherReviewChart.vue'
 import JiangsuWorkOrderAttachments from './JiangsuWorkOrderAttachments.vue'
 import JiangsuTimelineBand from './JiangsuTimelineBand.vue'
@@ -955,7 +950,17 @@ import {
   getWorkOrderReviewSource,
   fetchWorkOrderReviewAttachmentUrl,
   listWorkOrderReviews,
+  submitWorkOrderReviewFeedback,
+  waitForWorkOrderFeedback,
+  workOrderFeedbackPending,
 } from '@/services/jiangsuWorkOrderReviewApi.js'
+import {
+  OPEN_FAULT_WORK_ORDER_WORKBENCH,
+  workOrderFeedbackBody,
+  workOrderFeedbackTarget,
+  workOrderJudgmentReason,
+  workOrderReviewStatus,
+} from '@/services/jiangsuWorkOrderReviewWorkspace.js'
 import {
   TABLE_PREFERRED_COLUMNS,
   checkScopeLabel,
@@ -979,19 +984,45 @@ const props = defineProps({
   workspaceCommand: { type: Object, default: null },
   // 对话右侧 tab 模式置 false：定位是当前工单的分析与展示，不提供列表操作（刷新/返回列表）
   showListActions: { type: Boolean, default: true },
-  // 整页模式（任务调度中心「查看详情」直达）置 true：「返回列表」直接关闭面板回到任务调度中心，
-  // 不再展示组件内部的故障工单审核列表页
+  // 独立详情宿主可让「返回列表」交给调用方处理。
   listReturnCloses: { type: Boolean, default: false },
-  archivedReviewId: { type: String, default: '' },
+  feedbackEnabled: Boolean,
 })
-const emit = defineEmits(['close'])
+const emit = defineEmits(['close', 'feedback-saved'])
 
-// 作为工作台主工作面嵌入时（骨架提供上下文），标题栏与"到任务调度中心去操作"的指引都不再适用：
-// 人工处置由工作台底部常驻的决策栏承担。其余入口没有该上下文，行为不变。
 const hosted = Boolean(inject(WORKBENCH_CONTEXT, null))
-const DECISION_HINT = hosted
-  ? '人工处置（确认归档 / 退回工单，退回需说明原因）在工作台底部的审核栏中进行。'
-  : '人工操作（确认归档 / 退回工单，退回需说明原因）统一在任务调度中心的审核卡片中进行，本页仅作证据查看。'
+const faultWorkbench = inject(OPEN_FAULT_WORK_ORDER_WORKBENCH, null)
+const canOpenWorkbench = computed(() => faultWorkbench?.available.value)
+
+// 工作台左栏（原始工单）宽度：拖分割线调整、双击恢复默认；偏好记在本地存储，
+// 存储被禁用时访问 localStorage 本身就会抛错，退回默认宽度（与 useWorkbench 的布局读写同思路）。
+const paneWidthStorage = (() => { try { return window.localStorage ?? null } catch { return null } })()
+const orderPaneWidth = ref(readOrderPaneWidth(paneWidthStorage))
+const orderPaneDragging = ref(false)
+const orderPaneStyle = computed(() => ({ flexBasis: `${orderPaneWidth.value}px` }))
+
+function startOrderPaneDrag(event) {
+  event.preventDefault()
+  const startX = event.clientX
+  const startWidth = orderPaneWidth.value
+  orderPaneDragging.value = true
+  const onMove = moveEvent => {
+    orderPaneWidth.value = clampOrderPaneWidth(startWidth + (moveEvent.clientX - startX))
+  }
+  const onUp = () => {
+    orderPaneDragging.value = false
+    writeOrderPaneWidth(paneWidthStorage, orderPaneWidth.value)
+    window.removeEventListener('mousemove', onMove)
+    window.removeEventListener('mouseup', onUp)
+  }
+  window.addEventListener('mousemove', onMove)
+  window.addEventListener('mouseup', onUp)
+}
+
+function resetOrderPaneWidth() {
+  orderPaneWidth.value = ORDER_PANE_DEFAULT_WIDTH
+  writeOrderPaneWidth(paneWidthStorage, orderPaneWidth.value)
+}
 
 const SECTION_LABELS = {
   work_order: '工单信息',
@@ -1032,12 +1063,19 @@ const actionError = ref('')
 const entry = computed(() => detail.value?.entry || {})
 const index = computed(() => detail.value?.index || {})
 const judgment = computed(() => index.value.judgment || null)
-const humanDecision = ref(null)
-const humanDecisionError = ref('')
-const reviewSuggestion = computed(() => REVIEW_DECISION_LABELS[judgment.value?.decision] || '待人工确认')
-const reviewExcerpt = computed(() => {
-  const text = String(judgment.value?.comment || '').trim().replace(/\s+/g, ' ')
-  return text.length > 76 ? `${text.slice(0, 75)}…` : text
+const humanDecision = computed(() => detail.value?.human_decision || null)
+const judgmentReason = computed(() => workOrderJudgmentReason(judgment.value))
+const awaitingFreshDetail = ref(false)
+const blockedFeedback = ref(null)
+const feedbackError = ref('')
+const feedbackBusy = computed(() => workOrderFeedbackPending(selectedCode.value))
+const feedbackTarget = computed(() => {
+  const target = workOrderFeedbackTarget(entry.value, judgment.value)
+  return target && !(blockedFeedback.value?.review_id === target.review_id && blockedFeedback.value.version === target.version) ? target : null
+})
+const reviewSuggestion = computed(() => {
+  const decision = judgment.value?.decision
+  return REVIEW_DECISION_LABELS[decision] || decision || '待研判'
 })
 // AI 时间线结论梳理（task_reviews.sections 回写）：工作台以"事件脉络"卡片展示，
 // 与快速研判卡片分工——卡片只留结论，详细脉络在这里与证据数据对照。
@@ -1629,14 +1667,15 @@ const reviewBasisText = computed(() => (judgment.value?.review_basis || []).join
 
 const tabs = computed(() => [
   { key: 'evidence', label: '事件脉络' },
-  // 工作台不显示核验项页签与「AI 梳理」页签：梳理内容挂到事件脉络节点（AI 解读）；
-  // 核验项与完整审核意见在任务调度中心的独立详情里看
+  // 工作台只剩事件脉络：核验项、AI 梳理不显示，「其他证据」也下线——小时曲线/互证/同域对照/
+  // 气象（风速风向、温湿压）/5 分钟曲线/告警/质控都在时间线上，原始工单与附件在左栏。
+  // 核验项与完整证据清单在任务调度中心的独立详情里看
   ...(hosted ? [] : [{
     key: 'checks', label: '核验项',
     badge: checkAlertCount.value ? `${checkAlertCount.value} 项需关注` : '', alert: checkAlertCount.value > 0,
   }]),
   ...(hosted ? [] : [{ key: 'narrative', label: 'AI 梳理', badge: judgment.value ? '' : '未研判', alert: false }]),
-  { key: 'sources', label: '其他证据' },
+  ...(hosted ? [] : [{ key: 'sources', label: '其他证据' }]),
 ])
 
 const sourceState = status => (status === 'success' ? 'ok' : (status === 'failed' || status === 'partial' ? 'warn' : 'empty'))
@@ -1775,13 +1814,6 @@ const WO_COPIED_FACT_KEYS = new Set([
 ])
 const extraOrderFacts = computed(() => orderFacts.value.filter(field => !WO_COPIED_FACT_KEYS.has(field.key)))
 
-const FILING_FIELDS = ['faultPhenomenon', 'faultReason', 'orderContent', 'describe', 'otherContent', 'dealContent', 'treatAdvice', 'remark']
-const filingFacts = computed(() => {
-  const data = { ...workOrderData.value.order, ...workOrderData.value.wo }
-  const fields = scalarFacts(Object.fromEntries(FILING_FIELDS.map(key => [key, data[key]])), [])
-  return fields.filter((field, index) => fields.findIndex(item => item.value === field.value) === index)
-})
-
 const deviceSections = computed(() => Object.entries(DEVICE_SECTION_LABELS)
   .map(([key, label]) => ({ key, label, entries: scalarFacts(workOrderData.value[key]).slice(0, 12) }))
   .filter(section => section.entries.length))
@@ -1836,11 +1868,6 @@ const woDetails = computed(() => (workOrderData.value.details || [])
   .filter(item => item && (item.content || item.time || item.user || item.step)))
 const filingDetails = computed(() => woDetails.value.filter(item => item.content))
 
-function openFullFiling() {
-  activeTab.value = 'sources'
-  nextTick(() => scrollToSource('work_order'))
-}
-
 const woAttachments = computed(() => (workOrderData.value.attachments || [])
   .map((attachment, index) => {
     const name = String(attachment?.fileName || `附件 ${index + 1}`)
@@ -1861,49 +1888,73 @@ const woAttachments = computed(() => (workOrderData.value.attachments || [])
     }
   }))
 
-// 步骤处理章节（平台 FaultStepList）：按 stepList 的 orderDetailDto 只读复刻。
-// 故障处理看 是否作废/远程处理/处理方式/更换时间/处理说明，审核审批看 是否通过/审核说明，
-// 处理人/处理时间在提交后展示；CreateOrder 是建单步骤，平台不在步骤处理区展示。
+// 步骤处理章节（平台 FaultStepList）：证据包里 stepList 通常只有任务定义、没有 orderDetailDto
+//（灌南单实测全为空），所以以工单流转记录 details 为主还原每个步骤的提交内容，stepList 的
+// orderDetailDto 存在时只补充 details 没有的字段（处理方式、远程处理、更换时间等）。
+// 故障处理看处理说明，审核/审批看是否通过与审核说明（平台对灌南单未回审核意见文本），
+// 处理人/时间取该步骤记录，附件按步骤码挂（attachment.typeCode = details[].processStep）。
 const STEP_PROCESS_TYPE_LABELS = { 1: '现场维修', 2: '返厂维修', 3: '换回原机', 4: '其他' }
-const woStepSections = computed(() => (workOrderData.value.workFlowInfo?.stepList || [])
-  .map((step, index) => {
-    const dto = step?.orderDetailDto
-    const formCode = String(step?.formCode || '')
-    if (!dto || typeof dto !== 'object' || formCode === 'CreateOrder') return null
-    const fault = dto.faultDto && typeof dto.faultDto === 'object' ? dto.faultDto : {}
+const woStepSections = computed(() => {
+  const details = workOrderData.value.details || []
+  const detailOf = code => details.find(row => row && code && String(row.processStep || '') === code)
+  const sections = []
+  const usedRows = new Set()
+  const build = (title, formCode, row, dto) => {
     const rows = []
     const push = (label, value) => {
       if (value == null || String(value).trim() === '') return
-      rows.push({ key: `${formCode}-${rows.length}`, label, value: factValue(value) })
+      rows.push({ key: `${formCode || 'step'}-${rows.length}`, label, value: factValue(value) })
     }
+    const fault = dto?.faultDto && typeof dto.faultDto === 'object' ? dto.faultDto : {}
     if (formCode === 'FaultProcess') {
-      if (dto.isCancel != null) push('是否作废', dto.isCancel ? '是（工单结束）' : '否')
+      if (row?.isCancel != null || dto?.isCancel != null) {
+        push('是否作废', (row?.isCancel ?? dto?.isCancel) ? '是（工单结束）' : '否')
+      }
       if (fault.isRemote != null) push('远程处理', Number(fault.isRemote) ? '是（工单结束）' : '否')
-      if (!Number(fault.isRemote) && dto.faultProcessType != null) {
-        push('处理方式', STEP_PROCESS_TYPE_LABELS[Number(dto.faultProcessType)] || dto.faultProcessType)
+      const processType = dto?.faultProcessType ?? row?.faultProcessType
+      if (!Number(fault.isRemote) && processType != null) {
+        push('处理方式', STEP_PROCESS_TYPE_LABELS[Number(processType)] || processType)
       }
       push('更换时间', fault.changeTime)
-      push('处理说明', dto.submitRemark)
+      push('处理说明', row?.submitRemark || dto?.submitRemark || row?.processContent)
+    } else if (formCode === 'FaultReview' || formCode === 'FaultApprove') {
+      if (row?.isSubmit || dto?.isSubmit) {
+        push('是否通过', (row?.processStatus ?? dto?.processStatus) ? '通过' : '不通过')
+      }
+      push('审核说明', row?.submitRemark || dto?.submitRemark)
+    } else {
+      push('处理说明', row?.submitRemark || dto?.submitRemark || row?.processContent)
     }
-    if (formCode === 'FaultReview' || formCode === 'FaultApprove') {
-      if (dto.isSubmit) push('是否通过', dto.processStatus ? '通过' : '不通过')
-      push('审核说明', dto.submitRemark)
+    const submit = row?.isSubmit ? row : (dto?.isSubmit ? dto : null)
+    if (submit) {
+      push('处理人', submit.processUserName)
+      push('处理时间', submit.processTimeStr || submit.processEdtTime)
     }
-    if (dto.isSubmit) {
-      push('处理人', dto.processUserName)
-      push('处理时间', dto.processTimeStr)
-    }
-    // 平台按 typeCode 把附件挂到各自步骤的附件表
-    const attachments = woAttachments.value.filter(item => item.typeCode && item.typeCode === formCode)
-    if (!rows.length && !attachments.length) return null
-    return {
-      key: String(step.guid || `step-${index}`),
-      title: String(dto.processStepName || step.taskName || '').trim() || '工单步骤',
-      rows,
-      attachments,
-    }
-  })
-  .filter(Boolean))
+    const attachments = formCode
+      ? woAttachments.value.filter(item => item.typeCode && item.typeCode === formCode)
+      : []
+    if (!rows.length && !attachments.length) return
+    sections.push({ key: String(row?.id || formCode || `step-${sections.length}`), title, rows, attachments })
+  }
+  // 先按平台步骤顺序；details 里有、stepList 里没有的步骤随后补上，不丢流转记录
+  for (const step of (workOrderData.value.workFlowInfo?.stepList || [])) {
+    const formCode = String(step?.formCode || '')
+    if (!formCode || formCode === 'CreateOrder') continue
+    const dto = step?.orderDetailDto && typeof step.orderDetailDto === 'object' ? step.orderDetailDto : null
+    const row = detailOf(formCode)
+    if (!row && !dto) continue
+    if (row) usedRows.add(row)
+    build(String(dto?.processStepName || step.taskName || row?.processStepName || '').trim() || formCode, formCode, row, dto)
+  }
+  for (const row of details) {
+    if (!row || usedRows.has(row)) continue
+    const formCode = String(row.processStep || '')
+    const title = String(row.processStepName || '').trim()
+    if (!title || formCode === 'CreateOrder') continue
+    build(title, formCode, row, null)
+  }
+  return sections
+})
 
 // 日志表（平台 OrderLogs）：details 行完整字段——序号/步骤/处理人/开始时间/结束时间/说明/处理状态/超时信息
 const woLogs = computed(() => (workOrderData.value.details || [])
@@ -1917,7 +1968,8 @@ const woLogs = computed(() => (workOrderData.value.details || [])
       start: pick(['processSdtTime', 'sdtTime', 'createTime']),
       end: pick(['processEdtTime', 'edtTime']),
       remark: pick(DETAIL_CONTENT_KEYS),
-      status: row.isSubmit ? (row.processStatus ? '通过' : '不通过') : '',
+      // 审核/审批步骤看通过与否，其他步骤（建单、故障处理）只说明已提交
+      status: row.isSubmit ? (/Review|Approve/.test(String(row.processStep || '')) ? (row.processStatus ? '通过' : '不通过') : '已提交') : '',
       over: pick(['overRemark']),
     }
     if (!log.step && !log.user && !log.remark && !log.start && !log.end) return null
@@ -1931,7 +1983,9 @@ const orphanAttachments = computed(() => {
   return woAttachments.value.filter(item => !grouped.has(item.index))
 })
 
+let attachmentLoadSeq = 0
 function releaseAttachmentUrls() {
+  ++attachmentLoadSeq
   Object.values(attachmentUrls.value).forEach(url => URL.revokeObjectURL(url))
   attachmentUrls.value = {}
   attachmentFailures.value = new Set()
@@ -1939,8 +1993,9 @@ function releaseAttachmentUrls() {
   previewTall.value = false
 }
 
-async function loadAttachmentUrls(code) {
+async function loadAttachmentUrls(code, seq) {
   releaseAttachmentUrls()
+  const attachmentSeq = attachmentLoadSeq
   const attachments = workOrderData.value.attachments || []
   if (!attachments.length) return
   const urls = {}
@@ -1954,6 +2009,10 @@ async function loadAttachmentUrls(code) {
       failed.add(index)
     }
   }))
+  if (seq !== openDetailSeq || attachmentSeq !== attachmentLoadSeq) {
+    Object.values(urls).forEach(url => URL.revokeObjectURL(url))
+    return
+  }
   attachmentUrls.value = urls
   attachmentFailures.value = failed
 }
@@ -1961,6 +2020,10 @@ async function loadAttachmentUrls(code) {
 const statusClass = status => ({
   '已归档': 'st-ok',
   '待归档': 'st-info',
+  '已通过': 'st-ok',
+  '待增量研判': 'st-warn',
+  '增量研判中': 'st-warn',
+  '增量研判失败': 'st-bad',
   '已退回': 'st-bad',
   '待补证': 'st-warn',
   '处置中': 'st-warn',
@@ -2004,7 +2067,7 @@ async function loadOrders() {
     })
     orders.value = payload.orders || []
     statuses.value = payload.statuses || []
-    total.value = payload.total || orders.value.length
+    total.value = payload.total ?? orders.value.length
   } catch (error) {
     actionError.value = error.message
   } finally {
@@ -2031,24 +2094,21 @@ function changePage(target) {
   loadOrders()
 }
 
-async function loadSource(code, name, seq = null) {
-  if (sourceCache.value[name]) return
+async function fetchSource(code, name) {
   try {
-    const payload = await getWorkOrderReviewSource(code, name)
-    if (seq !== null && seq !== openDetailSeq) return
-    sourceCache.value = { ...sourceCache.value, [name]: payload }
+    return await getWorkOrderReviewSource(code, name)
   } catch (error) {
-    if (seq !== null && seq !== openDetailSeq) return
-    sourceCache.value = {
-      ...sourceCache.value,
-      [name]: {
-        source: name,
-        status: 'failed',
-        summary: error?.message || '证据获取失败，请重试。',
-        data: null,
-      },
-    }
+    return { source: name, status: 'failed', summary: error?.message || '证据获取失败，请重试。', data: null }
   }
+}
+
+async function loadDetailSources(code, payload, seq, isCurrent = () => seq === openDetailSeq) {
+  const names = Object.keys(SECTION_LABELS).filter(name => payload.index?.sources?.[name])
+  const sources = await Promise.all(names.map(async name => [name, await fetchSource(code, name)]))
+  if (!isCurrent()) return
+  sourceCache.value = Object.fromEntries(sources)
+  // 附件后台读取，不延迟首屏。
+  void loadAttachmentUrls(code, seq)
 }
 
 async function retrySource(name) {
@@ -2058,16 +2118,26 @@ async function retrySource(name) {
   const nextCache = { ...sourceCache.value }
   delete nextCache[name]
   sourceCache.value = nextCache
+  const seq = openDetailSeq
   try {
-    await loadSource(code, name)
+    const source = await fetchSource(code, name)
+    if (seq === openDetailSeq) sourceCache.value = { ...sourceCache.value, [name]: source }
   } finally {
-    retryingSourceKeys.value = retryingSourceKeys.value.filter(key => key !== name)
+    if (seq === openDetailSeq) retryingSourceKeys.value = retryingSourceKeys.value.filter(key => key !== name)
   }
 }
 
-// 只认最后一次打开：队列里快速换条（或方向键连跳）时，先发慢回的响应不得把
-// 新工单的详情、证据源缓存覆盖成上一张工单的数据。
+// 切换工单或离开时，让旧详情、证据及反馈响应失效。
 let openDetailSeq = 0
+let refreshSeq = 0
+let refreshInFlight = false
+let detailTimer
+const refreshError = ref('')
+
+function validateDetail(payload, code) {
+  if (payload?.entry?.working_order_code !== code || !payload.index) throw new Error('工单详情与当前工单不匹配。')
+  return payload
+}
 
 async function openDetail(code) {
   const seq = ++openDetailSeq
@@ -2085,29 +2155,21 @@ async function openDetail(code) {
   activeChart.value = ''
   sliceTime.value = null
   hoverTime.value = null
-  humanDecision.value = null
-  humanDecisionError.value = ''
+  retryingSourceKeys.value = []
+  blockedFeedback.value = null
+  awaitingFreshDetail.value = false
+  refreshInFlight = false
+  feedbackError.value = ''
+  refreshError.value = ''
   actionError.value = ''
   detailLoading.value = true
-  const archivedReviewId = hosted ? props.archivedReviewId : ''
-  const archivedReview = archivedReviewId ? getTaskReview(archivedReviewId).then(
-    payload => ({ review: payload.review }), () => ({ error: '人工核定记录获取失败' }),
-  ) : Promise.resolve(null)
   try {
-    const payload = await getWorkOrderReview(code)
+    if (hosted) await waitForWorkOrderFeedback(code)
+    if (seq !== openDetailSeq) return
+    const payload = validateDetail(await getWorkOrderReview(code), code)
     if (seq !== openDetailSeq) return
     detail.value = payload
-    const sources = Object.keys(SECTION_LABELS).filter(name => detail.value.index?.sources?.[name])
-    const [record] = await Promise.all([archivedReview, ...sources.map(name => loadSource(code, name, seq))])
-    if (seq !== openDetailSeq) return
-    if (record?.review?.subject_id === code && record.review.human_decision) {
-      humanDecision.value = record.review.human_decision
-    } else if (record) {
-      humanDecisionError.value = record.error || '暂无该工单的人工核定记录'
-    }
-    // 附件图片 blob 只出现在填报卡片与「其他证据」里，不参与首屏：后台取齐后陆续补上，
-    // 不让"正在加载审核包"多等一轮图片下载。
-    loadAttachmentUrls(code).catch(() => {})
+    await loadDetailSources(code, payload, seq)
   } catch (error) {
     if (seq !== openDetailSeq) return
     detail.value = null
@@ -2116,6 +2178,81 @@ async function openDetail(code) {
     if (seq === openDetailSeq) detailLoading.value = false
   }
 }
+
+// 轮询只读索引与状态。证据索引有变化时才重取分文件，保留时间线与当前页签。
+async function refreshCurrentDetail() {
+  const code = selectedCode.value
+  if (!code || !detail.value || detailLoading.value || feedbackBusy.value || refreshInFlight) return
+  const seq = openDetailSeq
+  const request = ++refreshSeq
+  const isCurrent = () => seq === openDetailSeq && request === refreshSeq
+  refreshInFlight = true
+  try {
+    const payload = validateDetail(await getWorkOrderReview(code), code)
+    if (!isCurrent()) return
+    if (payload.entry.review_id === entry.value.review_id && payload.entry.review_version < entry.value.review_version) return
+    if (payload.index.updated_at !== index.value.updated_at
+      || JSON.stringify(payload.index.sources) !== JSON.stringify(index.value.sources)) {
+      await loadDetailSources(code, payload, seq, isCurrent)
+    }
+    if (!isCurrent()) return
+    if (JSON.stringify(payload) !== JSON.stringify(detail.value)) detail.value = payload
+    refreshError.value = ''
+  } catch (error) {
+    if (isCurrent()) refreshError.value = `工单状态刷新失败：${error.message}`
+  } finally {
+    if (isCurrent()) refreshInFlight = false
+  }
+}
+
+async function submitFeedback(shown, verdict, reason) {
+  const target = feedbackTarget.value
+  if (!hosted || !props.feedbackEnabled || !target || !shown || feedbackBusy.value || awaitingFreshDetail.value) return
+  if (target.code !== shown.code || target.review_id !== shown.review_id || target.version !== shown.version) return
+  const seq = openDetailSeq
+  let body
+  try {
+    body = workOrderFeedbackBody(target, verdict, reason)
+  } catch (error) {
+    feedbackError.value = error.message
+    return
+  }
+  // 反馈提交前发出的 GET 即使晚到，也不能回退已确认的状态。
+  ++refreshSeq
+  refreshInFlight = false
+  awaitingFreshDetail.value = true
+  feedbackError.value = ''
+  try {
+    const { entry: updated } = await submitWorkOrderReviewFeedback(target.code, body)
+    if (seq !== openDetailSeq) return
+    if (updated?.working_order_code !== target.code) throw new Error('反馈响应与当前工单不匹配。')
+    detail.value = { ...detail.value, entry: updated }
+    emit('feedback-saved')
+  } catch (error) {
+    if (seq !== openDetailSeq) return
+    feedbackError.value = error.message
+    if (error.status === 409) {
+      blockedFeedback.value = target
+      emit('feedback-saved')
+    }
+  } finally {
+    if (seq === openDetailSeq) {
+      await refreshCurrentDetail()
+      if (seq === openDetailSeq) awaitingFreshDetail.value = false
+    }
+  }
+}
+
+onMounted(() => {
+  if (hosted) detailTimer = setInterval(() => {
+    if (!document.hidden) void refreshCurrentDetail()
+  }, 3_000)
+})
+onBeforeUnmount(() => {
+  ++openDetailSeq
+  clearInterval(detailTimer)
+  releaseAttachmentUrls()
+})
 
 // 刷新当前视图：详情态重取当前工单证据包，列表态刷新工单清单
 function refreshView() {
@@ -2128,6 +2265,7 @@ function backToList() {
     emit('close')
     return
   }
+  ++openDetailSeq
   selectedCode.value = null
   detail.value = null
   releaseAttachmentUrls()
@@ -2141,7 +2279,7 @@ watch(() => props.workspaceCommand, command => {
   openDetail(String(code))
 }, { immediate: true })
 
-loadOrders()
+if (!hosted && !selectedCode.value) loadOrders()
 </script>
 
 <style scoped>
@@ -2311,6 +2449,11 @@ loadOrders()
   gap: 7px;
   padding: 9px 16px 11px;
 }
+/* 拖分割线调左栏宽度期间：全局十字光标并禁止选中文本（同骨架 is-dragging） */
+.wor-detail-view.is-pane-dragging {
+  user-select: none;
+  cursor: col-resize;
+}
 /* 工作台两栏：左侧原始工单、右侧事件脉络。非 hosted 时两层容器 display:contents，不影响独立详情 */
 .wor-panes, .wor-main-pane { display: contents; }
 .wor-panes.is-hosted {
@@ -2326,17 +2469,19 @@ loadOrders()
   gap: 7px;
   min-width: 0;
   min-height: 0;
-  padding-left: 14px;
+  /* 分割线拖拽柄占 4px，这里留 10px：与柄合计 14px，保持原左右栏间距 */
+  padding-left: 10px;
 }
 .wor-order-pane {
   display: flex;
-  flex: 0 0 330px;
+  /* 宽度由内联 flex-basis 提供（默认 500，可拖拽调整，见 jiangsuWorkOrderReviewPaneWidth.js） */
+  flex: 0 0 auto;
   flex-direction: column;
   min-width: 0;
   min-height: 0;
 }
 /* 页签行右端的 AI 建议与状态（不单独占行） */
-.wor-tab-meta { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; flex: none; }
+.wor-tab-meta { margin-left: auto; display: inline-flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px; min-width: 0; }
 .wor-order-scroll {
   flex: 1;
   min-height: 0;
@@ -3217,7 +3362,7 @@ loadOrders()
   color: var(--text-3);
 }
 
-/* 人工操作统一到任务调度中心审核卡片后，这里只留引导说明 */
+/* 旧入口仅展示证据，并引导到审核工作台。 */
 .action-hint {
   margin: 0;
   padding: var(--space-2) var(--space-3);

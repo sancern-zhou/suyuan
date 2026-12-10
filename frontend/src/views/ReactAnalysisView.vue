@@ -11,6 +11,7 @@
       ref="mainLayoutRef"
       :workspace="workspace"
       :workbench-id="workbenchId"
+      :workbench-subject-id="workbenchSubjectId"
       :running-agent-modes="runningAgentModes"
       :selecting-agent-mode="selectingAgentMode"
       :agent-platform-error="agentPlatformError"
@@ -87,7 +88,7 @@
       @assistant-select="handleAssistantSelect"
       @sidebar-action="handleSidebarAction"
       @select-agent="handleAgentSelect"
-      @switch-workbench="workbenchId = $event"
+      @switch-workbench="handleSidebarAction({ type: 'workbench', workbenchId: $event })"
       @load-session="handleLoadSessionAndClosePanel"
       @start-drag="startDragging"
       @stop-drag="stopDragging"
@@ -122,7 +123,6 @@
       @close-work-order-review-panel="handleWorkOrderReviewPanelClose"
       @close-device-control-panel="handleDeviceControlPanelClose"
       @select-review="handleTodoReviewOpen"
-      @open-review-detail="handleTodoReviewDetailOpen"
       @open-event-detail="handleTodoEventDetailOpen"
       @open-judgment-conversation="handleEventConversationOpen"
       @refresh-session-history="refreshSessionHistory"
@@ -196,7 +196,7 @@ import {
   resolveTaskWorkspaceMode
 } from '@/components/agentPlatform/workspacePolicy.js'
 import { extractSmartEventWorkspaceCommand } from '@/services/jiangsuSmartEventWorkspace.js'
-import { extractWorkOrderReviewCommand, WORK_ORDER_REVIEW_COMMANDS } from '@/services/jiangsuWorkOrderReviewWorkspace.js'
+import { extractWorkOrderReviewCommand } from '@/services/jiangsuWorkOrderReviewWorkspace.js'
 import { extractDeviceControlWorkspaceCommand } from '@/services/jiangsuDeviceControlWorkspace.js'
 import { getTaskReview } from '@/services/taskReviewsApi.js'
 
@@ -361,6 +361,7 @@ const selectingAgentMode = ref('')
 const agentPlatformError = ref('')
 // 当前打开的工作台；workspace 为 workbench 时按它从注册表取场景定义。
 const workbenchId = ref('')
+const workbenchSubjectId = ref('')
 
 // 左侧栏高亮项：整页工作区优先；聊天区里的助手对话对应「新建任务」入口。
 const sidebarActiveModule = computed(() => {
@@ -485,14 +486,6 @@ const openWorkOrderReviewSidePanel = () => {
 }
 
 const handleWorkOrderReviewPanelClose = () => {
-  // 整页模式（任务调度中心「查看详情」进入）：关闭面板并回到任务调度中心列表；
-  // 右侧面板模式（对话内 ui_command 打开）：仅收起面板
-  if (managementPanel.value === 'work-order-review') {
-    managementPanel.value = null
-    rightPanelVisible.value = false
-    workspace.value = 'task-center'
-    return
-  }
   rightPanelVisible.value = false
   leftSidebarCollapsed.value = false
 }
@@ -692,21 +685,6 @@ const handleSessionRestoreAndClosePanel = async (sessionId) => {
   return restored
 }
 
-// 任务调度中心「查看详情」直达工单审核详情：类似智能事件中心，整页管理面板直显证据包
-// 工作台——不恢复/切换任何会话，也不展开对话区与右侧面板 tab。写入
-// lastWorkOrderReviewCommandKey 防止消息回放重复应用同一条命令
-const handleTodoReviewDetailOpen = (review) => {
-  const code = String(review?.subject_id || '').trim()
-  if (!code) return
-  const command = { type: WORK_ORDER_REVIEW_COMMANDS.OPEN, working_order_code: code }
-  workOrderReviewCommand.value = command
-  lastWorkOrderReviewCommandKey.value = JSON.stringify(command)
-  workspace.value = 'chat'
-  rightPanelVisible.value = false
-  // 直接赋值而非 showManagementPanel，避免面板已开时二次点击被 toggle 收起而不是切换工单
-  managementPanel.value = 'work-order-review'
-}
-
 // 整页打开智能事件详情工作台：复用 open_event_detail 命令契约，整页管理面板直显事件详情与
 // AI 研判内容——不恢复会话、不展开对话区与右侧面板 tab。写入 lastSmartEventCommandKey 防止
 // 消息回放重复应用同一条命令。returnToTaskCenter 控制关闭详情是否回任务调度中心列表
@@ -774,7 +752,7 @@ const handleReviewConversationOpen = async (review, { returnToTaskCenter = false
       if (isEventReview) {
         openSmartEventDetail(review?.subject_id, { returnToTaskCenter })
       } else {
-        reviewConversationState.value.error = '原审核对话不可用，请通过“查看详情”查看审核依据。'
+        reviewConversationState.value.error = '原审核对话不可用，请通过“快速审核”查看审核依据。'
       }
       return
     }
@@ -876,6 +854,7 @@ const handleSidebarAction = async (actionId) => {
     hideManagementPanel()
     resetPanelState()
     workbenchId.value = actionId.workbenchId
+    workbenchSubjectId.value = String(actionId.subjectId || '').trim()
     workspace.value = 'workbench'
     return
   }

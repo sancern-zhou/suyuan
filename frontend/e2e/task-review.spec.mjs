@@ -23,18 +23,40 @@ test('generic review renders and persists human decision without a business rend
   await page.route('**/__task_review_test__', route => route.fulfill({ contentType: 'text/html', body: `<div id="app" style="height:900px"></div><script type="module" src="/e2e/taskReviewHarness.js"></script>` }))
   await page.goto('/__task_review_test__')
   await expect(page.getByRole('heading', { name: '故障处理需确认' })).toBeVisible()
-  await page.getByLabel('审核意见（退回工单必填，说明原因）', { exact: true }).fill('核验完成')
+  await page.getByLabel('审核意见', { exact: true }).fill('核验完成')
   await page.getByRole('button', { name: '确认归档' }).click()
   await expect(page.getByRole('heading', { name: '人工处理记录' })).toBeVisible()
   await expect(page.getByRole('button', { name: '确认归档' })).toHaveCount(0)
   expect(errors).toEqual([])
 })
 
-test('scheduler classifies generic todos by task type and keeps archived items visible', async ({ page }) => {
+test('historical Jiangsu fault review is read-only and links to its work order', async ({ page }) => {
+  const record = { ...base, subject_id: 'FA-123' }
+  const posted = []
+  await page.route('**/task-reviews/**', route => {
+    if (route.request().method() === 'POST') posted.push(route.request().url())
+    return route.fulfill({ json: { review: record } })
+  })
+  await page.route('**/__historical_fault_review__', route => route.fulfill({
+    contentType: 'text/html',
+    body: '<div id="app" data-jiangsu="true" style="height:900px"></div><script type="module" src="/e2e/taskReviewHarness.js"></script>'
+  }))
+  await page.goto('/__historical_fault_review__')
+  await expect(page.getByRole('heading', { name: '故障处理需确认' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'AI 结论' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: '人工处理', exact: true })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '确认归档' })).toHaveCount(0)
+  await page.getByRole('button', { name: '前往故障工单审核工作台' }).click()
+  await expect(page.getByText('已打开工单 FA-123')).toBeVisible()
+  expect(posted).toEqual([])
+})
+
+test('scheduler omits Jiangsu fault work orders and keeps other review tasks', async ({ page }) => {
   const today = new Date().toISOString()
   const records = [
-    { ...structuredClone(base), updated_at: today },
-    { ...structuredClone(base), review_id: 'review_789', title: '恒值异常需确认', updated_at: today },
+    { ...structuredClone(base), task_id: 'ops_conversational_review', title: '设备使用核查', updated_at: today },
+    { ...structuredClone(base), review_id: 'review_fault_legacy', subject_id: 'FA-5', title: '历史故障工单', updated_at: today },
+    { ...structuredClone(base), review_id: 'review_fault_current', task_id: 'jiangsu_fault_work_order_review', title: '新版故障工单', updated_at: today },
     { ...structuredClone(base), review_id: 'review_456', category: '智能事件', title: '站点告警需确认', updated_at: today },
   ]
   const errors = []
@@ -53,40 +75,41 @@ test('scheduler classifies generic todos by task type and keeps archived items v
   })
   await page.route('**/__scheduler_review_test__', route => route.fulfill({ contentType: 'text/html', body: `<div id="app" data-scheduler="true" style="height:900px"></div><script type="module" src="/e2e/taskReviewHarness.js"></script>` }))
   await page.goto('/__scheduler_review_test__')
-  // 调度中心只渲染结构化审核结果列表：无页签、无统计看板；任务类型筛选默认故障工单审核（category=工单审核）。
   const reviewRows = page.locator('.review-list tbody tr')
   await expect(reviewRows).toHaveCount(2)
-  await expect(reviewRows.first()).toContainText('故障处理需确认')
+  await expect(reviewRows.first()).toContainText('设备使用核查')
+  await expect(page.getByText('历史故障工单')).toHaveCount(0)
+  await expect(page.getByText('新版故障工单')).toHaveCount(0)
   await expect(reviewRows.first()).not.toContainText('SOP-01')
   await expect(page.locator('.status-grid, .scheduler-tabs, .task-cards-grid, .section-header')).toHaveCount(0)
   await page.getByLabel('任务类型').selectOption('智能事件')
   await expect(reviewRows).toHaveCount(1)
   await expect(reviewRows.first()).toContainText('站点告警需确认')
-  // 智能事件行与工单行操作区一致：查看详情 / 快速审核 / 进入对话区 三个操作。
+  // 智能事件仍有查看详情、快速审核和进入对话区。
   const rowOps = reviewRows.first().locator('.review-row-actions')
   await expect(rowOps.getByRole('button', { name: '查看详情' })).toHaveCount(1)
   await expect(rowOps.getByRole('button', { name: '快速审核' })).toHaveCount(1)
   await expect(rowOps.getByRole('button', { name: '进入对话区' })).toHaveCount(1)
   await page.getByLabel('任务类型').selectOption('工单审核')
-  await expect(reviewRows).toHaveCount(2)
-  // 查看详情在宿主里直达整页工作台（本 harness 不挂宿主）；人工处理表单走快速审核弹窗。
-  await page.getByRole('button', { name: '快速审核' }).first().click()
-  await page.getByLabel('审核意见（退回工单必填，说明原因）', { exact: true }).fill('已核验')
+  await expect(reviewRows).toHaveCount(1)
+  await expect(reviewRows.first().getByRole('button', { name: '查看详情' })).toHaveCount(0)
+  await page.getByRole('button', { name: '快速审核' }).click()
+  await page.getByLabel('审核意见', { exact: true }).fill('已核验')
   await page.getByRole('button', { name: '确认归档' }).click()
+  await expect(page.getByRole('heading', { name: '人工处理记录' })).toBeVisible()
   await page.getByRole('button', { name: '关闭', exact: true }).click()
   // 归档后记录保留在列表中并显示"已归档"徽章；状态筛选可聚焦待办/已归档。
   // （label 文本含 option 文本，getByLabel exact 匹配不到，用 combobox 角色定位。）
   const statusFilter = page.getByRole('combobox', { name: '状态' })
-  await expect(reviewRows).toHaveCount(2)
+  await expect(reviewRows).toHaveCount(1)
   await expect(reviewRows.first()).toContainText('已归档')
   await statusFilter.selectOption('archived')
   await expect(reviewRows).toHaveCount(1)
-  await expect(reviewRows.first()).toContainText('故障处理需确认')
+  await expect(reviewRows.first()).toContainText('设备使用核查')
   await statusFilter.selectOption('pending')
-  await expect(reviewRows).toHaveCount(1)
-  await expect(reviewRows.first()).toContainText('恒值异常需确认')
+  await expect(reviewRows).toHaveCount(0)
   await statusFilter.selectOption('')
-  await expect(reviewRows).toHaveCount(2)
+  await expect(reviewRows).toHaveCount(1)
   // 已归档记录的快速审核为只读：无人工处理表单，展示人工处理记录。
   await page.getByRole('button', { name: '快速审核' }).first().click()
   await expect(page.getByRole('heading', { name: '人工处理记录' })).toBeVisible()
@@ -101,7 +124,7 @@ test('scheduler fits long records and all row actions without horizontal scrolli
     title: '兴化人武部 NO 自动质控跨度不合格工单审核（FA261107179401929027665）',
     summary: '建议退回（修正剔除申报）：首检跨度不合格经核验需要修正申报，长结论应在限定列宽内完整换行。',
     decision: 'reject',
-    updated_at: '2026-11-09T09:14:55+08:00',
+    updated_at: '2026-11-09T09:14:55',
     data_impact: [
       { pollutant: 'NO', decision: 'keep' },
       { pollutant: 'NO2', decision: 'keep' },
@@ -115,7 +138,10 @@ test('scheduler fits long records and all row actions without horizontal scrolli
   })
   await page.route('**/__scheduler_responsive__', route => route.fulfill({ contentType: 'text/html', body: '<div id="app" data-scheduler="true" style="height:100vh"></div><script type="module" src="/e2e/taskReviewHarness.js"></script>' }))
   await page.goto('/__scheduler_responsive__')
-  await expect(page.locator('.col-time')).toHaveText('2026/11/9 09:14:55')
+  const dates = page.locator('.filter-bar input[type="date"]')
+  await dates.nth(0).fill('2026-11-09')
+  await dates.nth(1).fill('2026-11-09')
+  await expect(page.locator('.col-time')).toHaveText(/^2026\/11\/9 \d{2}:\d{2}:55$/)
   await expect(page.locator('.col-time')).not.toContainText('完成于')
   for (const width of [1920, 1440, 1280, 1024, 768, 390, 320]) {
     await page.setViewportSize({ width, height: 900 })

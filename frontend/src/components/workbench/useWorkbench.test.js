@@ -129,6 +129,35 @@ test('取数失败时保留上一次的列表并显式报错', async () => {
   assert.equal(workbench.loading, false)
 })
 
+test('后台刷新保留刚处置或已移出当前页的详情，手动换项正常', async () => {
+  let finishRefresh
+  let wait = false
+  let rows = [row('a', 'review'), row('b', 'review'), row('c', 'review')]
+  const workbench = createWorkbench({
+    queue: {
+      fetch: async () => wait ? new Promise(resolve => { finishRefresh = resolve }) : { items: rows },
+      stageOf: item => item.stage
+    }
+  })
+  await workbench.load()
+  rows = [row('b', 'review'), row('c', 'review')]
+  await workbench.load({ retainSelection: true })
+  assert.deepEqual(ids(workbench), ['b', 'c'])
+  assert.equal(workbench.currentItem.subjectId, 'a')
+  workbench.select('c')
+  assert.equal(workbench.currentItem.subjectId, 'c')
+
+  wait = true
+  const refresh = workbench.load({ retainSelection: true })
+  workbench.select('b')
+  finishRefresh({ items: [row('c', 'review')] })
+  await refresh
+  assert.equal(workbench.currentItem.subjectId, 'b')
+  wait = false
+  await workbench.setStageFilter('done')
+  assert.equal(workbench.currentItem, null)
+})
+
 test('先发后到的取数结果被丢弃', async () => {
   let resolveSlow
   const workbench = createWorkbench({

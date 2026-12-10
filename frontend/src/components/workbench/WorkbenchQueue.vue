@@ -54,6 +54,7 @@
         <span>阶段</span>
         <select :value="wb.stageFilter" aria-label="阶段筛选" @change="wb.setStageFilter($event.target.value)">
           <option value="">未结束</option>
+          <option value="all">全部阶段</option>
           <option v-for="stage in WORKBENCH_STAGES" :key="stage" :value="stage">{{ WORKBENCH_STAGE_LABELS[stage] }}</option>
         </select>
       </label>
@@ -101,7 +102,7 @@
             <span class="wbq-card-heading">{{ cellText(column, item) }}</span>
             <span class="wbq-card-meta">{{ itemMeta(item) }}</span>
           </template>
-          <span v-else-if="column.key === 'stage'" class="wbq-stage" :data-stage="item.stage">{{ WORKBENCH_STAGE_LABELS[item.stage] }}</span>
+          <span v-else-if="column.key === 'stage'" class="wbq-stage" :data-stage="item.stage">{{ column.format ? cellText(column, item) : WORKBENCH_STAGE_LABELS[item.stage] }}</span>
           <span v-else-if="reviewCards && column.key === 'decision'" class="wbq-decision" :data-decision="item.decision">{{ cellText(column, item) }}</span>
           <span v-else-if="column.key === 'source' && item.source" class="wbq-source">{{ WORKBENCH_SOURCE_LABELS[item.source] }}</span>
           <template v-else>{{ cellText(column, item) }}</template>

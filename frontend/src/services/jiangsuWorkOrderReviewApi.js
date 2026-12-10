@@ -1,4 +1,13 @@
-import { authFetch } from '../auth/http'
+import { shallowReactive } from 'vue'
+import { authFetch } from '../auth/http.js'
+
+// 换单会重建详情，同一工单的在途反馈仍需跨详情实例防重。
+const pendingFeedback = shallowReactive(new Map())
+export const workOrderFeedbackPending = code => pendingFeedback.has(code)
+export async function waitForWorkOrderFeedback(code) {
+  // 旧实例自行处理失败，新实例只等它完成再读取当前结果。
+  await pendingFeedback.get(code)?.catch(() => {})
+}
 
 const BASE = '/api/jiangsu/work-order-reviews'
 
@@ -13,20 +22,24 @@ function queryString(params = {}) {
 
 async function parse(response) {
   const payload = await response.json().catch(() => ({}))
-  if (!response.ok) throw new Error(payload?.detail?.message || payload?.detail || '工单审核接口请求失败')
+  if (!response.ok) {
+    const detail = payload?.detail
+    const message = typeof detail === 'string' ? detail : detail?.message
+    throw Object.assign(new Error(message || '工单审核接口请求失败'), { status: response.status })
+  }
   return payload
 }
 
 export async function listWorkOrderReviews(params = {}) {
-  return parse(await authFetch(`${BASE}${queryString(params)}`))
+  return parse(await authFetch(`${BASE}${queryString(params)}`, { cache: 'no-store' }))
 }
 
 export async function getWorkOrderReview(code) {
-  return parse(await authFetch(`${BASE}/${encodeURIComponent(code)}`))
+  return parse(await authFetch(`${BASE}/${encodeURIComponent(code)}`, { cache: 'no-store' }))
 }
 
 export async function getWorkOrderReviewSource(code, name) {
-  return parse(await authFetch(`${BASE}/${encodeURIComponent(code)}/sources/${encodeURIComponent(name)}`))
+  return parse(await authFetch(`${BASE}/${encodeURIComponent(code)}/sources/${encodeURIComponent(name)}`, { cache: 'no-store' }))
 }
 
 export async function fetchWorkOrderReviewAttachmentUrl(code, index) {
@@ -35,6 +48,18 @@ export async function fetchWorkOrderReviewAttachmentUrl(code, index) {
   return URL.createObjectURL(await response.blob())
 }
 
-// 人工操作（反馈/退回/归档）已从工作台移除，统一走任务调度中心审核卡片
-// （/api/task-reviews/{id}/decision）；后端 operations 端点保留兼容旧入口。
+export async function submitWorkOrderReviewFeedback(code, feedback) {
+  if (workOrderFeedbackPending(code)) throw new Error('正在提交该工单的反馈。')
+  const request = authFetch(`${BASE}/${encodeURIComponent(code)}/feedback`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(feedback),
+  }).then(parse)
+  pendingFeedback.set(code, request)
+  try {
+    return await request
+  } finally {
+    pendingFeedback.delete(code)
+  }
+}
 

@@ -1,5 +1,5 @@
 <template>
-  <div class="fault-plot" :style="{ height: `${height}px` }" role="region" aria-label="本站小时趋势" :data-view-start="viewRange.start" :data-view-end="viewRange.end">
+  <div class="fault-plot" :style="{ height: `${height}px` }" role="region" aria-label="本站小时趋势" :data-view-start="viewRange.start" :data-view-end="viewRange.end" :data-plot-left="left" :data-plot-right="right">
     <div ref="canvas" class="fault-canvas" aria-hidden="true"></div>
     <div
       v-for="(track, index) in tracks"
@@ -13,8 +13,8 @@
         <small>{{ track.unit }}</small>
         <small v-if="track.supporting">同站互证</small>
         <!-- 单指标时并进这一行的同站互证曲线：细线，图例跟在主指标后面 -->
-        <small v-for="peer in track.companions || []" :key="peer.id" class="fault-track-companion" :title="`${peer.label} 同站互证${peer.notesBySource?.length ? `：${peer.notes.map(note => note.text).join('；')}` : ''}`">
-          <i class="fault-line-key" :style="{ background: peer.color }"></i>{{ peer.label }}<template v-if="peer.unit !== track.unit">（{{ peer.unit }}）</template><em>同站互证</em>
+        <small v-for="peer in track.companions || []" :key="peer.id" class="fault-track-companion" :title="`${peer.label}${peer.weather ? '' : ' 同站互证'}${peer.notesBySource?.length ? `：${peer.notes.map(note => note.text).join('；')}` : ''}`">
+          <i class="fault-line-key" :style="{ background: peer.color }"></i>{{ peer.label }}<template v-if="peer.unit !== track.unit">（{{ peer.unit }}）</template><em v-if="!peer.weather">同站互证</em>
         </small>
         <template v-for="group in track.notesBySource || []" :key="group.source">
           <small class="fault-track-source">{{ group.label }}</small>
@@ -133,15 +133,23 @@ function valueAxes() {
       axisLabel: { ...axisLabel, show: track.hasData || Boolean(track.band) },
       splitLine: { lineStyle: { color: '#e9eff5', type: 'dashed' } },
     })
-    if ((track.companions || []).some(peer => peer.unit !== track.unit)) {
-      lookup.set(`${index}:right`, list.length)
+    // 右轴按伴随序列的单位各一根（shareAxis 的与主指标共左轴）；风向箭头用隐藏的 0-1 轴
+    const rightUnits = [...new Set((track.companions || [])
+      .filter(peer => !peer.arrow && !peer.shareAxis && peer.unit && peer.unit !== track.unit)
+      .map(peer => peer.unit))]
+    rightUnits.forEach(unit => {
+      lookup.set(`${index}:right:${unit}`, list.length)
       list.push({ type: 'value', gridIndex: index, position: 'right', scale: true, splitNumber: 3, axisLabel, splitLine: { show: false } })
+    })
+    if ((track.companions || []).some(peer => peer.arrow)) {
+      lookup.set(`${index}:arrow`, list.length)
+      list.push({ type: 'value', gridIndex: index, show: false, min: 0, max: 1 })
     }
   })
   return { list, lookup }
 }
 
-// axisOf：某一行左轴（或右轴）上的系列该挂在哪个纵轴下标
+// axisOf：某一行左轴/右轴/箭头轴上的系列该挂在哪个纵轴下标（查不到回退左轴）
 // thin：并进同一行的同站互证曲线，比主指标细一档；dashed：同域中位
 function asLine(axisOf, id, track, index, { dashed = false, thin = false, side = 'left' } = {}) {
   const samples = track.samples || normalizeReviewPoints(track.points, 'hour')
@@ -153,6 +161,21 @@ function asLine(axisOf, id, track, index, { dashed = false, thin = false, side =
     lineStyle: { color: track.color, width: dashed ? 1.25 : (thin ? 1.5 : 2.15), type: dashed ? 'dashed' : 'solid' },
     itemStyle: { color: track.color },
     z: dashed || thin ? 3 : 4,
+  }
+}
+
+// 风向箭头：与证据页气象时序图同款——隐藏 0-1 轴上按风向旋转的细长箭头（气象风向为来向）
+const WIND_ARROW_SYMBOL = 'path://M-1,12 L-1,-5 L-4,-5 L0,-12 L4,-5 L1,-5 L1,12 Z'
+function arrowSeries(axisOf, peer, index) {
+  const samples = peer.samples || normalizeReviewPoints(peer.points, 'hour')
+  return {
+    ...axisOf(index, 'arrow'), id: peer.id, type: 'scatter', name: peer.label,
+    silent: true, symbol: WIND_ARROW_SYMBOL, symbolSize: [8, 26],
+    data: samples.flatMap(([time, value]) =>
+      (value == null || value < 0 || value > 360) ? [] : [{ value: [time, 0.5, value], symbolRotate: 180 - value }]),
+    encode: { x: 0, y: 1, tooltip: [2] },
+    itemStyle: { color: peer.color },
+    z: 3,
   }
 }
 
@@ -187,7 +210,7 @@ function option() {
   })
   // 每行一张图：主指标的曲线、待核区间标记，以及并进这一行的互证曲线与同域中位（共用横轴）
   const { list: yAxis, lookup } = valueAxes()
-  const axisOf = (index, side = 'left') => ({ xAxisIndex: index, yAxisIndex: lookup.get(`${index}:${side}`) })
+  const axisOf = (index, side = 'left') => ({ xAxisIndex: index, yAxisIndex: lookup.get(`${index}:${side}`) ?? lookup.get(`${index}:left`) })
   const series = props.tracks.flatMap((track, index) => {
     const config = asLine(axisOf, track.id, track, index)
     const data = track.intervals.map(item => [
@@ -196,8 +219,11 @@ function option() {
     ])
     if (index === 0) data.push(...outsideWindowAreas())
     if (data.length) config.markArea = { silent: true, label: { show: false }, data }
-    const lines = (track.companions || []).map(peer => asLine(axisOf, peer.id, peer, index,
-      { thin: true, side: peer.unit === track.unit ? 'left' : 'right' }))
+    const lines = (track.companions || []).flatMap(peer => {
+      if (peer.arrow) return [arrowSeries(axisOf, peer, index)]
+      const side = peer.shareAxis || peer.unit === track.unit ? 'left' : `right:${peer.unit}`
+      return [asLine(axisOf, peer.id, peer, index, { thin: true, side })]
+    })
     if (track.band) {
       lines.push(asLine(axisOf, 'peer-median', track.band.series, index, { dashed: true }))
       if (track.band.rangeSegments.length) lines.push({

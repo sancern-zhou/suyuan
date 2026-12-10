@@ -1,9 +1,8 @@
-// 江苏两个审核类工作台共用的队列逻辑：把 task_reviews 的行映射成工作项，筛选口径沿用任务调度中心。
 // 不依赖 Vue 与接口模块（取数函数由场景包注入），可以直接用 node --test 覆盖。
 import { jiangsuReviewStatus } from './jiangsuJudgmentPresentation.js'
+import { workOrderReviewStatus } from '../../services/jiangsuWorkOrderReviewWorkspace.js'
 import { countByStage, sortItems, stageMatches } from '../workbench/workbenchCore.js'
 
-export const WORK_ORDER_CATEGORY = '工单审核'
 export const SMART_EVENT_CATEGORY = '智能事件'
 
 // 文案与任务调度中心、审核卡片保持一致。那两处的同名常量在共享组件内部取不到，
@@ -16,10 +15,11 @@ export const IMPACT_DECISION_LABELS = {
   not_applicable: '不适用', needs_evidence: '需要补证'
 }
 
-// 阶段从审核状态推导，不另存（设计文档第六节）。表里没有的状态不归入任何阶段：
-// 骨架归一化时会报错并显示在界面上，不猜一个位置把它排进队列。
-const WORK_ORDER_STAGE_BY_STATUS = { pending_review: 'review', in_disposal: 'review', archived: 'done', rejected: 'done' }
-export const workOrderStageOf = review => WORK_ORDER_STAGE_BY_STATUS[review?.status]
+const WORK_ORDER_STAGE_BY_STATE = {
+  awaiting_judgment: 'queued', awaiting_review: 'review', passed: 'done',
+  rerun_queued: 'queued', rerun_running: 'working', rerun_failed: 'blocked', legacy_rejected: 'done'
+}
+export const workOrderStageOf = order => WORK_ORDER_STAGE_BY_STATE[order?.review_state]
 
 // 智能事件先取现有业务状态（待复核 / 待归档 / 待反馈 / 已归档），再归并到阶段。
 export const smartEventStatusOf = review => jiangsuReviewStatus(review)
@@ -39,7 +39,7 @@ export const WORK_ORDER_QUEUE_FILTERS = [
   KEYWORD_FILTER,
   DECISION_FILTER,
   { key: 'impact', label: '数据处置', type: 'select', options: IMPACT_DECISION_LABELS },
-  DATE_FILTER
+  { ...DATE_FILTER, label: '更新时间' }
 ]
 export const SMART_EVENT_QUEUE_FILTERS = [
   KEYWORD_FILTER,
@@ -120,14 +120,53 @@ export function createReviewQueue({ category, kind, stageOf, statusOf, filters, 
   return { fetch, filters, columns, stageOf: item => stageOf(item.review) }
 }
 
-export const createWorkOrderReviewQueue = loadReviews => createReviewQueue({
-  category: WORK_ORDER_CATEGORY,
-  kind: 'fault_work_order',
-  stageOf: workOrderStageOf,
-  filters: WORK_ORDER_QUEUE_FILTERS,
-  columns: reviewColumns('工单'),
-  loadReviews
-})
+const ORDER_PAGE_SIZE = 200
+
+function matchesWorkOrderFilters(order, filters) {
+  // 从历史记录导流时精确定位工单，用户修改搜索后恢复普通关键词匹配。
+  if (filters.subjectId && filters.keyword === filters.subjectId && order.working_order_code !== filters.subjectId) return false
+  const keyword = filters.keyword?.trim().toLowerCase()
+  if (keyword && ![order.working_order_code, order.title, order.site_name, order.site_id, order.pollutant]
+    .some(value => String(value ?? '').toLowerCase().includes(keyword))) return false
+  if (filters.decision && order.decision !== filters.decision) return false
+  if (filters.impact && !order.data_impact_decisions?.includes(filters.impact)) return false
+  const { start, end } = filters.dateRange || {}
+  if (!start && !end) return true
+  const day = localDay(order.updated_at)
+  return Boolean(day && (!start || day >= start) && (!end || day <= end))
+}
+
+export function createWorkOrderReviewQueue(loadOrders) {
+  async function fetch({ filters = {}, stage = '', offset, limit }) {
+    const orders = new Map()
+    for (let serverOffset = 0; ; serverOffset += ORDER_PAGE_SIZE) {
+      const payload = await loadOrders({ limit: ORDER_PAGE_SIZE, offset: serverOffset })
+      if (!Array.isArray(payload?.orders) || !Number.isInteger(payload.total) || payload.total < 0) {
+        throw new Error('工单列表格式不正确')
+      }
+      for (const order of payload.orders) {
+        const code = String(order.working_order_code ?? '').trim()
+        if (!code) throw new Error('工单列表记录缺少工单号')
+        if (!workOrderStageOf(order)) throw new Error(`工单 ${code} 的审核状态无效`)
+        if (!orders.has(code)) orders.set(code, order)
+      }
+      if (!payload.orders.length || serverOffset + ORDER_PAGE_SIZE >= payload.total) break
+    }
+    const matched = [...orders].filter(([, order]) => matchesWorkOrderFilters(order, filters)).map(([code, order]) => ({
+      kind: 'fault_work_order', subjectId: code, reviewId: order.review_id || '', review: order,
+      title: order.title || code, site: order.site_name || order.site_id || '', occurredAt: order.updated_at || '',
+      decision: order.decision || '', stage: workOrderStageOf(order)
+    }))
+    const items = sortItems(matched.filter(item => stageMatches(item.stage, stage)))
+    return { items: items.slice(offset, offset + limit), total: items.length, counts: countByStage(matched) }
+  }
+  return {
+    fetch, filters: WORK_ORDER_QUEUE_FILTERS, stageOf: item => workOrderStageOf(item.review),
+    columns: reviewColumns('工单').map(column => column.key === 'stage'
+      ? { ...column, label: '状态', format: item => workOrderReviewStatus(item.review) }
+      : column)
+  }
+}
 
 export const createSmartEventReviewQueue = loadReviews => createReviewQueue({
   category: SMART_EVENT_CATEGORY,

@@ -31,7 +31,7 @@ function defaultStorage() {
 
 // 每个工作台一份状态，由 WorkbenchFrame 创建并提供给各区域。区域通过
 // useWorkbenchContext 取用，不各自保存导航状态。
-export function useWorkbench(definition, { storage = defaultStorage() } = {}) {
+export function useWorkbench(definition, { storage = defaultStorage(), initialFilters = {}, initialStage = '' } = {}) {
   const items = ref([])
   const total = ref(0)
   const page = ref(1)
@@ -40,9 +40,10 @@ export function useWorkbench(definition, { storage = defaultStorage() } = {}) {
   const loading = ref(false)
   const error = ref('')
   const deciding = ref(false)
-  const filters = ref({})
-  const stageFilter = ref('')
+  const filters = ref({ ...initialFilters })
+  const stageFilter = ref(normalizeStageFilter(initialStage))
   const currentId = ref(null)
+  const retainedItem = ref(null)
   const activeTabId = ref(null)
   // 打开页签时随带的上下文，例如从"关联任务"的某一张卡片进入时，那一张任务。
   // 它属于打开时的那个工作项：换了工作项或关闭页签就清空。
@@ -54,7 +55,8 @@ export function useWorkbench(definition, { storage = defaultStorage() } = {}) {
   const sortedItems = computed(() => sortItems(items.value))
   const visibleItems = computed(() => filterByStage(sortedItems.value, stageFilter.value))
   const pageCount = computed(() => Math.max(1, Math.ceil(total.value / WORKBENCH_PAGE_SIZE)))
-  const currentItem = computed(() => visibleItems.value.find(item => item.subjectId === currentId.value) || null)
+  const currentItem = computed(() => visibleItems.value.find(item => item.subjectId === currentId.value)
+    || (retainedItem.value?.subjectId === currentId.value ? retainedItem.value : null))
   const position = computed(() => visibleItems.value.findIndex(item => item.subjectId === currentId.value) + 1)
   const hasPrev = computed(() => position.value > 1 || page.value > 1)
   const hasNext = computed(() => (position.value > 0 && position.value < visibleItems.value.length) || page.value < pageCount.value)
@@ -85,10 +87,12 @@ export function useWorkbench(definition, { storage = defaultStorage() } = {}) {
     currentId.value = list[0]?.subjectId ?? null
   }
 
-  async function load({ preferredId } = {}) {
+  async function load({ preferredId, retainSelection = false } = {}) {
+    if (retainSelection && loading.value) return
     const seq = ++loadSeq
     loading.value = true
     error.value = ''
+    if (!retainSelection) retainedItem.value = null
     try {
       const result = await definition.queue.fetch({
         filters: { ...filters.value },
@@ -98,16 +102,19 @@ export function useWorkbench(definition, { storage = defaultStorage() } = {}) {
       })
       if (seq !== loadSeq) return
       const normalized = normalizeItems(result?.items, definition.queue)
+      // 后台刷新可能把正在阅读的项移出当前筛选或页。保留详情，直到用户主动换项。
+      const selected = retainSelection ? currentItem.value : null
+      retainedItem.value = selected && !normalized.some(item => item.subjectId === selected.subjectId) ? selected : null
       items.value = normalized
       total.value = Number.isInteger(result?.total) && result.total >= 0 ? result.total : normalized.length
       reportedCounts.value = result?.counts && typeof result.counts === 'object' ? { ...result.counts } : null
-      // 重新取数后当前页可能已经不存在（例如处置完了末页最后一条）。不停在空页上：
-      // 回到末页重新取，否则前面几页的项也看不到，刷新也回不去。
+      // 重新取数后当前页可能已经不存在，回到末页重新取。
       if (page.value > pageCount.value) {
         page.value = pageCount.value
-        return load({ preferredId })
+        loading.value = false
+        return load({ preferredId, retainSelection })
       }
-      settleSelection(preferredId)
+      if (!selected) settleSelection(preferredId)
     } catch (cause) {
       if (seq !== loadSeq) return
       // 取数失败时保留上一次的列表并显式报错：刷新失败不该让正在处理的项消失。

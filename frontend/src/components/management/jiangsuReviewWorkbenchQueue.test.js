@@ -15,6 +15,14 @@ import {
   smartEventStageOf,
   workOrderStageOf
 } from './jiangsuReviewWorkbenchQueue.js'
+import {
+  FAULT_WORK_ORDER_WORKBENCH_ID,
+  isJiangsuFaultWorkOrderReview,
+  WORK_ORDER_REVIEW_STATUS,
+  workOrderFeedbackBody,
+  workOrderFeedbackTarget,
+  workOrderJudgmentReason,
+} from '../../services/jiangsuWorkOrderReviewWorkspace.js'
 
 const read = (...parts) => fs.readFileSync(path.join(import.meta.dirname, ...parts), 'utf8')
 
@@ -24,13 +32,46 @@ const review = overrides => ({
 })
 const event = overrides => review({ category: '智能事件', subject_id: 'EVT1', title: '疑似仪器故障', ...overrides })
 
-test('工单审核的阶段从审核状态推导：待人工与处置中等人处理，归档与退回已结束', () => {
-  assert.equal(workOrderStageOf(review({ status: 'pending_review' })), 'review')
-  assert.equal(workOrderStageOf(review({ status: 'in_disposal' })), 'review')
-  assert.equal(workOrderStageOf(review({ status: 'archived' })), 'done')
-  assert.equal(workOrderStageOf(review({ status: 'rejected' })), 'done')
-  // 未知状态不猜位置：留给骨架归一化时报错
-  assert.equal(workOrderStageOf(review({ status: 'mystery' })), undefined)
+const order = overrides => ({
+  working_order_code: 'FA1', review_id: 'r1', review_version: 1, title: '故障工单',
+  review_state: 'awaiting_review', decision: 'approve', data_impact_decisions: [], updated_at: '2026-12-01T02:00:00+08:00',
+  ...overrides
+})
+
+test('工单阶段由 review_state 推导，中文状态仅用于展示', () => {
+  const stages = ['queued', 'review', 'done', 'queued', 'working', 'blocked', 'done']
+  assert.deepEqual(Object.keys(WORK_ORDER_REVIEW_STATUS).map(review_state => workOrderStageOf(order({ review_state }))), stages)
+  assert.equal(workOrderStageOf(order({ review_state: 'mystery' })), undefined)
+})
+
+test('历史卡片识别故障工单，保留例行工单与智能事件', () => {
+  assert.equal(isJiangsuFaultWorkOrderReview({ task_id: 'jiangsu_fault_work_order_review' }), true)
+  assert.equal(isJiangsuFaultWorkOrderReview(review({ subject_id: 'FA-3' })), true)
+  assert.equal(isJiangsuFaultWorkOrderReview(review({ task_id: 'ops_conversational_review', subject_id: 'RA-3' })), false)
+  assert.equal(isJiangsuFaultWorkOrderReview(event({})), false)
+})
+
+test('反馈绑定已展示的可审核版本，不通过使用非空 trim 原因', () => {
+  const entry = order({ review_version: 3 })
+  const judgment = { review_id: 'r1', version: 3 }
+  const target = workOrderFeedbackTarget(entry, judgment)
+  assert.deepEqual(target, { code: 'FA1', review_id: 'r1', version: 3 })
+  assert.deepEqual(workOrderFeedbackBody(target, 'pass'), { review_id: 'r1', version: 3, verdict: 'pass' })
+  assert.deepEqual(workOrderFeedbackBody(target, 'fail', '  请核查恢复时段  '), { review_id: 'r1', version: 3, verdict: 'fail', reason: '请核查恢复时段' })
+  assert.throws(() => workOrderFeedbackBody(target, 'fail', '  \n'), /请填写不通过的原因/)
+  assert.equal(workOrderFeedbackTarget(entry, { ...judgment, version: 2 }), null)
+  assert.equal(workOrderFeedbackTarget(entry, { ...judgment, review_id: 'r2' }), null)
+  assert.equal(workOrderFeedbackTarget(entry, null), null)
+  for (const review_state of Object.keys(WORK_ORDER_REVIEW_STATUS).filter(state => state !== 'awaiting_review')) {
+    assert.equal(workOrderFeedbackTarget({ ...entry, review_state }, judgment), null)
+  }
+})
+
+test('AI 关键理由优先取新字段，历史包回退到审核意见或摘要', () => {
+  assert.equal(workOrderJudgmentReason({ key_reason: '  新版理由 ', comment: '旧意见' }), '新版理由')
+  assert.equal(workOrderJudgmentReason({ key_reason: ' ', comment: '旧意见', summary: '摘要' }), '旧意见')
+  assert.equal(workOrderJudgmentReason({ summary: '旧摘要' }), '旧摘要')
+  assert.equal(workOrderJudgmentReason(null), '')
 })
 
 test('智能事件的阶段沿用现有业务状态再归并', () => {
@@ -47,36 +88,33 @@ test('智能事件的阶段沿用现有业务状态再归并', () => {
   assert.deepEqual(SMART_EVENT_STATUS_OPTIONS, ['待复核', '待反馈', '已归档'])
 })
 
-test('队列只收本类别的审核结果，先排序再分页，各阶段数量按全量统计', async () => {
-  const rows = [
-    review({ review_id: 'r1', subject_id: 'FA1', updated_at: '2026-12-05T09:00:00+08:00' }),
-    review({ review_id: 'r2', subject_id: 'FA2', status: 'archived', updated_at: '2026-12-05T10:00:00+08:00' }),
-    review({ review_id: 'r3', subject_id: 'FA3', site_name: '泰兴站', updated_at: '2026-12-05T11:00:00+08:00' }),
-    event({ review_id: 'r4', subject_id: 'EVT1', updated_at: '2026-12-05T12:00:00+08:00' }),
-    review({ review_id: 'r2', subject_id: 'FA2', status: 'archived' })
-  ]
-  let requests = 0
-  const loadReviews = async () => {
-    requests += 1
-    return { reviews: rows, total: rows.length }
-  }
-  const queue = createWorkOrderReviewQueue(loadReviews)
+test('工单队列读完后端 200 条一页的列表，以工单号去重、全局排序再切分前端页', async () => {
+  const passed = Array.from({ length: 199 }, (_, i) => order({ working_order_code: `FA-P${i}`, review_state: 'passed' }))
+  const unjudged = order({ working_order_code: 'FA-2', review_id: null, review_version: null, decision: null, review_state: 'awaiting_judgment' })
+  const judged = order({ working_order_code: 'FA-3', review_id: 'r3', site_name: '泰兴站', data_impact_decisions: ['partial_exclude'] })
+  const rows = [...passed, unjudged, judged, { ...judged, review_id: 'duplicate' }]
+  const requests = []
+  const queue = createWorkOrderReviewQueue(async query => {
+    requests.push(query)
+    return { orders: rows.slice(query.offset, query.offset + query.limit), total: rows.length }
+  })
 
   const pending = await queue.fetch({ filters: {}, stage: '', offset: 0, limit: 2 })
-  // 默认视图不含已结束；同为待我处理时按完成时间倒序
-  assert.deepEqual(pending.items.map(item => item.subjectId), ['FA3', 'FA1'])
+  assert.deepEqual(requests, [{ limit: 200, offset: 0 }, { limit: 200, offset: 200 }])
+  assert.deepEqual(pending.items.map(item => item.subjectId), ['FA-3', 'FA-2'])
   assert.equal(pending.total, 2)
-  assert.deepEqual(pending.counts, { review: 2, blocked: 0, working: 0, queued: 0, done: 1 })
+  assert.deepEqual(pending.counts, { review: 1, blocked: 0, working: 0, queued: 1, done: 199 })
   assert.equal(pending.items[0].reviewId, 'r3')
-  assert.equal(pending.items[0].kind, 'fault_work_order')
   assert.equal(pending.items[0].site, '泰兴站')
   assert.equal(queue.stageOf(pending.items[0]), 'review')
+  assert.equal(pending.items[1].reviewId, '')
+  assert.equal(queue.columns.find(column => column.key === 'stage').format(pending.items[1]), '待研判')
 
-  const all = await queue.fetch({ filters: {}, stage: 'all', offset: 2, limit: 2 })
-  // 全部视图里等人处理的在前、已结束在后；第二页接的是同一个全局顺序
-  assert.deepEqual(all.items.map(item => item.subjectId), ['FA2'])
-  assert.equal(all.total, 3)
-  assert.equal(requests, 2)
+  const matching = await queue.fetch({ filters: { keyword: 'fa-3', impact: 'partial_exclude' }, stage: 'all', offset: 0, limit: 2 })
+  assert.deepEqual(matching.items.map(item => item.subjectId), ['FA-3'])
+  const page = await queue.fetch({ stage: 'all', offset: 1, limit: 2 })
+  assert.deepEqual(page.items.map(item => item.subjectId), ['FA-2', 'FA-P0'])
+  assert.equal(page.total, 201)
 })
 
 test('筛选口径与任务调度中心一致：审核建议、数据处置、按本地日期的完成日期', () => {
@@ -112,14 +150,13 @@ test('智能事件队列按现有业务状态筛选', async () => {
   assert.equal(items[0].kind, 'smart_event')
 })
 
-test('审核结果缺 review_id 时取数直接报错，不放进无法处置的队列', async () => {
-  const queue = createWorkOrderReviewQueue(async () => ({ reviews: [review({ review_id: '' })] }))
-  await assert.rejects(queue.fetch({ filters: {}, stage: '', offset: 0, limit: 50 }), /缺少 review_id/)
+test('工单队列对缺少工单号的接口数据显式报错', async () => {
+  const queue = createWorkOrderReviewQueue(async () => ({ orders: [order({ working_order_code: '' })], total: 1 }))
+  await assert.rejects(queue.fetch({ filters: {}, stage: '', offset: 0, limit: 50 }), /缺少工单号/)
 })
 
 test('两个场景的队列定义通过骨架校验', () => {
-  const empty = async () => ({ reviews: [] })
-  for (const queue of [createWorkOrderReviewQueue(empty), createSmartEventReviewQueue(empty)]) {
+  for (const queue of [createWorkOrderReviewQueue(async () => ({ orders: [], total: 0 })), createSmartEventReviewQueue(async () => ({ reviews: [] }))]) {
     assert.deepEqual(validateWorkbenchDefinition({ id: 'demo', title: '演示', queue, work: { component: {} } }), [])
   }
 })
@@ -140,8 +177,10 @@ test('两个场景包在共享注册入口里各占一行', () => {
   assert.match(entries, /import '\.\/components\/management\/jiangsuSmartEventWorkbench\.js'/)
 
   const workOrder = read('jiangsuFaultWorkOrderReviewWorkbench.js')
-  assert.match(workOrder, /id: 'jiangsu-fault-work-order-review'/)
-  assert.match(workOrder, /createWorkOrderReviewQueue\(listTaskReviews\)/)
+  assert.equal(FAULT_WORK_ORDER_WORKBENCH_ID, 'jiangsu-fault-work-order-review')
+  assert.match(workOrder, /id: FAULT_WORK_ORDER_WORKBENCH_ID/)
+  assert.match(workOrder, /createWorkOrderReviewQueue\(listWorkOrderReviews\)/)
+  assert.doesNotMatch(workOrder, /listTaskReviews/)
   assert.match(workOrder, /component: JiangsuWorkbenchFaultWorkOrderSurface/)
   const smartEvent = read('jiangsuSmartEventWorkbench.js')
   assert.match(smartEvent, /id: 'jiangsu-smart-event-review'/)
@@ -157,19 +196,18 @@ test('主工作面用定位命令嵌入现有详情视图，不带列表操作',
   assert.match(smartEvent, /:initial-event-id="item\.subjectId"/)
   assert.match(smartEvent, /:workspace-command="command"/)
   assert.match(smartEvent, /type: 'open_event_detail', event_id: props\.item\.subjectId/)
-  for (const surface of [workOrder, smartEvent]) {
-    assert.match(surface, /:show-list-actions="false"/)
-    // 处置后留在原项时详情要重新取数
-    assert.match(surface, /:key="revision"/)
-    assert.match(surface, /useRevisionAfterDecision\(\)/)
-  }
+  for (const surface of [workOrder, smartEvent]) assert.match(surface, /:show-list-actions="false"/)
+  assert.match(workOrder, /feedback-enabled/)
+  assert.match(workOrder, /@feedback-saved="wb\.load\(\{ retainSelection: true \}\)"/)
+  assert.match(smartEvent, /:key="revision"/)
+  assert.match(smartEvent, /useRevisionAfterDecision\(\)/)
 })
 
 test('决策栏复用审核卡片的紧凑模式并上抛处置结果', () => {
   const decision = read('JiangsuWorkbenchReviewDecision.vue')
   // 剔除区间已在工作台时序图上核验：决策栏不再单独勾选，点「确认归档」即视为已核验
   assert.match(decision, /<TaskReviewPanel :review-id="item\.reviewId" compact implicit-interval-confirmation @updated="emit\('decided', \$event\)"/)
-  // 故障工单审核工作台（2026-12-09 布局）不再挂决策区：左栏原始工单、队列浮层，决策在调度中心
+  // 故障工单在自己的详情内反馈。通用决策栏继续服务智能事件。
   const workOrder = read('jiangsuFaultWorkOrderReviewWorkbench.js')
   assert.doesNotMatch(workOrder, /decision:/)
   assert.match(workOrder, /overlay: true/)
@@ -178,13 +216,15 @@ test('决策栏复用审核卡片的紧凑模式并上抛处置结果', () => {
     /decision: \{ component: JiangsuWorkbenchReviewDecision, when: item => item\.stage === 'review' \}/)
 })
 
-test('两个详情面板只在工作台内改变呈现，现有入口的文案与控件不变', () => {
+test('江苏工单反馈只在工作台详情内，独立详情只读并引导到工作台', () => {
   const workOrder = read('JiangsuWorkOrderReviewCenterPanel.vue')
   assert.match(workOrder, /const hosted = Boolean\(inject\(WORKBENCH_CONTEXT, null\)\)/)
   assert.match(workOrder, /<header v-if="!hosted" class="wor-header">/)
-  // 非工作台入口的指引原样保留
-  assert.match(workOrder, /统一在任务调度中心的审核卡片中进行，本页仅作证据查看。/)
-  assert.match(workOrder, /在工作台底部的审核栏中进行。/)
+  assert.match(workOrder, /本页仅查看证据与研判结果。/)
+  assert.match(workOrder, /前往故障工单审核工作台/)
+  assert.match(workOrder, /class="wor-tab-meta"[\s\S]*?<JiangsuWorkOrderReviewFeedback\s+v-if="feedbackEnabled"/)
+  assert.match(workOrder, /detail\.value\?\.human_decision/)
+  assert.doesNotMatch(workOrder, /getTaskReview|archivedReviewId/)
 
   const smartEvent = read('JiangsuSmartEventCenterPanel.vue')
   assert.match(smartEvent, /const hosted = Boolean\(inject\(WORKBENCH_CONTEXT, null\)\)/)

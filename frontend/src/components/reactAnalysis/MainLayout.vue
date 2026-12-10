@@ -46,13 +46,13 @@
         :conversation-state="reviewConversationState"
         @select-task="handleTaskWorkspaceSelect"
         @select-review="$emit('select-review', $event)"
-        @open-review-detail="$emit('open-review-detail', $event)"
         @open-event-detail="$emit('open-event-detail', $event)"
       />
       <WorkbenchFrame
         v-else-if="workspace === 'workbench' && workbenchDefinition"
-        :key="workbenchDefinition.id"
+        :key="`${workbenchDefinition.id}:${workbenchSubjectId}`"
         :definition="workbenchDefinition"
+        :initial-subject-id="workbenchSubjectId"
         @switch="$emit('switch-workbench', $event)"
       />
       <template v-else>
@@ -168,16 +168,6 @@
             @close="$emit('close-smart-event-management-panel')"
             @open-task="$emit('open-smart-event-task', $event)"
             @open-judgment-conversation="$emit('open-judgment-conversation', $event)"
-          />
-
-          <!-- 任务调度中心「查看详情」直达：整页工单审核工作台，同智能事件中心详情模式；
-               返回列表直接关闭面板回到任务调度中心，不展示内部工单列表页 -->
-          <WorkOrderReviewCenterPanel
-            v-else-if="managementPanel === 'work-order-review'"
-            class="wor-management-host"
-            :workspace-command="workOrderReviewCommand"
-            :list-return-closes="true"
-            @close="$emit('close-work-order-review-panel')"
           />
 
           <SessionHistoryPanel
@@ -322,12 +312,13 @@
 </template>
 
 <script setup>
-import { defineAsyncComponent, ref, computed, watch, onBeforeUnmount } from 'vue'
+import { defineAsyncComponent, ref, computed, watch, onBeforeUnmount, provide } from 'vue'
 import { listSessionWorkflows } from '@/services/workflowApi.js'
 import AssistantSidebar from '@/components/AssistantSidebar.vue'
 import AgentPlatform from '@/components/agentPlatform/AgentPlatform.vue'
 import WorkbenchFrame from '@/components/workbench/WorkbenchFrame.vue'
 import { getWorkbench } from '@/components/workbench/workbenchRegistry.js'
+import { FAULT_WORK_ORDER_WORKBENCH_ID, OPEN_FAULT_WORK_ORDER_WORKBENCH } from '@/services/jiangsuWorkOrderReviewWorkspace.js'
 import { projectConfig } from '@/config/projectConfig.js'
 import ChatArea from './ChatArea.vue'
 import RightPanelContainer from './RightPanelContainer.vue'
@@ -338,7 +329,6 @@ import FetchersPanel from '@/components/management/FetchersPanel.vue'
 import ScheduledTasksPanel from '@/components/management/ScheduledTasksPanel.vue'
 import TaskExecutionWorkspace from '@/components/management/TaskExecutionWorkspace.vue'
 import SmartEventCenterPanel from '@/components/management/JiangsuSmartEventCenterPanel.vue'
-import WorkOrderReviewCenterPanel from '@/components/management/JiangsuWorkOrderReviewCenterPanel.vue'
 import SessionHistoryPanel from '@/components/management/SessionHistoryPanel.vue'
 import SharedConversationsPanel from '@/components/management/SharedConversationsPanel.vue'
 import PlatformGuidePanel from '@/components/management/PlatformGuidePanel.vue'
@@ -358,6 +348,16 @@ const TaskSchedulerCenter = projectConfig.project === 'jiangsu-ops'
 
 const auth = useAuthStore()
 const isAdmin = computed(() => isAdminUser(auth.user))
+
+if (projectConfig.project === 'jiangsu-ops') {
+  const available = computed(() => isAdmin.value && Boolean(getWorkbench(FAULT_WORK_ORDER_WORKBENCH_ID)))
+  provide(OPEN_FAULT_WORK_ORDER_WORKBENCH, {
+    available,
+    open(subjectId) {
+      if (available.value) emit('sidebar-action', { type: 'workbench', workbenchId: FAULT_WORK_ORDER_WORKBENCH_ID, subjectId })
+    }
+  })
+}
 
 // 共享对话报告停靠面板：与聊天右侧面板同款交互（拖拽调宽/展开收起/新窗口）
 const sharedReportView = ref(null)
@@ -408,6 +408,7 @@ const props = defineProps({
     type: String,
     default: ''
   },
+  workbenchSubjectId: { type: String, default: '' },
   runningAgentModes: {
     type: Array,
     default: () => []
@@ -661,7 +662,6 @@ const emit = defineEmits([
   'assistant-select',
   'sidebar-action',
   'select-review',
-  'open-review-detail',
   'open-event-detail',
   'load-session',
   'start-drag',
@@ -1068,10 +1068,4 @@ defineExpose({
   flex: 0 0 4px;
 }
 
-/* 整页工单审核工作台：抵消管理面板容器内边距，对齐智能事件中心详情模式的铺满效果 */
-.wor-management-host {
-  width: calc(100% + 32px);
-  height: calc(100% + 32px);
-  margin: -16px;
-}
 </style>

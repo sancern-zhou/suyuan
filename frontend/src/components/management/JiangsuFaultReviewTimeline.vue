@@ -1,20 +1,17 @@
 <template>
   <section ref="surface" class="fault-timeline" aria-label="事件脉络" @keydown.esc="dismiss">
     <div class="fault-tools">
-      <div class="fault-title">
-        <strong>本站小时趋势</strong>
-        <span v-if="range">取证 {{ fmtSpanFull(evidenceWindow?.start ?? range.start, evidenceWindow?.end ?? range.end) }}</span>
-      </div>
       <div class="fault-controls" aria-label="证据对照" role="group">
         <button v-if="hasPeers" type="button" :aria-pressed="showPeers" @click="peersChoice = !showPeers">同站互证</button>
         <button v-if="band" type="button" :aria-pressed="showBand" :title="band.label" @click="bandChoice = !showBand">同域对照</button>
-        <label v-if="weatherTracks.length" class="fault-weather">
-          <select v-model="weatherKey" aria-label="气象">
-            <option value="">气象</option>
-            <option v-for="item in weatherTracks" :key="item.id" :value="item.id">{{ item.label }}</option>
-          </select>
-        </label>
-        <button ref="filingButton" type="button" class="fault-filing-button" :aria-expanded="filingOpen" @click="toggleFiling">运维填报</button>
+        <!-- 气象按组合开关（与同站互证/同域对照同款按钮），默认都显示 -->
+        <button
+          v-for="group in weatherGroups"
+          :key="group.id"
+          type="button"
+          :aria-pressed="weatherChoice[group.id] !== false"
+          @click="weatherChoice[group.id] = weatherChoice[group.id] === false"
+        >{{ group.label }}</button>
       </div>
     </div>
 
@@ -124,7 +121,7 @@
       </div>
 
       <div
-        v-if="current && !filingOpen"
+        v-if="current"
         :id="tooltipId"
         ref="popup"
         class="fault-popup"
@@ -167,7 +164,6 @@
           <small v-if="!pinned && allReadings.length > readings.length" class="fault-popup-hint">另有 {{ allReadings.length - readings.length }} 项小时值</small>
         </dl>
         <template v-if="pinned">
-          <button v-if="!current.interval && current.nodes.some(node => node.kind === 'process')" type="button" class="fault-text-button" @click="toggleFiling">查看运维填报</button>
           <button v-if="minuteEvidence?.series.length" type="button" class="fault-text-button" :aria-expanded="minuteOpen" @click="minuteOpen = !minuteOpen">
             {{ minuteOpen ? '收起 5 分钟原始曲线' : '查看 5 分钟原始曲线' }}
           </button>
@@ -181,23 +177,13 @@
           />
         </template>
       </div>
-
-      <aside v-if="filingOpen" class="fault-filing" role="dialog" aria-label="运维填报">
-        <header class="fault-popup-heading">
-          <strong>运维填报</strong>
-          <button ref="closeFiling" type="button" class="fault-close" aria-label="关闭运维填报" @click="toggleFiling">×</button>
-        </header>
-        <div class="fault-filing-content"><slot name="filing" /></div>
-      </aside>
     </div>
 
-    <div v-if="impactLegend.length || skippedTracks.length || keptPollutants.length || pendingImpacts.length || humanDecisionError" class="fault-footnote">
-      <span v-for="source in impactLegend" :key="source.key" class="fault-legend-item">
-        <i :class="`is-${source.key}`" aria-hidden="true"></i>{{ source.label }}
-      </span>
-      <div v-if="skippedTracks.length || keptPollutants.length || pendingImpacts.length || humanDecisionError" class="fault-footnote-notes">
+    <!-- 图表下方的图例与「AI 建议保留…」提示已删：剔除区间由行首结论与图上色条表达，
+         保留类指标不再单独提示（曲线仍在「其他证据」里可查） -->
+    <div v-if="skippedTracks.length || pendingImpacts.length || humanDecisionError" class="fault-footnote">
+      <div class="fault-footnote-notes">
         <span v-if="skippedTracks.length" class="fault-skipped" :title="`${skippedTracks.map(track => track.code).join('、')}：窗口内无小时数据`">无小时数据 {{ skippedTracks.map(track => track.code).join('、') }}</span>
-        <span v-if="keptPollutants.length" class="fault-skipped" :title="`${keptPollutants.join('、')}：AI 建议保留，曲线在「其他证据」里查看`">AI 建议保留 {{ keptPollutants.join('、') }}</span>
         <button v-if="pendingImpacts.length" type="button" class="fault-text-button fault-impact-note" @click="showImpactNote">{{ pendingImpacts.length }} 项区间待查</button>
         <span v-if="humanDecisionError" class="fault-impact-note" role="status">{{ humanDecisionError }}</span>
       </div>
@@ -223,7 +209,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } fro
 import JiangsuFaultReviewPlot from './JiangsuFaultReviewPlot.vue'
 import ReviewTimeSeriesChart from '../visualization/ReviewTimeSeriesChart.vue'
 import { buildFiveMinuteSeries, supportsFiveMinutePollutant } from '../visualization/reviewFiveMinuteData.js'
-import { buildTimelineNodes, fmtClock, fmtDayClock, fmtSpanFull, nodeFocus, toTime } from './jiangsuWorkOrderTimeline.js'
+import { buildTimelineNodes, fmtClock, fmtDayClock, nodeFocus, toTime } from './jiangsuWorkOrderTimeline.js'
 import {
   faultBandSeries, faultEventGroups, faultFocusWindow, faultHourAt, faultHourTracks, faultLayout, faultPollutant,
   FAULT_NODE_LEGEND, faultNodeIcon, faultReviewEvents, faultReviewImpacts, faultReviewRange, faultVisibleTracks, faultWeatherTracks,
@@ -259,8 +245,6 @@ const stage = ref(null)
 const eventBand = ref(null)
 const popup = ref(null)
 const closePoint = ref(null)
-const filingButton = ref(null)
-const closeFiling = ref(null)
 const closeImpact = ref(null)
 const width = ref(0)
 const availableHeight = ref(0)
@@ -269,9 +253,7 @@ const eventBandHeight = ref(0)
 // choice 记录用户的点选，null 表示还没点过、取默认
 const peersChoice = ref(null)
 const bandChoice = ref(null)
-const weatherKey = ref('')
 const showEvents = ref(false)
-const filingOpen = ref(false)
 const impactNoteOpen = ref(false)
 const current = ref(null)
 const pinned = ref(false)
@@ -289,9 +271,19 @@ const impacts = computed(() => faultReviewImpacts({
   humanDecision: props.humanDecision,
   stationCodes: [props.entry.site_id, props.index.station?.station_id, props.index.station?.station_code],
 }))
-const events = computed(() => [...faultReviewEvents(buildTimelineNodes({
-  workOrder: props.workOrder, qcTasks: props.qcTasks,
-}), props.workOrder, props.alarms), ...props.chainNodes].sort((left, right) => left.at - right.at))
+const events = computed(() => {
+  const base = faultReviewEvents(buildTimelineNodes({
+    workOrder: props.workOrder, qcTasks: props.qcTasks,
+  }), props.workOrder, props.alarms)
+  // 模型给了独立的「处置结束」节点时，故障处理的流转记录不再当节点显示：它的时刻是补录/提交
+  // 时间，不是处置发生的时刻（处置开始与结束已由脉络节点表达）。结束时刻挂回记录上（同刻）
+  // 时记录仍保留，否则处置结束的解读会跟着丢失
+  const separateFixEnd = props.chainNodes.some(node => node.id.startsWith('chain:fix_end:'))
+  const merged = separateFixEnd
+    ? base.map(node => (iconOf(node).kind === 'fix' ? { ...node, core: false } : node))
+    : base
+  return [...merged, ...props.chainNodes].sort((left, right) => left.at - right.at)
+})
 const evidenceWindow = computed(() => {
   const start = toTime(props.entry.window_start)
   const end = toTime(props.entry.window_end)
@@ -317,24 +309,22 @@ const mainTracks = computed(() => faultVisibleTracks(tracks.value))
 const peers = computed(() => tracks.value.filter(track => track.supporting))
 const hasPeers = computed(() => peers.value.length > 0)
 const band = computed(() => range.value ? faultBandSeries(props.bandData || {}, tracks.value[0], range.value) : null)
-const weatherTracks = computed(() => range.value && props.weather ? faultWeatherTracks(props.weather, range.value) : [])
+const weatherGroups = computed(() => range.value && props.weather ? faultWeatherTracks(props.weather, range.value) : [])
+// 气象组合的开关：默认都显示（与同站互证/同域对照的按钮同款）
+const weatherChoice = ref({})
+const weatherTracks = computed(() => weatherGroups.value.filter(group => weatherChoice.value[group.id] !== false))
 const single = computed(() => mainTracks.value.visible.length === 1)
 const showPeers = computed(() => peersChoice.value ?? single.value)
 const showBand = computed(() => bandChoice.value ?? single.value)
-const visibleTracks = computed(() => {
-  const weatherTrack = weatherTracks.value.find(track => track.id === weatherKey.value)
-  return [...faultLayout(mainTracks.value.visible, peers.value, band.value, { peers: showPeers.value, band: showBand.value }),
-    ...(weatherTrack ? [weatherTrack] : [])]
-})
+const visibleTracks = computed(() => [...faultLayout(mainTracks.value.visible, peers.value, band.value, { peers: showPeers.value, band: showBand.value }),
+  ...weatherTracks.value])
 // 有行并进了单位不同的互证曲线（如 CO 与 PM2.5）时，图组件会给它配右侧纵轴：
 // 所有行一起多留右边距，横轴、事件带与区间标记仍然上下对齐
-const rightPad = computed(() => RIGHT + (visibleTracks.value.some(track => (track.companions || []).some(peer => peer.unit !== track.unit)) ? 30 : 0))
+const rightPad = computed(() => RIGHT + (visibleTracks.value.some(track => (track.companions || []).some(peer => !peer.arrow && !peer.shareAxis && peer.unit !== track.unit)) ? 30 : 0))
 const skippedTracks = computed(() => mainTracks.value.skipped)
 // AI 给了"保留/缺失无需剔除"但默认不出行的指标：留一句说明，曲线在「其他证据」里可查
-const keptPollutants = computed(() => [...new Set(impacts.value
-  .filter(item => item.localHour && ['keep', 'missing_no_delete'].includes(item.decision)
-    && !mainTracks.value.visible.some(track => track.code === item.pollutant))
-  .map(item => item.pollutant))])
+const pendingImpacts = computed(() => impacts.value.filter(item => (item.exclusion || item.uncertain)
+  && !visibleTracks.value.some(track => track.intervals.some(interval => interval.id === item.id))))
 const isOutside = node => node.at < range.value.start || node.at > range.value.end
 // 取证窗口外的主干流转节点：真实工单的运维单位复核多发生在取证窗口（2~3 天）之后，时间轴画不到，
 // 但它们是脉络的一环，列在事件带标题行里；「更多事件」的窗口外清单不再重复列它们
@@ -349,8 +339,9 @@ const tailLabel = node => [fmtDayClock(node.at), displayTitle(node), node.result
 // 节点分类图标与图例：不点开浮窗也能认出节点类型
 const iconOf = faultNodeIcon
 const nodeLegend = FAULT_NODE_LEGEND
-// 复核类节点的显示名统一为「运维复核」（平台原始步骤名是"运维单位复核"，语义相同、更简短）
-const displayTitle = node => iconOf(node).kind === 'retest' ? '运维复核' : node.title
+// 节点显示名与工单流程的节点定义一致：创建工单 / 运维审核 / 省中心审核（匹配仍用原始 title）
+const CHAIN_DISPLAY_TITLES = { created: '创建工单', retest: '运维审核', closed: '省中心审核' }
+const displayTitle = node => CHAIN_DISPLAY_TITLES[iconOf(node).kind] || node.title
 const rowHeight = computed(() => {
   const rows = Math.max(visibleTracks.value.length, 1)
   // 行多（工单点名了全站指标）时压低每一行，少滚动一些；58 = 共享刻度条 28 + 时间滑条 30
@@ -359,10 +350,6 @@ const rowHeight = computed(() => {
 const emptyText = computed(() => ({
   failed: '小时证据获取失败', skipped: '未采集小时证据', unavailable: '小时证据暂不可用',
 }[props.hourStatus] || (props.index.sources?.station_hour ? '窗口内无小时观测' : '未采集小时证据')))
-const legendItems = [{ key: 'ai', label: 'AI 建议' }, { key: 'human', label: '人工核定' }]
-const impactLegend = computed(() => legendItems.filter(source => visibleTracks.value.some(track => track.intervals.some(item => item.source === source.key))))
-const pendingImpacts = computed(() => impacts.value.filter(item => (item.exclusion || item.uncertain)
-  && !visibleTracks.value.some(track => track.intervals.some(interval => interval.id === item.id))))
 const ratioOf = at => Math.min(1, Math.max(0, (at - viewRange.value.start) / (viewRange.value.end - viewRange.value.start)))
 const eventLabel = group => [fmtDayClock(group.at), displayTitle(group.lead), group.lead.resultText,
   group.nodes.length > 1 ? `共 ${group.nodes.length} 条事件` : ''].filter(Boolean).join(' ')
@@ -445,13 +432,13 @@ function yAt(event) {
   return /^(pointer|click)/.test(event?.type) ? event.clientY - rect.top : (event?.currentTarget?.getBoundingClientRect().top ?? rect.top + 60) - rect.top
 }
 function preview(point) {
-  if (pinned.value || filingOpen.value || impactNoteOpen.value || suppressFocus || pointKey(point) === dismissedPoint) return
+  if (pinned.value || impactNoteOpen.value || suppressFocus || pointKey(point) === dismissedPoint) return
   cancelClose()
   dismissedPoint = ''
   if (pointKey(current.value) !== pointKey(point)) current.value = point
 }
 function pin(point, target) {
-  if (!point || filingOpen.value) return
+  if (!point) return
   cancelClose()
   if (pinned.value && target && target === trigger && pointKey(current.value) === pointKey(point)) {
     closeEvidence(true)
@@ -534,19 +521,8 @@ function pinCurrentHour() {
   if (!current.value) { dismissedPoint = ''; setInitialHour() }
   pin(current.value, stage.value)
 }
-function toggleFiling() {
-  filingOpen.value = !filingOpen.value
-  if (filingOpen.value) {
-    clearPreview()
-    impactNoteOpen.value = false
-    nextTick(() => closeFiling.value?.focus({ preventScroll: true }))
-  } else {
-    nextTick(() => (pinned.value ? closePoint.value : filingButton.value)?.focus({ preventScroll: true }))
-  }
-}
 function showImpactNote(event) {
   closeEvidence()
-  filingOpen.value = false
   impactTrigger = event.currentTarget
   impactNoteOpen.value = true
   nextTick(() => closeImpact.value?.focus({ preventScroll: true }))
@@ -559,7 +535,6 @@ function hideImpactNote() {
 }
 function dismiss(event) {
   if (impactNoteOpen.value) hideImpactNote()
-  else if (filingOpen.value) toggleFiling()
   else if (current.value) {
     dismissedPoint = pointKey(current.value)
     closeEvidence(pinned.value)
@@ -587,7 +562,7 @@ onMounted(() => {
   document.addEventListener('keydown', dismissHoverOutside)
   measure()
 })
-watch([showPeers, showBand, weatherKey, showEvents, zoomChoice], clearPreview)
+watch([showPeers, showBand, weatherChoice, showEvents, zoomChoice], clearPreview, { deep: true })
 onBeforeUnmount(() => {
   document.removeEventListener('keydown', dismissHoverOutside)
   observer?.disconnect()
@@ -626,7 +601,6 @@ onBeforeUnmount(() => {
   cursor: pointer;
 }
 .fault-controls button[aria-pressed='true'], .fault-weather select:focus-visible { color: #215d9b; border-color: #85afd7; background: #edf5ff; }
-.fault-controls .fault-filing-button { color: #245991; border-color: #a4bcda; font-weight: 600; }
 .fault-scroll-shell { position: relative; min-height: 0; flex: 1 1 0%; }
 .fault-scroll { height: 100%; overflow: auto; scrollbar-gutter: stable; }
 .fault-stage { position: relative; min-height: 100%; }
@@ -698,7 +672,7 @@ onBeforeUnmount(() => {
 .fault-no-range { padding: 18px; color: var(--text-3); }
 .fault-outside-events { max-height: 110px; margin: 5px 0 0; padding: 4px 0 4px 16px; overflow: auto; font-size: 12px; }
 .fault-outside-events time, .fault-outside-events small { color: var(--text-3); }
-.fault-popup, .fault-filing, .fault-impact-popover {
+.fault-popup, .fault-impact-popover {
   position: absolute;
   z-index: 5;
   box-sizing: border-box;
@@ -725,16 +699,8 @@ onBeforeUnmount(() => {
 .fault-readings > div { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; margin: 2px 0; }
 .fault-readings dt small { margin-left: 4px; color: var(--text-3); font-variant-numeric: tabular-nums; }
 .fault-readings dd { margin: 0; font-variant-numeric: tabular-nums; }
-.fault-filing { display: flex; flex-direction: column; width: min(380px, calc(100% - 16px)); inset: 7px 8px 7px auto; }
-.fault-filing > header { padding: 8px 12px; border-bottom: 1px solid var(--border-2); }
-.fault-filing-content { padding: 10px 12px; overflow: auto; }
 .fault-footnote { padding-block: 5px; font-size: 11px; border-top: 1px solid var(--border-2); }
-.fault-legend-item { display: inline-flex; align-items: center; gap: 4px; color: var(--text-2); }
-.fault-legend-item i { width: 13px; height: 6px; border-radius: 2px; }
-.fault-legend-item .is-ai { background: #eeb66b; }
-.fault-legend-item .is-human { background: #73c5b6; }
 .fault-footnote-notes { display: flex; flex: 1 1 auto; flex-wrap: wrap; align-items: center; gap: 4px 14px; min-width: 0; }
-.fault-legend-item ~ .fault-footnote-notes { padding-left: 14px; border-left: 1px solid var(--border-2); }
 .fault-skipped { min-width: 0; overflow: hidden; color: var(--text-3); text-overflow: ellipsis; white-space: nowrap; }
 .fault-impact-note { color: #956217; }
 .fault-impact-popover { inset: auto auto 34px 8px; width: min(330px, calc(100% - 16px)); max-height: calc(100% - 42px); overflow: auto; padding: 9px 12px; }

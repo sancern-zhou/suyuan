@@ -8,7 +8,7 @@
         <div>
           <p class="scheduler-kicker">苏环智管 · 任务调度</p>
           <h1>任务调度中心</h1>
-          <p class="scheduler-description">集中展示故障工单审核与智能事件 AI 研判结果；已归档与已退回的记录保留在列表中，可用状态筛选聚焦待办。</p>
+          <p class="scheduler-description">集中展示智能事件 AI 研判及其他任务审核结果，可按状态筛选待办。</p>
         </div>
         <div class="header-actions">
           <span class="live-status"><i aria-hidden="true"></i>调度运行中</span>
@@ -26,6 +26,7 @@
             <label class="filter-item">
               <span>任务类型</span>
               <select v-model="filters.taskType">
+                <option value="">全部任务</option>
                 <option v-for="(label, value) in TASK_TYPE_LABELS" :key="value" :value="value">{{ label }}</option>
               </select>
             </label>
@@ -87,8 +88,7 @@
                   <td class="col-summary" data-label="审核结论"><span class="review-summary">{{ task.summary }}</span></td>
                   <td class="col-time" data-label="完成时间">{{ formatTodoTime(task.occurredAt) }}</td>
                   <td class="review-row-actions">
-                    <!-- 两类行操作区一致：查看详情直达整页工作台（工单=证据包工作台，智能事件=事件详情工作台），均无需进入对话 -->
-                    <button type="button" class="row-action primary" @click="openRowDetail(task)">
+                    <button v-if="task.category === '智能事件'" type="button" class="row-action primary" @click="emit('open-event-detail', task)">
                       查看详情
                       <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12" /><path d="m12 6 4 4-4 4" /></svg>
                     </button>
@@ -131,27 +131,18 @@
 import { jiangsuReviewStatus } from '../management/jiangsuJudgmentPresentation.js'
 import { computed, onMounted, ref, watch } from 'vue'
 import { listTaskReviews } from '@/services/taskReviewsApi.js'
+import { isJiangsuFaultWorkOrderReview } from '@/services/jiangsuWorkOrderReviewWorkspace.js'
 import TaskReviewPanel from '@/components/reviews/TaskReviewPanel.vue'
 
 defineProps({
   runningModes: { type: Array, default: () => [] },
   conversationState: { type: Object, default: () => ({ reviewId: '', busy: false, error: '' }) }
 })
-const emit = defineEmits(['select-task', 'select-review', 'open-review-detail', 'open-event-detail'])
+const emit = defineEmits(['select-task', 'select-review', 'open-event-detail'])
 const loading = ref(false)
 const loadError = ref('')
 const reviews = ref([])
 const selectedReviewId = ref(null)
-
-// 工单审核行的 subject_id 即工单编号，可直接驱动证据包工作台；智能事件行的 subject_id 即事件 ID，
-// 由宿主打开整页智能事件详情工作台
-const isWorkOrderTask = task => task.category === '工单审核'
-
-// 查看详情按行类型分流：工单行走工单审核工作台命令，智能事件行走智能事件详情命令
-const openRowDetail = task => {
-  if (isWorkOrderTask(task)) emit('open-review-detail', task)
-  else emit('open-event-detail', task)
-}
 
 const todoTasks = computed(() => reviews.value.map(review => ({
   ...review, taskName: review.task_name, occurredAt: review.updated_at
@@ -176,8 +167,11 @@ const formatDataImpact = task => {
   return impacts.map(impact => `${impact.pollutant}·${IMPACT_DECISION_LABELS[impact.decision] || impact.decision}`).join('；')
 }
 
-// 任务类型筛选：review.category 的取值即 submit_task_review 各 Skill 输出契约里的固定值
-const TASK_TYPE_LABELS = { '工单审核': '故障工单审核', '智能事件': '智能事件AI研判' }
+const TASK_TYPE_LABELS = computed(() => Object.fromEntries(
+  [...new Set(todoTasks.value.map(task => task.category).filter(Boolean))].map(category => [category, {
+    '工单审核': '其他工单审核', '智能事件': '智能事件AI研判'
+  }[category] || category])
+))
 
 // 筛选 + 分页：单次拉取全量（limit=1000），前端过滤后按 PAGE_SIZE 分页渲染
 const PAGE_SIZE = 10
@@ -196,10 +190,9 @@ const daysAgoStr = n => {
   d.setDate(d.getDate() - n)
   return formatLocalDay(d)
 }
-// 完成日期默认近三日（含今天），任务类型默认故障工单审核，避免默认翻到其他类型/更久历史数据；
-// 状态默认全部（已归档/已退回保留在列表中），"待办"聚焦仍需人工处理的记录。
+// 默认展示近三日的各类任务审核结果，已归档/已退回保留在列表中。
 const PENDING_STATUSES = ['pending_review', 'in_disposal']
-const DEFAULT_TASK_TYPE = '工单审核'
+const DEFAULT_TASK_TYPE = ''
 const defaultFilters = () => ({ startDate: daysAgoStr(2), endDate: todayStr(), taskType: DEFAULT_TASK_TYPE, decision: '', status: '' })
 const filters = ref(defaultFilters())
 const page = ref(1)
@@ -232,7 +225,7 @@ const loadTasks = async () => {
   loadError.value = ''
   try {
     const reviewPayload = await listTaskReviews()
-    const loaded = [...reviewPayload.reviews]
+    const loaded = reviewPayload.reviews.filter(review => !isJiangsuFaultWorkOrderReview(review))
     reviews.value = [...new Map(loaded.map(review => [review.review_id, review])).values()]
   } catch (error) {
     console.error('[TaskSchedulerCenter] Failed to load task reviews:', error)

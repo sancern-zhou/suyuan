@@ -3,28 +3,33 @@ import { test } from 'node:test'
 
 import { createSmartEventReviewQueue, createWorkOrderReviewQueue } from './jiangsuReviewWorkbenchQueue.js'
 
-test('队列只向接口要本类别的审核结果：取数函数收到 (偏移, 类别)', async () => {
+test('工单请求江苏分页列表，智能事件仍按类别请求通用审核记录', async () => {
   const calls = []
+  const loadOrders = async query => {
+    calls.push(query)
+    return { orders: [], total: 0, statuses: [] }
+  }
   const loadReviews = async (...args) => {
     calls.push(args)
     return { reviews: [] }
   }
-  await createWorkOrderReviewQueue(loadReviews).fetch({ filters: {}, stage: '', offset: 0, limit: 50 })
+  await createWorkOrderReviewQueue(loadOrders).fetch({ filters: {}, stage: '', offset: 0, limit: 50 })
   await createSmartEventReviewQueue(loadReviews).fetch({ filters: {}, stage: '', offset: 50, limit: 50 })
 
-  assert.deepEqual(calls, [[0, '工单审核'], [0, '智能事件']])
+  assert.deepEqual(calls, [{ limit: 200, offset: 0 }, [0, '智能事件']])
 })
 
-test('接口按类别过滤后，队列仍只收本类别的行并按场景分页', async () => {
+test('从历史审核卡片进入时精确定位工单号，避免同前缀的工单被选中', async () => {
   const rows = [
-    { review_id: 'w1', category: '工单审核', subject_id: 'FA1', title: '工单一', status: 'pending_review', updated_at: '2026-12-05T09:00:00+08:00' },
-    { review_id: 'w2', category: '工单审核', subject_id: 'FA2', title: '工单二', status: 'pending_review', updated_at: '2026-12-05T10:00:00+08:00' },
-    { review_id: 'x1', category: '故障诊断', subject_id: 'DG1', title: '其他类别', status: 'pending_review', updated_at: '2026-12-05T11:00:00+08:00' }
+    { working_order_code: 'FA1', title: '历史工单一', review_state: 'passed' },
+    { working_order_code: 'FA12', title: '工单十二', review_state: 'awaiting_review' },
   ]
-  const queue = createWorkOrderReviewQueue(async () => ({ reviews: rows, total: rows.length }))
+  const queue = createWorkOrderReviewQueue(async () => ({ orders: rows, total: rows.length }))
 
-  const page = await queue.fetch({ filters: {}, stage: '', offset: 0, limit: 1 })
-
-  assert.deepEqual(page.items.map(item => item.subjectId), ['FA2'])
-  assert.equal(page.total, 2)
+  const page = await queue.fetch({ filters: { keyword: 'FA1', subjectId: 'FA1' }, stage: 'all', offset: 0, limit: 1 })
+  assert.deepEqual(page.items.map(item => item.subjectId), ['FA1'])
+  assert.equal(page.total, 1)
+  assert.equal(page.items[0].title, '历史工单一')
+  const search = await queue.fetch({ filters: { keyword: 'FA', subjectId: 'FA1' }, stage: 'all', offset: 0, limit: 2 })
+  assert.deepEqual(search.items.map(item => item.subjectId), ['FA12', 'FA1'])
 })

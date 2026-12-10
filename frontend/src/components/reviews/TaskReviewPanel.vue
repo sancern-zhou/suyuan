@@ -6,8 +6,7 @@
       <header class="review-header"><div class="review-eyebrow"><span>{{ review.category }}</span><span class="status-pill">{{ (opsAuditReviewStatus(review) || statuses[review.status]) }}</span></div><h2>{{ review.title }}</h2><p>{{ review.summary }}</p></header>
       <p class="review-reference">业务编号：{{ review.subject_id }} <span aria-hidden="true">·</span> {{ review.task_name }}</p>
 
-      <!-- 工单审核紧凑卡片按"快速研判"定位裁剪：只保留故障处理反馈、附件图片、AI 结论与人工处理，
-           完整审核依据/检查项等详细数据到工单审核工作台查看。 -->
+      <!-- 工单紧凑卡片展示运维填报、附件与 AI 结论。 -->
       <section v-if="leanMode && opsFeedback.length" class="review-section">
         <h3>故障处理反馈 <span>运维填报</span></h3>
         <dl><template v-for="(field, index) in opsFeedback" :key="index"><dt>{{ field.label }}</dt><dd class="text">{{ field.value }}</dd></template></dl>
@@ -44,7 +43,11 @@
       </details>
 
       <section v-if="leanMode" class="review-section conclusion"><h3>AI 结论 <span>{{ decisions[review.decision] }}</span></h3><p class="text">{{ review.comment }}</p></section>
-      <p v-if="leanMode" class="lean-hint">事件脉络与完整审核依据、原始监测数据，请到工单审核工作台或对话工作区查看。</p>
+      <p v-if="historicalFaultReview" class="lean-hint">
+        此卡片仅展示历史审核记录。
+        <button v-if="faultWorkbench?.available.value && review.subject_id" type="button" class="workbench-link" @click="faultWorkbench.open(review.subject_id)">前往故障工单审核工作台</button>
+        <span v-else>当前研判与反馈在故障工单审核工作台查看。</span>
+      </p>
       <form v-if="editable" @submit.prevent>
         <h3>人工处理</h3><label>最终结论<select v-model="form.decision" :disabled="submitting"><option v-for="(label, value) in decisions" :key="value" :value="value">{{ label }}</option></select></label>
         <label>审核意见<textarea v-model="form.comment" :disabled="submitting" required maxlength="4000" /></label>
@@ -62,7 +65,9 @@
 </template>
 <script setup>
 import { opsAuditReviewStatus } from '../management/opsAuditJudgmentPresentation.js'
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, inject, onBeforeUnmount, ref, watch } from 'vue'
+import { projectConfig } from '@/config/projectConfig.js'
+import { isJiangsuFaultWorkOrderReview, OPEN_FAULT_WORK_ORDER_WORKBENCH } from '@/services/jiangsuWorkOrderReviewWorkspace.js'
 import { fetchReviewEvidenceUrl, getTaskReview, decideTaskReview, downloadReviewEvidence } from '@/services/taskReviewsApi.js'
 const props = defineProps({
   reviewId: { type: String, required: true },
@@ -77,7 +82,11 @@ const statuses = { pending_review: '待人工确认', in_disposal: '待处置(�
 const decisions = { approve: '建议通过', reject: '建议退回', needs_evidence: '需要补证', needs_action: '需要处置' }
 const checkStatuses = { pass: '通过', fail: '未通过', uncertain: '不确定', not_applicable: '不适用' }
 const impactDecisions = { keep: '保留', partial_exclude: '部分剔除', exclude: '剔除', missing_no_delete: '缺失无需剔除', not_applicable: '不适用', needs_evidence: '需要补证' }
-const editable = computed(() => ['pending_review', 'in_disposal'].includes(review.value?.status))
+const faultWorkbench = inject(OPEN_FAULT_WORK_ORDER_WORKBENCH, null)
+const historicalFaultReview = computed(() => (projectConfig.project === 'jiangsu-ops' || Boolean(faultWorkbench))
+  && isJiangsuFaultWorkOrderReview(review.value))
+const editable = computed(() => !historicalFaultReview.value && review.value?.review_id === props.reviewId
+  && ['pending_review', 'in_disposal'].includes(review.value?.status))
 const requiresConfirmation = computed(() => [...(review.value?.data_impact || []), ...form.value.data_impact].some(item => ['exclude', 'partial_exclude'].includes(item.decision)))
 const compactImpactSummary = computed(() => {
   const impacts = form.value.data_impact || []
@@ -150,6 +159,7 @@ async function load() {
   void loadAttachmentImages()
 }
 async function submit(action) {
+  if (!editable.value || submitting.value) return
   if (!form.value.comment.trim()) { error.value = '请填写审核意见'; return }
   submitting.value = true; error.value = ''
   const payload = { ...form.value, version: review.value.version, action }
@@ -194,7 +204,8 @@ form { margin-top:28px; padding:18px; border:1px solid #dbeafe; border-radius:8p
 footer { display:flex; flex-wrap:wrap; gap:8px; margin-top:18px; padding-top:14px; border-top:1px solid #e5e7eb; }
 footer button:first-child { border-color:#2563eb; background:#2563eb; color:#fff; } footer button:nth-child(2) { border-color:#cbd5e1; background:#f8fafc; color:#334155; }
 button:disabled { opacity:.5; cursor:wait; } [role=alert] { padding:10px 12px; border:1px solid #fecaca; border-radius:6px; background:#fef2f2; color:#b91c1c; }
-.lean-hint { margin:12px 0 0; color:#94a3b8; font-size:12px; }
+.lean-hint { margin:12px 0 0; color:#64748b; font-size:12px; }
+.workbench-link { border:0; padding:0; background:none; color:var(--color-primary, #1d4ed8); font:inherit; cursor:pointer; text-decoration:underline; }
 .attachment-grid { display:flex; flex-wrap:wrap; gap:14px; }
 .attachment-grid figure { margin:0; width:184px; }
 .attachment-thumb { display:block; box-sizing:border-box; width:100%; height:130px; padding:0; overflow:hidden; cursor:zoom-in; border:1px solid #cbd5e1; border-radius:8px; background:#fff; }

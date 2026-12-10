@@ -1,6 +1,6 @@
 import { dataImpactLabel, DETAIL_CONTENT_KEYS } from '../../services/jiangsuWorkOrderReviewLabels.js'
 import { finiteObservation, normalizeReviewPoints, POLLUTANT_UNIT_OVERRIDES, CHART_COMPARISON_PAIRS } from '../visualization/reviewTimeSeriesData.js'
-import { hourlyWeatherPoints, weatherParameters } from '../visualization/jiangsuWeatherSeries.js'
+import { hourlyWeatherPoints } from '../visualization/jiangsuWeatherSeries.js'
 import { fmtClock, fmtDay, fmtSpanFull, timelineRange, toTime } from './jiangsuWorkOrderTimeline.js'
 
 const HOUR = 3600000
@@ -197,11 +197,14 @@ export function faultBandSeries(band = {}, primaryTrack, range) {
   }
 }
 
+// 气象按「其他证据」气象时序图的组合方式进时间线：风速+风向箭头一组，温度/湿度/大气压一组。
+// companions 交给图组件：风向带 arrow 标记（隐藏 0-1 轴上按风向旋转的箭头），湿度 shareAxis
+// 与温度共轴（证据页同做法），气压默认独立右轴。
 export function faultWeatherTracks(weather = {}, range) {
   const data = (weather.rows || []).map(row => ({ ...row, timePoint: row.timePoint || row.time }))
   const format = time => new Date(time).toISOString()
   const payload = { start: format(range.start), end: format(range.end), data }
-  return weatherParameters.map(({ key, label, unit }) => {
+  const trackOf = (key, label, unit) => {
     const samples = hourlyWeatherPoints(payload, key).map(([time, raw]) => [time,
       key === 'windDirection' && (raw < 0 || raw > 360) ? null : raw])
     return {
@@ -210,7 +213,22 @@ export function faultWeatherTracks(weather = {}, range) {
       hasData: samples.some(([, value]) => value !== null), readAt: new Map(samples),
       scatter: key === 'windDirection',
     }
-  }).filter(track => track.hasData)
+  }
+  const groups = []
+  const windSpeed = trackOf('windSpeed', '风速', 'm/s')
+  if (windSpeed.hasData) {
+    const windDirection = trackOf('windDirection', '风向', '°')
+    groups.push({ ...windSpeed, id: 'wind', label: '风速与风向',
+      companions: windDirection.hasData ? [{ ...windDirection, arrow: true }] : [] })
+  }
+  const climate = [trackOf('temperature', '温度', '°C'), trackOf('humidity', '湿度', '%'),
+    trackOf('pressure', '大气压', 'hPa')].filter(track => track.hasData)
+  if (climate.length) {
+    const [main, ...rest] = climate
+    groups.push({ ...main, id: 'climate', label: '温湿压',
+      companions: rest.map(track => ({ ...track, shareAxis: track.id === 'humidity' })) })
+  }
+  return groups
 }
 
 function detailRemark(node, details = []) {
@@ -313,8 +331,8 @@ const NARRATIVE_EVENT = /^event_(fault|created|fix|fix_start|fix_end|recovered|r
 // 工单记录里没有的节点（故障开始/数据恢复取自监测数据判定、处置开始取自记录开始时刻）由前端
 // 按给定时刻合成，与曲线共用同一横轴；其余节点是工单流转记录，时刻合并挂载
 const NARRATIVE_CHAIN_TITLES = {
-  fault: '故障开始', created: '工单创建', fix: '故障处理', fix_start: '故障处理开始',
-  fix_end: '故障处理结束', recovered: '数据恢复', retest: '运维复核', closed: '平台办结',
+  fault: '故障开始', created: '创建工单', fix: '故障处理', fix_start: '故障处理开始',
+  fix_end: '故障处理结束', recovered: '数据恢复', retest: '运维审核', closed: '省中心审核',
 }
 const NARRATIVE_TIME = /(?:(20\d{2})[-/年])?(?:(\d{1,2})[-/月](\d{1,2})[日]?)?\s*(\d{1,2}):(\d{2})(?::(\d{2}))?/g
 // 字段名 → 阶段。多个里程碑词都出现时取最后出现的（"处置后恢复"归恢复复测）。
@@ -522,21 +540,21 @@ export function faultNodeIcon(node = {}) {
       : { kind: 'qc', icon: '✓', label: '质控合格' }
   }
   if (node.kind === 'alarm') return { kind: 'alarm', icon: '⚠', label: '站房/设备告警' }
-  if (id === 'closed' || /办结|完结/.test(title)) return { kind: 'closed', icon: '🏁', label: '平台办结' }
-  if (id === 'created' || /创建|建单/.test(title)) return { kind: 'created', icon: '📄', label: '工单创建' }
-  if (/复测|恢复|复核/.test(title)) return { kind: 'retest', icon: '🔍', label: '运维复核' }
+  if (id === 'closed' || /办结|完结/.test(title)) return { kind: 'closed', icon: '🏁', label: '省中心审核' }
+  if (id === 'created' || /创建|建单/.test(title)) return { kind: 'created', icon: '📄', label: '创建工单' }
+  if (/复测|恢复|复核/.test(title)) return { kind: 'retest', icon: '🔍', label: '运维审核' }
   return { kind: 'fix', icon: '🛠', label: '故障处理记录' }
 }
 
-// 事件带标题行的图例：脉络节点的图标与简称（告警/质控在「更多事件」里，不占这行）
+// 事件带标题行的图例：脉络节点的图标与简称（与工单流程的节点定义一致；告警/质控在「更多事件」里，不占这行）
 export const FAULT_NODE_LEGEND = [
   { kind: 'fault', icon: '⚡', short: '故障开始' },
-  { kind: 'created', icon: '📄', short: '建单' },
+  { kind: 'created', icon: '📄', short: '创建工单' },
   { kind: 'fix-start', icon: '🔧', short: '处置开始' },
   { kind: 'fix-end', icon: '✔', short: '处置结束' },
-  { kind: 'recovered', icon: '📈', short: '恢复' },
-  { kind: 'retest', icon: '🔍', short: '运维复核' },
-  { kind: 'closed', icon: '🏁', short: '办结' },
+  { kind: 'recovered', icon: '📈', short: '数据恢复' },
+  { kind: 'retest', icon: '🔍', short: '运维审核' },
+  { kind: 'closed', icon: '🏁', short: '省中心审核' },
 ]
 
 // 默认聚焦视野：故障开始 → 数据恢复（结构化脉络的合成节点）。前后各留一段边距让两端不贴边，
