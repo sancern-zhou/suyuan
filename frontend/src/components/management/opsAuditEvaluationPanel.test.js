@@ -71,51 +71,6 @@ test('api module calls the guangdong evaluation prefix', async () => {
   }
 })
 
-test('trajectory tab is reachable without a dataset and survives tab switches', async () => {
-  const panel = await read('./OpsAuditEvaluationPanel.vue')
-  assert.match(panel, /\{ id: 'trajectory', label: '调用轨迹' \}/)
-  // 页签导航在数据集分支之外：没有数据集（空状态是冻结表单）时也能切到调用轨迹。
-  const nav = panel.indexOf('<nav class="tabs" role="tablist">')
-  const emptyState = panel.indexOf('<section v-if="!isTrajectory && !selected" class="empty-state">')
-  assert.ok(nav > 0 && emptyState > nav, 'tab nav must sit outside the dataset branches')
-  assert.match(panel, /<template v-else-if="!isTrajectory">/)
-  // v-show 常驻：切走再切回不重新拉取 1MB 级的运行索引。
-  assert.match(panel, /<OpsAuditTrajectoryPanel v-show="isTrajectory" class="tab-body" :active="isTrajectory" \/>/)
-})
-
-test('trajectory panel reports store-wide failures and links each back to a run', async () => {
-  const trajectory = await read('./OpsAuditTrajectoryPanel.vue')
-  for (const fn of ['getTrajectoryReport', 'startTrajectoryReport', 'compareTrajectoryReport',
-    'listTrajectoryRuns', 'getTrajectoryAssessment', 'getTrajectorySteps']) {
-    assert.match(trajectory, new RegExp(`\\b${fn}\\(`), fn)
-  }
-  // 扫描在服务端子进程里跑：页面只轮询状态，不直接读轨迹库。
-  assert.match(trajectory, /setTimeout\(/)
-  assert.doesNotMatch(trajectory, /model_trajectory|filesystem|readFile/)
-  // 报告的每个入口都能回链到运行诊断；根因可筛出涉及的运行。
-  assert.match(trajectory, /causeFilter\.value = causeFilter\.value === cause \? '' : cause/)
-  for (const source of ['openRun(row)', 'openRun({ session_id: group.session, run_id: group.run_id })', 'openRun(run)']) {
-    assert.ok(trajectory.includes(source), source)
-  }
-
-  const api = await read('../../api/opsAuditEvaluation.js')
-  // request() 自己会拼 BASE：trajectory 的路径必须是相对片段。上一版写成
-  // `${BASE}/trajectory` 导致线上 URL 前缀拼两遍、全部 404（而这条测试当时
-  // 正好把错误拼法断言成了契约），所以这里同时守住"相对"和"能被 request 消费"。
-  assert.match(api, /const TRAJECTORY = '\/trajectory'/)
-  assert.doesNotMatch(api, /const TRAJECTORY = `\$\{BASE\}/)
-  for (const path of ["request(`${TRAJECTORY}/report`)", "request(`${TRAJECTORY}/runs`)",
-    "request(`${TRAJECTORY}/runs/assessment?"]) {
-    assert.ok(api.includes(path), path)
-  }
-  // 所有导出函数都必须经 request() 发出，不允许自己拼 API_BASE_URL。
-  const trajectoryBlock = api.slice(api.indexOf('const TRAJECTORY'))
-  const selfBuilt = trajectoryBlock.match(/authFetch|API_BASE_URL/g)
-  assert.equal(selfBuilt, null, 'trajectory 请求必须统一走 request()')
-  // 会话与运行标识进查询串必须转义。
-  assert.match(api, /new URLSearchParams\(\{ session_id: sessionId, run_id: runId \}\)/)
-})
-
 test('evidence component has no project-specific branding leakage', async () => {
   const evidence = await read('./OpsAuditEvidence.vue')
   assert.doesNotMatch(evidence, /苏环智管/)

@@ -51,22 +51,3 @@ export const listComparisons = taskId =>
   request(`/comparisons${taskId ? `?task_id=${encodeURIComponent(taskId)}` : ''}`)
 export const getComparison = comparisonId =>
   request(`/comparisons/${encodeURIComponent(comparisonId)}`)
-
-// 调用轨迹：全库模型调用报告由 CLI 子进程生成（首次 3~5 分钟，之后约 1 分钟），页面轮询状态；
-// 逐运行索引与报告同时产出。
-// 注意：request() 内部已经拼 BASE，这里只能传相对路径。传 `${BASE}/trajectory` 会把
-// 前缀拼两遍（线上实测 /api/gd/.../suyuan/api/suyuan/gd/... 404）。
-const TRAJECTORY = '/trajectory'
-const runQuery = (sessionId, runId) =>
-  new URLSearchParams({ session_id: sessionId, run_id: runId }).toString()
-export const getTrajectoryReport = () => request(`${TRAJECTORY}/report`)
-export const startTrajectoryReport = since => request(`${TRAJECTORY}/report`, json({ since: since || null }))
-export const compareTrajectoryReport = () => request(`${TRAJECTORY}/report/compare`)
-export const listTrajectoryRuns = () => request(`${TRAJECTORY}/runs`)
-export const getTrajectoryAssessment = (sessionId, runId) =>
-  request(`${TRAJECTORY}/runs/assessment?${runQuery(sessionId, runId)}`)
-export const getTrajectorySteps = (sessionId, runId, { before = null, limit = 25 } = {}) => {
-  const query = new URLSearchParams({ limit: String(limit) })
-  if (before) query.set('before', before)
-  return request(`${TRAJECTORY}/runs/steps?${runQuery(sessionId, runId)}&${query}`)
-}

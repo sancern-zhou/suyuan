@@ -99,20 +99,22 @@
 3. **服务重启孤儿根治**（809fad8b）：`app/utils/parent_watchdog` 让服务进程随父退出（实测 ~30ms），Windows + `SUYUAN_PARENT_EXIT_WATCHDOG=1` 才装载；部署机 web/worker 服务 XML 已配置该变量。配合 `deploy-local/restart-backend-tree.py`（按真实进程树重启，绕开 WMI 卡死与 netstat 假 PID）。
 4. **评测可复跑**（7f4f3296，a9c7b21b/0cc0d910/5cfc1469/bc0f9420 修正）：`app/agent/evaluation/model_trace_report` + CLI，生产库复测与人工下钻结论一致；后续重跑 `compare_reports` 即可量化改进。`test_context_suite` 的审计钩子改为按函数名+文件匹配 Windows asyncio loopback socketpair（3.11/3.12+ 双兼容）。
 
-### 调用轨迹入口（2026-12-10 晚）
+### 调用轨迹入口（2026-12-10 晚；12-10 收口到共享层）
 
-首轮评测只有离线 CLI，"看结论"和"定位到某次运行"是两件事。本轮补上页面入口，并把它接进同一个管理面板：
+首轮评测只有离线 CLI，"看结论"和"定位到某次运行"是两件事。本轮补上页面入口，随后按"通用能力归 main"的归属原则把实现整体上收：
 
-- **报告管线**（`app/tools/guangdong/trajectory_report.py`）：扫描以 **CLI 子进程** 运行，不在 web worker 里解析 GB 级轨迹库；作业状态落文件（web 是 3 个 uvicorn worker，发起与轮询可能在不同进程）；独占锁 + 持有进程存活判定，持有作业的 web 进程退出后按"已中断"纠正状态并允许替换；完成的报告自动归档，同范围两份可直接对比。
-- **接口**（`app/api/gd_trajectory_evaluation_routes.py`，挂在工单评测 router 下）：`GET/POST /trajectory/report`、`GET /trajectory/report/compare`、`GET /trajectory/runs`、`GET /trajectory/runs/assessment|steps`。全部管理员守卫；单次运行诊断复用共享层 `context_assessment`（只读，管理员可看任意会话，访问留日志）。
+- **报告管线**（main `app/agent/evaluation/trajectory_report_jobs.py`）：扫描以 **CLI 子进程** 运行，不在 web worker 里解析 GB 级轨迹库；作业状态落文件（web 是 3 个 uvicorn worker，发起与轮询可能在不同进程）；跨进程 OS 锁（portalocker）覆盖扫描全程 + 作业所有权令牌；持有作业的 web 进程退出后按子进程存活判定恢复；报告与运行索引写入同一代目录，`current.json` 原子发布，旧缓存文件保持可读。扫描子进程用同步 Popen + to_thread 启动（uvicorn 在 Windows 跑 SelectorEventLoop，不支持 `asyncio.create_subprocess_exec`）。
+- **接口**（main `app/api/evaluation_trajectory_routes.py`，`/api/evaluation/trajectory/*`）：`GET/POST /report`、`GET /report/compare`、`GET /runs`、`GET /runs/assessment|steps`、`POST /runs/score`、`GET /runs/scores/{id}`。全部管理员守卫；单次运行诊断复用共享层 `context_assessment`。广东保留 `/api/gd/ops-audit-evaluation/trajectory/*` 薄别名（同一路由对象），不再维护副本。
 - **报告新增三个维度**：按运行索引（每个运行的调用量、失败工具与原因、重复调用、最大上下文，带参数片段证据）；失败根因的首次/最近出现时间与逐月次数（可区分"活跃"与"已消失 N 天"）；按上下文体积分桶的耗时与单次请求工具结果占比分布。
-- **页面**（`OpsAuditTrajectoryPanel.vue`）：页签导航提到数据集分支之外——没有数据集也能进「调用轨迹」；上半是用全局报告（KPI、8 段构成、逐月趋势、工具失败排行、重复调用、用量上报、耗时、失败根因可点筛选），下半是按运行检索与单次运行诊断（模型调用层 + 上下文轨迹层，含每步 token 估算与工具调用）。
+- **页面**（main `EvaluationTrajectoryPanel.vue`，侧边栏「系统管理 → 调用轨迹评测」）：独立管理员入口，不依赖评测数据集；上半是全局报告（KPI、8 段构成、逐月趋势、工具失败排行、重复调用、用量上报、耗时、失败根因可点筛选），下半是按运行检索与单次运行诊断（模型调用层 + 上下文轨迹层，含每步 token 估算与工具调用）。
+- **过程评测与评分**（main `context_assessment` v3 + `trace_evaluator`）：存根工具契约送达、原样重复调用、失败后恢复三类检查，只依据已录制事件判定、证据不足标 unknown 且不进通过率；诊断可冻结进共享 `EvaluationStore` 并按项目/用户隔离，供后续批量与受控对比。
 - **部署脚本固化**（`deploy-local/`）：重启一律走 `restart-backend.bat`（内部树级工具，先停 supervisor 再让 worker 随父退出并报告看门狗是否生效，最后校验单代）；启动脚本只启动未运行的服务，端口被占即报错而非叠一代；`start-worker.bat`/`start-frontend.bat` 不再起非托管进程。规范同步进 `AGENTS.md`。
 
 ### 本轮测试与验证状态（2026-12-10 晚）
 
 - main 工作树：轨迹报告 24 项、参数收口 8 项、看门狗 3 项、记忆 9 项全部通过。
-- 广东工作树：调用轨迹接口 10 项（含真实 CLI 子进程端到端：生成报告 → 按运行索引 → 归档 → 对比 → 中断作业的锁恢复；非管理员全路由 403）、重启工具判定 6 项、管理面板契约 52 项通过。
+- 共享层（main）：评测目录 61 项、上下文轨迹 10 项、轨迹接口 28 项、会话目录 5 项，合计 139 项通过；前端管理面板与配置契约 59 项通过，standalone 构建成功。
+- 广东工作树：旧路径兼容 3 项（薄别名、副本已删、管理员守卫）、重启工具判定 6 项、管理面板契约通过。
 - 页面在浏览器里用生产数据快照实测：KPI/构成/逐月/根因/运行检索/单次诊断/重新生成轮询全流程可用；报告与索引由生产库现场生成（整库 41.9s，峰值内存 119MB）。
 - **待复测**：修复生效后累积一周的新调用轨迹，用 `model_trace_report` 对比工具失败率（基线 12.1%）、层名读失败（基线 296 次/1.5 月）与重复调用（基线 645 次）；页面的「与上一版对比」直接给出这三项增减。
 

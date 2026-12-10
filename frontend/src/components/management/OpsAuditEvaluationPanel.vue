@@ -3,18 +3,13 @@
     <header class="page-header">
       <div class="header-title">
         <h2>评测标注</h2>
-        <template v-if="isTrajectory">
-          <span class="count-chip">全库模型调用轨迹</span>
-        </template>
-        <template v-else>
-          <span v-if="selected" class="count-chip">{{ selected.name }}</span>
-          <span v-if="progress" class="count-chip" :class="{ 'count-chip-warn': progress.pending }">
-            已标注 {{ progress.labeled }} / {{ progress.cases }}
-          </span>
-        </template>
+        <span v-if="selected" class="count-chip">{{ selected.name }}</span>
+        <span v-if="progress" class="count-chip" :class="{ 'count-chip-warn': progress.pending }">
+          已标注 {{ progress.labeled }} / {{ progress.cases }}
+        </span>
       </div>
       <div class="header-tools">
-        <select v-if="!isTrajectory" v-model="selectedDatasetId" class="select" @change="loadDataset">
+        <select v-model="selectedDatasetId" class="select" @change="loadDataset">
           <option value="">选择评测数据集…</option>
           <option v-for="dataset in datasets" :key="dataset.dataset_id" :value="dataset.dataset_id">
             {{ datasetLabel(dataset) }}
@@ -31,18 +26,7 @@
 
     <p v-if="error" class="alert" role="alert">{{ error }}</p>
 
-    <nav class="tabs" role="tablist">
-      <button v-for="tab in TABS" :key="tab.id" type="button" role="tab"
-              :aria-selected="activeTab === tab.id" :class="{ active: activeTab === tab.id }"
-              @click="switchTab(tab.id)">
-        {{ tab.label }}<span v-if="tab.id === 'labeling' && progress" class="tab-count">{{ progress.pending }}</span>
-      </button>
-    </nav>
-
-    <!-- 调用轨迹不依赖数据集；用 v-show 常驻，切走再切回不丢已载入的报告与运行索引。 -->
-    <OpsAuditTrajectoryPanel v-show="isTrajectory" class="tab-body" :active="isTrajectory" />
-
-    <section v-if="!isTrajectory && !selected" class="empty-state">
+    <section v-if="!selected" class="empty-state">
       <template v-if="datasets.length">
         <p>选择一个评测数据集开始标注。</p>
       </template>
@@ -72,7 +56,15 @@
       </template>
     </section>
 
-    <template v-else-if="!isTrajectory">
+    <template v-else>
+      <nav class="tabs" role="tablist">
+        <button v-for="tab in TABS" :key="tab.id" type="button" role="tab"
+                :aria-selected="activeTab === tab.id" :class="{ active: activeTab === tab.id }"
+                @click="switchTab(tab.id)">
+          {{ tab.label }}<span v-if="tab.id === 'labeling' && progress" class="tab-count">{{ progress.pending }}</span>
+        </button>
+      </nav>
+
       <section v-if="activeTab === 'labeling'" class="tab-body">
         <div class="labeling-layout">
           <aside class="worklist">
@@ -326,7 +318,6 @@
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue'
 import OpsAuditEvidence from './OpsAuditEvidence.vue'
-import OpsAuditTrajectoryPanel from './OpsAuditTrajectoryPanel.vue'
 import {
   freezeDataset, getCase, getDiagnostics, getProgress, getRunResult,
   getWorklist, listAuditTasks, listComparisons, listDatasets, listExecutions, listRuns, submitLabels, submitScore
@@ -334,13 +325,11 @@ import {
 
 defineEmits(['close'])
 
-// 前四个页签围绕所选数据集；「调用轨迹」面向全库，没有数据集也能用。
 const TABS = [
   { id: 'labeling', label: '待标注' },
   { id: 'diagnostics', label: '诊断' },
   { id: 'scoring', label: '评分结果' },
-  { id: 'comparisons', label: '比较结果' },
-  { id: 'trajectory', label: '调用轨迹' }
+  { id: 'comparisons', label: '比较结果' }
 ]
 const KIND_LABELS = [
   { id: 'range_kept', label: '留存超量程' },
@@ -398,7 +387,6 @@ const runResult = ref(null)
 const comparisons = ref([])
 
 const selected = computed(() => datasets.value.find(row => row.dataset_id === selectedDatasetId.value) || null)
-const isTrajectory = computed(() => activeTab.value === 'trajectory')
 const activeItemData = computed(() => worklist.value.find(row => itemKey(row) === activeItemKey.value) || null)
 const members = computed(() => activeItemData.value?.case_ids || [])
 const activeCaseId = computed(() => members.value[activeIndex.value] || '')
@@ -539,7 +527,6 @@ async function switchTab(tab) {
   if (tab === 'diagnostics' && !diagnostics.value) await loadDiagnostics()
   if (tab === 'scoring') await loadRuns()
   if (tab === 'comparisons') await loadComparisons()
-  // 调用轨迹页签自己取数，且不需要数据集。
 }
 
 function resetDetail() {
