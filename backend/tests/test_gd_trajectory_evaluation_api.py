@@ -1,4 +1,5 @@
 """调用轨迹页签接口：管理员守卫、报告作业（子进程 + 文件状态）、按运行诊断。"""
+import asyncio
 import json
 import os
 import sys
@@ -252,6 +253,36 @@ def test_run_diagnosis_distinguishes_runs_with_and_without_context_steps(client)
 
     assert client.get(f"{BASE}/runs/steps", params={"session_id": "session-1"}).status_code == 422
     assert client.get(f"{BASE}/runs/steps", params={"session_id": "x" * 129, "run_id": "r"}).status_code == 422
+
+
+def test_job_runs_under_a_selector_event_loop_like_uvicorn_on_windows(registry):
+    """守门：线上 uvicorn 在 Windows 用 SelectorEventLoop，它不支持
+    asyncio.create_subprocess_exec（会抛 NotImplementedError）。报告作业必须改用
+    同步 Popen + to_thread，才能在真实服务里跑起来——TestClient 的默认循环发现不了这点。
+    """
+    report_path = registry / "trajectory_report" / "report.json"
+
+    async def scenario():
+        manager = TrajectoryReportManager()
+        await manager.start(since=None, requested_by=ADMIN.id,
+                            command=[sys.executable, "-c", f"open(r'{report_path}', 'w').write('{{}}')"])
+        for _ in range(600):
+            status = await asyncio.to_thread(manager.status)
+            if status and status.get("state") != "running":
+                return status
+            await asyncio.sleep(0.05)
+        raise AssertionError("job did not finish")
+
+    loop = asyncio.SelectorEventLoop() if os.name == "nt" else asyncio.new_event_loop()
+    try:
+        status = loop.run_until_complete(scenario())
+    finally:
+        loop.run_until_complete(asyncio.sleep(0))
+        loop.close()
+
+    assert status["state"] == "succeeded", status
+    assert "NotImplementedError" not in (status.get("error") or "")
+    assert not (registry / "trajectory_report" / "running.lock").exists()
 
 
 def test_manager_command_runs_the_shared_cli_with_the_deployment_store(registry):

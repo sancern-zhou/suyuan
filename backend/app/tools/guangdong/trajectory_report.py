@@ -19,6 +19,7 @@ import ctypes
 import json
 import os
 import shutil
+import subprocess
 import sys
 import time
 from datetime import date, datetime, timezone
@@ -232,31 +233,50 @@ class TrajectoryReportManager:
         )
         process = None
         try:
-            process = await asyncio.create_subprocess_exec(
-                *command, cwd=str(BACKEND_ROOT), env=environment,
-                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-            )
+            process = await asyncio.to_thread(self._spawn, command, environment)
             await asyncio.to_thread(self._save, report_pid=process.pid)
-            _stdout, stderr = await asyncio.wait_for(process.communicate(), SCAN_TIMEOUT_SECONDS)
+            _stdout, stderr = await asyncio.wait_for(asyncio.to_thread(process.communicate), SCAN_TIMEOUT_SECONDS)
             if process.returncode != 0:
                 detail = stderr.decode("utf-8", "replace").strip()[-600:] or f"退出码 {process.returncode}"
                 await asyncio.to_thread(self._finish, "failed", error=f"报告子进程失败：{detail}")
             else:
                 await asyncio.to_thread(self._finish_succeeded)
         except asyncio.TimeoutError:
-            process.kill()
-            await process.wait()
+            await asyncio.to_thread(self._kill, process)
             await asyncio.to_thread(self._finish, "failed", error=f"扫描超过 {SCAN_TIMEOUT_SECONDS // 60} 分钟，已终止")
         except asyncio.CancelledError:
             # 只在事件循环关闭时发生：带走子进程即可，status() 会按持有进程已退出生效。
-            if process is not None:
-                process.kill()
+            await asyncio.to_thread(self._kill, process)
             raise
         except Exception as exc:
             logger.warning("trajectory_report_job_failed", error_type=type(exc).__name__, error=str(exc))
-            if process is not None and process.returncode is None:
-                process.kill()
+            await asyncio.to_thread(self._kill, process)
             await asyncio.to_thread(self._finish, "failed", error=f"报告作业异常：{type(exc).__name__}")
+
+    @staticmethod
+    def _spawn(command: list[str], environment: dict):
+        """同步启动子进程（在 to_thread 里调用）。
+
+        不能用 asyncio.create_subprocess_exec：uvicorn 在 Windows 上跑的是
+        SelectorEventLoop，它不实现子进程传输，调用会直接抛 NotImplementedError
+        （2026-12-10 线上实测，单测的 TestClient 循环掩盖了这一点）。同步 Popen
+        在两种循环下一致可用。
+        """
+        flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+        return subprocess.Popen(
+            command, cwd=str(BACKEND_ROOT), env=environment,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=flags,
+        )
+
+    @staticmethod
+    def _kill(process) -> None:
+        if process is None or process.poll() is not None:
+            return
+        try:
+            process.kill()
+            process.communicate(timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
 
     def _archive_name(self, status: dict) -> str:
         started = str(status.get("started_at") or _now())
