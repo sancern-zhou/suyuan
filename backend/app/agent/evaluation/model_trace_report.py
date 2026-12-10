@@ -152,15 +152,24 @@ def _error_message(head: str) -> str | None:
             return found.group(1)[:160] if found else head[:160]
         if not isinstance(data, dict):
             return head[:160]
-        for key in ("summary", "result", "error", "message"):
+        for key in ("summary", "result", "error", "message", "detail", "reason", "msg"):
             value = data.get(key)
             if isinstance(value, str) and value:
                 return value[:160]
-        inner = data.get("data")
-        if isinstance(inner, dict):
-            for key in ("error", "message"):
-                if isinstance(inner.get(key), str):
-                    return inner[key][:160]
+        for key in ("data", "error", "detail"):
+            inner = data.get(key)
+            if isinstance(inner, dict):
+                for name in ("error", "message", "summary"):
+                    if isinstance(inner.get(name), str):
+                        return inner[name][:160]
+        # Some envelopes only carry a list of problems: name the first one.
+        for key in ("warnings", "errors", "issues", "problems"):
+            items = data.get(key)
+            if isinstance(items, list) and items and isinstance(items[0], dict):
+                first = items[0]
+                text = "；".join(str(first[name]) for name in ("code", "message", "error", "msg")
+                                if isinstance(first.get(name), str))
+                return (text or head)[:160]
     return head[:160]
 
 
