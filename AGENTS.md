@@ -59,6 +59,8 @@
   | PostgreSQL | 5433 | `suyuan-pgsql` |
   | Qdrant | 6334 | `suyuan-qdrant` |
 
+  **重启后端只走 `deploy-local\restart-backend.bat`，禁止手工 `net stop` + `net start`**（`restart-backend.bat check` 只做单代校验，`--dry-run` 只打印进程树）。本机 `net stop`/`taskkill` 走 WMI 会卡死（2189 / 1061），netstat 又把监听 socket 记在已退出的 uvicorn 父进程上，手工重启极易在 8000/8011 上叠出新旧两代；Windows 允许重复绑定同一端口，所以不会报错，只表现为新代码不生效（2026-12-10 实测 8000 叠了 6 代，新接口被旧代返回 404）。重启后必须看到 `single-generation check: OK`（1 wrapper + 1 supervisor + 端口无陌生 PID）才算完成；只看“服务 RUNNING”不够。`start-web.bat`/`start-worker.bat`/`start-frontend.bat` 只用于启动未运行的服务，端口被占会直接报错而不是叠一代；三者内部一律 `net start <服务名>`，禁止再用 `start cmd /c python/npm ...` 起非托管进程。
+
   修改 `.env.guangdong` 或 `winsvcs` 下服务 XML 后需重启对应服务生效；完整布局、公网入口与运维细节以 `deploy-local/README.md` 为准。
 - Linux 部署环境（其他机器）的 web 与 worker 必须在独立于当前终端的会话中启动，禁止依赖前台 shell 或临时工具会话；否则终端会话结束后进程退出，网关将返回 502。启动时使用 `setsid` 脱离会话，并使用 `nohup`、独立日志和 PID 文件：
 
