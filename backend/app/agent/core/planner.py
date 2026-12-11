@@ -484,6 +484,9 @@ class ReActPlanner:
         # 否则前端会看到重复输出与重复工具调用。thinking_delta 只进日志侧展示、
         # 运行时不转发用户，重放安全，因此不计入。
         emitted_visible = False
+        # 上游结束帧给出的 stop_reason；None 表示流被网关掐断（无 finish_reason）。
+        # 只用于判定“仅 thinking 无正文”是否为截断残留，不参与其他路由。
+        final_stop_reason: Optional[str] = None
 
         def _acc_turn_usage(usage: Dict[str, Any]) -> None:
             for field in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens"):
@@ -741,6 +744,7 @@ class ReActPlanner:
 
                 elif event_type == "message_delta":
                     stop_reason = event_data.get("stop_reason")
+                    final_stop_reason = stop_reason
                     logger.info(
                         "anthropic_stream_message_delta",
                         stop_reason=stop_reason
@@ -767,6 +771,7 @@ class ReActPlanner:
                     )
                     result = self._parse_accumulated_blocks(
                         current_blocks,
+                        stop_reason=final_stop_reason,
                     )
 
                     # 本轮用量遥测（Usage, not budget）：每轮模型调用结束产出一次
@@ -1009,14 +1014,22 @@ class ReActPlanner:
     def _parse_accumulated_blocks(
         self,
         blocks: List[Dict[str, Any]],
+        stop_reason: Optional[str] = None,
     ) -> Dict[str, Any]:
         """解析流式累积的 content blocks
 
         Args:
             blocks: 累积的 content block 列表
+            stop_reason: 上游结束帧给出的 stop_reason。None 表示上游没给
+                finish_reason（流被掐断），用于区分“完整回复”与“思考残留”。
 
         Returns:
             标准化的规划结果
+
+        Raises:
+            EmptyCompletionError: 只有 thinking、没有正文/工具调用，且上游未给出
+                结束原因——这是思考生成到一半被掐流的形态，必须交给上层换候选
+                重放，绝不能把内心独白当答案上屏。
         """
         # 分离不同类型的 blocks
         # ✅ 同时检测 thinking 和 redacted_thinking（DeepSeek 返回 redacted_thinking）
@@ -1062,6 +1075,22 @@ class ReActPlanner:
         # ⚠️ 特殊处理：如果没有 text blocks，使用 thinking blocks 的内容
         # DeepSeek 在 thinking mode 下可能只返回 thinking blocks
         if not full_text and thinking_blocks:
+            if not tool_use_blocks and stop_reason is None:
+                # 只有 thinking、没有正文和工具调用，且上游没给结束原因：
+                # 思考写完后正文一个字都没出就被掐流（2026-12-10 广东运维月报
+                # iter2 实测 stop_reason=None / usage 为空）。此处的 thinking
+                # 是半成品内心独白，当正文回复会把英文思考过程直接上屏。
+                # 抛空完成交给上层换候选重放，不在这里造兜底答案。
+                logger.warning(
+                    "thinking_only_stream_truncated",
+                    thinking_count=len(thinking_blocks),
+                    thinking_preview=[b.get("thinking", "")[:200] for b in thinking_blocks[:2]],
+                )
+                from app.services.chat_completions_adapter import EmptyCompletionError
+
+                raise EmptyCompletionError(
+                    "planner stream ended with thinking-only content and no stop_reason"
+                )
             logger.warning(
                 "no_text_blocks_using_thinking",
                 thinking_count=len(thinking_blocks),
