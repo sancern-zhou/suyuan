@@ -71,64 +71,67 @@
       {{ actionMessage.text }}
     </p>
 
-    <form
-      v-if="actionPanel"
-      ref="panelRef"
-      class="wbq-action-panel"
-      role="dialog"
-      :aria-label="`${actionPanel.action.label}操作`"
-      @submit.prevent="submitAction"
-      @keydown.esc.stop.prevent="cancelAction"
-    >
-      <p class="wbq-action-title">
-        <strong>{{ actionPanel.action.label }}</strong>
-        <span>{{ actionPanel.item.title }}</span>
-      </p>
-      <p v-if="actionPanel.action.confirm" class="wbq-action-confirm">{{ actionPanel.action.confirm }}</p>
-      <div class="wbq-action-fields">
-        <label
-          v-for="field in panelFields"
-          :key="field.key"
-          :class="['wbq-action-field', `is-${field.type}`]"
-        >
-          <span>{{ field.label }}</span>
-          <select
-            v-if="field.type === 'select'"
-            v-model="actionValues[field.key]"
-            :disabled="actionBusy"
-            :aria-label="field.label"
-            :required="field.required !== false"
+    <!-- 行内操作的确认与表单是浮窗：挂在 body 下贴着所点的按钮，不被列表的滚动容器裁切，也不挤占列表 -->
+    <Teleport to="body">
+      <form
+        v-if="actionPanel"
+        ref="panelRef"
+        :class="['wbq-action-panel', { 'has-fields': panelFields.length > 0 }]"
+        role="dialog"
+        :aria-label="`${actionPanel.action.label}操作`"
+        :style="panelStyle"
+        @submit.prevent="submitAction"
+      >
+        <p class="wbq-action-title">
+          <strong>{{ actionPanel.action.label }}</strong>
+          <span>{{ actionPanel.item.title }}</span>
+        </p>
+        <p v-if="actionPanel.action.confirm" class="wbq-action-confirm">{{ actionPanel.action.confirm }}</p>
+        <div class="wbq-action-fields">
+          <label
+            v-for="field in panelFields"
+            :key="field.key"
+            :class="['wbq-action-field', `is-${field.type}`]"
           >
-            <option v-for="option in fieldOptions(field)" :key="option.value" :value="option.value">{{ option.label }}</option>
-          </select>
-          <textarea
-            v-else-if="field.type === 'textarea'"
-            v-model="actionValues[field.key]"
-            :disabled="actionBusy"
-            :placeholder="field.placeholder || ''"
-            :required="field.required !== false"
-            :maxlength="field.maxlength || 4000"
-            rows="3"
-          />
-          <input
-            v-else
-            v-model="actionValues[field.key]"
-            type="text"
-            :disabled="actionBusy"
-            :placeholder="field.placeholder || ''"
-            :required="field.required !== false"
-            :maxlength="field.maxlength || 240"
-          >
-        </label>
-      </div>
-      <p v-if="actionError" class="wbq-action-error" role="alert">{{ actionError }}</p>
-      <div class="wbq-action-buttons">
-        <button type="button" :disabled="actionBusy" @click="cancelAction">取消</button>
-        <button type="submit" class="is-primary" :disabled="actionBusy || !canSubmitAction">
-          {{ actionBusy ? '提交中…' : (actionPanel.action.submitLabel || actionPanel.action.label) }}
-        </button>
-      </div>
-    </form>
+            <span>{{ field.label }}</span>
+            <select
+              v-if="field.type === 'select'"
+              v-model="actionValues[field.key]"
+              :disabled="actionBusy"
+              :aria-label="field.label"
+              :required="field.required !== false"
+            >
+              <option v-for="option in fieldOptions(field)" :key="option.value" :value="option.value">{{ option.label }}</option>
+            </select>
+            <textarea
+              v-else-if="field.type === 'textarea'"
+              v-model="actionValues[field.key]"
+              :disabled="actionBusy"
+              :placeholder="field.placeholder || ''"
+              :required="field.required !== false"
+              :maxlength="field.maxlength || 4000"
+              rows="3"
+            />
+            <input
+              v-else
+              v-model="actionValues[field.key]"
+              type="text"
+              :disabled="actionBusy"
+              :placeholder="field.placeholder || ''"
+              :required="field.required !== false"
+              :maxlength="field.maxlength || 240"
+            >
+          </label>
+        </div>
+        <p v-if="actionError" class="wbq-action-error" role="alert">{{ actionError }}</p>
+        <div class="wbq-action-buttons">
+          <button type="button" :disabled="actionBusy" @click="cancelAction">取消</button>
+          <button type="submit" class="is-primary" :disabled="actionBusy || !canSubmitAction">
+            {{ actionBusy ? '提交中…' : (actionPanel.action.submitLabel || actionPanel.action.label) }}
+          </button>
+        </div>
+      </form>
+    </Teleport>
 
     <div
       ref="listRef"
@@ -140,7 +143,7 @@
       :aria-activedescendant="currentIndex < 0 ? undefined : `wbq-option-${currentIndex}`"
       @keydown="onKeydown"
     >
-      <div v-if="!reviewCards" class="wbq-row wbq-head" aria-hidden="true">
+      <div v-if="!reviewCards" class="wbq-row wbq-head" aria-hidden="true" :style="rowStyle">
         <span v-for="column in columns" :key="column.key" :style="cellStyle(column)">{{ column.label }}</span>
       </div>
       <div
@@ -149,6 +152,7 @@
         :key="item.subjectId"
         class="wbq-row wbq-option"
         :class="{ 'is-selected': item.subjectId === wb.currentId }"
+        :style="rowStyle"
         role="option"
         :aria-selected="item.subjectId === wb.currentId"
         @click="wb.select(item.subjectId)"
@@ -194,7 +198,7 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useWorkbenchContext } from './useWorkbench.js'
 import {
   WORKBENCH_SOURCE_LABELS,
@@ -205,7 +209,10 @@ import {
   actionPayload,
   actionValuesValid,
   actionsColumnWidth,
-  initialActionValues
+  floatingPanelPosition,
+  initialActionValues,
+  platformCellStyle,
+  platformRowMinWidth
 } from './workbenchCore.js'
 
 const props = defineProps({
@@ -299,10 +306,15 @@ const cellText = (column, item) => {
 
 // 声明了 width 的列以该宽度为基准，空间不够时按比例收缩；没声明的列平分剩余宽度，
 // 但至少保留 min-width，保证标题列不会被固定列挤没。
-const cellStyle = column => (column.width ? { flex: `0 1 ${column.width}px` } : { flex: '1 1 96px', minWidth: '96px' })
+// 平台皮肤（全宽队列页）改为整行按各列基准成比例分摊，宽屏时各列一起变宽（见 workbenchCore）。
+const cellStyle = column => (props.platform ? platformCellStyle(column)
+  : column.width ? { flex: `0 1 ${column.width}px` } : { flex: '1 1 96px', minWidth: '96px' })
+// 平台表格的行有总宽下限：窄到各列都收到下限时整行横向滚动。
+const rowStyle = computed(() => (props.platform ? { minWidth: `${platformRowMinWidth(columns.value)}px` } : null))
 
 // 行内操作：声明 when 的动作只对匹配行显示；close 动作不拦冒泡，让行点击选中并把浮层收起。
-// 需要确认或填写的动作就地展开面板：reason 是单个多行文本的简写，fields 是多字段表单。
+// 需要确认或填写的动作弹出浮窗：reason 是单个多行文本的简写，fields 是多字段表单。
+// 浮窗挂在 body 下贴着所点的按钮，列表滚动时跟着按钮重新定位（见 placeActionPanel）。
 const actionPanel = ref(null)
 const actionValues = ref({})
 const actionError = ref('')
@@ -311,11 +323,23 @@ const actionMessage = ref(null)
 const panelRef = ref(null)
 const panelFields = computed(() => actionFields(actionPanel.value?.action))
 const fieldOptions = field => actionFieldOptions(field, actionPanel.value?.item)
+// 定位完成前先藏着（visibility），量好尺寸、算好位置再显示，免得在左上角闪一下
+const PANEL_UNPLACED = Object.freeze({ left: '0px', top: '0px', visibility: 'hidden' })
+const panelStyle = ref(PANEL_UNPLACED)
+let panelAnchor = null
+let panelAnchorRect = null
+let panelSize = null
+let placeFrame = 0
 let actionSeq = 0
 let actionMessageTimer = null
 
 const actionsOf = item => props.rowActions.filter(action => !action.when || action.when(item))
 const canSubmitAction = computed(() => actionValuesValid(actionPanel.value?.action, actionValues.value))
+// 填过内容（与初始值不同）时，点浮窗外面不收起，免得误触丢字
+const panelDirty = computed(() => {
+  const { action, item } = actionPanel.value || {}
+  return Boolean(action) && JSON.stringify(actionValues.value) !== JSON.stringify(initialActionValues(action, item))
+})
 
 function onAction(action, item, event) {
   // 详情等 open 动作交给骨架：选中工作项并进入详情（下拉里同时收起浮层）
@@ -327,22 +351,58 @@ function onAction(action, item, event) {
   if (!action.close) event.stopPropagation()
   // close 动作交给行点击：选中工作项后由骨架收起浮层
   if (action.close) return
-  actionError.value = ''
-  actionValues.value = {}
   if (action.confirm || actionFields(action).length) {
+    // 浮窗开着时再点同一个按钮是收起
+    if (actionPanel.value?.action === action && actionPanel.value.item === item) {
+      cancelAction()
+      return
+    }
+    actionError.value = ''
+    panelAnchor = event.currentTarget
+    panelAnchorRect = panelAnchor.getBoundingClientRect()
+    panelSize = null
+    panelStyle.value = PANEL_UNPLACED
     actionPanel.value = { action, item }
     actionValues.value = initialActionValues(action, item)
-    nextTick(() => panelRef.value?.querySelector('select, textarea, input')?.focus())
+    void nextTick(() => {
+      placeActionPanel()
+      // 定位样式写进 DOM 后才能把焦点移进来：定位完成前浮窗是 visibility:hidden，拿不到焦点。
+      // 有输入控件先落第一个，只有确认文案时落在确认按钮上
+      void nextTick(() => panelRef.value?.querySelector('select, textarea, input, .is-primary')?.focus())
+    })
     return
   }
+  actionError.value = ''
+  actionValues.value = {}
   void runAction(action, item, {})
+}
+
+// 浮窗贴着触发按钮：先按内容量出自然尺寸再定位，之后的滚动、缩放沿用这个尺寸重新定位。
+// 按钮被队列刷新掉时，按打开那一刻记下的位置定位。
+function placeActionPanel() {
+  const panel = panelRef.value
+  const anchor = panelAnchor?.isConnected ? panelAnchor.getBoundingClientRect() : panelAnchorRect
+  if (!panel || !anchor) return
+  panelSize ||= { width: panel.offsetWidth, height: panel.offsetHeight }
+  const { left, top, maxHeight } = floatingPanelPosition(anchor, panelSize, { width: window.innerWidth, height: window.innerHeight })
+  panelStyle.value = { left: `${left}px`, top: `${top}px`, maxHeight: `${maxHeight}px` }
+}
+
+// 收起浮窗。键盘收起时把焦点还给触发按钮；点浮窗外面收起时不动焦点，焦点会落在点击处。
+function closeActionPanel(restoreFocus = true) {
+  const anchor = panelAnchor
+  actionPanel.value = null
+  actionValues.value = {}
+  actionError.value = ''
+  panelAnchor = null
+  panelAnchorRect = null
+  panelSize = null
+  if (restoreFocus && anchor?.isConnected) anchor.focus()
 }
 
 function cancelAction() {
   if (actionBusy.value) return
-  actionPanel.value = null
-  actionValues.value = {}
-  actionError.value = ''
+  closeActionPanel()
 }
 
 function submitAction() {
@@ -359,16 +419,15 @@ async function runAction(action, item, payload) {
   try {
     await action.run(item, payload)
     if (seq !== actionSeq) return
-    actionPanel.value = null
-    actionValues.value = {}
+    closeActionPanel()
     showActionMessage('ok', action.success || '操作成功')
     await wb.load({ retainSelection: true })
   } catch (error) {
     if (seq !== actionSeq) return
     const text = error?.message || '操作失败，请重试'
     if (error?.status === 409) {
-      // 版本已被更新：收起面板，刷新队列让用户看到最新状态
-      actionPanel.value = null
+      // 版本已被更新：收起浮窗，刷新队列让用户看到最新状态
+      closeActionPanel()
       showActionMessage('error', text)
       await wb.load({ retainSelection: true })
     } else {
@@ -385,7 +444,43 @@ function showActionMessage(tone, text) {
   actionMessageTimer = setTimeout(() => { actionMessage.value = null }, 5000)
 }
 
-onBeforeUnmount(() => clearTimeout(actionMessageTimer))
+// 浮窗开着时：点浮窗与触发按钮之外的地方收起（填了内容除外）；Esc 收起，并且不再往外传，
+// 免得外层的队列下拉跟着收；滚动、缩放时跟着触发按钮重新定位。
+function onDocumentPointerDown(event) {
+  if (!actionPanel.value || actionBusy.value) return
+  if (panelRef.value?.contains(event.target) || panelAnchor?.contains(event.target)) return
+  if (!panelDirty.value) closeActionPanel(false)
+}
+
+function onDocumentKeydown(event) {
+  if (!actionPanel.value || event.key !== 'Escape') return
+  event.stopPropagation()
+  cancelAction()
+}
+
+function onViewportChange() {
+  if (placeFrame || !actionPanel.value) return
+  placeFrame = requestAnimationFrame(() => {
+    placeFrame = 0
+    placeActionPanel()
+  })
+}
+
+onMounted(() => {
+  document.addEventListener('pointerdown', onDocumentPointerDown)
+  document.addEventListener('keydown', onDocumentKeydown, true)
+  window.addEventListener('scroll', onViewportChange, true)
+  window.addEventListener('resize', onViewportChange)
+})
+
+onBeforeUnmount(() => {
+  clearTimeout(actionMessageTimer)
+  cancelAnimationFrame(placeFrame)
+  document.removeEventListener('pointerdown', onDocumentPointerDown)
+  document.removeEventListener('keydown', onDocumentKeydown, true)
+  window.removeEventListener('scroll', onViewportChange, true)
+  window.removeEventListener('resize', onViewportChange)
+})
 
 // 队列获得焦点时用方向键移动选中；Home/End 跳到两端。
 const onKeydown = event => {
@@ -496,7 +591,7 @@ watch(() => wb.currentId, async () => {
   font-style: normal;
 }
 
-/* 行内操作：表格操作列与就地确认/原因面板 */
+/* 行内操作：表格操作列与确认/表单浮窗 */
 .wbq-actions {
   display: inline-flex;
   align-items: center;
@@ -517,20 +612,30 @@ watch(() => wb.currentId, async () => {
 .wbq-action:disabled { cursor: default; opacity: 0.5; }
 .wbq-action.is-pass { border-color: #98d3bd; background: #edf9f3; color: #126348; }
 .wbq-action.is-fail { border-color: #e6b5ae; background: #fff5f3; color: #9a332a; }
+/* 确认与表单浮窗：挂在 body 下（Teleport）贴着触发按钮定位的卡片。高度被可用空间限住时
+   （floatingPanelPosition）只有表单区滚动，标题、提示与按钮始终可见 */
 .wbq-action-panel {
+  position: fixed;
+  z-index: var(--z-dropdown, 1100);
   display: flex;
-  flex: none;
   flex-direction: column;
   gap: 8px;
-  padding: 10px 12px;
-  border-bottom: 1px solid var(--border-1, #f0f0f0);
-  background: var(--bg-muted, #f8fafc);
+  width: min(320px, calc(100vw - 16px));
+  margin: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--border-2, #e8e8e8);
+  border-radius: 8px;
+  background: var(--bg-container, #fff);
+  box-shadow: 0 6px 24px rgba(31, 42, 68, 0.16);
+  color: var(--text-1, #1f2937);
+  font-size: 12px;
 }
+.wbq-action-panel.has-fields { width: min(440px, calc(100vw - 16px)); }
 .wbq-action-title { display: flex; gap: 8px; align-items: baseline; margin: 0; font-size: 12px; color: var(--text-1, #1f2937); }
 .wbq-action-title span { overflow: hidden; color: var(--text-2, #475569); text-overflow: ellipsis; white-space: nowrap; }
 .wbq-action-confirm { margin: 0; color: var(--text-2, #475569); font-size: 12px; line-height: 18px; }
 /* 表单字段两列排布，多行文本通栏 */
-.wbq-action-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; }
+.wbq-action-fields { display: grid; flex: 0 1 auto; gap: 8px 12px; grid-template-columns: repeat(2, minmax(0, 1fr)); min-height: 0; overflow: auto; }
 .wbq-action-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; color: var(--text-2, #475569); font-size: 12px; }
 .wbq-action-field.is-textarea { grid-column: 1 / -1; }
 .wbq-action-field select,
@@ -798,6 +903,30 @@ watch(() => wb.currentId, async () => {
   font-weight: 600;
 }
 .wbq.is-platform .wbq-head span { text-align: center; }
+/* 表格网格线：单元格之间画列线，列表两侧补外框（与参考产品表格一致）。
+   行内边距改由单元格承担，列线通到行的上下边缘；文字靠上下内边距在 40px 行高里居中 */
+.wbq.is-platform .wbq-list {
+  border-right: 1px solid var(--table-border, #799fc4);
+  border-left: 1px solid var(--table-border, #799fc4);
+}
+.wbq.is-platform .wbq-row { align-items: stretch; padding: 0; }
+.wbq.is-platform .wbq-head span,
+.wbq.is-platform .wbq-cell {
+  box-sizing: border-box;
+  padding: 10px 8px;
+  border-right: 1px solid var(--table-row-line, #c9def4);
+  line-height: 18px;
+}
+.wbq.is-platform .wbq-head span:last-child,
+.wbq.is-platform .wbq-cell:last-child { border-right: 0; }
+/* 操作格只有按钮：用弹性居中，免得按钮的基线对齐把行高撑出 40px */
+.wbq.is-platform .wbq-cell[data-column="__actions"] {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding-top: 0;
+  padding-bottom: 0;
+}
 .wbq.is-platform .wbq-option {
   min-height: 40px;
   border-bottom: 1px solid var(--table-row-line, #c9def4);
@@ -848,7 +977,6 @@ watch(() => wb.currentId, async () => {
 }
 .wbq.is-platform .wbq-action:hover { background: #fff; opacity: 0.85; }
 .wbq.is-platform .wbq-action.is-fail { border-color: #f9523e; background: #f6faff; color: #f9523e; }
-.wbq.is-platform .wbq-action-panel { background: var(--bg-muted); border-bottom-color: var(--border-2); }
 .wbq.is-platform .wbq-action-message.is-ok { background: var(--color-primary-bg); color: var(--color-primary-active); }
 .wbq.is-platform .wbq-action-message.is-error { background: var(--color-danger-bg); color: var(--color-danger); }
 .wbq.is-platform .wbq-pager {

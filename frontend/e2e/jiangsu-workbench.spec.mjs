@@ -1,5 +1,7 @@
 import { expect, test } from 'playwright/test'
 import { WORK_ORDER_REVIEW_STATUS } from '../src/services/jiangsuWorkOrderReviewWorkspace.js'
+import { actionsColumnWidth, PLATFORM_CELL_CHROME, platformCellStyle, platformRowMinWidth } from '../src/components/workbench/workbenchCore.js'
+import { createSmartEventReviewQueue, createWorkOrderReviewQueue } from '../src/components/management/jiangsuReviewWorkbenchQueue.js'
 
 // 江苏工作台验收：智能事件沿用通用审核，故障工单使用当前研判版本提交反馈并留在原工单。
 
@@ -678,6 +680,26 @@ async function enterDetail(page, code = 'FA-3') {
   await row.getByRole('button', { name: '详情', exact: true }).click()
   await expect(page.locator('.wb-work [data-order-code]')).toHaveAttribute('data-order-code', code)
 }
+
+// 平台表格（队列页）的实测：表头与首行各列的宽度、列线、单元格高度
+const platformTable = page => page.evaluate(() => {
+  const round = value => Math.round(value * 10) / 10
+  const head = [...document.querySelectorAll('.wbq-head span')]
+  const row = document.querySelector('.wbq-option')
+  const cells = [...row.querySelectorAll('.wbq-cell')]
+  const line = element => getComputedStyle(element).borderRightStyle
+  return {
+    headWidths: head.map(cell => round(cell.getBoundingClientRect().width)),
+    widths: cells.map(cell => round(cell.getBoundingClientRect().width)),
+    headLines: head.map(line),
+    lines: cells.map(line),
+    heights: cells.map(cell => round(cell.getBoundingClientRect().height)),
+    headHeight: round(document.querySelector('.wbq-head').getBoundingClientRect().height),
+    rowHeight: round(row.getBoundingClientRect().height)
+  }
+})
+// 队列渲染时的列 = 场景声明的列 + 骨架追加的操作列（宽度按按钮估）
+const renderedColumns = queue => [...queue.columns, { key: '__actions', width: actionsColumnWidth(queue.rowActions) }]
 
 test('故障工单审核：队列浮层、左栏原始工单与详情信息', async ({ page }) => {
   const { state, errors, unexpected } = await open(page, { workbench: 'jiangsu-fault-work-order-review' })
@@ -1459,6 +1481,135 @@ test('视觉验收：队列页优先，详情页顶部图标下拉不遮挡下�
   await page.locator('.wbq-option').nth(1).click()
   await expect(page.locator('.wb-queue-pop')).toHaveCount(0)
   await expect(page.locator('.wb-work [data-order-code]')).toHaveAttribute('data-order-code', 'FA-2')
+})
+
+test('平台表格：列宽按基准成比例分摊，列间有分隔线且通到行边', async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 })
+  const { errors, unexpected } = await open(page, { workbench: 'jiangsu-fault-work-order-review' })
+  const wide = await platformTable(page)
+  const columns = renderedColumns(createWorkOrderReviewQueue(async () => ({})))
+
+  // 宽屏：多出来的宽度由各列一起分，不由标题列独占。浏览器先给每个单元格留出内边距与列线
+  // （末列没有列线），余下的宽度才按基准占比分
+  const chrome = index => PLATFORM_CELL_CHROME - (index === columns.length - 1 ? 1 : 0)
+  const bases = columns.map(column => Number.parseFloat(platformCellStyle(column).flex))
+  const total = bases.reduce((sum, base) => sum + base, 0)
+  const inner = wide.widths.reduce((sum, width) => sum + width, 0)
+  const shared = inner - columns.reduce((sum, _, index) => sum + chrome(index), 0)
+  bases.forEach((base, index) => {
+    expect(Math.abs(wide.widths[index] - (chrome(index) + shared * base / total)), `第 ${index} 列 ${columns[index].key}`).toBeLessThan(1)
+    // 表头与单元格同宽，列线才对得齐
+    expect(Math.abs(wide.headWidths[index] - wide.widths[index])).toBeLessThan(0.6)
+  })
+
+  // 列线：除最后一列外，表头与单元格的右侧都是实线；单元格与表头同高，列线通到行的上下边缘
+  for (const lines of [wide.headLines, wide.lines]) {
+    expect(lines.slice(0, -1).every(style => style === 'solid')).toBe(true)
+    expect(lines.at(-1)).toBe('none')
+  }
+  expect(wide.rowHeight).toBe(wide.headHeight)
+  expect(wide.heights.every(height => height === wide.headHeight - 1)).toBe(true)
+  expect(errors).toEqual([])
+  expect(unexpected).toEqual([])
+
+  // 智能事件列更多。行宽不够时固定列保持放得下内容的宽度，余下的都给标题列
+  const narrow = await page.context().newPage()
+  await narrow.setViewportSize({ width: 1100, height: 800 })
+  const smartColumns = renderedColumns(createSmartEventReviewQueue(async () => ({})))
+  const smartState = await open(narrow, { workbench: 'jiangsu-smart-event-review' })
+  const tight = await platformTable(narrow)
+  let fixed = 0
+  smartColumns.forEach((column, index) => {
+    if (!column.width) return
+    expect(Math.abs(tight.widths[index] - Number.parseFloat(platformCellStyle(column).minWidth))).toBeLessThan(1)
+    fixed += tight.widths[index]
+  })
+  expect(Math.abs(tight.widths[1] - (tight.widths.reduce((sum, width) => sum + width, 0) - fixed))).toBeLessThan(1)
+
+  // 再窄下去标题列也收到下限：整行横向滚动，操作列的按钮不被裁掉，滚到右侧后「详情」可点
+  await narrow.setViewportSize({ width: 900, height: 700 })
+  const scrolled = await narrow.evaluate(() => {
+    const list = document.querySelector('.wbq-list')
+    const row = document.querySelector('.wbq-option')
+    const actions = row.querySelector('.wbq-cell[data-column="__actions"]')
+    return {
+      clientWidth: list.clientWidth,
+      scrollWidth: list.scrollWidth,
+      rowWidth: Math.round(row.getBoundingClientRect().width),
+      actionsClipped: actions.scrollWidth > actions.clientWidth + 1
+    }
+  })
+  expect(scrolled.scrollWidth).toBeGreaterThan(scrolled.clientWidth)
+  expect(scrolled.rowWidth).toBe(platformRowMinWidth(smartColumns))
+  expect(scrolled.actionsClipped).toBe(false)
+  await narrow.evaluate(() => { document.querySelector('.wbq-list').scrollLeft = 10000 })
+  await expect(narrow.locator('.wbq-option').first().getByRole('button', { name: '详情', exact: true })).toBeInViewport()
+  await narrow.close()
+  expect(smartState.errors).toEqual([])
+  expect(smartState.unexpected).toEqual([])
+})
+
+// 行内操作的确认与表单是浮窗：贴着所点的按钮、不挤占列表、不出视口；Esc 收起并把焦点还给触发按钮，
+// 填了内容时点外面不收起（免得误触丢字）；在详情页顶部队列下拉里操作时，浮窗不会被当成点到下拉外面。
+test('行内操作浮窗：贴着按钮弹出、不挤占列表，Esc 与点外面收起并归还焦点', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const { state, errors, unexpected } = await open(page, { workbench: 'jiangsu-fault-work-order-review' })
+  const panel = page.locator('.wbq-action-panel')
+  const rows = page.locator('.wbq-option')
+  const listTop = (await page.locator('.wbq-list').boundingBox()).y
+  const pass = rows.filter({ hasText: 'FA-3' }).getByRole('button', { name: '通过', exact: true })
+
+  // 通过：浮窗出现在按钮正下方、以按钮水平居中（靠右时夹到视口留白内），列表没有被往下挤
+  await pass.click()
+  await expect(panel).toBeVisible()
+  const passBox = await pass.boundingBox()
+  const panelBox = await panel.boundingBox()
+  const { width: viewportWidth, height: viewportHeight } = page.viewportSize()
+  expect((await page.locator('.wbq-list').boundingBox()).y).toBe(listTop)
+  expect(Math.abs(panelBox.y - (passBox.y + passBox.height + 6))).toBeLessThan(1)
+  expect(Math.abs(panelBox.x - Math.min(passBox.x + passBox.width / 2 - panelBox.width / 2, viewportWidth - panelBox.width - 8))).toBeLessThan(1)
+  expect(panelBox.y + panelBox.height).toBeLessThanOrEqual(viewportHeight - 8)
+  // 没有输入控件时焦点落在确认按钮上；Esc 收起浮窗并回到触发按钮
+  await expect(panel.getByRole('button', { name: '确认通过' })).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(panel).toHaveCount(0)
+  await expect(pass).toBeFocused()
+
+  // 不通过：填了原因后点浮窗外面不收起；清空后点外面收起。两种情况都没有提交
+  await rows.filter({ hasText: 'FA-3' }).getByRole('button', { name: '不通过', exact: true }).click()
+  await panel.locator('textarea').fill('恢复复测记录缺失')
+  await page.mouse.click(700, 460)
+  await expect(panel).toBeVisible()
+  await panel.locator('textarea').fill('')
+  await page.mouse.click(700, 460)
+  await expect(panel).toHaveCount(0)
+  expect(state.feedback).toEqual([])
+
+  // 视口很矮、按钮贴近视口下缘：浮窗翻到按钮上方，不盖住按钮
+  await page.setViewportSize({ width: 1440, height: 300 })
+  const lowPass = rows.filter({ hasText: 'FA-2' }).getByRole('button', { name: '通过', exact: true })
+  await lowPass.click()
+  await expect(panel).toBeVisible()
+  const [lowBox, aboveBox] = await Promise.all([lowPass.boundingBox(), panel.boundingBox()])
+  expect(aboveBox.y).toBeGreaterThanOrEqual(8)
+  expect(aboveBox.y + aboveBox.height).toBeLessThanOrEqual(lowBox.y)
+  await page.keyboard.press('Escape')
+  await expect(panel).toHaveCount(0)
+
+  // 详情页顶部队列下拉里操作：点浮窗里面不算点到下拉外面，Esc 也只收浮窗
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await enterDetail(page, 'FA-2')
+  await openQueue(page)
+  await page.locator('.wb-queue-pop .wbq-option').filter({ hasText: 'FA-3' }).getByRole('button', { name: '通过', exact: true }).click()
+  await expect(panel).toBeVisible()
+  await panel.locator('.wbq-action-confirm').click()
+  await expect(page.locator('.wb-queue-pop')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(panel).toHaveCount(0)
+  await expect(page.locator('.wb-queue-pop')).toBeVisible()
+  expect(state.feedback).toEqual([])
+  expect(errors).toEqual([])
+  expect(unexpected).toEqual([])
 })
 
 test('视觉验收：智能事件详情两栏——左栏事件档案、右栏事件脉络时序图', async ({ page }, testInfo) => {

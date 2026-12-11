@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { test } from 'node:test'
+import { PLATFORM_CELL_CHROME } from './workbenchCore.js'
 
 const read = name => fs.readFileSync(path.join(import.meta.dirname, name), 'utf8')
 
@@ -44,6 +45,15 @@ test('默认队列按声明的筛选与列渲染，方向键移动选中', () =>
   // 阶段筛选是骨架自带的控件：场景没有声明筛选时也必须可用，否则只有已结束项的工作台会是一座空城
   assert.doesNotMatch(queue, /v-if="filterDefs\.length"/)
   assert.match(queue, /<span>阶段<\/span>/)
+})
+
+test('平台表格的列宽常量与皮肤里的单元格内边距、列线一致', () => {
+  // 固定列的下限 = 内容宽度 + PLATFORM_CELL_CHROME：内边距或列线改了而常量没跟上，固定列的内容就会被截。
+  const rule = /\.wbq\.is-platform \.wbq-head span,\s*\.wbq\.is-platform \.wbq-cell \{([^}]*)\}/.exec(read('WorkbenchQueue.vue'))?.[1]
+  assert.ok(rule, '没找到平台皮肤的单元格规则')
+  const padding = /padding: \d+px (\d+)px;/.exec(rule)
+  const line = /border-right: (\d+)px solid/.exec(rule)
+  assert.equal(Number(padding[1]) * 2 + Number(line[1]), PLATFORM_CELL_CHROME)
 })
 
 test('队列优先场景先渲染全宽队列页，详情页用顶部图标下拉切换', () => {

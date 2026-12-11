@@ -67,7 +67,9 @@ const workOrderQueueFilters = ({ siteOptions, statusOptions }) => [
   { ...DATE_FILTER, label: '更新时间' }
 ]
 
-// 审核标题普遍较长，两列固定列只留刚好放下四字文案与阶段标记的宽度，其余都给标题。
+// 队列固定列的 width 是该列要放得下的内容宽度，按真实数据量取：23 位工单号约 161px、10 字站点名 130px、
+// 8 字事件类型 104px、"需要补证"四字 48px、六字状态 72px、时间 "12-11 07:21" 68px。平台皮肤在行宽充裕时
+// 按这些宽度成比例分摊整行（宽屏各列一起变宽），行宽不够时固定列保持这个宽度，由不声明宽度的标题列吸收收缩。
 const decisionLabel = item => REVIEW_DECISION_LABELS[item.decision] || item.decision || '—'
 
 // 与任务调度中心一致：按浏览器本地时区取"完成时间"所在日期，再与起止日期比较。
@@ -87,12 +89,12 @@ const shortStamp = value => {
 // 故障工单队列表格：按运维平台故障工单列表取可用字段（站点/工单号/标题/状态/时间），
 // 再补本工作台需要的 AI 建议；平台独有的工单节点、运维单位等队列接口不返回。
 const WORK_ORDER_QUEUE_COLUMNS = [
-  { key: 'site', label: '站点', width: 88, format: item => item.site || '—' },
-  { key: 'workingOrderCode', label: '工单号', width: 118, format: item => item.subjectId },
+  { key: 'site', label: '站点', width: 92, format: item => item.site || '—' },
+  { key: 'workingOrderCode', label: '工单号', width: 168, format: item => item.subjectId },
   { key: 'title', label: '工单标题' },
-  { key: 'decision', label: 'AI 建议', width: 72, format: decisionLabel },
-  { key: 'stage', label: '审核状态', width: 88, format: item => workOrderReviewStatus(item.review) },
-  { key: 'occurredAt', label: '更新时间', width: 100, format: item => shortStamp(item.occurredAt) }
+  { key: 'decision', label: 'AI 建议', width: 52, format: decisionLabel },
+  { key: 'stage', label: '审核状态', width: 72, format: item => workOrderReviewStatus(item.review) },
+  { key: 'occurredAt', label: '更新时间', width: 70, format: item => shortStamp(item.occurredAt) }
 ]
 
 // 待人工反馈且版本完整时可以反馈；与详情页共用同一套 target/body 校验。
@@ -212,13 +214,13 @@ export function toSmartEventItem(row, orderTypes = []) {
 // 智能事件队列表格：与故障工单队列同一版式（站点 / 标题 / AI 建议 / 状态 / 更新时间），
 // 再补事件类型与建议等级。
 const SMART_EVENT_QUEUE_COLUMNS = [
-  { key: 'site', label: '站点', width: 96, format: item => item.site || '—' },
+  { key: 'site', label: '站点', width: 130, format: item => item.site || '—' },
   { key: 'title', label: '事件' },
-  { key: 'type', label: '事件类型', width: 96, format: item => item.row.event_type || '—' },
-  { key: 'level', label: '建议等级', width: 64, format: item => item.row.ai_suggested_level || '—' },
-  { key: 'decision', label: 'AI 建议', width: 72, format: decisionLabel },
-  { key: 'stage', label: '事件状态', width: 92, format: item => item.row.status || '待复核' },
-  { key: 'occurredAt', label: '更新时间', width: 100, format: item => shortStamp(item.occurredAt) }
+  { key: 'type', label: '事件类型', width: 104, format: item => item.row.event_type || '—' },
+  { key: 'level', label: '建议等级', width: 50, format: item => item.row.ai_suggested_level || '—' },
+  { key: 'decision', label: 'AI 建议', width: 52, format: decisionLabel },
+  { key: 'stage', label: '事件状态', width: 72, format: item => item.row.status || '待复核' },
+  { key: 'occurredAt', label: '更新时间', width: 70, format: item => shortStamp(item.occurredAt) }
 ]
 
 const optionList = values => optionsFromValues(Array.isArray(values) ? values : [])
