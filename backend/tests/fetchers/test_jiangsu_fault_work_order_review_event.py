@@ -413,7 +413,15 @@ async def test_fetcher_publishes_qc_review_event_and_evidence_pack(tmp_path, mon
         work_order_tool=work_order_tool,
         detail_tool=FakeDetailTool(),
         station_data_tool=FakeStationDataTool(),
-        station_alarm_tool=FakeSimpleTool(),
+        station_alarm_tool=FakeSimpleTool([{
+            "station": {"station_code": "3003A"},
+            "result": {"alarmLogs": [
+                {"alarmType": 231, "description": "【数据库有高CPU占用】数值：2750"},
+                {"alarmType": 0, "description": "软件句柄数高"},
+                {"alarmType": 1216, "description": "【采样总管温度】数值：19.8"},
+            ]},
+            "success": True,
+        }]),
         environment_tool=FakeSimpleTool({"tableData": []}),
         qc_history_tool=qc_history_tool,
         qc_status_tool=FakeSimpleTool({"jsonStr": json.dumps(status_payload, ensure_ascii=False)}),
@@ -454,6 +462,13 @@ async def test_fetcher_publishes_qc_review_event_and_evidence_pack(tmp_path, mon
     assert evidence["quality_control"]["task_details"][0]["status_detail"]["history_detail"]["QCResult"] == "合格"
     assert curve_tool.calls[0]["start_time"] == "2026-09-02 00:00:00"
     assert curve_tool.calls[0]["end_time"] == "2026-09-02 01:05:30"
+    alarm_rows = evidence["station_alarm_logs"]["data"][0]["result"]["alarmLogs"]
+    assert [row["description"] for row in alarm_rows] == ["【采样总管温度】数值：19.8"]
+    assert evidence["station_alarm_logs"]["metadata"]["alarm_filter"] == {
+        "source_record_count": 3,
+        "diagnostic_record_count": 1,
+        "suppressed_record_count": 2,
+    }
 
 
 @pytest.mark.asyncio

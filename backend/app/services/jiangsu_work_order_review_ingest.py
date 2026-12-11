@@ -20,6 +20,7 @@ from typing import Any
 import structlog
 
 from app.services.jiangsu_work_order_review import save_evidence
+from app.tools.jiangsu.legacy_evidence import filter_diagnostic_alarm_rows
 from app.tools.jiangsu.review_evidence import (
     COMPARISON_POLLUTANTS,
     POLLUTANT_ROW_KEYS,
@@ -343,10 +344,19 @@ def _alarms_source(pack: dict[str, Any]) -> dict[str, Any]:
         isinstance(row, dict) and ("result" in row or "station" in row) for row in wrapper_rows
     ):
         raw_rows = wrapper_rows
+    # 站房告警与数采自监控同源：数据库/进程资源类告警不能作为监测数据诊断证据。
+    # 必须在截断到 50 条之前过滤，否则噪声会挤掉真正的诊断告警。
+    raw_rows, alarm_filter = filter_diagnostic_alarm_rows(raw_rows)
     logs = [parsed for row in raw_rows[:_MAX_ALARM_ROWS] if (parsed := _alarm_row(row))]
-    return {"status": str(payload.get("status") or ("success" if logs else "empty")),
-            "record_count": len(logs), "summary": "站房设备告警（当前清单，不按时间窗过滤）",
-            "data": {"alarm_logs": logs}}
+    status = str(payload.get("status") or ("success" if logs else "empty"))
+    if status == "success" and not logs:
+        status = "empty"
+    summary = "站房设备告警（当前清单，不按时间窗过滤）"
+    if alarm_filter["suppressed_record_count"]:
+        summary += f"；已过滤 {alarm_filter['suppressed_record_count']} 条非诊断系统告警"
+    return {"status": status,
+            "record_count": len(logs), "summary": summary,
+            "data": {"alarm_logs": logs, "alarm_filter": alarm_filter}}
 
 
 def _pivot_env_rows(rows: list[Any]) -> list[dict[str, Any]]:

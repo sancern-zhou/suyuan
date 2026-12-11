@@ -32,6 +32,7 @@ from app.tools.jiangsu.fault_diagnosis import (
     JiangsuStationAlarmLogsTool,
     JiangsuStationEnvironmentHistoryDbTool,
 )
+from app.tools.jiangsu.legacy_evidence import filter_diagnostic_alarm_rows
 from app.tools.jiangsu.result_filter import compact_air_quality_records
 from app.tools.jiangsu.review_station_selection import select_district_stations
 from app.tools.jiangsu.station_data import JiangsuStationDataTool
@@ -218,6 +219,52 @@ def _compact_result(result: Any, *, max_records: int = EVIDENCE_MAX_RECORDS) -> 
         "record_count": record_count,
         "returned_records": min(record_count, max_records) if isinstance(data, list) else record_count,
         "data": compact_data,
+    }
+
+
+def _filter_station_alarm_result(result: Any) -> Any:
+    """剔除数据库/进程资源类站房自监控告警，保留可用于监测诊断的告警。
+
+    站房告警工具可能返回两类形态：按站点包装的 ``[{station, result: {alarmLogs}}]``，
+    或直接返回告警行列表。两种形态都在压缩入包前过滤，避免噪声占用条数上限。
+    """
+    if not isinstance(result, dict) or not isinstance(result.get("data"), list):
+        return result
+    data = result["data"]
+    wrappers = [item for item in data if isinstance(item, dict) and isinstance(item.get("result"), dict)]
+    source_count = 0
+    diagnostic_count = 0
+    if wrappers:
+        filtered_data = []
+        for item in data:
+            if not isinstance(item, dict) or not isinstance(item.get("result"), dict):
+                filtered_data.append(item)
+                continue
+            rows, stats = filter_diagnostic_alarm_rows(item["result"].get("alarmLogs") or [])
+            source_count += stats["source_record_count"]
+            diagnostic_count += stats["diagnostic_record_count"]
+            filtered_data.append({**item, "result": {**item["result"], "alarmLogs": rows}})
+    else:
+        filtered_data, stats = filter_diagnostic_alarm_rows(data)
+        source_count = stats["source_record_count"]
+        diagnostic_count = stats["diagnostic_record_count"]
+    suppressed = source_count - diagnostic_count
+    metadata = dict(result.get("metadata") or {})
+    metadata["record_count"] = diagnostic_count
+    metadata["alarm_filter"] = {
+        "source_record_count": source_count,
+        "diagnostic_record_count": diagnostic_count,
+        "suppressed_record_count": suppressed,
+    }
+    return {
+        **result,
+        "data": filtered_data,
+        "record_count": diagnostic_count,
+        "metadata": metadata,
+        "summary": (
+            f"站房告警查询完成：保留 {diagnostic_count} 条诊断告警，"
+            f"过滤 {suppressed} 条非诊断性系统告警。"
+        ),
     }
 
 
@@ -1750,7 +1797,7 @@ class JiangsuFaultWorkOrderReviewEventFetcher(DataFetcher):
         device = _device_from_order(order, detail)
         work_order_detail_payload = _compact_result(detail_result, max_records=1)
         monitoring_payload = monitoring if isinstance(monitoring, dict) else _compact_result(monitoring)
-        station_alarm_payload = _compact_result(station_alarm)
+        station_alarm_payload = _compact_result(_filter_station_alarm_result(station_alarm))
         environment_payload = _compact_result(environment)
         same_city_monitoring_payload = _compact_same_city_monitoring_payload(same_city_monitoring)
         same_city_raw_resource = None

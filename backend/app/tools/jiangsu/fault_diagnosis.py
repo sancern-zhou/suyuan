@@ -3304,14 +3304,18 @@ class JiangsuReviewEvidenceTool(LLMTool):
 
     async def _fetch_alarms_module(self, station: dict[str, Any]) -> dict[str, Any]:
         result = await self._local_alarm_result(station)
-        logs = result.get("alarmLogs") or []
+        # 延迟导入：legacy_evidence 反向引用本模块的鉴权客户端。
+        from app.tools.jiangsu.legacy_evidence import filter_diagnostic_alarm_rows
+
+        logs, alarm_filter = filter_diagnostic_alarm_rows(result.get("alarmLogs") or [])
         statistics = result.get("alarmStatistics") or []
-        return {"module": "alarms", "status": "success",
+        return {"module": "alarms", "status": "success" if logs else "empty",
                 "record_count": len(logs),
                 "truncated": len(logs) > self._MODULE_ALARM_LOG_LIMIT,
                 "alarm_logs": logs[:self._MODULE_ALARM_LOG_LIMIT],
                 "alarm_statistics": statistics,
-                "alarm_state": result.get("alarmState") or {}}
+                "alarm_state": result.get("alarmState") or {},
+                "alarm_filter": alarm_filter}
 
     async def _local_alarm_result(self, station: dict[str, Any]) -> dict[str, Any]:
         """站房告警走本地分片(与 jiangsu_fetch_station_alarm_logs 同一数据源)。"""

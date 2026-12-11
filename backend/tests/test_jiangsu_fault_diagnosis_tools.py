@@ -1292,6 +1292,34 @@ async def test_review_evidence_modules_gather_alarm_env_qc_in_parallel(monkeypat
 
 
 @pytest.mark.asyncio
+async def test_review_evidence_alarm_module_filters_system_resource_noise(monkeypatch):
+    async def fake_local_alarm_result(self, station):
+        return {
+            "alarmLogs": [
+                {"alarmType": "231", "description": "【数据库有高CPU占用】数值：2750"},
+                {"alarmType": "8", "description": "数据库被其他软件打开"},
+                {"alarmType": "0", "description": "软件句柄数高"},
+                {"alarmType": "1216", "description": "【采样总管温度】数值：19.8"},
+            ],
+            "alarmStatistics": [{"name": "动力环境", "count": 4}],
+            "alarmState": {"staTemp": 1},
+        }
+
+    monkeypatch.setattr(JiangsuReviewEvidenceTool, "_local_alarm_result", fake_local_alarm_result)
+
+    module = await JiangsuReviewEvidenceTool()._fetch_alarms_module({"station_code": "3062A"})
+
+    assert module["status"] == "success"
+    assert module["record_count"] == 1
+    assert [row["description"] for row in module["alarm_logs"]] == ["【采样总管温度】数值：19.8"]
+    assert module["alarm_filter"] == {
+        "source_record_count": 4,
+        "diagnostic_record_count": 1,
+        "suppressed_record_count": 3,
+    }
+
+
+@pytest.mark.asyncio
 async def test_review_evidence_module_failure_degrades_without_breaking_chart(monkeypatch):
     async def fake_ods(sql, *args):
         if "alarmlog_2026_" in sql:

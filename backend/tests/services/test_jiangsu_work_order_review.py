@@ -133,6 +133,39 @@ def test_build_workbench_package_keeps_all_detected_pollutants():
     assert single["sources"]["station_hour"]["data"]["pollutants"] == ["PM10"]
 
 
+def test_build_workbench_package_filters_non_diagnostic_alarm_rows():
+    from app.services.jiangsu_work_order_review_ingest import build_workbench_package
+
+    pack = {
+        "work_order_code": "FA-ALARM-FILTER",
+        "station": {"station_name": "金湖二中", "station_code": "3062A"},
+        "evidence_time_window": {"start": "2026-12-08 00:00:00", "end": "2026-12-09 23:59:59"},
+        "station_alarm_logs": {
+            "success": True, "status": "success",
+            "data": [{
+                "station": {"station_code": "3062A"},
+                "result": {"alarmLogs": [
+                    {"alarmType": "231", "description": "【数据库有高CPU占用】数值：2750"},
+                    {"alarmType": "0", "description": "软件句柄数高"},
+                    {"alarmType": "1216", "description": "【采样总管温度】数值：19.8"},
+                ]},
+                "success": True,
+            }],
+        },
+    }
+
+    source = build_workbench_package(pack)["sources"]["alarms"]
+
+    assert source["record_count"] == 1
+    assert [row["description"] for row in source["data"]["alarm_logs"]] == ["【采样总管温度】数值：19.8"]
+    assert source["data"]["alarm_filter"] == {
+        "source_record_count": 3,
+        "diagnostic_record_count": 1,
+        "suppressed_record_count": 2,
+    }
+    assert "已过滤 2 条非诊断系统告警" in source["summary"]
+
+
 def test_build_workbench_package_keeps_five_minute_flags_and_coverage():
     from app.services.jiangsu_work_order_review_ingest import build_workbench_package
 
