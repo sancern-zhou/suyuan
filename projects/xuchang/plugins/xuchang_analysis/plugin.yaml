@@ -6,6 +6,6 @@ risk: read
 default_enabled: true
 tools:
   resident: []
-  deferred: [aggregate_data, get_nearby_stations, get_dust_data, get_fire_hotspots, deep_trace_workflow]
+  deferred: [aggregate_data]
 requires: []
 skills: []

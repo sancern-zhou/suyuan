@@ -22,13 +22,11 @@ def test_xuchang_catalog_declares_direct_monitoring_packages():
         "spreadsheet",
         "presentation",
         "xuchang_sources",
-        "xuchang_satellite",
         "xuchang_analysis",
         "xuchang_visual",
         "xuchang_documents",
         "xuchang_task_coordination",
         "xuchang_ops",
-        "xuchang_gfs",
     }.issubset(available)
     assert "report_publish" not in available
 
@@ -55,7 +53,7 @@ def test_xuchang_default_plugins_fit_budget_and_keep_core_capabilities(monkeypat
     enabled = {plugin.id for plugin in resolution.enabled.plugins}
     assert {"air_monitoring", "meteorology", "knowledge_base", "charts",
             "compute", "xuchang_sources", "report_package", "word_document",
-            "spreadsheet", "presentation", "xuchang_satellite",
+            "spreadsheet", "presentation",
             "xuchang_analysis"}.issubset(enabled)
     assert {"xuchang_cube_metrics", "create_business_chart", "execute_python",
             "knowledge_qa_workflow"}.issubset(resolution.enabled.resident_tools)

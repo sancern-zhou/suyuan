@@ -179,13 +179,11 @@ backend:
       - spreadsheet
       - presentation
       - xuchang_sources
-      - xuchang_satellite
       - xuchang_analysis
       - xuchang_visual
       - xuchang_documents
       - xuchang_task_coordination
       - xuchang_ops
-      - xuchang_gfs
     default_enabled:
       - air_monitoring
       - meteorology
@@ -197,7 +195,6 @@ backend:
       - spreadsheet
       - presentation
       - xuchang_sources
-      - xuchang_satellite
       - xuchang_analysis
     # 共享包只补许昌专属工具，不覆盖共享清单；项目清单按 id 整体替换共享清单。
     extensions:
@@ -232,8 +229,6 @@ backend:
         示范区:
           - [113.854800, 34.085700]
   tools:
-    - get_gems_image
-    - get_sentinel5p_image
     - analyze_xuchang_upwind_permit_sources
     - query_xuchang_emission_inventory
     - query_airdata_platform

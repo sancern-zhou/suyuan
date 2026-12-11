@@ -31,6 +31,8 @@ LLM Tools
 - 已支持的专用业务图型 → 所有模式必须使用 create_business_chart，优先于模式默认工具
 """
 
+import importlib
+
 import structlog
 
 from app.project_config.loader import load_project_context
@@ -67,6 +69,35 @@ def is_project_tool_enabled(
 def is_project_tool_disabled(context: ProjectContext, tool_name: str) -> bool:
     """Return whether the active project explicitly disables a shared tool."""
     return tool_name in context.manifest.backend.disabled_tools
+
+
+def _register_project_specific_tools(context: ProjectContext, registry: ToolRegistry) -> None:
+    """Load the active project's own tool registration module, if any.
+
+    共享层只提供入口；项目专属工具实现与注册放在 ``app.tools.<project>`` 项目路径下，
+    其他项目分支不会导入，避免项目代码进入共享层。
+    """
+    project = (getattr(context.manifest, "project", "") or "").replace("-", "_")
+    if not project:
+        return
+    module_path = f"app.tools.{project}.registration"
+    try:
+        module = importlib.import_module(module_path)
+    except ModuleNotFoundError as exc:
+        if exc.name == module_path:
+            return
+        logger.warning("project_tool_module_failed", project=project, error=str(exc))
+        return
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("project_tool_module_failed", project=project, error=str(exc))
+        return
+    register = getattr(module, "register_project_tools", None)
+    if register is None:
+        return
+    try:
+        register(registry, context)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("project_tools_registration_failed", project=project, error=str(exc))
 
 
 def _register_gis_tools(registry: ToolRegistry) -> None:
@@ -1362,78 +1393,7 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
     except ImportError as e:
         logger.warning("tool_import_failed", tool="knowledge_document_reader", error=str(e))
 
-    # 许昌分支保留、main 已移除的工具：许昌 project.yaml / 插件仍在声明，按项目门控注册。
-    try:
-        from app.tools.query.get_fire_hotspots.tool import GetFireHotspotsTool
-        registry.register(GetFireHotspotsTool(), priority=40)
-        logger.info("tool_loaded", tool="get_fire_hotspots")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="get_fire_hotspots", error=str(e))
-
-    try:
-        from app.tools.query.get_dust_data.tool import GetDustDataTool
-        registry.register(GetDustDataTool(), priority=50)
-        logger.info("tool_loaded", tool="get_dust_data")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="get_dust_data", error=str(e))
-
-    try:
-        from app.tools.query.get_nearby_stations.tool import GetNearbyStationsTool
-        registry.register(GetNearbyStationsTool(), priority=70)
-        logger.info("tool_loaded", tool="get_nearby_stations")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="get_nearby_stations", error=str(e))
-
-    if is_project_tool_enabled(context, "satellite", "get_gems_image"):
-        try:
-            from app.tools.query.get_gems_image.tool import GetGemsImageTool
-            registry.register(GetGemsImageTool(), priority=43)
-            logger.info("tool_loaded", tool="get_gems_image")
-        except ImportError as e:
-            logger.warning("tool_import_failed", tool="get_gems_image", error=str(e))
-
-    if is_project_tool_enabled(context, "satellite", "get_sentinel5p_image"):
-        try:
-            from app.tools.query.get_sentinel5p_image.tool import GetSentinel5PImageTool
-            registry.register(GetSentinel5PImageTool(), priority=43)
-            logger.info("tool_loaded", tool="get_sentinel5p_image")
-        except ImportError as e:
-            logger.warning("tool_import_failed", tool="get_sentinel5p_image", error=str(e))
-
-    try:
-        from app.tools.query.execute_bigdata_sql_query.tool import ExecuteBigDataSQLQueryTool
-        registry.register(ExecuteBigDataSQLQueryTool(), priority=47)
-        logger.info("tool_loaded", tool="execute_bigdata_sql_query")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="execute_bigdata_sql_query", error=str(e))
-
-    try:
-        from app.tools.external_data.gfs_downloader.tool import GFSDownloaderTool
-        registry.register(GFSDownloaderTool(), priority=80)
-        logger.info("tool_loaded", tool="download_gfs_data")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="download_gfs_data", error=str(e))
-
-    try:
-        from app.tools.external_data.gfs_processor.tool import GFSProcessorTool
-        registry.register(GFSProcessorTool(), priority=85)
-        logger.info("tool_loaded", tool="process_gfs_data")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="process_gfs_data", error=str(e))
-
-    try:
-        from app.tools.utility.vectorize_document_tool import VectorizeDocumentTool
-        registry.register(VectorizeDocumentTool(), priority=309)
-        logger.info("tool_loaded", tool="vectorize_document")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="vectorize_document", error=str(e))
-
-    try:
-        from app.tools.workflow.deep_trace_workflow import DeepTraceWorkflow
-        registry.register(DeepTraceWorkflow(), priority=47)
-        logger.info("tool_loaded", tool="deep_trace_workflow")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="deep_trace_workflow", error=str(e))
+    _register_project_specific_tools(context, registry)
 
     logger.info(
         "global_tool_registry_created",

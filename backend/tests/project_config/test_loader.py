@@ -79,8 +79,6 @@ def test_xuchang_project_composes_shared_and_customer_modules():
     ]
     assert context.manifest.frontend.agent_platform_layout == "scenes"
     assert context.manifest.backend.tools == [
-        "get_gems_image",
-        "get_sentinel5p_image",
         "analyze_xuchang_upwind_permit_sources",
         "query_xuchang_emission_inventory",
         "query_airdata_platform",
@@ -129,10 +127,11 @@ def test_default_project_does_not_enable_satellite_project_tools():
 def test_xuchang_project_enables_only_declared_satellite_tools():
     context = load_project_context("xuchang", repo_root=REPO_ROOT)
 
-    assert tools_module.is_project_tool_enabled(
+    # 卫星取图工具 2026-12 复核无实际调用，已随插件清理；模块与 fetcher 仍保留。
+    assert not tools_module.is_project_tool_enabled(
         context, "satellite", "get_gems_image"
     )
-    assert tools_module.is_project_tool_enabled(
+    assert not tools_module.is_project_tool_enabled(
         context, "satellite", "get_sentinel5p_image"
     )
     assert not tools_module.is_project_tool_enabled(

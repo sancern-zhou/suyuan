@@ -6,6 +6,6 @@ risk: write
 default_enabled: false
 tools:
   resident: []
-  deferred: [parse_pdf, vectorize_document, knowledge_graph_build]
+  deferred: [parse_pdf, knowledge_graph_build]
 requires: []
 skills: []
