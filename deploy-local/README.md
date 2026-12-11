@@ -15,7 +15,7 @@
 | 独立 bge-m3 嵌入服务（web/worker 共享一份权重） | 8020 | `suyuan-embedding` |
 | 前端静态服务 + 反向代理 | 5176 | `suyuan-frontend` |
 | Redis | 6379 | `suyuan-redis` |
-| PostgreSQL（会话库） | 5433 | `suyuan-pgsql` |
+| PostgreSQL（本机主库：会话/气象/运维 mart/应用表） | 5433 | `suyuan-pgsql` |
 | Qdrant（本地向量库） | 6334 | `suyuan-qdrant` |
 
 web/worker 服务声明依赖 `suyuan-embedding`（WinSW `<depend>`），开机自启时嵌入服务先起；`.env.guangdong` 的 `EMBEDDING_SERVICE_URL=http://127.0.0.1:8020` 使两者走远程嵌入，不再各自加载约 1G 的 bge-m3 权重，web 多开 worker 不受模型内存约束。
@@ -127,6 +127,7 @@ python deploy-local\restart-backend-tree.py suyuan-worker 8011
 - **Quarto 1.10.19** 已安装（`C:\Program Files\Quarto\bin`）：`render_report_package`（工单月报 docx/html 渲染）依赖 `quarto` CLI，缺失时报告包只有 report.qmd 无渲染产物。安装后需重启 web+worker 服务使进程 PATH 生效。
 - **bge-m3 本地模型**：`backend\models\bge-m3-model\`（自 hf-mirror.com 下载）。由独立嵌入服务 `suyuan-embedding`（127.0.0.1:8020，启动即加载，`M:\suyuan-tools\winsvcs\suyuan-embedding\`）持有全机唯一一份权重；web/worker 经 `EMBEDDING_SERVICE_URL` 远程调用，仅在嵌入服务不可用回退时才各自加载。
 - **本地 Qdrant**（Windows 服务 `suyuan-qdrant`，`M:\suyuan-tools\winsvcs\suyuan-qdrant\`）：HTTP 127.0.0.1:6334（gRPC 6335），存储 `M:\suyuan-tools\qdrant\storage`。知识库 `vector_store_scope=local` 走 `LOCAL_QDRANT_*`。中心 Qdrant（`180.184.30.94:6333`）当前对创建集合等写请求重置连接（读正常），新建知识库须用 `local` scope。
+- **主库已本地化（2026-12-11）**：远端 `weather_db`（180.184.30.94:5432）不稳定，`DATABASE_URL` 已整体切到本机 `127.0.0.1:5433/suyuan_app`（与会话/气象/mart 同库），存量活跃表经 `deploy\postgres\backfill_main_tables.py` 回补。远端仅保留两类连接：`KNOWLEDGE_DATABASE_URL`（知识库，含 PG 大对象原文件）与发布数据走的 SQL Server `XcAiDb`（`query_xcai_city_history`）。回滚：`DATABASE_URL` 换回远端地址、删除 `KNOWLEDGE_DATABASE_URL` 后重启。远端 `weather_db` 中遗留的 era5 副本（~1.9GB）与旧会话档案冻结，不删不迁。
 
 ## 更新代码
 
