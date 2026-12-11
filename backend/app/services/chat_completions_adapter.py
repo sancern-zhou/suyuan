@@ -375,6 +375,17 @@ def convert_chat_response_to_anthropic(response: Dict[str, Any]) -> Dict[str, An
             "Chat Completions response contained no content block "
             f"(finish_reason={choice.get('finish_reason')!r})"
         )
+    usable = any(
+        block.get("type") in ("text", "tool_use") and (block.get("text") or block.get("name"))
+        for block in content_blocks
+    )
+    if not usable and choice.get("finish_reason") is None:
+        # 只有 reasoning_content、没有正文/工具调用，且上游没给 finish_reason：
+        # 与流式同源的截断形态，不能让 planner 把思考当答案。
+        raise EmptyCompletionError(
+            "Chat Completions response contained thinking-only content "
+            f"with no finish_reason (blocks={[b.get('type') for b in content_blocks]})"
+        )
     return {
         "content": content_blocks,
         "model": response.get("model", ""),
@@ -401,6 +412,9 @@ class ChatCompletionsStreamAdapter:
     finish_reason: Optional[str] = None
     usage: Dict[str, Any] = field(default_factory=dict)
     tool_calls: Dict[int, _ToolCallAccumulator] = field(default_factory=dict)
+    # 是否产出过用户可用内容（text 或完整 tool_use）。thinking 不算：思考
+    # 中途被上游掐流时只有 thinking 块，把它当正文会泄漏模型内心独白。
+    emitted_usable_block: bool = False
 
     def _ensure_message_started(self) -> List[Dict[str, Any]]:
         if self.message_started:
@@ -440,6 +454,7 @@ class ChatCompletionsStreamAdapter:
 
     def _emit_text_delta(self, text: str) -> List[Dict[str, Any]]:
         events = self._open_block("text", {"type": "text", "text": ""})
+        self.emitted_usable_block = True
         events.append(
             {
                 "type": "content_block_delta",
@@ -509,6 +524,7 @@ class ChatCompletionsStreamAdapter:
             self.open_block_index = None
             self.open_block_type = None
             accumulator.emitted = True
+            self.emitted_usable_block = True
         return events
 
     def feed_chunk(self, chunk: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -550,6 +566,16 @@ class ChatCompletionsStreamAdapter:
             raise EmptyCompletionError(
                 "Chat Completions stream finished without any content block "
                 f"(finish_reason={self.finish_reason!r})"
+            )
+        if not self.emitted_usable_block and self.finish_reason is None:
+            # 只有 thinking 块、没有 text/tool_use，且上游没给 finish_reason：
+            # 这是“思考生成完、正文还没开始写就被掐流”的形态（2026-12-10 广东
+            # 运维月报 iter2 实测：stop_reason=None、usage 为空）。此时 thinking
+            # 是半成品内心独白，planner 若把它当正文回复会把英文思考过程直接
+            # 上屏。按零内容处理，交由上层换候选重放。
+            raise EmptyCompletionError(
+                "Chat Completions stream finished with thinking-only content "
+                f"and no finish_reason (thinking_blocks={self.next_index})"
             )
         events.append(
             {

@@ -1504,6 +1504,14 @@ class ExecutePythonTool(LLMTool):
             mpl_cache.mkdir(parents=True, exist_ok=True)
         except OSError:
             mpl_cache = working_path
+        # 子进程与 Web worker 用同一个 sys.executable，但服务可能以基础解释器 +
+        # PYTHONPATH 指向 venv site-packages 的方式启动：净化环境若只留 backend_shim
+        # 与 backend，venv 的 matplotlib/pandas 会随 PYTHONPATH 一起被丢掉。这里只
+        # 带回包目录，.env 变量与密钥仍然不继承。
+        package_roots = [
+            entry for entry in dict.fromkeys(sys.path)
+            if entry and "site-packages" in entry.lower() and os.path.isdir(entry)
+        ]
         env = {
             "PATH": os.pathsep.join(entry for entry in path_entries if entry),
             "SYSTEMROOT": os.environ.get("SYSTEMROOT", r"C:\Windows"),
@@ -1520,6 +1528,7 @@ class ExecutePythonTool(LLMTool):
             "PYTHONPATH": os.pathsep.join([
                 str(working_path / "backend_shim"),
                 str(Path(PROJECT_ROOT) / "backend"),
+                *package_roots,
             ]),
             "PYTHONDONTWRITEBYTECODE": "1",
             "PYTHONUNBUFFERED": "1",
@@ -1780,6 +1789,16 @@ def artifact_path(filename: str) -> str:
                 return assigned_strings.get(value.id)
             return None
 
+        def is_in_place_edit(path: str) -> bool:
+            # 原地改写注册表里已有的文件（如用 python-docx 修订报告包里的 report.docx）：
+            # 修订直接落在原文件上，不存在“产物丢在沙箱里”的问题。注册表之外的路径
+            # （系统临时目录里的残留等）不算——那里本来就不是交付物位置。
+            try:
+                resolved = resolve_agent_path(path)
+            except (OSError, ValueError):
+                return False
+            return resolved.is_file() and is_path_within(resolved, agent_declared_input_roots())
+
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
                 continue
@@ -1790,6 +1809,8 @@ def artifact_path(filename: str) -> str:
             if not path or not path.lower().endswith(extensions):
                 continue
             if call_name.endswith((".save", ".to_excel", ".to_csv", ".write")):
+                if is_in_place_edit(path):
+                    continue
                 return True
             if call_name in {"open", "io.open"}:
                 mode = None
@@ -1799,6 +1820,8 @@ def artifact_path(filename: str) -> str:
                     if keyword.arg == "mode" and isinstance(keyword.value, ast.Constant):
                         mode = keyword.value.value
                 if isinstance(mode, str) and any(flag in mode for flag in ("w", "a", "x")):
+                    if is_in_place_edit(path):
+                        continue
                     return True
         return False
 

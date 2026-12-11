@@ -6,5 +6,10 @@ risk: write
 default_enabled: true
 tools:
   resident: [create_report_package]
+# 正式报告包要渲染 HTML + DOCX 并验收：生产轨迹 53 次成功调用耗时 p50 62s /
+# p90 159s / 最大 190s，默认 120s 会把约三成正常打包掐断（2026-12-10 运维月报
+# 连续两次 tool_timeout）。按框架上限放宽，覆盖最重的月报场景。
+tools_timeout:
+  create_report_package: 600
 requires: [compute, charts]
 skills: []

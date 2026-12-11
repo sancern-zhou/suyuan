@@ -187,3 +187,51 @@ async def test_every_failure_path_avoids_non_streaming():
     assert llm.calls == 2
     assert llm.non_stream_calls == 0
     assert any(e["type"] == "action" for e in events)
+
+
+def thinking_only_stream(text, stop_reason=None):
+    """思考写完、正文一个字没出的流（2026-12-10 运维月报 iter2 形态）。"""
+    events = [
+        {"type": "content_block_start", "data": {"index": 0, "block": _Block(type="thinking")}},
+        {
+            "type": "content_block_delta",
+            "data": {"index": 0, "delta": _Block(type="thinking_delta", thinking=text)},
+        },
+        {"type": "content_block_stop", "data": {"index": 0}},
+    ]
+    if stop_reason is not None:
+        events.append({"type": "message_delta", "data": {"stop_reason": stop_reason, "usage": {}}})
+    events.append({"type": "message_stop", "data": {}})
+    return events
+
+
+@pytest.mark.asyncio
+async def test_thinking_only_truncated_stream_is_retried_not_leaked_as_answer():
+    """只有 thinking 且无 stop_reason 时必须重放，不能把思考当正文回复。"""
+    llm = ScriptedLLM([
+        thinking_only_stream("Now, before building, I need clarity on the scope."),
+        text_stream("运维月报已生成。"),
+    ])
+    events = await collect(make_planner(llm))
+
+    assert llm.calls == 2
+    assert llm.non_stream_calls == 0
+    action = next(e for e in events if e["type"] == "action")["data"]
+    assert action["action"]["type"] == "PLAIN_TEXT_REPLY"
+    assert action["action"]["answer"] == "运维月报已生成。"
+    assert not any(
+        e["type"] == "streaming_text" and "clarity" in (e["data"].get("chunk") or "")
+        for e in events
+    )
+
+
+@pytest.mark.asyncio
+async def test_thinking_only_with_end_turn_still_falls_back_to_thinking_text():
+    """上游明确给了结束原因时保持原有兜底：thinking 可作为回复内容。"""
+    llm = ScriptedLLM([thinking_only_stream("直接回答的内容", stop_reason="end_turn")])
+    events = await collect(make_planner(llm))
+
+    assert llm.calls == 1
+    action = next(e for e in events if e["type"] == "action")["data"]
+    assert action["action"]["type"] == "PLAIN_TEXT_REPLY"
+    assert action["action"]["answer"] == "直接回答的内容"

@@ -43,3 +43,39 @@ def coerce_json_object(value: Any) -> Mapping[str, Any] | None:
             return None
         return parsed if isinstance(parsed, dict) else None
     return None
+
+
+def coerce_number(value: Any) -> Any:
+    """Interpret a numeric parameter that arrived as numeric text.
+
+    Historical traces show models sending ``"180"`` for ``wait_seconds`` and
+    ``"20000"`` for ``limit``; a strict type check then rejects the call as
+    "须为数字". Values that do not read as a number come back untouched so the
+    caller keeps its own validation message.
+    """
+    if value is None or isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value
+    if isinstance(value, str):
+        try:
+            number = float(value.strip())
+        except ValueError:
+            return value
+        return int(number) if number.is_integer() else number
+    return value
+
+
+def coerce_json_value(value: Any) -> Any:
+    """Parse a container (object or array) parameter that arrived as JSON text.
+
+    Only text that visibly opens a JSON container is parsed, so a plain string
+    such as ``"2026"`` stays a string instead of turning into a number. Text
+    that does not decode comes back untouched for the caller's own validation.
+    """
+    if isinstance(value, str) and value.lstrip()[:1] in ("{", "["):
+        try:
+            return json.loads(value)
+        except ValueError:
+            return value
+    return value

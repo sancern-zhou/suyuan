@@ -38,10 +38,64 @@ def test_windows_fallback_builds_plain_subprocess_command(tmp_path):
     env = ExecutePythonTool._windows_sandbox_env(str(tmp_path))
     assert "PATH" in env and "SYSTEMROOT" in env
     assert str(tmp_path / "backend_shim") in env["PYTHONPATH"]
+    # 服务以基础解释器 + PYTHONPATH 指向 venv 启动时，子进程必须带回同一批包目录：
+    # 只留 backend_shim 与 backend 会让 venv 的 matplotlib/pandas 全部丢掉。
+    package_roots = {
+        entry for entry in sys.path
+        if entry and "site-packages" in entry.lower() and os.path.isdir(entry)
+    }
+    assert package_roots
+    assert package_roots <= set(env["PYTHONPATH"].split(os.pathsep))
     assert env["PYTHONDONTWRITEBYTECODE"] == "1"
     # 子进程必须按 UTF-8 写 stdout，否则中文（ECharts option 等）会变成 U+FFFD。
     assert env["PYTHONIOENCODING"] == "utf-8"
     assert env["PYTHONUTF8"] == "1"
+
+
+def test_deliverable_heuristic_ignores_in_place_edits_of_registry_files(tmp_path, tmp_path_factory, monkeypatch):
+    """原地改写注册表里已有的文件不是“产物丢在沙箱里”：不该判未发布。"""
+    monkeypatch.setattr("app.utils.path_config.get_data_registry", lambda: tmp_path)
+    tool = ExecutePythonTool()
+    existing = tmp_path / "reports" / "monthly" / "report.docx"
+    existing.parent.mkdir(parents=True)
+    existing.write_bytes(b"")
+    target = str(existing)
+    new_target = str(tmp_path / "new" / "report.docx")
+    # 注册表之外已有文件（如系统临时目录里上次运行留下的）不算原地修订。
+    leftover = tmp_path_factory.mktemp("outside_registry") / "panel.csv"
+    leftover.write_bytes(b"")
+
+    assert tool._code_intends_deliverable_file(f"d.save({target!r})\n") is False
+    assert tool._code_intends_deliverable_file(f"open({target!r}, 'w').write('x')\n") is False
+    # 新建交付物仍然要判定：没出现在产物里就是丢了。
+    assert tool._code_intends_deliverable_file(f"d.save({new_target!r})\n") is True
+    assert tool._code_intends_deliverable_file(f"open({new_target!r}, 'w')\n") is True
+    assert tool._code_intends_deliverable_file(f"df.to_csv({str(leftover)!r})\n") is True
+    assert tool._code_intends_deliverable_file("artifact_path('a.xlsx')\n") is True
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows 兜底无沙箱隔离，原地改写落在真实路径")
+@pytest.mark.asyncio
+async def test_python_can_edit_an_existing_document_in_place(tmp_path, monkeypatch):
+    """历史轨迹实测：用 python-docx 修订报告包里的 report.docx，保存成功却报未发布。"""
+    from docx import Document
+
+    monkeypatch.setattr("app.utils.path_config.get_data_registry", lambda: tmp_path)
+    target = tmp_path / "reports" / "monthly" / "report.docx"
+    target.parent.mkdir(parents=True)
+    Document().save(str(target))
+    result = await ExecutePythonTool().execute(
+        code=(
+            "from docx import Document\n"
+            f"p = {str(target)!r}\n"
+            "d = Document(p)\n"
+            "d.add_paragraph('原地修订')\n"
+            "d.save(p)\n"
+        ),
+        timeout=60,
+    )
+    assert result["success"] is True, result
+    assert "原地修订" in [paragraph.text for paragraph in Document(str(target)).paragraphs]
 
 
 @pytest.mark.asyncio
