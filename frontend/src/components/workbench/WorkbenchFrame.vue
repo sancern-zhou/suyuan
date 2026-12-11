@@ -112,7 +112,9 @@
           />
         </template>
         <template v-else>
-          <!-- 详情页：队列收缩成顶部一条极窄栏，图标下拉展开，浮层只盖上半部分 -->
+          <!-- 详情页：队列收缩成顶部一条极窄栏，图标下拉展开，浮层只盖上半部分。
+               这里不显示当前工作项标题与站点：标题在场景左栏（原始工单/事件档案）里已出现一次，
+               顶栏重复展示会造成同一标题两处出现。 -->
           <header v-if="queueFirst" class="wb-queue-topbar">
             <button
               type="button"
@@ -125,10 +127,6 @@
               <ChevronsUp v-if="dropdownOpen" :size="18" aria-hidden="true" />
               <ChevronsDown v-else :size="18" aria-hidden="true" />
             </button>
-            <div v-if="wb.currentItem" class="wb-queue-current">
-              <strong :title="itemTitle">{{ itemTitle }}</strong>
-              <span v-if="wb.currentItem.site">{{ wb.currentItem.site }}</span>
-            </div>
           </header>
           <div
             v-if="queueFirst && dropdownOpen"
@@ -649,16 +647,6 @@ function startDrag(region) {
   cursor: pointer;
 }
 .wb-queue-toggle:hover { background: var(--bg-hover); color: var(--color-primary); }
-.wb-queue-current { display: flex; min-width: 0; align-items: baseline; gap: 10px; }
-.wb-queue-current strong {
-  overflow: hidden;
-  color: var(--text-1);
-  font-size: 13px;
-  font-weight: 600;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.wb-queue-current span { flex: none; color: var(--text-3); font-size: 12px; }
 .wb-queue-pop.is-top-dropdown {
   z-index: 40;
   top: 44px;
