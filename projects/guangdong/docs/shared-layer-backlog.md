@@ -53,6 +53,22 @@
 - `enable_visual` 默认值 True→False 翻转（`ops_work_order_audit/tool.py`）——改变所有项目审核默认行为。
 - 审核窗口业务口径（周一锚点 + order_statuses 扩展，`audit_window.py` + `config.py`）。
 
+### D. 共享层半成品管线（2026-12-11 盘点，处置待定，本分支已裁剪）
+
+main 共享层有一条**首尾断链但仍在风清气智调度**的城市污染过程管线。广东分支已单侧裁剪（本分支精简部署无入口）；main 与许昌/江西/江苏分支保留。**处置待定（补全/止血/清除），不得当死代码单侧删除**——详见 AGENTS.md「存量备注（后台 fetcher 管线）」。
+
+断链点（三处，全分支一致）：
+
+1. evidence pack 指向的技能文件 `city_pollution_process_analysis.md`、`air_quality_data_quality_analysis.md` **任何分支都不存在**——Agent 成稿环节从未建成；
+2. 组分证据依赖 `component_station_directory` 读的 `particulate_city_multi_station_mapping.json`、`vocs_city_station_mapping.json` 从未提交入库——组分证据恒为空；
+3. `event_conclusion.json` **全仓没有任何代码会写**——下游 `fault_diagnosis` fetcher（每小时 `10 * * * *`）在轮询一个永远不会出现的文件。
+
+另：管线内部依赖广东专属 `query_gd_suncere` 与一期组分工具，非广东分支运行时 ImportError 被 try/except 吞成 warning；默认城市硬编码广州/深圳/佛山/东莞。
+
+调度事实：`lifecycle_manager._configured_fetchers` 在项目未声明 `backend.fetchers` 时全量启用。风清气智（default 项目未声明）每小时跑 `city_pollution_event_monitor`、`air_quality_data_quality_monitor`、`fault_diagnosis`。许昌/江西/江苏的项目 manifest 显式声明 fetchers 白名单，均不含这些。本分支（广东）manifest 显式声明 4 个 fetcher，也不含。
+
+候选处置（待定）：① default 项目显式声明 `backend.fetchers` 排除三个 fetcher（止血，一行配置）；② 补全技能+结论落盘工具+组分数据源激活管线；③ 三分支协调后从共享层清除（`lifecycle_manager.py` 是共享混合文件，三分支各有本地行，main 删模块前必须同步删各自 import）。
+
 ## 回合操作记录（2026-11-17 机制层）
 
 - 整文件回合 9 个（retrospective_stats / feedback_ledger / review_artifacts / semantic×2 / retro tool / human_feedback_routes / 测试×2），merge 后与 main 完全一致。
