@@ -25,7 +25,7 @@ from app.services.station_directory import (
     StationRecord,
     matches_query,
 )
-from app.utils.particulate_geo_matcher import _get_geo_mappings_path, load_capability_map
+from app.tools.guangdong.component_query.particulate_geo_matcher import _get_geo_mappings_path, load_capability_map
 
 logger = structlog.get_logger()
 

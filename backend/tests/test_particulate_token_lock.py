@@ -9,7 +9,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
-from app.utils.particulate_token_manager import ParticulateTokenManager
+from app.tools.guangdong.component_query.particulate_token_manager import ParticulateTokenManager
 
 
 def _make_manager(tmp_path) -> ParticulateTokenManager:
@@ -54,8 +54,8 @@ def _patch_http(calls: dict, token: str):
         return _FakeResponse(token)
 
     return (
-        patch("app.utils.particulate_token_manager.requests.get", side_effect=fake_get),
-        patch("app.utils.particulate_token_manager.requests.post", side_effect=fake_post),
+        patch("app.tools.guangdong.component_query.particulate_token_manager.requests.get", side_effect=fake_get),
+        patch("app.tools.guangdong.component_query.particulate_token_manager.requests.post", side_effect=fake_post),
     )
 
 

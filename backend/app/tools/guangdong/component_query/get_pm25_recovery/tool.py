@@ -17,7 +17,7 @@ from app.tools.guangdong.component_query.component_semantics import (
     filter_mark_fields,
 )
 from app.tools.guangdong.component_query.component_station_resolver import resolve_component_station
-from app.utils.particulate_api_client import get_particulate_api_client
+from app.tools.guangdong.component_query.particulate_api_client import get_particulate_api_client
 from app.utils.query_window_limits import describe_span_rule, describe_time_granularity
 
 if TYPE_CHECKING:

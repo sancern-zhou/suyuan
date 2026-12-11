@@ -169,48 +169,42 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
         logger.warning("tool_import_failed", tool="get_platform_weather_image", error=str(e))
 
     # ========================================
-    # VOCs and Particulate Data Tools (V2.0 - Split)
-    # ========================================
-
-    try:
-        from app.tools.query.get_vocs_data import GetVOCsDataTool
-        registry.register(GetVOCsDataTool(), priority=61)
-        logger.info("tool_loaded", tool="get_vocs_data")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="get_vocs_data", error=str(e))
-
-    # ========================================
-    # PM2.5 Component Query Tools (Structured)
-    # ========================================
-
-    try:
-        from app.tools.query.get_pm25_ionic.tool import GetPM25IonicTool
-        registry.register(GetPM25IonicTool(), priority=63)
-        logger.info("tool_loaded", tool="get_pm25_ionic")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="get_pm25_ionic", error=str(e))
-
-    try:
-        from app.tools.query.get_pm25_carbon.tool import GetPM25CarbonTool
-        registry.register(GetPM25CarbonTool(), priority=64)
-        logger.info("tool_loaded", tool="get_pm25_carbon")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="get_pm25_carbon", error=str(e))
-
-    try:
-        from app.tools.query.get_pm25_crustal.tool import GetPM25CrustalTool
-        registry.register(GetPM25CrustalTool(), priority=65)
-        logger.info("tool_loaded", tool="get_pm25_crustal")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="get_pm25_crustal", error=str(e))
-
-    # ========================================
-    # Super-station Component Query Tools (Phase 2: species/OFP/recovery/trace)
-    # 广东超站组分查询二期，模块本体在 backend/app/tools/guangdong/component_query/，
-    # 仅广东部署注册（工具名不变，project.yaml 白名单按名引用不受迁移影响）。
+    # Super-station Component Query Tools
+    # 广东超站组分查询：一期（离子/碳组分/地壳/VOCs 类别）与二期（物种/OFP/
+    # 回收/溯源）全部在 backend/app/tools/guangdong/component_query/，仅广东部署
+    # 注册（工具名不变，project.yaml 白名单按名引用不受迁移影响）。
+    # 2026-12-11 一期 4 工具从 tools/query/ 迁入，接口与站点表都是广东超站专用。
     # ========================================
 
     if getattr(context.manifest, "project", "") == "guangdong":
+        try:
+            from app.tools.guangdong.component_query.get_vocs_data import GetVOCsDataTool
+            registry.register(GetVOCsDataTool(), priority=61)
+            logger.info("tool_loaded", tool="get_vocs_data")
+        except ImportError as e:
+            logger.warning("tool_import_failed", tool="get_vocs_data", error=str(e))
+
+        try:
+            from app.tools.guangdong.component_query.get_pm25_ionic.tool import GetPM25IonicTool
+            registry.register(GetPM25IonicTool(), priority=63)
+            logger.info("tool_loaded", tool="get_pm25_ionic")
+        except ImportError as e:
+            logger.warning("tool_import_failed", tool="get_pm25_ionic", error=str(e))
+
+        try:
+            from app.tools.guangdong.component_query.get_pm25_carbon.tool import GetPM25CarbonTool
+            registry.register(GetPM25CarbonTool(), priority=64)
+            logger.info("tool_loaded", tool="get_pm25_carbon")
+        except ImportError as e:
+            logger.warning("tool_import_failed", tool="get_pm25_carbon", error=str(e))
+
+        try:
+            from app.tools.guangdong.component_query.get_pm25_crustal.tool import GetPM25CrustalTool
+            registry.register(GetPM25CrustalTool(), priority=65)
+            logger.info("tool_loaded", tool="get_pm25_crustal")
+        except ImportError as e:
+            logger.warning("tool_import_failed", tool="get_pm25_crustal", error=str(e))
+
         try:
             from app.tools.guangdong.component_query.get_vocs_species.tool import GetVOCsSpeciesTool
             registry.register(GetVOCsSpeciesTool(), priority=66)

@@ -10,7 +10,7 @@ import structlog
 
 from app.tools.base.tool_interface import LLMTool, ToolCategory
 from app.tools.guangdong.component_query.component_station_resolver import resolve_component_station
-from app.utils.particulate_api_client import get_particulate_api_client
+from app.tools.guangdong.component_query.particulate_api_client import get_particulate_api_client
 from app.utils.query_window_limits import describe_span_rule, span_limit_label
 
 if TYPE_CHECKING:

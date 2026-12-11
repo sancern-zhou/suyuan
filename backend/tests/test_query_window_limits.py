@@ -16,8 +16,8 @@ from app.utils.query_window_limits import (
     check_query_window,
     normalize_granularity,
 )
-from app.utils.particulate_api_client import ParticulateAPIClient
-from app.utils.vocs_api_client import VocApiClient
+from app.tools.guangdong.component_query.particulate_api_client import ParticulateAPIClient
+from app.tools.guangdong.component_query.vocs_api_client import VocApiClient
 
 
 def _allows(start: str, end: str, granularity) -> bool:
@@ -199,16 +199,17 @@ def _granularity_options() -> str:
 
 
 # (模块, 类, 上限在 schema 里的形态)：full=各粒度逐项列出；hour=只有小时上限；line=一行速查
-SHARED_COMPONENT_TOOLS = [
-    ("app.tools.query.get_vocs_data.tool_api", "GetVOCsDataTool", "full"),
-    ("app.tools.query.get_pm25_ionic.tool", "GetPM25IonicTool", "full"),
-    ("app.tools.query.get_pm25_carbon.tool", "GetPM25CarbonTool", "full"),
-    ("app.tools.query.get_pm25_crustal.tool", "GetPM25CrustalTool", "hour"),
-    ("app.tools.query.get_particulate_components.tool", "GetParticulateComponentsTool", "line"),
+# 组分工具 2026-12-11 迁入 tools/guangdong/component_query/：接口与站点表都是
+# 广东超站专用，不再放共享路径。跨项目复用时须先提炼为可配置实现。
+COMPONENT_TOOLS = [
+    ("app.tools.guangdong.component_query.get_vocs_data.tool_api", "GetVOCsDataTool", "full"),
+    ("app.tools.guangdong.component_query.get_pm25_ionic.tool", "GetPM25IonicTool", "full"),
+    ("app.tools.guangdong.component_query.get_pm25_carbon.tool", "GetPM25CarbonTool", "full"),
+    ("app.tools.guangdong.component_query.get_pm25_crustal.tool", "GetPM25CrustalTool", "hour"),
 ]
 
 
-@pytest.mark.parametrize("module_name, class_name, shape", SHARED_COMPONENT_TOOLS)
+@pytest.mark.parametrize("module_name, class_name, shape", COMPONENT_TOOLS)
 def test_shared_component_tool_schemas_carry_the_span_limits(module_name, class_name, shape):
     """调用前就能看到上限。
 

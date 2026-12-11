@@ -24,7 +24,7 @@ def fake_station_matcher(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_pm25_ionic_maps_station_name_but_not_city(fake_station_matcher, monkeypatch):
-    from app.tools.query.get_pm25_ionic.tool import GetPM25IonicTool
+    from app.tools.guangdong.component_query.get_pm25_ionic.tool import GetPM25IonicTool
 
     captured = {}
 
@@ -33,7 +33,7 @@ async def test_pm25_ionic_maps_station_name_but_not_city(fake_station_matcher, m
             captured.update(kwargs)
             return {"success": False, "error": "stop"}
 
-    monkeypatch.setattr("app.tools.query.get_pm25_ionic.tool.get_particulate_api_client", lambda: FakeClient())
+    monkeypatch.setattr("app.tools.guangdong.component_query.get_pm25_ionic.tool.get_particulate_api_client", lambda: FakeClient())
 
     station_result = await GetPM25IonicTool().execute(
         context=DummyContext(),
@@ -60,7 +60,7 @@ async def test_pm25_ionic_maps_station_name_but_not_city(fake_station_matcher, m
 
 @pytest.mark.asyncio
 async def test_pm25_carbon_maps_station_name_without_city_mapping(fake_station_matcher, monkeypatch):
-    from app.tools.query.get_pm25_carbon.tool import GetPM25CarbonTool
+    from app.tools.guangdong.component_query.get_pm25_carbon.tool import GetPM25CarbonTool
 
     captured = {}
 
@@ -69,7 +69,7 @@ async def test_pm25_carbon_maps_station_name_without_city_mapping(fake_station_m
             captured.update(kwargs)
             return {"success": False, "error": "stop"}
 
-    monkeypatch.setattr("app.tools.query.get_pm25_carbon.tool.get_particulate_api_client", lambda: FakeClient())
+    monkeypatch.setattr("app.tools.guangdong.component_query.get_pm25_carbon.tool.get_particulate_api_client", lambda: FakeClient())
 
     result = await GetPM25CarbonTool().execute(
         context=DummyContext(),
@@ -86,7 +86,7 @@ async def test_pm25_carbon_maps_station_name_without_city_mapping(fake_station_m
 
 @pytest.mark.asyncio
 async def test_pm25_crustal_maps_station_name_without_city_mapping(fake_station_matcher, monkeypatch):
-    from app.tools.query.get_pm25_crustal.tool import GetPM25CrustalTool
+    from app.tools.guangdong.component_query.get_pm25_crustal.tool import GetPM25CrustalTool
 
     captured = {}
 
@@ -95,7 +95,7 @@ async def test_pm25_crustal_maps_station_name_without_city_mapping(fake_station_
             captured.update(kwargs)
             return {"success": False, "error": "stop"}
 
-    monkeypatch.setattr("app.tools.query.get_pm25_crustal.tool.get_particulate_api_client", lambda: FakeClient())
+    monkeypatch.setattr("app.tools.guangdong.component_query.get_pm25_crustal.tool.get_particulate_api_client", lambda: FakeClient())
 
     result = await GetPM25CrustalTool().execute(
         context=DummyContext(),
@@ -112,7 +112,7 @@ async def test_pm25_crustal_maps_station_name_without_city_mapping(fake_station_
 
 @pytest.mark.asyncio
 async def test_vocs_maps_station_name_without_city_mapping(fake_station_matcher, monkeypatch):
-    from app.tools.query.get_vocs_data.tool_api import GetVOCsDataTool
+    from app.tools.guangdong.component_query.get_vocs_data.tool_api import GetVOCsDataTool
 
     captured = {}
 
@@ -121,7 +121,7 @@ async def test_vocs_maps_station_name_without_city_mapping(fake_station_matcher,
             captured.update(kwargs)
             return {"success": False, "error": "stop"}
 
-    monkeypatch.setattr("app.tools.query.get_vocs_data.tool_api.get_voc_api_client", lambda: FakeClient())
+    monkeypatch.setattr("app.tools.guangdong.component_query.get_vocs_data.tool_api.get_voc_api_client", lambda: FakeClient())
 
     result = await GetVOCsDataTool().execute(
         context=DummyContext(),

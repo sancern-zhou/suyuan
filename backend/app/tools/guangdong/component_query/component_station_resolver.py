@@ -14,7 +14,7 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 from app.tools.guangdong.component_station_catalog.provider import load_capability_map
-from app.utils.particulate_geo_matcher import get_particulate_geo_matcher
+from app.tools.guangdong.component_query.particulate_geo_matcher import get_particulate_geo_matcher
 
 
 def available_station_text() -> str:

@@ -31,7 +31,7 @@ import requests
 from typing import Dict, Any, Optional, List
 from urllib.parse import urlencode
 
-from app.utils.particulate_token_manager import get_particulate_token_manager
+from app.tools.guangdong.component_query.particulate_token_manager import get_particulate_token_manager
 from app.utils.query_window_limits import check_query_window
 from app.tools.guangdong.component_query.component_semantics import (
     OFP_DETECTION_ITEM_TYPE_GUIDS,

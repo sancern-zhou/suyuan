@@ -81,7 +81,7 @@ def test_reconstruction_contract_and_mark_stripping():
 
 
 def _client_stub(monkeypatch, response_body, capture):
-    from app.utils import vocs_api_client as module
+    from app.tools.guangdong.component_query import vocs_api_client as module
 
     class FakeResponse:
         status_code = 200
@@ -144,7 +144,7 @@ def test_ofp_clients_send_fixed_guids_mir_and_factor_unit(monkeypatch, method):
 
 
 def test_pm25_recovery_client_payload_contract(monkeypatch):
-    from app.utils import particulate_api_client as module
+    from app.tools.guangdong.component_query import particulate_api_client as module
 
     capture: dict = {}
 
@@ -190,19 +190,27 @@ def test_pm25_recovery_client_payload_contract(monkeypatch):
 # ----------------------------------------
 
 
-def test_phase2_component_tools_registered_globally():
-    from app.tools import create_global_tool_registry
+@pytest.mark.parametrize("tool_name", (
+    "get_vocs_species",
+    "get_vocs_ofp",
+    "get_ofp_top10",
+    "get_pm25_recovery",
+    "get_pm25_trace",
+))
+def test_component_tools_registered_for_guangdong(
+    tool_name, monkeypatch, rebind_project_bound_state,
+):
+    """组分工具仅广东部署注册。
 
-    registry = create_global_tool_registry()
-    names = set(registry.list_tools())
-    for tool_name in (
-        "get_vocs_species",
-        "get_vocs_ofp",
-        "get_ofp_top10",
-        "get_pm25_recovery",
-        "get_pm25_trace",
-    ):
-        assert tool_name in names, tool_name
+    2026-12-11 一期 4 工具与二期 5 工具统一改为项目门控（模块在
+    tools/guangdong/component_query/，接口写死广东超站），共享路径不再
+    注册，因此这里必须按广东项目上下文重建注册表。
+    """
+    from config.settings import settings
+
+    monkeypatch.setattr(settings, "project_id", "guangdong")
+    with rebind_project_bound_state() as registry:
+        assert tool_name in set(registry.list_tools())
 
 
 def test_committed_geo_mappings_fallback_parses_to_38_stations():

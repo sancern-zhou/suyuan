@@ -36,13 +36,12 @@ class ParticulateTokenManager:
         初始化Token管理器
 
         Args:
-            config_path: 配置文件路径，默认为 backend/config/external_api_config.yaml
+            config_path: 配置文件路径，默认为本包内的 external_api_config.yaml
         """
         if config_path is None:
-            # 默认配置路径（backend/config/external_api_config.yaml）
-            current_dir = Path(__file__).parent
-            # 从 app/utils 向上两级到 backend，然后进入 config
-            config_path = current_dir.parent.parent / "config" / "external_api_config.yaml"
+            # 默认配置与本模块同目录（2026-12-11 随组分工具迁入项目路径，
+            # 避免依赖共享 config/ 目录）
+            config_path = Path(__file__).parent / "external_api_config.yaml"
 
         self.config_path = Path(config_path)
         self.logger = logger

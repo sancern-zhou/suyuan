@@ -23,6 +23,13 @@
 - `backend/app/services/ops_audit/rules/sup_*`（组分站规则 1624 行）及 rf_* 规则的业务改动
 - `backend/app/services/ops_audit/rf_form_names.py` 后续新增内容、`utils/sup_audit_weekly_board.py`、`utils/component_semantics.py`
 - VOCs/PM2.5 组分工具（`get_vocs_species`、`get_pm25_ionic` 等广东组分监测）
+  —— 2026-12-11 已完成迁移：一期 4 工具（`get_vocs_data`、`get_pm25_ionic/carbon/crustal`）、
+  二期 5 工具、`vocs_api_client`、`particulate_api_client`、`particulate_token_manager`、
+  `particulate_geo_matcher`、`external_api_config.yaml` 全部落到
+  `backend/app/tools/guangdong/component_query/`，注册改为广东门控；
+  同期删除无引用的 `pollution_event_*` 子系统、`component_station_directory`、
+  `get_particulate_components` 与三个带 `D:\` 绝对路径的本地脚本。
+  `utils/query_window_limits.py` 保持共享（纯通用跨度表）。
 - `backend/app/services/station_operation_monitor/**`（AGENTS.md 存量豁免）
 
 **迁移方向**：若后续其他项目要复用，先提炼为共享引擎提交 main（含文案配置化）；否则按判定准则迁 `tools/guangdong/**` 等带项目名路径。
@@ -35,7 +42,8 @@
 - `social/assistant_wakeup.py`(418)、`social/assistant_runs.py`(56)——助手唤醒/运行快照
 - `db/sync_bridge.py`(91/30)、`agent/runtime/*`、`agent/workflow/delegation.py`(57/26)、`api/agent.py`(123/11)
 - `agent/prompts/tool_registry.py`(93/12)——**注意含广东工具注册块，回合前须拆分（参照"混合文件项目专属注册块只出现一次"约束，main 曾因重复注册崩溃）**
-- `utils/query_window_limits.py`(129)、`utils/async_cleanup.py`(65)、`utils/vocs_api_client.py`(206/13)、`utils/particulate_api_client.py`(97)
+- `utils/query_window_limits.py`(129)、`utils/async_cleanup.py`(65)
+  （`utils/vocs_api_client.py`、`utils/particulate_api_client.py` 已于 2026-12-11 迁 `tools/guangdong/component_query/`，不再属共享层）
 - `tests/core/test_async_no_blocking_calls.py`——守门测试本身未在 main，回合时需同步梳理 `ALLOWED_FILES` 豁免表
 - 小修：`llm_concurrency`、`llm_failover`、`lifecycle_manager`、`font_utils`、`curated_facts`、`project_config/loader`
 

@@ -20,7 +20,7 @@ from app.tools.guangdong.component_query.component_semantics import (
 )
 from app.tools.guangdong.component_query.component_station_resolver import resolve_component_station
 from app.utils.query_window_limits import describe_span_rule, describe_time_granularity
-from app.utils.vocs_api_client import get_voc_api_client
+from app.tools.guangdong.component_query.vocs_api_client import get_voc_api_client
 
 if TYPE_CHECKING:
     from app.agent.context import ExecutionContext

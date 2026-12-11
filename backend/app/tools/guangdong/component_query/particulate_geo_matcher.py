@@ -22,16 +22,17 @@ logger = structlog.get_logger()
 
 
 def _get_geo_mappings_path() -> Path:
-    """Return the single maintained geo mappings file path."""
-    current = Path(__file__).resolve()
-    for parent in current.parents:
-        candidate = parent / "config" / "geo_mappings.json"
-        if candidate.exists():
-            return candidate
-        candidate = parent / "backend" / "config" / "geo_mappings.json"
-        if candidate.exists():
-            return candidate
-    return current.parents[2] / "config" / "geo_mappings.json"
+    """Return the single maintained geo mappings file path.
+
+    权威文件是仓库根下的 ``backend/config/geo_mappings.json``（受 git 跟踪）。
+    模块从 ``app/utils/`` 迁到 ``app/tools/guangdong/component_query/`` 后，
+    原先按 ``parent/config`` 逐级上溯的写法会先命中 ``backend/app/config/``
+    下的被 gitignore 的旧副本（缺 station_coordinates，站点能力表也可能过期），
+    因此改为显式锚定 PROJECT_ROOT。
+    """
+    from app.utils.path_config import PROJECT_ROOT
+
+    return PROJECT_ROOT / "backend" / "config" / "geo_mappings.json"
 
 
 # geo_mappings.json station_capabilities 的合法能力域：
