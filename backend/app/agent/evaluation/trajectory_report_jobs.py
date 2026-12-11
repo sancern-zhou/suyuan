@@ -23,7 +23,7 @@ from uuid import uuid4
 import portalocker
 import structlog
 
-from app.agent.evaluation.model_trace_report import compare_reports
+from app.agent.evaluation.model_trace_report import _since_epoch, compare_reports
 from app.services.model_trajectory import ModelTrajectoryStore
 from app.utils.path_config import BACKEND_ROOT, get_data_registry
 
@@ -31,11 +31,32 @@ logger = structlog.get_logger()
 REPORT_DIRNAME = "trajectory_report"
 SCAN_TIMEOUT_SECONDS = 30 * 60
 JOB_MAX_AGE_SECONDS = 30 * 60
+# 扫描耗时与范围内轨迹字节数成正比（2026-12-11 江苏实测 5.2GB ≈ 12 分钟，约 7MB/s）。
+# 在 30 分钟硬超时之前先把明显跑不完的范围拒掉，避免管理端拿到注定失败的作业。
+MAX_SCAN_INPUT_BYTES = 6 * 1024**3
 _BACKGROUND: set[asyncio.Task] = set()
 
 
 class ReportBusy(Exception):
     """已有一个报告作业在跑。"""
+
+
+def scope_input_bytes(store: ModelTrajectoryStore, since: str | None) -> int:
+    """估算本次扫描要读的轨迹字节数；mtime 过滤口径与 scanner 一致（旧文件不读）。"""
+    floor = _since_epoch(since) if since else None
+    total = 0
+    for dirpath, _dirnames, filenames in os.walk(store.directory):
+        for name in filenames:
+            if not name.endswith(".json"):
+                continue
+            try:
+                stat = os.stat(os.path.join(dirpath, name))
+            except OSError:
+                continue
+            if floor is not None and stat.st_mtime < floor:
+                continue
+            total += stat.st_size
+    return total
 
 
 def normalize_since(since: str | None) -> str | None:
@@ -267,6 +288,15 @@ class TrajectoryReportManager:
 
     async def start(self, *, since: str | None = None, requested_by: str = "", command=None) -> dict:
         since = normalize_since(since)
+        if command is None:
+            # 真实作业先做体量守卫（walk 只取 stat，几秒）；测试注入 command 时跳过。
+            estimated = await asyncio.to_thread(scope_input_bytes, ModelTrajectoryStore(), since)
+            if estimated > MAX_SCAN_INPUT_BYTES:
+                raise ValueError(
+                    f"统计范围内调用轨迹约 {estimated / 1024**3:.1f}GB，超过单次扫描上限 "
+                    f"{MAX_SCAN_INPUT_BYTES // 1024**3}GB（30 分钟硬超时内跑不完）；"
+                    "请改用更近的统计范围（如最近 30 天），或清理历史调用轨迹数据"
+                )
         acquisition = asyncio.create_task(asyncio.to_thread(self._acquire, since, requested_by))
         try:
             await asyncio.shield(acquisition)

@@ -7,6 +7,7 @@ import json
 import os
 import re
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -42,6 +43,21 @@ def _filesystem_path(path: Path) -> Path:
     if value.startswith("\\\\"):
         return Path("\\\\?\\UNC\\" + value[2:])
     return Path("\\\\?\\" + value)
+
+
+def _retry_windows_locked(action, *, attempts: int = 20, delay: float = 0.05):
+    """Windows 上新建文件可能被杀软/索引器短暂独占（WinError 32 / Errno 13）。
+
+    并发写同一 content 时 loser 线程要读 winner 刚发布的文件，winner 自己要
+    清理 staged 文件，都会撞进这个窗口；短重试穿越它，耗尽仍失败才抛出。
+    """
+    for attempt in range(attempts):
+        try:
+            return action()
+        except PermissionError:
+            if attempt == attempts - 1:
+                raise
+            time.sleep(delay)
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,12 +122,12 @@ class EvaluationStore:
                     self._check_existing(path, content)
             finally:
                 file.close()
-                staged.unlink()
+                _retry_windows_locked(staged.unlink)
         return artifact_id
 
     @staticmethod
     def _check_existing(path: Path, content: bytes) -> None:
-        if path.read_bytes() != content:
+        if _retry_windows_locked(path.read_bytes) != content:
             raise ValueError("Existing evaluation artifact does not match its content ID")
 
     def list_ids(self, kind: str) -> list[str]:
