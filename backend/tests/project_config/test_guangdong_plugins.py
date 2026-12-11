@@ -223,11 +223,7 @@ def test_assistant_host_deferred_declaration_stubs_the_task_family():
         "query_scheduled_task_results",
         "wait_task",
         "manage_assistant_runs",
-        # 个人记忆三件套（2026-12-08 入宿主白名单）：低频显式维护工具，存根常驻、
-        # 契约经 tool_search 按需取回，盲调失败自动附完整契约自愈。
-        "remember_fact",
-        "replace_memory",
-        "remove_memory",
+        # 记忆三件套已退出助手白名单（只供后台整合器），不在此集合内。
     }
 
 
