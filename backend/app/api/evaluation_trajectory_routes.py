@@ -134,7 +134,8 @@ async def get_report(user: CurrentUser = Depends(require_admin_user)) -> dict:
 
 @router.post("/report", status_code=202)
 async def start_report(body: ReportRequest, user: CurrentUser = Depends(require_admin_user)) -> dict:
-    """后台重新生成。全库扫描首次 3~5 分钟、缓存热后约 1 分钟，页面按状态轮询，不经网关长连接等待。"""
+    """后台重新生成。扫描耗时与范围内数据量成正比（实测约 7MB/s、30 分钟硬超时），
+    范围体量超上限时直接拒绝并提示改用更近的 since；页面按状态轮询，不经网关长连接等待。"""
     try:
         return await TrajectoryReportManager().start(since=body.since, requested_by=user.id)
     except Exception as exc:
