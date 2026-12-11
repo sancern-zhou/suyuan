@@ -14,13 +14,38 @@
 """
 import time
 import os
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, Iterator
 from dataclasses import dataclass, field
 from threading import Lock
 import structlog
 
 logger = structlog.get_logger()
+
+# 读取状态必须按会话隔离：同一进程内并发/连续会话不能共享“已读”记录，
+# 否则新会话会拿到“重复读取已省略”的存根却看不到上一次正文。
+_current_session_id: ContextVar[Optional[str]] = ContextVar(
+    "file_read_state_session_id", default=None
+)
+
+
+@contextmanager
+def session_read_scope(session_id: Optional[str]) -> Iterator[None]:
+    """Bind file-read state operations to one conversation session."""
+    token = _current_session_id.set(str(session_id) if session_id else None)
+    try:
+        yield
+    finally:
+        _current_session_id.reset(token)
+
+
+def _session_key(file_path: str) -> str:
+    session_id = _current_session_id.get()
+    if not session_id:
+        return file_path
+    return f"{session_id}:{file_path}"
 
 
 @dataclass
@@ -103,7 +128,7 @@ class FileReadStateManager:
             encoding: 文件编码
         """
         with self._lock:
-            self._state[file_path] = ReadTimestamp(
+            self._state[_session_key(file_path)] = ReadTimestamp(
                 timestamp=time.time(),
                 content=content,
                 offset=offset,
@@ -129,7 +154,7 @@ class FileReadStateManager:
             ReadTimestamp 对象，如果文件未被读取则返回 None
         """
         with self._lock:
-            return self._state.get(file_path)
+            return self._state.get(_session_key(file_path))
 
     def exists(self, file_path: str) -> bool:
         """
@@ -164,7 +189,7 @@ class FileReadStateManager:
             file_path: 文件路径（绝对路径）
         """
         with self._lock:
-            self._state.pop(file_path, None)
+            self._state.pop(_session_key(file_path), None)
 
     def clear(self) -> None:
         """清空所有记录"""
@@ -259,6 +284,7 @@ def reset_file_read_state() -> None:
 def restore_read_state_from_history(
     messages: list[dict[str, Any]],
     state: Optional[FileReadStateManager] = None,
+    session_id: Optional[str] = None,
 ) -> int:
     """Restore only verified complete reads from persisted tool history.
 
@@ -311,5 +337,9 @@ def restore_read_state_from_history(
         )
         restored += 1
 
-    visit(messages)
+    if session_id:
+        with session_read_scope(session_id):
+            visit(messages)
+    else:
+        visit(messages)
     return restored
