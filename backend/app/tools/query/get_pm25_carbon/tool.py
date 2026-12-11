@@ -11,6 +11,7 @@ import structlog
 from app.tools.base.tool_interface import LLMTool, ToolCategory
 from app.tools.guangdong.component_query.component_station_resolver import resolve_component_station
 from app.utils.particulate_api_client import get_particulate_api_client
+from app.utils.query_window_limits import describe_span_rule, describe_time_granularity
 
 if TYPE_CHECKING:
     from app.agent.context import ExecutionContext
@@ -55,6 +56,7 @@ class GetPM25CarbonTool(LLMTool):
                 "每次只查询一个组分站点，多站点在同一轮并行多次调用。"
                 "注意：数值数据仅在小时粒度返回，日/月粒度返回占位符。"
                 "不要用于常规六参数/城市浓度查询（那是监测数据工具）。"
+                + describe_span_rule(hourly_only=True)
             ),
             "parameters": {
                 "type": "object",
@@ -83,7 +85,7 @@ class GetPM25CarbonTool(LLMTool):
                     "time_granularity": {
                         "type": "integer",
                         "enum": [1, 2, 3, 5],
-                        "description": "时间粒度：1小时（默认，唯一返回数值的粒度），2日，3月，5年返回占位符",
+                        "description": describe_time_granularity() + "；数值仅小时粒度返回，其余粒度返回占位符",
                         "default": 1
                     },
                     "data_type": {

@@ -18,6 +18,7 @@ import structlog
 from app.tools.base.tool_interface import LLMTool, ToolCategory
 from app.tools.guangdong.component_query.component_station_resolver import resolve_component_station
 from app.utils.vocs_api_client import get_voc_api_client
+from app.utils.query_window_limits import describe_span_rule, describe_time_granularity
 
 if TYPE_CHECKING:
     from app.agent.context import ExecutionContext
@@ -39,6 +40,7 @@ class GetVOCsDataTool(LLMTool):
                 "每次只查询一个组分站点，多站点在同一轮并行多次调用。"
                 "返回类别级时序/均值/占比结构；物种级明细按 station 清单结合类别结果另行研判。"
                 "不要用于常规六参数/城市浓度查询（那是监测数据工具）。"
+                + describe_span_rule()
             ),
             "parameters": {
                 "type": "object",
@@ -67,7 +69,7 @@ class GetVOCsDataTool(LLMTool):
                     "time_granularity": {
                         "type": "integer",
                         "enum": [1, 2, 3, 5],
-                        "description": "统计粒度：1小时（默认），2日，3月，5年",
+                        "description": describe_time_granularity(heading="统计粒度"),
                         "default": 1
                     },
                     "data_type": {

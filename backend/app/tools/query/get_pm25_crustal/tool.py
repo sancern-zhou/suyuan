@@ -11,6 +11,7 @@ import structlog
 from app.tools.base.tool_interface import LLMTool, ToolCategory
 from app.tools.guangdong.component_query.component_station_resolver import resolve_component_station
 from app.utils.particulate_api_client import get_particulate_api_client
+from app.utils.query_window_limits import describe_span_rule, span_limit_label
 
 if TYPE_CHECKING:
     from app.agent.context import ExecutionContext
@@ -55,6 +56,7 @@ class GetPM25CrustalTool(LLMTool):
                 "每次只查询一个组分站点，多站点在同一轮并行多次调用。"
                 "注意：数值数据仅审核数据（data_type=1）且小时粒度返回，"
                 "其他口径返回占位符。不要用于常规六参数/城市浓度查询（那是监测数据工具）。"
+                + describe_span_rule(hourly_only=True)
             ),
             "parameters": {
                 "type": "object",
@@ -88,7 +90,7 @@ class GetPM25CrustalTool(LLMTool):
                     },
                     "time_granularity": {
                         "type": "integer",
-                        "description": "固定为 0（小时数值口径）；其他值返回占位符，保持默认即可",
+                        "description": f"固定为 0（{span_limit_label('hour')}，仅小时粒度有数值）；其他值返回占位符，保持默认即可",
                         "default": 0
                     },
                     "elements": {

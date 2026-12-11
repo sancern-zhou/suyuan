@@ -11,6 +11,7 @@ import structlog
 from app.tools.base.tool_interface import LLMTool, ToolCategory
 from app.tools.guangdong.component_query.component_station_resolver import resolve_component_station
 from app.utils.particulate_api_client import get_particulate_api_client
+from app.utils.query_window_limits import describe_span_rule, describe_time_granularity
 
 if TYPE_CHECKING:
     from app.agent.context import ExecutionContext
@@ -54,6 +55,7 @@ class GetPM25IonicTool(LLMTool):
                 "站点名→编码映射内置（组分站点编码以 b 结尾，与常规监测站点是两套体系）；"
                 "每次只查询一个组分站点，多站点在同一轮并行多次调用。"
                 "不要用于常规六参数/城市浓度查询（那是监测数据工具）。"
+                + describe_span_rule()
             ),
             "parameters": {
                 "type": "object",
@@ -82,7 +84,7 @@ class GetPM25IonicTool(LLMTool):
                     "time_granularity": {
                         "type": "integer",
                         "enum": [1, 2, 3, 5],
-                        "description": "时间粒度：1小时（默认，数值完整），2日，3月，5年",
+                        "description": describe_time_granularity() + "；小时粒度数值最完整",
                         "default": 1
                     },
                     "data_type": {
