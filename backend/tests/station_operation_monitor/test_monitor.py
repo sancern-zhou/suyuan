@@ -636,7 +636,7 @@ def test_business_backfill_notes_keep_recovery_separate(recovered, status, note)
     (['省控'], '有1个省控站点出现过离线达到4小时的情况，其余国控和省控站点运行正常。'),
     (['国控'], '有1个国控站点出现过离线达到4小时的情况，其余国控和省控站点运行正常。'),
     (['国控','省控'], '有1个国控站点和1个省控站点出现过离线达到4小时的情况，其余国控和省控站点运行正常。'),
-    ([], '国控和省控站点运行正常。')])
+    ([], '无站点出现过离线达到4小时的情况，全部国控点和省控站点运行正常。')])
 def test_overview_uses_exact_template_wording(kinds, expected):
     from app.services.station_operation_monitor.word import overview_summary
     entries=[dict(type=kind, city='测试', name=kind) for kind in kinds]

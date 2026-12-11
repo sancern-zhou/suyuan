@@ -294,7 +294,7 @@ def overview_summary(data):
     affected = '和'.join(f'{totals[kind]}个{kind}站点' for kind in ('国控', '省控') if totals[kind])
     if affected:
         return prefix + f'有{affected}出现过离线达到4小时的情况，其余国控和省控站点运行正常。'
-    return prefix + '国控和省控站点运行正常。'
+    return prefix + '无站点出现过离线达到4小时的情况，全部国控点和省控站点运行正常。'
 
 
 def write_template_word(data, config, path):
