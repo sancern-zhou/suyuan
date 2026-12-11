@@ -9,7 +9,7 @@ from time import monotonic
 from typing import Any, Dict, Optional, TYPE_CHECKING
 
 import structlog
-from sqlalchemy import text
+from sqlalchemy import bindparam, text
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.tools.base.tool_interface import LLMTool, ToolCategory
@@ -469,13 +469,26 @@ class ExecuteCrawlerSQLQueryTool(LLMTool):
         result = self._format_result(
             rows, normalized_sql, effective_limit, context, tables=referenced_tables
         )
-        if not rows and referenced_tables and len(referenced_tables) == 1:
-            try:
-                verdict = await self._zero_row_verdict(referenced_tables[0])
-                if verdict:
-                    result["summary"] = "{} | 0 行判读：{}".format(result.get("summary", ""), verdict)
-            except Exception as exc:
-                logger.info("crawler_sql_zero_row_probe_failed", error=str(exc))
+        if not rows:
+            # 0 行不是执行失败，但也不是“有进展”：显式标 empty，让运行时把
+            # 重复空查计入无进展熔断，而不是当作成功轮无限重试。
+            result["status"] = "empty"
+            result["empty_result"] = True
+            if referenced_tables and len(referenced_tables) == 1:
+                try:
+                    diagnostic = await self._zero_row_diagnostic(
+                        referenced_tables[0], normalized_sql
+                    )
+                except Exception as exc:
+                    diagnostic = None
+                    logger.info("crawler_sql_zero_row_probe_failed", error=str(exc))
+                if diagnostic:
+                    result["zero_row_diagnostic"] = diagnostic
+                    verdict = diagnostic.get("text")
+                    if verdict:
+                        result["summary"] = "{} | 0 行判读：{}".format(
+                            result.get("summary", ""), verdict
+                        )
         return result
 
     @staticmethod
@@ -753,18 +766,42 @@ class ExecuteCrawlerSQLQueryTool(LLMTool):
             },
         }
 
-    async def _zero_row_verdict(self, table: str) -> str:
-        """0 行结果的数据可用性判读：区分“窗口内真缺数”与“参数/条件问题”。
+    # 0 行实体探针优先匹配的维度列名（不同表命名不一致，按契约实际列名命中）。
+    _ENTITY_COLUMN_PRIORITY = (
+        "Tsno",
+        "SiteID",
+        "SiteId",
+        "SiteName",
+        "StationName",
+        "County",
+    )
+    # 契约未覆盖的表（如 TownStationData/OfficeStationFiveMinute 等采集表）用
+    # 这份常见实体列名兜底，仍需与 SQL 中实际出现的列名逐字匹配。
+    _FALLBACK_ENTITY_COLUMNS = (
+        "Tsno",
+        "SiteID",
+        "SiteId",
+        "SiteName",
+        "StationName",
+        "StationCode",
+        "County",
+        "City",
+        "GroupID",
+    )
 
-        仅对单表白名单查询触发；按契约 time_columns 的时间列做表级范围 +
-        近 12 个月逐月行数探针；探针失败一律放弃（fail-open），不影响原结果。
+    async def _zero_row_diagnostic(self, table: str, sql: str) -> dict[str, Any]:
+        """0 行结果的可用性判读：表级覆盖 + 逐实体时间边界，返回结构化诊断。
+
+        仅对单表白名单查询触发。探针失败一律 fail-open，不影响原结果。
+        诊断包含：时间列覆盖、近 12 个月逐月行数、SQL 中命中实体（如 Tsno）
+        的 MIN/MAX 时间，帮助模型区分“窗口内真缺数/实体已离线”与“口径/参数问题”。
         """
         canonical = _canonical_crawler_table(table)
         if not canonical:
-            return ""
+            return {}
         time_cols = await self._time_columns_for(canonical)
         if not time_cols:
-            return ""
+            return {}
         time_col = time_cols[0]
 
         range_rows = await self._run_query(
@@ -774,12 +811,16 @@ class ExecuteCrawlerSQLQueryTool(LLMTool):
             tables=[canonical],
         )
         if not range_rows:
-            return ""
+            return {}
         a, b, n = range_rows[0].get("a"), range_rows[0].get("b"), range_rows[0].get("n") or 0
         if not n:
-            return "表 {} 当前整表无数据：请核对表名与口径，或该数据源尚未入库。".format(canonical)
+            text = "表 {} 当前整表无数据：请核对表名与口径，或该数据源尚未入库。".format(canonical)
+            return {"table": canonical, "time_column": time_col, "rows": 0, "text": text}
 
-        verdict = "表 {} 实际数据覆盖 {} ~ {}（共 {} 行）。".format(canonical, a, b, n)
+        parts: list[str] = [
+            "表 {} 实际数据覆盖 {} ~ {}（共 {} 行）。".format(canonical, a, b, n)
+        ]
+        months: Optional[dict[str, int]] = None
         try:
             month_rows = await self._run_query(
                 "SELECT DATE_FORMAT({col}, '%Y-%m') AS m, COUNT(*) AS n FROM {tbl} "
@@ -792,14 +833,159 @@ class ExecuteCrawlerSQLQueryTool(LLMTool):
         except Exception:
             month_rows = []
         if month_rows:
+            months = {str(r["m"]): int(r["n"]) for r in month_rows}
             pairs = ", ".join("{}:{}".format(r["m"], r["n"]) for r in month_rows)
-            verdict += (
-                "近 12 个月逐月行数（全表全口径，未按你的 WHERE 过滤）：{}。"
-                "判读：某月 0 行=整月缺数（采集断供）；某月有行数但你的查询 0 行=该月缺你当前口径组合"
-                "（常见于 IsHour/IsAudit 过滤），可放宽口径试探数据边界，或改月份窗口/换口径表/语义层统计。"
-                .format(pairs)
+            parts.append("近 12 个月逐月行数（全表全口径，未按你的 WHERE 过滤）：{}。".format(pairs))
+
+        entity_probe = await self._probe_entity_coverage(canonical, time_col, sql)
+        if entity_probe:
+            parts.append(entity_probe["text"])
+
+        parts.append(
+            "判读：先核对上面的实体最后时间与时间列覆盖，再决定是否调整；"
+            "若目标实体最后时间早于查询窗口或已离线/断供，应直接报告数据缺口（列明最后有效时间），"
+            "不要用相同条件重复查询；仅当确认是口径组合（如 IsHour/IsAudit）缺失时才调整过滤。"
+        )
+        diagnostic: dict[str, Any] = {
+            "table": canonical,
+            "time_column": time_col,
+            "coverage": {"min": a, "max": b, "rows": n},
+            "text": "".join(parts),
+        }
+        if months is not None:
+            diagnostic["months"] = months
+        if entity_probe:
+            diagnostic["entities"] = entity_probe.get("entities")
+            diagnostic["entity_column"] = entity_probe.get("entity_column")
+        return diagnostic
+
+    async def _probe_entity_coverage(
+        self, table: str, time_col: str, sql: str
+    ) -> Optional[dict[str, Any]]:
+        """探针：SQL 中出现的实体（如 Tsno）各自在库内的 MIN/MAX 时间。
+
+        维度列取自表契约 dimension_columns；实体值从 SQL 字符串字面量提取
+        （排除日期字面量），精确值走 IN、`%`/`_` 通配走 LIKE。全部走绑定参数。
+        """
+        try:
+            from app.utils.table_contracts import load_table_contracts
+
+            contracts = load_table_contracts() or {}
+            info = (contracts.get("tables") or {}).get(table) or {}
+            dims = [
+                str(name)
+                for name in (info.get("dimension_columns") or [])
+                if _TABLE_IDENTIFIER_RE.fullmatch(str(name))
+            ]
+        except Exception:
+            dims = []
+        present = [c for c in dims if re.search(rf"\b{re.escape(c)}\b", sql, re.IGNORECASE)]
+        if not present:
+            # 契约缺失时的兜底：只认 SQL 里确实出现了的常见实体列名。
+            present = [
+                c
+                for c in self._FALLBACK_ENTITY_COLUMNS
+                if _TABLE_IDENTIFIER_RE.fullmatch(c)
+                and re.search(rf"\b{re.escape(c)}\b", sql, re.IGNORECASE)
+            ]
+        if not present:
+            return None
+
+        entity_col = ""
+        for preferred in self._ENTITY_COLUMN_PRIORITY:
+            match = next((c for c in present if c.lower() == preferred.lower()), None)
+            if match:
+                entity_col = match
+                break
+        if not entity_col:
+            entity_col = present[0]
+
+        values: list[str] = []
+        for literal in _SQL_STRING_LITERAL_RE.findall(sql or ""):
+            value = literal.strip()
+            if not value or len(value) > 64:
+                continue
+            if re.match(r"^\d{4}-\d{2}-\d{2}", value):
+                continue
+            if value not in values:
+                values.append(value)
+        values = values[:200]
+        if not values:
+            return None
+
+        exact_values = [v for v in values if "%" not in v and "_" not in v]
+        like_patterns = [v for v in values if "%" in v or "_" in v][:20]
+        clauses: list[str] = []
+        parameters: dict[str, Any] = {}
+        if exact_values:
+            clauses.append(f"{entity_col} IN :exact_values")
+            parameters["exact_values"] = exact_values
+        for index, pattern in enumerate(like_patterns):
+            clauses.append(f"{entity_col} LIKE :like_pattern_{index}")
+            parameters[f"like_pattern_{index}"] = pattern
+        if not clauses:
+            return None
+
+        # 若原查询限定了 IsHour/IsAudit 口径，探针沿用同一口径，避免把
+        # “小时值已断、但日值仍在回写”混在一起而误判最后时间。
+        caliber_clauses: list[str] = []
+        for column, flag in (("IsHour", "IsHour"), ("IsAudit", "IsAudit")):
+            match = re.search(rf"\b{flag}\s*=\s*'?([01])'?", sql or "", re.IGNORECASE)
+            if match:
+                caliber_clauses.append(f"{column} = {match.group(1)}")
+        where_sql = "(" + " OR ".join(clauses) + ")"
+        if caliber_clauses:
+            where_sql += " AND " + " AND ".join(caliber_clauses)
+
+        statement_sql = (
+            f"SELECT {entity_col} AS e, MIN({time_col}) AS a, MAX({time_col}) AS b, "
+            f"COUNT(*) AS n FROM {table} WHERE {where_sql} "
+            f"GROUP BY {entity_col} ORDER BY {entity_col}"
+        )
+        statement = text(statement_sql)
+        if exact_values:
+            statement = statement.bindparams(bindparam("exact_values", expanding=True))
+        try:
+            async with _get_engine().connect() as connection:
+                result = await connection.execute(statement, parameters)
+                rows = [self._serialize_row(dict(row)) for row in result.mappings()]
+        except Exception as exc:
+            logger.info(
+                "crawler_sql_entity_probe_failed", table=table, error=str(exc)
             )
-        return verdict
+            return None
+        if not rows:
+            return None
+
+        requested = _extract_date_literals(sql or "")
+        requested_start = min(requested) if requested else None
+        entity_parts: list[str] = []
+        stale_count = 0
+        for row in rows[:12]:
+            entity_parts.append(
+                "{} 最后 {}（{}行）".format(row.get("e"), row.get("b"), row.get("n"))
+            )
+            if requested_start is not None:
+                last_date = _coerce_date(row.get("b"))
+                if last_date is not None and last_date < requested_start:
+                    stale_count += 1
+        text_parts = [
+            "实体时间边界（按 {}）：{}{}。".format(
+                entity_col,
+                "；".join(entity_parts),
+                " 等{}个".format(len(rows)) if len(rows) > 12 else "",
+            )
+        ]
+        if requested_start is not None:
+            text_parts.append(
+                "其中 {} 个实体最后时间早于查询窗口起点 {}，说明目标实体在该表无此窗口数据"
+                "（可能离线或断供）。".format(stale_count, requested_start.isoformat())
+            )
+        return {
+            "entity_column": entity_col,
+            "entities": rows,
+            "text": "".join(text_parts),
+        }
 
     def _format_result(
         self,
@@ -827,6 +1013,7 @@ class ExecuteCrawlerSQLQueryTool(LLMTool):
                 )
                 sample = rows[:12] + rows[-12:]
                 return {
+                    "status": "success",
                     "success": True,
                     "data": sample,
                     "data_id": data_id,
@@ -844,6 +1031,7 @@ class ExecuteCrawlerSQLQueryTool(LLMTool):
                 logger.warning("crawler_sql_externalize_failed", error=str(exc))
 
         return {
+            "status": "empty" if not rows else "success",
             "success": True,
             "data": rows,
             "count": len(rows),
