@@ -42,6 +42,15 @@ from ..workflow.mode_workflows import (
 
 logger = structlog.get_logger()
 
+
+def _same_user_content(left: Any, right: Any) -> bool:
+    """比较两条用户消息内容是否等价（仅纯文本或块列表两种形态）。"""
+    if isinstance(left, str) and isinstance(right, str):
+        return left.strip() == right.strip()
+    if isinstance(left, list) and isinstance(right, list):
+        return left == right
+    return False
+
 # 无进展熔断阈值（硬编码，与 ToolLoopGuard 同风格）：连续 N 轮既无成功工具结果
 # 也无正文输出即进入倒数。无步数上限模式下，它接管原迭代上限的失控保护职能
 # （仅交互路径启用；time_budget 节点有自己的空转检测）。达到阈值时先注入
@@ -2443,12 +2452,44 @@ class AgentRuntime:
         """Persist the current user turn exactly once, after planning context is built."""
         if state.user_message_written:
             return
-        self.writer.add_user_message(
+        content = (
             state.persisted_user_message_content
             if state.persisted_user_message_content is not None
             else state.user_query
         )
+        if self._history_tail_is_preseeded_user_turn(state, content):
+            # 定时任务执行前已用 prompt 预建会话（目录与实时可见性），历史尾部就是
+            # 本轮的同一用户消息；再写一份会让整场运行每次模型调用都带两份 query
+            # （2026-11-28 江苏工单审核实测 13.5K 字符 ×2 × 38 次调用）。
+            logger.info(
+                "user_message_preseed_deduplicated",
+                session_id=state.session_id,
+                run_id=state.run_id,
+                chars=len(content) if isinstance(content, str) else None,
+            )
+            state.user_message_written = True
+            return
+        self.writer.add_user_message(content)
         state.user_message_written = True
+
+    def _history_tail_is_preseeded_user_turn(self, state: RunState, content: Any) -> bool:
+        """历史只有预建的用户消息、且内容与本轮相同时视为已写入。
+
+        要求历史里没有任何 assistant 消息：正常多轮会话的历史必然含 assistant，
+        上一轮失败后重发相同 query 的边界情况不会被误判成预建。
+        """
+        history = self.memory.session.get_messages_for_llm() or []
+        if not history:
+            return False
+        if any(
+            isinstance(message, dict) and message.get("role") == "assistant"
+            for message in history
+        ):
+            return False
+        tail = history[-1]
+        if not isinstance(tail, dict) or tail.get("role") != "user":
+            return False
+        return _same_user_content(tail.get("content"), content)
 
     def _raise_if_cancelled(self) -> None:
         if self.config.cancel_event and self.config.cancel_event.is_set():
