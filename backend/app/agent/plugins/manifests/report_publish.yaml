@@ -1,0 +1,10 @@
+id: report_publish
+name: 报告发布
+description: 把已生成并通过校验的报告包登记到智能报告中心，属于对外发布；每次调用前需要用户确认。只做发布，不生成报告内容。
+version: 1
+risk: publish
+default_enabled: true
+tools:
+  resident: [publish_report]
+requires: [report_package]
+skills: []

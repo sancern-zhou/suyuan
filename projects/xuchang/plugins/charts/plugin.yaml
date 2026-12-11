@@ -1,0 +1,11 @@
+id: charts
+name: 业务图表
+description: 用结构化数据生成趋势、对比、堆积与占比图，以及风玫瑰等专用业务图型，产物登记为会话资源；不取监测数据，不写报告正文。
+version: 3
+risk: write
+default_enabled: true
+tools:
+  resident: [create_business_chart]
+  deferred: []
+requires: []
+skills: [data-chart-delivery]

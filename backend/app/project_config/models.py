@@ -32,6 +32,12 @@ def unique_string_lists(value: dict[str, list[str]]) -> dict[str, list[str]]:
     return value
 
 
+def unique_identifiers(values: list[str]) -> list[str]:
+    for value in values:
+        validate_identifier(value)
+    return unique(values)
+
+
 class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -191,6 +197,98 @@ class MapBoundaryAsset(StrictModel):
         return text
 
 
+class PluginExtensionDeclaration(StrictModel):
+    """项目对共享插件的工具扩展（backend.plugins.extensions）。
+
+    resident/deferred 并集合并进同名共享插件，仍受插件划分（任一工具最多
+    属于一个插件）与预算约束。项目专属工具元组只允许出现在
+    projects/<id>/project.yaml，共享清单不写死任何项目的工具路由。
+    """
+
+    resident: list[str] = Field(default_factory=list)
+    deferred: list[str] = Field(default_factory=list)
+
+    _unique_resident = field_validator("resident")(unique)
+    _unique_deferred = field_validator("deferred")(unique)
+
+    @model_validator(mode="after")
+    def validate_disjoint_tools(self):
+        if set(self.resident) & set(self.deferred):
+            raise ValueError("extension resident and deferred tools must be disjoint")
+        return self
+
+
+class PluginEntryDeclaration(StrictModel):
+    """助手入口预设（backend.plugins.entries）：同一助手运行时的一组能力默认集合。
+
+    入口不是新的 Agent 模式，不改提示词主体与权限模型，只回答两件事：
+    这个入口能用哪些插件（``plugins``，项目 enabled 的子集），以及默认装哪些
+    （``default_enabled``，入口 plugins 的子集）。``prompt`` 是可选的一小段场景
+    说明，附加在助手契约之后，不承载工具用法。
+    """
+
+    id: str
+    name: str = Field(min_length=1, max_length=20)
+    description: str = Field(default="", max_length=160)
+    plugins: list[str] = Field(min_length=1)
+    default_enabled: list[str] = Field(default_factory=list)
+    prompt: str = Field(default="", max_length=1000)
+    # 为 true 时该入口的首轮对话自动预取知识证据包（RAG 召回 + 网页检索注入系统
+    # 上下文），复用知识问答模式的固定预取机制；仅 assistant 宿主消费。
+    first_turn_evidence: bool = False
+
+    _valid_id = field_validator("id")(validate_identifier)
+    _valid_plugins = field_validator("plugins")(unique_identifiers)
+    _valid_default = field_validator("default_enabled")(unique_identifiers)
+
+    @model_validator(mode="after")
+    def validate_subset(self):
+        if set(self.default_enabled) - set(self.plugins):
+            raise ValueError("entry default_enabled must be a subset of entry plugins")
+        return self
+
+
+class PluginsManifest(StrictModel):
+    """插件机制的宿主项目声明（backend.plugins）。
+
+    整节缺省（None）= 本项目未开放插件机制，运行时零行为变化。声明后
+    ``enabled`` 是本项目的插件候选集（共享清单与项目清单都在内，未列入即
+    not_enabled）；``disabled`` 为项目硬禁用，优先于用户开关。
+    """
+
+    host_modes: list[str] = Field(default_factory=lambda: ["assistant"])
+    enabled: list[str] = Field(default_factory=list)
+    disabled: list[str] = Field(default_factory=list)
+    # None = 回退到各插件清单的 default_enabled；显式给出时必须是 enabled 的子集。
+    default_enabled: list[str] | None = None
+    extensions: dict[str, PluginExtensionDeclaration] = Field(default_factory=dict)
+    # 入口预设；空列表 = 只有默认的综合入口，行为与未声明一致。
+    entries: list[PluginEntryDeclaration] = Field(default_factory=list)
+
+    _valid_host_modes = field_validator("host_modes")(unique_identifiers)
+    _valid_enabled = field_validator("enabled")(unique_identifiers)
+    _valid_disabled = field_validator("disabled")(unique_identifiers)
+    _valid_default_enabled = field_validator("default_enabled")(unique_identifiers)
+    _valid_extensions = field_validator("extensions")(valid_identifier_map)
+
+    @model_validator(mode="after")
+    def validate_enablement(self):
+        if set(self.enabled) & set(self.disabled):
+            raise ValueError("plugins cannot be both enabled and disabled")
+        if self.default_enabled is not None and set(self.default_enabled) - set(self.enabled):
+            raise ValueError("plugins.default_enabled must be declared in plugins.enabled")
+        entry_ids = [entry.id for entry in self.entries]
+        if len(set(entry_ids)) != len(entry_ids):
+            raise ValueError("duplicate plugin entry id")
+        if "general" in entry_ids and len(self.entries) > 1:
+            raise ValueError("entry id 'general' is reserved for the built-in default entry")
+        for entry in self.entries:
+            unknown = set(entry.plugins) - set(self.enabled)
+            if unknown:
+                raise ValueError(f"entry {entry.id!r} references plugins outside plugins.enabled: {sorted(unknown)}")
+        return self
+
+
 class BackendManifest(StrictModel):
     tools: list[str] = Field(default_factory=list)
     disabled_tools: list[str] = Field(default_factory=list)
@@ -251,6 +349,9 @@ class BackendManifest(StrictModel):
     # target_mode 子代理契约的项目声明：已有契约按字段覆盖，新 mode id 直接
     # 注册（如广东组分问数/组分专家）。共享契约不写死任何项目子模式。
     target_mode_contracts: dict[str, dict[str, str]] = Field(default_factory=dict)
+    # 插件机制的项目声明（backend.plugins）。None = 未开放：助手工具集与现状
+    # 一致；声明后助手主机按插件清单装载能力（见 app/agent/plugins）。
+    plugins: PluginsManifest | None = None
 
     _valid_workflow_modes = field_validator("agent_workflow_modes")(valid_identifier_map)
     _valid_workflow_parents = field_validator("agent_workflow_parents")(valid_identifier_map)

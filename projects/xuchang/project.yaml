@@ -163,6 +163,53 @@ frontend:
         range: 持续更新
         desc: 知识问答、报告口径和业务解释；公开的技术规范、标准、政策文件和已授权资料
 backend:
+  # 助手能力插件：许昌助手按「宿主基础集 ∪ 已启用插件」直接执行监测分析，
+  # 不再把取数、图表、知识问答和报告包整体委派给专业模式。共享清单承载通用
+  # 能力，项目清单/扩展只补许昌专属工具；项目未声明的插件不会生效。
+  plugins:
+    host_modes: [assistant]
+    enabled:
+      - air_monitoring
+      - meteorology
+      - knowledge_base
+      - charts
+      - compute
+      - report_package
+      - word_document
+      - spreadsheet
+      - presentation
+      - xuchang_sources
+      - xuchang_satellite
+      - xuchang_analysis
+      - xuchang_visual
+      - xuchang_documents
+      - xuchang_task_coordination
+      - xuchang_ops
+      - xuchang_gfs
+    default_enabled:
+      - air_monitoring
+      - meteorology
+      - knowledge_base
+      - charts
+      - compute
+      - report_package
+      - word_document
+      - spreadsheet
+      - presentation
+      - xuchang_sources
+      - xuchang_satellite
+      - xuchang_analysis
+    # 共享包只补许昌专属工具，不覆盖共享清单；项目清单按 id 整体替换共享清单。
+    extensions:
+      air_monitoring:
+        resident: [xuchang_cube_metrics, xuchang_station_catalog]
+        deferred:
+          - query_airdata_platform
+          - airdata_calc_report_summary
+          - execute_crawler_sql_query
+          - execute_bigdata_sql_query
+      meteorology:
+        deferred: [get_universal_meteorology]
   # 项目专属技能目录（SKILL.md 声明式技能）；解析时组合共享库 backend/docs/skills，项目目录优先。
   skills_dir: projects/xuchang/skills
   # 交互地图区县边界：许昌 6 个官方行政区（魏都/建安/鄢陵/襄城/禹州/长葛）。
@@ -390,7 +437,6 @@ backend:
       - publish_session_file
       - read_file
       - edit_file
-      - manage_assistant_memory
       - call_sub_agent
       - run_agent_workflow
       - manage_assistant_runs
@@ -399,8 +445,9 @@ backend:
       - session_search
       - web_search
       - web_fetch
-      - manage_assistant_schedule
-      - send_notification
+      - create_scheduled_task
+      - manage_scheduled_tasks
+      - query_scheduled_task_results
   # 广东数据源工具已改为项目专属（共享白名单不含、默认不注册），无需再逐项禁用；
   # 仅保留非项目工具的显式禁用项。
   disabled_tools:
@@ -428,6 +475,21 @@ backend:
   agent_mode_extra_tools:
     office:
       - create_skill_draft
+  # 助手宿主基础集 deferred 化（对标广东 2026-12-07 优化）：低频编排、定时任务
+  # 与后台运行管理改为存根常驻，参数契约经 tool_search 按需取回；读写、资源交付
+  # 与技能发现保持全 schema。这样释放的预算供插件默认装载，而不是扩容上限。
+  agent_mode_deferred_tools:
+    assistant:
+      - read_file
+      - edit_file
+      - list_session_resources
+      - read_session_resource
+      - publish_session_file
+      - view_skill
+      - list_skills
+      - session_search
+      - web_search
+      - web_fetch
   fetchers:
     - city_weather_history
     - nmc_observed_weather

@@ -1,0 +1,11 @@
+id: xuchang_analysis
+name: 监测分析计算
+description: 数据聚合与综合指数计算、站点邻近分析、扬尘与火点查询、深度溯源编排；只做分析计算，不取原始监测数据、不成图。
+version: 1
+risk: read
+default_enabled: true
+tools:
+  resident: []
+  deferred: [aggregate_data, get_nearby_stations, get_dust_data, get_fire_hotspots, deep_trace_workflow]
+requires: []
+skills: []

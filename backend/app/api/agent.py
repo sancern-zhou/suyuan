@@ -892,6 +892,14 @@ async def analyze_stream(
 
             analyze_kwargs.update(web_assistant_context(user))
             analyze_kwargs["runtime_metadata"]["authenticated_account"] = assistant_account_context(user)
+            # 插件注入对 Web 与 App 助手同时生效；发布确认仍只认 Web 交互入口
+            # （见 plugins/runtime._publish_gate），App 仅能使用非发布能力。
+            analyze_kwargs["runtime_metadata"]["assistant_plugins_enabled"] = True
+            # 知识库等资源的归属校验用服务端认证账号 ID，不用客户端 user_id，
+            # 也不用助手记忆派生的哈希身份。仅写入运行时元数据，不进模型上下文。
+            analyze_kwargs["runtime_metadata"]["authenticated_user_id"] = user.id
+            if getattr(user, "auth_source", "") != "app":
+                analyze_kwargs["runtime_metadata"]["web_assistant_interactive"] = True
             if request.page_context is not None:
                 analyze_kwargs["runtime_metadata"]["page_context"] = request.page_context.model_dump(
                     exclude_none=True

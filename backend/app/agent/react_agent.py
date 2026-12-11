@@ -165,6 +165,36 @@ class ReActAgent:
         return override or ReActAgent.REPORT_FINAL_REVIEW_PROMPT
 
     @staticmethod
+    async def _resolve_host_plugins(
+        manual_mode: Optional[str],
+        assistant_user_preferences: Optional[dict],
+    ) -> Optional[Any]:
+        """按「项目默认 + 用户覆盖」解析本轮生效的插件工具集。
+
+        项目未声明 ``backend.plugins``、或该模式不是插件宿主时返回 None（零行为
+        变化）。清单读取与注册表核验是同步文件/内存操作，放线程执行。
+        """
+        if not manual_mode:
+            return None
+        from app.agent.plugins.runtime import resolve_host_plugins
+
+        overrides = (assistant_user_preferences or {}).get("plugin_enabled")
+        resolution = await asyncio.to_thread(
+            resolve_host_plugins,
+            manual_mode,
+            overrides if isinstance(overrides, dict) else None,
+        )
+        if resolution is None:
+            return None
+        logger.info(
+            "host_plugins_resolved",
+            mode=manual_mode,
+            enabled=[plugin.id for plugin in resolution.enabled.plugins],
+            over_budget=list(resolution.over_budget),
+        )
+        return resolution.enabled
+
+    @staticmethod
     def _select_auto_profile(
         manual_mode: Optional[str],
     ) -> Optional[str]:
@@ -608,6 +638,27 @@ class ReActAgent:
         run_executor.assistant_memory_store = memory_store if manual_mode == "assistant" else None
         run_executor.assistant_profile_path = assistant_user_file_path if manual_mode == "assistant" else None
         run_executor.runtime_metadata = dict(runtime_metadata or {})
+        # Web 交互标记保留给发布确认；插件注入对 Web 与 App 助手同时生效。
+        plugin_requested = bool(
+            run_executor.runtime_metadata.pop("assistant_plugins_enabled", False)
+        )
+        web_requested = bool(run_executor.runtime_metadata.pop("web_assistant_interactive", False))
+        web_assistant_interactive = web_requested and manual_mode == "assistant"
+        run_executor.web_assistant_interactive = web_assistant_interactive
+        run_executor.plugin_publish_grant = None
+        if plugin_requested and manual_mode == "assistant":
+            plugin_tools = await self._resolve_host_plugins(
+                manual_mode, assistant_user_preferences
+            )
+            if plugin_tools is not None:
+                from app.agent.plugins.runtime import inject_plugin_tools
+
+                inject_plugin_tools(run_executor, plugin_tools)
+            if web_assistant_interactive:
+                from app.agent.runtime.mode_capabilities import WEB_ASSISTANT_HIDDEN_TOOLS
+
+                for name in WEB_ASSISTANT_HIDDEN_TOOLS:
+                    run_executor.tool_registry.pop(name, None)
         latest_resource_version: int | None = None
         resource_failures: list[dict[str, Any]] = []
         published_resource_ids: list[str] = []

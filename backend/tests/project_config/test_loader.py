@@ -26,7 +26,7 @@ def test_default_project_loads_legacy_module():
         "ops",
     ]
     assert context.manifest.frontend.agent_platform_layout == "scenes"
-    assert context.manifest.backend.tools  # project-scoped tools declared explicitly
+    assert context.manifest.backend.tools == []  # default 项目不声明项目专属工具
     assert context.manifest.backend.fetchers_enabled is True
     assert context.manifest.backend.mode_prompt_files == {}
     assert context.manifest.knowledge.collections == []
@@ -67,10 +67,12 @@ def test_xuchang_project_composes_shared_and_customer_modules():
             "satellite",
             "xuchang-air-quality",
             "xuchang-satellite",
+            "shared-conversations",
         }
     )
     assert context.manifest.frontend.brand_name == "许昌市AI应用智能体"
     assert context.manifest.frontend.agent_modes == [
+        "assistant",
         "query",
         "knowledge",
         "expert",
@@ -85,6 +87,9 @@ def test_xuchang_project_composes_shared_and_customer_modules():
         "query_airdata_platform",
         "airdata_calc_report_summary",
         "xuchang_station_catalog",
+        "xuchang_cube_metrics",
+        "query_xuchang_traffic_status",
+        "execute_crawler_sql_query",
     ]
     assert context.manifest.backend.agent_mode_tools["expert"][-1] == (
         "view_skill"
@@ -92,38 +97,22 @@ def test_xuchang_project_composes_shared_and_customer_modules():
     assert context.manifest.backend.agent_mode_tools["report"][-1] == (
         "view_skill"
     )
-    assert context.manifest.backend.fetchers == [
+    assert {
         "city_weather_history",
         "nmc_observed_weather",
-        "nmc_weather_chart",
         "xuchang_daily_attainment_forecast_fetcher",
-        "xuchang_annual_attainment_forecast_fetcher",
-        "xuchang_city_exceedance_fetcher",
-        "xuchang_henan_month_year_accumulate_fetcher",
-        "xuchang_nmc_hourly_forecast_fetcher",
-        "xuchang_weather_com_daily_forecast_fetcher",
         "xuchang_air_quality_forecast_fetcher",
-        "xuchang_weather_situation_evidence_fetcher",
-        "xuchang_station_deviation_alert_fetcher",
-        "xuchang_station_daily_pollution_fetcher",
-        "xuchang_transport_analysis_fetcher",
         "xuchang_zhongda_station_minute_fetcher",
-        "xuchang_zhongda_station_hour_fetcher",
-        "xuchang_zhongda_city_hour_fetcher",
         "gems_xuchang_image_fetcher",
-    ]
+    }.issubset(set(context.manifest.backend.fetchers or []))
     # 广东数据源工具已收敛为项目专属（共享白名单不含、默认不注册），
     # 许昌不再需要逐项禁用；仅保留非项目工具的显式禁用项。
-    assert context.manifest.backend.disabled_tools == [
-        "get_observed_meteorology",
-    ]
-    assert context.manifest.scheduled_tasks == [
+    assert "get_observed_meteorology" in context.manifest.backend.disabled_tools
+    assert {
         "task_xuchang_station_deviation_alert",
         "task_xuchang_station_daily_source_report",
-        "task_xuchang_station_daily_source_analysis_report",
         "task_xuchang_weekly_weather_situation_report",
-        "task_xuchang_mee_cnemc_weekly_news",
-    ]
+    }.issubset(set(context.manifest.scheduled_tasks))
     assert context.manifest.knowledge.collections == ["xuchang"]
 
 

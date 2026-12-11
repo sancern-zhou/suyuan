@@ -1,4 +1,4 @@
-"""The active Xuchang entry point must match its office and specialist boundaries."""
+"""The active Xuchang assistant must direct monitoring analysis, not only delegate."""
 
 import pytest
 
@@ -12,23 +12,25 @@ def xuchang(monkeypatch):
     monkeypatch.setattr(settings, "project_id", "xuchang")
 
 
-def test_assistant_loads_project_office_and_code_contract():
+def test_assistant_directs_monitoring_and_keeps_coordination_tools():
     prompt = build_react_system_prompt("assistant")
-    for text in ("仓库后端代码检索与解释", "manage_scheduled_tasks", "create_report_package",
-                 "同一报告包", "输入输出行数", "线上已验证", "技术问题时，允许"):
+    for text in ("直接执行", "监测取数", "xuchang_cube_metrics", "xuchang_station_catalog",
+                 "create_scheduled_task", "manage_assistant_runs", "综合助手"):
         assert text in prompt
-    assert "scheduled_tasks/tasks.json" not in prompt
-    for mode in ("query", "expert", "report", "chart"):
-        assert f'target_mode="{mode}"' not in prompt
+    for obsolete in ("不直接查询业务或气象数据", "不生成业务图表", "manage_assistant_schedule"):
+        assert obsolete not in prompt
     tools = get_tools_by_mode("assistant")
-    assert {"create_scheduled_task", "manage_scheduled_tasks", "create_report_package", "execute_python",
-            "grep", "read_file", "search_files"}.issubset(tools)
-    assert {"bash", "browser", "execute_tender_sql_query"}.isdisjoint(tools)
+    assert {"call_sub_agent", "run_agent_workflow", "create_scheduled_task",
+            "manage_scheduled_tasks", "query_scheduled_task_results",
+            "read_file", "edit_file", "manage_assistant_runs"}.issubset(tools)
+    assert {"bash", "browser", "manage_assistant_memory", "manage_assistant_schedule",
+            "send_notification", "spawn", "wait_task"}.isdisjoint(tools)
 
 
 def test_actual_registered_schemas_only_expose_specialists():
     from app.tools import global_tool_registry
-    for name in ("create_scheduled_task", "manage_scheduled_tasks", "create_report_package", "execute_python"):
+    for name in ("create_scheduled_task", "manage_scheduled_tasks", "query_scheduled_task_results",
+                 "execute_python", "create_business_chart"):
         assert global_tool_registry.get_tool(name) is not None
     for name in ("call_sub_agent", "run_agent_workflow"):
         tool = global_tool_registry.get_tool(name)

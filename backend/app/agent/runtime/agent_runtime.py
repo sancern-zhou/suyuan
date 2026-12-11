@@ -218,16 +218,32 @@ class AgentRuntime:
             config = resolve_deferred_tool_config(state.mode)
         except Exception:  # noqa: BLE001 — 配置解析异常退回现状行为
             logger.warning("deferred_tools_resolve_failed", mode=state.mode)
-            return frozenset()
-        if config is None:
-            return frozenset()
-        deferred_names = compute_deferred_tool_names(state.mode, config)
+            config = None
+        deferred_names = (
+            compute_deferred_tool_names(state.mode, config) if config is not None else frozenset()
+        )
+        # 已启用插件的延迟工具并入存根集：完整 schema 作为 tool_search 的
+        # 额外候选。项目未开放插件时 plugin_tools 为 None，行为不变。
+        plugin_tools = getattr(self.executor, "plugin_tools", None)
+        plugin_candidates: Dict[str, Dict[str, Any]] = {}
+        if plugin_tools is not None and plugin_tools.deferred_tools:
+            from app.agent.tool_adapter import get_tool_schemas
+
+            plugin_candidates = {
+                schema["name"]: schema
+                for schema in get_tool_schemas(
+                    mode=state.mode, allowed_tool_names=list(plugin_tools.deferred_tools)
+                )
+            }
+            deferred_names = frozenset(deferred_names) | frozenset(plugin_candidates)
         registry = getattr(self.executor, "tool_registry", None)
         if not deferred_names or not isinstance(registry, dict):
             return frozenset()
         from app.tools.agent_tools.tool_search_tool import ToolSearchTool
 
-        registry["tool_search"] = ToolSearchTool(mode=state.mode)
+        registry["tool_search"] = ToolSearchTool(
+            mode=state.mode, extra_candidates=plugin_candidates,
+        )
         # 失败兜底（tool_coordinator）经 executor.runtime_metadata 读取运行模式。
         metadata = getattr(self.executor, "runtime_metadata", None)
         if isinstance(metadata, dict):
@@ -236,7 +252,8 @@ class AgentRuntime:
             "deferred_tools_enabled",
             mode=state.mode,
             deferred_count=len(deferred_names),
-            always_on=sorted(config.always_on),
+            always_on=sorted(config.always_on) if config is not None else [],
+            plugin_deferred_count=len(plugin_candidates),
         )
         return deferred_names
 
@@ -1542,6 +1559,13 @@ class AgentRuntime:
         for dynamic_tool_name in ("submit_result", "escalate", "report_finding", "tool_search"):
             if dynamic_tool_name in executor_registry:
                 names.append(dynamic_tool_name)
+        # 已启用插件的工具（react_agent 注入 executor 注册表后）：resident 取完整
+        # schema、deferred 先取完整 schema 再由 _run_planner_stream 存根化。
+        # 按插件 id 排序追加在宿主基础集之后（插件机制 §5.1）。
+        plugin_tools = getattr(executor, "plugin_tools", None)
+        if plugin_tools is not None:
+            names.extend(plugin_tools.resident_tools)
+            names.extend(plugin_tools.deferred_tools)
         workflow_definition = get_mode_workflow(state.mode)
         if workflow_definition:
             phase_tools = fixed_workflow_allowed_tools(

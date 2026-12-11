@@ -1,0 +1,11 @@
+id: xuchang_documents
+name: 文档解析与入库
+description: PDF 文本与表格解析、文档向量化、知识图谱构建任务管理；会读取文件并写入知识库，不取监测数据、不做问答。
+version: 1
+risk: write
+default_enabled: false
+tools:
+  resident: []
+  deferred: [parse_pdf, vectorize_document, knowledge_graph_build]
+requires: []
+skills: []

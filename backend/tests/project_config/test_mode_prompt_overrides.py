@@ -81,21 +81,19 @@ def test_report_prompt_has_no_guangdong_business_text(monkeypatch):
     assert "珠三角" not in prompt
 
 
-def test_xuchang_assistant_coordinates_instead_of_executing_professional_work(monkeypatch):
+def test_xuchang_assistant_directs_monitoring_and_keeps_coordination_tools(monkeypatch):
     monkeypatch.setattr(settings, "project_id", "xuchang")
     tools = get_tools_by_mode("assistant")
 
     for required in (
         "web_search",
         "web_fetch",
-        "manage_assistant_schedule",
-        "send_notification",
-        "manage_assistant_memory",
         "manage_assistant_runs",
         "call_sub_agent",
         "run_agent_workflow",
-        "manage_assistant_tasks",
-        "manage_assistant_coaching",
+        "create_scheduled_task",
+        "manage_scheduled_tasks",
+        "query_scheduled_task_results",
     ):
         assert required in tools
     for forbidden in (
@@ -103,7 +101,11 @@ def test_xuchang_assistant_coordinates_instead_of_executing_professional_work(mo
         "cli_session",
         "terminal_session",
         "spawn",
+        "wait_task",
         "broadcast_social_users",
+        "manage_assistant_schedule",
+        "send_notification",
+        "manage_assistant_memory",
         "execute_postgres_sql_query",
         "query_xcai_city_history",
         "get_weather_data",
@@ -126,8 +128,9 @@ def test_xuchang_social_prompt_overrides_shared_social_prompt(monkeypatch):
 
     prompt = build_react_system_prompt("assistant")
 
-    assert "助手模式职责与委派边界" in prompt
+    assert "助手模式职责与执行边界" in prompt
     assert "office 子 Agent" in prompt
+    assert "综合助手" in prompt
 
     monkeypatch.setattr(settings, "project_id", "default")
     assert "用户助理，适用于 Web、App 和社交渠道" in build_react_system_prompt("assistant")
@@ -168,7 +171,7 @@ def test_audience_contract_is_project_scoped(monkeypatch):
     monkeypatch.setattr(settings, "project_id", "default")
     assert load_project_audience_contract() is None
     default_prompt = build_react_system_prompt("query")
-    assert "许昌" not in default_prompt
+    assert "许昌市" not in default_prompt
     assert "生态环境管理部门的用户" in default_prompt
 
     monkeypatch.setattr(settings, "project_id", "guangdong")

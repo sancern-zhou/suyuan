@@ -1,0 +1,11 @@
+id: xuchang_sources
+name: 许昌企业源与路况
+description: 查询许昌企业排放清单与许可证、上风向企业核查线索，以及站点周边实时路况；只读业务数据，不取监测浓度、不成图。
+version: 1
+risk: read
+default_enabled: true
+tools:
+  resident: []
+  deferred: [query_xuchang_emission_inventory, analyze_xuchang_upwind_permit_sources, query_xuchang_traffic_status]
+requires: []
+skills: []

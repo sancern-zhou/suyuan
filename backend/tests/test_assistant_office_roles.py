@@ -32,7 +32,7 @@ def test_assistant_and_office_roles_cannot_be_expanded_by_project_tools(monkeypa
     assert "execute_python" not in get_tools_by_mode("assistant")
     assert {"read_file", "edit_file"}.issubset(get_tools_by_mode("assistant"))
     assert "wait_task" not in get_tools_by_mode("assistant")
-    assert {"manage_assistant_memory", "manage_assistant_runs"}.issubset(get_tools_by_mode("assistant"))
+    assert {"manage_assistant_runs", "create_scheduled_task"}.issubset(get_tools_by_mode("assistant"))
     assert "execute_python" in get_tools_by_mode("office")
     assert {"call_sub_agent", "run_agent_workflow"}.isdisjoint(get_tools_by_mode("office"))
     monkeypatch.setattr(

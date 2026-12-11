@@ -57,6 +57,7 @@ test('data, scheduled task and social management settings open their connected p
 
   assert.match(analysisView, /case 'fetchers':[\s\S]*showManagementPanel\('fetchers'\)[\s\S]*refreshFetcherStatus/)
   assert.match(analysisView, /case 'scheduled-tasks':[\s\S]*showManagementPanel\('scheduled-tasks'\)[\s\S]*refreshScheduledTasks/)
+  assert.match(analysisView, /case 'plugin-management':[\s\S]*showManagementPanel\('plugin-management'\)/)
 })
 
 test('agent platform supports project-selected scene and environment grid layouts', async () => {

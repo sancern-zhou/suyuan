@@ -576,6 +576,9 @@ const handleSidebarAction = async (actionId) => {
       console.log('[ReactAnalysisView] Showing skills-management panel')
       showManagementPanel('skills-management')
       break
+    case 'plugin-management':
+      showManagementPanel('plugin-management')
+      break
     case 'quick-prompts-management':
       showManagementPanel('quick-prompts-management')
       break

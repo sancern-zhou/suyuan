@@ -166,6 +166,11 @@
             @close="$emit('close-management-panel')"
           />
 
+          <PluginManagementPanel
+            v-else-if="managementPanel === 'plugin-management'"
+            @close="$emit('close-management-panel')"
+          />
+
           <QuickPromptsPanel
             v-else-if="managementPanel === 'quick-prompts-management'"
             @close="$emit('close-management-panel')"
@@ -277,6 +282,7 @@ import SharedConversationsPanel from '@/components/management/SharedConversation
 import PlatformGuidePanel from '@/components/management/PlatformGuidePanel.vue'
 import ToolsManagementPanel from '@/components/management/ToolsManagementPanel.vue'
 import SkillsManagementPanel from '@/components/management/SkillsManagementPanel.vue'
+import PluginManagementPanel from '@/components/management/PluginManagementPanel.vue'
 import QuickPromptsPanel from '@/components/management/QuickPromptsPanel.vue'
 import FileManagerPanel from '@/components/FileManagerPanel.vue'
 import { useAuthStore } from '@/auth/authStore.js'
