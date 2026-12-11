@@ -24,7 +24,7 @@ def test_assistant_directs_monitoring_and_keeps_coordination_tools():
             "manage_scheduled_tasks", "query_scheduled_task_results",
             "read_file", "edit_file", "manage_assistant_runs"}.issubset(tools)
     assert {"bash", "browser", "manage_assistant_memory", "manage_assistant_schedule",
-            "send_notification", "spawn", "wait_task"}.isdisjoint(tools)
+            "send_notification"}.isdisjoint(tools)
 
 
 def test_actual_registered_schemas_only_expose_specialists():

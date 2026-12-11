@@ -32,11 +32,6 @@ ROUTER_REGISTRY = [
         owner="core",
     ),
     RouterSpec(
-        "app.api.plugin_routes",
-        description="Assistant capability plugins",
-        owner="core",
-    ),
-    RouterSpec(
         "app.api.coordinator_config_routes",
         description="Coordinator quick prompts runtime read",
         owner="core",

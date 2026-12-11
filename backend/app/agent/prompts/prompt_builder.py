@@ -282,13 +282,13 @@ def _build_react_system_prompt(
     elif mode == "expert_meteorology":
         return _with_platform_contracts(mode, build_expert_meteorology_prompt(filtered_tools, memory_context, memory_file_path))
     elif mode == "expert_analysis":
-        return _with_platform_contracts(build_expert_analysis_prompt(filtered_tools, memory_context, memory_file_path))
+        return _with_platform_contracts(mode, build_expert_analysis_prompt(filtered_tools, memory_context, memory_file_path))
     elif mode == "expert_component":
         # 组分问数 / 组分专家是广东专属子模式：构建器只在 project/guangdong 分支定义，
         # 只能在分支内按需导入。0316ac4d 曾把它们提到模块级导入，main 上导入即失败。
         from .expert_prompt import build_expert_component_prompt
 
-        return _with_platform_contracts(build_expert_component_prompt(filtered_tools, memory_context, memory_file_path))
+        return _with_platform_contracts(mode, build_expert_component_prompt(filtered_tools, memory_context, memory_file_path))
     elif mode == "query":
         return _with_platform_contracts(mode, build_query_prompt(filtered_tools, memory_context, memory_file_path)
                                         + build_delegation_contract(mode, filtered_tools))
@@ -299,18 +299,19 @@ def _build_react_system_prompt(
     elif mode == "query_monitoring_city":
         return _with_platform_contracts(mode, build_query_monitoring_city_prompt(filtered_tools, memory_context, memory_file_path))
     elif mode == "query_forecast":
-        return _with_platform_contracts(build_query_forecast_prompt(filtered_tools, memory_context, memory_file_path))
+        return _with_platform_contracts(mode, build_query_forecast_prompt(filtered_tools, memory_context, memory_file_path))
     elif mode == "query_component":
         # 同上：广东专属组分问数子模式，构建器按需导入。
         from .query_data_prompt import build_query_component_prompt
 
-        return _with_platform_contracts(build_query_component_prompt(filtered_tools, memory_context, memory_file_path))
+        return _with_platform_contracts(mode, build_query_component_prompt(filtered_tools, memory_context, memory_file_path))
     elif mode == "knowledge":
         return _with_platform_contracts(mode, build_knowledge_prompt(filtered_tools, memory_context, memory_file_path))
     elif mode == "report":
         return _with_platform_contracts(mode, build_report_prompt(filtered_tools, memory_context, memory_file_path))
     elif mode == "assistant":
         return _with_platform_contracts(
+            mode,
             build_assistant_prompt(filtered_tools, web_assistant_interactive=web_assistant_interactive,
                                    entry_prompt=assistant_entry_prompt,
                                    memory_file_path=memory_file_path)

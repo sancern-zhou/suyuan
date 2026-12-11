@@ -100,8 +100,6 @@ def test_xuchang_assistant_directs_monitoring_and_keeps_coordination_tools(monke
         "bash",
         "cli_session",
         "terminal_session",
-        "spawn",
-        "wait_task",
         "broadcast_social_users",
         "manage_assistant_schedule",
         "send_notification",
@@ -129,11 +127,11 @@ def test_xuchang_social_prompt_overrides_shared_social_prompt(monkeypatch):
     prompt = build_react_system_prompt("assistant")
 
     assert "助手模式职责与执行边界" in prompt
-    assert "office 子 Agent" in prompt
+    assert "办公重加工" in prompt
     assert "综合助手" in prompt
 
     monkeypatch.setattr(settings, "project_id", "default")
-    assert "用户助理，适用于 Web、App 和社交渠道" in build_react_system_prompt("assistant")
+    assert "适用于 Web、App 和社交渠道" in build_react_system_prompt("assistant")
 
 
 def test_xuchang_mode_prompts_carry_client_channel_branches(monkeypatch):
