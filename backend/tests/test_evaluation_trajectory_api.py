@@ -7,6 +7,7 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from functools import partial
 from types import SimpleNamespace
 
@@ -151,6 +152,36 @@ def test_start_rejects_malformed_and_future_since(client):
     response = client.post(f"{BASE}/report", json={"since": future})
     assert response.status_code == 400 and "不能晚于今天" in response.json()["detail"]
     assert client.get(f"{BASE}/report").json()["status"] is None  # 校验失败不留半截作业
+
+
+def test_start_rejects_scope_beyond_scan_budget_before_any_job(client, registry, monkeypatch):
+    _write_call("session-1", "a")
+    monkeypatch.setattr(trajectory_report_jobs, "MAX_SCAN_INPUT_BYTES", 10)
+    response = client.post(f"{BASE}/report", json={"since": None})
+    assert response.status_code == 400
+    assert "统计范围" in response.json()["detail"] and "30" in response.json()["detail"]
+    assert client.get(f"{BASE}/report").json()["status"] is None  # 守卫在锁与作业之前，不占锁
+    monkeypatch.setattr(trajectory_report_jobs, "MAX_SCAN_INPUT_BYTES", 10**12)
+    assert client.post(f"{BASE}/report", json={"since": None}).status_code == 202
+    assert _wait_state(client)["state"] == "succeeded"
+
+
+def test_scope_input_bytes_matches_scanner_mtime_cutoff(tmp_path, monkeypatch):
+    import app.services.model_trajectory as model_trajectory
+    monkeypatch.setattr(model_trajectory, "get_data_registry", lambda: tmp_path)
+    store = ModelTrajectoryStore()
+    store.directory.mkdir(parents=True, exist_ok=True)
+    fresh = store.directory / "fresh.json"
+    stale = store.directory / "stale.json"
+    fresh.write_bytes(b"x" * 300)
+    stale.write_bytes(b"y" * 700)
+    # scanner 的 since 截止按 UTC 日期折算 epoch；把 stale 的 mtime 拨到 2026-11-01 之前。
+    old = datetime(2026, 10, 31, tzinfo=timezone.utc).timestamp()
+    os.utime(stale, (old, old))
+    os.utime(fresh, (datetime(2026, 12, 5, tzinfo=timezone.utc).timestamp(),) * 2)
+    assert trajectory_report_jobs.scope_input_bytes(store, None) == 1000
+    assert trajectory_report_jobs.scope_input_bytes(store, "2026-12-01") == 300
+    assert trajectory_report_jobs.scope_input_bytes(store, "2027-01-01") == 0
 
 
 def test_real_cli_job_produces_report_runs_archive_and_comparison(client, registry):
