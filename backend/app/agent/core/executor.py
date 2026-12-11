@@ -30,6 +30,7 @@ from app.utils.path_config import resolve_agent_path
 
 if TYPE_CHECKING:
     from app.agent.memory.hybrid_manager import HybridMemoryManager
+    from app.agent.memory.memory_paths import MemoryScope
     from app.agent.context.data_context_manager import DataContextManager
     from app.agent.context.execution_context import ExecutionContext
 
@@ -101,6 +102,9 @@ class ToolExecutor:
         self.event_bus = event_bus  # Phase 3.1: 存储事件总线
         self.runtime_mode: Optional[str] = None
         self.user_identifier: Optional[str] = None
+        # 本次运行的记忆范围（MemoryScope）：记忆工具经 ExecutionContext 读取它来
+        # 决定写入哪个工作区。整合器自身不带记忆，它的执行器携带调用方绑定的整合目标。
+        self.memory_scope: Optional["MemoryScope"] = None
         self.resource_service: Optional[Any] = None
         self.resource_context_builder: Optional[Any] = None
         self.resource_run_id: str = ""
@@ -244,6 +248,7 @@ class ToolExecutor:
         )
         cloned.runtime_mode = self.runtime_mode
         cloned.user_identifier = self.user_identifier
+        cloned.memory_scope = self.memory_scope
         cloned.runtime_metadata = dict(self.runtime_metadata)
         return cloned
 
@@ -1018,7 +1023,8 @@ class ToolExecutor:
             context.runtime_mode = self.runtime_mode
             context.session_storage_mode = getattr(self, "session_storage_mode", None)
             context.user_identifier = self.user_identifier
-            context.assistant_memory_store = getattr(self, "assistant_memory_store", None)
+            # 记忆工具（remember_fact 等）从这里取写入目标；None 时工具拒绝写入。
+            context.memory_scope = getattr(self, "memory_scope", None)
             context.assistant_profile_path = getattr(self, "assistant_profile_path", None)
             context.runtime_metadata = dict(self.runtime_metadata)
             context.scheduled_task_context = self.runtime_metadata.get("scheduled_task")

@@ -16,7 +16,7 @@
             <input
               v-model="searchKeyword"
               type="search"
-              :placeholder="activeSkillType === 'draft' ? '搜索待审核草稿…' : '搜索技能…'"
+              placeholder="搜索技能…"
             />
           </label>
           <button
@@ -33,31 +33,6 @@
           </button>
         </div>
       </header>
-
-      <div class="type-tabs" role="tablist">
-        <button
-          type="button"
-          role="tab"
-          class="type-tab"
-          :class="{ active: activeSkillType === 'official' }"
-          :aria-selected="activeSkillType === 'official'"
-          @click="switchSkillType('official')"
-        >
-          正式技能
-          <span class="tab-count">{{ officialSkills.length }}</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          class="type-tab"
-          :class="{ active: activeSkillType === 'draft' }"
-          :aria-selected="activeSkillType === 'draft'"
-          @click="switchSkillType('draft')"
-        >
-          待审核草稿
-          <span class="tab-count">{{ drafts.length }}</span>
-        </button>
-      </div>
 
       <div class="main-content">
         <div v-if="loading" class="skeleton-list" aria-busy="true">
@@ -108,7 +83,6 @@
                 <span class="skill-body">
                   <span class="skill-name-row">
                     <span class="skill-name">{{ skill.name }}</span>
-                    <span v-if="skill.is_draft" class="chip chip-draft">待审核</span>
                   </span>
                   <span class="skill-desc" :title="skill.description">
                     {{ skill.description || '暂无描述' }}
@@ -134,7 +108,6 @@
         </button>
         <div class="detail-title">
           <h2>{{ currentSkill?.name }}</h2>
-          <span v-if="currentSkill?.is_draft" class="chip chip-draft">待审核草稿</span>
         </div>
         <div class="detail-actions">
           <template v-if="!isEditing">
@@ -175,11 +148,8 @@ import { ref, computed, onMounted } from 'vue'
 import {
   getSkillsList,
   getSkillDetail,
-  getSkillDraftsList,
-  getSkillDraftDetail,
   refreshSkillsIndex,
   saveSkillDetail,
-  saveSkillDraftDetail
 } from '@/api/skillsManagement'
 import markdownIt from 'markdown-it'
 import markdownItKatex from '@traptitech/markdown-it-katex'
@@ -199,8 +169,6 @@ const md = markdownIt({
 const loading = ref(false)
 const searchKeyword = ref('')
 const officialSkills = ref([])
-const drafts = ref([])
-const activeSkillType = ref('official')
 const showDetailFullscreen = ref(false)
 const currentSkill = ref(null)
 const isEditing = ref(false)
@@ -208,15 +176,9 @@ const editedContent = ref('')
 const saving = ref(false)
 const refreshingIndex = ref(false)
 
-const activeSkills = computed(() =>
-  activeSkillType.value === 'draft' ? drafts.value : officialSkills.value
-)
+const activeSkills = computed(() => officialSkills.value)
 
-const activeCountLabel = computed(() =>
-  activeSkillType.value === 'draft'
-    ? `${drafts.value.length} 个待审核草稿`
-    : `${officialSkills.value.length} 个技能`
-)
+const activeCountLabel = computed(() => `${officialSkills.value.length} 个技能`)
 
 // 搜索在前端完成，name / description / aliases 任一命中即保留
 const filteredSkills = computed(() => {
@@ -232,9 +194,6 @@ const filteredSkills = computed(() => {
 
 // 按技能来源分组：项目技能优先，其次共享技能库
 const skillGroups = computed(() => {
-  if (activeSkillType.value === 'draft') {
-    return [{ id: 'draft', label: '待审核草稿', items: filteredSkills.value }]
-  }
   const groups = [
     { id: 'project', label: '项目技能', items: [] },
     { id: 'shared', label: '共享技能库', items: [] },
@@ -247,12 +206,9 @@ const skillGroups = computed(() => {
   return groups.filter((group) => group.items.length)
 })
 
-const emptyStateText = computed(() => {
-  if (searchKeyword.value.trim()) {
-    return activeSkillType.value === 'draft' ? '未找到匹配的待审核草稿' : '未找到匹配的技能'
-  }
-  return activeSkillType.value === 'draft' ? '暂无待审核技能草稿' : '暂无技能文档'
-})
+const emptyStateText = computed(() =>
+  searchKeyword.value.trim() ? '未找到匹配的技能' : '暂无技能文档'
+)
 
 const normalizedPath = (filePath) => String(filePath || '').replace(/\\/g, '/')
 
@@ -264,10 +220,8 @@ const sourceId = (skill) => {
   return 'other'
 }
 
-const sourceLabel = (skill) => {
-  if (skill?.is_draft) return '待审核草稿'
-  return { project: '项目技能', shared: '共享技能库', other: '其他' }[sourceId(skill)]
-}
+const sourceLabel = (skill) =>
+  ({ project: '项目技能', shared: '共享技能库', other: '其他' }[sourceId(skill)])
 
 const displayPath = (filePath) => {
   const path = normalizedPath(filePath)
@@ -281,26 +235,16 @@ const displayPath = (filePath) => {
 const loadSkills = async () => {
   loading.value = true
   try {
-    const [officialResult, draftResult] = await Promise.all([
-      getSkillsList(),
-      getSkillDraftsList().catch(() => ({ success: false }))
-    ])
+    const officialResult = await getSkillsList()
     if (officialResult.success) {
       officialSkills.value = officialResult.data.skills || []
     }
-    drafts.value = draftResult?.success ? draftResult.data.drafts || [] : []
   } catch (error) {
     console.error('加载技能列表失败:', error)
     alert('加载技能列表失败: ' + error.message)
   } finally {
     loading.value = false
   }
-}
-
-const switchSkillType = (type) => {
-  if (activeSkillType.value === type) return
-  activeSkillType.value = type
-  searchKeyword.value = ''
 }
 
 const refreshSkillIndex = async () => {
@@ -340,9 +284,7 @@ const getSkillIdentifier = (skill) => {
 const viewSkillDetail = async (skill) => {
   try {
     const skillIdentifier = getSkillIdentifier(skill)
-    const data = skill.is_draft || activeSkillType.value === 'draft'
-      ? await getSkillDraftDetail(skillIdentifier)
-      : await getSkillDetail(skillIdentifier)
+    const data = await getSkillDetail(skillIdentifier)
     if (data.success) {
       currentSkill.value = data.data
       editedContent.value = data.data.content
@@ -385,9 +327,7 @@ const saveSkill = async () => {
   saving.value = true
   try {
     const skillIdentifier = getSkillIdentifier(currentSkill.value)
-    const data = currentSkill.value.is_draft
-      ? await saveSkillDraftDetail(skillIdentifier, editedContent.value)
-      : await saveSkillDetail(skillIdentifier, editedContent.value)
+    const data = await saveSkillDetail(skillIdentifier, editedContent.value)
 
     if (data.success) {
       alert('保存成功')
@@ -564,52 +504,6 @@ onMounted(() => {
   }
 }
 
-/* 分类 tab */
-.type-tabs {
-  display: inline-flex;
-  gap: 2px;
-  margin: 14px 0 4px;
-  padding: 3px;
-  background: var(--bg-muted, #f8fafc);
-  border: 1px solid var(--border-1, #f0f0f0);
-  border-radius: var(--radius-lg, 8px);
-}
-
-.type-tab {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 12px;
-  border: none;
-  border-radius: var(--radius-md, 6px);
-  background: transparent;
-  color: var(--text-2, #666);
-  font-size: var(--text-size-sm, 13px);
-  cursor: pointer;
-  transition: background var(--transition-fast, 0.15s ease), color var(--transition-fast, 0.15s ease);
-}
-
-.type-tab:hover {
-  color: var(--text-1, #333);
-}
-
-.type-tab.active {
-  background: var(--bg-container, #fff);
-  color: var(--color-primary, #1890ff);
-  font-weight: var(--font-weight-medium, 500);
-  box-shadow: var(--shadow-1, 0 1px 2px rgba(31, 42, 68, 0.06));
-}
-
-.tab-count {
-  color: var(--text-3, #999);
-  font-size: var(--text-size-xs, 12px);
-  font-weight: 400;
-}
-
-.type-tab.active .tab-count {
-  color: var(--color-primary, #1890ff);
-}
-
 /* 列表 */
 .main-content {
   min-height: 300px;
@@ -748,12 +642,6 @@ onMounted(() => {
   font-weight: 400;
   line-height: 18px;
   white-space: nowrap;
-}
-
-.chip-draft {
-  color: var(--color-warning-text, #d48806);
-  background: var(--color-warning-bg, #fffbe6);
-  border: 1px solid #f5d78e;
 }
 
 /* 空态 / 骨架屏 */

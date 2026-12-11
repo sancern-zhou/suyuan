@@ -1,13 +1,13 @@
-"""Storage contract: shared per mode, isolated per social user."""
+"""Storage contract: one MemoryScope per run — shared inside a mode, or isolated per user."""
 import asyncio
-from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from app.agent.memory.memory_store import ImprovedMemoryStore, MemoryStore
 from app.agent.memory.unified_memory_manager import UnifiedMemoryManager
 from app.agent.memory.curated_facts import CuratedFactStore
-from app.agent.memory.memory_paths import memory_workspace
+from app.agent.memory.memory_paths import MemoryScope, memory_workspace, resolve_memory_scope
 
 
 def test_non_social_memory_is_shared_within_mode(tmp_path):
@@ -20,32 +20,58 @@ def test_non_social_memory_is_shared_within_mode(tmp_path):
     assert "shared preference" not in other.get_memory_context()
 
 
-def test_social_uses_same_implementation_but_isolates_users(tmp_path):
-    first = ImprovedMemoryStore(user_id="wx:bot:one", mode="assistant", workspace=tmp_path)
-    second = ImprovedMemoryStore(user_id="wx:bot:two", mode="assistant", workspace=tmp_path)
+def test_mode_shared_scope_ignores_user_identity():
+    """专家、问数等模式的记忆是模式内共享的：登录身份不得把存储按用户拆开。"""
+    scope = resolve_memory_scope("expert", "alice")
+
+    assert scope.user_id is None
+    assert scope.key == "expert:global"
+
+
+@pytest.mark.parametrize("mode", ["assistant", "enforcement_exam"])
+def test_user_scoped_memory_isolates_users(tmp_path, mode):
+    first = ImprovedMemoryStore(user_id="wx:bot:one", mode=mode, workspace=tmp_path)
+    second = ImprovedMemoryStore(user_id="wx:bot:two", mode=mode, workspace=tmp_path)
     first.memory_file.write_text("one only", encoding="utf-8")
     assert first.workspace == tmp_path / "wx_bot_one"
     assert "one only" not in second.get_memory_context()
     assert not (tmp_path / "social").exists()
 
 
+@pytest.mark.parametrize("mode", ["assistant", "enforcement_exam"])
+def test_user_scoped_scope_fails_closed_without_identity(tmp_path, mode):
+    """用户隔离模式缺身份时拒绝解析，绝不降级到共享目录。"""
+    for missing in (None, "", "global"):
+        with pytest.raises(ValueError, match="user-scoped"):
+            resolve_memory_scope(mode, missing)
+        with pytest.raises(ValueError, match="user-scoped"):
+            memory_workspace(mode, missing, tmp_path)
+
+    scoped = resolve_memory_scope(mode, "wx:bot:one")
+    assert scoped.user_id == "wx:bot:one"
+    assert scoped.workspace(tmp_path) == tmp_path / "wx_bot_one"
+
+
 @pytest.mark.parametrize("mode,user", [("../outside",None), ("/outside",None),
     ("query/../../outside",None), ("assistant",None), ("assistant","global"),
+    ("enforcement_exam",None), ("enforcement_exam","global"),
     ("assistant","wx:../outside"), ("assistant", "wx:foo\\bar"),
     ("memory_consolidator",None)])
 def test_invalid_targets_rejected(tmp_path, mode, user):
     with pytest.raises(ValueError):
         memory_workspace(mode, user, tmp_path)
+    with pytest.raises(ValueError):
+        resolve_memory_scope(mode, user)
     assert list(tmp_path.iterdir()) == []
 
 
-@pytest.mark.parametrize("mode,user", [("expert","global"), ("assistant","wx:bot:one")])
-def test_facts_and_resident_memory_are_separate_in_same_scope(tmp_path, mode, user):
-    store = ImprovedMemoryStore(user_id=user, mode=mode, workspace=tmp_path)
+@pytest.mark.parametrize("scope", [MemoryScope("expert"), MemoryScope("assistant", "wx:bot:one")])
+def test_facts_and_resident_memory_are_separate_in_same_scope(tmp_path, scope):
+    store = ImprovedMemoryStore(user_id=scope.user_id or "global", mode=scope.mode, workspace=tmp_path)
     before = store.read_long_term()
     facts = CuratedFactStore(store.workspace)
     result = facts.add(fact="Prefer concise answers", category="用户偏好",
-                       source_ref="session:1", applies_when=mode)
+                       source_ref="session:1", applies_when=scope.mode)
     assert result["status"] == "created"
     assert "Prefer concise answers" in facts.index()
     assert store.read_long_term() == before
@@ -55,8 +81,6 @@ def test_facts_and_resident_memory_are_separate_in_same_scope(tmp_path, mode, us
 
 
 def test_fact_suggestions_are_explicit_and_non_mutating(tmp_path):
-    from app.agent.memory.curated_facts import CuratedFactStore
-
     store = CuratedFactStore(tmp_path)
     store.add(
         fact="用户偏好简洁回复",
@@ -72,15 +96,53 @@ def test_fact_suggestions_are_explicit_and_non_mutating(tmp_path):
     assert "用户偏好简洁回复" in store.index()
 
 
-async def test_consolidation_cursor_is_durable_and_session_scoped(tmp_path):
+async def test_consolidation_cursor_is_durable_and_scope_scoped(tmp_path):
     manager = UnifiedMemoryManager(base_workspace=str(tmp_path))
-    await manager.set_consolidation_cursor("expert", "session_a", 10, "digest")
+    alice = MemoryScope("assistant", "user-a")
+    bob = MemoryScope("assistant", "user-b")
+    await manager.set_consolidation_cursor(alice, "session_a", 10, "digest")
     restarted = UnifiedMemoryManager(base_workspace=str(tmp_path))
-    assert await restarted.get_consolidation_cursor("expert", "session_a") == {
+    assert await restarted.get_consolidation_cursor(alice, "session_a") == {
         "offset": 10, "boundary_hash": "digest"}
-    assert (await restarted.get_consolidation_cursor("expert", "session_b"))["offset"] == 0
+    assert (await restarted.get_consolidation_cursor(alice, "session_b"))["offset"] == 0
+    # 同一会话 ID 落在另一个用户的范围里互不可见。
+    assert (await restarted.get_consolidation_cursor(bob, "session_a"))["offset"] == 0
+    assert (alice.workspace(tmp_path) / ".consolidation").is_dir()
+    assert not (bob.workspace(tmp_path) / ".consolidation").exists()
+    # 模式共享范围的游标留在原有位置：已有游标文件继续有效。
+    await restarted.set_consolidation_cursor(MemoryScope("expert"), "session_a", 3, "digest")
+    assert (tmp_path / "expert" / ".consolidation").is_dir()
     with pytest.raises(ValueError):
-        await restarted.get_consolidation_cursor("../outside", "session_a")
+        await restarted.get_consolidation_cursor(MemoryScope("../outside"), "session_a")
+
+
+async def test_unified_manager_selects_root_by_scope(tmp_path, monkeypatch):
+    import app.agent.memory.memory_paths as paths
+    monkeypatch.setattr(paths, "get_social_memory_dir", lambda: tmp_path / "social")
+    monkeypatch.setattr(paths, "get_memory_dir", lambda: tmp_path / "shared")
+    manager = UnifiedMemoryManager()
+
+    personal = await manager.get_memory(MemoryScope("assistant", "wx:bot:one"))
+    shared = await manager.get_memory(MemoryScope("expert"))
+
+    assert personal.workspace == tmp_path / "social" / "wx_bot_one"
+    assert shared.workspace == tmp_path / "shared" / "expert"
+    # 同一范围复用缓存；不同用户、不同模式互不串用。
+    assert await manager.get_memory(MemoryScope("expert")) is shared
+    other = await manager.get_memory(MemoryScope("assistant", "wx:bot:two"))
+    assert other is not personal
+    assert other.workspace == tmp_path / "social" / "wx_bot_two"
+
+
+async def test_unified_manager_with_custom_base_keeps_every_scope_under_it(tmp_path):
+    manager = UnifiedMemoryManager(base_workspace=str(tmp_path))
+
+    shared = await manager.get_memory(MemoryScope("expert"))
+    personal = await manager.get_memory(MemoryScope("assistant", "wx:bot:one"))
+
+    # MemoryStore 会在给定根目录下再拼一层：传给它的必须是根，不能是已解析的工作区。
+    assert shared.workspace == tmp_path / "expert"
+    assert personal.workspace == tmp_path / "wx_bot_one"
 
 
 async def test_cached_store_snapshots_are_task_local(tmp_path):
@@ -109,30 +171,29 @@ async def test_cached_store_snapshots_are_task_local(tmp_path):
     assert not list(store.workspace.glob("memory_snapshot_*"))
 
 
-async def test_fact_context_does_not_leak_between_tasks(tmp_path, monkeypatch):
+async def test_fact_tool_writes_only_through_the_run_scope(tmp_path, monkeypatch):
+    """记忆工具的目标只来自运行上下文：没有范围的调用拒绝写入，不落进任何猜测的目录。"""
     import app.agent.memory.memory_paths as paths
     from app.tools.social.remember_fact.tool import RememberFactTool
     monkeypatch.setattr(paths, "get_memory_dir", lambda: tmp_path)
-    ready = asyncio.Event()
+    monkeypatch.setattr(paths, "get_social_memory_dir", lambda: tmp_path / "social")
     tool = RememberFactTool()
 
-    async def scoped():
-        tool.set_memory_context("expert", "global")
-        ready.set()
-        await asyncio.sleep(0)
-        result = await tool.execute(fact="Scoped fact", category="领域知识",
-                                    source_ref="session:2", applies_when="expert")
-        tool.clear_memory_context()
-        assert result["success"]
+    scoped = await tool.execute(
+        fact="Scoped fact", category="领域知识",
+        source_ref="session:2", applies_when="expert",
+        context=SimpleNamespace(memory_scope=MemoryScope("expert")),
+    )
+    unscoped = await tool.execute(
+        fact="Wrong fact", category="领域知识",
+        source_ref="session:3", applies_when="expert",
+    )
 
-    async def unscoped():
-        await ready.wait()
-        result = await tool.execute(fact="Wrong fact", category="领域知识",
-                                    source_ref="session:3", applies_when="expert")
-        assert not result["success"]
-
-    await asyncio.gather(scoped(), unscoped())
-    assert "Wrong fact" not in CuratedFactStore(tmp_path / "expert").index()
+    assert scoped["success"]
+    assert not unscoped["success"]
+    assert "未绑定记忆范围" in unscoped["error"]
+    assert "Scoped fact" in CuratedFactStore(tmp_path / "expert").index()
+    assert [path.name for path in tmp_path.iterdir()] == ["expert"]
 
 
 @pytest.mark.parametrize("mode", ["assistant", "enforcement_exam"])
@@ -142,12 +203,3 @@ async def test_social_run_without_user_scoped_store_fails_closed(mode):
     agent.enable_memory = True
     with pytest.raises(ValueError, match="user-scoped"):
         await anext(ReActAgent.analyze.__wrapped__(agent, user_query="hello", manual_mode=mode))
-
-
-async def test_unified_manager_selects_default_social_root(tmp_path, monkeypatch):
-    import app.agent.memory.memory_paths as paths
-    import app.agent.memory.unified_memory_manager as manager_module
-    monkeypatch.setattr(paths, "get_social_memory_dir", lambda: tmp_path / "social")
-    monkeypatch.setattr(manager_module, "get_memory_dir", lambda: tmp_path / "shared")
-    store = await UnifiedMemoryManager().get_user_memory("wx:bot:one", "assistant")
-    assert store.workspace == tmp_path / "social" / "wx_bot_one"

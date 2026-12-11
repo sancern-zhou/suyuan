@@ -31,7 +31,7 @@ class ActiveMemoryRetriever:
     最小版历史会话召回器
 
     使用关键词匹配从 memory/*.md 中召回历史会话片段。
-    MEMORY.md 不在这里召回；社交模式会完整注入用户隔离的长期记忆。
+    MEMORY.md 不在这里召回：常驻记忆由 build_memory_context 整体注入。
     """
 
     def __init__(
@@ -92,7 +92,7 @@ class ActiveMemoryRetriever:
                 logger.debug("no_keywords_extracted", query=query)
                 return ""
 
-            # 只搜索 daily notes。MEMORY.md 由社交模式完整注入。
+            # 只搜索 daily notes。MEMORY.md 由 build_memory_context 整体注入。
             relevant_facts = self._search_daily_notes(memory_store, keywords)
 
             if not relevant_facts:
@@ -403,10 +403,11 @@ def build_memory_context(
 ) -> str:
     """Build resident memory and curated facts for every mode.
 
-    The store determines scope: shared per mode or isolated per social user.
-    The consolidator promotes durable candidates into the user's facts layer
-    (facts/*.md), so its index is injected alongside MEMORY.md — without this
-    the promoted facts would be written but never shown to the model.
+    The store determines scope: shared inside a mode, or isolated per user
+    (see MemoryScope). The consolidator promotes durable candidates into the
+    scope's facts layer (facts/*.md), so its index is injected alongside
+    MEMORY.md — without this the promoted facts would be written but never
+    shown to the model.
     Daily notes recall is opt-in because raw conversation snippets are easy for
     the model to copy instead of using as background.
     """
@@ -428,7 +429,7 @@ def build_memory_context(
         try:
             from app.agent.memory.curated_facts import CuratedFactStore
 
-            curated_index = CuratedFactStore(workspace).index()
+            curated_index = CuratedFactStore(workspace).index(query=query)
         except Exception as e:
             logger.warning("curated_facts_index_failed", error=str(e))
             curated_index = ""

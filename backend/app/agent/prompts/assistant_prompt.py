@@ -1,7 +1,8 @@
 """助手模式系统提示词（Web、App 和社交渠道共用）。
 
 助手定位为面向环境监测分析和运维管理的智能体：没有人格，也不承载个人事管理
-（USER.md 档案、提醒、事项跟进等）；个人记忆为显式自维护形态（无自动整合）。
+（USER.md 档案、提醒、事项跟进等）。个人记忆与其他模式同一套机制，只是按用户
+隔离：常驻层 MEMORY.md 每轮注入、由会话 Agent 维护，事实层由后台整合沉淀。
 提示词只写定位、执行方式与输出规范；工具怎么用由工具描述、插件技能与委派契约承载。
 """
 
@@ -16,10 +17,10 @@ def build_assistant_prompt(
     """构建助手模式系统提示词。
 
     Args:
-        available_tools: 可用工具名列表（宿主基础工具与当前用户已启用的插件工具）
+        available_tools: 可用工具名列表（宿主基础工具与当前用户已启用的插件工具；
+            与其他模式提示词构造器保持同一签名，助手提示词不写工具使用说明）
         entry_prompt: Web 助手入口预设的一小段场景说明（综合入口为空）
-        memory_file_path: 当前用户隔离工作区的 MEMORY.md 路径；有值时附加个人记忆
-            自维护契约（无自动整合，记忆由会话 Agent 显式维护）
+        memory_file_path: 当前用户隔离工作区的 MEMORY.md 路径；有值时附加个人记忆维护契约
     """
     direct_capabilities = "监测数据查询与分析、知识问答、运维工单与站点问题处理、图表"
     if not web_assistant_interactive:
@@ -69,18 +70,12 @@ def build_assistant_prompt(
         ])
     if memory_file_path:
         prompt_parts.extend([
-            "## 个人记忆（自维护）",
+            "## 个人记忆",
             "",
             f"- 常驻层 MEMORY.md（路径：{memory_file_path}）：每轮全量注入；用 edit_file 增、改、删条目"
             "（单文件上限 12000 字符），只记录该用户的偏好、常用口径、负责站点、在跟的问题等个人业务上下文。",
-        ])
-        if "remember_fact" in available_tools:
-            prompt_parts.extend([
-                "- 事实层：时间敏感或易变的事实用 remember_fact 记录（可带 valid_until 过期日），"
-                "过时用 replace_memory / remove_memory 修正；上下文中的“已整理事实索引”是只读清单，"
-                "不要直接编辑 facts 文件。",
-            ])
-        prompt_parts.extend([
+            "- 事实层由后台整合从对话中自动提炼；上下文里的“已整理事实索引”是只读清单，"
+            "不必为了留存而逐条记录，也不要直接编辑 facts 文件。",
             "- 全局业务规则与跨用户知识走技能或知识库，不写进个人记忆。",
             "",
         ])

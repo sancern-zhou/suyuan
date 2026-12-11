@@ -809,13 +809,6 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
         logger.warning("tool_import_failed", tool="view_skill", error=str(e))
 
     try:
-        from app.tools.utility.skill_management.create_skill_draft_tool import CreateSkillDraftTool
-        registry.register(CreateSkillDraftTool(), priority=312)
-        logger.info("tool_loaded", tool="create_skill_draft")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="create_skill_draft", error=str(e))
-
-    try:
         from app.tools.utility.parse_pdf_tool import create_parse_pdf_tool
         registry.register(create_parse_pdf_tool(), priority=313)  # 修复: 509->313
         logger.info("tool_loaded", tool="parse_pdf")

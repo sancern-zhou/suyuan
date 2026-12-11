@@ -24,6 +24,7 @@ from .core.loop import ReActLoop
 from .core.planner import ReActPlanner
 from .core.executor import ToolExecutor
 from .runtime.mode_capabilities import WEB_ASSISTANT_HIDDEN_TOOLS, supports_native_multimodal
+from .context.context_builder import USER_PROFILE_MODES
 from .runtime.session_advisory_lock import serialize_agent_session
 from .resources.runtime import (
     event_turn_sequence,
@@ -33,6 +34,7 @@ from .resources.runtime import (
 from .resources.resource_service import SessionResourceService, StoredResource
 from .resources.resource_map import project_agent_resource_map, resource_access_path
 from app.utils.path_config import get_data_registry
+from .memory.memory_paths import MemoryScope, USER_SCOPED_MEMORY_MODES, resolve_memory_scope
 from .selection_context import (
     resource_refs_to_current_turn_context,
     resource_refs_to_runtime_attachments,
@@ -43,22 +45,19 @@ if TYPE_CHECKING:
 
 logger = structlog.get_logger()
 
-# 保留个人长期记忆与档案的模式：召回个人记忆、注入 USER.md 档案与个人偏好名称。
-# 助手已重新定位为面向环境监测分析和运维管理的智能体，不保留人格与个人事管理，
-# 因此不在其列。
-PERSONAL_MEMORY_MODES = {"enforcement_exam"}
-# 会话按用户隔离存储的模式：个人记忆模式之外，加上使用外部传入
-# assistant_memory_store 的助手模式（只借用其用户隔离的会话存储）。
-USER_ISOLATED_SESSION_MODES = PERSONAL_MEMORY_MODES | {"assistant"}
-# 注入个人记忆召回（MEMORY.md 全文 + facts 索引）的模式。助手已恢复显式自维护
-# 个人记忆：每轮注入该用户工作区的两层记忆，由会话 Agent 用 edit_file（MEMORY.md）
-# 与 remember_fact/replace_memory/remove_memory（facts）自行维护；不接入后台
-# 自动整合（unified_user_id 恒为 None，整合调度对本模式不可达）。
-MEMORY_RECALL_MODES = PERSONAL_MEMORY_MODES | {"assistant"}
 HUMAN_FEEDBACK_DETAILS_MARKER = "本次反馈明细（请据此总结经验）："
 MEMORY_CONSOLIDATION_BATCH_SIZE = 10
+# 触发门槛保持 50：实测 35 个有整合的会话里 21 个（60%）落在 50—99 条区间，
+# 含定时审核、ops、query 等业务会话；门槛提到 100 会让这些会话完全不再整合，
+# 丢掉约 37% 的事实产出（含工单审核规则）。成本靠下面的批次上限收敛。
 MEMORY_CONSOLIDATION_TRIGGER_COUNT = 50
-MEMORY_TOOL_NAMES = {"remember_fact", "replace_memory", "remove_memory"}
+# 单次触发只整合最新的一窗：此前把全部待整合消息按 10 条一批跑完，长会话
+# 单次触发膨胀到 20+ 批（实测 238 条消息 → 33 批 / 2.6M tokens）。更早的
+# 待整合消息直接跳过（游标随最后一批推到末尾），用精确率换成本；人工反馈
+# 的 force 路径同样取最新一窗——反馈本身就在最近消息里。
+# 2026-12-11 实测：35 会话 / 315 批 / 20.0M 输入 token / 1195 条事实，
+# 重复检出 0 条、事实索引只装得下 64 条——第 50 条之后边际价值接近零。
+MEMORY_CONSOLIDATION_MAX_BATCHES = 3
 
 
 def _memory_message_hash(message: Dict[str, Any]) -> str:
@@ -66,16 +65,16 @@ def _memory_message_hash(message: Dict[str, Any]) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-def _consolidation_facts_notes(mode: str, user_id: Optional[str]) -> str:
+def _consolidation_facts_notes(scope: MemoryScope) -> str:
     """Fact-layer pointer for one consolidation batch; empty when it cannot be read."""
 
     from .memory.curated_facts import facts_lookup_notes
 
     try:
-        return facts_lookup_notes(mode, user_id)
+        return facts_lookup_notes(scope.mode, scope.user_id)
     except (ValueError, OSError) as exc:
         # 现状读不到不应让整合停摆：没有清单时整合器仍可按 MEMORY.md 判重后写入。
-        logger.warning("consolidation_facts_overview_unavailable", mode=mode, error=str(exc))
+        logger.warning("consolidation_facts_overview_unavailable", mode=scope.mode, error=str(exc))
         return ""
 
 
@@ -103,7 +102,9 @@ def _human_feedback_learning_mode(user_query: str, fallback: str) -> str:
     if not isinstance(learning_mode, str) or not learning_mode.strip():
         return fallback
     learning_mode = learning_mode.strip()
-    if learning_mode in USER_ISOLATED_SESSION_MODES or learning_mode == "memory_consolidator":
+    # 反馈只能指定模式共享的记忆作为学习目标：用户隔离的目标必须绑定用户身份，
+    # 反馈载荷给不出可信的身份；整合器自身也不承载业务记忆。
+    if learning_mode in USER_SCOPED_MEMORY_MODES or learning_mode == "memory_consolidator":
         return fallback
     try:
         from app.agent.prompts.tool_registry import get_tools_by_mode
@@ -112,31 +113,6 @@ def _human_feedback_learning_mode(user_query: str, fallback: str) -> str:
     except (ImportError, ValueError):
         return fallback
     return learning_mode
-
-
-def _contains_explicit_memory_signal(messages: List[Dict[str, Any]]) -> bool:
-    """Detect successful or attempted direct memory operations in recent turns."""
-    for message in reversed(messages[-20:]):
-        if not isinstance(message, dict):
-            continue
-        names = set()
-        for key in ("name", "tool_name"):
-            value = message.get(key)
-            if isinstance(value, str):
-                names.add(value)
-        tool_calls = message.get("tool_calls") or message.get("content")
-        if isinstance(tool_calls, list):
-            for item in tool_calls:
-                if not isinstance(item, dict):
-                    continue
-                function = item.get("function")
-                if isinstance(function, dict):
-                    names.add(function.get("name"))
-                names.add(item.get("name"))
-                names.add(item.get("tool_name"))
-        if names & MEMORY_TOOL_NAMES:
-            return True
-    return False
 
 
 class ReActAgent:
@@ -314,68 +290,6 @@ class ReActAgent:
         self._apply_session_store_entry_for_persistence(session, entry)
         return session
 
-    @staticmethod
-    def _set_mode_memory_tool_context(
-        manual_mode: str,
-        memory_tool_mode: str,
-        user_identifier: str = "global",
-    ) -> None:
-        """Set memory tool context without clobbering a consolidator target mode."""
-        from app.tools.social.remember_fact.tool import (
-            RememberFactTool,
-            _memory_context as _remember_fact_context,
-        )
-        from app.tools.social.replace_memory.tool import (
-            ReplaceMemoryTool,
-            _memory_context as _replace_memory_context,
-        )
-        from app.tools.social.remove_memory.tool import (
-            RemoveMemoryTool,
-            _memory_context as _remove_memory_context,
-        )
-        from app.tools.utility.agent_case_library_tool import AgentCaseLibraryTool
-
-        # Only task-local contexts may identify a consolidator's target.
-        current_modes = {
-            context.get()[0]
-            for context in (
-                _remember_fact_context,
-                _replace_memory_context,
-                _remove_memory_context,
-            )
-        }
-        has_existing_target_mode = any(
-            mode and mode != "memory_consolidator"
-            for mode in current_modes
-        )
-        if manual_mode == "memory_consolidator":
-            if has_existing_target_mode:
-                logger.debug(
-                    "memory_consolidator_preserved_target_memory_context",
-                    memory_tool_mode=memory_tool_mode,
-                    existing_modes=sorted(mode for mode in current_modes if mode),
-                )
-                return
-            # 找不到任何目标模式时不落笔 memory_consolidator：调用方
-            # （_background_memory_consolidation）本应先行设置目标模式，
-            # 缺失说明时序异常，保持上下文原样并告警，工具侧另有拒绝兜底。
-            logger.warning(
-                "memory_consolidator_missing_target_memory_context",
-                memory_tool_mode=memory_tool_mode,
-            )
-            return
-
-        RememberFactTool.set_memory_context(memory_tool_mode, user_identifier)
-        ReplaceMemoryTool.set_memory_context(memory_tool_mode, user_identifier)
-        RemoveMemoryTool.set_memory_context(memory_tool_mode, user_identifier)
-        AgentCaseLibraryTool.set_case_context(memory_tool_mode)
-        logger.debug(
-            "mode_memory_tool_context_set",
-            mode=manual_mode,
-            memory_tool_mode=memory_tool_mode,
-            user_identifier=user_identifier,
-        )
-
     def __init__(
         self,
         max_iterations: Optional[int] = None,  # None = 无步数上限（对齐 ZCode），靠上下文压缩续跑
@@ -474,9 +388,8 @@ class ReActAgent:
         fixed_policy_context: Optional[str] = None,
         selected_resource_refs: Optional[List[StoredResource]] = None,
         user_identifier: Optional[str] = None,  # ✅ 新增：用户标识（可选）
-        assistant_memory_store: Optional[Any] = None,  # ✅ 新增：社交模式外部传入的memory_store（用户隔离）
-        assistant_user_preferences: Optional[dict] = None,  # 社交模式用户偏好（仅保留个人记忆的模式使用）
-        assistant_user_context: Optional[str] = None,  # 社交模式用户上下文（USER.md 内容，仅保留个人记忆的模式使用）
+        assistant_user_preferences: Optional[dict] = None,  # 助手用户级开关与个人偏好（仅保留个人记忆的模式使用）
+        assistant_user_context: Optional[str] = None,  # 用户上下文（USER.md 内容，仅保留个人记忆的模式使用）
         board_context: Optional[Dict[str, Any]] = None,  # 画板模式 draw.io 上下文
         map_context: Optional[Dict[str, Any]] = None,  # 问数模式地图交互上下文
         skip_auto_followup: bool = False,  # 自动复核轮显式跳过再次触发
@@ -501,10 +414,9 @@ class ReActAgent:
             initial_messages: 历史消息列表（用于会话恢复，继续之前的对话）
             manual_mode: 双模式架构（assistant | expert，None则使用默认expert模式）
             attachments: 附件列表 [{file_id, name, type, url}]
-            user_identifier: 用户标识（用于跨会话记忆，可选）
-            assistant_memory_store: 社交模式外部传入的memory_store（已含用户隔离），避免社交模式走UnifiedMemoryManager的共享路径
-            assistant_user_preferences: 社交模式用户偏好配置（仅保留个人记忆的模式使用，如执法备考的助教名称）
-            assistant_user_context: 社交模式用户上下文内容（USER.md，仅保留个人记忆的模式使用，包含用户档案信息）
+            user_identifier: 用户标识；用户隔离记忆的模式（助手、执法备考）必须提供，作为其记忆工作区的身份
+            assistant_user_preferences: 用户偏好配置（仅保留个人记忆的模式使用，如执法备考的助教名称）
+            assistant_user_context: 用户上下文内容（USER.md，仅保留个人记忆的模式使用，包含用户档案信息）
             extra_tool_names: 本次运行临时追加暴露的工具名，不修改模式默认工具白名单
             plugin_publish_grant: 用户确认某次对外发布调用后的一次性授权（仅插件宿主模式使用，见 app/agent/plugins/runtime.py）
 
@@ -513,70 +425,31 @@ class ReActAgent:
             - type: "start" | "thought" | "action" | "observation" | "complete" | "error"
             - data: 事件数据
         """
-        # ✅ 新增：构建user_id（根据用户反馈）
+        # 记忆：所有模式同一条路径——模式内共享，或按用户隔离。
         memory_store = None
         memory_context = ""
-        unified_user_id = None
-        memory_tool_mode = manual_mode or "expert"
-        memory_snapshot_created = False
+        memory_scope: Optional[MemoryScope] = None
         active_run_id = None
 
-        if self.enable_memory and manual_mode in USER_ISOLATED_SESSION_MODES and assistant_memory_store is None:
-            raise ValueError("Assistant memory requires a user-scoped memory store")
-
-        # 用户隔离会话：使用外部传入的 assistant_memory_store，不走 UnifiedMemoryManager。
-        if self.enable_memory and manual_mode in USER_ISOLATED_SESSION_MODES and assistant_memory_store is not None:
-            memory_store = assistant_memory_store
-            try:
-                memory_store.create_snapshot()
-                memory_snapshot_created = True
-            except Exception as e:
-                logger.warning("failed_to_create_memory_snapshot", error=str(e))
-
-            # 个人记忆召回：档案模式（exam）与显式自维护的助手模式。
-            if manual_mode in MEMORY_RECALL_MODES:
-                try:
-                    from .memory.active_memory_retriever import build_memory_context
-
-                    # 记忆注入要读 MEMORY.md 并扫描/加锁整个 facts 目录，放到线程里
-                    # 执行；to_thread 会带上当前 context，快照语义不变。
-                    memory_context = await asyncio.to_thread(
-                        build_memory_context,
-                        memory_store=assistant_memory_store,
-                        query=user_query,
-                        recent_messages=initial_messages or [],
-                    )
-                except ModuleNotFoundError as e:
-                    logger.warning("active_memory_retriever_missing_fallback", error=str(e))
-                    memory_context = assistant_memory_store.get_memory_context()
-            unified_user_id = None  # 用户隔离会话不走通用记忆整合
-
-        elif self.enable_memory and manual_mode and manual_mode not in USER_ISOLATED_SESSION_MODES:
-            # 非社交模式不按用户隔离；统一使用模式级共享记忆。
-            unified_user_id = "global"
-            memory_mode = manual_mode or "expert"
-            memory_tool_mode = memory_mode
-
-            # ✅ 加载记忆上下文（用于系统提示词注入，不修改user_query）
-            memory_context = None
-            if unified_user_id:
-                memory_store = await self.memory_manager.get_user_memory(
-                    user_id=unified_user_id,
-                    mode=memory_mode
-                )
-                memory_store.create_snapshot()
-                memory_snapshot_created = True
-                from .memory.active_memory_retriever import build_memory_context
-                memory_context = await asyncio.to_thread(
-                    build_memory_context, memory_store, user_query
-                )
+        if self.enable_memory and manual_mode:
+            # 由（模式, 用户身份）解析记忆范围。用户隔离模式缺身份时在此拒绝，
+            # 绝不降级到共享目录。
+            memory_scope = resolve_memory_scope(manual_mode, user_identifier)
+            memory_store = await self.memory_manager.get_memory(memory_scope)
+            memory_store.create_snapshot()
+            # 加载记忆上下文（用于系统提示词注入，不修改user_query）。要读 MEMORY.md
+            # 并扫描/加锁整个 facts 目录，放到线程里执行。
+            from .memory.active_memory_retriever import build_memory_context
+            memory_context = await asyncio.to_thread(
+                build_memory_context, memory_store, user_query
+            )
 
         # ✅ 统一：记录记忆注入日志
         if memory_context:
             memory_file_path = str(memory_store.memory_file.resolve()) if memory_store else ""
             logger.info(
                 "memory_context_prepared",
-                user_id=unified_user_id or "social_external",
+                scope=memory_scope.key if memory_scope else "",
                 mode=manual_mode,
                 context_length=len(memory_context),
                 memory_file_path=memory_file_path,
@@ -679,7 +552,10 @@ class ReActAgent:
         run_executor.runtime_mode = manual_mode or "expert"
         run_executor.session_storage_mode = session_storage_mode or manual_mode
         run_executor.user_identifier = user_identifier
-        run_executor.assistant_memory_store = memory_store if manual_mode == "assistant" else None
+        # 记忆工具经 ExecutionContext 读取本运行的记忆范围。无记忆的运行不覆盖：
+        # 整合器自身不带记忆，它的执行器携带的是调用方绑定的整合目标。
+        if memory_scope is not None:
+            run_executor.memory_scope = memory_scope
         run_executor.plugin_publish_grant = None
         if web_assistant_interactive:
             if isinstance(plugin_publish_grant, dict):
@@ -697,19 +573,6 @@ class ReActAgent:
         resource_failures: list[dict[str, Any]] = []
         published_resource_ids: list[str] = []
         published_resource_group_ids: set[str] = set()
-        consolidation_message_start = (
-            len(memory_manager.session.get_messages_for_llm()) if memory_manager else 0
-        )
-
-        # ✅ 创建记忆快照
-        # 社交模式：使用外部传入的 assistant_memory_store
-        # 其他模式：通过 UnifiedMemoryManager 获取
-        if self.enable_memory and memory_store and not memory_snapshot_created:
-            try:
-                memory_store.create_snapshot()  # 创建独立副本
-                memory_snapshot_created = True
-            except Exception as e:
-                logger.warning("failed_to_create_memory_snapshot", error=str(e))
 
         # None 显式表达"无上限"；仅未传（None）时回退实例默认（通常也是 None=无限）
         iteration_limit = (
@@ -896,50 +759,10 @@ class ReActAgent:
                     mode=manual_mode
                 )
 
-            # ✅ 用户隔离会话的记忆工具上下文（确保 remember_fact 等工具写入正确的
-            # 用户隔离路径）：档案模式（exam）与显式自维护的助手模式。
-            if manual_mode in USER_ISOLATED_SESSION_MODES:
-                # USER.md 档案与个人偏好名称仅注入保留个人记忆的模式；助手不注入档案。
-                if manual_mode in PERSONAL_MEMORY_MODES:
-                    react_loop.context_builder.user_preferences = assistant_user_preferences
-                    react_loop.context_builder.user_context = assistant_user_context  # ✅ 传递用户上下文（USER.md）
-
-                # ✅ 设置记忆工具的用户上下文（确保写入正确的用户隔离路径）
-                from app.tools.social.remember_fact.tool import RememberFactTool
-                from app.tools.social.replace_memory.tool import ReplaceMemoryTool
-                from app.tools.social.remove_memory.tool import RemoveMemoryTool
-                social_user_id = user_identifier  # social_user_id 即 user_identifier
-                if social_user_id:
-                    RememberFactTool.set_memory_context("assistant", social_user_id)
-                    ReplaceMemoryTool.set_memory_context("assistant", social_user_id)
-                    RemoveMemoryTool.set_memory_context("assistant", social_user_id)
-                else:
-                    RememberFactTool.clear_memory_context()
-                    ReplaceMemoryTool.clear_memory_context()
-                    RemoveMemoryTool.clear_memory_context()
-                    logger.warning(
-                        "social_memory_context_missing_user_id",
-                        message="social mode requires user_identifier for isolated memory writes"
-                    )
-
-                logger.debug(
-                    "social_memory_context_set",
-                    memory_file_path=react_loop.context_builder.memory_file_path,
-                    has_user_preferences=assistant_user_preferences is not None,
-                    has_user_context=assistant_user_context is not None,  # ✅ 新增日志
-                    social_user_id=social_user_id
-                )
-            elif manual_mode and manual_mode != "assistant":
-                # 非社交模式也可能直接暴露 remember_fact/replace_memory/remove_memory。
-                # 设置模式上下文，避免工具降级写入默认 social 记忆目录。
-                try:
-                    self._set_mode_memory_tool_context(
-                        manual_mode=manual_mode,
-                        memory_tool_mode=memory_tool_mode,
-                        user_identifier="global",
-                    )
-                except Exception as e:
-                    logger.warning("failed_to_set_mode_memory_tool_context", mode=manual_mode, memory_tool_mode=memory_tool_mode, error=str(e))
+            # USER.md 档案与个人偏好名称只进保留个人档案的模式（执法备考）；助手不注入档案。
+            if manual_mode in USER_PROFILE_MODES:
+                react_loop.context_builder.user_preferences = assistant_user_preferences
+                react_loop.context_builder.user_context = assistant_user_context  # ✅ 传递用户上下文（USER.md）
 
             async for event in react_loop.run(
                 user_query=user_query,  # ✅ 原始用户查询（不包含记忆增强）
@@ -1127,25 +950,22 @@ class ReActAgent:
                         error=str(e)
                     )
 
-            # ✅ 后台记忆整合（新增，与上下文压缩完全分离）
-            # ⚠️ 用户隔离会话（exam/assistant）不在此触发：exam 原由渠道侧驱动、
-            #    已随 agent_bridge.py 移除；助手按决策不做自动整合，其记忆由会话
-            #    Agent 用 edit_file 与 remember_fact 等工具显式自维护。
-            if unified_user_id and manual_mode and manual_mode not in PERSONAL_MEMORY_MODES:
+            # ✅ 后台记忆整合（与上下文压缩完全分离）：所有带记忆范围的运行同一条
+            #    路径。用户隔离范围（助手、执法备考）同样整合，写入各自的工作区。
+            #    人工反馈续跑需要立即交给整合 Agent（由 LLM 决定哪些反馈值得沉淀），
+            #    其余情况按消息数量触发。
+            if memory_scope is not None:
                 try:
-                    learning_mode = _human_feedback_learning_mode(user_query, manual_mode)
-                    current_messages = memory_manager.session.get_messages_for_llm() if memory_manager else []
-                    explicit_memory_signal = _contains_explicit_memory_signal(
-                        current_messages[consolidation_message_start:]
+                    learning_mode = _human_feedback_learning_mode(user_query, memory_scope.mode)
+                    # 反馈指定的学习目标只会是模式共享范围（见 _human_feedback_learning_mode）。
+                    learning_scope = (
+                        memory_scope if learning_mode == memory_scope.mode
+                        else resolve_memory_scope(learning_mode)
                     )
                     self._schedule_memory_consolidation(
                         actual_session_id,
-                        unified_user_id,
-                        learning_mode,
-                        force=(
-                            _is_human_feedback_resume(user_query)
-                            or explicit_memory_signal
-                        ),
+                        learning_scope,
+                        force=_is_human_feedback_resume(user_query),
                     )
                 except Exception as e:
                     logger.warning(
@@ -1153,28 +973,11 @@ class ReActAgent:
                         error=str(e)
                     )
 
-            # ✅ 清理记忆快照
-            # 社交模式：使用外部传入的 assistant_memory_store
-            # 其他模式：通过 UnifiedMemoryManager 获取
             if memory_store:
                 try:
                     memory_store.cleanup_snapshot()
                 except Exception as e:
                     logger.warning("failed_to_cleanup_snapshot", error=str(e))
-
-            # ✅ 清理记忆工具上下文，避免后续模式复用类变量
-            if manual_mode:
-                try:
-                    from app.tools.social.remember_fact.tool import RememberFactTool
-                    from app.tools.social.replace_memory.tool import ReplaceMemoryTool
-                    from app.tools.social.remove_memory.tool import RemoveMemoryTool
-                    from app.tools.utility.agent_case_library_tool import AgentCaseLibraryTool
-                    RememberFactTool.clear_memory_context()
-                    ReplaceMemoryTool.clear_memory_context()
-                    RemoveMemoryTool.clear_memory_context()
-                    AgentCaseLibraryTool.clear_case_context()
-                except Exception as e:
-                    logger.warning("failed_to_clear_memory_tool_context", mode=manual_mode, error=str(e))
 
             await self._mark_session_used(actual_session_id)
 
@@ -1280,44 +1083,41 @@ class ReActAgent:
     def _schedule_memory_consolidation(
         self,
         session_id: str,
-        unified_user_id: str,
-        mode: str,
+        scope: MemoryScope,
         *,
         force: bool = False,
     ) -> None:
-        """Coalesce background requests while preserving per-mode ordering."""
+        """Coalesce background requests while preserving per-scope ordering."""
         self._ensure_memory_consolidation_state()
-        pending = self._memory_consolidation_pending.setdefault(mode, {})
-        key = (session_id, unified_user_id)
-        pending[key] = pending.get(key, False) or force
-        task = self._memory_consolidation_tasks.get(mode)
+        # 同一范围内按会话合并请求；force 只升不降。
+        queue = self._memory_consolidation_pending.setdefault(scope.key, {})
+        queued = queue.get(session_id)
+        queue[session_id] = (scope, force or bool(queued and queued[1]))
+        task = self._memory_consolidation_tasks.get(scope.key)
         if task is None or task.done():
-            self._memory_consolidation_tasks[mode] = asyncio.create_task(
-                self._drain_memory_consolidation_queue(mode)
+            self._memory_consolidation_tasks[scope.key] = asyncio.create_task(
+                self._drain_memory_consolidation_queue(scope.key)
             )
 
-    async def _drain_memory_consolidation_queue(self, mode: str) -> None:
+    async def _drain_memory_consolidation_queue(self, scope_key: str) -> None:
         self._ensure_memory_consolidation_state()
         while True:
             async with self._memory_consolidation_state_lock:
-                pending = self._memory_consolidation_pending.get(mode, {})
-                if not pending:
-                    self._memory_consolidation_tasks.pop(mode, None)
+                queue = self._memory_consolidation_pending.get(scope_key, {})
+                if not queue:
+                    self._memory_consolidation_tasks.pop(scope_key, None)
                     return
-                (session_id, unified_user_id), force = pending.popitem()
-            await self._background_memory_consolidation(
-                session_id, unified_user_id, mode, force=force
-            )
+                session_id, (scope, force) = queue.popitem()
+            await self._background_memory_consolidation(session_id, scope, force=force)
 
-    def _memory_consolidation_lock_for(self, mode: str) -> asyncio.Lock:
+    def _memory_consolidation_lock_for(self, scope_key: str) -> asyncio.Lock:
         self._ensure_memory_consolidation_state()
-        return self._memory_consolidation_locks.setdefault(mode, asyncio.Lock())
+        return self._memory_consolidation_locks.setdefault(scope_key, asyncio.Lock())
 
     async def _background_memory_consolidation(
         self,
         session_id: str,
-        unified_user_id: str,
-        mode: str,
+        scope: MemoryScope,
         *,
         force: bool = False,
     ) -> None:
@@ -1327,20 +1127,14 @@ class ReActAgent:
         核心特性：
         - 异步执行，不阻塞主对话
         - 常规按消息数量触发，人工反馈续跑可请求即时整合
-        - 使用Agent模式调用工具更新记忆
+        - 使用Agent模式调用工具更新记忆：整合器自身不带记忆，目标范围交给它的
+          执行器，经运行上下文传给记忆工具
         - 快照隔离：后台更新不影响当前对话
 
         Args:
             session_id: 会话ID
-            unified_user_id: 统一用户ID（格式：{mode}:{user_identifier}:{shared|unique}）
-            mode: 模式标识
+            scope: 整合目标（模式共享，或某个用户的隔离工作区）
         """
-        # 预先导入工具类，确保 finally 块中可以访问
-        from app.tools.social.remember_fact.tool import RememberFactTool
-        from app.tools.social.replace_memory.tool import ReplaceMemoryTool
-        from app.tools.social.remove_memory.tool import RemoveMemoryTool
-        from app.tools.utility.agent_case_library_tool import AgentCaseLibraryTool
-
         try:
             # 1. 获取会话历史
             if session_id not in self._session_store:
@@ -1357,47 +1151,50 @@ class ReActAgent:
 
             # 2. 常规按消息数量整合；人工反馈续跑需要立即交给整合 Agent，
             #    由 LLM 决定哪些反馈值得沉淀，不在这里硬编码记忆或案例内容。
-            async with self._memory_consolidation_lock_for(mode):
-                cursor = await self.memory_manager.get_consolidation_cursor(mode, session_id)
+            async with self._memory_consolidation_lock_for(scope.key):
+                cursor = await self.memory_manager.get_consolidation_cursor(scope, session_id)
                 offset = cursor["offset"]
                 if offset > len(messages) or (
                     offset > 0 and _memory_message_hash(messages[offset - 1]) != cursor["boundary_hash"]
                 ):
-                    logger.info("memory_consolidation_history_changed", session_id=session_id, mode=mode)
+                    logger.info("memory_consolidation_history_changed", session_id=session_id, scope=scope.key)
                     offset = 0
                 pending_count = len(messages) - offset
                 if not force and pending_count < MEMORY_CONSOLIDATION_TRIGGER_COUNT:
                     return
                 if force and pending_count == 0:
                     offset = max(0, len(messages) - MEMORY_CONSOLIDATION_BATCH_SIZE)
+                    pending_count = len(messages) - offset
+
+                # 只取最新一窗：跳过的更早消息不补整合，游标随最后一批推到末尾。
+                batch_count = -(-pending_count // MEMORY_CONSOLIDATION_BATCH_SIZE)
+                kept = min(batch_count, MEMORY_CONSOLIDATION_MAX_BATCHES)
+                offset += (batch_count - kept) * MEMORY_CONSOLIDATION_BATCH_SIZE
 
                 logger.info(
                     "memory_consolidation_triggered",
                     session_id=session_id,
+                    scope=scope.key,
                     messages_to_consolidate=len(messages) - offset,
+                    messages_skipped=offset - cursor["offset"],
+                    batches=kept,
                 )
-                user_id = unified_user_id.split(':')[1] if ':' in unified_user_id else None
 
                 for start in range(offset, len(messages), MEMORY_CONSOLIDATION_BATCH_SIZE):
-                    RememberFactTool.set_memory_context(mode, user_id)
-                    ReplaceMemoryTool.set_memory_context(mode, user_id)
-                    RemoveMemoryTool.set_memory_context(mode, user_id)
-                    AgentCaseLibraryTool.set_case_context(mode)
                     end = min(start + MEMORY_CONSOLIDATION_BATCH_SIZE, len(messages))
                     batch = messages[start:end]
-                    memory_store = await self.memory_manager.get_user_memory(
-                        user_id=unified_user_id, mode=mode
-                    )
+                    memory_store = await self.memory_manager.get_memory(scope)
                     existing_memory = (
                         memory_store.read_long_term() if memory_store.memory_file.exists() else ""
                     )
                     prompt = self._build_consolidation_prompt(
-                        batch, mode, existing_memory,
+                        batch, scope.mode, existing_memory,
                         source_session_id=session_id, start_index=start,
-                        facts_notes=_consolidation_facts_notes(mode, user_id),
+                        facts_notes=_consolidation_facts_notes(scope),
                     )
                     from .memory_consolidator_factory import create_memory_consolidator_agent
                     consolidator_agent = create_memory_consolidator_agent()
+                    consolidator_agent.executor.memory_scope = scope
                     completed = False
                     async for event in consolidator_agent.analyze(
                         user_query=prompt,
@@ -1409,37 +1206,28 @@ class ReActAgent:
                             break
                         if event.get("type") in {"error", "fatal_error"}:
                             logger.warning(
-                                "background_memory_consolidation_failed",
-                                session_id=session_id, mode=mode, batch_start=start,
+                            "background_memory_consolidation_failed",
+                            session_id=session_id, scope=scope.key, batch_start=start,
                                 error=event.get("data", {}).get("error"),
                             )
                             break
                     if not completed:
                         break
                     await self.memory_manager.set_consolidation_cursor(
-                        mode, session_id, end, _memory_message_hash(messages[end - 1])
+                        scope, session_id, end, _memory_message_hash(messages[end - 1])
                     )
                     logger.info(
                         "background_memory_consolidation_batch_completed",
-                        session_id=session_id, mode=mode, batch_start=start, batch_end=end,
+                        session_id=session_id, scope=scope.key, batch_start=start, batch_end=end,
                     )
 
         except Exception as e:
             logger.exception(
                 "background_memory_consolidation_error",
                 session_id=session_id,
-                mode=mode,
+                scope=getattr(scope, "key", scope),
                 error=str(e)
             )
-        finally:
-            try:
-                RememberFactTool.clear_memory_context()
-                ReplaceMemoryTool.clear_memory_context()
-                RemoveMemoryTool.clear_memory_context()
-                AgentCaseLibraryTool.clear_case_context()
-                logger.debug("memory_context_cleared")
-            except Exception as e:
-                logger.warning("failed_to_clear_memory_context", error=str(e))
 
     def _build_consolidation_prompt(
         self,
