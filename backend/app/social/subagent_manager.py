@@ -358,16 +358,9 @@ class SubagentManager:
             manual_mode=manual_mode,
         )
         if owner_user_identifier:
-            # Web 助手路径：子 Agent 继承发起会话的用户记忆身份。
-            # assistant 模式的个人记忆校验要求同时提供 user-scoped store
-            # （react_agent.analyze 的 assistant_memory_store 参数）。
+            # Web 助手路径：子 Agent 继承发起会话的用户记忆身份，analyze 按它解析
+            # 用户隔离的记忆范围。
             analyze_kwargs["user_identifier"] = owner_user_identifier
-            if manual_mode == "assistant":
-                from app.agent.memory.memory_store import ImprovedMemoryStore
-
-                analyze_kwargs["assistant_memory_store"] = ImprovedMemoryStore(
-                    user_id=owner_user_identifier, mode="assistant"
-                )
 
         async for event in subagent.analyze(**analyze_kwargs):
             events.append(event)

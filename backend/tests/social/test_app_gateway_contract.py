@@ -170,11 +170,7 @@ async def test_app_stream_persists_complete_event_transcript(tmp_path, monkeypat
     async def fake_agent():
         return FakeAgent()
 
-    async def fake_memory_store(_identity):
-        return object()
-
     monkeypatch.setattr(social_app_routes, "_get_agent", fake_agent)
-    monkeypatch.setattr(social_app_routes, "_get_memory_store", fake_memory_store)
     monkeypatch.setattr(social_app_routes, "_social_preferences", lambda _identity: {})
 
     identity = app_identity.AppIdentity("alice", "Alice", "app:android:alice", 9999999999)

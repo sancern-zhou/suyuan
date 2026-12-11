@@ -16,14 +16,14 @@
 | 个人事提示词：`ASSISTANT_TASK_CONTRACT`、`ASSISTANT_COACHING_CONTRACT` 两个契约模块 | 已删除；`build_assistant_prompt` 不再接收记忆/档案/人设参数 |
 | 个人事接口：`/api/assistant/tasks`、`/suggestions` 及其动作 | `assistant_routes.py`（会话同步、通知、追问直通保留） |
 | 平台定时任务（创建/管理/查结果）**不在移除范围** | 属于业务能力而非个人事管理：`create_scheduled_task`、`manage_scheduled_tasks`、`query_scheduled_task_results` 进助手工具集 |
-| 个人事实召回：助手不再注入 MEMORY.md / 个人事实索引 | `react_agent.py`（用户隔离会话存储保留）——**2026-12-08 起恢复为显式自维护形态**，见下 |
+| 个人事实召回：助手不再注入 MEMORY.md / 个人事实索引 | `react_agent.py`（用户隔离会话存储保留）——**2026-12-08 起恢复**，见下 |
 | 前端：事项与建议面板、入口、`AssistantPanel.vue` | `ChatArea`、`MainLayout`、`AssistantFloatingPanel` |
 
 提示词改为"定位 + 回复方式 + 执行方式判断"（§19 的规则原文进入 `ASSISTANT_ROLE_CONTRACT`），逐场景的 `target_mode` 路由文案删除，改由委派工具描述承载（与本文 §9.1 一致）。执法备考模式（`enforcement_exam`）仍保留个人记忆与 USER.md 档案，不受影响。
 
-### 个人记忆恢复为显式自维护（2026-12-08）
+### 个人记忆（2026-12-08 恢复，2026-12-11 并入统一机制）
 
-助手每轮注入该用户隔离工作区的两层记忆（MEMORY.md 全文 + facts 只读索引，`MEMORY_RECALL_MODES`），并由会话 Agent 显式维护：MEMORY.md 用 `edit_file`，facts 层用 `remember_fact` / `replace_memory` / `remove_memory`（三者进 `ASSISTANT_TOOL_NAMES` 常驻）。与旧"个人助理"形态的边界保持不变：无 soul.md / USER.md 档案 / 提醒 / 事项跟进 / 主动通知，**无后台自动整合**（整合调度对 assistant 不可达），记忆只放该用户的业务上下文，全局规则走技能或知识库。契约文本见 `build_assistant_prompt` 的"个人记忆（自维护）"段。插件清单与宿主保留集互斥（loader I2/I4）：`personal_memory` 清单因此裁剪为仅声明遗留的 `schedule_task`，三件套的归属收编进宿主白名单；该插件本就在各项目 NOT_OFFERED，行为面不变。
+助手每轮注入该用户隔离工作区的两层记忆（MEMORY.md 全文 + facts 只读索引）。常驻层由会话 Agent 用 `edit_file` 维护；facts 层只由后台整合提炼写入。2026-12-11 起助手不再走独立的记忆路径：与其他模式同一条机制，区别只在范围按用户隔离（`MemoryScope`，`app/agent/memory/memory_paths.py`），后台整合同样作用于该用户工作区，记忆工具经 `ExecutionContext.memory_scope` 取写入目标。记忆三件套（`remember_fact` / `replace_memory` / `remove_memory`）随之退出助手白名单，只归后台整合器，并由 loader I4 保留名阻止插件把它们声明回交互面。与旧"个人助理"形态的边界保持不变：无 soul.md / USER.md 档案 / 提醒 / 事项跟进 / 主动通知，记忆只放该用户的业务上下文，全局规则走技能或知识库。契约文本见 `build_assistant_prompt` 的"个人记忆"段。插件清单与宿主保留集互斥（loader I2/I4）：`personal_memory` 清单因此裁剪为仅声明遗留的 `schedule_task`，三件套的归属收编进宿主白名单；该插件本就在各项目 NOT_OFFERED，行为面不变。
 
 ## 实施与设计的差异记录（2026-12-03）
 

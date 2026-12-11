@@ -41,6 +41,9 @@ def _build_runtime(config_overrides=None, finalizer=None, iteration=None):
         error=lambda state, error: {"type": "error", "data": {"error": str(error)}},
     )
     runtime.finalizer = finalizer
+    # 生产运行时由 core/loop.py 注入上下文构造器；最小 runtime 同样要给出，
+    # 否则 _run 读 first_turn_evidence 时直接 AttributeError（曾致 8 例全挂）。
+    runtime.context_builder = SimpleNamespace(first_turn_evidence=None, session_storage_mode=None)
     runtime._raise_if_cancelled = lambda: None
     runtime._ensure_user_message_written = lambda state: None
 

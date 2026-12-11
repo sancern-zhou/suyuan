@@ -275,6 +275,18 @@ def test_i4_reserved_tools_cannot_belong_to_a_plugin(plugin_repo, reserved):
     assert "reserved for the host" in alpha.detail
 
 
+@pytest.mark.parametrize("memory_tool", ["remember_fact", "replace_memory", "remove_memory"])
+def test_i4_memory_tools_cannot_return_through_a_plugin(plugin_repo, memory_tool):
+    """记忆三件套只供后台整合器使用：插件不能把它们声明回交互面。"""
+    plugin_repo.manifest("alpha", tools={"resident": [memory_tool]})
+    plugin_repo.declare({"enabled": ["alpha"]})
+
+    alpha = _unavailable(plugin_repo.load())["alpha"]
+
+    assert alpha.reason is UnavailableReason.INVALID_MANIFEST
+    assert "reserved for the host" in alpha.detail
+
+
 def test_i3_requires_must_point_at_declared_plugins(plugin_repo):
     plugin_repo.manifest("alpha", requires=["ghost"])
     plugin_repo.declare({"enabled": ["alpha"]})

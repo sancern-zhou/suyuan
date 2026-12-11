@@ -2,17 +2,35 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timezone
 from typing import Any
 from uuid import uuid4
-from contextvars import ContextVar
 
 from app.agent.memory.agent_case_library import AgentCaseLibrary
+from app.agent.memory.memory_paths import USER_SCOPED_MEMORY_MODES
 from app.tools.base.tool_interface import LLMTool, ToolCategory
 
-_case_context: ContextVar[str | None] = ContextVar(
-    "agent_case_library_context", default=None
-)
+
+def case_library_mode(context: Any) -> str | None:
+    """Mode whose case library this run reads or writes; ``None`` means it has none.
+
+    A memory-carrying run uses its own scope's mode. The consolidator runs without
+    memory of its own, so the scope on its context is the target bound by the caller.
+    Memory-less runs (scheduled tasks, sub-agents) fall back to their runtime mode.
+    The library is shared inside a mode, so user-scoped scopes have no case library,
+    and the consolidator's own mode never becomes a target.
+    """
+    scope = getattr(context, "memory_scope", None)
+    if scope is not None and scope.user_id is not None:
+        return None
+    mode = (
+        scope.mode if scope is not None
+        else getattr(context, "runtime_mode", None)
+    )
+    if not mode or mode in USER_SCOPED_MEMORY_MODES or mode == "memory_consolidator":
+        return None
+    return mode
 
 
 class AgentCaseLibraryTool(LLMTool):
@@ -66,14 +84,8 @@ class AgentCaseLibraryTool(LLMTool):
             version="1.0.0",
             requires_context=False,
         )
-
-    @classmethod
-    def set_case_context(cls, mode: str) -> None:
-        _case_context.set(mode)
-
-    @classmethod
-    def clear_case_context(cls) -> None:
-        _case_context.set(None)
+        # 供 adapter 以 kwargs 注入 ExecutionContext：目标模式取自运行上下文。
+        self.wants_context = True
 
     async def execute(
         self,
@@ -86,21 +98,34 @@ class AgentCaseLibraryTool(LLMTool):
         lesson: str = "",
         tags: list[str] | None = None,
         source_refs: list[str] | None = None,
+        context: Any = None,
         **_: Any,
     ) -> dict[str, Any]:
-        mode = _case_context.get()
+        mode = case_library_mode(context)
         if not mode:
+            if getattr(getattr(context, "memory_scope", None), "user_id", None):
+                # 整合器对用户隔离范围（助手、备考）运行时可能按提示词来查案例库：
+                # 明确告知这里不需要，避免它换个动作原地重试。
+                return {
+                    "success": False,
+                    "error": "用户隔离的记忆范围没有案例库（案例库按模式共享），本次运行无需检索或记录案例",
+                }
             return {"success": False, "error": "case_library_context_missing"}
-        library = AgentCaseLibrary(mode)
+
+        # 读取与追加都是整文件 IO 且要等文件锁：放线程里执行，不占事件循环。
         if action == "search":
-            cases = library.search(query=query, scenario=scenario, limit=limit)
-            return {
-                "success": True,
-                "mode": mode,
-                "cases": cases,
-                "match_count": len(cases),
-                "total_cases": library.count(),
-            }
+            def _search() -> dict[str, Any]:
+                library = AgentCaseLibrary(mode)
+                cases = library.search(query=query, scenario=scenario, limit=limit)
+                return {
+                    "success": True,
+                    "mode": mode,
+                    "cases": cases,
+                    "match_count": len(cases),
+                    "total_cases": library.count(),
+                }
+
+            return await asyncio.to_thread(_search)
         if action != "record":
             return {"success": False, "error": "invalid_case_library_action"}
         if not title.strip() or not lesson.strip():
@@ -124,11 +149,16 @@ class AgentCaseLibraryTool(LLMTool):
                 if str(ref).strip()
             ][:20],
         }
-        library.append(record)
-        return {
-            "success": True,
-            "case_id": record["case_id"],
-            "mode": mode,
-            "total_cases": library.count(),
-            "summary": f"案例已记录：{record['title']}",
-        }
+
+        def _record() -> dict[str, Any]:
+            library = AgentCaseLibrary(mode)
+            library.append(record)
+            return {
+                "success": True,
+                "case_id": record["case_id"],
+                "mode": mode,
+                "total_cases": library.count(),
+                "summary": f"案例已记录：{record['title']}",
+            }
+
+        return await asyncio.to_thread(_record)

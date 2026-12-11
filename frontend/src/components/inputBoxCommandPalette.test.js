@@ -26,7 +26,7 @@ test('detects slash and at triggers only at token boundaries', () => {
   assert.equal(findComposerTrigger('user@example.com', 16), null)
 })
 
-test('normalizes skills and filters disabled drafts', () => {
+test('normalizes skills and still drops legacy draft entries', () => {
   assert.deepEqual(normalizeSkills({
     data: {
       skills: [
