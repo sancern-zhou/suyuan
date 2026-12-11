@@ -819,6 +819,11 @@ class AgentRuntime:
         ):
             state.initial_attachments_consumed = True
         if state.pending_attachments:
+            state.multimodal_images_consumed += sum(
+                1
+                for item in state.pending_attachments
+                if isinstance(item, dict) and item.get("type") == "image"
+            )
             state.pending_attachments.clear()
 
     def _consume_pending_attachments(self, state: RunState) -> None:
@@ -826,6 +831,11 @@ class AgentRuntime:
             key = self._attachment_key(attachment)
             if key:
                 state.consumed_attachment_keys.add(key)
+        state.multimodal_images_consumed += sum(
+            1
+            for item in state.pending_attachments
+            if isinstance(item, dict) and item.get("type") == "image"
+        )
         state.pending_attachments.clear()
 
     def _should_consume_initial_attachments_after_planner(self, state: RunState) -> bool:
@@ -919,7 +929,7 @@ class AgentRuntime:
         if not supports_native_multimodal(state.mode) or not isinstance(observation, dict):
             return
 
-        from .multimodal import extract_multimodal_attachments
+        from .multimodal import MAX_IMAGES_PER_RUN, extract_multimodal_attachments
 
         attachments = extract_multimodal_attachments(observation)
         if not attachments:
@@ -944,6 +954,36 @@ class AgentRuntime:
 
         if not filtered_attachments:
             return
+
+        # 单次运行图片总量预算：拦截失控循环的图片累积；正常图表/画板/参考
+        # 远低于上限。超限只丢弃新增图片并留痕，不中断工具结果投递。
+        in_flight = sum(
+            1
+            for item in state.pending_attachments
+            if isinstance(item, dict) and item.get("type") == "image"
+        )
+        remaining = MAX_IMAGES_PER_RUN - state.multimodal_images_consumed - in_flight
+        if remaining <= 0:
+            logger.warning(
+                "multimodal_image_budget_exhausted",
+                session_id=state.session_id,
+                run_id=state.run_id,
+                iteration=state.iteration,
+                already_used=state.multimodal_images_consumed + in_flight,
+                dropped=len(filtered_attachments),
+                names=[item.get("name") for item in filtered_attachments],
+            )
+            return
+        if len(filtered_attachments) > remaining:
+            logger.warning(
+                "multimodal_image_budget_truncated",
+                session_id=state.session_id,
+                run_id=state.run_id,
+                iteration=state.iteration,
+                kept=remaining,
+                dropped=len(filtered_attachments) - remaining,
+            )
+            filtered_attachments = filtered_attachments[:remaining]
 
         state.pending_attachments.extend(filtered_attachments)
         self._record_visual_context(state, filtered_attachments)
