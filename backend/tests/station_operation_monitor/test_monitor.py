@@ -1067,3 +1067,150 @@ def test_provincial_incident_numbering_restarts_from_one(tmp_path):
     override=by_id[restarted].find(qn('w:lvlOverride'))
     assert override.get(qn('w:ilvl'))=='0'
     assert override.find(qn('w:startOverride')).get(qn('w:val'))=='1'
+
+
+# --- 2026-12-11 假离线事故防护：切片完整性(A) + 迟到发布(B) ---------------
+
+# 真实一城 14~32 站在运；这是回归的形态前提（截断响应只会少给站点，不会少给整点）。
+WIDE_ROSTER = [{'code': f'W{i}', 'name': f'宽站{i}', 'city': '宽市', 'type': '省控',
+                'confirmed': True, 'active': True} for i in range(8)]
+
+
+def wide_config():
+    return {'stations': WIDE_ROSTER, 'sources': [{'name': 'primary'}],
+            'national_sources': ['primary'], 'provincial_source': 'primary',
+            'bootstrap_hours': 6}
+
+
+class PartialSource:
+    """Returns a real but truncated slice: only some of the city's stations."""
+    def __init__(self, config, keep=1):
+        self.keep = keep
+    def fetch(self, codes, start, end):
+        return rows(start, end, codes=list(codes)[:self.keep])
+
+
+def test_partial_slice_is_rejected_instead_of_read_as_offline(tmp_path):
+    """2026-12-10 15:30 真实形态：整点齐全但只回 1~4 个站，被当成其余站点离线。"""
+    now = BASE + timedelta(hours=7)
+    # 部署机有历史基线（city_baseline）：本周该城正常响应是 8 站。截断响应低于
+    # 覆盖率下限即判取数失败，一个缺失 cell 都不写。
+    MonitorStore(tmp_path / 'monitor.sqlite3').record_baseline('primary', '宽市', 8, now)
+    result = collect(wide_config(), now=now, root=tmp_path,
+                     source_factory=lambda cfg: PartialSource(cfg, keep=1))
+    assert not result['success']
+    assert result['failed_slices'], 'partial responses must fail the slice'
+    assert all('IncompleteSlice' in item['detail'] for item in result['failed_slices'])
+    store = MonitorStore(tmp_path / 'monitor.sqlite3')
+    # 没有任何整点被写成「站×小时缺失」，因此不会凭空生成离线事件。
+    with store.connect() as db:
+        assert db.execute('SELECT COUNT(*) FROM cells WHERE present=0').fetchone()[0] == 0
+
+
+def test_first_run_without_baseline_does_not_reject_a_healthy_city(tmp_path):
+    """全新库没有历史基线时只按「同响应内是否均匀」判，不拿名录数硬卡。"""
+    now = BASE + timedelta(hours=7)
+    result = collect(wide_config(), now=now, root=tmp_path,
+                     source_factory=lambda cfg: PartialSource(cfg, keep=8))
+    assert result['success'], result['failed_slices']
+    store = MonitorStore(tmp_path / 'monitor.sqlite3')
+    # 一次完整响应之后基线才建立，后续截断响应才能被识别。
+    assert store.expected_stations('primary', '宽市', now=now) == 8
+
+
+def test_baseline_ignores_truncated_responses(tmp_path):
+    """截断响应不得写进基线，否则门槛被抬高后反而会拒掉健康城市。"""
+    store = MonitorStore(tmp_path / 'monitor.sqlite3')
+    store.seed(WIDE_ROSTER)
+    store.record_baseline('primary', '宽市', 8, BASE)
+    result = collect(wide_config(), now=BASE + timedelta(hours=7), root=tmp_path,
+                     source_factory=lambda cfg: PartialSource(cfg, keep=1))
+    assert not result['success']
+    assert store.expected_stations('primary', '宽市', now=BASE + timedelta(hours=7)) == 8
+
+
+def test_incomplete_slice_helper_flags_truncated_payload():
+    from app.services.station_operation_monitor.runtime import (
+        MIN_HOUR_COVERAGE, hour_coverage, published_through, split_published)
+    start, end = BASE, BASE + timedelta(hours=6)
+    codes = {s['code'] for s in WIDE_ROSTER}
+    full = rows(start, end, codes=sorted(codes))
+    counts = hour_coverage(full, codes, start, published_through(full))
+    # hour-ending 标签：窗口 (start, end] 共 6 个整点，每点 8 站。
+    assert set(counts.values()) == {8} and len(counts) == 6
+    assert split_published(counts, 8) == (set(counts), set())
+    # 2026-12-10 15:30 形态：整点齐全但每点只回 1 个站 → 全部扣留待重查。
+    thin = rows(start, end, codes=sorted(codes)[:1])
+    counts = hour_coverage(thin, codes, start, published_through(thin))
+    served, withheld = split_published(counts, 8)
+    assert served == set() and withheld == set(counts)
+    # 2026-12-09 夜间形态：每点只回 2/9 站（0.22）→ 同样扣留，不是站点离线。
+    partial = rows(start, end, codes=sorted(codes)[:2])
+    counts = hour_coverage(partial, codes, start, published_through(partial))
+    served, withheld = split_published(counts, 9)
+    assert served == set() and withheld == set(counts)
+    assert 2 / 9 < MIN_HOUR_COVERAGE
+
+
+def test_unpublished_tail_hours_do_not_become_offline(tmp_path):
+    """2026-12-09 夜间形态：接口只发布到 end-1，尾小时不能判为站点静默。"""
+    store = MonitorStore(tmp_path / 'monitor.sqlite3')
+    store.seed(WIDE_ROSTER)
+    end = BASE + timedelta(hours=6)
+    observed = end + timedelta(minutes=30)
+    # 只有前 5 个整点已发布，第 6 个整点接口尚未产出。
+    published = BASE + timedelta(hours=5)
+    codes = sorted(s['code'] for s in WIDE_ROSTER)
+    store.ingest(source='primary', city='宽市', start=BASE, end=end,
+                 records=rows(BASE, published, codes=codes), observed_at=observed,
+                 published_through=published)
+    with store.connect() as db:
+        assert db.execute('SELECT COUNT(*) FROM cells WHERE hour=?',
+                          (hour_key_safe(end),)).fetchone()[0] == 0, \
+            '未发布的小时不写 cell，避免被读成缺失'
+        assert db.execute('SELECT COUNT(*) FROM unpublished').fetchone()[0] == 1
+    # 下一轮接口补齐后，这些小时正常入库，且不会被记成缺失。
+    store.ingest(source='primary', city='宽市', start=BASE, end=end,
+                 records=rows(BASE, end, codes=codes),
+                 observed_at=observed + timedelta(hours=1), published_through=end)
+    with store.connect() as db:
+        assert db.execute('SELECT COUNT(*) FROM unpublished').fetchone()[0] == 0
+        assert db.execute('SELECT COUNT(*) FROM cells WHERE present=0').fetchone()[0] == 0
+    assert store.unpublished_hours() == []
+
+
+def test_unpublished_hours_are_requeried_by_next_collect(tmp_path):
+    store = MonitorStore(tmp_path / 'monitor.sqlite3')
+    store.seed(WIDE_ROSTER)
+    end = BASE + timedelta(hours=6)
+    codes = sorted(s['code'] for s in WIDE_ROSTER)
+    store.ingest(source='primary', city='宽市', start=BASE, end=end,
+                 records=rows(BASE, BASE + timedelta(hours=3), codes=codes),
+                 observed_at=end + timedelta(minutes=30),
+                 published_through=BASE + timedelta(hours=3))
+    assert store.unpublished_hours() == [{'city': '宽市', 'source': 'primary',
+                                          'start': hour_key_safe(BASE + timedelta(hours=4)),
+                                          'end': hour_key_safe(BASE + timedelta(hours=6))}]
+
+
+def hour_key_safe(value):
+    from app.services.station_operation_monitor.core import hour_key
+    return hour_key(value)
+
+
+def test_baseline_is_backfilled_from_stored_cells(tmp_path):
+    """全新库上线当轮：先有 cells 历史、没有基线，collect 必须自建基线再判。"""
+    store = MonitorStore(tmp_path / 'monitor.sqlite3')
+    store.seed(WIDE_ROSTER)
+    codes = sorted(s['code'] for s in WIDE_ROSTER)
+    # 先灌一批健康历史（每整点 8 站），模拟升级前已入库的 cells。
+    store.ingest(source='primary', city='宽市', start=BASE, end=BASE + timedelta(hours=3),
+                 records=rows(BASE, BASE + timedelta(hours=3), codes=codes),
+                 observed_at=BASE + timedelta(hours=3, minutes=30))
+    assert store.baseline_missing()
+    assert store.expected_stations('primary', '宽市', now=BASE) is None
+    # collect 第一轮就回填基线，随后被截断的切片才能识别出来。
+    result = collect(wide_config(), now=BASE + timedelta(hours=7), root=tmp_path,
+                     source_factory=lambda cfg: PartialSource(cfg, keep=1))
+    assert not result['success'], '回填后应识别出截断响应'
+    assert store.expected_stations('primary', '宽市', now=BASE + timedelta(hours=7)) >= 8

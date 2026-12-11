@@ -13,13 +13,107 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 from app.utils.path_config import format_agent_path, get_data_registry, resolve_agent_path
-from .core import MonitorStore, hour_key, local_time, merge_hour_spans
+from .core import MonitorStore, hour_key, hours as hour_labels, local_time, merge_hour_spans
 from .feedback import closed_unrecoverable, load_feedback, match_feedback
 
 # Transient upstream failures (5xx, resets, read timeouts) are retried inside the
 # HTTP adapter. The station API is read-only, so replaying GET/POST is safe; a
 # single 500 from the token endpoint previously discarded an entire daily run.
 RETRY_STATUS_CODES = (500, 502, 503, 504)
+
+# A 200/success response is not enough. Two observed shapes produced phantom
+# outages: (a) 2026-12-10 15:30 — 4 rows returned for a six-hour, 84-station-hour
+# slice; (b) 2026-12-09 18:00-23:00 — every hour present but only a fraction of
+# the city's stations in each one. Both are upstream publish/read problems, so an
+# hour whose station coverage falls below this share is treated as not published
+# yet: it is excluded from offline judgement and re-queried on later runs.
+# Genuine outages touch a handful of stations in a city: the worst city-hour on this
+# deployment since 2026-11-20 still had 12 of 16 stations reporting (0.75), so 0.6
+# leaves room for real trouble while catching the halved-publication shape.
+MIN_HOUR_COVERAGE = 0.6
+# ... and an hour is also suspect when it carries noticeably fewer stations than the
+# fullest hour of the same response (uneven publication within one slice).
+MIN_WIDEST_SHARE = 0.75
+
+
+class IncompleteSlice(RuntimeError):
+    """Upstream returned no hour complete enough to judge station state."""
+
+    def __init__(self, actual, expected, withheld=()):
+        super().__init__(f'incomplete slice response: {actual}/{expected} station-hours')
+        self.actual, self.expected = actual, expected
+        # Hours the source still owes us: even a rejected slice proves they were not
+        # delivered, so they must stay queued for a later re-query.
+        self.withheld = tuple(withheld)
+
+
+def published_through(records):
+    """Latest hour label a response actually carries, or None if it carries none."""
+    latest = None
+    for record in records:
+        stamp = record.get('timePoint') or record.get('timestamp')
+        if not stamp:
+            continue
+        try:
+            label = local_time(stamp)
+        except (TypeError, ValueError):
+            continue
+        latest = label if latest is None or label > latest else latest
+    return latest
+
+
+def hour_coverage(records, codes, start, published):
+    """Distinct stations reporting at each hour label up to `published`."""
+    counts = {label: 0 for label in hour_labels(start, published)}
+    if not counts:
+        return counts
+    seen = {label: set() for label in counts}
+    for record in records:
+        code = str(record.get('code') or record.get('station_code') or '').strip()
+        stamp = record.get('timePoint') or record.get('timestamp')
+        if not code or not stamp or code not in codes:
+            continue
+        try:
+            label = hour_key(stamp)
+        except (TypeError, ValueError):
+            continue
+        if label in seen:
+            seen[label].add(code)
+    return {label: len(stations) for label, stations in seen.items()}
+
+
+def split_published(counts, expected_stations=None, *, min_coverage=MIN_HOUR_COVERAGE,
+                    widest_share=MIN_WIDEST_SHARE):
+    """(hours published with complete coverage, hours still owed by the upstream).
+
+    An hour is treated as not-yet-published when it carries markedly fewer stations
+    than the city normally reports, or markedly fewer than the fullest hour of the
+    same response. Both observed phantom-outage shapes are caught this way:
+      * uniformly thin — 2026-12-10 15:30 returned 4 rows for six hours across 84
+        station-hours;
+      * uneven publication — 2026-12-09 had a full 17:00 hour and only half of the
+        city in 18:00-23:00.
+    `expected_stations` must be how many stations the city normally returns, not how
+    many are configured: the roster legitimately holds codes that never report (in
+    2026-10 肇庆 reported 11 of 21 configured), and dividing by those rejected whole
+    healthy cities. When no history exists yet only the uneven-publication term
+    applies, so a first run can never reject a healthy city.
+    Real outages shrink an hour by a few stations at most — the worst city-hour
+    measured on this deployment since 2026-11-20 had 4 of 16 absent — and they shrink
+    it uniformly across hours, so the widest-hour term never hides them. A city where
+    most of the roster really is down for the whole window would read as "not
+    published" and be re-queried instead of reported: that is the deliberate
+    trade-off — an outage that large is a platform-level event needing verification,
+    not a station row.
+    """
+    if not counts:
+        return set(), set()
+    widest = max(counts.values())
+    floor = widest * widest_share
+    if expected_stations:
+        floor = max(floor, expected_stations * min_coverage)
+    published = {hour for hour, n in counts.items() if n >= floor}
+    return published, set(counts) - published
 
 
 def retrying_session(*, attempts=3, backoff_seconds=0.5):
@@ -118,6 +212,59 @@ class StationHourHTTPSource:
         return records
 
 
+def _fetch_slice(source, codes, start, end, *, expected_stations=None):
+    """Fetch one slice and split published hours from hours the source owes us.
+
+    Returns (records, published, withheld). `published` is the newest hour label the
+    response carries; `withheld` holds hour labels that came back with markedly fewer
+    stations than the city normally reports (or past the published tail). Those hours
+    are an upstream state, not station silence: the caller queues them for a later
+    re-query instead of writing offline cells.
+    """
+    records = source.fetch(codes, start, end)
+    published = published_through(records)
+    if published is None:
+        # No usable timestamp at all: we cannot tell what the source published, so
+        # we must not write a single offline cell from it.
+        raise IncompleteSlice(0, len(set(codes)) * len(set(hour_labels(start, end))))
+    counts = hour_coverage(records, set(codes), start, published)
+    served, withheld = split_published(counts, expected_stations)
+    if not served:
+        raise IncompleteSlice(sum(counts.values()),
+                              (expected_stations or len(set(codes))) * len(counts), withheld)
+    return records, published, withheld
+
+
+def _record_slice(store, *, source, city, cursor, next_end, records, published, withheld,
+                  success, detail, observed_at, station_types, raw_root, tally):
+    """Persist one slice plus its raw snapshot; returns the envelope outcome."""
+    if success:
+        try:
+            stored = store.ingest(source=source, city=city, start=cursor, end=next_end,
+                                  records=records, observed_at=observed_at, success=True,
+                                  station_types=station_types, published_through=published,
+                                  defer_hours=withheld)
+            if not stored:
+                success, detail = False, '返回数据格式错误，状态待核实'
+        except (ValueError, TypeError):
+            success, detail = False, '站点编码或数据格式异常，状态待核实'
+            published, withheld = None, ()
+    if not success:
+        store.ingest(source=source, city=city, start=cursor, end=next_end, records=[],
+                     observed_at=observed_at, success=False, detail=detail,
+                     station_types=station_types, defer_hours=withheld)
+    envelope = {'source': source, 'city': city, 'observed_at': observed_at.isoformat(),
+                'start': cursor.isoformat(), 'end': next_end.isoformat(),
+                'published_through': published.isoformat() if published else None,
+                'withheld_hours': sorted(withheld),
+                'success': success, 'detail': detail}
+    path = raw_root / f'{tally[0]:04d}.json.gz'
+    tally[0] += 1
+    with gzip.open(path, 'wt', encoding='utf-8') as handle:
+        json.dump({**envelope, 'records': records}, handle, ensure_ascii=False)
+    return envelope
+
+
 def collect(config=None, *, now=None, end=None, source_factory=StationHourHTTPSource, root=None):
     config = config or load_config()
     now = local_time(now)
@@ -141,7 +288,18 @@ def collect(config=None, *, now=None, end=None, source_factory=StationHourHTTPSo
         start_span, end_span = local_time(item['start']), local_time(item['end'])
         return not any(fs <= start_span and fe >= end_span for fs, fe in closed.get(item['code'], []))
     pending = [item for item in pending if _still_tracked(item)]
+    # Hours the source had not published when we asked: re-ask for them instead of
+    # treating them as station silence (see MIN_HOUR_COVERAGE / published_through).
+    # Beyond `unpublished_retention_hours` they will never show up, so stop asking.
+    store.prune_unpublished(now - timedelta(hours=int(config.get('unpublished_retention_hours', 72))))
+    pending += store.unpublished_hours()
+    # The "is this hour thin" check needs a baseline, and a fresh database has none:
+    # without this the very first runs are protected only by the uneven-publication
+    # rule, leaving the thin-slice shape undetected until a good slice lands.
+    if store.baseline_missing():
+        store.backfill_baseline(now=now)
     successes, failures = [], []
+    tally = [0]
     for source_config in config['sources']:
         source = source_factory(source_config)
         try:
@@ -161,35 +319,42 @@ def collect(config=None, *, now=None, end=None, source_factory=StationHourHTTPSo
                 # final attempt. Each slice has at most 800 expected station/hour rows.
                 windows.sort()
                 slice_hours = max(1, min(24, 800 // len(codes) - 1))
+                station_types = source_config.get('station_types', ['国控', '省控'])
+                # Baseline for "did the upstream publish this hour": how many stations
+                # this city normally returns, from recent history.
+                expected = store.expected_stations(source_config['name'], city, now=now)
                 for window_start, window_end in windows:
                     cursor = window_start
                     while cursor < window_end:
                         next_end = min(cursor + timedelta(hours=slice_hours), window_end)
-                        detail = ''
+                        published, withheld = None, ()
                         try:
-                            records = source.fetch(codes, cursor, next_end)
-                            success = True
+                            records, published, withheld = _fetch_slice(
+                                source, codes, cursor, next_end, expected_stations=expected)
+                            success, detail = True, ''
                         except Exception as exc:
+                            # A rejected slice still reports which hours it never got:
+                            # keep them queued for the next run, but never turn them
+                            # into offline evidence.
+                            withheld = getattr(exc, 'withheld', ())
                             # Never persist an HTTP exception string: it can include auth query parameters.
                             records, success, detail = [], False, f'取数失败（{type(exc).__name__}），状态待核实'
-                        try:
-                            stored = store.ingest(source=source_config['name'], city=city, start=cursor, end=next_end,
-                                                  records=records, observed_at=now, success=success, detail=detail,
-                                                  station_types=source_config.get('station_types', ['国控','省控']))
-                            if not stored:
-                                success = False
-                                detail = detail or '返回数据格式错误，状态待核实'
-                        except (ValueError, TypeError):
-                            success, detail = False, '站点编码或数据格式异常，状态待核实'
-                            store.ingest(source=source_config['name'], city=city, start=cursor, end=next_end,
-                                         records=[], observed_at=now, success=False, detail=detail)
-                        envelope = {'source': source_config['name'], 'city': city, 'observed_at': now.isoformat(),
-                                    'start': cursor.isoformat(), 'end': next_end.isoformat(),
-                                    'success': success, 'detail': detail, 'records': records}
-                        path = raw_root / f'{len(successes)+len(failures):04d}.json.gz'
-                        with gzip.open(path, 'wt', encoding='utf-8') as handle:
-                            json.dump(envelope, handle, ensure_ascii=False)
-                        (successes if success else failures).append({k:v for k,v in envelope.items() if k!='records'})
+                        else:
+                            # A fully published slice is the only safe evidence of how
+                            # big this city is; recording a truncated one would raise
+                            # the bar and start rejecting the healthy city.
+                            if not withheld:
+                                store.record_baseline(
+                                    source_config['name'], city,
+                                    max(hour_coverage(records, set(codes), cursor, published).values()),
+                                    now)
+                        envelope = _record_slice(
+                            store, source=source_config['name'], city=city, cursor=cursor,
+                            next_end=next_end, records=records, published=published,
+                            withheld=withheld, success=success, detail=detail, observed_at=now,
+                            station_types=station_types, raw_root=raw_root, tally=tally)
+                        (successes if envelope['success'] else failures).append(
+                            {k: v for k, v in envelope.items() if k != 'records'})
                         cursor = next_end
         finally:
             if hasattr(source, 'session'):
@@ -199,7 +364,7 @@ def collect(config=None, *, now=None, end=None, source_factory=StationHourHTTPSo
     # once more so a city is not silently dropped from the daily scope.
     if failures:
         failures = _retry_failed_slices(config, failures, successes, store, now, raw_root,
-                                        source_factory=source_factory)
+                                        source_factory=source_factory, tally=tally)
     if not failures:
         (root / 'initialized.json').write_text(json.dumps({'initialized_at': now.isoformat()}))
     return {'success': not failures, 'run_id': run_id, 'end': end.isoformat(),
@@ -207,7 +372,7 @@ def collect(config=None, *, now=None, end=None, source_factory=StationHourHTTPSo
             'snapshot_path': format_agent_path(raw_root), 'state_path': format_agent_path(store.path)}
 
 
-def _retry_failed_slices(config, failures, successes, store, now, raw_root, *, source_factory):
+def _retry_failed_slices(config, failures, successes, store, now, raw_root, *, source_factory, tally):
     """Re-attempt each failed slice once; drop slices that now succeed."""
     still_failed = []
     source_by_name = {item['name']: item for item in config['sources']}
@@ -225,32 +390,25 @@ def _retry_failed_slices(config, failures, successes, store, now, raw_root, *, s
                      if s['city'] == failed['city']
                      and s['type'] in source_config.get('station_types', ['国控', '省控'])
                      and (not s.get('confirmed') or s.get('active'))]
-            detail = ''
+            expected = store.expected_stations(failed['source'], failed['city'], now=now)
+            published, withheld = None, ()
             try:
-                records = source.fetch(codes, local_time(failed['start']), local_time(failed['end']))
-                success = True
+                records, published, withheld = _fetch_slice(source, codes,
+                                                            local_time(failed['start']),
+                                                            local_time(failed['end']),
+                                                            expected_stations=expected)
+                success, detail = True, ''
             except Exception as exc:
+                withheld = getattr(exc, 'withheld', ())
                 records, success, detail = [], False, f'取数失败（{type(exc).__name__}），状态待核实'
-            try:
-                stored = store.ingest(source=failed['source'], city=failed['city'],
-                                      start=local_time(failed['start']), end=local_time(failed['end']),
-                                      records=records, observed_at=now, success=success, detail=detail,
-                                      station_types=source_config.get('station_types', ['国控', '省控']))
-                if not stored:
-                    success = False
-                    detail = detail or '返回数据格式错误，状态待核实'
-            except (ValueError, TypeError):
-                success, detail = False, '站点编码或数据格式异常，状态待核实'
-                store.ingest(source=failed['source'], city=failed['city'],
-                             start=local_time(failed['start']), end=local_time(failed['end']),
-                             records=[], observed_at=now, success=False, detail=detail,
-                             station_types=source_config.get('station_types', ['国控', '省控']))
-            envelope = {**failed, 'success': success, 'detail': detail}
-            # Keep the replay attempt in the raw evidence trail, matching the main loop.
-            path = raw_root / f'{len(successes) + len(failures):04d}.json.gz'
-            with gzip.open(path, 'wt', encoding='utf-8') as handle:
-                json.dump({**envelope, 'records': records}, handle, ensure_ascii=False)
-            if success:
+            envelope = _record_slice(
+                store, source=failed['source'], city=failed['city'],
+                cursor=local_time(failed['start']), next_end=local_time(failed['end']),
+                records=records, published=published, withheld=withheld, success=success,
+                detail=detail, observed_at=now,
+                station_types=source_config.get('station_types', ['国控', '省控']),
+                raw_root=raw_root, tally=tally)
+            if envelope['success']:
                 successes.append(envelope)
             else:
                 still_failed.append(envelope)

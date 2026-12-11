@@ -119,6 +119,12 @@ class MonitorStore:
                   id INTEGER PRIMARY KEY, observed_at TEXT NOT NULL,
                   source TEXT NOT NULL, city TEXT NOT NULL, start TEXT NOT NULL,
                   end TEXT NOT NULL, success INTEGER NOT NULL, detail TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS unpublished (
+                  source TEXT NOT NULL, city TEXT NOT NULL, hour TEXT NOT NULL,
+                  first_seen_at TEXT NOT NULL, PRIMARY KEY(source, city, hour));
+                CREATE TABLE IF NOT EXISTS city_baseline (
+                  source TEXT NOT NULL, city TEXT NOT NULL, day TEXT NOT NULL,
+                  stations INTEGER NOT NULL, PRIMARY KEY(source, city, day));
                 CREATE INDEX IF NOT EXISTS cells_missing ON cells(first_missing_at, present);
             ''')
             columns = {row['name'] for row in db.execute('PRAGMA table_info(cells)')}
@@ -155,7 +161,87 @@ class MonitorStore:
         with self.connect() as db:
             return [dict(row) for row in db.execute('SELECT * FROM stations ORDER BY type,city,code')]
 
-    def ingest(self, *, source, city, start, end, records, observed_at, success=True, detail='', station_types=('国控', '省控')):
+    def expected_stations(self, source, city, *, now=None, days=14):
+        """How many stations this city/source normally returns.
+
+        Taken from the largest credible response seen over the recent past rather
+        than from the configured roster: a city can legitimately hold codes that
+        never report (2026-10 肇庆 reported 11 of 21 configured), and only history
+        tells the two apart. Returns None when there is no history yet, so the first
+        runs cannot reject a healthy city.
+        """
+        reference = local_time(now)
+        since = (reference - timedelta(days=days)).date().isoformat()
+        with self.connect() as db:
+            row = db.execute('SELECT MAX(stations) FROM city_baseline WHERE source=? AND city=? AND day>=?',
+                             (source, city, since)).fetchone()
+        return row[0] if row and row[0] else None
+
+    def backfill_baseline(self, *, now=None, days=14):
+        """Seed `city_baseline` from the cells already stored.
+
+        A freshly deployed database has no baseline rows, so the "is this hour thin"
+        check would be toothless for its first day. The stored cells carry the same
+        history (every station-hour that ever arrived), so the widest already-observed
+        hour per city/source/day is the number the collector would have written.
+        Only days inside the same `days` window `expected_stations` reads are seeded,
+        and each day contributes its own widest hour, so one truncated day cannot
+        lower the bar for the days around it.
+        """
+        since = local_time(now).replace(hour=0, minute=0, second=0, microsecond=0)
+        since = hour_key(since - timedelta(days=days))
+        with self.connect() as db:
+            db.execute('''INSERT INTO city_baseline(source,city,day,stations)
+                SELECT src,city,day,MAX(stations) FROM (
+                    SELECT c.source src, s.city city, substr(c.hour,1,10) day,
+                           COUNT(DISTINCT c.code) stations
+                    FROM cells c JOIN stations s ON s.code=c.code
+                    WHERE c.present=1 AND c.hour>=?
+                    GROUP BY c.source, s.city, substr(c.hour,1,10))
+                GROUP BY src,city,day
+                ON CONFLICT(source,city,day) DO UPDATE SET
+                  stations=MAX(city_baseline.stations, excluded.stations)''', (since,))
+            return db.execute('SELECT COUNT(*) FROM city_baseline').fetchone()[0]
+
+    def baseline_missing(self):
+        """True when no baseline has been seeded yet, so collect backfills it once."""
+        with self.connect() as db:
+            return db.execute('SELECT 1 FROM city_baseline LIMIT 1').fetchone() is None
+
+    def record_baseline(self, source, city, stations, observed_at):
+        """Remember how many stations this city returned in one full hour.
+
+        Only called for slices the completeness check accepted in full: recording a
+        truncated response as the norm would raise the bar and start rejecting the
+        healthy city.
+        """
+        if not stations:
+            return
+        with self.connect() as db:
+            self._record_baseline(db, source, city, int(stations),
+                                  local_time(observed_at).isoformat())
+
+    def _record_baseline(self, db, source, city, observed, observed_at):
+        """Keep the widest single-hour station count seen today as this city's size."""
+        day = observed_at[:10]
+        current = db.execute('SELECT stations FROM city_baseline WHERE source=? AND city=? AND day=?',
+                             (source, city, day)).fetchone()
+        if current is not None and current['stations'] >= observed:
+            return
+        db.execute('''INSERT INTO city_baseline(source,city,day,stations) VALUES(?,?,?,?)
+            ON CONFLICT(source,city,day) DO UPDATE SET stations=excluded.stations''',
+                   (source, city, day, observed))
+
+    def ingest(self, *, source, city, start, end, records, observed_at, success=True, detail='',
+               station_types=('国控', '省控'), published_through=None, defer_hours=()):
+        """Persist one slice.
+
+        `published_through` and `defer_hours` both describe hours the source
+        had not published when the slice was taken (a lagging tail, or an hour that
+        came back with only a fraction of the city's stations). Such hours are an
+        API state, not station behaviour: their cells stay untouched and they are
+        queued for a later re-query instead of being read as station silence.
+        """
         observed_at = local_time(observed_at).isoformat()
         start, end = local_time(start), local_time(end)
         if end > local_time(observed_at):
@@ -172,12 +258,30 @@ class MonitorStore:
                     normalized[key] = cell
         except (ValueError, TypeError):
             success, detail = False, '返回记录格式错误或存在冲突，未用于离线判定'
+        published = local_time(published_through) if published_through else None
+        # Hours the source still owes us: everything past the published tail, plus
+        # whatever the caller already determined came back under-covered.
+        unpublished = ({hour for hour in grid if published is not None and local_time(hour) > published}
+                       | {hour for hour in defer_hours if hour in grid})
         with self.connect() as db:
             db.execute('BEGIN IMMEDIATE')
             db.execute('INSERT INTO runs(observed_at,source,city,start,end,success,detail) VALUES(?,?,?,?,?,?,?)',
                        (observed_at, source, city, start.isoformat(), end.isoformat(), int(success), detail))
+            # Unpublished hours are queued whether or not this slice could be used:
+            # a slice we had to reject still tells us those hours were not delivered,
+            # so later runs must ask again instead of forgetting them.
+            for hour in sorted(unpublished):
+                db.execute('INSERT OR IGNORE INTO unpublished(source,city,hour,first_seen_at) VALUES(?,?,?,?)',
+                           (source, city, hour, observed_at))
             if not success:
                 return False
+            if published is not None:
+                # Only the hours this slice actually covered stop being pending; a
+                # narrow recent slice must not clear older unpublished markers it
+                # never fetched.
+                db.execute('DELETE FROM unpublished WHERE source=? AND city=? AND hour>=? AND hour<=?',
+                           (source, city, hour_key(start), published.isoformat()))
+
             roster = [row for row in db.execute('SELECT * FROM stations WHERE city=?', (city,)) if row['type'] in station_types]
             known = {row['code'] for row in roster}
             if any(code not in known for code, _ in normalized):
@@ -191,6 +295,8 @@ class MonitorStore:
                 if not row['active'] and row['code'] not in seen:
                     continue
                 for hour in sorted(grid):
+                    if hour in unpublished:
+                        continue
                     cell = normalized.get((row['code'], hour))
                     present = bool(cell and cell['present'])
                     # Offline tracking starts only when an hour carries no valid
@@ -238,6 +344,34 @@ class MonitorStore:
                 intervals.append({'city':row['city'], 'source':row['source'], 'code':row['code'],
                                   'start':row['hour'], 'end':row['hour']})
         return intervals
+
+    def unpublished_hours(self):
+        """Hours the source had not published yet, as re-fetch spans per city/source.
+
+        These are not offline evidence — they simply were never available when the
+        slice was taken, so a later collect keeps asking until the source catches up
+        (or the hours age out of the lookback window)."""
+        with self.connect() as db:
+            rows = list(db.execute('''SELECT city,source,hour FROM unpublished
+                ORDER BY city,source,hour'''))
+        spans = []
+        for row in rows:
+            if (spans and spans[-1]['city'] == row['city'] and spans[-1]['source'] == row['source']
+                    and local_time(row['hour']) - local_time(spans[-1]['end']) == timedelta(hours=1)):
+                spans[-1]['end'] = row['hour']
+            else:
+                spans.append({'city': row['city'], 'source': row['source'],
+                              'start': row['hour'], 'end': row['hour']})
+        return spans
+
+    def prune_unpublished(self, before):
+        """Stop re-asking for hours so old the upstream will never publish them.
+
+        Without a horizon a never-published hour would be re-fetched every run for
+        ever; these hours simply stay unobserved (the report says so) instead."""
+        with self.connect() as db:
+            return db.execute('DELETE FROM unpublished WHERE hour<?',
+                              (local_time(before).isoformat(),)).rowcount
 
     def open_gaps(self, code, *, include_backfilled=False):
         """Merged observed-missing spans per source for one station.
@@ -461,10 +595,18 @@ class MonitorStore:
                     })
                 # A successful collect must cover the end hour; stale or failed collection
                 # makes the result incomplete, never a blanket "all normal" conclusion.
+                # An end hour still unpublished upstream is reported as such: the window
+                # is equally uncovered, but the reason must not be blamed on the station.
                 latest = db.execute('SELECT observed_at FROM cells WHERE code=? AND source=? AND hour=?',
                                     (station['code'], main_source, end.isoformat())).fetchone()
                 if latest is None or local_time(latest['observed_at']) < end:
-                    errors.append({'code': station['code'], 'city': station['city'], 'reason': '截止小时取数未完成'})
+                    pending_publish = db.execute(
+                        'SELECT 1 FROM unpublished WHERE source=? AND city=? AND hour=?',
+                        (main_source, station['city'], end.isoformat())).fetchone()
+                    errors.append({
+                        'code': station['code'], 'city': station['city'],
+                        'reason': '截止小时上游尚未发布' if pending_publish else '截止小时取数未完成',
+                    })
             recent_runs = list(db.execute('SELECT * FROM runs WHERE observed_at>? ORDER BY id', (start.isoformat(),)))
             # The last attempt for each city/source determines query health; earlier transient
             # errors resolved by a later successful request should not block the report.
