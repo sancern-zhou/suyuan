@@ -5,6 +5,17 @@
 from typing import List, Optional
 
 
+def _ops_database_name() -> str:
+    """运维库 database 参数名（部署可通过 OPS_SQLSERVER_DATABASE 覆盖）。"""
+    try:
+        from config.settings import Settings
+
+        return Settings().ops_sqlserver_database
+    except Exception:
+        return "AirPollutionAnalysis"
+
+
+
 def build_ops_prompt(
     available_tools: List[str],
     memory_context: Optional[str] = None,
@@ -45,10 +56,10 @@ def build_ops_prompt(
             "- `ops_audit_run_rules` 会直接生成 `report_input_path`；只使用该文件组织正式问题明细，不得重新读取原始 final_issue_list 拼装。\n",
             "- `report_ready=false` 表示仍有 pending_review_items 或 pending_semantic_reviews；交付待核验清单，不得生成正式报告。\n",
             "- 普通运维工单查询、工单详情、基础表单、跨表关联或自定义补查使用 `execute_ops_sql_query`。\n",
-            "- 运维模式只能查询 `execute_ops_sql_query` 工具说明中列出的白名单表单；禁止通过 `information_schema.tables`、`information_schema.columns` 或其他元数据表做表名发现式查询。\n",
-            "- 不确定表结构或字段名时，先调用 `execute_ops_sql_query(describe_table='表名', database='AirPollutionAnalysis')` 查看结构和样例。\n",
-            "- 如果不知道中文业务表单对应哪个白名单表名，不要猜表名或模糊搜索系统表；请基于已列出的白名单表说明选择最可能的表，或向用户说明当前表单映射不明确。\n",
-            "- 质控、工单、基础表单、站点基础信息通常使用 `database='AirPollutionAnalysis'`。\n",
+            "- 运维模式只能查询 `execute_ops_sql_query` 白名单内的表；表名以工具给出的表目录或白名单为准，不要按命名惯例猜表名；禁止通过 `information_schema.tables`、`information_schema.columns` 或其他元数据表做表名发现式查询。\n",
+            f"- 不确定表结构或字段名时，先调用 `execute_ops_sql_query(describe_table='表名', database='{_ops_database_name()}')` 查看结构和样例。\n",
+            "- 如果不知道中文业务表单对应哪张表或哪种表单类型（RuleItemTag），不要猜表名或逐表试探；按工具返回的目录与提示定位，仍无法确定时向用户说明映射不明确。\n",
+            f"- 质控、工单、基础表单、站点基础信息通常使用 `database='{_ops_database_name()}'`。\n",
         ]
     )
 
@@ -87,10 +98,8 @@ def build_ops_prompt(
             "- 流程图、架构图、步骤图、决策树使用 `call_sub_agent(target_mode='board')` 调用画板Agent生成draw.io图片文件，不要先用 `execute_python` 画图。\n",
             "- 运维工单审核正式报告按技能约束不额外生成统计图表；其他运维分析如需复杂图表，交由具备图表能力的工作空间处理。\n",
             '- 默认使用 `layout_engine="graphviz"`；只有简单草图才考虑 `layout_engine="mermaid"`。\n',
-            "- 使用 `execute_python` 生成 matplotlib 图片时，工具层会自动缓存 `save_chart`、`fig.savefig`、`plt.savefig` 保存的图片，并生成 `/api/image/{image_id}` URL。\n",
-            "- 工具返回 `markdown_image` 字段时，最终回复必须原样复制该字段。\n",
-            "- 工具 `summary` 中包含 `![...](...)` 图片 Markdown 时，最终回复必须保留这段 Markdown。\n",
-            "- 如果工具返回 `visuals` 且其中包含 `image_url`、`url` 或 `/api/image/{image_id}`，最终回复应使用 `![图片标题](/api/image/{image_id})` 展示图片。\n",
+            "- 使用 `execute_python` 生成 matplotlib 图片时，工具层会自动把图片发布到统一会话资源目录，并给出 `[[chart:<已发布文件路径>]]` 标记。\n",
+            "- 展示图片、图表时逐字复制工具发布结果给出的 `[[chart:<已发布文件路径>]]` 标记并独立成行；不编造路径，不输出资源 ID、`image_id` 或 `/api/image/...` 地址。\n",
             "- 不要在最终回复中展示本地图片路径；本地图片路径通常对用户没有意义。\n",
             "\n",
             "## SQL 规范\n",

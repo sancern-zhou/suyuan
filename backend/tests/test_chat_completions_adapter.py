@@ -356,10 +356,22 @@ def test_stream_adapter_converts_reasoning_text_and_tool_call_events():
         "type": "message_delta",
         "data": {
             "stop_reason": "tool_use",
-            "usage": {"input_tokens": 20, "output_tokens": 10, "cache_read_input_tokens": 0},
+            "usage": {"input_tokens": 20, "output_tokens": 10},
         },
     }
     assert events[-1] == {"type": "message_stop", "data": {}}
+
+
+def test_chat_usage_preserves_missing_fields_and_explicit_cache_zero():
+    reply = {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]}
+    assert convert_chat_response_to_anthropic(reply)["usage"] == {}
+    reply["usage"] = {"prompt_tokens": 3, "prompt_tokens_details": {"cached_tokens": 0}}
+    assert convert_chat_response_to_anthropic(reply)["usage"] == {"input_tokens": 3, "cache_read_input_tokens": 0}
+
+    adapter = ChatCompletionsStreamAdapter(model="fixture")
+    adapter.feed_chunk({"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}],
+                        "usage": reply["usage"]})
+    assert adapter.finish()[-2]["data"]["usage"] == {"input_tokens": 3, "cache_read_input_tokens": 0}
 
 
 def test_stream_adapter_waits_for_tool_call_finish_before_emitting_tool_use():
@@ -598,6 +610,42 @@ def test_stream_adapter_raises_on_empty_stream_instead_of_completing_blank():
 
     with pytest.raises(EmptyCompletionError):
         adapter.finish()
+
+
+def test_stream_adapter_raises_on_thinking_only_truncated_stream():
+    """只有 thinking、没有正文、且无 finish_reason 时必须抛错。
+
+    2026-12-10 广东运维月报事故：DeepSeek 思考写完、正文还没开始生成时网关
+    掐流，流里只剩一个 thinking block。planner 把它当正文回复，用户看到的是
+    英文内心独白（"Now, before building, I need clarity..."）。
+    """
+    adapter = ChatCompletionsStreamAdapter(model="deepseek-v4.1-flash")
+
+    adapter.feed_chunk({"choices": [{"delta": {"reasoning_content": "Let me think"}}]})
+    adapter.feed_chunk({"choices": [{"delta": {}}]})
+
+    with pytest.raises(EmptyCompletionError):
+        adapter.finish()
+
+
+def test_stream_adapter_keeps_thinking_only_output_with_finish_reason():
+    """只有 thinking 但上游给了 finish_reason 时不算截断，保持原行为。"""
+    adapter = ChatCompletionsStreamAdapter(model="deepseek-v4.1-flash")
+
+    opened = adapter.feed_chunk({"choices": [{"delta": {"reasoning_content": "answer"}}]})
+    adapter.feed_chunk({"choices": [{"delta": {}, "finish_reason": "stop"}]})
+    events = adapter.finish()
+
+    assert opened[1]["data"]["block"].type == "thinking"
+    assert events[-1] == {"type": "message_stop", "data": {}}
+
+
+def test_convert_chat_response_rejects_thinking_only_without_finish_reason():
+    """非流式同一形态同样不能当成功返回。"""
+    reply = {"choices": [{"message": {"reasoning_content": "thinking"}, "finish_reason": None}]}
+
+    with pytest.raises(EmptyCompletionError):
+        convert_chat_response_to_anthropic(reply)
 
 
 def test_stream_adapter_raises_on_truncated_tool_arguments_at_finish():

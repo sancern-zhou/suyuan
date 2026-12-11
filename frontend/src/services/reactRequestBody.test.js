@@ -45,6 +45,14 @@ test('only assistant requests carry a sanitized page context', () => {
   assert.equal('page_context' in buildAnalyzeRequestBody('查询', { agentMode: 'query', pageContext }), false)
 })
 
+test('工作项事实随任何场景声明的模式带上，没有工作项时不占请求体', () => {
+  const workItem = { workbench_id: 'demo', kind: 'demo_event', subject_id: 'EV-001', stage: 'review' }
+  for (const mode of ['assistant', 'query', 'expert', 'station_fault_diagnosis']) {
+    assert.deepEqual(buildAnalyzeRequestBody('这个事件为什么判成仪器故障', { agentMode: mode, workItem }).work_item, workItem)
+  }
+  assert.equal('work_item' in buildAnalyzeRequestBody('查询', { agentMode: 'query' }), false)
+})
+
 test('carries the previous paused run barrier into the next normal turn', () => {
   const body = buildAnalyzeRequestBody('继续刚才的数据分析', {
     sessionId: 'assistant_session_1',
@@ -54,4 +62,20 @@ test('carries the previous paused run barrier into the next normal turn', () => 
 
   assert.equal(body.previous_paused_run_id, 'run_paused_1')
   assert.equal(body.is_interruption, false)
+})
+
+test('only the approved assistant resume sends a publish interaction ID', () => {
+  const publishInteractionId = 'interaction_0123456789abcdef0123456789abcdef'
+  const options = { agentMode: 'assistant', publishInteractionId }
+  assert.equal(buildAnalyzeRequestBody('继续', options).publish_interaction_id, publishInteractionId)
+  assert.equal('publish_interaction_id' in buildAnalyzeRequestBody('继续', { agentMode: 'assistant' }), false)
+  assert.equal('publish_interaction_id' in buildAnalyzeRequestBody('继续', { ...options, agentMode: 'report' }), false)
+})
+
+test('only focused assistant entries add an entry id to the request', () => {
+  const focused = buildAnalyzeRequestBody('查询广州 PM2.5', { agentMode: 'assistant', entryId: 'monitoring' })
+  assert.equal(focused.entry_id, 'monitoring')
+  assert.equal('entry_id' in buildAnalyzeRequestBody('继续', { agentMode: 'assistant', entryId: 'general' }), false)
+  assert.equal('entry_id' in buildAnalyzeRequestBody('继续', { agentMode: 'assistant' }), false)
+  assert.equal('entry_id' in buildAnalyzeRequestBody('查询', { agentMode: 'query', entryId: 'monitoring' }), false)
 })

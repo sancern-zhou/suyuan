@@ -157,6 +157,17 @@ class RuntimeEventBus:
             "data": data,
         }
 
+    def todo_update(self, state: RunState, todos: list[dict[str, Any]]) -> Dict[str, Any]:
+        return {
+            "type": "todo_update",
+            "stream": "lifecycle",
+            "data": {
+                "session_id": state.session_id,
+                "run_id": state.run_id,
+                "todos": todos,
+            },
+        }
+
     def interaction_required(
         self,
         state: RunState,

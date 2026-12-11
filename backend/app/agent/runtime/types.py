@@ -65,6 +65,8 @@ class RunState:
     response_streamed: bool = False
     assistant_message_written: bool = False
     user_message_written: bool = False
+    # 本回合是否已尝试公告技能目录（每回合只尝试一次，避免重复内容）。
+    skill_catalog_announced: bool = False
     has_seen_tool_use: bool = False
     workflow_sources: List[Any] = field(default_factory=list)
     # ❌ 移除：workflow_visuals（不再使用，visuals从tool_result获取）
@@ -78,15 +80,14 @@ class RunState:
     board_context_updated_in_run: bool = False
     pending_board_candidate_id: Optional[str] = None
     board_quality_repair_count: int = 0
-    suppress_tool_names_next_turn: set[str] = field(default_factory=set)
-    suppress_tool_names_current_turn: set[str] = field(default_factory=set)
+    # Todo reminders count assistant responses, independent of history compaction.
+    todo_messages_since_activity: Optional[int] = None
     # deferred tools（tool_search 按需注入 schema）：本模式的存根化候选集
     # （空集=模式未 opt-in，机制完全不介入）与本运行内新调用工具的增量集
     # （调用即升级）。跨轮次持久经会话历史派生（collect_called_deferred_tools），
     # 组装时取并集——历史是发现状态的唯一持久来源。
     deferred_tool_names: frozenset = field(default_factory=frozenset)
     discovered_tools: set[str] = field(default_factory=set)
-    last_tool_turn_housekeeping_only: bool = False
     last_missing_tool_signature: Optional[str] = None
     # 上一轮工具调用签名集合（纯重复轮判定基准；steering 后清空）
     last_round_tool_signatures: Optional[frozenset] = None
@@ -119,6 +120,9 @@ class RunState:
     # 上一次截断失败的指纹（工具名 + 已收字符数）。指纹与上次相同说明模型
     # 又生成了同等长度的参数、且在同一位置被掐断——继续重试只会空转。
     last_truncated_signature: Optional[str] = None
+    # 上下文预算超限后的强制压缩次数（本地硬预算拦截与 provider 溢出共用）；
+    # 封顶防止"压缩仍不够→每轮重跑"的无界循环。
+    context_budget_compactions: int = 0
 
     def timestamp(self) -> str:
         return datetime.now().isoformat()

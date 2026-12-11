@@ -472,3 +472,4 @@ def test_availability_follows_the_registry_between_loads(plugin_repo):
 
     assert catalog.plugins == ()
     assert _unavailable(catalog)["alpha"].reason is UnavailableReason.TOOL_MISSING
+

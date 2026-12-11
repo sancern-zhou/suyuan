@@ -584,6 +584,97 @@ def test_confirmation_payload_carries_a_well_formed_descriptor():
     )["reason_code"] == "plugin_blocked"
 
 
+async def test_resolution_returns_resume_id_only_for_approved_web_publication(monkeypatch):
+    from contextlib import asynccontextmanager
+
+    from app.api import social_app_routes
+    from app.agent.session.models import Session
+    from app.api import agent as agent_api
+
+    interaction = build_publish_confirmation(_publish_plugin(), "release", "digest-1")["metadata"][
+        "interaction_required"
+    ]
+
+    def fresh_session(with_descriptor=True):
+        pending = {
+            "interaction_id": "interaction-1",
+            "kind": "structured_question",
+            "title": interaction["title"],
+            "questions": interaction["questions"],
+            "mode": "assistant",
+        }
+        if with_descriptor:
+            pending["plugin_publish"] = interaction["plugin_publish"]
+        return Session(session_id="publish-session", query="发布", metadata={"pending_interaction": pending})
+
+    class Manager:
+        def __init__(self, session):
+            self.session = session
+
+        async def load_session(self, session_id):
+            return self.session
+
+        async def save_session_metadata(self, value):
+            return True
+
+    class Catalog:
+        async def require_write(self, session_id, user):
+            pass
+
+    @asynccontextmanager
+    async def lock(*args, **kwargs):
+        yield
+
+    class AppStore:
+        async def resolve_interaction(self, *args):
+            return None
+
+    monkeypatch.setattr(agent_api, "session_advisory_lock", lock)
+    monkeypatch.setattr(social_app_routes, "get_app_run_store", AppStore)
+    user = SimpleNamespace(id="user", auth_source="company")
+
+    async def resolve(session, answers, *, web=True, redis=None, register=True):
+        manager = Manager(session)
+        monkeypatch.setattr(agent_api, "get_session_manager", lambda: manager)
+        redis = _MemoryRedis() if redis is None else redis
+        if register:
+            store = _approval(redis, project_id=agent_api.settings.project_id, session_id="publish-session")
+            assert await store.register("publisher", "release", "digest-1")
+        raw_request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(auth_redis=redis)))
+        return await agent_api.resolve_agent_interaction(
+            "publish-session", "interaction-1",
+            agent_api.AgentInteractionResolution(decision="answer", answers=answers),
+            user=user, catalog=Catalog(), raw_request=raw_request if web else None,
+        )
+
+    approved = fresh_session()
+    result = await resolve(approved, [{"selected": [1]}])
+    assert "同意执行" in result["resume_query"]
+    assert result["publish_interaction_id"] == "interaction-1"
+    assert PUBLISH_GRANT_METADATA_KEY not in approved.metadata
+    assert "pending_interaction" not in approved.metadata
+
+    cancelled = await resolve(fresh_session(), [{"selected": [0]}])
+    assert cancelled["resume_query"] is None and "publish_interaction_id" not in cancelled
+    ordinary = await resolve(fresh_session(with_descriptor=False), [{"selected": [1]}], web=False)
+    assert "同意执行" in ordinary["resume_query"] and "publish_interaction_id" not in ordinary
+
+    with pytest.raises(HTTPException) as unsupported:
+        await resolve(fresh_session(), [{"selected": [1]}], web=False)
+    assert unsupported.value.status_code == 409
+    with pytest.raises(HTTPException) as expired:
+        await resolve(fresh_session(), [{"selected": [1]}], register=False)
+    assert expired.value.status_code == 409
+
+    class Unavailable(_MemoryRedis):
+        async def eval(self, *args):
+            raise RedisError("unavailable")
+
+    with pytest.raises(HTTPException) as unavailable:
+        await resolve(fresh_session(), [{"selected": [1]}], redis=Unavailable())
+    assert unavailable.value.status_code == 503
+
+
 # ---------------------------------------------------------------- 运行时装配
 
 

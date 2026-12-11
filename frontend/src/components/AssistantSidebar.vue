@@ -16,6 +16,20 @@
     <!-- 核心工作入口固定在 header 下方 -->
     <div class="primary-navigation">
       <div class="new-session-section">
+        <!-- 新建任务：项目声明 assistant 快捷入口时展示，直达助手模式的新对话，固定排在平台入口之前 -->
+        <button
+          v-if="newTaskEntry"
+          class="module-card"
+          :class="{ active: isActive(newTaskEntry.action) }"
+          type="button"
+          @click="handleModuleSelect(newTaskEntry.action)"
+          :title="isCollapsed ? newTaskEntry.title : ''"
+        >
+          <span class="module-icon" v-html="getModuleIcon(newTaskEntry.icon)"></span>
+          <div v-if="!isCollapsed" class="module-info">
+            <p class="module-title">{{ newTaskEntry.title }}</p>
+          </div>
+        </button>
         <button
           class="module-card"
           :class="{ active: isActive('agent-platform') }"
@@ -54,6 +68,21 @@
           <span class="module-icon" v-html="getModuleIcon('scheduled-tasks')"></span>
           <div v-if="!isCollapsed" class="module-info">
             <p class="module-title">{{ task.workspace_entry?.title || task.name }}</p>
+          </div>
+        </button>
+        <!-- 工作台：只列出启动时已注册的场景包；没有注册的项目不出现这一组，界面不变 -->
+        <button
+          v-for="workbench in workbenches"
+          :key="workbench.id"
+          class="module-card"
+          :class="{ active: isActive(`workbench:${workbench.id}`) }"
+          type="button"
+          @click="$emit('action', { type: 'workbench', workbenchId: workbench.id })"
+          :title="isCollapsed ? workbench.title : ''"
+        >
+          <span class="module-icon" v-html="getModuleIcon('workbench')"></span>
+          <div v-if="!isCollapsed" class="module-info">
+            <p class="module-title">{{ workbench.title }}</p>
           </div>
         </button>
         <button
@@ -324,6 +353,7 @@ import {
 } from './conversationListPolicy.js'
 import { AGENT_MODE_IDS, getAgentMode } from '@/config/agentModes.js'
 import { filterSidebarModules } from './sidebarProjectModules.js'
+import { listWorkbenches } from './workbench/workbenchRegistry.js'
 import { isAdminUser, sidebarOwnerBadge } from './management/sessionHistoryAccess.js'
 import AppDownloadQrcodeDialog from '@/components/AppDownloadQrcodeDialog.vue'
 
@@ -587,6 +617,7 @@ const allModules = [
   },
   {
     id: 'tools-management',
+    settingsGroup: true,
     name: '工具管理',
     abbr: '工具',
     desc: '查看和管理分析工具',
@@ -596,6 +627,7 @@ const allModules = [
   },
   {
     id: 'skills-management',
+    settingsGroup: true,
     name: '技能管理',
     abbr: '技能',
     desc: '查看和管理技能文档',
@@ -605,6 +637,7 @@ const allModules = [
   },
   {
     id: 'plugin-management',
+    settingsGroup: true,
     name: '插件',
     abbr: '插件',
     desc: '按需启用对话中的专业能力',
@@ -614,6 +647,7 @@ const allModules = [
   },
   {
     id: 'quick-prompts-management',
+    settingsGroup: true,
     name: '常用问题',
     abbr: '常用',
     desc: '维护首页和输入框常用问题',
@@ -624,6 +658,7 @@ const allModules = [
   },
   {
     id: 'fetchers',
+    settingsGroup: true,
     name: '数据管理',
     abbr: '数据',
     desc: '管理数据源和Fetchers',
@@ -633,6 +668,7 @@ const allModules = [
   },
   {
     id: 'scheduled-tasks',
+    settingsGroup: true,
     name: '定时任务',
     abbr: '任务',
     desc: '创建和管理定时任务',
@@ -642,6 +678,7 @@ const allModules = [
   },
   {
     id: 'session-history',
+    settingsGroup: true,
     name: '会话历史',
     abbr: '历史',
     desc: '查看和管理历史会话',
@@ -659,6 +696,7 @@ const allModules = [
   },
   {
     id: 'file-manager',
+    settingsGroup: true,
     name: '文件管理',
     abbr: '文件',
     desc: '管理员浏览和下载临时文件',
@@ -666,10 +704,32 @@ const allModules = [
     badge: '工具',
     isAction: true,
     requiredModule: 'legacy'
+  },
+  {
+    id: 'ops-audit-evaluation',
+    settingsGroup: true,
+    name: '评测标注',
+    abbr: '评测',
+    desc: '按待标注清单复核工单审核结果',
+    adminOnly: true,
+    badge: '管理',
+    isAction: true,
+    requiredModule: 'legacy',
+    requiredFeature: 'ops_audit_evaluation'
+  },
+  {
+    id: 'evaluation-trajectory',
+    settingsGroup: true,
+    name: '调用轨迹评测',
+    abbr: '轨迹',
+    desc: '全库模型调用报告与单次运行的调用轨迹诊断',
+    adminOnly: true,
+    badge: '管理',
+    isAction: true
   }
 ]
 
-const modules = filterSidebarModules(allModules, projectConfig.hasModule)
+const modules = filterSidebarModules(allModules, projectConfig.hasModule, projectConfig.hasFeature)
 
 // 共享对话按项目模块声明显隐：project.yaml modules 含 shared-conversations 才展示。
 const showSharedConversations = projectConfig.hasModule('shared-conversations')
@@ -678,17 +738,30 @@ const showSharedConversations = projectConfig.hasModule('shared-conversations')
 // 已开放给全部登录用户，不再限超级管理员。
 const showBigScreen = projectConfig.hasModule('xuchang-air-quality')
 
+// 工作台入口只来自注册表（见 workbenchEntries.js）。注册在应用挂载前完成，这里读一次即可。
+const workbenches = listWorkbenches()
+
 const SIDEBAR_AGENT_MODE_ENTRIES = {
+  // 助手快捷入口即「新建任务」：点击直达助手模式的新对话。
+  assistant: { action: 'new-task', title: '新建任务', icon: 'new-task' },
   query: { action: 'query-dashboard', title: '智能问数', icon: 'query-dashboard' },
   knowledge: { action: 'knowledge-qa', title: '知识问答', icon: 'knowledge-qa' },
   expert: { action: 'expert-analysis', title: '专家分析', icon: 'expert-analysis' }
 }
 
-const sidebarAgentModeEntries = projectConfig.sidebarAgentModes
+const sidebarAgentEntries = projectConfig.sidebarAgentModes
   .map(modeId => ({ id: modeId, ...SIDEBAR_AGENT_MODE_ENTRIES[modeId] }))
   .filter(mode => mode.action)
 
-const SETTINGS_MODULE_IDS = Object.freeze([
+// 新建任务固定排在平台入口之前，其余模式快捷入口排在平台入口之后。
+const newTaskEntry = sidebarAgentEntries.find(mode => mode.id === 'assistant') || null
+const sidebarAgentModeEntries = sidebarAgentEntries.filter(mode => mode.id !== 'assistant')
+
+// 系统管理菜单的成员由入口自身的 settingsGroup 声明，不再另维护一份 id 白名单：
+// 两个清单不同步时，入口会"配好了却看不见"（2026-12-10「评测标注」上线后从未
+// 出现在侧边栏，就是漏了白名单）。新增管理入口时在 allModules 里写 settingsGroup: true。
+// 菜单顺序沿用原有视觉顺序，未列出的新入口按 allModules 顺序排在最后。
+const SETTINGS_ORDER = [
   'session-history',
   'skills-management',
   'plugin-management',
@@ -697,14 +770,18 @@ const SETTINGS_MODULE_IDS = Object.freeze([
   'tools-management',
   'file-manager',
   'fetchers'
-])
-
-const settingsModules = computed(() => {
-  const byId = new Map(modules.map(module => [module.id, module]))
-  return SETTINGS_MODULE_IDS.map(id => byId.get(id)).filter(Boolean).filter(module => (
-    !module.adminOnly || isAdmin.value
-  ))
-})
+]
+const settingsModules = computed(() => modules
+  .filter(module => module.settingsGroup)
+  .filter(module => !module.adminOnly || isAdmin.value)
+  .sort((left, right) => {
+    const rank = id => {
+      const index = SETTINGS_ORDER.indexOf(id)
+      return index === -1 ? SETTINGS_ORDER.length : index
+    }
+    return rank(left.id) - rank(right.id)
+  })
+)
 
 const moduleIcons = {
   'shared-conversations': `
@@ -781,6 +858,19 @@ const moduleIcons = {
       <path d="M4 11h4v4H4z" />
     </svg>
   `,
+  'ops-audit-evaluation': `
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M4 6.5h9M4 12h6M4 17.5h7" />
+      <path d="m14.5 15.5 2.2 2.2 4.3-4.3" />
+    </svg>
+  `,
+  'evaluation-trajectory': `
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M3.5 17.5 9 11l4 3.5 7.5-8" />
+      <path d="M15.5 6.5h5v5" />
+      <path d="M3.5 4.5v15h17" />
+    </svg>
+  `,
   'skills-management': `
     <svg viewBox="0 0 24 24" aria-hidden="true">
       <path d="M12 4 5 7.5l7 3.5 7-3.5L12 4Z" />
@@ -813,6 +903,28 @@ const moduleIcons = {
       <path d="M12 8v4l3 2" />
       <path d="M5 4 3 6" />
       <path d="m19 4 2 2" />
+    </svg>
+  `,
+  'task-scheduler-center': `
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M4 6.5h7v7H4z" />
+      <path d="M13 6.5h7v7h-7z" />
+      <path d="M4 15h7v4H4z" />
+      <path d="M13 15h7v4h-7z" />
+    </svg>
+  `,
+  'new-task': `
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <rect x="3" y="3" width="18" height="18" rx="3.5" />
+      <path d="M12 8v8" />
+      <path d="M8 12h8" />
+    </svg>
+  `,
+  'workbench': `
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <rect x="3" y="4" width="7" height="16" rx="1.5" />
+      <path d="M14 6.5h7v5h-7z" />
+      <path d="M14 14.5h7v3h-7z" />
     </svg>
   `,
   'platform-guide': `

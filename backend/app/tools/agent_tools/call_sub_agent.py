@@ -22,6 +22,7 @@ import uuid
 from app.tools.base.tool_interface import LLMTool, ToolCategory
 from app.agent.session.session_manager import get_session_manager
 from app.agent.session.models import Session
+from app.utils.argument_coercion import coerce_bool_flag
 from app.agent.session.workspace_routing import (
     build_workspace_approval_request,
     build_workspace_promotion,
@@ -70,9 +71,9 @@ session_manager = get_session_manager()
 
 # Child execution uses office and the registered professional leaf modes.
 AgentMode = Literal[
-    "office", "query", "query_monitoring", "query_monitoring_station", "query_monitoring_city", "query_forecast", "report", "assistant", "expert",
+    "office", "query", "query_monitoring", "query_monitoring_station", "query_monitoring_city", "query_forecast", "query_component", "report", "assistant", "expert",
 
-    "expert_meteorology", "expert_analysis", "ops", "board", "ppt", "knowledge",
+    "expert_meteorology", "expert_analysis", "expert_component", "ops", "board", "ppt", "knowledge",
 ]
 
 def _resolve_child_max_iterations(target_mode: str, requested: Optional[int]) -> Optional[int]:
@@ -160,7 +161,11 @@ class CallSubAgentTool(LLMTool):
         function_schema = {
             "name": "call_sub_agent",
             "description": (
-                "调用另一个 Agent 模式执行任务；继续旧会话需传 session_id。"
+                "把任务委派给一个专业子 Agent 模式执行，返回其结果与证据；继续旧会话需传 session_id。"
+                "只用于重任务：目标模式具备当前会话没有的专业数据或执行能力（如工单审核、站点故障诊断），"
+                "或需要独立上下文隔离大输出、长时后台执行。可委派目标以 target_mode 枚举为准，不在枚举里的任务不要委派。"
+                "取数、图表、知识问答、文档阅读与制作、报告正文能直接做就直接做，不要为此委派。"
+                "顺序多步骤或单件交付不需要 DAG；确需并行拆多个独立分支时用 run_agent_workflow。"
                 "office 办公任务默认不自动复用无关旧子会话。"
             ),
             "parameters": {
@@ -387,7 +392,9 @@ class CallSubAgentTool(LLMTool):
                 "metadata": {"schema_version": "v2.0", "generator": "call_sub_agent"},
                 "summary": "参数验证失败",
             }
-        run_in_background = bool(kwargs.get("run_in_background", False))
+        # 字符串布尔同样出现在这里（非 assistant 通道不走 launch 的收口）：
+        # bool("false") 是 True，会把显式同步等待误转成进程内后台。
+        run_in_background = coerce_bool_flag(kwargs.get("run_in_background"), default=False)
         if not run_in_background:
             return await self._execute_foreground_as_subagent(context=context, **kwargs)
 
@@ -582,7 +589,16 @@ class CallSubAgentTool(LLMTool):
         try:
             # 获取父Agent模式
             parent_mode = self._get_parent_mode(context)
-            boundary_error = delegation_error(parent_mode, [str(target_mode)])
+            # DAG 节点执行沿用 workflow 通道校验：assistant_sub_agent_modes 单次委派
+            # 白名单只收敛 call_sub_agent 直调，不约束 DAG 叶节点（AGENTS.md 与项目
+            # 声明均明确"DAG 叶节点集合不受影响"，顶层提交校验也按 workflow 通道）。
+            # 否则收敛型部署（广东）的 gd_ops/office 叶节点在提交层放行、执行层被拒，
+            # 整个 DAG 白跑后秒失败（2026-12-07 莲花山工单审核 DAG 连续 3 次如此）。
+            boundary_error = delegation_error(
+                parent_mode,
+                [str(target_mode)],
+                channel="workflow" if kwargs.get("_workflow_node") else "sub_agent",
+            )
             if boundary_error:
                 refusal_metadata = (
                     dict(getattr(context, "runtime_metadata", {}) or {})
@@ -1055,7 +1071,7 @@ class CallSubAgentTool(LLMTool):
                     + "\n\n## 结果交付协议\n"
                     + "分析完成后必须调用 `submit_result` 工具提交结构化结果（字段结构见工具定义），"
                     + "然后用一句话简述结论即可结束。未调用 submit_result 直接结束视为未完成交付，"
-                    + "将触发重试。\n"
+                    + "将触发重试。证据足以回答任务问题即应交付，不要为追求完整性用尽迭代预算。\n"
                 )
             # 升级提问（escalate）：工作流节点子 Agent 可以向用户提出阻塞性澄清
             # 问题（问数口径/统计范围/时间边界），只挂起本节点、其余节点照常跑；
@@ -1616,7 +1632,9 @@ class CallSubAgentTool(LLMTool):
         if result_schema:
             parts.append(
                 "## 结构化结果协议（必须遵守）\n"
-                "最终回复必须包含一个可解析的 JSON 对象，放在 ```json 代码块中；除 JSON 外可以附简短说明。\n"
+                "交付必须通过 `submit_result` 工具完成，字段结构见该工具的参数定义；"
+                "不要在正文里输出 JSON 代码块，正文只需一句话总结结论。\n"
+                "字段参考（仅用于调用 submit_result，不是正文格式）：\n"
                 f"```json\n{json.dumps(result_schema, ensure_ascii=False, indent=2)}\n```\n"
             )
 

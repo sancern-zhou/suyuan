@@ -56,7 +56,7 @@ from app.utils.path_config import (
     resolve_agent_path,
     is_agent_sensitive_path,
 )
-from app.utils.font_utils import BROWSER_CHART_FONT_FAMILY, select_preferred_chinese_font_path, get_font_manager
+from app.utils.font_utils import select_preferred_chinese_font_path, get_font_manager
 from app.utils.visual_ids import new_visual_id
 from app.tools.visualization.create_business_chart.theme import REPORT_THEME, SERIES_COLORS, matplotlib_report_style
 
@@ -420,6 +420,7 @@ class ExecutePythonTool(LLMTool):
             code = self._inject_artifact_path_helper(code)
             code = self._inject_data_context(code, context, input_files=declared_inputs)
             code = self._inject_matplotlib_save_support(code)
+            code = self._inject_environment_palette_support(code)
             code = self._inject_excel_helpers(code)
 
             logger.info(
@@ -689,11 +690,12 @@ class ExecutePythonTool(LLMTool):
                             )
 
                             # ✅ 添加到 visuals 字段（顶层，前端渲染使用）
+                            # /api/image/{image_id} 已废弃（见 docs/chart-aliases.md）：
+                            # 只回落地路径，交付走发布后的 [[chart:<路径>]] 标记。
                             result.setdefault("visuals", []).append({
                                 "id": chart_id,
                                 "type": "image",
                                 "title": f"图表 {Path(chart_path).stem}",
-                                "image_url": image_info["url"],
                                 "data": {
                                     "image_id": image_info["image_id"],
                                     "local_path": image_info["local_path"],  # 图片缓存真实本地路径
@@ -1506,6 +1508,14 @@ class ExecutePythonTool(LLMTool):
             mpl_cache.mkdir(parents=True, exist_ok=True)
         except OSError:
             mpl_cache = working_path
+        # 子进程与 Web worker 用同一个 sys.executable，但服务可能以基础解释器 +
+        # PYTHONPATH 指向 venv site-packages 的方式启动：净化环境若只留 backend_shim
+        # 与 backend，venv 的 matplotlib/pandas 会随 PYTHONPATH 一起被丢掉。这里只
+        # 带回包目录，.env 变量与密钥仍然不继承。
+        package_roots = [
+            entry for entry in dict.fromkeys(sys.path)
+            if entry and "site-packages" in entry.lower() and os.path.isdir(entry)
+        ]
         env = {
             "PATH": os.pathsep.join(entry for entry in path_entries if entry),
             "SYSTEMROOT": os.environ.get("SYSTEMROOT", r"C:\Windows"),
@@ -1522,6 +1532,7 @@ class ExecutePythonTool(LLMTool):
             "PYTHONPATH": os.pathsep.join([
                 str(working_path / "backend_shim"),
                 str(Path(PROJECT_ROOT) / "backend"),
+                *package_roots,
             ]),
             "PYTHONDONTWRITEBYTECODE": "1",
             "PYTHONUNBUFFERED": "1",
@@ -1782,6 +1793,16 @@ def artifact_path(filename: str) -> str:
                 return assigned_strings.get(value.id)
             return None
 
+        def is_in_place_edit(path: str) -> bool:
+            # 原地改写注册表里已有的文件（如用 python-docx 修订报告包里的 report.docx）：
+            # 修订直接落在原文件上，不存在“产物丢在沙箱里”的问题。注册表之外的路径
+            # （系统临时目录里的残留等）不算——那里本来就不是交付物位置。
+            try:
+                resolved = resolve_agent_path(path)
+            except (OSError, ValueError):
+                return False
+            return resolved.is_file() and is_path_within(resolved, agent_declared_input_roots())
+
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
                 continue
@@ -1792,6 +1813,8 @@ def artifact_path(filename: str) -> str:
             if not path or not path.lower().endswith(extensions):
                 continue
             if call_name.endswith((".save", ".to_excel", ".to_csv", ".write")):
+                if is_in_place_edit(path):
+                    continue
                 return True
             if call_name in {"open", "io.open"}:
                 mode = None
@@ -1801,6 +1824,8 @@ def artifact_path(filename: str) -> str:
                     if keyword.arg == "mode" and isinstance(keyword.value, ast.Constant):
                         mode = keyword.value.value
                 if isinstance(mode, str) and any(flag in mode for flag in ("w", "a", "x")):
+                    if is_in_place_edit(path):
+                        continue
                     return True
         return False
 
@@ -1848,7 +1873,7 @@ def artifact_path(filename: str) -> str:
                 continue
             visual_data = visual.get("data") if isinstance(visual.get("data"), dict) else {}
             visual_meta = visual.get("meta") if isinstance(visual.get("meta"), dict) else {}
-            image_url = visual.get("image_url") or visual_data.get("url") or visual_data.get("image_url") or visual_meta.get("image_url")
+            # 不携带 /api/image/{image_id}：该通道已废弃，内联只认 [[chart:<路径>]] 标记。
             local_path = visual.get("local_path") or visual_data.get("local_path") or visual_meta.get("local_path")
             file_path = visual.get("file_path") or visual_data.get("source_file_path") or visual_data.get("file_path") or visual_meta.get("file_path")
             visual_refs.append(
@@ -1856,7 +1881,6 @@ def artifact_path(filename: str) -> str:
                     id=visual.get("id"),
                     type=visual.get("type"),
                     title=visual.get("title"),
-                    image_url=image_url,
                     local_path=local_path,
                     file_path=file_path,
                 )
@@ -2199,63 +2223,19 @@ def artifact_path(filename: str) -> str:
         generator: str,
     ) -> List[Dict[str, Any]]:
         """Convert parsed ECharts options into frontend visuals."""
-        from app.utils.echarts_layout import normalize_echarts_layout
-        from app.utils.echarts_legend import ensure_echarts_legend
-        from app.utils.echarts_theme import apply_echarts_report_theme
+        from app.tools.visualization.echarts_visual import build_echarts_visuals
 
-        visuals: List[Dict[str, Any]] = []
-        for index, echarts_data in enumerate(echarts_options):
-            try:
-                echarts_data = apply_echarts_report_theme(echarts_data)
-                echarts_data = ensure_echarts_legend(echarts_data)
-                echarts_data = normalize_echarts_layout(echarts_data)
-                echarts_data["textStyle"] = {
-                    **(echarts_data.get("textStyle") or {}),
-                    "fontFamily": BROWSER_CHART_FONT_FAMILY,
-                }
-                chart_type = self._detect_echarts_chart_type(echarts_data)
-                display_title = self._detect_echarts_title(echarts_data, chart_type)
-                visuals.append({
-                    "id": new_visual_id("echarts", index),
-                    "type": chart_type,
-                    "title": display_title,
-                    "data": echarts_data,
-                    "meta": {
-                        "generator": generator,
-                        "schema_version": "echarts_standard"
-                    }
-                })
-                logger.info(
-                    "echarts_format_added",
-                    chart_type=chart_type,
-                    display_title=display_title,
-                    has_title_text="title" in echarts_data,
-                    data_format=list(echarts_data.keys()) if isinstance(echarts_data, dict) else type(echarts_data).__name__
-                )
-            except Exception as e:
-                logger.warning(
-                    "echarts_processing_failed",
-                    error=str(e),
-                    echarts_data=echarts_data
-                )
-        return visuals
+        return build_echarts_visuals(echarts_options, generator=generator)
 
     def _detect_echarts_chart_type(self, echarts_data: Dict[str, Any]) -> str:
-        series_list = echarts_data.get("series")
-        if isinstance(series_list, list) and len(series_list) > 0:
-            first_series = series_list[0]
-            if isinstance(first_series, dict):
-                series_type = first_series.get("type", "chart").lower()
-                if first_series.get("coordinateSystem") == "polar":
-                    return f"polar_{series_type}"
-                return series_type
-        return "chart"
+        from app.tools.visualization.echarts_visual import detect_echarts_chart_type
+
+        return detect_echarts_chart_type(echarts_data)
 
     def _detect_echarts_title(self, echarts_data: Dict[str, Any], chart_type: str) -> str:
-        echarts_title = echarts_data.get("title", {})
-        if isinstance(echarts_title, dict):
-            return echarts_title.get("text", f"{chart_type.upper()}图表")
-        return echarts_title or f"{chart_type.upper()}图表"
+        from app.tools.visualization.echarts_visual import detect_echarts_title
+
+        return detect_echarts_title(echarts_data, chart_type)
 
     def _inject_data_context(self, code: str, context, input_files=None) -> str:
         """
@@ -2695,10 +2675,22 @@ def _suyuan_configure_matplotlib_chinese_font(force_default=False):
         if not selected_name:
             return
         merged_fonts = [selected_name] + [f for f in current_fonts if f != selected_name]
-        _suyuan_plt.rcParams['font.family'] = 'sans-serif'
+        family_chain = [selected_name]
+        for _candidate in ('Microsoft YaHei', 'SimHei', 'SimSun', 'Noto Sans CJK SC', 'WenQuanYi Micro Hei', 'DejaVu Sans'):
+            if _candidate in family_chain:
+                continue
+            try:
+                _suyuan_font_manager.findfont(_suyuan_font_manager.FontProperties(family=[_candidate]), fallback_to_default=False)
+                family_chain.append(_candidate)
+            except Exception:
+                pass
+        # font.family 必须是具体字体族列表：matplotlib>=3.7 按字形逐个回退，
+        # 首选字体缺字形（−、³、μ、–）时落到后续字体；'sans-serif' 通用族无回退。
+        _suyuan_plt.rcParams['font.family'] = family_chain
         _suyuan_plt.rcParams['font.sans-serif'] = merged_fonts
         _suyuan_plt.rcParams['axes.unicode_minus'] = False
-        _SUYUAN_CHINESE_FONT_PROP = selected_prop
+        _SUYUAN_CHINESE_FONT_PROP = _suyuan_font_manager.FontProperties(
+            family=family_chain + [f for f in merged_fonts if f not in family_chain])
         _SUYUAN_LAST_CONFIGURED_FONT = selected_name
     except Exception:
         pass
@@ -2861,6 +2853,33 @@ def save_chart(fig, filename, dpi=None, bbox_inches='tight', facecolor='white'):
         injected_code = save_support_code + "\n" + code
         logger.info(
             "matplotlib_save_injection_completed",
+            original_length=len(code),
+            injected_length=len(injected_code),
+        )
+        return injected_code
+
+    def _inject_environment_palette_support(self, code: str) -> str:
+        """Inject the standard environment-chart palette into the ECharts sandbox.
+
+        execute_echarts_python 画污染浓度地图等环境浓度图时复用与
+        create_business_chart 同源的 HJ 633-2026 附录 A 标准配色，不让模型自拟
+        颜色；matplotlib 分支已在 _inject_matplotlib_save_support 注入同名
+        helper，这里只补 ECharts 分支（不依赖 matplotlib import 触发）。
+        """
+        if not self.enable_echarts_visuals:
+            return code
+        if "from app.utils.environment_charts import" in code:
+            return code
+        palette_support_code = """# ===== 环境浓度标准配色（自动注入；与 create_business_chart 同源，HJ 633-2026 附录A） =====
+from app.utils.environment_charts import (
+    AQI_COLORS, AQI_LABELS, AQI_LEVEL_BREAKS, MISSING_COLOR,
+    aqi_color, level_index, level_color, text_color_for, get_six_level_scale,
+)
+
+"""
+        injected_code = palette_support_code + "\n" + code
+        logger.info(
+            "environment_palette_injection_completed",
             original_length=len(code),
             injected_length=len(injected_code),
         )
@@ -3598,41 +3617,28 @@ def merge_excel_with_charts(file_paths, output_path):
                 "通用 Python 代码执行工具，不限制于数据分析、Excel或可视化。"
                 "适合需要复杂逻辑、结构化数据处理、数值计算、调用 Python 库、文件读写或文件生成的任务。"
                 "代码在无网络 Bubblewrap 沙箱中执行；外部数据必须先通过查询或浏览工具获取。"
-                "对于会话数据文件，承担全量扫描、复杂聚合、分组排名、关联、窗口计算、清洗和派生字段；"
-                "通过 load_data(file_path) 加载，较大计算结果通过 save_data(...) 保存为新的 file_path，避免直接输出大量明细。"
+                "对于会话数据文件，承担全量扫描、复杂聚合、分组排名、关联、窗口计算、清洗和派生字段。"
                 "如果任务只是查看文件、搜索文本、检查进程或调用现成 CLI，优先使用 bash；"
                 "需要循环、条件分支、解析转换、程序化处理或可靠地产出文件时，优先使用 execute_python。"
                 "数据/图表/报告/空气质量指数规范手册位于 backend/app/tools/utility/ 下的 execute_python_data_manual.md、"
                 "execute_python_chart_manual.md、execute_python_report_manual.md、execute_python_air_quality_index_manual.md；"
                 "配备 read_file 的模式在首次执行某类任务前必须先用 read_file 阅读对应手册（数据处理→data、绘图→chart、正式报告→report、单项指数/综合指数→air_quality_index），不得凭记忆套用规范或限值；"
                 "未配备 read_file 的模式依据下文要点直接编写脚本。"
-                "涉及空气质量单项指数/综合指数计算时，必须先阅读 backend/app/tools/utility/execute_python_air_quality_index_manual.md，"
-                "再调用注入的 calculate_air_quality_index，禁止手写修约、权重或综合指数逻辑。"
-                "必须直接调用自动注入的 calculate_air_quality_index(concentrations, standard='new'|'old', data_type=...)，"
-                "其内部固定执行：浓度修约→单项指数→修约3位→加权求和→综合指数保留3位；"
-                "输入必须是未修约浓度，小数位少于修约要求会直接报错，不得补零或先自行修约。"
-                "每次调用是独立环境，变量和文件挂载不跨调用保留；每次读取输入文件都须通过 input_files 声明。"
-                "声明文件经会话权限校验后挂载，代码中的 input_files 列表提供规范化绝对路径，支持循环读取和路径运算。"
-                "用 load_data(file_path) 读取会话数据文件，"
-                "跨调用或交给其他工具使用的结构化结果必须调用 save_data(...)，"
-                "并原样复用 save_data 返回的 file_path。"
-                "执行后必须检查success、error_code和data.data_file_paths：只有经过文件校验的路径才可继续传递。"
+                "每次调用是独立环境，变量和文件挂载不跨调用保留；每次读取输入文件都须通过 input_files 声明，"
+                "代码中的 input_files 列表为校验后的规范化绝对路径。"
+                "会话数据文件用 load_data(file_path) 读取；跨调用或交给其他工具使用的结构化结果、以及较大计算结果，"
+                "必须用 save_data(...) 保存为新的 file_path（避免直接输出大量明细）；"
+                "只能传递 save_data/artifact_path 返回的路径，不得将自行写入、拼接或猜测的中间路径交给后续工具。"
+                "执行后必须检查success、error_code和data.data_file_paths：只有经过文件校验的路径才可继续传递；"
                 "success=false时不能声称执行或保存成功，也不能把异常解释为查询结果缺失。"
-                "气象数据合并须用带时区的datetime对象作为键；先读取完整file_path，再做去重、截止时间过滤和缺失检查，禁止从首尾样本推断缺失。"
-                "执行环境相互隔离，不得将自行写入、拼接或猜测得到的中间数据路径交给后续工具。"
                 "生成 Excel、Word、PDF 等交付文件必须先调用 artifact_path(filename) 获取输出路径并保存；"
-                "已支持的专用业务图型在所有模式必须使用 create_business_chart，禁止用 Python/ECharts 重绘替代；此规则优先于模式默认工具。"
-                "其他图表：专家/报告模式的静态分析和正式报告图表优先使用 execute_python；问数模式绘图优先使用 execute_echarts_python。"
-                "首次绘图前必须先用 read_file 阅读 execute_python_chart_manual.md；matplotlib/seaborn 自动应用与报告图表一致的主题，"
-                "可按分析需要自主选择图型，无需用户预先指定；默认一个独立图表一个图片文件，同主题的趋势、分布、排名分别保存。"
-                "一次调用可保存多张图；仅联合阅读确有必要或用户明确要求时使用多子图，并保证报告插入后的可读性。"
-                "专家/报告静态图按报告正文插入尺寸设计画布、比例和字号，详见手册报告插图尺寸与比例。"
+                "文件自动归档并发布到会话资源目录，复用返回的 file_path，不要再调用 publish_session_file。"
+                "已支持的专用业务图型在所有模式必须使用 create_business_chart，禁止用 Python/ECharts 重绘替代；此规则优先于模式默认工具；"
+                "其他通用图：专家/报告模式优先使用 execute_python（首次绘图前必须先读 execute_python_chart_manual.md，"
+                "绘图规范细节以手册为准）；问数模式绘图优先使用 execute_echarts_python；"
                 "流程/架构图使用 call_sub_agent(target_mode='board') 调用画板Agent。"
-                "生成的静态图只在对话正文展示，不进入右侧交互图面板；"
-                "最终答复可原样复制发布结果中的 [[chart:<已发布文件路径>]] 标记，将图片放在相应分析旁；"
-                "没有返回图表标记的产物通过交付卡片展示。不要自行拼图片 URL 或本地路径。"
-                "生成文件会自动归档并发布到会话资源目录；必须复用返回的 file_path，"
-                "不得自行构造资源路径，也不要再调用 publish_session_file；默认超时30秒。"
+                "静态图只在对话正文展示，不进入右侧交互图面板：最终答复原样复制发布结果中的 [[chart:<已发布文件路径>]] 标记，"
+                "无标记产物经交付卡片展示，不要自行拼图片 URL 或本地路径。默认超时30秒。"
             ),
             "parameters": {
                 "type": "object",
@@ -3645,30 +3651,20 @@ def merge_excel_with_charts(file_paths, output_path):
                     },
                     "code": {
                         "type": "string",
+                        # 绘图细则不在此内联，手册是唯一来源（2026-12-09 审计：全库 1151 次
+                        # 调用中绘图类仅 10%，而绘图调用前 86% 已读 chart 手册，内联细则对九成
+                        # 调用是无关注入）。此处只留阅读指针、落盘方式与硬红线；每句以「。」独立
+                        # 成句，问数模式 _remove_manual_sentences 才能只剥掉手册句、保留其余。
                         "description": (
-                            "要执行的 Python 代码。matplotlib 图片可用 save_chart(fig, filename) 或 fig.savefig(path) 保存；"
-                            "matplotlib 中文字体由系统自动设置，不要显式设置 SimHei、DejaVu Sans 等不支持中文的字体；"
-                            "工具默认应用共享报告配色、字号和轴线风格；可使用 REPORT_THEME、SERIES_COLORS、theme_color(role)。"
-                            "首次绘图前必须先用 read_file 阅读 backend/app/tools/utility/execute_python_chart_manual.md；"
-                            "环境图等级色按适用标准，图例默认在下方；"
-                            "浓度对比有适用限值时标出标准线，明确污染物、单位、平均时间、等级和数据日期。"
-                            "可直接使用 aqi_color、pollutant_color、get_pollutant_scale、get_six_level_scale、level_color、get_environment_limit、add_standard_limit、legend_below；"
+                            "要执行的 Python 代码。"
+                            "首次绘图前必须先用 read_file 阅读 backend/app/tools/utility/execute_python_chart_manual.md，"
+                            "图型选择、配色与等级色、标准线、尺寸与可读性均以手册为准。"
+                            "图用 save_chart(fig, filename) 或 fig.savefig(path) 保存。"
                             "标准限值线禁止凭记忆硬编码数值，必须调用 get_environment_limit/add_standard_limit 按数据日期获取限值并绘制，标注标准版本、适用阶段、区类、平均时间和单位。"
-                            "小时值不得直接按日均限值判断达标，缺失不填零，预测与实测区分。"
-                            "风向箭头须明确来向/去向，按真实角度绘制；等长方向箭头与按风速缩放的矢量箭头必须区分。"
-                            "seaborn.set_theme 后须在创建图表前调用 apply_report_style() 恢复主题。"
-                            "默认一个独立图表一个图片文件，可在一次调用中分别保存多个 Figure；仅联合阅读确有必要或用户明确要求时合图。"
-                            "报告图显式设置 figsize，未知模板时按约 5.8 英寸插入宽度设计，常规单图可用 (6.0, 3.8)。"
-                            "最终刻度/图例一般不小于 9 pt，PNG 显式用 save_chart(..., dpi=240)，按 backend/app/tools/utility/execute_python_chart_manual.md 检查缩放后可读性。"
                             "结构化结果若需被后续调用或其他工具读取，代码必须使用 path = save_data(data, schema=...)；"
                             "只能向后续工具传递该返回值，不能传递其他文件写入方式产生的中间路径。"
                             "Excel、Word、PDF 等交付文件必须先使用 output_path = artifact_path(filename)，"
                             "再保存到 output_path，禁止自行拼接绝对输出路径。"
-                            "结构化结果若需被后续调用或其他工具读取，代码必须使用 path = save_data(data, schema=...)；"
-                            "只能向后续工具传递该返回值，不能传递其他文件写入方式产生的中间路径。"
-                            "涉及空气质量单项指数/综合指数计算时，禁止手写修约、权重或综合指数逻辑，必须调用注入的 calculate_air_quality_index；"
-                            "输入必须是未修约浓度（尾随零用字符串，如 '0.800'），小数位少于修约要求会直接报错，不得补零或先自行修约。"
-                            "首次计算前必须先用 read_file 阅读 backend/app/tools/utility/execute_python_air_quality_index_manual.md。"
                         )
                     },
                     "timeout": {
@@ -3692,6 +3688,7 @@ class ExecuteEChartsPythonTool(ExecutePythonTool):
         self.description = (
             "执行 Python 代码并将 stdout 中的一行一个纯 JSON ECharts option 转换为前端交互式图表。"
             "用于生成前端交互式 ECharts 图表（柱状图/折线图/散点图/饼图/3D图/地图等）。"
+            "污染浓度/AQI 等环境浓度地图必须复用注入的标准配色 helper（get_six_level_scale/level_color/aqi_color，与 create_business_chart 同源 HJ 633-2026 六级），禁止自拟颜色。"
             "⚠️ **图表选择策略**："
             "① 已支持的专用业务图型 → 所有模式必须使用 create_business_chart，禁止用 Python/ECharts 重绘替代；此规则优先于模式默认工具；"
             "其他通用图：问数模式优先使用 execute_echarts_python；专家/报告模式优先使用 execute_python，ECharts 辅助交互探索；"
@@ -3787,6 +3784,9 @@ class ExecuteEChartsPythonTool(ExecutePythonTool):
                 "需要正文或 Word/QMD 报告静态图时，通用图通过 execute_python 绘制，已支持的业务图型必须使用 create_business_chart。"
                 "布局要求：图例（legend）水平置于横坐标刻度下方（不得与刻度重叠），"
                 "纵轴名称（yAxis.name）置于图表左侧，横轴名称（xAxis.name）置于横轴右侧。"
+                "污染浓度/AQI 地图必须用注入的标准配色（get_six_level_scale 组装 visualMap 分级，"
+                "level_color/aqi_color 逐点着色；与 create_business_chart 同源 HJ 633-2026 附录A），"
+                "禁止自拟渐变色，详见手册污染浓度/AQI 标准配色章节。"
                 "多图时输出多行纯 JSON。禁止输出 CHART_1: 前缀、Markdown 代码块、解释文字包裹 JSON。"
                 "数据分析、清洗、中间计算和文件生成请使用 execute_python。"
             ),

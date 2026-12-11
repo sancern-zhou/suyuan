@@ -59,6 +59,9 @@ class FrontendManifest(StrictModel):
     assistant_name: str | None = None
     # 默认模型档位（如 auto/flash），仅供前端发送兜底消费，后端透传不解释。
     default_model_tier: str | None = None
+    # 登录后默认直接进入助手模式聊天页（跳过智能体平台门户）。仅供前端消费，
+    # 后端透传不解释；未声明的项目保持原门户落地行为。
+    assistant_landing: bool = False
     features: dict[str, bool] = Field(default_factory=dict)
     agent_modes: list[str] = Field(default_factory=list)
     default_agent_mode: str | None = None
@@ -323,6 +326,14 @@ class BackendManifest(StrictModel):
     # full schemas stay resident ("always_on").  Project declarations take
     # precedence over the shared DEFERRED_TOOL_MODES table.
     agent_mode_deferred_tools: dict[str, list[str]] = Field(default_factory=dict)
+    # 插件机制的项目声明（backend.plugins）。None = 未开放：助手工具集与现状
+    # 逐字节一致；声明后插件才成为助手工具集的组成部分。
+    plugins: PluginsManifest | None = None
+    # 助手「单次委派」白名单（call_sub_agent）。声明后 assistant 主循环只能把列出的
+    # 重任务委派给子 Agent（如工单审核/故障诊断/运维风险分析），轻任务直做或 DAG；
+    # DAG（run_agent_workflow）的叶节点集合不受本字段影响。缺省 None = 不裁剪，
+    # 沿用共享 PARENT_CHILD_MODES，其它项目与其它父模式零行为变化。
+    assistant_sub_agent_modes: list[str] | None = None
     # 共享"数据源地图"提示词段落开关：地图本质是"域 → 工具/表"的路由知识，
     # 会写入工具名。项目把路由契约完整放进工具 schema（如声环境 SQL 工具描述）
     # 时可关闭，避免系统提示词出现工具选型。
@@ -330,6 +341,12 @@ class BackendManifest(StrictModel):
     # 共享"环境空气质量标准过渡阶段"段落开关：非大气项目（如声环境）关闭，
     # 避免把 PM10/PM2.5 限值写进不相关的系统提示词。
     air_quality_standard_transition: bool = True
+    # 仅管理员可用的工具与技能（项目声明）。列出的工具不进非管理员的工具
+    # schema、工具名单与 tool_search 候选，执行层再按运行时认证身份硬校验
+    # （提示词/委派/自定义会话都绕不过）；技能同理从目录公告、list_skills 与
+    # view_skill 中剔除。缺省空列表 = 不限制，其它项目零行为变化。
+    admin_only_tools: list[str] = Field(default_factory=list)
+    admin_only_skills: list[str] = Field(default_factory=list)
     agent_workflow_modes: dict[str, WorkflowModeManifest] = Field(default_factory=dict)
     agent_workflow_parents: dict[str, WorkflowParentManifest] = Field(default_factory=dict)
     # Per-tool project options for shared tools (e.g. execute_sql_query
@@ -380,6 +397,8 @@ class BackendManifest(StrictModel):
     _unique_agent_mode_tools = field_validator("agent_mode_tools")(unique_string_lists)
     _unique_agent_mode_extra_tools = field_validator("agent_mode_extra_tools")(unique_string_lists)
     _unique_agent_mode_deferred_tools = field_validator("agent_mode_deferred_tools")(unique_string_lists)
+    _unique_admin_only_tools = field_validator("admin_only_tools")(unique)
+    _unique_admin_only_skills = field_validator("admin_only_skills")(unique)
 
     @model_validator(mode="after")
     def validate_map_boundary_assets(self):

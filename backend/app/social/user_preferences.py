@@ -39,7 +39,6 @@ class UserPreferences:
         # 用户ID转换（避免特殊字符）
         safe_user_id = user_id.replace(":", "_")
         self.preferences_file = self.data_dir / f"{safe_user_id}.json"
-        self.waiting_preferences_file = self.data_dir / f"{safe_user_id}_waiting.flag"  # 状态标记文件
 
         # 默认偏好（助理定义模式）
         self._preferences = {
@@ -109,23 +108,16 @@ class UserPreferences:
         }
 
     def set_plugin_enabled(self, plugin_id: str, enabled: bool) -> None:
-        """覆盖一个插件的启用状态并落盘；保存失败会抛出，不静默丢弃用户操作。"""
+        """覆盖一个插件的启用状态并落盘；保存失败会抛出，不静默丢弃用户操作。
+
+        插件开关独立于助理人设偏好，不触发 soul.md 重生成。
+        """
         overrides = self._preferences.get("plugin_enabled")
         if not isinstance(overrides, dict):
             overrides = {}
         overrides[plugin_id] = bool(enabled)
         self._preferences["plugin_enabled"] = overrides
         self._write_preferences()
-
-    def _save(self) -> None:
-        """保存用户偏好到文件"""
-        try:
-            self._write_preferences()
-            logger.info("preferences_saved", user_id=self.user_id)
-        except Exception as e:
-            logger.error("failed_to_save_preferences",
-                        user_id=self.user_id,
-                        error=str(e))
 
     def is_new_user(self) -> bool:
         """
@@ -161,16 +153,13 @@ class UserPreferences:
                              user_id=self.user_id,
                              key=key)
 
-        self._save()
+        self._write_preferences()
 
         # ✅ 保存偏好后生成soul.md
         self._generate_soul_md()
 
         # ✅ USER.md 现在由 ImprovedMemoryStore 自动创建和管理
         # Agent 通过文件工具（edit_file/read_file）主动维护用户档案
-
-        # ✅ 清除等待状态
-        self.clear_waiting_preferences()
 
     def _generate_soul_md(self) -> None:
         """

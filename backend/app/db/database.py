@@ -294,7 +294,6 @@ async def init_db():
     # before create_all runs.
     import app.social.models  # noqa: F401
     import app.social.assistant_task_models  # noqa: F401
-    import app.social.assistant_coaching_models  # noqa: F401
     import app.social.assistant_followup_models  # noqa: F401
     import app.social.assistant_notification_models  # noqa: F401
     import app.conversations.models  # noqa: F401

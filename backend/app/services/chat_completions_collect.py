@@ -7,6 +7,7 @@
 """
 import json
 import time
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from app.services.chat_completions_adapter import (
@@ -74,17 +75,10 @@ def aggregate_stream_events(
             "Chat Completions stream produced no content block after aggregation"
         )
 
-    normalized_usage: dict[str, Any] = {
-        "input_tokens": int(usage.get("input_tokens") or 0),
-        "output_tokens": int(usage.get("output_tokens") or 0),
-    }
-    if usage.get("cache_read_input_tokens"):
-        normalized_usage["cache_read_input_tokens"] = int(usage["cache_read_input_tokens"])
-
     return {
         "content": blocks,
         "model": model,
-        "usage": normalized_usage,
+        "usage": usage,
         "stop_reason": stop_reason,
     }
 
@@ -97,7 +91,10 @@ async def _consume_stream(
     payload: dict[str, Any],
     model: str,
     first_block_timeout: float | None = None,
+    on_request: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
 ) -> list[dict[str, Any]]:
+    if on_request is not None:
+        await on_request(payload)
     adapter = ChatCompletionsStreamAdapter(model=model)
     events: list[dict[str, Any]] = []
     deadline = (
@@ -108,7 +105,6 @@ async def _consume_stream(
 
     def content_started() -> bool:
         return any(event.get("type") == "content_block_start" for event in events)
-
     async with client.stream("POST", url, headers=headers, json=payload) as response:
         response.raise_for_status()
         async for line in response.aiter_lines():
@@ -143,6 +139,7 @@ async def collect_chat_completions_stream(
     model: str,
     empty_retry: bool = True,
     first_block_timeout: float | None = None,
+    on_request: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
 ) -> dict[str, Any]:
     """流式请求上游并聚合为完整响应。
 
@@ -159,6 +156,7 @@ async def collect_chat_completions_stream(
             payload=payload,
             model=model,
             first_block_timeout=first_block_timeout,
+            on_request=on_request,
         )
         return aggregate_stream_events(events, model=model)
     except EmptyCompletionError:
@@ -171,5 +169,6 @@ async def collect_chat_completions_stream(
         payload=payload,
         model=model,
         first_block_timeout=first_block_timeout,
+        on_request=on_request,
     )
     return aggregate_stream_events(events, model=model)

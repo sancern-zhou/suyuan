@@ -13,6 +13,22 @@
 
     <!-- 主分析面板 -->
     <div class="analysis-panel" ref="layoutRef">
+      <!-- 全页工作区（无对话区顶栏）的侧栏开关：布局层常驻入口，参考 ZCode 的 shell 级 burger 按钮 -->
+      <button
+        v-if="isFullPageWorkspace"
+        type="button"
+        class="floating-sidebar-toggle"
+        @click="handleToggleLeftSidebar"
+        :title="leftSidebarCollapsed ? '展开侧边栏' : '收起侧边栏'"
+        :aria-label="leftSidebarCollapsed ? '展开侧边栏' : '收起侧边栏'"
+      >
+        <svg class="sidebar-toggle-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <rect width="18" height="18" x="3" y="3" rx="2" />
+          <path d="M9 3v18" />
+          <path v-if="leftSidebarCollapsed" d="m14 9 3 3-3 3" />
+          <path v-else d="m16 15-3-3 3-3" />
+        </svg>
+      </button>
       <AgentPlatform
         v-if="workspace === 'platform'"
         :running-modes="runningAgentModes"
@@ -22,21 +38,23 @@
         @select="$emit('select-agent', $event)"
         @select-task="handleTaskWorkspaceSelect"
       />
-      <component
-        :is="AirQualityForecastView"
-        v-else-if="workspace === 'forecast' && AirQualityForecastView"
-        class="forecast-workspace"
-        embedded
+      <WorkbenchFrame
+        v-else-if="workspace === 'workbench' && workbenchDefinition"
+        :key="workbenchDefinition.id"
+        :definition="workbenchDefinition"
+        @switch="$emit('switch-workbench', $event)"
       />
-      <div v-else-if="workspace === 'bigscreen' && BigScreenView" class="bigscreen-workspace">
-        <component :is="BigScreenView" embedded />
-      </div>
       <template v-else>
         <div class="conversation-workspace">
           <ChatArea
+        ref="chatAreaRef"
         :agent-mode="agentMode"
         :messages="messages"
+        :todos="todos"
         :pending-steering-inputs="pendingSteeringInputs"
+        :pending-queue="pendingQueue"
+        :queue-paused="queuePaused"
+        :queue-pause-reason="queuePauseReason"
         :pending-interaction="pendingInteraction"
         :background-delegation="backgroundDelegation"
         :interaction-resolving="interactionResolving"
@@ -61,6 +79,11 @@
         :left-sidebar-collapsed="leftSidebarCollapsed"
         @send="handleSend"
         @pause="handlePause"
+        @queue-move="$emit('queue-move', $event)"
+        @queue-remove="$emit('queue-remove', $event)"
+        @queue-send-now="$emit('queue-send-now', $event)"
+        @queue-edit="$emit('queue-edit', $event)"
+        @queue-resume="$emit('queue-resume')"
         @update:useReranker="handleRerankerChange"
         @toggle-left-sidebar="handleToggleLeftSidebar"
         @new-conversation="handleNewConversation"
@@ -73,7 +96,6 @@
         @toggle-viz-panel="handleToggleVizPanel"
         @open-trajectory="handleTabChange('trajectory')"
         @open-memory="memoryDialogOpen = true"
-        @open-assistant="assistantPanelOpen = true"
         @new-web-conversation="$emit('new-web-conversation')"
         @resolve-interaction="$emit('resolve-interaction', $event)"
         @close-interaction="$emit('close-interaction')"
@@ -180,17 +202,20 @@
             v-else-if="managementPanel === 'file-manager'"
             @close="$emit('close-management-panel')"
           />
+
+          <OpsAuditEvaluationPanel
+            v-else-if="managementPanel === 'ops-audit-evaluation'"
+            @close="$emit('close-management-panel')"
+          />
+
+          <EvaluationTrajectoryPanel
+            v-else-if="managementPanel === 'evaluation-trajectory'"
+            @close="$emit('close-management-panel')"
+          />
         </template>
           </ChatArea>
         </div>
 
-        <AssistantPanel
-          v-if="assistantPanelOpen && agentMode === 'assistant'"
-          :is-analyzing="isAnalyzing"
-          :read-only="conversationReadOnly"
-          @close="assistantPanelOpen = false"
-          @continue="$emit('assistant-continue', $event)"
-        />
         <!-- 模式记忆查看/编辑对话框 -->
         <ModeMemoryDialog
           :visible="memoryDialogOpen && agentMode !== 'assistant'"
@@ -267,12 +292,13 @@ import { defineAsyncComponent, ref, computed, watch, onBeforeUnmount } from 'vue
 import { listSessionWorkflows } from '@/services/workflowApi.js'
 import AssistantSidebar from '@/components/AssistantSidebar.vue'
 import AgentPlatform from '@/components/agentPlatform/AgentPlatform.vue'
+import WorkbenchFrame from '@/components/workbench/WorkbenchFrame.vue'
+import { getWorkbench } from '@/components/workbench/workbenchRegistry.js'
 import { projectConfig } from '@/config/projectConfig.js'
 import ChatArea from './ChatArea.vue'
 import RightPanelContainer from './RightPanelContainer.vue'
 import WidthResizer from './WidthResizer.vue'
 import ModeMemoryDialog from './dialogs/ModeMemoryDialog.vue'
-import AssistantPanel from './AssistantPanel.vue'
 import KnowledgeBasePanel from '@/components/management/KnowledgeBasePanel.vue'
 import FetchersPanel from '@/components/management/FetchersPanel.vue'
 import ScheduledTasksPanel from '@/components/management/ScheduledTasksPanel.vue'
@@ -281,6 +307,8 @@ import SessionHistoryPanel from '@/components/management/SessionHistoryPanel.vue
 import SharedConversationsPanel from '@/components/management/SharedConversationsPanel.vue'
 import PlatformGuidePanel from '@/components/management/PlatformGuidePanel.vue'
 import ToolsManagementPanel from '@/components/management/ToolsManagementPanel.vue'
+import OpsAuditEvaluationPanel from '@/components/management/OpsAuditEvaluationPanel.vue'
+import EvaluationTrajectoryPanel from '@/components/management/EvaluationTrajectoryPanel.vue'
 import SkillsManagementPanel from '@/components/management/SkillsManagementPanel.vue'
 import PluginManagementPanel from '@/components/management/PluginManagementPanel.vue'
 import QuickPromptsPanel from '@/components/management/QuickPromptsPanel.vue'
@@ -299,7 +327,6 @@ const BigScreenView = projectConfig.hasModule('xuchang-air-quality')
 
 const auth = useAuthStore()
 const isAdmin = computed(() => isAdminUser(auth.user))
-const assistantPanelOpen = ref(false)
 
 // 共享对话报告停靠面板：与聊天右侧面板同款交互（拖拽调宽/展开收起/新窗口）
 const sharedReportView = ref(null)
@@ -341,6 +368,11 @@ const props = defineProps({
     type: String,
     default: 'platform'
   },
+  // workspace 为 workbench 时要打开的工作台 id
+  workbenchId: {
+    type: String,
+    default: ''
+  },
   runningAgentModes: {
     type: Array,
     default: () => []
@@ -358,9 +390,25 @@ const props = defineProps({
     type: Array,
     default: () => []
   },
+  todos: {
+    type: Array,
+    default: () => []
+  },
   pendingSteeringInputs: {
     type: Array,
     default: () => []
+  },
+  pendingQueue: {
+    type: Array,
+    default: () => []
+  },
+  queuePaused: {
+    type: Boolean,
+    default: false
+  },
+  queuePauseReason: {
+    type: String,
+    default: ''
   },
   pendingInteraction: {
     type: Object,
@@ -547,12 +595,31 @@ const props = defineProps({
   }
 })
 
+// 工作台只认注册表：没有注册场景包的项目取不到定义，这一档工作区不会被进入。
+const workbenchDefinition = computed(() => (
+  props.workspace === 'workbench' && props.workbenchId ? getWorkbench(props.workbenchId) : null
+))
+
+// 是否处于无对话区顶栏的全页工作区（平台门户/工作台）。
+// 这些工作区没有 ChatArea 的侧栏开关，改由布局层的常驻按钮提供收起/展开入口。
+// （调度中心 TaskSchedulerCenter 属项目分支按需动态引入的组件，main 不内置该工作区。）
+const isFullPageWorkspace = computed(() => (
+  props.workspace === 'platform'
+  || (props.workspace === 'workbench' && Boolean(workbenchDefinition.value))
+))
+
 const emit = defineEmits([
   'update:activeModule',
   'update:leftSidebarCollapsed',
   'update:layout-ref',
+  'switch-workbench',
   'send',
   'pause',
+  'queue-move',
+  'queue-remove',
+  'queue-send-now',
+  'queue-edit',
+  'queue-resume',
   'update:useReranker',
   'select-message',
   'load-more',
@@ -563,7 +630,6 @@ const emit = defineEmits([
   'stop-drag',
   'reset-width',
   'tab-change',
-  'assistant-continue',
   'board-xml-change',
   'board-selection-change',
   'board-snapshot-confirm',
@@ -603,13 +669,14 @@ const emit = defineEmits([
 ])
 
 const layoutRef = ref(null)
+const chatAreaRef = ref(null)
 
 // 模式记忆对话框（查看/编辑当前 agentMode 的长期记忆）
 const memoryDialogOpen = ref(false)
 watch(() => props.managementPanel, (panel) => {
   if (panel !== 'shared-conversations') sharedReportView.value = null
 })
-watch(() => props.agentMode, () => { assistantPanelOpen.value = false; memoryDialogOpen.value = false })
+watch(() => props.agentMode, () => { memoryDialogOpen.value = false })
 
 // 右侧面板展开状态（用于ChatArea的展开/隐藏按钮）
 const rightPanelExpanded = computed(() => rightPanelShown.value)
@@ -782,7 +849,11 @@ const handleEra5DateChange = (date) => {
   emit('update:era5HistoricalDate', date)
 }
 
-defineExpose({ layoutRef })
+defineExpose({
+  layoutRef,
+  // 新建对话时清空输入区草稿与技能选择（InputBox.clearDraft 的转发）
+  clearComposerDraft: () => chatAreaRef.value?.clearComposerDraft?.()
+})
 </script>
 
 <style scoped>
@@ -799,6 +870,44 @@ defineExpose({ layoutRef })
   display: flex;
   height: 100%;
   overflow: hidden;
+  position: relative;
+}
+
+/* 全页工作区的常驻侧栏开关：浮在内容左上角，半透明白底保证压在任意内容上仍可读 */
+.floating-sidebar-toggle {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  z-index: 30;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  background: rgba(255, 255, 255, 0.78);
+  color: #64748b;
+  cursor: pointer;
+  border-radius: 8px;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.12);
+  backdrop-filter: blur(4px);
+  transition: background-color 0.2s, color 0.2s;
+}
+
+.floating-sidebar-toggle:hover {
+  background: rgba(255, 255, 255, 0.95);
+  color: var(--text-1);
+}
+
+.floating-sidebar-toggle .sidebar-toggle-icon {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 .forecast-workspace {

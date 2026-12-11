@@ -4,50 +4,9 @@ import test from 'node:test'
 import {
   applyExecutionMode,
   applyTriggerDefaults,
-  buildExecutionModeOptions,
   buildTaskPayload,
   selectableSocialUsers
 } from './scheduledTaskForm.js'
-
-
-test('execution mode options include every project mode plus task-only modes', () => {
-  const options = buildExecutionModeOptions([
-    { id: 'ops', shortName: '运维' },
-    { id: 'query', shortName: '问数' },
-    { id: 'expert', shortName: '专家' }
-  ])
-
-  assert.deepEqual(options.map(option => option.value), [
-    'ops',
-    'query',
-    'expert',
-    'office',
-    'assistant',
-    'custom',
-    'workflow'
-  ])
-  assert.equal(options[1].label, 'query（问数）')
-})
-
-test('assistant and office have distinct canonical execution modes', () => {
-  const options = buildExecutionModeOptions([{ id: 'assistant', shortName: '助手' }], 'assistant')
-  assert.equal(options.filter(option => option.value === 'assistant').length, 1)
-  assert.ok(options.some(option => option.value === 'office'))
-  assert.match(options.find(option => option.value === 'assistant').label, /助手/)
-  assert.match(options.find(option => option.value === 'office').label, /办公/)
-  assert.ok(!options.some(option => option.value === 'social'))
-})
-
-
-test('execution mode options preserve an edited legacy mode without duplicates', () => {
-  const options = buildExecutionModeOptions(
-    [{ id: 'ops', shortName: '运维' }],
-    'expert'
-  )
-
-  assert.equal(options.filter(option => option.value === 'expert').length, 1)
-  assert.match(options.find(option => option.value === 'expert').label, /当前任务模式/)
-})
 
 
 test('custom payload keeps only unique selected tools in user order', () => {

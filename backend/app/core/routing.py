@@ -24,7 +24,6 @@ class RouterSpec:
 
 
 ROUTER_REGISTRY = [
-    RouterSpec("app.api.report_library_routes", description="Smart report library", owner="core"),
     RouterSpec("app.api.assistant_routes", description="Shared assistant Web workspace", owner="core"),
     RouterSpec("app.api.task_review_routes", description="Unified human task review", owner="core"),
     RouterSpec(
@@ -60,7 +59,6 @@ ROUTER_REGISTRY = [
         description="External SSO session reuse",
         owner="core",
     ),
-    RouterSpec("app.api.admin", description="Admin interface"),
     RouterSpec("app.api.agent", description="ReAct Agent API"),
     RouterSpec("app.api.agent_memory_routes", description="Agent mode memory view/edit", owner="core"),
     RouterSpec("app.api.human_feedback_routes", description="Agent human feedback"),
@@ -71,7 +69,6 @@ ROUTER_REGISTRY = [
     RouterSpec("app.api.knowledge_scene_routes", prefix="/api", description="Knowledge Scene API"),
     RouterSpec("app.api.report_generation", prefix="/api", description="Report generation"),
     RouterSpec("app.api.expert_deliberation", prefix="/api", description="Expert deliberation"),
-    RouterSpec("app.api.monitoring", description="LLM monitoring"),
     RouterSpec("app.api.image_routes", prefix="/api", description="Image cache API"),
     RouterSpec("app.api.session_routes", description="Session management"),
     RouterSpec("app.api.workflow_routes", description="Agent workflow inspection and cancellation"),
@@ -109,6 +106,7 @@ ROUTER_REGISTRY = [
     RouterSpec("app.api.shared_conversation_routes", description="Shared conversation board", owner="core"),
     RouterSpec("app.api.file_manager_routes", prefix="/api", description="File manager"),
     RouterSpec("app.api.skills_routes", optional=True, description="Skills management"),
+    RouterSpec("app.api.plugin_routes", description="Plugin enablement", owner="core"),
     RouterSpec("app.api.exam_routes", optional=True, description="Exam question review"),
     RouterSpec(
         "app.api.xuchang_air_quality_routes",
@@ -125,6 +123,15 @@ ROUTER_REGISTRY = [
         description="Xuchang WeChat-group RPA push queue (agent pull/ack)",
         owner="xuchang-air-quality",
     ),
+    RouterSpec(
+        "app.api.evaluation_trajectory_routes",
+        prefix="/api/evaluation",
+        description="Shared Agent trajectory evaluation",
+        owner="core",
+    ),
+    # 项目专属路由：模块在项目分支，其他项目不导入，靠功能开关注册。
+    RouterSpec("app.api.gd_ops_audit_evaluation_routes", optional=True,
+               description="Guangdong work-order audit evaluation labeling", required_feature="ops_audit_evaluation"),
     # System routes are registered last to preserve app/main.py route ordering.
     RouterSpec("app.api.system", description="System routes", owner="core"),
 ]

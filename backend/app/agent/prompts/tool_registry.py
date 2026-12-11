@@ -347,6 +347,9 @@ OPS_TOOL_NAMES = [
     "ops_audit_fetch_dataset",
     "ops_audit_run_rules",
     "ops_audit_inspect",
+    # 审核复盘（ops_audit_retrospective 技能 required_tools 声明）
+    "ops_audit_reconcile_checklist",
+    "ops_audit_retrospective_stats",
     "agent_case_library",
     "knowledge_graph_query",
     "execute_ops_sql_query",
@@ -379,12 +382,24 @@ GRAPH_TOOL_NAMES = [
 ]
 
 # ===== 助手模式工具（Web / App / 社交渠道） =====
+# 助手定位为面向环境监测分析和运维管理的智能体：没有人格，也不承载个人事管理
+# （USER.md 档案、提醒与后台计划、事项跟进、使用指导建议、主动通知）。
+# 这些能力所属的工具不进本白名单，项目覆盖也无法恢复（见 get_tools_by_mode）。
+# 例外：个人记忆已恢复为"显式自维护"形态（无自动整合）——助手按当前用户维护
+# MEMORY.md（edit_file）与 facts 事实层（remember_fact/replace_memory/
+# remove_memory，写入用户隔离工作区，见 react_agent 的记忆工具上下文）。
 ASSISTANT_TOOL_NAMES = [
+    "TodoRead",
+    "TodoWrite",
     "list_session_resources",
     "publish_session_file",
     "read_session_resource",
     "read_file",
     "edit_file",
+    # 个人记忆显式自维护三件套（只写事实层 facts/*.md；常驻层 MEMORY.md 走 edit_file）。
+    "remember_fact",
+    "replace_memory",
+    "remove_memory",
     "list_skills",
     "view_skill",
     # Delegation and durable task coordination.
@@ -392,13 +407,21 @@ ASSISTANT_TOOL_NAMES = [
     "run_agent_workflow",
     "web_search",
     "web_fetch",
+    # 委派运行管理与会话历史检索
     "manage_assistant_runs",
     "session_search",
     "ask_user_question",
-    # 平台定时任务：创建、管理、查询执行结论；归属由服务端会话身份解析。
+    # 定时任务：创建、列表/详情/改/启停/删/立即执行/历史、结构化执行结论。
+    # 归属由服务端会话目录解析（session_identity），不接受模型传入的用户身份。
     "create_scheduled_task",
     "manage_scheduled_tasks",
     "query_scheduled_task_results",
+    # 长任务后台派发（不阻塞对话）与进度查询；spawn 的 Web 路径按服务端
+    # 认证身份归属任务，wait_task 同键校验。
+    "spawn",
+    "wait_task",
+    # 运行异常查询 query_runtime_anomalies 属定时任务工具配置（custom 任务按
+    # tool_names 从全局注册表取工具），不进助手白名单。
 ]
 
 # ===== 生态环境执法备考模式（微信专业场景） =====
@@ -436,20 +459,16 @@ DELIBERATION_METEOROLOGY_TOOL_NAMES = [
     "get_observed_meteorology",
     "meteorological_trajectory_analysis",
     "analyze_trajectory_sources",
-    "TaskCreate",
-    "TaskUpdate",
-    "TaskList",
-    "TaskGet",
+    "TodoRead",
+    "TodoWrite",
 ]
 
 DELIBERATION_MONITORING_TOOL_NAMES = [
     "list_session_resources",
     "publish_session_file",
     "execute_python",
-    "TaskCreate",
-    "TaskUpdate",
-    "TaskList",
-    "TaskGet",
+    "TodoRead",
+    "TodoWrite",
 ]
 
 DELIBERATION_CHEMISTRY_TOOL_NAMES = [
@@ -466,10 +485,8 @@ DELIBERATION_CHEMISTRY_TOOL_NAMES = [
     "calculate_crustal",
     "calculate_trace",
     "execute_python",
-    "TaskCreate",
-    "TaskUpdate",
-    "TaskList",
-    "TaskGet",
+    "TodoRead",
+    "TodoWrite",
 ]
 
 DELIBERATION_REVIEWER_TOOL_NAMES = [
@@ -482,10 +499,8 @@ DELIBERATION_REVIEWER_TOOL_NAMES = [
     "list_directory",
     "search_files",
     "execute_python",
-    "TaskCreate",
-    "TaskUpdate",
-    "TaskList",
-    "TaskGet",
+    "TodoRead",
+    "TodoWrite",
 ]
 
 # ========================================
@@ -675,11 +690,6 @@ def get_tool_order(mode: str) -> List[str]:
     return list(get_tools_by_mode(mode).keys())
 
 
-def get_tool_order_by_mode(mode: str) -> List[str]:
-    """Compatibility alias for callers that name the mode explicitly."""
-    return get_tool_order(mode)
-
-
 # ========================================
 # Deferred Tools（tool_search 按需注入 schema）
 # ========================================
@@ -692,6 +702,8 @@ def get_tool_order_by_mode(mode: str) -> List[str]:
 
 # 永不存根：交付边界与交互工具必须全 schema 常驻（存根收益小、代价高）。
 DEFERRED_NEVER_STUB_TOOL_NAMES = frozenset({
+    "TodoRead",
+    "TodoWrite",
     "tool_search",
     "ask_user_question",
     "submit_result",

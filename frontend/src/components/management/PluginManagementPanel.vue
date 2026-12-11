@@ -118,7 +118,7 @@ const currentEntryName = computed(() => (
 const hostHint = computed(() => {
   if (!hostModes.value.length) return ''
   const entryPart = entries.value.length ? `当前入口：${currentEntryName.value}，可在对话输入区切换。` : ''
-  return `插件用于助手（Web/App）；对外发布类能力仍需在 Web 确认。${entryPart}开关从下一轮对话开始生效。`
+  return `插件用于 Web 助手。${entryPart}开关从下一轮对话开始生效。`
 })
 
 const RISK_LABELS = { read: '只读', write: '可写', publish: '对外发布' }

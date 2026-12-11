@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import aclosing
 from dataclasses import dataclass
 import asyncio
 from pathlib import Path
@@ -12,18 +13,19 @@ from uuid import uuid4
 
 import structlog
 
+from app.services.context_trajectory import capture_context_step, current_context_step
+
 from .assistant_stream_buffer import AssistantStreamBuffer
 from .conversation_writer import ConversationWriter
 from .event_bus import RuntimeEventBus
 from .finalizer import Finalizer
 from .observation_processor import ObservationProcessor
 from .tool_coordinator import ToolCoordinator
-from .tool_classification import HOUSEKEEPING_TOOL_NAMES, all_housekeeping_tools
 from .tool_loop_guard import build_no_progress_reminder
 from .transcript_repairer import TranscriptRepairer
 from .types import PlannerResult, RunState, ToolCall
 from .cancellation import AgentRunCancelled, cancellation_registry
-from .mode_capabilities import supports_native_multimodal
+from .mode_capabilities import WEB_ASSISTANT_HIDDEN_TOOLS, supports_native_multimodal
 from .ownership import run_ownership_registry
 from .steering import steering_registry
 from .time_budget import TimeBudget
@@ -45,6 +47,33 @@ logger = structlog.get_logger()
 # （仅交互路径启用；time_budget 节点有自己的空转检测）。达到阈值时先注入
 # 一条调整提醒并放行一轮，仍无进展才真正熔断。
 NO_PROGRESS_ITERATION_LIMIT = 8
+# 上下文预算超限后的强制压缩上限：每次失败都会重跑压缩，但必须封顶，
+# 防止固定上下文（system+工具 schema）本身超限时无界空转。
+MAX_CONTEXT_BUDGET_COMPACTIONS = 3
+TODO_REMINDER_INTERVAL = 10
+_TODO_REMINDER_PREFIX = "【系统提醒】计划清单"
+
+
+def _todo_messages_since_activity(messages: List[Dict[str, Any]]) -> int:
+    """Seed the counter once from the available restored history."""
+    count = 0
+    for message in reversed(messages):
+        content = message.get("content")
+        if message.get("role") == "user" and isinstance(content, str) and content.startswith(_TODO_REMINDER_PREFIX):
+            break
+        if message.get("role") != "assistant":
+            continue
+        if isinstance(content, list) and any(
+            isinstance(block, dict)
+            and block.get("type") == "tool_use"
+            and block.get("name") == "TodoWrite"
+            for block in content
+        ):
+            break
+        count += 1
+        if count >= TODO_REMINDER_INTERVAL:
+            break
+    return count
 
 
 def _records_have_progress(records) -> bool:
@@ -90,9 +119,15 @@ def _round_progress(records, previous_signatures: frozenset | None) -> tuple[boo
     此规则让无进展熔断能兜住「重复成功调用」型空转）。空记录轮（压缩/纯文本）
     不改变基准。
     """
-    signatures = _round_tool_signatures(records)
+    # A plan update is bookkeeping, not a new business result. Keep the
+    # previous business signature through Todo-only rounds as well.
+    business_records = [
+        record for record in (records or [])
+        if not isinstance(record, dict) or record.get("tool_name") not in {"TodoRead", "TodoWrite"}
+    ]
+    signatures = _round_tool_signatures(business_records)
     pure_repeat = bool(signatures) and signatures == previous_signatures
-    progress = _records_have_progress(records) and not pure_repeat
+    progress = _records_have_progress(business_records) and not pure_repeat
     return progress, (signatures or previous_signatures)
 
 
@@ -187,8 +222,19 @@ class AgentRuntime:
         try:
             from app.services.model_trajectory import trajectory_scope
             with trajectory_scope(state.session_id, run_id=state.run_id):
-                async for event in self._run(state, initial_messages):
-                    yield self._with_run_identity(state, event)
+                async with capture_context_step(
+                    state.session_id, state.run_id, state.mode, 0,
+                    phase="run", cancellation_error=AgentRunCancelled,
+                ) as run_step:
+                    async with aclosing(self._run(state, initial_messages)) as events:
+                        async for event in events:
+                            event = self._with_run_identity(state, event)
+                            if event.get("type") in {"complete", "fatal_error", "interrupted"}:
+                                await run_step.record_runtime_event(event)
+                            todo_update = self._todo_update_from_result(state, event)
+                            yield event
+                            if todo_update is not None:
+                                yield self._with_run_identity(state, todo_update)
         finally:
             await steering_registry.unregister(state.session_id, state.run_id)
 
@@ -208,6 +254,7 @@ class AgentRuntime:
         （mode 烘焙进实例），走 submit_result 同款 executor 注册表动态注入 +
         _allowed_tool_names_for_state 补名 + _run_planner_stream 回填路径，
         不进全局注册表，非 opt-in 模式不产生任何泄漏。
+        插件宿主模式下，已启用插件的延迟工具同样进存根集与检索候选。
         """
         from app.agent.prompts.tool_registry import (
             compute_deferred_tool_names,
@@ -222,8 +269,8 @@ class AgentRuntime:
         deferred_names = (
             compute_deferred_tool_names(state.mode, config) if config is not None else frozenset()
         )
-        # 已启用插件的延迟工具并入存根集：完整 schema 作为 tool_search 的
-        # 额外候选。项目未开放插件时 plugin_tools 为 None，行为不变。
+        # 已启用插件的延迟工具并入存根集（插件机制 §5.1）：完整 schema 作为
+        # tool_search 的额外候选。项目未开放插件时 plugin_tools 为 None，行为不变。
         plugin_tools = getattr(self.executor, "plugin_tools", None)
         plugin_candidates: Dict[str, Dict[str, Any]] = {}
         if plugin_tools is not None and plugin_tools.deferred_tools:
@@ -236,13 +283,15 @@ class AgentRuntime:
                 )
             }
             deferred_names = frozenset(deferred_names) | frozenset(plugin_candidates)
+        hidden_tools = self._web_assistant_hidden_tools(state) | self._admin_hidden_tools()
+        deferred_names = deferred_names - hidden_tools
         registry = getattr(self.executor, "tool_registry", None)
         if not deferred_names or not isinstance(registry, dict):
             return frozenset()
         from app.tools.agent_tools.tool_search_tool import ToolSearchTool
 
         registry["tool_search"] = ToolSearchTool(
-            mode=state.mode, extra_candidates=plugin_candidates,
+            mode=state.mode, extra_candidates=plugin_candidates, excluded_names=hidden_tools,
         )
         # 失败兜底（tool_coordinator）经 executor.runtime_metadata 读取运行模式。
         metadata = getattr(self.executor, "runtime_metadata", None)
@@ -283,8 +332,12 @@ class AgentRuntime:
             self.planner.is_interruption = self.config.is_interruption
             self.writer.load_initial_history_if_needed(initial_messages)
 
-            if (state.mode or "").lower() == "knowledge":
-                await self._prefetch_knowledge_evidence(state)
+            # 知识问答模式，或声明 first_turn_evidence 的助手入口：首轮固定预取证据包。
+            if (state.mode or "").lower() == "knowledge" or self.context_builder.first_turn_evidence:
+                async with capture_context_step(
+                    state.session_id, state.run_id, state.mode, state.iteration, phase="knowledge_prefetch"
+                ):
+                    await self._prefetch_knowledge_evidence(state)
 
             yield self.events.start(state)
 
@@ -328,11 +381,17 @@ class AgentRuntime:
                 state.iteration += 1
                 progress_seq_before = state.progress_seq
                 try:
-                    async for event in self._apply_steering_inputs(state):
-                        yield event
-                    async for event in self._run_iteration(state):
-                        self._raise_if_cancelled()
-                        yield event
+                    async with capture_context_step(
+                        state.session_id, state.run_id, state.mode, state.iteration,
+                        cancellation_error=AgentRunCancelled,
+                    ) as step:
+                        async for event in self._apply_steering_inputs(state):
+                            await step.record_runtime_event(event)
+                            yield event
+                        async for event in self._run_iteration(state):
+                            self._raise_if_cancelled()
+                            await step.record_runtime_event(event)
+                            yield event
                     if time_budget is not None:
                         time_budget.on_turn_end(had_tool_call=state.last_turn_tool_calls > 0)
                     elif not state.task_completed and state.progress_seq == progress_seq_before:
@@ -418,12 +477,21 @@ class AgentRuntime:
                             yield event
                         return
                     if self._is_context_overflow_error(exc):
-                        # 上下文溢出→强制压缩后继续下一轮，不计入熔断计数；
-                        # 压缩无法再缩（如 system prompt 自身超限）才终止。
-                        compacted = await self._force_compact_for_overflow(state)
-                        if compacted:
+                        # 上下文溢出（含本地预算硬校验拦截）→强制压缩后继续下一轮，
+                        # 不计入熔断计数；压缩无法再缩（如 system prompt 自身超限）
+                        # 或恢复次数封顶才终止，避免"压缩仍不够→每轮重跑"空转。
+                        state.context_budget_compactions += 1
+                        async with capture_context_step(
+                            state.session_id, state.run_id, state.mode, state.iteration, phase="overflow_recovery"
+                        ) as recovery:
+                            compacted = await self._force_compact_for_overflow(state)
+                            recovery.record("overflow_recovery", reduced=compacted)
+                        if compacted and state.context_budget_compactions <= MAX_CONTEXT_BUDGET_COMPACTIONS:
                             continue
-                        terminal_error = RuntimeError(f"上下文超限且压缩后无法继续缩减，运行已停止：{exc}")
+                        terminal_error = RuntimeError(
+                            "上下文超限且压缩后无法继续缩减，运行已停止："
+                            f"{exc}（第 {state.context_budget_compactions} 次压缩）"
+                        )
                         self._ensure_user_message_written(state)
                         deferred_event = await self._close_steering_event(state)
                         if deferred_event:
@@ -495,14 +563,17 @@ class AgentRuntime:
                 yield event
 
     async def _prefetch_knowledge_evidence(self, state: RunState) -> None:
-        """知识问答模式首轮固定预取：检索证据包注入系统上下文。
+        """知识问答模式/知识问答助手入口首轮固定预取：检索证据包注入系统上下文。
 
         仅首轮（会话无历史）执行；追问轮由 agent 按需自行调 workflow 补检索。
         失败静默降级——agent 退回原有的自主调 knowledge_qa_workflow 路径。
         """
+        step = current_context_step()
         try:
             history = self.memory.session.get_messages_for_llm()
             if history:
+                if step is not None:
+                    step.record("knowledge_prefetch", outcome="skipped_existing_history")
                 return
             from app.agent.context.knowledge_evidence import build_first_turn_evidence
 
@@ -513,7 +584,11 @@ class AgentRuntime:
             )
             if evidence:
                 self.context_builder.knowledge_evidence_context = evidence
+            if step is not None:
+                step.record("knowledge_prefetch", outcome="evidence_ready" if evidence else "empty")
         except Exception as exc:
+            if step is not None:
+                step.record("knowledge_prefetch", outcome="failed", error_type=type(exc).__name__)
             logger.warning(
                 "knowledge_evidence_prefetch_failed",
                 session_id=state.session_id,
@@ -524,6 +599,9 @@ class AgentRuntime:
     async def _run_iteration(self, state: RunState) -> AsyncGenerator[Dict[str, Any], None]:
         # 时间预算空转检测输入：本轮工具调用数（各分支覆写）
         state.last_turn_tool_calls = 0
+        # 用户回合首次迭代前公告可用技能目录（只追加，不占系统提示词与工具 schema）。
+        async for event in self._announce_skill_catalog(state):
+            yield event
         context_result, conversation_history = await self._build_context(state)
         attachments = self._effective_attachments(state)
         self._record_visual_context(state, attachments)
@@ -556,6 +634,7 @@ class AgentRuntime:
 
         action = planner_result.action or {"type": "ERROR", "error": "no action"}
         action_type = action.get("type", "ERROR")
+        self._count_todo_response(state, action)
 
         if streaming_tool_executor.total_count > 0 and action_type in ("TOOL_CALL", "TOOL_CALLS"):
             state.last_turn_tool_calls = streaming_tool_executor.total_count
@@ -614,10 +693,7 @@ class AgentRuntime:
         if action_type in ("TOOL_CALL", "TOOL_CALLS"):
             self._raise_if_cancelled()
             state.last_turn_tool_calls = 1
-            suppressed_observation = (
-                self._fixed_workflow_blocked_observation(state, action)
-                or self._suppressed_housekeeping_observation(state, action)
-            )
+            suppressed_observation = self._fixed_workflow_blocked_observation(state, action)
             if suppressed_observation is not None:
                 tool_call_id = action.get("tool_call_id", f"fallback_{action.get('tool', '')}")
                 tool_name = action.get("tool", "")
@@ -639,7 +715,6 @@ class AgentRuntime:
                 state.progress_seq += 1
             self._capture_multimodal_attachments(state, observation)
             self._capture_drawio_board_context(state, observation)
-            self._apply_housekeeping_policy(state, action, observation)
             self._ensure_user_message_written(state)
             self.writer.add_tool_exchange(records, planner_result)
             self.writer.add_iteration(planner_result.thought, action, observation)
@@ -1175,6 +1250,11 @@ class AgentRuntime:
         if state.last_observation:
             latest_observation = self._format_observation(state.last_observation)
 
+        # 按本轮实际模型刷新构建器预算（未配置模型沿用全局 200K 默认）。
+        self.context_builder.apply_model_budget(
+            getattr(self.config, "llm_provider", None),
+            getattr(self.config, "llm_model", None),
+        )
         conversation_history = self.memory.session.get_messages_for_llm()
         context_result = await self.context_builder.build_for_thought_action(
             query=state.user_query,
@@ -1244,7 +1324,6 @@ class AgentRuntime:
             if isinstance(schema, dict) and schema.get("name"):
                 tool_schemas.append(schema)
         suppressed_tool_names = self._tool_names_to_suppress(state)
-        state.suppress_tool_names_current_turn = suppressed_tool_names
         if suppressed_tool_names:
             original_count = len(tool_schemas)
             tool_schemas = [
@@ -1258,6 +1337,14 @@ class AgentRuntime:
                 original_tool_count=original_count,
                 filtered_tool_count=len(tool_schemas),
             )
+        if "TodoWrite" in executor_registry and any(
+            schema.get("name") == "TodoWrite" for schema in tool_schemas
+        ):
+            reminder = await self._maybe_todo_reminder(state, conversation_history)
+            if reminder:
+                conversation_history = [*conversation_history, {"role": "user", "content": reminder}]
+                yield {"type": "todo_reminder", "data": {"content": reminder}}
+        stubbed_names = set()
         if state.deferred_tool_names:
             from app.agent.tool_adapter import (
                 apply_deferred_tool_stubs,
@@ -1270,11 +1357,15 @@ class AgentRuntime:
                 collect_called_deferred_tools(conversation_history, state.deferred_tool_names)
                 | state.discovered_tools
             )
+            full_schemas = tool_schemas
             tool_schemas, stub_count, stub_saved_chars = apply_deferred_tool_stubs(
-                tool_schemas,
+                full_schemas,
                 deferred_names=state.deferred_tool_names,
                 discovered_names=discovered_names,
             )
+            stubbed_names = {
+                stub["name"] for full, stub in zip(full_schemas, tool_schemas) if full is not stub
+            }
             if stub_count:
                 logger.info(
                     "deferred_stubs_applied",
@@ -1309,7 +1400,7 @@ class AgentRuntime:
             total_without_tools=context_tokens.get("total"),
             total_with_tools_est=(context_tokens.get("total") or 0) + tool_schema_tokens_est,
         )
-        self.context_diagnostics.log_report(
+        diagnostics = self.context_diagnostics.log_report(
             mode=state.mode,
             iteration=state.iteration,
             context_tokens=context_tokens,
@@ -1317,6 +1408,17 @@ class AgentRuntime:
             conversation_history=conversation_history,
             context_layers=context_result.get("context_layers"),
         )
+        step = current_context_step()
+        if step is not None and diagnostics is not None:
+            await step.record_assembly(
+                diagnostics,
+                context_result.get("system_prompt_blocks") or context_result.get("system_prompt"),
+                context_result.get("user_conversation", ""),
+                tool_schemas,
+                stubbed_names,
+                context_result.get("dynamic_sources") or {},
+                conversation_history,
+            )
         streaming_tool_executor = StreamingToolExecutor(
             tool_executor=self.executor,
             tool_registry=self.executor.tool_registry if hasattr(self.executor, "tool_registry") else {},
@@ -1421,6 +1523,8 @@ class AgentRuntime:
                 if state.deferred_tool_names and tool_name in state.deferred_tool_names:
                     if tool_name not in state.discovered_tools:
                         state.discovered_tools.add(tool_name)
+                        if step is not None and tool_name in stubbed_names:
+                            step.record("tool_upgrade", tool=tool_name, tool_call_id=tool_use_id)
                         logger.info(
                             "deferred_tool_upgraded_on_call",
                             mode=state.mode,
@@ -1434,10 +1538,7 @@ class AgentRuntime:
                     "tool_call_id": tool_use_id,
                     "args": tool_input,
                 }
-                suppressed_observation = (
-                    self._fixed_workflow_blocked_observation(state, tool_action)
-                    or self._suppressed_housekeeping_observation(state, tool_action)
-                )
+                suppressed_observation = self._fixed_workflow_blocked_observation(state, tool_action)
                 if preparation_error is not None:
                     streaming_tool_executor.addCompletedTool(
                         tool_use_id=tool_use_id,
@@ -1498,16 +1599,38 @@ class AgentRuntime:
         ):
             from config.settings import settings
 
+            context_window = settings.llm_context_window_tokens
+            compact_threshold_tokens = None
+            try:
+                from app.utils.token_budget import resolve_model_budget
+
+                budget = resolve_model_budget(
+                    getattr(self.config, "llm_provider", None),
+                    getattr(self.config, "llm_model", None),
+                )
+                profile_window = int(getattr(budget, "context_window", 0) or 0)
+                if profile_window > 0:
+                    global_window = int(settings.llm_context_window_tokens or 0)
+                    context_window = min(profile_window, global_window) if global_window > 0 else profile_window
+                    ratio = getattr(budget, "compact_threshold", None)
+                    if isinstance(ratio, (int, float)) and ratio > 0:
+                        ratio = float(ratio) if ratio <= 1 else float(ratio) / profile_window
+                        compact_threshold_tokens = int(context_window * ratio)
+            except Exception:
+                pass
+
             estimate = {
                 "input_tokens": int(state.context_estimate_tokens),
                 "cache_read_input_tokens": 0,
                 "cache_creation_input_tokens": 0,
                 "context_tokens": int(state.context_estimate_tokens),
-                "context_window": settings.llm_context_window_tokens,
+                "context_window": context_window,
                 "model": self.config.llm_model,
                 "timestamp": datetime.now().isoformat(),
                 "estimated": True,
             }
+            if compact_threshold_tokens:
+                estimate["compact_threshold_tokens"] = compact_threshold_tokens
             if state.context_breakdown:
                 estimate["breakdown"] = dict(state.context_breakdown)
             state.last_context_usage = estimate
@@ -1539,14 +1662,43 @@ class AgentRuntime:
                 error=str(exc),
             )
 
+    def _web_assistant_hidden_tools(self, state: RunState) -> frozenset[str]:
+        if state.mode == "assistant" and getattr(self.executor, "web_assistant_interactive", False) is True:
+            return WEB_ASSISTANT_HIDDEN_TOOLS
+        return frozenset()
+
+    def _admin_hidden_tools(self) -> frozenset[str]:
+        """项目声明为仅管理员的工具：非管理员本轮完全不暴露。
+
+        以服务端写入的运行时身份判定（`admin_scope`），管理员返回空集，
+        项目未声明时同样立即返回空集——其它项目零行为变化。
+        """
+        from app.agent.admin_scope import is_admin_runtime, restricted_tools_for_admin
+
+        metadata = getattr(self.executor, "runtime_metadata", None)
+        return restricted_tools_for_admin(is_admin_runtime(metadata))
+
     def _allowed_tool_names_for_state(self, state: RunState) -> Optional[List[str]]:
         if state.mode == "custom" and hasattr(self.executor, "tool_registry"):
-            return list(self.executor.tool_registry.keys())
+            # 自定义会话的工具表来自持久化声明；管理员专属工具仍按当前身份裁剪，
+            # 避免旧会话把工具名带回非管理员。
+            from app.agent.admin_scope import filter_tool_names
+
+            return filter_tool_names(
+                list(self.executor.tool_registry.keys()), self._admin_hidden_tools()
+            )
         from app.agent.prompts.tool_registry import get_tools_by_mode
 
         names = list(get_tools_by_mode(state.mode).keys())
         if state.mode not in {"assistant", "office"}:
             names.extend(self.config.extra_tool_names or [])
+        # 已启用插件的工具（react_agent 注入 executor 注册表后）：resident 取完整
+        # schema、deferred 先取完整 schema 再由 _run_planner_stream 存根化。
+        # 按插件 id 排序追加在宿主基础集之后（插件机制 §5.1）。
+        plugin_tools = getattr(getattr(self, "executor", None), "plugin_tools", None)
+        if plugin_tools is not None:
+            names.extend(plugin_tools.resident_tools)
+            names.extend(plugin_tools.deferred_tools)
         # 结构化交付：call_sub_agent 给带 result_schema 的子会话动态注入
         # submit_result（不在模式白名单里）。它已注入 child registry 时必须
         # 进入候选名单，否则阶段过滤会把交付工具整体滤掉。
@@ -1579,12 +1731,17 @@ class AgentRuntime:
                 if name in phase_tools or name in {"submit_result", "escalate", "report_finding", "tool_search"}
             ]
         elif not self.config.extra_tool_names and state.mode not in {"assistant", "office"}:
-            # names 与模式白名单完全一致时返回 None（get_tool_schemas 按 mode
-            # 自行取白名单，等价但省一次列表）；deferred 模式注入了 tool_search，
-            # 名单已超出白名单，必须显式返回让 _run_planner_stream 回填其 schema。
-            if "tool_search" not in names:
+            # 无固定工作流时 None 表示回退到模式默认工具集；但动态注入的
+            # 交付工具（submit_result/escalate/report_finding）与 deferred 模式
+            # 注入的 tool_search 都不在模式白名单里，必须在回退前显式保留，
+            # 否则 _run_planner_stream 的动态 schema 补齐循环会空转，模型看不到它们。
+            if "tool_search" not in names and not any(
+                name in executor_registry
+                for name in ("submit_result", "escalate", "report_finding")
+            ):
                 return None
-        return list(dict.fromkeys(names))
+        hidden_tools = self._web_assistant_hidden_tools(state) | self._admin_hidden_tools()
+        return list(dict.fromkeys(name for name in names if name not in hidden_tools))
 
     def _fixed_workflow_blocked_observation(
         self,
@@ -1774,80 +1931,67 @@ class AgentRuntime:
         }
 
     def _tool_names_to_suppress(self, state: RunState) -> set[str]:
-        """Hide housekeeping tools after terminal/no-progress state updates."""
-        suppressed = set(state.suppress_tool_names_next_turn)
-        state.suppress_tool_names_next_turn.clear()
+        """Hide interactive questions in non-interactive execution contexts."""
         runtime_metadata = getattr(self.executor, "runtime_metadata", {}) or {}
         if runtime_metadata.get("scheduled_task") or runtime_metadata.get("agent_depth", 0) > 0:
-            suppressed.add("ask_user_question")
-        return suppressed
+            return {"ask_user_question"}
+        return set()
 
-    def _suppressed_housekeeping_observation(
-        self,
-        state: RunState,
-        action: Dict[str, Any],
-    ) -> Optional[Dict[str, Any]]:
-        """Short-circuit housekeeping tools that were hidden for the current LLM turn."""
-        tool_names: list[str] = []
-        if action.get("type") == "TOOL_CALLS":
-            tool_names = [
-                tool.get("tool", "")
-                for tool in action.get("tools", [])
-                if isinstance(tool, dict)
-            ]
-        elif action.get("type") == "TOOL_CALL":
-            tool_names = [action.get("tool", "")]
-
-        suppressed = [
-            tool_name
-            for tool_name in tool_names
-            if tool_name in state.suppress_tool_names_current_turn
-            and tool_name in HOUSEKEEPING_TOOL_NAMES
-        ]
-        if not suppressed:
+    async def _maybe_todo_reminder(
+        self, state: RunState, conversation_history: List[Dict[str, Any]]
+    ) -> Optional[str]:
+        """Remind the model after ten assistant responses without a write or reminder."""
+        if state.todo_messages_since_activity is None:
+            state.todo_messages_since_activity = _todo_messages_since_activity(conversation_history)
+        if state.todo_messages_since_activity < TODO_REMINDER_INTERVAL:
             return None
 
-        return {
-            "status": "blocked",
-            "success": False,
-            "suppressed_tool_call": True,
-            "error": "suppressed_housekeeping_tool_call",
-            "data": {
-                "tool_name": suppressed[0],
-                "suppressed_tools": suppressed,
-                "iteration": state.iteration,
-            },
-            "summary": (
-                f"状态管理工具 {suppressed[0]} 本轮已被系统抑制，"
-                "不要重复更新任务状态；请执行真实业务工具，或直接给出最终回答。"
-            ),
-        }
+        from app.agent.task.todo_store import InvalidTodoSessionId, read_todos
 
-    def _apply_housekeeping_policy(
-        self,
-        state: RunState,
-        action: Dict[str, Any],
-        observation: Dict[str, Any],
-    ) -> None:
-        """Classify housekeeping-only turns and suppress repeated state updates."""
-        if action.get("type") == "TOOL_CALLS":
-            tool_names = [
-                tool.get("tool", "")
-                for tool in action.get("tools", [])
-                if isinstance(tool, dict)
-            ]
-        elif action.get("type") == "TOOL_CALL":
-            tool_names = [action.get("tool", "")]
-        else:
-            tool_names = []
+        state.todo_messages_since_activity = 0
+        try:
+            todos = await read_todos(state.session_id)
+        except InvalidTodoSessionId:
+            return None
+        except (OSError, ValueError) as exc:
+            logger.warning("todo_reminder_read_failed", session_id=state.session_id, error_type=type(exc).__name__)
+            return None
 
-        housekeeping_only = all_housekeeping_tools(tool_names)
-        state.last_tool_turn_housekeeping_only = housekeeping_only
-        if not housekeeping_only:
+        reminder = (
+            f"{_TODO_REMINDER_PREFIX}已有一段时间未更新。"
+            "如果当前工作适合跟踪进度，请按需使用 TodoWrite 更新，或清理已过时的清单。"
+            "这只是一条轻量提醒，不适用时直接忽略。"
+        )
+        if todos:
+            reminder += "\n当前清单：" + json.dumps(todos, ensure_ascii=False)
+        self.writer.add_todo_reminder(reminder)
+        return reminder
+
+    def _count_todo_response(self, state: RunState, action: Dict[str, Any]) -> None:
+        if state.todo_messages_since_activity is None:
             return
+        if action.get("type") not in {"TOOL_CALL", "TOOL_CALLS", "PLAIN_TEXT_REPLY"}:
+            return
+        if any(name == "TodoWrite" for name, _ in self._planner_action_tool_calls(action)):
+            state.todo_messages_since_activity = 0
+        else:
+            state.todo_messages_since_activity += 1
 
-        state.suppress_tool_names_next_turn.update(HOUSEKEEPING_TOOL_NAMES)
-        return
+    def _todo_update_from_result(self, state: RunState, event: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        if event.get("type") != "tool_result":
+            return None
+        data = event.get("data") or {}
+        if data.get("session_id") != state.session_id or data.get("run_id") != state.run_id:
+            return None
+        if data.get("tool_name") != "TodoWrite" or data.get("is_error"):
+            return None
+        result = data.get("result") or {}
+        if not isinstance(result, dict) or result.get("success") is not True:
+            return None
+        payload = result.get("data") or {}
+        if not isinstance(payload, dict) or not isinstance(payload.get("todos"), list):
+            return None
+        return self.events.todo_update(state, payload["todos"])
 
     async def _fallback_non_streaming(
         self,
@@ -1945,7 +2089,6 @@ class AgentRuntime:
             state.progress_seq += 1
         self._capture_multimodal_attachments(state, observation)
         self._capture_drawio_board_context(state, observation)
-        self._apply_housekeeping_policy(state, action, observation)
         self._ensure_user_message_written(state)
         self.writer.add_tool_exchange(records, planner_result)
         self.writer.add_iteration(planner_result.thought, action, observation)
@@ -2094,10 +2237,14 @@ class AgentRuntime:
     def _is_context_overflow_error(error: Exception) -> bool:
         from app.agent.workflow.model_failure_policy import (
             CONTEXT_EXCEEDED,
+            is_context_budget_exceeded,
             resolve_model_failure_policy,
         )
 
-        return resolve_model_failure_policy(error).action == CONTEXT_EXCEEDED
+        # 本地预算硬校验拦截与 provider 溢出走同一条恢复链。
+        return is_context_budget_exceeded(error) or (
+            resolve_model_failure_policy(error).action == CONTEXT_EXCEEDED
+        )
 
     async def _force_compact_for_overflow(self, state: RunState) -> bool:
         """provider 上下文溢出后的强制压缩：成功缩减返回 True 供循环继续。"""
@@ -2297,6 +2444,65 @@ class AgentRuntime:
     @staticmethod
     def _board_completion_block_reason(state: RunState) -> Optional[str]:
         return None
+
+    async def _announce_skill_catalog(self, state: RunState) -> AsyncGenerator[Dict[str, Any], None]:
+        """向会话历史公告尚未公告过的可用技能行（只追加，见 app/agent/skills/listing.py）。
+
+        对照 ZCode 的 skills_listing：清单只进会话历史、不进系统提示词与工具 schema；
+        每行带指纹，已公告的行不再重复。本项目上下文压缩会把旧公告折进摘要，指纹随之
+        丢失，于是下一轮按"未公告"补齐缺失的行（等价 ZCode 的保留段作用域内补发）。
+
+        触发条件：用户回合首次迭代、工具表里有 view_skill（否则模型无法按目录读取）、
+        当前有生效的插件技能。事件由 api 层转成转写行落库，不转发给前端。
+        """
+        if state.iteration != 1 or state.skill_catalog_announced:
+            return
+        executor = getattr(self, "executor", None)
+        registry = getattr(executor, "tool_registry", None)
+        if not isinstance(registry, dict) or "view_skill" not in registry:
+            return
+        plugin_tools = getattr(executor, "plugin_tools", None)
+        plugins = getattr(plugin_tools, "plugins", None)
+        if not plugins:
+            return
+        # 同一技能可能被多个插件声明（技能是独立资源），按技能去重后只公告一行。
+        skill_ids = list(
+            dict.fromkeys(
+                skill_id for plugin in plugins for skill_id in plugin.manifest.skills
+            )
+        )
+        # 项目声明为仅管理员的技能：不进非管理员的目录公告（正文由
+        # view_skill/list_skills 与执行层分别把守，宣称层先不暴露）。
+        from app.agent.admin_scope import is_admin_runtime, restricted_skills_for_admin
+
+        hidden_skills = restricted_skills_for_admin(
+            is_admin_runtime(getattr(executor, "runtime_metadata", None))
+        )
+        if hidden_skills:
+            skill_ids = [skill_id for skill_id in skill_ids if skill_id not in hidden_skills]
+        state.skill_catalog_announced = True
+        if not skill_ids:
+            return
+        from app.agent.skills.listing import collect_catalog_delta, discover_skills
+
+        entries = await asyncio.to_thread(discover_skills, skill_ids)
+        announced = self.memory.session.announced_skill_catalog_fingerprints()
+        delta = collect_catalog_delta(entries, announced)
+        if delta is None:
+            return
+        content, fingerprints, skill_ids_announced = delta
+        # 同时写进会话内存（本回合模型可见、跨回合随历史回放）与转写（落库）。
+        self.memory.session.add_skill_catalog(content, list(fingerprints))
+        logger.info(
+            "skill_catalog_announced",
+            session_id=state.session_id,
+            skills=list(skill_ids_announced),
+            lines=len(fingerprints),
+        )
+        yield {
+            "type": "skill_catalog",
+            "data": {"content": content, "fingerprints": list(fingerprints)},
+        }
 
     def _ensure_user_message_written(self, state: RunState) -> None:
         """Persist the current user turn exactly once, after planning context is built."""

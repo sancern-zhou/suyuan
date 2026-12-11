@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent.session import get_session_manager
 from app.agent.runtime.detached_stream import RunEventStream
+from app.agent.task.todo_store import InvalidTodoSessionId, read_todos
 from app.boards.models import Board
 from app.auth.dependencies import require_current_user
 from app.auth.models import CurrentUser
@@ -366,6 +367,54 @@ async def get_model_trajectory(
     )
 
 
+@router.get("/{session_id}/context-trajectory")
+async def get_context_trajectory(
+    session_id: str,
+    run_id: Optional[str] = Query(default=None, min_length=1, max_length=128),
+    before: Optional[str] = Query(default=None, max_length=64),
+    limit: int = Query(default=50, ge=1, le=100),
+    user: CurrentUser = Depends(require_current_user),
+    catalog: ConversationCatalogService = Depends(get_conversation_catalog),
+):
+    await catalog.require_read(session_id, user)
+    import asyncio
+    from app.services.context_trajectory import ContextTrajectoryStore
+
+    return await asyncio.to_thread(
+        ContextTrajectoryStore().read, session_id, run_id=run_id, before=before, limit=limit, scan_limit=5000,
+    )
+
+
+@router.get("/{session_id}/context-trajectory/assessment")
+async def get_context_assessment(
+    session_id: str,
+    run_id: str = Query(min_length=1, max_length=128),
+    before: Optional[str] = Query(default=None, max_length=64),
+    limit: int = Query(default=25, ge=1, le=50),
+    user: CurrentUser = Depends(require_current_user),
+    catalog: ConversationCatalogService = Depends(get_conversation_catalog),
+):
+    await catalog.require_read(session_id, user)
+    import asyncio
+    from app.agent.evaluation.context_assessment import assess_context_page
+
+    return await asyncio.to_thread(assess_context_page, session_id, run_id, before=before, limit=limit)
+
+
+@router.get("/{session_id}/context-trajectory/summary")
+async def get_context_run_summary(
+    session_id: str,
+    run_id: str = Query(min_length=1, max_length=128),
+    user: CurrentUser = Depends(require_current_user),
+    catalog: ConversationCatalogService = Depends(get_conversation_catalog),
+):
+    await catalog.require_read(session_id, user)
+    import asyncio
+    from app.agent.evaluation.context_assessment import assess_context_run
+
+    return await asyncio.to_thread(assess_context_run, session_id, run_id)
+
+
 @router.get("/{session_id}/messages")
 async def get_session_messages(
     session_id: str,
@@ -513,6 +562,16 @@ async def restore_session(
         logger.error("[会话恢复] 会话未找到", session_id=session_id)
         raise HTTPException(status_code=404, detail="session_not_found")
 
+    try:
+        todos = await read_todos(row.session_id)
+    except InvalidTodoSessionId:
+        todos = []
+    except (OSError, ValueError) as exc:
+        logger.warning(
+            "session_todos_restore_failed", session_id=row.session_id, error_type=type(exc).__name__,
+        )
+        raise HTTPException(status_code=500, detail="session_todos_unavailable") from None
+
     normalized_session = result.get("normalized_session")
     if normalized_session is not None:
         resource_version = 0
@@ -534,6 +593,7 @@ async def restore_session(
         _ensure_pending_interaction_session_id(normalized_session, session_id)
         normalized_session["resource_counts"] = resource_counts
         normalized_session["resource_version"] = resource_version
+        normalized_session["todos"] = todos
         active_run = await _resolve_active_run(request, session_id)
         if active_run:
             normalized_session["active_run"] = active_run
@@ -585,7 +645,7 @@ async def restore_session(
     # 清理特殊浮点值，防止 JSON 序列化错误
     session_data = _sanitize_floats(session_data)
 
-    restored_session = {**session_data, **row.model_dump(mode="json")}
+    restored_session = {**session_data, **row.model_dump(mode="json"), "todos": todos}
     restored_session = await _attach_drawio_board_summary(
         restored_session,
         session_id=session_id,

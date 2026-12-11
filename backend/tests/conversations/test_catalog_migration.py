@@ -1,8 +1,10 @@
 from pathlib import Path
 
 
-REPO_ROOT = Path(__file__).resolve().parents[3]
-MIGRATION = REPO_ROOT / "backend/app/db/migrations/006_create_conversation_catalog.sql"
+MIGRATION = (
+    Path(__file__).resolve().parents[2]
+    / "app/db/migrations/006_create_conversation_catalog.sql"
+)
 
 
 def test_catalog_migration_is_idempotent_and_backfills_required_sources():

@@ -152,7 +152,7 @@ def build_report_prompt(available_tools: List[str], memory_context: Optional[str
         "\n",
         "**并发调用**：多个无依赖关系的工具调用应并发执行，有依赖关系的必须顺序执行。\n",
         "\n",
-        "**图片渲染**：工具返回 `markdown_image` 字段时，最终回复必须原样复制该字段；工具 `summary` 中包含 `![...](...)` 图片 Markdown 时，最终回复必须保留这段 Markdown；如果工具返回 `visuals` 且其中包含 `image_url`、`url` 或 `/api/image/{image_id}`，最终回复应使用 `![图片标题](/api/image/{image_id})` 展示图片；不要在最终回复中展示本地图片路径，本地图片路径通常对用户没有意义。\n",
+        "**图片渲染**：展示图片、图表时逐字复制工具发布结果给出的 `[[chart:<已发布文件路径>]]` 标记并独立成行，不编造路径；不要在最终回复中输出资源 ID、`image_id`、`/api/image/...` 地址或本地图片路径（本地路径对用户没有意义）。报告包内插图使用包内相对路径（如 `assets/charts/chart_01.png`）。\n",
         "\n",
         "## 工具参数来源\n",
         "\n",

@@ -126,107 +126,36 @@ def _strip_server_resource_ids_for_llm(value: Any) -> Any:
     return projected
 
 
-def _todo_status_counts(items: Any) -> Dict[str, int]:
-    if not isinstance(items, list):
-        return {
-            "total_count": 0,
-            "completed_count": 0,
-            "in_progress_count": 0,
-            "pending_count": 0,
-        }
+def _project_chart_history(
+    messages: List[Dict[str, Any]], path_by_resource_id: Dict[str, str]
+) -> List[Dict[str, Any]]:
+    """把历史里的图表资源 ID 投影回路径标记（仅作用于喂 LLM 的副本）。"""
+    from app.agent.resources.chart_placeholders import project_chart_ids_to_paths
 
-    counts = {
-        "total_count": len(items),
-        "completed_count": 0,
-        "in_progress_count": 0,
-        "pending_count": 0,
-    }
-    for item in items:
-        status = item.get("status") if isinstance(item, dict) else None
-        if status == "completed":
-            counts["completed_count"] += 1
-        elif status == "in_progress":
-            counts["in_progress_count"] += 1
-        elif status == "pending":
-            counts["pending_count"] += 1
-    return counts
+    def project(value: Any) -> Any:
+        if isinstance(value, str):
+            return project_chart_ids_to_paths(value, path_by_resource_id)
+        if isinstance(value, list):
+            return [
+                {**block, "text": project(block["text"])}
+                if isinstance(block, dict) and isinstance(block.get("text"), str)
+                else block
+                for block in value
+            ]
+        return value
 
-
-def _compact_todo_items(items: Any, max_items: int = 8) -> List[Dict[str, Any]]:
-    if not isinstance(items, list):
-        return []
-
-    compacted: List[Dict[str, Any]] = []
-    for item in items[:max_items]:
-        if not isinstance(item, dict):
-            continue
-        compacted.append({
-            "content": _truncate_string(str(item.get("content", "")), 180),
-            "status": item.get("status"),
-        })
-    if len(items) > max_items:
-        compacted.append({
-            "_truncated": True,
-            "original_count": len(items),
-            "sampled_count": len(compacted),
-        })
-    return compacted
-
-
-def _is_todowrite_result(result: Any) -> bool:
-    if not isinstance(result, dict):
-        return False
-    metadata = result.get("metadata")
-    return isinstance(metadata, dict) and metadata.get("generator") == "TodoWrite"
-
-
-def _compact_todowrite_result_for_history(result: Dict[str, Any]) -> Dict[str, Any]:
-    data = result.get("data") if isinstance(result.get("data"), dict) else {}
-    active_items = data.get("active_items") if isinstance(data, dict) else []
-    submitted_items = data.get("new_items") or data.get("items")
-
-    counts = {
-        "total_count": result.get("total_count"),
-        "completed_count": result.get("completed_count"),
-        "in_progress_count": result.get("in_progress_count"),
-        "pending_count": result.get("pending_count"),
-    }
-    if not all(isinstance(value, int) for value in counts.values()):
-        counts = _todo_status_counts(submitted_items)
-
-    all_completed = bool(result.get("all_completed") or data.get("all_completed"))
-    no_op = bool(result.get("no_op") or data.get("no_op"))
-    changed = bool(data.get("changed", not no_op))
-
-    active_summary = _compact_todo_items(active_items)
-    summary = result.get("summary")
-    if not summary:
-        if all_completed:
-            summary = "Legacy task list completed; active task list cleared."
-        elif no_op:
-            summary = "Legacy task list unchanged; continue business work."
-        else:
-            summary = "Legacy task list updated."
-    else:
-        summary = str(summary).replace("TodoWrite", "legacy task list")
-
-    return {
-        "status": result.get("status", "success"),
-        "success": bool(result.get("success", True)),
-        "tool_name": "LegacyTaskState",
-        "housekeeping": True,
-        "no_op": no_op,
-        "all_completed": all_completed,
-        "changed": changed,
-        **counts,
-        "active_items": active_summary,
-        "summary": summary,
-        "metadata": {
-            "generator": "legacy_task_state",
-            "history_compacted": True,
-            "omitted_fields": ["rendered", "items", "old_items", "new_items"],
-        },
-    }
+    projected = [
+        {**message, "content": project(message.get("content"))}
+        for message in messages
+    ]
+    logger.info(
+        "chart_ids_projected_to_paths",
+        mapped_ids=len(path_by_resource_id),
+        messages_with_markers=sum(
+            1 for message in projected if "[[chart:" in str(message.get("content") or "")
+        ),
+    )
+    return projected
 
 
 def _prepare_tool_input_for_history(tool_name: str, tool_input: Any) -> Any:
@@ -500,7 +429,9 @@ def _compact_tool_result_value(value: Any, *, path: str = "") -> Any:
 
 def _tool_result_value_was_truncated(value: Any) -> bool:
     if isinstance(value, str):
-        return "\n\n...[truncated " in value
+        # _truncate_head_tail 的标记是 "...[truncated N chars]"（前有单个换行），
+        # 兼容历史版本可能出现的双换行写法。
+        return "...[truncated " in value
     if isinstance(value, list):
         return any(_tool_result_value_was_truncated(item) for item in value)
     if isinstance(value, dict):
@@ -600,17 +531,6 @@ def _minimal_tool_result(value: Any) -> Dict[str, Any]:
 
 
 def _prepare_tool_result_for_history(result: Dict[str, Any]) -> Dict[str, Any]:
-    if _is_todowrite_result(result):
-        compacted_todo = _compact_todowrite_result_for_history(result)
-        logger.info(
-            "todowrite_tool_result_compacted_for_history",
-            no_op=compacted_todo.get("no_op"),
-            all_completed=compacted_todo.get("all_completed"),
-            active_count=len(compacted_todo.get("active_items", [])),
-            total_count=compacted_todo.get("total_count"),
-        )
-        return compacted_todo
-
     compacted = _strip_server_resource_ids_for_llm(_compact_tool_result_value(result))
     if isinstance(compacted, dict) and _tool_result_value_was_truncated(compacted):
         compacted = dict(compacted)
@@ -742,6 +662,9 @@ class SessionMemory:
         self.data_files: Dict[str, str] = {}
         self.conversation_history: List[ConversationTurn] = []
         self.llm_source_until_sequence: Optional[int] = None
+        # 图表资源 ID → 项目相对路径。历史以 ID 落库（客户端按 ID 取图），
+        # 喂 LLM 前投影回路径标记，避免模型把"写 ID"学成成功先例。
+        self.chart_path_by_resource_id: Dict[str, str] = {}
 
         logger.info(
             "session_memory_initialized",
@@ -992,40 +915,6 @@ class SessionMemory:
     # ------------------------------------------------------------------ #
     # Convenience helpers
     # ------------------------------------------------------------------ #
-    def update_todo(
-        self,
-        completed: List[str],
-        pending: List[str],
-        data_status: Optional[Dict[str, str]] = None,
-    ) -> str:
-        """Render and persist a TODO markdown document."""
-
-        sections = ["# Task Progress\n"]
-
-        if completed:
-            sections.append("\n## Completed\n")
-            sections.extend(f"- [x] {item}\n" for item in completed)
-
-        if pending:
-            sections.append("\n## Pending\n")
-            sections.extend(f"- [ ] {item}\n" for item in pending)
-
-        if data_status:
-            status_labels = {
-                "completed": "[done]",
-                "in_progress": "[doing]",
-            }
-            sections.append("\n## Data Collection Status\n")
-            for name, status in data_status.items():
-                label = status_labels.get(status, "[paused]")
-                sections.append(f"- {label} {name}\n")
-
-        return self.save_data_to_file(
-            "".join(sections),
-            "todo",
-            file_format="md",
-        )
-
     def update_agent_context(
         self,
         goal: str,
@@ -1066,11 +955,6 @@ class SessionMemory:
         for index, item in enumerate(self.compressed_iterations, start=1):
             lines.append(f"{index}. {item['summary']}\n")
         return "".join(lines)
-
-    def get_file_references(self) -> Dict[str, str]:
-        """Expose the mapping between data identifiers and file paths."""
-
-        return dict(self.data_files)
 
     def compact_completed_drawio_turns_for_next_user_turn(self) -> None:
         """Compact completed draw.io XML before a new user turn starts.
@@ -1216,7 +1100,7 @@ class SessionMemory:
             "is_error": is_error,
             "result": history_result
         }
-        if isinstance(result, dict) and not _is_todowrite_result(result):
+        if isinstance(result, dict):
             # In-memory stash for fresh-result projection; never persisted and
             # dropped when history is rebuilt (restore/compression) — those
             # turns then fall back to the compacted form above.
@@ -1361,11 +1245,10 @@ class SessionMemory:
             }
 
         # Fresh-result stash: verbatim results for current-run projection.
-        # Todowrite keeps its dedicated compaction and is excluded.
         raw_entries = [
             {"tool_use_id": te["tool_use_id"], "raw": te["result"]}
             for te in tool_executions
-            if isinstance(te.get("result"), dict) and not _is_todowrite_result(te["result"])
+            if isinstance(te.get("result"), dict)
         ]
         if raw_entries:
             data_field["raw_results"] = raw_entries
@@ -1558,6 +1441,7 @@ class SessionMemory:
         projector.compressed_iterations = []
         projector.data_files = {}
         projector.conversation_history = []
+        projector.chart_path_by_resource_id = {}
         projector.load_history_messages(messages)
         return projector.get_messages_for_llm(repair_strategy="conservative")
 
@@ -1750,6 +1634,22 @@ class SessionMemory:
                             loaded_count += 1
                         else:
                             skipped_count += 1
+                    elif msg_type in {"skill_catalog", "todo_reminder"}:
+                        # 模型可见的运行时公告，不作为普通用户发言展示。
+                        content = msg.get("content", "")
+                        if content:
+                            self.conversation_history.append(
+                                ConversationTurn(
+                                    role="user",
+                                    content=content,
+                                    timestamp=timestamp,
+                                    type=msg_type,
+                                    data=(msg.get("data") if isinstance(msg.get("data"), dict) else None),
+                                )
+                            )
+                            loaded_count += 1
+                        else:
+                            skipped_count += 1
                     elif msg_type == "user":
                         # user 类型（前端格式）
                         content = msg.get("content", "")
@@ -1802,6 +1702,44 @@ class SessionMemory:
             final_history_length=len(self.conversation_history),
             previous_history_length=len(self.conversation_history) - loaded_count
         )
+
+    def add_todo_reminder(self, content: str) -> None:
+        """Record a model-visible reminder without creating a user utterance."""
+        self._append_conversation_turn("user", content, type="todo_reminder")
+
+    def add_skill_catalog(
+        self,
+        content: str,
+        fingerprints: List[str],
+    ) -> None:
+        """Record one runtime skill-catalog announcement in the model-visible history.
+
+        行类型是 ``skill_catalog``：模型可见（回放后作为一条运行时消息），聊天界面
+        不渲染（前端只处理已知类型），也不会被误认成用户发言。
+        """
+        self._append_conversation_turn(
+            "user",
+            content,
+            type="skill_catalog",
+            data={"fingerprints": list(fingerprints)},
+        )
+
+    def announced_skill_catalog_fingerprints(self) -> set[str]:
+        """已进入当前生效历史的目录行指纹；压缩后行随摘要消失即自动失效。
+
+        除带 ``type`` 的记录外，也按正文反推指纹：压缩重建会让目录行退化成普通
+        消息（类型与元数据丢失），正文仍在，按行重算即可继续去重。
+        """
+        from app.agent.skills.listing import catalog_fingerprints_from_content
+
+        fingerprints: set[str] = set()
+        for turn in self.conversation_history:
+            data = getattr(turn, "data", None) or {}
+            fingerprints.update(str(item) for item in (data.get("fingerprints") or []))
+            content = getattr(turn, "content", None)
+            if isinstance(content, str) and content:
+                fingerprints.update(catalog_fingerprints_from_content(content))
+        return fingerprints
 
     def _append_conversation_turn(self, role: str, content: str | List[Dict[str, Any]], thought: Optional[str] = None, type: Optional[str] = None, data: Optional[Dict[str, Any]] = None) -> None:
         self.conversation_history.append(
@@ -1922,74 +1860,144 @@ class SessionMemory:
         self,
         turns: List["ConversationTurn"],
     ) -> Dict[int, Dict[str, str]]:
-        """把新鲜窗口之外的超大 tool_result 块收缩为存根。
+        """把新鲜窗口之外的历史超长 tool_result 收缩为带引用的存根。
 
-        子 agent 多轮循环中 36 个工具结果全量驻留历史是上下文膨胀的主因
-        （实测单会话 11 万+ tokens）。存根保留 summary/file_path/data_id，
-        模型需要完整数据时按 file_path 重新读取，而不是重复查询。
+        存根有界保留原结果中明确出现的文件路径、资源 ID 与摘要；新鲜窗口内的
+        结果不在此收缩（由 raw 注入预算决定注入原样还是存储层压缩版）。
         """
         plan: Dict[int, Dict[str, str]] = {}
         fresh_start = self._fresh_window_start_index(turns)
         for index, turn in enumerate(turns):
-            if index >= fresh_start:
-                continue
             if turn.type != "tool_result" or not isinstance(turn.content, list):
                 continue
+            in_fresh_window = index >= fresh_start
+            raw_entries = (turn.data or {}).get("raw_results")
+            raw_ids = {
+                entry.get("tool_use_id")
+                for entry in raw_entries
+                if isinstance(entry, dict) and isinstance(entry.get("tool_use_id"), str)
+            } if isinstance(raw_entries, list) else set()
             for block in turn.content:
                 if not isinstance(block, dict) or block.get("type") != "tool_result":
                     continue
+                tool_use_id = block.get("tool_use_id")
                 content = block.get("content")
-                if not isinstance(content, str) or len(content) <= STALE_RESULT_KEEP_CHARS:
+                # 新鲜窗口内以存储层 JSON 上限为准（正常结果原样保留）；
+                # 窗口外历史轮以更紧的存根阈值为准。
+                keep_limit = MAX_TOOL_RESULT_JSON_CHARS if in_fresh_window else STALE_RESULT_KEEP_CHARS
+                if not isinstance(content, str) or len(content) <= keep_limit:
                     continue
-                stub = self._result_stub(content)
-                plan.setdefault(index, {})[block.get("tool_use_id")] = stub
+                if in_fresh_window and tool_use_id in raw_ids:
+                    # 本轮原始结果存在：由 raw 注入预算决定原样还是存储层压缩版。
+                    continue
+                if in_fresh_window:
+                    # 恢复出来的当前工作集结果没有 raw 暂存：用与存储层一致的
+                    # 结构化压缩版兜底（保留 data 摘要与字段），只有压缩无效时才存根化。
+                    bounded = self._bounded_restored_result(content)
+                    if bounded is not None:
+                        plan.setdefault(index, {})[tool_use_id] = bounded
+                        continue
+                plan.setdefault(index, {})[tool_use_id] = self._result_stub(content)
         return plan
+
+    @staticmethod
+    def _bounded_restored_result(content: str) -> Optional[str]:
+        """恢复历史的超长结果：优先结构化压缩（保留 data 摘要），否则返回 None。"""
+        try:
+            parsed = json.loads(content)
+        except Exception:
+            return None
+        if not isinstance(parsed, dict):
+            return None
+        try:
+            compacted = _prepare_tool_result_for_history(parsed)
+            serialized = _serialize_tool_result_json(compacted)
+        except Exception:
+            return None
+        if not isinstance(serialized, str) or len(serialized) >= len(content):
+            return None
+        return serialized
 
     @staticmethod
     def _result_stub(content: str) -> str:
         summary = ""
-        file_path = ""
-        data_id = ""
+        file_paths: List[str] = []
+        data_ids: List[str] = []
+        resource_ids: List[str] = []
 
-        def first_value(value: Any, keys: tuple[str, ...]) -> str:
+        def add_strings(target: List[str], value: Any) -> None:
+            if len(target) >= 5:
+                return
+            values = value if isinstance(value, list) else [value]
+            for item in values:
+                if isinstance(item, str) and item.strip() and item not in target:
+                    target.append(item)
+                    if len(target) >= 5:
+                        return
+
+        def collect(value: Any) -> None:
+            if isinstance(value, list):
+                for item in value:
+                    collect(item)
+                return
             if not isinstance(value, dict):
-                return ""
-            for key in keys:
-                candidate = value.get(key)
-                if candidate:
-                    return str(candidate)
-            return ""
-
+                return
+            # Only fields whose contracts explicitly identify readable files,
+            # registry data, or session resources are projected. Display-only
+            # visual IDs/paths are intentionally not treated as data references.
+            for key in ("file_path", "report_file_path", "file_paths", "report_file_paths",
+                        "data_file_paths", "source_file_paths", "source_report_file_paths",
+                        "declared_data_file_paths"):
+                add_strings(file_paths, value.get(key))
+            for key in ("data_id", "report_data_id", "data_ids"):
+                add_strings(data_ids, value.get(key))
+            for key in ("resource_id", "resource_ids"):
+                add_strings(resource_ids, value.get(key))
+            for key in ("llm_resume", "metadata", "data", "result", "resource_ref",
+                        "resource_refs"):
+                collect(value.get(key))
+            refs = value.get("refs")
+            if isinstance(refs, dict):
+                # Ignore refs.visuals: their paths/IDs identify display artifacts,
+                # not readable data files or session-resource handles.
+                collect(refs.get("files"))
+                file_refs = refs.get("files")
+                if isinstance(file_refs, list):
+                    for ref in file_refs:
+                        if isinstance(ref, dict):
+                            add_strings(file_paths, ref.get("path"))
+                collect(refs.get("data"))
 
         try:
             payload = json.loads(content)
             if isinstance(payload, dict):
                 summary = str(payload.get("summary") or "")[:300]
-                file_path = first_value(payload, ("file_path", "report_file_path"))
-                data_id = first_value(payload, ("data_id", "report_data_id"))
-                data = payload.get("data")
-                if isinstance(data, dict):
-                    file_path = file_path or str(data.get("file_path") or "")
-                    data_id = data_id or first_value(data, ("data_id", "report_data_id"))
-                    result = data.get("result")
-                    if isinstance(result, dict):
-                        file_path = file_path or first_value(result, ("file_path", "report_file_path"))
-                        data_id = data_id or first_value(result, ("data_id", "report_data_id"))
+                collect(payload)
         except Exception:  # noqa: BLE001 — 非结构化内容直接整体截断
             summary = _truncate_head_tail(content, 300)
         stub: Dict[str, Any] = {
             "tool_result_truncated": True,
             "summary": summary,
             "note": (
-                "早期工具结果已摘要化以控制上下文长度；"
-                "需要完整数据时按 file_path/data_id 用 read_file/load_data 读取，"
-                "不要让上游重复执行查询。"
+                "早期工具结果已摘要化以控制上下文长度；仅可回读下列原结果中明确返回的引用，"
+                "不要猜路径、资源 ID 或重复执行上游查询。文件路径可用 read_file，"
+                "或在 execute_python 中用 load_data(file_path=...)；resource_id 用 "
+                "read_session_resource(resource_id=...)。data_id 仅在当前模式提供了对应资产读取能力时使用；"
+                "否则不要把它当作文件路径，也不要猜测读取工具。"
             ),
         }
-        if file_path:
-            stub["file_path"] = file_path
-        if data_id:
-            stub["data_id"] = data_id
+        if file_paths:
+            stub["file_path"] = file_paths[0]
+            if len(file_paths) > 1:
+                stub["file_paths"] = file_paths
+        if data_ids:
+            stub["data_id"] = data_ids[0]
+            if len(data_ids) > 1:
+                stub["data_ids"] = data_ids
+        if resource_ids:
+            stub["resource_id"] = resource_ids[0]
+            if len(resource_ids) > 1:
+                stub["resource_ids"] = resource_ids
         return json.dumps(stub, ensure_ascii=False)
 
     def get_messages_for_llm(self, *, repair_strategy: str = "api_safe") -> List[Dict[str, Any]]:
@@ -2022,7 +2030,7 @@ class SessionMemory:
         fresh_raw_plan = self._plan_fresh_raw_injection(all_turns)
         stale_downgrade_plan = self._plan_stale_result_downgrade(all_turns)
         projection_plan: Dict[int, Dict[str, str]] = {}
-        for plan_part in (stale_downgrade_plan, fresh_raw_plan):
+        for plan_part in (fresh_raw_plan, stale_downgrade_plan):
             for turn_index, turn_plan in plan_part.items():
                 projection_plan.setdefault(turn_index, {}).update(turn_plan)
 
@@ -2091,6 +2099,10 @@ class SessionMemory:
             })
 
         messages = repair_tool_result_pairing(messages, strategy=repair_strategy)
+
+        if self.chart_path_by_resource_id:
+            # 模型只应看到路径标记；历史里是资源 ID（客户端取图用）。
+            messages = _project_chart_history(messages, self.chart_path_by_resource_id)
 
         logger.info(
             "get_messages_for_llm_success",

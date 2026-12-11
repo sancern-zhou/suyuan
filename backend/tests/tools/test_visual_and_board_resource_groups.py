@@ -167,3 +167,72 @@ def test_create_business_chart_loads_structured_object_from_file_payload():
     )
 
     assert actual == expected
+
+
+def test_business_chart_visuals_never_emit_legacy_image_url(tmp_path, monkeypatch):
+    """图表契约：/api/image/{image_id} 已废弃，visuals/refs 只许回落地路径。
+
+    见 backend/docs/chart-aliases.md 第 7 节。回归到这里即说明有工具又把
+    缓存 URL 塞回了模型可见字段。
+    """
+    image = tmp_path / "legacy-url-guard.png"
+    image.write_bytes(b"png")
+
+    class FakeCache:
+        def save(self, *_args, **_kwargs):
+            return {
+                "image_id": "chart_1",
+                "url": "/api/image/chart_1",
+                "local_path": str(image),
+                "size_kb": 1.0,
+            }
+
+    monkeypatch.setattr(
+        "app.tools.visualization.create_business_chart.renderer.get_image_cache",
+        lambda: FakeCache(),
+    )
+    from app.tools.visualization.create_business_chart.renderer import _cache_figure
+
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    fig, ax = plt.subplots()
+    ax.plot([1, 2], [3, 4], label="系列")
+    try:
+        visual = _cache_figure(fig, "chart_1", "保护用例")
+    finally:
+        plt.close(fig)
+
+    assert visual["local_path"] == str(image)
+    assert "image_url" not in visual
+    assert "url" not in visual
+    assert "/api/image/" not in json.dumps(visual, ensure_ascii=False)
+
+
+def test_execute_python_visual_refs_never_emit_legacy_image_url(tmp_path):
+    """execute_python 的 refs/visuals 同样不得携带 /api/image/ 地址。"""
+    from app.tools.utility.execute_python_tool import ExecutePythonTool
+
+    chart_file = tmp_path / "chart.png"
+    chart_file.write_bytes(b"png")
+    result = {
+        "success": True,
+        "data": {},
+        "visuals": [{
+            "id": "chart_1",
+            "type": "image",
+            "title": "图表",
+            "image_url": "/api/image/chart_1",
+            "data": {
+                "url": "/api/image/chart_1",
+                "local_path": str(chart_file),
+                "source_file_path": str(chart_file),
+            },
+        }],
+    }
+
+    ExecutePythonTool()._attach_resume_context(result)
+
+    assert "/api/image/" not in json.dumps(result.get("refs") or {}, ensure_ascii=False)
+    assert result["refs"]["visuals"][0]["tool_path"] == str(chart_file)

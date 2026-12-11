@@ -682,21 +682,33 @@ class ExecutePostgresSQLQueryTool(LLMTool):
                 return {
                     "success": True,
                     "data": sample,
-                    "data_id": data_id,
+                    "file_path": data_id,
+                    "record_count": len(rows),
                     "count": len(rows),
                     "sample_count": len(sample),
                     "summary": f"查询到 {len(rows)} 条记录，完整结果已保存，当前返回 24 条样例。{suffix}",
                     "data_shape": data_shape,
-                    "metadata": {"columns": columns, "externalized": True},
+                    "metadata": {"columns": columns, "externalized": True, "file_path": data_id},
                 }
             except Exception as exc:
                 logger.warning("postgres_sql_externalize_failed", error=str(exc))
+                save_warning = {
+                    "code": "DATA_SAVE_FAILED",
+                    "message": "完整结果保存失败；完整查询数据仍在当前返回结果中。",
+                    "detail": f"{type(exc).__name__}: {exc}"[:300],
+                }
+                rows_warnings = [save_warning]
+        else:
+            rows_warnings = []
 
         return {
             "success": True,
             "data": rows,
+            "record_count": len(rows),
             "count": len(rows),
-            "summary": f"查询到 {len(rows)} 条记录。{suffix}",
+            "summary": f"查询到 {len(rows)} 条记录。{suffix}"
+            + (f"；{rows_warnings[0]['message']}" if rows_warnings else ""),
+            "warnings": rows_warnings,
             "data_shape": data_shape,
             "metadata": {"columns": columns, "externalized": False},
         }

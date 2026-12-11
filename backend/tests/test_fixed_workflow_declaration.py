@@ -66,6 +66,10 @@ def test_fixed_query_workflow_declaration_idempotent(monkeypatch):
     mw._apply_declared_fixed_query_workflows(declaration)
     assert mw._QUERY_TOOL_SETS["query_monitoring_city"] == once
     assert once.count("declared_tool_z") == 1
+    # 声明合并以共享底表为基准重建：测试结束重放部署声明，还原 import 期合并态，
+    # 不把测试声明（也不把底表回退）泄漏给同进程后续测试。
+    mw._apply_declared_fixed_query_workflows(mw._load_declared_fixed_query_workflows())
+    assert "declared_tool_z" not in mw._QUERY_TOOL_SETS["query_monitoring_city"]
 
 
 def test_target_mode_contracts_merge_field_override_and_new_entry(monkeypatch):
@@ -91,8 +95,10 @@ def test_target_mode_contracts_merge_field_override_and_new_entry(monkeypatch):
         # 字段级合并：未声明字段保留共享默认
         assert tmc.TARGET_MODE_CONTRACTS["query"]["positioning"] == original_query["positioning"]
     finally:
-        tmc.TARGET_MODE_CONTRACTS["query"] = original_query
-        tmc.TARGET_MODE_CONTRACTS.pop("test_component_decl", None)
+        # 声明合并以共享底表为基准重建：测试结束撤桩后重放部署声明，还原
+        # import 期合并态，不把测试声明（也不把底表回退）泄漏给同进程后续测试。
+        monkeypatch.undo()
+        tmc._apply_declared_target_mode_contracts()
 
 
 def test_prompt_fragment_files_still_fail_fast_for_bad_path():

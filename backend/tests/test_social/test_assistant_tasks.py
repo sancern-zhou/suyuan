@@ -16,7 +16,6 @@ from app.social.assistant_request import (
 )
 from app.social.assistant_task_models import AssistantTaskDB, AssistantTaskEventDB
 from app.social.assistant_tasks import AssistantTaskService, TaskConflict, TaskNotFound
-from app.tools.social.assistant_tasks.tool import ManageAssistantTasksTool
 
 
 @contextmanager
@@ -248,75 +247,6 @@ async def test_goal_change_preserves_original_and_requires_fresh_version(databas
     assert await database.service.list("p1", "alice", limit=1, offset=1) == []
 
 
-@pytest.mark.asyncio
-async def test_tool_end_to_end_uses_catalog_identity_and_current_user_feedback(
-    database, monkeypatch
-):
-    from app.tools.social.assistant_tasks import tool as module
-    from config.settings import settings
-
-    async def identity(context):
-        return SimpleNamespace(id="alice")
-
-    monkeypatch.setattr(module, "resolve_task_user", identity)
-    monkeypatch.setattr(settings, "project_id", "p1")
-    tool = ManageAssistantTasksTool(database.service)
-    context = SimpleNamespace(session_id="session-a")
-    denied = await tool.execute(
-        context=context, action="create", goal="Goal", completion_criteria="Deliver"
-    )
-    assert denied["success"] is False
-    with user_request():
-        created = await tool.execute(
-            context=context, action="create", goal="Goal", completion_criteria="Deliver"
-        )
-    task_id = created["data"]["task"]["task_id"]
-    with user_request(message="Field inspection found a stopped machine", request_id="feedback-b"):
-        changed = await tool.execute(
-            context=context, action="feedback", task_id=task_id, expected_version=1
-        )
-    assert changed["success"] is True
-    detail = await tool.execute(context=context, action="get", task_id=task_id)
-    assert (
-        detail["data"]["task"]["events"][-1]["user_message"]
-        == "Field inspection found a stopped machine"
-    )
-    with user_request():
-        denied = await tool.execute(
-            context=context,
-            action="cancel",
-            task_id=task_id,
-            expected_version=2,
-            owner_user_id="bob",
-        )
-        assert denied["success"] is False
-        denied = await tool.execute(
-            context=SimpleNamespace(session_id="background-a"),
-            action="cancel",
-            task_id=task_id,
-            expected_version=2,
-        )
-        assert denied["success"] is False
-
-
-@pytest.mark.asyncio
-async def test_tool_database_failure_is_explicit_and_does_not_switch_storage(monkeypatch):
-    from app.tools.social.assistant_tasks import tool as module
-
-    async def identity(context):
-        return SimpleNamespace(id="alice")
-
-    async def fail(*args, **kwargs):
-        raise RuntimeError("private database connection details")
-
-    monkeypatch.setattr(module, "resolve_task_user", identity)
-    result = await ManageAssistantTasksTool(SimpleNamespace(list=fail)).execute(
-        context=SimpleNamespace(session_id="session-a"), action="list"
-    )
-    assert not result["success"]
-    assert "private" not in result["error"]
-
-
 def test_social_contract_applies_to_project_override_and_respects_disabled_tool(monkeypatch):
     from app.agent.prompts import prompt_builder, tool_registry
 
@@ -329,34 +259,10 @@ def test_social_contract_applies_to_project_override_and_respects_disabled_tool(
     )
     prompt = prompt_builder.build_react_system_prompt("assistant")
     assert "Project-specific assistant" in prompt
-    assert "持续事项与交办边界" in prompt
-    assert "manage_assistant_tasks" in tool_registry.get_tools_by_mode("assistant")
-    monkeypatch.setattr(
-        tool_registry, "_get_project_disabled_tool_names", lambda: ["manage_assistant_tasks"]
-    )
-    assert "持续事项与交办边界" not in prompt_builder.build_react_system_prompt("assistant")
+    # 持续事项已移出助手能力：项目覆盖也带不回事项段落与工具
+    assert "持续事项与交办边界" not in prompt
+    assert "manage_assistant_tasks" not in tool_registry.get_tools_by_mode("assistant")
     assert "manage_assistant_tasks" not in tool_registry.get_tools_by_mode("expert")
-
-
-@pytest.mark.asyncio
-async def test_missing_catalog_owner_cannot_mutate_even_with_live_user_scope(database, monkeypatch):
-    from app.conversations import dependencies
-
-    async def find(session_id):
-        return SimpleNamespace(owner_user_id="system")
-
-    monkeypatch.setattr(
-        dependencies, "get_conversation_catalog", lambda: SimpleNamespace(find=find)
-    )
-    with user_request():
-        result = await ManageAssistantTasksTool(database.service).execute(
-            context=SimpleNamespace(session_id="session-a"),
-            action="create",
-            goal="Goal",
-            completion_criteria="Deliver",
-        )
-    assert not result["success"]
-    assert await database.service.list("p1", "alice") == []
 
 
 @pytest.mark.asyncio

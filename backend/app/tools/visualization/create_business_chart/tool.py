@@ -7,6 +7,7 @@ from app.tools.base.tool_interface import LLMTool, ToolCategory
 from app.tools.resource_declarations import file_products, resources_for_visuals
 from app.tools.resource_refs import build_data_file_ref, build_file_ref, build_visual_ref, merge_refs
 from app.tools.visualization.create_business_chart.renderer import ChartDataError, SPECIALIZED_CHART_TYPES
+from app.utils.argument_coercion import coerce_json_object, coerce_json_value
 from app.utils.path_config import format_agent_path
 
 
@@ -105,11 +106,13 @@ class CreateBusinessChartTool(LLMTool):
             f"采用两层规范：先读公共入口 references/index.md={reference_paths['index']}，"
             "再且仅按选定 chart_type 读取一份对应图型文档；无需另读输入、A4 或布局规范。"
             "必须通过 data 或 file_path 至少提供一种数据输入。"
-            "仅支持污染物/AQI 日历、污染物风玫瑰、风场污染物叠加时序、气象五要素时序和城市级行政区填色地图。"
+            "仅支持污染物/AQI 日历、污染物风玫瑰、风场污染物叠加时序、气象五要素时序、行政区填色地图和站点/城市点 IDW 插值示意地图。"
             "常规柱状、折线、散点、饼图、分布、热力图及自定义组合图不由本工具绘制；"
             "问数交互图使用 execute_echarts_python，静态分析及报告图使用 execute_python。"
             "city_boundary_map 绘制全国任意城市集合的行政区填色地图（adcode/城市名匹配、视野随数据自适应、可选分组边框；"
-            "options.render_mode=idw 可选城市点插值示意，须≥8城且仅示意不得当实测场）；"
+            "options.render_mode=idw 为 IDW 插值示意：采样点为城市点，或带 longitude/latitude 的站点记录，须≥8点且仅示意不得当实测场）；"
+            "HJ 633 六级标准配色与等级图例仅适用 AQI 与六参数，其他指标（如 VOCs）不得自动套用，"
+            "须提供自定义 breaks 并以中性色带渲染（细则见图型文档）；"
             "henan_city_map 绘制河南省城市级 AQI/污染物地图（本项目专用）。"
             "weather_timeseries 绘制连续 1–7 天风向、风速、温度、降水概率、湿度五要素，禁止叠加污染物或重叠不同日期曲线；"
             "气象背景叠加污染物使用 wind_timeseries；纯风向频率图使用 Python，不得用占位浓度制作污染物风玫瑰。"
@@ -230,6 +233,11 @@ class CreateBusinessChartTool(LLMTool):
         options: Optional[Dict[str, Any]] = None,
         **kwargs: Any,
     ) -> Dict[str, Any]:
+        # data / options / notes 可能被整体序列化成 JSON 字符串送达（历史轨迹实测）：
+        # dict("<json 文本>") 会抛 "dictionary update sequence element"。
+        data = coerce_json_object(data) or data
+        options = coerce_json_object(options) or options
+        notes = coerce_json_value(notes)
         opts = dict(options or {})
         if notes is not None:
             opts["notes"] = notes
@@ -426,7 +434,6 @@ class CreateBusinessChartTool(LLMTool):
                 continue
             local_path = visual.get("local_path")
             visual_file_path = visual.get("file_path")
-            image_url = visual.get("image_url")
             visual_id = visual.get("id")
             visual_title = visual.get("title")
             tool_path = local_path or visual_file_path
@@ -435,7 +442,6 @@ class CreateBusinessChartTool(LLMTool):
                 id=visual_id,
                 type=visual.get("type") or "image",
                 title=visual_title,
-                image_url=image_url,
                 local_path=local_path,
                 file_path=visual_file_path,
                 chart_type=result.get("metadata", {}).get("chart_type"),
@@ -461,7 +467,6 @@ class CreateBusinessChartTool(LLMTool):
                         "id": visual_id,
                         "title": visual_title,
                         "tool_path": str(path),
-                        "image_url": image_url,
                     }
                 )
 

@@ -14,6 +14,7 @@ from app.core.routing import include_routers
 from app.core.static_files import mount_static_files
 from app.lifecycle.shutdown import run_shutdown
 from app.lifecycle.startup import run_startup
+from app.utils.parent_watchdog import arm_parent_exit_watchdog
 from config.settings import settings
 
 
@@ -26,6 +27,12 @@ logger = structlog.get_logger()
 # CUDA 巨型库（如 libcublasLt.so.13）而启动失败。
 if os.environ.pop("LD_PRELOAD", None):
     logger.info("ld_preload_cleared_for_child_processes")
+
+# Windows 服务部署（uvicorn --workers + WinSW）：父进程被强杀时子进程随父退出，
+# 防止旧代码代际的孤儿 worker 继续占用端口接请求。仅在
+# SUYUAN_PARENT_EXIT_WATCHDOG=1 且 Windows 下生效；Linux nohup setsid 部署与
+# 测试/CLI 场景不设置该变量，看门狗不会装载。
+arm_parent_exit_watchdog()
 
 
 @asynccontextmanager

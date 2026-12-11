@@ -11,6 +11,7 @@ import structlog
 from app.tools.base.tool_interface import LLMTool, ToolCategory
 from app.utils.particulate_api_client import get_particulate_api_client
 from app.utils.particulate_geo_matcher import get_particulate_geo_matcher
+from app.utils.query_window_limits import describe_span_rule, span_limit_label
 
 if TYPE_CHECKING:
     from app.agent.context import ExecutionContext
@@ -95,6 +96,8 @@ class GetPM25CrustalTool(LLMTool):
             "description": (
                 "查询PM2.5地壳元素数据（Al/Si/Fe/Ca/Ti/K等），用于扬尘源解析和地壳元素分析。"
                 "需要地壳元素/重金属数据时优先使用；城市下辖组分站点需先用 resolve_station_geo 获取，本工具只查询指定站点。"
+                "数值数据仅审核数据（data_type=1）且小时粒度返回，其他口径返回占位符。"
+                + describe_span_rule(hourly_only=True)
             ),
             "parameters": {
                 "type": "object",
@@ -129,7 +132,7 @@ class GetPM25CrustalTool(LLMTool):
                     "time_granularity": {
                         "type": "integer",
                         "enum": [0],
-                        "description": "时间粒度固定0；其他粒度会返回占位符",
+                        "description": f"时间粒度固定 0（{span_limit_label('hour')}，仅小时粒度有数值）；其他粒度会返回占位符",
                         "default": 0
                     },
                     "elements": {

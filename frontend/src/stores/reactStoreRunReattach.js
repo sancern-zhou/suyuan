@@ -38,3 +38,17 @@ export function observeRunStreamEvent(tracker, event) {
 export function shouldReportMissingRunProgress(tracker, messageCount = 0) {
   return !tracker.sawTerminal && (Number(messageCount) || 0) === 0
 }
+
+/**
+ * 分析流正常返回后是否"未以业务终态事件收尾"（连接被中途掐断、服务重启、
+ * 运行被顶替后镜像闭合等）：本轮置起的 isAnalyzing 仍为 true，且期间没有更新的
+ * 分析流接管同一会话状态。此时必须接回或按空闲收口，否则界面会永远停在最后
+ * 一次进度，且会话同步轮询被 isAnalyzing 拦住、拿不到服务端的真实终态。
+ *
+ * @param {object} state 发起本轮分析的会话状态
+ * @param {number} streamSeq 本轮分析的流序号
+ * @param {number} [currentStreamSeq] 该会话状态当前最新的流序号
+ */
+export function endedWithoutTerminal(state, streamSeq, currentStreamSeq) {
+  return !!state?.isAnalyzing && streamSeq === currentStreamSeq
+}

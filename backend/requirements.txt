@@ -20,6 +20,7 @@ pandas==2.2.3
 numpy==1.26.3  # Keep aligned with environment.yml; NumPy 2.x removes np.mat used by nimfa.
 xarray>=2024.1.0
 netCDF4>=1.6.5
+cdsapi>=0.7.4  # Copernicus CAMS 沙尘预报数据下载客户端（cams_dust_fetcher 依赖）
 scipy>=1.10.0  # Sparse matrix optimization for OBM calculations
 statsmodels>=0.14.4,<0.16  # Optional regression, time-series and statistical diagnostics
 geopandas>=1.0,<2  # Optional tabular spatial joins and GeoJSON operations
@@ -70,6 +71,7 @@ pymysql==1.1.1
 
 # Scheduling
 apscheduler==3.10.4
+portalocker>=2.7.0,<3.0.0  # Cross-process trajectory report job locks
 
 # Vector Database (for Agent long-term memory)
 qdrant-client==1.12.0

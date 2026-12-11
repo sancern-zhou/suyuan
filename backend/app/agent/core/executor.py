@@ -18,7 +18,7 @@ V3 Updates (并行执行):
 - 支持并行执行多个独立工具调用 (execute_tools_parallel)
 """
 
-from typing import Dict, Any, Optional, Callable, List, TYPE_CHECKING, Union
+from typing import Dict, Any, Optional, Callable, Iterable, List, TYPE_CHECKING, Union
 import structlog
 import traceback
 import asyncio
@@ -81,7 +81,6 @@ class ToolExecutor:
         self,
         tool_registry: Optional[Dict[str, Callable]] = None,
         memory_manager: Optional["HybridMemoryManager"] = None,
-        task_list: Optional[Any] = None,
         llm_planner: Optional[Any] = None,  # ✅ 新增：用于call_sub_agent
         event_bus: Optional[Any] = None  # Phase 3.1: 事件总线
     ):
@@ -92,14 +91,12 @@ class ToolExecutor:
             tool_registry: 工具注册表
                 格式: {"tool_name": callable_function}
             memory_manager: 混合内存管理器（用于创建 DataContextManager）
-            task_list: 任务列表实例（用于任务管理工具）
             llm_planner: LLM规划器（用于call_sub_agent创建子Agent）
             event_bus: 事件总线（Phase 3.1: 用于工具生命周期事件）
         """
         self.tool_registry = tool_registry if tool_registry is not None else {}
         self.memory_manager = memory_manager
         self.data_context_manager: Optional["DataContextManager"] = None
-        self.task_list = task_list
         self.llm_planner = llm_planner  # ✅ 存储llm_planner
         self.event_bus = event_bus  # Phase 3.1: 存储事件总线
         self.runtime_mode: Optional[str] = None
@@ -113,6 +110,12 @@ class ToolExecutor:
         # Consumed by sandboxed tools as a staging allowlist.
         self.authorized_input_paths: List[str] = []
 
+        # 插件运行时状态（仅插件宿主模式的运行设置，见 app/agent/plugins/runtime.py）：
+        # plugin_tools 是本轮生效的插件工具集；plugin_publish_grant 是用户确认
+        # 对外发布后的一次性授权，随请求传入、用后即清。
+        self.plugin_tools: Optional[Any] = None
+        self.plugin_publish_grant: Optional[Dict[str, Any]] = None
+
         # Initialize DataContextManager if memory_manager provided
         if memory_manager:
             from app.agent.context.data_context_manager import DataContextManager
@@ -125,8 +128,6 @@ class ToolExecutor:
         # 只在未提供 tool_registry 时才注册内置工具
         if tool_registry is None:
             self._register_builtin_tools()
-        else:
-            self._register_special_tools()
 
         logger.info(
             "tool_executor_initialized",
@@ -177,7 +178,6 @@ class ToolExecutor:
                 count=len(real_tools)
             )
 
-            self._register_special_tools()
 
         except ImportError as e:
             logger.warning(
@@ -191,10 +191,6 @@ class ToolExecutor:
                 error=str(e),
                 exc_info=True
             )
-
-    def _register_special_tools(self):
-        """保留扩展点；Anthropic 原生格式下不注册完成类伪工具。"""
-        logger.info("special_tools_registered", tools=[])
 
     def register_tool(self, name: str, func: Callable):
         """
@@ -218,36 +214,9 @@ class ToolExecutor:
             total_tools=len(self.tool_registry)
         )
 
-    def set_memory_manager(self, memory_manager: "HybridMemoryManager", task_list: Optional[Any] = None):
-        """
-        动态设置 memory_manager 并初始化 DataContextManager
-
-        用于在 ToolExecutor 创建后更新 memory_manager (例如在 analyze() 中)
-
-        Args:
-            memory_manager: 混合内存管理器
-            task_list: 任务列表实例（可选）
-        """
+    def set_memory_manager(self, memory_manager: "HybridMemoryManager"):
+        """Bind the memory manager and its data context to this executor."""
         self.memory_manager = memory_manager
-
-        # 初始化 DataContextManager
-        if memory_manager and not self.data_context_manager:
-            from app.agent.context.data_context_manager import DataContextManager
-            self.data_context_manager = DataContextManager(memory_manager)
-            logger.info(
-                "data_context_manager_initialized_in_set_memory_manager",
-                session_id=memory_manager.session_id
-            )
-
-        # 更新 task_list（如果提供）
-        if task_list is not None:
-            self.task_list = task_list
-            logger.debug(
-                "task_list_updated_in_executor",
-                has_task_list=True
-            )
-
-        # Initialize DataContextManager
         from app.agent.context.data_context_manager import DataContextManager
         self.data_context_manager = DataContextManager(memory_manager)
 
@@ -260,19 +229,16 @@ class ToolExecutor:
     def clone_for_run(
         self,
         memory_manager: "HybridMemoryManager",
-        task_list: Optional[Any] = None,
         llm_planner: Optional[Any] = None,
     ) -> "ToolExecutor":
         """Create a run-scoped executor with isolated execution context.
 
-        Tool definitions are shared as immutable callables, while per-session
-        state such as memory_manager/data_context_manager/task_list is bound to
-        the returned executor only.
+        Tool definitions are shared as immutable callables, while memory and
+        data context are bound to the returned executor only.
         """
         cloned = ToolExecutor(
             tool_registry=dict(self.tool_registry),
             memory_manager=memory_manager,
-            task_list=task_list if task_list is not None else self.task_list,
             llm_planner=llm_planner if llm_planner is not None else self.llm_planner,
             event_bus=self.event_bus,
         )
@@ -292,6 +258,19 @@ class ToolExecutor:
     def set_authorized_input_paths(self, paths: List[str]) -> None:
         """Set durable catalog file inputs staged into sandboxed tools."""
         self.authorized_input_paths = list(dict.fromkeys(p for p in paths if p))
+
+    def _remember_chart_id_paths(self, stored_resources: Iterable[Any]) -> None:
+        """记录本会话图表的 ID→路径，供会话记忆在喂 LLM 前把 ID 投影回路径。"""
+        session = getattr(self.memory_manager, "session", None)
+        mapping = getattr(session, "chart_path_by_resource_id", None)
+        if not isinstance(mapping, dict):
+            return
+        from app.agent.resources.resource_service import inline_chart_path
+
+        for stored in stored_resources:
+            path = inline_chart_path(stored)
+            if path:
+                mapping[stored.resource_id] = path
 
     async def _persist_boundary_resources(
         self,
@@ -382,6 +361,7 @@ class ToolExecutor:
             if chart_references:
                 value["chart_references"] = chart_references
                 attach_published_node_charts(value, stored_resources)
+            self._remember_chart_id_paths(stored_resources)
             return {
                 "durable": True,
                 "version": max(
@@ -513,6 +493,24 @@ class ToolExecutor:
                 "available_tools": available_tools
             }
 
+        # Step 1b: 管理员专属工具执行层硬校验。schema/名单层已把工具从非管理员
+        # 面前隐藏，这里再按运行时认证身份拦截一次——自定义会话、旧会话回放、
+        # 子 Agent 继承的工具名都无法绕过。身份只认服务端写入的运行时标志；
+        # execution_context 缺失时回退到 executor 自身的元数据（同一来源）。
+        from app.agent.admin_scope import (
+            admin_only_tools,
+            denied_tool_result,
+            is_admin_context,
+            is_admin_runtime,
+        )
+
+        if tool_name in admin_only_tools():
+            is_admin = is_admin_context(execution_context) or is_admin_runtime(
+                getattr(self, "runtime_metadata", None)
+            )
+            if not is_admin:
+                return denied_tool_result(tool_name)
+
         # Step 2: 执行工具
         try:
             tool_func = self.tool_registry[tool_name]
@@ -534,10 +532,22 @@ class ToolExecutor:
 
             # Inject runtime context under an internal name so tool schemas can
             # still expose user-facing parameters named "context" (e.g. grep).
-            if execution_context:
-                result = await tool_func(__execution_context=execution_context, **tool_args)
-            else:
-                result = await tool_func(**tool_args)
+            from app.services.context_trajectory import current_context_step
+            from app.services.model_trajectory import trajectory_tool_scope
+
+            run_id = getattr(self, "resource_run_id", None)
+            step = current_context_step(run_id=run_id) if run_id else None
+            started = time.monotonic() if step is not None else None
+            try:
+                with trajectory_tool_scope(tool_call_id):
+                    if execution_context:
+                        result = await tool_func(__execution_context=execution_context, **tool_args)
+                    else:
+                        result = await tool_func(**tool_args)
+            finally:
+                if step is not None and started is not None:
+                    step.record("tool_attempt", tool=tool_name, tool_call_id=tool_call_id,
+                                duration_ms=round((time.monotonic() - started) * 1000, 2))
 
             # Step 4: 标准化返回结果
             observation = self._normalize_result(tool_name, result)
@@ -870,10 +880,6 @@ class ToolExecutor:
         """
         # 如果工具已经返回标准格式
         if isinstance(result, dict) and "success" in result:
-            # ✅ 增强：为失败的参数错误添加详细提示
-            if not result.get("success", True):
-                result = self._enhance_error_with_hint(tool_name, result)
-
             # 添加摘要（如果没有）
             # 对于返回 result 字段的工具（详细结果已传递给LLM），不需要添加 summary
             if "summary" not in result and "result" not in result:
@@ -957,80 +963,6 @@ class ToolExecutor:
         if isinstance(data, str):
             return f"✅ {tool_name} 成功，返回 {len(data)} 字符"
 
-    def _enhance_error_with_hint(
-        self,
-        tool_name: str,
-        result: Dict[str, Any]
-    ) -> Dict[str, Any]:
-        """
-        为工具执行失败的结果增强错误消息，添加参数提示
-
-        策略：
-        - 检测参数错误
-        - 添加参数提示（bash工具除外）
-        - 保持错误消息简洁但信息完整
-
-        Args:
-            tool_name: 工具名称
-            result: 工具返回的原始结果
-
-        Returns:
-            增强后的结果字典
-        """
-        # bash工具不需要参数提示
-        if tool_name == "bash":
-            return result
-
-        error = result.get("error", "")
-        error_type = result.get("error_type", "")
-
-        # 检测是否是参数错误
-        is_param_error = (
-            "不支持的" in error or
-            "无效" in error or
-            "Invalid" in error_type or
-            "Missing" in error_type or
-            "required" in error.lower() or
-            "参数" in error
-        )
-
-        if is_param_error:
-            # 提取工具的参数信息（如果有的话）
-            tool_info = self._get_tool_param_info(tool_name, result)
-            param_hint = tool_info.get("hint", "")
-            valid_values = tool_info.get("valid_values", "")
-
-            # 构建增强的错误消息
-            enhanced_error = error
-
-            if param_hint:
-                enhanced_error += f"\n\n{param_hint}"
-
-            if valid_values:
-                enhanced_error += f"\n\n支持的值: {', '.join(valid_values)}"
-
-            result["error"] = enhanced_error
-
-        return result
-
-    def _get_tool_param_info(self, tool_name: str, result: Dict[str, Any] = None) -> Dict[str, Any]:
-        """
-        获取工具的参数信息（用于生成错误提示）
-
-        Args:
-            tool_name: 工具名称
-            result: 工具执行结果（可选，用于从错误消息推断参数类型）
-
-        Returns:
-            {
-                "hint": "参数说明",
-                "valid_values": ["end", "start", ...]
-            }
-        """
-        return {}
-
-        return f"✅ {tool_name} 成功"
-
     def list_available_tools(self) -> List[str]:
         """
         列出可用工具
@@ -1077,7 +1009,6 @@ class ToolExecutor:
                 session_id=self.memory_manager.session_id,
                 iteration=iteration,
                 data_manager=self.data_context_manager,
-                task_list=self.task_list
             )
 
             # ✅ 为 call_sub_agent 工具添加额外的依赖
@@ -1097,7 +1028,6 @@ class ToolExecutor:
                 "execution_context_created",
                 session_id=context.session_id,
                 iteration=iteration,
-                has_task_list=self.task_list is not None,
                 has_scheduled_task_context=bool(context.scheduled_task_context),
             )
             return context

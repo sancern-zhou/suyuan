@@ -39,6 +39,84 @@ async def test_rejected_shared_claim_never_becomes_local_ownership():
 
 
 @pytest.mark.asyncio
+async def test_non_superseding_register_waits_for_active_run_without_cancelling_it():
+    # 后台唤醒回合的"活跃回合让路"：只排队，不置取消事件、不改写取消原因。
+    store = InMemoryCancellationStateStore()
+    registry = CancellationRegistry(store)
+    active = await registry.register("s")
+    assert await registry.attach_run_id("s", active, "run-active")
+    waiter = asyncio.ensure_future(registry.register("s", supersede=False))
+    try:
+        await asyncio.sleep(0.05)
+        assert not waiter.done()
+        assert not active.is_set()
+        assert await registry.pause_reason("s", active) is None
+        assert registry._handles["s"].cancel_event is active
+
+        await registry.unregister("s", active)
+        woken = await asyncio.wait_for(waiter, timeout=2.0)
+        # 在跑回合自然收尾后让路方才接棒，拿到的是未被取消的全新句柄。
+        assert woken is not active
+        assert not woken.is_set()
+    finally:
+        waiter.cancel()
+        if "s" in registry._handles:
+            await registry.unregister("s", registry._handles["s"].cancel_event)
+
+
+@pytest.mark.asyncio
+async def test_non_superseding_register_queues_behind_run_that_registers_first():
+    from datetime import datetime
+
+    from app.agent.runtime.cancellation import RunHandle
+
+    registry = CancellationRegistry(InMemoryCancellationStateStore())
+    active = await registry.register("s")
+    active_finished = registry._handles["s"].finished
+    waiter = asyncio.ensure_future(registry.register("s", supersede=False))
+    try:
+        # 旧回合收尾的瞬间，新用户回合抢先登记：让路方必须排到它后面，
+        # 而不是用顶替语义把它取消。
+        newcomer = asyncio.Event()
+        registry._handles["s"] = RunHandle(
+            session_id="s", cancel_event=newcomer, started_at=datetime.now()
+        )
+        active_finished.set()
+        await asyncio.sleep(0.05)
+        assert not waiter.done()
+        assert not newcomer.is_set()
+
+        await registry.unregister("s", newcomer)
+        woken = await asyncio.wait_for(waiter, timeout=2.0)
+        assert woken is not newcomer
+    finally:
+        waiter.cancel()
+        if "s" in registry._handles:
+            await registry.unregister("s", registry._handles["s"].cancel_event)
+
+
+@pytest.mark.asyncio
+async def test_default_register_still_supersedes_active_run():
+    # 新用户回合的既有语义不变：同会话在跑回合被顶替取消，并等它收尾后才接棒。
+    registry = CancellationRegistry(InMemoryCancellationStateStore())
+    active = await registry.register("s")
+
+    async def finish_active_run():
+        await asyncio.sleep(0.05)
+        await registry.unregister("s", active)
+
+    finisher = asyncio.ensure_future(finish_active_run())
+    replacement = await asyncio.wait_for(registry.register("s"), timeout=2.0)
+    await finisher
+    try:
+        assert active.is_set()
+        assert replacement is not active
+        assert not replacement.is_set()
+    finally:
+        await registry.unregister("s", replacement)
+
+
+@pytest.mark.asyncio
 async def test_runtime_stops_before_execution_when_registration_fails(monkeypatch):
     from app.agent.runtime.agent_runtime import AgentRuntime
     from app.agent.runtime import agent_runtime as module
@@ -163,6 +241,8 @@ async def test_native_stream_fallback_only_before_any_observable_event(monkeypat
         def _build_anthropic_api_params(self, **kwargs): return {"messages": kwargs["messages"]}
         def provider_http_timeout(self, **kwargs): return 1
         def _is_context_overflow_error(self, error): return False
+        # 直接委托真实实现：预算收敛规则随生产代码演进，桩里复刻会再次漂移失配。
+        _resolve_output_limits = staticmethod(LLMService._resolve_output_limits)
 
     monkeypatch.setattr("app.services.llm_service.get_cooldown_failure", lambda provider: None)
     monkeypatch.setattr("app.services.llm_service.mark_provider_cooldown", lambda *args: None)

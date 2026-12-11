@@ -81,8 +81,10 @@ single-chart specifications selected by the routing table below.
 - Xuchang city district-level AQI or pollutant map (xuchang project only):
   read `xuchang-district-map.md` and use `chart_type: "xuchang_district_map"`.
 - City-level choropleth for any other Chinese region (cross-province,
-  national, or ring/grouped cities): read `city-boundary-map.md` and use
-  `chart_type: "city_boundary_map"`.
+  national, or ring/grouped cities), or a station-level concentration/AQI
+  interpolation map (point records with longitude/latitude): read
+  `city-boundary-map.md` and use `chart_type: "city_boundary_map"`
+  (`options.render_mode: "idw"` for the interpolated surface).
 
 First match the seven supported business types. In every mode, these types MUST
 use `create_business_chart`; do not reimplement their templates in Python or
