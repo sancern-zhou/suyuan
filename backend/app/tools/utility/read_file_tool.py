@@ -112,7 +112,7 @@ class ReadFileTool(LLMTool):
             name="read_file",
             description=(
                 "读取已有的文档、源码、配置、图片或目录；大文本用 grep 或 offset/limit；"
-                "图片默认以原生多模态附件返回，不调用 OCR；需要兼容旧流程时显式关闭附件。"
+                "图片默认以原生多模态附件返回，不调用 OCR，并附带 data.analysis 内容摘要（由对话模型单独提取），摘要随原图进入下一轮；需要兼容旧流程时显式关闭附件。"
                 ".json/.csv/.xlsx 等结构化数据文件改用 execute_python（load_data 或 json.load）读取，不要用 read_file；不返回base64。"
                 "不从知识库导出原文、不注册资源、也不创建统一预览；知识库原文必须调用 knowledge_document_reader。"
                 "不要读取查询或分析工具返回的会话数据文件；少量结果已由查询工具完整返回，大量结果使用 execute_python 处理。"
@@ -791,22 +791,86 @@ class ReadFileTool(LLMTool):
             "local_path": str(file_path),
             "mime_type": mime_type,
         }
+        data: Dict[str, Any] = {
+            "type": "multimodal_attachment",
+            "format": file_path.suffix[1:].lower(),
+            "size": file_size,
+        }
+        summary_text = "图片已挂载，将在下一轮以原生多模态输入提供。"
+        try:
+            analysis = await self._summarize_image_with_conversation_model(file_path, mime_type)
+            if analysis:
+                data["analysis"] = analysis
+                data["analysis_source"] = "conversation_model"
+                summary_text += "已附图片内容摘要。"
+        except Exception as exc:  # noqa: BLE001 — 摘要失败不应影响图片挂载
+            data["analysis_error"] = str(exc)[:200]
+            logger.warning("read_file_image_summary_failed", path=str(file_path), error=str(exc))
+
         return {
             "success": True,
             "status": "success",
             "type": "multimodal_attachment",
-            "data": {
-                "type": "multimodal_attachment",
-                "format": file_path.suffix[1:].lower(),
-                "size": file_size,
-            },
+            "data": data,
             "attachments": [attachment],
-            "summary": "图片已挂载，将在下一轮以原生多模态输入提供。",
+            "summary": summary_text,
             "metadata": {
                 "schema_version": "v2.0",
                 "tool_name": "read_file",
             },
         }
+
+    async def _summarize_image_with_conversation_model(
+        self,
+        file_path: Path,
+        mime_type: str,
+    ) -> str:
+        """Use the conversation model once to extract a compact image summary."""
+        import base64
+
+        from app.agent.runtime.multimodal import _downscale_image
+        from app.services.bailian_multimodal import build_anthropic_image_block
+        from app.services.llm_service import llm_service
+
+        raw = file_path.read_bytes()
+        # 复用运行时同一降采样口径：大图先缩到长边 1568 再上传，避免摘要调用重复发送原图。
+        shrunk, mime_type = _downscale_image(raw, mime_type)
+        encoded = base64.b64encode(shrunk).decode("ascii")
+        image_block = build_anthropic_image_block(
+            f"data:{mime_type};base64,{encoded}"
+        )
+        prompt = (
+            "完整读取这张图片并输出简洁的结构化摘要。"
+            "如果包含表格：先输出表标题/期次，再输出完整表头，然后按列顺序逐行输出所有列的值；"
+            "不要遗漏列，不要计算，保留原始小数位、尾随零和单位；同比等百分比列也按原样保留。"
+            "如果是图表：输出标题、坐标轴、图例和关键数据。"
+            "如果是普通图片：概括主要内容、文字和关键信息。"
+            "只依据图片内容输出，不推测、不补全。"
+        )
+        response = await asyncio.wait_for(
+            llm_service.chat_anthropic(
+                messages=[
+                    {
+                        "role": "user",
+                        "content": [
+                            image_block,
+                            {"type": "text", "text": prompt},
+                        ],
+                    }
+                ],
+                max_tokens=1200,
+                temperature=0,
+            ),
+            timeout=60,
+        )
+        parts = []
+        for block in response.get("content", []) or []:
+            if isinstance(block, dict):
+                if block.get("type") == "text" and block.get("text"):
+                    parts.append(str(block["text"]))
+            elif getattr(block, "type", None) == "text" and getattr(block, "text", None):
+                parts.append(str(block.text))
+        return "\n".join(parts).strip()
 
     async def _read_pdf(
         self,
