@@ -11,6 +11,7 @@ import structlog
 
 from app.tools.base.tool_interface import LLMTool, ToolCategory
 from app.tools.guangdong.component_query.component_station_resolver import resolve_component_station
+from app.utils.query_window_limits import describe_span_rule, describe_time_granularity
 from app.utils.vocs_api_client import get_voc_api_client
 
 if TYPE_CHECKING:
@@ -32,7 +33,8 @@ class GetOFPTop10Tool(LLMTool):
                 "用于识别臭氧生成关键活性物种与贡献截断点（如累计到 80% 的物种数）。"
                 "仅支持单站点，多站点在同一轮并行多次调用；"
                 "站点名→编码映射内置（组分站点编码以 b 结尾，与常规监测站点是两套体系）。"
-                "类别级 OFP 时序用 get_vocs_ofp。"
+                + describe_span_rule()
+                + "类别级 OFP 时序用 get_vocs_ofp。"
             ),
             "parameters": {
                 "type": "object",
@@ -61,7 +63,7 @@ class GetOFPTop10Tool(LLMTool):
                     "time_granularity": {
                         "type": "integer",
                         "enum": [1, 2, 3, 5],
-                        "description": "统计粒度：1小时（默认），2日，3月，5年；小时窗口不超过24小时",
+                        "description": describe_time_granularity(heading="统计粒度"),
                         "default": 1
                     },
                     "data_type": {

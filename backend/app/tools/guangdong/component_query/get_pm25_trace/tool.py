@@ -19,6 +19,7 @@ from app.tools.guangdong.component_query.component_semantics import (
 )
 from app.tools.guangdong.component_query.component_station_resolver import resolve_component_station
 from app.utils.particulate_api_client import get_particulate_api_client
+from app.utils.query_window_limits import describe_span_rule, span_limit_label
 
 if TYPE_CHECKING:
     from app.agent.context import ExecutionContext
@@ -44,7 +45,8 @@ class GetPM25TraceTool(LLMTool):
                 "注意：数值数据仅审核数据（data_type=1）且小时粒度返回，"
                 "其他口径返回占位符；元素可得性取决于站点仪器配置，"
                 "返回占位符按该站无此元素数据交付。"
-                "地壳六元素（Al/Si/Ca/Fe/Ti/K）扬尘指向用 get_pm25_crustal。"
+                + describe_span_rule(hourly_only=True)
+                + "地壳六元素（Al/Si/Ca/Fe/Ti/K）扬尘指向用 get_pm25_crustal。"
             ),
             "parameters": {
                 "type": "object",
@@ -78,7 +80,7 @@ class GetPM25TraceTool(LLMTool):
                     },
                     "time_granularity": {
                         "type": "integer",
-                        "description": "固定为 0（小时数值口径）；其他值返回占位符，保持默认即可",
+                        "description": f"固定为 0（{span_limit_label('hour')}，仅小时粒度有数值）；其他值返回占位符，保持默认即可",
                         "default": 0
                     },
                     "elements": {

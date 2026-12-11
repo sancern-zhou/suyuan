@@ -18,6 +18,7 @@ from app.tools.guangdong.component_query.component_semantics import (
 )
 from app.tools.guangdong.component_query.component_station_resolver import resolve_component_station
 from app.utils.particulate_api_client import get_particulate_api_client
+from app.utils.query_window_limits import describe_span_rule, describe_time_granularity
 
 if TYPE_CHECKING:
     from app.agent.context import ExecutionContext
@@ -40,7 +41,8 @@ class GetPM25RecoveryTool(LLMTool):
                 "站点名→编码映射内置（组分站点编码以 b 结尾，与常规监测站点是两套体系）；"
                 "每次只查询一个组分站点，多站点在同一轮并行多次调用；"
                 "数值口径以小时粒度为主，其他粒度返回占位符时按该口径无数据交付。"
-                "离线自算重构用 calculate_reconstruction（输入查询工具落盘数据）；"
+                + describe_span_rule()
+                + "离线自算重构用 calculate_reconstruction（输入查询工具落盘数据）；"
                 "优先使用本工具的官方口径。"
             ),
             "parameters": {
@@ -70,7 +72,7 @@ class GetPM25RecoveryTool(LLMTool):
                     "time_granularity": {
                         "type": "integer",
                         "enum": [1, 2, 3, 5],
-                        "description": "统计粒度：1小时（默认，数值口径），2日，3月，5年",
+                        "description": describe_time_granularity() + "；数值口径以小时粒度为主",
                         "default": 1
                     },
                     "data_type": {

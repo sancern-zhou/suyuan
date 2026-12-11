@@ -12,6 +12,7 @@ import structlog
 from app.tools.base.tool_interface import LLMTool, ToolCategory
 from app.tools.guangdong.component_query.component_semantics import OFP_CATEGORY_ORDER
 from app.tools.guangdong.component_query.component_station_resolver import resolve_component_station
+from app.utils.query_window_limits import describe_span_rule, describe_time_granularity
 from app.utils.vocs_api_client import get_voc_api_client
 
 if TYPE_CHECKING:
@@ -32,9 +33,9 @@ class GetVOCsOFPTool(LLMTool):
                 "OVOCs/卤代烃/有机硫各类别与 TVOC 的 OFP 时序及浓度百分比，"
                 "用于臭氧生成主导类别识别与 VOCs 活性分析。"
                 "站点名→编码映射内置（组分站点编码以 b 结尾，与常规监测站点是两套体系）；"
-                "每次只查询一个组分站点，多站点在同一轮并行多次调用；"
-                "小时粒度单次查询窗口不超过 24 小时。"
-                "物种级 OFP Top10 与累计贡献用 get_ofp_top10。"
+                "每次只查询一个组分站点，多站点在同一轮并行多次调用。"
+                + describe_span_rule()
+                + "物种级 OFP Top10 与累计贡献用 get_ofp_top10。"
             ),
             "parameters": {
                 "type": "object",
@@ -63,7 +64,7 @@ class GetVOCsOFPTool(LLMTool):
                     "time_granularity": {
                         "type": "integer",
                         "enum": [1, 2, 3, 5],
-                        "description": "统计粒度：1小时（默认），2日，3月，5年；小时窗口不超过24小时",
+                        "description": describe_time_granularity(heading="统计粒度"),
                         "default": 1
                     },
                     "data_type": {
