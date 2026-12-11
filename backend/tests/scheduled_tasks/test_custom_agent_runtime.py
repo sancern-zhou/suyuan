@@ -367,6 +367,28 @@ def test_round_progress_failed_results_never_count():
     assert progress is False
 
 
+def test_round_progress_empty_status_does_not_count_as_progress():
+    # 0 行查询不应被当成“有进展”；否则空查会无限重置无进展熔断。
+    record = {
+        "tool_name": "execute_crawler_sql_query",
+        "tool_input": {"sql": "SELECT ... WHERE Tsno IN (...)"},
+        "result": {"success": True, "status": "empty", "data": []},
+    }
+    progress, _ = _round_progress([record], None)
+    assert progress is False
+
+
+def test_round_progress_mixed_empty_and_success_still_counts():
+    empty = {
+        "tool_name": "execute_crawler_sql_query",
+        "tool_input": {"sql": "SELECT ..."},
+        "result": {"success": True, "status": "empty", "data": []},
+    }
+    ok = _tool_record(success=True)
+    progress, _ = _round_progress([empty, ok], None)
+    assert progress is True
+
+
 def test_round_progress_empty_records_keep_baseline():
     _, baseline = _round_progress([_tool_record()], None)
     progress, kept = _round_progress([], baseline)
