@@ -15,6 +15,8 @@ from structlog import get_logger
 from app.auth.dependencies import require_admin_user, require_current_user
 from app.auth.models import CurrentUser
 from app.services.jiangsu_smart_event import JiangsuSmartEventService, SmartEventUpstreamError
+from app.services.jiangsu_smart_event_workbench import WORKBENCH_REVIEW_COLUMNS, workbench_event_fields
+from app.services.task_review import load_reviews
 from app.tools.jiangsu.alarm_order_types import (
     build_clue_json,
     platform_order_type_catalog,
@@ -229,6 +231,36 @@ async def get_smart_event_task(
     return {"task": task}
 
 
+@router.get("/workbench")
+async def list_smart_event_workbench(
+    keyword: str | None = Query(default=None, max_length=120),
+    site: str | None = Query(default=None, max_length=255),
+    status: str | None = Query(default=None, max_length=32),
+    event_type: str | None = Query(default=None, max_length=120),
+    event_types: list[str] | None = Query(default=None),
+    level: str | None = Query(default=None, max_length=32),
+    decision: str | None = Query(default=None, max_length=64),
+    date_from: str | None = Query(default=None, description="完成日期起（YYYY-MM-DD）"),
+    date_to: str | None = Query(default=None, description="完成日期止（YYYY-MM-DD，含当日）"),
+    stage: str | None = Query(default=None, max_length=16, description="队列阶段：空=未结束，all=全部"),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    user: CurrentUser = Depends(require_current_user),
+) -> dict:
+    """智能事件工作台队列：已出 AI 研判的事件联当前审核记录，按阶段计数与分页。
+
+    行上带审核状态、AI 建议、增量研判状态与行内操作可用性（派单 / 事件反馈 / 归档）。
+    """
+    try:
+        return await JiangsuSmartEventService().list_workbench_events(
+            keyword=keyword, site=site, status=status, event_type=event_type, event_types=event_types,
+            level=level, decision=decision, date_from=date_from, date_to=date_to, stage=stage,
+            limit=limit, offset=offset,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
 @router.get("/{event_id}")
 async def get_smart_event(
     event_id: str,
@@ -254,6 +286,31 @@ async def get_smart_event(
     event["platform_order_type_label"] = platform_order_type_label(order_type)
     return await asyncio.to_thread(
         _json, {"event": event, "platform_order_types": platform_order_type_catalog()}
+    )
+
+
+@router.get("/{event_id}/workbench")
+async def get_smart_event_workbench(
+    event_id: str,
+    user: CurrentUser = Depends(require_current_user),
+) -> Response:
+    """智能事件工作台详情：事件、当前审核记录与派单预填一次给齐。
+
+    审核记录只带当前版本（``history`` 逐版带全量提交，不进工作台详情）。
+    """
+    service = JiangsuSmartEventService()
+    event = await service.get_event(event_id)
+    if event is None:
+        raise HTTPException(status_code=404, detail="smart_event_not_found")
+    review = None
+    if event.get("review_id"):
+        reviews = await asyncio.to_thread(
+            load_reviews, [event["review_id"]], columns=WORKBENCH_REVIEW_COLUMNS
+        )
+        review = reviews.get(event["review_id"])
+    event.update(workbench_event_fields(event, review))
+    return await asyncio.to_thread(
+        _json, {"event": event, "review": review, "platform_order_types": platform_order_type_catalog()}
     )
 
 

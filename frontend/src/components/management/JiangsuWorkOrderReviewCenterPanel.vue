@@ -294,7 +294,6 @@
           :human-decision="humanDecision"
           :narrative="faultNarrative.byNode"
           :chain-nodes="faultNarrative.nodes"
-          @open-qc="openTimelineQc"
         />
         <!-- 运维填报弹窗已下线：申报/处置记录/附件固定在左栏原始工单里展示 -->
 
@@ -1556,12 +1555,7 @@ const qcStepSummary = computed(() => {
     ? `${steps.length} 步全部完成`
     : `${steps.length} 步：${parts.join('、')}`
 })
-// 从质控节点跳到「其他证据」里同一任务的完整详情：先展开那一张，再滚到那张卡片
-function openTimelineQc(id) {
-  selectedNodeId.value = id
-  openQcDetail()
-}
-
+// 独立详情布局仍在「其他证据」里展开完整质控任务；工作台时间线由节点弹窗直接展示。
 function openQcDetail() {
   const key = selectedNode.value?.task?.rId
   if (key !== undefined && key !== null && !expandedQcKeys.value.includes(key)) {

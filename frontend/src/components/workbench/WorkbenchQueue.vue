@@ -73,6 +73,7 @@
 
     <form
       v-if="actionPanel"
+      ref="panelRef"
       class="wbq-action-panel"
       role="dialog"
       :aria-label="`${actionPanel.action.label}操作`"
@@ -84,18 +85,42 @@
         <span>{{ actionPanel.item.title }}</span>
       </p>
       <p v-if="actionPanel.action.confirm" class="wbq-action-confirm">{{ actionPanel.action.confirm }}</p>
-      <label v-if="actionPanel.action.reason" class="wbq-action-reason">
-        <span>{{ actionPanel.action.reason.label || '原因' }}</span>
-        <textarea
-          ref="reasonInput"
-          v-model="actionReason"
-          :disabled="actionBusy"
-          :placeholder="actionPanel.action.reason.placeholder || ''"
-          :required="actionPanel.action.reason.required !== false"
-          maxlength="4000"
-          rows="3"
-        />
-      </label>
+      <div class="wbq-action-fields">
+        <label
+          v-for="field in panelFields"
+          :key="field.key"
+          :class="['wbq-action-field', `is-${field.type}`]"
+        >
+          <span>{{ field.label }}</span>
+          <select
+            v-if="field.type === 'select'"
+            v-model="actionValues[field.key]"
+            :disabled="actionBusy"
+            :aria-label="field.label"
+            :required="field.required !== false"
+          >
+            <option v-for="option in fieldOptions(field)" :key="option.value" :value="option.value">{{ option.label }}</option>
+          </select>
+          <textarea
+            v-else-if="field.type === 'textarea'"
+            v-model="actionValues[field.key]"
+            :disabled="actionBusy"
+            :placeholder="field.placeholder || ''"
+            :required="field.required !== false"
+            :maxlength="field.maxlength || 4000"
+            rows="3"
+          />
+          <input
+            v-else
+            v-model="actionValues[field.key]"
+            type="text"
+            :disabled="actionBusy"
+            :placeholder="field.placeholder || ''"
+            :required="field.required !== false"
+            :maxlength="field.maxlength || 240"
+          >
+        </label>
+      </div>
       <p v-if="actionError" class="wbq-action-error" role="alert">{{ actionError }}</p>
       <div class="wbq-action-buttons">
         <button type="button" :disabled="actionBusy" @click="cancelAction">取消</button>
@@ -171,7 +196,17 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useWorkbenchContext } from './useWorkbench.js'
-import { WORKBENCH_SOURCE_LABELS, WORKBENCH_STAGES, WORKBENCH_STAGE_LABELS } from './workbenchCore.js'
+import {
+  WORKBENCH_SOURCE_LABELS,
+  WORKBENCH_STAGES,
+  WORKBENCH_STAGE_LABELS,
+  actionFieldOptions,
+  actionFields,
+  actionPayload,
+  actionValuesValid,
+  actionsColumnWidth,
+  initialActionValues
+} from './workbenchCore.js'
 
 const props = defineProps({
   // 场景在定义的 queue 里声明的筛选与列。列留空时用骨架的默认四列。
@@ -195,7 +230,9 @@ const listRef = ref(null)
 const filterDefs = computed(() => props.filters || [])
 const columns = computed(() => {
   const base = props.columns.length ? props.columns : DEFAULT_COLUMNS
-  return props.rowActions.length ? [...base, { key: '__actions', label: '操作', width: 140 }] : base
+  return props.rowActions.length
+    ? [...base, { key: '__actions', label: '操作', width: actionsColumnWidth(props.rowActions) }]
+    : base
 })
 const advancedOpen = ref(false)
 const isSearchFilter = filter => filter.type === 'text' && filter.key === 'keyword'
@@ -265,21 +302,20 @@ const cellText = (column, item) => {
 const cellStyle = column => (column.width ? { flex: `0 1 ${column.width}px` } : { flex: '1 1 96px', minWidth: '96px' })
 
 // 行内操作：声明 when 的动作只对匹配行显示；close 动作不拦冒泡，让行点击选中并把浮层收起。
+// 需要确认或填写的动作就地展开面板：reason 是单个多行文本的简写，fields 是多字段表单。
 const actionPanel = ref(null)
-const actionReason = ref('')
+const actionValues = ref({})
 const actionError = ref('')
 const actionBusy = ref(false)
 const actionMessage = ref(null)
-const reasonInput = ref(null)
+const panelRef = ref(null)
+const panelFields = computed(() => actionFields(actionPanel.value?.action))
+const fieldOptions = field => actionFieldOptions(field, actionPanel.value?.item)
 let actionSeq = 0
 let actionMessageTimer = null
 
 const actionsOf = item => props.rowActions.filter(action => !action.when || action.when(item))
-const canSubmitAction = computed(() => {
-  const reason = actionPanel.value?.action?.reason
-  if (!reason || reason.required === false) return true
-  return Boolean(actionReason.value.trim())
-})
+const canSubmitAction = computed(() => actionValuesValid(actionPanel.value?.action, actionValues.value))
 
 function onAction(action, item, event) {
   // 详情等 open 动作交给骨架：选中工作项并进入详情（下拉里同时收起浮层）
@@ -292,10 +328,11 @@ function onAction(action, item, event) {
   // close 动作交给行点击：选中工作项后由骨架收起浮层
   if (action.close) return
   actionError.value = ''
-  actionReason.value = ''
-  if (action.confirm || action.reason) {
+  actionValues.value = {}
+  if (action.confirm || actionFields(action).length) {
     actionPanel.value = { action, item }
-    if (action.reason) nextTick(() => reasonInput.value?.focus())
+    actionValues.value = initialActionValues(action, item)
+    nextTick(() => panelRef.value?.querySelector('select, textarea, input')?.focus())
     return
   }
   void runAction(action, item, {})
@@ -304,14 +341,14 @@ function onAction(action, item, event) {
 function cancelAction() {
   if (actionBusy.value) return
   actionPanel.value = null
-  actionReason.value = ''
+  actionValues.value = {}
   actionError.value = ''
 }
 
 function submitAction() {
   if (!actionPanel.value || actionBusy.value || !canSubmitAction.value) return
   const { action, item } = actionPanel.value
-  void runAction(action, item, { reason: actionReason.value.trim() })
+  void runAction(action, item, actionPayload(action, actionValues.value))
 }
 
 async function runAction(action, item, payload) {
@@ -323,7 +360,7 @@ async function runAction(action, item, payload) {
     await action.run(item, payload)
     if (seq !== actionSeq) return
     actionPanel.value = null
-    actionReason.value = ''
+    actionValues.value = {}
     showActionMessage('ok', action.success || '操作成功')
     await wb.load({ retainSelection: true })
   } catch (error) {
@@ -492,8 +529,13 @@ watch(() => wb.currentId, async () => {
 .wbq-action-title { display: flex; gap: 8px; align-items: baseline; margin: 0; font-size: 12px; color: var(--text-1, #1f2937); }
 .wbq-action-title span { overflow: hidden; color: var(--text-2, #475569); text-overflow: ellipsis; white-space: nowrap; }
 .wbq-action-confirm { margin: 0; color: var(--text-2, #475569); font-size: 12px; line-height: 18px; }
-.wbq-action-reason { display: flex; flex-direction: column; gap: 4px; color: var(--text-2, #475569); font-size: 12px; }
-.wbq-action-reason textarea {
+/* 表单字段两列排布，多行文本通栏 */
+.wbq-action-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; }
+.wbq-action-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; color: var(--text-2, #475569); font-size: 12px; }
+.wbq-action-field.is-textarea { grid-column: 1 / -1; }
+.wbq-action-field select,
+.wbq-action-field textarea,
+.wbq-action-field input {
   box-sizing: border-box;
   width: 100%;
   padding: 6px 8px;
@@ -503,7 +545,13 @@ watch(() => wb.currentId, async () => {
   color: inherit;
   font: inherit;
   font-size: 12px;
-  resize: vertical;
+}
+.wbq-action-field select,
+.wbq-action-field input { height: 30px; }
+.wbq-action-field textarea { resize: vertical; }
+@media (max-width: 720px) {
+  .wbq-action-fields { grid-template-columns: minmax(0, 1fr); }
+  .wbq-action-field.is-textarea { grid-column: auto; }
 }
 .wbq-action-error { margin: 0; color: #cf1322; font-size: 12px; }
 .wbq-action-buttons { display: flex; justify-content: flex-end; gap: 6px; }

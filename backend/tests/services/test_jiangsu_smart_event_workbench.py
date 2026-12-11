@@ -1,0 +1,503 @@
+"""智能事件工作台队列：阶段口径、库内查询与文件模式、派单预填。"""
+import asyncio
+from contextlib import asynccontextmanager
+from datetime import datetime
+
+import pytest
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.schema import CreateTable
+
+
+@compiles(JSONB, "sqlite")
+def compile_jsonb_as_sqlite_json(type_, compiler, **kwargs):
+    return "JSON"
+
+
+from app.db.models.jiangsu_smart_event_db import SmartEventDB, SmartEventTaskDB
+from app.db.models.jiangsu_task_review_db import TaskReviewDB
+from app.services import jiangsu_smart_event_db as smart_event_db
+from app.services.jiangsu_smart_event_workbench import (
+    ACTIVE_CARD_STATUSES,
+    STAGE_BY_STATE,
+    STAGE_ORDER,
+    WORKBENCH_REVIEW_COLUMNS,
+    card_status_of,
+    day_window,
+    dispatch_draft,
+    effective_event_status,
+    matches_workbench_filters,
+    project_workbench_event,
+    review_state_of,
+    sort_key,
+    state_label,
+    states_for_stage,
+    workbench_event_fields,
+)
+
+
+def test_states_for_stage_matches_workbench_stage_vocabulary():
+    assert STAGE_ORDER == ("review", "blocked", "working", "queued", "done")
+    assert set(STAGE_BY_STATE) == {
+        "awaiting_review", "rerunning", "rejected", "rerun_failed", "archived"
+    }
+    # 默认视图只看未结束的事件；queued 只收未出研判的事件，队列为空
+    assert states_for_stage("") == ("awaiting_review", "rerunning", "rejected", "rerun_failed")
+    assert states_for_stage(None) == ("awaiting_review", "rerunning", "rejected", "rerun_failed")
+    assert states_for_stage("all") is None
+    assert states_for_stage("review") == ("awaiting_review",)
+    assert states_for_stage("blocked") == ("rejected", "rerun_failed")
+    assert states_for_stage("working") == ("rerunning",)
+    assert states_for_stage("done") == ("archived",)
+    assert states_for_stage("queued") == ()
+    with pytest.raises(ValueError, match="unknown_workbench_stage"):
+        states_for_stage("pending")
+
+
+def test_day_window_is_local_half_open_range():
+    assert day_window(None, None) == (None, None)
+    assert day_window("2026-12-10", "2026-12-10") == (
+        datetime(2026, 12, 10), datetime(2026, 12, 11),
+    )
+    assert day_window(date_from="2026-12-10")[0] == datetime(2026, 12, 10)
+    assert day_window(date_to="2026-12-10")[1] == datetime(2026, 12, 11)
+    with pytest.raises(ValueError, match="invalid_workbench_date"):
+        day_window("2026-13-01", None)
+
+
+@pytest.mark.parametrize("event_status", ["待复核", "待归档", "待反馈", "已反馈", "已归档", "未研判"])
+@pytest.mark.parametrize("archived", [False, True])
+@pytest.mark.parametrize("review_status", [None, "pending_review", "in_disposal", "rejected", "archived"])
+def test_effective_status_agrees_with_service_review_states(monkeypatch, event_status, archived, review_status):
+    """队列的有效状态必须与事件列表同口径（JiangsuSmartEventService._with_review_states）。"""
+    from app.services.jiangsu_smart_event import JiangsuSmartEventService
+    from app.services import task_review
+
+    review = {"review_id": "r1", "status": review_status} if review_status else None
+    monkeypatch.setattr(task_review, "load_reviews", lambda ids, **kwargs: {"r1": review} if review else {})
+    event = {"event_id": "e1", "event_status": event_status, "archived": archived}
+    if review_status:
+        event["review_id"] = "r1"
+    expected = JiangsuSmartEventService._with_review_states({"events": [dict(event)]})["events"][0]["event_status"]
+    assert effective_event_status(event, review) == expected
+
+
+def test_card_status_only_reads_the_latest_judgment_card():
+    failed = {"task_type": "ai_judgment", "status": "执行失败", "retry_exhausted": True, "created_at": "2026-12-10T08:00:00"}
+    # 早先轮次失败且重试耗尽，之后新一轮已排队：按最新一张算
+    assert card_status_of([failed, {"task_type": "ai_judgment", "status": "待执行", "created_at": "2026-12-10T09:00:00"}]) == "待执行"
+    # 乱序传入也按创建时间取最新
+    assert card_status_of([
+        {"task_type": "ai_judgment", "status": "已完成", "created_at": "2026-12-10T09:00:00"}, failed,
+    ]) is None
+    assert card_status_of([failed]) == "failed"
+    # 最新卡失败但还会自动重试：不算受阻
+    assert card_status_of([{**failed, "retry_exhausted": False}]) is None
+    for status in ACTIVE_CARD_STATUSES:
+        assert card_status_of([{"task_type": "ai_judgment", "status": status, "created_at": "2026-12-10T09:00:00"}]) == status
+    # 其他类型的任务卡不参与
+    assert card_status_of([{"task_type": "evidence", "status": "执行中"}]) is None
+    assert card_status_of([]) is None
+
+
+def test_review_state_precedence():
+    event = {"event_id": "e1", "event_status": "已反馈"}
+    assert review_state_of(event, {"status": "pending_review"}, "执行中") == "rerunning"
+    # 退回后增量研判失败：说清失败比说清退回更有用
+    assert review_state_of(event, {"status": "rejected"}, "failed") == "rerun_failed"
+    assert review_state_of(event, {"status": "rejected"}, None) == "rejected"
+    assert review_state_of(event, {"status": "pending_review"}, "failed") == "rerun_failed"
+    assert review_state_of(event, {"status": "pending_review"}) == "awaiting_review"
+    # 已归档优先于仍在排队的卡
+    assert review_state_of({"event_id": "e1", "event_status": "待复核"}, {"status": "archived"}, "待执行") == "archived"
+
+
+def test_state_labels():
+    assert state_label("archived", "已归档") == "已归档"
+    assert state_label("rerunning", "已反馈", "执行中") == "增量研判中"
+    assert state_label("rerunning", "已反馈", "待执行") == "待增量研判"
+    assert state_label("rejected", "待复核") == "已退回"
+    assert state_label("rerun_failed", "待复核") == "增量研判失败"
+    assert state_label("awaiting_review", "待归档") == "待归档"
+    assert state_label("awaiting_review", "") == "待复核"
+
+
+def test_row_actions_follow_backend_admission_statuses():
+    def row(event_status, review_status, card_status=None, version=1):
+        review = {"review_id": "r1", "status": review_status, "version": version, "decision": "approve",
+                  "summary": "研判结论", "updated_at": "2026-12-10T10:00:00"} if review_status else None
+        return project_workbench_event(
+            {"event_id": "e1", "event_status": event_status, "site_name": "甲站", "review_id": "r1"},
+            review, card_status=card_status,
+        )
+
+    # 待复核：派单、反馈、归档都可以
+    assert row("待复核", "pending_review")["actions"] == {"dispatch": True, "feedback": True, "archive": True}
+    assert row("已反馈", "pending_review")["actions"] == {"dispatch": True, "feedback": True, "archive": True}
+    # 待反馈（已派单）：不能再派单，反馈与归档可以
+    assert row("待反馈", "pending_review")["actions"] == {"dispatch": False, "feedback": True, "archive": True}
+    # 增量研判中：派单不看审核版本照常可派；反馈与归档等新一轮结论
+    working = row("已反馈", "rejected", "待执行")
+    assert working["actions"] == {"dispatch": True, "feedback": False, "archive": False}
+    assert (working["status"], working["review_state"], working["stage"]) == ("待增量研判", "rerunning", "working")
+    # 增量研判失败：可以重新反馈或直接派单，不能归档
+    failed = row("已反馈", "rejected", "failed")
+    assert failed["actions"] == {"dispatch": True, "feedback": True, "archive": False}
+    assert (failed["status"], failed["stage"]) == ("增量研判失败", "blocked")
+    # 已归档：处置入口全部关闭
+    archived = row("待复核", "archived")
+    assert archived["actions"] == {"dispatch": False, "feedback": False, "archive": False}
+    assert (archived["status"], archived["archived"], archived["stage"]) == ("已归档", True, "done")
+    # 已退回且没有排上增量卡：仍可反馈（会重新触发增量研判）或派单
+    assert row("已反馈", "rejected")["actions"] == {"dispatch": True, "feedback": True, "archive": False}
+    # 没有审核记录：不能归档
+    assert row("待复核", None)["actions"]["archive"] is False
+    # in_disposal 是存量状态，事件有效状态折算为待反馈
+    legacy = row("待复核", "in_disposal")
+    assert legacy["event_status"] == "待反馈" and legacy["actions"] == {"dispatch": False, "feedback": True, "archive": True}
+
+
+def test_dispatch_draft_is_prefilled_from_event_and_review():
+    draft = dispatch_draft(
+        {"site_name": "甲站", "clue_tags": [{"tag_name": "疑似雾炮喷淋"}], "ai_task_priority": "urgent",
+         "ai_data_impact": "无数据影响"},
+        {"summary": "研判结论全文"},
+    )
+    assert draft == {
+        "order_type": "FogCannon", "order_type_label": "雾炮喷淋报警", "urgency_type": "Urgent",
+        "issued_types": ["App"], "assignee": "运维处置人员", "title": "甲站智能事件处置工单",
+        "description": "研判结论全文",
+    }
+    # 没有研判结论时依次退到数据影响、线索标签、固定说明；已记录的平台类型优先
+    fallback = dispatch_draft({"site_name": "乙站", "ai_judgment": {"final_response": "研判全文"},
+                               "platform_order_type": "InstrumentFault"})
+    assert (fallback["order_type"], fallback["order_type_label"], fallback["urgency_type"]) == (
+        "InstrumentFault", "仪器故障报警", "Middle",
+    )
+    assert fallback["description"] == "研判全文" and fallback["title"] == "乙站智能事件处置工单"
+    assert dispatch_draft({"primary_clue_tag": "疑似仪器故障"})["description"] == "疑似仪器故障"
+    assert dispatch_draft({})["description"] == "请根据事件证据完成现场核查与处置。"
+    # 详情接口的装饰字段与队列预填同源
+    fields = workbench_event_fields({"site_name": "丙站", "platform_order_type": "PersonIntrusion"}, None)
+    assert fields == {
+        "platform_order_type": "PersonIntrusion", "platform_order_type_label": "人员入侵报警",
+        "dispatch_draft": dispatch_draft({"site_name": "丙站", "platform_order_type": "PersonIntrusion"}, None),
+    }
+    assert workbench_event_fields({"clue_tags": [{"tag_name": "人员闯入"}]})["platform_order_type_label"] == "人员入侵报警"
+
+
+def test_detail_review_columns_exclude_history_and_submission():
+    assert "history" not in WORKBENCH_REVIEW_COLUMNS and "submission" not in WORKBENCH_REVIEW_COLUMNS
+    assert "review_id" in WORKBENCH_REVIEW_COLUMNS
+
+
+def test_file_mode_rows_sort_by_stage_then_update_time():
+    def row(event_id, state, updated_at, **overrides):
+        base = {"event_id": event_id, "review_state": state, "updated_at": updated_at, "event_status": "待复核",
+                "event_name": event_id, "site_name": "甲站", "event_type": "数据异常", "decision": "approve"}
+        return {**base, **overrides}
+
+    rows = [
+        row("done", "archived", "2026-12-10T12:00:00"),
+        row("review-old", "awaiting_review", "2026-12-10T09:00:00"),
+        row("review-new", "awaiting_review", "2026-12-10T11:00:00"),
+        row("blocked", "rerun_failed", "2026-12-10T08:00:00"),
+        row("review-untimed", "awaiting_review", None),
+    ]
+    assert [item["event_id"] for item in sorted(rows, key=sort_key)] == [
+        "review-new", "review-old", "review-untimed", "blocked", "done",
+    ]
+    assert all(STAGE_ORDER.index(STAGE_BY_STATE[item["review_state"]]) >= 0 for item in rows)
+
+
+def test_file_mode_filters():
+    row = {
+        "event_id": "EV-1", "event_name": "甲站数据异常", "initial_event_name": "甲站数据异常", "site_id": "S1",
+        "site_name": "甲站", "event_status": "待复核", "event_type": "数据异常", "ai_suggested_level": "P1",
+        "decision": "approve", "updated_at": "2026-12-10T10:20:00",
+    }
+    assert matches_workbench_filters(row, keyword="数据")
+    assert matches_workbench_filters(row, keyword=" s1 ")
+    assert matches_workbench_filters(row, site="甲站", status="待复核", event_types=["数据异常"],
+                                     decision="approve", date_from="2026-12-10", date_to="2026-12-10")
+    assert not matches_workbench_filters(row, keyword="乙站")
+    assert not matches_workbench_filters(row, site="乙站")
+    assert not matches_workbench_filters(row, status="已归档")
+    assert not matches_workbench_filters(row, event_type="站房环境")
+    assert not matches_workbench_filters(row, level="P3")
+    assert not matches_workbench_filters(row, decision="reject")
+    assert not matches_workbench_filters(row, date_from="2026-12-11")
+    assert not matches_workbench_filters(row, date_to="2026-12-09")
+    # 缺少更新时间的行不受日期窗口排除
+    assert matches_workbench_filters({**row, "updated_at": None}, date_from="2026-12-11")
+
+
+def _file_service(monkeypatch, store, reviews):
+    """文件模式的队列不碰磁盘：事件库与审核记录都从内存给。"""
+    from app.services import task_review
+    from app.services.jiangsu_smart_event import JiangsuSmartEventService
+
+    service = JiangsuSmartEventService.__new__(JiangsuSmartEventService)
+    monkeypatch.setattr(service, "_load_list_store", lambda: store)
+    monkeypatch.setattr(task_review, "load_reviews", lambda ids, **kwargs: reviews)
+    return service
+
+
+def _stored(event_id, status, review_id, updated, **extra):
+    return {
+        "event_id": event_id, "event_status": status, "review_id": review_id, "site_name": "甲站",
+        "event_name": event_id, "event_type": "数据异常", "ai_suggested_level": "P1", "updated_at": updated, **extra,
+    }
+
+
+STORE = {
+    "events": [
+        _stored("review-1", "待复核", "r1", "2026-12-10T09:00:00"),
+        _stored("review-2", "待复核", "r2", "2026-12-10T11:00:00"),
+        _stored("feedback", "已反馈", "r3", "2026-12-10T12:00:00"),
+        _stored("archived", "已归档", "r4", "2026-12-10T07:00:00"),
+        _stored("unjudged", "未研判", None, "2026-12-10T14:00:00"),
+    ],
+    "tasks": [
+        {"task_id": "t3", "event_id": "feedback", "task_type": "ai_judgment", "status": "待执行",
+         "created_at": "2026-12-10T12:01:00"},
+    ],
+}
+REVIEWS = {
+    "r1": {"review_id": "r1", "status": "pending_review", "version": 1, "decision": "approve", "summary": "结论 1",
+           "updated_at": "2026-12-10T10:00:00"},
+    "r2": {"review_id": "r2", "status": "pending_review", "version": 1, "decision": "needs_action",
+           "updated_at": "2026-12-10T11:00:00"},
+    "r3": {"review_id": "r3", "status": "rejected", "version": 2, "decision": "reject",
+           "updated_at": "2026-12-10T12:00:00"},
+    "r4": {"review_id": "r4", "status": "archived", "version": 2, "updated_at": "2026-12-10T07:30:00"},
+}
+
+
+async def test_file_mode_queue_counts_filters_and_pages(monkeypatch):
+    service = _file_service(monkeypatch, STORE, REVIEWS)
+    default_view = await asyncio.to_thread(
+        service._list_workbench_events_from_files, states=states_for_stage(""), limit=10, offset=0,
+        keyword=None, site=None, status=None, event_type=None, event_types=None, level=None,
+        decision=None, date_from=None, date_to=None,
+    )
+    assert [row["event_id"] for row in default_view["events"]] == ["review-2", "review-1", "feedback"]
+    assert default_view["total"] == 3
+    assert default_view["counts"] == {"review": 2, "blocked": 0, "working": 1, "queued": 0, "done": 1}
+    assert default_view["filters"] == {"sites": ["甲站"], "types": ["数据异常"], "statuses": sorted(["待复核", "已归档"])}
+    working = default_view["events"][2]
+    assert (working["status"], working["review_state"]) == ("待增量研判", "rerunning")
+    # 更新时间取审核记录的（没有审核记录时退回事件的）
+    assert [row["updated_at"] for row in default_view["events"]] == [
+        "2026-12-10T11:00:00", "2026-12-10T10:00:00", "2026-12-10T12:00:00",
+    ]
+
+    everything = await asyncio.to_thread(
+        service._list_workbench_events_from_files, states=states_for_stage("all"), limit=2, offset=2,
+        keyword=None, site=None, status=None, event_type=None, event_types=None, level=None,
+        decision=None, date_from=None, date_to=None,
+    )
+    assert [row["event_id"] for row in everything["events"]] == ["feedback", "archived"] and everything["total"] == 4
+    only_approve = await asyncio.to_thread(
+        service._list_workbench_events_from_files, states=states_for_stage("all"), limit=10, offset=0,
+        keyword=None, site=None, status=None, event_type=None, event_types=None, level=None,
+        decision="approve", date_from=None, date_to=None,
+    )
+    assert [row["event_id"] for row in only_approve["events"]] == ["review-1"]
+
+
+async def test_list_workbench_events_falls_back_to_file_store_and_adds_order_types(monkeypatch):
+    from app.services import jiangsu_smart_event_db as smart_event_db
+
+    service = _file_service(monkeypatch, STORE, REVIEWS)
+    monkeypatch.setattr(smart_event_db, "smart_event_db_enabled", lambda: False)
+    payload = await service.list_workbench_events(stage="review")
+    assert [row["event_id"] for row in payload["events"]] == ["review-2", "review-1"]
+    assert payload["platform_order_types"] == [
+        {"value": "PersonIntrusion", "label": "人员入侵报警"},
+        {"value": "FogCannon", "label": "雾炮喷淋报警"},
+        {"value": "InstrumentFault", "label": "仪器故障报警"},
+    ]
+    with pytest.raises(ValueError, match="unknown_workbench_stage"):
+        await service.list_workbench_events(stage="pending")
+
+
+def _event(event_id, *, site, status, review_id=None, event_type="数据异常", clue=None, updated,
+           occurred="2026-12-10T06:00:00"):
+    return SmartEventDB(
+        event_id=event_id,
+        data={
+            "event_id": event_id, "event_status": status, "review_id": review_id,
+            "clue_tags": [{"tag_name": clue}] if clue else [], "ai_task_priority": "normal",
+            "ai_data_impact": "无数据影响", "clue_count": 2,
+        },
+        event_name=f"{site}{event_type}", initial_event_name=f"{site}{event_type}", event_status=status,
+        event_type=event_type, ai_event_type=event_type, ai_suggested_level="P1", site_id=f"code-{site}",
+        site_name=site, event_start_time=datetime.fromisoformat(occurred),
+        latest_occurrence_time=datetime.fromisoformat(occurred), updated_at=datetime.fromisoformat(updated),
+    )
+
+
+def _card(task_id, event_id, status, created, *, exhausted=False):
+    return SmartEventTaskDB(
+        task_id=task_id, event_id=event_id, status=status, created_at=datetime.fromisoformat(created),
+        data={"task_type": "ai_judgment", "retry_exhausted": exhausted},
+    )
+
+
+def _review(review_id, subject_id, status, *, version=1, decision="approve", updated):
+    return TaskReviewDB(
+        review_id=review_id, subject_id=subject_id, event_id=subject_id, category="智能事件", status=status,
+        decision=decision, summary=f"{subject_id} 研判结论", version=version,
+        updated_at=datetime.fromisoformat(updated),
+    )
+
+
+async def _create_tables(engine, *tables):
+    # smart_events 的有效时间索引带 NULLS LAST，SQLite 建不了；测试只验证查询结果，不建索引
+    async with engine.begin() as connection:
+        for table in tables:
+            await connection.run_sync(lambda conn, table=table: conn.execute(CreateTable(table)))
+
+
+@pytest.fixture
+async def workbench_db(tmp_path, monkeypatch):
+    engine = create_async_engine(f"sqlite+aiosqlite:///{(tmp_path / 'workbench.db').as_posix()}")
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+
+    @asynccontextmanager
+    async def isolated_session():
+        async with sessions() as session:
+            yield session
+
+    monkeypatch.setattr("app.db.sync_bridge.bridge_session", isolated_session)
+    await _create_tables(engine, SmartEventDB.__table__, SmartEventTaskDB.__table__, TaskReviewDB.__table__)
+    async with sessions() as session:
+        session.add_all([
+            _event("review-a", site="甲站", status="待复核", review_id="r-a", clue="疑似雾炮喷淋",
+                   updated="2026-12-10T09:55:00"),
+            _event("review-b", site="乙站", status="待归档", review_id="r-b", event_type="站房环境",
+                   updated="2026-12-10T11:05:00"),
+            _event("review-dispatch", site="丙站", status="待反馈", review_id="r-f", updated="2026-12-10T09:05:00"),
+            _event("review-missing", site="丁站", status="待复核", review_id="r-missing",
+                   updated="2026-12-09T08:30:00"),
+            _event("working", site="甲站", status="已反馈", review_id="r-c", updated="2026-12-10T12:05:00"),
+            _event("failed", site="丙站", status="已反馈", review_id="r-d", updated="2026-12-10T13:05:00"),
+            # 事件表状态列滞后：归档只记在审核记录上
+            _event("archived", site="戊站", status="待复核", review_id="r-e", updated="2026-12-10T07:00:00"),
+            _event("unjudged", site="己站", status="未研判", updated="2026-12-10T14:00:00"),
+        ])
+        session.add_all([
+            _review("r-a", "review-a", "pending_review", version=2, updated="2026-12-10T10:00:00"),
+            _review("r-b", "review-b", "pending_review", decision="needs_evidence", updated="2026-12-10T11:00:00"),
+            _review("r-f", "review-dispatch", "pending_review", updated="2026-12-10T09:00:00"),
+            _review("r-c", "working", "rejected", version=3, decision="reject", updated="2026-12-10T12:00:00"),
+            _review("r-d", "failed", "rejected", version=2, decision="reject", updated="2026-12-10T13:00:00"),
+            _review("r-e", "archived", "archived", updated="2026-12-10T07:30:00"),
+        ])
+        session.add_all([
+            # review-a 早先一轮失败且重试耗尽，之后新一轮已完成：按最新一张卡算，不算受阻
+            _card("t-a-1", "review-a", "执行失败", "2026-12-10T08:00:00", exhausted=True),
+            _card("t-a-2", "review-a", "已完成", "2026-12-10T09:50:00"),
+            _card("t-c", "working", "待执行", "2026-12-10T12:00:00"),
+            _card("t-d", "failed", "执行失败", "2026-12-10T13:00:00", exhausted=True),
+        ])
+        await session.commit()
+    try:
+        yield smart_event_db
+    finally:
+        await engine.dispose()
+
+
+def _ids(payload):
+    return [row["event_id"] for row in payload["events"]]
+
+
+@pytest.mark.asyncio
+async def test_workbench_query_counts_stages_and_pages_in_stage_order(workbench_db):
+    default_view = await workbench_db.query_workbench_events_async(states=states_for_stage(""))
+    assert default_view["counts"] == {"review": 4, "blocked": 1, "working": 1, "queued": 0, "done": 1}
+    assert default_view["total"] == 6
+    # 阶段置顶顺序同工作台骨架：待我处理 → 受阻 → 处理中 → 已结束
+    assert _ids(default_view) == ["review-b", "review-a", "review-dispatch", "review-missing", "failed", "working"]
+
+    first = await workbench_db.query_workbench_events_async(states=states_for_stage(""), limit=2)
+    second = await workbench_db.query_workbench_events_async(states=states_for_stage(""), limit=2, offset=2)
+    assert _ids(first) == ["review-b", "review-a"] and first["total"] == 6
+    assert _ids(second) == ["review-dispatch", "review-missing"] and second["total"] == 6
+
+    everything = await workbench_db.query_workbench_events_async(states=states_for_stage("all"))
+    assert everything["total"] == 7 and _ids(everything)[-1] == "archived"
+    assert _ids(await workbench_db.query_workbench_events_async(states=states_for_stage("done"))) == ["archived"]
+    assert _ids(await workbench_db.query_workbench_events_async(states=states_for_stage("blocked"))) == ["failed"]
+    empty = await workbench_db.query_workbench_events_async(states=states_for_stage("queued"))
+    assert empty["events"] == [] and empty["total"] == 0
+
+
+@pytest.mark.asyncio
+async def test_workbench_rows_carry_review_state_and_actions(workbench_db):
+    payload = await workbench_db.query_workbench_events_async(states=states_for_stage("all"), limit=50)
+    rows = {row["event_id"]: row for row in payload["events"]}
+    assert "unjudged" not in rows
+
+    review_a = rows["review-a"]
+    assert (review_a["status"], review_a["event_status"], review_a["review_state"], review_a["stage"]) == (
+        "待复核", "待复核", "awaiting_review", "review",
+    )
+    assert (review_a["review_id"], review_a["review_version"], review_a["decision"]) == ("r-a", 2, "approve")
+    assert review_a["ai_summary"] == "review-a 研判结论"
+    assert review_a["actions"] == {"dispatch": True, "feedback": True, "archive": True}
+    assert review_a["updated_at"] == "2026-12-10T10:00:00"
+    assert review_a["dispatch_draft"]["order_type"] == "FogCannon"
+    assert review_a["dispatch_draft"]["description"] == "review-a 研判结论"
+    assert review_a["dispatch_draft"]["title"] == "甲站智能事件处置工单"
+    assert (review_a["site_name"], review_a["site_id"], review_a["event_type"], review_a["ai_suggested_level"]) == (
+        "甲站", "code-甲站", "数据异常", "P1",
+    )
+
+    assert rows["review-b"]["status"] == "待归档" and rows["review-b"]["decision"] == "needs_evidence"
+    assert rows["review-dispatch"]["actions"] == {"dispatch": False, "feedback": True, "archive": True}
+    working = rows["working"]
+    assert (working["status"], working["review_state"], working["stage"]) == ("待增量研判", "rerunning", "working")
+    assert working["actions"] == {"dispatch": True, "feedback": False, "archive": False}
+    failed = rows["failed"]
+    assert (failed["status"], failed["event_status"], failed["stage"]) == ("增量研判失败", "待复核", "blocked")
+    assert failed["actions"] == {"dispatch": True, "feedback": True, "archive": False}
+    archived = rows["archived"]
+    assert (archived["status"], archived["archived"], archived["stage"]) == ("已归档", True, "done")
+    assert archived["actions"] == {"dispatch": False, "feedback": False, "archive": False}
+    # 审核记录缺失的历史事件：照常列出，但按"没有审核记录"处理，不提供归档
+    missing = rows["review-missing"]
+    assert missing["review_id"] == "r-missing" and missing["review_status"] is None
+    assert missing["actions"] == {"dispatch": True, "feedback": True, "archive": False}
+    assert missing["updated_at"] == "2026-12-09T08:30:00"
+
+
+@pytest.mark.asyncio
+async def test_workbench_filters_apply_to_rows_and_counts(workbench_db):
+    by_site = await workbench_db.query_workbench_events_async(site="甲站")
+    assert _ids(by_site) == ["review-a", "working"]
+    assert by_site["counts"] == {"review": 1, "blocked": 0, "working": 1, "queued": 0, "done": 0}
+    assert by_site["total"] == 2
+
+    assert _ids(await workbench_db.query_workbench_events_async(keyword="站房环境")) == ["review-b"]
+    assert _ids(await workbench_db.query_workbench_events_async(keyword="code-丙站", states=states_for_stage("all"))) == [
+        "review-dispatch", "failed",
+    ]
+    assert _ids(await workbench_db.query_workbench_events_async(status="待反馈")) == ["review-dispatch"]
+    assert _ids(await workbench_db.query_workbench_events_async(decision="reject")) == ["failed", "working"]
+    assert _ids(await workbench_db.query_workbench_events_async(event_types=["站房环境"])) == ["review-b"]
+    assert _ids(await workbench_db.query_workbench_events_async(level="P2")) == []
+
+    day = await workbench_db.query_workbench_events_async(date_from="2026-12-10", date_to="2026-12-10")
+    assert "review-missing" not in _ids(day) and day["counts"]["review"] == 3
+    assert _ids(await workbench_db.query_workbench_events_async(date_from="2026-12-11", states=states_for_stage("all"))) == []
+    # 筛选项取自已出研判的全部事件，不随其他条件收缩
+    assert by_site["filters"] == {
+        "sites": sorted(["甲站", "乙站", "丙站", "丁站", "戊站"]),
+        "types": ["数据异常", "站房环境"],
+        "statuses": sorted(["待复核", "待归档", "待反馈", "已归档"]),
+    }
+    with pytest.raises(ValueError, match="invalid_workbench_date"):
+        await workbench_db.query_workbench_events_async(date_from="not-a-date")

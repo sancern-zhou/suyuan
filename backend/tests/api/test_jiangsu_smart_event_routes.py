@@ -1,8 +1,81 @@
+import json
+
+import pytest
+from fastapi import HTTPException
+
 from app.core.routing import ROUTER_REGISTRY
 
 
 def test_smart_event_router_is_registered():
     assert any(spec.module == "app.api.jiangsu_smart_event_routes" for spec in ROUTER_REGISTRY)
+
+
+def test_smart_event_router_exposes_workbench_queue_and_detail_routes():
+    from app.api.jiangsu_smart_event_routes import router
+
+    paths = [route.path for route in router.routes]
+    methods_by_path = {route.path: tuple(sorted(route.methods or [])) for route in router.routes}
+    assert methods_by_path["/api/jiangsu/smart-events/workbench"] == ("GET",)
+    assert methods_by_path["/api/jiangsu/smart-events/{event_id}/workbench"] == ("GET",)
+    # /workbench 必须排在 /{event_id} 之前，否则被当成事件编号
+    assert paths.index("/api/jiangsu/smart-events/workbench") < paths.index("/api/jiangsu/smart-events/{event_id}")
+
+
+async def test_workbench_queue_route_maps_argument_errors_to_422(monkeypatch):
+    from app.api import jiangsu_smart_event_routes as routes
+    from app.services import jiangsu_smart_event_db as smart_event_db
+
+    # 参数在取数前校验：不接数据库，协程在当前事件循环上直接跑
+    async def passthrough(coroutine):
+        return await coroutine
+
+    monkeypatch.setattr(smart_event_db, "smart_event_db_enabled", lambda: True)
+    monkeypatch.setattr("app.db.sync_bridge.run_db_async", passthrough)
+    for query in ({"stage": "pending"}, {"date_from": "2026-13-01"}, {"date_to": "not-a-date"}):
+        with pytest.raises(HTTPException) as rejected:
+            await routes.list_smart_event_workbench(user=None, **query)
+        assert rejected.value.status_code == 422
+
+
+async def test_smart_event_workbench_detail_returns_current_review_and_dispatch_draft(monkeypatch):
+    from app.api import jiangsu_smart_event_routes as routes
+
+    event = {"event_id": "e1", "event_status": "待复核", "review_id": "r1", "site_name": "甲站",
+             "clue_tags": [{"tag_name": "疑似雾炮喷淋"}]}
+    review = {"review_id": "r1", "status": "pending_review", "version": 2, "sections": [], "history": [{"big": True}]}
+
+    class FakeService:
+        async def get_event(self, event_id, **query):
+            assert event_id == "e1"
+            return dict(event)
+
+    captured = {}
+
+    def fake_load_reviews(ids, *, columns=None):
+        captured["ids"], captured["columns"] = ids, columns
+        return {"r1": review}
+
+    monkeypatch.setattr(routes, "JiangsuSmartEventService", FakeService)
+    monkeypatch.setattr(routes, "load_reviews", fake_load_reviews)
+    response = await routes.get_smart_event_workbench("e1", user=None)
+    payload = json.loads(response.body)
+    assert captured["ids"] == ["r1"]
+    assert "history" not in captured["columns"] and "sections" in captured["columns"]
+    assert payload["review"] == review
+    assert payload["platform_order_types"][0] == {"value": "PersonIntrusion", "label": "人员入侵报警"}
+    assert payload["event"]["platform_order_type"] == "FogCannon"
+    assert payload["event"]["platform_order_type_label"] == "雾炮喷淋报警"
+    assert payload["event"]["dispatch_draft"]["title"] == "甲站智能事件处置工单"
+    # 装饰字段写回的是返回给前端的副本，原始事件对象不被改动
+    assert "dispatch_draft" not in event
+
+    async def missing(event_id, **query):
+        return None
+
+    monkeypatch.setattr(routes, "JiangsuSmartEventService", type("MissingService", (), {"get_event": staticmethod(missing)}))
+    with pytest.raises(HTTPException) as not_found:
+        await routes.get_smart_event_workbench("e404", user=None)
+    assert not_found.value.status_code == 404
 
 
 def test_smart_event_router_exposes_human_closure_routes():

@@ -302,6 +302,248 @@ async def query_events_overview_async(
     }
 
 
+async def query_workbench_events_async(
+    *,
+    keyword=None,
+    site=None,
+    status=None,
+    event_type=None,
+    event_types=None,
+    level=None,
+    decision=None,
+    date_from=None,
+    date_to=None,
+    states=None,
+    limit=50,
+    offset=0,
+) -> dict:
+    """工作台队列：已出 AI 研判的事件联当前审核记录，按阶段计数与分页。
+
+    与 ``query_events_overview_async`` 的区别：只收带 ``review_id`` 的事件，行上带
+    审核状态 / 版本 / AI 建议与增量研判卡状态（工作台据此决定行内操作的可用性），
+    分页与各阶段数量都在库内完成。有效状态与阶段的判定口径同
+    ``jiangsu_smart_event_workbench``。
+    """
+    from sqlalchemy import Boolean, and_, case, func, or_
+
+    from app.db.models.jiangsu_smart_event_db import SmartEventDB, SmartEventTaskDB
+    from app.db.models.jiangsu_task_review_db import TaskReviewDB
+    from app.db.sync_bridge import bridge_session
+    from app.services.jiangsu_smart_event_workbench import (
+        ACTIVE_CARD_STATUSES,
+        REVIEW_STATES,
+        STAGE_BY_STATE,
+        STAGE_ORDER,
+        day_window,
+        project_workbench_event,
+    )
+
+    date_lo, date_hi = day_window(date_from, date_to)
+    async with bridge_session() as session:
+        closed = or_(
+            SmartEventDB.archived.is_(True),
+            SmartEventDB.event_status == "已归档",
+            TaskReviewDB.status == "archived",
+        )
+        # 增量研判状态只看最新一张研判卡：早先轮次失败且重试耗尽的卡不盖住之后的新一轮研判
+        card_match = (
+            SmartEventTaskDB.event_id == SmartEventDB.event_id,
+            SmartEventTaskDB.data["task_type"].astext == "ai_judgment",
+        )
+        latest_created = (
+            select(func.max(SmartEventTaskDB.created_at)).where(*card_match).correlate(SmartEventDB).scalar_subquery()
+        )
+
+        def latest_card_value(column):
+            return (
+                select(column).where(*card_match, SmartEventTaskDB.created_at == latest_created)
+                .order_by(SmartEventTaskDB.created_at.desc()).limit(1).correlate(SmartEventDB).scalar_subquery()
+            )
+
+        latest_card_status = latest_card_value(SmartEventTaskDB.status)
+        active_card = latest_card_status.in_(ACTIVE_CARD_STATUSES)
+        exhausted_card = and_(
+            latest_card_status == "执行失败",
+            # JSON 布尔的文本形式两种库不一样（PG 'true' / SQLite 1），转成布尔再判断
+            func.cast(latest_card_value(SmartEventTaskDB.data["retry_exhausted"].astext), Boolean).is_(True),
+        )
+        event_status = case(
+            (closed, "已归档"),
+            (and_(TaskReviewDB.status == "in_disposal",
+                  or_(SmartEventDB.event_status.is_(None),
+                      SmartEventDB.event_status != "已反馈")), "待反馈"),
+            (TaskReviewDB.status == "rejected", "待复核"),
+            else_=SmartEventDB.event_status,
+        )
+        review_state = case(
+            (closed, "archived"),
+            (active_card, "rerunning"),
+            (exhausted_card, "rerun_failed"),
+            (TaskReviewDB.status == "rejected", "rejected"),
+            else_="awaiting_review",
+        )
+        # review_state 是单值表达式，各分支互斥
+        stage = case({review_state == state: STAGE_BY_STATE[state] for state in REVIEW_STATES}, else_="review")
+        event_type_col = func.coalesce(SmartEventDB.ai_event_type, SmartEventDB.event_type)
+        site_col = func.coalesce(func.nullif(SmartEventDB.site_name, ""), SmartEventDB.site_id)
+        # 队列按更新时间排序与筛选：审核记录的更新时间（研判完成 / 人工处置），没有审核记录时退回事件更新时间
+        updated_at = func.coalesce(TaskReviewDB.updated_at, SmartEventDB.updated_at)
+        join_condition = SmartEventDB.data["review_id"].astext == TaskReviewDB.review_id
+        judged = func.coalesce(SmartEventDB.data["review_id"].astext, "") != ""
+
+        clauses = [judged]
+        if keyword:
+            pattern = f"%{str(keyword).strip().lower()}%"
+            clauses.append(or_(*[column.ilike(pattern) for column in (
+                SmartEventDB.event_id, SmartEventDB.event_name, SmartEventDB.initial_event_name,
+                SmartEventDB.site_name, SmartEventDB.site_id,
+            )]))
+        if site:
+            clauses.append(or_(SmartEventDB.site_name == site, SmartEventDB.site_id == site))
+        if status:
+            clauses.append(event_status == status)
+        type_values = [str(item).strip() for item in (event_types or []) if str(item).strip()]
+        if type_values:
+            clauses.append(event_type_col.in_(type_values))
+        elif event_type:
+            clauses.append(event_type_col == event_type)
+        if level:
+            clauses.append(SmartEventDB.ai_suggested_level == level)
+        if decision:
+            clauses.append(TaskReviewDB.decision == decision)
+        if date_lo is not None:
+            clauses.append(updated_at >= date_lo)
+        if date_hi is not None:
+            clauses.append(updated_at < date_hi)
+
+        # 只取行内展示与派单预填要用的字段，不整份读事件文档（文档含研判全文）
+        base = select(
+            SmartEventDB.event_id.label("event_id"),
+            SmartEventDB.event_name.label("event_name"),
+            SmartEventDB.initial_event_name.label("initial_event_name"),
+            SmartEventDB.site_id.label("site_id"),
+            SmartEventDB.site_name.label("site_name"),
+            event_type_col.label("event_type"),
+            SmartEventDB.ai_suggested_level.label("ai_suggested_level"),
+            SmartEventDB.data["ai_data_impact"].astext.label("ai_data_impact"),
+            SmartEventDB.data["ai_task_priority"].astext.label("ai_task_priority"),
+            SmartEventDB.data["manual_final_event_type"].astext.label("manual_final_event_type"),
+            SmartEventDB.primary_clue_tag.label("primary_clue_tag"),
+            SmartEventDB.source_alarm_rule_type.label("source_alarm_rule_type"),
+            SmartEventDB.data["clue_tags"].label("clue_tags"),
+            SmartEventDB.event_start_time.label("event_start_time"),
+            _time_column(SmartEventDB).label("occurred_at"),
+            SmartEventDB.data["pending_delta"].label("pending_delta"),
+            SmartEventDB.data["clue_count"].astext.label("clue_count_text"),
+            SmartEventDB.data["platform_order_type"].astext.label("platform_order_type"),
+            SmartEventDB.data["platform_order_code"].astext.label("platform_order_code"),
+            SmartEventDB.data["review_id"].astext.label("event_review_id"),
+            TaskReviewDB.review_id.label("review_id"),
+            TaskReviewDB.status.label("review_status"),
+            TaskReviewDB.version.label("review_version"),
+            TaskReviewDB.decision.label("decision"),
+            TaskReviewDB.summary.label("summary"),
+            TaskReviewDB.updated_at.label("review_updated_at"),
+            TaskReviewDB.human_decision.label("human_decision"),
+            event_status.label("event_status"),
+            review_state.label("review_state"),
+            stage.label("stage"),
+            updated_at.label("updated_at"),
+        ).outerjoin(TaskReviewDB, join_condition).where(*clauses).subquery()
+
+        grouped = (await session.execute(
+            select(base.c.stage, func.count()).select_from(base).group_by(base.c.stage)
+        )).all()
+        counts = dict.fromkeys(STAGE_ORDER, 0)
+        counts.update({row[0]: row[1] for row in grouped})
+        selected = list(states) if states is not None else list(REVIEW_STATES)
+        # 一个阶段可能对应多个状态（受阻 = 已退回 / 增量研判失败），按阶段去重后再合计
+        total = sum(counts[stage] for stage in {STAGE_BY_STATE[state] for state in selected})
+
+        page_rows = []
+        if selected:
+            rank = case({name: index for index, name in enumerate(STAGE_ORDER)}, value=base.c.stage)
+            page_rows = (await session.execute(
+                select(base)
+                .where(base.c.review_state.in_(selected))
+                .order_by(rank, base.c.updated_at.desc().nullslast(), base.c.event_id)
+                .offset(offset).limit(limit)
+            )).mappings().all()
+
+        card_rows = []
+        if page_rows:
+            # 增量研判卡状态决定"处理中 / 受阻"：带上创建时间，只取最新一张卡的状态
+            card_rows = (await session.execute(
+                select(
+                    SmartEventTaskDB.event_id, SmartEventTaskDB.status, SmartEventTaskDB.created_at,
+                    SmartEventTaskDB.data["retry_exhausted"].astext,
+                ).where(
+                    SmartEventTaskDB.event_id.in_([row["event_id"] for row in page_rows]),
+                    SmartEventTaskDB.data["task_type"].astext == "ai_judgment",
+                )
+            )).all()
+        cards_by_event: dict[str, list[dict]] = {}
+        for event_id, card_status, created_at, exhausted in card_rows:
+            cards_by_event.setdefault(event_id, []).append({
+                "task_type": "ai_judgment", "status": card_status,
+                "created_at": created_at.isoformat() if isinstance(created_at, datetime) else created_at,
+                "retry_exhausted": str(exhausted).strip().lower() in {"true", "1"},
+            })
+
+        # 筛选项的可选值取自已出研判的全部事件，不随其他筛选条件收缩
+        sites = sorted(value for value in (await session.execute(
+            select(site_col).distinct().where(judged)
+        )).scalars() if value)
+        types = sorted(value for value in (await session.execute(
+            select(event_type_col).distinct().where(judged)
+        )).scalars() if value)
+        statuses = sorted(value for value in (await session.execute(
+            select(event_status).distinct().select_from(SmartEventDB)
+            .outerjoin(TaskReviewDB, join_condition).where(judged)
+        )).scalars() if value)
+    return {
+        "events": [
+            _workbench_row(row, cards_by_event.get(row["event_id"])) for row in page_rows
+        ],
+        "total": total,
+        "counts": counts,
+        "filters": {"sites": sites, "types": types, "statuses": statuses},
+    }
+
+
+def _workbench_row(row, cards) -> dict:
+    """把队列查询的一行还原成事件 + 审核记录，再走工作台投影（与文件模式同一出口）。"""
+    from app.services.jiangsu_smart_event_workbench import card_status_of, project_workbench_event
+
+    def text(value):
+        return value.isoformat() if isinstance(value, datetime) else value
+
+    event = {
+        key: text(row[key]) for key in (
+            "event_id", "event_name", "initial_event_name", "site_id", "site_name", "ai_data_impact",
+            "ai_task_priority", "manual_final_event_type", "primary_clue_tag", "source_alarm_rule_type",
+            "clue_tags", "event_start_time", "occurred_at", "pending_delta", "platform_order_type",
+            "platform_order_code", "event_status",
+        )
+    }
+    event["latest_occurrence_time"] = event.pop("occurred_at")
+    event["review_id"] = row["event_review_id"] or None
+    event["ai_event_type"], event["event_type"] = row["event_type"], None
+    event["ai_suggested_level"] = row["ai_suggested_level"]
+    event["clue_count"] = int(row["clue_count_text"]) if str(row["clue_count_text"] or "").isdigit() else None
+    event["archived"] = row["event_status"] == "已归档"
+    event["updated_at"] = text(row["updated_at"])
+    # 审核记录缺失（历史数据）时按"没有审核记录"处理，不伪造一条
+    review = None
+    if row["review_id"] is not None:
+        review = {
+            "review_id": row["review_id"], "status": row["review_status"], "version": row["review_version"],
+            "decision": row["decision"], "summary": row["summary"], "human_decision": row["human_decision"],
+            "updated_at": text(row["review_updated_at"]) or event["updated_at"],
+        }
+    return project_workbench_event(event, review, card_status=card_status_of(cards))
+
+
 async def load_evidence_async(event_ids: list[str]) -> dict[str, dict]:
     """Fetch the heavy legacy evidence payloads for the given events."""
     from app.db.models.jiangsu_smart_event_db import SmartEventDB

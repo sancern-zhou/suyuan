@@ -152,7 +152,7 @@
               <span class="fault-ai-tag">AI 解读</span>{{ pinned ? narrative[node.id].text : narrativeBrief(node.id) }}
             </p>
             <p v-if="pinned && node.remark" class="fault-popup-note">{{ node.remark }}</p>
-            <button v-if="pinned && node.kind === 'qc'" type="button" class="fault-text-button" @click="openQc(node)">查看质控详情</button>
+            <button v-if="pinned && node.kind === 'qc'" type="button" class="fault-text-button" aria-haspopup="dialog" @click="openQc(node, $event)">查看质控详情</button>
           </div>
           <small v-if="!pinned && current.nodes.length > popupEvents.length" class="fault-popup-hint">另有 {{ current.nodes.length - popupEvents.length }} 条事件，点击查看</small>
         </template>
@@ -164,17 +164,9 @@
           <small v-if="!pinned && allReadings.length > readings.length" class="fault-popup-hint">另有 {{ allReadings.length - readings.length }} 项小时值</small>
         </dl>
         <template v-if="pinned">
-          <button v-if="minuteEvidence?.series.length" type="button" class="fault-text-button" :aria-expanded="minuteOpen" @click="minuteOpen = !minuteOpen">
-            {{ minuteOpen ? '收起 5 分钟原始曲线' : '查看 5 分钟原始曲线' }}
+          <button v-if="minuteEvidence?.series.length" type="button" class="fault-text-button" aria-haspopup="dialog" @click="openMinute($event)">
+            查看 5 分钟原始曲线
           </button>
-          <ReviewTimeSeriesChart
-            v-if="minuteOpen && minuteEvidence?.series.length"
-            :series="minuteEvidence.series"
-            :initial-window="[minuteEvidence.focus.start, minuteEvidence.focus.end]"
-            :source-label="minuteEvidence.sourceLabel"
-            granularity="5min"
-            :height="174"
-          />
         </template>
       </div>
     </div>
@@ -201,6 +193,52 @@
         <small v-else-if="item.plot">取证窗口外</small>
       </p>
     </div>
+
+    <!-- 节点详情留在当前工作台：完整图表在大弹窗中展示，不展开小浮层，也不切换其他证据页。 -->
+    <Teleport to="body">
+      <div
+        v-if="detailDialog"
+        class="fault-detail-overlay"
+        @click.self="closeDetail()"
+        @keydown.esc.stop.prevent="closeDetail()"
+        @keydown.tab="trapDetailFocus"
+      >
+        <section
+          ref="detailRoot"
+          class="fault-detail-dialog"
+          :class="`is-${detailDialog.kind}`"
+          role="dialog"
+          aria-modal="true"
+          :aria-labelledby="detailTitleId"
+          tabindex="-1"
+        >
+          <header class="fault-detail-heading">
+            <div>
+              <strong :id="detailTitleId">{{ detailDialog.title }}</strong>
+              <small v-if="detailDialog.subtitle">{{ detailDialog.subtitle }}</small>
+            </div>
+            <button ref="detailClose" type="button" class="fault-close" aria-label="关闭详情" @click="closeDetail()">×</button>
+          </header>
+          <div class="fault-detail-body">
+            <ReviewTimeSeriesChart
+              v-if="detailDialog.kind === 'minute'"
+              :title="detailDialog.evidence.series[0]?.name || '5 分钟原始曲线'"
+              :series="detailDialog.evidence.series"
+              :initial-window="[detailDialog.evidence.focus.start, detailDialog.evidence.focus.end]"
+              :unit="detailDialog.evidence.unit"
+              :source-label="detailDialog.evidence.sourceLabel"
+              granularity="5min"
+              :height="360"
+            />
+            <QcTaskDetailPanel
+              v-else-if="detailDialog.kind === 'qc' && detailDialog.detail"
+              :data="{ data: { qc_task_detail: detailDialog.detail } }"
+            />
+            <p v-else class="fault-detail-empty">暂无可展示的质控详情。</p>
+          </div>
+        </section>
+      </div>
+    </Teleport>
   </section>
 </template>
 
@@ -208,8 +246,9 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import JiangsuFaultReviewPlot from './JiangsuFaultReviewPlot.vue'
 import ReviewTimeSeriesChart from '../visualization/ReviewTimeSeriesChart.vue'
+import QcTaskDetailPanel from '../visualization/QcTaskDetailPanel.vue'
 import { buildFiveMinuteSeries, supportsFiveMinutePollutant } from '../visualization/reviewFiveMinuteData.js'
-import { buildTimelineNodes, fmtClock, fmtDayClock, nodeFocus, toTime } from './jiangsuWorkOrderTimeline.js'
+import { buildTimelineNodes, fmtClock, fmtDayClock, fmtSpanFull, nodeFocus, toTime } from './jiangsuWorkOrderTimeline.js'
 import {
   faultBandSeries, faultEventGroups, faultFocusWindow, faultHourAt, faultHourTracks, faultLayout, faultPollutant,
   FAULT_NODE_LEGEND, faultNodeIcon, faultReviewEvents, faultReviewImpacts, faultReviewRange, faultVisibleTracks, faultWeatherTracks,
@@ -233,11 +272,11 @@ const props = defineProps({
   // 事件脉络里工单记录没有的节点（故障开始、处置开始…），面板按 LLM 给定的时刻合成，并入事件带
   chainNodes: { type: Array, default: () => [] },
 })
-const emit = defineEmits(['open-qc'])
 const LEFT = 53
 const RIGHT = 18
 const HOUR = 3600000
 const tooltipId = `fault-evidence-${useId()}`
+const detailTitleId = `fault-detail-${useId()}`
 const surface = ref(null)
 const shell = ref(null)
 const viewport = ref(null)
@@ -246,6 +285,9 @@ const eventBand = ref(null)
 const popup = ref(null)
 const closePoint = ref(null)
 const closeImpact = ref(null)
+const detailRoot = ref(null)
+const detailClose = ref(null)
+const detailDialog = ref(null)
 const width = ref(0)
 const availableHeight = ref(0)
 const eventBandHeight = ref(0)
@@ -257,11 +299,12 @@ const showEvents = ref(false)
 const impactNoteOpen = ref(false)
 const current = ref(null)
 const pinned = ref(false)
-const minuteOpen = ref(false)
 let observer
 let closeTimer
 let trigger
 let impactTrigger
+let detailTrigger
+let detailBodyOverflow = ''
 let suppressFocus = false
 let dismissedPoint = ''
 const pointKey = point => point ? (point.interval?.id || point.groupId || `hour:${point.at}`) : ''
@@ -398,7 +441,7 @@ const minuteEvidence = computed(() => {
     return at !== null && at >= focus.start && at <= focus.end
   })
   if (!points.some(point => point.value != null && point.value !== '')) return null
-  return { focus, series: [{ ...target, points }], sourceLabel: props.minuteData.coverage?.data_type_label || '原始监测' }
+  return { focus, series: [{ ...target, points }], unit: target.unit || '', sourceLabel: props.minuteData.coverage?.data_type_label || '原始监测' }
 })
 const popupStyle = computed(() => {
   const point = current.value
@@ -407,7 +450,9 @@ const popupStyle = computed(() => {
   // 弹窗贴着标签开，不盖住标签
   const anchor = point.box ? point.box.right : LEFT + ratioOf(point.at) * Math.max(0, width.value - LEFT - rightPad.value)
   const left = anchor + blockWidth + 16 <= width.value ? anchor + 8 : (point.box ? point.box.left : anchor) - blockWidth - 8
-  const top = Math.max(6, Math.min(point.y - 22, availableHeight.value - (pinned.value ? 286 : 152)))
+  const preferredTop = Math.max(6, Math.min(point.y - 22, availableHeight.value - (pinned.value ? 286 : 152)))
+  // 事件节点带是持续操作区：浮层只能从这里向下展开，空间不足时内部滚动，不能上溢遮挡节点图标。
+  const top = Math.max(eventBandHeight.value + 4, preferredTop)
   return {
     width: `${blockWidth}px`,
     left: `${Math.max(8, Math.min(left, width.value - blockWidth - 8))}px`,
@@ -446,7 +491,6 @@ function pin(point, target) {
   }
   trigger = target
   impactNoteOpen.value = false
-  minuteOpen.value = false
   current.value = point
   pinned.value = true
   nextTick(() => closePoint.value?.focus({ preventScroll: true }))
@@ -457,7 +501,6 @@ function closeEvidence(restoreFocus = false) {
   trigger = null
   current.value = null
   pinned.value = false
-  minuteOpen.value = false
   if (restoreFocus && lastTrigger) {
     suppressFocus = true
     lastTrigger.focus({ preventScroll: true })
@@ -542,11 +585,64 @@ function dismiss(event) {
   event.stopPropagation()
 }
 function dismissHoverOutside(event) {
-  if (event.key === 'Escape' && current.value && !pinned.value && !surface.value?.contains(event.target)) dismiss(event)
+  if (event.key !== 'Escape') return
+  if (detailDialog.value) {
+    event.preventDefault()
+    closeDetail()
+    return
+  }
+  if (current.value && !pinned.value && !surface.value?.contains(event.target)) dismiss(event)
 }
-function openQc(node) {
-  closeEvidence()
-  emit('open-qc', node.id)
+function openDetail(dialog, event) {
+  detailTrigger = event?.currentTarget || document.activeElement
+  if (!detailDialog.value) detailBodyOverflow = document.body.style.overflow
+  detailDialog.value = dialog
+  document.body.style.overflow = 'hidden'
+  nextTick(() => detailClose.value?.focus({ preventScroll: true }))
+}
+function closeDetail(restoreFocus = true) {
+  if (!detailDialog.value) return
+  const lastTrigger = detailTrigger
+  detailTrigger = null
+  detailDialog.value = null
+  document.body.style.overflow = detailBodyOverflow
+  if (restoreFocus) nextTick(() => lastTrigger?.isConnected && lastTrigger.focus({ preventScroll: true }))
+}
+function openMinute(event) {
+  const evidence = minuteEvidence.value
+  if (!evidence?.series.length) return
+  const pollutant = evidence.series[0].code || ''
+  openDetail({
+    kind: 'minute', title: '5 分钟原始曲线', evidence,
+    subtitle: [pollutant, fmtSpanFull(evidence.focus.start, evidence.focus.end)].filter(Boolean).join(' · '),
+  }, event)
+}
+function openQc(node, event) {
+  openDetail({
+    kind: 'qc', title: '质控详情', detail: node.task?.detail || null,
+    subtitle: [displayTitle(node), fmtDayClock(node.at), node.resultText].filter(Boolean).join(' · '),
+  }, event)
+}
+function trapDetailFocus(event) {
+  const root = detailRoot.value
+  if (!root) return
+  const focusable = [...root.querySelectorAll('button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')]
+    .filter(element => element.getClientRects().length > 0)
+  if (!focusable.length) {
+    event.preventDefault()
+    root.focus()
+    return
+  }
+  const first = focusable[0]
+  const last = focusable.at(-1)
+  const active = document.activeElement
+  if (event.shiftKey && (active === first || !root.contains(active))) {
+    event.preventDefault()
+    last.focus()
+  } else if (!event.shiftKey && (active === last || !root.contains(active))) {
+    event.preventDefault()
+    first.focus()
+  }
 }
 function measure() {
   const element = viewport.value
@@ -567,6 +663,7 @@ onBeforeUnmount(() => {
   document.removeEventListener('keydown', dismissHoverOutside)
   observer?.disconnect()
   cancelClose()
+  if (detailDialog.value) document.body.style.overflow = detailBodyOverflow
 })
 </script>
 
@@ -706,6 +803,50 @@ onBeforeUnmount(() => {
 .fault-impact-popover { inset: auto auto 34px 8px; width: min(330px, calc(100% - 16px)); max-height: calc(100% - 42px); overflow: auto; padding: 9px 12px; }
 .fault-impact-popover p { margin: 6px 0; }
 .fault-impact-popover small { display: block; color: var(--text-3); }
+.fault-detail-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(15, 35, 59, .46);
+}
+.fault-detail-dialog {
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  width: min(1080px, 100%);
+  max-width: 100%;
+  max-height: calc(100vh - 48px);
+  overflow: hidden;
+  border: 1px solid #c8d7e8;
+  border-radius: 10px;
+  background: var(--bg-container, #fff);
+  box-shadow: 0 20px 60px rgba(15, 35, 59, .28);
+}
+.fault-detail-dialog.is-minute { width: min(960px, 100%); }
+.fault-detail-heading {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 13px 18px;
+  border-bottom: 1px solid var(--border-2, #e3eaf2);
+}
+.fault-detail-heading > div { display: grid; gap: 4px; min-width: 0; }
+.fault-detail-heading strong { color: var(--text-1); font-size: 16px; }
+.fault-detail-heading small { color: var(--text-3); font-size: 12px; overflow-wrap: anywhere; }
+.fault-detail-body { min-height: 0; padding: 16px 18px 18px; overflow: auto; }
+.fault-detail-empty { margin: 0; padding: 48px 12px; color: var(--text-3); text-align: center; }
+@media (max-width: 680px) {
+  .fault-detail-overlay { padding: 8px; }
+  .fault-detail-dialog { max-height: calc(100vh - 16px); }
+  .fault-detail-heading { padding: 10px 12px; }
+  .fault-detail-body { padding: 12px; }
+}
 @media (max-width: 680px) {
   .fault-tools { gap: 6px; padding: 6px 8px; }
   .fault-title span { font-size: 10px; }

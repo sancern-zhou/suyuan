@@ -141,6 +141,75 @@ export function visibleTabs(tabs, item) {
   return (Array.isArray(tabs) ? tabs : []).filter(tab => !tab.when || tab.when(item))
 }
 
+// 行内操作的就地表单：动作声明 fields（多字段），或用 reason 简写一个必填的多行文本。
+export const ACTION_FIELD_TYPES = Object.freeze(['text', 'textarea', 'select'])
+
+// 场景在定义里声明的表单字段；reason 简写展开成同一个结构，提交值仍叫 reason。
+export function actionFields(action) {
+  if (Array.isArray(action?.fields)) return action.fields
+  if (!action?.reason) return []
+  return [{
+    key: 'reason',
+    type: 'textarea',
+    label: action.reason.label || '原因',
+    required: action.reason.required !== false,
+    placeholder: action.reason.placeholder || ''
+  }]
+}
+
+export function actionFieldOptions(field, item) {
+  // 场景可以在字段上给函数，打开面板时按工作项再算选项。
+  const source = typeof field.options === 'function' ? field.options(item) : field.options
+  if (Array.isArray(source)) {
+    return source.map(option => (option && typeof option === 'object' ? option : { value: option, label: String(option) }))
+  }
+  if (source && typeof source === 'object') {
+    return Object.entries(source).map(([value, label]) => ({ value, label: String(label) }))
+  }
+  return []
+}
+
+// 表单初始值取场景给的值（或按工作项算出的值）；下拉的值不在选项里时落到第一个选项，
+// 否则下拉框显示空白而模型里还留着旧值。
+export function initialActionValues(action, item) {
+  const values = {}
+  for (const field of actionFields(action)) {
+    const value = typeof field.value === 'function' ? field.value(item) : field.value
+    if (field.type === 'select') {
+      const options = actionFieldOptions(field, item)
+      values[field.key] = options.some(option => option.value === value) ? value : (options[0]?.value ?? '')
+    } else {
+      values[field.key] = value == null ? '' : String(value)
+    }
+  }
+  return values
+}
+
+export function actionValuesValid(action, values) {
+  return actionFields(action).every(field => {
+    if (field.required === false) return true
+    return String(values?.[field.key] ?? '').trim() !== ''
+  })
+}
+
+// 提交给动作的值：文本去掉首尾空白，下拉原样。
+export function actionPayload(action, values) {
+  const payload = {}
+  for (const field of actionFields(action)) {
+    const value = values?.[field.key]
+    payload[field.key] = field.type === 'select' ? value : String(value ?? '').trim()
+  }
+  return payload
+}
+
+// 队列操作列的宽度：按声明的操作按钮估宽（每个按钮 = 内边距与边框 18px + 每个字 12px，按钮间距 6px）。
+// 写死一个固定值时，四个按钮的操作列会被单元格裁掉。
+export function actionsColumnWidth(actions) {
+  return (Array.isArray(actions) ? actions : [])
+    .reduce((width, action) => width + 18 + 12 * String(action?.label || '').length, 0)
+    + 6 * Math.max(0, (Array.isArray(actions) ? actions.length : 0) - 1)
+}
+
 // 默认宽度按"标题列 + 三个固定列"估计；放不下时固定列按比例收缩，使用者可拖拽调宽。
 // conversationBall 是对话浮球距视口右侧与底部的偏移，默认停在助手浮球（右 24、下 112）的上方。
 export const LAYOUT_DEFAULTS = Object.freeze({

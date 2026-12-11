@@ -3,16 +3,17 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { test } from 'node:test'
 
+import { actionsColumnWidth, initialActionValues } from '../workbench/workbenchCore.js'
 import { validateWorkbenchDefinition } from '../workbench/workbenchRegistry.js'
 import {
   IMPACT_DECISION_LABELS,
   REVIEW_DECISION_LABELS,
-  SMART_EVENT_STATUS_OPTIONS,
+  SMART_EVENT_ROW_ACTIONS,
+  SMART_EVENT_STAGE_BY_STATE,
   createSmartEventReviewQueue,
   createWorkOrderReviewQueue,
   localDay,
-  matchesReviewFilters,
-  smartEventStageOf,
+  toSmartEventItem,
   workOrderStageOf
 } from './jiangsuReviewWorkbenchQueue.js'
 import {
@@ -74,18 +75,19 @@ test('AI 关键理由优先取新字段，历史包回退到审核意见或摘�
   assert.equal(workOrderJudgmentReason(null), '')
 })
 
-test('智能事件的阶段沿用现有业务状态再归并', () => {
-  assert.equal(smartEventStageOf(event({ status: 'pending_review' })), 'review')
-  assert.equal(smartEventStageOf(event({ status: 'in_disposal' })), 'review')
-  assert.equal(smartEventStageOf(event({ status: 'rejected' })), 'review')
-  assert.equal(smartEventStageOf(event({ status: 'archived' })), 'done')
-  // 待归档（P3）同样等人处理
-  const p3 = event({ status: 'pending_review', sections: [{ title: '等级', fields: [{ key: 'suggested_level', value: 'P3' }] }] })
-  assert.equal(smartEventStageOf(p3), 'review')
-  // 不是智能事件的行不归入
-  assert.equal(smartEventStageOf(review({ status: 'pending_review' })), undefined)
-  // 列表行没有 sections，待归档在队列的筛选里不单独列出
-  assert.deepEqual(SMART_EVENT_STATUS_OPTIONS, ['待复核', '待反馈', '已归档'])
+test('智能事件的审核状态归并到工作台阶段，与故障工单同一套阶段词表', () => {
+  assert.deepEqual(SMART_EVENT_STAGE_BY_STATE, {
+    awaiting_review: 'review', rerunning: 'working', rejected: 'blocked', rerun_failed: 'blocked', archived: 'done'
+  })
+  const stateRow = review_state => ({ event_id: 'EVT1', review_state })
+  assert.equal(toSmartEventItem(stateRow('awaiting_review')).stage, 'review')
+  assert.equal(toSmartEventItem(stateRow('rerunning')).stage, 'working')
+  assert.equal(toSmartEventItem(stateRow('rejected')).stage, 'blocked')
+  assert.equal(toSmartEventItem(stateRow('archived')).stage, 'done')
+  // 智能事件队列只收已出研判的事件，没有"待开始"的行
+  assert.equal(Object.values(SMART_EVENT_STAGE_BY_STATE).includes('queued'), false)
+  assert.throws(() => toSmartEventItem(stateRow('mystery')), /审核状态无效：mystery/)
+  assert.throws(() => toSmartEventItem({ review_state: 'archived' }), /缺少 event_id/)
 })
 
 test('工单队列读完后端 200 条一页的列表，以工单号去重、全局排序再切分前端页', async () => {
@@ -163,38 +165,131 @@ test('工单队列行操作：待人工反馈可反馈，其他状态只提供�
   }
 })
 
-test('筛选口径与任务调度中心一致：审核建议、数据处置、按本地日期的完成日期', () => {
-  const row = review({
-    decision: 'reject',
-    data_impact: [{ pollutant: 'NO', decision: 'partial_exclude' }],
-    updated_at: new Date(2026, 11, 3, 10, 0).toISOString()
-  })
-  assert.equal(matchesReviewFilters(row, {}), true)
-  assert.equal(matchesReviewFilters(row, { decision: 'reject' }), true)
-  assert.equal(matchesReviewFilters(row, { decision: 'approve' }), false)
-  assert.equal(matchesReviewFilters(row, { impact: 'partial_exclude' }), true)
-  assert.equal(matchesReviewFilters(row, { impact: 'keep' }), false)
-  const searchable = review({ site_name: '兴化站', title: '自动质控跨度不合格', summary: '建议修正剔除申报' })
-  assert.equal(matchesReviewFilters(searchable, { keyword: '兴化' }), true)
-  assert.equal(matchesReviewFilters(searchable, { keyword: 'fa1' }), true)
-  assert.equal(matchesReviewFilters(searchable, { keyword: '剔除申报' }), true)
-  assert.equal(matchesReviewFilters(searchable, { keyword: '不存在的站点' }), false)
-  assert.equal(localDay(row.updated_at), '2026-12-03')
-  assert.equal(matchesReviewFilters(row, { dateRange: { start: '2026-12-03', end: '2026-12-03' } }), true)
-  assert.equal(matchesReviewFilters(row, { dateRange: { start: '2026-12-04' } }), false)
-  assert.equal(matchesReviewFilters(row, { dateRange: { end: '2026-12-02' } }), false)
-  // 完成时间无法解析的行在有日期条件时不出现
-  assert.equal(matchesReviewFilters(review({ updated_at: 'not-a-time' }), { dateRange: { start: '2026-12-01' } }), false)
+test('完成日期按浏览器本地时区取"更新时间"所在日期', () => {
+  const updatedAt = new Date(2026, 11, 3, 10, 0).toISOString()
+  assert.equal(localDay(updatedAt), '2026-12-03')
+  assert.equal(localDay('not-a-time'), '')
+  assert.equal(localDay(''), '')
 })
 
-test('智能事件队列按现有业务状态筛选', async () => {
-  const queue = createSmartEventReviewQueue(async () => ({
-    reviews: [event({ subject_id: 'EVT1' }), event({ review_id: 'r2', subject_id: 'EVT2', status: 'in_disposal' })]
-  }))
-  const { items } = await queue.fetch({ filters: { status: '待反馈' }, stage: 'all', offset: 0, limit: 50 })
-  assert.deepEqual(items.map(item => item.subjectId), ['EVT2'])
-  assert.equal(items[0].kind, 'smart_event')
+const smartRow = overrides => ({
+  event_id: 'EVT1', event_name: '甲站数据异常', site_name: '甲站', site_id: 'S1', event_type: '数据异常',
+  ai_suggested_level: 'P1', decision: 'approve', status: '待复核', event_status: '待复核',
+  review_state: 'awaiting_review', stage: 'review', review_id: 'review_1', review_version: 2,
+  updated_at: '2026-12-10T10:00:00', actions: { dispatch: true, feedback: true, archive: true },
+  dispatch_draft: { order_type: 'InstrumentFault', urgency_type: 'Middle', issued_types: ['App'], assignee: '运维处置人员',
+    title: '甲站智能事件处置工单', description: '请根据事件证据完成现场核查与处置。' },
+  ...overrides
 })
+
+test('智能事件队列请求服务端分页：筛选、阶段、分页都交给后端，阶段数量与筛选项取返回值', async () => {
+  const requests = []
+  const rows = [
+    smartRow({ event_id: 'EVT1' }),
+    smartRow({ event_id: 'EVT2', status: '待增量研判', review_state: 'rerunning', stage: 'working', actions: { dispatch: true } })
+  ]
+  const queue = createSmartEventReviewQueue(async query => {
+    requests.push(query)
+    return {
+      events: rows.slice(0, query.limit), total: 7,
+      counts: { review: 5, blocked: 0, working: 2 },
+      filters: { sites: ['乙站', '甲站'], types: ['数据异常'], statuses: ['待复核', '已归档'] },
+      platform_order_types: [{ value: 'InstrumentFault', label: '仪器故障报警' }]
+    }
+  })
+  // 取数前筛选项为空，不会报错
+  assert.deepEqual(queue.filters.find(filter => filter.key === 'site').options(), [])
+
+  const page = await queue.fetch({
+    filters: { keyword: '甲站', site: '甲站', type: '数据异常', status: '待复核', decision: 'approve',
+      dateRange: { start: '2026-12-10', end: '2026-12-10' } },
+    stage: '', offset: 50, limit: 50
+  })
+  assert.deepEqual(requests, [{
+    keyword: '甲站', site: '甲站', status: '待复核', event_type: '数据异常', decision: 'approve',
+    date_from: '2026-12-10', date_to: '2026-12-10', stage: '', offset: 50, limit: 50
+  }])
+  assert.equal(page.total, 7)
+  // 阶段数量补齐五个阶段
+  assert.deepEqual(page.counts, { review: 5, blocked: 0, working: 2, queued: 0, done: 0 })
+  assert.deepEqual(page.items.map(item => item.subjectId), ['EVT1', 'EVT2'])
+  const [first, second] = page.items
+  assert.equal(first.kind, 'smart_event')
+  assert.equal(first.title, '甲站数据异常')
+  assert.equal(first.site, '甲站')
+  assert.equal(first.reviewId, 'review_1')
+  assert.equal(first.occurredAt, '2026-12-10T10:00:00')
+  assert.equal(queue.stageOf(first), 'review')
+  assert.equal(queue.stageOf(second), 'working')
+  assert.deepEqual(first.orderTypes, [{ value: 'InstrumentFault', label: '仪器故障报警' }])
+
+  assert.deepEqual(queue.filters.map(filter => filter.label), ['搜索', '站点', '事件类型', '事件状态', '审核建议', '完成日期'])
+  assert.deepEqual(queue.filters.find(filter => filter.key === 'site').options().map(option => option.value), ['甲站', '乙站'])
+  assert.deepEqual(queue.filters.find(filter => filter.key === 'type').options().map(option => option.label), ['数据异常'])
+  assert.deepEqual(queue.filters.find(filter => filter.key === 'status').options().map(option => option.label), ['待复核', '已归档'])
+  assert.deepEqual(queue.columns.map(column => column.label),
+    ['站点', '事件', '事件类型', '建议等级', 'AI 建议', '事件状态', '更新时间'])
+  const column = key => queue.columns.find(item => item.key === key)
+  assert.equal(column('type').format(first), '数据异常')
+  assert.equal(column('level').format(first), 'P1')
+  assert.equal(column('decision').format(first), '建议通过')
+  // 事件状态列显示业务状态（待复核 / 待归档 / 待增量研判…），而不是阶段名
+  assert.equal(column('stage').format(first), '待复核')
+  assert.equal(column('stage').format(second), '待增量研判')
+  assert.equal(column('occurredAt').format(first), '12-10 10:00')
+
+  // 阶段筛选原样交给后端（空串 = 未结束，all = 全部）
+  await queue.fetch({ filters: {}, stage: 'all', offset: 0, limit: 50 })
+  assert.equal(requests.at(-1).stage, 'all')
+})
+
+test('智能事件队列对不合规的接口数据显式报错', async () => {
+  await assert.rejects(
+    createSmartEventReviewQueue(async () => ({ events: [] })).fetch({ filters: {}, stage: '', offset: 0, limit: 50 }),
+    /智能事件队列数据格式不正确/
+  )
+  await assert.rejects(
+    createSmartEventReviewQueue(async () => ({ events: [{ review_state: 'mystery' }], total: 1, counts: {} }))
+      .fetch({ filters: {}, stage: '', offset: 0, limit: 50 }),
+    /缺少 event_id/
+  )
+})
+
+test('智能事件行操作：派单 / 事件反馈 / 归档按后端给出的可用性显示，详情常在', () => {
+  assert.deepEqual(SMART_EVENT_ROW_ACTIONS.map(action => action.key), ['dispatch', 'feedback', 'archive', 'detail'])
+  const [dispatch, feedback, archive, detail] = SMART_EVENT_ROW_ACTIONS
+  const closed = { subjectId: 'EVT9', row: smartRow({ actions: { dispatch: false, feedback: false, archive: false } }) }
+  const dispatched = { subjectId: 'EVT3', row: smartRow({ event_status: '待反馈', actions: { dispatch: false, feedback: true, archive: true } }) }
+  const rerunning = { subjectId: 'EVT4', row: smartRow({ review_state: 'rerunning', actions: { dispatch: true, feedback: false, archive: false } }) }
+  const open = { subjectId: 'EVT1', row: smartRow() }
+  for (const [item, expected] of [[open, [true, true, true]], [dispatched, [false, true, true]], [rerunning, [true, false, false]],
+    [closed, [false, false, false]], [{ subjectId: 'X', row: {} }, [false, false, false]]]) {
+    assert.deepEqual([dispatch.when(item), feedback.when(item), archive.when(item)], expected)
+    // 详情没有 when：对任何行都显示
+    assert.equal(detail.when, undefined)
+  }
+  assert.equal(detail.open, true)
+
+  // 派单是系统预填的多字段表单；报警类型的选项取列表接口返回的平台类型目录
+  assert.deepEqual(dispatch.fields.map(field => field.key), ['order_type', 'urgency_type', 'title', 'description'])
+  const item = toSmartEventItem(smartRow(), [{ value: 'InstrumentFault', label: '仪器故障报警' }])
+  assert.deepEqual(dispatch.fields.find(field => field.key === 'order_type').options(item), item.orderTypes)
+  assert.equal(dispatch.fields.find(field => field.key === 'title').value(item), '甲站智能事件处置工单')
+  assert.equal(dispatch.fields.find(field => field.key === 'description').value(item), '请根据事件证据完成现场核查与处置。')
+  // 预填的报警类型不在平台类型目录里时，表单落到第一个选项
+  const stale = toSmartEventItem(smartRow({ dispatch_draft: { ...smartRow().dispatch_draft, order_type: 'Legacy' } }),
+    [{ value: 'FogCannon', label: '雾炮喷淋报警' }])
+  assert.equal(initialActionValues(dispatch, stale).order_type, 'FogCannon')
+  assert.equal(dispatch.fields.find(field => field.key === 'urgency_type').options.length, 3)
+
+  // 事件反馈必填反馈内容；归档需二次确认，审核意见可空，绑定队列行上展示的审核版本
+  assert.match(feedback.reason.label, /反馈内容/)
+  assert.equal(feedback.reason.required, true)
+  assert.match(archive.confirm, /确认归档/)
+  assert.deepEqual(archive.fields.map(field => field.key), ['comment'])
+  assert.equal(archive.fields[0].required, false)
+})
+
 
 test('工单队列对缺少工单号的接口数据显式报错', async () => {
   const queue = createWorkOrderReviewQueue(async () => ({ orders: [order({ working_order_code: '' })], total: 1 }))
@@ -202,9 +297,14 @@ test('工单队列对缺少工单号的接口数据显式报错', async () => {
 })
 
 test('两个场景的队列定义通过骨架校验', () => {
-  for (const queue of [createWorkOrderReviewQueue(async () => ({ orders: [], total: 0 })), createSmartEventReviewQueue(async () => ({ reviews: [] }))]) {
+  const workOrder = createWorkOrderReviewQueue(async () => ({ orders: [], total: 0 }))
+  const smartEvent = createSmartEventReviewQueue(async () => ({ events: [], total: 0, counts: {} }))
+  for (const queue of [workOrder, smartEvent]) {
     assert.deepEqual(validateWorkbenchDefinition({ id: 'demo', title: '演示', queue, work: { component: {} } }), [])
   }
+  // 操作列按按钮数量估宽：智能事件四个按钮比故障工单三个按钮宽
+  assert.ok(actionsColumnWidth(smartEvent.rowActions) > actionsColumnWidth(workOrder.rowActions))
+  assert.equal(actionsColumnWidth([{ label: '通过' }, { label: '不通过' }, { label: '详情' }]), 42 + 54 + 42 + 12)
 })
 
 test('审核建议与数据处置的文案和任务调度中心、审核卡片保持一致', () => {
@@ -230,7 +330,11 @@ test('两个场景包在共享注册入口里各占一行', () => {
   assert.match(workOrder, /component: JiangsuWorkbenchFaultWorkOrderSurface/)
   const smartEvent = read('jiangsuSmartEventWorkbench.js')
   assert.match(smartEvent, /id: 'jiangsu-smart-event-review'/)
-  assert.match(smartEvent, /createSmartEventReviewQueue\(listTaskReviews\)/)
+  // 智能事件与故障工单同一套交互：队列页优先、行内处置，队列读工作台列表接口
+  assert.match(smartEvent, /createSmartEventReviewQueue\(listJiangsuSmartEventWorkbench\)/)
+  assert.match(smartEvent, /first: true/)
+  assert.match(smartEvent, /refreshInterval: 15_000/)
+  assert.doesNotMatch(smartEvent, /listTaskReviews|JiangsuWorkbenchReviewDecision/)
   assert.match(smartEvent, /component: JiangsuWorkbenchSmartEventSurface/)
 })
 
@@ -239,27 +343,23 @@ test('主工作面用定位命令嵌入现有详情视图，不带列表操作',
   assert.match(workOrder, /:workspace-command="command"/)
   assert.match(workOrder, /working_order_code: props\.item\.subjectId/)
   const smartEvent = read('JiangsuWorkbenchSmartEventSurface.vue')
-  assert.match(smartEvent, /:initial-event-id="item\.subjectId"/)
-  assert.match(smartEvent, /:workspace-command="command"/)
-  assert.match(smartEvent, /type: 'open_event_detail', event_id: props\.item\.subjectId/)
-  for (const surface of [workOrder, smartEvent]) assert.match(surface, /:show-list-actions="false"/)
+  assert.match(smartEvent, /:event-id="item\.subjectId"/)
+  assert.match(smartEvent, /:item="item"/)
+  assert.match(workOrder, /:show-list-actions="false"/)
   assert.match(workOrder, /feedback-enabled/)
   assert.doesNotMatch(workOrder, /feedback-saved/)
-  assert.match(smartEvent, /:key="revision"/)
-  assert.match(smartEvent, /useRevisionAfterDecision\(\)/)
 })
 
-test('决策栏复用审核卡片的紧凑模式并上抛处置结果', () => {
-  const decision = read('JiangsuWorkbenchReviewDecision.vue')
-  // 剔除区间已在工作台时序图上核验：决策栏不再单独勾选，点「确认归档」即视为已核验
-  assert.match(decision, /<TaskReviewPanel :review-id="item\.reviewId" compact implicit-interval-confirmation @updated="emit\('decided', \$event\)"/)
-  // 故障工单的通过/不通过在队列操作列，通用决策栏继续服务智能事件。
+test('两个场景都在队列操作列处置，不再有决策栏', () => {
+  // 故障工单的通过/不通过、智能事件的派单/事件反馈/归档都在队列操作列
   const workOrder = read('jiangsuFaultWorkOrderReviewWorkbench.js')
   assert.doesNotMatch(workOrder, /decision:/)
   assert.match(workOrder, /first: true/)
-  // 智能事件研判工作台保留决策栏
-  assert.match(read('jiangsuSmartEventWorkbench.js'),
-    /decision: \{ component: JiangsuWorkbenchReviewDecision, when: item => item\.stage === 'review' \}/)
+  const smartEvent = read('jiangsuSmartEventWorkbench.js')
+  assert.doesNotMatch(smartEvent, /decision:/)
+  assert.match(smartEvent, /first: true/)
+  // 通用决策栏组件已无场景使用，不再保留
+  assert.equal(fs.existsSync(path.join(import.meta.dirname, 'JiangsuWorkbenchReviewDecision.vue')), false)
 })
 
 test('江苏工单反馈信息只在工作台详情内展示，独立详情只读并引导到工作台', () => {

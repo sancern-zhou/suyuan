@@ -1,0 +1,586 @@
+<template>
+  <section ref="surface" class="sev-timeline" aria-label="事件脉络" @keydown.esc="dismiss">
+    <div class="sev-tools">
+      <div class="sev-controls" aria-label="证据对照" role="group">
+        <button v-if="hasPeers" type="button" :aria-pressed="showPeers" @click="peersChoice = !showPeers">同区对比</button>
+        <button v-if="restTracks.length" type="button" :aria-pressed="showRest" @click="showRest = !showRest">其余指标</button>
+        <!-- 气象按组合开关（与同区对比同款按钮），默认都显示 -->
+        <button
+          v-for="group in weatherGroups"
+          :key="group.id"
+          type="button"
+          :aria-pressed="weatherChoice[group.id] !== false"
+          @click="weatherChoice[group.id] = weatherChoice[group.id] === false"
+        >{{ group.label }}</button>
+      </div>
+      <span v-if="narrative.structured === false" class="sev-narrative-hint">本轮研判未包含「事件脉络」解读，完整研判内容在「完整意见」</span>
+    </div>
+
+    <div ref="shell" class="sev-scroll-shell">
+      <div ref="viewport" class="sev-scroll" @scroll="clearPreview">
+        <div
+          v-if="range"
+          ref="stage"
+          class="sev-stage"
+          tabindex="0"
+          aria-label="时序图，方向键查看小时值，回车固定证据"
+          @pointermove="onPointerMove"
+          @pointerleave="deferClose"
+          :aria-describedby="current && !current.groupId && !pinned ? tooltipId : undefined"
+          @keydown.left.self.prevent="stepHour(-1)"
+          @keydown.right.self.prevent="stepHour(1)"
+          @keydown.enter.self.prevent="pinCurrentHour"
+          @focus.self="setInitialHour"
+          @blur.self="deferClose"
+        >
+          <div ref="eventBand" class="sev-events" :style="{ paddingInline: `${LEFT}px ${rightPad}px` }">
+            <div class="sev-event-legend">
+              <!-- 节点图例：不同节点不同图标与颜色，不点开也能认出类型 -->
+              <span class="sev-node-legend" aria-label="节点图例">
+                <span v-for="item in nodeLegend" :key="item.kind" class="sev-node-legend-item">
+                  <i class="sev-event-icon" :data-kind="item.kind">{{ item.icon }}</i>{{ item.short }}
+                </span>
+              </span>
+              <!-- 事件时段之外的核心节点（次日的派单、反馈）：时间轴画不到，列在标题行里 -->
+              <span v-if="tailEvents.length" class="sev-event-tail" aria-label="事件时段外的节点">
+                <span>时段外</span>
+                <button
+                  v-for="node in tailEvents"
+                  :key="node.id"
+                  type="button"
+                  data-evidence-point
+                  class="sev-tail-event"
+                  :class="{ 'is-active': current?.groupId === `tail:${node.id}` }"
+                  :aria-label="tailLabel(node)"
+                  @pointerenter="previewTail(node, $event)"
+                  @pointerleave="deferClose"
+                  @focus="previewTail(node, $event)"
+                  @blur="deferClose"
+                  @click.stop="pinTail(node, $event)"
+                >
+                  <i class="sev-event-icon" :data-kind="iconOf(node).kind">{{ iconOf(node).icon }}</i>{{ node.title }} <time>{{ fmtDayClock(node.at) }}</time>
+                </button>
+              </span>
+              <button v-if="hasMoreEvents" type="button" :aria-expanded="showEvents" @click="showEvents = !showEvents">
+                {{ showEvents ? '收起其他事件' : '更多事件' }}
+              </button>
+            </div>
+            <div class="sev-event-track" @click="onPlotClick">
+              <button
+                v-for="group in eventGroups"
+                :key="group.id"
+                type="button"
+                data-evidence-point
+                class="sev-event"
+                :class="{ 'is-fail': group.nodes.some(node => node.tone === 'fail'), 'is-active': current?.groupId === group.id }"
+                :style="{ left: `${ratioOf(group.at) * 100}%` }"
+                :data-kind="iconOf(group.lead).kind"
+                :aria-label="eventLabel(group)"
+                @pointerenter="previewGroup(group, $event)"
+                @pointerleave="deferClose"
+                @focus="previewGroup(group, $event)"
+                @blur="deferClose"
+                @click.stop="pinGroup(group, $event)"
+              >
+                <template v-if="group.nodes.length > 1">
+                  <i class="sev-event-icon" :data-kind="iconOf(group.lead).kind">{{ iconOf(group.lead).icon }}</i><span class="sev-event-count">{{ group.nodes.length }}</span>
+                </template>
+                <i v-else class="sev-event-icon" :data-kind="iconOf(group.lead).kind">{{ iconOf(group.lead).icon }}</i>
+              </button>
+            </div>
+            <div v-if="!eventGroups.length" class="sev-no-event">当前范围内暂无带时间的事件</div>
+            <ul v-if="showEvents && outsideEvents.length" class="sev-outside-events" aria-label="事件时段外的事件">
+              <li v-for="node in outsideEvents" :key="node.id"><time>{{ fmtDayClock(node.at) }}</time> {{ node.title }} <small>时段外</small></li>
+            </ul>
+          </div>
+
+          <div @click="onPlotClick">
+            <JiangsuFaultReviewPlot
+              :tracks="visibleTracks"
+              :range="range"
+              :view="viewRange"
+              :window="window"
+              window-label="事件时段外"
+              :row-height="rowHeight"
+              :width="width"
+              :left="LEFT"
+              :right="rightPad"
+              :cursor-time="cursorTime"
+              empty-text="本日无小时观测"
+              @leave="deferClose"
+              @view-change="onViewChange"
+            />
+          </div>
+        </div>
+        <p v-else class="sev-no-range">暂无可定位到时序图的事件时间。</p>
+      </div>
+
+      <div
+        v-if="current"
+        :id="tooltipId"
+        ref="popup"
+        class="sev-popup"
+        :style="popupStyle"
+        :role="pinned ? 'dialog' : 'tooltip'"
+        :aria-label="pinned ? '时序证据' : undefined"
+        @pointerenter="cancelClose"
+        @pointerleave="deferClose"
+      >
+        <header class="sev-popup-heading">
+          <strong>{{ popupTime }}</strong>
+          <button v-if="pinned" ref="closePoint" type="button" class="sev-close" aria-label="关闭时序证据" @click="closeEvidence(true)">×</button>
+        </header>
+        <div v-for="node in popupEvents" :key="node.id" class="sev-popup-event">
+          <strong><i class="sev-event-icon" :data-kind="iconOf(node).kind">{{ iconOf(node).icon }}</i> {{ node.title }}<template v-if="node.resultText"> · {{ node.resultText }}</template></strong>
+          <small v-if="pinned && node.at !== current.at">{{ fmtDayClock(node.at) }}</small>
+          <p v-if="pinned && nodeDetail(node)" class="sev-popup-note">{{ nodeDetail(node) }}</p>
+          <span v-if="pinned && node.end" class="sev-popup-note">持续到 {{ fmtDayClock(node.end) }}<template v-if="spanText(node)">（{{ spanText(node) }}）</template></span>
+          <!-- AI 研判挂到节点的解读：悬停给摘要，固定看全文 -->
+          <p v-if="narrative.byNode[node.id]" class="sev-popup-ai" :class="{ 'is-full': pinned }">
+            <span class="sev-ai-tag">AI 解读</span>{{ pinned ? narrative.byNode[node.id].text : narrativeBrief(node.id) }}
+          </p>
+        </div>
+        <small v-if="!pinned && current.nodes.length > popupEvents.length" class="sev-popup-hint">另有 {{ current.nodes.length - popupEvents.length }} 条事件，点击查看</small>
+        <dl v-if="readings.length" class="sev-readings">
+          <div v-for="item in readings" :key="item.id">
+            <dt>{{ item.label }} <small>{{ fmtClock(item.at) }}</small></dt>
+            <dd>{{ item.value === null ? '缺测' : `${item.value} ${item.unit}` }}</dd>
+          </div>
+          <small v-if="!pinned && allReadings.length > readings.length" class="sev-popup-hint">另有 {{ allReadings.length - readings.length }} 项小时值</small>
+        </dl>
+      </div>
+    </div>
+    <div v-if="skippedText" class="sev-footnote">{{ skippedText }}</div>
+  </section>
+</template>
+
+<script setup>
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
+import JiangsuFaultReviewPlot from './JiangsuFaultReviewPlot.vue'
+import { faultEventGroups, faultWeatherTracks } from './jiangsuFaultReviewTimeline.js'
+import { fmtClock, fmtDayClock, fmtDuration, fmtSpanFull, toTime } from './jiangsuWorkOrderTimeline.js'
+import {
+  SMART_EVENT_NODE_LEGEND,
+  buildSmartEventNodes,
+  smartEventChainEvents,
+  smartEventEvidenceWindow,
+  smartEventNarrative,
+  smartEventNodeIcon,
+  smartEventReviewRange,
+  smartEventTargetCodes,
+  smartEventTracks,
+} from './jiangsuSmartEventTimeline.js'
+
+const props = defineProps({
+  event: { type: Object, required: true },
+  review: { type: Object, default: null },
+  evidencePackage: { type: Object, default: null },
+})
+const LEFT = 53
+const RIGHT = 18
+const HOUR = 3600000
+const tooltipId = `sev-evidence-${useId()}`
+const surface = ref(null)
+const shell = ref(null)
+const viewport = ref(null)
+const stage = ref(null)
+const eventBand = ref(null)
+const popup = ref(null)
+const closePoint = ref(null)
+const width = ref(0)
+const availableHeight = ref(0)
+const eventBandHeight = ref(0)
+// 同区对比与其余指标：只有一个指标行时默认把对比站并进图里；choice 记录用户的点选，null 表示没点过
+const peersChoice = ref(null)
+const showRest = ref(false)
+const showEvents = ref(false)
+const weatherChoice = ref({})
+const current = ref(null)
+const pinned = ref(false)
+let observer
+let closeTimer
+let trigger
+let suppressFocus = false
+let dismissedPoint = ''
+
+const sources = computed(() => props.evidencePackage?.sources || {})
+const hourlyRecords = computed(() => sources.value.monitoring?.data?.station_hour?.data || [])
+const comparisonRecords = computed(() => sources.value.comparison?.data || [])
+const weatherRows = computed(() => (Array.isArray(sources.value.weather?.data) ? sources.value.weather.data : []))
+const nodes = computed(() => buildSmartEventNodes({
+  event: props.event, review: props.review, evidencePackage: props.evidencePackage,
+}))
+const narrative = computed(() => smartEventNarrative(props.review?.sections || [], nodes.value))
+const events = computed(() => smartEventChainEvents(nodes.value, narrative.value))
+const range = computed(() => smartEventReviewRange(props.event, props.evidencePackage, events.value))
+const window = computed(() => smartEventEvidenceWindow(props.event, props.evidencePackage))
+const targets = computed(() => smartEventTargetCodes(props.event, props.evidencePackage))
+const tracks = computed(() => smartEventTracks({
+  hourlyRecords: hourlyRecords.value, comparisonRecords: comparisonRecords.value,
+  range: range.value, window: window.value, targets: targets.value, siteCode: props.event?.site_id,
+}))
+const hasPeers = computed(() => tracks.value.main.some(track => track.peers.length))
+const showPeers = computed(() => peersChoice.value ?? tracks.value.main.length === 1)
+const restTracks = computed(() => tracks.value.rest)
+const weatherGroups = computed(() => range.value && weatherRows.value.length
+  ? faultWeatherTracks({ rows: weatherRows.value }, range.value) : [])
+const weatherTracks = computed(() => weatherGroups.value.filter(group => weatherChoice.value[group.id] !== false))
+// 受控视野：默认显示全程（事件自然日），拖过滑条用用户的视野
+const zoomChoice = ref(null)
+const viewRange = computed(() => zoomChoice.value || range.value)
+const onViewChange = view => {
+  const active = viewRange.value
+  if (active && Math.abs(view.start - active.start) < 1000 && Math.abs(view.end - active.end) < 1000) return
+  zoomChoice.value = { start: view.start, end: view.end }
+}
+const visibleTracks = computed(() => {
+  const withPeers = track => ({ ...track, companions: showPeers.value ? track.peers : [] })
+  return [
+    ...tracks.value.main.map(withPeers),
+    ...(showRest.value ? restTracks.value.map(withPeers) : []),
+    ...weatherTracks.value,
+  ]
+})
+// 有行并进了单位不同的伴随曲线（如温湿压里的气压）时图组件会配右侧纵轴：所有行统一多留右边距
+const rightPad = computed(() => RIGHT + (visibleTracks.value.some(track => (track.companions || [])
+  .some(peer => !peer.arrow && !peer.shareAxis && peer.unit && peer.unit !== track.unit)) ? 30 : 0))
+const skippedText = computed(() => !range.value ? ''
+  : tracks.value.main.length || restTracks.value.length ? ''
+    : sources.value.monitoring?.status === 'success' ? '本日设备未返回小时观测，时序图无曲线可画' : '未采集本站小时监测数据')
+const iconOf = smartEventNodeIcon
+const nodeLegend = SMART_EVENT_NODE_LEGEND
+const rowHeight = computed(() => {
+  const rows = Math.max(visibleTracks.value.length, 1)
+  return Math.max(rows > 4 ? 84 : 100, Math.floor((availableHeight.value - eventBandHeight.value - 58) / rows))
+})
+const ratioOf = at => Math.min(1, Math.max(0, (at - viewRange.value.start) / (viewRange.value.end - viewRange.value.start)))
+const isOutside = node => !range.value || node.at < range.value.start || node.at > range.value.end
+// 事件时段外的核心节点：时间轴画不到，列在事件带标题行里；「更多事件」清单不再重复列它们
+const tailEvents = computed(() => range.value ? events.value.filter(node => node.core && isOutside(node)) : [])
+const tailIds = computed(() => new Set(tailEvents.value.map(node => node.id)))
+const outsideEvents = computed(() => range.value ? events.value.filter(node => isOutside(node) && !tailIds.value.has(node.id)) : [])
+const hasMoreEvents = computed(() => range.value && events.value.some(node => (!node.core || isOutside(node)) && !tailIds.value.has(node.id)))
+// 事件带只画当前视野内的核心节点；其余节点由「更多事件」控制
+const eventGroups = computed(() => range.value
+  ? faultEventGroups(events.value.filter(node => (node.core || showEvents.value) && !isOutside(node)), viewRange.value, width.value - LEFT - rightPad.value)
+  : [])
+const tailGroup = node => ({ id: `tail:${node.id}`, nodes: [node], lead: node, at: node.at })
+const tailLabel = node => [fmtDayClock(node.at), node.title, node.summary].filter(Boolean).join(' ')
+const eventLabel = group => [fmtDayClock(group.at), group.lead.title, group.lead.summary,
+  group.nodes.length > 1 ? `共 ${group.nodes.length} 条事件` : ''].filter(Boolean).join(' ')
+const popupTime = computed(() => fmtDayClock(current.value.at))
+const cursorTime = computed(() => current.value && range.value && !isOutside(current.value) ? current.value.at : null)
+const popupEvents = computed(() => {
+  const point = current.value
+  if (pinned.value) return point.nodes
+  // 悬停只看领头的那条；同组里带 AI 解读的节点也一并列出，解读不因为排在后面而悬停不到
+  const lead = point.lead || point.nodes[0]
+  return [lead, ...point.nodes.filter(node => node !== lead && narrative.value.byNode[node.id])].filter(Boolean)
+})
+const narrativeBrief = id => {
+  const text = narrative.value.byNode[id]?.text || ''
+  return text.length > 60 ? `${text.slice(0, 59)}…` : text
+}
+const spanText = node => (node.end && node.end > node.at ? fmtDuration(node.end - node.at) : '')
+// 节点的事实补充：悬停给摘要，固定看全部
+const nodeDetail = node => {
+  if (node.kind === 'clue') return node.content || ''
+  if (node.kind === 'judgment') return node.response || ''
+  if (node.kind === 'qc') return [node.station, node.resultText].filter(Boolean).join(' · ')
+  if (node.kind === 'acquisition') return [node.type, node.source, node.status].filter(Boolean).join(' · ')
+  if (node.kind === 'instrument') return [node.unit, node.abnormal?.length ? `${node.abnormal.length} 个异常点` : ''].filter(Boolean).join(' · ')
+  if (node.kind === 'compliance') return [node.orderType, node.orderStatus, node.who].filter(Boolean).join(' · ')
+  if (node.kind === 'door') return [node.doorName, node.eventType].filter(Boolean).join(' · ')
+  if (node.kind === 'operation') return [node.summary, node.who].filter(Boolean).join(' · ')
+  return ''
+}
+const allReadings = computed(() => {
+  const point = current.value
+  if (!point) return []
+  const at = Math.floor(point.at / HOUR) * HOUR
+  if (at < range.value.start || at > range.value.end) return []
+  const readingOf = (track, id = track.id, label = track.label) => ({
+    id, label: track.relation ? `${label} · 同区` : label, unit: track.unit, at,
+    value: track.readAt?.get(at) ?? null,
+  })
+  return visibleTracks.value.flatMap(track => [readingOf(track), ...(track.companions || []).map(peer => readingOf(peer))])
+})
+const readings = computed(() => pinned.value ? allReadings.value : allReadings.value.slice(0, 2))
+const popupStyle = computed(() => {
+  const point = current.value
+  const blockWidth = Math.max(1, Math.min(pinned.value ? 336 : 234, width.value - 24))
+  const anchor = point.box ? point.box.right : LEFT + ratioOf(point.at) * Math.max(0, width.value - LEFT - rightPad.value)
+  const left = anchor + blockWidth + 16 <= width.value ? anchor + 8 : (point.box ? point.box.left : anchor) - blockWidth - 8
+  const preferredTop = Math.max(6, Math.min(point.y - 22, availableHeight.value - (pinned.value ? 286 : 152)))
+  // 事件节点带是持续操作区：浮层只能从这里向下展开，空间不足时内部滚动
+  const top = Math.max(eventBandHeight.value + 4, preferredTop)
+  return {
+    width: `${blockWidth}px`,
+    left: `${Math.max(8, Math.min(left, width.value - blockWidth - 8))}px`,
+    top: `${top}px`, maxHeight: `${Math.max(24, availableHeight.value - top - 6)}px`,
+  }
+})
+
+function cancelClose() { clearTimeout(closeTimer) }
+function clearPreview() {
+  cancelClose()
+  if (!pinned.value) current.value = null
+}
+function deferClose(event) {
+  if (event?.type === 'pointerleave' && (popup.value?.contains(event.relatedTarget)
+    || document.activeElement === event.currentTarget)) return
+  cancelClose()
+  dismissedPoint = ''
+  if (!pinned.value) closeTimer = setTimeout(clearPreview, 190)
+}
+function yAt(event) {
+  const rect = shell.value.getBoundingClientRect()
+  return /^(pointer|click)/.test(event?.type) ? event.clientY - rect.top : (event?.currentTarget?.getBoundingClientRect().top ?? rect.top + 60) - rect.top
+}
+const pointKey = point => point ? (point.groupId || `hour:${point.at}`) : ''
+function preview(point) {
+  if (pinned.value || suppressFocus || pointKey(point) === dismissedPoint) return
+  cancelClose()
+  dismissedPoint = ''
+  if (pointKey(current.value) !== pointKey(point)) current.value = point
+}
+function pin(point, target) {
+  if (!point) return
+  cancelClose()
+  if (pinned.value && target && target === trigger && pointKey(current.value) === pointKey(point)) {
+    closeEvidence(true)
+    return
+  }
+  trigger = target
+  current.value = point
+  pinned.value = true
+  nextTick(() => closePoint.value?.focus({ preventScroll: true }))
+}
+function closeEvidence(restoreFocus = false) {
+  cancelClose()
+  const lastTrigger = trigger
+  trigger = null
+  current.value = null
+  pinned.value = false
+  if (restoreFocus && lastTrigger) {
+    suppressFocus = true
+    lastTrigger.focus({ preventScroll: true })
+    suppressFocus = false
+  }
+}
+const groupPoint = (group, event) => ({ at: group.at, lead: group.lead, nodes: group.nodes, groupId: group.id, y: yAt(event) })
+const tailPoint = (node, event) => {
+  const point = groupPoint(tailGroup(node), event)
+  const chip = event?.currentTarget?.getBoundingClientRect?.()
+  if (chip && stage.value) {
+    const origin = stage.value.getBoundingClientRect().left
+    point.box = { left: chip.left - origin, right: chip.right - origin }
+  }
+  return point
+}
+const previewGroup = (group, event) => preview(groupPoint(group, event))
+const pinGroup = (group, event) => pin(groupPoint(group, event), event.currentTarget)
+const previewTail = (node, event) => preview(tailPoint(node, event))
+const pinTail = (node, event) => pin(tailPoint(node, event), event.currentTarget)
+
+const hourPoint = (at, y = 76) => ({ at, nodes: events.value.filter(node => node.at === at), y })
+function pointAtPointer(event) {
+  const plotWidth = width.value - LEFT - rightPad.value
+  if (!stage.value || !range.value || plotWidth <= 0) return null
+  const x = event.clientX - stage.value.getBoundingClientRect().left - LEFT
+  if (x < 0 || x > plotWidth) return null
+  const adjacent = eventGroups.value.find(group => Math.abs(ratioOf(group.at) * plotWidth - x) <= 8)
+  if (adjacent) return groupPoint(adjacent, event)
+  const { start, end } = viewRange.value
+  const first = Math.ceil(start / HOUR) * HOUR
+  const last = Math.floor(end / HOUR) * HOUR
+  if (first > last) return null
+  const rounded = Math.round((start + (x / plotWidth) * (end - start)) / HOUR) * HOUR
+  return hourPoint(Math.min(last, Math.max(first, rounded)), yAt(event))
+}
+function onPointerMove(event) {
+  if (event.pointerType === 'touch' || event.target.closest('[data-evidence-point]') || !event.target.closest('.fault-plot, .sev-event-track')) return
+  const point = pointAtPointer(event)
+  if (point) preview(point)
+  else deferClose()
+}
+function onPlotClick(event) {
+  pin(pointAtPointer(event), stage.value)
+}
+function setInitialHour() {
+  if (current.value || !viewRange.value) return
+  const at = Math.ceil(viewRange.value.start / HOUR) * HOUR
+  if (at <= viewRange.value.end) preview(hourPoint(at))
+}
+function stepHour(step) {
+  dismissedPoint = ''
+  if (!current.value) { setInitialHour(); return }
+  const at = Math.floor(current.value.at / HOUR) * HOUR + step * HOUR
+  if (at >= viewRange.value.start && at <= viewRange.value.end) preview(hourPoint(at))
+}
+function pinCurrentHour() {
+  if (!current.value) { dismissedPoint = ''; setInitialHour() }
+  pin(current.value, stage.value)
+}
+function dismiss(event) {
+  if (!current.value) return
+  dismissedPoint = pointKey(current.value)
+  closeEvidence(pinned.value)
+  event.stopPropagation()
+}
+function dismissHoverOutside(event) {
+  if (event.key !== 'Escape') return
+  if (current.value && !pinned.value && !surface.value?.contains(event.target)) dismiss(event)
+}
+function measure() {
+  const element = viewport.value
+  if (!element?.clientWidth || !element.clientHeight) return
+  width.value = element.clientWidth
+  availableHeight.value = element.clientHeight
+  eventBandHeight.value = eventBand.value?.offsetHeight || 0
+}
+onMounted(() => {
+  observer = new ResizeObserver(measure)
+  observer.observe(viewport.value)
+  if (eventBand.value) observer.observe(eventBand.value)
+  document.addEventListener('keydown', dismissHoverOutside)
+  measure()
+})
+watch([showPeers, showRest, weatherChoice, showEvents, zoomChoice], clearPreview, { deep: true })
+watch([range, window], clearPreview)
+onBeforeUnmount(() => {
+  document.removeEventListener('keydown', dismissHoverOutside)
+  observer?.disconnect()
+  cancelClose()
+})
+</script>
+
+<style scoped>
+.sev-timeline {
+  position: relative;
+  display: flex;
+  flex: 1 1 0%;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  border: 1px solid var(--border-2, #e3eaf2);
+  border-radius: var(--radius-md, 8px);
+  background: var(--bg-container, #fff);
+  color: var(--text-1, #24354a);
+}
+.sev-tools, .sev-footnote { display: flex; flex-wrap: wrap; align-items: center; flex: none; gap: 8px 14px; padding: 8px 12px; }
+.sev-tools { justify-content: space-between; border-bottom: 1px solid var(--border-2); }
+.sev-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.sev-controls button {
+  min-height: 28px;
+  border: 1px solid var(--border-2, #d7e1ed);
+  border-radius: 5px;
+  padding: 3px 8px;
+  background: var(--bg-container, #fff);
+  color: var(--text-2, #41546b);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.sev-controls button[aria-pressed='true'] { color: #215d9b; border-color: #85afd7; background: #edf5ff; }
+.sev-narrative-hint { color: var(--text-3); font-size: 11px; }
+.sev-scroll-shell { position: relative; min-height: 0; flex: 1 1 0%; }
+.sev-scroll { height: 100%; overflow: auto; scrollbar-gutter: stable; }
+.sev-stage { position: relative; min-height: 100%; }
+.sev-stage:focus-visible { outline: 2px solid #256da9; outline-offset: -3px; }
+.sev-events { position: relative; min-height: 48px; padding-block: 5px 9px; }
+.sev-event-legend { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 18px; padding-bottom: 5px; color: var(--text-3); font-size: 11px; }
+.sev-event-legend button { border: 0; padding: 0; background: none; color: #285d94; font: inherit; cursor: pointer; }
+.sev-event-legend button:hover { text-decoration: underline; }
+.sev-event-tail { display: flex; flex: 1 1 auto; flex-wrap: wrap; align-items: center; justify-content: center; gap: 2px 8px; min-width: 0; }
+.sev-event-legend .sev-tail-event {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 6px;
+  border: 1px solid #bad0e7;
+  border-radius: 10px;
+  color: #2c649c;
+  background: #f0f6fe;
+  line-height: 16px;
+}
+.sev-event-legend .sev-tail-event time { color: var(--text-3); font: 10px var(--font-mono, monospace); }
+.sev-event-legend .sev-tail-event:hover, .sev-event-legend .sev-tail-event.is-active, .sev-event-legend .sev-tail-event:focus-visible {
+  border-color: currentColor;
+  box-shadow: 0 0 0 2px #d8e8f9;
+  text-decoration: none;
+}
+.sev-event-track { position: relative; height: 20px; }
+.sev-event-track::before { content: ''; position: absolute; inset: 9px 0 auto; height: 1px; background: #d6e1ed; }
+.sev-event {
+  position: absolute;
+  inset-block-start: 0;
+  display: inline-grid;
+  place-items: center;
+  box-sizing: border-box;
+  min-width: 22px;
+  min-height: 20px;
+  padding: 0 4px;
+  transform: translateX(-50%);
+  border: 1px solid #bad0e7;
+  border-radius: 12px;
+  color: #2c649c;
+  background: #f0f6fe;
+  font: 600 10px var(--font-mono, monospace);
+  cursor: pointer;
+}
+.sev-event-icon { font-style: normal; font-size: 12px; line-height: 1; }
+.sev-event-count { margin-left: 2px; font-size: 10px; }
+/* 节点类型配色：图标即类型 */
+.sev-event[data-kind="onset"] { color: #b03a2e; border-color: #e7b6ad; background: #fdf1ee; }
+.sev-event[data-kind="clue"] { color: #ad6800; border-color: #ecd3a0; background: #fff8e8; }
+.sev-event[data-kind="recovered"] { color: #0c7668; border-color: #a9d8cf; background: #ecf7f4; }
+.sev-event[data-kind="judgment"] { color: #2c649c; border-color: #bad0e7; background: #f0f6fe; }
+.sev-event[data-kind="acquisition"] { color: #875509; border-color: #ecd3a0; background: #fff8e8; }
+.sev-event[data-kind="instrument"] { color: #aa6a1e; border-color: #e8cda1; background: #fdf6ea; }
+.sev-event[data-kind="qc-fail"] { color: #aa3730; border-color: #e7b6ad; background: #fff1ee; }
+.sev-event[data-kind="qc"] { color: #0c7668; border-color: #a9d8cf; background: #ecf7f4; }
+.sev-event[data-kind="compliance"] { color: #725bb5; border-color: #cfc3ea; background: #f4f0fc; }
+.sev-event[data-kind="door"] { color: #4b6478; border-color: #c3d0dc; background: #f0f4f8; }
+.sev-event[data-kind="dispatch"], .sev-event[data-kind="platform"] { color: #2c649c; border-color: #a9c6e3; background: #eef6ff; }
+.sev-event[data-kind="feedback"] { color: #aa6a1e; border-color: #e8cda1; background: #fdf6ea; }
+.sev-event[data-kind="closed"] { color: #4b6478; border-color: #c3d0dc; background: #f0f4f8; }
+.sev-node-legend { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.sev-node-legend-item { display: inline-flex; align-items: center; gap: 3px; color: var(--text-3); white-space: nowrap; }
+.sev-node-legend-item .sev-event-icon { font-size: 11px; }
+.sev-event.is-fail { color: #aa3730; border-color: #e7b6ad; background: #fff1ee; }
+.sev-event:hover, .sev-event.is-active, .sev-event:focus-visible { border-color: currentColor; box-shadow: 0 0 0 2px #d8e8f9; }
+.sev-no-event { position: absolute; left: 64px; top: 26px; background: var(--bg-container); padding: 0 5px; font-size: 11px; color: var(--text-3); pointer-events: none; }
+.sev-no-range { padding: 18px; color: var(--text-3); }
+.sev-outside-events { max-height: 110px; margin: 5px 0 0; padding: 4px 0 4px 16px; overflow: auto; font-size: 12px; }
+.sev-outside-events time, .sev-outside-events small { color: var(--text-3); }
+.sev-popup {
+  position: absolute;
+  z-index: 5;
+  box-sizing: border-box;
+  max-height: calc(100% - 10px);
+  overflow: auto;
+  padding: 9px 11px;
+  border: 1px solid #c8d7e8;
+  border-radius: 8px;
+  background: var(--bg-container, #fff);
+  box-shadow: 0 6px 20px #1e3d6024;
+  font-size: 12px;
+}
+.sev-popup-heading { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.sev-popup-heading strong { color: var(--text-1); font-size: 13px; }
+.sev-close { display: grid; place-items: center; min-width: 26px; height: 26px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--text-2); font: 18px/1 sans-serif; cursor: pointer; }
+.sev-close:hover { background: var(--bg-muted); }
+.sev-popup-event { margin: 5px 0 0; overflow-wrap: anywhere; }
+.sev-popup-event small { margin-left: 5px; color: var(--text-3); }
+.sev-popup-note { display: block; margin: 4px 0; color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.sev-popup-ai { margin: 4px 0 0; color: var(--text-2); }
+.sev-popup-ai.is-full { white-space: pre-wrap; overflow-wrap: anywhere; }
+.sev-ai-tag { display: inline-block; margin-right: 6px; padding: 1px 5px; border-radius: 3px; background: #e8f1fb; color: #2b5f9e; font-size: 10px; vertical-align: 1px; }
+.sev-popup-hint { color: var(--text-3); }
+.sev-readings { margin: 6px 0 0; padding-top: 3px; border-top: 1px solid var(--border-2); }
+.sev-readings > div { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; margin: 2px 0; }
+.sev-readings dt small { margin-left: 4px; color: var(--text-3); font-variant-numeric: tabular-nums; }
+.sev-readings dd { margin: 0; font-variant-numeric: tabular-nums; }
+.sev-footnote { padding-block: 5px; color: var(--text-3); font-size: 11px; border-top: 1px solid var(--border-2); }
+</style>

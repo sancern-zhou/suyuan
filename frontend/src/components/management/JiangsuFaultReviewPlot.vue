@@ -12,9 +12,9 @@
         <strong>{{ track.label }}</strong>
         <small>{{ track.unit }}</small>
         <small v-if="track.supporting">同站互证</small>
-        <!-- 单指标时并进这一行的同站互证曲线：细线，图例跟在主指标后面 -->
-        <small v-for="peer in track.companions || []" :key="peer.id" class="fault-track-companion" :title="`${peer.label}${peer.weather || peer.family ? '' : ' 同站互证'}${peer.notesBySource?.length ? `：${peer.notes.map(note => note.text).join('；')}` : ''}`">
-          <i class="fault-line-key" :style="{ background: peer.color }"></i>{{ peer.label }}<template v-if="peer.unit !== track.unit">（{{ peer.unit }}）</template><em v-if="!peer.weather && !peer.family">同站互证</em>
+        <!-- 单指标时并进这一行的互证曲线：细线，图例跟在主指标后面（relation 可换成同区对比等） -->
+        <small v-for="peer in track.companions || []" :key="peer.id" class="fault-track-companion" :title="`${peer.label}${peer.weather || peer.family ? '' : ` ${peer.relation || '同站互证'}`}${peer.notesBySource?.length ? `：${peer.notes.map(note => note.text).join('；')}` : ''}`">
+          <i class="fault-line-key" :style="{ background: peer.color }"></i>{{ peer.label }}<template v-if="peer.unit !== track.unit">（{{ peer.unit }}）</template><em v-if="!peer.weather && !peer.family">{{ peer.relation || '同站互证' }}</em>
         </small>
         <template v-for="group in track.notesBySource || []" :key="group.source">
           <small class="fault-track-source">{{ group.label }}</small>
@@ -76,8 +76,9 @@ const props = defineProps({
   range: { type: Object, required: true },
   // 当前可见视野（时间滑条缩放后的窗口，受控）；null 表示全程
   view: { type: Object, default: null },
-  // 取证窗口；横轴为盖住建议区间而外延时，窗口外的部分垫灰并注明
+  // 取证窗口；横轴为盖住建议区间而外延时，窗口外的部分垫灰并注明（caption 文案由 windowLabel 给）
   window: { type: Object, default: null },
+  windowLabel: { type: String, default: '取证窗口外' },
   rowHeight: { type: Number, required: true },
   width: { type: Number, required: true },
   left: { type: Number, required: true },
@@ -193,7 +194,7 @@ function outsideWindowAreas() {
   const { start, end } = props.range
   const itemStyle = { color: 'rgba(100, 116, 139, .1)' }
   const caption = span => (span / (end - start)) * innerWidth.value >= 76
-    && { show: true, position: 'insideTop', fontSize: 10, color: '#64748b', formatter: '取证窗口外' }
+    && { show: true, position: 'insideTop', fontSize: 10, color: '#64748b', formatter: props.windowLabel }
   const areas = []
   if (props.window.start > start) areas.push([{ xAxis: start, itemStyle, label: caption(props.window.start - start) }, { xAxis: props.window.start }])
   if (props.window.end < end) areas.push([{ xAxis: props.window.end, itemStyle, label: caption(end - props.window.end) }, { xAxis: end }])

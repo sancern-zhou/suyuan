@@ -4,9 +4,14 @@ import { test } from 'node:test'
 import {
   ALL_STAGES,
   LAYOUT_DEFAULTS,
+  actionFieldOptions,
+  actionFields,
+  actionPayload,
+  actionValuesValid,
   countByStage,
   defaultLayout,
   filterByStage,
+  initialActionValues,
   layoutStorageKey,
   nextActionableId,
   nextId,
@@ -21,6 +26,42 @@ import {
 } from './workbenchCore.js'
 
 const item = (subjectId, stage, occurredAt = '') => ({ subjectId, stage, occurredAt })
+
+test('行内操作表单：reason 简写展开成字段，初始值与提交值按字段类型处理', () => {
+  const reject = { key: 'fail', label: '不通过', reason: { label: '不通过原因', placeholder: '说明' } }
+  assert.deepEqual(actionFields(reject), [
+    { key: 'reason', type: 'textarea', label: '不通过原因', required: true, placeholder: '说明' }
+  ])
+  assert.deepEqual(actionFields({ key: 'pass', label: '通过' }), [])
+  assert.deepEqual(initialActionValues(reject, { subjectId: 'a' }), { reason: '' })
+  assert.equal(actionValuesValid(reject, { reason: '  ' }), false)
+  assert.equal(actionValuesValid(reject, { reason: ' 需要补证 ' }), true)
+  assert.deepEqual(actionPayload(reject, { reason: ' 需要补证 ' }), { reason: '需要补证' })
+
+  const dispatch = {
+    key: 'dispatch',
+    label: '派单',
+    fields: [
+      { key: 'orderType', type: 'select', label: '类型', options: target => target.types, value: target => target.defaultType },
+      { key: 'title', type: 'text', label: '标题', value: target => `${target.site}工单` },
+      { key: 'note', type: 'textarea', label: '说明', required: false }
+    ]
+  }
+  const target = { site: '甲站', types: [{ value: 'b', label: 'B' }, { value: 'a', label: 'A' }], defaultType: 'missing' }
+  // 预设值不在选项里时落到第一个选项，不留一个显示空白的下拉框
+  assert.deepEqual(initialActionValues(dispatch, target), { orderType: 'b', title: '甲站工单', note: '' })
+  assert.equal(initialActionValues(dispatch, { ...target, defaultType: 'a' }).orderType, 'a')
+  assert.equal(actionValuesValid(dispatch, { orderType: 'a', title: '', note: '' }), false)
+  assert.equal(actionValuesValid(dispatch, { orderType: 'a', title: ' 标题 ', note: '' }), true)
+  assert.deepEqual(actionPayload(dispatch, { orderType: 'a', title: ' 标题 ', note: '  说明  ' }), {
+    orderType: 'a', title: '标题', note: '说明'
+  })
+  assert.deepEqual(actionFieldOptions({ options: { Middle: '中等', Urgent: '紧急' } }), [
+    { value: 'Middle', label: '中等' }, { value: 'Urgent', label: '紧急' }
+  ])
+  assert.deepEqual(actionFieldOptions({ options: ['App', 'SMS'] }), [{ value: 'App', label: 'App' }, { value: 'SMS', label: 'SMS' }])
+  assert.deepEqual(actionFieldOptions({}), [])
+})
 
 test('默认视图不含已结束，阶段筛选只留对应阶段，all 显示全部', () => {
   const items = [item('a', 'review'), item('b', 'done'), item('c', 'working')]

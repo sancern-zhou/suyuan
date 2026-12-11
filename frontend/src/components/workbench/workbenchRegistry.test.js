@@ -93,6 +93,45 @@ test('行内操作声明合法时通过校验，close/open 动作可以不提供
   })), [])
 })
 
+test('多字段表单：字段类型受限，下拉必须给选项，不能与 reason 同时声明', () => {
+  const withActions = rowActions => validateWorkbenchDefinition(definition({
+    queue: { ...definition().queue, rowActions }
+  }))
+  assert.deepEqual(withActions([{
+    key: 'dispatch',
+    label: '派单',
+    run: async () => {},
+    fields: [
+      { key: 'type', type: 'select', label: '类型', options: [{ value: 'a', label: 'A' }] },
+      { key: 'note', type: 'textarea', label: '说明', required: false }
+    ]
+  }]), [])
+  assert.deepEqual(withActions([{
+    key: 'bad',
+    label: '不合法',
+    run: async () => {},
+    reason: { label: '原因' },
+    fields: [
+      { key: 'x', type: 'magic', label: '' },
+      { type: 'select' },
+      { key: 'n', type: 'text', label: '说明', options: 5, value: [] }
+    ]
+  }]), [
+    'queue.rowActions[0].fields 与 reason 只能声明一个',
+    'queue.rowActions[0].fields[0].label 必须是非空字符串',
+    'queue.rowActions[0].fields[0].type 必须是 text / textarea / select 之一',
+    'queue.rowActions[0].fields[1].key 必须是非空字符串',
+    'queue.rowActions[0].fields[1].label 必须是非空字符串',
+    'queue.rowActions[0].fields[1] 是下拉字段，必须声明 options',
+    'queue.rowActions[0].fields[2].options 必须是数组、对象或返回选项的函数',
+    'queue.rowActions[0].fields[2].value 必须是字符串、数字或按工作项取值的函数'
+  ])
+  assert.deepEqual(
+    withActions([{ key: 'bad', label: '空表单', run: async () => {}, fields: [] }]),
+    ['queue.rowActions[0].fields 必须是非空数组']
+  )
+})
+
 test('同一 id 重复注册被拒绝，不静默覆盖', () => {
   registerWorkbench(definition())
   assert.throws(() => registerWorkbench(definition({ title: '另一个' })), /重复注册/)

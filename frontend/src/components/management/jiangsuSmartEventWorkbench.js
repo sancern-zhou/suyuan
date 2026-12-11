@@ -1,24 +1,28 @@
-// 智能事件工作台（场景包）：队列取 task_reviews 里的智能事件研判结果，主工作面嵌入事件详情
-// （派单、反馈、增量研判仍在详情内进行），决策栏复用审核卡片的人工处理表单。
+// 智能事件研判工作台：与故障工单审核工作台同一套交互——进入先显示全宽队列页，点「详情」进详情页。
+// 派单 / 事件反馈 / 归档 / 详情在队列操作列；详情页是只读的事件档案与「事件脉络」时序图，
+// 不再有决策栏（处置都在队列里完成）。
 // 被引入时完成注册，见 src/workbenchEntries.js。
 import { registerWorkbench } from '@/components/workbench/workbenchRegistry.js'
-import { listTaskReviews } from '@/services/taskReviewsApi.js'
+import { listJiangsuSmartEventWorkbench } from '@/services/jiangsuSmartEventsApi.js'
 import JiangsuWorkbenchSmartEventSurface from './JiangsuWorkbenchSmartEventSurface.vue'
-import JiangsuWorkbenchReviewDecision from './JiangsuWorkbenchReviewDecision.vue'
 import { createSmartEventReviewQueue } from './jiangsuReviewWorkbenchQueue.js'
 
 registerWorkbench({
   id: 'jiangsu-smart-event-review',
   title: '智能事件研判',
   order: 2,
-  // 紧凑外壳：骨架不渲染标题行与工作项工具行，首屏整段留给事件时间线（换条在左侧队列）
+  // 紧凑外壳：骨架不渲染标题行与工作项工具行，首屏整段留给事件时间线
   chrome: 'compact',
   // 审核工作台仅管理员可见（侧栏按 isAdminUser 过滤 adminOnly 入口）
   adminOnly: true,
-  queue: createSmartEventReviewQueue(listTaskReviews),
+  queue: {
+    ...createSmartEventReviewQueue(listJiangsuSmartEventWorkbench),
+    // 队列优先：先显示全宽队列页；详情页的队列收进顶部图标下拉。队列每 15 秒自动刷新。
+    first: true,
+    refreshInterval: 15_000
+  },
   work: {
-    component: JiangsuWorkbenchSmartEventSurface,
-    decision: { component: JiangsuWorkbenchReviewDecision, when: item => item.stage === 'review' }
+    component: JiangsuWorkbenchSmartEventSurface
   },
   // 附属材料页签（任务执行详情 / 对话记录）已下线：轮次、报告与会话回放统一去任务调度中心。
   // 工作台自己的对话浮窗保留：边看事件边追问研判结论与过程，对话跨事件延续。

@@ -3,20 +3,24 @@ import { test } from 'node:test'
 
 import { createSmartEventReviewQueue, createWorkOrderReviewQueue } from './jiangsuReviewWorkbenchQueue.js'
 
-test('工单请求江苏分页列表，智能事件仍按类别请求通用审核记录', async () => {
+test('工单请求江苏分页列表，智能事件请求工作台队列接口（服务端分页）', async () => {
   const calls = []
   const loadOrders = async query => {
     calls.push(query)
     return { orders: [], total: 0, statuses: [] }
   }
-  const loadReviews = async (...args) => {
-    calls.push(args)
-    return { reviews: [] }
+  const loadEvents = async query => {
+    calls.push(query)
+    return { events: [], total: 0, counts: {} }
   }
   await createWorkOrderReviewQueue(loadOrders).fetch({ filters: {}, stage: '', offset: 0, limit: 50 })
-  await createSmartEventReviewQueue(loadReviews).fetch({ filters: {}, stage: '', offset: 50, limit: 50 })
+  await createSmartEventReviewQueue(loadEvents).fetch({ filters: {}, stage: '', offset: 50, limit: 50 })
 
-  assert.deepEqual(calls, [{ limit: 200, offset: 0 }, [0, '智能事件']])
+  assert.deepEqual(calls, [
+    { limit: 200, offset: 0 },
+    { keyword: undefined, site: undefined, status: undefined, event_type: undefined, decision: undefined,
+      date_from: undefined, date_to: undefined, stage: '', offset: 50, limit: 50 }
+  ])
 })
 
 test('从历史审核卡片进入时精确定位工单号，避免同前缀的工单被选中', async () => {

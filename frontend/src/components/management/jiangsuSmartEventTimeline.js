@@ -1,24 +1,28 @@
 // 智能事件研判的横向时间线：把事件生命周期里带时间的事实整理成节点，排进与工单审核
-// 同一套时间线带（JiangsuTimelineBand.vue）。只做整理，不依赖 Vue，数据由调用方注入。
+// 同一套时序图（事件带 + 小时曲线）。只做整理，不依赖 Vue，数据由调用方注入。
 //
-// 节点分两侧：轴上方是系统与数据（线索告警、AI 研判轮次、质控记录、仪器状态、数据处置区间），
-// 轴下方是人的处置（运维工单、门禁进出、派单/反馈等操作）。每个节点都带确定的起止时间；
-// 没有时间的信息不进时间线。
+// 节点分两侧：轴上方是系统与数据（线索告警、AI 研判轮次、质控记录、数采告警、仪器状态、
+// 数据处置区间），轴下方是人的处置（运维工单、门禁进出、派单/反馈等操作）。每个节点都带
+// 确定的起止时间；没有时间的信息不进时间线。
+//
+// 节点分核心与非核心：核心节点（告警线索、AI 研判、异常开始/数据恢复、派单/反馈/平台工单）
+// 默认画在事件带上，其余收在「更多事件」里按需展开。
 //
 // 轴范围取事件所在自然日（跨日时顺延到事件结束），与下方小时曲线共用横轴。事件发生当晚的
-// 派单、次日反馈这类窗口外的节点收进两端的固定列，卡上写日期。
+// 派单、次日反馈这类窗口外的核心节点收进事件带标题行的小标签，卡上写日期。
 
 import { dataImpactLabel } from '../../services/jiangsuWorkOrderReviewLabels.js'
+import { normalizeReviewPoints } from '../visualization/reviewTimeSeriesData.js'
 import { eventAlarmRows } from './jiangsuEventAlarms.js'
 import {
-  DAY, IMPACT_TONES, TIMELINE_SIDES, qcOutcome, timelineRange, toTime,
+  DAY, IMPACT_TONES, TIMELINE_SIDES, fmtDayClock, qcOutcome, timelineRange, toTime,
 } from './jiangsuWorkOrderTimeline.js'
 
 export const SMART_EVENT_SIDE = TIMELINE_SIDES
 
 export const SMART_EVENT_KIND_LABELS = Object.freeze({
-  clue: '线索告警', judgment: 'AI 研判', qc: '质控记录', instrument: '仪器状态',
-  disposition: '数据处置', compliance: '运维工单', door: '门禁记录', operation: '处置操作',
+  clue: '线索告警', judgment: 'AI 研判', qc: '质控记录', acquisition: '数采告警', instrument: '仪器状态',
+  disposition: '数据处置', compliance: '运维工单', door: '门禁记录', operation: '处置操作', chain: '事件脉络',
 })
 
 // 处置操作的动作 → 时间线与节点面板上的名称（与面板 OPERATION_ACTION_LABELS 同源，防漂移放这里）
@@ -32,6 +36,9 @@ export const OPERATION_ACTION_LABELS = Object.freeze({
   save_ai_judgment_draft: '保存确认草稿',
 })
 export const operationActionLabel = action => OPERATION_ACTION_LABELS[action] || action || '事件操作'
+
+// 默认画在事件带上的处置操作：派单、平台工单创建与流转、事件反馈、归档是事件链的主干
+const CORE_OPERATIONS = new Set(['dispatch_order', 'platform_dispatch', 'platform_order_sync', 'event_feedback', 'archive_event'])
 
 const byStart = (left, right) => left.start - right.start || (left.end ?? left.start) - (right.end ?? right.start)
 
@@ -80,6 +87,7 @@ export function buildSmartEventNodes({ event, review, evidencePackage } = {}) {
       source: row.tag?.tag_source || '',
       category: row.tag?.tag_category || '',
       tone: 'clue',
+      core: true,
     })
   }
 
@@ -104,6 +112,7 @@ export function buildSmartEventNodes({ event, review, evidencePackage } = {}) {
       title: `第 ${round.round ?? index + 1} 轮研判`,
       response: round.final_response || '',
       tone: 'judge',
+      core: true,
     })
   })
 
@@ -127,6 +136,31 @@ export function buildSmartEventNodes({ event, review, evidencePackage } = {}) {
       station: String(row.stationName || '').trim(),
       outcome,
       tone: outcome,
+      core: outcome === 'fail',
+    })
+  })
+
+  // 数采告警（采集时已过噪声过滤）：数采、仪器类线索常在这里有更早的记录
+  const acquisitionRows = evidencePackage?.sources?.acquisition_alarm?.data
+  ;(Array.isArray(acquisitionRows) ? acquisitionRows : []).forEach((row, index) => {
+    if (!row || typeof row !== 'object') return
+    const start = toTime(row.lauchTime) ?? toTime(row.lastDetectTime) ?? toTime(row.resumeTime)
+    if (start === null) return
+    const end = toTime(row.resumeTime)
+    nodes.push({
+      id: `acquisition:${row.id ?? index}`,
+      kind: 'acquisition',
+      side: TIMELINE_SIDES.SYSTEM,
+      origin: 'system',
+      start,
+      end: end != null && end > start ? end : null,
+      at: start,
+      title: String(row.descriptionDE || row.typeStr || '数采告警').trim(),
+      type: String(row.typeStr || '').trim(),
+      source: String(row.source || '').trim(),
+      status: String(row.processStatusStr || '').trim(),
+      tone: 'clue',
+      core: false,
     })
   })
 
@@ -153,6 +187,7 @@ export function buildSmartEventNodes({ event, review, evidencePackage } = {}) {
       abnormal: Array.isArray(row.abnormal) ? row.abnormal : [],
       unit: row.unit || '',
       tone: 'uncertain',
+      core: false,
     })
   })
 
@@ -179,6 +214,7 @@ export function buildSmartEventNodes({ event, review, evidencePackage } = {}) {
       decision,
       tone,
       impact,
+      core: tone === 'exclude' || tone === 'uncertain',
     })
   })
 
@@ -202,6 +238,7 @@ export function buildSmartEventNodes({ event, review, evidencePackage } = {}) {
       orderStatus: String(row.orderStatus || '').trim(),
       who: String(row.handler || '').trim(),
       tone: 'process',
+      core: false,
     })
   })
 
@@ -226,6 +263,7 @@ export function buildSmartEventNodes({ event, review, evidencePackage } = {}) {
       doorName: String(row.doorName || '').trim(),
       eventType: String(row.eventType || '').trim(),
       tone: 'process',
+      core: false,
     })
   })
 
@@ -248,6 +286,7 @@ export function buildSmartEventNodes({ event, review, evidencePackage } = {}) {
       who: String(record.actor?.username || '').trim(),
       details: record.details && typeof record.details === 'object' ? record.details : {},
       tone: 'process',
+      core: CORE_OPERATIONS.has(record.action),
     })
   })
 
@@ -282,7 +321,7 @@ export function smartEventWindow(event) {
   return { start, end: end != null && end > start ? end : start }
 }
 
-// ---- 小时曲线与时刻切片的数据整理 ----
+// ---- 小时曲线行的数据整理 ----
 
 export const POLLUTANT_KEYS = Object.freeze([
   { key: 'pM10', code: 'PM10', unit: 'μg/m³' },
@@ -315,55 +354,12 @@ export function recordPollutant(row, key) {
 // 事件的目标污染物：证据包采集策略指认的优先，其次从告警内容/事件名里认。
 export function targetPollutant(event, evidencePackage) {
   const policy = evidencePackage?.collection_policy?.instrument_target_pollutants
-  const fromPolicy = Array.isArray(policy) ? policy.find(item => pollByCode[String(item).toUpperCase()]) : null
-  if (fromPolicy) return pollByCode[String(fromPolicy).toUpperCase()]
+  const fromPolicy = Array.isArray(policy) ? policy.find(item => pollutantByCode(normalizePollutantCode(item))) : null
+  if (fromPolicy) return pollutantByCode(normalizePollutantCode(fromPolicy))
   const text = `${event?.alarm_content || ''} ${event?.event_name || ''} ${event?.ai_diagnosis_note || ''}`
   const hit = text.toUpperCase().match(/PM2\.5|PM10|SO2|NO2|O3|CO/)
   if (hit) return pollByCode[hit[0]]
   return null
-}
-
-const hourKey = time => Math.floor(time / 3600000)
-
-const rowsToPoints = (rows, key) => (rows || [])
-  .map(row => {
-    const parsed = toTime(row?.timePoint) ?? toTime(row?.time)
-    if (parsed === null) return null
-    return { time: parsed, value: recordPollutant(row, key) }
-  })
-  .filter(Boolean)
-  .sort((left, right) => left.time - right.time)
-
-// 本站小时序列（供时刻切片与区间事实；缺测点保留 null）
-export function stationHourly(hourlyRecords, key) {
-  return rowsToPoints(hourlyRecords, key)
-}
-
-// 曲线用的点：JiangsuTimelineHourChart 走共享的 normalizeReviewPoints（time 是字符串），
-// 数组里的毫秒时刻转成 ISO 串，解析回同一毫秒值，横轴与时间线带保持一致。
-export function chartPoints(points) {
-  return (points || []).map(point => ({ time: new Date(point.time).toISOString(), value: point.value }))
-}
-
-// 同区周边均值序列：片区对比记录里非目标站点的逐小时均值（目标站自己是 stationHourly）
-export function nearbyHourly(comparisonRecords, key, targetCode) {
-  const byHour = new Map()
-  for (const row of comparisonRecords || []) {
-    const code = String(row?.stationCode || row?.code || '')
-    if (!code || code === String(targetCode || '')) continue
-    const parsed = toTime(row?.timePoint)
-    if (parsed === null) continue
-    const value = recordPollutant(row, key)
-    if (value === null) continue
-    const bucket = byHour.get(hourKey(parsed)) || { time: parsed, sum: 0, count: 0 }
-    bucket.sum += value
-    bucket.count += 1
-    bucket.time = parsed
-    byHour.set(hourKey(parsed), bucket)
-  }
-  return [...byHour.values()]
-    .map(bucket => ({ time: bucket.time, value: bucket.sum / bucket.count }))
-    .sort((left, right) => left.time - right.time)
 }
 
 const numberText = value => {
@@ -372,47 +368,213 @@ const numberText = value => {
   return String(Math.round(number * 1000) / 1000)
 }
 
-const rowAtHour = (rows, time) => {
-  const key = hourKey(time)
-  return (rows || []).find(row => {
-    const parsed = toTime(row?.timePoint) ?? toTime(row?.time)
-    return parsed !== null && hourKey(parsed) === key
-  })
+// 污染物代码的几种写法归一（PM2_5 / PM25 / pm2.5 → PM2.5）
+function normalizePollutantCode(value) {
+  return String(value ?? '').trim().toUpperCase().replace(/₂/g, '2').replace(/₃/g, '3')
+    .replace(/^PM2_5$/, 'PM2.5').replace(/^PM25$/, 'PM2.5')
 }
 
-// 时刻切片：目标污染物「本站 / 同区均值」一行主数据 + 城市气象一行背景数据。
-export function smartEventSlice(time, { hourlyRecords, comparisonRecords, weatherRecords, pollutant, targetCode } = {}) {
-  const slice = []
-  const meta = pollutant ? pollByKey[pollutant] : null
-  if (meta) {
-    const station = rowAtHour(hourlyRecords, time)
-    const stationValue = station ? recordPollutant(station, meta.key) : null
-    slice.push({
-      key: 'station',
-      label: `本站 ${meta.code}`,
-      value: stationValue == null ? '缺测' : `${numberText(stationValue)} ${meta.unit}`,
-      missing: stationValue == null,
-    })
-    const near = rowAtHour(nearbyHourly(comparisonRecords, meta.key, targetCode), time)
-    if (near) {
-      const diff = stationValue != null ? stationValue - near.value : null
-      slice.push({
-        key: 'nearby',
-        label: '同区均值',
-        value: `${numberText(near.value)} ${meta.unit}${diff == null ? '' : `（本站 ${diff > 0 ? '+' : ''}${numberText(diff)}）`}`,
-      })
+// 目标污染物（去重、按给出顺序）：采集策略指认的优先，没有时从文本里认一个，都认不出返回空数组。
+export function smartEventTargetCodes(event, evidencePackage) {
+  const policy = evidencePackage?.collection_policy?.instrument_target_pollutants
+  const fromPolicy = (Array.isArray(policy) ? policy : [])
+    .map(item => pollutantByCode(normalizePollutantCode(item))).filter(Boolean).map(item => item.code)
+  if (fromPolicy.length) return [...new Set(fromPolicy)]
+  const hit = targetPollutant(event, evidencePackage)
+  return hit ? [hit.code] : []
+}
+
+// ---- 工作台时序图：节点图标、AI 脉络挂载、横轴范围、曲线行 ----
+
+// 事件节点的分类图标与色调：不点开浮窗也能认出节点类型。kind 同时用作样式钩子。
+export function smartEventNodeIcon(node = {}) {
+  const id = String(node.id || '')
+  if (id.startsWith('chain:onset:')) return { kind: 'onset', icon: '⚡', label: '异常开始' }
+  if (id.startsWith('chain:recovered:')) return { kind: 'recovered', icon: '📈', label: '数据恢复' }
+  if (node.kind === 'clue') return { kind: 'clue', icon: '⚠', label: '告警线索' }
+  if (node.kind === 'judgment') return { kind: 'judgment', icon: '🤖', label: 'AI 研判' }
+  if (node.kind === 'qc') {
+    return node.outcome === 'fail'
+      ? { kind: 'qc-fail', icon: '✕', label: '质控不合格' }
+      : { kind: 'qc', icon: '✓', label: '质控合格' }
+  }
+  if (node.kind === 'acquisition') return { kind: 'acquisition', icon: '📡', label: '数采告警' }
+  if (node.kind === 'instrument') return { kind: 'instrument', icon: '🔧', label: '仪器状态' }
+  if (node.kind === 'compliance') return { kind: 'compliance', icon: '📋', label: '运维工单' }
+  if (node.kind === 'door') return { kind: 'door', icon: '🚪', label: '门禁记录' }
+  if (node.kind === 'disposition') return { kind: 'disposition', icon: '▦', label: '数据处置' }
+  if (node.kind === 'operation') {
+    if (node.action === 'dispatch_order') return { kind: 'dispatch', icon: '📤', label: '派单处置' }
+    if (node.action === 'platform_dispatch' || node.action === 'platform_order_sync') return { kind: 'platform', icon: '🏷', label: '平台工单' }
+    if (node.action === 'event_feedback') return { kind: 'feedback', icon: '💬', label: '事件反馈' }
+    if (node.action === 'archive_event') return { kind: 'closed', icon: '🏁', label: '归档' }
+    return { kind: 'operation', icon: '🛠', label: '处置操作' }
+  }
+  return { kind: 'other', icon: '•', label: '事件' }
+}
+
+// 事件带标题行的图例：默认显示的核心节点的图标与简称（其余节点在「更多事件」里，不占这行）
+export const SMART_EVENT_NODE_LEGEND = Object.freeze([
+  { kind: 'onset', icon: '⚡', short: '异常开始' },
+  { kind: 'clue', icon: '⚠', short: '告警线索' },
+  { kind: 'recovered', icon: '📈', short: '数据恢复' },
+  { kind: 'judgment', icon: '🤖', short: 'AI 研判' },
+  { kind: 'dispatch', icon: '📤', short: '派单处置' },
+  { kind: 'feedback', icon: '💬', short: '事件反馈' },
+  { kind: 'platform', icon: '🏷', short: '平台工单' },
+])
+
+// ---- AI 研判 → 事件脉络节点 ----
+//
+// 只走结构化（输出契约的「事件脉络」区块），确定性挂载：LLM 为每个脉络节点写一条解读，
+// key 固定为 event_<节点>[@<时刻>]，同 key 只能一条（后端把带 key 的字段当结果字段，重复即校验失败）。
+// - 带时刻的节点（onset 异常开始 / recovered 数据恢复，时刻是 AI 从监测数据判定的）：与既有记录
+//   同一时刻（≤30s）时合并挂载（节点位置以记录为准，优先核心节点），否则按给定时刻合成
+//   chain 节点，与下方曲线共用同一横轴；
+// - 不带时刻的解读（告警与数据、成因、数据影响）挂到最新一轮研判节点上。
+// 存量研判没有这一区块时不做文本匹配兜底（宁缺毋错）：节点上不显示 AI 解读，内容去「完整意见」看。
+// 挂不上节点的与其余区块留在 rest，由「完整意见」弹窗展示，不丢内容。
+// 只认「事件脉络」约定的五个节点；其余带 event_ 前缀的 key（如事件结论区块的 event_type）不参与挂载
+const NARRATIVE_KEY = /^event_(onset|recovered|alarm|cause|impact)(?:@(.+))?$/
+const NARRATIVE_CHAIN_TITLES = { onset: '异常开始', recovered: '数据恢复' }
+// key 时刻与既有节点时刻相差在这个范围内视为同一时刻的抄写变体，直接合并
+const NARRATIVE_SAME_MOMENT = 30 * 1000
+
+export function smartEventNarrative(sections = [], events = []) {
+  const byNode = {}
+  const rest = []
+  const live = (Array.isArray(sections) ? sections : []).filter(section => section && Array.isArray(section.fields))
+    .map(section => ({
+      title: section.title,
+      fields: section.fields.filter(field => field && String(field.value ?? '').trim() && String(field.key || '').trim()),
+    }))
+    .filter(section => section.fields.length)
+  const keep = (title, field) => {
+    let group = rest.find(item => item.title === title)
+    if (!group) rest.push(group = { title, fields: [] })
+    group.fields.push({ label: String(field.label || '').trim(), value: String(field.value).trim() })
+  }
+  const structured = live.some(section => section.fields.some(field => NARRATIVE_KEY.test(String(field.key).trim())))
+  if (!structured) {
+    for (const section of live) for (const field of section.fields) keep(section.title, field)
+    return { byNode, rest, nodes: [], structured: false }
+  }
+
+  const attach = (node, text) => {
+    if (!byNode[node.id]) byNode[node.id] = { title: node.title, text }
+    else if (!byNode[node.id].text.includes(text)) byNode[node.id].text += `\n${text}`
+  }
+  const latestJudgment = events.filter(node => node.kind === 'judgment').at(-1)
+  const nodes = []
+  for (const section of live) {
+    for (const field of section.fields) {
+      const [, stage, rawAt] = NARRATIVE_KEY.exec(String(field.key).trim()) || []
+      const text = String(field.value).trim()
+      if (!stage) {
+        keep(section.title, field)
+        continue
+      }
+      const at = rawAt ? toTime(rawAt) : null
+      if (at !== null) {
+        // 同刻常有多个节点（线索告警常落在整点）：优先挂核心节点——默认显示的节点上，解读才看得见
+        const sameMoment = events.map(node => ({ node, delta: Math.abs(at - node.at) }))
+          .sort((left, right) => (left.node.core ? 0 : 1) - (right.node.core ? 0 : 1) || left.delta - right.delta)[0]
+        if (sameMoment && sameMoment.delta <= NARRATIVE_SAME_MOMENT) {
+          attach(sameMoment.node, text)
+          continue
+        }
+        const node = {
+          id: `chain:${stage}:${at}`, stage, title: NARRATIVE_CHAIN_TITLES[stage] || stage,
+          kind: 'chain', origin: 'ai', tone: 'chain', at, start: at, end: null, core: true, remark: '',
+        }
+        nodes.push(node)
+        attach(node, text)
+        continue
+      }
+      if (latestJudgment) attach(latestJudgment, text)
+      else keep(section.title, field)
     }
   }
-  const weather = rowAtHour(weatherRecords, time)
-  if (weather) {
-    const parts = [
-      weather.windSpeed != null && weather.windSpeed !== '' ? `风速 ${numberText(weather.windSpeed)} m/s` : '',
-      weather.windDirection != null && weather.windDirection !== '' ? `风向 ${numberText(weather.windDirection)}°` : '',
-      weather.temperature != null && weather.temperature !== '' ? `${numberText(weather.temperature)} ℃` : '',
-      weather.humidity != null && weather.humidity !== '' ? `湿度 ${numberText(weather.humidity)}%` : '',
-      weather.pressure != null && weather.pressure !== '' ? `${numberText(weather.pressure)} hPa` : '',
-    ].filter(Boolean)
-    if (parts.length) slice.push({ key: 'weather', label: '城市气象', value: parts.join(' · '), secondary: true })
+  nodes.sort((left, right) => left.at - right.at)
+  return { byNode, rest, nodes, structured: true }
+}
+
+// 事件带的全部节点：记录节点 + AI 脉络合成的节点，按时间排序
+export function smartEventChainEvents(nodes, narrative) {
+  return [...(Array.isArray(nodes) ? nodes : []), ...((narrative && narrative.nodes) || [])]
+    .sort((left, right) => left.at - right.at)
+}
+
+// 时序图的横轴：证据包的事件自然日窗口；没有窗口时退到事件时间所在自然日（smartEventRange）。
+// 次日的派单、反馈这类窗口外的核心节点由事件带标题行的小标签承担。
+export function smartEventReviewRange(event, evidencePackage, nodes = []) {
+  const day = evidencePackage?.time_windows?.day
+  const start = toTime(day?.start)
+  const end = toTime(day?.end)
+  if (start !== null && end !== null && end > start) return timelineRange(start, end)
+  return smartEventRange(event, nodes)
+}
+
+// 事件时段：图上高亮的范围。证据包的 time_windows.event 优先，缺失时退到事件的起止时间。
+export function smartEventEvidenceWindow(event, evidencePackage) {
+  const window = evidencePackage?.time_windows?.event
+  const start = toTime(window?.start)
+  const end = toTime(window?.end)
+  if (start !== null && end !== null && end >= start) return { start, end }
+  return smartEventWindow(event)
+}
+
+const TRACK_COLORS = Object.freeze({ PM10: '#246dba', 'PM2.5': '#0e8576', SO2: '#725bb5', NO2: '#aa581e', CO: '#a63e68', O3: '#417348' })
+const PEER_COLOR = '#8a9bb0'
+
+// 本站小时曲线：六项污染物各一行（目标污染物归 main，其余归 rest，由页面开关）；同区对比站的
+// 同污染物小时值作为伴随曲线并进同一行（peers，单位一致，细线）。行首写事件时段内的峰值。
+export function smartEventTracks({ hourlyRecords, comparisonRecords, range, window, targets = [], siteCode = '' } = {}) {
+  if (!range) return { main: [], rest: [] }
+  const inRange = time => time !== null && time >= range.start && time <= range.end
+  const pointsOf = (rows, key) => (Array.isArray(rows) ? rows : []).flatMap(row => {
+    const time = toTime(row?.timePoint) ?? toTime(row?.time)
+    return inRange(time) ? [{ time: new Date(time).toISOString(), value: recordPollutant(row, key) }] : []
+  })
+  const seriesOf = points => {
+    const samples = normalizeReviewPoints(points, 'hour')
+    return { points, samples, hasData: samples.some(([, value]) => value !== null), readAt: new Map(samples) }
   }
-  return slice
+  const peersOf = new Map()
+  for (const row of Array.isArray(comparisonRecords) ? comparisonRecords : []) {
+    const code = String(row?.stationCode || row?.code || '').trim()
+    const name = String(row?.stationName || row?.name || '').trim()
+    if (!code || !name || code === String(siteCode || '').trim()) continue
+    if (!peersOf.has(code)) peersOf.set(code, { code, name, rows: [] })
+    peersOf.get(code).rows.push(row)
+  }
+  const peakNotes = (code, unit, samples) => {
+    if (!window) return []
+    const peak = samples
+      .filter(([time, value]) => value !== null && time >= window.start && time <= window.end)
+      .reduce((best, item) => (!best || item[1] > best[1] ? item : best), null)
+    return peak ? [{
+      id: `peak:${code}`, flagged: false, text: `峰值 ${numberText(peak[1])} ${unit}`,
+      title: `${fmtDayClock(peak[0])} 事件时段内的最高值`,
+    }] : []
+  }
+  const tracks = POLLUTANT_KEYS.map(meta => {
+    const series = seriesOf(pointsOf(hourlyRecords, meta.key))
+    const notes = peakNotes(meta.code, meta.unit, series.samples)
+    return {
+      id: meta.code, code: meta.code, label: meta.code, unit: meta.unit, color: TRACK_COLORS[meta.code],
+      ...series, intervals: [],
+      notesBySource: notes.length ? [{ source: 'event', label: '事件时段', notes }] : [],
+      peers: [...peersOf.values()].map(peer => ({
+        id: `${meta.code}@${peer.code}`, label: peer.name, unit: meta.unit, color: PEER_COLOR, relation: '同区对比',
+        ...seriesOf(pointsOf(peer.rows, meta.key)), intervals: [],
+      })).filter(peer => peer.hasData),
+    }
+  })
+  // 目标污染物恒留（空着也是一项结论：仪器故障、断数类事件的本站数据本身就是缺的）；其余指标有观测才出行
+  const wanted = new Set(targets)
+  const picked = tracks.filter(track => wanted.has(track.code))
+  return picked.length
+    ? { main: picked, rest: tracks.filter(track => !wanted.has(track.code) && track.hasData) }
+    : { main: tracks.filter(track => track.hasData), rest: [] }
 }

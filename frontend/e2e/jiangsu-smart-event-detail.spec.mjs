@@ -1,0 +1,249 @@
+import { expect, test } from 'playwright/test'
+
+// 智能事件研判工作台详情面板：两栏（左栏事件档案 / 右栏事件脉络时序图）。
+// 面板用 /e2e/jiangsuSmartEventHarness.js 挂载，接口全部由用例模拟（详情接口一次给齐事件与审核记录）。
+const daily = values => values.map((value, index) => ({
+  timePoint: `2026-12-04 ${String(9 + index).padStart(2, '0')}:00:00`, ...value,
+}))
+
+const hourlyRows = [8, 9, 10, 11].map((hour, index) => ({
+  timePoint: `2026-12-04 ${String(hour).padStart(2, '0')}:00:00`,
+  pM2_5: [12, 1, 2, 11][index], pM10: [30, 28, 29, 31][index], sO2: 5, nO2: 20, o3: 40, co: 0.6,
+}))
+const comparisonRows = [8, 9, 10, 11].flatMap((hour, index) => [
+  { timePoint: `2026-12-04 ${String(hour).padStart(2, '0')}:00:00`, code: '3093A', name: '靖江监测站', pM2_5: [12, 1, 2, 11][index] },
+  { timePoint: `2026-12-04 ${String(hour).padStart(2, '0')}:00:00`, code: '3092A', name: '靖江中专', pM2_5: [10, 11, 9, 12][index] },
+])
+const weatherRows = [8, 9, 10, 11].map(hour => ({
+  timePoint: `2026-12-04T${String(hour).padStart(2, '0')}:00:00`,
+  windSpeed: 2.5, windDirection: 210, temperature: 5, humidity: 80, pressure: 1020,
+}))
+
+const baseEvent = {
+  event_id: 'EVT-2', event_name: '靖江站疑似仪器故障', initial_event_name: '靖江监测站仪器状态超上下限线索待研判事件',
+  site_name: '靖江监测站', site_id: '3093A', event_status: '待复核',
+  latest_occurrence_time: '2026-12-04 10:00:00', event_start_time: '2026-12-04 09:00:00', event_end_time: '2026-12-04 10:00:00',
+  event_type: '数据异常', ai_event_type: '数据异常', ai_suggested_level: 'P3', ai_data_impact: '无数据影响',
+  source_alarm_rule_type: '仪器状态超上下限报警', primary_clue_tag: '仪器状态超上下限报警', clue_count: 2,
+  review_id: 'review_EVT-2',
+  clue_tags: [
+    { clue_id: '1', tag_name: '仪器状态超上下限报警', tag_source: '子站报警',
+      tag_object: '靖江监测站，2026年12月04日 09时 PM2.5小时值1μg/m3，采样流量 0.2L/min',
+      tag_start_time: '2026-12-04T09:00:00', tag_end_time: '2026-12-04T09:00:00' },
+    { clue_id: '2', tag_name: '监测数据实时报警', tag_source: '子站报警',
+      tag_object: '靖江监测站，2026年12月04日 10时 PM2.5小时值2μg/m3',
+      tag_start_time: '2026-12-04T10:00:00', tag_end_time: '2026-12-04T10:00:00' },
+  ],
+  ai_judgment: { final_response: 'PM2.5 小时值降到 1μg/m³，采样流量同步偏低，判定为仪器采样故障。', completed_at: '2026-12-04T11:00:00' },
+  ai_structured_judgment: { event_type: '数据异常', data_impact: '无数据影响', suggested_level: 'P3', station_series_analysis: '', data_analysis: {} },
+  judgment_history: [],
+  operation_records: [],
+  dispatch_draft: {
+    order_type: 'InstrumentFault', order_type_label: '仪器故障报警', urgency_type: 'Middle',
+    issued_types: ['App'], assignee: '运维处置人员',
+    title: '靖江监测站智能事件处置工单', description: 'PM2.5 小时值降到 1μg/m³，请核查采样泵与流量计。',
+  },
+  evidence_package: {
+    time_windows: {
+      day: { start: '2026-12-04 00:00:00', end: '2026-12-04 23:59:59' },
+      event: { start: '2026-12-04 09:00:00', end: '2026-12-04 10:00:00' },
+    },
+    collection_policy: { instrument_target_pollutants: ['PM2.5'] },
+    sources: {
+      monitoring: { status: 'success', data: { station_hour: { data: hourlyRows } } },
+      comparison: { status: 'success', data: comparisonRows },
+      weather: { status: 'success', data: weatherRows },
+      acquisition_alarm: { status: 'success', data: [
+        { id: 1, lauchTime: '2026-12-04T08:31:06', descriptionDE: '总管静压突变', typeStr: '警报', source: '动环监控', processStatusStr: '未处理' },
+      ] },
+      instrument_status: { status: 'success', data: { series: [
+        { p: 'PM2.5', param: 'sampleFlow', first_t: '2026-12-04T08:00:00', last_t: '2026-12-04T10:00:00', unit: 'L/min' },
+      ] } },
+      qc_history: { status: 'empty', data: [] },
+      door: { status: 'empty', data: { list: [] } },
+      compliance: { status: 'empty', data: [] },
+    },
+  },
+}
+
+const reviewOf = {
+  review_id: 'review_EVT-2', subject_id: 'EVT-2', category: '智能事件', status: 'pending_review',
+  decision: 'approve', version: 2, summary: '判定为仪器采样故障，无数据影响。', title: '靖江站疑似仪器故障',
+  sections: [
+    { title: '事件结论', fields: [
+      { key: 'event_type', label: '事件类型', value: '数据异常' },
+      { key: 'data_impact', label: '数据影响', value: '无数据影响' },
+      { key: 'suggested_level', label: '建议等级', value: 'P3' },
+    ] },
+    { title: '事件脉络', fields: [
+      { key: 'event_onset@2026-12-04T09:00:00', label: '异常开始', value: '09:00 起 PM2.5 小时值降到 1μg/m³，采样流量同步偏低。' },
+      { key: 'event_cause', label: '成因判断', value: '采样流量不足，判定为仪器采样故障。' },
+      { key: 'event_alarm', label: '告警与数据', value: '两条子站报警都落在 09~10 时，与数据偏低对得上。' },
+      { key: 'event_impact', label: '数据影响', value: '仅 PM2.5 受影响，同区对比站无同步变化。' },
+    ] },
+    { title: '数据分析', fields: [
+      { key: 'station_series_analysis', label: '本站时序', value: 'PM2.5 从 12 降到 1，10 时后回升。' },
+    ] },
+  ],
+  human_decision: null,
+}
+
+const itemOf = overrides => ({
+  kind: 'smart_event', subjectId: 'EVT-2', reviewId: 'review_EVT-2', title: '靖江站疑似仪器故障',
+  site: '靖江监测站', stage: 'review', decision: 'approve',
+  row: { status: '待复核', review_version: 2, updated_at: '2026-12-04T11:00:00', actions: { dispatch: true, feedback: true, archive: true } },
+  ...overrides,
+})
+
+async function mountDetail(page, { event = baseEvent, review = reviewOf, item = itemOf() } = {}) {
+  const details = []
+  await page.route('**/api/**', route => {
+    const pathname = new URL(route.request().url()).pathname
+    if (!pathname.endsWith('/workbench')) return route.fulfill({ json: {} })
+    details.push(pathname)
+    return route.fulfill({ json: { event, review, platform_order_types: [
+      { value: 'InstrumentFault', label: '仪器故障报警' },
+      { value: 'FogCannon', label: '雾炮喷淋报警' },
+      { value: 'PersonIntrusion', label: '人员入侵报警' },
+    ] } })
+  })
+  await page.route('**/__smart_event_detail__', route => route.fulfill({
+    // 注入的队列行带中文：显式声明 UTF-8，否则浏览器按本地编码解码成乱码
+    contentType: 'text/html; charset=utf-8',
+    body: `<div id="app" style="height:900px"></div>`
+      + `<script>window.__SMART_EVENT_CODE__ = 'EVT-2'; window.__SMART_EVENT_ITEM__ = ${JSON.stringify(item)}</script>`
+      + `<script type="module" src="/e2e/jiangsuSmartEventHarness.js"></script>`,
+  }))
+  await page.goto('/__smart_event_detail__')
+  return { details }
+}
+
+test('详情两栏：左栏事件档案、右栏事件带与目标污染物曲线', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const errors = []
+  page.on('pageerror', error => errors.push(error.message))
+  await mountDetail(page)
+
+  const pane = page.getByRole('complementary', { name: '事件档案' })
+  await expect(pane).toBeVisible()
+  await expect(pane).toContainText('靖江站疑似仪器故障')
+  await expect(pane).toContainText('仪器状态超上下限报警')
+  await expect(pane).toContainText('线索标签')
+  // 未派单：显示系统预填的待派发工单
+  await expect(pane).toContainText('待派发工单')
+  await expect(pane).toContainText('靖江监测站智能事件处置工单')
+  await expect(pane).toContainText('PM2.5 小时值降到 1μg/m³，请核查采样泵与流量计。')
+  await expect(pane).toContainText('暂无处置记录')
+
+  // 页签行只留事件脉络；右端是 AI 建议、状态与完整意见入口；没有决策栏
+  await expect(page.getByRole('tab', { name: '事件脉络', exact: true })).toBeVisible()
+  await expect(page.locator('.sep-tab-meta')).toContainText('AI · 建议通过')
+  await expect(page.locator('.sep-tab-meta')).toContainText('待复核')
+  await expect(page.getByRole('button', { name: '完整意见' })).toBeVisible()
+  await expect(page.locator('.wb-decision')).toHaveCount(0)
+
+  // 时序图：节点图例、事件带与目标污染物曲线（同区对比站并进同一行，默认显示）
+  const timeline = page.getByRole('region', { name: '事件脉络', exact: true })
+  await expect(timeline.locator('.sev-node-legend')).toContainText('异常开始')
+  await expect(timeline.locator('.sev-node-legend')).toContainText('AI 研判')
+  await expect(timeline.locator('.sev-event[data-kind="clue"]')).toHaveCount(2)
+  // 异常开始的时刻与 09:00 的线索重合：解读合并挂到既有告警节点上，不再单独合成节点
+  await expect(timeline.locator('.sev-event[data-kind="onset"]')).toHaveCount(0)
+  await expect(timeline.locator('.sev-event[data-kind="judgment"]')).toHaveCount(1)
+  const plot = timeline.locator('[aria-label="本站小时趋势"]')
+  await expect(plot.locator('.fault-track-heading strong').first()).toHaveText('PM2.5')
+  await expect(plot.locator('.fault-track').first()).toContainText('靖江中专')
+  await expect(plot.locator('.fault-track').first()).toContainText('同区对比')
+  await expect(plot.locator('.fault-track').first()).toContainText('峰值 2 μg/m³')
+  await expect(timeline.getByRole('button', { name: '同区对比', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await expect(timeline.getByRole('button', { name: '风速与风向', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await expect(timeline.getByRole('button', { name: '温湿压', exact: true })).toHaveAttribute('aria-pressed', 'true')
+
+  // 09:00 的告警节点：固定后显示合并挂上的「异常开始」解读（审核记录「事件脉络」区块）
+  await timeline.locator('.sev-event[data-kind="clue"]').first().click()
+  const evidence = timeline.getByRole('dialog', { name: '时序证据' })
+  await expect(evidence).toBeVisible()
+  await expect(evidence).toContainText('PM2.5小时值1μg/m3')
+  await expect(evidence).toContainText('AI 解读')
+  await expect(evidence).toContainText('09:00 起 PM2.5 小时值降到 1μg/m³，采样流量同步偏低。')
+  await page.keyboard.press('Escape')
+  await expect(evidence).toBeHidden()
+
+  await page.screenshot({ path: testInfo.outputPath('smart-event-detail-1440.png'), fullPage: true })
+  expect(errors).toEqual([])
+})
+
+test('已派单事件：左栏显示平台工单信息与流转记录，不再显示待派发工单', async ({ page }) => {
+  const dispatched = {
+    ...baseEvent,
+    event_status: '待反馈', platform_order_code: 'GD202612050001',
+    platform_order_type: 'InstrumentFault', platform_order_type_label: '仪器故障报警',
+    operation_records: [
+      { operation_id: 'op:dispatch', action: 'dispatch_order', summary: '派单处置：靖江监测站智能事件处置工单',
+        actor: { username: '审核员' }, created_at: '2026-12-04T11:10:00+08:00',
+        details: { order_type: 'InstrumentFault', urgency_type: 'Urgent', title: '靖江监测站智能事件处置工单',
+          description: '请核查采样泵与流量计。' } },
+      { operation_id: 'op:platform', action: 'platform_dispatch', summary: '平台告警工单已创建：GD202612050001',
+        actor: { username: 'system' }, created_at: '2026-12-04T11:11:00+08:00', details: {} },
+      { operation_id: 'op:sync', action: 'platform_order_sync', summary: '平台工单流转：现场核查',
+        actor: { username: 'system' }, created_at: '2026-12-04T12:00:00+08:00', details: { node: '现场核查' } },
+    ],
+  }
+  await mountDetail(page, {
+    event: dispatched,
+    item: itemOf({ row: { status: '待反馈', review_version: 2, updated_at: '2026-12-04T12:00:00', actions: { dispatch: false, feedback: true, archive: true } } }),
+  })
+  const pane = page.getByRole('complementary', { name: '事件档案' })
+  await expect(pane).not.toContainText('待派发工单')
+  await expect(pane).toContainText('GD202612050001')
+  await expect(pane).toContainText('紧急')
+  await expect(pane).toContainText('请核查采样泵与流量计。')
+  await expect(pane).toContainText('流转记录')
+  await expect(pane).toContainText('平台工单流转：现场核查')
+  // 处置记录按时间倒序列出派单与平台回执
+  await expect(pane.locator('.sep-operations li').first()).toContainText('平台工单流转')
+  await expect(page.locator('.sep-tab-meta')).toContainText('待反馈')
+})
+
+test('曲线开关联动：其余指标与同区对比按需展开、收起', async ({ page }) => {
+  await mountDetail(page)
+  const timeline = page.getByRole('region', { name: '事件脉络', exact: true })
+  const plot = timeline.locator('[aria-label="本站小时趋势"]')
+  await expect(plot.locator('.fault-track')).toHaveCount(3)
+  await expect(plot.locator('.fault-track-heading strong')).toHaveText(['PM2.5', '风速与风向', '温湿压'])
+
+  // 其余指标：PM10/SO2/NO2/O3/CO 有观测，展开后各自成行（CO 单位不同时另配右轴）
+  await timeline.getByRole('button', { name: '其余指标', exact: true }).click()
+  await expect(plot.locator('.fault-track-heading strong')).toHaveText(
+    ['PM2.5', 'PM10', 'SO2', 'NO2', 'O3', 'CO', '风速与风向', '温湿压'])
+  await timeline.getByRole('button', { name: '其余指标', exact: true }).click()
+  await expect(plot.locator('.fault-track-heading strong')).toHaveText(['PM2.5', '风速与风向', '温湿压'])
+
+  // 同区对比：收起后目标行只剩本站曲线
+  const peers = timeline.getByRole('button', { name: '同区对比', exact: true })
+  await peers.click()
+  await expect(peers).toHaveAttribute('aria-pressed', 'false')
+  await expect(plot.locator('.fault-track').first()).not.toContainText('靖江中专')
+  await peers.click()
+  await expect(plot.locator('.fault-track').first()).toContainText('靖江中专')
+})
+
+test('完整意见弹窗：研判结论、分项依据与未挂到节点的解读', async ({ page }) => {
+  await mountDetail(page)
+  await page.getByRole('button', { name: '完整意见' }).click()
+  const dialog = page.getByRole('dialog', { name: '完整意见' })
+  await expect(dialog).toBeVisible()
+  await expect(dialog).toContainText('靖江站疑似仪器故障')
+  await expect(dialog).toContainText('审核版本 v2')
+  // 研判结论全文 + 分项依据（结构化研判）
+  await expect(dialog).toContainText('判定为仪器采样故障')
+  await expect(dialog).toContainText('事件类型')
+  await expect(dialog).toContainText('无数据影响')
+  // 未挂到节点上的区块：事件结论与数据分析
+  await expect(dialog).toContainText('事件结论')
+  await expect(dialog).toContainText('数据分析')
+  await page.keyboard.press('Escape')
+  await expect(dialog).toBeHidden()
+  // 关闭后焦点回到触发按钮
+  await expect(page.getByRole('button', { name: '完整意见' })).toBeFocused()
+})

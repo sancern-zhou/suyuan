@@ -3,7 +3,10 @@ import { authFetch } from '../auth/http.js'
 async function request(path, options) {
   const response = await authFetch(`/api/task-reviews${path}`, options)
   const payload = await response.json()
-  if (!response.ok) throw new Error(typeof payload.detail === 'string' ? payload.detail : '审核请求失败')
+  if (!response.ok) {
+    // 带上状态码：409 表示版本已被更新或状态不允许，调用方可据此刷新
+    throw Object.assign(new Error(typeof payload.detail === 'string' ? payload.detail : '审核请求失败'), { status: response.status })
+  }
   return payload
 }
 // 任务调度中心要求已归档/已退回记录保留在列表中（用户要求），拉全量后由前端状态筛选聚焦待办。

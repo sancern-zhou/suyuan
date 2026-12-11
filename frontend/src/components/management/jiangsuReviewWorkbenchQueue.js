@@ -1,6 +1,10 @@
-// 不依赖 Vue 与接口模块（取数函数由场景包注入），可以直接用 node --test 覆盖。
-import { jiangsuReviewStatus } from './jiangsuJudgmentPresentation.js'
+// 不依赖 Vue（取数函数由场景包注入），可以直接用 node --test 覆盖。
 import { submitWorkOrderReviewFeedback } from '../../services/jiangsuWorkOrderReviewApi.js'
+import { decideTaskReview } from '../../services/taskReviewsApi.js'
+import {
+  dispatchJiangsuSmartEventOrder,
+  submitJiangsuSmartEventFeedback
+} from '../../services/jiangsuSmartEventsApi.js'
 import {
   WORK_ORDER_REVIEW_STATUS,
   workOrderFeedbackBody,
@@ -8,8 +12,6 @@ import {
   workOrderReviewStatus
 } from '../../services/jiangsuWorkOrderReviewWorkspace.js'
 import { countByStage, sortItems, stageMatches } from '../workbench/workbenchCore.js'
-
-export const SMART_EVENT_CATEGORY = '智能事件'
 
 // 文案与任务调度中心、审核卡片保持一致。那两处的同名常量在共享组件内部取不到，
 // 由测试比对源码防止漂移。
@@ -27,15 +29,15 @@ const WORK_ORDER_STAGE_BY_STATE = {
 }
 export const workOrderStageOf = order => WORK_ORDER_STAGE_BY_STATE[order?.review_state]
 
-// 智能事件先取现有业务状态（待复核 / 待归档 / 待反馈 / 已归档），再归并到阶段。
-export const smartEventStatusOf = review => jiangsuReviewStatus(review)
-const SMART_EVENT_STAGE_BY_STATUS = { 待复核: 'review', 待归档: 'review', 待反馈: 'review', 已归档: 'done' }
-export const smartEventStageOf = review => SMART_EVENT_STAGE_BY_STATUS[smartEventStatusOf(review)]
-
-// 列表接口不返回 sections，待归档（P3）在列表行上区分不出来，与任务调度中心的列表一致。
-export const SMART_EVENT_STATUS_OPTIONS = [...new Set(
-  ['pending_review', 'in_disposal', 'archived', 'rejected'].map(status => smartEventStatusOf({ category: SMART_EVENT_CATEGORY, status }))
-)]
+// 智能事件的审核状态（后端 jiangsu_smart_event_workbench.REVIEW_STATES）归并到工作台阶段，
+// 与故障工单同一套阶段词表：等人处置 → review，增量研判中 → working，已退回/研判失败 → blocked，已归档 → done。
+export const SMART_EVENT_STAGE_BY_STATE = Object.freeze({
+  awaiting_review: 'review',
+  rerunning: 'working',
+  rejected: 'blocked',
+  rerun_failed: 'blocked',
+  archived: 'done'
+})
 
 const KEYWORD_FILTER = { key: 'keyword', label: '搜索', type: 'text', placeholder: '搜索站点、标题或编号' }
 const DECISION_FILTER = { key: 'decision', label: '审核建议', type: 'select', options: REVIEW_DECISION_LABELS }
@@ -64,20 +66,9 @@ const workOrderQueueFilters = ({ siteOptions, statusOptions }) => [
   { key: 'impact', label: '数据处置', type: 'select', options: IMPACT_DECISION_LABELS },
   { ...DATE_FILTER, label: '更新时间' }
 ]
-export const SMART_EVENT_QUEUE_FILTERS = [
-  KEYWORD_FILTER,
-  DECISION_FILTER,
-  { key: 'status', label: '事件状态', type: 'select', options: SMART_EVENT_STATUS_OPTIONS },
-  DATE_FILTER
-]
 
 // 审核标题普遍较长，两列固定列只留刚好放下四字文案与阶段标记的宽度，其余都给标题。
 const decisionLabel = item => REVIEW_DECISION_LABELS[item.decision] || item.decision || '—'
-const reviewColumns = title => [
-  { key: 'title', label: title },
-  { key: 'decision', label: 'AI 建议', width: 64, format: decisionLabel },
-  { key: 'stage', label: '阶段', width: 66 }
-]
 
 // 与任务调度中心一致：按浏览器本地时区取"完成时间"所在日期，再与起止日期比较。
 const pad = value => String(value).padStart(2, '0')
@@ -135,62 +126,6 @@ const WORK_ORDER_ROW_ACTIONS = [
   },
   { key: 'detail', label: '详情', open: true }
 ]
-
-export function matchesReviewFilters(review, filters = {}, statusOf) {
-  if (filters.keyword) {
-    const haystack = [review.subject_id, review.title, review.site_name, review.site_id, review.summary]
-      .filter(Boolean).join(' ').toLowerCase()
-    if (!haystack.includes(String(filters.keyword).trim().toLowerCase())) return false
-  }
-  if (filters.decision && review.decision !== filters.decision) return false
-  if (filters.impact && !(review.data_impact || []).some(impact => impact?.decision === filters.impact)) return false
-  if (filters.status && statusOf && statusOf(review) !== filters.status) return false
-  const { start, end } = filters.dateRange || {}
-  if (start || end) {
-    const day = localDay(review.updated_at)
-    if (!day) return false
-    if (start && day < start) return false
-    if (end && day > end) return false
-  }
-  return true
-}
-
-// 审核结果行 → 工作项（设计文档 4.2）。原始行留在 review 上：阶段映射与场景筛选都从它取事实。
-export function toWorkItem(review, kind, stageOf) {
-  const subjectId = String(review.subject_id ?? '').trim()
-  if (!review.review_id) throw new Error(`「${review.title || subjectId}」的审核结果缺少 review_id，无法进入人工处理`)
-  return {
-    kind,
-    subjectId,
-    reviewId: review.review_id,
-    title: String(review.title ?? ''),
-    site: String(review.site_name ?? review.site_id ?? ''),
-    occurredAt: String(review.updated_at ?? ''),
-    decision: review.decision || '',
-    review,
-    stage: stageOf(review)
-  }
-}
-
-// 队列取数：沿用任务调度中心的方式，一次拉全量（接口上限 1000 条）后在前端过滤与分页，
-// 规模问题留给服务端分页（P2）。类别例外——队列只收本类别，直接让接口按类别过滤
-// （loadReviews(offset, category)），故障诊断、运维值守等其他类别的记录不拉回前端再丢。
-// 排序在切片之前做，翻页时各页衔接的是同一个全局顺序；
-// 各阶段数量按场景筛选后的全量统计，所以无论当前看哪个阶段，顶栏的"待我处理"都准确。
-export function createReviewQueue({ category, kind, stageOf, statusOf, filters, columns, loadReviews }) {
-  async function fetch({ filters: active = {}, stage = '', offset, limit }) {
-    const payload = await loadReviews(0, category)
-    if (!Array.isArray(payload?.reviews)) throw new Error('审核结果列表格式不正确')
-    // 同一 review_id 只留一条，与任务调度中心一致。
-    const reviews = [...new Map(payload.reviews.map(review => [review.review_id, review])).values()]
-    const matched = reviews
-      .filter(review => review.category === category && matchesReviewFilters(review, active, statusOf))
-      .map(review => toWorkItem(review, kind, stageOf))
-    const items = sortItems(matched.filter(item => stageMatches(item.stage, stage)))
-    return { items: items.slice(offset, offset + limit), total: items.length, counts: countByStage(matched) }
-  }
-  return { fetch, filters, columns, stageOf: item => stageOf(item.review) }
-}
 
 const ORDER_PAGE_SIZE = 200
 
@@ -252,12 +187,163 @@ export function createWorkOrderReviewQueue(loadOrders) {
   }
 }
 
-export const createSmartEventReviewQueue = loadReviews => createReviewQueue({
-  category: SMART_EVENT_CATEGORY,
-  kind: 'smart_event',
-  stageOf: smartEventStageOf,
-  statusOf: smartEventStatusOf,
-  filters: SMART_EVENT_QUEUE_FILTERS,
-  columns: reviewColumns('事件'),
-  loadReviews
-})
+// ---- 智能事件队列 ----
+// 队列行 → 工作项。原始行留在 row 上：行内操作的可用性、派单预填与详情入口都从它取事实。
+export function toSmartEventItem(row, orderTypes = []) {
+  const eventId = String(row?.event_id ?? '').trim()
+  if (!eventId) throw new Error('智能事件队列记录缺少 event_id')
+  const stage = SMART_EVENT_STAGE_BY_STATE[row.review_state]
+  if (!stage) throw new Error(`事件 ${eventId} 的审核状态无效：${row.review_state}`)
+  return {
+    kind: 'smart_event',
+    subjectId: eventId,
+    reviewId: row.review_id || '',
+    title: row.event_name || eventId,
+    site: row.site_name || row.site_id || '',
+    // 队列按更新时间排序（与故障工单队列同一口径），发生时间在详情页看
+    occurredAt: row.updated_at || '',
+    decision: row.decision || '',
+    stage,
+    row: { ...row, actions: row.actions || {} },
+    orderTypes: orderTypes.map(option => ({ value: option.value, label: option.label }))
+  }
+}
+
+// 智能事件队列表格：与故障工单队列同一版式（站点 / 标题 / AI 建议 / 状态 / 更新时间），
+// 再补事件类型与建议等级。
+const SMART_EVENT_QUEUE_COLUMNS = [
+  { key: 'site', label: '站点', width: 96, format: item => item.site || '—' },
+  { key: 'title', label: '事件' },
+  { key: 'type', label: '事件类型', width: 96, format: item => item.row.event_type || '—' },
+  { key: 'level', label: '建议等级', width: 64, format: item => item.row.ai_suggested_level || '—' },
+  { key: 'decision', label: 'AI 建议', width: 72, format: decisionLabel },
+  { key: 'stage', label: '事件状态', width: 92, format: item => item.row.status || '待复核' },
+  { key: 'occurredAt', label: '更新时间', width: 100, format: item => shortStamp(item.occurredAt) }
+]
+
+const optionList = values => optionsFromValues(Array.isArray(values) ? values : [])
+
+// 派单表单的系统预填在行上（dispatch_draft），报警类型的选项随列表接口返回。
+async function runSmartEventDispatch(item, values) {
+  const draft = item.row.dispatch_draft || {}
+  await dispatchJiangsuSmartEventOrder(item.subjectId, {
+    order_type: values.order_type,
+    urgency_type: values.urgency_type,
+    // 下发方式与指派人员沿用系统预填（与研判中心派单弹窗的默认项一致），队列表单不单独让填
+    issued_types: draft.issued_types?.length ? draft.issued_types : ['App'],
+    assignee: draft.assignee || '运维处置人员',
+    title: values.title,
+    description: values.description
+  })
+}
+
+// 归档即审核记录的「确认归档」：确认对象是队列行上展示的审核版本，版本已被更新时后端拒绝。
+// 审核意见可空；写了就随决策进入人工反馈（供案例库与长期记忆学习）。
+function archiveSmartEvent(item, comment = '') {
+  if (!item.reviewId) throw new Error('该事件没有可归档的审核记录，请刷新后重试。')
+  return decideTaskReview(item.reviewId, {
+    action: 'confirm',
+    version: item.row.review_version,
+    comment,
+    // 智能事件研判不输出数据剔除区间，确认归档不需要核验区间
+    data_impact: [],
+    intervals_confirmed: true
+  })
+}
+
+export const SMART_EVENT_URGENCY_OPTIONS = Object.freeze([
+  { value: 'Normal', label: '一般' },
+  { value: 'Middle', label: '中等' },
+  { value: 'Urgent', label: '紧急' }
+])
+
+// 队列操作列：派单就地填工单表单（系统已按事件预填），事件反馈必填反馈内容，归档二次确认。
+// 三个处置动作只对当前可处置的行显示，可用性由后端按事件与审核状态给出（row.actions）。
+export const SMART_EVENT_ROW_ACTIONS = Object.freeze([
+  {
+    key: 'dispatch',
+    label: '派单',
+    when: item => item.row.actions?.dispatch === true,
+    submitLabel: '提交派单',
+    success: '派单已提交，事件进入待反馈',
+    fields: [
+      { key: 'order_type', type: 'select', label: '报警类型', options: item => item.orderTypes, value: item => item.row.dispatch_draft?.order_type },
+      { key: 'urgency_type', type: 'select', label: '紧急程度', options: SMART_EVENT_URGENCY_OPTIONS, value: item => item.row.dispatch_draft?.urgency_type },
+      { key: 'title', type: 'text', label: '工单标题', maxlength: 240, value: item => item.row.dispatch_draft?.title },
+      { key: 'description', type: 'textarea', label: '工单内容', maxlength: 4000, value: item => item.row.dispatch_draft?.description }
+    ],
+    run: runSmartEventDispatch
+  },
+  {
+    key: 'feedback',
+    label: '事件反馈',
+    when: item => item.row.actions?.feedback === true,
+    reason: { label: '反馈内容', placeholder: '填写现场处理结果、核查结论或补充说明；提交后 AI 按反馈增量研判', required: true },
+    submitLabel: '提交反馈',
+    success: '已提交事件反馈，等待增量研判',
+    run: (item, { reason }) => submitJiangsuSmartEventFeedback(item.subjectId, reason)
+  },
+  {
+    key: 'archive',
+    label: '归档',
+    when: item => item.row.actions?.archive === true,
+    confirm: '确认归档该事件的 AI 研判？归档后处置入口关闭。审核意见可空。',
+    submitLabel: '确认归档',
+    success: '已归档',
+    // 归档时顺带写意见（可空）：一处完成「确认归档 + 人工意见」，不必另找反馈入口
+    fields: [
+      { key: 'comment', type: 'textarea', label: '审核意见（可空）', placeholder: '补充核验意见或说明；写了会随归档进入人工反馈', required: false }
+    ],
+    run: (item, { comment }) => archiveSmartEvent(item, comment)
+  },
+  { key: 'detail', label: '详情', open: true }
+])
+
+// 队列取数：服务端按阶段计数与分页（已出研判的事件量会持续累积，不在前端拉全量）。
+// 各阶段数量与筛选项可选值取自已出研判的全部事件（受其他筛选条件影响，不受阶段筛选影响），
+// 所以无论当前看哪个阶段，顶栏的"待我处理"都准确。
+export function createSmartEventReviewQueue(loadEvents) {
+  let optionUniverse = { sites: [], types: [], statuses: [] }
+  async function fetch({ filters = {}, stage = '', offset, limit }) {
+    const { start, end } = filters.dateRange || {}
+    const payload = await loadEvents({
+      keyword: filters.keyword,
+      site: filters.site,
+      status: filters.status,
+      event_type: filters.type,
+      decision: filters.decision,
+      date_from: start,
+      date_to: end,
+      stage,
+      offset,
+      limit
+    })
+    if (!Array.isArray(payload?.events) || !Number.isInteger(payload.total) || payload.total < 0 || !payload.counts) {
+      throw new Error('智能事件队列数据格式不正确')
+    }
+    optionUniverse = {
+      sites: optionList(payload.filters?.sites),
+      types: optionList(payload.filters?.types),
+      statuses: optionList(payload.filters?.statuses)
+    }
+    return {
+      items: payload.events.map(row => toSmartEventItem(row, payload.platform_order_types || [])),
+      total: payload.total,
+      counts: { ...countByStage([]), ...payload.counts }
+    }
+  }
+  return {
+    fetch,
+    filters: [
+      KEYWORD_FILTER,
+      { key: 'site', label: '站点', type: 'select', options: () => optionUniverse.sites },
+      { key: 'type', label: '事件类型', type: 'select', options: () => optionUniverse.types },
+      { key: 'status', label: '事件状态', type: 'select', options: () => optionUniverse.statuses },
+      DECISION_FILTER,
+      DATE_FILTER
+    ],
+    stageOf: item => item.stage,
+    columns: SMART_EVENT_QUEUE_COLUMNS,
+    rowActions: SMART_EVENT_ROW_ACTIONS
+  }
+}

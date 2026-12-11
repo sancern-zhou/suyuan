@@ -5,6 +5,7 @@ import pytest
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.schema import CreateTable
 
 
 @compiles(JSONB, "sqlite")
@@ -12,7 +13,6 @@ def compile_jsonb_as_sqlite_json(type_, compiler, **kwargs):
     return "JSON"
 
 
-from app.db.database import Base
 from app.db.models.jiangsu_smart_event_db import SmartEventDB, SmartEventStateDB
 from app.db.models.jiangsu_task_review_db import TaskReviewDB
 from app.services import jiangsu_smart_event_db
@@ -47,10 +47,10 @@ async def test_overview_stats_follow_all_filters_instead_of_page_or_store(tmp_pa
             archived=archived,
         )
 
+    # smart_events 的有效时间索引带 NULLS LAST，SQLite 建不了；测试只验证查询结果，不建索引
     async with engine.begin() as connection:
-        await connection.run_sync(Base.metadata.create_all, tables=[
-            SmartEventDB.__table__, SmartEventStateDB.__table__, TaskReviewDB.__table__,
-        ])
+        for table in (SmartEventDB.__table__, SmartEventStateDB.__table__, TaskReviewDB.__table__):
+            await connection.run_sync(lambda conn, table=table: conn.execute(CreateTable(table)))
     try:
         async with sessions() as session:
             session.add_all([
@@ -70,10 +70,10 @@ async def test_overview_stats_follow_all_filters_instead_of_page_or_store(tmp_pa
             await session.commit()
 
         window = {"start_time": datetime(2026, 9, 10), "end_time": datetime(2026, 9, 11)}
-        overview = await smart_event_db.query_events_overview_async(
+        overview = await jiangsu_smart_event_db.query_events_overview_async(
             **window, event_type="数据", level="P1", keyword="波动", limit=1, offset=0,
         )
-        second_page = await smart_event_db.query_events_overview_async(
+        second_page = await jiangsu_smart_event_db.query_events_overview_async(
             **window, event_type="数据", level="P1", keyword="波动", limit=1, offset=1,
         )
 
@@ -85,23 +85,23 @@ async def test_overview_stats_follow_all_filters_instead_of_page_or_store(tmp_pa
         assert overview["filters"] == {"statuses": ["待研判"], "types": ["数据", "运维"], "levels": ["P1", "P2"]}
         assert overview["last_sync"] == {"synced_at": "2026-09-10T10:30:00"}
 
-        archived = await smart_event_db.query_events_overview_async(
+        archived = await jiangsu_smart_event_db.query_events_overview_async(
             **window, status="已归档", keyword="波动", limit=10,
         )
         assert [item["event_id"] for item in archived["events"]] == ["1"]
         assert archived["stats"] == {"total": 1, "pending": 0, "stations": 1}
 
-        pending = await smart_event_db.query_events_overview_async(
+        pending = await jiangsu_smart_event_db.query_events_overview_async(
             **window, status="待研判", keyword="波动", station_codes=["A"], limit=10,
         )
         assert {item["event_id"] for item in pending["events"]} == {"2"}
         assert pending["stats"] == {"total": 1, "pending": 1, "stations": 1}
 
-        no_match = await smart_event_db.query_events_overview_async(**window, keyword="不存在", limit=10)
+        no_match = await jiangsu_smart_event_db.query_events_overview_async(**window, keyword="不存在", limit=10)
         assert no_match["total"] == 0
         assert no_match["stats"] == {"total": 0, "pending": 0, "stations": 0}
 
-        named_site = await smart_event_db.query_events_overview_async(**window, keyword="站房环境", limit=10)
+        named_site = await jiangsu_smart_event_db.query_events_overview_async(**window, keyword="站房环境", limit=10)
         assert named_site["stats"] == {"total": 1, "pending": 1, "stations": 1}
         assert named_site["filters"]["types"] == ["数据", "运维"]
     finally:

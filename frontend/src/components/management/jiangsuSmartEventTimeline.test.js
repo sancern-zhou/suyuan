@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
-  OPERATION_ACTION_LABELS, buildSmartEventNodes, clueTitle, nearbyHourly,
-  operationActionLabel, pollutantMeta, smartEventRange, smartEventSlice,
-  smartEventWindow, stationHourly, targetPollutant,
+  OPERATION_ACTION_LABELS, SMART_EVENT_NODE_LEGEND, buildSmartEventNodes, clueTitle,
+  operationActionLabel, pollutantMeta, smartEventChainEvents, smartEventEvidenceWindow,
+  smartEventNarrative, smartEventNodeIcon, smartEventRange, smartEventReviewRange,
+  smartEventTargetCodes, smartEventTracks, smartEventWindow, targetPollutant,
 } from './jiangsuSmartEventTimeline.js'
 
 const HOUR = 3600000
@@ -45,35 +46,43 @@ test('buildSmartEventNodes turns clues, rounds, operations, and package facts in
       compliance: { data: [{ createTime: '2026-12-07 09:00:00', orderTitle: '站点例行巡检', workingOrderCode: 'WO1', orderStatus: 'Finish', handler: '李四' }] },
       door: { data: { list: [{ eventTime: '2026-12-07 11:30:00', personName: '王五', direction: '入', doorName: '站房门', eventType: '正常' }] } },
       instrument_status: { data: { series: [{ p: 'PM2.5', param: 'sampleFlow', first_t: '2026-12-07T10:00:00', last_t: '2026-12-07T11:00:00', unit: 'L/min' }] } },
+      acquisition_alarm: { data: [{ id: 9, lauchTime: '2026-12-07T10:30:00', descriptionDE: '总管静压突变', typeStr: '警报', source: '动环监控', processStatusStr: '未处理' }] },
     },
   }
   const nodes = buildSmartEventNodes({ event, review, evidencePackage })
   const kinds = {}
   for (const node of nodes) (kinds[node.kind] ||= []).push(node)
 
-  // 线索：两条，系统侧，红色
+  // 线索：两条，系统侧，核心节点
   assert.equal(kinds.clue.length, 2)
-  assert.ok(kinds.clue.every(node => node.side === 'system' && node.tone === 'clue'))
+  assert.ok(kinds.clue.every(node => node.side === 'system' && node.tone === 'clue' && node.core))
   assert.equal(kinds.clue[0].source, '子站报警')
   assert.match(kinds.clue[0].title, /^PM2\.5小时值/)
 
-  // 研判轮次：历史一轮 + 当前一轮
+  // 研判轮次：历史一轮 + 当前一轮；都是核心节点
   assert.equal(kinds.judgment.length, 2)
   assert.equal(kinds.judgment[0].title, '第 1 轮研判')
   assert.equal(kinds.judgment[1].title, '第 2 轮研判')
   assert.equal(kinds.judgment[1].response, '第二轮结论')
+  assert.ok(kinds.judgment.every(node => node.core))
 
-  // 质控不合格、仪器状态、数据处置都在系统侧；处置沿用工单审核的 tone 语义
+  // 质控不合格、仪器状态、数采告警、数据处置都在系统侧；处置沿用工单审核的 tone 语义
   assert.equal(kinds.qc[0].outcome, 'fail')
+  assert.equal(kinds.qc[0].core, true)
   assert.equal(kinds.instrument[0].title, 'PM2.5 · sampleFlow')
+  assert.equal(kinds.instrument[0].core, false)
+  assert.equal(kinds.acquisition[0].title, '总管静压突变')
+  assert.equal(kinds.acquisition[0].core, false)
   assert.equal(kinds.disposition[0].tone, 'keep')
-  assert.ok(['qc', 'instrument', 'disposition', 'clue', 'judgment'].every(kind => kinds[kind].every(node => node.side === 'system')))
+  assert.ok(['qc', 'instrument', 'acquisition', 'disposition', 'clue', 'judgment'].every(kind => kinds[kind].every(node => node.side === 'system')))
 
-  // 人的处置：合规工单、门禁、操作；没有时间的操作不进时间线
+  // 人的处置：合规工单、门禁、操作；没有时间的操作不进时间线。派单与平台流转是核心节点
   assert.equal(kinds.operation.length, 2)
+  assert.deepEqual(kinds.operation.map(node => node.core), [true, true])
   assert.equal(kinds.compliance[0].orderCode, 'WO1')
   assert.equal(kinds.door[0].title, '王五 入')
   assert.ok(['operation', 'compliance', 'door'].every(kind => kinds[kind].every(node => node.side === 'people')))
+  assert.ok(kinds.compliance.every(node => !node.core) && kinds.door.every(node => !node.core))
 
   // 全部节点按时间升序
   const starts = nodes.map(node => node.start)
@@ -120,43 +129,138 @@ test('targetPollutant prefers the collection policy then the alarm content', () 
   assert.equal(pollutantMeta('co').unit, 'mg/m³')
 })
 
-test('hourly series keep missing values and nearby means skip the target station', () => {
-  const hourlyRecords = [
-    { timePoint: '2026-12-07T11:00:00', pM2_5: 1 },
-    { timePoint: '2026-12-07T12:00:00', pM2_5: -99 },
-    { timePoint: '2026-12-07T10:00:00', pM2_5: 4 },
-  ]
-  const station = stationHourly(hourlyRecords, 'pM2_5')
-  assert.deepEqual(station.map(point => point.value), [4, 1, null])
-
-  const comparisonRecords = [
-    { timePoint: '2026-12-07T11:00:00', stationCode: '3007A', pM2_5: 3 },
-    { timePoint: '2026-12-07T11:00:00', stationCode: '3006A', pM2_5: 5 },
-    { timePoint: '2026-12-07T11:00:00', stationCode: '3006A', pM2_5: -99 },
-    { timePoint: '2026-12-07T11:00:00', stationCode: '3005A', pM2_5: 100 },
-    { timePoint: '2026-12-07T12:00:00', stationCode: '3007A', pM2_5: 2 },
-  ]
-  const nearby = nearbyHourly(comparisonRecords, 'pM2_5', '3005A')
-  assert.equal(nearby.length, 2)
-  assert.equal(nearby[0].value, 4) // (3 + 5) / 2，目标站 3005A 不参与
-  assert.equal(nearby[1].value, 2)
+test('node icons and legend tell every event kind apart', () => {
+  const icon = node => smartEventNodeIcon(node)
+  assert.deepEqual(icon({ id: 'chain:onset:1000' }), { kind: 'onset', icon: '⚡', label: '异常开始' })
+  assert.deepEqual(icon({ id: 'chain:recovered:1000' }), { kind: 'recovered', icon: '📈', label: '数据恢复' })
+  assert.deepEqual(icon({ kind: 'clue' }).kind, 'clue')
+  assert.deepEqual(icon({ kind: 'judgment' }).kind, 'judgment')
+  assert.deepEqual(icon({ kind: 'qc', outcome: 'fail' }).kind, 'qc-fail')
+  assert.deepEqual(icon({ kind: 'qc', outcome: 'pass' }).kind, 'qc')
+  assert.deepEqual(icon({ kind: 'acquisition' }).kind, 'acquisition')
+  assert.deepEqual(icon({ kind: 'operation', action: 'dispatch_order' }).kind, 'dispatch')
+  assert.deepEqual(icon({ kind: 'operation', action: 'platform_order_sync' }).kind, 'platform')
+  assert.deepEqual(icon({ kind: 'operation', action: 'event_feedback' }).kind, 'feedback')
+  assert.deepEqual(icon({ kind: 'operation', action: 'archive_event' }).kind, 'closed')
+  assert.deepEqual(icon({ kind: 'operation', action: 'anything_else' }).kind, 'operation')
+  assert.deepEqual(icon({ kind: 'mystery' }).kind, 'other')
+  assert.deepEqual(SMART_EVENT_NODE_LEGEND.map(item => item.kind),
+    ['onset', 'clue', 'recovered', 'judgment', 'dispatch', 'feedback', 'platform'])
 })
 
-test('smartEventSlice reads the target pollutant, nearby mean, and weather at the hour', () => {
-  const hourlyRecords = [{ timePoint: '2026-12-07T11:00:00', pM2_5: 1 }]
-  const comparisonRecords = [{ timePoint: '2026-12-07T11:00:00', stationCode: '3007A', pM2_5: 3 }]
-  const weatherRecords = [{ timePoint: '2026-12-07T11:00:00', temperature: 23, humidity: 66, windSpeed: 3, windDirection: 197, pressure: 1007 }]
-  const at = new Date('2026-12-07T11:30:00').getTime()
-  const slice = smartEventSlice(at, { hourlyRecords, comparisonRecords, weatherRecords, pollutant: 'pM2_5', targetCode: '3005A' })
+test('structured narrative merges same-moment nodes, synthesizes chain nodes, and keeps the rest', () => {
+  const events = [
+    { id: 'clue:1', kind: 'clue', title: 'PM2.5 低于检出限', at: new Date('2026-12-07T11:00:00').getTime(), core: true },
+    { id: 'clue:2', kind: 'clue', title: 'PM2.5 持续偏低', at: new Date('2026-12-07T12:00:00').getTime(), core: false },
+    { id: 'judgment:2', kind: 'judgment', title: '第 2 轮研判', at: new Date('2026-12-07T13:13:48').getTime(), core: true },
+  ]
+  const sections = [
+    { title: '事件脉络', fields: [
+      // 与线索同一时刻（±30s）：合并到既有核心节点，不再合成新节点
+      { key: 'event_onset@2026-12-07T11:00:00', label: '异常开始', value: '11 时起 PM2.5 降至 1μg/m³' },
+      // 记录里没有的时刻：合成 chain 节点
+      { key: 'event_recovered@2026-12-07T13:00:00', label: '数据恢复', value: '13 时回升至 6μg/m³' },
+      // 不带时刻：挂到最新一轮研判
+      { key: 'event_cause', label: '成因判断', value: '仪器采样流量不足' },
+      { key: 'event_alarm', label: '告警与数据', value: '两条子站告警与数据偏低对得上' },
+      // 认不出的 key：留在 rest
+      { key: 'event_unknown_thing', label: '其他', value: '未识别内容' },
+      { key: 'plain_field', label: '普通字段', value: '保留在完整意见里' },
+    ] },
+    { title: '事件结论', fields: [{ key: 'event_type', label: '事件类型', value: '疑似仪器故障' }] },
+  ]
+  const narrative = smartEventNarrative(sections, events)
+  assert.equal(narrative.structured, true)
+  // 合成的 chain 节点也带自己的解读（弹窗按节点 id 取）
+  assert.deepEqual(Object.keys(narrative.byNode).sort(),
+    ['chain:recovered:' + new Date('2026-12-07T13:00:00').getTime(), 'clue:1', 'judgment:2'])
+  assert.match(narrative.byNode['chain:recovered:' + new Date('2026-12-07T13:00:00').getTime()].text, /回升至 6μg\/m³/)
+  assert.match(narrative.byNode['clue:1'].text, /降至 1μg\/m³/)
+  assert.match(narrative.byNode['judgment:2'].text, /仪器采样流量不足/)
+  assert.match(narrative.byNode['judgment:2'].text, /子站告警与数据偏低对得上/)
+  assert.equal(narrative.nodes.length, 1)
+  const [chain] = narrative.nodes
+  assert.equal(chain.id, `chain:recovered:${new Date('2026-12-07T13:00:00').getTime()}`)
+  assert.deepEqual([chain.title, chain.kind, chain.core], ['数据恢复', 'chain', true])
+  assert.deepEqual(narrative.rest.map(group => group.title), ['事件脉络', '事件结论'])
+  assert.deepEqual(narrative.rest[0].fields.map(field => field.label), ['其他', '普通字段'])
+  assert.deepEqual(narrative.rest[1].fields[0], { label: '事件类型', value: '疑似仪器故障' })
 
-  assert.deepEqual(slice.map(item => item.key), ['station', 'nearby', 'weather'])
-  assert.equal(slice[0].value, '1 μg/m³')
-  assert.equal(slice[1].value, '3 μg/m³（本站 -2）')
-  assert.equal(slice[2].secondary, true)
-  assert.match(slice[2].value, /风速 3 m\/s/)
+  // 合并后的全部节点仍按时间排序
+  const chainEvents = smartEventChainEvents(events, narrative)
+  assert.deepEqual(chainEvents.map(node => node.id),
+    ['clue:1', 'clue:2', `chain:recovered:${new Date('2026-12-07T13:00:00').getTime()}`, 'judgment:2'])
 
-  // 缺测与无数据各占一行，不抛错
-  const missing = smartEventSlice(at, { hourlyRecords: [{ timePoint: '2026-12-07T11:00:00', pM2_5: -99 }], comparisonRecords: [], weatherRecords: [], pollutant: 'pM2_5', targetCode: '3005A' })
-  assert.equal(missing[0].missing, true)
-  assert.equal(missing.length, 1)
+  // 存量研判（没有「事件脉络」区块）不做文本兜底：不挂节点，内容全部去完整意见里看
+  const legacy = smartEventNarrative([{ title: '事件结论', fields: [{ key: 'event_type', label: '事件类型', value: '疑似仪器故障' }] }], events)
+  assert.equal(legacy.structured, false)
+  assert.deepEqual(legacy.byNode, {})
+  assert.deepEqual(legacy.nodes, [])
+  assert.deepEqual(legacy.rest.map(group => group.title), ['事件结论'])
+})
+
+test('timeline range covers the evidence natural day; the event window comes from the package', () => {
+  const day = { start: '2026-12-07 00:00:00', end: '2026-12-07 23:59:59' }
+  const range = smartEventReviewRange(baseEvent(), { time_windows: { day } })
+  assert.equal(range.start, new Date('2026-12-07T00:00:00').getTime())
+  assert.equal(range.end, new Date('2026-12-07T23:59:59').getTime())
+  // 没有证据窗口时退到事件自然日
+  assert.equal(smartEventReviewRange(baseEvent(), {}).start, new Date('2026-12-07T00:00:00').getTime())
+
+  assert.deepEqual(smartEventEvidenceWindow(baseEvent(), {
+    time_windows: { event: { start: '2026-12-07 11:00:00', end: '2026-12-07 12:00:00' } },
+  }), { start: new Date('2026-12-07T11:00:00').getTime(), end: new Date('2026-12-07T12:00:00').getTime() })
+  // 证据包缺事件时段时退到事件自己的起止时间
+  assert.deepEqual(smartEventEvidenceWindow(baseEvent(), {}), smartEventWindow(baseEvent()))
+  assert.equal(smartEventEvidenceWindow({}, {}), null)
+})
+
+test('target codes prefer the collection policy then the alarm text', () => {
+  const policy = { collection_policy: { instrument_target_pollutants: ['PM2.5', 'pm10', 'PM2_5', 'XX'] } }
+  assert.deepEqual(smartEventTargetCodes(baseEvent(), policy), ['PM2.5', 'PM10'])
+  assert.deepEqual(smartEventTargetCodes(baseEvent(), {}), ['PM2.5'])
+  assert.deepEqual(smartEventTargetCodes({ alarm_content: 'CO 超限' }, {}), ['CO'])
+  assert.deepEqual(smartEventTargetCodes({}, {}), [])
+})
+
+test('hourly tracks keep the target rows even without data and pair the comparison station', () => {
+  const range = { start: new Date('2026-12-07T00:00:00').getTime(), end: new Date('2026-12-07T23:59:59').getTime() }
+  const window = { start: new Date('2026-12-07T11:00:00').getTime(), end: new Date('2026-12-07T12:00:00').getTime() }
+  const hourlyRecords = [
+    { timePoint: '2026-12-07T10:00:00', pM2_5: 4, pM10: 30, sO2: 5 },
+    { timePoint: '2026-12-07T11:00:00', pM2_5: 1, pM10: 28, sO2: 5 },
+    { timePoint: '2026-12-07T12:00:00', pM2_5: 6, pM10: -99, sO2: 5 },
+  ]
+  const comparisonRecords = [
+    { timePoint: '2026-12-07T11:00:00', code: '3005A', name: '本站', pM2_5: 1 },
+    { timePoint: '2026-12-07T11:00:00', code: '3006A', name: '靖江中专', pM2_5: 7 },
+    { timePoint: '2026-12-07T12:00:00', code: '3006A', name: '靖江中专', pM2_5: 9 },
+  ]
+  const { main, rest } = smartEventTracks({
+    hourlyRecords, comparisonRecords, range, window, targets: ['PM2.5'], siteCode: '3005A',
+  })
+  // 目标污染物恒留；其余有观测的指标进 rest
+  assert.deepEqual(main.map(track => track.code), ['PM2.5'])
+  assert.deepEqual(rest.map(track => track.code), ['PM10', 'SO2'])
+  const pm = main[0]
+  assert.equal(pm.unit, 'μg/m³')
+  assert.deepEqual(pm.samples.map(([, value]) => value), [4, 1, 6])
+  assert.equal(pm.readAt.get(window.start), 1)
+  // 行首写事件时段内的峰值
+  assert.deepEqual(pm.notesBySource[0].notes.map(note => note.text), ['峰值 6 μg/m³'])
+  // 同区对比站作为伴随曲线，本站自己不当对比站
+  assert.deepEqual(pm.peers.map(peer => peer.label), ['靖江中专'])
+  assert.deepEqual(pm.peers[0].samples.map(([, value]) => value), [7, 9])
+  assert.equal(pm.peers[0].relation, '同区对比')
+
+  // 目标污染物全天没有观测：行仍然保留（仪器故障/断数本身就是结论）
+  const missing = smartEventTracks({ hourlyRecords, comparisonRecords, range, window, targets: ['CO'], siteCode: '3005A' })
+  assert.deepEqual(missing.main.map(track => track.code), ['CO'])
+  assert.equal(missing.main[0].hasData, false)
+  assert.deepEqual(missing.main[0].notesBySource, [])
+
+  // 没有目标污染物时，有观测的指标全部作为主行
+  const all = smartEventTracks({ hourlyRecords, range, window, targets: [], siteCode: '3005A' })
+  assert.deepEqual(all.main.map(track => track.code), ['PM10', 'PM2.5', 'SO2'])
+  assert.deepEqual(all.rest, [])
 })

@@ -15,7 +15,7 @@ function makeReview({ category, subjectId, title, site, hour, decision, comment,
   return {
     review_id: `review_${subjectId}`, task_id: `task_${category}`, task_name: category,
     execution_id: `run_${subjectId}`, category, subject_id: subjectId, title, site_name: site,
-    summary: comment, status: 'pending_review', version: 1, decision, comment,
+    summary: comment, status: 'pending_review', version: 1, decision, comment, level,
     review_basis: ['SOP-01'], checks: [], data_impact: dataImpact, evidence: [], actions: [],
     sections: sections || [{ title: category === '工单审核' ? '故障事实' : '事件类型与等级', fields: [
       { label: '申报情况', value: '运维已填报处理反馈' },
@@ -90,14 +90,48 @@ function world() {
     }),
     makeReview({
       category: '智能事件', subjectId: 'EVT-2', title: '靖江站疑似仪器故障', site: '靖江站', hour: 11,
-      decision: 'approve', comment: 'SO2 与 NO 同步归零且站房温度异常，判定为仪器故障，无数据影响。', level: 'P3'
+      decision: 'approve', comment: 'SO2 与 NO 同步归零且站房温度异常，判定为仪器故障，无数据影响。', level: 'P3',
+      sections: [
+        { title: '事件结论', fields: [
+          { key: 'event_type', label: '事件类型', value: '疑似仪器故障' },
+          { key: 'data_impact', label: '数据影响', value: '无数据影响' },
+          { key: 'suggested_level', label: '建议等级', value: 'P3' }
+        ] },
+        // 结构化事件脉络：onset 与线索告警同一时刻时合并挂到告警节点上，其余解读挂到研判节点
+        { title: '事件脉络', fields: [
+          { key: 'event_onset@2026-12-04T09:00:00', label: '异常开始', value: '09:00 起 PM2.5 小时值降到 1μg/m³，采样流量同步偏低。' },
+          { key: 'event_cause', label: '成因判断', value: '仪器采样流量不足，与站房温度异常同时出现，判定为仪器故障。' },
+          { key: 'event_alarm', label: '告警与数据', value: '两条子站报警都落在 09~10 时，与数据偏低对得上。' },
+          { key: 'event_impact', label: '数据影响', value: '仅 PM2.5 受影响，同区对比站无同步变化。' }
+        ] },
+        { title: '数据分析', fields: [
+          { key: 'station_series_analysis', label: '本站时序', value: 'PM2.5 从 12 降到 1，10 时后回升。' }
+        ] }
+      ]
     }),
     makeReview({
       category: '智能事件', subjectId: 'EVT-1', title: '泰兴站疑似站房环境影响', site: '泰兴站', hour: 10,
       decision: 'needs_action', comment: 'PM10 突升与站房门禁记录同时出现，建议派单现场核查。', level: 'P2'
     })
   ]
-  return { records, decisions: [], feedback: [], orderQueries: [], packRequests: {}, eventRequests: {}, resultQueries: [], sessionRequests: [], resourceRequests: [], analyzeCalls: [] }
+  const evt2 = records.find(record => record.subject_id === 'EVT-2')
+  const evt1 = records.find(record => record.subject_id === 'EVT-1')
+  Object.assign(evt2, { event_type: '数据异常', event_status: '待复核' })
+  // EVT-1 已派单（待反馈）：左栏显示平台工单信息与流转，队列行不再提供派单
+  Object.assign(evt1, {
+    event_type: '站房环境', event_status: '待反馈', platform_order_code: 'GD202612040009',
+    operation_records: [
+      { operation_id: 'op:dispatch', action: 'dispatch_order', summary: '派单处置：泰兴站智能事件处置工单',
+        actor: { username: '审核员' }, created_at: at(11),
+        details: { order_type: 'InstrumentFault', urgency_type: 'Urgent', issued_types: ['App'], assignee: '运维处置人员',
+          title: '泰兴站智能事件处置工单', description: 'PM10 突升与门禁记录同时出现，请现场核查。' } },
+      { operation_id: 'op:platform', action: 'platform_dispatch', summary: '平台告警工单已创建：GD202612040009',
+        actor: { username: 'system' }, created_at: at(11), details: {} },
+      { operation_id: 'op:sync', action: 'platform_order_sync', summary: '平台工单流转：现场核查',
+        actor: { username: 'system' }, created_at: at(12), details: { node: '现场核查' } }
+    ]
+  })
+  return { records, decisions: [], feedback: [], dispatch: [], eventFeedback: [], orderQueries: [], packRequests: {}, eventRequests: {}, resultQueries: [], sessionRequests: [], resourceRequests: [], analyzeCalls: [] }
 }
 
 // 会话消息：用户提问、过程消息（页签不展开）、助手结论。
@@ -157,6 +191,36 @@ const faultReviewSources = {
       // 现场维修发生在 10:00，同一小时 NO 缺测，NO2 实测为 0。
       points: faultPoints([42, 24, null, 18, 21]), comparison_points: faultPoints([35, 18, 0, 16, 19])
     },
+    station_5minute: {
+      available_pollutants: ['NO'], units: { NO: 'μg/m³' },
+      coverage: { data_type_label: '原始实况（工况）' },
+      points_by_pollutant: { NO: [
+        { time: '2026-12-04T08:05:00+08:00', value: 39 },
+        { time: '2026-12-04T08:20:00+08:00', value: 2, flag: 'PS' },
+        { time: '2026-12-04T08:35:00+08:00', value: 5 },
+        { time: '2026-12-04T09:00:00+08:00', value: 18 },
+      ] },
+    },
+    qc: { qc_tasks: [{
+      rId: 'QC-FA-3', sStart: '2026-12-04T08:45:00+08:00', sEnd: '2026-12-04T09:00:00+08:00',
+      target_pollutant: 'NO', qcType: '跨度检查', qc_result: '不合格',
+      detail: {
+        task: {
+          station_name: '兴化站', station_code: 'XH', unique_code: 'XH-NO-01', poll: 'NO', qc_type: '跨度检查',
+          qc_result: '不合格', task_status_label: '已完成', relevant_value: 400, inaccuracy: 0.125,
+          start_time: '2026-12-04T08:45:00+08:00', end_time: '2026-12-04T09:00:00+08:00',
+        },
+        steps: [{ name: '标气检查', status: 2, actions: [{ name: '响应浓度', value: '401 μg/m³', status: 2 }] }],
+        result_values: [{ name: '任务结果', value: '不合格' }],
+        data_values: [{ name: '相对误差', value: '12.50%' }],
+        run_logs: [{ record_time: '2026-12-04T09:00:00+08:00', target: '跨度检查', message: '跨度检查完成，结果不合格' }],
+        curve: [
+          { time_point: '2026-12-04T08:45:00+08:00', value: 398, unit: 'μg/m³' },
+          { time_point: '2026-12-04T08:50:00+08:00', value: 401, unit: 'μg/m³' },
+          { time_point: '2026-12-04T09:00:00+08:00', value: 450, unit: 'μg/m³' },
+        ],
+      },
+    }] },
     work_order: {
       // 左栏按运维平台详情版式展示：工单信息、步骤条（stepList+details 推导进度）与故障设备都要有数据
       order: { orderTitle: '兴化站自动质控跨度不合格', createTime: faultHour(8), currentPointFormCode: 'FaultReview' },
@@ -265,17 +329,126 @@ const packOf = record => {
   }
 }
 
-const eventOf = record => ({
-  event_id: record.subject_id, event_name: record.title, site_name: record.site_name, site_id: record.subject_id,
-  event_type: '疑似仪器故障',
-  // 智能事件的业务状态：人工退回后仍是待复核（等待增量研判），与 jiangsuReviewStatus 一致
-  event_status: record.status === 'archived' ? '已归档' : '待复核',
-  review_id: record.review_id, archived: record.status === 'archived',
-  latest_occurrence_time: '2026-12-04 09:00:00', event_start_time: '2026-12-04 08:00:00', event_end_time: '2026-12-04 10:00:00',
-  ai_event_type: '疑似仪器故障', ai_suggested_level: record.sections[0].fields[1].value,
-  ai_judgment: { final_response: record.comment }, judgment_history: [], operation_records: [],
-  evidence_package: { sources: {}, gaps: [] }
-})
+// 智能事件证据包（详情接口随事件返回）：EVT-2 有目标污染物曲线、同区对比站、气象与数采告警
+const smartEventDetails = {
+  'EVT-2': {
+    // 站点编码用于把本站从同区对比站里排除
+    site_id: '3093A',
+    clue_tags: [
+      { clue_id: '1', tag_name: '仪器状态超上下限报警', tag_source: '子站报警',
+        tag_object: '靖江监测站，2026年12月04日 09时 PM2.5小时值1μg/m3，采样流量 0.2L/min',
+        tag_start_time: '2026-12-04T09:00:00', tag_end_time: '2026-12-04T09:00:00' },
+      { clue_id: '2', tag_name: '监测数据实时报警', tag_source: '子站报警',
+        tag_object: '靖江监测站，2026年12月04日 10时 PM2.5小时值2μg/m3',
+        tag_start_time: '2026-12-04T10:00:00', tag_end_time: '2026-12-04T10:00:00' },
+    ],
+    evidence_package: {
+      time_windows: {
+        day: { start: '2026-12-04 00:00:00', end: '2026-12-04 23:59:59' },
+        event: { start: '2026-12-04 09:00:00', end: '2026-12-04 10:00:00' },
+      },
+      collection_policy: { instrument_target_pollutants: ['PM2.5'] },
+      sources: {
+        monitoring: { status: 'success', data: { station_hour: { data: [8, 9, 10, 11].map((hour, index) => ({
+          timePoint: `2026-12-04 ${String(hour).padStart(2, '0')}:00:00`,
+          pM2_5: [12, 1, 2, 11][index], pM10: [30, 28, 29, 31][index], sO2: 5, nO2: 20, o3: 40, co: 0.6,
+        })) } } },
+        comparison: { status: 'success', data: [8, 9, 10, 11].flatMap((hour, index) => [
+          { timePoint: `2026-12-04 ${String(hour).padStart(2, '0')}:00:00`, code: '3093A', name: '靖江监测站', pM2_5: [12, 1, 2, 11][index] },
+          { timePoint: `2026-12-04 ${String(hour).padStart(2, '0')}:00:00`, code: '3092A', name: '靖江中专', pM2_5: [10, 11, 9, 12][index] },
+        ]) },
+        weather: { status: 'success', data: [8, 9, 10, 11].map(hour => ({
+          timePoint: `2026-12-04T${String(hour).padStart(2, '0')}:00:00`,
+          windSpeed: 2.5, windDirection: 210, temperature: 5, humidity: 80, pressure: 1020,
+        })) },
+        acquisition_alarm: { status: 'success', data: [
+          { id: 66697, lauchTime: '2026-12-04T08:31:06', descriptionDE: '总管静压突变', typeStr: '警报',
+            source: '动环监控', processStatusStr: '未处理' },
+        ] },
+        instrument_status: { status: 'success', data: { series: [
+          { p: 'PM2.5', param: 'sampleFlow', first_t: '2026-12-04T08:00:00', last_t: '2026-12-04T10:00:00', unit: 'L/min' },
+        ] } },
+        qc_history: { status: 'empty', data: [] },
+        door: { status: 'empty', data: { list: [] } },
+        compliance: { status: 'empty', data: [] },
+      },
+    },
+  },
+  'EVT-1': {
+    clue_tags: [
+      { clue_id: '3', tag_name: '站房环境报警', tag_source: '站房设备',
+        tag_object: '泰兴监测站，2026年12月04日 09时 站房温度超上限',
+        tag_start_time: '2026-12-04T09:00:00', tag_end_time: '2026-12-04T09:00:00' },
+    ],
+    evidence_package: {
+      time_windows: {
+        day: { start: '2026-12-04 00:00:00', end: '2026-12-04 23:59:59' },
+        event: { start: '2026-12-04 09:00:00', end: '2026-12-04 10:00:00' },
+      },
+      sources: {
+        monitoring: { status: 'success', data: { station_hour: { data: [] } } },
+        door: { status: 'success', data: { list: [
+          { eventTime: '2026-12-04 09:05:00', personName: '王五', direction: '入', doorName: '站房门', eventType: '正常' },
+        ] } },
+      },
+    },
+  },
+}
+
+const eventOf = record => {
+  const extra = smartEventDetails[record.subject_id] || {}
+  return {
+    event_id: record.subject_id, event_name: record.title, site_name: record.site_name,
+    site_id: extra.site_id || record.subject_id,
+    event_type: record.event_type || '疑似仪器故障', ai_event_type: record.event_type || '疑似仪器故障',
+    event_status: record.event_status || '待复核',
+    review_id: record.review_id, archived: record.status === 'archived',
+    latest_occurrence_time: '2026-12-04 09:00:00', event_start_time: '2026-12-04 08:00:00', event_end_time: '2026-12-04 10:00:00',
+    ai_suggested_level: record.level || 'P2', ai_data_impact: '无数据影响',
+    ai_judgment: { final_response: record.comment, completed_at: '2026-12-04T11:00:00' },
+    judgment_history: [], operation_records: record.operation_records || [],
+    platform_order_code: record.platform_order_code || null,
+    platform_order_type: record.platform_order_code ? 'InstrumentFault' : null,
+    platform_order_type_label: record.platform_order_code ? '仪器故障报警' : null,
+    dispatch_draft: {
+      order_type: 'InstrumentFault', order_type_label: '仪器故障报警', urgency_type: 'Middle',
+      issued_types: ['App'], assignee: '运维处置人员',
+      title: `${record.site_name}智能事件处置工单`, description: record.comment,
+    },
+    clue_tags: extra.clue_tags || [], clue_count: extra.clue_tags?.length || 0,
+    source_alarm_rule_type: extra.clue_tags?.[0]?.tag_name || '待识别',
+    evidence_package: extra.evidence_package || { sources: {}, gaps: [] },
+  }
+}
+
+// 工作台队列行：与后端 query_workbench_events_async 同口径的最小实现
+const eventRowOf = record => {
+  const archived = record.status === 'archived'
+  const cardStatus = record.card_status || null
+  const reviewState = archived ? 'archived'
+    : ['待执行', '待调度', '执行中'].includes(cardStatus) ? 'rerunning'
+      : cardStatus === 'failed' ? 'rerun_failed'
+        : record.status === 'rejected' ? 'rejected' : 'awaiting_review'
+  const eventStatus = archived ? '已归档' : record.status === 'rejected' ? '待复核' : record.event_status || '待复核'
+  const status = archived ? '已归档'
+    : reviewState === 'rerunning' ? '待增量研判'
+      : reviewState === 'rerun_failed' ? '增量研判失败'
+        : reviewState === 'rejected' ? '已退回' : eventStatus
+  const detail = eventOf(record)
+  return {
+    event_id: record.subject_id, event_name: record.title, site_name: record.site_name, site_id: record.subject_id,
+    event_type: record.event_type || '疑似仪器故障', ai_suggested_level: record.level || 'P2',
+    review_state: reviewState, stage: { awaiting_review: 'review', rerunning: 'working', rejected: 'blocked', rerun_failed: 'blocked', archived: 'done' }[reviewState],
+    status, event_status: eventStatus, review_id: record.review_id, review_version: record.version,
+    review_status: record.status, decision: record.decision, ai_summary: record.summary, updated_at: record.updated_at,
+    dispatch_draft: detail.dispatch_draft, platform_order_code: record.platform_order_code || null,
+    actions: {
+      dispatch: !archived && ['待复核', '已反馈'].includes(eventStatus),
+      feedback: reviewState !== 'rerunning' && ['待复核', '待反馈', '已反馈'].includes(eventStatus),
+      archive: reviewState === 'awaiting_review' && ['pending_review', 'in_disposal'].includes(record.status),
+    },
+  }
+}
 
 // 装上接口模拟并打开夹具页。没有模拟到的请求记入 unexpected：场景包不该调用列表与详情之外的接口。
 async function open(page, { workbench, panel, code, subject }) {
@@ -350,6 +523,81 @@ async function open(page, { workbench, panel, code, subject }) {
       return json(packOf(state.records.find(item => item.subject_id === pack[1])))
     }
 
+    // 智能事件工作台队列：服务端分页、阶段计数与筛选项（与后端 query_workbench_events_async 同口径的最小实现）
+    if (pathname.endsWith('/smart-events/workbench')) {
+      const stage = url.searchParams.get('stage') || ''
+      const universe = state.records.filter(record => record.category === '智能事件').map(eventRowOf)
+      let matched = universe
+      const keyword = (url.searchParams.get('keyword') || '').trim().toLowerCase()
+      if (keyword) matched = matched.filter(row => [row.event_id, row.event_name, row.site_name]
+        .some(value => String(value || '').toLowerCase().includes(keyword)))
+      const site = url.searchParams.get('site') || ''
+      if (site) matched = matched.filter(row => row.site_name === site)
+      const status = url.searchParams.get('status') || ''
+      if (status) matched = matched.filter(row => row.event_status === status)
+      const decision = url.searchParams.get('decision') || ''
+      if (decision) matched = matched.filter(row => row.decision === decision)
+      const eventType = url.searchParams.get('event_type') || ''
+      if (eventType) matched = matched.filter(row => row.event_type === eventType)
+      const counts = { review: 0, blocked: 0, working: 0, queued: 0, done: 0 }
+      for (const row of matched) counts[row.stage] += 1
+      const stageOrder = ['review', 'blocked', 'working', 'queued', 'done']
+      const selected = (stage === 'all' ? matched : stage ? matched.filter(row => row.stage === stage)
+        : matched.filter(row => row.stage !== 'done'))
+        .sort((left, right) => stageOrder.indexOf(left.stage) - stageOrder.indexOf(right.stage)
+          || String(right.updated_at).localeCompare(String(left.updated_at)))
+      const limit = Number(url.searchParams.get('limit') || 50)
+      const offset = Number(url.searchParams.get('offset') || 0)
+      return json({
+        events: selected.slice(offset, offset + limit), total: selected.length, counts,
+        filters: {
+          sites: [...new Set(universe.map(row => row.site_name))].sort(),
+          types: [...new Set(universe.map(row => row.event_type))].sort(),
+          statuses: [...new Set(universe.map(row => row.event_status))].sort(),
+        },
+        platform_order_types: [
+          { value: 'InstrumentFault', label: '仪器故障报警' },
+          { value: 'FogCannon', label: '雾炮喷淋报警' },
+          { value: 'PersonIntrusion', label: '人员入侵报警' }
+        ]
+      })
+    }
+    const smartDetail = /\/smart-events\/(EVT-[^/]+)\/workbench$/.exec(pathname)
+    if (smartDetail) {
+      state.eventRequests[smartDetail[1]] = (state.eventRequests[smartDetail[1]] || 0) + 1
+      const record = state.records.find(item => item.subject_id === smartDetail[1])
+      return json({
+        event: eventOf(record), review: record,
+        platform_order_types: [
+          { value: 'InstrumentFault', label: '仪器故障报警' },
+          { value: 'FogCannon', label: '雾炮喷淋报警' },
+          { value: 'PersonIntrusion', label: '人员入侵报警' }
+        ]
+      })
+    }
+    const smartDispatch = /\/smart-events\/(EVT-[^/]+)\/dispatch-order$/.exec(pathname)
+    if (smartDispatch) {
+      const record = state.records.find(item => item.subject_id === smartDispatch[1])
+      const body = route.request().postDataJSON()
+      state.dispatch.push({ code: smartDispatch[1], ...body })
+      record.platform_order_code = 'GD202612050001'
+      record.event_status = '待反馈'
+      record.operation_records = [...(record.operation_records || []), {
+        operation_id: 'op:dispatch', action: 'dispatch_order', summary: `派单处置：${body.title}`,
+        actor: { username: '审核员' }, created_at: at(12), details: { ...body }
+      }]
+      return json({ event: eventOf(record) })
+    }
+    const smartFeedback = /\/smart-events\/(EVT-[^/]+)\/feedback$/.exec(pathname)
+    if (smartFeedback) {
+      const record = state.records.find(item => item.subject_id === smartFeedback[1])
+      const body = route.request().postDataJSON()
+      state.eventFeedback.push({ code: smartFeedback[1], ...body })
+      // 反馈后事件进入已反馈，增量研判卡排上队：队列行显示「待增量研判」
+      record.event_status = '已反馈'
+      record.card_status = '待执行'
+      return json({ status: 'feedback_recorded' })
+    }
     if (pathname.endsWith('/smart-events')) {
       return json({ events: [], page: 1, total: 0, stats: { total: 0, pending: 0, stations: 0 }, filters: { statuses: [], types: [], levels: [] } })
     }
@@ -487,6 +735,9 @@ test('故障工单审核：队列浮层、左栏原始工单与详情信息', as
   const pane = page.getByRole('complementary', { name: '原始工单' })
   await expect(pane.locator('.wor-order-fact').filter({ hasText: '工单标题' })).toContainText('兴化站自动质控跨度不合格')
   await expect(page.locator('.wb-work .wor-top-title')).toHaveCount(0)
+  // 详情页顶部图标栏不再重复工单标题与站点：标题只在左栏「工单信息」里出现一次
+  await expect(page.locator('.wb-queue-topbar')).not.toContainText('兴化站自动质控跨度不合格')
+  await expect(page.locator('.wb-queue-topbar')).not.toContainText('兴化站')
   await expect(page.locator('.wb-work .wor-tab-meta')).toContainText('AI · 建议退回')
   await expect(page.locator('.wb-work .wor-tab-meta')).toContainText('待人工反馈')
   await expect(page.locator('.wor-tab-meta').getByRole('button', { name: '通过', exact: true })).toHaveCount(0)
@@ -917,6 +1168,9 @@ test('故障工单首页：悬停或聚焦预览事件，点击固定并用 Esc 
   await expect(tooltip).toContainText('现场维修')
   await expect(tooltip.getByText('缺测', { exact: true })).toBeVisible()
   await expect(tooltip.getByText('0 μg/m³', { exact: true })).toBeVisible()
+  // 浮层上缘不得越过事件节点带，避免遮挡相邻节点的悬停与点击。
+  const eventBandBottom = await timeline.locator('.fault-events').evaluate(element => element.getBoundingClientRect().bottom)
+  expect((await tooltip.boundingBox()).y).toBeGreaterThanOrEqual(eventBandBottom)
   await expect(evidence).toBeHidden()
   await page.mouse.move(0, 0)
   await expect(tooltip).toBeHidden()
@@ -928,11 +1182,66 @@ test('故障工单首页：悬停或聚焦预览事件，点击固定并用 Esc 
   await expect(evidence).toBeVisible()
   await expect(evidence).toContainText('现场维修')
   await expect(evidence).toContainText('检查采样管路并处理。')
+  expect((await evidence.boundingBox()).y).toBeGreaterThanOrEqual(eventBandBottom)
   await expect(tooltip).toBeHidden()
   await page.keyboard.press('Escape')
   await expect(evidence).toBeHidden()
   await expect(event).toBeFocused()
   await expect(tooltip).toBeHidden()
+  expect(unexpected).toEqual([])
+  expect(errors).toEqual([])
+})
+
+test('时间线详情：5 分钟曲线与质控在当前页弹窗展示', async ({ page }) => {
+  const { errors, unexpected } = await open(page, { workbench: 'jiangsu-fault-work-order-review' })
+  const timeline = page.locator('.wb-work').getByRole('region', { name: '事件脉络', exact: true })
+  const point = timeline.getByRole('dialog', { name: '时序证据', exact: true })
+  const sourceRequests = []
+  page.on('request', request => {
+    if (/\/sources\/(station_5minute|qc)$/.test(new URL(request.url()).pathname)) sourceRequests.push(request.url())
+  })
+  await enterDetail(page, 'FA-3')
+
+  const qcEvent = timeline.locator('button.fault-event').and(timeline.getByRole('button', { name: /跨度检查/ }))
+  await expect(qcEvent).toBeVisible()
+  await timeline.getByRole('button', { name: '12-04 08:20 故障开始', exact: true }).click()
+  const minuteButton = point.getByRole('button', { name: '查看 5 分钟原始曲线', exact: true })
+  await expect(minuteButton).toBeVisible()
+  const initialSourceRequestCount = sourceRequests.length
+  await minuteButton.click()
+  const minuteDialog = page.getByRole('dialog', { name: '5 分钟原始曲线', exact: true })
+  await expect(minuteDialog).toBeVisible()
+  await expect(minuteDialog).toContainText('NO · 12-04 06:20 ~ 10:20')
+  await expect(minuteDialog.locator('canvas')).toBeVisible()
+  await expect(minuteDialog).toContainText('PS 跨度检查')
+  // 打开详情不切页，也不离开事件脉络。
+  await expect(timeline).toBeVisible()
+  await expect(page.locator('.tl-sources')).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await expect(minuteDialog).toHaveCount(0)
+  await expect(point).toBeVisible()
+  await expect(minuteButton).toBeFocused()
+
+  await page.keyboard.press('Escape')
+  await expect(point).toHaveCount(0)
+  await qcEvent.click()
+  const qcButton = point.getByRole('button', { name: '查看质控详情', exact: true })
+  await qcButton.click()
+  const qcDialog = page.getByRole('dialog', { name: '质控详情', exact: true })
+  await expect(qcDialog).toBeVisible()
+  await expect(qcDialog).toContainText('兴化站 · NO 跨度检查')
+  await expect(qcDialog).toContainText('标气检查')
+  await expect(qcDialog).toContainText('质控监测曲线')
+  await expect(qcDialog.locator('canvas')).toBeVisible()
+  await expect(qcDialog).toContainText('跨度检查完成，结果不合格')
+  await expect(timeline).toBeVisible()
+  await expect(page.locator('.tl-sources')).toHaveCount(0)
+  await qcDialog.getByRole('button', { name: '关闭详情', exact: true }).click()
+  await expect(qcDialog).toHaveCount(0)
+  await expect(qcButton).toBeFocused()
+
+  // 两类弹窗都复用已加载的证据，点击详情后不重新请求来源数据。
+  expect(sourceRequests).toHaveLength(initialSourceRequestCount)
   expect(unexpected).toEqual([])
   expect(errors).toEqual([])
 })
@@ -1046,60 +1355,71 @@ test('单污染物异常：同站互证曲线与同域对照默认并在同一�
   expect(errors).toEqual([])
 })
 
-test('智能事件研判：决策后自动进入下一条；退回后留在原项，详情按最新状态重新取数', async ({ page }) => {
+test('智能事件研判：队列内派单 / 事件反馈 / 归档，行状态随处置刷新', async ({ page }) => {
   const { state, errors, unexpected } = await open(page, { workbench: 'jiangsu-smart-event-review' })
   const rows = page.locator('.wbq-option')
-  const eventName = page.locator('.wb-work .event-detail .detail-header h3')
-  const work = page.locator('.wb-work')
-  const bar = page.locator('.wb-decision')
+  const rowOf = title => rows.filter({ hasText: title })
+  const actionPanel = page.locator('.wbq-action-panel')
 
-  // 紧凑外壳：骨架不渲染标题行与工作项工具行，首屏整段留给事件时间线
+  // 队列优先：进入先落在全宽队列页，没有决策栏与详情
+  await expect(page.locator('[data-queue-page]')).toBeVisible()
   await expect(page.locator('.wb-header')).toHaveCount(0)
-  await expect(page.locator('.wb-item-head')).toHaveCount(0)
+  await expect(page.locator('.wb-decision')).toHaveCount(0)
+  await expect(page.locator('.wb-work')).toHaveCount(0)
+  // 队列表格与故障工单同版式，再加事件类型与建议等级
+  await expect(page.locator('.wbq-head span')).toHaveText(
+    ['站点', '事件', '事件类型', '建议等级', 'AI 建议', '事件状态', '更新时间', '操作'])
   await expect(rows).toHaveCount(2)
-  await expect(eventName).toHaveText('靖江站疑似仪器故障')
-  // 研判结论在顶部摘要条里；完整分节依据在「AI 梳理」页签
-  await expect(page.getByRole('region', { name: 'AI 研判摘要' })).toContainText('判定为仪器故障')
 
-  // 工作台内：没有面板自带的标题栏；派单、反馈在「处置」页签里；审核与归档改由决策栏承担
-  await expect(work.locator('.panel-header')).toHaveCount(0)
-  await work.getByRole('tab', { name: '处置' }).click()
-  await expect(work.getByRole('button', { name: '派单处理' })).toBeVisible()
-  await expect(work.getByRole('button', { name: '事件反馈' })).toBeVisible()
-  await expect(work.getByRole('button', { name: '审核与归档' })).toHaveCount(0)
+  // 待复核：派单 / 事件反馈 / 归档 / 详情都在行内；已派单的泰兴站（待反馈）不再有派单
+  const evt2 = rowOf('靖江站疑似仪器故障')
+  await expect(evt2).toContainText('待复核')
+  for (const name of ['派单', '事件反馈', '归档', '详情']) {
+    await expect(evt2.getByRole('button', { name, exact: true })).toBeVisible()
+  }
+  const evt1 = rowOf('泰兴站疑似站房环境影响')
+  await expect(evt1).toContainText('待反馈')
+  await expect(evt1.getByRole('button', { name: '派单', exact: true })).toHaveCount(0)
 
-  // 关联任务卡片只读展示轮次状态：任务执行详情页签已下线，轮次与报告统一去任务调度中心
-  await expect(work.locator('.task-card.is-static').first()).toContainText('AI研判')
-  await expect(work.getByText('研判执行详情与报告在任务调度中心查看。')).toBeVisible()
-  await expect(page.locator('.wb-side')).toHaveCount(0)
+  // 派单：系统按事件预填报警类型、紧急程度、标题与内容，提交后事件进入待反馈
+  await evt2.getByRole('button', { name: '派单', exact: true }).click()
+  await expect(actionPanel).toContainText('派单')
+  const fields = actionPanel.locator('.wbq-action-field')
+  await expect(fields.nth(0).locator('select')).toHaveValue('InstrumentFault')
+  await expect(fields.nth(1).locator('select')).toHaveValue('Middle')
+  await expect(fields.nth(2).locator('input')).toHaveValue('靖江站智能事件处置工单')
+  await expect(fields.nth(3).locator('textarea')).toHaveValue('SO2 与 NO 同步归零且站房温度异常，判定为仪器故障，无数据影响。')
+  await actionPanel.getByRole('button', { name: '提交派单' }).click()
+  await expect(page.locator('.wbq-action-message.is-ok')).toContainText('派单已提交')
+  expect(state.dispatch).toEqual([{
+    code: 'EVT-2', order_type: 'InstrumentFault', urgency_type: 'Middle', issued_types: ['App'],
+    assignee: '运维处置人员', title: '靖江站智能事件处置工单',
+    description: 'SO2 与 NO 同步归零且站房温度异常，判定为仪器故障，无数据影响。'
+  }])
+  await expect(rowOf('靖江站疑似仪器故障')).toContainText('待反馈')
+  await expect(rowOf('靖江站疑似仪器故障').getByRole('button', { name: '派单', exact: true })).toHaveCount(0)
 
-  // 确认归档后进入下一条待处理的事件
-  await bar.getByRole('textbox', { name: '审核意见' }).fill('核验通过')
-  await bar.getByRole('button', { name: '确认归档' }).click()
-  await expect(rows).toHaveCount(1)
-  await expect(eventName).toHaveText('泰兴站疑似站房环境影响')
+  // 事件反馈：必填反馈内容，提交后事件进入「待增量研判」（处理中阶段）
+  await rowOf('靖江站疑似仪器故障').getByRole('button', { name: '事件反馈', exact: true }).click()
+  await expect(actionPanel.getByRole('textbox')).toBeVisible()
+  await expect(actionPanel.getByRole('button', { name: '提交反馈' })).toBeDisabled()
+  await actionPanel.getByRole('textbox').fill('现场核查：采样泵流量不足，已更换滤芯。')
+  await actionPanel.getByRole('button', { name: '提交反馈' }).click()
+  await expect(page.locator('.wbq-action-message.is-ok')).toContainText('已提交事件反馈')
+  expect(state.eventFeedback).toEqual([{ code: 'EVT-2', feedback: '现场核查：采样泵流量不足，已更换滤芯。', attachments: [] }])
+  await expect(rowOf('靖江站疑似仪器故障')).toContainText('待增量研判')
+  await expect(rowOf('靖江站疑似仪器故障').getByRole('button', { name: '事件反馈', exact: true })).toHaveCount(0)
 
-  // 换条后面板重建，「处置」页签里的任务卡片依旧只读，不出现侧栏页签
-  await work.getByRole('tab', { name: '处置' }).click()
-  await expect(work.locator('.task-card.is-static').first()).toBeVisible()
-  await expect(work.locator('.task-card.is-static')).toHaveCount(2)
-  await expect(page.locator('.wb-side')).toHaveCount(0)
-
-  // 退回最后一条：智能事件退回后仍是待复核，留在原项；证据详情要按最新状态重新取数
-  const detailRequests = () => state.eventRequests['EVT-1']
-  // 进入下一条时只取一次详情
-  expect(detailRequests()).toBe(1)
-  const before = detailRequests()
-  await bar.getByRole('textbox', { name: '审核意见' }).fill('现场核查后补充说明')
-  await bar.getByRole('button', { name: '退回修改' }).click()
-  await expect(bar.getByRole('heading', { name: '人工处理记录' })).toBeVisible()
-  await expect(rows).toHaveCount(1)
-  await expect(page.locator('.wb-work .detail-header .status-badge')).toHaveText('待复核')
-  await expect(eventName).toHaveText('泰兴站疑似站房环境影响')
-  await expect.poll(detailRequests).toBe(before + 1)
-  expect(state.decisions.map(body => [body.action, body.comment])).toEqual([
-    ['confirm', '核验通过'], ['reject', '现场核查后补充说明']
-  ])
+  // 归档：二次确认，审核意见可空（写了随归档进入人工反馈），绑定队列行上展示的审核版本
+  await evt1.getByRole('button', { name: '归档', exact: true }).click()
+  await expect(actionPanel).toContainText('确认归档该事件的 AI 研判')
+  await actionPanel.locator('textarea').fill('核验通过：现场核查结论与研判一致。')
+  await actionPanel.getByRole('button', { name: '确认归档' }).click()
+  await expect(page.locator('.wbq-action-message.is-ok')).toContainText('已归档')
+  await expect(rowOf('泰兴站疑似站房环境影响')).toHaveCount(0)
+  expect(state.decisions).toEqual([{
+    action: 'confirm', version: 1, comment: '核验通过：现场核查结论与研判一致。', data_impact: [], intervals_confirmed: true
+  }])
 
   expect(unexpected).toEqual([])
   expect(errors).toEqual([])
@@ -1141,20 +1461,67 @@ test('视觉验收：队列页优先，详情页顶部图标下拉不遮挡下�
   await expect(page.locator('.wb-work [data-order-code]')).toHaveAttribute('data-order-code', 'FA-2')
 })
 
-test('视觉验收：事件摘要、证据工具栏与任务侧栏层级清晰', async ({ page }, testInfo) => {
+test('视觉验收：智能事件详情两栏——左栏事件档案、右栏事件脉络时序图', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1440, height: 900 })
-  await open(page, { workbench: 'jiangsu-smart-event-review' })
-  const bar = page.locator('.wb-decision')
-  await expect(page.locator('.wb-work .event-detail .detail-header h3')).toHaveText('靖江站疑似仪器故障')
-  await expect(page.getByRole('region', { name: 'AI 研判摘要' })).toBeVisible()
-  await expect(page.getByRole('button', { name: '重新获取证据' })).toBeVisible()
-  await expect(bar.getByRole('button', { name: '确认归档' })).toBeVisible()
-  await page.screenshot({ path: testInfo.outputPath('event-workbench-1440.png'), fullPage: true })
-  // 任务执行详情页签已下线：处置页签里的任务卡片只读，不出现右区侧栏
-  await page.locator('.wb-work').getByRole('tab', { name: '处置' }).click()
-  await expect(page.locator('.wb-work .task-card.is-static').first()).toBeVisible()
-  await expect(page.locator('.wb-side')).toHaveCount(0)
-  await page.screenshot({ path: testInfo.outputPath('event-disposal-1440.png'), fullPage: true })
+  const { errors, unexpected } = await open(page, { workbench: 'jiangsu-smart-event-review' })
+  await page.screenshot({ path: testInfo.outputPath('smart-event-queue-1440.png'), fullPage: true })
+
+  await page.locator('.wbq-option').filter({ hasText: '靖江站疑似仪器故障' })
+    .getByRole('button', { name: '详情', exact: true }).click()
+  await expect(page.locator('[data-queue-page]')).toHaveCount(0)
+
+  // 左栏：事件信息、告警内容、待派发工单（系统预填）与处置记录
+  const pane = page.getByRole('complementary', { name: '事件档案' })
+  await expect(pane).toBeVisible()
+  await expect(pane).toContainText('事件信息')
+  await expect(pane).toContainText('仪器状态超上下限报警')
+  await expect(pane).toContainText('待派发工单')
+  await expect(pane).toContainText('靖江站智能事件处置工单')
+  await expect(pane).toContainText('暂无处置记录')
+
+  // 右栏：页签行只留「事件脉络」，右端是 AI 建议、状态与完整意见入口；没有决策栏
+  await expect(page.getByRole('tab', { name: '事件脉络', exact: true })).toBeVisible()
+  await expect(page.locator('.wb-work .sep-tabs')).not.toContainText('其他证据')
+  await expect(page.locator('.sep-tab-meta')).toContainText('AI · 建议通过')
+  await expect(page.locator('.sep-tab-meta')).toContainText('待复核')
+  await expect(page.getByRole('button', { name: '完整意见' })).toBeVisible()
+  await expect(page.locator('.wb-decision')).toHaveCount(0)
+
+  // 左栏默认 440，右栏时序图：节点图例、事件带与目标污染物曲线同屏
+  const paneBox = await pane.boundingBox()
+  expect(paneBox.width).toBeGreaterThan(420)
+  expect(paneBox.width).toBeLessThan(460)
+  const timeline = page.getByRole('region', { name: '事件脉络', exact: true })
+  await expect(timeline.locator('.sev-node-legend')).toContainText('异常开始')
+  await expect(timeline.locator('.sev-event')).not.toHaveCount(0)
+  const plot = timeline.locator('[aria-label="本站小时趋势"]')
+  await expect(plot.locator('.fault-track-heading strong').first()).toHaveText('PM2.5')
+  await expect(plot.locator('.fault-track').first().locator('.fault-track-companion')).toContainText('靖江中专')
+  await expect(timeline.getByRole('button', { name: '同区对比', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await expect(timeline.getByRole('button', { name: '风速与风向', exact: true })).toHaveAttribute('aria-pressed', 'true')
+  await page.screenshot({ path: testInfo.outputPath('smart-event-detail-1440.png'), fullPage: true })
+
+  // 09:00 的告警节点：固定后显示合并挂上的「异常开始」解读（审核记录的「事件脉络」区块）
+  await timeline.locator('.sev-event[data-kind="clue"]').first().click()
+  const evidence = timeline.getByRole('dialog', { name: '时序证据' })
+  await expect(evidence).toBeVisible()
+  await expect(evidence).toContainText('PM2.5小时值1μg/m3')
+  await expect(evidence).toContainText('AI 解读')
+  await expect(evidence).toContainText('09:00 起 PM2.5 小时值降到 1μg/m³，采样流量同步偏低。')
+  await page.keyboard.press('Escape')
+  await expect(evidence).toBeHidden()
+
+  // 完整意见弹窗：研判结论全文与未挂到节点上的解读（事件结论、数据分析）
+  await page.getByRole('button', { name: '完整意见' }).click()
+  const dialog = page.getByRole('dialog', { name: '完整意见' })
+  await expect(dialog).toBeVisible()
+  await expect(dialog).toContainText('SO2 与 NO 同步归零')
+  await expect(dialog).toContainText('事件结论')
+  await expect(dialog).toContainText('数据分析')
+  await page.keyboard.press('Escape')
+  await expect(dialog).toBeHidden()
+  expect(unexpected).toEqual([])
+  expect(errors).toEqual([])
 })
 
 // 工作台自己的对话浮窗：点浮球展开、发问时带上当前事件、切换事件后对话沿用同一条会话，

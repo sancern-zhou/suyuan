@@ -1,4 +1,5 @@
-import { authFetch } from '../auth/http'
+// 扩展名写全：队列定义模块被 node --test 直接加载，Node 的 ESM 不补扩展名
+import { authFetch } from '../auth/http.js'
 
 const BASE = '/api/jiangsu/smart-events'
 
@@ -14,12 +15,25 @@ function queryString(params = {}) {
 
 async function parse(response) {
   const payload = await response.json().catch(() => ({}))
-  if (!response.ok) throw new Error(payload?.detail?.message || payload?.detail || '智能事件接口请求失败')
+  if (!response.ok) {
+    // 带上状态码：队列行内操作据 409 判断"版本已被更新"，收起面板并刷新队列
+    throw Object.assign(new Error(payload?.detail?.message || payload?.detail || '智能事件接口请求失败'), { status: response.status })
+  }
   return payload
 }
 
 export async function listJiangsuSmartEvents(params = {}) {
   return parse(await authFetch(`${BASE}${queryString(params)}`))
+}
+
+// 工作台队列：已出研判的事件联当前审核记录，服务端按阶段计数与分页
+export async function listJiangsuSmartEventWorkbench(params = {}) {
+  return parse(await authFetch(`${BASE}/workbench${queryString(params)}`))
+}
+
+// 工作台详情：事件、当前审核记录与派单预填一次给齐
+export async function getJiangsuSmartEventWorkbench(eventId) {
+  return parse(await authFetch(`${BASE}/${encodeURIComponent(eventId)}/workbench`))
 }
 
 export async function getJiangsuSmartEvent(eventId, params = {}) {

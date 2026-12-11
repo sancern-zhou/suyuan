@@ -6,6 +6,8 @@ const isComponent = value => typeof value === 'function' || Boolean(value && typ
 
 const FILTER_TYPES = Object.freeze(['select', 'text', 'date', 'dateRange'])
 
+import { ACTION_FIELD_TYPES } from './workbenchCore.js'
+
 // 返回问题列表而不是逐个抛错，接入时一次看全。
 export function validateWorkbenchDefinition(definition) {
   if (!definition || typeof definition !== 'object') return ['定义不是对象']
@@ -53,6 +55,30 @@ export function validateWorkbenchDefinition(definition) {
     }
     if (action?.reason !== undefined && (typeof action.reason !== 'object' || action.reason === null)) {
       problems.push(`queue.rowActions[${index}].reason 必须是对象`)
+    }
+    // 多字段表单与 reason 简写只能声明一个，否则表单里会出现两套字段
+    if (action?.fields !== undefined) {
+      if (!Array.isArray(action.fields) || !action.fields.length) {
+        problems.push(`queue.rowActions[${index}].fields 必须是非空数组`)
+      }
+      if (action?.reason !== undefined) problems.push(`queue.rowActions[${index}].fields 与 reason 只能声明一个`)
+      for (const [fieldIndex, field] of (Array.isArray(action?.fields) ? action.fields : []).entries()) {
+        const where = `queue.rowActions[${index}].fields[${fieldIndex}]`
+        if (typeof field?.key !== 'string' || !field.key) problems.push(`${where}.key 必须是非空字符串`)
+        if (typeof field?.label !== 'string' || !field.label) problems.push(`${where}.label 必须是非空字符串`)
+        if (!ACTION_FIELD_TYPES.includes(field?.type)) {
+          problems.push(`${where}.type 必须是 ${ACTION_FIELD_TYPES.join(' / ')} 之一`)
+        }
+        if (field?.type === 'select' && field.options === undefined) problems.push(`${where} 是下拉字段，必须声明 options`)
+        if (field?.options !== undefined && field.options !== null && typeof field.options !== 'function'
+            && typeof field.options !== 'object') {
+          problems.push(`${where}.options 必须是数组、对象或返回选项的函数`)
+        }
+        if (field?.value !== undefined && typeof field.value !== 'function'
+            && !['string', 'number'].includes(typeof field.value)) {
+          problems.push(`${where}.value 必须是字符串、数字或按工作项取值的函数`)
+        }
+      }
     }
   }
 

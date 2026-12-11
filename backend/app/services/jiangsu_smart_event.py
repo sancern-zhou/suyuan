@@ -1898,6 +1898,77 @@ class JiangsuSmartEventService:
             },
         }
 
+    async def list_workbench_events(
+        self, *, keyword=None, site=None, status=None, event_type=None, event_types=None,
+        level=None, decision=None, date_from=None, date_to=None, stage=None, limit=50, offset=0,
+    ) -> dict[str, Any]:
+        """工作台队列：已出 AI 研判的事件联当前审核记录，按阶段计数与分页。
+
+        平台工单类型目录随列表返回，队列行内派单不必再取事件详情。
+        """
+        from app.services import jiangsu_smart_event_db as smart_event_db
+        from app.services.jiangsu_smart_event_workbench import states_for_stage
+        from app.tools.jiangsu.alarm_order_types import platform_order_type_catalog
+
+        query = {
+            "keyword": keyword, "site": site, "status": status, "event_type": event_type,
+            "event_types": event_types, "level": level, "decision": decision,
+            "date_from": date_from, "date_to": date_to,
+        }
+        states = states_for_stage(stage)
+        if smart_event_db.smart_event_db_enabled():
+            from app.db.sync_bridge import run_db_async
+
+            result = await run_db_async(smart_event_db.query_workbench_events_async(
+                states=states, limit=limit, offset=offset, **query))
+        else:
+            result = await asyncio.to_thread(
+                self._list_workbench_events_from_files, states=states, limit=limit, offset=offset, **query)
+        return {**result, "platform_order_types": platform_order_type_catalog()}
+
+    def _list_workbench_events_from_files(self, *, states, limit, offset, **filters) -> dict[str, Any]:
+        """工作台队列的文件模式：口径与库内查询一致，见 jiangsu_smart_event_workbench。"""
+        from app.services.jiangsu_smart_event_workbench import (
+            STAGE_BY_STATE,
+            STAGE_ORDER,
+            card_status_of,
+            matches_workbench_filters,
+            project_workbench_event,
+            sort_key,
+        )
+        from app.services.task_review import load_reviews
+
+        store = self._load_list_store()
+        events = [item for item in store.get("events", []) if isinstance(item, dict) and item.get("review_id")]
+        reviews = load_reviews([event["review_id"] for event in events])
+        cards_by_event: dict[str, list[dict[str, Any]]] = {}
+        for card in store.get("tasks", []):
+            if isinstance(card, dict) and card.get("task_type") == "ai_judgment":
+                cards_by_event.setdefault(card.get("event_id"), []).append(card)
+        all_rows = [
+            project_workbench_event(
+                event, reviews.get(event["review_id"]),
+                card_status=card_status_of(cards_by_event.get(event.get("event_id"))),
+            )
+            for event in events
+        ]
+        rows = [row for row in all_rows if matches_workbench_filters(row, **filters)]
+        counts = dict.fromkeys(STAGE_ORDER, 0)
+        for row in rows:
+            counts[STAGE_BY_STATE[row["review_state"]]] += 1
+        selected = [row for row in rows if states is None or row["review_state"] in states]
+        selected.sort(key=sort_key)
+        return {
+            "events": selected[offset:offset + limit],
+            "total": len(selected),
+            "counts": counts,
+            "filters": {
+                "sites": sorted({row["site_name"] or row["site_id"] for row in all_rows if row["site_name"] or row["site_id"]}),
+                "types": sorted({row["event_type"] for row in all_rows if row["event_type"]}),
+                "statuses": sorted({row["event_status"] for row in all_rows if row["event_status"]}),
+            },
+        }
+
     def _hydrate_evidence_package(self, event: dict[str, Any]) -> dict[str, Any]:
         """DB 主模式下事件只存证据 stub，详情读取时从本地证据文件回填完整包。"""
         package = event.get("evidence_package")
