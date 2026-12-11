@@ -42,6 +42,15 @@ from ..workflow.mode_workflows import (
 
 logger = structlog.get_logger()
 
+
+def _same_user_content(left: Any, right: Any) -> bool:
+    """比较两条用户消息内容是否等价（仅纯文本或块列表两种形态）。"""
+    if isinstance(left, str) and isinstance(right, str):
+        return left.strip() == right.strip()
+    if isinstance(left, list) and isinstance(right, list):
+        return left == right
+    return False
+
 # 无进展熔断阈值（硬编码，与 ToolLoopGuard 同风格）：连续 N 轮既无成功工具结果
 # 也无正文输出即进入倒数。无步数上限模式下，它接管原迭代上限的失控保护职能
 # （仅交互路径启用；time_budget 节点有自己的空转检测）。达到阈值时先注入
@@ -845,6 +854,11 @@ class AgentRuntime:
         ):
             state.initial_attachments_consumed = True
         if state.pending_attachments:
+            state.multimodal_images_consumed += sum(
+                1
+                for item in state.pending_attachments
+                if isinstance(item, dict) and item.get("type") == "image"
+            )
             state.pending_attachments.clear()
 
     def _consume_pending_attachments(self, state: RunState) -> None:
@@ -852,6 +866,11 @@ class AgentRuntime:
             key = self._attachment_key(attachment)
             if key:
                 state.consumed_attachment_keys.add(key)
+        state.multimodal_images_consumed += sum(
+            1
+            for item in state.pending_attachments
+            if isinstance(item, dict) and item.get("type") == "image"
+        )
         state.pending_attachments.clear()
 
     def _should_consume_initial_attachments_after_planner(self, state: RunState) -> bool:
@@ -945,7 +964,7 @@ class AgentRuntime:
         if not supports_native_multimodal(state.mode) or not isinstance(observation, dict):
             return
 
-        from .multimodal import extract_multimodal_attachments
+        from .multimodal import MAX_IMAGES_PER_RUN, extract_multimodal_attachments
 
         attachments = extract_multimodal_attachments(observation)
         if not attachments:
@@ -970,6 +989,36 @@ class AgentRuntime:
 
         if not filtered_attachments:
             return
+
+        # 单次运行图片总量预算：拦截失控循环的图片累积；正常图表/画板/参考
+        # 远低于上限。超限只丢弃新增图片并留痕，不中断工具结果投递。
+        in_flight = sum(
+            1
+            for item in state.pending_attachments
+            if isinstance(item, dict) and item.get("type") == "image"
+        )
+        remaining = MAX_IMAGES_PER_RUN - state.multimodal_images_consumed - in_flight
+        if remaining <= 0:
+            logger.warning(
+                "multimodal_image_budget_exhausted",
+                session_id=state.session_id,
+                run_id=state.run_id,
+                iteration=state.iteration,
+                already_used=state.multimodal_images_consumed + in_flight,
+                dropped=len(filtered_attachments),
+                names=[item.get("name") for item in filtered_attachments],
+            )
+            return
+        if len(filtered_attachments) > remaining:
+            logger.warning(
+                "multimodal_image_budget_truncated",
+                session_id=state.session_id,
+                run_id=state.run_id,
+                iteration=state.iteration,
+                kept=remaining,
+                dropped=len(filtered_attachments) - remaining,
+            )
+            filtered_attachments = filtered_attachments[:remaining]
 
         state.pending_attachments.extend(filtered_attachments)
         self._record_visual_context(state, filtered_attachments)
@@ -2508,12 +2557,44 @@ class AgentRuntime:
         """Persist the current user turn exactly once, after planning context is built."""
         if state.user_message_written:
             return
-        self.writer.add_user_message(
+        content = (
             state.persisted_user_message_content
             if state.persisted_user_message_content is not None
             else state.user_query
         )
+        if self._history_tail_is_preseeded_user_turn(state, content):
+            # 定时任务执行前已用 prompt 预建会话（目录与实时可见性），历史尾部就是
+            # 本轮的同一用户消息；再写一份会让整场运行每次模型调用都带两份 query
+            # （2026-11-28 江苏工单审核实测 13.5K 字符 ×2 × 38 次调用）。
+            logger.info(
+                "user_message_preseed_deduplicated",
+                session_id=state.session_id,
+                run_id=state.run_id,
+                chars=len(content) if isinstance(content, str) else None,
+            )
+            state.user_message_written = True
+            return
+        self.writer.add_user_message(content)
         state.user_message_written = True
+
+    def _history_tail_is_preseeded_user_turn(self, state: RunState, content: Any) -> bool:
+        """历史只有预建的用户消息、且内容与本轮相同时视为已写入。
+
+        要求历史里没有任何 assistant 消息：正常多轮会话的历史必然含 assistant，
+        上一轮失败后重发相同 query 的边界情况不会被误判成预建。
+        """
+        history = self.memory.session.get_messages_for_llm() or []
+        if not history:
+            return False
+        if any(
+            isinstance(message, dict) and message.get("role") == "assistant"
+            for message in history
+        ):
+            return False
+        tail = history[-1]
+        if not isinstance(tail, dict) or tail.get("role") != "user":
+            return False
+        return _same_user_content(tail.get("content"), content)
 
     def _raise_if_cancelled(self) -> None:
         if self.config.cancel_event and self.config.cancel_event.is_set():

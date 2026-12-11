@@ -76,6 +76,8 @@ class RunState:
     pending_attachments: List[Dict[str, Any]] = field(default_factory=list)
     consumed_attachment_keys: set[str] = field(default_factory=set)
     initial_attachments_consumed: bool = False
+    # 本运行内经工具提取并已消费的图片数，用于单次运行图片总量预算。
+    multimodal_images_consumed: int = 0
     board_context: Optional[Dict[str, Any]] = None
     board_context_updated_in_run: bool = False
     pending_board_candidate_id: Optional[str] = None
