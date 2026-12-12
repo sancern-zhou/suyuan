@@ -129,3 +129,24 @@ async def test_preview_clipped_reports_visible_range_and_next_offset(tmp_path):
     assert f"offset={visible[1]}," in hint
 
     assert f"仅向模型展示第 1-{visible[1]} 行" in result["summary"]
+
+
+@pytest.mark.asyncio
+async def test_unchanged_stub_is_session_scoped(tmp_path):
+    """新会话不能继承其他会话的“已读”记录，否则只回存根而模型看不到正文。"""
+    from app.tools.utility.file_read_state import session_read_scope
+
+    file_path = tmp_path / "manual.md"
+    file_path.write_text("alpha\nbeta\n", encoding="utf-8")
+    tool = _make_tool(tmp_path)
+
+    with session_read_scope("session-a"):
+        first = await tool.execute(path=str(file_path), encoding="utf-8")
+        assert first["data"]["content"] == "alpha\nbeta"
+        repeat = await tool.execute(path=str(file_path), encoding="utf-8")
+        assert repeat["data"]["file_unchanged"] is True
+
+    with session_read_scope("session-b"):
+        fresh = await tool.execute(path=str(file_path), encoding="utf-8")
+        assert "file_unchanged" not in fresh["data"]
+        assert fresh["data"]["content"] == "alpha\nbeta"

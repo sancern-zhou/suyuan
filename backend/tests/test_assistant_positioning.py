@@ -1,23 +1,19 @@
 """助手定位：面向环境监测分析和运维管理的智能体，不保留人格与个人事管理。
 
 守三件事：个人事工具不进助手白名单（项目覆盖也恢复不了）、人格与个人档案不进
-上下文、个人记忆为显式自维护形态（注入两层记忆 + 记忆工具常驻，无自动整合、
-无 USER.md 档案）。执法备考模式仍保留个人记忆与档案，不受影响。
+上下文、个人记忆与其他模式同一条记忆机制（注入两层记忆、后台整合、记忆工具
+常驻），只是按用户隔离，且没有 USER.md 档案。执法备考模式仍保留个人记忆与档案。
 """
 
 from unittest.mock import Mock
 
 import pytest
 
-from app.agent.context.context_builder import SimplifiedContextBuilder
+from app.agent.context.context_builder import USER_PROFILE_MODES, SimplifiedContextBuilder
+from app.agent.memory.memory_paths import USER_SCOPED_MEMORY_MODES, resolve_memory_scope
 from app.agent.prompts import tool_registry
 from app.agent.prompts.prompt_builder import build_react_system_prompt
 from app.agent.prompts.tool_registry import get_tools_by_mode
-from app.agent.react_agent import (
-    MEMORY_RECALL_MODES,
-    PERSONAL_MEMORY_MODES,
-    USER_ISOLATED_SESSION_MODES,
-)
 from config.settings import settings
 
 # 个人事管理：个人记忆与档案、提醒与后台计划、主动通知、事项跟进、使用指导建议。
@@ -107,11 +103,13 @@ def test_assistant_prompt_carries_no_persona_or_personal_management():
         assert marker not in prompt, marker
 
 
-def test_assistant_whitelist_carries_explicit_memory_tools():
-    # 个人记忆显式自维护三件套：常驻白名单，项目覆盖无法移除由交集过滤器保证。
+def test_assistant_whitelist_exposes_no_memory_tools():
+    """记忆三件套只供后台整合器使用：不进助手交互面，事实层由后台整合维护。"""
     tools = set(get_tools_by_mode("assistant"))
 
-    assert {"remember_fact", "replace_memory", "remove_memory"} <= tools
+    assert tools.isdisjoint({"remember_fact", "replace_memory", "remove_memory"})
+    # 常驻层 MEMORY.md 的唯一维护入口
+    assert "edit_file" in tools
 
 
 def test_assistant_prompt_carries_memory_contract_only_with_path():
@@ -119,12 +117,14 @@ def test_assistant_prompt_carries_memory_contract_only_with_path():
     with_path = build_react_system_prompt("assistant", memory_file_path="backend_data_registry/social/memory/web_x/MEMORY.md")
 
     assert "个人记忆" not in no_path
-    assert "个人记忆（自维护）" in with_path
+    assert "## 个人记忆" in with_path
     assert "backend_data_registry/social/memory/web_x/MEMORY.md" in with_path
-    # 常驻层走 edit_file 维护；事实层经工具维护、索引只读。
+    # 与其他模式同一套机制：不再声明“自维护、无自动整合”。
+    assert "无自动整合" not in with_path
+    # 常驻层走 edit_file 维护；事实层由后台整合提炼，提示词不写记忆工具的用法。
     assert "edit_file" in with_path
-    assert "remember_fact" in with_path
-    assert "valid_until" in with_path
+    assert "后台整合" in with_path
+    assert "remember_fact" not in with_path
     # 档案仍不回归：契约里只有 MEMORY.md，没有 USER.md。
     assert "USER.md" not in with_path
     assert "个人档案" not in with_path
@@ -218,13 +218,14 @@ def test_assistant_renders_memory_layer_but_not_user_profile():
     assert "<user_profile>" not in layer
 
 
-def test_assistant_uses_isolated_session_storage_without_personal_memory():
-    assert "assistant" not in PERSONAL_MEMORY_MODES
-    assert PERSONAL_MEMORY_MODES == {"enforcement_exam"}
-    assert USER_ISOLATED_SESSION_MODES == {"assistant", "enforcement_exam"}
-    # 个人记忆召回恢复为显式自维护形态：assistant 在召回集合中，档案集合不收。
-    assert "assistant" in MEMORY_RECALL_MODES
-    assert MEMORY_RECALL_MODES == {"assistant", "enforcement_exam"}
+def test_assistant_memory_is_user_scoped_on_the_shared_mechanism():
+    """助手与其他模式同一条记忆机制，区别只在范围：助手（与备考）的记忆按用户隔离。"""
+    assert USER_SCOPED_MEMORY_MODES == {"assistant", "enforcement_exam"}
+    assert resolve_memory_scope("assistant", "web:someone").user_id == "web:someone"
+    with pytest.raises(ValueError, match="user-scoped"):
+        resolve_memory_scope("assistant")
+    # 档案（USER.md）只属于执法备考；助手不收。
+    assert USER_PROFILE_MODES == {"enforcement_exam"}
 
 
 async def test_web_assistant_context_no_longer_loads_persona_files(tmp_path, monkeypatch):
@@ -235,8 +236,10 @@ async def test_web_assistant_context_no_longer_loads_persona_files(tmp_path, mon
 
     context = assistant_personal_context("web:someone")
 
-    assert set(context) == {"user_identifier", "assistant_memory_store", "assistant_user_preferences"}
-    assert not (tmp_path / "social" / "memory").joinpath("web_someone", "soul.md").exists()
+    # 只交身份：记忆工作区由运行时按身份解析，构建上下文不在其中落任何文件（含档案）。
+    assert set(context) == {"user_identifier", "assistant_user_preferences"}
+    user_memory = (tmp_path / "social" / "memory").joinpath("web_someone")
+    assert not user_memory.exists() or not any(user_memory.iterdir())
 
 
 def test_analyze_no_longer_accepts_persona_parameters():
@@ -246,6 +249,10 @@ def test_analyze_no_longer_accepts_persona_parameters():
 
     parameters = inspect.signature(ReActAgent.analyze).parameters
 
-    assert {"assistant_soul_file_path", "assistant_user_file_path", "assistant_heartbeat_file_path", "assistant_soul_context"}.isdisjoint(parameters)
-    # 执法备考仍需要用户偏好与档案
+    assert {
+        "assistant_soul_file_path", "assistant_user_file_path", "assistant_heartbeat_file_path",
+        "assistant_soul_context", "assistant_memory_store",
+    }.isdisjoint(parameters)
+    # 用户身份是用户隔离记忆的唯一入口；执法备考仍需要用户偏好与档案
+    assert "user_identifier" in parameters
     assert {"assistant_user_preferences", "assistant_user_context"} <= set(parameters)

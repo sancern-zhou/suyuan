@@ -40,17 +40,29 @@ logger = structlog.get_logger(__name__)
 
 SHARED_MANIFESTS_DIR = Path(__file__).resolve().parent / "manifests"
 
-# I4：委派、交付边界与检索入口属于宿主基础集或运行时动态注入，不得由插件承载。
-FORBIDDEN_PLUGIN_TOOL_NAMES = frozenset(
-    {
-        "call_sub_agent",
-        "run_agent_workflow",
-        "submit_result",
-        "escalate",
-        "report_finding",
-        "tool_search",
-    }
-)
+
+def _reserved_plugin_tool_names() -> frozenset[str]:
+    """Host-reserved tool names a plugin must never carry (loader I4)."""
+    from app.agent.workflow.capabilities import MEMORY_EDIT_TOOL_NAMES
+
+    return frozenset(
+        {
+            "call_sub_agent",
+            "run_agent_workflow",
+            "submit_result",
+            "escalate",
+            "report_finding",
+            "tool_search",
+        }
+        # 记忆三件套只供后台记忆整合器使用：交互面没有它们，经插件声明回到助手里
+        # 会变成“写了不读”的死工具。
+        | set(MEMORY_EDIT_TOOL_NAMES)
+    )
+
+
+# I4：委派、交付边界、检索入口与后台记忆工具属于宿主基础集或运行时动态注入，
+# 不得由插件承载。
+FORBIDDEN_PLUGIN_TOOL_NAMES = _reserved_plugin_tool_names()
 
 # 不可用清单只在发生变化时告警一次，避免逐轮重复刷日志。
 _last_reported_unavailable: Dict[str, tuple] = {}

@@ -703,45 +703,25 @@ class AgentQueryResponse(BaseModel):
 # Global Agent Instances
 # ========================================
 
-# 通用Agent实例（默认无步数上限，靠上下文压缩续跑）
-multi_expert_agent_instance = create_react_agent(
-    with_test_tools=False
-)
-
-# 气象专家模式全局实例（默认无步数上限）
-meteorology_expert_agent_instance = create_react_agent(
-    with_test_tools=False,
-    max_working_memory=25
-)
-
-# 数据可视化专家模式全局实例（默认无步数上限）
-data_viz_agent_instance = create_react_agent(
-    with_test_tools=False,
-    max_working_memory=15
-)
-
-# 幻灯片模式独立实例：隔离 PPT 源码项目、质量闭环与会话工作记忆。
-ppt_agent_instance = create_react_agent(
-    with_test_tools=False,
-    max_working_memory=32,
-)
-
-# 画板模式独立实例：共享运行框架，但使用 board 专属 prompt、工具和完成协议。
-board_agent_instance = create_react_agent(
-    with_test_tools=False,
-    max_working_memory=20,
-)
+# 独立实例保留各自的工作记忆上限和会话状态。
+multi_expert_agent_instance = create_react_agent()
+meteorology_expert_agent_instance = create_react_agent(max_working_memory=25)
+data_viz_agent_instance = create_react_agent(max_working_memory=15)
+ppt_agent_instance = create_react_agent(max_working_memory=32)
+board_agent_instance = create_react_agent(max_working_memory=20)
 
 
 def select_agent_instance(request):
-    """Select the dedicated top-level agent for an analyze request."""
-    if request.mode == "board":
+    """流式请求的专属模式优先，简单查询只按助手类型选择。"""
+    mode = getattr(request, "mode", None)
+    if mode == "board":
         return board_agent_instance
-    if request.mode == "ppt":
+    if mode == "ppt":
         return ppt_agent_instance
-    if request.assistant_mode == "meteorology-expert":
+    assistant_mode = getattr(request, "assistant_mode", None)
+    if assistant_mode == "meteorology-expert":
         return meteorology_expert_agent_instance
-    if request.assistant_mode == "data-visualization-expert":
+    if assistant_mode == "data-visualization-expert":
         return data_viz_agent_instance
     return multi_expert_agent_instance
 
@@ -921,45 +901,16 @@ async def analyze_stream(
 
     active_context_request_started_at = datetime.now(timezone.utc)
     try:
-        # 根据助手模式选择 Agent
-        if request.mode in {"board", "ppt"}:
-            agent = select_agent_instance(request)
-            logger.info("使用独立模式智能体", mode=request.mode, session_id=request.session_id, agent_id=id(agent))
-        elif request.assistant_mode == 'meteorology-expert':
-            agent = meteorology_expert_agent_instance
-            logger.info(
-                "使用气象专家模式",
-                session_id=request.session_id,
-                agent_id=id(agent)
-            )
-        elif request.assistant_mode == 'data-visualization-expert':
-            agent = data_viz_agent_instance
-            logger.info(
-                "使用数据可视化专家模式",
-                session_id=request.session_id,
-                agent_id=id(agent),
-                max_iterations=8
-            )
-        elif request.assistant_mode == 'report-generation-expert':
-            agent = multi_expert_agent_instance
-            logger.info(
-                "使用报告生成专家模式",
-                session_id=request.session_id,
-                agent_id=id(agent)
-            )
-        elif request.assistant_mode == 'template-report-expert':
+        if request.mode not in {"board", "ppt"} and request.assistant_mode == "template-report-expert":
             raise HTTPException(
                 status_code=400,
                 detail="模板报告生成请调用 /api/report/generate-from-template-agent（需提供模板内容和时间范围）"
             )
-        else:
-            # 默认使用通用Agent
-            agent = multi_expert_agent_instance
-            logger.info(
-                "使用通用Agent模式",
-                session_id=request.session_id,
-                agent_id=id(agent)
-            )
+        agent = select_agent_instance(request)
+        logger.info(
+            "agent_selected", mode=request.mode, assistant_mode=request.assistant_mode,
+            session_id=request.session_id, agent_id=id(agent),
+        )
 
         # 构建分析参数
         analyze_kwargs = {
@@ -2207,37 +2158,13 @@ async def simple_query(request: AgentQueryRequest):
     )
 
     try:
-        # 默认使用多专家协作模式（兼容无assistant_mode参数的情况）
-        agent = multi_expert_agent_instance
-        assistant_mode = 'general-agent'  # 默认模式
-
-        # 根据助手模式选择 Agent（使用全局实例以保持会话连续性）
-        if hasattr(request, 'assistant_mode') and request.assistant_mode:
-            if request.assistant_mode == 'meteorology-expert':
-                agent = meteorology_expert_agent_instance
-                assistant_mode = 'meteorology-expert'
-                logger.info(
-                    "使用气象专家模式",
-                    agent_id=id(agent)
-                )
-            elif request.assistant_mode == 'data-visualization-expert':
-                agent = data_viz_agent_instance
-                assistant_mode = 'data-visualization-expert'
-                logger.info(
-                    "使用数据可视化专家模式",
-                    agent_id=id(agent),
-                    max_iterations=8
-                )
-            elif request.assistant_mode == 'report-generation-expert':
-                raise HTTPException(
-                    status_code=501,
-                    detail="报告生成专家尚未实现，敬请期待"
-                )
-
+        if request.assistant_mode == "report-generation-expert":
+            raise HTTPException(status_code=501, detail="报告生成专家尚未实现，敬请期待")
+        agent = select_agent_instance(request)
         logger.info(
             "agent_query_with_assistant_mode",
-            assistant_mode=assistant_mode,
-            agent_id=id(agent)
+            assistant_mode=request.assistant_mode or "general-agent",
+            agent_id=id(agent),
         )
 
         # 收集结果

@@ -57,7 +57,6 @@ async def legacy(app_transcript_db, monkeypatch, tmp_path, fake_lock_db):
             yield {"type": "complete", "data": {"answer": "SQL-backed answer"}}
 
     monkeypatch.setattr(routes, "_get_agent", AsyncMock(return_value=Agent()))
-    monkeypatch.setattr(routes, "_get_memory_store", AsyncMock(return_value=object()))
     monkeypatch.setattr(routes, "_social_preferences", lambda identity: {})
     system = SimpleNamespace(factory=factory, catalog=catalog, mapper=mapper, resources=resources,
         store=store, manager=app_transcript_db, calls=calls,

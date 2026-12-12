@@ -141,10 +141,8 @@ def test_agent_tool_alias_matches_canonical_shape(monkeypatch):
 @pytest.mark.parametrize(
     ("method", "path", "json_body"),
     [
-        ("GET", "/api/skills/drafts", None),
-        ("GET", "/api/skills/drafts/example", None),
+        # 草稿端点已随 create_skill_draft 移除；只剩正式技能的读写入口。
         ("GET", "/api/skills/example", None),
-        ("PUT", "/api/skills/drafts/example", {"content": "# draft"}),
         ("PUT", "/api/skills/example", {"content": "# skill"}),
         ("POST", "/api/skills/refresh-index", None),
     ],

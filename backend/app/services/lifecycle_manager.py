@@ -12,13 +12,6 @@ from app.fetchers.air_quality_data_quality_monitor import (
 )
 from app.fetchers.base.scheduler import FetcherScheduler
 from app.fetchers.city_pollution_event_monitor import CityPollutionEventFetcher  # 城市污染过程告警
-from app.fetchers.consultation import (  # 会商文件批量更新、月度完整会商文件
-    ConsultationFileFetcher,
-    MonthlyConsultationFileFetcher,
-)
-from app.fetchers.consultation.annual_ytd import (
-    AnnualYtdConsultationFileFetcher,  # 年度累计会商文件
-)
 from app.fetchers.dust.cams_dust_fetcher import CAMSDustFetcher
 from app.fetchers.fault_diagnosis import FaultDiagnosisFetcher
 from app.fetchers.jiangsu_data_audit_review_event import (
@@ -49,6 +42,7 @@ from app.fetchers.weather.observed_fetcher import ObservedWeatherFetcher
 from app.project_config.loader import load_project_context
 
 # 导入单一工具注册源
+from app.project_config.extensions import project_fetchers
 from app.tools import global_tool_registry
 from config.settings import settings
 
@@ -131,9 +125,6 @@ def _configured_fetchers(project_context):
         "jiangsu_smart_event_platform_sync": JiangsuSmartEventPlatformSyncFetcher,
         "jiangsu_nmc_observed_weather": JiangsuNMCObservedWeatherFetcher,
         "jiangsu_data_audit_review_event": JiangsuDataAuditReviewEventFetcher,
-        "consultation": ConsultationFileFetcher,
-        "monthly_consultation": MonthlyConsultationFileFetcher,
-        "annual_ytd_consultation": AnnualYtdConsultationFileFetcher,
         "fault_diagnosis": FaultDiagnosisFetcher,
     }
     configured = project_context.manifest.backend.fetchers
@@ -147,6 +138,11 @@ def _configured_fetchers(project_context):
         factories["city_weather_history"] = lambda: CityHistoryFetcher(
             history_config, project_context.manifest.project
         )
+    extra = project_fetchers(project_context.manifest.project)
+    duplicates = factories.keys() & extra.keys()
+    if duplicates:
+        raise ValueError("duplicate project fetchers: " + ", ".join(sorted(duplicates)))
+    factories.update(extra)
     if configured is None:
         # xuchang/gems fetchers 已随许昌资产从共享层剥离， factories 仅余
         # 通用与 jiangsu_* 条目，防波堤继续拦截客户专属 fetcher。

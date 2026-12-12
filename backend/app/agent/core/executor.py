@@ -30,6 +30,7 @@ from app.utils.path_config import resolve_agent_path
 
 if TYPE_CHECKING:
     from app.agent.memory.hybrid_manager import HybridMemoryManager
+    from app.agent.memory.memory_paths import MemoryScope
     from app.agent.context.data_context_manager import DataContextManager
     from app.agent.context.execution_context import ExecutionContext
 
@@ -101,6 +102,9 @@ class ToolExecutor:
         self.event_bus = event_bus  # Phase 3.1: 存储事件总线
         self.runtime_mode: Optional[str] = None
         self.user_identifier: Optional[str] = None
+        # 本次运行的记忆范围（MemoryScope）：记忆工具经 ExecutionContext 读取它来
+        # 决定写入哪个工作区。整合器自身不带记忆，它的执行器携带调用方绑定的整合目标。
+        self.memory_scope: Optional["MemoryScope"] = None
         self.resource_service: Optional[Any] = None
         self.resource_context_builder: Optional[Any] = None
         self.resource_run_id: str = ""
@@ -163,22 +167,9 @@ class ToolExecutor:
             # 导入工具适配器
             from app.agent.tool_adapter import get_react_agent_tool_registry
 
-            # 获取所有适配后的工具
             real_tools = get_react_agent_tool_registry()
-
-            # 注册到本地注册表
-            for tool_name, tool_func in real_tools.items():
-                self.tool_registry[tool_name] = tool_func
-
-            # 🔍 调试日志：输出已注册的工具
-            registered_tools = list(real_tools.keys())
-            logger.info(
-                "builtin_tools_registered",
-                tools=registered_tools,
-                count=len(real_tools)
-            )
-
-
+            self.tool_registry.update(real_tools)
+            logger.info("builtin_tools_registered", tools=list(real_tools), count=len(real_tools))
         except ImportError as e:
             logger.warning(
                 "failed_to_import_real_tools",
@@ -191,40 +182,6 @@ class ToolExecutor:
                 error=str(e),
                 exc_info=True
             )
-
-    def register_tool(self, name: str, func: Callable):
-        """
-        注册新工具
-
-        Args:
-            name: 工具名称
-            func: 工具函数（必须是 async 函数）
-        """
-        if name in self.tool_registry:
-            logger.warning(
-                "tool_overwrite",
-                tool_name=name
-            )
-
-        self.tool_registry[name] = func
-
-        logger.info(
-            "tool_registered",
-            tool_name=name,
-            total_tools=len(self.tool_registry)
-        )
-
-    def set_memory_manager(self, memory_manager: "HybridMemoryManager"):
-        """Bind the memory manager and its data context to this executor."""
-        self.memory_manager = memory_manager
-        from app.agent.context.data_context_manager import DataContextManager
-        self.data_context_manager = DataContextManager(memory_manager)
-
-        logger.info(
-            "memory_manager_updated",
-            session_id=memory_manager.session_id,
-            has_context_manager=True
-        )
 
     def clone_for_run(
         self,
@@ -244,6 +201,7 @@ class ToolExecutor:
         )
         cloned.runtime_mode = self.runtime_mode
         cloned.user_identifier = self.user_identifier
+        cloned.memory_scope = self.memory_scope
         cloned.runtime_metadata = dict(self.runtime_metadata)
         return cloned
 
@@ -964,35 +922,7 @@ class ToolExecutor:
             return f"✅ {tool_name} 成功，返回 {len(data)} 字符"
 
     def list_available_tools(self) -> List[str]:
-        """
-        列出可用工具
-
-        Returns:
-            工具名称列表
-        """
-        return list(self.tool_registry.keys())
-
-    def get_tool_info(self, tool_name: str) -> Optional[Dict[str, Any]]:
-        """
-        获取工具信息
-
-        Args:
-            tool_name: 工具名称
-
-        Returns:
-            工具信息字典，如果不存在返回 None
-        """
-        if tool_name not in self.tool_registry:
-            return None
-
-        func = self.tool_registry[tool_name]
-
-        return {
-            "name": tool_name,
-            "callable": func.__name__,
-            "doc": func.__doc__ or "无描述",
-            "module": func.__module__
-        }
+        return list(self.tool_registry)
 
     def __repr__(self) -> str:
         return f"<ToolExecutor tools={len(self.tool_registry)}>"
@@ -1018,7 +948,8 @@ class ToolExecutor:
             context.runtime_mode = self.runtime_mode
             context.session_storage_mode = getattr(self, "session_storage_mode", None)
             context.user_identifier = self.user_identifier
-            context.assistant_memory_store = getattr(self, "assistant_memory_store", None)
+            # 记忆工具（remember_fact 等）从这里取写入目标；None 时工具拒绝写入。
+            context.memory_scope = getattr(self, "memory_scope", None)
             context.assistant_profile_path = getattr(self, "assistant_profile_path", None)
             context.runtime_metadata = dict(self.runtime_metadata)
             context.scheduled_task_context = self.runtime_metadata.get("scheduled_task")
@@ -1249,105 +1180,3 @@ class ToolExecutor:
                 summary_lines.append(f"    - {fail['tool']}: {error_msg[:80]}")
 
         return "\n".join(summary_lines)
-
-
-
-# =========================
-# 临时测试工具（用于开发阶段）
-# =========================
-
-async def _test_get_weather_data(
-    location: str,
-    start_time: str,
-    end_time: str
-) -> Dict[str, Any]:
-    """
-    测试工具：获取气象数据
-
-    Args:
-        location: 地点
-        start_time: 开始时间
-        end_time: 结束时间
-
-    Returns:
-        模拟的气象数据
-    """
-    logger.info(
-        "test_tool_weather_data",
-        location=location,
-        start_time=start_time,
-        end_time=end_time
-    )
-
-    return {
-        "success": True,
-        "data": [
-            {
-                "time": start_time,
-                "wind_speed": 3.5,
-                "wind_direction": 135,
-                "temperature": 25.3,
-                "humidity": 65
-            }
-        ],
-        "summary": f"✅ 获取 {location} 气象数据成功"
-    }
-
-
-async def _test_get_air_quality(
-    location: str,
-    pollutant: str,
-    start_time: str,
-    end_time: str
-) -> Dict[str, Any]:
-    """
-    测试工具：获取空气质量数据
-
-    Args:
-        location: 地点
-        pollutant: 污染物
-        start_time: 开始时间
-        end_time: 结束时间
-
-    Returns:
-        模拟的空气质量数据
-    """
-    logger.info(
-        "test_tool_air_quality",
-        location=location,
-        pollutant=pollutant
-    )
-
-    return {
-        "success": True,
-        "data": [
-            {
-                "time": start_time,
-                "pollutant": pollutant,
-                "value": 85.2,
-                "unit": "μg/m³"
-            }
-        ],
-        "summary": f"✅ 获取 {location} {pollutant} 数据成功"
-    }
-
-
-def create_test_executor() -> ToolExecutor:
-    """
-    创建测试用的工具执行器（包含模拟工具）
-
-    Returns:
-        配置了测试工具的 ToolExecutor 实例
-    """
-    executor = ToolExecutor()
-
-    # 注册测试工具
-    executor.register_tool("get_weather_data", _test_get_weather_data)
-    executor.register_tool("get_air_quality", _test_get_air_quality)
-
-    logger.info(
-        "test_executor_created",
-        tools=executor.list_available_tools()
-    )
-
-    return executor

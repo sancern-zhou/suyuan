@@ -61,7 +61,6 @@ OFFICE_TOOL_NAMES = [
     # 任务调度、技能目录和重型工作空间委托。
     "list_skills",
     "view_skill",
-    "create_skill_draft",
 ]
 
 # ===== 幻灯片模式工具（技能路线：pptx_authoring + execute_python + validate_pptx 闭环） =====
@@ -395,9 +394,8 @@ GRAPH_TOOL_NAMES = [
 # 助手定位为面向环境监测分析和运维管理的智能体：没有人格，也不承载个人事管理
 # （USER.md 档案、提醒与后台计划、事项跟进、使用指导建议、主动通知）。
 # 这些能力所属的工具不进本白名单，项目覆盖也无法恢复（见 get_tools_by_mode）。
-# 例外：个人记忆已恢复为"显式自维护"形态（无自动整合）——助手按当前用户维护
-# MEMORY.md（edit_file）与 facts 事实层（remember_fact/replace_memory/
-# remove_memory，写入用户隔离工作区，见 react_agent 的记忆工具上下文）。
+# 个人记忆与其他模式同一套机制（只是按用户隔离）：常驻层 MEMORY.md 用 edit_file
+# 维护；事实层只由后台整合器维护，记忆三件套不进任何交互面。
 ASSISTANT_TOOL_NAMES = [
     "TodoRead",
     "TodoWrite",
@@ -406,10 +404,6 @@ ASSISTANT_TOOL_NAMES = [
     "read_session_resource",
     "read_file",
     "edit_file",
-    # 个人记忆显式自维护三件套（只写事实层 facts/*.md；常驻层 MEMORY.md 走 edit_file）。
-    "remember_fact",
-    "replace_memory",
-    "remove_memory",
     "list_skills",
     "view_skill",
     # Delegation and durable task coordination.
@@ -445,8 +439,8 @@ ENFORCEMENT_EXAM_TOOL_NAMES = [
     "schedule_task",
     # 正式报告包（HTML/DOCX/QMD）生成
     "create_report_package",
-    # 长期记忆维护（MEMORY.md）：本模式属 PERSONAL_MEMORY_MODES，整合器只写事实层，
-    # 常驻记忆契约要求会话 Agent 自己用 edit_file 维护，缺它则 MEMORY.md 无任何写入方
+    # 长期记忆维护（MEMORY.md）：整合器只写事实层，常驻记忆契约要求会话 Agent
+    # 自己用 edit_file 维护，缺它则 MEMORY.md 无任何写入方
     "edit_file",
 ]
 
@@ -740,45 +734,32 @@ def _load_project_context():
     return load_project_context(settings.project_id)
 
 
-def _get_project_tool_names_by_mode(mode: str) -> list[str] | None:
-    """Return project-specific mode tools when the active manifest declares them."""
+def _project_tool_settings():
+    """项目清单配置错误必须向上传递，避免意外放开共享白名单。"""
     from app.project_config.loader import ProjectConfigError
 
     try:
         context = _load_project_context()
     except ProjectConfigError:
-        # Fail closed: a broken manifest must not silently expose the full
-        # shared whitelist (this is how project-scoped tools used to leak).
         raise
     except Exception:
         return None
-    return context.manifest.backend.agent_mode_tools.get(mode)
+    return context.manifest.backend
+
+
+def _get_project_tool_names_by_mode(mode: str) -> list[str] | None:
+    backend = _project_tool_settings()
+    return backend.agent_mode_tools.get(mode) if backend is not None else None
 
 
 def _get_project_extra_tool_names_by_mode(mode: str) -> list[str]:
-    """Return project tools appended to a shared mode whitelist."""
-    from app.project_config.loader import ProjectConfigError
-
-    try:
-        context = _load_project_context()
-    except ProjectConfigError:
-        raise
-    except Exception:
-        return []
-    return context.manifest.backend.agent_mode_extra_tools.get(mode, [])
+    backend = _project_tool_settings()
+    return backend.agent_mode_extra_tools.get(mode, []) if backend is not None else []
 
 
 def _get_project_disabled_tool_names() -> frozenset[str]:
-    """Return tools that the active project must not expose to agents."""
-    from app.project_config.loader import ProjectConfigError
-
-    try:
-        context = _load_project_context()
-    except ProjectConfigError:
-        raise
-    except Exception:
-        return frozenset()
-    return frozenset(context.manifest.backend.disabled_tools)
+    backend = _project_tool_settings()
+    return frozenset(backend.disabled_tools) if backend is not None else frozenset()
 
 
 def get_tool_order(mode: str) -> List[str]:

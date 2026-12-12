@@ -12,13 +12,15 @@ from typing import Dict
 
 import structlog
 
-from app.fetchers.consultation import ConsultationFileFetcher
+from .consultation import ConsultationFileFetcher
 
 logger = structlog.get_logger()
 
 
 class AnnualYtdConsultationFileFetcher(ConsultationFileFetcher):
     """生成年度累计（年初到上个月月末）的会商文件。"""
+
+    manual_followups = ()
 
     def __init__(self):
         super().__init__()

@@ -222,7 +222,6 @@ async def test_real_web_stream_uses_social_and_scopes_original_human_request(mon
             assert kwargs["manual_mode"] == "assistant"
             assert kwargs["session_storage_mode"] == "assistant"
             assert kwargs["user_identifier"] == "server-memory-key"
-            assert kwargs["assistant_memory_store"] is memory
             assert kwargs["runtime_metadata"]["authenticated_account"] == {
                 "username": ALICE.username, "display_name": ALICE.display_name,
             }
@@ -231,14 +230,12 @@ async def test_real_web_stream_uses_social_and_scopes_original_human_request(mon
             assert authority.delivery_user_id == web_assistant_recipient("alice")
             yield {"type": "start", "data": {}}
 
-    memory = object()
     monkeypatch.setattr(
         web_assistant,
         "web_assistant_context",
         # 与真实 web_assistant_context 的返回契约一致：入口预设查找会读用户级开关。
         lambda user: {
             "user_identifier": "server-memory-key",
-            "assistant_memory_store": memory,
             "assistant_user_preferences": {},
         },
     )
@@ -282,32 +279,28 @@ async def test_real_web_stream_uses_social_and_scopes_original_human_request(mon
 
 
 def test_memory_is_bound_to_server_user_and_uses_matching_store_identity(tmp_path, monkeypatch):
-    from app.agent.memory import memory_store
+    """记忆范围与用户偏好同源于服务端身份：运行时按它解析该用户的隔离工作区。"""
+    from app.agent.memory import memory_paths
+    from app.agent.memory.memory_paths import resolve_memory_scope
     from app.social import user_preferences, web_assistant
 
     identifiers = []
 
-    def store(**kwargs):
-        identifiers.append(kwargs["user_id"])
-        return object()
-
     class Preferences:
         def __init__(self, user_id):
             identifiers.append(user_id)
-            self.soul_file = self.user_file = self.heartbeat_file = tmp_path / "profile.md"
 
         def get_preferences(self):
             return {}
 
-        def load_soul_md(self):
-            return ""
-
-        def load_user_md(self):
-            return ""
-
-    monkeypatch.setattr(memory_store, "ImprovedMemoryStore", store)
     monkeypatch.setattr(user_preferences, "UserPreferences", Preferences)
+    monkeypatch.setattr(memory_paths, "get_social_memory_dir", lambda: tmp_path / "social")
     alice = web_assistant.web_assistant_context(ALICE)
     bob = web_assistant.web_assistant_context(BOB)
+
     assert alice["user_identifier"] != bob["user_identifier"]
-    assert identifiers[0] == identifiers[1] == alice["user_identifier"]
+    # 偏好与记忆范围用的是同一个服务端身份
+    assert identifiers == [alice["user_identifier"], bob["user_identifier"]]
+    scope = resolve_memory_scope("assistant", alice["user_identifier"])
+    assert scope.user_id == alice["user_identifier"]
+    assert scope.workspace() == tmp_path / "social" / alice["user_identifier"].replace(":", "_")

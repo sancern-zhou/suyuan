@@ -245,36 +245,35 @@ class PMFCalculator:
             )
         }
 
-    def _validate_data(self, component_data: List[Dict]) -> Dict[str, Any]:
-        """验证输入数据"""
-        if not component_data or len(component_data) == 0:
-            return {"valid": False, "error": "组分数据为空"}
+    # 子类可按优先级指定嵌套组分字段。扁平数据的时间和站点字段不作为组分。
+    _component_fields = ("components",)
+    _include_details = True
 
-        standardizer = get_data_standardizer()
-
-        # 收集所有可用的组分/物种
-        all_available = set()
-        valid_records_count = 0
-
-        for record in component_data:
+    def _samples(self, records, standardizer):
+        for record in records:
             if not record or len(record) <= 1:
                 continue
-
-            if hasattr(record, 'model_dump'):
-                record_dict = record.model_dump()
+            data = record.model_dump() if hasattr(record, "model_dump") else dict(record)
+            data = standardizer.standardize(data)
+            timestamp = data.get("time") or data.get("timestamp", "")
+            for field in self._component_fields:
+                values = data.get(field)
+                if isinstance(values, dict):
+                    yield timestamp, values, values.keys()
+                    break
             else:
-                record_dict = dict(record)
+                keys = data.keys() - {"time", "timestamp", "station_name", "station_code"}
+                yield timestamp, data, keys
 
-            standardized_record = standardizer.standardize(record_dict)
+    def _validate_data(self, component_data: List[Dict]) -> Dict[str, Any]:
+        if not component_data:
+            return {"valid": False, "error": "组分数据为空"}
 
-            # 支持嵌套结构
-            if 'components' in standardized_record and isinstance(standardized_record['components'], dict):
-                record_components = set(standardized_record['components'].keys())
-            else:
-                record_components = set(standardized_record.keys()) - {"time", "timestamp", "station_name", "station_code"}
-
-            if record_components:
-                all_available.update(record_components)
+        all_available = set()
+        valid_records_count = 0
+        for _, _, keys in self._samples(component_data, get_data_standardizer()):
+            if keys:
+                all_available.update(keys)
                 valid_records_count += 1
 
         if valid_records_count < 10:
@@ -309,68 +308,25 @@ class PMFCalculator:
             components: 组分名称列表
             timestamps: 时间戳列表
         """
-        timestamps = []
-        rows = []
-
         standardizer = get_data_standardizer()
         all_components = set()
+        for _, _, keys in self._samples(component_data, standardizer):
+            all_components.update(keys)
 
-        # 先收集所有可用组分
-        for record in component_data:
-            if not record or len(record) <= 1:
-                continue
-
-            if hasattr(record, 'model_dump'):
-                record_dict = record.model_dump()
-            else:
-                record_dict = dict(record)
-
-            standardized_record = standardizer.standardize(record_dict)
-
-            if 'components' in standardized_record and isinstance(standardized_record['components'], dict):
-                all_components.update(standardized_record['components'].keys())
-            else:
-                all_components.update(
-                    k for k in standardized_record.keys()
-                    if k not in ["time", "timestamp", "station_name", "station_code"]
-                )
-
-        components = sorted(list(all_components))
-
-        # 构建浓度矩阵
-        for record in component_data:
-            if not record or len(record) <= 1:
-                continue
-
-            if hasattr(record, 'model_dump'):
-                record_dict = record.model_dump()
-            else:
-                record_dict = dict(record)
-
-            standardized_record = standardizer.standardize(record_dict)
-
-            timestamp = standardized_record.get('time') or standardized_record.get('timestamp', "")
+        components = sorted(all_components)
+        rows, timestamps = [], []
+        for timestamp, values, _ in self._samples(component_data, standardizer):
             timestamps.append(timestamp)
-
             row = []
-            if 'components' in standardized_record and isinstance(standardized_record['components'], dict):
-                components_dict = standardized_record['components']
-                for comp in components:
-                    value = components_dict.get(comp, 0.0)
-                    if value is None or value < 0:
-                        value = 0.01
-                    row.append(float(value))
-            else:
-                for comp in components:
-                    value = standardized_record.get(comp, 0.0)
-                    if value is None or value < 0:
-                        value = 0.01
-                    row.append(float(value))
-
+            for component in components:
+                value = values.get(component, 0.0)
+                row.append(0.01 if value is None or value < 0 else float(value))
             rows.append(row)
+        return np.array(rows), components, timestamps
 
-        X_matrix = np.array(rows)
-        return X_matrix, components, timestamps
+    @staticmethod
+    def _quality_control_output(report):
+        return report
 
     def _convert_nimfa_result(
         self,
@@ -474,19 +430,20 @@ class PMFCalculator:
             "success": True,
             "pollutant": pollutant,
             "sources": [source.model_dump(mode='json') for source in sources],
-            "timeseries": [ts.model_dump(mode='json') for ts in timeseries_converted],
+            **({"timeseries": [ts.model_dump(mode="json") for ts in timeseries_converted]}
+               if self._include_details else {}),
             "performance": performance,
             "schema_version": "pmf.v1",
             "source_contributions": source_contributions,
             "source_concentrations": source_concentrations,
-            "quality_control": quality_control_report,
+            "quality_control": self._quality_control_output(quality_control_report),
             "algorithm": "nimfa",
             "nimfa_details": {
                 "q_value": nimfa_result.get("q_value", 0.0),
                 "evar": nimfa_result.get("evar", 0.0),
                 "sparseness": nimfa_result.get("sparseness", {}),
                 "n_iter": nimfa_result.get("n_iter", 0),
-                "H_matrix": nimfa_result.get("H_matrix", [])
+                **({"H_matrix": nimfa_result.get("H_matrix", [])} if self._include_details else {})
             },
             "factor_loadings": {
                 f"因子{i+1}": {comp: float(H_matrix[i, j]) for j, comp in enumerate(components)}

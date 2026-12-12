@@ -17,10 +17,8 @@ async def test_detached_turn_persists_before_terminal_replay(tmp_path, monkeypat
             yield {'type': 'streaming_text', 'data': {'chunk': '完整回复'}}
             yield {'type': 'complete', 'data': {'answer': '完整回复'}}
     async def agent(): return Agent()
-    async def memory(_identity): return object()
     async def persist(session, query, history): saved.extend(history)
     monkeypatch.setattr(routes, '_get_agent', agent)
-    monkeypatch.setattr(routes, '_get_memory_store', memory)
     monkeypatch.setattr(routes, '_social_preferences', lambda _identity: {})
     monkeypatch.setattr(routes, '_persist_app_turn', persist)
     store = AppRunStore(tmp_path / 'runs.sqlite3')
@@ -69,7 +67,6 @@ async def test_app_chart_run_replays_canonical_answer_without_public_process_pat
             yield {"type": "complete", "data": {"answer": answer, "response": answer}}
 
     monkeypatch.setattr(routes, "_get_agent", AsyncMock(return_value=Agent()))
-    monkeypatch.setattr(routes, "_get_memory_store", AsyncMock(return_value=object()))
     monkeypatch.setattr(routes, "_social_preferences", lambda _identity: {})
     monkeypatch.setattr(routes, "_app_resource_descriptors", lookup)
     monkeypatch.setattr(routes, "_persist_app_turn", persist)

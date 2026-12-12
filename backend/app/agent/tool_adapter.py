@@ -285,36 +285,46 @@ async def call_llm_tool(tool_name: str, /, *args, **kwargs) -> Dict[str, Any]:
                     requires_context=requires_context,
                 )
 
+        from app.tools.utility.file_read_state import session_read_scope
+
         # 执行工具
-        # 根据 requires_context 标志决定是否传递 ExecutionContext
-        if execution_context is not None and requires_context:
-            # 数据分析工具：需要 ExecutionContext
-            # execute(self, context, ...)
-            result = await tool.execute(execution_context, **exec_kwargs)
-            logger.debug(
-                "tool_executed_with_context",
-                tool=tool_name,
-                has_context=True
-            )
-        else:
-            # 办公助手工具、任务管理工具：不需要 ExecutionContext
-            # execute(self, **kwargs)
-            # wants_context：签名按 kwargs 接收 context 的工具（如 edit_file
-            # 的源码修复授权需要定时任务上下文，但保持位置参数兼容）。
-            tool_instance = tool_data.get("tool") if tool_data else None
-            if (
-                execution_context is not None
-                and getattr(tool_instance, "wants_context", False)
-                and "context" not in exec_kwargs
-            ):
-                exec_kwargs["context"] = execution_context
-            result = await tool.execute(**exec_kwargs)
-            logger.debug(
-                "tool_executed_without_context",
-                tool=tool_name,
-                has_context=False,
-                requires_context=requires_context
-            )
+        # 文件读取状态按会话隔离：避免新会话拿到“重复读取已省略”的存根但
+        # 上下文里并没有上一次正文，导致模型误以为已经读取过。
+        session_id = (
+            getattr(execution_context, "session_id", None)
+            if execution_context is not None
+            else None
+        )
+        with session_read_scope(session_id):
+            # 根据 requires_context 标志决定是否传递 ExecutionContext
+            if execution_context is not None and requires_context:
+                # 数据分析工具：需要 ExecutionContext
+                # execute(self, context, ...)
+                result = await tool.execute(execution_context, **exec_kwargs)
+                logger.debug(
+                    "tool_executed_with_context",
+                    tool=tool_name,
+                    has_context=True
+                )
+            else:
+                # 办公助手工具、任务管理工具：不需要 ExecutionContext
+                # execute(self, **kwargs)
+                # wants_context：签名按 kwargs 接收 context 的工具（如 edit_file
+                # 的源码修复授权需要定时任务上下文，但保持位置参数兼容）。
+                tool_instance = tool_data.get("tool") if tool_data else None
+                if (
+                    execution_context is not None
+                    and getattr(tool_instance, "wants_context", False)
+                    and "context" not in exec_kwargs
+                ):
+                    exec_kwargs["context"] = execution_context
+                result = await tool.execute(**exec_kwargs)
+                logger.debug(
+                    "tool_executed_without_context",
+                    tool=tool_name,
+                    has_context=False,
+                    requires_context=requires_context
+                )
 
         # 标准化返回格式（符合UDF v1.0）
         execution_time = (datetime.now() - start_time).total_seconds()
@@ -617,69 +627,6 @@ def _convert_to_standard_format(result: Dict[str, Any], tool_name: str, executio
             },
             "summary": f"❌ {tool_name} 格式转换失败: {str(e)[:50]}"
         }
-
-
-# ========================================
-# 智能采样辅助函数
-# ========================================
-
-def _smart_sample_data_for_load(data: List[Dict], max_records: int) -> Tuple[List[Dict], Dict[str, Any]]:
-    """
-    智能采样数据（用于load_data_from_memory工具）
-
-    策略：
-    1. 优先保留首尾数据（时间序列的起点和终点）
-    2. 中间部分均匀采样
-
-    Args:
-        data: 原始数据列表
-        max_records: 最大保留记录数
-
-    Returns:
-        (采样后的数据, 采样信息)
-    """
-    n = len(data)
-    if n <= max_records:
-        return data, {"strategy": "no_sampling", "retention_ratio": 1.0}
-
-    # 分配采样比例
-    head_ratio = 0.3  # 前30%的记录
-    tail_ratio = 0.3  # 后30%的记录
-    middle_ratio = 0.4  # 中间40%的记录
-
-    head_count = int(max_records * head_ratio)
-    tail_count = int(max_records * tail_ratio)
-    middle_count = max_records - head_count - tail_count
-
-    # 采样首部
-    head_sample = data[:head_count]
-
-    # 采样尾部
-    tail_sample = data[-tail_count:] if tail_count > 0 else []
-
-    # 采样中间部分（均匀采样）
-    middle_start = head_count
-    middle_end = n - tail_count
-    middle_data = data[middle_start:middle_end]
-
-    if middle_count > 0 and len(middle_data) > 0:
-        step = max(1, len(middle_data) // middle_count)
-        middle_sample = middle_data[::step][:middle_count]
-    else:
-        middle_sample = []
-
-    sampled = head_sample + middle_sample + tail_sample
-    sampled = sampled[:max_records]  # 确保不超过max_records
-
-    return sampled, {
-        "strategy": "head_tail_middle_sampling",
-        "head_samples": len(head_sample),
-        "middle_samples": len(middle_sample),
-        "tail_samples": len(tail_sample),
-        "retention_ratio": len(sampled) / n,
-        "original_count": n,
-        "sampled_count": len(sampled)
-    }
 
 
 def get_react_agent_tool_registry() -> Dict[str, Callable]:

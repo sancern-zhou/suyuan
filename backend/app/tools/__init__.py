@@ -30,6 +30,7 @@ LLM Tools
 - 专家/报告模式主要绘图 → execute_python（共享报告主题）
 - 已支持的专用业务图型 → 所有模式必须使用 create_business_chart，优先于模式默认工具
 """
+from contextlib import contextmanager
 
 import structlog
 
@@ -50,6 +51,16 @@ GIS_TOOL_NAMES = frozenset({
     "spatial_analysis",
     "spatial_interpolation",
 })
+
+
+@contextmanager
+def _loading_tool(name: str, **details):
+    """可选依赖缺失时跳过当前工具。其他注册错误照常抛出。"""
+    try:
+        yield
+        logger.info("tool_loaded", tool=name, **details)
+    except ImportError as exc:
+        logger.warning("tool_import_failed", tool=name, error=str(exc))
 
 
 def is_project_tool_enabled(
@@ -147,26 +158,17 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
         logger.warning("tool_import_failed", tool="get_weather_data", error=str(e))
 
     if not is_project_tool_disabled(context, "get_weather_forecast"):
-        try:
+        with _loading_tool("get_weather_forecast"):
             from app.tools.query.get_weather_forecast.tool import GetWeatherForecastTool
             registry.register(GetWeatherForecastTool(), priority=30)
-            logger.info("tool_loaded", tool="get_weather_forecast")
-        except ImportError as e:
-            logger.warning("tool_import_failed", tool="get_weather_forecast", error=str(e))
 
-    try:
+    with _loading_tool("get_current_weather"):
         from app.tools.query.get_current_weather.tool import GetCurrentWeatherTool
         registry.register(GetCurrentWeatherTool(), priority=15)
-        logger.info("tool_loaded", tool="get_current_weather")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="get_current_weather", error=str(e))
 
-    try:
+    with _loading_tool("get_platform_weather_image"):
         from app.tools.query.get_platform_weather_image.tool import GetPlatformWeatherImageTool
         registry.register(GetPlatformWeatherImageTool(), priority=17)
-        logger.info("tool_loaded", tool="get_platform_weather_image")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="get_platform_weather_image", error=str(e))
 
     # ========================================
     # VOCs and Particulate Data Tools (V2.0 - Split)
@@ -246,28 +248,19 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
         except ImportError as e:
             logger.warning("tool_import_failed", tool="get_pm25_trace", error=str(e))
 
-    try:
+    with _loading_tool("get_universal_meteorology"):
         from app.tools.query.get_universal_meteorology.tool import UniversalMeteorologyTool
         registry.register(UniversalMeteorologyTool(), priority=25)
-        logger.info("tool_loaded", tool="get_universal_meteorology")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="get_universal_meteorology", error=str(e))
 
     if not is_project_tool_disabled(context, "get_observed_meteorology"):
-        try:
+        with _loading_tool("get_observed_meteorology"):
             from app.tools.query.get_observed_meteorology.tool import GetObservedMeteorologyTool
             registry.register(GetObservedMeteorologyTool(), priority=26)
-            logger.info("tool_loaded", tool="get_observed_meteorology")
-        except ImportError as e:
-            logger.warning("tool_import_failed", tool="get_observed_meteorology", error=str(e))
 
     if is_project_tool_enabled(context, "legacy", "analyze_city_pollutant_rankings"):
-        try:
+        with _loading_tool("analyze_city_pollutant_rankings"):
             from app.tools.query.city_pollutant_rankings.tool import CityPollutantRankingsTool
             registry.register(CityPollutantRankingsTool(), priority=45)
-            logger.info("tool_loaded", tool="analyze_city_pollutant_rankings")
-        except ImportError as e:
-            logger.warning("tool_import_failed", tool="analyze_city_pollutant_rankings", error=str(e))
 
     # 广东省 Suncere API 查询工具（项目专属，默认不注册；
     # 需要的项目在 manifest 的 modules 中启用 legacy 并在 backend.tools 中声明）
@@ -736,19 +729,13 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
                 error=str(e),
             )
 
-    try:
+    with _loading_tool("knowledge_graph_query"):
         from app.tools.knowledge.knowledge_graph_query.tool import KnowledgeGraphQueryTool
         registry.register(KnowledgeGraphQueryTool(), priority=51)
-        logger.info("tool_loaded", tool="knowledge_graph_query")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="knowledge_graph_query", error=str(e))
 
-    try:
+    with _loading_tool("knowledge_graph_build"):
         from app.tools.knowledge.knowledge_graph_build.tool import KnowledgeGraphBuildTool
         registry.register(KnowledgeGraphBuildTool(), priority=52)
-        logger.info("tool_loaded", tool="knowledge_graph_build")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="knowledge_graph_build", error=str(e))
 
     # 5分钟数据查询工具（项目专属，默认不注册）
     if is_project_tool_enabled(context, "legacy", "get_5min_data"):
@@ -787,80 +774,53 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
     # OBM/EKMA Tools (基于RACM2完整化学机理)
     # ========================================
 
-    try:
+    with _loading_tool("meteorological_trajectory_analysis", version="noaa_api"):
         from app.tools.analysis.meteorological_trajectory_analysis.tool import MeteorologicalTrajectoryAnalysisTool
         registry.register(MeteorologicalTrajectoryAnalysisTool(), priority=130)
-        logger.info("tool_loaded", tool="meteorological_trajectory_analysis", version="noaa_api")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="meteorological_trajectory_analysis", error=str(e))
 
-    try:
+    with _loading_tool("analyze_trajectory_sources", version="v1.0"):
         from app.tools.analysis.trajectory_source_analysis.tool import TrajectorySourceAnalysisTool
         registry.register(TrajectorySourceAnalysisTool(), priority=135)
-        logger.info("tool_loaded", tool="analyze_trajectory_sources", version="v1.0")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="analyze_trajectory_sources", error=str(e))
 
     # IAQI计算功能已整合到 aggregate_data 工具（使用新标准 HJ 633-2026）
     # 旧的 iaqi_calculator 工具已删除
 
-    try:
+    with _loading_tool("predict_air_quality"):
         from app.tools.analysis.ml_predictor.tool import MLPredictorTool
         registry.register(MLPredictorTool(), priority=150)
-        logger.info("tool_loaded", tool="predict_air_quality")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="predict_air_quality", error=str(e))
 
     # ========================================
     # PM2.5 Analysis Tools（PM2.5分析工具 - 基于参考项目）
     # ========================================
     # 新增的5个PM2.5分析工具，填补现有分析能力空白
 
-    try:
+    with _loading_tool("calculate_reconstruction"):
         from app.tools.analysis.calculate_reconstruction.calculate_reconstruction import CalculateReconstructionTool
         registry.register(CalculateReconstructionTool(), priority=160)
-        logger.info("tool_loaded", tool="calculate_reconstruction")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="calculate_reconstruction", error=str(e))
 
-    try:
+    with _loading_tool("calculate_carbon"):
         from app.tools.analysis.calculate_carbon.calculate_carbon import CalculateCarbonTool
         registry.register(CalculateCarbonTool(), priority=161)
-        logger.info("tool_loaded", tool="calculate_carbon")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="calculate_carbon", error=str(e))
 
-    try:
+    with _loading_tool("calculate_soluble"):
         from app.tools.analysis.calculate_soluble.calculate_soluble import CalculateSolubleTool
         registry.register(CalculateSolubleTool(), priority=162)
-        logger.info("tool_loaded", tool="calculate_soluble")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="calculate_soluble", error=str(e))
 
-    try:
+    with _loading_tool("calculate_crustal"):
         from app.tools.analysis.calculate_crustal.calculate_crustal import CalculateCrustalTool
         registry.register(CalculateCrustalTool(), priority=163)
-        logger.info("tool_loaded", tool="calculate_crustal")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="calculate_crustal", error=str(e))
 
-    try:
+    with _loading_tool("calculate_trace"):
         from app.tools.analysis.calculate_trace.calculate_trace import CalculateTraceTool
         registry.register(CalculateTraceTool(), priority=164)
-        logger.info("tool_loaded", tool="calculate_trace")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="calculate_trace", error=str(e))
 
     # ========================================
     # Analysis Tools（数据分析工具）
     # ========================================
 
-    try:
+    with _loading_tool("aggregate_data"):
         from app.tools.analysis.aggregate_data.tool import AggregateDataTool
         registry.register(AggregateDataTool(), priority=75)
-        logger.info("tool_loaded", tool="aggregate_data")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="aggregate_data", error=str(e))
 
     # ========================================
     # Visualization Tools（可视化工具）
@@ -875,72 +835,45 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
     # 画板模式通过 call_sub_agent(target_mode="board") 调用
     # 流程图、架构图、步骤图、决策树等由画板Agent生成draw.io图并返回图片文件
 
-    try:
+    with _loading_tool("create_drawio_board"):
         from app.tools.visualization.create_drawio_board import CreateDrawioBoardTool
         registry.register(CreateDrawioBoardTool(), priority=212)
-        logger.info("tool_loaded", tool="create_drawio_board")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="create_drawio_board", error=str(e))
 
-    try:
+    with _loading_tool("render_drawio_board_candidate"):
         from app.tools.visualization.create_drawio_board import RenderDrawioBoardCandidateTool
         registry.register(RenderDrawioBoardCandidateTool(), priority=213)
-        logger.info("tool_loaded", tool="render_drawio_board_candidate")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="render_drawio_board_candidate", error=str(e))
 
-    try:
+    with _loading_tool("accept_drawio_board_candidate"):
         from app.tools.visualization.create_drawio_board import AcceptDrawioBoardCandidateTool
         registry.register(AcceptDrawioBoardCandidateTool(), priority=214)
-        logger.info("tool_loaded", tool="accept_drawio_board_candidate")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="accept_drawio_board_candidate", error=str(e))
 
-    try:
+    with _loading_tool("create_business_chart"):
         from app.tools.visualization.create_business_chart import CreateBusinessChartTool
         registry.register(CreateBusinessChartTool(), priority=213)
-        logger.info("tool_loaded", tool="create_business_chart")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="create_business_chart", error=str(e))
 
-    try:
+    with _loading_tool("create_data_chart"):
         from app.tools.visualization.create_data_chart import CreateDataChartTool
         registry.register(CreateDataChartTool(), priority=214)
-        logger.info("tool_loaded", tool="create_data_chart")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="create_data_chart", error=str(e))
 
-    try:
+    with _loading_tool("station_operation_daily"):
         from app.tools.analysis.station_operation_daily import StationOperationDailyTool
         registry.register(StationOperationDailyTool(), priority=298)
-        logger.info("tool_loaded", tool="station_operation_daily")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="station_operation_daily", error=str(e))
 
     # ========================================
     # Utility Tools（实用工具）
     # ========================================
 
-    try:
+    with _loading_tool("list_session_resources"):
         from app.tools.utility.list_session_resources_tool import ListSessionResourcesTool
         registry.register(ListSessionResourcesTool(), priority=299)
-        logger.info("tool_loaded", tool="list_session_resources")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="list_session_resources", error=str(e))
 
-    try:
+    with _loading_tool("read_session_resource"):
         from app.tools.utility.read_session_resource_tool import ReadSessionResourceTool
         registry.register(ReadSessionResourceTool(), priority=299)
-        logger.info("tool_loaded", tool="read_session_resource")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="read_session_resource", error=str(e))
 
-    try:
+    with _loading_tool("bash"):
         from app.tools.utility.bash_tool import BashTool
         registry.register(BashTool(), priority=300)  # 修复: 500->300
-        logger.info("tool_loaded", tool="bash")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="bash", error=str(e))
 
     try:
         from app.tools.utility.execute_python_tool import ExecuteEChartsPythonTool, ExecutePythonTool
@@ -955,19 +888,13 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
     # File & Image Tools（文件和图片工具）
     # ========================================
 
-    try:
+    with _loading_tool("read_file"):
         from app.tools.utility.read_file_tool import ReadFileTool
         registry.register(ReadFileTool(), priority=302)  # 修复: 501->302
-        logger.info("tool_loaded", tool="read_file")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="read_file", error=str(e))
 
-    try:
+    with _loading_tool("analyze_image"):
         from app.tools.utility.analyze_image_tool import AnalyzeImageTool
         registry.register(AnalyzeImageTool(), priority=303)  # 修复: 502->303
-        logger.info("tool_loaded", tool="analyze_image")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="analyze_image", error=str(e))
 
     try:
         from app.tools.utility.edit_file_tool_v2 import EditFileToolV2 as EditFileTool
@@ -976,100 +903,57 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
     except ImportError as e:
         logger.warning("tool_import_failed", tool="edit_file", version="v2", error=str(e))
 
-    try:
+    with _loading_tool("grep"):
         from app.tools.utility.grep_tool import GrepTool
         registry.register(GrepTool(), priority=305)  # 修复: 504->305
-        logger.info("tool_loaded", tool="grep")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="grep", error=str(e))
 
-    try:
+    with _loading_tool("write_file"):
         from app.tools.utility.write_file_tool import WriteFileTool
         registry.register(WriteFileTool(), priority=306)  # 修复: 505->306
-        logger.info("tool_loaded", tool="write_file")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="write_file", error=str(e))
 
-    try:
+    with _loading_tool("publish_session_file"):
         from app.tools.utility.publish_session_file_tool import PublishSessionFileTool
         registry.register(PublishSessionFileTool(), priority=306)
-        logger.info("tool_loaded", tool="publish_session_file")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="publish_session_file", error=str(e))
 
-    try:
+    with _loading_tool("search_files"):
         from app.tools.utility.glob_tool import GlobTool
         registry.register(GlobTool(), priority=307)  # 修复: 506->307
-        logger.info("tool_loaded", tool="search_files")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="search_files", error=str(e))
 
-    try:
+    with _loading_tool("list_directory"):
         from app.tools.utility.list_directory_tool import ListDirectoryTool
         registry.register(ListDirectoryTool(), priority=308)  # 修复: 507->308
-        logger.info("tool_loaded", tool="list_directory")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="list_directory", error=str(e))
 
-    try:
+    with _loading_tool("list_skills"):
         from app.tools.utility.skill_management.list_skills_tool import ListSkillsTool
         registry.register(ListSkillsTool(), priority=310)  # 修复: 508->310
-        logger.info("tool_loaded", tool="list_skills")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="list_skills", error=str(e))
 
-    try:
+    with _loading_tool("view_skill"):
         from app.tools.utility.skill_management.view_skill_tool import ViewSkillTool
         registry.register(ViewSkillTool(), priority=311)
-        logger.info("tool_loaded", tool="view_skill")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="view_skill", error=str(e))
 
-    try:
-        from app.tools.utility.skill_management.create_skill_draft_tool import CreateSkillDraftTool
-        registry.register(CreateSkillDraftTool(), priority=312)
-        logger.info("tool_loaded", tool="create_skill_draft")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="create_skill_draft", error=str(e))
-
-    try:
+    with _loading_tool("parse_pdf"):
         from app.tools.utility.parse_pdf_tool import create_parse_pdf_tool
         registry.register(create_parse_pdf_tool(), priority=313)  # 修复: 509->313
-        logger.info("tool_loaded", tool="parse_pdf")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="parse_pdf", error=str(e))
 
     # ========================================
     # Office Automation Tools
     # ========================================
 
-    try:
+    with _loading_tool("read_pptx"):
         from app.tools.office.read_pptx_tool import ReadPptxTool
         registry.register(ReadPptxTool(), priority=345)  # 修复: 594->345
-        logger.info("tool_loaded", tool="read_pptx")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="read_pptx", error=str(e))
 
-    try:
+    with _loading_tool("validate_pptx"):
         from app.tools.office.validate_pptx_tool import ValidatePptxTool
         registry.register(ValidatePptxTool(), priority=350)  # 修复: 592->350
-        logger.info("tool_loaded", tool="validate_pptx")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="validate_pptx", error=str(e))
 
-    try:
+    with _loading_tool("validate_office"):
         from app.tools.office.validate_office_tool import ValidateOfficeTool
         registry.register(ValidateOfficeTool(), priority=351)
-        logger.info("tool_loaded", tool="validate_office")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="validate_office", error=str(e))
 
-    try:
+    with _loading_tool("read_xlsx"):
         from app.tools.office.read_xlsx_tool import ReadXlsxTool
         registry.register(ReadXlsxTool(), priority=346)
-        logger.info("tool_loaded", tool="read_xlsx")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="read_xlsx", error=str(e))
 
 
     # ========================================
@@ -1082,14 +966,11 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
     from app.tools.task_management.submit_task_review import SubmitTaskReviewTool
     registry.register(SubmitTaskReviewTool(), priority=359)
 
-    try:
+    with _loading_tool("create_scheduled_task"):
         from app.tools.scheduled_tasks import create_scheduled_task_tool
         registry.register(create_scheduled_task_tool, priority=360)  # 修复: 700->360
-        logger.info("tool_loaded", tool="create_scheduled_task")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="create_scheduled_task", error=str(e))
 
-    try:
+    with _loading_tool("search_scheduled_task_history"):
         from app.tools.scheduled_tasks import search_scheduled_task_history_tool
         registry.register(
             search_scheduled_task_history_tool,
@@ -1101,11 +982,8 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
                 "system_managed": True,
             },
         )
-        logger.info("tool_loaded", tool="search_scheduled_task_history")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="search_scheduled_task_history", error=str(e))
 
-    try:
+    with _loading_tool("query_runtime_anomalies"):
         from app.tools.runtime_monitor.tool import query_runtime_anomalies_tool
         registry.register(
             query_runtime_anomalies_tool,
@@ -1117,9 +995,6 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
                 "system_managed": True,
             },
         )
-        logger.info("tool_loaded", tool="query_runtime_anomalies")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="query_runtime_anomalies", error=str(e))
 
     try:
         from app.tools.runtime_monitor.self_heal import (
@@ -1151,7 +1026,7 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
     except ImportError as e:
         logger.warning("tool_import_failed", tool="runtime_monitor_self_heal", error=str(e))
 
-    try:
+    with _loading_tool("submit_monitor_report"):
         from app.tools.runtime_monitor.report import submit_monitor_report_tool
         registry.register(
             submit_monitor_report_tool,
@@ -1163,9 +1038,6 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
                 "system_managed": True,
             },
         )
-        logger.info("tool_loaded", tool="submit_monitor_report")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="submit_monitor_report", error=str(e))
 
     try:
         from app.tools.runtime_monitor.service_ops import (
@@ -1197,7 +1069,7 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
     except ImportError as e:
         logger.warning("tool_import_failed", tool="runtime_monitor_service_ops", error=str(e))
 
-    try:
+    with _loading_tool("query_scheduled_task_results"):
         from app.tools.scheduled_tasks import query_scheduled_task_results_tool
         registry.register(
             query_scheduled_task_results_tool,
@@ -1209,122 +1081,74 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
                 "system_managed": True,
             },
         )
-        logger.info("tool_loaded", tool="query_scheduled_task_results")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="query_scheduled_task_results", error=str(e))
 
-    try:
+    with _loading_tool("ask_user_question"):
         from app.tools.social.ask_user_question_tool import AskUserQuestionTool
         registry.register(AskUserQuestionTool(), priority=367)
-        logger.info("tool_loaded", tool="ask_user_question")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="ask_user_question", error=str(e))
 
     # ========================================
     # Social Mode Tools（社交模式工具 - 呼吸式Agent）
     # ========================================
 
-    try:
+    with _loading_tool("schedule_task"):
         from app.tools.social.schedule_task.tool import ScheduleTaskTool
         registry.register(ScheduleTaskTool(), priority=361)  # 修复: 701->361
-        logger.info("tool_loaded", tool="schedule_task")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="schedule_task", error=str(e))
 
-    try:
+    with _loading_tool("exam_practice"):
         from app.tools.exam.exam_practice import ExamPracticeTool
         registry.register(ExamPracticeTool(), priority=361)
-        logger.info("tool_loaded", tool="exam_practice")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="exam_practice", error=str(e))
 
-    try:
+    with _loading_tool("generate_exam_bank"):
         from app.tools.exam.exam_bank import GenerateExamBankTool
         registry.register(GenerateExamBankTool(), priority=362)
-        logger.info("tool_loaded", tool="generate_exam_bank")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="generate_exam_bank", error=str(e))
 
-    try:
+    with _loading_tool("send_notification"):
         from app.tools.social.send_notification.tool import SendNotificationTool
         registry.register(SendNotificationTool(), priority=362)  # 修复: 702->362
-        logger.info("tool_loaded", tool="send_notification")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="send_notification", error=str(e))
 
-    try:
+    with _loading_tool("broadcast_social_users"):
         from app.tools.social.broadcast.tool import BroadcastSocialUsersTool
         registry.register(BroadcastSocialUsersTool(), priority=363)
-        logger.info("tool_loaded", tool="broadcast_social_users")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="broadcast_social_users", error=str(e))
 
-    try:
+    with _loading_tool("session_search"):
         from app.tools.social.session_search.tool import SessionSearchTool
         registry.register(SessionSearchTool(), priority=365)
-        logger.info("tool_loaded", tool="session_search")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="session_search", error=str(e))
 
-    try:
+    with _loading_tool("remember_fact"):
         from app.tools.social.remember_fact.tool import RememberFactTool
         registry.register(RememberFactTool(), priority=371)  # 修复: 720->371
-        logger.info("tool_loaded", tool="remember_fact")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="remember_fact", error=str(e))
 
-    try:
+    with _loading_tool("replace_memory"):
         from app.tools.social.replace_memory.tool import ReplaceMemoryTool
         registry.register(ReplaceMemoryTool(), priority=372)  # 修复: 721->372
-        logger.info("tool_loaded", tool="replace_memory")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="replace_memory", error=str(e))
 
-    try:
+    with _loading_tool("remove_memory"):
         from app.tools.social.remove_memory.tool import RemoveMemoryTool
         registry.register(RemoveMemoryTool(), priority=373)  # 修复: 722->373
-        logger.info("tool_loaded", tool="remove_memory")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="remove_memory", error=str(e))
 
-    try:
+    with _loading_tool("agent_case_library"):
         from app.tools.utility.agent_case_library_tool import AgentCaseLibraryTool
         registry.register(AgentCaseLibraryTool(), priority=374)
-        logger.info("tool_loaded", tool="agent_case_library")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="agent_case_library", error=str(e))
 
-    try:
+    with _loading_tool("web_search"):
         from app.tools.social.web_search.tool import WebSearchTool
         registry.register(WebSearchTool(), priority=375)  # 修复: 705->375
-        logger.info("tool_loaded", tool="web_search")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="web_search", error=str(e))
 
-    try:
+    with _loading_tool("web_fetch"):
         from app.tools.social.web_search.tool import WebFetchTool
         registry.register(WebFetchTool(), priority=376)  # 修复: 706->376
-        logger.info("tool_loaded", tool="web_fetch")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="web_fetch", error=str(e))
 
     # ========================================
     # Social Mode Tools - Background Tasks（后台任务工具）
     # ========================================
 
-    try:
+    with _loading_tool("spawn"):
         from app.tools.social.spawn.tool import SpawnTool
         registry.register(SpawnTool(), priority=377)  # 修复: 710->377
-        logger.info("tool_loaded", tool="spawn")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="spawn", error=str(e))
 
-    try:
+    with _loading_tool("wait_task"):
         from app.tools.social.wait_task.tool import WaitTaskTool
         registry.register(WaitTaskTool(), priority=378)
-        logger.info("tool_loaded", tool="wait_task")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="wait_task", error=str(e))
 
     try:
         from app.tools.social.assistant_runs.tool import ManageAssistantRunsTool
@@ -1393,12 +1217,9 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
     # Report Tools（报告工具）
     # ========================================
 
-    try:
+    with _loading_tool("read_docx"):
         from app.tools.report.read_docx.tool import ReadDocxTool
         registry.register(ReadDocxTool(), priority=387)  # 修复: 459->387
-        logger.info("tool_loaded", tool="read_docx")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="read_docx", error=str(e))
 
     try:
         from app.tools.report.report_package.tool import (
@@ -1415,26 +1236,17 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
     except ImportError as e:
         logger.warning("tool_import_failed", tool="report_package_tools", error=str(e))
 
-    try:
+    with _loading_tool("create_html_artifact"):
         from app.tools.html_artifact import CreateHtmlArtifactTool
         registry.register(CreateHtmlArtifactTool(), priority=389)
-        logger.info("tool_loaded", tool="create_html_artifact")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="create_html_artifact", error=str(e))
 
-    try:
+    with _loading_tool("knowledge_qa_workflow"):
         from app.tools.workflow.knowledge_qa_workflow import KnowledgeQAWorkflow
         registry.register(KnowledgeQAWorkflow(), priority=48)
-        logger.info("tool_loaded", tool="knowledge_qa_workflow")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="knowledge_qa_workflow", error=str(e))
 
-    try:
+    with _loading_tool("knowledge_document_reader"):
         from app.tools.workflow.knowledge_document_reader import KnowledgeDocumentReader
         registry.register(KnowledgeDocumentReader(), priority=49)
-        logger.info("tool_loaded", tool="knowledge_document_reader")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="knowledge_document_reader", error=str(e))
 
     try:
         from app.tools.workflow.jiangsu_network_inspection_workflow import JiangsuNetworkInspectionWorkflow

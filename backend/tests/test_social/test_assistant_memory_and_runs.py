@@ -12,19 +12,12 @@ from app.tools.social.assistant_runs.tool import ManageAssistantRunsTool
 
 @pytest.fixture
 def context(tmp_path):
-    workspace = tmp_path / "memory-user-a"
-    workspace.mkdir()
-    memory = workspace / "MEMORY.md"
-    memory.write_text("# Preferences\n\nPrefer concise answers\n", encoding="utf-8")
-    profile = workspace / "USER.md"
+    profile = tmp_path / "USER.md"
     profile.write_text("# Profile\n", encoding="utf-8")
     return SimpleNamespace(
         session_id="parent-a",
         runtime_mode="assistant",
         scheduled_task_context=None,
-        assistant_memory_store=SimpleNamespace(
-            mode="assistant", user_id="user-a", workspace=workspace, memory_file=memory
-        ),
         assistant_profile_path=str(profile),
     )
 
@@ -57,8 +50,12 @@ async def test_delegation_result_persists_and_is_personal(context, request_scope
             "data": {"files": ["resource:1"]},
         }
 
+    # 阶段 B 起委派默认后台执行（返回 async_launched 句柄）；本用例测前台持久化，
+    # 显式关闭后台默认。
     result = await run_service.launch(
-        context, execute, {"target_mode": "office", "goal": "clean table"}, kind="child"
+        context, execute,
+        {"target_mode": "office", "goal": "clean table", "run_in_background": False},
+        kind="child",
     )
     run_id = result["metadata"]["assistant_run_id"]
     restarted = AssistantRunService(run_service.root, ActiveWorkflowRegistry())
@@ -199,16 +196,16 @@ def test_assistant_tool_boundary_and_prompt(monkeypatch):
     assert "manage_assistant_runs" in tools
     assert "manage_assistant_memory" not in tools
     assert {"read_file", "edit_file"}.issubset(tools)
-    # 个人记忆显式自维护三件套常驻。
-    assert {"remember_fact", "replace_memory", "remove_memory"}.issubset(tools)
+    # 记忆三件套只供后台整合器使用，不进助手交互面；常驻层 MEMORY.md 走 edit_file。
+    assert {"remember_fact", "replace_memory", "remove_memory"}.isdisjoint(tools)
     # wait_task 是保留的后台任务等待工具；bash 不进助手工具集
     assert "bash" not in tools and "wait_task" in tools
     assert "edit_file" in get_tools_by_mode("office")
-    # 传入记忆路径时提示词携带自维护契约（路径经 format_agent_path 归一化后注入），
+    # 传入记忆路径时提示词携带个人记忆契约（路径经 format_agent_path 归一化后注入），
     # 但不含档案与旧工具痕迹。
     prompt = build_react_system_prompt("assistant", memory_file_path="/private/MEMORY.md")
     assert "manage_assistant_memory" not in prompt
-    assert "个人记忆（自维护）" in prompt
+    assert "## 个人记忆" in prompt
     assert "MEMORY.md" in prompt
     assert "USER.md" not in prompt
 
@@ -304,7 +301,10 @@ async def test_public_delegation_tools_return_queryable_run_handles(
 
     single = CallSubAgentTool()
     monkeypatch.setattr(single, "_execute_foreground_as_subagent", child)
-    result = await single.execute(context=context, target_mode="office", goal="Prepare a table")
+    # 同上：断言的是前台同步返回的 metadata.assistant_run_id。
+    result = await single.execute(
+        context=context, target_mode="office", goal="Prepare a table", run_in_background=False
+    )
     assert (
         await run_service.command(
             context, action="get", run_id=result["metadata"]["assistant_run_id"]
@@ -312,7 +312,7 @@ async def test_public_delegation_tools_return_queryable_run_handles(
     )["run"]["child_session_id"] == "owned-child"
     graph = RunAgentWorkflowTool()
     monkeypatch.setattr(graph, "_execute_untracked", workflow)
-    result = await graph.execute(context=context, workflow={"nodes": []})
+    result = await graph.execute(context=context, workflow={"nodes": []}, run_in_background=False)
     assert (
         await run_service.command(
             context, action="get", run_id=result["metadata"]["assistant_run_id"]
@@ -321,11 +321,13 @@ async def test_public_delegation_tools_return_queryable_run_handles(
     assert "run_in_background" in graph.function_schema["parameters"]["properties"]
 
 
-def test_run_executor_injects_bound_memory_into_tool_context(context):
+def test_run_executor_injects_bound_memory_into_tool_context():
+    """执行器把运行的记忆范围盖到运行上下文：记忆工具据此确定写入目标。"""
     from app.agent.core.executor import ToolExecutor
+    from app.agent.memory.memory_paths import MemoryScope
 
     executor = ToolExecutor.__new__(ToolExecutor)
-    executor.memory_manager = SimpleNamespace(session_id=context.session_id)
+    executor.memory_manager = SimpleNamespace(session_id="parent-a")
     executor.data_context_manager = SimpleNamespace()
     executor.llm_planner = None
     executor.runtime_mode = "assistant"
@@ -333,12 +335,17 @@ def test_run_executor_injects_bound_memory_into_tool_context(context):
     executor.user_identifier = "server-bound-user"
     executor.runtime_metadata = {}
     executor.authorized_input_paths = []
-    executor.assistant_memory_store = context.assistant_memory_store
-    executor.assistant_profile_path = context.assistant_profile_path
+    executor.assistant_profile_path = "/profiles/user-a/USER.md"
+    executor.memory_scope = MemoryScope("assistant", "server-bound-user")
+
     bound = executor._create_execution_context(1)
-    assert bound.assistant_memory_store is context.assistant_memory_store
-    assert bound.assistant_profile_path == context.assistant_profile_path
+
+    assert bound.memory_scope == MemoryScope("assistant", "server-bound-user")
+    assert bound.assistant_profile_path == "/profiles/user-a/USER.md"
     assert bound.session_storage_mode == "channel"
+    # 没有记忆的运行不伪造范围：工具此时拒绝写入。
+    executor.memory_scope = None
+    assert executor._create_execution_context(1).memory_scope is None
 
 
 def test_tools_are_registered_as_real_implementations():
