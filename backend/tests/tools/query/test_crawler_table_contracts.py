@@ -106,6 +106,21 @@ def test_columns_hint_lists_real_columns(tmp_path, monkeypatch):
     assert "CO_Mark" in hint
 
 
+def test_columns_hint_suggests_near_match_for_unknown_column(tmp_path, monkeypatch):
+    """1054 错误除列清单外，还要给出最相近的真实列名，模型一轮即可改对。"""
+    _use_tmp_contracts(tmp_path, monkeypatch)
+    tool = ExecuteCrawlerSQLQueryTool()
+    hint = tool._columns_hint(["StationDay"], unknown_column="Position")
+    assert "未知列 'Position'" in hint
+    assert "疑似应为" in hint
+    assert "PositionName" in hint
+
+
+def test_unknown_column_name_parsed_from_error():
+    exc = _make_unknown_column_error()
+    assert ExecuteCrawlerSQLQueryTool._unknown_column_name(exc) == "StationName"
+
+
 def _make_unknown_column_error():
     """构造带 1054 语义的 SQLAlchemy 风格异常。"""
     import pymysql.err

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, time
 from decimal import Decimal
+import difflib
 import re
 from time import monotonic
 from typing import Any, Dict, Optional, TYPE_CHECKING
@@ -450,7 +451,10 @@ class ExecuteCrawlerSQLQueryTool(LLMTool):
             logger.error("crawler_sql_query_failed", error=str(exc), sql_preview=normalized_sql[:200])
             summary = f"查询失败: {exc}。"
             if self._is_column_error(exc):
-                hint = self._columns_hint(referenced_tables)
+                hint = self._columns_hint(
+                    referenced_tables,
+                    unknown_column=self._unknown_column_name(exc),
+                )
                 if hint:
                     summary += (
                         "\n涉及表的真实字段（大小写以此为准，直接据此修正 SQL 重试，"
@@ -501,8 +505,24 @@ class ExecuteCrawlerSQLQueryTool(LLMTool):
         text = str(exc)
         return "1054" in text or "Unknown column" in text
 
-    def _columns_hint(self, tables: Optional[list]) -> str:
-        """渲染涉及表的真实字段清单（优先取契约文件，逐表限量防刷屏）。"""
+    @staticmethod
+    def _unknown_column_name(exc: Exception) -> Optional[str]:
+        """从 MySQL 1054 文案里解析未知列名（如 Unknown column 'DataTime'）。"""
+        text = str(getattr(exc, "orig", None) or exc)
+        match = re.search(r"Unknown column '([^']+)'", text)
+        return match.group(1) if match else None
+
+    def _columns_hint(
+        self,
+        tables: Optional[list],
+        *,
+        unknown_column: Optional[str] = None,
+    ) -> str:
+        """渲染涉及表的真实字段清单（优先取契约文件，逐表限量防刷屏）。
+
+        命中 1054 时额外给出 difflib 最相近的真实列名（如 DataTime→TimePoint），
+        让模型下一轮直接改对，而不是照原样重试或再走 describe_table。
+        """
         from app.utils.table_contracts import table_columns
 
         lines: list[str] = []
@@ -518,6 +538,19 @@ class ExecuteCrawlerSQLQueryTool(LLMTool):
                         break
             if not columns:
                 continue
+            if unknown_column:
+                close = difflib.get_close_matches(
+                    str(unknown_column), list(columns), n=2, cutoff=0.5
+                )
+                if close:
+                    lines.append(
+                        f"未知列 '{unknown_column}'（表 {display_name}）疑似应为："
+                        + "、".join(close)
+                    )
+                else:
+                    lines.append(
+                        f"未知列 '{unknown_column}'（表 {display_name}）不在契约中"
+                    )
             rendered = ", ".join(columns)
             if len(rendered) > 700:
                 rendered = rendered[:700] + " …"
