@@ -240,6 +240,7 @@ async def list_smart_event_workbench(
     event_types: list[str] | None = Query(default=None),
     level: str | None = Query(default=None, max_length=32),
     decision: str | None = Query(default=None, max_length=64),
+    data_impact: str | None = Query(default=None, max_length=32, description="AI 数据影响结论"),
     date_from: str | None = Query(default=None, description="完成日期起（YYYY-MM-DD）"),
     date_to: str | None = Query(default=None, description="完成日期止（YYYY-MM-DD，含当日）"),
     stage: str | None = Query(default=None, max_length=16, description="队列阶段：空=未结束，all=全部"),
@@ -254,7 +255,7 @@ async def list_smart_event_workbench(
     try:
         return await JiangsuSmartEventService().list_workbench_events(
             keyword=keyword, site=site, status=status, event_type=event_type, event_types=event_types,
-            level=level, decision=decision, date_from=date_from, date_to=date_to, stage=stage,
+            level=level, decision=decision, data_impact=data_impact, date_from=date_from, date_to=date_to, stage=stage,
             limit=limit, offset=offset,
         )
     except ValueError as exc:

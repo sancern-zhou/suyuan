@@ -10,6 +10,7 @@ from pydantic import Field, model_validator
 from app.scheduled_tasks.models.event import TaskEvent
 from app.scheduled_tasks.models.execution import ExecutionStatus
 from app.services import jiangsu_work_order_review as orders, task_review
+from app.services.jiangsu_smart_event_judgment import SMART_EVENT_SUBMIT_TOOL
 from app.services.jiangsu_work_order_review_workbench import (
     EVENT_TYPE, FEEDBACK_SCOPE, SUBMISSION_CHECK_NAME, SUBMIT_TOOL, TASK_ID, TIMELINE_TITLE,
     current_review, feedback_rerun_active, load_event_evidence, persist_workbench_review,
@@ -23,6 +24,8 @@ NODE_LABELS = {
     "fix_end": "处置结束", "recovered": "数据恢复", "retest": "运维审核", "closed": "省中心审核",
 }
 CHINA_TZ = timezone(timedelta(hours=8))
+# 走紧凑提交的定时任务及其提交工具：智能事件研判与故障工单审核。
+COMPACT_SUBMIT_TOOLS = frozenset({SUBMIT_TOOL, SMART_EVENT_SUBMIT_TOOL})
 
 
 class TimelineNote(task_review.ReviewModel):
@@ -222,10 +225,14 @@ class SubmitFaultWorkOrderReviewTool(LLMTool):
 
 
 def work_order_agent_factory(factory):
-    """Restrict this custom task to its compact submission tool."""
+    """Restrict compact-submit tasks to their own submission tool.
+
+    引擎会给每个定时任务自动追加通用 ``submit_task_review``；注册表里出现任一紧凑提交
+    工具时，说明本次运行属于紧凑提交任务，通用工具从本轮注册表里摘掉。
+    """
     def create_agent(**kwargs):
         registry = kwargs.get("tool_registry")
-        if registry and SUBMIT_TOOL in registry:
+        if registry and COMPACT_SUBMIT_TOOLS & registry.keys():
             kwargs["tool_registry"] = {name: tool for name, tool in registry.items()
                                        if name != "submit_task_review"}
         return factory(**kwargs)

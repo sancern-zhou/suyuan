@@ -78,27 +78,21 @@ JIANGSU_DATA_AUDIT_REVIEW_PROMPT = (
 )
 
 
-def _smart_event_task_prompt(event_type_dictionary: list[str] | None = None) -> str:
-    base = (
-        "完成本次江苏智能事件研判，按 smart-event-judgment Skill 核验完整证据包，判断最终事件类型并提交结果。"
+def _smart_event_task_prompt() -> str:
+    from app.services.jiangsu_smart_event_judgment import SMART_EVENT_SUBMIT_TOOL
+
+    return (
+        "完成本次江苏智能事件研判：按 smart-event-judgment Skill 核验证据，判断最终事件类型与数据影响，"
+        f"调用 {SMART_EVENT_SUBMIT_TOOL} 提交人工审核。"
         "事件始终按同站点、同自然日归并；发生时间显示最新线索，事件起止取最早、最晚线索。"
-        "按 output-contract.md 调用 submit_task_review，subject_id 和 event_id 均填 smart_event.event_id，category 填智能事件。"
-        "所有结论（含 P3 和待确认）均须提交；最终回复不参与系统回填。"
-        "system_data_impact 是系统初判，ai_task_priority 仅用于调度；冲突时说明证据。"
-        "不得把超限或取数失败直接当成数据异常。"
-        "输出保持简洁，方便人工快速阅读，口径与故障工单审核一致：summary 用一句话给出"
-        "事件类型结论、数据影响和核心原因；comment 固定两段，第一段写明研判结果与处置"
-        "意见，第二段一句话核心原因；四段分析、核验细节、证据缺口与历史案例对照一律写入 "
-        "checks、sections 与 actions，不得塞进 summary 或 comment。"
-        "智能事件只研判事件类型、原因与数据影响，不输出剔除时间段建议，不提交顶层 "
-        "data_impact 数组，数据影响结论以 sections.data_impact 与数据分析区块表达。"
-        "有数据影响必须提交四段分析（写入 sections 数据分析区块），增量轮次提交覆盖全部事实的完整结论及连续性依据。"
+        "证据仅限可信事件上下文给出的证据包：先读 evidence_entry_path 指向的证据摘要入口"
+        "（没有该字段时读 evidence_package_path），按需再读摘要列出的明细或来源文件。"
+        "增量研判先读 round_brief_path 指向的本轮简报，再核验新增线索或现场反馈。"
+        "system_data_impact 是系统初判，ai_task_priority 仅用于调度；与你的判断不一致时在人工复核建议中说明证据。"
+        "不得把超限或取数失败直接当成数据影响。建议等级与 AI 建议由系统按定级表推导，你只判断事实。"
+        "所有结论（含 P3 和待确认）均须提交；提交后用两至三句话报告结论，最终回复不参与系统回填。"
         "任务记忆只能形成待核验假设，不得自动关闭告警、派单、归档、修改数据或控制设备。"
     )
-    if event_type_dictionary:
-        dictionary_text = "、".join(event_type_dictionary)
-        base += f"\n允许的事件类型字典（event_type 必须是以下之一）：{dictionary_text}。"
-    return base
 
 
 def _result_field(field: str, label: str, allowed_values: list[str] | None = None) -> dict:
@@ -106,40 +100,26 @@ def _result_field(field: str, label: str, allowed_values: list[str] | None = Non
 
 
 def build_jiangsu_smart_event_task(event_type_dictionary: list[str] | None = None) -> ScheduledTask:
+    """智能事件 AI 研判。
+
+    结果结构由专用提交工具承载。项目可配置的事件类型子集继续作为落库校验，
+    其余字段由提交工具校验与生成。
+    """
+    from app.services.jiangsu_smart_event import AI_EVENT_TYPES, JiangsuSmartEventService
+
     if event_type_dictionary is None:
-        try:
-            from app.services.jiangsu_smart_event import JiangsuSmartEventService
-            cfg = JiangsuSmartEventService().load_config()
-            event_type_dictionary = cfg.get("ai_event_type_dictionary") or None
-        except Exception:  # noqa: BLE001
-            pass
-    from app.services.jiangsu_smart_event import AI_EVENT_TYPES
+        event_type_dictionary = JiangsuSmartEventService().load_config().get("ai_event_type_dictionary")
     return ScheduledTask(
-        allow_archived_review_reopen=False,
-        review_subject_attribute="smart_event_id",
-        result_requirements=[
-            _result_field("title", "事件名称"),
-            _result_field("summary", "研判结论"),
-            _result_field("sections.event_type", "AI 事件类型", event_type_dictionary or list(AI_EVENT_TYPES)),
-            _result_field("sections.suggested_level", "建议等级", ["P0", "P1", "P2", "P3", "待确认"]),
-            _result_field("sections.data_impact", "数据影响", ["有数据影响", "无数据影响", "待确认"]),
-            _result_field("sections.compliance_explanation_result", "合规解释", ["完全解释", "部分解释", "不能解释", "无合规记录"]),
-            _result_field("sections.primary_evidence_tags", "主要证据标签"),
-            _result_field("sections.supporting_evidence_tags", "辅助证据标签"),
-            {"field": "sections.same_cause", "label": "连续性判断", "required": False,
-             "allowed_values": ["true", "false", "待确认"]},
-            *[{**_result_field("sections." + key, label),
-               "required_when": {"sections.data_impact": "有数据影响"}}
-              for key, label in [("station_series_analysis", "本站时序"),
-                                 ("regional_comparison_analysis", "区域背景"),
-                                 ("data_impact_assessment", "数据影响判断"),
-                                 ("logic_direction_check", "事件与数据逻辑方向校验")]],
-        ],
+        result_requirements=[_result_field("sections.event_type", "AI 事件类型", event_type_dictionary or list(AI_EVENT_TYPES))],
         task_id=JIANGSU_SMART_EVENT_TASK_ID,
         name="江苏智能事件AI研判",
         description="按告警线索触发智能事件 AI 研判，由 Agent 完成线索分析并定义最终事件类型。",
-        execution_mode="station_fault_diagnosis",
+        # 事件属性按线索类别覆盖为 smart_event_external / smart_event_instrument；
+        # 没带属性时落到外界环境模式，同样走专用提交工具。
+        execution_mode="smart_event_external",
         skill_id="smart-event-judgment",
+        review_subject_attribute="smart_event_id",
+        allow_archived_review_reopen=False,
         knowledge_base_binding="station_fault_diagnosis",
         history_learning={
             "enabled": True,
@@ -151,7 +131,7 @@ def build_jiangsu_smart_event_task(event_type_dictionary: list[str] | None = Non
         trigger_type=TriggerType.EVENT,
         event_type="jiangsu.smart_event.alarm",
         enabled=True,
-        prompt=_smart_event_task_prompt(event_type_dictionary),
+        prompt=_smart_event_task_prompt(),
         # 画面图片多模态核验 + 全量数据取证后单轮耗时约 30-40 分钟，1800s 会误杀（2026-10-20）。
         timeout_seconds=3000,
         created_by="project-default",

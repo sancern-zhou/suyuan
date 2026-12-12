@@ -22,6 +22,9 @@ AUTOMATION_DEFAULTS = {
     "ai_max_concurrency": 2,
     "ai_max_retries": 3,
     "ai_retry_delay_minutes": 5,
+    "incremental_debounce_minutes": 20,
+    "incremental_max_wait_minutes": 60,
+    "evidence_rejudge_minutes": 360,
 }
 
 
@@ -43,6 +46,38 @@ def is_human_review_continuation(card: dict) -> bool:
     """
     continuity = card.get("continuity") if isinstance(card.get("continuity"), dict) else {}
     return bool(continuity.get("feedback"))
+
+
+def incremental_ready_at(event: dict, card: dict, config: dict):
+    """自动增量的静默窗口与最长等待。人工反馈、手动重判和失败重试直接走原有队列。"""
+    continuity = card.get("continuity") or {}
+    if (is_human_review_continuation(card) or card.get("automatic_attempts")
+            or continuity.get("mode") != "incremental"
+            or continuity.get("reason") not in {"merged_new_clues", "delayed_evidence"}):
+        return None
+    delta = event.get("pending_delta") or {}
+    first = parse_time(delta.get("marked_at")) or parse_time(card.get("created_at"))
+    latest = parse_time(delta.get("updated_at")) or first
+    if first is None or latest is None:
+        return None
+    quiet = int(config.get("incremental_debounce_minutes", 20))
+    maximum = int(config.get("incremental_max_wait_minutes", 60))
+    if quiet == 0:
+        return None
+    ready = min(latest + timedelta(minutes=quiet), first + timedelta(minutes=maximum))
+    # 只有证据更新、没有新线索时按较长周期合并，保留 pending_delta，不虚记为已研判。
+    if delta.get("evidence_changed") and not delta.get("clue_ids"):
+        previous = parse_time((event.get("ai_judgment") or {}).get("completed_at"))
+        checks = (event.get("ai_structured_judgment") or {}).get("checks") or []
+        unresolved = any(check.get("missing_evidence") for check in checks if isinstance(check, dict))
+        if (previous and not unresolved and event.get("ai_data_impact") in {"有数据影响", "无数据影响"}
+                and event.get("ai_suggested_level") in {"P0", "P1", "P2", "P3"}):
+            ready = max(ready, previous + timedelta(minutes=int(config.get("evidence_rejudge_minutes", 360))))
+    # 当日线索在自然日结束时尽快汇总，后续到达的新证据仍按其自己的等待窗口执行。
+    start = parse_time(event.get("event_start_time"))
+    if start and first.date() == start.date():
+        ready = min(ready, start.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1))
+    return ready
 
 
 def auto_dispatch_eligible(event: dict, watermark) -> bool:
@@ -76,6 +111,16 @@ def evidence_signature(package):
 
 
 def update_initial_assessment(event, package, detected_tags=None):
+    from app.fetchers.jiangsu_smart_event_evidence import POLLUTANT_FIELDS, _numeric
+
+    # DB 队列只装载证据索引，不能把未装载的小时表误判为「查询失败」。
+    if "sources" not in package and package.get("persisted_path"):
+        assessment = package.get("system_assessment") or {}
+        for key in ("system_data_impact", "ai_task_priority", "data_impact_basis"):
+            if key in assessment:
+                event[key] = assessment[key]
+        update_impact_conflict(event)
+        return
     tags = [tag for tag in event.get("clue_tags", []) if not tag.get("detected")]
     tags.extend(detected_tags or [])
     impact_tags = [tag for tag in tags if tag.get("tag_category") in {"数据", "断数"}
@@ -85,14 +130,20 @@ def update_initial_assessment(event, package, detected_tags=None):
     monitoring = (package.get("sources") or {}).get("monitoring") or {}
     hour = (monitoring.get("data") or {}).get("station_hour") or {}
     query_ok = (hour.get("success") is True or hour.get("status") == "success") and bool(hour.get("data"))
-    impact = "有数据影响" if impact_tags else ("无数据影响" if query_ok else "待确认")
+    negative = query_ok and any(
+        value is not None and value < 0
+        for row in hour["data"] if isinstance(row, dict)
+        for _, aliases in POLLUTANT_FIELDS
+        for value in [_numeric(next((row[key] for key in aliases if key in row), None))]
+    )
+    impact = "有数据影响" if impact_tags or negative else ("无数据影响" if query_ok else "待确认")
     event["system_data_impact"] = impact
     event["data_impact"] = impact
     event["ai_task_priority"] = "urgent" if impact == "有数据影响" else "normal"
     event["data_impact_basis"] = {
         "clue_ids": [tag.get("tag_id") for tag in impact_tags],
         "monitoring_available": query_ok,
-        "note": "命中数据异常或断数线索" if impact_tags else (
+        "note": "本站小时监测出现污染物负值" if negative else "命中数据异常或断数线索" if impact_tags else (
             "监测查询成功，未命中数据异常；超限本身不计为数据影响" if query_ok else "监测证据不足，数据影响待确认"),
     }
     update_impact_conflict(event)
@@ -133,7 +184,8 @@ class JiangsuSmartEventAutomation:
         with (root / ".automation.lock").open("a") as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
+            except (BlockingIOError, PermissionError):
+                # Windows 的非阻塞文件锁在竞争时报告 EACCES。
                 return {"status": "already_running"}
             return await self._tick(now)
 
@@ -244,7 +296,8 @@ class JiangsuSmartEventAutomation:
                     continue
                 package = event.get("evidence_package") or {}
                 update_initial_assessment(event, package)
-                event["evidence_signature"] = evidence_signature(package)
+                if "sources" in package:
+                    event["evidence_signature"] = evidence_signature(package)
                 related = [card for card in cards if card.get("event_id") == event["event_id"] and card.get("task_type") == "ai_judgment"]
                 if not related or (event.get("pending_delta") and all(card.get("status") in {"已完成", "已取消"} for card in related)):
                     base = next((card for card in reversed(related) if card.get("status") == "已完成"), None)
@@ -269,6 +322,13 @@ class JiangsuSmartEventAutomation:
                         or auto_dispatch_eligible(events[card["event_id"]], auto_watermark))]
         if not auto_enabled and not pending:
             return {"status": "disabled", "dispatched": 0}
+        ready = []
+        for card in pending:
+            deadline = incremental_ready_at(events[card["event_id"]], card, config)
+            if deadline is None or deadline <= now:
+                ready.append(card)
+        deferred = len(pending) - len(ready)
+        pending = ready
         pending.sort(key=lambda card: (
             events[card["event_id"]].get("ai_task_priority") != "urgent", card.get("created_at") or "", card["task_id"]))
         outcomes, dispatched_events = [], set()
@@ -286,6 +346,9 @@ class JiangsuSmartEventAutomation:
             if any(card.get("status") == "执行中" for card in related):
                 continue
             card = next(card for card in related if card["task_id"] == queued["task_id"])
+            deadline = incremental_ready_at(event, card, config)
+            if deadline is not None and deadline > now:
+                continue
             if int(card.get("automatic_attempts") or 0) >= 1 + config["ai_max_retries"]:
                 card["retry_exhausted"] = True
                 await service.asave_store(latest)
@@ -312,7 +375,7 @@ class JiangsuSmartEventAutomation:
             slots -= 1
         return {"status": "success", "attempted": len(dispatched_events),
                 "dispatched": sum(bool(item.get("accepted_task_ids")) for item in outcomes),
-                "stock_blocked": stock_blocked, "outcomes": outcomes}
+                "stock_blocked": stock_blocked, "deferred": deferred, "outcomes": outcomes}
 
     def _refresh_auto_watermark(self, store, task_enabled: bool, auto_enabled: bool, now):
         """任务（重）启动时把自动研判水位线拨到当前时刻，返回水位线。

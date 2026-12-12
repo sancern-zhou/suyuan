@@ -741,6 +741,8 @@ async def test_incremental_dispatch_carries_continuity_context(tmp_path, monkeyp
         start_time="2026-09-09T00:00:00+08:00", end_time="2026-09-09T23:59:59+08:00", dispatch_ai=False
     )
     service.apply_task_execution("alarm:1", build_jiangsu_smart_event_task(), _finished_execution("第一轮结论。"))
+    # 同步直接派发路径也支持关闭防抖；默认等待与到期在调度测试中覆盖。
+    service.save_config({"incremental_debounce_minutes": 0})
     tool.rows = tool.rows + [
         {"id": 3, "code": "A", "stationName": "示例站", "alarmtime": "2026-09-09 16:00:00", "ddRuleType": "断数报警", "content": "数采仪离线"},
     ]
@@ -755,6 +757,11 @@ async def test_incremental_dispatch_carries_continuity_context(tmp_path, monkeyp
     assert context["previous_final_response"] == "第一轮结论。"
     assert [tag["tag_name"] for tag in context["new_clue_tags"]] == ["断数报警"]
     assert "same_cause" in context["instruction"]
+    from app.utils.path_config import resolve_agent_path
+    brief = resolve_agent_path(context["round_brief_path"]).read_text(encoding="utf-8")
+    assert "第一轮结论。" in brief and "数采仪离线" in brief
+    assert context["previous"]["event_type"] == "疑似仪器故障"
+    assert resolve_agent_path(dispatched.payload["evidence_entry_path"]).is_file()
 
 
 @pytest.mark.asyncio
@@ -993,7 +1000,7 @@ async def test_review_reject_auto_queues_incremental_rerun_with_human_baseline(t
     monkeypatch.setattr(
         hooks_mod,
         "_decision_listeners",
-        [jiangsu_hooks._sync_evidence_listener, jiangsu_hooks._feedback_listener, jiangsu_hooks._reject_rerun_listener],
+        [jiangsu_hooks._sync_evidence_listener, jiangsu_hooks._reject_rerun_listener],
     )
     scheduled = CapturingScheduledTaskService()
     monkeypatch.setattr("app.scheduled_tasks.get_scheduled_task_service", lambda: scheduled)
@@ -1985,8 +1992,7 @@ async def test_validated_review_backfills_analysis_tags_and_uncertain_continuity
                 "summary": "出现断数，需要人工核验。", "decision": "needs_action", "comment": "补设备日志",
                 "checks": [{"name": "断数", "status": "pass", "basis": "小时实测"}],
                 "sections": [{"title": "结论", "fields": [{"key": k, "label": k, "value": v} for k, v in values.items()]}]}
-    with pytest.raises(ValueError, match="本站时序"):
-        submit_review(payload(), source)
+    # 存量通用提交的读取与回填继续兼容；新提交工具的四段分析校验由专用工具测试覆盖。
     assert list_reviews() == []
     for key in ("station_series_analysis", "regional_comparison_analysis", "data_impact_assessment", "logic_direction_check"):
         values[key] = "实测事实与缺口：" + key

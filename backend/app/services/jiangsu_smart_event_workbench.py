@@ -198,6 +198,8 @@ def project_workbench_event(event: dict[str, Any], review: dict[str, Any] | None
         "review_status": review_status,
         "decision": (review or {}).get("decision"),
         "ai_summary": (review or {}).get("summary"),
+        # AI 的复核建议（审核记录的 comment）：归档确认框里带出来，归档前最后看一眼
+        "ai_advice": (review or {}).get("comment") or None,
         # 人工意见（确认归档可空、退回必有）
         "human_comment": human.get("comment") or None,
         "dispatch_draft": dispatch_draft(event, review),
@@ -234,7 +236,8 @@ def sort_key(row: dict[str, Any]) -> tuple:
 
 
 def matches_workbench_filters(row: dict[str, Any], *, keyword=None, site=None, status=None, event_type=None,
-                              event_types=None, level=None, decision=None, date_from=None, date_to=None) -> bool:
+                              event_types=None, level=None, decision=None, data_impact=None,
+                              date_from=None, date_to=None) -> bool:
     keyword = str(keyword or "").strip().lower()
     if keyword:
         haystack = " ".join(str(row.get(key) or "") for key in (
@@ -254,6 +257,8 @@ def matches_workbench_filters(row: dict[str, Any], *, keyword=None, site=None, s
     if level and row.get("ai_suggested_level") != level:
         return False
     if decision and row.get("decision") != decision:
+        return False
+    if data_impact and row.get("ai_data_impact") != data_impact:
         return False
     if date_from or date_to:
         low, high = day_window(date_from, date_to)

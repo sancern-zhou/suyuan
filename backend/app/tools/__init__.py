@@ -620,6 +620,11 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
 
         registry.register(SubmitFaultWorkOrderReviewTool(), priority=54)
 
+    if is_project_tool_enabled(context, "legacy", "jiangsu_submit_smart_event_judgment"):
+        from app.tools.jiangsu.submit_smart_event_judgment import SubmitSmartEventJudgmentTool
+
+        registry.register(SubmitSmartEventJudgmentTool(), priority=54)
+
     if any(is_project_tool_enabled(context, "legacy", tool_name) for tool_name in {
         "jiangsu_ops_audit_fetch_dataset",
         "jiangsu_ops_audit_run_rules",

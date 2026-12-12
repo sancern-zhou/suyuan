@@ -92,7 +92,7 @@
             <strong>{{ actionPanel.action.label }}</strong>
             <span>{{ actionPanel.item.title }}</span>
           </p>
-          <p v-if="actionPanel.action.confirm" class="wbq-action-confirm">{{ actionPanel.action.confirm }}</p>
+          <p v-if="actionConfirm" class="wbq-action-confirm">{{ actionConfirm }}</p>
           <div class="wbq-action-fields">
             <label
               v-for="field in panelFields"
@@ -346,6 +346,11 @@ const actionMessage = ref(null)
 const panelRef = ref(null)
 const panelFields = computed(() => actionFields(actionPanel.value?.action))
 const fieldOptions = field => actionFieldOptions(field, actionPanel.value?.item)
+// 确认文案可以是静态字符串，也可以是按工作项生成的函数（如归档确认带上该事件的 AI 复核建议）
+const actionConfirm = computed(() => {
+  const { confirm } = actionPanel.value?.action || {}
+  return typeof confirm === 'function' ? confirm(actionPanel.value.item) : confirm || ''
+})
 // 触发按钮只用于收起后归还焦点
 let panelAnchor = null
 let actionSeq = 0
@@ -643,7 +648,7 @@ watch(() => wb.currentId, async () => {
 .wbq-action-panel.has-fields { width: min(520px, calc(100vw - 48px)); }
 .wbq-action-title { display: flex; gap: 8px; align-items: baseline; margin: 0; font-size: 12px; color: var(--text-1, #1f2937); }
 .wbq-action-title span { overflow: hidden; color: var(--text-2, #475569); text-overflow: ellipsis; white-space: nowrap; }
-.wbq-action-confirm { margin: 0; color: var(--text-2, #475569); font-size: 12px; line-height: 18px; }
+.wbq-action-confirm { max-height: 35vh; overflow: auto; margin: 0; color: var(--text-2, #475569); font-size: 12px; line-height: 18px; white-space: pre-line; overflow-wrap: anywhere; }
 /* 表单字段两列排布，多行文本通栏 */
 .wbq-action-fields { display: grid; flex: 0 1 auto; gap: 8px 12px; grid-template-columns: repeat(2, minmax(0, 1fr)); min-height: 0; overflow: auto; }
 .wbq-action-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; color: var(--text-2, #475569); font-size: 12px; }

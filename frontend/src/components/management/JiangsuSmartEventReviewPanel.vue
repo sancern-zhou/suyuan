@@ -16,7 +16,7 @@
 
           <h5 class="sep-heading">事件信息</h5>
           <dl class="sep-facts is-rows">
-            <div v-for="field in eventFacts" :key="field.label" class="sep-fact">
+            <div v-for="field in eventFacts" :key="field.label" :class="['sep-fact', { 'is-conflict': field.tone === 'conflict' }]">
               <dt>{{ field.label }}</dt>
               <dd>{{ field.value }}</dd>
             </div>
@@ -145,24 +145,75 @@
           <div class="sep-dialog-body">
             <section class="sep-opinion-section">
               <h4>研判结论</h4>
-              <MarkdownRenderer v-if="judgmentText" :content="judgmentText" :streaming="false" />
+              <MarkdownRenderer v-if="opinion.summary" :content="opinion.summary" :streaming="false" />
               <p v-else class="sep-empty">本轮研判没有留下结论文本。</p>
             </section>
-            <section v-if="judgmentDetails.length" class="sep-opinion-section">
-              <h4>完整研判分析与依据</h4>
-              <div v-for="item in judgmentDetails" :key="item.key">
-                <h5>{{ item.label }}</h5>
-                <MarkdownRenderer :content="item.value" :streaming="false" />
-              </div>
-            </section>
-            <section v-for="group in opinionRest" :key="group.title" class="sep-opinion-section">
-              <h4>{{ group.title }}</h4>
+            <section v-if="opinion.conclusion.length" class="sep-opinion-section">
+              <h4>事件结论</h4>
               <dl class="sep-facts is-rows">
-                <div v-for="field in group.fields" :key="`${field.label}:${field.value}`" class="sep-fact">
+                <div v-for="field in opinion.conclusion" :key="field.key" class="sep-fact">
                   <dt>{{ field.label }}</dt>
                   <dd>{{ field.value }}</dd>
                 </div>
               </dl>
+            </section>
+            <section v-if="opinion.comment" class="sep-opinion-section">
+              <h4>人工复核建议</h4>
+              <MarkdownRenderer :content="opinion.comment" :streaming="false" />
+            </section>
+            <section v-if="opinion.levelBasis" class="sep-opinion-section">
+              <h4>等级依据</h4>
+              <MarkdownRenderer :content="opinion.levelBasis" :streaming="false" />
+            </section>
+            <section v-if="opinion.analyses.length" class="sep-opinion-section">
+              <h4>数据分析</h4>
+              <div v-for="item in opinion.analyses" :key="item.key">
+                <h5>{{ item.label }}</h5>
+                <MarkdownRenderer :content="item.value" :streaming="false" />
+              </div>
+            </section>
+            <section v-if="opinion.actions.length" class="sep-opinion-section">
+              <h4>处置建议</h4>
+              <ol class="sep-opinion-list">
+                <li v-for="(action, index) in opinion.actions" :key="index">{{ action }}</li>
+              </ol>
+            </section>
+            <section v-if="opinion.checks.length" class="sep-opinion-section">
+              <h4>核验记录</h4>
+              <div v-for="(check, index) in opinion.checks" :key="index">
+                <h5>{{ check.name }}<template v-if="check.status"> · {{ checkStatuses[check.status] || check.status }}</template></h5>
+                <MarkdownRenderer v-if="check.basis" :content="check.basis" :streaming="false" />
+                <p v-if="(check.missing_evidence || []).length" class="sep-missing">缺口：{{ check.missing_evidence.join('、') }}</p>
+              </div>
+            </section>
+            <section v-if="opinion.history" class="sep-opinion-section">
+              <h4>历史对照</h4>
+              <MarkdownRenderer :content="opinion.history" :streaming="false" />
+            </section>
+            <section v-if="opinion.continuity.length" class="sep-opinion-section">
+              <h4>连续性判断</h4>
+              <dl class="sep-facts is-rows">
+                <div v-for="field in opinion.continuity" :key="field.label" class="sep-fact">
+                  <dt>{{ field.label }}</dt>
+                  <dd>{{ field.value }}</dd>
+                </div>
+              </dl>
+            </section>
+            <!-- 没被上方专属区块覆盖的事实（存量自由区块、无 key 字段、证据标签、无数据影响时的分析） -->
+            <section v-if="opinion.extras.length" class="sep-opinion-section">
+              <h4>其他说明</h4>
+              <details class="sep-extras">
+                <summary>展开其余说明（{{ opinion.extras.length }} 个区块）</summary>
+                <div v-for="group in opinion.extras" :key="group.title">
+                  <h5 v-if="group.title">{{ group.title }}</h5>
+                  <dl class="sep-facts is-rows">
+                    <div v-for="(field, index) in group.fields" :key="index" class="sep-fact">
+                      <dt>{{ field.label }}</dt>
+                      <dd>{{ field.value }}</dd>
+                    </div>
+                  </dl>
+                </div>
+              </details>
             </section>
             <section v-if="judgmentHistory.length" class="sep-opinion-section">
               <h4>研判轮次记录（共 {{ judgmentRounds }} 轮）</h4>
@@ -187,7 +238,7 @@ import MarkdownRenderer from '@/components/MarkdownRenderer.vue'
 import WidthResizer from '@/components/reactAnalysis/WidthResizer.vue'
 import { getJiangsuSmartEventWorkbench } from '@/services/jiangsuSmartEventsApi.js'
 import { eventAlarmRows, groupAlarmRows } from './jiangsuEventAlarms.js'
-import { jiangsuJudgmentDetails } from './jiangsuJudgmentPresentation.js'
+import { jiangsuOpinionGroups, jiangsuSystemAssessment } from './jiangsuJudgmentPresentation.js'
 import { REVIEW_DECISION_LABELS } from './jiangsuReviewWorkbenchQueue.js'
 import JiangsuSmartEventTimeline from './JiangsuSmartEventTimeline.vue'
 import { fmtDayClock, toTime } from './jiangsuWorkOrderTimeline.js'
@@ -236,14 +287,17 @@ const alarmRows = computed(() => eventAlarmRows(event.value))
 const alarmGroups = computed(() => groupAlarmRows(alarmRows.value))
 const judgment = computed(() => event.value.ai_judgment || null)
 const judgmentText = computed(() => judgment.value?.final_response || '')
-const judgmentDetails = computed(() => jiangsuJudgmentDetails(event.value.ai_structured_judgment))
 const judgmentHistory = computed(() => (Array.isArray(event.value.judgment_history) ? event.value.judgment_history : []))
 const judgmentRounds = computed(() => judgmentHistory.value.length + (judgment.value?.final_response ? 1 : 0))
-// 完整意见里列未挂到节点上的解读（与时间线同一套挂载结果）
-const opinionRest = computed(() => smartEventNarrative(
-  review.value?.sections || [],
-  buildSmartEventNodes({ event: event.value, review: review.value, evidencePackage: event.value.evidence_package }),
-).rest)
+const checkStatuses = { pass: '通过', fail: '未通过', uncertain: '不确定', not_applicable: '不适用' }
+const opinion = computed(() => jiangsuOpinionGroups(review.value, {
+  structured: event.value.ai_structured_judgment,
+  finalResponse: judgmentText.value,
+  remaining: sections => smartEventNarrative(sections, buildSmartEventNodes({
+    event: event.value, review: review.value, evidencePackage: event.value.evidence_package
+  })).rest
+}))
+const systemAssessment = computed(() => jiangsuSystemAssessment(event.value))
 const statusLabel = computed(() => props.item?.row?.status || event.value.event_status || '待复核')
 const statusClass = computed(() => ({
   review: 'is-pending', working: 'is-working', blocked: 'is-blocked', done: 'is-done',
@@ -262,7 +316,9 @@ const eventFacts = computed(() => [
   { label: '线索数量', value: event.value.clue_count || alarmRows.value.length || '-' },
   { label: 'AI 事件类型', value: event.value.ai_event_type || '待研判' },
   { label: '建议等级', value: event.value.ai_suggested_level || '待定' },
-  { label: '数据影响', value: event.value.ai_data_impact || event.value.system_data_impact || '待确认' },
+  { label: '数据影响', value: event.value.ai_data_impact || '—' },
+  ...(systemAssessment.value ? [systemAssessment.value.row] : []),
+  ...(systemAssessment.value?.conflict ? [{ ...systemAssessment.value.conflict, tone: 'conflict' }] : []),
   { label: '研判轮次', value: judgmentRounds.value || '待研判' },
   { label: '审核版本', value: review.value?.version ? `v${review.value.version}` : '-' },
 ])
@@ -339,7 +395,7 @@ function closeOpinion(restoreFocus = true) {
 function trapOpinionFocus(event) {
   const root = opinionRoot.value
   if (!root) return
-  const focusable = [...root.querySelectorAll('button:not([disabled]), [href], [tabindex]:not([tabindex="-1"])')]
+  const focusable = [...root.querySelectorAll('button:not([disabled]), summary, [href], [tabindex]:not([tabindex="-1"])')]
     .filter(element => element.getClientRects().length > 0)
   if (!focusable.length) {
     event.preventDefault()
@@ -463,6 +519,8 @@ onBeforeUnmount(() => {
 }
 .sep-fact dt::after { content: '：'; }
 .sep-fact dd { flex: 1; min-width: 0; margin: 0; color: var(--text-1); white-space: pre-wrap; overflow-wrap: anywhere; }
+/* 系统初判与 AI 数据影响相左的冲突行：红字提示请人工复核 */
+.sep-fact.is-conflict dd { color: #cf1322; }
 .sep-alarms { margin: 0; padding: 0 0 0 16px; font-size: 12px; }
 .sep-alarms > li { margin: 0 0 8px; }
 .sep-alarm-meta { display: flex; align-items: baseline; gap: 8px; color: var(--text-2); }
@@ -562,6 +620,11 @@ onBeforeUnmount(() => {
 .sep-opinion-section { margin-bottom: 16px; }
 .sep-opinion-section h4 { margin: 0 0 8px; color: var(--text-1); font-size: 14px; }
 .sep-opinion-section h5 { margin: 10px 0 4px; color: var(--text-2); font-size: 13px; }
+.sep-opinion-list { margin: 0; padding: 0 0 0 16px; color: var(--text-1); font-size: 12px; line-height: 20px; }
+.sep-missing { margin: 2px 0 0; color: #ad6800; font-size: 12px; }
+/* 其他说明：默认收起，展开后按原区块标题分组展示存量字段 */
+.sep-extras > summary { margin-bottom: 4px; color: var(--text-2); font-size: 12px; cursor: pointer; }
+.sep-extras > summary:hover { color: var(--color-primary); }
 .sep-history { margin: 0; padding: 0 0 0 16px; font-size: 12px; }
 .sep-history li { margin: 0 0 12px; }
 .sep-history time { margin-left: 8px; color: var(--text-3); }

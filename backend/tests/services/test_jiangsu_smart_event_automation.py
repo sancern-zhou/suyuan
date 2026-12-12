@@ -229,7 +229,10 @@ async def test_late_clues_are_not_consumed_by_old_ai_execution(setup):
     claim = scheduler.claim_storage.get(scheduler.task.task_id, 'alarm:1')
     scheduler.claim_storage.mark_status(claim.claim_id, 'succeeded', execution_id='success')
     await service.collect_event_evidence('alarm:1')
-    await queue.dispatch_queue(now=now)
+    assert (await queue.dispatch_queue(now=now))['deferred'] == 1
+    assert len(scheduler.events) == 1
+    assert not service.list_tasks()[-1].get('automatic_attempts')
+    await queue.dispatch_queue(now=now + timedelta(minutes=21))
     assert len(scheduler.events) == 2
     assert scheduler.events[-1].payload['continuity_context']['new_clue_count'] == 1
 

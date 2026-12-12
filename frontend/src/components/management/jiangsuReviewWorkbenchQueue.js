@@ -45,11 +45,14 @@ export const SMART_EVENT_STAGE_BY_STATE = Object.freeze({
 // 阶段筛选的用户口径：骨架默认词表（待开始/处理中/受阻）是任务调度场景的通用词，审核队列不用
 export const REVIEW_STAGE_LABELS = Object.freeze({ review: '待我处理', working: '待研判', done: '已完成' })
 
-// 核心条件留在第一行：搜索、站点、状态、时间与阶段；审核建议、数据处置/事件类型收进「展开筛选」的第二行。
+// 核心条件留在第一行：搜索、站点、状态、时间与阶段；审核建议、数据影响/数据处置、事件类型收进「展开筛选」的第二行。
 const KEYWORD_FILTER = { key: 'keyword', label: '搜索', type: 'text', placeholder: '搜索站点、标题或编号' }
 const DECISION_FILTER = { key: 'decision', label: '审核建议', type: 'select', options: REVIEW_DECISION_LABELS, advanced: true }
 // 工单有还没出结论的行（待研判）：加"无建议"把它们筛出来；智能事件的结论必填，不需要
 const WORK_ORDER_DECISION_FILTER = { ...DECISION_FILTER, options: { ...REVIEW_DECISION_LABELS, none: '无建议' } }
+// 智能事件按 AI 的数据影响结论筛（查询参数 data_impact），口径与系统初判一致
+const DATA_IMPACT_OPTIONS = Object.freeze({ 有数据影响: '有数据影响', 无数据影响: '无数据影响', 待确认: '待确认' })
+const DATA_IMPACT_FILTER = { key: 'data_impact', label: '数据影响', type: 'select', options: DATA_IMPACT_OPTIONS, advanced: true }
 const DATE_FILTER = { key: 'dateRange', label: '完成日期', type: 'dateRange', initial: recentWeekRange }
 
 // 站点与审核状态沿用平台工单列表的筛选项口径，选项来自每次取数时的全量工单
@@ -233,14 +236,15 @@ export function toSmartEventItem(row, orderTypes = []) {
   }
 }
 
-// 智能事件队列表格：与故障工单队列同一版式（站点 / 标题 / AI 建议 / 状态 / 更新时间），
-// 再补事件类型与建议等级。
+// 智能事件队列表格：与故障工单队列同一版式（站点 / 事件 / 状态 / 更新时间），再补事件类型、
+// 数据影响与建议等级。事件列放 AI 摘要（无摘要退回事件名），单元格按 CSS 省略成一行，
+// 原生 title 悬停看全文（骨架把 format 结果同时用作单元格文本与 title）。
 const SMART_EVENT_QUEUE_COLUMNS = [
   { key: 'site', label: '站点', width: 130, format: item => item.site || '—' },
-  { key: 'title', label: '事件' },
+  { key: 'title', label: '事件', format: item => String(item.row.ai_summary || '').trim() || item.row.event_name || '—' },
   { key: 'type', label: '事件类型', width: 104, format: item => item.row.event_type || '—' },
+  { key: 'impact', label: '数据影响', width: 78, format: item => item.row.ai_data_impact || '—' },
   { key: 'level', label: '建议等级', width: 50, format: item => item.row.ai_suggested_level || '—' },
-  { key: 'decision', label: 'AI 建议', width: 52, format: decisionLabel },
   { key: 'stage', label: '事件状态', width: 72, format: item => item.row.status || '待复核' },
   { key: 'occurredAt', label: '更新时间', width: 70, format: item => shortStamp(item.occurredAt) }
 ]
@@ -283,6 +287,7 @@ export const SMART_EVENT_URGENCY_OPTIONS = Object.freeze([
 
 // 队列操作列：派单就地填工单表单（系统已按事件预填），事件反馈必填反馈内容，归档二次确认。
 // 三个处置动作只对当前可处置的行显示，可用性由后端按事件与审核状态给出（row.actions）。
+const ARCHIVE_CONFIRM_TEXT = '确认归档该事件的 AI 研判？归档后处置入口关闭。审核意见可空。'
 export const SMART_EVENT_ROW_ACTIONS = Object.freeze([
   {
     key: 'dispatch',
@@ -311,7 +316,11 @@ export const SMART_EVENT_ROW_ACTIONS = Object.freeze([
     key: 'archive',
     label: '归档',
     when: item => item.row.actions?.archive === true,
-    confirm: '确认归档该事件的 AI 研判？归档后处置入口关闭。审核意见可空。',
+    // 确认文案带该事件的 AI 复核建议（可空），归档前最后看一眼；骨架支持按工作项生成
+    confirm: item => {
+      const advice = String(item.row.ai_advice || '').trim()
+      return advice ? `${ARCHIVE_CONFIRM_TEXT}\nAI 复核建议：${advice}` : ARCHIVE_CONFIRM_TEXT
+    },
     submitLabel: '确认归档',
     success: '已归档',
     // 归档时顺带写意见（可空）：一处完成「确认归档 + 人工意见」，不必另找反馈入口
@@ -335,7 +344,7 @@ export function createSmartEventReviewQueue(loadEvents) {
       site: filters.site,
       status: filters.status,
       event_type: filters.type,
-      decision: filters.decision,
+      data_impact: filters.data_impact,
       date_from: start,
       date_to: end,
       stage,
@@ -363,7 +372,7 @@ export function createSmartEventReviewQueue(loadEvents) {
       { key: 'site', label: '站点', type: 'select', options: () => optionUniverse.sites },
       { key: 'type', label: '事件类型', type: 'select', options: () => optionUniverse.types, advanced: true },
       { key: 'status', label: '事件状态', type: 'select', options: () => optionUniverse.statuses },
-      DECISION_FILTER,
+      DATA_IMPACT_FILTER,
       DATE_FILTER
     ],
     stageOf: item => item.stage,

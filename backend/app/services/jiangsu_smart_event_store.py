@@ -5,13 +5,13 @@ import fcntl
 import hashlib
 import json
 import os
-import re
 import shutil
 import tempfile
 from copy import deepcopy
 from pathlib import Path
 from uuid import uuid4
 
+from app.services.jiangsu_smart_event_digest import ensure_evidence_digest, source_file_name
 from app.utils.path_config import format_agent_path, resolve_agent_path
 
 SCHEMA = "jiangsu_smart_events/v2"
@@ -30,6 +30,44 @@ def encoded(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str).encode()
 
 
+def readable_encoded(value) -> bytes:
+    """多行可读 JSON：记录列表一行一条紧凑记录，其余结构缩进排版。
+
+    ``json.loads`` 结果与 :func:`encoded` 完全一致（键排序、非字符串键与
+    不可序列化值的处理同 ``json.dumps(..., default=str)``），只改变落盘排版。
+    常规记录一行一条，超过 2000 字符的嵌套记录按字段展开以支持分页。
+    """
+    # 先沿用规范序列化的键转换（如 None -> "null"），避免手写 JSON 键规则。
+    text = _readable_text(json.loads(encoded(value)), 0)
+    # read_file 用 splitlines()，字符串内的 Unicode 换行符也须转义。
+    return text.translate({0x85: r"\u0085", 0x2028: r"\u2028", 0x2029: r"\u2029"}).encode("utf-8")
+
+
+def _readable_text(value, depth: int) -> str:
+    pad = "  " * depth
+    if isinstance(value, dict):
+        if not value:
+            return "{}"
+        items = [
+            f"{pad}  {json.dumps(key, ensure_ascii=False)}: {_readable_text(item, depth + 1)}"
+            for key, item in value.items()
+        ]
+        return "{\n" + ",\n".join(items) + "\n" + pad + "}"
+    if isinstance(value, list):
+        if not value:
+            return "[]"
+        if all(isinstance(item, dict) for item in value):
+            # 过宽记录（如嵌套 alarmLogs）按字段展开，避免整条超出 read_file 预览。
+            lines = []
+            for item in value:
+                line = json.dumps(item, ensure_ascii=False, separators=(",", ":"))
+                lines.append(line if len(line) < 2000 else _readable_text(item, depth + 1))
+            return "[\n" + ",\n".join(lines) + "\n" + pad + "]"
+        items = [pad + "  " + _readable_text(item, depth + 1) for item in value]
+        return "[\n" + ",\n".join(items) + "\n" + pad + "]"
+    return json.dumps(value, ensure_ascii=False)
+
+
 def _fsync_directory(path: Path) -> None:
     # Linux 上 fsync 目录句柄保证 rename 持久化；Windows 没有 O_DIRECTORY 也无法
     # 按目录句柄 fsync，持久性由 os.replace 自身保证，直接跳过。
@@ -42,23 +80,25 @@ def _fsync_directory(path: Path) -> None:
         os.close(directory_fd)
 
 
-def atomic_json(path: Path, value):
+def atomic_json(path: Path, value, *, readable: bool = False, only_missing: bool = False):
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, name = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
     try:
         with os.fdopen(fd, "wb") as handle:
-            handle.write(encoded(value))
+            handle.write(readable_encoded(value) if readable else encoded(value))
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(name, path)
+        if only_missing:
+            try:
+                os.link(name, path)
+            except FileExistsError:
+                if not path.is_file():
+                    raise
+        else:
+            os.replace(name, path)
         _fsync_directory(path.parent)
     finally:
         Path(name).unlink(missing_ok=True)
-
-
-def source_file_name(name: str) -> str:
-    safe = re.sub(r"[^0-9A-Za-z_.-]", "_", str(name)) or "source"
-    return f"{safe}.json"
 
 
 def split_package(package: dict) -> tuple[dict, dict]:
@@ -84,16 +124,21 @@ def split_package(package: dict) -> tuple[dict, dict]:
 
 
 def write_package_dir(folder: Path, package: dict) -> Path:
-    """Content-addressed evidence directory: index.json + sources/<name>.json."""
+    """Content-addressed evidence directory: index.json + sources/<name>.json + digest-*.md.
+
+    `persisted_path` 与 `digest` 都是 index 的派生字段：写盘前从 package 中剔除，
+    保证同一份证据重存时内容寻址目录不变。index/sources 落盘为多行可读 JSON，
+    `json.loads` 结果与旧的单行格式完全一致。
+    """
     package = dict(package)
     package.pop("persisted_path", None)
+    package.pop("digest", None)
     digest = hashlib.sha256(encoded(package)).hexdigest()
     dir_path = folder / f"evidence-{digest}"
     index, source_data = split_package(package)
     index_path = dir_path / EVIDENCE_INDEX_NAME
     index["persisted_path"] = format_agent_path(index_path)
-    if not index_path.exists():
-        atomic_json(index_path, index)
+    # index 是发布标志，只有所有来源和导读均已就绪才能让读方看到它。
     for name, data in source_data.items():
         source_path = dir_path / EVIDENCE_SOURCES_DIRNAME / source_file_name(name)
         if not source_path.exists():
@@ -101,7 +146,10 @@ def write_package_dir(folder: Path, package: dict) -> Path:
                 "event_id": package.get("event_id"),
                 "source": name,
                 "data": data,
-            })
+            }, readable=True, only_missing=True)
+    index["digest"] = ensure_evidence_digest(dir_path, package) or []
+    if not index_path.exists():
+        atomic_json(index_path, index, readable=True, only_missing=True)
     return index_path
 
 

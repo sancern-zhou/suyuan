@@ -110,8 +110,8 @@ test('阶段筛选是用户口径的三个选项，工单可筛无建议', async
   assert.deepEqual(none.items.map(item => item.subjectId), ['FA-A'])
   const approve = await queue.fetch({ filters: { decision: 'approve' }, stage: '', offset: 0, limit: 10 })
   assert.deepEqual(approve.items.map(item => item.subjectId), ['FA-B'])
-  // 智能事件的结论必填，筛选不提供"无建议"
-  assert.equal(smartEvent.filters.find(filter => filter.key === 'decision').options.none, undefined)
+  // 智能事件的结论必填，不提供审核建议筛选（按数据影响筛，见下面板列测试）
+  assert.equal(smartEvent.filters.find(filter => filter.key === 'decision'), undefined)
 })
 
 test('工单队列读完后端 200 条一页的列表，以工单号去重、全局排序再切分前端页', async () => {
@@ -198,7 +198,8 @@ test('完成日期按浏览器本地时区取"更新时间"所在日期', () => 
 
 const smartRow = overrides => ({
   event_id: 'EVT1', event_name: '甲站数据异常', site_name: '甲站', site_id: 'S1', event_type: '数据异常',
-  ai_suggested_level: 'P1', decision: 'approve', status: '待复核', event_status: '待复核',
+  ai_suggested_level: 'P1', ai_data_impact: '无数据影响', ai_summary: '疑似仪器故障，无数据影响：NO2 采样压力低于下限，小时值未见断数。',
+  ai_advice: '', decision: 'needs_action', status: '待复核', event_status: '待复核',
   review_state: 'awaiting_review', stage: 'review', review_id: 'review_1', review_version: 2,
   updated_at: '2026-12-10T10:00:00', actions: { dispatch: true, feedback: true, archive: true },
   dispatch_draft: { order_type: 'InstrumentFault', urgency_type: 'Middle', issued_types: ['App'], assignee: '运维处置人员',
@@ -225,12 +226,12 @@ test('智能事件队列请求服务端分页：筛选、阶段、分页都交�
   assert.deepEqual(queue.filters.find(filter => filter.key === 'site').options(), [])
 
   const page = await queue.fetch({
-    filters: { keyword: '甲站', site: '甲站', type: '数据异常', status: '待复核', decision: 'approve',
+    filters: { keyword: '甲站', site: '甲站', type: '数据异常', status: '待复核', data_impact: '无数据影响',
       dateRange: { start: '2026-12-10', end: '2026-12-10' } },
     stage: '', offset: 50, limit: 50
   })
   assert.deepEqual(requests, [{
-    keyword: '甲站', site: '甲站', status: '待复核', event_type: '数据异常', decision: 'approve',
+    keyword: '甲站', site: '甲站', status: '待复核', event_type: '数据异常', data_impact: '无数据影响',
     date_from: '2026-12-10', date_to: '2026-12-10', stage: '', offset: 50, limit: 50
   }])
   assert.equal(page.total, 7)
@@ -247,16 +248,26 @@ test('智能事件队列请求服务端分页：筛选、阶段、分页都交�
   assert.equal(queue.stageOf(second), 'working')
   assert.deepEqual(first.orderTypes, [{ value: 'InstrumentFault', label: '仪器故障报警' }])
 
-  assert.deepEqual(queue.filters.map(filter => filter.label), ['搜索', '站点', '事件类型', '事件状态', '审核建议', '完成日期'])
+  // 审核建议由等级决定，不再单列；按 AI 的数据影响结论筛
+  assert.deepEqual(queue.filters.map(filter => filter.label), ['搜索', '站点', '事件类型', '事件状态', '数据影响', '完成日期'])
+  assert.deepEqual(queue.filters.find(filter => filter.key === 'data_impact').options,
+    { 有数据影响: '有数据影响', 无数据影响: '无数据影响', 待确认: '待确认' })
   assert.deepEqual(queue.filters.find(filter => filter.key === 'site').options().map(option => option.value), ['甲站', '乙站'])
   assert.deepEqual(queue.filters.find(filter => filter.key === 'type').options().map(option => option.label), ['数据异常'])
   assert.deepEqual(queue.filters.find(filter => filter.key === 'status').options().map(option => option.label), ['待复核', '已归档'])
   assert.deepEqual(queue.columns.map(column => column.label),
-    ['站点', '事件', '事件类型', '建议等级', 'AI 建议', '事件状态', '更新时间'])
+    ['站点', '事件', '事件类型', '数据影响', '建议等级', '事件状态', '更新时间'])
   const column = key => queue.columns.find(item => item.key === key)
   assert.equal(column('type').format(first), '数据异常')
   assert.equal(column('level').format(first), 'P1')
-  assert.equal(column('decision').format(first), '建议通过')
+  assert.equal(column('impact').format(first), '无数据影响')
+  assert.equal(column('impact').format({ row: smartRow({ ai_data_impact: '' }) }), '—')
+  // 事件列是给审核员看的一句研判结论；还没出结论的行退回事件名
+  assert.equal(column('title').format(first), smartRow().ai_summary)
+  assert.equal(column('title').format({ row: smartRow({ ai_summary: '' }) }), '甲站数据异常')
+  // AI 建议仍留在工作项上供排序，不再占一列
+  assert.equal(column('decision'), undefined)
+  assert.equal(first.decision, 'needs_action')
   // 事件状态列显示业务状态（待复核 / 待归档 / 待增量研判…），而不是阶段名
   assert.equal(column('stage').format(first), '待复核')
   assert.equal(column('stage').format(second), '待增量研判')
@@ -306,10 +317,13 @@ test('智能事件行操作：派单 / 事件反馈 / 归档按后端给出的�
   assert.equal(initialActionValues(dispatch, stale).order_type, 'FogCannon')
   assert.equal(dispatch.fields.find(field => field.key === 'urgency_type').options.length, 3)
 
-  // 事件反馈必填反馈内容；归档需二次确认，审核意见可空，绑定队列行上展示的审核版本
+  // 事件反馈必填反馈内容；归档需二次确认并把 AI 复核建议带进确认框，审核意见可空
   assert.match(feedback.reason.label, /反馈内容/)
   assert.equal(feedback.reason.required, true)
-  assert.match(archive.confirm, /确认归档/)
+  assert.match(archive.confirm(open), /确认归档/)
+  assert.doesNotMatch(archive.confirm(open), /AI 复核建议/)
+  const advised = { subjectId: 'EVT1', row: smartRow({ ai_advice: '建议确认为疑似仪器故障，按 P2 处置。\n小时值完整，仅采样压力偏低。' }) }
+  assert.match(archive.confirm(advised), /AI 复核建议：建议确认为疑似仪器故障，按 P2 处置。/)
   assert.deepEqual(archive.fields.map(field => field.key), ['comment'])
   assert.equal(archive.fields[0].required, false)
 })
@@ -339,6 +353,9 @@ test('审核建议与数据处置的文案和任务调度中心、审核卡片�
   const card = read('..', 'reviews', 'TaskReviewPanel.vue')
   assert.deepEqual(REVIEW_DECISION_LABELS, literal(card, 'decisions'))
   assert.deepEqual(IMPACT_DECISION_LABELS, literal(card, 'impactDecisions'))
+  // 审核卡片的人工处理只剩流转动作，结论由后端按动作推导，卡片里不再选结论
+  assert.doesNotMatch(card, /v-model="form\.decision"/)
+  assert.doesNotMatch(card, /submit\('start_disposal'\)/)
 })
 
 test('时间筛选默认最近一周，进阶条件收进展开筛选', () => {
@@ -354,12 +371,13 @@ test('时间筛选默认最近一周，进阶条件收进展开筛选', () => {
     assert.equal(start, localDay(expectedStart))
     assert.equal(end, localDay(expectedEnd))
     assert.equal((new Date(end) - new Date(start)) / 86400000, 6)
-    // 日期范围留在第一行；搜索、站点、状态也是核心条件；审核建议收进进阶
+    // 日期范围留在第一行；搜索、站点、状态也是核心条件；进阶条件收进展开筛选
     for (const key of ['keyword', 'site', 'status', 'dateRange']) {
       assert.equal(queue.filters.find(filter => filter.key === key).advanced, undefined, key)
     }
-    assert.equal(queue.filters.find(filter => filter.key === 'decision').advanced, true)
   }
+  assert.equal(workOrder.filters.find(filter => filter.key === 'decision').advanced, true)
+  assert.equal(smartEvent.filters.find(filter => filter.key === 'data_impact').advanced, true)
   assert.equal(workOrder.filters.find(filter => filter.key === 'impact').advanced, true)
   assert.equal(smartEvent.filters.find(filter => filter.key === 'type').advanced, true)
 })

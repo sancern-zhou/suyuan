@@ -68,7 +68,8 @@ def test_smart_event_default_task_uses_unified_judgment_skill():
     assert task.event_type == "jiangsu.smart_event.alarm"
     assert task.skill_id == "smart-event-judgment"
     assert "最终事件类型" in task.prompt
-    assert "submit_task_review" in task.prompt
+    assert "jiangsu_submit_smart_event_judgment" in task.prompt
+    assert task.execution_mode == "smart_event_external"
     assert "不得自动关闭告警、派单" in task.prompt
     assert task.workspace_entry.enabled is True
 
@@ -206,7 +207,8 @@ def test_default_task_result_requirements_are_task_specific():
     smart = build_jiangsu_smart_event_task(['仪器故障'])
     rules = {rule.field: rule for rule in smart.result_requirements}
     assert rules['sections.event_type'].allowed_values == ['仪器故障']
-    assert rules['sections.suggested_level'].allowed_values == ['P0', 'P1', 'P2', 'P3', '待确认']
+    assert set(rules) == {'sections.event_type'}
+    assert 'jiangsu_submit_smart_event_judgment' in smart.prompt
     station = build_jiangsu_station_fault_task()
     assert 'sections.verification_standard' in {rule.field for rule in station.result_requirements}
 

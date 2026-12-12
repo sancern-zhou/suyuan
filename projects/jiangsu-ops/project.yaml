@@ -344,6 +344,7 @@ backend:
     - jiangsu_fetch_qc_monitoring_curve
     - jiangsu_fetch_review_evidence
     - jiangsu_submit_fault_work_order_review
+    - jiangsu_submit_smart_event_judgment
     # 门禁与设备台账接口工具已下线（2026-09-22）：门禁平台无数据（实测5站31天0条）；
     # 设备台账公共部分改由 execute_jiangsu_mart_sql 查 jiangsu_mart.dim_device。
     # 智能事件中心 PostgreSQL 结构化查询（只读 SELECT，事件中心表白名单）。
@@ -562,11 +563,13 @@ backend:
       - web_search
       - web_fetch
       - run_agent_workflow
+    # 智能事件研判只经紧凑提交工具落库（等级与建议由系统推导）；通用 submit_task_review
+    # 对智能事件在提交校验里被拒绝并指回该工具，这里不再开放。
     smart_event_external:
       - read_file
       - jiangsu_smart_event_workspace
       - jiangsu_prepare_fault_work_order
-      - submit_task_review
+      - jiangsu_submit_smart_event_judgment
       - create_report_package
       - execute_python
     smart_event_instrument:
@@ -576,7 +579,7 @@ backend:
       - jiangsu_fetch_fault_work_order_detail
       - jiangsu_fetch_review_evidence
       - jiangsu_prepare_fault_work_order
-      - submit_task_review
+      - jiangsu_submit_smart_event_judgment
       - create_report_package
       - execute_python
     # 知识问答以授权知识库为主，允许读取已注册的会话资源，并按需联网补充。
@@ -1076,10 +1079,10 @@ backend:
     smart_event_external:
       # Worker 进程的智能事件外部处置（672 会话/近 30 天 580，历史 token 大户）。
       # 仅存根全时段 0 调用的两个工具（report_package/prepare_fault_work_order），
-      # 零检索往返风险；主力 submit_task_review(604 会话)/read_file(609)/python(433)/
-      # workspace(287) 全 schema。全量 15,611 → 约 13,170（-15.6%，模拟值），
-      # 按事件轮数放大的绝对节省最大。
-      - submit_task_review
+      # 零检索往返风险；主力=研判提交(原 submit_task_review 604 会话，2026-12-12 起
+      # 换成紧凑提交工具)/read_file(609)/python(433)/workspace(287) 全 schema。
+      # 全量 15,611 → 约 13,170（-15.6%，模拟值），按事件轮数放大的绝对节省最大。
+      - jiangsu_submit_smart_event_judgment
       - execute_python
       - jiangsu_smart_event_workspace
       - read_file
@@ -1087,7 +1090,7 @@ backend:
       # Worker 进程的仪器事件研判（9 会话）。主力=workspace(8/9)/fault_work_orders(5)；
       # 存根=python/read_file/prepare_fault_work_order/report_package(均 0 调用)/
       # review_evidence(1)。全量 20,783 → 约 14,273（-31.3%，模拟值）。
-      - submit_task_review
+      - jiangsu_submit_smart_event_judgment
       - jiangsu_smart_event_workspace
       - jiangsu_fetch_fault_work_orders
       - jiangsu_fetch_fault_work_order_detail
