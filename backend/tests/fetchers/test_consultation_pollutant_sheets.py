@@ -3,7 +3,7 @@
 import pytest
 from openpyxl import Workbook
 
-from app.fetchers.consultation import ConsultationFileFetcher
+from app.project_config.extensions.default.backend.fetchers import ConsultationFileFetcher
 
 
 @pytest.mark.parametrize("failed_scope", [None, "national", "provincial"])
