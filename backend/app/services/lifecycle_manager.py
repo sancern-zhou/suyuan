@@ -138,7 +138,7 @@ def _configured_fetchers(project_context):
         factories["city_weather_history"] = lambda: CityHistoryFetcher(
             history_config, project_context.manifest.project
         )
-    extra = project_fetchers(project_context.manifest.project)
+    extra = project_fetchers(project_context.manifest.project, explicit=configured is not None)
     duplicates = factories.keys() & extra.keys()
     if duplicates:
         raise ValueError("duplicate project fetchers: " + ", ".join(sorted(duplicates)))
