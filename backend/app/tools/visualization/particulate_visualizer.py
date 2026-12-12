@@ -2,7 +2,7 @@
 统一颗粒物分析可视化模块
 
 生成碳组分、水溶性离子、地壳元素、微量元素、重构分析等图表
-格式统一为 UDF v2.0 + Chart v3.1 规范，与 EKMAVisualizer 保持一致
+格式统一为 UDF v2.0 + Chart v3.1 规范
 """
 
 import io
@@ -51,7 +51,7 @@ class ParticulateVisualizer:
     """
     颗粒物分析统一可视化器
 
-    与 EKMAVisualizer 保持一致的返回格式：
+    返回格式：
     {
         "id": chart_id,
         "type": "chart",
