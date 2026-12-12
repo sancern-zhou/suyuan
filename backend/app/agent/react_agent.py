@@ -346,9 +346,6 @@ class ReActAgent:
         # 将planner注入到executor中（用于call_sub_agent）
         self.executor.llm_planner = self.planner
 
-        # 注册工作流工具（延迟注册需要依赖注入的工具）
-        self._register_workflow_tools()
-
         logger.info(
             "react_agent_initialized",
             max_iterations=max_iterations,
@@ -357,18 +354,6 @@ class ReActAgent:
             tool_count=len(self.executor.tool_registry),
             enable_memory=enable_memory
         )
-
-    def _register_workflow_tools(self):
-        """
-        注册工作流工具到工具注册表
-
-        工作流工具已通过 workflow_tool 模块自动注册，
-        此方法保留用于未来需要依赖注入的工作流工具。
-        """
-        # 工作流工具现在通过 app.tools.workflow 模块自动注册
-        # 复杂的工作流（standard_analysis_workflow、quick_tracing_workflow）已删除
-        # 现在使用任务清单驱动的流程（Agent 读取 md 模板 + Task 工具）
-        pass
 
     @serialize_agent_session
     async def analyze(
@@ -1014,57 +999,17 @@ class ReActAgent:
         )
         return should_trigger
 
-    def register_tool(self, name: str, func):
-        """
-        注册新工具
-
-        Args:
-            name: 工具名称
-            func: 工具函数（async callable）
-        """
-        self.executor.register_tool(name, func)
-
-        logger.info(
-            "tool_registered_to_agent",
-            tool_name=name,
-            total_tools=len(self.executor.tool_registry)
-        )
-
     def get_available_tools(self) -> list:
-        """
-        获取可用工具列表
-
-        Returns:
-            工具名称列表
-        """
         return self.executor.list_available_tools()
 
     def refresh_tools(self):
-        """
-        刷新工具注册表（重新加载所有工具）
-
-        使用场景：
-        - 动态添加/删除工具后需要刷新 Agent 实例
-        - 工具注册表更新后需要重新加载
-        """
+        """启动后从全局注册表刷新工具，保留规划器与执行器共用的字典。"""
         self.executor.refresh_tools()
         logger.info(
             "agent_tools_refreshed",
             agent_id=id(self),
-            tool_count=len(self.executor.tool_registry)
+            tool_count=len(self.executor.tool_registry),
         )
-
-    def get_tool_info(self, tool_name: str) -> Optional[Dict[str, Any]]:
-        """
-        获取工具详细信息
-
-        Args:
-            tool_name: 工具名称
-
-        Returns:
-            工具信息字典，如果不存在返回 None
-        """
-        return self.executor.get_tool_info(tool_name)
 
     # ========================================================================
     # 记忆整合方法（统一记忆系统 - Agent模式）
@@ -1320,47 +1265,8 @@ class ReActAgent:
         return "\n".join(prompt_parts)
 
     # ========================================================================
-    # 简单查询方法
+    # 会话管理
     # ========================================================================
-
-    async def simple_query(
-        self,
-        user_query: str,
-        max_iterations: Optional[int] = None,
-        session_id: Optional[str] = None,
-        enhance_with_history: bool = True
-    ) -> str:
-        """
-        简单查询（非流式）
-
-        Args:
-            user_query: 用户查询
-            max_iterations: 最大迭代次数（可选）
-            session_id: 会话ID（可选）
-            enhance_with_history: 是否使用长期记忆增强
-
-        Returns:
-            最终答案字符串
-        """
-        response_text = ""
-
-        async for event in self.analyze(
-            user_query,
-            session_id=session_id,
-            enhance_with_history=enhance_with_history,
-            max_iterations=max_iterations
-        ):
-            if event["type"] == "complete":
-                response_text = event["data"].get("answer", "")
-                break
-            elif event["type"] == "incomplete":
-                response_text = event["data"].get("answer", "")
-                break
-            elif event["type"] == "fatal_error":
-                response_text = f"分析失败：{event['data'].get('error')}"
-                break
-
-        return response_text
 
     async def _mark_session_used(self, session_id: str):
         """刷新会话的最后访问时间（使用细粒度锁）"""
@@ -1558,90 +1464,16 @@ class ReActAgent:
         )
 
 
-# =========================
-# 便捷工厂函数
-# =========================
-
-def create_react_agent(
-    with_test_tools: bool = False,
-    **kwargs
-) -> ReActAgent:
-    """
-    创建 ReAct Agent 实例
-
-    Args:
-        with_test_tools: 是否包含测试工具
-        **kwargs: 传递给 ReActAgent 的其他参数
-
-    Returns:
-        配置好的 ReActAgent 实例
-    """
-    explicit_tool_registry = kwargs.pop("tool_registry", None)
-    if explicit_tool_registry is not None:
-        agent = ReActAgent(tool_registry=explicit_tool_registry, **kwargs)
-        logger.info(
-            "react_agent_created_with_explicit_tools",
-            tool_count=len(explicit_tool_registry),
-        )
-    elif with_test_tools:
-        from .core.executor import create_test_executor
-
-        # 创建包含测试工具的执行器
-        executor = create_test_executor()
-        tool_registry = executor.tool_registry
-
-        agent = ReActAgent(tool_registry=tool_registry, **kwargs)
-
-        logger.info(
-            "react_agent_created_with_test_tools",
-            tool_count=len(agent.get_available_tools())
-        )
-    else:
-        # ✅ 加载全局工具注册表
+def create_react_agent(*, tool_registry: Optional[Dict] = None, **kwargs) -> ReActAgent:
+    """显式工具集（包括空字典）优先。仅未指定时加载全局工具。"""
+    if tool_registry is None:
         from app.agent.tool_adapter import get_react_agent_tool_registry
+
         tool_registry = get_react_agent_tool_registry()
+        event = "react_agent_created"
+    else:
+        event = "react_agent_created_with_explicit_tools"
 
-        agent = ReActAgent(tool_registry=tool_registry, **kwargs)
-
-        logger.info(
-            "react_agent_created",
-            tool_count=len(tool_registry)
-        )
-
+    agent = ReActAgent(tool_registry=tool_registry, **kwargs)
+    logger.info(event, tool_count=len(tool_registry))
     return agent
-
-
-# =========================
-# 使用示例
-# =========================
-
-"""
-# 基础使用
-
-from app.agent.react_agent import create_react_agent
-
-# 创建 Agent（包含测试工具）
-agent = create_react_agent(with_test_tools=True)
-
-# 流式分析
-async for event in agent.analyze("分析广州天河站2025-08-09的O3污染"):
-    print(f"[{event['type']}]", event['data'])
-
-# 简单查询（非流式）
-answer = await agent.simple_query("查询广州今天的天气")
-print(answer)
-
-
-# 注册自定义工具
-
-async def custom_tool(param1: str, param2: int):
-    # 工具实现
-    return {"success": True, "data": "结果"}
-
-agent.register_tool("custom_tool", custom_tool)
-
-
-# 查看可用工具
-print("可用工具:", agent.get_available_tools())
-print("工具详情:", agent.get_tool_info("get_weather_data"))
-"""

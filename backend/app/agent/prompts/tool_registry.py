@@ -632,45 +632,32 @@ def _load_project_context():
     return load_project_context(settings.project_id)
 
 
-def _get_project_tool_names_by_mode(mode: str) -> list[str] | None:
-    """Return project-specific mode tools when the active manifest declares them."""
+def _project_tool_settings():
+    """项目清单配置错误必须向上传递，避免意外放开共享白名单。"""
     from app.project_config.loader import ProjectConfigError
 
     try:
         context = _load_project_context()
     except ProjectConfigError:
-        # Fail closed: a broken manifest must not silently expose the full
-        # shared whitelist (this is how project-scoped tools used to leak).
         raise
     except Exception:
         return None
-    return context.manifest.backend.agent_mode_tools.get(mode)
+    return context.manifest.backend
+
+
+def _get_project_tool_names_by_mode(mode: str) -> list[str] | None:
+    backend = _project_tool_settings()
+    return backend.agent_mode_tools.get(mode) if backend is not None else None
 
 
 def _get_project_extra_tool_names_by_mode(mode: str) -> list[str]:
-    """Return project tools appended to a shared mode whitelist."""
-    from app.project_config.loader import ProjectConfigError
-
-    try:
-        context = _load_project_context()
-    except ProjectConfigError:
-        raise
-    except Exception:
-        return []
-    return context.manifest.backend.agent_mode_extra_tools.get(mode, [])
+    backend = _project_tool_settings()
+    return backend.agent_mode_extra_tools.get(mode, []) if backend is not None else []
 
 
 def _get_project_disabled_tool_names() -> frozenset[str]:
-    """Return tools that the active project must not expose to agents."""
-    from app.project_config.loader import ProjectConfigError
-
-    try:
-        context = _load_project_context()
-    except ProjectConfigError:
-        raise
-    except Exception:
-        return frozenset()
-    return frozenset(context.manifest.backend.disabled_tools)
+    backend = _project_tool_settings()
+    return frozenset(backend.disabled_tools) if backend is not None else frozenset()
 
 
 def get_tool_order(mode: str) -> List[str]:
