@@ -17,13 +17,14 @@ from app.services.jiangsu_smart_event_digest import (
 )
 from app.services.jiangsu_smart_event_store import (
     EVIDENCE_INDEX_NAME,
+    JiangsuEventPackages,
     atomic_json,
     encoded,
     read_package_file,
     readable_encoded,
     write_package_dir,
 )
-from app.utils.path_config import format_agent_path
+from app.utils.path_config import format_agent_path, resolve_agent_path
 
 
 def monitoring_source(rows: int) -> dict:
@@ -178,7 +179,7 @@ def test_digest_is_deterministic_and_respects_cap():
 
 def test_digest_entry_files_and_index_manifest(tmp_path):
     folder = tmp_path / "events" / "x"
-    index_path = write_package_dir(folder, sample_package())
+    index_path = write_package_dir(folder, sample_package(), with_digest=True)
     dir_path = index_path.parent
     index = json.loads(index_path.read_text(encoding="utf-8"))
     manifest = index["digest"]
@@ -203,11 +204,29 @@ def test_digest_entry_files_and_index_manifest(tmp_path):
 def test_package_digest_unchanged_by_new_layout(tmp_path):
     package = sample_package()
     expected = hashlib.sha256(encoded(package)).hexdigest()
-    index_path = write_package_dir(tmp_path / "events" / "x", package)
+    index_path = write_package_dir(tmp_path / "events" / "x", package, with_digest=True)
     assert index_path.parent.name == f"evidence-{expected}"
     # 重读再存（含 index 派生的 persisted_path/digest 键）落回同一内容寻址目录
     reloaded = read_package_file(index_path)
-    assert write_package_dir(tmp_path / "events" / "x", dict(reloaded)) == index_path
+    assert write_package_dir(tmp_path / "events" / "x", dict(reloaded), with_digest=True) == index_path
+
+
+def test_digest_is_opt_in_so_other_pipelines_do_not_pay_for_it(tmp_path):
+    # 工单审核等链路也用 write_package_dir 落盘：默认不生成导读；只有智能事件的两个写入口打开
+    package = sample_package()
+    index_path = write_package_dir(tmp_path / "orders" / "x", package)
+    assert not list(index_path.parent.glob("digest-*.txt"))
+    assert "digest" not in json.loads(index_path.read_text(encoding="utf-8"))
+    event = {"event_id": "alarm:1", "evidence_package": dict(package)}
+    JiangsuEventPackages(tmp_path / "events" / "manifest.json").write_evidence_only(event)
+    written = resolve_agent_path(event["evidence_package"]["persisted_path"])
+    assert json.loads(written.read_text(encoding="utf-8"))["digest"][0]["name"] == "digest-00-index"
+    assert (written.parent / "digest-00-index.txt").is_file()
+    # 完整事件写入口同样带导读
+    full = {"event_id": "alarm:2", "evidence_package": dict(package, event_id="alarm:2")}
+    row = JiangsuEventPackages(tmp_path / "events" / "manifest.json").write_event(full)
+    detail = json.loads(resolve_agent_path(row["_detail_ref"]).read_text(encoding="utf-8"))
+    assert "digest" in json.loads(resolve_agent_path(detail["_evidence_ref"]).read_text(encoding="utf-8"))
 
 
 def test_read_package_file_reassembles_sources_and_roundtrips(tmp_path):
@@ -373,7 +392,7 @@ def test_index_published_after_complete_sources_and_digests(tmp_path, monkeypatc
         return original(path, value, **kwargs)
 
     monkeypatch.setattr(store_module, "atomic_json", observe)
-    write_package_dir(tmp_path, package)
+    write_package_dir(tmp_path, package, with_digest=True)
 
 
 def test_failed_publication_can_retry_without_exposing_index(tmp_path, monkeypatch):
@@ -387,10 +406,10 @@ def test_failed_publication_can_retry_without_exposing_index(tmp_path, monkeypat
 
     monkeypatch.setattr(store_module, "atomic_json", fail_source)
     with pytest.raises(OSError, match="source write failed"):
-        write_package_dir(tmp_path, package)
+        write_package_dir(tmp_path, package, with_digest=True)
     assert not list(tmp_path.glob("*/index.json"))
     monkeypatch.setattr(store_module, "atomic_json", original)
-    restored = read_package_file(write_package_dir(tmp_path, package))
+    restored = read_package_file(write_package_dir(tmp_path, package, with_digest=True))
     restored.pop("digest")
     restored.pop("persisted_path")
     assert restored == package
@@ -399,7 +418,7 @@ def test_failed_publication_can_retry_without_exposing_index(tmp_path, monkeypat
 def test_concurrent_first_writes_publish_complete_packages(tmp_path):
     package = sample_package()
     with ThreadPoolExecutor(max_workers=4) as pool:
-        paths = list(pool.map(lambda _: write_package_dir(tmp_path, package), range(12)))
+        paths = list(pool.map(lambda _: write_package_dir(tmp_path, package, with_digest=True), range(12)))
     assert all(path == paths[0] for path in paths)
     restored = read_package_file(paths[0])
     for item in restored.pop("digest"):

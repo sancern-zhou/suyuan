@@ -123,12 +123,15 @@ def split_package(package: dict) -> tuple[dict, dict]:
     return index, source_data
 
 
-def write_package_dir(folder: Path, package: dict) -> Path:
-    """Content-addressed evidence directory: index.json + sources/<name>.json + digest-*.md.
+def write_package_dir(folder: Path, package: dict, *, with_digest: bool = False) -> Path:
+    """Content-addressed evidence directory: index.json + sources/<name>.json，智能事件包另带导读。
 
     `persisted_path` 与 `digest` 都是 index 的派生字段：写盘前从 package 中剔除，
     保证同一份证据重存时内容寻址目录不变。index/sources 落盘为多行可读 JSON，
     `json.loads` 结果与旧的单行格式完全一致。
+
+    导读摘要只给智能事件包生成（`with_digest`）：工单审核等链路也用本函数落盘，来源结构
+    不同，照搬转写出来的是上百页没人读的文件（实测单个工单包 76~260 页）。
     """
     package = dict(package)
     package.pop("persisted_path", None)
@@ -147,7 +150,8 @@ def write_package_dir(folder: Path, package: dict) -> Path:
                 "source": name,
                 "data": data,
             }, readable=True, only_missing=True)
-    index["digest"] = ensure_evidence_digest(dir_path, package) or []
+    if with_digest:
+        index["digest"] = ensure_evidence_digest(dir_path, package) or []
     if not index_path.exists():
         atomic_json(index_path, index, readable=True, only_missing=True)
     return index_path
@@ -259,7 +263,7 @@ class JiangsuEventPackages:
             if package.get("event_id") not in (None, event_id):
                 raise ValueError("smart_event_evidence_identity_mismatch")
             package["event_id"] = event_id
-            path = write_package_dir(folder, package)
+            path = write_package_dir(folder, package, with_digest=True)
             detail["_evidence_ref"] = format_agent_path(path)
             if isinstance(event.get("evidence_package"), dict):
                 event["evidence_package"]["persisted_path"] = format_agent_path(path)
@@ -284,7 +288,7 @@ class JiangsuEventPackages:
         package = dict(package)
         package.pop("persisted_path", None)
         package.setdefault("event_id", event_id)
-        path = write_package_dir(folder, package)
+        path = write_package_dir(folder, package, with_digest=True)
         reference = format_agent_path(path)
         event["evidence_package"] = {
             **{key: package[key] for key in EVIDENCE_STUB_FIELDS if key in package},

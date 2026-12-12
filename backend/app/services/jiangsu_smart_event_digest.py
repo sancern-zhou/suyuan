@@ -599,6 +599,8 @@ def ensure_evidence_digest(dir_path: Path, package: dict) -> list[dict] | None:
     for entry in reversed(entries):
         path = dir_path / f"{entry['name']}{PAGE_SUFFIX}"
         _publish_missing(path, entry["text"])
+        # 字符数按刚写入的正文算：并发补写时回读文件在 Windows 上会撞上共享冲突，
+        # 而同一份证据的重建结果确定，回读不会得到别的值。
         manifest.append({"name": entry["name"], "path": format_agent_path(path),
-                         "title": entry["title"], "chars": len(path.read_text(encoding="utf-8"))})
+                         "title": entry["title"], "chars": len(entry["text"])})
     return manifest[::-1]
