@@ -155,7 +155,7 @@ def test_analysis_prompt_defers_to_upstream_meteorology():
 
 def test_component_prompt_focuses_on_chemistry_and_upstream_references():
     """组分专家提示词：聚焦组分化学，气象/六参数结论引用上游节点。"""
-    from app.agent.prompts.expert_prompt import build_expert_component_prompt
+    from app.project_config.extensions.guangdong.backend.prompts import build_expert_component_prompt
 
     prompt = build_expert_component_prompt(list(get_tools_by_mode("expert_component")))
     assert "大气组分分析专家" in prompt

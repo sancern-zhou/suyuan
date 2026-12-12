@@ -258,12 +258,6 @@ def _build_react_system_prompt(
         return _with_platform_contracts(build_expert_meteorology_prompt(filtered_tools, memory_context, memory_file_path))
     elif mode == "expert_analysis":
         return _with_platform_contracts(build_expert_analysis_prompt(filtered_tools, memory_context, memory_file_path))
-    elif mode == "expert_component":
-        # 组分问数 / 组分专家是广东专属子模式：构建器只在 project/guangdong 分支定义，
-        # 只能在分支内按需导入。0316ac4d 曾把它们提到模块级导入，main 上导入即失败。
-        from .expert_prompt import build_expert_component_prompt
-
-        return _with_platform_contracts(build_expert_component_prompt(filtered_tools, memory_context, memory_file_path))
     elif mode == "query":
         return _with_platform_contracts(build_query_prompt(filtered_tools, memory_context, memory_file_path)
                                         + build_delegation_contract(mode, filtered_tools))
@@ -275,11 +269,6 @@ def _build_react_system_prompt(
         return _with_platform_contracts(build_query_monitoring_city_prompt(filtered_tools, memory_context, memory_file_path))
     elif mode == "query_forecast":
         return _with_platform_contracts(build_query_forecast_prompt(filtered_tools, memory_context, memory_file_path))
-    elif mode == "query_component":
-        # 同上：广东专属组分问数子模式，构建器按需导入。
-        from .query_data_prompt import build_query_component_prompt
-
-        return _with_platform_contracts(build_query_component_prompt(filtered_tools, memory_context, memory_file_path))
     elif mode == "knowledge":
         return _with_platform_contracts(build_knowledge_prompt(filtered_tools, memory_context, memory_file_path))
     elif mode == "report":
@@ -319,8 +308,16 @@ def _build_react_system_prompt(
     elif mode == "memory_consolidator":
         from .memory_consolidator_prompt import build_memory_consolidator_prompt
         return _with_platform_contracts(build_memory_consolidator_prompt(filtered_tools))
-    else:
-        raise ValueError(f"Unknown mode: {mode}")
+
+    # 仅项目独有的动态模式走这里，清单中的静态提示词仍优先。
+    from app.project_config.extensions import load_extension
+    from config.settings import settings
+
+    extension = load_extension(settings.project_id, "prompts")
+    if extension is not None and mode in extension.BUILDERS:
+        build = extension.BUILDERS[mode]
+        return _with_platform_contracts(build(filtered_tools, memory_context, memory_file_path))
+    raise ValueError(f"Unknown mode: {mode}")
 
 
 def estimate_token_count(prompt: str) -> int:

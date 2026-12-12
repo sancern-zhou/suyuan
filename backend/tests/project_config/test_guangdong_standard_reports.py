@@ -45,7 +45,7 @@ def test_standard_report_execute_functions_are_importable():
 
 
 def test_registration_uses_only_guangdong_standard_report_packages():
-    source = (BACKEND_ROOT / "app/tools/__init__.py").read_text(encoding="utf-8")
+    source = (BACKEND_ROOT.parent / "projects/guangdong/backend/tools/__init__.py").read_text(encoding="utf-8")
 
     for package in ("city_standard_report", "station_standard_report"):
         new_import = f"from app.tools.guangdong.{package}.tool import ("
