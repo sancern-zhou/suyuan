@@ -23,3 +23,10 @@ def test_jiangsu_project_explicitly_starts_only_its_fetcher():
         "jiangsu_smart_event_platform_sync",
         "jiangsu_data_audit_review_event",
     ]
+
+
+def test_jiangsu_fetchers_require_an_explicit_allowlist():
+    from app.project_config.extensions import project_fetchers
+
+    assert project_fetchers("jiangsu-ops", explicit=False) == {}
+    assert len(project_fetchers("jiangsu-ops", explicit=True)) == 7

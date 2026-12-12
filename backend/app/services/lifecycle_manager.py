@@ -14,32 +14,17 @@ from app.fetchers.base.scheduler import FetcherScheduler
 from app.fetchers.city_pollution_event_monitor import CityPollutionEventFetcher  # 城市污染过程告警
 from app.fetchers.dust.cams_dust_fetcher import CAMSDustFetcher
 from app.fetchers.fault_diagnosis import FaultDiagnosisFetcher
-from app.fetchers.jiangsu_data_audit_review_event import (
-    JiangsuDataAuditReviewEventFetcher,
-)
-from app.fetchers.jiangsu_fault_work_order_review_event import (
-    JiangsuFaultWorkOrderReviewEventFetcher,
-)
-from app.fetchers.jiangsu_fault_work_order_review_feedback import (
-    JiangsuFaultWorkOrderReviewFeedbackFetcher,
-)
-from app.fetchers.jiangsu_smart_event_alarm_sync import JiangsuSmartEventAlarmSyncFetcher
-from app.fetchers.jiangsu_smart_event_platform_sync import JiangsuSmartEventPlatformSyncFetcher
-from app.fetchers.jiangsu_station_fault_event import JiangsuStationFaultEventFetcher
 from app.fetchers.quick_trace import JiningQuickTraceFetcher  # 济宁市快速溯源报告每日生成
 from app.fetchers.satellite.nasa_firms_fetcher import NASAFirmsFetcher
-from app.fetchers.task_review_feedback import TaskReviewFeedbackFetcher
 from app.fetchers.weather.city_air_quality_forecast_fetcher import CityAirQualityForecastFetcher
 from app.fetchers.weather.era5_fetcher import ERA5Fetcher
-from app.fetchers.weather.jiangsu_nmc_observed_fetcher import (
-    JiangsuNMCObservedWeatherFetcher,
-)
 from app.fetchers.weather.jining_era5_fetcher import JiningERA5Fetcher
 from app.fetchers.weather.nmc_observed_fetcher import NMCObservedWeatherFetcher
 from app.fetchers.weather.nmc_weather_chart_fetcher import NMCWeatherChartFetcher
 from app.fetchers.weather.observed_daily_fetcher import ObservedWeatherDailyFetcher
 from app.fetchers.weather.observed_fetcher import ObservedWeatherFetcher
 from app.project_config.loader import load_project_context
+from app.fetchers.task_review_feedback import TaskReviewFeedbackFetcher
 
 # 导入单一工具注册源
 from app.project_config.extensions import project_fetchers
@@ -92,18 +77,6 @@ def initialize_fetchers() -> bool:
 
 def _configured_fetchers(project_context):
     """Instantiate only fetchers declared by a project manifest."""
-    # Customer-specific fetchers must be explicitly enabled by the owning
-    # project manifest.  They must never enter the legacy/default deployment
-    # through the historical "all fetchers" fallback.
-    explicit_project_fetchers = {
-        "jiangsu_fault_work_order_review_event",
-        "jiangsu_fault_work_order_review_feedback",
-        "jiangsu_station_fault_event",
-        "jiangsu_nmc_observed_weather",
-        "jiangsu_smart_event_alarm_sync",
-        "jiangsu_smart_event_platform_sync",
-        "jiangsu_data_audit_review_event",
-    }
     factories = {
         "task_review_feedback": TaskReviewFeedbackFetcher,
         "era5": ERA5Fetcher,
@@ -118,13 +91,6 @@ def _configured_fetchers(project_context):
         "air_quality_data_quality_monitor": AirQualityDataQualityFetcher,
         "city_pollution_event_monitor": CityPollutionEventFetcher,
         "jining_quick_trace": JiningQuickTraceFetcher,
-        "jiangsu_fault_work_order_review_event": JiangsuFaultWorkOrderReviewEventFetcher,
-        "jiangsu_fault_work_order_review_feedback": JiangsuFaultWorkOrderReviewFeedbackFetcher,
-        "jiangsu_station_fault_event": JiangsuStationFaultEventFetcher,
-        "jiangsu_smart_event_alarm_sync": JiangsuSmartEventAlarmSyncFetcher,
-        "jiangsu_smart_event_platform_sync": JiangsuSmartEventPlatformSyncFetcher,
-        "jiangsu_nmc_observed_weather": JiangsuNMCObservedWeatherFetcher,
-        "jiangsu_data_audit_review_event": JiangsuDataAuditReviewEventFetcher,
         "fault_diagnosis": FaultDiagnosisFetcher,
     }
     configured = project_context.manifest.backend.fetchers
@@ -144,12 +110,7 @@ def _configured_fetchers(project_context):
         raise ValueError("duplicate project fetchers: " + ", ".join(sorted(duplicates)))
     factories.update(extra)
     if configured is None:
-        # xuchang/gems fetchers 已随许昌资产从共享层剥离， factories 仅余
-        # 通用与 jiangsu_* 条目，防波堤继续拦截客户专属 fetcher。
-        selected = [
-            name for name in factories
-            if name not in explicit_project_fetchers
-        ]
+        selected = list(factories)
     else:
         selected = configured
 
