@@ -34,6 +34,11 @@ class HighValueConfig:
     equipment_modified_z: float = 8.0
     equipment_cooldown_hours: int = 24
     high_value_cooldown_hours: int = 2
+    # 单站/单区县日限额，抑制同一站或同一区县多小时反复外发。
+    site_daily_quota: int = 4
+    county_daily_quota: int = 6
+    # 省控站数量少，区县内相对离群容易反复触发；要求达到中度及以上才外发。
+    shengkong_min_level: int = 3
     weather_lookback_hours: int = 3
     latest_hour_max_age_hours: int = 2
 
@@ -54,6 +59,9 @@ class HighValueConfig:
             equipment_modified_z=_number("TOWN_HIGH_VALUE_EQUIPMENT_Z", 8),
             equipment_cooldown_hours=int(_number("TOWN_HIGH_VALUE_EQUIPMENT_COOLDOWN_HOURS", 24)),
             high_value_cooldown_hours=int(_number("TOWN_HIGH_VALUE_COOLDOWN_HOURS", 2)),
+            site_daily_quota=int(_number("TOWN_HIGH_VALUE_SITE_DAILY_QUOTA", 4)),
+            county_daily_quota=int(_number("TOWN_HIGH_VALUE_COUNTY_DAILY_QUOTA", 6)),
+            shengkong_min_level=int(_number("TOWN_HIGH_VALUE_SHENGKONG_MIN_LEVEL", 3)),
             weather_lookback_hours=int(_number("TOWN_HIGH_VALUE_WEATHER_HOURS", 3)),
             latest_hour_max_age_hours=int(_number("TOWN_HIGH_VALUE_MAX_AGE_HOURS", 2)),
         )

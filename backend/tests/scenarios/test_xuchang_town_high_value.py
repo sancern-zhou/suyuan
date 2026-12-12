@@ -270,10 +270,11 @@ async def test_high_value_same_station_and_pollutant_cools_down_for_two_hours(mo
 
 @pytest.mark.asyncio
 async def test_high_value_cooldown_is_independent_for_other_station_and_pollutant(monkeypatch, tmp_path):
-    rows = persistent_rows([90], [170]) + hourly_rows([105], [180], hour=HOUR + timedelta(hours=1))
+    rows = persistent_rows([90], [170])
     fetcher, sent = build(monkeypatch, tmp_path, rows)
     await fetcher.fetch_and_store()
     assert len(sent) == 2
+    rows.extend(hourly_rows([105], [180], hour=HOUR + timedelta(hours=1)))
     fetcher.now_factory = lambda: NOW + timedelta(hours=1)
     result = await fetcher.fetch_and_store()
     assert result["sent"] == 0 and result["cooled_down"] == 2
@@ -563,6 +564,22 @@ async def test_llm_receives_structured_evidence_and_organizes_text():
 
 
 @pytest.mark.asyncio
+async def test_render_message_prepends_title_when_llm_omits():
+    class LLM:
+        async def chat_anthropic(self, messages, **_kwargs):
+            return {"content": [{"type": "text", "text": "当前北风约3米/秒，高值镇0 PM2.5偏高。"}]}
+
+        def clean_thinking_tags(self, text):
+            return text
+
+    rows = persistent_rows(high_pm25=[90])
+    _, groups = detect_high_value_groups(rows)
+    message = await render_message(groups[0], {}, llm=LLM())
+    assert message.startswith("【乡镇高值提醒】")
+    assert message.count("【乡镇高值提醒】") == 1
+
+
+@pytest.mark.asyncio
 async def test_message_format_and_weather(monkeypatch, tmp_path):
     rows = persistent_rows(high_pm25=[90])
     for row in rows:
@@ -591,7 +608,7 @@ async def test_same_hour_group_is_idempotent(monkeypatch, tmp_path):
     first = await fetcher.fetch_and_store()
     second = await fetcher.fetch_and_store()
     assert first["sent"] == 2 and second["sent"] == 0
-    assert second["cooled_down"] == 2 and len(sent) == 2
+    assert second["status"] == "no_alert_or_duplicate" and len(sent) == 2
 
 
 @pytest.mark.asyncio
@@ -655,7 +672,8 @@ def build_phase(phase, rows, state, sent, capture):
 @pytest.mark.asyncio
 async def test_late_phase_sends_only_stations_not_sent_by_early(monkeypatch, tmp_path):
     state = AlertStateStore(tmp_path)
-    rows = _phase_rows([90, 95], ["township", "shengkong"])
+    # 早报乡镇 90（轻度）；补报省控 120（中度）为升级，允许同区县再报。
+    rows = _phase_rows([90, 120], ["township", "shengkong"])
     sent, early_calls, late_calls = [], [], []
 
     early = build_phase(
@@ -729,6 +747,48 @@ async def test_late_phase_is_silent_when_nothing_new(monkeypatch, tmp_path):
     result = await late.fetch_and_store()
     assert result["status"] == "no_alert_or_duplicate" and result["sent"] == 0
     assert not late_calls
+
+
+@pytest.mark.asyncio
+async def test_late_phase_suppresses_same_county_without_escalation(monkeypatch, tmp_path):
+    state = AlertStateStore(tmp_path)
+    # 早报乡镇 120（中度）；补报省控 120（同为中度）不再重复提示。
+    rows = _phase_rows([120, 120], ["township", "shengkong"])
+    sent = []
+
+    early = build_phase("early", rows, state, sent, lambda *args: "registry/map-early.png")
+    assert (await early.fetch_and_store())["sent"] == 1
+
+    late = build_phase("shengkong", rows, state, sent, lambda *args: "registry/map-late.png")
+    result = await late.fetch_and_store()
+    assert result["sent"] == 0
+    assert len(sent) == 1
+    assert any(
+        entry["status"] == "same_hour_skipped" for entry in state._load()["history"]
+    )
+
+
+def test_shengkong_requires_moderate_level_but_township_does_not():
+    rows = regional_rows([90.7])
+    rows[-1]["StationType"] = "shengkong"
+    _, shengkong_groups = detect_high_value_groups(persistent_regional_rows(rows))
+    assert shengkong_groups == []
+
+    rows[-1]["StationType"] = "township"
+    _, township_groups = detect_high_value_groups(persistent_regional_rows(rows))
+    assert township_groups and township_groups[0]["stations"]
+
+
+def test_state_daily_quota_counters(tmp_path):
+    state = AlertStateStore(tmp_path)
+    day = "2026-11-24"
+    assert state.push_count(day, "stations", "1003A") == 0
+    state.increment_push(day, "stations", "1003A")
+    state.increment_push(day, "stations", "1003A")
+    state.increment_push(day, "counties", "鄢陵县")
+    assert state.push_count(day, "stations", "1003A") == 2
+    assert state.push_count(day, "counties", "鄢陵县") == 1
+    assert state.push_count("2026-11-25", "stations", "1003A") == 0
 
 
 def test_current_layers_drops_stale_layers():

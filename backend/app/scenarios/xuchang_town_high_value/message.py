@@ -46,8 +46,8 @@ async def render_message(
         "可自然带一句空间对比（如明显高于所在区县其他站点水平），判定口径是区县内相对离群，"
         "不要把告警站写成本站高于全市或全市最高；若告警站低于 regional 中的最高值，可简单说明区域整体偏高，"
         "若 is_regional_max 为 true，不要写成低于其他区县。严禁编造 regional 之外的数字，不要机械罗列判定字段。"
-        "末句按证据中的 county_name 点名属地，统一要求：重点排查上风向及站点周边污染源，"
-        "从严管控属地工地及扬尘源，加大大型机械排查力度，并严格落实道路精细化保洁抑尘；多个区县用“、”连接。"
+        "末句按证据中的 county_name 点名属地，用一句话给出处置建议（如“请XX重点排查上风向及周边污染源、从严管控工地扬尘”），"
+        "多个区县用“、”连接，结尾不超过25字。"
         "county_name 和 station_type 是站点目录提供的结构化事实，不得自行改判行政归属。"
         "不要输出推理过程、列表、JSON、Markdown或证据包原文。"
     )
@@ -59,4 +59,7 @@ async def render_message(
     message = llm.clean_thinking_tags(_extract_response_text(response)).strip()
     if not message:
         raise RuntimeError("LLM 未生成乡镇高值提醒")
+    # 少数模型会漏掉标题；微信 RPA 只对以【开头的文案不叠加全局前缀，这里补齐。
+    if not message.startswith("【"):
+        message = f"{title}{message}"
     return message
