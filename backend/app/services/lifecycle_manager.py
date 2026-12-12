@@ -7,11 +7,7 @@
 """
 import structlog
 
-from app.fetchers.air_quality_data_quality_monitor import (
-    AirQualityDataQualityFetcher,  # 空气质量数据质量巡检
-)
 from app.fetchers.base.scheduler import FetcherScheduler
-from app.fetchers.city_pollution_event_monitor import CityPollutionEventFetcher  # 城市污染过程告警
 from app.fetchers.consultation import (  # 会商文件批量更新、月度完整会商文件
     ConsultationFileFetcher,
     MonthlyConsultationFileFetcher,
@@ -20,7 +16,6 @@ from app.fetchers.consultation.annual_ytd import (
     AnnualYtdConsultationFileFetcher,  # 年度累计会商文件
 )
 from app.fetchers.dust.cams_dust_fetcher import CAMSDustFetcher
-from app.fetchers.fault_diagnosis import FaultDiagnosisFetcher
 from app.fetchers.quick_trace import JiningQuickTraceFetcher  # 济宁市快速溯源报告每日生成
 from app.fetchers.satellite.nasa_firms_fetcher import NASAFirmsFetcher
 from app.fetchers.weather.city_air_quality_forecast_fetcher import CityAirQualityForecastFetcher
@@ -42,16 +37,6 @@ logger = structlog.get_logger()
 # 全局实例
 fetcher_scheduler = FetcherScheduler()
 # 注意：不再创建独立的 tool_registry，统一使用 global_tool_registry
-
-# 链路未完成的巡检管线（盘点与处置记录见 AGENTS.md「后台 fetcher 管线」）：证据包
-# 指向的技能文档不存在、组分站点映射未入库、event_conclusion.json 没有写入方，
-# 三个 fetcher 的小时级产物在仓内没有任何消费方。项目未声明 backend.fetchers 时
-# 不自动启用它们；显式声明后照常注册，补全链路或整条清除都不被堵死。
-INCOMPLETE_PIPELINE_FETCHERS = frozenset({
-    "city_pollution_event_monitor",
-    "air_quality_data_quality_monitor",
-    "fault_diagnosis",
-})
 
 def initialize_fetchers() -> bool:
     """
@@ -104,13 +89,10 @@ def _configured_fetchers(project_context):
         "city_air_quality_forecast": CityAirQualityForecastFetcher,
         "nasa_firms": NASAFirmsFetcher,
         "cams_dust": CAMSDustFetcher,
-        "air_quality_data_quality_monitor": AirQualityDataQualityFetcher,
-        "city_pollution_event_monitor": CityPollutionEventFetcher,
         "jining_quick_trace": JiningQuickTraceFetcher,
         "consultation": ConsultationFileFetcher,
         "monthly_consultation": MonthlyConsultationFileFetcher,
         "annual_ytd_consultation": AnnualYtdConsultationFileFetcher,
-        "fault_diagnosis": FaultDiagnosisFetcher,
     }
     configured = project_context.manifest.backend.fetchers
     from app.services.station_operation_monitor.runtime import config_path
@@ -124,16 +106,7 @@ def _configured_fetchers(project_context):
             history_config, project_context.manifest.project
         )
     if configured is None:
-        # 其余 fetcher 保留历史部署行为：未声明即启用（风清气智的济宁试点等依赖它）。
-        selected = [name for name in factories if name not in INCOMPLETE_PIPELINE_FETCHERS]
-        withheld = sorted(INCOMPLETE_PIPELINE_FETCHERS & factories.keys())
-        if withheld:
-            logger.warning(
-                "fetchers_withheld_incomplete_pipeline",
-                fetchers=withheld,
-                project=settings.project_id,
-                hint="declare them in backend.fetchers to register",
-            )
+        selected = list(factories)
     else:
         selected = configured
 
