@@ -390,6 +390,7 @@
 </template>
 
 <script setup>
+import { projectPanels } from '@/config/projectPanels.js'
 import { authFetch } from '@/auth/http.js'
 import { projectConfig } from '@/config/projectConfig.js'
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
@@ -821,18 +822,7 @@ const allModules = [
     isAction: true,
     requiredModule: 'legacy'
   },
-  {
-    id: 'ops-audit-evaluation',
-    settingsGroup: true,
-    name: '评测标注',
-    abbr: '评测',
-    desc: '按待标注清单复核工单审核结果',
-    adminOnly: true,
-    badge: '管理',
-    isAction: true,
-    requiredModule: 'legacy',
-    requiredFeature: 'ops_audit_evaluation'
-  },
+  ...projectPanels,
   {
     id: 'evaluation-trajectory',
     settingsGroup: true,
@@ -870,9 +860,7 @@ const sidebarAgentEntries = projectConfig.sidebarAgentModes
 const newTaskEntry = sidebarAgentEntries.find(mode => mode.id === 'assistant') || null
 const sidebarAgentModeEntries = sidebarAgentEntries.filter(mode => mode.id !== 'assistant')
 
-// 系统管理菜单的成员由入口自身的 settingsGroup 声明，不再另维护一份 id 白名单：
-// 两个清单不同步时，入口会"配好了却看不见"（2026-12-10「评测标注」上线后从未
-// 出现在侧边栏，就是漏了白名单）。新增管理入口时在 allModules 里写 settingsGroup: true。
+// 系统管理菜单由入口的 settingsGroup 声明决定。
 // 菜单顺序沿用原有视觉顺序，未列出的新入口按 allModules 顺序排在最后。
 const SETTINGS_ORDER = [
   'session-history',
@@ -971,12 +959,7 @@ const moduleIcons = {
       <path d="M4 11h4v4H4z" />
     </svg>
   `,
-  'ops-audit-evaluation': `
-    <svg viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M4 6.5h9M4 12h6M4 17.5h7" />
-      <path d="m14.5 15.5 2.2 2.2 4.3-4.3" />
-    </svg>
-  `,
+  ...Object.fromEntries(projectPanels.map(panel => [panel.id, panel.icon])),
   'evaluation-trajectory': `
     <svg viewBox="0 0 24 24" aria-hidden="true">
       <path d="M3.5 17.5 9 11l4 3.5 7.5-8" />
