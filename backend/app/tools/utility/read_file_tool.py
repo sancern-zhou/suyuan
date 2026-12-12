@@ -97,9 +97,9 @@ class ReadFileTool(LLMTool):
     # 建议分页行数（用于大文件提示；未显式传 limit 时不自动分页）
     DEFAULT_LIMIT = 1000
 
-    # 提示词与技能按层名称呼记忆（facts / memory / .dreams）。层名不是仓库根下的
+    # 提示词与技能按层名称呼记忆（facts / memory）。层名不是仓库根下的
     # 可读路径：读不到时要把模型引回索引链接，而不是让它换一个层名继续猜。
-    MEMORY_LAYER_NAMES = {"facts", "memory", ".dreams"}
+    MEMORY_LAYER_NAMES = {"facts", "memory"}
 
     # 模型可见正文预览的字符预算（与 llm_resume.content_preview 一致）
     CONTENT_PREVIEW_CHARS = 2000

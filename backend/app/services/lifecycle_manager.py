@@ -43,6 +43,16 @@ logger = structlog.get_logger()
 fetcher_scheduler = FetcherScheduler()
 # 注意：不再创建独立的 tool_registry，统一使用 global_tool_registry
 
+# 链路未完成的巡检管线（盘点与处置记录见 AGENTS.md「后台 fetcher 管线」）：证据包
+# 指向的技能文档不存在、组分站点映射未入库、event_conclusion.json 没有写入方，
+# 三个 fetcher 的小时级产物在仓内没有任何消费方。项目未声明 backend.fetchers 时
+# 不自动启用它们；显式声明后照常注册，补全链路或整条清除都不被堵死。
+INCOMPLETE_PIPELINE_FETCHERS = frozenset({
+    "city_pollution_event_monitor",
+    "air_quality_data_quality_monitor",
+    "fault_diagnosis",
+})
+
 def initialize_fetchers() -> bool:
     """
     初始化并启动数据获取后台
@@ -114,7 +124,16 @@ def _configured_fetchers(project_context):
             history_config, project_context.manifest.project
         )
     if configured is None:
-        selected = list(factories)
+        # 其余 fetcher 保留历史部署行为：未声明即启用（风清气智的济宁试点等依赖它）。
+        selected = [name for name in factories if name not in INCOMPLETE_PIPELINE_FETCHERS]
+        withheld = sorted(INCOMPLETE_PIPELINE_FETCHERS & factories.keys())
+        if withheld:
+            logger.warning(
+                "fetchers_withheld_incomplete_pipeline",
+                fetchers=withheld,
+                project=settings.project_id,
+                hint="declare them in backend.fetchers to register",
+            )
     else:
         selected = configured
 
