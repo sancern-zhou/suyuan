@@ -15,7 +15,7 @@ def build_ops_tool():
 def register_queries(registry, context):
     # 通用SQL执行工具
     try:
-        from app.tools.query.execute_sql_query.tool import ExecuteOpsSQLQueryTool, ExecuteSQLQueryTool, ExecuteTenderSQLQueryTool
+        from app.tools.query.execute_sql_query.tool import ExecuteSQLQueryTool, ExecuteTenderSQLQueryTool
         registry.register(ExecuteSQLQueryTool(project_id=context.manifest.project), priority=47)
         logger.info("tool_loaded", tool="execute_sql_query")
         registry.register(ExecuteTenderSQLQueryTool(), priority=47)
