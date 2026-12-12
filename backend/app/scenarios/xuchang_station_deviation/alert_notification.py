@@ -1,8 +1,8 @@
-"""Deterministic station-alert notification for Xuchang Scenario 1.
+"""Station-alert notification for Xuchang Scenario 1.
 
-推送文案由代码从证据包确定性渲染（2026-11-19 起收敛为 6 条目紧凑格式），
-不再经 LLM 生成：格式 100% 稳定、告警推送延迟更低。微信群 RPA 对以【开头
-的文案不叠加全局前缀，故标题固定为【浓度告警】。
+推送文案默认由 LLM 依据证据包生成 1~2 段精简总结（参考乡镇小时高值提醒），
+有质控关联才写质控，无则不写；LLM 失败时回退到确定性 6 条目紧凑格式兜底。
+微信群 RPA 对以【开头的文案不叠加全局前缀，故标题固定为【浓度告警】。
 """
 
 from __future__ import annotations
@@ -293,8 +293,8 @@ def _scoped_qc_records(alert: dict[str, Any], evidence: dict[str, Any]) -> list[
     return matched
 
 
-def _qc_clause(alerts: list[dict[str, Any]]) -> str:
-    """第 6 条质控关联：逐告警项（站点×因子）隔离判断，命中才说明可能有影响。"""
+def _qc_hits(alerts: list[dict[str, Any]]) -> dict[tuple[str, str], list[dict[str, Any]]]:
+    """逐告警项（站点×因子）隔离判断，只保留真正命中的质控标记记录。"""
     hits: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for item in alerts:
         alert = item.get("alert") or {}
@@ -303,6 +303,12 @@ def _qc_clause(alerts: list[dict[str, Any]]) -> str:
         matched = _scoped_qc_records(alert, item.get("evidence") or {})
         if matched:
             hits.setdefault((station, pollutant), []).extend(matched)
+    return hits
+
+
+def _qc_clause(alerts: list[dict[str, Any]]) -> str:
+    """第 6 条质控关联：命中才说明可能有影响。"""
+    hits = _qc_hits(alerts)
     if not hits:
         return "告警站点及因子均无质控标记记录"
     parts: list[str] = []
@@ -424,6 +430,176 @@ def compose_station_alert_message(package: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _compact_alert_item(alert: dict[str, Any]) -> dict[str, Any]:
+    """收敛单个告警为概括性事实，避免把逐站“较基线抬升X”喂给 LLM。"""
+    rule_type = str(alert.get("rule_type") or "")
+    rule = str(alert.get("rule") or "")
+    if not rule_type:
+        if rule.startswith("six_consecutive"):
+            rule_type = "continuous_rise"
+        elif "multi_station" in rule or "synchronous" in rule:
+            rule_type = "multi_station_rise"
+        elif rule.startswith("relative_deviation") or rule.startswith("spatial_outlier"):
+            rule_type = "spatial_outlier"
+        elif alert.get("measurement_granularity") == "5min":
+            rule_type = "sudden_rise"
+        else:
+            rule_type = "station_deviation"
+    pollutant = str(alert.get("target_pollutant") or "")
+    name = str(alert.get("station_name") or alert.get("station_id") or "未知站点")
+    detail = alert.get("detail") or {}
+    item: dict[str, Any] = {
+        "station_name": name,
+        "pollutant": pollutant,
+        "unit": _unit(pollutant),
+        "rule_type": rule_type,
+        "air_quality_level": alert.get("air_quality_level"),
+    }
+    if alert.get("is_upgrade"):
+        item["is_upgrade"] = True
+    if alert.get("is_renotify"):
+        item["is_renotify"] = True
+    if rule_type == "multi_station_rise":
+        involved = detail.get("involved_stations") or []
+        records = [
+            {
+                "station_name": str(entry.get("station_name") or entry.get("station_id") or name),
+                "station_value": entry.get("station_value"),
+            }
+            for entry in involved
+        ] or [{"station_name": name, "station_value": alert.get("station_value")}]
+        peak = max(records, key=lambda entry: float(entry.get("station_value") or 0))
+        item.update({
+            "involved_station_count": len(records),
+            "involved_station_names": [entry["station_name"] for entry in records],
+            "peak_station_name": peak["station_name"],
+            "peak_station_value": _dec(peak.get("station_value")),
+            "pattern": "一致偏高" if detail.get("path") == "co_deviation" else "同步抬升",
+        })
+    elif rule_type == "continuous_rise":
+        window = alert.get("rise_window_values") or []
+        if window:
+            item.update({
+                "rise_from": _dec(window[0]),
+                "rise_to": _dec(window[-1]),
+                "rise_slots": max(1, len(window) - 1),
+            })
+        if alert.get("total_rise_abs") is not None:
+            item["rise_total"] = _dec(alert.get("total_rise_abs"))
+    elif rule_type == "spatial_outlier":
+        for key in ("peer_mean", "absolute_delta", "deviation_percent"):
+            if alert.get(key) is not None:
+                item[key] = _dec(alert.get(key))
+    else:
+        item["station_value"] = _dec(alert.get("station_value"))
+        baseline, delta = detail.get("baseline"), detail.get("delta")
+        if delta is not None:
+            try:
+                material = abs(float(delta)) >= abs(float(baseline or 0)) * 0.3
+            except (TypeError, ValueError):
+                material = True
+            if material:
+                item["delta"] = _dec(delta)
+                if baseline is not None:
+                    item["baseline"] = _dec(baseline)
+    return item
+
+
+def build_station_alert_evidence(package: dict[str, Any]) -> dict[str, Any]:
+    """把证据包收敛成 LLM 可读的精简事实；无质控命中时不输出 qc 字段。"""
+    alerts = package.get("alerts") or []
+    if not alerts:
+        raise RuntimeError("证据包不含告警因子，无法生成通报")
+    primary = alerts[0].get("alert") or {}
+    first_evidence = alerts[0].get("evidence") or {}
+    occurred_at = str(primary.get("occurred_at") or package.get("occurred_at") or "")
+
+    station_names = [str(primary.get("station_name") or primary.get("station_id") or "未知站点")]
+    pollutants: list[str] = []
+    alert_items: list[dict[str, Any]] = []
+    for item in alerts:
+        alert = item.get("alert") or {}
+        compact = _compact_alert_item(alert)
+        for name in compact.get("involved_station_names") or []:
+            if name not in station_names:
+                station_names.append(name)
+        detail = alert.get("detail") or {}
+        for entry in detail.get("region_stations") or []:
+            name = str(entry.get("station_name") or entry.get("station_id") or "").strip()
+            if name and name not in station_names:
+                station_names.append(name)
+        pollutant = compact["pollutant"]
+        if pollutant and pollutant not in pollutants:
+            pollutants.append(pollutant)
+        alert_items.append(compact)
+
+    evidence: dict[str, Any] = {
+        "occurred_at": _fmt_time_cn(occurred_at),
+        "granularity": "小时数据" if str(primary.get("measurement_granularity")) == "hour" else "5分钟数据",
+        "station_names": station_names,
+        "pollutants": pollutants,
+        "alerts": alert_items,
+        "meteorology": _meteorology_clause(first_evidence, occurred_at),
+    }
+    qc_hits = _qc_hits(alerts)
+    if qc_hits:
+        qc_records: list[dict[str, Any]] = []
+        for (station, pollutant), records in qc_hits.items():
+            moments = [moment for moment in (_parse_moment(r.get("time")) for r in records) if moment]
+            qc_records.append({
+                "station_name": station,
+                "pollutant": pollutant,
+                "record_count": len(records),
+                "latest_time": max(moments).strftime("%m-%d %H:%M") if moments else None,
+            })
+        evidence["qc"] = qc_records
+    traffic_clauses = _traffic_clauses(alerts)
+    if traffic_clauses:
+        evidence["traffic"] = traffic_clauses
+    return evidence
+
+
+async def render_station_alert_message(
+    package: dict[str, Any], *, llm: Any | None = None
+) -> str:
+    """LLM 依据证据摘要生成 1~2 段精简提醒；无质控关联时不提及质控。"""
+    if llm is None:
+        from app.services.llm_service import llm_service
+        llm = llm_service
+    from app.scenarios.xuchang_pollution_cause.notification import _extract_response_text
+
+    evidence = json.dumps(build_station_alert_evidence(package), ensure_ascii=False, indent=2)
+    system = (
+        "你是许昌市空气质量浓度告警通报编辑。证据包是唯一事实来源，不得补充、推断或修改任何数字或站名。"
+        "请输出一条适合微信工作群的【浓度告警】，用一到两段话总结说明，全文约80至140个汉字，"
+        "不要编号、列表、JSON或Markdown，首行以【浓度告警】开头。"
+        "写法："
+        "首先交代告警时间、涉及站点、污染物和主要事实，只写代表站（浓度最高或抬升最大）的实测值；"
+        "多站同步抬升或一致偏高一律用“XX等N个站”概括，绝不逐站罗列，也不要写“各站较基线抬升X”这类逐站增量。"
+        "只有抬升幅度显著（接近翻倍或明显跃升）时才写基线对比；轻微增量（如1.0、2.0微克/立方米）不要写具体数值，"
+        "直接写“同步抬升”或“整体偏高”。"
+        "随后用一句话带出气象情况（温度、风向、风速）；meteorology 为“暂无可用气象观测”时如实写明，不得编造。"
+        "若证据包含 qc 字段，用一句话说明对应站点及因子存在质控标记记录、相关时段数据可能受运维质控影响、须与污染事实区分；"
+        "若证据没有 qc 字段，绝对不要提及质控、质控标记或运维质控。"
+        "若证据包含 traffic 字段，可一句话说明周边路况，并注明仅作现场排查参考、不作为污染来源判定依据；"
+        "若没有 traffic 字段则完全不写路况。"
+        "浓度单位以证据中 unit 为准，统一定点表达。"
+        "结尾可用一句话提示重点排查上风向及站点周边污染源、从严管控工地及扬尘源、落实道路保洁抑尘。"
+        "不要输出推理过程、证据包原文或与证据无关的内容。"
+    )
+    response = await llm.chat_anthropic(
+        [{"role": "user", "content": f"请根据证据生成浓度告警提醒：\n```json\n{evidence}\n```"}],
+        system=system,
+        max_tokens=600,
+    )
+    message = llm.clean_thinking_tags(_extract_response_text(response)).strip()
+    if not message:
+        raise RuntimeError("LLM 未生成浓度告警提醒")
+    if not message.startswith("【浓度告警】"):
+        message = "【浓度告警】" + message
+    return message
+
+
 def compose_station_alert_fallback_message(package: dict[str, Any]) -> str:
     """兼容旧调用点：文案已收敛为单一确定性渲染器。"""
     return compose_station_alert_message(package)
@@ -461,6 +637,7 @@ async def run_station_alert_workflow(
     execution: Any,
     event: Any,
     history_section: str | None = None,
+    message_renderer: Any | None = None,
 ) -> dict[str, Any]:
     """Read the episode evidence package, render the notice and broadcast it."""
     payload = (event.payload if event is not None else {}) or {}
@@ -469,7 +646,12 @@ async def run_station_alert_workflow(
         raise RuntimeError("事件 payload 缺少 evidence_package_path，工作流无法执行")
 
     package = await asyncio.to_thread(_load_package, package_path)
-    message = compose_station_alert_message(package)
+    renderer = message_renderer or render_station_alert_message
+    try:
+        message = await renderer(package)
+    except Exception:
+        logger.warning("xuchang_station_alert_llm_failed", exc_info=True)
+        message = compose_station_alert_message(package)
     media = await asyncio.to_thread(_collect_media, package)
 
     # 微信群 RPA 推送：文案定稿即入队（含证据附图路径），先于现有投递；
