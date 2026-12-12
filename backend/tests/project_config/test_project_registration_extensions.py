@@ -23,7 +23,15 @@ def test_extension_requires_a_local_package(monkeypatch):
 
 
 def test_extension_is_selected_by_registry_context(monkeypatch):
+    from app.tools.query.execute_sql_query.tool import ExecuteSQLQueryTool
+
     seen = []
+    project_sql = ExecuteSQLQueryTool(project_id="default")
+
+    def queries(registry, active):
+        registry.register(project_sql, priority=47)
+
+    monkeypatch.setattr("app.integrations.xcai_station_sql.xcai_connection_string", lambda: "configured")
     context = load_project_context("default")
 
     def register(registry, active):
@@ -32,12 +40,13 @@ def test_extension_is_selected_by_registry_context(monkeypatch):
 
     def load(project, package):
         assert (project, package) == ("default", "tools")
-        return SimpleNamespace(REGISTRARS={"audit": register, "reports": register})
+        return SimpleNamespace(REGISTRARS={"queries": queries, "audit": register, "reports": register})
 
     monkeypatch.setattr(tools, "load_extension", load)
     registry = tools.create_global_tool_registry(context)
     assert len(seen) == 2
-    assert "ops_audit_inspect" in seen[0]
+    assert registry.get_tool("execute_sql_query") is project_sql
+    assert "execute_postgres_sql_query" in seen[0]
     assert "ops_audit_retrospective_stats" not in seen[0]
     assert "ops_audit_retrospective_stats" in seen[1]
     assert "knowledge_graph_query" in seen[1]
