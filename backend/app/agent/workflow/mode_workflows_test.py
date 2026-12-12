@@ -201,6 +201,8 @@ def test_normalization_advances_after_repair_budget_exhausted():
 def test_agent_runtime_filters_tools_by_fixed_workflow_phase():
     runtime = object.__new__(AgentRuntime)
     runtime.config = SimpleNamespace(extra_tool_names=None)
+    # _allowed_tool_names_for_state 末尾会做管理员工具裁剪，需要 executor 存在。
+    runtime.executor = SimpleNamespace(tool_registry={})
     state = RunState(session_id="session", user_query="query", mode="query_monitoring")
 
     acquire_tools = runtime._allowed_tool_names_for_state(state)
@@ -261,3 +263,30 @@ def test_deliver_prompt_mentions_submit_result_when_injected():
 
     without_submit = render_phase_prompt(definition, deliver, has_submit_result=False)
     assert "tools 为空" in without_submit
+
+
+def test_phase_prompt_lists_visible_tools_to_align_with_schema():
+    """提示显式列出本阶段可见工具，避免模型凭记忆调用已被过滤的工具。"""
+    definition = get_mode_workflow("query_monitoring")
+    prompt = render_phase_prompt(definition, {"phase_index": 0})
+    assert "本阶段可见工具：" in prompt
+    assert "execute_sql_query" in prompt
+    assert "execute_crawler_sql_query" in prompt
+
+
+def test_blocked_observation_recalls_allowed_tools():
+    """阶段越权错误要回传本阶段合法工具，模型下一步即可改用而非原地重试。"""
+    runtime = AgentRuntime.__new__(AgentRuntime)
+    runtime.config = SimpleNamespace(extra_tool_names=None)
+    state = RunState(session_id="fw-test", user_query="取数", mode="query_monitoring")
+    state.fixed_workflow_progress = {"phase_index": 1}
+
+    observation = runtime._fixed_workflow_blocked_observation(
+        state,
+        {"type": "TOOL_CALL", "tool": "execute_crawler_sql_query", "args": {"sql": "SELECT 1"}},
+    )
+
+    assert observation is not None
+    assert "execute_crawler_sql_query" in observation["data"]["blocked_tools"]
+    assert "execute_python" in observation["data"]["allowed_tools"]
+    assert "本阶段可见工具" in observation["summary"]

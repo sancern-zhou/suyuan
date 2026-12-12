@@ -125,6 +125,10 @@ class RunState:
     # 上下文预算超限后的强制压缩次数（本地硬预算拦截与 provider 溢出共用）；
     # 封顶防止"压缩仍不够→每轮重跑"的无界循环。
     context_budget_compactions: int = 0
+    # 本运行内确定性只读工具的结果缓存：键为 (tool, 规范化参数) 指纹，值为
+    # 成功结果。相同调用再次出现时直接复用，避免重复取数/重复执行浪费轮次
+    # 与上下文（轨迹评测里记为冗余调用）。
+    tool_result_cache: Dict[str, Dict[str, Any]] = field(default_factory=dict)
 
     def timestamp(self) -> str:
         return datetime.now().isoformat()
