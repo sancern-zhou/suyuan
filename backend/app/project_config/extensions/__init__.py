@@ -9,9 +9,13 @@ _PROJECTS = repository_root() / "projects"
 __path__ = [str(_PROJECTS)]
 
 
-def project_fetchers(project: str) -> dict:
+def project_fetchers(project: str, *, explicit: bool) -> dict:
     """仅加载指定项目的 backend/fetchers 包。包内导入错误直接上报。"""
     validate_identifier(project)
     if not (_PROJECTS / project / "backend" / "fetchers" / "__init__.py").is_file():
         return {}
-    return import_module(f"{__name__}.{project}.backend.fetchers").FETCHERS
+    package = import_module(f"{__name__}.{project}.backend.fetchers")
+    # 旧部署未声明 fetchers 时，全量调度只覆盖明确允许默认启用的项目包。
+    if not explicit and not getattr(package, "REGISTER_BY_DEFAULT", False):
+        return {}
+    return package.FETCHERS
