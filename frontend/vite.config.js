@@ -1,4 +1,5 @@
 import { defineConfig, loadEnv } from 'vite'
+import { existsSync } from 'node:fs'
 import vue from '@vitejs/plugin-vue'
 import { resolve } from 'path'
 import { loadProjectBuildConfig } from './scripts/projectManifest.mjs'
@@ -17,6 +18,7 @@ export default defineConfig(({ mode }) => {
     projectId: env.PROJECT || 'default',
     repoRoot: resolve(__dirname, '..')
   })
+  const management = resolve(__dirname, 'src/projects', projectConfig.project, 'management.js')
   return {
     base: env.VITE_APP_BASE_PATH || '/',
     build: {
@@ -40,6 +42,7 @@ export default defineConfig(({ mode }) => {
     ],
     resolve: {
       alias: {
+        '#project-management': existsSync(management) ? management : resolve(__dirname, 'src/config/noProjectPanels.js'),
         '@': resolve(__dirname, 'src')
       }
     },

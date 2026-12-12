@@ -210,8 +210,9 @@
             @close="$emit('close-management-panel')"
           />
 
-          <OpsAuditEvaluationPanel
-            v-else-if="managementPanel === 'ops-audit-evaluation'"
+          <component
+            v-else-if="activeProjectPanel"
+            :is="activeProjectPanel.component"
             @close="$emit('close-management-panel')"
           />
 
@@ -295,6 +296,7 @@
 </template>
 
 <script setup>
+import { projectPanels } from '@/config/projectPanels.js'
 import { defineAsyncComponent, ref, computed, watch, onBeforeUnmount } from 'vue'
 import { listSessionWorkflows } from '@/services/workflowApi.js'
 import AssistantSidebar from '@/components/AssistantSidebar.vue'
@@ -314,7 +316,6 @@ import SessionHistoryPanel from '@/components/management/SessionHistoryPanel.vue
 import SharedConversationsPanel from '@/components/management/SharedConversationsPanel.vue'
 import PlatformGuidePanel from '@/components/management/PlatformGuidePanel.vue'
 import ToolsManagementPanel from '@/components/management/ToolsManagementPanel.vue'
-import OpsAuditEvaluationPanel from '@/components/management/OpsAuditEvaluationPanel.vue'
 import EvaluationTrajectoryPanel from '@/components/management/EvaluationTrajectoryPanel.vue'
 import SkillsManagementPanel from '@/components/management/SkillsManagementPanel.vue'
 import PluginManagementPanel from '@/components/management/PluginManagementPanel.vue'
@@ -331,6 +332,9 @@ const TaskSchedulerCenter = ['jiangsu-ops', 'guangdong'].includes(projectConfig.
 
 const auth = useAuthStore()
 const isAdmin = computed(() => isAdminUser(auth.user))
+const activeProjectPanel = computed(() => projectPanels.find(panel =>
+  panel.id === props.managementPanel && (!panel.adminOnly || isAdmin.value)
+))
 
 // 共享对话报告停靠面板：与聊天右侧面板同款交互（拖拽调宽/展开收起/新窗口）
 const sharedReportView = ref(null)
