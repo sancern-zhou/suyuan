@@ -28,6 +28,17 @@ function definition(overrides = {}) {
 
 afterEach(() => resetWorkbenches())
 
+test('stageLabels 只认已知阶段且不能为空对象', () => {
+  const withLabels = definition({ queue: { ...definition().queue, stageLabels: { review: '待我处理', working: '待研判' } } })
+  assert.deepEqual(validateWorkbenchDefinition(withLabels), [])
+  const unknown = validateWorkbenchDefinition(definition({ queue: { ...definition().queue, stageLabels: { mystery: '未知' } } }))
+  assert.ok(unknown.join('').includes('queue.stageLabels.mystery 不是已知阶段'))
+  const empty = validateWorkbenchDefinition(definition({ queue: { ...definition().queue, stageLabels: {} } }))
+  assert.ok(empty.join('').includes('不能为空对象'))
+  const badLabel = validateWorkbenchDefinition(definition({ queue: { ...definition().queue, stageLabels: { review: '  ' } } }))
+  assert.ok(badLabel.join('').includes('必须是非空字符串'))
+})
+
 test('合法定义可以注册，并按 id 读取', () => {
   const demo = definition()
   assert.equal(registerWorkbench(demo), demo)

@@ -440,7 +440,7 @@ const eventRowOf = record => {
   return {
     event_id: record.subject_id, event_name: record.title, site_name: record.site_name, site_id: record.subject_id,
     event_type: record.event_type || '疑似仪器故障', ai_suggested_level: record.level || 'P2',
-    review_state: reviewState, stage: { awaiting_review: 'review', rerunning: 'working', rejected: 'blocked', rerun_failed: 'blocked', archived: 'done' }[reviewState],
+    review_state: reviewState, stage: { awaiting_review: 'review', rerunning: 'working', rejected: 'working', rerun_failed: 'working', archived: 'done' }[reviewState],
     status, event_status: eventStatus, review_id: record.review_id, review_version: record.version,
     review_status: record.status, decision: record.decision, ai_summary: record.summary, updated_at: record.updated_at,
     dispatch_draft: detail.dispatch_draft, platform_order_code: record.platform_order_code || null,
@@ -745,10 +745,16 @@ test('故障工单审核：队列浮层、左栏原始工单与详情信息', as
   await expect(rows.first()).toContainText('FA-3')
   await expect(rows.first()).toContainText('建议退回')
 
-  // 平台列表口径的筛选：阶段、站点、审核状态都在队列页直出
-  await page.locator('.wbq-filter', { hasText: '阶段' }).locator('select').selectOption('done')
+  // 平台列表口径的筛选：阶段是用户口径的三个选项（内部研判状态不出现），站点、审核状态在队列页直出
+  const stageSelect = page.locator('.wbq-filter', { hasText: '阶段' }).locator('select')
+  await expect(stageSelect.locator('option')).toHaveText(['未结束', '待我处理', '待研判', '已完成', '全部阶段'])
+  await stageSelect.selectOption('working')
+  await expect(rows).toHaveCount(1)
+  await stageSelect.selectOption('review')
+  await expect(rows).toHaveCount(2)
+  await stageSelect.selectOption('done')
   await expect(rows).toHaveCount(0)
-  await page.locator('.wbq-filter', { hasText: '阶段' }).locator('select').selectOption('')
+  await stageSelect.selectOption('')
   await expect(rows).toHaveCount(3)
   const siteFilter = page.locator('.wbq-filter', { hasText: '站点' }).locator('select')
   await siteFilter.selectOption('兴化站')
@@ -1308,8 +1314,8 @@ test('故障工单首页：对照开关与气象组合随工单复位', async ({
   await expect(windToggle).toHaveAttribute('aria-pressed', 'true')
   await expect(climateToggle).toHaveAttribute('aria-pressed', 'true')
   await expect(plot.locator('.fault-track-heading strong')).toHaveText(['NO', '风速与风向', '温湿压'])
-  // 温湿压组合行：温度为主曲线，湿度共轴、大气压右轴；风速与风向行的风向是箭头伴随序列
-  await expect(plot.locator('.fault-track').nth(2).locator('.fault-track-companion')).toHaveText(['湿度（%）', '大气压（hPa）'])
+  // 温湿压组合行：三条曲线都在图例里点名列出（温度不靠标题后的单位去猜），风速与风向行的风向是箭头伴随序列
+  await expect(plot.locator('.fault-track').nth(2).locator('.fault-track-companion')).toHaveText(['温度（°C）', '湿度（%）', '大气压（hPa）'])
   await expect(plot.locator('.fault-track').nth(1).locator('.fault-track-companion')).toHaveText(['风向（°）'])
   await expect(plot.locator('.fault-track').nth(1)).not.toContainText('同站互证')
   // 关掉温湿压：行减少，开关状态同步
@@ -1413,6 +1419,9 @@ test('智能事件研判：队列内派单 / 事件反馈 / 归档，行状态�
   // 队列表格与故障工单同版式，再加事件类型与建议等级
   await expect(page.locator('.wbq-head span')).toHaveText(
     ['站点', '事件', '事件类型', '建议等级', 'AI 建议', '事件状态', '更新时间', '操作'])
+  // 阶段是用户口径的三个选项：待我处理 = 需要派单/反馈/归档的事件
+  await expect(page.locator('.wbq-filter', { hasText: '阶段' }).locator('select').locator('option')).toHaveText(
+    ['未结束', '待我处理', '待研判', '已完成', '全部阶段'])
   await expect(rows).toHaveCount(2)
 
   // 待复核：派单 / 事件反馈 / 归档 / 详情都在行内；已派单的泰兴站（待反馈）不再有派单
@@ -1681,6 +1690,12 @@ test('筛选条件：时间默认最近一周，核心条件一行、进阶条�
   const rows = page.locator('.wbq-option')
   await expect(rows).toHaveCount(1)
   await expect(rows.first()).toContainText('FA-2')
+
+  // 无建议：还没出结论的行（待研判的 FA-1）可以单独筛出来
+  await page.locator('.wbq-more').click()
+  await page.locator('.wbq-filter', { hasText: '审核建议' }).locator('select').selectOption('none')
+  await expect(rows).toHaveCount(1)
+  await expect(rows.first()).toContainText('FA-1')
   expect(errors).toEqual([])
   expect(unexpected).toEqual([])
 })

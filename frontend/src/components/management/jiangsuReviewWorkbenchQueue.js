@@ -23,25 +23,33 @@ export const IMPACT_DECISION_LABELS = {
   not_applicable: '不适用', needs_evidence: '需要补证'
 }
 
+// 用户口径三个阶段：待我处理（AI 已出结论，等人工反馈/归档）、待研判（AI 还没出结论，含排队、
+// 研判中、失败重跑）、已完成。研判排队/研判中/失败是内部状态，不作为阶段暴露给用户，
+// 行上的"审核状态"列仍显示具体状态
 const WORK_ORDER_STAGE_BY_STATE = {
-  awaiting_judgment: 'queued', awaiting_review: 'review', passed: 'done',
-  rerun_queued: 'queued', rerun_running: 'working', rerun_failed: 'blocked', legacy_rejected: 'done'
+  awaiting_judgment: 'working', awaiting_review: 'review', passed: 'done',
+  rerun_queued: 'working', rerun_running: 'working', rerun_failed: 'working', legacy_rejected: 'done'
 }
 export const workOrderStageOf = order => WORK_ORDER_STAGE_BY_STATE[order?.review_state]
 
-// 智能事件的审核状态（后端 jiangsu_smart_event_workbench.REVIEW_STATES）归并到工作台阶段，
-// 与故障工单同一套阶段词表：等人处置 → review，增量研判中 → working，已退回/研判失败 → blocked，已归档 → done。
+// 用户口径与故障工单一致（待我处理 = 需要派单/反馈/归档的事件）：已退回会自动增量研判、
+// 研判失败要重跑，都归入"待研判"，不单独暴露"受阻"
 export const SMART_EVENT_STAGE_BY_STATE = Object.freeze({
   awaiting_review: 'review',
   rerunning: 'working',
-  rejected: 'blocked',
-  rerun_failed: 'blocked',
+  rejected: 'working',
+  rerun_failed: 'working',
   archived: 'done'
 })
+
+// 阶段筛选的用户口径：骨架默认词表（待开始/处理中/受阻）是任务调度场景的通用词，审核队列不用
+export const REVIEW_STAGE_LABELS = Object.freeze({ review: '待我处理', working: '待研判', done: '已完成' })
 
 // 核心条件留在第一行：搜索、站点、状态、时间与阶段；审核建议、数据处置/事件类型收进「展开筛选」的第二行。
 const KEYWORD_FILTER = { key: 'keyword', label: '搜索', type: 'text', placeholder: '搜索站点、标题或编号' }
 const DECISION_FILTER = { key: 'decision', label: '审核建议', type: 'select', options: REVIEW_DECISION_LABELS, advanced: true }
+// 工单有还没出结论的行（待研判）：加"无建议"把它们筛出来；智能事件的结论必填，不需要
+const WORK_ORDER_DECISION_FILTER = { ...DECISION_FILTER, options: { ...REVIEW_DECISION_LABELS, none: '无建议' } }
 const DATE_FILTER = { key: 'dateRange', label: '完成日期', type: 'dateRange', initial: recentWeekRange }
 
 // 站点与审核状态沿用平台工单列表的筛选项口径，选项来自每次取数时的全量工单
@@ -63,7 +71,7 @@ const workOrderQueueFilters = ({ siteOptions, statusOptions }) => [
   { ...KEYWORD_FILTER, placeholder: '搜索工单号、站点或标题' },
   { key: 'site', label: '站点', type: 'select', options: siteOptions },
   { key: 'status', label: '审核状态', type: 'select', options: statusOptions },
-  DECISION_FILTER,
+  WORK_ORDER_DECISION_FILTER,
   { key: 'impact', label: '数据处置', type: 'select', options: IMPACT_DECISION_LABELS, advanced: true },
   { ...DATE_FILTER, label: '更新时间' }
 ]
@@ -148,7 +156,11 @@ function matchesWorkOrderFilters(order, filters) {
     .some(value => String(value ?? '').toLowerCase().includes(keyword))) return false
   if (filters.site && (order.site_name || order.site_id || '') !== filters.site) return false
   if (filters.status && workOrderReviewStatus(order) !== filters.status) return false
-  if (filters.decision && order.decision !== filters.decision) return false
+  if (filters.decision) {
+    // "无建议"筛出还没出结论的行（待研判）
+    const matched = filters.decision === 'none' ? !order.decision : order.decision === filters.decision
+    if (!matched) return false
+  }
   if (filters.impact && !order.data_impact_decisions?.includes(filters.impact)) return false
   const { start, end } = filters.dateRange || {}
   if (!start && !end) return true
@@ -193,6 +205,7 @@ export function createWorkOrderReviewQueue(loadOrders) {
       statusOptions: () => optionUniverse.statuses
     }),
     stageOf: item => workOrderStageOf(item.review),
+    stageLabels: REVIEW_STAGE_LABELS,
     columns: WORK_ORDER_QUEUE_COLUMNS,
     rowActions: WORK_ORDER_ROW_ACTIONS
   }
@@ -354,6 +367,7 @@ export function createSmartEventReviewQueue(loadEvents) {
       DATE_FILTER
     ],
     stageOf: item => item.stage,
+    stageLabels: REVIEW_STAGE_LABELS,
     columns: SMART_EVENT_QUEUE_COLUMNS,
     rowActions: SMART_EVENT_ROW_ACTIONS
   }

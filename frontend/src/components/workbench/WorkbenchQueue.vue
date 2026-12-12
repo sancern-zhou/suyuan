@@ -59,8 +59,8 @@
         <span>阶段</span>
         <select :value="wb.stageFilter" aria-label="阶段筛选" @change="wb.setStageFilter($event.target.value)">
           <option value="">未结束</option>
+          <option v-for="option in stageOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
           <option value="all">全部阶段</option>
-          <option v-for="stage in WORKBENCH_STAGES" :key="stage" :value="stage">{{ WORKBENCH_STAGE_LABELS[stage] }}</option>
         </select>
       </label>
       <button
@@ -227,6 +227,9 @@ const props = defineProps({
   columns: { type: Array, default: () => [] },
   // 行内操作（通过/不通过/详情等）：声明了就在表格末尾追加「操作」列。
   rowActions: { type: Array, default: () => [] },
+  // 阶段筛选的用户口径：场景声明 { 内部阶段: 展示文案 }，只显示声明的阶段；
+  // 不声明时退回骨架词表的全部阶段（任务调度场景的通用词）。
+  stageLabels: { type: Object, default: null },
   // 平台风格皮肤：队列优先的工作台用（蓝灰表格、中性文字、描边操作按钮）。
   platform: Boolean
 })
@@ -250,6 +253,12 @@ const columns = computed(() => {
 const advancedOpen = ref(false)
 const isSearchFilter = filter => filter.type === 'text' && filter.key === 'keyword'
 const hasSearchFilter = computed(() => filterDefs.value.some(isSearchFilter))
+// 阶段选项：场景声明了 stageLabels 就只显示声明的阶段（用户口径），否则是骨架词表的全部阶段
+const stageOptions = computed(() => {
+  const labels = props.stageLabels
+  const stages = labels ? WORKBENCH_STAGES.filter(stage => labels[stage]) : [...WORKBENCH_STAGES]
+  return stages.map(stage => ({ value: stage, label: labels?.[stage] || WORKBENCH_STAGE_LABELS[stage] }))
+})
 // 平台皮肤只把核心条件放第一行，标了 advanced 的条件收进「展开筛选」；
 // 非平台皮肤沿用原来的口径：除搜索外都算进阶。
 const advancedFilters = computed(() => (props.platform

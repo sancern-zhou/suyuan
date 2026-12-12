@@ -40,7 +40,8 @@ const order = overrides => ({
 })
 
 test('工单阶段由 review_state 推导，中文状态仅用于展示', () => {
-  const stages = ['queued', 'review', 'done', 'queued', 'working', 'blocked', 'done']
+  // 用户口径三个阶段：研判排队/研判中/失败都归"待研判"（working），不再暴露 queued/blocked
+  const stages = ['working', 'review', 'done', 'working', 'working', 'working', 'done']
   assert.deepEqual(Object.keys(WORK_ORDER_REVIEW_STATUS).map(review_state => workOrderStageOf(order({ review_state }))), stages)
   assert.equal(workOrderStageOf(order({ review_state: 'mystery' })), undefined)
 })
@@ -75,19 +76,42 @@ test('AI 关键理由优先取新字段，历史包回退到审核意见或摘�
   assert.equal(workOrderJudgmentReason(null), '')
 })
 
-test('智能事件的审核状态归并到工作台阶段，与故障工单同一套阶段词表', () => {
+test('智能事件的审核状态归并到工作台阶段，与故障工单同一套用户口径', () => {
   assert.deepEqual(SMART_EVENT_STAGE_BY_STATE, {
-    awaiting_review: 'review', rerunning: 'working', rejected: 'blocked', rerun_failed: 'blocked', archived: 'done'
+    awaiting_review: 'review', rerunning: 'working', rejected: 'working', rerun_failed: 'working', archived: 'done'
   })
   const stateRow = review_state => ({ event_id: 'EVT1', review_state })
   assert.equal(toSmartEventItem(stateRow('awaiting_review')).stage, 'review')
   assert.equal(toSmartEventItem(stateRow('rerunning')).stage, 'working')
-  assert.equal(toSmartEventItem(stateRow('rejected')).stage, 'blocked')
+  // 已退回会自动增量研判、研判失败要重跑：都归"待研判"，不暴露"受阻"
+  assert.equal(toSmartEventItem(stateRow('rejected')).stage, 'working')
+  assert.equal(toSmartEventItem(stateRow('rerun_failed')).stage, 'working')
   assert.equal(toSmartEventItem(stateRow('archived')).stage, 'done')
-  // 智能事件队列只收已出研判的事件，没有"待开始"的行
+  // 智能事件队列只收已出研判的事件，没有"待开始"的行；也不会出现"受阻"
   assert.equal(Object.values(SMART_EVENT_STAGE_BY_STATE).includes('queued'), false)
+  assert.equal(Object.values(SMART_EVENT_STAGE_BY_STATE).includes('blocked'), false)
   assert.throws(() => toSmartEventItem(stateRow('mystery')), /审核状态无效：mystery/)
   assert.throws(() => toSmartEventItem({ review_state: 'archived' }), /缺少 event_id/)
+})
+
+test('阶段筛选是用户口径的三个选项，工单可筛无建议', async () => {
+  const workOrder = createWorkOrderReviewQueue(async () => ({ orders: [], total: 0 }))
+  const smartEvent = createSmartEventReviewQueue(async () => ({ events: [], total: 0, counts: {} }))
+  for (const queue of [workOrder, smartEvent]) {
+    assert.deepEqual(queue.stageLabels, { review: '待我处理', working: '待研判', done: '已完成' })
+  }
+  // 工单：还没出结论的行（待研判）用"无建议"筛出来；其余按建议正常筛
+  const rows = [
+    order({ working_order_code: 'FA-A', review_state: 'awaiting_judgment', review_id: null, review_version: null, decision: null }),
+    order({ working_order_code: 'FA-B', decision: 'approve' })
+  ]
+  const queue = createWorkOrderReviewQueue(async () => ({ orders: rows, total: rows.length }))
+  const none = await queue.fetch({ filters: { decision: 'none' }, stage: '', offset: 0, limit: 10 })
+  assert.deepEqual(none.items.map(item => item.subjectId), ['FA-A'])
+  const approve = await queue.fetch({ filters: { decision: 'approve' }, stage: '', offset: 0, limit: 10 })
+  assert.deepEqual(approve.items.map(item => item.subjectId), ['FA-B'])
+  // 智能事件的结论必填，筛选不提供"无建议"
+  assert.equal(smartEvent.filters.find(filter => filter.key === 'decision').options.none, undefined)
 })
 
 test('工单队列读完后端 200 条一页的列表，以工单号去重、全局排序再切分前端页', async () => {
@@ -105,7 +129,7 @@ test('工单队列读完后端 200 条一页的列表，以工单号去重、全
   assert.deepEqual(requests, [{ limit: 200, offset: 0 }, { limit: 200, offset: 200 }])
   assert.deepEqual(pending.items.map(item => item.subjectId), ['FA-3', 'FA-2'])
   assert.equal(pending.total, 2)
-  assert.deepEqual(pending.counts, { review: 1, blocked: 0, working: 0, queued: 1, done: 199 })
+  assert.deepEqual(pending.counts, { review: 1, blocked: 0, working: 1, queued: 0, done: 199 })
   assert.equal(pending.items[0].reviewId, 'r3')
   assert.equal(pending.items[0].site, '泰兴站')
   assert.equal(queue.stageOf(pending.items[0]), 'review')

@@ -63,6 +63,7 @@
             :filters="definition.queue.filters || []"
             :columns="definition.queue.columns || []"
             :row-actions="definition.queue.rowActions || []"
+            :stage-labels="definition.queue.stageLabels || null"
           />
         </div>
       </div>
@@ -91,6 +92,7 @@
           :filters="definition.queue.filters || []"
           :columns="definition.queue.columns || []"
           :row-actions="definition.queue.rowActions || []"
+          :stage-labels="definition.queue.stageLabels || null"
         />
       </aside>
       <WidthResizer v-if="!queueOverlay && !wb.layout.queueCollapsed" @start-drag="startDrag('queue')" @reset="wb.resetLayout()" />
@@ -107,6 +109,7 @@
             :filters="definition.queue.filters || []"
             :columns="definition.queue.columns || []"
             :row-actions="definition.queue.rowActions || []"
+            :stage-labels="definition.queue.stageLabels || null"
             platform
             @open="openDetail"
           />
@@ -140,6 +143,7 @@
               :filters="definition.queue.filters || []"
               :columns="definition.queue.columns || []"
               :row-actions="definition.queue.rowActions || []"
+              :stage-labels="definition.queue.stageLabels || null"
               platform
               @open="openDetail"
             />

@@ -6,7 +6,7 @@ const isComponent = value => typeof value === 'function' || Boolean(value && typ
 
 const FILTER_TYPES = Object.freeze(['select', 'text', 'date', 'dateRange'])
 
-import { ACTION_FIELD_TYPES } from './workbenchCore.js'
+import { ACTION_FIELD_TYPES, WORKBENCH_STAGES } from './workbenchCore.js'
 
 // 返回问题列表而不是逐个抛错，接入时一次看全。
 export function validateWorkbenchDefinition(definition) {
@@ -33,6 +33,18 @@ export function validateWorkbenchDefinition(definition) {
     problems.push('queue.first 必须是布尔值')
   }
   if (queue?.filters !== undefined && !Array.isArray(queue.filters)) problems.push('queue.filters 必须是数组')
+  // 阶段筛选的用户口径：声明了就只显示这些阶段（键必须是骨架词表里的内部阶段，值是展示文案）
+  if (queue?.stageLabels !== undefined) {
+    if (!queue.stageLabels || typeof queue.stageLabels !== 'object' || Array.isArray(queue.stageLabels)) {
+      problems.push('queue.stageLabels 必须是对象')
+    } else {
+      if (!Object.keys(queue.stageLabels).length) problems.push('queue.stageLabels 不能为空对象')
+      for (const [stage, label] of Object.entries(queue.stageLabels)) {
+        if (!WORKBENCH_STAGES.includes(stage)) problems.push(`queue.stageLabels.${stage} 不是已知阶段（${WORKBENCH_STAGES.join(' / ')}）`)
+        if (typeof label !== 'string' || !label.trim()) problems.push(`queue.stageLabels.${stage} 必须是非空字符串`)
+      }
+    }
+  }
   for (const [index, filter] of (queue?.filters || []).entries()) {
     if (typeof filter?.key !== 'string' || !filter.key) problems.push(`queue.filters[${index}].key 必须是非空字符串`)
     if (typeof filter?.label !== 'string' || !filter.label) problems.push(`queue.filters[${index}].label 必须是非空字符串`)
