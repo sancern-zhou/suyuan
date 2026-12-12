@@ -1,10 +1,4 @@
-"""Service entrypoints for operations work order audits.
-
-This module gives the application a stable service API for the current
-deterministic audit chain. The implementation reuses the offline script for
-now so the data extraction and rules stay identical while the Agent tool and
-future scheduler integration are wired up.
-"""
+"""工单审核服务入口。取数、规则执行和结果检查由 ops_audit 模块负责。"""
 
 from __future__ import annotations
 
@@ -14,13 +8,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 
-import structlog
-
 from app.services.ops_work_order_audit_engine import (
     OUTPUT_DIR,
 )
 from app.services.ops_audit.dataset_fetcher import (
     DatasetFetchRequest,
+    _dataset_coverage,
     fetch_ops_audit_dataset as modular_fetch_ops_audit_dataset,
 )
 from app.services.ops_audit.rule_engine import (
@@ -28,9 +21,6 @@ from app.services.ops_audit.rule_engine import (
     list_rule_catalog as modular_list_rule_catalog,
     run_rule_engine as modular_run_rule_engine,
 )
-
-logger = structlog.get_logger()
-
 
 RULE_CATALOG = [
     {
@@ -375,33 +365,16 @@ def run_ops_work_order_deterministic_audit(
     """
 
     config = config or OpsWorkOrderAuditConfig()
+    fetch_result = None
     if config.input_dataset_path:
         dataset_path = config.input_dataset_path.resolve()
-        dataset = json.loads(dataset_path.read_text(encoding="utf-8"))
-        result = modular_run_rule_engine(
-            dataset,
-            output_dir=config.output_dir or OUTPUT_DIR,
-            persist_outputs=config.persist_outputs,
-            evidence_level="summary",
-            enable_visual=config.enable_visual,
-            enable_non_visual=config.enable_non_visual,
-            visual_rule_id=config.visual_rule_id,
-        )
-        result["generated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        result["coverage"] = _dataset_coverage(dataset)
-        result["paths"] = {
-            "output_dir": str((config.output_dir or OUTPUT_DIR).resolve()),
-            "dataset": str(dataset_path),
-            "audit_json": result.get("audit_result_path"),
-            "semantic_candidates": result.get("semantic_candidates_path"),
-            "semantic_review_tasks": result.get("semantic_review_tasks_path"),
-        }
-        return result
+    else:
+        fetch_result = fetch_ops_audit_dataset(config)
+        dataset_path = Path(fetch_result["dataset_path"])
 
-    fetch_result = fetch_ops_audit_dataset(config)
-    dataset_path = Path(fetch_result["dataset_path"])
+    dataset = json.loads(dataset_path.read_text(encoding="utf-8"))
     result = modular_run_rule_engine(
-        json.loads(dataset_path.read_text(encoding="utf-8")),
+        dataset,
         output_dir=config.output_dir or OUTPUT_DIR,
         persist_outputs=config.persist_outputs,
         evidence_level="summary",
@@ -410,267 +383,18 @@ def run_ops_work_order_deterministic_audit(
         visual_rule_id=config.visual_rule_id,
     )
     result["generated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    result["audit_window"] = fetch_result.get("audit_window")
-    result["coverage"] = fetch_result.get("coverage")
+    if fetch_result is None:
+        result["coverage"] = _dataset_coverage(dataset)
+    else:
+        result["audit_window"] = fetch_result.get("audit_window")
+        result["coverage"] = fetch_result.get("coverage")
     result["paths"] = {
         "output_dir": str((config.output_dir or OUTPUT_DIR).resolve()),
         "dataset": str(dataset_path),
         "audit_json": result.get("audit_result_path"),
         "semantic_candidates": result.get("semantic_candidates_path"),
         "semantic_review_tasks": result.get("semantic_review_tasks_path"),
-        "report_input": result.get("report_input_path"),
     }
+    if fetch_result is not None:
+        result["paths"]["report_input"] = result.get("report_input_path")
     return result
-
-
-def _count_field(records: list[dict[str, Any]], field: str) -> dict[str, int]:
-    counts: dict[str, int] = {}
-    for record in records:
-        key = str(record.get(field) or "<空>")
-        counts[key] = counts.get(key, 0) + 1
-    return counts
-
-
-def _dataset_coverage(dataset: dict[str, Any]) -> dict[str, Any]:
-    orders = dataset.get("orders", [])
-    create_times = sorted(
-        str(order.get("CREATETIME")) for order in orders if order.get("CREATETIME")
-    )
-    finish_times = sorted(
-        str(order.get("FINISHTIME")) for order in orders if order.get("FINISHTIME")
-    )
-    station_ids = {str(order.get("STATIONID")) for order in orders if order.get("STATIONID")}
-    return {
-        "query_info": dataset.get("query_info", {}),
-        "actual_create_time_start": create_times[0] if create_times else None,
-        "actual_create_time_end": create_times[-1] if create_times else None,
-        "actual_finish_time_start": finish_times[0] if finish_times else None,
-        "actual_finish_time_end": finish_times[-1] if finish_times else None,
-        "station_count": len(station_ids),
-        "station_sample": sorted(station_ids)[:20],
-        "has_orders": bool(orders),
-    }
-
-
-def _business_review_summary(audit: dict[str, Any]) -> dict[str, Any]:
-    records = audit.get("records", [])
-    confirmed_rules: dict[str, dict[str, Any]] = {}
-    candidate_rules: dict[str, dict[str, Any]] = {}
-    calibration_rules: dict[str, dict[str, Any]] = {}
-
-    for record in records:
-        for issue in record.get("issues", []):
-            target = candidate_rules
-            assessment = issue.get("assessment")
-            if assessment == "deterministic_issue":
-                target = confirmed_rules
-            rule_id = issue.get("rule_id") or "<unknown>"
-            entry = target.setdefault(
-                rule_id,
-                {
-                    "rule_id": rule_id,
-                    "message": issue.get("message"),
-                    "severity": issue.get("severity"),
-                    "category": issue.get("category"),
-                    "hit_count": 0,
-                    "affected_order_codes": set(),
-                    "sample_order_codes": [],
-                },
-            )
-            entry["hit_count"] += 1
-            code = record.get("working_order_code")
-            if code:
-                entry["affected_order_codes"].add(code)
-                if len(entry["sample_order_codes"]) < 5 and code not in entry["sample_order_codes"]:
-                    entry["sample_order_codes"].append(code)
-
-    return {
-        "confirmed_issues": _finalize_rule_group(confirmed_rules),
-        "candidate_issues": _finalize_rule_group(candidate_rules),
-        "calibration_items": [],
-        "recommended_next_steps": [
-            "先处理 confirmed_issues 中的确定性规则问题。",
-            "对 candidate_issues 抽样查看 RF 表、流程备注和附件后再批量定性。",
-        ],
-    }
-
-
-def _finalize_rule_group(group: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
-    finalized = []
-    for item in group.values():
-        order_codes = item.pop("affected_order_codes")
-        item["affected_order_count"] = len(order_codes)
-        finalized.append(item)
-    return sorted(
-        finalized, key=lambda item: (item["affected_order_count"], item["hit_count"]), reverse=True
-    )
-
-
-def _build_dataset_filter(config: OpsWorkOrderAuditConfig) -> WorkOrderDatasetFilter:
-    return WorkOrderDatasetFilter(
-        limit=max(1, min(int(config.limit or 200), 3000)),
-        order_statuses=config.order_statuses,
-        create_time_start=config.create_time_start,
-        create_time_end=config.create_time_end,
-        finish_time_start=config.finish_time_start,
-        finish_time_end=config.finish_time_end,
-        station_ids=config.station_ids,
-        order_types=config.order_types,
-        maintenance_types=config.maintenance_types,
-        working_order_codes=config.working_order_codes,
-    )
-
-
-def _apply_audit_window_defaults(config: OpsWorkOrderAuditConfig) -> dict[str, Any] | None:
-    """Apply the default weekly created-time audit window when no explicit time is provided."""
-
-    preset = (config.audit_window_preset or "").strip().lower()
-    has_explicit_time = any(
-        [
-            config.create_time_start,
-            config.create_time_end,
-            config.finish_time_start,
-            config.finish_time_end,
-            config.working_order_codes,
-        ]
-    )
-    if preset in {"", "none", "off", "disabled"} or has_explicit_time:
-        return None
-    if preset != "weekly_created":
-        raise ValueError(f"不支持的审核窗口预设：{config.audit_window_preset}")
-
-    window = calculate_weekly_created_window()
-    config.create_time_start = window.create_time_start
-    config.create_time_end = window.create_time_end
-    if not config.order_statuses:
-        config.order_statuses = window.order_statuses
-    return window.to_dict()
-
-
-def _representative_issues(audit: dict[str, Any], limit: int) -> list[dict[str, Any]]:
-    representatives = []
-    seen_rules: set[str] = set()
-    for record in audit.get("records", []):
-        if not (
-            record.get("deterministic_issues")
-            or record.get("candidate_issues")
-            or record.get("issues")
-        ):
-            continue
-        issue = (
-            record.get("deterministic_issues")
-            or record.get("candidate_issues")
-            or record.get("issues")
-        )[0]
-        rule_id = issue.get("rule_id")
-        if rule_id in seen_rules and len(representatives) >= limit:
-            continue
-        seen_rules.add(rule_id)
-        representatives.append(
-            {
-                "working_order_code": record.get("working_order_code"),
-                "station_id": record.get("station_id"),
-                "order_type": record.get("order_type"),
-                "audit_level": record.get("audit_level"),
-                "matched_rule": issue,
-                "matched_rule_count": len(record.get("issues", [])),
-                "workflow_steps": record.get("workflow_steps", []),
-                "rf_tables": record.get("rf_tables", []),
-            }
-        )
-        if len(representatives) >= limit:
-            break
-    return representatives
-
-
-def _review_samples(
-    audit: dict[str, Any], dataset: Optional[dict[str, Any]], limit: int
-) -> list[dict[str, Any]]:
-    business_review = _business_review_summary(audit)
-    records = audit.get("records", [])
-    samples = []
-    per_group_limit = max(1, limit // 3)
-    groups = [
-        ("confirmed_issues", "硬性结构或逻辑问题，可作为整改清单候选。"),
-        ("candidate_issues", "待确认问题，需要结合流程、RF 表和语义判断复核。"),
-    ]
-    for group_name, review_hint in groups:
-        for rule in business_review.get(group_name, [])[:per_group_limit]:
-            rule_id = rule.get("rule_id")
-            matched = [
-                record
-                for record in records
-                if any(issue.get("rule_id") == rule_id for issue in record.get("issues", []))
-            ][:2]
-            samples.append(
-                {
-                    "group": group_name,
-                    "rule": rule,
-                    "review_hint": review_hint,
-                    "samples": [
-                        _build_inspection_item(record, dataset, focus_rule_id=rule_id)
-                        for record in matched
-                    ],
-                }
-            )
-            if len(samples) >= limit:
-                return samples
-    return samples
-
-
-def _build_inspection_item(
-    record: dict[str, Any], dataset: Optional[dict[str, Any]], focus_rule_id: Optional[str] = None
-) -> dict[str, Any]:
-    code = record.get("working_order_code")
-    issues = record.get("issues", [])
-    if focus_rule_id:
-        focused = [issue for issue in issues if issue.get("rule_id") == focus_rule_id]
-        others = [issue for issue in issues if issue.get("rule_id") != focus_rule_id]
-        returned_issues = focused + others[: max(0, 12 - len(focused))]
-    else:
-        returned_issues = issues[:12]
-    item = {
-        "working_order_code": code,
-        "station_id": record.get("station_id"),
-        "order_type": record.get("order_type"),
-        "maintenance_type": record.get("maintenance_type"),
-        "audit_level": record.get("audit_level"),
-        "matched_rules": [issue.get("rule_id") for issue in record.get("issues", [])],
-        "deterministic_rules": record.get("deterministic_rules", []),
-        "candidate_rules": record.get("candidate_rules", []),
-        "deterministic_issue_count": record.get("deterministic_issue_count", 0),
-        "candidate_issue_count": record.get("candidate_issue_count", 0),
-        "issues": returned_issues,
-        "workflow_steps": record.get("workflow_steps", []),
-        "rf_tables": record.get("rf_tables", []),
-        "attachment_count": record.get("attachment_count", 0),
-        "attachment_review_rules": record.get("attachment_review_rules", []),
-    }
-    if not dataset:
-        return item
-
-    orders = [order for order in dataset.get("orders", []) if order.get("WORKINGORDERCODE") == code]
-    details = [
-        detail for detail in dataset.get("details", []) if detail.get("WORKINGORDERCODE") == code
-    ]
-    rf_rows = []
-    for table, rows in dataset.get("rf_forms", {}).items():
-        for row in rows:
-            if row.get("WORKINGORDERCODE") == code:
-                rf_rows.append(
-                    {
-                        "table": table,
-                        "station_id": row.get("STATIONID"),
-                        "createdate": row.get("CREATEDATE"),
-                        "checkdate": row.get("CHECKDATE") or row.get("CALIBRATIONDATE"),
-                        "preparer": row.get("PREPARERUSERID"),
-                        "reviewer": row.get("REVIEWUSERID"),
-                        "auditor": row.get("AUDITORUSERID"),
-                        "pollutant": row.get("PollutantType") or row.get("POLLUTANTTYPE"),
-                        "remarks": row.get("CleaningRemark") or row.get("REMARKS"),
-                    }
-                )
-    item["order_summary"] = orders[0] if orders else None
-    item["workflow_summary"] = details[:12]
-    item["rf_summary"] = rf_rows[:20]
-    return item

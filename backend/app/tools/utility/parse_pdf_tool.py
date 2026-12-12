@@ -407,8 +407,6 @@ class ParsePDFTool(LLMTool):
             lines.append(f"- **修改日期**: {data['modification_date']}")
 
         return lines
-        self.max_pages = 50  # 最大处理页数
-        self.max_file_size = 100 * 1024 * 1024  # 100MB
 
     async def execute(
         self,
