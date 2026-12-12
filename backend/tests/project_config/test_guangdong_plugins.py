@@ -24,6 +24,8 @@ DEFAULT_PACKS = (
 # 项目开放、默认不装载的能力包。2026-12-07 全量工具目录：插件成为助手能力的
 # 唯一来源，除宿主基础集外每个已注册工具都归属一个插件；新增包默认不装载，
 # 由入口预设与用户开关决定。report_publish 对外发布逐次确认。
+# analysis_computation 是项目清单而非共享清单（calculate_* 仅广东放出，见其
+# plugin.yaml 注释）。
 OPT_IN_PACKS = (
     "report_publish",
     "guangdong_ops_records",

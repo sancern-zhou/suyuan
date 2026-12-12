@@ -6,6 +6,9 @@ risk: write
 default_enabled: false
 tools:
   resident: []
+  # 本包是项目清单而非共享清单（2026-12-12 从共享目录下沉）：六个 calculate_*
+  # 在 main 属 AGENT_HIDDEN_TOOL_NAMES、仅广东分支放出，放共享目录过不了 main 的
+  # 注册表守门（test_every_manifest_tool_is_registered_on_main）。
   # meteorological_trajectory_analysis 在共享层归 meteorology（共享版已声明）；
   # 广东项目版 meteorology 未带它，由 project.yaml 的 extensions 补回本包。
   # deep_trace_workflow/download_gfs_data/process_gfs_data 已随 main 注册表清理
