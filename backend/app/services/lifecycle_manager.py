@@ -10,7 +10,7 @@ import structlog
 # 广东分支适配（2026-12-01 合并 main 许昌清理批次）：本分支为精简部署，
 # 已删除 era5/cams_dust/fault_diagnosis/quick_trace/nasa_firms/tenders 等
 # 其他项目专属 fetcher 模块，对应导入与注册随之移除；共享层新结构以 main 为准，
-# 广东项目特有块（station_operation_monitor 可选导入、会商排除）见下方标注。
+# 会商任务已归风清气智项目，广东保留站点运行监控的可选导入。
 
 
 from app.fetchers.base.scheduler import FetcherScheduler
