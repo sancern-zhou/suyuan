@@ -24,7 +24,7 @@
       <label class="field">
         <span>统计范围</span>
         <select v-model.number="since" class="select" :disabled="running">
-          <option :value="0">全部</option>
+          <option :value="0">全部（超体量上限会被拒绝）</option>
           <option :value="7">近 7 天</option>
           <option :value="30">近 30 天</option>
           <option :value="90">近 90 天</option>
@@ -38,7 +38,7 @@
         范围{{ report.since ? `自 ${report.since}` : '全部' }} · {{ localTime(job && job.finished_at) }}生成 ·
         扫描 {{ report.scan_seconds }}s · 数据截至 {{ localTime(overview.last_call) }}
       </span>
-      <span v-else-if="!running" class="muted">还没有报告。扫描在独立子进程里进行，全库首次约 3~5 分钟（读盘），之后约 1 分钟。</span>
+      <span v-else-if="!running" class="muted">还没有报告。扫描在独立子进程里进行，耗时随数据量增长（实测约 7MB/s、30 分钟上限），范围过大时会被拒绝并提示改用更近的统计范围。</span>
       <button v-if="report" type="button" class="ghost" :disabled="running" @click="compare">与上一版对比</button>
     </div>
     <p v-if="error" class="alert" role="alert">{{ error }}</p>
