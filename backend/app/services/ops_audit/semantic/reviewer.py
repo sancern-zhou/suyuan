@@ -28,7 +28,6 @@ from app.services.ops_audit.semantic.prompts import (
     ATTACHMENT_REVIEW_PROMPT,
     FILENAME_BATCH_SEMANTIC_JSON_PROMPT,
     NO_DEVICE_BATCH_JSON_PROMPT,
-    ORDER_DESCRIPTION_SEMANTIC_JSON_PROMPT,
     ORDER_DESCRIPTION_BATCH_JSON_PROMPT,
     PM_TAPE_USAGE_BATCH_JSON_PROMPT,
     REMARK_BATCH_SEMANTIC_JSON_PROMPT,
@@ -183,56 +182,6 @@ def review_remark_semantic(remark: str, context: dict | None = None) -> dict[str
     }
     _cache_store(cache_key, unreviewed)
     return unreviewed
-
-
-def review_order_description_semantic(
-    order: dict[str, Any],
-    rf_forms: list[tuple[str, dict[str, Any]]],
-    details: list[dict[str, Any]],
-    context: dict | None = None,
-) -> dict[str, Any]:
-    """Judge whether generic order title/content is sufficient for the work context."""
-
-    title = str(order.get("ORDERTITLE") or order.get("title") or "").strip()
-    content = str(order.get("ORDERCONTENT") or order.get("content") or "").strip()
-    payload = {
-        "title": title,
-        "content": content,
-        "order_type": order.get("DDWORKINGORDERTYPE") or order.get("order_type"),
-        "maintenance_type": order.get("MAINTENANCETYPE") or order.get("maintenance_type"),
-        "rf_tables": [table for table, _form in rf_forms[:20]],
-        "workflow_steps": [
-            _first_present(detail, ["STEPNAME", "step_name", "NODENAME", "node_name"])
-            for detail in details[:20]
-        ],
-    }
-    semantic_context = _context_with_agent_case_guidance(context)
-    cache_key = _cache_key(
-        "order_description",
-        json.dumps(payload, ensure_ascii=False, default=str),
-        semantic_context,
-    )
-    if cache_key in _SEMANTIC_CACHE:
-        return dict(_SEMANTIC_CACHE[cache_key])
-
-    llm_result = _call_semantic_llm_json(
-        ORDER_DESCRIPTION_SEMANTIC_JSON_PROMPT,
-        json.dumps(payload, ensure_ascii=False, default=str),
-        context=semantic_context,
-    )
-    if llm_result:
-        parsed = _normalize_order_description_result(llm_result)
-        _cache_store(cache_key, parsed)
-        return parsed
-
-    return {
-        "is_sufficient": False,
-        "has_task_object": False,
-        "has_task_type": False,
-        "reason": "未完成工单描述语义复核。",
-        "problem_description": "未完成工单主表标题和内容的语义复核。",
-        "confidence": 0.0,
-    }
 
 
 def review_attachment_quality(attachment_path: str, attachment_type: str) -> dict[str, Any]:

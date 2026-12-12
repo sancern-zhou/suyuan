@@ -14,19 +14,13 @@ import structlog
 
 
 from app.fetchers.base.scheduler import FetcherScheduler
-from app.fetchers.consultation import (  # 会商文件批量更新、月度完整会商文件
-    ConsultationFileFetcher,
-    MonthlyConsultationFileFetcher,
-)
-from app.fetchers.consultation.annual_ytd import (
-    AnnualYtdConsultationFileFetcher,  # 年度累计会商文件
-)
 from app.fetchers.weather.nmc_observed_fetcher import NMCObservedWeatherFetcher
 from app.fetchers.weather.observed_daily_fetcher import ObservedWeatherDailyFetcher
 from app.project_config.loader import load_project_context
 from app.fetchers.task_review_feedback import TaskReviewFeedbackFetcher
 
 # 导入单一工具注册源
+from app.project_config.extensions import project_fetchers
 from app.tools import global_tool_registry
 from config.settings import settings
 
@@ -78,12 +72,9 @@ def _configured_fetchers(project_context):
     """Instantiate only fetchers declared by a project manifest."""
     factories = {
         "task_review_feedback": TaskReviewFeedbackFetcher,
-                                "nmc_observed_weather": NMCObservedWeatherFetcher,
-                "observed_weather_daily": ObservedWeatherDailyFetcher,
-                                                                "consultation": ConsultationFileFetcher,
-        "monthly_consultation": MonthlyConsultationFileFetcher,
-        "annual_ytd_consultation": AnnualYtdConsultationFileFetcher,
-            }
+        "nmc_observed_weather": NMCObservedWeatherFetcher,
+        "observed_weather_daily": ObservedWeatherDailyFetcher,
+    }
     configured = project_context.manifest.backend.fetchers
     # 站点小时采集已改为计划任务 gd_station_operation_hourly_collect；
     # 本分支删除该 fetcher 模块，main 仍有，故按可选导入处理（广东项目块）。
@@ -101,16 +92,15 @@ def _configured_fetchers(project_context):
         factories["city_weather_history"] = lambda: CityHistoryFetcher(
             history_config, project_context.manifest.project
         )
+    extra = project_fetchers(project_context.manifest.project)
+    duplicates = factories.keys() & extra.keys()
+    if duplicates:
+        raise ValueError("duplicate project fetchers: " + ", ".join(sorted(duplicates)))
+    factories.update(extra)
     if configured is None:
         selected = list(factories)
     else:
         selected = configured
-    # 广东部署（项目块）：会商模板 xlsx 未随部署提供（M:	mp\A会商文件\模板\ 为空），
-    # 三个会商 fetcher 每晚必然失败；业务补放模板后移除本排除
-    if str(project_context.manifest.project) == "guangdong":
-        selected = [name for name in selected
-                    if name not in ("consultation", "monthly_consultation", "annual_ytd_consultation")]
-
     unknown = [name for name in selected if name not in factories]
     if unknown:
         raise ValueError("unknown project fetchers: " + ", ".join(unknown))

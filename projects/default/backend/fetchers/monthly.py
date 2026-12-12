@@ -8,7 +8,7 @@ author: Claude
 date: 2026-05-16
 """
 
-from app.fetchers.consultation import ConsultationFileFetcher
+from .consultation import ConsultationFileFetcher
 
 
 class MonthlyConsultationFileFetcher(ConsultationFileFetcher):
@@ -30,6 +30,8 @@ class MonthlyConsultationFileFetcher(ConsultationFileFetcher):
     输出目录：/tmp/A会商文件/{年月}/
     模板目录：/tmp/A会商文件/模板/
     """
+
+    manual_followups = ()
 
     def __init__(self):
         # 调用父类 __init__，但覆盖部分属性

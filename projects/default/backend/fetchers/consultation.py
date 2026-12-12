@@ -34,15 +34,6 @@ from app.fetchers.base.fetcher_interface import DataFetcher
 logger = structlog.get_logger()
 
 
-# 污染物配置
-POLLUTANTS_CONFIG = {
-    "PM2.5": {"unit": "μg/m³", "normal_range": (5, 150)},
-    "PM10": {"unit": "μg/m³", "normal_range": (10, 300)},
-    "NO2": {"unit": "μg/m³", "normal_range": (5, 100)},
-    "O3": {"unit": "μg/m³", "normal_range": (10, 160)},
-    "AQI": {"unit": "", "normal_range": (80, 100), "is_rate": True}
-}
-
 GUANGDONG_CITIES = [
     "广州", "深圳", "珠海", "佛山", "惠州", "东莞", "中山", "江门", "肇庆",
     "汕头", "汕尾", "潮州", "揭阳",
@@ -61,301 +52,61 @@ CITY_STANDARD_FIELD_ALIASES = {
 }
 
 
-# Sheet 填充配置：定义每个sheet的数据区域、列映射和表头更新规则
-SHEET_CONFIG = {
-    # ========== 全国污染物 sheet ==========
-    "全国PM2.5": {
-        "scope": "national",
-        "pollutant": "PM2.5",
-        "data_rows": (2, 32),
-        "name_col": "A",
-        "current_col": "B",
-        "last_year_col": "D",
-        "sort_copies": [
-            {
-                "source_name_col": "A",
-                "source_value_col": "B",
-                "target_name_col": "M",
-                "target_value_col": "N",
-                "sort_ascending": False,
-                "calculate_diff": True,  # N列计算同比差值
-            },
-            {
-                "source_name_col": "A",
-                "source_value_col": "D",
-                "target_name_col": "W",
-                "target_value_col": "X",
-                "sort_ascending": False,  # 按D列（去年数据）降序
-            }
-        ],
-        "headers": {
-            "B1": "{year}{month:02d}",
-            "D1": "{last_year}{month:02d}",
-        }
-    },
-    "全国PM10": {
-        "scope": "national",
-        "pollutant": "PM10",
-        "data_rows": (2, 32),
-        "name_col": "A",
-        "current_col": "B",
-        "last_year_col": "D",
-        "sort_copies": [
-            {
-                "source_name_col": "A",
-                "source_value_col": "B",
-                "target_name_col": "M",
-                "target_value_col": "N",
-                "sort_ascending": False,
-                "calculate_diff": True,  # N列计算同比差值
-            },
-            {
-                "source_name_col": "A",
-                "source_value_col": "D",
-                "target_name_col": "W",
-                "target_value_col": "X",
-                "sort_ascending": False,  # 按D列（去年数据）降序
-            }
-        ],
-        "headers": {
-            "B1": "{year}{month:02d}",
-            "D1": "{last_year}{month:02d}",
-        }
-    },
-    "全国NO2": {
-        "scope": "national",
-        "pollutant": "NO2",
-        "data_rows": (2, 32),
-        "name_col": "A",
-        "current_col": "B",
-        "last_year_col": "D",
-        "sort_copies": [
-            {
-                "source_name_col": "A",
-                "source_value_col": "B",
-                "target_name_col": "M",
-                "target_value_col": "N",
-                "sort_ascending": False,
-                "calculate_diff": True,  # N列计算同比差值
-            },
-            {
-                "source_name_col": "A",
-                "source_value_col": "D",
-                "target_name_col": "W",
-                "target_value_col": "X",
-                "sort_ascending": False,  # 按D列（去年数据）降序
-            }
-        ],
-        "headers": {
-            "B1": "{year}{month:02d}",
-            "D1": "{last_year}{month:02d}",
-        }
-    },
-    "全国O3": {
-        "scope": "national",
-        "pollutant": "O3",
-        "data_rows": (2, 32),
-        "name_col": "A",
-        "current_col": "B",
-        "last_year_col": "D",
-        "sort_copies": [
-            {
-                "source_name_col": "A",
-                "source_value_col": "B",
-                "target_name_col": "M",
-                "target_value_col": "N",
-                "sort_ascending": False,
-                "calculate_diff": True,  # N列计算同比差值
-            },
-            {
-                "source_name_col": "A",
-                "source_value_col": "D",
-                "target_name_col": "W",
-                "target_value_col": "X",
-                "sort_ascending": False,  # 按D列（去年数据）降序
-            }
-        ],
-        "headers": {
-            "B1": "{year}{month:02d}",
-            "D1": "{last_year}{month:02d}",
-        }
-    },
-    "全国AQI": {
-        "scope": "national",
-        "pollutant": "AQI",
-        "data_rows": (2, 32),
-        "name_col": "A",
-        "current_col": "B",
-        "last_year_col": "D",
-        "sort_copies": [
-            {
-                "source_name_col": "A",
-                "source_value_col": "B",
-                "target_name_col": "I",
-                "target_value_col": "K",
-                "extra_targets": [
-                    {"col": "J", "data_source": "last_year"},
-                    {"col": "L", "data_source": "diff_pct"},
-                ],
-                "sort_ascending": False,  # AQI达标率越高越好，降序
-            },
-            {
-                "source_name_col": "A",
-                "source_value_col": "D",
-                "target_name_col": "W",
-                "target_value_col": "X",
-                "sort_ascending": False,  # 按D列（去年数据）降序
-            }
-        ],
-        "headers": {
+def _sheet_config(scope: str, pollutant: str) -> Dict[str, Any]:
+    """按模板生成独立配置。浓度表按差值排序，达标率表按本期数值排序。"""
+    national = scope == "national"
+    ranking = {
+        "source_name_col": "A", "source_value_col": "B",
+        "sort_ascending": False,
+    }
+    if pollutant == "AQI" and national:
+        ranking.update(target_name_col="I", target_value_col="K", extra_targets=[
+            {"col": "J", "data_source": "last_year"},
+            {"col": "L", "data_source": "diff_pct"},
+        ])
+        headers = {
             "B1": "过渡期达标率",
             "J1": "{last_year}年过渡期达标率",
             "K1": "{year}年过渡期达标率",
         }
-    },
-    # ========== 全省污染物 sheet ==========
-    "全省PM2.5": {
-        "scope": "provincial",
-        "pollutant": "PM2.5",
-        "data_rows": (2, 22),
+    elif pollutant == "AQI":
+        ranking.update(target_name_col="G", target_value_col=None, extra_targets=[
+            {"col": "H", "data_source": "diff_pct"},
+        ])
+        headers = {"B1": "{year}年{month}月达标率"}
+    else:
+        ranking.update(target_name_col="M", target_value_col="N", calculate_diff=True)
+        if national:
+            headers = {"B1": "{year}{month:02d}", "D1": "{last_year}{month:02d}"}
+        elif pollutant == "PM10":
+            # 保留原全省 PM10 模板的特殊表头。
+            headers = {"B1": "{year}年{month}月达标率"}
+        else:
+            headers = {"B1": "{year}浓度"}
+
+    return {
+        "scope": scope,
+        "pollutant": pollutant,
+        "data_rows": (2, 32 if national else 22),
         "name_col": "A",
         "current_col": "B",
         "last_year_col": "D",
         "sort_copies": [
+            ranking,
             {
-                "source_name_col": "A",
-                "source_value_col": "B",
-                "target_name_col": "M",
-                "target_value_col": "N",
+                "source_name_col": "A", "source_value_col": "D",
+                "target_name_col": "W", "target_value_col": "X",
                 "sort_ascending": False,
-                "calculate_diff": True,  # 计算同比差值
             },
-            {
-                "source_name_col": "A",
-                "source_value_col": "D",
-                "target_name_col": "W",
-                "target_value_col": "X",
-                "sort_ascending": False,  # 按D列（去年数据）降序
-            }
         ],
-        "headers": {
-            "B1": "{year}浓度",
-        }
-    },
-    "全省PM10": {
-        "scope": "provincial",
-        "pollutant": "PM10",
-        "data_rows": (2, 22),
-        "name_col": "A",
-        "current_col": "B",
-        "last_year_col": "D",
-        "sort_copies": [
-            {
-                "source_name_col": "A",
-                "source_value_col": "B",
-                "target_name_col": "M",
-                "target_value_col": "N",
-                "sort_ascending": False,
-                "calculate_diff": True,  # N列计算同比差值
-            },
-            {
-                "source_name_col": "A",
-                "source_value_col": "D",
-                "target_name_col": "W",
-                "target_value_col": "X",
-                "sort_ascending": False,  # 按D列（去年数据）降序
-            }
-        ],
-        "headers": {
-            "B1": "{year}年{month}月达标率",
-        }
-    },
-    "全省NO2": {
-        "scope": "provincial",
-        "pollutant": "NO2",
-        "data_rows": (2, 22),
-        "name_col": "A",
-        "current_col": "B",
-        "last_year_col": "D",
-        "sort_copies": [
-            {
-                "source_name_col": "A",
-                "source_value_col": "B",
-                "target_name_col": "M",
-                "target_value_col": "N",
-                "sort_ascending": False,
-                "calculate_diff": True,  # 计算同比差值
-            },
-            {
-                "source_name_col": "A",
-                "source_value_col": "D",
-                "target_name_col": "W",
-                "target_value_col": "X",
-                "sort_ascending": False,  # 按D列（去年数据）降序
-            }
-        ],
-        "headers": {
-            "B1": "{year}浓度",
-        }
-    },
-    "全省O3": {
-        "scope": "provincial",
-        "pollutant": "O3",
-        "data_rows": (2, 22),
-        "name_col": "A",
-        "current_col": "B",
-        "last_year_col": "D",
-        "sort_copies": [
-            {
-                "source_name_col": "A",
-                "source_value_col": "B",
-                "target_name_col": "M",
-                "target_value_col": "N",
-                "sort_ascending": False,
-                "calculate_diff": True,  # 计算同比差值
-            },
-            {
-                "source_name_col": "A",
-                "source_value_col": "D",
-                "target_name_col": "W",
-                "target_value_col": "X",
-                "sort_ascending": False,  # 按D列（去年数据）降序
-            }
-        ],
-        "headers": {
-            "B1": "{year}浓度",
-        }
-    },
-    "全省AQI": {
-        "scope": "provincial",
-        "pollutant": "AQI",
-        "data_rows": (2, 22),
-        "name_col": "A",
-        "current_col": "B",
-        "last_year_col": "D",
-        "sort_copies": [
-            {
-                "source_name_col": "A",
-                "source_value_col": "B",
-                "target_name_col": "G",
-                "target_value_col": None,
-                "extra_targets": [
-                    {"col": "H", "data_source": "diff_pct"},
-                ],
-                "sort_ascending": False,  # 达标率越高越好
-            },
-            {
-                "source_name_col": "A",
-                "source_value_col": "D",
-                "target_name_col": "W",
-                "target_value_col": "X",
-                "sort_ascending": False,  # 按D列（去年数据）降序
-            }
-        ],
-        "headers": {
-            "B1": "{year}年{month}月达标率",
-        }
-    },
+        "headers": headers,
+    }
+
+
+SHEET_CONFIG = {
+    prefix + pollutant: _sheet_config(scope, pollutant)
+    for prefix, scope in (("全国", "national"), ("全省", "provincial"))
+    for pollutant in ("PM2.5", "PM10", "NO2", "O3", "AQI")
 }
 
 # 额外sheet配置
@@ -419,6 +170,8 @@ class ConsultationFileFetcher(DataFetcher):
     - 保留模板中的图表、公式和格式
     - 数据范围：本月1号 → 昨天
     """
+
+    manual_followups = ("monthly_consultation_file_fetcher",)
 
     def __init__(self):
         super().__init__(
@@ -1029,12 +782,6 @@ class ConsultationFileFetcher(DataFetcher):
         month_dir_name = f"{year}年{month}月"
         return self.consultation_root / month_dir_name
 
-    def _get_last_day_of_month(self, year: int, month: int) -> str:
-        """获取指定月份的最后一天"""
-        from calendar import monthrange
-        last_day = monthrange(year, month)[1]
-        return f"{year}-{month:02d}-{last_day:02d}"
-
     def _get_last_year_start_date(self, time_range: Dict[str, str]) -> str:
         """按当前查询起点计算去年同期起点。"""
         current_start = datetime.strptime(time_range["start_date"], "%Y-%m-%d")
@@ -1194,168 +941,79 @@ class ConsultationFileFetcher(DataFetcher):
             return False
 
     async def _fill_pollutant_sheets(self, wb, time_range: Dict[str, str], full_month: bool = False):
-        """填充10个污染物sheet（优化：全省和全国数据都只查询一次）
+        """按范围批量取数。预查询失败时仅该范围回退到逐表查询。"""
+        sheets = {}
+        for name, config in SHEET_CONFIG.items():
+            if name in wb.sheetnames:
+                sheets[name] = config
+            else:
+                logger.warning("sheet_not_found", sheet=name)
 
-        Args:
-            wb: 工作簿对象
-            time_range: 时间范围字典
-            full_month: 是否查询完整月份数据
-        """
-
-        # 第一步：识别全省和全国sheet并预查询数据（避免重复查询）
-        provincial_sheets = []
-        national_sheets = []
-        provincial_cache = {"current": None, "last_year": None}
-        national_cache = {"current": None, "last_year": None}
-
-        for sheet_name, config in SHEET_CONFIG.items():
-            if sheet_name not in wb.sheetnames:
-                logger.warning("sheet_not_found", sheet=sheet_name)
+        caches = {}
+        for scope in ("provincial", "national"):
+            count = sum(config["scope"] == scope for config in sheets.values())
+            if not count:
                 continue
-
-            scope = config.get("scope")
-            if scope == "provincial":
-                provincial_sheets.append((sheet_name, config))
-            elif scope == "national":
-                national_sheets.append((sheet_name, config))
-
-        # 第二步：如果有全省sheet，预查询一次全省数据
-        if provincial_sheets:
-            logger.info("provincial_sheets_pre_query", count=len(provincial_sheets))
+            logger.info(f"{scope}_sheets_pre_query", count=count)
             try:
-                # 查询今年全省数据（一次查询获取所有污染物）
-                _, current_data = await self._query_with_date_range(
-                    scope="provincial",
-                    pollutant="PM2.5",  # 污染物参数不重要，会返回所有污染物
-                    start_date=time_range["start_date"],
-                    end_date=time_range["end_date"],
-                    return_all_data=True  # 返回完整数据（所有污染物）
-                )
-                provincial_cache["current"] = current_data
+                caches[scope] = await self._load_period_data(scope, time_range, full_month)
+            except Exception as exc:
+                logger.error(f"{scope}_pre_query_failed", error=str(exc), exc_info=True)
 
-                # 查询去年全省数据
-                last_year_start = self._get_last_year_start_date(time_range)
-                last_year_end = self._get_last_year_same_day(time_range, full_month=full_month)
-                _, last_year_data = await self._query_with_date_range(
-                    scope="provincial",
-                    pollutant="PM2.5",
-                    start_date=last_year_start,
-                    end_date=last_year_end,
-                    return_all_data=True
-                )
-                provincial_cache["last_year"] = last_year_data
-
-                logger.info("provincial_data_cached",
-                           current_cities=len(current_data.get("area_names", [])),
-                           last_year_cities=len(last_year_data.get("area_names", [])))
-            except Exception as e:
-                logger.error("provincial_pre_query_failed", error=str(e), exc_info=True)
-                provincial_cache = {"current": None, "last_year": None}
-
-        # 第三步：如果有全国sheet，预查询一次全国数据
-        if national_sheets:
-            logger.info("national_sheets_pre_query", count=len(national_sheets))
+        for name, config in sheets.items():
             try:
-                # 查询今年全国数据（一次查询获取所有污染物）
-                _, current_data = await self._query_with_date_range(
-                    scope="national",
-                    pollutant="PM2.5",  # 污染物参数不重要，会返回所有污染物
-                    start_date=time_range["start_date"],
-                    end_date=time_range["end_date"],
-                    return_all_data=True  # 返回完整数据（所有污染物）
-                )
-                national_cache["current"] = current_data
-
-                # 查询去年全国数据
-                last_year_start = self._get_last_year_start_date(time_range)
-                last_year_end = self._get_last_year_same_day(time_range, full_month=full_month)
-                _, last_year_data = await self._query_with_date_range(
-                    scope="national",
-                    pollutant="PM2.5",
-                    start_date=last_year_start,
-                    end_date=last_year_end,
-                    return_all_data=True
-                )
-                national_cache["last_year"] = last_year_data
-
-                await self._replace_guangdong_in_national_cache(
-                    current_data,
-                    last_year_data,
-                    time_range,
-                    last_year_start,
-                    last_year_end,
-                )
-
-                self._consultation_period_cache["national"] = {
-                    "key": self._period_cache_key(time_range, last_year_start, last_year_end),
-                    "current": current_data,
-                    "last_year": last_year_data,
-                }
-
-                logger.info("national_data_cached",
-                           current_provinces=len(current_data.get("area_names", [])),
-                           last_year_provinces=len(last_year_data.get("area_names", [])))
-            except Exception as e:
-                logger.error("national_pre_query_failed", error=str(e), exc_info=True)
-                national_cache = {"current": None, "last_year": None}
-
-        # 第四步：填充所有sheet
-        for sheet_name, config in SHEET_CONFIG.items():
-            if sheet_name not in wb.sheetnames:
-                logger.warning("sheet_not_found", sheet=sheet_name)
-                continue
-
-            try:
-                scope = config.get("scope")
-                # 全省sheet使用缓存数据
-                if scope == "provincial" and provincial_cache["current"]:
-                    await self._fill_single_sheet_with_cache(
-                        wb, sheet_name, config, time_range,
-                        provincial_cache=provincial_cache
-                    )
-                # 全国sheet使用缓存数据
-                elif scope == "national" and national_cache["current"]:
-                    await self._fill_single_sheet_with_cache(
-                        wb, sheet_name, config, time_range,
-                        national_cache=national_cache
-                    )
+                scope = config["scope"]
+                current, previous = caches.get(scope, (None, None))
+                if current:
+                    if not previous:
+                        raise ValueError(f"{scope.capitalize()} cache is empty for {name}")
+                    rows = self._cached_rows(config["pollutant"], current, previous)
                 else:
-                    # 其他情况正常查询
-                    await self._fill_single_sheet(
-                        wb,
-                        sheet_name,
-                        config,
-                        time_range,
-                        full_month=full_month,
-                    )
+                    rows = await self._query_sheet_rows(scope, config["pollutant"], time_range, full_month)
+                self._write_sheet(wb[name], config, time_range, rows)
+                logger.info("sheet_filled", sheet=name)
+            except Exception as exc:
+                logger.error("sheet_fill_failed", sheet=name, error=str(exc))
 
-                logger.info("sheet_filled", sheet=sheet_name)
-            except Exception as e:
-                logger.error("sheet_fill_failed", sheet=sheet_name, error=str(e))
+    async def _load_period_data(self, scope, time_range, full_month):
+        # return_all_data 同时返回所有指标，查询参数仍需传入一个污染物。
+        _, current = await self._query_with_date_range(
+            scope=scope, pollutant="PM2.5", return_all_data=True,
+            start_date=time_range["start_date"], end_date=time_range["end_date"],
+        )
+        start = self._get_last_year_start_date(time_range)
+        end = self._get_last_year_same_day(time_range, full_month=full_month)
+        _, previous = await self._query_with_date_range(
+            scope=scope, pollutant="PM2.5", return_all_data=True,
+            start_date=start, end_date=end,
+        )
+        if scope == "national":
+            await self._replace_guangdong_in_national_cache(current, previous, time_range, start, end)
+            self._consultation_period_cache["national"] = {
+                "key": self._period_cache_key(time_range, start, end),
+                "current": current,
+                "last_year": previous,
+            }
+        # 两期均需具备可用的数据结构，否则交由逐表查询处理。
+        unit = "provinces" if scope == "national" else "cities"
+        logger.info(f"{scope}_data_cached", **{
+            f"current_{unit}": len(current.get("area_names", [])),
+            f"last_year_{unit}": len(previous.get("area_names", [])),
+        })
+        return current, previous
 
+    @staticmethod
+    def _cached_rows(pollutant, current, previous):
+        now = current.get("all_data", {})
+        prior = previous.get("all_data", {})
+        for city in current.get("area_names", []):
+            if city in now and city in prior:
+                yield city, now[city].get(pollutant, 0), prior[city].get(pollutant, 0)
+            else:
+                logger.warning("city_data_missing_in_cache", city=city, pollutant=pollutant)
+                yield city, 0, 0
 
-    async def _fill_single_sheet(
-        self,
-        wb,
-        sheet_name: str,
-        config: Dict[str, Any],
-        time_range: Dict[str, str],
-        full_month: bool = False
-    ):
-        """填充单个sheet
-
-        Args:
-            wb: 工作簿对象
-            sheet_name: sheet名称
-            config: sheet配置
-            time_range: 时间范围字典
-            full_month: 是否查询完整月份数据
-        """
-        ws = wb[sheet_name]
-        scope = config["scope"]
-        pollutant = config["pollutant"]
-        start_row, end_row = config["data_rows"]
-
+    async def _query_sheet_rows(self, scope, pollutant, time_range, full_month):
         # 查询今年数据
         area_names, current_data = await self._query_with_date_range(
             scope=scope,
@@ -1420,9 +1078,13 @@ class ConsultationFileFetcher(DataFetcher):
             except Exception as e:
                 logger.error("guangdong_data_replace_failed", pollutant=pollutant, error=str(e), exc_info=True)
 
-        # 主数据区按B列（今年数据）降序排序
-        paired_data = list(zip(area_names, current_data, last_year_data))
-        paired_data.sort(key=lambda x: x[1], reverse=True)
+        return zip(area_names, current_data, last_year_data)
+
+    def _write_sheet(self, ws, config, time_range, rows):
+        """两种取数方式共用主表排序、同比副本和表头写入。"""
+        start_row = config["data_rows"][0]
+        paired_data = sorted(rows, key=lambda row: row[1], reverse=True)
+        data_len = len(paired_data)
         area_names = [item[0] for item in paired_data]
         current_data = [item[1] for item in paired_data]
         last_year_data = [item[2] for item in paired_data]
@@ -1503,150 +1165,6 @@ class ConsultationFileFetcher(DataFetcher):
         for cell_ref, template in config.get("headers", {}).items():
             ws[cell_ref] = self._format_header_value(template, time_range)
 
-
-    async def _fill_single_sheet_with_cache(
-        self,
-        wb,
-        sheet_name: str,
-        config: Dict[str, Any],
-        time_range: Dict[str, str],
-        provincial_cache: Dict[str, Any] = None,
-        national_cache: Dict[str, Any] = None
-    ):
-        """使用缓存数据填充单个全省或全国sheet（优化：避免重复查询）"""
-        ws = wb[sheet_name]
-        pollutant = config["pollutant"]
-        scope = config.get("scope", "provincial")  # 默认为全省
-        start_row, end_row = config["data_rows"]
-
-        # 根据scope选择对应的缓存
-        if scope == "national":
-            current_cache = national_cache["current"] if national_cache else None
-            last_year_cache = national_cache["last_year"] if national_cache else None
-            cache_type = "national"
-        else:
-            current_cache = provincial_cache["current"] if provincial_cache else None
-            last_year_cache = provincial_cache["last_year"] if provincial_cache else None
-            cache_type = "provincial"
-
-        if not current_cache or not last_year_cache:
-            logger.error(f"{cache_type}_cache_empty", sheet=sheet_name)
-            raise ValueError(f"{cache_type.capitalize()} cache is empty for {sheet_name}")
-
-        # 提取污染物数据
-        area_names = current_cache.get("area_names", [])
-        all_current_data = current_cache.get("all_data", {})
-        all_last_year_data = last_year_cache.get("all_data", {})
-        
-        # 提取当前污染物的数据
-        current_data = []
-        last_year_data = []
-        
-        for city in area_names:
-            if city in all_current_data and city in all_last_year_data:
-                current_data.append(all_current_data[city].get(pollutant, 0))
-                last_year_data.append(all_last_year_data[city].get(pollutant, 0))
-            else:
-                logger.warning("city_data_missing_in_cache", city=city, pollutant=pollutant)
-                current_data.append(0)
-                last_year_data.append(0)
-        
-        logger.info(
-            f"{cache_type}_sheet_filled_from_cache",
-            sheet=sheet_name,
-            pollutant=pollutant,
-            area_count=len(area_names),
-            scope=scope
-        )
-        
-        # 确保数据长度匹配
-        data_len = min(len(area_names), len(current_data), len(last_year_data))
-        area_names = area_names[:data_len]
-        current_data = current_data[:data_len]
-        last_year_data = last_year_data[:data_len]
-        
-        # 主数据区按B列（今年数据）降序排序
-        paired_data = list(zip(area_names, current_data, last_year_data))
-        paired_data.sort(key=lambda x: x[1], reverse=True)
-        area_names = [item[0] for item in paired_data]
-        current_data = [item[1] for item in paired_data]
-        last_year_data = [item[2] for item in paired_data]
-        
-        # 填充主数据区
-        name_col = config.get("name_col")
-        current_col = config.get("current_col")
-        last_year_col = config.get("last_year_col")
-        
-        for i in range(data_len):
-            row = start_row + i
-            if name_col:
-                ws[f"{name_col}{row}"] = area_names[i]
-            if current_col:
-                ws[f"{current_col}{row}"] = current_data[i]
-            if last_year_col:
-                ws[f"{last_year_col}{row}"] = last_year_data[i]
-        
-        # 构建名称到数据的映射（用于排序副本的额外列填充）
-        name_to_current = dict(zip(area_names, current_data))
-        name_to_last_year = dict(zip(area_names, last_year_data))
-        
-        # 填充排序副本
-        for copy_config in config.get("sort_copies", []):
-            source_name_col = copy_config["source_name_col"]
-            source_value_col = copy_config["source_value_col"]
-            target_name_col = copy_config["target_name_col"]
-            target_value_col = copy_config.get("target_value_col")
-            sort_ascending = copy_config.get("sort_ascending", True)
-            calculate_diff = copy_config.get("calculate_diff", False)
-            
-            # 读取源数据
-            names = []
-            values = []
-            for i in range(data_len):
-                row = start_row + i
-                n = ws[f"{source_name_col}{row}"].value
-                v = ws[f"{source_value_col}{row}"].value
-                if n is not None and v is not None:
-                    names.append(n)
-                    try:
-                        if calculate_diff:
-                            # 需要计算同比差值
-                            current_val = name_to_current.get(n, 0)
-                            last_year_val = name_to_last_year.get(n, 0)
-                            diff_val = current_val - last_year_val
-                            values.append(diff_val)
-                        else:
-                            # 直接使用源列的值
-                            values.append(float(v))
-                    except (ValueError, TypeError):
-                        values.append(0.0)
-            
-            # 排序
-            paired = list(zip(names, values))
-            paired.sort(key=lambda x: x[1], reverse=not sort_ascending)
-            
-            # 填充目标区域
-            for i, (name, value) in enumerate(paired):
-                row = start_row + i
-                ws[f"{target_name_col}{row}"] = name
-                if target_value_col:
-                    ws[f"{target_value_col}{row}"] = value
-                # 填充额外列
-                for extra in copy_config.get("extra_targets", []):
-                    extra_col = extra["col"]
-                    data_source = extra["data_source"]
-                    if data_source == "diff_pct":
-                        if name in name_to_current and name in name_to_last_year:
-                            diff = name_to_current[name] - name_to_last_year[name]
-                            ws[f"{extra_col}{row}"] = diff
-                    else:
-                        source_map = name_to_current if data_source == "current" else name_to_last_year
-                        if name in source_map:
-                            ws[f"{extra_col}{row}"] = source_map[name]
-        
-        # 更新表头
-        for cell_ref, template in config.get("headers", {}).items():
-            ws[cell_ref] = self._format_header_value(template, time_range)
 
     async def _fill_extra_sheets(self, wb, time_range: Dict[str, str], full_month: bool = False):
         """填充额外sheet（X月全国排名、全省同比、历年当月浓度）
@@ -2560,10 +2078,3 @@ class ConsultationFileFetcher(DataFetcher):
             return True
         else:
             return year % 400 == 0
-
-
-# 导出
-__all__ = ["ConsultationFileFetcher", "MonthlyConsultationFileFetcher"]
-
-# 导入月度完整会商文件Fetcher
-from app.fetchers.consultation.monthly import MonthlyConsultationFileFetcher

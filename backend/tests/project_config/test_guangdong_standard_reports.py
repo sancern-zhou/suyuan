@@ -64,7 +64,7 @@ def test_registration_uses_only_guangdong_standard_report_packages():
 
 
 def test_consultation_uses_guangdong_city_standard_report_package():
-    source = (BACKEND_ROOT / "app/fetchers/consultation/__init__.py").read_text(
+    source = (BACKEND_ROOT.parent / "projects/default/backend/fetchers/consultation.py").read_text(
         encoding="utf-8"
     )
 

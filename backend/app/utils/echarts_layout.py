@@ -22,7 +22,7 @@ LAYOUT_GAP = 0
 MIN_BOTTOM_LEGEND_OFFSET = 35
 AXIS_NAME_EXTRA = 16
 DEFAULT_AXIS_NAME_GAP = 15
-# 渲染容器默认宽度（chart_image_renderer 的 PNG 默认 800x500），仅用于图例换行估算
+# 渲染容器默认宽度，仅用于图例换行估算
 DEFAULT_CONTAINER_WIDTH = 800
 _TIME_LABEL_SAMPLE = "2026-10-09 10:00"
 
