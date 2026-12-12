@@ -34,6 +34,7 @@ from contextlib import contextmanager
 
 import structlog
 
+from app.project_config.extensions import load_extension
 from app.project_config.loader import load_project_context
 from app.project_config.models import ProjectContext
 from app.tools.base.registry import ToolRegistry
@@ -145,10 +146,16 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
     """
     registry = ToolRegistry(registry_name="global")
     context = context or load_project_context(settings.project_id)
+    extension = load_extension(context.manifest.project, "tools")
 
-    # ========================================
-    # Query Tools（查询工具）
-    # ========================================
+    def register_project_tools(group: str) -> bool:
+        # 按原注册顺序插入项目工具，保证同优先级工具的顺序稳定。
+        if extension is None or group not in extension.REGISTRARS:
+            return False
+        extension.REGISTRARS[group](registry, context)
+        return True
+
+    # 查询工具
 
     try:
         from app.tools.query.get_weather_data.tool import GetWeatherDataTool
@@ -170,83 +177,23 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
         from app.tools.query.get_platform_weather_image.tool import GetPlatformWeatherImageTool
         registry.register(GetPlatformWeatherImageTool(), priority=17)
 
-    # ========================================
-    # VOCs and Particulate Data Tools (V2.0 - Split)
-    # ========================================
+    if not register_project_tools("components"):
+        # 旧部署的后台取证和管理接口仍使用这组实现。
+        with _loading_tool("get_vocs_data"):
+            from app.tools.query.get_vocs_data import GetVOCsDataTool
+            registry.register(GetVOCsDataTool(), priority=61)
 
-    try:
-        from app.tools.query.get_vocs_data import GetVOCsDataTool
-        registry.register(GetVOCsDataTool(), priority=61)
-        logger.info("tool_loaded", tool="get_vocs_data")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="get_vocs_data", error=str(e))
+        with _loading_tool("get_pm25_ionic"):
+            from app.tools.query.get_pm25_ionic.tool import GetPM25IonicTool
+            registry.register(GetPM25IonicTool(), priority=63)
 
-    # ========================================
-    # PM2.5 Component Query Tools (Structured)
-    # ========================================
+        with _loading_tool("get_pm25_carbon"):
+            from app.tools.query.get_pm25_carbon.tool import GetPM25CarbonTool
+            registry.register(GetPM25CarbonTool(), priority=64)
 
-    try:
-        from app.tools.query.get_pm25_ionic.tool import GetPM25IonicTool
-        registry.register(GetPM25IonicTool(), priority=63)
-        logger.info("tool_loaded", tool="get_pm25_ionic")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="get_pm25_ionic", error=str(e))
-
-    try:
-        from app.tools.query.get_pm25_carbon.tool import GetPM25CarbonTool
-        registry.register(GetPM25CarbonTool(), priority=64)
-        logger.info("tool_loaded", tool="get_pm25_carbon")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="get_pm25_carbon", error=str(e))
-
-    try:
-        from app.tools.query.get_pm25_crustal.tool import GetPM25CrustalTool
-        registry.register(GetPM25CrustalTool(), priority=65)
-        logger.info("tool_loaded", tool="get_pm25_crustal")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="get_pm25_crustal", error=str(e))
-
-    # ========================================
-    # Super-station Component Query Tools (Phase 2: species/OFP/recovery/trace)
-    # 广东超站组分查询二期，模块本体在 backend/app/tools/guangdong/component_query/，
-    # 仅广东部署注册（工具名不变，project.yaml 白名单按名引用不受迁移影响）。
-    # ========================================
-
-    if getattr(context.manifest, "project", "") == "guangdong":
-        try:
-            from app.tools.guangdong.component_query.get_vocs_species.tool import GetVOCsSpeciesTool
-            registry.register(GetVOCsSpeciesTool(), priority=66)
-            logger.info("tool_loaded", tool="get_vocs_species")
-        except ImportError as e:
-            logger.warning("tool_import_failed", tool="get_vocs_species", error=str(e))
-
-        try:
-            from app.tools.guangdong.component_query.get_vocs_ofp.tool import GetVOCsOFPTool
-            registry.register(GetVOCsOFPTool(), priority=67)
-            logger.info("tool_loaded", tool="get_vocs_ofp")
-        except ImportError as e:
-            logger.warning("tool_import_failed", tool="get_vocs_ofp", error=str(e))
-
-        try:
-            from app.tools.guangdong.component_query.get_ofp_top10.tool import GetOFPTop10Tool
-            registry.register(GetOFPTop10Tool(), priority=68)
-            logger.info("tool_loaded", tool="get_ofp_top10")
-        except ImportError as e:
-            logger.warning("tool_import_failed", tool="get_ofp_top10", error=str(e))
-
-        try:
-            from app.tools.guangdong.component_query.get_pm25_recovery.tool import GetPM25RecoveryTool
-            registry.register(GetPM25RecoveryTool(), priority=69)
-            logger.info("tool_loaded", tool="get_pm25_recovery")
-        except ImportError as e:
-            logger.warning("tool_import_failed", tool="get_pm25_recovery", error=str(e))
-
-        try:
-            from app.tools.guangdong.component_query.get_pm25_trace.tool import GetPM25TraceTool
-            registry.register(GetPM25TraceTool(), priority=71)
-            logger.info("tool_loaded", tool="get_pm25_trace")
-        except ImportError as e:
-            logger.warning("tool_import_failed", tool="get_pm25_trace", error=str(e))
+        with _loading_tool("get_pm25_crustal"):
+            from app.tools.query.get_pm25_crustal.tool import GetPM25CrustalTool
+            registry.register(GetPM25CrustalTool(), priority=65)
 
     with _loading_tool("get_universal_meteorology"):
         from app.tools.query.get_universal_meteorology.tool import UniversalMeteorologyTool
@@ -262,27 +209,7 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
             from app.tools.query.city_pollutant_rankings.tool import CityPollutantRankingsTool
             registry.register(CityPollutantRankingsTool(), priority=45)
 
-    # 广东省 Suncere API 查询工具（项目专属，默认不注册；
-    # 需要的项目在 manifest 的 modules 中启用 legacy 并在 backend.tools 中声明）
-    gd_suncere_tool_registrations = (
-        ("query_gd_suncere_city_hour", "QueryGDSuncereCityHourTool", 32),
-        ("query_gd_suncere_station_hour_new", "QueryGDSuncereStationHourTool", 33),
-        ("query_gd_suncere_station_day_new", "QueryGDSuncereStationDayTool", 34),
-        ("query_gd_suncere_regional_comparison", "QueryGDSuncereRegionalComparisonTool", 35),
-        ("query_gd_suncere_city_day", "QueryGDSuncereCityDayTool", 36),
-        ("query_gd_suncere_district_day", "QueryGDSuncereDistrictDayTool", 36),
-        ("query_gd_suncere_district_report", "QueryGDSuncereDistrictReportTool", 37),
-        ("query_gd_suncere_report_compare", "QueryGDSuncereReportCompareTool", 38),
-    )
-    gd_legacy_module = "app.tools.query.query_gd_suncere.tool_wrapper"
-    if is_project_tool_enabled(context, "legacy", "query_gd_suncere"):
-        for tool_name, class_name, priority in gd_suncere_tool_registrations:
-            try:
-                module = __import__(gd_legacy_module, fromlist=[class_name])
-                registry.register(getattr(module, class_name)(), priority=priority)
-                logger.info("tool_loaded", tool=tool_name)
-            except ImportError as e:
-                logger.warning("tool_import_failed", tool=tool_name, error=str(e))
+    register_project_tools("monitoring")
 
     # 全国省份/城市空气质量查询工具（GDQFWS参考项目）
     try:
@@ -291,14 +218,6 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
         logger.info("tool_loaded", tool="query_national_province_air_quality")
     except ImportError as e:
         logger.warning("tool_import_failed", tool="query_national_province_air_quality", error=str(e))
-
-    # 【暂时下线 2026-10-27】国家城市环境空气质量发布数据查询不对 Agent 暴露，恢复时取消注释
-    # try:
-    #     from app.tools.query.query_national_air_quality.tool_wrapper import QueryNationalCityAirQualityTool
-    #     registry.register(QueryNationalCityAirQualityTool(), priority=47)
-    #     logger.info("tool_loaded", tool="query_national_city_air_quality")
-    # except ImportError as e:
-    #     logger.warning("tool_import_failed", tool="query_national_city_air_quality", error=str(e))
 
     # 江西项目专属噪声数据查询工具
     if is_project_tool_enabled(
@@ -326,45 +245,7 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
     except ImportError as e:
         logger.warning("tool_import_failed", tool="query_xcai_city_history", error=str(e))
 
-    # 通用SQL执行工具
-    try:
-        from app.tools.query.execute_sql_query.tool import ExecuteOpsSQLQueryTool, ExecuteSQLQueryTool, ExecuteTenderSQLQueryTool
-        registry.register(ExecuteSQLQueryTool(project_id=context.manifest.project), priority=47)
-        logger.info("tool_loaded", tool="execute_sql_query")
-        registry.register(ExecuteTenderSQLQueryTool(), priority=47)
-        logger.info("tool_loaded", tool="execute_tender_sql_query")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="execute_sql_query", error=str(e))
-
-    # 江苏运维主题数据集受控SQL（部署新增: jiangsu_mart 语义层, agent_reader 只读）
-    try:
-        from app.tools.query.jiangsu_ops_sql_query.tool import ExecuteJiangsuOpsSQLQueryTool
-        registry.register(ExecuteJiangsuOpsSQLQueryTool(), priority=47)
-        logger.info("tool_loaded", tool="execute_jiangsu_mart_sql")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="execute_jiangsu_mart_sql", error=str(e))
-
-    # 江苏运维指标语义层（部署新增 2026-10-02: Cube Core REST, 口径唯一免SQL）
-    try:
-        from app.tools.query.jiangsu_cube_metrics.tool import JiangsuQueryMetricsTool
-        registry.register(JiangsuQueryMetricsTool(), priority=47)
-        logger.info("tool_loaded", tool="jiangsu_query_metrics")
-        # Web 助手受限聚合入口：成员受允许名单约束，口径、质量门与审计同上。
-        from app.tools.query.jiangsu_ops_metrics.tool import JiangsuOpsMetricsTool
-        registry.register(JiangsuOpsMetricsTool(), priority=47)
-        logger.info("tool_loaded", tool="query_jiangsu_ops_metrics")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="jiangsu_query_metrics", error=str(e))
-
-    # 智能事件中心 PostgreSQL 结构化查询工具（按模式注入事件中心表白名单）。
-    if is_project_tool_enabled(context, "legacy", "execute_smart_event_sql_query"):
-        try:
-            from app.tools.jiangsu.execute_smart_event_sql_query.tool import ExecuteSmartEventSQLQueryTool
-
-            registry.register(ExecuteSmartEventSQLQueryTool(), priority=47)
-            logger.info("tool_loaded", tool="execute_smart_event_sql_query")
-        except ImportError as e:
-            logger.warning("tool_import_failed", tool="execute_smart_event_sql_query", error=str(e))
+    register_project_tools("queries")
 
     # PostgreSQL/KingbaseES 只读 SQL 查询工具（bigdata_system + sound_data 双库）
     try:
@@ -389,52 +270,21 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
     except (ImportError, RuntimeError, OSError) as e:
         logger.warning("tool_import_failed", tool="execute_sql_query", error=str(e))
 
-    # 运维源库 SQL 工具：江苏始终加载项目 provider，执行时强制校验 OPS 配置；
-    # 其他项目仅在配置 OPS_SQLSERVER_* 后注册。禁止回退到共享默认表白名单。
+    # 专属运维库契约由项目提供。共享工具只在部署配置了运维连接时加载。
     try:
         from config.settings import Settings
 
-        if getattr(context.manifest, "project", "") == "jiangsu-ops":
-            from app.tools.query.jiangsu_ops_source_contract import (
-                JiangsuSourceSQLQueryTool,
-                build_jiangsu_ops_contract,
-            )
-
-            registry.register(
-                JiangsuSourceSQLQueryTool(contract=build_jiangsu_ops_contract()),
-                priority=47,
-            )
-            logger.info("tool_loaded", tool="execute_ops_sql_query")
+        build_ops = getattr(extension, "build_ops_tool", None)
+        if build_ops:
+            ops_tool = build_ops()
         elif Settings().ops_sqlserver_configured:
-            # 广东：源库直查契约由 data-ops access_policy 派生（直查改造 6.2）——
-            # 白名单覆盖策略内全部 source_only/hybrid 表 + 源库原生长尾表，
-            # describe_table 注入业务键/时间字段/查询红线。契约加载失败回退默认
-            # 契约（历史白名单）并高声告警：注册失败会让 ops 模式完全失去源库
-            # 通道，fail-open 到历史行为比直接不可用可取，但必须留痕排查。
-            ops_contract = None
-            if getattr(context.manifest, "project", "") == "guangdong":
-                try:
-                    from app.tools.query.guangdong_ops_source_contract import (
-                        GuangdongOpsSQLQueryTool,
-                        build_guangdong_ops_contract,
-                    )
-                    ops_contract = build_guangdong_ops_contract()
-                    logger.info(
-                        "ops_sql_contract_loaded",
-                        source="guangdong_access_policy",
-                        tables=len(ops_contract.allowed_tables),
-                        notes=len(ops_contract.table_notes),
-                    )
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning("ops_sql_contract_load_failed", error=str(exc))
-            if ops_contract is not None:
-                # 广东：子类在通用执行外补充 ops_source_query_* 结构化事件（6.8）
-                registry.register(
-                    GuangdongOpsSQLQueryTool(contract=ops_contract), priority=47)
-            else:
-                from app.tools.query.execute_sql_query.tool import ExecuteOpsSQLQueryTool
+            from app.tools.query.execute_sql_query.tool import ExecuteOpsSQLQueryTool
 
-                registry.register(ExecuteOpsSQLQueryTool(), priority=47)
+            ops_tool = ExecuteOpsSQLQueryTool()
+        else:
+            ops_tool = None
+        if ops_tool is not None:
+            registry.register(ops_tool, priority=47)
             logger.info("tool_loaded", tool="execute_ops_sql_query")
     except (ImportError, RuntimeError, OSError) as e:
         logger.warning("tool_import_failed", tool="execute_ops_sql_query", error=str(e))
@@ -462,172 +312,7 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
     except ImportError as e:
         logger.warning("tool_import_failed", tool="ops_audit_tools", error=str(e))
 
-    if any(is_project_tool_enabled(context, "legacy", tool_name) for tool_name in {
-        "jiangsu_fetch_station_data",
-        "jiangsu_fetch_city_data",
-        "jiangsu_fetch_district_data",
-        "jiangsu_query_statistics",
-    }):
-        try:
-            from app.tools.jiangsu.station_data import JiangsuStationDataTool
-            from app.tools.jiangsu.query_tools import (
-                JiangsuCityDataTool,
-                JiangsuDistrictDataTool,
-                JiangsuStatisticsTool,
-            )
-            for tool in (JiangsuStationDataTool(), JiangsuCityDataTool(), JiangsuDistrictDataTool(), JiangsuStatisticsTool()):
-                registry.register(tool, priority=50)
-                logger.info("tool_loaded", tool=tool.name)
-        except ImportError as e:
-            logger.warning("tool_import_failed", tool="jiangsu_data_tools", error=str(e))
-
-    if is_project_tool_enabled(context, "legacy", "jiangsu_resolve_geography"):
-        try:
-            from app.tools.jiangsu.query_tools import JiangsuGeographyResolverTool
-            registry.register(JiangsuGeographyResolverTool(), priority=50)
-            logger.info("tool_loaded", tool="jiangsu_resolve_geography")
-        except ImportError as e:
-            logger.warning("tool_import_failed", tool="jiangsu_resolve_geography", error=str(e))
-
-    if is_project_tool_enabled(context, "legacy", "jiangsu_fetch_alarm_records"):
-        try:
-            from app.tools.jiangsu.alarm_records import JiangsuAlarmRecordsTool
-            registry.register(JiangsuAlarmRecordsTool(), priority=51)
-            logger.info("tool_loaded", tool="jiangsu_fetch_alarm_records")
-        except ImportError as e:
-            logger.warning("tool_import_failed", tool="jiangsu_fetch_alarm_records", error=str(e))
-
-    if is_project_tool_enabled(context, "legacy", "jiangsu_smart_event_workspace"):
-        try:
-            from app.tools.jiangsu.smart_event_workspace import JiangsuSmartEventWorkspaceTool
-
-            registry.register(JiangsuSmartEventWorkspaceTool(), priority=51)
-            logger.info("tool_loaded", tool="jiangsu_smart_event_workspace")
-        except ImportError as e:
-            logger.warning("tool_import_failed", tool="jiangsu_smart_event_workspace", error=str(e))
-
-    if is_project_tool_enabled(context, "legacy", "jiangsu_fetch_event_judgment"):
-        try:
-            from app.tools.jiangsu.event_judgment import JiangsuEventJudgmentTool
-
-            registry.register(JiangsuEventJudgmentTool(), priority=51)
-            logger.info("tool_loaded", tool="jiangsu_fetch_event_judgment")
-        except ImportError as e:
-            logger.warning("tool_import_failed", tool="jiangsu_fetch_event_judgment", error=str(e))
-
-    if any(is_project_tool_enabled(context, "legacy", tool_name) for tool_name in {
-        "jiangsu_fetch_attendance_records", "jiangsu_fetch_station_directory",
-        "jiangsu_query_operations_graph", "jiangsu_analyze_work_order_tracks",
-        "jiangsu_fetch_door_access_records", "jiangsu_fetch_device_ledger",
-    }):
-        try:
-            from app.tools.jiangsu.operations_analysis import (
-                JiangsuAttendanceRecordsTool,
-                JiangsuDeviceLedgerTool,
-                JiangsuDoorAccessRecordsTool,
-                JiangsuWorkOrderTrackAnalysisTool,
-                JiangsuOperationsKnowledgeGraphTool,
-                JiangsuStationDirectoryTool,
-            )
-            for tool in (
-                JiangsuAttendanceRecordsTool(),
-                JiangsuWorkOrderTrackAnalysisTool(),
-                JiangsuStationDirectoryTool(),
-                JiangsuOperationsKnowledgeGraphTool(),
-                JiangsuDoorAccessRecordsTool(),
-                JiangsuDeviceLedgerTool(),
-            ):
-                if is_project_tool_enabled(context, "legacy", tool.name):
-                    registry.register(tool, priority=52)
-                    logger.info("tool_loaded", tool=tool.name)
-        except ImportError as e:
-            logger.warning("tool_import_failed", tool="jiangsu_operations_analysis_tools", error=str(e))
-
-    if any(is_project_tool_enabled(context, "legacy", tool_name) for tool_name in {
-        "jiangsu_get_device_control_state",
-        "jiangsu_prepare_device_control",
-        "jiangsu_execute_device_control",
-        "jiangsu_prepare_fault_work_order",
-    }):
-        try:
-            from app.tools.jiangsu.device_control import (
-                JiangsuDeviceControlExecuteTool,
-                JiangsuDeviceControlPrepareTool,
-                JiangsuDeviceControlStateTool,
-            )
-            from app.tools.jiangsu.work_order_dispatch import JiangsuFaultWorkOrderDraftTool
-            for tool in (
-                JiangsuDeviceControlStateTool(),
-                JiangsuDeviceControlPrepareTool(),
-                JiangsuDeviceControlExecuteTool(),
-                JiangsuFaultWorkOrderDraftTool(),
-            ):
-                if is_project_tool_enabled(context, "legacy", tool.name):
-                    registry.register(tool, priority=53)
-                    logger.info("tool_loaded", tool=tool.name)
-        except ImportError as e:
-            logger.warning("tool_import_failed", tool="jiangsu_device_control_tools", error=str(e))
-
-    if any(is_project_tool_enabled(context, "legacy", tool_name) for tool_name in {
-        "jiangsu_fetch_station_alarm_logs",
-        "jiangsu_fetch_fault_work_orders",
-        "jiangsu_fetch_fault_work_order_detail",
-        "jiangsu_fetch_auto_inspection",
-        "jiangsu_fetch_network_inspection_summary",
-        "jiangsu_fetch_station_environment_history",
-        "jiangsu_fetch_qc_task_history",
-        "jiangsu_fetch_qc_task_status",
-        "jiangsu_fetch_qc_run_logs",
-        "jiangsu_fetch_qc_monitoring_curve",
-        "jiangsu_fetch_review_evidence",
-    }):
-        try:
-            from app.tools.jiangsu.fault_diagnosis import (
-                JiangsuAutoInspectionTool,
-                JiangsuFaultWorkOrderDetailTool,
-                JiangsuFaultWorkOrdersTool,
-                JiangsuNetworkInspectionSummaryTool,
-                JiangsuReviewEvidenceTool,
-                JiangsuStationEnvironmentHistoryTool,
-                JiangsuQcMonitoringCurveTool,
-                JiangsuQcRunLogTool,
-                JiangsuQcTaskHistoryTool,
-                JiangsuQcTaskStatusTool,
-                JiangsuStationAlarmLogsTool,
-            )
-            for tool in (
-                JiangsuStationAlarmLogsTool(), JiangsuFaultWorkOrdersTool(), JiangsuFaultWorkOrderDetailTool(),
-                JiangsuAutoInspectionTool(),
-                JiangsuNetworkInspectionSummaryTool(), JiangsuStationEnvironmentHistoryTool(),
-                JiangsuQcTaskHistoryTool(), JiangsuQcTaskStatusTool(), JiangsuQcRunLogTool(), JiangsuQcMonitoringCurveTool(),
-                JiangsuReviewEvidenceTool(),
-            ):
-                if is_project_tool_enabled(context, "legacy", tool.name):
-                    registry.register(tool, priority=54)
-                    logger.info("tool_loaded", tool=tool.name)
-        except ImportError as e:
-            logger.warning("tool_import_failed", tool="jiangsu_fault_diagnosis_tools", error=str(e))
-
-    if is_project_tool_enabled(context, "legacy", "jiangsu_submit_fault_work_order_review"):
-        from app.tools.jiangsu.submit_fault_work_order_review import SubmitFaultWorkOrderReviewTool
-
-        registry.register(SubmitFaultWorkOrderReviewTool(), priority=54)
-
-    if any(is_project_tool_enabled(context, "legacy", tool_name) for tool_name in {
-        "jiangsu_ops_audit_fetch_dataset",
-        "jiangsu_ops_audit_run_rules",
-    }):
-        try:
-            from app.tools.jiangsu.ops_audit_review import (
-                JiangsuOpsAuditFetchTool,
-                JiangsuOpsAuditRunRulesTool,
-            )
-            for tool in (JiangsuOpsAuditFetchTool(), JiangsuOpsAuditRunRulesTool()):
-                if is_project_tool_enabled(context, "legacy", tool.name):
-                    registry.register(tool, priority=55)
-                    logger.info("tool_loaded", tool=tool.name)
-        except ImportError as e:
-            logger.warning("tool_import_failed", tool="jiangsu_ops_audit_tools", error=str(e))
+    register_project_tools("audit")
 
     try:
         from app.tools.analysis.ops_audit_retrospective.tool import (
@@ -641,93 +326,7 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
     except ImportError as e:
         logger.warning("tool_import_failed", tool="ops_audit_retrospective_tools", error=str(e))
 
-    # 广东运维工单数据集 SQL 查询 + 指标语义层（guangdong 分支专属模块，仅 guangdong 项目加载）
-    if getattr(context.manifest, "project", "") == "guangdong":
-        try:
-            from app.tools.query.guangdong_ops_sql_query.tool import ExecuteGuangdongMartSQLTool
-            registry.register(ExecuteGuangdongMartSQLTool(), priority=47)
-            logger.info("tool_loaded", tool="execute_guangdong_mart_sql")
-        except ImportError as e:
-            logger.warning("tool_import_failed", tool="execute_guangdong_mart_sql", error=str(e))
-        try:
-            from app.tools.query.guangdong_cube_metrics.tool import GuangdongQueryMetricsTool
-            registry.register(GuangdongQueryMetricsTool(), priority=47)
-            logger.info("tool_loaded", tool="guangdong_query_metrics")
-        except ImportError as e:
-            logger.warning("tool_import_failed", tool="guangdong_query_metrics", error=str(e))
-
-    # 广东站点目录查询（provider + tool 成对注册进共享站点目录服务，模式同许昌）
-    if is_project_tool_enabled(context, "legacy", "guangdong_station_catalog"):
-        try:
-            from app.services.station_directory import get_station_directory_registry
-            from app.tools.guangdong.station_catalog.provider import (
-                GuangdongStationCatalogProvider,
-            )
-            from app.tools.guangdong.station_catalog.tool import GuangdongStationCatalogTool
-
-            station_provider = GuangdongStationCatalogProvider()
-            get_station_directory_registry().register(
-                station_provider, projects=["guangdong"]
-            )
-            registry.register(
-                GuangdongStationCatalogTool(provider=station_provider), priority=47
-            )
-            logger.info("tool_loaded", tool="guangdong_station_catalog")
-        except (ImportError, KeyError) as e:
-            logger.warning(
-                "tool_import_failed",
-                tool="guangdong_station_catalog",
-                error=str(e),
-            )
-
-    # 广东监测体系站点地理目录（与运维台账/组分体系并列的第三套站点体系，
-    # 复用 station_directory 底座；按名注册，不改写项目的目录绑定）
-    if is_project_tool_enabled(context, "legacy", "monitoring_station_catalog"):
-        try:
-            from app.services.station_directory import get_station_directory_registry
-            from app.tools.guangdong.monitoring_station_catalog.provider import (
-                MonitoringStationCatalogProvider,
-            )
-            from app.tools.guangdong.monitoring_station_catalog.tool import (
-                MonitoringStationCatalogTool,
-            )
-
-            monitoring_provider = MonitoringStationCatalogProvider()
-            get_station_directory_registry().register(monitoring_provider)
-            registry.register(
-                MonitoringStationCatalogTool(provider=monitoring_provider), priority=47
-            )
-            logger.info("tool_loaded", tool="monitoring_station_catalog")
-        except (ImportError, KeyError) as e:
-            logger.warning(
-                "tool_import_failed",
-                tool="monitoring_station_catalog",
-                error=str(e),
-            )
-
-    # 广东组分体系站点地理目录（geo_mappings + 城市归属，服务 query_component）
-    if is_project_tool_enabled(context, "legacy", "component_station_catalog"):
-        try:
-            from app.services.station_directory import get_station_directory_registry
-            from app.tools.guangdong.component_station_catalog.provider import (
-                ComponentStationCatalogProvider,
-            )
-            from app.tools.guangdong.component_station_catalog.tool import (
-                ComponentStationCatalogTool,
-            )
-
-            component_provider = ComponentStationCatalogProvider()
-            get_station_directory_registry().register(component_provider)
-            registry.register(
-                ComponentStationCatalogTool(provider=component_provider), priority=47
-            )
-            logger.info("tool_loaded", tool="component_station_catalog")
-        except (ImportError, KeyError) as e:
-            logger.warning(
-                "tool_import_failed",
-                tool="component_station_catalog",
-                error=str(e),
-            )
+    register_project_tools("catalogs")
 
     with _loading_tool("knowledge_graph_query"):
         from app.tools.knowledge.knowledge_graph_query.tool import KnowledgeGraphQueryTool
@@ -737,6 +336,8 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
         from app.tools.knowledge.knowledge_graph_build.tool import KnowledgeGraphBuildTool
         registry.register(KnowledgeGraphBuildTool(), priority=52)
 
+    register_project_tools("reports")
+
     # 5分钟数据查询工具（项目专属，默认不注册）
     if is_project_tool_enabled(context, "legacy", "get_5min_data"):
         try:
@@ -745,10 +346,6 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
             logger.info("tool_loaded", tool="get_5min_data")
         except ImportError as e:
             logger.warning("tool_import_failed", tool="get_5min_data", error=str(e))
-
-    # ========================================
-    # External Data Tools（外部数据工具）
-    # ========================================
 
     # ========================================
     # Analysis Tools（分析工具）
@@ -1248,12 +845,7 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
         from app.tools.workflow.knowledge_document_reader import KnowledgeDocumentReader
         registry.register(KnowledgeDocumentReader(), priority=49)
 
-    try:
-        from app.tools.workflow.jiangsu_network_inspection_workflow import JiangsuNetworkInspectionWorkflow
-        registry.register(JiangsuNetworkInspectionWorkflow(), priority=50)
-        logger.info("tool_loaded", tool="jiangsu_network_inspection_workflow")
-    except ImportError as e:
-        logger.warning("tool_import_failed", tool="jiangsu_network_inspection_workflow", error=str(e))
+    register_project_tools("workflows")
 
     logger.info(
         "global_tool_registry_created",
