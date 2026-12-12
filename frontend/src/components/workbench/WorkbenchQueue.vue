@@ -1,55 +1,60 @@
 <template>
   <div :class="['wbq', { 'is-platform': platform }]">
-    <!-- 常用条件首屏直出，其余条件按需展开，避免筛选区挤占任务列表。 -->
+    <!-- 核心条件首屏直出；标了 advanced 的条件收进「展开筛选」，展开时从第二行开始，避免筛选区挤占任务列表。 -->
     <div :class="['wbq-filters', { 'has-search': hasSearchFilter }]">
-      <label
-        v-for="filter in filterDefs"
-        :key="filter.key"
-        :class="['wbq-filter', { 'wbq-search-filter': isSearchFilter(filter), 'is-advanced': !isSearchFilter(filter) }]"
-        v-show="platform || isSearchFilter(filter) || advancedOpen"
-      >
-        <span>{{ filter.label }}</span>
-        <select
-          v-if="filter.type === 'select'"
-          :value="wb.filters[filter.key] ?? ''"
-          :aria-label="filter.label"
-          @change="wb.setFilters({ [filter.key]: $event.target.value })"
+      <template v-for="(filter, index) in displayFilters" :key="filter.key">
+        <div v-if="index === advancedStart" class="wbq-filter-break" aria-hidden="true"></div>
+        <label
+          :class="['wbq-filter', {
+            'wbq-search-filter': isSearchFilter(filter),
+            'wbq-date-filter': filter.type === 'dateRange',
+            'is-advanced': filter.advanced || (!platform && !isSearchFilter(filter))
+          }]"
+          v-show="filterVisible(filter)"
         >
-          <option value="">{{ filter.placeholder || `全部${filter.label}` }}</option>
-          <option v-for="option in optionsOf(filter)" :key="option.value" :value="option.value">{{ option.label }}</option>
-        </select>
-        <input
-          v-else-if="filter.type === 'text'"
-          type="search"
-          :value="wb.filters[filter.key] ?? ''"
-          :placeholder="filter.placeholder || filter.label"
-          :aria-label="filter.label"
-          @change="wb.setFilters({ [filter.key]: $event.target.value })"
-          @keyup.enter="$event.currentTarget.blur()"
-        />
-        <input
-          v-else-if="filter.type === 'date'"
-          type="date"
-          :value="wb.filters[filter.key] ?? ''"
-          :aria-label="filter.label"
-          @change="wb.setFilters({ [filter.key]: $event.target.value })"
-        />
-        <span v-else class="wbq-range">
+          <span>{{ filter.label }}</span>
+          <select
+            v-if="filter.type === 'select'"
+            :value="wb.filters[filter.key] ?? ''"
+            :aria-label="filter.label"
+            @change="wb.setFilters({ [filter.key]: $event.target.value })"
+          >
+            <option value="">{{ filter.placeholder || `全部${filter.label}` }}</option>
+            <option v-for="option in optionsOf(filter)" :key="option.value" :value="option.value">{{ option.label }}</option>
+          </select>
           <input
-            type="date"
-            :value="rangeOf(filter).start"
-            aria-label="开始日期"
-            @change="wb.setFilters({ [filter.key]: { ...rangeOf(filter), start: $event.target.value } })"
+            v-else-if="filter.type === 'text'"
+            type="search"
+            :value="wb.filters[filter.key] ?? ''"
+            :placeholder="filter.placeholder || filter.label"
+            :aria-label="filter.label"
+            @change="wb.setFilters({ [filter.key]: $event.target.value })"
+            @keyup.enter="$event.currentTarget.blur()"
           />
-          <em>至</em>
           <input
+            v-else-if="filter.type === 'date'"
             type="date"
-            :value="rangeOf(filter).end"
-            aria-label="结束日期"
-            @change="wb.setFilters({ [filter.key]: { ...rangeOf(filter), end: $event.target.value } })"
+            :value="wb.filters[filter.key] ?? ''"
+            :aria-label="filter.label"
+            @change="wb.setFilters({ [filter.key]: $event.target.value })"
           />
-        </span>
-      </label>
+          <span v-else class="wbq-range">
+            <input
+              type="date"
+              :value="rangeOf(filter).start"
+              aria-label="开始日期"
+              @change="wb.setFilters({ [filter.key]: { ...rangeOf(filter), start: $event.target.value } })"
+            />
+            <em>至</em>
+            <input
+              type="date"
+              :value="rangeOf(filter).end"
+              aria-label="结束日期"
+              @change="wb.setFilters({ [filter.key]: { ...rangeOf(filter), end: $event.target.value } })"
+            />
+          </span>
+        </label>
+      </template>
       <label class="wbq-filter wbq-stage-filter">
         <span>阶段</span>
         <select :value="wb.stageFilter" aria-label="阶段筛选" @change="wb.setStageFilter($event.target.value)">
@@ -59,78 +64,80 @@
         </select>
       </label>
       <button
-        v-if="advancedFilters.length && !platform"
+        v-if="advancedFilters.length"
         type="button"
         class="wbq-more"
         :aria-expanded="advancedOpen"
         @click="advancedOpen = !advancedOpen"
-      >{{ advancedOpen ? '收起' : '筛选' }}<span v-if="activeAdvancedCount">{{ activeAdvancedCount }}</span></button>
+      >{{ advancedOpen ? '收起筛选' : '展开筛选' }}<span v-if="activeAdvancedCount">{{ activeAdvancedCount }}</span></button>
     </div>
 
     <p v-if="actionMessage" :class="['wbq-action-message', `is-${actionMessage.tone}`]" role="status">
       {{ actionMessage.text }}
     </p>
 
-    <!-- 行内操作的确认与表单是浮窗：挂在 body 下贴着所点的按钮，不被列表的滚动容器裁切，也不挤占列表 -->
+    <!-- 行内操作的确认与表单是带遮罩的居中弹窗（挂在 body 下）：Esc 或点遮罩收起并归还焦点；
+         填了内容时点遮罩不收起，免得误触丢字 -->
     <Teleport to="body">
-      <form
-        v-if="actionPanel"
-        ref="panelRef"
-        :class="['wbq-action-panel', { 'has-fields': panelFields.length > 0 }]"
-        role="dialog"
-        :aria-label="`${actionPanel.action.label}操作`"
-        :style="panelStyle"
-        @submit.prevent="submitAction"
-      >
-        <p class="wbq-action-title">
-          <strong>{{ actionPanel.action.label }}</strong>
-          <span>{{ actionPanel.item.title }}</span>
-        </p>
-        <p v-if="actionPanel.action.confirm" class="wbq-action-confirm">{{ actionPanel.action.confirm }}</p>
-        <div class="wbq-action-fields">
-          <label
-            v-for="field in panelFields"
-            :key="field.key"
-            :class="['wbq-action-field', `is-${field.type}`]"
-          >
-            <span>{{ field.label }}</span>
-            <select
-              v-if="field.type === 'select'"
-              v-model="actionValues[field.key]"
-              :disabled="actionBusy"
-              :aria-label="field.label"
-              :required="field.required !== false"
+      <div v-if="actionPanel" class="wbq-action-overlay" @click.self="onOverlayClick" @keydown.tab="trapActionFocus">
+        <form
+          ref="panelRef"
+          :class="['wbq-action-panel', { 'has-fields': panelFields.length > 0 }]"
+          role="dialog"
+          aria-modal="true"
+          :aria-label="`${actionPanel.action.label}操作`"
+          @submit.prevent="submitAction"
+        >
+          <p class="wbq-action-title">
+            <strong>{{ actionPanel.action.label }}</strong>
+            <span>{{ actionPanel.item.title }}</span>
+          </p>
+          <p v-if="actionPanel.action.confirm" class="wbq-action-confirm">{{ actionPanel.action.confirm }}</p>
+          <div class="wbq-action-fields">
+            <label
+              v-for="field in panelFields"
+              :key="field.key"
+              :class="['wbq-action-field', `is-${field.type}`]"
             >
-              <option v-for="option in fieldOptions(field)" :key="option.value" :value="option.value">{{ option.label }}</option>
-            </select>
-            <textarea
-              v-else-if="field.type === 'textarea'"
-              v-model="actionValues[field.key]"
-              :disabled="actionBusy"
-              :placeholder="field.placeholder || ''"
-              :required="field.required !== false"
-              :maxlength="field.maxlength || 4000"
-              rows="3"
-            />
-            <input
-              v-else
-              v-model="actionValues[field.key]"
-              type="text"
-              :disabled="actionBusy"
-              :placeholder="field.placeholder || ''"
-              :required="field.required !== false"
-              :maxlength="field.maxlength || 240"
-            >
-          </label>
-        </div>
-        <p v-if="actionError" class="wbq-action-error" role="alert">{{ actionError }}</p>
-        <div class="wbq-action-buttons">
-          <button type="button" :disabled="actionBusy" @click="cancelAction">取消</button>
-          <button type="submit" class="is-primary" :disabled="actionBusy || !canSubmitAction">
-            {{ actionBusy ? '提交中…' : (actionPanel.action.submitLabel || actionPanel.action.label) }}
-          </button>
-        </div>
-      </form>
+              <span>{{ field.label }}</span>
+              <select
+                v-if="field.type === 'select'"
+                v-model="actionValues[field.key]"
+                :disabled="actionBusy"
+                :aria-label="field.label"
+                :required="field.required !== false"
+              >
+                <option v-for="option in fieldOptions(field)" :key="option.value" :value="option.value">{{ option.label }}</option>
+              </select>
+              <textarea
+                v-else-if="field.type === 'textarea'"
+                v-model="actionValues[field.key]"
+                :disabled="actionBusy"
+                :placeholder="field.placeholder || ''"
+                :required="field.required !== false"
+                :maxlength="field.maxlength || 4000"
+                rows="3"
+              />
+              <input
+                v-else
+                v-model="actionValues[field.key]"
+                type="text"
+                :disabled="actionBusy"
+                :placeholder="field.placeholder || ''"
+                :required="field.required !== false"
+                :maxlength="field.maxlength || 240"
+              >
+            </label>
+          </div>
+          <p v-if="actionError" class="wbq-action-error" role="alert">{{ actionError }}</p>
+          <div class="wbq-action-buttons">
+            <button type="button" :disabled="actionBusy" @click="cancelAction">取消</button>
+            <button type="submit" class="is-primary" :disabled="actionBusy || !canSubmitAction">
+              {{ actionBusy ? '提交中…' : (actionPanel.action.submitLabel || actionPanel.action.label) }}
+            </button>
+          </div>
+        </form>
+      </div>
     </Teleport>
 
     <div
@@ -209,7 +216,6 @@ import {
   actionPayload,
   actionValuesValid,
   actionsColumnWidth,
-  floatingPanelPosition,
   initialActionValues,
   platformCellStyle,
   platformRowMinWidth
@@ -244,7 +250,16 @@ const columns = computed(() => {
 const advancedOpen = ref(false)
 const isSearchFilter = filter => filter.type === 'text' && filter.key === 'keyword'
 const hasSearchFilter = computed(() => filterDefs.value.some(isSearchFilter))
-const advancedFilters = computed(() => filterDefs.value.filter(filter => !isSearchFilter(filter)))
+// 平台皮肤只把核心条件放第一行，标了 advanced 的条件收进「展开筛选」；
+// 非平台皮肤沿用原来的口径：除搜索外都算进阶。
+const advancedFilters = computed(() => (props.platform
+  ? filterDefs.value.filter(filter => filter.advanced)
+  : filterDefs.value.filter(filter => !isSearchFilter(filter))))
+const coreFilters = computed(() => (props.platform ? filterDefs.value.filter(filter => !filter.advanced) : filterDefs.value))
+const displayFilters = computed(() => [...coreFilters.value, ...advancedFilters.value])
+// 进阶组从第二行开始：平台皮肤在进阶组前插一个通栏的换行元素
+const advancedStart = computed(() => (props.platform && advancedOpen.value && advancedFilters.value.length ? coreFilters.value.length : -1))
+const filterVisible = filter => (props.platform ? !filter.advanced || advancedOpen.value : isSearchFilter(filter) || advancedOpen.value)
 const filterHasValue = filter => {
   const value = wb.filters[filter.key]
   if (filter.type === 'dateRange') return Boolean(value?.start || value?.end)
@@ -313,8 +328,7 @@ const cellStyle = column => (props.platform ? platformCellStyle(column)
 const rowStyle = computed(() => (props.platform ? { minWidth: `${platformRowMinWidth(columns.value)}px` } : null))
 
 // 行内操作：声明 when 的动作只对匹配行显示；close 动作不拦冒泡，让行点击选中并把浮层收起。
-// 需要确认或填写的动作弹出浮窗：reason 是单个多行文本的简写，fields 是多字段表单。
-// 浮窗挂在 body 下贴着所点的按钮，列表滚动时跟着按钮重新定位（见 placeActionPanel）。
+// 需要确认或填写的动作弹出带遮罩的居中弹窗（挂在 body 下）：reason 是单个多行文本的简写，fields 是多字段表单。
 const actionPanel = ref(null)
 const actionValues = ref({})
 const actionError = ref('')
@@ -323,19 +337,14 @@ const actionMessage = ref(null)
 const panelRef = ref(null)
 const panelFields = computed(() => actionFields(actionPanel.value?.action))
 const fieldOptions = field => actionFieldOptions(field, actionPanel.value?.item)
-// 定位完成前先藏着（visibility），量好尺寸、算好位置再显示，免得在左上角闪一下
-const PANEL_UNPLACED = Object.freeze({ left: '0px', top: '0px', visibility: 'hidden' })
-const panelStyle = ref(PANEL_UNPLACED)
+// 触发按钮只用于收起后归还焦点
 let panelAnchor = null
-let panelAnchorRect = null
-let panelSize = null
-let placeFrame = 0
 let actionSeq = 0
 let actionMessageTimer = null
 
 const actionsOf = item => props.rowActions.filter(action => !action.when || action.when(item))
 const canSubmitAction = computed(() => actionValuesValid(actionPanel.value?.action, actionValues.value))
-// 填过内容（与初始值不同）时，点浮窗外面不收起，免得误触丢字
+// 填过内容（与初始值不同）时，点遮罩不收起，免得误触丢字
 const panelDirty = computed(() => {
   const { action, item } = actionPanel.value || {}
   return Boolean(action) && JSON.stringify(actionValues.value) !== JSON.stringify(initialActionValues(action, item))
@@ -352,24 +361,12 @@ function onAction(action, item, event) {
   // close 动作交给行点击：选中工作项后由骨架收起浮层
   if (action.close) return
   if (action.confirm || actionFields(action).length) {
-    // 浮窗开着时再点同一个按钮是收起
-    if (actionPanel.value?.action === action && actionPanel.value.item === item) {
-      cancelAction()
-      return
-    }
     actionError.value = ''
     panelAnchor = event.currentTarget
-    panelAnchorRect = panelAnchor.getBoundingClientRect()
-    panelSize = null
-    panelStyle.value = PANEL_UNPLACED
     actionPanel.value = { action, item }
     actionValues.value = initialActionValues(action, item)
-    void nextTick(() => {
-      placeActionPanel()
-      // 定位样式写进 DOM 后才能把焦点移进来：定位完成前浮窗是 visibility:hidden，拿不到焦点。
-      // 有输入控件先落第一个，只有确认文案时落在确认按钮上
-      void nextTick(() => panelRef.value?.querySelector('select, textarea, input, .is-primary')?.focus())
-    })
+    // 焦点落进弹窗：有输入控件先落第一个，只有确认文案时落在确认按钮上
+    void nextTick(() => panelRef.value?.querySelector('select, textarea, input, .is-primary')?.focus())
     return
   }
   actionError.value = ''
@@ -377,26 +374,41 @@ function onAction(action, item, event) {
   void runAction(action, item, {})
 }
 
-// 浮窗贴着触发按钮：先按内容量出自然尺寸再定位，之后的滚动、缩放沿用这个尺寸重新定位。
-// 按钮被队列刷新掉时，按打开那一刻记下的位置定位。
-function placeActionPanel() {
-  const panel = panelRef.value
-  const anchor = panelAnchor?.isConnected ? panelAnchor.getBoundingClientRect() : panelAnchorRect
-  if (!panel || !anchor) return
-  panelSize ||= { width: panel.offsetWidth, height: panel.offsetHeight }
-  const { left, top, maxHeight } = floatingPanelPosition(anchor, panelSize, { width: window.innerWidth, height: window.innerHeight })
-  panelStyle.value = { left: `${left}px`, top: `${top}px`, maxHeight: `${maxHeight}px` }
+// 点遮罩收起；填了内容时不收，免得误触丢字
+function onOverlayClick() {
+  if (actionBusy.value || panelDirty.value) return
+  closeActionPanel()
 }
 
-// 收起浮窗。键盘收起时把焦点还给触发按钮；点浮窗外面收起时不动焦点，焦点会落在点击处。
+// 弹窗里的 Tab 焦点圈：只在弹窗内循环，不跑到背后的队列上
+function trapActionFocus(event) {
+  const root = panelRef.value
+  if (!root) return
+  const focusable = [...root.querySelectorAll('button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')]
+    .filter(element => element.getClientRects().length > 0)
+  if (!focusable.length) {
+    event.preventDefault()
+    return
+  }
+  const first = focusable[0]
+  const last = focusable.at(-1)
+  const active = document.activeElement
+  if (event.shiftKey && (active === first || !root.contains(active))) {
+    event.preventDefault()
+    last.focus()
+  } else if (!event.shiftKey && (active === last || !root.contains(active))) {
+    event.preventDefault()
+    first.focus()
+  }
+}
+
+// 收起弹窗。键盘或遮罩收起时把焦点还给触发按钮。
 function closeActionPanel(restoreFocus = true) {
   const anchor = panelAnchor
   actionPanel.value = null
   actionValues.value = {}
   actionError.value = ''
   panelAnchor = null
-  panelAnchorRect = null
-  panelSize = null
   if (restoreFocus && anchor?.isConnected) anchor.focus()
 }
 
@@ -444,42 +456,21 @@ function showActionMessage(tone, text) {
   actionMessageTimer = setTimeout(() => { actionMessage.value = null }, 5000)
 }
 
-// 浮窗开着时：点浮窗与触发按钮之外的地方收起（填了内容除外）；Esc 收起，并且不再往外传，
-// 免得外层的队列下拉跟着收；滚动、缩放时跟着触发按钮重新定位。
-function onDocumentPointerDown(event) {
-  if (!actionPanel.value || actionBusy.value) return
-  if (panelRef.value?.contains(event.target) || panelAnchor?.contains(event.target)) return
-  if (!panelDirty.value) closeActionPanel(false)
-}
-
+// 弹窗开着时 Esc 在捕获阶段收起，并且不再往外传，免得外层的队列下拉跟着收。
+// 遮罩上的点击由 onOverlayClick 处理。
 function onDocumentKeydown(event) {
   if (!actionPanel.value || event.key !== 'Escape') return
   event.stopPropagation()
   cancelAction()
 }
 
-function onViewportChange() {
-  if (placeFrame || !actionPanel.value) return
-  placeFrame = requestAnimationFrame(() => {
-    placeFrame = 0
-    placeActionPanel()
-  })
-}
-
 onMounted(() => {
-  document.addEventListener('pointerdown', onDocumentPointerDown)
   document.addEventListener('keydown', onDocumentKeydown, true)
-  window.addEventListener('scroll', onViewportChange, true)
-  window.addEventListener('resize', onViewportChange)
 })
 
 onBeforeUnmount(() => {
   clearTimeout(actionMessageTimer)
-  cancelAnimationFrame(placeFrame)
-  document.removeEventListener('pointerdown', onDocumentPointerDown)
   document.removeEventListener('keydown', onDocumentKeydown, true)
-  window.removeEventListener('scroll', onViewportChange, true)
-  window.removeEventListener('resize', onViewportChange)
 })
 
 // 队列获得焦点时用方向键移动选中；Home/End 跳到两端。
@@ -591,7 +582,7 @@ watch(() => wb.currentId, async () => {
   font-style: normal;
 }
 
-/* 行内操作：表格操作列与确认/表单浮窗 */
+/* 行内操作：表格操作列与确认/表单弹窗 */
 .wbq-actions {
   display: inline-flex;
   align-items: center;
@@ -612,25 +603,35 @@ watch(() => wb.currentId, async () => {
 .wbq-action:disabled { cursor: default; opacity: 0.5; }
 .wbq-action.is-pass { border-color: #98d3bd; background: #edf9f3; color: #126348; }
 .wbq-action.is-fail { border-color: #e6b5ae; background: #fff5f3; color: #9a332a; }
-/* 确认与表单浮窗：挂在 body 下（Teleport）贴着触发按钮定位的卡片。高度被可用空间限住时
-   （floatingPanelPosition）只有表单区滚动，标题、提示与按钮始终可见 */
-.wbq-action-panel {
+/* 确认与表单弹窗：挂在 body 下（Teleport）带遮罩居中。高度超出视口时只有表单区滚动，
+   标题、提示与按钮始终可见 */
+.wbq-action-overlay {
   position: fixed;
-  z-index: var(--z-dropdown, 1100);
+  inset: 0;
+  z-index: var(--z-modal, 1000);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(15, 35, 59, 0.46);
+}
+.wbq-action-panel {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  width: min(320px, calc(100vw - 16px));
+  gap: 10px;
+  box-sizing: border-box;
+  width: min(400px, calc(100vw - 48px));
+  max-height: calc(100vh - 96px);
   margin: 0;
-  padding: 12px 14px;
+  padding: 16px 18px;
   border: 1px solid var(--border-2, #e8e8e8);
-  border-radius: 8px;
+  border-radius: 10px;
   background: var(--bg-container, #fff);
-  box-shadow: 0 6px 24px rgba(31, 42, 68, 0.16);
+  box-shadow: 0 12px 40px rgba(31, 42, 68, 0.22);
   color: var(--text-1, #1f2937);
   font-size: 12px;
 }
-.wbq-action-panel.has-fields { width: min(440px, calc(100vw - 16px)); }
+.wbq-action-panel.has-fields { width: min(520px, calc(100vw - 48px)); }
 .wbq-action-title { display: flex; gap: 8px; align-items: baseline; margin: 0; font-size: 12px; color: var(--text-1, #1f2937); }
 .wbq-action-title span { overflow: hidden; color: var(--text-2, #475569); text-overflow: ellipsis; white-space: nowrap; }
 .wbq-action-confirm { margin: 0; color: var(--text-2, #475569); font-size: 12px; line-height: 18px; }
@@ -885,6 +886,28 @@ watch(() => wb.currentId, async () => {
 .wbq.is-platform .wbq-filter.is-advanced { grid-column: auto; }
 .wbq.is-platform .wbq-search-filter { flex: 2 1 240px; grid-column: auto; grid-row: auto; }
 .wbq.is-platform .wbq-stage-filter { flex: 0 0 120px; grid-column: auto; grid-row: auto; }
+/* 日期范围要同时放得下两个日期输入，比单值条件宽 */
+.wbq.is-platform .wbq-date-filter { flex: 1 1 240px; min-width: 230px; }
+/* 进阶组从第二行开始：进阶组前那个通栏的零高度元素把后面的条件推到下一行。
+   阶段与展开按钮始终在第一行右端（order 5），进阶组（order 10）排在换行元素（order 9）之后 */
+.wbq.is-platform .wbq-stage-filter,
+.wbq.is-platform .wbq-more { order: 5; }
+.wbq.is-platform .wbq-filter-break { flex-basis: 100%; height: 0; order: 9; }
+.wbq.is-platform .wbq-filter.is-advanced { order: 10; }
+/* 展开筛选按钮收在第一行右端，描边与筛选控件一致 */
+.wbq.is-platform .wbq-more {
+  flex: none;
+  grid-column: auto;
+  grid-row: auto;
+  align-self: flex-end;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--border-3);
+  border-radius: 4px;
+  color: var(--text-2);
+}
+.wbq.is-platform .wbq-more:hover,
+.wbq.is-platform .wbq-more[aria-expanded="true"] { background: var(--color-primary-bg); color: var(--color-primary-active); }
 .wbq.is-platform .wbq-search-filter > span,
 .wbq.is-platform .wbq-stage-filter > span { display: block; }
 .wbq.is-platform .wbq-filter select,

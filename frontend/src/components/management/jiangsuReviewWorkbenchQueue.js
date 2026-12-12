@@ -39,9 +39,10 @@ export const SMART_EVENT_STAGE_BY_STATE = Object.freeze({
   archived: 'done'
 })
 
+// 核心条件留在第一行：搜索、站点、状态、时间与阶段；审核建议、数据处置/事件类型收进「展开筛选」的第二行。
 const KEYWORD_FILTER = { key: 'keyword', label: '搜索', type: 'text', placeholder: '搜索站点、标题或编号' }
-const DECISION_FILTER = { key: 'decision', label: '审核建议', type: 'select', options: REVIEW_DECISION_LABELS }
-const DATE_FILTER = { key: 'dateRange', label: '完成日期', type: 'dateRange' }
+const DECISION_FILTER = { key: 'decision', label: '审核建议', type: 'select', options: REVIEW_DECISION_LABELS, advanced: true }
+const DATE_FILTER = { key: 'dateRange', label: '完成日期', type: 'dateRange', initial: recentWeekRange }
 
 // 站点与审核状态沿用平台工单列表的筛选项口径，选项来自每次取数时的全量工单
 // （不是筛选后的当页结果），否则选中一个值后其他选项就会消失。
@@ -63,7 +64,7 @@ const workOrderQueueFilters = ({ siteOptions, statusOptions }) => [
   { key: 'site', label: '站点', type: 'select', options: siteOptions },
   { key: 'status', label: '审核状态', type: 'select', options: statusOptions },
   DECISION_FILTER,
-  { key: 'impact', label: '数据处置', type: 'select', options: IMPACT_DECISION_LABELS },
+  { key: 'impact', label: '数据处置', type: 'select', options: IMPACT_DECISION_LABELS, advanced: true },
   { ...DATE_FILTER, label: '更新时间' }
 ]
 
@@ -84,6 +85,14 @@ const shortStamp = value => {
   const date = value ? new Date(value) : null
   if (!date || Number.isNaN(date.getTime())) return ''
   return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
+// 时间筛选默认最近一周（含今天共 7 天），按浏览器本地时区取日期；用户可以改，也可以清空看更早的。
+function recentWeekRange() {
+  const end = new Date()
+  const start = new Date()
+  start.setDate(end.getDate() - 6)
+  return { start: localDay(start), end: localDay(end) }
 }
 
 // 故障工单队列表格：按运维平台故障工单列表取可用字段（站点/工单号/标题/状态/时间），
@@ -339,7 +348,7 @@ export function createSmartEventReviewQueue(loadEvents) {
     filters: [
       KEYWORD_FILTER,
       { key: 'site', label: '站点', type: 'select', options: () => optionUniverse.sites },
-      { key: 'type', label: '事件类型', type: 'select', options: () => optionUniverse.types },
+      { key: 'type', label: '事件类型', type: 'select', options: () => optionUniverse.types, advanced: true },
       { key: 'status', label: '事件状态', type: 'select', options: () => optionUniverse.statuses },
       DECISION_FILTER,
       DATE_FILTER

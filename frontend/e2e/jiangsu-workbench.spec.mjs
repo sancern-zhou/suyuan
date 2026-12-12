@@ -453,7 +453,9 @@ const eventRowOf = record => {
 }
 
 // 装上接口模拟并打开夹具页。没有模拟到的请求记入 unexpected：场景包不该调用列表与详情之外的接口。
-async function open(page, { workbench, panel, code, subject }) {
+// keepDefaultDates：时间筛选默认最近一周。夹具数据是固定的历史日期（2026-12-04/05），默认会被筛掉，
+// 所以多数用例进来先清空日期；默认值本身的断言用 keepDefaultDates 单独做。
+async function open(page, { workbench, panel, code, subject, keepDefaultDates = false }) {
   const state = world()
   const errors = []
   const unexpected = []
@@ -664,7 +666,25 @@ async function open(page, { workbench, panel, code, subject }) {
     body: `<div id="app" ${attributes} style="height:900px"></div><script type="module" src="/e2e/jiangsuWorkbenchHarness.js"></script>`
   }))
   await page.goto('/__workbench_e2e__')
+  // 清空默认时间筛选：先等队列挂载完（筛选区与列表同一组件），开始日期一清空，早于今天的夹具数据就重新进入队列
+  if (!keepDefaultDates && !subject && workbench) {
+    await page.locator('[data-workbench-queue]').waitFor({ state: 'attached' })
+    await clearDefaultDates(page)
+    await expect(page.locator('.wbq-option').first()).toBeVisible()
+  }
   return { state, errors, unexpected }
+}
+
+// 时间筛选默认最近一周，夹具数据是固定历史日期会被默认筛掉。
+// open 进来时已清过一次；page.reload 之后默认条件会回来，进详情前再清一次（已是空值时不触发取数）。
+async function clearDefaultDates(page) {
+  const start = page.locator('.wbq-range input').first()
+  if (!(await start.count())) return
+  const end = page.locator('.wbq-range input').nth(1)
+  if (!(await start.inputValue()) && !(await end.inputValue())) return
+  await start.fill('')
+  await end.fill('')
+  await end.press('Tab')
 }
 
 // 详情页顶部是图标式队列开关：点开后在下拉浮层里换工单；队列页本身没有这个按钮
@@ -675,6 +695,8 @@ async function openQueue(page) {
 
 // 队列优先：进入工作台先落在队列页，点对应行的「详情」才进详情
 async function enterDetail(page, code = 'FA-3') {
+  // page.reload 之后默认时间筛选会回来，进详情前先清掉（见 clearDefaultDates）
+  await clearDefaultDates(page)
   const row = page.locator('.wbq-option').filter({ hasText: code })
   await expect(row).toHaveCount(1)
   await row.getByRole('button', { name: '详情', exact: true }).click()
@@ -1549,65 +1571,116 @@ test('平台表格：列宽按基准成比例分摊，列间有分隔线且通�
   expect(smartState.unexpected).toEqual([])
 })
 
-// 行内操作的确认与表单是浮窗：贴着所点的按钮、不挤占列表、不出视口；Esc 收起并把焦点还给触发按钮，
-// 填了内容时点外面不收起（免得误触丢字）；在详情页顶部队列下拉里操作时，浮窗不会被当成点到下拉外面。
-test('行内操作浮窗：贴着按钮弹出、不挤占列表，Esc 与点外面收起并归还焦点', async ({ page }) => {
+// 行内操作的确认与表单是带遮罩的居中弹窗：不再插在页面顶部，Esc 或点遮罩收起并归还焦点，
+// 填了内容时点遮罩不收起（免得误触丢字）；在详情页顶部队列下拉里操作时，弹窗不会被当成点到下拉外面。
+test('行内操作弹窗：带遮罩居中，Esc 与遮罩收起并归还焦点，Tab 焦点圈在弹窗内', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   const { state, errors, unexpected } = await open(page, { workbench: 'jiangsu-fault-work-order-review' })
+  const overlay = page.locator('.wbq-action-overlay')
   const panel = page.locator('.wbq-action-panel')
   const rows = page.locator('.wbq-option')
   const listTop = (await page.locator('.wbq-list').boundingBox()).y
   const pass = rows.filter({ hasText: 'FA-3' }).getByRole('button', { name: '通过', exact: true })
 
-  // 通过：浮窗出现在按钮正下方、以按钮水平居中（靠右时夹到视口留白内），列表没有被往下挤
+  // 通过：带遮罩的居中弹窗，列表没有被挤动
   await pass.click()
-  await expect(panel).toBeVisible()
-  const passBox = await pass.boundingBox()
-  const panelBox = await panel.boundingBox()
+  await expect(overlay).toBeVisible()
+  const [overlayBox, panelBox] = await Promise.all([overlay.boundingBox(), panel.boundingBox()])
   const { width: viewportWidth, height: viewportHeight } = page.viewportSize()
+  expect(overlayBox).toMatchObject({ x: 0, y: 0, width: viewportWidth, height: viewportHeight })
+  expect(Math.abs(panelBox.x + panelBox.width / 2 - viewportWidth / 2)).toBeLessThan(1)
+  expect(Math.abs(panelBox.y + panelBox.height / 2 - viewportHeight / 2)).toBeLessThan(1)
   expect((await page.locator('.wbq-list').boundingBox()).y).toBe(listTop)
-  expect(Math.abs(panelBox.y - (passBox.y + passBox.height + 6))).toBeLessThan(1)
-  expect(Math.abs(panelBox.x - Math.min(passBox.x + passBox.width / 2 - panelBox.width / 2, viewportWidth - panelBox.width - 8))).toBeLessThan(1)
-  expect(panelBox.y + panelBox.height).toBeLessThanOrEqual(viewportHeight - 8)
-  // 没有输入控件时焦点落在确认按钮上；Esc 收起浮窗并回到触发按钮
-  await expect(panel.getByRole('button', { name: '确认通过' })).toBeFocused()
+
+  // 焦点落在确认按钮上；Tab 在弹窗内循环：确认通过 → 取消 → 确认通过
+  const confirm = panel.getByRole('button', { name: '确认通过' })
+  const cancel = panel.getByRole('button', { name: '取消', exact: true })
+  await expect(confirm).toBeFocused()
+  await page.keyboard.press('Tab')
+  await expect(cancel).toBeFocused()
+  await page.keyboard.press('Tab')
+  await expect(confirm).toBeFocused()
+  await page.keyboard.press('Shift+Tab')
+  await expect(cancel).toBeFocused()
+  // Esc 收起弹窗并把焦点还给触发按钮
   await page.keyboard.press('Escape')
-  await expect(panel).toHaveCount(0)
+  await expect(overlay).toHaveCount(0)
   await expect(pass).toBeFocused()
 
-  // 不通过：填了原因后点浮窗外面不收起；清空后点外面收起。两种情况都没有提交
+  // 不通过：填了原因后点遮罩不收起；清空后点遮罩收起。两种情况都没有提交
   await rows.filter({ hasText: 'FA-3' }).getByRole('button', { name: '不通过', exact: true }).click()
   await panel.locator('textarea').fill('恢复复测记录缺失')
-  await page.mouse.click(700, 460)
-  await expect(panel).toBeVisible()
+  await overlay.click({ position: { x: 16, y: 16 } })
+  await expect(overlay).toBeVisible()
   await panel.locator('textarea').fill('')
-  await page.mouse.click(700, 460)
-  await expect(panel).toHaveCount(0)
+  await overlay.click({ position: { x: 16, y: 16 } })
+  await expect(overlay).toHaveCount(0)
   expect(state.feedback).toEqual([])
 
-  // 视口很矮、按钮贴近视口下缘：浮窗翻到按钮上方，不盖住按钮
-  await page.setViewportSize({ width: 1440, height: 300 })
-  const lowPass = rows.filter({ hasText: 'FA-2' }).getByRole('button', { name: '通过', exact: true })
-  await lowPass.click()
-  await expect(panel).toBeVisible()
-  const [lowBox, aboveBox] = await Promise.all([lowPass.boundingBox(), panel.boundingBox()])
-  expect(aboveBox.y).toBeGreaterThanOrEqual(8)
-  expect(aboveBox.y + aboveBox.height).toBeLessThanOrEqual(lowBox.y)
-  await page.keyboard.press('Escape')
-  await expect(panel).toHaveCount(0)
-
-  // 详情页顶部队列下拉里操作：点浮窗里面不算点到下拉外面，Esc 也只收浮窗
-  await page.setViewportSize({ width: 1440, height: 900 })
+  // 详情页顶部队列下拉里操作：点弹窗或遮罩不收下拉，Esc 也只收弹窗
   await enterDetail(page, 'FA-2')
   await openQueue(page)
   await page.locator('.wb-queue-pop .wbq-option').filter({ hasText: 'FA-3' }).getByRole('button', { name: '通过', exact: true }).click()
-  await expect(panel).toBeVisible()
+  await expect(overlay).toBeVisible()
   await panel.locator('.wbq-action-confirm').click()
   await expect(page.locator('.wb-queue-pop')).toBeVisible()
   await page.keyboard.press('Escape')
-  await expect(panel).toHaveCount(0)
+  await expect(overlay).toHaveCount(0)
   await expect(page.locator('.wb-queue-pop')).toBeVisible()
   expect(state.feedback).toEqual([])
+  expect(errors).toEqual([])
+  expect(unexpected).toEqual([])
+})
+
+// 筛选条件：时间默认最近一周（含今天共 7 天），核心条件一行、进阶条件点「展开筛选」才显示第二行
+test('筛选条件：时间默认最近一周，核心条件一行、进阶条件点展开筛选才显示', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const { errors, unexpected } = await open(page, { workbench: 'jiangsu-fault-work-order-review', keepDefaultDates: true })
+  const dayText = offset => {
+    const date = new Date()
+    date.setDate(date.getDate() + offset)
+    const pad = value => String(value).padStart(2, '0')
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+  }
+  // 默认日期范围：今天往前 6 天到今天，含今天共 7 天；夹具数据（2026-12-05）被默认筛掉
+  const range = page.locator('.wbq-range input')
+  await expect(range.first()).toHaveValue(dayText(-6))
+  await expect(range.nth(1)).toHaveValue(dayText(0))
+  await expect(page.locator('.wbq-state')).toContainText('队列里没有待处理的项')
+
+  // 核心条件（搜索/站点/审核状态/时间/阶段）都在第一行，进阶条件不显示
+  const coreY = await page.locator('.wbq-filter:not(.is-advanced)').evaluateAll(labels => [...new Set(labels.map(label => Math.round(label.getBoundingClientRect().y)))])
+  expect(coreY.length).toBe(1)
+  await expect(page.locator('.wbq-filter.is-advanced').first()).toBeHidden()
+  await expect(page.locator('.wbq-filter', { hasText: '审核建议' })).toBeHidden()
+  await expect(page.locator('.wbq-filter', { hasText: '数据处置' })).toBeHidden()
+
+  // 展开筛选：进阶条件出现在第二行，核心行（含阶段与展开按钮）的位置不变
+  await page.getByRole('button', { name: '展开筛选', exact: true }).click()
+  const advanced = page.locator('.wbq-filter.is-advanced')
+  await expect(advanced.first()).toBeVisible()
+  const advancedY = await advanced.evaluateAll(labels => [...new Set(labels.map(label => Math.round(label.getBoundingClientRect().y)))])
+  expect(advancedY.length).toBe(1)
+  expect(advancedY[0]).toBeGreaterThan(coreY[0])
+  const coreAfter = await page.locator('.wbq-filter:not(.is-advanced)').evaluateAll(labels => [...new Set(labels.map(label => Math.round(label.getBoundingClientRect().y)))])
+  expect(coreAfter).toEqual(coreY)
+  // 展开按钮底对齐，y 与标签不同但仍在第一行（在进阶组上方）
+  const moreBox = await page.locator('.wbq-more').boundingBox()
+  expect(moreBox.y).toBeLessThan(advancedY[0])
+
+  // 进阶里选了条件后收起，组隐藏但按钮带上计数，筛选仍然生效（按钮的可访问名带计数，用类名定位）
+  await page.locator('.wbq-filter', { hasText: '审核建议' }).locator('select').selectOption('approve')
+  await page.locator('.wbq-more').click()
+  await expect(advanced.first()).toBeHidden()
+  await expect(page.locator('.wbq-more')).toContainText('1')
+
+  // 清空日期两端，夹具里的工单重新进入队列；进阶条件仍在生效，只剩建议通过的 FA-2
+  await range.first().fill('')
+  await range.nth(1).fill('')
+  await range.nth(1).press('Tab')
+  const rows = page.locator('.wbq-option')
+  await expect(rows).toHaveCount(1)
+  await expect(rows.first()).toContainText('FA-2')
   expect(errors).toEqual([])
   expect(unexpected).toEqual([])
 })

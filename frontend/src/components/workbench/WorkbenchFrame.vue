@@ -297,8 +297,8 @@ function closeDropdown() {
 
 function onDocumentPointerDown(event) {
   if (!dropdownOpen.value) return
-  // 行内操作的浮窗挂在 body 下、不在下拉里：点浮窗里不算点到下拉外面
-  if (event.target.closest?.('.wb-queue-pop, .wb-queue-toggle, .wbq-action-panel')) return
+  // 行内操作的弹窗（含遮罩）挂在 body 下、不在下拉里：点弹窗或遮罩不算点到下拉外面
+  if (event.target.closest?.('.wb-queue-pop, .wb-queue-toggle, .wbq-action-overlay')) return
   closeDropdown()
 }
 

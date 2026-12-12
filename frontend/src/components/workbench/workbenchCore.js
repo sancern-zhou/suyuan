@@ -236,29 +236,6 @@ export function platformRowMinWidth(columns) {
   return (Array.isArray(columns) ? columns : []).reduce((width, column) => width + platformColumnBox(column).floor, 0)
 }
 
-// 贴着触发按钮的浮窗定位：优先放在按钮正下方，下方放不下就翻到按钮上方；两边都放不下完整高度时
-// 取较宽裕的一侧并让浮窗内部滚动（不盖住按钮），连 160px 都腾不出才盖住按钮贴视口下缘。
-// 水平方向以按钮居中，并夹在视口两侧留白之内。
-export const FLOATING_PANEL_MIN_SPACE = 160
-
-export function floatingPanelPosition(anchor, panel, viewport, { gap = 6, margin = 8 } = {}) {
-  const limit = viewport.width - panel.width - margin
-  const left = Math.min(Math.max(anchor.left + anchor.width / 2 - panel.width / 2, margin), Math.max(margin, limit))
-  const below = anchor.bottom + gap
-  const above = anchor.top - gap - panel.height
-  const result = { left, top: below, maxHeight: viewport.height - margin * 2 }
-  if (below + panel.height <= viewport.height - margin) return result
-  if (above >= margin) return { ...result, top: above }
-  const spaceBelow = viewport.height - margin - below
-  const spaceAbove = anchor.top - gap - margin
-  if (Math.max(spaceBelow, spaceAbove) < FLOATING_PANEL_MIN_SPACE) {
-    return { ...result, top: Math.max(margin, viewport.height - margin - panel.height) }
-  }
-  return spaceBelow >= spaceAbove
-    ? { ...result, maxHeight: spaceBelow }
-    : { ...result, top: margin, maxHeight: spaceAbove }
-}
-
 // 默认宽度按"标题列 + 三个固定列"估计；放不下时固定列按比例收缩，使用者可拖拽调宽。
 // conversationBall 是对话浮球距视口右侧与底部的偏移，默认停在助手浮球（右 24、下 112）的上方。
 export const LAYOUT_DEFAULTS = Object.freeze({

@@ -39,7 +39,7 @@ test('默认队列按声明的筛选与列渲染，方向键移动选中', () =>
   assert.match(queue, /role="listbox"/)
   assert.match(queue, /ArrowDown: \(\) => wb\.next\(\)/)
   assert.match(queue, /ArrowUp: \(\) => wb\.prev\(\)/)
-  assert.match(queue, /v-for="filter in filterDefs"/)
+  assert.match(queue, /v-for="\(filter, index\) in displayFilters"/)
   assert.match(queue, /v-for="column in columns"/)
   assert.match(queue, /@keydown="onKeydown"/)
   // 阶段筛选是骨架自带的控件：场景没有声明筛选时也必须可用，否则只有已结束项的工作台会是一座空城

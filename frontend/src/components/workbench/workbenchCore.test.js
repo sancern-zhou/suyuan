@@ -3,7 +3,6 @@ import { test } from 'node:test'
 
 import {
   ALL_STAGES,
-  FLOATING_PANEL_MIN_SPACE,
   LAYOUT_DEFAULTS,
   PLATFORM_CELL_CHROME,
   PLATFORM_FLEX_BASE,
@@ -15,7 +14,6 @@ import {
   countByStage,
   defaultLayout,
   filterByStage,
-  floatingPanelPosition,
   initialActionValues,
   layoutStorageKey,
   nextActionableId,
@@ -88,33 +86,6 @@ test('平台表格列宽：固定列的基准与下限都是放得下内容的�
   // 弹性列也收到下限时的行宽：固定列下限 + 弹性列下限，比这还窄就整行横向滚动
   assert.equal(platformRowMinWidth([site, title, actions]), 130 + 210 + 160 + 2 * PLATFORM_CELL_CHROME)
   assert.equal(platformRowMinWidth([]), 0)
-})
-
-test('贴着按钮的浮窗定位：下方居中，下方放不下翻到上方，两边都放不下时取宽裕一侧并限高', () => {
-  const viewport = { width: 1440, height: 900 }
-  const panel = { width: 320, height: 120 }
-  const rect = (left, top, width = 60, height = 24) => ({ left, top, width, height, right: left + width, bottom: top + height })
-
-  // 下方放得下：贴着按钮下缘，水平以按钮居中
-  assert.deepEqual(floatingPanelPosition(rect(700, 300), panel, viewport), { left: 570, top: 330, maxHeight: 884 })
-  // 靠近视口两侧：夹到留白之内
-  assert.equal(floatingPanelPosition(rect(1380, 300), panel, viewport).left, 1440 - 320 - 8)
-  assert.equal(floatingPanelPosition(rect(0, 300), panel, viewport).left, 8)
-  // 下方放不下、上方放得下：翻到按钮上方
-  assert.deepEqual(floatingPanelPosition(rect(700, 800), panel, viewport), { left: 570, top: 674, maxHeight: 884 })
-
-  // 两边都放不下完整高度：取较宽裕的一侧并限高，不盖住按钮
-  const tall = { width: 440, height: 600 }
-  assert.deepEqual(floatingPanelPosition(rect(500, 300), tall, viewport), { left: 310, top: 330, maxHeight: 562 })
-  assert.deepEqual(
-    floatingPanelPosition(rect(500, 620), { width: 440, height: 700 }, viewport),
-    { left: 310, top: 8, maxHeight: 606 }
-  )
-  // 连 FLOATING_PANEL_MIN_SPACE 都腾不出（视口很矮、按钮在正中）：盖住按钮，留在视口留白之内
-  assert.deepEqual(
-    floatingPanelPosition(rect(500, 150), tall, { width: 1440, height: 320 }),
-    { left: 310, top: 8, maxHeight: 304 }
-  )
 })
 
 test('默认视图不含已结束，阶段筛选只留对应阶段，all 显示全部', () => {

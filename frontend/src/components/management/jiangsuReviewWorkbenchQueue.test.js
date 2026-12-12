@@ -317,6 +317,29 @@ test('审核建议与数据处置的文案和任务调度中心、审核卡片�
   assert.deepEqual(IMPACT_DECISION_LABELS, literal(card, 'impactDecisions'))
 })
 
+test('时间筛选默认最近一周，进阶条件收进展开筛选', () => {
+  const workOrder = createWorkOrderReviewQueue(async () => ({ orders: [], total: 0 }))
+  const smartEvent = createSmartEventReviewQueue(async () => ({ events: [], total: 0, counts: {} }))
+  for (const queue of [workOrder, smartEvent]) {
+    const date = queue.filters.find(filter => filter.key === 'dateRange')
+    const { start, end } = date.initial()
+    // 含今天共 7 天：结束是今天，开始是往前 6 天
+    const expectedEnd = new Date()
+    const expectedStart = new Date()
+    expectedStart.setDate(expectedEnd.getDate() - 6)
+    assert.equal(start, localDay(expectedStart))
+    assert.equal(end, localDay(expectedEnd))
+    assert.equal((new Date(end) - new Date(start)) / 86400000, 6)
+    // 日期范围留在第一行；搜索、站点、状态也是核心条件；审核建议收进进阶
+    for (const key of ['keyword', 'site', 'status', 'dateRange']) {
+      assert.equal(queue.filters.find(filter => filter.key === key).advanced, undefined, key)
+    }
+    assert.equal(queue.filters.find(filter => filter.key === 'decision').advanced, true)
+  }
+  assert.equal(workOrder.filters.find(filter => filter.key === 'impact').advanced, true)
+  assert.equal(smartEvent.filters.find(filter => filter.key === 'type').advanced, true)
+})
+
 test('两个场景包在共享注册入口里各占一行', () => {
   const entries = read('..', '..', 'workbenchEntries.js')
   assert.match(entries, /import '\.\/components\/management\/jiangsuFaultWorkOrderReviewWorkbench\.js'/)
