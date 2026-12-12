@@ -257,10 +257,6 @@ class HybridMemoryManager:
             "report_file_paths": report_file_paths,
         }
 
-    def get_iterations(self) -> List[Dict[str, Any]]:
-        """Return a copy of recent iterations."""
-        return self.recent_iterations.copy()
-
     def add_chart_observation(self, chart_info: Dict[str, Any]) -> None:
         """Add a chart observation record to recent_iterations."""
         now_str = datetime.utcnow().isoformat()

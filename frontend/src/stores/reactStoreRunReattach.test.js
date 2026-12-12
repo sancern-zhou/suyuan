@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 
 import {
   createRunStreamTracker,
+  endedWithoutTerminal,
   observeRunStreamEvent,
   shouldReportMissingRunProgress
 } from './reactStoreRunReattach.js'
@@ -51,4 +52,21 @@ test('every terminal event type is recognized', () => {
     observeRunStreamEvent(tracker, { type, data: {} })
     assert.equal(tracker.sawTerminal, true, type)
   }
+})
+
+
+test('flags an unsettled analyzing state only while it is still the latest stream', () => {
+  const state = { isAnalyzing: true }
+
+  // 流返回时该状态仍在分析、且没有更新的分析流接管：必须收口。
+  assert.equal(endedWithoutTerminal(state, 3, 3), true)
+
+  // 终态事件已把 isAnalyzing 复位（正常收口）：无需处理。
+  assert.equal(endedWithoutTerminal({ isAnalyzing: false }, 3, 3), false)
+
+  // 更新的分析流已接管同一会话状态：旧流的返回不得抢先收口。
+  assert.equal(endedWithoutTerminal(state, 3, 4), false)
+
+  // 状态缺失（会话已切换等）：不处理。
+  assert.equal(endedWithoutTerminal(null, 3, 3), false)
 })

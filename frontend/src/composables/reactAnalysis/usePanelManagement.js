@@ -2,8 +2,9 @@
  * 面板管理 Composable
  * 管理右侧面板、左侧边栏、管理面板的状态和交互
  */
-import { ref, computed, watch } from 'vue'
+import { ref, computed, watch, onBeforeUnmount } from 'vue'
 import { PANEL_SIZES } from '@/utils/constants'
+import { readPanelLayout, writePanelLayout } from '@/components/reactAnalysis/panelLayoutPersistence.js'
 import { useSessionResourceStore } from '@/stores/sessionResourceStore.js'
 import { summarizeRightPanelResources } from '@/components/resources/rightPanelResources.js'
 import { chooseRestoredResource } from '@/services/sessionResourceLifecycle.js'
@@ -13,14 +14,6 @@ import { confirmResourcePreviewLeave } from '@/services/resourcePreviewLeaveGuar
 
 export function usePanelManagement(store = null) {
   const resourceStore = useSessionResourceStore()
-  // ========== 面板状态 ==========
-  const managementPanel = ref(null) // 当前显示的管理面板
-  const rightPanelVisible = ref(false) // 右侧面板是否可见
-  const rightPanelDismissed = ref(false) // 用户手动关闭后不被资源刷新强制重开
-  const leftSidebarCollapsed = ref(false) // 左侧边栏是否折叠
-  const knowledgePanelVisible = ref(false) // 知识溯源面板是否可见
-  const activeRightTab = ref('files') // 右侧面板活动标签页
-  const activeTabUserSelected = ref(false)
 
   // ========== 宽度调整相关 ==========
   const defaultVizWidth = PANEL_SIZES.DEFAULT_VIZ_WIDTH
@@ -28,7 +21,27 @@ export function usePanelManagement(store = null) {
   const minVizWidth = PANEL_SIZES.MIN_VIZ_WIDTH
   const maxVizWidth = PANEL_SIZES.MAX_VIZ_WIDTH
 
-  const vizWidth = ref(defaultVizWidth)
+  /**
+   * 限制宽度在允许范围内
+   */
+  const clampWidth = (value) => {
+    return Math.min(maxVizWidth, Math.max(minVizWidth, value))
+  }
+
+  // ========== 面板状态 ==========
+  // 折叠态与面板宽度持久化：恢复用户上次布局（拖好的宽度、收起的侧栏不因刷新丢失）
+  const persistedLayout = readPanelLayout()
+  const managementPanel = ref(null) // 当前显示的管理面板
+  const rightPanelVisible = ref(false) // 右侧面板是否可见
+  const rightPanelDismissed = ref(false) // 用户手动关闭后不被资源刷新强制重开
+  const leftSidebarCollapsed = ref(persistedLayout.leftSidebarCollapsed) // 左侧边栏是否折叠
+  const knowledgePanelVisible = ref(false) // 知识溯源面板是否可见
+  const activeRightTab = ref('files') // 右侧面板活动标签页
+  const activeTabUserSelected = ref(false)
+
+  const vizWidth = ref(
+    persistedLayout.vizWidth != null ? clampWidth(persistedLayout.vizWidth) : defaultVizWidth
+  )
   const isDragging = ref(false)
   const layoutRef = ref(null)
   const resourceSummary = computed(() => summarizeRightPanelResources(
@@ -198,13 +211,6 @@ export function usePanelManagement(store = null) {
   // ========== 宽度调整方法 ==========
 
   /**
-   * 限制宽度在允许范围内
-   */
-  const clampWidth = (value) => {
-    return Math.min(maxVizWidth, Math.max(minVizWidth, value))
-  }
-
-  /**
    * 根据鼠标位置更新宽度
    */
   const updateWidthFromCursor = (clientX) => {
@@ -273,9 +279,31 @@ export function usePanelManagement(store = null) {
   // ========== 监听器 ==========
 
   /**
+   * 布局持久化：折叠态/面板宽度变化后延量写回 localStorage。
+   * 拖拽过程中 vizWidth 高频变化，统一走 200ms 尾随去抖，不逐帧写。
+   */
+  let layoutPersistTimer = null
+  const setupLayoutPersistence = () => {
+    watch([leftSidebarCollapsed, vizWidth], () => {
+      if (layoutPersistTimer) clearTimeout(layoutPersistTimer)
+      layoutPersistTimer = setTimeout(() => {
+        layoutPersistTimer = null
+        writePanelLayout({
+          leftSidebarCollapsed: leftSidebarCollapsed.value,
+          vizWidth: vizWidth.value
+        })
+      }, 200)
+    })
+    onBeforeUnmount(() => {
+      if (layoutPersistTimer) clearTimeout(layoutPersistTimer)
+    })
+  }
+
+  /**
    * 监听内容变化，只在收到明确预览请求时自动展开面板
    */
   const setupWatchers = () => {
+    setupLayoutPersistence()
     let previousSessionId = null
     watch(
       () => [

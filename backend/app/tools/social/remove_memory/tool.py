@@ -1,8 +1,9 @@
 """
 记忆删除工具（remove_memory）
 
-后台记忆整合器专用：从事实层（facts/*.md）删除过时或错误的事实。
-常驻长期记忆（MEMORY.md）由会话 Agent 通过 edit_file 直接维护。
+从事实层（facts/*.md）删除过时或错误的事实。后台记忆整合器与助手模式的
+显式自维护共用本工具；常驻长期记忆（MEMORY.md）由会话 Agent 通过 edit_file
+直接维护。
 """
 
 from pathlib import Path
@@ -22,7 +23,7 @@ _memory_context: ContextVar[tuple[str | None, str | None]] = ContextVar(
 
 class RemoveMemoryTool(LLMTool):
     """
-    记忆删除工具（后台整合器专用，写事实层 facts/*.md）
+    记忆删除工具（写事实层 facts/*.md）
 
     使用场景：
     - 删除已失效或被证伪的事实
@@ -32,7 +33,7 @@ class RemoveMemoryTool(LLMTool):
     def __init__(self):
         super().__init__(
             name="remove_memory",
-            description="从事实层记忆（facts/*.md）删除事实（后台整合专用）",
+            description="从事实层记忆（facts/*.md）删除事实",
             category=ToolCategory.TASK_MANAGEMENT,
             function_schema=self._build_schema(),  # ✅ 传递 schema
             version="1.0.0",
@@ -41,7 +42,7 @@ class RemoveMemoryTool(LLMTool):
 
     @classmethod
     def set_memory_context(cls, mode: str, user_id: str = None):
-        """设置当前的记忆上下文（由记忆整合Agent调用）"""
+        """设置当前的记忆上下文（由运行时按模式/用户在会话启动时调用）"""
         _memory_context.set((mode, user_id))
 
     @classmethod
@@ -53,7 +54,7 @@ class RemoveMemoryTool(LLMTool):
         """构建工具schema"""
         return {
             "name": "remove_memory",
-            "description": "从事实层记忆（facts/*.md）删除事实（后台整合专用）",
+            "description": "从事实层记忆（facts/*.md）删除事实",
             "parameters": {
                 "type": "object",
                 "properties": {

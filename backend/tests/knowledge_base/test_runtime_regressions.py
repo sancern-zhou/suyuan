@@ -1,4 +1,3 @@
-import asyncio
 from contextlib import contextmanager
 from types import SimpleNamespace
 
@@ -12,7 +11,6 @@ from app.knowledge_base.index_outbox import KnowledgeIndexOutboxRepository
 from app.knowledge_base.models import Document, DocumentStatus, KnowledgeBase
 from app.knowledge_base.service import KnowledgeBaseService
 from app.knowledge_base.tasks import DocumentProcessingQueue
-from app.services.llm_failover import get_llm_pool_semaphore
 from config.settings import settings
 
 
@@ -20,19 +18,6 @@ def test_document_queue_defaults_to_three_workers():
     queue = DocumentProcessingQueue()
 
     assert queue._max_workers == 3
-
-
-def test_llm_semaphores_are_isolated_by_event_loop():
-    async def read_pair():
-        first = get_llm_pool_semaphore("bailian", "qwen3.6-flash")
-        second = get_llm_pool_semaphore("bailian", "qwen3.6-flash")
-        return first, second
-
-    first_loop_pair = asyncio.run(read_pair())
-    second_loop_pair = asyncio.run(read_pair())
-
-    assert first_loop_pair[0] is first_loop_pair[1]
-    assert first_loop_pair[0] is not second_loop_pair[0]
 
 
 @pytest.mark.asyncio

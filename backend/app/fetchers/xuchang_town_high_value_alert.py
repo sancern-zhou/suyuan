@@ -1,4 +1,12 @@
-"""每小时 19 分（44 分幂等补判）检测乡镇/办事处/省控小时值，截图后直接写微信群推送队列。"""
+"""乡镇/办事处小时高值分两轮推送，避免省控站拖慢首轮提醒。
+
+- 早报（每小时 :07）：只用乡镇+办事处小时值判定，截图只开这两层，约 :08 到群；
+- 省控补报（每小时 :19 触发、约 :20 到群）：省控站 :17 入库后等 :19 快照
+  切到当前小时再截图，只推早报没发过的站（省控或早报因站数不足跳过的站），
+  没有新增就静默。
+
+两轮截图都只允许展示目标小时的数据：快照里时间不匹配的图层直接不画，省控
+补报还要求省控图层必须已更新到目标小时，绝不把上一小时点位混进当前小时地图。"""
 
 from __future__ import annotations
 
@@ -22,11 +30,73 @@ from app.scenarios.xuchang_town_high_value.weather import load_weather_evidence
 
 logger = structlog.get_logger()
 
+EARLY = "early"
+SHENGKONG = "shengkong"
+
+_PHASE_DEFAULTS: dict[str, dict[str, Any]] = {
+    EARLY: {
+        "name": "xuchang_town_high_value_alert_fetcher",
+        # 乡镇小时 :05:01 入库、办事处 :03 入库；:06 大屏快照出当前小时乡镇/办事处图层。
+        # :07 触发，截图约 75 秒，约 :08 写入推送队列。
+        "schedule": "7 * * * *",
+        "description": "乡镇/办事处站PM2.5/PM10轻度门槛连续高值、相对区县离群时早报（不等省控）",
+        "layers": ["townships", "office"],
+        "include_shengkong": False,
+        "dedupe_sent_stations": False,
+        "group_suffix": "-early",
+        "capture_wait_seconds": 0,
+        "required_layers": ["townships"],
+    },
+    SHENGKONG: {
+        "name": "xuchang_town_high_value_shengkong_fetcher",
+        # 省控 :17:02 入库；:19 触发并等待 :19 快照写入当前小时省控后再截图，
+        # 约 :20 到群；:19 与 ssfb :20 城市波、:18 区县波错开。
+        "schedule": "19 * * * *",
+        "description": "接入省控后的高值补报：只推早报未发过的站（含省控及早报未覆盖站），无新增则静默",
+        "layers": ["townships", "office", "shengkong"],
+        "include_shengkong": True,
+        # 早报已发过的站不重复；禹州等早报因站数不足跳过的办事处站会在这一轮补上。
+        "dedupe_sent_stations": True,
+        "group_suffix": "-late",
+        "capture_wait_seconds": 150,
+        "required_layers": ["townships", "shengkong"],
+    },
+}
+
+
+def _drop_sent_stations(
+    groups: list[dict[str, Any]], hour: datetime, state: AlertStateStore
+) -> list[dict[str, Any]]:
+    """补报只保留早报还没发过的站；区县参照基线仍用完整 rows 计算。"""
+    hour_key = f"{hour:%Y%m%d%H}"
+    cache: dict[str, set[str]] = {}
+    filtered: list[dict[str, Any]] = []
+    for group in groups:
+        sent = cache.get(group["pollutant"])
+        if sent is None:
+            sent = state.sent_station_ids(hour_key, group["pollutant"])
+            cache[group["pollutant"]] = sent
+        alerts = [item for item in group["alerts"] if item["station_id"] not in sent]
+        if not alerts:
+            continue
+        stations = [item for item in group["stations"] if item["station_id"] not in sent]
+        filtered.append({**group, "alerts": alerts, "stations": stations})
+    return filtered
+
+
+def _alert_scope(group: dict[str, Any], phase: str) -> str:
+    if phase != SHENGKONG:
+        return phase
+    if all(item.get("station_type") == "shengkong" for item in group["alerts"]):
+        return SHENGKONG
+    return "supplement"
+
 
 class XuchangTownHighValueAlertFetcher(DataFetcher):
     def __init__(
         self,
         *,
+        phase: str = EARLY,
         repository: Any | None = None,
         weather_repository: Any | None = None,
         state: AlertStateStore | None = None,
@@ -36,15 +106,22 @@ class XuchangTownHighValueAlertFetcher(DataFetcher):
         config: HighValueConfig | None = None,
         now_factory: Callable[[], datetime] = datetime.now,
     ) -> None:
+        if phase not in _PHASE_DEFAULTS:
+            raise ValueError(f"unknown town high value phase: {phase}")
+        defaults = _PHASE_DEFAULTS[phase]
         super().__init__(
-            name="xuchang_town_high_value_alert_fetcher",
-            description="乡镇站PM2.5/PM10达到新标准轻度门槛且连续高值、相对区县离群时提醒，极端离群按设备异常过滤",
-            # 小时数据入库：办事处 :3、乡镇 :5、省控 :17（平台发布 ~:1/~:2/~:15，
-            # 2026-11-25 实测）；大屏 :16 物化小时地图；告警 :19 判定、:44 补判
-            # （同小时 group_id 幂等，补判只覆盖 :19 漏判/数据迟到的情形）。
-            schedule="19,44 * * * *",
-            version="1.0.0",
+            name=defaults["name"],
+            description=defaults["description"],
+            schedule=defaults["schedule"],
+            version="1.1.0",
         )
+        self.phase = phase
+        self.include_shengkong = bool(defaults["include_shengkong"])
+        self.dedupe_sent_stations = bool(defaults["dedupe_sent_stations"])
+        self.capture_layers = list(defaults["layers"])
+        self.capture_wait_seconds = float(defaults["capture_wait_seconds"])
+        self.capture_required_layers = list(defaults["required_layers"])
+        self.group_suffix = str(defaults["group_suffix"])
         self.repository = repository or TownHourRepository()
         self.weather_repository = weather_repository or WeatherRepository()
         self.state = state or AlertStateStore()
@@ -57,11 +134,24 @@ class XuchangTownHighValueAlertFetcher(DataFetcher):
     async def fetch_and_store(self) -> dict[str, Any]:
         now = self.now_factory()
         try:
-            rows = await self.repository.latest_rows(now=now)
+            rows = await self.repository.latest_rows(
+                now=now, include_shengkong=self.include_shengkong
+            )
         except Exception as exc:
             logger.warning("town_high_value_query_failed", error=str(exc))
             return {"status": "no_data", "error": str(exc), "sent": 0}
         hour, groups = detect_high_value_groups(rows, config=self.config)
+        if self.dedupe_sent_stations and hour is not None:
+            groups = _drop_sent_stations(groups, hour, self.state)
+        # 两轮使用不同 group_id，早报与补报互不覆盖；补报无新增站时为空、保持静默。
+        groups = [
+            {
+                **group,
+                "group_id": f"{group['group_id']}{self.group_suffix}",
+                "alert_scope": _alert_scope(group, self.phase),
+            }
+            for group in groups
+        ]
         if hour is None:
             return {"status": "no_data", "sent": 0}
         # 只处理刚入库的完整小时；补跑旧数据/迟到任务不重复翻旧账。
@@ -119,7 +209,10 @@ class XuchangTownHighValueAlertFetcher(DataFetcher):
                 continue
             try:
                 # 同因子设备异常与普通高值共用对应小时地图；截图失败不推送。
-                media = await asyncio.to_thread(self.capture, hour, [group], rows)
+                media = await asyncio.to_thread(
+                    self.capture, hour, [group], rows, self.capture_layers,
+                    self.phase, self.capture_wait_seconds, self.capture_required_layers,
+                )
                 if not media:
                     raise RuntimeError("empty screenshot path")
             except Exception as exc:
@@ -199,9 +292,10 @@ class XuchangTownHighValueAlertFetcher(DataFetcher):
                 })
                 sent += 1
         if not processed:
-            return {"status": "no_alert_or_duplicate", "hour": hour.isoformat(), "sent": 0, "equipment_sent": 0, "cooled_down": 0}
+            return {"status": "no_alert_or_duplicate", "phase": self.phase, "hour": hour.isoformat(), "sent": 0, "equipment_sent": 0, "cooled_down": 0}
         return {
-            "status": "completed", "hour": hour.isoformat(), "sent": sent,
-            "equipment_sent": equipment_sent, "failed_groups": failed_groups,
-            "cooled_down": cooled_down,
+            "status": "completed", "phase": self.phase, "hour": hour.isoformat(),
+            "sent": sent, "equipment_sent": equipment_sent,
+            "failed_groups": failed_groups, "cooled_down": cooled_down,
+            "layers": list(self.capture_layers),
         }

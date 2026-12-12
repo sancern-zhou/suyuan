@@ -38,6 +38,13 @@ def scope_delegation_schema(schema, parent_mode):
     for mode in sorted(shared_children):
         if mode not in PRIMARY_ONLY_MODES and mode not in enabled_modes:
             enabled_modes.append(mode)
+    if schema["name"] == "call_sub_agent" and parent_mode == "assistant":
+        from app.agent.workflow.delegation import assistant_sub_agent_mode_list
+
+        declared = assistant_sub_agent_mode_list()
+        if declared is not None:
+            # 单次委派收敛到项目声明的重任务集合（可含项目主模式）；DAG 不受影响。
+            enabled_modes = list(declared)
     target["enum"] = enabled_modes
     from app.agent.workflow.target_mode_contract import TARGET_MODE_CONTRACTS
 
@@ -46,7 +53,14 @@ def scope_delegation_schema(schema, parent_mode):
     contracts = {**TARGET_MODE_CONTRACTS, **child_modes()}
 
     def _contract_field(mode: str, name: str) -> str:
-        spec = contracts[mode]
+        spec = contracts.get(mode)
+        if spec is None:
+            # 白名单可引入尚未写委派契约的项目主模式：不阻断助手 schema 装配，
+            # 但必须留痕，由项目补 target_mode_contracts。
+            import structlog
+
+            structlog.get_logger().warning("delegation_contract_missing", mode=mode)
+            return "项目声明的委派目标，职责与边界见该模式提示词"
         value = spec.get(name) if isinstance(spec, dict) else getattr(spec, name)
         return str(value).strip().rstrip("。")
 
@@ -54,6 +68,14 @@ def scope_delegation_schema(schema, parent_mode):
     if shared_children and not is_direct_call:
         # 混合父模式（如 assistant）的 DAG 工具只收窄 enum：子模式定位与边界
         # 已在同父模式的 call_sub_agent 承载，双份注入属重复计费。
+        # 但允许集合本身必须写进描述正文：模型编排读的是描述，enum 收窄不可见，
+        # 否则照描述尾部全量契约目录提交清单外节点会白跑一轮校验（2026-12-07 莲花山
+        # 案例中 DAG 连续按不可执行节点发起）。
+        schema["description"] = (
+            str(schema.get("description") or "").rstrip()
+            + f"\n本部署 {parent_mode} 可编排的 DAG 叶节点 target_mode：{', '.join(enabled_modes)}；"
+            "不在该集合内的节点提交即被拒绝。"
+        )
         return schema
 
     # 一行制定位+边界：完整 scope/outputs 由子模式自身提示词承载，

@@ -9,7 +9,6 @@ def test_monthly_consultation_supplement_fetchers_are_registered(monkeypatch):
 
     expected = {
         "monthly_district_pollutant_ranking_fetcher": "30 7 4 * *",
-        "monthly_station_high_values_fetcher": "40 7 4 * *",
         "monthly_pollution_events_components_fetcher": "50 7 4 * *",
         "monthly_meteorology_support_fetcher": "30 12 1 * *",
     }
@@ -34,7 +33,6 @@ def test_monthly_consultation_supplement_fetchers_are_registered_in_lifecycle(mo
     try:
         expected = {
             "monthly_district_pollutant_ranking_fetcher": "30 7 4 * *",
-            "monthly_station_high_values_fetcher": "40 7 4 * *",
             "monthly_pollution_events_components_fetcher": "50 7 4 * *",
             "monthly_meteorology_support_fetcher": "30 12 1 * *",
         }

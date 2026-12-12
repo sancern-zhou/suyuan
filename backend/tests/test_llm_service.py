@@ -7,6 +7,25 @@ import pytest
 from app.services.llm_service import LLMService, SYSTEM_CACHE_CHECKPOINT_KEY
 from app.services import llm_failover
 from config.settings import Settings
+from app.utils.token_budget import (
+    ContextBudgetExceeded,
+    check_request_budget,
+    estimate_final_request_input_tokens,
+    resolve_model_budget,
+)
+
+
+def test_model_budget_explicit_profile_and_final_request_estimate(monkeypatch):
+    from app.utils import token_budget
+    monkeypatch.setattr(token_budget.settings, "llm_model_budgets", {
+        "vendor/custom-model": {"context_window": 4096, "input_limit": 3000, "output_limit": 512},
+    })
+    budget = resolve_model_budget("vendor", "custom-model")
+    assert (budget.context_window, budget.input_limit, budget.output_limit) == (4096, 3000, 512)
+    messages = [{"role": "user", "content": "hello"}]
+    assert estimate_final_request_input_tokens(messages, tools=[{"name": "f", "input_schema": {}}]) > 0
+    with pytest.raises(ContextBudgetExceeded):
+        check_request_budget([{"role": "user", "content": "x" * 40000}], provider="vendor", model="custom-model")
 
 
 def test_mimo_default_base_url_uses_anthropic_endpoint():
@@ -102,7 +121,9 @@ async def test_chat_anthropic_calls_messages_create_once():
     )
 
     assert service.anthropic_client.messages.create.await_count == 1
-    assert result["usage"] == {"input_tokens": 7, "output_tokens": 3}
+    assert result["usage"]["input_tokens"] == 7
+    assert result["usage"]["output_tokens"] == 3
+    assert result["usage"]["context_window"] > 0
 
 
 @pytest.mark.asyncio

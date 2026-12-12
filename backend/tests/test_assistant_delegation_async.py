@@ -146,6 +146,64 @@ def test_launch_setting_off_restores_sync_default(tmp_path, monkeypatch):
     asyncio.run(scenario())
 
 
+def test_launch_string_false_is_read_as_false(tmp_path, monkeypatch):
+    """模型偶发以 JSON 字符串送布尔：bool("false") 是 True，必须按字面读。
+
+    历史轨迹实测（run_agent_workflow run_in_background="false"）：字符串真值
+    会让显式同步等待被误判成后台执行。
+    """
+    service = _patch_env(monkeypatch, tmp_path, background_default=True)
+
+    async def execute(context=None, **kwargs):
+        return {"status": "success", "data": {}, "summary": "完成"}
+
+    async def scenario():
+        token = begin_assistant_request("sess1", "帮我取数")
+        try:
+            result = await service.launch(
+                _context(), execute, {"target_mode": "office", "run_in_background": "false"}, kind="child"
+            )
+        finally:
+            end_assistant_request(token)
+        # 显式 "false" 必须按同步等待执行，而不是被字符串真值翻成后台
+        assert result["status"] == "success"
+        assert service.pending_background_count("sess1") == 0
+
+    asyncio.run(scenario())
+
+
+def test_launch_string_workflow_is_parsed_for_goal_and_execution(tmp_path, monkeypatch):
+    """整包 DAG 可能被序列化成 JSON 字符串：不解析会在 goal 提取处直接崩溃。"""
+    service = _patch_env(monkeypatch, tmp_path, background_default=False)
+    workflow_text = json.dumps(
+        {
+            "workflow_id": "wf-x",
+            "goal": "排版",
+            "nodes": [{"task_id": "n1", "target_mode": "office", "goal": "排版成稿"}],
+        },
+        ensure_ascii=False,
+    )
+
+    async def execute(context=None, **kwargs):
+        return {"status": "success", "data": {"workflow_is_mapping": isinstance(kwargs.get("workflow"), dict)}, "summary": "完成"}
+
+    async def scenario():
+        token = begin_assistant_request("sess1", "帮我排版")
+        try:
+            result = await service.launch(
+                _context(), execute, {"workflow": workflow_text, "run_in_background": False}, kind="workflow"
+            )
+        finally:
+            end_assistant_request(token)
+        assert result["status"] == "success"
+        assert result["data"]["workflow_is_mapping"] is True
+        # goal 提取自解析后的 DAG，而不是 "工作流委派" 兜底
+        run_id = result["metadata"]["assistant_run_id"]
+        assert service.get("test", "u1", run_id)["goal"] == "排版"
+
+    asyncio.run(scenario())
+
+
 def test_apply_inline_or_spill_small_result_inlined():
     results = [
         {

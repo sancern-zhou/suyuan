@@ -11,6 +11,7 @@ import structlog
 from app.tools.base.tool_interface import LLMTool, ToolCategory
 from app.utils.particulate_api_client import get_particulate_api_client
 from app.utils.particulate_geo_matcher import get_particulate_geo_matcher
+from app.utils.query_window_limits import describe_span_rule, describe_time_granularity
 
 if TYPE_CHECKING:
     from app.agent.context import ExecutionContext
@@ -95,6 +96,7 @@ class GetPM25IonicTool(LLMTool):
             "description": (
                 "查询PM2.5水溶性离子组分（SO4/NO3/NH4/F/Cl/Na/K/Mg/Ca等），用于PMF和二次气溶胶分析。"
                 "需要离子组分数据时优先使用；城市下辖组分站点需先用 resolve_station_geo 获取，本工具只查询指定站点。"
+                + describe_span_rule()
             ),
             "parameters": {
                 "type": "object",
@@ -128,7 +130,7 @@ class GetPM25IonicTool(LLMTool):
                     "time_type": {
                         "type": "integer",
                         "enum": [1, 2, 3, 5],
-                        "description": "时间粒度必须为整数：1小时，2日，3月，5年",
+                        "description": describe_time_granularity(),
                         "examples": [2]  # 明确示例使用数字
                     }
                 },

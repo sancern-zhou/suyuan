@@ -43,6 +43,11 @@ def _read_yaml(path: Path) -> dict:
     return deepcopy(value)
 
 
+def read_yaml_manifest(path: Path) -> dict:
+    """读取 project.yaml 之外的清单文件（如插件清单），复用按文件签名的缓存。"""
+    return _read_yaml(path)
+
+
 def load_project_context(project_id: str, *, repo_root: Path | None = None) -> ProjectContext:
     try:
         validate_identifier(project_id)

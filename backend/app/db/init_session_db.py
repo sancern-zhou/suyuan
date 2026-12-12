@@ -9,6 +9,7 @@ import asyncio
 from sqlalchemy import text
 import structlog
 
+from app.db.database import ensure_conversation_catalog_client_channel
 from app.db.session_database import SESSION_DATABASE_URL, session_engine
 from app.db.models_session import Base
 
@@ -48,6 +49,7 @@ async def init_session_tables():
                 await conn.run_sync(
                     lambda sync_conn, t=table: t.create(sync_conn, checkfirst=True)
                 )
+            await ensure_conversation_catalog_client_channel(conn)
 
         logger.info("session_tables_created_successfully")
 

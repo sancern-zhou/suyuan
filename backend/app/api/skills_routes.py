@@ -4,9 +4,13 @@
 技能是MD文档，描述多步骤工作流。
 """
 
+from __future__ import annotations
+
+import asyncio
+
 from fastapi import APIRouter, Depends, HTTPException
 
-from app.auth.dependencies import require_admin_user
+from app.auth.dependencies import optional_current_user, require_admin_user
 from app.agent.selection_context import active_skill_dirs
 from app.services.skills_index import generate_skills_index
 from app.tools.utility.skill_management.skill_paths import (
@@ -26,8 +30,39 @@ def _active_skill_paths():
         return DRAFTS_DIR.parent, DRAFTS_DIR
     return active_skill_paths()
 
+
+async def _effective_tools(mode: str | None, user) -> set[str] | None:
+    """Use the Web assistant's tools for authenticated Web assistant requests."""
+    if not mode:
+        return None
+    from app.agent.prompts.tool_registry import get_tools_by_mode
+
+    tools = set(get_tools_by_mode(mode))
+    if mode != "assistant" or user is None or user.auth_source == "app":
+        return tools
+    from app.agent.plugins.runtime import resolve_host_plugins
+    from app.agent.runtime.mode_capabilities import WEB_ASSISTANT_HIDDEN_TOOLS
+    from app.social.user_preferences import UserPreferences
+    from app.social.web_assistant import web_assistant_memory_id
+
+    def _plugin_tools() -> set[str]:
+        preferences = UserPreferences(web_assistant_memory_id(user))
+        overrides = preferences.get_plugin_overrides()
+        entry = preferences.get_preferences().get("assistant_entry")
+        resolution = resolve_host_plugins(mode, overrides, entry_id=entry)
+        if resolution is None:
+            return set()
+        return set(resolution.enabled.resident_tools) | set(resolution.enabled.deferred_tools)
+
+    return (tools | await asyncio.to_thread(_plugin_tools)) - WEB_ASSISTANT_HIDDEN_TOOLS
+
+
 @router.get("")
-async def list_skills(keyword: str = None, mode: str = None):
+async def list_skills(
+    keyword: str = None,
+    mode: str = None,
+    user=Depends(optional_current_user),
+):
     """
     列出所有技能文档
 
@@ -51,10 +86,9 @@ async def list_skills(keyword: str = None, mode: str = None):
         result = await tool.execute(keyword=keyword)
 
         if result.get("success"):
-            from app.agent.prompts.tool_registry import get_tools_by_mode
             from app.agent.selection_context import describe_skill_item
 
-            available_tools = set(get_tools_by_mode(mode)) if mode else None
+            available_tools = await _effective_tools(mode, user)
             data = dict(result["data"])
             data["skills"] = [
                 describe_skill_item(item, available_tools=available_tools)

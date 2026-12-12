@@ -1,0 +1,11 @@
+id: xuchang_task_coordination
+name: 任务协作
+description: 把结构化结论提交为待确认任务、经用户同意创建技能草稿、检索与记录判定型案例库；只登记与提交，不执行后台任务。
+version: 1
+risk: write
+default_enabled: false
+tools:
+  resident: []
+  deferred: [submit_task_review, create_skill_draft, agent_case_library]
+requires: []
+skills: []

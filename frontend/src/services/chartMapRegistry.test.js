@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  applyDefaultRoam,
   applyMapBounds,
   applyMapPointOverlays,
   canonicalizeMapSeriesNames,
@@ -277,6 +278,37 @@ test('prepareChartMapOption falls back to the registrar for legacy snapshots', a
   assert.deepEqual(option.series[0].data, [{ name: '郑州市', value: 42 }])
   // 该快照只含郑州市，包围盒收敛到郑州要素。
   assert.deepEqual(option.series[0].boundingCoords, [[113, 35], [114, 34]])
+})
+
+test('applyDefaultRoam injects roam on map series, geo and timeline layers, keeping explicit values', () => {
+  const option = {
+    geo: { map: 'henan' },
+    series: [
+      { type: 'map', map: 'henan', roam: false, data: [] },
+      { type: 'scatter', data: [] },
+    ],
+    options: [{ series: [{ type: 'map', map: 'henan', data: [] }], geo: { map: 'henan' } }],
+  }
+  applyDefaultRoam(option)
+  assert.equal(option.series[0].roam, false)
+  assert.equal(option.series[1].roam, undefined)
+  assert.equal(option.geo.roam, true)
+  assert.equal(option.options[0].series[0].roam, true)
+  assert.equal(option.options[0].geo.roam, true)
+  // baseOption 里的 geo 同样补默认。
+  const timeline = { baseOption: { geo: { map: 'henan' } }, options: [] }
+  applyDefaultRoam(timeline)
+  assert.equal(timeline.baseOption.geo.roam, true)
+})
+
+test('prepareChartMapOption enables roam by default and honors explicit false', async () => {
+  const withRoam = { series: [{ type: 'map', map: 'henan', data: [['郑州市', 42]] }] }
+  await prepareChartMapOption(withRoam, { mapAssets: { henan } })
+  assert.equal(withRoam.series[0].roam, true)
+
+  const noRoam = { series: [{ type: 'map', map: 'henan', roam: false, data: [['郑州市', 42]] }] }
+  await prepareChartMapOption(noRoam, { mapAssets: { henan } })
+  assert.equal(noRoam.series[0].roam, false)
 })
 
 test('prepareChartMapOption leaves non-map options untouched', async () => {

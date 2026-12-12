@@ -6,6 +6,7 @@ const SOURCE_LABELS = Object.freeze({
 
 const CATALOG_FIELDS = Object.freeze([
   'source',
+  'client_channel',
   'owner_user_id',
   'owner_username',
   'owner_display_name',
@@ -35,9 +36,11 @@ export function historyRowLabels(session = {}, isAdmin = false) {
     ? (ownerIdentity ? `${ownerName}（${ownerIdentity}）` : ownerName)
     : ''
 
+  const sourceLabel = (session.mode || session.metadata?.mode) === 'assistant' && session.source === 'web'
+    ? '助手' : (SOURCE_LABELS[session.source] || session.source || 'Web')
+
   return {
-    source: (session.mode || session.metadata?.mode) === 'assistant' && session.source === 'web'
-      ? '助手' : (SOURCE_LABELS[session.source] || session.source || 'Web'),
+    source: session.client_channel === 'app' ? 'App' : sourceLabel,
     owner,
     readOnly: session.read_only_on_web === true
   }

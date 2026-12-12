@@ -7,8 +7,9 @@
 每波只回看最近少数小时：首波 6 小时、次波/三波 2 小时，每日 00:xx
 首波再做一次 3 天全量对账补齐断档（此前每波都重拉"昨日 00:00 →
 今日 23:00"全窗口，重复率约 150 倍）。日值单独降频：次日 06:45 后
-才发布（夜间为空发布）、个别区县次日下午才出，07:00 起每 3 小时随
-首波抓一次即可。结果写入本地 MySQL 采集库 ``DataCrawler``（与
+才发布（夜间为空发布）、个别区县次日下午才出，故 06:xx 末波（城市
+:55 / 站点 :57 / 区县 :59）先抓一次提前出数，07:00 起再随首波每 3
+小时复查补齐。结果写入本地 MySQL 采集库 ``DataCrawler``（与
 ``CityDay``/``CityYearPm25Avg`` 等长历史表同库）：
 
 - ``xuchang_henan_ssfb_city_publish_fetcher``：18 个城市组（含济源，
@@ -123,7 +124,9 @@ COUNTY_RECONCILE_LOOKBACK_DAYS = 2
 # 归属该波，避免延迟运行被误判为手动/补数而发起全量对账。
 WAVE_TOLERANCE_MINUTES = 3
 # 日值发布节奏：次日约 06:45 后开始发布（00:45-06:45 为空发布），个别
-# 区县次日下午才出。07:00 起每 3 小时随首波抓一次。
+# 区县次日下午才出。06 点末波（城市 :55 / 站点 :57 / 区县 :59）先抓一次
+# 提前出数；07:00 起每 3 小时随首波复查补齐（07:xx 首波保留为保底重抓）。
+EARLY_DAY_FETCH_HOUR = 6
 DAY_FETCH_HOURS = frozenset({7, 10, 13, 16, 19, 22})
 
 # 三波分钟必须与 ``schedule`` 一致（窗口判定依赖当前分钟属于哪一波），
@@ -180,6 +183,12 @@ def resolve_collection_window(
     elif wave_minute == wave_minutes[0]:
         start = hour_floor - timedelta(hours=FIRST_WAVE_LOOKBACK_HOURS)
         fetch_days = fetched_at.hour in DAY_FETCH_HOURS
+    elif fetched_at.hour == EARLY_DAY_FETCH_HOUR and wave_minute == wave_minutes[-1]:
+        # 平台 06:45 后开始发布日值：06 点末波提前拉一次（城市 :55 / 区县
+        # :59），比 07:xx 首波早约 20 分钟；07:xx 首波仍按 DAY_FETCH_HOURS
+        # 复查，补齐尚未发布的城市/区县。
+        start = hour_floor - timedelta(hours=RETRY_WAVE_LOOKBACK_HOURS)
+        fetch_days = True
     else:
         start, fetch_days = hour_floor - timedelta(hours=RETRY_WAVE_LOOKBACK_HOURS), False
     return {

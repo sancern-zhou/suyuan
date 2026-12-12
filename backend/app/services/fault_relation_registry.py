@@ -3,8 +3,8 @@
 边以知识图谱 ``KnowledgeGraphRelation`` 行存储（relation_type 以 ``fault.`` 为前缀），
 归因引擎按边的 ``attributes`` 解释证据语义。注册表职责：
 
-- 定义已知信号闭集：每个信号都锚定 ``pollution_event_conclusion`` 中可计算的检查，
-  保证"每条边都可验证"，禁止引用不存在的信号；
+- 定义已知信号闭集：每个信号都锚定故障诊断规则级联（``fault_diagnosis``）中
+  可计算的检查，保证"每条边都可验证"，禁止引用不存在的信号；
 - 解析并校验边 attributes（结构、信号引用、hard 边必须绑定原因规则）；
 - 提供与规则级联（``FaultDiagnosisService._ranked_cause``）语义一致的默认边集，
   作为金色对拍基准与项目编边的参考模板。
@@ -28,7 +28,7 @@ from typing import Any
 RELATION_TYPE_PREFIX = "fault."
 
 
-# 已知信号闭集。键必须与 pollution_event_conclusion 产出的 reason_code 一致；
+# 已知信号闭集。键必须与故障诊断规则级联（fault_diagnosis）产出的 reason_code 一致；
 # 新信号需先在该处实现检查，再登记到这里，边集才可引用。
 KNOWN_SIGNALS: dict[str, str] = {
     "station_hour_missing": "站点小时数据缺失",
@@ -110,8 +110,8 @@ def _require_known_signals(raw: Any, *, field: str) -> tuple[str, ...]:
     unknown = [str(item) for item in raw if str(item) not in KNOWN_SIGNALS]
     if unknown:
         raise ValueError(
-            f"{field} 引用未登记信号 {unknown}；新信号需先在 pollution_event_conclusion"
-            " 实现检查并登记 KNOWN_SIGNALS"
+            f"{field} 引用未登记信号 {unknown}；新信号需先在故障诊断规则级联"
+            "（fault_diagnosis）实现检查并登记 KNOWN_SIGNALS"
         )
     return tuple(str(item) for item in raw)
 

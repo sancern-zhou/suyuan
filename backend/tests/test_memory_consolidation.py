@@ -124,9 +124,92 @@ def test_consolidation_prompt_follows_two_layer_contract():
         "expert",
         existing_memory="# 长期记忆 (MEMORY.md)\n\n## 用户偏好\n",
     )
-    assert "facts/*.md" in prompt
     assert "只读背景" in prompt
     assert "remember_fact" in prompt
     assert "3000" not in prompt
     assert "使用率" not in prompt
-    assert "记忆文件路径" not in prompt
+    # 层名不是可读路径：没有事实层现状时不出现该段，也不得让模型按层名去找文件。
+    assert "facts/*.md" not in prompt
+    assert ".dreams" not in prompt
+    assert "事实层现状" not in prompt
+
+
+def test_consolidation_prompt_carries_fact_directory_and_existing_facts(tmp_path, monkeypatch):
+    """事实层现状给出真实目录与已有事实：模型不必按层名猜路径即可判重。"""
+    from app.agent.memory import curated_facts
+    from app.utils.path_config import format_agent_path
+
+    monkeypatch.setattr(
+        "app.agent.memory.memory_paths.get_memory_dir", lambda: tmp_path / "registry-memory"
+    )
+    curated_facts.CuratedFactStore(curated_facts.memory_workspace("report")).add(
+        fact="区域对比需注明城市口径",
+        category="领域知识",
+        source_ref="report_session_x [3]",
+        applies_when="report 模式区域对比",
+    )
+
+    notes = curated_facts.facts_lookup_notes("report")
+    prompt = ReActAgent._build_consolidation_prompt(
+        None,
+        [{"role": "user", "content": "需要记住的事"}],
+        "report",
+        facts_notes=notes,
+    )
+
+    facts_dir = curated_facts.CuratedFactStore(curated_facts.memory_workspace("report")).root
+    assert f"`{format_agent_path(facts_dir)}`" in notes
+    assert "已有事实 1 条" in notes
+    assert "区域对比需注明城市口径" in notes
+    assert "## 事实层现状（只读）" in prompt
+    assert "不要按层名猜路径" in prompt
+
+
+def test_consolidation_facts_overview_failure_does_not_block_consolidation(monkeypatch):
+    """现状读不到时整合照常进行：返回空串并留痕，而不是抛错或编造清单。"""
+    import app.agent.react_agent as react
+
+    def broken(mode, user_id):
+        raise ValueError("assistant memory requires a user ID")
+
+    monkeypatch.setattr("app.agent.memory.curated_facts.facts_lookup_notes", broken)
+
+    assert react._consolidation_facts_notes("assistant", None) == ""
+
+
+@pytest.mark.asyncio
+async def test_consolidation_passes_facts_overview_to_every_batch(tmp_path, monkeypatch):
+    import app.agent.react_agent as react
+
+    messages = [{"role": "user", "content": f"message_{index}"} for index in range(11)]
+    manager = UnifiedMemoryManager(base_workspace=str(tmp_path))
+    agent = ReActAgent.__new__(ReActAgent)
+    agent.memory_manager = manager
+    agent._session_store = {
+        "session_a": {
+            "memory": SimpleNamespace(session=SimpleNamespace(get_messages_for_llm=lambda: messages))
+        }
+    }
+    prompts = []
+    seen = []
+
+    class FakeConsolidator:
+        async def analyze(self, *, user_query, **kwargs):
+            prompts.append(user_query)
+            yield {"type": "complete"}
+
+    def fake_notes(mode, user_id):
+        seen.append((mode, user_id))
+        return "事实目录（只读）：`backend/registry/memory/expert/facts`\n已有事实 2 条"
+
+    monkeypatch.setattr(react, "_consolidation_facts_notes", fake_notes)
+    monkeypatch.setattr(
+        "app.agent.memory_consolidator_factory.create_memory_consolidator_agent",
+        FakeConsolidator,
+    )
+
+    await agent._background_memory_consolidation("session_a", "global", "expert", force=True)
+
+    assert seen and all(mode == "expert" for mode, _ in seen)
+    assert len(seen) == len(prompts)
+    assert all("## 事实层现状（只读）" in prompt for prompt in prompts)

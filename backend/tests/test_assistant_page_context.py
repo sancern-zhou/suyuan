@@ -109,7 +109,8 @@ async def test_analyze_forwards_page_context_only_for_assistant(monkeypatch, mod
     monkeypatch.setattr(
         web_assistant,
         "web_assistant_context",
-        lambda user: {"user_identifier": "server-memory-key"},
+        # 与真实 web_assistant_context 的返回契约一致：入口预设查找会读用户级开关。
+        lambda user: {"user_identifier": "server-memory-key", "assistant_user_preferences": {}},
     )
     monkeypatch.setattr(
         routes,

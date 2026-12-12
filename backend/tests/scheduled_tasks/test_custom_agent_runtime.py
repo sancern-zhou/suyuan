@@ -193,6 +193,8 @@ async def test_ppt_runtime_stops_immediately_when_token_plan_is_exhausted():
 
     runtime = object.__new__(AgentRuntime)
     runtime.config = SimpleNamespace(agent_logger=None, max_iterations=80, is_interruption=False, runtime_metadata={})
+    # 共享层 _run 读 context_builder.first_turn_evidence 决定是否首轮预取证据包；本替身不预取。
+    runtime.context_builder = SimpleNamespace(first_turn_evidence=False)
     runtime.planner = SimpleNamespace(is_interruption=False)
     runtime.writer = SimpleNamespace(load_initial_history_if_needed=lambda messages: None)
     runtime.events = SimpleNamespace(
@@ -237,6 +239,8 @@ async def test_ppt_runtime_breaks_after_two_deterministic_model_failures():
 
     runtime = object.__new__(AgentRuntime)
     runtime.config = SimpleNamespace(agent_logger=None, max_iterations=80, is_interruption=False, runtime_metadata={})
+    # 共享层 _run 读 context_builder.first_turn_evidence 决定是否首轮预取证据包；本替身不预取。
+    runtime.context_builder = SimpleNamespace(first_turn_evidence=False)
     runtime.planner = SimpleNamespace(is_interruption=False)
     runtime.writer = SimpleNamespace(load_initial_history_if_needed=lambda messages: None)
     runtime.events = SimpleNamespace(
@@ -273,6 +277,8 @@ async def test_custom_iteration_limit_emits_fatal_failure_not_continue_prompt():
 
     runtime = object.__new__(AgentRuntime)
     runtime.config = SimpleNamespace(agent_logger=None, max_iterations=1, is_interruption=False, runtime_metadata={})
+    # 共享层 _run 读 context_builder.first_turn_evidence 决定是否首轮预取证据包；本替身不预取。
+    runtime.context_builder = SimpleNamespace(first_turn_evidence=False)
     runtime.planner = SimpleNamespace(is_interruption=False)
     runtime.writer = SimpleNamespace(load_initial_history_if_needed=lambda messages: None)
     runtime.events = SimpleNamespace(start=lambda state: {"type": "start"})
@@ -309,6 +315,8 @@ async def test_custom_runtime_breaks_after_two_deterministic_model_failures():
 
     runtime = object.__new__(AgentRuntime)
     runtime.config = SimpleNamespace(agent_logger=None, max_iterations=120, is_interruption=False, runtime_metadata={})
+    # 共享层 _run 读 context_builder.first_turn_evidence 决定是否首轮预取证据包；本替身不预取。
+    runtime.context_builder = SimpleNamespace(first_turn_evidence=False)
     runtime.planner = SimpleNamespace(is_interruption=False)
     runtime.writer = SimpleNamespace(load_initial_history_if_needed=lambda messages: None)
     runtime.events = SimpleNamespace(
@@ -365,6 +373,28 @@ def test_round_progress_new_signature_counts_again():
 def test_round_progress_failed_results_never_count():
     progress, _ = _round_progress([_tool_record(success=False)], None)
     assert progress is False
+
+
+def test_round_progress_empty_status_does_not_count_as_progress():
+    # 0 行查询不应被当成“有进展”；否则空查会无限重置无进展熔断。
+    record = {
+        "tool_name": "execute_crawler_sql_query",
+        "tool_input": {"sql": "SELECT ... WHERE Tsno IN (...)"},
+        "result": {"success": True, "status": "empty", "data": []},
+    }
+    progress, _ = _round_progress([record], None)
+    assert progress is False
+
+
+def test_round_progress_mixed_empty_and_success_still_counts():
+    empty = {
+        "tool_name": "execute_crawler_sql_query",
+        "tool_input": {"sql": "SELECT ..."},
+        "result": {"success": True, "status": "empty", "data": []},
+    }
+    ok = _tool_record(success=True)
+    progress, _ = _round_progress([empty, ok], None)
+    assert progress is True
 
 
 def test_round_progress_empty_records_keep_baseline():

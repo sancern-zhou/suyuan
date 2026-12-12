@@ -38,6 +38,7 @@ from app.tools.resource_refs import build_file_ref
 from app.utils.path_config import (
     PROJECT_ROOT,
     agent_content_read_roots,
+    get_data_registry,
     is_agent_sensitive_path,
     is_path_within,
     resolve_agent_path,
@@ -95,6 +96,10 @@ class ReadFileTool(LLMTool):
 
     # 建议分页行数（用于大文件提示；未显式传 limit 时不自动分页）
     DEFAULT_LIMIT = 1000
+
+    # 提示词与技能按层名称呼记忆（facts / memory / .dreams）。层名不是仓库根下的
+    # 可读路径：读不到时要把模型引回索引链接，而不是让它换一个层名继续猜。
+    MEMORY_LAYER_NAMES = {"facts", "memory", ".dreams"}
 
     # 模型可见正文预览的字符预算（与 llm_resume.content_preview 一致）
     CONTENT_PREVIEW_CHARS = 2000
@@ -185,11 +190,7 @@ class ReadFileTool(LLMTool):
             # 2. 检查文件是否存在
             if not resolved_path.exists():
                 suggestions = self._suggest_similar_files(resolved_path)
-                hint = (
-                    f"同目录下存在名称相近的文件: {'、'.join(suggestions)}，请确认是否想读取其中之一"
-                    if suggestions
-                    else "请确认路径拼写，必要时先用 list_directory 查看目录内容"
-                )
+                hint = self._not_found_hint(path, suggestions)
                 return {
                     "success": False,
                     "data": {"error": "文件不存在", "suggestions": suggestions, "hint": hint},
@@ -308,6 +309,23 @@ class ReadFileTool(LLMTool):
                 "summary": f"无法访问目录: {dir_path.name}"
             }
 
+    def _not_found_hint(self, path: str, suggestions: list[str]) -> str:
+        if self._is_memory_layer_guess(path):
+            return (
+                "这是记忆的层名，不是可读路径。事实层按上下文“已整理事实索引”里的链接读取，"
+                "未载入的部分按索引末尾给出的目录查看；常驻记忆 MEMORY.md 的路径见系统说明。"
+            )
+        if suggestions:
+            return f"同目录下存在名称相近的文件: {'、'.join(suggestions)}，请确认是否想读取其中之一"
+        return "请确认路径拼写，必要时先用 list_directory 查看目录内容"
+
+    def _is_memory_layer_guess(self, path: str) -> bool:
+        """A bare layer name outside the data registry, as opposed to a real memory path."""
+        text = str(path or "").strip().replace("\\", "/").strip("/")
+        if not text or text.rsplit("/", 1)[-1] not in self.MEMORY_LAYER_NAMES:
+            return False
+        return get_data_registry().name.lower() not in text.lower()
+
     def _suggest_similar_files(self, resolved_path: Path) -> list[str]:
         """Suggest nearby filenames without attempting to read them automatically."""
         try:
@@ -316,7 +334,9 @@ class ReadFileTool(LLMTool):
                 return []
             target = resolved_path.name
             candidates = [entry.name for entry in parent.iterdir() if entry.name != target]
-            close = difflib.get_close_matches(target, candidates, n=3, cutoff=0.5)
+            # 0.6 keeps real typos (report.cvs -> report.csv) and drops unrelated
+            # neighbours of the same length (memory -> deploy at exactly 0.5).
+            close = difflib.get_close_matches(target, candidates, n=3, cutoff=0.6)
             if close:
                 return close
             stem = resolved_path.stem
@@ -742,7 +762,7 @@ class ReadFileTool(LLMTool):
         file_path: Path,
         file_size: int,
     ) -> Dict[str, Any]:
-        """Return an image attachment directive for the runtime to send natively."""
+        """Return an image attachment plus a conversation-model content summary."""
         if file_size > self.max_image_size:
             return {
                 "success": False,
@@ -764,22 +784,82 @@ class ReadFileTool(LLMTool):
             "local_path": str(file_path),
             "mime_type": mime_type,
         }
+        data: Dict[str, Any] = {
+            "type": "multimodal_attachment",
+            "format": file_path.suffix[1:].lower(),
+            "size": file_size,
+        }
+        summary_text = "图片已挂载，将在下一轮以原生多模态输入提供。"
+        try:
+            analysis = await self._summarize_image_with_conversation_model(file_path, mime_type)
+            if analysis:
+                data["analysis"] = analysis
+                data["analysis_source"] = "conversation_model"
+                summary_text += "已附图片内容摘要。"
+        except Exception as exc:  # noqa: BLE001 — 摘要失败不影响图片挂载
+            data["analysis_error"] = str(exc)[:200]
+            logger.warning("read_file_image_summary_failed", path=str(file_path), error=str(exc))
+
         return {
             "success": True,
             "status": "success",
             "type": "multimodal_attachment",
-            "data": {
-                "type": "multimodal_attachment",
-                "format": file_path.suffix[1:].lower(),
-                "size": file_size,
-            },
+            "data": data,
             "attachments": [attachment],
-            "summary": "图片已挂载，将在下一轮以原生多模态输入提供。",
+            "summary": summary_text,
             "metadata": {
                 "schema_version": "v2.0",
                 "tool_name": "read_file",
             },
         }
+
+    async def _summarize_image_with_conversation_model(
+        self,
+        file_path: Path,
+        mime_type: str,
+    ) -> str:
+        """Use the conversation model once to extract a compact image summary."""
+        import base64
+
+        from app.services.bailian_multimodal import build_anthropic_image_block
+        from app.services.llm_service import llm_service
+
+        encoded = base64.b64encode(file_path.read_bytes()).decode("ascii")
+        image_block = build_anthropic_image_block(
+            f"data:{mime_type};base64,{encoded}"
+        )
+        prompt = (
+            "完整读取这张图片并输出简洁的结构化摘要。"
+            "如果包含表格：先输出表标题/期次，再输出完整表头，然后按列顺序逐行输出所有列的值；"
+            "不要遗漏列，不要计算，保留原始小数位、尾随零和单位；同比等百分比列也按原样保留。"
+            "如果是图表：输出标题、坐标轴、图例和关键数据。"
+            "如果是普通图片：概括主要内容、文字和关键信息。"
+            "只依据图片内容输出，不推测、不补全。"
+        )
+        response = await asyncio.wait_for(
+            llm_service.chat_anthropic(
+                messages=[
+                    {
+                        "role": "user",
+                        "content": [
+                            image_block,
+                            {"type": "text", "text": prompt},
+                        ],
+                    }
+                ],
+                max_tokens=1200,
+                temperature=0,
+            ),
+            timeout=60,
+        )
+        parts = []
+        for block in response.get("content", []) or []:
+            if isinstance(block, dict):
+                if block.get("type") == "text" and block.get("text"):
+                    parts.append(str(block["text"]))
+            elif getattr(block, "type", None) == "text" and getattr(block, "text", None):
+                parts.append(str(block.text))
+        return "\n".join(parts).strip()
 
     async def _read_pdf(
         self,
@@ -1667,6 +1747,7 @@ class ReadFileTool(LLMTool):
             "name": "read_file",
             "description": (
                 "读取已有的文档、源码、配置、图片或目录；大文本用 grep 或 offset/limit；"
+                "图片默认以原生多模态附件返回，并附带 data.analysis 内容摘要（由对话模型单独提取），摘要与图片一起进入下一轮。"
                 ".json/.csv/.xlsx 等结构化数据文件改用 execute_python（load_data 或 json.load）读取，不要用 read_file；不返回base64。"
                 "不负责从知识库导出原文、注册资源或创建统一预览；知识库原文使用 knowledge_document_reader。"
                 "不要读取查询或分析工具返回的会话数据文件；少量结果已由查询工具完整返回，大量结果使用 execute_python 处理。"

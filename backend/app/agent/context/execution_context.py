@@ -57,7 +57,6 @@ class ExecutionContext:
         session_id: str,
         iteration: int,
         data_manager: DataContextManager,
-        task_list: Optional[Any] = None,
     ) -> None:
         """
         Initialize execution context.
@@ -66,12 +65,10 @@ class ExecutionContext:
             session_id: Current session identifier
             iteration: Current iteration number in ReAct loop
             data_manager: Data context manager instance
-            task_list: Task list instance for task management tools
         """
         self.session_id = session_id
         self.iteration = iteration
         self.data_manager = data_manager
-        self.task_list = task_list
         self.current_file_path: Optional[str] = None
         self.available_file_paths: List[str] = []
         # Durable session inputs (uploads etc.) authorized for sandbox staging.
@@ -85,7 +82,6 @@ class ExecutionContext:
             "execution_context_created",
             session_id=session_id,
             iteration=iteration,
-            has_task_list=task_list is not None,
         )
 
     def set_authorized_input_paths(self, paths: List[str]) -> None:
@@ -315,20 +311,6 @@ class ExecutionContext:
         """
         return self.data_manager.get_handle(file_path)
 
-    def get_task_list(self) -> Optional[Any]:
-        """
-        Get task list instance for task management.
-
-        Returns:
-            TaskList instance if available, None otherwise
-
-        Example:
-            task_list = context.get_task_list()
-            if task_list:
-                tasks = task_list.get_tasks(context.session_id)
-        """
-        return self.task_list  # ✅ 返回None而不是抛异常，支持"无任务"场景
-
     def list_data(self, schema: Optional[str] = None) -> List[str]:
         """
         List all available data file paths in current session.
@@ -392,7 +374,6 @@ class ExecutionContext:
             session_id=updates.get("session_id", self.session_id),
             iteration=updates.get("iteration", self.iteration),
             data_manager=updates.get("data_manager", self.data_manager),
-            task_list=updates.get("task_list", self.task_list),
         )
 
         # Copy over the tracking attributes

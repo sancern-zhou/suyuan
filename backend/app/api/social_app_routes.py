@@ -29,7 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.identity_matching import owner_matches, primary_owner_id
 from app.conversations.dependencies import get_conversation_catalog
-from app.conversations.schemas import ConversationSource
+from app.conversations.schemas import ConversationClientChannel, ConversationSource
 from app.db.database import get_db
 from app.knowledge_base.models import UploadedFile
 from app.agent.resources.resource_service import SessionResourceService
@@ -1086,18 +1086,11 @@ async def _get_memory_store(identity: AppIdentity):
 
 
 def _social_preferences(identity: AppIdentity) -> dict:
+    """App 渠道的用户级开关（如插件启用）。助手不保留人格与个人档案，不再传 soul/USER.md。"""
     from app.social.user_preferences import UserPreferences
 
     manager = UserPreferences(identity.social_user_id)
-    preferences = manager.get_preferences() or {}
-    return {
-        "assistant_user_preferences": preferences,
-        "assistant_soul_file_path": str(manager.soul_file.resolve()) if manager.soul_file else None,
-        "assistant_user_file_path": str(manager.user_file.resolve()) if manager.user_file else None,
-        "assistant_heartbeat_file_path": str(manager.heartbeat_file.resolve()) if manager.heartbeat_file else None,
-        "assistant_soul_context": manager.load_soul_md(),
-        "assistant_user_context": manager.load_user_md(),
-    }
+    return {"assistant_user_preferences": manager.get_preferences() or {}}
 
 
 async def _ensure_session(
@@ -1172,6 +1165,7 @@ async def _register_app_session(
         owner_username=identity.account_id,
         owner_display_name=identity.display_name,
         source=ConversationSource.WEB,
+        client_channel=ConversationClientChannel.APP,
         mode=mode,
         title=None,
         read_only_on_web=False,

@@ -746,3 +746,47 @@ async def test_session_resource_can_be_read_without_exposing_path_in_prompt(tmp_
 
     assert result["success"] is True
     assert "resource content" in str(result["data"])
+
+
+@pytest.mark.asyncio
+async def test_published_chart_records_id_to_path_mapping_for_llm_projection(tmp_path):
+    """发布图表后应记录 ID→路径，供会话记忆在喂 LLM 前把历史 ID 投影回路径。"""
+    from app.agent.memory.session_memory import SessionMemory
+
+    preview = tmp_path / "chart.png"
+    preview.write_bytes(b"png")
+
+    async def tool(**_):
+        return {
+            "success": True,
+            "data": {},
+            "resources": [
+                primary_file(
+                    preview,
+                    group_key="chart:demo",
+                    tool_name="render",
+                    renderer="image",
+                    capabilities=("preview", "download"),
+                )
+            ],
+        }
+
+    service = SessionResourceService.in_memory(storage_root=tmp_path / "registry")
+    memory = SimpleNamespace(
+        session_id="session-chart", session=SessionMemory(session_id="session-chart")
+    )
+    executor = ToolExecutor(tool_registry={"render": tool})
+    executor.memory_manager = memory
+    executor.configure_resource_tracking(
+        service=service, context_builder=SimpleNamespace(session_resource_context=""), query="chart"
+    )
+    executor.resource_run_id = "run-chart"
+    from app.agent.runtime.ownership import run_ownership_registry
+    await run_ownership_registry.register("session-chart", "run-chart")
+
+    await executor.execute_tool("render", {}, iteration=1)
+
+    assert memory.session.chart_path_by_resource_id, "发布后未记录图表 ID→路径"
+    # 发布会对图表做快照改名，路径指向 chart_snapshots 下的副本。
+    assert all(".png" in path for path in memory.session.chart_path_by_resource_id.values())
+    await run_ownership_registry.complete("session-chart", "run-chart")

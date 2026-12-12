@@ -180,3 +180,70 @@ class KnowledgeBasePermissions:
             )
         )
         return list(result.scalars().all())
+
+    @staticmethod
+    def reader_identity(context) -> tuple[str | None, bool]:
+        """Return the authorization identity and whether this is a Web assistant request."""
+        metadata = getattr(context, "runtime_metadata", None) or {}
+        authenticated_id = metadata.get("authenticated_user_id")
+        if isinstance(authenticated_id, str) and authenticated_id:
+            return authenticated_id, True
+        return getattr(context, "user_identifier", None), False
+
+    @staticmethod
+    def can_read(kb: KnowledgeBase, user_id: str | None = None) -> bool:
+        """Web assistant access: visible storage scope and public or owned by the user."""
+        return _is_visible_in_current_scope(kb) and (
+            not kb.is_private or bool(user_id and kb.owner_id == user_id)
+        )
+
+
+async def visible_knowledge_base_ids(knowledge_base_ids: list[str]) -> list[str]:
+    """Filter IDs by the same storage-scope rule used by ordinary KB search."""
+    requested = list(dict.fromkeys(str(item) for item in knowledge_base_ids if item))
+    if not requested:
+        return []
+
+    from app.db.knowledge_database import knowledge_async_session
+    from .shared_metadata import get_shared_knowledge_session_factory
+
+    statement = select(KnowledgeBase.id).where(
+        KnowledgeBase.id.in_(requested), local_visibility_filter()
+    )
+    visible: set[str] = set()
+    async with knowledge_async_session() as db:
+        visible.update((await db.execute(statement)).scalars().all())
+
+    shared_factory = get_shared_knowledge_session_factory()
+    if shared_factory is not None:
+        async with shared_factory() as db:
+            visible.update((await db.execute(statement)).scalars().all())
+    return [item for item in requested if item in visible]
+
+
+async def readable_knowledge_base_ids(
+    knowledge_base_ids: list[str] | None, user_id: str | None
+) -> tuple[list[str], list[str]]:
+    """Return Web-assistant-readable IDs and explicitly requested IDs denied by policy.
+
+    With no requested IDs, use all active local and central knowledge bases that are
+    visible to this deployment and public or owned by the authenticated user.
+    """
+    from app.db.knowledge_database import knowledge_async_session
+    from .service import KnowledgeBaseService
+
+    async with knowledge_async_session() as db:
+        service = KnowledgeBaseService(db=db)
+        candidates = await service.list_knowledge_bases(
+            user_id=user_id,
+            status=KnowledgeBaseStatus.ACTIVE if not knowledge_base_ids else None,
+        )
+
+    by_id = {str(kb.id): kb for kb in candidates}
+    if knowledge_base_ids:
+        requested = list(dict.fromkeys(str(item) for item in knowledge_base_ids if item))
+        allowed = [item for item in requested if item in by_id and KnowledgeBasePermissions.can_read(by_id[item], user_id)]
+        denied = [item for item in requested if item not in allowed]
+        return allowed, denied
+
+    return [str(kb.id) for kb in candidates if KnowledgeBasePermissions.can_read(kb, user_id)], []

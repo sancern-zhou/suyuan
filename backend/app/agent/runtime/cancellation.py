@@ -97,7 +97,16 @@ class CancellationRegistry:
         self._poll_interval = max(0.005, float(poll_interval))
         self._barrier_timeout = max(0.1, float(barrier_timeout))
 
-    async def register(self, session_id: str) -> asyncio.Event:
+    async def register(self, session_id: str, *, supersede: bool = True) -> asyncio.Event:
+        """登记会话的在跑回合，返回其取消事件。
+
+        同会话已有在跑回合时，两种语义：
+
+        - ``supersede=True``（新用户回合）：先取消旧回合并等它落完中断转录；
+        - ``supersede=False``（后台唤醒回合的"活跃回合让路"）：只排队等旧回合
+          自然收尾（unregister 置 finished）再接棒，绝不打断它。等待期间若有
+          新回合抢先登记，循环会在新回合后面继续排队。
+        """
         while True:
             async with self._lock:
                 previous = self._handles.get(session_id)
@@ -112,6 +121,10 @@ class CancellationRegistry:
                     return cancel_event
                 previous_run_id = previous.run_id
                 previous_finished = previous.finished
+
+            if not supersede:
+                await previous_finished.wait()
+                continue
 
             # A new run for the same session must not overtake persistence of
             # the previous run's interrupted transcript.

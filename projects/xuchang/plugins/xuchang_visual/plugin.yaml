@@ -1,0 +1,11 @@
+id: xuchang_visual
+name: 图示与展示
+description: 流程图、架构图与决策树画板的创建、编辑与截图，以及会话内 HTML 展示页生成；只产出图示与展示文件，不取业务数据、不做研判。
+version: 1
+risk: write
+default_enabled: false
+tools:
+  resident: []
+  deferred: [create_html_artifact, create_drawio_board, accept_drawio_board_candidate, render_drawio_board_candidate]
+requires: []
+skills: []

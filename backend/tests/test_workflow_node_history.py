@@ -132,7 +132,7 @@ def test_child_execution_trace_persists_without_tool_payloads(tmp_path, monkeypa
         {"sequence": 2, "type": "tool_result", "tool_name": "air_quality", "success": True},
         {"sequence": 3, "type": "agent_finish"},
     ]
-    contents = (tmp_path / "social__to__query__trace.json").read_text()
+    contents = (tmp_path / "social__to__query__trace.json").read_text(encoding="utf-8")
     assert "secret-input" not in contents and "secret-output" not in contents
 
 
@@ -173,4 +173,4 @@ def test_child_execution_trace_is_visible_while_running(tmp_path, monkeypatch):
         "tool_name": "air_quality",
         "sequence": 1,
     }]
-    assert "secret-input" not in (tmp_path / "report__to__query__live.json").read_text()
+    assert "secret-input" not in (tmp_path / "report__to__query__live.json").read_text(encoding="utf-8")

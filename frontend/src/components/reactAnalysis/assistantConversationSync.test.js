@@ -28,3 +28,26 @@ test('streaming, other conversations, and unchanged snapshots are left alone', (
   assert.equal(mergeAssistantSnapshot(state, { session_id: 'a', unchanged: true }), false)
   assert.deepEqual(state.messages, [])
 })
+
+const todos = [{ content: '核对数据', status: 'in_progress', priority: 'high' }]
+
+test('assistant sync hydrates and clears plans independently of message revisions', () => {
+  const state = { sessionId: 'a', todos: [], messages: [] }
+  mergeAssistantSnapshot(state, { session_id: 'a', todos, messages: [] })
+  assert.deepEqual(state.todos, todos)
+  mergeAssistantSnapshot(state, { session_id: 'a', unchanged: true })
+  assert.deepEqual(state.todos, todos)
+  mergeAssistantSnapshot(state, { session_id: 'a', todos: [], unchanged: true })
+  assert.deepEqual(state.todos, [])
+})
+
+test('assistant sync cannot overwrite a newer streamed plan or another session', () => {
+  const state = { sessionId: 'a', todos: [], messages: [] }
+  const beforeSync = state.todos
+  state.todos = todos
+  mergeAssistantSnapshot(state, { session_id: 'a', todos: [], unchanged: true }, beforeSync)
+  mergeAssistantSnapshot(state, { session_id: 'b', todos: [], unchanged: true })
+  state.isAnalyzing = true
+  mergeAssistantSnapshot(state, { session_id: 'a', todos: [], unchanged: true })
+  assert.deepEqual(state.todos, todos)
+})

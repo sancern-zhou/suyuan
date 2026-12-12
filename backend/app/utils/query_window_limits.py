@@ -24,6 +24,9 @@ _GRANULARITY_LABELS = {
     "year": "年",
 }
 
+# 粒度编码的展示顺序；上限数字只在上表定义，工具描述与报错都从这里生成
+_GRANULARITY_CODES: tuple[tuple[int, str], ...] = ((1, "hour"), (2, "day"), (3, "month"), (5, "year"))
+
 # 接口约定的粒度编码：1=小时，2=日，3=月，5=年；0 在部分组分接口中同样表示小时数值
 _GRANULARITY_ALIASES: dict[Any, str] = {
     0: "hour",
@@ -93,6 +96,40 @@ def parse_query_datetime(value: Any) -> Optional[datetime]:
         return None
 
 
+def span_limit_label(unit: str) -> str:
+    """单个粒度的上限速查，如“小时≤31天”。"""
+    return f"{_GRANULARITY_LABELS[unit]}≤{MAX_SPAN_BY_GRANULARITY[unit].days}天"
+
+
+def describe_span_limits() -> str:
+    """各粒度单次跨度上限的一行速查，与 MAX_SPAN_BY_GRANULARITY 同源。"""
+    return "、".join(span_limit_label(unit) for _code, unit in _GRANULARITY_CODES)
+
+
+def describe_time_granularity(*, default_code: int | None = 1, heading: str = "时间粒度") -> str:
+    """粒度参数的 schema 说明：接口编码与单次跨度上限同源生成。
+
+    工具 schema 直接引用本函数的结果，不要手写上限数字——描述与校验曾在两处
+    各写一版而漂移（模型调用前看不到上限，超限才被拒）。
+    """
+    options = "，".join(
+        f"{code}{_GRANULARITY_LABELS[unit]}"
+        f"（{'默认，' if code == default_code else ''}单次≤{MAX_SPAN_BY_GRANULARITY[unit].days}天）"
+        for code, unit in _GRANULARITY_CODES
+    )
+    return f"{heading}（括号内为单次跨度上限）：{options}"
+
+
+def describe_span_rule(*, hourly_only: bool = False) -> str:
+    """工具描述里的一句跨度纪律：细粒度不做长时间全量拉取。"""
+    if hourly_only:
+        return (
+            f"长时间范围按不超过 {MAX_SPAN_BY_GRANULARITY['hour'].days} 天分段查询，"
+            "不做一次性全量拉取。"
+        )
+    return "长时段改用更粗粒度或分段查询，不做长时间的细粒度全量拉取。"
+
+
 def check_query_window(
     start_time: Any,
     end_time: Any,
@@ -122,8 +159,10 @@ def check_query_window(
 
     label = _GRANULARITY_LABELS[unit]
     return (
-        f"{tool}单次查询时间跨度为 {span.days} 天，超过{label}粒度上限 {limit.days} 天。"
+        f"{tool}单次查询时间跨度为 {span.days} 天，超过{label}粒度上限 {limit.days} 天"
+        f"（各粒度单次上限：{describe_span_limits()}）。"
         f"单次跨度过大会一次性拉取大量{label}数据，容易造成接口超时或拥堵；"
-        "请谨慎全量获取长时间细粒度数据，优先圈定重点时段（如污染过程、超标日、高值时段）"
-        f"做精细取数与分析，确需覆盖全时段时拆分为不超过 {limit.days} 天的分段查询后合并结果。"
+        "长时间范围的细粒度全量取数量大、分析意义有限，"
+        "请优先圈定重点时段（如污染过程、超标日、高值时段）做精细取数与分析，长时段改用更粗粒度；"
+        f"确需覆盖全时段时拆分为不超过 {limit.days} 天的分段查询后合并结果。"
     )

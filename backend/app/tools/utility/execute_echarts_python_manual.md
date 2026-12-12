@@ -87,6 +87,36 @@ Do not guess or rewrite a path. Reuse the exact path returned by the producing t
   无行政边界的功能区（如示范区/东城区/开发区）不要伪造边界；项目配置了点位时前端会
   自动叠加按值着色的散点并在图上标注数值，缺失点位时才改用表格或站点散点说明。
 - 缺测城市不要补 0；让该时次地图上该城市不着色即可。
+- 交互：前端默认给地图开启 `roam`（拖拽平移与滚轮缩放），option 无需显式设置；
+  确需禁用时才写 `"roam": false`。
+
+### 污染浓度/AQI 标准配色（已内置，无需自行配置颜色）
+
+执行环境已自动注入与 `create_business_chart` 城市边界地图同源的标准配色
+（HJ 633-2026 附录 A 六级：`AQI_COLORS`、`AQI_LABELS`、`MISSING_COLOR`）。
+污染浓度/AQI 地图（含 timeline 逐小时播放）必须复用它们，禁止自拟渐变、彩虹色或随意填色：
+
+- 分级标准用 `scale = get_six_level_scale(pollutant="PM2.5")` 获取，返回
+  `{"pollutant", "average_time", "breaks", "colors", "labels", "standard"}`；
+  `visualMap` 的 `pieces` 由它组装（浓度值着色）：
+
+  ```python
+  scale = get_six_level_scale(pollutant="PM2.5")
+  pieces, low = [], 0
+  for i, upper in enumerate(scale["breaks"]):
+      pieces.append({"min": low, "max": upper, "color": scale["colors"][i],
+                     "label": f"{scale['labels'][i]}"})
+      low = upper
+  pieces.append({"min": low, "color": scale["colors"][-1]})
+  option["visualMap"] = {"type": "piecewise", "pieces": pieces}
+  ```
+
+- AQI 地图用 `get_six_level_scale(pollutant="AQI")`；基本污染物默认 24h 口径
+  （O3 默认日最大 8 小时），口径不同时显式传 `average_time="1h"` 等；传了该指标
+  没有的口径会报错，错误信息会给出可用口径。
+- 逐点着色直接用 `level_color(value, scale)` 或 `aqi_color(value)`（返回十六进制
+  色串，JSON 安全）；缺测返回 `MISSING_COLOR`，缺测城市不要补 0、也不要放进 data。
+- 仅当指标不在标准内置范围（如 VOCs）时才自定义配色，并须在图上注明非标准色。
 
 ## 最小正确示例
 

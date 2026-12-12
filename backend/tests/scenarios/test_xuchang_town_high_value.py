@@ -20,7 +20,9 @@ class Rows:
     def __init__(self, rows):
         self.rows = rows
 
-    async def latest_rows(self, **_kwargs):
+    async def latest_rows(self, **kwargs):
+        if kwargs.get("include_shengkong") is False:
+            return [row for row in self.rows if row.get("StationType") != "shengkong"]
         return self.rows
 
 
@@ -154,10 +156,10 @@ def persistent_rows(high_pm25=(), high_pm10=()):
     return rows_for(high_pm25, high_pm10) + hourly_rows(high_pm25, high_pm10, hour=HOUR - timedelta(hours=1))
 
 
-def build(monkeypatch, tmp_path, rows, weather=None, capture=None):
+def build(monkeypatch, tmp_path, rows, weather=None, capture=None, phase="early"):
     sent = []
     fetcher = XuchangTownHighValueAlertFetcher(
-        repository=Rows(rows), weather_repository=weather or Weather(),
+        phase=phase, repository=Rows(rows), weather_repository=weather or Weather(),
         state=AlertStateStore(tmp_path), capture=capture or (lambda *args: "registry/map.png"),
         enqueue=lambda *args, **kwargs: sent.append((args, kwargs)) or {"id": str(len(sent))},
         now_factory=lambda: NOW,
@@ -610,3 +612,136 @@ async def test_no_data_and_stale_are_safe(monkeypatch, tmp_path):
     stale.now_factory = lambda: NOW + timedelta(hours=4)
     assert (await stale.fetch_and_store())["status"] == "stale"
     assert not sent
+
+
+def _phase_rows(pm25_values, station_types):
+    rows = persistent_rows(high_pm25=pm25_values)
+    high_rows = [row for row in rows if row["Tsno"].startswith("pm25-")]
+    for row, station_type in zip(high_rows, station_types):
+        row["StationType"] = station_type
+    return rows
+
+
+@pytest.mark.asyncio
+async def test_early_phase_uses_township_and_office_only(monkeypatch, tmp_path):
+    calls = []
+    fetcher, sent = build(
+        monkeypatch, tmp_path, persistent_rows(high_pm25=[90]),
+        capture=lambda *args: calls.append(args) or "registry/map-early.png",
+    )
+    result = await fetcher.fetch_and_store()
+    assert result["sent"] == 1 and result["phase"] == "early"
+    assert fetcher.schedule == "7 * * * *"
+    assert fetcher.name == "xuchang_town_high_value_alert_fetcher"
+    assert calls[0][3] == ["townships", "office"]
+    assert calls[0][4] == "early"
+
+
+def build_phase(phase, rows, state, sent, capture):
+    fetcher = XuchangTownHighValueAlertFetcher(
+        phase=phase, repository=Rows(rows), weather_repository=Weather(),
+        state=state, capture=capture,
+        enqueue=lambda *args, **kwargs: sent.append((args, kwargs)) or {"id": str(len(sent))},
+        now_factory=lambda: NOW,
+    )
+
+    async def fake_renderer(group, weather):
+        return "、".join(item["station_name"] for item in group["stations"])
+
+    fetcher.message_renderer = fake_renderer
+    return fetcher
+
+
+@pytest.mark.asyncio
+async def test_late_phase_sends_only_stations_not_sent_by_early(monkeypatch, tmp_path):
+    state = AlertStateStore(tmp_path)
+    rows = _phase_rows([90, 95], ["township", "shengkong"])
+    sent, early_calls, late_calls = [], [], []
+
+    early = build_phase(
+        "early", rows, state, sent,
+        lambda *args: early_calls.append(args) or "registry/map-early.png",
+    )
+    assert (await early.fetch_and_store())["sent"] == 1
+
+    late = build_phase(
+        "shengkong", rows, state, sent,
+        lambda *args: late_calls.append(args) or "registry/map-late.png",
+    )
+    result = await late.fetch_and_store()
+    assert result["sent"] == 1 and result["phase"] == "shengkong"
+    assert late.schedule == "19 * * * *"
+    assert late_calls[0][3] == ["townships", "office", "shengkong"]
+    assert late_calls[0][4] == "shengkong"
+    message = sent[1][0][1]
+    assert "高值镇1" in message and "高值镇0" not in message
+    assert sent[1][1]["metadata"]["group_id"].endswith("-late")
+
+
+@pytest.mark.asyncio
+async def test_late_phase_catches_county_skipped_by_early(monkeypatch, tmp_path):
+    """禹州早报只有 4 个办事处站（<6）跳过；补报加省控后能补推办事处高值。"""
+    rows = []
+    for hour in (HOUR, HOUR - timedelta(hours=1)):
+        for code, value in (
+            ("禹州办事处高值", 90), ("禹州办事处1", 30),
+            ("禹州办事处2", 32), ("禹州办事处3", 34),
+        ):
+            rows.append({
+                "Tsno": code, "StationName": code, "CollectionTime": hour,
+                "PM25": value, "PM10": 40, "CountyName": "禹州市", "StationType": "office",
+            })
+        for index, value in enumerate((30, 32)):
+            rows.append({
+                "Tsno": f"禹州省控{index}", "StationName": f"禹州省控{index}",
+                "CollectionTime": hour, "PM25": value, "PM10": 40,
+                "CountyName": "禹州市", "StationType": "shengkong",
+            })
+    state = AlertStateStore(tmp_path)
+    sent, late_calls = [], []
+
+    early = build_phase("early", rows, state, sent, lambda *args: "registry/map-early.png")
+    assert (await early.fetch_and_store())["sent"] == 0
+
+    late = build_phase(
+        "shengkong", rows, state, sent,
+        lambda *args: late_calls.append(args) or "registry/map-late.png",
+    )
+    result = await late.fetch_and_store()
+    assert result["sent"] == 1 and result["phase"] == "shengkong"
+    assert "禹州办事处高值" in sent[0][0][1]
+    assert sent[0][1]["metadata"]["group_id"].endswith("-late")
+
+
+@pytest.mark.asyncio
+async def test_late_phase_is_silent_when_nothing_new(monkeypatch, tmp_path):
+    state = AlertStateStore(tmp_path)
+    rows = _phase_rows([90], ["township"])
+    sent, late_calls = [], []
+
+    early = build_phase("early", rows, state, sent, lambda *args: "registry/map-early.png")
+    assert (await early.fetch_and_store())["sent"] == 1
+
+    late = build_phase(
+        "shengkong", rows, state, sent,
+        lambda *args: late_calls.append(args) or "registry/map-late.png",
+    )
+    result = await late.fetch_and_store()
+    assert result["status"] == "no_alert_or_duplicate" and result["sent"] == 0
+    assert not late_calls
+
+
+def test_current_layers_drops_stale_layers():
+    from app.scenarios.xuchang_town_high_value.screenshot import current_layers
+
+    current, stale = current_layers(
+        HOUR,
+        ["townships", "office", "shengkong"],
+        {
+            "townships": HOUR.isoformat(),
+            "office": HOUR.isoformat(),
+            "shengkong": (HOUR - timedelta(hours=1)).isoformat(),
+        },
+    )
+    assert current == ["townships", "office"]
+    assert stale == ["shengkong"]

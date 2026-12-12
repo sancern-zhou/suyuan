@@ -3,6 +3,7 @@
 import structlog
 
 from app.tools.base import LLMTool, ToolCategory
+from app.utils.argument_coercion import coerce_number
 
 
 class ManageAssistantRunsTool(LLMTool):
@@ -20,6 +21,7 @@ class ManageAssistantRunsTool(LLMTool):
         super().__init__(
             name="manage_assistant_runs",
             description=description,
+            summary="跟踪本人委派的后台运行：查状态、读结果、取消、补充要求。",
             category=ToolCategory.TASK_MANAGEMENT,
             requires_context=True,
             function_schema={
@@ -70,6 +72,10 @@ class ManageAssistantRunsTool(LLMTool):
             if kwargs or getattr(context, "runtime_mode", None) != "assistant":
                 raise PermissionError("只允许当前助手会话管理本人的委派")
             limit = limit if limit is not None else (12000 if action == "result" else 20)
+            # 数字可能以字符串送达（历史轨迹实测 wait_seconds="180"、limit="20000"）：
+            # 按数值读，读不出数字的原样交给下面的校验报错。
+            offset = coerce_number(offset)
+            limit = coerce_number(limit)
             if (
                 type(offset) is not int
                 or offset < 0
@@ -77,8 +83,7 @@ class ManageAssistantRunsTool(LLMTool):
                 or not 1 <= limit <= 20000
             ):
                 raise ValueError("分页参数无效")
-            if wait_seconds is None:
-                wait_seconds = 0
+            wait_seconds = 0 if wait_seconds is None else coerce_number(wait_seconds)
             if not isinstance(wait_seconds, (int, float)) or isinstance(wait_seconds, bool):
                 raise ValueError("wait_seconds 须为数字")
             wait_seconds = float(wait_seconds)

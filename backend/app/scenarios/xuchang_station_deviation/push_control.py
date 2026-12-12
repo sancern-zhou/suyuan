@@ -488,6 +488,7 @@ def apply_push_chain(
             "rule_type": alert.get("rule_type"),
             "rule_priority": alert.get("rule_priority"),
             "air_quality_level": alert.get("air_quality_level"),
+            "alert_subtype": alert.get("alert_subtype"),
             "event_id": alert.get("event_id"),
             "action": action,
             "reason": reason,
@@ -570,6 +571,12 @@ def apply_push_chain(
                 alert["suppress_reason"] = "mr_digest"
                 suppressed.append({"alert": alert, "reason": "mr_digest"})
                 _log(alert, "suppress", "mr_digest")
+                continue
+            # 单站低值反弹（连续下降后轻微反弹）→ 摘要口径，不推送（2026-12-03）。
+            if rule_type == "sudden_rise" and (alert.get("detail") or {}).get("rebound_tier") == "digest":
+                alert["suppress_reason"] = "low_value_rebound"
+                suppressed.append({"alert": alert, "reason": "low_value_rebound"})
+                _log(alert, "suppress", "low_value_rebound")
                 continue
             reason = evaluate_gate(
                 state,

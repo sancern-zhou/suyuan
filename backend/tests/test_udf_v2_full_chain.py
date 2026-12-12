@@ -10,11 +10,7 @@ UDF v2.0 全链路测试
 """
 
 import pytest
-import sys
 from typing import Any, Dict, List
-
-# 添加项目路径
-sys.path.insert(0, 'D:/溯源/backend')
 
 from app.utils.data_standardizer import get_data_standardizer
 
@@ -249,7 +245,7 @@ class TestToolIntegration:
         # 检查calculate_pmf工具是否返回schema_version
         # 这里只检查文件内容，不实际运行工具
         import inspect
-        from app.tools.analysis.calculate_pmf.tool import CalculatePMFTool
+        from app.tools.analysis.calculate_pm_pmf.tool import CalculatePMFTool
 
         # 获取execute方法的源码
         source = inspect.getsource(CalculatePMFTool.execute)

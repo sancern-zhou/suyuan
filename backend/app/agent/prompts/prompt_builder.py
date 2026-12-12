@@ -6,9 +6,18 @@ ReAct系统提示词构建器（多模式架构）
 
 from typing import Literal, List, Optional
 from .office_prompt import build_office_prompt
-from .assistant_role_contract import ASSISTANT_MEDIA_CONTRACT, ASSISTANT_ROLE_CONTRACT
+from .assistant_role_contract import (
+    ASSISTANT_MEDIA_CONTRACT,
+    ASSISTANT_ROLE_CONTRACT,
+    WEB_ASSISTANT_ROLE_CONTRACT,
+    web_assistant_role_contract,
+)
 from .ppt_prompt import build_ppt_prompt
-from .expert_prompt import build_expert_analysis_prompt, build_expert_meteorology_prompt, build_expert_prompt
+from .expert_prompt import (
+    build_expert_analysis_prompt,
+    build_expert_meteorology_prompt,
+    build_expert_prompt,
+)
 from .query_prompt import build_query_prompt
 from .query_data_prompt import (
     build_query_forecast_prompt,
@@ -20,8 +29,6 @@ from app.agent.workflow.delegation import build_delegation_contract
 from .knowledge_prompt import build_knowledge_prompt
 from .report_prompt import build_report_prompt
 from .assistant_prompt import build_assistant_prompt
-from .assistant_task_contract import ASSISTANT_TASK_CONTRACT
-from .assistant_coaching_contract import ASSISTANT_COACHING_CONTRACT
 from .board_prompt import build_board_prompt
 from .ops_prompt import build_ops_prompt
 from .graph_prompt import build_graph_prompt
@@ -51,8 +58,9 @@ FILESYSTEM_PATH_CONTRACT = (
     "backend 内的相对路径必须包含 `backend/` 前缀。工具返回的项目内相对路径也遵循同一格式。"
     "报告包内 `assets/...` 等内部逻辑路径不属于文件系统路径。"
     "生成工具返回的 `file_path` 是真实归档路径，产物会自动登记到会话资源目录；"
-    "必须原样复用该路径或使用会话资源 ID，禁止自行拼接 `sessions/...` 路径，"
+    "文件交付必须原样复用该 `file_path`，禁止自行拼接 `sessions/...` 路径，"
     "也禁止对已自动发布的产物重复发布。"
+    "图表内联不写路径也不写资源 ID：只逐字复制工具给出的 `[[chart:<已发布文件路径>]]` 标记。"
 )
 
 MANUAL_FEEDBACK_CONTRACT = (
@@ -86,7 +94,30 @@ AIR_QUALITY_STANDARD_TRANSITION_CONTRACT = (
 )
 
 
-def _with_platform_contracts(prompt: str) -> str:
+AIR_QUALITY_COMPOSITE_INDEX_CONTRACT = (
+    "## 空气质量综合指数计算口径\n"
+    "综合指数按 HJ 663-2026 新标准加权计算：先算各污染物单项指数 Ii = Ci / Si（Ci 为评价时段浓度，"
+    "Si 取年均标准限值，CO 单位 mg/m³），再按权重加权求和："
+    "综合指数 = 3×I(PM2.5) + 2×I(O3-8h) + 2×I(NO2) + 1×I(PM10) + 1×I(SO2) + 1×I(CO)。"
+    "年均标准限值：PM2.5 30、PM10 60、SO2 60、NO2 40、O3-8h 160（μg/m³），CO 4 mg/m³。"
+    "按 HJ 663-2013 旧标准计算时，各污染物权重均为 1，即综合指数 = ΣIi。"
+    "综合指数越低表示空气质量越好；引用综合指数时必须注明采用新标准加权还是旧标准等权口径，不得混用。"
+    "\n### 数值修约规范\n"
+    "统一按 GB/T 8170-2008 四舍六入五成双（银行家舍入）处理，不得改用普通四舍五入。"
+    "污染物浓度：原始/日数据 PM2.5、PM10、SO2、NO2、O3 取整，CO 保留1位；"
+    "统计值（月/季/年及百分位）六项均保留1位、CO 保留2位，旧标准统计值除 CO 保留1位外均取整；"
+    "对外最终输出 PM2.5、CO 保留1位，其余取整。"
+    "空气质量分指数 IAQI 按 HJ 633 向上取整，AQI = max(IAQI) 同样向上取整；"
+    "单项质量指数 Ii = Ci/Si 保留3位；综合指数按单项指数3位加权求和后保留3位。"
+    "上述修约全部由固定计算流程完成，调用方不得自行提前修约；浓度输入小数位少于修约要求时直接报错，"
+    "应改用未修约的原始/统计值，不得补零或先自行修约。"
+)
+
+# 综合指数加权口径只在取数/研判/成稿模式生效，避免污染办公、助手等无关模式。
+AIR_QUALITY_COMPOSITE_INDEX_MODES = {"query", "expert", "report"}
+
+
+def _with_platform_contracts(mode: str, prompt: str) -> str:
     # 受众契约按项目解析；项目未声明时回退共享中性默认。解析失败按配置
     # 错误抛出（与 mode_prompt_files 同策略）：配了文件但缺失属于部署错误。
     audience = load_project_audience_contract() or AUDIENCE_CONTRACT
@@ -94,6 +125,8 @@ def _with_platform_contracts(prompt: str) -> str:
     sections = [prompt.rstrip(), audience]
     if air_quality_transition:
         sections.append(AIR_QUALITY_STANDARD_TRANSITION_CONTRACT)
+        if mode in AIR_QUALITY_COMPOSITE_INDEX_MODES:
+            sections.append(AIR_QUALITY_COMPOSITE_INDEX_CONTRACT)
     sections.extend([FILESYSTEM_PATH_CONTRACT, MANUAL_FEEDBACK_CONTRACT])
     return "\n\n".join(sections).rstrip()
 
@@ -107,9 +140,10 @@ def _with_memory_file_contract(prompt: str, memory_file_path: Optional[str]) -> 
         f"- 常驻长期记忆 `MEMORY.md`：路径 `{memory_file_path}`，每次会话全量注入。"
         "由你主动维护：用户明确要求记住、纠正长期偏好，或形成可跨会话复用的稳定口径/规则/方法时，"
         "直接在该文件中增、改、删条目；保持精炼，只留长期有效的信息，过时内容及时删除。\n"
-        "- 事实层记忆 `facts/*.md`：由后台整合器自动维护，带来源、适用条件和有效期，过期自动遗忘。"
-        "上下文中的\"已整理事实索引\"是其只读清单：需要核实时沿索引链接读取原文；"
-        "不要直接编辑 facts 文件，也不要把事实批量回写到 MEMORY.md。\n"
+        "- 事实层记忆（每条事实一个文件）：由后台整合器自动维护，带来源、适用条件和有效期，过期自动遗忘。"
+        "上下文中的\"已整理事实索引\"是其只读清单，每条带可直接读取的链接：需要核实时沿链接读取原文；"
+        "索引未载入的部分按索引末尾给出的目录路径查看，不要按 facts、memory 之类的层名猜路径。"
+        "不要直接编辑事实文件，也不要把事实批量回写到 MEMORY.md。\n"
         "- 两层分工：MEMORY.md 放你确认长期有效的规则与偏好；一次性的、时间敏感的、待观察的信息交给事实层，"
         "不要写入 MEMORY.md。\n"
         "- 仅可操作本模式的 MEMORY.md 路径，不得读取或修改其他模式的记忆文件。"
@@ -122,11 +156,13 @@ AgentMode = Literal[
     "expert",
     "expert_meteorology",
     "expert_analysis",
+    "expert_component",
     "query",
     "query_monitoring",
     "query_monitoring_station",
     "query_monitoring_city",
     "query_forecast",
+    "query_component",
     "knowledge",
     "report",
     "enforcement_exam",
@@ -143,7 +179,7 @@ AgentMode = Literal[
 
 
 # 数据源地图对取数/研判/编排模式生效；纯产出型模式（ppt/board 等）不需要。
-DATA_SOURCE_MAP_MODES = {"query", "query_monitoring", "query_monitoring_station", "query_monitoring_city", "query_forecast", "expert", "expert_meteorology", "expert_analysis", "report"}
+DATA_SOURCE_MAP_MODES = {"query", "query_monitoring", "query_monitoring_station", "query_monitoring_city", "query_forecast", "query_component", "expert", "expert_meteorology", "expert_analysis", "expert_component", "report"}
 
 
 def _with_data_source_map(prompt: str, mode: str) -> str:
@@ -173,15 +209,12 @@ def _build_react_system_prompt(
     available_tools: Optional[List[str]] = None,
     user_preferences: Optional[dict] = None,
     memory_file_path: Optional[str] = None,
-    soul_file_path: Optional[str] = None,  # ✅ 新增：soul.md 文件路径
-    user_file_path: Optional[str] = None,  # ✅ 新增：USER.md 文件路径
-    heartbeat_file_path: Optional[str] = None,  # ✅ 新增：HEARTBEAT.md 文件路径
     memory_context: Optional[str] = None,  # ✅ 记忆上下文内容（MEMORY.md）
-    soul_context: Optional[str] = None,  # ✅ 新增：soul.md 内容（助理灵魂档案）
-    user_context: Optional[str] = None,  # ✅ 新增：用户上下文内容（USER.md）
-    heartbeat_context: Optional[str] = None,  # ✅ 新增：HEARTBEAT.md 当前内容
-    backend_host: Optional[str] = None,  # ✅ 新增：网关地址（仅助手模式使用）
+    user_context: Optional[str] = None,  # ✅ 用户档案上下文（仅执法备考模式使用）
     board_context: Optional[dict] = None,  # 画板模式 draw.io 上下文
+    *,
+    web_assistant_interactive: bool = False,
+    assistant_entry_prompt: str = "",
 ) -> str:
     """
     构建ReAct系统提示词（多模式架构）
@@ -189,16 +222,11 @@ def _build_react_system_prompt(
     Args:
         mode: Agent模式 ("assistant" | "ppt" | "expert" | "query" | "report" | "office" | "ops")
         available_tools: 可用工具列表（如果为None，自动加载该模式的所有工具）
-        user_preferences: 用户偏好配置（仅助手模式使用）
-        memory_file_path: 用户记忆文件路径（仅助手模式使用）
-        soul_file_path: soul.md 文件路径（仅助手模式使用）
-        user_file_path: USER.md 文件路径（仅助手模式使用）
-        heartbeat_file_path: HEARTBEAT.md 文件路径（仅助手模式使用）
+        user_preferences: 用户偏好配置（仅执法备考模式使用；助手无人格，不消费该参数）
+        memory_file_path: 模式记忆文件路径
         memory_context: 记忆上下文内容（从快照获取，直接注入到系统提示词）
-        soul_context: soul.md 内容（助理灵魂档案，仅助手模式使用）
-        user_context: 用户上下文内容（从USER.md获取，仅助手模式使用）
-        heartbeat_context: HEARTBEAT.md 当前内容（仅助手模式使用）
-        backend_host: 网关地址（仅助手模式使用，优先使用API_BASE_URL配置，用于生成公网分享链接）
+        user_context: 用户档案上下文（仅执法备考模式使用；助手不保留个人档案）
+        board_context: 画板模式 draw.io 上下文
 
     Returns:
         系统提示词字符串
@@ -224,98 +252,99 @@ def _build_react_system_prompt(
         tool_count=len(filtered_tools),
         has_user_preferences=user_preferences is not None,
         memory_file_path=memory_file_path,
-        soul_file_path=soul_file_path,  # ✅ 新增日志
-        user_file_path=user_file_path,  # ✅ 新增日志
         has_memory_context=memory_context is not None,
-        has_soul_context=soul_context is not None,  # ✅ 新增日志
-        has_user_context=user_context is not None,  # ✅ 新增日志
-        has_heartbeat_context=heartbeat_context is not None,
+        has_user_context=user_context is not None,
         has_board_context=board_context is not None,
     )
 
-    task_contract = ASSISTANT_TASK_CONTRACT if mode == "assistant" and "manage_assistant_tasks" in filtered_tools else ""
-    if mode == "assistant" and "manage_assistant_coaching" in filtered_tools:
-        task_contract += ASSISTANT_COACHING_CONTRACT
+    # 助手定位为环境监测分析与运维管理智能体：职责与执行边界在项目提示词覆盖之后仍然生效。
+    task_contract = ""
     if mode == "assistant":
-        task_contract += ASSISTANT_ROLE_CONTRACT + ASSISTANT_MEDIA_CONTRACT
+        role_contract = web_assistant_role_contract() if web_assistant_interactive else ASSISTANT_ROLE_CONTRACT
+        task_contract = role_contract + ASSISTANT_MEDIA_CONTRACT
     project_prompt = load_project_mode_prompt(mode)
     if project_prompt is not None:
-        return _with_platform_contracts(
+        return _with_platform_contracts(mode,
             (project_prompt if mode == "assistant" else _with_memory_file_contract(project_prompt, memory_file_path)) + task_contract
             + build_delegation_contract(mode, filtered_tools)
         )
 
     # 根据模式构建Prompt（✅ 统一传递所有路径和上下文）
     if mode == "custom":
-        return _with_platform_contracts(build_custom_prompt(filtered_tools))
+        return _with_platform_contracts(mode, build_custom_prompt(filtered_tools))
     if mode == "office":
-        return _with_platform_contracts(build_office_prompt(filtered_tools, memory_context, memory_file_path))
+        return _with_platform_contracts(mode, build_office_prompt(filtered_tools, memory_context, memory_file_path))
     elif mode == "ppt":
-        return _with_platform_contracts(build_ppt_prompt(filtered_tools, memory_context, memory_file_path))
+        return _with_platform_contracts(mode, build_ppt_prompt(filtered_tools, memory_context, memory_file_path))
     elif mode == "expert":
-        return _with_platform_contracts(build_expert_prompt(filtered_tools, memory_context, memory_file_path)
+        return _with_platform_contracts(mode, build_expert_prompt(filtered_tools, memory_context, memory_file_path)
                                         + build_delegation_contract(mode, filtered_tools))
     elif mode == "expert_meteorology":
-        return _with_platform_contracts(build_expert_meteorology_prompt(filtered_tools, memory_context, memory_file_path))
+        return _with_platform_contracts(mode, build_expert_meteorology_prompt(filtered_tools, memory_context, memory_file_path))
     elif mode == "expert_analysis":
-        return _with_platform_contracts(build_expert_analysis_prompt(filtered_tools, memory_context, memory_file_path))
+        return _with_platform_contracts(mode, build_expert_analysis_prompt(filtered_tools, memory_context, memory_file_path))
+    elif mode == "expert_component":
+        # 组分问数 / 组分专家是广东专属子模式：构建器只在 project/guangdong 分支定义，
+        # 只能在分支内按需导入。0316ac4d 曾把它们提到模块级导入，main 上导入即失败。
+        from .expert_prompt import build_expert_component_prompt
+
+        return _with_platform_contracts(mode, build_expert_component_prompt(filtered_tools, memory_context, memory_file_path))
     elif mode == "query":
-        return _with_platform_contracts(build_query_prompt(filtered_tools, memory_context, memory_file_path)
+        return _with_platform_contracts(mode, build_query_prompt(filtered_tools, memory_context, memory_file_path)
                                         + build_delegation_contract(mode, filtered_tools))
     elif mode == "query_monitoring":
-        return _with_platform_contracts(build_query_monitoring_prompt(filtered_tools, memory_context, memory_file_path))
+        return _with_platform_contracts(mode, build_query_monitoring_prompt(filtered_tools, memory_context, memory_file_path))
     elif mode == "query_monitoring_station":
-        return _with_platform_contracts(build_query_monitoring_station_prompt(filtered_tools, memory_context, memory_file_path))
+        return _with_platform_contracts(mode, build_query_monitoring_station_prompt(filtered_tools, memory_context, memory_file_path))
     elif mode == "query_monitoring_city":
-        return _with_platform_contracts(build_query_monitoring_city_prompt(filtered_tools, memory_context, memory_file_path))
+        return _with_platform_contracts(mode, build_query_monitoring_city_prompt(filtered_tools, memory_context, memory_file_path))
     elif mode == "query_forecast":
-        return _with_platform_contracts(build_query_forecast_prompt(filtered_tools, memory_context, memory_file_path))
+        return _with_platform_contracts(mode, build_query_forecast_prompt(filtered_tools, memory_context, memory_file_path))
+    elif mode == "query_component":
+        # 同上：广东专属组分问数子模式，构建器按需导入。
+        from .query_data_prompt import build_query_component_prompt
+
+        return _with_platform_contracts(mode, build_query_component_prompt(filtered_tools, memory_context, memory_file_path))
     elif mode == "knowledge":
-        return _with_platform_contracts(build_knowledge_prompt(filtered_tools, memory_context, memory_file_path))
+        return _with_platform_contracts(mode, build_knowledge_prompt(filtered_tools, memory_context, memory_file_path))
     elif mode == "report":
-        return _with_platform_contracts(build_report_prompt(filtered_tools, memory_context, memory_file_path))
+        return _with_platform_contracts(mode, build_report_prompt(filtered_tools, memory_context, memory_file_path))
     elif mode == "assistant":
-        return _with_platform_contracts(build_assistant_prompt(
-            filtered_tools,
-            user_preferences,
-            memory_file_path,
-            soul_file_path,
-            user_file_path,
-            heartbeat_file_path,
-            memory_context,
-            soul_context,
-            user_context,
-            heartbeat_context,
-            backend_host,
-        ) + task_contract)
+        return _with_platform_contracts(
+            mode,
+            build_assistant_prompt(filtered_tools, web_assistant_interactive=web_assistant_interactive,
+                                   entry_prompt=assistant_entry_prompt,
+                                   memory_file_path=memory_file_path)
+            + task_contract
+        )
     elif mode == "enforcement_exam":
-        return _with_platform_contracts(build_enforcement_exam_prompt(
+        return _with_platform_contracts(mode, build_enforcement_exam_prompt(
             filtered_tools,
             user_preferences=user_preferences,
             user_context=user_context,
         ))
     elif mode == "board":
-        return _with_platform_contracts(build_board_prompt(
+        return _with_platform_contracts(mode, build_board_prompt(
             filtered_tools,
             memory_context,
             memory_file_path,
             board_context,
         ))
     elif mode == "ops":
-        return _with_platform_contracts(build_ops_prompt(filtered_tools, memory_context, memory_file_path))
+        return _with_platform_contracts(mode, build_ops_prompt(filtered_tools, memory_context, memory_file_path))
     elif mode == "graph":
-        return _with_platform_contracts(build_graph_prompt(filtered_tools, memory_context, memory_file_path))
+        return _with_platform_contracts(mode, build_graph_prompt(filtered_tools, memory_context, memory_file_path))
     elif mode == "deliberation_meteorology":
-        return _with_platform_contracts(build_deliberation_meteorology_prompt(filtered_tools, memory_context, memory_file_path))
+        return _with_platform_contracts(mode, build_deliberation_meteorology_prompt(filtered_tools, memory_context, memory_file_path))
     elif mode == "deliberation_monitoring":
-        return _with_platform_contracts(build_deliberation_monitoring_prompt(filtered_tools, memory_context, memory_file_path))
+        return _with_platform_contracts(mode, build_deliberation_monitoring_prompt(filtered_tools, memory_context, memory_file_path))
     elif mode == "deliberation_chemistry":
-        return _with_platform_contracts(build_deliberation_chemistry_prompt(filtered_tools, memory_context, memory_file_path))
+        return _with_platform_contracts(mode, build_deliberation_chemistry_prompt(filtered_tools, memory_context, memory_file_path))
     elif mode == "deliberation_reviewer":
-        return _with_platform_contracts(build_deliberation_reviewer_prompt(filtered_tools, memory_context, memory_file_path))
+        return _with_platform_contracts(mode, build_deliberation_reviewer_prompt(filtered_tools, memory_context, memory_file_path))
     elif mode == "memory_consolidator":
         from .memory_consolidator_prompt import build_memory_consolidator_prompt
-        return _with_platform_contracts(build_memory_consolidator_prompt(filtered_tools))
+        return _with_platform_contracts(mode, build_memory_consolidator_prompt(filtered_tools))
     else:
         raise ValueError(f"Unknown mode: {mode}")
 

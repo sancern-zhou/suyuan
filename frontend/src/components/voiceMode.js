@@ -1,5 +1,11 @@
+// 语音播报入口仍仅问数模式；语音输入（录音转文字）在助手模式同样可用，
+// 复用同一条 MediaRecorder → /api/voice/transcribe 链路。
 export function shouldShowVoiceControls(mode) {
   return mode === 'query'
+}
+
+export function supportsVoiceInput(mode) {
+  return mode === 'query' || mode === 'assistant'
 }
 
 export function getPreferredRecordingMimeType() {

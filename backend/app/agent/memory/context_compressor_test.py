@@ -17,11 +17,23 @@ class FakeLLMClient:
         self.calls.append(kwargs)
         return self.response
 
+    async def chat_anthropic(self, **kwargs):
+        response = await self.chat(**kwargs)
+        return {
+            "content": [{"type": "text", "text": response}],
+            "model": "test-model",
+            "usage": {"input_tokens": 10, "output_tokens": 20},
+            "stop_reason": "end_turn",
+        }
+
 
 @pytest.mark.asyncio
 async def test_summary_failure_preserves_previous_memory_and_recent_history():
     class Unavailable:
         async def chat(self, **kwargs):
+            raise RuntimeError("summary unavailable")
+
+        async def chat_anthropic(self, **kwargs):
             raise RuntimeError("summary unavailable")
 
     compressor = ContextCompressor(Unavailable())
@@ -57,7 +69,14 @@ def test_restore_preserves_current_result_reference_contract(tmp_path, result):
     restored = json.loads(messages[1]["content"][0]["content"])
     # Recovery preserves tool-owned fields; it does not fabricate duplicated
     # context_refs, top-level content_preview, or a summary from data_id.
-    assert restored == result
+    # refs.visuals 是展示产物（chart_id/预览图），LLM 视图按设计剔除，
+    # 交付入口只有 chart_references——因此比较时排除该项。
+    expected = json.loads(json.dumps(result))
+    if isinstance(expected.get("refs"), dict):
+        expected["refs"].pop("visuals", None)
+        if not expected["refs"]:
+            expected.pop("refs")
+    assert restored == expected
     assert "context_refs" not in restored
 
 
@@ -139,7 +158,7 @@ async def test_force_compaction_creates_plain_text_memory_and_keeps_recent_tool_
         for msg in compacted
     )
     assert client.calls
-    assert "Return only the <memory> block" in client.calls[0]["messages"][0]["content"]
+    assert "Return exactly one <memory>" in client.calls[0]["messages"][0]["content"]
 
 
 @pytest.mark.asyncio
@@ -172,6 +191,28 @@ async def test_compaction_failure_uses_anchor_and_recent_history_not_recent_half
         for msg in compacted
     )
     assert len(compacted) < len(original)
+
+
+def test_split_recent_groups_respects_optional_history_token_target():
+    compressor = ContextCompressor(FakeLLMClient())
+    messages = []
+    for index in range(1, 8):
+        messages.extend([
+            {"role": "user", "content": f"question {index}"},
+            {"role": "assistant", "content": f"answer {index}"},
+        ])
+
+    compacted, recent = compressor._split_recent_groups(messages, history_target_tokens=5)
+    generous_compacted, generous_recent = compressor._split_recent_groups(
+        messages, history_target_tokens=10_000
+    )
+
+    assert compacted
+    assert recent
+    # 预算越小保留的完整轮组越少；无论如何至少留一组给摘要（不会全留）。
+    assert len(recent) < len(generous_recent)
+    assert generous_compacted
+    assert len(generous_recent) < len(compressor._turn_groups(messages))
 
 
 def test_extract_user_anchor_normalizes_existing_anchor_prefix():
@@ -457,7 +498,11 @@ def test_session_memory_load_history_messages_restores_field_compacted_tool_resu
     assert restored["status"] == "success"
     assert restored["summary_text"] == "已生成趋势图"
     assert restored["data_id"] == "chart_data:v1:abc"
-    assert restored["visuals"][0]["id"] == "visual_1"
+    # LLM 视图中的 visuals 只保留 type/title 描述性字段：内部 id 与图表
+    # spec/payload 属于展示产物，交付走 chart_references，不进入模型上下文。
+    assert restored["visuals"][0]["title"] == "趋势图"
+    assert "spec" not in restored["visuals"][0]
+    assert "id" not in restored["visuals"][0]
     assert restored["data"] == [{"large": "row"}]
 
 
@@ -862,6 +907,38 @@ def test_extract_user_anchor_skips_llm_format_compact_memory_without_type():
         "role": "user",
         "content": f"{ContextCompressor.ANCHOR_PREFIX}结合许昌学院站点数据谋划项目",
     }]
+
+
+@pytest.mark.asyncio
+async def test_summary_retries_with_larger_token_budget_and_disables_thinking(monkeypatch):
+    class RetryingClient(FakeLLMClient):
+        def __init__(self):
+            super().__init__("<memory>complete</memory>")
+            self.responses = [
+                {"content": [{"type": "text", "text": "partial response"}], "model": "m", "usage": {"output_tokens": 8192}, "stop_reason": "max_tokens"},
+                {"content": [{"type": "text", "text": "<memory>complete</memory>"}], "model": "m", "usage": {"output_tokens": 9000}, "stop_reason": "end_turn"},
+            ]
+
+        async def chat_anthropic(self, **kwargs):
+            self.calls.append(kwargs)
+            return self.responses.pop(0)
+
+    monkeypatch.setattr("app.agent.memory.context_compressor.settings.llm_compact_summary_max_tokens", 8192, raising=False)
+    monkeypatch.setattr("app.agent.memory.context_compressor.settings.llm_compact_summary_retry_max_tokens", 16384, raising=False)
+    client = RetryingClient()
+    compressor = ContextCompressor(client)
+
+    result = await compressor._harness_compact(
+        messages_to_compress=_long_history(),
+        protected_messages=[],
+        anchor_messages=[{"type": "user", "role": "user", "content": "original-task"}],
+        original_count=1,
+    )
+
+    assert len(client.calls) == 2
+    assert [call["max_tokens"] for call in client.calls] == [8192, 16384]
+    assert all(call["thinking"] is False for call in client.calls)
+    assert result[0]["content"].endswith("complete")
 
 
 @pytest.mark.asyncio

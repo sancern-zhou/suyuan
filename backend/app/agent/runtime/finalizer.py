@@ -15,6 +15,14 @@ from .event_bus import RuntimeEventBus
 from .types import PlannerResult, RunState
 
 
+# 纯兜底：正常情况下会先走「停用工具 + 强制模型文本收尾」的机制
+# （对齐 opencode 的 steps 收尾语义），只有收尾回合本身失败/为空时才用这段。
+_NO_PROGRESS_FALLBACK = (
+    "已停止继续调用工具以避免无效消耗。"
+    "已保留当前会话上下文；你可以补充时间范围、站点或口径后继续。"
+)
+
+
 class Finalizer:
     def __init__(self, writer: ConversationWriter, event_bus: RuntimeEventBus, agent_logger=None) -> None:
         self.writer = writer
@@ -96,11 +104,11 @@ class Finalizer:
 
         无步数上限模式下接管原迭代上限的失控保护职能；会话上下文保留，
         用户可补充指示后继续。
+
+        熔断是“止损”而不是“任务失败”：正常路径应先由 runtime 停用工具、
+        让模型自己输出收尾总结；这里的文案只是收尾回合失败时的兜底。
         """
-        state.response_text = (
-            "任务已连续多轮没有新的进展（无成功的工具调用或有效输出），"
-            "为避免无效消耗已停止。请补充说明或调整任务后重试。"
-        )
+        state.response_text = _NO_PROGRESS_FALLBACK
         state.task_completed = False
         if not state.assistant_message_written:
             self.writer.session.add_assistant_response(state.response_text)

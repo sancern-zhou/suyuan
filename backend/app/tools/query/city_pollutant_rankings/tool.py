@@ -328,11 +328,15 @@ class CityPollutantRankingsTool(LLMTool):
             "name": "analyze_city_pollutant_rankings",
             "description": (
                 "确定性城市排名分析工具。用于空气质量通报中空气质量较好/较差各5市，以及 "
-                "PM2.5、PM10、O3 浓度较低/较高各5市排名。一次调用可完成空气质量和多个污染物排名。"
-                "优先传 query_city_standard_report/query_city_standard_yoy_report 返回的 report_file_path；"
-                "工具会优先读取 cities/raw/result/reporting 视图并按固定并列规则排序，避免模型手工排序错误。"
+                "PM2.5、PM10、O3 浓度较低/较高各5市排名，含 Top N 边界与并列名次处理。"
+                "一次调用可完成空气质量和多个污染物排名；除非用户只要单个污染物，不要分多次调用。"
+                "数据来源：优先传 query_city_standard_report/query_city_standard_yoy_report 返回的 "
+                "report_file_path；工具读 cities/raw/result/reporting 视图，可显式传 view='cities'，"
+                "不传时默认优先 cities。无数据文件且用户直接给了完整表格数据时才传 records。"
+                "排序规则：较好按 AQI 达标率从高到低，并列时 PM2.5、O3、NO2 从低到高；"
+                "较差按 AQI 达标率从低到高，并列时 PM2.5、O3、NO2 从高到低。"
                 "字段口径：PM2.5只能使用阶段均值pM2_5_Decimal；PM10、O3、NO2等其他污染物指标"
-                "只能使用修约均值pM10、o3_8h、nO2，缺少这些字段时直接失败。"
+                "只能使用修约均值pM10、o3_8h、nO2，缺少这些字段时直接失败，不回退其他字段。"
             ),
             "parameters": {
                 "type": "object",

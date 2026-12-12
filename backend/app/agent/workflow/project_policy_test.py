@@ -86,10 +86,12 @@ def test_hybrid_parent_keeps_shared_children_and_direct_tool_description(monkeyp
     assert "direct delegation tool" in scoped_direct["description"]
     assert "goal" in scoped_direct["description"]
 
-    # DAG 工具只收窄 enum：描述与 target 描述原样保留（避免与 call_sub_agent 双份计费）
+    # DAG 工具收窄 enum，并把允许集合写进描述正文（模型读描述，enum 收窄不可见）；
+    # target 描述原样保留（避免与 call_sub_agent 双份计费）。
     scoped_dag = project_policy.scope_delegation_schema(dag, "assistant")
     dag_target = scoped_dag["parameters"]["properties"]["workflow"]["properties"]["nodes"]["items"]["properties"]["target_mode"]
-    assert scoped_dag["description"] == "dag orchestration tool"
+    assert scoped_dag["description"].startswith("dag orchestration tool")
+    assert f"本部署 assistant 可编排的 DAG 叶节点 target_mode：{', '.join(dag_target['enum'])}" in scoped_dag["description"]
     assert dag_target["description"] == "d"
     assert set(dag_target["enum"]) == set(direct_target["enum"])
 

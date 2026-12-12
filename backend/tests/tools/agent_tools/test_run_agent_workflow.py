@@ -48,15 +48,17 @@ def test_run_agent_workflow_schema_documents_free_form_dag():
     description = schema["description"]
     properties = schema["parameters"]["properties"]
 
+    # 低频工具描述只保留路由/必填字段/阅读指引（实测 ~0.5K）：
+    # 编排方法与模式契约均不内联，分别走 view_skill 与 describe_mode。
     for token in (
         "自主决定",
-        "nodes",
+        "dependencies",
         "goal",
         "result_schema",
-        "expert_meteorology",
-        "expert_analysis",
+        "describe_mode",
     ):
         assert token in description
+    assert len(description) < 1_500
 
     assert "workflow" in properties
     node_properties = properties["workflow"]["properties"]["nodes"]["items"]["properties"]
@@ -68,16 +70,21 @@ def test_run_agent_workflow_schema_documents_free_form_dag():
     assert schema["parameters"]["required"] == ["workflow"]
     node_schema = properties["workflow"]["properties"]["nodes"]["items"]["properties"]
     assert {"query", "expert", "report"}.isdisjoint(node_schema["target_mode"]["enum"])
+    # 子模式定位与边界不进描述，合法取值仍在 enum：模型按 describe_mode 查契约
+    assert {"expert_meteorology", "expert_analysis"} <= set(node_schema["target_mode"]["enum"])
     call_target_mode = CallSubAgentTool().get_function_schema()["parameters"]["properties"]["target_mode"]
     assert call_target_mode["enum"] == node_schema["target_mode"]["enum"]
 
 
-def test_run_agent_workflow_schema_documents_target_mode_contract():
+def test_run_agent_workflow_schema_defers_target_mode_contract_to_describe_mode():
+    """模式契约不内联（固定上下文成本），改由 describe_mode 按需披露。"""
     schema = RunAgentWorkflowTool().get_function_schema()
     description = schema["description"]
     target_mode = schema["parameters"]["properties"]["workflow"]["properties"]["nodes"]["items"]["properties"]["target_mode"]
 
-    assert "定位与边界" in description
+    assert "定位与边界" not in description
+    assert "describe_mode" in description
+    assert "describe_mode" in target_mode["description"]
     # 领域路由已从共享契约移除：由项目编排提示词承载
     assert "静稳" not in description
     assert "六参数浓度" not in description
@@ -86,10 +93,12 @@ def test_run_agent_workflow_schema_documents_target_mode_contract():
     assert call_target_mode["enum"] == target_mode["enum"]
 
 
-def test_run_agent_workflow_schema_requires_one_question_per_expert_node():
+def test_run_agent_workflow_schema_keeps_redlines_and_hides_contract_fields():
+    """业务红线留在描述（DAG 首试失败代价高，细则在技能）；字段级契约不进 schema。"""
     schema = RunAgentWorkflowTool().get_function_schema()
     description = schema["description"]
-    assert "一个专家节点只回答一个独立问题" in description
+    assert "主模式不作子节点" in description
+    assert "禁止子代理取原始明细后自行汇总计算" in description
     assert "input_contracts" not in description
     assert "output_contract" not in description
     assert "input_contracts" not in schema["parameters"]["properties"]["workflow"]["properties"]["nodes"]["items"]["properties"]

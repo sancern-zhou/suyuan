@@ -17,18 +17,6 @@ async function request(path, body) {
   return data
 }
 
-export const listAssistantItems = (tab, offset = 0) => {
-  const path = { tasks: 'tasks', suggestions: 'suggestions' }[tab]
-  if (!path) throw new Error('未知助理视图')
-  return request(`${path}?limit=20&offset=${offset}${tab === 'suggestions' ? '&state=all' : ''}`)
-}
-export const getAssistantTask = id => request(`tasks/${encodeURIComponent(id)}`)
-export const changeAssistantTask = (item, action, text = '') => request(
-  `tasks/${encodeURIComponent(item.task_id)}/actions`, { action, text, expected_version: item.version }
-)
-export const decideAssistantSuggestion = (item, action) => request(
-  `suggestions/${encodeURIComponent(item.suggestion_id)}/actions`, { action, expected_version: item.version }
-)
 export const listAssistantConversations = () => request('conversations?limit=200')
 export const syncAssistantConversation = (id, revision) => request(
   `conversations/${encodeURIComponent(id)}/sync${revision == null ? '' : `?revision=${revision}`}`

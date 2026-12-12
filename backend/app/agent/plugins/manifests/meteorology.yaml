@@ -1,0 +1,13 @@
+id: meteorology
+name: 气象与预报
+description: 查询实时天气、天气预报、观测气象与气象轨迹分析；只读气象数据，不查空气质量监测数据，不成图、不写报告。
+version: 2
+risk: read
+default_enabled: true
+# deferred 默认档：实时天气锚点常驻（329 字符），数据序列、预报、观测与
+# 轨迹分析都是低频重参数入口，以存根常驻、经 tool_search 取契约。
+tools:
+  resident: [get_current_weather]
+  deferred: [get_weather_data, get_weather_forecast, get_observed_meteorology, get_platform_weather_image, meteorological_trajectory_analysis]
+requires: []
+skills: []

@@ -1,0 +1,11 @@
+id: xuchang_ops
+name: 运维审核
+description: 运维工单数据集取数、规则执行、现场核查、复盘核对与站点运行日报；只处理运维审核数据，不替代监测分析。
+version: 1
+risk: write
+default_enabled: false
+tools:
+  resident: []
+  deferred: [ops_audit_fetch_dataset, ops_audit_run_rules, ops_audit_inspect, ops_audit_reconcile_checklist, ops_audit_retrospective_stats, station_operation_daily, submit_monitor_report]
+requires: []
+skills: []

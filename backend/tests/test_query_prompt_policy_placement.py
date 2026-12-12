@@ -50,18 +50,12 @@ def test_query_prompt_keeps_architecture_rules_not_tool_or_ui_details():
     assert "最终回复先用一到三句话给出可朗读核心结论" in prompt
 
 
-def test_tool_schema_and_query_memory_own_moved_policy_text():
+def test_sql_tool_schema_owns_moved_policy_text():
     sql_tool = (
         ROOT / "app/tools/query/execute_postgres_sql_query/tool.py"
-    ).read_text(encoding="utf-8")
-    city_report_tool = (
-        ROOT / "app/tools/query/query_city_standard_report/tool.py"
     ).read_text(encoding="utf-8")
 
     # 表目录、字段定位与库路由由工具 schema 承载，不再写进问数提示词
     assert "describe_table" in sql_tool
     assert "bigdata_system" in sql_tool and "sound_data" in sql_tool
     assert "跨库 JOIN" in sql_tool
-
-    assert "综合指数、达标/超标天数、污染物统计浓度、首要污染物、排名" in city_report_tool
-    assert "ns_type=2 表示新国标；ns_type=1 表示旧国标" in city_report_tool

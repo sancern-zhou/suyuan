@@ -15,6 +15,9 @@ class ConversationCatalogDB(Base):
     owner_username = Column(String(255), nullable=False)
     owner_display_name = Column(String(255), nullable=False)
     source = Column(String(32), nullable=False)
+    client_channel = Column(
+        String(16), nullable=False, default="web", server_default="web"
+    )
     mode = Column(String(50), nullable=True)
     title = Column(Text, nullable=True)
     read_only_on_web = Column(Boolean, nullable=False, default=False)

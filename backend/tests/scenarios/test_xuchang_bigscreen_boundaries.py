@@ -19,10 +19,14 @@ def test_xuchang_standard_district_boundaries_are_complete():
     assert all(feature["geometry"]["coordinates"] for feature in districts.values())
 
 
-def test_alert_capture_uses_all_station_layers():
+def test_alert_capture_uses_only_current_hour_layers():
     screenshot = (FRONTEND.parent / "backend/app/scenarios/xuchang_town_high_value/screenshot.py").read_text()
     assert 'CAPTURE_LAYERS = ["national", "townships", "shengkong", "office"]' in screenshot
-    assert '"layers": ",".join(CAPTURE_LAYERS)' in screenshot
+    # 两轮各自传入图层，且只保留快照里数据时间等于目标小时的图层：
+    # 早报不含省控，省控补报在 :19 快照落盘后截图，绝不展示上一小时点位。
+    assert '"layers": ",".join(effective_layers)' in screenshot
+    assert "current_layers(" in screenshot and "stale_layers" in screenshot
+    assert "_wait_for_current_layers(" in screenshot
     # 画布尺寸与前端 CAPTURE_CANVAS 一致，2.5D 取景后市界完整不裁边
     assert '{"width": 1600, "height": 1200}' in screenshot
     # headless 浏览器需软件 WebGL 支撑 2.5D 视角；高德在 Linux/软件渲染器下

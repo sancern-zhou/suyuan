@@ -21,7 +21,7 @@ export function configuredApiBase() {
 }
 
 
-function apiBasePath(apiBaseUrl) {
+export function apiBasePath(apiBaseUrl) {
   const value = String(apiBaseUrl || '').trim().replace(/[?#].*$/, '').replace(/\/+$/, '')
   if (!value) return ''
   if (value.startsWith('./')) return value.slice(1)

@@ -12,18 +12,25 @@ import threading
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
+from functools import partial
 from typing import Callable, Dict, Any, Optional, Tuple, AsyncGenerator, List
 import structlog
 from config.settings import settings
 import httpx
 from app.utils.llm_context_logger import get_llm_context_logger
-from app.services.model_trajectory import trace_model_call, update_trajectory_provider, plain
+from app.services.model_trajectory import (
+    plain,
+    record_json_trajectory_usage,
+    record_provider_request,
+    record_request_budget,
+    trace_model_call,
+    update_trajectory_provider,
+)
 from app.services.llm_failover import (
     LLMFailoverError,
     LLMResponseRejectedError,
     classify_llm_failure,
     get_cooldown_failure,
-    get_llm_pool_semaphore,
     mark_provider_cooldown,
     parse_fallback_candidates,
     reset_provider_failures,
@@ -33,6 +40,7 @@ from app.services.llm_failover import (
 from app.services.llm_concurrency import llm_request_slot
 from app.services.llm_thinking_policy import reset_request_tier, set_request_tier
 from app.utils.async_cleanup import reset_context_var
+from app.utils.token_budget import ContextBudgetExceeded, check_request_budget, resolve_model_budget
 from app.services.chat_completions_adapter import (
     ChatCompletionsStreamAdapter,
     ToolCallArgumentsError,
@@ -45,6 +53,24 @@ from app.services.chat_completions_collect import collect_chat_completions_strea
 logger = structlog.get_logger()
 
 SYSTEM_CACHE_CHECKPOINT_KEY = "_suyuan_cache_checkpoint"
+
+# 调用方未显式指定输出额度时，预算侧按各协议中偏保守的默认生成上限预留。
+# 只影响"是否放得下"的判断，不改变请求里实际发送的输出上限（保持 None，
+# 由 provider 自身默认决定），避免预算机制悄悄放大生成长度。
+DEFAULT_OUTPUT_RESERVE_TOKENS = 16384
+
+
+def _check_candidate_context_budget(service, messages, tools, reserved_output_tokens, system):
+    try:
+        result = check_request_budget(
+            messages, tools, service.provider, service.model,
+            max_output_tokens=reserved_output_tokens, severity="hard", system=system,
+        )
+    except ContextBudgetExceeded as exc:
+        record_request_budget(exc, within_budget=False)
+        raise
+    record_request_budget(result, within_budget=True)
+
 
 _llm_request_state: ContextVar[Optional[Dict[str, Any]]] = ContextVar(
     "llm_request_state",
@@ -639,6 +665,7 @@ class LLMService:
         temperature: float,
         system: Optional[Any],
         streaming: bool = False,
+        thinking: Optional[bool] = None,
     ) -> Dict[str, Any]:
         """Build provider-specific Anthropic-compatible request parameters.
 
@@ -699,15 +726,22 @@ class LLMService:
         )
 
         if is_real_anthropic:
-            api_params["thinking"] = {
-                "type": "extended",
-                "budget_tokens": 20000,
-            }
-            logger.info("extended_thinking_enabled", provider=self.provider, model=self.model)
+            if thinking is False:
+                api_params["thinking"] = {"type": "disabled"}
+                logger.info("extended_thinking_disabled", provider=self.provider, model=self.model)
+            else:
+                api_params["thinking"] = {
+                    "type": "extended",
+                    "budget_tokens": 20000,
+                }
+                logger.info("extended_thinking_enabled", provider=self.provider, model=self.model)
         elif is_mimo:
             # Mimo: 与 DeepSeek 相同的逻辑
             # 在工具调用链路中保留 thinking blocks，新用户轮次禁用 thinking 模式
-            if self._is_tool_continuation(sanitized_messages) and has_thinking_blocks:
+            if thinking is False:
+                api_params["thinking"] = {"type": "disabled"}
+                api_params["messages"] = self._strip_thinking_blocks(sanitized_messages)
+            elif self._is_tool_continuation(sanitized_messages) and has_thinking_blocks:
                 api_params["messages"] = self._filter_redacted_thinking_for_deepseek(sanitized_messages)
                 logger.info(
                     "mimo_thinking_blocks_preserved",
@@ -2109,6 +2143,7 @@ class LLMService:
 
                 # 🔥 使用流式API（600秒超时）
                 async with httpx.AsyncClient(timeout=self.provider_http_timeout(streaming=True, total=stream_timeout)) as client:
+                    await record_provider_request(self, payload)
                     async with client.stream("POST", url, headers=headers, json=payload) as response:
                         response.raise_for_status()
 
@@ -2177,6 +2212,7 @@ class LLMService:
         # 理论上不会到达这里，但为了类型检查完整性
         raise last_error
 
+    @trace_model_call
     async def call_llm_with_json_response(
         self,
         prompt: str,
@@ -2227,6 +2263,8 @@ class LLMService:
                     continue
 
                 try:
+                    update_trajectory_provider(self)
+                    record_json_trajectory_usage(None)
                     result = await self._run_llm_request_with_global_limit(
                         "json_response",
                         lambda: self._call_llm_with_json_response_once(prompt, max_retries=max_retries),
@@ -2320,9 +2358,11 @@ class LLMService:
             try:
                 timeout = self.provider_http_timeout()
                 async with httpx.AsyncClient(timeout=timeout) as client:
+                    await record_provider_request(self, payload)
                     response = await client.post(url, headers=headers, json=payload)
                     response.raise_for_status()
                     data = response.json()
+                    record_json_trajectory_usage(data.get("usage"))
 
                     # 提取响应内容
                     content = data.get("choices", [{}])[0].get("message", {}).get("content", "")
@@ -2436,6 +2476,7 @@ class LLMService:
                     messages=[{"role": "user", "content": prompt}],
                     temperature=self.temperature,
                 )
+                record_json_trajectory_usage(response.get("usage"))
                 content = self._extract_text_from_anthropic_content(response.get("content", []))
                 result = self._parse_json_response_content(content)
                 logger.info(
@@ -2756,6 +2797,36 @@ class LLMService:
 
 
     @staticmethod
+    def _resolve_output_limits(
+        budget,
+        max_tokens: Optional[int],
+        max_output_tokens: Optional[int],
+    ) -> tuple[Optional[int], int]:
+        """计算（发送用输出上限, 预算预留输出 Token）。
+
+        - 显式 `max_tokens` 只按模型上限收敛，不会被预算机制放大；
+        - `max_output_tokens` 是额外的硬上界（如摘要重试额度）；
+        - 两者都未给时发送端保持 None（沿用 provider 默认），
+          预算侧用 DEFAULT_OUTPUT_RESERVE_TOKENS 预留。
+        """
+        effective = max_tokens
+        if effective is not None:
+            effective = min(int(effective), int(getattr(budget, "output_limit", effective) or effective))
+        if max_output_tokens is not None:
+            effective = (
+                min(effective, int(max_output_tokens))
+                if effective is not None
+                else int(max_output_tokens)
+            )
+        if effective is not None:
+            return effective, effective
+        default_reserve = min(
+            DEFAULT_OUTPUT_RESERVE_TOKENS,
+            int(getattr(budget, "output_limit", DEFAULT_OUTPUT_RESERVE_TOKENS) or DEFAULT_OUTPUT_RESERVE_TOKENS),
+        )
+        return None, max(1, default_reserve)
+
+    @staticmethod
     def _is_context_overflow_error(error: Exception) -> bool:
         """判断是否是上下文过长错误（各 Provider 错误格式不统一）
 
@@ -2771,6 +2842,9 @@ class LLMService:
         Returns:
             True 如果是上下文过长错误
         """
+        # 本地预算硬校验（ContextBudgetExceeded）按类型判定，不依赖错误文本。
+        if type(error).__name__ == "ContextBudgetExceeded":
+            return True
         error_msg = str(error).lower()
         keywords = [
             "prompt is too long",
@@ -2900,6 +2974,7 @@ class LLMService:
         system: Optional[Any],
         stream: bool,
         tool_choice: Optional[Any] = None,
+        thinking: Optional[bool] = None,
     ) -> Dict[str, Any]:
         converted_tools = convert_anthropic_tools_to_chat(tools)
         payload: Dict[str, Any] = {
@@ -2919,7 +2994,11 @@ class LLMService:
             payload["tools"] = converted_tools
             payload["tool_choice"] = tool_choice or "auto"
             payload["parallel_tool_calls"] = True
-        if self.provider == "deepseek":
+        if thinking is False:
+            payload["enable_thinking"] = False
+        elif thinking is True:
+            payload["enable_thinking"] = True
+        elif self.provider == "deepseek":
             payload["enable_thinking"] = False
             if stream:
                 payload["stream_options"] = {"include_usage": True}
@@ -2937,7 +3016,7 @@ class LLMService:
                 request_tier=get_request_tier(),
                 caller_tier=get_agent_caller_tier(),
             )
-            if disable:
+            if disable or thinking is False:
                 payload["enable_thinking"] = False
             logger.info(
                 "go_thinking_mode",
@@ -2975,6 +3054,7 @@ class LLMService:
         temperature: float,
         system: Optional[Any],
         tool_choice: Optional[Any] = None,
+        thinking: Optional[bool] = None,
     ) -> Dict[str, Any]:
         """流式请求上游后聚合为完整响应（替代非流式 create）。
 
@@ -2991,6 +3071,7 @@ class LLMService:
             system=system,
             stream=True,
             tool_choice=tool_choice,
+            thinking=thinking,
         )
         logger.info(
             "llm_chat_completions_request",
@@ -3002,6 +3083,7 @@ class LLMService:
             stream_collect=True,
         )
         timeout = self.provider_http_timeout(streaming=True)
+        on_request = partial(record_provider_request, self)
         async with httpx.AsyncClient(timeout=timeout) as client:
             try:
                 return await collect_chat_completions_stream(
@@ -3011,6 +3093,7 @@ class LLMService:
                     payload=payload,
                     model=self.model,
                     first_block_timeout=self.first_token_timeout_seconds,
+                    on_request=on_request,
                 )
             except ToolCallArgumentsError as exc:
                 if not tools or not exc.tool_name:
@@ -3023,22 +3106,24 @@ class LLMService:
                     tool_call_id=exc.tool_call_id,
                     stream_collect=True,
                 )
+                retry_payload = self._build_chat_completions_payload(
+                    messages=messages,
+                    tools=tools,
+                    max_tokens=max_tokens,
+                    temperature=temperature,
+                    system=system,
+                    stream=True,
+                    tool_choice=self._named_tool_choice(exc.tool_name),
+                )
                 return await collect_chat_completions_stream(
                     client=client,
                     url=url,
                     headers=headers,
-                    payload=self._build_chat_completions_payload(
-                        messages=messages,
-                        tools=tools,
-                        max_tokens=max_tokens,
-                        temperature=temperature,
-                        system=system,
-                        stream=True,
-                        tool_choice=self._named_tool_choice(exc.tool_name),
-                    ),
+                    payload=retry_payload,
                     model=self.model,
                     empty_retry=False,
                     first_block_timeout=self.first_token_timeout_seconds,
+                    on_request=on_request,
                 )
 
     async def _chat_completions_create(
@@ -3049,6 +3134,7 @@ class LLMService:
         max_tokens: Optional[int],
         temperature: float,
         system: Optional[Any],
+        thinking: Optional[bool] = None,
     ) -> Dict[str, Any]:
         if getattr(settings, "llm_chat_completions_stream_collect", True):
             return await self._chat_completions_stream_collect(
@@ -3057,7 +3143,9 @@ class LLMService:
                 max_tokens=max_tokens,
                 temperature=temperature,
                 system=system,
+                thinking=thinking,
             )
+
 
         url, headers = self._get_request_config()
         payload = self._build_chat_completions_payload(
@@ -3067,6 +3155,7 @@ class LLMService:
             temperature=temperature,
             system=system,
             stream=False,
+            thinking=thinking,
         )
         logger.info(
             "llm_chat_completions_request",
@@ -3078,6 +3167,7 @@ class LLMService:
         )
         timeout = self.provider_http_timeout()
         async with httpx.AsyncClient(timeout=timeout) as client:
+            await record_provider_request(self, payload)
             response = await client.post(url, headers=headers, json=payload)
             response.raise_for_status()
             raw_response = response.json()
@@ -3102,6 +3192,7 @@ class LLMService:
                     tool_name=exc.tool_name,
                     tool_call_id=exc.tool_call_id,
                 )
+                await record_provider_request(self, retry_payload)
                 retry_response = await client.post(url, headers=headers, json=retry_payload)
                 retry_response.raise_for_status()
         return convert_chat_response_to_anthropic(retry_response.json())
@@ -3114,6 +3205,7 @@ class LLMService:
         max_tokens: Optional[int],
         temperature: float,
         system: Optional[Any],
+        thinking: Optional[bool] = None,
     ) -> AsyncGenerator[Dict[str, Any], None]:
         url, headers = self._get_request_config()
         payload = self._build_chat_completions_payload(
@@ -3123,6 +3215,7 @@ class LLMService:
             temperature=temperature,
             system=system,
             stream=True,
+            thinking=thinking,
         )
         logger.info(
             "llm_chat_completions_streaming_request",
@@ -3150,6 +3243,7 @@ class LLMService:
             return pending
 
         async with httpx.AsyncClient(timeout=timeout) as client:
+            await record_provider_request(self, payload)
             async with client.stream("POST", url, headers=headers, json=payload) as response:
                 response.raise_for_status()
                 async for line in response.aiter_lines():
@@ -3196,6 +3290,9 @@ class LLMService:
         model: Optional[str] = None,
         auto_profile: Optional[str] = None,
         validate: Optional[Callable[[Any], Optional[str]]] = None,
+        enforce_context_budget: bool = False,
+        max_output_tokens: Optional[int] = None,
+        thinking: Optional[bool] = None,
     ) -> Dict[str, Any]:
         """Anthropic 格式聊天，支持原生工具调用
 
@@ -3218,6 +3315,14 @@ class LLMService:
                 "usage": {...}
             }
         """
+        if enforce_context_budget or settings.llm_agent_context_budget_enforced or max_output_tokens is not None:
+            profile = resolve_model_budget(provider or self.provider, model or self.model)
+            # 只收敛显式上限，绝不把未指定的输出额度放大到模型上限：
+            # 未指定时保持 None，沿用各 provider 自身的默认生成上限。
+            max_tokens, _ = self._resolve_output_limits(
+                profile, max_tokens, max_output_tokens
+            )
+
         override_service = self._create_provider_override_service(provider, model)
         if override_service is not None:
             try:
@@ -3228,6 +3333,9 @@ class LLMService:
                     temperature=temperature,
                     system=system,
                     validate=validate,
+                    enforce_context_budget=enforce_context_budget,
+                    max_output_tokens=max_output_tokens,
+                    thinking=thinking,
                 )
             finally:
                 self._schedule_provider_override_service_close(override_service)
@@ -3241,10 +3349,19 @@ class LLMService:
                     temperature=temperature,
                     system=system,
                     validate=validate,
+                    enforce_context_budget=enforce_context_budget,
+                    max_output_tokens=max_output_tokens,
+                    thinking=thinking,
                 )
 
         try:
             async def create_message():
+                candidate_budget = resolve_model_budget(self.provider, self.model)
+                candidate_max_tokens, reserve_output_tokens = self._resolve_output_limits(
+                    candidate_budget, max_tokens, max_output_tokens
+                )
+                if enforce_context_budget or settings.llm_agent_context_budget_enforced:
+                    _check_candidate_context_budget(self, messages, tools, reserve_output_tokens, system)
                 # Fallback chains may mix Anthropic-compatible and
                 # Chat-Completions providers (for example DeepSeek -> Doubao).
                 # The chain switches provider state between attempts, so select
@@ -3257,9 +3374,10 @@ class LLMService:
                     return await self._chat_completions_create(
                         messages=messages,
                         tools=tools,
-                        max_tokens=max_tokens,
+                        max_tokens=candidate_max_tokens,
                         temperature=temperature,
                         system=system,
+                        thinking=thinking,
                     )
                 if not self.anthropic_client:
                     raise RuntimeError(
@@ -3268,10 +3386,11 @@ class LLMService:
                 api_params = self._build_anthropic_api_params(
                     messages=messages,
                     tools=tools,
-                    max_tokens=max_tokens,
+                    max_tokens=candidate_max_tokens,
                     temperature=temperature,
                     system=system,
                     streaming=False,
+                    thinking=thinking,
                 )
                 logger.info(
                     "llm_anthropic_chat_request",
@@ -3281,6 +3400,7 @@ class LLMService:
                     has_tools=bool(api_params.get("tools")),
                 )
                 update_trajectory_provider(self)
+                await record_provider_request(self, api_params)
                 return await self.anthropic_client.messages.create(**api_params)
 
             if validate is not None:
@@ -3302,16 +3422,29 @@ class LLMService:
             # Anthropic-shaped dictionary. Native Anthropic clients return an
             # SDK response object that still needs normalization below.
             if isinstance(response, dict):
+                usage = response.get("usage")
+                if isinstance(usage, dict):
+                    budget = resolve_model_budget(self.provider, response.get("model") or self.model)
+                    usage.setdefault("context_window", budget.context_window)
+                    usage.setdefault("input_limit", budget.input_limit)
+                    usage.setdefault("output_limit", budget.output_limit)
                 return response
 
             # 提取响应数据
+            usage = plain(response.usage) if hasattr(response.usage, "model_dump") else {
+                "input_tokens": response.usage.input_tokens,
+                "output_tokens": response.usage.output_tokens
+            }
+            budget = resolve_model_budget(self.provider, response.model or self.model)
+            usage.update({
+                "context_window": budget.context_window,
+                "input_limit": budget.input_limit,
+                "output_limit": budget.output_limit,
+            })
             result = {
                 "content": response.content,
                 "model": response.model,
-                "usage": plain(response.usage) if hasattr(response.usage, "model_dump") else {
-                    "input_tokens": response.usage.input_tokens,
-                    "output_tokens": response.usage.output_tokens
-                },
+                "usage": usage,
                 "stop_reason": response.stop_reason
             }
 
@@ -3418,6 +3551,9 @@ class LLMService:
         provider: Optional[str] = None,
         model: Optional[str] = None,
         auto_profile: Optional[str] = None,
+        enforce_context_budget: bool = False,
+        max_output_tokens: Optional[int] = None,
+        thinking: Optional[bool] = None,
     ) -> AsyncGenerator[Dict[str, Any], None]:
         """Anthropic 格式流式聊天，支持原生工具调用
 
@@ -3444,6 +3580,9 @@ class LLMService:
                     max_tokens=max_tokens,
                     temperature=temperature,
                     system=system,
+                    enforce_context_budget=enforce_context_budget,
+                    max_output_tokens=max_output_tokens,
+                    thinking=thinking,
                 ):
                     yield event
             finally:
@@ -3458,6 +3597,9 @@ class LLMService:
                     max_tokens=max_tokens,
                     temperature=temperature,
                     system=system,
+                    enforce_context_budget=enforce_context_budget,
+                    max_output_tokens=max_output_tokens,
+                    thinking=thinking,
                 ):
                     yield event
             return
@@ -3509,14 +3651,22 @@ class LLMService:
 
                 try:
                     candidate_emitted = False
+                    budget_enforced = enforce_context_budget or settings.llm_agent_context_budget_enforced
+                    candidate_budget = resolve_model_budget(self.provider, self.model)
+                    candidate_max_tokens, reserve_output_tokens = self._resolve_output_limits(
+                        candidate_budget, max_tokens, max_output_tokens
+                    )
+                    if budget_enforced:
+                        _check_candidate_context_budget(self, messages, tools, reserve_output_tokens, system)
                     if self.api_mode == "chat_completions":
                         async with llm_request_slot(self.provider, self.model):
                             async for event in self._chat_completions_stream(
                                 messages=messages,
                                 tools=tools,
-                                max_tokens=max_tokens,
+                                max_tokens=candidate_max_tokens,
                                 temperature=temperature,
                                 system=system,
+                                thinking=thinking,
                             ):
                                 candidate_emitted = True
                                 yield event
@@ -3537,10 +3687,11 @@ class LLMService:
                     api_params = self._build_anthropic_api_params(
                         messages=messages,
                         tools=tools,
-                        max_tokens=max_tokens,
+                        max_tokens=candidate_max_tokens if budget_enforced or max_output_tokens is not None else max_tokens,
                         temperature=temperature,
                         system=system,
                         streaming=True,
+                        thinking=thinking,
                     )
                     logger.info(
                         "llm_anthropic_streaming_request",
@@ -3564,6 +3715,7 @@ class LLMService:
                             operation="anthropic_stream",
                             wait_ms=round((time.monotonic() - pool_wait_started) * 1000, 2),
                         )
+                        await record_provider_request(self, api_params)
                         async with self.anthropic_client.messages.stream(
                             **api_params,
                             timeout=self.provider_http_timeout(streaming=True),
@@ -3673,6 +3825,8 @@ class LLMService:
                         )
                     return
                 except Exception as e:
+                    if isinstance(e, ContextBudgetExceeded):
+                        raise
                     # ✅ Reactive Compact：流式模式上下文溢出处理
                     # 注意：流式模式下无法直接重试（generator 已经开始产出）
                     # 只记录日志，调用方需要处理重试逻辑

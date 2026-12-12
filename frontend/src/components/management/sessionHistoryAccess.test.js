@@ -11,11 +11,17 @@ import {
 
 test('catalog fields survive session history merges', () => {
   const merged = preserveCatalogFields(
-    { session_id: 's1', source: 'knowledge_qa', owner_username: 'alice' },
+    {
+      session_id: 's1',
+      source: 'knowledge_qa',
+      client_channel: 'app',
+      owner_username: 'alice'
+    },
     { session_id: 's1', query: 'hello' }
   )
 
   assert.equal(merged.source, 'knowledge_qa')
+  assert.equal(merged.client_channel, 'app')
   assert.equal(merged.owner_username, 'alice')
 })
 
@@ -26,6 +32,31 @@ test('administrator labels include source and owner', () => {
       true
     ),
     { source: 'Web', owner: 'Alice（alice）', readOnly: false }
+  )
+})
+
+test('app conversations keep the App label instead of being shown as Web', () => {
+  assert.deepEqual(
+    historyRowLabels({
+      source: 'web',
+      client_channel: 'app',
+      mode: 'query',
+      owner_display_name: 'Alice',
+      owner_username: 'alice'
+    }),
+    { source: 'App', owner: '', readOnly: false }
+  )
+  assert.equal(
+    historyRowLabels({ source: 'web', client_channel: 'app', mode: 'assistant' }).source,
+    'App'
+  )
+  assert.equal(
+    historyRowLabels({ source: 'web', client_channel: 'web', mode: 'assistant' }).source,
+    '助手'
+  )
+  assert.equal(
+    historyRowLabels({ source: 'web', client_channel: 'web', mode: 'query' }).source,
+    'Web'
   )
 })
 

@@ -25,6 +25,7 @@ from app.tools.resource_refs import build_data_file_ref, build_file_ref, merge_r
 logger = structlog.get_logger()
 
 _OUTPUT_PATH_FIELDS = (
+    "original_snapshot_path",
     "dataset_path",
     "audit_result_path",
     "semantic_candidates_path",
@@ -57,7 +58,12 @@ def _effective_audit_output_dir(context: Any, requested: str | None) -> Path | N
     scheduled_dir = _scheduled_audit_output_dir(context)
     if scheduled_dir is not None:
         return scheduled_dir
-    return resolve_agent_path(requested) if requested else None
+    if requested:
+        return resolve_agent_path(requested)
+    session_id = getattr(context, "session_id", None)
+    if session_id:
+        return get_data_registry() / "sessions" / f"agent_session_{safe_file_stem(session_id)}" / "data" / "ops_audit"
+    return None
 
 
 def _declared_resource_refs(data: Dict[str, Any]) -> Dict[str, list[Dict[str, Any]]]:
@@ -317,6 +323,7 @@ def _context_summary_record(result: Dict[str, Any]) -> Dict[str, Any]:
     return {
         "dataset_path": result.get("dataset_path"),
         "audit_result_path": result.get("audit_result_path"),
+        "original_snapshot_path": result.get("original_snapshot_path"),
         "semantic_candidates_path": result.get("semantic_candidates_path"),
         "semantic_review_tasks_path": result.get("semantic_review_tasks_path"),
         "semantic_review_results_path": result.get("semantic_review_results_path"),
@@ -415,6 +422,7 @@ def _run_ops_audit_rules_with_lock(
     enable_visual: bool,
     enable_non_visual: bool,
     visual_rule_id: Optional[str],
+    source_execution: dict | None = None,
 ) -> Dict[str, Any]:
     effective_output_dir = (output_dir or dataset_path.parent).resolve()
     effective_output_dir.mkdir(parents=True, exist_ok=True)
@@ -428,6 +436,7 @@ def _run_ops_audit_rules_with_lock(
             enable_visual=enable_visual,
             enable_non_visual=enable_non_visual,
             visual_rule_id=visual_rule_id,
+            source_execution=source_execution,
         )
 
 
@@ -527,6 +536,18 @@ class OpsAuditRunRulesTool(LLMTool):
             visual_enabled = _coerce_bool(enable_visual, default=True)
             non_visual_enabled = _coerce_bool(enable_non_visual, default=True)
             effective_output_dir = _effective_audit_output_dir(context, output_dir)
+            from app.services.model_trajectory import current_trajectory_ref
+
+            scheduled = getattr(context, "scheduled_task_context", None) or {}
+            executor = getattr(context, "tool_executor", None)
+            trace = current_trajectory_ref() or {}
+            source_execution = {
+                "session_id": getattr(context, "session_id", None),
+                "run_id": getattr(executor, "resource_run_id", None) or trace.get("run_id"),
+                "root_session_id": trace.get("root_session_id"),
+                "task_id": scheduled.get("task_id"), "execution_id": scheduled.get("execution_id"),
+                "enable_non_visual": non_visual_enabled, "enable_visual": visual_enabled,
+            }
             result = await asyncio.to_thread(
                 _run_ops_audit_rules_with_lock,
                 resolved_dataset_path,
@@ -535,6 +556,7 @@ class OpsAuditRunRulesTool(LLMTool):
                 enable_visual=visual_enabled,
                 enable_non_visual=non_visual_enabled,
                 visual_rule_id=str(visual_rule_id).strip() if visual_rule_id else None,
+                source_execution=source_execution,
             )
             if context and hasattr(context, "save_data"):
                 result["file_path"] = context.save_data(

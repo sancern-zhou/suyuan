@@ -14,11 +14,46 @@ from pathlib import Path
 from uuid import uuid4
 
 import structlog
+from app.services.context_trajectory import (
+    current_context_step,
+    is_trajectory_record_id,
+    summarize_provider_request,
+)
 from app.utils.path_config import get_data_registry
 
 logger = structlog.get_logger()
 _scope = ContextVar("model_trajectory_scope", default=None)
 _capturing = ContextVar("model_trajectory_capturing", default=None)
+_tool = ContextVar("model_trajectory_tool", default=None)
+_provider_request_observer = ContextVar("provider_request_observer", default=None)
+
+
+@contextmanager
+def observe_provider_requests(observer):
+    """Observe adapter sends in this task, including runs without a session."""
+    token = _provider_request_observer.set(observer)
+    try:
+        yield
+    finally:
+        _provider_request_observer.reset(token)
+
+
+def _scope_identity(scope):
+    return scope.get("session_id"), scope.get("run_id")
+
+
+def _tool_call_id(scope):
+    active = _tool.get()
+    return active[2] if active and active[:2] == _scope_identity(scope) else None
+
+
+@contextmanager
+def trajectory_tool_scope(tool_call_id):
+    token = _tool.set((*_scope_identity(_scope.get() or {}), tool_call_id))
+    try:
+        yield
+    finally:
+        _tool.reset(token)
 
 
 def update_trajectory_provider(service):
@@ -26,18 +61,50 @@ def update_trajectory_provider(service):
     if capture and capture.record:
         capture.record.update(provider=service.provider, model=service.model,
                               token_usage_mode="anthropic" if getattr(service, "api_mode", "") == "anthropic_messages" else "chat_completions")
+        if capture.json_response:
+            capture.record["request"]["temperature"] = getattr(service, "temperature", None)
+
+
+def record_json_trajectory_usage(usage):
+    capture = _capturing.get()
+    if not capture or not capture.record or not capture.json_response:
+        return
+    if not isinstance(usage, dict):
+        capture.usage = {}
+        return
+    normalized = plain(usage)
+    if "prompt_tokens" in usage:
+        normalized["input_tokens"] = usage["prompt_tokens"]
+    if "completion_tokens" in usage:
+        normalized["output_tokens"] = usage["completion_tokens"]
+    cached = usage.get("prompt_cache_hit_tokens")
+    details = usage.get("prompt_tokens_details")
+    if isinstance(details, dict):
+        cached = details.get("cached_tokens", cached)
+    if cached is not None:
+        normalized["cache_read_input_tokens"] = cached
+    capture.usage = normalized
 
 
 @contextmanager
 def trajectory_scope(session_id=None, *, run_id=None, source=None):
     previous = _scope.get() or {}
     current_session = session_id or previous.get("session_id")
+    current_run = run_id or previous.get("run_id")
     root = previous.get("root_session_id") or current_session
     kind = source or ("subagent" if root != current_session else "main")
-    token = _scope.set({
-        "session_id": current_session, "root_session_id": root,
-        "run_id": run_id or previous.get("run_id"), "kind": kind,
-    })
+    scope = {
+        **previous,
+        "session_id": current_session,
+        "root_session_id": root,
+        "run_id": current_run,
+        "root_run_id": previous.get("root_run_id") or current_run,
+        "kind": kind,
+    }
+    if previous.get("run_id") and _scope_identity(previous) != _scope_identity(scope):
+        scope["parent_run_id"] = previous["run_id"]
+        scope["parent_tool_call_id"] = _tool_call_id(previous)
+    token = _scope.set(scope)
     try:
         yield
     finally:
@@ -48,6 +115,50 @@ def trajectory_scope(session_id=None, *, run_id=None, source=None):
             # GC aclose），此时 token 无法复位；跳过即可，旧的 scope 值随
             # 遗弃上下文一并失效，不能让清理链路在这里中断。
             pass
+
+
+def current_trajectory_ref():
+    scope = _scope.get() or {}
+    return {key: scope[key] for key in ("session_id", "root_session_id", "run_id") if scope.get(key)}
+
+
+def record_request_budget(result, *, within_budget: bool):
+    capture = _capturing.get()
+    if not capture or not capture.record or not capture.step or result is None:
+        return
+    checks = capture.record.setdefault("budget_checks", [])
+    if len(checks) >= 16:
+        capture.record["budget_checks_truncated"] = True
+        return
+    checks.append({
+        "provider": result.provider,
+        "model": result.model,
+        "estimated_tokens": result.estimated_tokens,
+        "available_input_tokens": result.available_input_tokens,
+        "reserved_output_tokens": result.reserved_output_tokens,
+        "within_budget": within_budget,
+    })
+
+
+async def record_provider_request(service, payload):
+    observer = _provider_request_observer.get()
+    if observer is not None:
+        observer(service.provider, service.model)
+    capture = _capturing.get()
+    if not capture or not capture.record or not capture.step:
+        return
+    attempts = capture.record.setdefault("provider_requests", [])
+    if len(attempts) >= 16:
+        capture.record["provider_requests_truncated"] = True
+        return
+    try:
+        summary = await asyncio.to_thread(summarize_provider_request, payload)
+    except Exception as exc:
+        capture.record["provider_request_missing"] = True
+        logger.warning("context_trajectory_payload_unavailable", error_type=type(exc).__name__)
+        return
+    update_trajectory_provider(service)
+    attempts.append({"provider": service.provider, "model": service.model, **summary})
 
 
 def plain(value):
@@ -82,6 +193,28 @@ class ModelTrajectoryStore:
                 if os.path.exists(temporary):
                     os.unlink(temporary)
 
+    def read_request(self, session_id: str, request_id: str) -> dict | None:
+        if not is_trajectory_record_id(request_id):
+            return None
+        path = self.session_directory(session_id) / f"{request_id}.json"
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError):
+            logger.warning("model_trajectory_record_unreadable", request_id=request_id)
+            return None
+        if not isinstance(record, dict) or record.get("request_id") != request_id:
+            return None
+        if session_id not in (record.get("session_id"), record.get("root_session_id")):
+            return None
+        return record
+
+    def iter_session_records(self, session_id: str):
+        """Yield newest-first, including a missing value for each unreadable artifact."""
+        for path in sorted(self.session_directory(session_id).glob("*.json"), reverse=True):
+            yield self.read_request(session_id, path.stem)
+
     def read(self, session_id, *, before=None, limit=50):
         files = sorted(self.session_directory(session_id).glob("*.json"), reverse=True)
         candidates = [path for path in files if before is None or path.stem < before]
@@ -112,22 +245,40 @@ class Capture:
         self.blocks = {}
         self.fragments = {}
         self.usage = {}
+        self.json_response = "prompt" in arguments
         self.last_snapshot = self.started
+        self.step = None
         if not scope or not scope.get("session_id"):
             return
+        if scope.get("run_id"):
+            self.step = current_context_step(scope["session_id"], scope["run_id"])
         self.record = {
             **scope, "request_id": f'{time.time_ns():020d}-{uuid4().hex}',
             "started_at": datetime.now(timezone.utc).isoformat(), "status": "running",
             "source": scope["kind"], "provider": service.provider, "model": service.model,
             "token_usage_mode": "anthropic" if getattr(service, "api_mode", "") == "anthropic_messages" else "chat_completions",
-            "request": plain({key: arguments[key] for key in ("messages", "system", "tools", "max_tokens", "temperature") if key in arguments}),
+            "request": plain({key: arguments[key] for key in ("messages", "system", "tools", "max_tokens", "temperature", "prompt") if key in arguments}),
             "response": {"content": [], "usage": {}},
         }
+        tool_call_id = _tool_call_id(scope)
+        if tool_call_id:
+            self.record["tool_call_id"] = tool_call_id
+        if self.step is not None:
+            self.record["context_step_id"] = self.step.step_id
+            self.record["iteration"] = self.step.iteration
+            self.step.record_model_call(self.record["request_id"], scope["kind"], tool_call_id)
+        if self.json_response:
+            request = self.record["request"]
+            request["messages"] = [{"role": "user", "content": request.pop("prompt")}]
+            request["temperature"] = getattr(service, "temperature", None)
+            self.record["response_format"] = "parsed_json"
 
     def feed(self, event, service):
         if not self.record:
             return
-        self.record.update(provider=service.provider, model=service.model)
+        self.record["provider"] = service.provider
+        if "response_model" not in self.record:
+            self.record["model"] = service.model
         if isinstance(event, str):
             self.blocks.setdefault(0, {"type": "text", "text": ""})["text"] += event
             return
@@ -138,6 +289,7 @@ class Capture:
         if kind == "message_start":
             self.usage.update(data.get("usage") or {})
             if data.get("model"):
+                self.record["response_model"] = data["model"]
                 self.record["model"] = data["model"]
         elif kind == "content_block_start":
             self.blocks[index] = dict(data.get("block") or data.get("content_block") or {})
@@ -169,7 +321,12 @@ class Capture:
     def finish(self, response=None, *, error=None, cancelled=False):
         if not self.record:
             return
-        if response is not None:
+        if response is not None and self.json_response:
+            self.record["response"] = {
+                "content": [{"type": "text", "text": json.dumps(plain(response), ensure_ascii=False, default=str)}],
+                "usage": self.usage,
+            }
+        elif response is not None:
             normalized = plain(response)
             self.record["response"] = normalized if isinstance(normalized, dict) else {"content": [{"type": "text", "text": str(normalized)}]}
             self.record["model"] = self.record["response"].get("model") or self.record["model"]
@@ -253,7 +410,11 @@ def trace_model_call(function):
 def _same_capture_scope():
     capture = _capturing.get()
     scope = _scope.get() or {}
-    return bool(capture and capture.record and capture.record["session_id"] == scope.get("session_id") and capture.record["source"] == scope.get("kind"))
+    return bool(
+        capture and capture.record
+        and _scope_identity(capture.record) == _scope_identity(scope)
+        and capture.record["source"] == scope.get("kind")
+    )
 
 
 def trajectory_source(source):

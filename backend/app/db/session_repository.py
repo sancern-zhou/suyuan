@@ -31,7 +31,7 @@ from .session_database import session_engine
 logger = structlog.get_logger()
 
 # 有效的语义类型集合
-VALID_MSG_TYPES = {"user", "thought", "tool_use", "tool_result", "final"}
+VALID_MSG_TYPES = {"user", "thought", "tool_use", "tool_result", "final", "todo_reminder"}
 
 # These messages are rendered as conversation turns and must never be reduced
 # to a preview during lightweight history restoration.
@@ -58,6 +58,7 @@ MESSAGE_METADATA_EXCLUDED_KEYS = {
 TYPE_TO_ROLE = {
     "user": "user",
     "tool_result": "user",
+    "todo_reminder": "user",
     "thought": "assistant",
     "tool_use": "assistant",
     "final": "assistant",

@@ -1270,7 +1270,7 @@ class AggregateDataTool(LLMTool):
 
         # 综合指数 = Σ(加权单项指数)
         comprehensive_index = sum(weighted_indexes)
-        return safe_round_for_index(comprehensive_index, 2)
+        return safe_round_for_index(comprehensive_index, 3)
 
     def _calculate_comprehensive_index_for_dataframe(self, df: pd.DataFrame) -> float:
         """
@@ -1313,7 +1313,7 @@ class AggregateDataTool(LLMTool):
 
         # 综合指数 = Σ(加权单项指数)
         comprehensive_index = sum(weighted_indexes)
-        return safe_round_for_index(comprehensive_index, 2)
+        return safe_round_for_index(comprehensive_index, 3)
 
     def _calculate_primary_pollutant_for_group(self, group: pd.DataFrame, time_column: str) -> str:
         """

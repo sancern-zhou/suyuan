@@ -222,6 +222,19 @@ class AirAlertRuleConfig:
     # 告警时段浓度需高于同组其余站点剔除极值（去最高/最低）后的均值；对照站
     # 少于 N 个时无法剔除极值，该条件不启用（不拦截告警）。下限 3。
     ds_peer_trim_min_peers: int = 3
+    # 单站低值反弹守卫（2026-12-03 依 2026-08-26~12-03 小时数据回测定参）：
+    # "连续下降后轻微反弹"只回补前序跌幅的一小部分、且仍明显低于近 24 小时
+    # 中位水平时不作为告警外发，降级 digest 留流水/摘要（12-03 09:00 望田路
+    # 111号 131→64→81 实例）。回补超过比例、已接近常态水平、或反弹已进入
+    # 中度污染及以上时照常推送。默认仅对 PM2.5 生效。
+    ds_rebound_guard_enabled: bool = True
+    ds_rebound_pollutants: tuple[str, ...] = ("PM2.5",)
+    ds_rebound_decline_hours: int = 2
+    ds_rebound_lookback_hours: int = 6
+    ds_rebound_max_retrace: float = 0.5
+    ds_rebound_max_median_ratio: float = 0.9
+    ds_rebound_max_level_code: int = 3
+    ds_rebound_min_values: int = 6
 
     # PM2.5 只有小时值：DS 基线取前一小时；CL 基线取抬升起点前一小时。
     pm25_ds_baseline_hours: int = 1

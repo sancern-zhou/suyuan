@@ -5,7 +5,7 @@ from app.agent.react_agent import ReActAgent
 from app.agent.prompts.tool_registry import (
     EXPERT_TOOL_ORDER,
     PPT_TOOL_ORDER,
-    get_tool_order_by_mode,
+    get_tool_order,
     get_tools_by_mode,
 )
 from app.agent.prompts.prompt_builder import build_react_system_prompt
@@ -15,6 +15,9 @@ from app.tools.social.replace_memory.tool import ReplaceMemoryTool
 from app.tools.social.replace_memory.tool import _memory_context as _replace_memory_context
 from app.tools.social.remove_memory.tool import RemoveMemoryTool
 from app.tools.social.remove_memory.tool import _memory_context as _remove_memory_context
+
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def _clear_memory_tool_context():
@@ -45,7 +48,7 @@ def test_graph_mode_exposes_existing_safe_tools_only():
 
 
 def test_graph_mode_tool_order_matches_registry_order():
-    assert get_tool_order_by_mode("graph") == [
+    assert get_tool_order("graph") == [
         "list_session_resources",
         "read_session_resource",
         "publish_session_file",
@@ -165,14 +168,14 @@ def test_non_graph_non_query_modes_strip_map_context():
 
 
 def test_router_forwards_map_context_for_graph_mode():
-    source = Path("backend/app/api/agent.py").read_text(encoding="utf-8")
+    source = (REPO_ROOT / "backend/app/api/agent.py").read_text(encoding="utf-8")
 
     assert 'if request.mode in {"query", "graph"} and request.map_context:' in source
     assert 'analyze_kwargs["map_context"] = request.map_context' in source
 
 
 def test_react_agent_sets_map_context_for_graph_mode():
-    source = Path("backend/app/agent/react_agent.py").read_text(encoding="utf-8")
+    source = (REPO_ROOT / "backend/app/agent/react_agent.py").read_text(encoding="utf-8")
 
     assert 'if manual_mode in {"query", "graph"} and map_context:' in source
     assert "react_loop.context_builder.map_context = map_context" in source

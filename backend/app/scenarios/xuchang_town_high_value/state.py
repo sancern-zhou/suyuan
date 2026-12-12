@@ -26,6 +26,19 @@ class AlertStateStore:
     def already_sent(self, group_id: str) -> bool:
         return (self._load().get("sent") or {}).get(group_id) is not None
 
+    def sent_station_ids(self, hour_key: str, pollutant: str) -> set[str]:
+        """返回同一小时同因子已入队过提醒的站点，供补报去重。"""
+        prefix = f"{hour_key}-{pollutant}"
+        ids: set[str] = set()
+        for group_id, entry in (self._load().get("sent") or {}).items():
+            if not str(group_id).startswith(prefix):
+                continue
+            raw = (entry or {}).get("station_ids") or []
+            if isinstance(raw, str):
+                raw = [raw]
+            ids.update(str(item) for item in raw if item)
+        return ids
+
     def in_cooldown(self, cooldown_key: str, now: datetime, *, hours: int) -> bool:
         """按站点、因子和提醒类型判断冷却；只在实际入队后记录冷却水位。"""
         entry = (self._load().get("cooldowns") or {}).get(cooldown_key)

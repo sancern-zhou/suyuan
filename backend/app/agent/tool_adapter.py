@@ -115,7 +115,7 @@ def _native_multimodal_read_file_schema(schema: Dict[str, Any]) -> Dict[str, Any
     multimodal_schema["description"] = (
         "读取文件或目录内容，支持文本分页、PDF、DOCX、PPTX、Word XML、Markdown。"
         "不要读取查询或分析工具返回的会话数据文件：少量结果已由查询工具完整返回，大量结果的处理使用 execute_python，避免占用模型上下文。"
-        "图片文件默认以原生多模态附件返回；如需兼容旧的 OCR/图片分析流程，才设置 as_multimodal_attachment=false。"
+        "图片文件默认以原生多模态附件返回，并同时附带 data.analysis 内容摘要（由对话模型单独提取）；摘要与原生图片一起进入下一轮。如需兼容旧的 OCR/图片分析流程，才设置 as_multimodal_attachment=false。"
         "PDF/DOCX/PPTX 默认会生成前端可查看的预览；预览失败不影响文本读取。"
         "Excel文件不由 read_file 读取，需使用 execute_python。"
         "大文本默认100KB限制；分页读取按行范围读取，避免为小范围请求加载整个文件。"
@@ -156,12 +156,14 @@ def convert_openai_to_anthropic_schema(tool_schema: Dict[str, Any]) -> Dict[str,
         "input_schema": tool_schema.get("parameters", {"type": "object", "properties": {}}),
     }
 
-async def call_llm_tool(tool_name: str, *args, **kwargs) -> Dict[str, Any]:
+async def call_llm_tool(tool_name: str, /, *args, **kwargs) -> Dict[str, Any]:
     """
     通用LLM工具调用适配器（符合UDF v1.0规范）
 
     Args:
-        tool_name: 工具名称（从 global_tool_registry 获取）
+        tool_name: 工具名称（从 global_tool_registry 获取）；仅位置参数——工具自身的
+            业务参数可能同名（如 list_session_resources 按生成工具筛选的 tool_name），
+            可按关键字传入时不加限定就会撞成 "multiple values for argument"
         context: ExecutionContext实例（可选）
         **kwargs: 工具参数
 
@@ -275,52 +277,54 @@ async def call_llm_tool(tool_name: str, *args, **kwargs) -> Dict[str, Any]:
         if data_context_manager is not None:
             requires_context = tool_data.get("requires_context", False) if tool_data else False
 
-            # ✅ 只为数据分析工具注入 data_context_manager
-            # 判断逻辑：
-            # 1. requires_context=True（数据分析工具）
-            # 2. 且工具没有 requires_task_list 属性（排除任务管理工具）
-            tool_instance = tool_data.get("tool") if tool_data else None
-            requires_task_list = getattr(tool_instance, "requires_task_list", False) if tool_instance else False
-
-            if requires_context and not requires_task_list and 'data_context_manager' not in exec_kwargs:
+            if requires_context and 'data_context_manager' not in exec_kwargs:
                 exec_kwargs['data_context_manager'] = data_context_manager
                 logger.debug(
                     "data_context_manager_injected",
                     tool=tool_name,
                     requires_context=requires_context,
-                    requires_task_list=requires_task_list
                 )
 
+        from app.tools.utility.file_read_state import session_read_scope
+
         # 执行工具
-        # 根据 requires_context 标志决定是否传递 ExecutionContext
-        if execution_context is not None and requires_context:
-            # 数据分析工具：需要 ExecutionContext
-            # execute(self, context, ...)
-            result = await tool.execute(execution_context, **exec_kwargs)
-            logger.debug(
-                "tool_executed_with_context",
-                tool=tool_name,
-                has_context=True
-            )
-        else:
-            # 办公助手工具、任务管理工具：不需要 ExecutionContext
-            # execute(self, **kwargs)
-            # wants_context：签名按 kwargs 接收 context 的工具（如 edit_file
-            # 的源码修复授权需要定时任务上下文，但保持位置参数兼容）。
-            tool_instance = tool_data.get("tool") if tool_data else None
-            if (
-                execution_context is not None
-                and getattr(tool_instance, "wants_context", False)
-                and "context" not in exec_kwargs
-            ):
-                exec_kwargs["context"] = execution_context
-            result = await tool.execute(**exec_kwargs)
-            logger.debug(
-                "tool_executed_without_context",
-                tool=tool_name,
-                has_context=False,
-                requires_context=requires_context
-            )
+        # 文件读取状态按会话隔离：避免新会话拿到“重复读取已省略”的存根但
+        # 上下文里并没有上一次正文，导致模型误以为已经读取过。
+        session_id = (
+            getattr(execution_context, "session_id", None)
+            if execution_context is not None
+            else None
+        )
+        with session_read_scope(session_id):
+            # 根据 requires_context 标志决定是否传递 ExecutionContext
+            if execution_context is not None and requires_context:
+                # 数据分析工具：需要 ExecutionContext
+                # execute(self, context, ...)
+                result = await tool.execute(execution_context, **exec_kwargs)
+                logger.debug(
+                    "tool_executed_with_context",
+                    tool=tool_name,
+                    has_context=True
+                )
+            else:
+                # 办公助手工具、任务管理工具：不需要 ExecutionContext
+                # execute(self, **kwargs)
+                # wants_context：签名按 kwargs 接收 context 的工具（如 edit_file
+                # 的源码修复授权需要定时任务上下文，但保持位置参数兼容）。
+                tool_instance = tool_data.get("tool") if tool_data else None
+                if (
+                    execution_context is not None
+                    and getattr(tool_instance, "wants_context", False)
+                    and "context" not in exec_kwargs
+                ):
+                    exec_kwargs["context"] = execution_context
+                result = await tool.execute(**exec_kwargs)
+                logger.debug(
+                    "tool_executed_without_context",
+                    tool=tool_name,
+                    has_context=False,
+                    requires_context=requires_context
+                )
 
         # 标准化返回格式（符合UDF v1.0）
         execution_time = (datetime.now() - start_time).total_seconds()
@@ -533,12 +537,22 @@ def _convert_to_standard_format(result: Dict[str, Any], tool_name: str, executio
             "stdout",
             "file_path",
             "file_paths",
+            "data_id",
             "report_file_path",
             "report_file_paths",
             "source_file_path",
             "source_file_paths",
             "source_report_file_path",
             "source_report_file_paths",
+            "record_count",
+            "count",
+            "row_count",
+            "total_count",
+            "total_records",
+            "original_count",
+            "returned_records",
+            "sample_count",
+            "warnings",
             "visual_ids",
             "data_shape",
             "data_shapes",
@@ -557,6 +571,19 @@ def _convert_to_standard_format(result: Dict[str, Any], tool_name: str, executio
                     for path, shape in value.items()
                 }
             standard_result[key] = value
+
+        # 无 data/visuals 的结果，内容可以全在顶层自定义键上（语义目录 describe 类：
+        # cube/semantic_context/time_dimensions/value_dictionary/cubes）。上面是白名单
+        # 透传，这些键会被整块丢弃——曾导致 describe_cube 只剩一句 summary 进模型上下文，
+        # 模型拿不到成员目录而误判"该能力不存在"（2026-12-07 莲花山设备维护查询）。
+        # 这里把剩余未处理键收进 data，保证任何工具的非 data 载荷都能被模型看到。
+        if data is None and visuals is None:
+            handled = set(standard_result) | {
+                "status", "success", "metadata", "summary", "data", "visuals", "plugin",
+            }
+            residual = {key: value for key, value in result.items() if key not in handled}
+            if residual:
+                data = residual
 
         # 添加数据字段（优先使用visuals，如果不存在则使用data）
         if visuals is not None:
@@ -814,22 +841,75 @@ def get_detailed_schemas_for_tools(
 # 反而让模型多付一轮 tool_search 往返。
 DEFERRED_STUB_SCHEMA_CHAR_FLOOR = 600
 
-_DEFERRED_STUB_HINT = (
-    "［参数契约未常驻］本工具的参数结构未注入本次请求："
-    "先调用 tool_search 查询本工具名获取完整参数契约，再按契约调用。"
-)
+# 存根描述上限（摘要 + 提示行整体）：存根只回答「这个工具能不能干这件事」，
+# 用法与契约走 tool_search 与工具文档。超过此长度说明又在往存根里塞使用说明
+# （2026-12-09 实测：35 个存根的描述共 17K 字符，比参数契约还大 6 倍，
+# 存根化只省了参数、没省描述）。
+DEFERRED_STUB_DESCRIPTION_CAP = 160
+
+_DEFERRED_STUB_HINT = "［参数契约未常驻］先 tool_search 查本工具名取完整契约。"
+
+_SENTENCE_SEPARATORS = ("。", "！", "？", ". ")
 
 
-def make_stub_schema(schema: Dict[str, Any]) -> Dict[str, Any]:
-    """把完整 schema 降为薄存根：保留 name 与路由描述，参数契约替换为宽松对象。
+def _first_sentence(text: str, limit: int) -> str:
+    """取描述首句作存根摘要；首句超限时按 limit 截断。
 
-    与「工具描述只放路由」的既有策略一致——描述（路由知识）常驻，
-    parameters（契约主体，瘦身运动后的上下文大头）按需。
+    中英混排：中文按句号/感叹/问号断句，英文按 ``. `` 断句；取最先出现且不超
+    限的断点，避免「首句本身 200 字」时在半截词上截断。
+    """
+    flat = " ".join((text or "").split())
+    if not flat:
+        return ""
+    ends = []
+    for separator in _SENTENCE_SEPARATORS:
+        index = flat.find(separator)
+        if index != -1:
+            ends.append(index + len(separator))
+    within = [end for end in ends if end <= limit]
+    return flat[: min(within)] if within else flat[:limit]
+
+
+def declared_stub_summary(tool_name: str) -> Optional[str]:
+    """工具声明的存根摘要（LLMTool.summary，带外字段，不进 provider schema）。
+
+    未声明、未注册或摘要为空时返回 None，由调用方回退到描述首句。
+    """
+    try:
+        tool_data = global_tool_registry.get_tool_data(tool_name)
+    except Exception:  # noqa: BLE001 — 摘要解析失败不阻断存根化
+        return None
+    tool = (tool_data or {}).get("tool")
+    summary = getattr(tool, "summary", None)
+    if isinstance(summary, str) and summary.strip():
+        return summary.strip()
+    return None
+
+
+def make_stub_schema(
+    schema: Dict[str, Any], summary: Optional[str] = None
+) -> Dict[str, Any]:
+    """把完整 schema 降为薄存根：name + 一句路由摘要，参数契约替换为宽松对象。
+
+    存根只承担路由判断（要不要用这个工具），不承担用法教学。完整描述与契约由
+    tool_search 按需返回——其候选集取全量 schema（见 ToolSearchTool._deferred_candidates），
+    不受存根瘦身影响，检索召回不退化。
+
+    Args:
+        schema: 完整 schema。
+        summary: 工具显式声明的一句摘要；为空时回退到描述首句。
     """
     description = schema.get("description") or ""
+    route_budget = DEFERRED_STUB_DESCRIPTION_CAP - len(_DEFERRED_STUB_HINT) - 1
+    declared = (summary or "").strip()
+    if declared:
+        # 显式摘要超预算同样是回退信号：截断保证上限是硬约束，守门测试会报出来。
+        route = declared if len(declared) <= route_budget else declared[:route_budget].rstrip()
+    else:
+        route = _first_sentence(description, route_budget)
     return {
-        "name": schema.get("name"),
-        "description": f"{description}\n{_DEFERRED_STUB_HINT}".strip(),
+        "name": schema.get("name") or schema.get("function", {}).get("name"),
+        "description": f"{route}\n{_DEFERRED_STUB_HINT}".strip(),
         # 宽松参数对象：模型盲调不被 schema 拦截（executor 按名分发，
         # 工具自行校验），失败时兜底注入完整 schema（错误信息即召回钩子）。
         "parameters": {"type": "object", "properties": {}, "additionalProperties": True},
@@ -894,7 +974,7 @@ def apply_deferred_tool_stubs(
         if name in deferred_names and name not in discovered:
             original_chars = len(json.dumps(schema, ensure_ascii=False, default=str))
             if original_chars > DEFERRED_STUB_SCHEMA_CHAR_FLOOR:
-                stub = make_stub_schema(schema)
+                stub = make_stub_schema(schema, declared_stub_summary(name))
                 stub_chars = len(json.dumps(stub, ensure_ascii=False, default=str))
                 saved_chars += original_chars - stub_chars
                 stubbed += 1

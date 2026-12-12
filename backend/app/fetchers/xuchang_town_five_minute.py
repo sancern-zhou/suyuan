@@ -11,6 +11,8 @@ DataCrawler.TownStationFiveMinute，并只保留最近 30 天（过期行每轮�
 - 调度 7,37 * * * *：与 ssfb 三波（14/20/55、16/22/57、18/24/59）、
   县级补充（:27-:28 修正）、transport_analysis（26,31,40,50）错峰，
   避免并发连接 Crawler MySQL 触发 Packet sequence number wrong；
+- 连续两轮失败后当天不再重试（daily_failure_limit=2），次日首个调度周期
+  自动恢复，避免上游长时间不可用时每 5 分钟空跑重试；
 - isAudit=0 原始口径（该平台 5 分钟数据无审核流）。
 """
 
@@ -212,6 +214,7 @@ class XuchangTownFiveMinuteFetcher(DataFetcher):
             description="抓取空气质量信息联网系统(许昌市空气质量管控平台)许昌乡镇站5分钟数据入库DataCrawler(仅保留30天)",
             schedule="2-57/5 * * * *",
             version="1.0.0",
+            daily_failure_limit=2,
         )
         self.client = client or TownCloudClient()
         self.storage = storage or TownFiveMinuteMySqlStorage()

@@ -8,7 +8,6 @@ from app.agent.memory.memory_store import ImprovedMemoryStore, MemoryStore
 from app.agent.memory.unified_memory_manager import UnifiedMemoryManager
 from app.agent.memory.curated_facts import CuratedFactStore
 from app.agent.memory.memory_paths import memory_workspace
-from app.social.user_memory_manager import UserMemoryManager
 
 
 def test_non_social_memory_is_shared_within_mode(tmp_path):
@@ -71,13 +70,6 @@ def test_fact_suggestions_are_explicit_and_non_mutating(tmp_path):
     assert suggestions and suggestions[0]["fact"] == "用户偏好简洁回复"
     assert store.replace("用户偏好简洁回覆", "错误替换", "用户偏好") == "not_found"
     assert "用户偏好简洁回复" in store.index()
-
-
-async def test_social_manager_honors_configured_root(tmp_path):
-    manager = UserMemoryManager(base_workspace=tmp_path)
-    store = await manager.get_user_memory("wx:bot:one")
-    assert store.workspace == tmp_path / "wx_bot_one"
-    assert await manager.get_user_memory("wx:bot:one") is store
 
 
 async def test_consolidation_cursor_is_durable_and_session_scoped(tmp_path):

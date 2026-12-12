@@ -162,7 +162,36 @@ class KnowledgeQAWorkflow(WorkflowTool):
             )
 
         try:
-            user_id = getattr(context, "user_identifier", None)
+            from app.knowledge_base.permissions import (
+                KnowledgeBasePermissions,
+                readable_knowledge_base_ids,
+            )
+
+            user_id, web_entry = KnowledgeBasePermissions.reader_identity(context)
+            inaccessible_kb_ids: List[str] = []
+            if web_entry:
+                # Web 助手按服务端认证身份收敛可读库：范围可见，且公开或本人所有。
+                knowledge_base_ids, inaccessible_kb_ids = await readable_knowledge_base_ids(
+                    knowledge_base_ids, user_id
+                )
+                if not knowledge_base_ids:
+                    summary = (
+                        "指定的知识库不在当前账号可读范围内"
+                        if inaccessible_kb_ids
+                        else "当前账号没有可检索的知识库"
+                    )
+                    return self._build_udf_v2_result(
+                        status="empty",
+                        success=True,
+                        data={
+                            "query": actual_query,
+                            "sources": [],
+                            "total_retrieved": 0,
+                            "inaccessible_knowledge_base_ids": inaccessible_kb_ids,
+                            "retrieval_summary": summary,
+                        },
+                        summary=summary,
+                    )
             if is_enforcement_exam_context(context):
                 knowledge_base_ids = await resolve_enforcement_exam_knowledge_base_ids(user_id)
                 if not knowledge_base_ids:
@@ -282,6 +311,7 @@ class KnowledgeQAWorkflow(WorkflowTool):
                 "total_retrieved": len(documents),
                 "retrieval_metadata": retrieval_metadata,
                 "web_evidence": web_evidence,
+                "inaccessible_knowledge_base_ids": inaccessible_kb_ids,
                 "retrieval_summary": f"从知识库中检索到 {len(documents)} 篇相关文档"
             }
 

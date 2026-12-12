@@ -29,12 +29,28 @@ def test_undeclared_mode_remains_invalid(monkeypatch):
 
 
 
-def test_assistant_mode_does_not_expose_task_tools_or_todowrite():
+def test_assistant_mode_exposes_only_snapshot_todo_tools():
     tools = get_tools_by_mode("assistant")
 
-    assert "TodoWrite" not in tools
+    assert {"TodoRead", "TodoWrite"}.issubset(tools)
     assert {"TaskCreate", "TaskUpdate", "TaskList", "TaskGet"}.isdisjoint(tools)
+    assert {"TodoRead", "TodoWrite"}.issubset(ASSISTANT_TOOL_ORDER)
     assert {"TaskCreate", "TaskUpdate", "TaskList", "TaskGet"}.isdisjoint(ASSISTANT_TOOL_ORDER)
+
+
+def test_todo_tools_are_not_exposed_in_professional_modes():
+    for mode in ("expert", "query", "report", "ops", "office"):
+        assert {"TodoRead", "TodoWrite"}.isdisjoint(get_tools_by_mode(mode))
+
+
+def test_four_deliberation_roles_expose_snapshot_todo_tools():
+    for mode in (
+        "deliberation_meteorology",
+        "deliberation_monitoring",
+        "deliberation_chemistry",
+        "deliberation_reviewer",
+    ):
+        assert {"TodoRead", "TodoWrite"}.issubset(get_tools_by_mode(mode))
 
 
 def test_assistant_mode_does_not_expose_diagram_artifact_tool():
@@ -114,15 +130,15 @@ def test_social_mode_has_no_chart_or_report_executor(monkeypatch):
     assert "validate_report_package" not in tools
 
 
-def test_social_prompt_hands_reports_to_professional_mode():
+def test_assistant_prompt_keeps_reports_in_the_report_mode():
     prompt = build_assistant_prompt(
         ["create_business_chart", "create_report_package", "call_sub_agent"],
     )
 
-    assert "正式报告引导用户进入报告主模式" in prompt
-    assert "助手不直接生成业务图表或正式报告" in prompt
-    assert 'target_mode="office"' in prompt
-    assert "target_mode=\"report\"" not in prompt
+    assert "报告在报告模式或委派内完成" in prompt
+    assert "不让办公子 Agent 代替专业执行器" in prompt
+    # 逐场景的委派路由由委派工具描述承载，提示词不再写死 target_mode
+    assert "target_mode" not in prompt
 
 
 def test_ops_prompt_discovers_active_audit_skill_without_hardcoded_shared_path():
@@ -134,13 +150,11 @@ def test_ops_prompt_discovers_active_audit_skill_without_hardcoded_shared_path()
     assert "ops_work_order_audit.md" not in prompt
 
 
-def test_assistant_prompt_does_not_describe_task_tools():
-    prompt = build_assistant_prompt(["TaskCreate", "TaskUpdate", "TaskList", "TaskGet"])
+def test_assistant_prompt_does_not_duplicate_todo_tool_descriptions():
+    prompt = build_assistant_prompt(["TodoRead", "TodoWrite"])
 
-    assert "TaskCreate" not in prompt
-    assert "TaskUpdate" not in prompt
-    assert "TaskList" not in prompt
-    assert "TaskGet" not in prompt
+    assert "TodoRead" not in prompt
+    assert "TodoWrite" not in prompt
     assert "任务清单工具" not in prompt
 
 

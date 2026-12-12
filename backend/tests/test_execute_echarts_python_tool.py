@@ -121,6 +121,74 @@ async def test_execute_echarts_python_fails_when_no_echarts_option_is_printed():
     assert "未解析到有效的 ECharts option" in result["summary"]
 
 
+@pytest.mark.asyncio
+async def test_execute_echarts_python_hoists_timeline_base_option():
+    tool = ExecuteEChartsPythonTool()
+    code = """
+import json
+frames = [
+    {"series": [{"type": "scatter", "coordinateSystem": "geo", "data": [[113.8, 34.0, 80]]}]},
+    {"series": [{"type": "scatter", "coordinateSystem": "geo", "data": [[114.0, 33.8, 20]]}]},
+]
+option = {
+    "baseOption": {
+        "title": {"text": "许昌市乡镇站 PM2.5 5分钟动态分布"},
+        "timeline": {"autoPlay": True, "data": ["17:15", "17:20"]},
+        "geo": {"map": "demo_map"},
+        "series": frames[0]["series"],
+    },
+    "options": frames,
+    "title": {"text": "FROM_ROOT"},
+    "backgroundColor": "black",
+}
+print(json.dumps(option, ensure_ascii=False))
+"""
+
+    result = await tool.execute(code=code, timeout=10)
+
+    assert result["success"] is True
+    assert len(result["visuals"]) == 1
+    visual = result["visuals"][0]
+    assert visual["title"] == "许昌市乡镇站 PM2.5 5分钟动态分布"
+    assert visual["type"] == "scatter"
+    data = visual["data"]
+    assert "baseOption" not in data
+    assert data["timeline"]["autoPlay"] is True
+    assert data["geo"] == {"map": "demo_map"}
+    assert data["backgroundColor"] == "black"
+    assert data["series"][0]["data"] == [[113.8, 34.0, 80]]
+    assert [frame["series"][0]["data"] for frame in data["options"]] == [[[113.8, 34.0, 80]], [[114.0, 33.8, 20]]]
+    assert ResourceDeclaration.model_validate(result["resources"][0]).resource_key == "chart-spec"
+
+
+@pytest.mark.asyncio
+async def test_execute_echarts_python_timeline_without_base_series_uses_first_frame():
+    tool = ExecuteEChartsPythonTool()
+    code = """
+import json
+option = {
+    "baseOption": {
+        "timeline": {"data": ["a", "b"]},
+        "xAxis": {"type": "category", "data": ["x", "y"]},
+        "yAxis": {},
+    },
+    "options": [
+        {"series": [{"type": "bar", "data": [1, 2]}]},
+        {"series": [{"type": "bar", "data": [3, 4]}]},
+    ],
+}
+print(json.dumps(option, ensure_ascii=False))
+"""
+
+    result = await tool.execute(code=code, timeout=10)
+
+    assert result["success"] is True
+    visual = result["visuals"][0]
+    assert visual["type"] == "bar"
+    assert visual["data"]["series"] == [{"type": "bar", "data": [1, 2]}]
+    assert [frame["series"][0]["data"] for frame in visual["data"]["options"]] == [[1, 2], [3, 4]]
+
+
 def test_chart_mode_exposes_general_and_echarts_python_tools():
     chart_tools = get_tools_by_mode("chart")
 
