@@ -109,6 +109,23 @@ class RuntimeEventBus:
             },
         }
 
+    def steering_rejected(
+        self,
+        state: RunState,
+        inputs: list[dict[str, Any]],
+    ) -> Dict[str, Any]:
+        """运行中补充输入因目标对象/版本变化被拒投（不进入本轮上下文）。"""
+        return {
+            "type": "steering_rejected",
+            "data": {
+                "inputs": inputs,
+                "count": len(inputs),
+                "session_id": state.session_id,
+                "run_id": state.run_id,
+                "reason": "work_item_changed",
+            },
+        }
+
     def tool_use(self, state: RunState, tool_use_id: str, tool_name: str, tool_input: Dict[str, Any]) -> Dict[str, Any]:
         return {
             "type": "tool_use",

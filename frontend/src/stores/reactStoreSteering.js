@@ -69,6 +69,43 @@ export const applyPendingSteeringInputs = (
   return appliedCount
 }
 
+export const rejectPendingSteeringInputs = (
+  state,
+  inputs = [],
+  timestamp = new Date().toISOString()
+) => {
+  if (!state || !Array.isArray(inputs)) return 0
+  state.pendingSteeringInputs = state.pendingSteeringInputs || []
+  state.messages = state.messages || []
+  let rejected = 0
+  for (const input of inputs) {
+    const inputId = String(input?.input_id || '')
+    const text = normalizeText(input?.message)
+    if (!inputId && !text) continue
+    removePendingSteeringInput(state, text, inputId || null)
+    const message = state.messages.find(item => (
+      inputId
+        ? item?.steeringInputId === inputId || item?.id === inputId
+        : item?.type === 'user' && normalizeText(item?.content) === text && item?.steering === true
+    ))
+    if (message) {
+      message.steeringStatus = 'rejected'
+      message.data = { ...(message.data || {}), source: 'steering_rejected' }
+    }
+    rejected++
+  }
+  if (rejected) {
+    state.messages.push({
+      id: `steering_rejected_${Date.now()}`,
+      type: 'error',
+      content: '目标工作项或审核版本已变化，运行中的补充说明未生效；请核对当前对象后重新发送。',
+      data: { source: 'steering_rejected', reason: inputs[0]?.reason || 'work_item_changed' },
+      timestamp
+    })
+  }
+  return rejected
+}
+
 export const fallbackSteeringInputToQueue = (
   state,
   content,

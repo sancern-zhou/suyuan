@@ -45,6 +45,7 @@ import {
   applyPendingSteeringInputs,
   fallbackSteeringInputToQueue,
   promoteUnappliedSteeringInputsToQueue,
+  rejectPendingSteeringInputs,
   removePendingSteeringInput
 } from './reactStoreSteering.js'
 import { getEventRunId, shouldApplyRunEvent } from './reactStoreRunOwnership.js'
@@ -2165,6 +2166,22 @@ export const useReactStore = defineStore('react', {
           break
         }
 
+        case 'steering_rejected': {
+          // 排队项提交时的目标已失效：不注入当前轮，提示用户核对后重发。
+          const rejectedInputs = Array.isArray(data?.inputs) ? data.inputs : []
+          const rejectedCount = rejectPendingSteeringInputs(
+            targetState,
+            rejectedInputs,
+            data?.timestamp || new Date().toISOString()
+          )
+          console.log('[event:steering_rejected] 运行中补充未生效', {
+            count: rejectedCount,
+            reason: data?.reason
+          })
+          this._persistModeState(targetMode)
+          break
+        }
+
         case 'steering_applied': {
           const appliedMessages = Array.isArray(data?.messages) ? data.messages : []
           const appliedInputIds = Array.isArray(data?.input_ids) ? data.input_ids : []
@@ -2857,7 +2874,7 @@ export const useReactStore = defineStore('react', {
           !hasStructuredSelection &&
           sessionState.sessionId
         ) {
-          await this.steerActiveAnalysis(query, sessionState)
+          await this.steerActiveAnalysis(query, sessionState, options.workItem || null)
           if (typeof onAccepted === 'function') onAccepted()
           return
         }
@@ -3183,7 +3200,7 @@ export const useReactStore = defineStore('react', {
       return { success: true, terminal: tracker.sawTerminal, streamLost: tracker.sawStreamLost }
     },
 
-    async steerActiveAnalysis(query, sessionState = this.currentState) {
+    async steerActiveAnalysis(query, sessionState = this.currentState, workItem = null) {
       const text = (query || '').trim()
       if (!text || !sessionState.sessionId) return
 
@@ -3193,7 +3210,9 @@ export const useReactStore = defineStore('react', {
 
       let accepted = false
       try {
-        const result = await agentAPI.steer(sessionState.sessionId, text, steeringInputId)
+        const result = await agentAPI.steer(
+          sessionState.sessionId, text, steeringInputId, workItem
+        )
         accepted = !!result.accepted
       } catch (error) {
         console.warn('[steerActiveAnalysis] 追加指令失败，已转入队列', error)
@@ -3271,7 +3290,9 @@ export const useReactStore = defineStore('react', {
           ))
         }
         this._persistModeState(mode)
-        await this.steerActiveAnalysis(item.query, targetState)
+        await this.steerActiveAnalysis(
+          item.query, targetState, item.options?.workItem || null
+        )
         return true
       }
 

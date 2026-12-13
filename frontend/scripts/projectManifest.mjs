@@ -287,6 +287,21 @@ export function loadProjectBuildConfig({ projectId, repoRoot }) {
       throw new Error('frontend.sidebar_agent_modes entries must be declared in frontend.agent_modes')
     }
   }
+  // 可引导（运行中补充注入当前轮）的模式：共享默认之外的模式必须与
+  // 后端 backend.steerable_modes 同步声明，避免前端给出后端不接受的引导入口。
+  const steerableFollowupModes = uniqueStrings(
+    manifest.frontend?.steerable_followup_modes ?? [],
+    'frontend.steerable_followup_modes'
+  )
+  for (const modeId of steerableFollowupModes) {
+    if (!agentModes.includes(modeId)) {
+      throw new Error('frontend.steerable_followup_modes entries must be declared in frontend.agent_modes')
+    }
+    if (!['assistant', 'office'].includes(modeId) &&
+        (!Array.isArray(manifest.backend?.steerable_modes) || !manifest.backend.steerable_modes.includes(modeId))) {
+      throw new Error('frontend.steerable_followup_modes must match backend.steerable_modes')
+    }
+  }
   for (const moduleId of selected) {
     if (!IDENTIFIER.test(moduleId)) throw new Error(`invalid module identifier: ${moduleId}`)
     const moduleManifest = readYaml(resolve(repoRoot, 'modules', moduleId, 'module.yaml'))
@@ -313,6 +328,7 @@ export function loadProjectBuildConfig({ projectId, repoRoot }) {
       features: manifest.frontend?.features ?? {},
       agentModes,
       defaultAgentMode,
+      steerableFollowupModes,
       agentModeOverrides: normalizeAgentModeOverrides(manifest.frontend?.agent_mode_overrides),
       agentSceneOverrides: normalizeAgentSceneOverrides(manifest.frontend?.agent_scene_overrides),
       agentPlatformLayout,

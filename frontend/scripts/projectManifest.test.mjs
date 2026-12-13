@@ -23,6 +23,7 @@ test('default project enables core and legacy', () => {
     features: {},
     agentModes: ['assistant', 'ppt', 'expert', 'query', 'report', 'board', 'ops'],
     defaultAgentMode: 'assistant',
+    steerableFollowupModes: [],
     agentModeOverrides: {},
     agentSceneOverrides: {},
     agentPlatformLayout: 'scenes',

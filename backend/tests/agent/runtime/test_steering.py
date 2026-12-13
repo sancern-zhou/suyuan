@@ -235,3 +235,109 @@ async def test_abnormal_close_atomically_drains_already_accepted_inputs():
 
     assert [item.content for item in deferred] == ["终止前已接受"]
     assert await registry.add_input("session-1", "终止后到达") is False
+
+
+def test_project_steerable_modes_extend_shared_defaults(monkeypatch):
+    import app.agent.runtime.steering as steering
+
+    monkeypatch.setattr(steering, "_project_steerable_modes", lambda: {"jiangsu_review_chat"})
+    assert steering.is_steerable_mode("assistant") is True
+    assert steering.is_steerable_mode("jiangsu_review_chat") is True
+    assert steering.is_steerable_mode("query") is False
+
+
+def test_steering_input_roundtrip_preserves_target_snapshot():
+    from app.agent.runtime.steering import SteeringInput
+
+    original = SteeringInput(
+        content="现场正在洒水",
+        work_item={"subject_id": "WO-1", "review_id": "review-1"},
+    )
+    restored = SteeringInput.from_json(original.to_json())
+    assert restored.work_item == original.work_item
+    assert restored.input_id == original.input_id
+
+
+def test_target_reason_matrix():
+    from app.agent.runtime.agent_runtime import AgentRuntime
+
+    current = {
+        "subject_id": "WO-1",
+        "review_id": "review-1",
+        "view": {"instance": "a" * 32, "version": "review-1:2:awaiting_review"},
+    }
+    same = type("Item", (), {"work_item": {
+        "subject_id": "WO-1", "review_id": "review-1",
+        "view": {"instance": "a" * 32, "version": "review-1:2:awaiting_review"},
+    }})()
+    assert AgentRuntime._steering_target_reason(same, current) == ""
+
+    other = type("Item", (), {"work_item": {"subject_id": "WO-2"}})()
+    assert AgentRuntime._steering_target_reason(other, current) == "subject_changed"
+
+    old_review = type("Item", (), {"work_item": {
+        "subject_id": "WO-1", "review_id": "review-0",
+    }})()
+    assert AgentRuntime._steering_target_reason(old_review, current) == "review_changed"
+
+    old_version = type("Item", (), {"work_item": {
+        "subject_id": "WO-1",
+        "view": {"instance": "a" * 32, "version": "review-1:1:awaiting_review"},
+    }})()
+    assert AgentRuntime._steering_target_reason(old_version, current) == "review_version_changed"
+
+
+@pytest.mark.asyncio
+async def test_runtime_rejects_steering_for_another_work_item(monkeypatch):
+    from app.agent.runtime import agent_runtime as runtime_module
+    import app.agent.runtime.steering as steering
+    from app.agent.runtime.agent_runtime import AgentRuntime, AgentRuntimeConfig
+    from app.agent.runtime.steering import InMemorySteeringStore
+    from app.agent.runtime.types import RunState
+
+    class FakeSession:
+        def __init__(self):
+            self.messages = []
+
+        def add_user_message(self, content):
+            self.messages.append(content)
+
+        def add_assistant_message(self, content, **_kwargs):
+            self.messages.append(content)
+
+    class FakeMemory:
+        session_id = "session-steer-target"
+
+        def __init__(self):
+            self.session = FakeSession()
+
+        def add_iteration(self, **_kwargs):
+            return None
+
+    class FakeExecutor:
+        runtime_metadata = {
+            "work_item": {"subject_id": "WO-B", "review_id": "review-B"}
+        }
+
+    memory = FakeMemory()
+    runtime = AgentRuntime(AgentRuntimeConfig(
+        memory_manager=memory, planner=object(), tool_executor=FakeExecutor(),
+        context_builder=object(),
+    ))
+    registry = steering.SteeringRegistry(store=InMemorySteeringStore())
+    monkeypatch.setattr(runtime_module, "steering_registry", registry)
+    state = RunState(
+        session_id=memory.session_id, user_query="补充", mode="assistant",
+        run_id="run-steer-target",
+    )
+    await registry.register(state.session_id, state.run_id, state.mode)
+    await registry.add_input(
+        state.session_id, "A 的补充", work_item={"subject_id": "WO-A"}
+    )
+
+    events = [event async for event in runtime._apply_steering_inputs(state)]
+
+    assert [event["type"] for event in events] == ["steering_rejected"]
+    assert events[0]["data"]["inputs"][0]["reason"] == "subject_changed"
+    assert memory.session.messages == []
+    assert await registry.drain(state.session_id, state.run_id) == []
