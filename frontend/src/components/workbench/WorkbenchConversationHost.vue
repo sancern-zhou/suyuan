@@ -27,6 +27,7 @@
 
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { surfaceFor, surfaceContext, deliverSurfaceResult } from './workbenchSurface.js'
 import FloatingBall from '@/components/floating/FloatingBall.vue'
 import FloatingWindow from '@/components/floating/FloatingWindow.vue'
 import { clampBallPosition, isSamePosition } from '@/components/floating/floatingBall.js'
@@ -48,7 +49,11 @@ const supported = computed(() => Boolean(conversation.value) && supportsConversa
 const ready = computed(() => supported.value && Boolean(wb.currentItem))
 const title = computed(() => conversation.value?.title || '对话')
 const itemTitle = computed(() => wb.currentItem?.title || wb.currentItem?.subjectId || '')
-const workItem = computed(() => toWorkItemContext(props.definition, wb.currentItem))
+const surface = surfaceFor(wb)
+const workItem = computed(() => surfaceContext(toWorkItemContext(props.definition, wb.currentItem), surface.value))
+// Observe each newly appended result, including commands emitted in the same tick.
+watch(() => resolveConversationState(store, conversation.value?.agentMode)?.messages?.at(-1),
+  message => deliverSurfaceResult(surface.value, message), { flush: 'sync' })
 
 const open = ref(false)
 const ballRef = ref(null)
