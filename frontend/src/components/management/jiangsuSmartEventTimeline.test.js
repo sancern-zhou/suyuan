@@ -131,8 +131,8 @@ test('targetPollutant prefers the collection policy then the alarm content', () 
 
 test('node icons and legend tell every event kind apart', () => {
   const icon = node => smartEventNodeIcon(node)
-  assert.deepEqual(icon({ id: 'chain:onset:1000' }), { kind: 'onset', icon: '⚡', label: '异常开始' })
-  assert.deepEqual(icon({ id: 'chain:recovered:1000' }), { kind: 'recovered', icon: '📈', label: '数据恢复' })
+  assert.deepEqual(icon({ id: 'chain:onset:1000' }), { kind: 'onset', icon: 'zap', label: '异常开始' })
+  assert.deepEqual(icon({ id: 'chain:recovered:1000' }), { kind: 'recovered', icon: 'trending', label: '数据恢复' })
   assert.deepEqual(icon({ kind: 'clue' }).kind, 'clue')
   assert.deepEqual(icon({ kind: 'judgment' }).kind, 'judgment')
   assert.deepEqual(icon({ kind: 'qc', outcome: 'fail' }).kind, 'qc-fail')

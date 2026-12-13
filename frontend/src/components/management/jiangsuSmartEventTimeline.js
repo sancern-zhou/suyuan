@@ -386,42 +386,65 @@ export function smartEventTargetCodes(event, evidencePackage) {
 
 // ---- 工作台时序图：节点图标、AI 脉络挂载、横轴范围、曲线行 ----
 
+// 节点图标集：24×24 线性图标（currentColor 描边，stroke-width 2、圆头圆角），键即 smartEventNodeIcon
+// 返回的 icon。emoji 在 Windows 上渲染成彩色系统字形，与节点的低饱和配色冲突且跨平台不一致，
+// 换成单色 SVG 后图标随 data-kind 配色走，图例、节点、浮窗同一套形状。
+export const SMART_EVENT_ICON_PATHS = Object.freeze({
+  zap: 'M13 2 3 14h9l-1 8 10-12h-9l1-8z',
+  alert: 'm21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z M12 9v4 M12 17h.01',
+  trending: 'M22 7l-8.5 8.5-5-5L2 17 M16 7h6v6',
+  sparkles: 'M10.5 6 Q10.5 13 17.5 13 Q10.5 13 10.5 20 Q10.5 13 3.5 13 Q10.5 13 10.5 6 Z M19 3 Q19 5.5 21.5 5.5 Q19 5.5 19 8 Q19 5.5 16.5 5.5 Q19 5.5 19 3 Z',
+  check: 'M4.5 12.5 9.5 17.5 19.5 6.5',
+  x: 'M6 6l12 12 M18 6 6 18',
+  radio: 'M4.9 19.1C1 15.2 1 8.8 4.9 4.9 M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5 M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5 M19.1 4.9C23 8.8 23 15.1 19.1 19.1 M12 10a2 2 0 1 0 0 4 2 2 0 0 0 0-4z',
+  wrench: 'M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z',
+  clipboard: 'M8 4H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-2 M9 4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v1a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1z M9 12h6 M9 16h4',
+  door: 'M18 20V6a2 2 0 0 0-2-2H8a2 2 0 0 0-2 2v14 M2 20h20 M14 12v.01',
+  table: 'M4 5.5A1.5 1.5 0 0 1 5.5 4h13A1.5 1.5 0 0 1 20 5.5v13a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18.5z M4 10h16 M10 10v10',
+  send: 'M22 2 11 13 M22 2l-7 20-4-9-9-4z',
+  tag: 'M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l6.58-6.58a2.426 2.426 0 0 0 0-3.42z M7.5 7.5h.01',
+  message: 'M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z',
+  archive: 'M3 4h18v4H3z M5 8v11a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8 M10 12h4',
+  sliders: 'M21 4H14 M10 4H3 M14 2v4 M21 12H12 M8 12H3 M8 10v4 M21 20H16 M12 20H3 M16 18v4',
+  dot: 'M12 9.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z',
+})
+
 // 事件节点的分类图标与色调：不点开浮窗也能认出节点类型。kind 同时用作样式钩子。
 export function smartEventNodeIcon(node = {}) {
   const id = String(node.id || '')
-  if (id.startsWith('chain:onset:')) return { kind: 'onset', icon: '⚡', label: '异常开始' }
-  if (id.startsWith('chain:recovered:')) return { kind: 'recovered', icon: '📈', label: '数据恢复' }
-  if (node.kind === 'clue') return { kind: 'clue', icon: '⚠', label: '告警线索' }
-  if (node.kind === 'judgment') return { kind: 'judgment', icon: '🤖', label: 'AI 研判' }
+  if (id.startsWith('chain:onset:')) return { kind: 'onset', icon: 'zap', label: '异常开始' }
+  if (id.startsWith('chain:recovered:')) return { kind: 'recovered', icon: 'trending', label: '数据恢复' }
+  if (node.kind === 'clue') return { kind: 'clue', icon: 'alert', label: '告警线索' }
+  if (node.kind === 'judgment') return { kind: 'judgment', icon: 'sparkles', label: 'AI 研判' }
   if (node.kind === 'qc') {
     return node.outcome === 'fail'
-      ? { kind: 'qc-fail', icon: '✕', label: '质控不合格' }
-      : { kind: 'qc', icon: '✓', label: '质控合格' }
+      ? { kind: 'qc-fail', icon: 'x', label: '质控不合格' }
+      : { kind: 'qc', icon: 'check', label: '质控合格' }
   }
-  if (node.kind === 'acquisition') return { kind: 'acquisition', icon: '📡', label: '数采告警' }
-  if (node.kind === 'instrument') return { kind: 'instrument', icon: '🔧', label: '仪器状态' }
-  if (node.kind === 'compliance') return { kind: 'compliance', icon: '📋', label: '运维工单' }
-  if (node.kind === 'door') return { kind: 'door', icon: '🚪', label: '门禁记录' }
-  if (node.kind === 'disposition') return { kind: 'disposition', icon: '▦', label: '数据处置' }
+  if (node.kind === 'acquisition') return { kind: 'acquisition', icon: 'radio', label: '数采告警' }
+  if (node.kind === 'instrument') return { kind: 'instrument', icon: 'wrench', label: '仪器状态' }
+  if (node.kind === 'compliance') return { kind: 'compliance', icon: 'clipboard', label: '运维工单' }
+  if (node.kind === 'door') return { kind: 'door', icon: 'door', label: '门禁记录' }
+  if (node.kind === 'disposition') return { kind: 'disposition', icon: 'table', label: '数据处置' }
   if (node.kind === 'operation') {
-    if (node.action === 'dispatch_order') return { kind: 'dispatch', icon: '📤', label: '派单处置' }
-    if (node.action === 'platform_dispatch' || node.action === 'platform_order_sync') return { kind: 'platform', icon: '🏷', label: '平台工单' }
-    if (node.action === 'event_feedback') return { kind: 'feedback', icon: '💬', label: '事件反馈' }
-    if (node.action === 'archive_event') return { kind: 'closed', icon: '🏁', label: '归档' }
-    return { kind: 'operation', icon: '🛠', label: '处置操作' }
+    if (node.action === 'dispatch_order') return { kind: 'dispatch', icon: 'send', label: '派单处置' }
+    if (node.action === 'platform_dispatch' || node.action === 'platform_order_sync') return { kind: 'platform', icon: 'tag', label: '平台工单' }
+    if (node.action === 'event_feedback') return { kind: 'feedback', icon: 'message', label: '事件反馈' }
+    if (node.action === 'archive_event') return { kind: 'closed', icon: 'archive', label: '归档' }
+    return { kind: 'operation', icon: 'sliders', label: '处置操作' }
   }
-  return { kind: 'other', icon: '•', label: '事件' }
+  return { kind: 'other', icon: 'dot', label: '事件' }
 }
 
 // 事件带标题行的图例：默认显示的核心节点的图标与简称（其余节点在「更多事件」里，不占这行）
 export const SMART_EVENT_NODE_LEGEND = Object.freeze([
-  { kind: 'onset', icon: '⚡', short: '异常开始' },
-  { kind: 'clue', icon: '⚠', short: '告警线索' },
-  { kind: 'recovered', icon: '📈', short: '数据恢复' },
-  { kind: 'judgment', icon: '🤖', short: 'AI 研判' },
-  { kind: 'dispatch', icon: '📤', short: '派单处置' },
-  { kind: 'feedback', icon: '💬', short: '事件反馈' },
-  { kind: 'platform', icon: '🏷', short: '平台工单' },
+  { kind: 'onset', icon: 'zap', short: '异常开始' },
+  { kind: 'clue', icon: 'alert', short: '告警线索' },
+  { kind: 'recovered', icon: 'trending', short: '数据恢复' },
+  { kind: 'judgment', icon: 'sparkles', short: 'AI 研判' },
+  { kind: 'dispatch', icon: 'send', short: '派单处置' },
+  { kind: 'feedback', icon: 'message', short: '事件反馈' },
+  { kind: 'platform', icon: 'tag', short: '平台工单' },
 ])
 
 // ---- AI 研判 → 事件脉络节点 ----
