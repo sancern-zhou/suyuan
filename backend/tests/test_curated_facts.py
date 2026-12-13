@@ -153,7 +153,7 @@ def test_curated_facts_index_truncation_note_gives_real_directory(tmp_path):
     from app.utils.path_config import format_agent_path
 
     store = CuratedFactStore(tmp_path)
-    for index in range(60):
+    for index in range(120):
         store.add(
             fact=f"事实 {index}：" + "口径说明" * 40,
             category="领域知识",

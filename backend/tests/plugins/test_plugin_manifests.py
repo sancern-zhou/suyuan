@@ -85,8 +85,26 @@ ASSISTANT_PLUGINS = SHARED_PLUGIN_IDS - {"gis_spatial"}
 
 # 注册受环境变量或项目声明门控的工具：本地/CI 未必具备，不当作清单错误。
 #   execute_sql_query 需要 XCAI_SQL_PASSWORD；
-#   analyze_city_pollutant_rankings 由项目在 backend.tools 中声明才注册。
-REGISTRY_GATED_TOOLS = frozenset({"execute_sql_query", "analyze_city_pollutant_rankings"})
+#   analyze_city_pollutant_rankings 由项目在 backend.tools 中声明才注册；
+#   grep 需要宿主安装 ripgrep。
+REGISTRY_GATED_TOOLS = frozenset(
+    {"execute_sql_query", "analyze_city_pollutant_rankings", "grep"}
+)
+# 工具定义在共享清单里，但是否注册由项目清单门控（如 xuchang 关闭 GIS 与
+# 观测气象）；共享清单本身仍应声明它们，注册缺失不代表清单写错。
+PROJECT_GATED_TOOLS = frozenset(
+    {
+        "get_observed_meteorology",
+        "spatial_analysis",
+        "spatial_interpolation",
+        "get_map_program_receipt",
+        "resolve_map_data_asset",
+        "create_map_point_asset",
+        "visual_interaction",
+        "wait_map_program_receipt",
+    }
+)
+GATED_TOOLS = REGISTRY_GATED_TOOLS | PROJECT_GATED_TOOLS
 
 # 守门口径，与 tests/test_agent_mode_context_budget.py 的 MODE_TOOL_TOTAL_CAP 一致。
 STUB_SCHEMA_CAP = 3_000
@@ -159,7 +177,7 @@ def test_every_manifest_tool_is_registered_on_main():
 
     for plugin_id, manifest in _shared_manifests().items():
         for tool_name in manifest.all_tools:
-            if tool_name not in REGISTRY_GATED_TOOLS and _registered_tool_schema(tool_name) is None:
+            if tool_name not in GATED_TOOLS and _registered_tool_schema(tool_name) is None:
                 unknown.setdefault(plugin_id, []).append(tool_name)
 
     assert unknown == {}, f"清单引用了 main 上未注册的工具: {unknown}"
@@ -181,7 +199,7 @@ def test_full_catalog_packs_are_declared_but_not_default_enabled():
 def test_gated_tools_are_really_gated_not_misspelled():
     # 门控名单不是拼写错误的藏身处：这些工具在 tools 包里必须有定义。
     tools_package = repository_root() / "backend" / "app" / "tools"
-    for tool_name in REGISTRY_GATED_TOOLS:
+    for tool_name in GATED_TOOLS:
         assert any(
             f'"{tool_name}"' in path.read_text(encoding="utf-8")
             for path in tools_package.rglob("*.py")

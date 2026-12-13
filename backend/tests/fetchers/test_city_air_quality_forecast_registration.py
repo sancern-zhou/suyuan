@@ -1,7 +1,10 @@
 from app.fetchers import create_scheduler
 
 
-def test_city_air_quality_forecast_fetcher_is_registered_in_scheduler_factory():
+def test_city_air_quality_forecast_fetcher_is_registered_in_scheduler_factory(monkeypatch):
+    from config.settings import settings
+
+    monkeypatch.setattr(settings, "project_id", "default")
     scheduler = create_scheduler()
 
     fetcher = scheduler.get_fetcher("city_air_quality_forecast_fetcher")
@@ -12,6 +15,9 @@ def test_city_air_quality_forecast_fetcher_is_registered_in_scheduler_factory():
 
 def test_city_air_quality_forecast_fetcher_is_registered_in_lifecycle(monkeypatch):
     from app.services import lifecycle_manager
+    from config.settings import settings
+
+    monkeypatch.setattr(settings, "project_id", "default")
 
     registered = []
 

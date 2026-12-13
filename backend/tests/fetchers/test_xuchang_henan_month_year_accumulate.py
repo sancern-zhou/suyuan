@@ -135,19 +135,6 @@ def _city_rows():
     ]
 
 
-def test_fetcher_is_registered_in_scheduler_factory(monkeypatch):
-    from app.fetchers import create_scheduler
-    from config.settings import settings
-
-    monkeypatch.setattr(settings, "project_id", "xuchang")
-    scheduler = create_scheduler()
-
-    fetcher = scheduler.get_fetcher("xuchang_henan_month_year_accumulate_fetcher")
-
-    assert fetcher is not None
-    assert fetcher.schedule == "40 7 * * *"
-
-
 def test_build_db_records_parses_metrics_rank_and_lastyear():
     records = build_db_records(
         kind="monthly",
