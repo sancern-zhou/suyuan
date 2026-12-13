@@ -104,10 +104,13 @@ class KnowledgeGraphQueryTool(LLMTool):
         )
         business_rules = self._unique_nested(chunks, "business_rules", "summary")
         graph_paths = self._unique_nested(chunks, "graph_paths", "relation_id")
+        summary = f"从 {len(kb_ids)} 个可读知识库召回 {len(chunks)} 个可追溯分块。"
+        if denied:
+            summary += f"另有 {len(denied)} 个知识库未检索，当前账号无权读取。"
         return {
-            "status": "success" if chunks else "failed",
-            "success": bool(chunks),
-            "summary": f"从 {len(kb_ids)} 个知识库召回 {len(chunks)} 个可追溯分块。",
+            "status": "partial" if denied else ("success" if chunks else "empty"),
+            "success": True,
+            "summary": summary,
             "data": {
                 "chunks": chunks,
                 "evidence_chunks": chunks,

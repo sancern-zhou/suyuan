@@ -539,13 +539,12 @@ class ExecutePostgresSQLQueryTool(LLMTool):
                 error=str(exc),
                 sql_preview=normalized_sql[:200],
             )
+            sqlstate = getattr(getattr(exc, "orig", None), "sqlstate", None)
+            hint = _cross_backend_hints_for_tables(referenced_tables) if sqlstate == "42P01" else ""
             return {
                 "success": False,
-                "data": [],
-                "summary": (
-                    f"查询失败: {exc}。字段不确定时请先调用 describe_table。"
-                    + _cross_backend_hints_for_tables(referenced_tables)
-                ),
+                "data": None,
+                "summary": f"数据库 {target_db} 查询失败，本次无法确认是否有匹配记录。{hint}",
             }
 
         data_shape = await self._build_data_shape(
@@ -555,10 +554,11 @@ class ExecutePostgresSQLQueryTool(LLMTool):
             referenced_tables,
             target_db,
         )
+        limit_match = re.search(r"\bLIMIT\s+(\d+)\s*;?\s*$", safe_sql, re.IGNORECASE)
         return self._format_result(
             rows,
-            normalized_sql,
-            effective_limit,
+            safe_sql,
+            int(limit_match.group(1)) if limit_match else None,
             context,
             database=target_db,
             data_shape=data_shape,
@@ -657,13 +657,23 @@ class ExecutePostgresSQLQueryTool(LLMTool):
         self,
         rows: list[dict[str, Any]],
         sql: str,
-        limit: int,
+        limit: Optional[int],
         context: Optional["ExecutionContext"],
         database: str = MAIN_DATABASE,
         data_shape: Optional[dict[str, Any]] = None,
     ) -> dict[str, Any]:
         columns = list(rows[0]) if rows else []
         suffix = shape_summary_suffix(data_shape)
+        hit_cap = limit is not None and len(rows) == limit
+        if hit_cap:
+            suffix += f"（命中 {limit} 行上限，可能还有匹配记录）"
+        query_metadata = {
+            "database": database,
+            "row_count": len(rows),
+            "columns": columns,
+            "row_limit": limit,
+            "result_is_likely_truncated": hit_cap,
+        }
         if context and len(rows) > 24:
             try:
                 data_id = context.save_data(
@@ -680,15 +690,16 @@ class ExecutePostgresSQLQueryTool(LLMTool):
                 )
                 sample = rows[:12] + rows[-12:]
                 return {
+                    "status": "success",
                     "success": True,
                     "data": sample,
                     "file_path": data_id,
                     "record_count": len(rows),
                     "count": len(rows),
                     "sample_count": len(sample),
-                    "summary": f"查询到 {len(rows)} 条记录，完整结果已保存，当前返回 24 条样例。{suffix}",
+                    "summary": f"本次返回的 {len(rows)} 条记录已全部保存，当前展示 24 条样例。{suffix}",
                     "data_shape": data_shape,
-                    "metadata": {"columns": columns, "externalized": True, "file_path": data_id},
+                    "metadata": {**query_metadata, "externalized": True, "file_path": data_id},
                 }
             except Exception as exc:
                 logger.warning("postgres_sql_externalize_failed", error=str(exc))
@@ -702,15 +713,16 @@ class ExecutePostgresSQLQueryTool(LLMTool):
             rows_warnings = []
 
         return {
+            "status": "success" if rows else "empty",
             "success": True,
             "data": rows,
             "record_count": len(rows),
             "count": len(rows),
-            "summary": f"查询到 {len(rows)} 条记录。{suffix}"
+            "summary": f"已在数据库 {database} 执行查询，匹配 {len(rows)} 条记录。{suffix}"
             + (f"；{rows_warnings[0]['message']}" if rows_warnings else ""),
             "warnings": rows_warnings,
             "data_shape": data_shape,
-            "metadata": {"columns": columns, "externalized": False},
+            "metadata": {**query_metadata, "externalized": False},
         }
 
     @staticmethod
