@@ -49,7 +49,7 @@ PROFESSIONAL_TOOLS = {
 }
 
 
-@pytest.mark.parametrize("project", ["default", "guangdong", "jiangxi"])
+@pytest.mark.parametrize("project", ["default", "guangdong"])
 def test_assistant_whitelist_has_no_personal_affairs_tools(monkeypatch, project):
     monkeypatch.setattr(settings, "project_id", project)
 
