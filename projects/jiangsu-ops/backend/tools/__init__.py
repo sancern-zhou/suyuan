@@ -105,6 +105,17 @@ def register_audit(registry, context):
         except ImportError as e:
             logger.warning("tool_import_failed", tool="jiangsu_fetch_event_judgment", error=str(e))
 
+    if is_project_tool_enabled(context, "legacy", "jiangsu_fetch_work_order_review_context"):
+        try:
+            from app.tools.jiangsu.workbench_review_context import (
+                JiangsuWorkOrderReviewContextTool,
+            )
+
+            registry.register(JiangsuWorkOrderReviewContextTool(), priority=51)
+            logger.info("tool_loaded", tool="jiangsu_fetch_work_order_review_context")
+        except ImportError as e:
+            logger.warning("tool_import_failed", tool="jiangsu_fetch_work_order_review_context", error=str(e))
+
     if any(is_project_tool_enabled(context, "legacy", tool_name) for tool_name in {
         "jiangsu_fetch_attendance_records", "jiangsu_fetch_station_directory",
         "jiangsu_query_operations_graph", "jiangsu_analyze_work_order_tracks",

@@ -43,6 +43,46 @@ from app.utils.path_config import (
 logger = structlog.get_logger(__name__)
 
 
+def _workbench_context(context) -> tuple[bool, Path | None]:
+    """Return whether this run is a bound workbench chat and its session output dir.
+
+    Workbench evidence collection is read-only with respect to the official
+    review package: the trusted runtime mode must be declared in the project's
+    admin workbench bindings, and output goes to the current user's session
+    directory.  No model-supplied switch can turn this on or off.
+    """
+    metadata = getattr(context, "runtime_metadata", {}) or {}
+    if metadata.get("scheduled_task") or metadata.get("agent_depth"):
+        return False, None
+    mode = str(getattr(context, "runtime_mode", "") or metadata.get("mode") or "")
+    if not mode:
+        return False, None
+    try:
+        from app.project_config.loader import load_project_context
+        from config.settings import settings
+
+        bindings = load_project_context(settings.project_id).manifest.backend.admin_workbench_modes
+    except Exception as exc:  # noqa: BLE001 - config errors must not turn on session mode
+        logger.warning("review_evidence_workbench_binding_unavailable", error=str(exc))
+        return False, None
+    if mode not in bindings:
+        return False, None
+    session_id = str(getattr(context, "session_id", "") or "")
+    if not session_id:
+        return False, None
+    sessions_root = get_sessions_dir().resolve()
+    session_root = (sessions_root / f"agent_session_{session_id}").resolve()
+    output_dir = (session_root / "workbench_evidence").resolve()
+    if not is_path_within(output_dir, [sessions_root]):
+        return False, None
+    output_dir.mkdir(parents=True, exist_ok=True)
+    return True, output_dir
+
+
+def _safe_order_folder_name(code: str) -> str:
+    return re.sub(r"[^0-9A-Za-z_-]+", "_", str(code or "")).strip("_") or "fault-order"
+
+
 async def _ods_rows(sql: str, *args: Any) -> list[dict[str, Any]]:
     """查询本地 jiangsu_ods 同步表(告警/质控工具链本地化的数据源)。
 
@@ -544,8 +584,23 @@ def _safe_fault_attachment_name(attachment: dict[str, Any], index: int) -> str:
     return f"{Path(safe_name).stem[:180 - len(suffix)]}{suffix}"
 
 
-def _fault_attachment_output_dir(raw_resource_path: str | None, order_code: str) -> Path:
-    safe_order_code = re.sub(r"[^0-9A-Za-z_-]+", "_", order_code).strip("_") or "fault-order"
+def _fault_attachment_output_dir(
+    raw_resource_path: str | None,
+    order_code: str,
+    *,
+    session_output_dir: Path | None = None,
+) -> Path:
+    safe_order_code = _safe_order_folder_name(order_code)
+    if session_output_dir is not None:
+        sessions_dir = get_sessions_dir().resolve()
+        base = Path(session_output_dir).resolve()
+        if not is_path_within(base, [sessions_dir]):
+            raise ValueError("工作台补查目录不在会话目录内")
+        output_dir = (base / "attachments" / safe_order_code).resolve()
+        if not is_path_within(output_dir, [base]):
+            raise ValueError("附件输出目录无效")
+        output_dir.mkdir(parents=True, exist_ok=True)
+        return output_dir
     if raw_resource_path:
         raw_path = resolve_agent_path(raw_resource_path)
         sessions_dir = get_sessions_dir().resolve()
@@ -585,12 +640,15 @@ async def _download_fault_order_attachments(
     raw_resource_path: str | None,
     order_code: str,
     tool_name: str,
+    session_output_dir: Path | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, int]]:
     if not attachments:
         return attachments, [], {"downloaded": 0, "failed": 0, "skipped": 0, "bytes": 0}
 
     try:
-        output_dir = _fault_attachment_output_dir(raw_resource_path, order_code)
+        output_dir = _fault_attachment_output_dir(
+            raw_resource_path, order_code, session_output_dir=session_output_dir
+        )
     except (OSError, ValueError) as exc:
         for attachment in attachments:
             attachment["download_status"] = "failed"
@@ -2757,9 +2815,12 @@ class JiangsuReviewEvidenceTool(LLMTool):
         raise ValueError(f"未找到与工单号 {working_order_code} 完全匹配的故障工单")
 
     async def _fetch_review_order_detail(self, order_code: str,
-                                         order_info: dict[str, Any] | None) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+                                         order_info: dict[str, Any] | None,
+                                         *, session_output_dir: Path | None = None,
+                                         ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         """抓取与源平台一致的工单详单（主表/处置过程/流程/附件），附件落盘审核附件目录。
 
+        工作台补查传 session_output_dir：附件落在当前用户会话目录，不写共享业务目录。
         失败时返回空 dict，工单信息退回清单条目，不阻断证据采集。
         """
         unique_code = str((order_info or {}).get("uniqueCode") or "").strip()
@@ -2783,23 +2844,28 @@ class JiangsuReviewEvidenceTool(LLMTool):
         attachments = compact_detail.get("attachments") or []
         if isinstance(attachments, list) and attachments:
             # raw_resource_path=None：附件落到 <registry>/work_order_review_attachments/<工单号>/，
-            # 与会话无关，供工单审核工作台跨会话展示。
+            # 与会话无关，供工单审核工作台跨会话展示；工作台补查改落会话目录。
             attachments, attachment_resources, _stats = await _download_fault_order_attachments(
                 api=api, attachments=attachments, raw_resource_path=None,
                 order_code=order_code, tool_name=self.name,
+                session_output_dir=session_output_dir,
             )
             compact_detail["attachments"] = attachments
         return compact_detail, attachment_resources
 
     async def _collect_order_context(self, order_code: str,
-                                     order_info: dict[str, Any] | None) -> tuple[dict[str, Any] | None, dict[str, Any], list[dict[str, Any]]]:
+                                     order_info: dict[str, Any] | None,
+                                     *, session_output_dir: Path | None = None,
+                                     ) -> tuple[dict[str, Any] | None, dict[str, Any], list[dict[str, Any]]]:
         """清单定位（如需）+ 详单与附件抓取；任何失败都降级为清单条目，不阻断证据采集。"""
         if not order_code:
             return order_info, {}, []
         try:
             if order_info is None:
                 order_info = await self._resolve_review_order(order_code)
-            detail, resources = await self._fetch_review_order_detail(order_code, order_info)
+            detail, resources = await self._fetch_review_order_detail(
+                order_code, order_info, session_output_dir=session_output_dir
+            )
             return order_info, detail, resources
         except Exception as exc:
             logger.warning("review_evidence_order_detail_failed",
@@ -2830,13 +2896,19 @@ class JiangsuReviewEvidenceTool(LLMTool):
             order_code = str(working_order_code or "").strip()
             if len(order_code) > 64:
                 raise ValueError("working_order_code 过长")
+            # 工作台补查由可信运行模式识别，模型无法通过参数切换正式/会话写入。
+            workbench_mode, workbench_output_dir = _workbench_context(context)
+            if workbench_mode and not order_code:
+                raise ValueError("工作台补查必须提供当前工单号，不能只按站点取证。")
 
             identifiers = [str(item).strip() for item in
                            (*(station_names or []), *(station_codes or []), *(unique_codes or []))
                            if str(item or "").strip()]
-            # 仅在缺少站点/监测项/时间窗时才回查工单，显式参数齐全时不做多余请求。
+            # 仅在缺少站点/监测项/时间窗时才回查工单；显式参数齐全时不做多余请求。
+            # 工作台必须回查，以便核对工单、站点与设备归属。
             needs_order = bool(order_code) and (
-                not identifiers or not start_time or not end_time or not str(pollutant or "").strip()
+                workbench_mode or not identifiers or not start_time or not end_time
+                or not str(pollutant or "").strip()
             )
             order_info: dict[str, Any] | None = await self._resolve_review_order(order_code) if needs_order else None
 
@@ -2865,6 +2937,23 @@ class JiangsuReviewEvidenceTool(LLMTool):
             else:
                 raise ValueError("请提供工单号（working_order_code），或同时提供单站点与时间范围")
             station = stations[0]
+
+            # 工单与站点归属校验：显式站点/编码与工单不一致时拒绝补查，
+            # 避免把别的站点数据挂到当前工单上。对照站只作关联证据，不改变本站。
+            if order_info is not None and identifiers:
+                order_station_code = str(
+                    order_info.get("stationCodeStr") or order_info.get("stationCode") or ""
+                ).strip()
+                order_unique_code = str(order_info.get("uniqueCode") or "").strip()
+                station_code = str(station.get("station_code") or "").strip()
+                unique_code = str(station.get("unique_code") or "").strip()
+                code_matches = bool(order_station_code) and station_code == order_station_code
+                unique_matches = bool(order_unique_code) and unique_code == order_unique_code
+                if not code_matches and not unique_matches:
+                    raise ValueError(
+                        f"显式站点（{station.get('station_name') or station_code}）"
+                        f"与工单 {order_code} 的站点不一致，不能作为该工单的补查证据。"
+                    )
 
             pollutant_source = "explicit"
             pollutant_code = str(pollutant or "").strip().upper()
@@ -2923,7 +3012,9 @@ class JiangsuReviewEvidenceTool(LLMTool):
                             end_dt.strftime("%Y-%m-%d %H:%M:%S"))
             # 源平台详单（主表/处置过程/流程/附件）与图表取证并行抓取。
             order_context_task = (
-                asyncio.ensure_future(self._collect_order_context(order_code, order_info))
+                asyncio.ensure_future(self._collect_order_context(
+                    order_code, order_info, session_output_dir=workbench_output_dir
+                ))
                 if order_code else None
             )
             band_result, weather_result, *module_results = await asyncio.gather(
@@ -2961,10 +3052,20 @@ class JiangsuReviewEvidenceTool(LLMTool):
                 + (f"、同城对比 {len(band)} 小时" if band else "、同城对比不可用")
                 + (f"、标注区间 {len(normalized_mark_areas)} 个" if normalized_mark_areas else "")
                 + self._module_summary_suffix(module_payloads)
-                + "；证据已在右侧「工单审核」工作台展开。"
+                + ("；本次为当前工单的会话内只读补查，未改写正式审核证据。"
+                   if workbench_mode else "；证据已在右侧「工单审核」工作台展开。")
             )
 
             # ---- 证据包拆分存储：index.json + sources/<name>.json（参照智能事件证据包） ----
+            official_entry: dict[str, Any] | None = None
+            if workbench_mode and order_code:
+                # 会话补查只读取正式条目作为来源版本参照，绝不改写它。
+                try:
+                    from app.services.jiangsu_work_order_review import get_order_entry
+
+                    official_entry = get_order_entry(order_code)
+                except (KeyError, OSError, ValueError):
+                    official_entry = None
             evidence = self._build_evidence_package(
                 order_code=order_code, order_info=order_info, order_detail=order_detail,
                 station=station,
@@ -2974,8 +3075,13 @@ class JiangsuReviewEvidenceTool(LLMTool):
                 weather_rows=weather_rows, weather_result=weather_result,
                 module_payloads=module_payloads,
                 mark_areas=normalized_mark_areas,
+                workbench_mode=workbench_mode,
+                official_entry=official_entry,
             )
-            package_entry, package_note = self._persist_evidence_package(evidence)
+            package_entry, package_note = self._persist_evidence_package(
+                evidence, workbench_mode=workbench_mode,
+                workbench_output_dir=workbench_output_dir,
+            )
             if package_note:
                 summary += package_note
 
@@ -3001,6 +3107,7 @@ class JiangsuReviewEvidenceTool(LLMTool):
                             "status": (package_entry or {}).get("status"),
                             "index_path": (package_entry or {}).get("index_path"),
                             "source_files": (package_entry or {}).get("source_files") or {},
+                            "persist_mode": "workbench_session" if workbench_mode else "official_review",
                         },
                         "modules": [{key: payload.get(key) for key in ("module", "status", "record_count", "truncated")}
                                     for payload in module_payloads],
@@ -3015,6 +3122,7 @@ class JiangsuReviewEvidenceTool(LLMTool):
                     "status": (package_entry or {}).get("status"),
                     "index_path": (package_entry or {}).get("index_path"),
                     "source_files": (package_entry or {}).get("source_files") or {},
+                    "persist_mode": "workbench_session" if workbench_mode else "official_review",
                 },
             }
             if order_code:
@@ -3037,7 +3145,9 @@ class JiangsuReviewEvidenceTool(LLMTool):
                                 band_result: dict[str, Any], weather_rows: list[dict[str, Any]],
                                 weather_result: dict[str, Any],
                                 module_payloads: list[dict[str, Any]],
-                                mark_areas: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+                                mark_areas: list[dict[str, Any]] | None = None,
+                                workbench_mode: bool = False,
+                                official_entry: dict[str, Any] | None = None) -> dict[str, Any]:
         """把本次取证结果整理为可拆分存储的证据包（sources 内含完整 data）。"""
         module_by_kind = {str(payload.get("module")): payload for payload in module_payloads
                           if isinstance(payload, dict)}
@@ -3085,6 +3195,18 @@ class JiangsuReviewEvidenceTool(LLMTool):
         comparison_summary = (
             f"本站 {pollutant_code} 逐时浓度（含 {comparison_code} 同站互证序列）"
             if comparison_code else f"本站 {pollutant_code} 逐时浓度")
+        station_hour_data = {
+            "unit": unit, "pollutant": pollutant_code,
+            # 与事件包字段对齐：该工具路径目标污染物由入参/工单推断，只有单元素
+            "pollutants": [pollutant_code] if pollutant_code else [],
+            "points": points,
+            "comparison_pollutant": comparison_code,
+            "comparison_points": comparison_points,
+            "extra_points": extra_points,
+            # 原始实况口径：data_type=0（未审核）。审核数据不得冒充原始监测值。
+            "data_type": 0,
+            "caliber": "raw_hour",
+        }
         sources: dict[str, dict[str, Any]] = {
             "work_order": {
                 "status": "success" if (order_data or detail) else "skipped",
@@ -3096,13 +3218,7 @@ class JiangsuReviewEvidenceTool(LLMTool):
                 "status": "success" if points else "empty",
                 "record_count": len(points),
                 "summary": comparison_summary,
-                "data": {"unit": unit, "pollutant": pollutant_code,
-                         # 与事件包字段对齐：该工具路径目标污染物由入参/工单推断，只有单元素
-                         "pollutants": [pollutant_code] if pollutant_code else [],
-                         "points": points,
-                         "comparison_pollutant": comparison_code,
-                         "comparison_points": comparison_points,
-                         "extra_points": extra_points},
+                "data": station_hour_data,
             },
             "band": {
                 "status": "success" if band else "empty",
@@ -3137,6 +3253,16 @@ class JiangsuReviewEvidenceTool(LLMTool):
                 "data": {key: value for key, value in payload.items()
                          if key not in ("module", "summary")},
             }
+        now_text = datetime.now().astimezone().isoformat(timespec="seconds")
+        official_reference: dict[str, Any] | None = None
+        if workbench_mode:
+            official_reference = {
+                "status": (official_entry or {}).get("status") or "无正式审核包",
+                "collected_at": (official_entry or {}).get("collected_at"),
+                "review_id": (official_entry or {}).get("review_id"),
+                "decision": (official_entry or {}).get("decision"),
+                "updated_at": (official_entry or {}).get("updated_at"),
+            }
         return {
             "working_order_code": order_code or None,
             "title": (order_data or {}).get("orderTitle"),
@@ -3146,13 +3272,107 @@ class JiangsuReviewEvidenceTool(LLMTool):
             "station": station,
             "window": {"start_time": start_text, "end_time": end_text},
             "mark_areas": mark_areas or [],
+            # 会话补查与正式审核包严格分开：来源版本、采集时刻、口径、覆盖范围。
+            "collection": {
+                "mode": "workbench_session" if workbench_mode else "official_review",
+                "collected_at": now_text,
+                "data_type": 0,
+                "caliber": "raw_hour",
+                "coverage": {
+                    "station_count": 1,
+                    "pollutant": pollutant_code,
+                    "start_time": start_text,
+                    "end_time": end_text,
+                    "hour_points": len(points),
+                    "weather_hours": len(weather_rows),
+                    "comparison_hours": len(band),
+                    "modules": {
+                        str(payload.get("module")): {
+                            "status": payload.get("status"),
+                            "record_count": payload.get("record_count"),
+                            "truncated": payload.get("truncated"),
+                        }
+                        for payload in module_payloads if isinstance(payload, dict)
+                    },
+                },
+                "difference_note": (
+                    "本次为工作台会话内只读补查，可能晚于正式审核包采集时刻；"
+                    "同一时间点数值不同时以采集时刻和来源分别说明，不覆盖正式证据。"
+                    if workbench_mode else None
+                ),
+            },
+            "official_reference": official_reference,
             "sources": sources,
         }
 
     @staticmethod
-    def _persist_evidence_package(evidence: dict[str, Any]) -> tuple[dict[str, Any] | None, str]:
+    def _persist_evidence_package(
+        evidence: dict[str, Any],
+        *,
+        workbench_mode: bool = False,
+        workbench_output_dir: Path | None = None,
+    ) -> tuple[dict[str, Any] | None, str]:
         if not evidence.get("working_order_code"):
             return None, "（未提供工单号，证据未持久化为审核包）"
+        if workbench_mode:
+            if workbench_output_dir is None:
+                return None, "（工作台补查目录不可用，证据未持久化）"
+            try:
+                from app.services.jiangsu_smart_event_store import (
+                    EVIDENCE_INDEX_NAME,
+                    EVIDENCE_SOURCES_DIRNAME,
+                    atomic_json,
+                    split_package,
+                    source_file_name,
+                )
+
+                # 会话补查用短目录名：data registry 绝对路径较长时，内容寻址的
+                # 64 位摘要目录会在 Windows 260 字符限制下写失败。
+                code_hash = hashlib.sha256(
+                    str(evidence.get("working_order_code")).encode("utf-8")
+                ).hexdigest()[:12]
+                folder = workbench_output_dir / f"{code_hash}-{uuid4().hex[:8]}"
+                package = dict(evidence)
+                package["schema_version"] = "jiangsu_workbench_evidence/v1"
+                package["persist_mode"] = "workbench_session"
+                index, source_data = split_package(package)
+                index_path = folder / EVIDENCE_INDEX_NAME
+                index["persisted_path"] = format_agent_path(index_path)
+                for name, data in source_data.items():
+                    atomic_json(
+                        folder / EVIDENCE_SOURCES_DIRNAME / source_file_name(name),
+                        {"event_id": None, "source": name, "data": data},
+                        readable=True,
+                        only_missing=True,
+                    )
+                atomic_json(index_path, index, readable=True, only_missing=True)
+                sources_dir = index_path.parent / EVIDENCE_SOURCES_DIRNAME
+                source_files = {
+                    name: format_agent_path(sources_dir / source_file_name(name))
+                    for name in source_data
+                    if (sources_dir / source_file_name(name)).exists()
+                }
+                entry = {
+                    "working_order_code": package.get("working_order_code"),
+                    "status": "会话补查（未写入正式审核包）",
+                    "collected_at": (package.get("collection") or {}).get("collected_at"),
+                    "index_path": format_agent_path(index_path),
+                    "source_files": source_files,
+                    "source_counts": {
+                        name: int((source or {}).get("record_count") or 0)
+                        for name, source in (package.get("sources") or {}).items()
+                    },
+                    "session_only": True,
+                }
+                return entry, (
+                    "；本次为工作台会话补查（只读），未写入正式审核证据包"
+                    f"（会话索引 {entry['index_path']}）"
+                )
+            except Exception as exc:  # 会话持久化失败不阻断图表与摘要
+                logger.warning("workbench_review_evidence_save_failed",
+                               working_order_code=evidence.get("working_order_code"),
+                               error=str(exc))
+                return None, f"（工作台补查证据保存失败：{exc}）"
         try:
             from app.services.jiangsu_work_order_review import save_evidence
 

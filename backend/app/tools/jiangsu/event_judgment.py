@@ -32,8 +32,27 @@ REVIEW_SUMMARY_FIELDS = (
     "status",
     "category",
     "execution_id",
+    "version",
     "updated_at",
 )
+
+# 证据目录：来源名 → 业务名。来自智能事件证据包（jiangsu_smart_event_digest）。
+EVIDENCE_TITLES = {
+    "monitoring": "本站小时监测",
+    "comparison": "区域对比与逐小时对齐",
+    "instrument_status": "仪器状态量程与异常点",
+    "environment": "站房动力环境历史",
+    "acquisition_alarm": "数采诊断告警明细",
+    "station_alarm": "站房设备告警统计",
+    "weather": "城市气象小时序列",
+    "compliance": "合规运维工单",
+    "qc_history": "质控严重记录",
+    "door": "门禁进出记录",
+    "video": "视频线索画面",
+}
+# 这些来源即使缺失也必须显式说明未接入/无结果，不能用推断补齐。
+NEVER_INFER_SOURCES = {"video", "door"}
+MAX_EVIDENCE_ITEMS = 60
 
 
 def _text(value: Any, limit: int) -> str:
@@ -73,6 +92,176 @@ def _history_of(event: dict[str, Any]) -> list[dict[str, Any]]:
         }
         for item in history[-MAX_HISTORY_ROUNDS:]
     ]
+
+
+def _review_version_entry(record: dict[str, Any], *, is_current: bool) -> dict[str, Any]:
+    human = record.get("human_decision") if isinstance(record.get("human_decision"), dict) else {}
+    return {
+        "version": record.get("version"),
+        "is_current": is_current,
+        "review_id": record.get("review_id"),
+        "decision": record.get("decision"),
+        "comment": _text(record.get("comment"), MAX_REVIEW_TEXT_CHARS),
+        "status": record.get("status"),
+        "updated_at": record.get("updated_at"),
+        "data_impact": [item for item in record.get("data_impact") or [] if isinstance(item, dict)][:MAX_CHECKS],
+        "human_decision": (
+            {
+                "action": human.get("action"),
+                "verdict": human.get("verdict"),
+                "comment": _text(human.get("comment"), MAX_REVIEW_TEXT_CHARS),
+                "actor": (human.get("actor") or {}).get("username"),
+                "occurred_at": human.get("occurred_at"),
+            }
+            if human else None
+        ),
+    }
+
+
+def _review_versions(record: dict[str, Any]) -> list[dict[str, Any]]:
+    history = [item for item in record.get("history") or [] if isinstance(item, dict)]
+    return [_review_version_entry(item, is_current=False) for item in reversed(history)] + [
+        _review_version_entry(record, is_current=True)
+    ]
+
+
+def _review_diff(current: dict[str, Any], previous: dict[str, Any] | None) -> dict[str, Any]:
+    if previous is None:
+        return {"previous_version": None, "changes": [], "comparable": False}
+    changes = []
+    for field, label in (
+        ("decision", "研判结论"),
+        ("comment", "关键原因"),
+        ("status", "审核状态"),
+        ("data_impact", "数据影响"),
+    ):
+        before, after = previous.get(field), current.get(field)
+        if before != after:
+            changes.append({"field": field, "label": label, "from": before, "to": after})
+    before_human = (previous.get("human_decision") or {}).get("action")
+    after_human = (current.get("human_decision") or {}).get("action")
+    if before_human != after_human:
+        changes.append({
+            "field": "human_decision", "label": "人工决定",
+            "from": before_human, "to": after_human,
+        })
+    return {
+        "previous_version": previous.get("version"),
+        "current_version": current.get("version"),
+        "comparable": True,
+        "changes": changes,
+    }
+
+
+def _source_status(source: dict[str, Any]) -> str:
+    status = str(source.get("status") or "").strip().lower()
+    count = int(source.get("record_count") or 0)
+    if source.get("truncated") or source.get("partial"):
+        return "truncated"
+    if status in {"failed", "error", "unavailable"}:
+        return "failed"
+    if status in {"not_connected", "not_supported", "disabled"}:
+        return "not_connected"
+    if status in {"empty", "skipped"}:
+        return "empty"
+    if count > 0:
+        return "success"
+    if status in {"success", "ok"}:
+        return "empty"
+    return "not_connected"
+
+
+def _evidence_catalog(event: dict[str, Any], limit: int) -> dict[str, Any]:
+    package = event.get("evidence_package") if isinstance(event.get("evidence_package"), dict) else {}
+    sources = package.get("sources") if isinstance(package.get("sources"), dict) else {}
+    catalog = []
+    for name, source in sources.items():
+        if not isinstance(source, dict):
+            continue
+        data = source.get("data") if isinstance(source.get("data"), dict) else {}
+        item = {
+            "name": name,
+            "title": EVIDENCE_TITLES.get(name, name),
+            "status": _source_status(source),
+            "record_count": int(source.get("record_count") or 0),
+            "summary": _text(source.get("summary"), 300),
+            "coverage": {},
+        }
+        for key in (
+            "station_codes", "scope", "district_name", "failures", "gaps",
+            "city_name", "valid_station_count", "missing_station_count",
+            "start_time", "end_time", "unit", "data_type", "granularity",
+        ):
+            if data.get(key) not in (None, "", [], {}):
+                item["coverage"][key] = data.get(key)
+        catalog.append(item)
+    covered = {item["name"] for item in catalog}
+    gaps = []
+    for name in sorted(NEVER_INFER_SOURCES - covered):
+        gaps.append({
+            "source": name,
+            "status": "not_connected",
+            "note": (
+                "视频结果未接入或本次无结果；不得推断画面内容。"
+                if name == "video" else
+                "门禁记录未接入或本次无结果；无门禁记录不等于无人到场。"
+            ),
+        })
+    for item in catalog:
+        if item["name"] in NEVER_INFER_SOURCES and item["status"] in {"empty", "failed", "not_connected"}:
+            gaps.append({
+                "source": item["name"],
+                "status": item["status"],
+                "note": (
+                    "视频结果为空/未接入/读取失败；不得推断画面内容。"
+                    if item["name"] == "video" else
+                    "门禁记录为空/未接入/读取失败；无记录不等于无人到场。"
+                ),
+            })
+        if item["status"] == "failed":
+            gaps.append({"source": item["name"], "status": "failed", "note": "该来源本次读取失败，不能当作反证。"})
+        elif item["status"] == "truncated":
+            gaps.append({"source": item["name"], "status": "truncated", "note": "该来源只返回部分记录，覆盖不完整。"})
+        elif item["status"] == "not_connected":
+            gaps.append({"source": item["name"], "status": "not_connected", "note": "该来源未接入或无可用结果，不能推断其内容。"})
+    return {
+        "available": bool(sources),
+        "persisted_path": package.get("persisted_path"),
+        "event_window": {
+            "start": event.get("event_start_time"),
+            "latest": event.get("latest_occurrence_time"),
+        },
+        "station": {
+            "site_name": event.get("site_name"),
+            "site_id": event.get("site_id"),
+        },
+        "sources": catalog[:MAX_EVIDENCE_ITEMS],
+        "gaps": gaps[:MAX_EVIDENCE_ITEMS],
+        "limit": limit,
+    }
+
+
+def _bounded_source(name: str, source: dict[str, Any], limit: int) -> dict[str, Any]:
+    data = source.get("data") if isinstance(source.get("data"), dict) else source.get("data")
+    if isinstance(data, dict):
+        bounded = {}
+        for key, value in data.items():
+            if isinstance(value, list):
+                bounded[key] = value[:limit]
+                if len(value) > limit:
+                    bounded[f"{key}_omitted"] = len(value) - limit
+            else:
+                bounded[key] = value
+        data = bounded
+    elif isinstance(data, list):
+        data = data[:limit]
+    return {
+        "source": name,
+        "status": _source_status(source),
+        "record_count": int(source.get("record_count") or 0),
+        "summary": _text(source.get("summary"), 300),
+        "data": data,
+    }
 
 
 def _review_of(record: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -183,11 +372,12 @@ class JiangsuEventJudgmentTool(LLMTool):
             function_schema={
                 "name": "jiangsu_fetch_event_judgment",
                 "description": (
-                    "按 event_id 读取智能事件的研判结论、审核记录与（可选）产出本次审核的执行过程。"
+                    "按 event_id 读取智能事件的研判结论、审核记录、历史审核版本、证据目录与（可选）执行过程摘要。"
                     "工作台对话浮窗会在每轮带上 work_item（含 subject_id 即 event_id），用户问“这个事件为什么这样判”"
-                    "“研判依据是什么”“上一轮结论是什么”时先调本工具，不要凭上下文里的工作项事实推断。"
+                    "“研判依据是什么”“上一轮结论是什么”“视频/门禁有没有结果”时先调本工具，不要凭上下文里的工作项事实推断。"
                     "event_id 取 work_item.subject_id 或事件中心返回的事件 ID，不要让用户提供。"
-                    "过程取不到时其余两段照常返回，回答时说明过程不可追溯即可。本工具只读，不能修改事件或提交审核。"
+                    "证据目录区分成功、空结果、部分缺失、失败和未接入；视频与门禁缺失时明确说明，不推断画面或到场。"
+                    "过程取不到时其余段照常返回，回答时说明过程不可追溯即可。本工具只读，不能修改事件或提交审核。"
                 ),
                 "parameters": {
                     "type": "object",
@@ -196,6 +386,33 @@ class JiangsuEventJudgmentTool(LLMTool):
                         "include_process": {
                             "type": "boolean",
                             "description": "是否附带产出本次审核的执行过程摘要，默认 true；只要结论时传 false",
+                        },
+                        "review_version": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "description": "要读取的审核历史版本；省略时读当前版本",
+                        },
+                        "include_versions": {
+                            "type": "boolean",
+                            "description": "是否返回全部审核版本列表，默认 true",
+                        },
+                        "include_diff": {
+                            "type": "boolean",
+                            "description": "是否返回所选版本与上一版本的差异，默认在指定版本时为 true",
+                        },
+                        "include_evidence": {
+                            "type": "boolean",
+                            "description": "是否返回证据目录与缺口，默认 true",
+                        },
+                        "evidence_source": {
+                            "type": "string",
+                            "description": "需要读取明细的证据来源名，如 weather、comparison、door、video、qc_history",
+                        },
+                        "limit": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 1000,
+                            "description": "证据明细的最大条数，默认 200",
                         },
                     },
                     "required": ["event_id"],
@@ -207,6 +424,12 @@ class JiangsuEventJudgmentTool(LLMTool):
         self,
         event_id: str,
         include_process: bool = True,
+        review_version: int | None = None,
+        include_versions: bool = True,
+        include_diff: bool | None = None,
+        include_evidence: bool = True,
+        evidence_source: str | None = None,
+        limit: int = 200,
         **_: Any,
     ) -> dict[str, Any]:
         event_id = str(event_id or "").strip()
@@ -223,8 +446,14 @@ class JiangsuEventJudgmentTool(LLMTool):
             "judgment": _judgment_of(event),
             "judgment_history": _history_of(event),
             "review": None,
+            "review_versions": [],
+            "selected_version": None,
+            "review_diff": None,
+            "evidence": None,
+            "evidence_detail": None,
             "process": [],
             "process_note": None,
+            "notes": [],
         }
         review_id = str(event.get("review_id") or "").strip()
         record: dict[str, Any] | None = None
@@ -234,6 +463,63 @@ class JiangsuEventJudgmentTool(LLMTool):
             # load_review 是同步函数（内部可能走 run_db），在 async 里必须落到线程。
             record = await asyncio.to_thread(task_review.load_review, review_id)
             data["review"] = _review_of(record)
+            if record and include_versions:
+                data["review_versions"] = _review_versions(record)
+            if record:
+                target = record
+                versions = _review_versions(record)
+                if review_version is not None:
+                    target = next(
+                        (item for item in versions if int(item.get("version") or 0) == int(review_version)),
+                        None,
+                    )
+                    if target is None:
+                        data["notes"].append(
+                            f"审核记录中没有版本 {review_version}；历史可能已截断，未用当前版本替代。"
+                        )
+                        target = None
+                if target is not None:
+                    data["selected_version"] = target
+                    # 默认给出与上一版的差异：这是"上一版为什么退回、这版改了什么"的关键依据。
+                    provide_diff = (
+                        include_diff if include_diff is not None
+                        else (review_version is not None or len(versions) > 1)
+                    )
+                    if provide_diff:
+                        ordered = versions
+                        current_version = int(target.get("version") or 0)
+                        position = next(
+                            (index for index, item in enumerate(ordered)
+                             if int(item.get("version") or 0) == current_version),
+                            None,
+                        )
+                        previous = (
+                            ordered[position - 1] if position is not None and position > 0 else None
+                        )
+                        data["review_diff"] = _review_diff(target, previous)
+                        if previous is None:
+                            data["notes"].append("所选版本没有更早的历史版本，无法列出差异。")
+        if record is None:
+            data["notes"].append("该事件暂无正式审核记录；不能把历史对话或上一轮研判当作当前审核结论。")
+
+        evidence_limit = max(1, min(int(limit or 200), 1000))
+        if include_evidence:
+            data["evidence"] = _evidence_catalog(event, evidence_limit)
+            if not data["evidence"]["available"]:
+                data["notes"].append(
+                    "该事件没有可定位的证据包；视频、门禁、气象等来源均无法核实，不得推断其内容。"
+                )
+        if evidence_source:
+            package = event.get("evidence_package") if isinstance(event.get("evidence_package"), dict) else {}
+            sources = package.get("sources") if isinstance(package.get("sources"), dict) else {}
+            source = sources.get(evidence_source)
+            if not isinstance(source, dict):
+                data["notes"].append(
+                    f"证据来源 {evidence_source} 未接入或本次无结果；"
+                    "视频/门禁不得推断，其他来源只能记为证据缺口。"
+                )
+            else:
+                data["evidence_detail"] = _bounded_source(evidence_source, source, evidence_limit)
 
         from app.services.jiangsu_smart_event_brief import judgment_brief, render_judgment_brief, round_ledger
 
@@ -282,6 +568,14 @@ class JiangsuEventJudgmentTool(LLMTool):
         if data["judgment_history"]:
             parts.append(f"，另有 {len(data['judgment_history'])} 轮历史结论")
         parts.append("；" + ("附审核记录" if data["review"] else "暂无审核记录"))
+        if data.get("review_versions"):
+            parts.append(f"，共 {len(data['review_versions'])} 个审核版本")
+        if data.get("review_diff"):
+            parts.append(f"，版本差异 {len(data['review_diff'].get('changes') or [])} 处")
+        if data.get("evidence"):
+            gaps = len(data["evidence"].get("gaps") or [])
+            parts.append(f"，证据来源 {len(data['evidence'].get('sources') or [])} 个"
+                         + (f"、缺口 {gaps} 项" if gaps else ""))
         if data["process"]:
             parts.append(f"，过程摘要 {len(data['process'])} 步")
         elif data["process_note"]:

@@ -230,3 +230,131 @@ def test_judgment_is_read_only_tool():
     assert tool.category.value == "query"
     assert tool.is_read_only() is True
     assert tool.get_function_schema()["name"] == "jiangsu_fetch_event_judgment"
+
+# ---- P0-04：证据目录、缺口说明与审核版本 ----
+
+def _evidence_review(**overrides):
+    v1 = _review(version=1, decision="reject", comment="证据不足",
+                 human_decision={"action": "feedback_fail", "comment": "请核对门禁与视频",
+                                 "actor": {"username": "审核员"}, "occurred_at": "2026-12-04T12:00:00+08:00"})
+    v2 = _review(version=2, decision="approve", comment="已核对门禁与气象，维持归档建议。",
+                 history=[v1])
+    v2.update(overrides)
+    return v2
+
+
+def _event_with_evidence():
+    package = {
+        "persisted_path": "backend_data_registry/jiangsu_smart_events/packages/EVT-1/index.json",
+        "sources": {
+            "monitoring": {"status": "success", "record_count": 24,
+                           "data": {"start_time": "2026-12-04 00:00:00", "end_time": "2026-12-04 23:00:00",
+                                    "station_codes": ["3077A"], "unit": "μg/m³", "data_type": 0}},
+            "comparison": {"status": "success", "record_count": 20, "truncated": True,
+                           "data": {"station_codes": ["3078A", "3079A"], "scope": "same_district",
+                                    "valid_station_count": 2, "failures": ["3079A 10 时缺测"]}},
+            "weather": {"status": "success", "record_count": 24, "data": {"city_name": "泰州市"}},
+            "door": {"status": "empty", "record_count": 0, "data": {}},
+            "qc_history": {"status": "failed", "record_count": 0, "data": {}},
+        },
+    }
+    return _event(evidence_package=package)
+
+
+@pytest.mark.asyncio
+async def test_evidence_catalog_reports_status_and_never_infer_gaps(patch_services):
+    patch_services(event=_event_with_evidence(), review=_evidence_review())
+    result = await JiangsuEventJudgmentTool().execute(event_id="EVT-1")
+
+    evidence = result["data"]["evidence"]
+    by_name = {item["name"]: item for item in evidence["sources"]}
+    assert by_name["monitoring"]["status"] == "success"
+    assert by_name["monitoring"]["coverage"]["station_codes"] == ["3077A"]
+    assert by_name["monitoring"]["coverage"]["data_type"] == 0
+    assert by_name["comparison"]["status"] == "truncated"
+    assert by_name["comparison"]["coverage"]["failures"] == ["3079A 10 时缺测"]
+    assert by_name["door"]["status"] == "empty"
+    assert by_name["qc_history"]["status"] == "failed"
+    gaps = {(item["source"], item["status"]): item["note"] for item in evidence["gaps"]}
+    assert "无记录不等于无人到场" in gaps[("door", "empty")]
+    assert "读取失败" in gaps[("qc_history", "failed")]
+    assert "覆盖不完整" in gaps[("comparison", "truncated")]
+    # 未接入来源显式报告：video 不在包里，也不得推断画面。
+    assert ("video", "not_connected") in gaps
+    assert "不得推断画面" in gaps[("video", "not_connected")]
+
+
+@pytest.mark.asyncio
+async def test_event_without_package_reports_no_inference(patch_services):
+    patch_services(event=_event(), review=_review())
+    result = await JiangsuEventJudgmentTool().execute(event_id="EVT-1")
+
+    evidence = result["data"]["evidence"]
+    assert evidence["available"] is False
+    assert any("没有可定位的证据包" in note for note in result["data"]["notes"])
+    assert {item["source"] for item in evidence["gaps"]} >= {"video", "door"}
+
+
+@pytest.mark.asyncio
+async def test_evidence_source_detail_is_bounded(patch_services):
+    package = {
+        "persisted_path": "backend_data_registry/x/index.json",
+        "sources": {
+            "monitoring": {"status": "success", "record_count": 5,
+                           "data": {"points": list(range(5)), "unit": "μg/m³"}},
+        },
+    }
+    patch_services(event=_event(evidence_package=package), review=_review())
+    result = await JiangsuEventJudgmentTool().execute(
+        event_id="EVT-1", evidence_source="monitoring", limit=3
+    )
+
+    detail = result["data"]["evidence_detail"]
+    assert detail["data"]["points"] == [0, 1, 2]
+    assert detail["data"]["points_omitted"] == 2
+    assert detail["data"]["unit"] == "μg/m³"
+
+
+@pytest.mark.asyncio
+async def test_unknown_evidence_source_reports_gap(patch_services):
+    patch_services(event=_event_with_evidence(), review=_review())
+    result = await JiangsuEventJudgmentTool().execute(event_id="EVT-1", evidence_source="video")
+
+    assert result["data"]["evidence_detail"] is None
+    assert any("未接入或本次无结果" in note for note in result["data"]["notes"])
+
+
+@pytest.mark.asyncio
+async def test_review_versions_and_diff_are_selectable(patch_services):
+    patch_services(event=_event_with_evidence(), review=_evidence_review())
+    tool = JiangsuEventJudgmentTool()
+
+    current = await tool.execute(event_id="EVT-1")
+    versions = current["data"]["review_versions"]
+    assert [item["version"] for item in versions] == [1, 2]
+    assert versions[-1]["is_current"] is True
+    assert versions[0]["human_decision"]["comment"] == "请核对门禁与视频"
+
+    old = await tool.execute(event_id="EVT-1", review_version=1)
+    assert old["data"]["selected_version"]["version"] == 1
+    # 最老版本没有更早历史：如实说明不可比，不拿当前版本顶替。
+    assert old["data"]["review_diff"]["comparable"] is False
+    assert any("没有更早的历史版本" in note for note in old["data"]["notes"])
+
+    # 当前版本与上一版的差异解释"这版改变了什么"；上一版的人工反馈解释"为什么退回"。
+    current_diff = current["data"]["review_diff"]
+    assert current_diff["comparable"] is True
+    changed = {item["field"]: item for item in current_diff["changes"]}
+    assert changed["decision"]["from"] == "reject"
+    assert changed["decision"]["to"] == "approve"
+    assert changed["human_decision"]["from"] == "feedback_fail"
+
+
+@pytest.mark.asyncio
+async def test_missing_review_version_is_not_replaced(patch_services):
+    patch_services(event=_event(), review=_evidence_review())
+    result = await JiangsuEventJudgmentTool().execute(event_id="EVT-1", review_version=9)
+
+    assert result["data"]["selected_version"] is None
+    assert any("没有版本 9" in note for note in result["data"]["notes"])
+    assert "未用当前版本替代" in " ".join(result["data"]["notes"])
