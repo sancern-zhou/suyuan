@@ -153,11 +153,17 @@ function onKeydown(event) {
   void send()
 }
 
-async function send() {
+function send() {
   const query = draft.value.trim()
-  if (!query) return
-  error.value = ''
+  if (!query || policy.value.readOnly) return
   draft.value = ''
+  return sendQuery(query)
+}
+
+defineExpose({ sendQuery })
+async function sendQuery(query) {
+  if (!query || policy.value.readOnly) return
+  error.value = ''
   stickToBottom.value = true
   try {
     await handleSend({ query, agentMode: props.agentMode, workItem: props.workItem })
