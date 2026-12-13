@@ -62,13 +62,28 @@ def test_tool_dual_whitelist_disjoint_and_schema_resolution():
 
     tool_cls = sql_tool_module.ExecuteGuangdongMartSQLTool
     assert tool_cls._schema_of("mart_work_order_analysis") == "guangdong_mart"
-    assert tool_cls._schema_of("rf_m_membraneweighing") == "guangdong_ods"
-    assert tool_cls._schema_of("rf_q_pmpressure") == "guangdong_ods"
+    assert tool_cls._schema_of("sup_mtc_device") == "guangdong_ods"
+    # source_only 表按访问策略退出本地两套白名单，只经源库直查
+    assert tool_cls._schema_of("rf_m_membraneweighing") is None
     assert tool_cls._schema_of("not_a_table") is None
 
     allowed = set(tool_cls().sql_validator.ALLOWED_TABLES)
-    assert "rf_hy_environmenthumidity" in allowed
-    assert "sec_checkscore_sxnew" in allowed
+    assert "sup_mtc_device" in allowed
+
+
+def test_source_only_tables_leave_local_whitelists_but_stay_queryable():
+    """访问策略不变式：source_only 表退出本地白名单，但必须仍在源库直查白名单内。"""
+    from app.tools.query.guangdong_ops_source_contract import build_guangdong_ops_contract
+    from app.tools.query.guangdong_ops_sql_query import tool as sql_tool_module
+
+    source_whitelist = {name.lower() for name in build_guangdong_ops_contract().allowed_tables}
+    local = set(sql_tool_module.MART_TABLES) | set(sql_tool_module.ODS_TABLES)
+    for table in (
+        "rf_hy_environmenthumidity", "sec_checkscore_sxnew",
+        "rf_m_membraneweighing", "rf_q_pmpressure", "sys_departmentstation",
+    ):
+        assert table not in local
+        assert table in source_whitelist
 
 
 def test_layered_datasets_brief_has_summary_and_full_has_guide():
@@ -81,6 +96,9 @@ def test_layered_datasets_brief_has_summary_and_full_has_guide():
     docs = {}
     yaml_dir = gen_tool_contract.YAML_DIR
     for fn in sorted(yaml_dir.glob("*.yaml")):
+        # 下划线前缀 = 契约登记文件（如 _source_table_registry.yaml），非 dataset，生成器同样跳过
+        if fn.name.startswith("_"):
+            continue
         docs[fn.stem] = gen_tool_contract.load_yaml(str(fn))
     layered = [t for t, d in docs.items() if d.get("detail") == "brief"]
     assert layered, "契约分层未生效：没有任何 detail: brief 表"

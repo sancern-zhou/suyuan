@@ -18,6 +18,13 @@ import structlog
 from app.tools.base.tool_interface import LLMTool, ToolCategory
 from app.tools.guangdong.component_query.component_station_resolver import resolve_component_station
 from app.tools.guangdong.component_query.vocs_api_client import get_voc_api_client
+from app.tools.guangdong.component_query.result_envelope import (
+    client_failure_result,
+    empty_result,
+    externalization_note,
+    failed_result,
+    scope_text,
+)
 from app.utils.query_window_limits import describe_span_rule, describe_time_granularity
 
 if TYPE_CHECKING:
@@ -115,6 +122,11 @@ class GetVOCsDataTool(LLMTool):
             granularity_raw = 1
         table_type_value = int(granularity_raw)
 
+        scope = scope_text(
+            station, code, start_time, end_time,
+            data_type=data_type, granularity=table_type_value,
+        )
+
         logger.info(
             "voc_categories_query_start",
             station=station,
@@ -139,12 +151,11 @@ class GetVOCsDataTool(LLMTool):
 
         # 检查API调用结果
         if not api_result.get("success"):
-            return {
-                "success": False,
-                "error": api_result.get("error", "Unknown API error"),
-                "station": station,
-                "code": code
-            }
+            logger.error("voc_categories_api_call_failed", error=api_result.get("error"))
+            return client_failure_result(
+                api_result, station=station, code=code,
+                start_time=start_time, end_time=end_time,
+            )
 
         api_response = api_result.get("api_response")
         logger.info("voc_categories_api_response", response=str(api_response))
@@ -157,19 +168,23 @@ class GetVOCsDataTool(LLMTool):
             prop_data = result.get("resultDataProp", [])
             avg_prop = result.get("resultAvgProp", [])
 
+            # 审计 G2：查询正常完成但零行 → empty
             if not records:
-                return {
-                    "success": False,
-                    "error": "No VOCs category records found",
-                    "station": station,
-                    "code": code
-                }
+                return empty_result(
+                    summary=f"已查询{scope}，VOCs类别数据匹配 0 条。",
+                    station=station,
+                    code=code,
+                    extra_metadata={
+                        "data_type": data_type,
+                        "time_granularity": table_type_value,
+                        "row_count": 0,
+                    },
+                )
 
             # 标准化数据格式
             standardized_records = self._standardize_voc_data(records)
 
             # 数据外部化：下游PMF依赖file_path，即使只有24小时数据也需要保存引用。
-            file_path = None
             file_path = None
             sample_data = standardized_records
 
@@ -185,7 +200,8 @@ class GetVOCsDataTool(LLMTool):
                         "start_time": start_time,
                         "end_time": end_time,
                         "record_count": len(standardized_records),
-                        "table_type": table_type,
+                        # 审计 G8：落盘血缘记录归一后的实际粒度
+                        "table_type": table_type_value,
                         "data_type": data_type
                     }
                 )
@@ -206,22 +222,22 @@ class GetVOCsDataTool(LLMTool):
                 logger.warning("voc_categories_save_failed", error=str(save_error))
                 file_path = None
 
-            # 构建返回消息
-            if file_path:
-                summary_msg = f"成功获取{len(standardized_records)}条VOCs类别数据（已保存数据引用，返回样本{len(sample_data)}条）"
-            else:
-                summary_msg = f"成功获取{len(standardized_records)}条VOCs类别数据"
+            # 构建返回消息（审计 G3/G4：summary 写执行范围与采样/落盘事实，要点进 metadata）
+            summary_msg = (
+                f"已查询{scope}，获取 {len(standardized_records)} 条VOCs类别数据"
+                f"（{externalization_note(file_path, len(standardized_records), len(sample_data))}）。"
+            )
 
             return {
+                "status": "success",
                 "success": True,
                 "data": sample_data,
-                "file_path": file_path,
                 "file_path": file_path,
                 "count": len(standardized_records),
                 "sample_count": len(sample_data),
                 "station": station,
                 "code": code,
-                "table_type": table_type,
+                "table_type": table_type_value,
                 "data_type": data_type,
                 "avg_data": avg_data,
                 "prop_data": prop_data,
@@ -234,19 +250,25 @@ class GetVOCsDataTool(LLMTool):
                     "station_name": station,
                     "station": station,
                     "code": code,
+                    "data_type": data_type,
+                    "time_granularity": table_type_value,
                     "total_count": len(standardized_records),
-                    "externalized": file_path is not None
+                    "sample_count": len(sample_data),
+                    "externalized": file_path is not None,
+                    "avg_data": avg_data,
+                    "prop_data": prop_data,
+                    "avg_prop": avg_prop,
                 }
             }
 
         except Exception as e:
             logger.error("voc_categories_query_failed", error=str(e))
-            return {
-                "success": False,
-                "error": str(e),
-                "station": station,
-                "code": code
-            }
+            return failed_result(
+                error=str(e),
+                summary=f"{scope} 查询执行失败：结果解析异常。",
+                station=station,
+                code=code,
+            )
 
     def _standardize_voc_data(self, records: List[Dict]) -> List[Dict]:
         """标准化VOCs数据格式"""

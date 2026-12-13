@@ -116,14 +116,16 @@ async def test_postgres_rejected_sql_is_failed_with_null_data():
 @pytest.mark.asyncio
 async def test_weather_unclassified_failure_never_leaks_raw_exception(monkeypatch):
     tool = GetWeatherDataTool()
-
+    # 本部署（广东）城市目录无南京市：城市需在当前目录内可解析，才能走到 _query_era5
+    # 的异常路径（未解析城市走的是聚合层 failed，测不到未分类异常信封）
     async def failing(*args, **kwargs):
         raise RuntimeError(LEAKING_MESSAGE)
 
     monkeypatch.setattr(tool, "_query_era5", failing)
+    monkeypatch.setattr(tool, "history", None)
 
     result = await tool.execute(
-        context=None, data_type="era5", cities=["南京市"],
+        context=None, data_type="era5", cities=["广州市"],
         start_time="2026-08-01T00:00:00", end_time="2026-08-01T23:59:59",
     )
 

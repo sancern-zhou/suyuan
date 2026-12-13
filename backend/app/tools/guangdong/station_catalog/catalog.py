@@ -221,17 +221,23 @@ async def _fetch_catalog() -> dict[str, Any]:
     )
     try:
         station_rows = [dict(row) for row in await conn.fetch(_STATION_SQL)]
+        roster_missing = False
         try:
             manager_rows = [dict(row) for row in await conn.fetch(_MANAGER_SQL)]
         except asyncpg.UndefinedTableError:
             manager_rows = []
+            roster_missing = True
             logger.warning(
                 "guangdong_station_catalog_bridge_missing",
                 hint="dim_station_user 未建表，先在部署机执行同步与 dbt run -s dim_station_user",
             )
     finally:
         await conn.close()
-    return build_catalog(station_rows, manager_rows)
+    catalog = build_catalog(station_rows, manager_rows)
+    if roster_missing:
+        # P-A1-6：桥表缺表属质量缺口，随快照透传给工具结果（缓存/重建同样携带）
+        catalog["manager_roster_missing"] = True
+    return catalog
 
 
 async def load_catalog(refresh: bool = False) -> dict[str, Any]:
@@ -404,3 +410,29 @@ def available_cities(catalog: dict[str, Any]) -> list[str]:
         if city and city not in cities:
             cities.append(city)
     return cities
+
+
+def directory_names(catalog: dict[str, Any]) -> list[str]:
+    """目录内全部站点名称（供相近候选召回，不额外请求数据源）。"""
+    return [
+        station["station_name"]
+        for station in iter_stations(catalog)
+        if station.get("station_name")
+    ]
+
+
+def find_unresolved(
+    items: list[dict[str, Any]],
+    station_names: Any = None,
+    station_codes: Any = None,
+) -> list[str]:
+    """传入但未命中任何结果条目的名称/编码（按输入顺序，名称在前）。"""
+
+    unresolved: list[str] = []
+    for name in _clean(station_names):
+        if not any(_name_hit(station, [name]) for station in items):
+            unresolved.append(name)
+    for code in _clean(station_codes):
+        if not any(_code_hit(station, [code]) for station in items):
+            unresolved.append(code)
+    return unresolved

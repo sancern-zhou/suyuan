@@ -11,6 +11,13 @@ from app.config.weather_targets import (
 from app.tools.query.get_weather_data.tool import GetWeatherDataTool
 
 
+def _tool_without_history_backfill() -> GetWeatherDataTool:
+    """配置了城市历史补采的项目会先真实读库检查覆盖度；固定输入用例只验证城市聚合逻辑。"""
+    tool = GetWeatherDataTool()
+    tool.history = None
+    return tool
+
+
 def test_shared_catalog_resolves_city_alias_and_drives_fetch_targets():
     # 当前部署（广东）城市目录只维护 21 个地级市
     guangzhou = resolve_weather_city_target("广州")
@@ -38,7 +45,7 @@ def test_weather_tool_schema_accepts_single_and_multiple_cities():
 
 @pytest.mark.asyncio
 async def test_era5_city_query_uses_shared_catalog_and_reports_partial_result(monkeypatch):
-    tool = GetWeatherDataTool()
+    tool = _tool_without_history_backfill()
     calls = []
 
     async def fake_query_era5(context, lat, lon, start_time, end_time, city=None):
@@ -74,7 +81,7 @@ async def test_era5_city_query_uses_shared_catalog_and_reports_partial_result(mo
 
 @pytest.mark.asyncio
 async def test_era5_city_query_distinguishes_empty_and_failed_cities(monkeypatch):
-    tool = GetWeatherDataTool()
+    tool = _tool_without_history_backfill()
 
     # 广东城市目录无南京/苏州，按当前部署目录换成广州（零行）/ 佛山（失败）
     async def fake_query_era5(context, lat, lon, start_time, end_time, city=None):

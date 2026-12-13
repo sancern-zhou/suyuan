@@ -404,8 +404,7 @@ class GuangdongOpsSQLQueryTool(ExecuteOpsSQLQueryTool):
             "describe_mode": mode or result.get("mode") or ("table" if describe_table and result.get("success") else None),
             "elapsed_ms": int((time.monotonic() - started) * 1000),
             "row_count": metadata.get("row_count", result.get("count")),
-            "truncated": metadata.get("truncated"),
-            "coverage_status": metadata.get("coverage_status"),
+            "truncated": metadata.get("truncated", metadata.get("result_is_likely_truncated")),
             "success": result.get("success"),
         }
         if result.get("success"):

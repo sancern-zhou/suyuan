@@ -17,6 +17,20 @@ from app.tools.guangdong.component_station_catalog.provider import load_capabili
 from app.tools.guangdong.component_query.particulate_geo_matcher import get_particulate_geo_matcher
 
 
+def _failed_envelope(error: str, summary: str) -> Dict[str, Any]:
+    """解析失败的统一信封（审计 G1/G5）：error 保留完整文案与站点目录（自身
+    生成的目录文本、无连接信息，不脱敏截断），显式 status/data 不依赖适配层默认。
+    """
+    return {
+        "status": "failed",
+        "success": False,
+        "data": None,
+        "error": error,
+        "summary": summary,
+        "metadata": {},
+    }
+
+
 def available_station_text() -> str:
     """全部可用组分站点的 `站点名=编码` 文本（按编码排序）。"""
     matcher = get_particulate_geo_matcher()
@@ -61,49 +75,50 @@ def resolve_component_station(
         names = [str(station).strip()]
 
     if len(names) > 1:
-        return None, None, {
-            "success": False,
-            "error": (
+        return None, None, _failed_envelope(
+            (
                 "一次只支持查询一个组分站点；请在同一轮对多个站点并行多次调用本工具。"
                 f"本次收到 {len(names)} 个站点：{'、'.join(names)[:120]}"
             ),
-        }
+            f"一次只支持查询一个组分站点，本次收到 {len(names)} 个，查询未执行。",
+        )
 
     if not names:
         if code:
             return None, str(code).strip(), None
-        return None, None, {
-            "success": False,
-            "error": (
+        return None, None, _failed_envelope(
+            (
                 "必须提供组分站点名称 station（或站点编码 code）。"
                 f"可用组分站点：{available_station_text()}"
             ),
-        }
+            "未提供组分站点名称或编码，查询未执行。",
+        )
 
     name = names[0]
     matcher = get_particulate_geo_matcher()
     matched_name = resolve_station_name(matcher, name)
     if not matched_name:
-        return None, None, {
-            "success": False,
-            "error": (
+        return None, None, _failed_envelope(
+            (
                 f"站点 '{name}' 不在超级站组分站点清单中，不要用城市名或常规监测站名代替。"
                 f"可用组分站点：{available_station_text()}"
             ),
-        }
+            f"站点 '{name}' 未匹配到组分站点清单，查询未执行；可用组分站点见 error 字段。",
+        )
 
     resolved_code = str(code).strip() if code else matcher.station_codes[matched_name]
     if require_domain:
         capabilities = load_capability_map()
         if require_domain not in capabilities.get(matched_name, ()):
-            return None, None, {
-                "success": False,
-                "error": (
+            return None, None, _failed_envelope(
+                (
                     f"组分站 '{matched_name}'（{resolved_code}）无该类组分监测能力"
                     "（接口只会返回占位空值，不代表该时段无数据）。"
                     f"具备该能力的组分站：{_capable_station_text(require_domain)}。"
                 ),
-            }
+                f"组分站 '{matched_name}' 无该类组分监测能力，查询未执行；"
+                "有能力站点见 error 字段。",
+            )
     return matched_name, resolved_code, None
 
 

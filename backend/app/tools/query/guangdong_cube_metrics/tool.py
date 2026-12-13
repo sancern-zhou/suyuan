@@ -26,6 +26,7 @@ from typing import Any, Dict, List, Optional, Tuple, TYPE_CHECKING
 import structlog
 
 from app.tools.base.tool_interface import LLMTool, ToolCategory
+from app.tools.guangdong.query_result_status import sanitize_error_text
 from app.services.semantic_governance import (
     build_query,
     build_semantic_context,
@@ -262,7 +263,7 @@ class GuangdongQueryMetricsTool(LLMTool):
         catalog = load_catalog(CATALOG_PATH)
         cube, err = self._validate(catalog, measures, dimensions, time_dimension, filters)
         if err:
-            return {"success": False, "data": None, "summary": f"参数校验失败: {err}"}
+            return self._failure(f"参数校验失败: {err}")
 
         requested_limit = min(limit or self.DEFAULT_LIMIT, self.MAX_LIMIT)
         # 多取一行用于判定结果是否被截断
@@ -308,7 +309,14 @@ class GuangdongQueryMetricsTool(LLMTool):
                 )
                 sample_data = results[:12] + results[-12:]
 
+            semantic_context_value = build_semantic_context(
+                catalog.get("version", 0), entry, requested_metrics,
+                data_as_of=data_as_of_value, include_data_as_of=True,
+                quality_status=quality, quality_checks=quality_checks,
+            )
             payload = {
+                # 零行是合法结果（已执行匹配 0 行）→ empty；统计零值是 1 行 → success。
+                "status": "empty" if row_count == 0 else "success",
                 "success": True,
                 "data": sample_data,
                 "file_path": file_path,
@@ -319,16 +327,29 @@ class GuangdongQueryMetricsTool(LLMTool):
                 "cube": cube,
                 "data_as_of": data_as_of_value,
                 "quality_status": quality,
-                "semantic_context": build_semantic_context(
-                    catalog.get("version", 0), entry, requested_metrics,
-                    data_as_of=data_as_of_value, include_data_as_of=True,
-                    quality_status=quality, quality_checks=quality_checks,
-                ),
+                "semantic_context": semantic_context_value,
+                # 适配层对带 data 的结果只透传白名单顶层键；关键限制在这里放一份模型可见副本。
+                "metadata": {
+                    "tool_name": self.tool_name,
+                    "row_count": row_count,
+                    "sample_count": len(sample_data),
+                    "limit": requested_limit,
+                    "truncated": truncated,
+                    "cube": cube,
+                    "data_as_of": data_as_of_value,
+                    "quality_status": quality,
+                    "semantic_context": semantic_context_value,
+                },
                 "summary": (
                     f"返回 {row_count} 行（数据截至 {data_as_of_value}，"
                     f"质量状态：{quality}）"
+                    + (f"；全量已保存至 {file_path}，此处展示 {len(sample_data)} 条样例"
+                       if file_path else "")
                     + (f"；已达返回上限 {requested_limit} 行，结果被截断，匹配行数更多"
                        if truncated else "")
+                    if row_count else
+                    f"已查询 Cube {cube}（{', '.join(measures or [])}），"
+                    f"匹配 0 行（数据截至 {data_as_of_value}，质量状态：{quality}）"
                 ),
             }
             contract_errors = validate_result(CONTRACT, "metric_query", payload)
@@ -339,10 +360,24 @@ class GuangdongQueryMetricsTool(LLMTool):
             status = "error"
             error = f"{type(exc).__name__}: {exc}"
             logger.warning("guangdong_query_metrics_failed", error=error)
-            return {"success": False, "data": [], "summary": f"查询失败: {error}"}
+            return self._failure(
+                f"查询失败: {sanitize_error_text(error)}，本次无法确认是否有匹配记录。",
+                error_type=type(exc).__name__,
+            )
         finally:
             await self._audit(context, cube, query, row_count, status, error,
                               truncated, int((time.monotonic() - started) * 1000))
+
+    def _failure(self, summary: str, **metadata: Any) -> Dict[str, Any]:
+        """失败信封。五个核心字段必须齐全：适配层只对齐备 metadata 的结果原样放行，
+        缺了就会走转换分支，data: None 到不了模型。"""
+        return {
+            "status": "failed",
+            "success": False,
+            "data": None,
+            "metadata": {"tool_name": self.tool_name, **metadata},
+            "summary": summary,
+        }
 
     async def _describe(self, context, describe_cube: str) -> Dict[str, Any]:
         """语义目录按需获取（'cubes' 索引 或 单 Cube 全成员），不执行数据查询。"""
@@ -353,6 +388,7 @@ class GuangdongQueryMetricsTool(LLMTool):
             if describe_cube.lower() in CUBE_INDEX_KEYWORDS:
                 items = _cube_index(catalog)
                 return {
+                    "status": "success",
                     "success": True,
                     "mode": "cube_index",
                     "total": len(items),
@@ -363,9 +399,10 @@ class GuangdongQueryMetricsTool(LLMTool):
             if describe_cube not in catalog["cubes"]:
                 status = "error"
                 error = f"unknown cube: {describe_cube}"
-                return {"success": False, "summary": _unknown_cube_summary(catalog, describe_cube)}
+                return self._failure(_unknown_cube_summary(catalog, describe_cube), cube=describe_cube)
             entry = cube_entry(catalog, describe_cube) or {}
             payload = {
+                "status": "success",
                 "success": True,
                 "cube": describe_cube,
                 "semantic_context": build_semantic_context(

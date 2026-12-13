@@ -270,7 +270,7 @@ async def execute_query_old_standard_report(
             return {
                 "status": "empty",
                 "success": True,
-                "data": None,
+                "data": [],
                 "metadata": {
                     "cities": cities,
                     "date_range": f"{start_date} to {end_date}",

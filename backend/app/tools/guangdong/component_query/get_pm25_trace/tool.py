@@ -19,6 +19,14 @@ from app.tools.guangdong.component_query.component_semantics import (
 )
 from app.tools.guangdong.component_query.component_station_resolver import resolve_component_station
 from app.tools.guangdong.component_query.particulate_api_client import get_particulate_api_client
+from app.tools.guangdong.component_query.result_envelope import (
+    client_failure_result,
+    empty_result,
+    externalization_note,
+    failed_result,
+    quality_digest,
+    scope_text,
+)
 from app.utils.query_window_limits import describe_span_rule, span_limit_label
 
 if TYPE_CHECKING:
@@ -122,20 +130,28 @@ class GetPM25TraceTool(LLMTool):
         requested_elements = list(elements) if elements else list(TRACE_ELEMENTS)
         detection_codes, unresolved = resolve_element_codes(requested_elements)
         if not detection_codes:
-            return {
-                "success": False,
-                "error": (
+            return failed_result(
+                error=(
                     f"元素无法识别：{('、'.join(unresolved))[:80]}。"
                     f"可用元素目录：{metal_element_catalog_text()}"
                 ),
-                "station": station,
-                "code": code,
-            }
+                summary=(
+                    f"请求元素 {'、'.join(unresolved)} 未在元素目录中匹配，查询未执行；"
+                    f"可用元素目录见 error 字段"
+                ),
+                station=station,
+                code=code,
+            )
 
         # 数值口径：审核数据（dateType=1）+ 小时粒度（dataType=0）
         station, code, error = resolve_component_station(locations=locations, station=station, code=code)
         if error:
             return error
+
+        scope = scope_text(
+            station, code, start_time, end_time,
+            data_type=data_type, granularity=0,
+        )
 
         logger.info(
             "pm25_trace_query_start",
@@ -159,34 +175,36 @@ class GetPM25TraceTool(LLMTool):
         )
 
         if not api_result.get("success"):
-            error_msg = api_result.get("error", "Unknown error")
-            logger.error("trace_api_call_failed", error=error_msg)
-            return {
-                "success": False,
-                "error": f"API调用失败: {error_msg}",
-                "station": station,
-                "code": code
-            }
+            logger.error("trace_api_call_failed", error=api_result.get("error"))
+            return client_failure_result(
+                api_result, station=station, code=code,
+                start_time=start_time, end_time=end_time,
+            )
 
         try:
             api_response = api_result.get("api_response", {})
             if not api_response:
-                return {
-                    "success": False,
-                    "error": "API返回空响应",
-                    "station": station,
-                    "code": code
-                }
+                return failed_result(
+                    error="API返回空响应",
+                    summary=f"{scope} 查询执行失败：上游返回空响应。",
+                    station=station,
+                    code=code,
+                )
 
             records = api_response.get("result", {}).get("resultOne", [])
             if not records:
-                return {
-                    "success": False,
-                    "error": "No trace element records found",
-                    "station": station,
-                    "code": code,
-                    "api_structure": list(api_response.get("result", {}).keys()) if isinstance(api_response, dict) else []
-                }
+                return empty_result(
+                    summary=f"已查询{scope}，微量元素匹配 0 条。",
+                    station=station,
+                    code=code,
+                    extra_metadata={
+                        "data_type": data_type,
+                        "time_granularity": 0,
+                        "row_count": 0,
+                        "unresolved_elements": unresolved,
+                    },
+                    api_structure=list(api_response.get("result", {}).keys()) if isinstance(api_response, dict) else [],
+                )
 
             records = filter_mark_fields(records)
 
@@ -222,15 +240,19 @@ class GetPM25TraceTool(LLMTool):
             quality_report = self._analyze_quality(records, requested_elements)
             quality_report["unresolved_elements"] = unresolved
 
-            if file_path:
-                summary_msg = (
-                    f"成功获取{len(records)}条PM2.5微量元素数据"
-                    f"（已保存数据引用，返回样本{len(sample_data)}条）"
-                )
-            else:
-                summary_msg = f"成功获取{len(records)}条PM2.5微量元素数据"
+            # 审计 P2：部分元素未识别必须模型可见（顶层键会被适配层丢弃，进 metadata/summary）
+            unresolved_note = (
+                f"；元素 {'、'.join(unresolved)} 未在元素目录中匹配，未纳入查询"
+                if unresolved else ""
+            )
+            summary_msg = (
+                f"已查询{scope}，获取 {len(records)} 条PM2.5微量元素数据"
+                f"（{externalization_note(file_path, len(records), len(sample_data))}）。"
+                + unresolved_note
+            )
 
             return {
+                "status": "success",
                 "success": True,
                 "data": sample_data,
                 "file_path": file_path,
@@ -239,23 +261,31 @@ class GetPM25TraceTool(LLMTool):
                 "station": station,
                 "code": code,
                 "elements": requested_elements,
+                "unresolved_elements": unresolved,
                 "quality_report": quality_report,
                 "summary": summary_msg,
                 "metadata": {
                     "sample_record": records[0] if records else None,
+                    "station": station,
+                    "code": code,
+                    "data_type": data_type,
+                    "time_granularity": 0,
                     "total_count": len(records),
+                    "sample_count": len(sample_data),
                     "externalized": file_path is not None,
+                    "unresolved_elements": unresolved,
+                    "quality_digest": quality_digest(quality_report),
                 }
             }
 
         except Exception as e:
             logger.error("pm25_trace_query_failed", error=str(e))
-            return {
-                "success": False,
-                "error": str(e),
-                "station": station,
-                "code": code
-            }
+            return failed_result(
+                error=str(e),
+                summary=f"{scope} 查询执行失败：结果解析异常。",
+                station=station,
+                code=code,
+            )
 
     def _analyze_quality(self, records: List[Dict[str, Any]], elements: List[str]) -> Dict[str, Any]:
         """逐元素数据完整性统计。"""

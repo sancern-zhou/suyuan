@@ -307,7 +307,7 @@ class QueryGuangdongOpsMetricsTool(GuangdongQueryMetricsTool):
                 load_catalog(CATALOG_PATH), kwargs.get("order"), kwargs.get("measures")
             )
             if err:
-                return {"success": False, "data": None, "summary": f"参数校验失败: {err}"}
+                return self._failure(f"参数校验失败: {err}")
         return await super().execute(context, *args, **kwargs)
 
     def _project_rows(self, cube: str, results: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -346,6 +346,7 @@ class QueryGuangdongOpsMetricsTool(GuangdongQueryMetricsTool):
             if describe_cube.lower() in CUBE_INDEX_KEYWORDS:
                 items = _cube_index(visible)
                 return {
+                    "status": "success",
                     "success": True,
                     "mode": "cube_index",
                     "total": len(items),
@@ -358,9 +359,10 @@ class QueryGuangdongOpsMetricsTool(GuangdongQueryMetricsTool):
             if describe_cube not in visible["cubes"]:
                 status = "error"
                 error = f"unknown cube: {describe_cube}"
-                return {"success": False, "summary": _unknown_cube_summary(visible, describe_cube)}
+                return self._failure(_unknown_cube_summary(visible, describe_cube), cube=describe_cube)
             entry = cube_entry(visible, describe_cube) or {}
             payload = {
+                "status": "success",
                 "success": True,
                 "cube": describe_cube,
                 "semantic_context": build_semantic_context(

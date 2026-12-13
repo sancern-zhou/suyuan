@@ -23,6 +23,7 @@ from app.tools.guangdong.city_standard_report.tool import (
     build_station_reporting_records,
     get_standard_report_field_descriptions,
 )
+from app.tools.guangdong.query_result_status import close_candidates
 from app.tools.query.query_gd_suncere.tool import QueryGDSuncereDataTool
 from app.tools.query.report_data_package import save_report_data_package
 
@@ -78,11 +79,14 @@ def _build_station_codes(
     stations: Optional[List[str]],
     station_type: Optional[str],
     tool_name: str,
-) -> tuple[List[str], Dict[str, Any], Optional[Dict[str, Any]]]:
+) -> tuple[List[str], Dict[str, Any], Optional[Dict[str, Any]], List[str]]:
     requested_cities = list(cities or [])
     requested_stations = list(stations or [])
     station_codes: List[str] = []
     station_type_metadata: Dict[str, Any] = {}
+
+    unresolved_stations: List[str] = []
+    unresolved_cities: List[str] = []
 
     if requested_stations:
         direct_codes = [_direct_station_code(station) for station in requested_stations]
@@ -91,15 +95,17 @@ def _build_station_codes(
         ]
         station_codes.extend([code for code in direct_codes if code])
         if unresolved_names:
-            station_codes.extend(
-                QueryGDSuncereDataTool.geo_resolver.resolve_station_codes(unresolved_names)
+            resolved_codes, unmatched = (
+                QueryGDSuncereDataTool.geo_resolver.resolve_station_codes_with_unmatched(unresolved_names)
             )
+            station_codes.extend(resolved_codes)
+            unresolved_stations.extend(unmatched)
 
     if requested_cities:
         if station_type:
             try:
                 city_station_codes, station_type_metadata = (
-                    QueryGDSuncereDataTool.geo_resolver.resolve_station_codes_by_type(
+                    QueryGDSuncereDataTool.geo_resolver.resolve_station_codes_by_type_with_unmatched(
                         station_type,
                         requested_cities,
                     )
@@ -108,8 +114,7 @@ def _build_station_codes(
                 return [], {}, {
                     "status": "failed",
                     "success": False,
-                    "data": [],
-                    "result": [],
+                    "data": None,
                     "metadata": {
                         "tool_name": tool_name,
                         "requested_cities": requested_cities,
@@ -118,31 +123,51 @@ def _build_station_codes(
                         "error": str(exc),
                     },
                     "summary": str(exc),
-                }
+                }, []
+            unresolved_cities.extend(station_type_metadata.get("unmatched_cities") or [])
             station_codes.extend(city_station_codes)
         else:
-            station_codes.extend(
-                QueryGDSuncereDataTool.geo_resolver.resolve_station_codes_by_city(requested_cities)
+            city_codes, unmatched = (
+                QueryGDSuncereDataTool.geo_resolver.resolve_station_codes_by_city_with_unmatched(requested_cities)
             )
+            station_codes.extend(city_codes)
+            unresolved_cities.extend(unmatched)
 
     station_codes = _dedupe(station_codes)
     if (requested_cities or requested_stations) and not station_codes:
+        station_map = QueryGDSuncereDataTool.geo_resolver._get_full_station_code_map()
+        candidates = {
+            name: close_candidates(name, station_map.keys())
+            for name in unresolved_stations
+        }
+        for name in unresolved_cities:
+            candidates[name] = close_candidates(
+                name, QueryGDSuncereDataTool.geo_resolver.CITY_CODE_MAP.keys()
+            )
+        candidate_note = "；".join(
+            f"{name}（相近候选：{'、'.join(cands)}）" if cands else name
+            for name, cands in candidates.items()
+        )
         return [], station_type_metadata, {
             "status": "failed",
             "success": False,
-            "data": [],
-            "result": [],
+            "data": None,
             "metadata": {
                 "tool_name": tool_name,
                 "requested_cities": requested_cities,
                 "requested_stations": requested_stations,
                 "station_type": station_type,
-                "error": "No valid station codes found",
+                "unresolved_stations": unresolved_stations,
+                "unresolved_cities": unresolved_cities,
+                "name_candidates": candidates,
+                "error": "未找到有效站点编码，查询未执行",
             },
-            "summary": "未找到有效站点编码，请检查城市、站点名称或站点类型",
-        }
+            "summary": (
+                f"站点/城市 {candidate_note} 未匹配到站点编码，查询未执行"
+            ),
+        }, []
 
-    return station_codes, station_type_metadata, None
+    return station_codes, station_type_metadata, None, unresolved_stations + unresolved_cities
 
 
 def _resolve_ns_type(kwargs: Dict[str, Any]) -> int:
@@ -177,13 +202,12 @@ def execute_query_station_standard_report(
         return {
             "status": "failed",
             "success": False,
-            "data": [],
-            "result": [],
+            "data": None,
             "metadata": {"tool_name": tool_name, "error": "Invalid ns_type"},
             "summary": "ns_type 参数错误：1=旧国标，2=新国标",
         }
 
-    station_codes, station_type_metadata, code_error = _build_station_codes(
+    station_codes, station_type_metadata, code_error, unresolved_inputs = _build_station_codes(
         cities=cities,
         stations=stations,
         station_type=station_type if cities else None,
@@ -223,8 +247,7 @@ def execute_query_station_standard_report(
             return {
                 "status": "failed",
                 "success": False,
-                "data": [],
-                "result": [],
+                "data": None,
                 "metadata": {
                     "tool_name": tool_name,
                     "api_state": response.get("state"),
@@ -258,13 +281,22 @@ def execute_query_station_standard_report(
             "field_descriptions": get_standard_report_field_descriptions("station"),
             "request_payload": payload,
         }
+        if unresolved_inputs:
+            metadata["unresolved_stations_or_cities"] = unresolved_inputs
         result: Dict[str, Any] = {
-            "status": "success" if records else "empty",
+            # 审计 P7：部分站点/城市未匹配编码 → partial 并点名未查询对象
+            "status": "partial" if records and unresolved_inputs else ("empty" if not records and unresolved_inputs else ("success" if records else "empty")),
             "success": True,
             "data": records[:24],
             "result": records,
             "metadata": metadata,
-            "summary": f"{standard_label}站点统计报表接口查询完成，{start} 至 {end}，返回 {len(records)} 条记录",
+            "summary": (
+                f"{standard_label}站点统计报表接口查询完成，{start} 至 {end}，返回 {len(records)} 条记录"
+                + (
+                    f"；{', '.join(unresolved_inputs)} 未匹配到站点编码，未查询"
+                    if unresolved_inputs else ""
+                )
+            ),
         }
 
         grouped = _records_by_station(records)
@@ -300,19 +332,23 @@ def execute_query_station_standard_report(
             metadata["result_externalized"] = True
             metadata["default_view"] = "reporting"
             preview = reporting_records[:5]
-            metadata["preview_records"] = len(preview)
+            # 审计 P6：总量、样本量与资源引用三要素齐备，preview_records 不冒充总数
+            metadata["sample_count"] = len(preview)
+            metadata["reporting_row_count"] = len(reporting_records)
             result["report_file_path"] = report_file_path
             result["data"] = preview
             result.pop("result", None)
-            result["summary"] += f" | 完整接口报表已保存为 report_file_path: {report_file_path}"
+            result["summary"] += (
+                f" | 完整接口报表已保存为 report_file_path: {report_file_path}"
+                f"（报告口径共 {len(reporting_records)} 行，data 为前 {len(preview)} 行预览）"
+            )
         return result
     except Exception as exc:
         logger.error("query_station_standard_report_failed", error=str(exc), error_type=type(exc).__name__)
         return {
             "status": "failed",
             "success": False,
-            "data": [],
-            "result": [],
+            "data": None,
             "metadata": {"tool_name": tool_name, "error": str(exc), "request_payload": payload},
             "summary": f"站点统计报表接口查询失败：{exc}",
         }
@@ -342,8 +378,7 @@ def execute_query_station_standard_yoy_report(
         return {
             "status": "failed",
             "success": False,
-            "data": [],
-            "result": [],
+            "data": None,
             "metadata": {"tool_name": tool_name, "error": "Invalid ns_type"},
             "summary": "ns_type 参数错误：1=旧国标，2=新国标",
         }
@@ -351,13 +386,12 @@ def execute_query_station_standard_yoy_report(
         return {
             "status": "failed",
             "success": False,
-            "data": [],
-            "result": [],
+            "data": None,
             "metadata": {"tool_name": tool_name, "error": "Invalid time ranges"},
             "summary": "time_point 和 contrast_time 都必须是两个时间组成的数组",
         }
 
-    station_codes, station_type_metadata, code_error = _build_station_codes(
+    station_codes, station_type_metadata, code_error, unresolved_inputs = _build_station_codes(
         cities=cities,
         stations=stations,
         station_type=station_type if cities else None,
@@ -404,8 +438,7 @@ def execute_query_station_standard_yoy_report(
             return {
                 "status": "failed",
                 "success": False,
-                "data": [],
-                "result": [],
+                "data": None,
                 "metadata": {
                     "tool_name": tool_name,
                     "api_state": response.get("state"),
@@ -440,8 +473,10 @@ def execute_query_station_standard_yoy_report(
             "field_descriptions": get_standard_report_field_descriptions("station", comparative=True),
             "request_payload": payload,
         }
+        if unresolved_inputs:
+            metadata["unresolved_stations_or_cities"] = unresolved_inputs
         result: Dict[str, Any] = {
-            "status": "success" if records else "empty",
+            "status": "partial" if records and unresolved_inputs else ("empty" if not records and unresolved_inputs else ("success" if records else "empty")),
             "success": True,
             "data": records[:24],
             "result": records,
@@ -450,6 +485,10 @@ def execute_query_station_standard_yoy_report(
                 f"{standard_label}站点同比统计报表接口查询完成，"
                 f"{current_range[0]} 至 {current_range[1]} 对比 "
                 f"{comparison_range[0]} 至 {comparison_range[1]}，返回 {len(records)} 条记录"
+                + (
+                    f"；{', '.join(unresolved_inputs)} 未匹配到站点编码，未查询"
+                    if unresolved_inputs else ""
+                )
             ),
         }
 
@@ -486,19 +525,23 @@ def execute_query_station_standard_yoy_report(
             metadata["result_externalized"] = True
             metadata["default_view"] = "reporting"
             preview = reporting_records[:5]
-            metadata["preview_records"] = len(preview)
+            # 审计 P6：总量、样本量与资源引用三要素齐备，preview_records 不冒充总数
+            metadata["sample_count"] = len(preview)
+            metadata["reporting_row_count"] = len(reporting_records)
             result["report_file_path"] = report_file_path
             result["data"] = preview
             result.pop("result", None)
-            result["summary"] += f" | 完整接口报表已保存为 report_file_path: {report_file_path}"
+            result["summary"] += (
+                f" | 完整接口报表已保存为 report_file_path: {report_file_path}"
+                f"（报告口径共 {len(reporting_records)} 行，data 为前 {len(preview)} 行预览）"
+            )
         return result
     except Exception as exc:
         logger.error("query_station_standard_yoy_report_failed", error=str(exc), error_type=type(exc).__name__)
         return {
             "status": "failed",
             "success": False,
-            "data": [],
-            "result": [],
+            "data": None,
             "metadata": {"tool_name": tool_name, "error": str(exc), "request_payload": payload},
             "summary": f"站点同比统计报表接口查询失败：{exc}",
         }
@@ -551,8 +594,7 @@ class QueryStationStandardReportTool(LLMTool):
             return {
                 "status": "failed",
                 "success": False,
-                "data": [],
-                "result": [],
+                "data": None,
                 "metadata": {"tool_name": "query_station_standard_report", "error": "Missing time range"},
                 "summary": "缺少必需参数：start_time/end_time",
             }
@@ -560,8 +602,7 @@ class QueryStationStandardReportTool(LLMTool):
             return {
                 "status": "failed",
                 "success": False,
-                "data": [],
-                "result": [],
+                "data": None,
                 "metadata": {"tool_name": "query_station_standard_report", "error": "Missing cities or stations"},
                 "summary": "必须提供 cities 或 stations。为避免数据量过大，不支持默认全省站点查询。",
             }
@@ -572,8 +613,7 @@ class QueryStationStandardReportTool(LLMTool):
             return {
                 "status": "failed",
                 "success": False,
-                "data": [],
-                "result": [],
+                "data": None,
                 "metadata": {"tool_name": "query_station_standard_report", "error": "Invalid datetime format"},
                 "summary": "时间格式错误，期望 YYYY-MM-DD 或 YYYY-MM-DD HH:MM:SS",
             }
@@ -654,8 +694,7 @@ class QueryStationStandardYoyReportTool(LLMTool):
             return {
                 "status": "failed",
                 "success": False,
-                "data": [],
-                "result": [],
+                "data": None,
                 "metadata": {"tool_name": "query_station_standard_yoy_report", "error": "Missing time ranges"},
                 "summary": "缺少必需参数：time_point/contrast_time，或 query_period/comparison_period",
             }
@@ -663,8 +702,7 @@ class QueryStationStandardYoyReportTool(LLMTool):
             return {
                 "status": "failed",
                 "success": False,
-                "data": [],
-                "result": [],
+                "data": None,
                 "metadata": {"tool_name": "query_station_standard_yoy_report", "error": "Missing cities or stations"},
                 "summary": "必须提供 cities 或 stations。为避免数据量过大，不支持默认全省站点查询。",
             }
@@ -680,8 +718,7 @@ class QueryStationStandardYoyReportTool(LLMTool):
             return {
                 "status": "failed",
                 "success": False,
-                "data": [],
-                "result": [],
+                "data": None,
                 "metadata": {"tool_name": "query_station_standard_yoy_report", "error": "Invalid datetime format"},
                 "summary": "时间格式错误，期望 YYYY-MM-DD 或 YYYY-MM-DD HH:MM:SS，且每个时间范围包含起止两个值",
             }

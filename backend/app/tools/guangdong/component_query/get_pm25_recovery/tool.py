@@ -18,6 +18,14 @@ from app.tools.guangdong.component_query.component_semantics import (
 )
 from app.tools.guangdong.component_query.component_station_resolver import resolve_component_station
 from app.tools.guangdong.component_query.particulate_api_client import get_particulate_api_client
+from app.tools.guangdong.component_query.result_envelope import (
+    client_failure_result,
+    empty_result,
+    externalization_note,
+    failed_result,
+    quality_digest,
+    scope_text,
+)
 from app.utils.query_window_limits import describe_span_rule, describe_time_granularity
 
 if TYPE_CHECKING:
@@ -117,6 +125,11 @@ class GetPM25RecoveryTool(LLMTool):
             granularity_raw = 1
         table_type_value = int(granularity_raw)
 
+        scope = scope_text(
+            station, code, start_time, end_time,
+            data_type=data_type, granularity=table_type_value,
+        )
+
         logger.info(
             "pm25_recovery_tool_query_start",
             station=station,
@@ -138,12 +151,11 @@ class GetPM25RecoveryTool(LLMTool):
         )
 
         if not api_result.get("success"):
-            return {
-                "success": False,
-                "error": api_result.get("error", "Unknown API error"),
-                "station": station,
-                "code": code
-            }
+            logger.error("pm25_recovery_api_call_failed", error=api_result.get("error"))
+            return client_failure_result(
+                api_result, station=station, code=code,
+                start_time=start_time, end_time=end_time,
+            )
 
         try:
             result = api_result.get("api_response", {}).get("result", {})
@@ -152,13 +164,18 @@ class GetPM25RecoveryTool(LLMTool):
             avg_prop = result.get("resultAvgProp", [])
             prop_data = result.get("resultDataProp", [])
 
+            # 审计 G2：查询正常完成但零行 → empty
             if not records:
-                return {
-                    "success": False,
-                    "error": "No PM2.5 recovery records found",
-                    "station": station,
-                    "code": code
-                }
+                return empty_result(
+                    summary=f"已查询{scope}，PM2.5官方重构匹配 0 条。",
+                    station=station,
+                    code=code,
+                    extra_metadata={
+                        "data_type": data_type,
+                        "time_granularity": table_type_value,
+                        "row_count": 0,
+                    },
+                )
 
             records = filter_mark_fields(records)
 
@@ -194,15 +211,15 @@ class GetPM25RecoveryTool(LLMTool):
             quality_report = self._analyze_quality(records)
 
             sample_record = records[0] if records else None
-            if file_path:
-                summary_msg = (
-                    f"成功获取{len(records)}条PM2.5组分重构数据"
-                    f"（已保存数据引用，返回样本{len(sample_data)}条）"
-                )
-            else:
-                summary_msg = f"成功获取{len(records)}条PM2.5组分重构数据"
+            # 审计 G3：avg_data/avg_prop/prop_data 是业务结果，顶层键会被适配层丢弃——
+            # 聚合体积小，放进 metadata 让模型可见
+            summary_msg = (
+                f"已查询{scope}，获取 {len(records)} 条PM2.5官方重构数据"
+                f"（{externalization_note(file_path, len(records), len(sample_data))}）。"
+            )
 
             return {
+                "status": "success",
                 "success": True,
                 "data": sample_data,
                 "file_path": file_path,
@@ -220,23 +237,31 @@ class GetPM25RecoveryTool(LLMTool):
                 "metadata": {
                     "schema_version": "v2.0",
                     "generator": "get_pm25_recovery",
+                    "station": station,
                     "station_name": station,
                     "code": code,
+                    "data_type": data_type,
+                    "time_granularity": table_type_value,
                     "total_count": len(records),
+                    "sample_count": len(sample_data),
                     "externalized": file_path is not None,
                     "components": RECONSTRUCTION_COMPONENTS,
+                    "avg_data": avg_data,
+                    "avg_prop": avg_prop,
+                    "prop_data": prop_data,
+                    "quality_digest": quality_digest(quality_report),
                     "sample_record": sample_record,
                 }
             }
 
         except Exception as e:
             logger.error("pm25_recovery_tool_query_failed", error=str(e))
-            return {
-                "success": False,
-                "error": str(e),
-                "station": station,
-                "code": code
-            }
+            return failed_result(
+                error=str(e),
+                summary=f"{scope} 查询执行失败：结果解析异常。",
+                station=station,
+                code=code,
+            )
 
     def _analyze_quality(self, records: List[Dict[str, Any]]) -> Dict[str, Any]:
         """重构质量：九组分有效率 + 质量闭合比值落在控制线内的比例。"""

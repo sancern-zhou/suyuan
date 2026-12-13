@@ -519,6 +519,7 @@ class OpsSourceCatalog:
             f"{tag}={self._form_info(tag, self._live)[0]['name']}" for tag in hits["form_types"]
         ]
         return {
+            "status": "failed",
             "success": False,
             "mode": "name_candidates",
             "data": {"input": text, "tables": table_lines, "form_types": form_lines},
@@ -688,7 +689,13 @@ class OpsSourceCatalog:
         }
         if len(physical) > 3:
             data["other_data_tables"] = physical[3:]
-        return {"success": True, "mode": "form_route", "data": data, "summary": self._form_summary(info, carriers, matched_text)}
+        return {
+            "status": "success",
+            "success": True,
+            "mode": "form_route",
+            "data": data,
+            "summary": self._form_summary(info, carriers, matched_text),
+        }
 
     def _form_summary(
         self, info: Dict[str, Any], carriers: List[Dict[str, Any]], matched_text: Optional[str]
@@ -804,6 +811,7 @@ class OpsSourceCatalog:
             if lines:
                 blocks.extend(_split_blocks(title, lines))
         return {
+            "status": "success",
             "success": True,
             "mode": "form_index",
             "data": {"total": len(listed), "groups": blocks},

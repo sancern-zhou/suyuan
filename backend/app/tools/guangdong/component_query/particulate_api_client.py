@@ -126,7 +126,8 @@ class ParticulateAPIClient:
         start_time: str,
         end_time: str,
         table_type: int = 1,
-        detection_item_codes: Optional[List[str]] = None
+        detection_item_codes: Optional[List[str]] = None,
+        data_type: int = 0
     ) -> Dict[str, Any]:
         """
         查询碳组分数据（OC, EC）
@@ -138,6 +139,7 @@ class ParticulateAPIClient:
             end_time: 结束时间
             table_type: 时间粒度 (1=小时, 2=日, 3=月, 5=年)
             detection_item_codes: OC/EC因子编码列表，默认使用标准编码
+            data_type: 数据质量 (0=原始, 1=审核)，默认 0（审计 G10：工具层真实透传）
 
         Returns:
             API响应
@@ -163,7 +165,7 @@ class ParticulateAPIClient:
         payload = {
             "StationCodes": [code],
             "timePoint": [start_time, end_time],
-            "dataType": 0,        # 数据质量：0=原始，1=审核
+            "dataType": data_type,  # 数据质量：0=原始，1=审核（G10：由工具层透传，默认 0 保持原行为）
             "IsMark": False,      # 修复：使用 IsMark（大写I）参考 vanna 项目
             "tableType": table_type,  # 时间粒度：1=小时，2=日，3=月，5=年
             "DetectionitemCodes": detection_item_codes,  # OC/EC因子编码（必填）
@@ -341,6 +343,15 @@ class ParticulateAPIClient:
             data = response.json()
 
             self.logger.info(f"[ParticulateAPI] 响应成功: {data.get('success')}")
+
+            # 审计 G6：检查上游业务状态。此前上游 {"success": false} 只进日志，
+            # 会被工具层当成"没查到记录"，上游失败与接口零行混同、原因丢失。
+            if isinstance(data, dict) and data.get("success") is False:
+                return {
+                    "success": False,
+                    "error": str(data.get("msg") or data.get("message") or "上游接口返回业务失败"),
+                    "api_response": data,
+                }
 
             return {
                 "success": True,

@@ -83,6 +83,9 @@ class MonitoringStationCatalogProvider(StationDirectoryProvider):
 
     def __init__(self) -> None:
         self._records: list[StationRecord] | None = None
+        # 审计 P-A2-1：快照加载成功但 0 站（文件缺失/为空被 GeoMappingResolver 吞成空映射）
+        # 与"筛选零行"是两回事；这个标记让工具层能把前者报成 failed
+        self._source_empty = False
 
     async def list_stations(self, query: StationQuery | None = None) -> list[StationRecord]:
         return [record for record in self._load() if matches_query(record, query)]
@@ -95,6 +98,8 @@ class MonitoringStationCatalogProvider(StationDirectoryProvider):
         GeoMappingResolver._load_station_data_from_json()
         codes = GeoMappingResolver._station_code_map_from_json
         meta_map = GeoMappingResolver._station_meta_map
+        if not codes:
+            self._source_empty = True
         records: list[StationRecord] = []
         for name, code in codes.items():
             meta: dict[str, Any] = meta_map.get(code) or {}

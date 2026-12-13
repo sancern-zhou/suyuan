@@ -11,6 +11,14 @@ import structlog
 from app.tools.base.tool_interface import LLMTool, ToolCategory
 from app.tools.guangdong.component_query.component_station_resolver import resolve_component_station
 from app.tools.guangdong.component_query.particulate_api_client import get_particulate_api_client
+from app.tools.guangdong.component_query.result_envelope import (
+    client_failure_result,
+    empty_result,
+    externalization_note,
+    failed_result,
+    quality_digest,
+    scope_text,
+)
 from app.utils.query_window_limits import describe_span_rule, describe_time_granularity
 
 if TYPE_CHECKING:
@@ -134,6 +142,11 @@ class GetPM25IonicTool(LLMTool):
                                "month": 3, "monthly": 3, "year": 5, "yearly": 5}.get(text, 1)
         time_type_value = int(granularity_raw)
 
+        scope = scope_text(
+            station, code, start_time, end_time,
+            data_type=data_type, granularity=time_type_value,
+        )
+
         logger.info(
             "pm25_ionic_query_start",
             station=station,
@@ -160,12 +173,11 @@ class GetPM25IonicTool(LLMTool):
 
         # 检查API调用结果
         if not api_result.get("success"):
-            return {
-                "success": False,
-                "error": api_result.get("error", "Unknown API error"),
-                "station": station,
-                "code": code
-            }
+            logger.error("pm25_ionic_api_call_failed", error=api_result.get("error"))
+            return client_failure_result(
+                api_result, station=station, code=code,
+                start_time=start_time, end_time=end_time,
+            )
 
         api_response = api_result.get("api_response")
 
@@ -185,20 +197,24 @@ class GetPM25IonicTool(LLMTool):
 
                 logger.info("pm25_ionic_records_extracted", count=len(records))
 
+            # 审计 G2：查询正常完成但零行 → empty；不把零行报成失败
             if not records:
-                return {
-                    "success": False,
-                    "error": "No ionic component records found",
-                    "station": station,
-                    "code": code
-                }
+                return empty_result(
+                    summary=f"已查询{scope}，水溶性离子匹配 0 条。",
+                    station=station,
+                    code=code,
+                    extra_metadata={
+                        "data_type": data_type,
+                        "time_granularity": time_type_value,
+                        "row_count": 0,
+                    },
+                )
 
             # 过滤掉所有 _Mark 字段
             records = _filter_mark_fields(records)
             logger.info("pm25_ionic_filtered", original_count=len(records), filtered_count=len(records))
 
             # 数据外部化：保存完整数据到文件系统
-            file_path = None
             file_path = None
             sample_data = records
 
@@ -215,7 +231,8 @@ class GetPM25IonicTool(LLMTool):
                         "end_time": end_time,
                         "record_count": len(records),
                         "data_type": data_type,
-                        "time_type": time_type
+                        # 审计 G8：落盘血缘记录归一后的实际粒度，不记录未归一的原始参数
+                        "time_type": time_type_value
                     }
                 )
 
@@ -254,40 +271,46 @@ class GetPM25IonicTool(LLMTool):
                     "components": first.get("components")
                 }
 
-            # 构建返回消息
-            if file_path:
-                summary_msg = f"成功获取{len(records)}条PM2.5水溶性离子数据（已外部化，返回样本{len(sample_data)}条）"
-            else:
-                summary_msg = f"成功获取{len(records)}条PM2.5水溶性离子数据"
+            # 构建返回消息（审计 G3/G4：summary 写执行范围与采样/落盘事实，要点进 metadata）
+            summary_msg = (
+                f"已查询{scope}，获取 {len(records)} 条PM2.5水溶性离子数据"
+                f"（{externalization_note(file_path, len(records), len(sample_data))}）。"
+            )
 
             return {
+                "status": "success",
                 "success": True,
                 "data": sample_data,  # 只返回样本数据
                 "file_path": file_path,    # 完整数据文件路径
-                "file_path": file_path,
                 "count": len(records),
                 "sample_count": len(sample_data),
                 "station": station,
                 "code": code,
                 "data_type": data_type,
-                "time_type": time_type,
+                "time_type": time_type_value,
                 "quality_report": quality_report,
                 "summary": summary_msg,
                 "metadata": {
                     "sample_record": sample_record,
+                    "station": station,
+                    "code": code,
+                    "data_type": data_type,
+                    "time_granularity": time_type_value,
                     "total_count": len(records),
-                    "externalized": file_path is not None
+                    "sample_count": len(sample_data),
+                    "externalized": file_path is not None,
+                    "quality_digest": quality_digest(quality_report),
                 }
             }
 
         except Exception as e:
             logger.error("pm25_ionic_query_failed", error=str(e))
-            return {
-                "success": False,
-                "error": str(e),
-                "station": station,
-                "code": code
-            }
+            return failed_result(
+                error=str(e),
+                summary=f"{scope} 查询执行失败：结果解析异常。",
+                station=station,
+                code=code,
+            )
 
     def _analyze_quality(self, records: List[Dict[str, Any]]) -> Dict[str, Any]:
         """分析数据质量"""

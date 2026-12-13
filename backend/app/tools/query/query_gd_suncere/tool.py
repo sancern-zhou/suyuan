@@ -18,9 +18,69 @@ from pathlib import Path
 from app.services.gd_suncere_api_client import get_gd_suncere_api_client
 from app.agent.context.execution_context import ExecutionContext
 from app.utils.data_standardizer import get_data_standardizer
+from app.tools.guangdong.query_result_status import close_candidates, sanitize_error_text
 
 
 logger = structlog.get_logger()
+
+
+# ---- 查询类工具返回契约的小工具（规范见 backend/docs/query-tool-development.md）----
+
+DATA_TYPE_LABELS = {0: "原始实况", 1: "审核实况", 2: "原始标况", 3: "审核标况"}
+
+
+def _data_type_label(data_type: Optional[int]) -> str:
+    """口径中文名；未指定时由数据源按结束时间自动判定（近3天原始实况，其余审核实况）。"""
+    if data_type is None:
+        return "自动判定"
+    return DATA_TYPE_LABELS.get(data_type, f"data_type={data_type}")
+
+
+def _limit_hint(total_count: int, max_result_count: Optional[int] = None, api_total_count=None) -> str:
+    """命中行数上限/已知总数时的截断提示；无限制信息时返回空串。"""
+    if api_total_count and api_total_count > total_count:
+        return f"数据源共 {api_total_count} 条，本次返回前 {total_count} 条"
+    if max_result_count and total_count >= max_result_count:
+        return f"返回条数达到上限 {max_result_count}，可能还有记录"
+    return ""
+
+
+def _unresolved_note(names: List[str], label: str) -> str:
+    if not names:
+        return ""
+    return f"；{label} {', '.join(names)} 未在目录中匹配，未查询"
+
+
+def _candidate_text(candidates: Dict[str, List[str]]) -> str:
+    """把 {输入名: 候选列表} 拼成一句可读文本，供 failed summary 使用。"""
+    parts = []
+    for name, cands in (candidates or {}).items():
+        if cands:
+            parts.append(f"{name}（相近名称：{', '.join(cands)}）")
+        else:
+            parts.append(name)
+    return "、".join(parts)
+
+
+def _scope_text(stations=None, cities=None, station_codes=None) -> str:
+    """摘要里的查询对象：优先点名站点，其次城市，都没有时给出站点数。"""
+    if stations:
+        return f"站点 {', '.join(stations)}"
+    if cities:
+        return f"城市 {', '.join(cities)}"
+    if station_codes:
+        return f"{len(station_codes)} 个站点"
+    return "指定范围"
+
+
+def _unmatched_summary(names: List[str], label: str, options) -> str:
+    """全部实体未匹配时的 failed 摘要：点名输入、说明未执行、给目录内相近候选。"""
+    parts = [
+        f"{name}（相近名称：{', '.join(close_candidates(name, options))}）"
+        if close_candidates(name, options) else name
+        for name in names
+    ]
+    return f"{label} {'、'.join(parts)} 未在目录中匹配，查询未执行"
 
 
 class GeoMappingResolver:
@@ -307,40 +367,7 @@ class GeoMappingResolver:
         Returns:
             城市编码列表
         """
-        city_codes = []
-
-        for city_name in city_names:
-            city_name = city_name.strip()
-
-            # 直接查找城市编码
-            if city_name in cls.CITY_CODE_MAP:
-                city_codes.append(cls.CITY_CODE_MAP[city_name])
-                continue
-
-            # 模糊匹配（去除"市"后缀）
-            city_clean = city_name.replace("市", "")
-            if city_clean in cls.CITY_CODE_MAP:
-                city_codes.append(cls.CITY_CODE_MAP[city_clean])
-                continue
-
-            # 检查是否已经是编码（6位数字）
-            if city_name.isdigit() and len(city_name) == 6:
-                city_codes.append(city_name)
-                continue
-
-            logger.warning(
-                "city_code_not_found",
-                city_name=city_name,
-                available_cities=list(cls.CITY_CODE_MAP.keys())
-            )
-
-        logger.info(
-            "city_names_resolved_to_codes",
-            input_names=city_names,
-            output_codes=city_codes
-        )
-
-        return city_codes
+        return cls.resolve_city_codes_with_unmatched(city_names)[0]
 
     @classmethod
     def resolve_district_codes(cls, district_names: List[str]) -> List[str]:
@@ -353,96 +380,12 @@ class GeoMappingResolver:
         Returns:
             区县编码列表（去重，保持输入顺序）
         """
-        cls._load_geo_mappings()
-        district_codes: List[str] = []
-        seen = set()
-
-        for district_name in district_names or []:
-            raw = str(district_name).strip()
-            if not raw:
-                continue
-
-            code = None
-            if raw.isdigit() and len(raw) == 9:
-                code = raw
-            elif raw in cls._district_code_map_from_geo:
-                code = cls._district_code_map_from_geo[raw]
-            else:
-                district_short = raw.rstrip("区县市镇街道")
-                for mapped_name, mapped_code in cls._district_code_map_from_geo.items():
-                    mapped_short = mapped_name.rstrip("区县市镇街道")
-                    if raw in mapped_name or mapped_name in raw or district_short == mapped_short:
-                        code = mapped_code
-                        break
-
-            if code and code not in seen:
-                district_codes.append(code)
-                seen.add(code)
-            elif not code:
-                logger.warning(
-                    "district_code_not_found",
-                    district_name=raw,
-                    available_districts=list(cls._district_code_map_from_geo.keys())[:20],
-                )
-
-        logger.info(
-            "district_names_resolved_to_codes",
-            input_names=district_names,
-            output_codes=district_codes,
-        )
-        return district_codes
+        return cls.resolve_district_codes_with_unmatched(district_names)[0]
 
     @classmethod
     def resolve_district_codes_by_city(cls, city_names: List[str]) -> List[str]:
         """将城市名称/6位城市编码展开为该城市下辖所有区县编码。"""
-        cls._load_geo_mappings()
-        district_codes: List[str] = []
-        seen = set()
-
-        for city_name in city_names or []:
-            raw = str(city_name).strip()
-            if not raw:
-                continue
-
-            # 支持省级输入（如"广东"/"广东省"）：展开为全省所有区县
-            if raw.rstrip("省") == "广东":
-                for district_code in cls._district_name_by_code_from_geo:
-                    if district_code not in seen:
-                        district_codes.append(district_code)
-                        seen.add(district_code)
-                logger.info(
-                    "province_expanded_to_all_districts",
-                    province=raw,
-                    district_count=len(district_codes),
-                )
-                continue
-
-            city_codes = cls.resolve_city_codes([raw])
-            if not city_codes:
-                logger.warning(
-                    "city_code_not_found_for_districts",
-                    city_name=raw,
-                    available_cities=list(cls.CITY_CODE_MAP.keys())[:20],
-                )
-                continue
-
-            for city_code in city_codes:
-                for district_code in cls._city_districts_map_from_geo.get(raw, []):
-                    if district_code not in seen:
-                        district_codes.append(district_code)
-                        seen.add(district_code)
-                for district_code in cls._district_name_by_code_from_geo:
-                    if district_code.startswith(city_code) and district_code not in seen:
-                        district_codes.append(district_code)
-                        seen.add(district_code)
-
-        logger.info(
-            "city_names_resolved_to_district_codes",
-            input_names=city_names,
-            output_codes=district_codes,
-            district_count=len(district_codes),
-        )
-        return district_codes
+        return cls.resolve_district_codes_by_city_with_unmatched(city_names)[0]
 
     @classmethod
     def resolve_station_codes(cls, station_names: List[str]) -> List[str]:
@@ -452,44 +395,12 @@ class GeoMappingResolver:
         支持硬编码站点和从 station_info.json 加载的站点
 
         Args:
-            station_names: 站点名称列表（LLM 输出）
+            station_names: 站点名称列表（LLM 输入）
 
         Returns:
             站点编码列表
         """
-        # 获取完整的站点映射（硬编码 + JSON）
-        full_station_map = cls._get_full_station_code_map()
-
-        station_codes = []
-
-        for station_name in station_names:
-            station_name = station_name.strip()
-
-            # 直接查找
-            if station_name in full_station_map:
-                station_codes.append(full_station_map[station_name])
-                continue
-
-            # 模糊匹配
-            for mapped_name, code in full_station_map.items():
-                if station_name in mapped_name or mapped_name in station_name:
-                    station_codes.append(code)
-                    break
-            else:
-                logger.warning(
-                    "station_code_not_found",
-                    station_name=station_name,
-                    available_stations=list(full_station_map.keys())[:10]  # 只显示前10个
-                )
-
-        logger.info(
-            "station_names_resolved_to_codes",
-            input_names=station_names,
-            output_codes=station_codes,
-            total_available=len(full_station_map)
-        )
-
-        return station_codes
+        return cls.resolve_station_codes_with_unmatched(station_names)[0]
 
     @classmethod
     def resolve_station_codes_by_city(cls, city_names: List[str]) -> List[str]:
@@ -504,37 +415,7 @@ class GeoMappingResolver:
         Returns:
             站点代码列表（去重）
         """
-        full_city_stations_map = cls._get_full_city_stations_map()
-
-        station_codes = []
-        seen = set()
-
-        for city_name in city_names:
-            city_name = city_name.strip().replace("市", "")
-
-            codes = full_city_stations_map.get(city_name, [])
-            if not codes:
-                logger.warning(
-                    "city_stations_not_found",
-                    city_name=city_name,
-                    available_cities=list(full_city_stations_map.keys())
-                )
-                continue
-
-            for code in codes:
-                if code not in seen:
-                    station_codes.append(code)
-                    seen.add(code)
-
-        logger.info(
-            "city_names_resolved_to_station_codes",
-            input_names=city_names,
-            station_codes=station_codes,
-            station_count=len(station_codes),
-            total_cities=len(full_city_stations_map)
-        )
-
-        return station_codes
+        return cls.resolve_station_codes_by_city_with_unmatched(city_names)[0]
 
     @classmethod
     def resolve_station_codes_by_district(cls, district_names: List[str]) -> List[str]:
@@ -586,6 +467,279 @@ class GeoMappingResolver:
         )
 
         return station_codes
+
+    # ---- 未匹配名单版本：供取数函数区分“部分未解析”，原 resolve_* 方法签名与返回保持不变 ----
+
+    @classmethod
+    def get_close_candidates(cls, name: str, options) -> List[str]:
+        """从实际目录 options 中找与 name 相近的候选（委托项目共用 close_candidates）。"""
+        return close_candidates(name, options)
+
+    @classmethod
+    def resolve_city_codes_with_unmatched(cls, city_names: List[str]) -> Tuple[List[str], List[str]]:
+        """城市名/6位编码→城市编码；返回 (编码列表, 未匹配的原始输入名列表)。"""
+        city_codes: List[str] = []
+        unmatched: List[str] = []
+
+        for city_name in city_names or []:
+            city_name = str(city_name).strip()
+            if not city_name:
+                continue
+
+            if city_name in cls.CITY_CODE_MAP:
+                city_codes.append(cls.CITY_CODE_MAP[city_name])
+                continue
+
+            city_clean = city_name.replace("市", "")
+            if city_clean in cls.CITY_CODE_MAP:
+                city_codes.append(cls.CITY_CODE_MAP[city_clean])
+                continue
+
+            if city_name.isdigit() and len(city_name) == 6:
+                city_codes.append(city_name)
+                continue
+
+            unmatched.append(city_name)
+            logger.warning(
+                "city_code_not_found",
+                city_name=city_name,
+                available_cities=list(cls.CITY_CODE_MAP.keys())
+            )
+
+        logger.info(
+            "city_names_resolved_to_codes",
+            input_names=city_names,
+            output_codes=city_codes,
+            unmatched=unmatched
+        )
+        return city_codes, unmatched
+
+    @classmethod
+    def resolve_station_codes_with_unmatched(cls, station_names: List[str]) -> Tuple[List[str], List[str]]:
+        """站点名→站点编码；返回 (编码列表, 未匹配的原始输入名列表)。"""
+        full_station_map = cls._get_full_station_code_map()
+
+        station_codes: List[str] = []
+        unmatched: List[str] = []
+
+        for station_name in station_names or []:
+            station_name = str(station_name).strip()
+            if not station_name:
+                continue
+
+            if station_name in full_station_map:
+                station_codes.append(full_station_map[station_name])
+                continue
+
+            fuzzy_code = None
+            for mapped_name, code in full_station_map.items():
+                if station_name in mapped_name or mapped_name in station_name:
+                    fuzzy_code = code
+                    break
+
+            if fuzzy_code:
+                station_codes.append(fuzzy_code)
+                continue
+
+            unmatched.append(station_name)
+            logger.warning(
+                "station_code_not_found",
+                station_name=station_name,
+                available_stations=list(full_station_map.keys())[:10]
+            )
+
+        logger.info(
+            "station_names_resolved_to_codes",
+            input_names=station_names,
+            output_codes=station_codes,
+            unmatched=unmatched,
+            total_available=len(full_station_map)
+        )
+        return station_codes, unmatched
+
+    @classmethod
+    def resolve_station_codes_by_city_with_unmatched(cls, city_names: List[str]) -> Tuple[List[str], List[str]]:
+        """城市名→下属站点编码；返回 (编码列表, 未匹配的原始输入名列表)。"""
+        full_city_stations_map = cls._get_full_city_stations_map()
+
+        station_codes: List[str] = []
+        seen = set()
+        unmatched: List[str] = []
+
+        for city_name in city_names or []:
+            city_name = str(city_name).strip().replace("市", "")
+            if not city_name:
+                continue
+
+            codes = full_city_stations_map.get(city_name, [])
+            if not codes:
+                unmatched.append(city_name)
+                logger.warning(
+                    "city_stations_not_found",
+                    city_name=city_name,
+                    available_cities=list(full_city_stations_map.keys())
+                )
+                continue
+
+            for code in codes:
+                if code not in seen:
+                    station_codes.append(code)
+                    seen.add(code)
+
+        logger.info(
+            "city_names_resolved_to_station_codes",
+            input_names=city_names,
+            station_codes=station_codes,
+            unmatched=unmatched,
+            station_count=len(station_codes),
+            total_cities=len(full_city_stations_map)
+        )
+        return station_codes, unmatched
+
+    @classmethod
+    def resolve_station_codes_by_type_with_unmatched(cls, station_type: str, cities: List[str]) -> Tuple[List[str], Dict]:
+        """按类型+城市取站点；返回 (编码列表, 含 unmatched_cities 的元数据)。cities 为空仍抛 ValueError。"""
+        if not cities:
+            raise ValueError(
+                "必须提供cities参数。"
+                "为避免数据量过大，不支持全省查询。"
+                "请指定具体城市。"
+            )
+
+        cls._load_station_data_from_json()
+
+        type_id = cls._parse_station_type(station_type)
+        type_name = cls._get_type_name(type_id)
+
+        all_station_codes, unmatched_cities = cls.resolve_station_codes_by_city_with_unmatched(cities)
+
+        filtered_stations = []
+        for station_code in all_station_codes:
+            meta = cls._station_meta_map.get(station_code, {})
+            station_type_id = meta.get("type_id")
+            if station_type_id == type_id:
+                filtered_stations.append(station_code)
+
+        metadata = {
+            "type_id": type_id,
+            "type_name": type_name,
+            "station_count": len(filtered_stations),
+            "cities": cities,
+            "unmatched_cities": unmatched_cities,
+            "total_stations_in_cities": len(all_station_codes),
+        }
+
+        logger.info(
+            "station_codes_resolved_by_type",
+            station_type=station_type,
+            type_id=type_id,
+            type_name=type_name,
+            cities=cities,
+            unmatched_cities=unmatched_cities,
+            filtered_count=len(filtered_stations),
+            total_count=len(all_station_codes)
+        )
+
+        return filtered_stations, metadata
+
+    @classmethod
+    def resolve_district_codes_with_unmatched(cls, district_names: List[str]) -> Tuple[List[str], List[str]]:
+        """区县名/9位编码→区县编码；返回 (编码列表, 未匹配的原始输入名列表)。"""
+        cls._load_geo_mappings()
+        district_codes: List[str] = []
+        seen = set()
+        unmatched: List[str] = []
+
+        for district_name in district_names or []:
+            raw = str(district_name).strip()
+            if not raw:
+                continue
+
+            code = None
+            if raw.isdigit() and len(raw) == 9:
+                code = raw
+            elif raw in cls._district_code_map_from_geo:
+                code = cls._district_code_map_from_geo[raw]
+            else:
+                district_short = raw.rstrip("区县市镇街道")
+                for mapped_name, mapped_code in cls._district_code_map_from_geo.items():
+                    mapped_short = mapped_name.rstrip("区县市镇街道")
+                    if raw in mapped_name or mapped_name in raw or district_short == mapped_short:
+                        code = mapped_code
+                        break
+
+            if code and code not in seen:
+                district_codes.append(code)
+                seen.add(code)
+            elif not code:
+                unmatched.append(raw)
+                logger.warning(
+                    "district_code_not_found",
+                    district_name=raw,
+                    available_districts=list(cls._district_code_map_from_geo.keys())[:20],
+                )
+
+        logger.info(
+            "district_names_resolved_to_codes",
+            input_names=district_names,
+            output_codes=district_codes,
+            unmatched=unmatched,
+        )
+        return district_codes, unmatched
+
+    @classmethod
+    def resolve_district_codes_by_city_with_unmatched(cls, city_names: List[str]) -> Tuple[List[str], List[str]]:
+        """城市名/6位城市编码→下辖区县编码；返回 (区县编码列表, 未匹配城市列表)。"""
+        cls._load_geo_mappings()
+        district_codes: List[str] = []
+        seen = set()
+        unmatched: List[str] = []
+
+        for city_name in city_names or []:
+            raw = str(city_name).strip()
+            if not raw:
+                continue
+
+            if raw.rstrip("省") == "广东":
+                for district_code in cls._district_name_by_code_from_geo:
+                    if district_code not in seen:
+                        district_codes.append(district_code)
+                        seen.add(district_code)
+                logger.info(
+                    "province_expanded_to_all_districts",
+                    province=raw,
+                    district_count=len(district_codes),
+                )
+                continue
+
+            city_codes = cls.resolve_city_codes([raw])
+            if not city_codes:
+                unmatched.append(raw)
+                logger.warning(
+                    "city_code_not_found_for_districts",
+                    city_name=raw,
+                    available_cities=list(cls.CITY_CODE_MAP.keys())[:20],
+                )
+                continue
+
+            for city_code in city_codes:
+                for district_code in cls._city_districts_map_from_geo.get(raw, []):
+                    if district_code not in seen:
+                        district_codes.append(district_code)
+                        seen.add(district_code)
+                for district_code in cls._district_name_by_code_from_geo:
+                    if district_code.startswith(city_code) and district_code not in seen:
+                        district_codes.append(district_code)
+                        seen.add(district_code)
+
+        logger.info(
+            "city_names_resolved_to_district_codes",
+            input_names=city_names,
+            output_codes=district_codes,
+            unmatched=unmatched,
+            district_count=len(district_codes),
+        )
+        return district_codes, unmatched
 
     @classmethod
     def get_station_meta(cls, station_code: str) -> Optional[Dict]:
@@ -678,49 +832,7 @@ class GeoMappingResolver:
         Raises:
             ValueError: cities参数为空或站点类型无效
         """
-        if not cities:
-            raise ValueError(
-                "必须提供cities参数。"
-                "为避免数据量过大，不支持全省查询。"
-                "请指定具体城市。"
-            )
-
-        cls._load_station_data_from_json()
-
-        # 解析站点类型
-        type_id = cls._parse_station_type(station_type)
-        type_name = cls._get_type_name(type_id)
-
-        # 获取城市下的所有站点
-        all_station_codes = cls.resolve_station_codes_by_city(cities)
-
-        # 按站点类型过滤
-        filtered_stations = []
-        for station_code in all_station_codes:
-            meta = cls._station_meta_map.get(station_code, {})
-            station_type_id = meta.get("type_id")
-            if station_type_id == type_id:
-                filtered_stations.append(station_code)
-
-        metadata = {
-            "type_id": type_id,
-            "type_name": type_name,
-            "station_count": len(filtered_stations),
-            "cities": cities,
-            "total_stations_in_cities": len(all_station_codes),
-        }
-
-        logger.info(
-            "station_codes_resolved_by_type",
-            station_type=station_type,
-            type_id=type_id,
-            type_name=type_name,
-            cities=cities,
-            filtered_count=len(filtered_stations),
-            total_count=len(all_station_codes)
-        )
-
-        return filtered_stations, metadata
+        return cls.resolve_station_codes_by_type_with_unmatched(station_type, cities)
 
     @classmethod
     def validate_station_type_match(
@@ -888,6 +1000,23 @@ class QueryGDSuncereDataTool:
             # 解析失败时默认返回原始实况
             return 0
 
+    @staticmethod
+    def calculate_data_source_detail(end_time: str) -> Tuple[int, bool]:
+        """同 calculate_data_source，另返回是否发生解析回退（回退时口径可能是误判）。"""
+        try:
+            date_str = end_time.split()[0] if " " in end_time else end_time
+            end_date = datetime.strptime(date_str, "%Y-%m-%d")
+            days_diff = (datetime.now() - end_date).days
+            return (0 if days_diff <= 3 else 1), False
+        except Exception as e:
+            logger.warning(
+                "calculate_data_source_detail_fallback",
+                end_time=end_time,
+                error=str(e),
+                fallback=0
+            )
+            return 0, True
+
     @classmethod
     def query_city_day_data(
         cls,
@@ -938,11 +1067,31 @@ class QueryGDSuncereDataTool:
         try:
             api_client = get_gd_suncere_api_client()
 
-            # 转换城市名称为编码
-            city_codes = cls.geo_resolver.resolve_city_codes(cities)
+            # 转换城市名称为编码（带未匹配名单）
+            city_codes, unmatched_cities = cls.geo_resolver.resolve_city_codes_with_unmatched(cities)
 
             if not city_codes:
-                raise Exception(f"未找到任何有效的城市代码: {cities}")
+                candidates = {
+                    name: cls.geo_resolver.get_close_candidates(name, cls.geo_resolver.CITY_CODE_MAP.keys())
+                    for name in unmatched_cities
+                }
+                return {
+                    "status": "failed",
+                    "success": False,
+                    "data": None,
+                    "metadata": {
+                        "tool_name": "query_gd_suncere_city_day",
+                        "cities": cities,
+                        "unresolved_cities": unmatched_cities,
+                        "name_candidates": candidates,
+                        "date_range": f"{start_date} to {end_date}",
+                        "error": "未找到任何有效的城市代码，查询未执行",
+                    },
+                    "summary": (
+                        f"城市 {_candidate_text(candidates)} 未匹配到城市编码，查询未执行"
+                        f"（请求时段 {start_date} 至 {end_date}）"
+                    ),
+                }
 
             # 调用 API 查询城市日报数据
             response = api_client.query_city_day_data(
@@ -966,6 +1115,24 @@ class QueryGDSuncereDataTool:
                     cities=cities,
                     date_range=f"{start_date} to {end_date}"
                 )
+                base_summary = (
+                    f"已查询 {', '.join(cities)} 在 {start_date} 至 {end_date} 的日报数据"
+                    f"（{_data_type_label(data_type)}口径），匹配 0 条"
+                )
+                if unmatched_cities:
+                    return {
+                        "status": "partial",
+                        "success": True,
+                        "data": [],
+                        "metadata": {
+                            "tool_name": "query_gd_suncere_city_day",
+                            "cities": cities,
+                            "unresolved_cities": unmatched_cities,
+                            "date_range": f"{start_date} to {end_date}",
+                            "row_count": 0,
+                        },
+                        "summary": base_summary + _unresolved_note(unmatched_cities, "城市"),
+                    }
                 return {
                     "status": "empty",
                     "success": True,
@@ -974,9 +1141,15 @@ class QueryGDSuncereDataTool:
                         "tool_name": "query_gd_suncere_city_day",
                         "cities": cities,
                         "date_range": f"{start_date} to {end_date}",
+                        "data_type": data_type,
+                        "data_type_note": (
+                            "未指定，由数据源按结束时间自动判定（近3天原始实况，其余审核实况）"
+                            if data_type is None else None
+                        ),
+                        "row_count": 0,
                         "message": "查询成功但无数据返回"
                     },
-                    "summary": f"未找到 {', '.join(cities)} 在指定时间段的日报数据"
+                    "summary": base_summary
                 }
 
             logger.info(
@@ -1062,26 +1235,45 @@ class QueryGDSuncereDataTool:
             sample_count = min(24, total_count)
             is_externalized = total_count > 24
 
+            success_metadata = {
+                "tool_name": "query_gd_suncere_city_day",
+                "total_records": total_count,
+                "returned_records": sample_count,
+                "externalized": is_externalized,  # 明确标记是否已外部化
+                "externalization_note": "完整数据已外部化存储，当前仅返回前24条样本。完整数据可通过 data_id 访问。" if is_externalized else "数据量小，未触发外部化。",
+                "cities": cities,
+                "date_range": f"{start_date} to {end_date}",
+                "data_type": data_type,
+                "data_type_note": (
+                    "未指定，由数据源按结束时间自动判定（近3天原始实况，其余审核实况）"
+                    if data_type is None else None
+                ),
+                "ns_type": ns_type,
+                "cal_area_type": cal_area_type,
+                "standard": "HJ 633-2026" if ns_type == 2 else "HJ 633-2013",
+                "schema_version": "v2.0",  # UDF v2.0 标记
+                "source": "gd_suncere_api"
+            }
+            if unmatched_cities:
+                success_metadata["unresolved_cities"] = unmatched_cities
+                success_metadata["status_reason"] = "部分请求城市未匹配，已查询部分见 unresolved_cities"
+
+            # 摘要只点名实际查询了的城市，未匹配的另起一句说明
+            queried_cities = [city for city in cities if city.strip() not in unmatched_cities]
+            summary_text = (
+                f"成功获取 {', '.join(queried_cities)} 在 {start_date} 至 {end_date} 的日报数据"
+                f"（{_data_type_label(data_type)}口径）共 {total_count} 条，已保存为 {data_id}。"
+                + ("（完整数据已外部化存储，当前仅返回前24条样本）" if is_externalized else "")
+                + _unresolved_note(unmatched_cities, "城市")
+            )
+
             return {
-                "status": "success",
+                "status": "partial" if unmatched_cities else "success",
                 "success": True,
                 "data": standardized_records[:sample_count],  # 返回前24条供预览
                 "data_id": data_id,
-                "metadata": {
-                    "tool_name": "query_gd_suncere_city_day",
-                    "total_records": total_count,
-                    "returned_records": sample_count,
-                    "externalized": is_externalized,  # 明确标记是否已外部化
-                    "externalization_note": "完整数据已外部化存储，当前仅返回前24条样本。完整数据可通过 data_id 访问。" if is_externalized else "数据量小，未触发外部化。",
-                    "cities": cities,
-                    "date_range": f"{start_date} to {end_date}",
-                    "ns_type": ns_type,
-                    "cal_area_type": cal_area_type,
-                    "standard": "HJ 633-2026" if ns_type == 2 else "HJ 633-2013",
-                    "schema_version": "v2.0",  # UDF v2.0 标记
-                    "source": "gd_suncere_api"
-                },
-                "summary": f"成功获取 {', '.join(cities)} 的日报数据共 {total_count} 条，已保存为 {data_id}。{'（完整数据已外部化存储，当前仅返回前24条样本）' if is_externalized else ''}"
+                "metadata": success_metadata,
+                "summary": summary_text
             }
 
         except Exception as e:
@@ -1090,7 +1282,11 @@ class QueryGDSuncereDataTool:
                 error=str(e),
                 error_type=type(e).__name__
             )
-            return cls._create_error_response(str(e))
+            return cls._create_error_response(
+                str(e),
+                tool_name="query_gd_suncere_city_day",
+                scope={"cities": cities, "date_range": f"{start_date} to {end_date}"},
+            )
 
     @classmethod
     def query_district_day_data(
@@ -1135,6 +1331,8 @@ class QueryGDSuncereDataTool:
         try:
             resolved_codes: List[str] = []
             seen = set()
+            unmatched_districts: List[str] = []
+            unmatched_cities: List[str] = []
 
             def add_codes(codes: List[str]) -> None:
                 for code in codes:
@@ -1143,23 +1341,45 @@ class QueryGDSuncereDataTool:
                         resolved_codes.append(code)
                         seen.add(code)
 
-            add_codes(cls.geo_resolver.resolve_district_codes(districts or []))
-            add_codes(cls.geo_resolver.resolve_district_codes(district_codes or []))
-            add_codes(cls.geo_resolver.resolve_district_codes_by_city(cities or []))
+            codes_from_districts, un_d1 = cls.geo_resolver.resolve_district_codes_with_unmatched(districts or [])
+            add_codes(codes_from_districts)
+            unmatched_districts.extend(un_d1)
+            codes_from_codes_param, un_d2 = cls.geo_resolver.resolve_district_codes_with_unmatched(district_codes or [])
+            add_codes(codes_from_codes_param)
+            unmatched_districts.extend(un_d2)
+            codes_from_cities, un_c = cls.geo_resolver.resolve_district_codes_by_city_with_unmatched(cities or [])
+            add_codes(codes_from_cities)
+            unmatched_cities.extend(un_c)
 
             if not resolved_codes:
+                candidates: Dict[str, List[str]] = {}
+                for name in unmatched_districts:
+                    candidates[name] = cls.geo_resolver.get_close_candidates(
+                        name, cls.geo_resolver._district_code_map_from_geo.keys()
+                    )
+                for name in unmatched_cities:
+                    candidates[name] = cls.geo_resolver.get_close_candidates(
+                        name, cls.geo_resolver.CITY_CODE_MAP.keys()
+                    )
                 return {
                     "status": "failed",
                     "success": False,
-                    "data": [],
+                    "data": None,
                     "metadata": {
                         "tool_name": "query_gd_suncere_district_day",
                         "districts": districts or [],
                         "cities": cities or [],
                         "district_codes": district_codes or [],
-                        "error": "No valid district codes found",
+                        "unresolved_districts": unmatched_districts,
+                        "unresolved_cities": unmatched_cities,
+                        "name_candidates": candidates,
+                        "time_range": f"{start_time} to {end_time}",
+                        "error": "未找到有效区县编码，查询未执行",
                     },
-                    "summary": "未找到有效区县编码，请检查区县名称、区县编码或城市名称",
+                    "summary": (
+                        f"区县/城市 {_candidate_text(candidates)} 未匹配到区县编码，查询未执行"
+                        f"（请求时段 {start_time} 至 {end_time}）"
+                    ),
                 }
 
             api_client = get_gd_suncere_api_client()
@@ -1195,9 +1415,41 @@ class QueryGDSuncereDataTool:
             elif isinstance(result_payload, list):
                 raw_records = result_payload
                 api_total_count = len(raw_records)
-            else:
+            elif result_payload is None:
                 raw_records = []
+            else:
+                # 无法解释的响应不是零行
+                raise Exception(
+                    f"API 响应结构无法解释（result 为 {type(result_payload).__name__}），"
+                    "本次无法确认是否有匹配记录"
+                )
+            district_names = [
+                cls.geo_resolver.get_district_name(code) for code in resolved_codes
+            ]
+            unmatched = unmatched_districts + unmatched_cities
             if not raw_records:
+                base_summary = (
+                    f"已查询区县 {', '.join(district_names)} 在 {start_time} 至 {end_time} 的日报数据，匹配 0 条"
+                )
+                if unmatched:
+                    return {
+                        "status": "partial",
+                        "success": True,
+                        "data": [],
+                        "metadata": {
+                            "tool_name": "query_gd_suncere_district_day",
+                            "districts": districts or [],
+                            "cities": cities or [],
+                            "district_codes": resolved_codes,
+                            "unresolved_districts": unmatched_districts,
+                            "unresolved_cities": unmatched_cities,
+                            "time_range": f"{start_time} to {end_time}",
+                            "request_params": params,
+                            "api_total_count": api_total_count,
+                            "row_count": 0,
+                        },
+                        "summary": base_summary + _unresolved_note(unmatched, "区县/城市"),
+                    }
                 return {
                     "status": "empty",
                     "success": True,
@@ -1210,16 +1462,14 @@ class QueryGDSuncereDataTool:
                         "time_range": f"{start_time} to {end_time}",
                         "request_params": params,
                         "api_total_count": api_total_count,
+                        "row_count": 0,
                         "message": "查询成功但无数据返回",
                     },
-                    "summary": "指定区县在该时间范围内无日报数据",
+                    "summary": base_summary,
                 }
 
             standardizer = get_data_standardizer()
             standardized_records = standardizer.standardize(raw_records)
-            district_names = [
-                cls.geo_resolver.get_district_name(code) for code in resolved_codes
-            ]
 
             data_id = context.data_manager.save_data(
                 data=standardized_records,
@@ -1249,35 +1499,51 @@ class QueryGDSuncereDataTool:
             total_count = len(standardized_records)
             sample_count = min(24, total_count)
             is_externalized = total_count > 24
+            limit_hint = _limit_hint(total_count, max_result_count, api_total_count)
+
+            success_metadata = {
+                "tool_name": "query_gd_suncere_district_day",
+                "total_records": total_count,
+                "returned_records": sample_count,
+                "externalized": is_externalized,  # 明确标记是否已外部化
+                "externalization_note": "完整数据已外部化存储，当前仅返回前24条样本。完整数据可通过 data_id 访问。" if is_externalized else "数据量小，未触发外部化。",
+                "districts": districts or [],
+                "cities": cities or [],
+                "district_codes": resolved_codes,
+                "district_names": district_names,
+                "time_range": f"{start_time} to {end_time}",
+                "api_total_count": api_total_count,
+                "max_result_count": max_result_count,
+                "data_type": data_type,
+                "sand_type": sand_type,
+                "ns_type": ns_type,
+                "cal_area_type": cal_area_type,
+                "request_params": params,
+                "source": "gd_suncere_api",
+            }
+            if unmatched_districts:
+                success_metadata["unresolved_districts"] = unmatched_districts
+            if unmatched_cities:
+                success_metadata["unresolved_cities"] = unmatched_cities
+            if unmatched:
+                success_metadata["status_reason"] = "部分请求区县/城市未匹配，已查询部分见 unresolved_*"
+
+            summary_text = (
+                f"成功获取区县 {', '.join(district_names)} 在 {start_time} 至 {end_time} 的日报数据"
+                f"（{_data_type_label(data_type)}口径）共 {total_count} 条"
+                + (f"，已保存为 {data_id}" if data_id else "")
+                + (f"。{limit_hint}" if limit_hint else "")
+                + ("。（完整数据已外部化存储，当前仅返回前24条样本）" if is_externalized else "")
+                + _unresolved_note(unmatched, "区县/城市")
+            )
 
             return {
-                "status": "success",
+                "status": "partial" if unmatched else "success",
                 "success": True,
                 "data": standardized_records[:sample_count],
                 "data_id": data_id,
-                "metadata": {
-                    "tool_name": "query_gd_suncere_district_day",
-                    "total_records": total_count,
-                    "returned_records": sample_count,
-                    "externalized": is_externalized,  # 明确标记是否已外部化
-                    "externalization_note": "完整数据已外部化存储，当前仅返回前24条样本。完整数据可通过 data_id 访问。" if is_externalized else "数据量小，未触发外部化。",
-                    "districts": districts or [],
-                    "cities": cities or [],
-                    "district_codes": resolved_codes,
-                    "district_names": district_names,
-                    "time_range": f"{start_time} to {end_time}",
-                    "api_total_count": api_total_count,
-                    "data_type": data_type,
-                    "sand_type": sand_type,
-                    "ns_type": ns_type,
-                    "cal_area_type": cal_area_type,
-                    "request_params": params,
-                    "source": "gd_suncere_api",
-                },
-                "summary": (
-                    f"成功获取区县日报数据共 {total_count} 条，"
-                    f"区县数量 {len(resolved_codes)}，已保存为 {data_id}。{'（完整数据已外部化存储，当前仅返回前24条样本）' if is_externalized else ''}"
-                ),
+                "metadata": success_metadata,
+                "summary": summary_text,
             }
 
         except Exception as e:
@@ -1286,7 +1552,15 @@ class QueryGDSuncereDataTool:
                 error=str(e),
                 error_type=type(e).__name__,
             )
-            return cls._create_error_response(str(e))
+            return cls._create_error_response(
+                str(e),
+                tool_name="query_gd_suncere_district_day",
+                scope={
+                    "districts": districts or [],
+                    "cities": cities or [],
+                    "time_range": f"{start_time} to {end_time}",
+                },
+            )
 
     @classmethod
     def query_station_day_data(
@@ -1336,8 +1610,10 @@ class QueryGDSuncereDataTool:
         try:
             api_client = get_gd_suncere_api_client()
 
-            # 解析站点代码（支持站点类型过滤）
+            # 解析站点代码（支持站点类型过滤，带未匹配名单）
             station_codes = []
+            unmatched_stations: List[str] = []
+            unmatched_cities: List[str] = []
 
             if stations:
                 # 场景1: 指定站点 - 验证类型匹配
@@ -1347,34 +1623,50 @@ class QueryGDSuncereDataTool:
                     )
                     if not is_valid:
                         return cls._create_error_response(
-                            f"站点类型不匹配: {error_msg}"
+                            f"站点类型不匹配: {error_msg}",
+                            tool_name="query_gd_suncere_station_day",
+                            scope={
+                                "stations": stations,
+                                "station_type": station_type,
+                                "date_range": f"{start_date} to {end_date}",
+                            },
                         )
-                station_codes.extend(cls.geo_resolver.resolve_station_codes(stations))
+                resolved_station_codes, un_s = cls.geo_resolver.resolve_station_codes_with_unmatched(stations)
+                station_codes.extend(resolved_station_codes)
+                unmatched_stations.extend(un_s)
 
             if cities:
                 # 场景2: 指定城市 - 按类型+城市过滤（支持多城市并发查询）
                 if station_type:
-                    type_codes, metadata = cls.geo_resolver.resolve_station_codes_by_type(
+                    type_codes, metadata = cls.geo_resolver.resolve_station_codes_by_type_with_unmatched(
                         station_type, cities
                     )
+                    unmatched_cities.extend(metadata.get("unmatched_cities", []))
                     if not type_codes:
                         type_name = metadata.get("type_name", station_type)
                         return {
-                            "status": "empty",
-                            "success": True,
-                            "data": [],
-                            "summary": f"未找到类型为'{type_name}'的站点（城市：{', '.join(cities)}）",
+                            "status": "failed",
+                            "success": False,
+                            "data": None,
                             "metadata": {
+                                "tool_name": "query_gd_suncere_station_day",
                                 "station_type": station_type,
                                 "type_id": metadata.get("type_id"),
                                 "cities": cities,
+                                "unresolved_cities": metadata.get("unmatched_cities", []),
                                 "stations": [],
-                                "suggestion": f"该城市没有{type_name}站点，建议使用其他站点类型查询"
-                            }
+                                "suggestion": f"该城市没有{type_name}站点，建议使用其他站点类型查询",
+                            },
+                            "summary": (
+                                f"目录确认城市 {', '.join(cities)} 没有类型为'{type_name}'的站点，"
+                                "查询未执行；建议使用其他站点类型查询"
+                            ),
                         }
                     station_codes.extend(type_codes)
                 else:
-                    station_codes.extend(cls.geo_resolver.resolve_station_codes_by_city(cities))
+                    city_station_codes, un_c = cls.geo_resolver.resolve_station_codes_by_city_with_unmatched(cities)
+                    station_codes.extend(city_station_codes)
+                    unmatched_cities.extend(un_c)
 
             # 去重保持顺序
             seen = set()
@@ -1386,7 +1678,31 @@ class QueryGDSuncereDataTool:
             station_codes = unique_station_codes
 
             if not station_codes:
-                raise Exception(f"未找到任何有效的站点代码: cities={cities}, stations={stations}")
+                station_map = cls.geo_resolver._get_full_station_code_map()
+                candidates: Dict[str, List[str]] = {}
+                for name in unmatched_stations:
+                    candidates[name] = cls.geo_resolver.get_close_candidates(name, station_map.keys())
+                for name in unmatched_cities:
+                    candidates[name] = cls.geo_resolver.get_close_candidates(name, cls.geo_resolver.CITY_CODE_MAP.keys())
+                return {
+                    "status": "failed",
+                    "success": False,
+                    "data": None,
+                    "metadata": {
+                        "tool_name": "query_gd_suncere_station_day",
+                        "cities": cities or [],
+                        "stations": stations or [],
+                        "unresolved_stations": unmatched_stations,
+                        "unresolved_cities": unmatched_cities,
+                        "name_candidates": candidates,
+                        "date_range": f"{start_date} to {end_date}",
+                        "error": "未找到任何有效的站点代码，查询未执行",
+                    },
+                    "summary": (
+                        f"站点/城市 {_candidate_text(candidates)} 未匹配到站点编码，查询未执行"
+                        f"（请求时段 {start_date} 至 {end_date}）"
+                    ),
+                }
 
             logger.info(
                 "query_station_day_codes_resolved",
@@ -1422,18 +1738,32 @@ class QueryGDSuncereDataTool:
                     stations=stations,
                     date_range=f"{start_date} to {end_date}"
                 )
+                base_summary = (
+                    f"已查询 {_scope_text(stations, cities, station_codes)}"
+                    f" 在 {start_date} 至 {end_date} 的日报数据，匹配 0 条"
+                )
+                result_metadata = {
+                    "tool_name": "query_gd_suncere_station_day",
+                    "cities": cities or [],
+                    "stations": stations or [],
+                    "station_codes": station_codes,
+                    "date_range": f"{start_date} to {end_date}",
+                    "data_type": data_type,
+                    "ns_type": ns_type,
+                    "row_count": 0,
+                    "message": "查询成功但无数据返回",
+                }
+                unmatched = unmatched_stations + unmatched_cities
+                if unmatched:
+                    result_metadata.update(
+                        unresolved_stations=unmatched_stations, unresolved_cities=unmatched_cities,
+                    )
                 return {
-                    "status": "empty",
+                    "status": "partial" if unmatched else "empty",
                     "success": True,
                     "data": [],
-                    "metadata": {
-                        "tool_name": "query_gd_suncere_station_day",
-                        "cities": cities or [],
-                        "stations": stations or [],
-                        "date_range": f"{start_date} to {end_date}",
-                        "message": "查询成功但无数据返回"
-                    },
-                    "summary": f"未找到指定站点在 {start_date} 至 {end_date} 的日报数据"
+                    "metadata": result_metadata,
+                    "summary": base_summary + _unresolved_note(unmatched, "站点/城市"),
                 }
 
             logger.info(
@@ -1563,7 +1893,9 @@ class QueryGDSuncereDataTool:
                 )
 
             data_id = None
-            if persist_data:
+            # 没有执行上下文就无法落盘：如实内联返回，而不是在 save_data 上抛错后被误报为查询失败
+            can_persist = persist_data and context is not None
+            if can_persist:
                 # 保存到数据上下文
                 data_id = context.save_data(
                     data=standardized_records,
@@ -1579,7 +1911,7 @@ class QueryGDSuncereDataTool:
 
             # 智能采样：如果记录数超过24条，进行采样
             preview_data = standardized_records
-            if persist_data and len(standardized_records) > 24:
+            if can_persist and len(standardized_records) > 24:
                 preview_data = cls._smart_sample_data(standardized_records, max_records=24)
                 logger.info(
                     "station_day_data_sampled",
@@ -1587,37 +1919,56 @@ class QueryGDSuncereDataTool:
                     preview=len(preview_data)
                 )
 
-            # 获取城市/站点列表用于摘要
-            if stations:
-                location_list = stations
-            elif cities:
-                location_list = cities
-            else:
-                location_list = [station_codes[0]]
+            total_count = len(standardized_records)
+            is_sampled = len(preview_data) < total_count
+            unmatched = unmatched_stations + unmatched_cities
+            limit_hint = _limit_hint(total_count, max_result_count)
+            success_metadata: Dict[str, Any] = {
+                "tool_name": "query_gd_suncere_station_day",
+                "data_id": data_id,
+                "total_records": total_count,
+                "returned_records": len(preview_data),
+                "sample_count": len(preview_data),
+                "externalized": is_sampled,
+                "cities": cities or [],
+                "stations": stations or [],
+                "station_codes": station_codes,
+                "date_range": f"{start_date} to {end_date}",
+                "ns_type": ns_type,
+                "standard": "HJ 633-2026" if ns_type == 2 else "HJ 633-2013",
+                "data_type": data_type,
+                "data_type_note": (
+                    "未指定，由数据源按结束时间自动判定（近3天原始实况，其余审核实况）"
+                    if data_type is None else None
+                ),
+                "max_result_count": max_result_count,
+                "schema_version": "v2.0",
+                "source": "gd_suncere_api",
+            }
+            if is_sampled:
+                success_metadata["sampling_note"] = (
+                    "完整数据已外部化存储，当前返回首中尾采样的样本。完整数据可通过 data_id 访问。"
+                )
+            if unmatched_stations:
+                success_metadata["unresolved_stations"] = unmatched_stations
+            if unmatched_cities:
+                success_metadata["unresolved_cities"] = unmatched_cities
 
             return {
-                "status": "success",
+                "status": "partial" if unmatched else "success",
                 "success": True,
                 "data": preview_data,
                 "data_id": data_id,
-                "metadata": {
-                    "tool_name": "query_gd_suncere_station_day",
-                    "data_id": data_id,
-                    "total_records": len(standardized_records),
-                    "returned_records": len(preview_data),
-                    "cities": cities or [],
-                    "stations": stations or [],
-                    "station_codes": station_codes,
-                    "date_range": f"{start_date} to {end_date}",
-                    "ns_type": ns_type,
-                    "standard": "HJ 633-2026" if ns_type == 2 else "HJ 633-2013",
-                    "schema_version": "v2.0",
-                    "source": "gd_suncere_api"
-                },
+                "metadata": success_metadata,
                 "summary": (
-                    f"成功获取 {', '.join(location_list)} 的站点日报数据共 {len(standardized_records)} 条"
+                    f"成功获取 {_scope_text(stations, cities, station_codes)} 在 {start_date} 至 {end_date} 的站点日报数据"
+                    f"（{_data_type_label(data_type)}口径）共 {total_count} 条"
                     + (f"，已保存为 {data_id}" if data_id else "")
-                )
+                    + (f"；{limit_hint}" if limit_hint else "")
+                    + (f"（完整数据已外部化存储，当前返回首中尾采样的 {len(preview_data)} 条样本）"
+                       if is_sampled else "")
+                    + _unresolved_note(unmatched, "站点/城市")
+                ),
             }
 
         except Exception as e:
@@ -1626,7 +1977,12 @@ class QueryGDSuncereDataTool:
                 error=str(e),
                 error_type=type(e).__name__
             )
-            return cls._create_error_response(str(e))
+            return cls._create_error_response(
+                str(e),
+                tool_name="query_gd_suncere_station_day",
+                scope={"cities": cities or [], "stations": stations or [],
+                       "date_range": f"{start_date} to {end_date}"},
+            )
 
     @classmethod
     def query_city_hour_data(
@@ -1685,6 +2041,7 @@ class QueryGDSuncereDataTool:
             # 编码格式：6位数字（如 440100）
             # 名称格式：中文或带"市"后缀
             city_codes = []
+            unmatched_cities: List[str] = []
             for city in cities:
                 city = city.strip()
                 # 如果是6位数字编码，直接使用
@@ -1705,28 +2062,54 @@ class QueryGDSuncereDataTool:
                             city_code=code
                         )
                     else:
+                        # 未匹配的城市不查询：全部未匹配 → failed，部分未匹配 → 结果标 partial
+                        unmatched_cities.append(city)
                         logger.warning(
                             "city_code_not_found",
                             city=city
                         )
 
             if not city_codes:
-                raise Exception(f"未找到任何有效的城市代码: {cities}")
+                candidates = {
+                    name: cls.geo_resolver.get_close_candidates(
+                        name, cls.geo_resolver.CITY_CODE_MAP.keys()
+                    )
+                    for name in unmatched_cities
+                }
+                return {
+                    "status": "failed",
+                    "success": False,
+                    "data": None,
+                    "metadata": {
+                        "tool_name": "query_gd_suncere_city_hour",
+                        "cities": cities,
+                        "unresolved_cities": unmatched_cities,
+                        "name_candidates": candidates,
+                        "time_range": f"{start_time} - {end_time}",
+                        "error": "未找到任何有效的城市代码，查询未执行",
+                    },
+                    "summary": (
+                        f"城市 {_candidate_text(candidates)} 未匹配到城市编码，查询未执行"
+                        f"（请求时段 {start_time} 至 {end_time}）"
+                    ),
+                }
 
             logger.info(
                 "query_city_hour_codes_resolved",
                 cities=cities,
-                city_codes=city_codes
+                city_codes=city_codes,
+                unmatched_cities=unmatched_cities
             )
 
-            # 智能计算 DataSource 参数（根据结束时间判断）
-            data_type = cls.calculate_data_source(end_time)
+            # 智能计算 DataSource 参数（根据结束时间判断）；解析失败会回退原始实况，需让调用方知道
+            data_type, data_source_fallback = cls.calculate_data_source_detail(end_time)
 
             logger.info(
                 "query_city_hour_data_type_calculated",
                 end_time=end_time,
                 data_type=data_type,
-                data_type_name="原始实况" if data_type == 0 else "审核实况"
+                data_type_name="原始实况" if data_type == 0 else "审核实况",
+                fallback=data_source_fallback
             )
 
             # 调用 API 查询城市小时数据
@@ -1753,17 +2136,28 @@ class QueryGDSuncereDataTool:
                     cities=cities,
                     time_range=f"{start_time} - {end_time}"
                 )
+                base_summary = (
+                    f"已查询 {', '.join(cities)} 在 {start_time} 至 {end_time} 的小时数据，匹配 0 条"
+                    f"（{_data_type_label(data_type)}口径）"
+                )
+                result_metadata = {
+                    "tool_name": "query_gd_suncere_city_hour",
+                    "cities": cities,
+                    "time_range": f"{start_time} - {end_time}",
+                    "data_type": data_type,
+                    "data_source_fallback": data_source_fallback,
+                    "ns_type": ns_type,
+                    "row_count": 0,
+                    "message": "查询成功但无数据返回",
+                }
+                if unmatched_cities:
+                    result_metadata["unresolved_cities"] = unmatched_cities
                 return {
-                    "status": "empty",
+                    "status": "partial" if unmatched_cities else "empty",
                     "success": True,
                     "data": [],
-                    "metadata": {
-                        "tool_name": "query_gd_suncere_city_hour",
-                        "cities": cities,
-                        "time_range": f"{start_time} - {end_time}",
-                        "message": "查询成功但无数据返回"
-                    },
-                    "summary": f"未找到 {', '.join(cities)} 在指定时间段的小时数据"
+                    "metadata": result_metadata,
+                    "summary": base_summary + _unresolved_note(unmatched_cities, "城市"),
                 }
 
             logger.info(
@@ -1866,26 +2260,42 @@ class QueryGDSuncereDataTool:
             total_count = len(standardized_records)
             sample_count = min(24, total_count)
             is_externalized = total_count > 24
+            # 摘要只点名实际查询了的城市，未匹配的另起一句说明
+            queried_cities = [city for city in cities if city.strip() not in unmatched_cities]
+            limit_hint = _limit_hint(total_count, max_result_count)
+            success_metadata = {
+                "tool_name": "query_gd_suncere_city_hour",
+                "total_records": total_count,
+                "returned_records": sample_count,
+                "externalized": is_externalized,  # 明确标记是否已外部化
+                "externalization_note": "完整数据已外部化存储，当前仅返回前24条样本。完整数据可通过 data_id 访问。" if is_externalized else "数据量小，未触发外部化。",
+                "cities": cities,
+                "time_range": f"{start_time} - {end_time}",
+                "data_type": data_type,
+                "data_source_fallback": data_source_fallback,
+                "ns_type": ns_type,
+                "standard": "HJ 633-2026" if ns_type == 2 else "HJ 633-2013",
+                "max_result_count": max_result_count,
+                "skip_count": skip_count,
+                "schema_version": "v2.0",  # UDF v2.0 标记
+                "source": "gd_suncere_api"
+            }
+            if unmatched_cities:
+                success_metadata["unresolved_cities"] = unmatched_cities
 
             return {
-                "status": "success",
+                "status": "partial" if unmatched_cities else "success",
                 "success": True,
                 "data": standardized_records[:sample_count],  # 返回前24条供预览
                 "data_id": data_id,
-                "metadata": {
-                    "tool_name": "query_gd_suncere_city_hour",
-                    "total_records": total_count,
-                    "returned_records": sample_count,
-                    "externalized": is_externalized,  # 明确标记是否已外部化
-                    "externalization_note": "完整数据已外部化存储，当前仅返回前24条样本。完整数据可通过 data_id 访问。" if is_externalized else "数据量小，未触发外部化。",
-                    "cities": cities,
-                    "time_range": f"{start_time} - {end_time}",
-                    "ns_type": ns_type,
-                    "standard": "HJ 633-2026" if ns_type == 2 else "HJ 633-2013",
-                    "schema_version": "v2.0",  # UDF v2.0 标记
-                    "source": "gd_suncere_api"
-                },
-                "summary": f"成功获取 {', '.join(cities)} 的小时数据共 {total_count} 条，已保存为 {data_id}。{'（完整数据已外部化存储，当前仅返回前24条样本）' if is_externalized else ''}"
+                "metadata": success_metadata,
+                "summary": (
+                    f"成功获取 {', '.join(queried_cities)} 在 {start_time} 至 {end_time} 的小时数据"
+                    f"（{_data_type_label(data_type)}口径）共 {total_count} 条，已保存为 {data_id}。"
+                    + (f"{limit_hint}。" if limit_hint else "")
+                    + ("（完整数据已外部化存储，当前仅返回前24条样本）" if is_externalized else "")
+                    + _unresolved_note(unmatched_cities, "城市")
+                ),
             }
 
         except Exception as e:
@@ -1894,7 +2304,11 @@ class QueryGDSuncereDataTool:
                 error=str(e),
                 error_type=type(e).__name__
             )
-            return cls._create_error_response(str(e))
+            return cls._create_error_response(
+                str(e),
+                tool_name="query_gd_suncere_city_hour",
+                scope={"cities": cities, "time_range": f"{start_time} - {end_time}"},
+            )
 
     @classmethod
     def query_station_hour_data(
@@ -2212,12 +2626,18 @@ class QueryGDSuncereDataTool:
                 context=context
             )
 
-            # 更新元数据以反映这是区域对比查询
+            # 更新元数据以反映这是区域对比查询。empty / partial / success 都带 success=True，
+            # 而零行结果的 metadata 没有 total_records：摘要只能拼接，不能覆盖或另取计数，
+            # 否则零行会在这里抛 KeyError 被兜成“查询失败”，底层的范围与缺口说明也会丢。
             if result.get("success"):
+                result["metadata"] = dict(result.get("metadata") or {})
                 result["metadata"]["query_type"] = "regional_comparison"
                 result["metadata"]["target_city"] = target_city
-                result["metadata"]["nearby_cities"] = nearby_cities
-                result["summary"] = f"区域对比分析：获取 {target_city} 与 {', '.join(nearby_cities)} 的小时数据共 {result['metadata']['total_records']} 条"
+                result["metadata"]["nearby_cities"] = list(nearby_cities or [])
+                result["summary"] = (
+                    f"区域对比（目标城市 {target_city}，对比城市 {', '.join(nearby_cities or []) or '无'}）："
+                    f"{result.get('summary', '')}"
+                )
 
             return result
 
@@ -2227,18 +2647,35 @@ class QueryGDSuncereDataTool:
                 error=str(e),
                 error_type=type(e).__name__
             )
-            return cls._create_error_response(str(e))
+            return cls._create_error_response(
+                str(e),
+                tool_name="query_gd_suncere_regional_comparison",
+                scope={"target_city": target_city, "nearby_cities": list(nearby_cities or []),
+                       "time_range": f"{start_time} - {end_time}"},
+            )
 
     @classmethod
-    def _create_error_response(cls, message: str) -> Dict[str, Any]:
-        """创建错误响应"""
+    def _create_error_response(
+        cls,
+        message: str,
+        tool_name: Optional[str] = None,
+        scope: Optional[Dict[str, Any]] = None
+    ) -> Dict[str, Any]:
+        """创建错误响应；message 去连接信息/凭据，metadata 带工具名与请求范围。"""
+        clean_message = sanitize_error_text(message)
+        metadata: Dict[str, Any] = {}
+        if tool_name:
+            metadata["tool_name"] = tool_name
+        if scope:
+            metadata.update(scope)
+        summary = f"{tool_name} 查询失败: {clean_message}" if tool_name else f"查询失败: {clean_message}"
         return {
             "status": "failed",
             "success": False,
-            "error": message,
+            "error": clean_message,
             "data": None,
-            "metadata": {},
-            "summary": f"查询失败: {message}"
+            "metadata": metadata,
+            "summary": summary
         }
 
     @staticmethod
@@ -2510,6 +2947,8 @@ def execute_query_gd_suncere_station_hour_real(
 
         # 将站点名/城市名展开为站点代码（支持站点类型过滤）
         station_codes = []
+        unmatched_stations: List[str] = []
+        unmatched_cities: List[str] = []
 
         if stations:
             # 场景1: 指定站点 - 验证类型匹配
@@ -2521,58 +2960,108 @@ def execute_query_gd_suncere_station_hour_real(
                     return {
                         "status": "failed",
                         "success": False,
-                        "data": [],
-                        "summary": f"站点类型不匹配: {error_msg}",
+                        "data": None,
+                        "summary": f"站点类型不匹配，查询未执行: {error_msg}",
                         "metadata": {
+                            "tool_name": "query_gd_suncere_station_hour",
                             "station_type": station_type,
                             "stations": stations,
                             "error": "Station type mismatch"
                         }
                     }
-            station_codes.extend(GeoMappingResolver.resolve_station_codes(stations))
+            resolved_codes, un_s = GeoMappingResolver.resolve_station_codes_with_unmatched(stations)
+            station_codes.extend(resolved_codes)
+            unmatched_stations.extend(un_s)
 
         if cities:
             # 场景2: 指定城市 - 按类型+城市过滤（支持多城市并发查询）
             if station_type:
-                type_codes, metadata = GeoMappingResolver.resolve_station_codes_by_type(
+                type_codes, metadata = GeoMappingResolver.resolve_station_codes_by_type_with_unmatched(
                     station_type, cities
                 )
+                unmatched_cities.extend(metadata.get("unmatched_cities") or [])
                 if not type_codes:
                     type_name = metadata.get("type_name", station_type)
+                    # 未匹配名单里是去掉“市”后的名字，比对前同样归一
+                    matched_cities = [
+                        city for city in cities
+                        if str(city).strip().replace("市", "") not in unmatched_cities
+                    ]
+                    # 目录已确认这些城市没有该类型站点，接口未调用：属于未执行，不是零行
                     return {
-                        "status": "empty",
-                        "success": True,
-                        "data": [],
-                        "summary": f"未找到类型为'{type_name}'的站点（城市：{', '.join(cities)}）",
+                        "status": "failed",
+                        "success": False,
+                        "data": None,
+                        "summary": (
+                            f"目录确认城市 {', '.join(matched_cities or cities)} 没有类型为'{type_name}'的站点，"
+                            "查询未执行；建议使用其他站点类型查询"
+                            + _unresolved_note(unmatched_cities, "城市")
+                        ),
                         "metadata": {
+                            "tool_name": "query_gd_suncere_station_hour",
                             "station_type": station_type,
                             "type_id": metadata.get("type_id"),
                             "cities": cities,
+                            "unresolved_cities": unmatched_cities,
                             "stations": [],
                             "suggestion": f"该城市没有{type_name}站点，建议使用其他站点类型查询"
                         }
                     }
                 station_codes.extend(type_codes)
             else:
-                station_codes.extend(GeoMappingResolver.resolve_station_codes_by_city(cities))
+                city_station_codes, un_c = GeoMappingResolver.resolve_station_codes_by_city_with_unmatched(cities)
+                station_codes.extend(city_station_codes)
+                unmatched_cities.extend(un_c)
 
         # 去重保持顺序
         seen = set()
         station_codes = [c for c in station_codes if not (c in seen or seen.add(c))]
 
         if not station_codes:
-            raise Exception(f"未找到任何有效的站点代码: cities={cities}, stations={stations}")
+            station_map = GeoMappingResolver._get_full_station_code_map()
+            candidates: Dict[str, List[str]] = {}
+            for name in unmatched_stations:
+                candidates[name] = GeoMappingResolver.get_close_candidates(name, station_map.keys())
+            for name in unmatched_cities:
+                candidates[name] = GeoMappingResolver.get_close_candidates(
+                    name, GeoMappingResolver.CITY_CODE_MAP.keys()
+                )
+            return {
+                "status": "failed",
+                "success": False,
+                "data": None,
+                "metadata": {
+                    "tool_name": "query_gd_suncere_station_hour",
+                    "cities": cities or [],
+                    "stations": stations or [],
+                    "unresolved_stations": unmatched_stations,
+                    "unresolved_cities": unmatched_cities,
+                    "name_candidates": candidates,
+                    "time_range": f"{start_time} - {end_time}",
+                    "error": "未找到任何有效的站点代码，查询未执行",
+                },
+                "summary": (
+                    f"站点/城市 {_candidate_text(candidates)} 未匹配到站点编码，查询未执行"
+                    f"（请求时段 {start_time} 至 {end_time}）"
+                ),
+            }
 
         logger.info(
             "station_hour_real_codes_resolved",
             cities=cities,
             stations=stations,
             station_codes=station_codes,
-            station_count=len(station_codes)
+            station_count=len(station_codes),
+            unmatched_stations=unmatched_stations,
+            unmatched_cities=unmatched_cities
         )
 
-        # 智能计算 DataSource 参数
-        resolved_data_type = data_type if data_type is not None else QueryGDSuncereDataTool.calculate_data_source(end_time)
+        # 智能计算 DataSource 参数；未指定时按结束时间自动判定，解析失败会回退原始实况
+        if data_type is not None:
+            resolved_data_type, data_source_fallback = data_type, False
+        else:
+            resolved_data_type, data_source_fallback = QueryGDSuncereDataTool.calculate_data_source_detail(end_time)
+        unmatched = unmatched_stations + unmatched_cities
 
         # 调用站点小时数据 API
         response = api_client.query_station_hour_data(
@@ -2600,19 +3089,33 @@ def execute_query_gd_suncere_station_hour_real(
                 station_codes=station_codes,
                 time_range=f"{start_time} - {end_time}"
             )
+            # 摘要按实际传入的对象拼：只传 stations 时 cities 为 None，不能对它 join
+            result_metadata = {
+                "tool_name": "query_gd_suncere_station_hour",
+                "cities": cities or [],
+                "stations": stations or [],
+                "station_codes": station_codes,
+                "time_range": f"{start_time} - {end_time}",
+                "data_type": resolved_data_type,
+                "data_source_fallback": data_source_fallback,
+                "ns_type": ns_type,
+                "row_count": 0,
+                "message": "查询成功但无数据返回"
+            }
+            if unmatched_stations:
+                result_metadata["unresolved_stations"] = unmatched_stations
+            if unmatched_cities:
+                result_metadata["unresolved_cities"] = unmatched_cities
             return {
-                "status": "empty",
+                "status": "partial" if unmatched else "empty",
                 "success": True,
                 "data": [],
-                "metadata": {
-                    "tool_name": "query_gd_suncere_station_hour",
-                    "cities": cities,
-                    "stations": stations,
-                    "station_codes": station_codes,
-                    "time_range": f"{start_time} - {end_time}",
-                    "message": "查询成功但无数据返回"
-                },
-                "summary": f"未找到 {', '.join(cities)} 站点在指定时间段的小时数据"
+                "metadata": result_metadata,
+                "summary": (
+                    f"已查询 {_scope_text(stations, cities, station_codes)}"
+                    f" 在 {start_time} 至 {end_time} 的小时数据（{_data_type_label(resolved_data_type)}口径），匹配 0 条"
+                    + _unresolved_note(unmatched, "站点/城市")
+                ),
             }
 
         logger.info(
@@ -2790,28 +3293,45 @@ def execute_query_gd_suncere_station_hour_real(
         total_count = len(standardized_records)
         sample_count = min(24, total_count)
         is_externalized = total_count > 24
+        limit_hint = _limit_hint(total_count, max_result_count)
+        success_metadata = {
+            "tool_name": "query_gd_suncere_station_hour",
+            "total_records": total_count,
+            "returned_records": sample_count,
+            "externalized": is_externalized,  # 明确标记是否已外部化
+            "externalization_note": "完整数据已外部化存储，当前仅返回前24条样本。完整数据可通过 data_id 访问。" if is_externalized else "数据量小，未触发外部化。",
+            "cities": cities or [],
+            "stations": stations or [],
+            "station_codes": station_codes,
+            "time_range": f"{start_time} - {end_time}",
+            "data_type": resolved_data_type,
+            "data_source_fallback": data_source_fallback,
+            "ns_type": ns_type,
+            "standard": "HJ 633-2026" if ns_type == 2 else "HJ 633-2013",
+            "max_result_count": max_result_count,
+            "skip_count": skip_count,
+            "schema_version": "v2.0",
+            "source": "gd_suncere_api"
+        }
+        if unmatched_stations:
+            success_metadata["unresolved_stations"] = unmatched_stations
+        if unmatched_cities:
+            success_metadata["unresolved_cities"] = unmatched_cities
 
         return {
-            "status": "success",
+            "status": "partial" if unmatched else "success",
             "success": True,
             "data": standardized_records[:sample_count],
             "data_id": data_id,
-            "metadata": {
-                "tool_name": "query_gd_suncere_station_hour",
-                "total_records": total_count,
-                "returned_records": sample_count,
-                "externalized": is_externalized,  # 明确标记是否已外部化
-                "externalization_note": "完整数据已外部化存储，当前仅返回前24条样本。完整数据可通过 data_id 访问。" if is_externalized else "数据量小，未触发外部化。",
-                "cities": cities,
-                "stations": stations,
-                "station_codes": station_codes,
-                "time_range": f"{start_time} - {end_time}",
-                "ns_type": ns_type,
-                "standard": "HJ 633-2026" if ns_type == 2 else "HJ 633-2013",
-                "schema_version": "v2.0",
-                "source": "gd_suncere_api"
-            },
-            "summary": f"成功获取站点级别小时数据共 {total_count} 条，已保存为 {data_id}。{'（完整数据已外部化存储，当前仅返回前24条样本）' if is_externalized else ''}"
+            "metadata": success_metadata,
+            "summary": (
+                f"成功获取 {_scope_text(stations, cities, station_codes)}"
+                f" 在 {start_time} 至 {end_time} 的小时数据（{_data_type_label(resolved_data_type)}口径）"
+                f"共 {total_count} 条，已保存为 {data_id}。"
+                + (f"{limit_hint}。" if limit_hint else "")
+                + ("（完整数据已外部化存储，当前仅返回前24条样本）" if is_externalized else "")
+                + _unresolved_note(unmatched, "站点/城市")
+            ),
         }
 
     except Exception as e:
@@ -2820,7 +3340,12 @@ def execute_query_gd_suncere_station_hour_real(
             error=str(e),
             error_type=type(e).__name__
         )
-        return QueryGDSuncereDataTool._create_error_response(str(e))
+        return QueryGDSuncereDataTool._create_error_response(
+            str(e),
+            tool_name="query_gd_suncere_station_hour",
+            scope={"cities": cities or [], "stations": stations or [],
+                   "time_range": f"{start_time} - {end_time}"},
+        )
 
 
 def execute_query_gd_suncere_regional_comparison(
@@ -2973,9 +3498,14 @@ def execute_query_gd_suncere_report(
         elif isinstance(result, dict):
             # result 是字典，提取 items
             raw_records = result.get("items", [])
-        else:
-            # 未知格式
+        elif result is None:
             raw_records = []
+        else:
+            # 无法解释的响应不是零行：抛出后由统一错误信封报告 failed
+            raise Exception(
+                f"API 响应结构无法解释（result 为 {type(result).__name__}），"
+                "本次无法确认是否有匹配记录"
+            )
 
         logger.info(
             "query_report_response_parsed",
@@ -3141,6 +3671,8 @@ def execute_query_gd_suncere_district_report(
     try:
         resolved_codes: List[str] = []
         seen = set()
+        unmatched_districts: List[str] = []
+        unmatched_cities: List[str] = []
 
         def add_codes(codes: List[str]) -> None:
             for code in codes:
@@ -3149,23 +3681,51 @@ def execute_query_gd_suncere_district_report(
                     resolved_codes.append(code)
                     seen.add(code)
 
-        add_codes(QueryGDSuncereDataTool.geo_resolver.resolve_district_codes(districts or []))
-        add_codes(QueryGDSuncereDataTool.geo_resolver.resolve_district_codes(district_codes or []))
-        add_codes(QueryGDSuncereDataTool.geo_resolver.resolve_district_codes_by_city(cities or []))
+        codes_from_districts, unmatched_districts = (
+            QueryGDSuncereDataTool.geo_resolver.resolve_district_codes_with_unmatched(districts or [])
+        )
+        add_codes(codes_from_districts)
+        codes_from_codes_param, unmatched_from_codes_param = (
+            QueryGDSuncereDataTool.geo_resolver.resolve_district_codes_with_unmatched(district_codes or [])
+        )
+        add_codes(codes_from_codes_param)
+        unmatched_districts.extend(unmatched_from_codes_param)
+        codes_from_cities, unmatched_cities = (
+            QueryGDSuncereDataTool.geo_resolver.resolve_district_codes_by_city_with_unmatched(cities or [])
+        )
+        add_codes(codes_from_cities)
+        unmatched = unmatched_districts + unmatched_cities
 
         if not resolved_codes:
+            candidates = {
+                name: QueryGDSuncereDataTool.geo_resolver.get_close_candidates(
+                    name, QueryGDSuncereDataTool.geo_resolver._district_code_map_from_geo.keys()
+                )
+                for name in unmatched_districts
+            }
+            for name in unmatched_cities:
+                candidates[name] = QueryGDSuncereDataTool.geo_resolver.get_close_candidates(
+                    name, QueryGDSuncereDataTool.geo_resolver.CITY_CODE_MAP.keys()
+                )
             return {
                 "status": "failed",
                 "success": False,
-                "data": [],
+                "data": None,
                 "metadata": {
                     "tool_name": "query_gd_suncere_district_report",
                     "districts": districts or [],
                     "cities": cities or [],
                     "district_codes": district_codes or [],
-                    "error": "No valid district codes found",
+                    "unresolved_districts": unmatched_districts,
+                    "unresolved_cities": unmatched_cities,
+                    "name_candidates": candidates,
+                    "time_range": f"{start_time} to {end_time}",
+                    "error": "未找到有效区县编码，查询未执行",
                 },
-                "summary": "未找到有效区县编码，请检查区县名称、区县编码或城市名称",
+                "summary": (
+                    f"区县/城市 {_candidate_text(candidates)} 未匹配到区县编码，查询未执行"
+                    f"（请求时段 {start_time} 至 {end_time}）"
+                ),
             }
 
         api_client = get_gd_suncere_api_client()
@@ -3177,6 +3737,7 @@ def execute_query_gd_suncere_district_report(
         ]
 
         # 根据return_all参数决定是否分页获取所有数据
+        failed_page: Optional[Dict[str, Any]] = None
         if return_all:
             # 循环分页获取所有数据
             all_raw_records = []
@@ -3212,10 +3773,12 @@ def execute_query_gd_suncere_district_report(
                     if current_skip == 0:
                         # 第一页就失败，抛出异常
                         raise Exception(f"API 查询失败: {error_msg}")
-                    else:
-                        # 非第一页失败，使用已获取的数据
-                        logger.warning("partial_data", page=current_skip // page_size + 1, records=len(all_raw_records))
-                        break
+                    # 非首页失败：已取到的部分可用，但缺页必须随结果报告，不能记成完整成功
+                    failed_page = {
+                        "page": current_skip // page_size + 1,
+                        "reason": sanitize_error_text(error_msg),
+                    }
+                    break
 
                 result_payload = response_data.get("result", [])
                 page_records = []
@@ -3224,6 +3787,13 @@ def execute_query_gd_suncere_district_report(
                     page_records = result_payload.get("items", [])
                 elif isinstance(result_payload, list):
                     page_records = result_payload
+                else:
+                    # 响应结构无法解释：不能当成“没有更多数据”
+                    reason = f"响应结构无法解释（result 为 {type(result_payload).__name__}）"
+                    if current_skip == 0:
+                        raise Exception(f"API {reason}")
+                    failed_page = {"page": current_skip // page_size + 1, "reason": reason}
+                    break
 
                 if not page_records:
                     # 没有更多数据
@@ -3274,29 +3844,56 @@ def execute_query_gd_suncere_district_report(
                 raw_records = result_payload
                 api_total_count = len(raw_records)
             else:
-                raw_records = []
-                api_total_count = 0
+                # 无法解释的响应不是零行
+                return {
+                    "status": "failed",
+                    "success": False,
+                    "data": None,
+                    "metadata": {
+                        "tool_name": "query_gd_suncere_district_report",
+                        "district_codes": resolved_codes,
+                        "district_names": district_names,
+                        "time_range": f"{start_time} to {end_time}",
+                        "error": "unexpected_response_structure",
+                    },
+                    "summary": (
+                        f"区县统计报表接口返回结构无法解释（result 为 {type(result_payload).__name__}），"
+                        "本次无法确认是否有匹配记录"
+                    ),
+                }
+
+        result_metadata: Dict[str, Any] = {
+            "tool_name": "query_gd_suncere_district_report",
+            "district_codes": resolved_codes,
+            "district_names": district_names,
+            "time_range": f"{start_time} to {end_time}",
+            "time_type": time_type,
+            "area_type": area_type,
+            "cal_area_type": cal_area_type,
+            "data_source": data_source,
+            "ns_type": ns_type,
+            "sand_type": sand_type,
+            "api_total_count": api_total_count,
+            "source": "gd_suncere_api",
+        }
+        if unmatched_districts:
+            result_metadata["unresolved_districts"] = unmatched_districts
+        if unmatched_cities:
+            result_metadata["unresolved_cities"] = unmatched_cities
 
         if not raw_records:
+            result_metadata.update(row_count=0, message="查询成功但无数据返回")
+            if failed_page:
+                result_metadata["failed_page"] = failed_page
             return {
-                "status": "empty",
+                "status": "partial" if (unmatched or failed_page) else "empty",
                 "success": True,
                 "data": [],
-                "metadata": {
-                    "tool_name": "query_gd_suncere_district_report",
-                    "district_codes": resolved_codes,
-                    "district_names": district_names,
-                    "time_range": f"{start_time} to {end_time}",
-                    "time_type": time_type,
-                    "area_type": area_type,
-                    "cal_area_type": cal_area_type,
-                    "data_source": data_source,
-                    "ns_type": ns_type,
-                    "sand_type": sand_type,
-                    "api_total_count": api_total_count,
-                    "message": "查询成功但无数据返回",
-                },
-                "summary": f"未找到 {', '.join(district_names)} 在指定时间段的区县统计报表数据",
+                "metadata": result_metadata,
+                "summary": (
+                    f"已查询区县 {', '.join(district_names)} 在 {start_time} 至 {end_time} 的区县统计报表数据，匹配 0 条"
+                    + _unresolved_note(unmatched, "区县/城市")
+                ),
             }
 
         standardized_records = raw_records
@@ -3328,31 +3925,36 @@ def execute_query_gd_suncere_district_report(
         total_count = len(standardized_records)
         sample_count = total_count  # 返回全部数据，不再限制24条
         is_externalized = total_count > 24
+        limit_hint = _limit_hint(total_count, None if return_all else max_result_count, api_total_count)
+
+        result_metadata.update(
+            total_records=total_count,
+            returned_records=sample_count,
+            sample_count=sample_count,
+            externalized=is_externalized,
+            # 本层 data 是全量记录；超过 24 条时完整数据以 data_id 为准，由包装层改为样本预览
+            externalization_note=(
+                f"完整数据（{total_count} 条）已保存，可通过 data_id 访问。"
+                if is_externalized else "数据量小，未触发外部化。"
+            ),
+        )
+        if failed_page:
+            result_metadata["failed_page"] = failed_page
 
         return {
-            "status": "success",
+            "status": "partial" if (unmatched or failed_page) else "success",
             "success": True,
             "data": standardized_records,  # 返回全部数据
             "data_id": data_id,
-            "metadata": {
-                "tool_name": "query_gd_suncere_district_report",
-                "total_records": total_count,
-                "returned_records": sample_count,
-                "externalized": is_externalized,
-                "externalization_note": f"完整数据已外部化存储，当前仅返回前{sample_count}条样本。完整数据可通过 data_id 访问。" if is_externalized else "数据量小，未触发外部化。",
-                "api_total_count": api_total_count,
-                "district_codes": resolved_codes,
-                "district_names": district_names,
-                "time_range": f"{start_time} to {end_time}",
-                "time_type": time_type,
-                "area_type": area_type,
-                "cal_area_type": cal_area_type,
-                "data_source": data_source,
-                "ns_type": ns_type,
-                "sand_type": sand_type,
-                "source": "gd_suncere_api",
-            },
-            "summary": f"成功获取区县统计报表数据共 {total_count} 条，区县数量 {len(resolved_codes)}，已保存为 {data_id}。",
+            "metadata": result_metadata,
+            "summary": (
+                f"成功获取区县 {', '.join(district_names)} 在 {start_time} 至 {end_time} 的区县统计报表数据"
+                f"共 {total_count} 条，区县数量 {len(resolved_codes)}，已保存为 {data_id}。"
+                + (f"{limit_hint}。" if limit_hint else "")
+                + (f"第 {failed_page['page']} 页起查询失败（{failed_page['reason']}），其后数据缺失。"
+                   if failed_page else "")
+                + _unresolved_note(unmatched, "区县/城市")
+            ),
         }
 
     except Exception as e:
@@ -3361,7 +3963,13 @@ def execute_query_gd_suncere_district_report(
             error=str(e),
             error_type=type(e).__name__,
         )
-        return QueryGDSuncereDataTool._create_error_response(str(e))
+        return QueryGDSuncereDataTool._create_error_response(
+            str(e),
+            tool_name="query_gd_suncere_district_report",
+            scope={"districts": districts or [], "cities": cities or [],
+                   "district_codes": district_codes or [],
+                   "time_range": f"{start_time} to {end_time}"},
+        )
 
 
 def execute_query_gd_suncere_report_compare(
@@ -3475,8 +4083,17 @@ def execute_query_gd_suncere_report_compare(
             error_msg = response_data.get("msg", "Unknown error")
             raise Exception(f"API 查询失败: {error_msg}")
 
-        # 提取结果
-        raw_records = response_data.get("result", [])
+        # 提取结果：同族接口有列表与分页字典两种形态，其余形态无法解释，不能当成零行
+        result_payload = response_data.get("result", [])
+        if isinstance(result_payload, dict):
+            raw_records = result_payload.get("items", [])
+        elif isinstance(result_payload, list) or result_payload is None:
+            raw_records = result_payload or []
+        else:
+            raise Exception(
+                f"API 响应结构无法解释（result 为 {type(result_payload).__name__}），"
+                "本次无法确认是否有匹配记录"
+            )
 
         if not raw_records:
             logger.warning(
@@ -3792,6 +4409,12 @@ def safe_round(value: float, precision: int) -> float:
     """
     if value is None:
         return 0.0
+    # 上游接口的浓度值普遍是字符串（如 "35"）：非数值一律按 0 处理，
+    # 不让单条记录把整次查询炸成 failed。
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        return 0.0
 
     from decimal import Decimal, ROUND_HALF_EVEN
 
@@ -3823,6 +4446,10 @@ def apply_rounding(value: float, pollutant: str, data_type: str = 'statistical_d
         修约后的值
     """
     if value is None:
+        return 0.0
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
         return 0.0
 
     # 获取该污染物的修约精度

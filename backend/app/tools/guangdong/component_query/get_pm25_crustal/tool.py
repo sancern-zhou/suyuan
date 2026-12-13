@@ -9,8 +9,20 @@ from typing import TYPE_CHECKING, Any, Dict, List, Union
 import structlog
 
 from app.tools.base.tool_interface import LLMTool, ToolCategory
+from app.tools.guangdong.component_query.component_semantics import (
+    metal_element_catalog_text,
+    resolve_element_codes,
+)
 from app.tools.guangdong.component_query.component_station_resolver import resolve_component_station
 from app.tools.guangdong.component_query.particulate_api_client import get_particulate_api_client
+from app.tools.guangdong.component_query.result_envelope import (
+    client_failure_result,
+    empty_result,
+    externalization_note,
+    failed_result,
+    quality_digest,
+    scope_text,
+)
 from app.utils.query_window_limits import describe_span_rule, span_limit_label
 
 if TYPE_CHECKING:
@@ -157,6 +169,11 @@ class GetPM25CrustalTool(LLMTool):
         if error:
             return error
 
+        scope = scope_text(
+            station, code, start_time, end_time,
+            data_type=data_type, granularity=time_granularity,
+        )
+
         logger.info(
             "pm25_crustal_query_start",
             station=station,
@@ -169,27 +186,23 @@ class GetPM25CrustalTool(LLMTool):
 
         client = get_particulate_api_client()
 
-        # 地壳元素因子编码映射 (元素名 -> 因子编码)
-        element_code_map = {
-            "Al": "a20002",
-            "Si": "a20119",
-            "Ca": "a20029",
-            "Fe": "a20111",
-            "Ti": "a20095",
-            "K": "a20068",
-            "Mn": None,  # 锰可能需要其他编码
-        }
+        # 审计 G11：元素编码单一来源（component_semantics），本地字典缺 Mn 导致静默剔除的问题消除
+        detection_codes, unresolved_elements = resolve_element_codes(elements)
 
-        # 将请求的元素转换为因子编码
-        detection_codes = []
-        for elem in elements:
-            element_code = element_code_map.get(elem)
-            if element_code:
-                detection_codes.append(element_code)
-
-        # 如果没有匹配的编码，使用默认列表
+        # 审计 G2：全部元素无法识别 → 查询未执行，failed 并给出目录（错误即目录）
         if not detection_codes:
-            detection_codes = None  # 使用 API 默认值
+            return failed_result(
+                error=(
+                    f"元素无法识别：{'、'.join(unresolved_elements)}。"
+                    f"可用元素目录：{metal_element_catalog_text()}"
+                ),
+                summary=(
+                    f"请求元素 {'、'.join(unresolved_elements)} 未在元素目录中匹配，查询未执行；"
+                    f"可用元素目录见 error 字段"
+                ),
+                station=station,
+                code=code,
+            )
 
         try:
             # 使用 particulate_api_client 的重金属分析方法
@@ -204,45 +217,47 @@ class GetPM25CrustalTool(LLMTool):
             )
 
             if not api_result.get("success"):
-                error_msg = api_result.get("error", "Unknown error")
-                logger.error("crustal_api_call_failed", error=error_msg)
-                return {
-                    "success": False,
-                    "error": f"API调用失败: {error_msg}",
-                    "station": station,
-                    "code": code
-                }
+                logger.error("crustal_api_call_failed", error=api_result.get("error"))
+                return client_failure_result(
+                    api_result, station=station, code=code,
+                    start_time=start_time, end_time=end_time,
+                )
 
             # 提取API响应
             api_response = api_result.get("api_response", {})
             if not api_response:
-                return {
-                    "success": False,
-                    "error": "API返回空响应",
-                    "station": station,
-                    "code": code
-                }
+                return failed_result(
+                    error="API返回空响应",
+                    summary=f"{scope} 查询执行失败：上游返回空响应。",
+                    station=station,
+                    code=code,
+                )
 
             # 提取记录
             records = []
             result = api_response.get("result", {})
             records = result.get("resultOne", [])
 
+            # 审计 G2：查询正常完成但零行 → empty
             if not records:
-                return {
-                    "success": False,
-                    "error": "No crustal element records found",
-                    "station": station,
-                    "code": code,
-                    "api_structure": list(api_response.get("result", {}).keys()) if isinstance(api_response, dict) else []
-                }
+                return empty_result(
+                    summary=f"已查询{scope}，地壳元素匹配 0 条。",
+                    station=station,
+                    code=code,
+                    extra_metadata={
+                        "data_type": data_type,
+                        "time_granularity": time_granularity,
+                        "row_count": 0,
+                        "unresolved_elements": unresolved_elements,
+                    },
+                    api_structure=list(api_response.get("result", {}).keys()) if isinstance(api_response, dict) else [],
+                )
 
             # 过滤掉所有 _Mark 字段
             records = _filter_mark_fields(records)
             logger.info("crustal_filtered", original_count=len(records), filtered_count=len(records))
 
             # 数据外部化：无条件保存完整数据到文件系统
-            file_path = None
             file_path = None
             sample_data = records
 
@@ -297,39 +312,52 @@ class GetPM25CrustalTool(LLMTool):
                     "components": first.get("components")
                 }
 
-            # 构建返回消息
-            if file_path:
-                summary_msg = f"成功获取{len(records)}条PM2.5地壳元素数据（已外部化，返回样本{len(sample_data)}条）"
-            else:
-                summary_msg = f"成功获取{len(records)}条PM2.5地壳元素数据"
+            # 构建返回消息（审计 G3/G4：summary 写执行范围与采样/落盘事实，要点进 metadata）
+            unresolved_note = (
+                f"；元素 {'、'.join(unresolved_elements)} 未在元素目录中匹配，未纳入查询"
+                if unresolved_elements else ""
+            )
+            summary_msg = (
+                f"已查询{scope}，获取 {len(records)} 条PM2.5地壳元素数据"
+                f"（{externalization_note(file_path, len(records), len(sample_data))}）。"
+                + unresolved_note
+            )
 
             return {
+                "status": "success",
                 "success": True,
                 "data": sample_data,  # 只返回样本数据
-                "file_path": file_path,
                 "file_path": file_path,
                 "count": len(records),
                 "sample_count": len(sample_data),
                 "station": station,
                 "code": code,
                 "elements": elements,
+                "unresolved_elements": unresolved_elements,
                 "quality_report": quality_report,
                 "summary": summary_msg,
                 "metadata": {
                     "sample_record": sample_record,
+                    "station": station,
+                    "code": code,
+                    "data_type": data_type,
+                    "time_granularity": time_granularity,
                     "total_count": len(records),
-                    "externalized": file_path is not None
+                    "sample_count": len(sample_data),
+                    "externalized": file_path is not None,
+                    "unresolved_elements": unresolved_elements,
+                    "quality_digest": quality_digest(quality_report),
                 }
             }
 
         except Exception as e:
             logger.error("pm25_crustal_query_failed", error=str(e))
-            return {
-                "success": False,
-                "error": str(e),
-                "station": station,
-                "code": code
-            }
+            return failed_result(
+                error=str(e),
+                summary=f"{scope} 查询执行失败：结果解析异常。",
+                station=station,
+                code=code,
+            )
 
     def _analyze_quality(self, records: List[Dict[str, Any]], elements: List[str]) -> Dict[str, Any]:
         """分析数据质量"""

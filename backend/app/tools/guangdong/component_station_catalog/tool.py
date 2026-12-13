@@ -17,6 +17,7 @@ import structlog
 from app.services.station_directory import StationQuery
 from app.services.station_directory.format import records_to_payload
 from app.tools.base.tool_interface import LLMTool, ToolCategory
+from app.tools.guangdong.query_result_status import sanitize_error_text
 
 from .provider import ComponentStationCatalogProvider
 
@@ -155,9 +156,17 @@ class ComponentStationCatalogTool(LLMTool):
     ) -> dict[str, Any]:
         requested_limit = self._normalize_limit(limit)
         wanted_domains = _normalize_component_types(component_types)
+        # 审计 P-A3-2：无法识别的组分类型词不再静默丢弃，汇总后随结果说明
+        ignored_types = [
+            str(word).strip()
+            for word in (component_types or [])
+            if str(word).strip() and str(word).strip() not in wanted_domains
+        ] if component_types else []
+        # 审计 P-A3-3：清单编码均为小写 b 结尾，大写输入先归一再筛选
+        normalized_codes = [str(code).strip().lower() for code in (station_codes or [])]
         query = StationQuery.create(
             station_names=stations,
-            station_codes=station_codes,
+            station_codes=normalized_codes,
             cities=cities,
             districts=districts,
         )
@@ -170,7 +179,19 @@ class ComponentStationCatalogTool(LLMTool):
                 error=str(exc),
                 error_type=type(exc).__name__,
             )
-            return self._failed(str(exc))
+            return self._failed(sanitize_error_text(exc))
+
+        # 审计 P-A3-1：清单文件存在但 stations 为空＝数据源不可用，筛选未执行，不能报"不在清单内"
+        if not all_records:
+            return self._failed(
+                "组分站清单数据源为空（geo_mappings.json 缺 stations 或为空），筛选未执行",
+            )
+
+        ignored_note = (
+            f"；组分类型 {'、'.join(ignored_types)} 无法识别，未参与筛选"
+            f"（可用类型见 metadata.component_types 或留空返回全部）"
+            if ignored_types else ""
+        )
 
         available_cities = sorted({item.city for item in all_records if item.city})
         domain_stats = {
@@ -199,6 +220,8 @@ class ComponentStationCatalogTool(LLMTool):
                 all_records=all_records,
                 available_cities=available_cities,
                 domain_stats=domain_stats,
+                ignored_note=ignored_note,
+                requested=stations or [],
             )
 
         metadata = {
@@ -218,7 +241,23 @@ class ComponentStationCatalogTool(LLMTool):
             if wanted_domains
             else ""
         )
+        # 审计 P-A1-2 同型：部分命中时未命中的名称/编码随结果说明，不再静默吞掉
+        hit_names = {record.station_name for record in matched}
+        hit_codes = {record.station_code for record in matched}
+        unresolved = [
+            str(text).strip()
+            for text in list(stations or []) + list(station_codes or [])
+            if str(text or "").strip()
+            and str(text).strip().lower() not in hit_codes
+            and str(text).strip() not in hit_names
+        ]
+        if unresolved:
+            metadata["unresolved"] = unresolved
         summary = f"解析到 {len(matched)} 个组分站{scope}"
+        if unresolved:
+            summary += f"；{('、'.join(unresolved))} 未在清单中命中"
+        if ignored_note:
+            summary += ignored_note
         if len(payload) < len(matched):
             summary += f"（按 limit 返回前 {len(payload)} 条）"
         summary += "；每站 component_capabilities 标注其组分监测能力，"
@@ -236,10 +275,12 @@ class ComponentStationCatalogTool(LLMTool):
         self,
         *,
         records: list,
-        wanted_domains: tuple[str, ...],
+        wanted_domains: tuple[str, str],
         all_records: list,
         available_cities: list[str],
         domain_stats: dict[str, int],
+        ignored_note: str = "",
+        requested: list[str] | None = None,
     ) -> dict[str, Any]:
         """构造 empty 结果：区分'目录无此站'与'有组分站但无该类监测能力'。"""
 
@@ -255,15 +296,22 @@ class ComponentStationCatalogTool(LLMTool):
             },
         }
         if not records:
+            hit_note = (
+                f"；条件：{'、'.join(str(item).strip() for item in (requested or []) if str(item).strip())}"
+                if requested else ""
+            )
             return {
                 "status": "empty",
                 "success": True,
                 "data": [],
-                "metadata": metadata,
+                "metadata": {**metadata, "requested": list(requested or [])},
                 "summary": (
-                    "组分站目录中未匹配到站点；该城市/名称不在 38 个超站组分站清单内。"
-                    f"有组分站的城市：{'、'.join(available_cities)}。"
-                    "清单外站点没有组分数据，不要用常规监测站名代替。"
+                    "已在组分站目录（共 38 个超站组分站）中筛选，匹配 0 条"
+                    + hit_note
+                    + "。有组分站的城市："
+                    + f"{'、'.join(available_cities)}。"
+                    + ignored_note
+                    + "清单外站点没有组分数据，不要用常规监测站名代替。"
                 ),
             }
 
@@ -286,7 +334,8 @@ class ComponentStationCatalogTool(LLMTool):
                 f"匹配到 {len(records)} 个组分站（{matched_names}），"
                 f"但它们都不具备{labels}监测能力；"
                 f"全省具备{labels}能力的组分站：{'、'.join(capable) or '无'}。"
-                "回答时如实区分'没有这类组分站'与'没有组分站'，不要笼统说没有组分站。"
+                + ignored_note
+                + "回答时如实区分'没有这类组分站'与'没有组分站'，不要笼统说没有组分站。"
             ),
         }
 

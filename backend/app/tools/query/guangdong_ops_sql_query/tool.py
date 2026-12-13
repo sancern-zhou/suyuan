@@ -30,6 +30,7 @@ import asyncpg
 import structlog
 
 from app.tools.base.tool_interface import LLMTool, ToolCategory
+from app.tools.guangdong.query_result_status import sanitize_error_text
 from app.utils.sql_validator import SQLValidator
 
 if TYPE_CHECKING:
@@ -219,11 +220,9 @@ class ExecuteGuangdongMartSQLTool(LLMTool):
         **kwargs: Any,
     ) -> Dict[str, Any]:
         if describe_table and sql:
-            return {"success": False, "data": None,
-                    "summary": "describe_table 和 sql 参数不能同时使用"}
+            return self._failure("describe_table 和 sql 参数不能同时使用")
         if not describe_table and not sql:
-            return {"success": False, "data": None,
-                    "summary": "请提供 sql 或 describe_table 参数，二者必选其一"}
+            return self._failure("请提供 sql 或 describe_table 参数，二者必选其一")
 
         if describe_table is not None:
             return await self._describe_tables(describe_table)
@@ -232,6 +231,17 @@ class ExecuteGuangdongMartSQLTool(LLMTool):
             limit = self.DEFAULT_LIMIT
         limit = min(limit, self.sql_validator.max_limit)
         return await self._execute_sql(sql, limit, context)
+
+    def _failure(self, summary: str, **metadata: Any) -> Dict[str, Any]:
+        """失败信封。五个核心字段必须齐全：适配层只对齐备 metadata 的结果原样放行，
+        缺了就会走转换分支，data: None 到不了模型。"""
+        return {
+            "status": "failed",
+            "success": False,
+            "data": None,
+            "metadata": {"tool_name": self.tool_name, **metadata},
+            "summary": summary,
+        }
 
     def _mart_dsn(self) -> str:
         dsn = os.getenv("OPS_MART_DATABASE_URL", "")
@@ -295,6 +305,7 @@ class ExecuteGuangdongMartSQLTool(LLMTool):
         if request.lower() in TABLE_INDEX_KEYWORDS or request in TABLE_INDEX_KEYWORDS:
             items = self._table_index()
             return {
+                "status": "success",
                 "success": True,
                 "mode": "table_index",
                 "total": len(items),
@@ -307,11 +318,9 @@ class ExecuteGuangdongMartSQLTool(LLMTool):
 
         names = [n for n in re.split(r"[,，;；、\s]+", request) if n]
         if not names:
-            return {"success": False, "data": None,
-                    "summary": "describe_table 参数为空；输入表名或 'tables' 查看全部表名。"}
+            return self._failure("describe_table 参数为空；输入表名或 'tables' 查看全部表名。")
         if len(names) > DESCRIBE_BATCH_MAX:
-            return {"success": False, "data": None,
-                    "summary": f"一次最多 describe {DESCRIBE_BATCH_MAX} 张表，请分批调用。"}
+            return self._failure(f"一次最多 describe {DESCRIBE_BATCH_MAX} 张表，请分批调用。")
 
         resolved: List[Tuple[str, str]] = []
         unknown: List[str] = []
@@ -323,8 +332,7 @@ class ExecuteGuangdongMartSQLTool(LLMTool):
             else:
                 resolved.append((table, schema))
         if unknown:
-            return {"success": False, "data": None,
-                    "summary": self._unknown_table_summary(unknown[0])}
+            return self._failure(self._unknown_table_summary(unknown[0]), unknown_tables=unknown)
 
         columns_by_table = await self._fetch_columns(resolved)
         entries = []
@@ -338,13 +346,25 @@ class ExecuteGuangdongMartSQLTool(LLMTool):
                 "columns": columns,
                 "summary": f"{table}: {len(columns)} 列；字段业务含义与统计口径见 guide（数据集契约）。",
             })
+        # 白名单表在库中查不到列结构（可能未同步/已下线）：部分缺失 → partial 并逐表说明；
+        # 全部缺失 → failed，写明未获得任何结构。不把空列当作正常契约返回。
+        no_columns = [item["table"] for item in entries if not item["columns"]]
+        missing_note = ""
+        if no_columns:
+            missing_note = (
+                f"；表 {', '.join(no_columns)} 在白名单中但库中未查到列结构"
+                "（可能尚未同步或已下线，本次无法提供其字段契约）"
+            )
         rules = MART_GLOBAL_RULES + ("\n" + ODS_GLOBAL_RULES if ODS_GLOBAL_RULES else "")
+        all_missing = len(no_columns) == len(entries)
         result: Dict[str, Any] = {
-            "success": True,
+            "status": ("failed" if all_missing
+                       else "partial" if no_columns else "success"),
+            "success": not all_missing,
             "mode": "table_contract",
             "tables": entries,
             "contract_rules": _trim(rules, 1600),
-            "summary": "；".join(item["summary"] for item in entries),
+            "summary": "；".join(item["summary"] for item in entries) + missing_note,
         }
         if len(entries) == 1:
             # 单表请求保持既有顶层字段形状，老调用方不破坏。
@@ -396,15 +416,11 @@ class ExecuteGuangdongMartSQLTool(LLMTool):
             is_valid, error_msg = self.sql_validator.validate(sql)
             if not is_valid:
                 status = "rejected"
-                return {
-                    "success": False,
-                    "data": [],
-                    "summary": (
-                        f"SQL校验失败: {error_msg}。"
-                        "字段口径先 describe_table('表名') 取契约（含业务含义与统计口径）；"
-                        "describe_table='tables' 列出全部表名。"
-                    ),
-                }
+                return self._failure(
+                    f"SQL校验失败，查询未执行: {error_msg}。"
+                    "字段口径先 describe_table('表名') 取契约（含业务含义与统计口径）；"
+                    "describe_table='tables' 列出全部表名。"
+                )
 
             # 行数上限由外层包裹强制，不依赖 LLM 写 LIMIT；多取一行用于判定截断。
             safe_sql = f"SELECT * FROM ({sql.rstrip('; ')}) AS _mart_query LIMIT {limit + 1}"
@@ -434,7 +450,10 @@ class ExecuteGuangdongMartSQLTool(LLMTool):
                 sample_data = results[:12] + results[-12:]
 
             elapsed_ms = int((time.monotonic() - started) * 1000)
+            # 适配层对带 data 的结果只透传白名单顶层键：截断/数据截至在 metadata 放一份模型可见副本。
             return {
+                # 零行是合法结果（已执行、匹配 0 行）→ empty；统计零值是 1 行 → success。
+                "status": "empty" if not results else "success",
                 "success": True,
                 "data": sample_data,
                 "file_path": file_path,
@@ -443,19 +462,34 @@ class ExecuteGuangdongMartSQLTool(LLMTool):
                 "limit": limit,
                 "truncated": truncated,
                 "data_as_of": data_as_of,
+                "metadata": {
+                    "row_count": len(results),
+                    "sample_count": len(sample_data),
+                    "row_limit": limit,
+                    "truncated": truncated,
+                    "data_as_of": data_as_of,
+                    "externalized": bool(file_path),
+                },
                 "summary": (
-                    f"返回 {len(results)} 行（数据截至 {data_as_of}，耗时 {elapsed_ms}ms）"
+                    (f"返回 {len(results)} 行" if results else "已执行查询，匹配 0 行")
+                    + f"（数据截至 {data_as_of}，耗时 {elapsed_ms}ms）"
                     + (f"；已达返回上限 {limit} 行，结果被截断，匹配行数更多" if truncated else "")
+                    + (f"；全部 {len(results)} 行已保存至 {file_path}，此处展示 {len(sample_data)} 条样例"
+                       if file_path else "")
                 ),
             }
         except Exception as exc:  # noqa: BLE001
             status = "error"
             logger.warning("guangdong_mart_sql_failed", error=str(exc))
-            return {
-                "success": False,
-                "data": [],
-                "summary": f"查询失败: {exc}。可用 describe_table 查看白名单表结构。",
-            }
+            # 表/列不存在类错误才有依据提示核对结构；超时、连接失败与表结构无关。
+            sqlstate = getattr(exc, "sqlstate", None)
+            return self._failure(
+                f"数据库查询失败，本次无法确认是否有匹配记录"
+                f"（{sanitize_error_text(f'{type(exc).__name__}: {exc}')}）。"
+                + ("表或字段与白名单契约不符，可用 describe_table 核对结构后再查。"
+                   if sqlstate in {"42P01", "42703", "42P02"} else ""),
+                error_type=type(exc).__name__,
+            )
         finally:
             await self._audit_query(sql, row_count, status)
 

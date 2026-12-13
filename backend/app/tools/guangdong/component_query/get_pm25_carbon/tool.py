@@ -11,6 +11,14 @@ import structlog
 from app.tools.base.tool_interface import LLMTool, ToolCategory
 from app.tools.guangdong.component_query.component_station_resolver import resolve_component_station
 from app.tools.guangdong.component_query.particulate_api_client import get_particulate_api_client
+from app.tools.guangdong.component_query.result_envelope import (
+    client_failure_result,
+    empty_result,
+    externalization_note,
+    failed_result,
+    quality_digest,
+    scope_text,
+)
 from app.utils.query_window_limits import describe_span_rule, describe_time_granularity
 
 if TYPE_CHECKING:
@@ -147,6 +155,11 @@ class GetPM25CarbonTool(LLMTool):
         if error:
             return error
 
+        scope = scope_text(
+            station, code, start_time, end_time,
+            data_type=data_type, granularity=time_granularity,
+        )
+
         logger.info(
             "pm25_carbon_query_start",
             station=station,
@@ -167,28 +180,26 @@ class GetPM25CarbonTool(LLMTool):
                 code=code,
                 start_time=start_time,
                 end_time=end_time,
-                table_type=time_granularity  # 直接传递时间粒度 (1=小时, 2=日, 3=月, 5=年)
+                table_type=time_granularity,  # 直接传递时间粒度 (1=小时, 2=日, 3=月, 5=年)
+                data_type=data_type  # 审计 G10：审核口径真实透传到 payload 的 dataType
             )
 
             if not api_result.get("success"):
-                error_msg = api_result.get("error", "Unknown error")
-                logger.error("carbon_api_call_failed", error=error_msg)
-                return {
-                    "success": False,
-                    "error": f"API调用失败: {error_msg}",
-                    "station": station,
-                    "code": code
-                }
+                logger.error("carbon_api_call_failed", error=api_result.get("error"))
+                return client_failure_result(
+                    api_result, station=station, code=code,
+                    start_time=start_time, end_time=end_time,
+                )
 
             # 提取API响应
             api_response = api_result.get("api_response", {})
             if not api_response:
-                return {
-                    "success": False,
-                    "error": "API返回空响应",
-                    "station": station,
-                    "code": code
-                }
+                return failed_result(
+                    error="API返回空响应",
+                    summary=f"{scope} 查询执行失败：上游返回空响应。",
+                    station=station,
+                    code=code,
+                )
 
             # 提取记录 - 碳组分API返回特殊结构
             # 优先使用 resultData（原始数据），其次使用 resultAvg（平均值），最后兼容 resultOne
@@ -214,14 +225,19 @@ class GetPM25CarbonTool(LLMTool):
                     available_keys=list(result.keys())
                 )
 
+            # 审计 G2：查询正常完成但零行 → empty；结构异常键保留供排查
             if not records:
-                return {
-                    "success": False,
-                    "error": "No carbon component records found",
-                    "station": station,
-                    "code": code,
-                    "api_structure": list(api_response.get("result", {}).keys()) if isinstance(api_response, dict) else []
-                }
+                return empty_result(
+                    summary=f"已查询{scope}，碳组分（OC/EC）匹配 0 条。",
+                    station=station,
+                    code=code,
+                    extra_metadata={
+                        "data_type": data_type,
+                        "time_granularity": time_granularity,
+                        "row_count": 0,
+                    },
+                    api_structure=list(api_response.get("result", {}).keys()) if isinstance(api_response, dict) else [],
+                )
 
             # 过滤掉所有 _Mark 字段
             records = _filter_mark_fields(records)
@@ -284,16 +300,16 @@ class GetPM25CarbonTool(LLMTool):
                     "components": first.get("components")
                 }
 
-            # 构建返回消息
-            if file_path:
-                summary_msg = f"成功获取{len(records)}条PM2.5碳组分数据（已外部化，返回样本{len(sample_data)}条）"
-            else:
-                summary_msg = f"成功获取{len(records)}条PM2.5碳组分数据（OC/EC）"
+            # 构建返回消息（审计 G3/G4：summary 写执行范围与采样/落盘事实，要点进 metadata）
+            summary_msg = (
+                f"已查询{scope}，获取 {len(records)} 条PM2.5碳组分（OC/EC）数据"
+                f"（{externalization_note(file_path, len(records), len(sample_data))}）。"
+            )
 
             return {
+                "status": "success",
                 "success": True,
                 "data": sample_data,  # 只返回样本数据
-                "file_path": file_path,
                 "file_path": file_path,
                 "count": len(records),
                 "sample_count": len(sample_data),
@@ -305,19 +321,25 @@ class GetPM25CarbonTool(LLMTool):
                 "summary": summary_msg,
                 "metadata": {
                     "sample_record": sample_record,
+                    "station": station,
+                    "code": code,
+                    "data_type": data_type,
+                    "time_granularity": time_granularity,
                     "total_count": len(records),
-                    "externalized": file_path is not None
+                    "sample_count": len(sample_data),
+                    "externalized": file_path is not None,
+                    "quality_digest": quality_digest(quality_report),
                 }
             }
 
         except Exception as e:
             logger.error("pm25_carbon_query_failed", error=str(e))
-            return {
-                "success": False,
-                "error": str(e),
-                "station": station,
-                "code": code
-            }
+            return failed_result(
+                error=str(e),
+                summary=f"{scope} 查询执行失败：结果解析异常。",
+                station=station,
+                code=code,
+            )
 
     def _analyze_quality(self, records: List[Dict[str, Any]]) -> Dict[str, Any]:
         """分析数据质量"""

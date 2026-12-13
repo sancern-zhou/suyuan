@@ -15,11 +15,45 @@ from app.agent.context.execution_context import ExecutionContext
 logger = structlog.get_logger()
 
 
+def _record_externalization(
+    result: Dict[str, Any],
+    *,
+    file_path: Optional[str],
+    original_count: int,
+    sample_count: int,
+) -> None:
+    """外部化采样后在 summary / metadata 里声明总量、样本量与资源引用。
+
+    展示采样本身不构成 partial：status / success 由底层结果决定，这里不改写。
+    """
+    metadata = result.get("metadata")
+    if not isinstance(metadata, dict):
+        metadata = {}
+        result["metadata"] = metadata
+    metadata["externalized"] = True
+    metadata["sample_count"] = sample_count
+    metadata["original_count"] = original_count
+    if file_path:
+        metadata["file_path"] = file_path
+
+    original_summary = result.get("summary", "")
+    externalization_note = (
+        f"（共 {original_count} 条已全部保存至 {file_path}，当前展示 {sample_count} 条样例）"
+    )
+    if original_summary:
+        result["summary"] = f"{original_summary}{externalization_note}"
+    else:
+        result["summary"] = f"查询完成{externalization_note}"
+
+
 def _apply_externalization_if_needed(result: Dict[str, Any], context: ExecutionContext, tool_name: str) -> Dict[str, Any]:
     """
     应用数据外部化检查（通用函数）
 
-    如果结果包含大量数据（>24条），自动进行采样和外部化
+    如果结果包含大量数据（>24条），自动进行采样和外部化。
+    只做展示采样，不构成 partial；不改写底层 status/success/data 语义
+    （empty / partial / failed 原样保留）。底层历史路径缺 status 时按
+    success 推断补齐（success=True → success，False → failed）。
 
     Args:
         result: 原始查询结果
@@ -32,11 +66,19 @@ def _apply_externalization_if_needed(result: Dict[str, Any], context: ExecutionC
     if not isinstance(result, dict):
         return result
 
+    # 底层返回缺 status 的历史路径：按 success 推断补齐，不覆盖已有状态
+    if "status" not in result:
+        result["status"] = "failed" if result.get("success") is False else "success"
+
     # 检查是否有 file_path 且数据量大
     has_file_path = 'file_path' in result and result.get('file_path')
     data = result.get('data', [])
 
     if not isinstance(data, list):
+        return result
+
+    # 展示采样只作用于成功/部分结果；empty / failed 结果保持原样
+    if result.get("status") not in ("success", "partial"):
         return result
 
     has_large_data = len(data) > 24
@@ -51,11 +93,12 @@ def _apply_externalization_if_needed(result: Dict[str, Any], context: ExecutionC
         result['original_count'] = len(original_data)
         result['sample_count'] = len(sample_data)
         result['externalized'] = True
-
-        # 更新摘要
-        original_summary = result.get('summary', '')
-        if original_summary:
-            result['summary'] = f"{original_summary}（已外部化，返回样本{len(sample_data)}条）"
+        _record_externalization(
+            result,
+            file_path=result.get('file_path'),
+            original_count=len(original_data),
+            sample_count=len(sample_data),
+        )
 
         logger.info(
             "gd_suncere_tool_data_externalized",
@@ -84,11 +127,12 @@ def _apply_externalization_if_needed(result: Dict[str, Any], context: ExecutionC
             result['original_count'] = len(data)
             result['sample_count'] = len(sample_data)
             result['externalized'] = True
-
-            # 更新摘要
-            original_summary = result.get('summary', '')
-            if original_summary:
-                result['summary'] = f"{original_summary}（已外部化，返回样本{len(sample_data)}条）"
+            _record_externalization(
+                result,
+                file_path=file_path,
+                original_count=len(data),
+                sample_count=len(sample_data),
+            )
 
             logger.info(
                 "gd_suncere_tool_auto_externalized",
@@ -345,7 +389,7 @@ class QueryGDSuncereStationHourTool(LLMTool):
             return {
                 "status": "failed",
                 "success": False,
-                "data": [],
+                "data": None,
                 "summary": "必须提供cities或stations参数。为避免数据量过大，不支持全省查询。请指定具体城市或站点。",
                 "metadata": {
                     "error": "Missing cities or stations parameter",
@@ -523,7 +567,7 @@ class QueryGDSuncereStationDayTool(LLMTool):
             return {
                 "status": "failed",
                 "success": False,
-                "data": [],
+                "data": None,
                 "summary": "必须提供cities或stations参数。为避免数据量过大，不支持全省查询。请指定具体城市或站点。",
                 "metadata": {
                     "error": "Missing cities or stations parameter",
@@ -946,7 +990,7 @@ class QueryGDSuncereDistrictDayTool(LLMTool):
             return {
                 "status": "failed",
                 "success": False,
-                "data": [],
+                "data": None,
                 "summary": "必须提供districts、district_codes或cities参数。为避免数据量过大，不支持默认全省区县查询。",
                 "metadata": {
                     "error": "Missing districts, district_codes or cities parameter",
@@ -1281,7 +1325,7 @@ class QueryGDSuncereDistrictReportTool(LLMTool):
             return {
                 "status": "failed",
                 "success": False,
-                "data": [],
+                "data": None,
                 "summary": "必须提供districts、district_codes或cities参数。为避免数据量过大，不支持默认全省区县查询。",
                 "metadata": {
                     "error": "Missing districts, district_codes or cities parameter",

@@ -9,8 +9,9 @@ import structlog
 from app.services.station_directory import StationQuery
 from app.services.station_directory.format import records_to_payload
 from app.tools.base.tool_interface import LLMTool, ToolCategory
+from app.tools.guangdong.query_result_status import sanitize_error_text
 
-from .provider import MonitoringStationCatalogProvider
+from .provider import STATION_TYPE_NAME_BY_ID, MonitoringStationCatalogProvider
 
 logger = structlog.get_logger()
 
@@ -109,22 +110,59 @@ class MonitoringStationCatalogTool(LLMTool):
                 error=str(exc),
                 error_type=type(exc).__name__,
             )
-            return self._failed(str(exc))
+            return self._failed(sanitize_error_text(exc))
 
-        payload = records_to_payload(records, limit=requested_limit)
+        # 审计 P-A2-1：快照数据源为空（文件缺失/为空）＝筛选未执行，不能报成筛选零行
+        if not records and getattr(self._provider, "_source_empty", False):
+            return self._failed(
+                "监测站快照数据源为空（station_geo 快照文件缺失或无站点），筛选未执行",
+            )
+
         if not records:
+            # 审计 P-A2-2/P-A2-3：零行回显实际请求条件、给可用城市；非法类型词给出合法值
+            requested = [
+                str(text).strip()
+                for text in list(stations or []) + list(station_codes or [])
+                + list(cities or []) + list(districts or []) + list(station_types or [])
+                if str(text or "").strip()
+            ]
+            all_records = await self._provider.list_stations(None)
+            available_cities = sorted({item.city for item in all_records if item.city})
+            legal_types = sorted({
+                value for value in STATION_TYPE_NAME_BY_ID.values() if value
+            })
+            bad_types = [str(t).strip() for t in (station_types or []) if str(t).strip() not in legal_types]
+            type_note = (
+                f"；类型词 {'、'.join(bad_types)} 不是合法类型，可用：{'、'.join(legal_types)}"
+                if bad_types else ""
+            )
+            summary_parts = [
+                f"已在监测站目录（共 {len(all_records)} 站）中筛选，匹配 0 条"
+            ]
+            if requested:
+                summary_parts.append(f"条件：{'、'.join(requested)}")
+            summary_parts.append(f"可用城市：{'、'.join(available_cities)}" if available_cities else "")
+            if type_note:
+                summary_parts.append(type_note.lstrip("；"))
+            summary_parts.append(
+                "若在找组分站（VOCs/颗粒物组分），本目录不含组分站类型标记，"
+                "请改用 component_station_catalog（超站组分站清单）。"
+            )
             return {
                 "status": "empty",
                 "success": True,
                 "data": [],
-                "metadata": {"tool_name": self.name, "station_count": 0},
-                "summary": (
-                    "监测站目录中未匹配到站点；请用名称简称、城市名或站点类型重试。"
-                    "若在找组分站（VOCs/颗粒物组分），本目录不含组分站类型标记，"
-                    "请改用 component_station_catalog（超站组分站清单）。"
-                ),
+                "metadata": {
+                    "tool_name": self.name,
+                    "station_count": 0,
+                    "directory_total": len(all_records),
+                    "requested": requested,
+                    "available_cities": available_cities,
+                },
+                "summary": "；".join(part for part in summary_parts if part),
             }
         all_records = await self._provider.list_stations(None)
+        payload = records_to_payload(records, limit=requested_limit)
         metadata = {
             "tool_name": self.name,
             "station_count": len(records),

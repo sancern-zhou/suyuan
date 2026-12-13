@@ -19,6 +19,15 @@ from app.tools.guangdong.component_query.component_semantics import (
     voc_species_group,
 )
 from app.tools.guangdong.component_query.component_station_resolver import resolve_component_station
+from app.tools.guangdong.component_query.result_envelope import (
+    client_failure_result,
+    empty_result,
+    externalization_note,
+    failed_result,
+    quality_digest,
+    scope_text,
+)
+from app.tools.guangdong.query_result_status import close_candidates
 from app.utils.query_window_limits import describe_span_rule, describe_time_granularity
 from app.tools.guangdong.component_query.vocs_api_client import get_voc_api_client
 
@@ -132,7 +141,8 @@ class GetVOCsSpeciesTool(LLMTool):
             granularity_raw = 1
         table_type_value = int(granularity_raw)
 
-        # 物种过滤：只接受字典内物种名；未识别的 speciesname 忽略并记录
+        # 物种过滤：只接受字典内物种名；全部未识别 → 查询未执行并给目录候选（审计 P2：
+        # 静默按全量执行会让错别字请求看似成功）；部分未识别 → 照常执行但结果必须可见
         unknown_species: List[str] = []
         selected_species: Union[List[str], None] = None
         if species:
@@ -144,6 +154,36 @@ class GetVOCsSpeciesTool(LLMTool):
                         selected_species.append(name)
                 elif name:
                     unknown_species.append(name)
+            if not selected_species:
+                candidates = {
+                    name: close_candidates(name, VOC_ALL_SPECIES)
+                    for name in unknown_species
+                }
+                candidate_text = "；".join(
+                    f"{name}（相近物种：{'、'.join(cands)}）" if cands else name
+                    for name, cands in candidates.items()
+                )
+                return failed_result(
+                    error=(
+                        f"物种无法识别：{'、'.join(unknown_species)}。"
+                        f"117 物种目录见 species_catalog（未传 species 时返回全量）。"
+                    ),
+                    summary=(
+                        f"请求物种 {candidate_text} 未在物种目录中匹配，查询未执行；"
+                        f"可用物种目录见 error 字段或留空 species 返回全量"
+                    ),
+                    station=station,
+                    code=code,
+                    extra_metadata={
+                        "unknown_species": unknown_species,
+                        "name_candidates": candidates,
+                    },
+                )
+
+        scope = scope_text(
+            station, code, start_time, end_time,
+            data_type=data_type, granularity=table_type_value,
+        )
 
         logger.info(
             "voc_species_tool_query_start",
@@ -166,12 +206,11 @@ class GetVOCsSpeciesTool(LLMTool):
         )
 
         if not api_result.get("success"):
-            return {
-                "success": False,
-                "error": api_result.get("error", "Unknown API error"),
-                "station": station,
-                "code": code
-            }
+            logger.error("voc_species_api_call_failed", error=api_result.get("error"))
+            return client_failure_result(
+                api_result, station=station, code=code,
+                start_time=start_time, end_time=end_time,
+            )
 
         try:
             result = api_result.get("api_response", {}).get("result", {})
@@ -179,13 +218,19 @@ class GetVOCsSpeciesTool(LLMTool):
             prop_data = result.get("resultDataProp", [])
             top_ten = result.get("topTenResultAvg", [])
 
+            # 审计 G2：查询正常完成但零行 → empty
             if not records:
-                return {
-                    "success": False,
-                    "error": "No VOCs species records found",
-                    "station": station,
-                    "code": code
-                }
+                return empty_result(
+                    summary=f"已查询{scope}，VOCs物种级数据匹配 0 条。",
+                    station=station,
+                    code=code,
+                    extra_metadata={
+                        "data_type": data_type,
+                        "time_granularity": table_type_value,
+                        "row_count": 0,
+                        "unknown_species": unknown_species,
+                    },
+                )
 
             # 剥离 *_Mark 标识字段后标准化
             records = filter_mark_fields(records)
@@ -235,15 +280,19 @@ class GetVOCsSpeciesTool(LLMTool):
 
             quality_report = self._analyze_quality(standardized_records, selected_species)
 
-            if file_path:
-                summary_msg = (
-                    f"成功获取{len(standardized_records)}条VOCs物种级数据"
-                    f"（已保存数据引用，返回样本{len(sample_data)}条）"
-                )
-            else:
-                summary_msg = f"成功获取{len(standardized_records)}条VOCs物种级数据"
+            # 审计 P2：未识别物种必须模型可见；top_ten_avg（描述里承诺的产出）进 metadata
+            unknown_note = (
+                f"；物种 {'、'.join(unknown_species)} 未在物种目录中匹配，未纳入查询"
+                if unknown_species else ""
+            )
+            summary_msg = (
+                f"已查询{scope}，获取 {len(standardized_records)} 条VOCs物种级数据"
+                f"（{externalization_note(file_path, len(standardized_records), len(sample_data))}）。"
+                + unknown_note
+            )
 
             return {
+                "status": "success",
                 "success": True,
                 "data": sample_data,
                 "file_path": file_path,
@@ -263,21 +312,28 @@ class GetVOCsSpeciesTool(LLMTool):
                     "schema_version": "v2.0",
                     "generator": "get_vocs_species",
                     "station_name": station,
+                    "station": station,
                     "code": code,
+                    "data_type": data_type,
+                    "time_granularity": table_type_value,
                     "total_count": len(standardized_records),
+                    "sample_count": len(sample_data),
                     "externalized": file_path is not None,
+                    "unknown_species": unknown_species,
+                    "top_ten_avg": top_ten,
                     "species_catalog": voc_species_catalog_text() if not selected_species else None,
+                    "quality_digest": quality_digest(quality_report),
                 }
             }
 
         except Exception as e:
             logger.error("voc_species_tool_query_failed", error=str(e))
-            return {
-                "success": False,
-                "error": str(e),
-                "station": station,
-                "code": code
-            }
+            return failed_result(
+                error=str(e),
+                summary=f"{scope} 查询执行失败：结果解析异常。",
+                station=station,
+                code=code,
+            )
 
     def _standardize_species_record(
         self,

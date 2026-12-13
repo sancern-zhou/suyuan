@@ -272,7 +272,24 @@ class OpsAuditFetchDatasetTool(LLMTool):
             result = await asyncio.to_thread(fetch_ops_audit_dataset, config)
             summary_text = self._summary_text(result)
             result["summary_text"] = summary_text
-            return _standard_success(self.name, summary_text, result)
+            envelope = _standard_success(self.name, summary_text, result)
+            # 抽取引擎的 data_coverage 标记部分表查询失败（查询失败的表不得解释为
+            # "无表单"）：必须 partial 并点名失败表，不能把不完整的抽取当完整成功。
+            # 旧引擎无该字段时防御式跳过，行为不变。
+            coverage = result.get("data_coverage") or {}
+            failed_tables = coverage.get("failed_tables") or []
+            if coverage.get("status") == "incomplete" or failed_tables:
+                envelope["status"] = "partial"
+                table_note = (
+                    "以下表查询失败，相关结论不得视为完整：" + "、".join(failed_tables)
+                    if failed_tables else "部分数据表查询失败，相关结论不得视为完整"
+                )
+                envelope["summary"] = summary_text + "；" + table_note
+                envelope["metadata"]["coverage_status"] = "incomplete"
+            elif coverage.get("status") == "complete" and (result.get("summary") or {}).get("order_count", 0) == 0:
+                # 窗口内匹配 0 单是决定审核结论的关键事实：单独标记 empty
+                envelope["status"] = "empty"
+            return envelope
         except Exception as exc:
             logger.error("ops_audit_fetch_dataset_failed", error=str(exc), exc_info=True)
             return _standard_failure(self.name, f"工单审核数据抽取失败: {str(exc)}", str(exc))

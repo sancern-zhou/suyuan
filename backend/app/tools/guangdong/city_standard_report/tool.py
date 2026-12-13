@@ -17,6 +17,7 @@ import structlog
 from app.agent.context.execution_context import ExecutionContext
 from app.services.gd_suncere_api_client import get_gd_suncere_api_client
 from app.tools.base import LLMTool, ToolCategory
+from app.tools.guangdong.query_result_status import close_candidates
 from app.tools.query.query_gd_suncere.tool import QueryGDSuncereDataTool
 from app.tools.query.report_data_package import save_report_data_package
 
@@ -478,31 +479,58 @@ def _normalize_pollutant_codes(pollutant_codes: Optional[List[str]]) -> Optional
     return normalized or None
 
 
-def _build_city_codes(cities: Optional[List[str]], tool_name: str) -> tuple[List[str], List[str], Optional[Dict[str, Any]]]:
+def _unresolved_cities_note(unresolved_cities: List[str]) -> str:
+    """部分城市未匹配编码时的一句说明（审计 P3：未查询对象必须模型可见）。"""
+    if not unresolved_cities:
+        return ""
+    return f"；城市 {', '.join(unresolved_cities)} 未匹配到编码，未查询"
+
+
+def _build_city_codes(
+    cities: Optional[List[str]], tool_name: str
+) -> tuple[List[str], List[str], Optional[Dict[str, Any]], List[str]]:
+    """城市名/区域别名 → 城市编码。
+
+    返回 (编码, 展开名, failed 信封或 None, 未匹配城市名单)：部分未匹配时调用方按
+    partial 表达并点名未查询对象；全部未匹配时由这里直接给出 failed + 目录候选。
+    """
     requested_cities = list(cities or [])
     expanded_cities = expand_region_city_names(requested_cities) if requested_cities else []
     city_codes: List[str] = []
+    unmatched: List[str] = []
     for city in expanded_cities:
         code = QueryGDSuncereDataTool.get_city_code(city)
         if code:
             city_codes.append(code)
         else:
+            unmatched.append(city)
             logger.warning("city_standard_report_city_code_not_found", tool=tool_name, city=city)
 
     if requested_cities and not city_codes:
+        candidates = {
+            name: close_candidates(name, QueryGDSuncereDataTool.geo_resolver.CITY_CODE_MAP.keys())
+            for name in unmatched or requested_cities
+        }
+        candidate_note = "；".join(
+            f"{name}（相近候选：{'、'.join(cands)}）" if cands else name
+            for name, cands in candidates.items()
+        )
         return [], expanded_cities, {
             "status": "failed",
             "success": False,
-            "data": [],
-            "result": [],
+            "data": None,
             "metadata": {
                 "tool_name": tool_name,
                 "requested_cities": requested_cities,
-                "error": "No valid city codes found",
+                "unresolved_cities": unmatched or list(requested_cities),
+                "name_candidates": candidates,
+                "error": "未找到有效城市编码，查询未执行",
             },
-            "summary": f"未找到有效城市编码：{', '.join(requested_cities)}",
-        }
-    return city_codes, expanded_cities, None
+            "summary": (
+                f"城市 {candidate_note} 未匹配到城市编码，查询未执行"
+            ),
+        }, unmatched
+    return city_codes, expanded_cities, None, unmatched
 
 
 def _build_city_standard_report_payload(
@@ -711,6 +739,19 @@ async def _execute_split_query_city_standard_report(
             combined_data.append(combined_row)
 
     success = not failures
+    # 审计 P1：任一分段成功而已有可用结果 → partial（列出失败段）；全部分段失败 → failed。
+    # 此前"一段成功一段失败"被压成 failed/success=False，成功段数据被白白丢弃并触发重查。
+    has_partial_success = bool(combined_data) or any(
+        item.get("success") for item in segment_results
+    )
+    if failures and has_partial_success:
+        result_status, result_success = "partial", True
+    elif failures:
+        result_status, result_success = "failed", False
+    elif combined_data:
+        result_status, result_success = "success", True
+    else:
+        result_status, result_success = "empty", True
     metadata = {
         "schema_version": "v2.0",
         "tool_name": "query_city_standard_report",
@@ -724,7 +765,7 @@ async def _execute_split_query_city_standard_report(
         "segments": segment_results,
         "data_records": len(combined_data),
         "data_view": "reporting",
-        "data_is_complete_for_requested_scope": success,
+        "data_is_complete_for_requested_scope": result_status == "success",
         "report_file_paths": combined_report_file_paths,
         "report_note": (
             "跨 2025-01-01 且未显式指定 ns_type 时，工具已按旧国标/新国标拆分查询；"
@@ -742,9 +783,9 @@ async def _execute_split_query_city_standard_report(
         summary += "；失败分段：" + "；".join(failures)
 
     return {
-        "status": "success" if success and combined_data else ("failed" if failures else "empty"),
-        "success": success,
-        "data": combined_data,
+        "status": result_status,
+        "success": result_success,
+        "data": combined_data if result_status != "failed" else None,
         "metadata": metadata,
         "summary": summary,
     }
@@ -779,8 +820,7 @@ async def execute_query_city_standard_report(
             return {
                 "status": "failed",
                 "success": False,
-                "data": [],
-                "result": [],
+                "data": None,
                 "metadata": {"tool_name": "query_city_standard_report", "error": "Invalid time range"},
                 "summary": "时间范围错误：start_time 不能晚于 end_time",
             }
@@ -803,14 +843,13 @@ async def execute_query_city_standard_report(
         return {
             "status": "failed",
             "success": False,
-            "data": [],
-            "result": [],
+            "data": None,
             "metadata": {"tool_name": "query_city_standard_report", "error": "Invalid ns_type"},
             "summary": "ns_type 参数错误：1=旧国标，2=新国标",
         }
 
     requested_cities = list(cities or [])
-    city_codes, expanded_cities, city_error = _build_city_codes(cities, "query_city_standard_report")
+    city_codes, expanded_cities, city_error, unresolved_cities = _build_city_codes(cities, "query_city_standard_report")
     if city_error:
         return city_error
 
@@ -870,8 +909,7 @@ async def execute_query_city_standard_report(
             return {
                 "status": "failed",
                 "success": False,
-                "data": [],
-                "result": [],
+                "data": None,
                 "metadata": {
                     "tool_name": "query_city_standard_report",
                     "api_state": response.get("state"),
@@ -900,9 +938,20 @@ async def execute_query_city_standard_report(
             "field_descriptions": get_standard_report_field_descriptions("city"),
             "request_payload": payload,
         }
+        if unresolved_cities:
+            metadata["unresolved_cities"] = unresolved_cities
+        limit_note = (
+            f"；返回条数达到上限 {max_result_count}，可能还有记录（可用 skip_count 翻页）"
+            if len(records) >= max_result_count else ""
+        )
 
         result: Dict[str, Any] = {
-            "status": "success" if records else "empty",
+            # 审计 P3：部分城市未匹配编码 → partial 并点名未查询对象；零行是合法 empty
+            "status": (
+                "partial" if (records and unresolved_cities)
+                else "empty" if not records and unresolved_cities
+                else "success" if records else "empty"
+            ),
             "success": True,
             "data": records[:24],
             "result": records,
@@ -910,6 +959,8 @@ async def execute_query_city_standard_report(
             "summary": (
                 f"{standard_label}城市统计报表接口查询完成，"
                 f"{start} 至 {end}，返回 {len(records)} 条记录"
+                + limit_note
+                + _unresolved_cities_note(unresolved_cities)
             ),
         }
 
@@ -965,8 +1016,7 @@ async def execute_query_city_standard_report(
         return {
             "status": "failed",
             "success": False,
-            "data": [],
-            "result": [],
+            "data": None,
             "metadata": {
                 "tool_name": "query_city_standard_report",
                 "error": str(exc),
@@ -1000,8 +1050,7 @@ async def execute_query_city_standard_yoy_report(
         return {
             "status": "failed",
             "success": False,
-            "data": [],
-            "result": [],
+            "data": None,
             "metadata": {"tool_name": "query_city_standard_yoy_report", "error": "Invalid ns_type"},
             "summary": "ns_type 参数错误：1=旧国标，2=新国标",
         }
@@ -1009,14 +1058,13 @@ async def execute_query_city_standard_yoy_report(
         return {
             "status": "failed",
             "success": False,
-            "data": [],
-            "result": [],
+            "data": None,
             "metadata": {"tool_name": "query_city_standard_yoy_report", "error": "Invalid time ranges"},
             "summary": "time_point 和 contrast_time 都必须是两个时间组成的数组",
         }
 
     requested_cities = list(cities or [])
-    city_codes, expanded_cities, city_error = _build_city_codes(cities, "query_city_standard_yoy_report")
+    city_codes, expanded_cities, city_error, unresolved_cities = _build_city_codes(cities, "query_city_standard_yoy_report")
     if city_error:
         return city_error
 
@@ -1082,8 +1130,7 @@ async def execute_query_city_standard_yoy_report(
             return {
                 "status": "failed",
                 "success": False,
-                "data": [],
-                "result": [],
+                "data": None,
                 "metadata": {
                     "tool_name": "query_city_standard_yoy_report",
                     "api_state": response.get("state"),
@@ -1162,7 +1209,13 @@ async def execute_query_city_standard_yoy_report(
         }
 
         result: Dict[str, Any] = {
-            "status": "success" if records else "empty",
+            # 审计 P3/P5：部分城市未解析或 PM2.5 同比补算失败 → partial，如实点名缺口
+            "status": (
+                "partial"
+                if (records and (unresolved_cities or pm25_decimal_increase_status == "failed"))
+                else "empty" if not records and unresolved_cities
+                else "success" if records else "empty"
+            ),
             "success": True,
             "data": records[:24],
             "result": records,
@@ -1171,6 +1224,12 @@ async def execute_query_city_standard_yoy_report(
                 f"{standard_label}城市同比统计报表接口查询完成，"
                 f"{current_range[0]} 至 {current_range[1]} 对比 "
                 f"{comparison_range[0]} 至 {comparison_range[1]}，返回 {len(records)} 条记录"
+                + _unresolved_cities_note(unresolved_cities)
+                + (
+                    f"；PM2.5 阶段均值同比补算失败（{pm25_decimal_increase_error}），"
+                    "该列不可用，其余列不受影响"
+                    if pm25_decimal_increase_status == "failed" else ""
+                )
             ),
         }
 
@@ -1226,8 +1285,7 @@ async def execute_query_city_standard_yoy_report(
         return {
             "status": "failed",
             "success": False,
-            "data": [],
-            "result": [],
+            "data": None,
             "metadata": {
                 "tool_name": "query_city_standard_yoy_report",
                 "error": str(exc),
@@ -1332,8 +1390,7 @@ class QueryCityStandardReportTool(LLMTool):
             return {
                 "status": "failed",
                 "success": False,
-                "data": [],
-                "result": [],
+                "data": None,
                 "metadata": {"tool_name": "query_city_standard_report", "error": "Missing time range"},
                 "summary": "缺少必需参数：start_time/end_time",
             }
@@ -1344,8 +1401,7 @@ class QueryCityStandardReportTool(LLMTool):
             return {
                 "status": "failed",
                 "success": False,
-                "data": [],
-                "result": [],
+                "data": None,
                 "metadata": {"tool_name": "query_city_standard_report", "error": "Invalid datetime format"},
                 "summary": "时间格式错误，期望 YYYY-MM-DD 或 YYYY-MM-DD HH:MM:SS",
             }
@@ -1480,8 +1536,7 @@ class QueryCityStandardYoyReportTool(LLMTool):
             return {
                 "status": "failed",
                 "success": False,
-                "data": [],
-                "result": [],
+                "data": None,
                 "metadata": {"tool_name": "query_city_standard_yoy_report", "error": "Missing time ranges"},
                 "summary": "缺少必需参数：time_point/contrast_time，或 query_period/comparison_period",
             }
@@ -1498,8 +1553,7 @@ class QueryCityStandardYoyReportTool(LLMTool):
             return {
                 "status": "failed",
                 "success": False,
-                "data": [],
-                "result": [],
+                "data": None,
                 "metadata": {"tool_name": "query_city_standard_yoy_report", "error": "Invalid datetime format"},
                 "summary": "时间格式错误，期望 YYYY-MM-DD 或 YYYY-MM-DD HH:MM:SS，且每个时间范围包含起止两个值",
             }

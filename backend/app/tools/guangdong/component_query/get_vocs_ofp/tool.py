@@ -12,6 +12,14 @@ import structlog
 from app.tools.base.tool_interface import LLMTool, ToolCategory
 from app.tools.guangdong.component_query.component_semantics import OFP_CATEGORY_ORDER
 from app.tools.guangdong.component_query.component_station_resolver import resolve_component_station
+from app.tools.guangdong.component_query.result_envelope import (
+    client_failure_result,
+    empty_result,
+    externalization_note,
+    failed_result,
+    quality_digest,
+    scope_text,
+)
 from app.utils.query_window_limits import describe_span_rule, describe_time_granularity
 from app.tools.guangdong.component_query.vocs_api_client import get_voc_api_client
 
@@ -110,6 +118,11 @@ class GetVOCsOFPTool(LLMTool):
             granularity_raw = 1
         table_type_value = int(granularity_raw)
 
+        scope = scope_text(
+            station, code, start_time, end_time,
+            data_type=data_type, granularity=table_type_value,
+        )
+
         logger.info(
             "voc_ofp_tool_query_start",
             station=station,
@@ -130,35 +143,42 @@ class GetVOCsOFPTool(LLMTool):
         )
 
         if not api_result.get("success"):
-            return {
-                "success": False,
-                "error": api_result.get("error", "Unknown API error"),
-                "station": station,
-                "code": code
-            }
+            logger.error("voc_ofp_api_call_failed", error=api_result.get("error"))
+            return client_failure_result(
+                api_result, station=station, code=code,
+                start_time=start_time, end_time=end_time,
+            )
 
         try:
             result = api_result.get("api_response", {}).get("result", [])
             # 接口返回二元数组：[0] 各类别 OFP 时序，[1] 各类别浓度百分比
             if not isinstance(result, list) or len(result) < 2:
-                return {
-                    "success": False,
-                    "error": "OFP 时序接口返回结构异常（预期二元数组）",
-                    "station": station,
-                    "code": code,
-                    "api_structure": type(result).__name__,
-                }
+                return failed_result(
+                    error="OFP 时序接口返回结构异常（预期二元数组）",
+                    summary=(
+                        f"{scope} 查询执行失败：上游返回结构异常"
+                        f"（result 为 {type(result).__name__}），本次无法确认是否有匹配记录。"
+                    ),
+                    station=station,
+                    code=code,
+                    extra_metadata={"api_structure": type(result).__name__},
+                )
 
             timeseries, share = result[0], result[1]
             records = self._standardize_ofp_records(timeseries, share)
 
+            # 审计 G2：查询正常完成但零行 → empty（TimePoint 空数组等正常空形态）
             if not records:
-                return {
-                    "success": False,
-                    "error": "No OFP records found",
-                    "station": station,
-                    "code": code
-                }
+                return empty_result(
+                    summary=f"已查询{scope}，VOCs类别OFP时序匹配 0 条。",
+                    station=station,
+                    code=code,
+                    extra_metadata={
+                        "data_type": data_type,
+                        "time_granularity": table_type_value,
+                        "row_count": 0,
+                    },
+                )
 
             file_path = None
             sample_data = records
@@ -192,15 +212,13 @@ class GetVOCsOFPTool(LLMTool):
 
             quality_report = self._analyze_quality(records)
 
-            if file_path:
-                summary_msg = (
-                    f"成功获取{len(records)}条VOCs类别OFP时序数据"
-                    f"（已保存数据引用，返回样本{len(sample_data)}条）"
-                )
-            else:
-                summary_msg = f"成功获取{len(records)}条VOCs类别OFP时序数据"
+            summary_msg = (
+                f"已查询{scope}，获取 {len(records)} 条VOCs类别OFP时序数据"
+                f"（{externalization_note(file_path, len(records), len(sample_data))}）。"
+            )
 
             return {
+                "status": "success",
                 "success": True,
                 "data": sample_data,
                 "file_path": file_path,
@@ -217,21 +235,27 @@ class GetVOCsOFPTool(LLMTool):
                     "schema_version": "v2.0",
                     "generator": "get_vocs_ofp",
                     "station_name": station,
+                    "station": station,
                     "code": code,
+                    "data_type": data_type,
+                    "time_granularity": table_type_value,
+                    "mir_version": 1,
                     "total_count": len(records),
+                    "sample_count": len(sample_data),
                     "externalized": file_path is not None,
                     "category_order": OFP_CATEGORY_ORDER,
+                    "quality_digest": quality_digest(quality_report),
                 }
             }
 
         except Exception as e:
             logger.error("voc_ofp_tool_query_failed", error=str(e))
-            return {
-                "success": False,
-                "error": str(e),
-                "station": station,
-                "code": code
-            }
+            return failed_result(
+                error=str(e),
+                summary=f"{scope} 查询执行失败：结果解析异常。",
+                station=station,
+                code=code,
+            )
 
     def _standardize_ofp_records(self, timeseries: Dict, share: Dict) -> List[Dict[str, Any]]:
         """把接口的平行数组（TimePoint 列 + 类别值列）组装为逐时记录。"""

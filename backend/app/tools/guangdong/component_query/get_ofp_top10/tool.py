@@ -11,6 +11,12 @@ import structlog
 
 from app.tools.base.tool_interface import LLMTool, ToolCategory
 from app.tools.guangdong.component_query.component_station_resolver import resolve_component_station
+from app.tools.guangdong.component_query.result_envelope import (
+    client_failure_result,
+    empty_result,
+    failed_result,
+    scope_text,
+)
 from app.utils.query_window_limits import describe_span_rule, describe_time_granularity
 from app.tools.guangdong.component_query.vocs_api_client import get_voc_api_client
 
@@ -109,6 +115,11 @@ class GetOFPTop10Tool(LLMTool):
             granularity_raw = 1
         table_type_value = int(granularity_raw)
 
+        scope = scope_text(
+            station, code, start_time, end_time,
+            data_type=data_type, granularity=table_type_value,
+        )
+
         logger.info(
             "ofp_top10_tool_query_start",
             station=station,
@@ -129,12 +140,10 @@ class GetOFPTop10Tool(LLMTool):
         )
 
         if not api_result.get("success"):
-            return {
-                "success": False,
-                "error": api_result.get("error", "Unknown API error"),
-                "station": station,
-                "code": code
-            }
+            return client_failure_result(
+                api_result, station=station, code=code,
+                start_time=start_time, end_time=end_time,
+            )
 
         try:
             result = api_result.get("api_response", {}).get("result", {})
@@ -144,13 +153,18 @@ class GetOFPTop10Tool(LLMTool):
             ofp_total = result.get("ofp总数")
             val_total = result.get("浓度总数")
 
+            # 审计 G2：查询正常完成但零行 → empty（success=True、data=[]），不再写成 failed
             if not ofp_top10 and not ofp_results:
-                return {
-                    "success": False,
-                    "error": "No OFP Top10 records found",
-                    "station": station,
-                    "code": code
-                }
+                return empty_result(
+                    summary=f"已查询{scope}，OFP Top10 榜与累计贡献均匹配 0 条。",
+                    station=station,
+                    code=code,
+                    extra_metadata={
+                        "table_type": table_type_value,
+                        "data_type": data_type,
+                        "row_count": 0,
+                    },
+                )
 
             # 累计贡献达到 80% 所需的物种数（接口已给累计百分比，这里只读截断点）
             species_to_80 = None
@@ -190,38 +204,57 @@ class GetOFPTop10Tool(LLMTool):
                 logger.warning("ofp_top10_save_failed", error=str(save_error))
                 file_path = None
 
+            # 审计 G3/G4：关键事实写进模型可见的 summary 与 metadata；业务数据并入 data
+            if ofp_top10:
+                result_status = "success"
+                key_fact = (
+                    f"OFP 首要物种为 {ofp_top10[0].get('DisplayName')}"
+                    f"（OFP={ofp_top10[0].get('ofp')}），"
+                    f"累计贡献达 80% 需前 {species_to_80 if species_to_80 else '—'} 个物种"
+                )
+            else:
+                # OFP 榜缺失而累计贡献有值：取得部分结果（审计判定细则：部分缺失 → partial）
+                result_status = "partial"
+                key_fact = (
+                    f"OFP Top10 榜为空，浓度榜 {len(val_top10)} 项、"
+                    f"累计贡献 {len(ofp_results)} 项可用"
+                )
+            tail = f"完整数据已保存 {file_path}" if file_path else "数据内联返回"
+
             return {
+                "status": result_status,
                 "success": True,
-                **payload,
+                "data": payload,
                 "file_path": file_path,
+                "count": len(ofp_results),
                 "station": station,
                 "code": code,
                 "table_type": table_type_value,
                 "data_type": data_type,
                 "mir_version": 1,
-                "summary": (
-                    f"OFP Top10 首要物种为 {ofp_top10[0].get('DisplayName') if ofp_top10 else '—'}"
-                    f"（OFP={ofp_top10[0].get('ofp') if ofp_top10 else '—'}），"
-                    f"累计贡献达 80% 需前 {species_to_80 if species_to_80 else '—'} 个物种"
-                    if ofp_top10 else "OFP Top10 数据为空"
-                ),
+                "summary": f"已查询{scope}，{key_fact}；{tail}。",
                 "metadata": {
                     "schema_version": "v2.0",
                     "generator": "get_ofp_top10",
                     "station_name": station,
+                    "station": station,
                     "code": code,
+                    "table_type": table_type_value,
+                    "data_type": data_type,
+                    "mir_version": 1,
+                    "row_count": len(ofp_results),
                     "externalized": file_path is not None,
                 }
             }
 
         except Exception as e:
             logger.error("ofp_top10_tool_query_failed", error=str(e))
-            return {
-                "success": False,
-                "error": str(e),
-                "station": station,
-                "code": code
-            }
+            return failed_result(
+                error=str(e),
+                summary=f"{scope} 查询执行失败：结果解析异常。",
+                station=station,
+                code=code,
+            )
 
 
 def __init__() -> GetOFPTop10Tool:

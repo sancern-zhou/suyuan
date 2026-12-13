@@ -469,8 +469,9 @@ def test_guangdong_registers_station_catalog_tool():
         assert provider is not None
         assert provider.name == "guangdong_station_catalog"
 
+        # default 清单在 main 与各项目分支都存在；jiangxi 等项目清单只在各自工作树有
         other_registry = create_global_tool_registry(
-            context=load_project_context("jiangxi")
+            context=load_project_context("default")
         )
         assert "guangdong_station_catalog" not in other_registry.list_tools()
     finally:
@@ -482,4 +483,9 @@ def test_mart_contract_exposes_dim_station_user():
 
     assert "dim_station_user" in sql_tool_module.MART_TABLES
     assert "sys_userstation" not in set(sql_tool_module.ODS_TABLES)
-    assert "sys_departmentstation" in set(sql_tool_module.ODS_TABLES)
+    # 部门-站点映射 2026-12-01 起登记为 source_only：退出本地 ODS 兜底，经源库直查
+    assert "sys_departmentstation" not in set(sql_tool_module.ODS_TABLES)
+    from app.tools.query.guangdong_ops_source_contract import build_guangdong_ops_contract
+
+    source_whitelist = {name.lower() for name in build_guangdong_ops_contract().allowed_tables}
+    assert "sys_departmentstation" in source_whitelist

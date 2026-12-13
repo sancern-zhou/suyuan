@@ -15,8 +15,14 @@ from typing import Any
 import structlog
 
 from app.tools.base.tool_interface import LLMTool, ToolCategory
+from app.tools.guangdong.query_result_status import close_candidates, sanitize_error_text
 
-from .catalog import StationCatalogError, available_cities
+from .catalog import (
+    StationCatalogError,
+    available_cities,
+    directory_names,
+    find_unresolved,
+)
 from .provider import GuangdongStationCatalogProvider
 
 logger = structlog.get_logger()
@@ -135,39 +141,86 @@ class GuangdongStationCatalogTool(LLMTool):
                 refresh=False,
             )
         except StationCatalogError as exc:
-            return self._failed(str(exc))
+            return self._failed(sanitize_error_text(exc))
         except Exception as exc:
             logger.error(
                 "guangdong_station_catalog_failed",
                 error=str(exc),
                 error_type=type(exc).__name__,
             )
-            return self._failed(str(exc))
+            return self._failed(sanitize_error_text(exc))
 
         metadata = self._metadata(catalog, len(items))
-        if not items:
-            requested = (
+        requested = [
+            text
+            for text in (
                 list(stations or [])
                 + list(station_codes or [])
                 + list(cities or [])
+                + list(station_types or [])
                 + list(operation_units or [])
                 + list(managers or [])
+                + ([str(keyword)] if str(keyword or "").strip() else [])
             )
+            if str(text or "").strip()
+        ]
+
+        # 数据源为空（目录 0 站）＝筛选未执行，不能报成筛选零行
+        if not int(catalog.get("station_count") or 0):
+            return self._failed(
+                sanitize_error_text(
+                    "站点目录为空（运维台账 dim_station 0 站，可能未同步），筛选未执行；"
+                    "可用 action=refresh 强制重建目录缓存"
+                ),
+                metadata=metadata,
+            )
+
+        truncated = catalog.get("station_count", 0) > len(items) and (
+            requested_limit is not None and len(items) >= requested_limit
+        )
+        metadata["limit"] = requested_limit
+        metadata["truncated"] = truncated
+        metadata["requested"] = requested
+
+        if not items:
+            unresolved_inputs = [
+                text
+                for text in list(stations or []) + list(station_codes or [])
+                if str(text or "").strip()
+            ]
+            candidate_notes = []
+            misses = []
+            for name in unresolved_inputs:
+                candidates = close_candidates(str(name), directory_names(catalog))
+                if candidates:
+                    candidate_notes.append(f"「{name}」相近候选：{'、'.join(candidates)}")
+                else:
+                    misses.append(str(name))
+            summary_parts = [
+                f"已在站点目录（共 {metadata['directory_total']} 站）中筛选，匹配 0 条"
+            ]
+            if requested:
+                summary_parts.append(f"条件：{'、'.join(requested)}")
+            summary_parts.extend(candidate_notes)
+            if misses:
+                summary_parts.append(f"{'、'.join(misses)} 在目录中无相近条目")
+            summary_parts.append(f"可用城市：{'、'.join(available_cities(catalog))}")
             return {
                 "status": "empty",
                 "success": True,
                 "data": [],
                 "metadata": {
                     **metadata,
-                    "unresolved": requested,
+                    "unresolved": unresolved_inputs,
                     "available_cities": available_cities(catalog),
                     "message": "目录中未匹配到站点",
                 },
-                "summary": (
-                    f"未匹配到站点 {requested}；可用城市：{'、'.join(available_cities(catalog))}。"
-                    "可只用名称简称重试、按城市展开，或用 keyword 全局模糊查找。"
-                ),
+                "summary": "；".join(summary_parts) + "。",
             }
+
+        unresolved = find_unresolved(items, stations, station_codes)
+        if unresolved:
+            metadata["unresolved"] = unresolved
 
         has_component = any(
             item.get("station_category") == "component" for item in items
@@ -175,15 +228,25 @@ class GuangdongStationCatalogTool(LLMTool):
         result_main = sum(
             1 for item in items if item.get("station_category") != "component"
         )
-        truncated = catalog.get("station_count", 0) > len(items) and (
-            requested_limit is not None and len(items) >= requested_limit
-        )
         scope = (
             f"（主网 {result_main} + 组分网 {len(items) - result_main}）"
             if has_component
             else ""
         )
         summary_parts = [f"解析到 {len(items)} 个站点{scope}"]
+        if unresolved:
+            candidate_notes = []
+            misses = []
+            for name in unresolved:
+                candidates = close_candidates(str(name), directory_names(catalog))
+                if candidates:
+                    candidate_notes.append(f"「{name}」相近候选：{'、'.join(candidates)}")
+                else:
+                    misses.append(str(name))
+            if candidate_notes:
+                summary_parts.append("未命中 " + "；".join(candidate_notes))
+            if misses:
+                summary_parts.append(f"未命中 {'、'.join(misses)}（目录中无相近条目）")
         if has_component:
             component_items = [
                 item for item in items if item.get("station_category") == "component"
@@ -204,6 +267,8 @@ class GuangdongStationCatalogTool(LLMTool):
             summary_parts.append(
                 f"组分站无经纬度/地址/运维人员名册（源系统未提供）；本批组分站{unit_note}"
             )
+        if catalog.get("manager_roster_missing"):
+            summary_parts.append("运维人员名册不可用（dim_station_user 未建表）")
         if metadata["generated_time"]:
             summary_parts.append(f"数据截至 {metadata['generated_time']}")
         if truncated:
@@ -222,14 +287,19 @@ class GuangdongStationCatalogTool(LLMTool):
         try:
             catalog = await self._provider.load_catalog(refresh=True)
         except StationCatalogError as exc:
-            return self._failed(str(exc))
+            return self._failed(sanitize_error_text(exc))
         except Exception as exc:
             logger.error(
                 "guangdong_station_catalog_refresh_failed",
                 error=str(exc),
                 error_type=type(exc).__name__,
             )
-            return self._failed(f"站点目录重建失败: {exc}")
+            return self._failed(sanitize_error_text(f"站点目录重建失败: {exc}"))
+        roster_note = (
+            "；运维人员名册不可用（dim_station_user 未建表）"
+            if catalog.get("manager_roster_missing")
+            else ""
+        )
         return {
             "status": "success",
             "success": True,
@@ -243,7 +313,7 @@ class GuangdongStationCatalogTool(LLMTool):
                     if int(catalog.get("masked_inactive_count") or 0)
                     else ""
                 )
-                + "。"
+                + f"{roster_note}。"
             ),
         }
 
@@ -272,16 +342,19 @@ class GuangdongStationCatalogTool(LLMTool):
             "main_net_count": int(catalog.get("main_net_count") or 0),
             "component_count": int(catalog.get("component_count") or 0),
             "masked_inactive_count": int(catalog.get("masked_inactive_count") or 0),
+            "manager_roster_missing": bool(catalog.get("manager_roster_missing")),
             "from_cache": bool(catalog.get("from_cache")),
             "generated_time": generated_time,
         }
 
-    def _failed(self, message: str) -> dict[str, Any]:
+    def _failed(
+        self, message: str, metadata: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
         return {
             "status": "failed",
             "success": False,
             "error": message,
             "data": None,
-            "metadata": {"tool_name": self.name},
+            "metadata": {"tool_name": self.name, **(metadata or {})},
             "summary": f"站点目录解析失败: {message}",
         }

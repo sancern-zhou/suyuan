@@ -10,6 +10,7 @@ import structlog
 from app.services.gd_suncere_api_client import get_gd_suncere_api_client
 from app.agent.context.execution_context import ExecutionContext
 from app.utils.data_standardizer import get_data_standardizer
+from app.tools.guangdong.query_result_status import close_candidates, sanitize_error_text
 from app.tools.query.query_gd_suncere.tool import (
     QueryGDSuncereDataTool,
     GeoMappingResolver,
@@ -52,10 +53,31 @@ async def execute_query_city_day_old_standard(
     standardizer = get_data_standardizer()
     geo_resolver = GeoMappingResolver()
 
-    # 1. 城市名称 -> 编码转换
+    # 1. 城市名称 -> 编码转换（无法解析时返回结构化 failed，不再裸抛异常）
     city_codes = geo_resolver.resolve_city_codes(cities)
     if not city_codes:
-        raise ValueError(f"无法识别城市名称: {cities}")
+        candidates: List[str] = []
+        for name in cities:
+            for cand in close_candidates(name, GeoMappingResolver.CITY_CODE_MAP.keys()):
+                if cand not in candidates:
+                    candidates.append(cand)
+        candidate_note = f"；目录相近候选: {'、'.join(candidates)}" if candidates else ""
+        return {
+            "status": "failed",
+            "success": False,
+            "data": None,
+            "metadata": {
+                "tool_name": "query_gd_suncere_city_day_old_standard",
+                "cities": cities,
+                "date_range": f"{start_date} to {end_date}",
+                "plan_type": "十三五" if plan_type == 135 else "十四五",
+                "error": f"无法识别城市名称: {cities}",
+                "candidates": candidates,
+            },
+            "summary": (
+                f"无法识别城市名称: {', '.join(cities)}，查询未执行{candidate_note}"
+            ),
+        }
 
     # 2. 时间格式转换
     start_time = f"{start_date} 00:00:00"
@@ -185,6 +207,14 @@ async def execute_query_city_day_old_standard(
 
         # 7. 构造 UDF v2.0 响应
         preview_data = standardized_records[:24]  # 前24条预览
+        is_truncated = len(preview_data) < len(standardized_records)
+
+        summary = (
+            f"成功获取 {', '.join(cities)} 的日数据（{'十三五' if plan_type == 135 else '十四五'}标准）"
+            f"共 {len(standardized_records)} 条，已保存为 {data_id}"
+        )
+        if is_truncated:
+            summary += f"（当前展示前 {len(preview_data)} 条样例，完整数据见 {data_id}）"
 
         return {
             "status": "success",
@@ -195,25 +225,28 @@ async def execute_query_city_day_old_standard(
                 "data_id": data_id,
                 "total_records": len(standardized_records),
                 "returned_records": len(preview_data),
+                "externalized": is_truncated,
+                "sample_count": len(preview_data),
                 "cities": cities,
                 "date_range": f"{start_date} to {end_date}",
                 "plan_type": "十三五" if plan_type == 135 else "十四五",
                 "schema_version": "v2.0",
                 "source": "gd_suncere_old_standard"
             },
-            "summary": f"成功获取 {', '.join(cities)} 的日数据（{'十三五' if plan_type == 135 else '十四五'}标准）共 {len(standardized_records)} 条，已保存为 {data_id}"
+            "summary": summary
         }
 
     except Exception as e:
+        sanitized_error = sanitize_error_text(str(e))
         logger.error(
             "query_city_day_old_standard_failed",
-            error=str(e),
+            error=sanitized_error,
             error_type=type(e).__name__
         )
         return {
             "status": "failed",
             "success": False,
-            "error": str(e),
+            "error": sanitized_error,
             "data": None,
             "metadata": {
                 "tool_name": "query_gd_suncere_city_day_old_standard",
@@ -221,5 +254,5 @@ async def execute_query_city_day_old_standard(
                 "date_range": f"{start_date} to {end_date}",
                 "plan_type": "十三五" if plan_type == 135 else "十四五"
             },
-            "summary": f"旧标准城市日数据查询失败: {str(e)}"
+            "summary": f"旧标准城市日数据查询失败: {sanitized_error}"
         }

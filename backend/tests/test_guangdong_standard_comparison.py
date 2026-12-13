@@ -33,90 +33,69 @@ class TestNewStandardCalculations:
     """测试新标准计算函数"""
 
     def test_import_calculations(self):
-        """测试导入计算函数"""
+        """测试导入计算函数（对齐现行符号与 HJ 633-2026 断点）"""
         from app.tools.query.query_gd_suncere.tool import (
-            calculate_new_iaqi,
+            calculate_iaqi,
             calculate_new_composite_index,
-            NEW_STANDARD_BREAKPOINTS,
-            IAQI_VALUES,
-            NEW_WEIGHTS
+            IAQI_BREAKPOINTS_NEW,
+            IAQI_BREAKPOINTS_OLD,
+            WEIGHTS
         )
 
-        # 验证断点配置
-        assert 'PM2_5' in NEW_STANDARD_BREAKPOINTS
-        assert 'PM10' in NEW_STANDARD_BREAKPOINTS
-        assert NEW_STANDARD_BREAKPOINTS['PM2_5'][1] == 30  # IAQI=50时
-        assert NEW_STANDARD_BREAKPOINTS['PM2_5'][2] == 60  # IAQI=100时
-        assert NEW_STANDARD_BREAKPOINTS['PM10'][2] == 120  # IAQI=100时
+        # 验证断点配置（PM2.5 IAQI=50 的日均断点为 35）
+        assert 'PM2_5' in IAQI_BREAKPOINTS_NEW
+        assert 'PM10' in IAQI_BREAKPOINTS_NEW
+        assert IAQI_BREAKPOINTS_NEW['PM2_5'][1] == (35, 50)
+        assert IAQI_BREAKPOINTS_NEW['PM2_5'][2] == (60, 100)
+        assert IAQI_BREAKPOINTS_NEW['PM10'][2] == (120, 100)
+        assert 'PM2_5' in IAQI_BREAKPOINTS_OLD
 
         # 验证权重配置
-        assert NEW_WEIGHTS['PM2_5'] == 3
-        assert NEW_WEIGHTS['O3'] == 2
-        assert NEW_WEIGHTS['NO2'] == 2
-        assert NEW_WEIGHTS['SO2'] == 1
-
-        print("✓ 计算函数导入成功，配置验证通过")
+        assert WEIGHTS['PM2_5'] == 3
+        assert WEIGHTS['O3_8h'] == 2
+        assert WEIGHTS['NO2'] == 2
+        assert WEIGHTS['SO2'] == 1
 
     def test_calculate_new_iaqi_pm25(self):
         """测试PM2.5新标准IAQI计算"""
-        from app.tools.query.query_gd_suncere.tool import calculate_new_iaqi
+        from app.tools.query.query_gd_suncere.tool import calculate_iaqi
 
         # 测试新标准断点
-        assert calculate_new_iaqi(30, 'PM2_5') == 50.0  # 新标准IAQI=50的断点
-        assert calculate_new_iaqi(60, 'PM2_5') == 100.0  # 新标准IAQI=100的断点
+        assert calculate_iaqi(35, 'PM2_5') == 50  # 新标准IAQI=50的断点
+        assert calculate_iaqi(60, 'PM2_5') == 100  # 新标准IAQI=100的断点
 
         # 测试线性插值
-        result = calculate_new_iaqi(45, 'PM2_5')
+        result = calculate_iaqi(45, 'PM2_5')
         assert 50 < result < 100  # 在两个断点之间
 
         # 测试边界值
-        assert calculate_new_iaqi(0, 'PM2_5') == 0.0
-        assert calculate_new_iaqi(500, 'PM2_5') == 500.0
-
-        print("✓ PM2.5新标准IAQI计算测试通过")
+        assert calculate_iaqi(0, 'PM2_5') == 0
+        assert calculate_iaqi(500, 'PM2_5') == 500
 
     def test_calculate_new_iaqi_pm10(self):
         """测试PM10新标准IAQI计算"""
-        from app.tools.query.query_gd_suncere.tool import calculate_new_iaqi
+        from app.tools.query.query_gd_suncere.tool import calculate_iaqi
 
         # 测试新标准断点
-        assert calculate_new_iaqi(50, 'PM10') == 50.0  # IAQI=50的断点
-        assert calculate_new_iaqi(120, 'PM10') == 100.0  # 新标准IAQI=100的断点
+        assert calculate_iaqi(50, 'PM10') == 50  # IAQI=50的断点
+        assert calculate_iaqi(120, 'PM10') == 100  # 新标准IAQI=100的断点
 
         # 测试线性插值
-        result = calculate_new_iaqi(85, 'PM10')
+        result = calculate_iaqi(85, 'PM10')
         assert 50 < result < 100
 
-        print("✓ PM10新标准IAQI计算测试通过")
-
     def test_calculate_new_composite_index(self):
-        """测试新标准综合指数计算"""
+        """测试新标准综合指数计算（浓度/年均限值后按权重求和）"""
         from app.tools.query.query_gd_suncere.tool import calculate_new_composite_index
 
-        # 测试权重计算
-        iaqi_values = {
-            'PM2_5_IAQI': 75,
-            'PM10_IAQI': 60,
-            'O3_8h_IAQI': 80,
-            'NO2_IAQI': 40,
-            'SO2_IAQI': 30,
-            'CO_IAQI': 20
-        }
+        # 各污染物浓度恰好等于收严后的年均标准限值（PM2.5=30、PM10=60）：单项指数 Ii 全为 1，
+        # 加权和 = 3×1 + 1×1 + 1×1 + 2×1 + 1×1 + 2×1 = 10
+        concentrations = {'PM2_5': 30.0, 'PM10': 60.0, 'SO2': 60.0, 'NO2': 40.0, 'CO': 4.0, 'O3_8h': 160.0}
 
-        result = calculate_new_composite_index(iaqi_values)
+        result = calculate_new_composite_index(concentrations)
 
-        # 综合指数 = max(单项最大IAQI, 加权IAQI之和)
-        # 加权之和 = 75*3 + 60*1 + 80*2 + 40*2 + 30*1 + 20*1 = 225 + 60 + 160 + 80 + 30 + 20 = 575
-        # 单项最大 = 80
-        # 综合指数 = max(80, 575) = 575
-        expected_weighted_sum = 75*3 + 60*1 + 80*2 + 40*2 + 30*1 + 20*1  # = 575
-        expected_max_iaqi = 80
-        expected_result = max(expected_max_iaqi, expected_weighted_sum)
-
-        assert result == expected_result, f"期望 {expected_result}，实际 {result}"
+        assert result == 10.0, f"期望 10.0，实际 {result}"
         assert isinstance(result, (int, float)), f"结果类型应该是数字，实际是 {type(result)}"
-
-        print(f"✓ 新标准综合指数计算测试通过，结果: {result}，类型: {type(result).__name__}")
 
 
 class TestToolRegistration:
@@ -133,19 +112,13 @@ class TestToolRegistration:
         print("✓ 工具导入测试通过")
 
     def test_tool_registration(self):
-        """测试工具注册"""
+        """休眠兼容工具：类可实例化，但不对本项目各模式的 LLM 暴露。"""
         from app.tools import create_global_tool_registry
 
         registry = create_global_tool_registry()
         tools = registry.list_tools()
 
-        assert "query_standard_comparison" in tools
-
-        tool = registry.get_tool("query_standard_comparison")
-        assert tool is not None
-        assert tool.name == "query_standard_comparison"
-
-        print("✓ 工具注册测试通过")
+        assert "query_standard_comparison" not in tools
 
 
 class TestToolSchema:
@@ -184,18 +157,16 @@ class TestToolDescription:
     """测试工具描述"""
 
     def test_description_content(self):
-        """测试描述内容"""
+        """测试描述内容（对齐现行描述文案）"""
         from app.tools.query.query_gd_suncere import QueryStandardComparisonTool
 
         tool = QueryStandardComparisonTool()
         description = tool.function_schema["description"]
 
         # 验证描述包含关键信息
-        assert "新标准" in description or "新旧标准" in description
-        assert "PM2.5" in description or "PM2_5" in description
+        assert "新旧" in description
         assert "综合指数" in description
-
-        print("✓ 工具描述内容测试通过")
+        assert "不要手算" in description
 
 
 class TestIntegration:

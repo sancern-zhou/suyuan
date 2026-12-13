@@ -1,0 +1,338 @@
+"""gd_suncere 取数工具的结果状态（规范：backend/docs/query-tool-development.md）。
+
+链路与共享层 a8c3b25d6 的回归一致：工具原始结果 → 适配层标准化 → 会话历史投影 → 运行时进展判定。
+固定输入 + 假 API 客户端，不访问省级平台。两个实 bug 的回归用例：
+- query_regional_comparison 零行曾因取不存在的 total_records 抛 KeyError 被伪装成 failed；
+- 站点小时查询只传 stations 时，零行路径曾对 None 做 join 抛 TypeError 被伪装成 failed。
+"""
+
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from app.agent.memory.session_memory import SessionMemory, _minimal_tool_result
+from app.agent.runtime.agent_runtime import _round_progress
+from app.agent.tool_adapter import _standardize_tool_result
+
+import app.tools.query.query_gd_suncere.tool as gd
+
+DAY = ("2026-12-01", "2026-12-07")
+HOUR = ("2026-12-10 00:00:00", "2026-12-10 23:00:00")
+ROW = {"stationCode": "1001A", "cityName": "广州市", "timePoint": "2026-12-10 10:00:00"}
+
+
+class _FakeClient:
+    """按方法名返回预设响应；列表按顺序消费，最后一个重复使用。"""
+
+    def __init__(self, responses):
+        self._responses = responses
+
+    def _respond(self, name, kwargs):
+        preset = self._responses.get(name, [{"success": True, "result": []}])
+        item = preset.pop(0) if len(preset) > 1 else preset[0]
+        return item() if callable(item) else item
+
+    def query_city_day_data(self, **kwargs):
+        return self._respond("query_city_day_data", kwargs)
+
+    def query_district_day_data(self, **kwargs):
+        return self._respond("query_district_day_data", kwargs)
+
+    def query_city_hour_data(self, **kwargs):
+        return self._respond("query_city_hour_data", kwargs)
+
+    def query_station_hour_data(self, **kwargs):
+        return self._respond("query_station_hour_data", kwargs)
+
+    def query_station_day_data(self, **kwargs):
+        return self._respond("query_station_day_data", kwargs)
+
+    def _make_request(self, endpoint, payload, method="POST", timeout=None):
+        return self._respond("_make_request", payload)
+
+    def _to_indexed_query_params(self, params):
+        return params
+
+
+class _PassthroughStandardizer:
+    def standardize(self, data):
+        return [dict(row) for row in data]
+
+    def get_field_mapping_info(self):
+        return {}
+
+
+def _install(monkeypatch, responses):
+    client = _FakeClient(responses)
+    monkeypatch.setattr(gd, "get_gd_suncere_api_client", lambda: client)
+    monkeypatch.setattr(gd, "get_data_standardizer", lambda: _PassthroughStandardizer())
+    return client
+
+
+def _context(tmp_path):
+    saved = {}
+
+    def save_data(data, schema, metadata=None, **kwargs):
+        saved["rows"] = len(data)
+        return "backend/backend_data_registry/sessions/demo/data/out.json"
+
+    manager = SimpleNamespace(save_data=save_data)
+    return SimpleNamespace(save_data=save_data, data_manager=manager), saved
+
+
+def _model_view(tool_name, raw, tmp_path):
+    std = _standardize_tool_result(tool_name, raw, 0.1)
+    record = {
+        "tool_name": tool_name, "tool_use_id": "toolu_status",
+        "tool_input": {"case": tool_name}, "result": std,
+    }
+    session = SessionMemory("suncere-result-status", base_dir=tmp_path)
+    session.add_user_message("查询空气质量数据")
+    session.add_streaming_tool_results([record])
+    view = json.loads(session.get_messages_for_llm()[-1]["content"][0]["content"])
+    progress, _ = _round_progress([record], None)
+    return std, view, _minimal_tool_result(std), progress
+
+
+def _assert_chain(tool_name, raw, tmp_path, status, data):
+    assert (raw["status"], raw["success"], raw["data"]) == (status, status != "failed", data)
+    std, view, minimal, progress = _model_view(tool_name, raw, tmp_path)
+    assert (std["status"], std["success"], std["data"]) == (status, status != "failed", data)
+    assert (view["status"], view["success"], view["summary"]) == (
+        std["status"], std["success"], raw["summary"],
+    )
+    assert minimal["summary"] == raw["summary"]
+    assert progress is (status in ("success", "partial"))
+
+
+# ---------------------------------------------------------------- query_gd_suncere_city_day
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("rows", "status"),
+    [([ROW, dict(ROW, timePoint="2026-12-11 10:00:00")], "success"), ([], "empty")],
+)
+async def test_city_day_success_and_empty_state(monkeypatch, tmp_path, rows, status):
+    _install(monkeypatch, {"query_city_day_data": [{"success": True, "result": rows}]})
+
+    raw = gd.QueryGDSuncereDataTool.query_city_day_data(
+        cities=["广州"], start_date=DAY[0], end_date=DAY[1], context=_context(tmp_path)[0],
+    )
+
+    _assert_chain("query_gd_suncere_city_day", raw, tmp_path, status, rows)
+    assert "自动判定" in raw["summary"] and "广州" in raw["summary"]
+    assert raw["metadata"]["data_type_note"]
+
+
+@pytest.mark.asyncio
+async def test_city_day_all_unresolved_is_failed_with_candidates(monkeypatch, tmp_path):
+    _install(monkeypatch, {})
+
+    raw = gd.QueryGDSuncereDataTool.query_city_day_data(
+        cities=["广洲"], start_date=DAY[0], end_date=DAY[1], context=_context(tmp_path)[0],
+    )
+
+    assert raw["status"] == "failed" and "查询未执行" in raw["summary"]
+    assert "广州" in raw["summary"]  # 目录内相近候选
+    assert raw["metadata"]["unresolved_cities"] == ["广洲"]
+    _assert_chain("query_gd_suncere_city_day", raw, tmp_path, "failed", None)
+
+
+@pytest.mark.asyncio
+async def test_city_day_one_unresolved_city_is_partial(monkeypatch, tmp_path):
+    rows = [ROW, dict(ROW, timePoint="2026-12-11 10:00:00")]
+    _install(monkeypatch, {"query_city_day_data": [{"success": True, "result": rows}]})
+    context, _saved = _context(tmp_path)
+
+    raw = gd.QueryGDSuncereDataTool.query_city_day_data(
+        cities=["广州", "广洲"], start_date=DAY[0], end_date=DAY[1], context=context,
+    )
+
+    assert raw["status"] == "partial" and raw["success"] is True
+    assert raw["metadata"]["unresolved_cities"] == ["广洲"]
+    assert "广洲 未在目录中匹配" in raw["summary"]
+    assert "广州" in raw["summary"] and "广洲" not in raw["summary"].split("成功获取")[1].split("在")[0]
+    _assert_chain("query_gd_suncere_city_day", raw, tmp_path, "partial", rows)
+
+
+@pytest.mark.asyncio
+async def test_city_day_api_failure_is_failed_and_sanitized(monkeypatch, tmp_path):
+    _install(monkeypatch, {"query_city_day_data": [
+        {"success": False, "msg": "connect to 10.10.10.137:8080 failed (token abc123)"},
+    ]})
+
+    raw = gd.QueryGDSuncereDataTool.query_city_day_data(
+        cities=["广州"], start_date=DAY[0], end_date=DAY[1], context=_context(tmp_path)[0],
+    )
+
+    assert raw["status"] == "failed" and raw["data"] is None
+    for leaked in ("10.10.10.137", "8080", "abc123"):
+        assert leaked not in raw["summary"]
+    _assert_chain("query_gd_suncere_city_day", raw, tmp_path, "failed", None)
+
+
+# ---------------------------------------------------------------- query_gd_suncere_district_day
+
+@pytest.mark.asyncio
+async def test_district_day_success_reports_known_total(monkeypatch, tmp_path):
+    items = [dict(ROW, districtCode=f"44010{i:03d}") for i in range(20)]
+    _install(monkeypatch, {"_make_request": [
+        {"success": True, "result": {"totalCount": 45, "items": items}},
+    ]})
+
+    raw = gd.QueryGDSuncereDataTool.query_district_day_data(
+        start_time=HOUR[0], end_time=HOUR[1], districts=["白云区"], context=_context(tmp_path)[0],
+    )
+
+    assert raw["status"] == "success" and raw["metadata"]["api_total_count"] == 45
+    assert "数据源共 45 条，本次返回前 20 条" in raw["summary"]
+    assert "白云区" in raw["summary"]
+    _assert_chain("query_gd_suncere_district_day", raw, tmp_path, "success", items)
+
+
+@pytest.mark.asyncio
+async def test_district_day_zero_rows_is_empty(monkeypatch, tmp_path):
+    _install(monkeypatch, {"_make_request": [{"success": True, "result": []}]})
+
+    raw = gd.QueryGDSuncereDataTool.query_district_day_data(
+        start_time=HOUR[0], end_time=HOUR[1], districts=["白云区"], context=_context(tmp_path)[0],
+    )
+
+    _assert_chain("query_gd_suncere_district_day", raw, tmp_path, "empty", [])
+    assert "匹配 0 条" in raw["summary"]
+
+
+# ---------------------------------------------------------------- query_gd_suncere_station_hour_new
+
+@pytest.mark.asyncio
+async def test_station_hour_stations_only_zero_rows_regression(monkeypatch, tmp_path):
+    """回归：只传 stations 时零行路径曾对 cities=None 做 join 抛 TypeError 被伪装成 failed。"""
+    _install(monkeypatch, {"query_station_hour_data": [{"success": True, "result": []}]})
+
+    raw = gd.execute_query_gd_suncere_station_hour_real(
+        start_time=HOUR[0], end_time=HOUR[1], stations=["麓湖"], context=_context(tmp_path)[0],
+    )
+
+    assert (raw["status"], raw["success"]) == ("empty", True)
+    assert "麓湖" in raw["summary"] and "匹配 0 条" in raw["summary"]
+    _assert_chain("query_gd_suncere_station_hour_new", raw, tmp_path, "empty", [])
+
+
+@pytest.mark.asyncio
+async def test_station_hour_city_without_type_is_failed_not_empty(monkeypatch, tmp_path):
+    """目录已确认该城市没有此类型站点、接口未调用：未执行 → failed，不是零行。"""
+    _install(monkeypatch, {})
+
+    raw = gd.execute_query_gd_suncere_station_hour_real(
+        start_time=HOUR[0], end_time=HOUR[1], cities=["广州"], station_type="3.0",
+        context=_context(tmp_path)[0],
+    )
+
+    assert raw["status"] == "failed" and raw["data"] is None
+    assert "查询未执行" in raw["summary"] and "市控" in raw["summary"]
+    _assert_chain("query_gd_suncere_station_hour_new", raw, tmp_path, "failed", None)
+
+
+@pytest.mark.asyncio
+async def test_station_hour_one_unresolved_city_is_partial(monkeypatch, tmp_path):
+    rows = [ROW, dict(ROW, timePoint="2026-12-10 11:00:00")]
+    _install(monkeypatch, {"query_station_hour_data": [{"success": True, "result": rows}]})
+    _ = rows  # data 期望改用工具实际返回（含派生字段）
+
+    raw = gd.execute_query_gd_suncere_station_hour_real(
+        start_time=HOUR[0], end_time=HOUR[1], cities=["广州", "广洲"], context=_context(tmp_path)[0],
+    )
+
+    assert raw["status"] == "partial"
+    assert raw["metadata"]["unresolved_cities"] == ["广洲"]
+    assert "广洲 未在目录中匹配" in raw["summary"]
+    assert raw["data"][0].get("station_name") is not None  # 工具补的派生字段
+    _assert_chain("query_gd_suncere_station_hour_new", raw, tmp_path, "partial", raw["data"])
+
+
+# ---------------------------------------------------------------- query_gd_suncere_regional_comparison
+
+@pytest.mark.asyncio
+async def test_regional_comparison_zero_rows_regression(monkeypatch, tmp_path):
+    """回归：零行结果曾因取不存在的 metadata.total_records 抛 KeyError 被伪装成 failed。"""
+    _install(monkeypatch, {"query_city_hour_data": [{"success": True, "result": []}]})
+
+    raw = gd.QueryGDSuncereDataTool.query_regional_comparison(
+        target_city="广州", nearby_cities=["佛山"],
+        start_time=HOUR[0], end_time=HOUR[1], context=_context(tmp_path)[0],
+    )
+
+    assert (raw["status"], raw["success"]) == ("empty", True)
+    assert "区域对比" in raw["summary"] and "匹配 0 条" in raw["summary"]
+    assert raw["metadata"]["query_type"] == "regional_comparison"
+    _assert_chain("query_gd_suncere_regional_comparison", raw, tmp_path, "empty", [])
+
+
+# ---------------------------------------------------------------- query_gd_suncere_district_report
+
+@pytest.mark.asyncio
+async def test_district_report_page_failure_is_partial(monkeypatch, tmp_path):
+    """分页中途失败：已取到的部分可用，但缺页必须随结果报告，不能记成完整成功。"""
+    page_rows = [{"districtName": f"区{index}"} for index in range(500)]
+    _install(monkeypatch, {"_make_request": [
+        {"success": True, "result": page_rows},
+        {"success": False, "msg": "inner query timeout on 10.10.10.9:1433"},
+    ]})
+
+    raw = gd.execute_query_gd_suncere_district_report(
+        start_time=DAY[0], end_time=DAY[1], districts=["白云区"],
+        return_all=True, context=_context(tmp_path)[0],
+    )
+
+    assert raw["status"] == "partial" and raw["success"] is True
+    assert raw["metadata"]["failed_page"]["page"] == 2
+    assert "第 2 页起查询失败" in raw["summary"]
+    for leaked in ("10.10.10.9", "1433"):
+        assert leaked not in raw["summary"]
+    _assert_chain("query_gd_suncere_district_report", raw, tmp_path, "partial", page_rows)
+
+
+@pytest.mark.asyncio
+async def test_district_report_unexpected_result_shape_is_failed(monkeypatch, tmp_path):
+    _install(monkeypatch, {"_make_request": [{"success": True, "result": "unexpected-string"}]})
+
+    raw = gd.execute_query_gd_suncere_district_report(
+        start_time=DAY[0], end_time=DAY[1], districts=["白云区"], context=_context(tmp_path)[0],
+    )
+
+    assert raw["status"] == "failed" and raw["data"] is None
+    assert "无法解释" in raw["summary"] and "本次无法确认" in raw["summary"]
+    _assert_chain("query_gd_suncere_district_report", raw, tmp_path, "failed", None)
+
+
+# ---------------------------------------------------------------- query_gd_suncere_station_day_new
+
+@pytest.mark.asyncio
+async def test_station_day_sampling_is_stated(monkeypatch, tmp_path):
+    rows = [dict(ROW, stationCode=f"100{i}A") for i in range(30)]
+    _install(monkeypatch, {"query_station_day_data": [{"success": True, "result": rows}]})
+    context, saved = _context(tmp_path)
+
+    raw = gd.QueryGDSuncereDataTool.query_station_day_data(
+        cities=["广州"], start_date=DAY[0], end_date=DAY[1], context=context,
+    )
+
+    assert raw["status"] == "success" and raw["metadata"]["sample_count"] == 24
+    assert raw["metadata"]["total_records"] == 30 and saved["rows"] == 30
+    assert "首中尾采样的 24 条样本" in raw["summary"]
+    _assert_chain("query_gd_suncere_station_day_new", raw, tmp_path, "success", raw["data"])
+
+
+@pytest.mark.asyncio
+async def test_station_day_all_unresolved_is_failed_with_candidates(monkeypatch, tmp_path):
+    _install(monkeypatch, {})
+
+    raw = gd.QueryGDSuncereDataTool.query_station_day_data(
+        stations=["不存在站xyz"], start_date=DAY[0], end_date=DAY[1], context=_context(tmp_path)[0],
+    )
+
+    assert raw["status"] == "failed" and "未匹配到站点编码" in raw["summary"]
+    assert "查询未执行" in raw["summary"]
+    assert "unresolved_stations" in raw["metadata"]
+    _assert_chain("query_gd_suncere_station_day_new", raw, tmp_path, "failed", None)
