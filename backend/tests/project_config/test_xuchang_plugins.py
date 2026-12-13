@@ -30,6 +30,10 @@ def test_xuchang_catalog_declares_direct_monitoring_packages():
     }.issubset(available)
     assert "report_publish" not in available
 
+    ops = available["xuchang_ops"]
+    assert "station_operation_daily" not in (*ops.resident, *ops.deferred)
+    assert "submit_monitor_report" in ops.deferred
+
     monitoring = available["air_monitoring"]
     assert {"xuchang_cube_metrics", "xuchang_station_catalog"}.issubset(monitoring.resident)
     assert {"query_airdata_platform", "airdata_calc_report_summary",
