@@ -5,7 +5,10 @@ from app.services.ops_audit.rules.rf_required_rules import check_rf_required_fie
 from app.services.ops_audit.semantic import reviewer
 
 
-def test_pm_tape_usage_emits_semantic_candidate_for_natural_language():
+def test_pm_tape_usage_substantive_statement_does_not_emit():
+    # 20261207 批次实证：195 条"已填写实质内容"候选被语义复核 100% 清除、
+    # 历史最终清单恒为 0。实质陈述（如"已更换新的纸带"）不再产生候选、
+    # 不占语义复核额度。
     issues = []
     check_rf_required_fields(
         {"WORKINGORDERCODE": "WO-TAPE-1"},
@@ -17,6 +20,30 @@ def test_pm_tape_usage_emits_semantic_candidate_for_natural_language():
                     "POLLUTANTTYPE": "PM10",
                     "DEVICEMODEL": "SHARP5030I",
                     "TAPEUSAGEDISPOSAL": "已更换新的纸带",
+                    "TEOMMEMBRANEDISPOSAL": "/",
+                },
+            )
+        ],
+        issues,
+    )
+
+    assert not any(issue.rule_id == "RF_PM_TAPE_USAGE_INVALID" for issue in issues)
+
+
+def test_pm_tape_usage_emits_semantic_candidate_for_low_value_fill():
+    # 低信息词（"正常"）仍发射并送语义复核：2026-11-30 东莞塘厦实证
+    # PM2.5 填"正常"被复核确认为问题。
+    issues = []
+    check_rf_required_fields(
+        {"WORKINGORDERCODE": "WO-TAPE-1B"},
+        [
+            (
+                "RF_W_PMCHECK",
+                {
+                    "WORKINGORDERCODE": "WO-TAPE-1B",
+                    "POLLUTANTTYPE": "PM10",
+                    "DEVICEMODEL": "SHARP5030I",
+                    "TAPEUSAGEDISPOSAL": "正常",
                     "TEOMMEMBRANEDISPOSAL": "/",
                 },
             )
@@ -44,7 +71,7 @@ def test_pm_1405_uses_teom_membrane_field():
                     "POLLUTANTTYPE": "PM2.5",
                     "DEVICEMODEL": "1405RPF",
                     "TAPEUSAGEDISPOSAL": "此款设备未使用纸带",
-                    "TEOMMEMBRANEDISPOSAL": "85%",
+                    "TEOMMEMBRANEDISPOSAL": "正常",
                 },
             )
         ],

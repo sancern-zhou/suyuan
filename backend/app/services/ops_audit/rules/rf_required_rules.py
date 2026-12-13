@@ -96,6 +96,13 @@ def _check_pm_tape_usage(
     if field not in form:
         return
     value = _text(form.get(field))
+    # 只对"无实质内容"的填报发射候选（空、占位符、低信息词）。实质陈述（如
+    # "够一周使用量"）不再产生候选、不占语义复核额度——20261207 批次实证：
+    # 195 条"已填写"候选被语义复核 100% 清除、历史最终清单恒为 0。
+    # 低信息词（"正常"等）仍发射：2026-11-30 东莞塘厦实证 PM2.5 填"正常"
+    # 被复核确认为问题，不能与实质陈述一并静默。
+    if value and value not in LOW_VALUE_REMARKS:
+        return
     is_placeholder = value in {"", "/"}
     expected_label = "TEOM滤膜负载及处置情况" if is_teom else "纸带使用量及处置情况"
     instrument_type = "teom_filter" if is_teom else "paper_tape"
@@ -131,7 +138,9 @@ def _check_pm_tape_usage(
         "field": field,
         "field_label": expected_label,
         "value": value,
-        "needs_semantic_review": not is_placeholder,
+        # 只剩空/占位符候选会走到这里：一律送语义复核裁决（复核可晋升或清除），
+        # 不再依赖阶段门控静默丢弃（旧口径 needs_review=False 的候选既不上报也不留痕）。
+        "needs_semantic_review": True,
         "problem_reason": problem_reason if is_placeholder else "",
         "expected": (
             "DEVICEMODEL包含1405时按TEOM/振荡天平类设备审核，"

@@ -669,6 +669,39 @@ def load_low_value_remarks() -> set[str]:
     return {str(item) for item in load_yaml_config("business_calibration.yaml", {}).get("low_value_remarks", DEFAULT_LOW_VALUE_REMARKS)}
 
 
+DEFAULT_NO_DEVICE_CLEAR_SITUATION_EXACT = (
+    "无", "暂无", "不适用", "无设备", "无此设备", "无该设备", "无对应设备", "无此项设备",
+    "无此仪器", "未配置", "未安装", "无能见度", "无能见度设备", "无能见度仪", "无能见度仪器",
+)
+DEFAULT_NO_DEVICE_CLEAR_SITUATION_CONTAINS = ("无", "没有", "无需", "未配备", "未安装", "未配置", "未设")
+DEFAULT_NO_DEVICE_FAULT_MARKERS = (
+    "故障", "异常", "失败", "损坏", "遗留", "报修", "维修", "更换", "待处理", "无法",
+)
+
+
+def load_no_device_clear_situations() -> tuple[set[str], tuple[str, ...], tuple[str, ...]]:
+    """「其他设备」检查项说明字段的"明确无此设备"口径。
+
+    exact：整句等价"无此设备"；contains：包含即按无设备理解，但句子同时含
+    fault_markers 时不适用（如"故障，历史交接遗留"是真问题，交语义复核）。
+    """
+    loaded = load_yaml_config("business_calibration.yaml", {})
+    exact = {str(item).strip() for item in loaded.get("no_device_clear_situation_exact", DEFAULT_NO_DEVICE_CLEAR_SITUATION_EXACT) if str(item).strip()}
+    contains = tuple(str(item).strip() for item in loaded.get("no_device_clear_situation_contains", DEFAULT_NO_DEVICE_CLEAR_SITUATION_CONTAINS) if str(item).strip())
+    fault = tuple(str(item).strip() for item in loaded.get("no_device_fault_markers", DEFAULT_NO_DEVICE_FAULT_MARKERS) if str(item).strip())
+    return exact, contains, fault
+
+
+DEFAULT_PM_TUBE_TEMP_EXCLUDED_MODEL_PATTERNS = ("1020",)
+
+
+def load_pm_sample_tube_temp_excluded_model_patterns() -> tuple[str, ...]:
+    """PM 采样管温度检查按 DEVICEMODEL 归一化包含匹配排除的型号片段。"""
+    loaded = load_yaml_config("business_calibration.yaml", {})
+    patterns = loaded.get("pm_sample_tube_temp_excluded_model_patterns", DEFAULT_PM_TUBE_TEMP_EXCLUDED_MODEL_PATTERNS)
+    return tuple(str(item).strip().lower() for item in patterns if str(item).strip())
+
+
 def load_brand_aliases() -> dict[str, set[str]]:
     loaded = load_yaml_config("audit_history_profiles.yaml", {}).get("brand_aliases", DEFAULT_BRAND_ALIASES)
     return _as_set_map(loaded)
