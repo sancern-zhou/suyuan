@@ -1,5 +1,6 @@
 """execute_sql_query 的 _build_data_shape：离事件循环执行、schema 过滤、跨库缓存隔离。"""
 
+import json
 import threading
 from types import SimpleNamespace
 
@@ -14,6 +15,43 @@ def make_tool():
     tool._table_types_cache = {}
     tool.sql_validator = SimpleNamespace(extract_tables=lambda sql: ["dbo.station_info"])
     return tool
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("rows", "status"),
+    [([], "empty"), ([{"count": 0}], "success"), ([{"avg": None}], "success")],
+)
+async def test_sqlserver_result_reaches_model_and_progress_check(tmp_path, rows, status):
+    from app.agent.memory.session_memory import SessionMemory
+    from app.agent.runtime.agent_runtime import _round_progress
+    from app.agent.tool_adapter import _standardize_tool_result
+
+    tool = make_tool()
+    tool.allow_information_schema_sql = True
+    tool.sql_validator.max_limit = 1000
+    tool.sql_validator.normalize_sql = lambda sql: sql
+    tool.sql_validator.validate = lambda sql: (True, "")
+    tool._execute_query = lambda sql, database: (
+        [] if "INFORMATION_SCHEMA" in sql.upper() else rows
+    )
+
+    sql = "SELECT Aqi FROM dbo.station_info"
+    raw = await tool._execute_sql_query(sql, "XcAiDb", 100, None)
+    result = _standardize_tool_result(tool.tool_name, raw, 0.1)
+    record = {
+        "tool_name": tool.tool_name, "tool_use_id": "toolu_1",
+        "tool_input": {"sql": sql}, "result": result,
+    }
+    session = SessionMemory("query-result", base_dir=tmp_path)
+    session.add_user_message("查询监测数据")
+    session.add_streaming_tool_results([record])
+    content = json.loads(session.get_messages_for_llm()[-1]["content"][0]["content"])
+
+    assert (content["status"], content["success"], content["data"]) == (status, True, rows)
+    assert f"匹配 {len(rows)} 条" in content["summary"]
+    progress, _ = _round_progress([record], None)
+    assert progress is (status == "success")
 
 
 @pytest.mark.asyncio

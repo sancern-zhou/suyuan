@@ -16,6 +16,16 @@ def test_non_standard_failure_result_gets_failed_status():
     assert result["metadata"]["tool_name"] == "browser"
 
 
+def test_explicit_empty_status_implies_execution_succeeded():
+    from app.agent.tool_adapter import _standardize_tool_result
+
+    result = _standardize_tool_result(
+        "query", {"status": "empty", "data": [], "summary": "匹配 0 条"}, 0.1
+    )
+
+    assert (result["status"], result["success"], result["data"]) == ("empty", True, [])
+
+
 def test_non_standard_failure_preserves_error_contract_fields():
     from app.agent.tool_adapter import _standardize_tool_result
 

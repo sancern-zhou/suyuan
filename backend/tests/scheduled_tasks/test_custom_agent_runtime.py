@@ -375,6 +375,18 @@ def test_round_progress_failed_results_never_count():
     assert progress is False
 
 
+def test_round_progress_empty_result_does_not_count_after_arguments_change():
+    first = _tool_record(args={"city": "A"})
+    first["result"]["status"] = "empty"
+    progress, baseline = _round_progress([first], None)
+    assert progress is False
+
+    second = _tool_record(args={"city": "B"})
+    second["result"]["status"] = "empty"
+    progress, _ = _round_progress([second], baseline)
+    assert progress is False
+
+
 def test_round_progress_empty_records_keep_baseline():
     _, baseline = _round_progress([_tool_record()], None)
     progress, kept = _round_progress([], baseline)

@@ -58,7 +58,7 @@ async def test_today_never_calls_archive(tool):
 
 def test_comparison_requires_common_hours_and_sources():
     start = datetime(2026, 8, 1, tzinfo=timezone.utc)
-    result = {"success": True, "summary": "", "data": [
+    result = {"status": "success", "success": True, "summary": "", "data": [
         {"city": city, "timestamp": (start + timedelta(hours=hour)).isoformat(), "boundary_layer_height": value, "data_source": source}
         for city, hour, value, source in [("A", 0, 0, OPEN_METEO_SOURCE), ("B", 0, 50, OPEN_METEO_SOURCE),
                                           ("A", 1, 100, OPEN_METEO_SOURCE), ("B", 1, 50, "other")]

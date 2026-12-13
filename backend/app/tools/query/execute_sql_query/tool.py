@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from difflib import get_close_matches
 from typing import Dict, Any, Optional, TYPE_CHECKING, List
 import asyncio
+import re
 import pyodbc
 import structlog
 
@@ -766,29 +767,30 @@ class BaseSQLQueryTool(LLMTool):
             # independent read-only query tools can actually execute in parallel.
             results = await asyncio.to_thread(self._execute_query, safe_sql, database)
 
-            # 项目契约工具（源库直查）的结果元数据：数据来源、查询时点、
-            # 行数与截断状态显式声明——命中行数上限不得被当作完整结果。
-            source_meta: Dict[str, Any] = {}
+            # 顶层 SELECT 的 TOP 只能说明可能仍有记录，不能据此推断总数。
+            top_match = re.match(
+                r"\s*SELECT\s+(?:(?:DISTINCT|ALL)\s+)?TOP\s+(\d+)\b",
+                safe_sql,
+                re.IGNORECASE,
+            )
+            effective_limit = int(top_match.group(1)) if top_match else None
+            hit_cap = effective_limit is not None and len(results) == effective_limit
+            source_meta: Dict[str, Any] = {
+                "database": database,
+                "row_count": len(results),
+                "row_limit": effective_limit,
+                "result_is_likely_truncated": hit_cap,
+            }
             truncated_note = ""
+            if hit_cap:
+                truncated_note = f"（命中 {effective_limit} 行上限，可能还有匹配记录）"
             contract = getattr(self, "_contract", None)
             if contract is not None:
-                effective_limit = limit if limit is not None else self.DEFAULT_LIMIT
-                hit_cap = len(results) >= effective_limit
                 from datetime import datetime
-                source_meta = {
+                source_meta.update({
                     "data_source": contract.data_source_label,
-                    "database": database,
                     "queried_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                    "row_count": len(results),
-                    "row_limit": effective_limit,
-                    "truncated": hit_cap,
-                    "coverage_status": "row_limit_hit" if hit_cap else "complete",
-                }
-                if hit_cap:
-                    truncated_note = (
-                        f"（注意：结果命中 {effective_limit} 行上限，可能不完整；"
-                        "请分页、分批或加业务键/时间范围缩小范围后重查，不得当作完整结果使用）"
-                    )
+                })
 
             logger.info(
                 "sql_query_success",
@@ -844,13 +846,14 @@ class BaseSQLQueryTool(LLMTool):
                     )
 
                     return {
+                        "status": "success",
                         "success": True,
                         "data": sample_data,  # 只返回样本数据
                         "file_path": file_path,    # 完整数据文件路径
                         "record_count": len(results),
                         "count": len(results),
                         "sample_count": len(sample_data),
-                        "summary": f"查询到{len(results)}条记录（已外部化，返回样本{len(sample_data)}条）{shape_suffix}{truncated_note}",
+                        "summary": f"本次返回的 {len(results)} 条记录已全部保存，当前展示 {len(sample_data)} 条样例。{shape_suffix}{truncated_note}",
                         "data_shape": data_shape,
                         "metadata": {
                             **source_meta,
@@ -872,12 +875,13 @@ class BaseSQLQueryTool(LLMTool):
 
             # 未外部化，返回全部数据
             return {
+                "status": "success" if results else "empty",
                 "success": True,
                 "data": results,
                 "record_count": len(results),
                 "count": len(results),
                 "warnings": [save_warning] if save_warning else [],
-                "summary": f"查询到{len(results)}条记录{shape_suffix}{truncated_note}"
+                "summary": f"已在数据库 {database} 执行查询，匹配 {len(results)} 条记录。{shape_suffix}{truncated_note}"
                 + (f"；{save_warning['message']}" if save_warning else ""),
                 "data_shape": data_shape,
                 "metadata": {
@@ -902,19 +906,19 @@ class BaseSQLQueryTool(LLMTool):
             if alternate_hint and ("42S02" in sqlstate or "Invalid object name" in error_msg):
                 return {
                     "success": False,
-                    "data": [],
+                    "data": None,
                     "summary": f"SQL执行失败: {error_msg}。{alternate_hint}",
                 }
 
             # 提取表名
             table_name = self._extract_table_name(sql)
             hint = ""
-            if table_name:
+            if table_name and sqlstate in {"42S02", "42S22"}:
                 hint = f" 请使用 {self.tool_name}(describe_table='{table_name}', database='{database}') 查看正确的字段名。"
 
             return {
                 "success": False,
-                "data": [],
+                "data": None,
                 "summary": f"SQL执行失败: {error_msg}.{hint}"
             }
 
@@ -927,8 +931,8 @@ class BaseSQLQueryTool(LLMTool):
             )
             return {
                 "success": False,
-                "data": [],
-                "summary": f"查询失败: {str(e)}。请使用 {self.tool_name}(describe_table='表名', database='{database}') 查看正确的表结构信息。"
+                "data": None,
+                "summary": f"数据库 {database} 查询失败，本次无法确认是否有匹配记录。"
             }
 
     def _sanitize_limit_for_sqlserver(self, sql: str, limit: int) -> str:
