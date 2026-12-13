@@ -18,11 +18,23 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 # 添加项目路径
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from app.tools.utility.bash_tool import BashTool
 from app.tools import global_tool_registry
+
+# 下列用例验证的是 Linux bubblewrap 沙箱语义（系统路径只读、宿主密钥隐藏、
+# 环境隔离、会话目录挂载）或 POSIX 工具链管道（find/grep/head/awk/yes）。
+# Windows 上工具回退为无沙箱 `bash -c`（见 _execution_command），这些保证
+# 不存在；沙箱语义与捕获上限契约由 Linux 环境验证（与
+# tests/security/test_hardening_regressions.py 的处理一致）。
+_POSIX_SANDBOX_ONLY = pytest.mark.skipif(
+    os.name == "nt",
+    reason="依赖 bubblewrap 沙箱/POSIX 工具链语义，Windows 无沙箱回退不适用",
+)
 
 
 async def test_basic_commands():
@@ -86,6 +98,7 @@ async def test_file_operations():
     print("\n[OK] 文件操作测试通过")
 
 
+@_POSIX_SANDBOX_ONLY
 async def test_security_checks():
     """测试 Shell 语法校验和真实 Shell 返回状态。"""
     print("\n=== 测试 3: 安全检查 ===")
@@ -131,6 +144,7 @@ async def test_security_checks():
     print("\n[OK] 安全检查测试通过")
 
 
+@_POSIX_SANDBOX_ONLY
 async def test_pipeline_support():
     """测试真实 Shell 管道和条件执行。"""
     print("\n=== 测试 4: 受限管道支持 ===")
@@ -164,6 +178,7 @@ async def test_pipeline_support():
     print("\n[OK] 受限管道测试通过")
 
 
+@_POSIX_SANDBOX_ONLY
 async def test_timeout_protection():
     """测试超时保护"""
     print("\n=== 测试 5: 超时保护 ===")
@@ -187,6 +202,7 @@ async def test_timeout_protection():
     print("\n[OK] 超时保护测试通过")
 
 
+@_POSIX_SANDBOX_ONLY
 async def test_large_output_preserved():
     """测试大输出按模型内联预算截断并标记。"""
     print("\n=== 测试 6: 大输出保留 ===")
@@ -212,6 +228,7 @@ async def test_large_output_preserved():
     print("\n[OK] 大输出保留测试通过")
 
 
+@_POSIX_SANDBOX_ONLY
 async def test_session_data_isolation(tmp_path, monkeypatch):
     registry = tmp_path / "registry"
     own = registry / "sessions" / "own"
@@ -251,6 +268,7 @@ async def test_project_registry_session_mount():
         assert result['success'] and result['data']['stdout'] == "session-visible"
 
 
+@_POSIX_SANDBOX_ONLY
 async def test_output_capture_limit(tmp_path, monkeypatch):
     monkeypatch.setattr(BashTool, "MAX_CAPTURE_BYTES", 2048)
     monkeypatch.setattr(BashTool, "MAX_OUTPUT_BYTES", 256)

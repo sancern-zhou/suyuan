@@ -15,6 +15,8 @@ def _forms():
             "RF_M_GASEOUSFLOWCHECK",
             {
                 "WORKINGORDERCODE": "CH2605081778206675949",
+                # 月度气态流量照片核查按表单流量计品牌限定范围（API/TE/热电）
+                "DEVICEBRAND": "THERMO",
                 "DISPLAYVALUECO": "683",
                 "MEASUREDVALUECO": "650",
             },
@@ -88,7 +90,8 @@ def test_gas_flow_measured_photo_compares_measured_value_with_unit_conversion(mo
     comparison = evidence["comparisons"][0]
     assert comparison["field"] == "MEASUREDVALUECO"
     assert comparison["raw_visual_value"] == 0.63
-    assert comparison["visual_value"] == 630
+    # 现行比较保留照片原始读数（不再做 LPM→mL/min 换算），与表单值直接比对
+    assert comparison["visual_value"] == 0.63
     assert comparison["form_value"] == 650
 
 

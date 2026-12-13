@@ -241,9 +241,12 @@ class GrepTool(LLMTool):
                 )
             )
 
-            # 4. 解析输出
+            # 4. 解析输出（带错误码：rg exit 2 = 用法/正则错误，
+            #    不能当成"无匹配"吞掉——那会让无效正则静默返回空结果）
             return self._parse_output(
                 stdout=result.stdout,
+                returncode=result.returncode,
+                stderr=result.stderr,
                 output_mode=output_mode,
                 pattern=pattern,
                 head_limit=head_limit,
@@ -485,8 +488,26 @@ class GrepTool(LLMTool):
         pattern: str,
         head_limit: int,
         offset: int,
+        returncode: int = 0,
+        stderr: str = "",
     ) -> Dict[str, Any]:
         """解析ripgrep输出为标准格式"""
+        # rg 约定：0=有匹配，1=无匹配，2=用法/正则等错误。
+        # exit 2 时 stdout 必为空，若不当错误处理会把无效正则静默当成"无匹配"。
+        if returncode not in (0, 1):
+            stderr_head = (stderr or "").strip().splitlines()
+            detail = stderr_head[0] if stderr_head else f"ripgrep 退出码 {returncode}"
+            if "regex" in (stderr or "").lower():
+                error = f"无效的正则表达式: {detail}"
+            else:
+                error = f"ripgrep 搜索失败: {detail}"
+            logger.error("grep_rg_error", returncode=returncode, error=detail)
+            return {
+                "success": False,
+                "error": error,
+                "summary": "搜索失败：正则或参数错误" if "regex" in (stderr or "").lower() else "搜索失败"
+            }
+
         lines = [line for line in stdout.strip().splitlines() if line]
 
         if not lines:
