@@ -34,6 +34,8 @@ def test_fetcher_proxy_matches_only_fetcher_management_routes():
 
 
 def test_worker_internal_api_exposes_lifecycle_fetcher_status(monkeypatch):
+    from app.auth.dependencies import require_admin_user
+    from app.auth.models import CurrentUser
     from app.lifecycle.social_worker_api import create_social_worker_api_app
     from app.api.fetcher_worker_routes import get_fetcher_scheduler
 
@@ -59,6 +61,11 @@ def test_worker_internal_api_exposes_lifecycle_fetcher_status(monkeypatch):
         internal_token="secret",
     )
     app.dependency_overrides[get_fetcher_scheduler] = lambda: FakeScheduler()
+    # fetcher 路由由内部令牌 + 管理员鉴权双重把守；本用例覆盖令牌门，
+    # 管理员依赖用替身放行（其行为由 auth 测试覆盖）
+    app.dependency_overrides[require_admin_user] = lambda: CurrentUser(
+        id="admin-1", username="admin", display_name="Admin", is_admin=True
+    )
     client = TestClient(app)
 
     forbidden = client.get("/api/fetchers/status")

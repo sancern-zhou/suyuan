@@ -1686,7 +1686,8 @@ class AgentRuntime:
             )
 
     def _web_assistant_hidden_tools(self, state: RunState) -> frozenset[str]:
-        if state.mode == "assistant" and getattr(self.executor, "web_assistant_interactive", False) is True:
+        executor = getattr(self, "executor", None)
+        if state.mode == "assistant" and getattr(executor, "web_assistant_interactive", False) is True:
             return WEB_ASSISTANT_HIDDEN_TOOLS
         return frozenset()
 
@@ -1698,7 +1699,7 @@ class AgentRuntime:
         """
         from app.agent.admin_scope import is_admin_runtime, restricted_tools_for_admin
 
-        metadata = getattr(self.executor, "runtime_metadata", None)
+        metadata = getattr(getattr(self, "executor", None), "runtime_metadata", None)
         return restricted_tools_for_admin(is_admin_runtime(metadata))
 
     def _allowed_tool_names_for_state(self, state: RunState) -> Optional[List[str]]:

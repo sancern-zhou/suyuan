@@ -82,15 +82,45 @@ def _copy_regular_tree(source: Path, target: Path) -> None:
             shutil.copy2(child, destination)
 
 
+def _long_path(path: Path) -> Path:
+    """给 Windows 绝对路径加 \\\\?\\ 前缀，绕过 MAX_PATH(260)。
+
+    目标目录名含 64 位 sha256，registry 深目录下单文件完整路径可超过 260：
+    此时 is_file()/read_text()/rename 会静默失败或报 WinError 3/183，
+    表现为"迁移成功但下次又重迁"。
+    """
+    import os
+
+    resolved = str(path.resolve())
+    marker = "\\\\?\\"
+    if os.name != "nt" or resolved.startswith(marker):
+        return Path(resolved)
+    if resolved.startswith("\\\\"):
+        return Path("\\\\?\\UNC" + resolved[1:])
+    return Path(marker + resolved)
+
+
 def _existing_legacy_migration(target_dir: Path, source_sha256: str) -> Path | None:
-    report_path = target_dir / REPORT_INPUT_FILENAME
-    manifest_path = target_dir / _LEGACY_MIGRATION_MANIFEST
+    report_path = _long_path(target_dir / REPORT_INPUT_FILENAME)
+    manifest_path = _long_path(target_dir / _LEGACY_MIGRATION_MANIFEST)
     if not report_path.is_file() or not manifest_path.is_file():
         return None
     manifest = _read_json_object(manifest_path)
     if manifest.get("source_sha256") != source_sha256:
         raise ValueError("legacy audit migration identity does not match")
-    return report_path.resolve()
+    return (target_dir / REPORT_INPUT_FILENAME).resolve()
+
+
+def _same_path(left: Path, right: Path) -> bool:
+    """路径等价判定：Windows 下短名(ADMINI~1)与长名(Administrator)指向同一文件。
+
+    不能只用字符串相等——resolve() 对已存在与不存在路径的展开方式不同，
+    同一目录可能一条是短名、一条是长名（os.path.samefile 在任一不存在时抛错）。
+    """
+    try:
+        return left.samefile(right)
+    except OSError:
+        return str(left).casefold() == str(right).casefold()
 
 
 def _migrate_legacy_ops_audit_report(path: Path) -> Path | None:
@@ -98,7 +128,7 @@ def _migrate_legacy_ops_audit_report(path: Path) -> Path | None:
 
     legacy_dir = (BACKEND_ROOT / "backend_data_registry" / "memory" / "ops" / "audit").resolve()
     legacy_report_path = legacy_dir / REPORT_INPUT_FILENAME
-    if path != legacy_report_path:
+    if not _same_path(path, legacy_report_path):
         return None
 
     report = _read_json_object(legacy_report_path)
@@ -109,7 +139,7 @@ def _migrate_legacy_ops_audit_report(path: Path) -> Path | None:
 
     legacy_source_path = (legacy_dir / _OPS_AUDIT_FINAL_ISSUES_FILENAME).resolve()
     declared_source_path = Path(str(source_meta.get("path") or "")).expanduser().resolve()
-    if declared_source_path != legacy_source_path or not legacy_source_path.is_file():
+    if not _same_path(declared_source_path, legacy_source_path) or not legacy_source_path.is_file():
         raise ValueError("legacy audit report source is unavailable")
     source = _read_json_object(legacy_source_path)
     if issue_list_sha256(source) != source_sha256:
@@ -128,7 +158,9 @@ def _migrate_legacy_ops_audit_report(path: Path) -> Path | None:
         return existing
 
     target_dir.parent.mkdir(parents=True, exist_ok=True)
-    temporary_dir = target_dir.parent / f".{source_sha256}.{uuid4().hex}.tmp"
+    # 临时目录用短名：目标目录已含 64 位 sha256，再加完整 hash+uuid 会在 Windows
+    # 深路径下超出 MAX_PATH(260)，mkdir 报 WinError 3
+    temporary_dir = target_dir.parent / f".tmp-{uuid4().hex[:12]}"
     temporary_dir.mkdir()
     try:
         for artifact in legacy_dir.glob(_LEGACY_OPS_AUDIT_ARTIFACT_PATTERN):

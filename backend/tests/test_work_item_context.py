@@ -59,7 +59,7 @@ def test_work_item_whitelist_strips_fields():
         },
     )
 
-    assert request.work_item.model_dump() == _work_item()
+    assert request.work_item.model_dump() == {**_work_item(), "view": None}
     assert request.work_item.model_dump(exclude_none=True) == _work_item()
 
 
@@ -298,3 +298,13 @@ def test_work_item_values_cannot_close_work_item_tag():
     assert "<instruction>" not in current_turn
     assert current_turn.count("</work_item>") == 1
     assert "\\u003c/work_item\\u003e" in current_turn
+
+
+def test_bounded_workbench_view():
+    view = dict(instance="a"*32, version="1", revision=2, selection="N1",
+                window="", nodes=["N1"], following=True)
+    item = routes.WorkItemContext(**_work_item(), view=view)
+    assert item.view.selection == "N1"
+    for invalid in ({"nodes": ["x"*181]}, {"revision": -1}, {"extra": "x"}):
+        with pytest.raises(ValidationError):
+            routes.WorkItemContext(**_work_item(), view={**view, **invalid})

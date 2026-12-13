@@ -63,11 +63,16 @@ def test_llm_context_row_can_include_data_while_light_row_omits_it():
     assert "data" not in light_message
 
 
-def test_message_content_unwraps_json_scalar_strings_from_database_drivers():
+def test_message_content_preserves_literal_json_scalar_strings():
+    """SQLAlchemy JSON 列已由驱动解码：content 原样保留（含字面引号）。
+
+    二次解包会把正文中本就带引号的文本（如模型原样输出的带引号短语）剥掉，
+    2026-12 起明确按"JSON 列已解码"处理，见 _deserialize_content。
+    """
     repository = SessionRepository()
     row = _Row()
     row.content = '"Agent initialization failed"'
 
     message = repository._message_row_to_context_dict(row)
 
-    assert message["content"] == "Agent initialization failed"
+    assert message["content"] == '"Agent initialization failed"'
