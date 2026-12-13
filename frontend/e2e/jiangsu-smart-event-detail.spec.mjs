@@ -228,6 +228,40 @@ test('曲线开关联动：其余指标与同区对比按需展开、收起', as
   await expect(plot.locator('.fault-track').first()).toContainText('靖江中专')
 })
 
+// 温湿压：三条曲线颜色各异、各占一根纵轴——温度与湿度量程不同，不再共轴把温度压成贴底的平线
+test('温湿压：温度/湿度/大气压颜色各异、各成一根纵轴，刻度与曲线同色', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await mountDetail(page)
+  const timeline = page.getByRole('region', { name: '事件脉络', exact: true })
+  const climate = timeline.locator('.fault-track').nth(2)
+  // 图例把三条曲线都点名列出：温度不靠标题后的单位去猜
+  await expect(climate.locator('.fault-track-heading')).toContainText('温度（°C）')
+
+  const chart = await page.evaluate(async () => {
+    const echarts = await import('/node_modules/.vite/deps/echarts.js')
+    const option = echarts.getInstanceByDom(document.querySelector('.sev-timeline .fault-canvas')).getOption()
+    const one = value => (Array.isArray(value) ? value[0] : value)
+    return {
+      // series.id 是行/曲线的键（温湿压的主曲线沿用组合 id climate），按曲线名称找
+      series: option.series.map(item => ({ name: item.name, axis: item.yAxisIndex, color: one(item.lineStyle)?.color, type: one(item.lineStyle)?.type })),
+      // 本行主轴没显式写 position（ECharts 默认在左）
+      axes: option.yAxis.map(axis => ({ grid: axis.gridIndex, position: axis.position || 'left', offset: axis.offset || 0, color: one(axis.axisLabel)?.color })),
+    }
+  })
+  const lines = ['温度', '湿度', '大气压'].map(name => chart.series.find(item => item.name === name))
+  expect(lines.every(Boolean)).toBe(true)
+  expect(new Set(lines.map(item => item.color)).size).toBe(3)
+  // 三条线各挂一根轴，且都在温湿压这一行：温度占本行左轴，湿度另成一根左轴排在外侧，
+  // 气压走右轴并画成虚线；轴的刻度文字与它的曲线同色
+  const axes = lines.map(item => chart.axes[item.axis])
+  const grid = axes[0].grid
+  expect(axes.map(axis => axis.grid)).toEqual([grid, grid, grid])
+  expect(chart.axes.filter(axis => axis.grid === grid)).toHaveLength(3)
+  expect(axes.map(axis => [axis.position, axis.offset])).toEqual([['left', 0], ['left', 28], ['right', 0]])
+  expect(axes.map((axis, index) => axis.color === lines[index].color)).toEqual([true, true, true])
+  expect(lines.map(item => item.type)).toEqual(['solid', 'solid', 'dashed'])
+})
+
 test('完整意见弹窗：研判结论、分项依据与未挂到节点的解读', async ({ page }) => {
   await mountDetail(page)
   await page.getByRole('button', { name: '完整意见' }).click()

@@ -8,13 +8,18 @@
       :style="{ top: `${index * rowHeight}px`, height: `${rowHeight}px` }"
     >
       <header class="fault-track-heading">
-        <span class="fault-track-key" :style="{ background: track.color }"></span>
+        <!-- 组合行（温湿压）的标题不带色块：主曲线也是组里的一员，像伴随曲线一样带线形图例列出名称，
+             不用靠标题后的单位去猜哪条是它 -->
+        <span v-if="!track.name" class="fault-track-key" :style="{ background: track.color }"></span>
         <strong>{{ track.label }}</strong>
-        <small>{{ track.unit }}</small>
+        <small v-if="track.name" class="fault-track-companion">
+          <i class="fault-line-key" :style="lineKeyStyle(track)"></i>{{ track.name }}（{{ track.unit }}）
+        </small>
+        <small v-else>{{ track.unit }}</small>
         <small v-if="track.supporting">同站互证</small>
         <!-- 单指标时并进这一行的互证曲线：细线，图例跟在主指标后面（relation 可换成同区对比等） -->
         <small v-for="peer in track.companions || []" :key="peer.id" class="fault-track-companion" :title="`${peer.label}${peer.weather || peer.family ? '' : ` ${peer.relation || '同站互证'}`}${peer.notesBySource?.length ? `：${peer.notes.map(note => note.text).join('；')}` : ''}`">
-          <i class="fault-line-key" :style="{ background: peer.color }"></i>{{ peer.label }}<template v-if="peer.unit !== track.unit">（{{ peer.unit }}）</template><em v-if="!peer.weather && !peer.family">{{ peer.relation || '同站互证' }}</em>
+          <i class="fault-line-key" :style="lineKeyStyle(peer)"></i>{{ peer.label }}<template v-if="peer.unit !== track.unit">（{{ peer.unit }}）</template><em v-if="!peer.weather && !peer.family">{{ peer.relation || '同站互证' }}</em>
         </small>
         <template v-for="group in track.notesBySource || []" :key="group.source">
           <small class="fault-track-source">{{ group.label }}</small>
@@ -113,6 +118,11 @@ const tickStyle = time => {
   return { left: `${ratio * 100}%`, transform: ratio < 0.02 ? 'none' : (ratio > 0.98 ? 'translateX(-100%)' : 'translateX(-50%)') }
 }
 const intervalSources = track => ['ai', 'human'].filter(source => track.intervals.some(item => item.source === source))
+// 图例线段与图上线形一致：虚线序列（温湿压里的大气压）用同色的虚线段
+const lineKeyStyle = series => ({ background: series.dashed
+  ? `repeating-linear-gradient(90deg, ${series.color} 0 3px, transparent 3px 5px)` : series.color })
+// 同侧并排的第二根纵轴向左让出的距离：本行左轴与外侧轴的刻度文字（2~3 位）各占一列
+const OWN_AXIS_OFFSET = 28
 // 后时标：小时处置区间按平台标签存储，阴影位置用折算后的真实时段（displayStart/displayEnd）
 const intervalStyle = (track, interval) => ({
   left: `${ratioOf(interval.displayStart ?? interval.start) * 100}%`,
@@ -122,28 +132,41 @@ const intervalStyle = (track, interval) => ({
 
 // 纵轴：每行一根左轴给主指标、与它同单位的互证曲线和同域中位；并进来的互证曲线单位不同时
 // （如 CO 的 mg/m³ 与 PM2.5 的 μg/m³）另配一根右轴，否则量级小的那条线会被压扁。
+// ownAxis 的伴随序列（温湿压里的湿度）不与主指标共轴：单位、量程都不同却挤一根轴时，量程小的
+// 那条会被压成贴底的平线——它单独占一根左轴，排在本行左轴外侧。
+// 轴的刻度文字默认中性灰；axisColor 标明这根轴专属于哪条曲线时（温湿压）用该曲线的颜色。
 // 返回 yAxis 数组和"第几行 · 左/右轴 → 数组下标"的查表。
 function valueAxes() {
   const list = []
   const lookup = new Map()
   props.tracks.forEach((track, index) => {
-    const axisLabel = { color: '#53677e', fontSize: 10, hideOverlap: true }
+    const axisLabel = color => ({ color: color || '#53677e', fontSize: 10, hideOverlap: true })
     lookup.set(`${index}:left`, list.length)
     list.push({
       type: 'value', gridIndex: index, scale: !track.scatter, splitNumber: 3,
       ...(track.scatter ? { min: 0, max: 360 } : {}),
-      axisLabel: { ...axisLabel, show: track.hasData || Boolean(track.band) },
+      axisLabel: { ...axisLabel(track.axisColor), show: track.hasData || Boolean(track.band) },
       splitLine: { lineStyle: { color: '#e9eff5', type: 'dashed' } },
     })
-    // 右轴按伴随序列的单位各一根（shareAxis 的与主指标共左轴）；风向箭头用隐藏的 0-1 轴
-    const rightUnits = [...new Set((track.companions || [])
+    // 独立成轴的伴随序列按单位各一根（shareAxis 的与主指标共左轴）：ownAxis 排左轴外侧，
+    // 其余在右侧；风向箭头用隐藏的 0-1 轴。位置都显式写——ECharts 把同一行里没写位置的
+    // 第二根纵轴默认摆到第一根的对侧
+    const companions = track.companions || []
+    const units = [...new Set(companions
       .filter(peer => !peer.arrow && !peer.shareAxis && peer.unit && peer.unit !== track.unit)
       .map(peer => peer.unit))]
-    rightUnits.forEach(unit => {
-      lookup.set(`${index}:right:${unit}`, list.length)
-      list.push({ type: 'value', gridIndex: index, position: 'right', scale: true, splitNumber: 3, axisLabel, splitLine: { show: false } })
-    })
-    if ((track.companions || []).some(peer => peer.arrow)) {
+    let offset = 0
+    for (const unit of units) {
+      const owner = companions.find(peer => peer.unit === unit)
+      const own = Boolean(owner.ownAxis)
+      if (own) offset += OWN_AXIS_OFFSET
+      lookup.set(`${index}:${own ? 'left' : 'right'}:${unit}`, list.length)
+      list.push({
+        type: 'value', gridIndex: index, position: own ? 'left' : 'right', scale: true, splitNumber: 3,
+        axisLabel: axisLabel(owner.axisColor), splitLine: { show: false }, ...(own ? { offset } : {}),
+      })
+    }
+    if (companions.some(peer => peer.arrow)) {
       lookup.set(`${index}:arrow`, list.length)
       list.push({ type: 'value', gridIndex: index, show: false, min: 0, max: 1 })
     }
@@ -152,7 +175,8 @@ function valueAxes() {
 }
 
 // axisOf：某一行左轴/右轴/箭头轴上的系列该挂在哪个纵轴下标（查不到回退左轴）
-// thin：并进同一行的同站互证曲线，比主指标细一档；dashed：同域中位
+// thin：并进同一行的同站互证曲线，比主指标细一档；dashed：同域中位、温湿压里的大气压
+//（大气压不是参照线，线宽与另两条气象曲线相同，只靠线形区分）
 function asLine(axisOf, id, track, index, { dashed = false, thin = false, side = 'left' } = {}) {
   const samples = track.samples || normalizeReviewPoints(track.points, 'hour')
   return {
@@ -160,7 +184,7 @@ function asLine(axisOf, id, track, index, { dashed = false, thin = false, side =
     silent: true, connectNulls: false,
     symbolSize: thin ? 3.5 : 5, showSymbol: samples.filter(([, value]) => value !== null).length <= 48,
     data: samples,
-    lineStyle: { color: track.color, width: dashed ? 1.25 : (thin ? 1.5 : 2.15), type: dashed ? 'dashed' : 'solid' },
+    lineStyle: { color: track.color, width: thin ? (dashed ? 1.25 : 1.5) : 2.15, type: dashed ? 'dashed' : 'solid' },
     itemStyle: { color: track.color },
     z: dashed || thin ? 3 : 4,
   }
@@ -221,13 +245,16 @@ function option() {
     ])
     if (index === 0) data.push(...outsideWindowAreas())
     if (data.length) config.markArea = { silent: true, label: { show: false }, data }
+    // 伴随曲线挂哪根纵轴：ownAxis 的占本行外侧的左轴，其余单位不同时按单位占右轴
+    const sideOf = peer => peer.shareAxis || peer.unit === track.unit ? 'left'
+      : `${peer.ownAxis ? 'left' : 'right'}:${peer.unit}`
     const lines = (track.companions || []).flatMap(peer => {
       if (peer.arrow) return [arrowSeries(axisOf, peer, index)]
-      const side = peer.shareAxis || peer.unit === track.unit ? 'left' : `right:${peer.unit}`
-      return [asLine(axisOf, peer.id, peer, index, { thin: true, side })]
+      // 气象曲线之间没有主次，线宽与主曲线一致；互证曲线细一档
+      return [asLine(axisOf, peer.id, peer, index, { side: sideOf(peer), dashed: peer.dashed, thin: !peer.weather })]
     })
     if (track.band) {
-      lines.push(asLine(axisOf, 'peer-median', track.band.series, index, { dashed: true }))
+      lines.push(asLine(axisOf, 'peer-median', track.band.series, index, { dashed: true, thin: true }))
       if (track.band.rangeSegments.length) lines.push({
         ...axisOf(index), id: 'peer-band', type: 'custom', silent: true, z: 1, clip: true,
         encode: { x: [0, 3], y: [1, 2, 4, 5] }, data: track.band.rangeSegments, renderItem: renderBand,

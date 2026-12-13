@@ -260,9 +260,15 @@ export function faultBandSeries(band = {}, primaryTrack, range) {
   }
 }
 
+// 温湿压里并画的三条曲线各用一种颜色（暖色温度、水色湿度、紫色气压），曲线、行首图例与各自
+// 纵轴刻度同色。风速线与风向箭头靠形状就能分开，保持中性灰。
+const WEATHER_COLORS = { temperature: '#c2563a', humidity: '#2a8ac4', pressure: '#8064c8' }
+
 // 气象按「其他证据」气象时序图的组合方式进时间线：风速+风向箭头一组，温度/湿度/大气压一组。
-// companions 交给图组件：风向带 arrow 标记（隐藏 0-1 轴上按风向旋转的箭头），湿度 shareAxis
-// 与温度共轴（证据页同做法），气压默认独立右轴。
+// companions 交给图组件：风向带 arrow 标记（隐藏 0-1 轴上按风向旋转的箭头）。
+// 温湿压三者的单位、量程都不同，不共轴：主曲线占本行左轴，湿度 ownAxis 另占一根左轴、排在
+// 左轴外侧（与温度共轴时左轴被 0~100% 的湿度撑开，0~10℃ 的温度会被压成贴底的平线），
+// 气压走独立右轴并画成虚线（与另两条实线再拉开一层区分）。axisColor 让纵轴刻度跟曲线同色。
 export function faultWeatherTracks(weather = {}, range) {
   const data = (weather.rows || []).map(row => ({ ...row, timePoint: row.timePoint || row.time }))
   const format = time => new Date(time).toISOString()
@@ -271,7 +277,7 @@ export function faultWeatherTracks(weather = {}, range) {
     const samples = hourlyWeatherPoints(payload, key).map(([time, raw]) => [time,
       key === 'windDirection' && (raw < 0 || raw > 360) ? null : raw])
     return {
-      id: key, label, unit, color: '#64748b', intervals: [], weather: true,
+      id: key, label, unit, color: WEATHER_COLORS[key] || '#64748b', intervals: [], weather: true,
       points: samples.map(([time, value]) => ({ time: format(time), value })),
       hasData: samples.some(([, value]) => value !== null), readAt: new Map(samples),
       scatter: key === 'windDirection',
@@ -288,8 +294,11 @@ export function faultWeatherTracks(weather = {}, range) {
     trackOf('pressure', '大气压', 'hPa')].filter(track => track.hasData)
   if (climate.length) {
     const [main, ...rest] = climate
-    groups.push({ ...main, id: 'climate', label: '温湿压',
-      companions: rest.map(track => ({ ...track, shareAxis: track.id === 'humidity' })) })
+    // 行首标题是组合名：主曲线自己的名称（温度）由图组件像伴随曲线一样列进图例
+    groups.push({ ...main, id: 'climate', label: '温湿压', name: main.label, axisColor: main.color,
+      companions: rest.map(track => (track.id === 'humidity'
+        ? { ...track, ownAxis: true, axisColor: track.color }
+        : { ...track, dashed: track.id === 'pressure', axisColor: track.color })) })
   }
   return groups
 }
