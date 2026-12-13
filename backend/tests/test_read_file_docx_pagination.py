@@ -5,17 +5,12 @@ from app.tools.utility.read_file_tool import ReadFileTool
 
 
 @pytest.fixture
-def five_paragraph_docx(tmp_path, monkeypatch):
+def five_paragraph_docx(tmp_path):
     file_path = tmp_path / "five-paragraphs.docx"
     document = Document()
     for number in range(1, 6):
         document.add_paragraph(f"Paragraph {number}")
     document.save(file_path)
-
-    monkeypatch.setattr(
-        "app.tools.report.read_docx.tool.get_pdf_converter",
-        lambda: None,
-    )
     return file_path
 
 

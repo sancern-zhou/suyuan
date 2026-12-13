@@ -4,7 +4,9 @@ from app.services.ops_audit.rules import rf_abnormal_remark_rules
 from app.services.ops_audit.semantic import reviewer
 
 
-def test_other_device_no_device_rule_emits_semantic_candidate():
+def test_other_device_clear_absence_situation_does_not_emit():
+    # 20261207 批次实证：98 条候选的说明全部为"无设备"类清晰表述、复核全清。
+    # 说明已写明无此设备时不再产生候选（原实现从不检查说明字段）。
     issues = []
     rf_abnormal_remark_rules.check_rf_abnormal_remarks(
         {"WORKINGORDERCODE": "CH2605191779151736054"},
@@ -20,9 +22,52 @@ def test_other_device_no_device_rule_emits_semantic_candidate():
         issues,
     )
 
+    assert not any(issue.rule_id == "RF_NO_DEVICE_WITHOUT_REMARK" for issue in issues)
+
+
+def test_other_device_placeholder_model_with_unclear_situation_still_emits():
+    # 型号是占位符"/"时，"暂无"解释不了缺型号（与语义复核器口径一致），
+    # 仍产生候选交复核。
+    issues = []
+    rf_abnormal_remark_rules.check_rf_abnormal_remarks(
+        {"WORKINGORDERCODE": "WO-NO-DEVICE-1"},
+        [
+            (
+                "RF_W_OTHERDEVICECHECK",
+                {
+                    "VISIBILITYDEVICEMODEL": "/",
+                    "VISIBILITYSITUATION": "暂无",
+                },
+            )
+        ],
+        issues,
+    )
+
     matched = [issue for issue in issues if issue.rule_id == "RF_NO_DEVICE_WITHOUT_REMARK"]
     assert len(matched) == 1
     assert "VISIBILITYDEVICEMODEL" in matched[0].field
+
+
+def test_other_device_fault_situation_still_emits():
+    # 含故障/遗留字样的说明不是"无设备"——20261207 批次真实案例
+    # "城市摄影系统故障，历史交接遗留"是真问题，必须保留候选。
+    issues = []
+    rf_abnormal_remark_rules.check_rf_abnormal_remarks(
+        {"WORKINGORDERCODE": "WO-NO-DEVICE-2"},
+        [
+            (
+                "RF_W_OTHERDEVICECHECK",
+                {
+                    "CITYCAMERADEVICEMODEL": "/",
+                    "CITYCAMERASITUATION": "城市摄影系统故障，历史交接遗留",
+                },
+            )
+        ],
+        issues,
+    )
+
+    matched = [issue for issue in issues if issue.rule_id == "RF_NO_DEVICE_WITHOUT_REMARK"]
+    assert len(matched) == 1
 
 
 def test_other_device_rule_skips_absent_device_fields():

@@ -17,7 +17,8 @@ def test_finalize_government_docx_uses_fourth_size_spaced_toc_title(tmp_path):
 
     updated = Document(docx_path)
     toc_title = next(paragraph for paragraph in updated.paragraphs if paragraph.text.strip() == "目  录")
-    assert toc_title.runs[0].font.size.pt == 14
+    # 目录标题按现行公文排版用小四（TOC_TITLE_SIZE_PT = 12），不再是旧四号
+    assert toc_title.runs[0].font.size.pt == 12
 
 
 def test_finalize_government_docx_formats_image_caption_with_number(tmp_path):
@@ -38,7 +39,8 @@ def test_finalize_government_docx_formats_image_caption_with_number(tmp_path):
     caption = next(paragraph for paragraph in updated.paragraphs if paragraph.text.startswith("图1 "))
     assert caption.text == "图1 AQI日变化趋势"
     assert caption.alignment == WD_ALIGN_PARAGRAPH.CENTER
-    assert all(run.italic for run in caption.runs if run.text)
+    # 现行图注为正体（set_run_font 排版），不再用斜体
+    assert all(not run.italic for run in caption.runs if run.text)
 
 
 def test_finalize_government_docx_applies_heading_numbering(tmp_path):

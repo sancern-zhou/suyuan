@@ -105,6 +105,8 @@ def test_process_type_metadata_does_not_count_as_an_abnormal_remark():
 
 
 def test_pm_sample_tube_temperature_emits_fact_and_explanation_review():
+    # 设备用非排除型号：BAM-1020/Met One 1020 家族无采样管温度显示，按设备
+    # 排除清单跳过（见 tests/test_ops_audit_zero_yield_fixes.py）。
     issues = []
     check_rf_abnormal_remarks(
         {"WORKINGORDERCODE": "WO-PM-TEMP"},
@@ -113,7 +115,7 @@ def test_pm_sample_tube_temperature_emits_fact_and_explanation_review():
                 "RF_W_PMCHECK",
                 {
                     "WORKINGORDERCODE": "WO-PM-TEMP",
-                    "DEVICEMODEL": "1020",
+                    "DEVICEMODEL": "TH-2000",
                     "AIRTEMPVALUE": "/",
                     "AIRTEMPISNORMAL": "否",
                     "AIRTEMPEXCEPTION": "等待配件",
@@ -128,11 +130,11 @@ def test_pm_sample_tube_temperature_emits_fact_and_explanation_review():
         "RF_ABNORMAL_VALUE_NO_REMARK",
     ]
     fact_evidence = json.loads(issues[0].evidence)
-    assert fact_evidence["device_model"] == "1020"
+    assert fact_evidence["device_model"] == "TH-2000"
     companion_evidence = json.loads(issues[1].evidence)
     assert companion_evidence["reason_rule_id"] == "RF_PM_SAMPLE_TUBE_TEMP_ABNORMAL"
     assert companion_evidence["remark_candidates"]["AIRTEMPEXCEPTION"] == "等待配件"
-    assert companion_evidence["abnormal_evidence"]["device_model"] == "1020"
+    assert companion_evidence["abnormal_evidence"]["device_model"] == "TH-2000"
 
 
 def test_abnormal_result_field_emits_fact_even_when_field_contains_context():

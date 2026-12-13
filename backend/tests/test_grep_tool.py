@@ -68,10 +68,10 @@ class TestGrepTool:
             output_mode="files_with_matches"
         )
         assert result["success"] is True
-        assert result["data"]["files_matched"] == 2
-        assert result["data"]["total_matches"] == 2
-        # 结果是文件路径列表
-        paths = result["data"]["results"]
+        assert result["data"]["numFiles"] == 2
+        # 结果是文件路径列表（files_with_matches 模式不提供 numMatches）
+        assert result["data"]["numMatches"] is None
+        paths = result["data"]["filenames"]
         assert any("alpha.py" in p for p in paths)
         assert any("beta.py" in p for p in paths)
 
@@ -87,9 +87,9 @@ class TestGrepTool:
             output_mode="content"
         )
         assert result["success"] is True
-        assert result["data"]["total_matches"] == 4  # alpha.py 1次 + beta.py 1次 + notes.txt 2次
-        # output_text 包含匹配行
-        assert "HELLO" in result["data"]["output_text"]
+        assert result["data"]["numLines"] == 4  # alpha.py 1次 + beta.py 1次 + notes.txt 2次
+        # content 包含匹配行
+        assert "HELLO" in result["data"]["content"]
 
     # ------------------------------------------------------------------
     # 3. count 模式
@@ -103,8 +103,8 @@ class TestGrepTool:
             output_mode="count"
         )
         assert result["success"] is True
-        assert result["data"]["files_matched"] == 3
-        assert result["data"]["total_matches"] == 4
+        assert result["data"]["numFiles"] == 3
+        assert result["data"]["numMatches"] == 4
 
     # ------------------------------------------------------------------
     # 4. 文件类型过滤
@@ -120,8 +120,8 @@ class TestGrepTool:
         )
         assert result["success"] is True
         # 只搜索 .py 文件，notes.txt 应被排除
-        assert result["data"]["files_matched"] == 2
-        for p in result["data"]["results"]:
+        assert result["data"]["numFiles"] == 2
+        for p in result["data"]["filenames"]:
             assert p.endswith(".py")
 
     @pytest.mark.asyncio
@@ -134,8 +134,8 @@ class TestGrepTool:
             case_insensitive=True
         )
         assert result["success"] is True
-        assert result["data"]["files_matched"] == 1
-        assert "config.json" in result["data"]["results"][0]
+        assert result["data"]["numFiles"] == 1
+        assert "config.json" in result["data"]["filenames"][0]
 
     # ------------------------------------------------------------------
     # 5. 上下文行
@@ -150,7 +150,7 @@ class TestGrepTool:
             context=1
         )
         assert result["success"] is True
-        text = result["data"]["output_text"]
+        text = result["data"]["content"]
         # 上下文行应包含 "Line one" 和 "Line three"
         assert "Line one" in text
         assert "Line three" in text
@@ -161,11 +161,11 @@ class TestGrepTool:
             pattern="HELLO world",
             path=str(test_files / "notes.txt"),
             output_mode="content",
-            B=1,
-            A=1
+            context_lines_before=1,
+            context_lines_after=1
         )
         assert result["success"] is True
-        text = result["data"]["output_text"]
+        text = result["data"]["content"]
         assert "Line one" in text   # B=1，匹配行前一行
         assert "Line three" in text  # A=1，匹配行后一行
 
@@ -187,9 +187,9 @@ class TestGrepTool:
             case_insensitive=True
         )
         # 大小写敏感时不匹配（文件里是 HELLO）
-        assert result_sensitive["data"]["files_matched"] == 0
+        assert result_sensitive["data"]["numFiles"] == 0
         # 不敏感时匹配
-        assert result_insensitive["data"]["files_matched"] == 3
+        assert result_insensitive["data"]["numFiles"] == 3
 
     # ------------------------------------------------------------------
     # 7. head_limit 限制
@@ -204,7 +204,7 @@ class TestGrepTool:
             head_limit=1
         )
         assert result["success"] is True
-        assert len(result["data"]["results"]) == 1
+        assert len(result["data"]["filenames"]) == 1
 
     # ------------------------------------------------------------------
     # 8. 搜索单个文件
@@ -218,8 +218,8 @@ class TestGrepTool:
             output_mode="content"
         )
         assert result["success"] is True
-        assert result["data"]["total_matches"] == 1
-        assert "execute" in result["data"]["output_text"]
+        assert result["data"]["numLines"] == 1
+        assert "execute" in result["data"]["content"]
 
     # ------------------------------------------------------------------
     # 9. 无匹配
@@ -232,8 +232,9 @@ class TestGrepTool:
             path=str(test_files)
         )
         assert result["success"] is True
-        assert result["data"]["total_matches"] == 0
-        assert result["data"]["files_matched"] == 0
+        # 默认 output_mode=files_with_matches：无匹配时不提供 numMatches
+        assert result["data"]["numFiles"] == 0
+        assert result["data"]["numMatches"] is None
 
     # ------------------------------------------------------------------
     # 10. 无效正则
@@ -268,12 +269,12 @@ class TestGrepTool:
     async def test_real_codebase_search(self, grep):
         result = await grep.execute(
             pattern="class.*Tool",
-            path="D:/溯源/backend/app/tools/utility",
+            path="backend/app/tools/utility",
             output_mode="files_with_matches",
             type="py"
         )
         assert result["success"] is True
-        assert result["data"]["files_matched"] > 0
+        assert result["data"]["numFiles"] > 0
 
 
 if __name__ == "__main__":

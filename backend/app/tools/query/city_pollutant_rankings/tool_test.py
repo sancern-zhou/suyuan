@@ -1,8 +1,10 @@
 import pytest
 
+from types import SimpleNamespace
+
 from app.tools.query.city_pollutant_rankings.tool import (
     build_city_pollutant_rankings,
-    _records_from_data_id,
+    _records_from_file_path,
 )
 
 
@@ -144,38 +146,26 @@ def test_ranking_rejects_fallback_fields_for_required_pollutant_policy():
         build_city_pollutant_rankings(records, pollutants=["PM2.5"], top_n=1)
 
 
-def test_records_from_report_package_data_id_falls_back_to_dataset_file(tmp_path, monkeypatch):
-    data_id = "standard_report_package:v1:abc123"
-    dataset_path = tmp_path / "standard_report_package_v1_abc123.json"
-    dataset_path.write_text(
-        """
-{
-  "views": {
-    "cities": [
-      {"城市": "广州", "PM10": 30, "AQI达标率": 99, "PM2.5": 20, "O3-8h": 120, "NO2": 18}
+def _fake_context(payload):
+    return SimpleNamespace(get_data_payload=lambda file_path: payload)
+
+
+def test_records_from_file_path_accepts_plain_dataset_list(tmp_path):
+    """数据文件是纯列表（dataset 文件）时直接作为记录集，view=dataset。"""
+    records_payload = [
+        {"城市": "广州", "PM10": 30, "AQI达标率": 99, "PM2.5": 20, "O3-8h": 120, "NO2": 18},
     ]
-  }
-}
-""".strip(),
-        encoding="utf-8",
+
+    records, view = _records_from_file_path(
+        _fake_context(records_payload), "backend/backend_data_registry/sessions/demo/data/dataset.json",
     )
 
-    class RegistryStub:
-        datasets_dir = tmp_path
-
-        def load_dataset(self, data_id):
-            raise KeyError(f"data_id {data_id} not found in registry")
-
-    monkeypatch.setattr("app.tools.query.city_pollutant_rankings.tool.data_registry", RegistryStub())
-
-    records, view = _records_from_data_id(data_id, "cities")
-
-    assert view == "cities"
+    assert view == "dataset"
     assert records[0]["城市"] == "广州"
 
 
-def test_records_from_report_package_defaults_to_cities_view_for_ranking_fields(monkeypatch):
-    data_id = "standard_report_package:v1:view-order"
+def test_records_from_report_package_defaults_to_cities_view_for_ranking_fields():
+    """报表数据包按 cities → raw → result → reporting 顺序取视图。"""
     payload = {
         "views": {
             "reporting": [
@@ -194,13 +184,18 @@ def test_records_from_report_package_defaults_to_cities_view_for_ranking_fields(
         }
     }
 
-    class RegistryStub:
-        def load_dataset(self, data_id):
-            return payload
-
-    monkeypatch.setattr("app.tools.query.city_pollutant_rankings.tool.data_registry", RegistryStub())
-
-    records, view = _records_from_data_id(data_id)
+    records, view = _records_from_file_path(
+        _fake_context(payload), "backend/backend_data_registry/sessions/demo/data/report.json",
+    )
 
     assert view == "cities"
     assert records[0]["pM2_5_Decimal"] == 20.1
+
+
+def test_records_from_file_path_reports_available_views_when_none_usable():
+    payload = {"views": {"not_a_list": {"x": 1}}}
+
+    with pytest.raises(ValueError, match="可用视图"):
+        _records_from_file_path(
+            _fake_context(payload), "backend/backend_data_registry/sessions/demo/data/report.json",
+        )

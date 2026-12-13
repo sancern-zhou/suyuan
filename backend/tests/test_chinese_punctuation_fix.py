@@ -5,8 +5,9 @@ import sys
 import os
 import json
 
-# 设置UTF-8编码输出
-if sys.platform == 'win32':
+# 仅脚本直跑时切 UTF-8 输出；pytest 导入时重包 sys.stdout 会替换掉 pytest 的
+# 捕获流（旧包装器被回收时连带关闭底层缓冲），导致整批测试 INTERNALERROR
+if __name__ == "__main__" and sys.platform == 'win32':
     import io
     sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8')
 

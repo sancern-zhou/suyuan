@@ -378,7 +378,8 @@ async def call_llm_tool(tool_name: str, /, *args, **kwargs) -> Dict[str, Any]:
             "status": "failed",
             "success": False,
             "error": str(e),
-            "data": [],
+            # 执行失败且未获得结果：data 必须是 null，不能用空数组冒充"查了没结果"
+            "data": None,
             "metadata": {
                 "tool_name": tool_name,
                 "execution_time": execution_time,

@@ -394,7 +394,7 @@ class CityPollutantRankingsTool(LLMTool):
                     return {
                         "status": "failed",
                         "success": False,
-                        "data": {},
+                        "data": None,
                         "metadata": {"tool_name": self.name, "error": "missing_data_source"},
                         "summary": "缺少 records 或 file_path，无法进行排名分析。",
                     }
@@ -443,7 +443,7 @@ class CityPollutantRankingsTool(LLMTool):
             return {
                 "status": "failed",
                 "success": False,
-                "data": {},
+                "data": None,
                 "metadata": {"tool_name": self.name, "error": str(exc)},
                 "summary": f"城市污染物排名分析失败：{exc}",
             }
