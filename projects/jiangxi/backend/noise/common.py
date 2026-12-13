@@ -11,7 +11,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import Any
 
-from app.external_apis.jiangxi_noise_api_client import (
+from app.project_config.extensions.jiangxi.backend.noise.client import (
     JiangxiNoiseClientError,
     normalize_to_shanghai,
 )

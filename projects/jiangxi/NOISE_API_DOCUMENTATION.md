@@ -3,7 +3,7 @@
 ## 合并 main 后的工具入口
 
 当前注册六个按业务语义划分的数据获取工具（见第 2 节工具矩阵），
-参数与查询能力以 `backend/app/tools/query/query_jiangxi_noise/` 下各工具 schema 为准，
+参数与查询能力以 `projects/jiangxi/backend/noise/` 下各工具 schema 为准，
 均接入 query 与 expert 模式（`projects/jiangxi/project.yaml` 的
 `backend.tools` 与 `backend.agent_mode_tools`）。
 文中“旧版五个工具”的对接记录仅作历史参考，工具名与能力已不代表当前实现。
@@ -215,7 +215,7 @@ CityCodes[1]=...
 import asyncio
 from datetime import datetime
 
-from app.external_apis.jiangxi_noise_api_client import JiangxiNoiseDataClient
+from app.project_config.extensions.jiangxi.backend.noise.client import JiangxiNoiseDataClient
 
 
 async def main():

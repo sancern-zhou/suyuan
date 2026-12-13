@@ -11,38 +11,40 @@ from typing import Any
 import httpx
 import pytest
 
-from app.external_apis.jiangxi_noise_api_client import (
+import app.tools  # Initialize the registry before importing project tools directly.
+
+from app.project_config.extensions.jiangxi.backend.noise.client import (
     JiangxiNoiseClientError,
     JiangxiNoiseDataClient,
     _sm4_encrypt_base64,
 )
-from app.tools.query.query_jiangxi_noise.alarm_analysis_tool import (
+from app.project_config.extensions.jiangxi.backend.noise.alarm_analysis_tool import (
     GetJiangxiNoiseAlarmAnalysisTool,
 )
-from app.tools.query.query_jiangxi_noise.api_catalog import API_CATALOG
-from app.tools.query.query_jiangxi_noise.api_discovery_tool import (
+from app.project_config.extensions.jiangxi.backend.noise.api_catalog import API_CATALOG
+from app.project_config.extensions.jiangxi.backend.noise.api_discovery_tool import (
     CallJiangxiNoiseApiTool,
     DescribeJiangxiNoiseApiTool,
     SearchJiangxiNoiseApisTool,
     build_call_payload,
     encode_query_params,
 )
-from app.tools.query.query_jiangxi_noise.compliance_tool import (
+from app.project_config.extensions.jiangxi.backend.noise.compliance_tool import (
     GetJiangxiNoiseComplianceTool,
     resolve_period_range,
 )
-from app.tools.query.query_jiangxi_noise.directory_tool import (
+from app.project_config.extensions.jiangxi.backend.noise.directory_tool import (
     GetJiangxiNoiseDirectoryTool,
 )
-from app.tools.query.query_jiangxi_noise.events_tool import GetJiangxiNoiseEventsTool
-from app.tools.query.query_jiangxi_noise.runtime_tool import (
+from app.project_config.extensions.jiangxi.backend.noise.events_tool import GetJiangxiNoiseEventsTool
+from app.project_config.extensions.jiangxi.backend.noise.runtime_tool import (
     GetJiangxiNoiseRuntimeStatusTool,
 )
-from app.tools.query.query_jiangxi_noise.stats_tool import (
+from app.project_config.extensions.jiangxi.backend.noise.stats_tool import (
     GetJiangxiNoiseStatisticsTool,
 )
-from app.tools.query.query_jiangxi_noise.tool import GetJiangxiNoiseDataTool
-from app.tools.query.query_jiangxi_noise.trends_tool import GetJiangxiNoiseTrendsTool
+from app.project_config.extensions.jiangxi.backend.noise.tool import GetJiangxiNoiseDataTool
+from app.project_config.extensions.jiangxi.backend.noise.trends_tool import GetJiangxiNoiseTrendsTool
 
 pytestmark = pytest.mark.asyncio
 

@@ -10,12 +10,12 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
-from app.external_apis.jiangxi_noise_api_client import (
+from app.project_config.extensions.jiangxi.backend.noise.client import (
     JIANGXI_CITY_CODES,
     JiangxiNoiseDataClient,
 )
 from app.tools.base.tool_interface import LLMTool, ToolCategory
-from app.tools.query.query_jiangxi_noise.common import (
+from app.project_config.extensions.jiangxi.backend.noise.common import (
     ToolInputError,
     list_response,
     tool_error_response,
@@ -98,7 +98,7 @@ class GetJiangxiNoiseDirectoryTool(LLMTool):
                 result = await client.query_platform_api("station_directory")
                 data = result.get("data", [])
                 if city_names:
-                    from app.external_apis.jiangxi_noise_api_client import (
+                    from app.project_config.extensions.jiangxi.backend.noise.client import (
                         resolve_city_codes,
                     )
 

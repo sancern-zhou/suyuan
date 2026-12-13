@@ -35,7 +35,7 @@ if str(BACKEND_DIR) not in sys.path:
 
 import httpx  # noqa: E402
 
-from app.external_apis.jiangxi_noise_api_client import (  # noqa: E402
+from app.project_config.extensions.jiangxi.backend.noise.client import (  # noqa: E402
     JiangxiNoiseDataClient,
     _sm4_encrypt_base64,
     platform_error_message,
@@ -46,7 +46,7 @@ def _load_catalog() -> dict[str, Any]:
     """按文件路径加载接口目录,绕开 app.tools 包导入链(不依赖 agent 运行时)。"""
     import importlib.util
 
-    catalog_path = BACKEND_DIR / "app/tools/query/query_jiangxi_noise/api_catalog.py"
+    catalog_path = BACKEND_DIR.parent / "projects/jiangxi/backend/noise/api_catalog.py"
     spec = importlib.util.spec_from_file_location("jiangxi_api_catalog", catalog_path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

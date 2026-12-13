@@ -106,7 +106,7 @@ def test_jiangxi_disables_all_web_tools(monkeypatch):
         exposed = set(get_tools_by_mode(mode))
         assert not exposed & {"web_search", "web_fetch", "browser"}
 
-    monkeypatch.setattr(settings, "project_id", "xuchang")
+    monkeypatch.setattr(settings, "project_id", "default")
     assert {"web_search", "web_fetch"} <= set(get_tools_by_mode("assistant"))
 
 
@@ -140,7 +140,7 @@ def test_jiangxi_knowledge_prompt_and_workflow_description_hide_web(monkeypatch)
     assert "网页摘要" not in local_only
     assert "网页摘要" not in KnowledgeQAWorkflow().get_function_schema()["description"]
 
-    monkeypatch.setattr(settings, "project_id", "xuchang")
+    monkeypatch.setattr(settings, "project_id", "default")
     with_web = build_knowledge_prompt(list(get_tools_by_mode("knowledge")))
     assert "网络补充检索" in with_web
     assert "网页短摘要" in KnowledgeQAWorkflow().get_function_schema()["description"]
@@ -166,7 +166,7 @@ def test_jiangxi_rag_prompt_drops_stale_web_evidence(monkeypatch):
     assert "网页补充" not in local_only
     assert "网页线索内容" not in local_only
 
-    monkeypatch.setattr(settings, "project_id", "xuchang")
+    monkeypatch.setattr(settings, "project_id", "default")
     with_web = build_rag_prompt("声环境功能区分类", contexts)
     assert "网页补充" in with_web
     assert "网页线索内容" in with_web

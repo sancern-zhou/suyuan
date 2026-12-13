@@ -16,7 +16,7 @@ from typing import Any
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from app.external_apis.jiangxi_noise_api_client import (
+from app.project_config.extensions.jiangxi.backend.noise.client import (
     JiangxiNoiseDataClient,
     JiangxiNoiseClientError,
     format_platform_time,

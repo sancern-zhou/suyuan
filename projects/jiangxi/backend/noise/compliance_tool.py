@@ -15,13 +15,13 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
-from app.external_apis.jiangxi_noise_api_client import (
+from app.project_config.extensions.jiangxi.backend.noise.client import (
     JiangxiNoiseClientError,
     JiangxiNoiseDataClient,
     resolve_city_codes,
 )
 from app.tools.base.tool_interface import LLMTool, ToolCategory
-from app.tools.query.query_jiangxi_noise.common import (
+from app.project_config.extensions.jiangxi.backend.noise.common import (
     REVIEW_STATUS_DATA_TYPE,
     ToolInputError,
     from_client_error,

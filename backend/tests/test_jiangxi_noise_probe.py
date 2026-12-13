@@ -6,7 +6,7 @@ from __future__ import annotations
 import httpx
 import pytest
 
-from app.external_apis.jiangxi_noise_api_client import JiangxiNoiseDataClient
+from app.project_config.extensions.jiangxi.backend.noise.client import JiangxiNoiseDataClient
 from scripts import probe_jiangxi_noise_apis as probe
 
 

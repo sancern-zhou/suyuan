@@ -11,9 +11,9 @@ from typing import TYPE_CHECKING, Any
 
 import structlog
 
-from app.external_apis.jiangxi_noise_api_client import JiangxiNoiseDataClient
+from app.project_config.extensions.jiangxi.backend.noise.client import JiangxiNoiseDataClient
 from app.tools.base.tool_interface import LLMTool, ToolCategory
-from app.tools.query.query_jiangxi_noise.common import (
+from app.project_config.extensions.jiangxi.backend.noise.common import (
     EVENT_TIME_TYPE,
     SOURCE_DIMENSION,
     ToolInputError,
