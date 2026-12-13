@@ -1914,31 +1914,33 @@ test('独立智能事件审核卡片：空白意见拦截，填写意见后退�
   expect(errors).toEqual([])
 })
 
-// 工作台自己的对话浮窗：点浮球展开、发问时带上当前事件、切换事件后对话沿用同一条会话，
+// 工作台自己的对话浮窗：点悬浮输入框发送后展开、发问时带上当前事件、切换事件后对话沿用同一条会话，
 // 断点续问靠每条消息里的工作项事实（work_item），不在前端切换会话。
-test('智能事件研判对话浮窗：浮球展开、发问带当前事件、切换事件后对话延续、新建对话清空', async ({ page }) => {
+test('智能事件研判对话浮窗：悬浮输入框发送后展开、发问带当前事件、切换事件后对话延续、新建对话清空', async ({ page }) => {
   const { state, errors, unexpected } = await open(page, { workbench: 'jiangsu-smart-event-review' })
-  const ball = page.locator('.floating-ball')
+  const composer = page.locator('.workbench-composer')
   const panel = page.locator('.wbc')
   const textarea = panel.getByLabel('向智能体提问')
 
-  // 工作台有自己的浮球；助手浮窗没有出现在这个夹具里（夹具只挂外壳，不挂应用壳）
-  await expect(ball).toHaveCount(1)
-  await expect(page.locator('.assistant-floating-host')).toHaveCount(0)
-  // 首次出现时在助手浮球的位置附近（默认距右 24、距下 180）
-  const style = await ball.getAttribute('style')
-  expect(style).toContain('right: 24px')
-  expect(style).toContain('bottom: 180px')
+  await expect(composer).toBeVisible()
+  await expect(page.locator('.floating-ball')).toHaveCount(0)
+  await expect(panel).toHaveCount(0)
+  const handle = composer.locator('.composer-handle')
+  const box = await handle.boundingBox()
+  const before = await composer.boundingBox()
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(box.x - 70, box.y - 30, { steps: 5 })
+  await page.mouse.up()
+  await expect.poll(async () => (await composer.boundingBox()).x).toBeLessThan(before.x - 30)
 
-  await ball.click()
+  const compactInput = composer.getByLabel('向智能体提问')
+  await compactInput.fill('这个事件为什么判成仪器故障？')
+  await compactInput.press('Enter')
   await expect(panel).toBeVisible()
+  await expect(composer).toHaveCount(0)
   await expect(panel.locator('.wbc-titles strong')).toHaveText('研判智能体')
   await expect(panel.locator('.wbc-item')).toHaveText('靖江站疑似仪器故障')
-  await expect(textarea).toBeFocused()
-
-  // 问一句：请求模式是场景声明的智能体，工作项事实是当前事件
-  await textarea.fill('这个事件为什么判成仪器故障？')
-  await textarea.press('Enter')
   await expect(panel.locator('.message-row.user')).toContainText('这个事件为什么判成仪器故障？')
   await expect(panel.locator('.message-row.assistant')).toContainText('关于 EVT-2 的研判结论：证据一致。')
   expect(state.analyzeCalls).toHaveLength(1)
@@ -1971,8 +1973,8 @@ test('智能事件研判对话浮窗：浮球展开、发问带当前事件、�
   // 收起后浮球回来，再点开对话还在
   await panel.getByRole('button', { name: '收起对话浮窗' }).click()
   await expect(panel).toHaveCount(0)
-  await expect(ball).toBeVisible()
-  await ball.click()
+  await expect(composer).toBeVisible()
+  await composer.getByRole('button', { name: '展开工作台对话' }).click()
   await expect(panel.locator('.message-row.user')).toHaveCount(2)
 
   // 新建对话：清空消息，下一条从新会话开始
@@ -1997,12 +1999,12 @@ test('智能事件研判对话浮窗：刷新后接着本地存储恢复的会�
   await page.addInitScript(() => {
     void import('/src/auth/accountSession.js').then(({ setAccountIdentity }) => setAccountIdentity({ id: 'reviewer' }))
   })
-  const ball = page.locator('.floating-ball')
+  const composer = page.locator('.workbench-composer')
   const panel = page.locator('.wbc')
   const textarea = panel.getByLabel('向智能体提问')
 
   const { state, errors, unexpected } = await open(page, { workbench: 'jiangsu-smart-event-review' })
-  await ball.click()
+  await composer.getByRole('button', { name: '展开工作台对话' }).click()
   await textarea.fill('这个事件为什么判成仪器故障？')
   await textarea.press('Enter')
   await expect(panel.locator('.message-row.assistant')).toContainText('关于 EVT-2 的研判结论：证据一致。')
@@ -2010,8 +2012,8 @@ test('智能事件研判对话浮窗：刷新后接着本地存储恢复的会�
 
   // 刷新：会话指针随内存清空，浮窗重开时从本地存储接回上一条会话
   await page.reload()
-  await expect(ball).toBeVisible()
-  await ball.click()
+  await expect(composer).toBeVisible()
+  await composer.getByRole('button', { name: '展开工作台对话' }).click()
   await expect(panel.locator('.message-row.user')).toHaveCount(1)
   await expect(panel.locator('.message-row.assistant')).toContainText('关于 EVT-2 的研判结论：证据一致。')
 
@@ -2065,7 +2067,7 @@ for (const [workbench, subject] of [
     type: 'workbench_view', subject: item.subject_id,
     nodes: [item.view.nodes[0].split(' | ')[0]], window: null, note: '请复核恢复时间'
   })
-  await page.locator('.floating-ball').click()
+  await page.getByRole('button', { name: '展开工作台对话' }).click()
   const ask = async text => {
     const input = page.getByLabel('向智能体提问')
     await input.fill(text)
