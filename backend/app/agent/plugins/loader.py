@@ -494,7 +494,8 @@ def load_plugin_catalog(
     # 每条不变式只校验此前全部通过的插件：已失败的插件不再参与划分与归属判定。
     loaded = list(entries.values())
     _validate_forbidden_tools(_valid(loaded))
-    _validate_partition(_valid(loaded))
+    # Only plugins offered by this project participate in tool ownership.
+    _validate_partition([entry for entry in _valid(loaded) if entry.id in declared.enabled])
     # 一个已声明但无效的依赖属于可用性问题，而非引用了不存在的清单。
     _validate_dependencies(_valid(loaded), set(entries))
     _validate_host_base(_valid(loaded), base)
