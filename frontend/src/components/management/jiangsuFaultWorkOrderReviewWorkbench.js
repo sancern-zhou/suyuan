@@ -20,7 +20,9 @@ registerWorkbench({
     first: true,
     refreshInterval: 15_000
   },
-  conversation: { agentMode: 'station_fault_diagnosis', title: '工单协作' },
+  // 工作台只用自己的工单审核协作模式：不绑定正式任务会话，也不与事件工作台共用模式。
+  // 模式会话按工单工作台独立保存，换条时延续同一条对话。
+  conversation: { agentMode: 'jiangsu_work_order_review_chat', title: '工单协作' },
   work: {
     component: JiangsuWorkbenchFaultWorkOrderSurface,
   }

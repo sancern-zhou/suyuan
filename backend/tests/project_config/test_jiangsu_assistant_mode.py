@@ -39,13 +39,10 @@ def test_jiangsu_assistant_mode_loads_project_prompt_and_tool_surface(monkeypatc
 
     # 交互提问由共享层自动追加（INTERACTIVE_QUESTION_MODES）；角色白名单补充
     # 会话计划清单、技能发现、单次委派、后台任务与平台定时任务管理，
-    # 以及共享层 2026-12-08 起常驻的个人记忆三件套（MEMORY.md+facts）。
+    # 记忆三件套仅由后台整合器使用。
     role_extras = [
         "TodoRead",
         "TodoWrite",
-        "remember_fact",
-        "replace_memory",
-        "remove_memory",
         "list_skills",
         "view_skill",
         "call_sub_agent",
@@ -60,7 +57,7 @@ def test_jiangsu_assistant_mode_loads_project_prompt_and_tool_surface(monkeypatc
     assert get_tool_order("assistant") == EXPECTED_TOOLS + ["ask_user_question"] + role_extras
     prompt = build_react_system_prompt("assistant")
 
-    for removed in ("manage_assistant_memory", "manage_assistant_schedule", "send_notification"):
+    for removed in ("remember_fact", "replace_memory", "remove_memory", "manage_assistant_memory", "manage_assistant_schedule", "send_notification"):
         assert removed not in get_tool_order("assistant")
 
     assert "江苏省运维审核管理服务平台" in prompt

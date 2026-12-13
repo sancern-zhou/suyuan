@@ -159,6 +159,10 @@ frontend:
     - station_fault_diagnosis
     - smart_event_external
     - smart_event_instrument
+    # 工作台专用交互模式：只由两个审核工作台的对话浮窗使用，不进入平台卡片、
+    # 侧栏或首页导航；因此不声明 agent_mode_overrides 展示定义。
+    - jiangsu_work_order_review_chat
+    - jiangsu_smart_event_chat
   default_agent_mode: ops
   # 2026-12-06 侧栏「新建任务」快捷入口：固定排在智能体平台之前，点击直达助手模式的新对话
   # （回到综合入口）。江苏未开 assistant_landing，首页仍是「苏环智管」统筹页，由该入口进入助手。
@@ -571,6 +575,13 @@ backend:
     station_fault_diagnosis:
       positioning: 站点故障诊断：面向单站设备故障、断数、异常值、站房告警和质控异常，汇集可追溯证据，提出处置方案并生成待人工确认的工单草案。
       boundary: 只诊断与取证，不关闭告警、不执行设备反控、不接入运维到站与考勤数据；工单草案须人工确认后才推送，不得声称已创建或已派单。
+  admin_workbench_modes:
+    jiangsu_work_order_review_chat:
+      workbench_id: jiangsu-fault-work-order-review
+      kind: fault_work_order
+    jiangsu_smart_event_chat:
+      workbench_id: jiangsu-smart-event-review
+      kind: smart_event
   agent_mode_tools:
     # 助手基础工具面由共享 ASSISTANT_TOOL_NAMES 角色白名单收敛，项目声明不扩权
     # （越界项运行时静默过滤）。监测取数、运维指标、图表、知识问答等专业能力经
@@ -605,6 +616,29 @@ backend:
       - jiangsu_submit_smart_event_judgment
       - create_report_package
       - execute_python
+    # 两个工作台专用交互模式只做只读取证、视图协作和意见草稿。正式提交、审核、
+    # 派单、归档、代码执行与文件写入不进入工具集；后台 custom 任务与智能事件
+    # 自动研判模式继续使用各自原有的提交工具，不因本组交互模式改变。
+    jiangsu_work_order_review_chat:
+      - read_file
+      - jiangsu_smart_event_workspace
+      - jiangsu_fetch_fault_work_orders
+      - jiangsu_fetch_fault_work_order_detail
+      - jiangsu_fetch_review_evidence
+      - jiangsu_fetch_station_data
+      - jiangsu_fetch_qc_task_status
+    jiangsu_smart_event_chat:
+      - read_file
+      - jiangsu_smart_event_workspace
+      - jiangsu_fetch_event_judgment
+      - jiangsu_fetch_station_data
+      - jiangsu_fetch_alarm_records
+      - jiangsu_fetch_station_alarm_logs
+      - jiangsu_fetch_station_environment_history
+      - jiangsu_fetch_qc_task_history
+      - jiangsu_fetch_qc_task_status
+      - jiangsu_fetch_fault_work_orders
+      - jiangsu_fetch_fault_work_order_detail
     # 知识问答以授权知识库为主，允许读取已注册的会话资源，并按需联网补充。
     knowledge:
       - knowledge_qa_workflow
@@ -1139,6 +1173,8 @@ backend:
     station_fault_diagnosis: projects/jiangsu-ops/prompts/station_fault_diagnosis.md
     smart_event_external: projects/jiangsu-ops/prompts/smart_event_external.md
     smart_event_instrument: projects/jiangsu-ops/prompts/smart_event_instrument.md
+    jiangsu_work_order_review_chat: projects/jiangsu-ops/prompts/jiangsu_work_order_review_chat.md
+    jiangsu_smart_event_chat: projects/jiangsu-ops/prompts/jiangsu_smart_event_chat.md
 knowledge:
   collections: []
   # Runtime resolves this exact name to the active graph-enabled KB id.

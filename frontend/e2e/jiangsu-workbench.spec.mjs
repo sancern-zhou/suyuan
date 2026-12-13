@@ -133,7 +133,7 @@ function world() {
         actor: { username: 'system' }, created_at: at(12), details: { node: '现场核查' } }
     ]
   })
-  return { records, decisions: [], feedback: [], dispatch: [], eventFeedback: [], orderQueries: [], smartQueries: [], packRequests: {}, eventRequests: {}, resultQueries: [], sessionRequests: [], resourceRequests: [], analyzeCalls: [] }
+  return { records, decisions: [], feedback: [], dispatch: [], eventFeedback: [], orderQueries: [], smartQueries: [], packRequests: {}, eventRequests: {}, resultQueries: [], sessionRequests: [], resourceRequests: [], analyzeCalls: [], sessionSeq: 0 }
 }
 
 // 会话消息：用户提问、过程消息（页签不展开）、助手结论。
@@ -649,7 +649,10 @@ async function open(page, { workbench, panel, code, subject, keepDefaultDates = 
         tool_name: 'jiangsu_smart_event_workspace', tool_use_id: 'test-view',
         result: { success: true, ui_command: command }
       } }) + '\n\n' : ''
-      const sessionId = body.session_id || 'workbench-conversation'
+      // 新对话在真实后端会分配新会话；夹具每次无 session_id 时也给出唯一值，
+      // 才能验证两个工作台、同台新建对话之间的会话隔离。
+      state.sessionSeq += 1
+      const sessionId = body.session_id || `workbench-conversation-${state.sessionSeq}`
       return route.fulfill({ contentType: 'text/event-stream', body:
         `data: ${JSON.stringify({ type: 'start', data: { session_id: sessionId, mode: body.mode } })}\n\n` +
         toolEvent + `data: ${JSON.stringify({ type: 'complete', data: { session_id: sessionId, answer: `关于 ${body.work_item?.subject_id} 的研判结论：证据一致。` } })}\n\n` })
@@ -1945,7 +1948,7 @@ test('智能事件研判对话浮窗：悬浮输入框发送后展开、发问�
   await expect(panel.locator('.message-row.assistant')).toContainText('关于 EVT-2 的研判结论：证据一致。')
   expect(state.analyzeCalls).toHaveLength(1)
   const first = state.analyzeCalls[0]
-  expect(first.mode).toBe('station_fault_diagnosis')
+  expect(first.mode).toBe('jiangsu_smart_event_chat')
   expect(first.work_item).toEqual({
     workbench_id: 'jiangsu-smart-event-review',
     workbench_title: '智能事件研判',
@@ -1990,6 +1993,95 @@ test('智能事件研判对话浮窗：悬浮输入框发送后展开、发问�
   expect(errors).toEqual([])
 })
 
+test('故障工单审核对话浮窗：发问带当前工单、换条沿用会话、新建对话清空', async ({ page }) => {
+  const { state, errors, unexpected } = await open(page, { workbench: 'jiangsu-fault-work-order-review' })
+  await enterDetail(page, 'FA-3')
+  const composer = page.locator('.workbench-composer')
+  const panel = page.locator('.wbc')
+  const textarea = panel.getByLabel('向智能体提问')
+
+  await expect(composer).toBeVisible()
+  const compactInput = composer.getByLabel('向智能体提问')
+  await compactInput.fill('把维修完成和监测恢复放在一起核对，先别提交。')
+  await compactInput.press('Enter')
+  await expect(panel).toBeVisible()
+  await expect(panel.locator('.wbc-titles strong')).toHaveText('工单协作')
+  await expect(panel.locator('.wbc-item')).toContainText('兴化站')
+  await expect(panel.locator('.message-row.assistant')).toContainText('关于 FA-3 的研判结论：证据一致。')
+
+  expect(state.analyzeCalls).toHaveLength(1)
+  const first = state.analyzeCalls[0]
+  expect(first.mode).toBe('jiangsu_work_order_review_chat')
+  expect(first.work_item).toMatchObject({
+    workbench_id: 'jiangsu-fault-work-order-review',
+    workbench_title: '故障工单审核',
+    kind: 'fault_work_order',
+    subject_id: 'FA-3'
+  })
+  expect(first.session_id).toBeTruthy()
+
+  // 同台换条：会话不换，当前对象改为新工单；智能体按本轮 work_item 重新定位。
+  await openQueue(page)
+  await page.locator('.wbq-option').filter({ hasText: 'FA-2' }).click()
+  await expect(page.locator('.wb-work [data-order-code]')).toHaveAttribute('data-order-code', 'FA-2')
+  await expect(panel.locator('.wbc-item')).toContainText('靖江站')
+  await textarea.fill('这条工单的申报和恢复时间差是多少？')
+  await textarea.press('Enter')
+  await expect(panel.locator('.message-row.user')).toHaveCount(2)
+  expect(state.analyzeCalls).toHaveLength(2)
+  const second = state.analyzeCalls[1]
+  expect(second.mode).toBe('jiangsu_work_order_review_chat')
+  expect(second.work_item.subject_id).toBe('FA-2')
+  expect(second.session_id).toBe(first.session_id)
+
+  // 新建对话：只清空本工作台模式的会话，下一条从新会话开始。
+  await panel.getByRole('button', { name: '新建对话' }).click()
+  await expect(panel.locator('.message-row')).toHaveCount(0)
+  await textarea.fill('重新开始：这条工单的审核意见是什么？')
+  await textarea.press('Enter')
+  expect(state.analyzeCalls).toHaveLength(3)
+  expect(state.analyzeCalls[2].mode).toBe('jiangsu_work_order_review_chat')
+  expect(state.analyzeCalls[2].session_id).not.toBe(first.session_id)
+  expect(unexpected).toEqual([])
+  expect(errors).toEqual([])
+})
+
+test('两个工作台使用不同对话模式，会话互不共享', async ({ context }) => {
+  const eventPage = await context.newPage()
+  const eventState = await open(eventPage, { workbench: 'jiangsu-smart-event-review' })
+  const eventComposer = eventPage.locator('.workbench-composer')
+  await eventComposer.getByLabel('向智能体提问').fill('这个事件为什么这样判？')
+  await eventComposer.getByLabel('向智能体提问').press('Enter')
+  await expect(eventPage.locator('.wbc')).toBeVisible()
+  await expect(eventPage.locator('.wbc')).toContainText('关于 EVT-2 的研判结论')
+  await expect.poll(() => eventState.state.resourceRequests).toContain(eventState.state.analyzeCalls[0].session_id)
+
+  const orderPage = await context.newPage()
+  const orderState = await open(orderPage, {
+    workbench: 'jiangsu-fault-work-order-review',
+    subject: 'FA-3'
+  })
+  const orderComposer = orderPage.locator('.workbench-composer')
+  await orderComposer.getByLabel('向智能体提问').fill('这张工单的恢复依据是什么？')
+  await orderComposer.getByLabel('向智能体提问').press('Enter')
+  await expect(orderPage.locator('.wbc')).toBeVisible()
+  await expect(orderPage.locator('.wbc')).toContainText('关于 FA-3 的研判结论')
+  await expect.poll(() => orderState.state.resourceRequests).toContain(orderState.state.analyzeCalls[0].session_id)
+
+  expect(eventState.state.analyzeCalls).toHaveLength(1)
+  expect(orderState.state.analyzeCalls).toHaveLength(1)
+  expect(eventState.state.analyzeCalls[0].mode).toBe('jiangsu_smart_event_chat')
+  expect(orderState.state.analyzeCalls[0].mode).toBe('jiangsu_work_order_review_chat')
+  expect(eventState.state.analyzeCalls[0].work_item.subject_id).toBe('EVT-2')
+  expect(orderState.state.analyzeCalls[0].work_item.subject_id).toBe('FA-3')
+  expect(orderState.state.analyzeCalls[0].session_id)
+    .not.toBe(eventState.state.analyzeCalls[0].session_id)
+  expect(eventState.unexpected).toEqual([])
+  expect(orderState.unexpected).toEqual([])
+  await eventPage.close()
+  await orderPage.close()
+})
+
 // 刷新页面后浮窗续聊。会话指针（activeSessionByMode）只在内存里，刷新后浮窗从本地存储恢复草稿：
 // 草稿带着旧会话 ID、内存里却没有对应的会话状态，而续聊事件按 session_id 落进 sessionStates。
 // 发送前不把草稿收编为会话状态的话，运行态留在草稿、终态落到另一个对象，
@@ -2026,7 +2118,7 @@ test('智能事件研判对话浮窗：刷新后接着本地存储恢复的会�
   await expect(panel.getByRole('button', { name: '停止' })).toHaveCount(0)
   expect(state.analyzeCalls).toHaveLength(2)
   expect(state.analyzeCalls[1].session_id).toBe(sessionId)
-  expect(state.analyzeCalls[1].mode).toBe('station_fault_diagnosis')
+  expect(state.analyzeCalls[1].mode).toBe('jiangsu_smart_event_chat')
   expect(unexpected).toEqual([])
   expect(errors).toEqual([])
 })

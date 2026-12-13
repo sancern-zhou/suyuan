@@ -39,7 +39,8 @@ test('jiangsu operations project exposes its dedicated operations modes', () => 
   const config = loadProjectBuildConfig({ projectId: 'jiangsu-ops', repoRoot })
   assert.deepEqual(config.frontend.agentModes, [
     'assistant', 'ops', 'jiangsu_query', 'knowledge', 'smart_inspection', 'operations_analysis',
-    'device_control', 'station_fault_diagnosis', 'smart_event_external', 'smart_event_instrument'
+    'device_control', 'station_fault_diagnosis', 'smart_event_external', 'smart_event_instrument',
+    'jiangsu_work_order_review_chat', 'jiangsu_smart_event_chat'
   ])
   assert.equal(config.frontend.defaultAgentMode, 'ops')
   assert.equal(config.frontend.brandName, '苏环运智')

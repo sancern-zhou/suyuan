@@ -27,5 +27,7 @@ registerWorkbench({
   // 附属材料页签（任务执行详情 / 对话记录）已下线：轮次、报告与会话回放统一去任务调度中心。
   // 工作台自己的对话浮窗保留：边看事件边追问研判结论与过程，对话跨事件延续。
   // 细节由指定智能体按 event_id 用 jiangsu_fetch_event_judgment 自取，这里只声明用哪个模式。
-  conversation: { agentMode: 'station_fault_diagnosis', title: '研判智能体' }
+  // 工作台只用自己的事件研判协作模式：不绑定后台正式研判任务，也不与工单工作台
+  // 共用模式。模式会话按事件工作台独立保存，换事件时延续对话。
+  conversation: { agentMode: 'jiangsu_smart_event_chat', title: '研判智能体' }
 })
