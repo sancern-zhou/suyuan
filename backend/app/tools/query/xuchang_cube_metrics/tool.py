@@ -152,11 +152,14 @@ async def cube_load(query: Dict[str, Any]) -> List[Dict[str, Any]]:
             await asyncio.sleep(1.5)
     if body.get("error"):
         raise RuntimeError(f"语义层错误: {body['error']}")
+    rows = body.get("data")
+    if not isinstance(rows, list):
+        raise RuntimeError("语义层响应缺少有效的数据列表")
 
     return [
         {k: (v.get("value") if isinstance(v, dict) else v)
          for k, v in row.items()}
-        for row in body.get("data", [])
+        for row in rows
     ]
 
 
@@ -492,7 +495,6 @@ class XuchangCubeMetricsTool(LLMTool):
             query["order"] = order
         query["limit"] = min(limit or self.DEFAULT_LIMIT, self.MAX_LIMIT)
 
-        status, error, row_count = "ok", None, 0
         started = time.monotonic()
         try:
             results = await cube_load(query)
@@ -505,6 +507,7 @@ class XuchangCubeMetricsTool(LLMTool):
                 error=str(exc),
             )
             return {
+                "status": "failed",
                 "success": False,
                 "data": None,
                 "metadata": {"tool_name": self.tool_name, "cube": cube},
@@ -513,6 +516,7 @@ class XuchangCubeMetricsTool(LLMTool):
 
         elapsed = round(time.monotonic() - started, 2)
         sample_data = results
+        saved_path = None
         if context and len(results) > 24:
             saved_path = context.save_data(
                 data=results,
@@ -535,8 +539,10 @@ class XuchangCubeMetricsTool(LLMTool):
         else:
             quality_status = "degraded"
         payload = {
+            "status": "success" if row_count else "empty",
             "success": True,
             "data": sample_data,
+            **({"file_path": saved_path} if saved_path else {}),
             "metadata": {
                 "tool_name": self.tool_name,
                 "cube": cube,
@@ -554,6 +560,7 @@ class XuchangCubeMetricsTool(LLMTool):
                 "grain": semantic.get("grain"),
                 "applicability": semantic.get("applicability"),
                 "source_window": semantic.get("source_window"),
+                "data_as_of": data_as_of,
                 "limitations": semantic.get("limitations", []),
                 "metric_definitions": {
                     member.split(".", 1)[-1]: semantic.get("measures", {}).get(member.split(".", 1)[-1], {})
@@ -562,9 +569,12 @@ class XuchangCubeMetricsTool(LLMTool):
                 "quality_guidance": quality_guidance(quality_status),
             },
             "summary": (
-                f"查询 {cube} 返回 {row_count} 行({elapsed}s，数据截至 {data_as_of or '未能从结果推断'})"
+                f"查询 {cube} 返回 {row_count} 行"
+                + (f"；本次结果中最新日期为 {data_as_of}" if data_as_of else "")
+                + ("；当前条件匹配零行，无法据此形成定量结论" if not row_count else "")
+                + (f"；命中 {query['limit']} 行上限，可能还有匹配记录" if row_count == query["limit"] else "")
                 + ("；已忽略同时传入的 describe_cube，目录与查询分两次调用" if mixed_describe else "")
-                + self._related_member_hint(cube, measures)
+                + (self._related_member_hint(cube, measures) if row_count else "")
             ),
         }
         contract_errors = validate_result("metric_query", payload)

@@ -35,4 +35,4 @@ def test_execute_rejects_xuchang_before_querying():
 def test_tool_description_declares_xuchang_restriction():
     tool = QueryXcAiCityHistoryTool()
 
-    assert "不支持许昌市" in tool.function_schema["description"]
+    assert "不支持已屏蔽城市" in tool.function_schema["description"]

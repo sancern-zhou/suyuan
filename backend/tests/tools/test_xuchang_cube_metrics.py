@@ -281,7 +281,32 @@ async def test_execute_returns_rows(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_execute_reports_semantic_layer_error(monkeypatch):
+async def test_empty_cube_result_keeps_quality_guidance_after_adaptation(monkeypatch):
+    from app.agent.tool_adapter import _standardize_tool_result
+
+    async def load(query):
+        return []
+
+    monkeypatch.setattr("app.tools.query.xuchang_cube_metrics.tool.cube_load", load)
+    tool = XuchangCubeMetricsTool()
+    raw = await tool.execute(
+        measures=["HenanPlatformAqAccumulate.pm25"],
+        filters=[
+            {"member": "HenanPlatformAqAccumulate.standard", "operator": "equals", "values": ["new"]},
+            {"member": "HenanPlatformAqAccumulate.periodType", "operator": "equals", "values": ["ytd"]},
+        ],
+    )
+    result = _standardize_tool_result(tool.tool_name, raw, 0.1)
+
+    assert (result["status"], result["success"], result["data"]) == ("empty", True, [])
+    assert result["quality_status"] == "blocked"
+    assert result["semantic_context"]["data_as_of"] is None
+    assert "同比" not in result["summary"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("body", "status_code"), [({"error": "boom"}, 500), ({}, 200)])
+async def test_execute_reports_semantic_layer_error(monkeypatch, body, status_code):
     class _FakeClient:
         def __init__(self, **kwargs):
             pass
@@ -293,9 +318,7 @@ async def test_execute_reports_semantic_layer_error(monkeypatch):
             return False
 
         async def post(self, url, json=None, headers=None):
-            return _FakeResponse(
-                {"error": "boom"}, status_code=500
-            )
+            return _FakeResponse(body, status_code=status_code)
 
     monkeypatch.setattr(
         "app.tools.query.xuchang_cube_metrics.tool.httpx.AsyncClient", _FakeClient
@@ -306,6 +329,7 @@ async def test_execute_reports_semantic_layer_error(monkeypatch):
     result = await tool.execute(measures=["SsfbCityDay.avgPm25"])
 
     assert result["success"] is False
+    assert result["status"] == "failed"
     assert "语义层" in result["summary"]
 
 
