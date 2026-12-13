@@ -22,7 +22,7 @@ class TestNormalizeTimeout:
     def test_default_timeout(self):
         """Test default timeout when None is provided"""
         result = _normalize_timeout(None)
-        assert result == 20000
+        assert result == 10000  # config.WAIT_DEFAULT_TIMEOUT：等待默认 10s
 
     def test_min_timeout_bounds(self):
         """Test minimum timeout is enforced"""
