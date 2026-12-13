@@ -8,7 +8,8 @@ classification rules.
 
 from __future__ import annotations
 
-from typing import Any
+import difflib
+from typing import Any, Sequence
 
 
 STATION_TYPE_BY_ID = {
@@ -108,3 +109,43 @@ def filter_station_rows(
     if not any(kind for _, kind in typed_rows):
         return rows, False
     return [row for row, kind in typed_rows if kind == requested], True
+
+
+def _place_key(value: Any) -> str:
+    return str(value or "").strip().replace(" ", "").rstrip("省市区县")
+
+
+def _first_label(row: dict[str, Any], fields: Sequence[str]) -> str:
+    for field in fields:
+        value = str(row.get(field) or "").strip()
+        if value:
+            return value
+    return ""
+
+
+def directory_name_hit(rows: list[dict[str, Any]], name: str, fields: Sequence[str]) -> bool:
+    """名称能否在目录行里按给定字段精确匹配（比较规则与各站点工具一致）。"""
+    target = _place_key(name)
+    return any(
+        _place_key(_first_label(row, fields)) == target
+        for row in rows
+        if isinstance(row, dict) and target
+    )
+
+
+def close_directory_names(
+    rows: list[dict[str, Any]], name: str, fields: Sequence[str], *, limit: int = 3
+) -> list[str]:
+    """目录里与 name 相近的名称，供名称未匹配时给出可直接纠错的目录候选。
+
+    没有相近名称时返回空列表；调用方据此只陈述事实，不追加建议。
+    """
+    catalog: dict[str, str] = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        label = _first_label(row, fields)
+        if label:
+            catalog.setdefault(_place_key(label), label)
+    close = difflib.get_close_matches(_place_key(name), list(catalog), n=limit, cutoff=0.5)
+    return [catalog[key] for key in close]

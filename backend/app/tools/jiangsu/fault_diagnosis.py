@@ -25,6 +25,7 @@ from app.tools.jiangsu.review_evidence import (
     pollutant_points,
 )
 from app.tools.jiangsu.station_data import JiangsuStationDataTool
+from app.tools.jiangsu.station_type import close_directory_names
 from app.tools.resource_declarations import (
     data_file_resource,
     derivative_file,
@@ -251,18 +252,18 @@ class JiangsuStationAlarmLogsTool(LLMTool):
                 *(self._fetch_station(station) for station in stations)
             ))
             count = sum(len(item["result"].get("alarmLogs") or []) for item in data)
-            failed_count = sum(1 for item in data if not item["success"])
-            success = failed_count < len(stations)
+            status, success, failed_stations, failure_note = _station_batch_outcome(stations, data, count)
             summary = f"站房告警查询完成：并发查询 {len(stations)} 个站点，返回 {count} 条告警记录"
-            if failed_count:
-                summary += f"，{failed_count} 个站点查询失败"
-            return {"status": "success" if success else "failed", "success": success, "data": data,
+            if failure_note:
+                summary += f"；{failure_note}"
+            return {"status": status, "success": success, "data": data if success else None,
+                    **({"error": failure_note} if status == "failed" else {}),
                     "metadata": {"source": "jiangsu_ods_local", "endpoint": "jiangsu_ods.alarmlog_2026_*",
                                  "station_count": len(stations), "record_count": count,
-                                 "failed_station_count": failed_count,
+                                 "failed_station_count": len(failed_stations), "failed_stations": failed_stations,
                                  "queried_at": datetime.now().astimezone().isoformat()}, "summary": summary + "。"}
         except (ValueError, httpx.HTTPError) as exc:
-            return {"status": "failed", "success": False, "data": {}, "summary": f"站房告警查询失败：{exc}"}
+            return {"status": "failed", "success": False, "data": None, "summary": f"站房告警查询失败：{exc}"}
 
     async def _fetch_station(self, station: dict[str, str]) -> dict[str, Any]:
         """读本地告警分片表(最近 24 小时), 输出字段与原平台接口一致。
@@ -841,20 +842,20 @@ class JiangsuFaultWorkOrdersTool(LLMTool):
                 *(self._fetch_orders(api, station, take) for station in stations)
             ))
             orders = [order for item in results for order in item["orders"]]
-            failed_count = sum(1 for item in results if not item["success"])
-            success = failed_count < len(stations)
+            status, success, failed_stations, failure_note = _station_batch_outcome(stations, results, len(orders))
             summary = f"故障工单查询完成：并发查询 {len(stations)} 个站点，返回 {len(orders)} 条记录"
-            if failed_count:
-                summary += f"，{failed_count} 个站点查询失败"
-            return {"status": "success" if success and orders else ("empty" if success else "failed"),
-                    "success": success, "data": orders,
+            if failure_note:
+                summary += f"；{failure_note}"
+            return {"status": status, "success": success, "data": orders if success else None,
+                    **({"error": failure_note} if status == "failed" else {}),
                     "metadata": {"source": "jiangsu_operations_api", "endpoint": self._PATH,
                                  "query_mode": "per_station",
-                                 "station_count": len(stations), "failed_station_count": failed_count,
+                                 "station_count": len(stations), "failed_station_count": len(failed_stations),
+                                 "failed_stations": failed_stations,
                                  "record_count": len(orders), "queried_at": datetime.now().astimezone().isoformat()},
                     "summary": summary + "。"}
         except (ValueError, httpx.HTTPError) as exc:
-            return {"status": "failed", "success": False, "data": [], "summary": f"故障工单查询失败：{exc}"}
+            return {"status": "failed", "success": False, "data": None, "summary": f"故障工单查询失败：{exc}"}
 
     async def _execute_filtered(
         self,
@@ -1110,7 +1111,7 @@ class JiangsuFaultWorkOrdersTool(LLMTool):
                     )},
                     **({"file_path": file_path} if file_path else {})}
         except (ValueError, httpx.HTTPError) as exc:
-            return {"status": "failed", "success": False, "data": [], "summary": f"故障工单查询失败：{exc}"}
+            return {"status": "failed", "success": False, "data": None, "summary": f"故障工单查询失败：{exc}"}
 
     async def _fetch_filtered_page(
         self,
@@ -1245,7 +1246,15 @@ class JiangsuFaultWorkOrdersTool(LLMTool):
         ]
         if not matches:
             location = "-".join(part for part in (city_name, district_name, station_name) if part)
-            raise ValueError(f"未在江苏站点目录中找到“{location}”")
+            # 目录已在手上：给出相近名称，模型下一步即可改对；没有相近名称时只陈述事实。
+            if station_name:
+                close = close_directory_names(rows, station_name, ("positionName", "stationName"))
+            elif district_name:
+                close = close_directory_names(rows, district_name, ("districtName",))
+            else:
+                close = close_directory_names(rows, city_name or "", ("cityName",))
+            hint = f"目录中有相近名称：{'、'.join(close)}" if close else "目录中没有相近名称"
+            raise ValueError(f"未在江苏站点目录中找到“{location}”，尚未查询。{hint}")
         resolved = []
         for row in matches:
             unique_code = row.get("uniqueCode") or row.get("UniqueCode")
@@ -1338,7 +1347,7 @@ class JiangsuFaultWorkOrderDetailTool(LLMTool):
                 if _detail_working_order_code(entry).casefold() == order_code.casefold()
             ]
             if not matches:
-                return {"status": "failed", "success": False, "data": [],
+                return {"status": "failed", "success": False, "data": None,
                         "metadata": {"source": "jiangsu_operations_api", "query_mode": "detail_by_code",
                                      "working_order_code": order_code, "unique_code": unique_code,
                                      "detail_candidates": len(detail_items), "record_count": 0},
@@ -1404,7 +1413,7 @@ class JiangsuFaultWorkOrderDetailTool(LLMTool):
                     **({"resources": attachment_resources} if attachment_resources else {}),
                     **({"file_path": file_path} if file_path else {})}
         except (ValueError, httpx.HTTPError) as exc:
-            return {"status": "failed", "success": False, "data": [],
+            return {"status": "failed", "success": False, "data": None,
                     "summary": f"故障工单详单查询失败：{exc}"}
 
 async def _resolve_station_rows(
@@ -1555,7 +1564,7 @@ class JiangsuAutoInspectionTool(LLMTool):
             results = list(await asyncio.gather(
                 *(self._inspect_station(station, single=(len(stations) == 1)) for station in stations)
             ))
-            success = any(item["success"] for item in results)
+            status, success, failed_stations, failure_note = _station_batch_outcome(stations, results, len(results))
             for item in results:
                 item["issue_count"] = len(item.get("issues", []))
                 item["inspection_metrics"] = _inspection_metrics(item.get("data", {}), item.get("issues", []))
@@ -1569,16 +1578,19 @@ class JiangsuAutoInspectionTool(LLMTool):
                     results[0].get("inspection_metrics", {}),
                 )
                 visuals.append(visual)
-            return {"status": "success" if success else "empty",
-                    "success": success, "data": results,
+            summary = f"自动巡检查询完成：并发巡检 {len(stations)} 个站点，识别 {issue_count} 项异常。"
+            if failure_note:
+                summary = f"自动巡检查询：并发巡检 {len(stations)} 个站点，识别 {issue_count} 项异常；{failure_note}。"
+            return {"status": status, "success": success, "data": results if success else None,
+                    **({"error": failure_note} if status == "failed" else {}),
                     "metadata": {"source": "jiangsu_qc_api", "method": self._METHOD, "station_count": len(stations),
-                                 "station_limit": self._MAX_STATIONS,
+                                 "station_limit": self._MAX_STATIONS, "failed_stations": failed_stations,
                                  "issue_count": issue_count, "queried_at": datetime.now().astimezone().isoformat(),
                                  "visual_behavior": "stationhouse_effect" if visuals else "none"},
                     **({"visuals": visuals, "resources": resources_for_visuals(visuals, tool_name=self.name)} if visuals else {}),
-                    "summary": f"自动巡检查询完成：并发巡检 {len(stations)} 个站点，识别 {issue_count} 项异常。"}
+                    "summary": summary}
         except (ValueError, httpx.HTTPError) as exc:
-            return {"status": "failed", "success": False, "data": {}, "summary": f"自动巡检查询失败：{exc}"}
+            return {"status": "failed", "success": False, "data": None, "summary": f"自动巡检查询失败：{exc}"}
 
     async def _resolve_stations(
         self,
@@ -1647,6 +1659,7 @@ class JiangsuAutoInspectionTool(LLMTool):
         return {
             "station": station,
             "success": success,
+            "error": None if success else "巡检接口未返回有效结果或站房快照",
             "data": raw_data,
             "issues": _inspection_issues(raw_data),
             "message": payload.get("ErrorMessage") or payload.get("message"),
@@ -1710,7 +1723,7 @@ class JiangsuNetworkInspectionSummaryTool(LLMTool):
                                  "alarm_station_count": len(alarm_stations), "queried_at": datetime.now().astimezone().isoformat()},
                     "summary": f"全网巡检汇总完成：覆盖 {len(station_list)} 个站点，{len(alarm_stations)} 个站点存在异常。"}
         except (ValueError, httpx.HTTPError) as exc:
-            return {"status": "failed", "success": False, "data": {}, "summary": f"全网巡检汇总失败：{exc}"}
+            return {"status": "failed", "success": False, "data": None, "summary": f"全网巡检汇总失败：{exc}"}
 
 
 class JiangsuStationEnvironmentHistoryTool(LLMTool):
@@ -1818,7 +1831,7 @@ class JiangsuStationEnvironmentHistoryTool(LLMTool):
                                  "queried_at": datetime.now().astimezone().isoformat()},
                     "summary": f"站房动环历史查询完成：查询 {len(stations)} 个站点，返回 {len(table_data) if isinstance(table_data, list) else 0} 条表格记录。"}
         except (ValueError, httpx.HTTPError) as exc:
-            return {"status": "failed", "success": False, "data": {}, "summary": f"站房动环历史查询失败：{exc}"}
+            return {"status": "failed", "success": False, "data": None, "summary": f"站房动环历史查询失败：{exc}"}
 
 
 class JiangsuStationEnvironmentHistoryDbTool(LLMTool):
@@ -1882,7 +1895,7 @@ class JiangsuStationEnvironmentHistoryDbTool(LLMTool):
                 )
             }
             if not existing:
-                return {"status": "failed", "success": False, "data": {},
+                return {"status": "failed", "success": False, "data": None,
                         "summary": (f"站房动环本地同步表无该站点分片（{code}）：分片仅覆盖 100 个省控站"
                                     f"（3072A 无分片），且小时数据自 2026-10 起同步。")}
 
@@ -1925,7 +1938,7 @@ class JiangsuStationEnvironmentHistoryDbTool(LLMTool):
                     "summary": (f"站房动环历史(本地同步表)查询完成：站点 {code}，返回 {len(rows)} 条小时记录"
                                 + (f"，数据截至 {coverage}" if coverage else "，窗口内无数据") + "。")}
         except ValueError as exc:
-            return {"status": "failed", "success": False, "data": {}, "summary": f"站房动环历史(本地同步表)查询失败：{exc}"}
+            return {"status": "failed", "success": False, "data": None, "summary": f"站房动环历史(本地同步表)查询失败：{exc}"}
 
 
 class JiangsuQcTaskHistoryTool(LLMTool):
@@ -1964,16 +1977,17 @@ class JiangsuQcTaskHistoryTool(LLMTool):
                 *(self._fetch_history(station["station_code"], start_time, end_time, pollutant) for station in stations)
             ))
             records = [record for item in results for record in item["records"]]
-            failed_count = sum(1 for item in results if not item["success"])
-            success = failed_count < len(stations)
+            status, success, failed_stations, failure_note = _station_batch_outcome(stations, results, len(records))
             summary = f"质控任务查询完成：并发查询 {len(stations)} 个站点，返回 {len(records)} 条记录"
-            if failed_count:
-                summary += f"，{failed_count} 个站点查询失败"
+            if failure_note:
+                summary += f"；{failure_note}"
             metadata = {"source": "jiangsu_ods_local", "endpoint": "jiangsu_ods.qc_his_result_<year>",
-                        "station_count": len(stations), "failed_station_count": failed_count,
+                        "station_count": len(stations), "failed_station_count": len(failed_stations),
+                        "failed_stations": failed_stations,
                         "record_count": len(records), "queried_at": datetime.now().astimezone().isoformat()}
-            return {"status": "success" if records else ("empty" if success else "failed"), "success": success,
-                    "data": records, "metadata": metadata, "summary": summary + "。"}
+            return {"status": status, "success": success, "data": records if success else None,
+                    **({"error": failure_note} if status == "failed" else {}),
+                    "metadata": metadata, "summary": summary + "。"}
         except (ValueError, httpx.HTTPError) as exc:
             return _failed("质控任务查询", exc)
 
@@ -2428,16 +2442,17 @@ class JiangsuQcMonitoringCurveTool(LLMTool):
                 *(self._fetch_curve(station["station_code"], pollutant, qc_type, start_time, end_time) for station in stations)
             ))
             records = [record for item in results for record in item["records"]]
-            failed_count = sum(1 for item in results if not item["success"])
-            success = failed_count < len(stations)
+            status, success, failed_stations, failure_note = _station_batch_outcome(stations, results, len(records))
             summary = f"质控监测曲线查询完成：并发查询 {len(stations)} 个站点，返回 {len(records)} 条记录"
-            if failed_count:
-                summary += f"，{failed_count} 个站点查询失败"
+            if failure_note:
+                summary += f"；{failure_note}"
             metadata = {"source": "jiangsu_ods_local", "endpoint": "jiangsu_ods.qc_his_air_data_result_<year>",
-                        "station_count": len(stations), "failed_station_count": failed_count,
+                        "station_count": len(stations), "failed_station_count": len(failed_stations),
+                        "failed_stations": failed_stations,
                         "record_count": len(records), "queried_at": datetime.now().astimezone().isoformat()}
-            return {"status": "success" if records else ("empty" if success else "failed"), "success": success,
-                    "data": records, "metadata": metadata, "summary": summary + "。"}
+            return {"status": status, "success": success, "data": records if success else None,
+                    **({"error": failure_note} if status == "failed" else {}),
+                    "metadata": metadata, "summary": summary + "。"}
         except (ValueError, httpx.HTTPError) as exc:
             return _failed("质控监测曲线查询", exc)
 
@@ -3897,8 +3912,40 @@ def _parse_iso_time(value: str | None, name: str) -> datetime:
     return result.replace(tzinfo=None)
 
 
+def _station_batch_outcome(
+    stations: list[dict[str, str]], results: list[dict[str, Any]], record_count: int,
+) -> tuple[str, bool, list[str], str]:
+    """多站点并发查询的整体状态：全部失败 failed、部分失败 partial、零行 empty。
+
+    results 与 stations 等长且顺序一致（asyncio.gather 保序）。失败站点的结果未知，
+    不能计为零，所以只要有一站失败就不是完整结果。返回
+    (status, success, 失败站点名, 失败说明)；无失败时后两项为空。
+    """
+    failures = [
+        (
+            str(station.get("station_name") or station.get("station_code")
+                or station.get("unique_code") or "未知站点"),
+            str(item.get("error") or "查询失败")[:200],
+        )
+        for station, item in zip(stations, results)
+        if not item.get("success")
+    ]
+    failed_stations = [name for name, _ in failures]
+    reasons = "；".join(f"{name}：{reason}" for name, reason in failures)
+    if stations and len(failures) == len(stations):
+        note = f"全部 {len(stations)} 个站点查询失败（{reasons}），本次无法确认是否有匹配记录"
+        return "failed", False, failed_stations, note
+    if failures:
+        note = (
+            f"其中 {len(failures)} 个站点查询失败（{reasons}），"
+            "这些站点的结果未知，未计为零"
+        )
+        return "partial", True, failed_stations, note
+    return ("success" if record_count else "empty"), True, [], ""
+
+
 def _failed(label: str, exc: Exception) -> dict[str, Any]:
-    return {"status": "failed", "success": False, "data": [], "summary": f"{label}失败：{exc}"}
+    return {"status": "failed", "success": False, "data": None, "summary": f"{label}失败：{exc}"}
 
 
 def _identifier(value: str | None, name: str) -> str:

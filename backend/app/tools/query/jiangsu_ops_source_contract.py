@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import contextvars
 import json
 import os
 import re
@@ -18,9 +19,15 @@ from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import asyncpg
+import pyodbc
 import structlog
 
-from app.tools.query.execute_sql_query.tool import ExecuteOpsSQLQueryTool, OpsSQLContract
+from app.tools.query.execute_sql_query.tool import (
+    ExecuteOpsSQLQueryTool,
+    OpsSQLContract,
+    SQLQueryOverloadError,
+    SQLQueryTimeoutError,
+)
 from app.utils.path_config import resolve_agent_path
 
 logger = structlog.get_logger()
@@ -450,6 +457,18 @@ def _redact_sensitive(value: Any, limit: int = 4000) -> str:
     return text[:limit]
 
 
+# 共享层把未分类的源库异常收敛成不带原因的失败结果；江苏审计与 error 字段仍需原因。
+# 工具实例是全局单例，原因按任务隔离而不是挂在实例上。
+_SOURCE_CALL_FAILURE: "contextvars.ContextVar[Optional[str]]" = contextvars.ContextVar(
+    "jiangsu_source_call_failure", default=None
+)
+
+
+def _failed_result(summary: str) -> Dict[str, Any]:
+    """查询未完成：显式 failed，且不把未执行或执行失败表达成空结果。"""
+    return {"status": "failed", "success": False, "data": None, "summary": summary}
+
+
 class JiangsuSourceSQLQueryTool(ExecuteOpsSQLQueryTool):
     """江苏三源库自动路由、无样例 describe、预算门禁和持久化审计。"""
 
@@ -507,6 +526,16 @@ class JiangsuSourceSQLQueryTool(ExecuteOpsSQLQueryTool):
     @property
     def _jiangsu_contract(self) -> JiangsuOpsSQLContract:
         return self._contract  # type: ignore[return-value]
+
+    async def _run_database_call(self, function, database: str, *args):
+        """记下会被共享层收敛掉原因的源库异常；已有专门分支的异常保持原样。"""
+        try:
+            return await super()._run_database_call(function, database, *args)
+        except (SQLQueryTimeoutError, SQLQueryOverloadError, pyodbc.ProgrammingError):
+            raise
+        except Exception as exc:  # noqa: BLE001
+            _SOURCE_CALL_FAILURE.set(f"{type(exc).__name__}: {exc}")
+            raise
 
     def _normalize_database(self, database: Optional[str]) -> Optional[str]:
         if database is None:
@@ -702,6 +731,7 @@ class JiangsuSourceSQLQueryTool(ExecuteOpsSQLQueryTool):
             )
         count = sum(len(items) for items in groups.values())
         return {
+            "status": "success",
             "success": True,
             "data": {
                 "table_count": count,
@@ -732,6 +762,7 @@ class JiangsuSourceSQLQueryTool(ExecuteOpsSQLQueryTool):
         ]
         if not columns:
             return {
+                "status": "failed",
                 "success": False,
                 "data": None,
                 "summary": (
@@ -746,6 +777,7 @@ class JiangsuSourceSQLQueryTool(ExecuteOpsSQLQueryTool):
         )
         note = self._jiangsu_contract.table_notes[key]
         return {
+            "status": "success",
             "success": True,
             "data": {
                 "table_name": entry["source_bare"],
@@ -781,6 +813,8 @@ class JiangsuSourceSQLQueryTool(ExecuteOpsSQLQueryTool):
         database: Optional[str],
         source_keys: Sequence[str],
         is_index: bool,
+        *,
+        failure_reason: Optional[str] = None,
     ) -> Dict[str, Any]:
         metadata = dict(result.get("metadata") or {})
         success = result.get("success") is True
@@ -790,7 +824,10 @@ class JiangsuSourceSQLQueryTool(ExecuteOpsSQLQueryTool):
             coverage = "failed"
             truncated = False
             result["error"] = _redact_sensitive(
-                result.get("error") or result.get("summary") or "源库查询失败"
+                result.get("error")
+                or failure_reason
+                or result.get("summary")
+                or "源库查询失败"
             )
             result["summary"] = _redact_sensitive(result.get("summary") or result["error"])
         elif truncated:
@@ -890,6 +927,7 @@ class JiangsuSourceSQLQueryTool(ExecuteOpsSQLQueryTool):
         **kwargs: Any,
     ) -> Dict[str, Any]:
         started = time.monotonic()
+        _SOURCE_CALL_FAILURE.set(None)
         selected_database: Optional[str] = None
         source_keys: List[str] = []
         references: List[_TableReference] = []
@@ -936,17 +974,19 @@ class JiangsuSourceSQLQueryTool(ExecuteOpsSQLQueryTool):
             status = "ok" if result.get("success") is True else "error"
         except _QueryRejected as exc:
             status = "rejected"
-            result = {"success": False, "data": [], "summary": str(exc)}
+            result = _failed_result(str(exc))
         except Exception as exc:  # noqa: BLE001
             status = "error"
             error = _redact_sensitive(f"{type(exc).__name__}: {exc}")
-            result = {
-                "success": False,
-                "data": [],
-                "summary": f"江苏源库查询失败: {error}；不会回退本地 ODS。",
-            }
+            result = _failed_result(f"江苏源库查询失败: {error}；不会回退本地 ODS。")
 
-        result = self._finalize_metadata(result, selected_database, source_keys, is_index)
+        result = self._finalize_metadata(
+            result,
+            selected_database,
+            source_keys,
+            is_index,
+            failure_reason=_SOURCE_CALL_FAILURE.get() if describe_table is None else None,
+        )
         metadata = result["metadata"]
         duration_ms = int((time.monotonic() - started) * 1000)
         error = None if result.get("success") is True else str(result.get("error") or result.get("summary"))

@@ -15,7 +15,12 @@ from app.tools.jiangsu.result_filter import (
     compact_statistics_records,
     externalize_compact_records,
 )
-from app.tools.jiangsu.station_type import filter_station_rows, normalize_station_type
+from app.tools.jiangsu.station_type import (
+    close_directory_names,
+    directory_name_hit,
+    filter_station_rows,
+    normalize_station_type,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -263,7 +268,7 @@ class _JiangsuAreaDataTool(_JiangsuApiTool):
             }
         except (ValueError, httpx.HTTPError) as exc:
             logger.warning("jiangsu_area_data_failed", scope=self._SCOPE, error=str(exc))
-            return {"status": "failed", "success": False, "data": [], "summary": f"江苏数据查询失败：{exc}"}
+            return {"status": "failed", "success": False, "data": None, "summary": f"江苏数据查询失败：{exc}"}
 
 
 class JiangsuGeographyResolverTool(_JiangsuApiTool):
@@ -380,7 +385,7 @@ class JiangsuGeographyResolverTool(_JiangsuApiTool):
             }
         except (ValueError, httpx.HTTPError) as exc:
             logger.warning("jiangsu_geography_resolve_failed", error=str(exc))
-            return {"status": "failed", "success": False, "data": [], "summary": f"江苏行政区划解析失败：{exc}"}
+            return {"status": "failed", "success": False, "data": None, "summary": f"江苏行政区划解析失败：{exc}"}
 
 
 class JiangsuCityDataTool(_JiangsuAreaDataTool):
@@ -566,13 +571,15 @@ class JiangsuStatisticsTool(_JiangsuApiTool):
                 if has_names:
                     name_codes = [
                         code for code in self._match_station_codes(
-                            typed_rows, station_names, city_names, district_names)
+                            typed_rows, station_names, city_names, district_names,
+                            scope=effective_station_type,
+                        )
                         if code in allowed_codes
                     ]
                     resolved_codes = list(dict.fromkeys(resolved_codes + name_codes))
                     codes_source = "names"
                     if not resolved_codes:
-                        raise ValueError("名称解析后没有可查询的站点，请检查名称与 station_type 过滤条件")
+                        raise ValueError("名称匹配到的站点缺少平台站点编码，无法查询")
                 elif not resolved_codes:
                     # 未指定任何站点/区域：缺省全省省控站点（station_type 显式指定时用该子集）。
                     # 平台不支持省略 codes 的全网查询；全类型目录 1439 站一次请求会超时。
@@ -656,7 +663,7 @@ class JiangsuStatisticsTool(_JiangsuApiTool):
             }
         except (ValueError, httpx.HTTPError) as exc:
             logger.warning("jiangsu_statistics_failed", statistic_kind=statistic_kind, error=str(exc))
-            return {"status": "failed", "success": False, "data": [], "summary": f"江苏统计查询失败：{exc}"}
+            return {"status": "failed", "success": False, "data": None, "summary": f"江苏统计查询失败：{exc}"}
 
     async def _station_data_rate(
         self, context, codes: list[str], start_time: str, end_time: str, max_results: int,
@@ -833,17 +840,33 @@ class JiangsuStatisticsTool(_JiangsuApiTool):
         station_names: list[str] | None,
         city_names: list[str] | None,
         district_names: list[str] | None,
+        *,
+        scope: str | None = None,
     ) -> list[str]:
-        """Name → station-code mapping, same matching rules as the data tools."""
+        """Name → station-code mapping, same matching rules as the data tools.
+
+        ``rows`` 可能已按站点类型过滤。名称未匹配时先对照全量目录分清“目录里没有”
+        还是“有但不属于 ``scope`` 类型”：前者给相近名称，模型下一步即可改对。
+        """
         def code_of(row: dict[str, Any]) -> str:
             return str(row.get("stationCode") or row.get("StationCode") or "").strip()
+
+        def unmatched(name: str, fields: tuple[str, ...], suffix: str = "") -> ValueError:
+            directory = self._directory_rows or []
+            if directory_name_hit(directory, name, fields):
+                if scope:
+                    return ValueError(f"“{name}”不是{scope}站点，尚未查询")
+                return ValueError(f"“{name}”不在本次查询的站点类型范围内，尚未查询")
+            close = close_directory_names(directory, name, fields)
+            hint = f"目录中有相近名称：{'、'.join(close)}" if close else "目录中没有相近名称"
+            return ValueError(f"未在江苏站点目录中找到“{name}”{suffix}，尚未查询。{hint}")
 
         codes: list[str] = []
         for name in station_names or []:
             target = self._norm_name(name)
             matches = [code_of(row) for row in rows if self._norm_name(row.get("positionName")) == target]
             if not matches:
-                raise ValueError(f"未在江苏站点目录中找到“{name}”")
+                raise unmatched(name, ("positionName", "stationName"))
             codes.extend(matches)
         for city in city_names or []:
             target = self._norm_name(city)
@@ -852,7 +875,7 @@ class JiangsuStatisticsTool(_JiangsuApiTool):
                 continue
             matches = [code_of(row) for row in rows if self._norm_name(row.get("cityName")) == target]
             if not matches:
-                raise ValueError(f"未在江苏站点目录中找到“{city}”下辖站点")
+                raise unmatched(city, ("cityName",), "下辖站点")
             codes.extend(matches)
         for district in district_names or []:
             target = self._norm_name(district)
@@ -862,6 +885,6 @@ class JiangsuStatisticsTool(_JiangsuApiTool):
                 or target == self._norm_name(row.get("cityName")) + self._norm_name(row.get("districtName"))
             ]
             if not matches:
-                raise ValueError(f"未在江苏站点目录中找到“{district}”下辖站点")
+                raise unmatched(district, ("districtName",), "下辖站点")
             codes.extend(matches)
         return list(dict.fromkeys(codes))

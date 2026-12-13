@@ -176,7 +176,7 @@ class JiangsuLegacyEvidenceAdapter:
             )
             return result
         except Exception as exc:  # noqa: BLE001
-            return {"success": False, "status": "failed", "summary": f"仪器告警查询失败：{exc}", "metadata": {"query": query}, "data": []}
+            return {"success": False, "status": "failed", "summary": f"仪器告警查询失败：{exc}", "metadata": {"query": query}, "data": None}
 
     async def instrument_status(self, *, station_code: str, start_time: str, end_time: str, pollutant_codes: list[str] | None = None) -> dict[str, Any]:
         pollutant_codes = pollutant_codes or ["PM10", "PM2_5", "PM2.5", "SO2", "NO2", "CO", "O3"]
@@ -198,7 +198,7 @@ class JiangsuLegacyEvidenceAdapter:
                 "data": {"five_minute": minute_rows, "hour": hour_rows},
             }
         except Exception as exc:  # noqa: BLE001
-            return {"success": False, "status": "failed", "summary": f"仪器状态查询失败：{exc}", "metadata": {"query": query}, "record_count": 0, "data": []}
+            return {"success": False, "status": "failed", "summary": f"仪器状态查询失败：{exc}", "metadata": {"query": query}, "record_count": 0, "data": None}
 
     async def acquisition_alarms(self, *, station_code: str, start_time: str, end_time: str) -> dict[str, Any]:
         query = {"station_code": station_code, "start_time": start_time, "end_time": end_time}
@@ -214,19 +214,19 @@ class JiangsuLegacyEvidenceAdapter:
             )
             return result
         except Exception as exc:  # noqa: BLE001
-            return {"success": False, "status": "failed", "summary": f"数采报警查询失败：{exc}", "metadata": {"endpoint": self._ACQUISITION_ALARM_PATH, "query": query}, "record_count": 0, "data": []}
+            return {"success": False, "status": "failed", "summary": f"数采报警查询失败：{exc}", "metadata": {"endpoint": self._ACQUISITION_ALARM_PATH, "query": query}, "record_count": 0, "data": None}
 
     async def platform_alarms(self, *, station_code: str, start_time: str, end_time: str) -> dict[str, Any]:
         endpoint = os.getenv("JIANGSU_PLATFORM_ALARM_ENDPOINT", "").strip()
         query = {"station_code": station_code, "start_time": start_time, "end_time": end_time}
         if not endpoint:
-            return {"success": False, "status": "unavailable", "summary": "旧工作台平台报警来自 ALMsummary 数据库仓储，当前平台未提供可查询 API。", "metadata": {"source": "legacy_alm_summary", "query": query, "configuration": "JIANGSU_PLATFORM_ALARM_ENDPOINT 未配置"}, "record_count": 0, "data": []}
+            return {"success": False, "status": "unavailable", "summary": "旧工作台平台报警来自 ALMsummary 数据库仓储，当前平台未提供可查询 API。", "metadata": {"source": "legacy_alm_summary", "query": query, "configuration": "JIANGSU_PLATFORM_ALARM_ENDPOINT 未配置"}, "record_count": 0, "data": None}
         try:
             params = [("StationCode", station_code), ("StartTime", start_time), ("EndTime", end_time)]
             payload = await self._get_retry(endpoint, params)
             return _result(endpoint=endpoint, data=_payload_data(payload), query=query, summary="平台报警查询完成。")
         except Exception as exc:  # noqa: BLE001
-            return {"success": False, "status": "failed", "summary": f"平台报警查询失败：{exc}", "metadata": {"endpoint": endpoint, "query": query}, "record_count": 0, "data": []}
+            return {"success": False, "status": "failed", "summary": f"平台报警查询失败：{exc}", "metadata": {"endpoint": endpoint, "query": query}, "record_count": 0, "data": None}
 
     async def door_records(self, *, station_code: str, start_time: str, end_time: str, max_result_count: int = 1000) -> dict[str, Any]:
         query = {"station_code": station_code, "start_time": start_time, "end_time": end_time, "max_result_count": max_result_count}
@@ -237,4 +237,4 @@ class JiangsuLegacyEvidenceAdapter:
             rows = _records(data)
             return _result(endpoint=self._DOOR_PATH, data=data, query=query, summary=f"门禁记录查询完成：返回 {len(rows)} 条记录。")
         except Exception as exc:  # noqa: BLE001
-            return {"success": False, "status": "failed", "summary": f"门禁记录查询失败：{exc}", "metadata": {"endpoint": self._DOOR_PATH, "query": query}, "record_count": 0, "data": []}
+            return {"success": False, "status": "failed", "summary": f"门禁记录查询失败：{exc}", "metadata": {"endpoint": self._DOOR_PATH, "query": query}, "record_count": 0, "data": None}

@@ -1552,12 +1552,14 @@ class JiangsuOpsAuditFetchTool(LLMTool):
             logger.error("jiangsu_ops_audit_fetch_failed", error=str(exc), exc_info=True)
             return {
                 "status": "failed", "success": False,
+                "data": None,
+                "error": str(exc),
                 "summary": f"江苏工单审核取数失败：{exc}",
-                "data": {
+                "metadata": {
+                    "tool_name": self.name,
                     "error": str(exc),
                     **({"coverage": exc.coverage} if getattr(exc, "coverage", None) else {}),
                 },
-                "metadata": {"tool_name": self.name, "error": str(exc)},
             }
 
 
@@ -1605,8 +1607,9 @@ class JiangsuOpsAuditRunRulesTool(LLMTool):
         if not dataset_path:
             return {
                 "status": "failed", "success": False,
+                "data": None,
+                "error": "missing_dataset_path",
                 "summary": "缺少 dataset_path。",
-                "data": {"error": "missing_dataset_path"},
                 "metadata": {"tool_name": self.name},
             }
         try:
@@ -1614,9 +1617,10 @@ class JiangsuOpsAuditRunRulesTool(LLMTool):
             if not resolved.exists():
                 return {
                     "status": "failed", "success": False,
+                    "data": None,
+                    "error": "dataset_not_found",
                     "summary": f"数据集文件不存在：{dataset_path}",
-                    "data": {"error": "dataset_not_found", "dataset_path": dataset_path},
-                    "metadata": {"tool_name": self.name},
+                    "metadata": {"tool_name": self.name, "dataset_path": dataset_path},
                 }
             dataset = json.loads(resolved.read_text(encoding="utf-8"))
             outcome = run_rules(dataset)
@@ -1698,8 +1702,9 @@ class JiangsuOpsAuditRunRulesTool(LLMTool):
             logger.error("jiangsu_ops_audit_run_rules_failed", error=str(exc), exc_info=True)
             return {
                 "status": "failed", "success": False,
+                "data": None,
+                "error": str(exc),
                 "summary": f"江苏工单审核规则执行失败：{exc}",
-                "data": {"error": str(exc)},
                 "metadata": {"tool_name": self.name},
             }
 
