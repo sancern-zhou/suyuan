@@ -1,5 +1,6 @@
 <template>
   <section ref="surface" class="fault-timeline" aria-label="事件脉络" @keydown.esc="dismiss">
+    <JiangsuTimelineCollaboration v-if="collab" :collaboration="collab" />
     <div class="fault-tools">
       <div class="fault-controls" aria-label="证据对照" role="group">
         <button v-if="hasPeers" type="button" :aria-pressed="showPeers" @click="peersChoice = !showPeers">同站互证</button>
@@ -50,7 +51,7 @@
                   type="button"
                   data-evidence-point
                   class="fault-tail-event"
-                  :class="{ 'is-active': current?.groupId === `tail:${node.id}` }"
+                  :class="{ 'is-marked': collab?.marked([node]), 'is-active': current?.groupId === `tail:${node.id}` }"
                   :aria-label="tailLabel(node)"
                   :aria-describedby="current?.groupId === `tail:${node.id}` && !pinned ? tooltipId : undefined"
                   @pointerenter="previewTail(node, $event)"
@@ -73,7 +74,7 @@
                 type="button"
                 data-evidence-point
                 class="fault-event"
-                :class="{ 'is-fail': group.nodes.some(node => node.tone === 'fail'), 'is-active': current?.groupId === group.id }"
+                :class="{ 'is-marked': collab?.marked(group.nodes), 'is-fail': group.nodes.some(node => node.tone === 'fail'), 'is-active': current?.groupId === group.id }"
                 :style="{ left: `${ratioOf(group.at) * 100}%` }"
                 :data-kind="iconOf(group.lead).kind"
                 :aria-label="eventLabel(group)"
@@ -243,6 +244,8 @@
 </template>
 
 <script setup>
+import JiangsuTimelineCollaboration from './JiangsuTimelineCollaboration.vue'
+import { useTimelineCollaboration } from './jiangsuTimelineCollaboration.js'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import JiangsuFaultReviewPlot from './JiangsuFaultReviewPlot.vue'
 import ReviewTimeSeriesChart from '../visualization/ReviewTimeSeriesChart.vue'
@@ -338,12 +341,14 @@ const range = computed(() => faultReviewRange(props.entry, events.value, props.s
 const zoomChoice = ref(null)
 const focusWindow = computed(() => faultFocusWindow(props.chainNodes, range.value, events.value))
 const viewRange = computed(() => zoomChoice.value || focusWindow.value || range.value)
+const collab = useTimelineCollaboration({ events, range, viewRange, zoomChoice, showEvents })
 const onViewChange = view => {
   // 图表初始化/重绘也会发 dataZoom：与当前视野相同的回写不算用户缩放，
   // 否则 zoomChoice 被初始值占住，chainNodes 到位后的默认聚焦就失效了
   const current = viewRange.value
   if (current && Math.abs(view.start - current.start) < 1000 && Math.abs(view.end - current.end) < 1000) return
-  zoomChoice.value = view
+  zoomChoice.value = { start: view.start, end: view.end }
+  collab?.human(null)
 }
 const tracks = computed(() => range.value ? faultHourTracks({
   data: props.stationHour, entry: props.entry, impacts: impacts.value, range: range.value,
@@ -489,6 +494,7 @@ function pin(point, target) {
     closeEvidence(true)
     return
   }
+  collab?.human(point)
   trigger = target
   impactNoteOpen.value = false
   current.value = point
@@ -668,6 +674,7 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
+button.is-marked { outline: 3px solid #d97706; outline-offset: 2px; }
 .fault-timeline {
   position: relative;
   display: flex;

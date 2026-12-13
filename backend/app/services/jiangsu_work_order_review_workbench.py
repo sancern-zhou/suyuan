@@ -166,6 +166,8 @@ def project_entry(entry: dict, record: dict | None, *, judgment: dict | None = N
         "feedback_verdict": feedback.get("verdict"),
         "feedback_reason": feedback.get("comment"),
         "rerun_error": error,
+        "attention": {"kind": "blocked", "reason": "rerun_failed",
+                      "summary": "重研未成功，请核查执行记录"} if state == "rerun_failed" else None,
     }
 
 

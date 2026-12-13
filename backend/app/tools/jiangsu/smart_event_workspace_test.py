@@ -5,7 +5,11 @@ from app.tools.jiangsu.smart_event_workspace import JiangsuSmartEventWorkspaceTo
 
 
 @pytest.mark.asyncio
-async def test_workspace_tool_returns_structured_detail_command():
+async def test_workspace_tool_returns_structured_detail_command(monkeypatch):
+    async def get_event(self, event_id):
+        return {"event_id": event_id}
+
+    monkeypatch.setattr(JiangsuSmartEventService, "get_event", get_event)
     result = await JiangsuSmartEventWorkspaceTool().execute(
         command="open_event_detail",
         event_id="alarm:12",
@@ -137,3 +141,20 @@ async def test_workspace_tool_open_task_resolves_event_tasks(monkeypatch):
 async def test_workspace_tool_open_task_without_any_id_fails():
     result = await JiangsuSmartEventWorkspaceTool().execute(command="open_task")
     assert result["success"] is False
+
+
+@pytest.mark.asyncio
+async def test_workbench_command_binds_current_view_only():
+    from types import SimpleNamespace
+
+    tool = JiangsuSmartEventWorkspaceTool()
+    view = dict(instance="a"*32, revision=4, version="r:1", following=True, nodes=["N | 1 | 故障"])
+    context = SimpleNamespace(runtime_metadata={"work_item": {"view": view, "subject_id": "E"}})
+    result = await tool.execute("workbench_view", context=context, nodes=["N"], event_id="other")
+    from app.agent.tool_adapter import _standardize_tool_result
+    command = _standardize_tool_result("jiangsu_smart_event_workspace", result, 0)["ui_command"]
+    assert command["subject"] == "E" and command["revision"] == 4
+    for options in (dict(nodes=["other"]), dict(window=[2, 1]), dict(note="x"*501), {}):
+        assert not (await tool.execute("workbench_view", context=context, **options))["success"]
+    view["following"] = False
+    assert not (await tool.execute("workbench_view", context=context, nodes=["N"]))["success"]

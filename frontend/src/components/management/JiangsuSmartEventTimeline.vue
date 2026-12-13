@@ -16,6 +16,7 @@
       <span v-if="narrative.structured === false" class="sev-narrative-hint">本轮研判未包含「事件脉络」解读，完整研判内容在「完整意见」</span>
     </div>
 
+    <JiangsuTimelineCollaboration v-if="collab" :collaboration="collab" />
     <div ref="shell" class="sev-scroll-shell">
       <div ref="viewport" class="sev-scroll" @scroll="clearPreview">
         <div
@@ -50,7 +51,7 @@
                   type="button"
                   data-evidence-point
                   class="sev-tail-event"
-                  :class="{ 'is-active': current?.groupId === `tail:${node.id}` }"
+                  :class="{ 'is-marked': collab?.marked([node]), 'is-active': current?.groupId === `tail:${node.id}` }"
                   :aria-label="tailLabel(node)"
                   @pointerenter="previewTail(node, $event)"
                   @pointerleave="deferClose"
@@ -72,7 +73,7 @@
                 type="button"
                 data-evidence-point
                 class="sev-event"
-                :class="{ 'is-fail': group.nodes.some(node => node.tone === 'fail'), 'is-active': current?.groupId === group.id }"
+                :class="{ 'is-marked': collab?.marked(group.nodes), 'is-fail': group.nodes.some(node => node.tone === 'fail'), 'is-active': current?.groupId === group.id }"
                 :style="{ left: `${ratioOf(group.at) * 100}%` }"
                 :data-kind="iconOf(group.lead).kind"
                 :aria-label="eventLabel(group)"
@@ -155,6 +156,8 @@
 </template>
 
 <script setup>
+import JiangsuTimelineCollaboration from './JiangsuTimelineCollaboration.vue'
+import { useTimelineCollaboration } from './jiangsuTimelineCollaboration.js'
 import { computed, h, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import JiangsuFaultReviewPlot from './JiangsuFaultReviewPlot.vue'
 import { faultEventGroups, faultWeatherTracks } from './jiangsuFaultReviewTimeline.js'
@@ -229,10 +232,12 @@ const weatherTracks = computed(() => weatherGroups.value.filter(group => weather
 // 受控视野：默认显示全程（事件自然日），拖过滑条用用户的视野
 const zoomChoice = ref(null)
 const viewRange = computed(() => zoomChoice.value || range.value)
+const collab = useTimelineCollaboration({ events, range, viewRange, zoomChoice, showEvents })
 const onViewChange = view => {
   const active = viewRange.value
   if (active && Math.abs(view.start - active.start) < 1000 && Math.abs(view.end - active.end) < 1000) return
   zoomChoice.value = { start: view.start, end: view.end }
+  collab?.human(null)
 }
 const visibleTracks = computed(() => {
   const withPeers = track => ({ ...track, companions: showPeers.value ? track.peers : [] })
@@ -366,6 +371,7 @@ function pin(point, target) {
     closeEvidence(true)
     return
   }
+  collab?.human(point)
   trigger = target
   current.value = point
   pinned.value = true
@@ -471,6 +477,7 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
+button.is-marked { outline: 3px solid #d97706; outline-offset: 2px; }
 .sev-timeline {
   position: relative;
   display: flex;

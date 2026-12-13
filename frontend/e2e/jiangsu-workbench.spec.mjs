@@ -644,10 +644,15 @@ async function open(page, { workbench, panel, code, subject, keepDefaultDates = 
     if (pathname.endsWith('/agent/analyze')) {
       const body = route.request().postDataJSON()
       state.analyzeCalls.push(body)
+      const command = state.makeCommand?.(body.work_item)
+      const toolEvent = command ? 'data: ' + JSON.stringify({ type: 'tool_result', data: {
+        tool_name: 'jiangsu_smart_event_workspace', tool_use_id: 'test-view',
+        result: { success: true, ui_command: command }
+      } }) + '\n\n' : ''
       const sessionId = body.session_id || 'workbench-conversation'
       return route.fulfill({ contentType: 'text/event-stream', body:
         `data: ${JSON.stringify({ type: 'start', data: { session_id: sessionId, mode: body.mode } })}\n\n` +
-        `data: ${JSON.stringify({ type: 'complete', data: { session_id: sessionId, answer: `关于 ${body.work_item?.subject_id} 的研判结论：证据一致。` } })}\n\n` })
+        toolEvent + `data: ${JSON.stringify({ type: 'complete', data: { session_id: sessionId, answer: `关于 ${body.work_item?.subject_id} 的研判结论：证据一致。` } })}\n\n` })
     }
 
     // 执行记录只能按任务和日期段查
@@ -2046,4 +2051,40 @@ test('智能事件面板在工作台之外保持原有呈现（任务调度中�
   await expect(page.locator('.workbench-index-item', { hasText: '关联任务' })).toHaveCount(1)
   expect(unexpected).toEqual([])
   expect(errors).toEqual([])
+})
+
+
+for (const [workbench, subject] of [
+  ['jiangsu-smart-event-review', 'EVT-2'], ['jiangsu-fault-work-order-review', 'FA-2']
+]) test('双向协作定位、回执与接管 ' + subject, async ({ page }) => {
+  const { state } = await open(page, { workbench, subject })
+  const bar = page.locator('.js-collab')
+  await expect(bar).toBeVisible()
+  state.makeCommand = item => ({
+    ...item.view, request: 'cmd-' + state.analyzeCalls.length,
+    type: 'workbench_view', subject: item.subject_id,
+    nodes: [item.view.nodes[0].split(' | ')[0]], window: null, note: '请复核恢复时间'
+  })
+  await page.locator('.floating-ball').click()
+  const ask = async text => {
+    const input = page.getByLabel('向智能体提问')
+    await input.fill(text)
+    await input.press('Enter')
+  }
+  await ask('定位节点')
+  await expect(bar).toContainText('请复核恢复时间')
+  await expect(page.locator('button.is-marked').first()).toBeVisible()
+  await bar.getByText('停止跟随').click()
+  await ask('继续')
+  await expect(bar).toContainText('用户已接管')
+  expect(state.analyzeCalls[1].work_item.view.receipt).toContain('视图已更新')
+  if (subject === 'FA-2') {
+    await page.getByLabel('收起对话浮窗').click()
+    await bar.getByRole('button', { name: /带入不通过原因/ }).click()
+    await openQueue(page)
+    await page.locator('.wbq-option').filter({ hasText: subject }).getByRole('button', { name: '不通过', exact: true }).click()
+    await expect(page.locator('.wbq-action-panel textarea')).toHaveValue('请复核恢复时间')
+  }
+  expect(state.feedback).toHaveLength(0)
+  expect(state.dispatch).toHaveLength(0)
 })

@@ -20,6 +20,7 @@ registerWorkbench({
     first: true,
     refreshInterval: 15_000
   },
+  conversation: { agentMode: 'station_fault_diagnosis', title: '工单协作' },
   work: {
     component: JiangsuWorkbenchFaultWorkOrderSurface,
   }

@@ -1,3 +1,4 @@
+import { reviewDraft, reportReview } from './jiangsuTimelineCollaboration.js'
 // 不依赖 Vue（取数函数由场景包注入），可以直接用 node --test 覆盖。
 import { submitWorkOrderReviewFeedback } from '../../services/jiangsuWorkOrderReviewApi.js'
 import { decideTaskReview } from '../../services/taskReviewsApi.js'
@@ -70,10 +71,16 @@ const statusOptionsOf = orders => {
   return [...known, ...extra].map(status => ({ value: status, label: status }))
 }
 
+const attentionFilter = {
+  key: 'attention', label: '关注', type: 'select', resetStage: true, placeholder: '关注事项',
+  options: wb => [{ value: 'blocked', label: '需介入' + (Number.isInteger(wb?.counts?.attention) ? ' (' + wb.counts.attention + ')' : '') }]
+}
+
 const workOrderQueueFilters = ({ siteOptions, statusOptions }) => [
   { ...KEYWORD_FILTER, placeholder: '搜索工单号、站点或标题' },
   { key: 'site', label: '站点', type: 'select', options: siteOptions },
   { key: 'status', label: '审核状态', type: 'select', options: statusOptions },
+  attentionFilter,
   WORK_ORDER_DECISION_FILTER,
   { key: 'impact', label: '数据处置', type: 'select', options: IMPACT_DECISION_LABELS, advanced: true },
   { ...DATE_FILTER, label: '更新时间' }
@@ -126,6 +133,7 @@ const runWorkOrderFeedback = async (item, verdict, reason = '') => {
   const target = feedbackTargetOf(item)
   if (!target) throw new Error('该工单当前不可反馈，请刷新后重试。')
   await submitWorkOrderReviewFeedback(target.code, workOrderFeedbackBody(target, verdict, reason))
+  reportReview(item, verdict === 'pass' ? '已提交通过' : '已提交不通过，等待增量研判')
 }
 
 // 队列操作列（参考平台工单列表）：通过需二次确认，不通过就地填写原因，详情交给行点击展开。
@@ -141,7 +149,7 @@ const WORK_ORDER_ROW_ACTIONS = [
   {
     key: 'fail', label: '不通过', tone: 'fail',
     when: item => Boolean(feedbackTargetOf(item)),
-    reason: { label: '不通过原因', placeholder: '说明需要补充的证据或修正的结论', required: true },
+    fields: [{ key: 'reason', type: 'textarea', value: reviewDraft, label: '不通过原因', required: true, placeholder: '说明需要补充的证据或修正的结论' }],
     submitLabel: '提交并增量研判',
     success: '已提交不通过，等待增量研判',
     run: (item, { reason }) => runWorkOrderFeedback(item, 'fail', reason)
@@ -198,8 +206,10 @@ export function createWorkOrderReviewQueue(loadOrders) {
       title: order.title || code, site: order.site_name || order.site_id || '', occurredAt: order.updated_at || '',
       decision: order.decision || '', stage: workOrderStageOf(order)
     }))
-    const items = sortItems(matched.filter(item => stageMatches(item.stage, stage)))
-    return { items: items.slice(offset, offset + limit), total: items.length, counts: countByStage(matched) }
+    const blocked = matched.filter(item => item.review.review_state === 'rerun_failed')
+    const items = sortItems((filters.attention ? blocked : matched).filter(item => stageMatches(item.stage, stage)))
+    const counts = { ...countByStage(matched), attention: blocked.length }
+    return { items: items.slice(offset, offset + limit), total: items.length, counts }
   }
   return {
     fetch,
@@ -307,10 +317,13 @@ export const SMART_EVENT_ROW_ACTIONS = Object.freeze([
     key: 'feedback',
     label: '事件反馈',
     when: item => item.row.actions?.feedback === true,
-    reason: { label: '反馈内容', placeholder: '填写现场处理结果、核查结论或补充说明；提交后 AI 按反馈增量研判', required: true },
+    fields: [{ key: 'reason', type: 'textarea', value: reviewDraft, label: '反馈内容', required: true, placeholder: '核对现场事实，提交后按反馈增量研判' }],
     submitLabel: '提交反馈',
     success: '已提交事件反馈，等待增量研判',
-    run: (item, { reason }) => submitJiangsuSmartEventFeedback(item.subjectId, reason)
+    run: async (item, { reason }) => {
+      await submitJiangsuSmartEventFeedback(item.subjectId, reason)
+      reportReview(item, '已提交事件反馈，等待增量研判')
+    }
   },
   {
     key: 'archive',
@@ -347,7 +360,7 @@ export function createSmartEventReviewQueue(loadEvents) {
       data_impact: filters.data_impact,
       date_from: start,
       date_to: end,
-      stage,
+      stage: filters.attention ? 'attention' : stage,
       offset,
       limit
     })
@@ -362,7 +375,8 @@ export function createSmartEventReviewQueue(loadEvents) {
     return {
       items: payload.events.map(row => toSmartEventItem(row, payload.platform_order_types || [])),
       total: payload.total,
-      counts: { ...countByStage([]), ...payload.counts }
+      counts: { ...countByStage([]), ...payload.counts,
+        ...(Number.isInteger(payload.attention_count) ? { attention: payload.attention_count } : {}) }
     }
   }
   return {
@@ -372,6 +386,7 @@ export function createSmartEventReviewQueue(loadEvents) {
       { key: 'site', label: '站点', type: 'select', options: () => optionUniverse.sites },
       { key: 'type', label: '事件类型', type: 'select', options: () => optionUniverse.types, advanced: true },
       { key: 'status', label: '事件状态', type: 'select', options: () => optionUniverse.statuses },
+      attentionFilter,
       DATA_IMPACT_FILTER,
       DATE_FILTER
     ],

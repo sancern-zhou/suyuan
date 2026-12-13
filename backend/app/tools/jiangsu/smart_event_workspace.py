@@ -19,6 +19,7 @@ from app.tools.jiangsu.demo_freeze import demo_freeze_active, demo_freeze_window
 
 
 COMMANDS = {
+    "workbench_view",
     "show_event_list",
     "filter_event_list",
     "open_event_detail",
@@ -98,15 +99,57 @@ def _normalize_filters(filters: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in normalized.items() if value}
 
 
+def workbench_view(context, nodes, note, window):
+    """Bind a reversible view proposal to this turn, never to model-supplied routing."""
+    from uuid import uuid4
+
+    metadata = getattr(context, "runtime_metadata", {}) or {}
+    item = metadata.get("work_item") or {}
+    view = item.get("view") or {}
+
+    def fail(reason):
+        return {"status": "failed", "success": False, "summary": reason}
+
+    if not view or not item.get("subject_id") or metadata.get("scheduled_task") or metadata.get("agent_depth"):
+        return fail("需要用户在当前工作台详情发起协作。")
+    if not view.get("following"):
+        return fail("用户已停止跟随，保留文字建议，不能控制视图。")
+    nodes = [] if nodes is None else nodes
+    available = {line.split(" | ", 1)[0] for line in view["nodes"]}
+    if not isinstance(nodes, list) or len(nodes) > 2 or any(
+        not isinstance(key, str) or key not in available for key in nodes
+    ):
+        return fail("请从本轮 work_item.view.nodes 选取一至两个节点编号。")
+    if window is not None and (not isinstance(window, list) or len(window) != 2 or
+                               any(type(t) is not int for t in window) or window[0] >= window[1]):
+        return fail("时间窗须为递增的两个毫秒时间戳。")
+    if note is not None and (not isinstance(note, str) or len(note) > 500):
+        return fail("意见草稿限 500 字。")
+    if not nodes and not window and not (note or "").strip():
+        return fail("至少提供节点、时间窗或意见草稿之一。")
+    command = {
+        "type": "workbench_view", "subject": item["subject_id"], "request": uuid4().hex,
+        **{key: view[key] for key in ("instance", "revision", "version")},
+        "nodes": nodes, "note": (note or "").strip(), "window": window,
+    }
+    return {"status": "success", "success": True, "ui_command": command,
+            "data": {"ui_command": command},
+            "summary": "已生成视图请求，未确认页面是否应用。下一轮查看 view.receipt。草稿未经审核，未写业务系统。"}
+
+
 class JiangsuSmartEventWorkspaceTool(LLMTool):
+    wants_context = True
+
     def __init__(self) -> None:
         super().__init__(
             name="jiangsu_smart_event_workspace",
-            description="在江苏智能事件中心打开事件列表、固定详情、证据焦点或关联任务。仅调度右侧展示，不修改业务数据。",
+            description="在江苏事件与工单工作台定位或对照节点、调整时间窗、展示意见草稿；也可查询智能事件及关联任务。不修改业务记录。",
             category=ToolCategory.QUERY,
             function_schema={
                 "name": "jiangsu_smart_event_workspace",
                 "description": (
+                    "工作台协作：当前 work_item.view 存在时，用 workbench_view 定位或对比事件及工单流转节点、调整时间窗、展示意见草稿。"
+                    "节点格式为编号 | 毫秒时间戳 | 标题。尊重改选和停止跟随，以后续 receipt 为准，不执行审核。"
                     "调度江苏智能事件右侧工作区。用户用自然条件描述事件（时间范围、站点、AI事件类型、等级、状态、关键词），"
                     "请把这些条件提取到 filters，不要向用户索要 event_id/task_id。"
                     "需要定位单个事件或任务时，先用 show_event_list / filter_event_list 查询，"
@@ -120,6 +163,10 @@ class JiangsuSmartEventWorkspaceTool(LLMTool):
                 "parameters": {
                     "type": "object",
                     "properties": {
+                        "nodes": {"type": "array", "maxItems": 2, "items": {"type": "string"}},
+                        "window": {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2,
+                                   "description": "视图起止时间戳（毫秒）"},
+                        "note": {"type": "string", "maxLength": 500, "description": "待人核对的意见或补充请求"},
                         "command": {
                             "type": "string",
                             "enum": sorted(COMMANDS),
@@ -225,9 +272,12 @@ class JiangsuSmartEventWorkspaceTool(LLMTool):
         task_id: str | None = None,
         focus: str | None = None,
         filters: dict[str, Any] | None = None,
+        context=None, nodes=None, note=None, window=None,
         **_: Any,
     ) -> dict[str, Any]:
         command = str(command or "").strip()
+        if command == "workbench_view":
+            return workbench_view(context, nodes, note, window)
         if command not in COMMANDS:
             return {"status": "failed", "success": False, "summary": f"不支持的事件工作区命令：{command}"}
         if command == "open_event_detail" and not str(event_id or "").strip():

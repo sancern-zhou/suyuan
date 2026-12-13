@@ -15,14 +15,19 @@ def test_event_judgment_tool_is_declared_and_registered():
     assert "jiangsu_fetch_event_judgment" in context.manifest.backend.tools
     # 工作台浮窗声明的智能体模式必须能调到它
     assert "jiangsu_fetch_event_judgment" in context.manifest.backend.agent_mode_tools["station_fault_diagnosis"]
-    assert "jiangsu_fetch_event_judgment" in create_global_tool_registry(context=context).list_tools()
+    registry = create_global_tool_registry(context=context)
+    for name in ("jiangsu_fetch_event_judgment", "jiangsu_smart_event_workspace",
+                 "jiangsu_fetch_fault_work_order_detail"):
+        assert name in context.manifest.backend.agent_mode_tools["station_fault_diagnosis"]
+        assert name in registry.list_tools()
 
 
-def test_prompt_routes_workbench_followups_to_event_judgment_tool():
+def test_prompt_distinguishes_event_and_work_order_context():
     prompt = PROMPT.read_text(encoding="utf-8")
 
     assert "<work_item>" in prompt
-    assert "jiangsu_fetch_event_judgment" in prompt
+    assert "smart_event" in prompt and "fault_work_order" in prompt
+    assert "工单号" in prompt and "人工接管" in prompt
     # 只加条件分支，不动后台研判与普通诊断的路由；智能事件研判走专用提交工具，不再点名通用提交
     assert "不套用输出结构" in prompt
     assert "submit_task_review" not in prompt

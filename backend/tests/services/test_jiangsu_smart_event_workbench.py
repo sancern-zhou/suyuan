@@ -434,6 +434,10 @@ async def test_workbench_query_counts_stages_and_pages_in_stage_order(workbench_
     # 用户口径没有"受阻"：已退回与研判失败都在"待研判"里
     assert _ids(await workbench_db.query_workbench_events_async(states=states_for_stage("working"))) == ["failed", "working"]
     assert _ids(await workbench_db.query_workbench_events_async(states=states_for_stage("blocked"))) == []
+    page = await workbench_db.query_workbench_events_async(states=states_for_stage("attention"))
+    assert _ids(page) == ["failed"]
+    assert page["attention_count"] == page["total"] == 1
+    assert page["events"][0]["attention"]["reason"] == "retry_exhausted"
 
 
 @pytest.mark.asyncio

@@ -2030,6 +2030,7 @@ class JiangsuSmartEventService:
             "events": selected[offset:offset + limit],
             "total": len(selected),
             "counts": counts,
+            "attention_count": sum(row["review_state"] == "rerun_failed" for row in rows),
             "filters": {
                 "sites": sorted({row["site_name"] or row["site_id"] for row in all_rows if row["site_name"] or row["site_id"]}),
                 "types": sorted({row["event_type"] for row in all_rows if row["event_type"]}),

@@ -456,13 +456,14 @@ async def query_workbench_events_async(
         ).outerjoin(TaskReviewDB, join_condition).where(*clauses).subquery()
 
         grouped = (await session.execute(
-            select(base.c.stage, func.count()).select_from(base).group_by(base.c.stage)
+            select(base.c.review_state, func.count()).select_from(base).group_by(base.c.review_state)
         )).all()
         counts = dict.fromkeys(STAGE_ORDER, 0)
-        counts.update({row[0]: row[1] for row in grouped})
+        by_state = dict(grouped)
+        for state, count in by_state.items():
+            counts[STAGE_BY_STATE[state]] += count
         selected = list(states) if states is not None else list(REVIEW_STATES)
-        # 一个阶段可能对应多个状态（受阻 = 已退回 / 增量研判失败），按阶段去重后再合计
-        total = sum(counts[stage] for stage in {STAGE_BY_STATE[state] for state in selected})
+        total = sum(by_state.get(state, 0) for state in selected)
 
         page_rows = []
         if selected:
@@ -511,6 +512,7 @@ async def query_workbench_events_async(
         ],
         "total": total,
         "counts": counts,
+        "attention_count": by_state.get("rerun_failed", 0),
         "filters": {"sites": sites, "types": types, "statuses": statuses},
     }
 

@@ -129,7 +129,7 @@ test('工单队列读完后端 200 条一页的列表，以工单号去重、全
   assert.deepEqual(requests, [{ limit: 200, offset: 0 }, { limit: 200, offset: 200 }])
   assert.deepEqual(pending.items.map(item => item.subjectId), ['FA-3', 'FA-2'])
   assert.equal(pending.total, 2)
-  assert.deepEqual(pending.counts, { review: 1, blocked: 0, working: 1, queued: 0, done: 199 })
+  assert.deepEqual(pending.counts, { review: 1, blocked: 0, working: 1, queued: 0, done: 199, attention: 0 })
   assert.equal(pending.items[0].reviewId, 'r3')
   assert.equal(pending.items[0].site, '泰兴站')
   assert.equal(queue.stageOf(pending.items[0]), 'review')
@@ -176,8 +176,10 @@ test('工单队列行操作：待人工反馈可反馈，其他状态只提供�
   assert.equal(pass.when(actionable), true)
   assert.equal(fail.when(actionable), true)
   assert.equal(detail.open, true)
-  assert.deepEqual(fail.reason,
-    { label: '不通过原因', placeholder: '说明需要补充的证据或修正的结论', required: true })
+  const { value, ...field } = fail.fields[0]
+  assert.equal(value(actionable), '')
+  assert.deepEqual(field,
+    { key: 'reason', type: 'textarea', label: '不通过原因', placeholder: '说明需要补充的证据或修正的结论', required: true })
   for (const review of [
     order({ review_state: 'awaiting_judgment', review_id: null, review_version: null }),
     order({ review_state: 'passed' }),
@@ -249,7 +251,7 @@ test('智能事件队列请求服务端分页：筛选、阶段、分页都交�
   assert.deepEqual(first.orderTypes, [{ value: 'InstrumentFault', label: '仪器故障报警' }])
 
   // 审核建议由等级决定，不再单列；按 AI 的数据影响结论筛
-  assert.deepEqual(queue.filters.map(filter => filter.label), ['搜索', '站点', '事件类型', '事件状态', '数据影响', '完成日期'])
+  assert.deepEqual(queue.filters.map(filter => filter.label), ['搜索', '站点', '事件类型', '事件状态', '关注', '数据影响', '完成日期'])
   assert.deepEqual(queue.filters.find(filter => filter.key === 'data_impact').options,
     { 有数据影响: '有数据影响', 无数据影响: '无数据影响', 待确认: '待确认' })
   assert.deepEqual(queue.filters.find(filter => filter.key === 'site').options().map(option => option.value), ['甲站', '乙站'])
@@ -318,8 +320,8 @@ test('智能事件行操作：派单 / 事件反馈 / 归档按后端给出的�
   assert.equal(dispatch.fields.find(field => field.key === 'urgency_type').options.length, 3)
 
   // 事件反馈必填反馈内容；归档需二次确认并把 AI 复核建议带进确认框，审核意见可空
-  assert.match(feedback.reason.label, /反馈内容/)
-  assert.equal(feedback.reason.required, true)
+  assert.match(feedback.fields[0].label, /反馈内容/)
+  assert.equal(feedback.fields[0].required, true)
   assert.match(archive.confirm(open), /确认归档/)
   assert.doesNotMatch(archive.confirm(open), /AI 复核建议/)
   const advised = { subjectId: 'EVT1', row: smartRow({ ai_advice: '建议确认为疑似仪器故障，按 P2 处置。\n小时值完整，仅采样压力偏低。' }) }
@@ -448,4 +450,21 @@ test('江苏工单反馈信息只在工作台详情内展示，独立详情只�
   assert.match(smartEvent, /const hosted = Boolean\(inject\(WORKBENCH_CONTEXT, null\)\)/)
   assert.match(smartEvent, /<header v-if="!hosted" class="panel-header">/)
   assert.match(smartEvent, /<button v-if="!hosted" type="button" class="disposal-button" @click="reviewDialogVisible = true"/)
+})
+
+
+test('需介入只收失败项，计数在工单分页前计算，事件走服务端筛选', async () => {
+  const orders = ['rerun_running', 'rerun_failed', 'passed', 'rerun_queued'].map((review_state, index) =>
+    order({ working_order_code: 'W' + index, review_state }))
+  const queue = createWorkOrderReviewQueue(async () => ({ orders, total: orders.length }))
+  const query = { filters: { attention: 'blocked' }, offset: 0, limit: 1 }
+  const result = await queue.fetch(query)
+  assert.equal(result.total, 1)
+  assert.equal(result.counts.attention, 1)
+  assert.equal(result.items[0].subjectId, 'W1')
+  const events = createSmartEventReviewQueue(async params => {
+    assert.equal(params.stage, 'attention')
+    return { events: [], counts: {}, total: 0, attention_count: 0 }
+  })
+  assert.equal((await events.fetch(query)).counts.attention, 0)
 })

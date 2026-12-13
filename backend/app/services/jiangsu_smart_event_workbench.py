@@ -56,6 +56,8 @@ def states_for_stage(stage: str | None) -> tuple[str, ...] | None:
     返回空元组。
     """
     stage = str(stage or "")
+    if stage == "attention":
+        return ("rerun_failed",)
     if stage == ALL_STAGES:
         return None
     if not stage:
@@ -193,6 +195,8 @@ def project_workbench_event(event: dict[str, Any], review: dict[str, Any] | None
         "event_status": status,
         "review_state": state,
         "stage": STAGE_BY_STATE[state],
+        "attention": {"kind": "blocked", "reason": "retry_exhausted",
+                      "summary": "增量研判重试已耗尽"} if state == "rerun_failed" else None,
         "review_id": (review or {}).get("review_id") or event.get("review_id"),
         "review_version": (review or {}).get("version"),
         "review_status": review_status,

@@ -132,14 +132,13 @@ test('两个工作台都不再注册对话记录页签：会话回放统一去�
   assert.doesNotMatch(read('jiangsuSmartEventWorkbench.js'), /id: 'tasks'/)
 })
 
-test('智能事件工作台声明了对话浮窗，工单审核暂不接入；浮窗用的是研判智能体', () => {
+test('智能事件与工单审核均接入协作浮窗', () => {
   const smart = read('jiangsuSmartEventWorkbench.js')
   assert.match(smart, /conversation: \{ agentMode: 'station_fault_diagnosis', title: '研判智能体' \}/)
   // 浮窗细节由智能体按 event_id 自取，声明里不带数据逻辑
   assert.doesNotMatch(smart, /conversation: [\s\S]{0,200}fetch/)
 
-  // 工单审核工作台这一期不接对话浮窗（决策与追问的对象不同）
-  assert.doesNotMatch(read('jiangsuFaultWorkOrderReviewWorkbench.js'), /conversation:/)
+  assert.match(read('jiangsuFaultWorkOrderReviewWorkbench.js'), /conversation: .*station_fault_diagnosis/)
 
   // 消息整理上移到共享骨架后，项目模块只再导出，不另存一份实现
   const helpers = read('jiangsuWorkbenchConversation.js')
