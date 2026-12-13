@@ -13,7 +13,7 @@ def test_map_program_accepts_point_layer_with_lifecycle_defaults():
                     id="turn_12_pm25_high",
                     name="PM2.5 high stations",
                     layer_type="point",
-                    data={"type": "data_id", "id": "air_quality_station_hour:v1:abc123"},
+                    data={"type": "file_path", "path": "sessions/agent_session_demo/data/stations.json"},
                     geometry={
                         "type": "point",
                         "longitude_field": "longitude",
@@ -28,7 +28,7 @@ def test_map_program_accepts_point_layer_with_lifecycle_defaults():
                 )
             ],
         },
-        lineage={"source_data_ids": ["air_quality_station_hour:v1:abc123"], "turn_id": "turn_12"},
+        lineage={"source_file_paths": ["sessions/agent_session_demo/data/stations.json"], "turn_id": "turn_12"},
     )
 
     payload = program.model_dump()
@@ -46,18 +46,18 @@ def test_map_program_rejects_layer_without_data_reference():
             id="bad_layer",
             name="Bad layer",
             layer_type="point",
-            data={"type": "data_id"},
+            data={"type": "file_path"},
             geometry={"type": "point", "longitude_field": "lon", "latitude_field": "lat"},
         )
     except ValueError as exc:
-        assert "data.id is required" in str(exc)
+        assert "data.path is required for file_path references" in str(exc)
     else:
         raise AssertionError("MapLayerSpec should reject incomplete data reference")
 
 
-def test_create_point_layer_program_from_data_id():
+def test_create_point_layer_program_from_file_path():
     program = create_point_layer_program(
-        data_id="air_quality_station_hour:v1:abc123",
+        file_path="sessions/agent_session_demo/data/stations.json",
         layer_id="turn_12_pm25_high",
         name="PM2.5 high stations",
         longitude_field="longitude",
@@ -73,7 +73,10 @@ def test_create_point_layer_program_from_data_id():
     layer = payload["state"]["layers"][0]
     assert payload["type"] == "map_program"
     assert payload["state"]["view"]["fit_bounds"] is True
-    assert layer["data"]["id"] == "air_quality_station_hour:v1:abc123"
+    assert layer["data"] == {
+        "type": "file_path",
+        "path": "sessions/agent_session_demo/data/stations.json",
+    }
     assert layer["style"]["field"] == "pm25"
     assert layer["lifecycle"]["replace_policy"] == "append"
 

@@ -14,6 +14,19 @@ from app.scheduled_tasks.executor import ScheduledTaskExecutor
 from app.scheduled_tasks.storage import TaskStorage, ExecutionStorage
 
 
+class _InMemoryPersistence:
+    """会话持久化替身：本用例验证上下文连续性，不联网写会话库。"""
+
+    async def persist_agent_session(self, *args, **kwargs):
+        return True
+
+    async def publish_conversation(self, *args, **kwargs):
+        return None
+
+    async def ensure_terminal_session(self, *args, **kwargs):
+        return None
+
+
 class MockAgent:
     """模拟 ReAct Agent"""
 
@@ -92,7 +105,8 @@ async def test_scheduled_task_context_continuity():
         executor = ScheduledTaskExecutor(
             task_storage=task_storage,
             execution_storage=execution_storage,
-            agent_factory=mock_agent_factory
+            agent_factory=mock_agent_factory,
+            conversation_persistence=_InMemoryPersistence(),
         )
 
         # 一个任务就是一次完整的 Agent 执行，由 Agent 自行规划
@@ -166,7 +180,8 @@ async def test_different_tasks_different_sessions():
         executor = ScheduledTaskExecutor(
             task_storage=task_storage,
             execution_storage=execution_storage,
-            agent_factory=mock_agent_factory
+            agent_factory=mock_agent_factory,
+            conversation_persistence=_InMemoryPersistence(),
         )
 
         # 创建第一个任务

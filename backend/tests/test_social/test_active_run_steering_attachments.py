@@ -72,7 +72,7 @@ async def test_active_run_steering_preserves_document_and_image_attachments():
         },
     ]
 
-    await steering_registry.register(session_id, run_id, "social")
+    await steering_registry.register(session_id, run_id, "assistant")
     try:
         accepted = await steering_registry.add_input(
             session_id,
@@ -95,7 +95,7 @@ async def test_runtime_applies_steered_attachments_to_next_iteration_context():
     state = RunState(
         session_id=memory.session_id,
         user_query="介绍下这个项目",
-        mode="social",
+        mode="assistant",
         run_id="run-runtime-attachments",
     )
     attachments = [
@@ -150,7 +150,7 @@ async def test_plain_text_completion_drains_late_steered_attachment_before_finis
     state = RunState(
         session_id=memory.session_id,
         user_query="介绍下这个项目",
-        mode="social",
+        mode="assistant",
         run_id="run-late-attachments",
     )
     attachments = [
@@ -193,7 +193,7 @@ async def test_plain_text_completion_closes_steering_before_emitting_complete():
     state = RunState(
         session_id=memory.session_id,
         user_query="介绍下这个项目",
-        mode="social",
+        mode="assistant",
         run_id="run-closing",
     )
 
@@ -221,7 +221,7 @@ async def test_runtime_close_helper_rejects_steering_for_other_terminal_paths():
     state = RunState(
         session_id=memory.session_id,
         user_query="介绍下这个项目",
-        mode="social",
+        mode="assistant",
         run_id="run-terminal",
     )
 

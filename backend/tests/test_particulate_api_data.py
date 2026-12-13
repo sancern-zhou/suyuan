@@ -8,12 +8,18 @@
 """
 
 import asyncio
+import os
+import pytest
 import httpx
 from datetime import datetime
 from typing import Dict, Any, List
 import json
 
 
+@pytest.mark.skipif(
+    os.getenv("RUN_EXTERNAL_API_TESTS") != "1",
+    reason="需要外网生产组分接口（180.184.91.74:9093）；默认跳过，设 RUN_EXTERNAL_API_TESTS=1 显式启用",
+)
 async def test_particulate_api():
     """测试颗粒物API返回的数据格式"""
 

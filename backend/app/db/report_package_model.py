@@ -1,8 +1,11 @@
 """Database index for published report packages."""
-from sqlalchemy import Column, DateTime, Index, Integer, String
+from sqlalchemy import Column, DateTime, Index, Integer, JSON, String
 from sqlalchemy.dialects.postgresql import JSONB
 
 from app.db.database import Base
+
+# PG 用 JSONB，SQLite（测试库）回退 JSON，保证 metadata.create_all 跨方言可用
+JSONType = JSON().with_variant(JSONB, "postgresql")
 
 
 class ReportPackageDB(Base):
@@ -18,8 +21,8 @@ class ReportPackageDB(Base):
     period_end = Column(DateTime(timezone=True), nullable=True)
     status = Column(String(40), nullable=False, server_default="published")
     version = Column(Integer, nullable=False, server_default="1")
-    files = Column(JSONB, nullable=False, default=dict)
-    extra_metadata = Column("metadata", JSONB, nullable=False, default=dict)
+    files = Column(JSONType, nullable=False, default=dict)
+    extra_metadata = Column("metadata", JSONType, nullable=False, default=dict)
     created_at = Column(DateTime(timezone=True), nullable=False)
     updated_at = Column(DateTime(timezone=True), nullable=False)
 

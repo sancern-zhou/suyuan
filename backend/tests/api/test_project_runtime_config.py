@@ -14,6 +14,7 @@ def test_runtime_project_config_contains_only_public_manifest_data():
         "frontend": {
             "theme": "default",
             "brand_name": "风清气智",
+            "assistant_landing": False,
             "features": {},
             "agent_modes": [
                 "assistant",
@@ -21,10 +22,12 @@ def test_runtime_project_config_contains_only_public_manifest_data():
                 "expert",
                 "query",
                 "report",
-                "chart",
                 "board",
                 "ops",
             ],
             "agent_platform_layout": "scenes",
+            "agent_scenes": [],
+            "agent_scene_overrides": {},
+            "sidebar_agent_modes": [],
         },
     }

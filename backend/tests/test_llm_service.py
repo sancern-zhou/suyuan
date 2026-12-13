@@ -38,13 +38,11 @@ def test_agent_modes_use_the_normal_model_chains_without_multimodal_override(mon
     monkeypatch.delenv("AGNES_BASE_URL", raising=False)
     monkeypatch.delenv("AGNES_MODEL", raising=False)
     monkeypatch.delenv("AGNES_API_MODE", raising=False)
-    monkeypatch.delenv("LLM_MULTIMODAL_MODELS", raising=False)
     settings = Settings(_env_file=None)
 
     assert settings.agnes_base_url == "https://apihub.agnes-ai.com/v1"
     assert settings.agnes_model == "agnes-2.0-flash"
     assert settings.agnes_api_mode == "chat_completions"
-    assert settings.llm_multimodal_models == ""
 
 
 def test_add_cache_control_uses_explicit_system_checkpoint():
@@ -129,9 +127,11 @@ async def test_chat_anthropic_calls_messages_create_once():
 @pytest.mark.asyncio
 async def test_chat_anthropic_rebuilds_params_for_fallback_candidate(monkeypatch):
     class ProviderError(Exception):
-        status_code = 402
+        # 429 限流属于可切换候选的失败类型；billing(402) 现按账号级问题直接抛出，
+        # 本用例只验证 fallback 时重新构建 params。
+        status_code = 429
 
-    first_create = AsyncMock(side_effect=ProviderError("billing failed"))
+    first_create = AsyncMock(side_effect=ProviderError("rate limit exceeded"))
     second_create = AsyncMock(
         return_value=SimpleNamespace(
             content=[],

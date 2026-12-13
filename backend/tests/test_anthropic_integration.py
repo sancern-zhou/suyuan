@@ -19,10 +19,10 @@ async def test_planner_v3_basic():
     print("Anthropic V3 规划器集成测试")
     print("=" * 60)
 
-    # 验证配置
+    # 验证配置：Anthropic 格式已是唯一路径（use_anthropic_format 开关已移除）
     print("\n[1] 验证配置")
-    assert settings.use_anthropic_format == True
-    print("✅ USE_ANTHROPIC_FORMAT = True")
+    assert not hasattr(settings, "use_anthropic_format")
+    print("✅ Anthropic 格式为默认且唯一格式")
 
     # 测试 schema 转换
     print("\n[2] 测试 Schema 转换")

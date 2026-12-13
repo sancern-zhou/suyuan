@@ -445,19 +445,21 @@ def test_report_accepts_path_segment_ticket_without_user():
                 assert resp.status_code == 200
                 assert resp.content == b"png-bytes"
 
-                map_dir = reports_root / "xuchang_daily_review_demo"
-                map_dir.mkdir()
-                (map_dir / "report.html").write_text(
-                    "<html>map</html>", encoding="utf-8"
+                # 定时结果报告统一使用最严 CSP（不放宽 CDN/地图域），
+                # 与 session 资源的 amap 档位区分：结果预览不允许外链脚本
+                other_dir = reports_root / "another_report"
+                other_dir.mkdir()
+                (other_dir / "report.html").write_text(
+                    "<html>other</html>", encoding="utf-8"
                 )
-                records[0].report_refs = [{"kind": "report", "ref": map_dir.name}]
-                map_resp = client.get(
+                records[0].report_refs = [{"kind": "report", "ref": other_dir.name}]
+                other_resp = client.get(
                     f"/api/scheduled-tasks/results/exec-1/report/_t/{ticket}/report.html"
                 )
-                assert map_resp.status_code == 200
-                map_csp = map_resp.headers["content-security-policy"]
-                assert "https://*.amap.com" in map_csp
-                assert "https://*.autonavi.com" in map_csp
+                assert other_resp.status_code == 200
+                other_csp = other_resp.headers["content-security-policy"]
+                assert "amap.com" not in other_csp
+                assert "script-src 'self' 'unsafe-inline'" in other_csp
                 records[0].report_refs = [{"kind": "report", "ref": "report-abc"}]
 
                 # 错误票据仍拒绝

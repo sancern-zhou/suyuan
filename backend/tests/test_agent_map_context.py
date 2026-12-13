@@ -12,6 +12,8 @@ def test_agent_analyze_request_accepts_map_context_aliases():
             "session_id": "query_session_demo",
             "events": [{"type": "map_event", "event": "draw_completed"}],
         },
+        skill_ids=[],
+        context_refs=[],
     )
 
     assert request.map_context["type"] == "map_context"

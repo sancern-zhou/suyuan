@@ -1,8 +1,17 @@
 import json
+import os
+import shutil
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+
+# execute_python 只支持 bubblewrap 沙箱（Linux）；Windows/macOS 上注入代码
+# 无法执行，本文件全部用例依赖该沙箱语义。
+pytestmark = pytest.mark.skipif(
+    os.name == "nt" or shutil.which("bwrap") is None,
+    reason="execute_python 依赖 bubblewrap（Linux）沙箱",
+)
 
 from app.tools.utility import execute_python_tool as module
 from app.utils.path_config import resolve_agent_path
@@ -18,6 +27,7 @@ def session_context(directory, **kwargs):
 @pytest.mark.asyncio
 async def test_save_reload_with_read_only_parent_mount(monkeypatch, tmp_path):
     from app.agent.context import data_files
+
     registry = tmp_path / "registry"
     (registry / "images").mkdir(parents=True)
     session_dir = registry / "sessions" / "test" / "data"

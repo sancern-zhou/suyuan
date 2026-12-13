@@ -1,5 +1,6 @@
 import asyncio
 import json
+from contextlib import asynccontextmanager
 
 import pytest
 from sse_starlette import EventSourceResponse
@@ -7,6 +8,7 @@ from sse_starlette.sse import AppStatus
 
 from app.auth.models import CurrentUser
 from app.api import agent, knowledge_qa, report_generation
+from app.core.sse import create_sse_response
 from app.api.expert_deliberation import run_deliberation_stream
 from app.services.expert_deliberation import ExpertDeliberationEngine
 from app.services.expert_deliberation.schemas import (
@@ -60,28 +62,75 @@ def test_agent_stream_keeps_uuid_global_for_nested_event_generator():
     assert "uuid" not in agent.analyze_stream.__code__.co_cellvars
 
 
-def test_report_generation_uses_system_sse_response():
-    response = report_generation._stream_template_report_agent(
+def _report_raw_request():
+    class _RawRequest:
+        async def json(self):
+            return {}
+
+    return _RawRequest()
+
+
+def _report_user():
+    return CurrentUser(id="user-1", username="user", display_name="User")
+
+
+def _report_catalog():
+    class _Catalog:
+        async def find(self, session_id):
+            return None
+
+        async def register(self, **kwargs):
+            return None
+
+    return _Catalog()
+
+
+async def test_report_generation_uses_system_sse_response(monkeypatch):
+    captured = {}
+
+    async def fake_analyze_stream(request, raw_request, *, user, catalog):
+        captured["query"] = request.query
+        captured["mode"] = request.mode
+
+        async def empty():
+            if False:
+                yield b""
+
+        return create_sse_response(empty())
+
+    monkeypatch.setattr(agent, "analyze_stream", fake_analyze_stream)
+
+    response = await report_generation._stream_template_report_agent(
         template_content="# Template",
         target_time_range={"start": "2026-07-01", "end": "2026-07-15"},
+        raw_request=_report_raw_request(),
+        user=_report_user(),
+        catalog=_report_catalog(),
     )
 
     _assert_system_sse_response(response)
+    # 模板内容与 report 模式必须原样转交给 Agent 会话生命周期
+    assert captured["mode"] == "report"
+    assert "Template" in captured["query"]
 
 
 async def test_report_generation_preserves_first_and_terminal_frames(monkeypatch):
-    class FakeAgent:
-        async def analyze(self, *, user_query, manual_mode):
-            assert manual_mode == "report"
-            assert "Template" in user_query
-            yield {"type": "start", "data": {"session_id": "session-1"}}
-            yield {"type": "streaming_text", "data": {"chunk": "answer"}}
-            yield {"type": "complete", "data": {"answer": "answer", "session_id": "session-1"}}
+    async def fake_analyze_stream(request, raw_request, *, user, catalog):
+        async def source():
+            yield 'event: start\ndata: {"type":"start"}\n\n'
+            yield 'data: {"type":"streaming_text","data":{"chunk":"answer"}}\n\n'
+            yield 'event: complete\ndata: {"type":"complete"}\n\n'
 
-    monkeypatch.setattr(report_generation, "get_react_agent", lambda: FakeAgent())
-    response = report_generation._stream_template_report_agent(
+        return create_sse_response(source())
+
+    monkeypatch.setattr(agent, "analyze_stream", fake_analyze_stream)
+
+    response = await report_generation._stream_template_report_agent(
         template_content="# Template",
         target_time_range={"start": "2026-07-01", "end": "2026-07-15"},
+        raw_request=_report_raw_request(),
+        user=_report_user(),
+        catalog=_report_catalog(),
     )
 
     frames = await _collect_wire_frames(response)
@@ -184,6 +233,7 @@ async def test_agent_heartbeat_stays_out_of_wire_contract_and_persistence(monkey
 
         async def append_session_transcript(self, session):
             persisted_sessions.append(session.model_copy(deep=True))
+            return True
 
         async def delete_session(self, session_id):
             raise AssertionError("successful persistence must not roll back")
@@ -213,6 +263,14 @@ async def test_agent_heartbeat_stays_out_of_wire_contract_and_persistence(monkey
 
     monkeypatch.setattr(agent, "get_session_manager", lambda: SessionManager())
     monkeypatch.setattr(agent, "multi_expert_agent_instance", FakeAgent())
+
+    # 会话串行化用的 PG advisory lock 在单测环境不可达（无数据库），
+    # 本用例只验证 SSE 传输与持久化契约，直接放行锁。
+    @asynccontextmanager
+    async def passthrough_lock(session_id, *, wait_timeout=0):
+        yield
+
+    monkeypatch.setattr(agent, "session_advisory_lock", passthrough_lock)
 
     response = await agent.analyze_stream(
         agent.AgentAnalyzeRequest(

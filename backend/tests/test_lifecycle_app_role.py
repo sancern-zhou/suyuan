@@ -16,6 +16,10 @@ async def test_web_role_does_not_start_background_services(monkeypatch):
         return None
 
     monkeypatch.setattr(startup.settings, "app_role", "web", raising=False)
+    async def _noop_async(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(startup, "start_nacos", _noop_async)
     monkeypatch.setattr(
         startup,
         "initialize_tools_and_agents",
@@ -25,11 +29,6 @@ async def test_web_role_does_not_start_background_services(monkeypatch):
         startup,
         "start_scheduled_task_service",
         lambda: record("start_scheduled_task_service"),
-    )
-    monkeypatch.setattr(
-        startup,
-        "start_social_platform_service",
-        lambda app: record("start_social_platform_service"),
     )
     monkeypatch.setattr(
         startup,
@@ -52,7 +51,7 @@ async def test_web_role_does_not_start_background_services(monkeypatch):
         lambda: record("start_knowledge_base_services"),
     )
 
-    await startup.run_startup(SimpleNamespace())
+    await startup.run_startup(SimpleNamespace(state=SimpleNamespace()))
 
     assert calls == ["initialize_tools_and_agents", "init_database"]
 
@@ -68,6 +67,10 @@ async def test_all_role_keeps_legacy_single_process_startup(monkeypatch):
         return None
 
     monkeypatch.setattr(startup.settings, "app_role", "all", raising=False)
+    async def _noop_async(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(startup, "start_nacos", _noop_async)
     monkeypatch.setattr(
         startup,
         "initialize_tools_and_agents",
@@ -77,11 +80,6 @@ async def test_all_role_keeps_legacy_single_process_startup(monkeypatch):
         startup,
         "start_scheduled_task_service",
         lambda: record("start_scheduled_task_service"),
-    )
-    monkeypatch.setattr(
-        startup,
-        "start_social_platform_service",
-        lambda app: record("start_social_platform_service"),
     )
     monkeypatch.setattr(
         startup,
@@ -104,13 +102,12 @@ async def test_all_role_keeps_legacy_single_process_startup(monkeypatch):
         lambda: record("start_knowledge_base_services"),
     )
 
-    await startup.run_startup(SimpleNamespace())
+    await startup.run_startup(SimpleNamespace(state=SimpleNamespace()))
 
     assert calls == [
         "initialize_tools_and_agents",
-        "start_scheduled_task_service",
-        "start_social_platform_service",
         "init_database_and_fetchers",
+        "start_scheduled_task_service",
         "start_knowledge_base_services",
     ]
 
@@ -126,6 +123,10 @@ async def test_worker_role_starts_internal_social_worker_api(monkeypatch):
         return None
 
     monkeypatch.setattr(startup.settings, "app_role", "worker", raising=False)
+    async def _noop_async(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(startup, "start_nacos", _noop_async)
     monkeypatch.setattr(
         startup,
         "initialize_tools_and_agents",
@@ -135,11 +136,6 @@ async def test_worker_role_starts_internal_social_worker_api(monkeypatch):
         startup,
         "start_scheduled_task_service",
         lambda: record("start_scheduled_task_service"),
-    )
-    monkeypatch.setattr(
-        startup,
-        "start_social_platform_service",
-        lambda app: record("start_social_platform_service"),
     )
     monkeypatch.setattr(
         startup,
@@ -161,9 +157,8 @@ async def test_worker_role_starts_internal_social_worker_api(monkeypatch):
 
     assert calls == [
         "initialize_tools_and_agents",
-        "start_scheduled_task_service",
-        "start_social_platform_service",
-        "start_social_worker_api_service",
         "init_database_and_fetchers",
+        "start_scheduled_task_service",
+        "start_social_worker_api_service",
         "start_knowledge_base_services",
     ]

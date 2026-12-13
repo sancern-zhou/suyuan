@@ -30,20 +30,20 @@ class TestDataReference:
     def test_data_reference_creation(self):
         """测试创建数据引用"""
         data_ref = DataReference(
-            data_id="vocs:v1:abc123",
+            file_path="/tmp/sessions/a/data/vocs.json",
             schema="vocs"
         )
-        assert data_ref.data_id == "vocs:v1:abc123"
+        assert data_ref.file_path == "/tmp/sessions/a/data/vocs.json"
         assert data_ref.schema == "vocs"
 
     def test_data_reference_dict(self):
         """测试数据引用转字典"""
         data_ref = DataReference(
-            data_id="air_quality:v1:test",
+            file_path="/tmp/sessions/a/data/air_quality.json",
             schema="air_quality"
         )
         data_dict = data_ref.dict()
-        assert data_dict["data_id"] == "air_quality:v1:test"
+        assert data_dict["file_path"] == "/tmp/sessions/a/data/air_quality.json"
         assert data_dict["schema"] == "air_quality"
 
 
@@ -88,7 +88,7 @@ class TestVisualizationSpec:
         """测试柱状图规范"""
         spec = VisualizationSpec(
             mark="bar",
-            data=DataReference(data_id="test:v1:001", schema="vocs"),
+            data=DataReference(file_path="/tmp/sessions/a/data/test_001.json", schema="vocs"),
             encoding={
                 "x": EncodingChannel(field="species_name", type="nominal"),
                 "y": EncodingChannel(field="concentration", type="quantitative")
@@ -117,7 +117,7 @@ class TestVisualizationSpec:
         """测试饼图规范"""
         spec = VisualizationSpec(
             mark="pie",
-            data=DataReference(data_id="test:v1:002", schema="pmf_result"),
+            data=DataReference(file_path="/tmp/sessions/a/data/test_002.json", schema="pmf_result"),
             encoding={
                 "theta": EncodingChannel(field="contribution_pct", type="quantitative"),
                 "color": EncodingChannel(field="source_name", type="nominal")
@@ -130,7 +130,7 @@ class TestVisualizationSpec:
         """测试时序图规范"""
         spec = VisualizationSpec(
             mark="timeseries",
-            data=DataReference(data_id="test:v1:003", schema="air_quality"),
+            data=DataReference(file_path="/tmp/sessions/a/data/test_003.json", schema="air_quality"),
             encoding={
                 "x": EncodingChannel(field="timePoint", type="temporal"),
                 "y": EncodingChannel(field="PM2.5", type="quantitative"),
@@ -145,7 +145,7 @@ class TestVisualizationSpec:
         with pytest.raises(ValueError, match="必须包含x和y编码"):
             VisualizationSpec(
                 mark="bar",
-                data=DataReference(data_id="test:v1:004", schema="vocs"),
+                data=DataReference(file_path="/tmp/sessions/a/data/test_004.json", schema="vocs"),
                 encoding={
                     "x": EncodingChannel(field="species_name", type="nominal")
                 }
@@ -156,7 +156,7 @@ class TestVisualizationSpec:
         with pytest.raises(ValueError, match="必须包含theta或value编码"):
             VisualizationSpec(
                 mark="pie",
-                data=DataReference(data_id="test:v1:005", schema="pmf_result"),
+                data=DataReference(file_path="/tmp/sessions/a/data/test_005.json", schema="pmf_result"),
                 encoding={
                     "color": EncodingChannel(field="source_name", type="nominal")
                 }
@@ -170,7 +170,7 @@ class TestSpecToVegalite:
         """测试简单柱状图转换"""
         spec = VisualizationSpec(
             mark="bar",
-            data=DataReference(data_id="test:v1:001", schema="vocs"),
+            data=DataReference(file_path="/tmp/sessions/a/data/test_001.json", schema="vocs"),
             encoding={
                 "x": EncodingChannel(field="species_name", type="nominal"),
                 "y": EncodingChannel(field="concentration", type="quantitative")
@@ -190,7 +190,7 @@ class TestSpecToVegalite:
         """测试带聚合函数的转换"""
         spec = VisualizationSpec(
             mark="bar",
-            data=DataReference(data_id="test:v1:002", schema="air_quality"),
+            data=DataReference(file_path="/tmp/sessions/a/data/test_002.json", schema="air_quality"),
             encoding={
                 "x": EncodingChannel(field="station_name", type="nominal"),
                 "y": EncodingChannel(
@@ -215,7 +215,7 @@ class TestSpecToEcharts:
         """测试柱状图转换"""
         spec = VisualizationSpec(
             mark="bar",
-            data=DataReference(data_id="test:v1:001", schema="vocs"),
+            data=DataReference(file_path="/tmp/sessions/a/data/test_001.json", schema="vocs"),
             encoding={
                 "x": EncodingChannel(field="species_name", type="nominal"),
                 "y": EncodingChannel(field="concentration", type="quantitative")
@@ -234,7 +234,7 @@ class TestSpecToEcharts:
         """测试折线图转换"""
         spec = VisualizationSpec(
             mark="line",
-            data=DataReference(data_id="test:v1:002", schema="air_quality"),
+            data=DataReference(file_path="/tmp/sessions/a/data/test_002.json", schema="air_quality"),
             encoding={
                 "x": EncodingChannel(field="timePoint", type="temporal"),
                 "y": EncodingChannel(field="PM2.5", type="quantitative")
@@ -250,7 +250,7 @@ class TestSpecToEcharts:
         """测试饼图转换"""
         spec = VisualizationSpec(
             mark="pie",
-            data=DataReference(data_id="test:v1:003", schema="pmf_result"),
+            data=DataReference(file_path="/tmp/sessions/a/data/test_003.json", schema="pmf_result"),
             encoding={
                 "theta": EncodingChannel(field="contribution_pct", type="quantitative"),
                 "color": EncodingChannel(field="source_name", type="nominal")
@@ -272,7 +272,7 @@ class TestValidateSpec:
         """测试有效规范"""
         spec = VisualizationSpec(
             mark="bar",
-            data=DataReference(data_id="test:v1:001", schema="vocs"),
+            data=DataReference(file_path="/tmp/sessions/a/data/test_001.json", schema="vocs"),
             encoding={
                 "x": EncodingChannel(field="species_name", type="nominal"),
                 "y": EncodingChannel(field="concentration", type="quantitative")
@@ -288,7 +288,7 @@ class TestValidateSpec:
         """测试时间字段类型警告"""
         spec = VisualizationSpec(
             mark="line",
-            data=DataReference(data_id="test:v1:002", schema="air_quality"),
+            data=DataReference(file_path="/tmp/sessions/a/data/test_002.json", schema="air_quality"),
             encoding={
                 "x": EncodingChannel(field="timePoint", type="quantitative"),  # 应该是temporal
                 "y": EncodingChannel(field="PM2.5", type="quantitative")
@@ -311,7 +311,7 @@ class TestCreateSimpleSpec:
         """测试创建柱状图"""
         spec = create_simple_spec(
             mark="bar",
-            data_id="vocs:v1:abc123",
+            file_path="/tmp/sessions/a/data/vocs.json",
             schema="vocs",
             x_field="species_name",
             y_field="concentration",
@@ -327,7 +327,7 @@ class TestCreateSimpleSpec:
         """测试创建时序图"""
         spec = create_simple_spec(
             mark="line",
-            data_id="air_quality:v1:test",
+            file_path="/tmp/sessions/a/data/air_quality.json",
             schema="air_quality",
             x_field="timePoint",
             y_field="PM2.5",
@@ -346,7 +346,7 @@ class TestChartConfig:
         """测试创建图表配置"""
         spec = VisualizationSpec(
             mark="bar",
-            data=DataReference(data_id="test:v1:001", schema="vocs"),
+            data=DataReference(file_path="/tmp/sessions/a/data/test_001.json", schema="vocs"),
             encoding={
                 "x": EncodingChannel(field="species_name", type="nominal"),
                 "y": EncodingChannel(field="concentration", type="quantitative")
@@ -369,7 +369,7 @@ class TestChartConfig:
         """测试带渲染提示的配置"""
         spec = VisualizationSpec(
             mark="line",
-            data=DataReference(data_id="test:v1:002", schema="air_quality"),
+            data=DataReference(file_path="/tmp/sessions/a/data/test_002.json", schema="air_quality"),
             encoding={
                 "x": EncodingChannel(field="timePoint", type="temporal"),
                 "y": EncodingChannel(field="PM2.5", type="quantitative")
