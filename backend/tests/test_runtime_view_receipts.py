@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 
@@ -171,3 +172,81 @@ async def test_previous_round_receipt_is_not_injected_before_it_exists():
     events = [event async for event in runtime._apply_view_receipts(state)]
     assert events == []
     assert memory.session.messages == []
+
+
+@pytest.mark.asyncio
+async def test_tool_runtime_and_endpoint_close_the_loop_in_one_run(monkeypatch):
+    """可控闭环：工具登记 → 运行时等待 → 回执端点消费 → 下轮模型输入有匹配回执。"""
+    import app.agent.runtime.view_receipts as receipts_module
+    from app.api import agent as routes
+    from app.auth.models import CurrentUser
+    from app.tools.workbench.view_tool import WorkbenchViewTool
+
+    registry = ViewReceiptRegistry(store=InMemoryViewReceiptStore())
+    monkeypatch.setattr(receipts_module, "view_receipt_registry", registry)
+    import app.tools.workbench.view_tool as view_tool
+
+    monkeypatch.setattr(view_tool, "view_receipt_registry", registry)
+
+    memory = FakeMemory()
+    runtime = make_runtime(memory)
+    runtime.executor.runtime_metadata = {
+        "run_id": "run-receipts",
+        "authenticated_user_id": "alice",
+        "work_item": {
+            "workbench_id": "jiangsu-smart-event-review",
+            "subject_id": "EVT-1",
+            "review_id": "review_EVT-1",
+            "view": {
+                "instance": "a" * 32,
+                "revision": 4,
+                "version": "review_EVT-1:3:awaiting_review",
+                "following": True,
+                "nodes": ["线索A | 1700000000000 | 发生", "线索B | 1700003600000 | 处置"],
+            },
+        },
+    }
+    context = SimpleNamespace(
+        session_id=memory.session_id,
+        iteration=2,
+        runtime_metadata=dict(runtime.executor.runtime_metadata),
+    )
+
+    tool_result = await WorkbenchViewTool().execute(context=context, nodes=["线索A"], note="请放大这一段")
+    assert tool_result["success"] is True
+    request_id = tool_result["data"]["receipt_request_id"]
+
+    state = RunState(
+        session_id=memory.session_id, user_query="定位节点",
+        mode="jiangsu_smart_event_chat", run_id="run-receipts",
+    )
+    state.iteration = 3
+
+    async def browser_applies():
+        await asyncio.sleep(0.05)
+        user = CurrentUser(id="alice", username="alice", display_name="Alice")
+        catalog = SimpleNamespace(require_write=lambda *args: asyncio.sleep(0))
+        return await routes.submit_workbench_view_receipt(
+            memory.session_id,
+            routes.WorkbenchViewReceiptRequest(
+                request_id=request_id, status="applied",
+                nodes=["线索A"], window=[1700000000000, 1700003600000],
+                note_shown=True, reason="视图已更新，未提交业务操作",
+            ),
+            user, catalog,
+        )
+
+    task = asyncio.create_task(browser_applies())
+    events = [event async for event in runtime._apply_view_receipts(state)]
+    receipt_response = await task
+
+    assert receipt_response["success"] is True
+    assert receipt_response["business_object"] == "EVT-1"
+    assert events[0]["data"]["resolved"][0]["request_id"] == request_id
+    content = memory.session.receipts[0]
+    assert request_id in content
+    assert "applied" in content
+    assert "线索A" in content
+    # 回执不是用户发言，期间没有第二条用户消息。
+    assert memory.session.messages == [content]
+    assert await registry.pending_for_run("run-receipts", max_iteration=3) == []

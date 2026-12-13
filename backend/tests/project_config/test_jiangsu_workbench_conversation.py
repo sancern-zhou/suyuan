@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+import pytest
+
 from app.agent.prompts.prompt_builder import build_react_system_prompt
 from app.agent.prompts.tool_registry import get_tool_order
 from app.project_config.loader import load_project_context
@@ -16,7 +18,11 @@ EVENT_MODE = "jiangsu_smart_event_chat"
 
 WORK_ORDER_TOOLS = {
     "read_file",
-    "jiangsu_smart_event_workspace",
+    "read_session_resource",
+    "list_skills",
+    "view_skill",
+    "workbench_view",
+    "jiangsu_fetch_work_order_review_context",
     "jiangsu_fetch_fault_work_orders",
     "jiangsu_fetch_fault_work_order_detail",
     "jiangsu_fetch_review_evidence",
@@ -25,6 +31,10 @@ WORK_ORDER_TOOLS = {
 }
 EVENT_TOOLS = {
     "read_file",
+    "read_session_resource",
+    "list_skills",
+    "view_skill",
+    "workbench_view",
     "jiangsu_smart_event_workspace",
     "jiangsu_fetch_event_judgment",
     "jiangsu_fetch_station_data",
@@ -36,6 +46,8 @@ EVENT_TOOLS = {
     "jiangsu_fetch_fault_work_orders",
     "jiangsu_fetch_fault_work_order_detail",
 }
+# 项目声明的交互提问模式自动获得 ask_user_question（只提问，不代表批准业务操作）。
+INTERACTION_TOOLS = {"ask_user_question"}
 # 工作台协作只到意见草稿，正式提交、审核、派单、归档与写操作都不进交互工具面。
 FORBIDDEN_WRITE_TOOLS = {
     "submit_task_review",
@@ -74,6 +86,11 @@ def test_workbench_modes_are_registered_as_project_modes_without_navigation_card
     assert WORK_ORDER_MODE not in frontend.agent_mode_overrides
     assert EVENT_MODE not in frontend.agent_mode_overrides
     assert frontend.default_agent_mode == "ops"
+    # 运行中纠偏（引导）与结构化提问都按声明开放给两个工作台模式。
+    assert frontend.steerable_followup_modes == [WORK_ORDER_MODE, EVENT_MODE]
+    backend = context.manifest.backend
+    assert backend.steerable_modes == [WORK_ORDER_MODE, EVENT_MODE]
+    assert backend.interactive_question_modes == [WORK_ORDER_MODE, EVENT_MODE]
 
 
 def test_workbench_modes_have_independent_read_only_tool_surfaces():
@@ -84,9 +101,17 @@ def test_workbench_modes_have_independent_read_only_tool_surfaces():
     assert set(tools_by_mode[EVENT_MODE]) == EVENT_TOOLS
     assert WORK_ORDER_MODE != EVENT_MODE
     for mode, expected in ((WORK_ORDER_MODE, WORK_ORDER_TOOLS), (EVENT_MODE, EVENT_TOOLS)):
-        assert "jiangsu_smart_event_workspace" in expected
+        assert "workbench_view" in expected
         assert "read_file" in expected
         assert not (FORBIDDEN_WRITE_TOOLS & set(tools_by_mode[mode])), mode
+    # 工单不暴露事件列表/对照/任务跳转；事件侧保留只读事件查询。
+    assert "jiangsu_smart_event_workspace" not in set(tools_by_mode[WORK_ORDER_MODE])
+    assert "jiangsu_smart_event_workspace" in set(tools_by_mode[EVENT_MODE])
+    # 两个模式都只开放只读补查，不开放正式任务会话或提交工具。
+    for mode in (WORK_ORDER_MODE, EVENT_MODE):
+        assert context.manifest.backend.admin_workbench_modes[mode].kind in {
+            "fault_work_order", "smart_event"
+        }
 
     registry = create_global_tool_registry(context=context)
     registered = set(registry.list_tools())
@@ -103,7 +128,11 @@ def test_workbench_modes_load_their_prompt_and_exact_tool_order(monkeypatch):
     }
     expected_tools = {WORK_ORDER_MODE: WORK_ORDER_TOOLS, EVENT_MODE: EVENT_TOOLS}
     for mode in (WORK_ORDER_MODE, EVENT_MODE):
-        assert set(get_tool_order(mode)) == expected_tools[mode]
+        order = get_tool_order(mode)
+        assert set(order) == expected_tools[mode] | INTERACTION_TOOLS
+        # 视图工具、只读上下文工具与提问工具都在最终注入顺序里。
+        assert "workbench_view" in order
+        assert "ask_user_question" in order
         prompt = build_react_system_prompt(mode)
         assert expected_titles[mode] in prompt
         # 模式提示词是业务口径，不是工具手册；预算守卫另有全模式扫描。
@@ -183,3 +212,108 @@ def test_workbench_definitions_use_their_own_modes_and_keep_admin_scope():
     # 工作台对话不绑定正式任务会话，只声明模式与标题。
     assert "sessionId" not in work_order
     assert "sessionId" not in event
+
+
+def test_workbench_judgment_rules_are_declared_and_reachable():
+    """P0-03：专业规则从技能引用文件按需读取，SOP 只按可信 sop_id 解析。"""
+    from app.tools.jiangsu.workbench_review_context import SOP_INDEX
+
+    skills = REPO_ROOT / "projects" / "jiangsu-ops" / "skills"
+    for skill_id, section in (
+        ("fault-work-order-review", "工作台只读协作"),
+        ("smart-event-judgment", "工作台只读协作"),
+    ):
+        skill = (skills / skill_id / "SKILL.md").read_text(encoding="utf-8")
+        assert section in skill
+        assert "references/workbench-judgment-rules.md" in skill
+        rules = (skills / skill_id / "references" / "workbench-judgment-rules.md").read_text(encoding="utf-8")
+        assert len(rules) > 400
+
+    for sop_id, item in SOP_INDEX.items():
+        reference = REPO_ROOT / item["reference"]
+        assert reference.is_file(), sop_id
+        assert item["title"]
+
+    # 提示词不再承载完整 SOP 正文，只保留职责/流程/输出/边界与技能路由。
+    prompt = (PROMPT_DIR / "jiangsu_work_order_review_chat.md").read_text(encoding="utf-8")
+    assert "fault-work-order-review" in prompt
+    assert "sop_id" in prompt
+    assert "M1" not in prompt and "E1" not in prompt and "T1" not in prompt
+
+
+def test_workbench_modes_are_steerable_and_can_ask_questions(monkeypatch):
+    """P0-06：同对象同版本的运行中纠偏按声明开放，其他模式不受影响。"""
+    from app.agent.runtime.steering import is_steerable_mode
+
+    monkeypatch.setattr(settings, "project_id", "jiangsu-ops")
+    assert is_steerable_mode(WORK_ORDER_MODE) is True
+    assert is_steerable_mode(EVENT_MODE) is True
+    # 未声明的江苏模式与共享模式行为不变。
+    assert is_steerable_mode("station_fault_diagnosis") is False
+    assert is_steerable_mode("assistant") is True
+    assert is_steerable_mode("query") is False
+
+
+@pytest.mark.asyncio
+async def test_runtime_accepts_steering_for_same_work_item(monkeypatch):
+    """同对象同版本的补充说明进入当前运行；切项后的输入被拒投。"""
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(settings, "project_id", "jiangsu-ops")
+
+    import app.agent.runtime.steering as steering_module
+    from app.agent.runtime import agent_runtime as runtime_module
+    from app.agent.runtime.agent_runtime import AgentRuntime, AgentRuntimeConfig
+    from app.agent.runtime.steering import InMemorySteeringStore
+    from app.agent.runtime.types import RunState
+
+    class FakeSession:
+        def __init__(self):
+            self.messages = []
+
+        def add_user_message(self, content):
+            self.messages.append(content)
+
+        def add_assistant_message(self, content, **_kwargs):
+            self.messages.append(content)
+
+        def get_messages_for_llm(self):
+            return list(self.messages)
+
+    class FakeMemory:
+        session_id = "session-wb-steer"
+
+        def __init__(self):
+            self.session = FakeSession()
+
+        def add_iteration(self, **_kwargs):
+            return None
+
+    work_item = {"subject_id": "EVT-1", "review_id": "review_EVT-1",
+                 "view": {"instance": "a" * 32, "version": "review_EVT-1:2:awaiting_review"}}
+    executor = SimpleNamespace(runtime_metadata={"work_item": work_item})
+    runtime = AgentRuntime(AgentRuntimeConfig(
+        memory_manager=FakeMemory(), planner=object(), tool_executor=executor,
+        context_builder=object(),
+    ))
+    registry = steering_module.SteeringRegistry(store=InMemorySteeringStore())
+    monkeypatch.setattr(runtime_module, "steering_registry", registry)
+    state = RunState(session_id="session-wb-steer", user_query="研判", mode=EVENT_MODE,
+                     run_id="run-wb-steer")
+    await registry.register(state.session_id, state.run_id, state.mode)
+    await registry.add_input(state.session_id, "现场正在洒水", work_item=work_item)
+    await registry.add_input(
+        state.session_id, "另一个事件的补充",
+        work_item={"subject_id": "EVT-2", "review_id": "review_EVT-2"},
+    )
+
+    events = [event async for event in runtime._apply_steering_inputs(state)]
+
+    kinds = [event["type"] for event in events]
+    assert "steering_rejected" in kinds
+    assert "steering_applied" in kinds
+    applied = next(event for event in events if event["type"] == "steering_applied")
+    assert applied["data"]["messages"] == ["现场正在洒水"]
+    # 只有同对象的补充进入上下文；切项输入不在其中。
+    assert "【执行中用户补充】现场正在洒水" in runtime.writer.session.messages
+    assert not any("另一个事件" in message for message in runtime.writer.session.messages)

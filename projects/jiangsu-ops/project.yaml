@@ -168,6 +168,10 @@ frontend:
   # （回到综合入口）。江苏未开 assistant_landing，首页仍是「苏环智管」统筹页，由该入口进入助手。
   sidebar_agent_modes:
     - assistant
+  # 运行中补充说明可直接注入当前轮（引导）的场景模式；须与 backend.steerable_modes 同步。
+  steerable_followup_modes:
+    - jiangsu_work_order_review_chat
+    - jiangsu_smart_event_chat
   # Web 首页由“苏环智管”统筹场景承载；专业智能体保留为按需进入的二级工作区。
   agent_platform_layout: coordinator
   coordinator:
@@ -370,6 +374,7 @@ backend:
     - jiangsu_fetch_qc_run_logs
     - jiangsu_fetch_qc_monitoring_curve
     - jiangsu_fetch_review_evidence
+    - jiangsu_fetch_work_order_review_context
     - jiangsu_submit_fault_work_order_review
     - jiangsu_submit_smart_event_judgment
     # 门禁与设备台账接口工具已下线（2026-09-22）：门禁平台无数据（实测5站31天0条）；
@@ -582,6 +587,16 @@ backend:
     jiangsu_smart_event_chat:
       workbench_id: jiangsu-smart-event-review
       kind: smart_event
+  # 工作台运行中补充说明可直接注入当前轮（引导），与共享默认 assistant/office 叠加。
+  # 前端 frontend.steerable_followup_modes 必须同步声明同一组模式。
+  steerable_modes:
+    - jiangsu_work_order_review_chat
+    - jiangsu_smart_event_chat
+  # 两个工作台只读协作模式允许在决定性信息缺失时向用户提结构化问题；
+  # ask_user_question 自身仍拒绝定时任务与子代理上下文。
+  interactive_question_modes:
+    - jiangsu_work_order_review_chat
+    - jiangsu_smart_event_chat
   agent_mode_tools:
     # 助手基础工具面由共享 ASSISTANT_TOOL_NAMES 角色白名单收敛，项目声明不扩权
     # （越界项运行时静默过滤）。监测取数、运维指标、图表、知识问答等专业能力经
@@ -621,7 +636,11 @@ backend:
     # 自动研判模式继续使用各自原有的提交工具，不因本组交互模式改变。
     jiangsu_work_order_review_chat:
       - read_file
-      - jiangsu_smart_event_workspace
+      - read_session_resource
+      - list_skills
+      - view_skill
+      - workbench_view
+      - jiangsu_fetch_work_order_review_context
       - jiangsu_fetch_fault_work_orders
       - jiangsu_fetch_fault_work_order_detail
       - jiangsu_fetch_review_evidence
@@ -629,6 +648,10 @@ backend:
       - jiangsu_fetch_qc_task_status
     jiangsu_smart_event_chat:
       - read_file
+      - read_session_resource
+      - list_skills
+      - view_skill
+      - workbench_view
       - jiangsu_smart_event_workspace
       - jiangsu_fetch_event_judgment
       - jiangsu_fetch_station_data

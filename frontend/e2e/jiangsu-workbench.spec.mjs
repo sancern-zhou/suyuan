@@ -133,7 +133,7 @@ function world() {
         actor: { username: 'system' }, created_at: at(12), details: { node: '现场核查' } }
     ]
   })
-  return { records, decisions: [], feedback: [], dispatch: [], eventFeedback: [], orderQueries: [], smartQueries: [], packRequests: {}, eventRequests: {}, resultQueries: [], sessionRequests: [], resourceRequests: [], analyzeCalls: [], sessionSeq: 0 }
+  return { records, decisions: [], feedback: [], dispatch: [], eventFeedback: [], orderQueries: [], smartQueries: [], packRequests: {}, eventRequests: {}, resultQueries: [], sessionRequests: [], resourceRequests: [], analyzeCalls: [], viewReceipts: [], sessionSeq: 0 }
 }
 
 // 会话消息：用户提问、过程消息（页签不展开）、助手结论。
@@ -628,6 +628,16 @@ async function open(page, { workbench, panel, code, subject, keepDefaultDates = 
       return route.fulfill({ status: 404, json: { detail: 'video_not_found' } })
     }
 
+    // 同轮视图回执：页面把实际结果提交给受鉴权的回执接口
+    const viewReceipt = /\/agent\/([^/]+)\/workbench\/view-receipts$/.exec(pathname)
+    if (viewReceipt && route.request().method() === 'POST') {
+      const body = route.request().postDataJSON()
+      state.viewReceipts.push({ session_id: decodeURIComponent(viewReceipt[1]), ...body })
+      return json({ success: true, request_id: body.request_id,
+        session_id: decodeURIComponent(viewReceipt[1]), status: body.status,
+        business_object: 'EVT-2', run_id: 'run-e2e' })
+    }
+
     // 对话记录页签：会话消息按 sequence 倒序分页，资源目录给出会话里的图表
     const sessionMessages = /\/sessions\/(sess_[^/]+)\/messages$/.exec(pathname)
     if (sessionMessages) {
@@ -646,7 +656,7 @@ async function open(page, { workbench, panel, code, subject, keepDefaultDates = 
       state.analyzeCalls.push(body)
       const command = state.makeCommand?.(body.work_item)
       const toolEvent = command ? 'data: ' + JSON.stringify({ type: 'tool_result', data: {
-        tool_name: 'jiangsu_smart_event_workspace', tool_use_id: 'test-view',
+        tool_name: 'workbench_view', tool_use_id: 'test-view',
         result: { success: true, ui_command: command }
       } }) + '\n\n' : ''
       // 新对话在真实后端会分配新会话；夹具每次无 session_id 时也给出唯一值，
@@ -2172,6 +2182,10 @@ for (const [workbench, subject] of [
   await ask('继续')
   await expect(bar).toContainText('用户已接管')
   expect(state.analyzeCalls[1].work_item.view.receipt).toContain('视图已更新')
+  // 同轮回执：第一次命令在页面应用后回传 applied，接管后的第二次命令回传 rejected。
+  await expect.poll(() => state.viewReceipts.length).toBeGreaterThanOrEqual(2)
+  expect(state.viewReceipts[0]).toMatchObject({ status: 'applied', request_id: 'cmd-1', note_shown: true })
+  expect(state.viewReceipts[1]).toMatchObject({ status: 'rejected', request_id: 'cmd-2' })
   if (subject === 'FA-2') {
     await page.getByLabel('收起对话浮窗').click()
     await bar.getByRole('button', { name: /带入不通过原因/ }).click()

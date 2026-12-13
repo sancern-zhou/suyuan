@@ -99,42 +99,17 @@ def _normalize_filters(filters: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in normalized.items() if value}
 
 
-def workbench_view(context, nodes, note, window):
-    """Bind a reversible view proposal to this turn, never to model-supplied routing."""
-    from uuid import uuid4
+async def workbench_view(context, nodes, note, window):
+    """Legacy entry: delegate to the shared workbench view implementation.
 
-    metadata = getattr(context, "runtime_metadata", {}) or {}
-    item = metadata.get("work_item") or {}
-    view = item.get("view") or {}
+    The generic view command now belongs to the shared layer
+    (``app.tools.workbench.view_tool``) so every scenario uses the same
+    validation, receipt and expiry rules.  Kept as a function for older callers
+    and for the event workspace's ``command=workbench_view`` compatibility.
+    """
+    from app.tools.workbench.view_tool import prepare_view_command
 
-    def fail(reason):
-        return {"status": "failed", "success": False, "summary": reason}
-
-    if not view or not item.get("subject_id") or metadata.get("scheduled_task") or metadata.get("agent_depth"):
-        return fail("需要用户在当前工作台详情发起协作。")
-    if not view.get("following"):
-        return fail("用户已停止跟随，保留文字建议，不能控制视图。")
-    nodes = [] if nodes is None else nodes
-    available = {line.split(" | ", 1)[0] for line in view["nodes"]}
-    if not isinstance(nodes, list) or len(nodes) > 2 or any(
-        not isinstance(key, str) or key not in available for key in nodes
-    ):
-        return fail("请从本轮 work_item.view.nodes 选取一至两个节点编号。")
-    if window is not None and (not isinstance(window, list) or len(window) != 2 or
-                               any(type(t) is not int for t in window) or window[0] >= window[1]):
-        return fail("时间窗须为递增的两个毫秒时间戳。")
-    if note is not None and (not isinstance(note, str) or len(note) > 500):
-        return fail("意见草稿限 500 字。")
-    if not nodes and not window and not (note or "").strip():
-        return fail("至少提供节点、时间窗或意见草稿之一。")
-    command = {
-        "type": "workbench_view", "subject": item["subject_id"], "request": uuid4().hex,
-        **{key: view[key] for key in ("instance", "revision", "version")},
-        "nodes": nodes, "note": (note or "").strip(), "window": window,
-    }
-    return {"status": "success", "success": True, "ui_command": command,
-            "data": {"ui_command": command},
-            "summary": "已生成视图请求，未确认页面是否应用。下一轮查看 view.receipt。草稿未经审核，未写业务系统。"}
+    return await prepare_view_command(context, nodes, note, window)
 
 
 class JiangsuSmartEventWorkspaceTool(LLMTool):
@@ -277,7 +252,7 @@ class JiangsuSmartEventWorkspaceTool(LLMTool):
     ) -> dict[str, Any]:
         command = str(command or "").strip()
         if command == "workbench_view":
-            return workbench_view(context, nodes, note, window)
+            return await workbench_view(context, nodes, note, window)
         if command not in COMMANDS:
             return {"status": "failed", "success": False, "summary": f"不支持的事件工作区命令：{command}"}
         if command == "open_event_detail" and not str(event_id or "").strip():

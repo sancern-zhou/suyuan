@@ -116,17 +116,41 @@ export function useTimelineCollaboration(timeline, wb = inject(WORKBENCH_CONTEXT
     status.value = text
     receipt.value = [command.request, text, selection.value, span(viewRange.value)].join(' | ').slice(0, 600)
   }
+  function receiptOf(command, status, reason, extra = {}) {
+    return {
+      status,
+      reason,
+      nodes: extra.nodes || [],
+      window: extra.window || null,
+      note_shown: extra.note_shown === true,
+      instance: command.instance,
+      revision: command.revision,
+      version: command.version
+    }
+  }
   async function apply(command) {
     if (command.instance !== instance || command.subject !== subject || !command.request ||
-        seen.has(command.request) || slot.value !== binding) return
+        seen.has(command.request) || slot.value !== binding) return null
     seen.add(command.request)
     if (seen.size > 128) seen.delete(seen.values().next().value)
-    if (!live.value) return report(command, '当前项不在有效队列，未应用')
-    if (!following.value) return report(command, '用户已接管，未应用')
+    if (!live.value) {
+      report(command, '当前项不在有效队列，未应用')
+      return receiptOf(command, 'stale', '当前工作项不在有效队列')
+    }
+    if (!following.value) {
+      report(command, '用户已接管，未应用')
+      return receiptOf(command, 'rejected', '用户已接管视图')
+    }
     if (command.revision !== revision.value || command.version !== version.value ||
-        wb.currentItem?.subjectId !== subject) return report(command, '选区或审核版本已变更，未应用')
+        wb.currentItem?.subjectId !== subject) {
+      report(command, '选区或审核版本已变更，未应用')
+      return receiptOf(command, 'stale', '选区或审核版本已变更')
+    }
     const plan = planView(events.value, range.value, command)
-    if (plan.error) return report(command, plan.error)
+    if (plan.error) {
+      report(command, plan.error)
+      return receiptOf(command, 'not_found', plan.error)
+    }
     if (plan.zoom) {
       zoomChoice.value = plan.zoom
       if (!plan.nodes.length) {
@@ -145,8 +169,15 @@ export function useTimelineCollaboration(timeline, wb = inject(WORKBENCH_CONTEXT
       note.value = command.note
     }
     await nextTick()
-    if (slot.value !== binding || revision.value !== command.revision) return
+    if (slot.value !== binding || revision.value !== command.revision) {
+      return receiptOf(command, 'stale', '应用过程中选区已变更')
+    }
     report(command, '视图已更新，未提交业务操作')
+    return receiptOf(command, 'applied', '视图已更新，未提交业务操作', {
+      nodes: plan.nodes.map(node => nodeKey(node)),
+      window: plan.zoom ? [plan.zoom.start, plan.zoom.end] : null,
+      note_shown: Boolean(command.note)
+    })
   }
   const binding = { subject, snapshot, apply, tool: 'jiangsu_smart_event_workspace' }
   slot.value = binding
