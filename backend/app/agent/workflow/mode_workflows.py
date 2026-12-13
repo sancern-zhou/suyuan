@@ -312,6 +312,11 @@ def render_phase_prompt(
         f"这是本阶段第 {attempt}/{phase.max_attempts} 次机会，剩余 {remaining} 次。"
         "运行时只暴露本阶段允许的工具，并负责推进阶段；不要自行重复或回退阶段。"
     )
+    if phase.allowed_tools:
+        # 与运行时注入的 tool schema 对齐：把本阶段允许的工具名显式写进提示，
+        # 避免模型凭记忆调用其它阶段已消失的工具（会被运行时拦截成固定工作流
+        # 越权错误，既浪费一轮又污染评测错误率）。
+        prompt += "本阶段可见工具：" + "、".join(phase.allowed_tools) + "。"
     if not phase.allowed_tools:
         if has_submit_result:
             # 交付阶段由调用方动态注入 submit_result：它不是"空工具"阶段，

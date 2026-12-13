@@ -346,3 +346,29 @@ async def test_describe_unknown_cube_suggests_close_matches():
     assert result["success"] is False
     assert "SsfbCityRanking" in result["summary"]
     assert "describe_cube='cubes'" in result["summary"]
+
+
+def test_dimension_passed_as_measure_gives_targeted_guidance():
+    """把维度当度量时，错误要直说"是维度不是度量"，不要又把同名维度推荐回来。"""
+    cube = "SsfbCityDay"
+    part = CATALOG[cube]
+    dimension = part["dimensions"][0]["name"]
+    tool = XuchangCubeMetricsTool()
+
+    _, error = tool._validate([f"{cube}.{dimension}"], [], None, [])
+
+    assert "是维度不是度量" in error
+    assert "dimensions" in error
+    assert "不在语义目录中" not in error
+
+
+def test_measure_passed_as_dimension_gives_targeted_guidance():
+    cube = "SsfbCityDay"
+    part = CATALOG[cube]
+    measure = part["measures"][0]["name"]
+    tool = XuchangCubeMetricsTool()
+
+    _, error = tool._validate([f"{cube}.{measure}"], [f"{cube}.{measure}"], None, [])
+
+    assert "是度量不是维度" in error
+    assert "measures" in error

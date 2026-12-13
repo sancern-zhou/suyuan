@@ -178,12 +178,15 @@ def _county_alerts(
     regional_max = (regional or {}).get("max_value")
     for item in items:
         row = item["row"]
+        station_type = str(row.get("StationType") or row.get("station_type") or "").strip()
         if item["equipment_reason"] is None and (
             item["value"] < minimum_concentration
             or item["level"] < 2
             or item["level_difference"] < config.min_level_difference
             or item["absolute_difference"] < config.min_absolute_difference
             or item["relative_difference"] < item["relative_threshold"]
+            # 省控站数量少，区内相对离群易反复触发；未达中度及以上不外发。
+            or (station_type == "shengkong" and item["level"] < config.shengkong_min_level)
             or not _is_persistent(
                 rows, station_id=_station_id(row), column=column,
                 hour=hour, hours=config.consecutive_hours, minimum=minimum_concentration,

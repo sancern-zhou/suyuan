@@ -56,6 +56,14 @@ class Settings(BaseSettings):
             "False restores full resident schemas even for opted-in modes"
         ),
     )
+    agent_tool_result_dedup_enabled: bool = Field(
+        default=True,
+        description=(
+            "Reuse a successful deterministic read tool result when the exact "
+            "same (tool, args) is called again inside one agent run; prevents "
+            "redundant SQL/file/python calls from re-burning rounds and context"
+        ),
+    )
     sse_heartbeat_interval_seconds: float = Field(
         default=15.0,
         gt=0,

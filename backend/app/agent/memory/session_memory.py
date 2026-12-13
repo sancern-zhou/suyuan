@@ -35,7 +35,10 @@ MAX_TOOL_RESULT_JSON_CHARS = 20_000
 # to the model verbatim (the tool's own output limits bound them). Only stale
 # turns fall back to the compacted history form. A per-request budget keeps
 # multi-read runs from flooding the context; oldest results downgrade first.
-MAX_FRESH_TOOL_RESULT_CHARS = 48_000
+# 总预算从 48K 收紧到 32K：轨迹评测显示工具结果占请求 55%（大请求 p90 95%），
+# 多结果轮次是主要膨胀源。单结果帽保持 24K 不动——它是"降级悬崖"阈值，再降会
+# 让单条大结果退化成 2K 预览。只让更早的多余结果降级是最小风险的收口。
+MAX_FRESH_TOOL_RESULT_CHARS = 32_000
 MAX_FRESH_SINGLE_TOOL_RESULT_CHARS = 24_000
 # 新鲜窗口之外（历史更早处）的超大工具结果块收缩为存根的阈值
 STALE_RESULT_KEEP_CHARS = 4_000

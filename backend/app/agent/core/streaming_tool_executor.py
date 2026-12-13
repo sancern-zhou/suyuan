@@ -17,6 +17,7 @@ StreamingToolExecutor - 流式工具执行器
 """
 
 import asyncio
+import hashlib
 import json
 import structlog
 from typing import Dict, Any, List, Optional
@@ -26,6 +27,22 @@ from enum import Enum
 from app.agent.core.tool_result import result_envelope_indicates_error
 
 logger = structlog.get_logger()
+
+# 同运行内可安全复用结果的确定性只读工具：相同 (tool, args) 再次出现时直接
+# 返回上次成功结果，不重复取数/执行。副作用型工具（委派、推送、写文件、
+# 终态提交、轮询类状态查询）严格排除，避免把"确实需要重跑"的调用误短路。
+DEDUPE_SAFE_TOOLS = frozenset({
+    "read_file", "grep", "glob", "search_files", "list_directory",
+    "list_session_resources", "read_session_resource",
+    "execute_crawler_sql_query", "execute_sql_query", "execute_postgres_sql_query",
+    "xuchang_cube_metrics", "xuchang_station_catalog",
+    "query_airdata_platform", "query_xcai_city_history",
+    "execute_python", "web_search", "web_fetch",
+})
+# 单条缓存结果的序列化上限：大结果走文件/外置，不常驻内存。
+MAX_DEDUPE_RESULT_CHARS = 64_000
+MAX_DEDUPE_ENTRIES = 128
+DEDUPE_HIT_NOTE = "[同轮已执行过完全相同的调用，复用上次成功结果，未重复执行] "
 
 
 class ToolStatus(Enum):
@@ -112,6 +129,7 @@ class StreamingToolExecutor:
         loop_guard: Optional[Any] = None,
         concurrency_safe_tools: Optional[frozenset] = None,
         max_concurrency: int = 10,
+        result_cache: Optional[Dict[str, Dict[str, Any]]] = None,
     ):
         """
         Args:
@@ -126,6 +144,8 @@ class StreamingToolExecutor:
         self.loop_guard = loop_guard
         self.concurrency_safe_tools = concurrency_safe_tools or DEFAULT_CONCURRENCY_SAFE_TOOLS
         self.max_concurrency = max_concurrency
+        # 运行级结果缓存（由 runtime 注入，跨本运行的多轮共享；None=不启用）。
+        self.result_cache = result_cache
 
         # 执行中的工具列表（保持添加顺序）
         self._executions: List[ToolExecution] = []
@@ -154,6 +174,49 @@ class StreamingToolExecutor:
 
         # 3. 默认不安全
         return False
+
+    def _dedupe_key(self, tool_name: str, tool_input: Dict[str, Any]) -> Optional[str]:
+        """确定性只读工具的调用指纹；非白名单工具返回 None（不缓存/不复用）。"""
+        if self.result_cache is None or tool_name not in DEDUPE_SAFE_TOOLS:
+            return None
+        try:
+            raw = json.dumps(
+                {"tool": tool_name, "args": tool_input or {}},
+                ensure_ascii=False,
+                sort_keys=True,
+                default=str,
+            )
+        except (TypeError, ValueError):
+            return None
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+    def _cached_result(
+        self, tool_name: str, tool_input: Dict[str, Any]
+    ) -> Optional[Dict[str, Any]]:
+        key = self._dedupe_key(tool_name, tool_input)
+        if key is None or self.result_cache is None:
+            return None
+        return self.result_cache.get(key)
+
+    def _remember_result(
+        self, tool_name: str, tool_input: Dict[str, Any], result: Any
+    ) -> None:
+        """记住成功的确定性只读结果供本运行后续相同调用复用（失败不缓存）。"""
+        key = self._dedupe_key(tool_name, tool_input)
+        if key is None or not isinstance(result, dict):
+            return
+        if result_envelope_indicates_error(result) or result.get("success") is False:
+            return
+        if self.result_cache is None or len(self.result_cache) >= MAX_DEDUPE_ENTRIES:
+            return
+        try:
+            size = len(json.dumps(result, ensure_ascii=False, default=str))
+        except (TypeError, ValueError):
+            return
+        if size > MAX_DEDUPE_RESULT_CHARS:
+            return
+        # 浅拷贝：后续运行时可能给当前结果对象补字段，不能污染缓存副本。
+        self.result_cache[key] = dict(result)
 
     def addTool(
         self,
@@ -188,6 +251,27 @@ class StreamingToolExecutor:
                 summary=guarded.get("summary") if isinstance(guarded, dict) else None,
                 total_executions=len(self._executions),
             )
+
+        # 同运行内相同 (tool, args) 的确定性只读调用直接复用上次成功结果，
+        # 不再重复执行（轨迹评测里的"冗余调用"主要来源）。
+        cached = self._cached_result(tool_name, tool_input)
+        if cached is not None:
+            reused = dict(cached)
+            reused["summary"] = DEDUPE_HIT_NOTE + str(reused.get("summary") or "")
+            reused["deduplicated_reuse"] = True
+            self.addCompletedTool(
+                tool_use_id=tool_use_id,
+                tool_name=tool_name,
+                tool_input=tool_input,
+                result=reused,
+            )
+            logger.info(
+                "streaming_tool_cache_hit",
+                tool_name=tool_name,
+                tool_use_id=tool_use_id[:12],
+                total_executions=len(self._executions),
+            )
+            return
 
         # ⚠️ 检测并发 call_sub_agent 调用，强制 session 隔离
         if tool_name == "call_sub_agent":
@@ -309,6 +393,7 @@ class StreamingToolExecutor:
             )
 
             execution.mark_completed(result)
+            self._remember_result(execution.tool_name, execution.tool_input, result)
 
             logger.info(
                 "streaming_tool_completed",

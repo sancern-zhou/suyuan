@@ -451,5 +451,82 @@ def test_parse_accumulated_blocks_with_thinking():
     assert result["action"]["type"] == "TOOL_CALL"
 
 
+# === 运行级确定性只读结果缓存（冗余调用短路） ===
+
+@pytest.mark.asyncio
+async def test_result_cache_reuses_identical_read_call():
+    calls = []
+
+    async def mock_execute(tool_name, tool_args, tool_call_id, iteration):
+        calls.append(tool_name)
+        return {"success": True, "summary": f"run {len(calls)}", "data": [1, 2, 3]}
+
+    mock_executor = MagicMock()
+    mock_executor.execute_tool_with_retry = mock_execute
+    result_cache = {}
+    streaming_executor = StreamingToolExecutor(
+        tool_executor=mock_executor,
+        tool_registry={},
+        result_cache=result_cache,
+    )
+
+    streaming_executor.addTool("toolu_001", "execute_crawler_sql_query", {"sql": "SELECT 1"}, 1)
+    async for _ in streaming_executor.getRemainingResults():
+        pass
+
+    # 完全相同 (tool, args) 的第二次调用不再执行，直接复用上次结果
+    streaming_executor.addTool("toolu_002", "execute_crawler_sql_query", {"sql": "SELECT 1"}, 2)
+    results = []
+    async for result in streaming_executor.getRemainingResults():
+        results.append(result)
+
+    assert calls == ["execute_crawler_sql_query"]
+    assert len(results) == 1
+    assert results[0]["result"]["deduplicated_reuse"] is True
+    assert results[0]["result"]["summary"].startswith(_ste.DEDUPE_HIT_NOTE)
+
+
+@pytest.mark.asyncio
+async def test_result_cache_ignores_side_effect_and_failed_calls():
+    calls = []
+
+    async def mock_execute(tool_name, tool_args, tool_call_id, iteration):
+        calls.append(tool_name)
+        if tool_name == "execute_python":
+            return {"success": False, "error": "boom"}
+        return {"success": True, "summary": "ok"}
+
+    mock_executor = MagicMock()
+    mock_executor.execute_tool_with_retry = mock_execute
+    streaming_executor = StreamingToolExecutor(
+        tool_executor=mock_executor,
+        tool_registry={},
+        result_cache={},
+    )
+
+    # 副作用/委派类工具不进缓存
+    streaming_executor.addTool("toolu_001", "call_sub_agent", {"goal": "x"}, 1)
+    streaming_executor.addTool("toolu_002", "call_sub_agent", {"goal": "x"}, 2)
+    async for _ in streaming_executor.getRemainingResults():
+        pass
+    assert calls.count("call_sub_agent") == 2
+
+    # 失败结果不缓存：第二次仍会真正执行
+    streaming_executor.addTool("toolu_003", "execute_python", {"code": "raise"}, 3)
+    streaming_executor.addTool("toolu_004", "execute_python", {"code": "raise"}, 4)
+    async for _ in streaming_executor.getRemainingResults():
+        pass
+    assert calls.count("execute_python") == 2
+
+
+def test_result_cache_disabled_when_none():
+    executor = StreamingToolExecutor(
+        tool_executor=MagicMock(),
+        tool_registry={},
+        result_cache=None,
+    )
+    assert executor._dedupe_key("read_file", {"path": "/tmp/x"}) is None
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

@@ -11,8 +11,10 @@ import pytest
 
 from app.scenarios.xuchang_station_deviation.alert_notification import (
     _collect_media,
+    build_station_alert_evidence,
     compose_station_alert_fallback_message,
     compose_station_alert_message,
+    render_station_alert_message,
     run_station_alert_workflow,
 )
 
@@ -568,6 +570,150 @@ def test_collect_media_deduplicates_and_keeps_existing_files(tmp_path):
     assert _collect_media(package) == [str(existing)]
 
 
+def test_build_evidence_omits_qc_without_hits():
+    evidence = build_station_alert_evidence(_package([
+        {"alert": _deviation_alert(), "evidence": _deviation_evidence()},
+    ]))
+
+    assert "qc" not in evidence
+    assert evidence["granularity"] == "5分钟数据"
+    assert evidence["station_names"] == ["开发区"]
+    assert evidence["pollutants"] == ["NO2"]
+
+
+def test_build_evidence_includes_qc_only_for_alert_station_and_pollutant():
+    evidence_pack = _deviation_evidence()
+    evidence_pack["computed_indicators"]["station_5min_process"]["marked_quality_records"] = [
+        {"time": "2026-09-13T12:00:00+08:00", "station_id": "1003A", "mark": "质控"},
+        {"time": "2026-09-13T12:00:00+08:00", "station_id": "1005A", "mark": "质控"},
+    ]
+    evidence = build_station_alert_evidence(_package([
+        {"alert": _deviation_alert(), "evidence": evidence_pack},
+    ]))
+
+    assert evidence["qc"] == [{
+        "station_name": "开发区",
+        "pollutant": "NO2",
+        "record_count": 1,
+        "latest_time": "09-13 12:00",
+    }]
+
+
+def test_build_evidence_mr_summarizes_count_and_peak_without_per_station_rise():
+    alert = _deviation_alert(
+        target_pollutant="PM2.5",
+        station_id="1012A",
+        station_name="望田路111号",
+        station_value=122.0,
+        rule_type="multi_station_rise",
+        rule="multi_station_rise",
+        detail={
+            "path": "co_rise",
+            "involved_stations": [
+                {"station_id": "1012A", "station_name": "望田路111号",
+                 "station_value": 122.0, "baseline": 119.0, "rise": 3.0},
+                {"station_id": "1005A", "station_name": "市一中",
+                 "station_value": 120.0, "baseline": 117.0, "rise": 3.0},
+                {"station_id": "1008A", "station_name": "许昌学院",
+                 "station_value": 115.0, "baseline": 114.0, "rise": 1.0},
+            ],
+        },
+    )
+    evidence = build_station_alert_evidence(_package([
+        {"alert": alert, "evidence": _deviation_evidence()},
+    ]))
+    item = evidence["alerts"][0]
+
+    assert item["involved_station_count"] == 3
+    assert item["peak_station_name"] == "望田路111号"
+    assert item["peak_station_value"] == "122.0"
+    assert item["involved_station_names"] == ["望田路111号", "市一中", "许昌学院"]
+    assert "baseline" not in item and "rise" not in item
+    serialized = json.dumps(evidence, ensure_ascii=False)
+    assert "较基线" not in serialized
+    assert '"rise": 1.0' not in serialized
+
+
+def test_build_evidence_drops_trivial_baseline_delta():
+    alert = _deviation_alert(
+        rule_type="sudden_rise",
+        rule="sudden_rise",
+        station_value=120.0,
+        detail={"baseline": 119.0, "delta": 1.0},
+    )
+    evidence = build_station_alert_evidence(_package([
+        {"alert": alert, "evidence": _deviation_evidence()},
+    ]))
+    item = evidence["alerts"][0]
+
+    assert "baseline" not in item and "delta" not in item
+
+
+def test_build_evidence_keeps_material_baseline_delta():
+    alert = _deviation_alert(
+        target_pollutant="CO",
+        rule_type="sudden_rise",
+        rule="sudden_rise",
+        station_value=1.7,
+        detail={"baseline": 0.9, "delta": 0.8},
+    )
+    evidence = build_station_alert_evidence(_package([
+        {"alert": alert, "evidence": _deviation_evidence()},
+    ]))
+    item = evidence["alerts"][0]
+
+    assert item["baseline"] == "0.9"
+    assert item["delta"] == "0.8"
+
+
+class _FakeLLM:
+    def __init__(self, text: str):
+        self.text = text
+        self.system = None
+        self.request = None
+
+    async def chat_anthropic(self, messages, *, system=None, **_kwargs):
+        self.system = system
+        self.request = messages[0]["content"]
+        return {"content": [{"type": "text", "text": self.text}]}
+
+    def clean_thinking_tags(self, text: str) -> str:
+        return text
+
+
+def test_render_station_alert_message_is_compact_and_omits_qc_when_absent():
+    llm = _FakeLLM(
+        "2026年09月13日12时，开发区NO2实测35.0微克/立方米，明显高于周边5站均值19.4，"
+        "西南偏南风、风速0.8米/秒。请重点排查上风向及站点周边污染源。"
+    )
+    message = asyncio.run(render_station_alert_message(
+        _package([{"alert": _deviation_alert(), "evidence": _deviation_evidence()}]),
+        llm=llm,
+    ))
+
+    assert message.startswith("【浓度告警】")
+    assert message.count("【浓度告警】") == 1
+    assert '"qc"' not in llm.request
+    assert "无质控" not in message
+    assert "质控" not in message
+
+
+def test_render_station_alert_message_passes_qc_evidence_when_present():
+    evidence_pack = _deviation_evidence()
+    evidence_pack["computed_indicators"]["station_5min_process"]["marked_quality_records"] = [
+        {"time": "2026-09-13T12:00:00+08:00", "station_id": "1003A", "mark": "质控"},
+    ]
+    llm = _FakeLLM("【浓度告警】开发区NO2偏高，相关时段存在质控标记，须与污染事实区分。")
+    message = asyncio.run(render_station_alert_message(
+        _package([{"alert": _deviation_alert(), "evidence": evidence_pack}]),
+        llm=llm,
+    ))
+
+    assert message.startswith("【浓度告警】")
+    assert '"qc"' in llm.request
+    assert '"record_count": 1' in llm.request
+
+
 def test_run_station_alert_workflow_delivers_composed_notice(tmp_path, monkeypatch):
     evidence_path = tmp_path / "episode.evidence.json"
     chart = tmp_path / "chart.png"
@@ -609,7 +755,12 @@ def test_run_station_alert_workflow_delivers_composed_notice(tmp_path, monkeypat
     execution = SimpleNamespace(execution_id="exec-1")
     event = SimpleNamespace(payload={"evidence_package_path": str(evidence_path)})
 
-    result = asyncio.run(run_station_alert_workflow(task=task, execution=execution, event=event))
+    async def _render(pkg):
+        return compose_station_alert_message(pkg)
+
+    result = asyncio.run(run_station_alert_workflow(
+        task=task, execution=execution, event=event, message_renderer=_render,
+    ))
 
     expected_message = compose_station_alert_message(package)
     assert delivered["user_ids"] == ["app:android:android_demo"]

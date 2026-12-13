@@ -157,16 +157,20 @@ class XuchangTownHighValueAlertFetcher(DataFetcher):
         # 只处理刚入库的完整小时；补跑旧数据/迟到任务不重复翻旧账。
         if now - timedelta(hours=self.config.latest_hour_max_age_hours) > hour:
             return {"status": "stale", "hour": hour.isoformat(), "sent": 0}
-        # 同小时重跑保持原幂等语义；跨小时同站同因子走 24/6 小时冷却。
+        day = now.strftime("%Y-%m-%d")
+        hour_key = f"{hour:%Y%m%d%H}"
+        # 同小时重跑保持幂等；设备异常单独放行。高值冷却改为逐站判断，
+        # 避免告警站组合变化时整组重新计时导致同一站反复外发。
         groups = [
             group for group in groups
             if not self.state.already_sent(group["group_id"])
             or any(item["equipment_suspected"] for item in group["alerts"])
-            or bool(group["stations"]) and self.state.in_cooldown(
-                "high_value::" + ",".join(sorted(item["station_id"] for item in group["stations"]))
-                + f"::{group['pollutant']}", now, hours=self.config.high_value_cooldown_hours,
-            )
         ]
+        # 同小时同站等级始终参与跨因子去重；补报额外按区县级去重。
+        sent_station_levels = self.state.sent_station_levels(hour_key)
+        sent_county_levels = (
+            self.state.sent_county_levels(hour_key) if self.phase == SHENGKONG else {}
+        )
         weather_loaded = False
         weather: dict[str, Any] = {}
         sent = 0
@@ -188,23 +192,60 @@ class XuchangTownHighValueAlertFetcher(DataFetcher):
                     equipment_cooled = True
                     continue
                 equipment_items.append((item, cooldown_key))
+            cooled_down += int(equipment_cooled)
             stations = group["stations"]
-            high_value_key = "high_value::" + ",".join(sorted(
-                item["station_id"] for item in stations
-            )) + f"::{group['pollutant']}"
-            high_value_cooled = bool(stations) and self.state.in_cooldown(
-                high_value_key, now, hours=self.config.high_value_cooldown_hours
-            )
-            cooled_down += int(equipment_cooled) + int(high_value_cooled)
-            if not equipment_items and (not stations or group["out_of_scope"] or high_value_cooled):
-                if equipment_cooled or high_value_cooled:
+            # 区域性大范围污染沿用既有口径：不推送单站高值（设备异常仍单独发）。
+            if not equipment_items and group["out_of_scope"] and stations:
+                self.state.record(group["group_id"], "regional_pollution_skipped", {
+                    "station_count": len(stations),
+                    "station_ids": [item["station_id"] for item in stations],
+                })
+                continue
+            pollutant = group["pollutant"]
+            eligible: list[dict[str, Any]] = []
+            skipped_cooldown = skipped_same_hour = skipped_quota = 0
+            same_hour_ids: list[str] = []
+            quota_ids: list[str] = []
+            for item in stations:
+                station_id = str(item["station_id"])
+                county = str(item.get("county_name") or "").strip()
+                level = int(item.get("level") or 0)
+                if self.state.in_cooldown(
+                    f"high_value::{station_id}::{pollutant}", now,
+                    hours=self.config.high_value_cooldown_hours,
+                ):
+                    skipped_cooldown += 1
+                    continue
+                if level <= sent_station_levels.get(station_id, -1):
+                    skipped_same_hour += 1
+                    same_hour_ids.append(station_id)
+                    continue
+                if county and self.phase == SHENGKONG and level <= sent_county_levels.get(county, -1):
+                    skipped_same_hour += 1
+                    same_hour_ids.append(station_id)
+                    continue
+                if self.state.push_count(day, "stations", station_id) >= self.config.site_daily_quota:
+                    skipped_quota += 1
+                    quota_ids.append(station_id)
+                    continue
+                if county and self.state.push_count(day, "counties", county) >= self.config.county_daily_quota:
+                    skipped_quota += 1
+                    quota_ids.append(station_id)
+                    continue
+                eligible.append(item)
+            cooled_down += skipped_cooldown
+            if not equipment_items and not eligible:
+                if skipped_cooldown:
                     self.state.record(group["group_id"], "cooldown_skipped", {
-                        "equipment": equipment_cooled, "high_value": high_value_cooled,
+                        "equipment": equipment_cooled, "station_count": skipped_cooldown,
                     })
-                elif group["out_of_scope"] and stations:
-                    self.state.record(group["group_id"], "regional_pollution_skipped", {
-                        "station_count": len(stations),
-                        "station_ids": [item["station_id"] for item in stations],
+                elif skipped_same_hour:
+                    self.state.record(group["group_id"], "same_hour_skipped", {
+                        "station_ids": same_hour_ids,
+                    })
+                elif skipped_quota:
+                    self.state.record(group["group_id"], "quota_skipped", {
+                        "station_ids": quota_ids,
                     })
                 continue
             try:
@@ -250,17 +291,9 @@ class XuchangTownHighValueAlertFetcher(DataFetcher):
                     "station_id": item["station_id"], "pollutant": group["pollutant"],
                 })
                 equipment_sent += 1
-            stations = group["stations"]
-            if not stations:
+            if not eligible:
                 continue
             if self.state.already_sent(group["group_id"]):
-                continue
-            if group["out_of_scope"] or high_value_cooled:
-                if not high_value_cooled:
-                    self.state.record(group["group_id"], "regional_pollution_skipped", {
-                        "station_count": len(stations),
-                        "station_ids": [item["station_id"] for item in stations],
-                    })
                 continue
             if not weather_loaded:
                 weather = await load_weather_evidence(
@@ -268,29 +301,53 @@ class XuchangTownHighValueAlertFetcher(DataFetcher):
                     lookback_hours=self.config.weather_lookback_hours,
                 )
                 weather_loaded = True
-            deliveries = [stations]
-            for selected in deliveries:
-                message = await self.message_renderer({**group, "stations": selected}, weather)
-                record = self.enqueue(
-                    "town_high_value",
-                    message,
-                    media=[media],
-                    metadata={
-                        "group_id": group["group_id"],
-                        "hour": hour.isoformat(),
-                        "pollutant": group["pollutant"],
-                        "station_ids": ",".join(item["station_id"] for item in selected),
-                    },
+            render_group = {
+                **group,
+                "stations": eligible,
+                "alert_scope": _alert_scope({**group, "alerts": eligible}, self.phase),
+            }
+            message = await self.message_renderer(render_group, weather)
+            record = self.enqueue(
+                "town_high_value",
+                message,
+                media=[media],
+                metadata={
+                    "group_id": group["group_id"],
+                    "hour": hour.isoformat(),
+                    "pollutant": pollutant,
+                    "station_ids": ",".join(item["station_id"] for item in eligible),
+                },
+            )
+            station_levels = {
+                str(item["station_id"]): int(item.get("level") or 0) for item in eligible
+            }
+            county_levels: dict[str, int] = {}
+            for item in eligible:
+                county = str(item.get("county_name") or "").strip()
+                if county:
+                    county_levels[county] = max(
+                        county_levels.get(county, -1), int(item.get("level") or 0)
+                    )
+            self.state.record(group["group_id"], "sent", {
+                "station_ids": [item["station_id"] for item in eligible],
+                "station_levels": station_levels,
+                "county_levels": county_levels,
+                "message_id": (record or {}).get("id"),
+            })
+            for item in eligible:
+                station_id = str(item["station_id"])
+                level = int(item.get("level") or 0)
+                self.state.mark_cooldown(f"high_value::{station_id}::{pollutant}", now, {
+                    "station_id": station_id, "pollutant": pollutant,
+                })
+                self.state.increment_push(day, "stations", station_id)
+                sent_station_levels[station_id] = max(
+                    sent_station_levels.get(station_id, -1), level
                 )
-                self.state.record(group["group_id"], "sent", {
-                    "station_ids": [item["station_id"] for item in selected],
-                    "message_id": (record or {}).get("id"),
-                })
-                self.state.mark_cooldown(high_value_key, now, {
-                    "station_ids": [item["station_id"] for item in selected],
-                    "pollutant": group["pollutant"],
-                })
-                sent += 1
+            for county, level in county_levels.items():
+                self.state.increment_push(day, "counties", county)
+                sent_county_levels[county] = max(sent_county_levels.get(county, -1), level)
+            sent += 1
         if not processed:
             return {"status": "no_alert_or_duplicate", "phase": self.phase, "hour": hour.isoformat(), "sent": 0, "equipment_sent": 0, "cooled_down": 0}
         return {

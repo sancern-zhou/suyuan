@@ -1468,11 +1468,19 @@ class AgentRuntime:
                 context_result.get("dynamic_sources") or {},
                 conversation_history,
             )
+        from config.settings import settings as _settings
+
         streaming_tool_executor = StreamingToolExecutor(
             tool_executor=self.executor,
             tool_registry=self.executor.tool_registry if hasattr(self.executor, "tool_registry") else {},
             loop_guard=self.tool_coordinator.loop_guard,
             max_concurrency=4 if get_mode_workflow(state.mode) else 10,
+            # 本运行共享的结果缓存：跨本轮多次 planner 迭代复用确定性只读结果。
+            result_cache=(
+                state.tool_result_cache
+                if getattr(_settings, "agent_tool_result_dedup_enabled", True)
+                else None
+            ),
         )
         await cancellation_registry.attach_streaming_executor(state.session_id, streaming_tool_executor)
         usage_at_stream_start = state.last_context_usage
@@ -1812,13 +1820,21 @@ class AgentRuntime:
         if not blocked:
             return None
         phase = fixed_workflow_current_phase(definition, state.fixed_workflow_progress)
+        # 错误即召回：把本阶段可见工具一并回传，模型下一步就能改用合法工具，
+        # 不必再猜或重复被拦截的调用。
+        visible = sorted(allowed) if allowed else ["submit_result（如已注入）"]
         return {
             "success": False,
             "error": "fixed_workflow_tool_not_allowed",
-            "data": {"phase": phase.name, "blocked_tools": blocked},
+            "data": {
+                "phase": phase.name,
+                "blocked_tools": blocked,
+                "allowed_tools": visible,
+            },
             "summary": (
                 f"固定工作流阶段 {phase.name} 不允许调用 {', '.join(blocked)}；"
-                "请使用本阶段可见工具继续。"
+                f"本阶段可见工具：{'、'.join(visible)}。"
+                "请改用其中已完成的工具结果继续，不要重复被拦截的调用。"
             ),
         }
 

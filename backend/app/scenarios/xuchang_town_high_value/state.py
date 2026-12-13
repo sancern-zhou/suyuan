@@ -39,6 +39,43 @@ class AlertStateStore:
             ids.update(str(item) for item in raw if item)
         return ids
 
+    def sent_station_levels(self, hour_key: str) -> dict[str, int]:
+        """同一小时已推送站点的最高污染等级，供同站跨因子去重。"""
+        levels: dict[str, int] = {}
+        for group_id, entry in (self._load().get("sent") or {}).items():
+            if not str(group_id).startswith(hour_key):
+                continue
+            for station_id, level in ((entry or {}).get("station_levels") or {}).items():
+                try:
+                    levels[station_id] = max(levels.get(station_id, -1), int(level))
+                except (TypeError, ValueError):
+                    continue
+        return levels
+
+    def sent_county_levels(self, hour_key: str) -> dict[str, int]:
+        """同一小时已推送区县的最高污染等级，供补报同区县去重。"""
+        levels: dict[str, int] = {}
+        for group_id, entry in (self._load().get("sent") or {}).items():
+            if not str(group_id).startswith(hour_key):
+                continue
+            for county, level in ((entry or {}).get("county_levels") or {}).items():
+                try:
+                    levels[county] = max(levels.get(county, -1), int(level))
+                except (TypeError, ValueError):
+                    continue
+        return levels
+
+    def push_count(self, day: str, scope: str, key: str) -> int:
+        bucket = (self._load().get("quota") or {}).get(day) or {}
+        return int((bucket.get(scope) or {}).get(key, 0))
+
+    def increment_push(self, day: str, scope: str, key: str) -> None:
+        data = self._load()
+        bucket = data.setdefault("quota", {}).setdefault(day, {})
+        counters = bucket.setdefault(scope, {})
+        counters[key] = int(counters.get(key, 0)) + 1
+        self._save(data)
+
     def in_cooldown(self, cooldown_key: str, now: datetime, *, hours: int) -> bool:
         """按站点、因子和提醒类型判断冷却；只在实际入队后记录冷却水位。"""
         entry = (self._load().get("cooldowns") or {}).get(cooldown_key)
@@ -81,6 +118,10 @@ class AlertStateStore:
         self._save(data)
 
     def _save(self, data: dict[str, Any]) -> None:
+        quota = data.get("quota")
+        if isinstance(quota, dict) and len(quota) > 10:
+            for old_day in sorted(quota)[:-10]:
+                quota.pop(old_day, None)
         self.root.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=self.root, delete=False) as handle:
             json.dump(data, handle, ensure_ascii=False, indent=2)

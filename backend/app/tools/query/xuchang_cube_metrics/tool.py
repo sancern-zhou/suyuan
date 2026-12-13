@@ -269,14 +269,24 @@ class XuchangCubeMetricsTool(LLMTool):
             return None
         return cube
 
-    def _suggest(self, member: str) -> str:
-        """未知成员的相近名召回（错误信息即召回钩子）。"""
-        cube, _, name = member.partition(".")
+    def _suggest(self, member: str, *, kind: Optional[str] = None) -> str:
+        """未知成员的相近名召回（错误信息即召回钩子）。
+
+        kind 限定候选成员类别，避免把"维度当度量"的写错又推荐回同名维度；
+        精确同名（只是类别不对）已在 _validate 单独给出改类指引，这里剔除。
+        """
+        cube, _, _ = member.partition(".")
         part = CATALOG.get(cube) or {}
-        candidates = [f"{cube}.{m['name']}" for m in part.get("measures", [])] + [
-            f"{cube}.{d['name']}" for d in part.get("dimensions", [])
-        ]
-        close = difflib.get_close_matches(member, candidates, n=3, cutoff=0.6)
+        candidates = []
+        if kind in (None, "measure"):
+            candidates.extend(f"{cube}.{m['name']}" for m in part.get("measures", []))
+        if kind in (None, "dimension"):
+            candidates.extend(f"{cube}.{d['name']}" for d in part.get("dimensions", []))
+        close = [
+            item
+            for item in difflib.get_close_matches(member, candidates, n=4, cutoff=0.6)
+            if item != member
+        ][:3]
         suffix = f";相近成员: {', '.join(close)}" if close else ";用 describe_cube='<Cube名>' 查该Cube成员目录"
         return suffix + self._member_digest(cube)
 
@@ -310,23 +320,41 @@ class XuchangCubeMetricsTool(LLMTool):
         for m in measures:
             c = self._member_cube(m, "measure")
             if c is None:
-                return None, f"未知度量 {m}(不在语义目录中){self._suggest(m)}"
+                if self._member_cube(m, "dimension") is not None:
+                    cube = self._member_cube(m, "dimension")
+                    return None, (
+                        f"{m} 是维度不是度量，请放到 dimensions 中使用，"
+                        f"不要在 measures 里查{self._member_digest(cube)}"
+                    )
+                return None, f"未知度量 {m}(不在语义目录中){self._suggest(m, kind='measure')}"
             cubes.add(c)
         for d in dimensions or []:
             c = self._member_cube(d, "dimension")
             if c is None:
-                return None, f"未知维度 {d}(不在语义目录中){self._suggest(d)}"
+                if self._member_cube(d, "measure") is not None:
+                    cube = self._member_cube(d, "measure")
+                    return None, (
+                        f"{d} 是度量不是维度，请放到 measures 中使用，"
+                        f"不要在 dimensions 里查{self._member_digest(cube)}"
+                    )
+                return None, f"未知维度 {d}(不在语义目录中){self._suggest(d, kind='dimension')}"
             cubes.add(c)
         if time_dimension:
             c = self._member_cube(time_dimension, "dimension")
             if c is None:
-                return None, f"未知时间维度 {time_dimension}{self._suggest(time_dimension)}"
+                return None, (
+                    f"未知时间维度 {time_dimension}"
+                    f"{self._suggest(time_dimension, kind='dimension')}"
+                )
             cubes.add(c)
         for f in filters or []:
             member = str(f.get("member", ""))
             c = self._member_cube(member, "dimension")
             if c is None:
-                return None, f"过滤条件成员未知或不是维度: {member}{self._suggest(member)}"
+                return None, (
+                    f"过滤条件成员未知或不是维度: {member}"
+                    f"{self._suggest(member, kind='dimension')}"
+                )
             if f.get("operator") not in ALLOWED_FILTER_OPERATORS:
                 if member == time_dimension:
                     return None, (
