@@ -27,6 +27,7 @@ from pydantic import BaseModel, Field
 from app.auth.dependencies import require_current_user
 from app.auth.models import CurrentUser
 from app.agent.memory.memory_limits import MEMORY_MD_MAX_CHARS, memory_capacity_error
+from app.agent.memory.memory_store import MEMORY_TEMPLATE
 from app.utils.path_config import get_memory_dir
 from app.agent.memory.memory_paths import (
     USER_SCOPED_MEMORY_MODES,
@@ -159,11 +160,7 @@ class ModeMemoryStorage:
         """与 MemoryStore._init_files 保持一致的初始模板（仅缺失时创建）"""
         self.mode_dir.mkdir(parents=True, exist_ok=True)
         if not self.memory_file.exists():
-            self.memory_file.write_text(
-                "# 长期记忆 (MEMORY.md)\n\n此文件存储用户的偏好、领域知识和模式方法论。\n\n"
-                "## 用户偏好\n\n## 领域知识\n\n## 模式方法论\n",
-                encoding="utf-8",
-            )
+            self.memory_file.write_text(MEMORY_TEMPLATE, encoding="utf-8")
 
     def _read_memory_unlocked(self) -> str:
         try:

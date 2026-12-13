@@ -1,0 +1,13 @@
+id: document_parsing
+name: 文档解析
+description: PDF 文本、OCR、表格与图片信息解析；只读取文件内容，不改写文档、不写报告。图片内容识别由模型原生多模态能力承接，不设独立工具。
+version: 1
+risk: read
+default_enabled: false
+tools:
+  resident: []
+  # analyze_image 属 NATIVE_MULTIMODAL_HIDDEN_TOOLS：运行时原生支持图片输入，
+  # 该工具对所有 Agent 模式隐藏，不归任何插件（与宿主基础集同等对待）。
+  deferred: [parse_pdf]
+requires: []
+skills: []
