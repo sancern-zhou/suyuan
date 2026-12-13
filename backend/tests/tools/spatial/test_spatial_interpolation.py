@@ -1,9 +1,16 @@
-from app.services.data_registry import DataRegistryService
+from app.agent.context.data_context_manager import DataContextManager
+from app.agent.context.execution_context import ExecutionContext
+from app.agent.memory.hybrid_manager import HybridMemoryManager
 from app.tools.spatial.spatial_interpolation import engine
 from app.tools.spatial.spatial_interpolation.tool import (
     SPATIAL_INTERPOLATION_GUIDE_PATH,
     SpatialInterpolationTool,
 )
+from app.utils.path_config import PROJECT_ROOT
+
+
+def _read_guide() -> str:
+    return (PROJECT_ROOT / SPATIAL_INTERPOLATION_GUIDE_PATH).read_text(encoding="utf-8")
 
 
 def test_spatial_interpolation_schema_points_to_required_guide():
@@ -18,7 +25,7 @@ def test_spatial_interpolation_schema_points_to_required_guide():
 
 
 def test_spatial_interpolation_guide_documents_map_layer_closure():
-    guide_text = open(SPATIAL_INTERPOLATION_GUIDE_PATH, encoding="utf-8").read()
+    guide_text = _read_guide()
 
     assert "spatial_interpolation" in guide_text
     assert "visual_interaction" in guide_text
@@ -27,21 +34,29 @@ def test_spatial_interpolation_guide_documents_map_layer_closure():
     assert "不得" in guide_text
 
 
-def test_spatial_interpolation_guide_documents_registered_data_id_chain():
-    guide_text = open(SPATIAL_INTERPOLATION_GUIDE_PATH, encoding="utf-8").read()
+def test_spatial_interpolation_guide_documents_session_file_path_chain():
+    guide_text = _read_guide()
 
     assert "不得手工构造" in guide_text
     assert "execute_python" in guide_text
-    assert "backend_data_registry/datasets" in guide_text
-    assert "data_registry.register_dataset" in guide_text
-    assert "surface.data_id" in guide_text
+    assert "会话数据文件" in guide_text
+    assert "file_path" in guide_text
+    assert "surface.file_path" in guide_text
 
 
-def _seed_concentration_points(registry: DataRegistryService) -> str:
-    data_id = "station_concentration_asset:v1:test_points"
-    registry.register_dataset(
-        "station_concentration_asset",
-        "v1",
+def _make_context(tmp_path, monkeypatch, session_id="spatial_interp") -> ExecutionContext:
+    from config.settings import settings
+
+    monkeypatch.setattr(settings, "data_registry_dir", str(tmp_path))
+    memory = HybridMemoryManager("assistant", max_working_iterations=1)
+    memory.session.session_dir = tmp_path / "sessions" / f"agent_session_{session_id}"
+    memory.session.data_dir = memory.session.session_dir / "data"
+    memory.session.data_dir.mkdir(parents=True, exist_ok=True)
+    return ExecutionContext(session_id, 1, DataContextManager(memory))
+
+
+def _seed_concentration_points(context: ExecutionContext) -> str:
+    return context.save_data(
         [
             {"station": "A", "longitude": 113.00, "latitude": 23.00, "pm25": 20.0},
             {"station": "B", "longitude": 113.04, "latitude": 23.00, "pm25": 35.0},
@@ -49,36 +64,37 @@ def _seed_concentration_points(registry: DataRegistryService) -> str:
             {"station": "D", "longitude": 113.04, "latitude": 23.04, "pm25": 60.0},
             {"station": "E", "longitude": 113.02, "latitude": 23.02, "pm25": 50.0},
         ],
-        data_id=data_id,
+        schema="station_concentration_asset",
         metadata={
+            "name": "测试点位浓度",
             "map_capabilities": {
                 "geometry": "point",
                 "lon_field": "longitude",
                 "lat_field": "latitude",
-            }
+            },
         },
     )
-    return data_id
+
+
+def _execute_interpolation(context: ExecutionContext, file_path: str, **overrides):
+    spec = {
+        "file_path": file_path,
+        "lon": "longitude",
+        "lat": "latitude",
+        "value": "pm25",
+        "pollutant": "PM2.5",
+        "unit": "ug/m3",
+        "method": "idw",
+    }
+    spec.update(overrides)
+    return engine.execute_interpolation(spec, context)
 
 
 def test_idw_interpolation_registers_grid_and_contour_outputs(tmp_path, monkeypatch):
-    registry = DataRegistryService(base_dir=str(tmp_path / "registry"))
-    data_id = _seed_concentration_points(registry)
-    monkeypatch.setattr(engine, "data_registry", registry)
+    context = _make_context(tmp_path, monkeypatch)
+    file_path = _seed_concentration_points(context)
 
-    result = engine.execute_interpolation(
-        {
-            "data_id": data_id,
-            "lon": "longitude",
-            "lat": "latitude",
-            "value": "pm25",
-            "pollutant": "PM2.5",
-            "unit": "ug/m3",
-            "method": "idw",
-            "grid_size": 20,
-            "contour_levels": 6,
-        }
-    )
+    result = _execute_interpolation(context, file_path, grid_size=20, contour_levels=6)
 
     assert result["success"] is True
     assert result["metadata"]["method_applied"] == "idw"
@@ -88,36 +104,26 @@ def test_idw_interpolation_registers_grid_and_contour_outputs(tmp_path, monkeypa
     assert outputs["contours"]["record_count"] > 0
     assert result["visuals"] == []
 
-    grid_records = registry.load_dataset(outputs["grid"]["data_id"])
+    grid_records = context.get_raw_data(outputs["grid"]["file_path"])
     assert {"longitude", "latitude", "value"}.issubset(grid_records[0])
     assert min(record["value"] for record in grid_records) >= 20.0
     assert max(record["value"] for record in grid_records) <= 60.0
 
-    surface_records = registry.load_dataset(outputs["surface"]["data_id"])
+    surface_records = context.get_raw_data(outputs["surface"]["file_path"])
     assert surface_records[0]["geometry"]["type"] == "Polygon"
     assert {"value", "fill_color", "fill_opacity"}.issubset(surface_records[0])
 
-    contour_records = registry.load_dataset(outputs["contours"]["data_id"])
+    contour_records = context.get_raw_data(outputs["contours"]["file_path"])
     assert contour_records[0]["geometry"]["type"] == "LineString"
     assert "level" in contour_records[0]
 
 
 def test_kriging_without_pykrige_reports_dependency_error_without_fallback(tmp_path, monkeypatch):
-    registry = DataRegistryService(base_dir=str(tmp_path / "registry"))
-    data_id = _seed_concentration_points(registry)
-    monkeypatch.setattr(engine, "data_registry", registry)
+    context = _make_context(tmp_path, monkeypatch)
+    file_path = _seed_concentration_points(context)
     monkeypatch.setattr(engine, "HAS_PYKRIGE", False)
 
-    result = engine.execute_interpolation(
-        {
-            "data_id": data_id,
-            "lon": "longitude",
-            "lat": "latitude",
-            "value": "pm25",
-            "method": "kriging",
-            "allow_fallback": False,
-        }
-    )
+    result = _execute_interpolation(context, file_path, method="kriging", allow_fallback=False)
 
     assert result["success"] is False
     assert result["metadata"]["error_code"] == "SPATIAL_DEPENDENCY_MISSING"
@@ -125,21 +131,12 @@ def test_kriging_without_pykrige_reports_dependency_error_without_fallback(tmp_p
 
 
 def test_kriging_with_fallback_uses_idw_and_records_warning(tmp_path, monkeypatch):
-    registry = DataRegistryService(base_dir=str(tmp_path / "registry"))
-    data_id = _seed_concentration_points(registry)
-    monkeypatch.setattr(engine, "data_registry", registry)
+    context = _make_context(tmp_path, monkeypatch)
+    file_path = _seed_concentration_points(context)
     monkeypatch.setattr(engine, "HAS_PYKRIGE", False)
 
-    result = engine.execute_interpolation(
-        {
-            "data_id": data_id,
-            "lon": "longitude",
-            "lat": "latitude",
-            "value": "pm25",
-            "method": "kriging",
-            "allow_fallback": True,
-            "grid_size": 12,
-        }
+    result = _execute_interpolation(
+        context, file_path, method="kriging", allow_fallback=True, grid_size=12
     )
 
     assert result["success"] is True
@@ -149,20 +146,10 @@ def test_kriging_with_fallback_uses_idw_and_records_warning(tmp_path, monkeypatc
 
 
 def test_interpolation_result_never_returns_static_image_visuals(tmp_path, monkeypatch):
-    registry = DataRegistryService(base_dir=str(tmp_path / "registry"))
-    data_id = _seed_concentration_points(registry)
-    monkeypatch.setattr(engine, "data_registry", registry)
+    context = _make_context(tmp_path, monkeypatch)
+    file_path = _seed_concentration_points(context)
 
-    result = engine.execute_interpolation(
-        {
-            "data_id": data_id,
-            "lon": "longitude",
-            "lat": "latitude",
-            "value": "pm25",
-            "method": "idw",
-            "include_static_image": True,
-        }
-    )
+    result = _execute_interpolation(context, file_path, include_static_image=True)
 
     assert result["success"] is True
     assert result["visuals"] == []

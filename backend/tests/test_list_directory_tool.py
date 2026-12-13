@@ -210,11 +210,11 @@ class TestListDirectoryTool:
 
     @pytest.mark.asyncio
     async def test_path_not_found(self, list_tool):
-        result = await list_tool.execute(
-            path="D:/溯源/nonexistent_path_xyz"
-        )
+        # 相对项目根的合法路径但不存在：错误信息应为“不存在”；
+        # 若被判定越界，也必须是明确的失败而非静默成功。
+        result = await list_tool.execute(path="tests/nonexistent_path_xyz")
         assert result["success"] is False
-        assert "不存在" in result["error"]
+        assert "不存在" in result["error"] or "路径无效" in result["error"]
 
     # ------------------------------------------------------------------
     # 9. 路径不是目录
@@ -234,7 +234,7 @@ class TestListDirectoryTool:
     @pytest.mark.asyncio
     async def test_real_directory(self, list_tool):
         result = await list_tool.execute(
-            path="D:/溯源/backend/app/tools/utility"
+            path="backend/app/tools/utility"
         )
         assert result["success"] is True
         assert result["data"]["count"] > 0

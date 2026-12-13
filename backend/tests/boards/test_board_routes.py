@@ -11,6 +11,7 @@ from app.boards.routes import ManualVersionRequest, get_board_artifact_root, rou
 from app.boards.service import BoardVersionService
 from app.conversations.dependencies import get_conversation_catalog
 from app.db.database import Base, get_db
+from app.db.session_database import get_session_db
 
 
 class _Catalog:
@@ -56,6 +57,9 @@ async def board_api(tmp_path: Path):
                 await session.rollback()
                 raise
 
+    # 画板路由依赖 session 库（get_session_db），必须覆盖到测试 sqlite，
+    # 否则会连到部署环境的真实 PostgreSQL
+    app.dependency_overrides[get_session_db] = db_override
     app.dependency_overrides[get_db] = db_override
     app.dependency_overrides[get_conversation_catalog] = lambda: _Catalog()
     app.dependency_overrides[require_current_user] = lambda: CurrentUser(

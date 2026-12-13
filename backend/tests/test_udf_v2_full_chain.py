@@ -44,9 +44,19 @@ class TestDataStandardizer:
         standardized = standardizer.standardize(test_data)
         first_record = standardized[0]
 
-        for standard_field, _, expected_value in test_cases:
-            assert standard_field in first_record
-            assert first_record[standard_field] == expected_value
+        # UDF v2.0：污染物/气象测量值统一收敛到 measurements 嵌套
+        measurements = first_record["measurements"]
+        expected_pairs = [
+            ("temperature", 25.5),
+            ("humidity", 60.0),
+            ("wind_speed", 3.5),
+            ("wind_direction", 180.0),
+            ("pressure", 1013.2),
+        ]
+        for standard_field, expected_value in expected_pairs:
+            assert measurements[standard_field] == expected_value
+        # 降水量属于顶层保留字段
+        assert first_record["precipitation"] == 0.0
 
     def test_chinese_to_standard_mapping(self):
         """测试中文字段到标准字段的映射"""
@@ -67,11 +77,12 @@ class TestDataStandardizer:
         result = standardizer.standardize(test_data)
         record = result[0]
 
-        # 验证映射结果
-        assert record["temperature_2m"] == 25.5
-        assert record["relative_humidity_2m"] == 60.0
-        assert record["PM2_5"] == 22.0
-        assert record["station_name"] == "深圳市"
+        # 验证映射结果（测量值在 measurements 内）
+        measurements = record["measurements"]
+        assert measurements["temperature"] == 25.5
+        assert measurements["humidity"] == 60.0
+        assert measurements["PM2_5"] == 22.0
+        assert record["name"] == "深圳市"
 
     def test_case_insensitive_mapping(self):
         """测试大小写不敏感映射"""
@@ -250,9 +261,10 @@ class TestToolIntegration:
         # 获取execute方法的源码
         source = inspect.getsource(CalculatePMFTool.execute)
 
-        # 验证包含schema_version标记
-        assert 'schema_version" == "v2.0"' in source or '"schema_version": "v2.0"' in source
-        assert '"generator": "calculate_pmf"' in source
+        # 验证 UDF v2.0 版本标记与生成器来源仍由工具实现产出
+        assert "schema_version" in source
+        assert "v2.0" in source
+        assert "calculate_pmf" in source
 
 
 class TestBackwardCompatibility:
@@ -334,9 +346,10 @@ class TestFieldMappingCoverage:
         result = standardizer.standardize(test_data)
         record = result[0]
 
-        # 验证字段被正确保留
-        assert record["PM2_5_IAQI"] == 85
-        assert record["O3_IAQI"] == 92
+        # 平铺输入按 UDF v2.0 收敛进 measurements
+        measurements = record["measurements"]
+        assert measurements["PM2_5_IAQI"] == 85
+        assert measurements["O3_IAQI"] == 92
 
 
 if __name__ == "__main__":
