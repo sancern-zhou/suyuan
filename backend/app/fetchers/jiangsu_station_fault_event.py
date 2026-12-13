@@ -16,7 +16,7 @@ from typing import Any, Awaitable, Callable
 import structlog
 
 from app.fetchers.base.fetcher_interface import DataFetcher
-from app.services.air_quality_data_quality_monitor import (
+from app.services.jiangsu_station_quality_rules import (
     AirQualityDataQualityMonitorService,
     DataQualityMonitorConfig,
 )
@@ -260,16 +260,7 @@ def _detect_peer_quality_findings(
         station_count = len({row["station_name"] for row in city_records})
         if station_count < 3:
             continue
-        evaluator = AirQualityDataQualityMonitorService(
-            DataQualityMonitorConfig(
-                cities=[city],
-                hours=MONITOR_LOOKBACK_HOURS,
-                min_aggregate_points=12,
-                min_trend_points=12,
-                persistent_hours=6,
-            ),
-            rules_only=True,
-        )
+        evaluator = AirQualityDataQualityMonitorService(DataQualityMonitorConfig())
         for issue in evaluator.evaluate_records(city, city_records):
             code = str(issue.get("station") or "").strip()
             severity = str(issue.get("severity") or "low")
