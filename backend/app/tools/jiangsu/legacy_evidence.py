@@ -220,7 +220,7 @@ class JiangsuLegacyEvidenceAdapter:
         endpoint = os.getenv("JIANGSU_PLATFORM_ALARM_ENDPOINT", "").strip()
         query = {"station_code": station_code, "start_time": start_time, "end_time": end_time}
         if not endpoint:
-            return {"success": False, "status": "unavailable", "summary": "旧工作台平台报警来自 ALMsummary 数据库仓储，当前平台未提供可查询 API。", "metadata": {"source": "legacy_alm_summary", "query": query, "configuration": "JIANGSU_PLATFORM_ALARM_ENDPOINT 未配置"}, "record_count": 0, "data": []}
+            return {"success": False, "status": "unavailable", "summary": "旧工作台平台报警来自 ALMsummary 数据库仓储，当前平台未提供可查询 API。", "metadata": {"source": "legacy_alm_summary", "query": query, "configuration": "JIANGSU_PLATFORM_ALARM_ENDPOINT 未配置"}, "record_count": 0, "data": None}
         try:
             params = [("StationCode", station_code), ("StartTime", start_time), ("EndTime", end_time)]
             payload = await self._get_retry(endpoint, params)

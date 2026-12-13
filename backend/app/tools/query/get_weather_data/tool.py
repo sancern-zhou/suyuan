@@ -916,7 +916,7 @@ data_type="era5" 是历史兼容名称，不保证纯ERA5模型；数据来源�
             "status": "failed",
             "success": False,
             "error": error,
-            "data": [],
+            "data": None,
             "file_path": None,
             "metadata": {
                 "schema_version": "v2.0",

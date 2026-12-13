@@ -681,6 +681,7 @@ class BaseSQLQueryTool(LLMTool):
 
             if not schemas:
                 return {
+                    "status": "failed",
                     "success": False,
                     "data": None,
                     "summary": f"未找到白名单表 '{canonical_name}' 的结构信息，请核对表名和schema。"
@@ -798,8 +799,9 @@ class BaseSQLQueryTool(LLMTool):
             limit = self.DEFAULT_LIMIT
         if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
             return {
+                "status": "failed",
                 "success": False,
-                "data": [],
+                "data": None,
                 "summary": "limit 必须是大于等于1的整数"
             }
 
@@ -1003,16 +1005,18 @@ class BaseSQLQueryTool(LLMTool):
         except SQLQueryTimeoutError as e:
             logger.warning("sql_query_timeout", database=database, error=str(e))
             return {
+                "status": "failed",
                 "success": False,
-                "data": [],
+                "data": None,
                 "summary": f"查询超时：{e}。已请求取消数据库语句并关闭连接，请缩小查询范围后重试。"
             }
 
         except SQLQueryOverloadError as e:
             logger.warning("sql_query_overloaded", database=database, error=str(e))
             return {
+                "status": "failed",
                 "success": False,
-                "data": [],
+                "data": None,
                 "summary": f"数据源繁忙：{e}。请稍后重试或缩小查询范围。"
             }
 
