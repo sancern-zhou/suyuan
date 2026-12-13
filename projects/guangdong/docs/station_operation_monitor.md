@@ -32,4 +32,4 @@ CLI：从项目根运行 `python backend/scripts/station_operation_monitor.py --
 
 ## 模板用语
 
-三份广东日报样例的字段对比和备注约束见 [模板字段与用语](skills/station-operation-daily/references/template-fields.md)。正式模板正文不含污染物缺失清单、接口名称或反馈流程记录；表格未知核实项填 `/`，备注使用恢复/回补业务表述，技术证据保存在核查JSON中。
+正式模板正文不含污染物缺失清单、接口名称或反馈流程记录；表格未知核实项填 `/`，备注使用恢复/回补业务表述，技术证据保存在核查JSON中。
