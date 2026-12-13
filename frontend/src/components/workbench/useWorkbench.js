@@ -163,12 +163,20 @@ export function useWorkbench(definition, { storage = defaultStorage(), initialFi
   }
 
   async function setFilters(patch) {
+    // A cross-stage filter (e.g. unresolved exceptions) must not silently
+    // intersect the user's previous stage selection.
+    if (definition.queue.filters?.some(filter => filter.resetStage && patch[filter.key])) {
+      stageFilter.value = ''
+    }
     filters.value = { ...filters.value, ...patch }
     page.value = 1
     await load()
   }
 
   async function setStageFilter(value) {
+    for (const filter of definition.queue.filters || []) {
+      if (filter.resetStage && filters.value[filter.key]) filters.value[filter.key] = ''
+    }
     stageFilter.value = normalizeStageFilter(value)
     page.value = 1
     await load()

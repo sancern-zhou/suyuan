@@ -361,3 +361,15 @@ test('筛选项的 initial 作为默认条件；带编号直达某工作项时�
   await direct.load()
   assert.deepEqual(calls.at(-1), { keyword: 'FA-1', subjectId: 'FA-1' })
 })
+
+test('cross-stage filters and a specific stage replace one another', async () => {
+  const wb = createWorkbench({ queue: {
+    filters: [{ key: 'exceptions', resetStage: true }],
+    fetch: async () => ({ items: [] })
+  } })
+  await wb.setStageFilter('done')
+  await wb.setFilters({ exceptions: 'blocked' })
+  assert.equal(wb.stageFilter, '')
+  await wb.setStageFilter('working')
+  assert.equal(wb.filters.exceptions, '')
+})
