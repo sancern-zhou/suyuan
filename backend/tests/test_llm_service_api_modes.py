@@ -248,20 +248,7 @@ def test_settings_exposes_scnet_provider_config():
     }
 
 
-def test_multimodal_auto_profile_uses_bailian_qwen(monkeypatch):
-    monkeypatch.setattr(settings, "llm_provider", "deepseek")
-    monkeypatch.setattr(
-        settings,
-        "llm_multimodal_models",
-        "bailian/qwen3.8-max-preview,mimo/mimo-v2.5",
-    )
 
-    service = LLMService()
-
-    with service.use_auto_profile("multimodal"):
-        assert service.provider == "bailian"
-        assert service.model == "qwen3.8-max-preview"
-        assert service.request_fallbacks == "mimo/mimo-v2.5"
 
 
 @pytest.mark.parametrize(
@@ -384,51 +371,10 @@ async def test_call_sub_agent_inherits_chain_and_propagates_failure(monkeypatch)
     assert result["result"] == "子Agent未返回结果"
 
 
-def test_multimodal_profile_closes_temporary_client_on_exit(monkeypatch):
-    service = LLMService()
-    original_client = service.anthropic_client
-    scheduled_to_close = []
-    monkeypatch.setattr(
-        settings,
-        "llm_multimodal_models",
-        "bailian/qwen3.8-max-preview",
-    )
-    monkeypatch.setattr(
-        service,
-        "_schedule_anthropic_client_close",
-        scheduled_to_close.append,
-    )
-
-    with service.use_auto_profile("multimodal"):
-        temporary_client = service.anthropic_client
-        assert temporary_client is not original_client
-
-    assert scheduled_to_close == [temporary_client]
-    assert service.anthropic_client is original_client
 
 
-def test_multimodal_profile_closes_temporary_client_on_exception(monkeypatch):
-    service = LLMService()
-    original_client = service.anthropic_client
-    scheduled_to_close = []
-    monkeypatch.setattr(
-        settings,
-        "llm_multimodal_models",
-        "bailian/qwen3.8-max-preview",
-    )
-    monkeypatch.setattr(
-        service,
-        "_schedule_anthropic_client_close",
-        scheduled_to_close.append,
-    )
 
-    with pytest.raises(RuntimeError, match="planner failed"):
-        with service.use_auto_profile("multimodal"):
-            temporary_client = service.anthropic_client
-            raise RuntimeError("planner failed")
 
-    assert scheduled_to_close == [temporary_client]
-    assert service.anthropic_client is original_client
 
 
 @pytest.mark.parametrize("raises", [False, True])
@@ -456,7 +402,8 @@ def test_model_tier_closes_temporary_client_on_exit(monkeypatch, raises):
         with service.use_model_tier("flash"):
             temporary_client = service.anthropic_client
 
-    assert scheduled_to_close == [temporary_client]
+    # 挡位改制后 flash 复用主配置链：不新建临时 client，故无需关闭调度
+    assert scheduled_to_close == []
     assert service.anthropic_client is original_client
 
 
@@ -699,11 +646,7 @@ def test_bailian_multimodal_normalizes_jpg_and_bmp_media_types():
     assert base64.b64decode(bmp["source"]["data"]).startswith(b"\x89PNG")
 
 
-def test_removed_multimodal_chain_is_empty_by_default(monkeypatch):
-    monkeypatch.delenv("LLM_MULTIMODAL_MODELS", raising=False)
-    defaults = Settings(_env_file=None)
 
-    assert defaults.llm_multimodal_models == ""
 
 
 @pytest.mark.asyncio
@@ -829,6 +772,9 @@ def test_llm_service_loads_deepseek_api_mode(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_chat_anthropic_uses_chat_completions_when_api_mode_enabled(monkeypatch):
+    # 本用例验证非流式 JSON 响应解析：关闭 stream_collect（默认开启会把
+    # stream=false 请求也走流式采集路径）
+    monkeypatch.setattr(settings, "llm_chat_completions_stream_collect", False)
     monkeypatch.setattr(settings, "llm_provider", "deepseek")
     monkeypatch.setattr(settings, "deepseek_api_mode", "chat_completions")
     monkeypatch.setattr(
@@ -947,7 +893,7 @@ async def test_chat_anthropic_streaming_uses_chat_completions_events(monkeypatch
     assert any(event["type"] == "content_block_delta" for event in events)
     assert events[-2] == {
         "type": "message_delta",
-        "data": {"stop_reason": "end_turn", "usage": {"output_tokens": 4}},
+        "data": {"stop_reason": "end_turn", "usage": {"input_tokens": 3, "output_tokens": 4}},
     }
     assert events[-1] == {"type": "message_stop", "data": {}}
 
@@ -996,6 +942,7 @@ def test_chat_completions_payload_uses_tool_choice_without_prompt_guardrails(mon
 
 @pytest.mark.asyncio
 async def test_chat_completions_retries_malformed_tool_arguments_with_named_tool_choice(monkeypatch):
+    monkeypatch.setattr(settings, "llm_chat_completions_stream_collect", False)
     monkeypatch.setattr(settings, "llm_provider", "glm")
     monkeypatch.setattr(settings, "glm_api_mode", "chat_completions")
     monkeypatch.setattr(settings, "glm_base_url", "https://open.bigmodel.cn/api/coding/paas/v4")

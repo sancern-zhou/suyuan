@@ -1,12 +1,19 @@
 """
-测试LLM响应解析器的Windows路径修复功能 v2
+LLM响应解析器 Windows 路径 JSON 手工检查脚本 v2
+
+历史背景：解析器曾有专门的 Windows 路径预处理（_preprocess_content），
+后已移除；现在只做中文标点预处理（_preprocess_llm_output），未转义路径
+交给 json-repair 兜底。本脚本保留真实失败案例用于手工核查 parse() 全链路。
+曾在 tests/ 下作为无断言用例存在，因 pytest 收集它没有价值且会连累同批
+用例的报告，移入 scripts/。
 """
 import sys
 import os
 import json
 
-# 设置UTF-8编码输出
-if sys.platform == 'win32':
+# 仅脚本直跑时切 UTF-8 输出；pytest 导入时重包 sys.stdout 会替换掉 pytest 的
+# 捕获流（旧包装器被回收时连带关闭底层缓冲），导致整批测试 INTERNALERROR
+if __name__ == "__main__" and sys.platform == 'win32':
     import io
     sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8')
 
@@ -49,7 +56,7 @@ def test_real_world_case():
 
     # 测试预处理
     print("\n2. 测试预处理功能:")
-    fixed = parser._preprocess_content(real_case)
+    fixed = parser._preprocess_llm_output(real_case)
     print(f"原始内容长度: {len(real_case)}")
     print(f"修复后长度: {len(fixed)}")
     print(f"内容是否变化: {fixed != real_case}")
@@ -107,7 +114,7 @@ def test_simple_unescaped_path():
         print(f"✅ 原始JSON解析失败: {e}")
 
     # 预处理
-    fixed = parser._preprocess_content(simple_case)
+    fixed = parser._preprocess_llm_output(simple_case)
     print(f"\n修复后内容: {fixed}")
 
     # 尝试解析
@@ -131,7 +138,7 @@ def test_mixed_escaped_unescaped():
     print(f"\n原始内容: {mixed_case}")
 
     # 预处理
-    fixed = parser._preprocess_content(mixed_case)
+    fixed = parser._preprocess_llm_output(mixed_case)
     print(f"修复后内容: {fixed}")
 
     # 解析

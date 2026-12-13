@@ -1,6 +1,9 @@
 import json
 import subprocess
 import sys
+from pathlib import Path
+
+BACKEND_DIR = Path(__file__).resolve().parents[3]
 
 
 def test_cli_creates_point_layer_program():
@@ -12,8 +15,8 @@ def test_cli_creates_point_layer_program():
             "map-spec",
             "create",
             "point-layer",
-            "--data-id",
-            "air_quality_station_hour:v1:abc123",
+            "--file-path",
+            "sessions/agent_session_demo/data/stations.json",
             "--layer-id",
             "turn_12_pm25_high",
             "--name",
@@ -29,7 +32,7 @@ def test_cli_creates_point_layer_program():
             "--colors",
             "#facc15,#fb923c,#ef4444",
         ],
-        cwd="backend",
+        cwd=str(BACKEND_DIR),
         text=True,
         capture_output=True,
         check=False,
@@ -58,7 +61,7 @@ def test_cli_creates_set_view_program():
             "--name",
             "广州",
         ],
-        cwd="backend",
+        cwd=str(BACKEND_DIR),
         text=True,
         capture_output=True,
         check=False,

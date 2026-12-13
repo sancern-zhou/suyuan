@@ -314,7 +314,13 @@ async def test_directory_assets_authorized_by_ticket_in_path(tmp_path, monkeypat
         value for key, value in asset.headers.items() if key.lower() == "content-type"
     )
 
-    assert entry.path.name == "report.html"
+    # HTML 入口返回注入运行时的 Response（无 .path），以 content-type 与
+    # Content-Disposition 文件名断言；静态资源仍是 FileResponse
+    entry_media_type = next(
+        value for key, value in entry.headers.items() if key.lower() == "content-type"
+    )
+    assert entry_media_type.startswith("text/html")
+    assert "quarto.css" in entry.body.decode("utf-8")
     assert asset.path.name == "quarto.css"
     assert asset_media_type.startswith("text/css")
 

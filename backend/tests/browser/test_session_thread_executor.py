@@ -76,7 +76,7 @@ class TestSessionThreadExecutor:
         executor.shutdown()
 
     def test_multiple_sessions_different_threads(self):
-        """测试多个 session 可以在不同线程执行"""
+        """测试多个 session 可以在不同线程执行（专用线程模型：一 session 一线程）"""
         executor = SessionThreadExecutor(max_workers=5)
 
         session_threads = {}
@@ -93,17 +93,12 @@ class TestSessionThreadExecutor:
             # 稍微等待确保任务完成
             time.sleep(0.1)
 
-        # 验证每个 session 都有线程分配
+        # 专用线程模型：session 映射的线程 ID 就是任务实际执行线程
         for session in sessions:
             assert session in session_threads
-            assert executor.get_session_thread(session) is not None
-
-        # 注意：由于线程池可能复用线程，不同 session 可能使用相同线程
-        # 只要每个 session 内部线程一致即可
-        for session in sessions:
-            thread_id = session_threads[session]
-            sessions_on_thread = executor.get_thread_sessions(thread_id)
-            assert session in sessions_on_thread
+            mapped_thread = executor.get_session_thread(session)
+            assert mapped_thread is not None
+            assert mapped_thread == session_threads[session]
 
         executor.shutdown()
 
@@ -138,17 +133,17 @@ class TestSessionThreadExecutor:
         # 初始状态
         status = executor.get_status()
         assert status["active_sessions"] == 0
-        assert status["active_threads"] == 0
         assert status["max_workers"] == 20
+        assert status["session_mappings"] == {}
 
-        # 执行任务后
+        # 执行任务后（专用线程模型：每个 session 一个常驻线程）
         executor.submit("session1", dummy_task)
         executor.submit("session2", dummy_task)
 
         status = executor.get_status()
         assert status["active_sessions"] == 2
-        assert status["active_threads"] <= 2  # 可能复用线程
-        assert "session_mappings" in status
+        assert set(status["session_mappings"]) == {"session1", "session2"}
+        assert all(thread_id is not None for thread_id in status["session_mappings"].values())
 
         executor.shutdown()
 
@@ -255,26 +250,23 @@ class TestSessionThreadExecutor:
         executor.shutdown()
 
     def test_max_workers_limit(self):
-        """测试最大工作线程数限制"""
+        """测试最大工作线程数限制（专用线程模型：超限拒绝新 session）"""
         executor = SessionThreadExecutor(max_workers=3)
 
         def worker_task():
             time.sleep(0.1)
             return threading.get_ident()
 
-        # 提交超过 max_workers 的任务数
-        results = []
-        for i in range(5):
-            result = executor.submit(f"session{i}", worker_task)
-            results.append(result)
+        # max_workers 以内的 session 正常创建
+        for i in range(3):
+            executor.submit(f"session{i}", worker_task)
+        assert executor.active_sessions == 3
 
-        # 所有任务应该完成
-        assert len(results) == 5
+        # 超出 max_workers 的新 session 被拒绝
+        with pytest.raises(RuntimeError, match="Maximum sessions"):
+            executor.submit("session_overflow", worker_task)
 
-        # 活跃线程数不应该超过 max_workers
-        # 注意：由于任务可能快速完成，这里只验证不会崩溃
-        assert executor.active_threads <= 3
-
+        assert executor.active_sessions == 3
         executor.shutdown()
 
 

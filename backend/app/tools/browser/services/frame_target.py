@@ -46,7 +46,8 @@ def resolve_frame(
     """
     try:
         frames = list(page.frames)
-    except TypeError:
+    except (TypeError, AttributeError):
+        # page-like 对象没有 frames 属性（如测试替身）时，未指定帧目标则回退主页面
         if frame_index is None and not frame_name and not frame_url:
             return page
         raise

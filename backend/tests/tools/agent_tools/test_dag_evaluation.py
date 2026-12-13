@@ -2,6 +2,7 @@
 import pytest
 import json
 
+from app.agent.prompts.tool_registry import get_tools_by_mode
 from app.agent.workflow.evaluation import EvaluationRunner, ReplayChildModel, default_cases, score_result
 
 
@@ -28,8 +29,15 @@ def test_joint_analysis_cannot_pass_with_a_causal_claim():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("index", range(3))
 async def test_replay_exercises_both_paths_without_fake_token_counts(index, tmp_path):
+    from app.agent.prompts.tool_registry import get_tools_by_mode
+
     case = default_cases()[index]
-    for variant in ("direct", "dag"):
+    # 2026-10-30 起 run_agent_workflow 已从 query/expert 下线（委派统一走
+    # call_sub_agent），父模式不具备 DAG 工具时只跑 direct 路径
+    variants = ["direct"]
+    if "run_agent_workflow" in get_tools_by_mode(case.mode):
+        variants.append("dag")
+    for variant in variants:
         runner = EvaluationRunner(case, variant, tmp_path / variant, ReplayChildModel())
         result = await runner.run(backend="replay", timeout=10)
         assert result["error"] is None
@@ -54,6 +62,10 @@ async def test_model_failure_is_reported_without_leaking_exception_text(tmp_path
 
 
 @pytest.mark.asyncio
+@pytest.mark.skipif(
+    "run_agent_workflow" not in get_tools_by_mode("query"),
+    reason="2026-10-30 起 run_agent_workflow 已从 query/expert 下线，DAG 评测路径不可用",
+)
 async def test_child_cannot_call_dag_or_read_another_cases_file(tmp_path):
     runner = EvaluationRunner(default_cases()[0], "dag", tmp_path / "case", ReplayChildModel())
     with pytest.raises(ValueError, match="capabilities"):
@@ -99,6 +111,10 @@ async def test_live_child_receives_explicit_upstream_file_handles(tmp_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.skipif(
+    "run_agent_workflow" not in get_tools_by_mode("query"),
+    reason="2026-10-30 起 run_agent_workflow 已从 query/expert 下线，DAG 评测路径不可用",
+)
 async def test_evaluation_dag_never_uses_deployment_workflow_registry(tmp_path, monkeypatch):
     from app.tools.agent_tools.run_agent_workflow import RunAgentWorkflowTool
     class DeploymentRegistry:

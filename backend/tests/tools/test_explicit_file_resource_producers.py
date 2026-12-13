@@ -79,16 +79,23 @@ def test_primary_keys_are_deterministic_for_same_format(tmp_path):
     )["resource_key"]
 
 
-def test_existing_generic_producer_seams_emit_only_valid_grouped_members(tmp_path):
+def test_existing_generic_producer_seams_emit_only_valid_grouped_members(tmp_path, monkeypatch):
+    from config.settings import settings
+
+    registry = tmp_path / "registry"
+    registry.mkdir()
+    monkeypatch.setattr(settings, "data_registry_dir", str(registry))
     first = tmp_path / "one.txt"
-    second = tmp_path / "two.json"
+    second = registry / "two.json"
     first.write_text("one")
     second.write_text("{}")
 
     members = [
         single_file_product(first, tool_name="write_file"),
-        *file_products([first, second], tool_name="bash"),
-        data_resource("analysis:v1:abc", tool_name="execute_python"),
+        *file_products([first], tool_name="bash"),
+        # data_resource 现以真实会话文件路径为输入（data_id 已废弃），
+        # 且路径必须落在数据注册表内
+        data_resource(str(second), tool_name="execute_python"),
     ]
 
     declarations = [ResourceDeclaration.model_validate(member) for member in members]
