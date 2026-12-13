@@ -19,6 +19,7 @@ from app.agent.context.data_shape import (
     infer_column_types,
     shape_summary_suffix,
 )
+from app.tools.query.query_failure import describe_query_failure
 from app.utils.sql_validator import SQLValidator
 
 if TYPE_CHECKING:
@@ -457,6 +458,7 @@ class BaseSQLQueryTool(LLMTool):
         # 参数验证：describe_table 和 sql 二选一
         if describe_table and sql:
             return {
+                "status": "failed",
                 "success": False,
                 "data": None,
                 "summary": "describe_table 和 sql 参数不能同时使用，请只提供其中一个"
@@ -464,6 +466,7 @@ class BaseSQLQueryTool(LLMTool):
 
         if not describe_table and not sql:
             return {
+                "status": "failed",
                 "success": False,
                 "data": None,
                 "summary": "请提供 describe_table（查看表结构）或 sql（执行查询）参数，二者必选其一"
@@ -472,6 +475,7 @@ class BaseSQLQueryTool(LLMTool):
         # describe_table 不能为空字符串
         if describe_table is not None and not describe_table.strip():
             return {
+                "status": "failed",
                 "success": False,
                 "data": None,
                 "summary": "describe_table 参数不能为空，请输入有效的表名"
@@ -484,6 +488,7 @@ class BaseSQLQueryTool(LLMTool):
         # 验证数据库名称
         if database not in self.allowed_databases:
             return {
+                "status": "failed",
                 "success": False,
                 "data": None,
                 "summary": f"不支持的数据库名称 '{database}'。支持的数据库：{'、'.join(self.allowed_databases)}"
@@ -496,6 +501,7 @@ class BaseSQLQueryTool(LLMTool):
             alternate_hint = self._alternate_table_hint([describe_table])
             if alternate_hint:
                 return {
+                    "status": "failed",
                     "success": False,
                     "data": None,
                     "summary": alternate_hint,
@@ -518,6 +524,7 @@ class BaseSQLQueryTool(LLMTool):
         # 验证表名是否在白名单中
         if table_name not in self.sql_validator.ALLOWED_TABLES:
             return {
+                "status": "failed",
                 "success": False,
                 "data": None,
                 "summary": self._unknown_table_summary(table_name)
@@ -526,6 +533,7 @@ class BaseSQLQueryTool(LLMTool):
         # 过滤掉系统视图
         if table_name.startswith('information_schema'):
             return {
+                "status": "failed",
                 "success": False,
                 "data": None,
                 "summary": f"不能查询系统视图 '{table_name}' 的结构"
@@ -590,6 +598,7 @@ class BaseSQLQueryTool(LLMTool):
                     hint = f"\n\n数据库中的前10个表: {', '.join(sample_tables)}"
 
                 return {
+                    "status": "failed",
                     "success": False,
                     "data": None,
                     "summary": f"未找到表 '{table_name}' 的结构信息。{hint}"
@@ -673,6 +682,7 @@ class BaseSQLQueryTool(LLMTool):
         except Exception as e:
             logger.error("describe_table_failed", table_name=table_name, error=str(e))
             return {
+                "status": "failed",
                 "success": False,
                 "data": None,
                 "summary": f"查询表结构失败: {str(e)}"
@@ -720,8 +730,9 @@ class BaseSQLQueryTool(LLMTool):
                 ]
                 if information_schema_tables:
                     return {
+                        "status": "failed",
                         "success": False,
-                        "data": [],
+                        "data": None,
                         "summary": (
                             "运维模式不允许表名发现式查询，不能直接查询 "
                             f"{', '.join(information_schema_tables)}。"
@@ -750,8 +761,9 @@ class BaseSQLQueryTool(LLMTool):
                 # 非白名单表：有目录的部署给相近表名/承载表（项目钩子可能访问目录，隔离到线程）
                 table_hint = await asyncio.to_thread(self._disallowed_table_hint, sql)
                 return {
+                    "status": "failed",
                     "success": False,
-                    "data": [],
+                    "data": None,
                     "summary": alternate_hint or (
                         f"SQL验证失败: {table_hint or error_msg + '。'}"
                         f"请使用 {self.tool_name}(describe_table='表名', database='{database}') "
@@ -905,6 +917,7 @@ class BaseSQLQueryTool(LLMTool):
             )
             if alternate_hint and ("42S02" in sqlstate or "Invalid object name" in error_msg):
                 return {
+                    "status": "failed",
                     "success": False,
                     "data": None,
                     "summary": f"SQL执行失败: {error_msg}。{alternate_hint}",
@@ -917,6 +930,7 @@ class BaseSQLQueryTool(LLMTool):
                 hint = f" 请使用 {self.tool_name}(describe_table='{table_name}', database='{database}') 查看正确的字段名。"
 
             return {
+                "status": "failed",
                 "success": False,
                 "data": None,
                 "summary": f"SQL执行失败: {error_msg}.{hint}"
@@ -930,9 +944,10 @@ class BaseSQLQueryTool(LLMTool):
                 sql_preview=sql[:100]
             )
             return {
+                "status": "failed",
                 "success": False,
                 "data": None,
-                "summary": f"数据库 {database} 查询失败，本次无法确认是否有匹配记录。"
+                "summary": f"数据库 {database} 查询失败（{describe_query_failure(e)}），本次无法确认是否有匹配记录。"
             }
 
     def _sanitize_limit_for_sqlserver(self, sql: str, limit: int) -> str:
