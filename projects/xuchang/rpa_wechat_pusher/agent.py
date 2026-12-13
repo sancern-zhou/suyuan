@@ -45,6 +45,13 @@ ATTACHMENT_PATH = "/api/xuchang-wechat-push/attachment"
 # 单实例守卫：双 agent 会同时拉取同一消息导致重复发群，用本地端口占位互斥
 INSTANCE_LOCK_PORT = 47615
 
+# 「发送未确认」后的消息库回读查证节奏（微信落库是异步的，读到第一下没有
+# 不等于没发出去）；与 wechatauto 自身 verify 机制的默认节奏一致
+DB_VERIFY_TIMEOUT_SECONDS = 8.0
+DB_VERIFY_INTERVAL_SECONDS = 1.5
+# 查证回读的窗口大小：水位过滤后逐字比对只需覆盖最新几行
+DB_VERIFY_READ_LIMIT = 5
+
 # 图片按 content-type 落本地临时文件的扩展名映射
 _MEDIA_EXTS = {
     "image/png": ".png",
@@ -193,8 +200,103 @@ class WeChatSender:
         if "成功" not in status and "ok" not in status.lower():
             raise RuntimeError(f"{action}未确认：{result}")
 
+    @staticmethod
+    def _unconfirmed(result) -> bool:
+        """wechatauto 的「回车已按下、结果未确认」失败。
+
+        该失败表示消息可能已进群（输入与提交都执行了，只是界面上确认不到），
+        库方明确要求调用方不得盲目重发。重复告警事故（2026-12-12/13）即 agent
+        把它当普通失败重发所致。
+        """
+        return "结果未确认" in str((result or {}).get("message") or "")
+
+    def _snapshot_watermark(self, gui, group_name: str):
+        """发送前拍微信本地消息库的落库水位，供未确认时的查证排除旧消息。
+
+        拍不到（DB 不可用/新会话）返回 None，查证退回不带水位模式；异常不外抛，
+        不影响正常发送。
+        """
+        try:
+            return gui._send_watermark(group_name)
+        except Exception as exc:
+            log(f"[warn] 发送前落库水位获取失败（查证退回无水位模式）：{exc!r}")
+            return None
+
+    def _verify_delivered(self, gui, group_name: str, text: str, mark) -> bool:
+        """回读微信本地消息库确认这条文本真的进群了，按查证节奏轮询到超时。
+
+        不用 wechatauto 自带的 _verify_sent：它按 real_sender_id==2 判自发，
+        本机 4.2.0.12 的群聊库里自发消息是 real_sender_id=1（2026-12-13 实测），
+        沿用会永远失配。这里只依赖「发送前水位 + 正文逐字相等」：水位过滤后
+        新增的行里出现逐字相同的告警正文，只可能是这次发送落库的。
+        """
+        try:
+            db = gui._get_db()
+        except Exception as exc:
+            log(f"[warn] 发送查证无法打开消息库（按未送达处理）：{exc!r}")
+            return False
+
+        def landed_once() -> bool:
+            if mark is None:
+                # 无水位（发送前就没读到库）：退化成最新几行逐字查找。
+                # 唯一误判可能是群里本就躺着一条逐字相同的消息，此时按成功
+                # 处理也不损失信息（内容已在群里）。
+                uname_rows = self._recent_rows_any(db, group_name)
+            else:
+                uname_rows = self._recent_rows_after(db, mark)
+            return any((row.get("content") or "") == text for row in uname_rows)
+
+        deadline = time.time() + DB_VERIFY_TIMEOUT_SECONDS
+        while True:
+            try:
+                if landed_once():
+                    return True
+            except Exception as exc:
+                log(f"[warn] 发送查证回读异常（按未送达处理）：{exc!r}")
+                return False
+            left = deadline - time.time()
+            if left <= 0:
+                return False
+            time.sleep(min(DB_VERIFY_INTERVAL_SECONDS, left))
+
+    @staticmethod
+    def _recent_rows_any(db, group_name: str) -> list[dict]:
+        """无水位模式：解析目标会话后回读最新几行（解析失败返回空）。"""
+        try:
+            hits = db.search_contact(group_name)
+            if not hits:
+                return []
+            return db.get_messages(hits[0]["username"], limit=DB_VERIFY_READ_LIMIT)
+        except Exception:
+            return []
+
+    @staticmethod
+    def _recent_rows_after(db, mark: dict) -> list[dict]:
+        """带水位模式：只回读水位对应会话的新增行（库不可用返回空）。"""
+        rows = db.get_messages(mark["username"], limit=DB_VERIFY_READ_LIMIT)
+        fresh: list[dict] = []
+        for row in rows:
+            seq = int(row.get("sort_seq") or 0)
+            if seq < mark["seq"]:
+                continue  # 比水位旧的一定不是这次发的
+            if (seq, int(row.get("local_id") or 0)) in mark["ids"]:
+                continue  # 水位里已存在的行
+            fresh.append(row)
+        return fresh
+
     def send_text(self, group_name: str, text: str) -> None:
-        self._check_result(self._get_gui().send_msg(text, group_name), "发送")
+        gui = self._get_gui()
+        mark = self._snapshot_watermark(gui, group_name)
+        result = gui.send_msg(text, group_name)
+        status = str((result or {}).get("status") or "")
+        if "成功" in status or "ok" in status.lower():
+            return
+        if self._unconfirmed(result):
+            if self._verify_delivered(gui, group_name, text, mark):
+                log("发送未确认但消息库回读查证已落库，按成功处理（不重发）")
+                return
+            raise RuntimeError(f"发送未确认且查证未落库，可安全重试：{result}")
+        raise RuntimeError(f"发送未确认：{result}")
 
     def send_image(self, group_name: str, image_path: str) -> None:
         self._check_result(
