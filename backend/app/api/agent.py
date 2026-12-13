@@ -11,6 +11,7 @@ from typing import Optional, List, Dict, Any, Literal
 from datetime import datetime, timezone
 from pathlib import Path
 import asyncio
+from functools import lru_cache
 import json
 import structlog
 import uuid
@@ -803,6 +804,32 @@ logger.info(
 # API Endpoints
 # ========================================
 
+@lru_cache(maxsize=16)
+def _workbench_modes(project_id: str):
+    from app.project_config.loader import load_project_context
+
+    return load_project_context(project_id).manifest.backend.admin_workbench_modes
+
+
+def _check_workbench_request(request, user, bindings):
+    binding = bindings.get(request.mode)
+    if binding is None:
+        return
+    if not user.is_admin:
+        raise HTTPException(status_code=403, detail="workbench_admin_only")
+    item = request.work_item
+    if not item or item.workbench_id != binding.workbench_id or item.kind != binding.kind:
+        raise HTTPException(status_code=400, detail="workbench_item_mismatch")
+
+
+def _check_workbench_session(mode, metadata, bindings):
+    previous = (metadata or {}).get("mode")
+    if mode in bindings and (metadata or {}).get("scheduled_task_context") is not None:
+        raise HTTPException(status_code=409, detail="workbench_session_mode_mismatch")
+    if previous and previous != mode and (previous in bindings or mode in bindings):
+        raise HTTPException(status_code=409, detail="workbench_session_mode_mismatch")
+
+
 @router.post("/analyze")
 async def analyze_stream(
     request: AgentAnalyzeRequest,
@@ -841,6 +868,8 @@ async def analyze_stream(
     - `error`: 迭代错误
     - `fatal_error`: 致命错误
     """
+    bindings = await asyncio.to_thread(_workbench_modes, settings.project_id)
+    _check_workbench_request(request, user, bindings)
     # The frontend assigns an ID before the first analyze request. An absent ID
     # is therefore a creation request, while a cataloged ID is a continuation
     # and must pass the normal ownership check. Never let an uncataloged source
@@ -1042,6 +1071,9 @@ async def analyze_stream(
             if source_session_checked and actual_session_id == request.session_id
             else await load_session(actual_session_id) if actual_session_id else None
         )
+
+        if bindings and preloaded_session is not None:
+            _check_workbench_session(request.mode, preloaded_session.metadata, bindings)
 
         # A scheduled task conversation may continue with the same review
         # execution. Restore only the exact persisted runtime context; do not

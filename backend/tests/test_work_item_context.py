@@ -308,3 +308,22 @@ def test_bounded_workbench_view():
     for invalid in ({"nodes": ["x"*181]}, {"revision": -1}, {"extra": "x"}):
         with pytest.raises(ValidationError):
             routes.WorkItemContext(**_work_item(), view={**view, **invalid})
+
+
+def test_admin_workbench_binding_and_session_isolation():
+    bindings = {"review": SimpleNamespace(workbench_id="smart-event", kind="smart_event")}
+    admin = SimpleNamespace(is_admin=True)
+    routes._check_workbench_request(_request("review"), admin, bindings)
+    routes._check_workbench_request(_request("assistant", work_item=None), USER, bindings)
+    with pytest.raises(routes.HTTPException) as denied:
+        routes._check_workbench_request(_request("review"), USER, bindings)
+    assert denied.value.status_code == 403
+    for item in (None, dict(_work_item(), kind="order"), dict(_work_item(), workbench_id="other")):
+        with pytest.raises(routes.HTTPException) as mismatch:
+            routes._check_workbench_request(_request("review", work_item=item), admin, bindings)
+        assert mismatch.value.status_code == 400
+    routes._check_workbench_session("review", {"mode": "review"}, bindings)
+    for old, new in (("custom", "review"), ("review", "assistant"), ("order", "review")):
+        with pytest.raises(routes.HTTPException) as conflict:
+            routes._check_workbench_session(new, {"mode": old}, bindings)
+        assert conflict.value.status_code == 409

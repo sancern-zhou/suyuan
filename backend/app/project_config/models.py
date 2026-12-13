@@ -292,7 +292,13 @@ class PluginsManifest(StrictModel):
         return self
 
 
+class WorkbenchBinding(StrictModel):
+    workbench_id: str = Field(min_length=1, max_length=64)
+    kind: str = Field(min_length=1, max_length=32)
+
+
 class BackendManifest(StrictModel):
+    admin_workbench_modes: dict[str, WorkbenchBinding] = Field(default_factory=dict)
     tools: list[str] = Field(default_factory=list)
     disabled_tools: list[str] = Field(default_factory=list)
     # ``None`` preserves the shared legacy directories/registrations.  An

@@ -259,7 +259,11 @@ export function loadProjectBuildConfig({ projectId, repoRoot }) {
   const selected = uniqueStrings(manifest.modules ?? [], 'modules')
   const agentModes = uniqueStrings(manifest.frontend?.agent_modes ?? [], 'frontend.agent_modes')
   for (const modeId of agentModes) {
-    if (!AGENT_MODE_IDS.has(modeId)) throw new Error(`unknown agent mode: ${modeId}`)
+    // Project workbench modes are private to their hosts, never navigation defaults.
+    const binding = manifest.backend?.admin_workbench_modes?.[modeId]
+    const workbenchMode = IDENTIFIER.test(modeId) && binding?.workbench_id && binding.kind &&
+      manifest.backend?.mode_prompt_files?.[modeId] && Array.isArray(manifest.backend?.agent_mode_tools?.[modeId])
+    if (!AGENT_MODE_IDS.has(modeId) && !workbenchMode) throw new Error(`unknown agent mode: ${modeId}`)
   }
   const defaultAgentMode = manifest.frontend?.default_agent_mode ?? agentModes[0] ?? 'assistant'
   if (!AGENT_MODE_IDS.has(defaultAgentMode)) {
