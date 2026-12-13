@@ -12,6 +12,7 @@ only reads the event-center tables and never touches other business schemas.
 
 from __future__ import annotations
 
+import re
 from datetime import date, datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
@@ -60,6 +61,11 @@ SMART_EVENT_SCHEMA_GUIDE = (
     "\n- 事件状态过滤优先 LEFT JOIN task_reviews（review_id = task_reviews.review_id 或 event_id 关联），"
     "不要只用 smart_events.event_status。"
 )
+
+
+def _failed(summary: str) -> dict[str, Any]:
+    """查询未完成：显式 failed，且不把执行失败表达成空结果（失败时 data 为 null）。"""
+    return {"status": "failed", "success": False, "data": None, "summary": summary}
 
 
 class ExecuteSmartEventSQLQueryTool(LLMTool):
@@ -124,18 +130,17 @@ class ExecuteSmartEventSQLQueryTool(LLMTool):
         **_: Any,
     ) -> dict[str, Any]:
         if describe_table and sql:
-            return {"success": False, "data": None, "summary": "describe_table 和 sql 不能同时使用，请只提供其中一个"}
+            return _failed("describe_table 和 sql 不能同时使用，请只提供其中一个")
         if not describe_table and not sql:
-            return {"success": False, "data": None, "summary": "请提供 describe_table（查看表结构）或 sql（执行查询）"}
+            return _failed("请提供 describe_table（查看表结构）或 sql（执行查询）")
 
         from app.services.jiangsu_smart_event_db import smart_event_db_enabled
 
         if not smart_event_db_enabled():
-            return {
-                "success": False,
-                "data": [],
-                "summary": "事件中心当前未启用 PostgreSQL 存储（SMART_EVENT_STORAGE/DATABASE_URL 未配置），无法执行结构化查询。",
-            }
+            return _failed(
+                "事件中心当前未启用 PostgreSQL 存储（SMART_EVENT_STORAGE/DATABASE_URL 未配置），"
+                "无法执行结构化查询。"
+            )
 
         if describe_table:
             return await self._describe_table(str(describe_table).strip())
@@ -143,11 +148,9 @@ class ExecuteSmartEventSQLQueryTool(LLMTool):
 
     async def _describe_table(self, table_name: str) -> dict[str, Any]:
         if table_name not in SMART_EVENT_SQL_TABLES:
-            return {
-                "success": False,
-                "data": None,
-                "summary": f"表 '{table_name}' 不在白名单中。可用表: {', '.join(SMART_EVENT_SQL_TABLES)}",
-            }
+            return _failed(
+                f"表 '{table_name}' 不在白名单中。可用表: {', '.join(SMART_EVENT_SQL_TABLES)}"
+            )
         try:
             rows = await self._run_sql(
                 "SELECT column_name, data_type, is_nullable "
@@ -157,19 +160,20 @@ class ExecuteSmartEventSQLQueryTool(LLMTool):
                 {"table_name": table_name},
             )
             if not rows:
-                return {"success": False, "data": None, "summary": f"未找到表 '{table_name}' 的结构信息"}
+                return _failed(f"未找到表 '{table_name}' 的结构信息")
             fields = "\n".join(
                 f"  - {row['column_name']} ({row['data_type']}, {'可空' if row['is_nullable'] == 'YES' else '非空'})"
                 for row in rows
             )
             return {
+                "status": "success",
                 "success": True,
                 "data": {"table_name": table_name, "columns": rows},
                 "summary": f"表 {table_name} 字段（{len(rows)} 个）:\n{fields}",
             }
         except Exception as exc:  # noqa: BLE001 - surface DB errors to the Agent
             logger.warning("smart_event_describe_table_failed", table=table_name, error=str(exc))
-            return {"success": False, "data": None, "summary": f"查询表结构失败: {exc}"}
+            return _failed("事件中心数据库查询表结构失败，本次无法确认表结构。")
 
     async def _execute_sql(
         self,
@@ -179,38 +183,34 @@ class ExecuteSmartEventSQLQueryTool(LLMTool):
     ) -> dict[str, Any]:
         default_limit = self.DEFAULT_LIMIT if limit is None else limit
         if not isinstance(default_limit, int) or default_limit < 1:
-            return {"success": False, "data": [], "summary": "limit 必须是正整数"}
+            return _failed("limit 必须是正整数")
         default_limit = min(default_limit, self.MAX_LIMIT)
 
         sql = self.sql_validator.normalize_sql(sql)
         if not sql:
-            return {"success": False, "data": [], "summary": "SQL 语句为空"}
+            return _failed("SQL 语句为空")
 
         referenced = self.sql_validator.extract_tables(sql)
         information_schema_tables = [
             table for table in referenced if table.lower().startswith("information_schema.")
         ]
         if information_schema_tables:
-            return {
-                "success": False,
-                "data": [],
-                "summary": (
-                    "不允许直接查询 "
-                    f"{', '.join(information_schema_tables)} 做表名发现；"
-                    "请使用 describe_table 查看白名单表结构，并只查询工具说明列出的白名单表。"
-                ),
-            }
+            return _failed(
+                "不允许直接查询 "
+                f"{', '.join(information_schema_tables)} 做表名发现；"
+                "请使用 describe_table 查看白名单表结构，并只查询工具说明列出的白名单表。"
+            )
 
         is_valid, error_msg = self.sql_validator.validate(sql)
         if not is_valid:
-            return {"success": False, "data": [], "summary": f"SQL 验证失败: {error_msg}"}
+            return _failed(f"SQL 验证失败: {error_msg}")
 
         safe_sql = self.sql_validator.sanitize_limit(sql, default_limit)
         try:
             rows = await self._run_sql(safe_sql)
         except Exception as exc:  # noqa: BLE001 - surface DB errors to the Agent
             logger.warning("smart_event_sql_query_failed", error=str(exc), sql_preview=safe_sql[:120])
-            return {"success": False, "data": [], "summary": f"查询失败: {exc}"}
+            return _failed("事件中心数据库查询失败，本次无法确认是否有匹配记录。")
 
         rows = [{key: _jsonable(value) for key, value in row.items()} for row in rows]
         return self._externalize(rows, safe_sql, default_limit, context)
@@ -236,6 +236,18 @@ class ExecuteSmartEventSQLQueryTool(LLMTool):
         context: ExecutionContext | None,
     ) -> dict[str, Any]:
         columns = list(rows[0].keys()) if rows else []
+        # 只认语句末尾的 LIMIT：子查询里的 LIMIT 不约束最终行数。
+        limit_match = re.search(r"\bLIMIT\s+(\d+)\s*;?\s*$", sql, re.IGNORECASE)
+        row_limit = int(limit_match.group(1)) if limit_match else None
+        hit_cap = row_limit is not None and len(rows) == row_limit
+        truncated_note = f"（命中 {row_limit} 行上限，可能还有匹配记录）" if hit_cap else ""
+        result_metadata = {
+            "columns": columns,
+            "row_count": len(rows),
+            "row_limit": row_limit,
+            "result_is_likely_truncated": hit_cap,
+        }
+        status = "success" if rows else "empty"
         if context is not None and hasattr(context, "save_data") and len(rows) > 24:
             try:
                 file_path = context.save_data(
@@ -246,22 +258,24 @@ class ExecuteSmartEventSQLQueryTool(LLMTool):
                 head = rows[:12]
                 tail = rows[-12:]
                 return {
+                    "status": "success",
                     "success": True,
                     "data": head + tail,
                     "file_path": file_path,
                     "count": len(rows),
                     "sample_count": len(head) + len(tail),
-                    "summary": f"查询到 {len(rows)} 条记录（已外部化，返回首尾样本 {len(head) + len(tail)} 条）",
-                    "metadata": {"columns": columns, "externalized": True},
+                    "summary": f"本次返回的 {len(rows)} 条记录已全部保存，当前展示 {len(head) + len(tail)} 条样例。{truncated_note}",
+                    "metadata": {**result_metadata, "externalized": True},
                 }
             except Exception as exc:  # noqa: BLE001 - fall back to inline result
                 logger.warning("smart_event_sql_externalize_failed", error=str(exc))
         return {
+            "status": status,
             "success": True,
             "data": rows,
             "count": len(rows),
-            "summary": f"查询到 {len(rows)} 条记录",
-            "metadata": {"columns": columns, "externalized": False},
+            "summary": f"已在事件中心数据库执行查询，匹配 {len(rows)} 条记录。{truncated_note}",
+            "metadata": {**result_metadata, "externalized": False},
         }
 
 
