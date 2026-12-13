@@ -72,14 +72,20 @@ def register_audit(registry, context):
             logger.warning("tool_import_failed", tool="jiangsu_data_tools", error=str(e))
 
     if is_project_tool_enabled(context, "legacy", "jiangsu_resolve_geography"):
-        with _loading_tool("jiangsu_resolve_geography"):
+        try:
             from app.tools.jiangsu.query_tools import JiangsuGeographyResolverTool
             registry.register(JiangsuGeographyResolverTool(), priority=50)
+            logger.info("tool_loaded", tool="jiangsu_resolve_geography")
+        except ImportError as e:
+            logger.warning("tool_import_failed", tool="jiangsu_resolve_geography", error=str(e))
 
     if is_project_tool_enabled(context, "legacy", "jiangsu_fetch_alarm_records"):
-        with _loading_tool("jiangsu_fetch_alarm_records"):
+        try:
             from app.tools.jiangsu.alarm_records import JiangsuAlarmRecordsTool
             registry.register(JiangsuAlarmRecordsTool(), priority=51)
+            logger.info("tool_loaded", tool="jiangsu_fetch_alarm_records")
+        except ImportError as e:
+            logger.warning("tool_import_failed", tool="jiangsu_fetch_alarm_records", error=str(e))
 
     if is_project_tool_enabled(context, "legacy", "jiangsu_smart_event_workspace"):
         try:
@@ -196,6 +202,11 @@ def register_audit(registry, context):
         from app.tools.jiangsu.submit_fault_work_order_review import SubmitFaultWorkOrderReviewTool
 
         registry.register(SubmitFaultWorkOrderReviewTool(), priority=54)
+
+    if is_project_tool_enabled(context, "legacy", "jiangsu_submit_smart_event_judgment"):
+        from app.tools.jiangsu.submit_smart_event_judgment import SubmitSmartEventJudgmentTool
+
+        registry.register(SubmitSmartEventJudgmentTool(), priority=54)
 
     if any(is_project_tool_enabled(context, "legacy", tool_name) for tool_name in {
         "jiangsu_ops_audit_fetch_dataset",

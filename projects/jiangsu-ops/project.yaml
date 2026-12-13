@@ -309,6 +309,29 @@ backend:
     - jiangsu_smart_event_alarm_sync
     - jiangsu_smart_event_platform_sync
     - jiangsu_data_audit_review_event
+  # 交互地图市级底图（2026-12-11，参考广东分支）：江苏 13 个地级市的下级行政区
+  # 边界，供 execute_echarts_python 的 geo / series.map 按城市名引用（如 map: "南京市"）。
+  # 未声明的地名前端会回退注册全国边界、画出全国地图，新增可用地级市须在此声明。
+  # 产出（backend 目录，DataV GeoAtlas，与全国资产同源）：
+  #   python -m app.tools.visualization.create_business_chart.provision_boundaries \
+  #     --adcodes 320100,320200,320300,320400,320500,320600,320700,320800,320900,321000,321100,321200,321300 \
+  #     --out-dir projects/jiangsu-ops/assets/boundaries
+  # key 只能是小写英文标识符；中文全名/简称/adcode 走 aliases（adcode 须加引号，
+  # 否则被解析成整数而校验失败）；资产内的区县名也可直接作为地图名。
+  map_boundary_assets:
+    - {key: nanjing, aliases: [南京市, 南京, "320100"], path: projects/jiangsu-ops/assets/boundaries/320100.geojson}
+    - {key: wuxi, aliases: [无锡市, 无锡, "320200"], path: projects/jiangsu-ops/assets/boundaries/320200.geojson}
+    - {key: xuzhou, aliases: [徐州市, 徐州, "320300"], path: projects/jiangsu-ops/assets/boundaries/320300.geojson}
+    - {key: changzhou, aliases: [常州市, 常州, "320400"], path: projects/jiangsu-ops/assets/boundaries/320400.geojson}
+    - {key: suzhou, aliases: [苏州市, 苏州, "320500"], path: projects/jiangsu-ops/assets/boundaries/320500.geojson}
+    - {key: nantong, aliases: [南通市, 南通, "320600"], path: projects/jiangsu-ops/assets/boundaries/320600.geojson}
+    - {key: lianyungang, aliases: [连云港市, 连云港, "320700"], path: projects/jiangsu-ops/assets/boundaries/320700.geojson}
+    - {key: huaian, aliases: [淮安市, 淮安, "320800"], path: projects/jiangsu-ops/assets/boundaries/320800.geojson}
+    - {key: yancheng, aliases: [盐城市, 盐城, "320900"], path: projects/jiangsu-ops/assets/boundaries/320900.geojson}
+    - {key: yangzhou, aliases: [扬州市, 扬州, "321000"], path: projects/jiangsu-ops/assets/boundaries/321000.geojson}
+    - {key: zhenjiang, aliases: [镇江市, 镇江, "321100"], path: projects/jiangsu-ops/assets/boundaries/321100.geojson}
+    - {key: taizhou, aliases: [泰州市, 泰州, "321200"], path: projects/jiangsu-ops/assets/boundaries/321200.geojson}
+    - {key: suqian, aliases: [宿迁市, 宿迁, "321300"], path: projects/jiangsu-ops/assets/boundaries/321300.geojson}
   tools:
     - jiangsu_fetch_city_data
     - jiangsu_fetch_district_data
@@ -344,6 +367,7 @@ backend:
     - jiangsu_fetch_qc_monitoring_curve
     - jiangsu_fetch_review_evidence
     - jiangsu_submit_fault_work_order_review
+    - jiangsu_submit_smart_event_judgment
     # 门禁与设备台账接口工具已下线（2026-09-22）：门禁平台无数据（实测5站31天0条）；
     # 设备台账公共部分改由 execute_jiangsu_mart_sql 查 jiangsu_mart.dim_device。
     # 智能事件中心 PostgreSQL 结构化查询（只读 SELECT，事件中心表白名单）。
@@ -562,11 +586,13 @@ backend:
       - web_search
       - web_fetch
       - run_agent_workflow
+    # 智能事件研判只经紧凑提交工具落库（等级与建议由系统推导）；通用 submit_task_review
+    # 对智能事件在提交校验里被拒绝并指回该工具，这里不再开放。
     smart_event_external:
       - read_file
       - jiangsu_smart_event_workspace
       - jiangsu_prepare_fault_work_order
-      - submit_task_review
+      - jiangsu_submit_smart_event_judgment
       - create_report_package
       - execute_python
     smart_event_instrument:
@@ -576,7 +602,7 @@ backend:
       - jiangsu_fetch_fault_work_order_detail
       - jiangsu_fetch_review_evidence
       - jiangsu_prepare_fault_work_order
-      - submit_task_review
+      - jiangsu_submit_smart_event_judgment
       - create_report_package
       - execute_python
     # 知识问答以授权知识库为主，允许读取已注册的会话资源，并按需联网补充。
@@ -1076,10 +1102,10 @@ backend:
     smart_event_external:
       # Worker 进程的智能事件外部处置（672 会话/近 30 天 580，历史 token 大户）。
       # 仅存根全时段 0 调用的两个工具（report_package/prepare_fault_work_order），
-      # 零检索往返风险；主力 submit_task_review(604 会话)/read_file(609)/python(433)/
-      # workspace(287) 全 schema。全量 15,611 → 约 13,170（-15.6%，模拟值），
-      # 按事件轮数放大的绝对节省最大。
-      - submit_task_review
+      # 零检索往返风险；主力=研判提交(原 submit_task_review 604 会话，2026-12-12 起
+      # 换成紧凑提交工具)/read_file(609)/python(433)/workspace(287) 全 schema。
+      # 全量 15,611 → 约 13,170（-15.6%，模拟值），按事件轮数放大的绝对节省最大。
+      - jiangsu_submit_smart_event_judgment
       - execute_python
       - jiangsu_smart_event_workspace
       - read_file
@@ -1087,7 +1113,7 @@ backend:
       # Worker 进程的仪器事件研判（9 会话）。主力=workspace(8/9)/fault_work_orders(5)；
       # 存根=python/read_file/prepare_fault_work_order/report_package(均 0 调用)/
       # review_evidence(1)。全量 20,783 → 约 14,273（-31.3%，模拟值）。
-      - submit_task_review
+      - jiangsu_submit_smart_event_judgment
       - jiangsu_smart_event_workspace
       - jiangsu_fetch_fault_work_orders
       - jiangsu_fetch_fault_work_order_detail

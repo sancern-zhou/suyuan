@@ -23,11 +23,14 @@ REVIEW_STATES = ("awaiting_review", "rerunning", "rejected", "rerun_failed", "ar
 # 与工作台骨架的队列阶段词表同一口径（frontend workbenchCore.WORKBENCH_STAGES），数组顺序即置顶顺序
 STAGE_ORDER = ("review", "blocked", "working", "queued", "done")
 ALL_STAGES = "all"
+# 用户口径只有三个阶段：待我处理（等人工派单/反馈/归档）、待研判（AI 还没出结论，含增量研判排队、
+# 进行中、人工已退回待重判与研判失败）、已完成（已归档）。研判排队/研判中/失败是内部状态，
+# 不作为阶段暴露给用户，行上的事件状态列仍显示具体状态
 STAGE_BY_STATE = {
     "awaiting_review": "review",
     "rerunning": "working",
-    "rejected": "blocked",
-    "rerun_failed": "blocked",
+    "rejected": "working",
+    "rerun_failed": "working",
     "archived": "done",
 }
 # 与 JiangsuSmartEventService.dispatch_order / _record_feedback / task_review.decide_review 的准入状态同一口径
@@ -49,7 +52,8 @@ def states_for_stage(stage: str | None) -> tuple[str, ...] | None:
     """阶段筛选 → 审核状态集合。
 
     None 表示不限（全部阶段）；空串是工作台的默认视图，只看未结束的事件；
-    ``queued`` 没有对应事件（队列只收已出研判的事件），返回空元组。
+    ``blocked``/``queued`` 没有对应事件（用户口径没有这两个阶段，队列只收已出研判的事件），
+    返回空元组。
     """
     stage = str(stage or "")
     if stage == ALL_STAGES:
@@ -194,6 +198,8 @@ def project_workbench_event(event: dict[str, Any], review: dict[str, Any] | None
         "review_status": review_status,
         "decision": (review or {}).get("decision"),
         "ai_summary": (review or {}).get("summary"),
+        # AI 的复核建议（审核记录的 comment）：归档确认框里带出来，归档前最后看一眼
+        "ai_advice": (review or {}).get("comment") or None,
         # 人工意见（确认归档可空、退回必有）
         "human_comment": human.get("comment") or None,
         "dispatch_draft": dispatch_draft(event, review),
@@ -230,7 +236,8 @@ def sort_key(row: dict[str, Any]) -> tuple:
 
 
 def matches_workbench_filters(row: dict[str, Any], *, keyword=None, site=None, status=None, event_type=None,
-                              event_types=None, level=None, decision=None, date_from=None, date_to=None) -> bool:
+                              event_types=None, level=None, decision=None, data_impact=None,
+                              date_from=None, date_to=None) -> bool:
     keyword = str(keyword or "").strip().lower()
     if keyword:
         haystack = " ".join(str(row.get(key) or "") for key in (
@@ -250,6 +257,8 @@ def matches_workbench_filters(row: dict[str, Any], *, keyword=None, site=None, s
     if level and row.get("ai_suggested_level") != level:
         return False
     if decision and row.get("decision") != decision:
+        return False
+    if data_impact and row.get("ai_data_impact") != data_impact:
         return False
     if date_from or date_to:
         low, high = day_window(date_from, date_to)

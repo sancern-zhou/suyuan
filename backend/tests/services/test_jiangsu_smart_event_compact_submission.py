@@ -1,0 +1,211 @@
+"""Smart-event compact submission, trusted identity, briefs and debounce regressions."""
+from copy import deepcopy
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from typing import get_args
+
+import pytest
+from pydantic import ValidationError
+
+from app.services import task_review, task_review_hooks
+from app.services import jiangsu_smart_event_judgment as rules
+from app.services.jiangsu_smart_event import AI_EVENT_TYPES, SMART_EVENT_TASK_ID, SMART_EVENT_EVENT_TYPE
+from app.services.jiangsu_smart_event_automation import AUTOMATION_DEFAULTS, incremental_ready_at
+from app.services.jiangsu_smart_event_brief import judgment_brief, render_judgment_brief, render_round_brief
+from app.services.jiangsu_task_review_hooks import _smart_event_compact_validator
+from app.scheduled_tasks.models.event import TaskEvent
+from app.scheduled_tasks.models.execution import ExecutionStatus
+from app.tools.jiangsu import submit_smart_event_judgment as tool
+
+
+def judgment(**overrides):
+    return {
+        "event_type": "疑似仪器故障", "data_impact": "无数据影响",
+        "compliance_explanation_result": "无合规记录", "residual_risk": True,
+        "summary": "疑似仪器故障，无数据影响，采样压力持续偏低。",
+        "advice": "建议现场核查采样压力。\n小时数据完整，仪器参数仍有风险。",
+        "narrative": {"alarm": "参数报警与采样压力对应。", "cause": "采样压力偏低。", "impact": "小时数据完整。"},
+        "checks": [{"name": "小时有效性", "basis": "六项小时值完整。", "missing_evidence": ["现场压力计读数"]}],
+        "actions": ["现场核查采样压力"],
+        **overrides,
+    }
+
+
+@pytest.mark.parametrize("event_type,impact,compliance,risk,expected", [
+    ("疑似雾炮喷淋", "有数据影响", "无合规记录", None, "P0"),
+    ("疑似人员进入采样区干扰操作", "有数据影响", "部分解释", None, "P0"),
+    ("疑似仪器故障", "有数据影响", "不能解释", None, "P1"),
+    ("合规运维核查", "有数据影响", "完全解释", None, "P2"),
+    ("疑似仪器故障", "无数据影响", "无合规记录", True, "P2"),
+    ("疑似外界环境影响", "无数据影响", "无合规记录", False, "P3"),
+    ("疑似仪器故障", "待确认", "不能解释", None, "待确认"),
+    ("数据异常待研判", "有数据影响", "无合规记录", None, "待确认"),
+])
+def test_level_table(event_type, impact, compliance, risk, expected):
+    level, basis = rules.derive_level(event_type, impact, compliance, risk)
+    assert level == expected
+    assert basis
+
+
+def test_enum_and_output_contract():
+    assert get_args(rules.EventType) == AI_EVENT_TYPES
+    model = tool.SmartEventJudgment.model_validate(judgment(same_cause="true", continuity_basis="首轮误填"))
+    submission, level, basis, ignored = tool._build_submission(
+        model, event_id="alarm:1", execution_event_id="alarm:1", site_name="甲站", continuity=None)
+    validated = task_review.ReviewSubmission.model_validate(submission)
+    fields = {f.key: f.value for s in validated.sections for f in s.fields}
+    assert level == "P2" and validated.decision == "needs_action"
+    assert fields["level_basis"] == basis
+    assert {"event_alarm", "event_cause", "event_impact"} <= fields.keys()
+    assert "same_cause" not in fields and "primary_evidence_tags" not in fields
+    assert set(ignored) == {"same_cause", "continuity_basis"}
+    assert validated.checks[0].status == "uncertain"
+    assert validated.evidence == [] and validated.data_impact == []
+    assert all(f.key for s in validated.sections for f in s.fields)
+
+
+@pytest.mark.parametrize("change,match", [
+    ({"residual_risk": None}, "residual_risk"),
+    ({"data_impact": "有数据影响"}, "analysis"),
+    ({"data_impact": "待确认"}, "evidence_insufficient_reason"),
+    ({"event_type": "其他待人工复核"}, "evidence_insufficient_reason"),
+    ({"suggested_level": "P3"}, "Extra inputs"),
+])
+def test_invalid_semantics_are_rejected(change, match):
+    with pytest.raises(ValidationError, match=match):
+        tool.SmartEventJudgment.model_validate(judgment(**change))
+
+
+def test_round_checks_beijing_natural_day_and_continuity():
+    model = tool.SmartEventJudgment.model_validate(judgment())
+    event = {"event_start_time": "2026-12-11T00:00:00+08:00"}
+    assert not tool._round_problems(model, event, None)
+    assert "same_cause" in tool._round_problems(model, event, {"mode": "incremental"})[0]
+    model.narrative.onset = datetime.fromisoformat("2026-12-10T16:00:00+00:00")
+    assert not tool._round_problems(model, event, None)
+    model.narrative.recovered = datetime.fromisoformat("2026-12-11T00:30:00+08:00")
+    assert "整到小时" in tool._round_problems(model, event, None)[0]
+    model.narrative.recovered = datetime.fromisoformat("2026-12-12T00:00:00+08:00")
+    assert "自然日" in tool._round_problems(model, event, None)[0]
+
+
+@pytest.fixture
+def running(tmp_path, monkeypatch):
+    monkeypatch.setenv("TASK_REVIEW_STORAGE", "file")
+    monkeypatch.setattr(task_review, "get_data_registry", lambda: tmp_path)
+    monkeypatch.setattr(task_review_hooks, "_submission_validators", [_smart_event_compact_validator])
+    monkeypatch.setattr(task_review_hooks, "_decision_listeners", [])
+    attrs = {"smart_event_id": "alarm:1", "smart_event_task_id": "card:1",
+             "smart_event_dispatch_token": "token:1", "site_name": "甲站"}
+    event = TaskEvent(event_id="alarm:1", event_type=SMART_EVENT_EVENT_TYPE,
+                      occurred_at=datetime(2026, 12, 11, 1), attributes=attrs,
+                      payload={"smart_event": {"event_id": "alarm:1", "event_start_time": "2026-12-11T01:00:00"},
+                               "evidence_event_id": "alarm:1"})
+    execution = SimpleNamespace(status=ExecutionStatus.RUNNING, task_id=SMART_EVENT_TASK_ID,
+        session_id="session:1", event_id=event.event_id, event_type=event.event_type,
+        trigger_type="event", event_attributes=attrs, started_at=datetime(2026, 12, 11, 2))
+    claim = SimpleNamespace(status="running", event_snapshot=event.model_dump(mode="json"))
+    scheduler = SimpleNamespace(get_execution=lambda _: execution,
+                               claim_storage=SimpleNamespace(get=lambda *_: claim))
+    monkeypatch.setattr("app.scheduled_tasks.get_scheduled_task_service", lambda: scheduler)
+    current = {"event_id": "alarm:1", "archived": False}
+    card = {"task_id": "card:1", "event_id": "alarm:1", "status": "执行中", "dispatch_token": "token:1"}
+    store = {"events": [current], "tasks": [card]}
+    monkeypatch.setattr(tool.JiangsuSmartEventService, "_load_store", lambda *_a, **_kw: store)
+    context = SimpleNamespace(session_id="session:1", scheduled_task_context={
+        "task_id": SMART_EVENT_TASK_ID, "execution_id": "exec:1", "allow_archived_review_reopen": False})
+    return context, execution, claim, current, card
+
+
+@pytest.mark.asyncio
+async def test_actual_submission_is_derived_and_idempotent(running):
+    context, *_ = running
+    submit = tool.SubmitSmartEventJudgmentTool()
+    first = await submit.execute(context=context, **judgment())
+    assert first["success"], first
+    second = await submit.execute(context=context, **judgment())
+    assert second["data"]["version"] == first["data"]["version"] == 1
+    record = task_review.load_review(first["data"]["review_id"])
+    assert record["subject_id"] == record["event_id"] == "alarm:1"
+    assert record["decision"] == "needs_action"
+    changed = await submit.execute(context=context, **judgment(summary="修改后的结论"))
+    assert changed["success"] is False and "本轮已提交" in changed["summary"]
+    with pytest.raises(ValueError, match="jiangsu_submit_smart_event_judgment"):
+        task_review.submit_review(record["submission"], {"task_id": SMART_EVENT_TASK_ID, "execution_id": "generic"})
+
+
+STALE_REQUIREMENTS = [
+    {"field": field, "label": field, "required": True, "allowed_values": values}
+    for field, values in [("title", []), ("summary", []), ("sections.event_type", []),
+                          ("sections.suggested_level", ["P0", "P1", "P2", "P3", "待确认"]),
+                          ("sections.primary_evidence_tags", []), ("sections.supporting_evidence_tags", [])]]
+
+
+@pytest.mark.asyncio
+async def test_stale_task_requirements_do_not_block_compact_submission(running):
+    """线上任务定义可能仍是旧版（运营端持有、不随代码刷新）：通用字段要求不再适用。"""
+    context, *_ = running
+    context.scheduled_task_context["result_requirements"] = STALE_REQUIREMENTS
+    result = await tool.SubmitSmartEventJudgmentTool().execute(context=context, **judgment())
+    assert result["success"], result
+    record = task_review.load_review(result["data"]["review_id"])
+    assert record["title"] == "甲站疑似仪器故障（无数据影响）"
+
+
+@pytest.mark.asyncio
+async def test_project_event_type_dictionary_is_still_enforced(running):
+    """事件类型字典是项目可配置的落库校验，紧凑提交继续沿用。"""
+    context, *_ = running
+    context.scheduled_task_context["result_requirements"] = [
+        {**STALE_REQUIREMENTS[2], "label": "AI 事件类型", "allowed_values": ["疑似外界环境影响"]}]
+    result = await tool.SubmitSmartEventJudgmentTool().execute(context=context, **judgment())
+    assert result["success"] is False
+    assert "AI 事件类型（sections.event_type）必须是：疑似外界环境影响" in result["summary"]
+    assert task_review.list_reviews(pending_only=False) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["session", "claim", "archived", "cancelled", "token", "identity"])
+async def test_rejects_stale_or_mismatched_execution(running, change):
+    context, execution, claim, current, card = running
+    if change == "session":
+        context.session_id = "other"
+    elif change == "claim":
+        claim.status = "succeeded"
+    elif change == "archived":
+        current["archived"] = True
+    elif change == "cancelled":
+        card["status"] = "已取消"
+    elif change == "token":
+        card.update(dispatch_token="new", dispatched_at="2026-12-11T03:00:00")
+    else:
+        claim.event_snapshot["payload"]["evidence_event_id"] = "other"
+    result = await tool.SubmitSmartEventJudgmentTool().execute(context=context, **judgment())
+    assert not result["success"], result
+    assert task_review.list_reviews(pending_only=False) == []
+
+
+def test_brief_includes_submitted_evidence_and_full_delta():
+    model = tool.SmartEventJudgment.model_validate(judgment())
+    submission, *_ = tool._build_submission(model, event_id="alarm:1", execution_event_id="alarm:1", site_name="甲站", continuity=None)
+    record = {**submission, "review_id": "r", "version": 3, "updated_at": "2026-12-11T02:00:00"}
+    brief = judgment_brief(record)
+    text = render_round_brief(reason="merged_new_clues", previous=brief, ledger=[],
+        new_clues=[{"tag_name": "新参数报警", "tag_object": "完整对象" * 150}], instruction="核对新增线索")
+    assert "现场压力计读数" in text and "采样压力持续偏低" in text
+    assert "完整对象" * 150 in text
+    assert render_judgment_brief(None)
+
+
+def test_debounce_slides_but_is_bounded_and_human_is_immediate():
+    now = datetime(2026, 12, 11, 9, tzinfo=timezone(timedelta(hours=8)))
+    card = {"created_at": now.isoformat(), "continuity": {"mode": "incremental", "reason": "merged_new_clues"}}
+    event = {"pending_delta": {"marked_at": now.isoformat(), "updated_at": (now + timedelta(minutes=55)).isoformat()}}
+    assert incremental_ready_at(event, card, AUTOMATION_DEFAULTS) == now + timedelta(minutes=60)
+    human = deepcopy(card)
+    human["continuity"]["feedback"] = {"feedback": "现场已修复"}
+    assert incremental_ready_at(event, human, AUTOMATION_DEFAULTS) is None
+    manual = {"continuity": {"reason": "manual_rerun"}, "created_at": now.isoformat()}
+    assert incremental_ready_at(event, manual, AUTOMATION_DEFAULTS) is None
+    assert incremental_ready_at(event, {**card, "automatic_attempts": 1}, AUTOMATION_DEFAULTS) is None
+    assert incremental_ready_at(event, card, {**AUTOMATION_DEFAULTS, "incremental_debounce_minutes": 0}) is None

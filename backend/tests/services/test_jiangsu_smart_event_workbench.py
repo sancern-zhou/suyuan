@@ -47,8 +47,9 @@ def test_states_for_stage_matches_workbench_stage_vocabulary():
     assert states_for_stage(None) == ("awaiting_review", "rerunning", "rejected", "rerun_failed")
     assert states_for_stage("all") is None
     assert states_for_stage("review") == ("awaiting_review",)
-    assert states_for_stage("blocked") == ("rejected", "rerun_failed")
-    assert states_for_stage("working") == ("rerunning",)
+    # 用户口径没有"受阻"：已退回与研判失败都归入"待研判"（working）
+    assert states_for_stage("working") == ("rerunning", "rejected", "rerun_failed")
+    assert states_for_stage("blocked") == ()
     assert states_for_stage("done") == ("archived",)
     assert states_for_stage("queued") == ()
     with pytest.raises(ValueError, match="unknown_workbench_stage"):
@@ -141,10 +142,10 @@ def test_row_actions_follow_backend_admission_statuses():
     working = row("已反馈", "rejected", "待执行")
     assert working["actions"] == {"dispatch": True, "feedback": False, "archive": False}
     assert (working["status"], working["review_state"], working["stage"]) == ("待增量研判", "rerunning", "working")
-    # 增量研判失败：可以重新反馈或直接派单，不能归档
+    # 增量研判失败：可以重新反馈或直接派单，不能归档；阶段归入"待研判"，不暴露"受阻"
     failed = row("已反馈", "rejected", "failed")
     assert failed["actions"] == {"dispatch": True, "feedback": True, "archive": False}
-    assert (failed["status"], failed["stage"]) == ("增量研判失败", "blocked")
+    assert (failed["status"], failed["stage"]) == ("增量研判失败", "working")
     # 已归档：处置入口全部关闭
     archived = row("待复核", "archived")
     assert archived["actions"] == {"dispatch": False, "feedback": False, "archive": False}
@@ -417,9 +418,9 @@ def _ids(payload):
 @pytest.mark.asyncio
 async def test_workbench_query_counts_stages_and_pages_in_stage_order(workbench_db):
     default_view = await workbench_db.query_workbench_events_async(states=states_for_stage(""))
-    assert default_view["counts"] == {"review": 4, "blocked": 1, "working": 1, "queued": 0, "done": 1}
+    assert default_view["counts"] == {"review": 4, "blocked": 0, "working": 2, "queued": 0, "done": 1}
     assert default_view["total"] == 6
-    # 阶段置顶顺序同工作台骨架：待我处理 → 受阻 → 处理中 → 已结束
+    # 阶段置顶顺序同工作台骨架：待我处理 → 待研判（含已退回与研判失败） → 已结束
     assert _ids(default_view) == ["review-b", "review-a", "review-dispatch", "review-missing", "failed", "working"]
 
     first = await workbench_db.query_workbench_events_async(states=states_for_stage(""), limit=2)
@@ -430,9 +431,9 @@ async def test_workbench_query_counts_stages_and_pages_in_stage_order(workbench_
     everything = await workbench_db.query_workbench_events_async(states=states_for_stage("all"))
     assert everything["total"] == 7 and _ids(everything)[-1] == "archived"
     assert _ids(await workbench_db.query_workbench_events_async(states=states_for_stage("done"))) == ["archived"]
-    assert _ids(await workbench_db.query_workbench_events_async(states=states_for_stage("blocked"))) == ["failed"]
-    empty = await workbench_db.query_workbench_events_async(states=states_for_stage("queued"))
-    assert empty["events"] == [] and empty["total"] == 0
+    # 用户口径没有"受阻"：已退回与研判失败都在"待研判"里
+    assert _ids(await workbench_db.query_workbench_events_async(states=states_for_stage("working"))) == ["failed", "working"]
+    assert _ids(await workbench_db.query_workbench_events_async(states=states_for_stage("blocked"))) == []
 
 
 @pytest.mark.asyncio
@@ -462,7 +463,7 @@ async def test_workbench_rows_carry_review_state_and_actions(workbench_db):
     assert (working["status"], working["review_state"], working["stage"]) == ("待增量研判", "rerunning", "working")
     assert working["actions"] == {"dispatch": True, "feedback": False, "archive": False}
     failed = rows["failed"]
-    assert (failed["status"], failed["event_status"], failed["stage"]) == ("增量研判失败", "待复核", "blocked")
+    assert (failed["status"], failed["event_status"], failed["stage"]) == ("增量研判失败", "待复核", "working")
     assert failed["actions"] == {"dispatch": True, "feedback": True, "archive": False}
     archived = rows["archived"]
     assert (archived["status"], archived["archived"], archived["stage"]) == ("已归档", True, "done")

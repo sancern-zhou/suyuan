@@ -40,7 +40,14 @@ export function useWorkbench(definition, { storage = defaultStorage(), initialFi
   const loading = ref(false)
   const error = ref('')
   const deciding = ref(false)
-  const filters = ref({ ...initialFilters })
+  // 场景的筛选项可以声明 initial（值或函数）作为默认条件，例如时间默认最近一周。
+  // 从历史入口带编号直达某个工作项时（initialFilters 非空）不叠加默认，免得目标项被默认条件筛掉。
+  const filterDefaults = Object.keys(initialFilters).length ? {} : Object.fromEntries(
+    (definition.queue?.filters || [])
+      .filter(filter => filter.initial !== undefined)
+      .map(filter => [filter.key, typeof filter.initial === 'function' ? filter.initial() : filter.initial])
+  )
+  const filters = ref({ ...filterDefaults, ...initialFilters })
   const stageFilter = ref(normalizeStageFilter(initialStage))
   const currentId = ref(null)
   const retainedItem = ref(null)

@@ -311,6 +311,7 @@ async def query_workbench_events_async(
     event_types=None,
     level=None,
     decision=None,
+    data_impact=None,
     date_from=None,
     date_to=None,
     states=None,
@@ -411,6 +412,8 @@ async def query_workbench_events_async(
             clauses.append(SmartEventDB.ai_suggested_level == level)
         if decision:
             clauses.append(TaskReviewDB.decision == decision)
+        if data_impact:
+            clauses.append(SmartEventDB.data["ai_data_impact"].astext == data_impact)
         if date_lo is not None:
             clauses.append(updated_at >= date_lo)
         if date_hi is not None:
@@ -443,6 +446,7 @@ async def query_workbench_events_async(
             TaskReviewDB.version.label("review_version"),
             TaskReviewDB.decision.label("decision"),
             TaskReviewDB.summary.label("summary"),
+            TaskReviewDB.comment.label("comment"),
             TaskReviewDB.updated_at.label("review_updated_at"),
             TaskReviewDB.human_decision.label("human_decision"),
             event_status.label("event_status"),
@@ -538,7 +542,8 @@ def _workbench_row(row, cards) -> dict:
     if row["review_id"] is not None:
         review = {
             "review_id": row["review_id"], "status": row["review_status"], "version": row["review_version"],
-            "decision": row["decision"], "summary": row["summary"], "human_decision": row["human_decision"],
+            "decision": row["decision"], "summary": row["summary"], "comment": row["comment"],
+            "human_decision": row["human_decision"],
             "updated_at": text(row["review_updated_at"]) or event["updated_at"],
         }
     return project_workbench_event(event, review, card_status=card_status_of(cards))

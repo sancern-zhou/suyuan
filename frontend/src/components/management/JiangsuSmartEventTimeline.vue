@@ -38,7 +38,7 @@
               <!-- 节点图例：不同节点不同图标与颜色，不点开也能认出类型 -->
               <span class="sev-node-legend" aria-label="节点图例">
                 <span v-for="item in nodeLegend" :key="item.kind" class="sev-node-legend-item">
-                  <i class="sev-event-icon" :data-kind="item.kind">{{ item.icon }}</i>{{ item.short }}
+                  <NodeIcon :icon="item.icon" :kind="item.kind"/>{{ item.short }}
                 </span>
               </span>
               <!-- 事件时段之外的核心节点（次日的派单、反馈）：时间轴画不到，列在标题行里 -->
@@ -58,7 +58,7 @@
                   @blur="deferClose"
                   @click.stop="pinTail(node, $event)"
                 >
-                  <i class="sev-event-icon" :data-kind="iconOf(node).kind">{{ iconOf(node).icon }}</i>{{ node.title }} <time>{{ fmtDayClock(node.at) }}</time>
+                  <NodeIcon :icon="iconOf(node).icon" :kind="iconOf(node).kind"/>{{ node.title }} <time>{{ fmtDayClock(node.at) }}</time>
                 </button>
               </span>
               <button v-if="hasMoreEvents" type="button" :aria-expanded="showEvents" @click="showEvents = !showEvents">
@@ -83,9 +83,9 @@
                 @click.stop="pinGroup(group, $event)"
               >
                 <template v-if="group.nodes.length > 1">
-                  <i class="sev-event-icon" :data-kind="iconOf(group.lead).kind">{{ iconOf(group.lead).icon }}</i><span class="sev-event-count">{{ group.nodes.length }}</span>
+                  <NodeIcon :icon="iconOf(group.lead).icon" :kind="iconOf(group.lead).kind"/><span class="sev-event-count">{{ group.nodes.length }}</span>
                 </template>
-                <i v-else class="sev-event-icon" :data-kind="iconOf(group.lead).kind">{{ iconOf(group.lead).icon }}</i>
+                <NodeIcon v-else :icon="iconOf(group.lead).icon" :kind="iconOf(group.lead).kind"/>
               </button>
             </div>
             <div v-if="!eventGroups.length" class="sev-no-event">当前范围内暂无带时间的事件</div>
@@ -131,7 +131,7 @@
           <button v-if="pinned" ref="closePoint" type="button" class="sev-close" aria-label="关闭时序证据" @click="closeEvidence(true)">×</button>
         </header>
         <div v-for="node in popupEvents" :key="node.id" class="sev-popup-event">
-          <strong><i class="sev-event-icon" :data-kind="iconOf(node).kind">{{ iconOf(node).icon }}</i> {{ node.title }}<template v-if="node.resultText"> · {{ node.resultText }}</template></strong>
+          <strong><NodeIcon :icon="iconOf(node).icon" :kind="iconOf(node).kind"/> {{ node.title }}<template v-if="node.resultText"> · {{ node.resultText }}</template></strong>
           <small v-if="pinned && node.at !== current.at">{{ fmtDayClock(node.at) }}</small>
           <p v-if="pinned && nodeDetail(node)" class="sev-popup-note">{{ nodeDetail(node) }}</p>
           <span v-if="pinned && node.end" class="sev-popup-note">持续到 {{ fmtDayClock(node.end) }}<template v-if="spanText(node)">（{{ spanText(node) }}）</template></span>
@@ -155,11 +155,12 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
+import { computed, h, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import JiangsuFaultReviewPlot from './JiangsuFaultReviewPlot.vue'
 import { faultEventGroups, faultWeatherTracks } from './jiangsuFaultReviewTimeline.js'
 import { fmtClock, fmtDayClock, fmtDuration, fmtSpanFull, toTime } from './jiangsuWorkOrderTimeline.js'
 import {
+  SMART_EVENT_ICON_PATHS,
   SMART_EVENT_NODE_LEGEND,
   buildSmartEventNodes,
   smartEventChainEvents,
@@ -249,6 +250,20 @@ const skippedText = computed(() => !range.value ? ''
     : sources.value.monitoring?.status === 'success' ? '本日设备未返回小时观测，时序图无曲线可画' : '未采集本站小时监测数据')
 const iconOf = smartEventNodeIcon
 const nodeLegend = SMART_EVENT_NODE_LEGEND
+// 节点图标：单色线性 SVG（currentColor 描边），形状随 icon 键取自 SMART_EVENT_ICON_PATHS，
+// 颜色随节点类型的 data-kind 配色走（图例、节点、浮窗共用同一套形状）
+const NodeIcon = props => h('svg', {
+  viewBox: '0 0 24 24',
+  class: 'sev-event-icon',
+  'data-kind': props.kind,
+  'aria-hidden': 'true',
+  fill: 'none',
+  stroke: 'currentColor',
+  'stroke-width': 2,
+  'stroke-linecap': 'round',
+  'stroke-linejoin': 'round',
+}, [h('path', { d: SMART_EVENT_ICON_PATHS[props.icon] || SMART_EVENT_ICON_PATHS.dot })])
+NodeIcon.props = { icon: { type: String, required: true }, kind: String }
 const rowHeight = computed(() => {
   const rows = Math.max(visibleTracks.value.length, 1)
   return Math.max(rows > 4 ? 84 : 100, Math.floor((availableHeight.value - eventBandHeight.value - 58) / rows))
@@ -516,7 +531,9 @@ onBeforeUnmount(() => {
   position: absolute;
   inset-block-start: 0;
   display: inline-grid;
+  grid-auto-flow: column;
   place-items: center;
+  align-items: center;
   box-sizing: border-box;
   min-width: 22px;
   min-height: 20px;
@@ -529,7 +546,8 @@ onBeforeUnmount(() => {
   font: 600 10px var(--font-mono, monospace);
   cursor: pointer;
 }
-.sev-event-icon { font-style: normal; font-size: 12px; line-height: 1; }
+.sev-event-icon { width: 12px; height: 12px; flex: none; }
+.sev-popup-event strong .sev-event-icon { vertical-align: -2px; margin-right: 4px; }
 .sev-event-count { margin-left: 2px; font-size: 10px; }
 /* 节点类型配色：图标即类型 */
 .sev-event[data-kind="onset"] { color: #b03a2e; border-color: #e7b6ad; background: #fdf1ee; }
@@ -547,7 +565,7 @@ onBeforeUnmount(() => {
 .sev-event[data-kind="closed"] { color: #4b6478; border-color: #c3d0dc; background: #f0f4f8; }
 .sev-node-legend { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
 .sev-node-legend-item { display: inline-flex; align-items: center; gap: 3px; color: var(--text-3); white-space: nowrap; }
-.sev-node-legend-item .sev-event-icon { font-size: 11px; }
+.sev-node-legend-item .sev-event-icon { width: 11px; height: 11px; }
 .sev-event.is-fail { color: #aa3730; border-color: #e7b6ad; background: #fff1ee; }
 .sev-event:hover, .sev-event.is-active, .sev-event:focus-visible { border-color: currentColor; box-shadow: 0 0 0 2px #d8e8f9; }
 .sev-no-event { position: absolute; left: 64px; top: 26px; background: var(--bg-container); padding: 0 5px; font-size: 11px; color: var(--text-3); pointer-events: none; }

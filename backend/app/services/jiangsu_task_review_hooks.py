@@ -45,6 +45,22 @@ def _removal_declaration_validator(submission) -> None:
     validate_removal_declaration_consistency(submission)
 
 
+def _smart_event_compact_validator(submission) -> None:
+    """智能事件研判只接受紧凑提交工具生成的结果。
+
+    建议等级、AI 建议与详情区块由系统推导，通用 ``submit_task_review`` 拼不出这套结构，
+    在提交入口直接拒绝并指回专用工具。
+    """
+    if submission.get("category") != "智能事件":
+        return
+    from app.tools.jiangsu.submit_smart_event_judgment import is_smart_event_compact_submission
+
+    if not is_smart_event_compact_submission(submission):
+        raise ValueError(
+            "智能事件研判不能用 submit_task_review 提交：请调用 jiangsu_submit_smart_event_judgment，"
+            "只填事件类型、数据影响、合规解释、结论、复核建议、事件脉络与核验记录，建议等级由系统推导。")
+
+
 def _reject_rerun_listener(record, decision, actor, session_id=None) -> None:
     """智能事件人工退回后自动触发以审核意见为基准的增量 AI 研判（尽力而为）。"""
     if not decision or decision.get("action") != "reject":
@@ -60,5 +76,6 @@ def _reject_rerun_listener(record, decision, actor, session_id=None) -> None:
 def register_task_review_hooks() -> None:
     """把江苏审核生命周期钩子注册进共享注册表（幂等）。"""
     register_submission_validator(_removal_declaration_validator)
+    register_submission_validator(_smart_event_compact_validator)
     register_decision_listener(_sync_evidence_listener)
     register_decision_listener(_reject_rerun_listener)

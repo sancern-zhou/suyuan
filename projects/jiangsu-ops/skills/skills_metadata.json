@@ -102,15 +102,8 @@
       ],
       "required_tools": [
         "read_file",
-        "jiangsu_fetch_station_data",
-        "jiangsu_fetch_alarm_records",
-        "jiangsu_fetch_station_alarm_logs",
-        "jiangsu_fetch_fault_work_orders",
-        "jiangsu_fetch_auto_inspection",
-        "jiangsu_fetch_station_environment_history",
-        "jiangsu_fetch_qc_task_history",
-        "jiangsu_fetch_qc_task_status",
-        "jiangsu_fetch_qc_run_logs"
+        "execute_python",
+        "jiangsu_submit_smart_event_judgment"
       ]
     },
     "工单轨迹合理性分析": {

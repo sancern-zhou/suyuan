@@ -181,19 +181,30 @@ test('行排布：单指标时互证与同域并进同一行，多指标时各�
   assert.deepEqual(faultLayout([], [peer]), [])
 })
 
-// 气象组合行：风速+风向箭头一组（风向带 arrow 标记），温度/湿度/大气压一组（湿度与温度共轴）
+// 气象组合行：风速+风向箭头一组（风向带 arrow 标记），温度/湿度/大气压一组。温湿压三条曲线
+// 各用一种颜色、各占一根纵轴（湿度 ownAxis 另成左轴、气压虚线走右轴）：量程小的温度
+// 不再被 0~100% 的湿度共轴压成贴底的平线，曲线、图例与纵轴刻度同色
 test('faultWeatherTracks：气象按组合进时间线', () => {
   const weather = { rows: [8, 9].map(hour => ({ timePoint: time(hour), windSpeed: 3.2, windDirection: 225, temperature: 18, humidity: 64, pressure: 1013 })) }
   const range = { start: toTime(time(6)), end: toTime(time(20)) }
   const tracks = faultWeatherTracks(weather, range)
   assert.deepEqual(tracks.map(track => [track.id, track.label, track.unit]), [['wind', '风速与风向', 'm/s'], ['climate', '温湿压', '°C']])
   assert.deepEqual(tracks[0].companions.map(peer => [peer.label, peer.arrow]), [['风向', true]])
-  assert.deepEqual(tracks[1].companions.map(peer => [peer.label, peer.shareAxis, peer.unit]),
-    [['湿度', true, '%'], ['大气压', false, 'hPa']])
-  // 缺风数据时只有温湿压组；缺整组数据返回空
+  const climate = tracks[1]
+  // 行首标题是组合名：主曲线自己的名称（温度）由图组件像伴随曲线一样列进图例
+  assert.equal(climate.name, '温度')
+  assert.deepEqual([climate, ...climate.companions].map(track => [track.name || track.label, track.unit, track.color, track.axisColor]), [
+    ['温度', '°C', '#c2563a', '#c2563a'], ['湿度', '%', '#2a8ac4', '#2a8ac4'], ['大气压', 'hPa', '#8064c8', '#8064c8'],
+  ])
+  assert.deepEqual(climate.companions.map(peer => [peer.label, peer.ownAxis, peer.dashed, peer.shareAxis]),
+    [['湿度', true, undefined, undefined], ['大气压', undefined, true, undefined]])
+  // 缺风数据时只有温湿压组；组里缺温度时湿度当主曲线；缺整组数据返回空
   const noWind = faultWeatherTracks({ rows: [{ timePoint: time(8), temperature: 18 }] }, range)
   assert.deepEqual(noWind.map(track => track.id), ['climate'])
   assert.deepEqual(faultWeatherTracks({ rows: [{ timePoint: time(8) }] }, range), [])
+  const humidMain = faultWeatherTracks({ rows: [{ timePoint: time(8), humidity: 70, pressure: 1013 }] }, range)[0]
+  assert.equal(humidMain.name, '湿度')
+  assert.deepEqual(humidMain.companions.map(peer => [peer.label, peer.dashed]), [['大气压', true]])
 })
 
 // 节点分类图标：不点开浮窗也能认出节点类型

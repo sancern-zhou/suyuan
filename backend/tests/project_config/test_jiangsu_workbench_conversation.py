@@ -23,6 +23,7 @@ def test_prompt_routes_workbench_followups_to_event_judgment_tool():
 
     assert "<work_item>" in prompt
     assert "jiangsu_fetch_event_judgment" in prompt
-    # 只加条件分支，不动后台研判与普通诊断的路由
+    # 只加条件分支，不动后台研判与普通诊断的路由；智能事件研判走专用提交工具，不再点名通用提交
     assert "不套用输出结构" in prompt
-    assert "江苏智能事件 AI 研判只调用 `submit_task_review`" in prompt
+    assert "submit_task_review" not in prompt
+    assert "不在本模式重复研判" in prompt

@@ -1,5 +1,7 @@
 import { expect, test } from 'playwright/test'
 import { WORK_ORDER_REVIEW_STATUS } from '../src/services/jiangsuWorkOrderReviewWorkspace.js'
+import { actionsColumnWidth, PLATFORM_CELL_CHROME, platformCellStyle, platformRowMinWidth } from '../src/components/workbench/workbenchCore.js'
+import { createSmartEventReviewQueue, createWorkOrderReviewQueue } from '../src/components/management/jiangsuReviewWorkbenchQueue.js'
 
 // 江苏工作台验收：智能事件沿用通用审核，故障工单使用当前研判版本提交反馈并留在原工单。
 
@@ -131,7 +133,7 @@ function world() {
         actor: { username: 'system' }, created_at: at(12), details: { node: '现场核查' } }
     ]
   })
-  return { records, decisions: [], feedback: [], dispatch: [], eventFeedback: [], orderQueries: [], packRequests: {}, eventRequests: {}, resultQueries: [], sessionRequests: [], resourceRequests: [], analyzeCalls: [] }
+  return { records, decisions: [], feedback: [], dispatch: [], eventFeedback: [], orderQueries: [], smartQueries: [], packRequests: {}, eventRequests: {}, resultQueries: [], sessionRequests: [], resourceRequests: [], analyzeCalls: [] }
 }
 
 // 会话消息：用户提问、过程消息（页签不展开）、助手结论。
@@ -404,7 +406,10 @@ const eventOf = record => {
     event_status: record.event_status || '待复核',
     review_id: record.review_id, archived: record.status === 'archived',
     latest_occurrence_time: '2026-12-04 09:00:00', event_start_time: '2026-12-04 08:00:00', event_end_time: '2026-12-04 10:00:00',
-    ai_suggested_level: record.level || 'P2', ai_data_impact: '无数据影响',
+    ai_suggested_level: record.level || 'P2', ai_data_impact: record.ai_data_impact || '无数据影响',
+    system_data_impact: record.system_data_impact, data_impact_basis: record.data_impact_basis,
+    data_impact_conflict: record.data_impact_conflict, data_impact_conflict_note: record.data_impact_conflict_note,
+    ai_structured_judgment: record.ai_structured_judgment,
     ai_judgment: { final_response: record.comment, completed_at: '2026-12-04T11:00:00' },
     judgment_history: [], operation_records: record.operation_records || [],
     platform_order_code: record.platform_order_code || null,
@@ -438,9 +443,10 @@ const eventRowOf = record => {
   return {
     event_id: record.subject_id, event_name: record.title, site_name: record.site_name, site_id: record.subject_id,
     event_type: record.event_type || '疑似仪器故障', ai_suggested_level: record.level || 'P2',
-    review_state: reviewState, stage: { awaiting_review: 'review', rerunning: 'working', rejected: 'blocked', rerun_failed: 'blocked', archived: 'done' }[reviewState],
+    review_state: reviewState, stage: { awaiting_review: 'review', rerunning: 'working', rejected: 'working', rerun_failed: 'working', archived: 'done' }[reviewState],
     status, event_status: eventStatus, review_id: record.review_id, review_version: record.version,
-    review_status: record.status, decision: record.decision, ai_summary: record.summary, updated_at: record.updated_at,
+    review_status: record.status, decision: record.decision, ai_summary: record.summary,
+    ai_data_impact: detail.ai_data_impact, ai_advice: record.comment, updated_at: record.updated_at,
     dispatch_draft: detail.dispatch_draft, platform_order_code: record.platform_order_code || null,
     actions: {
       dispatch: !archived && ['待复核', '已反馈'].includes(eventStatus),
@@ -451,7 +457,9 @@ const eventRowOf = record => {
 }
 
 // 装上接口模拟并打开夹具页。没有模拟到的请求记入 unexpected：场景包不该调用列表与详情之外的接口。
-async function open(page, { workbench, panel, code, subject }) {
+// keepDefaultDates：时间筛选默认最近一周。夹具数据是固定的历史日期（2026-12-04/05），默认会被筛掉，
+// 所以多数用例进来先清空日期；默认值本身的断言用 keepDefaultDates 单独做。
+async function open(page, { workbench, panel, code, subject, keepDefaultDates = false }) {
   const state = world()
   const errors = []
   const unexpected = []
@@ -525,6 +533,7 @@ async function open(page, { workbench, panel, code, subject }) {
 
     // 智能事件工作台队列：服务端分页、阶段计数与筛选项（与后端 query_workbench_events_async 同口径的最小实现）
     if (pathname.endsWith('/smart-events/workbench')) {
+      state.smartQueries.push(url.searchParams)
       const stage = url.searchParams.get('stage') || ''
       const universe = state.records.filter(record => record.category === '智能事件').map(eventRowOf)
       let matched = universe
@@ -539,6 +548,8 @@ async function open(page, { workbench, panel, code, subject }) {
       if (decision) matched = matched.filter(row => row.decision === decision)
       const eventType = url.searchParams.get('event_type') || ''
       if (eventType) matched = matched.filter(row => row.event_type === eventType)
+      const dataImpact = url.searchParams.get('data_impact') || ''
+      if (dataImpact) matched = matched.filter(row => row.ai_data_impact === dataImpact)
       const counts = { review: 0, blocked: 0, working: 0, queued: 0, done: 0 }
       for (const row of matched) counts[row.stage] += 1
       const stageOrder = ['review', 'blocked', 'working', 'queued', 'done']
@@ -567,7 +578,7 @@ async function open(page, { workbench, panel, code, subject }) {
       state.eventRequests[smartDetail[1]] = (state.eventRequests[smartDetail[1]] || 0) + 1
       const record = state.records.find(item => item.subject_id === smartDetail[1])
       return json({
-        event: eventOf(record), review: record,
+        event: eventOf(record), review: record.missing_review ? null : record,
         platform_order_types: [
           { value: 'InstrumentFault', label: '仪器故障报警' },
           { value: 'FogCannon', label: '雾炮喷淋报警' },
@@ -662,7 +673,25 @@ async function open(page, { workbench, panel, code, subject }) {
     body: `<div id="app" ${attributes} style="height:900px"></div><script type="module" src="/e2e/jiangsuWorkbenchHarness.js"></script>`
   }))
   await page.goto('/__workbench_e2e__')
+  // 清空默认时间筛选：先等队列挂载完（筛选区与列表同一组件），开始日期一清空，早于今天的夹具数据就重新进入队列
+  if (!keepDefaultDates && !subject && workbench) {
+    await page.locator('[data-workbench-queue]').waitFor({ state: 'attached' })
+    await clearDefaultDates(page)
+    await expect(page.locator('.wbq-option').first()).toBeVisible()
+  }
   return { state, errors, unexpected }
+}
+
+// 时间筛选默认最近一周，夹具数据是固定历史日期会被默认筛掉。
+// open 进来时已清过一次；page.reload 之后默认条件会回来，进详情前再清一次（已是空值时不触发取数）。
+async function clearDefaultDates(page) {
+  const start = page.locator('.wbq-range input').first()
+  if (!(await start.count())) return
+  const end = page.locator('.wbq-range input').nth(1)
+  if (!(await start.inputValue()) && !(await end.inputValue())) return
+  await start.fill('')
+  await end.fill('')
+  await end.press('Tab')
 }
 
 // 详情页顶部是图标式队列开关：点开后在下拉浮层里换工单；队列页本身没有这个按钮
@@ -673,11 +702,33 @@ async function openQueue(page) {
 
 // 队列优先：进入工作台先落在队列页，点对应行的「详情」才进详情
 async function enterDetail(page, code = 'FA-3') {
+  // page.reload 之后默认时间筛选会回来，进详情前先清掉（见 clearDefaultDates）
+  await clearDefaultDates(page)
   const row = page.locator('.wbq-option').filter({ hasText: code })
   await expect(row).toHaveCount(1)
   await row.getByRole('button', { name: '详情', exact: true }).click()
   await expect(page.locator('.wb-work [data-order-code]')).toHaveAttribute('data-order-code', code)
 }
+
+// 平台表格（队列页）的实测：表头与首行各列的宽度、列线、单元格高度
+const platformTable = page => page.evaluate(() => {
+  const round = value => Math.round(value * 10) / 10
+  const head = [...document.querySelectorAll('.wbq-head span')]
+  const row = document.querySelector('.wbq-option')
+  const cells = [...row.querySelectorAll('.wbq-cell')]
+  const line = element => getComputedStyle(element).borderRightStyle
+  return {
+    headWidths: head.map(cell => round(cell.getBoundingClientRect().width)),
+    widths: cells.map(cell => round(cell.getBoundingClientRect().width)),
+    headLines: head.map(line),
+    lines: cells.map(line),
+    heights: cells.map(cell => round(cell.getBoundingClientRect().height)),
+    headHeight: round(document.querySelector('.wbq-head').getBoundingClientRect().height),
+    rowHeight: round(row.getBoundingClientRect().height)
+  }
+})
+// 队列渲染时的列 = 场景声明的列 + 骨架追加的操作列（宽度按按钮估）
+const renderedColumns = queue => [...queue.columns, { key: '__actions', width: actionsColumnWidth(queue.rowActions) }]
 
 test('故障工单审核：队列浮层、左栏原始工单与详情信息', async ({ page }) => {
   const { state, errors, unexpected } = await open(page, { workbench: 'jiangsu-fault-work-order-review' })
@@ -701,10 +752,16 @@ test('故障工单审核：队列浮层、左栏原始工单与详情信息', as
   await expect(rows.first()).toContainText('FA-3')
   await expect(rows.first()).toContainText('建议退回')
 
-  // 平台列表口径的筛选：阶段、站点、审核状态都在队列页直出
-  await page.locator('.wbq-filter', { hasText: '阶段' }).locator('select').selectOption('done')
+  // 平台列表口径的筛选：阶段是用户口径的三个选项（内部研判状态不出现），站点、审核状态在队列页直出
+  const stageSelect = page.locator('.wbq-filter', { hasText: '阶段' }).locator('select')
+  await expect(stageSelect.locator('option')).toHaveText(['未结束', '待我处理', '待研判', '已完成', '全部阶段'])
+  await stageSelect.selectOption('working')
+  await expect(rows).toHaveCount(1)
+  await stageSelect.selectOption('review')
+  await expect(rows).toHaveCount(2)
+  await stageSelect.selectOption('done')
   await expect(rows).toHaveCount(0)
-  await page.locator('.wbq-filter', { hasText: '阶段' }).locator('select').selectOption('')
+  await stageSelect.selectOption('')
   await expect(rows).toHaveCount(3)
   const siteFilter = page.locator('.wbq-filter', { hasText: '站点' }).locator('select')
   await siteFilter.selectOption('兴化站')
@@ -1264,8 +1321,8 @@ test('故障工单首页：对照开关与气象组合随工单复位', async ({
   await expect(windToggle).toHaveAttribute('aria-pressed', 'true')
   await expect(climateToggle).toHaveAttribute('aria-pressed', 'true')
   await expect(plot.locator('.fault-track-heading strong')).toHaveText(['NO', '风速与风向', '温湿压'])
-  // 温湿压组合行：温度为主曲线，湿度共轴、大气压右轴；风速与风向行的风向是箭头伴随序列
-  await expect(plot.locator('.fault-track').nth(2).locator('.fault-track-companion')).toHaveText(['湿度（%）', '大气压（hPa）'])
+  // 温湿压组合行：三条曲线都在图例里点名列出（温度不靠标题后的单位去猜），风速与风向行的风向是箭头伴随序列
+  await expect(plot.locator('.fault-track').nth(2).locator('.fault-track-companion')).toHaveText(['温度（°C）', '湿度（%）', '大气压（hPa）'])
   await expect(plot.locator('.fault-track').nth(1).locator('.fault-track-companion')).toHaveText(['风向（°）'])
   await expect(plot.locator('.fault-track').nth(1)).not.toContainText('同站互证')
   // 关掉温湿压：行减少，开关状态同步
@@ -1366,18 +1423,24 @@ test('智能事件研判：队列内派单 / 事件反馈 / 归档，行状态�
   await expect(page.locator('.wb-header')).toHaveCount(0)
   await expect(page.locator('.wb-decision')).toHaveCount(0)
   await expect(page.locator('.wb-work')).toHaveCount(0)
-  // 队列表格与故障工单同版式，再加事件类型与建议等级
+  // 队列表格与故障工单同版式：事件列直接是 AI 的一句研判结论，另补事件类型、数据影响与建议等级
   await expect(page.locator('.wbq-head span')).toHaveText(
-    ['站点', '事件', '事件类型', '建议等级', 'AI 建议', '事件状态', '更新时间', '操作'])
+    ['站点', '事件', '事件类型', '数据影响', '建议等级', '事件状态', '更新时间', '操作'])
+  // 阶段是用户口径的三个选项：待我处理 = 需要派单/反馈/归档的事件
+  await expect(page.locator('.wbq-filter', { hasText: '阶段' }).locator('select').locator('option')).toHaveText(
+    ['未结束', '待我处理', '待研判', '已完成', '全部阶段'])
   await expect(rows).toHaveCount(2)
 
   // 待复核：派单 / 事件反馈 / 归档 / 详情都在行内；已派单的泰兴站（待反馈）不再有派单
-  const evt2 = rowOf('靖江站疑似仪器故障')
+  const evt2 = rowOf('靖江站')
   await expect(evt2).toContainText('待复核')
+  // 事件列是研判结论而不是事件标题；数据影响单列，审核建议由等级决定不再占列
+  await expect(evt2).toContainText('SO2 与 NO 同步归零且站房温度异常，判定为仪器故障，无数据影响。')
+  await expect(evt2).toContainText('无数据影响')
   for (const name of ['派单', '事件反馈', '归档', '详情']) {
     await expect(evt2.getByRole('button', { name, exact: true })).toBeVisible()
   }
-  const evt1 = rowOf('泰兴站疑似站房环境影响')
+  const evt1 = rowOf('泰兴站')
   await expect(evt1).toContainText('待反馈')
   await expect(evt1.getByRole('button', { name: '派单', exact: true })).toHaveCount(0)
 
@@ -1396,31 +1459,61 @@ test('智能事件研判：队列内派单 / 事件反馈 / 归档，行状态�
     assignee: '运维处置人员', title: '靖江站智能事件处置工单',
     description: 'SO2 与 NO 同步归零且站房温度异常，判定为仪器故障，无数据影响。'
   }])
-  await expect(rowOf('靖江站疑似仪器故障')).toContainText('待反馈')
-  await expect(rowOf('靖江站疑似仪器故障').getByRole('button', { name: '派单', exact: true })).toHaveCount(0)
+  await expect(rowOf('靖江站')).toContainText('待反馈')
+  await expect(rowOf('靖江站').getByRole('button', { name: '派单', exact: true })).toHaveCount(0)
 
   // 事件反馈：必填反馈内容，提交后事件进入「待增量研判」（处理中阶段）
-  await rowOf('靖江站疑似仪器故障').getByRole('button', { name: '事件反馈', exact: true }).click()
+  await rowOf('靖江站').getByRole('button', { name: '事件反馈', exact: true }).click()
   await expect(actionPanel.getByRole('textbox')).toBeVisible()
   await expect(actionPanel.getByRole('button', { name: '提交反馈' })).toBeDisabled()
   await actionPanel.getByRole('textbox').fill('现场核查：采样泵流量不足，已更换滤芯。')
   await actionPanel.getByRole('button', { name: '提交反馈' }).click()
   await expect(page.locator('.wbq-action-message.is-ok')).toContainText('已提交事件反馈')
   expect(state.eventFeedback).toEqual([{ code: 'EVT-2', feedback: '现场核查：采样泵流量不足，已更换滤芯。', attachments: [] }])
-  await expect(rowOf('靖江站疑似仪器故障')).toContainText('待增量研判')
-  await expect(rowOf('靖江站疑似仪器故障').getByRole('button', { name: '事件反馈', exact: true })).toHaveCount(0)
+  await expect(rowOf('靖江站')).toContainText('待增量研判')
+  await expect(rowOf('靖江站').getByRole('button', { name: '事件反馈', exact: true })).toHaveCount(0)
 
-  // 归档：二次确认，审核意见可空（写了随归档进入人工反馈），绑定队列行上展示的审核版本
+  // 归档：二次确认框带上 AI 复核建议供归档前过目，审核意见可空（写了随归档进入人工反馈），绑定队列行上展示的审核版本
   await evt1.getByRole('button', { name: '归档', exact: true }).click()
   await expect(actionPanel).toContainText('确认归档该事件的 AI 研判')
+  await expect(actionPanel.locator('.wbq-action-confirm')).toContainText('AI 复核建议：')
   await actionPanel.locator('textarea').fill('核验通过：现场核查结论与研判一致。')
   await actionPanel.getByRole('button', { name: '确认归档' }).click()
   await expect(page.locator('.wbq-action-message.is-ok')).toContainText('已归档')
-  await expect(rowOf('泰兴站疑似站房环境影响')).toHaveCount(0)
+  await expect(rowOf('泰兴站')).toHaveCount(0)
   expect(state.decisions).toEqual([{
     action: 'confirm', version: 1, comment: '核验通过：现场核查结论与研判一致。', data_impact: [], intervals_confirmed: true
   }])
 
+  expect(unexpected).toEqual([])
+  expect(errors).toEqual([])
+})
+
+test('智能事件队列：摘要和回退标题、数据影响筛选及空意见归档', async ({ page }) => {
+  const { state, errors, unexpected } = await open(page, { workbench: 'jiangsu-smart-event-review' })
+  const first = state.records.find(record => record.subject_id === 'EVT-1')
+  first.summary = ''
+  first.ai_data_impact = '有数据影响'
+  await page.locator('.wbq-filter', { hasText: '阶段' }).locator('select').selectOption('review')
+  const rows = page.locator('.wbq-option')
+  const evt1 = rows.filter({ hasText: '泰兴站' })
+  const evt2 = rows.filter({ hasText: '靖江站' })
+  await expect(evt1.locator('[data-column="title"]')).toHaveText(first.title)
+  const summary = state.records.find(record => record.subject_id === 'EVT-2').summary
+  await expect(evt2.locator('[data-column="title"]')).toHaveAttribute('title', summary)
+  await page.getByRole('button', { name: /展开筛选/ }).click()
+  const impact = page.locator('.wbq-filter', { hasText: '数据影响' }).locator('select')
+  await impact.selectOption('有数据影响')
+  await expect(rows).toHaveCount(1)
+  await expect(rows.first()).toContainText('泰兴站')
+  expect(state.smartQueries.at(-1).get('data_impact')).toBe('有数据影响')
+  await rows.first().getByRole('button', { name: '归档', exact: true }).click()
+  const panel = page.locator('.wbq-action-panel')
+  await expect(panel.locator('.wbq-action-confirm')).toContainText(first.comment)
+  await expect(panel.locator('textarea')).toHaveValue('')
+  await panel.getByRole('button', { name: '确认归档' }).click()
+  await expect.poll(() => state.decisions.length).toBe(1)
+  expect(state.decisions[0]).toMatchObject({ action: 'confirm', version: 1, comment: '' })
   expect(unexpected).toEqual([])
   expect(errors).toEqual([])
 })
@@ -1461,12 +1554,198 @@ test('视觉验收：队列页优先，详情页顶部图标下拉不遮挡下�
   await expect(page.locator('.wb-work [data-order-code]')).toHaveAttribute('data-order-code', 'FA-2')
 })
 
+test('平台表格：列宽按基准成比例分摊，列间有分隔线且通到行边', async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 })
+  const { errors, unexpected } = await open(page, { workbench: 'jiangsu-fault-work-order-review' })
+  const wide = await platformTable(page)
+  const columns = renderedColumns(createWorkOrderReviewQueue(async () => ({})))
+
+  // 宽屏：多出来的宽度由各列一起分，不由标题列独占。浏览器先给每个单元格留出内边距与列线
+  // （末列没有列线），余下的宽度才按基准占比分
+  const chrome = index => PLATFORM_CELL_CHROME - (index === columns.length - 1 ? 1 : 0)
+  const bases = columns.map(column => Number.parseFloat(platformCellStyle(column).flex))
+  const total = bases.reduce((sum, base) => sum + base, 0)
+  const inner = wide.widths.reduce((sum, width) => sum + width, 0)
+  const shared = inner - columns.reduce((sum, _, index) => sum + chrome(index), 0)
+  bases.forEach((base, index) => {
+    expect(Math.abs(wide.widths[index] - (chrome(index) + shared * base / total)), `第 ${index} 列 ${columns[index].key}`).toBeLessThan(1)
+    // 表头与单元格同宽，列线才对得齐
+    expect(Math.abs(wide.headWidths[index] - wide.widths[index])).toBeLessThan(0.6)
+  })
+
+  // 列线：除最后一列外，表头与单元格的右侧都是实线；单元格与表头同高，列线通到行的上下边缘
+  for (const lines of [wide.headLines, wide.lines]) {
+    expect(lines.slice(0, -1).every(style => style === 'solid')).toBe(true)
+    expect(lines.at(-1)).toBe('none')
+  }
+  expect(wide.rowHeight).toBe(wide.headHeight)
+  expect(wide.heights.every(height => height === wide.headHeight - 1)).toBe(true)
+  expect(errors).toEqual([])
+  expect(unexpected).toEqual([])
+
+  // 智能事件列更多。行宽不够时固定列保持放得下内容的宽度，余下的都给标题列
+  const narrow = await page.context().newPage()
+  await narrow.setViewportSize({ width: 1100, height: 800 })
+  const smartColumns = renderedColumns(createSmartEventReviewQueue(async () => ({})))
+  const smartState = await open(narrow, { workbench: 'jiangsu-smart-event-review' })
+  const tight = await platformTable(narrow)
+  let fixed = 0
+  smartColumns.forEach((column, index) => {
+    if (!column.width) return
+    expect(Math.abs(tight.widths[index] - Number.parseFloat(platformCellStyle(column).minWidth))).toBeLessThan(1)
+    fixed += tight.widths[index]
+  })
+  expect(Math.abs(tight.widths[1] - (tight.widths.reduce((sum, width) => sum + width, 0) - fixed))).toBeLessThan(1)
+
+  // 再窄下去标题列也收到下限：整行横向滚动，操作列的按钮不被裁掉，滚到右侧后「详情」可点
+  await narrow.setViewportSize({ width: 900, height: 700 })
+  const scrolled = await narrow.evaluate(() => {
+    const list = document.querySelector('.wbq-list')
+    const row = document.querySelector('.wbq-option')
+    const actions = row.querySelector('.wbq-cell[data-column="__actions"]')
+    return {
+      clientWidth: list.clientWidth,
+      scrollWidth: list.scrollWidth,
+      rowWidth: Math.round(row.getBoundingClientRect().width),
+      actionsClipped: actions.scrollWidth > actions.clientWidth + 1
+    }
+  })
+  expect(scrolled.scrollWidth).toBeGreaterThan(scrolled.clientWidth)
+  expect(scrolled.rowWidth).toBe(platformRowMinWidth(smartColumns))
+  expect(scrolled.actionsClipped).toBe(false)
+  await narrow.evaluate(() => { document.querySelector('.wbq-list').scrollLeft = 10000 })
+  await expect(narrow.locator('.wbq-option').first().getByRole('button', { name: '详情', exact: true })).toBeInViewport()
+  await narrow.close()
+  expect(smartState.errors).toEqual([])
+  expect(smartState.unexpected).toEqual([])
+})
+
+// 行内操作的确认与表单是带遮罩的居中弹窗：不再插在页面顶部，Esc 或点遮罩收起并归还焦点，
+// 填了内容时点遮罩不收起（免得误触丢字）；在详情页顶部队列下拉里操作时，弹窗不会被当成点到下拉外面。
+test('行内操作弹窗：带遮罩居中，Esc 与遮罩收起并归还焦点，Tab 焦点圈在弹窗内', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const { state, errors, unexpected } = await open(page, { workbench: 'jiangsu-fault-work-order-review' })
+  const overlay = page.locator('.wbq-action-overlay')
+  const panel = page.locator('.wbq-action-panel')
+  const rows = page.locator('.wbq-option')
+  const listTop = (await page.locator('.wbq-list').boundingBox()).y
+  const pass = rows.filter({ hasText: 'FA-3' }).getByRole('button', { name: '通过', exact: true })
+
+  // 通过：带遮罩的居中弹窗，列表没有被挤动
+  await pass.click()
+  await expect(overlay).toBeVisible()
+  const [overlayBox, panelBox] = await Promise.all([overlay.boundingBox(), panel.boundingBox()])
+  const { width: viewportWidth, height: viewportHeight } = page.viewportSize()
+  expect(overlayBox).toMatchObject({ x: 0, y: 0, width: viewportWidth, height: viewportHeight })
+  expect(Math.abs(panelBox.x + panelBox.width / 2 - viewportWidth / 2)).toBeLessThan(1)
+  expect(Math.abs(panelBox.y + panelBox.height / 2 - viewportHeight / 2)).toBeLessThan(1)
+  expect((await page.locator('.wbq-list').boundingBox()).y).toBe(listTop)
+
+  // 焦点落在确认按钮上；Tab 在弹窗内循环：确认通过 → 取消 → 确认通过
+  const confirm = panel.getByRole('button', { name: '确认通过' })
+  const cancel = panel.getByRole('button', { name: '取消', exact: true })
+  await expect(confirm).toBeFocused()
+  await page.keyboard.press('Tab')
+  await expect(cancel).toBeFocused()
+  await page.keyboard.press('Tab')
+  await expect(confirm).toBeFocused()
+  await page.keyboard.press('Shift+Tab')
+  await expect(cancel).toBeFocused()
+  // Esc 收起弹窗并把焦点还给触发按钮
+  await page.keyboard.press('Escape')
+  await expect(overlay).toHaveCount(0)
+  await expect(pass).toBeFocused()
+
+  // 不通过：填了原因后点遮罩不收起；清空后点遮罩收起。两种情况都没有提交
+  await rows.filter({ hasText: 'FA-3' }).getByRole('button', { name: '不通过', exact: true }).click()
+  await panel.locator('textarea').fill('恢复复测记录缺失')
+  await overlay.click({ position: { x: 16, y: 16 } })
+  await expect(overlay).toBeVisible()
+  await panel.locator('textarea').fill('')
+  await overlay.click({ position: { x: 16, y: 16 } })
+  await expect(overlay).toHaveCount(0)
+  expect(state.feedback).toEqual([])
+
+  // 详情页顶部队列下拉里操作：点弹窗或遮罩不收下拉，Esc 也只收弹窗
+  await enterDetail(page, 'FA-2')
+  await openQueue(page)
+  await page.locator('.wb-queue-pop .wbq-option').filter({ hasText: 'FA-3' }).getByRole('button', { name: '通过', exact: true }).click()
+  await expect(overlay).toBeVisible()
+  await panel.locator('.wbq-action-confirm').click()
+  await expect(page.locator('.wb-queue-pop')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(overlay).toHaveCount(0)
+  await expect(page.locator('.wb-queue-pop')).toBeVisible()
+  expect(state.feedback).toEqual([])
+  expect(errors).toEqual([])
+  expect(unexpected).toEqual([])
+})
+
+// 筛选条件：时间默认最近一周（含今天共 7 天），核心条件一行、进阶条件点「展开筛选」才显示第二行
+test('筛选条件：时间默认最近一周，核心条件一行、进阶条件点展开筛选才显示', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const { errors, unexpected } = await open(page, { workbench: 'jiangsu-fault-work-order-review', keepDefaultDates: true })
+  const dayText = offset => {
+    const date = new Date()
+    date.setDate(date.getDate() + offset)
+    const pad = value => String(value).padStart(2, '0')
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+  }
+  // 默认日期范围：今天往前 6 天到今天，含今天共 7 天；夹具数据（2026-12-05）被默认筛掉
+  const range = page.locator('.wbq-range input')
+  await expect(range.first()).toHaveValue(dayText(-6))
+  await expect(range.nth(1)).toHaveValue(dayText(0))
+  await expect(page.locator('.wbq-state')).toContainText('队列里没有待处理的项')
+
+  // 核心条件（搜索/站点/审核状态/时间/阶段）都在第一行，进阶条件不显示
+  const coreY = await page.locator('.wbq-filter:not(.is-advanced)').evaluateAll(labels => [...new Set(labels.map(label => Math.round(label.getBoundingClientRect().y)))])
+  expect(coreY.length).toBe(1)
+  await expect(page.locator('.wbq-filter.is-advanced').first()).toBeHidden()
+  await expect(page.locator('.wbq-filter', { hasText: '审核建议' })).toBeHidden()
+  await expect(page.locator('.wbq-filter', { hasText: '数据处置' })).toBeHidden()
+
+  // 展开筛选：进阶条件出现在第二行，核心行（含阶段与展开按钮）的位置不变
+  await page.getByRole('button', { name: '展开筛选', exact: true }).click()
+  const advanced = page.locator('.wbq-filter.is-advanced')
+  await expect(advanced.first()).toBeVisible()
+  const advancedY = await advanced.evaluateAll(labels => [...new Set(labels.map(label => Math.round(label.getBoundingClientRect().y)))])
+  expect(advancedY.length).toBe(1)
+  expect(advancedY[0]).toBeGreaterThan(coreY[0])
+  const coreAfter = await page.locator('.wbq-filter:not(.is-advanced)').evaluateAll(labels => [...new Set(labels.map(label => Math.round(label.getBoundingClientRect().y)))])
+  expect(coreAfter).toEqual(coreY)
+  // 展开按钮底对齐，y 与标签不同但仍在第一行（在进阶组上方）
+  const moreBox = await page.locator('.wbq-more').boundingBox()
+  expect(moreBox.y).toBeLessThan(advancedY[0])
+
+  // 进阶里选了条件后收起，组隐藏但按钮带上计数，筛选仍然生效（按钮的可访问名带计数，用类名定位）
+  await page.locator('.wbq-filter', { hasText: '审核建议' }).locator('select').selectOption('approve')
+  await page.locator('.wbq-more').click()
+  await expect(advanced.first()).toBeHidden()
+  await expect(page.locator('.wbq-more')).toContainText('1')
+
+  // 清空日期两端，夹具里的工单重新进入队列；进阶条件仍在生效，只剩建议通过的 FA-2
+  await range.first().fill('')
+  await range.nth(1).fill('')
+  await range.nth(1).press('Tab')
+  const rows = page.locator('.wbq-option')
+  await expect(rows).toHaveCount(1)
+  await expect(rows.first()).toContainText('FA-2')
+
+  // 无建议：还没出结论的行（待研判的 FA-1）可以单独筛出来
+  await page.locator('.wbq-more').click()
+  await page.locator('.wbq-filter', { hasText: '审核建议' }).locator('select').selectOption('none')
+  await expect(rows).toHaveCount(1)
+  await expect(rows.first()).toContainText('FA-1')
+  expect(errors).toEqual([])
+  expect(unexpected).toEqual([])
+})
+
 test('视觉验收：智能事件详情两栏——左栏事件档案、右栏事件脉络时序图', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   const { errors, unexpected } = await open(page, { workbench: 'jiangsu-smart-event-review' })
   await page.screenshot({ path: testInfo.outputPath('smart-event-queue-1440.png'), fullPage: true })
 
-  await page.locator('.wbq-option').filter({ hasText: '靖江站疑似仪器故障' })
+  await page.locator('.wbq-option').filter({ hasText: '靖江站' })
     .getByRole('button', { name: '详情', exact: true }).click()
   await expect(page.locator('[data-queue-page]')).toHaveCount(0)
 
@@ -1516,10 +1795,116 @@ test('视觉验收：智能事件详情两栏——左栏事件档案、右栏�
   const dialog = page.getByRole('dialog', { name: '完整意见' })
   await expect(dialog).toBeVisible()
   await expect(dialog).toContainText('SO2 与 NO 同步归零')
-  await expect(dialog).toContainText('事件结论')
+  await expect(dialog.getByRole('heading', { name: '事件结论' })).toBeVisible()
+  await dialog.getByText(/展开其余说明/).click()
   await expect(dialog).toContainText('数据分析')
   await page.keyboard.press('Escape')
   await expect(dialog).toBeHidden()
+  expect(unexpected).toEqual([])
+  expect(errors).toEqual([])
+})
+
+test('完整意见展示新旧字段并去除重复建议，左栏显示系统初判', async ({ page }) => {
+  const { state, errors, unexpected } = await open(page, { workbench: 'jiangsu-smart-event-review' })
+  const record = state.records.find(item => item.subject_id === 'EVT-2')
+  Object.assign(record, {
+    summary: '新研判摘要', comment: '独立人工复核建议', ai_data_impact: '有数据影响',
+    system_data_impact: '无数据影响', data_impact_basis: { note: '系统初判依据' },
+    data_impact_conflict: true, data_impact_conflict_note: '两种影响结论冲突',
+    actions: ['现场检查泵', '恢复后复测'],
+    checks: [{ name: '流量核验', status: 'uncertain', basis: '采样流量低', missing_evidence: ['流量记录'] }],
+    sections: [
+      { title: '自由标题', fields: [
+        { key: 'event_type', label: '事件类型', value: '仪器故障' },
+        { key: 'data_impact', label: '数据影响', value: '有数据影响' },
+        { key: 'level_basis', label: '等级依据', value: '等级事实' },
+        { key: 'other_fact', label: '等级依据', value: '等级事实' },
+        { label: '旧字段', value: '无键历史事实' },
+        { key: 'manual_review_suggestion', label: '人工复核建议', value: '独立人工复核建议' },
+        { key: 'disposal_suggestions', label: '处置建议', value: '- 现场检查泵\n- 恢复后复测' }
+      ] },
+      { title: '另一数据块', fields: [
+        { key: 'station_series_analysis', label: '本站时序', value: '时序独立证据' },
+        { key: 'regional_comparison_analysis', label: '区域背景', value: '区域独立证据' },
+        { key: 'data_impact_assessment', label: '影响判断', value: '影响独立证据' },
+        { key: 'logic_direction_check', label: '方向校验', value: '方向独立证据' },
+        { key: 'history_comparison', label: '历史对照', value: '历史独立证据' },
+        { key: 'same_cause', label: '同因', value: 'false' },
+        { key: 'continuity_basis', label: '连续性依据', value: '连续性独立证据' }
+      ] }
+    ]
+  })
+  await page.locator('.wbq-option').filter({ hasText: '靖江站' }).getByRole('button', { name: '详情', exact: true }).click()
+  const pane = page.getByRole('complementary', { name: '事件档案' })
+  await expect(pane).toContainText('系统初判依据')
+  await expect(pane).toContainText('两种影响结论冲突')
+  await page.getByRole('button', { name: '完整意见' }).click()
+  const dialog = page.getByRole('dialog', { name: '完整意见' })
+  for (const value of ['新研判摘要', '独立人工复核建议', '时序独立证据', '区域独立证据', '影响独立证据',
+    '方向独立证据', '历史独立证据', '不同因', '连续性独立证据', '现场检查泵', '恢复后复测',
+    '流量核验', '不确定', '采样流量低', '流量记录']) {
+    await expect(dialog).toContainText(value)
+  }
+  await dialog.getByText(/展开其余说明/).click()
+  await expect(dialog).toContainText('无键历史事实')
+  await expect(dialog.getByText('等级事实', { exact: true })).toHaveCount(2)
+  await expect(dialog.getByText('独立人工复核建议', { exact: true })).toHaveCount(1)
+  await expect(dialog.getByText('现场检查泵', { exact: true })).toHaveCount(1)
+  expect(unexpected).toEqual([])
+  expect(errors).toEqual([])
+})
+
+test('无审核记录的完整意见保留结构化研判分析', async ({ page }) => {
+  const { state, errors, unexpected } = await open(page, { workbench: 'jiangsu-smart-event-review' })
+  const record = state.records.find(item => item.subject_id === 'EVT-2')
+  record.missing_review = true
+  record.ai_structured_judgment = {
+    diagnosis_note: '结构化结论', event_type: '仪器故障', data_impact: '有数据影响',
+    manual_review_suggestion: '结构化复核建议', disposal_suggestions: ['检查采样泵'],
+    data_analysis: { station_series_analysis: '结构化时序分析' }
+  }
+  await page.locator('.wbq-option').filter({ hasText: '靖江站' }).getByRole('button', { name: '详情', exact: true }).click()
+  await page.getByRole('button', { name: '完整意见' }).click()
+  const dialog = page.getByRole('dialog', { name: '完整意见' })
+  for (const value of ['尚无审核记录', '结构化结论', '结构化复核建议', '检查采样泵', '结构化时序分析']) {
+    await expect(dialog).toContainText(value)
+  }
+  expect(unexpected).toEqual([])
+  expect(errors).toEqual([])
+})
+
+test('独立智能事件审核卡片：退回必填意见，确认归档可空', async ({ page }) => {
+  const { state, errors, unexpected } = await open(page, { panel: 'smart-event', code: 'EVT-1' })
+  await page.getByRole('button', { name: '审核与归档' }).click()
+  const card = page.locator('.task-review-panel')
+  await expect(card.getByRole('button', { name: '转入处置' })).toHaveCount(0)
+  await expect(card.getByText('最终结论')).toHaveCount(0)
+  await card.getByRole('button', { name: '退回修改' }).click()
+  await expect(card.getByRole('alert')).toContainText('请填写审核意见')
+  expect(state.decisions).toHaveLength(0)
+  await card.getByRole('button', { name: '确认归档' }).click()
+  await expect.poll(() => state.decisions.length).toBe(1)
+  expect(state.decisions[0]).toMatchObject({ action: 'confirm', version: 1, comment: '' })
+  expect(state.decisions[0]).not.toHaveProperty('decision')
+  expect(unexpected).toEqual([])
+  expect(errors).toEqual([])
+})
+
+test('独立智能事件审核卡片：空白意见拦截，填写意见后退回当前审核版本', async ({ page }) => {
+  const { state, errors, unexpected } = await open(page, { panel: 'smart-event', code: 'EVT-2' })
+  await page.getByRole('button', { name: '审核与归档' }).click()
+  const card = page.locator('.task-review-panel')
+  const reject = card.getByRole('button', { name: '退回修改' })
+  await card.getByLabel('审核意见').fill('   ')
+  await reject.click()
+  await expect(card.getByRole('alert')).toContainText('请填写审核意见')
+  expect(state.decisions).toHaveLength(0)
+  await card.getByLabel('审核意见').fill('请补充恢复复测记录')
+  await reject.click()
+  await expect(card.locator('.human-record')).toContainText('请补充恢复复测记录')
+  expect(state.decisions).toEqual([{
+    action: 'reject', version: 1, comment: '请补充恢复复测记录', data_impact: [], intervals_confirmed: false
+  }])
   expect(unexpected).toEqual([])
   expect(errors).toEqual([])
 })

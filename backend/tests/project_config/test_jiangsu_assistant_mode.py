@@ -38,10 +38,14 @@ def test_jiangsu_assistant_mode_loads_project_prompt_and_tool_surface(monkeypatc
     monkeypatch.setattr(settings, "project_id", "jiangsu-ops")
 
     # 交互提问由共享层自动追加（INTERACTIVE_QUESTION_MODES）；角色白名单补充
-    # 会话计划清单、技能发现、单次委派、后台任务与平台定时任务管理。
+    # 会话计划清单、技能发现、单次委派、后台任务与平台定时任务管理，
+    # 以及共享层 2026-12-08 起常驻的个人记忆三件套（MEMORY.md+facts）。
     role_extras = [
         "TodoRead",
         "TodoWrite",
+        "remember_fact",
+        "replace_memory",
+        "remove_memory",
         "list_skills",
         "view_skill",
         "call_sub_agent",

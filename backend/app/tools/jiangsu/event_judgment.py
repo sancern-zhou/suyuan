@@ -96,7 +96,8 @@ def _review_of(record: dict[str, Any] | None) -> dict[str, Any] | None:
         {
             "name": check.get("name") or check.get("label") or check.get("key"),
             "result": check.get("result") or check.get("status"),
-            "detail": _text(check.get("detail") or check.get("note"), MAX_REVIEW_TEXT_CHARS) or None,
+            "detail": _text(check.get("basis") or check.get("detail") or check.get("note"), MAX_REVIEW_TEXT_CHARS) or None,
+            **({"missing_evidence": check["missing_evidence"]} if check.get("missing_evidence") else {}),
         }
         for check in (record.get("checks") or [])[:MAX_CHECKS]
         if isinstance(check, dict)
@@ -234,6 +235,18 @@ class JiangsuEventJudgmentTool(LLMTool):
             record = await asyncio.to_thread(task_review.load_review, review_id)
             data["review"] = _review_of(record)
 
+        from app.services.jiangsu_smart_event_brief import judgment_brief, render_judgment_brief, round_ledger
+
+        data["judgment_brief"] = render_judgment_brief(judgment_brief(record)) if record else None
+        data["round_ledger"] = round_ledger(event)
+        package = event.get("evidence_package") or {}
+        package_ref = package.get("persisted_path")
+        if package_ref:
+            from app.services.jiangsu_smart_event_digest import ENTRY_NAME, PAGE_SUFFIX
+            from app.utils.path_config import format_agent_path, resolve_agent_path
+
+            entry = resolve_agent_path(package_ref).parent / f"{ENTRY_NAME}{PAGE_SUFFIX}"
+            data["evidence_entry_path"] = format_agent_path(entry) if await asyncio.to_thread(entry.is_file) else None
         if include_process and record:
             data["process"], data["process_note"] = await self._load_process(record)
 

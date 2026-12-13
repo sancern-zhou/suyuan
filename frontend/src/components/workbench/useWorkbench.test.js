@@ -330,3 +330,34 @@ test('布局按工作台记忆', () => {
   assert.equal(second.layout.queueWidth, LAYOUT_DEFAULTS.queueWidth)
   assert.equal(JSON.parse(store.get('workbench.layout.v1.layout-demo')).queueWidth, LAYOUT_DEFAULTS.queueWidth)
 })
+
+
+test('筛选项的 initial 作为默认条件；带编号直达某工作项时不叠加默认', async () => {
+  const calls = []
+  const definition = {
+    id: 'demo', title: '演示',
+    queue: {
+      filters: [
+        { key: 'keyword', type: 'text' },
+        { key: 'dateRange', type: 'dateRange', initial: () => ({ start: '2026-12-06', end: '2026-12-12' }) },
+        { key: 'site', type: 'select', initial: '全部' }
+      ],
+      fetch: async ({ filters }) => { calls.push(filters); return { items: [] } },
+      stageOf: item => item.stage
+    },
+    work: { component: WorkSurface }
+  }
+  // 普通进入：initial 求值后作为默认筛选，没声明的不补；改筛选只动被改的键
+  const plain = useWorkbench(definition, { storage: null })
+  await plain.load()
+  assert.deepEqual(calls.at(-1), { dateRange: { start: '2026-12-06', end: '2026-12-12' }, site: '全部' })
+  await plain.setFilters({ keyword: 'FA-1' })
+  assert.deepEqual(calls.at(-1), { keyword: 'FA-1', dateRange: { start: '2026-12-06', end: '2026-12-12' }, site: '全部' })
+  // 清空时间后可以看到更早的
+  await plain.setFilters({ dateRange: { start: '', end: '' } })
+  assert.deepEqual(calls.at(-1).dateRange, { start: '', end: '' })
+  // 带编号直达某工作项：不叠加默认，目标不会被默认时间范围筛掉
+  const direct = useWorkbench(definition, { storage: null, initialFilters: { keyword: 'FA-1', subjectId: 'FA-1' }, initialStage: 'all' })
+  await direct.load()
+  assert.deepEqual(calls.at(-1), { keyword: 'FA-1', subjectId: 'FA-1' })
+})

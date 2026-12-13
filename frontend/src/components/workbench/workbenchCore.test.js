@@ -4,10 +4,13 @@ import { test } from 'node:test'
 import {
   ALL_STAGES,
   LAYOUT_DEFAULTS,
+  PLATFORM_CELL_CHROME,
+  PLATFORM_FLEX_BASE,
   actionFieldOptions,
   actionFields,
   actionPayload,
   actionValuesValid,
+  actionsColumnWidth,
   countByStage,
   defaultLayout,
   filterByStage,
@@ -17,6 +20,8 @@ import {
   nextId,
   normalizeItems,
   normalizeStageFilter,
+  platformCellStyle,
+  platformRowMinWidth,
   prevId,
   readLayout,
   sanitizeLayout,
@@ -61,6 +66,26 @@ test('行内操作表单：reason 简写展开成字段，初始值与提交值�
   ])
   assert.deepEqual(actionFieldOptions({ options: ['App', 'SMS'] }), [{ value: 'App', label: 'App' }, { value: 'SMS', label: 'SMS' }])
   assert.deepEqual(actionFieldOptions({}), [])
+})
+
+test('平台表格列宽：固定列的基准与下限都是放得下内容的宽度，弹性列可以收到下限', () => {
+  const site = { key: 'site', label: '站点', width: 130 }
+  const title = { key: 'title', label: '事件' }
+  const actions = {
+    key: '__actions', label: '操作',
+    width: actionsColumnWidth([{ label: '派单' }, { label: '事件反馈' }, { label: '归档' }, { label: '详情' }])
+  }
+  // 固定列：基准 = 下限 = 内容宽度 + 单元格内边距与列线，行宽不够时也不收（收了内容就被截）
+  assert.deepEqual(platformCellStyle(site), { flex: `${130 + PLATFORM_CELL_CHROME} 1 0px`, minWidth: `${130 + PLATFORM_CELL_CHROME}px` })
+  // 操作列同理：按钮被裁掉就点不到了
+  assert.deepEqual(platformCellStyle(actions), { flex: `${210 + PLATFORM_CELL_CHROME} 1 0px`, minWidth: `${210 + PLATFORM_CELL_CHROME}px` })
+  // 弹性列（标题）：按默认基准参与分摊，行宽不够时收到下限为止
+  assert.deepEqual(platformCellStyle(title), {
+    flex: `${PLATFORM_FLEX_BASE + PLATFORM_CELL_CHROME} 1 0px`, minWidth: '160px'
+  })
+  // 弹性列也收到下限时的行宽：固定列下限 + 弹性列下限，比这还窄就整行横向滚动
+  assert.equal(platformRowMinWidth([site, title, actions]), 130 + 210 + 160 + 2 * PLATFORM_CELL_CHROME)
+  assert.equal(platformRowMinWidth([]), 0)
 })
 
 test('默认视图不含已结束，阶段筛选只留对应阶段，all 显示全部', () => {

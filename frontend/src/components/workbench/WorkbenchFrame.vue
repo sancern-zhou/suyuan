@@ -63,6 +63,7 @@
             :filters="definition.queue.filters || []"
             :columns="definition.queue.columns || []"
             :row-actions="definition.queue.rowActions || []"
+            :stage-labels="definition.queue.stageLabels || null"
           />
         </div>
       </div>
@@ -91,6 +92,7 @@
           :filters="definition.queue.filters || []"
           :columns="definition.queue.columns || []"
           :row-actions="definition.queue.rowActions || []"
+          :stage-labels="definition.queue.stageLabels || null"
         />
       </aside>
       <WidthResizer v-if="!queueOverlay && !wb.layout.queueCollapsed" @start-drag="startDrag('queue')" @reset="wb.resetLayout()" />
@@ -107,6 +109,7 @@
             :filters="definition.queue.filters || []"
             :columns="definition.queue.columns || []"
             :row-actions="definition.queue.rowActions || []"
+            :stage-labels="definition.queue.stageLabels || null"
             platform
             @open="openDetail"
           />
@@ -140,6 +143,7 @@
               :filters="definition.queue.filters || []"
               :columns="definition.queue.columns || []"
               :row-actions="definition.queue.rowActions || []"
+              :stage-labels="definition.queue.stageLabels || null"
               platform
               @open="openDetail"
             />
@@ -297,7 +301,8 @@ function closeDropdown() {
 
 function onDocumentPointerDown(event) {
   if (!dropdownOpen.value) return
-  if (event.target.closest?.('.wb-queue-pop') || event.target.closest?.('.wb-queue-toggle')) return
+  // 行内操作的弹窗（含遮罩）挂在 body 下、不在下拉里：点弹窗或遮罩不算点到下拉外面
+  if (event.target.closest?.('.wb-queue-pop, .wb-queue-toggle, .wbq-action-overlay')) return
   closeDropdown()
 }
 
@@ -622,14 +627,15 @@ function startDrag(region) {
 .wb-main.is-queue-page { padding: 0; }
 .wb-main.is-queue-page .wbq { flex: 1 1 0%; }
 
-/* 队列优先的详情页：顶栏只放图标开关与当前工单身份，队列在下拉浮层里 */
+/* 队列优先的详情页：顶栏只放图标开关与当前工单身份，队列在下拉浮层里。
+   外壳的侧栏开关常驻在内容区左上角（左 10px、宽 28px），图标开关让出这个位置，两个开关才都点得到 */
 .wb-queue-topbar {
   display: flex;
   flex: none;
   align-items: center;
   gap: 10px;
   height: 44px;
-  padding: 0 12px;
+  padding: 0 12px 0 46px;
   border-bottom: 1px solid var(--border-2);
   background: var(--bg-layout);
 }

@@ -18,7 +18,7 @@ test('工单请求江苏分页列表，智能事件请求工作台队列接口�
 
   assert.deepEqual(calls, [
     { limit: 200, offset: 0 },
-    { keyword: undefined, site: undefined, status: undefined, event_type: undefined, decision: undefined,
+    { keyword: undefined, site: undefined, status: undefined, event_type: undefined, data_impact: undefined,
       date_from: undefined, date_to: undefined, stage: '', offset: 50, limit: 50 }
   ])
 })

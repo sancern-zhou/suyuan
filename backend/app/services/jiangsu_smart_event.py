@@ -242,6 +242,22 @@ def _judged_status(event: dict[str, Any]) -> str:
     return "待归档" if event.get("ai_suggested_level") == "P3" else "待复核"
 
 
+def _evidence_entry(package_path: Path, package: dict[str, Any]) -> str | None:
+    """证据摘要入口文件的项目相对路径；旧包没有摘要时按同一份内容补生成。
+
+    摘要只是原始来源的可读视图：生成失败时研判仍可从 index.json 读起，所以这里告警后
+    返回 None，不拦住派发。
+    """
+    from app.services.jiangsu_smart_event_digest import ensure_evidence_digest
+
+    try:
+        entries = ensure_evidence_digest(package_path.parent, package) or []
+    except Exception as exc:  # noqa: BLE001 - 摘要不可用不该拦住研判派发，但必须留下痕迹
+        logger.warning("smart_event_evidence_digest_unavailable", package=str(package_path), error=str(exc))
+        return None
+    return str(entries[0]["path"]) if entries else None
+
+
 def _normalize_event_status(event: dict[str, Any]) -> None:
     status = event.get("event_status")
     if _is_archived(event):
@@ -898,6 +914,7 @@ class JiangsuSmartEventService:
             [str(item) for item in delta.get("clue_ids") or []] + [tag["tag_id"] for tag in new_tags]
         ))
         bucket["pending_delta"] = {
+            **delta,
             "clue_ids": clue_ids,
             "marked_at": delta.get("marked_at") or now,
             "updated_at": now,
@@ -1132,6 +1149,7 @@ class JiangsuSmartEventService:
                 delta = bucket.get("pending_delta") if isinstance(bucket.get("pending_delta"), dict) else {}
                 clue_ids = list(dict.fromkeys([str(i) for i in delta.get("clue_ids") or []] + new_tag_ids))
                 bucket["pending_delta"] = {
+                    **delta,
                     "clue_ids": clue_ids,
                     "marked_at": delta.get("marked_at") or now,
                     "updated_at": now,
@@ -1222,8 +1240,9 @@ class JiangsuSmartEventService:
             update_initial_assessment(target, package)
             target["evidence_signature"] = evidence_signature(package)
             if evidence_changed and self._bucket_judged(target) and package.get("status") in {"success", "partial"}:
-                target.setdefault("pending_delta", {}).update({"evidence_changed": True,
-                    "updated_at": datetime.now().astimezone().isoformat()})
+                pending = target.setdefault("pending_delta", {})
+                pending.setdefault("marked_at", target["evidence_checked_at"])
+                pending.update({"evidence_changed": True, "updated_at": target["evidence_checked_at"]})
             if package.get("status") == "failed":
                 failed += 1
         if results:
@@ -1274,30 +1293,24 @@ class JiangsuSmartEventService:
         ]
         feedback = continuity.get("feedback") if isinstance(continuity.get("feedback"), dict) else None
         previous = event.get("ai_judgment") if isinstance(event.get("ai_judgment"), dict) else {}
+        # 指令控制在 200 字以内：payload 超长时引擎会把更长的字符串截断。完整要求写进本轮简报。
         if feedback and feedback.get("source") == "review_reject":
             instruction = (
-                "本次为人工审核退回后的增量研判：审核员已退回上一轮结论并给出人工判定意见（见 feedback 字段）。"
-                "人工判定意见是权威基准，优先于上一轮 AI 推断与证据包缺口："
-                "除非存在与人工判定直接矛盾且确凿的新证据（须在人工复核建议中逐条列明分歧依据），"
-                "否则必须按人工判定意见更新事件类型、数据影响、建议等级与结论，并同步更新 event_type、event_name 等结论字段；"
-                "不得因证据不足而维持“数据异常待研判”或“其他待人工复核”等待定类型。"
-                "输出更新后的完整研判结论；新结论将替换上一轮结论。"
+                "本次为人工审核退回后的增量研判：先用 read_file 读取 round_brief_path 指向的本轮简报。"
+                "人工判定意见是权威基准，优先于上一轮 AI 推断与证据缺口；除非有确凿的新证据并逐条列明分歧，"
+                "否则按人工意见更新事件类型、数据影响与结论。"
             )
         elif feedback:
             instruction = (
-                "本次为事件反馈后的增量研判：运维或现场人员已提交处理反馈（见 feedback 字段）。"
-                "反馈是现场一手事实，优先于上一轮 AI 推断：以反馈确认的事件类型、根因和处理结果为基准，"
-                "重新选择事件类型并更新数据影响、建议等级与结论字段；"
-                "不得仅因证据包存在缺口而维持“数据异常待研判”或“其他待人工复核”等待定类型。"
-                "反馈与证据包明显矛盾时仍按反馈更新结论，并在人工复核建议中说明分歧证据。"
-                "输出更新后的完整研判结论；新结论将替换上一轮结论。"
+                "本次为现场反馈后的增量研判：先用 read_file 读取 round_brief_path 指向的本轮简报。"
+                "现场反馈是一手事实，以反馈确认的事件类型、根因和处理结果为基准更新结论；"
+                "反馈与证据明显矛盾时仍按反馈更新并说明分歧证据。"
             )
         else:
             instruction = (
-                "本次为增量研判：事件在上一轮研判后又合并了新线索。请先阅读上一轮研判结论和新增线索，"
-                "判断新增线索与上一轮事件是否同一原因；"
-                "在通用提交 sections 中用 same_cause 字段记录 true、false 或待确认，并用 continuity_basis 说明依据；不同原因仍归并在本事件，"
-                "再基于合并后的完整事件与证据包输出覆盖全部线索的完整研判结论，不得丢弃历史线索。"
+                "本次为增量研判：事件合并了新线索。先用 read_file 读取 round_brief_path 指向的本轮简报"
+                "（上一轮结论、新增线索、变化与要求），判断与上一轮是否同因并填 same_cause，"
+                "再输出覆盖全部线索的完整结论。"
             )
         return {
             "mode": "incremental",
@@ -1312,6 +1325,54 @@ class JiangsuSmartEventService:
             "feedback": feedback,
             "instruction": instruction,
         }
+
+    def _continuity_with_brief(self, event: dict[str, Any], card: dict[str, Any]) -> dict[str, Any] | None:
+        """增量轮的连续性上下文，并把本轮简报落成文件交给模型。
+
+        payload 超长会被引擎机械压缩（长字符串截断、大列表整体省略），上一轮结论、
+        新增线索和本轮要求放进一份小文件更可靠；payload 里只留路径和一个很短的摘要。
+        简报按派发令牌一轮一份，写在不参与内容寻址的 rounds 目录，不动证据包。
+        """
+        from app.services import task_review
+        from app.services.jiangsu_smart_event_brief import judgment_brief, render_round_brief, round_ledger
+
+        context = self._continuity_context(event, card)
+        if context is None:
+            return None
+        record = task_review.load_review(event["review_id"]) if event.get("review_id") else None
+        brief = judgment_brief(record)
+        pending = event.get("pending_delta") if isinstance(event.get("pending_delta"), dict) else {}
+        text = render_round_brief(
+            reason=context["reason"], previous=brief, ledger=round_ledger(event),
+            new_clues=context["new_clue_tags"], clue_count=event.get("clue_count"),
+            evidence_changed=pending.get("evidence_changed"), feedback=context.get("feedback"),
+            instruction=context["instruction"])
+        token = str(card.get("dispatch_token"))
+        safe_id = hashlib.sha256(str(event["event_id"]).encode("utf-8")).hexdigest()[:24]
+        folder = self.data_root / "jiangsu_smart_events" / "rounds" / safe_id
+        folder.mkdir(parents=True, exist_ok=True)
+        fd, name = tempfile.mkstemp(prefix=f".{token}.", suffix=".tmp", dir=folder)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(text)
+            # 纯文本而不是 .md：read_file 对 .md 会再带一份 markdown 预览，简报大时整条结果被压成预览。
+            path = folder / f"{token}.txt"
+            os.replace(name, path)
+        finally:
+            Path(name).unlink(missing_ok=True)
+        context["round_brief_path"] = format_agent_path(path)
+        if brief:
+            context["previous"] = {key: brief.get(key) for key in (
+                "event_type", "data_impact", "suggested_level", "compliance", "version", "judged_at")}
+        return context
+
+    def _dispatch_context(self, event: dict[str, Any], card: dict[str, Any],
+                          package_path: Path, package: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
+        """派发上下文：增量轮的连续性上下文（含本轮简报文件）与证据摘要入口。"""
+        continuity = None
+        if isinstance(card.get("continuity"), dict) and card["continuity"].get("mode") == "incremental":
+            continuity = self._continuity_with_brief(event, card)
+        return continuity, _evidence_entry(package_path, package)
 
     async def _dispatch_pending_tasks(
         self, store: dict[str, Any], *, wait: bool = False,
@@ -1342,6 +1403,11 @@ class JiangsuSmartEventService:
             event = events.get(card.get("event_id"))
             if not event or _is_archived(event) or not event.get("event_trigger_type"):
                 continue
+            from app.services.jiangsu_smart_event_automation import incremental_ready_at
+
+            deadline = incremental_ready_at(event, card, self.load_config())
+            if deadline is not None and deadline > datetime.now().astimezone():
+                continue
             package_path = self._evidence_package_path(str(event["event_id"]))
             package_ref = format_agent_path(package_path)
             package = await asyncio.to_thread(
@@ -1349,9 +1415,11 @@ class JiangsuSmartEventService:
                 package_ref,
                 str(event["event_id"]),
             )
-            continuity = self._continuity_context(event, card)
             card["dispatch_token"] = uuid4().hex
             card["dispatched_at"] = datetime.now().astimezone().isoformat()
+            # 增量轮的本轮简报要落盘、旧证据包可能要补生成摘要入口，都是同步 IO，放到线程里。
+            continuity, entry_ref = await asyncio.to_thread(
+                self._dispatch_context, event, card, package_path, package)
             task_event = TaskEvent(
                 event_id=str(event["event_id"]),
                 event_type=SMART_EVENT_EVENT_TYPE,
@@ -1372,15 +1440,15 @@ class JiangsuSmartEventService:
                 },
                 payload={
                     "evidence_package_path": package_ref,
+                    "evidence_entry_path": entry_ref,
                     "smart_event": self._event_summary(event),
                     "evidence_event_id": event["event_id"],
+                    # 控制在 200 字以内：payload 超长时引擎会截断更长的字符串。
                     "evidence_instruction": (
-                        "仅使用本任务 evidence_package_path 指定的独立证据包（index.json）。先校验包内 event_id 与 "
-                        "smart_event.event_id 一致；不一致立即停止。index.json 的 sources.<name> 是来源索引"
-                        "（status/summary/record_count/metadata）；需要来源明细时读取同目录 sources/<name>.json 的 "
-                        "data 字段，按需逐个读取，不将截断内容当完整证据。sources.video 的 data[].image_path "
-                        "指向画面图片文件，用 read_file 读取该路径即可直接查看画面（多模态），"
-                        "并结合画面内容核验视频线索。不得读取全局 store.json 或其他事件目录。"
+                        "仅使用 evidence_entry_path（没有该字段时用 evidence_package_path）指向的本事件证据包："
+                        "先核对包内 event_id 与 smart_event.event_id 一致，不一致立即停止；"
+                        "按需读取摘要列出的来源明细，画面图片用 read_file 直接查看；"
+                        "不读取事件目录以外的数据，不把截断内容当完整证据。"
                     ),
                     "continuity_context": continuity,
                 },
@@ -1900,7 +1968,7 @@ class JiangsuSmartEventService:
 
     async def list_workbench_events(
         self, *, keyword=None, site=None, status=None, event_type=None, event_types=None,
-        level=None, decision=None, date_from=None, date_to=None, stage=None, limit=50, offset=0,
+        level=None, decision=None, data_impact=None, date_from=None, date_to=None, stage=None, limit=50, offset=0,
     ) -> dict[str, Any]:
         """工作台队列：已出 AI 研判的事件联当前审核记录，按阶段计数与分页。
 
@@ -1912,7 +1980,7 @@ class JiangsuSmartEventService:
 
         query = {
             "keyword": keyword, "site": site, "status": status, "event_type": event_type,
-            "event_types": event_types, "level": level, "decision": decision,
+            "event_types": event_types, "level": level, "decision": decision, "data_impact": data_impact,
             "date_from": date_from, "date_to": date_to,
         }
         states = states_for_stage(stage)
@@ -2427,6 +2495,11 @@ class JiangsuSmartEventService:
             "supporting_evidence_tags": fields.get("supporting_evidence_tags"),
             "continuity_basis": fields.get("continuity_basis"),
             "continuity_same_cause": {"true": True, "false": False}.get(fields.get("same_cause")),
+            "level_basis": fields.get("level_basis"),
+            "narrative": {key: value for key, value in fields.items()
+                          if key in {"event_alarm", "event_cause", "event_impact"}
+                          or key.startswith(("event_onset@", "event_recovered@"))},
+            "checks": submitted.get("checks") or [],
         } if submitted else None
         if submitted:
             event["review_id"] = submitted["review_id"]
@@ -2442,12 +2515,20 @@ class JiangsuSmartEventService:
         previous = event.get("ai_judgment") if isinstance(event.get("ai_judgment"), dict) else None
         if success and previous and previous.get("final_response"):
             history = event.setdefault("judgment_history", [])
+            # 研判历程用：记下这一轮的结论要点与触发原因，增量简报据此渲染「较上一轮变化」。
+            prior = event.get("ai_structured_judgment") if isinstance(event.get("ai_structured_judgment"), dict) else {}
+            prior_card = next((item for item in store.get("tasks", [])
+                               if item.get("task_id") == previous.get("task_id")), None)
             history.append({
                 "round": len(history) + 1,
                 "task_id": previous.get("task_id"),
                 "final_response": previous.get("final_response"),
                 "completed_at": previous.get("completed_at"),
                 "archived_at": result["updated_at"],
+                "event_type": prior.get("event_type"),
+                "data_impact": prior.get("data_impact"),
+                "suggested_level": prior.get("suggested_level"),
+                "reason": ((prior_card or {}).get("continuity") or {}).get("reason") or "first_round",
             })
             history[:] = history[-20:]
         if success or not (previous and previous.get("final_response")):
@@ -2511,6 +2592,9 @@ class JiangsuSmartEventService:
                 base_card["continuity_updated_at"] = result["updated_at"]
                 base_card["updated_at"] = result["updated_at"]
             event["last_continuity_result"] = continuity_result
+        if success:
+            event["last_round_reason"] = (
+                incremental_card["continuity"].get("reason") if incremental_card is not None else "first_round")
         evidence_package = event.get("evidence_package")
         if isinstance(evidence_package, dict):
             evidence_package["ai_judgment"] = result
@@ -2549,8 +2633,10 @@ class JiangsuSmartEventService:
             event["judged_evidence_signature"] = covered_signature
             remaining = [identity for identity in current_ids if identity not in covered_ids]
             if remaining or covered_signature != event.get("evidence_signature"):
+                pending = event.get("pending_delta") or {}
                 event["pending_delta"] = {"clue_ids": remaining, "evidence_changed": covered_signature != event.get("evidence_signature"),
-                                          "updated_at": result["updated_at"]}
+                                          "marked_at": pending.get("marked_at") or result["updated_at"],
+                                          "updated_at": pending.get("updated_at") or result["updated_at"]}
             else:
                 event.pop("pending_delta", None)
         event["updated_at"] = result["updated_at"]
@@ -2577,11 +2663,15 @@ class JiangsuSmartEventService:
         config = {**self.load_config(), **values}
         bounds = {"schedule_interval_minutes": (1, 1440), "rescan_lookback_hours": (1, 168),
                   "evidence_refresh_minutes": (1, 1440), "evidence_batch_size": (1, 1000),
-                  "ai_max_concurrency": (1, 10), "ai_max_retries": (0, 10), "ai_retry_delay_minutes": (1, 1440)}
+                  "ai_max_concurrency": (1, 10), "ai_max_retries": (0, 10), "ai_retry_delay_minutes": (1, 1440),
+                  "incremental_debounce_minutes": (0, 1440), "incremental_max_wait_minutes": (1, 1440),
+                  "evidence_rejudge_minutes": (1, 1440)}
         for key, (minimum, maximum) in bounds.items():
             value = config[key]
             if isinstance(value, bool) or not isinstance(value, int) or not minimum <= value <= maximum:
                 raise ValueError(f"{key} must be an integer between {minimum} and {maximum}")
+        if config["incremental_max_wait_minutes"] < config["incremental_debounce_minutes"]:
+            raise ValueError("incremental_max_wait_minutes must be >= incremental_debounce_minutes")
         if not isinstance(config["auto_ai_enabled"], bool):
             raise ValueError("auto_ai_enabled must be boolean")
         config["version"] = int(config.get("version") or 1)

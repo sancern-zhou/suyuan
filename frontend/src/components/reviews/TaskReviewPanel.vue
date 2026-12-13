@@ -49,10 +49,10 @@
         <span v-else>当前研判与反馈在故障工单审核工作台查看。</span>
       </p>
       <form v-if="editable" @submit.prevent>
-        <h3>人工处理</h3><label>最终结论<select v-model="form.decision" :disabled="submitting"><option v-for="(label, value) in decisions" :key="value" :value="value">{{ label }}</option></select></label>
-        <label>审核意见<textarea v-model="form.comment" :disabled="submitting" required maxlength="4000" /></label>
+        <h3>人工处理</h3>
+        <label>审核意见<textarea v-model="form.comment" :disabled="submitting" maxlength="4000" placeholder="退回修改时必填" /></label>
         <label v-if="requiresConfirmation && !implicitIntervalConfirmation" class="interval-confirmation"><input v-model="form.intervals_confirmed" type="checkbox" :disabled="submitting" />已核验结论中涉及的数据剔除区间及合理性</label>
-        <footer><template v-if="review.status === 'pending_review'"><button :disabled="submitting" @click="submit('confirm')">确认归档</button><button :disabled="submitting" @click="submit('start_disposal')">转入处置</button></template><button v-else :disabled="submitting" @click="submit('complete')">处置完成</button><button :disabled="submitting" @click="submit('reject')">退回修改</button></footer>
+        <footer><template v-if="review.status === 'pending_review'"><button :disabled="submitting" @click="submit('confirm')">确认归档</button></template><button v-else :disabled="submitting" @click="submit('complete')">处置完成</button><button :disabled="submitting" @click="submit('reject')">退回修改</button></footer>
       </form>
       <section v-if="review.human_decision" class="review-section human-record"><h3>人工处理记录</h3><p>{{ review.human_decision.actor.username }} · {{ review.human_decision.occurred_at }}</p><p>{{ review.human_decision.comment }}</p></section>
     </template>
@@ -151,7 +151,8 @@ onBeforeUnmount(releaseAttachmentImages)
 function populate(value) {
   review.value = value
   const human = value.human_decision
-  form.value = { decision: human?.decision || value.decision, comment: human?.comment || '', data_impact: structuredClone(human?.data_impact || value.data_impact), intervals_confirmed: false }
+  // 人工处理只收集流转动作、意见与区间核验；结论由后端按动作推导，表单不再带 decision
+  form.value = { comment: human?.comment || '', data_impact: structuredClone(human?.data_impact || value.data_impact), intervals_confirmed: false }
 }
 async function load() {
   loading.value = true; error.value = ''; review.value = null
@@ -160,7 +161,8 @@ async function load() {
 }
 async function submit(action) {
   if (!editable.value || submitting.value) return
-  if (!form.value.comment.trim()) { error.value = '请填写审核意见'; return }
+  // 只有退回必填审核意见（后端同规则）；确认归档/处置完成可以不带意见
+  if (action === 'reject' && !form.value.comment.trim()) { error.value = '请填写审核意见'; return }
   submitting.value = true; error.value = ''
   const payload = { ...form.value, version: review.value.version, action }
   // 宿主已在工作台时序图上核验剔除区间时，确认归档/处置完成直接携带核验结果（后端闸门不变）。

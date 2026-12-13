@@ -23,25 +23,37 @@ export const IMPACT_DECISION_LABELS = {
   not_applicable: '不适用', needs_evidence: '需要补证'
 }
 
+// 用户口径三个阶段：待我处理（AI 已出结论，等人工反馈/归档）、待研判（AI 还没出结论，含排队、
+// 研判中、失败重跑）、已完成。研判排队/研判中/失败是内部状态，不作为阶段暴露给用户，
+// 行上的"审核状态"列仍显示具体状态
 const WORK_ORDER_STAGE_BY_STATE = {
-  awaiting_judgment: 'queued', awaiting_review: 'review', passed: 'done',
-  rerun_queued: 'queued', rerun_running: 'working', rerun_failed: 'blocked', legacy_rejected: 'done'
+  awaiting_judgment: 'working', awaiting_review: 'review', passed: 'done',
+  rerun_queued: 'working', rerun_running: 'working', rerun_failed: 'working', legacy_rejected: 'done'
 }
 export const workOrderStageOf = order => WORK_ORDER_STAGE_BY_STATE[order?.review_state]
 
-// 智能事件的审核状态（后端 jiangsu_smart_event_workbench.REVIEW_STATES）归并到工作台阶段，
-// 与故障工单同一套阶段词表：等人处置 → review，增量研判中 → working，已退回/研判失败 → blocked，已归档 → done。
+// 用户口径与故障工单一致（待我处理 = 需要派单/反馈/归档的事件）：已退回会自动增量研判、
+// 研判失败要重跑，都归入"待研判"，不单独暴露"受阻"
 export const SMART_EVENT_STAGE_BY_STATE = Object.freeze({
   awaiting_review: 'review',
   rerunning: 'working',
-  rejected: 'blocked',
-  rerun_failed: 'blocked',
+  rejected: 'working',
+  rerun_failed: 'working',
   archived: 'done'
 })
 
+// 阶段筛选的用户口径：骨架默认词表（待开始/处理中/受阻）是任务调度场景的通用词，审核队列不用
+export const REVIEW_STAGE_LABELS = Object.freeze({ review: '待我处理', working: '待研判', done: '已完成' })
+
+// 核心条件留在第一行：搜索、站点、状态、时间与阶段；审核建议、数据影响/数据处置、事件类型收进「展开筛选」的第二行。
 const KEYWORD_FILTER = { key: 'keyword', label: '搜索', type: 'text', placeholder: '搜索站点、标题或编号' }
-const DECISION_FILTER = { key: 'decision', label: '审核建议', type: 'select', options: REVIEW_DECISION_LABELS }
-const DATE_FILTER = { key: 'dateRange', label: '完成日期', type: 'dateRange' }
+const DECISION_FILTER = { key: 'decision', label: '审核建议', type: 'select', options: REVIEW_DECISION_LABELS, advanced: true }
+// 工单有还没出结论的行（待研判）：加"无建议"把它们筛出来；智能事件的结论必填，不需要
+const WORK_ORDER_DECISION_FILTER = { ...DECISION_FILTER, options: { ...REVIEW_DECISION_LABELS, none: '无建议' } }
+// 智能事件按 AI 的数据影响结论筛（查询参数 data_impact），口径与系统初判一致
+const DATA_IMPACT_OPTIONS = Object.freeze({ 有数据影响: '有数据影响', 无数据影响: '无数据影响', 待确认: '待确认' })
+const DATA_IMPACT_FILTER = { key: 'data_impact', label: '数据影响', type: 'select', options: DATA_IMPACT_OPTIONS, advanced: true }
+const DATE_FILTER = { key: 'dateRange', label: '完成日期', type: 'dateRange', initial: recentWeekRange }
 
 // 站点与审核状态沿用平台工单列表的筛选项口径，选项来自每次取数时的全量工单
 // （不是筛选后的当页结果），否则选中一个值后其他选项就会消失。
@@ -62,12 +74,14 @@ const workOrderQueueFilters = ({ siteOptions, statusOptions }) => [
   { ...KEYWORD_FILTER, placeholder: '搜索工单号、站点或标题' },
   { key: 'site', label: '站点', type: 'select', options: siteOptions },
   { key: 'status', label: '审核状态', type: 'select', options: statusOptions },
-  DECISION_FILTER,
-  { key: 'impact', label: '数据处置', type: 'select', options: IMPACT_DECISION_LABELS },
+  WORK_ORDER_DECISION_FILTER,
+  { key: 'impact', label: '数据处置', type: 'select', options: IMPACT_DECISION_LABELS, advanced: true },
   { ...DATE_FILTER, label: '更新时间' }
 ]
 
-// 审核标题普遍较长，两列固定列只留刚好放下四字文案与阶段标记的宽度，其余都给标题。
+// 队列固定列的 width 是该列要放得下的内容宽度，按真实数据量取：23 位工单号约 161px、10 字站点名 130px、
+// 8 字事件类型 104px、"需要补证"四字 48px、六字状态 72px、时间 "12-11 07:21" 68px。平台皮肤在行宽充裕时
+// 按这些宽度成比例分摊整行（宽屏各列一起变宽），行宽不够时固定列保持这个宽度，由不声明宽度的标题列吸收收缩。
 const decisionLabel = item => REVIEW_DECISION_LABELS[item.decision] || item.decision || '—'
 
 // 与任务调度中心一致：按浏览器本地时区取"完成时间"所在日期，再与起止日期比较。
@@ -84,15 +98,23 @@ const shortStamp = value => {
   return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
 }
 
+// 时间筛选默认最近一周（含今天共 7 天），按浏览器本地时区取日期；用户可以改，也可以清空看更早的。
+function recentWeekRange() {
+  const end = new Date()
+  const start = new Date()
+  start.setDate(end.getDate() - 6)
+  return { start: localDay(start), end: localDay(end) }
+}
+
 // 故障工单队列表格：按运维平台故障工单列表取可用字段（站点/工单号/标题/状态/时间），
 // 再补本工作台需要的 AI 建议；平台独有的工单节点、运维单位等队列接口不返回。
 const WORK_ORDER_QUEUE_COLUMNS = [
-  { key: 'site', label: '站点', width: 88, format: item => item.site || '—' },
-  { key: 'workingOrderCode', label: '工单号', width: 118, format: item => item.subjectId },
+  { key: 'site', label: '站点', width: 92, format: item => item.site || '—' },
+  { key: 'workingOrderCode', label: '工单号', width: 168, format: item => item.subjectId },
   { key: 'title', label: '工单标题' },
-  { key: 'decision', label: 'AI 建议', width: 72, format: decisionLabel },
-  { key: 'stage', label: '审核状态', width: 88, format: item => workOrderReviewStatus(item.review) },
-  { key: 'occurredAt', label: '更新时间', width: 100, format: item => shortStamp(item.occurredAt) }
+  { key: 'decision', label: 'AI 建议', width: 52, format: decisionLabel },
+  { key: 'stage', label: '审核状态', width: 72, format: item => workOrderReviewStatus(item.review) },
+  { key: 'occurredAt', label: '更新时间', width: 70, format: item => shortStamp(item.occurredAt) }
 ]
 
 // 待人工反馈且版本完整时可以反馈；与详情页共用同一套 target/body 校验。
@@ -137,7 +159,11 @@ function matchesWorkOrderFilters(order, filters) {
     .some(value => String(value ?? '').toLowerCase().includes(keyword))) return false
   if (filters.site && (order.site_name || order.site_id || '') !== filters.site) return false
   if (filters.status && workOrderReviewStatus(order) !== filters.status) return false
-  if (filters.decision && order.decision !== filters.decision) return false
+  if (filters.decision) {
+    // "无建议"筛出还没出结论的行（待研判）
+    const matched = filters.decision === 'none' ? !order.decision : order.decision === filters.decision
+    if (!matched) return false
+  }
   if (filters.impact && !order.data_impact_decisions?.includes(filters.impact)) return false
   const { start, end } = filters.dateRange || {}
   if (!start && !end) return true
@@ -182,6 +208,7 @@ export function createWorkOrderReviewQueue(loadOrders) {
       statusOptions: () => optionUniverse.statuses
     }),
     stageOf: item => workOrderStageOf(item.review),
+    stageLabels: REVIEW_STAGE_LABELS,
     columns: WORK_ORDER_QUEUE_COLUMNS,
     rowActions: WORK_ORDER_ROW_ACTIONS
   }
@@ -209,16 +236,17 @@ export function toSmartEventItem(row, orderTypes = []) {
   }
 }
 
-// 智能事件队列表格：与故障工单队列同一版式（站点 / 标题 / AI 建议 / 状态 / 更新时间），
-// 再补事件类型与建议等级。
+// 智能事件队列表格：与故障工单队列同一版式（站点 / 事件 / 状态 / 更新时间），再补事件类型、
+// 数据影响与建议等级。事件列放 AI 摘要（无摘要退回事件名），单元格按 CSS 省略成一行，
+// 原生 title 悬停看全文（骨架把 format 结果同时用作单元格文本与 title）。
 const SMART_EVENT_QUEUE_COLUMNS = [
-  { key: 'site', label: '站点', width: 96, format: item => item.site || '—' },
-  { key: 'title', label: '事件' },
-  { key: 'type', label: '事件类型', width: 96, format: item => item.row.event_type || '—' },
-  { key: 'level', label: '建议等级', width: 64, format: item => item.row.ai_suggested_level || '—' },
-  { key: 'decision', label: 'AI 建议', width: 72, format: decisionLabel },
-  { key: 'stage', label: '事件状态', width: 92, format: item => item.row.status || '待复核' },
-  { key: 'occurredAt', label: '更新时间', width: 100, format: item => shortStamp(item.occurredAt) }
+  { key: 'site', label: '站点', width: 130, format: item => item.site || '—' },
+  { key: 'title', label: '事件', format: item => String(item.row.ai_summary || '').trim() || item.row.event_name || '—' },
+  { key: 'type', label: '事件类型', width: 104, format: item => item.row.event_type || '—' },
+  { key: 'impact', label: '数据影响', width: 78, format: item => item.row.ai_data_impact || '—' },
+  { key: 'level', label: '建议等级', width: 50, format: item => item.row.ai_suggested_level || '—' },
+  { key: 'stage', label: '事件状态', width: 72, format: item => item.row.status || '待复核' },
+  { key: 'occurredAt', label: '更新时间', width: 70, format: item => shortStamp(item.occurredAt) }
 ]
 
 const optionList = values => optionsFromValues(Array.isArray(values) ? values : [])
@@ -259,6 +287,7 @@ export const SMART_EVENT_URGENCY_OPTIONS = Object.freeze([
 
 // 队列操作列：派单就地填工单表单（系统已按事件预填），事件反馈必填反馈内容，归档二次确认。
 // 三个处置动作只对当前可处置的行显示，可用性由后端按事件与审核状态给出（row.actions）。
+const ARCHIVE_CONFIRM_TEXT = '确认归档该事件的 AI 研判？归档后处置入口关闭。审核意见可空。'
 export const SMART_EVENT_ROW_ACTIONS = Object.freeze([
   {
     key: 'dispatch',
@@ -287,7 +316,11 @@ export const SMART_EVENT_ROW_ACTIONS = Object.freeze([
     key: 'archive',
     label: '归档',
     when: item => item.row.actions?.archive === true,
-    confirm: '确认归档该事件的 AI 研判？归档后处置入口关闭。审核意见可空。',
+    // 确认文案带该事件的 AI 复核建议（可空），归档前最后看一眼；骨架支持按工作项生成
+    confirm: item => {
+      const advice = String(item.row.ai_advice || '').trim()
+      return advice ? `${ARCHIVE_CONFIRM_TEXT}\nAI 复核建议：${advice}` : ARCHIVE_CONFIRM_TEXT
+    },
     submitLabel: '确认归档',
     success: '已归档',
     // 归档时顺带写意见（可空）：一处完成「确认归档 + 人工意见」，不必另找反馈入口
@@ -311,7 +344,7 @@ export function createSmartEventReviewQueue(loadEvents) {
       site: filters.site,
       status: filters.status,
       event_type: filters.type,
-      decision: filters.decision,
+      data_impact: filters.data_impact,
       date_from: start,
       date_to: end,
       stage,
@@ -337,12 +370,13 @@ export function createSmartEventReviewQueue(loadEvents) {
     filters: [
       KEYWORD_FILTER,
       { key: 'site', label: '站点', type: 'select', options: () => optionUniverse.sites },
-      { key: 'type', label: '事件类型', type: 'select', options: () => optionUniverse.types },
+      { key: 'type', label: '事件类型', type: 'select', options: () => optionUniverse.types, advanced: true },
       { key: 'status', label: '事件状态', type: 'select', options: () => optionUniverse.statuses },
-      DECISION_FILTER,
+      DATA_IMPACT_FILTER,
       DATE_FILTER
     ],
     stageOf: item => item.stage,
+    stageLabels: REVIEW_STAGE_LABELS,
     columns: SMART_EVENT_QUEUE_COLUMNS,
     rowActions: SMART_EVENT_ROW_ACTIONS
   }

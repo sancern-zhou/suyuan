@@ -210,6 +210,32 @@ export function actionsColumnWidth(actions) {
     + 6 * Math.max(0, (Array.isArray(actions) ? actions.length : 0) - 1)
 }
 
+// 平台皮肤（全宽队列页）的列宽，对齐参考产品的固定布局表格：行宽充裕时整行按各列基准成比例分摊，
+// 宽屏各列一起变宽，不由标题列独占；行宽不够时固定列保持放得下内容的宽度，由弹性列吸收收缩。
+// - 固定列（声明了 width）：基准 = 下限 = width（内容宽度）+ 单元格内边距与列线；
+// - 弹性列（没声明 width，如标题）：基准用默认值，收到下限为止；
+// - 操作列：width 是按按钮估的宽，同样不收——按钮被裁掉就点不到了。
+// 单元格内边距与列线在 WorkbenchQueue 的平台皮肤里（左右各 8px + 列线 1px），改动要同步这里。
+export const PLATFORM_CELL_CHROME = 17
+export const PLATFORM_FLEX_BASE = 360
+const PLATFORM_FLEX_MIN = 160
+
+function platformColumnBox(column) {
+  const flexible = !column.width
+  const base = (flexible ? PLATFORM_FLEX_BASE : column.width) + PLATFORM_CELL_CHROME
+  return { base, floor: flexible ? PLATFORM_FLEX_MIN : base }
+}
+
+export function platformCellStyle(column) {
+  const { base, floor } = platformColumnBox(column)
+  return { flex: `${base} 1 0px`, minWidth: `${floor}px` }
+}
+
+// 弹性列也收到下限时的行宽：比这还窄就整行横向滚动，不再继续压列。
+export function platformRowMinWidth(columns) {
+  return (Array.isArray(columns) ? columns : []).reduce((width, column) => width + platformColumnBox(column).floor, 0)
+}
+
 // 默认宽度按"标题列 + 三个固定列"估计；放不下时固定列按比例收缩，使用者可拖拽调宽。
 // conversationBall 是对话浮球距视口右侧与底部的偏移，默认停在助手浮球（右 24、下 112）的上方。
 export const LAYOUT_DEFAULTS = Object.freeze({
