@@ -156,6 +156,7 @@
 </template>
 
 <script setup>
+import { projectPanels } from '@/config/projectPanels.js'
 import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useReactStore } from '@/stores/reactStore'
@@ -635,6 +636,10 @@ const handleSidebarAction = async (actionId) => {
   }
 
   workspace.value = 'chat'
+  if (projectPanels.some(panel => panel.id === actionId)) {
+    showManagementPanel(actionId)
+    return
+  }
   switch (actionId) {
     case 'query-dashboard':
       if (!await confirmResourcePreviewLeave()) return
@@ -667,9 +672,6 @@ const handleSidebarAction = async (actionId) => {
       break
     case 'quick-prompts-management':
       showManagementPanel('quick-prompts-management')
-      break
-    case 'ops-audit-evaluation':
-      showManagementPanel('ops-audit-evaluation')
       break
     case 'evaluation-trajectory':
       showManagementPanel('evaluation-trajectory')

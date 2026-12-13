@@ -31,7 +31,10 @@ class FakeAuthMiddleware:
 @pytest.fixture
 def worker(monkeypatch):
     class Scheduler:
-        fetchers = {"consultation_file_fetcher": None, "monthly_consultation_file_fetcher": None}
+        fetchers = {
+            "consultation_file_fetcher": SimpleNamespace(manual_followups=("monthly_consultation_file_fetcher",)),
+            "monthly_consultation_file_fetcher": None,
+        }
         running = False
         starts = 0
         stops = 0

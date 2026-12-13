@@ -66,17 +66,6 @@ REMARK_BATCH_SEMANTIC_JSON_PROMPT = (
     '"abnormal_fact_assessment":"unchanged|not_applicable|needs_verification","abnormal_fact_reason":string}]}'
 )
 
-ORDER_DESCRIPTION_SEMANTIC_JSON_PROMPT = (
-    "请判断运维工单主表标题和内容是否足以说明本次工单的作业对象、作业类型或任务目的。"
-    "不要套用故障闭环的原因、措施、结果三要素；周检、巡检、计划任务可由RF表、工单类型/周期、流程记录补充上下文。"
-    "如果只有'计划任务单'且无任何RF表、作业类型、设备/站点/任务上下文，应判为不充分；"
-    "如果虽然主表内容泛化，但工单类型/周期和RF表已经清楚表明是例行检查任务，可判为充分或不作为最终问题。"
-    "problem_description 必须说明主表描述是否存在具体问题，不要输出固定整改建议。"
-    "仅输出JSON，不要输出解释。格式为："
-    '{"is_sufficient":bool,"has_task_object":bool,"has_task_type":bool,'
-    '"reason":string,"problem_description":string,"confidence":number}'
-)
-
 ATTACHMENT_QUALITY_JSON_PROMPT = (
     "请根据识别文本判断附件是否完整。"
     "证书重点检查是否只是封面或首页，报告重点检查目录是否更新。"

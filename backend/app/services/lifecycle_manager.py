@@ -8,13 +8,6 @@
 import structlog
 
 from app.fetchers.base.scheduler import FetcherScheduler
-from app.fetchers.consultation import (  # 会商文件批量更新、月度完整会商文件
-    ConsultationFileFetcher,
-    MonthlyConsultationFileFetcher,
-)
-from app.fetchers.consultation.annual_ytd import (
-    AnnualYtdConsultationFileFetcher,  # 年度累计会商文件
-)
 from app.fetchers.dust.cams_dust_fetcher import CAMSDustFetcher
 from app.fetchers.quick_trace import JiningQuickTraceFetcher  # 济宁市快速溯源报告每日生成
 from app.fetchers.satellite.nasa_firms_fetcher import NASAFirmsFetcher
@@ -29,6 +22,7 @@ from app.project_config.loader import load_project_context
 from app.fetchers.task_review_feedback import TaskReviewFeedbackFetcher
 
 # 导入单一工具注册源
+from app.project_config.extensions import project_fetchers
 from app.tools import global_tool_registry
 from config.settings import settings
 
@@ -90,9 +84,6 @@ def _configured_fetchers(project_context):
         "nasa_firms": NASAFirmsFetcher,
         "cams_dust": CAMSDustFetcher,
         "jining_quick_trace": JiningQuickTraceFetcher,
-        "consultation": ConsultationFileFetcher,
-        "monthly_consultation": MonthlyConsultationFileFetcher,
-        "annual_ytd_consultation": AnnualYtdConsultationFileFetcher,
     }
     configured = project_context.manifest.backend.fetchers
     from app.services.station_operation_monitor.runtime import config_path
@@ -105,6 +96,11 @@ def _configured_fetchers(project_context):
         factories["city_weather_history"] = lambda: CityHistoryFetcher(
             history_config, project_context.manifest.project
         )
+    extra = project_fetchers(project_context.manifest.project, explicit=configured is not None)
+    duplicates = factories.keys() & extra.keys()
+    if duplicates:
+        raise ValueError("duplicate project fetchers: " + ", ".join(sorted(duplicates)))
+    factories.update(extra)
     if configured is None:
         selected = list(factories)
     else:

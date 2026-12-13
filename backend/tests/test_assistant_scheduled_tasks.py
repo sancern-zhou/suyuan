@@ -30,7 +30,7 @@ PERSONAL_AFFAIRS_TOOLS = {
 }
 
 
-@pytest.mark.parametrize("project", ["default", "guangdong", "jiangxi"])
+@pytest.mark.parametrize("project", ["default", "guangdong"])
 def test_assistant_exposes_platform_scheduling_tools(monkeypatch, project):
     monkeypatch.setattr(settings, "project_id", project)
 

@@ -362,7 +362,9 @@ onMounted(() => {
 })
 </script>
 
-<style scoped>
+<style scoped lang="scss">
+@use "./management" as shared;
+
 .skills-management-view {
   padding: 4px 2px 24px;
   height: 100%;
@@ -405,84 +407,13 @@ onMounted(() => {
   white-space: nowrap;
 }
 
-.header-tools {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.search-box {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  height: var(--control-h-md, 32px);
-  padding: 0 10px;
-  width: 240px;
-  background: var(--bg-container, #fff);
-  border: 1px solid var(--border-3, #d9d9d9);
-  border-radius: var(--radius-lg, 8px);
-  transition: border-color var(--transition-fast, 0.15s ease), box-shadow var(--transition-fast, 0.15s ease);
-}
-
-.search-box:focus-within {
-  border-color: var(--color-primary, #1890ff);
-  box-shadow: 0 0 0 3px var(--color-primary-ring, rgba(24, 144, 255, 0.12));
-}
-
-.search-icon {
-  width: 15px;
-  height: 15px;
-  flex: none;
-  fill: none;
-  stroke: var(--text-3, #999);
-  stroke-width: 1.8;
-  stroke-linecap: round;
-}
-
-.search-box input {
-  flex: 1;
-  min-width: 0;
-  height: 100%;
-  padding: 0;
-  border: none;
-  outline: none;
-  background: transparent;
-  font-size: var(--text-size-sm, 13px);
-  color: var(--text-1, #333);
-}
-
-.search-box input::placeholder {
-  color: var(--text-disabled, #bfbfbf);
-}
+@include shared.search;
 
 .search-box input::-webkit-search-cancel-button {
   cursor: pointer;
 }
 
-.icon-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: var(--control-h-md, 32px);
-  height: var(--control-h-md, 32px);
-  padding: 0;
-  border: 1px solid var(--border-3, #d9d9d9);
-  border-radius: var(--radius-lg, 8px);
-  background: var(--bg-container, #fff);
-  color: var(--icon-1, #595959);
-  cursor: pointer;
-  transition: background var(--transition-fast, 0.15s ease), color var(--transition-fast, 0.15s ease);
-}
-
-.icon-btn:hover:not(:disabled) {
-  background: var(--bg-hover, #f5f5f5);
-  color: var(--color-primary, #1890ff);
-}
-
-.icon-btn:disabled {
-  cursor: default;
-  opacity: 0.8;
-}
+@include shared.icon-button;
 
 .refresh-icon {
   width: 16px;
@@ -504,34 +435,7 @@ onMounted(() => {
   }
 }
 
-/* 列表 */
-.main-content {
-  min-height: 300px;
-  margin-top: 12px;
-}
-
-.group-header {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 18px 0 8px;
-}
-
-.group-header:first-child {
-  margin-top: 4px;
-}
-
-.group-header h3 {
-  margin: 0;
-  font-size: var(--text-size-sm, 13px);
-  font-weight: var(--font-weight-medium, 500);
-  color: var(--text-2, #666);
-}
-
-.group-count {
-  color: var(--text-3, #999);
-  font-size: var(--text-size-xs, 12px);
-}
+@include shared.groups;
 
 .skill-cards {
   background: var(--bg-container, #fff);
@@ -644,78 +548,7 @@ onMounted(() => {
   white-space: nowrap;
 }
 
-/* 空态 / 骨架屏 */
-.empty-state {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-  padding: 56px 20px;
-  color: var(--text-3, #999);
-}
-
-.empty-icon {
-  width: 32px;
-  height: 32px;
-  fill: none;
-  stroke: var(--text-disabled, #bfbfbf);
-  stroke-width: 1.4;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-
-.empty-state p {
-  margin: 0;
-  font-size: var(--text-size-sm, 13px);
-}
-
-.skeleton-row {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 12px 14px;
-  background: var(--bg-container, #fff);
-  border: 1px solid var(--border-2, #e8e8e8);
-  border-radius: var(--radius-lg, 8px);
-  margin-bottom: 8px;
-}
-
-.skeleton-icon {
-  width: 34px;
-  height: 34px;
-  border-radius: var(--radius-md, 6px);
-  background: var(--bg-hover, #f5f5f5);
-  animation: skeleton-pulse 1.4s ease-in-out infinite;
-}
-
-.skeleton-lines {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  flex: 1;
-}
-
-.skeleton-line {
-  height: 10px;
-  border-radius: var(--radius-sm, 4px);
-  background: var(--bg-hover, #f5f5f5);
-  animation: skeleton-pulse 1.4s ease-in-out infinite;
-}
-
-.skeleton-line.short {
-  width: 24%;
-}
-
-@keyframes skeleton-pulse {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.55;
-  }
-}
+@include shared.placeholders;
 
 /* 详情视图 */
 .detail-view {
@@ -787,21 +620,7 @@ onMounted(() => {
   flex: none;
 }
 
-.btn-primary {
-  padding: 6px 16px;
-  border: 1px solid var(--color-primary, #1890ff);
-  border-radius: var(--radius-md, 6px);
-  background: var(--color-primary, #1890ff);
-  color: #fff;
-  font-size: var(--text-size-sm, 13px);
-  cursor: pointer;
-  transition: background var(--transition-fast, 0.15s ease);
-}
-
-.btn-primary:hover {
-  background: var(--color-primary-hover, #40a9ff);
-  border-color: var(--color-primary-hover, #40a9ff);
-}
+@include shared.primary;
 
 .btn-primary:disabled {
   background: var(--color-primary-disabled, #e3effc);
@@ -809,20 +628,7 @@ onMounted(() => {
   cursor: not-allowed;
 }
 
-.btn-ghost {
-  padding: 6px 16px;
-  border: 1px solid var(--border-3, #d9d9d9);
-  border-radius: var(--radius-md, 6px);
-  background: var(--bg-container, #fff);
-  color: var(--text-2, #666);
-  font-size: var(--text-size-sm, 13px);
-  cursor: pointer;
-  transition: background var(--transition-fast, 0.15s ease);
-}
-
-.btn-ghost:hover {
-  background: var(--bg-hover, #f5f5f5);
-}
+@include shared.ghost;
 
 .detail-content {
   flex: 1;
