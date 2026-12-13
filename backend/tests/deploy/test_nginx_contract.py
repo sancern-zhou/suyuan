@@ -40,8 +40,10 @@ def test_standalone_build_keeps_the_existing_root_login_url():
     env_text = STANDALONE_ENV.read_text(encoding="utf-8")
     package = json.loads(PACKAGE_JSON.read_text(encoding="utf-8"))
 
-    assert "VITE_APP_BASE_PATH=/" in env_text
-    assert "VITE_API_BASE_URL=/api/suyuan" in env_text
+    # 统一鉴权平台入口架构：standalone 构建挂 /suyuan/ 网关前缀，
+    # 网关 rewrite /suyuan/api/(.*) → /api/$1（见 deploy/nginx/README.md）
+    assert "VITE_APP_BASE_PATH=/suyuan/" in env_text
+    assert "VITE_API_BASE_URL=/suyuan/api/suyuan" in env_text
     assert package["scripts"]["build:standalone"] == "vite build --mode standalone"
 
 

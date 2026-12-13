@@ -144,7 +144,8 @@ async def test_business_frames_are_sent_once_and_in_order():
 
     async def source():
         yield 'data: {"type":"start"}\n\n'
-        await asyncio.sleep(0.03)
+        # 间隔需明显大于 Windows 时钟粒度（约 15.6ms），保证 keepalive 确定性插入
+        await asyncio.sleep(0.2)
         yield 'data: {"type":"complete"}\n\n'
 
     async def receive():

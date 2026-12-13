@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.agent.memory.active_memory_retriever import build_memory_context
+from app.agent.memory.memory_context import build_memory_context
 from app.agent.memory.curated_facts import CuratedFactStore
 from app.agent.memory.memory_paths import MemoryScope, resolve_memory_scope
 from app.agent.memory.memory_store import ImprovedMemoryStore

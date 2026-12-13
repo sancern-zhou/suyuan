@@ -439,7 +439,7 @@ class ReActAgent:
             memory_store.create_snapshot()
             # 加载记忆上下文（用于系统提示词注入，不修改user_query）。要读 MEMORY.md
             # 并扫描/加锁整个 facts 目录，放到线程里执行。
-            from .memory.active_memory_retriever import build_memory_context
+            from .memory.memory_context import build_memory_context
             memory_context = await asyncio.to_thread(
                 build_memory_context, memory_store, user_query
             )

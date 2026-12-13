@@ -37,6 +37,12 @@ _PUBLIC_EXACT_PATHS = {
     "/api/auth/oauth/des-login",
     "/api/auth/sso/exchange",
     "/api/auth/sso/config",
+}
+_PUBLIC_STATIC_PREFIXES = ("/assets/", "/static/", "/dist/")
+# 前端页面路径（SPA 路由）只对 GET/HEAD 免鉴权：同一路径的 POST 等写操作
+# 仍必须经过网关凭证，避免公开白名单成为绕过鉴权的写入口。
+_PUBLIC_PAGE_PATHS = {
+    "/",
     "/index.html",
     "/favicon.ico",
     "/wechat-screenshot.png",
@@ -50,7 +56,6 @@ _PUBLIC_EXACT_PATHS = {
     "/social-accounts",
     "/expert-deliberation",
 }
-_PUBLIC_STATIC_PREFIXES = ("/assets/", "/static/", "/dist/")
 _APP_GATEWAY_PREFIXES = ("/api/social/app/",)
 _PUBLIC_SHARE_PATTERNS = (re.compile(r"^/session/[^/]+$"),)
 _DOCS_PATHS = {"/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json"}
@@ -95,7 +100,7 @@ class GatewayAuthenticationMiddleware:
 
         path = scope.get("path", "")
         method = scope.get("method", "")
-        if method == "OPTIONS" or self._is_public(path):
+        if method == "OPTIONS" or self._is_public(path, method):
             await self.app(scope, receive, send)
             return
 
@@ -226,10 +231,13 @@ class GatewayAuthenticationMiddleware:
         clean_scope["state"] = state
         return clean_scope
 
-    def _is_public(self, path: str) -> bool:
+    def _is_public(self, path: str, method: str = "GET") -> bool:
         if path in _PUBLIC_EXACT_PATHS:
             return True
-        if path.startswith(_PUBLIC_STATIC_PREFIXES):
+        # 页面/静态资源类路径只对读请求放行，POST 等写操作仍需鉴权
+        if method in {"GET", "HEAD"} and (
+            path in _PUBLIC_PAGE_PATHS or path.startswith(_PUBLIC_STATIC_PREFIXES)
+        ):
             return True
         # App Gateway performs its own HMAC token validation. It must be
         # reachable without the company gateway's syscode credential.

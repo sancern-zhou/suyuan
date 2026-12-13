@@ -19,9 +19,11 @@ class FakeRedis:
 
         keys = list(args[:numkeys])
         argv = list(args[numkeys:])
-        marker = script.splitlines()[0].strip()
+        # Script name is the token after the leading "--" comment marker; the
+        # first line may carry trailing annotations (e.g. Redis 3.x HSET note).
+        marker = script.splitlines()[0].split()[1]
 
-        if marker == "-- steering:register":
+        if marker == "steering:register":
             active_key, queue_key = keys
             run_id, mode, _ttl, steerable = argv
             if steerable != "1":
@@ -36,7 +38,7 @@ class FakeRedis:
             self.lists.pop(queue_key, None)
             return 1
 
-        if marker == "-- steering:add":
+        if marker == "steering:add":
             active_key, queue_key = keys
             active = self.hashes.get(active_key)
             if not active or active.get("status") != "accepting":
@@ -44,14 +46,14 @@ class FakeRedis:
             self.lists.setdefault(queue_key, []).append(argv[0])
             return 1
 
-        if marker == "-- steering:drain":
+        if marker == "steering:drain":
             active_key, queue_key = keys
             active = self.hashes.get(active_key)
             if not active or active.get("run_id") != argv[0]:
                 return []
             return self.lists.pop(queue_key, [])
 
-        if marker == "-- steering:begin_completion":
+        if marker == "steering:begin_completion":
             active_key, queue_key = keys
             active = self.hashes.get(active_key)
             if not active or active.get("run_id") != argv[0]:
@@ -62,7 +64,7 @@ class FakeRedis:
             active["status"] = "closing"
             return ["closing"]
 
-        if marker == "-- steering:mark_closing":
+        if marker == "steering:mark_closing":
             active_key = keys[0]
             active = self.hashes.get(active_key)
             if not active or active.get("run_id") != argv[0]:
@@ -70,7 +72,7 @@ class FakeRedis:
             active["status"] = "closing"
             return 1
 
-        if marker == "-- steering:close_and_drain":
+        if marker == "steering:close_and_drain":
             active_key, queue_key = keys
             active = self.hashes.get(active_key)
             if not active or active.get("run_id") != argv[0]:
@@ -78,7 +80,7 @@ class FakeRedis:
             active["status"] = "closing"
             return self.lists.pop(queue_key, [])
 
-        if marker == "-- steering:unregister":
+        if marker == "steering:unregister":
             active_key, queue_key = keys
             active = self.hashes.get(active_key)
             if not active or active.get("run_id") != argv[0]:
@@ -87,7 +89,7 @@ class FakeRedis:
             self.lists.pop(queue_key, None)
             return 1
 
-        if marker == "-- steering:is_active":
+        if marker == "steering:is_active":
             active = self.hashes.get(keys[0])
             if not active:
                 return []

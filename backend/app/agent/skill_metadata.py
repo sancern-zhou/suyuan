@@ -18,13 +18,14 @@ SKILL_METADATA = {
             "Mermaid美化",
             "Mermaid转换",
         ],
+        # assistant 与 office 职责分离后（a9e0135c），助手入口只有只读文件工具；
+        # 图表产出经 publish_session_file 交付，写盘类工具（write_file/
+        # edit_file/list_directory/search_files/grep）只在 office/query 等模式提供。
         "required_tools": [
             "read_file",
-            "write_file",
-            "edit_file",
-            "list_directory",
-            "search_files",
-            "grep",
+            "list_session_resources",
+            "read_session_resource",
+            "publish_session_file",
         ],
     },
     "ops_work_order_audit": {

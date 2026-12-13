@@ -402,7 +402,9 @@ class SessionResourceService:
             destination_dir = publication_root / member_key
             destination_dir.mkdir(parents=True, exist_ok=False)
             destination = destination_dir / source.name
-            temporary = destination_dir / f".{source.name}.tmp-{uuid4().hex}"
+            # 临时文件用独立短名，避免"点前缀+源文件名+随机后缀"在 Windows
+            # 深 registry 目录下超出 MAX_PATH（260）导致 copy 阶段报 FileNotFoundError
+            temporary = destination_dir / f".tmp-{uuid4().hex[:12]}"
             try:
                 if source.is_dir():
                     shutil.copytree(source, temporary)
@@ -466,7 +468,9 @@ class SessionResourceService:
             existing_checksum = hashlib.sha256(destination.read_bytes()).hexdigest()
             if existing_checksum == actual_checksum:
                 return destination
-        temporary = destination_dir / f".{safe_name}.tmp-{uuid4().hex}"
+        # 临时文件用独立短名：深 registry 目录 + 长文件名在 Windows 上
+        # 会超出 MAX_PATH（260），copy/write 阶段报 FileNotFoundError
+        temporary = destination_dir / f".tmp-{uuid4().hex[:12]}"
         temporary.write_bytes(content)
         temporary.replace(destination)
         return destination

@@ -169,7 +169,8 @@ async def test_create_drawio_board_returns_editable_board_payload():
     assert "xml" not in result["data"]
     assert result["data"]["xml_length"] > 0
     assert result["data"]["xml_ref"]["local_path"]
-    assert result["data"]["xml_ref"]["read_url"].startswith("/api/file/")
+    # read_url 由会话层补齐，工具层不再产出旧 /api/file/ 死链
+    assert "read_url" not in result["data"]["xml_ref"]
     stored_xml = Path(result["data"]["xml_ref"]["local_path"]).read_text(encoding="utf-8")
     assert "<mxfile" in stored_xml
     assert result["metadata"]["generator"] == "create_drawio_board"

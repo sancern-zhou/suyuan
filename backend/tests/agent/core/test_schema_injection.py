@@ -127,9 +127,9 @@ def test_schema_formatting():
     formatted = injector._format_schema("test_tool", schema)
 
     assert "test_tool" in formatted
-    assert "name (string) **[必需]**" in formatted
-    assert "count (integer, range: 1-100)" in formatted
-    assert "enabled (boolean)" in formatted
+    assert "`name` (string) **[必需]**" in formatted
+    assert "`count` (integer, range: 1-100)" in formatted
+    assert "`enabled` (boolean)" in formatted
     assert "默认值: `True`" in formatted
 
     print("✓ Schema格式化测试通过")

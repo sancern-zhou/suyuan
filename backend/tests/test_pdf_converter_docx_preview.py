@@ -24,7 +24,7 @@ def test_convert_to_pdf_normalizes_docx_table_spacing_without_changing_source(mo
     converter.output_dir.mkdir()
     seen_input_paths = []
 
-    def fake_run_soffice(args):
+    def fake_run_soffice(args, **kwargs):
         input_path = Path(args[-1])
         seen_input_paths.append(input_path)
         assert input_path != source

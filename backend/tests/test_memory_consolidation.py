@@ -161,7 +161,7 @@ async def test_consolidation_scheduler_keeps_scopes_apart(tmp_path):
 
 def test_social_memory_context_includes_curated_facts_index(tmp_path):
     """整合器把晋升事实写入 facts/*.md，注入端必须渲染其索引（否则写而不读）。"""
-    from app.agent.memory.active_memory_retriever import build_memory_context
+    from app.agent.memory.memory_context import build_memory_context
 
     workspace = tmp_path / "wx_user1"
     workspace.mkdir()
@@ -171,7 +171,7 @@ def test_social_memory_context_includes_curated_facts_index(tmp_path):
         source_ref="social_session_x [3]",
         applies_when="社交对话",
     )
-    fake_store = SimpleNamespace(workspace=workspace, read_long_term=lambda: "")
+    fake_store = SimpleNamespace(workspace=workspace, get_memory_context=lambda: "")
 
     context = build_memory_context(fake_store, query="随便聊聊")
 

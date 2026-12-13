@@ -71,7 +71,8 @@ async def test_legacy_stream_uses_detached_execution(tmp_path, monkeypatch):
     identity = AppIdentity('alice', 'Alice', 'app:android:alice', 9999999999)
     response = await routes.chat_stream(object(), routes.AppChatRequest(query='test'), None, identity)
     subscriber = response.body_iterator
-    assert 'start' in await anext(subscriber)
+    # SSE 帧经统一工厂编码为 bytes
+    assert b'start' in await anext(subscriber)
     await subscriber.aclose()
     release.set()
     await asyncio.gather(*store.tasks)
