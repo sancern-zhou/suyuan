@@ -32,6 +32,17 @@ def test_postgres_sql_tool_schema_exposes_database_selector():
     assert "enum" not in properties["describe_table"]
 
 
+def test_postgres_sql_result_distinguishes_empty_and_cap():
+    tool = ExecutePostgresSQLQueryTool()
+    empty = tool._format_result([], "SELECT id FROM permit_licenses LIMIT 1", 1, None)
+    capped = tool._format_result([{"id": 42}], "SELECT id FROM permit_licenses LIMIT 1", 1, None)
+
+    assert (empty["status"], empty["success"], empty["data"]) == ("empty", True, [])
+    assert capped["status"] == "success"
+    assert capped["metadata"]["result_is_likely_truncated"] is True
+    assert "可能还有匹配记录" in capped["summary"]
+
+
 def test_postgres_sql_tool_allows_permit_join_and_rejects_other_tables():
     tool = ExecutePostgresSQLQueryTool()
 

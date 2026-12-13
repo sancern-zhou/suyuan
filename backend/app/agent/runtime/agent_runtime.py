@@ -86,12 +86,12 @@ def _todo_messages_since_activity(messages: List[Dict[str, Any]]) -> int:
 
 
 def _records_have_progress(records) -> bool:
-    """一轮工具记录中是否存在至少一次成功结果（非 dict 结果视为有产出）。"""
+    """普通空查不重置无进展计数，统计零值和部分结果仍可算作进展。"""
     for record in records or []:
         result = record.get("result") if isinstance(record, dict) else None
         if not isinstance(result, dict):
             return True
-        if result.get("success") is not False:
+        if result.get("status") != "empty" and result.get("success") is not False:
             return True
     return False
 
