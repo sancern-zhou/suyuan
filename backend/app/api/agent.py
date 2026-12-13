@@ -1713,6 +1713,8 @@ async def analyze_stream(
                             saved = await session_manager.append_session_transcript(session)
                             if not saved:
                                 raise RuntimeError("complete_transcript_save_failed")
+                            if actual_session_id not in agent._session_store:
+                                agent._session_store[actual_session_id] = {"last_used": datetime.utcnow()}
                             agent._session_store[actual_session_id]["display_history_persisted"] = True
                             await run_ownership_registry.complete(actual_session_id, event_run_id)
                         elif event["type"] in ["incomplete", "fatal_error", "interrupted"]:

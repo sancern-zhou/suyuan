@@ -148,10 +148,15 @@ class SessionWorkerThread(threading.Thread):
 
         Raises:
             TimeoutError: 任务超时
-            RuntimeError: 任务执行失败
+            Exception: 任务执行失败时透传任务抛出的原始异常
         """
         if kwargs is None:
             kwargs = {}
+
+        # 同线程嵌套提交直接内联执行：专用线程正被当前任务占用时，
+        # 排队等待会自我死锁（120s 超时），内联执行保证语义等价且不阻塞
+        if self.running and threading.get_ident() == self.thread_id:
+            return task_func(*args, **kwargs)
 
         # 分配任务ID
         with self.lock:
@@ -177,7 +182,8 @@ class SessionWorkerThread(threading.Thread):
             if success:
                 return result
             else:
-                raise RuntimeError(f"Task failed: {result}")
+                # 透传原始异常（含类型与 traceback），不包装成 RuntimeError
+                raise result
 
         finally:
             # 清理

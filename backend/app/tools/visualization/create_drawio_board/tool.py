@@ -6,7 +6,6 @@ import xml.etree.ElementTree as ET
 from dataclasses import asdict
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
-from urllib.parse import quote
 
 import structlog
 
@@ -700,10 +699,9 @@ def _store_drawio_xml(artifact_id: str, xml: str) -> Dict[str, Any]:
         "artifact_id": artifact_id,
         "local_path": local_path,
         "path": local_path,
-        # Keep the legacy file URL for non-session callers. Session-bound
-        # candidates are enriched with the authenticated board URL by the
-        # application service before they reach the browser.
-        "read_url": f"/api/file/{quote(local_path, safe='')}",
+        # read_url 由会话层补齐（boards.routes._xml_ref_with_read_url 指向
+        # /api/boards/{id}/versions/{vid}/xml）；旧的文件直链路由已删除，
+        # 不再在这里生成死链。
         "mime_type": "application/xml",
         "format": "drawio",
         "size_bytes": len(xml.encode("utf-8")),

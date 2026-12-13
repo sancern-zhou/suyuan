@@ -95,7 +95,8 @@ class SessionRepository:
         if isinstance(obj, (datetime, date, datetime_time)):
             return obj.isoformat()
         if isinstance(obj, (UUID, Path)):
-            return str(obj)
+            # Path 统一 POSIX 斜杠：会话 JSON 需跨 Windows/Linux 部署可迁移
+            return obj.as_posix() if isinstance(obj, Path) else str(obj)
         if isinstance(obj, dict):
             return {
                 str(SessionRepository._normalize_json_value(key)): (
