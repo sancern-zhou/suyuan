@@ -15,6 +15,7 @@ from app.db.database import engine
 from app.db.sound_database import sound_engine
 from app.db.weather_database import weather_engine
 from app.tools.base.tool_interface import LLMTool, ToolCategory
+from app.tools.query.query_failure import describe_query_failure
 from app.utils.sql_validator import SQLValidator
 
 if TYPE_CHECKING:
@@ -272,12 +273,14 @@ class ExecutePostgresSQLQueryTool(LLMTool):
         del kwargs
         if database and database not in DATABASE_NAMES:
             return {
+                "status": "failed",
                 "success": False,
                 "data": None,
                 "summary": f"database 只支持: {', '.join(DATABASE_NAMES)}。",
             }
         if bool(describe_table) == bool(sql):
             return {
+                "status": "failed",
                 "success": False,
                 "data": None,
                 "summary": "请且只能提供 describe_table 或 sql 其中一个参数。",
@@ -308,6 +311,7 @@ class ExecutePostgresSQLQueryTool(LLMTool):
                     ),
                 }
             return {
+                "status": "failed",
                 "success": False,
                 "data": None,
                 "summary": (
@@ -340,10 +344,19 @@ class ExecutePostgresSQLQueryTool(LLMTool):
                 database=target_db,
                 error=str(exc),
             )
-            return {"success": False, "data": None, "summary": f"查询表结构失败: {exc}"}
+            return {
+                "status": "failed",
+                "success": False,
+                "data": None,
+                "summary": (
+                    f"数据库 {target_db} 表 {lookup} 的结构查询失败"
+                    f"（{describe_query_failure(exc)}），本次无法确认表结构。"
+                ),
+            }
 
         if not columns:
             return {
+                "status": "failed",
                 "success": False,
                 "data": None,
                 "summary": f"库 {target_db} 中未找到白名单表 '{lookup}'。",
@@ -432,21 +445,23 @@ class ExecutePostgresSQLQueryTool(LLMTool):
         valid, error = self.sql_validator.validate(normalized_sql)
         if not valid:
             return {
+                "status": "failed",
                 "success": False,
-                "data": [],
+                "data": None,
                 "summary": f"SQL 验证失败: {error}。字段不确定时请先调用 describe_table。",
             }
         if re.search(r"\bpassword\b", normalized_sql, re.IGNORECASE):
             return {
+                "status": "failed",
                 "success": False,
-                "data": [],
+                "data": None,
                 "summary": "不允许查询 password 等凭据字段。",
             }
 
         effective_limit = self._resolve_limit(limit)
         safe_sql, limit_error = self._sanitize_limit(normalized_sql, effective_limit)
         if limit_error:
-            return {"success": False, "data": [], "summary": limit_error}
+            return {"status": "failed", "success": False, "data": None, "summary": limit_error}
 
         referenced_tables = self.sql_validator.extract_tables(normalized_sql)
         databases = {
@@ -454,8 +469,9 @@ class ExecutePostgresSQLQueryTool(LLMTool):
         }
         if len(databases) > 1:
             return {
+                "status": "failed",
                 "success": False,
-                "data": [],
+                "data": None,
                 "summary": (
                     "多库分属不同连接，不支持跨库 JOIN："
                     f"{', '.join(sorted(databases))}。请分开查询后在应用层合并。"
@@ -484,9 +500,10 @@ class ExecutePostgresSQLQueryTool(LLMTool):
                 sql_preview=normalized_sql[:200],
             )
             return {
+                "status": "failed",
                 "success": False,
                 "data": None,
-                "summary": f"数据库 {target_db} 查询失败，本次无法确认是否有匹配记录。",
+                "summary": f"数据库 {target_db} 查询失败（{describe_query_failure(exc)}），本次无法确认是否有匹配记录。",
             }
 
         data_shape = await self._build_data_shape(
