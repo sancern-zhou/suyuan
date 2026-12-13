@@ -702,14 +702,15 @@ def get_tools_by_mode(mode: str) -> Dict[str, str]:
     if mode not in mode_mapping and project_tool_names is None:
         raise ValueError(f"Unknown mode: {mode}")
 
+    question_modes = _interactive_question_modes()
     if project_tool_names is not None:
         # 项目全量接管模式同样获得交互提问工具（此前接管会让它静默丢失）。
         tool_names = list(project_tool_names)
-        if mode in INTERACTIVE_QUESTION_MODES and "ask_user_question" not in tool_names:
+        if mode in question_modes and "ask_user_question" not in tool_names:
             tool_names.append("ask_user_question")
     else:
         tool_names = list(mode_mapping[mode].keys())
-        if mode in INTERACTIVE_QUESTION_MODES:
+        if mode in question_modes:
             tool_names.append("ask_user_question")
         extra_tool_names = _get_project_extra_tool_names_by_mode(mode)
         tool_names += [name for name in (extra_tool_names or []) if name not in tool_names]
@@ -760,6 +761,15 @@ def _get_project_extra_tool_names_by_mode(mode: str) -> list[str]:
 def _get_project_disabled_tool_names() -> frozenset[str]:
     backend = _project_tool_settings()
     return frozenset(backend.disabled_tools) if backend is not None else frozenset()
+
+
+def _interactive_question_modes() -> frozenset[str]:
+    """Shared interactive modes plus project-declared scenario modes."""
+    backend = _project_tool_settings()
+    declared = getattr(backend, "interactive_question_modes", None) if backend is not None else None
+    return INTERACTIVE_QUESTION_MODES | frozenset(
+        str(mode).strip() for mode in declared or [] if str(mode).strip()
+    )
 
 
 def get_tool_order(mode: str) -> List[str]:

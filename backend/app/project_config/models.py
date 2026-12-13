@@ -373,6 +373,12 @@ class WorkbenchBinding(StrictModel):
 
 class BackendManifest(StrictModel):
     admin_workbench_modes: dict[str, WorkbenchBinding] = Field(default_factory=dict)
+    # 项目声明可把运行中补充输入注入当前轮（引导）的模式，叠加在共享默认
+    # （assistant/office）之上。未声明 = 行为与原先完全一致。
+    steerable_modes: list[str] = Field(default_factory=list)
+    # 项目声明允许向用户提出结构化问题的场景模式（叠加在共享
+    # INTERACTIVE_QUESTION_MODES 之上）。ask_user_question 自身仍拒绝无人值守上下文。
+    interactive_question_modes: list[str] = Field(default_factory=list)
     tools: list[str] = Field(default_factory=list)
     disabled_tools: list[str] = Field(default_factory=list)
     # ``None`` preserves the shared legacy directories/registrations.  An

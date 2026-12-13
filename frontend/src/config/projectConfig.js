@@ -72,6 +72,7 @@ export function createProjectConfig(value) {
     features,
     agentModeIds,
     defaultAgentMode,
+    steerableFollowupModes: Object.freeze([...(value.frontend.steerableFollowupModes || [])]),
     agentModeOverrides,
     agentSceneOverrides,
     agentPlatformLayout: value.frontend.agentPlatformLayout || 'scenes',

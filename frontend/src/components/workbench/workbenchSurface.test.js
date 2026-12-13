@@ -2,22 +2,60 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { surfaceFor, surfaceContext, deliverSurfaceResult } from './workbenchSurface.js'
 
-test('view context and tool results stay on their mounted work item', () => {
+test('view context and tool results stay on their mounted work item', async () => {
   const frame = {}
   const calls = []
-  const binding = { tool: 'focus', subject: 'A', snapshot: () => ({ revision: 3 }), apply: c => calls.push(c) }
+  const receipts = []
+  const binding = {
+    tool: 'focus',
+    subject: 'A',
+    snapshot: () => ({ revision: 3 }),
+    apply: command => {
+      calls.push(command)
+      return { status: 'applied', nodes: command.nodes, note_shown: true }
+    },
+    reportReceipt: (command, receipt) => receipts.push([command.request, receipt])
+  }
   surfaceFor(frame).value = binding
   assert.equal(surfaceFor({}).value, null)
   assert.equal(surfaceContext({ subject_id: 'B' }, binding).view, undefined)
   assert.equal(surfaceContext({ subject_id: 'A' }, binding).view.revision, 3)
-  function send(tool_name, subject, type = 'workbench_view') {
-    deliverSurfaceResult(surfaceFor(frame).value, { type: 'tool_result', data: {
-      tool_name, result: { success: true, data: { ui_command: { type, subject } } }
+  function send(tool_name, subject, type = 'workbench_view', request = 'r1') {
+    return deliverSurfaceResult(surfaceFor(frame).value, { type: 'tool_result', data: {
+      tool_name, result: { success: true, data: { ui_command: { type, subject, request } } }
     } })
   }
-  send('other', 'A')
-  send('focus', 'B')
-  send('focus', 'A', 'write')
-  send('focus', 'A')
-  assert.deepEqual(calls, [{ type: 'workbench_view', subject: 'A' }])
+  // 命令路由只看命令类型与对象归属：旧场景工具同样可下发 view 命令。
+  await send('other', 'A')
+  await send('workbench_view', 'B')
+  await send('workbench_view', 'A', 'write')
+  await send('workbench_view', 'A', 'workbench_view', 'r2')
+  assert.deepEqual(
+    calls.map(item => [item.type, item.subject, item.request]),
+    [['workbench_view', 'A', 'r1'], ['workbench_view', 'A', 'r2']]
+  )
+  assert.deepEqual(receipts.map(([request]) => request), ['r1', 'r2'])
+})
+
+test('the same request is applied once and an unconfirmed result is reported as failed', async () => {
+  const frame = {}
+  const calls = []
+  const reports = []
+  const binding = {
+    subject: 'A',
+    apply: command => {
+      calls.push(command.request)
+      return { status: 'stale', reason: '审核版本已变化' }
+    },
+    reportReceipt: (command, receipt) => reports.push([command.request, receipt.status])
+  }
+  surfaceFor(frame).value = binding
+  const message = { type: 'tool_result', data: {
+    tool_name: 'workbench_view',
+    result: { success: true, ui_command: { type: 'workbench_view', subject: 'A', request: 'dup' } }
+  } }
+  await deliverSurfaceResult(binding, message)
+  await deliverSurfaceResult(binding, message)
+  assert.deepEqual(calls, ['dup'])
+  assert.deepEqual(reports, [['dup', 'stale']])
 })

@@ -13,12 +13,41 @@ export function surfaceContext(item, binding) {
   return { ...item, view: binding.snapshot() }
 }
 
-export function deliverSurfaceResult(binding, message) {
-  if (!binding || message?.type !== 'tool_result') return
-  const { tool_name, result, is_error } = message.data || {}
-  if (is_error || tool_name !== binding.tool || !result?.success) return
+// 只按工具结果里的命令类型与对象归属路由，不按工具名硬编码场景：
+// 通用视图工具、以及仍保留命令的旧场景工具都能被同一条通道接收。
+const appliedRequests = new WeakMap()
+
+/**
+ * Deliver one tool result to the live surface and report the real outcome.
+ *
+ * Returns the receipt object (or null).  Commands for another business object
+ * or already-applied request ids are ignored.  The receipt is what the backend
+ * awaits before the next model call; a view receipt never proves a business
+ * submission.
+ */
+export async function deliverSurfaceResult(binding, message) {
+  if (!binding || message?.type !== 'tool_result') return null
+  const { result, is_error } = message.data || {}
+  if (is_error || !result?.success) return null
   const command = result.ui_command || result.data?.ui_command
-  if (command?.type === 'workbench_view' && command.subject === binding.subject) {
-    binding.apply(command)
+  if (command?.type !== 'workbench_view' || command.subject !== binding.subject || !command.request) return null
+  let seen = appliedRequests.get(binding)
+  if (!seen) {
+    seen = new Set()
+    appliedRequests.set(binding, seen)
   }
+  if (seen.has(command.request)) return null
+  seen.add(command.request)
+  if (seen.size > 128) seen.delete(seen.values().next().value)
+  const receipt = await binding.apply(command)
+  if (binding.reportReceipt) {
+    try {
+      await binding.reportReceipt(command, receipt)
+    } catch (error) {
+      // A failed report must not break the conversation stream; the backend
+      // treats it as unconfirmed and tells the model the page was not confirmed.
+      console.warn('[workbench] view receipt report failed', error?.message || error)
+    }
+  }
+  return receipt
 }

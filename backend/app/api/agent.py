@@ -504,6 +504,35 @@ class WorkbenchView(BaseModel):
         return self
 
 
+class WorkbenchViewReceiptRequest(BaseModel):
+    """浏览器对一条工作台视图请求的实际执行结果。
+
+    只提交结果本身；用户、会话、运行、业务对象与版本以服务端登记为准。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    request_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    status: Literal["applied", "not_found", "stale", "rejected", "failed"]
+    nodes: list[str] = Field(default_factory=list, max_length=24)
+    window: Optional[list[int]] = Field(default=None, max_length=2)
+    note_shown: bool = False
+    reason: str = Field(default="", max_length=300)
+    instance: str = Field(default="", max_length=64)
+    revision: int = Field(default=0, ge=0)
+    version: str = Field(default="", max_length=100)
+
+    @model_validator(mode="after")
+    def bounded_receipt(self):
+        if self.window is not None and (
+            len(self.window) != 2 or any(type(value) is not int for value in self.window)
+        ):
+            raise ValueError("window must be two integer timestamps")
+        if any(len(node) > 180 for node in self.nodes):
+            raise ValueError("oversized workbench node")
+        return self
+
+
 class WorkItemContext(BaseModel):
     """场景工作台对话浮窗随提问提交的当前工作项事实。
 
@@ -673,6 +702,11 @@ class AgentSteerRequest(BaseModel):
     """执行中用户补充/纠偏输入。"""
     message: str = Field(..., description="追加到当前 active run 的用户输入")
     input_id: Optional[str] = Field(default=None, description="客户端追加输入唯一标识")
+    # 当前工作项事实（与 analyze 同一契约）：服务端据此绑定投递目标，
+    # 切项或版本变化时拒投，避免 A 的补充注入 B。
+    work_item: Optional[WorkItemContext] = Field(
+        default=None, description="提交时的工作项快照，仅用于目标一致性校验"
+    )
 
 
 class AgentCancelRequest(BaseModel):
@@ -986,6 +1020,9 @@ async def analyze_stream(
                 # 唯一可信来源：认证中间件解析出的 CurrentUser.is_admin。本端点在此
                 # 重建 runtime_metadata，客户端请求体透传的同名字段一律被丢弃。
                 "authenticated_is_admin": bool(getattr(user, "is_admin", False)),
+                # 同一来源的服务端身份：工作台视图回执、草稿与反馈的归属校验用，
+                # 不接受客户端自报身份。
+                "authenticated_user_id": str(getattr(user, "id", "") or ""),
             },
         }
         web_assistant = request.mode == "assistant" and getattr(user, "auth_source", "") != "app"
@@ -2039,6 +2076,11 @@ async def steer_analysis(
         session_id,
         request.message,
         input_id=request.input_id,
+        work_item=(
+            request.work_item.model_dump(exclude_none=True)
+            if request.work_item is not None
+            else None
+        ),
     )
     return {
         "success": True,
@@ -2046,6 +2088,43 @@ async def steer_analysis(
         "session_id": session_id,
         "reason": None if accepted else "no_active_steerable_run_or_store_unavailable",
         "message": "已追加到当前执行任务" if accepted else "没有找到可追加的运行中任务",
+    }
+
+
+@router.post("/{session_id}/workbench/view-receipts")
+async def submit_workbench_view_receipt(
+    session_id: str,
+    request: WorkbenchViewReceiptRequest,
+    user: CurrentUser = Depends(require_current_user),
+    catalog: ConversationCatalogService = Depends(get_conversation_catalog),
+):
+    """Resolve one same-turn workbench view request with the browser result.
+
+    The request was registered by the workbench view tool with the trusted
+    session, run, user and business object.  The client only contributes the
+    result; a mismatched user, session or an already resolved request is
+    rejected.  A view receipt never proves any business submission.
+    """
+    await catalog.require_write(session_id, user)
+    from app.agent.runtime.view_receipts import view_receipt_registry
+
+    pending = await view_receipt_registry.get(request.request_id)
+    if pending is None or pending.session_id != session_id or pending.user_id != str(user.id):
+        raise HTTPException(status_code=403, detail="view_receipt_belongs_to_another_owner")
+    receipt = request.model_dump(exclude_none=True)
+    receipt.pop("request_id", None)
+    resolved = await view_receipt_registry.resolve(
+        request.request_id, outcome=request.status, receipt=receipt
+    )
+    if resolved is None:
+        raise HTTPException(status_code=409, detail="view_receipt_not_found_or_resolved")
+    return {
+        "success": True,
+        "request_id": request.request_id,
+        "session_id": session_id,
+        "status": request.status,
+        "business_object": resolved.subject_id,
+        "run_id": resolved.run_id,
     }
 
 

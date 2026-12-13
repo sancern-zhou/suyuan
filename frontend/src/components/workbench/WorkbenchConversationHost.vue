@@ -46,6 +46,7 @@ import { useReactStore } from '@/stores/reactStore.js'
 import { useWorkbenchContext } from './useWorkbench.js'
 import WorkbenchConversationPanel from './WorkbenchConversationPanel.vue'
 import { isSendKey, resolveConversationState, supportsConversationMode, toWorkItemContext } from './workbenchConversation.js'
+import { postWorkbenchViewReceipt } from '@/services/workbenchViewReceiptApi.js'
 
 const props = defineProps({
   definition: { type: Object, required: true }
@@ -62,7 +63,25 @@ const surface = surfaceFor(wb)
 const workItem = computed(() => surfaceContext(toWorkItemContext(props.definition, wb.currentItem), surface.value))
 // Observe each newly appended result, including commands emitted in the same tick.
 watch(() => resolveConversationState(store, conversation.value?.agentMode)?.messages?.at(-1),
-  message => deliverSurfaceResult(surface.value, message), { flush: 'sync' })
+  message => { void deliverSurfaceResult(surface.value, message) }, { flush: 'sync' })
+// 回执只提交到当前模式的会话；服务端按登记记录校验用户、会话、运行和业务对象。
+watch([surface, () => resolveConversationState(store, conversation.value?.agentMode)?.sessionId],
+  ([binding, sessionId]) => {
+    if (!binding) return
+    binding.reportReceipt = sessionId
+      ? (command, receipt) => postWorkbenchViewReceipt(sessionId, {
+          request_id: command.request,
+          status: receipt?.status || 'failed',
+          nodes: receipt?.nodes || [],
+          window: receipt?.window || null,
+          note_shown: receipt?.note_shown === true,
+          reason: receipt?.reason || '',
+          instance: receipt?.instance || '',
+          revision: receipt?.revision || 0,
+          version: receipt?.version || ''
+        })
+      : null
+  }, { immediate: true, flush: 'sync' })
 
 const open = ref(false)
 const composer = ref(null)

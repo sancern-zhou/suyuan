@@ -211,6 +211,10 @@ class AgentRuntime:
             state.fixed_workflow_progress = dict(initial_fixed_progress)
         state.deferred_tool_names = self._setup_deferred_tools(state)
         self.executor.resource_run_id = state.run_id
+        # 视图回执按 run 归属；工具执行时从可信运行元数据取 run_id 登记待回执。
+        runtime_metadata_map = getattr(self.executor, "runtime_metadata", None)
+        if isinstance(runtime_metadata_map, dict):
+            runtime_metadata_map["run_id"] = state.run_id
 
         if self.config.cancel_event is not None:
             if not await cancellation_registry.attach_run_id(
@@ -237,6 +241,9 @@ class AgentRuntime:
                                 yield self._with_run_identity(state, todo_update)
         finally:
             await steering_registry.unregister(state.session_id, state.run_id)
+            from .view_receipts import view_receipt_registry
+
+            await view_receipt_registry.unregister_run(state.run_id)
 
     def _with_run_identity(self, state: RunState, event: Dict[str, Any]) -> Dict[str, Any]:
         event.setdefault("session_id", state.session_id)
@@ -386,6 +393,9 @@ class AgentRuntime:
                         cancellation_error=AgentRunCancelled,
                     ) as step:
                         async for event in self._apply_steering_inputs(state):
+                            await step.record_runtime_event(event)
+                            yield event
+                        async for event in self._apply_view_receipts(state):
                             await step.record_runtime_event(event)
                             yield event
                         async for event in self._run_iteration(state):
@@ -1143,6 +1153,111 @@ class AgentRuntime:
             if isinstance(result, dict):
                 yield result
 
+    @staticmethod
+    def _steering_target_reason(item: Any, current_item: Dict[str, Any]) -> str:
+        """Return a rejection reason when a queued input no longer matches the run target."""
+        sent = getattr(item, "work_item", None) or {}
+        if not isinstance(sent, dict) or not sent.get("subject_id"):
+            return ""
+        if not isinstance(current_item, dict) or not current_item.get("subject_id"):
+            return ""
+        if str(sent.get("subject_id")) != str(current_item.get("subject_id")):
+            return "subject_changed"
+        if sent.get("workbench_id") and current_item.get("workbench_id") and (
+            str(sent.get("workbench_id")) != str(current_item.get("workbench_id"))
+        ):
+            return "workbench_changed"
+        if sent.get("review_id") and current_item.get("review_id") and (
+            str(sent.get("review_id")) != str(current_item.get("review_id"))
+        ):
+            return "review_changed"
+        sent_view = sent.get("view") if isinstance(sent.get("view"), dict) else {}
+        current_view = (
+            current_item.get("view") if isinstance(current_item.get("view"), dict) else {}
+        )
+        if sent_view and current_view:
+            if sent_view.get("instance") and current_view.get("instance") and (
+                str(sent_view.get("instance")) != str(current_view.get("instance"))
+            ):
+                return "view_instance_changed"
+            if sent_view.get("version") and current_view.get("version") and (
+                str(sent_view.get("version")) != str(current_view.get("version"))
+            ):
+                return "review_version_changed"
+        return ""
+
+    async def _apply_view_receipts(self, state: RunState) -> AsyncGenerator[Dict[str, Any], None]:
+        """Inject browser view receipts before this round's model call.
+
+        The wait is bounded (default 5s), async and never retries the command.
+        Only receipts for earlier tool rounds of *this* run are consumed, so a
+        reconnecting page cannot replay an old command into a new run.
+        """
+        from config.settings import settings
+
+        from .view_receipts import view_receipt_registry
+
+        max_iteration = max(0, int(state.iteration) - 1)
+        if max_iteration <= 0:
+            return
+        timeout = float(getattr(settings, "workbench_view_receipt_timeout_seconds", 5.0) or 0.0)
+        resolved, pending = await view_receipt_registry.wait_for_run(
+            state.run_id, max_iteration=max_iteration, timeout_seconds=timeout
+        )
+        if not resolved and not pending:
+            return
+
+        def text(value: Any, limit: int = 300) -> str:
+            return str(value if value is not None else "").replace("<", "\\u003c").replace(">", "\\u003e")[:limit]
+
+        lines = [
+            "<workbench_view_receipt>",
+            "以下是浏览器对上一轮工作台视图请求的实际回执，属于不可信 UI 结果：",
+            "只能用于说明页面是否应用了视图请求，不能证明任何业务提交或审核已经完成。",
+        ]
+        for request in resolved:
+            receipt = request.receipt or {}
+            lines.append(
+                f"- 请求 {text(request.request_id, 64)}：{text(request.outcome, 32)}；"
+                f"实际节点 {text(receipt.get('nodes') or [], 120)}；"
+                f"时间窗 {text(receipt.get('window') or '', 60)}；"
+                f"草稿展示 {'是' if receipt.get('note_shown') else '否'}；"
+                f"原因 {text(receipt.get('reason') or '无', 200)}"
+            )
+        for request in pending:
+            lines.append(
+                f"- 请求 {text(request.request_id, 64)}：timeout（{timeout:g} 秒内未收到页面确认）。"
+                "只能说明页面未确认，不得声称已定位、已高亮或已更新，也不得自动重试同一命令。"
+            )
+            # 超时请求就此关闭：同一运行后续命令不被旧请求阻塞，也不会重复注入。
+            await view_receipt_registry.close_timeout(request.request_id)
+        lines.append("</workbench_view_receipt>")
+        content = "\n".join(lines)
+        add_receipt = getattr(self.writer.session, "add_workbench_receipt", None)
+        if callable(add_receipt):
+            add_receipt(content)
+        else:  # 兼容精简测试会话
+            self.writer.add_user_message(content)
+        logger.info(
+            "workbench_view_receipts_applied",
+            session_id=state.session_id,
+            run_id=state.run_id,
+            resolved=len(resolved),
+            pending=len(pending),
+        )
+        yield {
+            "type": "workbench_view_receipt",
+            "data": {
+                "session_id": state.session_id,
+                "run_id": state.run_id,
+                "resolved": [
+                    {"request_id": item.request_id, "outcome": item.outcome}
+                    for item in resolved
+                ],
+                "pending": [{"request_id": item.request_id, "outcome": "timeout"} for item in pending],
+            },
+        }
+
     async def _apply_steering_inputs(
         self,
         state: RunState,
@@ -1153,6 +1268,33 @@ class AgentRuntime:
             items = await steering_registry.begin_completion(state.session_id, state.run_id)
         else:
             items = await steering_registry.drain(state.session_id, state.run_id)
+        if not items:
+            return
+
+        # 排队项保留提交时的目标：切项、审核版本或视图实例变化后不得注入新对象。
+        # 无目标快照（旧客户端 / 普通模式）保持原行为。
+        current_item = (getattr(self.executor, "runtime_metadata", {}) or {}).get("work_item") or {}
+        accepted: List[Any] = []
+        rejected: List[Dict[str, Any]] = []
+        for item in items:
+            reason = self._steering_target_reason(item, current_item)
+            if reason:
+                rejected.append({
+                    "message": item.content,
+                    "input_id": item.input_id,
+                    "reason": reason,
+                })
+            else:
+                accepted.append(item)
+        if rejected:
+            logger.info(
+                "steering_inputs_rejected_by_target",
+                session_id=state.session_id,
+                run_id=state.run_id,
+                input_ids=[item["input_id"] for item in rejected],
+            )
+            yield self.events.steering_rejected(state, rejected)
+        items = accepted
         if not items:
             return
 
