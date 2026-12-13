@@ -11,6 +11,7 @@
 """
 from typing import Dict, Any, List, Optional, TYPE_CHECKING
 from datetime import datetime
+import asyncio
 import structlog
 import pyodbc
 import re
@@ -102,7 +103,7 @@ class Get5MinDataTool(LLMTool):
   get_5min_data(station="万寿西宫", start_time="2026-01-01T00:00:00", end_time="2026-01-02T00:00:00", pollutants=["PM2.5", "O3", "WS", "WD"])
 
 **返回格式**：
-- status: "success" | "failed"
+- status: "success" | "empty" | "failed"
 - data: 5分钟数据列表（宽表格式）
 - metadata.schema_version: "v2.0"
 - metadata.file_path: 数据存储ID（供下游工具使用）
@@ -179,7 +180,8 @@ class Get5MinDataTool(LLMTool):
                     "status": "failed",
                     "success": False,
                     "data": None,
-                    "summary": f"未找到站点 '{station}'。请使用正确的站点名称或代码。"
+                    "metadata": {"tool_name": "get_5min_data", "station": station, "error": "station_not_resolved"},
+                    "summary": f"未找到站点 '{station}'，查询未执行。请使用正确的站点名称或代码。"
                 }
 
             # 2. 解析时间并检查是否跨年
@@ -191,7 +193,8 @@ class Get5MinDataTool(LLMTool):
                     "status": "failed",
                     "success": False,
                     "data": None,
-                    "summary": "时间格式错误。请使用ISO 8601格式，如'2026-01-01T00:00:00'"
+                    "metadata": {"tool_name": "get_5min_data", "station": station, "error": "invalid_time_format"},
+                    "summary": "时间格式错误，查询未执行。请使用ISO 8601格式，如'2026-01-01T00:00:00'"
                 }
 
             if start_dt.year != end_dt.year:
@@ -199,7 +202,8 @@ class Get5MinDataTool(LLMTool):
                     "status": "failed",
                     "success": False,
                     "data": None,
-                    "summary": f"时间范围跨年（{start_dt.year}→{end_dt.year}），不支持跨年查询。请分段查询。"
+                    "metadata": {"tool_name": "get_5min_data", "station": station, "error": "cross_year_range"},
+                    "summary": f"时间范围跨年（{start_dt.year}→{end_dt.year}），查询未执行；不支持跨年查询，请分段查询。"
                 }
 
             year = start_dt.year
@@ -217,8 +221,9 @@ class Get5MinDataTool(LLMTool):
                 # 默认查询所有污染物
                 pollutant_codes = list(self.POLLUTANT_CODE_MAP.keys())
 
-            # 5. 查询数据
-            raw_records = self._query_5min_data(
+            # 5. 查询数据（同步 pyodbc 调用放线程池，避免阻塞事件循环）
+            raw_records = await asyncio.to_thread(
+                self._query_5min_data,
                 table_name=table_name,
                 start_time=start_time,
                 end_time=end_time,
@@ -230,7 +235,14 @@ class Get5MinDataTool(LLMTool):
                     "status": "empty",
                     "success": True,
                     "data": [],
-                    "summary": f"表 {table_name} 中没有找到符合条件的数据。请检查时间范围和站点代码是否正确。"
+                    "metadata": {
+                        "tool_name": "get_5min_data",
+                        "table_name": table_name,
+                        "station_code": station_code,
+                        "time_range": f"{start_time} ~ {end_time}",
+                        "row_count": 0,
+                    },
+                    "summary": f"已查询表 {table_name}（{start_time} ~ {end_time}），匹配 0 条。"
                 }
 
             # 6. 数据透视（长表 → 宽表）
@@ -272,13 +284,41 @@ class Get5MinDataTool(LLMTool):
                     "generator": "get_5min_data",
                     "scenario": "5min_pollutant_weather",
                     "record_count": len(standardized_records),
+                    "sample_count": min(288, len(standardized_records)),
                     "file_path": file_path,
                     "station_code": station_code,
                     "table_name": table_name
                 },
-                "summary": f"查询到{len(standardized_records)}条5分钟数据（站点：{station}，时间：{start_time} ~ {end_time}）"
+                "summary": (
+                    f"已查询{len(standardized_records)}条5分钟数据（站点：{station}，时间：{start_time} ~ {end_time}）"
+                    + (
+                        f"；data 仅含前 288 条（约 1 天），完整数据见 metadata.file_path"
+                        if len(standardized_records) > 288 else ""
+                    )
+                )
             }
 
+        except pyodbc.ProgrammingError as e:
+            # 表不存在（invalid object name）：查询未执行，不能报成"零行"
+            error_msg = str(e).lower()
+            if "invalid object name" in error_msg or "对象名" in error_msg:
+                logger.warning("table_not_found", table_name=table_name, error=str(e))
+                return {
+                    "status": "failed",
+                    "success": False,
+                    "data": None,
+                    "metadata": {
+                        "tool_name": "get_5min_data",
+                        "table_name": table_name,
+                        "station_code": station_code,
+                        "error": "table_not_found",
+                    },
+                    "summary": (
+                        f"表 {table_name} 不存在（站点 {station} 该时段无 5 分钟数据表），查询未执行；"
+                        "该站点该年可能未采集 5 分钟数据，可用 execute_sql_query 核对站点 5 分钟表清单"
+                    ),
+                }
+            raise
         except Exception as e:
             logger.error(
                 "5min_data_query_failed",
@@ -290,7 +330,13 @@ class Get5MinDataTool(LLMTool):
                 "status": "failed",
                 "success": False,
                 "data": None,
-                "summary": f"查询失败: {str(e)}"
+                "metadata": {
+                    "tool_name": "get_5min_data",
+                    "station": station,
+                    "table_name": table_name,
+                    "error_type": type(e).__name__,
+                },
+                "summary": f"查询失败，本次无法确认是否有匹配记录：{type(e).__name__}"
             }
 
     def _resolve_station_code(self, station: str) -> Optional[str]:
@@ -303,28 +349,26 @@ class Get5MinDataTool(LLMTool):
         Returns:
             站点代码，如果未找到返回None
         """
-        # 复用 GeoMappingResolver
+        # 站点代码（4位数字+字母）不依赖站点目录，直接可用
+        text = str(station or "").strip()
+        if re.match(r'^\d{4}[A-Z]?$', text):
+            return text
+
+        # 名称→编码解析复用站点目录；目录模块是项目层资产（广东），
+        # 未部署该项目的环境跳过名称解析，直接传站点代码仍可查询
         try:
             from app.tools.query.query_gd_suncere.tool import GeoMappingResolver
 
-            # 尝试解析为站点名称
-            station_codes = GeoMappingResolver.resolve_station_codes([station])
+            station_codes = GeoMappingResolver.resolve_station_codes([text])
             if station_codes:
                 return station_codes[0]
-
-            # 如果输入本身就是代码格式（4位数字+字母），直接返回
-            if re.match(r'^\d{4}[A-Z]?$', station.strip()):
-                return station.strip()
-
-            return None
-
         except Exception as e:
             logger.warning(
                 "station_resolution_failed",
                 station=station,
                 error=str(e)
             )
-            return None
+        return None
 
     def _parse_datetime(self, datetime_str: str) -> Optional[datetime]:
         """
@@ -406,16 +450,7 @@ class Get5MinDataTool(LLMTool):
             return records
 
         except pyodbc.ProgrammingError as e:
-            # 表不存在
-            error_msg = str(e).lower()
-            if "invalid object name" in error_msg or "对象名" in error_msg:
-                logger.warning(
-                    "table_not_found",
-                    table_name=table_name,
-                    error=str(e)
-                )
-                return []
-
+            # 表不存在：不能吞成空列表——上层需要区分"没建表"与"查了没数据"
             raise
 
     # 需要单位转换的污染物字段（mg/m³ → μg/m³，乘以1000）
