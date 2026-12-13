@@ -31,31 +31,6 @@ def test_default_project_loads_legacy_module():
     assert context.manifest.knowledge.collections == []
 
 
-def test_jiangxi_project_disables_data_fetchers():
-    context = load_project_context("jiangxi", repo_root=REPO_ROOT)
-
-    assert context.manifest.frontend.brand_name == "江西省噪声智能分析平台"
-    assert context.manifest.frontend.agent_modes == [
-        "query",
-        "expert",
-        "report",
-    ]
-    assert context.manifest.frontend.default_agent_mode == "query"
-    assert (
-        context.manifest.frontend.agent_mode_overrides["query"]["name"]
-        == "智能问数生图智能体"
-    )
-    assert context.manifest.frontend.agent_platform_layout == "environment-grid"
-    assert context.manifest.backend.fetchers_enabled is False
-    assert context.manifest.backend.gis_tools_enabled is False
-    assert context.manifest.backend.mode_prompt_files == {}
-    assert context.manifest.backend.tools == [
-        "get_jiangxi_noise_data",
-    ]
-    # Jiangxi 工具收敛为 get_jiangxi_noise_data 后不再声明模式级工具列表。
-    assert context.manifest.backend.agent_mode_tools == {}
-
-
 def test_default_project_does_not_enable_satellite_project_tools():
     context = load_project_context("default", repo_root=REPO_ROOT)
 

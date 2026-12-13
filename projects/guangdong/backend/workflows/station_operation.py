@@ -25,8 +25,8 @@ async def run_hourly_collect(task, execution, *, now=None):
     earlier. Hour 10 is skipped: the daily report workflow collects the same
     cutoff itself, and a duplicate fetch would only double the source load.
     """
-    from .core import local_time
-    from .runtime import collect, load_config
+    from app.services.station_operation_monitor.core import local_time
+    from app.services.station_operation_monitor.runtime import collect, load_config
 
     now = local_time(now)
     if now.hour == 10:
@@ -50,8 +50,8 @@ def register_hourly_collect_workflow():
 
 
 async def run_daily_report(task, execution):
-    from .runtime import generate_report, load_config
-    from .word import render_pdf_preview
+    from app.services.station_operation_monitor.runtime import generate_report, load_config
+    from app.services.station_operation_monitor.word import render_pdf_preview
     from app.tools.resource_declarations import generated_file_products
     from app.agent.resources.resource_service import SessionResourceService
     from app.agent.resources.runtime import persist_tool_result_resources

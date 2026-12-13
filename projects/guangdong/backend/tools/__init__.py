@@ -208,7 +208,15 @@ def register_reports(registry, context):
         logger.warning("tool_import_failed", tool="query_station_standard_report", error=str(e))
 
 
+def register_station_reports(registry, context):
+    with _loading_tool("station_operation_daily"):
+        from .station_operation_daily import StationOperationDailyTool
+
+        registry.register(StationOperationDailyTool(), priority=298)
+
+
 REGISTRARS = {
+    "station_reports": register_station_reports,
     "components": register_components,
     "monitoring": register_monitoring,
     "catalogs": register_catalogs,
