@@ -44,6 +44,7 @@ async def test_era5_city_query_uses_shared_catalog_and_reports_partial_result(mo
     async def fake_query_era5(context, lat, lon, start_time, end_time, city=None):
         calls.append((lat, lon, city))
         return {
+            "status": "success",
             "data": [{"timestamp": start_time.isoformat(), "temperature": 20.0}],
             "metadata": {
                 "lat": round(lat * 4) / 4,
@@ -69,6 +70,8 @@ async def test_era5_city_query_uses_shared_catalog_and_reports_partial_result(mo
     assert result["metadata"]["unresolved_cities"] == ["不存在市"]
     assert result["metadata"]["targets"][0]["grid_lat"] == 32.0
     assert result["metadata"]["targets"][0]["grid_lon"] == 118.75
+
+
 class FakeWeatherContext:
     def __init__(self):
         self.saved = []
@@ -226,3 +229,21 @@ async def test_era5_rejects_district_name_without_inventing_a_grid_point():
 
     assert result["status"] == "failed"
     assert "仅支持 observed" in result["error"]
+
+
+@pytest.mark.asyncio
+async def test_era5_city_query_distinguishes_empty_and_failed_cities(monkeypatch):
+    tool = GetWeatherDataTool()
+
+    async def fake_query_era5(context, lat, lon, start_time, end_time, city=None):
+        return {"status": "empty", "data": []} if city == "南京市" else {"status": "failed"}
+
+    monkeypatch.setattr(tool, "_query_era5", fake_query_era5)
+    result = await tool.execute(
+        context=None, data_type="era5", cities=["南京", "苏州"],
+        start_time="2026-08-01T00:00:00", end_time="2026-08-01T23:59:59",
+    )
+
+    assert (result["status"], result["success"]) == ("partial", True)
+    assert result["metadata"]["no_data_cities"] == ["南京市"]
+    assert result["metadata"]["incomplete_cities"] == ["苏州市"]

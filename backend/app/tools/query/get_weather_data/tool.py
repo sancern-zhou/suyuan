@@ -373,7 +373,7 @@ data_type="era5" 是历史兼容名称，不保证纯ERA5模型；数据来源�
         }
         if len(common) < len(expected):
             result["warnings"].append({"code": "BOUNDARY_LAYER_COVERAGE_PARTIAL", "message": "边界层对比存在缺失或来源不一致，请使用comparison_coverage中的共同有效小时；城市代表点不等于全市平均。"})
-        if result["warnings"] and result.get("success"):
+        if result["warnings"] and result["status"] == "success":
             result["status"] = "partial"
         return result
 
@@ -552,14 +552,24 @@ data_type="era5" 是历史兼容名称，不保证纯ERA5模型；数据来源�
                 city_results.append(result)
                 targets.append({"city": canonical_city, **station})
 
+            failed_stations = [
+                station_id
+                for station_id, result in zip(stations, city_results)
+                if result["status"] == "failed"
+            ]
             results.append(
                 {
                     "city": canonical_city,
                     "result": {
+                        "status": (
+                            "failed" if len(failed_stations) == len(stations)
+                            else "partial" if failed_stations else "success"
+                        ),
+                        "failed_stations": failed_stations,
                         "data": [
                             record
                             for station_result in city_results
-                            for record in station_result.get("data", [])
+                            for record in (station_result.get("data") or [])
                         ]
                     },
                 }
@@ -779,14 +789,28 @@ data_type="era5" 是历史兼容名称，不保证纯ERA5模型；数据来源�
         combined: List[Dict[str, Any]] = []
         resolved_cities: List[str] = []
         no_data_cities: List[str] = []
+        cities_with_data: List[str] = []
+        incomplete_cities: List[str] = []
+        failed_stations: Dict[str, List[str]] = {}
+        has_completed_query = False
 
         for item in results:
             city = item["city"]
             resolved_cities.append(city)
-            records = item["result"].get("data") or []
-            if not records:
-                no_data_cities.append(city)
+            result = item["result"]
+            if result["status"] in ("failed", "partial"):
+                incomplete_cities.append(city)
+            if result.get("failed_stations"):
+                failed_stations[city] = result["failed_stations"]
+            if result["status"] == "failed":
                 continue
+            has_completed_query = True
+            records = result.get("data") or []
+            if not records:
+                if result["status"] != "partial":
+                    no_data_cities.append(city)
+                continue
+            cities_with_data.append(city)
             for record in records:
                 enriched = dict(record)
                 enriched["city"] = city
@@ -801,30 +825,32 @@ data_type="era5" 是历史兼容名称，不保证纯ERA5模型；数据来源�
                 warnings.append({"code": "DATA_SAVE_FAILED", "message": "保存失败，完整数据已内联返回；不得声称已保存文件。"})
                 logger.warning("city_weather_data_save_failed", error=str(exc))
 
-        if combined:
-            status = "partial" if unresolved_cities or no_data_cities else "success"
+        has_coverage_gap = bool(unresolved_cities or incomplete_cities)
+        if has_completed_query:
+            if has_coverage_gap or (combined and no_data_cities):
+                status = "partial"
+            else:
+                status = "success" if combined else "empty"
             summary = (
-                f"[OK] 查询到 {len(resolved_cities)} 个城市的 {len(combined)} 条"
-                f"{data_type}气象数据"
+                f"已取得 {len(cities_with_data)} 个城市的 {len(combined)} 条{data_type}气象记录"
             )
-        elif resolved_cities:
-            status = "empty"
-            summary = "[WARN] 已解析城市查询目标，但指定时段没有气象数据"
         else:
             status = "failed"
-            summary = "[ERROR] 未找到所请求城市的气象查询目标"
+            summary = "没有完成城市气象查询，无法确认匹配记录"
 
         if unresolved_cities:
             summary += f"；未解析城市：{', '.join(unresolved_cities)}"
         if no_data_cities:
-            summary += f"；无数据城市：{', '.join(no_data_cities)}"
+            summary += f"；匹配零行城市：{', '.join(no_data_cities)}"
+        if incomplete_cities:
+            summary += f"；查询失败或不完整的城市：{', '.join(incomplete_cities)}"
 
         if data_type == "era5":
             summary += "；时间已为北京时间（+08:00），勿再加8小时；风速m/s；来源见data_source"
 
         return {
-            "status": "partial" if warnings and combined else status,
-            "success": bool(combined),
+            "status": status,
+            "success": status != "failed",
             "warnings": warnings,
             **({"data_complete": True, "record_count": len(combined), "returned_records": len(combined),
                 "data_structure": weather_data_structure(len(combined), len(combined), False)} if data_type == "era5" else {}),
@@ -843,6 +869,8 @@ data_type="era5" 是历史兼容名称，不保证纯ERA5模型；数据来源�
                 "resolved_cities": resolved_cities,
                 "unresolved_cities": unresolved_cities,
                 "no_data_cities": no_data_cities,
+                "incomplete_cities": incomplete_cities,
+                "failed_stations": failed_stations,
                 "targets": targets,
                 "time_range": {
                     "start": weather_output_time(start_time) if data_type == "era5" else start_time.isoformat(),
@@ -1116,7 +1144,7 @@ data_type="era5" 是历史兼容名称，不保证纯ERA5模型；数据来源�
         # 【UDF v2.0】返回标准化数据
         return {
             "status": ("partial" if warnings else "success") if standardized_records else "empty",
-            "success": len(standardized_records) > 0,
+            "success": True,
             "warnings": warnings,
             "error_code": None if standardized_records else "NO_DATA",
             "data_complete": True,
@@ -1333,8 +1361,8 @@ data_type="era5" 是历史兼容名称，不保证纯ERA5模型；数据来源�
 
         # 【UDF v2.0】返回标准化数据
         return {
-            "status": "success",
-            "success": len(standardized_records) > 0,
+            "status": "success" if standardized_records else "empty",
+            "success": True,
             "data": standardized_records,
             "file_path": final_file_path,
             "metadata": {

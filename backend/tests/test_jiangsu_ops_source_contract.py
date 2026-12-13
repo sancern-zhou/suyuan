@@ -2,10 +2,12 @@
 """江苏源库直查 provider 单元测试；禁止真实 ODBC/PG 连接。"""
 from __future__ import annotations
 
+import asyncio
 import copy
 import importlib
 import json
 import re
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -607,7 +609,10 @@ async def test_audit_failure_does_not_swallow_query_result(monkeypatch, audit_co
 
 
 @pytest.mark.asyncio
-async def test_empty_success_metadata_is_complete_and_distinct_from_failure(monkeypatch):
+async def test_empty_success_metadata_is_complete_and_distinct_from_failure(
+    monkeypatch, audit_connection
+):
+    connection, _ = audit_connection
     tool = _make_synthetic_tool(monkeypatch)
     _stub_query(tool, [])
     result = await tool.execute(sql="SELECT code FROM Small_Dict")
@@ -626,8 +631,43 @@ async def test_empty_success_metadata_is_complete_and_distinct_from_failure(monk
     assert failed["success"] is False
     assert failed["metadata"]["coverage_status"] == "failed"
     assert failed["metadata"]["row_count"] == 0
-    assert "source unavailable" in failed["summary"]
-    assert "本地 ODS" not in failed["data"]
+    # 模型可见文案沿用共享层；已知原因由 error 字段和审计保留，不随文案收敛丢失
+    assert "无法确认是否有匹配记录" in failed["summary"]
+    assert failed["error"] == "RuntimeError: source unavailable"
+    assert failed["data"] is None
+    assert connection.execute.await_args.args[9] == "RuntimeError: source unavailable"
+
+
+@pytest.mark.asyncio
+async def test_concurrent_failures_keep_their_own_reason(monkeypatch):
+    """工具是全局单例：并发查询的失败原因按调用隔离，并且进入审计前脱敏。"""
+    tool = _make_synthetic_tool(monkeypatch)
+    tool._build_data_shape = AsyncMock(return_value={})
+    started = {key: threading.Event() for key in ("opa", "bsd")}
+    release = {key: threading.Event() for key in ("opa", "bsd")}
+
+    def failing(sql, database, parameters=None):
+        key = "opa" if database == "opa_product_data" else "bsd"
+        started[key].set()
+        release[key].wait(timeout=10)
+        raise RuntimeError(f"{key} unavailable; PWD=secret-value")
+
+    tool._execute_query = failing
+    queries = [
+        asyncio.create_task(tool.execute(sql="SELECT * FROM Big_Opa WHERE order_id=7")),
+        asyncio.create_task(tool.execute(sql="SELECT * FROM Bsd_Fact")),
+    ]
+    await asyncio.to_thread(started["opa"].wait, 10)
+    await asyncio.to_thread(started["bsd"].wait, 10)
+    release["bsd"].set()
+    await asyncio.to_thread(release["opa"].wait, 10)
+    release["opa"].set()
+
+    opa_result, bsd_result = await asyncio.gather(*queries)
+    assert opa_result["error"].startswith("RuntimeError: opa unavailable")
+    assert bsd_result["error"].startswith("RuntimeError: bsd unavailable")
+    assert "PWD=<redacted>" in opa_result["error"]
+    assert "secret-value" not in opa_result["error"]
 
 
 @pytest.mark.asyncio
