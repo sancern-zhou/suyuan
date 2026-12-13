@@ -3,7 +3,6 @@
     <header class="floating-header">
       <div class="assistant-title"><span class="status-dot" :class="{ running: state.isAnalyzing }"></span><strong>{{ assistantName }}</strong></div>
       <div class="header-actions">
-        <button type="button" class="items-toggle" :class="{ 'has-unread': floating.notificationUnread }" title="事项与建议" aria-label="事项与建议" @click="itemsOpen = true"><ListChecks :size="17" /></button>
         <button type="button" title="新建对话" aria-label="新建对话" @click="newConversation"><Plus :size="18" /></button>
         <button type="button" title="展开主工作区" aria-label="展开主工作区" @click="openWorkspace"><Maximize2 :size="17" /></button>
         <button type="button" title="收起（Esc）" aria-label="收起助手" @click="close"><ChevronDown :size="19" /></button>
@@ -15,6 +14,7 @@
     </div>
     <ReActMessageList
       :messages="state.messages || []"
+      :todos="state.todos"
       :is-analyzing="!!state.isAnalyzing"
       :show-reflexion="!!state.showReflexion"
       :reflexion-count="state.reflexionCount || 0"
@@ -43,28 +43,30 @@
       :disabled="policy.readOnly"
       :is-analyzing="!!state.isAnalyzing"
       :pending-steering-inputs="state.pendingSteeringInputs || []"
+      :pending-queue="state.pendingUserInputs || []"
+      :queue-paused="state.queuePaused === true"
+      :queue-pause-reason="state.queuePauseReason || ''"
       :background-runs="state.backgroundDelegation?.runs || []"
       agent-mode="assistant"
       :placeholder="inputPlaceholder"
       @send="send"
       @pause="store.pauseAnalysis(state)"
+      @queue-move="({ clientMessageId, beforeClientMessageId }) => store.moveQueuedInput(clientMessageId, beforeClientMessageId, state)"
+      @queue-remove="clientMessageId => store.removeQueuedInput(clientMessageId, state)"
+      @queue-send-now="clientMessageId => store.sendQueuedInputNow(clientMessageId, state)"
+      @queue-edit="({ clientMessageId, text }) => store.editQueuedInput(clientMessageId, text, state)"
+      @queue-resume="store.resumeQueue(state)"
     />
-    <Transition name="items-drawer">
-      <div v-if="itemsOpen" class="items-backdrop" @click.self="itemsOpen = false">
-        <AssistantPanel class="items-drawer" :is-analyzing="!!state.isAnalyzing" :read-only="policy.readOnly" @close="itemsOpen = false" @continue="continueItem" />
-      </div>
-    </Transition>
   </section>
 </template>
 
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
-import { ChevronDown, ListChecks, Maximize2, Plus } from 'lucide-vue-next'
+import { ChevronDown, Maximize2, Plus } from 'lucide-vue-next'
 import ReActMessageList from '@/components/ReActMessageList.vue'
 import InputBox from '@/components/InputBox.vue'
 import AgentInteractionDialog from '@/components/reactAnalysis/dialogs/AgentInteractionDialog.vue'
-import AssistantPanel from '@/components/reactAnalysis/AssistantPanel.vue'
 import { projectConfig } from '@/config/projectConfig.js'
 import { getCoordinatorQuickPrompts } from '@/api/coordinatorConfig.js'
 import { useReactStore } from '@/stores/reactStore.js'
@@ -82,12 +84,11 @@ const { handleSend, currentConversationPolicy: policy } = useConversationActions
   onSettled: () => floating.refresh()
 })
 const state = computed(() => floating.state)
-const itemsOpen = ref(false)
 const error = ref('')
 const interactionResolving = ref(false)
-// 助手人设名随项目配置（frontend.assistant_name），标题与占位文案统一取该名。
-const assistantName = projectConfig.assistantName
-const inputPlaceholder = `向${assistantName}提问，或让它跟进当前工作`
+// 助手是面向环境监测分析和运维管理的智能体，不再有可配置的人设名。
+const assistantName = '环境监测与运维智能体'
+const inputPlaceholder = '描述要分析的监测数据或要处理的运维问题'
 // 常用问题：运行时配置优先（管理端可配、无需重建），失败回落项目内置配置。
 const runtimeQuickPrompts = ref(null)
 const quickPrompts = computed(() => Array.isArray(runtimeQuickPrompts.value)
@@ -105,14 +106,6 @@ async function send(payload) {
   error.value = ''
   try { await handleSend({ ...payload, agentMode: 'assistant', pageContext: buildAssistantPageContext(route) }) }
   catch (failure) { error.value = failure.message || '发送失败，请稍后重试' }
-}
-async function continueItem({ query, sessionId }) {
-  try {
-    // 浮窗内切换 assistant 上下文到来源会话并增量同步，不切全局模式、不跳全页。
-    floating.switchAssistantSession(sessionId)
-    await floating.refresh()
-    await send({ query })
-  } catch (failure) { error.value = failure.message || '会话切换失败' }
 }
 function newConversation() { floating.newConversation() }
 function openWorkspace() { emit('open-workspace', state.value.sessionId) }

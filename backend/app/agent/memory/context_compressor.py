@@ -9,6 +9,8 @@ import json
 import re
 import structlog
 from app.services.model_trajectory import trajectory_source
+from app.utils.token_budget import token_budget_manager
+from config.settings import settings
 
 logger = structlog.get_logger()
 
@@ -51,36 +53,31 @@ class ContextCompressor:
     ANCHOR_LABEL = "[压缩保留的原始任务锚点]"
     ANCHOR_PREFIX = ANCHOR_LABEL + "\n"
 
-    COMPACT_MEMORY_PROMPT = """You compress older tool-using agent history into short working memory for continued execution.
-Return only the <memory> block described below. Do not call tools. Do not invent facts.
+    COMPACT_MEMORY_PROMPT = """Compress the older history into compact working memory for continuing the original task.
+Do not call tools or invent facts. The result must be clearly shorter than the source history.
 
 Original task:
 {original_task}
 
-Write a concise working memory with these sections:
+Keep only non-empty sections:
 - Goal
 - Constraints
-- Files and artifacts
-- Evidence and results
+- Files and artifacts (prefer exact file_path / report_file_path values)
+- Evidence and results (numeric results, URLs, grounded facts)
 - Open issues
 - Next useful actions
 
 Rules:
-- Prefer concrete file_path/report_file_path values, file paths, numeric results, URLs, and grounded facts.
-- Mention uncertainty when details may need to be re-read from files or tool results.
-- Merge any prior compressed memory with the newer history below into one refreshed memory.
-- Deduplicate repeated sections and do not repeat earlier summaries verbatim.
-- Do not include analysis, planning, or meta commentary.
-- Output only the memory body wrapped exactly as:
-<memory>
-...sections...
-</memory>
-- Do not write anything before <memory> or after </memory>.
-- The session history and persisted files remain authoritative.
+- Merge any prior memory with the newer history below into one refreshed memory.
+- Keep concrete paths, numbers and grounded facts; mark details that must be re-read.
+- Omit empty sections; no analysis, planning or meta commentary.
 
 {prior_memory_block}
 Older history to compress:
 {history_text}
+
+Return exactly one <memory>...</memory> block, with no text before or after it.
+The full session history and persisted files remain authoritative.
 """
 
     # 工具输出截断配置
@@ -100,7 +97,8 @@ Older history to compress:
     SNIP_TAIL_TURNS = 4  # 尾部保留轮数（最近 N 轮对话）
     COMPACT_RECENT_GROUPS = 4
     MAX_RENDERED_HISTORY_CHARS = 64_000
-    COMPACT_SUMMARY_MAX_TOKENS = 2048
+    COMPACT_SUMMARY_MAX_TOKENS = 8192
+    COMPACT_SUMMARY_RETRY_MAX_TOKENS = 16384
 
     def __init__(self, llm_client):
         """
@@ -360,12 +358,28 @@ Older history to compress:
     def _split_recent_groups(
         self,
         messages: List[Dict[str, Any]],
+        history_target_tokens: int | None = None,
     ) -> tuple[List[List[Dict[str, Any]]], List[List[Dict[str, Any]]]]:
         groups = self._turn_groups(messages)
         if not groups:
             return [], []
 
-        recent_groups = groups[-self.COMPACT_RECENT_GROUPS:]
+        if history_target_tokens is None:
+            recent_groups = groups[-self.COMPACT_RECENT_GROUPS:]
+        else:
+            # Count the same serialized representation used by context budgeting;
+            # rendered character length is not a reliable token proxy (especially CJK).
+            recent_groups = []
+            used_tokens = 0
+            target_tokens = max(0, int(history_target_tokens))
+            for group in reversed(groups):
+                group_text = json.dumps(group, ensure_ascii=False, default=str)
+                group_tokens = max(1, token_budget_manager.count_tokens(group_text))
+                if recent_groups and used_tokens + group_tokens > target_tokens:
+                    break
+                recent_groups.insert(0, group)
+                used_tokens += group_tokens
+        # 至少保留一组给摘要（否则没有可压缩内容，压缩空转）。
         if len(recent_groups) >= len(groups):
             recent_groups = recent_groups[1:]
         compacted_count = max(0, len(groups) - len(recent_groups))
@@ -457,10 +471,11 @@ Older history to compress:
         protected_messages: List[Dict[str, Any]],
         anchor_messages: List[Dict[str, Any]],
         original_count: int,
+        history_target_tokens: int | None = None,
     ) -> List[Dict[str, Any]]:
         existing_memory_text, eligible_messages = self._split_existing_compact_memory(messages_to_compress)
         eligible_messages = self._drop_existing_anchor_messages(eligible_messages)
-        compacted_groups, recent_groups = self._split_recent_groups(eligible_messages)
+        compacted_groups, recent_groups = self._split_recent_groups(eligible_messages, history_target_tokens)
 
         if not compacted_groups:
             logger.info("[ContextCompressor] 没有可摘要的旧轮次，使用确定性裁剪")
@@ -485,27 +500,108 @@ Older history to compress:
             prior_memory_block=prior_memory_block,
             history_text=history_text,
         )
-        chat_params = {
-            "messages": [{"role": "user", "content": prompt}],
-            "max_tokens": self.COMPACT_SUMMARY_MAX_TOKENS,
-        }
+        max_tokens = int(getattr(settings, "llm_compact_summary_max_tokens", self.COMPACT_SUMMARY_MAX_TOKENS) or self.COMPACT_SUMMARY_MAX_TOKENS)
+        retry_max_tokens = int(getattr(settings, "llm_compact_summary_retry_max_tokens", self.COMPACT_SUMMARY_RETRY_MAX_TOKENS) or self.COMPACT_SUMMARY_RETRY_MAX_TOKENS)
+        # chat_anthropic normalizes both native Messages and Chat Completions
+        # providers to the same structured response contract.
         api_mode = getattr(self.llm_client, "api_mode", "chat_completions")
-        if api_mode != "chat_completions" and getattr(self.llm_client, "anthropic_client", None):
-            chat_params["temperature"] = 0.3
-            raw = await self.llm_client.chat_anthropic(**chat_params)
-            text_parts = []
-            for block in (raw.get("content") or []) if isinstance(raw, dict) else []:
-                if hasattr(block, "text"):
-                    text_parts.append(block.text)
-                elif isinstance(block, dict) and block.get("type") == "text":
-                    text_parts.append(block.get("text", ""))
-            summary_text = "".join(text_parts).strip()
-        else:
-            chat_params["timeout"] = 300.0
-            summary_text = str(await self.llm_client.chat(**chat_params) or "").strip()
-        summary_text = extract_memory_block(summary_text)
+        protocol = "anthropic" if api_mode != "chat_completions" else "chat_completions_adapter"
+        summary_text = ""
+        response_metadata = {}
+        retry_instruction = ""
+        from app.services.context_trajectory import current_context_step
+
+        step = current_context_step()
+        attempts = (max_tokens, retry_max_tokens)
+        for attempt, token_limit in enumerate(attempts, start=1):
+            chat_params = {
+                "messages": [{"role": "user", "content": prompt + retry_instruction}],
+                "max_tokens": token_limit,
+                "temperature": 0.3,
+                "thinking": False,
+                # The service clamps output to the selected model's output limit.
+                "enforce_context_budget": True,
+            }
+            try:
+                raw = await self.llm_client.chat_anthropic(**chat_params)
+            except Exception as exc:
+                response_metadata = {
+                    "failure_kind": "transport_or_provider_error",
+                    "error_type": type(exc).__name__,
+                    "error": str(exc)[:200],
+                }
+                outcome = "interrupted"
+                raw_text = ""
+            else:
+                blocks = raw.get("content") or [] if isinstance(raw, dict) else getattr(raw, "content", []) or []
+                text_parts = []
+                for block in blocks:
+                    if hasattr(block, "text"):
+                        text_parts.append(block.text)
+                    elif isinstance(block, dict) and block.get("type") == "text":
+                        text_parts.append(block.get("text", ""))
+                raw_text = "".join(text_parts).strip()
+                stop_reason = raw.get("stop_reason") if isinstance(raw, dict) else getattr(raw, "stop_reason", None)
+                response_metadata = {
+                    "model": raw.get("model") if isinstance(raw, dict) else getattr(raw, "model", None),
+                    "usage": raw.get("usage") if isinstance(raw, dict) else getattr(raw, "usage", None),
+                    "stop_reason": stop_reason,
+                }
+                normalized_stop = str(stop_reason or "").lower()
+                summary_text = extract_memory_block(raw_text)
+                if summary_text:
+                    # 已拿到完整 <memory> 信封即视为有效，即便 stop_reason 是
+                    # max_tokens（模型在信封之后又写了多余内容被截断）。
+                    outcome = "complete"
+                elif normalized_stop in {"max_tokens", "max_output_tokens", "length", "token_limit"}:
+                    outcome = "truncated"
+                elif not normalized_stop:
+                    outcome = "interrupted"
+                else:
+                    outcome = "invalid_format"
+            if step is not None:
+                step.record("compaction_summary_attempt", attempt=attempt, outcome=outcome, max_tokens=token_limit)
+            logger.info(
+                "context_compaction_summary_attempt",
+                attempt=attempt,
+                max_tokens=token_limit,
+                protocol=protocol,
+                outcome=outcome,
+                valid_memory_block=bool(summary_text),
+                response_metadata=response_metadata,
+            )
+            if outcome == "complete":
+                break
+            summary_text = ""
+            if attempt < len(attempts):
+                # Retry once, with a larger bounded output allowance and an explicit
+                # compact instruction. Even format/stream failures are not mistaken
+                # for a successful but complete answer.
+                retry_instruction = (
+                    "\n\nRetry: produce a short valid <memory>...</memory> block only."
+                    if outcome != "truncated"
+                    else "\n\nContinue with a concise valid <memory>...</memory> block only; "
+                    "prioritize task, facts, paths, and open issues."
+                )
         if not summary_text:
-            raise ValueError("context compaction summary call missing <memory> block")
+            failure_kind = response_metadata.get("failure_kind", outcome)
+            raise ValueError(
+                "context compaction summary call missing <memory> block "
+                f"after bounded retry ({failure_kind})"
+            )
+        source_tokens = token_budget_manager.count_tokens(history_text)
+        summary_tokens = token_budget_manager.count_tokens(summary_text)
+        if summary_tokens >= source_tokens:
+            logger.warning(
+                "context_compaction_summary_not_smaller",
+                source_tokens=source_tokens,
+                summary_tokens=summary_tokens,
+                compacted_group_count=len(compacted_groups),
+            )
+            raise ValueError(
+                "context compaction summary did not reduce source token count "
+                f"({summary_tokens} >= {source_tokens})"
+            )
 
         compact_memory = self._create_compact_memory_message(
             summary_text=summary_text,
@@ -536,7 +632,8 @@ Older history to compress:
         self,
         messages: List[Dict[str, Any]],
         force: bool = False,
-        force_reason: str = ""
+        force_reason: str = "",
+        history_target_tokens: int | None = None,
     ) -> List[Dict[str, Any]]:
         """
         使用渐进式策略压缩对话历史
@@ -629,6 +726,7 @@ Older history to compress:
                 protected_messages=protected_messages,
                 anchor_messages=anchor_messages,
                 original_count=original_count,
+                history_target_tokens=history_target_tokens,
             )
 
         except Exception as e:
@@ -892,125 +990,8 @@ Older history to compress:
                 truncated = truncated[:last_period + 1]
             return f"{truncated}... [已截断，原始长度: {len(text)} 字符]"
 
-        def todo_counts(items: Any) -> Dict[str, int]:
-            if not isinstance(items, list):
-                return {
-                    "total_count": 0,
-                    "completed_count": 0,
-                    "in_progress_count": 0,
-                    "pending_count": 0,
-                }
-            counts = {
-                "total_count": len(items),
-                "completed_count": 0,
-                "in_progress_count": 0,
-                "pending_count": 0,
-            }
-            for item in items:
-                status = item.get("status") if isinstance(item, dict) else None
-                if status == "completed":
-                    counts["completed_count"] += 1
-                elif status == "in_progress":
-                    counts["in_progress_count"] += 1
-                elif status == "pending":
-                    counts["pending_count"] += 1
-            return counts
-
-        def compact_todo_items(items: Any, max_items: int = 8) -> List[Dict[str, Any]]:
-            if not isinstance(items, list):
-                return []
-            compacted = []
-            for item in items[:max_items]:
-                if not isinstance(item, dict):
-                    continue
-                content = str(item.get("content", ""))
-                compacted.append({
-                    "content": content[:180] + ("..." if len(content) > 180 else ""),
-                    "status": item.get("status"),
-                })
-            if len(items) > max_items:
-                compacted.append({
-                    "_truncated": True,
-                    "original_count": len(items),
-                    "sampled_count": len(compacted),
-                })
-            return compacted
-
-        def compact_todowrite_payload(payload: Dict[str, Any]) -> Dict[str, Any] | None:
-            metadata = payload.get("metadata")
-            if not (
-                payload.get("tool_name") == "TodoWrite"
-                or payload.get("tool") == "TodoWrite"
-                or (isinstance(metadata, dict) and metadata.get("generator") == "TodoWrite")
-            ):
-                return None
-
-            data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
-            active_items = data.get("active_items") or payload.get("active_items") or []
-            submitted_items = data.get("new_items") or data.get("items") or payload.get("items")
-            counts = {
-                "total_count": payload.get("total_count"),
-                "completed_count": payload.get("completed_count"),
-                "in_progress_count": payload.get("in_progress_count"),
-                "pending_count": payload.get("pending_count"),
-            }
-            if not all(isinstance(value, int) for value in counts.values()):
-                counts = todo_counts(submitted_items)
-
-            summary = payload.get("summary", "Legacy task housekeeping result compacted.")
-            summary = str(summary).replace("TodoWrite", "legacy task list")
-            return {
-                "status": payload.get("status", "success"),
-                "success": bool(payload.get("success", True)),
-                "tool_name": "LegacyTaskState",
-                "housekeeping": True,
-                "no_op": bool(payload.get("no_op") or data.get("no_op")),
-                "all_completed": bool(payload.get("all_completed") or data.get("all_completed")),
-                **counts,
-                "active_items": compact_todo_items(active_items),
-                "summary": summary,
-                "metadata": {
-                    "generator": "legacy_task_state",
-                    "history_compacted": True,
-                    "omitted_fields": ["rendered", "items", "old_items", "new_items"],
-                },
-            }
-
-        def compact_todowrite_content(value: Any) -> tuple[Any, bool]:
-            if not isinstance(value, str):
-                return value, False
-            try:
-                payload = json.loads(value)
-            except Exception:
-                return value, False
-            if not isinstance(payload, dict):
-                return value, False
-            compacted = compact_todowrite_payload(payload)
-            if compacted is None:
-                return value, False
-            return json.dumps(compacted, ensure_ascii=False, default=str), True
-
-        def compact_todowrite_tool_use_blocks(value: Any) -> tuple[Any, bool]:
-            if not isinstance(value, list):
-                return value, False
-            changed = False
-            blocks = []
-            for block in value:
-                if not isinstance(block, dict) or block.get("type") != "tool_use" or block.get("name") != "TodoWrite":
-                    blocks.append(block)
-                    continue
-                block_copy = dict(block)
-                block_copy["name"] = "TaskList"
-                block_copy["input"] = {}
-                blocks.append(block_copy)
-                changed = True
-            return blocks, changed
-
         def truncate_tool_result_blocks(value: Any, max_chars: int) -> tuple[Any, bool]:
             if isinstance(value, str):
-                compacted_content, compacted = compact_todowrite_content(value)
-                if compacted:
-                    return compacted_content, True
                 if len(value) <= max_chars:
                     return value, False
                 return truncate_text(value, max_chars), True
@@ -1025,12 +1006,6 @@ Older history to compress:
 
                     block_copy = dict(block)
                     block_content = block_copy.get("content")
-                    compacted_content, compacted = compact_todowrite_content(block_content)
-                    if compacted:
-                        block_copy["content"] = compacted_content
-                        changed = True
-                        blocks.append(block_copy)
-                        continue
                     if content_char_len(block_content) > max_chars:
                         content_text = (
                             block_content
@@ -1067,12 +1042,6 @@ Older history to compress:
 
             # 处理 action/tool_use 类型（可选：精简参数）
             elif msg_type in ('action', 'tool_use'):
-                compacted_content, changed = compact_todowrite_tool_use_blocks(content)
-                if changed:
-                    msg_copy['content'] = compacted_content
-                    truncated_count += 1
-                    result.append(msg_copy)
-                    continue
                 if content_char_len(content) > 1000 and isinstance(content, str):
                     # 保留工具名和前500字符参数
                     msg_copy['content'] = content[:1000] + "... [参数已精简]"

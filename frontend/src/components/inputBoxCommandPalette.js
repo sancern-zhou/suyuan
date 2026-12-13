@@ -18,6 +18,7 @@ export function findComposerTrigger(value, cursorPosition) {
 export function normalizeSkills(response) {
   const skills = response?.data?.skills || response?.skills || []
   return skills
+    // 技能草稿体系已移除；保留 is_draft 过滤以剔除外部来源的历史草稿条目。
     .filter(skill => skill && skill.enabled !== false && !skill.is_draft)
     .map(skill => ({
       id: String(skill.id || skill.slug || String(skill.file || '').split('/').pop()?.replace(/\.md$/i, '') || skill.name),

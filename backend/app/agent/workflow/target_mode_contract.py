@@ -12,7 +12,11 @@ import structlog
 
 logger = structlog.get_logger()
 
-TARGET_MODE_CONTRACTS: dict[str, dict[str, str]] = {
+# 共享契约底表：只有字面量声明的模式，不含任何部署项目声明。
+# TARGET_MODE_CONTRACTS 是合并了部署项目 target_mode_contracts 的工作副本；
+# 底表单独保留，让声明合并可重复执行（测试切换 settings.project_id 后重放
+# _apply_declared_target_mode_contracts 即可得到该项目的合并态，不残留上个项目的声明）。
+_SHARED_TARGET_MODE_CONTRACTS: dict[str, dict[str, str]] = {
     "query": {
         "positioning": "问数 Agent：面向数据本身的取数、统计与核算。",
         "scope": "SQL/平台数据/站点与报表查询、同比环比、分组聚合、数据质量核对。",
@@ -126,6 +130,9 @@ TARGET_MODE_CONTRACTS: dict[str, dict[str, str]] = {
         "outputs": "经核对的办公文件、处理说明和资源引用。",
     },
 }
+
+# 工作副本保持同一 dict 对象原地重建，from-import 持有者读到的一直是最新合并态。
+TARGET_MODE_CONTRACTS: dict[str, dict[str, str]] = dict(_SHARED_TARGET_MODE_CONTRACTS)
 
 
 def target_mode_values() -> list[str]:
@@ -247,9 +254,12 @@ def build_target_mode_contract(compact: bool = True, modes: Sequence[str] | None
 def _apply_declared_target_mode_contracts() -> None:
     """合并部署项目声明的 target_mode 契约（backend.target_mode_contracts）。
 
-    已有契约按字段覆盖（如项目改写某模式的 boundary 指向项目专属子模式），
-    新 mode id 直接注册（如广东组分问数/组分专家）。项目专属子模式契约只
-    允许出现在 projects/<id>/project.yaml，共享契约不写死任何项目子模式。
+    以共享底表为基准重建工作副本后再按字段合并项目声明：已有契约按字段覆盖
+    （如项目改写某模式的 boundary 指向项目专属子模式），新 mode id 直接注册
+    （如广东组分问数/组分专家）。项目专属子模式契约只允许出现在
+    projects/<id>/project.yaml，共享契约不写死任何项目子模式。
+    可重复调用：模块 import 时按部署项目合并一次；测试在切换
+    settings.project_id 后重放本函数，即得到该项目的合并态。
     """
     try:
         from app.project_config.loader import load_project_context
@@ -261,9 +271,12 @@ def _apply_declared_target_mode_contracts() -> None:
     except Exception as exc:
         logger.warning("target_mode_contract_declaration_unavailable", error=str(exc))
         return
+    merged = dict(_SHARED_TARGET_MODE_CONTRACTS)
     for mode_id, contract in declared.items():
-        base = TARGET_MODE_CONTRACTS.get(mode_id, {})
-        TARGET_MODE_CONTRACTS[mode_id] = {**base, **contract}
+        base = merged.get(mode_id, {})
+        merged[mode_id] = {**base, **contract}
+    TARGET_MODE_CONTRACTS.clear()
+    TARGET_MODE_CONTRACTS.update(merged)
 
 
 _apply_declared_target_mode_contracts()

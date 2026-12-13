@@ -42,7 +42,7 @@ async def test_complete_after_submit_result_uses_envelope_as_answer():
     runtime = object.__new__(AgentRuntime)
     captured = {}
 
-    async def fake_complete(state, planner_result, answer):
+    async def fake_complete(state, planner_result, answer, structured_result=False):
         captured["answer"] = answer
         yield {"type": "agent_finish"}
 

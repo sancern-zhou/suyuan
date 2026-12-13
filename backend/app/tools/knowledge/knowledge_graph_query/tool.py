@@ -26,6 +26,7 @@ class KnowledgeGraphQueryTool(LLMTool):
                     "适用于检索设备原理、故障处置经验、运维业务关系等背景知识，"
                     "以及症状—部件—原因等候选关系。图路径不能直接当成事实结论，"
                     "须再用监测数据、告警、工单等接口事实核验；未选择知识库时先请用户选择。"
+                    "只检索当前部署范围与当前账号可读的知识库，不可访问的库会被剔除并列出。"
                 ),
                 "parameters": {
                     "type": "object",
@@ -45,25 +46,53 @@ class KnowledgeGraphQueryTool(LLMTool):
                     "required": ["query", "knowledge_base_ids"],
                 },
             },
-            version="1.0.0",
-            requires_context=False,
+            version="1.1.0",
+            requires_context=True,
         )
 
     async def execute(
         self,
-        query: str,
-        knowledge_base_ids: list[str],
+        context: Any = None,
+        query: str = "",
+        knowledge_base_ids: list[str] | None = None,
         depth: int = 2,
         top_k: int = 10,
         **_: Any,
     ) -> dict[str, Any]:
-        kb_ids = list(dict.fromkeys(str(item).strip() for item in knowledge_base_ids if item))
+        kb_ids = list(dict.fromkeys(str(item).strip() for item in (knowledge_base_ids or []) if item))
         if not kb_ids:
             return {
                 "status": "failed",
                 "success": False,
                 "summary": "请先选择至少一个知识库。",
                 "data": {"error": "missing_knowledge_base_ids", "chunks": []},
+            }
+
+        # 图谱此前直接按 ID 取库，既不校验存储范围也不看归属；这里与检索/原文读取同规则。
+        from app.knowledge_base.permissions import (
+            KnowledgeBasePermissions,
+            readable_knowledge_base_ids,
+            visible_knowledge_base_ids,
+        )
+
+        user_id, web_entry = KnowledgeBasePermissions.reader_identity(context)
+        denied: list[str] = []
+        if web_entry:
+            kb_ids, denied = await readable_knowledge_base_ids(kb_ids, user_id)
+        elif context is not None:
+            allowed = await visible_knowledge_base_ids(kb_ids)
+            denied = [item for item in kb_ids if item not in allowed]
+            kb_ids = allowed
+        if not kb_ids:
+            return {
+                "status": "failed",
+                "success": False,
+                "summary": "指定的知识库不在当前账号可读范围内，未执行图谱检索。",
+                "data": {
+                    "error": "knowledge_base_not_accessible",
+                    "chunks": [],
+                    "inaccessible_knowledge_base_ids": denied,
+                },
             }
         service = self.service or self._default_service()
         chunks = await service.search(
@@ -85,6 +114,7 @@ class KnowledgeGraphQueryTool(LLMTool):
                 "business_rules": business_rules,
                 "graph_paths": graph_paths,
                 "knowledge_base_ids": kb_ids,
+                "inaccessible_knowledge_base_ids": denied,
             },
             "metadata": {"tool_name": self.name},
         }

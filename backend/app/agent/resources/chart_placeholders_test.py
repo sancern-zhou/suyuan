@@ -7,6 +7,7 @@ from app.agent.resources.chart_placeholders import (
     ChartDraftFilter,
     collect_placeholder_ids,
     normalize_chart_placeholders,
+    project_chart_ids_to_paths,
     redact_chart_paths,
 )
 from app.agent.resources.resource_service import normalize_chart_path
@@ -54,6 +55,65 @@ async def test_unresolved_paths_and_unowned_ids_render_as_plain_text():
     text = " ".join(map(marker, values))
     assert await normalize_chart_placeholders(text, "owned", Catalog()) == " ".join([CHART_UNAVAILABLE] * len(values))
     assert await normalize_chart_placeholders(marker(IMAGE_PATH), None, Catalog()) == CHART_UNAVAILABLE
+
+
+class SettledCatalog:
+    """本会话已发布的图表：resource_id 合法，且具备 inline_chart 能力。"""
+
+    def __init__(self, resource_id, path):
+        self.resource = SimpleNamespace(
+            resource_id=resource_id,
+            status="active",
+            metadata={"inline_chart": True},
+            locator={"path": path},
+        )
+
+    async def find_inline_charts_by_paths(self, session_id, paths):
+        return {normalize_chart_path(path): [] for path in paths}
+
+    async def get_resources_by_ids(self, session_id, ids):
+        return [self.resource] if self.resource.resource_id in ids else []
+
+
+@pytest.mark.asyncio
+async def test_settled_resource_id_is_kept_after_ownership_check(tmp_path):
+    """已在册的资源 ID 不被二次规范化判死（回合 0f1f0283 的语义）。"""
+    png = tmp_path / "chart.png"
+    png.write_bytes(b"png")
+    catalog = SettledCatalog("c" * 32, str(png))
+
+    assert await normalize_chart_placeholders(marker("c" * 32), "owned", catalog) == marker("c" * 32)
+
+
+@pytest.mark.asyncio
+async def test_settled_id_emits_path_mapping_for_llm_projection(tmp_path):
+    png = tmp_path / "chart.png"
+    png.write_bytes(b"png")
+    mapping = {}
+    await normalize_chart_placeholders(
+        marker("c" * 32), "owned", SettledCatalog("c" * 32, str(png)), path_by_resource_id=mapping
+    )
+
+    assert mapping["c" * 32].endswith("chart.png")
+
+
+@pytest.mark.asyncio
+async def test_path_marker_emits_id_to_path_mapping():
+    mapping = {}
+    await normalize_chart_placeholders(marker(IMAGE_PATH), "owned", Catalog(), path_by_resource_id=mapping)
+    assert mapping == {IMAGE: IMAGE_PATH}
+
+
+def test_project_chart_ids_to_paths_only_rewrites_known_ids_and_keeps_others():
+    text = f"甲 {marker(IMAGE)} 乙 {marker('d' * 32)} 丙 {marker(IMAGE_PATH)}"
+    projected = project_chart_ids_to_paths(text, {IMAGE: IMAGE_PATH})
+
+    assert projected == f"甲 {marker(IMAGE_PATH)} 乙 {marker('d' * 32)} 丙 {marker(IMAGE_PATH)}"
+
+
+def test_project_chart_ids_to_paths_ignores_code_examples():
+    code = f"示例 `{marker(IMAGE)}`\n\n```text\n{marker(IMAGE)}\n```"
+    assert project_chart_ids_to_paths(code, {IMAGE: IMAGE_PATH}) == code
 
 
 def test_code_examples_and_escaped_markers_are_not_chart_references():

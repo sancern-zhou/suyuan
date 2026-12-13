@@ -1,11 +1,13 @@
 """查询上一时段后台运行异常工具（只读）。
 
-两个合法入口：
-1. 定时任务上下文——与"运行监控"任务配套：Agent 先调用本工具拿结构化
-   异常数据，分析后自行决定是否调用 broadcast_social_users 推送结论，
+入口与门禁：
+1. 定时任务上下文（主入口）——与"运行监控"任务配套：Agent 先调用本工具拿
+   结构化异常数据，分析后自行决定是否调用 broadcast_social_users 推送结论，
    无异常时直接结束、不打扰用户；
-2. 交互会话（assistant 模式）——运维白名单用户（settings 配置
-   RUNTIME_MONITOR_QUERY_USERS）在对话中质询运行状况，默认回看 12 小时。
+2. 非定时任务上下文——仅运维白名单用户（settings 配置
+   RUNTIME_MONITOR_QUERY_USERS）可通过，默认回看 12 小时。2026-12-03 起
+   本工具移出助手白名单（属定时任务工具配置），该路径不再随助手暴露，
+   门禁保留作兜底。
 
 自愈工具（retry_scheduled_task/trigger_fetcher）不随此放宽：无人值守的
 自动动作必须保留定时任务门禁与硬缰绳。
@@ -33,8 +35,7 @@ class QueryRuntimeAnomaliesTool(LLMTool):
                 "包括：定时任务失败/超时、Agent 会话错误、数据抓取（Fetcher）失败、"
                 "LLM 限流与供应商失败计数、百度路况配额余量。"
                 "返回结构化数据与 has_anomalies 总体标记。"
-                "运行监控定时任务可调用（窗口=上次成功以来）；"
-                "运维白名单用户可在助手对话中查询（默认回看 12 小时）。"
+                "运行监控定时任务可调用（窗口=上次成功以来）。"
             ),
             "parameters": {
                 "type": "object",

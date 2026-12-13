@@ -5,7 +5,6 @@ modules:
 frontend:
   theme: default
   brand_name: 风清气智
-  features: {}
   agent_modes:
     - assistant
     - ppt

@@ -105,6 +105,8 @@ def _runtime(failing_error: Exception, max_iterations: int = 3) -> AgentRuntime:
         # 共享层 _run 会读 config.runtime_metadata 构建时间预算（None=不限）。
         runtime_metadata=None,
     )
+    # 共享层 _run 读 context_builder.first_turn_evidence 决定是否首轮预取证据包；本替身不预取。
+    runtime.context_builder = SimpleNamespace(first_turn_evidence=False)
     runtime.planner = SimpleNamespace(is_interruption=False)
     runtime.writer = SimpleNamespace(load_initial_history_if_needed=lambda messages: None)
     runtime.events = RuntimeEventBus()

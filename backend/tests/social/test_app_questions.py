@@ -43,7 +43,6 @@ async def test_app_question_answer_resume_and_restore(tmp_path, monkeypatch, fak
             else:
                 yield {'type': 'complete', 'data': {'answer': '根据回答生成报告'}}
     monkeypatch.setattr(routes, '_get_agent', AsyncMock(return_value=Agent()))
-    monkeypatch.setattr(routes, '_get_memory_store', AsyncMock(return_value=object()))
     monkeypatch.setattr(routes, '_social_preferences', lambda _identity: {})
     monkeypatch.setattr(routes, '_persist_app_turn', AsyncMock())
     from app.api import agent as web_routes

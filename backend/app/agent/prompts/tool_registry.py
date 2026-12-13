@@ -61,7 +61,6 @@ OFFICE_TOOL_NAMES = [
     # 任务调度、技能目录和重型工作空间委托。
     "list_skills",
     "view_skill",
-    "create_skill_draft",
 ]
 
 # ===== 幻灯片模式工具（技能路线：pptx_authoring + execute_python + validate_pptx 闭环） =====
@@ -345,6 +344,9 @@ OPS_TOOL_NAMES = [
     "ops_audit_fetch_dataset",
     "ops_audit_run_rules",
     "ops_audit_inspect",
+    # 审核复盘（ops_audit_retrospective 技能 required_tools 声明）
+    "ops_audit_reconcile_checklist",
+    "ops_audit_retrospective_stats",
     "agent_case_library",
     "knowledge_graph_query",
     "execute_ops_sql_query",
@@ -377,14 +379,19 @@ GRAPH_TOOL_NAMES = [
 ]
 
 # ===== 助手模式工具（Web / App / 社交渠道） =====
+# 助手定位为面向环境监测分析和运维管理的智能体：没有人格，也不承载个人事管理
+# （USER.md 档案、提醒与后台计划、事项跟进、使用指导建议、主动通知）。
+# 这些能力所属的工具不进本白名单，项目覆盖也无法恢复（见 get_tools_by_mode）。
+# 个人记忆与其他模式同一套机制（只是按用户隔离）：常驻层 MEMORY.md 用 edit_file
+# 维护；事实层只由后台整合器维护，记忆三件套不进任何交互面。
 ASSISTANT_TOOL_NAMES = [
+    "TodoRead",
+    "TodoWrite",
     "list_session_resources",
     "publish_session_file",
     "read_session_resource",
     "read_file",
     "edit_file",
-    # Personal documents use server-bound memory operations.
-    "manage_assistant_memory",
     "list_skills",
     "view_skill",
     # Delegation and durable task coordination.
@@ -392,18 +399,21 @@ ASSISTANT_TOOL_NAMES = [
     "run_agent_workflow",
     "web_search",
     "web_fetch",
-    # 呼吸式特有工具
-    "manage_assistant_schedule",
-    "send_notification",
+    # 委派运行管理与会话历史检索
     "manage_assistant_runs",
     "session_search",
     "ask_user_question",
+    # 定时任务：创建、列表/详情/改/启停/删/立即执行/历史、结构化执行结论。
+    # 归属由服务端会话目录解析（session_identity），不接受模型传入的用户身份。
+    "create_scheduled_task",
+    "manage_scheduled_tasks",
+    "query_scheduled_task_results",
     # 长任务后台派发（不阻塞对话）与进度查询；spawn 的 Web 路径按服务端
     # 认证身份归属任务，wait_task 同键校验。
     "spawn",
     "wait_task",
-    # 运维质询：仅白名单用户可成功调用（工具内运行时校验）
-    "query_runtime_anomalies",
+    # 运行异常查询 query_runtime_anomalies 属定时任务工具配置（custom 任务按
+    # tool_names 从全局注册表取工具），不进助手白名单。
 ]
 
 # ===== 生态环境执法备考模式（微信专业场景） =====
@@ -415,8 +425,8 @@ ENFORCEMENT_EXAM_TOOL_NAMES = [
     "web_search",
     "web_fetch",
     "schedule_task",
-    # 长期记忆维护（MEMORY.md）：本模式属 PERSONAL_MEMORY_MODES，整合器只写事实层，
-    # 常驻记忆契约要求会话 Agent 自己用 edit_file 维护，缺它则 MEMORY.md 无任何写入方
+    # 长期记忆维护（MEMORY.md）：整合器只写事实层，常驻记忆契约要求会话 Agent
+    # 自己用 edit_file 维护，缺它则 MEMORY.md 无任何写入方
     "edit_file",
 ]
 
@@ -441,20 +451,16 @@ DELIBERATION_METEOROLOGY_TOOL_NAMES = [
     "get_observed_meteorology",
     "meteorological_trajectory_analysis",
     "analyze_trajectory_sources",
-    "TaskCreate",
-    "TaskUpdate",
-    "TaskList",
-    "TaskGet",
+    "TodoRead",
+    "TodoWrite",
 ]
 
 DELIBERATION_MONITORING_TOOL_NAMES = [
     "list_session_resources",
     "publish_session_file",
     "execute_python",
-    "TaskCreate",
-    "TaskUpdate",
-    "TaskList",
-    "TaskGet",
+    "TodoRead",
+    "TodoWrite",
 ]
 
 DELIBERATION_CHEMISTRY_TOOL_NAMES = [
@@ -471,10 +477,8 @@ DELIBERATION_CHEMISTRY_TOOL_NAMES = [
     "calculate_crustal",
     "calculate_trace",
     "execute_python",
-    "TaskCreate",
-    "TaskUpdate",
-    "TaskList",
-    "TaskGet",
+    "TodoRead",
+    "TodoWrite",
 ]
 
 DELIBERATION_REVIEWER_TOOL_NAMES = [
@@ -487,10 +491,8 @@ DELIBERATION_REVIEWER_TOOL_NAMES = [
     "list_directory",
     "search_files",
     "execute_python",
-    "TaskCreate",
-    "TaskUpdate",
-    "TaskList",
-    "TaskGet",
+    "TodoRead",
+    "TodoWrite",
 ]
 
 # ========================================
@@ -614,10 +616,6 @@ def get_tools_by_mode(mode: str) -> Dict[str, str]:
         role_tools = ASSISTANT_TOOL_NAMES if mode == "assistant" else OFFICE_TOOL_NAMES
         tool_names = list(dict.fromkeys([*tool_names, *role_tools]))
         tool_names = [name for name in tool_names if name in role_tools or name == "ask_user_question"]
-    if mode == "assistant" and "manage_assistant_tasks" not in tool_names:
-        tool_names.append("manage_assistant_tasks")
-    if mode == "assistant" and "manage_assistant_coaching" not in tool_names:
-        tool_names.append("manage_assistant_coaching")
     tools = _build_tool_dict(tool_names)
 
     disabled_tools = _get_project_disabled_tool_names()
@@ -634,45 +632,32 @@ def _load_project_context():
     return load_project_context(settings.project_id)
 
 
-def _get_project_tool_names_by_mode(mode: str) -> list[str] | None:
-    """Return project-specific mode tools when the active manifest declares them."""
+def _project_tool_settings():
+    """项目清单配置错误必须向上传递，避免意外放开共享白名单。"""
     from app.project_config.loader import ProjectConfigError
 
     try:
         context = _load_project_context()
     except ProjectConfigError:
-        # Fail closed: a broken manifest must not silently expose the full
-        # shared whitelist (this is how project-scoped tools used to leak).
         raise
     except Exception:
         return None
-    return context.manifest.backend.agent_mode_tools.get(mode)
+    return context.manifest.backend
+
+
+def _get_project_tool_names_by_mode(mode: str) -> list[str] | None:
+    backend = _project_tool_settings()
+    return backend.agent_mode_tools.get(mode) if backend is not None else None
 
 
 def _get_project_extra_tool_names_by_mode(mode: str) -> list[str]:
-    """Return project tools appended to a shared mode whitelist."""
-    from app.project_config.loader import ProjectConfigError
-
-    try:
-        context = _load_project_context()
-    except ProjectConfigError:
-        raise
-    except Exception:
-        return []
-    return context.manifest.backend.agent_mode_extra_tools.get(mode, [])
+    backend = _project_tool_settings()
+    return backend.agent_mode_extra_tools.get(mode, []) if backend is not None else []
 
 
 def _get_project_disabled_tool_names() -> frozenset[str]:
-    """Return tools that the active project must not expose to agents."""
-    from app.project_config.loader import ProjectConfigError
-
-    try:
-        context = _load_project_context()
-    except ProjectConfigError:
-        raise
-    except Exception:
-        return frozenset()
-    return frozenset(context.manifest.backend.disabled_tools)
+    backend = _project_tool_settings()
+    return frozenset(backend.disabled_tools) if backend is not None else frozenset()
 
 
 def get_tool_order(mode: str) -> List[str]:
@@ -682,11 +667,6 @@ def get_tool_order(mode: str) -> List[str]:
     顺序直接由 get_tools_by_mode(mode) 的有序白名单派生，不再维护独立排序常量。
     """
     return list(get_tools_by_mode(mode).keys())
-
-
-def get_tool_order_by_mode(mode: str) -> List[str]:
-    """Compatibility alias for callers that name the mode explicitly."""
-    return get_tool_order(mode)
 
 
 # ========================================
@@ -701,6 +681,8 @@ def get_tool_order_by_mode(mode: str) -> List[str]:
 
 # 永不存根：交付边界与交互工具必须全 schema 常驻（存根收益小、代价高）。
 DEFERRED_NEVER_STUB_TOOL_NAMES = frozenset({
+    "TodoRead",
+    "TodoWrite",
     "tool_search",
     "ask_user_question",
     "submit_result",

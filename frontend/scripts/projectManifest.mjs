@@ -7,7 +7,7 @@ import { parse } from 'yaml'
 const IDENTIFIER = /^[a-z][a-z0-9_-]*$/
 const AGENT_MODE_IDS = new Set(['assistant', 'ppt', 'expert', 'query', 'knowledge', 'report', 'chart', 'board', 'ops'])
 const AGENT_SCENE_IDS = new Set(['office', 'monitoring', 'operations'])
-const SIDEBAR_AGENT_MODE_IDS = new Set(['query', 'knowledge', 'expert'])
+const SIDEBAR_AGENT_MODE_IDS = new Set(['query', 'knowledge', 'expert', 'assistant'])
 const AGENT_PLATFORM_LAYOUTS = new Set(['scenes', 'environment-grid'])
 const AGENT_MODE_OVERRIDE_KEYS = new Set([
   'name',
@@ -307,6 +307,8 @@ export function loadProjectBuildConfig({ projectId, repoRoot }) {
       // 同源平台登录页：配置后未登录/平台 token 失效时跳回平台登录，
       // 溯源不再展示内建登录页；缺省为空，保持内建登录页。
       platformLoginUrl: manifest.frontend?.platform_login_url ?? null,
+      // 登录后直接进入助手模式聊天页（跳过智能体平台门户），仅声明开启的项目生效。
+      assistantLanding: manifest.frontend?.assistant_landing === true,
       features: manifest.frontend?.features ?? {},
       agentModes,
       defaultAgentMode,

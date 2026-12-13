@@ -26,7 +26,7 @@ async function refresh() {
     if (state !== lastState || state.sessionId !== lastSessionId || epoch !== lastEpoch) {
       lastState = state; lastSessionId = state.sessionId; lastEpoch = epoch; lastRevision = undefined; lastReadSequence = -1
     }
-    const id = state.sessionId, messages = state.messages
+    const id = state.sessionId, messages = state.messages, todos = state.todos
     const snapshot = await syncAssistantConversation(id, lastRevision)
     if (disposed || !props.active || document.hidden || epoch !== accountGeneration() || props.state !== state ||
         state.sessionId !== id || state.isAnalyzing || state.messages !== messages) return
@@ -36,8 +36,8 @@ async function refresh() {
       : state.backgroundDelegation && state.backgroundDelegation.phase === 'running'
         ? null
         : state.backgroundDelegation
+    mergeAssistantSnapshot(state, snapshot, todos)
     if (!snapshot.unchanged) {
-      mergeAssistantSnapshot(state, snapshot)
       lastRevision = snapshot.revision
       await nextTick()
       if (disposed || !props.active || document.hidden || epoch !== accountGeneration() || props.state !== state || state.isAnalyzing) return

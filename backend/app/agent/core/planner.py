@@ -268,6 +268,7 @@ class ReActPlanner:
         llm_provider: Optional[str] = None,
         llm_model: Optional[str] = None,
         auto_profile: Optional[str] = None,
+        enforce_context_budget: bool = True,
     ) -> Dict[str, Any]:
         """原生工具调用规划器（非流式）
 
@@ -322,6 +323,7 @@ class ReActPlanner:
                 provider=llm_provider,
                 model=llm_model,
                 auto_profile=auto_profile,
+                enforce_context_budget=enforce_context_budget,
             )
         except Exception as exc:
             retry_content = self._base64_retry_content(user_content, attachments)
@@ -370,7 +372,24 @@ class ReActPlanner:
         else:
             # OpenAI 兼容语义：input_tokens 已含缓存命中
             context_tokens = int(input_tokens)
-        context_window = token_budget_manager.max_context_tokens
+        # 优先用实际模型的窗口与压缩线（fallback/小窗口候选时不再沿用全局 200K）。
+        # 全局配置是部署上限：取 min(模型窗口, 全局窗口)，避免把更小的模型窗口
+        # 撑回全局值。
+        global_window = int(token_budget_manager.max_context_tokens or 0)
+        context_window = global_window
+        compact_ratio = COMPRESSION_THRESHOLD_RATIO
+        try:
+            from ...utils.token_budget import resolve_model_budget
+
+            budget = resolve_model_budget(None, model) if model else None
+            profile_window = int(getattr(budget, "context_window", 0) or 0)
+            if profile_window > 0:
+                context_window = min(profile_window, global_window) if global_window > 0 else profile_window
+                ratio = getattr(budget, "compact_threshold", None)
+                if isinstance(ratio, (int, float)) and ratio > 0:
+                    compact_ratio = float(ratio) if ratio <= 1 else float(ratio) / profile_window
+        except Exception:
+            pass
         cache_hit_rate = int(cache_read) / context_tokens if context_tokens > 0 else None
         return {
             "input_tokens": int(input_tokens),
@@ -378,7 +397,7 @@ class ReActPlanner:
             "cache_creation_input_tokens": int(cache_creation),
             "context_tokens": context_tokens,
             "context_window": context_window,
-            "compact_threshold_tokens": int(context_window * COMPRESSION_THRESHOLD_RATIO),
+            "compact_threshold_tokens": int(context_window * compact_ratio),
             "cache_hit_rate": round(cache_hit_rate, 4) if cache_hit_rate is not None else None,
             "model": model,
             "timestamp": datetime.utcnow().isoformat(),
@@ -398,6 +417,7 @@ class ReActPlanner:
         llm_provider: Optional[str] = None,
         llm_model: Optional[str] = None,
         auto_profile: Optional[str] = None,
+        enforce_context_budget: bool = True,
         _stream_retry_allowed: bool = True,
     ) -> AsyncGenerator[Dict[str, Any], None]:
         """流式规划器（按模式过滤 tools schema）
@@ -464,6 +484,9 @@ class ReActPlanner:
         # 否则前端会看到重复输出与重复工具调用。thinking_delta 只进日志侧展示、
         # 运行时不转发用户，重放安全，因此不计入。
         emitted_visible = False
+        # 上游结束帧给出的 stop_reason；None 表示流被网关掐断（无 finish_reason）。
+        # 只用于判定“仅 thinking 无正文”是否为截断残留，不参与其他路由。
+        final_stop_reason: Optional[str] = None
 
         def _acc_turn_usage(usage: Dict[str, Any]) -> None:
             for field in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens"):
@@ -480,6 +503,7 @@ class ReActPlanner:
                 provider=llm_provider,
                 model=llm_model,
                 auto_profile=auto_profile,
+                enforce_context_budget=enforce_context_budget,
             ):
                 event_type = event["type"]
                 event_data = event["data"]
@@ -720,6 +744,7 @@ class ReActPlanner:
 
                 elif event_type == "message_delta":
                     stop_reason = event_data.get("stop_reason")
+                    final_stop_reason = stop_reason
                     logger.info(
                         "anthropic_stream_message_delta",
                         stop_reason=stop_reason
@@ -746,6 +771,7 @@ class ReActPlanner:
                     )
                     result = self._parse_accumulated_blocks(
                         current_blocks,
+                        stop_reason=final_stop_reason,
                     )
 
                     # 本轮用量遥测（Usage, not budget）：每轮模型调用结束产出一次
@@ -839,6 +865,13 @@ class ReActPlanner:
                 self._is_fetch_url_failure(e) and retry_content is not user_content
             )
             failure = classify_llm_failure(e)
+            if self._is_local_budget_exceeded(e):
+                # 本地预算硬校验拦截：同负载重投必然再被拦，直接交运行时要压缩后重跑。
+                logger.warning(
+                    "anthropic_planner_streaming_budget_exceeded_no_retry",
+                    error_type=type(e).__name__,
+                )
+                raise
             if isinstance(e, ToolCallArgumentsError) and e.truncated:
                 # 上游截断（无 finish_reason 即收流）是确定性失败：同负载重投
                 # 必然再被截断（实测 132 次请求逐字节相同）。直接交给运行时
@@ -870,9 +903,20 @@ class ReActPlanner:
                 llm_provider=llm_provider,
                 llm_model=llm_model,
                 auto_profile=auto_profile,
+                enforce_context_budget=enforce_context_budget,
                 _stream_retry_allowed=False,
             ):
                 yield event
+
+    @staticmethod
+    def _is_local_budget_exceeded(error: Exception) -> bool:
+        """本地上下文硬预算拦截（与 provider 溢出走同一条压缩恢复链）。"""
+        try:
+            from ...utils.token_budget import ContextBudgetExceeded
+
+            return isinstance(error, ContextBudgetExceeded)
+        except Exception:
+            return type(error).__name__ == "ContextBudgetExceeded"
 
     def _parse_anthropic_response(
         self,
@@ -970,14 +1014,22 @@ class ReActPlanner:
     def _parse_accumulated_blocks(
         self,
         blocks: List[Dict[str, Any]],
+        stop_reason: Optional[str] = None,
     ) -> Dict[str, Any]:
         """解析流式累积的 content blocks
 
         Args:
             blocks: 累积的 content block 列表
+            stop_reason: 上游结束帧给出的 stop_reason。None 表示上游没给
+                finish_reason（流被掐断），用于区分“完整回复”与“思考残留”。
 
         Returns:
             标准化的规划结果
+
+        Raises:
+            EmptyCompletionError: 只有 thinking、没有正文/工具调用，且上游未给出
+                结束原因——这是思考生成到一半被掐流的形态，必须交给上层换候选
+                重放，绝不能把内心独白当答案上屏。
         """
         # 分离不同类型的 blocks
         # ✅ 同时检测 thinking 和 redacted_thinking（DeepSeek 返回 redacted_thinking）
@@ -1023,6 +1075,22 @@ class ReActPlanner:
         # ⚠️ 特殊处理：如果没有 text blocks，使用 thinking blocks 的内容
         # DeepSeek 在 thinking mode 下可能只返回 thinking blocks
         if not full_text and thinking_blocks:
+            if not tool_use_blocks and stop_reason is None:
+                # 只有 thinking、没有正文和工具调用，且上游没给结束原因：
+                # 思考写完后正文一个字都没出就被掐流（2026-12-10 广东运维月报
+                # iter2 实测 stop_reason=None / usage 为空）。此处的 thinking
+                # 是半成品内心独白，当正文回复会把英文思考过程直接上屏。
+                # 抛空完成交给上层换候选重放，不在这里造兜底答案。
+                logger.warning(
+                    "thinking_only_stream_truncated",
+                    thinking_count=len(thinking_blocks),
+                    thinking_preview=[b.get("thinking", "")[:200] for b in thinking_blocks[:2]],
+                )
+                from app.services.chat_completions_adapter import EmptyCompletionError
+
+                raise EmptyCompletionError(
+                    "planner stream ended with thinking-only content and no stop_reason"
+                )
             logger.warning(
                 "no_text_blocks_using_thinking",
                 thinking_count=len(thinking_blocks),
@@ -1102,89 +1170,3 @@ class ReActPlanner:
             }
 
         return result
-
-    async def stream_user_answer(self, prompt: str) -> AsyncGenerator[str, None]:
-        """流式生成用户答案
-
-        用于根据已有上下文流式生成面向用户的回答。
-        优先使用 Anthropic 流式 API，如果不可用则降级到 SSE。
-
-        Args:
-            prompt: 生成答案的提示词
-
-        Yields:
-            str: 生成的文本片段
-        """
-        messages = [{"role": "user", "content": prompt}]
-
-        logger.info("stream_user_answer_start", prompt_length=len(prompt))
-        chunk_count = 0
-        total_length = 0
-
-        # 优先使用 Anthropic 流式 API
-        if self.llm_service.anthropic_client:
-            try:
-                async for event in self.llm_service.chat_anthropic_streaming(
-                    messages=messages,
-                    temperature=0.7,
-                    system="你是一个专业的数据分析助手，请用清晰、准确的语言回答用户的问题。"
-                ):
-                    if event["type"] == "content_block_delta":
-                        delta = event["data"].get("delta")
-                        if delta and delta.type == "text_delta":
-                            piece = delta.text
-                            if piece:
-                                chunk_count += 1
-                                total_length += len(piece)
-                                yield piece
-
-                logger.info("stream_user_answer_complete_anthropic", chunks=chunk_count, length=total_length)
-                return
-
-            except Exception as e:
-                logger.error("stream_user_answer_anthropic_failed", error=str(e))
-                # 降级到 SSE 方式
-
-        # 降级: 使用 SSE 流式 API
-        import httpx
-
-        url, headers = self.llm_service._get_request_config()
-        payload = {
-            "model": self.llm_service.model,
-            "messages": messages,
-            "temperature": 0.7,
-            "stream": True,
-        }
-        try:
-            async with httpx.AsyncClient(timeout=600.0) as client:
-                async with client.stream("POST", url, headers=headers, json=payload) as response:
-                    response.raise_for_status()
-                    async for line in response.aiter_lines():
-                        if not line:
-                            continue
-                        if line.startswith("data: "):
-                            data_str = line[len("data: "):].strip()
-                            if data_str == "[DONE]":
-                                break
-                            try:
-                                chunk = json.loads(data_str)
-                            except Exception:
-                                continue
-                            choices = chunk.get("choices")
-                            if not isinstance(choices, list) or not choices:
-                                continue
-                            first_choice = choices[0]
-                            if not isinstance(first_choice, dict):
-                                continue
-                            delta = first_choice.get("delta") or first_choice.get("message") or {}
-                            piece = delta.get("content") or ""
-                            if piece:
-                                chunk_count += 1
-                                total_length += len(piece)
-                                yield piece
-
-            logger.info("stream_user_answer_complete_sse", chunks=chunk_count, length=total_length)
-
-        except Exception as e:
-            logger.error("stream_user_answer_sse_failed", error=str(e))
-            yield f"\n\n[生成失败: {str(e)}]"

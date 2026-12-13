@@ -1,8 +1,11 @@
 from pathlib import Path
 
+# 以 __file__ 定位后端根，避免依赖 pytest 的当前工作目录。
+BACKEND_ROOT = Path(__file__).resolve().parents[1]
+
 
 def test_agent_no_longer_injects_global_cognitive_map_directory():
-    source = Path("backend/app/agent/react_agent.py").read_text()
+    source = (BACKEND_ROOT / "app/agent/react_agent.py").read_text(encoding="utf-8")
 
     assert "build_cognitive_map_prompt_context" not in source
     assert "cognitive_map_context_set_to_context_builder" not in source

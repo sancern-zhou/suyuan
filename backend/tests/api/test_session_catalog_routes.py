@@ -1,14 +1,32 @@
-import pytest
+import json
 from datetime import datetime
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
-from app.api.session_routes import router
+from app.agent.session.models import Session
+from app.api import session_routes
 from app.auth.dependencies import require_current_user
 from app.auth.models import CurrentUser
 from app.conversations.dependencies import get_conversation_catalog
 from app.conversations.adapters import get_conversation_adapters
 from app.conversations.schemas import ConversationCatalogRecord, ConversationSource
+from app.conversations.service import ConversationCatalogService
+from app.db.session_database import get_session_db
+from config.settings import settings
+
+
+@pytest.fixture(autouse=True)
+def isolate_restore_dependencies(monkeypatch, tmp_path):
+    monkeypatch.setattr(settings, "data_registry_dir", str(tmp_path))
+    monkeypatch.setattr(
+        session_routes,
+        "_resource_catalog_summary",
+        AsyncMock(return_value=(0, {"total": 0, "documents": 0, "visualizations": 0, "files": 0})),
+    )
 
 
 class DenyingCatalog:
@@ -26,7 +44,8 @@ def make_client(user=None, catalog=None, adapters=None, redis=None):
     app = FastAPI()
     if redis is not None:
         app.state.auth_redis = redis
-    app.include_router(router)
+    app.include_router(session_routes.router)
+    app.dependency_overrides[get_session_db] = lambda: None
     app.dependency_overrides[require_current_user] = lambda: user or CurrentUser(
         id="u1", username="u1", display_name="U1"
     )
@@ -43,6 +62,9 @@ def make_client(user=None, catalog=None, adapters=None, redis=None):
         ("POST", "/api/sessions/other/restore"),
         ("GET", "/api/sessions/other/messages"),
         ("GET", "/api/sessions/other/model-trajectory"),
+        ("GET", "/api/sessions/other/context-trajectory"),
+        ("GET", "/api/sessions/other/context-trajectory/assessment?run_id=run-1"),
+        ("GET", "/api/sessions/other/context-trajectory/summary?run_id=run-1"),
         ("POST", "/api/sessions/other/save"),
         ("POST", "/api/sessions/other/case"),
         ("DELETE", "/api/sessions/other/case"),
@@ -50,11 +72,15 @@ def make_client(user=None, catalog=None, adapters=None, redis=None):
         ("POST", "/api/sessions/other/export"),
     ],
 )
-def test_all_session_id_endpoints_hide_unauthorized_sessions(method, path):
+def test_all_session_id_endpoints_hide_unauthorized_sessions(method, path, monkeypatch):
+    read_todos = AsyncMock()
+    monkeypatch.setattr(session_routes, "read_todos", read_todos)
+
     response = make_client().request(method, path)
 
     assert response.status_code == 404
     assert response.json()["detail"] == "session_not_found"
+    read_todos.assert_not_awaited()
 
 
 def test_auto_save_checks_catalog_before_loading_source_session():
@@ -83,6 +109,37 @@ def test_model_trajectory_endpoint_reads_only_authorized_session_and_validates_l
     assert response.status_code == 200
     assert response.json()["records"] == [record]
     assert make_client(catalog=Catalog()).get("/api/sessions/owned/model-trajectory?limit=101").status_code == 422
+
+
+def test_context_trajectory_reads_matching_run_under_session_permission(tmp_path):
+    from app.services.context_trajectory import ContextTrajectoryStore
+
+    class Catalog:
+        async def require_read(self, session_id, user):
+            assert session_id == "owned"
+            assert user.id == "u1"
+
+    store = ContextTrajectoryStore()
+    record = {
+        "session_id": "owned", "run_id": "requested", "phase": "iteration",
+        "step_id": "00000000000000000001-" + "0" * 32, "events": [],
+    }
+    assert store.directory.parent == tmp_path
+    store.write(record)
+    store.write({**record, "step_id": "00000000000000000002-" + "0" * 32, "run_id": "another"})
+    client = make_client(catalog=Catalog())
+    path = "/api/sessions/owned/context-trajectory"
+    assert client.get(path, params={"limit": 1, "run_id": "requested"}).json()["records"] == [record]
+    report = client.get(f"{path}/assessment", params={"run_id": "requested"}).json()
+    assert report["status"] == "available"
+    assert report["step_count"] == 1
+    assert report["checks"] == {"pass": 0, "fail": 0, "unknown": 1}
+    assert client.get(f"{path}/assessment").status_code == 422
+    summary = client.get(f"{path}/summary", params={"run_id": "requested"})
+    assert summary.status_code == 200
+    assert summary.json()["coverage"]["session_steps"] == 1
+    assert summary.json()["run"]["status"] == "unknown"
+    assert client.get(f"{path}/summary").status_code == 422
 
 
 def test_cleanup_is_admin_only():
@@ -241,6 +298,83 @@ def _restorable_knowledge_case(session_id="kqa-1"):
             return Adapter()
 
     return AllowedCatalog(), Adapters()
+
+
+@pytest.fixture(params=[ConversationSource.WEB, ConversationSource.SOCIAL])
+def todo_restore_client(request, monkeypatch):
+    row = ConversationCatalogRecord(
+        session_id="assistant__to__expert__child",
+        owner_user_id="u1",
+        owner_username="u1",
+        owner_display_name="U1",
+        source=request.param,
+    )
+    session = Session(
+        session_id=row.session_id,
+        query="Child conversation",
+        conversation_history=[{"type": "tool_result", "todos": ["legacy"]}],
+    )
+    if row.source == ConversationSource.WEB:
+        result = {
+            "session": session,
+            "pagination": {"total_count": 1, "has_more": False, "oldest_sequence": 0},
+        }
+        manager = SimpleNamespace(get_context_usage=AsyncMock(return_value=None))
+        monkeypatch.setattr(session_routes, "get_session_manager", lambda: manager)
+    else:
+        result = {"normalized_session": session.model_dump(mode="json")}
+    catalog = ConversationCatalogService(SimpleNamespace(get=AsyncMock(return_value=row)))
+    adapter = SimpleNamespace(restore=AsyncMock(return_value=result))
+    client = make_client(catalog=catalog, adapters=SimpleNamespace(get=lambda source: adapter))
+    return client, row.session_id
+
+
+def _write_restore_snapshot(tmp_path, session_id, raw):
+    path = tmp_path / "sessions" / f"agent_session_{session_id}" / "todos.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(raw, encoding="utf-8")
+
+
+def test_restore_reads_only_own_persisted_snapshot(todo_restore_client, tmp_path):
+    client, session_id = todo_restore_client
+    path = f"/api/sessions/{session_id}/restore"
+    parent_todos = [{"content": "Parent task", "status": "pending", "priority": "low"}]
+    _write_restore_snapshot(tmp_path, "assistant_parent", json.dumps(parent_todos))
+
+    response = client.post(path)
+    assert response.status_code == 200
+    assert response.json()["session"]["todos"] == []
+
+    todos = [
+        {"content": "Finish report", "status": "in_progress", "priority": "high"},
+        {"content": "Check data", "status": "completed", "priority": "medium"},
+    ]
+    _write_restore_snapshot(tmp_path, session_id, json.dumps(todos))
+    response = client.post(path)
+    assert response.status_code == 200
+    assert response.json()["session"]["todos"] == todos
+
+
+def test_restore_does_not_hide_corrupt_snapshot(todo_restore_client, tmp_path):
+    client, session_id = todo_restore_client
+    _write_restore_snapshot(tmp_path, session_id, "{corrupted")
+
+    response = client.post(f"/api/sessions/{session_id}/restore")
+
+    assert response.status_code == 500
+    assert response.json() == {"detail": "session_todos_unavailable"}
+
+
+def test_restore_accepts_legacy_session_id():
+    session_id = "legacy.session"
+    catalog, adapters = _restorable_knowledge_case(session_id)
+
+    response = make_client(catalog=catalog, adapters=adapters).post(
+        f"/api/sessions/{session_id}/restore"
+    )
+
+    assert response.status_code == 200
+    assert response.json()["session"]["todos"] == []
 
 
 class FakeActiveRunRedis:

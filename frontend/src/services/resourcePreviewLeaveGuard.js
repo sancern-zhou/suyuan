@@ -15,7 +15,3 @@ export async function confirmResourcePreviewLeave() {
   if (!activeGuard) return true
   return (await activeGuard()) !== false
 }
-
-export function hasResourcePreviewLeaveGuard() {
-  return Boolean(activeGuard)
-}

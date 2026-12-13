@@ -8,6 +8,16 @@ limit_req_zone $binary_remote_addr zone=auth_limit:10m rate=10r/s;
 # 全局 API 兜底限流：每 IP 50 req/s（LLM 轮询等正常使用不受影响）
 limit_req_zone $binary_remote_addr zone=api_limit:10m rate=50r/s;
 
+# 接口响应压缩：审核队列、事件详情、工单证据分文件等 JSON 单次响应可达 1~2MB，
+# 跨网络访问时这是打开审核工作台的主要传输成本（实测证据 JSON 压缩约 10 倍）。
+# 只压文本类型，不含 text/event-stream（SSE 要边产边发）与已压缩的图片。
+gzip on;
+gzip_vary on;
+gzip_proxied any;
+gzip_comp_level 5;
+gzip_min_length 1024;
+gzip_types application/json application/javascript text/javascript text/css text/plain application/xml image/svg+xml;
+
 server {
     listen ${LISTEN_PORT} default_server;
     server_name _;

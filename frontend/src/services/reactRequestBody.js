@@ -20,7 +20,10 @@ export function buildAnalyzeRequestBody(query, options = {}) {
     userIdentifier = null,
     isInterruption = false,
     previousPausedRunId = null,
-    pageContext = null
+    publishInteractionId = null,
+    pageContext = null,
+    workItem = null,
+    entryId = null
   } = options
 
   const body = {
@@ -42,6 +45,11 @@ export function buildAnalyzeRequestBody(query, options = {}) {
   if (maxIterations !== null) body.max_iterations = maxIterations
   if (boardContext !== null) body.board_context = boardContext
   if (mapContext !== null) body.map_context = mapContext
+  if (agentMode === 'assistant' && publishInteractionId) body.publish_interaction_id = publishInteractionId
   if (agentMode === 'assistant' && pageContext) body.page_context = pageContext
+  // 工作项事实不限于助手模式：场景声明哪个智能体，就随哪个模式的请求带上。
+  if (workItem) body.work_item = workItem
+  // 入口预设只影响助手；综合入口是服务端默认，不额外占请求体。
+  if (agentMode === 'assistant' && entryId && entryId !== 'general') body.entry_id = entryId
   return body
 }

@@ -37,12 +37,6 @@ class Session(BaseModel):
         description="执行上下文数据"
     )
 
-    # 任务列表引用
-    task_list_file: Optional[str] = Field(
-        default=None,
-        description="任务列表文件路径"
-    )
-
     # 当前执行状态
     current_step: Optional[str] = Field(default=None, description="当前执行步骤")
     current_expert: Optional[str] = Field(default=None, description="当前执行的专家")
@@ -122,10 +116,6 @@ class SessionRestoreOptions(BaseModel):
     restore_execution_context: bool = Field(
         default=True,
         description="是否恢复执行上下文"
-    )
-    restore_task_list: bool = Field(
-        default=True,
-        description="是否恢复任务列表"
     )
     continue_from_checkpoint: bool = Field(
         default=True,

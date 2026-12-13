@@ -54,7 +54,6 @@ def test_execute_python_attach_resume_context_from_known_outputs(tmp_path):
                 "id": "chart_1",
                 "type": "image",
                 "title": "图表",
-                "image_url": "/api/image/chart_1",
                 "local_path": str(chart_file),
                 "file_path": str(chart_file),
                 "tool_path": str(chart_file),

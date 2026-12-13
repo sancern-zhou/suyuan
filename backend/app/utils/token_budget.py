@@ -3,8 +3,11 @@ Token budget management for LLM context windows.
 
 简化版：只保留token计数和简单截断功能
 """
+import json
+import re
 import structlog
-from typing import Any
+from dataclasses import dataclass
+from typing import Any, Optional
 
 from config.settings import settings
 from .tiktoken_offline import bootstrap_tiktoken_cache, encoding_is_cached
@@ -234,6 +237,205 @@ class TokenBudgetManager:
 # 压缩触发阈值比例：context_builder 的预测式压缩线与 context_usage 事件下发的
 # compact_threshold_tokens 都以此为准，避免展示色阶与真实压缩线漂移。
 COMPRESSION_THRESHOLD_RATIO = 0.8
+
+# Provider/model input limits are kept distinct from total context and output limits.
+@dataclass(frozen=True)
+class ModelBudget:
+    provider: str
+    model: str
+    context_window: int
+    input_limit: int
+    output_limit: int
+    safety_margin: int
+    compact_threshold: int
+
+
+class ContextBudgetExceeded(Exception):
+    """Final request exceeds the provider/model input budget."""
+
+    def __init__(self, *, available_input_tokens: int, provider: str, model: str,
+                 estimated_tokens: int, input_limit: int, context_window: int,
+                 output_limit: int, reserved_output_tokens: int, severity: str = "hard"):
+        self.available_input_tokens = available_input_tokens
+        self.provider = provider
+        self.model = model
+        self.estimated_tokens = estimated_tokens
+        self.input_limit = input_limit
+        self.context_window = context_window
+        self.output_limit = output_limit
+        self.reserved_output_tokens = reserved_output_tokens
+        self.severity = severity
+        super().__init__(
+            f"{severity} context budget exceeded for {provider}/{model}: "
+            f"estimated input {estimated_tokens}, available {available_input_tokens}"
+        )
+
+
+# Explicit profiles: (combined context, provider input, max output). Unknown models
+# use configured context and a conservative output reservation rather than guessing.
+def resolve_model_budget(provider: str | None, model: str) -> ModelBudget:
+    provider = (provider or "unknown").strip().lower()
+    model = (model or "").strip()
+    normalized = model.lower()
+    configured = getattr(settings, "llm_model_budgets", {}) or {}
+    # 未配置模型沿用部署全局窗口（LLM_CONTEXT_WINDOW_TOKENS，默认 200K），
+    # 而不是硬编码常量——部署调大/调小窗口时未知模型也应跟随。
+    base_context = int(getattr(settings, "llm_context_window_tokens", 0) or 200000)
+    explicit = configured.get(f"{provider}/{model}") or configured.get(model) or configured.get(f"{provider}/{normalized}") or configured.get(normalized)
+    if isinstance(explicit, dict) and explicit:
+        # 显式条目优先；允许只覆盖部分字段，其余回落到全局窗口默认值。
+        context = int(explicit.get("context_window", base_context))
+        input_limit = int(explicit.get("input_limit", context))
+        output = int(explicit.get("output_limit", 16384))
+        safety = int(explicit.get("safety_margin", min(5000, max(512, input_limit // 100))))
+        context = max(1, context)
+        input_limit = max(1, min(input_limit, context))
+        output = max(1, output)
+        return ModelBudget(provider, model, context, input_limit, output, safety,
+                           int(context * COMPRESSION_THRESHOLD_RATIO))
+    context, input_limit, output = base_context, base_context, 16384
+    profiles = (
+        (("gpt-5", "gpt-4.1"), 400000, 272000, 128000),
+        (("gpt-4o", "gpt-4-turbo"), 128000, 120000, 16384),
+        (("claude-",), 200000, 180000, 32768),
+        (("deepseek-v4",), 1000000, 1000000, 65536),
+        (("deepseek",), 128000, 128000, 8192),
+        (("qwen",), 1000000, 1000000, 32768),
+        (("glm-",), 128000, 128000, 16384),
+        (("mimo",), 128000, 128000, 16384),
+        (("minimax",), 200000, 200000, 8192),
+    )
+    if getattr(settings, "llm_model_budgets_use_builtin_profiles", True):
+        for prefixes, profile_context, profile_input, profile_output in profiles:
+            if any(normalized.startswith(prefix) for prefix in prefixes):
+                context, input_limit, output = profile_context, profile_input, profile_output
+                break
+    input_limit = min(input_limit, context)
+    safety = min(5000, max(512, input_limit // 100))
+    return ModelBudget(provider, model, context, input_limit, output, safety,
+                       int(context * COMPRESSION_THRESHOLD_RATIO))
+
+
+# base64/data-URI 载荷不是按文本 token 计费的：图片走视觉 token 估算，
+# 文件/附件走引用。估算前按"二进制载荷"识别并折叠，避免 1MB 图片被当成
+# 几十万 token 误判超限；普通长文本（代码、ID、日志）必须保持原样计数。
+_BASE64_CHARS = re.compile(r"^[A-Za-z0-9+/=\s]+$")
+
+
+def _is_binary_blob(value: Any) -> bool:
+    """判断字符串是否是 base64/data-URI 二进制载荷（保守识别，避免误伤长文本）。"""
+    if not isinstance(value, str) or len(value) < 1024:
+        return False
+    if value.lstrip().startswith("data:") and ";base64," in value:
+        return True
+    if not _BASE64_CHARS.match(value):
+        return False
+    head = value[:400]
+    has_mixed_case = any(ch.islower() for ch in head) and any(ch.isupper() for ch in head)
+    return has_mixed_case or any(ch in value for ch in ("+", "/", "="))
+
+
+def _redact_binary_payloads(value: Any) -> Any:
+    """深拷贝并把二进制载荷替换为占位符，供预算估算序列化使用。"""
+    if isinstance(value, dict):
+        # Anthropic 媒体块 {"type": "base64", "data": ...} 按 schema 直接判定，
+        # 不依赖 base64 字符内容（纯 "AAAA..." 的同质串同样要折叠）。
+        is_base64_source = str(value.get("type") or "").lower() == "base64"
+        return {
+            key: (
+                "[binary omitted]"
+                if is_base64_source and key == "data" and isinstance(child, str)
+                else _redact_binary_payloads(child)
+            )
+            for key, child in value.items()
+        }
+    if isinstance(value, list):
+        return [_redact_binary_payloads(child) for child in value]
+    if _is_binary_blob(value):
+        return "[binary omitted]"
+    return value
+
+
+# tiktoken 在超长同质串（如百万个 "A"）上会退化为接近二次复杂度：实测
+# 5K≈0.08s、20K≈1s、50K≈3.5s。预算估算跑在事件循环内，必须封顶：
+# 短文本精确计数，超长文本按头部 token/字符比例线性外推。
+MAX_EXACT_TOKENIZE_CHARS = 20_000
+
+
+def _count_tokens_bounded(manager: "TokenBudgetManager", text: str) -> int:
+    if len(text) <= MAX_EXACT_TOKENIZE_CHARS:
+        return manager.count_tokens(text)
+    head = text[:MAX_EXACT_TOKENIZE_CHARS]
+    head_tokens = manager.count_tokens(head)
+    return max(head_tokens, int(head_tokens * len(text) / MAX_EXACT_TOKENIZE_CHARS))
+
+
+def estimate_final_request_input_tokens(messages, tools=None, provider=None, model=None,
+                                        media=None, system=None) -> int:
+    """Estimate final serialized candidate request, including schemas and media markers."""
+    manager = token_budget_manager
+    payload = {"messages": messages or [], "tools": tools or [], "system": system or ""}
+    # Media payload bytes are not tokenized; reserve a conservative per-image cost,
+    # while counting textual URL/metadata and honoring explicit detail hints.
+    media_cost = 0
+    def visit(value):
+        nonlocal media_cost
+        if isinstance(value, dict):
+            # JSON Schema 可空联合类型的 "type" 是 list（如 ["string", "null"]），
+            # 必须用 tuple 成员检查（==比较）：set 成员检查会对 list 哈希并抛
+            # TypeError: unhashable type: 'list'，令含此类工具 schema 的会话
+            # 每次 LLM 调用都失败。
+            if value.get("type") in ("image", "image_url"):
+                media_cost += 1024 if str(value).lower().find("high") >= 0 else 768
+            for child in value.values():
+                visit(child)
+        elif isinstance(value, list):
+            for child in value:
+                visit(child)
+    visit(payload)
+    visit(media)
+    redacted = _redact_binary_payloads(payload)
+    try:
+        serialized = json.dumps(redacted, ensure_ascii=False, default=str)
+    except (TypeError, ValueError):
+        serialized = str(redacted)
+    return _count_tokens_bounded(manager, serialized) + media_cost
+
+
+@dataclass(frozen=True)
+class BudgetCheckResult:
+    provider: str
+    model: str
+    estimated_tokens: int
+    available_input_tokens: int
+    within_budget: bool
+    severity: str
+    budget: ModelBudget
+    reserved_output_tokens: int
+
+
+def check_request_budget(messages, tools=None, provider=None, model=None,
+                         max_output_tokens=None, media=None, *, severity="hard", system=None):
+    budget = resolve_model_budget(provider, model or "")
+    reserve = min(max_output_tokens or 8192, budget.output_limit)
+    available = min(budget.input_limit, budget.context_window - reserve - budget.safety_margin)
+    available = max(0, available)
+    estimated = estimate_final_request_input_tokens(messages, tools, provider, model, media, system)
+    result = BudgetCheckResult(budget.provider, budget.model, estimated, available,
+                               estimated <= available, severity, budget, reserve)
+    if not result.within_budget:
+        raise ContextBudgetExceeded(
+            available_input_tokens=available, provider=budget.provider, model=budget.model,
+            estimated_tokens=estimated, input_limit=budget.input_limit,
+            context_window=budget.context_window, output_limit=budget.output_limit,
+            reserved_output_tokens=reserve, severity=severity,
+        )
+    return result
+
+
+ModelTokenProfile = ModelBudget
+get_model_token_profile = resolve_model_budget
+
 
 # Global token budget manager instance
 # 窗口来自 settings.llm_context_window_tokens（LLM_CONTEXT_WINDOW_TOKENS，默认 200K），

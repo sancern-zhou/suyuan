@@ -36,8 +36,10 @@ async def consume_feedback(review_id, task, storage=None, feedback_id=None):
 
     with review_path(review_id).with_suffix('.learning.lock').open('a') as lock:
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
+            # fileno() 兼容 Windows 的 fcntl 垫片（msvcrt.locking 只收整数 fd）；
+            # 锁被占用在 POSIX 抛 BlockingIOError、Windows 垫片抛 OSError，统一放行。
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
             return
         await _consume_feedback(review_id, task, storage, feedback_id)
 

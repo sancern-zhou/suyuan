@@ -410,6 +410,8 @@ def run_db_recheck(
     fetch_and_run: Callable[[list[str]], dict[str, Any]] | None = None,
     baseline_dataset_for: Callable[[dict[str, Any]], Path | None] | None = None,
     output_dir: Path | None = None,
+    task_id: str | None = None,
+    rule_prefix: str | None = None,
 ) -> dict[str, Any]:
     """Triage rejected ledger records against a fresh fetch + rule re-run.
 
@@ -420,6 +422,15 @@ def run_db_recheck(
     are returned — persistence is the caller's decision.
     """
 
+    start, end = month_bounds(resolve_month(month))
+    records = [
+        record for record in records
+        if start <= str(record.get("recorded_at") or "") < end
+        and _record_in_scope(record, task_id, rule_prefix)
+    ]
+    scope = {"task_id": task_id, "rule_prefix": rule_prefix}
+    scope_hash = sha256(json.dumps(scope, sort_keys=True).encode()).hexdigest()[:16]
+    suffix = f"_{scope_hash}" if task_id or rule_prefix else ""
     targets = eligible_recheck_records(records)
     if not targets:
         return {
@@ -457,7 +468,7 @@ def run_db_recheck(
 
     triage: list[dict[str, Any]] = []
     ledger_records: list[dict[str, Any]] = []
-    feedback_id = f"db_recheck:{month}"
+    feedback_id = f"db_recheck:{month}{suffix}"
     for record in targets:
         code = str(record["order_code"]).strip()
         rule_id = str(record["rule_id"]).strip()
@@ -510,7 +521,7 @@ def run_db_recheck(
     }
     if output_dir is not None:
         output_dir.mkdir(parents=True, exist_ok=True)
-        target = output_dir / f"db_recheck_{month}.json"
+        target = output_dir / f"db_recheck_{month}{suffix}.json"
         target.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
         result["archive_path"] = str(target)
     return result

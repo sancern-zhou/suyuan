@@ -134,5 +134,3 @@ async def test_fake_infrastructure_gateway_flow(monkeypatch):
     ) as websocket:
         websocket.send_text("ping")
         assert websocket.receive_text() == "pong"
-
-

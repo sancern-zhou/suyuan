@@ -5,10 +5,13 @@
 
 from __future__ import annotations
 
+import importlib
+import json
 import logging
 
 import pytest
 
+from app.utils import query_window_limits as limits
 from app.utils.query_window_limits import (
     check_query_window,
     normalize_granularity,
@@ -28,9 +31,12 @@ def test_hourly_window_allows_one_month_and_rejects_longer():
     message = check_query_window("2026-01-01 00:00:00", "2026-04-01 00:00:00", "hour")
     assert "上限 31 天" in message
     assert "接口超时或拥堵" in message
-    assert "谨慎全量获取长时间细粒度数据" in message
+    assert "长时间范围的细粒度全量取数量大、分析意义有限" in message
     assert "重点时段" in message
     assert "分段查询" in message
+    # 报错把各粒度的上限一次给全，模型下一步就能选对粒度
+    assert f"各粒度单次上限：{limits.describe_span_limits()}" in message
+    assert "长时段改用更粗粒度" in message
 
 
 def test_daily_window_allows_three_months_and_rejects_longer():
@@ -144,3 +150,56 @@ def test_voc_client_rejects_oversized_hourly_window_before_network():
     assert result["success"] is False
     assert result["error_code"] == "query_range_too_large"
     assert "VOCs 类别查询" in result["error"]
+
+
+def test_generated_text_follows_the_limit_table(monkeypatch):
+    """描述由上限表生成：改表即改文案，不会再出现描述与校验各写一版。"""
+    monkeypatch.setitem(limits.MAX_SPAN_BY_GRANULARITY, "day", limits.timedelta(days=120))
+    assert "2日（单次≤120天）" in limits.describe_time_granularity()
+    assert "日≤120天" in limits.describe_span_limits()
+    assert limits.span_limit_label("day") == "日≤120天"
+    assert "默认" in limits.describe_time_granularity(default_code=1)
+    assert "默认" not in limits.describe_time_granularity(default_code=None)
+
+
+def test_span_rule_distinguishes_hourly_only_tools():
+    """只有小时粒度有数值的工具不能被引导去改用粗粒度，只能分段。"""
+    assert "更粗粒度" in limits.describe_span_rule()
+    hourly = limits.describe_span_rule(hourly_only=True)
+    assert "分段查询" in hourly
+    assert f"不超过 {limits.MAX_SPAN_BY_GRANULARITY['hour'].days} 天" in hourly
+    assert "更粗粒度" not in hourly
+
+
+def _granularity_options() -> str:
+    """生成说明里“1小时（默认，单次≤31天），2日（…）…”这一段。"""
+    return limits.describe_time_granularity().split("：", 1)[1]
+
+
+# (模块, 类, 上限在 schema 里的形态)：full=各粒度逐项列出；hour=只有小时上限；line=一行速查
+SHARED_COMPONENT_TOOLS = [
+    ("app.tools.query.get_vocs_data.tool_api", "GetVOCsDataTool", "full"),
+    ("app.tools.query.get_pm25_ionic.tool", "GetPM25IonicTool", "full"),
+    ("app.tools.query.get_pm25_carbon.tool", "GetPM25CarbonTool", "full"),
+    ("app.tools.query.get_pm25_crustal.tool", "GetPM25CrustalTool", "hour"),
+    ("app.tools.query.get_particulate_components.tool", "GetParticulateComponentsTool", "line"),
+]
+
+
+@pytest.mark.parametrize("module_name, class_name, shape", SHARED_COMPONENT_TOOLS)
+def test_shared_component_tool_schemas_carry_the_span_limits(module_name, class_name, shape):
+    """调用前就能看到上限。
+
+    历史轨迹里模型多次在调用前不知道上限（如按月粒度请求约 11 年），超限被拒后才
+    收窄重试；描述曾与校验各写一版而漂移。
+    """
+    tool = importlib.import_module(module_name).__dict__[class_name]()
+    schema = json.dumps(tool.get_function_schema(), ensure_ascii=False)
+    if shape == "full":
+        assert _granularity_options() in schema
+    elif shape == "hour":
+        assert limits.span_limit_label("hour") in schema
+    else:
+        assert limits.describe_span_limits() in schema
+    # 描述里带跨度纪律：细粒度不做长时间全量拉取
+    assert "全量拉取" in schema or "wholesale" in schema

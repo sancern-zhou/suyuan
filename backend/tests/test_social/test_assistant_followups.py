@@ -451,17 +451,18 @@ async def test_already_admitted_send_finishes_before_cancellation_commits(db):
     assert (await inspect(db))["notifications"][0]["state"] == "inbox_saved"
 
 
-def test_unified_schedule_replaces_followup_tool_even_when_creation_is_disabled(monkeypatch):
+def test_followup_and_schedule_tools_are_absent_regardless_of_the_switch(monkeypatch):
+    """个人提醒与跟进已移出助手能力；后台开关不再影响任何助手的工具集。"""
     from app.agent.prompts.tool_registry import get_tools_by_mode
     from config.settings import settings
 
-    monkeypatch.setattr(settings, "assistant_followups_enabled", False)
-    assert "manage_assistant_followups" not in get_tools_by_mode("assistant")
-    assert "manage_assistant_schedule" in get_tools_by_mode("assistant")
-    monkeypatch.setattr(settings, "assistant_followups_enabled", True)
-    assert "manage_assistant_followups" not in get_tools_by_mode("assistant")
-    assert "manage_assistant_schedule" in get_tools_by_mode("assistant")
-    assert "manage_assistant_schedule" not in get_tools_by_mode("expert")
+    for enabled in (False, True):
+        monkeypatch.setattr(settings, "assistant_followups_enabled", enabled)
+        tools = get_tools_by_mode("assistant")
+        assert {
+            "manage_assistant_followups",
+            "manage_assistant_schedule",
+        }.isdisjoint(tools)
 
 
 @pytest.mark.asyncio

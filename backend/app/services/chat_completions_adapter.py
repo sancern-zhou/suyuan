@@ -321,6 +321,22 @@ def _parse_arguments(
     return parsed
 
 
+def _normalize_reported_usage(usage: Any) -> Dict[str, int]:
+    """Preserve omission and explicit zero as distinct provider responses."""
+    if not isinstance(usage, dict):
+        return {}
+    details = usage.get("prompt_tokens_details")
+    cached = details.get("cached_tokens") if isinstance(details, dict) else None
+    if cached is None:
+        cached = usage.get("prompt_cache_hit_tokens")
+    values = {
+        "input_tokens": usage.get("prompt_tokens"),
+        "output_tokens": usage.get("completion_tokens"),
+        "cache_read_input_tokens": cached,
+    }
+    return {key: count for key, count in values.items() if type(count) is int and count >= 0}
+
+
 def convert_chat_response_to_anthropic(response: Dict[str, Any]) -> Dict[str, Any]:
     choices = response.get("choices") or []
     choice = choices[0] if choices else {}
@@ -352,22 +368,28 @@ def convert_chat_response_to_anthropic(response: Dict[str, Any]) -> Dict[str, An
             })
         )
 
-    usage = response.get("usage") or {}
+    usage = _normalize_reported_usage(response.get("usage"))
     if not content_blocks:
         # 非流式同样可能拿到空正文（思考吃满预算）：不能当成功返回。
         raise EmptyCompletionError(
             "Chat Completions response contained no content block "
             f"(finish_reason={choice.get('finish_reason')!r})"
         )
+    usable = any(
+        block.get("type") in ("text", "tool_use") and (block.get("text") or block.get("name"))
+        for block in content_blocks
+    )
+    if not usable and choice.get("finish_reason") is None:
+        # 只有 reasoning_content、没有正文/工具调用，且上游没给 finish_reason：
+        # 与流式同源的截断形态，不能让 planner 把思考当答案。
+        raise EmptyCompletionError(
+            "Chat Completions response contained thinking-only content "
+            f"with no finish_reason (blocks={[b.get('type') for b in content_blocks]})"
+        )
     return {
         "content": content_blocks,
         "model": response.get("model", ""),
-        "usage": {
-            "input_tokens": usage.get("prompt_tokens", 0),
-            "output_tokens": usage.get("completion_tokens", 0),
-            **({"cache_read_input_tokens": (usage.get("prompt_tokens_details") or {}).get("cached_tokens", usage.get("prompt_cache_hit_tokens", 0))}
-               if usage.get("prompt_tokens_details") or "prompt_cache_hit_tokens" in usage else {}),
-        },
+        "usage": usage,
         "stop_reason": map_finish_reason(choice.get("finish_reason")),
     }
 
@@ -390,6 +412,9 @@ class ChatCompletionsStreamAdapter:
     finish_reason: Optional[str] = None
     usage: Dict[str, Any] = field(default_factory=dict)
     tool_calls: Dict[int, _ToolCallAccumulator] = field(default_factory=dict)
+    # 是否产出过用户可用内容（text 或完整 tool_use）。thinking 不算：思考
+    # 中途被上游掐流时只有 thinking 块，把它当正文会泄漏模型内心独白。
+    emitted_usable_block: bool = False
 
     def _ensure_message_started(self) -> List[Dict[str, Any]]:
         if self.message_started:
@@ -398,7 +423,7 @@ class ChatCompletionsStreamAdapter:
         return [
             {
                 "type": "message_start",
-                "data": {"usage": {"input_tokens": 0, "output_tokens": 0}},
+                "data": {"usage": {}},
             }
         ]
 
@@ -429,6 +454,7 @@ class ChatCompletionsStreamAdapter:
 
     def _emit_text_delta(self, text: str) -> List[Dict[str, Any]]:
         events = self._open_block("text", {"type": "text", "text": ""})
+        self.emitted_usable_block = True
         events.append(
             {
                 "type": "content_block_delta",
@@ -498,6 +524,7 @@ class ChatCompletionsStreamAdapter:
             self.open_block_index = None
             self.open_block_type = None
             accumulator.emitted = True
+            self.emitted_usable_block = True
         return events
 
     def feed_chunk(self, chunk: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -540,16 +567,22 @@ class ChatCompletionsStreamAdapter:
                 "Chat Completions stream finished without any content block "
                 f"(finish_reason={self.finish_reason!r})"
             )
+        if not self.emitted_usable_block and self.finish_reason is None:
+            # 只有 thinking 块、没有 text/tool_use，且上游没给 finish_reason：
+            # 这是“思考生成完、正文还没开始写就被掐流”的形态（2026-12-10 广东
+            # 运维月报 iter2 实测：stop_reason=None、usage 为空）。此时 thinking
+            # 是半成品内心独白，planner 若把它当正文回复会把英文思考过程直接
+            # 上屏。按零内容处理，交由上层换候选重放。
+            raise EmptyCompletionError(
+                "Chat Completions stream finished with thinking-only content "
+                f"and no finish_reason (thinking_blocks={self.next_index})"
+            )
         events.append(
             {
                 "type": "message_delta",
                 "data": {
                     "stop_reason": map_finish_reason(self.finish_reason),
-                    "usage": {
-                        "input_tokens": self.usage.get("prompt_tokens", 0),
-                        "output_tokens": self.usage.get("completion_tokens", 0),
-                        "cache_read_input_tokens": (self.usage.get("prompt_tokens_details") or {}).get("cached_tokens", self.usage.get("prompt_cache_hit_tokens", 0)),
-                    },
+                    "usage": _normalize_reported_usage(self.usage),
                 },
             }
         )

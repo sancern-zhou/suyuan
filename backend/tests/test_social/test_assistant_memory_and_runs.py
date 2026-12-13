@@ -7,25 +7,17 @@ import pytest
 from app.agent.workflow.registry import ActiveWorkflowRegistry
 from app.social.assistant_request import begin_assistant_request, end_assistant_request
 from app.social.assistant_runs import AssistantRunService
-from app.tools.social.assistant_memory.tool import ManageAssistantMemoryTool
 from app.tools.social.assistant_runs.tool import ManageAssistantRunsTool
 
 
 @pytest.fixture
 def context(tmp_path):
-    workspace = tmp_path / "memory-user-a"
-    workspace.mkdir()
-    memory = workspace / "MEMORY.md"
-    memory.write_text("# Preferences\n\nPrefer concise answers\n", encoding="utf-8")
-    profile = workspace / "USER.md"
+    profile = tmp_path / "USER.md"
     profile.write_text("# Profile\n", encoding="utf-8")
     return SimpleNamespace(
         session_id="parent-a",
         runtime_mode="assistant",
         scheduled_task_context=None,
-        assistant_memory_store=SimpleNamespace(
-            mode="assistant", user_id="user-a", workspace=workspace, memory_file=memory
-        ),
         assistant_profile_path=str(profile),
     )
 
@@ -35,115 +27,6 @@ def request_scope(context):
     token = begin_assistant_request(context.session_id, "Please do the requested work")
     yield
     end_assistant_request(token)
-
-
-@pytest.mark.asyncio
-async def test_personal_memory_exact_update_delete_and_revision(context, request_scope):
-    tool = ManageAssistantMemoryTool()
-    read = await tool.execute(context=context, action="read", document="long_term")
-    revision = read["data"]["revision"]
-    changed = await tool.execute(
-        context=context,
-        action="update",
-        document="long_term",
-        expected_revision=revision,
-        old_text="concise",
-        new_text="detailed",
-    )
-    assert changed["success"]
-    stale = await tool.execute(
-        context=context,
-        action="delete",
-        document="long_term",
-        expected_revision=revision,
-        old_text="Prefer detailed answers",
-    )
-    assert not stale["success"]
-    deleted = await tool.execute(
-        context=context,
-        action="delete",
-        document="long_term",
-        expected_revision=changed["data"]["revision"],
-        old_text="Prefer detailed answers",
-    )
-    assert deleted["success"]
-    assert "# Preferences" in context.assistant_memory_store.memory_file.read_text()
-
-
-@pytest.mark.asyncio
-async def test_personal_memory_no_paths_identity_or_background_authority(context):
-    tool = ManageAssistantMemoryTool()
-    for extra in ({"path": "../other/MEMORY.md"}, {"owner": "other"}):
-        assert not (
-            await tool.execute(context=context, action="read", document="long_term", **extra)
-        )["success"]
-    read = await tool.execute(context=context, action="read", document="long_term")
-    assert not (
-        await tool.execute(
-            context=context,
-            action="update",
-            document="long_term",
-            expected_revision=read["data"]["revision"],
-            new_text="Injected",
-        )
-    )["success"]
-    token = begin_assistant_request(context.session_id, "remember")
-    try:
-        context.scheduled_task_context = {"id": "background"}
-        assert not (
-            await tool.execute(
-                context=context,
-                action="delete",
-                document="long_term",
-                expected_revision=read["data"]["revision"],
-                old_text="concise",
-            )
-        )["success"]
-    finally:
-        end_assistant_request(token)
-
-
-@pytest.mark.asyncio
-async def test_personal_profile_rejects_outside_binding_and_overflow(
-    context, request_scope, tmp_path
-):
-    tool = ManageAssistantMemoryTool()
-    read = await tool.execute(context=context, action="read", document="profile")
-    assert not (
-        await tool.execute(
-            context=context,
-            action="update",
-            document="profile",
-            expected_revision=read["data"]["revision"],
-            new_text="x" * 12001,
-        )
-    )["success"]
-    outside = tmp_path / "USER.md"
-    outside.write_text("other user")
-    context.assistant_profile_path = str(outside)
-    assert not (await tool.execute(context=context, action="read", document="profile"))["success"]
-    assert outside.read_text() == "other user"
-
-
-@pytest.mark.asyncio
-async def test_concurrent_memory_updates_do_not_overwrite(context, request_scope):
-    tool = ManageAssistantMemoryTool()
-    revision = (await tool.execute(context=context, action="read", document="long_term"))["data"][
-        "revision"
-    ]
-    results = await asyncio.gather(
-        *[
-            tool.execute(
-                context=context,
-                action="update",
-                document="long_term",
-                expected_revision=revision,
-                new_text=text,
-            )
-            for text in ("First update", "Second update")
-        ]
-    )
-    assert sum(item["success"] for item in results) == 1
 
 
 @pytest.fixture
@@ -167,8 +50,12 @@ async def test_delegation_result_persists_and_is_personal(context, request_scope
             "data": {"files": ["resource:1"]},
         }
 
+    # 阶段 B 起委派默认后台执行（返回 async_launched 句柄）；本用例测前台持久化，
+    # 显式关闭后台默认。
     result = await run_service.launch(
-        context, execute, {"target_mode": "office", "goal": "clean table"}, kind="child"
+        context, execute,
+        {"target_mode": "office", "goal": "clean table", "run_in_background": False},
+        kind="child",
     )
     run_id = result["metadata"]["assistant_run_id"]
     restarted = AssistantRunService(run_service.root, ActiveWorkflowRegistry())
@@ -305,13 +192,22 @@ def test_assistant_tool_boundary_and_prompt(monkeypatch):
 
     monkeypatch.setattr(settings, "project_id", "default")
     tools = get_tools_by_mode("assistant")
-    assert {"manage_assistant_memory", "manage_assistant_runs"}.issubset(tools)
+    # 委派运行管理保留；旧个人事工具（manage_assistant_memory 等）不回。
+    assert "manage_assistant_runs" in tools
+    assert "manage_assistant_memory" not in tools
     assert {"read_file", "edit_file"}.issubset(tools)
-    assert {"wait_task", "bash"}.isdisjoint(tools)
+    # 记忆三件套只供后台整合器使用，不进助手交互面；常驻层 MEMORY.md 走 edit_file。
+    assert {"remember_fact", "replace_memory", "remove_memory"}.isdisjoint(tools)
+    # wait_task 是保留的后台任务等待工具；bash 不进助手工具集
+    assert "bash" not in tools and "wait_task" in tools
     assert "edit_file" in get_tools_by_mode("office")
+    # 传入记忆路径时提示词携带个人记忆契约（路径经 format_agent_path 归一化后注入），
+    # 但不含档案与旧工具痕迹。
     prompt = build_react_system_prompt("assistant", memory_file_path="/private/MEMORY.md")
-    assert "直接使用 edit_file" not in prompt
-    assert "manage_assistant_memory" in prompt
+    assert "manage_assistant_memory" not in prompt
+    assert "## 个人记忆" in prompt
+    assert "MEMORY.md" in prompt
+    assert "USER.md" not in prompt
 
 
 @pytest.mark.asyncio
@@ -388,33 +284,6 @@ async def test_nested_children_keep_owned_lineage_after_human_turn_ends(context,
 
 
 @pytest.mark.asyncio
-async def test_fact_read_is_personal_readonly_and_expiry_aware(context, request_scope):
-    facts = context.assistant_memory_store.workspace / "facts"
-    facts.mkdir()
-    fact_id = "fact-0123456789abcdef"
-    path = facts / f"{fact_id}.md"
-    path.write_text(
-        "---\nname: " + fact_id + "\nmetadata:\n  valid_until: '2099-01-01'\n---\n\nA stable fact",
-        encoding="utf-8",
-    )
-    tool = ManageAssistantMemoryTool()
-    result = await tool.execute(context=context, action="read", document="fact", fact_id=fact_id)
-    assert result["success"] and "A stable fact" in result["data"]["content"]
-    assert not (
-        await tool.execute(context=context, action="delete", document="fact", fact_id=fact_id)
-    )["success"]
-    assert not (
-        await tool.execute(context=context, action="read", document="fact", fact_id="../other")
-    )["success"]
-    path.write_text(
-        path.read_text(encoding="utf-8").replace("2099-01-01", "2000-01-01"), encoding="utf-8"
-    )
-    assert not (
-        await tool.execute(context=context, action="read", document="fact", fact_id=fact_id)
-    )["success"]
-
-
-@pytest.mark.asyncio
 async def test_public_delegation_tools_return_queryable_run_handles(
     context, request_scope, run_service, monkeypatch
 ):
@@ -432,7 +301,10 @@ async def test_public_delegation_tools_return_queryable_run_handles(
 
     single = CallSubAgentTool()
     monkeypatch.setattr(single, "_execute_foreground_as_subagent", child)
-    result = await single.execute(context=context, target_mode="office", goal="Prepare a table")
+    # 同上：断言的是前台同步返回的 metadata.assistant_run_id。
+    result = await single.execute(
+        context=context, target_mode="office", goal="Prepare a table", run_in_background=False
+    )
     assert (
         await run_service.command(
             context, action="get", run_id=result["metadata"]["assistant_run_id"]
@@ -440,7 +312,7 @@ async def test_public_delegation_tools_return_queryable_run_handles(
     )["run"]["child_session_id"] == "owned-child"
     graph = RunAgentWorkflowTool()
     monkeypatch.setattr(graph, "_execute_untracked", workflow)
-    result = await graph.execute(context=context, workflow={"nodes": []})
+    result = await graph.execute(context=context, workflow={"nodes": []}, run_in_background=False)
     assert (
         await run_service.command(
             context, action="get", run_id=result["metadata"]["assistant_run_id"]
@@ -449,33 +321,36 @@ async def test_public_delegation_tools_return_queryable_run_handles(
     assert "run_in_background" in graph.function_schema["parameters"]["properties"]
 
 
-def test_run_executor_injects_bound_memory_into_tool_context(context):
+def test_run_executor_injects_bound_memory_into_tool_context():
+    """执行器把运行的记忆范围盖到运行上下文：记忆工具据此确定写入目标。"""
     from app.agent.core.executor import ToolExecutor
+    from app.agent.memory.memory_paths import MemoryScope
 
     executor = ToolExecutor.__new__(ToolExecutor)
-    executor.memory_manager = SimpleNamespace(session_id=context.session_id)
+    executor.memory_manager = SimpleNamespace(session_id="parent-a")
     executor.data_context_manager = SimpleNamespace()
-    executor.task_list = None
     executor.llm_planner = None
     executor.runtime_mode = "assistant"
     executor.session_storage_mode = "channel"
     executor.user_identifier = "server-bound-user"
     executor.runtime_metadata = {}
     executor.authorized_input_paths = []
-    executor.assistant_memory_store = context.assistant_memory_store
-    executor.assistant_profile_path = context.assistant_profile_path
+    executor.assistant_profile_path = "/profiles/user-a/USER.md"
+    executor.memory_scope = MemoryScope("assistant", "server-bound-user")
+
     bound = executor._create_execution_context(1)
-    assert bound.assistant_memory_store is context.assistant_memory_store
-    assert bound.assistant_profile_path == context.assistant_profile_path
+
+    assert bound.memory_scope == MemoryScope("assistant", "server-bound-user")
+    assert bound.assistant_profile_path == "/profiles/user-a/USER.md"
     assert bound.session_storage_mode == "channel"
+    # 没有记忆的运行不伪造范围：工具此时拒绝写入。
+    executor.memory_scope = None
+    assert executor._create_execution_context(1).memory_scope is None
 
 
 def test_tools_are_registered_as_real_implementations():
     from app.tools import global_tool_registry
 
-    assert isinstance(
-        global_tool_registry.get_tool("manage_assistant_memory"), ManageAssistantMemoryTool
-    )
     assert isinstance(
         global_tool_registry.get_tool("manage_assistant_runs"), ManageAssistantRunsTool
     )

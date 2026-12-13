@@ -14,6 +14,10 @@
 其余表（气象数据、知识库、上传文件等）继续走 `DATABASE_URL`，代码按 URL 自动路由：
 `SESSION_DATABASE_URL` 未设置时回退 `DATABASE_URL`，行为与旧版完全一致。
 
+> **2026-12-11 广东主库切换后更新**：广东部署已把 `DATABASE_URL` 整体切到本机库
+> （见下方"主库整体迁移"一节），知识库经 `KNOWLEDGE_DATABASE_URL` 显式钉在远端。
+> 上文"其余表走 DATABASE_URL"描述的是共享层的默认回落行为，仍适用于未做主库切换的部署。
+
 已知限制：知识问答（KNOWLEDGE_QA）的目录条目由 `knowledge_base/conversation_store.py`
 经主库 session 写入，未路由到本机库，因此知识问答会话不出现在会话列表；本部署知识库为空，
 暂不影响。若启用知识库，需一并规划该写入路径。
@@ -58,6 +62,33 @@ python backfill_session_tables.py history --before 2026-09-14T00:00:00  # 后续
 
 `recent` 会清空目标表后导入，`delta`/`history` 只增不删。历史会话未回补前，UI 历史列表
 只显示已迁移的会话；远端数据保持不变，可随时在带宽空闲时用 `history` 分批补齐。
+
+## 主库整体迁移（2026-12-11，广东）
+
+远端 `weather_db` 持续不稳定后，广东把主库 `DATABASE_URL` 整体切到本机
+`127.0.0.1:5433/suyuan_app`（与会话/气象/mart 同库），同时：
+
+- `KNOWLEDGE_DATABASE_URL` 显式钉在远端 `weather_db`（知识库含 PG 大对象原文件，
+  且该库是其他分支 `SHARED_KNOWLEDGE_DATABASE_NAME=weather_db` 的共享知识中心，
+  远端库对象一律不做删改）；
+- 发布数据不经 PG 主库（`query_xcai_city_history` 读远端 SQL Server XcAiDb 的
+  `CityAQIPublishHistory` 等发布历史表），保持不动；
+- 气象链路 2026-10-29 起已落本地气象库，无需迁移；远端遗留的 era5 副本（~1.9GB）
+  冻结作档案，历史补数用 `backend/scripts/fetch_era5_history.py` 从 Open-Meteo 拉取。
+
+活跃应用表存量用 `backfill_main_tables.py` 从旧主库回补到新主库（upsert 幂等，
+逐表重试适配不稳定源；默认拒绝知识库域表防止数据分裂）：
+
+```bash
+export SRC_DATABASE_URL=postgresql://user:pass@old-host:5432/weather_db  # 旧主库
+cd deploy/postgres
+python backfill_main_tables.py                    # 默认表：快捷提示词/上传元数据/路由审计/题库
+python backfill_main_tables.py --tables report_templates   # 按需追加表
+```
+
+前置：新主库先建好 schema（`python -m app.db.prepare_database`，create_all
+checkfirst 不会覆盖已有会话/气象表）。回滚：`DATABASE_URL` 换回旧远端地址并删除
+`KNOWLEDGE_DATABASE_URL`，重启即可。
 
 ## 共享知识库注意
 

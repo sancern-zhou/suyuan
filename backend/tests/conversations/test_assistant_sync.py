@@ -65,6 +65,35 @@ async def test_web_app_share_messages_read_state_and_continue(shared):
 
 
 @pytest.mark.asyncio
+async def test_web_sync_reports_todo_changes_at_same_revision(shared, tmp_path, monkeypatch):
+    from app.agent.task.todo_store import replace_todos
+    from app.api.assistant_routes import assistant_conversation_sync
+    from app.db import session_database
+    from config.settings import settings
+
+    monkeypatch.setattr(session_database, "session_async_session", shared.factory)
+    monkeypatch.setattr(settings, "data_registry_dir", str(tmp_path))
+    first = await assistant_conversation_sync("shared", WEB, revision=None)
+    assert first["todos"] == []
+    todos = [{"content": "Check data", "status": "pending", "priority": "high"}]
+    await replace_todos("shared", todos)
+
+    synced = await assistant_conversation_sync("shared", WEB, revision=first["revision"])
+    assert synced["unchanged"] is True
+    assert synced["todos"] == todos
+
+    await replace_todos("shared", [])
+    cleared = await assistant_conversation_sync("shared", WEB, revision=first["revision"])
+    assert cleared["unchanged"] is True
+    assert cleared["todos"] == []
+
+    other = CurrentUser(id="other", username="bob", display_name="Bob", is_admin=True)
+    with pytest.raises(HTTPException) as exc:
+        await assistant_conversation_sync("shared", other, revision=None)
+    assert exc.value.status_code == 404
+
+
+@pytest.mark.asyncio
 async def test_read_watermark_is_monotonic_and_never_acknowledges_future_rows(shared):
     await append(shared, 0, "One")
     await shared.sync.mark_read(WEB, "shared", 99999)

@@ -76,13 +76,6 @@ export async function createKnowledgeBase(params) {
 }
 
 /**
- * 获取知识库详情
- */
-export async function getKnowledgeBase(id) {
-  return await request(`${BASE_URL}/${id}`)
-}
-
-/**
  * 更新知识库
  */
 export async function updateKnowledgeBase(id, params) {
@@ -265,24 +258,6 @@ export async function getKnowledgeGraphStatus(kbId) {
   return await request(graphUrl(kbId, '/status'))
 }
 
-export async function getKnowledgeGraphSchema(kbId) {
-  return await request(graphUrl(kbId, '/schema'))
-}
-
-export async function updateKnowledgeGraphSchema(kbId, params) {
-  return await request(graphUrl(kbId, '/schema'), {
-    method: 'PUT',
-    body: JSON.stringify(params)
-  })
-}
-
-export async function queryKnowledgeGraph(kbId, params = {}) {
-  return await request(graphUrl(kbId, '/query'), {
-    method: 'POST',
-    body: JSON.stringify(params)
-  })
-}
-
 export async function getKnowledgeGraphSnapshotPage(kbId, {
   statuses = ['candidate', 'confirmed', 'published'], cursor = null,
   snapshotVersion = null, pageSize = 1000, signal
@@ -302,18 +277,6 @@ export async function getKnowledgeGraphRelationMentions(kbId, relationId, { sign
   return await request(graphUrl(kbId, `/relations/${encodeURIComponent(relationId)}/mentions`), { signal })
 }
 
-export async function listKnowledgeGraphEntities(kbId, statuses = []) {
-  const query = statuses.length ? `?${statuses.map(status => `review_statuses=${encodeURIComponent(status)}`).join('&')}` : ''
-  return await request(graphUrl(kbId, `/entities${query}`))
-}
-
-export async function createKnowledgeGraphEntity(kbId, params) {
-  return await request(graphUrl(kbId, '/entities'), {
-    method: 'POST',
-    body: JSON.stringify(params)
-  })
-}
-
 export async function updateKnowledgeGraphEntity(kbId, entityId, params) {
   return await request(graphUrl(kbId, `/entities/${entityId}`), {
     method: 'PATCH',
@@ -323,18 +286,6 @@ export async function updateKnowledgeGraphEntity(kbId, entityId, params) {
 
 export async function deleteKnowledgeGraphEntity(kbId, entityId) {
   return await request(graphUrl(kbId, `/entities/${entityId}`), { method: 'DELETE' })
-}
-
-export async function listKnowledgeGraphRelations(kbId, statuses = []) {
-  const query = statuses.length ? `?${statuses.map(status => `review_statuses=${encodeURIComponent(status)}`).join('&')}` : ''
-  return await request(graphUrl(kbId, `/relations${query}`))
-}
-
-export async function createKnowledgeGraphRelation(kbId, params) {
-  return await request(graphUrl(kbId, '/relations'), {
-    method: 'POST',
-    body: JSON.stringify(params)
-  })
 }
 
 export async function updateKnowledgeGraphRelation(kbId, relationId, params) {

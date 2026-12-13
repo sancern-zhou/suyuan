@@ -24,6 +24,8 @@ REASON_ASSISTANT_JUDGMENT = "assistant_judgment"
 REASON_SCENE_PREFILL = "scene_prefill"
 REASON_CONTINUITY = "continuity"
 REASON_BOUNDARY_REFUSED = "boundary_refused"
+# 插件工具被拦下：publish 类工具在无人值守任务里被调用，或等待用户确认（插件机制 §11）。
+REASON_PLUGIN_BLOCKED = "plugin_blocked"
 
 REASON_CODES = frozenset(
     {
@@ -31,6 +33,7 @@ REASON_CODES = frozenset(
         REASON_SCENE_PREFILL,
         REASON_CONTINUITY,
         REASON_BOUNDARY_REFUSED,
+        REASON_PLUGIN_BLOCKED,
     }
 )
 

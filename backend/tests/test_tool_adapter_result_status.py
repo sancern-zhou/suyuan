@@ -71,3 +71,26 @@ def test_non_standard_result_preserves_resume_fields():
     assert result["llm_resume"]["content_preview"] == "hello"
     assert result["data_ids"] == ["data:v1:source"]
     assert result["report_data_id"] == "report:v1:summary"
+
+
+def test_non_standard_result_preserves_sql_result_contract_fields():
+    from app.agent.tool_adapter import _standardize_tool_result
+
+    result = _standardize_tool_result(
+        "execute_postgres_sql_query",
+        {
+            "success": True,
+            "data": [{"id": 1}],
+            "data_id": "/data/session/query.json",
+            "count": 500,
+            "sample_count": 1,
+            "warnings": [{"code": "DATA_SAVE_FAILED", "message": "save failed"}],
+            "summary": "partial data",
+        },
+        execution_time=0.1,
+    )
+
+    assert result["data_id"] == "/data/session/query.json"
+    assert result["count"] == 500
+    assert result["sample_count"] == 1
+    assert result["warnings"][0]["code"] == "DATA_SAVE_FAILED"

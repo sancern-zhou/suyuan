@@ -1,7 +1,8 @@
 """
 通用分层记忆系统
 
-从 app/social/memory_store.py 迁移，支持多种模式（社交、助手、专家、问数、编程、报告、图表、运维）
+所有对话模式共用的记忆存储：一个记忆范围（MemoryScope）对应一个工作区——
+模式内共享，或按用户隔离（见 memory_paths.memory_workspace）。
 
 核心功能：
 - MEMORY.md：常驻长期记忆（会话 Agent 经 edit_file 维护，每次会话全文注入）
@@ -79,7 +80,7 @@ class MemoryStore:
 
         Args:
             workspace: 基础工作空间
-            user_id: 社交模式用户ID，非社交模式忽略此值
+            user_id: 用户隔离记忆的身份；模式共享的记忆忽略此值
             mode: 模式标识
 
         Returns:

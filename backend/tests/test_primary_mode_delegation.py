@@ -18,7 +18,8 @@ def test_primary_modes_rejected_for_every_parent(parent, target):
 def test_specific_children_remain_available():
     children = ["query_monitoring_station", "query_monitoring_city", "query_forecast", "expert_meteorology", "expert_analysis"]
     assert set(children).issubset(target_mode_values())
-    assert delegation_error("social", children) is None
+    assert delegation_error("assistant", children) is None
+    assert delegation_error("social", children)
     assert delegation_error("report", children) is None
 
 
@@ -45,9 +46,16 @@ def test_tool_schemas_only_expose_child_roles():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("target", ["query", "expert", "report"])
-async def test_direct_and_dag_calls_cannot_bypass_schema(target):
+async def test_direct_and_dag_calls_cannot_bypass_schema(target, monkeypatch):
     from app.tools.agent_tools.call_sub_agent import CallSubAgentTool
     from app.tools.agent_tools.run_agent_workflow import RunAgentWorkflowTool
+    from app.social.assistant_runs import AssistantRunService
+
+    async def launch_inline(self, context, execute, kwargs, *, kind):
+        return await execute(context=context, **kwargs)
+
+    # Keep the assistant executor's actual boundary checks without requiring a DB-owned session.
+    monkeypatch.setattr(AssistantRunService, "launch", launch_inline)
     context = SimpleNamespace(runtime_mode="assistant", session_id="boundary-test")
     result = await CallSubAgentTool().execute(context=context, target_mode=target, goal="处理任务")
     assert not result["success"] and "不允许作为子 Agent" in result["summary"]

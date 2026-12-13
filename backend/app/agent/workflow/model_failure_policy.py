@@ -159,8 +159,22 @@ def parse_retry_after(text: str) -> Optional[float]:
     return None
 
 
+def is_context_budget_exceeded(error: Union[BaseException, str]) -> bool:
+    """本地上下文硬预算拦截（不依赖错误文本，避免被 400 等标记抢先分类）。"""
+    if not isinstance(error, BaseException):
+        return False
+    try:
+        from app.utils.token_budget import ContextBudgetExceeded
+
+        return isinstance(error, ContextBudgetExceeded)
+    except Exception:
+        return type(error).__name__ == "ContextBudgetExceeded"
+
+
 def resolve_model_failure_policy(error: Union[BaseException, str]) -> FailurePolicy:
     """把一次模型请求失败映射为处置策略（全引擎唯一判定源）。"""
+    if is_context_budget_exceeded(error):
+        return FailurePolicy(CONTEXT_EXCEEDED, "local context budget exceeded", False)
     message = _error_text(error)
     raw_text = str(error) if isinstance(error, BaseException) else str(error)
     retry_after = parse_retry_after(raw_text)

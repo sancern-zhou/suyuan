@@ -21,7 +21,6 @@ def test_default_project_loads_legacy_module():
         "expert",
         "query",
         "report",
-        "chart",
         "board",
         "ops",
     ]

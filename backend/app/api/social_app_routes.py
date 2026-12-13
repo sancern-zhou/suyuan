@@ -82,7 +82,6 @@ def _rewrite_app_image_urls(answer: str, descriptors: Optional[list]) -> str:
 
 _agent = None
 _agent_lock = asyncio.Lock()
-_memory_managers: dict[str, object] = {}
 
 
 class AppLoginRequest(BaseModel):
@@ -1075,29 +1074,12 @@ async def _get_agent():
     return _agent
 
 
-async def _get_memory_store(identity: AppIdentity):
-    from app.agent.memory.memory_store import ImprovedMemoryStore
-
-    store = _memory_managers.get(identity.social_user_id)
-    if store is None:
-        store = ImprovedMemoryStore(user_id=identity.social_user_id, mode="assistant")
-        _memory_managers[identity.social_user_id] = store
-    return store
-
-
 def _social_preferences(identity: AppIdentity) -> dict:
+    """App 渠道的用户级开关（如插件启用）。助手不保留人格与个人档案，不再传 soul/USER.md。"""
     from app.social.user_preferences import UserPreferences
 
     manager = UserPreferences(identity.social_user_id)
-    preferences = manager.get_preferences() or {}
-    return {
-        "assistant_user_preferences": preferences,
-        "assistant_soul_file_path": str(manager.soul_file.resolve()) if manager.soul_file else None,
-        "assistant_user_file_path": str(manager.user_file.resolve()) if manager.user_file else None,
-        "assistant_heartbeat_file_path": str(manager.heartbeat_file.resolve()) if manager.heartbeat_file else None,
-        "assistant_soul_context": manager.load_soul_md(),
-        "assistant_user_context": manager.load_user_md(),
-    }
+    return {"assistant_user_preferences": manager.get_preferences() or {}}
 
 
 async def _ensure_session(
@@ -1541,7 +1523,6 @@ async def _stream_events_unlocked(
     user = identity.as_current_user()
     personal_context = web_assistant_context(user) if mode == "assistant" else {
         "user_identifier": identity.social_user_id,
-        "assistant_memory_store": await _get_memory_store(identity),
         **_social_preferences(identity),
     }
     cancel_event = await cancellation_registry.register(session_id)

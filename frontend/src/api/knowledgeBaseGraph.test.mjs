@@ -8,7 +8,6 @@ test('knowledge base client exposes replacement and graph child resources', () =
   assert.match(source, /replaceDocument\(kbId, docId, file/)
   assert.match(source, /documents\/\$\{docId\}\/content/)
   assert.match(source, /getKnowledgeGraphStatus/)
-  assert.match(source, /queryKnowledgeGraph/)
   assert.match(source, /updateKnowledgeGraphEntity/)
   assert.match(source, /mergeKnowledgeGraphEntities/)
   assert.match(source, /reindexKnowledgeGraph/)

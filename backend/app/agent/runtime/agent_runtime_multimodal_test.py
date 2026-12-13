@@ -616,3 +616,71 @@ async def test_board_mode_keeps_current_turn_image_when_board_context_exists(tmp
     assert events[-1]["type"] == "_planner_done"
     assert planner.calls[0]["user_content"] is not None
     assert planner.calls[0]["attachments"][0]["name"] == "current-board.png"
+
+
+def test_oversized_evidence_image_is_downscaled_before_inline(tmp_path):
+    import base64
+    import io
+    import os
+
+    from PIL import Image
+
+    from app.agent.runtime.multimodal import _build_local_base64_image_block
+
+    image_path = tmp_path / "evidence.jpg"
+    raw = os.urandom(2600 * 1800 * 3)
+    Image.frombytes("RGB", (2600, 1800), raw).save(image_path, "JPEG", quality=95)
+    original = image_path.read_bytes()
+    assert len(original) > 512 * 1024  # 超过降采样触发阈值
+
+    block = _build_local_base64_image_block(
+        {"type": "image", "name": "evidence.jpg", "local_path": str(image_path)}
+    )
+
+    assert block is not None and block["source"]["type"] == "base64"
+    assert block["source"]["media_type"] == "image/jpeg"
+    encoded = base64.b64decode(block["source"]["data"])
+    assert len(encoded) < len(original)
+    with Image.open(io.BytesIO(encoded)) as image:
+        assert max(image.size) <= 1568
+
+
+def test_tool_image_capture_stops_at_per_run_budget(tmp_path):
+    from app.agent.runtime.multimodal import MAX_IMAGES_PER_RUN
+
+    files = []
+    for index in range(MAX_IMAGES_PER_RUN + 6):
+        path = tmp_path / f"cap-{index}.png"
+        path.write_bytes(b"\x89PNG\r\n\x1a\nfake")
+        files.append(path)
+    runtime = AgentRuntime.__new__(AgentRuntime)
+    runtime.config = AgentRuntimeConfig(None, FakePlanner(), FakeExecutor(), None)
+    runtime.context_diagnostics = FakeContextDiagnostics()
+    state = RunState(session_id="budget-session", user_query="继续", mode="ppt")
+
+    runtime._capture_multimodal_attachments(
+        state,
+        {
+            "type": "multimodal_attachment",
+            "attachments": [
+                {"type": "image", "name": path.name, "local_path": str(path)}
+                for path in files
+            ],
+        },
+    )
+    first_batch = [item["name"] for item in state.pending_attachments]
+    assert len(first_batch) == MAX_IMAGES_PER_RUN
+
+    runtime._consume_pending_attachments(state)
+    overflow = tmp_path / "overflow.png"
+    overflow.write_bytes(b"\x89PNG\r\n\x1a\nfake")
+    runtime._capture_multimodal_attachments(
+        state,
+        {
+            "type": "multimodal_attachment",
+            "attachments": [{"type": "image", "name": overflow.name, "local_path": str(overflow)}],
+        },
+    )
+
+    assert state.multimodal_images_consumed == MAX_IMAGES_PER_RUN
+    assert state.pending_attachments == []

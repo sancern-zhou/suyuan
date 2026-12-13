@@ -45,7 +45,10 @@ import 'echarts-gl'  // 引入echarts-gl扩展库以支持3D图表
 import { cloneEChartsOption, ensureEChartsLegend, sanitizeCompleteRadarOption } from '../../utils/echartsOptionSanitizer'
 import { estimateLegendHeight, estimateXAxisLabelHeight } from '../../utils/echartsBottomSpace'
 import { applyPreferredChartFont } from '../../services/chartTypography'
+import { build3dOption } from '../../services/chart/option3d.js'
 import { CHART_PRIMARY, CHART_TEXT_1, CHART_TEXT_2, CHART_COLORS, CHART_PRIMARY_FILL } from '../../services/chart/chartColors'
+import { createChartMapRegistrar, prepareChartMapOption } from '../../services/chartMapRegistry.js'
+import { authFetch } from '../../auth/http.js'
 
 const props = defineProps({
   data: {
@@ -59,6 +62,18 @@ const props = defineProps({
 })
 
 const emit = defineEmits(['ready'])
+
+// 交互地图：按需注册省/全国 GeoJSON。优先使用快照内嵌的 mapAssets（App 离线可用），
+// 历史快照回落共享资产接口（仅 Web 可联网）。地图注册是异步的，见 initChart 的渲染序号。
+const chartMapRegistrar = createChartMapRegistrar({
+  fetchImpl: authFetch,
+  hasMap: name => Boolean(echarts.getMap?.(name)),
+  registerMap: (name, geojson) => echarts.registerMap(name, geojson)
+})
+const prepareMapOption = option => prepareChartMapOption(option, {
+  mapAssets: props.data?.mapAssets,
+  registrar: chartMapRegistrar
+})
 
 const chartContainer = ref(null)
 
@@ -726,22 +741,20 @@ const buildOption = () => {
         }
         break
       case 'scatter3d':
-        option = buildScatter3dOption(actualData, title, meta)
-        break
       case 'surface3d':
-        option = buildSurface3dOption(actualData, title, meta)
-        break
       case 'line3d':
-        option = buildLine3dOption(actualData, title, meta)
-        break
       case 'bar3d':
-        option = buildBar3dOption(actualData, title, meta)
-        break
       case 'volume3d':
-        option = buildVolume3dOption(actualData, title, meta)
+        option = detectAndOptimizeEChartsConfig(actualData, chartType) ||
+          build3dOption(chartType, actualData, title)
         break
       case 'profile':
         option = buildProfileOption(actualData, title, meta)
+        break
+      case 'map':
+        // 完整 ECharts 地图配置（含 timeline/visualMap）原样透传；
+        // GeoJSON 注册与数据规范化在 setOption 前由 prepareMapOption 完成。
+        option = buildGenericOption(actualData, title, meta)
         break
       case 'facet_timeseries':
         option = buildFacetTimeseriesOption(actualData, title, meta)
@@ -2057,324 +2070,6 @@ const buildStackedTimeseriesOption = (chartData, title, meta) => {
   }
 }
 
-// 3D散点图（v3.0格式）
-const buildScatter3dOption = (chartData, title, meta) => {
-  // 检测完整 ECharts 配置格式
-  const optimizedConfig = detectAndOptimizeEChartsConfig(chartData, 'scatter3d')
-  if (optimizedConfig) {
-    return optimizedConfig
-  }
-
-  const points = chartData.data?.points || []
-  const axisLabels = chartData.data?.axis_labels || {}
-
-  return {
-    title: {
-      text: title || '3D散点图',
-      left: 'center',
-      textStyle: { fontSize: 16, fontWeight: 'bold' }
-    },
-    tooltip: {
-      formatter: function(params) {
-        const data = params.data
-        return `X: ${data.x}<br/>Y: ${data.y}<br/>Z: ${data.z}`
-      }
-    },
-    grid3D: {
-      boxWidth: 120,
-      boxDepth: 120,
-      boxHeight: 80,
-      environment: 'auto',
-      viewControl: {
-        autoRotate: false
-      },
-      light: {
-        main: {
-          intensity: 1.2,
-          shadow: true
-        },
-        ambient: {
-          intensity: 0.3
-        }
-      }
-    },
-    xAxis3D: {
-      name: axisLabels.x || 'X轴'
-    },
-    yAxis3D: {
-      name: axisLabels.y || 'Y轴'
-    },
-    zAxis3D: {
-      name: axisLabels.z || 'Z轴'
-    },
-    series: [{
-      type: 'scatter3D',
-      data: points,
-      emphasis: {
-        itemStyle: {
-          color: CHART_COLORS[3]
-        }
-      }
-    }]
-  }
-}
-
-// 3D曲面图（v3.0格式）
-const buildSurface3dOption = (chartData, title, meta) => {
-  // 检测完整 ECharts 配置格式
-  const optimizedConfig = detectAndOptimizeEChartsConfig(chartData, 'surface3d')
-  if (optimizedConfig) {
-    return optimizedConfig
-  }
-
-  const x = chartData.data?.x || []
-  const y = chartData.data?.y || []
-  const z = chartData.data?.z || []
-  const axisLabels = chartData.data?.axis_labels || {}
-
-  return {
-    title: {
-      text: title || '3D曲面图',
-      left: 'center',
-      textStyle: { fontSize: 16, fontWeight: 'bold' }
-    },
-    tooltip: {
-      formatter: function(params) {
-        return `X: ${params.data[0]}<br/>Y: ${params.data[1]}<br/>Z: ${params.data[2]}`
-      }
-    },
-    grid3D: {
-      boxWidth: 120,
-      boxDepth: 120,
-      boxHeight: 80,
-      environment: 'auto',
-      viewControl: {
-        autoRotate: false
-      },
-      light: {
-        main: {
-          intensity: 1.2,
-          shadow: true
-        },
-        ambient: {
-          intensity: 0.3
-        }
-      }
-    },
-    xAxis3D: {
-      name: axisLabels.x || 'X轴'
-    },
-    yAxis3D: {
-      name: axisLabels.y || 'Y轴'
-    },
-    zAxis3D: {
-      name: axisLabels.z || 'Z轴'
-    },
-    series: [{
-      type: 'surface',
-      data: z
-    }]
-  }
-}
-
-// 3D线图（v3.0格式）
-const buildLine3dOption = (chartData, title, meta) => {
-  // 检测完整 ECharts 配置格式
-  const optimizedConfig = detectAndOptimizeEChartsConfig(chartData, 'line3d')
-  if (optimizedConfig) {
-    return optimizedConfig
-  }
-
-  const trajectory = chartData.data?.trajectory || []
-  const axisLabels = chartData.data?.axis_labels || {}
-
-  return {
-    title: {
-      text: title || '3D轨迹图',
-      left: 'center',
-      textStyle: { fontSize: 16, fontWeight: 'bold' }
-    },
-    tooltip: {
-      formatter: function(params) {
-        return `X: ${params.data[0]}<br/>Y: ${params.data[1]}<br/>Z: ${params.data[2]}`
-      }
-    },
-    grid3D: {
-      boxWidth: 120,
-      boxDepth: 120,
-      boxHeight: 80,
-      environment: 'auto',
-      viewControl: {
-        autoRotate: false
-      },
-      light: {
-        main: {
-          intensity: 1.2,
-          shadow: true
-        },
-        ambient: {
-          intensity: 0.3
-        }
-      }
-    },
-    xAxis3D: {
-      name: axisLabels.x || 'X轴'
-    },
-    yAxis3D: {
-      name: axisLabels.y || 'Y轴'
-    },
-    zAxis3D: {
-      name: axisLabels.z || 'Z轴'
-    },
-    series: [{
-      type: 'line3D',
-      data: trajectory,
-      lineStyle: {
-        color: CHART_PRIMARY,
-        width: 3
-      },
-      emphasis: {
-        lineStyle: {
-          color: CHART_COLORS[3],
-          width: 5
-        }
-      }
-    }]
-  }
-}
-
-// 3D柱状图（v3.0格式）
-const buildBar3dOption = (chartData, title, meta) => {
-  // 检测完整 ECharts 配置格式
-  const optimizedConfig = detectAndOptimizeEChartsConfig(chartData, 'bar3d')
-  if (optimizedConfig) {
-    return optimizedConfig
-  }
-
-  const bars = chartData.data?.bars || []
-  const axisLabels = chartData.data?.axis_labels || {}
-
-  return {
-    title: {
-      text: title || '3D柱状图',
-      left: 'center',
-      textStyle: { fontSize: 16, fontWeight: 'bold' }
-    },
-    tooltip: {
-      formatter: function(params) {
-        return `X: ${params.data[0]}<br/>Y: ${params.data[1]}<br/>Z: ${params.data[2]}`
-      }
-    },
-    grid3D: {
-      boxWidth: 120,
-      boxDepth: 120,
-      boxHeight: 80,
-      environment: 'auto',
-      viewControl: {
-        autoRotate: false
-      },
-      light: {
-        main: {
-          intensity: 1.2,
-          shadow: true
-        },
-        ambient: {
-          intensity: 0.3
-        }
-      }
-    },
-    xAxis3D: {
-      name: axisLabels.x || 'X轴'
-    },
-    yAxis3D: {
-      name: axisLabels.y || 'Y轴'
-    },
-    zAxis3D: {
-      name: axisLabels.z || 'Z轴'
-    },
-    series: [{
-      type: 'bar3D',
-      data: bars.map(bar => [bar.x, bar.y, bar.z]),
-      emphasis: {
-        itemStyle: {
-          color: CHART_COLORS[3]
-        }
-      }
-    }]
-  }
-}
-
-// 3D体素图（v3.0格式）
-const buildVolume3dOption = (chartData, title, meta) => {
-  // 检测完整 ECharts 配置格式
-  const optimizedConfig = detectAndOptimizeEChartsConfig(chartData, 'volume3d')
-  if (optimizedConfig) {
-    return optimizedConfig
-  }
-
-  const voxels = chartData.data?.voxels || []
-  const valueRange = chartData.data?.value_range || { min: 0, max: 1 }
-  const axisLabels = chartData.data?.axis_labels || {}
-
-  return {
-    title: {
-      text: title || '3D体素图',
-      left: 'center',
-      textStyle: { fontSize: 16, fontWeight: 'bold' }
-    },
-    tooltip: {
-      formatter: function(params) {
-        return `X: ${params.data[0]}<br/>Y: ${params.data[1]}<br/>Z: ${params.data[2]}<br/>值: ${params.data[3]}`
-      }
-    },
-    grid3D: {
-      boxWidth: 120,
-      boxDepth: 120,
-      boxHeight: 80,
-      environment: 'auto',
-      viewControl: {
-        autoRotate: false
-      },
-      light: {
-        main: {
-          intensity: 1.2,
-          shadow: true
-        },
-        ambient: {
-          intensity: 0.3
-        }
-      }
-    },
-    xAxis3D: {
-      name: axisLabels.x || 'X轴'
-    },
-    yAxis3D: {
-      name: axisLabels.y || 'Y轴'
-    },
-    zAxis3D: {
-      name: axisLabels.z || 'Z轴'
-    },
-    visualMap: {
-      show: false,
-      min: valueRange.min,
-      max: valueRange.max,
-      inRange: {
-        color: ['#313695', '#4575b4', '#74add1', '#abd9e9', '#e0f3f8', '#ffffbf', '#fee090', '#fdae61', '#f46d43', '#d73027', '#a50026']
-      }
-    },
-    series: [{
-      type: 'scatter3D',
-      data: voxels,
-      symbolSize: 2,
-      emphasis: {
-        itemStyle: {
-          color: CHART_COLORS[3]
-        }
-      }
-    }]
-  }
-}
-
 // 边界层廓线图（v3.0格式）
 const buildProfileOption = (chartData, title, meta) => {
   // 检测完整 ECharts 配置格式
@@ -2633,8 +2328,11 @@ const scheduleDeferredInit = () => {
   }, 200)
 }
 
+// 地图注册是异步的：渲染序号保证过期请求（数据/容器已变化）不覆盖最新渲染。
+let renderSeq = 0
+
 // 等待容器具备尺寸后再初始化，避免 clientWidth/clientHeight 为 0
-const initChart = (retry = 0) => {
+const initChart = async (retry = 0) => {
   const el = chartContainer.value
 
   if (!el || !hasValidData.value) {
@@ -2666,24 +2364,32 @@ const initChart = (retry = 0) => {
     return
   }
 
+  const seq = ++renderSeq
   try {
     clearDeferredInitTimer()
 
-    if (chartInstance) {
-      chartInstance.dispose()
-      chartInstance = null
-    }
-
-    updateChartWidth()
-    chartInstance = echarts.init(el, null, {
-      renderer: 'canvas',
-      useDirtyRect: false
-    })
     const option = buildOption()
 
     if (!option || Object.keys(option).length === 0) {
       return
     }
+
+    // 地图 GeoJSON 注册与数据规范化在 setOption 前完成。
+    await prepareMapOption(option)
+
+    if (seq !== renderSeq || !chartContainer.value) {
+      return
+    }
+
+    updateChartWidth()
+    if (chartInstance) {
+      chartInstance.dispose()
+      chartInstance = null
+    }
+    chartInstance = echarts.init(el, null, {
+      renderer: 'canvas',
+      useDirtyRect: false
+    })
 
     // 详细日志：确认最终配置
     console.log('[ChartPanel] ===== setOption 前的配置详情 =====')
@@ -2738,6 +2444,8 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  // 取消仍在等待地图注册的在途渲染，避免销毁后写回实例。
+  renderSeq += 1
   if (resizeObserver) {
     resizeObserver.disconnect()
     resizeObserver = null
@@ -2761,13 +2469,20 @@ const updateChartWidth = () => {
 }
 
 watch(() => props.data, (newData, oldData) => {
-  nextTick(() => {
+  nextTick(async () => {
     try {
       if (chartInstance && hasValidData.value) {
         updateChartWidth()
+        const seq = ++renderSeq
         const option = buildOption()
 
         if (!option || Object.keys(option).length === 0) {
+          return
+        }
+
+        await prepareMapOption(option)
+
+        if (seq !== renderSeq || !chartInstance) {
           return
         }
 

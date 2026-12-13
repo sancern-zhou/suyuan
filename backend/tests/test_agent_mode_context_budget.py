@@ -36,12 +36,15 @@ PER_TOOL_SCHEMA_CAPS: Dict[str, int] = {
     "execute_guangdong_mart_sql": 2_500,   # 实测 ~1.3K；契约走 describe_table
     "guangdong_query_metrics": 2_500,      # 实测 ~1.9K；语义目录走 describe_cube + 生成产物
     "xuchang_cube_metrics": 2_500,         # 语义目录走 describe_cube + 生成产物（同 guangdong 范式）
-    "run_agent_workflow": 11_000,          # 实测 ~9.6K；细则走 view_skill
+    # 2026-12-09 绘图细则去重后实测 ~2.4K（原 3.1K，问数模式剥离手册句后 ~1.8K）；
+    # 细则只在 execute_python_chart_manual.md，参数里只留阅读指针/落盘方式/红线。
+    "execute_python": 2_600,
+    "run_agent_workflow": 5_000,           # 实测 default ~3.8K / guangdong assistant ~4.5K（含叶节点清单，描述 ~1K）；正文迁 view_skill、契约走 describe_mode
     "call_sub_agent": 7_500,               # 实测 ~6.0K；子模式契约一行制
 }
 
 # ---- 全模式通用上限 ----
-SINGLE_TOOL_SCHEMA_CAP = 10_000      # 当前最大 run_agent_workflow ~9.6K
+SINGLE_TOOL_SCHEMA_CAP = 10_000      # 当前最大 call_sub_agent ~6.0K
 MODE_TOOL_TOTAL_CAP = 65_000         # 当前最大 query ~62.7K
 MODE_SYSTEM_PROMPT_CAP = 12_000      # 当前最大 report ~7.7K
 
@@ -93,7 +96,12 @@ def test_known_bloat_prone_tools_stay_within_cap(tool_name, cap):
     if not seen:
         from config.settings import settings
 
-        if settings.project_id == "guangdong":
+        tool_project = {
+            "execute_guangdong_mart_sql": "guangdong",
+            "guangdong_query_metrics": "guangdong",
+            "xuchang_cube_metrics": "xuchang",
+        }.get(tool_name)
+        if tool_project is None or settings.project_id == tool_project:
             pytest.fail(
                 f"{tool_name} 未在任何模式注册——确认工具是否改名，并同步更新 PER_TOOL_SCHEMA_CAPS"
             )
@@ -129,9 +137,12 @@ def test_all_mode_context_budgets():
 
 
 # ---- deferred tools（tool_search 按需注入 schema）常驻预算 ----
-# 存根 = 路由描述 + 提示行 + 宽松参数对象；2026-11 实测最大存根 ~2.55K
-# （get_weather_data，描述本身偏大）。超限优先怀疑描述回归膨胀，其次才考虑调阈值。
-DEFERRED_STUB_SCHEMA_CAP = 3_000
+# 存根 = 一句路由摘要 + 提示行 + 宽松参数对象。2026-12-09 存根摘要化后实测
+# 最大存根 < 400 字符（此前保留整段描述，最大 ~2.55K）。超限优先怀疑有人把
+# 使用说明又塞回存根描述，其次才考虑调阈值。
+DEFERRED_STUB_SCHEMA_CAP = 800
+# 存根描述（摘要 + 提示行）上限：与 tool_adapter 同源，避免守门值与实现漂移。
+from app.agent.tool_adapter import DEFERRED_STUB_DESCRIPTION_CAP  # noqa: E402
 TOOL_SEARCH_SCHEMA_CAP = 1_000     # tool_search 自身 schema
 
 
@@ -191,4 +202,43 @@ def test_deferred_stub_resident_budget_under_synthetic_optin(monkeypatch):
             # 存根形态：宽松参数对象是存根的标志
             if size > DEFERRED_STUB_SCHEMA_CAP:
                 violations.append(f"stub {name}: {size} > {DEFERRED_STUB_SCHEMA_CAP}")
+            description_chars = len(schema.get("description") or "")
+            if description_chars > DEFERRED_STUB_DESCRIPTION_CAP:
+                violations.append(
+                    f"stub {name}: description {description_chars} > "
+                    f"{DEFERRED_STUB_DESCRIPTION_CAP}（存根只留路由摘要，用法走 tool_search）"
+                )
     assert not violations, "deferred 常驻预算超限：\n" + "\n".join(violations)
+
+
+def test_stub_summary_stays_thin_for_real_guangdong_tools():
+    """广东助手入口的真实存根：描述必须是摘要级，不得回退成整段使用说明。
+
+    2026-12-09 实测：35 个存根的描述共 17K 字符（比参数契约大 6 倍），
+    存根化只省了参数、没省描述。本测试用真实工具表守护摘要化成果。
+    """
+    from config.settings import settings
+
+    if settings.project_id != "guangdong":
+        pytest.skip("仅广东部署注册这批工具")
+    from app.agent.plugins.loader import load_plugin_catalog
+    from app.agent.prompts.tool_registry import (
+        compute_deferred_tool_names,
+        resolve_deferred_tool_config,
+    )
+    from app.agent.tool_adapter import apply_deferred_tool_stubs, get_tool_schemas
+
+    config = resolve_deferred_tool_config("assistant")
+    assert config is not None, "广东助手入口应已 opt-in deferred tools"
+    deferred = compute_deferred_tool_names("assistant", config)
+    stubbed, _, _ = apply_deferred_tool_stubs(
+        get_tool_schemas(mode="assistant"), deferred_names=deferred
+    )
+    descriptions = {
+        schema["name"]: len(schema.get("description") or "")
+        for schema in stubbed
+        if schema.get("parameters", {}).get("properties") == {}
+    }
+    assert descriptions, "助手入口应至少有一个被存根化的工具"
+    fat = {name: size for name, size in descriptions.items() if size > DEFERRED_STUB_DESCRIPTION_CAP}
+    assert not fat, f"存根描述超限，请给工具补 summary= 或压缩描述：{fat}"

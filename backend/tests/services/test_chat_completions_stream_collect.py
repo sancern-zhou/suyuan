@@ -142,17 +142,24 @@ async def test_truncated_tool_arguments_raise():
 async def test_empty_first_stream_is_retried_once():
     empty = [{"choices": [{"index": 0, "delta": {"role": "assistant"}, "finish_reason": "stop"}]}]
     client = FakeClient([empty, text_chunks("正文")])
+    payload = {"model": "m", "messages": [], "stream": True}
+    requests = []
+
+    async def record_request(body):
+        requests.append(body)
 
     response = await collect_chat_completions_stream(
         client=client,
         url="http://gateway/v1/chat/completions",
         headers={},
-        payload={"model": "m", "messages": [], "stream": True},
+        payload=payload,
         model="m",
+        on_request=record_request,
     )
 
     assert text_of(response) == "正文"
     assert len(client.calls) == 2
+    assert requests == [payload, payload]
 
 
 @pytest.mark.asyncio

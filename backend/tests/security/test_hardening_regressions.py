@@ -197,6 +197,15 @@ def test_sensitive_paths_are_flagged():
     assert not is_agent_sensitive_path(BACKEND_ROOT / "docs" / "skills" / "x.md")
 
 
+def test_session_todo_files_are_internal(tmp_path, monkeypatch):
+    monkeypatch.setattr("app.utils.path_config.get_sessions_dir", lambda: tmp_path)
+    session_dir = tmp_path / "agent_session_owned"
+    for path in (session_dir / "todos.json", session_dir / ".todos-temp.tmp"):
+        assert is_agent_sensitive_path(path)
+        assert is_agent_protected_write_path(path)
+    assert not is_agent_sensitive_path(session_dir / "data" / "todos.json")
+
+
 def test_protected_write_paths_are_flagged():
     assert is_agent_protected_write_path(
         BACKEND_ROOT / "app" / "tools" / "utility" / "evil_tool.py"

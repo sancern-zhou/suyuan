@@ -20,8 +20,9 @@ test('default project enables core and legacy', () => {
     assistantName: null,
     defaultModelTier: null,
     platformLoginUrl: null,
+    assistantLanding: false,
     features: {},
-    agentModes: ['assistant', 'ppt', 'expert', 'query', 'report', 'chart', 'board', 'ops'],
+    agentModes: ['assistant', 'ppt', 'expert', 'query', 'report', 'board', 'ops'],
     defaultAgentMode: 'assistant',
     agentModeOverrides: {},
     agentSceneOverrides: {},
@@ -89,6 +90,23 @@ test('sidebar agent modes must be declared agent modes', () => {
     () => loadProjectBuildConfig({ projectId: 'demo', repoRoot: tempRoot }),
     /must be declared in frontend\.agent_modes/
   )
+})
+
+test('sidebar agent modes accept the assistant entry backing the new task shortcut', () => {
+  const tempRoot = resolve(import.meta.dirname, '../../../tmp/opencode/manifest-test')
+  mkdirSync(resolve(tempRoot, 'projects/demo'), { recursive: true })
+  mkdirSync(resolve(tempRoot, 'modules'), { recursive: true })
+  writeFileSync(resolve(tempRoot, 'projects/demo/project.yaml'), [
+    'schema_version: 1',
+    'project: demo',
+    'frontend:',
+    '  agent_modes: [assistant]',
+    '  sidebar_agent_modes: [assistant]',
+    ''
+  ].join('\n'))
+
+  const config = loadProjectBuildConfig({ projectId: 'demo', repoRoot: tempRoot })
+  assert.deepEqual(config.frontend.sidebarAgentModes, ['assistant'])
 })
 
 test('unknown agent scene override ids fail validation', () => {

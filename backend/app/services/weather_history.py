@@ -181,11 +181,11 @@ class WeatherHistoryService:
         end = datetime.now(BEIJING).date() - timedelta(days=1)
         marker = self.jobs.root / "bootstrap.json"
         fingerprint = hashlib.sha256(json.dumps(self.points(), sort_keys=True).encode()).hexdigest()
-        previous = json.loads(marker.read_text()) if marker.exists() else {}
+        previous = json.loads(marker.read_text(encoding="utf-8")) if marker.exists() else {}
         if previous.get("points") != fingerprint:
             previous = {"points": fingerprint, "start": (end - timedelta(days=self.config.bootstrap_days - 1)).isoformat(), "end": end.isoformat()}
             temporary = marker.with_suffix(".tmp")
-            temporary.write_text(json.dumps(previous))
+            temporary.write_text(json.dumps(previous), encoding="utf-8")
             temporary.replace(marker)
         self.jobs.submit(self.points(), date.fromisoformat(previous["start"]), date.fromisoformat(previous["end"]))
         self.jobs.submit(self.points(), end - timedelta(days=self.config.lookback_days - 1), end)
@@ -194,8 +194,10 @@ class WeatherHistoryService:
         # OS locking survives cancellation and releases automatically after a crash.
         with (self.jobs.root / "worker.lock").open("a") as lock:
             try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
+                # fileno() 兼容 Windows 的 fcntl 垫片（msvcrt.locking 只收整数 fd）；
+                # 锁被占用在 POSIX 抛 BlockingIOError、Windows 垫片抛 OSError，统一放行。
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
                 return
             processed = 0
             for job in self.jobs.pending():

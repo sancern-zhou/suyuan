@@ -107,15 +107,6 @@ export async function getSessionResources(sessionId) {
 }
 
 /**
- * 归档会话
- */
-export async function archiveSession(sessionId) {
-  return await request(`${BASE_URL}/${sessionId}/archive`, {
-    method: 'POST'
-  })
-}
-
-/**
  * 导出会话
  */
 export async function exportSession(sessionId) {

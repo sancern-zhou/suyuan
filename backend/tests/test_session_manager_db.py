@@ -1,8 +1,12 @@
-from datetime import datetime
+from datetime import datetime, timedelta
+from unittest.mock import AsyncMock
 
 import pytest
 
+from app.agent.session.models import Session
+from app.agent.session.session_manager import SessionManager
 from app.agent.session.session_manager_db import SessionManagerDB
+from config.settings import settings
 
 
 class FakeSessionRepository:
@@ -151,6 +155,7 @@ def _make_disk_layout(tmp_path, session_id="s1"):
     content_dir = sessions_dir / "resource_content" / session_id
     (work_dir / "data").mkdir(parents=True)
     (work_dir / "data" / "output.txt").write_text("x", encoding="utf-8")
+    (work_dir / "todos.json").write_text("[]", encoding="utf-8")
     content_dir.mkdir(parents=True)
     (content_dir / "publication.txt").write_text("y", encoding="utf-8")
     return sessions_dir, work_dir, content_dir
@@ -215,6 +220,54 @@ async def test_delete_session_rejects_unsafe_session_id(tmp_path, monkeypatch):
     assert work_dir.exists()
     assert content_dir.exists()
     assert (sessions_dir / "outside" / "keep.txt").exists()
+
+
+@pytest.mark.asyncio
+async def test_db_expiration_removes_todo_snapshot(tmp_path, monkeypatch):
+    sessions_dir, work_dir, _ = _make_disk_layout(tmp_path)
+    monkeypatch.setattr("app.utils.path_config.get_sessions_dir", lambda: sessions_dir)
+    _patch_resource_service(monkeypatch, _FakeResourceService())
+    repository = FakeDeletableRepository()
+    repository.list_sessions = AsyncMock(return_value=[
+        {"session_id": "s1", "updated_at": datetime.now() - timedelta(days=31)},
+    ])
+
+    assert await make_session_manager(repository).cleanup_expired_sessions() == 1
+    assert not (work_dir / "todos.json").exists()
+
+
+@pytest.mark.parametrize("expire", [False, True], ids=["delete", "expiration"])
+def test_file_session_removes_only_todo_snapshot(tmp_path, monkeypatch, expire):
+    sessions_dir, work_dir, content_dir = _make_disk_layout(tmp_path, "assistant_session_local")
+    monkeypatch.setattr(settings, "data_registry_dir", str(sessions_dir.parent))
+    storage_path = tmp_path / "custom-transcripts"
+    manager = SessionManager(storage_base_path=str(storage_path))
+    session = Session(
+        session_id="assistant_session_local",
+        query="Local conversation",
+        updated_at=datetime.now() - timedelta(days=31),
+    )
+    assert manager.save_session(session, update_timestamp=False)
+
+    if expire:
+        assert manager.cleanup_expired_sessions() == 1
+    else:
+        assert manager.delete_session(session.session_id) is True
+
+    assert not (storage_path / f"{session.session_id}.json").exists()
+    assert not (work_dir / "todos.json").exists()
+    assert (work_dir / "data" / "output.txt").exists()
+    assert (content_dir / "publication.txt").exists()
+
+
+def test_file_delete_accepts_legacy_session_id(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "data_registry_dir", str(tmp_path))
+    manager = SessionManager(storage_base_path=str(tmp_path / "transcripts"))
+    session = Session(session_id="legacy.session", query="Imported conversation")
+    assert manager.save_session(session)
+
+    assert manager.delete_session(session.session_id) is True
+    assert manager.load_session(session.session_id) is None
 
 
 @pytest.mark.asyncio

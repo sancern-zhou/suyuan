@@ -127,11 +127,9 @@ def main():
     broken_files = [
         'app/tools/query/get_carbon_data/tool.py',
         'app/tools/query/get_particulate_data/tool.py',
-        'app/tools/query/get_satellite_data/tool.py',
         'app/tools/query/get_vocs_data/tool.py',
         'app/tools/query/get_weather_forecast/tool.py',
         'app/tools/analysis/calculate_vocs_pmf/tool.py',
-        'app/tools/analysis/pybox_integration/tool.py',
         'app/tools/analysis/smart_chart_generator/tool.py',
         'app/tools/analysis/trajectory_source_analysis/tool.py',
     ]

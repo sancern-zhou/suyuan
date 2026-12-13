@@ -5,7 +5,6 @@ Test components:
 1. CAMS API client
 2. Dust repository (database operations)
 3. CAMS dust fetcher
-4. Get dust data tool (LLM)
 """
 import asyncio
 import sys
@@ -168,126 +167,6 @@ async def test_dust_fetcher():
         return False
 
 
-async def test_get_dust_data_tool():
-    """Test 4: Get Dust Data Tool (LLM)"""
-    print("\n" + "=" * 60)
-    print("Test 4: Get Dust Data Tool (LLM)")
-    print("=" * 60)
-
-    try:
-        from app.tools.query.get_dust_data import GetDustDataTool
-
-        tool = GetDustDataTool()
-
-        print(f"\n[OK] Tool created successfully")
-        print(f"Name: {tool.name}")
-        print(f"Description: {tool.description}")
-        print(f"Version: {tool.version}")
-
-        # Check function schema
-        schema = tool.get_function_schema()
-        print(f"\nFunction Schema:")
-        print(f"  Name: {schema['name']}")
-        print(f"  Parameters: {list(schema['parameters']['properties'].keys())}")
-        print(f"  Required: {schema['parameters']['required']}")
-
-        # Test parameter validation
-        print("\n[INFO] Testing parameter validation...")
-
-        test_params = {
-            "region": {
-                "min_lat": 39.5,
-                "max_lat": 41.0,
-                "min_lon": 115.5,
-                "max_lon": 117.0
-            },
-            "start_time": "2025-10-20T00:00:00",
-            "end_time": "2025-10-20T23:59:59",
-            "min_dust_aod": 0.2
-        }
-
-        result = tool._validate_params(
-            test_params["region"],
-            test_params["start_time"],
-            test_params["end_time"]
-        )
-
-        if result["valid"]:
-            print("[OK] Parameter validation passed")
-        else:
-            print(f"[FAIL] Parameter validation failed: {result['error']}")
-            return False
-
-        # Test impact level classification
-        print("\n[INFO] Testing dust impact level classification...")
-        test_aods = [0.15, 0.3, 0.7, 1.5, 2.5]
-        for aod in test_aods:
-            level = tool._classify_dust_impact(aod)
-            print(f"  AOD {aod}: {level}")
-
-        print("\n[INFO] Tool execution requires database with dust forecast data")
-        print("[SKIP] Tool execution test")
-
-        return True
-
-    except Exception as e:
-        print(f"[FAIL] Tool test failed: {str(e)}")
-        import traceback
-        traceback.print_exc()
-        return False
-
-
-async def test_lifecycle_registration():
-    """Test 5: Lifecycle Manager Registration"""
-    print("\n" + "=" * 60)
-    print("Test 5: Lifecycle Manager Registration")
-    print("=" * 60)
-
-    try:
-        from app.services.lifecycle_manager import fetcher_scheduler, tool_registry
-        from app.services.lifecycle_manager import initialize_llm_tools
-
-        # Initialize tools (without starting fetchers)
-        initialize_llm_tools()
-
-        # Check tool registration
-        tools = tool_registry.list_tools()
-        print(f"\n[OK] Total tools registered: {len(tools)}")
-
-        dust_tool = None
-        for tool_name in tools:
-            if "dust" in tool_name.lower():
-                dust_tool = tool_name
-                print(f"[OK] Dust tool found: {tool_name}")
-
-        if not dust_tool:
-            print("[FAIL] Dust tool not found in registry")
-            return False
-
-        # Check function schemas
-        schemas = tool_registry.get_function_schemas()
-        dust_schema = None
-        for schema in schemas:
-            if schema.get("name") == "get_dust_data":
-                dust_schema = schema
-                print(f"[OK] Dust tool schema registered")
-                print(f"     Description: {schema['description'][:80]}...")
-
-        if not dust_schema:
-            print("[FAIL] Dust tool schema not found")
-            return False
-
-        print("\n[INFO] Fetcher registration check skipped (requires scheduler start)")
-
-        return True
-
-    except Exception as e:
-        print(f"[FAIL] Lifecycle registration test failed: {str(e)}")
-        import traceback
-        traceback.print_exc()
-        return False
-
-
 async def main():
     """Run all tests"""
     print("\n")
@@ -301,9 +180,7 @@ async def main():
     tests = [
         ("CAMS API Client", test_cams_client),
         ("Dust Repository", test_dust_repository),
-        ("CAMS Dust Fetcher", test_dust_fetcher),
-        ("Get Dust Data Tool", test_get_dust_data_tool),
-        ("Lifecycle Registration", test_lifecycle_registration)
+        ("CAMS Dust Fetcher", test_dust_fetcher)
     ]
 
     results = []

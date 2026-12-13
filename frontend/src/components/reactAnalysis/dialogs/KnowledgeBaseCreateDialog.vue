@@ -256,19 +256,10 @@ defineExpose({
 })
 </script>
 
-<style scoped>
-.dialog-overlay {
-  position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  background: rgba(0, 0, 0, 0.5);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  z-index: 1000;
-}
+<style scoped lang="scss">
+@use "./knowledge-dialog" as shared;
+
+@include shared.overlay;
 
 .dialog {
   background: white;
@@ -281,58 +272,7 @@ defineExpose({
   flex-direction: column;
 }
 
-.dialog-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 16px 20px;
-  border-bottom: 1px solid var(--border-2);
-}
-
-.dialog-header h3 {
-  margin: 0;
-  font-size: 16px;
-  font-weight: 600;
-}
-
-.btn-close {
-  background: none;
-  border: none;
-  font-size: 24px;
-  cursor: pointer;
-  color: var(--text-3);
-  padding: 0;
-  width: 32px;
-  height: 32px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 4px;
-  transition: all 0.2s;
-}
-
-.btn-close:hover {
-  background: var(--bg-hover);
-  color: var(--text-1);
-}
-
-.dialog-body {
-  padding: 20px;
-  overflow-y: auto;
-  flex: 1;
-}
-
-.form-group {
-  margin-bottom: 16px;
-}
-
-.form-group label {
-  display: block;
-  margin-bottom: 6px;
-  font-size: 14px;
-  font-weight: 500;
-  color: var(--text-1);
-}
+@include shared.header-and-form;
 
 .form-group input[type="text"],
 .form-group input[type="number"],
@@ -397,54 +337,5 @@ defineExpose({
   color: var(--color-danger);
 }
 
-.error-text {
-  display: block;
-  margin-top: 4px;
-  font-size: 12px;
-  color: var(--color-danger);
-}
-
-.dialog-footer {
-  display: flex;
-  justify-content: flex-end;
-  gap: 12px;
-  padding: 16px 20px;
-  border-top: 1px solid var(--border-2);
-}
-
-.btn-secondary,
-.btn-primary {
-  padding: 8px 20px;
-  border-radius: 4px;
-  font-size: 14px;
-  cursor: pointer;
-  transition: all 0.2s;
-  border: 1px solid transparent;
-}
-
-.btn-secondary {
-  background: white;
-  border-color: var(--border-3);
-  color: var(--text-1);
-}
-
-.btn-secondary:hover {
-  color: var(--color-primary);
-  border-color: var(--color-primary);
-}
-
-.btn-primary {
-  background: var(--color-primary);
-  color: white;
-}
-
-.btn-primary:hover:not(:disabled) {
-  background: var(--color-primary-hover);
-}
-
-.btn-primary:disabled {
-  background: var(--border-3);
-  color: var(--text-3);
-  cursor: not-allowed;
-}
+@include shared.footer;
 </style>

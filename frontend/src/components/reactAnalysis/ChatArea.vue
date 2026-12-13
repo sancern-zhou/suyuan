@@ -40,20 +40,15 @@
       </div>
 
       <div class="actions-right-group">
+        <!-- 常驻开关：无内容时禁用而非隐藏，保持顶栏布局稳定、入口可预期 -->
         <button
-          v-if="agentMode === 'assistant'"
-          type="button"
-          class="panel-toggle-btn assistant-panel-trigger"
-          title="事项与建议"
-          @click="$emit('open-assistant')"
-        >事项与建议</button>
-        <button
-          v-if="hasVizContent"
           type="button"
           class="panel-toggle-btn"
+          :disabled="!hasVizContent"
           @click="handleToggleVizPanel"
-          :title="rightPanelExpanded ? '隐藏右侧面板' : '显示右侧面板'"
-          :aria-label="rightPanelExpanded ? '隐藏右侧面板' : '显示右侧面板'"
+          :title="!hasVizContent ? '当前会话暂无可展示的内容（图表/文档/调用轨迹等）' : rightPanelExpanded ? '隐藏右侧面板' : '显示右侧面板'"
+          :aria-label="!hasVizContent ? '当前会话暂无可展示的内容' : rightPanelExpanded ? '隐藏右侧面板' : '显示右侧面板'"
+          :aria-disabled="!hasVizContent"
         >
           <svg class="panel-toggle-icon" viewBox="0 0 24 24" aria-hidden="true">
             <rect width="18" height="18" x="3" y="3" rx="2" />
@@ -177,6 +172,7 @@
     <ReActMessageList
       v-show="!showManagementPanel"
       :messages="messages"
+      :todos="todos"
       :is-analyzing="isAnalyzing"
       :show-reflexion="showReflexion"
       :reflexion-count="reflexionCount"
@@ -213,6 +209,9 @@
       ref="inputBoxRef"
       v-model="inputValue"
       :pending-steering-inputs="pendingSteeringInputs"
+      :pending-queue="pendingQueue"
+      :queue-paused="queuePaused"
+      :queue-pause-reason="queuePauseReason"
       :background-runs="backgroundDelegation?.runs || []"
       :session-id="sessionId"
       :disabled="inputDisabled || readOnly"
@@ -223,6 +222,11 @@
       :use-reranker="useReranker"
       @send="$emit('send', $event)"
       @pause="$emit('pause')"
+      @queue-move="$emit('queue-move', $event)"
+      @queue-remove="$emit('queue-remove', $event)"
+      @queue-send-now="$emit('queue-send-now', $event)"
+      @queue-edit="$emit('queue-edit', $event)"
+      @queue-resume="$emit('queue-resume')"
       @update:useReranker="$emit('update:useReranker', $event)"
     />
   </div>
@@ -257,9 +261,25 @@ const props = defineProps({
     type: Array,
     default: () => []
   },
+  todos: {
+    type: Array,
+    default: () => []
+  },
   pendingSteeringInputs: {
     type: Array,
     default: () => []
+  },
+  pendingQueue: {
+    type: Array,
+    default: () => []
+  },
+  queuePaused: {
+    type: Boolean,
+    default: false
+  },
+  queuePauseReason: {
+    type: String,
+    default: ''
   },
   pendingInteraction: {
     type: Object,
@@ -358,6 +378,11 @@ const props = defineProps({
 const emit = defineEmits([
   'send',
   'pause',
+  'queue-move',
+  'queue-remove',
+  'queue-send-now',
+  'queue-edit',
+  'queue-resume',
   'update:useReranker',
   'select-message',
   'load-more',
@@ -371,7 +396,6 @@ const emit = defineEmits([
   'close-interaction',
   'open-trajectory',
   'open-memory',
-  'open-assistant',
   'toggle-left-sidebar',
   'new-conversation'
 ])
@@ -542,7 +566,8 @@ const handleFilesDrop = async (files) => {
 
 defineExpose({
   focusInput,
-  handleFilesDrop
+  handleFilesDrop,
+  clearComposerDraft: () => inputBoxRef.value?.clearDraft?.()
 })
 </script>
 
@@ -767,6 +792,16 @@ defineExpose({
 .panel-toggle-btn:hover {
   background: var(--bg-muted);
   color: var(--text-1);
+}
+
+.panel-toggle-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.panel-toggle-btn:disabled:hover {
+  background: transparent;
+  color: #64748b;
 }
 
 .assistant-panel-trigger {

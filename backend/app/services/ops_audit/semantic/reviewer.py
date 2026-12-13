@@ -9,6 +9,7 @@ import re
 import threading
 from concurrent.futures import TimeoutError
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextvars import copy_context
 from datetime import datetime
 from hashlib import sha1
 from typing import Any
@@ -22,7 +23,6 @@ from app.services.ops_audit.semantic.prompts import (
     ATTACHMENT_REVIEW_PROMPT,
     FILENAME_BATCH_SEMANTIC_JSON_PROMPT,
     NO_DEVICE_BATCH_JSON_PROMPT,
-    ORDER_DESCRIPTION_SEMANTIC_JSON_PROMPT,
     ORDER_DESCRIPTION_BATCH_JSON_PROMPT,
     PM_TAPE_USAGE_BATCH_JSON_PROMPT,
     REMARK_BATCH_SEMANTIC_JSON_PROMPT,
@@ -100,56 +100,6 @@ def review_remark_semantic(remark: str, context: dict | None = None) -> dict[str
     }
     _cache_store(cache_key, unreviewed)
     return unreviewed
-
-
-def review_order_description_semantic(
-    order: dict[str, Any],
-    rf_forms: list[tuple[str, dict[str, Any]]],
-    details: list[dict[str, Any]],
-    context: dict | None = None,
-) -> dict[str, Any]:
-    """Judge whether generic order title/content is sufficient for the work context."""
-
-    title = str(order.get("ORDERTITLE") or order.get("title") or "").strip()
-    content = str(order.get("ORDERCONTENT") or order.get("content") or "").strip()
-    payload = {
-        "title": title,
-        "content": content,
-        "order_type": order.get("DDWORKINGORDERTYPE") or order.get("order_type"),
-        "maintenance_type": order.get("MAINTENANCETYPE") or order.get("maintenance_type"),
-        "rf_tables": [table for table, _form in rf_forms[:20]],
-        "workflow_steps": [
-            _first_present(detail, ["STEPNAME", "step_name", "NODENAME", "node_name"])
-            for detail in details[:20]
-        ],
-    }
-    semantic_context = _context_with_agent_case_guidance(context)
-    cache_key = _cache_key(
-        "order_description",
-        json.dumps(payload, ensure_ascii=False, default=str),
-        semantic_context,
-    )
-    if cache_key in _SEMANTIC_CACHE:
-        return dict(_SEMANTIC_CACHE[cache_key])
-
-    llm_result = _call_semantic_llm_json(
-        ORDER_DESCRIPTION_SEMANTIC_JSON_PROMPT,
-        json.dumps(payload, ensure_ascii=False, default=str),
-        context=semantic_context,
-    )
-    if llm_result:
-        parsed = _normalize_order_description_result(llm_result)
-        _cache_store(cache_key, parsed)
-        return parsed
-
-    return {
-        "is_sufficient": False,
-        "has_task_object": False,
-        "has_task_type": False,
-        "reason": "未完成工单描述语义复核。",
-        "problem_description": "未完成工单主表标题和内容的语义复核。",
-        "confidence": 0.0,
-    }
 
 
 def review_attachment_quality(attachment_path: str, attachment_type: str) -> dict[str, Any]:
@@ -484,7 +434,7 @@ def _review_batch_semantic_tasks(
         max_workers=min(4, len(active_calls)), thread_name_prefix="ops-semantic-batch"
     )
     future_to_call = {
-        executor.submit(fn, *args): (task_group, fn.__name__)
+        executor.submit(copy_context().run, fn, *args): (task_group, fn.__name__)
         for task_group, fn, args in active_calls
     }
     try:
@@ -768,6 +718,9 @@ def _review_remark_tasks_batch(
     dataset_orders: dict[str, dict[str, Any]],
     details_by_code: dict[str, list[dict[str, Any]]],
     rf_forms_by_code: dict[str, list[tuple[str, dict[str, Any]]]],
+    *,
+    prompt_override: str | None = None,
+    llm_json=None,
 ) -> dict[str, dict[str, Any]]:
     if not tasks:
         return {}
@@ -810,8 +763,9 @@ def _review_remark_tasks_batch(
         )
     if not items:
         return results
-    raw = _call_semantic_llm_json(
-        REMARK_BATCH_SEMANTIC_JSON_PROMPT,
+    call = _call_semantic_llm_json if llm_json is None else llm_json
+    raw = call(
+        REMARK_BATCH_SEMANTIC_JSON_PROMPT if prompt_override is None else prompt_override,
         json.dumps({"items": items}, ensure_ascii=False, default=str),
         context={"review_kind": "remark_semantics_batch"},
     )
@@ -1787,10 +1741,13 @@ def _context_with_agent_case_guidance(
 def _run_async_llm_json(prompt: str) -> dict[str, Any]:
     async def call() -> dict[str, Any]:
         service = LLMService(request_timeout_seconds=SEMANTIC_LLM_CALL_TIMEOUT_SECONDS)
-        return await asyncio.wait_for(
-            service.call_llm_with_json_response(prompt=prompt, max_retries=1),
-            timeout=SEMANTIC_LLM_CALL_TIMEOUT_SECONDS,
-        )
+        from app.services.model_trajectory import trajectory_scope
+
+        with trajectory_scope(source="ops_audit_semantic"):
+            return await asyncio.wait_for(
+                service.call_llm_with_json_response(prompt=prompt, max_retries=1),
+                timeout=SEMANTIC_LLM_CALL_TIMEOUT_SECONDS,
+            )
 
     try:
         asyncio.get_running_loop()
@@ -1807,7 +1764,7 @@ def _run_async_llm_json(prompt: str) -> dict[str, Any]:
         except BaseException as exc:
             error = exc
 
-    thread = threading.Thread(target=runner, daemon=True)
+    thread = threading.Thread(target=copy_context().run, args=(runner,), daemon=True)
     thread.start()
     thread.join(timeout=SEMANTIC_LLM_CALL_TIMEOUT_SECONDS)
     if thread.is_alive():

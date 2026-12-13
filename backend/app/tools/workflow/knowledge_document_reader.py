@@ -85,7 +85,10 @@ class KnowledgeDocumentReader(WorkflowTool):
 
             async with knowledge_base_read_session(knowledge_base_id) as db:
                 service = KnowledgeBaseService(db=db)
-                user_id = getattr(context, "user_identifier", None)
+                # Web 助手用服务端认证账号判断私有库归属；其余入口沿用 user_identifier。
+                from app.knowledge_base.permissions import KnowledgeBasePermissions
+
+                user_id, _ = KnowledgeBasePermissions.reader_identity(context)
                 if is_enforcement_exam_context(context):
                     knowledge_base = await service.get_knowledge_base(knowledge_base_id)
                     if (

@@ -14,6 +14,7 @@ from app.tools.base.tool_interface import LLMTool, ToolCategory
 from app.utils.particulate_api_client import get_particulate_api_client
 from app.utils.particulate_geo_matcher import get_particulate_geo_matcher
 from app.utils.particulate_token_manager import get_particulate_token_manager
+from app.utils.query_window_limits import describe_span_limits
 from config.settings import settings
 
 if TYPE_CHECKING:
@@ -76,7 +77,8 @@ class GetParticulateComponentsTool(LLMTool):
                 "This tool is designed for PMF source apportionment analysis requiring both "
                 "ionic components (SO₄²⁻, NO₃⁻, NH₄⁺) and carbonaceous species (OC, EC). "
                 "Uses fixed DetectionitemCodes list for standardized component analysis. "
-                "Use resolve_station_geo to expand cities before calling this tool; this tool only maps station names to codes."
+                "Use resolve_station_geo to expand cities before calling this tool; this tool only maps station names to codes. "
+                "Do not pull long fine-grained series wholesale: use a coarser granularity or query in segments."
             ),
             "parameters": {
                 "type": "object",
@@ -110,7 +112,10 @@ class GetParticulateComponentsTool(LLMTool):
                     "time_granularity": {
                         "type": "integer",
                         "enum": [1, 2, 3, 5],
-                        "description": "Time granularity: 1=hour, 2=day, 3=month, 5=year (default: 1)"
+                        "description": (
+                            "Time granularity: 1=hour, 2=day, 3=month, 5=year (default: 1); "
+                            "per-call span limits: " + describe_span_limits()
+                        )
                     }
                 },
                 "required": ["start_time", "end_time"],

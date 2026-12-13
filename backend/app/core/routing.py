@@ -24,7 +24,6 @@ class RouterSpec:
 
 
 ROUTER_REGISTRY = [
-    RouterSpec("app.api.report_library_routes", description="Smart report library", owner="core"),
     RouterSpec("app.api.assistant_routes", description="Shared assistant Web workspace", owner="core"),
     RouterSpec("app.api.task_review_routes", description="Unified human task review", owner="core"),
     RouterSpec(
@@ -55,7 +54,6 @@ ROUTER_REGISTRY = [
         description="External SSO session reuse",
         owner="core",
     ),
-    RouterSpec("app.api.admin", description="Admin interface"),
     RouterSpec("app.api.agent", description="ReAct Agent API"),
     RouterSpec("app.api.agent_memory_routes", description="Agent mode memory view/edit", owner="core"),
     RouterSpec("app.api.human_feedback_routes", description="Agent human feedback"),
@@ -66,13 +64,17 @@ ROUTER_REGISTRY = [
     RouterSpec("app.api.knowledge_scene_routes", prefix="/api", description="Knowledge Scene API"),
     RouterSpec("app.api.report_generation", prefix="/api", description="Report generation"),
     RouterSpec("app.api.expert_deliberation", prefix="/api", description="Expert deliberation"),
-    RouterSpec("app.api.monitoring", description="LLM monitoring"),
     RouterSpec("app.api.image_routes", prefix="/api", description="Image cache API"),
     RouterSpec("app.api.session_routes", description="Session management"),
     RouterSpec("app.api.workflow_routes", description="Agent workflow inspection and cancellation"),
     RouterSpec(
         "app.api.session_resource_routes",
         description="Session resource delivery",
+        owner="core",
+    ),
+    RouterSpec(
+        "app.api.map_asset_routes",
+        description="Shared GeoJSON map assets for interactive charts",
         owner="core",
     ),
     RouterSpec("app.boards.routes", description="Draw.io board versions"),
@@ -99,7 +101,14 @@ ROUTER_REGISTRY = [
     RouterSpec("app.api.shared_conversation_routes", description="Shared conversation board", owner="core"),
     RouterSpec("app.api.file_manager_routes", prefix="/api", description="File manager"),
     RouterSpec("app.api.skills_routes", optional=True, description="Skills management"),
+    RouterSpec("app.api.plugin_routes", description="Plugin enablement", owner="core"),
     RouterSpec("app.api.exam_routes", optional=True, description="Exam question review"),
+    RouterSpec(
+        "app.api.evaluation_trajectory_routes",
+        prefix="/api/evaluation",
+        description="Shared Agent trajectory evaluation",
+        owner="core",
+    ),
     # System routes are registered last to preserve app/main.py route ordering.
     RouterSpec("app.api.system", description="System routes", owner="core"),
 ]
@@ -122,13 +131,23 @@ def select_router_specs(
     ]
 
 
+def project_router_specs(project: str) -> list[RouterSpec]:
+    from app.project_config.extensions import load_extension
+
+    extension = load_extension(project, "routes")
+    if extension is None:
+        return ROUTER_REGISTRY
+    # Keep the system catch-all after both shared and project routes.
+    return [*ROUTER_REGISTRY[:-1], *extension.ROUTERS, ROUTER_REGISTRY[-1]]
+
+
 def include_routers(app: FastAPI) -> None:
     """Register routers enabled by the selected project manifest."""
     from app.api.project_config_routes import get_project_context
 
     context = get_project_context()
     for spec in select_router_specs(
-        ROUTER_REGISTRY,
+        project_router_specs(context.manifest.project),
         context.enabled_modules,
         scheduled_tasks_enabled=context.manifest.scheduled_tasks_enabled,
         enabled_features=context.manifest.frontend.features,
