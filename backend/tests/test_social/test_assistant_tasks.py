@@ -329,14 +329,10 @@ async def test_app_stream_binds_original_request_and_revokes_on_exit(monkeypatch
     async def agent():
         return Agent()
 
-    async def memory(identity):
-        return object()
-
     async def noop(*args, **kwargs):
         return None
 
     monkeypatch.setattr(routes, "_get_agent", agent)
-    monkeypatch.setattr(routes, "_get_memory_store", memory)
     monkeypatch.setattr(routes, "_social_preferences", lambda identity: {})
     monkeypatch.setattr(routes, "_persist_app_turn", noop)
     monkeypatch.setattr(cancellation_registry, "arm_run_task", noop)

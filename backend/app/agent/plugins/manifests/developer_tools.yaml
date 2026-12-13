@@ -1,0 +1,13 @@
+id: developer_tools
+name: 开发调试
+description: 在项目目录执行 Shell 命令与浏览器自动化；高风险，仅供受控开发账号按需启用。
+version: 1
+risk: write
+default_enabled: false
+tools:
+  resident: []
+  # cli_session/terminal_session/validate_tool 已随 main 注册表清理摘除（2026-12-07
+  # chore(tools) 判定死面）；Task* 会话任务工具当前未在注册表登记，登记后再声明。
+  deferred: [bash, browser]
+requires: []
+skills: []

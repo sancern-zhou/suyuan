@@ -1,0 +1,15 @@
+id: personal_memory
+name: 个人记忆
+description: 遗留提醒计划工具承载包；记忆三件套只供后台整合器使用，不进任何交互面，插件仅保留 schedule_task 的声明归属。任何项目均未默认开放。
+version: 1
+risk: write
+default_enabled: false
+tools:
+  resident: []
+  # manage_assistant_* 与 search_history 已随 main 注册表清理摘除（2026-12-07
+  # chore(tools) 判定死面，被 manage_assistant_runs/create_scheduled_task 取代）。
+  # remember_fact/replace_memory/remove_memory 只属于后台记忆整合器
+  # （MEMORY_CONSOLIDATOR_TOOL_NAMES），不进插件，也不进助手白名单。
+  deferred: [schedule_task]
+requires: []
+skills: []

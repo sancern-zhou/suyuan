@@ -345,49 +345,6 @@ def _dedupe_attachments(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return deduped
 
 
-def _requirement_relevant_attachments(requirement: dict[str, Any], inventory: dict[str, Any]) -> list[dict[str, Any]]:
-    items = list(inventory.get("items") or [])
-    if requirement.get("id") != "MONTH_STATION_MAINTAIN_PHOTOS":
-        return items[:20]
-
-    rf_tables = [str(item) for item in requirement.get("rf_tables", []) if str(item).strip()]
-    relevant = [
-        item
-        for item in items
-        if _matches_any_rf_table_alias(
-            " ".join(
-                str(value or "")
-                for value in (item.get("typecode"), item.get("descriptor"), item.get("name"))
-            ),
-            rf_tables,
-        )
-    ]
-    return _dedupe_attachments(relevant or items)[:50]
-
-
-def _matches_any_rf_table_alias(text: str, rf_tables: list[str]) -> bool:
-    normalized_text = _normalize_alias(text)
-    if not normalized_text:
-        return False
-    return any(_normalize_alias(table) in normalized_text for table in rf_tables)
-
-
-def _normalize_alias(value: str) -> str:
-    return "".join(ch for ch in str(value or "").lower() if ch.isalnum())
-
-
-def _dedupe_attachments(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    deduped: list[dict[str, Any]] = []
-    seen: set[tuple[str, str]] = set()
-    for item in items:
-        key = (str(item.get("name") or ""), str(item.get("descriptor") or ""))
-        if key in seen:
-            continue
-        seen.add(key)
-        deduped.append(item)
-    return deduped
-
-
 SEMANTIC_FILENAME_ATTACHMENT_TYPES = {
     "particle_clock_photo",
     "data_logger_clock_photo",

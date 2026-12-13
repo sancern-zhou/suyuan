@@ -21,12 +21,12 @@ test('sidebar excludes modules owned by disabled business modules', () => {
 test('sidebar hides feature-gated entries unless the project enables the feature', () => {
   const modules = [
     { id: 'new-task' },
-    { id: 'ops-audit-evaluation', requiredFeature: 'ops_audit_evaluation' }
+    { id: 'example', requiredFeature: 'example_feature' }
   ]
 
   assert.deepEqual(
-    filterSidebarModules(modules, () => true, feature => feature === 'ops_audit_evaluation').map(item => item.id),
-    ['new-task', 'ops-audit-evaluation']
+    filterSidebarModules(modules, () => true, feature => feature === 'example_feature').map(item => item.id),
+    ['new-task', 'example']
   )
   // 未启用该功能的项目不显示入口。
   assert.deepEqual(

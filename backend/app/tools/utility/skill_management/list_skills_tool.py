@@ -83,7 +83,7 @@ class ListSkillsTool(LLMTool):
         # 技能目录路径：主目录（索引/写入位置）+ 组合搜索目录（项目目录 + 共享库）
         from app.tools.utility.skill_management.skill_paths import active_skill_paths
         from app.agent.selection_context import active_skill_dirs
-        self.skills_dir, _ = active_skill_paths()
+        self.skills_dir = active_skill_paths()
         self.search_dirs = active_skill_dirs()
         self.index_file = self.skills_dir / "SKILLS_INDEX.md"
 

@@ -124,9 +124,6 @@ ROUTER_REGISTRY = [
         description="Shared Agent trajectory evaluation",
         owner="core",
     ),
-    # 项目专属路由：模块在项目分支，其他项目不导入，靠功能开关注册。
-    RouterSpec("app.api.gd_ops_audit_evaluation_routes", optional=True,
-               description="Guangdong work-order audit evaluation labeling", required_feature="ops_audit_evaluation"),
     # System routes are registered last to preserve app/main.py route ordering.
     RouterSpec("app.api.system", description="System routes", owner="core"),
 ]
@@ -149,13 +146,23 @@ def select_router_specs(
     ]
 
 
+def project_router_specs(project: str) -> list[RouterSpec]:
+    from app.project_config.extensions import load_extension
+
+    extension = load_extension(project, "routes")
+    if extension is None:
+        return ROUTER_REGISTRY
+    # Keep the system catch-all after both shared and project routes.
+    return [*ROUTER_REGISTRY[:-1], *extension.ROUTERS, ROUTER_REGISTRY[-1]]
+
+
 def include_routers(app: FastAPI) -> None:
     """Register routers enabled by the selected project manifest."""
     from app.api.project_config_routes import get_project_context
 
     context = get_project_context()
     for spec in select_router_specs(
-        ROUTER_REGISTRY,
+        project_router_specs(context.manifest.project),
         context.enabled_modules,
         scheduled_tasks_enabled=context.manifest.scheduled_tasks_enabled,
         enabled_features=context.manifest.frontend.features,

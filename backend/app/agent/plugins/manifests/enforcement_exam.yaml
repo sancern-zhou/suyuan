@@ -1,0 +1,11 @@
+id: enforcement_exam
+name: 执法备考
+description: 生态环境执法备考刷题与题库：选择题库、答题判分、从原文档生成题库草稿并经用户同意后发布；不查监测数据、不做业务研判。
+version: 1
+risk: write
+default_enabled: false
+tools:
+  resident: []
+  deferred: [exam_practice, generate_exam_bank]
+requires: []
+skills: []

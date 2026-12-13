@@ -1139,15 +1139,6 @@ class AggregateDataTool(LLMTool):
 
         return found_column
 
-        # 如果精确匹配失败，尝试模糊匹配（展平后的列名）
-        all_columns = df.columns.tolist()
-        for col in all_columns:
-            for possible_name in possible_names:
-                if possible_name.lower() in col.lower():
-                    return col
-
-        return None
-
     def _calculate_aqi_for_group(self, group: pd.DataFrame, time_column: str) -> int:
         """
         计算分组的AQI值

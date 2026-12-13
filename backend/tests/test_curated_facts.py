@@ -1,8 +1,10 @@
 from datetime import date, timedelta
+from types import SimpleNamespace
 
 import pytest
 
 from app.agent.memory.curated_facts import CuratedFactStore
+from app.agent.memory.memory_paths import MemoryScope
 
 
 def test_curated_facts_deduplicate_and_render_compact_index(tmp_path):
@@ -23,8 +25,11 @@ def test_curated_facts_deduplicate_and_render_compact_index(tmp_path):
     assert duplicate["status"] == "duplicate"
     index = store.index()
     assert "报告审核优先核对数据口径" in index
-    assert "session-a:messages-1-10" in index
     assert "适用：report review" in index
+    # 来源是核验字段，留在文件里；索引只承载选条所需信息。
+    assert "session-a:messages-1-10" not in index
+    fact_file = next(store.root.glob("fact-*.md")).read_text(encoding="utf-8")
+    assert "session-a:messages-1-10" in fact_file
 
 
 def test_curated_facts_reject_expired_and_ambiguous_mutations(tmp_path):
@@ -75,45 +80,39 @@ def test_curated_facts_index_purges_expired_files(tmp_path):
 
 
 async def test_remember_fact_routes_to_mode_facts_dir(tmp_path, monkeypatch):
-    """三件套服务记忆维护流程（整合器/助手自维护）：非社交上下文写入该模式 facts/*.md。"""
+    """三件套服务记忆维护流程（整合器/会话）：模式共享范围写入该模式 facts/*.md。"""
     import app.tools.social.remember_fact.tool as remember_mod
 
     monkeypatch.setattr("app.agent.memory.memory_paths.get_memory_dir", lambda: tmp_path)
-    try:
-        remember_mod._memory_context.set(("report", "global"))
-        result = await remember_mod.RememberFactTool().execute(
-            fact="区域对比需注明城市口径",
-            category="领域知识",
-            source_ref="report_session_x [3]",
-            applies_when="report 模式区域对比",
-        )
-        assert result["success"] is True
-        facts = list((tmp_path / "report" / "facts").glob("fact-*.md"))
-        assert len(facts) == 1
-        assert "区域对比" in facts[0].read_text(encoding="utf-8")
-    finally:
-        remember_mod._memory_context.set((None, None))
+    result = await remember_mod.RememberFactTool().execute(
+        fact="区域对比需注明城市口径",
+        category="领域知识",
+        source_ref="report_session_x [3]",
+        applies_when="report 模式区域对比",
+        context=SimpleNamespace(memory_scope=MemoryScope("report")),
+    )
+    assert result["success"] is True
+    facts = list((tmp_path / "report" / "facts").glob("fact-*.md"))
+    assert len(facts) == 1
+    assert "区域对比" in facts[0].read_text(encoding="utf-8")
 
 
 async def test_remember_fact_routes_to_social_user_facts_dir(tmp_path, monkeypatch):
-    """用户隔离会话（assistant）：事实写入用户隔离目录下的 facts/*.md，而非 MEMORY.md。"""
+    """用户隔离范围（助手）：事实写入该用户目录下的 facts/*.md，而非 MEMORY.md。"""
     import app.tools.social.remember_fact.tool as remember_mod
 
     monkeypatch.setattr("app.agent.memory.memory_paths.get_social_memory_dir", lambda: tmp_path)
-    try:
-        remember_mod._memory_context.set(("assistant", "wx:oUser_1"))
-        result = await remember_mod.RememberFactTool().execute(
-            fact="用户偏好简洁回复",
-            category="用户偏好",
-            source_ref="social_session_x [5]",
-            applies_when="社交对话",
-        )
-        assert result["success"] is True
-        facts = list((tmp_path / "wx_oUser_1" / "facts").glob("fact-*.md"))
-        assert len(facts) == 1
-        assert not (tmp_path / "wx_oUser_1" / "MEMORY.md").exists()
-    finally:
-        remember_mod._memory_context.set((None, None))
+    result = await remember_mod.RememberFactTool().execute(
+        fact="用户偏好简洁回复",
+        category="用户偏好",
+        source_ref="social_session_x [5]",
+        applies_when="社交对话",
+        context=SimpleNamespace(memory_scope=MemoryScope("assistant", "wx:oUser_1")),
+    )
+    assert result["success"] is True
+    facts = list((tmp_path / "wx_oUser_1" / "facts").glob("fact-*.md"))
+    assert len(facts) == 1
+    assert not (tmp_path / "wx_oUser_1" / "MEMORY.md").exists()
 
 
 async def test_memory_tools_refuse_consolidator_target_mode(tmp_path, monkeypatch):
@@ -125,32 +124,28 @@ async def test_memory_tools_refuse_consolidator_target_mode(tmp_path, monkeypatc
     monkeypatch.setattr(
         "app.agent.memory.memory_paths.get_memory_dir", lambda: tmp_path
     )
-    try:
-        for module in (remember_mod, replace_mod, remove_mod):
-            module._memory_context.set(("memory_consolidator", "global"))
+    context = SimpleNamespace(memory_scope=MemoryScope("memory_consolidator", "global"))
 
-        remember_result = await remember_mod.RememberFactTool().execute(
-            fact="整合产出事实",
-            category="领域知识",
-            source_ref="report_session_x [1]",
-            applies_when="report 模式",
-        )
-        assert remember_result["success"] is False
-        assert "memory_consolidator" in remember_result["error"]
+    remember_result = await remember_mod.RememberFactTool().execute(
+        fact="整合产出事实",
+        category="领域知识",
+        source_ref="report_session_x [1]",
+        applies_when="report 模式",
+        context=context,
+    )
+    assert remember_result["success"] is False
+    assert "memory_consolidator" in remember_result["error"]
 
-        replace_result = await replace_mod.ReplaceMemoryTool().execute(
-            old_text="旧事实", new_text="新事实",
-        )
-        assert replace_result["success"] is False
+    replace_result = await replace_mod.ReplaceMemoryTool().execute(
+        old_text="旧事实", new_text="新事实", context=context,
+    )
+    assert replace_result["success"] is False
 
-        remove_result = await remove_mod.RemoveMemoryTool().execute(old_text="旧事实")
-        assert remove_result["success"] is False
+    remove_result = await remove_mod.RemoveMemoryTool().execute(old_text="旧事实", context=context)
+    assert remove_result["success"] is False
 
-        # 拒绝路径不得在任何模式目录产生事实文件
-        assert list(tmp_path.rglob("fact-*.md")) == []
-    finally:
-        for module in (remember_mod, replace_mod, remove_mod):
-            module._memory_context.set((None, None))
+    # 拒绝路径不得在任何模式目录产生事实文件
+    assert list(tmp_path.rglob("fact-*.md")) == []
 
 
 def test_curated_facts_index_truncation_note_gives_real_directory(tmp_path):
@@ -168,9 +163,81 @@ def test_curated_facts_index_truncation_note_gives_real_directory(tmp_path):
 
     index = store.index()
 
-    assert "其余事实未载入" in index
+    assert "未载入" in index
     assert format_agent_path(store.root) in index
     assert "查看记忆目录" not in index
+
+
+def test_curated_facts_index_keeps_stable_facts_visible_under_flood(tmp_path):
+    """当天写入的流水不能永久挤掉沉淀条目：年龄分层为旧条目保留席位。"""
+    store = CuratedFactStore(tmp_path)
+    old_date = (date.today() - timedelta(days=45)).isoformat()
+    for index in range(40):
+        store.add(
+            fact=f"沉淀规则 {index}：" + "口径说明" * 30,
+            category="模式方法论",
+            source_ref=f"old-{index}",
+            applies_when="report 模式",
+        )
+    # add() 固定写当天时间；把这一批标成 45 天前，模拟历史沉淀。
+    for path in store.root.glob("fact-*.md"):
+        text = path.read_text(encoding="utf-8")
+        text = text.replace(
+            "metadata:\n", "metadata:\n" + f"  updated_at: '{old_date}T00:00:00+00:00'\n", 1
+        )
+        path.write_text(text, encoding="utf-8")
+    for index in range(120):
+        store.add(
+            fact=f"当天流水 {index}：" + "临时结论" * 30,
+            category="模式方法论",
+            source_ref=f"today-{index}",
+            applies_when="report 模式",
+        )
+
+    index = store.index()
+
+    assert "沉淀规则" in index
+    assert "当天流水" in index
+    assert len(index) <= store.INDEX_CHAR_LIMIT + 400
+
+
+def test_curated_facts_index_ranks_relevant_facts_first(tmp_path):
+    """带 query 时，与当前问题相关的条目排在前面。"""
+    store = CuratedFactStore(tmp_path)
+    for index in range(30):
+        store.add(
+            fact=f"通用规则 {index}：" + "口径说明" * 20,
+            category="领域知识",
+            source_ref=f"s-{index}",
+            applies_when="通用分析",
+        )
+    store.add(
+        fact="臭氧八小时滑动平均的日评价口径与首要污染物判定",
+        category="领域知识",
+        source_ref="o3",
+        applies_when="臭氧日评价",
+    )
+
+    index = store.index("臭氧日评价怎么算")
+
+    lines = [line for line in index.splitlines() if line.startswith("- `")]
+    assert "臭氧八小时" in lines[0]
+
+
+def test_curated_facts_index_states_joinable_directory(tmp_path):
+    """索引只给文件名时必须同时给出可解析目录，避免回归"按层名猜路径"。"""
+    from app.utils.path_config import format_agent_path
+
+    store = CuratedFactStore(tmp_path)
+    store.add(fact="可核验的口径", category="领域知识", source_ref="s", applies_when="report")
+    store.add(fact="第二条口径", category="用户偏好", source_ref="s2", applies_when="report")
+
+    index = store.index()
+
+    assert format_agent_path(store.root) in index
+    assert "fact-" in index
+    # 类型分节让模型能按需跳读
+    assert "### 领域知识" in index and "### 用户偏好" in index
 
 
 def test_facts_lookup_notes_give_directory_and_skip_expired(tmp_path, monkeypatch):

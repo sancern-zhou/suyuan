@@ -1,4 +1,5 @@
 from pathlib import Path
+from types import SimpleNamespace
 
 from app.agent.context.context_builder import SimplifiedContextBuilder
 from app.agent.react_agent import ReActAgent
@@ -9,21 +10,11 @@ from app.agent.prompts.tool_registry import (
     get_tools_by_mode,
 )
 from app.agent.prompts.prompt_builder import build_react_system_prompt
+from app.agent.memory.memory_paths import resolve_memory_scope
 from app.tools.social.remember_fact.tool import RememberFactTool
-from app.tools.social.remember_fact.tool import _memory_context as _remember_fact_context
-from app.tools.social.replace_memory.tool import ReplaceMemoryTool
-from app.tools.social.replace_memory.tool import _memory_context as _replace_memory_context
-from app.tools.social.remove_memory.tool import RemoveMemoryTool
-from app.tools.social.remove_memory.tool import _memory_context as _remove_memory_context
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-
-
-def _clear_memory_tool_context():
-    RememberFactTool.clear_memory_context()
-    ReplaceMemoryTool.clear_memory_context()
-    RemoveMemoryTool.clear_memory_context()
 
 
 def test_graph_mode_exposes_existing_safe_tools_only():
@@ -181,81 +172,87 @@ def test_react_agent_sets_map_context_for_graph_mode():
     assert "react_loop.context_builder.map_context = map_context" in source
 
 
-def test_memory_consolidator_preserves_existing_graph_memory_tool_context():
-    _clear_memory_tool_context()
-    try:
-        RememberFactTool.set_memory_context("graph", "global")
-        ReplaceMemoryTool.set_memory_context("graph", "global")
-        RemoveMemoryTool.set_memory_context("graph", "global")
+def test_graph_mode_memory_is_shared_inside_the_mode(tmp_path):
+    """图谱模式的记忆在模式内共享：登录身份不拆分存储，范围键与整合游标同源。"""
+    scope = resolve_memory_scope("graph", "alice")
 
-        ReActAgent._set_mode_memory_tool_context(
-            manual_mode="memory_consolidator",
-            memory_tool_mode="memory_consolidator",
-            user_identifier="global",
-        )
-
-        assert _remember_fact_context.get() == ("graph", "global")
-        assert _replace_memory_context.get() == ("graph", "global")
-        assert _remove_memory_context.get() == ("graph", "global")
-    finally:
-        _clear_memory_tool_context()
+    assert scope.key == "graph:global"
+    assert scope.user_id is None
+    assert scope.workspace(tmp_path) == tmp_path / "graph"
 
 
-def test_memory_consolidator_preserves_task_local_target():
-    """整合器必须保全任务级 ContextVar 中的业务目标模式。"""
-    _clear_memory_tool_context()
-    try:
-        # 模拟整合批次开始时的 per-batch set（_background_memory_consolidation）
-        RememberFactTool.set_memory_context("report", "global")
-        ReplaceMemoryTool.set_memory_context("report", "global")
-        RemoveMemoryTool.set_memory_context("report", "global")
+async def test_graph_run_binds_its_memory_scope_for_fact_tools(tmp_path, monkeypatch):
+    """图谱模式运行时把记忆范围交给执行器：记忆工具经运行上下文写进本模式工作区。"""
+    import app.agent.core.executor as executor_module
+    import app.agent.memory.memory_paths as paths
+    monkeypatch.setattr(paths, "get_memory_dir", lambda: tmp_path)
 
-        ReActAgent._set_mode_memory_tool_context(
-            manual_mode="memory_consolidator",
-            memory_tool_mode="memory_consolidator",
-            user_identifier="global",
-        )
+    executor = executor_module.ToolExecutor.__new__(executor_module.ToolExecutor)
+    executor.memory_manager = SimpleNamespace(session_id="graph_run")
+    executor.data_context_manager = SimpleNamespace()
+    executor.llm_planner = None
+    executor.runtime_mode = "graph"
+    executor.user_identifier = "alice"
+    executor.runtime_metadata = {}
+    executor.authorized_input_paths = []
+    executor.memory_scope = resolve_memory_scope("graph", "alice")
 
-        # 整合器不能将业务目标替换成自己的运行模式
-        assert _remember_fact_context.get()[0] != "memory_consolidator"
-        assert _remember_fact_context.get() == ("report", "global")
-        assert _replace_memory_context.get() == ("report", "global")
-        assert _remove_memory_context.get() == ("report", "global")
-    finally:
-        _clear_memory_tool_context()
+    result = await RememberFactTool().execute(
+        fact="站点与城市的归属关系", category="领域知识",
+        source_ref="session:1", applies_when="graph 模式",
+        context=executor._create_execution_context(1),
+    )
 
-
-def test_memory_consolidator_guard_never_stamps_consolidator_mode():
-    """找不到任何目标模式时，守卫不得把 memory_consolidator 落成写入模式。"""
-    _clear_memory_tool_context()
-    try:
-        ReActAgent._set_mode_memory_tool_context(
-            manual_mode="memory_consolidator",
-            memory_tool_mode="memory_consolidator",
-            user_identifier="global",
-        )
-
-        assert _remember_fact_context.get()[0] != "memory_consolidator"
-        assert _replace_memory_context.get()[0] != "memory_consolidator"
-        assert _remove_memory_context.get()[0] != "memory_consolidator"
-        assert _remember_fact_context.get() == (None, None)
-        assert _replace_memory_context.get() == (None, None)
-        assert _remove_memory_context.get() == (None, None)
-    finally:
-        _clear_memory_tool_context()
+    assert result["success"], result
+    assert list((tmp_path / "graph" / "facts").glob("fact-*.md"))
+    assert not (tmp_path / "memory_consolidator").exists()
 
 
-def test_graph_mode_sets_memory_tool_context():
-    _clear_memory_tool_context()
-    try:
-        ReActAgent._set_mode_memory_tool_context(
-            manual_mode="graph",
-            memory_tool_mode="graph",
-            user_identifier="global",
-        )
+async def test_consolidator_writes_graph_memory_through_its_bound_target(tmp_path, monkeypatch):
+    """整合器不把 memory_consolidator 落成写入目标：事实进来源模式的共享工作区。"""
+    import app.agent.core.executor as executor_module
+    import app.agent.memory.memory_paths as paths
+    import app.agent.memory.unified_memory_manager as manager_module
+    from app.agent.memory.curated_facts import CuratedFactStore
+    monkeypatch.setattr(paths, "get_memory_dir", lambda: tmp_path)
 
-        assert _remember_fact_context.get() == ("graph", "global")
-        assert _replace_memory_context.get() == ("graph", "global")
-        assert _remove_memory_context.get() == ("graph", "global")
-    finally:
-        _clear_memory_tool_context()
+    class FakeConsolidator:
+        def __init__(self):
+            executor = executor_module.ToolExecutor.__new__(executor_module.ToolExecutor)
+            executor.memory_manager = SimpleNamespace(session_id="consolidation")
+            executor.data_context_manager = SimpleNamespace()
+            executor.llm_planner = None
+            executor.runtime_mode = "memory_consolidator"
+            executor.user_identifier = None
+            executor.runtime_metadata = {}
+            executor.authorized_input_paths = []
+            self.executor = executor
+
+        async def analyze(self, *, user_query, **kwargs):
+            result = await RememberFactTool().execute(
+                fact="站点与城市的归属关系", category="领域知识",
+                source_ref="session:1", applies_when="graph 模式",
+                context=self.executor._create_execution_context(1),
+            )
+            assert result["success"], result
+            yield {"type": "complete"}
+
+    monkeypatch.setattr(
+        "app.agent.memory_consolidator_factory.create_memory_consolidator_agent",
+        FakeConsolidator,
+    )
+    agent = ReActAgent.__new__(ReActAgent)
+    agent.memory_manager = manager_module.UnifiedMemoryManager(base_workspace=str(tmp_path))
+    agent._session_store = {
+        "graph_session": {
+            "memory": SimpleNamespace(session=SimpleNamespace(
+                get_messages_for_llm=lambda: [{"role": "user", "content": f"m{index}"} for index in range(60)]
+            ))
+        }
+    }
+    target = resolve_memory_scope("graph")
+
+    await agent._background_memory_consolidation("graph_session", target)
+
+    assert "站点与城市的归属关系" in CuratedFactStore(target.workspace()).index()
+    assert not (tmp_path / "memory_consolidator").exists()

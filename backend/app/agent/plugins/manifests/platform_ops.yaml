@@ -1,0 +1,11 @@
+id: platform_ops
+name: 平台运维
+description: 查询后台运行异常、重启服务、探测健康端点、触发抓取与定时任务重跑、提交运行监控通报；自愈动作带冷却与每日上限，默认仅运行监控任务使用。
+version: 1
+risk: write
+default_enabled: false
+tools:
+  resident: []
+  deferred: [query_runtime_anomalies, restart_service, verify_service_health, trigger_fetcher, retry_scheduled_task, submit_monitor_report, search_scheduled_task_history]
+requires: []
+skills: []

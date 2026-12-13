@@ -61,3 +61,37 @@ async def test_image_summary_failure_keeps_native_attachment(tmp_path, monkeypat
     assert "analysis" not in result["data"]
     assert "model unavailable" in result["data"]["analysis_error"]
     assert result["attachments"][0]["type"] == "image"
+
+
+@pytest.mark.asyncio
+async def test_large_image_is_downscaled_before_summary(tmp_path, monkeypatch):
+    import io
+    import os
+
+    Image = pytest.importorskip("PIL.Image")
+
+    image_path = tmp_path / "evidence.jpg"
+    raw = os.urandom(1600 * 1200 * 3)
+    Image.frombytes("RGB", (1600, 1200), raw).save(image_path, "JPEG", quality=92)
+    original_size = image_path.stat().st_size
+    assert 512 * 1024 < original_size <= 5 * 1024 * 1024
+
+    captured = {}
+
+    async def fake_chat_anthropic(**kwargs):
+        captured.update(kwargs)
+        return {"content": [{"type": "text", "text": "摘要"}]}
+
+    monkeypatch.setattr(llm_module.llm_service, "chat_anthropic", fake_chat_anthropic)
+
+    result = await ReadFileTool()._read_image_as_multimodal_attachment(
+        image_path, original_size
+    )
+
+    image_block = captured["messages"][0]["content"][0]
+    assert image_block["source"]["media_type"] == "image/jpeg"
+    decoded = base64.b64decode(image_block["source"]["data"])
+    assert len(decoded) < original_size
+    with Image.open(io.BytesIO(decoded)) as image:
+        assert max(image.size) <= 1568
+    assert result["data"]["analysis"] == "摘要"

@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
 from contextlib import contextmanager
 from datetime import date, datetime, timezone
 import difflib
 import fcntl
+import math
 import os
 from pathlib import Path
 import tempfile
@@ -25,7 +27,28 @@ _LOOKUP_LINE_LIMIT = 160
 
 class CuratedFactStore:
     INDEX_LIMIT = 200
-    INDEX_CHAR_LIMIT = 25_000
+    # 索引是选条器，不是事实正文：预算按字符算，单行压到 ~200 字符。
+    # 2026-12-11 实测 report 模式 781 条事实：旧格式 326 字符/行、25K 预算只装 72 条
+    # 且全是当天写入（10—11 月沉淀永久不可见）；压缩行格式后同预算装 129 条，
+    # 再按类型配额 + 年龄分层选取，历史条目重新进入视野而总开销下降。
+    INDEX_CHAR_LIMIT = 12_000
+    # 类型配额：偏好条目少但每条都要遵守，给最高占比；方法论与领域知识是主体。
+    INDEX_TYPE_QUOTA = {
+        "用户偏好": 0.30,
+        "模式方法论": 0.35,
+        "领域知识": 0.25,
+        "环境信息": 0.10,
+    }
+    # 未登记类别（历史数据、测试用的自定义 category）的兜底份额，随后整体归一化。
+    INDEX_UNKNOWN_TYPE_QUOTA = 0.05
+    # 年龄分层：只按 recency 选会让当天写入的流水永久挤掉沉淀条目。
+    INDEX_AGE_BANDS = (
+        (0, 7, 0.40),
+        (8, 30, 0.30),
+        (31, None, 0.30),
+    )
+    # 时效衰减半衰期（天）：只作同分层内的次要排序，不压过相关度。
+    INDEX_RELEVANCE_DECAY_DAYS = 60
     SUGGESTION_LIMIT = 3
     SUGGESTION_CUTOFF = 0.72
 
@@ -209,49 +232,158 @@ class CuratedFactStore:
             matches[0]["path"].unlink()
             return "removed"
 
-    def index(self) -> str:
+    def _age_days(self, record: dict[str, Any], today: date) -> int:
+        metadata = record.get("metadata") or {}
+        stamp = str(metadata.get("updated_at") or metadata.get("created_at") or "")[:10]
+        try:
+            return max(0, (today - date.fromisoformat(stamp)).days)
+        except ValueError:
+            return 10_000
+
+    @staticmethod
+    def _terms(text: str) -> set[str]:
+        """CJK 感知的 2-gram 词项：中文无空界，1-gram 噪声大、整词匹配又过严。"""
+        compact = "".join(
+            character.casefold() for character in str(text)
+            if character.isalnum() or "\u4e00" <= character <= "\u9fff"
+        )
+        if len(compact) < 2:
+            return {compact} if compact else set()
+        return {compact[position:position + 2] for position in range(len(compact) - 1)}
+
+    def _index_score(self, record: dict[str, Any], query_terms: set[str], today: date) -> float:
+        recency = math.exp(-self._age_days(record, today) / self.INDEX_RELEVANCE_DECAY_DAYS)
+        if not query_terms:
+            return recency
+        metadata = record.get("metadata") or {}
+        haystack = self._terms(
+            f"{metadata.get('applies_when', '')} {record.get('fact', '')} {record.get('description', '')}"
+        )
+        return 2.0 * len(query_terms & haystack) / len(query_terms) + recency
+
+    def _index_line(self, record: dict[str, Any]) -> str:
+        """单行只保留选条所需信息；来源与全文在文件里，读到再看。"""
+        metadata = record.get("metadata") or {}
+        applies_when = self._one_line(metadata.get("applies_when") or "需核验", 40)
+        return (
+            f"- `{record['path'].stem}` [{metadata.get('type', '事实')}] "
+            f"{record['description']}（适用：{applies_when}）"
+        )
+
+    def _index_type_shares(self, by_type: dict[str, list]) -> dict[str, float]:
+        raw = {
+            name: self.INDEX_TYPE_QUOTA.get(name, self.INDEX_UNKNOWN_TYPE_QUOTA)
+            for name in by_type
+        }
+        total = sum(raw.values()) or 1.0
+        return {name: share / total for name, share in raw.items()}
+
+    def index(self, query: str = "") -> str:
+        """选条索引：类型配额 + 年龄分层 + 与当前问题的相关度。
+
+        只按写入时间倒序会把预算全部让给当天流水（整合器单日可写百条），
+        历史沉淀从此不可见；相关度让当前任务用得上的条目排在前面，分层
+        保证旧条目始终占有一席。``query`` 为空时退化为纯时效排序。
+        """
         if not self.root.is_dir():
             return ""
-        today = date.today().isoformat()
+        today = date.today()
         with self._locked():
             records = self._records()
-            self._purge_expired_unlocked(records, today)
-            records = [
-                record for record in records
-                if not self._is_expired(record, today)
-            ]
-            records = sorted(
-                records,
-                key=lambda record: record.get("metadata", {}).get("updated_at")
-                or record.get("metadata", {}).get("created_at", ""),
-                reverse=True,
-            )
-        lines = []
-        used = 0
-        for record in records:
-            metadata = record.get("metadata") or {}
-            expiry = metadata.get("valid_until")
-            if expiry and str(expiry) < today:
-                continue
-            line = (
-                f"- [{record['description']}]({format_agent_path(record['path'])}) "
-                f"[{metadata.get('type', '事实')}] "
-                f"适用：{metadata.get('applies_when', '需核验')}；"
-                f"来源：{metadata.get('source_ref', '未记录，待核验')}"
-            )
-            if len(lines) >= self.INDEX_LIMIT or used + len(line) > self.INDEX_CHAR_LIMIT:
-                # 事实目录不在仓库根下的同名位置：必须给出可解析路径，否则模型会按层名
-                # 猜 `facts` / `memory/facts` 而读不到（历史轨迹中为工具失败首因）。
-                lines.append(
-                    f"- 其余事实未载入；需要时用 list_directory 查看 `{format_agent_path(self.root)}`，"
-                    "再用 grep 或 read_file 按需读取，不要凭层名猜测目录。"
-                )
-                break
-            lines.append(line)
-            used += len(line)
-        if not lines:
+            self._purge_expired_unlocked(records, today.isoformat())
+            records = [record for record in records if not self._is_expired(record, today.isoformat())]
+        if not records:
             return ""
-        return "## 已整理事实索引\n" + "\n".join(lines)
+
+        query_terms = self._terms(query)
+        by_type: dict[str, list] = defaultdict(list)
+        for record in records:
+            by_type[(record.get("metadata") or {}).get("type", "事实")].append(record)
+        for rows in by_type.values():
+            rows.sort(key=lambda record: self._index_score(record, query_terms, today), reverse=True)
+        shares = self._index_type_shares(by_type)
+
+        header = (
+            "## 已整理事实索引\n"
+            f"事实文件目录：`{format_agent_path(self.root)}`；"
+            "下列条目只给文件名，读取时把目录与文件名拼成完整路径。\n"
+        )
+        used = 0
+        selected: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        body_budget = self.INDEX_CHAR_LIMIT - len(header)
+
+        def take(record: dict[str, Any], budget: int, spent: int) -> int:
+            key = record["path"].stem
+            if key in seen:
+                return spent
+            line = f"{self._index_line(record)}\n"
+            if spent + len(line) > budget or len(selected) >= self.INDEX_LIMIT:
+                return spent
+            selected.append(record)
+            seen.add(key)
+            return spent + len(line)
+
+        for type_name in sorted(by_type, key=lambda name: -shares[name]):
+            cap = int(body_budget * shares[type_name])
+            for low, high, share in self.INDEX_AGE_BANDS:
+                band_budget = cap * share
+                spent = 0
+                for record in by_type[type_name]:
+                    age = self._age_days(record, today)
+                    if age < low or (high is not None and age > high):
+                        continue
+                    spent = take(record, band_budget, spent)
+                used += spent
+
+        # 某一类型事实不足配额时，剩余预算按分数补给全局，不浪费。
+        overflow = body_budget - used
+        for record in sorted(
+            (record for record in records if record["path"].stem not in seen),
+            key=lambda record: self._index_score(record, query_terms, today),
+            reverse=True,
+        ):
+            if overflow <= 0:
+                break
+            spent = take(record, overflow, 0)
+            if not spent:
+                break
+            overflow -= spent
+
+        if not selected:
+            return ""
+        sections: list[str] = []
+        current = None
+        for record in selected:
+            type_name = (record.get("metadata") or {}).get("type", "事实")
+            if type_name != current:
+                sections.append(f"### {type_name}")
+                current = type_name
+            sections.append(self._index_line(record))
+        hidden = len(records) - len(selected)
+        if hidden > 0:
+            # 事实目录不在仓库根下的同名位置：必须给出可解析路径，否则模型会按层名
+            # 猜 `facts` / `memory/facts` 而读不到（历史轨迹中为工具失败首因）。
+            sections.append(
+                f"- 其余 {hidden} 条未载入：在 `{format_agent_path(self.root)}` 内用 grep 按关键词查找，"
+                "或按文件名 read_file 读取，不要凭层名猜测目录。"
+            )
+        return header + "\n".join(sections)
+
+
+def fact_store_for(context: Any) -> CuratedFactStore:
+    """Fact store of the run behind ``context``.
+
+    The run's executor stamps its ``MemoryScope`` onto the ExecutionContext. A run
+    without one — no memory, or a consolidator whose target was never bound — must
+    fail closed rather than write into a guessed directory.
+    """
+    scope = getattr(context, "memory_scope", None)
+    if scope is None:
+        raise ValueError(
+            "当前运行未绑定记忆范围：记忆工具只在带记忆的会话或整合任务中可用，已拒绝写入"
+        )
+    return CuratedFactStore(scope.workspace())
 
 
 def facts_lookup_notes(

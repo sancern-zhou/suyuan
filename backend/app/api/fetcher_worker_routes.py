@@ -55,9 +55,11 @@ async def trigger_fetcher(fetcher_name: str, scheduler=Depends(get_fetcher_sched
         raise HTTPException(status_code=404, detail=f"Fetcher 不存在: {fetcher_name}")
 
     try:
+        fetcher = scheduler.fetchers[fetcher_name]
         await scheduler.run_now(fetcher_name)
-        if fetcher_name == "consultation_file_fetcher" and "monthly_consultation_file_fetcher" in scheduler.fetchers:
-            await scheduler.run_now("monthly_consultation_file_fetcher")
+        for followup in getattr(fetcher, "manual_followups", ()):
+            if followup in scheduler.fetchers:
+                await scheduler.run_now(followup)
         return FetcherOperationResponse(
             success=True,
             message=f"Fetcher {fetcher_name} 已触发",
