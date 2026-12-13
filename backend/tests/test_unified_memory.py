@@ -4,10 +4,44 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.agent.memory.memory_store import ImprovedMemoryStore, MemoryStore
+from app.agent.memory.memory_store import MEMORY_TEMPLATE, ImprovedMemoryStore, MemoryStore
 from app.agent.memory.unified_memory_manager import UnifiedMemoryManager
 from app.agent.memory.curated_facts import CuratedFactStore
 from app.agent.memory.memory_paths import MemoryScope, memory_workspace, resolve_memory_scope
+
+
+@pytest.mark.parametrize("content", [
+    "",
+    "# 长期记忆 (MEMORY.md)",  # 早期只有标题的模板
+    MEMORY_TEMPLATE,
+    "# 长期记忆 (MEMORY.md)\n\n## 用户偏好\n",  # 模板的子集
+])
+def test_template_skeleton_is_not_memory(tmp_path, content):
+    """只有模板骨架的 MEMORY.md 等于还没有记忆：不注入，也不作为整合背景。"""
+    store = ImprovedMemoryStore(mode="expert", workspace=tmp_path)
+    store.memory_file.write_text(content, encoding="utf-8")
+
+    assert store.read_long_term() == ""
+    assert store.get_memory_context() == ""
+
+
+def test_template_skeleton_with_crlf_is_not_memory(tmp_path):
+    store = ImprovedMemoryStore(mode="expert", workspace=tmp_path)
+    store.memory_file.write_text("# 长期记忆 (MEMORY.md)\r\n\r\n## 用户偏好\r\n", encoding="utf-8", newline="")
+
+    assert store.read_long_term() == ""
+
+
+@pytest.mark.parametrize("content", [
+    MEMORY_TEMPLATE + "- 回复简洁\n",
+    "## 规则：报告一律用中文\n",  # 非模板的标题行本身就是记忆
+])
+def test_any_line_beyond_the_template_counts_as_memory(tmp_path, content):
+    store = ImprovedMemoryStore(mode="expert", workspace=tmp_path)
+    store.memory_file.write_text(content, encoding="utf-8")
+
+    assert store.read_long_term() == content
+    assert store.get_memory_context() == f"## 长期记忆\n{content}"
 
 
 def test_non_social_memory_is_shared_within_mode(tmp_path):
