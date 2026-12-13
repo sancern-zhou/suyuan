@@ -1,0 +1,305 @@
+{
+  "sample_id": "S2-audit-field-judgment",
+  "sample_kind": "task_result",
+  "title": "一张周检工单的字段级判定：量程留存与语义复核清除",
+  "source": {
+    "execution_ref": "RUN-004-354a36",
+    "snapshot_ref": "SNAPSHOT-001-910913",
+    "dataset_ref": "DATASET-001-d8ab71",
+    "collected_at": "2026-12-07",
+    "desensitized": true,
+    "original_hash_invalidated": true
+  },
+  "order": {
+    "WORKINGORDERCODE": "ORDER-001-ec7f00",
+    "STATIONID": "STATION-050-08d37c",
+    "DEVICEID": null,
+    "CREATETIME": "2026-11-30 11:12:05",
+    "FINISHTIME": "2026-12-04 14:57:05",
+    "DDWORKINGORDERTYPE": "Check",
+    "DDWORKINGORDERSTATUS": "Finish",
+    "CURRENTWORKFLOWSTATUS": "Finish",
+    "MAINTENANCETYPE": "Week",
+    "ORDERTITLE": "任务检查单",
+    "ORDERCONTENT": null,
+    "DDURGENCYTYPE": "Middle"
+  },
+  "rf_forms": {
+    "RF_W_GASEOUSCHECK_CO": [
+      {
+        "WORKINGORDERCODE": "ORDER-001-ec7f00",
+        "STATIONID": "STATION-050-08d37c",
+        "DEVICEBRAND": "TE",
+        "DEVICEMODEL": "48i",
+        "DEVICECODE": "DEVICE-001-0e09b9",
+        "POLLUTANTTYPE": "CO",
+        "CALIBRATIONDATE": "2026-11-30 00:00:00",
+        "FYCHECKROW": "",
+        "FYCHECKVALUE": "48",
+        "REMARK": "",
+        "REVIEWUSERID": "USER-001-2e55e6",
+        "PREPARERUSERID": "USER-002-a10e35"
+      }
+    ],
+    "RF_W_GASEOUSCHECK_NOX": [
+      {
+        "WORKINGORDERCODE": "ORDER-001-ec7f00",
+        "STATIONID": "STATION-050-08d37c",
+        "DEVICEBRAND": "TE",
+        "DEVICEMODEL": "42",
+        "DEVICECODE": "DEVICE-002-7606a4",
+        "POLLUTANTTYPE": "NOX",
+        "CALIBRATIONDATE": "2026-11-30 00:00:00",
+        "FYCHECKROW": "",
+        "FYCHECKVALUE": "49.9",
+        "REMARK": "",
+        "REVIEWUSERID": "USER-001-2e55e6",
+        "PREPARERUSERID": "USER-002-a10e35"
+      }
+    ],
+    "RF_W_GASEOUSCHECK_O3": [
+      {
+        "WORKINGORDERCODE": "ORDER-001-ec7f00",
+        "STATIONID": "STATION-050-08d37c",
+        "DEVICEBRAND": "TE",
+        "DEVICEMODEL": "49i",
+        "DEVICECODE": "DEVICE-003-a1d6ce",
+        "POLLUTANTTYPE": "O3",
+        "CALIBRATIONDATE": "2026-11-30 00:00:00",
+        "FYCHECKROW": "",
+        "FYCHECKVALUE": "38.4",
+        "REMARK": "",
+        "REVIEWUSERID": "USER-001-2e55e6",
+        "PREPARERUSERID": "USER-002-a10e35"
+      }
+    ],
+    "RF_W_GASEOUSCHECK_SO2": [
+      {
+        "WORKINGORDERCODE": "ORDER-001-ec7f00",
+        "STATIONID": "STATION-050-08d37c",
+        "DEVICEBRAND": "TE",
+        "DEVICEMODEL": "43i",
+        "DEVICECODE": "DEVICE-004-18db66",
+        "POLLUTANTTYPE": "SO2",
+        "CALIBRATIONDATE": "2026-11-30 00:00:00",
+        "FYCHECKROW": "",
+        "FYCHECKVALUE": "44.9",
+        "REMARK": "",
+        "REVIEWUSERID": "USER-001-2e55e6",
+        "PREPARERUSERID": "USER-002-a10e35"
+      }
+    ],
+    "RF_W_INSPECTION": [
+      {
+        "WORKINGORDERCODE": "ORDER-001-ec7f00",
+        "STATIONID": "STATION-050-08d37c",
+        "REMARK": "1、无振荡天平仪器",
+        "REVIEWUSERID": "USER-001-2e55e6",
+        "PREPARERUSERID": "USER-002-a10e35"
+      }
+    ],
+    "RF_W_INSPECTIONSUMMARY": [
+      {
+        "WORKINGORDERCODE": "ORDER-001-ec7f00",
+        "STATIONID": "STATION-050-08d37c",
+        "REMARK": null,
+        "REVIEWUSERID": "USER-001-2e55e6",
+        "PREPARERUSERID": "USER-002-a10e35"
+      }
+    ],
+    "RF_W_OTHERDEVICECHECK": [
+      {
+        "WORKINGORDERCODE": "ORDER-001-ec7f00",
+        "STATIONID": "STATION-050-08d37c",
+        "REVIEWUSERID": "USER-001-2e55e6",
+        "PREPARERUSERID": "USER-002-a10e35"
+      }
+    ],
+    "RF_W_PMCHECK": [
+      {
+        "WORKINGORDERCODE": "ORDER-001-ec7f00",
+        "STATIONID": "STATION-050-08d37c",
+        "DEVICEBRAND": "METONE",
+        "DEVICEMODEL": "1020",
+        "POLLUTANTTYPE": "PM10",
+        "REMARK": "1、Met one 1020 颗粒物监测仪无采样管温度显示\r\n2、无振荡天平仪器，无TEOM滤膜负载膜",
+        "REVIEWUSERID": "USER-001-2e55e6",
+        "PREPARERUSERID": "USER-002-a10e35"
+      },
+      {
+        "WORKINGORDERCODE": "ORDER-001-ec7f00",
+        "STATIONID": "STATION-050-08d37c",
+        "DEVICEBRAND": "METONE",
+        "DEVICEMODEL": "1020",
+        "POLLUTANTTYPE": "PM2.5",
+        "REMARK": "1、Met one 1020 颗粒物监测仪无采样管温度显示\r\n2、无振荡天平仪器，无TEOM滤膜负载膜",
+        "REVIEWUSERID": "USER-001-2e55e6",
+        "PREPARERUSERID": "USER-002-a10e35"
+      }
+    ]
+  },
+  "rule_hits": [
+    {
+      "category": "数值逻辑问题",
+      "rule_id": "RF_RANGE_OUT_OF_SPEC",
+      "linked_rule_id": "RF_ABNORMAL_VALUE_NO_REMARK",
+      "field": "rf.RF_W_GASEOUSCHECK_CO.FYCHECKVALUE",
+      "field_label": "样品温度",
+      "message": "CO周检样品温度检查值(48)超出THERMO品牌正常范围(8-47 ℃)",
+      "rf_table": "RF_W_GASEOUSCHECK_CO",
+      "rf_form_name": "一氧化碳（CO）分析仪运行状况检查记录表（每周）",
+      "rf_field": "FYCHECKVALUE",
+      "maintenance_type": "Week",
+      "review_stage": "deterministic",
+      "review_status": "rule_detected",
+      "semantic_conclusion": "未填写与当前异常相关的说明。",
+      "decision_evidence": {
+        "brand": "THERMO",
+        "comparison_result": "out_of_spec",
+        "expected_max": 47,
+        "expected_min": 8,
+        "expected_operator": null,
+        "expected_range": "8-47 ℃",
+        "expected_unit": "℃",
+        "field": "FYCHECKVALUE",
+        "field_label": "样品温度",
+        "normalized_unit": "℃",
+        "normalized_value": 48.0,
+        "raw_unit": "",
+        "raw_value": "48",
+        "unit_conversion_applied": false
+      },
+      "semantic_remark_review": {
+        "confidence": 0.98,
+        "has_action": false,
+        "has_cause": false,
+        "has_result": false,
+        "is_complete": false,
+        "judgment_type": "missing",
+        "problem_description": "当前异常项为CO周检样品温度48℃超出THERMO正常范围8-47℃，备注为空，未说明异常原因、处置措施或复测结果。",
+        "remark": ""
+      },
+      "original_remark_text": "",
+      "remark_status": "missing"
+    },
+    {
+      "category": "异常说明问题",
+      "rule_id": "RF_ABNORMAL_VALUE_NO_REMARK",
+      "linked_rule_id": "RF_RANGE_OUT_OF_SPEC",
+      "field": "rf.RF_W_GASEOUSCHECK_CO.remark",
+      "field_label": null,
+      "message": "当前异常项为CO周检样品温度48℃超出THERMO正常范围8-47℃，备注为空，未说明异常原因、处置措施或复测结果。",
+      "rf_table": "RF_W_GASEOUSCHECK_CO",
+      "rf_form_name": "一氧化碳（CO）分析仪运行状况检查记录表（每周）",
+      "rf_field": "remark",
+      "maintenance_type": "Week",
+      "review_stage": "semantic_remark",
+      "review_status": "semantic_confirmed",
+      "semantic_conclusion": "未填写与当前异常相关的说明。",
+      "semantic_remark_review": {
+        "confidence": 0.98,
+        "has_action": false,
+        "has_cause": false,
+        "has_result": false,
+        "is_complete": false,
+        "judgment_type": "missing",
+        "problem_description": "当前异常项为CO周检样品温度48℃超出THERMO正常范围8-47℃，备注为空，未说明异常原因、处置措施或复测结果。",
+        "remark": ""
+      },
+      "original_remark_text": "",
+      "remark_status": "missing"
+    }
+  ],
+  "semantic_excluded": [
+    {
+      "category": "数值逻辑问题",
+      "rule_id": "RF_PM_SAMPLE_TUBE_TEMP_ABNORMAL",
+      "linked_rule_id": "RF_ABNORMAL_VALUE_NO_REMARK",
+      "field": "rf.RF_W_PMCHECK.AIRTEMPVALUE/AIRTEMPISNORMAL",
+      "field_label": null,
+      "message": "采样管温度未填",
+      "rf_table": "RF_W_PMCHECK",
+      "rf_form_name": "颗粒物PM10/PM2.5自动监测分析仪运行状况检查记录表（每周）",
+      "rf_field": "AIRTEMPVALUE/AIRTEMPISNORMAL",
+      "maintenance_type": "Week",
+      "review_stage": "deterministic",
+      "review_status": "rule_detected",
+      "semantic_exclusion": {
+        "assessment": "not_applicable",
+        "confidence": 0.92,
+        "reason": "已识别设备1020，且字段说明明确该设备1、Met one 1020 颗粒物监测仪无采样管温度显示\r\n2、无振荡天平仪器，无TEOM滤膜负载膜，当前通用检查项不适用。",
+        "review_item_id": "ORDER-001-ec7f00::RF_ABNORMAL_VALUE_NO_REMARK::RF_W_PMCHECK::rf.RF_W_PMCHECK.AIRTEMPVALUE/AIRTEMPISNORMAL::3"
+      },
+      "original_remark_text": "1、Met one 1020 颗粒物监测仪无采样管温度显示\r\n2、无振荡天平仪器，无TEOM滤膜负载膜",
+      "remark_status": "provided"
+    }
+  ],
+  "original_audit_record": {
+    "audit_level": "有问题",
+    "issue_count": 6,
+    "candidate_issue_count": 6,
+    "deterministic_issue_count": 0,
+    "candidate_issues": [
+      {
+        "category": "规范性问题",
+        "rule_id": "RF_PM_TAPE_USAGE_INVALID",
+        "field": "rf.RF_W_PMCHECK.TAPEUSAGEDISPOSAL",
+        "message": "颗粒物周检纸带使用量及处置情况需语义复核: 够一周使用量"
+      },
+      {
+        "category": "数值逻辑问题",
+        "rule_id": "RF_RANGE_OUT_OF_SPEC",
+        "field": "rf.RF_W_GASEOUSCHECK_CO.FYCHECKVALUE",
+        "message": "CO周检样品温度检查值(48)超出THERMO品牌正常范围(8-47 ℃)"
+      },
+      {
+        "category": "异常说明问题",
+        "rule_id": "RF_ABNORMAL_VALUE_NO_REMARK",
+        "field": "rf.RF_W_GASEOUSCHECK_CO.remark",
+        "message": "RF表单存在异常/漏填/错配且未填写有效备注: CO周检样品温度检查值(48)超出THERMO品牌正常范围(8-47 ℃)"
+      },
+      {
+        "category": "异常说明问题",
+        "rule_id": "RF_NO_DEVICE_WITHOUT_REMARK",
+        "field": "rf.RF_W_OTHERDEVICECHECK.VISIBILITYDEVICEMODEL",
+        "message": "其他设备周检存在无对应设备但说明不清: 能见度设备=/"
+      },
+      {
+        "category": "数值逻辑问题",
+        "rule_id": "RF_PM_SAMPLE_TUBE_TEMP_ABNORMAL",
+        "field": "rf.RF_W_PMCHECK.AIRTEMPVALUE/AIRTEMPISNORMAL",
+        "message": "采样管温度未填"
+      },
+      {
+        "category": "异常说明问题",
+        "rule_id": "RF_ABNORMAL_VALUE_NO_REMARK",
+        "field": "rf.RF_W_PMCHECK.remark",
+        "message": "RF表单存在异常/漏填/错配，备注说明不充分，需语义判断；备注内容：REMARK=1、Met one 1020 颗粒物监测仪无采样管温度显示\r\n2、无振荡天平仪器，无TEOM滤膜负载膜。采样管温度未填"
+      }
+    ]
+  },
+  "standard": {
+    "profile": "sample_temperature / THERMO",
+    "range": "8-47 ℃",
+    "field": "FYCHECKVALUE",
+    "source": "backend/app/services/ops_audit/configs/rf_range_profiles.yaml:146",
+    "note": "工单原始 DEVICEBRAND 为 TE，审核归一为 THERMO 后套用该区间；48 ℃ 超上限。"
+  },
+  "expected_judgment": {
+    "field_level": "issue",
+    "final_list": "issue",
+    "excluded_example": "RF_W_PMCHECK 采样管温度项：备注已说明设备 1020 无采样管温度显示，语义复核判定 not_applicable，从最终清单移除。"
+  },
+  "acceptance": {
+    "verified": [
+      "字段 FYCHECKVALUE=48 与 THERMO 区间 8-47 ℃ 的数值关系可直接复核。",
+      "规则命中、语义复核清除、最终清单三层判定都可从同一快照回查。"
+    ],
+    "missing_evidence": [
+      "缺少业务人员对‘48 ℃ 是否应报’的独立书面判定，本样本的 label 仍是规则/语义输出，不是人工金标准。"
+    ],
+    "not_applicable": [
+      "本轮未做候选阈值回放，只固定历史判定。"
+    ]
+  }
+}

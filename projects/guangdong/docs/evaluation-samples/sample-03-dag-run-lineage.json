@@ -1,0 +1,120 @@
+{
+  "sample_id": "S3-dag-run-lineage",
+  "sample_kind": "agent_trace",
+  "title": "DAG 根运行、子运行与节点映射（含多次运行与无父工具调用两类边界）",
+  "source": {
+    "root_session_ref": "SESSION-002-8e950c",
+    "root_run_ref": "RUN-002-c4aad8",
+    "workflow_ref": "WORKFLOW-001-0c5d7e",
+    "collected_at": "2026-12-10",
+    "desensitized": true,
+    "original_hash_invalidated": true
+  },
+  "workflow_definition": {
+    "workflow_ref": "WORKFLOW-001-0c5d7e",
+    "status": "succeeded",
+    "nodes": [
+      {
+        "task_id": "NODE-001-5d2ef0",
+        "dependencies": [],
+        "target_mode": "query_component",
+        "max_attempts": 2
+      },
+      {
+        "task_id": "NODE-002-112cf4",
+        "dependencies": [],
+        "target_mode": "query_component",
+        "max_attempts": 2
+      },
+      {
+        "task_id": "NODE-003-5b3b1d",
+        "dependencies": [],
+        "target_mode": "query_component",
+        "max_attempts": 2
+      }
+    ]
+  },
+  "child_runs": [
+    {
+      "run_ref": "RUN-005-59f8a6",
+      "session_ref": "SESSION-021-bfdbfd",
+      "parent_run_ref": "RUN-002-c4aad8",
+      "parent_tool_call_ref": "CALL-017-bcb183",
+      "kind": "subagent",
+      "model_call_count": 4
+    },
+    {
+      "run_ref": "RUN-006-f0296c",
+      "session_ref": "SESSION-022-bf1dc7",
+      "parent_run_ref": "RUN-002-c4aad8",
+      "parent_tool_call_ref": "CALL-017-bcb183",
+      "kind": "subagent",
+      "model_call_count": 3
+    },
+    {
+      "run_ref": "RUN-007-31463e",
+      "session_ref": "SESSION-023-c3d39b",
+      "parent_run_ref": "RUN-002-c4aad8",
+      "parent_tool_call_ref": "CALL-017-bcb183",
+      "kind": "subagent",
+      "model_call_count": 4
+    }
+  ],
+  "out_of_scope_child_calls": 35,
+  "node_results": {
+    "NODE-002-112cf4": {
+      "status": "success",
+      "success": true,
+      "result": "{\"status\": \"failed\", \"error\": \"placeholder\"}"
+    },
+    "NODE-003-5b3b1d": {
+      "status": "success",
+      "success": true,
+      "result": "{\"station\": \"<STATION_NAME>\", \"station_code\": \"STATION-059-b87051\", \"city\": \"惠州市\", \"task1_vocs_category_hourly\": {\"period\": \"2026-12-01 00:00 ~ 2026-12-02 23:00\", \"time_granularity\": \"小时\", \"data_type\": \"0=原始\", \"returned_hours\": 48, \"expected_hours\": 48, \"non_empty_hours\": 48, \"note\": \"48 条逐小时记录，两天各 24 小时齐全，无缺口\"}, \"task2_vocs_ofp_monthly\": {\"time_granularity\": \"月\", \"data_type\": 0, \"year_2021\": {\"records\": 12, \"non_empty_months\": 12, \"months\": [\"2021-01\", \"2021-02\", \"2021-03\", \"2021-04\", \"2021-05\", \"2021-06\", \"2021-07\", \"2021-08\", \"2021-09\", \"2021-10\", \"2021-11\", \"2021-12\"]}, \"year_2026\": {\"records\": 12, \"non_empty_mont…（截断，原长 2350 字符）"
+    },
+    "NODE-001-5d2ef0": {
+      "status": "success",
+      "success": true,
+      "result": "{\"任务\": \"惠州<STATION_NAME>(STATION-059-b87051) 组分取数核验\", \"结论\": \"重构数据两年均只有12条占位记录、无任何有效数值；离子数据逐小时虽返回72条，但离子组分全为空，仅PM2.5浓度有值，属该站不具备离子监测能力。\", \"查询明细\": [{\"序号\": 1, \"数据类\": \"PM2.5 九组分重构\", \"站点\": \"<STATION_NAME>(STATION-059-b87051)\", \"时间范围\": \"2016-01-01 至 2016-12-31\", \"粒度\": \"月\", \"数据质量口径\": \"原始(data_type=0)\", \"返回条数\": 12, \"数值非空月份数\": 0, \"说明\": \"12个月(2016-01至2016-12)全部为占位符“—”，有机物、硫酸盐、硝酸盐、铵盐、元素碳、氯盐、地壳元素、微量元素、PM2.5、重构后质量浓度及比值均空，K/B/R2均为0\"}, {\"序号\": 2, \"数据类\": \"PM2.5 九组分重构\", \"站点\": \"<STATION_NAME>(STATION-059-b87051)\", \"时间范围\": \"2017-01-01 至 2017-12-31\", \"粒度\": \"月\", \"数据质量口径\": \"原始(data_type=0)\", \"返回条数\": 12, \"数值非空月份数\": 0, \"说明\": \"12个月(2017-01至2017-12)全部为占位符“—”，各组分与PM2.5均空\"}, {\"序号\": 3, \"数据类\": \"水溶性…（截断，原长 2100 字符）"
+    }
+  },
+  "node_lineage": {
+    "NODE-002-112cf4": {
+      "inputs": [],
+      "artifact_source_sessions": [
+        "SESSION-023-c3d39b"
+      ]
+    },
+    "NODE-003-5b3b1d": {
+      "inputs": [],
+      "artifact_source_sessions": [
+        "SESSION-022-bf1dc7"
+      ]
+    },
+    "NODE-001-5d2ef0": {
+      "inputs": [],
+      "artifact_source_sessions": [
+        "SESSION-021-bfdbfd"
+      ]
+    }
+  },
+  "known_ambiguities": [
+    "同一次 run_agent_workflow 调用（同一个 parent_tool_call_ref）下并发起了三个节点子运行，只凭父工具调用无法区分节点，必须用 lineage 的 artifact_source_sessions 或节点结果里的会话反查。",
+    "根运行下还有 35 条属于记忆整合等其他子运行的模型调用，不属于本 DAG 节点，已单独计数、不展开。",
+    "模型调用记录会同时写入子会话与根会话目录，按文件计数会重复；必须按 request_id 去重。",
+    "node_results 里 NODE 级 status=success 但 result 文本是 {\"status\": \"failed\"}：节点执行成功不等于业务取数成功，两者要分开判读。"
+  ],
+  "acceptance": {
+    "verified": [
+      "三个节点与三个子会话一一对应，可由 node_lineage.artifact_source_sessions 唯一确定。",
+      "根运行与子运行的 parent_run_id / parent_tool_call_id 关联可直接核对。",
+      "节点执行成功但业务结果失败的情况在样本中真实存在（NODE-002-112cf4）。"
+    ],
+    "missing_evidence": [
+      "未保留各子运行的完整上下文步骤，只保留调用次数与关联关系。"
+    ],
+    "not_applicable": [
+      "本轮不评测 DAG 节点内容正确性，只验证追溯链路。"
+    ]
+  }
+}

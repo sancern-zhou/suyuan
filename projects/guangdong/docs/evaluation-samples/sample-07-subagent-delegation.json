@@ -1,0 +1,70 @@
+{
+  "sample_id": "S7-subagent-delegation",
+  "sample_kind": "agent_trace",
+  "title": "主助手委派子代理：委派入参、子会话、父子标识缺失情况",
+  "source": {
+    "entry": "web_assistant",
+    "mode": "assistant",
+    "session_ref": "SESSION-006-42f553",
+    "collected_at": "2026-11-04",
+    "desensitized": true,
+    "original_hash_invalidated": true
+  },
+  "delegations": [
+    {
+      "tool_call_ref": "CALL-018-686a64",
+      "target_mode": "office",
+      "session_ref": null,
+      "run_in_background": false,
+      "goal": "做确定性的数据提取与整理，不做任何研判或结论。请用 Python（pandas/json）读取以下文件并整理输出：\n\n文件A（清远4个国控站2026年10月新国标月报，JSON）：<repo>\\<registry>\\sessions\\agent_session_assistant__to__query_monitoring_station__3eaff0052f4940029f71e876bec3f5e2\\data\\standard_report_package--287529fd15414aaf8c6cadd06bf188ea.json\n要求：取 views.stations 数组，为每个站点（<STATION_NAME>、<STATION_NAME>、<STATION_NAME>、<STATION_NAME>）提取字段：站名、SO2、NO2、PM2.5（pM2_5_Decimal）、PM10（pM10_Decimal）、CO（cO_Decimal）、O3-8h（o3_8h）、首要污染物、O3为首要污染物天数、超标天数overDays与超标率、一级/二级/三级天数、综合指数com…（截断，原长 1059 字符）",
+      "is_error": false,
+      "status": "success"
+    },
+    {
+      "tool_call_ref": "CALL-019-5a7db9",
+      "target_mode": "office",
+      "session_ref": "SESSION-024-49a848",
+      "run_in_background": false,
+      "goal": "把上一步的完整提取结果原样写入一个 markdown 文件，不要修改数值和措辞：内容包括 (1) 清远4个国控站2026年10月关键指标对照表；(2) 工作流节点 meteorology 的 status、summary 全文、findings 中每条 finding 的 content 全文及 type/evidence_ids/business_meaning、uncertainties、data_gaps 全文；(3) 工作流节点 analysis 的状态说明与节点错误信息。写入路径：<registry>/python_generated_files/qingyuan_oct2026_提取素材.md ，完成后在答复里只返回该文件的真实路径和文件行数，不要重复正文内容。",
+      "is_error": false,
+      "status": "success"
+    },
+    {
+      "tool_call_ref": "CALL-020-8fd2c0",
+      "target_mode": "office",
+      "session_ref": null,
+      "run_in_background": false,
+      "goal": "请把下面这份已经定稿的简报正文原样排版成一份 Word 文档（.docx），只做排版和格式美化，不得改动任何文字、数值、表头与结论，不得增删段落。\n\n【输出要求】\n1. 文件路径：<registry>/python_generated_files/清远市2026年10月污染过程溯源简报.docx\n2. 页面 A4，页边距 2.2cm；标题用黑体，正文用宋体（西文数字用 Times New Roman），正文小四号、行距 1.4；一级标题（一、二、三…）四号黑体加粗；正文首行缩进 2 字符。\n3. 表格使用带边框的表格样式，表头加粗居中，字号五号，表题置于表格上方居中（如\"表1 清远市4个国控站2026年10月空气质量主要指标对照\"）。\n4. 在\"四、气象条件与区域输送\"章节正文之后插入图片：<repo>\\<registry>\\images\\matplotlib_hnunplo7ys.png ，宽度 16cm 居中，图下方加图题\"图1 清远市202…（截断，原长 5308 字符）",
+      "is_error": false,
+      "status": "success"
+    }
+  ],
+  "child_sessions": [
+    {
+      "session_ref": "SESSION-024-49a848",
+      "run_ref": "RUN-008-fd5245",
+      "kind": "subagent",
+      "parent_run_id_present": false,
+      "parent_tool_call_id_present": false,
+      "model_call_count": 11,
+      "first_request_ref": "REQ-085-5907b5",
+      "last_answer": "文件已写入，共 141 行。\n\n**数据溯源**：\n\n- file_path: <registry>/python_generated_files/qingyuan_oct2026_提取素材.md（本次生成的 Markdown 提取素材文件，141 行、13,351 字节，含（1）清远4个国控站2026年10月关键指标对照表（含表1浓度与评价结果、表2单项指数与最大值）；（2）工作流节点 meteorology 的 status、summary 全文、F1–F7 各条 content 全文及 type/evidence_ids/conditions/business_meaning、uncertainties 5 条、data_gaps 5 条全文；（3）工作流节点 analysis 的状态说明与 node_errors 原文）\n- file_path: <repo>\\<registry>\\sessions\\agent_session_assistant__to__query_monitoring_station__3eaff0052f4940029f71e876bec3f5e2\\data\\standard_report_package--2…（截断，原长 1111 字符）"
+    }
+  ],
+  "known_ambiguities": [
+    "该批子会话的 parent_run_id / parent_tool_call_id 均为空：只能靠委派入参里的 session_id 关联父子，不能凭时间猜选。",
+    "同一子会话可能经历多次委派（先提取、再写入文件），只凭会话 ID 无法区分是哪一次委派产生的运行。"
+  ],
+  "acceptance": {
+    "verified": [
+      "委派入参里的 session_id 能唯一对应到子会话目录。",
+      "子会话的模型调用次数与最终答复可回查。"
+    ],
+    "missing_evidence": [
+      "父运行与子运行的显式父子标识缺失（parent_run_id/parent_tool_call_id 为空），需要靠 session_id 兜底。"
+    ],
+    "not_applicable": [
+      "不评测子代理产出内容。"
+    ]
+  }
+}

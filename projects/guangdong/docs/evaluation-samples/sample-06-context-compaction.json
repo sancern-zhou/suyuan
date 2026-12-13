@@ -1,0 +1,179 @@
+{
+  "sample_id": "S6-context-compaction",
+  "sample_kind": "agent_trace",
+  "title": "长会话上下文压缩：压缩提示词、工作记忆摘要与逐轮上下文体积",
+  "source": {
+    "entry": "web_assistant",
+    "mode": "assistant",
+    "session_ref": "SESSION-006-42f553",
+    "run_ref": "RUN-003-6e120f",
+    "collected_at": "2026-11-04",
+    "desensitized": true,
+    "original_hash_invalidated": true
+  },
+  "compact_record": {
+    "request_ref": "REQ-066-4b13dc",
+    "prompt": "You compress older tool-using agent history into short working memory for continued execution.\nReturn plain text only. Do not call tools. Do not invent facts.\n\nOriginal task:\n[压缩保留的原始任务锚点] 你是作为子Agent被调用，专注完成指定的任务。 **任务目标**: 查询清远市4个国控空气站（<STATION_NAME>、<STATION_NAME>、<STATION_NAME>、<STATION_NAME>）2026年10月1日至10月31日的站点小时与日均监测数据，指标含AQI、PM2.5、PM10、O3（含O3-8h）、NO2、SO2、CO及首要污染物。完成：各站月度均值与超标率、污染日（AQI>100）清单与逐站首要污染物分布、超标时段的连续起止时间与峰值浓度（用于划分污染过程）。输出逐日数据表与逐时数据表（csv），字段名用中文业务名称，浓度单位μg/m³（CO为mg/m³）。findings中直接写出关键数值。 ## 结构化结果协议（必须遵守） 交付必须通过 `submit_result` 工具完成，字段结构见该工具的参数定义；不要在正文里输出 JSON 代码块，正文只需一句话总结结论。 字段参考（仅用于调用 submit_result，不是正文格式）： ```json { \"type\": \"object\", \"properties\": { \"status\": { \"type\": \"string\" }, \"summary\": { \"type\": \"string\" }, \"findings\": { \"type\": \"array\" }, \"evidence\": { \"type\": \"array\" }, \"data_gaps\": { \"type\": \"array\" }, \"deliverables\": { \"type\": \"array\", \"items\": { \"type\": \"object\", \"properties\": { \"path\": { \"type\": \"string\" }, \"format\": { \"type\": \"string\" }, \"fields\": { \"type\": \"array\", \"items\": { \"type\": \"string\" } } } } } }, \"required\": [ \"status\", \"summary\", \"findings\", \"data_gaps\" ] } ``` ## ⚠️ 子Agent返回格式要求（CRITICAL） **必须在最终回复中明确列出所有file_path**，格式如下： ```markdown **数据溯源**： - file_path: xxx-xxx (说明) - file_pa…（截断，原长 4289 字符）",
+    "summary": "The history contains only the task; no tool results or artifacts were produced. I need to write a concise working memory that reflects: goal defined, no files yet, no evidence yet, open issues (data source for 2026-10, station codes, missing data), next actions (query station catalog, fetch hourly data, compute).\n\nKeep it honest: no results yet.**Goal**\n- 作为子 Agent，查询清远市 4 个国控空气站（<STATION_NAME>、<STATION_NAME>、<STATION_NAME>、<STATION_NAME>）2026-10-01 至 2026-10-31 的小时与日均监测数据。\n- 指标：AQI、PM2.5、PM10、O3（含 O3-8h）、NO2、SO2、CO、首要污染物。\n- 需产出：各站月度均值与超标率；污染日（AQI>100）清单及逐站首要污染物分布；超标时段连续起止时间与峰值浓度（划分污染过程）；逐日/逐时 CSV（中文字段名，浓度 μg/m³，CO 为 mg/m³）。\n- 交付：调用 `submit_result`（status/summary/findings/evidence/data_gaps/deliverables），findings 写关键数值；正文一句话总结 + 明确列出所有 file_path。\n\n**Constraints**\n- 只完成指定子任务；不虚构数据，缺失须在 `data_gaps` 声明，不得当 0 或省略。\n- 站点清单、时间粒度、口径须注明；站点编码须来自目录解析（乡镇站编码不得猜测）。\n- 结论须可追溯到证据或交付文件，不确定表述降级。\n- 不要正文输出 JSON 代码块；不调用工具以外的格式交付。\n- 时间边界明确为 2026-10-01—10-31，勿混入其他月份。\n\n**Files and artifacts**\n- 暂无：历史中仅有任务指令，尚无任何工具调用结果、数据文件或 CSV 产物。\n- 最终需生成至少 2 个 CSV（逐日、逐时）；路径待数据查询/写出后确定。\n\n**Evidence and results**\n- 暂无任何站点数据、统计值或污染过程结论。\n- 尚无站点编码解析结果（4 站国控编码需从目录确认）。\n- 尚无数据源确认（数据库/API/文件路径未知）。\n\n**Open issues**\n- 数据获取渠道与表结构未知：需先定位空气质量小时/日均数据表或接口。\n- 4 个站点名称到站点编码的映射未验证；是否存在“<STATION_NAME>”等名称别名待确认。\n- 2026 年 10 月数据是否已入库/可查未知；可能整月或部分时段缺测。\n- 统计口径待定：O3-8h 滑动 8 小时如何取（日最大 8h 均值）；日均值按小时算术平均还是有效数据门槛；超标率按 AQI>100 还是分指标限值；CO 单位换算。\n- 首要污染物判定规则（AQI>50 时按 IAQI 最大项、并列处理）需与数据字段对齐。\n\n**Next useful actions**\n1. 解析站点目录，确认 4 站准确编码与名称匹配，记录来源。\n2. 定位 2026-10 小时数据表，先拉取 4 站逐时 AQI 与 6 项污染物，检查时间覆盖与缺测。\n3. 由小时数据聚合日均、O3-8h、首要污染物；计算月均值、超标率。\n4. 筛 AQI>100 日期与连续超标时段，记录起止时间、峰值浓度及对应污染物。\n5. 输出逐日/逐时 CSV（中文业…（截断，原长 1705 字符）",
+    "usage": null
+  },
+  "token_trend": [
+    {
+      "request_ref": "REQ-067-b01e75",
+      "message_count": 1,
+      "request_chars": 295,
+      "input_tokens": 16337,
+      "output_tokens": 607,
+      "cache_read_input_tokens": 0
+    },
+    {
+      "request_ref": "REQ-068-161110",
+      "message_count": 3,
+      "request_chars": 1048,
+      "input_tokens": 17230,
+      "output_tokens": 1023,
+      "cache_read_input_tokens": 14336
+    },
+    {
+      "request_ref": "REQ-069-a1b265",
+      "message_count": 5,
+      "request_chars": 4961,
+      "input_tokens": 20232,
+      "output_tokens": 4467,
+      "cache_read_input_tokens": 17152
+    },
+    {
+      "request_ref": "REQ-070-8995c3",
+      "message_count": 7,
+      "request_chars": 28535,
+      "input_tokens": 35063,
+      "output_tokens": 1502,
+      "cache_read_input_tokens": 2048
+    },
+    {
+      "request_ref": "REQ-071-f62d1b",
+      "message_count": 9,
+      "request_chars": 40531,
+      "input_tokens": 40901,
+      "output_tokens": 3390,
+      "cache_read_input_tokens": 34944
+    },
+    {
+      "request_ref": "REQ-072-416d88",
+      "message_count": 11,
+      "request_chars": 40878,
+      "input_tokens": 44517,
+      "output_tokens": 203,
+      "cache_read_input_tokens": 2048
+    },
+    {
+      "request_ref": "REQ-073-bf976b",
+      "message_count": 13,
+      "request_chars": 41687,
+      "input_tokens": 45043,
+      "output_tokens": 671,
+      "cache_read_input_tokens": 44416
+    },
+    {
+      "request_ref": "REQ-074-dbc143",
+      "message_count": 15,
+      "request_chars": 48399,
+      "input_tokens": 48910,
+      "output_tokens": 538,
+      "cache_read_input_tokens": 44928
+    },
+    {
+      "request_ref": "REQ-075-a1fac2",
+      "message_count": 17,
+      "request_chars": 49479,
+      "input_tokens": 49868,
+      "output_tokens": 349,
+      "cache_read_input_tokens": 48896
+    },
+    {
+      "request_ref": "REQ-076-1a24ad",
+      "message_count": 19,
+      "request_chars": 47548,
+      "input_tokens": 49409,
+      "output_tokens": 394,
+      "cache_read_input_tokens": 25344
+    },
+    {
+      "request_ref": "REQ-077-aea2a7",
+      "message_count": 21,
+      "request_chars": 52188,
+      "input_tokens": 51605,
+      "output_tokens": 531,
+      "cache_read_input_tokens": 49408
+    },
+    {
+      "request_ref": "REQ-078-811372",
+      "message_count": 23,
+      "request_chars": 61525,
+      "input_tokens": 55882,
+      "output_tokens": 1877,
+      "cache_read_input_tokens": 51584
+    },
+    {
+      "request_ref": "REQ-079-97c84c",
+      "message_count": 25,
+      "request_chars": 69704,
+      "input_tokens": 60066,
+      "output_tokens": 782,
+      "cache_read_input_tokens": 2048
+    },
+    {
+      "request_ref": "REQ-080-2dc338",
+      "message_count": 27,
+      "request_chars": 89892,
+      "input_tokens": 70970,
+      "output_tokens": 624,
+      "cache_read_input_tokens": 4096
+    },
+    {
+      "request_ref": "REQ-081-44018c",
+      "message_count": 29,
+      "request_chars": 93296,
+      "input_tokens": 72719,
+      "output_tokens": 341,
+      "cache_read_input_tokens": 70912
+    },
+    {
+      "request_ref": "REQ-082-c2007e",
+      "message_count": 32,
+      "request_chars": 95418,
+      "input_tokens": 74725,
+      "output_tokens": 6058,
+      "cache_read_input_tokens": 35584
+    },
+    {
+      "request_ref": "REQ-083-896df9",
+      "message_count": 33,
+      "request_chars": 97346,
+      "input_tokens": 81265,
+      "output_tokens": 135,
+      "cache_read_input_tokens": 2048
+    },
+    {
+      "request_ref": "REQ-084-203b25",
+      "message_count": 35,
+      "request_chars": 104111,
+      "input_tokens": 84182,
+      "output_tokens": 689,
+      "cache_read_input_tokens": 36352
+    }
+  ],
+  "acceptance": {
+    "verified": [
+      "压缩提示词明确要求“Return plain text only. Do not call tools. Do not invent facts.”。",
+      "压缩摘要如实记录“历史里只有任务、没有工具结果”，没有编造结论。",
+      "逐轮 request_chars 与 input_tokens 可对照，能看到压缩后的回落。"
+    ],
+    "missing_evidence": [
+      "未记录触发压缩的阈值配置与上下文预算版本。"
+    ],
+    "not_applicable": [
+      "不评测压缩后答案质量，只看压缩行为与留痕。"
+    ]
+  }
+}

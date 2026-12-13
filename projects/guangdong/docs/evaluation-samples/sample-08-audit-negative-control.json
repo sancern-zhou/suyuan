@@ -1,0 +1,70 @@
+{
+  "sample_id": "S8-audit-negative-control",
+  "sample_kind": "task_result",
+  "title": "人工核验的审核负样本：一个被判无问题的工单",
+  "source": {
+    "dataset_name": "DATASET-002-300c84",
+    "dataset_ref": "DATASET-002-300c84",
+    "collected_at": "2026-12-09",
+    "desensitized": true,
+    "original_hash_invalidated": true
+  },
+  "case": {
+    "id": "a5e7b4cd6b1335d51b910ed0fce077038b295b864224c6c189d4ba352f298fa8",
+    "label": {
+      "author": "USER-003-667f9e",
+      "cause": "none",
+      "evidence": [
+        {
+          "path": "ORDER-002-d7ecf9.WORKINGORDERCODE",
+          "source": "original_snapshot",
+          "value": "ORDER-002-d7ecf9"
+        },
+        {
+          "path": "ORDER-002-d7ecf9.CURRENTWORKFLOWSTATUS",
+          "source": "original_snapshot",
+          "value": "Finish"
+        },
+        {
+          "path": "ORDER-002-d7ecf9.DDWORKINGORDERSTATUS",
+          "source": "original_snapshot",
+          "value": "Finish"
+        },
+        {
+          "path": "ORDER-002-d7ecf9.MAINTENANCETYPE",
+          "source": "original_snapshot",
+          "value": "Week"
+        },
+        {
+          "path": "ORDER-002-d7ecf9.attachments.0.FILENAME",
+          "source": "original_snapshot",
+          "value": "气象仪清洁.jpg"
+        }
+      ],
+      "label": "no_issue",
+      "note": "原审核清单未报告问题；独立核对工单字段、附件类型与流程状态，未发现应报未报的规则违反，判定为无问题样本（负样本）。",
+      "recorded_at": "2026-12-09T09:15:27.623196+00:00",
+      "session_id": null,
+      "source": "agent_submitted_feedback",
+      "source_status": "not_refetched",
+      "standard_ref": "广东运维工单审核规则集 · 例行工单检查",
+      "verification_id": null
+    },
+    "order_code": "ORDER-002-d7ecf9",
+    "scope": "order",
+    "stage": "final_issue_list"
+  },
+  "acceptance": {
+    "verified": [
+      "标签来源为 agent_submitted_feedback，作者与记录时间齐全。",
+      "证据路径指向原始快照里的具体字段（工单状态、维护类型、附件名）。"
+    ],
+    "missing_evidence": [
+      "source_status=not_refetched：标注后未重新回源核对，证据只引用当时快照。",
+      "只有 1 例负样本，不能据此估计漏报率。"
+    ],
+    "not_applicable": [
+      "本轮不比较候选规则。"
+    ]
+  }
+}
