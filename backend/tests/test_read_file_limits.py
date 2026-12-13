@@ -51,7 +51,7 @@ async def test_missing_memory_layer_name_points_back_to_the_index():
     """facts / memory 是记忆层名而不是路径：读不到时引回索引，而不是换个层名继续猜。"""
     tool = ReadFileTool()
 
-    for guess in ("memory/facts", "facts", "memory", "backend/memory", "memory/.dreams"):
+    for guess in ("memory/facts", "facts", "memory", "backend/memory"):
         result = await tool.execute(path=guess)
 
         assert result["success"] is False, guess

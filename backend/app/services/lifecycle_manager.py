@@ -7,13 +7,8 @@
 """
 import structlog
 
-from app.fetchers.air_quality_data_quality_monitor import (
-    AirQualityDataQualityFetcher,  # 空气质量数据质量巡检
-)
 from app.fetchers.base.scheduler import FetcherScheduler
-from app.fetchers.city_pollution_event_monitor import CityPollutionEventFetcher  # 城市污染过程告警
 from app.fetchers.dust.cams_dust_fetcher import CAMSDustFetcher
-from app.fetchers.fault_diagnosis import FaultDiagnosisFetcher
 from app.fetchers.quick_trace import JiningQuickTraceFetcher  # 济宁市快速溯源报告每日生成
 from app.fetchers.satellite.nasa_firms_fetcher import NASAFirmsFetcher
 from app.fetchers.weather.city_air_quality_forecast_fetcher import CityAirQualityForecastFetcher
@@ -92,10 +87,7 @@ def _configured_fetchers(project_context):
         "city_air_quality_forecast": CityAirQualityForecastFetcher,
         "nasa_firms": NASAFirmsFetcher,
         "cams_dust": CAMSDustFetcher,
-        "air_quality_data_quality_monitor": AirQualityDataQualityFetcher,
-        "city_pollution_event_monitor": CityPollutionEventFetcher,
         "jining_quick_trace": JiningQuickTraceFetcher,
-        "fault_diagnosis": FaultDiagnosisFetcher,
         "jiangxi_noise_weekly_evidence_fetcher": JiangxiNoiseWeeklyEvidenceFetcher,
         "jiangxi_noise_monthly_evidence_fetcher": JiangxiNoiseMonthlyEvidenceFetcher,
     }
