@@ -34,12 +34,14 @@ class TestRoleRef:
         assert ref_with_index is ref  # Returns self
 
     def test_interactive_roles(self):
-        """Test interactive role detection"""
+        """Test interactive role detection (WAI-ARIA 1.2 44-role set)"""
         assert RoleRef.is_interactive("button") == True
         assert RoleRef.is_interactive("textbox") == True
         assert RoleRef.is_interactive("link") == True
-        assert RoleRef.is_interactive("article") == False
+        # article/document/region 按规范纳入可交互角色集
+        assert RoleRef.is_interactive("article") == True
         assert RoleRef.is_interactive("generic") == False
+        assert RoleRef.is_interactive("heading") == False
 
     def test_input_role_mapping(self):
         """Test input type to role mapping"""

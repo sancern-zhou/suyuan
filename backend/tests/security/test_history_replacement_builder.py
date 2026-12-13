@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -37,6 +38,10 @@ def test_load_secrets_deduplicates_and_orders_longest_first(tmp_path):
     ]
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="Windows 不落实 POSIX 权限位（0o600），仅能以 O_EXCL 保证独占创建",
+)
 def test_write_replacements_creates_private_exclusive_file(tmp_path):
     output = tmp_path / "replacements.txt"
 

@@ -1,6 +1,6 @@
 # spatial_interpolation 使用说明
 
-`spatial_interpolation` 用于执行污染物浓度空间插值分析。它只负责生成可用于地图分析渲染的 DataRegistry 资产，不生成静态图片；需要把插值结果显示到问数地图时，必须继续调用 `visual_interaction` 创建地图图层。
+`spatial_interpolation` 用于执行污染物浓度空间插值分析。它只负责生成可用于地图分析渲染的会话数据文件，不生成静态图片；需要把插值结果显示到问数地图时，必须继续调用 `visual_interaction` 创建地图图层。
 
 ## 适用场景
 
@@ -12,10 +12,10 @@
 
 ## 推荐流程
 
-1. 先获得真实点位浓度数据资产 `data_id`，数据必须包含经度、纬度和值字段。
-2. 调用 `spatial_interpolation`，指定 `data_id`、`lon`、`lat`、`value`、`pollutant`、`unit`、`method`。
+1. 先获得真实点位浓度数据文件 `file_path`，数据必须包含经度、纬度和值字段。
+2. 调用 `spatial_interpolation`，指定 `file_path`、`lon`、`lat`、`value`、`pollutant`、`unit`、`method`。
 3. 检查返回结果是否 `success=true`，并读取 `data.outputs`。
-4. 地图展示优先使用 `outputs` 中 `id="surface"` 的 `data_id`。
+4. 地图展示优先使用 `outputs` 中 `id="surface"` 的 `file_path`。
 5. 调用 `visual_interaction`：
 
 ```json
@@ -23,29 +23,29 @@
   "family": "map-spec",
   "action": "create",
   "kind": "interpolation-layer",
-  "data_id": "interpolation_surface_asset:v1:...",
+  "file_path": "<outputs 中 surface 的 file_path>",
   "layer_id": "pm25_interpolation_surface",
   "name": "PM2.5插值渲染",
   "fit_bounds": true
 }
 ```
 
-6. 如用户需要等值线辅助读数，可再使用 `outputs` 中 `id="contours"` 的 `data_id` 调用 `visual_interaction map-spec create line-layer` 叠加等值线。
+6. 如用户需要等值线辅助读数，可再使用 `outputs` 中 `id="contours"` 的 `file_path` 调用 `visual_interaction map-spec create line-layer` 叠加等值线。
 7. 调用 `wait_map_program_receipt` 等待前端回执。没有有效回执前，不得声称插值分析图层已经显示成功。
 
-## 输入资产链路
+## 输入数据链路
 
-`spatial_interpolation` 的 `data_id` 必须是 DataRegistry 中已经注册成功的点位数据资产。不得手工构造类似 `city_pm25_interpolation:v1:20260623` 的语义 ID，也不得在 `execute_python` 中直接写入 `backend_data_registry/datasets/*.json` 后把文件名或自造 ID 当成可用资产。
+`spatial_interpolation` 的 `file_path` 必须是已经存在的会话数据文件（SQL 查询结果、`execute_python` 计算结果等返回的路径）。不得手工构造类似 `city_pm25_interpolation:v1:20260623` 的语义 ID，也不得把没有落盘的想象文件名当成可用 `file_path`。
 
-如果当前只有 SQL 查询结果、Python 计算结果或临时记录，必须先把经度、纬度和值字段整理成点位记录，并通过项目资产注册链路生成真实 `data_id`。在后端代码路径中应使用 `data_registry.register_dataset` 或已有资产生成工具完成注册；随后只把注册返回的 `data_id` 传给 `spatial_interpolation`。
+如果当前还没有点位数据文件，必须先把经度、纬度和值字段整理成点位记录并保存为会话数据文件（例如通过 SQL 查询工具或 `execute_python` 落盘），随后只把真实存在的 `file_path` 传给 `spatial_interpolation`。
 
-当 `spatial_interpolation` 返回 `data_id not found` 时，说明传入 ID 不在 DataRegistry 索引中。此时不要反复使用同一个 ID 重试；应回到上一步创建或查找真实点位资产，再重新调用插值工具。插值成功后，地图渲染必须使用返回结果中的 `surface.data_id` 创建 `visual_interaction interpolation-layer`，而不是使用原始点位资产或手工推测的插值 ID。
+当 `spatial_interpolation` 返回 `file_path not found` 时，说明传入路径不存在或不在会话数据目录内。此时不要反复使用同一个路径重试；应回到上一步创建真实点位数据文件，再重新调用插值工具。插值成功后，地图渲染必须使用返回结果中的 `surface.file_path` 创建 `visual_interaction interpolation-layer`，而不是使用原始点位数据文件或手工推测的路径。
 
 ## spec 示例
 
 ```json
 {
-  "data_id": "station_concentration_asset:v1:...",
+  "file_path": "<会话点位数据文件路径>",
   "lon": "longitude",
   "lat": "latitude",
   "value": "pm25",
@@ -60,7 +60,7 @@
 
 ## 字段说明
 
-- `data_id`：DataRegistry 数据资产 ID。
+- `file_path`：已存在的会话数据文件路径（点位记录列表）。
 - `lon` / `lat`：经度、纬度字段名。
 - `value`：浓度字段名，必须是可转成数字的值。
 - `pollutant`：污染物名称，用于输出标题和资产元数据。
@@ -83,11 +83,11 @@
 
 `spatial_interpolation` 成功后通常返回：
 
-- `outputs[id="grid"]`：插值网格点资产，适合后续分析或表格检查。
-- `outputs[id="surface"]`：插值渲染面资产，适合用 `visual_interaction interpolation-layer` 作为地图主图层。
-- `outputs[id="contours"]`：等值线资产，适合用 `visual_interaction line-layer` 作为可选叠加层。
+- `outputs[id="grid"]`：插值网格点数据文件，适合后续分析或表格检查。
+- `outputs[id="surface"]`：插值渲染面数据文件，适合用 `visual_interaction interpolation-layer` 作为地图主图层。
+- `outputs[id="contours"]`：等值线数据文件，适合用 `visual_interaction line-layer` 作为可选叠加层。
 
-不要把 `grid` 点资产或单独的 `contours` 等值线当成最终地图插值图层。用户要求“在地图上新增插值分析图层”时，应使用 `surface.data_id` 创建 `interpolation-layer`，并等待前端回执。
+不要把 `grid` 点数据或单独的 `contours` 等值线当成最终地图插值图层。用户要求“在地图上新增插值分析图层”时，应使用 `surface.file_path` 创建 `interpolation-layer`，并等待前端回执。
 
 ## 结果校验
 

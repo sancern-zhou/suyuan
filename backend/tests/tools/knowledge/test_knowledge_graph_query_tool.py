@@ -58,3 +58,19 @@ async def test_tool_requires_explicit_knowledge_base_selection():
 
     assert result["success"] is False
     assert result["data"]["error"] == "missing_knowledge_base_ids"
+
+
+@pytest.mark.asyncio
+async def test_no_matching_chunks_is_a_completed_search(monkeypatch):
+    service = _FakeService()
+
+    async def search(**kwargs):
+        return []
+
+    monkeypatch.setattr(service, "search", search)
+    result = await KnowledgeGraphQueryTool(service=service).execute(
+        query="臭氧", knowledge_base_ids=["kb1"],
+    )
+
+    assert (result["status"], result["success"]) == ("empty", True)
+    assert result["data"]["chunks"] == []

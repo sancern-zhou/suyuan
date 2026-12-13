@@ -1,14 +1,27 @@
 import asyncio
+import json
 
 from app.agent.tool_adapter import call_llm_tool
-from app.services.data_registry import data_registry
 from app.tools.gisctl.tool import execute_gisctl
 
 
-def test_execute_gisctl_map_spec_point_layer():
-    data_registry.register_dataset(
-        "map_layer_test",
-        "v1",
+def _write_session_file(tmp_path, monkeypatch, records, filename="layer_source.json") -> str:
+    """Seed a session data file under an isolated data root and return its absolute path."""
+    from config.settings import settings
+
+    data_root = tmp_path / "data_registry"
+    data_root.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(settings, "data_registry_dir", str(data_root))
+
+    file_path = data_root / filename
+    file_path.write_text(json.dumps(records, ensure_ascii=False), encoding="utf-8")
+    return str(file_path)
+
+
+def test_execute_gisctl_map_spec_point_layer(tmp_path, monkeypatch):
+    file_path = _write_session_file(
+        tmp_path,
+        monkeypatch,
         [
             {
                 "station_name": "测试站点",
@@ -18,7 +31,6 @@ def test_execute_gisctl_map_spec_point_layer():
                 "pm25": 38,
             }
         ],
-        data_id="map_layer_test:v1:pm25",
     )
 
     result = execute_gisctl(
@@ -26,7 +38,7 @@ def test_execute_gisctl_map_spec_point_layer():
             "family": "map-spec",
             "action": "create",
             "kind": "point-layer",
-            "data_id": "map_layer_test:v1:pm25",
+            "file_path": file_path,
             "layer_id": "turn_12_pm25_high",
             "name": "PM2.5 high stations",
             "lon": "longitude",
@@ -46,13 +58,13 @@ def test_execute_gisctl_map_spec_point_layer():
     assert result["metadata"]["map_program"]["state"]["layers"][0]["id"] == "turn_12_pm25_high"
 
 
-def test_execute_gisctl_rejects_unknown_point_layer_data_id():
+def test_execute_gisctl_rejects_missing_point_layer_file_path():
     result = execute_gisctl(
         {
             "family": "map-spec",
             "action": "create",
             "kind": "point-layer",
-            "data_id": "gd_stations",
+            "file_path": "sessions/agent_session_demo/data/gd_stations.json",
             "layer_id": "stations",
             "name": "站点图层",
             "lon": "longitude",
@@ -108,10 +120,10 @@ def test_execute_gisctl_map_spec_dashboard_layer_visibility():
     assert result["data"]["map_program"] == program
 
 
-def test_execute_gisctl_map_spec_polygon_layer():
-    data_registry.register_dataset(
-        "spatial_polygon_asset",
-        "v1",
+def test_execute_gisctl_map_spec_polygon_layer(tmp_path, monkeypatch):
+    file_path = _write_session_file(
+        tmp_path,
+        monkeypatch,
         [
             {
                 "name": "花都师范 3km 缓冲区",
@@ -126,7 +138,7 @@ def test_execute_gisctl_map_spec_polygon_layer():
                 },
             }
         ],
-        data_id="spatial_polygon_asset:v1:test_buffer",
+        filename="buffer_polygon.json",
     )
 
     result = execute_gisctl(
@@ -134,7 +146,7 @@ def test_execute_gisctl_map_spec_polygon_layer():
             "family": "map-spec",
             "action": "create",
             "kind": "polygon-layer",
-            "data_id": "spatial_polygon_asset:v1:test_buffer",
+            "file_path": file_path,
             "layer_id": "huadu_buffer_3km",
             "name": "花都师范 3km 缓冲区",
             "fill_color": "#2f80ed",
@@ -154,10 +166,10 @@ def test_execute_gisctl_map_spec_polygon_layer():
     assert layer["style"]["fill_opacity"] == 0.18
 
 
-def test_execute_gisctl_map_spec_line_layer_for_interpolation_contours():
-    data_registry.register_dataset(
-        "contour_line_asset",
-        "v1",
+def test_execute_gisctl_map_spec_line_layer_for_interpolation_contours(tmp_path, monkeypatch):
+    file_path = _write_session_file(
+        tmp_path,
+        monkeypatch,
         [
             {
                 "level": 35.0,
@@ -171,7 +183,7 @@ def test_execute_gisctl_map_spec_line_layer_for_interpolation_contours():
                 },
             }
         ],
-        data_id="contour_line_asset:v1:test_pm25_contours",
+        filename="pm25_contours.json",
     )
 
     result = execute_gisctl(
@@ -179,7 +191,7 @@ def test_execute_gisctl_map_spec_line_layer_for_interpolation_contours():
             "family": "map-spec",
             "action": "create",
             "kind": "line-layer",
-            "data_id": "contour_line_asset:v1:test_pm25_contours",
+            "file_path": file_path,
             "layer_id": "pm25_interpolation_contours",
             "name": "PM2.5 插值等值线",
             "stroke_color": "#d7191c",
@@ -198,10 +210,10 @@ def test_execute_gisctl_map_spec_line_layer_for_interpolation_contours():
     assert layer["style"]["stroke_weight"] == 2
 
 
-def test_execute_gisctl_map_spec_interpolation_layer_for_surface_asset():
-    data_registry.register_dataset(
-        "interpolation_surface_asset",
-        "v1",
+def test_execute_gisctl_map_spec_interpolation_layer_for_surface_asset(tmp_path, monkeypatch):
+    file_path = _write_session_file(
+        tmp_path,
+        monkeypatch,
         [
             {
                 "value": 35.0,
@@ -219,7 +231,7 @@ def test_execute_gisctl_map_spec_interpolation_layer_for_surface_asset():
                 },
             }
         ],
-        data_id="interpolation_surface_asset:v1:test_pm25_surface",
+        filename="pm25_surface.json",
     )
 
     result = execute_gisctl(
@@ -227,7 +239,7 @@ def test_execute_gisctl_map_spec_interpolation_layer_for_surface_asset():
             "family": "map-spec",
             "action": "create",
             "kind": "interpolation-layer",
-            "data_id": "interpolation_surface_asset:v1:test_pm25_surface",
+            "file_path": file_path,
             "layer_id": "pm25_interpolation_surface",
             "name": "PM2.5 插值渲染",
             "fit_bounds": True,

@@ -483,6 +483,26 @@ class AssistantPageContext(BaseModel):
         return self
 
 
+class WorkbenchView(BaseModel):
+    """Untrusted UI selection. Never used to authorize business operations."""
+
+    model_config = ConfigDict(extra="forbid")
+    instance: str = Field(pattern=r"^[a-f0-9-]{16,64}$")
+    revision: int = Field(ge=0)
+    version: str = Field(max_length=100)
+    selection: str = Field(max_length=300)
+    window: str = Field(max_length=100)
+    nodes: list[str] = Field(max_length=24)
+    following: bool
+    receipt: str = Field(default="", max_length=600)
+
+    @model_validator(mode="after")
+    def bounded_nodes(self):
+        if any(len(node) > 180 for node in self.nodes):
+            raise ValueError("oversized workbench node")
+        return self
+
+
 class WorkItemContext(BaseModel):
     """场景工作台对话浮窗随提问提交的当前工作项事实。
 
@@ -492,6 +512,7 @@ class WorkItemContext(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    view: Optional[WorkbenchView] = None
     workbench_id: str = Field(min_length=1, max_length=64)
     workbench_title: Optional[str] = Field(default=None, min_length=1, max_length=100)
     kind: Optional[str] = Field(default=None, min_length=1, max_length=32)
@@ -505,7 +526,7 @@ class WorkItemContext(BaseModel):
     def strip_fields(self) -> "WorkItemContext":
         for field in type(self).model_fields:
             value = getattr(self, field)
-            if value is None:
+            if not isinstance(value, str):
                 continue
             stripped = value.strip()
             if not stripped:
@@ -1664,6 +1685,8 @@ async def analyze_stream(
                             saved = await session_manager.append_session_transcript(session)
                             if not saved:
                                 raise RuntimeError("complete_transcript_save_failed")
+                            if actual_session_id not in agent._session_store:
+                                agent._session_store[actual_session_id] = {"last_used": datetime.utcnow()}
                             agent._session_store[actual_session_id]["display_history_persisted"] = True
                             await run_ownership_registry.complete(actual_session_id, event_run_id)
                         elif event["type"] in ["incomplete", "fatal_error", "interrupted"]:
