@@ -6,12 +6,24 @@ import json
 import re
 from typing import Any
 
-from app.services.ops_audit.config import load_low_value_remarks
+from app.services.ops_audit.config import (
+    load_low_value_remarks,
+    load_no_device_clear_situations,
+    load_pm_sample_tube_temp_excluded_model_patterns,
+)
 from app.services.ops_audit.models import Issue
 from app.services.ops_audit.rules.base import add_issue
 
 RULE_ID = "RF_ABNORMAL_VALUE_NO_REMARK"
 LOW_VALUE_REMARKS = load_low_value_remarks()
+PM_TUBE_TEMP_EXCLUDED_MODEL_PATTERNS = load_pm_sample_tube_temp_excluded_model_patterns()
+
+
+def _pm_tube_temp_device_excluded(device_model: str) -> bool:
+    text = str(device_model or "").strip().lower()
+    if not text:
+        return False
+    return any(pattern in text for pattern in PM_TUBE_TEMP_EXCLUDED_MODEL_PATTERNS)
 TRIGGER_RULE_IDS = {
     "RF_RANGE_OUT_OF_SPEC",
     "RF_RANGE_VALUE_MISSING",
@@ -130,6 +142,10 @@ def _check_other_device_no_device_remark(
         if not _is_unclear_no_device_value(model):
             continue
         situation = str(form.get(situation_field) or "").strip()
+        if _situation_clearly_states_no_device(situation, model):
+            # 说明字段已写明无此设备（"无此设备/站点无该设备"等），不再是"说明不清"。
+            # 20261207 批次实证：98 条候选的说明 100% 为无设备类表述、语义复核全部清除。
+            continue
         violations.append(
             {
                 "label": label,
@@ -159,13 +175,40 @@ def _check_other_device_no_device_remark(
     )
 
 
+def _situation_clearly_states_no_device(situation: str, model_value: str = "") -> bool:
+    """说明字段写明无此设备即视为说明清晰，不再产生"说明不清"候选。
+
+    口径与语义复核器的确定性判定一致："暂无"只在型号字段明确填"无"类标记时
+    才算说明清晰（型号是占位符"/"时"暂无"解释不了缺型号，仍需复核）；
+    含故障/异常类字样的说明不是"无设备"，保留候选交复核。
+    """
+    text = str(situation or "").strip()
+    if not text:
+        return False
+    normalized = text.replace(" ", "").replace("\u3000", "")
+    exact, contains, fault_markers = load_no_device_clear_situations()
+    if normalized in exact:
+        return True
+    if normalized == "暂无":
+        explicit = {"无", "无设备", "无此设备", "无该设备", "无对应设备", "未配置", "未安装", "不适用"}
+        return str(model_value or "").strip() in explicit
+    if any(marker in normalized for marker in contains):
+        return not any(fault in normalized for fault in fault_markers)
+    return False
+
+
 def _check_pm_sample_tube_temperature(
     order: dict[str, Any],
-    table: str,
+    table: dict[str, Any],
     form: dict[str, Any],
     issues: list[Issue],
     emitted: set[tuple[str, str]],
 ) -> None:
+    device_model = str(form.get("DEVICEMODEL") or "").strip()
+    if _pm_tube_temp_device_excluded(device_model):
+        # BAM-1020 / Met One 1020 系列无采样管温度显示（表单字段说明实证），
+        # 按通用口径判"未填/异常"属结构性误报，不发射候选。
+        return
     value = form.get("AIRTEMPVALUE")
     status = str(form.get("AIRTEMPISNORMAL") or "").strip()
     number = _num(value)
