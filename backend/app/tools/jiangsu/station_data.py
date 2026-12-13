@@ -11,7 +11,12 @@ import structlog
 
 from app.tools.base.tool_interface import LLMTool, ToolCategory
 from app.tools.jiangsu.result_filter import compact_air_quality_records, externalize_compact_records
-from app.tools.jiangsu.station_type import filter_station_rows, normalize_station_type
+from app.tools.jiangsu.station_type import (
+    close_directory_names,
+    directory_name_hit,
+    filter_station_rows,
+    normalize_station_type,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -452,11 +457,21 @@ class JiangsuStationDataTool(LLMTool):
         def normalise(value: Any) -> str:
             return str(value or "").strip().replace(" ", "").rstrip("省市区县")
 
+        def unmatched(name: str, fields: tuple[str, ...], suffix: str = "") -> ValueError:
+            # rows 已按站点类型过滤：先对照全量目录分清“目录里没有”还是“有但不是该类型”，
+            # 前者给相近名称，模型下一步即可改对。
+            directory = self._station_directory or []
+            if directory_name_hit(directory, name, fields):
+                return ValueError(f"“{name}”不是{effective_type}站点，尚未查询")
+            close = close_directory_names(directory, name, fields)
+            hint = f"目录中有相近名称：{'、'.join(close)}" if close else "目录中没有相近名称"
+            return ValueError(f"未在江苏站点目录中找到“{name}”{suffix}，尚未查询。{hint}")
+
         codes = list(direct)
         for name in station_names or []:
             matches = [str(row["stationCode"]) for row in rows if normalise(row.get("positionName")) == normalise(name)]
             if not matches:
-                raise ValueError(f"未在江苏站点目录中找到“{name}”")
+                raise unmatched(name, ("positionName",))
             codes.extend(matches)
         for city in city_names or []:
             if self._is_province_name(city):
@@ -464,7 +479,7 @@ class JiangsuStationDataTool(LLMTool):
             else:
                 matches = [str(row["stationCode"]) for row in rows if normalise(city) == normalise(row.get("cityName"))]
             if not matches:
-                raise ValueError(f"未在江苏站点目录中找到“{city}”下辖站点")
+                raise unmatched(city, ("cityName",), "下辖站点")
             codes.extend(matches)
         for district in district_names or []:
             requested = normalise(district)
@@ -479,7 +494,7 @@ class JiangsuStationDataTool(LLMTool):
                 or requested == normalise(row.get("cityName")) + normalise(row.get("districtName"))
             ]
             if not matches:
-                raise ValueError(f"未在江苏站点目录中找到“{district}”下辖站点")
+                raise unmatched(district, ("districtName",), "下辖站点")
             codes.extend(matches)
         return list(dict.fromkeys(codes))
 

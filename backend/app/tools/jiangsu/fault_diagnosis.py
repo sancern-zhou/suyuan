@@ -25,6 +25,7 @@ from app.tools.jiangsu.review_evidence import (
     pollutant_points,
 )
 from app.tools.jiangsu.station_data import JiangsuStationDataTool
+from app.tools.jiangsu.station_type import close_directory_names
 from app.tools.resource_declarations import (
     data_file_resource,
     derivative_file,
@@ -1245,7 +1246,15 @@ class JiangsuFaultWorkOrdersTool(LLMTool):
         ]
         if not matches:
             location = "-".join(part for part in (city_name, district_name, station_name) if part)
-            raise ValueError(f"未在江苏站点目录中找到“{location}”")
+            # 目录已在手上：给出相近名称，模型下一步即可改对；没有相近名称时只陈述事实。
+            if station_name:
+                close = close_directory_names(rows, station_name, ("positionName", "stationName"))
+            elif district_name:
+                close = close_directory_names(rows, district_name, ("districtName",))
+            else:
+                close = close_directory_names(rows, city_name or "", ("cityName",))
+            hint = f"目录中有相近名称：{'、'.join(close)}" if close else "目录中没有相近名称"
+            raise ValueError(f"未在江苏站点目录中找到“{location}”，尚未查询。{hint}")
         resolved = []
         for row in matches:
             unique_code = row.get("uniqueCode") or row.get("UniqueCode")
