@@ -486,7 +486,7 @@ def _convert_to_standard_format(result: Dict[str, Any], tool_name: str, executio
                 status = result.get("status", "failed")
             else:
                 # 根据 status 推断
-                success = (status == "success")
+                success = status in ("success", "partial", "empty")
 
         # 处理数据字段
         data = result.get("data")
