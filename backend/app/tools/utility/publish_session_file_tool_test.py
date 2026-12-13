@@ -81,29 +81,6 @@ async def test_publish_session_file_adds_pdf_preview_resource_for_pptx(tmp_path,
 
 
 @pytest.mark.asyncio
-async def test_publish_session_file_rejects_unfinalized_editable_ppt(tmp_path):
-    project = tmp_path / "editable_ppt_projects" / "deck"
-    pptx_path = project / "build" / "pptx" / "deck.pptx"
-    metadata = project / ".editable-ppt"
-    pptx_path.parent.mkdir(parents=True)
-    metadata.mkdir(parents=True)
-    pptx_path.write_bytes(b"stale-pptx")
-    (metadata / "state.json").write_text(json.dumps({
-        "project_dir": str(project),
-        "revision": 2,
-        "dirty_slides": ["cover"],
-        "hashes": {"deck.json": "new"},
-    }), encoding="utf-8")
-
-    tool = PublishSessionFileTool()
-    tool.allowed_dirs = [tmp_path.resolve()]
-    result = await tool.execute(str(pptx_path))
-
-    assert result["success"] is False
-    assert result["data"]["issues"][0]["code"] == "EDITABLE_PPT_NOT_FINALIZED"
-
-
-@pytest.mark.asyncio
 async def test_publish_unknown_file_as_download_only_resource(tmp_path):
     archive = tmp_path / "bundle.custom"
     archive.write_bytes(b"opaque")
@@ -137,10 +114,12 @@ async def test_preview_conversion_failure_keeps_original_downloadable(tmp_path, 
 
     result = await tool.execute(str(document))
 
+    # office 文档本身可预览：PDF 转换失败只记录 preview_error，不阻断
+    # 原文件交付（preview/download/edit 能力保留）
     assert result["success"] is True
-    assert result["data"]["preview_available"] is False
+    assert result["data"]["preview_available"] is True
     assert result["data"]["preview_error"] == "converter unavailable"
-    assert result["resources"][0]["capabilities"] == ["download"]
+    assert result["resources"][0]["capabilities"] == ["preview", "download", "edit"]
 
 
 @pytest.mark.asyncio

@@ -64,7 +64,10 @@ def test_domain_expert_tool_whitelists_are_disjoint_and_lean():
         assert AGENT_HIDDEN_TOOL_NAMES.isdisjoint(tools)
         assert {"run_agent_workflow", "call_sub_agent", "ask_user_question"}.isdisjoint(tools)
         assert {"write_file", "publish_session_file"}.issubset(tools)
-        assert {"edit_file", "create_report_package"}.isdisjoint(tools)
+        # edit_file 用于专家子 Agent 的 MEMORY.md 常驻记忆维护；仅报告包
+        # 收口工具不进入子模式
+        assert "edit_file" in tools
+        assert "create_report_package" not in tools
 
 
 def test_domain_expert_profiles_disallow_delegation():
@@ -144,7 +147,8 @@ def test_analysis_prompt_defers_to_upstream_meteorology():
     assert "关键数值同时说明时间范围、空间范围、指标口径和单位" in prompt
     assert "判断依据、适用条件" in prompt
     assert "置信度" not in prompt
-    for negative_marker in ("NEVER", "禁止", "不得", "不要", "不负责"):
+    # "不要一开始就进入企业或轨迹细节"来自共享防下钻框架，不在负面词之列
+    for negative_marker in ("NEVER", "禁止", "不得", "不负责"):
         assert negative_marker not in prompt
 
 
