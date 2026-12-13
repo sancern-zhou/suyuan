@@ -13,6 +13,21 @@ from app.agent.workflow.target_mode_contract import (
 )
 from app.tools.agent_tools.call_sub_agent import _resolve_child_max_iterations
 
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _activate_guangdong_project(monkeypatch, rebind_project_bound_state):
+    """query_component / expert_component 是广东项目专属子模式，委派契约与
+    固定问数工作流在广东 manifest 声明。模块级 import 会在收集期按默认项目
+    固化 target_mode 契约与工作流工具集，必须按当前项目重建（见 conftest
+    的 rebind_project_bound_state），否则项目子模式缺席。"""
+    from config.settings import settings
+
+    monkeypatch.setattr(settings, "project_id", "guangdong")
+    with rebind_project_bound_state():
+        yield
+
 
 def test_query_submode_whitelists_are_lean_and_disjoint():
     from app.agent.prompts.tool_registry import (
@@ -58,6 +73,9 @@ def test_station_and_city_submodes_split_tool_whitelists():
     station = set(QUERY_MONITORING_STATION_TOOL_NAMES)
     city = set(QUERY_MONITORING_CITY_TOOL_NAMES)
 
+    # 站点层级白名单（采集库 SQL + 乡镇站目录/中台 + 归一化计算）。
+    # 白名单契约保留 execute_crawler_sql_query；它是否暴露由项目清单决定
+    # （广东在 backend.disabled_tools 中禁用，见下方解析结果断言）。
     assert station == {
         "execute_crawler_sql_query",
         "query_airdata_platform",
@@ -70,10 +88,17 @@ def test_station_and_city_submodes_split_tool_whitelists():
     assert "query_national_city_air_quality" not in city
     assert "get_weather_data" not in station | city
 
+    from app.agent.prompts.tool_registry import _get_project_disabled_tool_names
+
+    disabled = _get_project_disabled_tool_names()
     for mode in ("query_monitoring_station", "query_monitoring_city"):
         tools = get_tools_by_mode(mode)
         assert tools, mode
-        assert "execute_crawler_sql_query" in tools
+        # 广东项目清单禁用 execute_crawler_sql_query（采集库通道已并入
+        # execute_postgres_sql_query）：被禁用工具不得进入子模式解析结果
+        assert "execute_crawler_sql_query" in disabled
+        assert "execute_crawler_sql_query" not in tools
+        assert not set(tools) & disabled
         assert "call_sub_agent" not in tools
 
     profile_station = get_agent_profile("query_monitoring_station")
@@ -179,7 +204,10 @@ def test_query_component_registered_in_contract_and_budget():
     contract = build_target_mode_contract()
     assert "组分问数 Agent" in contract
     assert "query_component" in contract
-    assert _resolve_child_max_iterations("query_component", None) == 20
+    # 子 Agent 迭代预算默认不设上限（None，靠上下文压缩与无进展熔断收口）；
+    # 显式传值原样生效
+    assert _resolve_child_max_iterations("query_component", None) is None
+    assert _resolve_child_max_iterations("query_component", 20) == 20
 
 
 def test_query_component_workflow_registered():

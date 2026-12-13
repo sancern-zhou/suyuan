@@ -20,6 +20,7 @@ async def test_web_role_does_not_start_background_services(monkeypatch):
         return None
 
     monkeypatch.setattr(startup, "start_nacos", _noop_async)
+    monkeypatch.setattr(startup, "start_operation_access_policy", _noop_async)
     monkeypatch.setattr(
         startup,
         "initialize_tools_and_agents",
@@ -71,6 +72,7 @@ async def test_all_role_keeps_legacy_single_process_startup(monkeypatch):
         return None
 
     monkeypatch.setattr(startup, "start_nacos", _noop_async)
+    monkeypatch.setattr(startup, "start_operation_access_policy", _noop_async)
     monkeypatch.setattr(
         startup,
         "initialize_tools_and_agents",
@@ -127,6 +129,7 @@ async def test_worker_role_starts_internal_social_worker_api(monkeypatch):
         return None
 
     monkeypatch.setattr(startup, "start_nacos", _noop_async)
+    monkeypatch.setattr(startup, "start_operation_access_policy", _noop_async)
     monkeypatch.setattr(
         startup,
         "initialize_tools_and_agents",

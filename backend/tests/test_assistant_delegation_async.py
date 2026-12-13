@@ -12,6 +12,31 @@ from app.social.assistant_request import (
     begin_assistant_request,
     end_assistant_request,
 )
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _clear_wakeup_drain_tasks():
+    """本文件通过终态回调间接触发后台唤醒（assistant_wakeup._DRAIN_TASKS）。
+
+    _DRAIN_TASKS 是模块级全局集合：用例结束后若留下任务，会绑定到已经关闭的
+    事件循环，让后续用例（如 test_assistant_delegation_wakeup）的
+    "无待处理 drain 任务"断言失败。这里统一回收。
+    """
+    from app.social import assistant_wakeup
+
+    yield
+    for task in list(assistant_wakeup._DRAIN_TASKS):
+        try:
+            task.cancel()
+        except RuntimeError:
+            pass
+    assistant_wakeup._DRAIN_TASKS.clear()
+    assistant_wakeup._PENDING_WAKES.clear()
+    assistant_wakeup._DRAINING.clear()
+    assistant_wakeup._DELIVERY_FAILURES.clear()
+
+
 from app.social.assistant_runs import (
     TERMINAL,
     AssistantRunService,

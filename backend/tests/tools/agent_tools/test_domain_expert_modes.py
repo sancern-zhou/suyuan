@@ -7,6 +7,18 @@ from app.agent.prompts.expert_prompt import (
     build_expert_meteorology_prompt,
     build_expert_prompt,
 )
+
+
+@pytest.fixture(autouse=True)
+def _activate_guangdong_project(monkeypatch, rebind_project_bound_state):
+    """expert_component 是广东项目专属子模式，契约在广东 manifest 声明。
+    模块级 import 会在收集期按默认项目固化 target_mode 契约，必须按当前
+    项目重建（见 conftest 的 rebind_project_bound_state）。"""
+    from config.settings import settings
+
+    monkeypatch.setattr(settings, "project_id", "guangdong")
+    with rebind_project_bound_state():
+        yield
 from app.agent.prompts.tool_registry import (
     AGENT_HIDDEN_TOOL_NAMES,
     get_tools_by_mode,
