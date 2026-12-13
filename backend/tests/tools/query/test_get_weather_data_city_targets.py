@@ -213,8 +213,39 @@ async def test_jiangsu_observed_district_name_queries_only_the_district(monkeypa
     )
 
     assert result["status"] == "empty"
+    # 零行是合法结果，不是失败
+    assert result["success"] is True
     assert result["metadata"]["resolved_districts"] == ["江宁区"]
     assert result["metadata"]["station_count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_jiangsu_observed_unresolved_area_is_failed_without_claiming_zero_rows(monkeypatch):
+    """行政区解析不到属于未能查询：failed，不能表达成零行。"""
+    from config.settings import settings
+
+    tool = GetWeatherDataTool()
+    monkeypatch.setattr(settings, "project_id", "jiangsu-ops")
+
+    async def fake_targets(*, city_names, district_names):
+        return []
+
+    async def fake_data(**kwargs):
+        return []
+
+    monkeypatch.setattr(tool.jiangsu_nmc_repo, "get_area_targets", fake_targets)
+    monkeypatch.setattr(tool.jiangsu_nmc_repo, "get_area_observed_data", fake_data)
+
+    result = await tool.execute(
+        context=None,
+        data_type="observed",
+        city="不存在市",
+        start_time="2026-08-13T00:00:00",
+        end_time="2026-08-13T23:59:59",
+    )
+
+    assert (result["status"], result["success"]) == ("failed", False)
+    assert "无法查询" in result["summary"]
 
 
 @pytest.mark.asyncio

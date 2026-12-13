@@ -196,6 +196,37 @@ async def test_station_alarm_logs_keeps_partial_results_when_one_station_fails(m
     assert result["success"] is True
     assert result["metadata"]["failed_station_count"] == 1
     assert result["metadata"]["record_count"] == 1
+    # 部分站点失败是 partial：失败站点的结果未知，不能计为零
+    assert result["status"] == "partial"
+    assert len(result["metadata"]["failed_stations"]) == 1
+    assert "结果未知，未计为零" in result["summary"]
+
+
+@pytest.mark.asyncio
+async def test_station_alarm_logs_all_stations_failed_is_failed_not_empty(monkeypatch):
+    async def fake_ods(sql, *args):
+        if "dim_station" in sql:
+            return [{"station_name": "测试站"}]
+        raise ValueError("站点无本地告警分片表")
+
+    monkeypatch.setattr("app.tools.jiangsu.fault_diagnosis._ods_rows", fake_ods)
+    result = await JiangsuStationAlarmLogsTool().execute(station_codes=["1001A"])
+
+    assert (result["status"], result["success"], result["data"]) == ("failed", False, None)
+    assert "站点无本地告警分片表" in result["error"]
+
+
+@pytest.mark.asyncio
+async def test_station_alarm_logs_no_alarms_is_empty_not_failure(monkeypatch):
+    async def fake_ods(sql, *args):
+        if "dim_station" in sql:
+            return [{"station_name": "测试站"}]
+        return []
+
+    monkeypatch.setattr("app.tools.jiangsu.fault_diagnosis._ods_rows", fake_ods)
+    result = await JiangsuStationAlarmLogsTool().execute(station_codes=["1001A"])
+
+    assert (result["status"], result["success"]) == ("empty", True)
 
 
 @pytest.mark.asyncio
@@ -708,8 +739,8 @@ async def test_fault_work_order_detail_never_substitutes_another_order(monkeypat
     monkeypatch.setattr("app.tools.jiangsu.fault_diagnosis._JiangsuAuthenticatedApi.get", fake_get)
     result = await JiangsuFaultWorkOrderDetailTool().execute(working_order_code="WO-EXACT")
 
-    assert result["success"] is False
-    assert result["data"] == []
+    # 详单未取得是执行失败：不返回空列表冒充“零行”，也不拿其他工单顶替
+    assert (result["status"], result["success"], result["data"]) == ("failed", False, None)
     assert "未使用其他工单替代" in result["summary"]
 
 
@@ -1588,6 +1619,33 @@ async def test_auto_inspection_queries_direct_station_list_concurrently(monkeypa
     assert sorted(inspected_station_ids) == ["U1", "U2"]
     assert max_active == 2
     assert "并发巡检 2 个站点" in result["summary"]
+
+
+@pytest.mark.asyncio
+async def test_auto_inspection_all_stations_failed_is_failed_not_empty(monkeypatch):
+    """全部站点都未返回巡检结果是执行失败，不能标成空结果。"""
+    async def fake_get(self, path, params):
+        return {"success": True, "result": [
+            {"positionName": "站点甲", "cityName": "南京市", "stationCode": "1001A", "uniqueCode": "U1"},
+        ]}
+
+    async def fake_post(self, path, payload):
+        return {"success": False}
+
+    async def fake_air_snapshot(station_code):
+        return {}
+
+    async def fake_environment_snapshot(unique_code):
+        raise ValueError("环境快照不可用")
+
+    monkeypatch.setattr("app.tools.jiangsu.fault_diagnosis._JiangsuAuthenticatedApi.get", fake_get)
+    monkeypatch.setattr("app.tools.jiangsu.fault_diagnosis._JiangsuAuthenticatedApi.post", fake_post)
+    monkeypatch.setattr("app.tools.jiangsu.fault_diagnosis._fetch_station_air_snapshot", fake_air_snapshot)
+    monkeypatch.setattr("app.tools.jiangsu.fault_diagnosis._fetch_environment_snapshot", fake_environment_snapshot)
+    result = await JiangsuAutoInspectionTool().execute(station_codes=["1001A"])
+
+    assert (result["status"], result["success"], result["data"]) == ("failed", False, None)
+    assert "站点甲" in result["error"]
 
 
 @pytest.mark.asyncio

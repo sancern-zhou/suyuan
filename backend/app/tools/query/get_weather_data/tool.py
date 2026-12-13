@@ -720,27 +720,27 @@ data_type="era5" 是历史兼容名称，不保证纯ERA5模型；数据来源�
         if record_count:
             status = "partial" if unresolved or no_data else "success"
             summary = (
-                f"[OK] 按行政区查询到 {len(station_ids)} 个 NMC 气象站的 "
+                f"已取得 {len(station_ids)} 个 NMC 气象站的 "
                 f"{record_count} 条观测数据"
             )
         elif targets:
             status = "empty"
-            summary = "[WARN] 已解析行政区及气象站，但指定时段没有观测数据"
+            summary = "已解析行政区及气象站，指定时段匹配 0 条观测数据"
         else:
             status = "failed"
-            summary = "[ERROR] 未找到所请求城市或区县的 NMC 气象站"
+            summary = "未找到所请求城市或区县的 NMC 气象站，无法查询"
         if unresolved_cities:
             summary += f"；未解析城市：{', '.join(unresolved_cities)}"
         if unresolved_districts:
             summary += f"；未解析区县：{', '.join(unresolved_districts)}"
         if no_data_cities:
-            summary += f"；无数据城市：{', '.join(no_data_cities)}"
+            summary += f"；匹配零行城市：{', '.join(no_data_cities)}"
         if no_data_districts:
-            summary += f"；无数据区县：{', '.join(no_data_districts)}"
+            summary += f"；匹配零行区县：{', '.join(no_data_districts)}"
 
         return {
             "status": status,
-            "success": bool(record_count),
+            "success": status != "failed",
             "data": inline_records,
             "file_path": saved_file_path,
             "data_complete": len(inline_records) == record_count,

@@ -217,10 +217,10 @@ class JiangsuStationDataTool(LLMTool):
             }
         except (ValueError, httpx.HTTPError) as exc:
             logger.warning("jiangsu_station_data_failed", error=str(exc), data_kind=data_kind)
-            return {"status": "failed", "success": False, "data": [], "summary": f"江苏站点数据查询失败：{exc}"}
+            return {"status": "failed", "success": False, "data": None, "summary": f"江苏站点数据查询失败：{exc}"}
         except Exception:
             logger.exception("jiangsu_station_data_unexpected_error", data_kind=data_kind)
-            return {"status": "failed", "success": False, "data": [], "summary": "江苏站点数据查询发生未预期错误。"}
+            return {"status": "failed", "success": False, "data": None, "summary": "江苏站点数据查询发生未预期错误。"}
 
     def _validate_agent_scope(
         self,

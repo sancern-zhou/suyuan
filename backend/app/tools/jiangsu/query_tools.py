@@ -263,7 +263,7 @@ class _JiangsuAreaDataTool(_JiangsuApiTool):
             }
         except (ValueError, httpx.HTTPError) as exc:
             logger.warning("jiangsu_area_data_failed", scope=self._SCOPE, error=str(exc))
-            return {"status": "failed", "success": False, "data": [], "summary": f"江苏数据查询失败：{exc}"}
+            return {"status": "failed", "success": False, "data": None, "summary": f"江苏数据查询失败：{exc}"}
 
 
 class JiangsuGeographyResolverTool(_JiangsuApiTool):
@@ -380,7 +380,7 @@ class JiangsuGeographyResolverTool(_JiangsuApiTool):
             }
         except (ValueError, httpx.HTTPError) as exc:
             logger.warning("jiangsu_geography_resolve_failed", error=str(exc))
-            return {"status": "failed", "success": False, "data": [], "summary": f"江苏行政区划解析失败：{exc}"}
+            return {"status": "failed", "success": False, "data": None, "summary": f"江苏行政区划解析失败：{exc}"}
 
 
 class JiangsuCityDataTool(_JiangsuAreaDataTool):
@@ -656,7 +656,7 @@ class JiangsuStatisticsTool(_JiangsuApiTool):
             }
         except (ValueError, httpx.HTTPError) as exc:
             logger.warning("jiangsu_statistics_failed", statistic_kind=statistic_kind, error=str(exc))
-            return {"status": "failed", "success": False, "data": [], "summary": f"江苏统计查询失败：{exc}"}
+            return {"status": "failed", "success": False, "data": None, "summary": f"江苏统计查询失败：{exc}"}
 
     async def _station_data_rate(
         self, context, codes: list[str], start_time: str, end_time: str, max_results: int,

@@ -102,7 +102,7 @@ class JiangsuAlarmRecordsTool(LLMTool):
                 return {
                     "status": "failed",
                     "success": False,
-                    "data": [],
+                    "data": None,
                     "summary": (
                         f"原始告警查询必须按站点名称查询，不支持 {banned} 整批查询；"
                         "请先用 execute_smart_event_sql_query 查询事件中心结构化事件"
@@ -113,7 +113,7 @@ class JiangsuAlarmRecordsTool(LLMTool):
             return {
                 "status": "failed",
                 "success": False,
-                "data": [],
+                "data": None,
                 "summary": (
                     "必须提供 station_name；请先用 execute_smart_event_sql_query 查询事件中心结构化事件，"
                     "必要时再按站点名称查询原始告警"
@@ -123,7 +123,7 @@ class JiangsuAlarmRecordsTool(LLMTool):
             resolved_codes = await self._resolve_station_name_codes(name)
         except (ValueError, httpx.HTTPError) as exc:
             logger.warning("jiangsu_alarm_station_resolve_failed", station_name=name, error=str(exc))
-            return {"status": "failed", "success": False, "data": [], "summary": f"江苏运维告警记录查询失败：{exc}"}
+            return {"status": "failed", "success": False, "data": None, "summary": f"江苏运维告警记录查询失败：{exc}"}
         return await self._query(
             station_codes=resolved_codes,
             station_name=name,
@@ -181,10 +181,10 @@ class JiangsuAlarmRecordsTool(LLMTool):
             )
         except (ValueError, httpx.HTTPError) as exc:
             logger.warning("jiangsu_alarm_records_pipeline_failed", error=str(exc))
-            return {"status": "failed", "success": False, "data": [], "summary": f"江苏运维告警记录查询失败：{exc}"}
+            return {"status": "failed", "success": False, "data": None, "summary": f"江苏运维告警记录查询失败：{exc}"}
         except Exception:
             logger.exception("jiangsu_alarm_records_pipeline_unexpected_error")
-            return {"status": "failed", "success": False, "data": [], "summary": "江苏运维告警记录查询发生未预期错误。"}
+            return {"status": "failed", "success": False, "data": None, "summary": "江苏运维告警记录查询发生未预期错误。"}
 
     async def _resolve_station_name_codes(self, station_name: str) -> list[str]:
         from app.tools.jiangsu.fault_diagnosis import _resolve_station_rows
@@ -275,10 +275,10 @@ class JiangsuAlarmRecordsTool(LLMTool):
             }
         except (ValueError, httpx.HTTPError) as exc:
             logger.warning("jiangsu_alarm_records_failed", error=str(exc))
-            return {"status": "failed", "success": False, "data": [], "summary": f"江苏运维告警记录查询失败：{exc}"}
+            return {"status": "failed", "success": False, "data": None, "summary": f"江苏运维告警记录查询失败：{exc}"}
         except Exception:
             logger.exception("jiangsu_alarm_records_unexpected_error")
-            return {"status": "failed", "success": False, "data": [], "summary": "江苏运维告警记录查询发生未预期错误。"}
+            return {"status": "failed", "success": False, "data": None, "summary": "江苏运维告警记录查询发生未预期错误。"}
 
     def _validate(
         self, station_codes, start_time, end_time, alarm_state, skip_count, max_result_count, sorting

@@ -803,7 +803,7 @@ class JiangsuAttendanceRecordsTool(_JiangsuOperationsTool):
             }
         except (ValueError, httpx.HTTPError) as exc:
             logger.warning("jiangsu_attendance_records_failed", error=str(exc))
-            return {"status": "failed", "success": False, "data": [], "summary": f"江苏运维人员签到记录查询失败：{exc}"}
+            return {"status": "failed", "success": False, "data": None, "summary": f"江苏运维人员签到记录查询失败：{exc}"}
 
     @staticmethod
     def _validate(start_time: str | None, end_time: str | None, skip_count: int, max_result_count: int) -> None:
@@ -869,7 +869,7 @@ class JiangsuStationDirectoryTool(_JiangsuOperationsTool):
             }
         except (ValueError, httpx.HTTPError) as exc:
             logger.warning("jiangsu_station_directory_failed", error=str(exc))
-            return {"status": "failed", "success": False, "data": [], "summary": f"江苏运维站点台账查询失败：{exc}"}
+            return {"status": "failed", "success": False, "data": None, "summary": f"江苏运维站点台账查询失败：{exc}"}
 
 class JiangsuWorkOrderTrackAnalysisTool(_JiangsuOperationsTool):
     """Deterministic monthly trajectory analysis; report-only, no writes."""
@@ -1115,7 +1115,7 @@ class JiangsuDoorAccessRecordsTool(LLMTool):
             return {
                 "status": "failed",
                 "success": False,
-                "data": [],
+                "data": None,
                 "summary": f"江苏站点门禁记录查询失败：{exc}",
             }
 
@@ -1286,7 +1286,7 @@ class JiangsuDeviceLedgerTool(_JiangsuOperationsTool):
             return {
                 "status": "failed",
                 "success": False,
-                "data": [],
+                "data": None,
                 "summary": f"江苏站点设备台账查询失败：{exc}",
             }
 
