@@ -75,7 +75,8 @@ class TestGlobTool:
         )
         assert result["success"] is True
         assert result["data"]["count"] == 1  # 只有顶层的 config.json
-        assert "config.json" in result["data"]["files"]
+        # files 返回项目相对路径，用子串匹配
+        assert any("config.json" in f for f in result["data"]["files"])
 
     # ------------------------------------------------------------------
     # 2. 递归搜索
@@ -151,8 +152,8 @@ class TestGlobTool:
             files_only=False
         )
         assert result["success"] is True
-        # 应该包含 subdir 目录
-        assert any("subdir" == f for f in result["data"]["files"])
+        # 应该包含 subdir 目录（files 为项目相对路径）
+        assert any(f.endswith("subdir") for f in result["data"]["files"])
 
     # ------------------------------------------------------------------
     # 5. limit 限制
@@ -220,7 +221,8 @@ class TestGlobTool:
             path="D:/溯源/nonexistent_path_xyz"
         )
         assert result["success"] is False
-        assert "不存在" in result["error"]
+        # 沙箱判定为越界路径时提示"路径无效"，项目内不存在才提示"不存在"
+        assert "不存在" in result["error"] or "路径无效" in result["error"]
 
     # ------------------------------------------------------------------
     # 9. 真实代码库搜索
@@ -230,19 +232,19 @@ class TestGlobTool:
     async def test_real_codebase_search(self, glob_tool):
         result = await glob_tool.execute(
             pattern="*_tool.py",
-            path="D:/溯源/backend/app/tools/utility"
+            path="backend/app/tools/utility"
         )
         assert result["success"] is True
-        assert result["data"]["count"] >= 4  # read, edit, grep, write, glob
+        assert result["data"]["count"] >= 4  # read, edit(v2), grep, write, glob 等
         files = result["data"]["files"]
         assert any("read_file_tool.py" in f for f in files)
-        assert any("edit_file_tool.py" in f for f in files)
+        assert any("write_file_tool.py" in f for f in files)
 
     @pytest.mark.asyncio
     async def test_recursive_real_search(self, glob_tool):
         result = await glob_tool.execute(
             pattern="**/*.json",
-            path="D:/溯源/backend/app",
+            path="backend/app",
             limit=10
         )
         assert result["success"] is True

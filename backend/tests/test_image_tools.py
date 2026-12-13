@@ -41,7 +41,7 @@ async def test_read_file_tool():
         path="README.md",
         encoding="utf-8"
     )
-    print(f"状态: {result['status']}")
+    print(f"状态: {'成功' if result.get('success') else '失败'}")
     print(f"摘要: {result.get('summary', 'N/A')}")
     if result.get('success'):
         data = result['data']
@@ -55,7 +55,7 @@ async def test_read_file_tool():
     result = await tool.execute(
         path="nonexistent_file.txt"
     )
-    print(f"状态: {result['status']}")
+    print(f"状态: {'成功' if result.get('success') else '失败'}")
     print(f"摘要: {result.get('summary', 'N/A')}")
 
     # 测试3：检查工具 schema
@@ -86,7 +86,7 @@ async def test_analyze_image_tool():
     result = await tool.execute(
         path="nonexistent_image.png"
     )
-    print(f"状态: {result['status']}")
+    print(f"状态: {'成功' if result.get('success') else '失败'}")
     print(f"摘要: {result.get('summary', 'N/A')}")
 
     # 测试3：创建测试图片并分析（如果有测试图片）
@@ -97,7 +97,7 @@ async def test_analyze_image_tool():
             path=str(test_image_path),
             operation="describe"
         )
-        print(f"状态: {result['status']}")
+        print(f"状态: {'成功' if result.get('success') else '失败'}")
         print(f"摘要: {result.get('summary', 'N/A')}")
         if result.get('success'):
             print(f"分析结果: {result['data']['analysis'][:200]}...")
@@ -124,7 +124,7 @@ async def test_integration():
 
     print(f"\n[步骤 1] 使用 ReadFile 读取图片")
     result = await read_tool.execute(path=str(test_image_path))
-    print(f"状态: {result['status']}")
+    print(f"状态: {'成功' if result.get('success') else '失败'}")
     if result.get('success'):
         print(f"文件类型: {result['data']['type']}")
         print(f"图片格式: {result['data']['format']}")
@@ -136,7 +136,7 @@ async def test_integration():
         path=str(test_image_path),
         operation="analyze"
     )
-    print(f"状态: {result['status']}")
+    print(f"状态: {'成功' if result.get('success') else '失败'}")
     if result.get('success'):
         print(f"操作类型: {result['data']['operation']}")
         print(f"分析结果: {result['data']['analysis'][:200]}...")
