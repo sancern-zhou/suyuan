@@ -460,7 +460,8 @@ def test_single_parameter_gap_at_cutoff_does_not_block_recovery(tmp_path):
 @pytest.mark.asyncio
 async def test_report_tool_publishes_word_and_pdf_to_session_catalog(tmp_path, monkeypatch):
     from app.services.station_operation_monitor import runtime, word
-    from app.tools.analysis.station_operation_daily.tool import StationOperationDailyTool
+    from app.tools import create_global_tool_registry
+    from app.project_config import load_project_context
     from app.agent.resources.runtime import persist_tool_result_resources
     from app.agent.resources.resource_service import SessionResourceService
     from app.scheduled_tasks.result_extraction import declared_file_paths
@@ -468,7 +469,7 @@ async def test_report_tool_publishes_word_and_pdf_to_session_catalog(tmp_path, m
     pdf=tmp_path/'日报.pdf';pdf.write_bytes(b'%PDF-1.4')
     monkeypatch.setattr(runtime,'generate_report',lambda **kwargs:{'success':True,'report_ready':True,'word_path':str(doc)})
     monkeypatch.setattr(word,'render_pdf_preview',lambda path:pdf)
-    result=await StationOperationDailyTool().execute()
+    result=await create_global_tool_registry(load_project_context("guangdong")).get_tool("station_operation_daily").execute()
     assert len(result['resources'])==2 and 'resources' not in result['data']
     service=SessionResourceService.in_memory()
     await persist_tool_result_resources(service,'report-session','report-run',
@@ -552,7 +553,7 @@ def test_fixed_template_rejects_extra_content(tmp_path):
 @pytest.mark.asyncio
 async def test_fixed_workflow_rejects_unapproved_arguments():
     from types import SimpleNamespace
-    from app.services.station_operation_monitor.workflow import run_daily_report
+    from app.project_config.extensions.guangdong.backend.workflows.station_operation import run_daily_report
     task=SimpleNamespace(workflow_args={'extra_paragraph':'自由发挥'})
     with pytest.raises(ValueError):
         await run_daily_report(task,SimpleNamespace())
@@ -692,7 +693,8 @@ def test_issue_serial_keeps_running_across_year_boundary():
 @pytest.mark.asyncio
 async def test_hourly_collect_workflow_skips_report_hour(monkeypatch):
     from types import SimpleNamespace
-    from app.services.station_operation_monitor import runtime, workflow
+    from app.services.station_operation_monitor import runtime
+    from app.project_config.extensions.guangdong.backend.workflows import station_operation as workflow
     calls=[]
     monkeypatch.setattr(runtime,'load_config',lambda:{'cfg':'test'})
     def fake_collect(config,now=None,**kwargs):
@@ -709,7 +711,8 @@ async def test_hourly_collect_workflow_skips_report_hour(monkeypatch):
 @pytest.mark.asyncio
 async def test_hourly_collect_workflow_fails_loudly_on_failed_slices(monkeypatch):
     from types import SimpleNamespace
-    from app.services.station_operation_monitor import runtime, workflow
+    from app.services.station_operation_monitor import runtime
+    from app.project_config.extensions.guangdong.backend.workflows import station_operation as workflow
     monkeypatch.setattr(runtime,'load_config',lambda:{})
     monkeypatch.setattr(runtime,'collect',lambda config,now=None,**kwargs:{
         'success':False,'successful_slices':10,'failed_slices':[{'city':'广州'},{'city':'珠海'}],
@@ -1214,3 +1217,14 @@ def test_baseline_is_backfilled_from_stored_cells(tmp_path):
                      source_factory=lambda cfg: PartialSource(cfg, keep=1))
     assert not result['success'], '回填后应识别出截断响应'
     assert store.expected_stations('primary', '宽市', now=BASE + timedelta(hours=7)) >= 8
+
+def test_station_workflows_are_registered_for_guangdong(monkeypatch):
+    from app.lifecycle.scheduled import register_project_workflow_handlers
+    from app.scheduled_tasks import workflow_tasks
+
+    registered = []
+    monkeypatch.setattr(workflow_tasks, "register_workflow_handler", lambda name, *args, **kwargs: registered.append(name))
+    register_project_workflow_handlers("default")
+    assert registered == []
+    register_project_workflow_handlers("guangdong")
+    assert registered == ["station_operation_daily_report", "station_operation_hourly_collect"]

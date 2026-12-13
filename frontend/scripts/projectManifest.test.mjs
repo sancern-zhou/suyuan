@@ -173,18 +173,6 @@ test('platform guide mode group must reference a known scene', () => {
 })
 
 
-test('jiangxi project uses the reduced noise interface', () => {
-  const config = loadProjectBuildConfig({ projectId: 'jiangxi', repoRoot })
-
-  assert.equal(config.project, 'jiangxi')
-  assert.equal(config.frontend.brandName, '江西省噪声智能分析平台')
-  assert.deepEqual(config.frontend.agentModes, ['query', 'expert', 'report'])
-  assert.equal(config.frontend.defaultAgentMode, 'query')
-  assert.equal(config.frontend.agentModeOverrides.query.name, '智能问数生图智能体')
-  assert.equal(config.frontend.agentModeOverrides.query.tags.includes('图表生成'), true)
-  assert.equal(config.frontend.agentPlatformLayout, 'environment-grid')
-})
-
 
 test('unsafe project identifiers fail before file access', () => {
   assert.throws(

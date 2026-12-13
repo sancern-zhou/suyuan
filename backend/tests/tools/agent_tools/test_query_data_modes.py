@@ -1,7 +1,7 @@
 """报告 DAG 问数子模式（query_monitoring / query_forecast / query_component）：工具、提示词与契约守卫。"""
 
+from app.project_config.extensions.guangdong.backend.prompts import build_query_component_prompt
 from app.agent.prompts.query_data_prompt import (
-    build_query_component_prompt,
     build_query_forecast_prompt,
     build_query_monitoring_prompt,
 )

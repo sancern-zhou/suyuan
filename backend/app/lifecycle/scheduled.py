@@ -23,17 +23,11 @@ def register_project_workflow_handlers(project: str) -> None:
     ``execute_workflow_task``; scenario functions that expose keyword-only
     parameters get a thin positional adapter.
     """
-    from app.scheduled_tasks.workflow_tasks import register_workflow_handler
+    from app.project_config.extensions import load_extension
 
-    # station_operation_monitor 日报/小时采集为广东专属工作流（存量项目层例外），
-    # 仅广东部署注册；注册本身是幂等登记，无匹配任务时不执行，非广东部署空转无意义。
-    if project == "guangdong":
-        from app.services.station_operation_monitor.workflow import (
-            register_daily_report_workflow,
-            register_hourly_collect_workflow,
-        )
-        register_daily_report_workflow()
-        register_hourly_collect_workflow()
+    extension = load_extension(project, "workflows")
+    if extension is not None:
+        extension.register()
 
 
 async def start_scheduled_task_service() -> None:

@@ -262,3 +262,15 @@ def test_executions_explains_unknown_user_and_non_freezable_task(page, monkeypat
     if ok.status_code == 400:
         assert "不是可评测的工单审核任务" not in ok.json()["detail"]
         assert "无权查看" not in ok.json()["detail"]
+
+def test_evaluation_routes_only_for_enabled_guangdong_project():
+    from app.core.routing import project_router_specs, select_router_specs
+    from app.project_config import load_project_context
+
+    module = "app.api.gd_ops_audit_evaluation_routes"
+    ctx = load_project_context("guangdong")
+    specs = project_router_specs(ctx.manifest.project)
+    enabled = select_router_specs(specs, ctx.enabled_modules, enabled_features=ctx.manifest.frontend.features)
+    assert [spec.module for spec in enabled].count(module) == 1
+    assert module not in {spec.module for spec in select_router_specs(specs, ctx.enabled_modules)}
+    assert module not in {spec.module for spec in project_router_specs("default")}

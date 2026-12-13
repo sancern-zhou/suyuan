@@ -29,4 +29,4 @@
 - [生态环境招投标市场分析](backend/docs/skills/生态环境招投标市场分析.md) - 面向广东旭诚科技有限公司市场分析人员和大气环境产品经理的可追溯分析报告工作流，覆盖招投标市场研究、数据分析、洞察提炼和 Word/PPT/HTML/Excel 交付。
 - [data-chart-delivery](backend/docs/skills/data-chart-delivery/SKILL.md) - 把查询结果整理成趋势、对比、堆积或占比图：选择图型、整理分类与数值序列、处理缺数，并按会话资源标记交付图表。
 - [knowledge-evidence-answering](backend/docs/skills/knowledge-evidence-answering/SKILL.md) - 用授权知识库回答制度、标准与业务规程问题：构造检索词、按命中位置精读原文、给出可核对的出处，并区分证据不足与无此规定。
-- [站点运行监控日报](backend/docs/skills/station-operation-daily/SKILL.md) - 通过无需LLM的固定工作流按原始Word模板生成国控、省控站点运行监控日报，使用小时数据快照确定性判定整站无数据达到4小时的离线事件及其恢复、回补，并跟进历史未结事件。用于站点运行日报定时任务及同口径补跑。
+- [站点运行监控日报](projects/guangdong/skills/station-operation-daily/SKILL.md) - 通过无需LLM的固定工作流按原始Word模板生成国控、省控站点运行监控日报，使用小时数据快照确定性判定整站无数据达到4小时的离线事件及其恢复、回补，并跟进历史未结事件。用于站点运行日报定时任务及同口径补跑。
