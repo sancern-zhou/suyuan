@@ -14,3 +14,5 @@ python projects/xuchang/data-ops/semantic/gen_semantic_artifacts.py --check
 
 乡镇数据必须明确选择 `caliber=app` 或 `caliber=src`；本地累计排名不等于官方统计口径；
 字段缺失或数据覆盖不足时，Agent 必须在结论中说明影响。
+
+查询工具改动的版本、实查结果和待验收用例见[许昌查询工具验证记录](query-tool-verification.md)。
