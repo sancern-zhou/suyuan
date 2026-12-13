@@ -105,11 +105,19 @@ class NationalAirQualityQueryTool:
             result = response.json()
 
             if result.get("Status") or result.get("status"):
-                data = result.get("Data") or result.get("data")
-                if data:
-                    data_list = json.loads(data) if isinstance(data, str) else data
-                    logger.info("province_data_retrieved", count=len(data_list))
-                    return data_list
+                if "Data" in result:
+                    data = result.get("Data")
+                elif "data" in result:
+                    data = result.get("data")
+                else:
+                    raise Exception("接口响应缺少 Data 字段，无法判断是否有数据")
+                if data is None:
+                    return []
+                data_list = json.loads(data) if isinstance(data, str) else data
+                if not data_list:
+                    return []
+                logger.info("province_data_retrieved", count=len(data_list))
+                return data_list
 
             error_msg = result.get("Message", result.get("message", "Unknown error"))
             logger.error("api_request_failed", error=error_msg)
@@ -167,19 +175,28 @@ class NationalAirQualityQueryTool:
             result = response.json()
 
             if result.get("Status") or result.get("status"):
-                data = result.get("Data") or result.get("data")
-                if data:
+                if "Data" in result:
+                    data = result.get("Data")
+                elif "data" in result:
+                    data = result.get("data")
+                else:
+                    raise Exception("接口响应缺少 Data 字段，无法判断是否有数据")
+                if data is None:
+                    data_list = []
+                else:
                     data_list = json.loads(data) if isinstance(data, str) else data
+                if not data_list:
+                    return []
 
-                    # 如果指定了省份代码，进行筛选
-                    if province_code:
-                        data_list = [
-                            item for item in data_list
-                            if str(item.get('AreaCode', ''))[:2] == str(province_code)[:2]
-                        ]
+                # 如果指定了省份代码，进行筛选
+                if province_code:
+                    data_list = [
+                        item for item in data_list
+                        if str(item.get('AreaCode', ''))[:2] == str(province_code)[:2]
+                    ]
 
-                    logger.info("city_data_retrieved", count=len(data_list))
-                    return data_list
+                logger.info("city_data_retrieved", count=len(data_list))
+                return data_list
 
             error_msg = result.get("Message", result.get("message", "Unknown error"))
             logger.error("api_request_failed", error=error_msg)

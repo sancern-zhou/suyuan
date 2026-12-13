@@ -126,7 +126,7 @@ class GetCurrentWeatherTool(LLMTool):
                 status=DataStatus.FAILED,
                 success=False,
                 error=str(e),
-                data=[],
+                data=None,
                 metadata=DataMetadata(
                     data_type=DataType.WEATHER,
                     schema_version="v2.0",  # ✅ UDF v2.0 标记
@@ -162,6 +162,23 @@ class GetCurrentWeatherTool(LLMTool):
         import math
 
         current = weather_data.get("current", {})
+        if not isinstance(current, dict) or not current:
+            return UnifiedData(
+                status=DataStatus.FAILED,
+                success=False,
+                error="上游响应缺少 current 字段，无法解释实时天气结果",
+                data=None,
+                metadata=DataMetadata(
+                    data_type=DataType.WEATHER,
+                    schema_version="v2.0",
+                    lat=lat,
+                    lon=lon,
+                    source="Open-Meteo Current Weather API",
+                    scenario="current_weather_query",
+                    generator="get_current_weather",
+                ),
+                summary="Open-Meteo 响应缺少 current 字段，本次未获得可解释的实时天气记录。",
+            ).dict()
 
         # 构建UnifiedDataRecord，处理None值
         def safe_float(value):

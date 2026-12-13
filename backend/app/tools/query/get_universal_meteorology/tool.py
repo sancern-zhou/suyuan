@@ -529,6 +529,25 @@ class UniversalMeteorologyTool(LLMTool):
                     field_mapping_info=data_standardizer.get_field_mapping_info()
                 )
 
+                if not standardized_records:
+                    return UnifiedData(
+                        status=DataStatus.EMPTY,
+                        success=True,
+                        data=[],
+                        metadata=DataMetadata(
+                            data_type=DataType.WEATHER,
+                            record_count=0,
+                            station_name=station_name,
+                            lat=lat,
+                            lon=lon,
+                            source="Open-Meteo + ERA5",
+                        ),
+                        summary=(
+                            f"已请求站点 ({lat}, {lon}) 的实时、边界层、风廓线、预报和历史数据，"
+                            "本次未获得可用气象记录。"
+                        ),
+                    ).dict()
+
                 # 构建metadata - 使用临时ID，稍后会更新
                 metadata = DataMetadata(
                     file_path="temp_id",

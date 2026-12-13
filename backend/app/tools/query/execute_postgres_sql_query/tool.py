@@ -318,14 +318,18 @@ class ExecutePostgresSQLQueryTool(LLMTool):
         del kwargs
         if database and database not in DATABASE_NAMES:
             return {
+                "status": "failed",
                 "success": False,
                 "data": None,
+                "metadata": {"tool_name": self.name, "database": database},
                 "summary": f"database 只支持: {', '.join(DATABASE_NAMES)}。",
             }
         if bool(describe_table) == bool(sql):
             return {
+                "status": "failed",
                 "success": False,
                 "data": None,
+                "metadata": {"tool_name": self.name},
                 "summary": "请且只能提供 describe_table 或 sql 其中一个参数。",
             }
         if describe_table is not None:
@@ -346,16 +350,25 @@ class ExecutePostgresSQLQueryTool(LLMTool):
             matches = await self._find_tables(lookup, target_db)
             if matches:
                 return {
+                    "status": "success",
                     "success": True,
                     "data": {"database": target_db, "tables": matches},
+                    "metadata": {
+                        "tool_name": self.name,
+                        "database": target_db,
+                        "mode": "table_search",
+                        "table_count": len(matches),
+                    },
                     "summary": (
                         f"表 '{lookup}' 不在白名单中；库 {target_db} 中匹配到的白名单表："
                         f"{', '.join(matches[:30])}。请用完整表名再调用 describe_table。"
                     ),
                 }
             return {
+                "status": "failed",
                 "success": False,
                 "data": None,
+                "metadata": {"tool_name": self.name, "database": target_db, "table": lookup},
                 "summary": (
                     f"表 '{lookup}' 不在白名单中（库 {target_db}）。"
                     "可传 describe_table='tables' 查看表清单，或传表名前缀做模糊匹配。"
@@ -390,21 +403,26 @@ class ExecutePostgresSQLQueryTool(LLMTool):
             hint = _cross_backend_table_hint(lookup)
             hint_suffix = f" {hint}" if hint else ""
             return {
+                "status": "failed",
                 "success": False,
                 "data": None,
+                "metadata": {"tool_name": self.name, "database": target_db, "table": lookup},
                 "summary": f"查询表结构失败: {exc}{hint_suffix}",
             }
 
         if not columns:
             return {
+                "status": "failed",
                 "success": False,
                 "data": None,
+                "metadata": {"tool_name": self.name, "database": target_db, "table": lookup},
                 "summary": (
                 f"库 {target_db} 中未找到白名单表 '{lookup}'。"
                 + (f" {_cross_backend_table_hint(lookup)}" if _cross_backend_table_hint(lookup) else "")
                 ),
             }
         return {
+            "status": "success",
             "success": True,
             "data": {
                 "database": target_db,
@@ -412,14 +430,28 @@ class ExecutePostgresSQLQueryTool(LLMTool):
                 "columns": columns,
                 "sample_data": sample_rows[0] if sample_rows else None,
             },
+            "metadata": {
+                "tool_name": self.name,
+                "database": target_db,
+                "table": lookup,
+                "column_count": len(columns),
+                "has_sample": bool(sample_rows),
+            },
             "summary": f"表 {lookup}（{target_db}）共 {len(columns)} 个字段；已返回字段结构和一条样例。",
         }
 
     async def _list_tables(self, database: str, keyword: str) -> dict[str, Any]:
         tables = await self._find_tables(keyword, database)
         return {
+            "status": "success",
             "success": True,
             "data": {"database": database, "keyword": keyword, "tables": tables},
+            "metadata": {
+                "tool_name": self.name,
+                "database": database,
+                "mode": "table_index",
+                "table_count": len(tables),
+            },
             "summary": (
                 f"库 {database} 中匹配的白名单表 {len(tables)} 张"
                 + (f"（关键字 '{keyword}'）" if keyword else "")
@@ -488,21 +520,31 @@ class ExecutePostgresSQLQueryTool(LLMTool):
         valid, error = self.sql_validator.validate(normalized_sql)
         if not valid:
             return {
+                "status": "failed",
                 "success": False,
-                "data": [],
+                "data": None,
+                "metadata": {"tool_name": self.name, "database": database},
                 "summary": f"SQL 验证失败: {error}。字段不确定时请先调用 describe_table。",
             }
         if re.search(r"\bpassword\b", normalized_sql, re.IGNORECASE):
             return {
+                "status": "failed",
                 "success": False,
-                "data": [],
+                "data": None,
+                "metadata": {"tool_name": self.name, "database": database},
                 "summary": "不允许查询 password 等凭据字段。",
             }
 
         effective_limit = self._resolve_limit(limit)
         safe_sql, limit_error = self._sanitize_limit(normalized_sql, effective_limit)
         if limit_error:
-            return {"success": False, "data": [], "summary": limit_error}
+            return {
+                "status": "failed",
+                "success": False,
+                "data": None,
+                "metadata": {"tool_name": self.name, "database": database},
+                "summary": limit_error,
+            }
 
         referenced_tables = self.sql_validator.extract_tables(normalized_sql)
         databases = {
@@ -510,8 +552,13 @@ class ExecutePostgresSQLQueryTool(LLMTool):
         }
         if len(databases) > 1:
             return {
+                "status": "failed",
                 "success": False,
-                "data": [],
+                "data": None,
+                "metadata": {
+                    "tool_name": self.name,
+                    "databases": sorted(databases),
+                },
                 "summary": (
                     "多库分属不同连接，不支持跨库 JOIN："
                     f"{', '.join(sorted(databases))}。请分开查询后在应用层合并。"
@@ -542,8 +589,10 @@ class ExecutePostgresSQLQueryTool(LLMTool):
             sqlstate = getattr(getattr(exc, "orig", None), "sqlstate", None)
             hint = _cross_backend_hints_for_tables(referenced_tables) if sqlstate == "42P01" else ""
             return {
+                "status": "failed",
                 "success": False,
                 "data": None,
+                "metadata": {"tool_name": self.name, "database": target_db},
                 "summary": f"数据库 {target_db} 查询失败，本次无法确认是否有匹配记录。{hint}",
             }
 

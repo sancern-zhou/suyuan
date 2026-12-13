@@ -698,12 +698,17 @@ class GetPlatformWeatherImageTool(LLMTool):
             else:
                 error = "未找到已抓取的 NMC 中国地面天气形势图"
             return {
-                "success": False,
-                "status": "not_found",
-                "error": error,
-                "data": None,
-                "metadata": {"generator": self.name, "product": NMC_WEATHER_CHART_KEY},
-                "summary": f"{error}；nmc_weather_chart_fetcher 仅抓取最新时次，无法回填历史日期。",
+                "success": True,
+                "status": "empty",
+                "data": [],
+                "metadata": {
+                    "generator": self.name,
+                    "product": NMC_WEATHER_CHART_KEY,
+                    "requested_date": date,
+                    "requested_time": time,
+                    "available_dates": available,
+                },
+                "summary": f"已查询 NMC 中国地面天气形势图缓存，{error}。nmc_weather_chart_fetcher 仅抓取最新时次，无法回填历史日期。",
             }
 
         entry, payload = found

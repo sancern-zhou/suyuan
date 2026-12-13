@@ -340,8 +340,10 @@ class ExecuteCrawlerSQLQueryTool(LLMTool):
         del kwargs
         if bool(describe_table) == bool(sql):
             return {
+                "status": "failed",
                 "success": False,
                 "data": None,
+                "metadata": {"tool_name": self.name},
                 "summary": "请且只能提供 describe_table 或 sql 其中一个参数。",
             }
         if describe_table is not None:
@@ -351,8 +353,10 @@ class ExecuteCrawlerSQLQueryTool(LLMTool):
     async def _describe_table(self, table_name: str) -> dict[str, Any]:
         if table_name not in CRAWLER_SQL_TABLES:
             return {
+                "status": "failed",
                 "success": False,
                 "data": None,
+                "metadata": {"tool_name": self.name},
                 "summary": f"表 '{table_name}' 不在白名单中。可用表: {', '.join(CRAWLER_SQL_TABLES)}",
             }
 
@@ -372,21 +376,36 @@ class ExecuteCrawlerSQLQueryTool(LLMTool):
             )
         except Exception as exc:
             logger.error("crawler_sql_describe_failed", table_name=table_name, error=str(exc))
-            return {"success": False, "data": None, "summary": f"查询表结构失败: {exc}"}
+            return {
+                "status": "failed",
+                "success": False,
+                "data": None,
+                "metadata": {"tool_name": self.name, "table": table_name},
+                "summary": f"查询表结构失败: {exc}",
+            }
 
         if not columns:
             return {
+                "status": "failed",
                 "success": False,
                 "data": None,
+                "metadata": {"tool_name": self.name, "table": table_name},
                 "summary": f"当前数据库中未找到白名单表 '{table_name}'。",
             }
         return {
+            "status": "success",
             "success": True,
             "data": {
                 "table_name": table_name,
                 "columns": columns,
                 "sample_data": sample_rows[0] if sample_rows else None,
                 "time_range": TABLE_TIME_RANGES.get(table_name, "未登记"),
+            },
+            "metadata": {
+                "tool_name": self.name,
+                "table": table_name,
+                "column_count": len(columns),
+                "has_sample": bool(sample_rows),
             },
             "summary": _append_caliber_notes(
                 f"表 {table_name} 共 {len(columns)} 个字段；已返回字段结构、一条样例与数据时间范围。",
@@ -404,15 +423,23 @@ class ExecuteCrawlerSQLQueryTool(LLMTool):
         valid, error = self.sql_validator.validate(normalized_sql)
         if not valid:
             return {
+                "status": "failed",
                 "success": False,
-                "data": [],
+                "data": None,
+                "metadata": {"tool_name": self.name},
                 "summary": f"SQL 验证失败: {error}。字段不确定时请先调用 describe_table。",
             }
 
         effective_limit = self._resolve_limit(limit)
         safe_sql, limit_error = self._sanitize_limit(normalized_sql, effective_limit)
         if limit_error:
-            return {"success": False, "data": [], "summary": limit_error}
+            return {
+                "status": "failed",
+                "success": False,
+                "data": None,
+                "metadata": {"tool_name": self.name},
+                "summary": limit_error,
+            }
 
         referenced_tables = self.sql_validator.extract_tables(normalized_sql)
 
@@ -465,8 +492,10 @@ class ExecuteCrawlerSQLQueryTool(LLMTool):
             else:
                 summary += "字段不确定时请先调用 describe_table。"
             return {
+                "status": "failed",
                 "success": False,
-                "data": [],
+                "data": None,
+                "metadata": {"tool_name": self.name},
                 "summary": summary,
             }
 
@@ -729,9 +758,21 @@ class ExecuteCrawlerSQLQueryTool(LLMTool):
             direction = "晚于"
             suggested = coverage_end
         return {
+            "status": "failed",
             "success": False,
-            "data": [],
+            "data": None,
             "error_code": "time_window_out_of_range",
+            "metadata": {
+                "tool_name": "execute_crawler_sql_query",
+                "table": canonical_table,
+                "time_range": {
+                    "coverage_start": coverage_start.isoformat(),
+                    "coverage_end": coverage_end.isoformat(),
+                    "requested_start": requested_start.isoformat(),
+                    "requested_end": requested_end.isoformat(),
+                    "suggested_date": suggested.isoformat(),
+                },
+            },
             "summary": (
                 f"时间窗口校验未通过：请求日期 {requested_start.isoformat()} ~ "
                 f"{requested_end.isoformat()} 全部{direction}表 {canonical_table} 的实际数据"
@@ -779,9 +820,18 @@ class ExecuteCrawlerSQLQueryTool(LLMTool):
             f"{name}={AMBIGUOUS_COUNTY_CITIES[name]}" for name in ambiguous
         )
         return {
+            "status": "failed",
             "success": False,
-            "data": [],
+            "data": None,
             "error_code": "ambiguous_county_missing_city",
+            "metadata": {
+                "tool_name": "execute_crawler_sql_query",
+                "table": canonical,
+                "ambiguous_counties": {
+                    name: AMBIGUOUS_COUNTY_CITIES[name].split("、")
+                    for name in ambiguous
+                },
+            },
             "summary": (
                 "区县口径校验未通过：Ssfb* 为全省 18 市同源表，County 简称跨市同名"
                 f"（{owners}）。当前 SQL 未限定 City，直接执行会把外地同名区县与"
@@ -1058,7 +1108,13 @@ class ExecuteCrawlerSQLQueryTool(LLMTool):
                         columns,
                     ),
                     "data_shape": data_shape,
-                    "metadata": {"columns": columns, "externalized": True},
+                    "metadata": {
+                        "tool_name": self.name,
+                        "columns": columns,
+                        "row_count": len(rows),
+                        "row_limit": limit,
+                        "externalized": True,
+                    },
                 }
             except Exception as exc:
                 logger.warning("crawler_sql_externalize_failed", error=str(exc))
@@ -1072,7 +1128,13 @@ class ExecuteCrawlerSQLQueryTool(LLMTool):
                 f"查询到 {len(rows)} 条记录。{shape_summary_suffix(data_shape)}", columns
             ),
             "data_shape": data_shape,
-            "metadata": {"columns": columns, "externalized": False},
+            "metadata": {
+                "tool_name": self.name,
+                "columns": columns,
+                "row_count": len(rows),
+                "row_limit": limit,
+                "externalized": False,
+            },
         }
 
     def _build_data_shape(

@@ -434,22 +434,44 @@ class XuchangCubeMetricsTool(LLMTool):
                         "source_window": meta.get("source_window"),
                     })
                 return {
+                    "status": "success",
                     "success": True,
                     "cubes": items,
+                    "metadata": {
+                        "tool_name": self.tool_name,
+                        "mode": "cube_index",
+                        "cube_count": len(items),
+                    },
                     "summary": f"共 {len(items)} 个 Cube；传具体 Cube 名取成员目录",
                 }
             if describe_cube not in CATALOG:
                 close = difflib.get_close_matches(describe_cube, list(CATALOG), n=3, cutoff=0.6)
                 hint = f"相近 Cube: {', '.join(close)}; " if close else ""
                 return {
+                    "status": "failed",
                     "success": False,
+                    "data": None,
+                    "metadata": {
+                        "tool_name": self.tool_name,
+                        "mode": "cube_describe",
+                        "requested_cube": describe_cube,
+                        "close_matches": close,
+                    },
                     "summary": f"未知 Cube: {describe_cube}。{hint}用 describe_cube='cubes' 列出全部 Cube。",
                 }
             semantic = cube_metadata(describe_cube, CATALOG)
             members = CATALOG[describe_cube]
             payload = {
+                "status": "success",
                 "success": True,
                 "cube": describe_cube,
+                "metadata": {
+                    "tool_name": self.tool_name,
+                    "mode": "cube_describe",
+                    "cube": describe_cube,
+                    "measure_count": len(members["measures"]),
+                    "dimension_count": len(members["dimensions"]),
+                },
                 "members": {
                     "measures": [
                         {"name": f"{describe_cube}.{m['name']}", "title": m.get("title", m["name"])}
@@ -477,7 +499,13 @@ class XuchangCubeMetricsTool(LLMTool):
             return payload
         cube, err = self._validate(measures, dimensions, time_dimension, filters)
         if err:
-            return {"success": False, "data": None, "summary": f"参数校验失败: {err}"}
+            return {
+                "status": "failed",
+                "success": False,
+                "data": None,
+                "metadata": {"tool_name": self.tool_name},
+                "summary": f"参数校验失败: {err}",
+            }
 
         query: Dict[str, Any] = {"measures": measures}
         if dimensions:

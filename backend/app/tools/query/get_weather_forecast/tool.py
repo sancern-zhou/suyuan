@@ -398,7 +398,7 @@ past_days=0包含北京时间今天00:00起的数据；past_days=1增加昨天�
                 result_dict["status"] = "partial"
                 result_dict["summary"] += " 数据文件保存失败，完整记录已内联返回。"
             if hourly and not records_dicts:
-                result_dict.update(status="empty", success=False, error_code="NO_DATA", summary="上游未返回逐小时气象数据。")
+                result_dict.update(status="empty", success=True, error_code="NO_DATA", summary="上游未返回逐小时气象数据。")
             result_dict.update({
                 "data_complete": not externalized,
                 "record_count": len(records),

@@ -180,10 +180,10 @@ class XuchangEmissionInventoryTool(LLMTool):
         records, status = self._load_records()
         if records is None:
             return self._payload(
-                status="unavailable",
-                data=[],
+                status="failed",
+                data=None,
                 summary=f"源清单资产不可用：{status.get('reason', '未注册')}",
-                metadata={"inventory": status},
+                metadata={"tool_name": self.name, "inventory": status},
             )
         asset_summary = {
             "data_id": self._inventory_data_id,

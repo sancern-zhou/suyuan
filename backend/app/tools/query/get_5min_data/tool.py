@@ -179,6 +179,7 @@ class Get5MinDataTool(LLMTool):
                     "status": "failed",
                     "success": False,
                     "data": None,
+                    "metadata": {"tool_name": self.name, "station": station},
                     "summary": f"未找到站点 '{station}'。请使用正确的站点名称或代码。"
                 }
 
@@ -191,6 +192,7 @@ class Get5MinDataTool(LLMTool):
                     "status": "failed",
                     "success": False,
                     "data": None,
+                    "metadata": {"tool_name": self.name, "station": station},
                     "summary": "时间格式错误。请使用ISO 8601格式，如'2026-01-01T00:00:00'"
                 }
 
@@ -199,6 +201,12 @@ class Get5MinDataTool(LLMTool):
                     "status": "failed",
                     "success": False,
                     "data": None,
+                    "metadata": {
+                        "tool_name": self.name,
+                        "station": station,
+                        "start_time": start_time,
+                        "end_time": end_time,
+                    },
                     "summary": f"时间范围跨年（{start_dt.year}→{end_dt.year}），不支持跨年查询。请分段查询。"
                 }
 
@@ -230,7 +238,16 @@ class Get5MinDataTool(LLMTool):
                     "status": "empty",
                     "success": True,
                     "data": [],
-                    "summary": f"表 {table_name} 中没有找到符合条件的数据。请检查时间范围和站点代码是否正确。"
+                    "metadata": {
+                        "tool_name": self.name,
+                        "station": station,
+                        "station_code": station_code,
+                        "table": table_name,
+                        "start_time": start_time,
+                        "end_time": end_time,
+                        "row_count": 0,
+                    },
+                    "summary": f"已在表 {table_name} 查询 {start_time} ~ {end_time}（站点编码 {station_code}），匹配 0 条记录。"
                 }
 
             # 6. 数据透视（长表 → 宽表）
@@ -290,6 +307,7 @@ class Get5MinDataTool(LLMTool):
                 "status": "failed",
                 "success": False,
                 "data": None,
+                "metadata": {"tool_name": self.name, "station": station},
                 "summary": f"查询失败: {str(e)}"
             }
 
