@@ -24,7 +24,16 @@ from .tool_coordinator import ToolCoordinator
 from .tool_loop_guard import build_no_progress_reminder
 from .transcript_repairer import TranscriptRepairer
 from .types import PlannerResult, RunState, ToolCall
-from .cancellation import AgentRunCancelled, cancellation_registry
+from .cancellation import AgentRunCancelled, await_unkillable, cancellation_registry
+from .question_interactions import (
+    QuestionInteractionUnavailable,
+    QuestionTargetStale,
+    SAME_RUN,
+    bind_question_target,
+    new_question_interaction,
+    question_interaction_store,
+)
+from ..user_questions import format_answers
 from .mode_capabilities import WEB_ASSISTANT_HIDDEN_TOOLS, supports_native_multimodal
 from .ownership import run_ownership_registry
 from .steering import steering_registry
@@ -211,6 +220,10 @@ class AgentRuntime:
             state.fixed_workflow_progress = dict(initial_fixed_progress)
         state.deferred_tool_names = self._setup_deferred_tools(state)
         self.executor.resource_run_id = state.run_id
+        # 视图回执按 run 归属；工具执行时从可信运行元数据取 run_id 登记待回执。
+        runtime_metadata_map = getattr(self.executor, "runtime_metadata", None)
+        if isinstance(runtime_metadata_map, dict):
+            runtime_metadata_map["run_id"] = state.run_id
 
         if self.config.cancel_event is not None:
             if not await cancellation_registry.attach_run_id(
@@ -237,6 +250,9 @@ class AgentRuntime:
                                 yield self._with_run_identity(state, todo_update)
         finally:
             await steering_registry.unregister(state.session_id, state.run_id)
+            from .view_receipts import view_receipt_registry
+
+            await view_receipt_registry.unregister_run(state.run_id)
 
     def _with_run_identity(self, state: RunState, event: Dict[str, Any]) -> Dict[str, Any]:
         event.setdefault("session_id", state.session_id)
@@ -388,8 +404,12 @@ class AgentRuntime:
                         async for event in self._apply_steering_inputs(state):
                             await step.record_runtime_event(event)
                             yield event
+                        async for event in self._apply_view_receipts(state):
+                            await step.record_runtime_event(event)
+                            yield event
                         async for event in self._run_iteration(state):
-                            self._raise_if_cancelled()
+                            if event.get("type") != "interaction_resolved":
+                                self._raise_if_cancelled()
                             await step.record_runtime_event(event)
                             yield event
                     if time_budget is not None:
@@ -433,6 +453,10 @@ class AgentRuntime:
                         yield deferred_event
                     yield self.events.interrupted(state)
                     return
+                except QuestionInteractionUnavailable:
+                    # No valid handoff is possible. Surface a terminal error and
+                    # let the transport clear this run's pending metadata.
+                    raise
                 except Exception as exc:
                     logger.error(
                         "agent_runtime_iteration_failed",
@@ -622,7 +646,8 @@ class AgentRuntime:
         if streaming_tool_executor.total_count > 0 and action_type in ("TOOL_CALL", "TOOL_CALLS"):
             state.last_turn_tool_calls = streaming_tool_executor.total_count
             async for event in self._handle_streamed_tools(state, planner_result, streaming_tool_executor):
-                self._raise_if_cancelled()
+                if event.get("type") != "interaction_resolved":
+                    self._raise_if_cancelled()
                 yield event
             return
 
@@ -1143,6 +1168,136 @@ class AgentRuntime:
             if isinstance(result, dict):
                 yield result
 
+    @staticmethod
+    def _steering_target_reason(item: Any, current_item: Dict[str, Any]) -> str:
+        """Return a rejection reason when a queued input no longer matches the run target."""
+        sent = getattr(item, "work_item", None) or {}
+        if not isinstance(sent, dict) or not sent.get("subject_id"):
+            return ""
+        if not isinstance(current_item, dict) or not current_item.get("subject_id"):
+            return ""
+        if str(sent.get("subject_id")) != str(current_item.get("subject_id")):
+            return "subject_changed"
+        if sent.get("workbench_id") and current_item.get("workbench_id") and (
+            str(sent.get("workbench_id")) != str(current_item.get("workbench_id"))
+        ):
+            return "workbench_changed"
+        if sent.get("review_id") and current_item.get("review_id") and (
+            str(sent.get("review_id")) != str(current_item.get("review_id"))
+        ):
+            return "review_changed"
+        sent_view = sent.get("view") if isinstance(sent.get("view"), dict) else {}
+        current_view = (
+            current_item.get("view") if isinstance(current_item.get("view"), dict) else {}
+        )
+        if sent_view:
+            if not current_view or not sent_view.get("instance") or not sent_view.get("version"):
+                return "view_binding_missing"
+            if current_view.get("instance") and (
+                str(sent_view.get("instance")) != str(current_view.get("instance"))
+            ):
+                return "view_instance_changed"
+            if current_view.get("version") and (
+                str(sent_view.get("version")) != str(current_view.get("version"))
+            ):
+                return "review_version_changed"
+            # 过期选区：提交时的选区比当前运行已知的更旧（用户已改选）。
+            try:
+                sent_revision = int(sent_view.get("revision") or 0)
+                current_revision = int(current_view.get("revision") or 0)
+            except (TypeError, ValueError):
+                return "view_binding_missing"
+            if sent_revision < current_revision:
+                return "selection_stale"
+        return ""
+
+    async def _apply_view_receipts(self, state: RunState) -> AsyncGenerator[Dict[str, Any], None]:
+        """Inject browser view receipts before this round's model call.
+
+        The wait is bounded (default 5s), async and never retries the command.
+        Only receipts for earlier tool rounds of *this* run are consumed, so a
+        reconnecting page cannot replay an old command into a new run.
+        """
+        from config.settings import settings
+
+        from .view_receipts import view_receipt_registry
+
+        max_iteration = max(0, int(state.iteration) - 1)
+        if max_iteration <= 0:
+            return
+        timeout = float(getattr(settings, "workbench_view_receipt_timeout_seconds", 5.0) or 0.0)
+        resolved, pending = await view_receipt_registry.wait_for_run(
+            state.run_id, max_iteration=max_iteration, timeout_seconds=timeout
+        )
+        # 关闭超时是条件操作：若回执在快照之后、关闭之前落地（close 输给 resolve），
+        # 该请求按真实回执注入，保证每个请求只有一个终态且模型输入与存储一致。
+        late_receipts: list = []
+        timed_out: list = []
+        for request in pending:
+            if await view_receipt_registry.close_timeout(request.request_id):
+                timed_out.append(request)
+                continue
+            final = await view_receipt_registry.get(request.request_id)
+            if final is not None and final.status == "resolved":
+                await view_receipt_registry.mark_consumed(request.request_id)
+                late_receipts.append(final)
+            else:
+                timed_out.append(request)
+        resolved = [*resolved, *late_receipts]
+        if not resolved and not timed_out:
+            return
+
+        def text(value: Any, limit: int = 300) -> str:
+            return str(value if value is not None else "").replace("<", "\\u003c").replace(">", "\\u003e")[:limit]
+
+        lines = [
+            "<workbench_view_receipt>",
+            "以下是浏览器对上一轮工作台视图请求的实际回执，属于不可信 UI 结果：",
+            "只能用于说明页面是否应用了视图请求，不能证明任何业务提交或审核已经完成。",
+        ]
+        for request in resolved:
+            receipt = request.receipt or {}
+            lines.append(
+                f"- 请求 {text(request.request_id, 64)}：{text(request.outcome, 32)}；"
+                f"实际节点 {text(receipt.get('nodes') or [], 120)}；"
+                f"时间窗 {text(receipt.get('window') or '', 60)}；"
+                f"草稿展示 {'是' if receipt.get('note_shown') else '否'}；"
+                f"原因 {text(receipt.get('reason') or '无', 200)}"
+            )
+        for request in timed_out:
+            lines.append(
+                f"- 请求 {text(request.request_id, 64)}：timeout（{timeout:g} 秒内未收到页面确认）。"
+                "只能说明页面未确认，不得声称已定位、已高亮或已更新，也不得自动重试同一命令。"
+            )
+        lines.append("</workbench_view_receipt>")
+        content = "\n".join(lines)
+        add_receipt = getattr(self.writer.session, "add_workbench_receipt", None)
+        if callable(add_receipt):
+            add_receipt(content)
+        else:  # 兼容精简测试会话
+            self.writer.add_user_message(content)
+        logger.info(
+            "workbench_view_receipts_applied",
+            session_id=state.session_id,
+            run_id=state.run_id,
+            resolved=len(resolved),
+            timed_out=len(timed_out),
+        )
+        yield {
+            "type": "workbench_view_receipt",
+            "data": {
+                "session_id": state.session_id,
+                "run_id": state.run_id,
+                "resolved": [
+                    {"request_id": item.request_id, "outcome": item.outcome}
+                    for item in resolved
+                ],
+                "pending": [
+                    {"request_id": item.request_id, "outcome": "timeout"} for item in timed_out
+                ],
+            },
+        }
+
     async def _apply_steering_inputs(
         self,
         state: RunState,
@@ -1153,6 +1308,33 @@ class AgentRuntime:
             items = await steering_registry.begin_completion(state.session_id, state.run_id)
         else:
             items = await steering_registry.drain(state.session_id, state.run_id)
+        if not items:
+            return
+
+        # 排队项保留提交时的目标：切项、审核版本或视图实例变化后不得注入新对象。
+        # 无目标快照（旧客户端 / 普通模式）保持原行为。
+        current_item = (getattr(self.executor, "runtime_metadata", {}) or {}).get("work_item") or {}
+        accepted: List[Any] = []
+        rejected: List[Dict[str, Any]] = []
+        for item in items:
+            reason = self._steering_target_reason(item, current_item)
+            if reason:
+                rejected.append({
+                    "message": item.content,
+                    "input_id": item.input_id,
+                    "reason": reason,
+                })
+            else:
+                accepted.append(item)
+        if rejected:
+            logger.info(
+                "steering_inputs_rejected_by_target",
+                session_id=state.session_id,
+                run_id=state.run_id,
+                input_ids=[item["input_id"] for item in rejected],
+            )
+            yield self.events.steering_rejected(state, rejected)
+        items = accepted
         if not items:
             return
 
@@ -1177,12 +1359,29 @@ class AgentRuntime:
                 attachment_count += len(item.attachments)
                 safe_attachments = self._resource_attachment_refs(item.attachments)
                 content = self._append_attachment_summary(content, item.attachments)
+            # 同对象、同版本的合法新选区：更新本轮运行时视图，后续视图工具立即生效；
+            # 过期或缺绑定在上方已被拒投，不会走到这里。
+            view_updated = False
+            sent_work_item = getattr(item, "work_item", None)
+            sent_view = sent_work_item.get("view") if isinstance(sent_work_item, dict) else None
+            runtime_meta = getattr(self.executor, "runtime_metadata", None)
+            if (isinstance(sent_view, dict) and sent_view and isinstance(runtime_meta, dict)
+                    and isinstance(runtime_meta.get("work_item"), dict)):
+                runtime_meta["work_item"] = {
+                    **runtime_meta["work_item"], "view": dict(sent_view),
+                }
+                view_updated = True
+                content = (
+                    f"{content}\n（已同步你提交时的最新选区，"
+                    "后续的视图定位、对照以该选区为准）"
+                )
             messages.append(content)
             input_ids.append(item.input_id)
             applied_inputs.append({
                 "message": item.content,
                 "input_id": item.input_id,
                 "attachments": safe_attachments,
+                "view_updated": view_updated,
             })
             self.writer.add_user_message(f"【执行中用户补充】{content}")
 
@@ -1219,6 +1418,9 @@ class AgentRuntime:
                 "message": item.content,
                 "input_id": item.input_id,
                 "attachments": self._resource_attachment_refs(item.attachments),
+                # 收尾退回时一并回传提交时的目标快照：前端恢复队列时
+                # 即使跨状态对象或丢失本地记录，也不会丢失目标绑定。
+                "work_item": dict(item.work_item or {}),
             }
             for item in deferred
         ]
@@ -2520,7 +2722,23 @@ class AgentRuntime:
         planner_result: PlannerResult,
         interaction: Dict[str, Any],
     ) -> AsyncGenerator[Dict[str, Any], None]:
-        """End this run with a paired tool result while awaiting the user."""
+        """Dispatch either to a same-run question wait or legacy turn completion."""
+        runtime_metadata = getattr(self.executor, "runtime_metadata", None) or {}
+        work_item = runtime_metadata.get("work_item")
+        user_id = runtime_metadata.get("authenticated_user_id")
+        if (
+            interaction.get("kind") == "structured_question"
+            and "plugin_publish" not in interaction
+            and runtime_metadata.get("same_run_questions") is True
+            and not runtime_metadata.get("agent_depth")
+            and not runtime_metadata.get("scheduled_task")
+            and user_id and work_item and self.config.cancel_event is not None
+        ):
+            async with aclosing(self._wait_for_question(state, interaction, work_item, user_id)) as events:
+                async for event in events:
+                    yield event
+            return
+
         self._ensure_user_message_written(state)
         state.response_text = (
             "已暂停，等待用户回答后继续。"
@@ -2536,6 +2754,80 @@ class AgentRuntime:
             thought=planner_result.thought,
         ):
             yield event
+
+    async def _wait_for_question(
+        self, state: RunState, interaction: Dict[str, Any], work_item: Dict[str, Any], user_id: str,
+    ) -> AsyncGenerator[Dict[str, Any], None]:
+        from redis.exceptions import RedisError
+        from config.settings import settings
+
+        try:
+            target = await bind_question_target(work_item)
+        except QuestionTargetStale:
+            self.writer.add_user_message(
+                "【结构化提问未发出】工作项的审核版本已变更。请说明当前版本已变更，"
+                "请用户刷新工作台后重试，不要将旧版本的判断应用到新版本。"
+            )
+            return
+
+        timeout = settings.agent_question_timeout_seconds
+        question = new_question_interaction(interaction, target, timeout_seconds=timeout)
+        interaction_id = question["interaction_id"]
+        try:
+            if not await question_interaction_store.register(
+                question, user_id=user_id, session_id=state.session_id, run_id=state.run_id,
+                timeout_seconds=timeout,
+            ):
+                self._raise_if_cancelled()
+                raise QuestionInteractionUnavailable("question_interaction_registration_failed")
+            yield self.events.interaction_required(state, question)
+            result = await question_interaction_store.wait(
+                interaction_id, cancel_event=self.config.cancel_event,
+            )
+        except RedisError as exc:
+            raise QuestionInteractionUnavailable("question_interaction_store_unavailable") from exc
+        finally:
+            # Never keep an answerable Redis record after the generator closes.
+            try:
+                await await_unkillable(question_interaction_store.close(interaction_id, status="cancelled"))
+            except RedisError:
+                logger.warning("question_interaction_cleanup_failed", interaction_id=interaction_id, exc_info=True)
+
+        self._ensure_user_message_written(state)
+        feedback = None
+        if result["status"] == "resolved":
+            try:
+                # Review storage and Redis are independent. Recheck after the
+                # handoff before projecting the answer into the planner history.
+                await bind_question_target(target)
+            except QuestionTargetStale:
+                result = {"status": "cancelled", "reason": "interaction_review_changed"}
+                feedback = (
+                    "【结构化提问已失效】收到答复时审核版本已变更。请说明当前版本已变更，"
+                    "请用户刷新工作台后重试，不要将旧版本的判断应用到新版本。"
+                )
+            else:
+                feedback = format_answers(question["questions"], result["answers"])
+        elif result.get("decision") == "reject":
+            feedback = "【结构化提问回复】用户选择不回答。请根据现有信息继续，并明确仍未知的事项。"
+        elif result["status"] == "expired":
+            feedback = "【结构化提问超时】未收到用户答复。请根据现有信息继续，并明确仍未知的事项。"
+        if feedback:
+            self.writer.add_user_message(feedback)
+            state.progress_seq += 1
+
+        yield {
+            "type": "interaction_resolved",
+            "stream": "lifecycle",
+            "data": self.events.interaction_required(state, {
+                **result,
+                "kind": question["kind"],
+                "interaction_id": interaction_id,
+                "continuation": SAME_RUN,
+                **({"content": feedback} if feedback else {}),
+            })["data"],
+        }
+        self._raise_if_cancelled()
 
     def _format_observation(self, observation: Dict[str, Any]) -> str:
         import json
