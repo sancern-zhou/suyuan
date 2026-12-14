@@ -2112,6 +2112,19 @@ async def submit_workbench_view_receipt(
     pending = await view_receipt_registry.get(request.request_id)
     if pending is None or pending.session_id != session_id or pending.user_id != str(user.id):
         raise HTTPException(status_code=403, detail="view_receipt_belongs_to_another_owner")
+    if request.status == "applied":
+        # applied 必须与登记时的视图绑定一致；缺失或不匹配一律拒绝且不消费，
+        # 既不让错误响应抢占合法回执，也不影响 stale/rejected 这类状态报告。
+        def _matches(sent, registered):
+            return bool(sent) and str(sent) == str(registered)
+
+        binding_ok = (
+            _matches(request.instance, pending.instance)
+            and isinstance(request.revision, int) and request.revision == pending.revision
+            and _matches(request.version, pending.version)
+        )
+        if not binding_ok:
+            raise HTTPException(status_code=409, detail="view_receipt_binding_mismatch")
     receipt = request.model_dump(exclude_none=True)
     receipt.pop("request_id", None)
     resolved = await view_receipt_registry.resolve(

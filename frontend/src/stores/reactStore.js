@@ -51,6 +51,7 @@ import {
   steeringWorkItemConflict
 } from './reactStoreSteering.js'
 import { getEventRunId, shouldApplyRunEvent } from './reactStoreRunOwnership.js'
+import { queueTargetChangeNotice, resolveDequeuedSend } from './steeringQueueFlow.js'
 import {
   createRunStreamTracker,
   endedWithoutTerminal,
@@ -2912,6 +2913,19 @@ export const useReactStore = defineStore('react', {
       }
 
       if (!dequeuedInput && sessionState.pendingUserInputs?.length) {
+        // 用户发新消息会触发续发：先校验队首目标，失效则暂停且不取队首，
+        // 本次新消息（携带当前目标）照常发送，避免绕过 _sendQueuedItem。
+        const head = peekNextQueuedInput(sessionState)
+        const headPlan = head
+          ? resolveDequeuedSend(head, sessionState.workbenchWorkItem, actualMode)
+          : { action: 'send' }
+        if (headPlan.action === 'pause') {
+          sessionState.queuePaused = true
+          sessionState.queuePausedReason = 'work_item_changed'
+          sessionState.messages = sessionState.messages || []
+          sessionState.messages.push(queueTargetChangeNotice(headPlan.reason))
+          this._persistModeState(actualMode)
+        } else {
         // 用户主动发新消息视为继续交互：解除暂停（否则队首会被永久卡住）。
         if (sessionState.queuePaused) resumeQueuedInputs(sessionState)
         const next = queueIncomingBehindPendingAndTakeNext(sessionState, {
@@ -2934,15 +2948,8 @@ export const useReactStore = defineStore('react', {
         })
         if (typeof onAccepted === 'function') onAccepted()
         if (next) {
-          return await this.startAnalysis(next.query, {
-            ...next.options,
-            agentMode: next.options?.agentMode || actualMode,
-            dequeuedInput: true,
-            onAccepted: () => {
-              acknowledgeQueuedInput(sessionState, next.clientMessageId)
-              this._persistModeState(actualMode)
-            }
-          })
+          return await this._sendQueuedItem(sessionState, next, actualMode)
+        }
         }
       }
 
@@ -3206,7 +3213,7 @@ export const useReactStore = defineStore('react', {
       const text = (query || '').trim()
       if (!text || !sessionState.sessionId) return
 
-      const steeringInputId = addPendingSteeringInput(sessionState, text)
+      const steeringInputId = addPendingSteeringInput(sessionState, text, undefined, workItem)
       sessionState.currentMessage = ''
       this._persistModeState(sessionState.mode || 'assistant')
 
@@ -3232,46 +3239,40 @@ export const useReactStore = defineStore('react', {
       }
     },
 
+    /** 出队发送的唯一通道：目标校验 → 暂停或带目标/模式发送。 */
+    async _sendQueuedItem(sessionState, item, actualMode) {
+      const plan = resolveDequeuedSend(item, sessionState.workbenchWorkItem, actualMode)
+      if (plan.action === 'pause') {
+        sessionState.queuePaused = true
+        sessionState.queuePausedReason = 'work_item_changed'
+        sessionState.messages = sessionState.messages || []
+        sessionState.messages.push(queueTargetChangeNotice(plan.reason))
+        this._persistModeState(actualMode)
+        return false
+      }
+      await this.startAnalysis(item.query, {
+        ...item.options,
+        agentMode: plan.mode,
+        dequeuedInput: true,
+        onAccepted: () => {
+          acknowledgeQueuedInput(sessionState, item.clientMessageId)
+          this._persistModeState(actualMode)
+        }
+      })
+      return true
+    },
+
     async _runNextQueuedInput(sessionState, actualMode) {
       // 队列暂停（用户停止/响应出错）时不再自动续跑，等用户点「继续」。
       if (sessionState.queuePaused) return
       const next = peekNextQueuedInput(sessionState)
       if (!next) return
 
-      // 出队前核验提交时的工作项：切项、换版或改选后不再自动发送，
-      // 暂停队列并提示重新确认；模式永远用提交时声明的模式，禁止跨模式发送。
-      const conflict = steeringWorkItemConflict(
-        next.options?.workItem, sessionState.workbenchWorkItem
-      )
-      if (conflict) {
-        sessionState.queuePaused = true
-        sessionState.queuePausedReason = 'work_item_changed'
-        sessionState.messages = sessionState.messages || []
-        sessionState.messages.push({
-          id: `queue_conflict_${Date.now()}`,
-          type: 'error',
-          content: '目标工作项或审核版本已变化，这条排队消息已暂停发送；请核对当前对象后重新确认。',
-          data: { source: 'queue_conflict', reason: conflict },
-          timestamp: new Date().toISOString()
-        })
-        this._persistModeState(actualMode)
-        return
-      }
-      const sendMode = pickQueuedSendMode(next, actualMode)
-
       console.log('[runNextQueuedInput] 开始处理排队输入', {
-        mode: sendMode,
+        mode: resolveDequeuedSend(next, sessionState.workbenchWorkItem, actualMode).mode,
         remaining: sessionState.pendingUserInputs.length
       })
-      await this.startAnalysis(next.query, {
-        ...next.options,
-        agentMode: sendMode,
-        dequeuedInput: true,
-        onAccepted: () => {
-          acknowledgeQueuedInput(sessionState, next.clientMessageId)
-          this._persistModeState(actualMode)
-        }
-      })
+      await this._sendQueuedItem(sessionState, next, actualMode)
     },
 
     /** 删除队列中的一条待发送消息（面板「删除」）。 */
@@ -3305,19 +3306,19 @@ export const useReactStore = defineStore('react', {
         .findIndex(item => item?.clientMessageId === clientMessageId)
       if (index === -1) return false
       const queuedItem = targetState.pendingUserInputs[index]
-      const conflict = steeringWorkItemConflict(queuedItem?.options?.workItem, targetState.workbenchWorkItem)
-      if (conflict) {
+      const plan = resolveDequeuedSend(
+        queuedItem, targetState.workbenchWorkItem,
+        targetState.mode || this.currentMode
+      )
+      if (plan.action === 'pause') {
+        targetState.queuePaused = true
+        targetState.queuePausedReason = 'work_item_changed'
         targetState.messages = targetState.messages || []
-        targetState.messages.push({
-          id: `queue_conflict_${Date.now()}`,
-          type: 'error',
-          content: '目标工作项或审核版本已变化，请核对当前对象后重新确认再发送。',
-          data: { source: 'queue_conflict', reason: conflict },
-          timestamp: new Date().toISOString()
-        })
+        targetState.messages.push(queueTargetChangeNotice(plan.reason))
+        this._persistModeState(targetState.mode || this.currentMode)
         return false
       }
-      const mode = pickQueuedSendMode(queuedItem, targetState.mode || this.currentMode)
+      const mode = plan.mode
 
       if (targetState.isAnalyzing && targetState.sessionId && isSteerableMode(mode)) {
         const [item] = targetState.pendingUserInputs.splice(index, 1)
