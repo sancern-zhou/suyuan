@@ -2016,7 +2016,9 @@ export const useReactStore = defineStore('react', {
               undefined,
               {
                 agentMode: pending?.agentMode || targetState.mode || targetMode,
-                workItem: pending?.workItem || null
+                // 本地快照找不到（跨状态对象/断线/丢失 input_id）时，
+                // 用后端随 deferred 事件回传的提交时目标。
+                workItem: pending?.workItem || item?.work_item || null
               }
             )
             if (queued) promoted += 1
