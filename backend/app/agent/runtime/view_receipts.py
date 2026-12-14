@@ -102,7 +102,11 @@ class PendingViewRequest:
 class ViewReceiptStore(Protocol):
     async def register(self, request: PendingViewRequest) -> bool: ...
     async def get(self, request_id: str) -> Optional[PendingViewRequest]: ...
-    async def close_timeout(self, request_id: str) -> None: ...
+    async def snapshot_for_run(
+        self, run_id: str, *, max_iteration: int
+    ) -> tuple[List[PendingViewRequest], List[PendingViewRequest]]: ...
+    async def mark_consumed(self, request_id: str) -> bool: ...
+    async def close_timeout(self, request_id: str) -> bool: ...
     async def resolve(
         self, request_id: str, *, outcome: str, receipt: Dict[str, Any]
     ) -> Optional[PendingViewRequest]: ...
@@ -131,13 +135,44 @@ class InMemoryViewReceiptStore:
         async with self._lock:
             return self._requests.get(request_id)
 
-    async def close_timeout(self, request_id: str) -> None:
+    async def close_timeout(self, request_id: str) -> bool:
         async with self._lock:
             request = self._requests.get(request_id)
-            if request is not None and request.status == "pending":
-                request.status = "resolved"
-                request.outcome = "timeout"
-                request.receipt = {"consumed": True, "reason": "receipt_timeout"}
+            if request is None or request.status != "pending":
+                return False
+            request.status = "resolved"
+            request.outcome = "timeout"
+            request.receipt = {"consumed": True, "reason": "receipt_timeout"}
+            return True
+
+    async def mark_consumed(self, request_id: str) -> bool:
+        async with self._lock:
+            request = self._requests.get(request_id)
+            if request is None or request.status != "resolved":
+                return False
+            if request.receipt.get("consumed"):
+                return False
+            request.receipt = {**request.receipt, "consumed": True}
+            return True
+
+    async def snapshot_for_run(
+        self, run_id: str, *, max_iteration: int
+    ) -> tuple[List[PendingViewRequest], List[PendingViewRequest]]:
+        """One consistent pass: consume fresh receipts, report still-pending ones. """
+        async with self._lock:
+            resolved: List[PendingViewRequest] = []
+            pending: List[PendingViewRequest] = []
+            for request_id in sorted(self._runs.get(run_id, set())):
+                request = self._requests.get(request_id)
+                if request is None or request.iteration > max_iteration or request.expired():
+                    continue
+                if request.status == "resolved":
+                    if not request.receipt.get("consumed"):
+                        request.receipt = {**request.receipt, "consumed": True}
+                        resolved.append(request)
+                else:
+                    pending.append(request)
+            return resolved, pending
 
     async def resolve(
         self, request_id: str, *, outcome: str, receipt: Dict[str, Any]
@@ -184,8 +219,9 @@ class RedisViewReceiptStore:
     """Redis-backed store; every mutation is one atomic Lua call."""
 
     REGISTER_SCRIPT = """-- view_receipt:register
+-- ARGV[1] is the request id (run-set membership), field pairs follow, TTL last.
 local ttl = ARGV[#ARGV]
-for i = 1, #ARGV - 1, 2 do
+for i = 2, #ARGV - 1, 2 do
   redis.call('HSET', KEYS[1], ARGV[i], ARGV[i + 1])
 end
 redis.call('EXPIRE', KEYS[1], ttl)
@@ -206,6 +242,15 @@ return 1
 if redis.call('HGET', KEYS[1], 'status') ~= 'resolved' then return 0 end
 if redis.call('HGET', KEYS[1], 'consumed') == '1' then return 0 end
 redis.call('HSET', KEYS[1], 'consumed', '1')
+return 1
+"""
+    CLOSE_TIMEOUT_SCRIPT = """-- view_receipt:close_timeout
+if redis.call('HGET', KEYS[1], 'status') ~= 'pending' then return 0 end
+redis.call('HSET', KEYS[1], 'status', 'resolved')
+redis.call('HSET', KEYS[1], 'outcome', 'timeout')
+redis.call('HSET', KEYS[1], 'receipt', ARGV[1])
+redis.call('HSET', KEYS[1], 'consumed', '1')
+redis.call('EXPIRE', KEYS[1], ARGV[2])
 return 1
 """
     UNREGISTER_SCRIPT = """-- view_receipt:unregister
@@ -229,7 +274,7 @@ return #members
 
     async def register(self, request: PendingViewRequest) -> bool:
         fields = request.to_fields()
-        args: List[Any] = []
+        args: List[Any] = [request.request_id]
         for key, value in fields.items():
             args.extend([key, value])
         args.append(max(1, int(request.ttl_seconds)))
@@ -255,11 +300,45 @@ return #members
     async def get(self, request_id: str) -> Optional[PendingViewRequest]:
         return await self._request(request_id)
 
-    async def close_timeout(self, request_id: str) -> None:
-        await self.resolve(
-            request_id, outcome="timeout", receipt={"reason": "receipt_timeout"}
+    async def close_timeout(self, request_id: str) -> bool:
+        request = await self._request(request_id)
+        ttl = max(1, int(request.ttl_seconds)) if request else 1
+        closed = await self.redis.eval(
+            self.CLOSE_TIMEOUT_SCRIPT,
+            1,
+            self._request_key(request_id),
+            json.dumps({"reason": "receipt_timeout"}, ensure_ascii=False, separators=(",", ":")),
+            ttl,
         )
-        await self.redis.eval(self.CONSUME_SCRIPT, 1, self._request_key(request_id))
+        return bool(closed)
+
+    async def mark_consumed(self, request_id: str) -> bool:
+        consumed = await self.redis.eval(self.CONSUME_SCRIPT, 1, self._request_key(request_id))
+        return bool(consumed)
+
+    async def snapshot_for_run(
+        self, run_id: str, *, max_iteration: int
+    ) -> tuple[List[PendingViewRequest], List[PendingViewRequest]]:
+        members = await self.redis.smembers(self._run_key(run_id))
+        resolved: List[PendingViewRequest] = []
+        pending: List[PendingViewRequest] = []
+        for request_id in sorted(str(item) for item in (members or [])):
+            request = await self._request(request_id)
+            if request is None or request.iteration > max_iteration or request.expired():
+                continue
+            if request.status == "resolved":
+                if request.receipt.get("consumed"):
+                    continue
+                consumed = await self.redis.eval(
+                    self.CONSUME_SCRIPT, 1, self._request_key(request_id)
+                )
+                if not consumed:
+                    continue  # 另一个消费者先取走：本轮不重复注入。
+                request.receipt = {**request.receipt, "consumed": True}
+                resolved.append(request)
+            else:
+                pending.append(request)
+        return resolved, pending
 
     async def resolve(
         self, request_id: str, *, outcome: str, receipt: Dict[str, Any]
@@ -345,8 +424,12 @@ class ViewReceiptRegistry:
     async def get(self, request_id: str) -> Optional[PendingViewRequest]:
         return await self._safe("get", None, self.store.get(request_id))
 
-    async def close_timeout(self, request_id: str) -> None:
-        await self._safe("close_timeout", None, self.store.close_timeout(request_id))
+    async def close_timeout(self, request_id: str) -> bool:
+        """Close a still-pending request as timeout; loses to a raced browser receipt."""
+        return bool(await self._safe("close_timeout", False, self.store.close_timeout(request_id)))
+
+    async def mark_consumed(self, request_id: str) -> bool:
+        return bool(await self._safe("mark_consumed", False, self.store.mark_consumed(request_id)))
 
     async def resolve(
         self, request_id: str, *, outcome: str, receipt: Dict[str, Any]
@@ -380,17 +463,35 @@ class ViewReceiptRegistry:
     ) -> tuple[List[PendingViewRequest], List[PendingViewRequest]]:
         """Wait for browser receipts, returning (resolved, still pending).
 
-        The wait uses short async sleeps and never blocks the event loop.  It
-        stops immediately when every pending request of ``max_iteration`` has
-        been resolved or when the deadline passes.
+        Each pass is one consistent store snapshot: fresh receipts are consumed
+        and accumulated across passes (never overwritten by a later pass), and
+        the deadline does a final sweep so a receipt landing at the deadline is
+        still reported as applied instead of being closed as timeout.
         """
         deadline = time.monotonic() + max(0.0, float(timeout_seconds))
+        collected: List[PendingViewRequest] = []
+
+        def snapshot():
+            return self._safe(
+                "snapshot_for_run",
+                ([], []),
+                self.store.snapshot_for_run(run_id, max_iteration=max_iteration),
+            )
+
         while True:
-            receipts = await self.take_receipts(run_id, max_iteration=max_iteration)
-            pending = await self.pending_for_run(run_id, max_iteration=max_iteration)
-            if not pending or time.monotonic() >= deadline:
-                return receipts, pending
-            await asyncio.sleep(min(0.1, max(0.0, deadline - time.monotonic())))
+            resolved, pending = await snapshot()
+            collected.extend(resolved)
+            if not pending:
+                return collected, []
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                # 截止竞态：最后再取一次，仍挂起才交给调用方判超时。
+                resolved, pending = await snapshot()
+                collected.extend(resolved)
+                if not pending:
+                    return collected, []
+                return collected, pending
+            await asyncio.sleep(min(0.1, remaining))
 
     async def unregister_run(self, run_id: str) -> None:
         await self._safe("unregister_run", None, self.store.unregister_run(run_id))

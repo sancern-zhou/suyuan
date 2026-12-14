@@ -44,9 +44,11 @@ import {
   addPendingSteeringInput,
   applyPendingSteeringInputs,
   fallbackSteeringInputToQueue,
+  pickQueuedSendMode,
   promoteUnappliedSteeringInputsToQueue,
   rejectPendingSteeringInputs,
-  removePendingSteeringInput
+  removePendingSteeringInput,
+  steeringWorkItemConflict
 } from './reactStoreSteering.js'
 import { getEventRunId, shouldApplyRunEvent } from './reactStoreRunOwnership.js'
 import {
@@ -3221,7 +3223,10 @@ export const useReactStore = defineStore('react', {
       if (!accepted) {
         removePendingSteeringInput(sessionState, text, steeringInputId)
         freezeActiveAssistantOutput(sessionState, { reason: 'steering_fallback' }, contentToString)
-        fallbackSteeringInputToQueue(sessionState, text, steeringInputId)
+        fallbackSteeringInputToQueue(sessionState, text, steeringInputId, undefined, {
+          agentMode: sessionState.mode || 'assistant',
+          workItem: workItem || null
+        })
         this._persistModeState(sessionState.mode || 'assistant')
         console.warn('[steerActiveAnalysis] 后端没有可追加任务，已转入队列')
       }
@@ -3233,13 +3238,34 @@ export const useReactStore = defineStore('react', {
       const next = peekNextQueuedInput(sessionState)
       if (!next) return
 
+      // 出队前核验提交时的工作项：切项、换版或改选后不再自动发送，
+      // 暂停队列并提示重新确认；模式永远用提交时声明的模式，禁止跨模式发送。
+      const conflict = steeringWorkItemConflict(
+        next.options?.workItem, sessionState.workbenchWorkItem
+      )
+      if (conflict) {
+        sessionState.queuePaused = true
+        sessionState.queuePausedReason = 'work_item_changed'
+        sessionState.messages = sessionState.messages || []
+        sessionState.messages.push({
+          id: `queue_conflict_${Date.now()}`,
+          type: 'error',
+          content: '目标工作项或审核版本已变化，这条排队消息已暂停发送；请核对当前对象后重新确认。',
+          data: { source: 'queue_conflict', reason: conflict },
+          timestamp: new Date().toISOString()
+        })
+        this._persistModeState(actualMode)
+        return
+      }
+      const sendMode = pickQueuedSendMode(next, actualMode)
+
       console.log('[runNextQueuedInput] 开始处理排队输入', {
-        mode: actualMode,
+        mode: sendMode,
         remaining: sessionState.pendingUserInputs.length
       })
       await this.startAnalysis(next.query, {
         ...next.options,
-        agentMode: next.options?.agentMode || actualMode,
+        agentMode: sendMode,
         dequeuedInput: true,
         onAccepted: () => {
           acknowledgeQueuedInput(sessionState, next.clientMessageId)
@@ -3278,8 +3304,20 @@ export const useReactStore = defineStore('react', {
       const index = (targetState.pendingUserInputs || [])
         .findIndex(item => item?.clientMessageId === clientMessageId)
       if (index === -1) return false
-      const mode = targetState.pendingUserInputs[index]?.options?.agentMode ||
-        targetState.mode || this.currentMode
+      const queuedItem = targetState.pendingUserInputs[index]
+      const conflict = steeringWorkItemConflict(queuedItem?.options?.workItem, targetState.workbenchWorkItem)
+      if (conflict) {
+        targetState.messages = targetState.messages || []
+        targetState.messages.push({
+          id: `queue_conflict_${Date.now()}`,
+          type: 'error',
+          content: '目标工作项或审核版本已变化，请核对当前对象后重新确认再发送。',
+          data: { source: 'queue_conflict', reason: conflict },
+          timestamp: new Date().toISOString()
+        })
+        return false
+      }
+      const mode = pickQueuedSendMode(queuedItem, targetState.mode || this.currentMode)
 
       if (targetState.isAnalyzing && targetState.sessionId && isSteerableMode(mode)) {
         const [item] = targetState.pendingUserInputs.splice(index, 1)

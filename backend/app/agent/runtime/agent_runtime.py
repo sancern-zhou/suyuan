@@ -1175,15 +1175,25 @@ class AgentRuntime:
         current_view = (
             current_item.get("view") if isinstance(current_item.get("view"), dict) else {}
         )
-        if sent_view and current_view:
-            if sent_view.get("instance") and current_view.get("instance") and (
+        if sent_view:
+            if not current_view or not sent_view.get("instance") or not sent_view.get("version"):
+                return "view_binding_missing"
+            if current_view.get("instance") and (
                 str(sent_view.get("instance")) != str(current_view.get("instance"))
             ):
                 return "view_instance_changed"
-            if sent_view.get("version") and current_view.get("version") and (
+            if current_view.get("version") and (
                 str(sent_view.get("version")) != str(current_view.get("version"))
             ):
                 return "review_version_changed"
+            # 过期选区：提交时的选区比当前运行已知的更旧（用户已改选）。
+            try:
+                sent_revision = int(sent_view.get("revision") or 0)
+                current_revision = int(current_view.get("revision") or 0)
+            except (TypeError, ValueError):
+                return "view_binding_missing"
+            if sent_revision < current_revision:
+                return "selection_stale"
         return ""
 
     async def _apply_view_receipts(self, state: RunState) -> AsyncGenerator[Dict[str, Any], None]:
@@ -1204,7 +1214,22 @@ class AgentRuntime:
         resolved, pending = await view_receipt_registry.wait_for_run(
             state.run_id, max_iteration=max_iteration, timeout_seconds=timeout
         )
-        if not resolved and not pending:
+        # 关闭超时是条件操作：若回执在快照之后、关闭之前落地（close 输给 resolve），
+        # 该请求按真实回执注入，保证每个请求只有一个终态且模型输入与存储一致。
+        late_receipts: list = []
+        timed_out: list = []
+        for request in pending:
+            if await view_receipt_registry.close_timeout(request.request_id):
+                timed_out.append(request)
+                continue
+            final = await view_receipt_registry.get(request.request_id)
+            if final is not None and final.status == "resolved":
+                await view_receipt_registry.mark_consumed(request.request_id)
+                late_receipts.append(final)
+            else:
+                timed_out.append(request)
+        resolved = [*resolved, *late_receipts]
+        if not resolved and not timed_out:
             return
 
         def text(value: Any, limit: int = 300) -> str:
@@ -1224,13 +1249,11 @@ class AgentRuntime:
                 f"草稿展示 {'是' if receipt.get('note_shown') else '否'}；"
                 f"原因 {text(receipt.get('reason') or '无', 200)}"
             )
-        for request in pending:
+        for request in timed_out:
             lines.append(
                 f"- 请求 {text(request.request_id, 64)}：timeout（{timeout:g} 秒内未收到页面确认）。"
                 "只能说明页面未确认，不得声称已定位、已高亮或已更新，也不得自动重试同一命令。"
             )
-            # 超时请求就此关闭：同一运行后续命令不被旧请求阻塞，也不会重复注入。
-            await view_receipt_registry.close_timeout(request.request_id)
         lines.append("</workbench_view_receipt>")
         content = "\n".join(lines)
         add_receipt = getattr(self.writer.session, "add_workbench_receipt", None)
@@ -1243,7 +1266,7 @@ class AgentRuntime:
             session_id=state.session_id,
             run_id=state.run_id,
             resolved=len(resolved),
-            pending=len(pending),
+            timed_out=len(timed_out),
         )
         yield {
             "type": "workbench_view_receipt",
@@ -1254,7 +1277,9 @@ class AgentRuntime:
                     {"request_id": item.request_id, "outcome": item.outcome}
                     for item in resolved
                 ],
-                "pending": [{"request_id": item.request_id, "outcome": "timeout"} for item in pending],
+                "pending": [
+                    {"request_id": item.request_id, "outcome": "timeout"} for item in timed_out
+                ],
             },
         }
 
@@ -1319,12 +1344,29 @@ class AgentRuntime:
                 attachment_count += len(item.attachments)
                 safe_attachments = self._resource_attachment_refs(item.attachments)
                 content = self._append_attachment_summary(content, item.attachments)
+            # 同对象、同版本的合法新选区：更新本轮运行时视图，后续视图工具立即生效；
+            # 过期或缺绑定在上方已被拒投，不会走到这里。
+            view_updated = False
+            sent_work_item = getattr(item, "work_item", None)
+            sent_view = sent_work_item.get("view") if isinstance(sent_work_item, dict) else None
+            runtime_meta = getattr(self.executor, "runtime_metadata", None)
+            if (isinstance(sent_view, dict) and sent_view and isinstance(runtime_meta, dict)
+                    and isinstance(runtime_meta.get("work_item"), dict)):
+                runtime_meta["work_item"] = {
+                    **runtime_meta["work_item"], "view": dict(sent_view),
+                }
+                view_updated = True
+                content = (
+                    f"{content}\n（已同步你提交时的最新选区，"
+                    "后续的视图定位、对照以该选区为准）"
+                )
             messages.append(content)
             input_ids.append(item.input_id)
             applied_inputs.append({
                 "message": item.content,
                 "input_id": item.input_id,
                 "attachments": safe_attachments,
+                "view_updated": view_updated,
             })
             self.writer.add_user_message(f"【执行中用户补充】{content}")
 

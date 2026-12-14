@@ -199,6 +199,8 @@ async function resolveInteraction(resolution) {
 }
 
 watch(() => state.value?.sessionId, () => { void refreshResources() })
+// 把当前工作项登记到该模式的会话状态：队列出队/立即发送前用它核验提交时的目标。
+watch(() => props.workItem, value => { if (state.value) state.value.workbenchWorkItem = value }, { immediate: true })
 onMounted(() => {
   void refreshResources()
   focusInput()
