@@ -205,3 +205,15 @@ export function writeLayout(storage, workbenchId, layout) {
     // 写不进去只意味着下次进来回到默认布局。
   }
 }
+
+
+// 表单打开时的 AI 预填门禁（第五轮复核）：动作可声明 draftToken(item)
+// 记录打开时的业务版本；提交前用 draftBlocked(item, token) 再次核验，
+// 版本已变化则阻断本次提交（保留用户输入，由业务绑定给出提示文案）。
+export function openActionDraftToken(action, item) {
+  return typeof action?.draftToken === 'function' ? action.draftToken(item) : null
+}
+
+export function blockedActionDraft(action, item, token) {
+  return typeof action?.draftBlocked === 'function' ? (action.draftBlocked(item, token) || '') : ''
+}
