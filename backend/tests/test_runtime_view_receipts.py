@@ -232,6 +232,8 @@ async def test_tool_runtime_and_endpoint_close_the_loop_in_one_run(monkeypatch):
                 request_id=request_id, status="applied",
                 nodes=["线索A"], window=[1700000000000, 1700003600000],
                 note_shown=True, reason="视图已更新，未提交业务操作",
+                instance="a" * 32, revision=4,
+                version="review_EVT-1:3:awaiting_review",
             ),
             user, catalog,
         )
