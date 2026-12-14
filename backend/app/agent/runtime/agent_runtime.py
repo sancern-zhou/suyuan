@@ -24,7 +24,16 @@ from .tool_coordinator import ToolCoordinator
 from .tool_loop_guard import build_no_progress_reminder
 from .transcript_repairer import TranscriptRepairer
 from .types import PlannerResult, RunState, ToolCall
-from .cancellation import AgentRunCancelled, cancellation_registry
+from .cancellation import AgentRunCancelled, await_unkillable, cancellation_registry
+from .question_interactions import (
+    QuestionInteractionUnavailable,
+    QuestionTargetStale,
+    SAME_RUN,
+    bind_question_target,
+    new_question_interaction,
+    question_interaction_store,
+)
+from ..user_questions import format_answers
 from .mode_capabilities import WEB_ASSISTANT_HIDDEN_TOOLS, supports_native_multimodal
 from .ownership import run_ownership_registry
 from .steering import steering_registry
@@ -399,7 +408,8 @@ class AgentRuntime:
                             await step.record_runtime_event(event)
                             yield event
                         async for event in self._run_iteration(state):
-                            self._raise_if_cancelled()
+                            if event.get("type") != "interaction_resolved":
+                                self._raise_if_cancelled()
                             await step.record_runtime_event(event)
                             yield event
                     if time_budget is not None:
@@ -443,6 +453,10 @@ class AgentRuntime:
                         yield deferred_event
                     yield self.events.interrupted(state)
                     return
+                except QuestionInteractionUnavailable:
+                    # No valid handoff is possible. Surface a terminal error and
+                    # let the transport clear this run's pending metadata.
+                    raise
                 except Exception as exc:
                     logger.error(
                         "agent_runtime_iteration_failed",
@@ -632,7 +646,8 @@ class AgentRuntime:
         if streaming_tool_executor.total_count > 0 and action_type in ("TOOL_CALL", "TOOL_CALLS"):
             state.last_turn_tool_calls = streaming_tool_executor.total_count
             async for event in self._handle_streamed_tools(state, planner_result, streaming_tool_executor):
-                self._raise_if_cancelled()
+                if event.get("type") != "interaction_resolved":
+                    self._raise_if_cancelled()
                 yield event
             return
 
@@ -2707,7 +2722,23 @@ class AgentRuntime:
         planner_result: PlannerResult,
         interaction: Dict[str, Any],
     ) -> AsyncGenerator[Dict[str, Any], None]:
-        """End this run with a paired tool result while awaiting the user."""
+        """Dispatch either to a same-run question wait or legacy turn completion."""
+        runtime_metadata = getattr(self.executor, "runtime_metadata", None) or {}
+        work_item = runtime_metadata.get("work_item")
+        user_id = runtime_metadata.get("authenticated_user_id")
+        if (
+            interaction.get("kind") == "structured_question"
+            and "plugin_publish" not in interaction
+            and runtime_metadata.get("same_run_questions") is True
+            and not runtime_metadata.get("agent_depth")
+            and not runtime_metadata.get("scheduled_task")
+            and user_id and work_item and self.config.cancel_event is not None
+        ):
+            async with aclosing(self._wait_for_question(state, interaction, work_item, user_id)) as events:
+                async for event in events:
+                    yield event
+            return
+
         self._ensure_user_message_written(state)
         state.response_text = (
             "已暂停，等待用户回答后继续。"
@@ -2723,6 +2754,80 @@ class AgentRuntime:
             thought=planner_result.thought,
         ):
             yield event
+
+    async def _wait_for_question(
+        self, state: RunState, interaction: Dict[str, Any], work_item: Dict[str, Any], user_id: str,
+    ) -> AsyncGenerator[Dict[str, Any], None]:
+        from redis.exceptions import RedisError
+        from config.settings import settings
+
+        try:
+            target = await bind_question_target(work_item)
+        except QuestionTargetStale:
+            self.writer.add_user_message(
+                "【结构化提问未发出】工作项的审核版本已变更。请说明当前版本已变更，"
+                "请用户刷新工作台后重试，不要将旧版本的判断应用到新版本。"
+            )
+            return
+
+        timeout = settings.agent_question_timeout_seconds
+        question = new_question_interaction(interaction, target, timeout_seconds=timeout)
+        interaction_id = question["interaction_id"]
+        try:
+            if not await question_interaction_store.register(
+                question, user_id=user_id, session_id=state.session_id, run_id=state.run_id,
+                timeout_seconds=timeout,
+            ):
+                self._raise_if_cancelled()
+                raise QuestionInteractionUnavailable("question_interaction_registration_failed")
+            yield self.events.interaction_required(state, question)
+            result = await question_interaction_store.wait(
+                interaction_id, cancel_event=self.config.cancel_event,
+            )
+        except RedisError as exc:
+            raise QuestionInteractionUnavailable("question_interaction_store_unavailable") from exc
+        finally:
+            # Never keep an answerable Redis record after the generator closes.
+            try:
+                await await_unkillable(question_interaction_store.close(interaction_id, status="cancelled"))
+            except RedisError:
+                logger.warning("question_interaction_cleanup_failed", interaction_id=interaction_id, exc_info=True)
+
+        self._ensure_user_message_written(state)
+        feedback = None
+        if result["status"] == "resolved":
+            try:
+                # Review storage and Redis are independent. Recheck after the
+                # handoff before projecting the answer into the planner history.
+                await bind_question_target(target)
+            except QuestionTargetStale:
+                result = {"status": "cancelled", "reason": "interaction_review_changed"}
+                feedback = (
+                    "【结构化提问已失效】收到答复时审核版本已变更。请说明当前版本已变更，"
+                    "请用户刷新工作台后重试，不要将旧版本的判断应用到新版本。"
+                )
+            else:
+                feedback = format_answers(question["questions"], result["answers"])
+        elif result.get("decision") == "reject":
+            feedback = "【结构化提问回复】用户选择不回答。请根据现有信息继续，并明确仍未知的事项。"
+        elif result["status"] == "expired":
+            feedback = "【结构化提问超时】未收到用户答复。请根据现有信息继续，并明确仍未知的事项。"
+        if feedback:
+            self.writer.add_user_message(feedback)
+            state.progress_seq += 1
+
+        yield {
+            "type": "interaction_resolved",
+            "stream": "lifecycle",
+            "data": self.events.interaction_required(state, {
+                **result,
+                "kind": question["kind"],
+                "interaction_id": interaction_id,
+                "continuation": SAME_RUN,
+                **({"content": feedback} if feedback else {}),
+            })["data"],
+        }
+        self._raise_if_cancelled()
 
     def _format_observation(self, observation: Dict[str, Any]) -> str:
         import json

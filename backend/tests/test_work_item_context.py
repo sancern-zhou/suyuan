@@ -59,8 +59,13 @@ def test_work_item_whitelist_strips_fields():
         },
     )
 
-    assert request.work_item.model_dump() == {**_work_item(), "view": None}
+    assert request.work_item.model_dump() == {**_work_item(), "review_version": None, "view": None}
     assert request.work_item.model_dump(exclude_none=True) == _work_item()
+
+
+def test_work_item_accepts_explicit_review_version():
+    request = _request("expert", work_item={**_work_item(), "review_version": 3})
+    assert request.work_item.model_dump(exclude_none=True) == {**_work_item(), "review_version": 3}
 
 
 def test_work_item_optional_fields_can_be_absent():
