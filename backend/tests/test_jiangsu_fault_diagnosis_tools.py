@@ -43,6 +43,7 @@ def test_project_alarms_keeps_real_api_fields():
 
 # 2026-10-25 对齐生产白名单：该模式自 2026-08 站房故障诊断自动化起逐步放开文件读写、
 # 受控 SQL（mart/Cube）、派单等生产工具（project.yaml 是唯一真相），早已不只读。
+# 2026-12-14 补齐 7250398c 的 jiangsu_fetch_event_judgment 与 29c67da4 的 execute_ops_sql_query。
 # 清单逐项钉死，防误改；项目上下文自备（不依赖环境变量）。
 STATION_FAULT_DIAGNOSIS_TOOLS = [
     "read_file",
@@ -54,6 +55,7 @@ STATION_FAULT_DIAGNOSIS_TOOLS = [
     "jiangsu_fetch_station_directory",
     "jiangsu_fetch_alarm_records",
     "jiangsu_smart_event_workspace",
+    "jiangsu_fetch_event_judgment",
     "jiangsu_fetch_station_alarm_logs",
     "jiangsu_fetch_fault_work_orders",
     "jiangsu_fetch_fault_work_order_detail",
@@ -65,6 +67,7 @@ STATION_FAULT_DIAGNOSIS_TOOLS = [
     "jiangsu_query_operations_graph",
     "knowledge_graph_query",
     "execute_jiangsu_mart_sql",
+    "execute_ops_sql_query",
     "jiangsu_query_metrics",
     "jiangsu_prepare_fault_work_order",
     "create_report_package",
