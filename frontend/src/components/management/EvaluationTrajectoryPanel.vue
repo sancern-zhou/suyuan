@@ -381,6 +381,157 @@
       </table>
     </template>
 
+    <template v-if="frozenDataset">
+      <h4 class="sub-title">运行诊断复评<span class="hint">冻结诊断复评，未重新执行智能体；重新执行用户任务需要业务输入与数据快照</span></h4>
+      <p class="muted break">
+        数据集 <span class="mono">{{ short(frozenDataset.dataset_id, 16) }}…</span>
+        <template v-if="experimentEvaluator"> · 评分器 {{ experimentEvaluator.name }} v{{ experimentEvaluator.version }} · 输出阶段 {{ experimentEvaluator.output_stage }}</template>
+      </p>
+      <p v-if="experimentEvaluator" class="muted">{{ experimentEvaluator.purpose }}</p>
+      <p v-else class="muted">评分器信息未加载。<button type="button" class="link" @click="loadExperimentEvaluators">重试</button></p>
+      <button type="button" class="primary" :disabled="experimentSubmitting || !experimentEvaluator" @click="submitExperiment">
+        {{ experimentSubmitting ? '提交中…' : '运行诊断复评' }}
+      </button>
+      <p v-if="experimentSubmitError" class="inline-error">{{ experimentSubmitError }}</p>
+    </template>
+
+    <h4 class="sub-title">实验记录<span class="hint">只轮询当前查看的排队/运行中作业；选择两个已完成作业比较，差值 = 候选 − 基线</span></h4>
+    <div class="toolbar">
+      <button type="button" class="ghost" :disabled="experimentListLoading" @click="refreshExperiments">刷新实验记录</button>
+      <span class="muted">共 {{ num(experimentTotal) }} 条 · 每页 {{ num(experimentLimit) }} 条</span>
+      <button type="button" class="ghost" :disabled="experimentOffset <= 0 || experimentListLoading" @click="experimentPage(-1)">上一页</button>
+      <button type="button" class="ghost" :disabled="experimentOffset + experimentLimit >= experimentTotal || experimentListLoading" @click="experimentPage(1)">下一页</button>
+    </div>
+    <p v-if="experimentListError" class="inline-error">{{ experimentListError }}</p>
+    <table v-if="experimentJobs.length" class="table">
+      <thead><tr><th>时间</th><th>数据集</th><th>评分器</th><th class="num">进度</th><th>状态</th><th>运行</th><th></th></tr></thead>
+      <tbody>
+        <tr v-for="job in experimentJobs" :key="job.job_id" :class="{ active: currentExperimentJobId === job.job_id }">
+          <td class="muted nowrap">{{ experimentTime(job.created_at) }}</td>
+          <td class="mono">{{ short(job.dataset_id, 12) }}</td>
+          <td class="muted">{{ job.evaluator.name }} v{{ job.evaluator.version }}</td>
+          <td class="num">{{ num(job.progress) }}%</td>
+          <td>{{ experimentStatusLabel(job.status) }}</td>
+          <td class="mono muted">{{ job.evaluation_run_id ? short(job.evaluation_run_id, 10) : '—' }}</td>
+          <td class="nowrap">
+            <button type="button" class="link" @click="openExperiment(job.job_id)">查看</button>
+            <button v-if="job.status === 'queued' || job.status === 'running'" type="button" class="link" @click="cancelExperimentJob(job.job_id)">取消</button>
+            <template v-if="job.status === 'completed' && job.evaluation_run_id">
+              <button type="button" class="link" @click="setCompareSide('baseline', job.job_id)">设为基线</button>
+              <button type="button" class="link" @click="setCompareSide('candidate', job.job_id)">设为候选</button>
+            </template>
+          </td>
+        </tr>
+      </tbody>
+    </table>
+    <p v-else class="empty-hint">还没有诊断复评实验；冻结数据集后可运行一次复评。</p>
+
+    <div v-if="compareBaselineId || compareCandidateId" class="toolbar">
+      <span class="chip">基线 {{ compareSelectionText(compareBaselineId) }}</span>
+      <span class="chip">候选 {{ compareSelectionText(compareCandidateId) }}</span>
+      <button type="button" class="link" :disabled="comparing || !compareBaselineId || !compareCandidateId" @click="swapCompareSides">交换基线/候选</button>
+      <button type="button" class="primary" :disabled="comparing || !compareBaselineId || !compareCandidateId || Boolean(compareSelectionHint)" @click="runCompare">
+        {{ comparing ? '比较中…' : '比较两次运行' }}
+      </button>
+    </div>
+    <p v-if="compareSelectionHint" class="muted">{{ compareSelectionHint }}</p>
+    <p v-if="compareError" class="inline-error">{{ compareError }}</p>
+    <template v-if="compareResult">
+      <h4 class="sub-title">对比结果<span class="hint">冻结诊断复评，未重新执行智能体</span></h4>
+      <p class="muted break">
+        数据集 <span class="mono">{{ short(compareResult.dataset_id, 16) }}…</span>
+        · 评分器 {{ compareResult.evaluator.name }} v{{ compareResult.evaluator.version }}
+      </p>
+      <div class="stat-row">
+        <div class="stat"><span class="stat-value">{{ num(compareResult.comparison.total_cases) }}</span><span class="stat-label">总案例</span></div>
+        <div class="stat"><span class="stat-value">{{ num(compareResult.comparison.paired_count) }}</span><span class="stat-label">配对案例</span></div>
+        <div class="stat"><span class="stat-value">{{ metricPct(compareResult.comparison.paired_coverage) }}</span><span class="stat-label">配对覆盖率</span></div>
+        <div class="stat"><span class="stat-value">{{ metricPct(compareResult.comparison.baseline_coverage) }} → {{ metricPct(compareResult.comparison.candidate_coverage) }}</span><span class="stat-label">两侧评分覆盖率</span></div>
+      </div>
+      <table class="table">
+        <thead><tr><th>侧</th><th class="num">可评分</th><th class="num">无法判定</th><th class="num">不支持评分</th><th class="num">评分失败</th></tr></thead>
+        <tbody>
+          <tr>
+            <td>基线</td>
+            <td class="num">{{ num(compareResult.comparison.baseline_counts.scored) }}</td>
+            <td class="num">{{ num(compareResult.comparison.baseline_counts.unknown) }}</td>
+            <td class="num">{{ num(compareResult.comparison.baseline_counts.unsupported) }}</td>
+            <td class="num">{{ num(compareResult.comparison.baseline_counts.failed) }}</td>
+          </tr>
+          <tr>
+            <td>候选</td>
+            <td class="num">{{ num(compareResult.comparison.candidate_counts.scored) }}</td>
+            <td class="num">{{ num(compareResult.comparison.candidate_counts.unknown) }}</td>
+            <td class="num">{{ num(compareResult.comparison.candidate_counts.unsupported) }}</td>
+            <td class="num">{{ num(compareResult.comparison.candidate_counts.failed) }}</td>
+          </tr>
+        </tbody>
+      </table>
+      <p v-if="compareResult.comparison.mean_comparison === 'no_paired_cases'" class="muted">无可配对案例：两侧没有同时评分的案例，不计算均值差。</p>
+      <table v-else class="table">
+        <thead><tr><th>指标</th><th class="num">基线</th><th class="num">候选</th><th class="num">差值</th></tr></thead>
+        <tbody>
+          <tr v-for="(value, name) in compareResult.comparison.baseline" :key="name">
+            <td class="mono">{{ name }}</td>
+            <td class="num">{{ metricValue(value) }}</td>
+            <td class="num">{{ metricValue(compareResult.comparison.candidate[name]) }}</td>
+            <td class="num">{{ metricValue(compareResult.comparison.deltas[name]) }}</td>
+          </tr>
+        </tbody>
+      </table>
+      <table class="table">
+        <thead><tr><th>案例</th><th>基线</th><th>候选</th><th>关系</th><th>指标差值</th></tr></thead>
+        <tbody>
+          <tr v-for="row in compareResult.comparison.cases" :key="row.case_id">
+            <td class="mono">{{ short(row.case_id, 12) }}</td>
+            <td>{{ datasetStatusLabel(row.baseline_status) }}</td>
+            <td>{{ datasetStatusLabel(row.candidate_status) }}</td>
+            <td>{{ relationLabel(row.relation) }}</td>
+            <td class="muted wrap">{{ metricDeltasText(row.metric_deltas) }}</td>
+          </tr>
+        </tbody>
+      </table>
+    </template>
+
+    <template v-if="currentExperimentJobId">
+      <h4 class="sub-title">实验详情<span class="hint">{{ experimentDetail ? experimentDetail.job_id : currentExperimentJobId }}</span></h4>
+      <p class="muted">
+        <template v-if="experimentDetail">
+          状态 {{ experimentStatusLabel(experimentDetail.status) }} · 进度 {{ num(experimentDetail.progress) }}%
+          <span v-if="experimentDetail.error"> · {{ experimentDetail.error }}</span>
+        </template>
+        <template v-else>状态未知（详情尚未加载）</template>
+        <button type="button" class="link" :disabled="experimentDetailLoading" @click="refreshExperimentDetail">手动刷新</button>
+      </p>
+      <template v-if="experimentDetail?.result">
+        <div class="stat-row">
+          <div class="stat"><span class="stat-value">{{ num(experimentDetail.result.counts.scored) }}</span><span class="stat-label">可评分 · 覆盖率 {{ metricPct(experimentDetail.result.coverage) }}</span></div>
+          <div class="stat"><span class="stat-value">{{ num(experimentDetail.result.counts.unknown) }}</span><span class="stat-label">无法判定</span></div>
+          <div class="stat"><span class="stat-value">{{ num(experimentDetail.result.counts.unsupported) }}</span><span class="stat-label">不支持评分</span></div>
+          <div class="stat"><span class="stat-value">{{ num(experimentDetail.result.counts.failed) }}</span><span class="stat-label">评分失败</span></div>
+        </div>
+        <p class="muted break">
+          运行 <span class="mono">{{ experimentDetail.result.evaluation_run_id }}</span>
+          · 快照 <span class="mono">{{ experimentDetail.result.snapshot_id || '—' }}</span>
+          · {{ versionsText(experimentDetail.result.versions) }}
+        </p>
+        <table class="table">
+          <thead><tr><th>案例</th><th>状态</th><th>数值指标</th></tr></thead>
+          <tbody>
+            <tr v-for="row in experimentDetail.result.cases" :key="row.case_id">
+              <td class="mono">{{ short(row.case_id, 12) }}</td>
+              <td>{{ datasetStatusLabel(row.status) }}</td>
+              <td class="muted wrap">{{ metricsText(row.metrics) }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </template>
+      <p v-else-if="experimentDetail && (experimentDetail.status === 'queued' || experimentDetail.status === 'running')" class="muted">
+        作业仍在执行；页面只轮询当前查看的作业。
+      </p>
+    </template>
+    <p v-if="experimentDetailError" class="inline-error">{{ experimentDetailError }}</p>
+
 
     <article v-if="selected" ref="detail" class="run-detail">
       <header class="detail-head">
@@ -588,8 +739,12 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import {
-  compareReport, createTrajectoryDataset, getAssessment, getReport, getSteps,
-  getTrajectoryDataset, listRuns, previewTrajectoryDataset, startReport
+  cancelExperiment as cancelExperimentApi,
+  compareExperiments as compareExperimentsApi,
+  compareReport, createTrajectoryDataset, getAssessment, getExperiment,
+  getReport, getSteps, getTrajectoryDataset, listExperimentEvaluators,
+  listExperiments, listRuns, previewTrajectoryDataset, startReport,
+  submitExperiment as submitExperimentApi
 } from '@/api/evaluationTrajectory.js'
 
 defineEmits(['close'])
@@ -672,6 +827,13 @@ const RANK_MATCH_LIMIT = 200
 const DATASET_STATUS_LABELS = {
   scored: '可评分', unknown: '无法判定', unsupported: '不支持评分', failed: '评分失败'
 }
+const EXPERIMENT_STATUS_LABELS = {
+  queued: '排队中', running: '运行中', completed: '已完成', failed: '失败', cancelled: '已取消'
+}
+const RELATION_LABELS = {
+  paired: '双方已评分', lost_scoring: '失去评分',
+  gained_scoring: '新增评分', unscored_both: '双方未评分'
+}
 const DATASET_GAP_LABELS = {
   session_steps_truncated: '步骤列表截断',
   session_scan_truncated: '会话扫描截断',
@@ -726,6 +888,33 @@ const frozenDataset = ref(null)
 const datasetLoading = ref(false)
 let previewGeneration = 0
 let datasetLoadGeneration = 0
+// 诊断复评实验：列表、当前作业、对比选择各自独立，切换时用代次丢弃迟到响应。
+const experimentEvaluator = ref(null)
+const experimentJobs = ref([])
+const experimentTotal = ref(0)
+const experimentOffset = ref(0)
+const experimentListLoading = ref(false)
+const experimentListError = ref('')
+const experimentSubmitting = ref(false)
+const experimentSubmitError = ref('')
+const currentExperimentJobId = ref('')
+const experimentDetail = ref(null)
+const experimentDetailLoading = ref(false)
+const experimentDetailError = ref('')
+const compareBaselineId = ref('')
+const compareCandidateId = ref('')
+// 跨页保留两侧作业的数据集与评分器信息（列表翻页后仍可展示/校验）。
+const compareJobInfo = ref({})
+const compareResult = ref(null)
+const compareError = ref('')
+const comparing = ref(false)
+const experimentLimit = 10
+let experimentListGeneration = 0
+let experimentDetailGeneration = 0
+let compareGeneration = 0
+let experimentPollTimer = null
+// 记录当前在飞的轮询所属详情代次；新作业不受旧轮询影响。
+let experimentPollToken = null
 let timer = null
 // 报告由哪次作业产出；换了一份报告就重取运行索引并清掉对比结果。
 let loadedJob = null
@@ -755,6 +944,16 @@ const entry = computed(() => runs.value.find(run => selected.value && runKey(run
 const pickedKeys = computed(() => new Set(pickedRuns.value.map(runKey)))
 const canPreview = computed(() => !previewing.value && !saving.value
   && datasetName.value.trim().length >= 1 && pickedRuns.value.length >= 1)
+// 明显不匹配时在客户端提示；服务端仍会校验。
+const compareSelectionHint = computed(() => {
+  if (!compareBaselineId.value || !compareCandidateId.value) return ''
+  const baseline = compareJobInfo.value[compareBaselineId.value]
+  const candidate = compareJobInfo.value[compareCandidateId.value]
+  if (!baseline || !candidate) return ''
+  if (baseline.dataset_id !== candidate.dataset_id) return '两次实验的数据集不同，不能比较'
+  if (baseline.evaluator.version !== candidate.evaluator.version) return '评分器版本不同，不能比较'
+  return ''
+})
 const unreadableCount = computed(() => Object.values(overview.value.unreadable_records || {}).reduce((sum, value) => sum + value, 0))
 
 const sinceDate = computed(() => {
@@ -1142,6 +1341,7 @@ async function saveDataset() {
     savedDataset.value = body
     frozenDataset.value = body
     copiedDataset.value = false
+    resetExperimentView()
   } catch (exc) {
     if (disposed) return
     // 409 = 证据或选择已变化：停止使用旧预览，提示重新预览。
@@ -1165,6 +1365,7 @@ async function openDatasetById() {
     const body = await getTrajectoryDataset(datasetId)
     if (generation !== datasetLoadGeneration || disposed) return
     frozenDataset.value = body
+    resetExperimentView()
   } catch (exc) {
     if (generation === datasetLoadGeneration) datasetError.value = exc.message || String(exc)
   } finally {
@@ -1180,6 +1381,242 @@ async function copyDatasetId() {
   } catch {
     datasetError.value = '复制失败，请手动选择 ID'
   }
+}
+
+const experimentStatusLabel = value => EXPERIMENT_STATUS_LABELS[value] || value || '—'
+// jobs.py 的时间是 time.time() 秒值；只在实验入口换算为毫秒，ISO 字符串保持原样。
+const experimentTime = value => (typeof value === 'number' ? localTime(value * 1000) : localTime(value))
+const compareSelectionText = jobId => {
+  if (!jobId) return '未选'
+  const meta = compareJobInfo.value[jobId]
+  return meta
+    ? `${short(meta.dataset_id, 10)} · ${meta.evaluator.name} v${meta.evaluator.version}`
+    : short(jobId, 12)
+}
+const relationLabel = value => RELATION_LABELS[value] || value || '—'
+const metricPct = value => (value === null || value === undefined ? '—' : `${(value * 100).toFixed(1)}%`)
+const metricValue = value => (value === null || value === undefined || Number.isNaN(value)
+  ? '—' : Number(value).toLocaleString('zh-CN', { maximumFractionDigits: 4 }))
+const metricsText = metrics => Object.entries(metrics || {})
+  .map(([name, value]) => `${name}=${metricValue(value)}`).join('、') || '—'
+const metricDeltasText = deltas => Object.entries(deltas || {})
+  .map(([name, value]) => `${name}=${value > 0 ? '+' : ''}${metricValue(value)}`).join('、') || '—'
+const versionsText = versions => {
+  if (!versions) return '—'
+  const parts = []
+  if (versions.frozen_dataset_schema !== undefined) parts.push(`数据集结构 v${versions.frozen_dataset_schema}`)
+  if (versions.score_evaluator) parts.push(`评分器 v${versions.score_evaluator}`)
+  if (versions.context_assessment) parts.push(`诊断生成 v${versions.context_assessment}`)
+  return parts.join(' · ') || '—'
+}
+
+async function loadExperimentEvaluators() {
+  try {
+    const body = await listExperimentEvaluators()
+    experimentEvaluator.value = (body.evaluators || [])[0] || null
+  } catch {
+    experimentEvaluator.value = null
+  }
+}
+
+async function loadExperiments() {
+  const generation = ++experimentListGeneration
+  experimentListLoading.value = true
+  experimentListError.value = ''
+  try {
+    const body = await listExperiments({ offset: experimentOffset.value, limit: experimentLimit })
+    if (generation !== experimentListGeneration || disposed) return
+    experimentJobs.value = body.jobs || []
+    experimentTotal.value = body.total || 0
+    experimentOffset.value = body.offset || 0
+  } catch (exc) {
+    if (generation === experimentListGeneration) experimentListError.value = exc.message || String(exc)
+  } finally {
+    if (generation === experimentListGeneration) experimentListLoading.value = false
+  }
+}
+
+function experimentPage(direction) {
+  const next = experimentOffset.value + direction * experimentLimit
+  if (next < 0) return
+  experimentOffset.value = next
+  loadExperiments()
+}
+
+function refreshExperiments() {
+  loadExperiments()
+}
+
+async function submitExperiment() {
+  if (!frozenDataset.value || !experimentEvaluator.value || experimentSubmitting.value || disposed) return
+  experimentSubmitting.value = true
+  experimentSubmitError.value = ''
+  const datasetId = frozenDataset.value.dataset_id
+  const startedJobId = currentExperimentJobId.value
+  try {
+    const evaluator = experimentEvaluator.value
+    const body = await submitExperimentApi(datasetId, { name: evaluator.name, version: evaluator.version })
+    if (disposed) return
+    await loadExperiments()
+    if (disposed) return
+    // 提交期间切换了数据集或打开了别的作业：不再自动打开旧提交，作业仍可在历史中找回。
+    if (frozenDataset.value?.dataset_id !== datasetId || currentExperimentJobId.value !== startedJobId) {
+      return
+    }
+    await openExperiment(body.job_id)
+  } catch (exc) {
+    if (!disposed && frozenDataset.value?.dataset_id === datasetId) {
+      experimentSubmitError.value = exc.message || String(exc)
+    }
+  } finally {
+    experimentSubmitting.value = false
+  }
+}
+
+async function openExperiment(jobId) {
+  currentExperimentJobId.value = jobId
+  const generation = ++experimentDetailGeneration
+  // 切换/刷新详情时作废在飞的轮询并释放其忙状态，新作业可独立继续。
+  stopExperimentPoll()
+  experimentPollToken = null
+  experimentDetail.value = null
+  experimentDetailError.value = ''
+  experimentDetailLoading.value = true
+  try {
+    const body = await getExperiment(jobId)
+    if (generation !== experimentDetailGeneration || disposed) return
+    experimentDetail.value = body
+    if (body.status === 'queued' || body.status === 'running') scheduleExperimentPoll()
+  } catch (exc) {
+    if (generation === experimentDetailGeneration) {
+      experimentDetailError.value = `${exc.message || exc}（作业 ID 已保留，可手动刷新）`
+    }
+  } finally {
+    if (generation === experimentDetailGeneration) experimentDetailLoading.value = false
+  }
+}
+
+function stopExperimentPoll() {
+  if (experimentPollTimer) {
+    clearTimeout(experimentPollTimer)
+    experimentPollTimer = null
+  }
+}
+
+function scheduleExperimentPoll() {
+  if (experimentPollTimer || disposed) return
+  experimentPollTimer = setTimeout(pollExperimentDetail, 2000)
+}
+
+async function pollExperimentDetail() {
+  experimentPollTimer = null
+  if (disposed || !currentExperimentJobId.value) return
+  const generation = experimentDetailGeneration
+  if (experimentPollToken === generation) return  // 同一代次已有轮询在飞，避免重叠
+  experimentPollToken = generation
+  const jobId = currentExperimentJobId.value
+  try {
+    const body = await getExperiment(jobId)
+    // 手动刷新、切换作业或再看详情都会推进代次；旧 running 响应不得覆盖新状态。
+    if (disposed || generation !== experimentDetailGeneration || jobId !== currentExperimentJobId.value) return
+    experimentDetail.value = body
+    experimentDetailError.value = ''
+    if (body.status === 'queued' || body.status === 'running') scheduleExperimentPoll()
+    else await loadExperiments()
+  } catch (exc) {
+    if (generation === experimentDetailGeneration && jobId === currentExperimentJobId.value) {
+      experimentDetailError.value = `${exc.message || exc}（作业 ID 已保留，可手动刷新）`
+    }
+  } finally {
+    if (experimentPollToken === generation) experimentPollToken = null
+  }
+}
+
+function refreshExperimentDetail() {
+  if (currentExperimentJobId.value) openExperiment(currentExperimentJobId.value)
+}
+
+async function cancelExperimentJob(jobId) {
+  try {
+    await cancelExperimentApi(jobId)
+    await loadExperiments()
+    if (currentExperimentJobId.value === jobId) await openExperiment(jobId)
+  } catch (exc) {
+    experimentListError.value = exc.message || String(exc)
+  }
+}
+
+function setCompareSide(side, jobId) {
+  const job = experimentJobs.value.find(item => item.job_id === jobId)
+  if (job) {
+    compareJobInfo.value = {
+      ...compareJobInfo.value,
+      [jobId]: { dataset_id: job.dataset_id, evaluator: { ...job.evaluator } },
+    }
+  }
+  if (side === 'baseline') {
+    compareBaselineId.value = jobId
+    if (compareCandidateId.value === jobId) compareCandidateId.value = ''
+  } else {
+    compareCandidateId.value = jobId
+    if (compareBaselineId.value === jobId) compareBaselineId.value = ''
+  }
+  compareGeneration++
+  // 失效旧比较：忙状态由被作废的请求同步释放，旧响应/旧 finally 不得再改新请求。
+  comparing.value = false
+  compareResult.value = null
+  compareError.value = ''
+}
+
+function swapCompareSides() {
+  [compareBaselineId.value, compareCandidateId.value] =
+    [compareCandidateId.value, compareBaselineId.value]
+  compareGeneration++
+  comparing.value = false
+  compareResult.value = null
+  compareError.value = ''
+  // 跨页不匹配（数据集/评分器不同）不得自动重算。
+  if (compareBaselineId.value && compareCandidateId.value && !compareSelectionHint.value) {
+    runCompare()
+  }
+}
+
+async function runCompare() {
+  if (!compareBaselineId.value || !compareCandidateId.value || comparing.value || disposed) return
+  if (compareSelectionHint.value) {
+    compareError.value = compareSelectionHint.value
+    return
+  }
+  const generation = ++compareGeneration
+  comparing.value = true
+  compareError.value = ''
+  compareResult.value = null
+  try {
+    const body = await compareExperimentsApi(compareBaselineId.value, compareCandidateId.value)
+    if (generation !== compareGeneration || disposed) return
+    compareResult.value = body
+  } catch (exc) {
+    if (generation === compareGeneration) compareError.value = exc.message || String(exc)
+  } finally {
+    if (generation === compareGeneration) comparing.value = false
+  }
+}
+
+// 切换数据集时清掉与旧数据集绑定的作业详情和对比结果。
+function resetExperimentView() {
+  experimentDetailGeneration++
+  stopExperimentPoll()
+  experimentPollToken = null
+  currentExperimentJobId.value = ''
+  experimentDetail.value = null
+  experimentDetailError.value = ''
+  compareGeneration++
+  comparing.value = false
+  compareBaselineId.value = ''
+  compareCandidateId.value = ''
+  compareJobInfo.value = {}
+  compareResult.value = null
+  compareError.value = ''
 }
 
 // 接口从新到旧分页；页内按时间升序，所以更早的一页接在前面。
@@ -1199,11 +1636,16 @@ async function loadOlderSteps() {
   }
 }
 
-onMounted(loadReport)
+onMounted(async () => {
+  await Promise.all([loadReport(), loadExperimentEvaluators(), loadExperiments()])
+})
 
 onBeforeUnmount(() => {
   disposed = true
   detailGeneration++
+  experimentDetailGeneration++
+  compareGeneration++
+  stopExperimentPoll()
   clearTimeout(timer)
 })
 </script>

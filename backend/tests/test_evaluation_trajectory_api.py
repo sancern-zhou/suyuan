@@ -25,7 +25,9 @@ from app.agent.evaluation.context_assessment import EVALUATOR_NAME, EVALUATOR_VE
 from app.agent.evaluation.contracts import EvaluationTarget, EvaluatorVersion, RunManifest
 from app.agent.evaluation.runner import compare_runs, run_evaluation
 from app.agent.evaluation.store import EvaluationStore, _filesystem_path
-from app.agent.evaluation.trace_dataset import dataset_digest
+from app.agent.evaluation import experiments
+from app.agent.evaluation.jobs import EvaluationJobs
+from app.agent.evaluation.trace_dataset import build_frozen_dataset, dataset_digest
 from app.agent.evaluation.trace_evaluator import EVALUATOR_VERSION as SCORE_VERSION
 from app.agent.evaluation.trace_evaluator import score_context_diagnostic
 from app.agent.evaluation.trajectory_report_jobs import TrajectoryReportManager
@@ -52,6 +54,9 @@ TRAJECTORY_PATHS = [
     "GET /runs/assessment?session_id=s&run_id=r", "GET /runs/steps?session_id=s&run_id=r",
     "POST /runs/score?session_id=s&run_id=r", "GET /runs/scores/evaluation-run",
     f"GET /datasets/{DATASET_ID}", "POST /datasets/preview", "POST /datasets",
+    "GET /experiments/evaluators", "GET /experiments",
+    f"GET /experiments/{'0' * 32}", f"POST /experiments/{'0' * 32}/cancel",
+    "POST /experiments", "POST /experiments/compare",
 ]
 REQUEST = "0000000000000-" + "a" * 32
 DEAD_PID = 424242
@@ -66,7 +71,11 @@ def registry(tmp_path, monkeypatch):
     monkeypatch.setattr(context_trajectory, "get_data_registry", lambda: tmp_path)
     monkeypatch.setattr(trajectory_report_jobs, "get_data_registry", lambda: tmp_path)
     import app.api.evaluation_trajectory_routes as routes
+    import app.agent.evaluation.experiments as experiments_module
     monkeypatch.setattr(routes, "get_data_registry", lambda: tmp_path)
+    monkeypatch.setattr(routes, "get_evaluation_jobs",
+                        lambda: EvaluationJobs(tmp_path / "evaluations"))
+    monkeypatch.setattr(experiments_module, "get_data_registry", lambda: tmp_path)
     return tmp_path
 
 
@@ -145,6 +154,9 @@ def test_every_trajectory_route_rejects_non_admin(registry):
     bodies = {
         "POST /datasets/preview": DATASET_PREVIEW_BODY,
         "POST /datasets": DATASET_CREATE_BODY,
+        "POST /experiments": {"dataset_id": DATASET_ID,
+                              "evaluator": {"name": "context_trajectory_checks", "version": "1"}},
+        "POST /experiments/compare": {"baseline_job_id": "0" * 32, "candidate_job_id": "1" * 32},
     }
     codes = {}
     for path in TRAJECTORY_PATHS:
@@ -1005,3 +1017,219 @@ def test_dataset_concurrent_saves_are_content_addressed(client, registry, monkey
         ids = set(pool.map(put, range(8)))
     assert ids == {dataset_id}
     assert len(_dataset_files(registry)) == 1
+
+
+def _experiment_diagnostic(kind):
+    if kind == "scored":
+        return {
+            "steps_recorded": True, "reason": None,
+            "summary": {
+                "evaluator": {"name": EVALUATOR_NAME, "version": EVALUATOR_VERSION, "method": "code"},
+                "status": "available",
+                "checks": {"pass": 1, "fail": 0, "unknown": 0},
+                "checks_by_name": {"context_assembly": {"pass": 1, "fail": 0, "unknown": 0}},
+                "process": {"tool_calls": 1, "failed_tool_calls": 0, "repeated_tool_calls": 0},
+                "coverage": {"session_steps": 1},
+                "run": {"status": "completed"},
+            },
+        }
+    if kind == "unsupported":
+        return {"steps_recorded": False, "reason": "no_context_steps", "summary": None}
+    return {"steps_recorded": False, "reason": "context_scan_incomplete", "summary": None,
+            "coverage": {"scan_truncated": True, "unreadable_records": 0}}
+
+
+def _seed_experiment_dataset(registry, kinds=("scored", "unsupported", "unknown")):
+    entries = [(f"exp-session-{index}", f"exp-run-{index}", _experiment_diagnostic(kind))
+               for index, kind in enumerate(kinds)]
+    return EvaluationStore(registry / "evaluations", "test-project", ADMIN.id).put(
+        "dataset", build_frozen_dataset("实验集", entries))
+
+
+def _submit_experiment(client, dataset_id):
+    response = client.post(f"{BASE}/experiments", json={
+        "dataset_id": dataset_id,
+        "evaluator": {"name": experiments.EVALUATOR["name"],
+                      "version": experiments.EVALUATOR["version"]},
+    })
+    assert response.status_code == 202, response.text
+    return response.json()["job_id"]
+
+
+def _drain_experiment_jobs(registry):
+    jobs = EvaluationJobs(registry / "evaluations")
+
+    async def drain():
+        while True:
+            job = await jobs.poll_once(
+                "test-project", {experiments.KIND: experiments.frozen_trace_rescore_handler})
+            if job is None:
+                return
+
+    asyncio.run(drain())
+
+
+def test_experiment_submit_list_detail_flow(client, registry):
+    evaluators = client.get(f"{BASE}/experiments/evaluators").json()["evaluators"]
+    assert [item["name"] for item in evaluators] == [experiments.EVALUATOR["name"]]
+    assert evaluators[0]["purpose"]
+
+    dataset_id = _seed_experiment_dataset(registry)
+    job_id = _submit_experiment(client, dataset_id)
+    queued = client.get(f"{BASE}/experiments").json()
+    assert queued["total"] == 1
+    assert queued["jobs"][0]["status"] == "queued"
+    assert queued["jobs"][0]["evaluation_run_id"] is None
+
+    _drain_experiment_jobs(registry)
+    listed = client.get(f"{BASE}/experiments", params={"limit": 5}).json()
+    assert listed["total"] == 1
+    job = listed["jobs"][0]
+    assert job["job_id"] == job_id and job["status"] == "completed"
+    assert job["progress"] == 100 and job["evaluation_run_id"]
+
+    detail = client.get(f"{BASE}/experiments/{job_id}")
+    assert detail.status_code == 200, detail.text
+    body = detail.json()
+    assert body["status"] == "completed" and body["error"] is None
+    result = body["result"]
+    assert result["counts"] == {"scored": 1, "unknown": 1, "unsupported": 1, "failed": 0}
+    assert result["coverage"] == pytest.approx(1 / 3)
+    assert len(result["cases"]) == 3
+    assert result["versions"]["frozen_dataset_schema"] == 1
+    assert result["versions"]["score_evaluator"] == experiments.EVALUATOR["version"]
+    text = detail.text
+    for forbidden in ("\"request\"", "\"manifest\"", "\"diagnostic\"",
+                      "\"details\"", "traceback"):
+        assert forbidden not in text
+
+
+def test_experiment_cancel_keeps_terminal_state(client, registry):
+    dataset_id = _seed_experiment_dataset(registry)
+    job_id = _submit_experiment(client, dataset_id)
+    cancelled = client.post(f"{BASE}/experiments/{job_id}/cancel")
+    assert cancelled.status_code == 200
+    assert cancelled.json()["status"] == "cancelled"
+    _drain_experiment_jobs(registry)
+    body = client.get(f"{BASE}/experiments/{job_id}").json()
+    assert body["status"] == "cancelled" and body["result"] is None
+
+    completed_id = _submit_experiment(client, dataset_id)
+    _drain_experiment_jobs(registry)
+    after = client.post(f"{BASE}/experiments/{completed_id}/cancel").json()
+    assert after["status"] == "completed"
+
+
+def test_experiment_compare_two_successful_jobs(client, registry):
+    dataset_id = _seed_experiment_dataset(registry)
+    baseline = _submit_experiment(client, dataset_id)
+    candidate = _submit_experiment(client, dataset_id)
+    _drain_experiment_jobs(registry)
+
+    response = client.post(f"{BASE}/experiments/compare", json={
+        "baseline_job_id": baseline, "candidate_job_id": candidate})
+    assert response.status_code == 200, response.text
+    comparison = response.json()["comparison"]
+    assert comparison["total_cases"] == 3
+    assert comparison["paired_count"] == 1
+    assert comparison["paired_coverage"] == pytest.approx(1 / 3)
+    assert comparison["deltas"] and all(value == 0 for value in comparison["deltas"].values())
+
+    same = client.post(f"{BASE}/experiments/compare", json={
+        "baseline_job_id": baseline, "candidate_job_id": baseline})
+    assert same.status_code == 422
+
+    pending = _submit_experiment(client, dataset_id)
+    incomplete = client.post(f"{BASE}/experiments/compare", json={
+        "baseline_job_id": baseline, "candidate_job_id": pending})
+    assert incomplete.status_code == 409
+
+    other_dataset = _seed_experiment_dataset(registry, kinds=("scored",))
+    other_job = _submit_experiment(client, other_dataset)
+    _drain_experiment_jobs(registry)
+    mismatch = client.post(f"{BASE}/experiments/compare", json={
+        "baseline_job_id": baseline, "candidate_job_id": other_job})
+    assert mismatch.status_code == 409
+
+
+def test_experiment_scope_and_corrupt_references(client, registry):
+    dataset_id = _seed_experiment_dataset(registry)
+    job_id = _submit_experiment(client, dataset_id)
+    _drain_experiment_jobs(registry)
+
+    other_owner = TestClient(_app(CurrentUser(id="other-admin", username="other",
+                                              display_name="其他管理员", is_admin=True)))
+    assert other_owner.get(f"{BASE}/experiments/{job_id}").status_code == 404
+    other_project = TestClient(_app(ADMIN, project="other-project"))
+    assert other_project.get(f"{BASE}/experiments/{job_id}").status_code == 404
+
+    jobs = EvaluationJobs(registry / "evaluations")
+    other_kind = jobs.submit("test-project", ADMIN.id, "other_kind", {"dataset_id": dataset_id})
+    assert client.get(f"{BASE}/experiments/{other_kind.job_id}").status_code == 404
+
+    detail = client.get(f"{BASE}/experiments/{job_id}").json()
+    run_id = detail["result"]["evaluation_run_id"]
+    store = EvaluationStore(registry / "evaluations", "test-project", ADMIN.id)
+    _filesystem_path(store._path("run", run_id)).unlink()
+    corrupt = client.get(f"{BASE}/experiments/{job_id}")
+    assert corrupt.status_code == 409
+
+    second = _submit_experiment(client, dataset_id)
+    _drain_experiment_jobs(registry)
+    broken_compare = client.post(f"{BASE}/experiments/compare", json={
+        "baseline_job_id": job_id, "candidate_job_id": second})
+    assert broken_compare.status_code == 409
+
+
+def test_experiment_submit_validation(client, registry):
+    store = EvaluationStore(registry / "evaluations", "test-project", ADMIN.id)
+    legacy_id = store.put("dataset", {"schema_version": 1, "target": "agent_trace",
+                                      "cases": [{"id": "trace"}]})
+    wrong_type = client.post(f"{BASE}/experiments", json={
+        "dataset_id": legacy_id,
+        "evaluator": {"name": experiments.EVALUATOR["name"],
+                      "version": experiments.EVALUATOR["version"]}})
+    assert wrong_type.status_code == 404
+
+    dataset_id = _seed_experiment_dataset(registry)
+    bad_version = client.post(f"{BASE}/experiments", json={
+        "dataset_id": dataset_id,
+        "evaluator": {"name": experiments.EVALUATOR["name"], "version": "0"}})
+    assert bad_version.status_code == 422
+    extra = client.post(f"{BASE}/experiments", json={
+        "dataset_id": dataset_id,
+        "evaluator": {"name": experiments.EVALUATOR["name"],
+                      "version": experiments.EVALUATOR["version"]},
+        "owner": "other"})
+    assert extra.status_code == 422
+
+    broken_id = store.put("dataset", {
+        "schema_version": 1, "target": "agent_trace",
+        "purpose": "frozen_trace_diagnostics", "name": "broken",
+        "cases": [{"id": "same", "session_id": "s", "run_id": "r",
+                   "diagnostic": {"steps_recorded": False},
+                   "diagnostic_evaluator": {"name": "x", "version": "1"}},
+                  {"id": "same", "session_id": "s", "run_id": "r2",
+                   "diagnostic": {"steps_recorded": False},
+                   "diagnostic_evaluator": {"name": "x", "version": "1"}}],
+    })
+    broken = client.post(f"{BASE}/experiments", json={
+        "dataset_id": broken_id,
+        "evaluator": {"name": experiments.EVALUATOR["name"],
+                      "version": experiments.EVALUATOR["version"]}})
+    assert broken.status_code == 400
+    assert client.get(f"{BASE}/experiments").json()["total"] == 0
+
+
+def test_experiment_missing_snapshot_is_a_safe_conflict(client, registry):
+    dataset_id = _seed_experiment_dataset(registry)
+    job_id = _submit_experiment(client, dataset_id)
+    _drain_experiment_jobs(registry)
+    detail = client.get(f"{BASE}/experiments/{job_id}").json()
+    snapshot_id = detail["result"]["snapshot_id"]
+    store = EvaluationStore(registry / "evaluations", "test-project", ADMIN.id)
+    _filesystem_path(store._path("snapshot", snapshot_id)).unlink()
+    response = client.get(f"{BASE}/experiments/{job_id}")
+    assert response.status_code == 409
+    assert "快照" in response.json()["detail"]
+    assert str(registry) not in response.text

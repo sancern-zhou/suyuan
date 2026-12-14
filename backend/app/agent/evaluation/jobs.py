@@ -282,6 +282,10 @@ def get_evaluation_jobs() -> EvaluationJobs:
 async def evaluation_worker_loop(stop_event: asyncio.Event) -> None:
     from config.settings import settings
 
+    # 内置实验 handler 必须在读取 handlers 之前注册；重复初始化同一函数是安全的。
+    from app.agent.evaluation.experiments import register_experiment_handlers
+
+    register_experiment_handlers(settings.project_id)
     handlers = _handlers.get(settings.project_id, {})
     if not handlers:
         return
