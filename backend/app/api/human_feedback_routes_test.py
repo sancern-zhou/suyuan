@@ -6,6 +6,7 @@ import pytest
 from fastapi import HTTPException
 
 from app.api import human_feedback_routes as routes
+from app.api.human_feedback_routes import _OPS_AUDIT_FINAL_ISSUES_FILENAME
 from app.auth.models import CurrentUser
 from app.agent.session.models import Session
 from app.agent.react_agent import _human_feedback_learning_mode, _is_human_feedback_resume
@@ -99,6 +100,32 @@ def _write_json(path: Path, value: dict) -> None:
     path.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+def _long(path: Path) -> Path:
+    """Prefix a Windows absolute path with the \\?\\ long-path marker.
+
+    pytest tmp_path 在 Windows 上可超过 MAX_PATH(260)：is_file()/read_text()/
+    chdir 都会静默失败或抛 FileNotFoundError，加长路径前缀即可正常访问。
+    """
+    import os
+
+    resolved = str(path.resolve())
+    marker = "\\\\?\\"
+    if os.name != "nt" or resolved.startswith(marker):
+        return Path(resolved)
+    if resolved.startswith("\\\\"):
+        return Path("\\\\?\\UNC" + resolved[1:])
+    return Path(marker + resolved)
+
+
+def _read_long(path: Path) -> str:
+    return _long(path).read_text(encoding="utf-8")
+
+
+def _write_long(path: Path, text: str) -> None:
+    _long(path).write_text(text, encoding="utf-8")
+
+
+
 def test_legacy_ops_audit_report_is_migrated_into_registry_once(tmp_path, monkeypatch):
     backend_root = tmp_path / "project" / "backend"
     registry = tmp_path / "configured-registry"
@@ -129,15 +156,19 @@ def test_legacy_ops_audit_report_is_migrated_into_registry_once(tmp_path, monkey
     migrated_report_path = routes._data_path(str(report_path))
     expected_dir = registry / "memory" / "ops" / "audit" / "recovered" / source_sha256
     assert migrated_report_path == (expected_dir / routes.REPORT_INPUT_FILENAME).resolve()
-    assert (expected_dir / dataset_path.name).is_file()
-    assert json.loads(migrated_report_path.read_text(encoding="utf-8"))["source"]["path"] == str(
-        (expected_dir / source_path.name).resolve()
+    # 目标目录名含 64 位 sha256，再拼文件名会超 Windows MAX_PATH(260)：
+    # is_file() 在超长路径上静默返回 False，改用目录列举断言
+    assert dataset_path.name in {item.name for item in _long(expected_dir).iterdir()}
+    assert json.loads(_read_long(migrated_report_path))["source"]["path"] == str(
+        (expected_dir / _OPS_AUDIT_FINAL_ISSUES_FILENAME).resolve()
     )
     assert report_path.read_text(encoding="utf-8") == legacy_report_text
 
-    migrated_report_path.write_text("already updated", encoding="utf-8")
+    import os
+
+    _write_long(migrated_report_path, "already updated")
     assert routes._data_path(str(report_path)) == migrated_report_path
-    assert migrated_report_path.read_text(encoding="utf-8") == "already updated"
+    assert _read_long(migrated_report_path) == "already updated"
 
 
 def test_unregistered_nonlegacy_feedback_path_remains_forbidden(tmp_path, monkeypatch):

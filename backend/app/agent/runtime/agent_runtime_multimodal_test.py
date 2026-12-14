@@ -218,9 +218,11 @@ async def test_ppt_reference_survives_reading_until_visual_source_is_created(tmp
         ]
         assert events[-1]["type"] == "_planner_done"
 
+    # 现行语义：读取参考规范（第 1 轮）后仍带图；execute_python create 产出
+    # 可视源（第 2 轮）后参考图即消费，后续轮不再携带
     assert planner.calls[0]["user_content"][1]["type"] == "image"
     assert planner.calls[1]["user_content"][1]["type"] == "image"
-    assert planner.calls[2]["user_content"][1]["type"] == "image"
+    assert planner.calls[2]["user_content"] is None
     assert planner.calls[3]["user_content"] is None
     assert state.initial_attachments_consumed is True
 

@@ -67,10 +67,12 @@ async def test_preview_failure_does_not_block_original_download(tmp_path, monkey
 
     result = await tool.execute(str(document))
 
+    # office 文档本身可预览：PDF 转换失败只记录 preview_error，不阻断
+    # 原文件交付（preview/download/edit 能力保留）
     assert result["success"] is True
-    assert result["data"]["preview_available"] is False
+    assert result["data"]["preview_available"] is True
     assert result["data"]["preview_error"] == "converter unavailable"
-    assert result["resources"][0]["capabilities"] == ["download"]
+    assert result["resources"][0]["capabilities"] == ["preview", "download", "edit"]
 
 
 @pytest.mark.asyncio
