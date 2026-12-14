@@ -237,3 +237,127 @@ async def test_sop_missing_and_evidence_source_reads():
         context=_context(review_id=v1["review_id"]), evidence_source="missing"
     )
     assert any("不存在" in note for note in bad["data"]["notes"])
+
+
+# ---- R2：按版本解析证据引用与页面版本核对（复核返工） ----
+
+from app.utils.path_config import resolve_agent_path
+
+
+def _context_view(view_version=None, review_id=None):
+    from types import SimpleNamespace
+
+    context = _context(review_id=review_id)
+    if view_version:
+        context.runtime_metadata["work_item"]["view"] = {
+            "instance": "a" * 32, "revision": 3, "version": view_version,
+            "following": True, "nodes": [],
+        }
+    return context
+
+
+def _view_string(review_id, version):
+    return f"{review_id}:{version}:awaiting_review"
+
+
+def _seed_two_versions_with_own_evidence():
+    """v1/v2 同一审核 ID、两个内容不同的证据包；v1 携带指向自己包的证据引用。"""
+    from app.utils.path_config import format_agent_path
+
+    v1_package = _package()
+    v1_package["sources"]["station_hour"]["data"]["points"] = [
+        {"time": "2026-09-14 01:00:00", "value": 88}]
+    orders.save_evidence(v1_package)
+    v1_entry = orders.get_order_entry(CODE)
+    v1_source_path = resolve_agent_path(v1_entry["source_files"]["station_hour"])
+
+    v2_package = _package()
+    v2_package["sources"]["station_hour"]["data"]["points"] = [
+        {"time": "2026-09-14 01:00:00", "value": 998877}]
+    orders.save_evidence(v2_package)
+
+    v1 = _record(version=1, decision="approve", comment="首版：同意通过。")
+    v1["evidence"] = [{"label": "小时证据", "path": format_agent_path(v1_source_path)}]
+    v2 = _record(version=2, decision="reject", comment="复核后改判：剔除申报不一致。",
+                 history=[v1])
+    task_review.save_review(v2)
+    orders.link_review(CODE, {"review_id": v2["review_id"], "decision": "reject"})
+    return v1, v2
+
+
+@pytest.mark.asyncio
+async def test_historical_version_reads_its_own_evidence_not_latest_package(isolated_registry):
+    v1, v2 = _seed_two_versions_with_own_evidence()
+
+    result = await JiangsuWorkOrderReviewContextTool().execute(
+        context=_context_view(
+            review_id=v2["review_id"],
+            view_version=_view_string(v2["review_id"], 1),
+        ),
+        review_version=1, evidence_source="station_hour",
+    )
+
+    data = result["data"]
+    assert data["selected_version"] == 1
+    detail = data["evidence_detail"]
+    assert detail is not None
+    assert detail["data"]["points"][0]["value"] == 88
+    assert detail["from_version"] == 1
+    assert data["evidence_traceable"] is True
+    # 页面还停在 v1，而服务端已是 v2：必须要求刷新，禁止旧页继续拟稿。
+    assert data["refresh_required"] is True
+    assert any("刷新" in note for note in data["notes"])
+
+
+@pytest.mark.asyncio
+async def test_untraceable_historical_evidence_is_reported_not_substituted(isolated_registry):
+    orders.save_evidence(_package())
+    v1 = _record(version=1, decision="approve", comment="首版")
+    v1["evidence"] = [{"label": "小时证据",
+                       "path": "backend_data_registry/missing/evidence-v1/sources/station_hour.json"}]
+    v2_package = _package()
+    v2_package["sources"]["station_hour"]["data"]["points"] = [
+        {"time": "2026-09-14 01:00:00", "value": 998877}]
+    orders.save_evidence(v2_package)
+    v2 = _record(version=2, decision="reject", comment="改判", history=[v1])
+    task_review.save_review(v2)
+    orders.link_review(CODE, {"review_id": v2["review_id"], "decision": "reject"})
+
+    result = await JiangsuWorkOrderReviewContextTool().execute(
+        context=_context(review_id=v2["review_id"]),
+        review_version=1, evidence_source="station_hour",
+    )
+
+    data = result["data"]
+    assert data["evidence_detail"] is None
+    assert data["evidence_traceable"] is False
+    assert any("不可定位" in note for note in data["notes"])
+    assert "998877" not in json.dumps(data.get("evidence_detail"), ensure_ascii=False)
+
+
+@pytest.mark.asyncio
+async def test_current_page_viewing_history_does_not_require_refresh(isolated_registry):
+    v1, v2 = _seed_two_versions()
+    result = await JiangsuWorkOrderReviewContextTool().execute(
+        context=_context_view(
+            review_id=v2["review_id"],
+            view_version=_view_string(v2["review_id"], 2),
+        ),
+        review_version=1,
+    )
+    assert result["data"]["selected_version"] == 1
+    assert result["data"]["refresh_required"] is False
+
+
+@pytest.mark.asyncio
+async def test_stale_page_flags_refresh_without_history_request(isolated_registry):
+    v1, v2 = _seed_two_versions()
+    result = await JiangsuWorkOrderReviewContextTool().execute(
+        context=_context_view(
+            review_id=v2["review_id"],
+            view_version=_view_string(v2["review_id"], 1),
+        ),
+    )
+    assert result["data"]["refresh_required"] is True
+    assert result["data"]["page_version"] == 1
+    assert result["data"]["current_version"] == 2

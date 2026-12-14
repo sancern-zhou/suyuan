@@ -107,6 +107,9 @@ def test_workbench_modes_have_independent_read_only_tool_surfaces():
     # 工单不暴露事件列表/对照/任务跳转；事件侧保留只读事件查询。
     assert "jiangsu_smart_event_workspace" not in set(tools_by_mode[WORK_ORDER_MODE])
     assert "jiangsu_smart_event_workspace" in set(tools_by_mode[EVENT_MODE])
+    # 门禁平台未接入（2026-09-22 下线），事件协作模式不得假装能取门禁数据。
+    assert "jiangsu_fetch_door_access_records" not in set(tools_by_mode[EVENT_MODE])
+    assert "jiangsu_fetch_door_access_records" not in set(tools_by_mode[WORK_ORDER_MODE])
     # 两个模式都只开放只读补查，不开放正式任务会话或提交工具。
     for mode in (WORK_ORDER_MODE, EVENT_MODE):
         assert context.manifest.backend.admin_workbench_modes[mode].kind in {
@@ -313,7 +316,13 @@ async def test_runtime_accepts_steering_for_same_work_item(monkeypatch):
     assert "steering_rejected" in kinds
     assert "steering_applied" in kinds
     applied = next(event for event in events if event["type"] == "steering_applied")
-    assert applied["data"]["messages"] == ["现场正在洒水"]
+    # R3 起同对象合法选区随输入同步，注入文本带同步说明。
+    assert applied["data"]["messages"][0].startswith("现场正在洒水")
+    assert "已同步" in applied["data"]["messages"][0]
+    assert applied["data"]["inputs"][0]["view_updated"] is True
     # 只有同对象的补充进入上下文；切项输入不在其中。
-    assert "【执行中用户补充】现场正在洒水" in runtime.writer.session.messages
+    assert any(
+        message.startswith("【执行中用户补充】现场正在洒水")
+        for message in runtime.writer.session.messages
+    )
     assert not any("另一个事件" in message for message in runtime.writer.session.messages)

@@ -59,3 +59,21 @@ test('the same request is applied once and an unconfirmed result is reported as 
   assert.deepEqual(calls, ['dup'])
   assert.deepEqual(reports, [['dup', 'stale']])
 })
+
+
+test('query commands are data-only and never drive the collaboration view', async () => {
+  const calls = []
+  const reports = []
+  const binding = {
+    subject: 'A',
+    apply: command => calls.push(command),
+    reportReceipt: (command, receipt) => reports.push(receipt)
+  }
+  const message = { type: 'tool_result', data: {
+    tool_name: 'jiangsu_smart_event_workspace',
+    result: { success: true, data: { ui_command: { type: 'show_event_list', total: 3 } } }
+  } }
+  await deliverSurfaceResult(binding, message)
+  assert.deepEqual(calls, [])
+  assert.deepEqual(reports, [])
+})

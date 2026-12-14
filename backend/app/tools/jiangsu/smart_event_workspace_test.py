@@ -158,3 +158,20 @@ async def test_workbench_command_binds_current_view_only():
         assert not (await tool.execute("workbench_view", context=context, **options))["success"]
     view["following"] = False
     assert not (await tool.execute("workbench_view", context=context, nodes=["N"]))["success"]
+
+
+@pytest.mark.asyncio
+async def test_query_commands_never_emit_workbench_view(monkeypatch):
+    """P0-05：事件查询只返回数据与自身命令，不自动切换协作视图。"""
+    async def fake_list_events(self, **kwargs):
+        return {"events": [], "total": 0}
+
+    monkeypatch.setattr(JiangsuSmartEventService, "list_events", fake_list_events)
+    tool = JiangsuSmartEventWorkspaceTool()
+    for command in ("show_event_list", "filter_event_list"):
+        result = await tool.execute(command=command, filters={"keyword": "常柴"})
+        assert result["success"] is True
+        emitted = result["data"]["ui_command"]
+        assert emitted["type"] == command
+        assert emitted["type"] != "workbench_view"
+        assert "nodes" not in emitted and "window" not in emitted and "note" not in emitted

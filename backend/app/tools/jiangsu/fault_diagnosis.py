@@ -43,40 +43,62 @@ from app.utils.path_config import (
 logger = structlog.get_logger(__name__)
 
 
-def _workbench_context(context) -> tuple[bool, Path | None]:
-    """Return whether this run is a bound workbench chat and its session output dir.
+# 工单取证的三态判定：只有确认是绑定的工作台会话才写会话目录；
+# 确认不是工作台（后台任务）才允许正式写入；其余一切无法确认的情况
+# 一律拒绝执行——绝不因上下文缺失而回退到正式 save_evidence。
+WORKBENCH_OFFICIAL = "official"
+WORKBENCH_SESSION = "workbench"
+WORKBENCH_UNVERIFIABLE = "unverifiable"
+
+
+def _workbench_context(context) -> tuple[str, Path | None]:
+    """Classify the run for evidence persistence and return its session dir.
 
     Workbench evidence collection is read-only with respect to the official
     review package: the trusted runtime mode must be declared in the project's
-    admin workbench bindings, and output goes to the current user's session
-    directory.  No model-supplied switch can turn this on or off.
+    admin workbench bindings, the trusted work item must match that binding,
+    and output goes to the current user's session directory.  No model-supplied
+    switch can turn this on or off.
     """
     metadata = getattr(context, "runtime_metadata", {}) or {}
     if metadata.get("scheduled_task") or metadata.get("agent_depth"):
-        return False, None
+        return WORKBENCH_OFFICIAL, None
     mode = str(getattr(context, "runtime_mode", "") or metadata.get("mode") or "")
     if not mode:
-        return False, None
+        # 运行模式缺失时无法证明是后台正式任务；带了工作项即视为不可确认。
+        if isinstance(metadata.get("work_item"), dict) and metadata["work_item"].get("subject_id"):
+            return WORKBENCH_UNVERIFIABLE, None
+        return WORKBENCH_OFFICIAL, None
     try:
         from app.project_config.loader import load_project_context
         from config.settings import settings
 
         bindings = load_project_context(settings.project_id).manifest.backend.admin_workbench_modes
-    except Exception as exc:  # noqa: BLE001 - config errors must not turn on session mode
+    except Exception as exc:  # noqa: BLE001 - config errors must fail closed, not write official
         logger.warning("review_evidence_workbench_binding_unavailable", error=str(exc))
-        return False, None
+        return WORKBENCH_UNVERIFIABLE, None
     if mode not in bindings:
-        return False, None
+        return WORKBENCH_OFFICIAL, None
+    binding = bindings[mode]
+    work_item = metadata.get("work_item")
+    # 绑定核对：可信工作项必须声明同一工作台、同一业务类型，且带业务编号。
+    if (
+        not isinstance(work_item, dict)
+        or not str(work_item.get("subject_id") or "").strip()
+        or work_item.get("workbench_id") != binding.workbench_id
+        or work_item.get("kind") != binding.kind
+    ):
+        return WORKBENCH_UNVERIFIABLE, None
     session_id = str(getattr(context, "session_id", "") or "")
     if not session_id:
-        return False, None
+        return WORKBENCH_UNVERIFIABLE, None
     sessions_root = get_sessions_dir().resolve()
     session_root = (sessions_root / f"agent_session_{session_id}").resolve()
     output_dir = (session_root / "workbench_evidence").resolve()
     if not is_path_within(output_dir, [sessions_root]):
-        return False, None
+        return WORKBENCH_UNVERIFIABLE, None
     output_dir.mkdir(parents=True, exist_ok=True)
-    return True, output_dir
+    return WORKBENCH_SESSION, output_dir
 
 
 def _safe_order_folder_name(code: str) -> str:
@@ -2896,10 +2918,30 @@ class JiangsuReviewEvidenceTool(LLMTool):
             order_code = str(working_order_code or "").strip()
             if len(order_code) > 64:
                 raise ValueError("working_order_code 过长")
-            # 工作台补查由可信运行模式识别，模型无法通过参数切换正式/会话写入。
-            workbench_mode, workbench_output_dir = _workbench_context(context)
-            if workbench_mode and not order_code:
-                raise ValueError("工作台补查必须提供当前工单号，不能只按站点取证。")
+            # 工作台补查由可信运行上下文识别，模型无法通过参数切换正式/会话写入。
+            workbench_state, workbench_output_dir = _workbench_context(context)
+            workbench_mode = workbench_state == WORKBENCH_SESSION
+            trusted_item = (
+                (getattr(context, "runtime_metadata", {}) or {}).get("work_item") or {}
+            )
+            if workbench_state == WORKBENCH_UNVERIFIABLE:
+                raise ValueError(
+                    "无法确认当前运行的工作台会话（会话目录或项目配置不可用），"
+                    "已拒绝取证以保护正式审核证据；请刷新工作台后重试。"
+                )
+            if workbench_mode:
+                if not order_code:
+                    raise ValueError("工作台补查必须提供当前工单号，不能只按站点取证。")
+                trusted_subject = str(trusted_item.get("subject_id") or "").strip()
+                if trusted_subject.casefold() != order_code.casefold():
+                    raise ValueError(
+                        f"当前工作项是工单 {trusted_subject}，不能补查工单 {order_code}；"
+                        "切换工单后必须回到对应工作项再取证。"
+                    )
+            # 监测项范围核验：只接受受支持集合；工作台必须能确定监测项，不默认兜底。
+            explicit_pollutant = str(pollutant or "").strip().upper()
+            if explicit_pollutant and explicit_pollutant not in POLLUTANT_UNITS:
+                raise ValueError(f"不支持的监测项：{explicit_pollutant}")
 
             identifiers = [str(item).strip() for item in
                            (*(station_names or []), *(station_codes or []), *(unique_codes or []))
@@ -2964,6 +3006,11 @@ class JiangsuReviewEvidenceTool(LLMTool):
                 else:
                     pollutant_code = "PM10"
                     pollutant_source = "default"
+            if workbench_mode and (pollutant_source == "default" or not pollutant_code):
+                raise ValueError(
+                    "无法从当前工单推断监测项，请显式指定 pollutant 后再补查；"
+                    "不使用默认监测项冒充工单对象。"
+                )
 
             if start_time and end_time:
                 start_dt = _parse_iso_time(start_time, "start_time")

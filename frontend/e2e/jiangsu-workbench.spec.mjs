@@ -5,6 +5,11 @@ import { createSmartEventReviewQueue, createWorkOrderReviewQueue } from '../src/
 
 // 江苏工作台验收：智能事件沿用通用审核，故障工单使用当前研判版本提交反馈并留在原工单。
 
+// 主动询问判例（C3）：与浮窗 AgentInteractionDialog 的选项契约同形。
+const ASK_QUESTIONS = [{ question: '现场是否正在洒水？', header: '现场事实',
+  options: [{ label: '是', description: '洒水作业中' }, { label: '否', description: '无洒水' }],
+  multiSelect: false }]
+
 const LIST_KEYS = ['review_id', 'task_id', 'task_name', 'execution_id', 'category', 'title', 'summary',
   'status', 'updated_at', 'version', 'subject_id', 'decision', 'review_basis', 'data_impact']
 const DECISION_LABELS = { approve: '建议通过', reject: '建议退回', needs_evidence: '需要补证', needs_action: '需要处置' }
@@ -133,7 +138,7 @@ function world() {
         actor: { username: 'system' }, created_at: at(12), details: { node: '现场核查' } }
     ]
   })
-  return { records, decisions: [], feedback: [], dispatch: [], eventFeedback: [], orderQueries: [], smartQueries: [], packRequests: {}, eventRequests: {}, resultQueries: [], sessionRequests: [], resourceRequests: [], analyzeCalls: [], viewReceipts: [], sessionSeq: 0 }
+  return { records, decisions: [], feedback: [], dispatch: [], eventFeedback: [], orderQueries: [], smartQueries: [], packRequests: {}, eventRequests: {}, resultQueries: [], sessionRequests: [], resourceRequests: [], analyzeCalls: [], viewReceipts: [], interactionPosts: [], sessionSeq: 0 }
 }
 
 // 会话消息：用户提问、过程消息（页签不展开）、助手结论。
@@ -628,6 +633,27 @@ async function open(page, { workbench, panel, code, subject, keepDefaultDates = 
       return route.fulfill({ status: 404, json: { detail: 'video_not_found' } })
     }
 
+    // 结构化提问回答：浮窗把 decision/answers 提交到受鉴权交互端点
+    const interaction = /\/agent\/([^/]+)\/interactions\/([^/]+)$/.exec(pathname)
+    if (interaction && route.request().method() === 'POST') {
+      const body = route.request().postDataJSON()
+      state.interactionPosts.push({
+        session_id: decodeURIComponent(interaction[1]),
+        interaction_id: decodeURIComponent(interaction[2]), ...body
+      })
+      const answerText = Array.isArray(body.answers)
+        ? body.answers.map(item => {
+            if (typeof item === 'string') return item
+            if (item?.custom) return item.custom
+            return ASK_QUESTIONS[0]?.options?.[item?.selected?.[0]]?.label ?? ''
+          }).filter(Boolean).join('、')
+        : ''
+      return json({ status: 'resolved', request_id: `answer:${interaction[2]}`,
+        interaction_id: interaction[2], decision: body.decision,
+        resume_query: body.decision === 'answer' ? `已补充现场事实：${answerText}` : null,
+        mode: 'jiangsu_smart_event_chat' })
+    }
+
     // 同轮视图回执：页面把实际结果提交给受鉴权的回执接口
     const viewReceipt = /\/agent\/([^/]+)\/workbench\/view-receipts$/.exec(pathname)
     if (viewReceipt && route.request().method() === 'POST') {
@@ -654,6 +680,22 @@ async function open(page, { workbench, panel, code, subject, keepDefaultDates = 
     if (pathname.endsWith('/agent/analyze')) {
       const body = route.request().postDataJSON()
       state.analyzeCalls.push(body)
+      if (String(body.query || '').startsWith('缺一个关键事实')) {
+        const askSession = body.session_id || `workbench-ask-${state.sessionSeq + 1}`
+        return route.fulfill({ contentType: 'text/event-stream', body:
+          `data: ${JSON.stringify({ type: 'start', data: { session_id: askSession, mode: body.mode } })}
+
+` +
+          `data: ${JSON.stringify({ type: 'interaction_required', data: {
+            kind: 'structured_question', interaction_id: 'it-ask-e2e', mode: body.mode,
+            questions: ASK_QUESTIONS } })}
+
+` +
+          `data: ${JSON.stringify({ type: 'complete', data: { session_id: askSession,
+            answer: '已暂停，等待用户回答后继续。' } })}
+
+` })
+      }
       const command = state.makeCommand?.(body.work_item)
       const toolEvent = command ? 'data: ' + JSON.stringify({ type: 'tool_result', data: {
         tool_name: 'workbench_view', tool_use_id: 'test-view',
@@ -2193,6 +2235,34 @@ for (const [workbench, subject] of [
     await page.locator('.wbq-option').filter({ hasText: subject }).getByRole('button', { name: '不通过', exact: true }).click()
     await expect(page.locator('.wbq-action-panel textarea')).toHaveValue('请复核恢复时间')
   }
+  expect(state.feedback).toHaveLength(0)
+  expect(state.dispatch).toHaveLength(0)
+})
+
+
+test('工作台主动询问：浮窗内结构化提问、回答后继续，无业务写入（C3 浏览器层）', async ({ page }) => {
+  const { state } = await open(page, { workbench: 'jiangsu-smart-event-review', subject: 'EVT-2' })
+  await page.getByRole('button', { name: '展开工作台对话' }).click()
+  const input = page.getByLabel('向智能体提问')
+  await input.fill('缺一个关键事实：现在无法判断是不是现场干扰')
+  await input.press('Enter')
+
+  // 主动询问出现在浮窗内，问题与选项可见
+  const dialog = page.locator('.interaction-strip')
+  await expect(dialog).toContainText('现场是否正在洒水？')
+  await dialog.locator('.question-option').filter({ hasText: '是' }).locator('input').check()
+  await dialog.getByRole('button', { name: '提交' }).click()
+
+  // 回答进入受鉴权交互端点；恢复轮携带回答文本继续同一会话
+  await expect.poll(() => state.interactionPosts.length).toBe(1)
+  expect(state.interactionPosts[0]).toMatchObject({
+    session_id: expect.any(String), interaction_id: 'it-ask-e2e', decision: 'answer'
+  })
+  await expect.poll(() => state.analyzeCalls.length).toBe(2)
+  expect(state.analyzeCalls[1].query).toBe('已补充现场事实：是')
+  await expect(page.locator('.interaction-strip')).toHaveCount(0)
+  await expect(page.locator('.wbc').getByText(/研判结论/).first()).toBeVisible()
+  await expect(dialog).toHaveCount(0)
   expect(state.feedback).toHaveLength(0)
   expect(state.dispatch).toHaveLength(0)
 })

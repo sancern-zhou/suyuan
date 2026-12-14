@@ -51,7 +51,13 @@ EVIDENCE_TITLES = {
     "video": "视频线索画面",
 }
 # 这些来源即使缺失也必须显式说明未接入/无结果，不能用推断补齐。
-NEVER_INFER_SOURCES = {"video", "door"}
+# weather 同样列入：原包缺气象时不得虚构天气过程，只能记为缺口。
+NEVER_INFER_SOURCES = {"video", "door", "weather"}
+ABSENT_SOURCE_NOTES = {
+    "video": "视频结果未接入或本次无结果；不得推断画面内容。",
+    "door": "门禁记录未接入或本次无结果；无记录不等于无人到场。",
+    "weather": "城市气象未接入或本次无结果；不得虚构天气过程，只能记为缺口。",
+}
 MAX_EVIDENCE_ITEMS = 60
 
 
@@ -201,10 +207,8 @@ def _evidence_catalog(event: dict[str, Any], limit: int) -> dict[str, Any]:
         gaps.append({
             "source": name,
             "status": "not_connected",
-            "note": (
-                "视频结果未接入或本次无结果；不得推断画面内容。"
-                if name == "video" else
-                "门禁记录未接入或本次无结果；无门禁记录不等于无人到场。"
+            "note": ABSENT_SOURCE_NOTES.get(
+                name, f"{EVIDENCE_TITLES.get(name, name)}未接入或本次无结果。"
             ),
         })
     for item in catalog:
@@ -212,10 +216,9 @@ def _evidence_catalog(event: dict[str, Any], limit: int) -> dict[str, Any]:
             gaps.append({
                 "source": item["name"],
                 "status": item["status"],
-                "note": (
-                    "视频结果为空/未接入/读取失败；不得推断画面内容。"
-                    if item["name"] == "video" else
-                    "门禁记录为空/未接入/读取失败；无记录不等于无人到场。"
+                "note": ABSENT_SOURCE_NOTES.get(
+                    item["name"],
+                    f"{EVIDENCE_TITLES.get(item['name'], item['name'])}为空/未接入/读取失败。"
                 ),
             })
         if item["status"] == "failed":
@@ -364,6 +367,8 @@ def summarize_process(messages: list[dict[str, Any]]) -> list[str]:
 
 
 class JiangsuEventJudgmentTool(LLMTool):
+    wants_context = True
+
     def __init__(self) -> None:
         super().__init__(
             name="jiangsu_fetch_event_judgment",
@@ -430,11 +435,23 @@ class JiangsuEventJudgmentTool(LLMTool):
         include_evidence: bool = True,
         evidence_source: str | None = None,
         limit: int = 200,
+        context=None,
         **_: Any,
     ) -> dict[str, Any]:
         event_id = str(event_id or "").strip()
         if not event_id:
             return {"status": "failed", "success": False, "summary": "需要 event_id，取自当前工作项或事件中心。"}
+        metadata = getattr(context, "runtime_metadata", {}) or {}
+        trusted_item = metadata.get("work_item") if isinstance(metadata.get("work_item"), dict) else {}
+        trusted_subject = str(trusted_item.get("subject_id") or "").strip()
+        if trusted_subject and trusted_subject != event_id:
+            return {
+                "status": "failed", "success": False,
+                "summary": (
+                    f"当前工作项是事件 {trusted_subject}，不能读取事件 {event_id}；"
+                    "切换事件后必须按当前事件重新取证。"
+                ),
+            }
 
         from app.services.jiangsu_smart_event import JiangsuSmartEventService
 
@@ -451,56 +468,87 @@ class JiangsuEventJudgmentTool(LLMTool):
             "review_diff": None,
             "evidence": None,
             "evidence_detail": None,
+            "evidence_traceable": None,
+            "page_version": None,
+            "current_version": None,
+            "refresh_required": False,
             "process": [],
             "process_note": None,
             "notes": [],
         }
         review_id = str(event.get("review_id") or "").strip()
         record: dict[str, Any] | None = None
+        selected_full: dict[str, Any] | None = None
         if review_id:
             from app.services import task_review
 
             # load_review 是同步函数（内部可能走 run_db），在 async 里必须落到线程。
             record = await asyncio.to_thread(task_review.load_review, review_id)
             data["review"] = _review_of(record)
-            if record and include_versions:
-                data["review_versions"] = _review_versions(record)
             if record:
-                target = record
-                versions = _review_versions(record)
+                data["current_version"] = record.get("version")
+                # 完整记录按版本索引：历史条目本身就是不可变的完整版本记录。
+                history_full = [
+                    item for item in record.get("history") or [] if isinstance(item, dict)
+                ]
+                version_records = {int(item.get("version") or 0): item
+                                   for item in (*reversed(history_full), record)}
+                if include_versions:
+                    data["review_versions"] = _review_versions(record)
+                target_full = record
                 if review_version is not None:
-                    target = next(
-                        (item for item in versions if int(item.get("version") or 0) == int(review_version)),
-                        None,
-                    )
-                    if target is None:
+                    target_full = version_records.get(int(review_version))
+                    if target_full is None:
                         data["notes"].append(
                             f"审核记录中没有版本 {review_version}；历史可能已截断，未用当前版本替代。"
                         )
-                        target = None
-                if target is not None:
-                    data["selected_version"] = target
+                if target_full is not None:
+                    selected_full = target_full
+                    data["selected_version"] = _review_version_entry(
+                        target_full, is_current=target_full is record
+                    )
+                    versions = _review_versions(record)
                     # 默认给出与上一版的差异：这是"上一版为什么退回、这版改了什么"的关键依据。
                     provide_diff = (
                         include_diff if include_diff is not None
                         else (review_version is not None or len(versions) > 1)
                     )
                     if provide_diff:
-                        ordered = versions
-                        current_version = int(target.get("version") or 0)
+                        current_version = int(target_full.get("version") or 0)
                         position = next(
-                            (index for index, item in enumerate(ordered)
+                            (index for index, item in enumerate(versions)
                              if int(item.get("version") or 0) == current_version),
                             None,
                         )
                         previous = (
-                            ordered[position - 1] if position is not None and position > 0 else None
+                            versions[position - 1] if position is not None and position > 0 else None
                         )
-                        data["review_diff"] = _review_diff(target, previous)
+                        data["review_diff"] = _review_diff(target_full, previous)
                         if previous is None:
                             data["notes"].append("所选版本没有更早的历史版本，无法列出差异。")
         if record is None:
             data["notes"].append("该事件暂无正式审核记录；不能把历史对话或上一轮研判当作当前审核结论。")
+
+        # 页面停留版本 vs 服务端版本：落后即要求刷新，旧页暂停草稿带入。
+        trusted_view = trusted_item.get("view") if isinstance(trusted_item.get("view"), dict) else {}
+        version_parts = str(trusted_view.get("version") or "").split(":")
+        page_review_id = page_version = None
+        if len(version_parts) == 3 and version_parts[1].isdigit():
+            page_review_id, page_version = version_parts[0], int(version_parts[1])
+        if record:
+            data["page_version"] = page_version
+            stale = (
+                (trusted_subject == event_id and page_review_id
+                 and page_review_id != str(record.get("review_id")))
+                or bool(page_version and record.get("version")
+                        and page_version != record.get("version"))
+            )
+            if stale:
+                data["refresh_required"] = True
+                data["notes"].append(
+                    "页面停留的审核版本落后于服务端当前版本；旧页暂停草稿带入，"
+                    "请刷新工作台后继续（历史版本仍可只读查看）。"
+                )
 
         evidence_limit = max(1, min(int(limit or 200), 1000))
         if include_evidence:
@@ -509,7 +557,23 @@ class JiangsuEventJudgmentTool(LLMTool):
                 data["notes"].append(
                     "该事件没有可定位的证据包；视频、门禁、气象等来源均无法核实，不得推断其内容。"
                 )
-        if evidence_source:
+        selected_is_current = bool(record) and selected_full is record
+        if evidence_source and selected_full is not None and not selected_is_current:
+            # 历史版本只按该版本记录登记的不可变证据引用解析；不可定位时如实返回缺口，
+            # 绝不静默使用当前证据包替代。
+            data["evidence_detail"], data["evidence_traceable"] = await self._read_version_evidence(
+                selected_full, evidence_source, evidence_limit
+            )
+            if data["evidence_traceable"] is False:
+                data["notes"].append(
+                    f"所选版本 v{selected_full.get('version')} 的原始证据 {evidence_source} 不可定位；"
+                    "已如实返回缺口，不使用当前证据包替代。"
+                )
+            if include_evidence:
+                data["notes"].append(
+                    "上方证据目录来自当前证据包；所选历史版本以上述按版本解析的证据为准。"
+                )
+        elif evidence_source:
             package = event.get("evidence_package") if isinstance(event.get("evidence_package"), dict) else {}
             sources = package.get("sources") if isinstance(package.get("sources"), dict) else {}
             source = sources.get(evidence_source)
@@ -520,6 +584,8 @@ class JiangsuEventJudgmentTool(LLMTool):
                 )
             else:
                 data["evidence_detail"] = _bounded_source(evidence_source, source, evidence_limit)
+                if selected_full is not None:
+                    data["evidence_traceable"] = True
 
         from app.services.jiangsu_smart_event_brief import judgment_brief, render_judgment_brief, round_ledger
 
@@ -533,11 +599,50 @@ class JiangsuEventJudgmentTool(LLMTool):
 
             entry = resolve_agent_path(package_ref).parent / f"{ENTRY_NAME}{PAGE_SUFFIX}"
             data["evidence_entry_path"] = format_agent_path(entry) if await asyncio.to_thread(entry.is_file) else None
-        if include_process and record:
-            data["process"], data["process_note"] = await self._load_process(record)
+        if include_process and selected_full is not None:
+            data["process"], data["process_note"] = await self._load_process(selected_full)
 
         summary = self._summary_text(event_id, data)
         return {"status": "success", "success": True, "data": data, "summary": summary}
+
+    @staticmethod
+    async def _read_version_evidence(record: dict[str, Any], source_name: str, limit: int):
+        """按所选版本记录登记的不可变引用读取证据；不可定位返回缺口。"""
+        from app.utils.path_config import get_data_registry, is_path_within, resolve_agent_path
+
+        ref_item = None
+        for item in record.get("evidence") or []:
+            if isinstance(item, dict) and str(item.get("path") or "").endswith(f"{source_name}.json"):
+                ref_item = item
+                break
+        if ref_item is None:
+            return None, False
+        try:
+            path = resolve_agent_path(str(ref_item.get("path")))
+        except (OSError, ValueError):
+            return None, False
+        if not is_path_within(path, [get_data_registry()]) or not path.is_file():
+            return None, False
+
+        def _load():
+            import json as _json
+
+            return _json.loads(path.read_text(encoding="utf-8"))
+
+        try:
+            payload = await asyncio.to_thread(_load)
+        except (OSError, ValueError):
+            return None, False
+        payload = payload if isinstance(payload, dict) else {}
+        data = payload.get("data")
+        detail = _bounded_source(
+            source_name,
+            {"data": data if data is not None else {}, **{k: v for k, v in payload.items() if k != "data"}},
+            limit,
+        )
+        detail["from_version"] = record.get("version")
+        detail["path"] = str(ref_item.get("path"))
+        return detail, True
 
     async def _load_process(self, record: dict[str, Any]) -> tuple[list[str], str | None]:
         from app.services.task_review import resolve_review_conversation_session_id

@@ -8,9 +8,11 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import Any
 
 from app.tools.base import LLMTool, ToolCategory
+from app.utils.path_config import get_data_registry, is_path_within, resolve_agent_path
 
 TASK_ID = "jiangsu_fault_work_order_review"
 MAX_TEXT = 1200
@@ -280,6 +282,8 @@ class JiangsuWorkOrderReviewContextTool(LLMTool):
             "sop": None,
             "evidence": None,
             "evidence_detail": None,
+            "evidence_traceable": None,
+            "page_version": None,
             "diff": None,
             "refresh_required": False,
             "notes": [],
@@ -314,6 +318,11 @@ class JiangsuWorkOrderReviewContextTool(LLMTool):
                     return _ok(code, data, "请求的历史版本不存在，未用当前版本替代。")
             data["selected_version"] = target.get("version")
             data["selected"] = _version_entry(target, is_current=target is record)
+            data["selected"]["evidence_refs"] = [
+                {"label": item.get("label"), "path": item.get("path")}
+                for item in target.get("evidence") or []
+                if isinstance(item, dict) and item.get("path")
+            ][:MAX_ITEMS]
             data["sop"] = _resolve_sop(target)
             if data["sop"].get("status") != "matched" and data["sop"].get("note"):
                 data["notes"].append(data["sop"]["note"])
@@ -326,30 +335,71 @@ class JiangsuWorkOrderReviewContextTool(LLMTool):
                     data["notes"].append("所选版本没有更早的历史版本，无法列出差异。")
 
         # Page version vs server version: a stale page must refresh instead of
-        # carrying an old draft/version into the current answer.
+        # carrying an old draft/version into the current answer.  The trusted
+        # view.version string is "<review_id>:<version>:<state>".
         trusted_review_id = str(work_item.get("review_id") or "")
-        if record and trusted_review_id and trusted_review_id != str(record.get("review_id")):
-            data["refresh_required"] = True
-            data["notes"].append("页面审核版本与当前正式版本不一致，请刷新工作台后再继续。")
+        trusted_view = work_item.get("view") if isinstance(work_item.get("view"), dict) else {}
+        version_parts = str(trusted_view.get("version") or "").split(":")
+        page_review_id = page_version = None
+        if len(version_parts) == 3 and version_parts[1].isdigit():
+            page_review_id, page_version = version_parts[0], int(version_parts[1])
+        if record:
+            data["page_version"] = page_version
+            data["current_version"] = record.get("version")
+            stale_review = bool(
+                trusted_review_id and str(record.get("review_id"))
+                and trusted_review_id != str(record.get("review_id"))
+            ) or bool(
+                page_review_id and str(record.get("review_id"))
+                and page_review_id != str(record.get("review_id"))
+            )
+            stale_version = bool(
+                page_version and record.get("version") and page_version != record.get("version")
+            )
+            if stale_review or stale_version:
+                data["refresh_required"] = True
+                data["notes"].append(
+                    "页面停留的审核版本落后于服务端当前版本；已暂停旧页面带入草稿，"
+                    "请刷新工作台后再继续（历史版本仍可只读查看）。"
+                )
 
         if include_evidence and package_available:
             data["evidence"] = await asyncio.to_thread(self._evidence_catalog, code)
             data["evidence"]["index_path"] = entry.get("index_path")
             data["evidence"]["status"] = entry.get("status")
             data["evidence"]["collected_at"] = entry.get("collected_at")
-        if evidence_source and package_available:
-            try:
-                detail = await asyncio.to_thread(orders.get_order_source, code, evidence_source)
-                data["evidence_detail"] = self._bounded_source(
-                    str(evidence_source), detail.get("data"), max(1, min(int(limit or 200), 1000))
+        if evidence_source:
+            limit_value = max(1, min(int(limit or 200), 1000))
+            selected_is_current = bool(record) and target is record
+            if selected_is_current and package_available:
+                try:
+                    detail = await asyncio.to_thread(orders.get_order_source, code, evidence_source)
+                    data["evidence_detail"] = self._bounded_source(
+                        str(evidence_source), detail.get("data"), limit_value
+                    )
+                    data["evidence_traceable"] = True
+                except KeyError:
+                    names = [item.get("name") for item in (data.get("evidence") or {}).get("sources") or []]
+                    data["notes"].append(
+                        f"证据来源 {evidence_source} 不存在；可用来源：{'、'.join(filter(None, names)) or '无'}。"
+                    )
+                except (OSError, ValueError) as exc:
+                    data["notes"].append(f"读取证据来源失败：{exc}")
+            elif record is not None:
+                # 历史版本只按该版本记录里登记的不可变证据引用解析；
+                # 不可定位时如实返回缺口，绝不静默使用当前证据包替代。
+                data["evidence_detail"], data["evidence_traceable"] = (
+                    await self._read_version_evidence(target, evidence_source, limit_value)
                 )
-            except KeyError:
-                names = [item.get("name") for item in (data.get("evidence") or {}).get("sources") or []]
+                if data["evidence_traceable"] is False:
+                    data["notes"].append(
+                        f"所选版本 v{target.get('version')} 的原始证据 {evidence_source} 不可定位；"
+                        "已如实返回缺口，不使用当前证据包替代。"
+                    )
+            else:
                 data["notes"].append(
-                    f"证据来源 {evidence_source} 不存在；可用来源：{'、'.join(filter(None, names)) or '无'}。"
+                    f"该工单尚无审核记录，无法按版本解析证据来源 {evidence_source}。"
                 )
-            except (OSError, ValueError) as exc:
-                data["notes"].append(f"读取证据来源失败：{exc}")
 
         summary = self._summary_text(data)
         return _ok(code, data, summary, success=True)
@@ -397,6 +447,39 @@ class JiangsuWorkOrderReviewContextTool(LLMTool):
         if isinstance(data, list):
             return {"source": name, "data": data[:limit], "bounded": True}
         return {"source": name, "data": data, "bounded": False}
+
+    @staticmethod
+    async def _read_version_evidence(record: dict[str, Any], source_name: str, limit: int):
+        """Resolve one evidence source from the record's own immutable refs."""
+        ref_path = None
+        for item in record.get("evidence") or []:
+            if not isinstance(item, dict):
+                continue
+            candidate = str(item.get("path") or "")
+            if candidate.endswith(f"{source_name}.json") or f"/{source_name}." in candidate:
+                ref_path = candidate
+                break
+        if not ref_path:
+            return None, False
+        try:
+            path = resolve_agent_path(ref_path)
+        except (OSError, ValueError):
+            return None, False
+        if not is_path_within(path, [get_data_registry()]) or not path.is_file():
+            return None, False
+
+        def _load():
+            return json.loads(path.read_text(encoding="utf-8"))
+
+        try:
+            payload = await asyncio.to_thread(_load)
+        except (OSError, ValueError):
+            return None, False
+        data = payload.get("data") if isinstance(payload, dict) else None
+        detail = JiangsuWorkOrderReviewContextTool._bounded_source(source_name, data or {}, limit)
+        detail["from_version"] = record.get("version")
+        detail["path"] = str(item.get("path") or ref_path)
+        return detail, True
 
     @staticmethod
     def _summary_text(data: dict[str, Any]) -> str:

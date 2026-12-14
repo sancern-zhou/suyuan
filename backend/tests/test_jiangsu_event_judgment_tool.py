@@ -1,5 +1,7 @@
 """江苏智能事件研判取数工具的契约：结论、历史、审核记录、过程摘要与降级。"""
 
+import json
+
 import pytest
 
 from app.tools.jiangsu import event_judgment as module
@@ -358,3 +360,159 @@ async def test_missing_review_version_is_not_replaced(patch_services):
     assert result["data"]["selected_version"] is None
     assert any("没有版本 9" in note for note in result["data"]["notes"])
     assert "未用当前版本替代" in " ".join(result["data"]["notes"])
+
+
+# ---- R2：事件侧按版本解析证据/过程与页面版本核对（复核返工） ----
+
+@pytest.fixture
+def isolated_registry(tmp_path, monkeypatch):
+    from config.settings import settings
+
+    monkeypatch.setattr(settings, "data_registry_dir", str(tmp_path))
+    return tmp_path
+
+
+def _event_context(event_id="EVT-1", view_version=None):
+    from types import SimpleNamespace
+
+    work_item = {"workbench_id": "jiangsu-smart-event-review", "kind": "smart_event",
+                 "subject_id": event_id}
+    if view_version:
+        work_item["view"] = {"instance": "a" * 32, "revision": 2, "version": view_version,
+                             "following": True, "nodes": []}
+    return SimpleNamespace(session_id="wb-session", iteration=1,
+                           runtime_metadata={"work_item": work_item,
+                                             "authenticated_user_id": "alice"})
+
+
+def _seed_event_versions(isolated_registry, *, v1_traceable=True):
+    """v1/v2 同一 review_id；v1 带指向自己证据文件的引用与独立执行会话。"""
+    from app.utils.path_config import format_agent_path
+
+    v1_source = isolated_registry / "event_evidence" / "v1" / "monitoring.json"
+    v1_source.parent.mkdir(parents=True)
+    v1_source.write_text(json.dumps(
+        {"source": "monitoring", "data": {"points": [{"time": "2026-12-04 08:00", "value": 33}]}},
+        ensure_ascii=False), encoding="utf-8")
+
+    v1 = _review(version=1, decision="reject", comment="首版退回：证据不足。",
+                 human_decision={"action": "feedback_fail", "comment": "请补门禁",
+                                 "actor": {"username": "审核员"}, "occurred_at": "2026-12-04T12:00:00+08:00"})
+    v1["execution_id"] = "exec-1"
+    v1["evidence"] = (
+        [{"label": "小时监测", "path": format_agent_path(v1_source)}]
+        if v1_traceable else
+        [{"label": "小时监测", "path": "backend_data_registry/missing/v1/monitoring.json"}]
+    )
+    v2 = _review(version=2, decision="approve", comment="补证后改判。",
+                 history=[v1])
+    v2["execution_id"] = "exec-2"
+    return v1, v2, v1_source
+
+
+@pytest.mark.asyncio
+async def test_event_wrong_object_is_rejected(patch_services, isolated_registry):
+    patch_services(event=_event(), review=_review())
+    result = await JiangsuEventJudgmentTool().execute(
+        event_id="EVT-1", context=_event_context(event_id="EVT-9"),
+    )
+
+    assert result["success"] is False
+    assert "EVT-9" in result["summary"] and "EVT-1" in result["summary"]
+
+
+@pytest.mark.asyncio
+async def test_event_historical_version_uses_own_evidence_and_process(
+    patch_services, isolated_registry, monkeypatch,
+):
+    from app.db import session_repository
+    from app.services import task_review
+
+    patch_services(event=_event(), review=_review(), session={"conversation_history": []})
+    v1, v2, v1_source = _seed_event_versions(isolated_registry)
+    seen_records = []
+
+    async def resolve_session_id(record):
+        seen_records.append(record.get("execution_id"))
+        return f"sess-{record.get('execution_id')}"
+
+    monkeypatch.setattr(task_review, "resolve_review_conversation_session_id", resolve_session_id)
+
+    class Repository:
+        async def get_session_with_messages(self, session_id, include_artifacts=True):
+            return {"conversation_history": [
+                {"type": "user", "content": f"任务 {session_id}"}]}
+
+    monkeypatch.setattr(session_repository, "SessionRepository", Repository)
+    monkeypatch.setattr(task_review, "load_review", lambda review_id: v2)
+
+    result = await JiangsuEventJudgmentTool().execute(
+        event_id="EVT-1",
+        context=_event_context(view_version=f"{v2['review_id']}:2:awaiting_review"),
+        review_version=1, evidence_source="monitoring", include_process=True,
+    )
+    assert result["success"] is True, result.get("summary")
+
+    data = result["data"]
+    assert data["selected_version"]["version"] == 1
+    detail = data["evidence_detail"]
+    assert detail is not None and detail["data"]["points"][0]["value"] == 33
+    assert detail["from_version"] == 1
+    assert data["evidence_traceable"] is True
+    # 过程按所选版本的执行会话追溯，不用当前版本顶替。
+    assert seen_records == ["exec-1"]
+    assert "任务 sess-exec-1" in data["process"][0]
+    assert data["refresh_required"] is False
+
+
+@pytest.mark.asyncio
+async def test_event_stale_page_and_untraceable_history(
+    patch_services, isolated_registry, monkeypatch,
+):
+    from app.services import task_review
+
+    patch_services(event=_event(), review=_review())
+    v1, v2, _source = _seed_event_versions(isolated_registry, v1_traceable=False)
+    monkeypatch.setattr(task_review, "load_review", lambda review_id: v2)
+
+    result = await JiangsuEventJudgmentTool().execute(
+        event_id="EVT-1",
+        context=_event_context(view_version=f"{v2['review_id']}:1:awaiting_review"),
+        review_version=1, evidence_source="monitoring",
+    )
+    assert result["success"] is True, result.get("summary")
+
+    data = result["data"]
+    assert data["refresh_required"] is True
+    assert data["page_version"] == 1
+    assert data["current_version"] == 2
+    assert any("刷新" in note for note in data["notes"])
+    assert data["evidence_detail"] is None
+    assert data["evidence_traceable"] is False
+    assert any("不可定位" in note for note in data["notes"])
+    # 当前证据包不顶替历史版本。
+    assert "998877" not in json.dumps(data.get("evidence_detail"), ensure_ascii=False)
+
+
+# ---- 其余证据：原包缺气象/门禁时的缺口路径（P0-04） ----
+
+@pytest.mark.asyncio
+async def test_missing_weather_and_door_reported_not_fabricated(patch_services):
+    package = {
+        "persisted_path": "backend_data_registry/x/index.json",
+        "sources": {
+            "monitoring": {"status": "success", "record_count": 6,
+                           "data": {"points": [{"time": "2026-12-04 08:00", "value": 60}]}},
+        },
+    }
+    patch_services(event=_event(evidence_package=package), review=_review())
+    result = await JiangsuEventJudgmentTool().execute(event_id="EVT-1")
+
+    evidence = result["data"]["evidence"]
+    names = {item["name"] for item in evidence["sources"]}
+    assert "weather" not in names and "door" not in names and "video" not in names
+    gaps = {item["source"]: item for item in evidence["gaps"]}
+    assert gaps["weather"]["status"] == "not_connected"
+    assert "不得虚构天气过程" in gaps["weather"]["note"]
+    assert "无记录不等于无人到场" in gaps["door"]["note"]
+    assert "不得推断画面" in gaps["video"]["note"]
