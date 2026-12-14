@@ -25,6 +25,9 @@ async function setupPanel(overrides = {}) {
     getReport: async () => ({ report: null, status: null }), listRuns: async () => ({ runs: [] }),
     getAssessment: async (session, run) => ({ session_id: session, run_id: run }),
     getSteps: async () => ({ records: [], has_more: false, oldest_step_id: null }),
+    previewTrajectoryDataset: async () => ({}),
+    createTrajectoryDataset: async () => ({}),
+    getTrajectoryDataset: async () => ({}),
     compareReport: async () => ({}), startReport: async () => ({}), ...overrides
   }
   const bindings = {
@@ -173,7 +176,9 @@ test('trajectory panel talks to the shared evaluation route', async () => {
   const api = await read('../../api/evaluationTrajectory.js')
   assert.match(api, /const BASE = `\$\{API_BASE_URL\}\/evaluation\/trajectory`/)
   for (const path of ["request('/report')", "request('/report/compare')", "request('/runs')",
-    '`/runs/assessment?${runQuery(sessionId, runId)}`', '`/runs/steps?${stepsQuery(sessionId, runId, paging)}`']) {
+    '`/runs/assessment?${runQuery(sessionId, runId)}`', '`/runs/steps?${stepsQuery(sessionId, runId, paging)}`',
+    "request('/datasets/preview'", "request('/datasets',",
+    '`/datasets/${encodeURIComponent(datasetId)}`']) {
     assert.ok(api.includes(path), path)
   }
   // 会话与运行标识进查询串必须转义。
@@ -183,7 +188,8 @@ test('trajectory panel talks to the shared evaluation route', async () => {
 
   const panel = await read('./EvaluationTrajectoryPanel.vue')
   assert.match(panel, /@\/api\/evaluationTrajectory\.js/)
-  for (const fn of ['getReport', 'startReport', 'compareReport', 'listRuns', 'getAssessment', 'getSteps']) {
+  for (const fn of ['getReport', 'startReport', 'compareReport', 'listRuns', 'getAssessment', 'getSteps',
+    'previewTrajectoryDataset', 'createTrajectoryDataset', 'getTrajectoryDataset']) {
     assert.match(panel, new RegExp(`\\b${fn}\\(`), fn)
   }
   // 扫描在服务端子进程里跑：页面只轮询状态，不直接读轨迹库，也不依赖某个项目的接口。
@@ -238,4 +244,247 @@ test('historical diagnostics without lineage fields still render', async () => {
   assert.deepEqual(warnings, [])
   assert.match(html, /legacy-child-run/)
   assert.match(html, /未记录/)
+})
+
+const RUN_ONE = { session_id: 'session-a', run_id: 'run-1', source: 'main', failures: [] }
+
+function datasetPreview(hash = 'a'.repeat(64)) {
+  return {
+    name: '冻结样本', preview_hash: hash, total: 1,
+    counts: { scored: 1, unknown: 0, unsupported: 0, failed: 0 },
+    scorable_ratio: 1, checks_failed: 2,
+    cases: [{
+      case_id: 'case-1', session_id: 'session-a', run_id: 'run-1',
+      status: 'scored', reason: null,
+      checks: { pass: 1, fail: 2, unknown: 0 },
+      coverage: { session_steps_truncated: true },
+    }],
+  }
+}
+
+test('dataset selection toggles, clears and prunes stale runs on index refresh', async () => {
+  const panel = await setupPanel({
+    listRuns: async () => ({ runs: [{ session_id: 'session-b', run_id: 'run-2' }] }),
+  })
+  const { state } = panel
+  state.toggleRunPick(RUN_ONE)
+  assert.equal(state.pickedRuns.value.length, 1)
+  assert.equal(state.isRunPicked(RUN_ONE), true)
+  state.toggleRunPick(RUN_ONE)
+  assert.equal(state.pickedRuns.value.length, 0)
+
+  state.toggleRunPick(RUN_ONE)
+  state.datasetName.value = '冻结样本'
+  state.preview.value = datasetPreview()
+  await state.loadRuns()
+  // 刷新索引后，select 的运行已不在索引里：清掉过期选择并让预览失效。
+  assert.deepEqual(state.pickedRuns.value, [])
+  assert.equal(state.preview.value, null)
+  state.clearPickedRuns()
+  assert.deepEqual(state.pickedRuns.value, [])
+})
+
+test('dataset preview discards late responses and invalidates on name change', async () => {
+  const calls = []
+  const pending = []
+  const panel = await setupPanel({
+    previewTrajectoryDataset: (name, runs) => new Promise(resolve => {
+      calls.push({ name, runs })
+      pending.push(resolve)
+    }),
+  })
+  const { state } = panel
+  state.toggleRunPick(RUN_ONE)
+  state.datasetName.value = '  冻结样本  '
+  const first = state.previewDataset()
+  // 名称变化立即让旧预览失效，并要求重新预览。
+  state.datasetName.value = '冻结样本 v2'
+  state.invalidatePreview()
+  const second = state.previewDataset()
+  assert.equal(calls[0].name, '冻结样本')
+  assert.equal(calls[1].name, '冻结样本 v2')
+
+  pending[1](datasetPreview('b'.repeat(64)))
+  await second
+  pending[0](datasetPreview('a'.repeat(64)))  // 晚到的第一次响应必须丢弃
+  await first
+  assert.equal(state.preview.value.preview_hash, 'b'.repeat(64))
+  assert.equal(state.previewing.value, false)
+})
+
+test('dataset save conflict clears the preview for a fresh attempt', async () => {
+  const panel = await setupPanel({
+    previewTrajectoryDataset: async () => datasetPreview(),
+    createTrajectoryDataset: async () => {
+      throw new Error('所选证据已变化，请重新预览后再保存')
+    },
+  })
+  const { state } = panel
+  state.toggleRunPick(RUN_ONE)
+  state.datasetName.value = '冻结样本'
+  await state.previewDataset()
+  assert.ok(state.preview.value)
+  await state.saveDataset()
+  assert.equal(state.preview.value, null)
+  assert.equal(state.saving.value, false)
+  assert.match(state.datasetError.value, /重新预览/)
+})
+
+test('dataset save returns an id and opens the frozen summary by id', async () => {
+  const datasetId = 'c'.repeat(64)
+  const opened = []
+  const frozen = {
+    dataset_id: datasetId, name: '冻结样本', total: 1,
+    counts: { scored: 1, unknown: 0, unsupported: 0, failed: 0 },
+    scorable_ratio: 1, checks_failed: 0, cases: datasetPreview().cases,
+  }
+  const panel = await setupPanel({
+    previewTrajectoryDataset: async () => datasetPreview(),
+    createTrajectoryDataset: async () => frozen,
+    getTrajectoryDataset: async id => { opened.push(id); return frozen },
+  })
+  const { state } = panel
+  state.toggleRunPick(RUN_ONE)
+  state.datasetName.value = '冻结样本'
+  await state.previewDataset()
+  await state.saveDataset()
+  assert.equal(state.savedDataset.value.dataset_id, datasetId)
+  assert.equal(state.frozenDataset.value.dataset_id, datasetId)
+  assert.equal(state.preview.value, null)
+
+  state.openDatasetId.value = 'not-a-digest'
+  await state.openDatasetById()
+  assert.match(state.datasetError.value, /64 位/)
+  state.openDatasetId.value = datasetId
+  await state.openDatasetById()
+  assert.deepEqual(opened, [datasetId])
+  assert.equal(state.frozenDataset.value.dataset_id, datasetId)
+})
+
+test('dataset builder renders selection, preview gaps and frozen summary', async () => {
+  const panel = await setupPanel()
+  const { state } = panel
+  state.report.value = {
+    overview: {}, usage_reporting: {}, tool_calls: {},
+    context_composition: { share: {}, tool_result_share_per_request: {} },
+  }
+  state.runs.value = [RUN_ONE]
+  state.pickedRuns.value = [{ session_id: 'session-a', run_id: 'run-1' }]
+  state.datasetName.value = '冻结样本'
+  state.preview.value = datasetPreview()
+  state.frozenDataset.value = {
+    dataset_id: 'd'.repeat(64), name: '冻结样本', total: 1,
+    counts: { scored: 1, unknown: 0, unsupported: 0, failed: 0 },
+    scorable_ratio: 1, checks_failed: 2, cases: datasetPreview().cases,
+  }
+  const source = await read('./EvaluationTrajectoryPanel.vue')
+  const { descriptor } = parse(source)
+  const { code, errors } = compileTemplate({ source: descriptor.template.content, id: 'render-dataset-test',
+    filename: 'EvaluationTrajectoryPanel.vue', compilerOptions: { mode: 'function' } })
+  assert.deepEqual(errors, [])
+  const render = new Function('Vue', code)(Vue)
+  const warnings = []
+  const app = Vue.createSSRApp({ setup: () => ({ ...state }), render })
+  app.config.warnHandler = message => warnings.push(message)
+  const html = await renderToString(app)
+  assert.deepEqual(warnings, [])
+  assert.match(html, /冻结评测数据集/)
+  assert.match(html, /已选 1 条/)
+  assert.match(html, /冻结的是诊断摘要/)
+  assert.match(html, /可评分/)
+  assert.match(html, /检查未通过数/)
+  assert.match(html, /步骤列表截断/)
+  assert.match(html, /确认保存为冻结数据集/)
+  assert.match(html, /冻结版本/)
+  assert.match(html, new RegExp('d'.repeat(64)))
+})
+
+test('frozen dataset opens by id when the run index is empty', async () => {
+  const datasetId = 'f'.repeat(64)
+  const frozen = {
+    dataset_id: datasetId, name: '历史冻结', total: 2,
+    counts: { scored: 1, unknown: 1, unsupported: 0, failed: 0 },
+    scorable_ratio: 0.5, checks_failed: 1,
+    cases: [{
+      case_id: 'case-legacy', session_id: 'session-x', run_id: 'run-x',
+      status: 'unknown', reason: 'context_scan_incomplete', checks: null, coverage: null,
+    }],
+  }
+  const opened = []
+  const panel = await setupPanel({
+    getTrajectoryDataset: async id => { opened.push(id); return frozen },
+  })
+  const { state } = panel
+  // 没有报告、没有运行索引，也从未加载过轨迹：冻结版本仍可按 ID 打开并展示。
+  state.report.value = null
+  state.runs.value = []
+  state.openDatasetId.value = datasetId
+  await state.openDatasetById()
+  assert.deepEqual(opened, [datasetId])
+  assert.equal(state.frozenDataset.value.name, '历史冻结')
+
+  const source = await read('./EvaluationTrajectoryPanel.vue')
+  const { descriptor } = parse(source)
+  const { code, errors } = compileTemplate({ source: descriptor.template.content, id: 'render-frozen-test',
+    filename: 'EvaluationTrajectoryPanel.vue', compilerOptions: { mode: 'function' } })
+  assert.deepEqual(errors, [])
+  const render = new Function('Vue', code)(Vue)
+  const warnings = []
+  const app = Vue.createSSRApp({ setup: () => ({ ...state }), render })
+  app.config.warnHandler = message => warnings.push(message)
+  const html = await renderToString(app)
+  assert.deepEqual(warnings, [])
+  assert.match(html, /按 ID 打开冻结数据集/)
+  assert.match(html, /历史冻结/)
+  assert.match(html, new RegExp(datasetId))
+  assert.match(html, /冻结版本/)
+  assert.match(html, /上下文扫描不完整/)
+})
+
+test('successful dataset save stays visible when preview or index changes in flight', async () => {
+  const datasetId = 'e'.repeat(64)
+  let resolveCreate
+  const pending = new Promise(resolve => { resolveCreate = resolve })
+  const calls = []
+  const panel = await setupPanel({
+    previewTrajectoryDataset: async () => datasetPreview(),
+    createTrajectoryDataset: (name, runs, hash) => {
+      calls.push({ name, runs, hash })
+      return pending
+    },
+    // 保存期间刷新索引：选择被清理、预览失效。
+    listRuns: async () => ({ runs: [] }),
+  })
+  const { state } = panel
+  state.report.value = null
+  state.toggleRunPick(RUN_ONE)
+  state.datasetName.value = '冻结样本'
+  await state.previewDataset()
+  const saving = state.saveDataset()
+  await nextTick()
+  assert.equal(state.saving.value, true)
+  state.invalidatePreview()          // 模拟输入变化导致的预览失效
+  await state.loadRuns()             // 模拟刷新运行索引
+  assert.equal(state.pickedRuns.value.length, 0)
+
+  resolveCreate({
+    dataset_id: datasetId, name: '冻结样本', total: 1,
+    counts: { scored: 1, unknown: 0, unsupported: 0, failed: 0 },
+    scorable_ratio: 1, checks_failed: 0, cases: [],
+  })
+  await saving
+  // 请求参数是点击时快照；成功回执不因 generation 变化被丢弃。
+  assert.equal(calls[0].name, '冻结样本')
+  assert.equal(calls[0].hash, 'a'.repeat(64))
+  assert.equal(calls[0].runs.length, 1)
+  assert.equal(state.savedDataset.value.dataset_id, datasetId)
+  assert.equal(state.frozenDataset.value.dataset_id, datasetId)
+  assert.equal(state.saving.value, false)
+})
+
+test('dataset name and selection are disabled while saving', async () => {
+  const panel = await read('./EvaluationTrajectoryPanel.vue')
+  assert.match(panel, /:disabled="saving" @input="invalidatePreview"/)
+  assert.match(panel, /:disabled="saving \|\| \(!isRunPicked\(run\) && pickedRuns.length >= 20\)"/)
+  assert.match(panel, /:disabled="!pickedRuns\.length \|\| previewing \|\| saving" @click="clearPickedRuns"/)
 })
