@@ -3,6 +3,8 @@ import { test } from 'node:test'
 
 import {
   ALL_STAGES,
+  blockedActionDraft,
+  openActionDraftToken,
   LAYOUT_DEFAULTS,
   countByStage,
   defaultLayout,
@@ -168,4 +170,28 @@ test('布局读写经存储往返，内容损坏或存储不可用时退回默�
   }
   assert.doesNotThrow(() => writeLayout(denied, 'wb', LAYOUT_DEFAULTS))
   assert.deepEqual(readLayout(denied, 'wb'), { ...LAYOUT_DEFAULTS })
+})
+
+test('action draft gate binds AI prefill to its opening version', () => {
+  const action = {
+    draftToken: item => item.prefill ? item.version : null,
+    draftBlocked: (item, token) =>
+      token != null && String(token) !== String(item.version)
+        ? '版本已更新，旧 AI 预填不能提交'
+        : ''
+  }
+  // 无预填（纯人工表单）不产生 token，也不拦截。
+  assert.equal(openActionDraftToken(action, { prefill: '', version: 2 }), null)
+  assert.equal(blockedActionDraft(action, { prefill: '', version: 2 }, null), '')
+  // 打开时有预填：版本未变放行，版本变化阻断。
+  const token = openActionDraftToken(action, { prefill: 'AI 草稿', version: 1 })
+  assert.equal(token, 1)
+  assert.equal(blockedActionDraft(action, { prefill: 'AI 草稿', version: 1 }, token), '')
+  assert.match(
+    blockedActionDraft(action, { prefill: 'AI 草稿', version: 2 }, token),
+    /版本已更新/
+  )
+  // 未声明门禁的动作不受影响。
+  assert.equal(openActionDraftToken({}, {}), null)
+  assert.equal(blockedActionDraft({}, {}, 'any'), '')
 })
