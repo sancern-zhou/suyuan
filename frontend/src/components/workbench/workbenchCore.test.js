@@ -195,3 +195,14 @@ test('action draft gate binds AI prefill to its opening version', () => {
   assert.equal(openActionDraftToken({}, {}), null)
   assert.equal(blockedActionDraft({}, {}, 'any'), '')
 })
+
+test('action draft gate re-resolves the current queue object before submit', () => {
+  const action = {
+    draftToken: () => '1',
+    draftBlocked: (item, token, currentItem) =>
+      currentItem == null ? '目标已移出或无法核实' : (String(currentItem.version) !== String(token) ? '版本已变' : '')
+  }
+  assert.match(blockedActionDraft(action, { subjectId: 'A' }, '1', null), /无法核实/)
+  assert.match(blockedActionDraft(action, { subjectId: 'A' }, '1', { subjectId: 'A', version: 2 }), /版本已变/)
+  assert.equal(blockedActionDraft(action, { subjectId: 'A' }, '1', { subjectId: 'A', version: 1 }), '')
+})
