@@ -215,6 +215,8 @@ import {
   actionFields,
   actionPayload,
   actionValuesValid,
+  blockedActionDraft,
+  openActionDraftToken,
   actionsColumnWidth,
   initialActionValues,
   platformCellStyle,
@@ -340,6 +342,8 @@ const rowStyle = computed(() => (props.platform ? { minWidth: `${platformRowMinW
 // 需要确认或填写的动作弹出带遮罩的居中弹窗（挂在 body 下）：reason 是单个多行文本的简写，fields 是多字段表单。
 const actionPanel = ref(null)
 const actionValues = ref({})
+// 打开表单时的 AI 预填来源版本：提交前再次核验，失效则阻断旧内容。
+const actionDraftToken = ref(null)
 const actionError = ref('')
 const actionBusy = ref(false)
 const actionMessage = ref(null)
@@ -379,6 +383,7 @@ function onAction(action, item, event) {
     panelAnchor = event.currentTarget
     actionPanel.value = { action, item }
     actionValues.value = initialActionValues(action, item)
+    actionDraftToken.value = openActionDraftToken(action, item)
     // 焦点落进弹窗：有输入控件先落第一个，只有确认文案时落在确认按钮上
     void nextTick(() => panelRef.value?.querySelector('select, textarea, input, .is-primary')?.focus())
     return
@@ -421,6 +426,7 @@ function closeActionPanel(restoreFocus = true) {
   const anchor = panelAnchor
   actionPanel.value = null
   actionValues.value = {}
+  actionDraftToken.value = null
   actionError.value = ''
   panelAnchor = null
   if (restoreFocus && anchor?.isConnected) anchor.focus()
@@ -434,6 +440,13 @@ function cancelAction() {
 function submitAction() {
   if (!actionPanel.value || actionBusy.value || !canSubmitAction.value) return
   const { action, item } = actionPanel.value
+  // 提交前复核打开时的 AI 预填版本：失效时保留用户输入并阻断请求，
+  // 不依赖按钮禁用或提交成功后的回执更新。
+  const blocked = blockedActionDraft(action, item, actionDraftToken.value)
+  if (blocked) {
+    actionError.value = blocked
+    return
+  }
   void runAction(action, item, actionPayload(action, actionValues.value))
 }
 

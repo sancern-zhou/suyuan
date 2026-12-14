@@ -1,4 +1,4 @@
-import { reviewDraft, reportReview } from './jiangsuTimelineCollaboration.js'
+import { reviewDraft, reportReview, staleVersionFor } from './jiangsuTimelineCollaboration.js'
 // 不依赖 Vue（取数函数由场景包注入），可以直接用 node --test 覆盖。
 import { submitWorkOrderReviewFeedback } from '../../services/jiangsuWorkOrderReviewApi.js'
 import { decideTaskReview } from '../../services/taskReviewsApi.js'
@@ -124,6 +124,31 @@ const WORK_ORDER_QUEUE_COLUMNS = [
   { key: 'occurredAt', label: '更新时间', width: 70, format: item => shortStamp(item.occurredAt) }
 ]
 
+// AI 预填草稿的版本绑定：打开表单时按当时的审核版本记录 token，
+// 提交前复核当前版本；纯人工表单（无预填）不绑定、不误拦。
+export const reviewVersionOf = item => item?.review?.review_version ?? item?.row?.review_version ?? null
+
+export function reviewDraftToken(item, draftText = reviewDraft(item)) {
+  const text = String(draftText || '').trim()
+  if (!text) return null
+  const version = reviewVersionOf(item)
+  return version == null ? null : String(version)
+}
+
+export function reviewDraftBlocked(item, token, current = reviewVersionOf(item)) {
+  if (token == null) return ''
+  // 已打开的旧表单：即使队列行本地版本尚未刷新，也按过期通知/页面换版登记的
+  // 服务端版本阻断旧 AI 预填内容。
+  const staleVersion = staleVersionFor(item?.subjectId)
+  if (staleVersion != null && Number(token) < staleVersion) {
+    return '审核版本已更新：表单中的旧 AI 预填内容不能提交。你的输入已保留，'
+      + '请刷新工作台后按当前版本重新核对并提交。'
+  }
+  if (current != null && String(current) === String(token)) return ''
+  return '审核版本已更新：表单中的旧 AI 预填内容不能提交。你的输入已保留，'
+    + '请刷新工作台后按当前版本重新核对并提交。'
+}
+
 // 待人工反馈且版本完整时可以反馈；与详情页共用同一套 target/body 校验。
 const feedbackTargetOf = item => {
   const order = item.review || {}
@@ -137,7 +162,7 @@ const runWorkOrderFeedback = async (item, verdict, reason = '') => {
 }
 
 // 队列操作列（参考平台工单列表）：通过需二次确认，不通过就地填写原因，详情交给行点击展开。
-const WORK_ORDER_ROW_ACTIONS = [
+export const WORK_ORDER_ROW_ACTIONS = [
   {
     key: 'pass', label: '通过', tone: 'pass',
     when: item => Boolean(feedbackTargetOf(item)),
@@ -150,6 +175,8 @@ const WORK_ORDER_ROW_ACTIONS = [
     key: 'fail', label: '不通过', tone: 'fail',
     when: item => Boolean(feedbackTargetOf(item)),
     fields: [{ key: 'reason', type: 'textarea', value: reviewDraft, label: '不通过原因', required: true, placeholder: '说明需要补充的证据或修正的结论' }],
+    draftToken: reviewDraftToken,
+    draftBlocked: reviewDraftBlocked,
     submitLabel: '提交并增量研判',
     success: '已提交不通过，等待增量研判',
     run: (item, { reason }) => runWorkOrderFeedback(item, 'fail', reason)
@@ -318,6 +345,8 @@ export const SMART_EVENT_ROW_ACTIONS = Object.freeze([
     label: '事件反馈',
     when: item => item.row.actions?.feedback === true,
     fields: [{ key: 'reason', type: 'textarea', value: reviewDraft, label: '反馈内容', required: true, placeholder: '核对现场事实，提交后按反馈增量研判' }],
+    draftToken: reviewDraftToken,
+    draftBlocked: reviewDraftBlocked,
     submitLabel: '提交反馈',
     success: '已提交事件反馈，等待增量研判',
     run: async (item, { reason }) => {

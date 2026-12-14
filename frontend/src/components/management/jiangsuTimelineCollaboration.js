@@ -5,6 +5,13 @@ import { surfaceFor } from '../workbench/workbenchSurface.js'
 
 // Share a draft with the exact queue row only, never by a global business ID.
 const drafts = new WeakMap()
+// 过期通知按业务对象登记：已打开的业务表单（独立表单副本）提交前也要能查到。
+const staleVersions = new Map()
+
+export function staleVersionFor(subject) {
+  const entry = staleVersions.get(String(subject ?? ''))
+  return entry == null ? null : entry
+}
 export function reviewDraft(item) {
   return drafts.get(item)?.text || ''
 }
@@ -115,6 +122,9 @@ export function useTimelineCollaboration(timeline, wb = inject(WORKBENCH_CONTEXT
         && pageVersion >= info.current_version) return  // 已刷新到有效版本
     stale.value = { page_version: info.page_version ?? null,
       current_version: info.current_version ?? null }
+    if (info.current_version != null) {
+      staleVersions.set(String(subject), Number(info.current_version))
+    }
     if (note.value) {
       previous.value = note.value
       note.value = ''
@@ -269,8 +279,14 @@ export function useTimelineCollaboration(timeline, wb = inject(WORKBENCH_CONTEXT
     const pageVersion = Number(String(version.value).split(':')[1])
     const recovered = stale.value && Number.isFinite(stale.value.current_version)
       && Number.isFinite(pageVersion) && pageVersion >= stale.value.current_version
+    if (!stale.value && Number.isFinite(pageVersion)) {
+      // 页面自身换到更高版本时，打开中的旧表单同样按该版本拦截。
+      const known = staleVersions.get(String(subject))
+      if (known == null || pageVersion > known) staleVersions.set(String(subject), pageVersion)
+    }
     if (recovered) {
       stale.value = null
+      staleVersions.delete(String(subject))
       status.value = '已刷新到最新审核版本，可以继续带入草稿'
     } else {
       receipt.value = ''

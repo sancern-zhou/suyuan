@@ -10,6 +10,9 @@ import {
   REVIEW_DECISION_LABELS,
   SMART_EVENT_ROW_ACTIONS,
   SMART_EVENT_STAGE_BY_STATE,
+  WORK_ORDER_ROW_ACTIONS,
+  reviewDraftBlocked,
+  reviewDraftToken,
   createSmartEventReviewQueue,
   createWorkOrderReviewQueue,
   localDay,
@@ -467,4 +470,30 @@ test('需介入只收失败项，计数在工单分页前计算，事件走服�
     return { events: [], counts: {}, total: 0, attention_count: 0 }
   })
   assert.equal((await events.fetch(query)).counts.attention, 0)
+})
+
+
+test('工单/事件动作把 AI 预填绑定到打开时的审核版本', () => {
+  const orderAction = WORK_ORDER_ROW_ACTIONS.find(action => action.key === 'fail')
+  const eventAction = SMART_EVENT_ROW_ACTIONS.find(action => action.key === 'feedback')
+  for (const action of [orderAction, eventAction]) {
+    assert.equal(typeof action.draftToken, 'function')
+    assert.equal(typeof action.draftBlocked, 'function')
+  }
+
+  const orderItem = { review: { review_version: 1 } }
+  const eventItem = { row: { review_version: 1 } }
+  // 打开时无 AI 预填：纯人工表单不绑定、不误拦。
+  assert.equal(reviewDraftToken(orderItem, ''), null)
+  assert.equal(reviewDraftToken(eventItem, ''), null)
+  assert.equal(reviewDraftBlocked(orderItem, null), '')
+  // 打开时有预填：版本不变放行；版本变化阻断并提示刷新（保留输入由表单负责）。
+  const token = reviewDraftToken(orderItem, 'V1_AI')
+  assert.equal(token, '1')
+  assert.equal(reviewDraftBlocked(orderItem, token), '')
+  assert.match(reviewDraftBlocked({ review: { review_version: 2 } }, token), /刷新/)
+  assert.match(
+    reviewDraftBlocked({ row: { review_version: 2 } }, reviewDraftToken(eventItem, 'V1_AI')),
+    /刷新/
+  )
 })
