@@ -50,3 +50,15 @@ export const createTrajectoryDataset = (name, runs, previewHash) =>
   request('/datasets', json({ name, runs, preview_hash: previewHash }))
 export const getTrajectoryDataset = datasetId =>
   request(`/datasets/${encodeURIComponent(datasetId)}`)
+
+// 诊断复评实验：复用共享评测队列；评分器固定为服务端内置版本。
+export const listExperimentEvaluators = () => request('/experiments/evaluators')
+export const submitExperiment = (datasetId, evaluator) =>
+  request('/experiments', json({ dataset_id: datasetId, evaluator }))
+export const listExperiments = ({ offset = 0, limit = 10 } = {}) =>
+  request(`/experiments?offset=${encodeURIComponent(offset)}&limit=${encodeURIComponent(limit)}`)
+export const getExperiment = jobId => request(`/experiments/${encodeURIComponent(jobId)}`)
+export const cancelExperiment = jobId =>
+  request(`/experiments/${encodeURIComponent(jobId)}/cancel`, { method: 'POST' })
+export const compareExperiments = (baselineJobId, candidateJobId) =>
+  request('/experiments/compare', json({ baseline_job_id: baselineJobId, candidate_job_id: candidateJobId }))

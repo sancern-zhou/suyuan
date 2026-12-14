@@ -28,8 +28,21 @@ async function setupPanel(overrides = {}) {
     previewTrajectoryDataset: async () => ({}),
     createTrajectoryDataset: async () => ({}),
     getTrajectoryDataset: async () => ({}),
+    listExperimentEvaluators: async () => ({ evaluators: [{
+      name: 'context_trajectory_checks', version: '1', method: 'code',
+      output_stage: 'context_diagnostics', purpose: '冻结诊断复评',
+    }] }),
+    listExperiments: async () => ({ total: 0, offset: 0, limit: 10, jobs: [] }),
+    submitExperiment: async () => ({ job_id: 'a'.repeat(32), status: 'queued' }),
+    getExperiment: async id => ({ job_id: id, status: 'queued', progress: 0, result: null }),
+    cancelExperiment: async () => ({ status: 'cancelled' }),
+    compareExperiments: async () => ({ comparison: {} }),
     compareReport: async () => ({}), startReport: async () => ({}), ...overrides
   }
+  // 面板以别名导入的封装指向同一批 mock，overrides 仍然生效。
+  api.submitExperimentApi = api.submitExperiment
+  api.cancelExperimentApi = api.cancelExperiment
+  api.compareExperimentsApi = api.compareExperiments
   const bindings = {
     computed, nextTick, ref, ...api,
     onMounted: callback => { mounted = callback },
@@ -178,7 +191,11 @@ test('trajectory panel talks to the shared evaluation route', async () => {
   for (const path of ["request('/report')", "request('/report/compare')", "request('/runs')",
     '`/runs/assessment?${runQuery(sessionId, runId)}`', '`/runs/steps?${stepsQuery(sessionId, runId, paging)}`',
     "request('/datasets/preview'", "request('/datasets',",
-    '`/datasets/${encodeURIComponent(datasetId)}`']) {
+    '`/datasets/${encodeURIComponent(datasetId)}`',
+    "request('/experiments/evaluators')", "request('/experiments', json(",
+    '`/experiments/${encodeURIComponent(jobId)}`',
+    '`/experiments/${encodeURIComponent(jobId)}/cancel`',
+    "request('/experiments/compare'"]) {
     assert.ok(api.includes(path), path)
   }
   // 会话与运行标识进查询串必须转义。
@@ -189,7 +206,8 @@ test('trajectory panel talks to the shared evaluation route', async () => {
   const panel = await read('./EvaluationTrajectoryPanel.vue')
   assert.match(panel, /@\/api\/evaluationTrajectory\.js/)
   for (const fn of ['getReport', 'startReport', 'compareReport', 'listRuns', 'getAssessment', 'getSteps',
-    'previewTrajectoryDataset', 'createTrajectoryDataset', 'getTrajectoryDataset']) {
+    'previewTrajectoryDataset', 'createTrajectoryDataset', 'getTrajectoryDataset',
+    'loadExperimentEvaluators', 'loadExperiments', 'submitExperiment', 'runCompare']) {
     assert.match(panel, new RegExp(`\\b${fn}\\(`), fn)
   }
   // 扫描在服务端子进程里跑：页面只轮询状态，不直接读轨迹库，也不依赖某个项目的接口。
@@ -487,4 +505,451 @@ test('dataset name and selection are disabled while saving', async () => {
   assert.match(panel, /:disabled="saving" @input="invalidatePreview"/)
   assert.match(panel, /:disabled="saving \|\| \(!isRunPicked\(run\) && pickedRuns.length >= 20\)"/)
   assert.match(panel, /:disabled="!pickedRuns\.length \|\| previewing \|\| saving" @click="clearPickedRuns"/)
+})
+
+
+function deferred() {
+  let resolve, reject
+  const promise = new Promise((res, rej) => { resolve = res; reject = rej })
+  return { promise, resolve, reject }
+}
+
+const EXPERIMENT_DATASET = 'd'.repeat(64)
+
+function experimentJob(jobId, extra = {}) {
+  return {
+    job_id: jobId, created_at: '2026-12-10T00:00:00Z', updated_at: '2026-12-10T00:01:00Z',
+    dataset_id: EXPERIMENT_DATASET,
+    evaluator: { name: 'context_trajectory_checks', version: '1' },
+    progress: 100, status: 'completed', evaluation_run_id: 'r'.repeat(64), ...extra,
+  }
+}
+
+function comparisonResult(overrides = {}) {
+  return {
+    dataset_id: EXPERIMENT_DATASET,
+    evaluator: { name: 'context_trajectory_checks', version: '1', method: 'code' },
+    comparison: {
+      total_cases: 3, paired_count: 1, paired_coverage: 1 / 3,
+      baseline_coverage: 1 / 3, candidate_coverage: 1 / 3,
+      baseline_counts: { scored: 1, unknown: 1, unsupported: 1, failed: 0 },
+      candidate_counts: { scored: 1, unknown: 1, unsupported: 1, failed: 0 },
+      baseline: { observed_check_count: 1 }, candidate: { observed_check_count: 1 },
+      deltas: { observed_check_count: 0 },
+      mean_comparison: 'paired_means',
+      cases: [{
+        case_id: 'case-1', baseline_status: 'scored', candidate_status: 'scored',
+        relation: 'paired', metric_deltas: { observed_check_count: 0 },
+      }],
+      ...overrides,
+    },
+  }
+}
+
+test('experiment submit opens the job and polls only the current job', async () => {
+  const submitted = deferred()
+  const submitCalls = []
+  const detailCalls = []
+  const panel = await setupPanel({
+    submitExperiment: (datasetId, evaluator) => {
+      submitCalls.push({ datasetId, evaluator })
+      return submitted.promise
+    },
+    listExperiments: async () => ({ total: 1, offset: 0, limit: 10,
+      jobs: [experimentJob('a'.repeat(32), { status: 'queued', progress: 0, evaluation_run_id: null })] }),
+    getExperiment: async id => {
+      detailCalls.push(id)
+      return detailCalls.length === 1
+        ? { job_id: id, status: 'queued', progress: 30, error: null, result: null }
+        : { job_id: id, status: 'completed', progress: 100, error: null,
+            result: { evaluation_run_id: 'r'.repeat(64), snapshot_id: 's'.repeat(64),
+                      versions: {}, total: 1, counts: { scored: 1, unknown: 0, unsupported: 0, failed: 0 },
+                      coverage: 1, cases: [] } }
+    },
+  })
+  const { state } = panel
+  await state.loadExperimentEvaluators()
+  state.frozenDataset.value = { dataset_id: EXPERIMENT_DATASET, name: '冻结' }
+
+  const first = state.submitExperiment()
+  const duplicate = state.submitExperiment()
+  await duplicate
+  assert.equal(submitCalls.length, 1)  // 提交中防重复点击
+  submitted.resolve({ job_id: 'a'.repeat(32), status: 'queued' })
+  await first
+
+  assert.equal(state.currentExperimentJobId.value, 'a'.repeat(32))
+  assert.equal(submitCalls[0].evaluator.name, 'context_trajectory_checks')
+  assert.equal(state.experimentDetail.value.status, 'queued')
+  assert.ok(panel.timers.length >= 1)  // 运行中作业安排轮询
+
+  await state.pollExperimentDetail()
+  assert.equal(state.experimentDetail.value.status, 'completed')
+  assert.equal(state.experimentDetail.value.result.counts.scored, 1)
+  const timersAfterTerminal = panel.timers.length
+  await state.pollExperimentDetail()
+  assert.equal(panel.timers.length, timersAfterTerminal)  // 终态不再排轮询
+  assert.equal(detailCalls.filter(id => id === 'a'.repeat(32)).length >= 2, true)
+})
+
+test('experiment poll failure keeps the job id for a manual refresh', async () => {
+  let failures = 0
+  const panel = await setupPanel({
+    getExperiment: async id => {
+      failures += 1
+      if (failures === 2) throw new Error('network down')
+      return { job_id: id, status: failures >= 3 ? 'completed' : 'running', progress: 60,
+               error: null, result: failures >= 3
+                 ? { evaluation_run_id: 'r'.repeat(64), snapshot_id: null, versions: {},
+                     total: 1, counts: { scored: 1, unknown: 0, unsupported: 0, failed: 0 },
+                     coverage: 1, cases: [] }
+                 : null }
+    },
+  })
+  const { state } = panel
+  await state.openExperiment('b'.repeat(32))
+  await state.pollExperimentDetail()
+  assert.equal(state.currentExperimentJobId.value, 'b'.repeat(32))
+  assert.match(state.experimentDetailError.value, /作业 ID 已保留/)
+  await state.refreshExperimentDetail()
+  assert.equal(state.experimentDetail.value.status, 'completed')
+  assert.equal(state.experimentDetailError.value, '')
+})
+
+test('switching experiment jobs discards late responses', async () => {
+  const firstResponse = deferred()
+  const panel = await setupPanel({
+    getExperiment: id => id === 'c'.repeat(32)
+      ? firstResponse.promise
+      : Promise.resolve({ job_id: id, status: 'completed', progress: 100, error: null,
+                          result: { evaluation_run_id: 'r'.repeat(64), snapshot_id: null,
+                                    versions: {}, total: 1,
+                                    counts: { scored: 1, unknown: 0, unsupported: 0, failed: 0 },
+                                    coverage: 1, cases: [] } }),
+  })
+  const { state } = panel
+  const late = state.openExperiment('c'.repeat(32))
+  await state.openExperiment('d'.repeat(32))
+  firstResponse.resolve({ job_id: 'c'.repeat(32), status: 'queued', progress: 0, error: null, result: null })
+  await late
+  assert.equal(state.currentExperimentJobId.value, 'd'.repeat(32))
+  assert.equal(state.experimentDetail.value.job_id, 'd'.repeat(32))
+})
+
+test('compare selection keeps two distinct jobs and warns on mismatch', async () => {
+  const compareCalls = []
+  const panel = await setupPanel({
+    compareExperiments: async (baseline, candidate) => {
+      compareCalls.push([baseline, candidate])
+      return comparisonResult()
+    },
+  })
+  const { state } = panel
+  state.experimentJobs.value = [
+    experimentJob('a'.repeat(32)),
+    experimentJob('b'.repeat(32)),
+    experimentJob('c'.repeat(32), { dataset_id: 'e'.repeat(64) }),
+  ]
+  state.setCompareSide('baseline', 'a'.repeat(32))
+  state.setCompareSide('candidate', 'a'.repeat(32))
+  // 同一作业不能同时占据两侧：设为候选时清掉原基线。
+  assert.equal(state.compareBaselineId.value, '')
+
+  state.setCompareSide('baseline', 'a'.repeat(32))
+  state.setCompareSide('candidate', 'b'.repeat(32))
+  assert.equal(state.compareSelectionHint.value, '')
+  await state.runCompare()
+  assert.deepEqual(compareCalls, [['a'.repeat(32), 'b'.repeat(32)]])
+  assert.equal(state.compareResult.value.comparison.total_cases, 3)
+
+  state.setCompareSide('candidate', 'c'.repeat(32))
+  assert.match(state.compareSelectionHint.value, /数据集不同/)
+  assert.equal(state.compareResult.value, null)  // 换选择清掉旧结果
+
+  // 跨页不匹配时交换不得自动重算。
+  const callsBeforeSwap = compareCalls.length
+  state.swapCompareSides()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(compareCalls.length, callsBeforeSwap)
+  assert.match(state.compareSelectionHint.value, /数据集不同/)
+
+  // 换成同数据集的两侧后交换，按新顺序自动重算。
+  state.setCompareSide('baseline', 'a'.repeat(32))
+  state.setCompareSide('candidate', 'b'.repeat(32))
+  state.swapCompareSides()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(compareCalls.at(-1), ['b'.repeat(32), 'a'.repeat(32)])
+})
+
+test('experiment pagination uses the server total and offset', async () => {
+  const offsets = []
+  const panel = await setupPanel({
+    listExperiments: async ({ offset } = {}) => {
+      offsets.push(offset)
+      return { total: 25, offset, limit: 10, jobs: [] }
+    },
+  })
+  const { state } = panel
+  await state.loadExperiments()
+  assert.equal(state.experimentTotal.value, 25)
+  await state.experimentPage(1)
+  await state.experimentPage(-1)
+  assert.deepEqual(offsets.slice(-2), [10, 0])
+})
+
+test('experiment section renders status, coverage, relations and zero pairing', async () => {
+  const panel = await setupPanel()
+  const { state } = panel
+  state.report.value = {
+    overview: {}, usage_reporting: {}, tool_calls: {},
+    context_composition: { share: {}, tool_result_share_per_request: {} },
+  }
+  state.frozenDataset.value = { dataset_id: EXPERIMENT_DATASET, name: '冻结', total: 2,
+    counts: { scored: 1, unknown: 1, unsupported: 0, failed: 0 }, scorable_ratio: 0.5,
+    checks_failed: 0, cases: [] }
+  state.experimentEvaluator.value = {
+    name: 'context_trajectory_checks', version: '1', method: 'code',
+    output_stage: 'context_diagnostics', purpose: '冻结诊断复评：只对已冻结的诊断摘要重新评分',
+  }
+  state.experimentJobs.value = [
+    experimentJob('a'.repeat(32)),
+    experimentJob('b'.repeat(32), { status: 'failed', progress: 40, evaluation_run_id: null }),
+  ]
+  state.setCompareSide('baseline', 'a'.repeat(32))
+  state.setCompareSide('candidate', 'b'.repeat(32))
+  state.currentExperimentJobId.value = 'a'.repeat(32)
+  const zeroPair = comparisonResult({
+    paired_count: 0, paired_coverage: 0, baseline_coverage: 1, candidate_coverage: 0,
+    baseline: {}, candidate: {}, deltas: {}, mean_comparison: 'no_paired_cases',
+    candidate_counts: { scored: 0, unknown: 0, unsupported: 1, failed: 1 },
+    cases: [{ case_id: 'case-1', baseline_status: 'scored', candidate_status: 'failed',
+              relation: 'lost_scoring' }],
+  })
+  state.compareResult.value = zeroPair
+  state.experimentDetail.value = {
+    job_id: 'a'.repeat(32), status: 'completed', progress: 100, error: null,
+    result: { evaluation_run_id: 'r'.repeat(64), snapshot_id: 's'.repeat(64),
+              versions: { frozen_dataset_schema: 1, score_evaluator: '1', context_assessment: '3' },
+              total: 1, counts: { scored: 1, unknown: 0, unsupported: 0, failed: 0 },
+              coverage: 1, cases: [{ case_id: 'case-1', status: 'scored',
+                                     metrics: { observed_check_count: 1 } }] },
+  }
+  const source = await read('./EvaluationTrajectoryPanel.vue')
+  const { descriptor } = parse(source)
+  const { code, errors } = compileTemplate({ source: descriptor.template.content, id: 'render-experiment-test',
+    filename: 'EvaluationTrajectoryPanel.vue', compilerOptions: { mode: 'function' } })
+  assert.deepEqual(errors, [])
+  const render = new Function('Vue', code)(Vue)
+  const warnings = []
+  const app = Vue.createSSRApp({ setup: () => ({ ...state }), render })
+  app.config.warnHandler = message => warnings.push(message)
+  const html = await renderToString(app)
+  assert.deepEqual(warnings, [])
+  assert.match(html, /运行诊断复评/)
+  assert.match(html, /冻结诊断复评：只对已冻结的诊断摘要重新评分/)
+  assert.match(html, /实验记录/)
+  assert.match(html, /设为基线/)
+  assert.match(html, /无可配对案例/)
+  assert.match(html, /失去评分/)
+  assert.match(html, /可评分 · 覆盖率/)
+  assert.match(html, /快照/)
+})
+
+test('compare busy state is released when the selection changes', async () => {
+  const firstResponse = deferred()
+  let calls = 0
+  const panel = await setupPanel({
+    compareExperiments: () => {
+      calls += 1
+      if (calls === 1) return firstResponse.promise
+      return Promise.resolve(comparisonResult({ total_cases: 5 }))
+    },
+  })
+  const { state } = panel
+  state.experimentJobs.value = [
+    experimentJob('a'.repeat(32)),
+    experimentJob('b'.repeat(32)),
+    experimentJob('c'.repeat(32)),
+  ]
+  state.setCompareSide('baseline', 'a'.repeat(32))
+  state.setCompareSide('candidate', 'b'.repeat(32))
+  const stale = state.runCompare()
+  assert.equal(state.comparing.value, true)
+
+  // 改选候选：同步释放忙状态，旧请求的 finally 不得再影响新请求。
+  state.setCompareSide('candidate', 'c'.repeat(32))
+  assert.equal(state.comparing.value, false)
+  state.setCompareSide('baseline', 'a'.repeat(32))
+  state.setCompareSide('candidate', 'b'.repeat(32))
+  const fresh = state.runCompare()
+  await fresh
+  assert.equal(state.compareResult.value.comparison.total_cases, 5)
+
+  firstResponse.resolve(comparisonResult())  // 旧请求晚到，不得覆盖新结果
+  await stale
+  assert.equal(state.compareResult.value.comparison.total_cases, 5)
+  assert.equal(state.comparing.value, false)
+
+  // 切换数据集重置视图同样释放忙状态。
+  state.setCompareSide('baseline', 'a'.repeat(32))
+  state.setCompareSide('candidate', 'b'.repeat(32))
+  const another = state.runCompare()
+  state.resetExperimentView()
+  assert.equal(state.comparing.value, false)
+  await another
+})
+
+test('submit does not auto-open after the dataset or job selection changed', async () => {
+  const submitted = deferred()
+  const opened = []
+  const panel = await setupPanel({
+    submitExperiment: () => submitted.promise,
+    getExperiment: async id => {
+      opened.push(id)
+      return { job_id: id, status: 'completed', progress: 100, error: null, result: null }
+    },
+  })
+  const { state } = panel
+  await state.loadExperimentEvaluators()
+  state.frozenDataset.value = { dataset_id: 'd'.repeat(64) }
+  const pending = state.submitExperiment()
+  state.frozenDataset.value = { dataset_id: 'e'.repeat(64) }  // 提交期间切换数据集
+  submitted.resolve({ job_id: 'a'.repeat(32), status: 'queued' })
+  await pending
+  assert.deepEqual(opened, [])          // 不自动打开旧提交
+  assert.equal(state.currentExperimentJobId.value, '')
+  assert.equal(state.experimentSubmitError.value, '')
+
+  // 失败提示也在数据集切换后抑制。
+  const failing = deferred()
+  const panel2 = await setupPanel({ submitExperiment: () => failing.promise })
+  const state2 = panel2.state
+  await state2.loadExperimentEvaluators()
+  state2.frozenDataset.value = { dataset_id: 'f'.repeat(64) }
+  const pending2 = state2.submitExperiment()
+  state2.frozenDataset.value = { dataset_id: 'g'.repeat(64) }
+  failing.reject(new Error('submit failed'))
+  await pending2
+  assert.equal(state2.experimentSubmitError.value, '')
+})
+
+test('stale poll responses cannot overwrite a manual refresh or block a new job', async () => {
+  const oldPoll = deferred()
+  const calls = []
+  const completed = jobId => ({
+    job_id: jobId, status: 'completed', progress: 100, error: null,
+    result: { evaluation_run_id: 'r'.repeat(64), snapshot_id: null, versions: {},
+              total: 1, counts: { scored: 1, unknown: 0, unsupported: 0, failed: 0 },
+              coverage: 1, cases: [] },
+  })
+  const running = jobId => ({ job_id: jobId, status: 'running', progress: 40, error: null, result: null })
+  const panel = await setupPanel({
+    getExperiment: id => {
+      calls.push(id)
+      if (id === 'a'.repeat(32) && calls.length === 2) return oldPoll.promise
+      if (id === 'a'.repeat(32) && calls.length >= 3) return Promise.resolve(completed(id))
+      if (id === 'b'.repeat(32) && calls.filter(item => item === id).length >= 2) {
+        return Promise.resolve(completed(id))
+      }
+      return Promise.resolve(running(id))
+    },
+  })
+  const { state } = panel
+  await state.openExperiment('a'.repeat(32))
+  assert.equal(state.experimentDetail.value.status, 'running')
+  const stale = state.pollExperimentDetail()      // 旧轮询挂起
+  await state.refreshExperimentDetail()           // 手动刷新：代次推进，拿到 completed
+  assert.equal(state.experimentDetail.value.status, 'completed')
+  oldPoll.resolve(running('a'.repeat(32)))        // 旧 running 响应晚到
+  await stale
+  assert.equal(state.experimentDetail.value.status, 'completed')
+
+  // 新作业在旧轮询未返回时也能开始自己的轮询。
+  const blocked = deferred()
+  let bCalls = 0
+  const panel2 = await setupPanel({
+    getExperiment: id => {
+      if (id === 'c'.repeat(32)) {
+        bCalls += 1
+        return bCalls === 1 ? Promise.resolve(running(id)) : blocked.promise
+      }
+      return Promise.resolve(completed(id))
+    },
+  })
+  const state2 = panel2.state
+  await state2.openExperiment('c'.repeat(32))
+  const oldJobPoll = state2.pollExperimentDetail()   // 旧作业轮询挂起
+  await state2.openExperiment('d'.repeat(32))        // 切新作业：清理令牌与定时器
+  const newJobPoll = state2.pollExperimentDetail()   // 新作业应能独立轮询
+  await newJobPoll
+  assert.equal(state2.experimentDetail.value.job_id, 'd'.repeat(32))
+  blocked.resolve(running('c'.repeat(32)))
+  await oldJobPoll
+  assert.equal(state2.experimentDetail.value.job_id, 'd'.repeat(32))
+})
+
+test('detail retry and evaluator retry stay reachable', async () => {
+  let failEvaluator = true
+  const panel = await setupPanel({
+    listExperimentEvaluators: async () => {
+      if (failEvaluator) throw new Error('evaluator unavailable')
+      return { evaluators: [{ name: 'context_trajectory_checks', version: '1', method: 'code',
+                              output_stage: 'context_diagnostics', purpose: '冻结诊断复评' }] }
+    },
+    getExperiment: async () => { throw new Error('detail failed') },
+  })
+  const { state } = panel
+  await state.loadExperimentEvaluators()
+  assert.equal(state.experimentEvaluator.value, null)
+  state.frozenDataset.value = {
+    dataset_id: 'd'.repeat(64), name: '冻结', total: 1,
+    counts: { scored: 0, unknown: 0, unsupported: 1, failed: 0 },
+    scorable_ratio: 0, checks_failed: 0, cases: [],
+  }
+  await state.submitExperiment()                    // 无评分器：不发请求、不报错
+  assert.equal(state.currentExperimentJobId.value, '')
+  await state.openExperiment('a'.repeat(32))        // 首次详情失败：保留作业 ID
+  assert.equal(state.currentExperimentJobId.value, 'a'.repeat(32))
+  assert.equal(state.experimentDetail.value, null)
+  assert.match(state.experimentDetailError.value, /作业 ID 已保留/)
+
+  failEvaluator = false
+  await state.loadExperimentEvaluators()
+  assert.equal(state.experimentEvaluator.value.name, 'context_trajectory_checks')
+  // 再模拟评分器信息缺失，渲染重试入口。
+  state.experimentEvaluator.value = null
+
+  const source = await read('./EvaluationTrajectoryPanel.vue')
+  const { descriptor } = parse(source)
+  const { code, errors } = compileTemplate({ source: descriptor.template.content, id: 'render-retry-test',
+    filename: 'EvaluationTrajectoryPanel.vue', compilerOptions: { mode: 'function' } })
+  assert.deepEqual(errors, [])
+  const render = new Function('Vue', code)(Vue)
+  const warnings = []
+  const app = Vue.createSSRApp({ setup: () => ({ ...state }), render })
+  app.config.warnHandler = message => warnings.push(message)
+  const html = await renderToString(app)
+  assert.deepEqual(warnings, [])
+  assert.match(html, /状态未知（详情尚未加载）/)
+  assert.match(html, /手动刷新/)
+  assert.match(html, /评分器信息未加载/)
+  assert.match(html, /重试/)
+})
+
+test('experiment times are seconds and render in the current era', async () => {
+  const panel = await setupPanel()
+  const { state } = panel
+  state.report.value = null
+  state.runs.value = []
+  state.experimentJobs.value = [experimentJob('a'.repeat(32), { created_at: 1735689600 })]
+  const source = await read('./EvaluationTrajectoryPanel.vue')
+  const { descriptor } = parse(source)
+  const { code, errors } = compileTemplate({ source: descriptor.template.content, id: 'render-time-test',
+    filename: 'EvaluationTrajectoryPanel.vue', compilerOptions: { mode: 'function' } })
+  assert.deepEqual(errors, [])
+  const render = new Function('Vue', code)(Vue)
+  const app = Vue.createSSRApp({ setup: () => ({ ...state }), render })
+  const html = await renderToString(app)
+  assert.match(html, /2025/)
+  assert.doesNotMatch(html, /1970/)
 })

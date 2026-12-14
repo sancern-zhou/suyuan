@@ -11,12 +11,14 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.agent.evaluation.context_assessment import (
     EVALUATOR_NAME, EVALUATOR_VERSION, assess_context_page, assess_context_run,
 )
+from app.agent.evaluation import experiments as experiment_service
 from app.agent.evaluation.contracts import EvaluationTarget, EvaluatorVersion, RunManifest
 from app.agent.evaluation.runner import run_evaluation
 from app.agent.evaluation.store import EvaluationStore
 from app.agent.evaluation.trace_dataset import (
     build_frozen_dataset, dataset_digest, dataset_summary, is_frozen_dataset, normalize_run_refs,
 )
+from app.agent.evaluation.jobs import get_evaluation_jobs
 from app.agent.evaluation.trace_evaluator import EVALUATOR_VERSION as SCORE_VERSION, score_context_diagnostic
 from app.agent.evaluation.trajectory_report_jobs import ReportBusy, TrajectoryReportManager
 from app.api.project_config_routes import get_project_context
@@ -54,6 +56,24 @@ class DatasetCreateRequest(DatasetPreviewRequest):
     preview_hash: str = Field(..., pattern="^[0-9a-f]{64}$")
 
 
+class ExperimentEvaluatorRef(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(..., min_length=1, max_length=120)
+    version: str = Field(..., min_length=1, max_length=40)
+
+
+class ExperimentRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    dataset_id: str = Field(..., pattern="^[0-9a-f]{64}$")
+    evaluator: ExperimentEvaluatorRef
+
+
+class ExperimentCompareRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    baseline_job_id: str = Field(..., min_length=1, max_length=64)
+    candidate_job_id: str = Field(..., min_length=1, max_length=64)
+
+
 class DatasetConflict(Exception):
     """预览后证据或选择发生变化，必须重新预览。"""
 
@@ -64,6 +84,21 @@ class DatasetReportUnavailable(Exception):
 
 class DatasetNotFound(Exception):
     """冻结数据集不存在、超出当前范围或不是本接口的类型。"""
+
+
+def _experiment_http(exc: Exception) -> HTTPException:
+    if isinstance(exc, experiment_service.ExperimentJobNotFound):
+        return HTTPException(status_code=404, detail=str(exc))
+    if isinstance(exc, experiment_service.ExperimentDatasetNotFound):
+        return HTTPException(status_code=404, detail=str(exc))
+    if isinstance(exc, experiment_service.ExperimentDatasetInvalid):
+        return HTTPException(status_code=400, detail=str(exc))
+    if isinstance(exc, experiment_service.ExperimentParameterError):
+        return HTTPException(status_code=422, detail=str(exc))
+    if isinstance(exc, (experiment_service.ExperimentResultCorrupt,
+                        experiment_service.ExperimentConflict)):
+        return HTTPException(status_code=409, detail=str(exc))
+    return _http(exc)
 
 
 def _http(exc: Exception) -> HTTPException:
@@ -356,6 +391,98 @@ async def get_dataset(
         return await asyncio.to_thread(_read_dataset, store, dataset_id)
     except Exception as exc:
         raise _http(exc) from exc
+
+
+@router.get("/experiments/evaluators")
+async def list_experiment_evaluators(
+    user: CurrentUser = Depends(require_admin_user),
+) -> dict:
+    """当前唯一内置评分器；不支持自定义代码或任意版本号。"""
+    return {"evaluators": [dict(experiment_service.EVALUATOR)]}
+
+
+@router.post("/experiments", status_code=202)
+async def create_experiment(
+    body: ExperimentRequest,
+    user: CurrentUser = Depends(require_admin_user),
+    project: ProjectContext = Depends(get_project_context),
+) -> dict:
+    store = EvaluationStore(get_data_registry() / "evaluations", project.manifest.project, user.id)
+    logger.info("evaluation_experiment_submit", user=user.id, dataset_id=body.dataset_id)
+    try:
+        job = await asyncio.to_thread(
+            experiment_service.enqueue_experiment,
+            get_evaluation_jobs(), store, project.manifest.project, user.id,
+            body.dataset_id, body.evaluator.name, body.evaluator.version,
+        )
+        return {"job_id": job.job_id, "status": job.status}
+    except Exception as exc:
+        raise _experiment_http(exc) from exc
+
+
+@router.get("/experiments")
+async def list_experiments(
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=10, ge=1, le=50),
+    user: CurrentUser = Depends(require_admin_user),
+    project: ProjectContext = Depends(get_project_context),
+) -> dict:
+    try:
+        return await asyncio.to_thread(
+            experiment_service.list_experiments,
+            get_evaluation_jobs(), project.manifest.project, user.id,
+            offset=offset, limit=limit,
+        )
+    except Exception as exc:
+        raise _experiment_http(exc) from exc
+
+
+@router.post("/experiments/compare")
+async def compare_experiments(
+    body: ExperimentCompareRequest,
+    user: CurrentUser = Depends(require_admin_user),
+    project: ProjectContext = Depends(get_project_context),
+) -> dict:
+    store = EvaluationStore(get_data_registry() / "evaluations", project.manifest.project, user.id)
+    try:
+        return await asyncio.to_thread(
+            experiment_service.compare_experiments,
+            get_evaluation_jobs(), store, project.manifest.project, user.id,
+            body.baseline_job_id, body.candidate_job_id,
+        )
+    except Exception as exc:
+        raise _experiment_http(exc) from exc
+
+
+@router.get("/experiments/{job_id}")
+async def get_experiment(
+    job_id: str = Path(..., pattern=r"^[0-9a-f]{32}$"),
+    user: CurrentUser = Depends(require_admin_user),
+    project: ProjectContext = Depends(get_project_context),
+) -> dict:
+    store = EvaluationStore(get_data_registry() / "evaluations", project.manifest.project, user.id)
+    try:
+        return await asyncio.to_thread(
+            experiment_service.get_experiment_detail,
+            get_evaluation_jobs(), store, project.manifest.project, user.id, job_id,
+        )
+    except Exception as exc:
+        raise _experiment_http(exc) from exc
+
+
+@router.post("/experiments/{job_id}/cancel")
+async def cancel_experiment(
+    job_id: str = Path(..., pattern=r"^[0-9a-f]{32}$"),
+    user: CurrentUser = Depends(require_admin_user),
+    project: ProjectContext = Depends(get_project_context),
+) -> dict:
+    try:
+        return await asyncio.to_thread(
+            experiment_service.cancel_experiment,
+            get_evaluation_jobs(), project.manifest.project, user.id, job_id,
+        )
+    except Exception as exc:
+        raise _experiment_http(exc) from exc
 
 
 __all__ = ["router"]
