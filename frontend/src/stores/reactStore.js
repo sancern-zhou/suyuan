@@ -58,7 +58,7 @@ import {
   observeRunStreamEvent,
   shouldReportMissingRunProgress
 } from './reactStoreRunReattach.js'
-import { buildQuestionResumeOptions } from './reactStoreInteractions.js'
+import { buildQuestionResumeOptions, sameRunQuestionMatchesEvent, sameRunQuestionMatchesTarget } from './reactStoreInteractions.js'
 import {
   acknowledgeQueuedInput,
   enqueueUserInput,
@@ -740,12 +740,20 @@ export const useReactStore = defineStore('react', {
       const interactionState = targetState || this.currentState
       const interaction = interactionState?.pendingInteraction
       if (!interaction?.interaction_id || !interaction.session_id) return false
+      const sameRun = interaction.continuation === 'same_run'
+      const workItem = interactionState.workbenchWorkItem
+      if (sameRun && !sameRunQuestionMatchesTarget(interaction, workItem)) {
+        throw new Error('当前工作项或审核版本已变化，请返回发起提问时的工作项。')
+      }
       const resolution = await resolveAgentInteraction(
         interaction.session_id,
         interaction.interaction_id,
-        { decision, response, answers }
+        { decision, response, answers, ...(sameRun ? { run_id: interaction.run_id, work_item: workItem } : {}) }
       )
-      interactionState.pendingInteraction = null
+      if (interactionState.pendingInteraction?.interaction_id === interaction.interaction_id) {
+        interactionState.pendingInteraction = null
+      }
+      if (sameRun) return true
       if (interaction.kind === 'structured_question') {
         if (decision === 'answer' && resolution?.resume_query) {
           await this.startAnalysis(resolution.resume_query, buildQuestionResumeOptions({
@@ -1580,6 +1588,12 @@ export const useReactStore = defineStore('react', {
         }
       }
 
+      if (['complete', 'incomplete', 'interrupted', 'fatal_error'].includes(type) &&
+          targetState.pendingInteraction?.continuation === 'same_run' &&
+          targetState.pendingInteraction.run_id === getEventRunId(event)) {
+        targetState.pendingInteraction = null
+      }
+
       switch (type) {
         case 'workspace_promoted': {
           this.promoteToWorkspace(data || {})
@@ -1587,6 +1601,12 @@ export const useReactStore = defineStore('react', {
         }
         case 'interaction_required': {
           targetState.pendingInteraction = data || null
+          break
+        }
+        case 'interaction_resolved': {
+          if (!sameRunQuestionMatchesEvent(targetState.pendingInteraction, data)) break
+          targetState.pendingInteraction = null
+          if (data.status === 'expired') addMessage('error', '等待答复已超时。', data)
           break
         }
         case 'delegation_status': {

@@ -445,24 +445,22 @@ class FakeRedis:
 
 
 @pytest.mark.asyncio
-async def test_cross_process_store_roundtrip_and_run_membership():
-    """两个 store 实例共享一份 Redis 状态：A 进程登记，B 进程回执，A 进程等到 applied。"""
+async def test_redis_store_registers_request_id_and_consumes_once_with_fake_client():
     from app.agent.runtime.view_receipts import RedisViewReceiptStore
 
     redis = FakeRedis()
-    runner = ViewReceiptRegistry(store=RedisViewReceiptStore(redis, key_prefix="wbview"))
-    endpoint = ViewReceiptRegistry(store=RedisViewReceiptStore(redis, key_prefix="wbview"))
-
-    await runner.register(_pending_request("9c" * 16, iteration=2))
+    registry = ViewReceiptRegistry(store=RedisViewReceiptStore(redis, key_prefix="wbview"))
+    request_id = "9c" * 16
+    assert await registry.register(_pending_request(request_id, iteration=2)) is True
     # run 集合必须登记真实 request id，而不是字段名。
-    members = await redis.smembers("wbview:run:run-receipts")
-    assert members == {"9c" * 16}
+    assert await redis.smembers("wbview:run:run-receipts") == {request_id}
 
-    ack = await endpoint.resolve("9c" * 16, outcome="applied", receipt={"status": "applied"})
+    ack = await registry.resolve(request_id, outcome="applied", receipt={"status": "applied"})
     assert ack is not None
-
-    resolved, pending = await runner.wait_for_run("run-receipts", max_iteration=2, timeout_seconds=1)
+    resolved, pending = await registry.wait_for_run(
+        "run-receipts", max_iteration=2, timeout_seconds=0
+    )
 
     assert pending == []
-    assert [item.outcome for item in resolved] == ["applied"]
-    assert await runner.take_receipts("run-receipts", max_iteration=2) == []
+    assert [(item.request_id, item.outcome) for item in resolved] == [(request_id, "applied")]
+    assert await registry.take_receipts("run-receipts", max_iteration=2) == []

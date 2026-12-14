@@ -847,6 +847,12 @@ class Settings(BaseSettings):
         ge=60,
         description="Wall-clock guard for detached agent runs; the run is interrupted when exceeded",
     )
+    agent_question_timeout_seconds: int = Field(
+        default=300,
+        ge=1,
+        le=1800,
+        description="How long an opted-in workbench run waits for a structured answer",
+    )
     llm_request_timeout_seconds: float = Field(
         default=300.0,
         description="Timeout in seconds for LLM provider requests"
