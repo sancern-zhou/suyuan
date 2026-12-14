@@ -9,6 +9,7 @@ import {
 
 const ORDER_MODE = 'jiangsu_work_order_review_chat'
 const EVENT_MODE = 'jiangsu_smart_event_chat'
+const WORKBENCH_MODES = [ORDER_MODE, EVENT_MODE]
 
 const item = (overrides = {}) => ({
   query: '补充',
@@ -46,11 +47,28 @@ test('switched object, review or stale selection pauses without sending', () => 
   }
 })
 
-test('missing snapshot or missing current item never blocks ordinary modes', () => {
-  assert.equal(resolveDequeuedSend(item({ workItem: null }), current, ORDER_MODE).action, 'send')
-  assert.equal(resolveDequeuedSend(item(), null, ORDER_MODE).action, 'send')
+test('workbench modes pause when the snapshot or current target is missing', () => {
+  // 项目声明的工作台模式：缺提交快照或缺当前目标 → 暂停，零请求。
+  for (const mode of [ORDER_MODE, EVENT_MODE]) {
+    const missingSnapshot = resolveDequeuedSend(
+      item({ agentMode: mode, workItem: null }), current, mode, WORKBENCH_MODES
+    )
+    assert.equal(missingSnapshot.action, 'pause', mode)
+    assert.equal(missingSnapshot.reason, 'target_unverified')
+    assert.equal(missingSnapshot.mode, mode)
+    const missingCurrent = resolveDequeuedSend(
+      item({ agentMode: mode }), null, mode, WORKBENCH_MODES
+    )
+    assert.equal(missingCurrent.action, 'pause', mode)
+    assert.equal(missingCurrent.reason, 'target_unverified')
+  }
+  // 普通助手无工作项仍兼容发送（不硬编码江苏名称）。
   assert.equal(
-    resolveDequeuedSend({ options: { agentMode: EVENT_MODE } }, null, ORDER_MODE).mode,
+    resolveDequeuedSend(item({ agentMode: 'assistant', workItem: null }), null, 'assistant', WORKBENCH_MODES).action,
+    'send'
+  )
+  assert.equal(
+    resolveDequeuedSend({ options: { agentMode: EVENT_MODE } }, current, ORDER_MODE, WORKBENCH_MODES).mode,
     EVENT_MODE
   )
 })
@@ -61,4 +79,19 @@ test('pause notice carries the shared wording and reason', () => {
   assert.equal(notice.content, QUEUE_TARGET_CHANGED_TEXT)
   assert.equal(notice.data.source, 'queue_conflict')
   assert.equal(notice.data.reason, 'subject_changed')
+})
+
+
+test('deferred recovery without input_id cannot bypass the missing-target pause', () => {
+  // 断线恢复或丢失 input_id 时 workItem 为 null：工作台模式必须暂停而非发送。
+  const recovered = { query: '恢复的补充', clientMessageId: 'queued_deferred_1',
+    options: { agentMode: ORDER_MODE, workItem: null } }
+  const plan = resolveDequeuedSend(recovered, current, ORDER_MODE, WORKBENCH_MODES)
+  assert.equal(plan.action, 'pause')
+  assert.equal(plan.reason, 'target_unverified')
+
+  // 页面关闭后浮窗未登记当前工作项（undefined）同样暂停。
+  const closed = resolveDequeuedSend(item(), undefined, ORDER_MODE, WORKBENCH_MODES)
+  assert.equal(closed.action, 'pause')
+  assert.equal(closed.reason, 'target_unverified')
 })

@@ -77,3 +77,20 @@ test('query commands are data-only and never drive the collaboration view', asyn
   assert.deepEqual(calls, [])
   assert.deepEqual(reports, [])
 })
+
+test('business query refresh_required reaches the bound surface only for its object', async () => {
+  const stale = []
+  const binding = { subject: 'A', apply: () => null, markStale: info => stale.push(info) }
+  await deliverSurfaceResult(binding, { type: 'tool_result', data: {
+    tool_name: 'jiangsu_fetch_work_order_review_context',
+    result: { success: true, data: { working_order_code: 'A', refresh_required: true,
+      page_version: 1, current_version: 2 } } } })
+  await deliverSurfaceResult(binding, { type: 'tool_result', data: {
+    tool_name: 'jiangsu_fetch_event_judgment',
+    result: { success: true, data: { judgment: { event_id: 'B' }, refresh_required: true } } } })
+  // 共享层按结果自带对象标识原样路由；对象归属过滤由各场景绑定负责。
+  assert.equal(stale.length, 2)
+  assert.deepEqual(stale[0], { subject: 'A', page_version: 1, current_version: 2,
+    source: 'jiangsu_fetch_work_order_review_context' })
+  assert.equal(stale[1].subject, 'B')
+})

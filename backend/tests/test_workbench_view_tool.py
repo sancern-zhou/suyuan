@@ -414,3 +414,81 @@ async def test_mismatch_attempt_keeps_timeout_path_and_model_input(monkeypatch):
     content = "\n".join(memory.session.receipts)
     assert "timeout" in content and "applied" not in content
     assert events[0]["data"]["pending"][0]["request_id"] == "7a" * 16
+
+
+# ---- 第三轮复核 #3：缺省 revision 不得被当作合法绑定 ----
+
+@pytest.mark.asyncio
+async def test_applied_receipt_with_omitted_revision_is_rejected_without_consuming(monkeypatch):
+    import app.agent.runtime.view_receipts as receipts_module
+    from app.api import agent as routes
+    from app.auth.models import CurrentUser
+    from app.agent.runtime.view_receipts import (
+        InMemoryViewReceiptStore, PendingViewRequest, ViewReceiptRegistry,
+    )
+
+    registry = ViewReceiptRegistry(store=InMemoryViewReceiptStore())
+    monkeypatch.setattr(receipts_module, "view_receipt_registry", registry)
+    await registry.register(PendingViewRequest(
+        request_id="6c" * 16, session_id="session-1", run_id="run-1",
+        user_id="alice", workbench_id="wb", subject_id="WO-1",
+        review_id="review-1", version="v2", instance="b" * 32, revision=0, iteration=1,
+    ))
+    alice = CurrentUser(id="alice", username="alice", display_name="Alice")
+    catalog = SimpleNamespace(require_write=lambda *args: asyncio.sleep(0))
+
+    # 完全省略 revision：即使登记值恰为 0，也不得被默认值冒充合法绑定。
+    omitted = routes.WorkbenchViewReceiptRequest(
+        request_id="6c" * 16, status="applied",
+        instance="b" * 32, version="v2",
+    )
+    assert "revision" not in omitted.model_fields_set
+    with pytest.raises(routes.HTTPException) as missing:
+        await routes.submit_workbench_view_receipt("session-1", omitted, alice, catalog)
+    assert missing.value.status_code == 409
+    assert missing.value.detail == "view_receipt_binding_mismatch"
+    assert (await registry.get("6c" * 16)).status == "pending"
+
+    # 显式 0 且与登记一致：成功消费。
+    explicit = routes.WorkbenchViewReceiptRequest(
+        request_id="6c" * 16, status="applied",
+        instance="b" * 32, revision=0, version="v2",
+    )
+    assert "revision" in explicit.model_fields_set
+    ok = await routes.submit_workbench_view_receipt("session-1", explicit, alice, catalog)
+    assert ok["success"] is True
+    assert (await registry.get("6c" * 16)).outcome == "applied"
+
+    # 重复提交仍拒绝。
+    with pytest.raises(routes.HTTPException) as again:
+        await routes.submit_workbench_view_receipt("session-1", explicit, alice, catalog)
+    assert again.value.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_negative_receipt_without_revision_still_reports_state(monkeypatch):
+    import app.agent.runtime.view_receipts as receipts_module
+    from app.api import agent as routes
+    from app.auth.models import CurrentUser
+    from app.agent.runtime.view_receipts import (
+        InMemoryViewReceiptStore, PendingViewRequest, ViewReceiptRegistry,
+    )
+
+    registry = ViewReceiptRegistry(store=InMemoryViewReceiptStore())
+    monkeypatch.setattr(receipts_module, "view_receipt_registry", registry)
+    await registry.register(PendingViewRequest(
+        request_id="5d" * 16, session_id="session-1", run_id="run-1",
+        user_id="alice", workbench_id="wb", subject_id="WO-1",
+        review_id="review-1", version="v2", instance="b" * 32, revision=3, iteration=1,
+    ))
+    alice = CurrentUser(id="alice", username="alice", display_name="Alice")
+    catalog = SimpleNamespace(require_write=lambda *args: asyncio.sleep(0))
+
+    result = await routes.submit_workbench_view_receipt(
+        "session-1",
+        routes.WorkbenchViewReceiptRequest(request_id="5d" * 16, status="rejected",
+                                           reason="用户已接管"),
+        alice, catalog,
+    )
+    assert result["success"] is True
+    assert (await registry.get("5d" * 16)).outcome == "rejected"
