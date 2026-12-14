@@ -15,6 +15,7 @@
 - [源库表单取证](projects/guangdong/skills/guangdong-ops-source-evidence/SKILL.md) - 广东运维源库（Operation_SC_GD）取原始表单证据的方法：表目录 → 表单类型（RuleItemTag）→ 承载表与过滤条件 → 列语义 → 周期计划表定位"最近一次"。原始表单/质控/字段级取证问题在语义层找不到答案时查看本技能。
 - [guangdong-station-lookup](projects/guangdong/skills/guangdong-station-lookup/SKILL.md) - 核对广东监测站点的名称、监测平台编码、城市区县，以及超级站的组分监测能力。适用于站名简称、同名站区分、编码核验和“某市有没有组分站”。
 - [运维风险监管报告](projects/guangdong/skills/operations-risk-prevention-report/SKILL.md) - 面向广东省运维风险线索扫描与风险防范报告，覆盖故障处置与超时在办、重复故障聚集、告警通知集中、巡检超期、绩效异常波动、设备生命周期与连续缺数等方向，输出确定问题与疑似线索分级清单及人工复核建议。
+- [大气科研报告撰写](projects/guangdong/skills/scientific-report-writing/SKILL.md) - 用户提供数据集与标题框架、要求产出大气复合污染科研报告（O3/PM2.5/VOCs/组分/气粒转化等）时使用：按所给章节层级成稿，强制第三人称、数据先行、四段论证链、统一数值与术语口径、编号结论落到管控建议。普通分析报告、政务简报、运维报告不使用本技能。
 - [智能事件研判（未接入）](projects/guangdong/skills/smart-event-judgment/SKILL.md) - 江苏智能事件中心专用技能，依赖事件线索包、证据包和事件中心数据库。广东部署当前未接入智能事件中心，暂不启用。
 - [站点故障诊断](projects/guangdong/skills/station-alarm-diagnosis/SKILL.md) - 广东站点故障诊断。按站点、设备、时间窗口和异常现象，结合工单处置记录、设备生命周期、告警通知、站点监测数据和知识图谱线索，给出候选原因排序、支持与反证证据、缺失信息和现场处置建议。
 - [站点运行监控日报](projects/guangdong/skills/station-operation-daily/SKILL.md) - 通过无需LLM的固定工作流按原始Word模板生成国控、省控站点运行监控日报，使用小时数据快照确定性判定整站无数据达到4小时的离线事件及其恢复、回补，并跟进历史未结事件。用于站点运行日报定时任务及同口径补跑。
