@@ -16,6 +16,9 @@
     </header>
     <p v-if="error" class="wbc-error" role="alert">{{ error }}<button type="button" @click="error = ''">知道了</button></p>
     <p v-if="policy.readOnly" class="wbc-notice">{{ policy.notice }}</p>
+    <p v-if="queueTargetChanged" class="wbc-notice" role="status">
+      目标工作项或审核版本已变化，排队消息已暂停；请核对当前对象后重新确认。
+    </p>
 
     <div ref="listRef" class="wbc-messages" @scroll="onScroll">
       <p v-if="!views.length" class="wbc-empty">{{ emptyText }}</p>
@@ -101,6 +104,10 @@ const draft = computed({
 })
 const running = computed(() => Boolean(state.value?.isAnalyzing))
 const queuedCount = computed(() => state.value?.pendingUserInputs?.length || 0)
+// 目标失效导致队列暂停：浮窗内必须可见，不能只留在内部状态里。
+const queueTargetChanged = computed(() => Boolean(
+  state.value?.queuePaused && state.value?.queuePausedReason === 'work_item_changed'
+))
 const progress = computed(() => progressText(state.value))
 const views = computed(() => toMessageViews(state.value?.messages, chartResources.value))
 const placeholder = '就当前工作项提问（Enter 发送，Shift+Enter 换行）'
