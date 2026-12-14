@@ -2,21 +2,22 @@
 
 此文件由技能管理服务自动生成，请勿手动编辑。
 
-- [Agent工作流编排细则](projects/guangdong/skills/agent-workflow-orchestration/SKILL.md) - 使用 run_agent_workflow 编排 DAG 前的领域拆分、并行/合并判据、图表随节点产出、预算调优与结果消费细则。编排多节点取数/研判/分阶段报告任务前查看；单一取数或一次性委派不需要本技能。
+- [Agent工作流编排细则](projects/guangdong/skills/agent-workflow-orchestration/SKILL.md) - 使用 run_agent_workflow 编排 DAG 的必读细则：goal 写法、领域拆分、并行/合并判据、硬约束红线、result_schema/when 字段用法、图表随节点产出、结果消费、预算调优与 DAG 示例。编排多节点取数/研判/分阶段报告任务前必须查看；单一取数或一次性委派不需要本技能。
 - [备机季度分析](projects/guangdong/skills/backup-quarterly-analysis/SKILL.md) - 广东备机合规与使用季度分析。基于广东设备生命周期事件、故障工单与设备台账数据集，统计备机启用时效、连续运行超期和站点更换频次，生成面向运维统筹管理用户的正式报告。
 - [日常运维监管月度报告](projects/guangdong/skills/daily-operations-supervision-report/SKILL.md) - 面向广东省周/月常态化监管与月度绩效考核，围绕工单处置、告警通知、巡检执行、绩效得分与金额、平台到报率、设备生命周期等链路开展全量扫描，输出真实业务指标、问题清单与异常站点，并生成面向环境业务管理用户的正式报告。
 - [数据审核 AI 复核（未接入）](projects/guangdong/skills/data-audit-review/SKILL.md) - 江苏审核平台专用技能，依赖平台初审事件、证据包和人工审核日志回流。广东部署当前未接入对应平台与事件流，暂不启用。
 - [故障工单月度分析](projects/guangdong/skills/fault-work-order-monthly-analysis/SKILL.md) - 广东故障工单月度综合分析与报告生成。基于广东工单分析宽表与流程明细，统计故障结构、响应与修复时效、重复故障、高频站点和单位对比，生成面向运维管理用户的正式报告。
 - [故障工单审核](projects/guangdong/skills/fault-work-order-review/SKILL.md) - 广东故障工单人工复核。按工单号、站点或时间窗口核对故障单的处置流程、响应与修复时效、附件与表单证据、告警与设备事件、站点监测佐证，输出接口事实、复核建议和尚需补充证据三类结论。
+- [gd-ops-audit-evaluation](projects/guangdong/skills/gd-ops-audit-evaluation/SKILL.md) - 广东工单审核评测。先用无标注诊断定位零产出规则、报了又清的量程口径与未覆盖品牌，再由待标注清单驱动标注；在冻结数据上做周检量程与确定性规则阶段的候选实验，对比配置与代码版本的影响。
 - [guangdong-air-monitoring-answers](projects/guangdong/skills/guangdong-air-monitoring-answers/SKILL.md) - 用广东正式报表和监测接口回答城市、区县、站点的空气质量问题，覆盖同比、趋势、排名与取数口径，并把结果接成图表。
 - [guangdong-meteorology-lookup](projects/guangdong/skills/guangdong-meteorology-lookup/SKILL.md) - 区分广东气象实况、历史与预报，选择 NMC 观测、ERA5 历史网格或 Open-Meteo 预报，并正确处理时间、单位和缺数。
 - [guangdong-ops-metrics-answers](projects/guangdong/skills/guangdong-ops-metrics-answers/SKILL.md) - 用语义层受限聚合回答广东工单、告警、巡检、设备与绩效指标问题，包括口径声明、成员选择、分组过滤和结果交付。
-- [源库表单取证](projects/guangdong/skills/guangdong-ops-source-evidence/SKILL.md) - 广东运维源库原始表单取证方法：表目录与表单类型目录、RuleItemTag 承载表路由（宽表/共用分表/分表/周期计划）、字典表查代码值中文与常见业务词映射。原始表单、字段级取证类问题在语义层找不到答案时查看。
+- [源库表单取证](projects/guangdong/skills/guangdong-ops-source-evidence/SKILL.md) - 广东运维源库（Operation_SC_GD）取原始表单证据的方法：表目录 → 表单类型（RuleItemTag）→ 承载表与过滤条件 → 列语义 → 周期计划表定位"最近一次"。原始表单/质控/字段级取证问题在语义层找不到答案时查看本技能。
 - [guangdong-station-lookup](projects/guangdong/skills/guangdong-station-lookup/SKILL.md) - 核对广东监测站点的名称、监测平台编码、城市区县，以及超级站的组分监测能力。适用于站名简称、同名站区分、编码核验和“某市有没有组分站”。
-- [office-document-reading](projects/guangdong/skills/office-document-reading/SKILL.md) - 在对话里直接读取 Word 与 PPT 文档并回答、摘录或整理，区分轻量阅读与需要 DAG 办公节点的格式化制作和批量加工。
 - [运维风险监管报告](projects/guangdong/skills/operations-risk-prevention-report/SKILL.md) - 面向广东省运维风险线索扫描与风险防范报告，覆盖故障处置与超时在办、重复故障聚集、告警通知集中、巡检超期、绩效异常波动、设备生命周期与连续缺数等方向，输出确定问题与疑似线索分级清单及人工复核建议。
 - [智能事件研判（未接入）](projects/guangdong/skills/smart-event-judgment/SKILL.md) - 江苏智能事件中心专用技能，依赖事件线索包、证据包和事件中心数据库。广东部署当前未接入智能事件中心，暂不启用。
 - [站点故障诊断](projects/guangdong/skills/station-alarm-diagnosis/SKILL.md) - 广东站点故障诊断。按站点、设备、时间窗口和异常现象，结合工单处置记录、设备生命周期、告警通知、站点监测数据和知识图谱线索，给出候选原因排序、支持与反证证据、缺失信息和现场处置建议。
+- [站点运行监控日报](projects/guangdong/skills/station-operation-daily/SKILL.md) - 通过无需LLM的固定工作流按原始Word模板生成国控、省控站点运行监控日报，使用小时数据快照确定性判定整站无数据达到4小时的离线事件及其恢复、回补，并跟进历史未结事件。用于站点运行日报定时任务及同口径补跑。
 - [工单轨迹合理性分析（未接入）](projects/guangdong/skills/工单轨迹合理性分析/SKILL.md) - 江苏签到轨迹月度分析专用技能，依赖签到轨迹接口。广东部署未接入人员签到与轨迹数据，暂不启用。
 - [分析报告通用工作流](backend/docs/skills/analysis_report_workflow.md) - 面向生态环境管理用户的分析报告通用方法：明确任务边界、拆解问题结构、数据获取、校验与清洗、分析、提炼结论、成稿与可视化、质检、交付九步全流程，配套工作原则（不编数字、可回溯、区分事实与判断、量化优先、先结论后论证）。正式报告走全程，快问快答可裁剪为"拆解+分析"；流程可并行迭代，不是严格瀑布。
 - [架构图绘制技能](backend/docs/skills/archify.md) - 为 suyuan 项目助手模式生成和校验架构、工作流、序列、数据流和生命周期图；优先使用已安装的 Archify 包完成 JSON authoring、验证、交付和预览。
@@ -27,6 +28,7 @@
 - [PPT 设计与生成技能](backend/docs/skills/pptx_authoring.md) - 用 execute_python 编写 python-pptx 代码自由创作高质量可交付 PPTX：版式系统、字号阶梯、环保主题配色与图表规范，配合 validate_pptx 渲染验收闭环（生成→检查→修复）。
 - [Excel 表格设计技能](backend/docs/skills/xlsx_authoring.md) - 用 execute_python + openpyxl 设计高质量可交付 Excel（台账/汇总表/附表）：sheet 组织、表头样式、列宽与数字格式规范，继承 data_manual Excel 规则，配合 validate_office 读回校验闭环。
 - [生态环境招投标市场分析](backend/docs/skills/生态环境招投标市场分析.md) - 面向广东旭诚科技有限公司市场分析人员和大气环境产品经理的可追溯分析报告工作流，覆盖招投标市场研究、数据分析、洞察提炼和 Word/PPT/HTML/Excel 交付。
-- [data-chart-delivery](backend/docs/skills/data-chart-delivery/SKILL.md) - 把查询结果整理成趋势、对比、堆积或占比图：选择图型、整理分类与数值序列、处理缺数，并按会话资源标记交付图表。
-- [knowledge-evidence-answering](backend/docs/skills/knowledge-evidence-answering/SKILL.md) - 用授权知识库回答制度、标准与业务规程问题：构造检索词、按命中位置精读原文、给出可核对的出处，并区分证据不足与无此规定。
-- [站点运行监控日报](projects/guangdong/skills/station-operation-daily/SKILL.md) - 通过无需LLM的固定工作流按原始Word模板生成国控、省控站点运行监控日报，使用小时数据快照确定性判定整站无数据达到4小时的离线事件及其恢复、回补，并跟进历史未结事件。用于站点运行日报定时任务及同口径补跑。
+- [数据图表交付](backend/docs/skills/data-chart-delivery/SKILL.md) - 把已取到的结构化数据整理成趋势、对比、堆积或占比图：选图型、整理分类与数值序列、处理缺数，并按会话资源标记交付图表。
+- [知识证据问答](backend/docs/skills/knowledge-evidence-answering/SKILL.md) - 用授权知识库回答制度、标准与业务规程问题：构造检索词、按命中位置精读原文、给出可核对的出处，并区分证据不足与无此规定。
+- [office-document-reading](backend/docs/skills/office-document-reading/SKILL.md) - 在对话里直接读取 Word 与 PPT 文档并回答、摘录或整理，区分轻量阅读与需要 DAG 办公节点的格式化制作和批量加工。
+- [技能写作与落盘](backend/docs/skills/skill-authoring/SKILL.md) - 用户要求把一套流程沉淀成技能，或要求新建/修改技能时使用：规定 SKILL.md 的 frontmatter 字段、包目录与平铺两种布局、写入哪个技能目录、写完如何校验能被 list_skills 与 view_skill 检索到，以及哪些内容不该写成技能。
