@@ -695,6 +695,21 @@ async function open(page, { workbench, panel, code, subject, keepDefaultDates = 
         state.analyzeGate = null
         await gate.promise
       }
+      if (String(body.query || '').startsWith('查版本')) {
+        const subject = body.work_item?.subject_id
+        const isEvent = body.work_item?.kind === 'smart_event'
+        const versionData = isEvent
+          ? { judgment: { event_id: subject } }
+          : { working_order_code: subject }
+        const versionSession = body.session_id || `workbench-version-${state.sessionSeq + 1}`
+        return route.fulfill({ contentType: 'text/event-stream', body:
+          `data: ${JSON.stringify({ type: 'start', data: { session_id: versionSession, mode: body.mode } })}\n\n` +
+          `data: ${JSON.stringify({ type: 'tool_result', data: {
+            tool_name: isEvent ? 'jiangsu_fetch_event_judgment' : 'jiangsu_fetch_work_order_review_context',
+            result: { success: true, data: { ...versionData,
+              refresh_required: true, page_version: 1, current_version: 2 } } } })}\n\n` +
+          `data: ${JSON.stringify({ type: 'complete', data: { session_id: versionSession, answer: '页面版本已落后。' } })}\n\n` })
+      }
       if (String(body.query || '').startsWith('缺一个关键事实')) {
         const askSession = body.session_id || `workbench-ask-${state.sessionSeq + 1}`
         return route.fulfill({ contentType: 'text/event-stream', body:
@@ -2350,4 +2365,100 @@ test('切项后旧目标的排队补充不发送，仅提示重新确认（B）'
   expect(state.analyzeCalls.every(call => call.work_item?.subject_id !== 'EVT-2' || call.query === '第一问：当前结论')).toBe(true)
   expect(state.feedback).toHaveLength(0)
   expect(state.dispatch).toHaveLength(0)
+})
+
+
+test('工单：手写值不被旧 AI 预填覆盖，过期后旧预填不再回填（第四轮）', async ({ page }) => {
+  test.slow()
+  const { state } = await open(page, { workbench: 'jiangsu-fault-work-order-review', subject: 'FA-2' })
+  const bar = page.locator('.js-collab')
+  state.makeCommand = item => ({
+    ...item.view, request: 'r4-v1', type: 'workbench_view', subject: item.subject_id,
+    nodes: [item.view.nodes[0].split(' | ')[0]], window: null, note: 'V1_AI 旧意见'
+  })
+  await page.getByRole('button', { name: '展开工作台对话' }).click()
+  const ask = async text => {
+    const input = page.getByLabel('向智能体提问')
+    await input.fill(text)
+    await input.press('Enter')
+  }
+  await ask('定位节点')
+  await expect(bar).toContainText('V1_AI 旧意见')
+  await bar.getByRole('button', { name: /带入不通过原因/ }).click()
+  await page.getByLabel('收起对话浮窗').click()
+  await openQueue(page)
+  const row = page.locator('.wbq-option').filter({ hasText: 'FA-2' })
+  await row.getByRole('button', { name: '不通过', exact: true }).click()
+  const textarea = page.locator('.wbq-action-panel textarea')
+  await expect(textarea).toHaveValue('V1_AI 旧意见')
+  // 人工在真实输入框追加手写内容：表单打开期间不得被自动覆盖。
+  const handwritten = ['V1_AI 旧意见', '手写补充：已电话确认现场恢复。']
+    .join(String.fromCharCode(10))
+  await textarea.fill(handwritten)
+  await expect(textarea).toHaveValue(handwritten)
+  await page.keyboard.press('Escape')
+
+  // 收到过期业务结果：旧 AI 草稿失效并提示刷新（只读上一版区域保留）。
+  await page.locator('.workbench-composer').getByRole('button', { name: '展开工作台对话' }).click()
+  await ask('查版本')
+  await expect(bar).toContainText('页面审核版本落后')
+  await expect(bar).toContainText('V1_AI 旧意见')
+  await page.keyboard.press('Escape')
+
+  // 重新打开表单：旧 AI 预填不得回填，必须人工重新填写。
+  await openQueue(page)
+  await row.getByRole('button', { name: '不通过', exact: true }).click()
+  await expect(textarea).toHaveValue('')
+  await textarea.fill('人工新意见：按当前版本核对。')
+
+  // 旧版本提交仍由业务端 409 拦截。
+  state.beforeFeedback = record => { record.version += 1; record.key_reason = '其他审核已产生新版' }
+  await page.locator('.wbq-action-panel').getByRole('button', { name: '提交并增量研判' }).click()
+  await expect(page.locator('.wbq-action-message')).toContainText('工单研判结果已更新')
+})
+
+test('事件：手写反馈不被旧 AI 预填覆盖，过期后旧预填不再回填（第四轮）', async ({ page }) => {
+  test.slow()
+  const { state } = await open(page, { workbench: 'jiangsu-smart-event-review', subject: 'EVT-2' })
+  const bar = page.locator('.js-collab')
+  state.makeCommand = item => ({
+    ...item.view, request: 'r4-evt-v1', type: 'workbench_view', subject: item.subject_id,
+    nodes: [item.view.nodes[0].split(' | ')[0]], window: null, note: 'V1_EVT_AI 旧反馈'
+  })
+  await page.getByRole('button', { name: '展开工作台对话' }).click()
+  const ask = async text => {
+    const input = page.getByLabel('向智能体提问')
+    await input.fill(text)
+    await input.press('Enter')
+  }
+  await ask('定位线索')
+  await expect(bar).toContainText('V1_EVT_AI 旧反馈')
+  await bar.getByRole('button', { name: /带入事件反馈/ }).click()
+  await page.getByLabel('收起对话浮窗').click()
+  await openQueue(page)
+  const row = page.locator('.wbq-option').filter({ hasText: '靖江站' })
+  await row.getByRole('button', { name: '事件反馈', exact: true }).click()
+  const actionPanel = page.locator('.wbq-action-panel')
+  const textarea = actionPanel.getByRole('textbox')
+  await expect(textarea).toHaveValue('V1_EVT_AI 旧反馈')
+  const handwritten = ['V1_EVT_AI 旧反馈', '手写补充：现场已核验。']
+    .join(String.fromCharCode(10))
+  await textarea.fill(handwritten)
+  await expect(textarea).toHaveValue(handwritten)
+  await page.keyboard.press('Escape')
+
+  // 同对象过期结果：旧 AI 草稿失效并提示刷新，迟到的失效不覆盖表单手写内容。
+  await page.locator('.workbench-composer').getByRole('button', { name: '展开工作台对话' }).click()
+  await ask('查版本')
+  await expect(bar).toContainText('页面审核版本落后')
+  await expect(bar).toContainText('V1_EVT_AI 旧反馈')
+  await page.keyboard.press('Escape')
+
+  // 重新打开反馈表单：旧 AI 预填不得回填。
+  await openQueue(page)
+  await row.getByRole('button', { name: '事件反馈', exact: true }).click()
+  await expect(textarea).toHaveValue('')
+  await textarea.fill('人工新反馈：按当前版本重新核验。')
+  await actionPanel.getByRole('button', { name: '提交反馈' }).click()
+  await expect(page.locator('.wbq-action-message.is-ok')).toContainText('已提交事件反馈')
 })

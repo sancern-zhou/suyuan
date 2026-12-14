@@ -64,6 +64,7 @@ export function useTimelineCollaboration(timeline, wb = inject(WORKBENCH_CONTEXT
       ? fmtDayClock(viewRange.value.start) + ' 至 ' + fmtDayClock(viewRange.value.end) : ''
   })
   const note = ref('')
+  const noteVersion = ref('')
   const previous = ref('')
   const status = ref('')
   const carried = ref('')
@@ -92,6 +93,15 @@ export function useTimelineCollaboration(timeline, wb = inject(WORKBENCH_CONTEXT
       status.value = '页面审核版本落后，已暂停草稿带入；请刷新工作台后重新确认'
       return
     }
+    if (note.value && noteVersion.value !== version.value) {
+      // AI 草稿绑定生成时的完整版本：过期后移入只读“上一版草稿”，
+      // 不允许把旧意见重新标成新版草稿。
+      previous.value = note.value
+      note.value = ''
+      noteVersion.value = ''
+      status.value = '旧版意见草稿已失效，仅保留在上一版区域；请等待当前版本的新意见'
+      return
+    }
     if (!action.value || !note.value) return
     carried.value = note.value
     carriedVersion.value = version.value
@@ -105,6 +115,11 @@ export function useTimelineCollaboration(timeline, wb = inject(WORKBENCH_CONTEXT
         && pageVersion >= info.current_version) return  // 已刷新到有效版本
     stale.value = { page_version: info.page_version ?? null,
       current_version: info.current_version ?? null }
+    if (note.value) {
+      previous.value = note.value
+      note.value = ''
+      noteVersion.value = ''
+    }
     carried.value = ''
     carriedVersion.value = ''
     lastDraft.value = null
@@ -136,7 +151,7 @@ export function useTimelineCollaboration(timeline, wb = inject(WORKBENCH_CONTEXT
     zoomChoice.value = null
     human(null, { keepDraftText })
     selection.value = ''
-    previous.value = ''
+    if (!keepDraftText) previous.value = ''
     status.value = keepDraftText
       ? '审核版本已变化，请核对最新详情'
       : '已清除标注并恢复默认视野'
@@ -200,6 +215,7 @@ export function useTimelineCollaboration(timeline, wb = inject(WORKBENCH_CONTEXT
       carried.value = ''
       if (note.value) previous.value = note.value
       note.value = command.note
+      noteVersion.value = command.note ? command.version : ''
     }
     await nextTick()
     if (slot.value !== binding || revision.value !== command.revision) {
@@ -242,8 +258,13 @@ export function useTimelineCollaboration(timeline, wb = inject(WORKBENCH_CONTEXT
   }, { immediate: true, flush: 'sync' })
   watch(version, () => {
     carriedVersion.value = ''
-    // 版本变化保留用户手写文本与 lastDraft（旧版草稿提交仍可被识别并拒绝），
-    // 只清空已带入标记与视图选区。
+    // 版本变化：AI 草稿移入只读“上一版草稿”，清空可再次带入的内容；
+    // lastDraft 保留用于识别并拒绝旧的过期提交。
+    if (note.value) {
+      previous.value = note.value
+      note.value = ''
+      noteVersion.value = ''
+    }
     clear({ keepDraftText: true })
     const pageVersion = Number(String(version.value).split(':')[1])
     const recovered = stale.value && Number.isFinite(stale.value.current_version)

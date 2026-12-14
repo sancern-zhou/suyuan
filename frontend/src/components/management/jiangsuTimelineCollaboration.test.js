@@ -82,8 +82,9 @@ test('旧审核版本的草稿不能带入；刷新到有效版本后可恢复',
   assert.match(binding.snapshot().receipt, /版本已变化|草稿未带入/)
   assert.match(c.outcome.value, /草稿未带入|版本已变化/)
 
-  // 刷新后（v2）重新带入并确认：恢复可用。
-  c.note.value = '新版草稿'
+  // 刷新后（v2）必须收到新命令才能带入新意见（不得手动复活旧文本）。
+  await binding.apply({ ...binding.snapshot(), request: 'carry-v2', subject: 'A',
+    nodes: ['fix'], window: null, note: '新版草稿' })
   c.carry()
   assert.equal(reviewDraft(wb.currentItem), '新版草稿')
   reportReview(wb.currentItem, '已提交反馈')
@@ -118,24 +119,23 @@ test('页面未刷新时收到过期业务结果：清除已带入草稿并禁�
     nodes: ['fix'], window: null, note: '旧版草稿' })
   c.carry()
   assert.equal(reviewDraft(wb.currentItem), '旧版草稿')
-  const handwritten = c.note.value
-  assert.equal(handwritten, '旧版草稿')
 
   await deliverSurfaceResult(binding, _staleToolResult('A'))
 
-  // 已带入的旧草稿立即清除；手写文本保留；禁止再次带入并提示刷新。
+  // 旧 AI 草稿立即清除并移入只读“上一版草稿”；禁止继续带入并提示刷新。
   assert.equal(reviewDraft(wb.currentItem), '')
-  assert.equal(c.note.value, handwritten)
+  assert.equal(c.note.value, '')
+  assert.equal(c.previous.value, '旧版草稿')
   c.carry()
   assert.equal(reviewDraft(wb.currentItem), '')
   assert.match(binding.snapshot().receipt, /刷新/)
   assert.equal(c.action.value, '')
 
-  // 刷新到有效版本（v2）后恢复带入。
+  // 刷新到有效版本（v2）后恢复可带入能力，但旧 AI 文本不得重新带入。
   wb.currentItem.review.review_version = 2
   assert.equal(c.action.value, '不通过原因')
   c.carry()
-  assert.equal(reviewDraft(wb.currentItem), '旧版草稿')
+  assert.equal(reviewDraft(wb.currentItem), '')
   scope.stop()
 })
 
@@ -176,4 +176,87 @@ test('无草稿时人工通过/反馈回执不得误报失败', () => {
   reportReview(second.wb.currentItem, '已提交反馈')
   assert.equal(second.c.outcome.value, '已提交反馈')
   second.scope.stop()
+})
+
+
+// ---- 第四轮复核：旧版 AI 草稿不得跨版本重新带入（两台） ----
+
+const _CASES = [
+  { name: '工单', subject: 'FA-1' },
+  { name: '事件', subject: 'EVT-2' },
+]
+
+test('直接换版：旧 AI 草稿移入上一版区域，刷新后不可重新带入', async () => {
+  for (const { name, subject } of _CASES) {
+    const { scope, wb, c, binding } = _collab(subject, 1)
+    await binding.apply({ ...binding.snapshot(), request: `${subject}-v1`, subject,
+      nodes: ['fix'], window: null, note: 'V1_AI' })
+    c.carry()
+    assert.equal(reviewDraft(wb.currentItem), 'V1_AI', name)
+
+    // 直接换版（无新命令）：旧 AI 文本移入只读上一版，带入为空。
+    wb.currentItem.review.review_version = 2
+    assert.equal(c.note.value, '', name)
+    assert.equal(c.previous.value, 'V1_AI', name)
+    c.carry()
+    assert.equal(reviewDraft(wb.currentItem), '', name)
+    scope.stop()
+  }
+})
+
+test('收到过期通知后刷新：旧文本只留在上一版，v2 新命令才可带入', async () => {
+  for (const { name, subject } of _CASES) {
+    const { scope, wb, c, binding } = _collab(subject, 1)
+    await binding.apply({ ...binding.snapshot(), request: `${subject}-v1`, subject,
+      nodes: ['fix'], window: null, note: 'V1_AI' })
+    c.carry()
+    await deliverSurfaceResult(binding, { type: 'tool_result', data: {
+      tool_name: 'jiangsu_fetch_work_order_review_context',
+      result: { success: true, data: { working_order_code: subject,
+        refresh_required: true, page_version: 1, current_version: 2 } } } })
+    assert.equal(reviewDraft(wb.currentItem), '', name)
+
+    wb.currentItem.review.review_version = 2
+    c.carry()
+    assert.equal(reviewDraft(wb.currentItem), '', name)
+    assert.equal(c.previous.value, 'V1_AI', name)
+
+    // 仅 v2 新命令允许带入新意见。
+    await binding.apply({ ...binding.snapshot(), request: `${subject}-v2`, subject,
+      nodes: ['fix'], window: null, note: 'V2_AI' })
+    c.carry()
+    assert.equal(reviewDraft(wb.currentItem), 'V2_AI', name)
+    scope.stop()
+  }
+})
+
+test('旧命令迟到：版本已 v2 时 v1 命令不落地、不可带入', async () => {
+  for (const { name, subject } of _CASES) {
+    const { scope, wb, c, binding } = _collab(subject, 1)
+    const late = { ...binding.snapshot(), request: `${subject}-late`, subject,
+      nodes: ['fix'], window: null, note: 'V1_AI' }
+    // 页面先刷新到 v2，再把 v1 命令送达。
+    wb.currentItem.review.review_version = 2
+    const result = await binding.apply(late)
+    assert.equal(result.status, 'stale', name)
+    assert.equal(c.note.value, '', name)
+    assert.equal(reviewDraft(wb.currentItem), '', name)
+    c.carry()
+    assert.equal(reviewDraft(wb.currentItem), '', name)
+    scope.stop()
+  }
+})
+
+test('人工直接办理（无 AI 草稿）不受版本绑定影响', () => {
+  for (const { name, subject } of _CASES) {
+    const { scope, wb, c, binding } = _collab(subject, 1)
+    // 未带入任何 AI 草稿时，人工通过/反馈回执正常。
+    reportReview(wb.currentItem, '已提交反馈')
+    assert.equal(c.outcome.value, '已提交反馈', name)
+    // 换版后的人工办理同样正常。
+    wb.currentItem.review.review_version = 2
+    reportReview(wb.currentItem, '已提交通过')
+    assert.equal(c.outcome.value, '已提交通过', name)
+    scope.stop()
+  }
 })
