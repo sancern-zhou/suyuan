@@ -51,9 +51,9 @@ test('草稿由人带入，改选、换版和停止跟随能阻止过期指令',
   const staleVersion = await binding.apply(next)
   assert.equal(staleVersion.status, 'stale')
   assert.match(binding.snapshot().receipt, /变更/)
-  // 版本变化后旧草稿已失效：确认被拒绝并提示刷新。
+  // 改选已放弃草稿（lastDraft 清空）：人工直接反馈只更新回执，不误报失败。
   reportReview(wb.currentItem, '已提交反馈')
-  assert.doesNotMatch(binding.snapshot().receipt, /已提交反馈/)
+  assert.equal(c.outcome.value, '已提交反馈')
   wb.position = 0
   assert.equal(binding.snapshot().following, false)
   scope.stop()
@@ -89,4 +89,91 @@ test('旧审核版本的草稿不能带入；刷新到有效版本后可恢复',
   reportReview(wb.currentItem, '已提交反馈')
   assert.equal(c.outcome.value, '已提交反馈')
   scope.stop()
+})
+
+
+// ---- 第三轮复核 #1：页面未刷新窗口内的过期结果消费 ----
+
+import { deliverSurfaceResult } from '../workbench/workbenchSurface.js'
+
+function _collab(subject = 'A', reviewVersion = 1, reviewState = 'awaiting_review') {
+  const scope = effectScope()
+  const wb = reactive({ position: 1, currentItem: { subjectId: subject, reviewId: 'r',
+    review: { review_version: reviewVersion, review_state: reviewState } } })
+  const timeline = { events: ref(nodes), range: ref(range), viewRange: ref(range),
+    zoomChoice: ref(null), showEvents: ref(false) }
+  const c = scope.run(() => useTimelineCollaboration(timeline, wb))
+  return { scope, wb, c, binding: surfaceFor(wb).value }
+}
+
+function _staleToolResult(subject, extra = {}) {
+  return { type: 'tool_result', data: { tool_name: 'jiangsu_fetch_work_order_review_context',
+    result: { success: true, data: { working_order_code: subject, refresh_required: true,
+      page_version: 1, current_version: 2, ...extra } } } }
+}
+
+test('页面未刷新时收到过期业务结果：清除已带入草稿并禁止继续带入（工单）', async () => {
+  const { scope, wb, c, binding } = _collab('A')
+  await binding.apply({ ...binding.snapshot(), request: 'v1', subject: 'A',
+    nodes: ['fix'], window: null, note: '旧版草稿' })
+  c.carry()
+  assert.equal(reviewDraft(wb.currentItem), '旧版草稿')
+  const handwritten = c.note.value
+  assert.equal(handwritten, '旧版草稿')
+
+  await deliverSurfaceResult(binding, _staleToolResult('A'))
+
+  // 已带入的旧草稿立即清除；手写文本保留；禁止再次带入并提示刷新。
+  assert.equal(reviewDraft(wb.currentItem), '')
+  assert.equal(c.note.value, handwritten)
+  c.carry()
+  assert.equal(reviewDraft(wb.currentItem), '')
+  assert.match(binding.snapshot().receipt, /刷新/)
+  assert.equal(c.action.value, '')
+
+  // 刷新到有效版本（v2）后恢复带入。
+  wb.currentItem.review.review_version = 2
+  assert.equal(c.action.value, '不通过原因')
+  c.carry()
+  assert.equal(reviewDraft(wb.currentItem), '旧版草稿')
+  scope.stop()
+})
+
+test('事件工作台同样消费过期结果，迟到结果不锁住其他对象', async () => {
+  const { scope, wb, c, binding } = _collab('EVT-2', 1)
+  await binding.apply({ ...binding.snapshot(), request: 'evt-v1', subject: 'EVT-2',
+    nodes: ['fix'], window: null, note: '事件旧草稿' })
+  c.carry()
+  assert.equal(reviewDraft(wb.currentItem), '事件旧草稿')
+
+  // 迟到的另一个对象结果：不得锁住当前对象。
+  await deliverSurfaceResult(binding, { type: 'tool_result', data: {
+    tool_name: 'jiangsu_fetch_event_judgment',
+    result: { success: true, data: { judgment: { event_id: 'EVT-1' },
+      refresh_required: true, page_version: 1, current_version: 2 } } } })
+  assert.equal(reviewDraft(wb.currentItem), '事件旧草稿')
+  assert.equal(c.action.value, '不通过原因')
+
+  // 当前对象的过期结果：清除并暂停。
+  await deliverSurfaceResult(binding, { type: 'tool_result', data: {
+    tool_name: 'jiangsu_fetch_event_judgment',
+    result: { success: true, data: { judgment: { event_id: 'EVT-2' },
+      refresh_required: true, page_version: 1, current_version: 2 } } } })
+  assert.equal(reviewDraft(wb.currentItem), '')
+  c.carry()
+  assert.equal(reviewDraft(wb.currentItem), '')
+  scope.stop()
+})
+
+test('无草稿时人工通过/反馈回执不得误报失败', () => {
+  // 人工直接通过（未使用草稿）：业务成功后 reportReview 只更新回执。
+  const first = _collab('A')
+  reportReview(first.wb.currentItem, '已提交通过')
+  assert.equal(first.c.outcome.value, '已提交通过')
+  first.scope.stop()
+  // 人工反馈同理（各自独立的详情实例）。
+  const second = _collab('A')
+  reportReview(second.wb.currentItem, '已提交反馈')
+  assert.equal(second.c.outcome.value, '已提交反馈')
+  second.scope.stop()
 })

@@ -68,10 +68,12 @@ export function useTimelineCollaboration(timeline, wb = inject(WORKBENCH_CONTEXT
   const status = ref('')
   const carried = ref('')
   const carriedVersion = ref('')
+  const lastDraft = ref(null)
+  const stale = ref(null)
   const outcome = ref('')
   const action = computed(() => {
     const item = wb.currentItem
-    if (!live.value || !item?.reviewId) return ''
+    if (!live.value || !item?.reviewId || stale.value) return ''
     if (item.row?.actions?.feedback) return '事件反馈'
     if (item.review?.review_state === 'awaiting_review' && item.review.review_version) return '不通过原因'
     return ''
@@ -86,34 +88,58 @@ export function useTimelineCollaboration(timeline, wb = inject(WORKBENCH_CONTEXT
       .slice(0, 24).map(describe)
   })
   function carry() {
+    if (stale.value) {
+      status.value = '页面审核版本落后，已暂停草稿带入；请刷新工作台后重新确认'
+      return
+    }
     if (!action.value || !note.value) return
     carried.value = note.value
     carriedVersion.value = version.value
+    lastDraft.value = { text: note.value, version: version.value }
     status.value = '打开顶部队列，在当前行核对并提交' + action.value
   }
-  function human(point) {
+  function markStale(info) {
+    if (!info || info.subject !== subject || !live.value) return
+    const pageVersion = Number(String(version.value).split(':')[1])
+    if (Number.isFinite(info.current_version) && Number.isFinite(pageVersion)
+        && pageVersion >= info.current_version) return  // 已刷新到有效版本
+    stale.value = { page_version: info.page_version ?? null,
+      current_version: info.current_version ?? null }
     carried.value = ''
     carriedVersion.value = ''
+    lastDraft.value = null
+    revision.value++
+    status.value = '页面审核版本落后，已暂停草稿带入；请刷新工作台后重新确认'
+    receipt.value = '页面审核版本落后（页面 v' + (info.page_version ?? '?') + '，服务端 v'
+      + (info.current_version ?? '?') + '）：已暂停草稿带入，请刷新后继续'
+  }
+  function human(point, { keepDraftText = false } = {}) {
+    carried.value = ''
+    carriedVersion.value = ''
+    if (!keepDraftText) lastDraft.value = null
     revision.value++
     highlighted.value = (point?.nodes || []).map(nodeKey)
     selection.value = point?.nodes?.length ? point.nodes.map(describe).join('; ').slice(0, 300)
       : point?.at ? String(point.at) : span(viewRange.value)
     status.value = '已改选，下一次提问将带入当前选区'
-    if (note.value) previous.value = note.value
-    note.value = ''
+    // 用户改选放弃旧草稿；审核版本变化时保留手写文本（keepDraftText）。
+    if (!keepDraftText && note.value) previous.value = note.value
+    if (!keepDraftText) note.value = ''
   }
   function toggle() {
     following.value = !following.value
     revision.value++
     status.value = following.value ? '已恢复跟随，请重新发起定位' : '已接管，智能体不会切换视图'
   }
-  function clear() {
+  function clear({ keepDraftText = false } = {}) {
     showEvents.value = false
     zoomChoice.value = null
-    human(null)
+    human(null, { keepDraftText })
     selection.value = ''
     previous.value = ''
-    status.value = '已清除标注并恢复默认视野'
+    status.value = keepDraftText
+      ? '审核版本已变化，请核对最新详情'
+      : '已清除标注并恢复默认视野'
   }
   function report(command, text) {
     status.value = text
@@ -139,6 +165,10 @@ export function useTimelineCollaboration(timeline, wb = inject(WORKBENCH_CONTEXT
     if (!live.value) {
       report(command, '当前项不在有效队列，未应用')
       return receiptOf(command, 'stale', '当前工作项不在有效队列')
+    }
+    if (stale.value) {
+      report(command, '页面审核版本落后，未应用')
+      return receiptOf(command, 'stale', '页面审核版本落后，请刷新后继续')
     }
     if (!following.value) {
       report(command, '用户已接管，未应用')
@@ -182,15 +212,22 @@ export function useTimelineCollaboration(timeline, wb = inject(WORKBENCH_CONTEXT
       note_shown: Boolean(command.note)
     })
   }
-  const binding = { subject, snapshot, apply, tool: 'jiangsu_smart_event_workspace' }
+  const binding = { subject, snapshot, apply, markStale, tool: 'jiangsu_smart_event_workspace' }
   slot.value = binding
-  watch([() => wb.currentItem, carried, live, version], ([item, text, active], _, cleanup) => {
+  watch([() => wb.currentItem, carried, live, version, lastDraft], ([item, text, active], _, cleanup) => {
     if (!active || !item) return
-    drafts.set(item, { text, version: carriedVersion, confirmed(message) {
+    const draftSnapshot = lastDraft.value
+    drafts.set(item, {
+      // 预填文本只反映“当前仍有效”的带入；旧版草稿清空预填，
+      // 但仍记录 staleDraft 用于识别并拒绝过期提交。
+      text,
+      staleDraft: draftSnapshot,
+      confirmed(message) {
       if (slot.value !== binding || item.subjectId !== subject) return
-      // 草稿带入限制：确认时的审核版本必须仍是带入时的那一版；
-      // 页面停留在旧版本（或草稿已失效）时不得带入业务表单。
-      if (!this.version.value || version.value !== this.version.value) {
+      // 草稿带入限制：曾带入草稿且确认时版本已变化 → 拒绝；从未带入草稿
+      // （人工直接通过/反馈）只更新回执，不得误报失败。
+      const staleDraft = this.staleDraft
+      if (staleDraft?.text && version.value !== staleDraft.version) {
         outcome.value = '审核版本已变化，草稿未带入；请刷新工作台后重新确认'
         carried.value = ''
         revision.value++
@@ -198,15 +235,25 @@ export function useTimelineCollaboration(timeline, wb = inject(WORKBENCH_CONTEXT
       }
       outcome.value = message
       carried.value = ''
+      lastDraft.value = null
       revision.value++
     } })
     cleanup(() => drafts.delete(item))
   }, { immediate: true, flush: 'sync' })
   watch(version, () => {
     carriedVersion.value = ''
-    clear()
-    receipt.value = ''
-    status.value = '审核版本已变化，请核对最新详情'
+    // 版本变化保留用户手写文本与 lastDraft（旧版草稿提交仍可被识别并拒绝），
+    // 只清空已带入标记与视图选区。
+    clear({ keepDraftText: true })
+    const pageVersion = Number(String(version.value).split(':')[1])
+    const recovered = stale.value && Number.isFinite(stale.value.current_version)
+      && Number.isFinite(pageVersion) && pageVersion >= stale.value.current_version
+    if (recovered) {
+      stale.value = null
+      status.value = '已刷新到最新审核版本，可以继续带入草稿'
+    } else {
+      receipt.value = ''
+    }
   }, { flush: 'sync' })
   onScopeDispose(() => { if (slot.value === binding) slot.value = null })
   return { following, toggle, human, marked, note, previous, status, clear, selection: selectionLabel, action, carry, live, outcome }

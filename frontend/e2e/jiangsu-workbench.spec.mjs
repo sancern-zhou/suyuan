@@ -724,7 +724,7 @@ async function open(page, { workbench, panel, code, subject, keepDefaultDates = 
         `data: ${JSON.stringify({ type: 'start', data: { session_id: sessionId, mode: body.mode } })}\n\n` +
         toolEvent + (state.deferSteering
           ? (state.deferSteering = false, `data: ${JSON.stringify({ type: 'steering_deferred', data: {
-              inputs: [{ input_id: state.lastSteerInputId, message: state.lastSteerMessage }] } })}\n\n`)
+              inputs: [{ input_id: state.lastSteerInputId, message: state.lastSteerMessage, work_item: state.steerCalls.at(-1)?.work_item || null }] } })}\n\n`)
           : '') +
         `data: ${JSON.stringify({ type: 'complete', data: { session_id: sessionId, answer: `关于 ${body.work_item?.subject_id} 的研判结论：证据一致。` } })}\n\n` })
     }
