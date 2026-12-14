@@ -2,14 +2,16 @@ import { enqueueUserInput } from './reactStoreQueue.js'
 
 const normalizeText = (content) => String(content || '').trim()
 
-export const addPendingSteeringInput = (state, content, timestamp = new Date().toISOString()) => {
+export const addPendingSteeringInput = (state, content, timestamp = new Date().toISOString(), workItem = null) => {
   if (!state || !content) return null
   state.pendingSteeringInputs = state.pendingSteeringInputs || []
   const item = {
     id: `steer_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`,
     content,
     status: 'pending',
-    timestamp
+    timestamp,
+    // 提交时的工作项快照：拒投回队列后仍能核验目标，不串入切项后的新对象。
+    workItem: workItem || null
   }
   state.pendingSteeringInputs.push(item)
   return item.id
@@ -106,17 +108,46 @@ export const rejectPendingSteeringInputs = (
   return rejected
 }
 
+/**
+ * 比对提交时快照与当前工作项：返回冲突原因或 null（兼容/无快照）。
+ * 出队与“立即发送”前必须调用，命中冲突即暂停并提示重新确认。
+ */
+export const steeringWorkItemConflict = (stored, current) => {
+  if (!stored?.subject_id || !current?.subject_id) return null
+  if (String(stored.subject_id) !== String(current.subject_id)) return 'subject_changed'
+  if (stored.workbench_id && current.workbench_id &&
+      String(stored.workbench_id) !== String(current.workbench_id)) return 'workbench_changed'
+  if (stored.review_id && current.review_id &&
+      String(stored.review_id) !== String(current.review_id)) return 'review_changed'
+  const sentView = stored.view
+  const currentView = current.view
+  if (sentView && currentView) {
+    if (sentView.instance && currentView.instance &&
+        String(sentView.instance) !== String(currentView.instance)) return 'view_instance_changed'
+    if (sentView.version && currentView.version &&
+        String(sentView.version) !== String(currentView.version)) return 'review_version_changed'
+    if (Number.isFinite(sentView.revision) && Number.isFinite(currentView.revision) &&
+        sentView.revision < currentView.revision) return 'selection_stale'
+  }
+  return null
+}
+
+/** 出队发送模式：永远用提交时声明的模式，禁止跨模式发送。 */
+export const pickQueuedSendMode = (item, fallbackMode) => item?.options?.agentMode || fallbackMode
+
 export const fallbackSteeringInputToQueue = (
   state,
   content,
   steeringInputId,
-  timestamp = new Date().toISOString()
+  timestamp = new Date().toISOString(),
+  { agentMode = 'assistant', workItem = null } = {}
 ) => {
   if (!state || !steeringInputId) return null
   return enqueueUserInput(state, {
     query: content,
     options: {
-      agentMode: 'assistant',
+      agentMode,
+      workItem: workItem || null,
       clientMessageId: `queued_${steeringInputId}`
     },
     data: {
@@ -150,7 +181,9 @@ export const promoteUnappliedSteeringInputsToQueue = (
     queuedItems.push({
       id: item.id || `steer_legacy_${Date.now()}_${Math.random().toString(36).slice(2, 11)}`,
       text,
-      timestamp: item.timestamp || timestamp
+      timestamp: item.timestamp || timestamp,
+      workItem: item.workItem || null,
+      agentMode: item.agentMode || null
     })
   }
 
@@ -186,7 +219,8 @@ export const promoteUnappliedSteeringInputsToQueue = (
     enqueueUserInput(state, {
       query: item.text,
       options: {
-        agentMode,
+        agentMode: item.agentMode || agentMode,
+        workItem: item.workItem || null,
         queuedAlreadyShown,
         clientMessageId
       },
