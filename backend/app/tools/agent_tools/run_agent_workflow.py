@@ -1027,6 +1027,12 @@ class RunAgentWorkflowTool(LLMTool):
                 completed_results=completed_results,
                 journal=workflow_journal,
             )
+            if not coordinator.parent_run:
+                from app.services.model_trajectory import current_trajectory_ref
+
+                parent_ref = current_trajectory_ref(include_tool_call_id=True)
+                if parent_ref:
+                    coordinator.parent_run = {**parent_ref, "tool": "run_agent_workflow"}
             workflow_registry = self._build_workflow_registry()
             await workflow_registry.register(
                 str(definition["workflow_id"]),
@@ -1241,6 +1247,15 @@ class RunAgentWorkflowTool(LLMTool):
                 "node_results": snapshot.get("node_results") or {},
                 "node_errors": snapshot.get("node_errors") or {},
                 "node_lineage": snapshot.get("node_lineage") or {},
+                # 诊断关联：工作流挂回发起它的父运行/工具调用，节点挂回真实子运行。
+                "parent_run": snapshot.get("parent_run") or {},
+                "node_sessions": snapshot.get("node_sessions") or {},
+                "node_runs": snapshot.get("node_runs") or {},
+                "node_statuses": {
+                    str(task_id): node.get("status")
+                    for task_id, node in (snapshot.get("graph") or {}).items()
+                    if isinstance(node, Mapping)
+                },
             }
             path.write_text(
                 json.dumps(payload, ensure_ascii=False, default=str),

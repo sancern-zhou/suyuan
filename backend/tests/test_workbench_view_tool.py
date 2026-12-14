@@ -201,6 +201,7 @@ async def test_receipt_endpoint_rejects_another_owner_before_consuming(monkeypat
             user_id="alice",
             workbench_id="wb",
             subject_id="WO-1",
+            instance="b" * 32, revision=3, version="v2",
         )
     )
 
@@ -208,7 +209,8 @@ async def test_receipt_endpoint_rejects_another_owner_before_consuming(monkeypat
     alice = CurrentUser(id="alice", username="alice", display_name="Alice")
     bob = CurrentUser(id="bob", username="bob", display_name="Bob")
     request = routes.WorkbenchViewReceiptRequest(
-        request_id="e" * 32, status="applied", nodes=["N1"], note_shown=True
+        request_id="e" * 32, status="applied", nodes=["N1"], note_shown=True,
+        instance="b" * 32, revision=3, version="v2",
     )
 
     with pytest.raises(routes.HTTPException) as denied:
@@ -239,3 +241,176 @@ def test_receipt_request_rejects_client_identity_and_bad_window():
     ):
         with pytest.raises(ValidationError):
             routes.WorkbenchViewReceiptRequest(**payload)
+
+
+# ---- 第二轮复核 C：applied 回执必须匹配登记的视图绑定 ----
+
+def _registered_request(registry, *, instance="b" * 32, revision=3, version="v2",
+                        request_id="7a" * 16):
+    from app.agent.runtime.view_receipts import PendingViewRequest
+
+    request = PendingViewRequest(
+        request_id=request_id, session_id="session-1", run_id="run-1",
+        user_id="alice", workbench_id="wb", subject_id="WO-1",
+        review_id="review-1", version=version, instance=instance,
+        revision=revision, iteration=1,
+    )
+    registry.register_sync = None  # 保持异步接口一致
+    return request
+
+
+@pytest.mark.asyncio
+async def test_applied_receipt_with_mismatched_binding_is_rejected_without_consuming(monkeypatch):
+    import app.agent.runtime.view_receipts as receipts_module
+    from app.api import agent as routes
+    from app.auth.models import CurrentUser
+    from app.agent.runtime.view_receipts import (
+        InMemoryViewReceiptStore, ViewReceiptRegistry,
+    )
+
+    registry = ViewReceiptRegistry(store=InMemoryViewReceiptStore())
+    monkeypatch.setattr(receipts_module, "view_receipt_registry", registry)
+    await registry.register(_registered_request(registry))
+
+    alice = CurrentUser(id="alice", username="alice", display_name="Alice")
+    catalog = SimpleNamespace(require_write=lambda *args: asyncio.sleep(0))
+
+    def submit(**overrides):
+        payload = {"request_id": "7a" * 16, "status": "applied",
+                   "instance": "b" * 32, "revision": 3, "version": "v2"}
+        payload.update(overrides)
+        return routes.submit_workbench_view_receipt(
+            "session-1", routes.WorkbenchViewReceiptRequest(**payload), alice, catalog,
+        )
+
+    # 单字段错误
+    for overrides in (
+        {"instance": "c" * 32}, {"revision": 1}, {"version": "v1"},
+    ):
+        with pytest.raises(routes.HTTPException) as mismatch:
+            await submit(**overrides)
+        assert mismatch.value.status_code == 409
+        assert mismatch.value.detail == "view_receipt_binding_mismatch"
+    # 字段缺失（空值）
+    for overrides in ({"instance": ""}, {"revision": 0}, {"version": ""}):
+        with pytest.raises(routes.HTTPException) as missing:
+            await submit(**overrides)
+        assert missing.value.status_code == 409
+    # 错误响应不得抢占合法回执：存储仍是 pending，正确 applied 随后成功。
+    pending = await registry.get("7a" * 16)
+    assert pending.status == "pending"
+    ok = await submit()
+    assert ok["success"] is True
+    final = await registry.get("7a" * 16)
+    assert final.status == "resolved" and final.outcome == "applied"
+    taken = await registry.take_receipts("run-1", max_iteration=1)
+    assert [item.request_id for item in taken] == ["7a" * 16]
+    assert await registry.take_receipts("run-1", max_iteration=1) == []
+    # 重复提交同一请求
+    with pytest.raises(routes.HTTPException) as again:
+        await submit()
+    assert again.value.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_negative_receipts_report_state_without_binding_match(monkeypatch):
+    """stale/rejected 是对当前状态的负向报告，不要求绑定一致，也不抢占合法回执之外的请求。"""
+    import app.agent.runtime.view_receipts as receipts_module
+    from app.api import agent as routes
+    from app.auth.models import CurrentUser
+    from app.agent.runtime.view_receipts import (
+        InMemoryViewReceiptStore, ViewReceiptRegistry,
+    )
+
+    registry = ViewReceiptRegistry(store=InMemoryViewReceiptStore())
+    monkeypatch.setattr(receipts_module, "view_receipt_registry", registry)
+    await registry.register(_registered_request(registry, request_id="8b" * 16))
+
+    alice = CurrentUser(id="alice", username="alice", display_name="Alice")
+    catalog = SimpleNamespace(require_write=lambda *args: asyncio.sleep(0))
+    rejected = await routes.submit_workbench_view_receipt(
+        "session-1",
+        routes.WorkbenchViewReceiptRequest(
+            request_id="8b" * 16, status="rejected",
+            instance="d" * 32, revision=0, version="", reason="用户已接管",
+        ),
+        alice, catalog,
+    )
+    assert rejected["success"] is True
+    final = await registry.get("8b" * 16)
+    assert final.outcome == "rejected"
+
+
+@pytest.mark.asyncio
+async def test_mismatch_attempt_keeps_timeout_path_and_model_input(monkeypatch):
+    """错误 applied 不消费请求；随后运行时按超时收口并在模型输入中如实说明。"""
+    import app.agent.runtime.view_receipts as receipts_module
+    from app.api import agent as routes
+    from app.auth.models import CurrentUser
+    from app.agent.runtime.view_receipts import (
+        InMemoryViewReceiptStore, ViewReceiptRegistry, view_receipt_registry,
+    )
+    from app.agent.runtime.types import RunState
+
+    registry = ViewReceiptRegistry(store=InMemoryViewReceiptStore())
+    monkeypatch.setattr(receipts_module, "view_receipt_registry", registry)
+
+    class FakeSession:
+        def __init__(self):
+            self.receipts = []
+            self.messages = []
+
+        def add_user_message(self, content):
+            self.messages.append(content)
+
+        def add_workbench_receipt(self, content):
+            self.receipts.append(content)
+            self.messages.append(content)
+
+        def get_messages_for_llm(self):
+            return list(self.messages)
+
+    class FakeMemory:
+        session_id = "session-1"
+
+        def __init__(self):
+            self.session = FakeSession()
+
+    class FakeExecutor:
+        runtime_metadata = {}
+
+    from app.agent.runtime.agent_runtime import AgentRuntime, AgentRuntimeConfig
+
+    memory = FakeMemory()
+    runtime = AgentRuntime(AgentRuntimeConfig(
+        memory_manager=memory, planner=object(), tool_executor=FakeExecutor(),
+        context_builder=object(),
+    ))
+    await registry.register(_registered_request(registry))
+    alice = CurrentUser(id="alice", username="alice", display_name="Alice")
+    catalog = SimpleNamespace(require_write=lambda *args: asyncio.sleep(0))
+    with pytest.raises(routes.HTTPException):
+        await routes.submit_workbench_view_receipt(
+            "session-1",
+            routes.WorkbenchViewReceiptRequest(
+                request_id="7a" * 16, status="applied",
+                instance="c" * 32, revision=1, version="v1",
+            ),
+            alice, catalog,
+        )
+
+    state = RunState(session_id="session-1", user_query="定位",
+                     mode="jiangsu_smart_event_chat", run_id="run-1")
+    state.iteration = 2
+    from config.settings import settings as app_settings
+
+    previous = app_settings.workbench_view_receipt_timeout_seconds
+    app_settings.workbench_view_receipt_timeout_seconds = 0.01
+    try:
+        events = [event async for event in runtime._apply_view_receipts(state)]
+    finally:
+        app_settings.workbench_view_receipt_timeout_seconds = previous
+
+    content = "\n".join(memory.session.receipts)
+    assert "timeout" in content and "applied" not in content
+    assert events[0]["data"]["pending"][0]["request_id"] == "7a" * 16

@@ -576,6 +576,51 @@ def test_run_diagnosis_distinguishes_runs_with_and_without_context_steps(client)
     assert client.get(f"{BASE}/runs/steps", params={"session_id": "x" * 129, "run_id": "r"}).status_code == 422
 
 
+def test_run_diagnosis_includes_workflow_node_lineage(client, registry, monkeypatch):
+    import app.agent.evaluation.context_assessment as assessment
+
+    monkeypatch.setattr(assessment, "get_sessions_dir", lambda: registry / "sessions")
+    _write_step("session-wf", "run-wf", 1, events=[
+        {"type": "tool_use", "sequence": 1, "tool_call_id": "wf-call", "tool": "run_agent_workflow"},
+    ])
+    ModelTrajectoryStore().write({
+        "session_id": "child-wf", "root_session_id": "session-wf", "root_run_id": "run-wf",
+        "run_id": "child-run-wf", "parent_session_id": "session-wf",
+        "parent_run_id": "run-wf", "parent_tool_call_id": "wf-call",
+        "source": "subagent", "request_id": "00000000000000000001-" + "c" * 32,
+        "started_at": "2026-12-10T00:00:00+00:00", "status": "completed",
+        "provider": "testprov", "model": "test-model", "token_usage_mode": "chat_completions",
+        "request": {"messages": [], "tools": []},
+        "response": {"content": [], "usage": {"input_tokens": 10, "output_tokens": 1}},
+        "duration_ms": 100.0,
+    })
+    data_dir = registry / "sessions" / "agent_session_session-wf" / "data"
+    data_dir.mkdir(parents=True)
+    (data_dir / "workflow_wf-api_node_results.json").write_text(json.dumps({
+        "workflow_id": "wf-api", "status": "succeeded",
+        "parent_run": {"session_id": "session-wf", "run_id": "run-wf", "tool_call_id": "wf-call"},
+        "definition": {"nodes": [{"task_id": "node-a", "target_mode": "expert_analysis"}]},
+        "node_results": {"node-a": {"status": "success", "success": True,
+                                    "result": json.dumps({"status": "failed"})}},
+        "node_runs": {"node-a": [
+            {"session_id": "child-wf", "run_id": "child-run-wf", "attempt": 1},
+        ]},
+        "node_statuses": {"node-a": "succeeded"},
+    }), encoding="utf-8")
+
+    response = client.get(f"{BASE}/runs/assessment", params={
+        "session_id": "session-wf", "run_id": "run-wf",
+    })
+    assert response.status_code == 200, response.text
+    summary = response.json()["summary"]
+    workflow = summary["workflows"][0]
+    assert workflow["association"]["status"] == "linked"
+    assert workflow["nodes"][0]["execution_status"] == "succeeded"
+    assert workflow["nodes"][0]["result_status"] == "failed"
+    assert workflow["nodes"][0]["model_calls"] == 1
+    assert summary["child_runs"][0]["workflow"]["task_id"] == "node-a"
+
+
 def test_trace_score_saves_immutable_diagnostic_and_marks_missing_context_unsupported(client, registry):
     response = client.post(f"{BASE}/runs/score", params={"session_id": "session-1", "run_id": "legacy-run"})
 
