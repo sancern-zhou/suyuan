@@ -1,7 +1,11 @@
 """Tests for the Jiangsu smart-event workspace agent tool."""
 
+from unittest.mock import AsyncMock, Mock
+
 import pytest
 
+from app.agent.context.execution_context import ExecutionContext
+from app.tools.jiangsu import smart_event_workspace
 from app.tools.jiangsu.smart_event_workspace import JiangsuSmartEventWorkspaceTool
 
 
@@ -183,3 +187,107 @@ async def test_event_list_summary_carries_alarm_content_and_clue_texts(monkeypat
     ]
     # 原始标签结构不进列表摘要，只保留文本投影
     assert "clue_tags" not in event
+    assert result["data"]["ui_command"]["type"] == "show_event_list"
+
+
+@pytest.fixture
+def workbench_context():
+    context = ExecutionContext(session_id="test-event", iteration=0, data_manager=None)
+    context.runtime_mode = "jiangsu_smart_event_chat"
+    context.runtime_metadata["work_item"] = {"subject_id": "evt-1"}
+    return context
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command, args", [
+    ("show_event_list", {}),
+    ("filter_event_list", {"filters": {"station": "示例站"}}),
+    ("compare_events", {"event_ids": ["evt-1", "evt-2"]}),
+    ("open_task", {"event_id": "evt-1"}),
+    ("open_task", {"task_id": "task-1"}),
+    ("open_event_detail", {"event_id": "evt-1"}),
+    ("focus_evidence", {"event_id": "evt-1"}),
+    ("show_operation_history", {"event_id": "evt-1"}),
+    ("workbench_view", {"nodes": ["N"]}),
+])
+async def test_workbench_blocks_legacy_commands(command, args, workbench_context, monkeypatch):
+    service = Mock(side_effect=AssertionError("blocked command must not read data"))
+    view = AsyncMock(side_effect=AssertionError("blocked command must not change view"))
+    monkeypatch.setattr(smart_event_workspace, "JiangsuSmartEventService", service)
+    monkeypatch.setattr(smart_event_workspace, "workbench_view", view)
+    result = await JiangsuSmartEventWorkspaceTool().execute(
+        command=command, context=workbench_context, runtime_mode="assistant", **args,
+    )
+
+    assert result["status"] == "failed"
+    assert result["success"] is False
+    assert "query_current_event" in result["summary"]
+    assert "ui_command" not in result and not result.get("data")
+    service.assert_not_called()
+    view.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_tool_adapter_uses_runtime_context_and_returns_current_event_only(workbench_context, monkeypatch):
+    from app.agent import tool_adapter
+
+    tool = JiangsuSmartEventWorkspaceTool()
+    registry = Mock()
+    registry.get_tool.return_value = tool
+    registry.get_tool_data.return_value = {"tool": tool, "requires_context": tool.requires_context}
+    monkeypatch.setattr(tool_adapter, "global_tool_registry", registry)
+    event = {
+        "event_id": "evt-1",
+        "alarm_content": "采样流量低于限定值",
+        "clue_tags": [{"tag_display_text": "PM2.5 仪器报警"}],
+        "operation_records": [{"action": "dispatch_order", "summary": "已派单维修"}],
+    }
+    get_event = AsyncMock(return_value=event)
+    monkeypatch.setattr(smart_event_workspace, "JiangsuSmartEventService", lambda: Mock(get_event=get_event))
+
+    blocked = await tool_adapter.call_llm_tool(
+        tool.name, __execution_context=workbench_context,
+        command="compare_events", event_ids=["evt-1", "evt-2"], context={"runtime_mode": "assistant"},
+    )
+    assert blocked["status"] == "failed"
+    assert "ui_command" not in blocked
+    get_event.assert_not_awaited()
+
+    result = await tool_adapter.call_llm_tool(
+        tool.name, __execution_context=workbench_context, command="query_current_event",
+    )
+    get_event.assert_awaited_once_with("evt-1")
+    assert result["status"] == "success"
+    assert result["data"]["event"]["event_id"] == "evt-1"
+    assert result["data"]["event"]["alarm_content"] == "采样流量低于限定值"
+    assert result["data"]["event"]["clue_texts"] == ["PM2.5 仪器报警"]
+    assert result["data"]["operation_records"][0]["summary"] == "已派单维修"
+    assert "ui_command" not in result and "ui_command" not in result["data"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("work_item, event_id", [({}, None), ({"subject_id": "evt-1"}, "evt-2")])
+async def test_current_event_query_rejects_unbound_or_different_event(work_item, event_id, workbench_context, monkeypatch):
+    workbench_context.runtime_metadata["work_item"] = work_item
+    service = Mock(side_effect=AssertionError("query must not read an unbound event"))
+    monkeypatch.setattr(smart_event_workspace, "JiangsuSmartEventService", service)
+    result = await JiangsuSmartEventWorkspaceTool().execute(
+        command="query_current_event", event_id=event_id, context=workbench_context,
+        work_item={"subject_id": "evt-2"},
+    )
+
+    assert result["status"] == "failed" and result["data"] is None
+    assert "ui_command" not in result
+    service.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_work_item_and_tool_arguments_do_not_change_nonworkbench_mode(workbench_context):
+    workbench_context.runtime_mode = "smart_inspection"
+    result = await JiangsuSmartEventWorkspaceTool().execute(
+        command="compare_events", event_ids=["evt-1", "evt-2"],
+        context=workbench_context, runtime_mode="jiangsu_smart_event_chat",
+    )
+
+    assert result["success"] is True
+    assert result["data"]["ui_command"] == {"type": "compare_events", "event_ids": ["evt-1", "evt-2"]}

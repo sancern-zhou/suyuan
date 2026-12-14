@@ -22,14 +22,14 @@ import os
 import tempfile
 from copy import deepcopy
 from datetime import datetime
+from functools import cached_property
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 import structlog
 
 from app.config.config_manager import config_manager
-from app.fetchers.jiangsu_smart_event_evidence import JiangsuSmartEventEvidenceFetcher
 from app.scheduled_tasks.models import TaskEvent
 from app.services.jiangsu_smart_event_automation import (
     AUTOMATION_DEFAULTS,
@@ -46,6 +46,9 @@ from app.services.jiangsu_smart_event_store import JiangsuEventPackages
 from app.tools.jiangsu.alarm_order_types import normalise_platform_order_type
 from app.tools.jiangsu.alarm_records import JiangsuAlarmRecordsTool
 from app.utils.path_config import format_agent_path, get_data_registry, resolve_agent_path
+
+if TYPE_CHECKING:
+    from app.fetchers.jiangsu_smart_event_evidence import JiangsuSmartEventEvidenceFetcher
 
 AI_EVENT_TYPES = (
     "疑似雾炮喷淋",
@@ -521,7 +524,15 @@ class JiangsuSmartEventService:
     ):
         self.alarm_tool = alarm_tool or JiangsuAlarmRecordsTool()
         self.data_root = data_root or get_data_registry()
-        self.evidence_fetcher = evidence_fetcher or JiangsuSmartEventEvidenceFetcher()
+        if evidence_fetcher is not None:
+            self.evidence_fetcher = evidence_fetcher
+
+    @cached_property
+    def evidence_fetcher(self) -> JiangsuSmartEventEvidenceFetcher:
+        # The collector can trigger Jiangsu tool registration while it is still importing.
+        from app.fetchers.jiangsu_smart_event_evidence import JiangsuSmartEventEvidenceFetcher
+
+        return JiangsuSmartEventEvidenceFetcher()
 
     @property
     def config_path(self) -> Path:

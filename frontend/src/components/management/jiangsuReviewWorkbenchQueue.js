@@ -252,6 +252,7 @@ export function createWorkOrderReviewQueue(loadOrders) {
     }
     const matched = [...orders].filter(([, order]) => matchesWorkOrderFilters(order, filters)).map(([code, order]) => ({
       kind: 'fault_work_order', subjectId: code, reviewId: order.review_id || '', review: order,
+      reviewVersion: order.review_version,
       title: order.title || code, site: order.site_name || order.site_id || '', occurredAt: order.updated_at || '',
       decision: order.decision || '', stage: workOrderStageOf(order)
     }))
@@ -284,6 +285,7 @@ export function toSmartEventItem(row, orderTypes = []) {
     kind: 'smart_event',
     subjectId: eventId,
     reviewId: row.review_id || '',
+    reviewVersion: row.review_version,
     title: row.event_name || eventId,
     site: row.site_name || row.site_id || '',
     // 队列按更新时间排序（与故障工单队列同一口径），发生时间在详情页看

@@ -1,3 +1,4 @@
+import { createServer, request as proxyRequest } from 'node:http'
 import { expect, test } from 'playwright/test'
 import { WORK_ORDER_REVIEW_STATUS } from '../src/services/jiangsuWorkOrderReviewWorkspace.js'
 import { actionsColumnWidth, PLATFORM_CELL_CHROME, platformCellStyle, platformRowMinWidth } from '../src/components/workbench/workbenchCore.js'
@@ -464,7 +465,7 @@ const eventRowOf = record => {
 // 装上接口模拟并打开夹具页。没有模拟到的请求记入 unexpected：场景包不该调用列表与详情之外的接口。
 // keepDefaultDates：时间筛选默认最近一周。夹具数据是固定的历史日期（2026-12-04/05），默认会被筛掉，
 // 所以多数用例进来先清空日期；默认值本身的断言用 keepDefaultDates 单独做。
-async function open(page, { workbench, panel, code, subject, keepDefaultDates = false }) {
+async function open(page, { workbench, panel, code, subject, keepDefaultDates = false, questionStream }) {
   const state = world()
   const errors = []
   const unexpected = []
@@ -482,6 +483,10 @@ async function open(page, { workbench, panel, code, subject, keepDefaultDates = 
     const { pathname } = url
     // 源码模块的路径里也有 /api/（src/api/*），不是接口请求
     if (pathname.includes('/src/api/')) return route.continue()
+    if (questionStream && pathname.endsWith('/agent/analyze')) {
+      state.analyzeCalls.push(route.request().postDataJSON())
+      return route.continue()
+    }
     const json = payload => route.fulfill({ json: payload })
     const recordBy = regex => state.records.find(record => record.review_id === regex.exec(pathname)?.[1])
 
@@ -651,17 +656,13 @@ async function open(page, { workbench, panel, code, subject, keepDefaultDates = 
         session_id: decodeURIComponent(interaction[1]),
         interaction_id: decodeURIComponent(interaction[2]), ...body
       })
-      const answerText = Array.isArray(body.answers)
-        ? body.answers.map(item => {
-            if (typeof item === 'string') return item
-            if (item?.custom) return item.custom
-            return ASK_QUESTIONS[0]?.options?.[item?.selected?.[0]]?.label ?? ''
-          }).filter(Boolean).join('、')
-        : ''
-      return json({ status: 'resolved', request_id: `answer:${interaction[2]}`,
-        interaction_id: interaction[2], decision: body.decision,
-        resume_query: body.decision === 'answer' ? `已补充现场事实：${answerText}` : null,
-        mode: 'jiangsu_smart_event_chat' })
+      const pending = questionStream?.pending
+      if (!pending || body.run_id !== pending.runId || body.work_item?.subject_id !== pending.workItem.subject_id) {
+        return route.fulfill({ status: 409, json: { detail: 'question_binding_mismatch' } })
+      }
+      questionStream.finish(body.decision === 'answer' ? 'resolved' : 'cancelled', body.decision)
+      return json({ status: 'resolved', continuation: 'same_run', run_id: pending.runId,
+        interaction_id: interaction[2], decision: body.decision })
     }
 
     // 同轮视图回执：页面把实际结果提交给受鉴权的回执接口
@@ -715,22 +716,6 @@ async function open(page, { workbench, panel, code, subject, keepDefaultDates = 
               refresh_required: true, page_version: 1, current_version: 2 } } } })}\n\n` +
           `data: ${JSON.stringify({ type: 'complete', data: { session_id: versionSession, answer: '页面版本已落后。' } })}\n\n` })
       }
-      if (String(body.query || '').startsWith('缺一个关键事实')) {
-        const askSession = body.session_id || `workbench-ask-${state.sessionSeq + 1}`
-        return route.fulfill({ contentType: 'text/event-stream', body:
-          `data: ${JSON.stringify({ type: 'start', data: { session_id: askSession, mode: body.mode } })}
-
-` +
-          `data: ${JSON.stringify({ type: 'interaction_required', data: {
-            kind: 'structured_question', interaction_id: 'it-ask-e2e', mode: body.mode,
-            questions: ASK_QUESTIONS } })}
-
-` +
-          `data: ${JSON.stringify({ type: 'complete', data: { session_id: askSession,
-            answer: '已暂停，等待用户回答后继续。' } })}
-
-` })
-      }
       const command = state.makeCommand?.(body.work_item)
       const toolEvent = command ? 'data: ' + JSON.stringify({ type: 'tool_result', data: {
         tool_name: 'workbench_view', tool_use_id: 'test-view',
@@ -771,7 +756,7 @@ async function open(page, { workbench, panel, code, subject, keepDefaultDates = 
     contentType: 'text/html',
     body: `<div id="app" ${attributes} style="height:900px"></div><script type="module" src="/e2e/jiangsuWorkbenchHarness.js"></script>`
   }))
-  await page.goto('/__workbench_e2e__')
+  await page.goto(questionStream ? `${questionStream.origin}/__workbench_e2e__` : '/__workbench_e2e__')
   // 清空默认时间筛选：先等队列挂载完（筛选区与列表同一组件），开始日期一清空，早于今天的夹具数据就重新进入队列
   if (!keepDefaultDates && !subject && workbench) {
     await page.locator('[data-workbench-queue]').waitFor({ state: 'attached' })
@@ -2046,6 +2031,7 @@ test('智能事件研判对话浮窗：悬浮输入框发送后展开、发问�
     kind: 'smart_event',
     subject_id: 'EVT-2',
     review_id: 'review_EVT-2',
+    review_version: 1,
     title: '靖江站疑似仪器故障',
     stage: 'review',
     decision: 'approve'
@@ -2279,31 +2265,98 @@ for (const [workbench, subject] of [
 })
 
 
-test('工作台主动询问：浮窗内结构化提问、回答后继续，无业务写入（C3 浏览器层）', async ({ page }) => {
-  const { state } = await open(page, { workbench: 'jiangsu-smart-event-review', subject: 'EVT-2' })
-  await page.getByRole('button', { name: '展开工作台对话' }).click()
-  const input = page.getByLabel('向智能体提问')
-  await input.fill('缺一个关键事实：现在无法判断是不是现场干扰')
-  await input.press('Enter')
-
-  // 主动询问出现在浮窗内，问题与选项可见
-  const dialog = page.locator('.interaction-strip')
-  await expect(dialog).toContainText('现场是否正在洒水？')
-  await dialog.locator('.question-option').filter({ hasText: '是' }).locator('input').check()
-  await dialog.getByRole('button', { name: '提交' }).click()
-
-  // 回答进入受鉴权交互端点；恢复轮携带回答文本继续同一会话
-  await expect.poll(() => state.interactionPosts.length).toBe(1)
-  expect(state.interactionPosts[0]).toMatchObject({
-    session_id: expect.any(String), interaction_id: 'it-ask-e2e', decision: 'answer'
+async function openQuestionStream(baseURL) {
+  let pending
+  let response
+  const frame = (type, data = {}) => `data: ${JSON.stringify({ type, data: {
+    session_id: pending.sessionId, run_id: pending.runId, mode: pending.mode, ...data
+  } })}\n\n`
+  const server = createServer(async (request, reply) => {
+    if (!request.url.endsWith('/agent/analyze')) {
+      const upstream = proxyRequest(new URL(request.url, baseURL), incoming => {
+        reply.writeHead(incoming.statusCode, incoming.headers)
+        incoming.pipe(reply)
+      })
+      upstream.on('error', () => reply.writeHead(502).end())
+      request.pipe(upstream)
+      return
+    }
+    const chunks = []
+    for await (const chunk of request) chunks.push(chunk)
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+    pending = {
+      sessionId: body.session_id || 'workbench-ask-1', runId: 'run-ask-e2e',
+      mode: body.mode, workItem: body.work_item
+    }
+    response = reply
+    reply.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' })
+    reply.write(frame('start'))
+    reply.write(frame('interaction_required', {
+      kind: 'structured_question', continuation: 'same_run', interaction_id: 'it-ask-e2e',
+      questions: ASK_QUESTIONS, work_item: pending.workItem
+    }))
   })
-  await expect.poll(() => state.analyzeCalls.length).toBe(2)
-  expect(state.analyzeCalls[1].query).toBe('已补充现场事实：是')
-  await expect(page.locator('.interaction-strip')).toHaveCount(0)
-  await expect(page.locator('.wbc').getByText(/研判结论/).first()).toBeVisible()
-  await expect(dialog).toHaveCount(0)
-  expect(state.feedback).toHaveLength(0)
-  expect(state.dispatch).toHaveLength(0)
+  await new Promise((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', resolve)
+  })
+  return {
+    origin: `http://127.0.0.1:${server.address().port}`,
+    get pending() { return pending },
+    finish(status, decision) {
+      response.write(frame('interaction_resolved', { interaction_id: 'it-ask-e2e', status, decision }))
+      response.end(frame('complete', { answer: `本轮研判结论：${status}。` }))
+    },
+    close() {
+      server.closeAllConnections()
+      return new Promise(resolve => server.close(resolve))
+    }
+  }
+}
+
+for (const [workbench, subject, outcome] of [
+  ['jiangsu-smart-event-review', 'EVT-2', 'resolved'],
+  ['jiangsu-fault-work-order-review', 'FA-2', 'cancelled'],
+  ['jiangsu-smart-event-review', 'EVT-2', 'expired']
+]) test(`工作台主动询问：原分析流继续 ${subject} ${outcome}（C3 浏览器层）`, async ({ page, baseURL }) => {
+  const questionStream = await openQuestionStream(baseURL)
+  try {
+    const { state } = await open(page, { workbench, subject, questionStream })
+    await page.getByRole('button', { name: '展开工作台对话' }).click()
+    const input = page.getByLabel('向智能体提问')
+    await input.fill('缺一个关键事实：现在无法判断是不是现场干扰')
+    await input.press('Enter')
+
+    const dialog = page.locator('.interaction-strip')
+    await expect(dialog).toContainText('现场是否正在洒水？')
+    await expect(page.getByRole('button', { name: '停止', exact: true })).toBeVisible()
+    if (outcome === 'resolved') {
+      await dialog.locator('.question-option').filter({ hasText: '是' }).locator('input').check()
+      await dialog.getByRole('button', { name: '提交' }).click()
+    } else if (outcome === 'cancelled') {
+      await dialog.getByRole('button', { name: '取消' }).click()
+    } else {
+      questionStream.finish('expired')
+    }
+
+    await expect(dialog).toHaveCount(0)
+    await expect(page.locator('.wbc').getByText(`本轮研判结论：${outcome}。`)).toBeVisible()
+    expect(state.analyzeCalls).toHaveLength(1)
+    if (outcome === 'expired') {
+      expect(state.interactionPosts).toHaveLength(0)
+    } else {
+      expect(state.interactionPosts).toHaveLength(1)
+      expect(state.interactionPosts[0]).toMatchObject({
+        session_id: questionStream.pending.sessionId, run_id: questionStream.pending.runId,
+        interaction_id: 'it-ask-e2e', decision: outcome === 'resolved' ? 'answer' : 'reject',
+        work_item: { subject_id: subject }
+      })
+    }
+    expect(state.feedback).toHaveLength(0)
+    expect(state.dispatch).toHaveLength(0)
+  } finally {
+    await questionStream.close()
+  }
 })
 
 

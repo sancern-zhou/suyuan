@@ -1,3 +1,8 @@
+import os
+import subprocess
+import sys
+from pathlib import Path
+
 import pytest
 
 from app.fetchers.jiangsu_smart_event_evidence import (
@@ -12,6 +17,36 @@ from app.fetchers.jiangsu_smart_event_evidence import (
     _target_pollutants,
 )
 from app.tools.jiangsu.legacy_evidence import JiangsuLegacyEvidenceAdapter, filter_diagnostic_alarm_rows
+
+
+@pytest.mark.parametrize("entrypoint", ["app.main", "app.worker"])
+def test_collector_first_imports_with_jiangsu_project(entrypoint, tmp_path):
+    # A fresh interpreter ensures earlier test imports cannot mask the cycle.
+    script = f"""
+from app.fetchers.jiangsu_smart_event_evidence import JiangsuSmartEventEvidenceFetcher
+import {entrypoint}
+from app.services.jiangsu_smart_event import JiangsuSmartEventService
+from app.tools import global_tool_registry
+from config.settings import settings
+
+assert settings.project_id == 'jiangsu-ops'
+assert global_tool_registry.get_tool('jiangsu_smart_event_workspace') is not None
+assert global_tool_registry.get_tool('jiangsu_submit_smart_event_judgment') is not None
+service = JiangsuSmartEventService()
+assert isinstance(service.evidence_fetcher, JiangsuSmartEventEvidenceFetcher)
+assert service.evidence_fetcher is service.evidence_fetcher
+"""
+    result = subprocess.run(
+        [sys.executable, "-B", "-c", script],
+        cwd=Path(__file__).resolve().parents[2],
+        env={**os.environ, "PROJECT": "jiangsu-ops", "DATA_REGISTRY_DIR": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=120,
+    )
+    assert result.returncode == 0, f"{result.stderr}\n{result.stdout}"
 
 
 def test_event_profile_routes_alarm_types_to_required_sources():

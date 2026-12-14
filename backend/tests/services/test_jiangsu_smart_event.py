@@ -4,6 +4,7 @@ from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
+from app.fetchers.jiangsu_smart_event_evidence import JiangsuSmartEventEvidenceFetcher
 from app.scheduled_tasks.jiangsu_default_tasks import build_jiangsu_smart_event_task
 from app.scheduled_tasks.models import ExecutionStatus, StepExecution, TaskEvent, TaskExecution
 from app.scheduled_tasks.service import EventDispatchResult
@@ -22,7 +23,7 @@ from app.services.jiangsu_smart_event import (
 @pytest.fixture(autouse=True)
 def reset_background_sync_state(monkeypatch, tmp_path):
     monkeypatch.setattr("app.services.task_review.get_data_registry", lambda: tmp_path)
-    monkeypatch.setattr("app.services.jiangsu_smart_event.JiangsuSmartEventEvidenceFetcher", FakeEvidenceFetcher)
+    monkeypatch.setattr("app.fetchers.jiangsu_smart_event_evidence.JiangsuSmartEventEvidenceFetcher", FakeEvidenceFetcher)
     JiangsuSmartEventService._background_sync_task = None
     JiangsuSmartEventService._background_sync_started_at = None
     yield
@@ -1854,8 +1855,6 @@ def test_merge_and_attach_keep_latest_occurrence_with_out_of_order_clues(tmp_pat
 
 @pytest.mark.asyncio
 async def test_legacy_latest_display_time_does_not_truncate_evidence_window(tmp_path):
-    from app.fetchers.jiangsu_smart_event_evidence import JiangsuSmartEventEvidenceFetcher
-
     class WindowFetcher:
         async def fetch(self, event, **kwargs):
             self.windows = JiangsuSmartEventEvidenceFetcher._windows(event)
