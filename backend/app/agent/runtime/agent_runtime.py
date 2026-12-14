@@ -1403,6 +1403,9 @@ class AgentRuntime:
                 "message": item.content,
                 "input_id": item.input_id,
                 "attachments": self._resource_attachment_refs(item.attachments),
+                # 收尾退回时一并回传提交时的目标快照：前端恢复队列时
+                # 即使跨状态对象或丢失本地记录，也不会丢失目标绑定。
+                "work_item": dict(item.work_item or {}),
             }
             for item in deferred
         ]

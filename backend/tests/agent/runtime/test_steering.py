@@ -531,3 +531,30 @@ async def test_terminal_race_keeps_late_steering_out_of_ended_run(monkeypatch):
     assert events == []
 
 
+
+
+@pytest.mark.asyncio
+async def test_deferred_steering_event_returns_target_snapshot(monkeypatch):
+    """收尾退回：deferred 事件必须回传提交时的工作项快照，供前端恢复队列绑定。"""
+    import app.agent.runtime.steering as steering_module
+    import app.agent.runtime.agent_runtime as runtime_module
+    from app.agent.runtime.steering import InMemorySteeringStore
+
+    current = {"subject_id": "WO-1", "review_id": "review-1", "view": _view(3)}
+    runtime, state, _executor = _steering_runtime(current)
+    registry = steering_module.SteeringRegistry(store=InMemorySteeringStore())
+    monkeypatch.setattr(runtime_module, "steering_registry", registry)
+    monkeypatch.setattr(steering_module, "_project_steerable_modes", lambda: {state.mode})
+    await registry.register(state.session_id, state.run_id, state.mode)
+    await registry.add_input(
+        state.session_id, "收尾时退回的补充",
+        work_item={"subject_id": "WO-1", "review_id": "review-1", "view": _view(4)},
+    )
+
+    event = await runtime._close_steering_event(state)
+
+    assert event["type"] == "steering_deferred"
+    payload = event["data"]["inputs"][0]
+    assert payload["message"] == "收尾时退回的补充"
+    assert payload["work_item"]["subject_id"] == "WO-1"
+    assert payload["work_item"]["view"]["revision"] == 4

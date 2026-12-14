@@ -276,10 +276,16 @@
         <span class="muted">{{ num(rankedRuns.length) }} / {{ num(runs.length) }} 个运行 · 每个运行保留最近 10 条失败证据</span>
       </div>
       <table class="table">
-        <thead><tr><th>时间</th><th>会话 / 运行</th><th>来源</th><th class="num">模型调用</th><th class="num">工具调用</th><th class="num">错误标记</th>
+        <thead><tr><th class="pick"></th><th>时间</th><th>会话 / 运行</th><th>来源</th><th class="num">模型调用</th><th class="num">工具调用</th><th class="num">错误标记</th>
             <th class="num">重复</th><th class="num">最大上下文</th><th>主要失败原因</th><th></th></tr></thead>
         <tbody>
           <tr v-for="run in rankedRuns" :key="runKey(run)" :class="{ active: isSelected(run) }">
+            <td class="pick">
+              <input type="checkbox" :checked="isRunPicked(run)"
+                     :disabled="saving || (!isRunPicked(run) && pickedRuns.length >= 20)"
+                     :title="isRunPicked(run) ? '移出冻结选择' : '加入冻结选择'"
+                     @change="toggleRunPick(run)" />
+            </td>
             <td class="muted nowrap">{{ localTime(run.last_call) }}</td>
             <td class="mono ids" :title="`${run.session_id}\n${run.run_id}`">
               <span class="clip-id">{{ shortSession(run.session_id) }}</span>
@@ -297,8 +303,84 @@
         </tbody>
       </table>
       <p v-if="!rankedRuns.length" class="empty-hint">没有符合筛选条件的运行。</p>
+
+      <h4 class="sub-title">冻结评测数据集<span class="hint">勾选运行后按名称预览；冻结的是诊断摘要，可重复评分</span></h4>
+      <div class="toolbar">
+        <span class="count-chip">已选 {{ num(pickedRuns.length) }} 条</span>
+        <button type="button" class="ghost" :disabled="!pickedRuns.length || previewing || saving" @click="clearPickedRuns">清空选择</button>
+        <input v-model="datasetName" type="text" maxlength="80" class="select search"
+               placeholder="数据集名称（1–80 字符）" :disabled="saving" @input="invalidatePreview" />
+        <button type="button" class="primary" :disabled="!canPreview" @click="previewDataset">
+          {{ previewing ? '读取中…' : '预览冻结数据集' }}
+        </button>
+      </div>
+      <p class="muted">冻结的是诊断摘要，可重复评分；重新执行用户任务还需要业务输入和数据快照。</p>
+      <template v-if="preview">
+        <div class="stat-row">
+          <div class="stat"><span class="stat-value">{{ num(preview.total) }}</span><span class="stat-label">案例</span></div>
+          <div class="stat"><span class="stat-value">{{ num(preview.counts.scored) }}</span><span class="stat-label">可评分 · {{ pct(preview.scorable_ratio) }}</span></div>
+          <div class="stat"><span class="stat-value">{{ num(preview.counts.unknown) }}</span><span class="stat-label">无法判定</span></div>
+          <div class="stat"><span class="stat-value">{{ num(preview.counts.unsupported) }}</span><span class="stat-label">不支持评分</span></div>
+          <div class="stat" :class="{ warn: preview.checks_failed }">
+            <span class="stat-value">{{ num(preview.checks_failed) }}</span><span class="stat-label">检查未通过数</span>
+          </div>
+        </div>
+        <table class="table">
+          <thead><tr><th>来源</th><th>状态</th><th>证据缺口</th></tr></thead>
+          <tbody>
+            <tr v-for="item in preview.cases" :key="item.case_id">
+              <td class="mono ids" :title="`${item.session_id}\n${item.run_id}`">
+                <span class="clip-id">{{ shortSession(item.session_id) }}</span>
+                <span class="muted">{{ item.run_id.slice(0, 8) }}</span>
+              </td>
+              <td><span :class="['tag', item.status === 'scored' ? 'soft' : 'warn']">{{ datasetStatusLabel(item.status) }}</span></td>
+              <td class="muted wrap">{{ datasetCaseGaps(item) }}</td>
+            </tr>
+          </tbody>
+        </table>
+        <p class="muted">预览摘要 <span class="mono">{{ preview.preview_hash.slice(0, 12) }}…</span>；保存前会重新取证核对。</p>
+        <button type="button" class="primary" :disabled="saving" @click="saveDataset">
+          {{ saving ? '保存中…' : '确认保存为冻结数据集' }}
+        </button>
+      </template>
     </template>
-    <p v-else class="empty-hint">{{ report ? '正在载入运行索引…' : '生成报告后可按运行检索。' }}</p>
+    <p v-else class="empty-hint">{{ report ? '正在载入运行索引…' : '生成报告后可按运行检索。已有冻结数据集仍可按 ID 打开。' }}</p>
+
+    <h4 class="sub-title">按 ID 打开冻结数据集<span class="hint">冻结内容来自已保存工件，不读取实时轨迹，也不依赖当前运行索引</span></h4>
+    <p v-if="datasetError" class="inline-error">{{ datasetError }}</p>
+    <p v-if="savedDataset">
+      已保存：<span class="mono break">{{ savedDataset.dataset_id }}</span>
+      <button type="button" class="link" @click="copyDatasetId">复制 ID</button>
+      <span v-if="copiedDataset" class="muted">已复制</span>
+    </p>
+    <div class="toolbar">
+      <input v-model.trim="openDatasetId" type="text" class="select search"
+             placeholder="粘贴数据集 ID 打开冻结版本" @keyup.enter="openDatasetById" />
+      <button type="button" class="ghost" :disabled="datasetLoading || !openDatasetId" @click="openDatasetById">
+        {{ datasetLoading ? '读取中…' : '打开' }}
+      </button>
+    </div>
+    <template v-if="frozenDataset">
+      <h4 class="sub-title">冻结版本<span class="hint">来自已保存内容，不读取实时轨迹；与实时诊断分开查看</span></h4>
+      <p class="muted break">
+        <span class="mono">{{ frozenDataset.dataset_id }}</span> · {{ frozenDataset.name }} ·
+        {{ num(frozenDataset.total) }} 例 · 可评分 {{ num(frozenDataset.counts.scored) }}（{{ pct(frozenDataset.scorable_ratio) }}）
+      </p>
+      <table class="table">
+        <thead><tr><th>来源</th><th>状态</th><th>证据缺口</th></tr></thead>
+        <tbody>
+          <tr v-for="item in frozenDataset.cases" :key="item.case_id">
+            <td class="mono ids" :title="`${item.session_id}\n${item.run_id}`">
+              <span class="clip-id">{{ shortSession(item.session_id) }}</span>
+              <span class="muted">{{ item.run_id.slice(0, 8) }}</span>
+            </td>
+            <td><span :class="['tag', item.status === 'scored' ? 'soft' : 'warn']">{{ datasetStatusLabel(item.status) }}</span></td>
+            <td class="muted wrap">{{ datasetCaseGaps(item) }}</td>
+          </tr>
+        </tbody>
+      </table>
+    </template>
+
 
     <article v-if="selected" ref="detail" class="run-detail">
       <header class="detail-head">
@@ -506,8 +588,8 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import {
-  compareReport, getAssessment, getReport, getSteps,
-  listRuns, startReport
+  compareReport, createTrajectoryDataset, getAssessment, getReport, getSteps,
+  getTrajectoryDataset, listRuns, previewTrajectoryDataset, startReport
 } from '@/api/evaluationTrajectory.js'
 
 defineEmits(['close'])
@@ -586,6 +668,25 @@ const REASON_LABELS = {
 const CAUSE_PREVIEW = 12
 const RANK_LIMIT = 30
 const RANK_MATCH_LIMIT = 200
+// 冻结数据集的状态与证据缺口文案（缺口键来自已冻结的覆盖率摘要）。
+const DATASET_STATUS_LABELS = {
+  scored: '可评分', unknown: '无法判定', unsupported: '不支持评分', failed: '评分失败'
+}
+const DATASET_GAP_LABELS = {
+  session_steps_truncated: '步骤列表截断',
+  session_scan_truncated: '会话扫描截断',
+  model_scan_truncated: '模型记录扫描截断',
+  unreadable_context_records_in_scan: '上下文记录无法读取',
+  unreadable_model_records_in_scan: '模型记录无法读取',
+  dropped_step_events: '步骤事件丢失',
+  malformed_model_references: '模型关联标识无效',
+  missing_model_records: '模型记录缺失',
+  unlinked_session_model_calls: '模型调用未关联步骤',
+  child_runs_conflict: '子运行关联冲突',
+  child_runs_unknown: '子运行关联未知',
+  workflow_files_unreadable: '工作流文件不可读',
+  workflow_files_truncated: '工作流文件列表截断'
+}
 // 距报告的数据截止时间超过这么多天没再出现，视为已消失。
 const RESOLVED_AFTER_DAYS = 7
 const SPARK = '▁▂▃▄▅▆▇█'
@@ -611,6 +712,20 @@ const steps = ref([])
 const stepsPaging = ref({ has_more: false, oldest_step_id: null })
 const detailLoading = ref(false)
 const detail = ref(null)
+// 冻结数据集：勾选跨筛选保留；名称或选择变化立即让旧预览失效。
+const pickedRuns = ref([])
+const datasetName = ref('')
+const preview = ref(null)
+const previewing = ref(false)
+const saving = ref(false)
+const datasetError = ref('')
+const savedDataset = ref(null)
+const copiedDataset = ref(false)
+const openDatasetId = ref('')
+const frozenDataset = ref(null)
+const datasetLoading = ref(false)
+let previewGeneration = 0
+let datasetLoadGeneration = 0
 let timer = null
 // 报告由哪次作业产出；换了一份报告就重取运行索引并清掉对比结果。
 let loadedJob = null
@@ -637,6 +752,9 @@ const workflowScanIncomplete = computed(() => {
   return Boolean(scan && (scan.unreadable_files || scan.skipped_oversized_files || scan.truncated))
 })
 const entry = computed(() => runs.value.find(run => selected.value && runKey(run) === runKey(selected.value)) || null)
+const pickedKeys = computed(() => new Set(pickedRuns.value.map(runKey)))
+const canPreview = computed(() => !previewing.value && !saving.value
+  && datasetName.value.trim().length >= 1 && pickedRuns.value.length >= 1)
 const unreadableCount = computed(() => Object.values(overview.value.unreadable_records || {}).reduce((sum, value) => sum + value, 0))
 
 const sinceDate = computed(() => {
@@ -837,7 +955,15 @@ async function loadReport() {
 
 async function loadRuns() {
   const body = await listRuns()
-  if (!disposed) runs.value = body.runs || []
+  if (disposed) return
+  runs.value = body.runs || []
+  // 刷新运行索引后，清掉已不在索引里的过期选择（仍有效的选择保留）。
+  const known = new Set(runs.value.map(runKey))
+  const kept = pickedRuns.value.filter(run => known.has(runKey(run)))
+  if (kept.length !== pickedRuns.value.length) {
+    pickedRuns.value = kept
+    invalidatePreview()
+  }
 }
 
 async function generate() {
@@ -941,6 +1067,121 @@ function closeRun() {
   steps.value = []
 }
 
+const isRunPicked = run => pickedKeys.value.has(runKey(run))
+const datasetStatusLabel = value => DATASET_STATUS_LABELS[value] || value || '—'
+const datasetCaseGaps = caseRow => {
+  if (!caseRow) return '—'
+  if (caseRow.status !== 'scored') {
+    if (caseRow.reason === 'context_scan_incomplete') return '上下文扫描不完整或存在不可读记录'
+    if (caseRow.reason === 'no_context_steps') return '无上下文步骤记录'
+    return '无评分依据'
+  }
+  const coverage = caseRow.coverage || {}
+  const gaps = Object.keys(DATASET_GAP_LABELS)
+    .filter(key => coverage[key] === true || coverage[key] > 0)
+    .map(key => DATASET_GAP_LABELS[key])
+  const checks = caseRow.checks || {}
+  const failed = checks.fail ? [`未通过检查 ${checks.fail} 项`] : []
+  return [...failed, ...gaps].join('、') || '未记录缺口'
+}
+
+function invalidatePreview() {
+  previewGeneration++
+  preview.value = null
+  previewing.value = false
+  datasetError.value = ''
+}
+
+function toggleRunPick(run) {
+  if (isRunPicked(run)) {
+    pickedRuns.value = pickedRuns.value.filter(item => runKey(item) !== runKey(run))
+  } else {
+    if (pickedRuns.value.length >= 20) {
+      datasetError.value = '一次最多选择 20 条运行'
+      return
+    }
+    pickedRuns.value = [...pickedRuns.value, { session_id: run.session_id, run_id: run.run_id }]
+  }
+  invalidatePreview()
+}
+
+function clearPickedRuns() {
+  pickedRuns.value = []
+  invalidatePreview()
+}
+
+async function previewDataset() {
+  if (!canPreview.value || disposed) return
+  const generation = ++previewGeneration
+  previewing.value = true
+  preview.value = null
+  datasetError.value = ''
+  try {
+    const body = await previewTrajectoryDataset(datasetName.value.trim(), pickedRuns.value)
+    if (generation !== previewGeneration || disposed) return
+    preview.value = body
+  } catch (exc) {
+    if (generation === previewGeneration) datasetError.value = exc.message || String(exc)
+  } finally {
+    if (generation === previewGeneration) previewing.value = false
+  }
+}
+
+async function saveDataset() {
+  if (!preview.value || saving.value || disposed) return
+  // 请求参数在点击时快照；保存期间输入已禁用，刷新索引/预览失效也不能丢掉成功回执。
+  const name = datasetName.value.trim()
+  const runs = pickedRuns.value.map(run => ({ session_id: run.session_id, run_id: run.run_id }))
+  const previewHash = preview.value.preview_hash
+  saving.value = true
+  datasetError.value = ''
+  try {
+    const body = await createTrajectoryDataset(name, runs, previewHash)
+    if (disposed) return
+    preview.value = null
+    savedDataset.value = body
+    frozenDataset.value = body
+    copiedDataset.value = false
+  } catch (exc) {
+    if (disposed) return
+    // 409 = 证据或选择已变化：停止使用旧预览，提示重新预览。
+    preview.value = null
+    datasetError.value = `${exc.message || exc}（请重新预览后再保存）`
+  } finally {
+    saving.value = false
+  }
+}
+
+async function openDatasetById() {
+  const datasetId = openDatasetId.value.trim().toLowerCase()
+  if (!/^[0-9a-f]{64}$/.test(datasetId)) {
+    datasetError.value = '数据集 ID 应为 64 位十六进制摘要'
+    return
+  }
+  const generation = ++datasetLoadGeneration
+  datasetLoading.value = true
+  datasetError.value = ''
+  try {
+    const body = await getTrajectoryDataset(datasetId)
+    if (generation !== datasetLoadGeneration || disposed) return
+    frozenDataset.value = body
+  } catch (exc) {
+    if (generation === datasetLoadGeneration) datasetError.value = exc.message || String(exc)
+  } finally {
+    if (generation === datasetLoadGeneration) datasetLoading.value = false
+  }
+}
+
+async function copyDatasetId() {
+  if (!savedDataset.value?.dataset_id) return
+  try {
+    await navigator.clipboard.writeText(savedDataset.value.dataset_id)
+    copiedDataset.value = true
+  } catch {
+    datasetError.value = '复制失败，请手动选择 ID'
+  }
+}
+
 // 接口从新到旧分页；页内按时间升序，所以更早的一页接在前面。
 async function loadOlderSteps() {
   const generation = detailGeneration
@@ -1019,6 +1260,9 @@ onBeforeUnmount(() => {
 .table th, .table td { padding: 6px 8px; border-bottom: 1px solid var(--border-1, #f0f0f0); text-align: left; vertical-align: top; }
 .table th { background: var(--table-header-bg, #fafafa); color: var(--text-2, #666); font-weight: 600; font-size: 11px; white-space: nowrap; }
 .table .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* 冻结选择列：只放复选框，别把 ID 列挤远。 */
+.table .pick { width: 26px; padding-right: 0; text-align: center; }
+.table .pick input { cursor: pointer; margin: 0; }
 .table.causes tbody tr { cursor: pointer; }
 .table tbody tr.active { background: var(--bg-hover, #f5f8ff); }
 .rate { display: inline-block; height: 4px; margin-right: 6px; vertical-align: middle; border-radius: 2px; background: var(--color-danger-bg, #f6c9c4); }

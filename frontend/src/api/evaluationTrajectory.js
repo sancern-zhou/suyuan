@@ -42,3 +42,11 @@ export const compareReport = () => request('/report/compare')
 export const listRuns = () => request('/runs')
 export const getAssessment = (sessionId, runId) => request(`/runs/assessment?${runQuery(sessionId, runId)}`)
 export const getSteps = (sessionId, runId, paging = {}) => request(`/runs/steps?${stepsQuery(sessionId, runId, paging)}`)
+
+// 冻结数据集：预览不落盘；确认时携带 preview_hash 校验证据未变；读取只返回已保存内容。
+export const previewTrajectoryDataset = (name, runs) =>
+  request('/datasets/preview', json({ name, runs }))
+export const createTrajectoryDataset = (name, runs, previewHash) =>
+  request('/datasets', json({ name, runs, preview_hash: previewHash }))
+export const getTrajectoryDataset = datasetId =>
+  request(`/datasets/${encodeURIComponent(datasetId)}`)
