@@ -301,11 +301,15 @@ past_days=0包含北京时间今天00:00起的数据；past_days=1增加昨天�
                     temp_range = f"{min(valid_min_temps):.1f}~{max(valid_max_temps):.1f}°C"
                     daily_summary = f"未来{len(max_temps)}天预报，温度范围{temp_range}"
 
-            # 根据 past_days 调整摘要说明
+            # 根据 past_days 调整摘要说明。边界层高度只存在于 hourly 数据：
+            # hourly=False 的调用并未获取它，不得宣称"包含边界层高度预报数据"
+            boundary_layer_note = (
+                "包含边界层高度预报数据，可用于污染扩散条件分析。" if hourly else ""
+            )
             if past_days > 0:
                 summary = f"天气预报查询成功 ({location_name or f'({lat},{lon})'})。请求过去{past_days}天及从今天起{forecast_days}天的模式数据。{daily_summary}。实际覆盖范围见actual_time_range；截至时刻的统计需先过滤。"
             else:
-                summary = f"天气预报查询成功 ({location_name or f'({lat},{lon})'})。{daily_summary}。包含边界层高度预报数据，可用于污染扩散条件分析。"
+                summary = f"天气预报查询成功 ({location_name or f'({lat},{lon})'})。{daily_summary}。{boundary_layer_note}"
 
             summary += " 时间为北京时间(+08:00)，勿再加8小时；风速m/s，边界层高度m，短波辐射W/m²（前一小时平均）；来源Open-Meteo Forecast模式数据，非实测。"
 
@@ -396,8 +400,9 @@ past_days=0包含北京时间今天00:00起的数据；past_days=1增加昨天�
             if warnings:
                 result_dict["status"] = "partial"
                 result_dict["summary"] += " 数据文件保存失败，完整记录已内联返回。"
-            if hourly and not records_dicts:
-                result_dict.update(status="empty", success=False, error_code="NO_DATA", summary="上游未返回逐小时气象数据。")
+            if not records_dicts:
+                # 正常完成的空结果：success 必须为 True（empty 是合法结果，不是执行失败）
+                result_dict.update(status="empty", success=True, error_code="NO_DATA", summary="上游未返回逐小时气象数据。")
             result_dict.update({
                 "data_complete": not externalized,
                 "record_count": len(records),
@@ -445,6 +450,7 @@ past_days=0包含北京时间今天00:00起的数据；past_days=1增加昨天�
                 status=DataStatus.FAILED,
                 success=False,
                 error=str(e),
+                data=None,
                 metadata=DataMetadata(
                     data_type=DataType.WEATHER,
                     schema_version="v2.0",
@@ -456,5 +462,7 @@ past_days=0包含北京时间今天00:00起的数据；past_days=1增加昨天�
                 ),
                 summary=f"天气预报查询失败: {str(e)}"
             ).model_dump(mode="json")
+            # 执行失败且未获得结果：data 必须是 null，不依赖 UnifiedData 的空列表默认值
+            result["data"] = None
             result["error_code"] = "WEATHER_QUERY_FAILED"
             return result

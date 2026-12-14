@@ -1634,7 +1634,7 @@ class SessionMemory:
                             loaded_count += 1
                         else:
                             skipped_count += 1
-                    elif msg_type in {"skill_catalog", "todo_reminder"}:
+                    elif msg_type in {"skill_catalog", "todo_reminder", "workbench_receipt"}:
                         # 模型可见的运行时公告，不作为普通用户发言展示。
                         content = msg.get("content", "")
                         if content:
@@ -1706,6 +1706,14 @@ class SessionMemory:
     def add_todo_reminder(self, content: str) -> None:
         """Record a model-visible reminder without creating a user utterance."""
         self._append_conversation_turn("user", content, type="todo_reminder")
+
+    def add_workbench_receipt(self, content: str) -> None:
+        """Record a same-turn workbench view receipt.
+
+        Model-visible (it is the only evidence that the page really applied the
+        command) but not a user utterance and not rendered by the chat UI.
+        """
+        self._append_conversation_turn("user", content, type="workbench_receipt")
 
     def add_skill_catalog(
         self,

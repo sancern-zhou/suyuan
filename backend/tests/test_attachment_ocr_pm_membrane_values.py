@@ -51,6 +51,14 @@ def test_pm_membrane_visual_tasks_include_quarterly_pm_run_status_photos():
 
 
 def test_pm_membrane_ocr_compares_original_and_check_values(monkeypatch):
+    # 膜片核查是否启用由 ops_audit 配置（flow_visual_enabled_rule_ids）决定；
+    # 本用例验证比对逻辑本身，显式钉住规则启用
+    monkeypatch.setattr(
+        attachment_ocr_rules,
+        "_enabled_flow_visual_rule_ids",
+        lambda: {"ATTACHMENT_PM_MEMBRANE_VALUE_MISMATCH"},
+    )
+
     def fake_extract(source, *, provider, task, prompt):
         return {
             "status": "success",

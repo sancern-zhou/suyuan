@@ -32,7 +32,13 @@ def test_system_context_uses_one_explicit_precedence_order():
     ) as build_mode_prompt:
         prompt = builder._build_system_prompt()
 
-    present_layers = list(SYSTEM_CONTEXT_LAYER_ORDER)
+    # 空层（knowledge_evidence/graph_entry 未填充）不渲染；对实际渲染的层断言
+    # 固定优先级顺序
+    present_layers = [
+        name for name in SYSTEM_CONTEXT_LAYER_ORDER
+        if f'<context_layer name="{name}"' in prompt
+    ]
+    assert present_layers
     assert [_layer_position(prompt, name) for name in present_layers] == sorted(
         _layer_position(prompt, name) for name in present_layers
     )
@@ -52,9 +58,7 @@ def test_system_context_uses_one_explicit_precedence_order():
     # 助手不保留人格与个人档案：不向提示词构建器传用户偏好，也不传档案上下文
     assert kwargs["user_preferences"] is None
     assert "user_context" not in kwargs
-    assert [item["name"] for item in builder.last_context_layers] == list(
-        SYSTEM_CONTEXT_LAYER_ORDER
-    )
+    assert [item["name"] for item in builder.last_context_layers] == present_layers
 
 
 def test_system_prompt_blocks_cache_static_prefix_before_dynamic_layers():
@@ -207,10 +211,16 @@ def test_compacted_history_places_summary_before_anchor_and_recent_messages():
     llm_client.api_mode = "chat_completions"
     llm_client.anthropic_client = None
 
-    async def _chat(**_kwargs):
-        return "<memory>summary-marker</memory>"
+    # 压缩摘要现走 chat_anthropic 的结构化响应契约（content blocks + stop_reason）
+    async def _chat_anthropic(**_kwargs):
+        return {
+            "content": [{"type": "text", "text": "<memory>summary-marker</memory>"}],
+            "stop_reason": "end_turn",
+            "model": "test-model",
+            "usage": {"input_tokens": 1, "output_tokens": 1},
+        }
 
-    llm_client.chat = _chat
+    llm_client.chat_anthropic = _chat_anthropic
     compressor = ContextCompressor(llm_client)
     messages = []
     for index in range(6):
@@ -349,9 +359,12 @@ def test_later_planner_iterations_do_not_repeat_current_turn_attachment_facts():
 
 def test_compact_floor_keeps_summary_and_anchor_pinned():
     builder = SimplifiedContextBuilder(Mock(), Mock(), {})
-    builder.max_context_tokens = 10
+    # 硬下限带 max(1024, …) 钳制：预算需取真实量级（1024 以上）才能触发收缩
+    builder.max_context_tokens = 8000
     builder.compression_threshold = 0.5
-    builder._estimate_messages_tokens = lambda messages: len(messages)
+    builder._estimate_messages_tokens = lambda messages: sum(
+        len(str(message.get("content") or "")) for message in messages
+    )
 
     compact = {
         "type": "compact_memory",
@@ -363,8 +376,8 @@ def test_compact_floor_keeps_summary_and_anchor_pinned():
         "content": ContextCompressor.ANCHOR_PREFIX + "original-task",
     }
     recent = [
-        {"role": "user", "content": f"user-{index}"}
-        for index in range(8)
+        {"role": "user", "content": "x" * 700}
+        for _ in range(8)
     ]
 
     trimmed = builder._enforce_compact_floor([compact, anchor] + recent)
@@ -372,3 +385,4 @@ def test_compact_floor_keeps_summary_and_anchor_pinned():
     assert compact in trimmed
     assert anchor in trimmed
     assert len(trimmed) < 10
+    assert builder._estimate_messages_tokens(trimmed) <= 4000

@@ -62,6 +62,9 @@ def build_final_issue_list(
                 items.append(item)
 
     semantic_excluded_items = _apply_semantic_fact_reviews(items, semantic_review_results or {})
+    semantic_excluded_items.extend(
+        _semantic_stage_cleared_items(semantic_review_results or {}, record_context_by_code)
+    )
     _assign_issue_ids(items)
     _assign_issue_ids(semantic_excluded_items)
     return {
@@ -163,6 +166,56 @@ def _orphan_semantic_review(issue: dict[str, Any]) -> bool:
         return False
     evidence = _parse_evidence(issue.get("evidence"))
     return evidence.get("needs_semantic_review") is True
+
+
+def _semantic_stage_cleared_items(
+    results: dict[str, Any],
+    record_context_by_code: dict[str, dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """把语义复核阶段（semantic_remark）的 cleared 结论登记为排除项。
+
+    旧口径下这些结论不落盘：候选既不进清单也不进 semantic_excluded_items，
+    漏斗上表现为"候选 305、清单 0、排除 0"的静默消失（20261207 批次实证）。
+    异常事实链（RF_ABNORMAL_VALUE_NO_REMARK 来源）由 _apply_semantic_fact_reviews
+    处理，此处跳过以免重复登记。
+    """
+
+    excluded: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, str, str]] = set()
+    for result in (results or {}).get("results", []):
+        if result.get("can_promote_to_final_issue") or result.get("judgment") != "cleared":
+            continue
+        source_rule = str((result.get("source_issue") or {}).get("rule_id") or "")
+        rule_ids = [str(item) for item in (result.get("supported_rule_ids") or [])]
+        if not rule_ids and source_rule:
+            rule_ids = [source_rule]
+        if not rule_ids:
+            rule_ids = [str(item) for item in (result.get("semantic_focus") or [])]
+        context = record_context_by_code.get(str(result.get("working_order_code") or ""))
+        for rule_id in rule_ids:
+            if rule_id == ABNORMAL_WITHOUT_EXPLANATION_RULE_ID or rule_id in EXCLUDED_RULE_IDS:
+                continue
+            if rule_id not in SEMANTIC_REMARK_RULE_IDS:
+                continue
+            item = _semantic_item(result, rule_id, context)
+            if item is None:
+                continue
+            key = _item_key(item)
+            if key in seen:
+                continue
+            seen.add(key)
+            excluded.append(
+                {
+                    **item,
+                    "semantic_exclusion": {
+                        "assessment": "cleared",
+                        "reason": result.get("conclusion"),
+                        "review_item_id": result.get("review_item_id"),
+                        "confidence": result.get("confidence"),
+                    },
+                }
+            )
+    return excluded
 
 
 def _should_exclude_issue(issue: dict[str, Any]) -> bool:

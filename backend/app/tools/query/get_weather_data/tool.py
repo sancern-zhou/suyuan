@@ -596,7 +596,8 @@ data_type="era5" 是历史兼容名称，不保证纯ERA5模型；数据来源�
             "warnings": warnings,
             **({"data_complete": True, "record_count": len(combined), "returned_records": len(combined),
                 "data_structure": weather_data_structure(len(combined), len(combined), False)} if data_type == "era5" else {}),
-            "data": combined,
+            # 全部城市未完成查询＝未获得任何结果：data 必须是 null（空数组会冒充"查了没数据"）
+            "data": combined if status != "failed" else None,
             "file_path": saved_file_path,
             "metadata": {
                 "schema_version": "v2.0",

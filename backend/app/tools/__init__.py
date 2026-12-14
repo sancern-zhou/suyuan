@@ -666,6 +666,12 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
         from app.tools.social.ask_user_question_tool import AskUserQuestionTool
         registry.register(AskUserQuestionTool(), priority=367)
 
+    # 场景工作台的通用视图控制：只服务带 work_item.view 的工作台对话轮次，
+    # 普通模式即使可见也不会产生命令（工具内部按可信运行上下文拒绝）。
+    with _loading_tool("workbench_view"):
+        from app.tools.workbench.view_tool import WorkbenchViewTool
+        registry.register(WorkbenchViewTool(), priority=368)
+
     # ========================================
     # Social Mode Tools（社交模式工具 - 呼吸式Agent）
     # ========================================

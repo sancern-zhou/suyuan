@@ -37,11 +37,11 @@ def test_missing_channel_renders_no_client_marker():
 
 def test_query_prompt_branches_chart_form_by_channel():
     prompt = build_query_prompt([])
-    # Web 契约句保留；App 端与专家模式一致，用 Python 直绘静态图
+    # 图表统一用 [[chart:已发布文件路径]] 原位呈现；App 端差异收敛到「客户端差异」节
     assert "问数绘图以 `execute_echarts_python`（ECharts 交互图）为主" in prompt
-    assert "App 端（client_channel 为 app）" in prompt
-    assert "`execute_python`（Matplotlib/Seaborn）绘制 PNG 静态图" in prompt
-    assert "不产出 ECharts 交互图资源" in prompt
+    assert "静态图和交互图都用 `[[chart:已发布文件路径]]`" in prompt
+    assert "App 端图表默认交付 PNG 静态图" in prompt
+    assert "`execute_python` 用于计算、数据整理和自定义静态图" in prompt
     assert "render_chart_to_image" not in prompt
 
 

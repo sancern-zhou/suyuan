@@ -1,7 +1,23 @@
+"""会话恢复与画板路由的结构契约（按源码标记断言）。
+
+2026-12 结构调整后：
+- 画板接口从 session_routes 迁到 app/boards/routes.py（/api/boards/**）；
+- 会话恢复不再输出 has_lazy_drawio_board 之类惰性标记，改为在服务端剥离
+  惰性产物（_strip_lazy_artifacts），并按权威 board 行回填画板身份
+  （_attach_drawio_board_summary）；
+- 画板版本错误按结构化的 404/409 返回（BoardVersionConflict /
+  BoardNotFound / BoardVersionNotFound），不再是 503 文本码。
+"""
+
 from pathlib import Path
 
 
-SESSION_ROUTES = (Path(__file__).resolve().parent / "session_routes.py").read_text(encoding="utf-8")
+_SESSION_API = Path(__file__).resolve().parent
+_ROUTES_FILE = _SESSION_API / "session_routes.py"
+_BOARDS_FILE = _SESSION_API.parent / "boards" / "routes.py"
+
+SESSION_ROUTES = _ROUTES_FILE.read_text(encoding="utf-8")
+BOARD_ROUTES = _BOARDS_FILE.read_text(encoding="utf-8")
 SESSION_MANAGER_DB = (
     Path(__file__).resolve().parents[1] / "agent/session/session_manager_db.py"
 ).read_text(encoding="utf-8")
@@ -51,19 +67,29 @@ def test_session_stats_use_database_aggregate():
     assert "list_sessions(limit=10000)" not in stats_method
 
 
-def test_lazy_restore_preserves_lightweight_session_metadata():
+def test_restore_strips_lazy_artifacts_and_hydrates_board_identity():
     restore_method = SESSION_ROUTES.split('@router.post("/{session_id}/restore")', 1)[1].split(
-        '@router.post("/auto-save")', 1
+        '@router.delete("/{session_id}")', 1
     )[0]
-    assert "has_lazy_drawio_board" in restore_method
-    assert "get_session_metadata" in restore_method
-    assert '@router.get("/{session_id}/drawio-board")' in SESSION_ROUTES
+    # 惰性产物在服务端剥离，不依赖前端读取标记
+    assert "_strip_lazy_artifacts(" in restore_method
+    # 画板身份按权威 board 行回填（board_id/current_version_id/has_draft）
+    assert "_attach_drawio_board_summary(" in restore_method
+    hydrate = SESSION_ROUTES.split("async def _attach_drawio_board_summary", 1)[1].split(
+        "def _strip_lazy_artifacts", 1
+    )[0]
+    assert '"artifact_kind": "drawio_board"' in hydrate
+    assert '"current_version_id": board.current_version_id' in hydrate
+    assert '"has_draft"' in hydrate
 
 
-def test_drawio_restore_surfaces_version_store_failures_instead_of_returning_empty_success():
-    drawio_method = SESSION_ROUTES.split('@router.get("/{session_id}/drawio-board")', 1)[1].split(
-        "def _sanitize_floats", 1
-    )[0]
-    assert "board_version_restore_failed" in drawio_method
-    assert "status_code=503" in drawio_method
-    assert "status_code=409" in drawio_method
+def test_board_versions_route_reports_structured_errors():
+    # 画板接口已迁至独立 boards 路由
+    assert '@router.put("/{board_id}/draft"' in BOARD_ROUTES
+    assert '@router.get("/{board_id}/versions"' in BOARD_ROUTES
+    assert "def _raise_version_error" in BOARD_ROUTES
+    raise_error = BOARD_ROUTES.split("def _raise_version_error", 1)[1].split("async def", 1)[0]
+    assert "status_code=409" in raise_error
+    assert "BoardVersionConflict" in raise_error
+    assert "status_code=404" in raise_error
+    assert "BoardNotFound" in raise_error

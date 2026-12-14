@@ -44,10 +44,14 @@ import {
   addPendingSteeringInput,
   applyPendingSteeringInputs,
   fallbackSteeringInputToQueue,
+  pickQueuedSendMode,
   promoteUnappliedSteeringInputsToQueue,
-  removePendingSteeringInput
+  rejectPendingSteeringInputs,
+  removePendingSteeringInput,
+  steeringWorkItemConflict
 } from './reactStoreSteering.js'
 import { getEventRunId, shouldApplyRunEvent } from './reactStoreRunOwnership.js'
+import { queueTargetChangeNotice, resolveDequeuedSend } from './steeringQueueFlow.js'
 import {
   createRunStreamTracker,
   endedWithoutTerminal,
@@ -1967,10 +1971,21 @@ export const useReactStore = defineStore('react', {
             const inputId = String(item?.input_id || '')
             const message = String(item?.message || '').trim()
             if (!message) continue
+            // 恢复路径同样保留提交时的目标与模式：按 input_id 找回原快照，
+            // 不能回落 assistant/null，否则跨模式发送且目标校验失效。
+            const pending = (targetState.pendingSteeringInputs || [])
+              .find(entry => entry?.id === inputId)
             const queued = fallbackSteeringInputToQueue(
               targetState,
               message,
-              inputId || `deferred_${Date.now()}`
+              inputId || `deferred_${Date.now()}`,
+              undefined,
+              {
+                agentMode: pending?.agentMode || targetState.mode || targetMode,
+                // 本地快照找不到（跨状态对象/断线/丢失 input_id）时，
+                // 用后端随 deferred 事件回传的提交时目标。
+                workItem: pending?.workItem || item?.work_item || null
+              }
             )
             if (queued) promoted += 1
           }
@@ -2162,6 +2177,22 @@ export const useReactStore = defineStore('react', {
         case 'message_stop': {
           // 原生 Anthropic 事件：消息结束
           console.log('[event:message_stop] Anthropic 消息结束')
+          break
+        }
+
+        case 'steering_rejected': {
+          // 排队项提交时的目标已失效：不注入当前轮，提示用户核对后重发。
+          const rejectedInputs = Array.isArray(data?.inputs) ? data.inputs : []
+          const rejectedCount = rejectPendingSteeringInputs(
+            targetState,
+            rejectedInputs,
+            data?.timestamp || new Date().toISOString()
+          )
+          console.log('[event:steering_rejected] 运行中补充未生效', {
+            count: rejectedCount,
+            reason: data?.reason
+          })
+          this._persistModeState(targetMode)
           break
         }
 
@@ -2857,7 +2888,7 @@ export const useReactStore = defineStore('react', {
           !hasStructuredSelection &&
           sessionState.sessionId
         ) {
-          await this.steerActiveAnalysis(query, sessionState)
+          await this.steerActiveAnalysis(query, sessionState, options.workItem || null)
           if (typeof onAccepted === 'function') onAccepted()
           return
         }
@@ -2893,6 +2924,19 @@ export const useReactStore = defineStore('react', {
       }
 
       if (!dequeuedInput && sessionState.pendingUserInputs?.length) {
+        // 用户发新消息会触发续发：先校验队首目标，失效则暂停且不取队首，
+        // 本次新消息（携带当前目标）照常发送，避免绕过 _sendQueuedItem。
+        const head = peekNextQueuedInput(sessionState)
+        const headPlan = head
+          ? resolveDequeuedSend(head, sessionState.workbenchWorkItem, actualMode)
+          : { action: 'send' }
+        if (headPlan.action === 'pause') {
+          sessionState.queuePaused = true
+          sessionState.queuePausedReason = 'work_item_changed'
+          sessionState.messages = sessionState.messages || []
+          sessionState.messages.push(queueTargetChangeNotice(headPlan.reason))
+          this._persistModeState(actualMode)
+        } else {
         // 用户主动发新消息视为继续交互：解除暂停（否则队首会被永久卡住）。
         if (sessionState.queuePaused) resumeQueuedInputs(sessionState)
         const next = queueIncomingBehindPendingAndTakeNext(sessionState, {
@@ -2915,15 +2959,8 @@ export const useReactStore = defineStore('react', {
         })
         if (typeof onAccepted === 'function') onAccepted()
         if (next) {
-          return await this.startAnalysis(next.query, {
-            ...next.options,
-            agentMode: next.options?.agentMode || actualMode,
-            dequeuedInput: true,
-            onAccepted: () => {
-              acknowledgeQueuedInput(sessionState, next.clientMessageId)
-              this._persistModeState(actualMode)
-            }
-          })
+          return await this._sendQueuedItem(sessionState, next, actualMode)
+        }
         }
       }
 
@@ -3183,17 +3220,19 @@ export const useReactStore = defineStore('react', {
       return { success: true, terminal: tracker.sawTerminal, streamLost: tracker.sawStreamLost }
     },
 
-    async steerActiveAnalysis(query, sessionState = this.currentState) {
+    async steerActiveAnalysis(query, sessionState = this.currentState, workItem = null) {
       const text = (query || '').trim()
       if (!text || !sessionState.sessionId) return
 
-      const steeringInputId = addPendingSteeringInput(sessionState, text)
+      const steeringInputId = addPendingSteeringInput(sessionState, text, undefined, workItem)
       sessionState.currentMessage = ''
       this._persistModeState(sessionState.mode || 'assistant')
 
       let accepted = false
       try {
-        const result = await agentAPI.steer(sessionState.sessionId, text, steeringInputId)
+        const result = await agentAPI.steer(
+          sessionState.sessionId, text, steeringInputId, workItem
+        )
         accepted = !!result.accepted
       } catch (error) {
         console.warn('[steerActiveAnalysis] 追加指令失败，已转入队列', error)
@@ -3202,10 +3241,36 @@ export const useReactStore = defineStore('react', {
       if (!accepted) {
         removePendingSteeringInput(sessionState, text, steeringInputId)
         freezeActiveAssistantOutput(sessionState, { reason: 'steering_fallback' }, contentToString)
-        fallbackSteeringInputToQueue(sessionState, text, steeringInputId)
+        fallbackSteeringInputToQueue(sessionState, text, steeringInputId, undefined, {
+          agentMode: sessionState.mode || 'assistant',
+          workItem: workItem || null
+        })
         this._persistModeState(sessionState.mode || 'assistant')
         console.warn('[steerActiveAnalysis] 后端没有可追加任务，已转入队列')
       }
+    },
+
+    /** 出队发送的唯一通道：目标校验 → 暂停或带目标/模式发送。 */
+    async _sendQueuedItem(sessionState, item, actualMode) {
+      const plan = resolveDequeuedSend(item, sessionState.workbenchWorkItem, actualMode)
+      if (plan.action === 'pause') {
+        sessionState.queuePaused = true
+        sessionState.queuePausedReason = 'work_item_changed'
+        sessionState.messages = sessionState.messages || []
+        sessionState.messages.push(queueTargetChangeNotice(plan.reason))
+        this._persistModeState(actualMode)
+        return false
+      }
+      await this.startAnalysis(item.query, {
+        ...item.options,
+        agentMode: plan.mode,
+        dequeuedInput: true,
+        onAccepted: () => {
+          acknowledgeQueuedInput(sessionState, item.clientMessageId)
+          this._persistModeState(actualMode)
+        }
+      })
+      return true
     },
 
     async _runNextQueuedInput(sessionState, actualMode) {
@@ -3215,18 +3280,10 @@ export const useReactStore = defineStore('react', {
       if (!next) return
 
       console.log('[runNextQueuedInput] 开始处理排队输入', {
-        mode: actualMode,
+        mode: resolveDequeuedSend(next, sessionState.workbenchWorkItem, actualMode).mode,
         remaining: sessionState.pendingUserInputs.length
       })
-      await this.startAnalysis(next.query, {
-        ...next.options,
-        agentMode: next.options?.agentMode || actualMode,
-        dequeuedInput: true,
-        onAccepted: () => {
-          acknowledgeQueuedInput(sessionState, next.clientMessageId)
-          this._persistModeState(actualMode)
-        }
-      })
+      await this._sendQueuedItem(sessionState, next, actualMode)
     },
 
     /** 删除队列中的一条待发送消息（面板「删除」）。 */
@@ -3259,8 +3316,20 @@ export const useReactStore = defineStore('react', {
       const index = (targetState.pendingUserInputs || [])
         .findIndex(item => item?.clientMessageId === clientMessageId)
       if (index === -1) return false
-      const mode = targetState.pendingUserInputs[index]?.options?.agentMode ||
+      const queuedItem = targetState.pendingUserInputs[index]
+      const plan = resolveDequeuedSend(
+        queuedItem, targetState.workbenchWorkItem,
         targetState.mode || this.currentMode
+      )
+      if (plan.action === 'pause') {
+        targetState.queuePaused = true
+        targetState.queuePausedReason = 'work_item_changed'
+        targetState.messages = targetState.messages || []
+        targetState.messages.push(queueTargetChangeNotice(plan.reason))
+        this._persistModeState(targetState.mode || this.currentMode)
+        return false
+      }
+      const mode = plan.mode
 
       if (targetState.isAnalyzing && targetState.sessionId && isSteerableMode(mode)) {
         const [item] = targetState.pendingUserInputs.splice(index, 1)
@@ -3271,7 +3340,9 @@ export const useReactStore = defineStore('react', {
           ))
         }
         this._persistModeState(mode)
-        await this.steerActiveAnalysis(item.query, targetState)
+        await this.steerActiveAnalysis(
+          item.query, targetState, item.options?.workItem || null
+        )
         return true
       }
 

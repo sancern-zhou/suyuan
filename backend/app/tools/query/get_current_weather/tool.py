@@ -120,13 +120,12 @@ class GetCurrentWeatherTool(LLMTool):
                 error=str(e),
                 exc_info=True
             )
-            # 返回 UDF v2.0 错误格式
             from app.schemas.unified import UnifiedData, DataType, DataStatus, DataMetadata
             return UnifiedData(
                 status=DataStatus.FAILED,
                 success=False,
                 error=str(e),
-                data=[],
+                data=None,
                 metadata=DataMetadata(
                     data_type=DataType.WEATHER,
                     schema_version="v2.0",  # ✅ UDF v2.0 标记
@@ -162,6 +161,35 @@ class GetCurrentWeatherTool(LLMTool):
         import math
 
         current = weather_data.get("current", {})
+
+        # 上游 200 但缺 current 数据（HTTP 200 的空响应/异常响应）不是零行：
+        # 按"无法解释的响应"报 failed，绝不用 NaN 填满字段后宣称成功
+        if not current or current.get("temperature_2m") is None:
+            logger.warning(
+                "current_weather_missing_current",
+                lat=lat,
+                lon=lon,
+                response_keys=list(weather_data.keys()) if isinstance(weather_data, dict) else type(weather_data).__name__,
+            )
+            return UnifiedData(
+                status=DataStatus.FAILED,
+                success=False,
+                error="上游响应缺少 current 实时数据",
+                data=None,
+                metadata=DataMetadata(
+                    data_type=DataType.WEATHER,
+                    schema_version="v2.0",
+                    lat=lat,
+                    lon=lon,
+                    source="Open-Meteo Current Weather API",
+                    scenario="current_weather_query",
+                    generator="get_current_weather"
+                ),
+                summary=(
+                    f"上游未返回 {location_name or f'({lat}, {lon})'} 的 current 实时数据，"
+                    "本次无法获取当前天气（响应结构无法解释）"
+                ),
+            ).dict()
 
         # 构建UnifiedDataRecord，处理None值
         def safe_float(value):

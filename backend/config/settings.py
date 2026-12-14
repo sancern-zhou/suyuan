@@ -986,6 +986,16 @@ class Settings(BaseSettings):
         ge=60,
         description="TTL for active-run steering metadata and pending inputs",
     )
+    workbench_view_receipt_redis_prefix: str = Field(
+        default="suyuan:agent:workbench-view",
+        description="Redis key prefix for same-turn workbench view receipts",
+    )
+    workbench_view_receipt_timeout_seconds: float = Field(
+        default=5.0,
+        ge=0.0,
+        le=30.0,
+        description="Default wait for a browser workbench view receipt before the next model call",
+    )
     agent_escalation_timeout_seconds: float = Field(
         default=600.0,
         ge=5,

@@ -1,5 +1,5 @@
 <template>
-  <section :class="['workbench', { 'is-dragging': dragging }]" aria-label="工作台">
+  <section :class="['workbench', { 'is-dragging': dragging }]" aria-label="工作台" data-workbench-active>
     <!-- chrome: 'compact'（场景定义）不渲染工作台标题行与工作项工具行：
          这两行约 100px，审核工作台把首屏整段留给时间线；工作项的身份与状态由场景面板自己展示，
          队列侧栏仍在（换条、筛选都在队列里），附属材料页签由场景面板动作打开 -->

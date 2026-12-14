@@ -301,3 +301,16 @@ test('布局按工作台记忆', () => {
   assert.equal(second.layout.queueWidth, LAYOUT_DEFAULTS.queueWidth)
   assert.equal(JSON.parse(store.get('workbench.layout.v1.layout-demo')).queueWidth, LAYOUT_DEFAULTS.queueWidth)
 })
+
+
+test('cross-stage filters and a specific stage replace one another', async () => {
+  const wb = createWorkbench({ queue: {
+    filters: [{ key: 'exceptions', resetStage: true }],
+    fetch: async () => ({ items: [] })
+  } })
+  await wb.setStageFilter('done')
+  await wb.setFilters({ exceptions: 'blocked' })
+  assert.equal(wb.stageFilter, '')
+  await wb.setStageFilter('working')
+  assert.equal(wb.filters.exceptions, '')
+})

@@ -42,3 +42,23 @@ export const compareReport = () => request('/report/compare')
 export const listRuns = () => request('/runs')
 export const getAssessment = (sessionId, runId) => request(`/runs/assessment?${runQuery(sessionId, runId)}`)
 export const getSteps = (sessionId, runId, paging = {}) => request(`/runs/steps?${stepsQuery(sessionId, runId, paging)}`)
+
+// 冻结数据集：预览不落盘；确认时携带 preview_hash 校验证据未变；读取只返回已保存内容。
+export const previewTrajectoryDataset = (name, runs) =>
+  request('/datasets/preview', json({ name, runs }))
+export const createTrajectoryDataset = (name, runs, previewHash) =>
+  request('/datasets', json({ name, runs, preview_hash: previewHash }))
+export const getTrajectoryDataset = datasetId =>
+  request(`/datasets/${encodeURIComponent(datasetId)}`)
+
+// 诊断复评实验：复用共享评测队列；评分器固定为服务端内置版本。
+export const listExperimentEvaluators = () => request('/experiments/evaluators')
+export const submitExperiment = (datasetId, evaluator) =>
+  request('/experiments', json({ dataset_id: datasetId, evaluator }))
+export const listExperiments = ({ offset = 0, limit = 10 } = {}) =>
+  request(`/experiments?offset=${encodeURIComponent(offset)}&limit=${encodeURIComponent(limit)}`)
+export const getExperiment = jobId => request(`/experiments/${encodeURIComponent(jobId)}`)
+export const cancelExperiment = jobId =>
+  request(`/experiments/${encodeURIComponent(jobId)}/cancel`, { method: 'POST' })
+export const compareExperiments = (baselineJobId, candidateJobId) =>
+  request('/experiments/compare', json({ baseline_job_id: baselineJobId, candidate_job_id: candidateJobId }))
