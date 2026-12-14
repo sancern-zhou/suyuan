@@ -2118,8 +2118,12 @@ async def submit_workbench_view_receipt(
         def _matches(sent, registered):
             return bool(sent) and str(sent) == str(registered)
 
+        # revision 有默认值 0，必须确认客户端确实提交了该字段，
+        # 否则“省略 revision”会被默认值冒充成合法绑定。
+        revision_submitted = "revision" in request.model_fields_set
         binding_ok = (
             _matches(request.instance, pending.instance)
+            and revision_submitted
             and isinstance(request.revision, int) and request.revision == pending.revision
             and _matches(request.version, pending.version)
         )

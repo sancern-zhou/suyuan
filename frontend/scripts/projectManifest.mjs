@@ -328,6 +328,9 @@ export function loadProjectBuildConfig({ projectId, repoRoot }) {
       features: manifest.frontend?.features ?? {},
       agentModes,
       defaultAgentMode,
+      // 工作台专用模式（backend.admin_workbench_modes 的键）：前端据此区分
+      // “工作台会话必须带目标快照”与普通助手兼容路径，不硬编码项目名称。
+      workbenchModes: Object.keys(manifest.backend?.admin_workbench_modes || {}),
       steerableFollowupModes,
       agentModeOverrides: normalizeAgentModeOverrides(manifest.frontend?.agent_mode_overrides),
       agentSceneOverrides: normalizeAgentSceneOverrides(manifest.frontend?.agent_scene_overrides),
