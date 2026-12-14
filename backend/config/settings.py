@@ -836,6 +836,12 @@ class Settings(BaseSettings):
         ge=60,
         description="Wall-clock guard for detached agent runs; the run is interrupted when exceeded",
     )
+    agent_question_timeout_seconds: int = Field(
+        default=300,
+        ge=1,
+        le=1800,
+        description="How long an opted-in workbench run waits for a structured answer",
+    )
     llm_request_timeout_seconds: float = Field(
         default=180.0,
         description="Timeout in seconds for LLM provider requests"
@@ -985,6 +991,16 @@ class Settings(BaseSettings):
         default=7200,
         ge=60,
         description="TTL for active-run steering metadata and pending inputs",
+    )
+    workbench_view_receipt_redis_prefix: str = Field(
+        default="suyuan:agent:workbench-view",
+        description="Redis key prefix for same-turn workbench view receipts",
+    )
+    workbench_view_receipt_timeout_seconds: float = Field(
+        default=5.0,
+        ge=0.0,
+        le=30.0,
+        description="Default wait for a browser workbench view receipt before the next model call",
     )
     agent_escalation_timeout_seconds: float = Field(
         default=600.0,

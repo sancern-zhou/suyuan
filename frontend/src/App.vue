@@ -16,6 +16,10 @@ onBeforeUnmount(stop)
 </script>
 
 <style lang="scss">
+#app:has([data-workbench-active]) > .assistant-floating-host {
+  display: none;
+}
+
 #app {
   min-height: 100vh;
   background: var(--bg-hover);

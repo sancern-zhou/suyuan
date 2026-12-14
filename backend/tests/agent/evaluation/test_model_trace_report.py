@@ -223,6 +223,45 @@ def test_tool_error_rate_per_month_uses_unique_tool_calls(tmp_path):
     }
 
 
+def test_report_separates_declared_result_status_from_runtime_error_flag(tmp_path):
+    store = ModelTrajectoryStore(directory=tmp_path)
+    results = [
+        ("legacy-empty", {"status": "empty", "success": False, "data": []}, True),
+        ("valid-empty", {"status": "empty", "success": True, "data": []}, False),
+        ("failure", {"status": "failed", "success": False, "data": None}, True),
+        ("partial", {"status": "partial", "success": True}, False),
+        ("zero", {"status": "success", "success": True, "data": [{"count": 0}]}, False),
+        ("created", {"status": "created", "success": True}, False),
+        ("legacy", "legacy result", False),
+    ]
+    _write_call(store, "session", "issued", response={
+        "content": [_tool_use(call_id, "query", {}) for call_id, _, _ in results]
+        + [_tool_use("no-result", "query", {})],
+    })
+    messages = [
+        _tool_result(call_id, json.dumps(value), is_error=marked)
+        for call_id, value, marked in results
+    ]
+    _write_call(store, "session", "result", messages=messages)
+    _write_call(store, "session", "resent", messages=messages + [
+        _tool_result("legacy", '{"status":"empty"}'),
+        _tool_result("legacy", '{"status":"success"}'),
+    ])
+
+    tools = build_report(store)["tool_calls"]
+    assert tools["unique"] == 8
+    assert tools["errors"] == 2
+    assert tools["by_result_status"] == {
+        "conflicting": {"calls": 1, "error_flags": 0},
+        "created": {"calls": 1, "error_flags": 0},
+        "empty": {"calls": 2, "error_flags": 1},
+        "failed": {"calls": 1, "error_flags": 1},
+        "missing": {"calls": 1, "error_flags": 0},
+        "partial": {"calls": 1, "error_flags": 0},
+        "success": {"calls": 1, "error_flags": 0},
+    }
+
+
 def test_repeated_identical_tool_calls_within_one_run_are_flagged(tmp_path):
     store = ModelTrajectoryStore(directory=tmp_path)
     same_input = {"path": "report.md"}
@@ -460,7 +499,7 @@ def test_cli_main_writes_report(tmp_path):
     output = tmp_path / "report.json"
     assert model_trace_report.main(["--store-dir", str(store_dir), "--output", str(output)]) == 0
     report = json.loads(output.read_text(encoding="utf-8"))
-    assert report["evaluator"] == {"name": "model_trace_report", "version": "2", "method": "code"}
+    assert report["evaluator"] == {"name": "model_trace_report", "version": "3", "method": "code"}
     assert report["overview"]["model_calls"] == 1
     assert report["scan_seconds"] >= 0
     assert not list(tmp_path.glob("*.tmp"))  # 临时文件已让位给完整报告
@@ -693,3 +732,37 @@ def test_missing_store_directory_is_empty_report(tmp_path):
     assert report["overview"]["model_calls"] == 0
     assert report["tool_calls"]["unique"] == 0
     assert report["monthly"] == {}
+
+
+def test_sample_04_result_state_counts_are_rebuilt_from_fields(tmp_path):
+    """样本 04 的 110 条观测 / 47 条错误标记按脱敏字段重建（模拟，不读现场库）。"""
+    store = ModelTrajectoryStore(directory=tmp_path)
+    counts = {"success": 39, "empty": 36, "created": 22, "failed": 11, "partial": 2}
+    results = []
+    number = 0
+    for status, count in counts.items():
+        for _ in range(count):
+            call_id = f"sample4-{number}"
+            results.append((call_id, status, status in {"empty", "failed"}))
+            number += 1
+    _write_call(store, "sample-04", "issued", response={
+        "content": [_tool_use(call_id, "query", {}) for call_id, _, _ in results],
+    })
+    messages = [
+        _tool_result(call_id, json.dumps({"status": status, "success": status != "failed"}),
+                     is_error=is_error)
+        for call_id, status, is_error in results
+    ]
+    _write_call(store, "sample-04", "results", messages=messages)
+
+    report = build_report(store)
+    tool_calls = report["tool_calls"]
+    assert tool_calls["unique"] == 110
+    assert tool_calls["errors"] == 47
+    assert tool_calls["by_result_status"] == {
+        "created": {"calls": 22, "error_flags": 0},
+        "empty": {"calls": 36, "error_flags": 36},
+        "failed": {"calls": 11, "error_flags": 11},
+        "partial": {"calls": 2, "error_flags": 0},
+        "success": {"calls": 39, "error_flags": 0},
+    }

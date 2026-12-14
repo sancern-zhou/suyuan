@@ -30,9 +30,13 @@ export function toWorkItemContext(definition, item) {
     stage: item.stage,
     decision: item.decision
   }
-  return Object.fromEntries(
+  const context = Object.fromEntries(
     Object.entries(facts).map(([key, value]) => [key, clip(value, WORK_ITEM_LIMITS[key])]).filter(([, value]) => value)
   )
+  if (Number.isSafeInteger(item.reviewVersion) && item.reviewVersion > 0) {
+    context.review_version = item.reviewVersion
+  }
+  return context
 }
 
 // 与助手浮窗同一口径（stores/assistantFloating.js）：先取该模式的当前会话状态，没有会话时取模式级的草稿状态。

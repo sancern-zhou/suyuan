@@ -65,6 +65,9 @@ class FrontendManifest(StrictModel):
     features: dict[str, bool] = Field(default_factory=dict)
     agent_modes: list[str] = Field(default_factory=list)
     default_agent_mode: str | None = None
+    # 前端「运行中发送」可按引导投递的场景模式；仅供前端烘焙消费，后端透传。
+    # 非共享默认（assistant/office）的模式须同时在 backend.steerable_modes 声明。
+    steerable_followup_modes: list[str] = Field(default_factory=list)
     agent_mode_overrides: dict[str, dict[str, Any]] = Field(default_factory=dict)
     agent_platform_layout: Literal["scenes", "environment-grid"] = "scenes"
     coordinator: CoordinatorManifest | None = None
@@ -78,11 +81,18 @@ class FrontendManifest(StrictModel):
     _unique_agent_modes = field_validator("agent_modes")(unique)
     _unique_agent_scenes = field_validator("agent_scenes")(unique)
     _unique_sidebar_agent_modes = field_validator("sidebar_agent_modes")(unique)
+    _unique_steerable_followup_modes = field_validator("steerable_followup_modes")(unique)
     _valid_agent_mode_overrides = field_validator("agent_mode_overrides")(valid_identifier_map)
     _valid_agent_scene_overrides = field_validator("agent_scene_overrides")(valid_identifier_map)
 
     @model_validator(mode="after")
     def validate_default_agent_mode(self):
+        if self.steerable_followup_modes and self.agent_modes:
+            unknown = set(self.steerable_followup_modes) - set(self.agent_modes)
+            if unknown:
+                raise ValueError(
+                    f"steerable_followup_modes must be declared in agent_modes: {sorted(unknown)}"
+                )
         if self.default_agent_mode is None:
             return self
         validate_identifier(self.default_agent_mode)
@@ -292,7 +302,19 @@ class PluginsManifest(StrictModel):
         return self
 
 
+class WorkbenchBinding(StrictModel):
+    workbench_id: str = Field(min_length=1, max_length=64)
+    kind: str = Field(min_length=1, max_length=32)
+
+
 class BackendManifest(StrictModel):
+    admin_workbench_modes: dict[str, WorkbenchBinding] = Field(default_factory=dict)
+    # 项目声明可把运行中补充输入注入当前轮（引导）的模式，叠加在共享默认
+    # （assistant/office）之上。未声明 = 行为与原先完全一致。
+    steerable_modes: list[str] = Field(default_factory=list)
+    # 项目声明允许向用户提出结构化问题的场景模式（叠加在共享
+    # INTERACTIVE_QUESTION_MODES 之上）。ask_user_question 自身仍拒绝无人值守上下文。
+    interactive_question_modes: list[str] = Field(default_factory=list)
     tools: list[str] = Field(default_factory=list)
     disabled_tools: list[str] = Field(default_factory=list)
     # ``None`` preserves the shared legacy directories/registrations.  An
@@ -456,6 +478,16 @@ class ProjectManifest(StrictModel):
     def validate_internal_workflow_modes(self):
         if set(self.frontend.agent_modes) & set(self.backend.agent_workflow_modes):
             raise ValueError("internal workflow children cannot be frontend modes")
+        extra = {
+            mode for mode in self.frontend.steerable_followup_modes
+            if mode not in {"assistant", "office"}
+        }
+        undeclared = extra - set(self.backend.steerable_modes)
+        if undeclared:
+            raise ValueError(
+                "frontend.steerable_followup_modes must match backend.steerable_modes: "
+                f"{sorted(undeclared)}"
+            )
         return self
 
 
