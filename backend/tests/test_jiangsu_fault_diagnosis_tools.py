@@ -629,7 +629,7 @@ async def test_fault_work_order_detail_locates_downloads_attachments_and_returns
     )
     monkeypatch.setattr(
         "app.tools.jiangsu.fault_diagnosis._fault_attachment_output_dir",
-        lambda raw_resource_path, order_code: attachment_dir,
+        lambda raw_resource_path, order_code, *, session_output_dir=None: attachment_dir,
     )
     context = _FaultOrderContext()
     result = await JiangsuFaultWorkOrderDetailTool().execute(
@@ -1098,7 +1098,7 @@ async def test_review_evidence_resolves_from_working_order_code(monkeypatch, tmp
         assert path.endswith("DownFile")
         return b"fake-image-bytes", "image/jpeg"
 
-    def fake_output_dir(raw_resource_path, order_code):
+    def fake_output_dir(raw_resource_path, order_code, *, session_output_dir=None):
         folder = tmp_path / "attachments"
         folder.mkdir(parents=True, exist_ok=True)
         return folder
