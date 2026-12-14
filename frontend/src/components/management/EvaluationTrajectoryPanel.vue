@@ -53,7 +53,7 @@
         </div>
         <div class="stat" :class="{ warn: toolCalls.error_rate >= 0.1 }">
           <span class="stat-value">{{ pct(toolCalls.error_rate) }}</span>
-          <span class="stat-label">工具失败率 · {{ num(toolCalls.errors) }} / {{ num(toolCalls.unique) }}</span>
+          <span class="stat-label">工具错误标记率 · {{ num(toolCalls.errors) }} / {{ num(toolCalls.unique) }}</span>
         </div>
         <div class="stat">
           <span class="stat-value">{{ num(repeats.redundant_total) }}</span>
@@ -91,7 +91,7 @@
         <div>
           <h3 class="section-title">逐月趋势</h3>
           <table class="table">
-            <thead><tr><th>月份</th><th class="num">模型调用</th><th class="num">工具调用</th><th class="num">失败</th><th class="num">失败率</th></tr></thead>
+            <thead><tr><th>月份</th><th class="num">模型调用</th><th class="num">工具调用</th><th class="num">错误标记</th><th class="num">标记率</th></tr></thead>
             <tbody>
               <tr v-for="row in monthly" :key="row.month">
                 <td>{{ row.month }}</td>
@@ -103,9 +103,23 @@
             </tbody>
           </table>
 
-          <h3 class="section-title">工具失败排行</h3>
+          <template v-if="toolCalls.by_result_status">
+            <h3 class="section-title">工具结果状态</h3>
+            <table class="table">
+              <thead><tr><th>结果声明</th><th class="num">调用</th><th class="num">带错误标记</th></tr></thead>
+              <tbody>
+                <tr v-for="[status, row] in Object.entries(toolCalls.by_result_status)" :key="status">
+                  <td>{{ resultStatusLabels[status] || status }}</td>
+                  <td class="num">{{ num(row.calls) }}</td>
+                  <td class="num">{{ num(row.error_flags) }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </template>
+
+          <h3 class="section-title">工具错误标记排行</h3>
           <table class="table">
-            <thead><tr><th>工具</th><th class="num">调用</th><th class="num">失败</th><th class="num">失败率</th><th class="num">无结果</th></tr></thead>
+            <thead><tr><th>工具</th><th class="num">调用</th><th class="num">错误标记</th><th class="num">标记率</th><th class="num">无结果</th></tr></thead>
             <tbody>
               <tr v-for="[name, row] in topFailingTools" :key="name">
                 <td class="mono">{{ name }}</td>
@@ -166,7 +180,7 @@
         </div>
 
         <div>
-          <h3 class="section-title">失败根因<span class="hint">按错误说明归并（数字归一为 N）；点一行可筛出涉及的运行</span></h3>
+          <h3 class="section-title">错误标记归类<span class="hint">按错误说明归并（数字归一为 N）；点一行可筛出涉及的运行</span></h3>
           <table class="table causes">
             <thead><tr><th class="num">次数</th><th>根因</th><th>涉及工具</th><th class="num">运行</th><th>首次 ~ 最近</th><th>逐月</th><th>状态</th></tr></thead>
             <tbody>
@@ -234,7 +248,7 @@
                 </tr>
               </tbody>
             </table>
-            <p v-if="!comparison.causes.length" class="empty-hint">两份报告的失败根因次数没有变化。</p>
+            <p v-if="!comparison.causes.length" class="empty-hint">两份报告的错误标记分类计数一致。</p>
           </div>
         </div>
       </template>
@@ -244,7 +258,7 @@
     <template v-if="runs.length">
       <div class="toolbar">
         <select v-model="sortKey" class="select">
-          <option value="tool_errors">按失败工具调用</option>
+          <option value="tool_errors">按工具错误标记数</option>
           <option value="redundant_calls">按重复调用</option>
           <option value="max_context_chars">按最大上下文</option>
           <option value="last_call">按时间</option>
@@ -262,7 +276,7 @@
         <span class="muted">{{ num(rankedRuns.length) }} / {{ num(runs.length) }} 个运行 · 每个运行保留最近 10 条失败证据</span>
       </div>
       <table class="table">
-        <thead><tr><th>时间</th><th>会话 / 运行</th><th>来源</th><th class="num">模型调用</th><th class="num">工具调用</th><th class="num">失败</th>
+        <thead><tr><th>时间</th><th>会话 / 运行</th><th>来源</th><th class="num">模型调用</th><th class="num">工具调用</th><th class="num">错误标记</th>
             <th class="num">重复</th><th class="num">最大上下文</th><th>主要失败原因</th><th></th></tr></thead>
         <tbody>
           <tr v-for="run in rankedRuns" :key="runKey(run)" :class="{ active: isSelected(run) }">
@@ -300,7 +314,7 @@
 
       <div v-if="entry" class="stat-row">
         <div class="stat"><span class="stat-value">{{ num(entry.model_calls) }}</span><span class="stat-label">模型调用 · {{ num(entry.model_failures) }} 次失败</span></div>
-        <div class="stat" :class="{ warn: entry.tool_errors }"><span class="stat-value">{{ num(entry.tool_errors) }}</span><span class="stat-label">失败的工具调用 / 共 {{ num(entry.tool_calls) }}</span></div>
+        <div class="stat" :class="{ warn: entry.tool_errors }"><span class="stat-value">{{ num(entry.tool_errors) }}</span><span class="stat-label">带错误标记的工具调用 / 共 {{ num(entry.tool_calls) }}</span></div>
         <div class="stat"><span class="stat-value">{{ num(entry.redundant_calls) }}</span><span class="stat-label">重复调用</span></div>
         <div class="stat"><span class="stat-value">{{ chars(entry.max_context_chars) }}</span><span class="stat-label">最大上下文 · 非文本 {{ chars(entry.max_multimodal_chars) }}</span></div>
         <div class="stat"><span class="stat-value">{{ seconds(entry.duration_ms) }}</span><span class="stat-label">模型耗时累计</span></div>
@@ -308,7 +322,7 @@
       <p v-else class="muted">该运行不在当前报告范围内，只显示上下文轨迹诊断。</p>
 
       <template v-if="entry">
-        <h4 class="sub-title">失败的工具调用</h4>
+        <h4 class="sub-title">带错误标记的工具调用</h4>
         <table v-if="entry.failures.length" class="table">
           <thead><tr><th>时间</th><th>工具</th><th>原因</th><th>参数片段</th></tr></thead>
           <tbody>
@@ -320,7 +334,7 @@
             </tr>
           </tbody>
         </table>
-        <p v-else class="muted">没有失败的工具调用。</p>
+        <p v-else class="muted">没有带错误标记的工具调用。</p>
 
         <template v-if="entry.repeats.length">
           <h4 class="sub-title">重复调用</h4>
@@ -405,19 +419,60 @@
         <template v-if="summary.child_runs.length">
           <h4 class="sub-title">子运行<span class="hint">委派出去的子代理与工作流节点，各有自己的调用轨迹</span></h4>
           <table class="table">
-            <thead><tr><th>运行</th><th class="num">模型调用</th><th>父运行</th><th>发起委派的调用</th><th></th></tr></thead>
+            <thead><tr><th>运行</th><th class="num">模型调用</th><th>父运行</th><th>发起委派的调用</th><th>工作流 / 节点</th><th>关联</th><th></th></tr></thead>
             <tbody>
               <tr v-for="child in summary.child_runs" :key="runKey(child)">
                 <td class="mono break">{{ child.run_id }}</td>
                 <td class="num">{{ num(child.model_calls) }}</td>
                 <td class="mono muted">{{ child.parent_run_id || '—' }}</td>
                 <td class="mono muted">{{ child.parent_tool_call_id || '—' }}</td>
+                <td class="mono muted">{{ child.workflow ? `${child.workflow.workflow_id} / ${child.workflow.task_id}` : '—' }}</td>
+                <td>
+                  <span :class="['tag', associationTag(child.association)]">{{ associationLabel(child.association) }}</span>
+                  <span v-if="associationReason(child.association)" class="muted"> · {{ associationReason(child.association) }}</span>
+                </td>
                 <td><button type="button" class="link" @click="openChild(child)">诊断</button></td>
               </tr>
             </tbody>
           </table>
           <p v-if="summary.child_runs_truncated" class="muted">只列出前 {{ num(summary.child_runs.length) }} 个子运行。</p>
         </template>
+
+        <template v-if="workflowNodes.length">
+          <h4 class="sub-title">工作流节点<span class="hint">外层执行状态与内层结果声明分列；关联缺口按证据展示</span></h4>
+          <table class="table">
+            <thead><tr><th>工作流 / 节点</th><th>尝试</th><th>执行状态</th><th>结果声明</th><th>子运行</th><th class="num">模型调用</th><th>关联</th><th></th></tr></thead>
+            <tbody>
+              <tr v-for="node in workflowNodes" :key="`${node.workflow_id}|${node.task_id}`">
+                <td class="mono break">
+                  {{ node.workflow_id }} / {{ node.task_id }}
+                  <span v-if="node.target_mode" class="muted"> · {{ node.target_mode }}</span>
+                </td>
+                <td class="num muted">{{ node.attempts && node.attempts.length ? node.attempts.join(', ') : '—' }}</td>
+                <td><span :class="['tag', node.execution_status === 'failed' ? 'warn' : 'soft']">{{ executionLabel(node.execution_status) }}</span></td>
+                <td>{{ node.result_status ? (resultStatusLabels[node.result_status] || node.result_status) : '未记录' }}</td>
+                <td class="mono muted wrap">{{ nodeRunText(node) }}</td>
+                <td class="num">{{ node.model_calls === null || node.model_calls === undefined ? '—' : num(node.model_calls) }}</td>
+                <td>
+                  <span :class="['tag', associationTag(node.association)]">{{ associationLabel(node.association) }}</span>
+                  <span v-if="associationReason(node.association)" class="muted"> · {{ associationReason(node.association) }}</span>
+                </td>
+                <td>
+                  <button v-if="nodeChildRun(node)" type="button" class="link" @click="openChild(nodeChildRun(node))">诊断</button>
+                  <span v-else class="muted">—</span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </template>
+        <p v-for="workflow in summary.workflows" :key="workflow.workflow_id" class="muted">
+          工作流 {{ workflow.workflow_id }}：可归属 {{ num(workflow.model_calls.attributable) }} 次模型调用；
+          无法归属 {{ num(workflow.model_calls.unresolved) }}；范围外 {{ num(workflow.model_calls.out_of_scope) }}。
+        </p>
+        <p v-if="workflowScanIncomplete" class="muted">
+          工作流扫描不完整：读入 {{ num(summary.workflow_scan?.files_read) }} 份，不可读 {{ num(summary.workflow_scan?.unreadable_files) }}，
+          超大跳过 {{ num(summary.workflow_scan?.skipped_oversized_files) }}<span v-if="summary.workflow_scan?.truncated">，列表已截断</span>。
+        </p>
 
         <table class="table">
           <thead><tr><th class="num">迭代</th><th>时间</th><th class="num">耗时</th><th>状态</th><th class="num">模型调用</th><th>工具调用</th><th class="num">上下文估算 token</th><th>检查</th><th>交付</th></tr></thead>
@@ -470,6 +525,34 @@ const COMPOSITION = [
 const BUCKETS = ['<50K', '50-150K', '150-400K', '≥400K']
 const SOURCE_LABELS = { main: '主对话', subagent: '子代理', compact: '压缩整理' }
 const STATUS_LABELS = { completed: '完成', cancelled: '已取消', failed: '失败', interrupted: '中断', running: '运行中', unknown: '未知' }
+const EXECUTION_LABELS = {
+  succeeded: '成功', failed: '失败', cancelled: '已取消', blocked: '被阻断',
+  pending: '待执行', running: '运行中', unknown: '未知'
+}
+const ASSOCIATION_LABELS = {
+  linked: '已关联', session_only: '仅关联会话', unknown: '关联未知', conflict: '关联冲突'
+}
+const ASSOCIATION_REASONS = {
+  workflow_parent_not_recorded: '工作流未记录父运行',
+  parent_tool_call_not_recorded: '未记录发起工具调用',
+  parent_tool_call_not_in_run: '父工具调用不在该运行步骤中',
+  node_has_multiple_sessions: '同一节点出现多个子会话',
+  node_attempt_sessions_conflict: '同一次尝试出现多个子会话',
+  node_run_not_recorded: '节点未记录子运行，按唯一会话匹配',
+  multiple_runs_in_session: '同一子会话有多次运行，无法归属到具体一次',
+  node_child_not_recorded: '节点未记录子会话',
+  run_claimed_by_multiple_nodes: '同一子运行被多个节点引用',
+  run_claimed_by_multiple_workflows: '同一子运行被多个工作流引用，且证据矛盾无法裁决',
+  run_claimed_by_another_workflow: '该子运行归属另一工作流',
+  parent_call_evidence_conflict: '子运行记录的父调用不属于本工作流，已排除归属',
+  parent_run_not_scanned: '父运行不在本次扫描范围',
+  partial_parent_ids: '父运行与发起调用只记录了一部分',
+  child_run_not_recorded_on_delegation: '委派记录未回写子运行，仅按会话关联',
+  multiple_delegations_share_session: '多次委派共用同一子会话',
+  parent_session_only: '只有父会话记录',
+  parent_not_recorded: '未记录父运行',
+  run_is_own_parent: '子运行指向自身为父运行',
+}
 const CHECK_LABELS = { pass: '通过', fail: '未通过', unknown: '无法判定' }
 const CHECK_NAMES = {
   model_call_link: '模型调用关联',
@@ -539,10 +622,20 @@ const running = computed(() => job.value?.state === 'running')
 const overview = computed(() => report.value?.overview || {})
 const composition = computed(() => report.value?.context_composition || { share: {} })
 const toolCalls = computed(() => report.value?.tool_calls || {})
+const resultStatusLabels = {
+  success: '成功', empty: '空结果', partial: '部分结果', failed: '失败', created: '已创建',
+  cancelled: '已取消', missing: '未记录结果', unknown: '状态未知', conflicting: '状态冲突',
+}
 const repeats = computed(() => toolCalls.value.repeated_calls || {})
 const usage = computed(() => report.value?.usage_reporting || {})
 const causes = computed(() => toolCalls.value.failure_causes || [])
 const summary = computed(() => assessment.value?.summary || null)
+const workflowNodes = computed(() => (summary.value?.workflows || []).flatMap(workflow =>
+  (workflow.nodes || []).map(node => ({ ...node, workflow_id: workflow.workflow_id }))))
+const workflowScanIncomplete = computed(() => {
+  const scan = summary.value?.workflow_scan
+  return Boolean(scan && (scan.unreadable_files || scan.skipped_oversized_files || scan.truncated))
+})
 const entry = computed(() => runs.value.find(run => selected.value && runKey(run) === runKey(selected.value)) || null)
 const unreadableCount = computed(() => Object.values(overview.value.unreadable_records || {}).reduce((sum, value) => sum + value, 0))
 
@@ -653,6 +746,21 @@ const runKey = run => `${run.session_id}|${run.run_id}`
 const isSelected = run => selected.value && runKey(run) === runKey(selected.value)
 const sourceLabel = value => SOURCE_LABELS[value] || value || '—'
 const statusLabel = value => STATUS_LABELS[value] || value || '—'
+const executionLabel = value => EXECUTION_LABELS[value] || value || '未知'
+const associationLabel = value => ASSOCIATION_LABELS[value?.status] || '未记录'
+const associationTag = value => (value?.status === 'linked' || value?.status === 'session_only' ? 'soft' : 'warn')
+const associationReason = value => (value?.reason ? (ASSOCIATION_REASONS[value.reason] || value.reason) : '')
+const nodeRunText = node => {
+  const runs = node?.child_runs || []
+  if (!runs.length) return '未记录'
+  return runs.map(run => `${run.session_id} / ${run.run_id}`).join('、')
+}
+// 只在有明确子会话+运行对且无冲突时提供下钻；其余保持不可点。
+const nodeChildRun = node => {
+  if (!node?.child_runs?.length) return null
+  if (['unknown', 'conflict'].includes(node.association?.status)) return null
+  return node.child_runs.length === 1 ? node.child_runs[0] : null
+}
 const checkLabel = value => CHECK_LABELS[value] || value
 const checkName = value => CHECK_NAMES[value] || value
 const p5090 = row => (row && row.count ? `${seconds(row.p50)} / ${seconds(row.p90)}` : '—')
@@ -753,7 +861,7 @@ async function compare() {
       ...body,
       kpis: [
         kpi('模型调用', baseline.model_calls, candidate.model_calls, num, delta.model_calls, null, null),
-        kpi('工具失败率', baseline.tool_error_rate, candidate.tool_error_rate, pct, delta.tool_error_rate * 100, 'pp', false),
+        kpi('工具错误标记率', baseline.tool_error_rate, candidate.tool_error_rate, pct, delta.tool_error_rate * 100, 'pp', false),
         kpi('重复调用', baseline.redundant_tool_calls, candidate.redundant_tool_calls, num, delta.redundant_tool_calls, null, false),
         kpi('用量上报率', baseline.input_reported_share, candidate.input_reported_share, pct, delta.input_reported_share * 100, 'pp', true),
         ...COMPOSITION.map(part => kpi(`上下文占比 · ${part.label}`, baseline.composition_share[part.key],
