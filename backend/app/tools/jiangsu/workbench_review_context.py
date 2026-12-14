@@ -368,6 +368,18 @@ class JiangsuWorkOrderReviewContextTool(LLMTool):
             data["evidence"]["index_path"] = entry.get("index_path")
             data["evidence"]["status"] = entry.get("status")
             data["evidence"]["collected_at"] = entry.get("collected_at")
+            if data.get("selected_version") is not None and record is not None:
+                selected_is_current = data["selected_version"] == record.get("version")
+                data["evidence"]["version_scope"] = {
+                    "selected_version": data["selected_version"],
+                    "is_current": selected_is_current,
+                    "catalog": "current_version" if selected_is_current else "current_package",
+                }
+                if not selected_is_current:
+                    data["notes"].append(
+                        "证据目录与索引入口属当前正式包；所选历史版本以其记录登记的"
+                        "不可变证据引用为准，缺失时如实返回缺口。"
+                    )
         if evidence_source:
             limit_value = max(1, min(int(limit or 200), 1000))
             selected_is_current = bool(record) and target is record

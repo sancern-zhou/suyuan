@@ -67,6 +67,7 @@ export function useTimelineCollaboration(timeline, wb = inject(WORKBENCH_CONTEXT
   const previous = ref('')
   const status = ref('')
   const carried = ref('')
+  const carriedVersion = ref('')
   const outcome = ref('')
   const action = computed(() => {
     const item = wb.currentItem
@@ -87,10 +88,12 @@ export function useTimelineCollaboration(timeline, wb = inject(WORKBENCH_CONTEXT
   function carry() {
     if (!action.value || !note.value) return
     carried.value = note.value
+    carriedVersion.value = version.value
     status.value = '打开顶部队列，在当前行核对并提交' + action.value
   }
   function human(point) {
     carried.value = ''
+    carriedVersion.value = ''
     revision.value++
     highlighted.value = (point?.nodes || []).map(nodeKey)
     selection.value = point?.nodes?.length ? point.nodes.map(describe).join('; ').slice(0, 300)
@@ -183,8 +186,16 @@ export function useTimelineCollaboration(timeline, wb = inject(WORKBENCH_CONTEXT
   slot.value = binding
   watch([() => wb.currentItem, carried, live, version], ([item, text, active], _, cleanup) => {
     if (!active || !item) return
-    drafts.set(item, { text, confirmed(message) {
+    drafts.set(item, { text, version: carriedVersion, confirmed(message) {
       if (slot.value !== binding || item.subjectId !== subject) return
+      // 草稿带入限制：确认时的审核版本必须仍是带入时的那一版；
+      // 页面停留在旧版本（或草稿已失效）时不得带入业务表单。
+      if (!this.version.value || version.value !== this.version.value) {
+        outcome.value = '审核版本已变化，草稿未带入；请刷新工作台后重新确认'
+        carried.value = ''
+        revision.value++
+        return
+      }
       outcome.value = message
       carried.value = ''
       revision.value++
@@ -192,6 +203,7 @@ export function useTimelineCollaboration(timeline, wb = inject(WORKBENCH_CONTEXT
     cleanup(() => drafts.delete(item))
   }, { immediate: true, flush: 'sync' })
   watch(version, () => {
+    carriedVersion.value = ''
     clear()
     receipt.value = ''
     status.value = '审核版本已变化，请核对最新详情'

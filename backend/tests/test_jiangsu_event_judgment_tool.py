@@ -516,3 +516,81 @@ async def test_missing_weather_and_door_reported_not_fabricated(patch_services):
     assert "不得虚构天气过程" in gaps["weather"]["note"]
     assert "无记录不等于无人到场" in gaps["door"]["note"]
     assert "不得推断画面" in gaps["video"]["note"]
+
+
+# ---- 第二轮复核 A：指定版本缺失不得回落到当前明细 ----
+
+@pytest.mark.asyncio
+async def test_missing_requested_version_never_falls_back_to_current_detail(patch_services):
+    package = {
+        "persisted_path": "backend_data_registry/x/index.json",
+        "sources": {
+            "monitoring": {"status": "success", "record_count": 1,
+                           "data": {"station_codes": ["3077A"],
+                                    "points": [{"time": "2026-12-04 08:00", "value": 998877}]}},
+        },
+    }
+    patch_services(event=_event_with_evidence(), review=_evidence_review())
+    result = await JiangsuEventJudgmentTool().execute(
+        event_id="EVT-1", review_version=99, evidence_source="monitoring",
+        include_process=False,
+    )
+
+    data = result["data"]
+    assert data["selected_version"] is None
+    assert data["evidence_detail"] is None
+    assert data["evidence_traceable"] is False
+    assert any("没有版本 99" in note for note in data["notes"])
+    # 当前包（含 3077A / 哨兵值）不得出现在明细里。
+    assert "3077A" not in json.dumps(data.get("evidence_detail"), ensure_ascii=False)
+    assert "998877" not in json.dumps(data.get("evidence_detail"), ensure_ascii=False)
+
+
+@pytest.mark.asyncio
+async def test_missing_version_without_review_record_reports_gap(patch_services):
+    patch_services(event=_event(review_id=None), review=None)
+    result = await JiangsuEventJudgmentTool().execute(
+        event_id="EVT-1", review_version=2, evidence_source="monitoring",
+    )
+    data = result["data"]
+    assert data["evidence_detail"] is None
+    assert data["evidence_traceable"] is False
+    assert any("v2 不存在" in note or "无法按版本解析" in note for note in data["notes"])
+
+
+@pytest.mark.asyncio
+async def test_current_version_detail_still_works(patch_services):
+    package = {
+        "persisted_path": "backend_data_registry/x/index.json",
+        "sources": {
+            "monitoring": {"status": "success", "record_count": 1,
+                           "data": {"station_codes": ["3077A"],
+                                    "points": [{"time": "2026-12-04 08:00", "value": 42}]}},
+        },
+    }
+    patch_services(event=_event(evidence_package=package), review=_evidence_review())
+    result = await JiangsuEventJudgmentTool().execute(
+        event_id="EVT-1", evidence_source="monitoring", include_process=False,
+    )
+    data = result["data"]
+    assert data["evidence_detail"]["data"]["points"][0]["value"] == 42
+    assert data["evidence_traceable"] is True
+
+
+@pytest.mark.asyncio
+async def test_historical_query_marks_material_ownership(patch_services, isolated_registry, monkeypatch):
+    from app.services import task_review
+
+    v1, v2, _source = _seed_event_versions(isolated_registry)
+    patch_services(event=_event_with_evidence(), review=v2)
+    monkeypatch.setattr(task_review, "load_review", lambda review_id: v2)
+
+    result = await JiangsuEventJudgmentTool().execute(
+        event_id="EVT-1", review_version=1, include_process=False,
+    )
+    data = result["data"]
+    scope = data["evidence"]["version_scope"]
+    assert scope["selected_version"] == 1
+    assert scope["is_current"] is False
+    assert scope["catalog"] == "current_package"
+    assert any("当前证据包" in note for note in data["notes"])

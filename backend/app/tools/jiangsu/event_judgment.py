@@ -551,14 +551,32 @@ class JiangsuEventJudgmentTool(LLMTool):
                 )
 
         evidence_limit = max(1, min(int(limit or 200), 1000))
+        selected_is_current = bool(record) and selected_full is record
         if include_evidence:
             data["evidence"] = _evidence_catalog(event, evidence_limit)
+            if selected_full is not None:
+                data["evidence"]["version_scope"] = {
+                    "selected_version": selected_full.get("version"),
+                    "is_current": selected_is_current,
+                    "catalog": "current_version" if selected_is_current else "current_package",
+                }
+                if not selected_is_current:
+                    data["notes"].append(
+                        "证据目录、导读入口与摘要均属当前证据包；"
+                        "所选历史版本以其记录登记的不可变证据引用为准。"
+                    )
             if not data["evidence"]["available"]:
                 data["notes"].append(
                     "该事件没有可定位的证据包；视频、门禁、气象等来源均无法核实，不得推断其内容。"
                 )
-        selected_is_current = bool(record) and selected_full is record
-        if evidence_source and selected_full is not None and not selected_is_current:
+        if evidence_source and review_version is not None and selected_full is None:
+            # 显式指定版本但查不到：返回缺口，禁止落入当前证据包分支。
+            data["evidence_traceable"] = False
+            data["notes"].append(
+                f"指定的审核版本 v{review_version} 不存在或历史已截断；"
+                f"证据来源 {evidence_source} 无法按该版本核实，不使用当前证据包替代。"
+            )
+        elif evidence_source and selected_full is not None and not selected_is_current:
             # 历史版本只按该版本记录登记的不可变证据引用解析；不可定位时如实返回缺口，
             # 绝不静默使用当前证据包替代。
             data["evidence_detail"], data["evidence_traceable"] = await self._read_version_evidence(

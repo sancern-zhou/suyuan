@@ -361,3 +361,19 @@ async def test_stale_page_flags_refresh_without_history_request(isolated_registr
     assert result["data"]["refresh_required"] is True
     assert result["data"]["page_version"] == 1
     assert result["data"]["current_version"] == 2
+
+
+@pytest.mark.asyncio
+async def test_historical_catalog_marks_current_package_scope(isolated_registry):
+    v1, v2 = _seed_two_versions()
+    result = await JiangsuWorkOrderReviewContextTool().execute(
+        context=_context(review_id=v2["review_id"]), review_version=1,
+    )
+    scope = result["data"]["evidence"]["version_scope"]
+    assert scope == {"selected_version": 1, "is_current": False, "catalog": "current_package"}
+    assert any("当前正式包" in note for note in result["data"]["notes"])
+
+    current = await JiangsuWorkOrderReviewContextTool().execute(
+        context=_context(review_id=v2["review_id"]),
+    )
+    assert current["data"]["evidence"]["version_scope"]["is_current"] is True
