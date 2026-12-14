@@ -440,9 +440,12 @@ function cancelAction() {
 function submitAction() {
   if (!actionPanel.value || actionBusy.value || !canSubmitAction.value) return
   const { action, item } = actionPanel.value
-  // 提交前复核打开时的 AI 预填版本：失效时保留用户输入并阻断请求，
-  // 不依赖按钮禁用或提交成功后的回执更新。
-  const blocked = blockedActionDraft(action, item, actionDraftToken.value)
+  // 提交前复核打开时的 AI 预填版本：以工作台当前队列中的同一业务对象为准
+  // 重新解析（队列自动刷新会替换对象实例），核对审核 ID、版本与可办理状态；
+  // 目标已移出或无法核实时阻断。保留用户输入，不依赖按钮禁用或提交回执。
+  const currentItem = (wb.items || [])
+    .find(entry => String(entry?.subjectId) === String(item?.subjectId)) || null
+  const blocked = blockedActionDraft(action, item, actionDraftToken.value, currentItem)
   if (blocked) {
     actionError.value = blocked
     return

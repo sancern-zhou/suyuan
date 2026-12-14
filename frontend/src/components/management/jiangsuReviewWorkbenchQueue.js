@@ -135,18 +135,40 @@ export function reviewDraftToken(item, draftText = reviewDraft(item)) {
   return version == null ? null : String(version)
 }
 
-export function reviewDraftBlocked(item, token, current = reviewVersionOf(item)) {
+const AI_DRAFT_BLOCKED_TEXT = '审核版本已更新或目标已变化：该表单中的旧 AI 预填内容不能提交。'
+  + '你的输入已保留，请刷新工作台后重新打开表单核对并提交。'
+
+const reviewIdOf = item => item?.reviewId ?? item?.row?.review_id
+  ?? item?.review?.review_id ?? null
+
+const isActionable = item => {
+  if (!item) return false
+  // 事件行由后端给出可办理动作；工单行沿用反馈目标校验（版本完整且待反馈）。
+  return item?.row?.actions?.feedback === true || Boolean(feedbackTargetOf(item))
+}
+
+export function reviewDraftBlocked(
+  item, token, currentItem = undefined, current = reviewVersionOf(currentItem ?? item),
+) {
   if (token == null) return ''
+  // 队列自动刷新会替换对象实例：以当前队列中的同一业务对象为准重新解析；
+  // 无法解析（已移出/尚未加载）时按不可核实阻断，绝不让旧表单恢复有效。
+  const resolve = currentItem === undefined ? item : currentItem
+  if (!resolve || String(resolve.subjectId) !== String(item?.subjectId)) {
+    return AI_DRAFT_BLOCKED_TEXT
+  }
+  const openedReview = reviewIdOf(item)
+  const currentReview = reviewIdOf(resolve)
+  if (openedReview && currentReview && String(openedReview) !== String(currentReview)) {
+    return AI_DRAFT_BLOCKED_TEXT
+  }
+  if (!isActionable(resolve)) return AI_DRAFT_BLOCKED_TEXT
   // 已打开的旧表单：即使队列行本地版本尚未刷新，也按过期通知/页面换版登记的
   // 服务端版本阻断旧 AI 预填内容。
   const staleVersion = staleVersionFor(item?.subjectId)
-  if (staleVersion != null && Number(token) < staleVersion) {
-    return '审核版本已更新：表单中的旧 AI 预填内容不能提交。你的输入已保留，'
-      + '请刷新工作台后按当前版本重新核对并提交。'
-  }
+  if (staleVersion != null && Number(token) < staleVersion) return AI_DRAFT_BLOCKED_TEXT
   if (current != null && String(current) === String(token)) return ''
-  return '审核版本已更新：表单中的旧 AI 预填内容不能提交。你的输入已保留，'
-    + '请刷新工作台后按当前版本重新核对并提交。'
+  return AI_DRAFT_BLOCKED_TEXT
 }
 
 // 待人工反馈且版本完整时可以反馈；与详情页共用同一套 target/body 校验。

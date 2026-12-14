@@ -473,7 +473,7 @@ test('需介入只收失败项，计数在工单分页前计算，事件走服�
 })
 
 
-test('工单/事件动作把 AI 预填绑定到打开时的审核版本', () => {
+test('工单/事件动作把 AI 预填绑定到打开时的审核版本（含队列刷新重解析）', () => {
   const orderAction = WORK_ORDER_ROW_ACTIONS.find(action => action.key === 'fail')
   const eventAction = SMART_EVENT_ROW_ACTIONS.find(action => action.key === 'feedback')
   for (const action of [orderAction, eventAction]) {
@@ -481,19 +481,38 @@ test('工单/事件动作把 AI 预填绑定到打开时的审核版本', () => 
     assert.equal(typeof action.draftBlocked, 'function')
   }
 
-  const orderItem = { review: { review_version: 1 } }
-  const eventItem = { row: { review_version: 1 } }
-  // 打开时无 AI 预填：纯人工表单不绑定、不误拦。
+  const orderItem = {
+    subjectId: 'FA-1',
+    review: { working_order_code: 'FA-1', review_id: 'review-FA-1', review_version: 1,
+      review_state: 'awaiting_review' }
+  }
+  const eventItem = { subjectId: 'EVT-2', reviewId: 'review_EVT-2',
+    row: { review_id: 'review_EVT-2', review_version: 1, actions: { feedback: true } } }
+
+  // 打开时无 AI 预填：纯人工表单不绑定、不误拦（即便当前对象暂不可解析）。
   assert.equal(reviewDraftToken(orderItem, ''), null)
-  assert.equal(reviewDraftToken(eventItem, ''), null)
-  assert.equal(reviewDraftBlocked(orderItem, null), '')
-  // 打开时有预填：版本不变放行；版本变化阻断并提示刷新（保留输入由表单负责）。
+  assert.equal(reviewDraftBlocked(orderItem, null, null), '')
+  // 打开时有预填：同一当前对象且版本一致放行。
   const token = reviewDraftToken(orderItem, 'V1_AI')
   assert.equal(token, '1')
-  assert.equal(reviewDraftBlocked(orderItem, token), '')
-  assert.match(reviewDraftBlocked({ review: { review_version: 2 } }, token), /刷新/)
-  assert.match(
-    reviewDraftBlocked({ row: { review_version: 2 } }, reviewDraftToken(eventItem, 'V1_AI')),
-    /刷新/
-  )
+  assert.equal(reviewDraftBlocked(orderItem, token, orderItem), '')
+  assert.equal(reviewDraftBlocked(eventItem, reviewDraftToken(eventItem, 'V1'), eventItem), '')
+  // 队列刷新替换实例后：旧表单按当前对象重解析，版本变化/审核 ID 变化/不可办理均阻断。
+  const orderV2 = {
+    subjectId: 'FA-1',
+    review: { working_order_code: 'FA-1', review_id: 'review-FA-1', review_version: 2,
+      review_state: 'awaiting_review' }
+  }
+  assert.match(reviewDraftBlocked(orderItem, token, orderV2), /刷新/)
+  const eventV2 = { subjectId: 'EVT-2', reviewId: 'review_EVT-2',
+    row: { review_id: 'review_EVT-2', review_version: 2, actions: { feedback: true } } }
+  assert.match(reviewDraftBlocked(eventItem, reviewDraftToken(eventItem, 'V1'), eventV2), /刷新/)
+  const reId = { ...orderV2, review: { ...orderV2.review, review_id: 'review-other' } }
+  assert.match(reviewDraftBlocked(orderItem, token, reId), /刷新/)
+  const archived = { ...orderV2, review: { ...orderV2.review, review_state: 'archived' } }
+  assert.match(reviewDraftBlocked(orderItem, token, archived), /刷新/)
+  // 目标已移出队列（无法解析）同样阻断。
+  assert.match(reviewDraftBlocked(orderItem, token, null), /刷新/)
+  // 刷新后重新打开的有效表单（v2 新草稿）正常放行。
+  assert.equal(reviewDraftBlocked(orderV2, reviewDraftToken(orderV2, 'V2_AI'), orderV2), '')
 })

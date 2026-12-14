@@ -238,6 +238,17 @@ export function useTimelineCollaboration(timeline, wb = inject(WORKBENCH_CONTEXT
       note_shown: Boolean(command.note)
     })
   }
+  // 队列自动刷新会替换当前对象并重建协作绑定：新绑定挂载时若页面版本已达到
+  // 过期通知登记的服务端版本，说明刷新已完成，恢复带入能力并提示。
+  {
+    const known = staleVersionFor(subject)
+    const pageVersion = Number(String(version.value).split(':')[1])
+    if (known != null && Number.isFinite(pageVersion) && pageVersion >= known) {
+      // 保留登记：刷新会重建协作绑定，旧断点仍在，重建后继续按该版本
+      // 阻断打开中的旧表单，并让新绑定展示“已刷新”提示。
+      status.value = '已刷新到最新审核版本，可以继续带入草稿'
+    }
+  }
   const binding = { subject, snapshot, apply, markStale, tool: 'jiangsu_smart_event_workspace' }
   slot.value = binding
   watch([() => wb.currentItem, carried, live, version, lastDraft], ([item, text, active], _, cleanup) => {
@@ -286,7 +297,6 @@ export function useTimelineCollaboration(timeline, wb = inject(WORKBENCH_CONTEXT
     }
     if (recovered) {
       stale.value = null
-      staleVersions.delete(String(subject))
       status.value = '已刷新到最新审核版本，可以继续带入草稿'
     } else {
       receipt.value = ''

@@ -2469,7 +2469,8 @@ test('事件：手写反馈不被旧 AI 预填覆盖，过期后旧预填不再�
 })
 
 
-test('事件：表单打开期间版本过期，旧 AI 预填提交零请求（第五轮）', async ({ page }) => {
+for (const afterReload of [false, true]) {
+test('事件：表单打开期间版本过期，旧 AI 预填提交零请求' + (afterReload ? '（第六轮自动刷新）' : '（第五轮）'), async ({ page }) => {
   test.slow()
   const { state } = await open(page, { workbench: 'jiangsu-smart-event-review', subject: 'EVT-2' })
   const bar = page.locator('.js-collab')
@@ -2506,15 +2507,41 @@ test('事件：表单打开期间版本过期，旧 AI 预填提交零请求（�
   // 表单保持打开时释放过期通知
   release()
   await expect(bar).toContainText('页面审核版本落后')
+  if (afterReload) {
+    const count = state.smartQueries.length
+    state.records.find(r => r.subject_id === 'EVT-2').version = 2
+    await expect.poll(() => state.smartQueries.length, { timeout: 30000 }).toBeGreaterThan(count)
+    await expect(bar).toContainText('已刷新到最新审核版本')
+  }
   await expect(textarea).toHaveValue('V1_EVT_AI 旧反馈')
   // 不修改内容直接提交：前端阻断，零网络请求
   await actionPanel.getByRole('button', { name: '提交反馈' }).click()
   await expect(actionPanel.locator('.wbq-action-error')).toContainText('刷新')
   await expect(textarea).toHaveValue('V1_EVT_AI 旧反馈')
   expect(state.eventFeedback).toHaveLength(0)
+
+  if (afterReload) {
+    // 刷新后关闭旧表单，新版本的新 AI 草稿可正常提交一次。
+    await page.keyboard.press('Escape')
+    state.makeCommand = item => ({
+      ...item.view, request: 'r6-evt-v2', type: 'workbench_view', subject: item.subject_id,
+      nodes: [item.view.nodes[0].split(' | ')[0]], window: null, note: 'V2_EVT_AI 新反馈'
+    })
+    await page.locator('.workbench-composer').getByRole('button', { name: '展开工作台对话' }).click()
+    await ask('重新定位线索')
+    await expect(bar).toContainText('V2_EVT_AI 新反馈')
+    await bar.getByRole('button', { name: /带入事件反馈/ }).click()
+    await page.getByLabel('收起对话浮窗').click()
+    await openQueue(page)
+    await row.getByRole('button', { name: '事件反馈', exact: true }).click()
+    await expect(textarea).toHaveValue('V2_EVT_AI 新反馈')
+    await actionPanel.getByRole('button', { name: '提交反馈' }).click()
+    await expect.poll(() => state.eventFeedback.length).toBe(1)
+    expect(state.eventFeedback[0]).toMatchObject({ code: 'EVT-2', feedback: 'V2_EVT_AI 新反馈' })
+  }
 })
 
-test('工单：表单打开期间版本过期，旧 AI 预填提交零请求（第五轮）', async ({ page }) => {
+test('工单：表单打开期间版本过期，旧 AI 预填提交零请求' + (afterReload ? '（第六轮自动刷新）' : '（第五轮）'), async ({ page }) => {
   test.slow()
   const { state } = await open(page, { workbench: 'jiangsu-fault-work-order-review', subject: 'FA-2' })
   const bar = page.locator('.js-collab')
@@ -2552,8 +2579,37 @@ test('工单：表单打开期间版本过期，旧 AI 预填提交零请求（�
 
   release()
   await expect(bar).toContainText('页面审核版本落后')
+  if (afterReload) {
+    const count = state.orderQueries.length
+    state.records.find(r => r.subject_id === 'FA-2').version = 2
+    await expect.poll(() => state.orderQueries.length, { timeout: 30000 }).toBeGreaterThan(count)
+    await expect(bar).toContainText('已刷新到最新审核版本')
+  }
   await actionPanel.getByRole('button', { name: '提交并增量研判' }).click()
   await expect(actionPanel.locator('.wbq-action-error')).toContainText('刷新')
   await expect(textarea).toHaveValue(handwritten)
   expect(state.feedback).toHaveLength(0)
+
+  if (afterReload) {
+    // 刷新后关闭旧表单，新版本的新 AI 草稿可正常提交一次（含人工增补）。
+    await page.keyboard.press('Escape')
+    state.makeCommand = item => ({
+      ...item.view, request: 'r6-order-v2', type: 'workbench_view', subject: item.subject_id,
+      nodes: [item.view.nodes[0].split(' | ')[0]], window: null, note: 'V2_AI 新意见'
+    })
+    await page.locator('.workbench-composer').getByRole('button', { name: '展开工作台对话' }).click()
+    await ask('重新定位节点')
+    await expect(bar).toContainText('V2_AI 新意见')
+    await bar.getByRole('button', { name: /带入不通过原因/ }).click()
+    await page.getByLabel('收起对话浮窗').click()
+    await openQueue(page)
+    await row.getByRole('button', { name: '不通过', exact: true }).click()
+    const fresh = ['V2_AI 新意见', '新增人工补充：按 V2 核对。'].join(String.fromCharCode(10))
+    await expect(textarea).toHaveValue('V2_AI 新意见')
+    await textarea.fill(fresh)
+    await actionPanel.getByRole('button', { name: '提交并增量研判' }).click()
+    await expect.poll(() => state.feedback.length).toBe(1)
+    expect(state.feedback[0]).toMatchObject({ code: 'FA-2', verdict: 'fail', reason: fresh })
+  }
 })
+}
