@@ -2005,10 +2005,19 @@ export const useReactStore = defineStore('react', {
             const inputId = String(item?.input_id || '')
             const message = String(item?.message || '').trim()
             if (!message) continue
+            // 恢复路径同样保留提交时的目标与模式：按 input_id 找回原快照，
+            // 不能回落 assistant/null，否则跨模式发送且目标校验失效。
+            const pending = (targetState.pendingSteeringInputs || [])
+              .find(entry => entry?.id === inputId)
             const queued = fallbackSteeringInputToQueue(
               targetState,
               message,
-              inputId || `deferred_${Date.now()}`
+              inputId || `deferred_${Date.now()}`,
+              undefined,
+              {
+                agentMode: pending?.agentMode || targetState.mode || targetMode,
+                workItem: pending?.workItem || null
+              }
             )
             if (queued) promoted += 1
           }
