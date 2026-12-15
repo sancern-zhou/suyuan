@@ -335,31 +335,6 @@ class GetObservedMeteorologyTool(LLMTool):
                 )
                 records.extend(parse_hour_spi_table(html)["records"])
 
-            if not records:
-                location_label = (
-                    city_meta.get("city_name")
-                    or city_meta.get("location_name")
-                    or city_name
-                    or city_code
-                    or "指定区域"
-                )
-                return {
-                    "status": "empty",
-                    "success": True,
-                    "data": [],
-                    "metadata": {
-                        "tool_name": self.name,
-                        "source": "HourSpiData",
-                        "province_ajc": province_ajc,
-                        "city_code": city_code,
-                        "city": city_meta,
-                        "start_time": start_time,
-                        "end_time": end_time,
-                        "record_count": 0,
-                    },
-                    "summary": f"已查询{location_label}下辖气象站 {start_time} ~ {end_time} 的小时观测，匹配 0 条。",
-                }
-
             file_path = None
             if context is not None and hasattr(context, "save_data") and records:
                 file_path = context.save_data(
@@ -413,12 +388,9 @@ class GetObservedMeteorologyTool(LLMTool):
                 "status": "failed",
                 "success": False,
                 "error": str(exc),
+                # 执行失败未获得数据：data 用 null，不与合法零行([])混淆。
                 "data": None,
-                "metadata": {
-                    "tool_name": self.name,
-                    "start_time": start_time,
-                    "end_time": end_time,
-                },
+                "metadata": {"tool_name": self.name},
                 "summary": f"[FAIL] 小时气象观测数据查询失败: {str(exc)}",
             }
 

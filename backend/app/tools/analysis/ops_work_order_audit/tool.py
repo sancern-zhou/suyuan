@@ -248,7 +248,10 @@ class OpsAuditFetchDatasetTool(LLMTool):
         **_: Any,
     ) -> Dict[str, Any]:
         try:
-            result = fetch_ops_audit_dataset(
+            # fetch_ops_audit_dataset 是 pyodbc 同步源库查询（单次可达数十秒），
+            # 必须放线程里，避免冻结事件循环。
+            result = await asyncio.to_thread(
+                fetch_ops_audit_dataset,
                 OpsWorkOrderAuditConfig(
                     limit=max(1, min(int(limit or 200), 3000)),
                     order_statuses=_merge_single_and_many(None, order_statuses),
