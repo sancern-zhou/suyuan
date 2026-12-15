@@ -371,11 +371,16 @@ class JiangsuQueryMetricsTool(LLMTool):
                 "查询江苏运维指标(语义层,口径唯一,免写SQL):故障工单量/2h响应率/4h恢复率/重复故障率、"
                 "告警量/未处理率/转工单率、质控合格率、巡检完成率/超期率、站点健康与风险分级、"
                 "站点日趋势(工单/告警计数)、设备生命周期事件、质控任务安排与过期积压等治理指标/派生指标。"
-                "【调用前必须先读目录】可查 Cube: WorkOrder、AlarmEvent、StationAlarmLog、QcTaskStatus、"
-                "StationEnvPower、QcAirData、QcRunLog、QcExecution、Inspection、StationHealth、"
-                "StationDaily、DeviceLifecycle、QcArrangement。先用 describe_cube='<Cube>' 读取该 Cube 的"
-                "可查成员(measures/dimensions)与指标口径定义，再按返回的成员名传 measures/dimensions/time_dimension；"
+                "【调用前必须先读目录】先用 describe_cube='<Cube>' 读取该 Cube 的可查成员(measures/dimensions)"
+                "与指标口径定义，再按返回的成员名传 measures/dimensions/time_dimension；"
                 "不要凭记忆猜成员名(写错时错误信息会给出相近成员与 describe_cube 指引)。"
+                "可查 Cube: WorkOrder(故障工单量/2h响应率/4h恢复率/重复故障)、"
+                "AlarmEvent(告警量/未处理率/转工单率)、StationAlarmLog(站房仪器告警)、"
+                "QcTaskStatus(质控任务量/执行状态)、StationEnvPower(站房动环曲线)、"
+                "QcAirData(质控前后监测曲线)、QcRunLog(质控运行日志)、"
+                "QcExecution(质控执行/合格率)、Inspection(巡检完成率/超期率)、"
+                "StationHealth(站点健康与风险分级)、StationDaily(站点日趋势)、"
+                "DeviceLifecycle(设备生命周期事件)、QcArrangement(质控任务安排/过期积压)。"
                 "【路由】本工具是治理指标/派生指标入口,不是原始工单全集:工单原始存在性/类型/状态/"
                 "原始建单量/清单用 execute_ops_sql_query 直查源库;字段级明细取证用 execute_jiangsu_mart_sql"
                 "(同口径,两者数字一致);获取率/有效率/传输率等平台统计口径用 jiangsu_query_statistics。"
@@ -459,11 +464,37 @@ class JiangsuQueryMetricsTool(LLMTool):
             return None
         return cube
 
+    def _member_candidates(self, member: Any, kind: str) -> str:
+        """未知成员的相近候选，只来自实际语义目录（规范 §1：候选项来自实际目录）。
+
+        按成员名比对，所以漏写或写错 Cube 前缀也能召回，返回带前缀的完整写法；
+        带了前缀时同 Cube 的候选排在前面。
+        """
+        part_key = "measures" if kind == "measure" else "dimensions"
+        text = str(member or "")
+        prefix = text.split(".", 1)[0] + "." if "." in text else ""
+        bare = text.split(".", 1)[-1].lower()
+        if not bare:
+            return ""
+        scored = []
+        for cube, part in self._catalog().items():
+            for item in part[part_key]:
+                name = item["name"]
+                ratio = difflib.SequenceMatcher(None, bare, str(name).lower()).ratio()
+                if ratio >= 0.5:
+                    option = f"{cube}.{name}"
+                    scored.append((ratio, 0 if option.startswith(prefix) else 1, option))
+        scored.sort(key=lambda row: (-row[0], row[1], row[2]))
+        close = [option for _, _, option in scored[:3]]
+        return f"相近的可查成员: {', '.join(close)}。" if close else ""
+
     def _unknown_member_error(self, member: Any, kind: str) -> str:
-        """未知成员的自愈错误：相近成员 + describe_cube 指引（语义目录不再内联进描述）。"""
+        """未知成员的自愈错误：分层给出最可能的下一步修正（缺前缀/用反/拼错各有出路）。"""
         label = {"measure": "度量", "dimension": "维度", "time_dimension": "时间维度"}[kind]
         if not isinstance(member, str) or "." not in member:
-            return f"{label}须写成 'Cube.成员'，收到 {member!r}；先 describe_cube='<Cube>' 查看可查成员目录。"
+            hint = self._member_candidates(member, kind)
+            return (f"{label} {member!r} 缺少 Cube 前缀。{hint}"
+                    f"正确写法为 'Cube.成员'；describe_cube='<Cube>' 可取该 Cube 成员目录。")
         cube, name = member.split(".", 1)
         catalog = self._catalog()
         if cube not in catalog:
@@ -474,15 +505,14 @@ class JiangsuQueryMetricsTool(LLMTool):
         part = catalog[cube]
         measure_names = {m["name"] for m in part["measures"]}
         dimension_names = {d["name"] for d in part["dimensions"]}
-        if kind in {"measure", "dimension"} and name in (
-            dimension_names if kind == "measure" else measure_names
-        ):
-            actual, expected = ("维度", "度量") if kind == "measure" else ("度量", "维度")
-            return (f"{member} 是{actual}不是{expected}，不能用于 {kind} 参数；"
-                    f"先 describe_cube='{cube}' 查看可查 {expected}清单与口径定义。")
-        pool = sorted((measure_names | dimension_names) - {name})
-        close = difflib.get_close_matches(name, pool, n=3, cutoff=0.5)
-        hint = f"相近的可查成员: {', '.join(f'{cube}.{item}' for item in close)}。" if close else ""
+        if kind == "measure" and name in dimension_names and name not in measure_names:
+            return (f"{member} 是维度不是度量，不能用于 measures；"
+                    f"如需按该维度分组请放回 dimensions。先 describe_cube='{cube}' 查看度量清单与口径定义。")
+        if kind in {"dimension", "time_dimension"} and name in measure_names and name not in dimension_names:
+            target = "time_dimension" if kind == "time_dimension" else "dimensions"
+            return (f"{member} 是度量不是维度，不能用于 {target}；"
+                    f"如需该指标请放回 measures。先 describe_cube='{cube}' 查看维度清单与口径定义。")
+        hint = self._member_candidates(member, kind)
         return (f"未知{label} {member}: 不在 {cube} 的语义目录中。{hint}"
                 f"先 describe_cube='{cube}' 查看可查 measures/dimensions 与口径定义。")
 

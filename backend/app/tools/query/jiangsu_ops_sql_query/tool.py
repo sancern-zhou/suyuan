@@ -129,6 +129,55 @@ TABLE_CONTRACTS = {
     **_parse_table_contracts(MART_SCHEMA_GUIDE),
     **_parse_table_contracts(ODS_SCHEMA_GUIDE),
 }
+DESCRIBE_BATCH_MAX = 5
+_KNOWN_TABLE_NAMES = set(MART_TABLES) | set(ODS_TABLES)
+
+
+def _parse_global_rules(guide_text: str) -> str:
+    """从契约 GUIDE 块提取全局规则（非表级段落：总则/路由边界/SQL 方言）。
+
+    与 _parse_table_contracts 互补：表级 bullet 进 TABLE_CONTRACTS，其余行按序保留，
+    describe_table 时随契约一起返回（模型不必 read_file 全文也能拿到方言与通用规则）。
+    """
+    rules: List[str] = []
+    for line in guide_text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        match = _BULLET_LABEL_RE.match(stripped)
+        if match and match.group(1).lower() in _KNOWN_TABLE_NAMES:
+            continue
+        rules.append(stripped)
+    return "\n".join(rules)
+
+
+CONTRACT_RULES = _parse_global_rules(MART_SCHEMA_GUIDE)
+ODS_CONTRACT_RULES = _parse_global_rules(ODS_SCHEMA_GUIDE)
+
+
+def _trim_text(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    return text[: limit - 1] + "…"
+
+
+# 工具描述保留的高频表速查（字段细节仍以 describe_table 返回的契约为准）。
+_HOT_TABLE_CHEATSHEET = (
+    "\n【高频速查】\n"
+    "- mart_work_order_analysis 一行=一张故障工单（仅 Fault）：city_name/station_type_name/order_status_cn + "
+    "response_minutes/is_response_within_2h/recovery_hours/is_recover_within_4h/is_repeat_fault；"
+    "工单量/时效结论须注明故障单口径，超期/超期率不适用\n"
+    "- mart_routine_order_analysis 一行=一张例行单（巡检/校准/质控等，非 Fault）：order_type_cn/order_status_cn/"
+    "workflow_status_cn/is_overdue；按站点/城市/类型聚合直接查本表\n"
+    "- mart_inspection_analysis 一行=一条巡检任务项：is_finished/is_overdue/has_linked_order；"
+    "巡检完成率/超期率查本表\n"
+    "- mart_alarm_event_analysis 一行=一条站点告警：alarm_state_cn(未处理/已解除)/alarm_level_cn/"
+    "alarm_time/remove_time\n"
+    "- dim_station 站点目录（只算 status=true 启用站；省控口径用 is_active_provincial）："
+    "station_type_name/city_name/uniquecode\n"
+    "- mart_qc_execution_analysis 一行=一条质控任务执行结果：is_qualified/result_cn/task_type/pollutant"
+    "（仅启用省控站口径）"
+)
 
 class ExecuteJiangsuOpsSQLQueryTool(LLMTool):
     """对 jiangsu_mart 主题数据集执行受控 SELECT 查询。"""
@@ -149,11 +198,14 @@ class ExecuteJiangsuOpsSQLQueryTool(LLMTool):
                 "【路由】原始事实（工单/任务项的存在性、类型、状态、原始建单量/清单）用 execute_ops_sql_query "
                 "直查源库；本工具用于派生指标、统一维度和跨表聚合，两者不一致时原始量以源库为准；"
                 "字段级取证用本工具，官方指标计算优先 jiangsu_query_metrics。"
-                "【调用前必须先读取契约】逐表契约不内联在描述里：先用 describe_table='tables' 取全量白名单表目录"
-                "（表名+中文速查，带 * 的低频表只给用途），再 describe_table='<表名>' 读取该表列结构、"
-                "语义限制与该表完整契约说明；需要整份契约时用 read_file 读取 "
-                "backend/app/tools/query/jiangsu_ops_sql_query/contract.txt（PostgreSQL 方言）。"
+                "【用法】写 SQL 前先用 describe_table='tables' 取全量白名单表目录（表名+中文速查，"
+                "带 * 的低频表只给用途），再 describe_table='<表名>'（支持逗号分隔批量，一次最多 5 张）"
+                "读取该表列结构、语义限制与该表完整契约说明；需要整份契约时用 read_file 读取 "
+                "backend/app/tools/query/jiangsu_ops_sql_query/contract.txt。"
                 "不要凭记忆猜表名/列名；写错时错误信息会给出相近表名、可用列结构或目录入口。"
+                + _HOT_TABLE_CHEATSHEET +
+                "\n【SQL方言】PostgreSQL：LIMIT 不用 TOP；日期截断 date_trunc('day', col)；布尔列 IS TRUE；"
+                "聚合统计优先 GROUP BY 城市/站点返回小结果集，查询务必带 LIMIT（上限 1000）。"
             ),
             "parameters": {
                 "type": "object",
@@ -161,9 +213,10 @@ class ExecuteJiangsuOpsSQLQueryTool(LLMTool):
                     "describe_table": {
                         "type": "string",
                         "description": (
-                            "查看数据集字段结构（与sql二选一）。"
+                            "查看数据集字段契约（与sql二选一）。"
                             "传 'tables' 一次返回全量白名单表目录（表名+中文速查）；"
-                            "传具体表名返回按序的『列名:类型』列表"
+                            "传具体表名返回按序的『列名:类型』列表、该表完整契约说明与全局规则；"
+                            "支持逗号分隔批量（如 'mart_work_order_analysis,dim_station'，一次最多 5 张）"
                         ),
                     },
                     "sql": {
@@ -196,51 +249,100 @@ class ExecuteJiangsuOpsSQLQueryTool(LLMTool):
         **kwargs,
     ) -> Dict[str, Any]:
         if describe_table and sql:
-            return self._failed("参数校验", "describe_table 和 sql 参数不能同时使用")
+            # 规范（query-tool-development §1）：意图明确时按查询执行，describe_table
+            # 视为附带参数忽略并在结果 summary 轻注（硬拒绝曾致真实对话多轮弹回）。
+            logger.warning("jiangsu_mart_sql_mixed_params_ignored_describe", describe_table=describe_table)
         if not describe_table and not sql:
             return self._failed("参数校验", "请提供 sql 或 describe_table 参数，二者必选其一")
 
-        if describe_table is not None:
-            raw = describe_table.strip()
-            if raw.lower() in TABLE_INDEX_KEYWORDS:
-                return await self._table_catalog(context)
-            table = raw.split(".")[-1].strip().lower()
-            schema = self._schema_of(table)
-            started = time.monotonic()
-            if schema is None:
-                summary = self._unknown_table_summary(raw)
-                await self._audit(
-                    context, None, 0, "rejected", summary, False,
-                    int((time.monotonic() - started) * 1000),
-                    describe_table=raw, dataset="unknown",
-                )
-                return self._failed("参数校验", summary, describe_table=raw)
-            try:
-                payload = await self._describe_table(table, schema)
-            except Exception as exc:  # noqa: BLE001
-                error = f"{type(exc).__name__}: {exc}"
-                logger.warning("jiangsu_describe_table_failed", table=table, error=error)
-                await self._audit(
-                    context, None, 0, "error", error, False,
-                    int((time.monotonic() - started) * 1000),
-                    describe_table=table, dataset=schema,
-                )
-                return self._failed(
-                    "describe_table",
-                    f"describe_table 失败：{self._visible_error(exc)}，本次未获得数据。",
-                    describe_table=table,
-                )
-            await self._audit(
-                context, None, payload.get("column_count", 0), "ok", None, False,
-                int((time.monotonic() - started) * 1000),
-                describe_table=table, dataset=schema,
-            )
-            return payload
+        if describe_table is not None and not sql:
+            return await self._describe_tables(context, describe_table)
 
         if limit is None:
             limit = self.DEFAULT_LIMIT
         limit = min(limit, self.sql_validator.max_limit)
-        return await self._execute_sql(sql, limit, context)
+        result = await self._execute_sql(sql, limit, context)
+        if describe_table and isinstance(result, dict) and result.get("summary"):
+            result["summary"] = (
+                f"{result['summary']}（附注：describe_table 参数与 sql 同时传入，已按查询执行并忽略）"
+            )
+        return result
+
+    async def _describe_tables(self, context, raw: str) -> Dict[str, Any]:
+        """describe_table 入口：'tables' 目录，或逗号/空格分隔的 1..N 张表契约（批量）。"""
+        request = (raw or "").strip()
+        if request.lower() in TABLE_INDEX_KEYWORDS or request in TABLE_INDEX_KEYWORDS:
+            return await self._table_catalog(context)
+        names = [n for n in re.split(r"[,，;；、\s]+", request) if n]
+        if not names:
+            return self._failed("参数校验", "describe_table 参数为空；输入表名或 'tables' 查看全部表名。")
+        if len(names) > DESCRIBE_BATCH_MAX:
+            return self._failed("参数校验", f"一次最多 describe {DESCRIBE_BATCH_MAX} 张表，请分批调用。")
+        resolved: List[tuple] = []
+        unknown: List[str] = []
+        for name in names:
+            table = name.strip().split(".")[-1].strip().lower()
+            schema = self._schema_of(table)
+            if schema is None:
+                unknown.append(table)
+            else:
+                resolved.append((table, schema))
+        started = time.monotonic()
+        if unknown:
+            summary = self._unknown_table_summary(unknown[0])
+            await self._audit(
+                context, None, 0, "rejected", summary, False,
+                int((time.monotonic() - started) * 1000),
+                describe_table=request[:120], dataset="unknown",
+            )
+            return self._failed("参数校验", summary, describe_table=request[:200])
+        try:
+            payloads = [await self._describe_table(table, schema) for table, schema in resolved]
+        except Exception as exc:  # noqa: BLE001
+            error = f"{type(exc).__name__}: {exc}"
+            logger.warning("jiangsu_describe_table_failed", table=resolved[0][0], error=error)
+            await self._audit(
+                context, None, 0, "error", error, False,
+                int((time.monotonic() - started) * 1000),
+                describe_table=request[:120], dataset=resolved[0][1],
+            )
+            return self._failed(
+                "describe_table",
+                f"describe_table 失败：{self._visible_error(exc)}，本次未获得数据。",
+                describe_table=request[:200],
+            )
+        await self._audit(
+            context, None, sum(p.get("column_count", 0) for p in payloads), "ok", None, False,
+            int((time.monotonic() - started) * 1000),
+            describe_table=request[:120], dataset=resolved[0][1],
+        )
+        if len(payloads) == 1:
+            return payloads[0]
+        entries = [{
+            "table": p["table"], "schema": p["schema"], "column_count": p["column_count"],
+            "columns": p["columns"], "contract": p["contract"],
+        } for p in payloads]
+        no_columns = [p["table"] for p in payloads if not p.get("columns")]
+        missing_note = (
+            f"；表 {', '.join(no_columns)} 在白名单中但库中未查到列结构"
+            "（可能尚未同步或已下线，本次无法提供其字段契约）"
+            if no_columns else "")
+        all_missing = len(no_columns) == len(payloads)
+        return {
+            "status": "failed" if all_missing else "partial" if no_columns else "success",
+            "success": not all_missing,
+            "mode": "table_contract",
+            "tables": entries,
+            "contract_rules": payloads[0].get("contract_rules", ""),
+            "metadata": {
+                "tool_name": self.tool_name,
+                "operation": "describe_table",
+                "tables": [t for t, _ in resolved],
+                "missing_structure_tables": no_columns,
+            },
+            "summary": "已读取表契约：" + "；".join(
+                f"{p['table']} {p['column_count']} 列" for p in payloads) + missing_note,
+        }
 
     def _failed(self, stage: str, summary: str, **meta: Any) -> Dict[str, Any]:
         """UDF 失败结果：未获得数据用 data=None，不与合法零行([])混淆。
@@ -408,6 +510,11 @@ class ExecuteJiangsuOpsSQLQueryTool(LLMTool):
                 "columns": [f"{c['name']}:{c['type']}" for c in columns],
                 # 该表完整契约说明（口径/注意事项/实体分层），按表返回，不再整块内联进工具描述。
                 "contract": TABLE_CONTRACTS.get(table, ""),
+                # 契约全局规则（总则/路由边界/SQL 方言），随契约返回，模型不必 read_file 全文。
+                "contract_rules": _trim_text(
+                    CONTRACT_RULES + ("\n" + ODS_CONTRACT_RULES if ODS_CONTRACT_RULES else ""),
+                    1600,
+                ),
                 "semantic_context": semantic_context,
                 "summary": f"{table} 共 {len(columns)} 列，按 {schema} 引用（含该表契约说明与语义限制）。",
             }

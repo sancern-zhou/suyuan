@@ -129,9 +129,10 @@ async def test_mart_sql_failures_return_null_data_not_empty_list(monkeypatch):
     """未执行或执行失败：failed/false/null。空列表只留给“执行了且匹配 0 行”。"""
     tool = _mart_tool(monkeypatch)
 
-    both = await tool.execute(describe_table="tables", sql="select 1")
-    assert (both["status"], both["success"], both["data"]) == ("failed", False, None)
-    assert both["metadata"]["failed_stage"] == "参数校验"
+    # 混合传入：意图明确时按查询执行，describe_table 被忽略并在 summary 轻注。
+    mixed = await tool.execute(describe_table="tables", sql="SELECT x FROM mart_work_order_analysis")
+    assert mixed["status"] == "empty" and mixed["success"] is True and mixed["data"] == []
+    assert "已按查询执行并忽略" in mixed["summary"]
 
     neither = await tool.execute()
     assert neither["status"] == "failed" and neither["data"] is None
@@ -308,6 +309,12 @@ async def test_metrics_unknown_member_errors_self_heal(monkeypatch):
 
     wrong_kind = await tool.execute(measures=["WorkOrder.count"], dimensions=["WorkOrder.count"])
     assert "是度量不是维度" in wrong_kind["summary"] and "describe_cube" in wrong_kind["summary"]
+    assert "放回 measures" in wrong_kind["summary"]
+
+    # 漏写 Cube 前缀：先跨 Cube 召回该成员，再提示正确写法。
+    no_prefix = await tool.execute(measures=["responseWithin2hRate"])
+    assert "缺少 Cube 前缀" in no_prefix["summary"]
+    assert "WorkOrder.responseWithin2hRate" in no_prefix["summary"]
 
 
 @pytest.mark.asyncio
@@ -318,6 +325,25 @@ async def test_mart_describe_table_returns_full_table_contract(monkeypatch):
     contract = described["contract"]
     assert "mart_work_order_analysis（一行" in contract
     assert "4小时恢复率" in contract and "故障单" in contract
+    # 契约全局规则（方言/通用总则）随契约返回，不必 read_file 全文。
+    assert "PostgreSQL" in described["contract_rules"]
 
     ods = await tool.execute(describe_table="alm_rule")
     assert ods["status"] == "success" and "alm_rule" in ods["contract"]
+
+
+@pytest.mark.asyncio
+async def test_mart_describe_table_supports_batch_and_limits(monkeypatch):
+    tool = _mart_tool(monkeypatch, [{"column_name": "city_name", "data_type": "text"}])
+    batch = await tool.execute(describe_table="mart_work_order_analysis, dim_station")
+    assert batch["status"] == "success" and batch["success"] is True
+    assert [item["table"] for item in batch["tables"]] == ["mart_work_order_analysis", "dim_station"]
+    assert all(item["columns"] == ["city_name:text"] and item["contract"] for item in batch["tables"])
+    assert "PostgreSQL" in batch["contract_rules"]
+
+    too_many = await tool.execute(describe_table=",".join(["dim_station"] * 6))
+    assert too_many["status"] == "failed" and "最多" in too_many["summary"]
+
+    unknown = await tool.execute(describe_table="mart_work_order_analysis,nope_x")
+    assert unknown["status"] == "failed" and unknown["data"] is None
+    assert "nope_x" in unknown["summary"]
