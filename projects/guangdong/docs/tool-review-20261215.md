@@ -79,9 +79,32 @@
 - gd_ops_audit_evaluation：信封 summary 带结果事实（核验失败/覆盖不完整/一致/变化分别表述），失败 data=null。
 - sanitize_error_text 改为转出共享实现（app/utils/error_sanitizer.py），项目侧只保留 close_candidates。
 
-仍未验证（需真实环境）：
+### 真实环境验证记录（2026-12-15 21:00-22:00，生产凭据直连上游）
 
-- 各工具真实上游取数的四态表现（ionic/carbon/vocs 端点、长窗口落盘精度、站点与城市报表审核口径比对）。
-- predict_air_quality 时间基准改动对既有历史分析结论的影响需用真实序列回归。
+固定条件：组分站点 莲花山（1011b）、小时窗 2026-12-14 08:00~12:00；未打印任何业务明细值与凭据。
+
+| 工具 | 结果 | 关键证据 |
+|---|---|---|
+| get_pm25_ionic | success 5 行 | 审核口径该窗 0 条 → empty（正确，上游审核数据未覆盖该日）；原始口径 5 行 = 5 个数值 + 70 个占位符 + **0 个零值** |
+| get_pm25_carbon | success 5 行 | 5 数值 + 15 占位符，无零填充；摘要写"审核口径小时粒度" |
+| get_vocs_data | success 5 行 | 45 数值 + 5 字符串；唯一 `0` 来自元数据字段 `data_type`，**无测量值被填零** |
+| get_pm25_crustal | success 5 行 | 15 数值 + 15 占位符，与此前一致（缺测=占位符） |
+| guangdong_query_metrics（未知成员） | failed | 摘要给出目录相近成员 `WorkOrder.overdueCount / InspectionTask.overdueCount / WorkOrder.overdueRate`（含漏写前缀场景） |
+| guangdong_query_metrics（取数） | success 1 行 | 摘要含 Cube/度量/时间范围/数据截至/质量状态；`data_as_of` 经核对 = `mart_work_order_analysis.refreshed_at` 真实值（非 now()） |
+| guangdong_query_metrics（describe+取数混传） | success 1 行 | 按查询执行，摘要附"已按查询执行并忽略"轻注，不再硬拒绝 |
+| execute_guangdong_mart_sql（正常） | success 5 行 | `data_as_of_basis=table`，摘要"数据截至 <refreshed_at>"；达上限时给出截断提示 |
+| 同上（非白名单表） | failed | "SQL校验失败，查询未执行: 表名不在白名单中: query_audit" |
+| 同上（逗号多表绕过） | failed | **修复生效**：`SELECT * FROM dim_station, guangdong_sync.query_audit` 被白名单拦下（修复前可通过） |
+| 同上（字符串内分号） | empty | **修复生效**：`LIKE '%;%'` 不再误报"不能执行多条SQL语句" |
+| query_gd_suncere_city_hour | success 48 条 | 摘要写"原始实况口径"+ 时间范围 + 条数 + 外部化说明 |
+| 同上（城市名错别字"广洲"） | failed | 摘要"城市 广洲（相近名称：广州）未匹配到城市编码，查询未执行"，metadata 带 `name_candidates` |
+| get_current_weather（广州） | success | 12/12 要素齐全 → `quality_score=1.0`（按实际非空占比计算，非硬编码 0.9）；**无 NaN**；适配层投影后 status=success |
+
+结论：改造点在真实上游上行为符合规范；两处安全修复（白名单逗号绕过、分号误拒）已实证生效；缺测一律以占位符/null 表达，未发现零填充。
+
+仍未验证：
+
+- 长窗口（跨日/跨月）落盘精度与重读、站点与城市标准报表的审核口径比对（需业务认可的样本）。
+- predict_air_quality 时间基准改动对既有历史分析结论的影响，需用真实序列回归。
 - tool_city_day_old_standard_report 仍为休眠工具（未注册），启用前建议补一条集成测试。
 - 正面标杆：execute_guangdong_mart_sql（describe_table 契约+截断实证+脱敏）、三个站点目录工具、query_gd_suncere 站点级工具与 tool_wrapper（四态+外部化声明有模型侧回归）。
