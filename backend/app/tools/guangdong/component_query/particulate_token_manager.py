@@ -24,6 +24,14 @@ load_dotenv()
 logger = structlog.get_logger()
 
 
+def _valid_token_candidate(candidate: Any) -> bool:
+    """上游凭据错误时仍返回 success=true、result 为中文错误文案（实测
+    "账号或密码错误！"，2026-12-15 真实环境）。真实 token 是 ASCII 串；
+    把错误文案当 token 缓存会在后续 Authorization 头编码时以 latin-1
+    报错炸出，远离根因。只放行非空 ASCII 串。"""
+    return isinstance(candidate, str) and bool(candidate) and candidate.isascii()
+
+
 class ParticulateTokenManager:
     """
     颗粒物API Token管理器
@@ -49,6 +57,7 @@ class ParticulateTokenManager:
         # Token缓存
         self._token: Optional[str] = None
         self._token_expire_time: float = 0  # Token过期时间戳
+        self._last_refresh_error: Optional[str] = None  # 上游返回伪 token 时的原始文案
         # 刷新 single-flight：asyncio.gather 多段查询经 to_thread 并发进入时，
         # 只允许一个线程触发 token HTTP 请求（双检锁），其余线程共享结果
         self._refresh_lock = threading.Lock()
@@ -209,20 +218,28 @@ class ParticulateTokenManager:
             if response.status_code == 200:
                 data = response.json()
                 if data.get("success") and data.get("result"):
-                    self._token = data["result"]
+                    candidate = data["result"]
+                    if not _valid_token_candidate(candidate):
+                        # 上游把错误文案放进 success=true 的 result（如凭据错误），
+                        # 不缓存、继续走 POST 备用通道，并把文案留给调用方报错。
+                        self._last_refresh_error = str(candidate)
+                        self.logger.warning(f"[TokenManager] GET返回的不是有效token: {candidate}")
+                    else:
+                        self._token = candidate
+                        self._last_refresh_error = None
 
-                    # 计算过期时间
-                    cache_time = self._cfg.get("token_cache_time", 1800)
-                    refresh_buffer = self._cfg.get("token_refresh_buffer", 300)
-                    actual_cache_time = cache_time - refresh_buffer
+                        # 计算过期时间
+                        cache_time = self._cfg.get("token_cache_time", 1800)
+                        refresh_buffer = self._cfg.get("token_refresh_buffer", 300)
+                        actual_cache_time = cache_time - refresh_buffer
 
-                    self._token_expire_time = time.time() + actual_cache_time
+                        self._token_expire_time = time.time() + actual_cache_time
 
-                    self.logger.info(
-                        f"[TokenManager] Token获取成功 (有效期: {actual_cache_time}秒, "
-                        f"过期时间: {time.ctime(self._token_expire_time)})"
-                    )
-                    return self._token
+                        self.logger.info(
+                            f"[TokenManager] Token获取成功 (有效期: {actual_cache_time}秒, "
+                            f"过期时间: {time.ctime(self._token_expire_time)})"
+                        )
+                        return self._token
                 else:
                     self.logger.warning(f"[TokenManager] GET请求失败: {data}")
             else:
@@ -240,16 +257,22 @@ class ParticulateTokenManager:
             if response2.status_code == 200:
                 data2 = response2.json()
                 if data2.get("success") and data2.get("result"):
-                    self._token = data2["result"]
+                    candidate = data2["result"]
+                    if not _valid_token_candidate(candidate):
+                        self._last_refresh_error = str(candidate)
+                        self.logger.warning(f"[TokenManager] POST返回的不是有效token: {candidate}")
+                    else:
+                        self._token = candidate
+                        self._last_refresh_error = None
 
-                    cache_time = self._cfg.get("token_cache_time", 1800)
-                    refresh_buffer = self._cfg.get("token_refresh_buffer", 300)
-                    actual_cache_time = cache_time - refresh_buffer
+                        cache_time = self._cfg.get("token_cache_time", 1800)
+                        refresh_buffer = self._cfg.get("token_refresh_buffer", 300)
+                        actual_cache_time = cache_time - refresh_buffer
 
-                    self._token_expire_time = time.time() + actual_cache_time
+                        self._token_expire_time = time.time() + actual_cache_time
 
-                    self.logger.info("[TokenManager] Token获取成功 (POST方式)")
-                    return self._token
+                        self.logger.info("[TokenManager] Token获取成功 (POST方式)")
+                        return self._token
                 else:
                     self.logger.warning(f"[TokenManager] POST请求失败: {data2}")
             else:
@@ -273,7 +296,8 @@ class ParticulateTokenManager:
         """
         token = self.get_token()
         if not token:
-            raise Exception("无法获取API Token，请检查认证配置")
+            detail = f"：{self._last_refresh_error}" if getattr(self, "_last_refresh_error", None) else ""
+            raise Exception(f"无法获取API Token，请检查认证配置{detail}")
 
         sys_code = self._cfg.get("vocs_sys_code") or self._cfg.get("sys_code") or "SunSup"
 

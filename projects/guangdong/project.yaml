@@ -1182,7 +1182,8 @@ backend:
       # create_scheduled_task / manage_scheduled_tasks / query_scheduled_task_results
       # （工作台任务族：前端工作台走 REST 直连，会话内建任务为低频）、
       # wait_task / manage_assistant_runs（后台运行管理）。
-      # TodoRead/TodoWrite/ask_user_question 由共享永不存根集合兜底；
+      # todo_read/todo_write/ask_user_question 由共享永不存根集合兜底（工具已于
+      # 2026-12 main be1add449 由 TodoRead/TodoWrite 更名，旧名经别名归一仍生效）；
       # spawn 由 WEB_ASSISTANT_HIDDEN_TOOLS 隐藏，本就不在助手基础面。
   # 未 opt-in 的项目模式及理由（2026-11-16 审计）：
   # - station_fault_diagnosis：会话库零会话（诊断走定时 custom 模式），无生产

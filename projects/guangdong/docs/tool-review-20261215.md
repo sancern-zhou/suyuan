@@ -1,23 +1,50 @@
 # 广东工具整改与验收
 
-适用分支 `project/guangdong`。2026-12-15 交接。项目真实环境尚未执行。先按 backend/docs/project-ownership.md 同步 main，核对当前分支、解释器、项目清单和本项目数据目录。遵循 backend/docs/tool-development.md、query-tool-development.md 和 deployment-rules.md。
+适用分支 `project/guangdong`。2026-12-15 交接；2026-12-15 完成共享层同步与隔离回归（见文末验收记录），真实环境上游取数验证仍未执行。规范依据以仓库实际存在的文档为准：分支归属与部署规范见根目录 `AGENTS.md`（「分支与更新归属规范」「构建与部署规范」），查询工具规范见 `backend/docs/query-tool-development.md`，本机部署细节见 `deploy-local/README.md`。（交接稿所引 backend/docs/project-ownership.md、tool-development.md、deployment-rules.md 与 commit ca7ac0ccd 在仓库任何分支均不存在，已按实际文档与提交修正。）
 
 ## 组分查询回归基线
 
-ca7ac0ccd 的 backend/app/tools/guangdong/component_query/get_pm25_crustal/tool.py 在 elements 为 None 时使用 Al、Si、Fe、Ca、Ti、Mn，与声明一致。未确认默认值缺陷。选同一超级站和固定小时窗，比较省略 elements 与显式六项的请求编码、单位、时间端点和记录。再提交一个无效元素与一个有效元素，核实未静默丢弃无效名称或扩大范围。
+基线修正：交接稿引用的 ca7ac0ccd 不存在；`backend/app/tools/guangdong/component_query/get_pm25_crustal/tool.py` 的实际近基线为本分支 a2dd7c369（查询工具空结果与失败区分落地）。核查结论：elements 为 None 时使用 Al、Si、Fe、Ca、Ti、Mn，与 schema 声明 default 一致（tool.py 内 `elements is None` 分支与 function_schema 同值），未发现默认值缺陷；六项经 `component_semantics.resolve_element_codes` 全部可解析（Al=a20002、Si=a20119、Fe=a20111、Ca=a20029、Ti=a20095、Mn=a20055）。注意客户端 `get_heavy_metal_analysis` 自身的 detection_item_codes=None 兜底是旧六项（末位 K=a20068），工具路径永远显式传已解析编码、兜底不触发——该差异已由回归测试钉住。
+
+已完成（隔离测试，`backend/tests/test_guangdong_component_result_status.py`，固定输入 + 假客户端，不访问超站接口）：
+
+- 省略 elements 与显式六项：客户端请求参数逐项相同（因子编码含 Mn、时间端点、date_type=1/data_type=0），同一假上游返回的记录与摘要一致（`test_crustal_omitted_elements_match_explicit_six_request`）。
+- 无效元素：全无效 → failed + 元素目录、查询未执行（既有）；混合 Fe+Xx → 请求只带 Fe 编码、Xx 进 unresolved_elements 可见，不扩大范围（`test_crustal_mixed_elements_query_valid_only`）。
 
 ## 真实环境待验
 
-- 对照 component_station_catalog 目录，区分站名未匹配、有效站零行、上游空响应和多站部分超时。核查 get_pm25_ionic、get_pm25_carbon、get_vocs_data 同类返回，确认缺测不会填零。
-- 对照已知有数的长窗口，验证保存失败时摘要不承诺文件，保存成功时能重读并保持精度。比较站点与城市标准报表的审核口径，不替换为原始值。
-- 只使用广东工作树和数据目录。若需重启按部署规范使用 deploy-local/restart-backend.bat，核对单代校验。
+2026-12-15 已完成的首批源端实测（广东工作树，直连超站接口，固定窗口 2026-12-14 08:00~12:00、莲花山 1011b、审核口径小时粒度、六元素编码）：
+
+- 取数成功：返回 5 行，TimePoint 端点与请求窗口一一对应（08:00~12:00 共 5 个整点）。
+- **缺测不填零（源端证据）**：30 个数据值 = 15 占位符（—/空）+ 15 数值 + 0 个零值；`app/utils/data_standardizer.py` 亦无 fillna/补零逻辑。
+- **发现并修复伪 token 缺陷**：凭据错误时上游 GetExternalApiToken 仍返回 success=true、result 为中文错误文案（"账号或密码错误！"），TokenManager 原样缓存后，后续请求在 Authorization 头编码处以 `latin-1 codec can't encode` 报错炸出、远离根因。已修复：非 ASCII 候选一律不缓存、继续备用通道、根因文案进最终报错（`particulate_token_manager.py`，2 个回归测试，真实环境复验通过）。
+
+以下项目仍需真实环境执行：
+
+- get_pm25_ionic、get_pm25_carbon、get_vocs_data 同链路同类返回的源端实测（与 crustal 共用 TokenManager/客户端底座，但各自端点未实测）；多站部分超时按单站并行调用设计，编排层表现待验。
+- 对照已知有数的长窗口：保存成功时能重读并保持精度；站点与城市标准报表的审核口径比对，不替换为原始值。
+- 只使用广东工作树和数据目录。若需重启按部署规范使用 `deploy-local/restart-backend.bat`，核对单代校验。
 
 ## 验收记录
 
-同步共享层后核对 todo_read、todo_write 在授权模式各出现一次，旧白名单及禁用配置仍生效。grep 使用 context_lines，委派使用 context_str。项目工具核查注册、插件启停和实际入口，关闭时不可调用。
+共享层同步（merge main be1add449 → 441de5146；grep_tool.py 冲突取 main 侧同步 `_search` + UTF-8 解码，保留 execute 整体 to_thread，事件循环守门测试通过）后核对：
+
+- todo_read、todo_write 在授权模式（assistant + deliberation_meteorology/monitoring/chemistry/reviewer，PROJECT=guangdong 运行时实测）各出现一次；旧名 TodoRead/TodoWrite 经 tool_registry 别名归一仍生效，残留旧名为 0。
+- 项目禁用配置（send_notification、execute_crawler_sql_query、get_observed_meteorology）在全部 24 个模式为 0，禁用仍生效。
+- grep 使用 context_lines/context_lines_before/context_lines_after，委派 call_sub_agent 使用 context_str（be1add449 已改，`tests/test_grep_tool.py`、`tests/test_shared_tool_schema_defaults.py` 过）。
+- 项目工具注册与插件启停：发现并修复 workbench_view 孤儿注册（main 1c99da5df 新增宿主框架工具未入广东插件归属测试的宿主保留集，已补入 `tests/project_config/test_guangdong_plugins.py` reserved）；`tests/project_config/test_guangdong_plugins.py` 24/24、插件运行时/路由/模式测试 100/100 过，插件关闭不可调用由运行时测试覆盖。
 
 每个案例记录分支提交、脱敏对象、固定时间窗、原始问题、源端证据、调用次数。沿同一调用对照原始结果、适配、会话投影、下一轮模型请求、右侧轨迹与最终回答。已执行零行为 empty，统计零值为 success，部分范围失败为 partial，未执行或全部失败为 failed。用隔离测试模拟异常。仅修复证据支持的偏差，补回归测试，未验证项单列。
 
 | 案例 | 源端事实 | 修复前后状态及摘要 | 模型与交付核对 | 调用次数 | 结论 |
 |---|---|---|---|---|---|
-| 待填 | | | | | |
+| crustal elements 默认 vs 显式六项（隔离） | 假客户端捕获请求参数 | 修复前无测试；补回归后请求编码/时间端点/记录逐项一致（23/23 过） | 声明 default == 代码缺省 == 解析编码 | 2 | 一致，无缺陷 |
+| crustal 无效元素 Fe+Xx（隔离） | 假客户端 | 修复前仅验 metadata；补验请求只带 a20111 | unresolved 可见、不扩大范围 | 1 | 通过 |
+| crustal 落盘失败摘要（隔离） | save_data 抛 OSError | 全量 30 条内联兜底，摘要"全部 30 条内联返回"，无文件承诺 | file_path=None、externalized=False | 1 | 行为正确，已钉住 |
+| crustal 上游空响应（隔离） | success + api_response={} | failed（非 empty），"API返回空响应" | status/success/data 三态一致 | 1 | 通过 |
+| crustal 站名未匹配（隔离） | "天河区"（城市名） | failed + 清单指引，客户端未调用 | 查询未执行可见 | 0 | 通过 |
+| grep / todo / 委派参数更名（共享层） | main be1add449 | 合并落地，49 测试过 | 运行时各授权模式各一次 | - | 通过 |
+| workbench_view 孤儿注册 | main 1c99da5df | 插件归属测试失败暴露；补宿主保留集后 24/24 过 | 宿主框架工具不入插件目录 | - | 已修复 |
+| 组件四态源端实测 / 长窗口精度 / 审核口径 | 未执行 | - | - | - | 待真实环境 |
+| crustal 真实环境取数（莲花山 1011b，12-14 08~12 时审核口径） | 超站接口实测 | 5 行、时间端点与请求一致 | 缺测=占位符（15/30），无零值填充 | 2（含复验） | 通过 |
+| TokenManager 伪 token（真实环境发现） | 凭据错误 → success=true + 中文文案 | 修复前错误文案被缓存、latin-1 远端炸出；修复后不缓存、根因入报错 | 2 回归测试 + 真实复验 5 行 | 3 | 已修复 |

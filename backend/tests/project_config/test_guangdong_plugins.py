@@ -111,6 +111,10 @@ def test_every_registered_tool_belongs_to_a_plugin_or_host():
     reserved = (
         set(ASSISTANT_TOOL_NAMES)
         | {"ask_user_question"}
+        # workbench_view 是宿主框架工具（共享工作台视图控制，明确"不属于业务
+        # 场景"），宿主无条件注册、不进插件目录；模式可见性由工作台绑定轮次
+        # 控制，工具内部按可信运行上下文拒绝非工作台调用。
+        | {"workbench_view"}
         | WEB_ASSISTANT_HIDDEN_TOOLS
         | NATIVE_MULTIMODAL_HIDDEN_TOOLS
         | AGENT_HIDDEN_TOOL_NAMES
