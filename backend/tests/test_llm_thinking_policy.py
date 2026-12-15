@@ -227,8 +227,8 @@ def test_payload_requests_parallel_tool_calls(monkeypatch):
     from app.services.llm_service import LLMService
 
     service = LLMService.__new__(LLMService)
-    service.provider = "glm"
-    service.model = "glm-4.7"
+    service.provider = "agnes"
+    service.model = "agnes-2.0-flash"
     service.api_mode = "chat_completions"
     payload = service._build_chat_completions_payload(
         messages=[{"role": "user", "content": "x"}],

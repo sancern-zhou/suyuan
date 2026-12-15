@@ -136,14 +136,14 @@ def test_bucket_request_slot_bounds_concurrency():
         current = {"value": 0}
 
         async def one_request():
-            async with governor.request_slot("glm", "glm-5.3"):
+            async with governor.request_slot("agnes", "agnes-2.0-flash"):
                 current["value"] += 1
                 peak["value"] = max(peak["value"], current["value"])
                 await asyncio.sleep(0.05)
                 current["value"] -= 1
 
         await asyncio.gather(*(one_request() for _ in range(6)))
-        controller = governor.bucket_controller("glm", "glm-5.3")
+        controller = governor.bucket_controller("agnes", "agnes-2.0-flash")
         assert peak["value"] <= 2
         assert controller.in_flight == 0
 
@@ -153,14 +153,14 @@ def test_bucket_request_slot_bounds_concurrency():
 def test_bucket_rate_limit_error_shrinks_cap_and_sets_cooldown():
     async def run():
         governor = LlmConcurrencyGovernor(default_concurrency=2)
-        async with governor.request_slot("glm", "glm-5.3") as slot:
+        async with governor.request_slot("agnes", "agnes-2.0-flash") as slot:
             pass  # 正常退出
-        controller = governor.bucket_controller("glm", "glm-5.3")
+        controller = governor.bucket_controller("agnes", "agnes-2.0-flash")
         assert controller.in_flight == 0
 
         with_cool = None
         try:
-            async with governor.request_slot("glm", "glm-5.3"):
+            async with governor.request_slot("agnes", "agnes-2.0-flash"):
                 raise RuntimeError("Error code: 429 - rate limit exceeded, retry-after: 1")
         except RuntimeError as exc:
             with_cool = exc
@@ -177,11 +177,11 @@ def test_bucket_quota_error_does_not_freeze_bucket():
     async def run():
         governor = LlmConcurrencyGovernor(default_concurrency=2)
         try:
-            async with governor.request_slot("glm", "glm-5.3"):
+            async with governor.request_slot("agnes", "agnes-2.0-flash"):
                 raise RuntimeError("Error code: 402 - token plan 用量上限")
         except RuntimeError:
             pass
-        controller = governor.bucket_controller("glm", "glm-5.3")
+        controller = governor.bucket_controller("agnes", "agnes-2.0-flash")
         assert controller.in_flight == 0
         assert controller.cap == 2  # cap 不动
         assert controller.cooldown_until == 0.0  # 不进冷却
