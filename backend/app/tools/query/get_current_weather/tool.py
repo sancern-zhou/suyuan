@@ -158,7 +158,6 @@ class GetCurrentWeatherTool(LLMTool):
             Dict: UDF v2.0格式的当前天气数据
         """
         from app.schemas.unified import UnifiedData, DataStatus, DataType, DataMetadata, UnifiedDataRecord
-        import math
 
         current = weather_data.get("current", {})
 
@@ -191,11 +190,12 @@ class GetCurrentWeatherTool(LLMTool):
                 ),
             ).dict()
 
-        # 构建UnifiedDataRecord，处理None值
+        # 构建UnifiedDataRecord。规范（query-tool-development §2）：缺测保留 null，
+        # 不用 NaN 占位——NaN 会原样进入模型可见 JSON，且与 weather 契约 number|null 不符
         def safe_float(value):
-            """安全转换为float，处理None值"""
+            """安全转换为float；上游缺测保留 None"""
             if value is None:
-                return math.nan
+                return None
             return value
 
         record = UnifiedDataRecord(
@@ -220,6 +220,12 @@ class GetCurrentWeatherTool(LLMTool):
             }
         )
 
+        # 要素完整度：数值类要素中上游实际返回的非空占比（is_day/weather_code 是代码不参与）
+        expected_fields = [k for k in record.measurements if k not in ("is_day", "weather_code")]
+        present_fields = [k for k in expected_fields if record.measurements.get(k) is not None]
+        missing_fields = [k for k in expected_fields if k not in present_fields]
+        quality_score = round(len(present_fields) / len(expected_fields), 2) if expected_fields else None
+
         # 构建元数据
         metadata = DataMetadata(
             data_type=DataType.WEATHER,
@@ -228,7 +234,9 @@ class GetCurrentWeatherTool(LLMTool):
             lat=lat,
             lon=lon,
             source="Open-Meteo Current Weather API",
-            quality_score=0.9,
+            # 规范 §2：metadata 保存程序实际事实——按本次实际返回的要素占比计算，
+            # 不写硬编码虚构值
+            quality_score=quality_score,
             # v2.0 新增字段
             scenario="current_weather_query",
             generator="get_current_weather"
@@ -245,12 +253,19 @@ class GetCurrentWeatherTool(LLMTool):
             summary += f"，湿度 {humidity}%"
         if wind_speed is not None:
             summary += f"，风速 {wind_speed}km/h"
+        # 规范 §2：影响结论的限制必须在模型可见内容中保留——缺测要素在 summary 点名
+        if missing_fields:
+            summary += f"。上游未返回 {len(missing_fields)} 项要素：{', '.join(missing_fields)}（为缺测，非零值）"
 
         # 返回UDF v2.0标准格式
-        return UnifiedData(
+        result = UnifiedData(
             status=DataStatus.SUCCESS,
             success=True,
             data=[record],
             metadata=metadata,
             summary=summary
         ).dict()
+        result["metadata"]["quality_score_basis"] = (
+            f"数值要素非空占比 {len(present_fields)}/{len(expected_fields)}"
+        )
+        return result
