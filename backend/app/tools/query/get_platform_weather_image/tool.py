@@ -12,6 +12,7 @@ import httpx
 import structlog
 
 from app.services.data_registry import DataRegistryService, data_registry
+from app.utils.error_sanitizer import sanitize_error_text
 from app.tools.base.tool_interface import LLMTool, ToolCategory
 from app.tools.resource_declarations import resources_for_visuals, single_file_product
 from app.tools.resource_refs import (
@@ -570,19 +571,23 @@ class GetPlatformWeatherImageTool(LLMTool):
                         local_path=str(local_path),
                     )
                 )
-            refs = {
-                "files": [file_ref],
-                "urls": url_refs,
-            }
+            # 规范（query-tool-development §2）：download=False 时图片没有落盘，
+            # 不得为不存在的文件登记资源（否则模型按 local_path 读取会 FileNotFound）
+            file_exists = downloaded and Path(local_path).exists()
+            refs = {"urls": url_refs}
+            if file_exists:
+                refs["files"] = [file_ref]
             if visual_refs:
                 refs["visuals"] = visual_refs
 
             # visual 带原生文件 local_path，走统一登记产出 chart-spec + chart-image
             # 资源组登记原图供会话内联；无 visual 时退回文件登记。
-            if visual:
+            if visual and file_exists:
                 resources = resources_for_visuals([visual], tool_name=self.name)
-            else:
+            elif file_exists:
                 resources = [single_file_product(local_path, tool_name=self.name)]
+            else:
+                resources = []
 
             result = {
                 "success": True,
@@ -614,22 +619,31 @@ class GetPlatformWeatherImageTool(LLMTool):
                     "output_root": str(self.output_root),
                 },
                 "resources": resources,
-                "summary": f"已获取{date_key} {product_spec.name} {time_key} 图片",
+                "summary": (
+                    f"已获取{date_key} {product_spec.name} {time_key} 图片"
+                    if file_exists else
+                    f"已解析{date_key} {product_spec.name} {time_key} 图片地址，"
+                    f"但未下载（download=false）且本地无缓存，图片未落盘；"
+                    f"源地址见 data.source_url"
+                ),
             }
             if visual:
                 result["visuals"] = [visual]
             return result
         except Exception as exc:
+            # 规范（query-tool-development §3）：raise_for_status 的异常文本带上游
+            # 完整 URL（含内网主机端口），须经脱敏后才能进模型可见内容
+            safe_error = sanitize_error_text(exc)
             return {
                 "success": False,
                 "status": "failed",
-                "error": str(exc),
+                "error": safe_error,
                 "data": None,
                 "metadata": {
                     "schema_version": "v1.0",
                     "generator": "get_platform_weather_image",
                 },
-                "summary": f"获取平台气象图片失败：{str(exc)[:80]}",
+                "summary": f"获取平台气象图片失败：{safe_error}",
             }
 
     @staticmethod
@@ -698,17 +712,15 @@ class GetPlatformWeatherImageTool(LLMTool):
             else:
                 error = "未找到已抓取的 NMC 中国地面天气形势图"
             return {
-                "success": True,
-                "status": "empty",
-                "data": [],
-                "metadata": {
-                    "generator": self.name,
-                    "product": NMC_WEATHER_CHART_KEY,
-                    "requested_date": date,
-                    "requested_time": time,
-                    "available_dates": available,
-                },
-                "summary": f"已查询 NMC 中国地面天气形势图缓存，{error}。nmc_weather_chart_fetcher 仅抓取最新时次，无法回填历史日期。",
+                "success": False,
+                # 规范（query-tool-development §2）：状态只用四态词；未命中缓存是
+                # "请求无法执行"，用 failed + error_code 表达（此前用 not_found 越轨）
+                "status": "failed",
+                "error": error,
+                "error_code": "CHART_NOT_CACHED",
+                "data": None,
+                "metadata": {"generator": self.name, "product": NMC_WEATHER_CHART_KEY},
+                "summary": f"{error}；nmc_weather_chart_fetcher 仅抓取最新时次，无法回填历史日期。",
             }
 
         entry, payload = found

@@ -395,14 +395,26 @@ data_type="era5" 是历史兼容名称，不保证纯ERA5模型；数据来源�
                 unresolved.append(requested_city)
                 continue
 
-            result = await self._query_era5(
-                None,
-                target.era5_lat,
-                target.era5_lon,
-                start_time,
-                end_time,
-                city=target.city,
-            )
+            try:
+                result = await self._query_era5(
+                    None,
+                    target.era5_lat,
+                    target.era5_lon,
+                    start_time,
+                    end_time,
+                    city=target.city,
+                )
+            except Exception as exc:
+                # 规范（query-tool-development §2/§4）：单城失败不终止整批，逐城隔离
+                reason = describe_query_failure(exc)
+                logger.warning("era5_city_query_failed", city=target.city, reason=reason)
+                result = {
+                    "status": "failed",
+                    "success": False,
+                    "error": reason,
+                    "data": None,
+                    "summary": f"{target.city} 查询失败（{reason}），本次无法确认是否有记录",
+                }
             results.append({"city": target.city, "result": result})
             metadata = result.get("metadata") or {}
             targets.append(
@@ -472,13 +484,28 @@ data_type="era5" 是历史兼容名称，不保证纯ERA5模型；数据来源�
 
             city_results: List[Dict[str, Any]] = []
             for station in stations.values():
-                result = await self._query_observed(
-                    None,
-                    station["station_id"],
-                    start_time,
-                    end_time,
-                    city=canonical_city,
-                )
+                try:
+                    result = await self._query_observed(
+                        None,
+                        station["station_id"],
+                        start_time,
+                        end_time,
+                        city=canonical_city,
+                    )
+                except Exception as exc:
+                    # 规范（query-tool-development §2/§4）：单站失败不终止整批，逐站隔离
+                    reason = describe_query_failure(exc)
+                    logger.warning(
+                        "observed_station_query_failed",
+                        station=station["station_id"], city=canonical_city, reason=reason,
+                    )
+                    result = {
+                        "status": "failed",
+                        "success": False,
+                        "error": reason,
+                        "data": None,
+                        "summary": f"{station['station_id']} 查询失败（{reason}），本次无法确认是否有记录",
+                    }
                 city_results.append(result)
                 targets.append({"city": canonical_city, **station})
 
@@ -663,7 +690,7 @@ data_type="era5" 是历史兼容名称，不保证纯ERA5模型；数据来源�
                 status=DataStatus.FAILED,
                 success=False,
                 error="ERA5查询需要提供 city/cities 或 lat 和 lon 参数",
-                data=[],
+                data=None,
                 metadata=DataMetadata(
                     data_type=DataType.WEATHER,
                     source="weather_repo"
@@ -692,22 +719,21 @@ data_type="era5" 是历史兼容名称，不保证纯ERA5模型；数据来源�
         records = []
         for record in data:
             # 提取气象测量值，处理None值
-            # 对于None值，使用NaN表示缺失数据
-            import math
+            # 规范（query-tool-development §2）：缺测保留 null，不用 NaN 占位（NaN 会原样进入模型可见 JSON）
 
             measurements = {
-                "temperature_2m": record.temperature_2m if record.temperature_2m is not None else math.nan,
-                "relative_humidity_2m": record.relative_humidity_2m if record.relative_humidity_2m is not None else math.nan,
-                "dew_point_2m": record.dew_point_2m if record.dew_point_2m is not None else math.nan,
-                "wind_speed_10m": record.wind_speed_10m / 3.6 if record.wind_speed_10m is not None else math.nan,
-                "wind_direction_10m": record.wind_direction_10m if record.wind_direction_10m is not None else math.nan,
-                "wind_gusts_10m": record.wind_gusts_10m / 3.6 if record.wind_gusts_10m is not None else math.nan,
-                "surface_pressure": record.surface_pressure if record.surface_pressure is not None else math.nan,
-                "precipitation": record.precipitation if record.precipitation is not None else math.nan,
-                "cloud_cover": record.cloud_cover if record.cloud_cover is not None else math.nan,
-                "shortwave_radiation": record.shortwave_radiation if record.shortwave_radiation is not None else math.nan,
-                "visibility": record.visibility if record.visibility is not None else math.nan,
-                "boundary_layer_height": record.boundary_layer_height if record.boundary_layer_height is not None else math.nan,
+                "temperature_2m": record.temperature_2m if record.temperature_2m is not None else None,
+                "relative_humidity_2m": record.relative_humidity_2m if record.relative_humidity_2m is not None else None,
+                "dew_point_2m": record.dew_point_2m if record.dew_point_2m is not None else None,
+                "wind_speed_10m": record.wind_speed_10m / 3.6 if record.wind_speed_10m is not None else None,
+                "wind_direction_10m": record.wind_direction_10m if record.wind_direction_10m is not None else None,
+                "wind_gusts_10m": record.wind_gusts_10m / 3.6 if record.wind_gusts_10m is not None else None,
+                "surface_pressure": record.surface_pressure if record.surface_pressure is not None else None,
+                "precipitation": record.precipitation if record.precipitation is not None else None,
+                "cloud_cover": record.cloud_cover if record.cloud_cover is not None else None,
+                "shortwave_radiation": record.shortwave_radiation if record.shortwave_radiation is not None else None,
+                "visibility": record.visibility if record.visibility is not None else None,
+                "boundary_layer_height": record.boundary_layer_height if record.boundary_layer_height is not None else None,
             }
 
             records.append(UnifiedDataRecord(
@@ -906,7 +932,7 @@ data_type="era5" 是历史兼容名称，不保证纯ERA5模型；数据来源�
                 status=DataStatus.FAILED,
                 success=False,
                 error="观测数据查询需要提供 city/cities 或 station_id 参数",
-                data=[],
+                data=None,
                 metadata=DataMetadata(
                     data_type=DataType.WEATHER,
                     source="weather_repo"
@@ -921,19 +947,18 @@ data_type="era5" 是历史兼容名称，不保证纯ERA5模型；数据来源�
         records = []
         for record in data:
             # 提取气象测量值，处理None值
-            # 对于None值，使用NaN表示缺失数据
-            import math
+            # 规范（query-tool-development §2）：缺测保留 null，不用 NaN 占位（NaN 会原样进入模型可见 JSON）
 
             measurements = {
-                "temperature_2m": record.temperature_2m if record.temperature_2m is not None else math.nan,
-                "relative_humidity_2m": record.relative_humidity_2m if record.relative_humidity_2m is not None else math.nan,
-                "dew_point_2m": record.dew_point_2m if record.dew_point_2m is not None else math.nan,
-                "wind_speed_10m": record.wind_speed_10m if record.wind_speed_10m is not None else math.nan,
-                "wind_direction_10m": record.wind_direction_10m if record.wind_direction_10m is not None else math.nan,
-                "surface_pressure": record.surface_pressure if record.surface_pressure is not None else math.nan,
-                "precipitation": record.precipitation if record.precipitation is not None else math.nan,
-                "cloud_cover": record.cloud_cover if record.cloud_cover is not None else math.nan,
-                "visibility": record.visibility if record.visibility is not None else math.nan,
+                "temperature_2m": record.temperature_2m if record.temperature_2m is not None else None,
+                "relative_humidity_2m": record.relative_humidity_2m if record.relative_humidity_2m is not None else None,
+                "dew_point_2m": record.dew_point_2m if record.dew_point_2m is not None else None,
+                "wind_speed_10m": record.wind_speed_10m if record.wind_speed_10m is not None else None,
+                "wind_direction_10m": record.wind_direction_10m if record.wind_direction_10m is not None else None,
+                "surface_pressure": record.surface_pressure if record.surface_pressure is not None else None,
+                "precipitation": record.precipitation if record.precipitation is not None else None,
+                "cloud_cover": record.cloud_cover if record.cloud_cover is not None else None,
+                "visibility": record.visibility if record.visibility is not None else None,
             }
 
             records.append(UnifiedDataRecord(

@@ -60,11 +60,19 @@ def build_query(
 
 
 def flatten_rows(body: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """Cube 返回的 {member: {value: ...}} 行展平为 {member: value}。"""
+    """Cube 返回的 {member: {value: ...}} 行展平为 {member: value}。
+
+    规范（query-tool-development §2）：200 响应缺 ``data`` 键属于"响应无法解释"，
+    必须报错（由调用方转 failed），不得当零行空列表吞掉。
+    """
+    if "data" not in body:
+        raise RuntimeError(
+            f"Cube 响应缺少 data 字段（keys={sorted(body.keys())[:8]}），无法解释为查询结果"
+        )
     return [
         {k: (v.get("value") if isinstance(v, dict) else v)
          for k, v in row.items()}
-        for row in body.get("data", [])
+        for row in body["data"]
     ]
 
 
