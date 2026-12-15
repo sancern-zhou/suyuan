@@ -141,6 +141,36 @@ async def _finish_detached_run(
         await _await_cancellation_resistant(stream.close(stream_id))
 
 
+async def _publish_detached_timeout_frame(
+    stream: RunEventStream,
+    stream_id: str,
+    *,
+    max_seconds: float,
+) -> None:
+    """detached 运行超时：先补一条带正文的终局帧，再关闭生成器。
+
+    超时时生成器被直接 aclose，运行时的取消检查点不会执行，也不会产出
+    complete/interrupted，用户端只看到"停在工具调用"。这里在镜像流上补一帧
+    可读说明，保证超时也是用户可见的终态。
+    """
+    answer = (
+        "本次运行已超过单次时长上限（约 "
+        f"{int(max_seconds // 60)} 分钟）并自动停止。"
+        "已取到的数据、已生成的文件与会话记录均已保留，可继续追问或要求接着做。"
+    )
+    event = {
+        "type": "complete",
+        "stream": "final",
+        "data": {"answer": answer, "response": answer, "status": "incomplete", "reason": "detached_run_timeout"},
+    }
+    try:
+        await _await_cancellation_resistant(
+            stream.publish(stream_id, f"data: {dumps_safe(event)}\n\n")
+        )
+    except Exception:
+        logger.warning("detached_run_timeout_frame_failed", stream_id=stream_id, exc_info=True)
+
+
 def _build_user_message_for_history(
     query: str,
     attachments: Optional[List[dict]],
@@ -837,6 +867,18 @@ def resolve_custom_session_tool_names(session_metadata: dict) -> Optional[List[s
     return list(dict.fromkeys(task.tool_names or []))
 
 
+def _scheduled_task_case_library_mode(persisted_context: Any) -> str | None:
+    """定时任务声明的案例库目标模式（缺省 None，由调用方兜底）。
+
+    工单审核类任务产出的用户判定属于 ops 域的案例；custom 运行本身没有模式
+    记忆范围，不显式绑定就会写进 memory/custom/，语义复核读不到。
+    """
+    if not isinstance(persisted_context, dict):
+        return None
+    declared = persisted_context.get("case_library_mode")
+    return str(declared).strip() or None if declared else None
+
+
 def get_custom_continuation_agent(tool_names: List[str]):
     """Build (or reuse) a fixed-toolset agent matching the executor's custom runs."""
     key = tuple(tool_names)
@@ -1193,6 +1235,15 @@ async def analyze_stream(
             custom_tool_names = resolve_custom_session_tool_names(preloaded_session.metadata)
             if not custom_tool_names:
                 raise HTTPException(status_code=409, detail="scheduled_custom_tools_unresolved")
+            # 人工反馈续跑要求用 agent_case_library 写入本轮判定，但 custom 续跑的
+            # 工具集被固定为定时任务持久化的 tool_names（不读模式白名单、也不认
+            # extra_tool_names）。续跑提示点名了专用工具却没有它，模型只能绕道脚本
+            # 直写案例库文件，绕过入库校验。这里只对反馈续跑补这一个工具。
+            feedback_resume = str(request.query or "").lstrip().startswith("【人工反馈续跑】")
+            if feedback_resume:
+                custom_tool_names = list(
+                    dict.fromkeys([*custom_tool_names, "agent_case_library"])
+                )
             missing_tools = sorted(set(custom_tool_names) - set(global_tool_registry.list_tools()))
             if missing_tools:
                 raise HTTPException(
@@ -1203,10 +1254,18 @@ async def analyze_stream(
             effective_manual_mode = "custom"
             analyze_kwargs["manual_mode"] = "custom"
             analyze_kwargs["session_storage_mode"] = "custom"
-            analyze_kwargs["runtime_metadata"] = {
+            runtime_metadata = {
                 **(analyze_kwargs.get("runtime_metadata") or {}),
                 "scheduled_task": persisted_context,
             }
+            if feedback_resume:
+                # custom 运行无记忆范围，案例库目标模式会回退到 "custom"，案例写进
+                # memory/custom/ 而语义复核读 memory/ops/，等于白写。反馈续跑显式
+                # 绑定案例目标为业务侧模式。
+                runtime_metadata["case_library_mode"] = (
+                    _scheduled_task_case_library_mode(persisted_context) or "ops"
+                )
+            analyze_kwargs["runtime_metadata"] = runtime_metadata
             # assistant 视图发来的上下文（个人记忆/灵魂档案等）只对 assistant
             # 运行时生效，续聊 custom 会话时不得带入。
             for assistant_key in [key for key in analyze_kwargs if key.startswith("assistant_")]:
@@ -2075,6 +2134,14 @@ async def analyze_stream(
                     "detached_run_timeout",
                     session_id=actual_session_id,
                     stream_id=stream_id,
+                    max_seconds=settings.agent_detached_run_max_seconds,
+                )
+                # 超时直接 aclose 会让运行时收不到取消检查点，也就不产出任何
+                # complete/interrupted 帧——用户在页面上只看到"停在工具调用"。
+                # 先向镜像流补一条终局说明，再关闭生成器。
+                await _publish_detached_timeout_frame(
+                    detached_stream,
+                    stream_id,
                     max_seconds=settings.agent_detached_run_max_seconds,
                 )
             except asyncio.CancelledError:

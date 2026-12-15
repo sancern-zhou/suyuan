@@ -562,7 +562,7 @@ class Settings(BaseSettings):
     # LLM Configuration
     llm_provider: str = Field(
         default="doubao",
-        description="LLM provider: doubao, openai, anthropic, deepseek, minimax, mimo, agnes, glm, bailian, scnet, go"
+        description="LLM provider: doubao, openai, anthropic, deepseek, minimax, mimo, agnes, bailian, scnet, scnet2, go, go2"
     )
     llm_context_window_tokens: int = Field(
         default=200000,
@@ -768,24 +768,6 @@ class Settings(BaseSettings):
         description="Timeout in seconds for voice TTS requests"
     )
 
-    glm_api_key: Optional[str] = Field(default=None, description="GLM API key")
-    glm_base_url: str = Field(
-        default="https://open.bigmodel.cn/api/coding/paas/v4",
-        description="GLM OpenAI-compatible API base URL"
-    )
-    glm_anthropic_base_url: Optional[str] = Field(
-        default=None,
-        description="GLM Anthropic-compatible API base URL"
-    )
-    glm_model: str = Field(
-        default="glm-5.3-flash",
-        description="GLM model name"
-    )
-    glm_api_mode: str = Field(
-        default="anthropic_messages",
-        description="GLM API protocol mode: anthropic_messages or chat_completions"
-    )
-
     scnet_api_key: Optional[str] = Field(default=None, description="Sugon SCNET token-plan API key")
     scnet_base_url: str = Field(
         default="https://api.scnet.cn/api/llm/anthropic",
@@ -814,6 +796,23 @@ class Settings(BaseSettings):
     scnet_api_mode: str = Field(
         default="anthropic_messages",
         description="SCNET API protocol mode: anthropic_messages or chat_completions"
+    )
+    scnet2_api_key: Optional[str] = Field(default=None, description="Second Sugon SCNET token-plan API key (scnet2)")
+    scnet2_base_url: str = Field(
+        default="https://api.scnet.cn/api/llm/anthropic",
+        description="Second Sugon SCNET Anthropic-compatible API base URL"
+    )
+    scnet2_disable_thinking: bool = Field(
+        default=True,
+        description="Disable thinking mode for the second SCNET token plan; same policy rationale as SCNET_DISABLE_THINKING"
+    )
+    scnet2_model: str = Field(
+        default="DeepSeek-V4.1-Flash",
+        description="Second Sugon SCNET model name"
+    )
+    scnet2_api_mode: str = Field(
+        default="anthropic_messages",
+        description="Second SCNET API protocol mode: anthropic_messages or chat_completions"
     )
 
     # 报告模式配置
@@ -1590,15 +1589,6 @@ class Settings(BaseSettings):
                 "model": self.go_model,
                 "api_mode": self.go_api_mode,
             }
-        elif self.llm_provider == "glm":
-            return {
-                "provider": "glm",
-                "api_key": self.glm_api_key,
-                "base_url": self.glm_base_url,
-                "anthropic_base_url": self.glm_anthropic_base_url,
-                "model": self.glm_model,
-                "api_mode": self.glm_api_mode,
-            }
         elif self.llm_provider == "scnet":
             return {
                 "provider": "scnet",
@@ -1606,6 +1596,14 @@ class Settings(BaseSettings):
                 "base_url": self.scnet_base_url,
                 "model": self.scnet_model,
                 "api_mode": self.scnet_api_mode,
+            }
+        elif self.llm_provider == "scnet2":
+            return {
+                "provider": "scnet2",
+                "api_key": self.scnet2_api_key,
+                "base_url": self.scnet2_base_url,
+                "model": self.scnet2_model,
+                "api_mode": self.scnet2_api_mode,
             }
         else:
             raise ValueError(f"Unsupported LLM provider: {self.llm_provider}")

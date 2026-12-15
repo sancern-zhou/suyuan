@@ -21,10 +21,16 @@ def _safe_mode(mode: str) -> str:
     return value[:80]
 
 
+# 工具写入的标记值：用来识别绕过 agent_case_library 直写的条目（审计口径）。
+CASE_LIBRARY_WRITER_STAMP = "agent_case_library"
+
+
 class AgentCaseLibrary:
     """Append-only case library for one Agent mode."""
 
     MAX_CASES = 1000
+    # 工具写入的标记字段：用来识别绕过工具直写的条目（审计口径，不做强制拦截）。
+    WRITER_STAMP = CASE_LIBRARY_WRITER_STAMP
 
     def __init__(self, mode: str, *, base_dir: Path | None = None) -> None:
         self.mode = _safe_mode(mode)
@@ -83,6 +89,24 @@ class AgentCaseLibrary:
     def count(self) -> int:
         with self._lock():
             return len(self._read_unlocked())
+
+    def audit(self) -> dict[str, int]:
+        """统计库内条目来源：经工具写入与疑似绕过工具直写。
+
+        案例库只应由 agent_case_library 写入（带校验、上限与文件锁）。脚本直写
+        历史上有过先例，且会绕过这些约束；这里给出确定性的可见计数，便于运维
+        发现并清理，而不是假装直写不可能发生。
+        """
+        with self._lock():
+            cases = self._read_unlocked()
+        stamped = sum(
+            1 for case in cases if str(case.get("written_by") or "") == self.WRITER_STAMP
+        )
+        return {
+            "total": len(cases),
+            "tool_written": stamped,
+            "unstamped": len(cases) - stamped,
+        }
 
     def _read_unlocked(self) -> list[dict[str, Any]]:
         try:
