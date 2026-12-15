@@ -199,7 +199,7 @@ def test_deliberation_modes_are_isolated_from_generic_expert_mode(monkeypatch):
 
     monkeypatch.setattr(settings, "project_id", "default")
     experts = get_default_experts()
-    todo_tools = {"TodoRead", "TodoWrite"}
+    todo_tools = {"todo_read", "todo_write"}
     for expert in experts:
         mode_tools = get_tools_by_mode(expert.deliberation_mode)
         assert todo_tools.issubset(mode_tools)
@@ -235,7 +235,7 @@ async def test_expert_runs_use_unique_todo_sessions_and_ignore_todos_as_facts(mo
 
         async def analyze(self, *, session_id, **kwargs):
             session_ids.append(session_id)
-            for name in ("TodoRead", "TodoWrite", "execute_python"):
+            for name in ("todo_read", "todo_write", "execute_python"):
                 yield {"type": "tool_result", "data": {"tool_name": name, "result": {}}}
             yield {"type": "complete", "data": {"answer": '{"position":"已有判断"}'}}
 
