@@ -14,6 +14,7 @@ EMBEDDING_SERVICE_FORMAT 选择协议：
 
 from __future__ import annotations
 
+import asyncio
 import math
 import os
 from typing import Callable, Union
@@ -268,12 +269,13 @@ def build_llama_index_embedding(
             return self._remote.encode(texts).tolist()
 
         async def _aget_query_embedding(self, query: str) -> list[float]:
-            return self._get_query_embedding(query)
+            # 同步 encode 走 HTTP 调嵌入服务，放线程里避免冻结事件循环。
+            return await asyncio.to_thread(self._get_query_embedding, query)
 
         async def _aget_text_embedding(self, text: str) -> list[float]:
-            return self._get_text_embedding(text)
+            return await asyncio.to_thread(self._get_text_embedding, text)
 
         async def _aget_text_embeddings(self, texts: list[str]) -> list[list[float]]:
-            return self._get_text_embeddings(texts)
+            return await asyncio.to_thread(self._get_text_embeddings, texts)
 
     return RemoteHTTPEmbedding(remote)

@@ -472,10 +472,12 @@ def calculate_carbon(
     return {
         "status": "success",
         "success": True,
+        "summary": summary,  # 规范（query-tool-development §2）：缺 summary 会触发适配层
+                             # 格式转换并丢弃顶层 statistics，模型将收不到任何计算结论
         "data": None,  # 大量时序数据已省略，直接返回 statistics
         "visuals": visuals,  # EC/OC散点图（已包含image_url和markdown_image）
         "statistics": statistics,  # 统计结论供LLM分析
-        "metadata": metadata
+        "metadata": {**metadata, "statistics": statistics}
     }
 
 

@@ -130,9 +130,19 @@ class SQLValidator:
         if '--' in sql or '/*' in sql:
             return False, "不能包含SQL注释"
 
-        # 检查5：多条语句
-        if ';' in sql.rstrip(';').rstrip():
+        # 检查5：多条语句（先剔除字符串字面量——`WHERE note LIKE '%;%'` 的分号
+        # 不是语句分隔符，误拒会让 failed 原因失实）
+        sql_no_literals = re.sub(r"'(?:[^']|'')*'", "''", sql)
+        if ';' in sql_no_literals.rstrip(';').rstrip():
             return False, "不能执行多条SQL语句"
+
+        # 检查5b：SELECT 形式的写副作用/运维函数（实测 `SELECT setval('seq', 999)`
+        # 可绕过只读约束）——数据层只读是硬红线，必须在代码校验拦截
+        for func_name in ("setval", "pg_terminate_backend", "pg_advisory_lock",
+                          "pg_advisory_unlock", "pg_sleep", "lo_import", "lo_export",
+                          "pg_read_file", "pg_ls_dir"):
+            if re.search(r'\b' + func_name + r'\s*\(', sql, re.IGNORECASE):
+                return False, f"只读数据层不允许调用 {func_name}()（写副作用/运维函数）"
 
         # 检查6：验证表名
         table_check_result = self._validate_table_names(sql)
@@ -394,8 +404,28 @@ class SQLValidator:
         tables = []
         pattern = r'\b(?:from|join)\s+(?!\()(\[?\w+\]?(?:\s*\.\s*\[?\w+\]?)?)'
 
-        for match in re.finditer(pattern, sql, re.IGNORECASE):
+        for match in list(re.finditer(pattern, sql, re.IGNORECASE)):
             raw_table = match.group(1)
+            # 逗号分隔的多表列表（`FROM a, b, c`）：首表由上面的匹配捕获，后续表
+            # 沿逗号链逐个提取——否则 `FROM 白名单表, 机密表` 会绕过白名单校验。
+            rest = sql[match.end():]
+            while True:
+                comma_tail = re.match(
+                    r'\s*,\s*(\[?\w+\]?(?:\s*\.\s*\[?\w+\]?)?)([^,\w]|$)', rest
+                )
+                if not comma_tail:
+                    break
+                parts_extra = [
+                    part.strip().strip("[]").lower()
+                    for part in comma_tail.group(1).split(".")
+                    if part.strip()
+                ]
+                if parts_extra:
+                    if len(parts_extra) >= 2 and parts_extra[-2] == "information_schema":
+                        tables.append(f"information_schema.{parts_extra[-1]}")
+                    else:
+                        tables.append(parts_extra[-1])
+                rest = rest[comma_tail.end() - 1:]
             # SQL Server's built-in JSON rowset is a function, not a table.
             # Only the unqualified call is exempt; subqueries in its argument
             # are still found and checked by the same scan.

@@ -254,7 +254,9 @@ format:
 """,
             category=ToolCategory.QUERY,
             version="2.0.0",
-            requires_context=False
+            requires_context=False,
+            # 写操作不可并行：同轮多个调用同时写文件会互相踩踏/竞态。
+            concurrency_policy="serial",
         )
 
         self.allowed_project_dir = BACKEND_ROOT
