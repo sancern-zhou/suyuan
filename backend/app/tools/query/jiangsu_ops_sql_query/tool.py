@@ -108,7 +108,27 @@ def _parse_table_guides(guide_text: str) -> Dict[str, str]:
     return guides
 
 
+def _parse_table_contracts(guide_text: str) -> Dict[str, str]:
+    """从契约 GUIDE 块解析 表名→该表完整契约行（口径/注意事项/实体分层）。
+
+    契约不再整块内联进工具描述：describe_table='<表名>' 按表返回本段，模型按需读取。
+    """
+    contracts: Dict[str, str] = {}
+    for line in guide_text.splitlines():
+        match = _BULLET_LABEL_RE.match(line.strip())
+        if not match:
+            continue
+        table = match.group(1).lower()
+        if table not in contracts:
+            contracts[table] = line.strip()
+    return contracts
+
+
 TABLE_GUIDES = {**_parse_table_guides(MART_SCHEMA_GUIDE), **_parse_table_guides(ODS_SCHEMA_GUIDE)}
+TABLE_CONTRACTS = {
+    **_parse_table_contracts(MART_SCHEMA_GUIDE),
+    **_parse_table_contracts(ODS_SCHEMA_GUIDE),
+}
 
 class ExecuteJiangsuOpsSQLQueryTool(LLMTool):
     """对 jiangsu_mart 主题数据集执行受控 SELECT 查询。"""
@@ -124,11 +144,16 @@ class ExecuteJiangsuOpsSQLQueryTool(LLMTool):
         function_schema = {
             "name": self.tool_name,
             "description": (
-                "查询江苏运维主题数据集（本地PostgreSQL受控取证层）。"
-                "只允许SELECT；表名白名单见工具说明；返回数据截至时间、语义上下文和质量状态。"
-                "此工具用于字段级取证，官方指标计算优先使用 jiangsu_query_metrics。"
-                + MART_SCHEMA_GUIDE
-                + ODS_SCHEMA_GUIDE
+                "查询江苏运维主题数据集（本地同步派生层，不是原始工单/任务项全集）。"
+                "只允许 SELECT（表名白名单）；返回数据截至时间、语义上下文和质量状态。"
+                "【路由】原始事实（工单/任务项的存在性、类型、状态、原始建单量/清单）用 execute_ops_sql_query "
+                "直查源库；本工具用于派生指标、统一维度和跨表聚合，两者不一致时原始量以源库为准；"
+                "字段级取证用本工具，官方指标计算优先 jiangsu_query_metrics。"
+                "【调用前必须先读取契约】逐表契约不内联在描述里：先用 describe_table='tables' 取全量白名单表目录"
+                "（表名+中文速查，带 * 的低频表只给用途），再 describe_table='<表名>' 读取该表列结构、"
+                "语义限制与该表完整契约说明；需要整份契约时用 read_file 读取 "
+                "backend/app/tools/query/jiangsu_ops_sql_query/contract.txt（PostgreSQL 方言）。"
+                "不要凭记忆猜表名/列名；写错时错误信息会给出相近表名、可用列结构或目录入口。"
             ),
             "parameters": {
                 "type": "object",
@@ -300,7 +325,9 @@ class ExecuteJiangsuOpsSQLQueryTool(LLMTool):
                 f"白名单共 {len(MART_TABLES) + len(ODS_TABLES)} 张表："
                 f"jiangsu_mart 派生契约层 {len(MART_TABLES)} 张、"
                 f"jiangsu_ods 兜底层 {len(ODS_TABLES)} 张（表名+中文速查）；"
-                "字段结构用 describe_table='表名' 按需取，SQL 生成先读契约 GUIDE。"
+                "列结构与该表完整契约说明用 describe_table='表名' 按需取；"
+                "带 * 的低频表只给用途，用前先 describe_table 取列结构；"
+                "整份契约可用 read_file 读同目录 contract.txt。"
             ),
         }
         await self._audit(
@@ -379,8 +406,10 @@ class ExecuteJiangsuOpsSQLQueryTool(LLMTool):
                 },
                 # 紧凑格式 "列名:类型"，一列一条；比 {name,type} 对象省约一半体积
                 "columns": [f"{c['name']}:{c['type']}" for c in columns],
+                # 该表完整契约说明（口径/注意事项/实体分层），按表返回，不再整块内联进工具描述。
+                "contract": TABLE_CONTRACTS.get(table, ""),
                 "semantic_context": semantic_context,
-                "summary": f"{table} 共 {len(columns)} 列，按 {schema} 引用。",
+                "summary": f"{table} 共 {len(columns)} 列，按 {schema} 引用（含该表契约说明与语义限制）。",
             }
             contract_errors = validate_result("schema_introspection", payload)
             if contract_errors:

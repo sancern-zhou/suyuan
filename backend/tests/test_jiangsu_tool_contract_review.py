@@ -8,6 +8,7 @@
 """
 
 import inspect
+import json
 from pathlib import Path
 
 import asyncpg.exceptions as pgexc
@@ -244,3 +245,79 @@ def test_project_tool_parameters_all_carry_descriptions(monkeypatch):
         if gaps:
             missing[name] = gaps
     assert missing == {}
+
+
+# ---------------------------------------------------------------- 目录/契约按需读取（描述收敛）
+def test_core_query_tools_keep_compact_descriptions():
+    """语义目录/逐表契约不再内联进描述：路由直接写在描述里，具体用法指引调用前读目录或文档。"""
+    cube = JiangsuQueryMetricsTool().get_function_schema()
+    mart = ExecuteJiangsuOpsSQLQueryTool().get_function_schema()
+    cube_size = len(json.dumps(cube, ensure_ascii=False))
+    mart_size = len(json.dumps(mart, ensure_ascii=False))
+    assert cube_size <= 2500, cube_size
+    assert mart_size <= 2500, mart_size
+
+    # 路由说明直接写在工具描述里（不挪进文档）
+    assert "execute_ops_sql_query" in cube["description"]
+    assert "execute_jiangsu_mart_sql" in cube["description"]
+    assert "jiangsu_query_statistics" in cube["description"]
+    assert "WorkOrder.overdueRate" in cube["description"]
+    assert "execute_ops_sql_query" in mart["description"]
+    assert "jiangsu_query_metrics" in mart["description"]
+
+    # 具体用法：调用前先读目录/文档
+    assert "describe_cube" in cube["description"]
+    assert "describe_table" in mart["description"] and "contract.txt" in mart["description"]
+
+    # 旧内联内容已移出描述
+    assert "■ WorkOrder" not in cube["description"] and "度量(measures):" not in cube["description"]
+    assert "mart_work_order_analysis（一行" not in mart["description"]
+
+
+@pytest.mark.asyncio
+async def test_metrics_describe_returns_member_catalog(monkeypatch):
+    tool = JiangsuQueryMetricsTool()
+
+    async def no_audit(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(tool, "_audit", no_audit)
+    result = await tool.execute(describe_cube="WorkOrder")
+    measures = {item["name"] for item in result["members"]["measures"]}
+    dimensions = {item["name"] for item in result["members"]["dimensions"]}
+    assert "count" in measures and "responseWithin2hRate" in measures
+    assert "cityName" in dimensions and "createTime" in dimensions
+    assert all(item["title"] for item in result["members"]["measures"] + result["members"]["dimensions"])
+
+
+@pytest.mark.asyncio
+async def test_metrics_unknown_member_errors_self_heal(monkeypatch):
+    tool = JiangsuQueryMetricsTool()
+
+    async def no_audit(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(tool, "_audit", no_audit)
+    typo = await tool.execute(measures=["WorkOrder.responseWithin2hRat"])
+    assert typo["status"] == "failed"
+    assert "相近的可查成员" in typo["summary"] and "WorkOrder.responseWithin2hRate" in typo["summary"]
+    assert "describe_cube" in typo["summary"]
+
+    wrong_cube = await tool.execute(measures=["Nope.count"])
+    assert "未知 Cube" in wrong_cube["summary"] and "WorkOrder" in wrong_cube["summary"]
+
+    wrong_kind = await tool.execute(measures=["WorkOrder.count"], dimensions=["WorkOrder.count"])
+    assert "是度量不是维度" in wrong_kind["summary"] and "describe_cube" in wrong_kind["summary"]
+
+
+@pytest.mark.asyncio
+async def test_mart_describe_table_returns_full_table_contract(monkeypatch):
+    tool = _mart_tool(monkeypatch, [{"column_name": "city_name", "data_type": "text"}])
+    described = await tool.execute(describe_table="mart_work_order_analysis")
+    assert described["status"] == "success" and described["columns"] == ["city_name:text"]
+    contract = described["contract"]
+    assert "mart_work_order_analysis（一行" in contract
+    assert "4小时恢复率" in contract and "故障单" in contract
+
+    ods = await tool.execute(describe_table="alm_rule")
+    assert ods["status"] == "success" and "alm_rule" in ods["contract"]

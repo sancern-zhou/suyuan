@@ -13,6 +13,7 @@ cube/schema/*.js 三方保持一致（盘点底稿 E:\\Tools\\suyuan-jiangsu\\�
 """
 
 import base64
+import difflib
 import hashlib
 import hmac
 import json
@@ -335,20 +336,6 @@ ALLOWED_FILTER_OPERATORS = {
 }
 
 
-def _render_guide() -> str:
-    lines = ["", "【语义目录】(成员名 = Cube.成员; 率类指标返回百分数0-100)"]
-    for cube, parts in CATALOG.items():
-        lines.append(f"\n■ {cube}")
-        lines.append("  度量(measures): " + "; ".join(
-            f"{m['name']}={m['title']}" for m in parts["measures"]))
-        lines.append("  维度(dimensions): " + "; ".join(
-            f"{d['name']}={d['title']}" for d in parts["dimensions"]))
-    lines.append("")
-    lines.append("数据窗口: 2026-06-01 起。获取率/有效率/传输率是平台统计口径,不在本工具,"
-                 "用 jiangsu_query_statistics。考核两率窗口内无实际填报。")
-    return "\n".join(lines)
-
-
 def _make_token(secret: str, ttl_seconds: int = 300) -> str:
     """HS256 JWT（Cube API_SECRET 鉴权, 短时效, 每次调用现签）。"""
     def b64url(raw: bytes) -> str:
@@ -381,15 +368,22 @@ class JiangsuQueryMetricsTool(LLMTool):
         function_schema = {
             "name": self.tool_name,
             "description": (
-                "查询江苏运维指标(语义层,口径唯一):故障工单量/2h响应率/4h恢复率/重复故障率、"
+                "查询江苏运维指标(语义层,口径唯一,免写SQL):故障工单量/2h响应率/4h恢复率/重复故障率、"
                 "告警量/未处理率/转工单率、质控合格率、巡检完成率/超期率、站点健康与风险分级、"
-                "站点日趋势(工单/告警计数)、设备生命周期事件、质控任务安排与过期积压等。"
-                "注意: 工单超期对故障单不适用(无计划完成时间,恒0),工单超期统计勿用本工具的 WorkOrder.overdueRate。"
-                "传 measures+dimensions+时间范围即可,不需要写SQL;"
-                "同一问题的数字与 execute_jiangsu_mart_sql 口径一致。"
-                "返回结果包含 semantic_context：指标定义、粒度、适用范围、数据时点、质量状态和限制，"
+                "站点日趋势(工单/告警计数)、设备生命周期事件、质控任务安排与过期积压等治理指标/派生指标。"
+                "【调用前必须先读目录】可查 Cube: WorkOrder、AlarmEvent、StationAlarmLog、QcTaskStatus、"
+                "StationEnvPower、QcAirData、QcRunLog、QcExecution、Inspection、StationHealth、"
+                "StationDaily、DeviceLifecycle、QcArrangement。先用 describe_cube='<Cube>' 读取该 Cube 的"
+                "可查成员(measures/dimensions)与指标口径定义，再按返回的成员名传 measures/dimensions/time_dimension；"
+                "不要凭记忆猜成员名(写错时错误信息会给出相近成员与 describe_cube 指引)。"
+                "【路由】本工具是治理指标/派生指标入口,不是原始工单全集:工单原始存在性/类型/状态/"
+                "原始建单量/清单用 execute_ops_sql_query 直查源库;字段级明细取证用 execute_jiangsu_mart_sql"
+                "(同口径,两者数字一致);获取率/有效率/传输率等平台统计口径用 jiangsu_query_statistics。"
+                "【红线】工单超期对故障单不适用(无计划完成时间,恒0),工单超期统计勿用本工具的 WorkOrder.overdueRate;"
+                "4小时恢复率分母为有解除告警证据的工单(~47%可评估),结论须注明;数据窗口2026-06-01起;"
+                "考核两率窗口内无实际填报。"
+                "返回结果包含 semantic_context(指标定义、粒度、适用范围、数据时点、质量状态和限制),"
                 "生成结论前必须结合这些解释元数据判断是否可评估。"
-                + _render_guide()
             ),
             "parameters": {
                 "type": "object",
@@ -465,6 +459,33 @@ class JiangsuQueryMetricsTool(LLMTool):
             return None
         return cube
 
+    def _unknown_member_error(self, member: Any, kind: str) -> str:
+        """未知成员的自愈错误：相近成员 + describe_cube 指引（语义目录不再内联进描述）。"""
+        label = {"measure": "度量", "dimension": "维度", "time_dimension": "时间维度"}[kind]
+        if not isinstance(member, str) or "." not in member:
+            return f"{label}须写成 'Cube.成员'，收到 {member!r}；先 describe_cube='<Cube>' 查看可查成员目录。"
+        cube, name = member.split(".", 1)
+        catalog = self._catalog()
+        if cube not in catalog:
+            close = difflib.get_close_matches(cube, list(catalog), n=2, cutoff=0.4)
+            hint = f"相近的 Cube: {', '.join(close)}。" if close else ""
+            return (f"未知 Cube: {cube}。{hint}可用 Cube: {', '.join(catalog)}；"
+                    f"先 describe_cube='<Cube>' 查看可查成员目录。")
+        part = catalog[cube]
+        measure_names = {m["name"] for m in part["measures"]}
+        dimension_names = {d["name"] for d in part["dimensions"]}
+        if kind in {"measure", "dimension"} and name in (
+            dimension_names if kind == "measure" else measure_names
+        ):
+            actual, expected = ("维度", "度量") if kind == "measure" else ("度量", "维度")
+            return (f"{member} 是{actual}不是{expected}，不能用于 {kind} 参数；"
+                    f"先 describe_cube='{cube}' 查看可查 {expected}清单与口径定义。")
+        pool = sorted((measure_names | dimension_names) - {name})
+        close = difflib.get_close_matches(name, pool, n=3, cutoff=0.5)
+        hint = f"相近的可查成员: {', '.join(f'{cube}.{item}' for item in close)}。" if close else ""
+        return (f"未知{label} {member}: 不在 {cube} 的语义目录中。{hint}"
+                f"先 describe_cube='{cube}' 查看可查 measures/dimensions 与口径定义。")
+
     def _validate(self, measures, dimensions, time_dimension, filters):
         if not measures:
             return None, "measures 不能为空"
@@ -472,23 +493,23 @@ class JiangsuQueryMetricsTool(LLMTool):
         for m in measures:
             c = self._member_cube(m, "measure")
             if c is None:
-                return None, f"未知度量 {m}(不在语义目录中)"
+                return None, self._unknown_member_error(m, "measure")
             cubes.add(c)
         for d in dimensions or []:
             c = self._member_cube(d, "dimension")
             if c is None:
-                return None, f"未知维度 {d}(不在语义目录中)"
+                return None, self._unknown_member_error(d, "dimension")
             cubes.add(c)
         if time_dimension:
             c = self._member_cube(time_dimension, "dimension")
             if c is None:
-                return None, f"未知时间维度 {time_dimension}"
+                return None, self._unknown_member_error(time_dimension, "time_dimension")
             cubes.add(c)
         for f in filters or []:
             member = f.get("member", "")
             c = self._member_cube(member, "dimension")
             if c is None:
-                return None, f"过滤条件成员未知或不是维度: {member}"
+                return None, f"过滤条件成员未知或不是维度: {self._unknown_member_error(member, 'dimension')}"
             if f.get("operator") not in ALLOWED_FILTER_OPERATORS:
                 return None, f"不支持的过滤操作符: {f.get('operator')}"
             cubes.add(c)
@@ -514,6 +535,7 @@ class JiangsuQueryMetricsTool(LLMTool):
                     "summary": f"未知 Cube: {describe_cube}。允许: {', '.join(catalog)}",
                 }
             semantic = cube_metadata(describe_cube, catalog)
+            catalog_part = catalog[describe_cube]
             payload = {
                 # 目录查询：结果契约（metric_definition）不带行数据，内容都在 semantic_context。
                 "status": "success",
@@ -523,6 +545,13 @@ class JiangsuQueryMetricsTool(LLMTool):
                     "tool_name": self.tool_name,
                     "cube": describe_cube,
                     "registry_version": semantic.get("registry_version", 0),
+                },
+                # 按需目录：成员名+中文速查（语义目录不再整块内联进工具描述）。
+                "members": {
+                    "measures": [{"name": m["name"], "title": m["title"]}
+                                 for m in catalog_part["measures"]],
+                    "dimensions": [{"name": d["name"], "title": d["title"]}
+                                   for d in catalog_part["dimensions"]],
                 },
                 "semantic_context": {
                     "registry_version": semantic.get("registry_version", 0),
