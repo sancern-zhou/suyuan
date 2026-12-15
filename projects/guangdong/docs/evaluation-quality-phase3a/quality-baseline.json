@@ -1,0 +1,135 @@
+{
+  "model_calls": 1661,
+  "model_status": {
+    "completed": 1612,
+    "cancelled": 11,
+    "failed": 38
+  },
+  "sessions": 122,
+  "runs": 223,
+  "calls_per_run": {
+    "count": 223,
+    "p50": 3,
+    "p90": 22,
+    "p99": 53,
+    "max": 98,
+    "mean": 7.4,
+    "sum": 1661
+  },
+  "duration_ms": {
+    "count": 1661,
+    "p50": 14515.0,
+    "p90": 39421.0,
+    "p99": 98719.0,
+    "max": 231468.0,
+    "mean": 20125.4,
+    "sum": 33428349.0
+  },
+  "message_chars": {
+    "count": 1661,
+    "p50": 93429,
+    "p90": 310165,
+    "p99": 1062948,
+    "max": 4697535,
+    "mean": 153464.3,
+    "sum": 254904177
+  },
+  "tool_result_chars": {
+    "count": 1661,
+    "p50": 53553,
+    "p90": 146172,
+    "p99": 304933,
+    "max": 390626,
+    "mean": 66089.0,
+    "sum": 109773853
+  },
+  "tokens": {
+    "input_tokens": {
+      "count": 1372,
+      "p50": 54411,
+      "p90": 118210,
+      "p99": 155353,
+      "max": 162865,
+      "mean": 61509.0,
+      "sum": 84390367
+    },
+    "output_tokens": {
+      "count": 1607,
+      "p50": 711,
+      "p90": 2541,
+      "p99": 7133,
+      "max": 17018,
+      "mean": 1144.6,
+      "sum": 1839342
+    }
+  },
+  "tools": {
+    "other": {
+      "calls": 1416,
+      "error_flags": 145,
+      "missing_flag": 25,
+      "unknown": 1416,
+      "repeat_groups": 11,
+      "repeat_extra_calls": 11
+    },
+    "execute_python": {
+      "calls": 447,
+      "error_flags": 55,
+      "missing_flag": 2,
+      "unknown": 447,
+      "repeat_groups": 2,
+      "repeat_extra_calls": 2
+    },
+    "tool_search": {
+      "calls": 41,
+      "error_flags": 0,
+      "missing_flag": 0,
+      "unknown": 41
+    },
+    "read_file": {
+      "calls": 329,
+      "error_flags": 22,
+      "missing_flag": 0,
+      "unknown": 329,
+      "repeat_groups": 7,
+      "repeat_extra_calls": 7
+    },
+    "query_city_standard_report": {
+      "calls": 10,
+      "error_flags": 0,
+      "missing_flag": 0,
+      "unknown": 10
+    },
+    "call_sub_agent": {
+      "calls": 5,
+      "error_flags": 0,
+      "missing_flag": 0,
+      "unknown": 5
+    },
+    "run_agent_workflow": {
+      "calls": 19,
+      "error_flags": 9,
+      "missing_flag": 0,
+      "unknown": 19
+    },
+    "get_observed_meteorology": {
+      "calls": 4,
+      "error_flags": 4,
+      "missing_flag": 0,
+      "unknown": 4
+    },
+    "get_weather_data": {
+      "calls": 4,
+      "error_flags": 3,
+      "missing_flag": 0,
+      "unknown": 4
+    }
+  },
+  "report_version": "2",
+  "start": "2026-12-07",
+  "end_exclusive": "2026-12-14",
+  "timezone": "UTC+08:00",
+  "unreadable_in_scan": 0,
+  "undated_in_scan": 0,
+  "generated_at": "2026-12-14T23:49:27.432763+08:00"
+}
