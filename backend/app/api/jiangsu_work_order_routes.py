@@ -147,6 +147,25 @@ async def confirm_work_order_draft(
         "order_title": final["order_title"],
         "confirmed_by": {"user_id": user.id, "username": user.username},
     }
+    # 创建前先核对平台回执：此前一次确认若在响应超时前已被平台受理，重试确认
+    # 会重复建单。回执查询失败不阻塞本次创建（读取失败不拦截写入）。
+    try:
+        receipt_code = await resolve_created_order_code(
+            unique_code=str(station.get("unique_code") or ""),
+            order_title=final["order_title"],
+            created_after=_parse_iso(draft.get("created_at")) or now,
+        )
+    except (ValueError, httpx.HTTPError) as exc:
+        logger.info("jiangsu_work_order_receipt_check_failed", draft_id=draft_id, error=str(exc))
+    else:
+        if receipt_code:
+            audit_event({**confirm_event, "action": "draft_confirm_blocked_duplicate",
+                         "work_order_code": receipt_code})
+            raise HTTPException(
+                status_code=409,
+                detail=(f"检测到平台已存在本次草案创建的工单 {receipt_code}（标题一致且在草案时间窗内），"
+                        "疑似此前确认已受理；请先在运维平台核对该工单，勿重复创建。"),
+            )
     try:
         response = await create_fault_work_order_on_platform(
             final, str(station.get("station_code") or "")

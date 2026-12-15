@@ -366,7 +366,13 @@ class JiangsuOpsMetricsTool(JiangsuQueryMetricsTool):
         if not kwargs.get("describe_cube"):
             err = self._validate_order(kwargs.get("order"), kwargs.get("measures"))
             if err:
-                return {"success": False, "data": None, "summary": f"参数校验失败: {err}"}
+                return {
+                    "status": "failed",
+                    "success": False,
+                    "data": None,
+                    "metadata": {"tool_name": self.tool_name, "failed_stage": "参数校验"},
+                    "summary": f"参数校验失败: {err}",
+                }
         return await super().execute(context, *args, **kwargs)
 
     async def _describe(self, context, describe_cube: str) -> Dict[str, Any]:

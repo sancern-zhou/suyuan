@@ -571,8 +571,20 @@ class JiangsuDeviceControlExecuteTool(LLMTool):
                 "summary": (f"设备反控已由平台受理：{pending.summary}。已完成状态复查。" if accepted
                             else f"设备反控未被平台受理：{result.get('ErrorMessage') or result.get('message') or '服务未说明原因'}"),
             }
-        except (ValueError, httpx.HTTPError) as exc:
+        except ValueError as exc:
             return {"status": "failed", "success": False, "summary": f"设备反控执行失败：{exc}"}
+        except httpx.HTTPError as exc:
+            # 请求未完成时平台是否已执行未知：指引先查状态回执，禁止拿旧令牌或原指令直接重发。
+            return {
+                "status": "failed",
+                "success": False,
+                "metadata": {"station_id": pending.payload.get("stationId"), "outcome": "status_unknown"},
+                "summary": (
+                    "设备反控请求未完成，平台是否已执行未知；"
+                    "请先用 jiangsu_get_device_control_state 核对设备实际状态，"
+                    "确认未生效后再生成新的待确认指令，勿直接重发原指令。"
+                ),
+            }
 
 
 def _station_id(value: str | None) -> str:

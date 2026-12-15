@@ -41,8 +41,8 @@ def test_jiangsu_assistant_mode_loads_project_prompt_and_tool_surface(monkeypatc
     # 会话计划清单、技能发现、单次委派、后台任务与平台定时任务管理，
     # 记忆三件套仅由后台整合器使用。
     role_extras = [
-        "TodoRead",
-        "TodoWrite",
+        "todo_read",
+        "todo_write",
         "list_skills",
         "view_skill",
         "call_sub_agent",

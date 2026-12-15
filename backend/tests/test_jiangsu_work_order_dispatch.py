@@ -1,5 +1,11 @@
+import json
 from datetime import datetime, timedelta
 
+import httpx
+import pytest
+from fastapi import HTTPException
+
+from app.auth.models import CurrentUser
 from app.tools.jiangsu.work_order_dispatch import (
     compose_order_content,
     match_fault_contents,
@@ -156,3 +162,157 @@ def test_draft_expiry_window_is_enforced_by_routes(monkeypatch):
 
     expired = datetime.now().astimezone() - timedelta(minutes=1)
     assert _parse_iso(expired.isoformat()) < datetime.now().astimezone()
+
+
+# ---------------------------------------------------------------- 写工具行为验证
+# 整改文档（tool-review-20261215）要求以隔离目标验证审批缺失、重复提交与提交后超时。
+
+
+class _SilentFeedbackStore:
+    def human_review(self, **kwargs):
+        return None
+
+    def business_action(self, **kwargs):
+        return None
+
+
+def _fake_user():
+    return CurrentUser(id="u1", username="tester", display_name="Tester")
+
+
+def _route_env(tmp_path, monkeypatch):
+    """隔离草案目录/平台配置/反馈回路，返回路由模块与草案模块。"""
+    from app.api import jiangsu_work_order_routes as routes
+    from app.tools.jiangsu import work_order_dispatch as module
+    from config.settings import settings
+
+    monkeypatch.setattr(module, "get_data_registry", lambda: tmp_path)
+    monkeypatch.setattr(settings, "jiangsu_ops_api_base_url", "http://ops.fake")
+    monkeypatch.setattr(settings, "jiangsu_ops_token_url", "http://ops.fake/token")
+    monkeypatch.setattr(
+        "app.services.jiangsu_feedback_loop.get_feedback_loop_store",
+        lambda: _SilentFeedbackStore(),
+    )
+    return routes, module
+
+
+def _live_draft(module):
+    module.save_draft(_draft(expires_at=(datetime.now().astimezone() + timedelta(hours=2)).isoformat()))
+
+
+@pytest.mark.asyncio
+async def test_second_confirm_is_rejected_without_second_platform_call(tmp_path, monkeypatch):
+    """重复提交防护：确认后草案状态翻转，第二次确认 409 且不再触达平台。"""
+    routes, module = _route_env(tmp_path, monkeypatch)
+
+    create_calls = []
+    resolve_responses = [None, "WO20261215001"]  # 首次=创建前核对（无既有单），二次=创建后取号
+
+    async def fake_create(final, station_code):
+        create_calls.append(station_code)
+        return {"result": True}
+
+    async def fake_resolve(**kwargs):
+        return resolve_responses.pop(0)
+
+    monkeypatch.setattr(routes, "create_fault_work_order_on_platform", fake_create)
+    monkeypatch.setattr(routes, "resolve_created_order_code", fake_resolve)
+
+    _live_draft(module)
+    request = routes.ConfirmWorkOrderRequest(edits=routes.WorkOrderEdits())
+    first = await routes.confirm_work_order_draft("draft-token", request, _fake_user())
+    assert first["status"] == "confirmed"
+    assert first["work_order_code"] == "WO20261215001"
+    assert create_calls == ["5006A"]
+
+    with pytest.raises(HTTPException) as exc_info:
+        await routes.confirm_work_order_draft("draft-token", request, _fake_user())
+    assert exc_info.value.status_code == 409
+    assert exc_info.value.detail["reason"] == "work_order_draft_not_pending"
+    assert create_calls == ["5006A"]  # 平台只收到一次创建调用
+
+
+@pytest.mark.asyncio
+async def test_platform_timeout_keeps_draft_pending_and_audits(tmp_path, monkeypatch):
+    """提交后超时：502、草案保持 pending，审计记录失败；状态未知不翻转状态。"""
+    routes, module = _route_env(tmp_path, monkeypatch)
+
+    async def failing_create(final, station_code):
+        raise httpx.ReadTimeout("platform create timed out")
+
+    async def fake_resolve(**kwargs):
+        return None  # 创建前回执核对：平台无既有单
+
+    monkeypatch.setattr(routes, "create_fault_work_order_on_platform", failing_create)
+    monkeypatch.setattr(routes, "resolve_created_order_code", fake_resolve)
+
+    _live_draft(module)
+    request = routes.ConfirmWorkOrderRequest(edits=routes.WorkOrderEdits())
+    with pytest.raises(HTTPException) as exc_info:
+        await routes.confirm_work_order_draft("draft-token", request, _fake_user())
+    assert exc_info.value.status_code == 502
+    # 受理状态未知：草案不得翻转为 confirmed，人工可在核对后重试。
+    assert module.load_draft("draft-token")["status"] == "pending"
+    events = [
+        json.loads(line)
+        for line in (tmp_path / "work_order_dispatch_audit.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    assert any(event["action"] == "draft_confirm_failed" for event in events)
+
+
+@pytest.mark.asyncio
+async def test_receipt_check_blocks_duplicate_create(tmp_path, monkeypatch):
+    """创建前回执核对：平台已有同标题工单（草案时间窗内）时拒绝重复创建。"""
+    routes, module = _route_env(tmp_path, monkeypatch)
+
+    create_calls = []
+
+    async def fake_create(final, station_code):
+        create_calls.append(station_code)
+        return {"result": True}
+
+    async def fake_resolve(**kwargs):
+        return "WO20261215001"
+
+    monkeypatch.setattr(routes, "create_fault_work_order_on_platform", fake_create)
+    monkeypatch.setattr(routes, "resolve_created_order_code", fake_resolve)
+
+    _live_draft(module)
+    request = routes.ConfirmWorkOrderRequest(edits=routes.WorkOrderEdits())
+    with pytest.raises(HTTPException) as exc_info:
+        await routes.confirm_work_order_draft("draft-token", request, _fake_user())
+    assert exc_info.value.status_code == 409
+    assert "WO20261215001" in str(exc_info.value.detail)
+    assert create_calls == []  # 疑似重复：创建调用被拦截
+    events = [
+        json.loads(line)
+        for line in (tmp_path / "work_order_dispatch_audit.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    assert any(event["action"] == "draft_confirm_blocked_duplicate" for event in events)
+
+
+@pytest.mark.asyncio
+async def test_receipt_check_failure_does_not_block_first_confirm(tmp_path, monkeypatch):
+    """回执读取失败不拦截正常创建（读取失败不拦写入）。"""
+    routes, module = _route_env(tmp_path, monkeypatch)
+
+    async def fake_create(final, station_code):
+        return {"result": True}
+
+    monkeypatch.setattr(routes, "create_fault_work_order_on_platform", fake_create)
+    # 创建前的回执核对失败 → 继续；创建后的取号成功。
+    responses = [httpx.ConnectError("down"), "WO20261215002"]
+
+    async def resolve_by_call(**kwargs):
+        outcome = responses.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(routes, "resolve_created_order_code", resolve_by_call)
+
+    _live_draft(module)
+    request = routes.ConfirmWorkOrderRequest(edits=routes.WorkOrderEdits())
+    result = await routes.confirm_work_order_draft("draft-token", request, _fake_user())
+    assert result["status"] == "confirmed"
+    assert result["work_order_code"] == "WO20261215002"

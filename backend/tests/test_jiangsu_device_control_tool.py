@@ -1,3 +1,4 @@
+import httpx
 import pytest
 
 from app.tools.jiangsu.device_control import (
@@ -268,3 +269,118 @@ def test_device_control_tools_declare_session_context_requirement():
     assert JiangsuDeviceControlStateTool().requires_context is False
     assert JiangsuDeviceControlPrepareTool().requires_context is True
     assert JiangsuDeviceControlExecuteTool().requires_context is True
+
+
+# ---------------------------------------------------------------- 写工具行为验证
+# 整改文档（tool-review-20261215）要求以隔离目标验证审批缺失、重复提交与提交后超时。
+_QC_SETTINGS = {
+    "jiangsu_qc_api_base_url": "http://qc.fake",
+    "jiangsu_qc_api_key": "MDEyMzQ1Njc4OWFiY2RlZg==",  # b"0123456789abcdef"
+    "jiangsu_device_control_confirmation_ttl_seconds": 300,
+}
+
+
+class _Session:
+    def __init__(self, session_id="sess-1"):
+        self.session_id = session_id
+
+
+def _qc_env(monkeypatch, **overrides):
+    from types import SimpleNamespace
+
+    from config.settings import settings
+
+    values = {**_QC_SETTINGS, **overrides}
+    for key, value in values.items():
+        monkeypatch.setattr(settings, key, value)
+    return SimpleNamespace(**values)
+
+
+async def _pending_command(client):
+    payload, summary = _build_command("320100001", "air_conditioner", "cool", 26)
+    return await client.prepare(_Session(), payload, summary), payload, summary
+
+
+async def test_confirmation_token_is_single_use_and_session_bound(monkeypatch):
+    """重复提交防护：令牌单次消费，复用与跨会话都被拒绝（不产生第二次设备指令）。"""
+    _qc_env(monkeypatch)
+    client = _DeviceControlClient()
+    context = _Session()
+    pending, payload, _ = await _pending_command(client)
+
+    consumed = await client.consume(context, pending.token)
+    assert consumed.payload == payload
+    with pytest.raises(ValueError, match="不存在、已使用或已过期"):
+        await client.consume(context, pending.token)
+
+    pending2, _, _ = await _pending_command(client)
+    with pytest.raises(ValueError, match="不属于当前会话"):
+        await client.consume(_Session("sess-2"), pending2.token)
+
+
+async def test_expired_confirmation_token_is_rejected(monkeypatch):
+    _qc_env(monkeypatch, jiangsu_device_control_confirmation_ttl_seconds=0)
+    client = _DeviceControlClient()
+    pending, _, _ = await _pending_command(client)
+    with pytest.raises(ValueError, match="已过期"):
+        await client.consume(_Session(), pending.token)
+
+
+async def test_execute_rechecks_state_after_acceptance(monkeypatch):
+    """提交后回执核对：受理成功后自动复查设备状态并落审计。"""
+    _qc_env(monkeypatch)
+    qc_calls = []
+
+    async def fake_post_qc(method, payload, gateway_data=None):
+        qc_calls.append(method)
+        if method == "CtlDevState":
+            return {"Result": True}, "air_gateway"
+        return {"Result": True, "Data": {"空调": "制冷 26℃"}}, "air_gateway"
+
+    monkeypatch.setattr("app.tools.jiangsu.device_control._post_qc", fake_post_qc)
+    audit_events = []
+    monkeypatch.setattr(
+        _DeviceControlClient, "audit",
+        staticmethod(lambda event: (audit_events.append(event), "audit://tmp")[1]),
+    )
+
+    client = _DeviceControlClient()
+    pending, _, _ = await _pending_command(client)
+    result = await JiangsuDeviceControlExecuteTool().execute(
+        context=_Session(), confirmation_token=pending.token, confirmed=True
+    )
+
+    assert result["status"] == "success"
+    assert qc_calls == ["CtlDevState", "GetQCStateInfo"]  # 受理后自动回读状态
+    assert result["data"]["recheck"]["Data"]["空调"] == "制冷 26℃"
+    assert len(audit_events) == 1 and audit_events[0]["accepted"] is True
+
+
+async def test_execute_timeout_reports_unknown_status_and_blocks_token_replay(monkeypatch):
+    """提交后超时：明确“是否已执行未知”并指引先查状态回执；旧令牌不可重放。"""
+    _qc_env(monkeypatch)
+
+    async def timing_out(method, payload, gateway_data=None):
+        if method == "CtlDevState":
+            raise httpx.ReadTimeout("qc service timed out")
+        return {"Result": True, "Data": {}}, "air_gateway"
+
+    monkeypatch.setattr("app.tools.jiangsu.device_control._post_qc", timing_out)
+    monkeypatch.setattr(
+        _DeviceControlClient, "audit", staticmethod(lambda event: "audit://tmp")
+    )
+
+    client = _DeviceControlClient()
+    pending, payload, _ = await _pending_command(client)
+    result = await JiangsuDeviceControlExecuteTool().execute(
+        context=_Session(), confirmation_token=pending.token, confirmed=True
+    )
+
+    assert result["status"] == "failed"
+    assert result["metadata"]["outcome"] == "status_unknown"
+    assert result["metadata"]["station_id"] == payload["stationId"]
+    assert "是否已执行未知" in result["summary"]
+    assert "jiangsu_get_device_control_state" in result["summary"]
+    # 指令已消费一次：同令牌重放必须失败（防重复控制设备）。
+    with pytest.raises(ValueError, match="不存在、已使用或已过期"):
+        await client.consume(_Session(), pending.token)

@@ -24,6 +24,7 @@ import httpx
 import structlog
 
 from app.tools.base.tool_interface import LLMTool, ToolCategory
+from app.tools.query.query_failure import describe_query_failure
 from .semantic_registry import cube_metadata
 from .result_contract import validate_result
 from .quality_policy import quality_guidance
@@ -550,7 +551,13 @@ class JiangsuQueryMetricsTool(LLMTool):
             return await self._describe(context, describe_cube)
         cube, err = self._validate(measures, dimensions, time_dimension, filters)
         if err:
-            return {"success": False, "data": None, "summary": f"参数校验失败: {err}"}
+            return {
+                "status": "failed",
+                "success": False,
+                "data": None,
+                "metadata": {"tool_name": self.tool_name, "failed_stage": "参数校验"},
+                "summary": f"参数校验失败: {err}",
+            }
 
         query: Dict[str, Any] = {"measures": measures}
         if dimensions:
@@ -628,8 +635,20 @@ class JiangsuQueryMetricsTool(LLMTool):
                 sample_data = results[:12] + results[-12:]
 
             payload = {
+                # 显式状态：零行是执行完成后的合法结果（empty），统计零值仍是 success；
+                # 不依赖适配层按空列表推断。
+                "status": "empty" if row_count == 0 else "success",
                 "success": True,
                 "data": sample_data,
+                "metadata": {
+                    "tool_name": self.tool_name,
+                    "cube": cube,
+                    "row_count": row_count,
+                    "truncated": truncated,
+                    "limit": requested_limit,
+                    "quality_status": quality_status,
+                    "data_as_of": data_as_of,
+                },
                 "file_path": file_path,
                 "count": row_count,
                 "sample_count": len(sample_data),
@@ -652,8 +671,11 @@ class JiangsuQueryMetricsTool(LLMTool):
                     "quality_guidance": quality_guidance(quality_status),
                 },
                 "summary": (
-                    f"返回 {row_count} 行（数据截至 {data_as_of}，"
-                    f"质量状态：{quality_status}）"
+                    (
+                        "查询完成，当前条件匹配 0 行" if row_count == 0
+                        else f"返回 {row_count} 行"
+                    )
+                    + f"（数据截至 {data_as_of}，质量状态：{quality_status}）"
                     + (f"；已达返回上限 {requested_limit} 行，结果被截断，匹配行数更多"
                        if truncated else "")
                 ),
@@ -663,13 +685,49 @@ class JiangsuQueryMetricsTool(LLMTool):
                 logger.warning("jiangsu_metric_result_contract_violation", errors=contract_errors)
             return payload
         except Exception as exc:  # noqa: BLE001
+            # 审计列沿用既有取值（ok/error）；模型可见面按查询规范给 failed。
             status = "error"
             error = f"{type(exc).__name__}: {exc}"
             logger.warning("jiangsu_query_metrics_failed", error=error)
-            return {"success": False, "data": [], "summary": f"查询失败: {error}"}
+            reason = self._failure_reason(exc)
+            return {
+                "status": "failed",
+                "success": False,
+                # 执行失败未获得结果：data=null，不与合法零行([])混淆。
+                "data": None,
+                "metadata": {
+                    "tool_name": self.tool_name,
+                    "cube": cube,
+                    "failed_stage": "cube_api",
+                    "reason": reason,
+                },
+                "summary": f"查询失败：{reason}，本次未获得数据。",
+            }
         finally:
             await self._audit(context, cube, query, row_count, status, error,
                               truncated, int((time.monotonic() - started) * 1000))
+
+    @staticmethod
+    def _failure_reason(exc: Exception) -> str:
+        """模型可见的脱敏失败原因：只给阶段与类别，不带异常文本与响应体。
+
+        语义层是我们自己的服务，其定向抛出的 RuntimeError 消息不含凭据，
+        保留可自愈的细节（HTTP 状态码、语义层业务错误）；其余按异常类别归并，
+        完整异常只进日志。
+        """
+        if isinstance(exc, httpx.TimeoutException):
+            return "查询语义层超时"
+        if isinstance(exc, httpx.NetworkError):
+            return "连接语义层失败"
+        if isinstance(exc, RuntimeError):
+            msg = str(exc)
+            if msg.startswith("CUBE_API_SECRET"):
+                return "语义层鉴权未配置（CUBE_API_SECRET 缺失），查询未执行"
+            if msg.startswith("语义层返回 "):
+                return msg.split(":", 1)[0]  # 语义层返回 HTTP 502
+            if msg.startswith("语义层错误"):
+                return msg[:200]
+        return describe_query_failure(exc)
 
     async def _data_as_of(self, cube: str) -> Optional[str]:
         """宽表新鲜度(与 SQL 工具同源);失败不阻塞查询。"""

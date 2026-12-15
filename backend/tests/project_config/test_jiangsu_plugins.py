@@ -243,6 +243,8 @@ def test_declared_method_skills_are_discoverable_and_readable():
         "docx_authoring",
         "xlsx_authoring",
         "pptx_authoring",
+        # main 389bb4a84 给 compute 包补的技能写作方法技能（Agent 写技能目录的契约）。
+        "skill-authoring",
     }
     entries = discover_skills(skill_ids)
     assert [entry.skill_id for entry in entries] == sorted(skill_ids)
