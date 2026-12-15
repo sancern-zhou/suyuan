@@ -80,3 +80,14 @@ c793ea480 的 backend/app/tools/query/jiangsu_cube_metrics/tool.py 异常分支�
 | 设备反控 | 开关类禁用；令牌会话绑定 | 令牌单次/过期/跨会话拒绝（新增）；超时摘要改「是否已执行未知」+先查状态指引（新增） | 受理后自动回读断言；超时后旧令牌不可重放断言 | 隔离（mock QC 客户端），真实控制 0 次 | 通过（状态未知语义修正） |
 | 智能事件结论提交 | 受信定时任务上下文+派发令牌 | 既有幂等与六项上下文校验测试继续通过 | 重复提交同版本、变更被拒、非受信通道拒绝 | 隔离（文件存储夹具），真实提交 0 次 | 通过（无新偏差） |
 | 共享工具面 | main be1add44 更名/隔离 | todo_read/todo_write 授权模式各一次；grep context_lines；委派 context_str；禁用与别名归一仍生效 | 项目面回归 5 条新增 + assistant/plugins 测试全过；skill-authoring 存量红清零 | 静态注册面核对 | 通过 |
+
+## 2026-12-15 晚补充整改（全量工具审查后）
+
+在首轮整改基础上对 147 个注册工具做全量合规审查（运行时 schema + 静态 AST + 逐项人工核实），随后完成三轮修复，均已推送并成对重启上线（21:17:37、22:13:00 两次，单代/健康均通过）：
+
+- `19e1f50c5`（项目分支）：外置失效修复（`jiangsu_query_statistics`/`jiangsu_fetch_city_data`/`jiangsu_fetch_district_data`/工单草案补 `requires_context=True`，外置生效时摘要说明样本量与 file_path）；`execute_jiangsu_mart_sql` 全分支 `failed/false/null`+显式 status（零行 empty）+按 SQLSTATE 脱敏；`jiangsu_query_metrics` 目录分支补 status/metadata；11 个工具参数补 description；`station_type` 条件默认不再发布固定 default；回归 `test_jiangsu_tool_contract_review.py` 14 条。
+- `721a07a98`（项目分支）：两核心查询工具描述收敛——`execute_jiangsu_mart_sql` 删除内联 MART/ODS 契约全文（schema ~9.6K→879 字符），`jiangsu_query_metrics` 删除内联语义目录（6771→2095 字符）；路由三件套与红线留在描述；用法指引“调用前先 `describe_cube`/`describe_table`”；`describe_cube` 返回 `members`（成员名+中文速查）、`describe_table='<表名>'` 返回 `contract`（该表完整契约行，按需按表读）；未知成员错误改为相近成员召回+类型不符提示+describe 指引。预算守门 `test_agent_mode_context_budget` 转绿。
+- 共享层（main `e7e0a0d12`、`069565b84` 协作者；本会话 `5a5f6662e`）：恢复 `tests/core/test_async_no_blocking_calls.py` 守门测试（修 2 处解包 bug）并修复 9 处 async 内同步阻塞调用（upload SVG 转码、remote_embedding 同步 encode、ops_work_order_audit pyodbc、bash_tool bash -n、query_city_standard_report requests×2+同步链）；`list_session_resources` 补 UDF 五字段/失败 `data=null`/零匹配 empty/存储异常日志；`get_observed_meteorology` 失败 data=null；`write_file`/`create_scheduled_task` 写操作 `concurrency_policy=serial`。
+- 合并：`869866361`（origin/main → project/jiangsu-ops），冲突 `get_weather_data/tool.py`（保留江苏 district 查询 + main 逐城失败隔离/缺测 null）与 `sql_validator.py`（保留项目 SELECT INTO 拦截 + main 多语句字面量剔除/危险函数黑名单/逗号多表校验）均合并双方。
+- 回归：合并后江苏+项目配置+共享合规套件 1039 过/4 跳过，27 红均为已知存量（23 条 `test_jiangsu_smart_event*` 跨文件状态污染——单跑 102 全过；2 条未跟踪 `jiangsu_sync_consistency_weekly.json` 引发的 loader/定时任务断言；1 条环境敏感 `test_jiangsu_operations_analysis_tools`；1 条 `test_jiangsu_smart_event_automation`）；共享 `main` 树同批相关测试 605 过，另 23 红在干净 `069565b84` 基线同样红（存量，与本轮无关）。并发会话的 `jiangsu_cube_metrics` 两处目录标题文案仍留工作区未提交。
+- 仍未动（低优先级）：通用文件/网络工具（read_file/edit_file/list_directory/search_files/list_skills/view_skill/web_search/web_fetch 等）无显式 UDF status（靠适配层推断，不属查询类规范强制）；共享树 23 条存量红；模型侧轨迹对比 F 流程评测（评测规划 P1）。
