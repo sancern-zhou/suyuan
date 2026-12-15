@@ -32,6 +32,7 @@ import structlog
 
 from app.tools.base.tool_interface import LLMTool, ToolCategory
 from app.tools.guangdong.query_result_status import sanitize_error_text
+from app.tools.query.query_failure import describe_query_failure
 from app.utils.sql_validator import SQLValidator
 
 if TYPE_CHECKING:
@@ -524,17 +525,41 @@ class ExecuteGuangdongMartSQLTool(LLMTool):
         except Exception as exc:  # noqa: BLE001
             status = "error"
             logger.warning("guangdong_mart_sql_failed", error=str(exc))
-            # 表/列不存在类错误才有依据提示核对结构；超时、连接失败与表结构无关。
-            sqlstate = getattr(exc, "sqlstate", None)
             return self._failure(
                 f"数据库查询失败，本次无法确认是否有匹配记录"
-                f"（{sanitize_error_text(f'{type(exc).__name__}: {exc}')}）。"
-                + ("表或字段与白名单契约不符，可用 describe_table 核对结构后再查。"
-                   if sqlstate in {"42P01", "42703", "42P02"} else ""),
+                f"（{self._visible_error(exc)}）。{self._error_correction_hint(exc)}",
                 error_type=type(exc).__name__,
+                failed_stage="sql_execution",
             )
         finally:
             await self._audit_query(sql, row_count, status)
+
+    @staticmethod
+    def _visible_error(exc: Exception) -> str:
+        """模型可见的失败原因分级（借鉴江苏 721a07a98）。
+
+        语句被服务端拒绝（SQLSTATE 42 语法/名称解析、22 数据格式）时，消息只含 SQL
+        标识符与原因，是模型自愈所需，保留（仍过一遍脱敏，防夹带连接信息）。
+        连接、认证、超时、配置缺失与未知错误只给类别或脱敏后的短说明。
+        """
+        sqlstate = str(getattr(exc, "sqlstate", "") or "")
+        if sqlstate[:2] in {"42", "22"}:
+            return sanitize_error_text(f"{type(exc).__name__}: {exc}")
+        if isinstance(exc, RuntimeError) and "OPS_MART_DATABASE_URL" in str(exc):
+            return "数据源连接未配置（OPS_MART_DATABASE_URL 缺失），查询未执行"
+        return describe_query_failure(exc)
+
+    @staticmethod
+    def _error_correction_hint(exc: Exception) -> str:
+        """只对"有明确纠正依据"的错误给下一步（规范 §3）。"""
+        sqlstate = str(getattr(exc, "sqlstate", "") or "")
+        if sqlstate in {"42P01", "42703", "42P02"}:
+            return "表或字段与白名单契约不符，可用 describe_table 核对结构后再查。"
+        if sqlstate == "22P02":
+            return "参数值类型与列定义不符，可用 describe_table 核对列类型后重写条件。"
+        if sqlstate[:2] == "42":
+            return "语句未能通过数据库语法/名称解析，请按 describe_table 的列名与 PostgreSQL 方言改写。"
+        return "本次失败与表结构无关，无需改写 SQL。"
 
     async def _statement_timeout_sql(self, sql: str) -> str:
         return sql

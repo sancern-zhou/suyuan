@@ -311,3 +311,94 @@ def test_mart_sql_connect_sets_statement_timeout(monkeypatch):
     asyncio.run(ExecuteGuangdongMartSQLTool()._connect())
     # docstring 承诺的语句级超时必须真实存在，且与仓内其他 PG 连接一致
     assert captured["server_settings"]["statement_timeout"] == str(STATEMENT_TIMEOUT_MS) == "300000"
+
+
+# ---------------------------------------------------------------------------
+# 借鉴江苏 721a07a98：契约守门——外置依赖声明、错误分级
+# ---------------------------------------------------------------------------
+
+def test_tools_calling_save_data_declare_requires_context():
+    """要用 context.save_data 外置结果的工具必须声明 requires_context=True，
+    否则适配器不注入 context，大结果会全量内联（描述却承诺外置）。"""
+    import inspect
+
+    from app.project_config.loader import load_project_context
+    from app.tools import create_global_tool_registry
+
+    registry = create_global_tool_registry(load_project_context("guangdong"))
+    offenders = []
+    for item in registry.get_all_tools():
+        tool = item["tool"]
+        try:
+            src = inspect.getsource(type(tool))
+        except (OSError, TypeError):
+            continue
+        uses_ctx = ("context.save_data" in src or "context.get_raw_data" in src
+                    or "data_manager.save_data" in src)
+        if uses_ctx and not getattr(tool, "requires_context", False):
+            offenders.append(tool.name)
+        # 声明了就必须能从首参拿到 context（适配器按位置传）
+        if uses_ctx and getattr(tool, "requires_context", False):
+            params = list(inspect.signature(tool.execute).parameters)
+            if not params or params[0] != "context":
+                offenders.append(f"{tool.name}(首参不是 context: {params[:1]})")
+    assert offenders == [], f"外置依赖声明与 execute 签名不一致：{offenders}"
+
+
+@pytest.mark.asyncio
+async def test_cube_unknown_member_errors_are_stratified():
+    """未知成员错误分三种形态：Cube 不存在 / 度量维度用反 / 成员名拼错（借鉴江苏）。"""
+    from app.services.semantic_governance import load_catalog
+    from app.tools.query.guangdong_cube_metrics.tool import CATALOG_PATH, GuangdongQueryMetricsTool
+
+    catalog = load_catalog(CATALOG_PATH)
+    tool = GuangdongQueryMetricsTool()
+
+    # 1) Cube 不存在 → 给相近 Cube 与可用 Cube 清单
+    err = tool._unknown_member_error(catalog, "WorkOrdr.count", "measure")
+    assert "未知 Cube" in err and "相近的 Cube" in err and "WorkOrder" in err
+
+    # 2) 维度当度量用 → 明确指出应放进 dimensions
+    dimension = next(iter(catalog["cubes"]["WorkOrder"]["dimensions"]))
+    err2 = tool._unknown_member_error(catalog, f"WorkOrder.{dimension}", "measure")
+    assert "是维度不是度量" in err2 and "dimensions" in err2
+
+    # 3) 度量当维度用 → 明确指出应放进 measures
+    measure = next(iter(catalog["cubes"]["WorkOrder"]["measures"]))
+    err3 = tool._unknown_member_error(catalog, f"WorkOrder.{measure}", "dimension")
+    assert "是度量不是维度" in err3 and "measures" in err3
+
+    # 4) 成员名拼错 → 给同 Cube 相近成员
+    err4 = tool._unknown_member_error(catalog, "WorkOrder.counnt", "measure")
+    assert "相近成员" in err4
+
+
+def test_mart_sql_visible_error_keeps_only_statement_rejections():
+    """语句被拒（SQLSTATE 42/22）保留标识符供自愈；连接/认证/未知只给类别。"""
+    from app.tools.query.guangdong_ops_sql_query.tool import ExecuteGuangdongMartSQLTool
+
+    class _PgError(Exception):
+        def __init__(self, msg, sqlstate):
+            super().__init__(msg)
+            self.sqlstate = sqlstate
+
+    # 语句被拒：保留列名与原因
+    visible = ExecuteGuangdongMartSQLTool._visible_error(
+        _PgError('column "city" does not exist', "42703"))
+    assert "column" in visible and "does not exist" in visible
+
+    # 连接失败：只给类别，不泄露主机
+    conn_msg = "could not connect to server: 10.0.0.5:5433"
+    visible2 = ExecuteGuangdongMartSQLTool._visible_error(ConnectionError(conn_msg))
+    assert "10.0.0.5" not in visible2
+
+    # 配置缺失：直接说未配置
+    visible3 = ExecuteGuangdongMartSQLTool._visible_error(
+        RuntimeError("OPS_MART_DATABASE_URL 未配置（本地同步库连接）"))
+    assert "未配置" in visible3
+
+    # 纠正提示：只有结构类错误才建议 describe_table
+    assert "describe_table" in ExecuteGuangdongMartSQLTool._error_correction_hint(
+        _PgError("x", "42703"))
+    assert "describe_table" not in ExecuteGuangdongMartSQLTool._error_correction_hint(
+        ConnectionError("boom"))

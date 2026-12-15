@@ -226,6 +226,49 @@ class GuangdongQueryMetricsTool(LLMTool):
         close = [option for _, _, option in scored[:3]]
         return f"相近成员：{', '.join(close)}。" if close else ""
 
+    def _unknown_member_error(self, catalog: Dict[str, Any], member: Any, kind: str) -> str:
+        """未知成员的自愈错误：分层给出最可能的纠正路径（借鉴江苏 721a07a98）。
+
+        规范（query-tool-development §1）：需要修正时指出具体字段与合法值，候选来自实际目录。
+        三种常见形态分开说：Cube 不存在、度量/维度用反、成员名拼错。
+        """
+        label = {"measure": "度量", "dimension": "维度", "time_dimension": "时间维度"}[kind]
+        text = str(member or "")
+        if "." not in text:
+            # 漏写 Cube 前缀：仍先按成员名跨 Cube 召回（否则丢了最有用的一条线索），
+            # 再提示正确写法——"先召回后指引"，不因形态问题拒绝服务意图
+            close = self._member_candidates(catalog, member, kind)
+            return (
+                f"{label} {member!r} 缺少 Cube 前缀。{close}"
+                f"正确写法为 'Cube.成员'；describe_cube='cubes' 取 Cube 索引，"
+                f"describe_cube='<Cube名>' 取该 Cube 成员目录。"
+            )
+        cube, name = text.split(".", 1)
+        if cube not in (catalog.get("cubes") or {}):
+            close = difflib.get_close_matches(cube, list(catalog.get("cubes") or {}), n=2, cutoff=0.4)
+            hint = f"相近的 Cube：{', '.join(close)}。" if close else ""
+            return (
+                f"未知 Cube: {cube}。{hint}"
+                f"可用 Cube：{', '.join(catalog.get('cubes') or [])}；"
+                f"describe_cube='cubes' 列出全部 Cube 与一句话索引。"
+            )
+        entry = cube_entry(catalog, cube) or {}
+        measure_names = set(entry.get("measures") or {})
+        dimension_names = set(entry.get("dimensions") or {})
+        # 度量/维度用反：给了正确的参数名，模型一步就能改对
+        if kind == "measure" and name in dimension_names and name not in measure_names:
+            return (
+                f"{text} 是维度不是度量，不能用于 measures；"
+                f"如需按该维度分组请放进 dimensions。先 describe_cube='{cube}' 查看度量清单与口径定义。"
+            )
+        if kind in {"dimension", "time_dimension"} and name in measure_names and name not in dimension_names:
+            target = "time_dimension" if kind == "time_dimension" else "dimensions"
+            return (
+                f"{text} 是度量不是维度，不能用于 {target}；"
+                f"如需该指标请放进 measures。先 describe_cube='{cube}' 查看维度清单。"
+            )
+        return f"未知{label} {text}(不在语义目录中)。{self._member_candidates(catalog, member, kind)}"
+
     def _validate(self, catalog: Dict[str, Any], measures, dimensions,
                   time_dimension, filters) -> Tuple[Optional[str], Optional[str]]:
         if not measures:
@@ -238,23 +281,23 @@ class GuangdongQueryMetricsTool(LLMTool):
         for m in measures:
             c = self._member_cube(catalog, m, "measure")
             if c is None:
-                return None, f"未知度量 {m}(不在语义目录中)。{self._member_candidates(catalog, m, 'measure')}{hint}"
+                return None, f"{self._unknown_member_error(catalog, m, 'measure')}{hint}"
             cubes.add(c)
         for d in dimensions or []:
             c = self._member_cube(catalog, d, "dimension")
             if c is None:
-                return None, f"未知维度 {d}(不在语义目录中)。{self._member_candidates(catalog, d, 'dimension')}{hint}"
+                return None, f"{self._unknown_member_error(catalog, d, 'dimension')}{hint}"
             cubes.add(c)
         if time_dimension:
             c = self._member_cube(catalog, time_dimension, "dimension")
             if c is None:
-                return None, f"未知时间维度 {time_dimension}。{self._member_candidates(catalog, time_dimension, 'dimension')}{hint}"
+                return None, f"{self._unknown_member_error(catalog, time_dimension, 'time_dimension')}{hint}"
             cubes.add(c)
         for f in filters or []:
             member = f.get("member", "")
             c = self._member_cube(catalog, member, "dimension")
             if c is None:
-                return None, f"过滤条件成员未知或不是维度: {member}。{self._member_candidates(catalog, member, 'dimension')}{hint}"
+                return None, f"过滤条件成员不可用：{self._unknown_member_error(catalog, member, 'dimension')}{hint}"
             if f.get("operator") not in ALLOWED_FILTER_OPERATORS:
                 # 规范 §1：需要修正时指出具体字段和合法值
                 return None, (
