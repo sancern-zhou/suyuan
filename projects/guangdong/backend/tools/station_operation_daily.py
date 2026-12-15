@@ -58,9 +58,39 @@ class StationOperationDailyTool(LLMTool):
             if action == 'record_feedback':
                 summary = (f"已记录反馈并关闭跟进：{result['record']['name']}站"
                            + ('' if result['matched_events'] else '；未匹配到未结缺数区间，请与用户核对时段'))
+                status, ok = 'success', True
+            elif action == 'report':
+                if result.get('report_ready'):
+                    summary = '日报已生成'
+                    status, ok = 'success', True
+                else:
+                    # 规范（query-tool-development §2）：采集有错误时报告仍生成但待核实
+                    # → partial，限制必须在 summary（不放可能被裁掉的 data 字段）
+                    errors = (result.get('collection_errors')
+                              or (result.get('data') or {}).get('collection_errors') or [])
+                    status, ok = 'partial', True
+                    summary = ('日报已生成但待核实：部分站点/源取数未完成'
+                               + (f"（{len(errors)} 项采集错误，详见 data.collection_errors）" if errors else ''))
+            elif 'successful_slices' in result:
+                ok_slices = result.get('successful_slices')
+                failed_slices = result.get('failed_slices') or []
+                if not failed_slices:
+                    status, ok = 'success', True
+                    summary = f'采集完成：成功 {ok_slices} 个切片，无失败'
+                else:
+                    # 规范（§2 边界表）：部分切片失败 → partial，点名失败切片（多对象
+                    # 部分失败不得整批 failed）
+                    status, ok = 'partial', True
+                    summary = (f'采集部分完成：成功 {ok_slices} 个切片，'
+                               f'{len(failed_slices)} 个失败（{"、".join(str(f) for f in failed_slices[:5])}'
+                               f"{'等' if len(failed_slices) > 5 else ''}），完整清单见 data.failed_slices")
             else:
-                summary = '日报已生成' if result.get('report_ready') else '采集完成或已生成待核实报告，请查看取数状态及说明'
-            return {'success':result.get('success', True), 'data':result, 'resources':resources, 'summary':summary}
+                status, ok = 'success' if result.get('success', True) else 'failed', bool(result.get('success', True))
+                summary = '操作完成'
+            return {'status': status, 'success': ok, 'data':result, 'resources':resources,
+                    'metadata': {'tool_name': self.name, 'action': action,
+                                 'record_count': result.get('successful_slices')},
+                    'summary':summary}
         except ValueError as exc:
             return {'success':False, 'data':{'error':str(exc)}, 'summary':str(exc)}
         except Exception as exc:

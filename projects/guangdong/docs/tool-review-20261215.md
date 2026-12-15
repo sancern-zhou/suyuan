@@ -48,3 +48,20 @@
 | 组件四态源端实测 / 长窗口精度 / 审核口径 | 未执行 | - | - | - | 待真实环境 |
 | crustal 真实环境取数（莲花山 1011b，12-14 08~12 时审核口径） | 超站接口实测 | 5 行、时间端点与请求一致 | 缺测=占位符（15/30），无零值填充 | 2（含复验） | 通过 |
 | TokenManager 伪 token（真实环境发现） | 凭据错误 → success=true + 中文文案 | 修复前错误文案被缓存、latin-1 远端炸出；修复后不缓存、根因入报错 | 2 回归测试 + 真实复验 5 行 | 3 | 已修复 |
+
+
+## 附录：分支全量工具合规审查（2026-12-15 第二轮）
+
+对照 `backend/docs/query-tool-development.md` 审查分支注册的 132 个工具中约 45 个数据类工具（绘图/报告/写入类不套行数规则），按数据域分 6 组并行通读全部 return 路径。修复分两层：共享层（main e7e0a0d12，已回合本分支 677627cbc）与项目层（本次提交）。
+
+### 已修复（证据支持，均有回归测试）
+
+- **P0×5**：calculate_carbon/calculate_crustal 成功返回缺 summary 触发适配层转换丢弃 statistics（模型收不到计算结论）；calculate_trace 三个"无法分析"出口 success+缺 summary，及无 function_schema；aggregate_data 条件解析失败静默回退全量数据充当请求口径结果、无污染物列时 AQI/综合指数/IAQI 填 0；calculate_reconstruction 缺组分输入 crustal/trace 整列填 0；get_universal_meteorology 主路径必崩（save_data 返回 str 却取下标，每次成功查询误报 failed）+ ERA5 失败用经验公式虚构整条风廓线。
+- **P1**：get_weather_data 批量逐城/逐站异常隔离；get_weather_forecast daily 数据丢弃误报 empty；全国空气质量空响应误报 failed；knowledge_qa_workflow 检索未执行报 empty（应 failed，测试同步更新）；knowledge_document_reader chunk 索引全越界报 success；sql_validator 逗号多表绕过白名单（实测 `FROM 白名单表, 机密表`）与 `SELECT setval()` 绕过只读（均实测复现后修复）、字符串字面量分号误拒；report_compare 未匹配城市静默混入已查询范围（P0，项目层）；4 个标准报表零行+未解析误报 empty → partial、站点报表命中上限无截断提示、异常脱敏；execute_guangdong_mart_sql describe+sql 混传硬拒绝 → 按查询执行+轻注（对齐 2026-11-27 定版）；cube 200 缺 data 键误报零行 → failed；station_operation_daily 部分切片失败误报 failed → partial、collect 摘要歧义文案。
+- **P2**：错误信息脱敏（weather_image 内网 URL、xcai pyodbc 连接串、知识三件套 raw str(e)——提炼共享 `app/utils/error_sanitizer.py`）；monitoring/component 目录零匹配补相近候选、component 条件回显补全；trace 参考列回退披露与截断标记；xcai 样本量声明；get_5min_data 站名未匹配给目录候选。
+
+### 未验证项 / 遗留（按审查证据单列）
+
+- **P1 遗留**：meteorological_trajectory_analysis start_time 解析失败静默替换为当前时间（tool.py:232-235）、上游空端点 success 与 summary 自相矛盾；analyze_trajectory_sources 批量部分失败不透出 partial（trajectory_runner.py:280）；predict_air_quality 预测时间戳以 now() 为基准而非输入序列末端（tool.py:455,479）；calculate_pm_pmf/calculate_soluble 必填附加数据加载失败仅 warning 继续（partial 语义缺失）；ops_audit_fetch_dataset 单位解析缺口不上浮 summary、命中上限无截断提示；guangdong_query_metrics 未知成员无 difflib 候选、过滤操作符不列合法值。
+- **P2 遗留**：get_current_weather NaN 与硬编码 quality_score；weather_image not_found 状态词越轨、通用产品路径引用不存在文件；mart sql 未映射表"数据截至"回退全局水位混淆口径、describe 分支不显式给 data/metadata、docstring 超时描述失实；zhiliao_tender_detail failed 分支 data 非 null、异常吞平为"请稍后重试"；analyze_city_pollutant_rankings 静默广东过滤未入描述；trajectory 完整性硬编码"✓ 完整"；predict_air_quality 描述承诺置信区间未实现；query_gd_suncere_report_compare 描述大段内联瘦身；tool_city_day_old_standard_report 为休眠工具（未注册，启用前必须修：分段失败吞成 empty）。
+- 正面标杆：execute_guangdong_mart_sql（describe_table 契约+截断实证+脱敏）、三个站点目录工具、query_gd_suncere 站点级工具与 tool_wrapper（四态+外部化声明有模型侧回归）。

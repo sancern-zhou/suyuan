@@ -220,7 +220,10 @@ class ExecuteGuangdongMartSQLTool(LLMTool):
         **kwargs: Any,
     ) -> Dict[str, Any]:
         if describe_table and sql:
-            return self._failure("describe_table 和 sql 参数不能同时使用")
+            # 规范（query-tool-development §1）：意图明确时按查询执行，describe_table
+            # 视为附带参数忽略并在结果中轻注（硬拒绝曾致真实对话 3 轮弹回，
+            # 2026-11-27 定版方向：混合调用按查询执行、summary 轻注被忽略项）
+            logger.warning("mart_sql_mixed_params_ignored_describe", describe_table=describe_table)
         if not describe_table and not sql:
             return self._failure("请提供 sql 或 describe_table 参数，二者必选其一")
 
@@ -230,7 +233,12 @@ class ExecuteGuangdongMartSQLTool(LLMTool):
         if limit is None:
             limit = self.DEFAULT_LIMIT
         limit = min(limit, self.sql_validator.max_limit)
-        return await self._execute_sql(sql, limit, context)
+        result = await self._execute_sql(sql, limit, context)
+        if describe_table and isinstance(result, dict) and result.get("summary"):
+            result["summary"] = (
+                f"{result['summary']}（附注：describe_table 参数与 sql 同时传入，已按查询执行并忽略）"
+            )
+        return result
 
     def _failure(self, summary: str, **metadata: Any) -> Dict[str, Any]:
         """失败信封。五个核心字段必须齐全：适配层只对齐备 metadata 的结果原样放行，

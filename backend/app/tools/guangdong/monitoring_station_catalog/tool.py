@@ -9,7 +9,7 @@ import structlog
 from app.services.station_directory import StationQuery
 from app.services.station_directory.format import records_to_payload
 from app.tools.base.tool_interface import LLMTool, ToolCategory
-from app.tools.guangdong.query_result_status import sanitize_error_text
+from app.tools.guangdong.query_result_status import close_candidates, sanitize_error_text
 
 from .provider import STATION_TYPE_NAME_BY_ID, MonitoringStationCatalogProvider
 
@@ -141,6 +141,19 @@ class MonitoringStationCatalogTool(LLMTool):
             ]
             if requested:
                 summary_parts.append(f"条件：{'、'.join(requested)}")
+            # 规范（§3）：站名/编码类条件未命中时给目录相近候选（错误即召回钩子）
+            directory_names = [item.name for item in all_records if getattr(item, "name", None)]
+            close_hits = {
+                text: close_candidates(text, directory_names)
+                for text in requested
+                if close_candidates(text, directory_names)
+            }
+            if close_hits:
+                summary_parts.append(
+                    "目录相近名称：" + "；".join(
+                        f"{name}≈{'、'.join(cands)}" for name, cands in close_hits.items()
+                    )
+                )
             summary_parts.append(f"可用城市：{'、'.join(available_cities)}" if available_cities else "")
             if type_note:
                 summary_parts.append(type_note.lstrip("；"))
@@ -157,6 +170,7 @@ class MonitoringStationCatalogTool(LLMTool):
                     "station_count": 0,
                     "directory_total": len(all_records),
                     "requested": requested,
+                    "name_candidates": close_hits,
                     "available_cities": available_cities,
                 },
                 "summary": "；".join(part for part in summary_parts if part),

@@ -17,7 +17,7 @@ import structlog
 from app.services.station_directory import StationQuery
 from app.services.station_directory.format import records_to_payload
 from app.tools.base.tool_interface import LLMTool, ToolCategory
-from app.tools.guangdong.query_result_status import sanitize_error_text
+from app.tools.guangdong.query_result_status import close_candidates, sanitize_error_text
 
 from .provider import ComponentStationCatalogProvider
 
@@ -222,6 +222,11 @@ class ComponentStationCatalogTool(LLMTool):
                 domain_stats=domain_stats,
                 ignored_note=ignored_note,
                 requested=stations or [],
+                extra_conditions=[
+                    str(item).strip()
+                    for item in list(station_codes or []) + list(cities or []) + list(districts or [])
+                    if str(item or "").strip()
+                ],
             )
 
         metadata = {
@@ -281,6 +286,7 @@ class ComponentStationCatalogTool(LLMTool):
         domain_stats: dict[str, int],
         ignored_note: str = "",
         requested: list[str] | None = None,
+        extra_conditions: list[str] | None = None,
     ) -> dict[str, Any]:
         """构造 empty 结果：区分'目录无此站'与'有组分站但无该类监测能力'。"""
 
@@ -296,18 +302,40 @@ class ComponentStationCatalogTool(LLMTool):
             },
         }
         if not records:
+            requested_all = [
+                str(item).strip()
+                for item in list(requested or []) + list(extra_conditions or [])
+                if str(item or "").strip()
+            ]
             hit_note = (
-                f"；条件：{'、'.join(str(item).strip() for item in (requested or []) if str(item).strip())}"
-                if requested else ""
+                f"；条件：{'、'.join(requested_all)}" if requested_all else ""
+            )
+            # 规范（§3）：站名/编码条件未命中时给目录相近候选
+            directory_names = [record.station_name for record in all_records]
+            close_hits = {
+                text: close_candidates(text, directory_names)
+                for text in requested_all
+                if close_candidates(text, directory_names)
+            }
+            close_note = (
+                "；目录相近名称：" + "；".join(
+                    f"{name}≈{'、'.join(cands)}" for name, cands in close_hits.items()
+                )
+                if close_hits else ""
             )
             return {
                 "status": "empty",
                 "success": True,
                 "data": [],
-                "metadata": {**metadata, "requested": list(requested or [])},
+                "metadata": {
+                    **metadata,
+                    "requested": requested_all,
+                    "name_candidates": close_hits,
+                },
                 "summary": (
                     "已在组分站目录（共 38 个超站组分站）中筛选，匹配 0 条"
                     + hit_note
+                    + close_note
                     + "。有组分站的城市："
                     + f"{'、'.join(available_cities)}。"
                     + ignored_note

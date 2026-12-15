@@ -3418,11 +3418,36 @@ def execute_query_gd_suncere_report(
     try:
         api_client = get_gd_suncere_api_client()
 
-        # 转换城市名称为编码
-        city_codes = QueryGDSuncereDataTool.geo_resolver.resolve_city_codes(cities)
+        # 转换城市名称为编码（规范 §3：未匹配城市必须显式点名，不得混入已查询范围）
+        city_codes, unmatched_compare_cities = QueryGDSuncereDataTool.geo_resolver.resolve_city_codes_with_unmatched(cities)
+
+        resolved_compare_cities = [
+            c for c in cities if c not in unmatched_compare_cities
+        ]
 
         if not city_codes:
-            raise Exception(f"未找到任何有效的城市代码: {cities}")
+            candidates = {
+                name: QueryGDSuncereDataTool.geo_resolver.get_close_candidates(
+                    name, QueryGDSuncereDataTool.geo_resolver.CITY_CODE_MAP.keys())
+                for name in unmatched_compare_cities
+            }
+            return {
+                "status": "failed",
+                "success": False,
+                "data": None,
+                "metadata": {
+                    "tool_name": "query_gd_suncere_report_compare",
+                    "cities": cities,
+                    "unresolved_cities": unmatched_compare_cities,
+                    "name_candidates": candidates,
+                    "time_point": time_point,
+                    "contrast_time": contrast_time,
+                    "error": "未找到任何有效的城市代码，查询未执行",
+                },
+                "summary": (
+                    f"城市 {_candidate_text(candidates)} 未匹配到城市编码，对比报表查询未执行"
+                ),
+            }
 
         # 智能计算 DataSource 参数
         data_source = QueryGDSuncereDataTool.calculate_data_source(end_time)
@@ -4011,11 +4036,36 @@ def execute_query_gd_suncere_report_compare(
     try:
         api_client = get_gd_suncere_api_client()
 
-        # 转换城市名称为编码
-        city_codes = QueryGDSuncereDataTool.geo_resolver.resolve_city_codes(cities)
+        # 转换城市名称为编码（规范 §3：未匹配城市必须显式点名，不得混入已查询范围）
+        city_codes, unmatched_compare_cities = QueryGDSuncereDataTool.geo_resolver.resolve_city_codes_with_unmatched(cities)
+
+        resolved_compare_cities = [
+            c for c in cities if c not in unmatched_compare_cities
+        ]
 
         if not city_codes:
-            raise Exception(f"未找到任何有效的城市代码: {cities}")
+            candidates = {
+                name: QueryGDSuncereDataTool.geo_resolver.get_close_candidates(
+                    name, QueryGDSuncereDataTool.geo_resolver.CITY_CODE_MAP.keys())
+                for name in unmatched_compare_cities
+            }
+            return {
+                "status": "failed",
+                "success": False,
+                "data": None,
+                "metadata": {
+                    "tool_name": "query_gd_suncere_report_compare",
+                    "cities": cities,
+                    "unresolved_cities": unmatched_compare_cities,
+                    "name_candidates": candidates,
+                    "time_point": time_point,
+                    "contrast_time": contrast_time,
+                    "error": "未找到任何有效的城市代码，查询未执行",
+                },
+                "summary": (
+                    f"城市 {_candidate_text(candidates)} 未匹配到城市编码，对比报表查询未执行"
+                ),
+            }
 
         # 智能计算 DataSource 参数（使用当前时间的结束时间）
         current_end_time = time_point[1] if len(time_point) > 1 else time_point[0]
@@ -4099,9 +4149,33 @@ def execute_query_gd_suncere_report_compare(
             logger.warning(
                 "query_report_compare_no_data",
                 cities=cities,
+                unmatched=unmatched_compare_cities,
                 time_point=time_point,
                 contrast_time=contrast_time
             )
+            # 规范（§2 边界表）：部分城市未解析时不得整批报 empty——已解析城市是
+            # "执行后零行"，未解析城市是"未查询"，合并为 partial 点名
+            if unmatched_compare_cities:
+                return {
+                    "status": "partial",
+                    "success": True,
+                    "data": [],
+                    "metadata": {
+                        "tool_name": "query_gd_suncere_report_compare",
+                        "cities": cities,
+                        "unresolved_cities": unmatched_compare_cities,
+                        "time_point": time_point,
+                        "contrast_time": contrast_time,
+                        "time_type": time_type,
+                        "area_type": area_type,
+                        "message": "已解析城市匹配 0 条，另有城市未解析",
+                    },
+                    "summary": (
+                        f"已查询 {', '.join(c for c in cities if c not in unmatched_compare_cities)} "
+                        f"在指定时间段的对比报表，匹配 0 条；"
+                        f"{', '.join(unmatched_compare_cities)} 未匹配到城市编码，未查询"
+                    ),
+                }
             return {
                 "status": "empty",
                 "success": True,
@@ -4115,7 +4189,7 @@ def execute_query_gd_suncere_report_compare(
                     "area_type": area_type,
                     "message": "查询成功但无数据返回"
                 },
-                "summary": f"未找到 {', '.join(cities)} 在指定时间段的对比报表数据"
+                "summary": f"已查询 {', '.join(cities)} 在指定时间段的对比报表，匹配 0 条"
             }
 
         logger.info(
@@ -4183,7 +4257,14 @@ def execute_query_gd_suncere_report_compare(
                     "schema_version": "v2.0",
                     "source": "gd_suncere_api"
                 },
-                "summary": f"成功获取 {', '.join(cities)} 的对比报表数据共 {total_count} 条，已保存为 {data_id}。{'（完整数据已外部化存储，当前仅返回前24条样本）' if is_externalized else ''}"
+                "summary": (
+                    f"成功获取 {', '.join(resolved_compare_cities)} 的对比报表数据共 {total_count} 条，已保存为 {data_id}。"
+                    f"{'（完整数据已外部化存储，当前仅返回前24条样本）' if is_externalized else ''}"
+                    + f"{', '.join(unmatched_compare_cities)} 未匹配到城市编码，未纳入查询。"
+                    if unmatched_compare_cities else
+                    f"成功获取 {', '.join(resolved_compare_cities)} 的对比报表数据共 {total_count} 条，已保存为 {data_id}。"
+                    f"{'（完整数据已外部化存储，当前仅返回前24条样本）' if is_externalized else ''}"
+                )
             }
 
         # 没有 context 时直接返回数据
@@ -4202,7 +4283,11 @@ def execute_query_gd_suncere_report_compare(
                 "area_type": area_type,
                 "source": "gd_suncere_api"
             },
-            "summary": f"成功获取 {', '.join(cities)} 的对比报表数据共 {len(raw_records)} 条"
+            "summary": (
+                f"成功获取 {', '.join(resolved_compare_cities)} 的对比报表数据共 {len(raw_records)} 条"
+                + (f"；{', '.join(unmatched_compare_cities)} 未匹配到城市编码，未纳入查询。"
+                   if unmatched_compare_cities else "")
+            )
         }
 
     except Exception as e:
