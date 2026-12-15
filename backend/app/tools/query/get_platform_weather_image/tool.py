@@ -12,6 +12,7 @@ import httpx
 import structlog
 
 from app.services.data_registry import DataRegistryService, data_registry
+from app.utils.error_sanitizer import sanitize_error_text
 from app.tools.base.tool_interface import LLMTool, ToolCategory
 from app.tools.resource_declarations import resources_for_visuals, single_file_product
 from app.tools.resource_refs import (
@@ -620,16 +621,19 @@ class GetPlatformWeatherImageTool(LLMTool):
                 result["visuals"] = [visual]
             return result
         except Exception as exc:
+            # 规范（query-tool-development §3）：raise_for_status 的异常文本带上游
+            # 完整 URL（含内网主机端口），须经脱敏后才能进模型可见内容
+            safe_error = sanitize_error_text(exc)
             return {
                 "success": False,
                 "status": "failed",
-                "error": str(exc),
+                "error": safe_error,
                 "data": None,
                 "metadata": {
                     "schema_version": "v1.0",
                     "generator": "get_platform_weather_image",
                 },
-                "summary": f"获取平台气象图片失败：{str(exc)[:80]}",
+                "summary": f"获取平台气象图片失败：{safe_error}",
             }
 
     @staticmethod

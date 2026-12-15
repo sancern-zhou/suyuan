@@ -395,14 +395,26 @@ data_type="era5" 是历史兼容名称，不保证纯ERA5模型；数据来源�
                 unresolved.append(requested_city)
                 continue
 
-            result = await self._query_era5(
-                None,
-                target.era5_lat,
-                target.era5_lon,
-                start_time,
-                end_time,
-                city=target.city,
-            )
+            try:
+                result = await self._query_era5(
+                    None,
+                    target.era5_lat,
+                    target.era5_lon,
+                    start_time,
+                    end_time,
+                    city=target.city,
+                )
+            except Exception as exc:
+                # 规范（query-tool-development §2/§4）：单城失败不终止整批，逐城隔离
+                reason = describe_query_failure(exc)
+                logger.warning("era5_city_query_failed", city=target.city, reason=reason)
+                result = {
+                    "status": "failed",
+                    "success": False,
+                    "error": reason,
+                    "data": None,
+                    "summary": f"{target.city} 查询失败（{reason}），本次无法确认是否有记录",
+                }
             results.append({"city": target.city, "result": result})
             metadata = result.get("metadata") or {}
             targets.append(
@@ -472,13 +484,28 @@ data_type="era5" 是历史兼容名称，不保证纯ERA5模型；数据来源�
 
             city_results: List[Dict[str, Any]] = []
             for station in stations.values():
-                result = await self._query_observed(
-                    None,
-                    station["station_id"],
-                    start_time,
-                    end_time,
-                    city=canonical_city,
-                )
+                try:
+                    result = await self._query_observed(
+                        None,
+                        station["station_id"],
+                        start_time,
+                        end_time,
+                        city=canonical_city,
+                    )
+                except Exception as exc:
+                    # 规范（query-tool-development §2/§4）：单站失败不终止整批，逐站隔离
+                    reason = describe_query_failure(exc)
+                    logger.warning(
+                        "observed_station_query_failed",
+                        station=station["station_id"], city=canonical_city, reason=reason,
+                    )
+                    result = {
+                        "status": "failed",
+                        "success": False,
+                        "error": reason,
+                        "data": None,
+                        "summary": f"{station['station_id']} 查询失败（{reason}），本次无法确认是否有记录",
+                    }
                 city_results.append(result)
                 targets.append({"city": canonical_city, **station})
 
@@ -663,7 +690,7 @@ data_type="era5" 是历史兼容名称，不保证纯ERA5模型；数据来源�
                 status=DataStatus.FAILED,
                 success=False,
                 error="ERA5查询需要提供 city/cities 或 lat 和 lon 参数",
-                data=[],
+                data=None,
                 metadata=DataMetadata(
                     data_type=DataType.WEATHER,
                     source="weather_repo"
@@ -906,7 +933,7 @@ data_type="era5" 是历史兼容名称，不保证纯ERA5模型；数据来源�
                 status=DataStatus.FAILED,
                 success=False,
                 error="观测数据查询需要提供 city/cities 或 station_id 参数",
-                data=[],
+                data=None,
                 metadata=DataMetadata(
                     data_type=DataType.WEATHER,
                     source="weather_repo"

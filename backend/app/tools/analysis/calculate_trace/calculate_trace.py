@@ -211,14 +211,35 @@ def calculate_trace(
     # 最终验证：检查是否有可用的参考列
     has_al_column = al_column in df.columns and pd.api.types.is_numeric_dtype(df[al_column])
 
+    # 指定列不存在但回退到其他地壳元素时必须向模型披露（规范 §1：不得擅自替换指标）
+    reference_fallback_note = None
     if not has_al_column:
-        # 没有可用的参考列，返回基本统计信息
+        # 如果指定的列不存在，尝试使用常见的地壳元素
+        crustal_elements = ["Al", "Si", "Fe", "Ca", "Mg", "K", "Na", "Ti"]
+        for elem in crustal_elements:
+            if elem in df.columns:
+                # 验证是否为数值列且有有效数据
+                if pd.api.types.is_numeric_dtype(df[elem]) and df[elem].notna().sum() > 0:
+                    reference_fallback_note = (
+                        f"指定的参考列 {al_column} 不在数据中，已改用 {elem} 作为归一化参考"
+                    )
+                    al_column = elem
+                    logger.info(f"[calculate_trace] 指定列不存在，使用地壳元素 {elem} 作为归一化参考")
+                    break
+        has_al_column = al_column in df.columns and pd.api.types.is_numeric_dtype(df[al_column])
+
+    if not has_al_column:
+        # 没有可用的参考列：无法计算 → failed，并给出可用列作为纠错候选（规范 §2/§3）
         logger.warning(f"[calculate_trace] 没有可用的参考列，available_columns={available_columns}")
+        summary = (
+            "微量元素分析未执行：数据中没有可用的归一化参考列（需要 Al/Si/Fe 等地壳元素数值列）。"
+            f"可用列：{available_columns[:15]}"
+        )
         return {
-            "status": "success",
-            "success": True,
+            "status": "failed",
+            "success": False,
+            "summary": summary,
             "data": {
-                "message": "没有可用的微量元素数据进行分析（缺少参考列）",
                 "available_columns": available_columns,
                 "requested_column": al_column,
             },
@@ -244,11 +265,15 @@ def calculate_trace(
     # 如果没有微量元素列，返回提示
     if not trace_cols:
         logger.warning("[calculate_trace] 没有找到微量元素列")
+        summary = (
+            f"微量元素分析未执行：数据中除参考列 {al_column} 外没有其他微量元素列。"
+            f"可用列：{available_columns[:15]}"
+        )
         return {
-            "status": "success",
-            "success": True,
+            "status": "failed",
+            "success": False,
+            "summary": summary,
             "data": {
-                "message": f"数据中没有可用的微量元素列（除{al_column}外）",
                 "reference_column": al_column,
                 "available_columns": available_columns,
             },
@@ -269,10 +294,12 @@ def calculate_trace(
     trace_cols = [c for c in trace_cols if c in trace_df.columns]
 
     if not trace_cols:
+        summary = "微量元素分析未执行：所有微量元素列均为空值"
         return {
-            "status": "success",
-            "success": True,
-            "data": {"message": "所有微量元素列均为空"},
+            "status": "failed",
+            "success": False,
+            "summary": summary,
+            "data": {"reference_column": al_column, "available_columns": available_columns},
             "metadata": {"generator": "calculate_trace", "version": "1.1.0", "schema_version": "v2.0", "source_file_path": original_file_path},
             "visuals": []
         }
@@ -343,11 +370,19 @@ def calculate_trace(
 
     summary = "\n".join(summary_lines)
 
+    # 截断必须声明（规范 §2：命中上限要说明可能还有记录）
+    original_rows_total = len(df)
+    original_records = df.head(100).to_dict(orient="records") if original_rows_total > 100 else df.to_dict(orient="records")
+    if reference_fallback_note:
+        summary = f"{summary}。{reference_fallback_note}"
+
     return {
         "status": "success",
         "success": True,
         "data": {
-            "original": df.to_dict(orient="records") if len(df) <= 100 else df.head(100).to_dict(orient="records"),
+            "original": original_records,
+            "original_rows_total": original_rows_total,
+            "original_truncated": original_rows_total > 100,
             "trace_statistics": trace_stats,
             "normalized": normalized.reset_index().rename(columns={"index": "timestamp"}).to_dict(orient="records") if normalized is not None and not normalized.empty else [],
             "divided_by_taylor": divided.reset_index().rename(columns={"index": "timestamp"}).to_dict(orient="records") if divided is not None and not divided.empty else [],
@@ -391,12 +426,41 @@ class CalculateTraceTool(LLMTool):
     requires_context = True  # 需要ExecutionContext来获取data_context_manager
 
     def __init__(self):
+        function_schema = {
+            "name": "calculate_trace",
+            "description": (
+                "微量元素分析（铝归一化、Taylor 丰度对比、富集因子），自动生成富集因子图。"
+                "数据需先经取数工具落盘并通过 DataStandardizer 标准化为英文字段名，"
+                "再传 file_path 调用本工具。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "file_path": {
+                        "type": "string",
+                        "description": "上游取数工具返回的会话数据文件路径（含微量元素数值列与参考元素列）"
+                    },
+                    "al_column": {
+                        "type": "string",
+                        "description": "归一化参考元素列名（默认 Al）；指定的列不存在时会改用数据中的其他地壳元素并在结果中说明",
+                        "default": "Al"
+                    },
+                    "taylor_dict": {
+                        "type": "object",
+                        "description": "可选：元素->Taylor 地壳丰度字典；缺省用内置字典",
+                        "default": None
+                    }
+                },
+                "required": ["file_path"],
+            },
+        }
         super().__init__(
             name=self.name,
             description=self.description,
             category=self.category,
             version=self.version,
-            requires_context=self.requires_context
+            requires_context=self.requires_context,
+            function_schema=function_schema
         )
 
     async def execute(self, context=None, data=None, al_column="Al", taylor_dict=None, **kwargs):

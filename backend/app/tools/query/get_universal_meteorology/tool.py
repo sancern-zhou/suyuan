@@ -188,9 +188,14 @@ class UniversalMeteorologyTool(LLMTool):
             # 等待所有数据获取完成
             results = await asyncio.gather(*tasks, return_exceptions=True)
 
-            # 解析结果
+            # 解析结果（规范 §2：子源失败是"部分范围缺失"→ partial，不得吞成 {}）
+            failed_sources: List[str] = []
             realtime_data = results[0] if not isinstance(results[0], Exception) else {}
+            if isinstance(results[0], Exception):
+                failed_sources.append(f"realtime({results[0]})")
             pbl_data = results[1] if not isinstance(results[1], Exception) else {}
+            if isinstance(results[1], Exception):
+                failed_sources.append(f"boundary_layer({results[1]})")
 
             forecast_data = None
             historical_data = None
@@ -198,10 +203,14 @@ class UniversalMeteorologyTool(LLMTool):
 
             if include_forecast:
                 forecast_data = results[data_index] if not isinstance(results[data_index], Exception) else {}
+                if isinstance(results[data_index], Exception):
+                    failed_sources.append(f"forecast({results[data_index]})")
                 data_index += 1
 
             if include_historical:
                 historical_data = results[data_index] if not isinstance(results[data_index], Exception) else {}
+                if isinstance(results[data_index], Exception):
+                    failed_sources.append(f"historical({results[data_index]})")
 
             # 在获取实时数据后，获取风廓线数据（避免重复网络请求）
             if include_wind_profile:
@@ -529,6 +538,28 @@ class UniversalMeteorologyTool(LLMTool):
                     field_mapping_info=data_standardizer.get_field_mapping_info()
                 )
 
+                # 规范（query-tool-development §2）：查询正常完成但零条记录 → empty，不报 success
+                if not standardized_records:
+                    empty_note = (
+                        f"已查询坐标({lat}, {lon})的气象数据（实时/边界层"
+                        f"{'/预报' if include_forecast else ''}{'/历史统计' if include_historical else ''}"
+                        f"{'/风廓线' if include_wind_profile else ''}），"
+                        + (f"部分子源失败：{'；'.join(failed_sources)}。" if failed_sources else "")
+                        + "上游未返回任何记录"
+                    )
+                    return {
+                        "status": "empty",
+                        "success": True,
+                        "data": [],
+                        "metadata": {
+                            "tool_name": "get_universal_meteorology",
+                            "lat": lat, "lon": lon,
+                            "record_count": 0,
+                            "failed_sources": failed_sources,
+                        },
+                        "summary": empty_note,
+                    }
+
                 # 构建metadata - 使用临时ID，稍后会更新
                 metadata = DataMetadata(
                     file_path="temp_id",
@@ -574,9 +605,8 @@ class UniversalMeteorologyTool(LLMTool):
                     }
                 )
 
-                # 提取 file_path 和 file_path
+                # 提取 file_path（save_data 契约返回 str，见 data_context_manager.py）
                 file_path = data_ref
-                file_path = data_ref["file_path"]
 
                 # 获取handle用于访问元数据
                 handle = context.data_manager.get_handle(file_path)
@@ -606,23 +636,31 @@ class UniversalMeteorologyTool(LLMTool):
                     "wind_speed", "wind_direction", "height"
                 ]
                 result["metadata"]["era5_wind_profile"] = wind_profile_data.get("era5_data", False) if wind_profile_data else False
+                # 规范（query-tool-development §2）：metadata 保存程序实际事实，不得硬编码全 True
                 result["metadata"]["data_completeness"] = {
-                    "forecast_hourly_72h": True,
-                    "current_observation": True,
-                    "wind_profile_multi_level": True,
-                    "historical_stats_7d": True,
-                    "daily_summary_3d": True,
-                    "shortwave_radiation": True,
-                    "uv_index": True,
-                    "precipitation_probability": True,
-                    "weather_code": True
+                    "current_observation": "realtime(" not in " ".join(failed_sources),
+                    "boundary_layer": "boundary_layer(" not in " ".join(failed_sources),
+                    "forecast_hourly_72h": include_forecast and "forecast(" not in " ".join(failed_sources),
+                    "historical_stats_7d": include_historical and "historical(" not in " ".join(failed_sources),
+                    "wind_profile_multi_level": bool(wind_profile_data.get("era5_data")),
                 }
+                result["metadata"]["failed_sources"] = failed_sources
 
-                # 增强summary信息（包含 file_path）
+                # 子源失败 → partial，summary 点名（规范 §2/§3）
+                failed_note = (
+                    f"部分数据源获取失败：{'；'.join(failed_sources)}，相关字段缺失。"
+                    if failed_sources else ""
+                )
+                era5_note = (
+                    "风廓线使用ERA5压力层（高精度）。"
+                    if wind_profile_data.get("era5_data")
+                    else "风廓线不可用（ERA5 压力层数据缺失）。"
+                )
+                result["status"] = "partial" if failed_sources else "success"
+                result["success"] = True
                 result["summary"] = (
                     f"✅ 成功获取气象数据，已保存为 {file_path}，文件路径: {file_path}。"
-                    f"记录数: {handle.record_count}。"
-                    f"{'风廓线数据使用ERA5压力层（高精度）。' if wind_profile_data.get('era5_data') else '风廓线数据使用经验估算。'}"
+                    f"记录数: {handle.record_count}。{era5_note}{failed_note}"
                 )
 
                 # 添加 file_path 到返回结果（供后续工具使用）
@@ -631,6 +669,8 @@ class UniversalMeteorologyTool(LLMTool):
                 return result
 
             except Exception as save_error:
+                # 规范（query-tool-development §2 边界表）：取数已成功、仅落盘失败时
+                # 不得丢弃数据报 failed——降级为内联返回并如实声明
                 logger.error(
                     "universal_meteorology_data_save_failed",
                     lat=lat,
@@ -638,15 +678,13 @@ class UniversalMeteorologyTool(LLMTool):
                     error=str(save_error),
                     exc_info=True
                 )
-                # 保存失败，返回传统格式（向后兼容）
-                comprehensive_data["status"] = "failed"
-                comprehensive_data["success"] = False
-                comprehensive_data["metadata"] = {
-                    "tool_name": "get_universal_meteorology",
-                    "error_type": "data_save_failed",
-                    "error": str(save_error)
-                }
-                comprehensive_data["summary"] = f"❌ 数据保存失败: {str(save_error)}"
+                comprehensive_data["status"] = "partial"
+                comprehensive_data["success"] = True
+                comprehensive_data["file_path"] = None
+                comprehensive_data["summary"] = (
+                    f"气象数据已获取，但落盘失败（{str(save_error)[:80]}），"
+                    "完整数据未保存，仅当前返回可用"
+                )
                 return comprehensive_data
 
         except Exception as e:
@@ -863,69 +901,14 @@ class UniversalMeteorologyTool(LLMTool):
                     error=str(e)
                 )
 
-            # 如果ERA5数据获取失败，回退到经验估算
-            logger.info("using_empirical_wind_profile_estimation", lat=lat, lon=lon)
-
-            # 使用透传的实时数据，避免重复网络请求
-            wind_speed_10m = realtime_data.get("wind_speed_10m", 0) if realtime_data else 0
-            wind_direction_10m = realtime_data.get("wind_direction_10m", 0) if realtime_data else 0
-
-            if not wind_speed_10m:
-                return {}
-
-            # 简化风廓线估算（基于Monin-Obukhov相似理论）
-            def estimate_wind_speed(height_m, ref_speed):
-                """简化风速估算函数"""
-                if height_m <= 10:
-                    return ref_speed
-                # 简化公式：v = v0 * (h/10)^0.25 (中性大气)
-                return ref_speed * ((height_m / 10) ** 0.25)
-
-            def estimate_wind_direction(height_m, ref_direction):
-                """简化风向估算函数"""
-                # 假设每100米风向偏转1度（简化）
-                return (ref_direction + height_m / 100.0) % 360
-
-            # 估算典型高度的风廓线
-            wind_profile = {
-                "10m": {
-                    "speed": wind_speed_10m,
-                    "direction": wind_direction_10m,
-                    "source": "观测/模型"
-                },
-                "50m": {
-                    "speed": estimate_wind_speed(50, wind_speed_10m),
-                    "direction": estimate_wind_direction(50, wind_direction_10m),
-                    "source": "估算"
-                },
-                "100m": {
-                    "speed": estimate_wind_speed(100, wind_speed_10m),
-                    "direction": estimate_wind_direction(100, wind_direction_10m),
-                    "source": "估算"
-                },
-                "200m": {
-                    "speed": estimate_wind_speed(200, wind_speed_10m),
-                    "direction": estimate_wind_direction(200, wind_direction_10m),
-                    "source": "估算"
-                },
-                "500m": {
-                    "speed": estimate_wind_speed(500, wind_speed_10m),
-                    "direction": estimate_wind_direction(500, wind_direction_10m),
-                    "source": "估算"
-                },
-                "1000m": {
-                    "speed": estimate_wind_speed(1000, wind_speed_10m),
-                    "direction": estimate_wind_direction(1000, wind_direction_10m),
-                    "source": "估算"
-                }
-            }
-
+            # 规范（query-tool-development §4）：ERA5 压力层不可用时不得用经验公式
+            # 凭空估算整条风廓线充当观测数据——如实返回缺失，由模型决定补查
+            logger.info("era5_wind_profile_unavailable", lat=lat, lon=lon)
             return {
-                "wind_profile": wind_profile,
-                "data_source": "经验估算 + 实时观测",
-                "note": "基于Monin-Obukhov相似理论的简化估算，ERA5压力层数据不可用",
+                "wind_profile": {},
+                "data_source": "unavailable",
+                "note": "ERA5 压力层数据不可用，风廓线缺失；10m 实时观测风数据见 realtime 来源",
                 "era5_data": False,
-                "estimation_method": "简化对数风廓线模型"
             }
 
         except Exception as e:

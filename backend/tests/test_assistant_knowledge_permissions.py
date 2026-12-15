@@ -136,10 +136,13 @@ async def test_knowledge_workflow_web_entry_reports_denied_instead_of_searching(
     result = await KnowledgeQAWorkflow().execute(
         context=_context(authenticated_user_id="user-9"), query="断数处置规程", knowledge_base_ids=["kb-private"],
     )
-    assert result["success"] is True and result["status"] == "empty"
+    # 2026-12-15 规范对齐（query-tool-development §2 边界表）：检索未执行是
+    # failed，不是 empty（empty 只表示执行后零行）
+    assert result["success"] is False and result["status"] == "failed"
     assert result["data"]["sources"] == []
     assert result["data"]["inaccessible_knowledge_base_ids"] == ["kb-private"]
     assert "不在当前账号可读范围内" in result["summary"]
+    assert "检索未执行" in result["summary"]
 
 
 @pytest.mark.asyncio

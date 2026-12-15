@@ -110,6 +110,10 @@ class NationalAirQualityQueryTool:
                     data_list = json.loads(data) if isinstance(data, str) else data
                     logger.info("province_data_retrieved", count=len(data_list))
                     return data_list
+                # 规范（query-tool-development §2）：接口成功但 Data 为空是"已执行零行"，
+                # 返回空列表由上层报 empty，不得混同于执行失败
+                logger.info("province_data_empty", start_date=start_date, end_date=end_date)
+                return []
 
             error_msg = result.get("Message", result.get("message", "Unknown error"))
             logger.error("api_request_failed", error=error_msg)
