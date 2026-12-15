@@ -3249,13 +3249,18 @@ export const useReactStore = defineStore('react', {
       this._persistModeState(sessionState.mode || 'assistant')
 
       let accepted = false
-      try {
-        const result = await agentAPI.steer(
-          sessionState.sessionId, text, steeringInputId, workItem
-        )
-        accepted = !!result.accepted
-      } catch (error) {
-        console.warn('[steerActiveAnalysis] 追加指令失败，已转入队列', error)
+      // 首轮运行刚提交时，会话目录行或引导注册表可能还没落位（404 或 accepted=false）：
+      // 稍等重试再降级排队，避免把“运行中补充”误判成下一轮。
+      for (let attempt = 0; attempt < 3 && !accepted; attempt += 1) {
+        try {
+          const result = await agentAPI.steer(
+            sessionState.sessionId, text, steeringInputId, workItem
+          )
+          accepted = !!result.accepted
+        } catch (error) {
+          console.warn('[steerActiveAnalysis] 追加指令失败，稍后重试', error)
+        }
+        if (!accepted && attempt < 2) await new Promise(resolve => setTimeout(resolve, 900))
       }
 
       if (!accepted) {
@@ -3284,6 +3289,8 @@ export const useReactStore = defineStore('react', {
       await this.startAnalysis(item.query, {
         ...item.options,
         agentMode: plan.mode,
+        // 队列续发属于既有对话的延续，不能被 switchMode 当成“进入模式开新会话”。
+        preserveCurrentMode: true,
         dequeuedInput: true,
         onAccepted: () => {
           acknowledgeQueuedInput(sessionState, item.clientMessageId)
@@ -3380,6 +3387,7 @@ export const useReactStore = defineStore('react', {
       await this.startAnalysis(item.query, {
         ...item.options,
         agentMode: mode,
+        preserveCurrentMode: true,
         dequeuedInput: true
       })
       return true
