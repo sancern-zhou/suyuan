@@ -225,8 +225,8 @@ def test_compacted_history_places_summary_before_anchor_and_recent_messages():
     messages = []
     for index in range(6):
         messages.extend([
-            {"type": "user", "role": "user", "content": f"user-{index}"},
-            {"type": "assistant", "role": "assistant", "content": f"assistant-{index}"},
+            {"type": "user", "role": "user", "content": f"user-{index} " + "背景说明。" * 60},
+            {"type": "assistant", "role": "assistant", "content": f"assistant-{index} " + "阶段结论。" * 60},
         ])
     anchor = [{"type": "user", "role": "user", "content": "anchor-marker"}]
 
@@ -244,23 +244,24 @@ def test_compacted_history_places_summary_before_anchor_and_recent_messages():
     assert result[0]["metadata"]["provider_visibility"] == "visible"
 
 
-def test_fallback_compaction_boundary_precedes_anchor_and_recent_messages():
+def test_fallback_compaction_boundary_precedes_preserved_history():
+    """回退不再丢消息也不重排：边界提示在前，原历史（含锚点）原样在后。"""
     compressor = ContextCompressor(Mock())
-    anchor = [{"type": "user", "role": "user", "content": "anchor-marker"}]
     messages = [
-        {"type": "user", "role": "user", "content": f"user-{index}"}
-        for index in range(8)
+        {"type": "user", "role": "user", "content": ContextCompressor.ANCHOR_PREFIX + "anchor-marker"},
+        *({"type": "user", "role": "user", "content": f"user-{index}"} for index in range(8)),
     ]
 
     result = compressor._fallback_compact(
         messages=messages,
-        anchor_messages=anchor,
         original_count=len(messages),
         error=RuntimeError("forced"),
     )
 
     assert result[0]["type"] == "system"
-    assert result[1]["content"] == "anchor-marker"
+    assert result[0]["metadata"]["compression_type"] == "fallback"
+    assert result[0]["metadata"]["history_preserved"] is True
+    assert result[1:] == messages
 
 
 def test_context_diagnostics_reports_layer_metadata_without_bodies():

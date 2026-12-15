@@ -103,6 +103,10 @@ def is_agent_protected_write_path(path: str | Path) -> bool:
         PROJECT_ROOT / "deploy",
         PROJECT_ROOT / ".github",
         PROJECT_ROOT / "scripts",
+        # 记忆与案例库是会话/案例资产的唯一真相：只能经记忆工具与
+        # agent_case_library 写入（带校验、上限与文件锁）。直接改文件会绕过
+        # 这些约束，历史上出现过脚本直写案例库、绕过入库校验的情况。
+        get_memory_dir(),
     ]
     return any(resolved.is_relative_to(root.resolve()) for root in protected_roots)
 
