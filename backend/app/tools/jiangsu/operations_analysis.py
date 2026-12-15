@@ -751,13 +751,15 @@ class JiangsuAttendanceRecordsTool(_JiangsuOperationsTool):
                 "name": "jiangsu_fetch_attendance_records",
                 "description": "按人员、单位、站点和时间范围读取运维人员到站签到记录。仅只读查询。",
                 "parameters": {"type": "object", "properties": {
-                    "start_time": {"type": "string", "description": "YYYY-MM-DD HH:mm:ss"},
-                    "end_time": {"type": "string", "description": "YYYY-MM-DD HH:mm:ss"},
+                    "start_time": {"type": "string", "description": "YYYY-MM-DD HH:mm:ss；与 end_time 的间隔单次不超过 93 天。"},
+                    "end_time": {"type": "string", "description": "YYYY-MM-DD HH:mm:ss。"},
                     "user_name": {"type": "string", "description": "可选人员姓名。"},
                     "unit_id": {"type": "string", "description": "可选运维单位编码。"},
                     "station_code": {"type": "string", "description": "可选站点编码。"},
-                    "skip_count": {"type": "integer", "minimum": 0, "default": 0},
-                    "max_result_count": {"type": "integer", "minimum": 1, "maximum": 500, "default": 200},
+                    "skip_count": {"type": "integer", "minimum": 0, "default": 0,
+                                   "description": "跳过的记录数（起始偏移），默认 0。"},
+                    "max_result_count": {"type": "integer", "minimum": 1, "maximum": 500, "default": 200,
+                                         "description": "每页条数，默认 200，最大 500；工具会自动翻页直到取齐时间范围内的全部记录，不是返回总数上限。"},
                 }, "required": ["start_time", "end_time"]},
             },
         )
@@ -874,7 +876,32 @@ class JiangsuStationDirectoryTool(_JiangsuOperationsTool):
 class JiangsuWorkOrderTrackAnalysisTool(_JiangsuOperationsTool):
     """Deterministic monthly trajectory analysis; report-only, no writes."""
     def __init__(self):
-        super().__init__(name="jiangsu_analyze_work_order_tracks", description="分析签到轨迹疑似串单和多站点签到", function_schema={"name":"jiangsu_analyze_work_order_tracks","description":"按时间范围分析运维签到轨迹","parameters":{"type":"object","properties":{"start_time":{"type":"string"},"end_time":{"type":"string"},"speed_limit":{"type":"number","default":250},"overlap_minutes":{"type":"number","default":10},"distance_limit":{"type":"number","default":1},"gps_limit":{"type":"number","default":0.5}},"required":["start_time","end_time"]}})
+        super().__init__(
+            name="jiangsu_analyze_work_order_tracks",
+            description="分析签到轨迹疑似串单和多站点签到",
+            function_schema={
+                "name": "jiangsu_analyze_work_order_tracks",
+                "description": (
+                    "按时间范围读取运维人员到站签到记录并做确定性的轨迹核查，只出结果不写入。"
+                    "对同一人按签到时间先后比较相邻两次签到：推算移动速度超过 speed_limit 记为疑似串单"
+                    "（cross_region_speed）；站点不同、间隔小于 overlap_minutes 且站间距离超过 distance_limit "
+                    "记为多站点重叠签到（multi_station_overlap）；签到记录的距站距离超过 gps_limit 列入 "
+                    "remote_signins。缺少站点坐标或时间的记录无法比较，会被跳过。"
+                ),
+                "parameters": {"type": "object", "properties": {
+                    "start_time": {"type": "string", "description": "YYYY-MM-DD HH:mm:ss。"},
+                    "end_time": {"type": "string", "description": "YYYY-MM-DD HH:mm:ss；与 start_time 的间隔单次不超过 93 天。"},
+                    "speed_limit": {"type": "number", "default": 250,
+                                    "description": "相邻两次签到推算的移动速度阈值，单位 km/h，默认 250；超过判为疑似串单。"},
+                    "overlap_minutes": {"type": "number", "default": 10,
+                                        "description": "多站点重叠判定的时间阈值，单位分钟，默认 10。"},
+                    "distance_limit": {"type": "number", "default": 1,
+                                       "description": "多站点重叠判定的站间距离阈值，单位 km，默认 1。"},
+                    "gps_limit": {"type": "number", "default": 0.5,
+                                  "description": "远离站点签到判定的距站距离阈值，默认 0.5；比较的是签到记录返回的距站距离字段原值（平台字段，工具不做单位换算）。"},
+                }, "required": ["start_time", "end_time"]},
+            },
+        )
     async def execute(self, context=None, start_time=None, end_time=None, speed_limit=250, overlap_minutes=10, distance_limit=1, gps_limit=0.5, **kwargs):
         records = await JiangsuAttendanceRecordsTool().execute(context=context, start_time=start_time, end_time=end_time, max_result_count=500)
         if not records.get("success", False):

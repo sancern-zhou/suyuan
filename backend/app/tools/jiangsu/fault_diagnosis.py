@@ -1849,7 +1849,8 @@ class JiangsuStationEnvironmentHistoryTool(LLMTool):
                                                   "description": "平台唯一编码，最多 10 个。"},
                                  "start_time": {"type": "string", "description": "YYYY-MM-DD HH:mm:ss。"},
                                  "end_time": {"type": "string", "description": "YYYY-MM-DD HH:mm:ss。"},
-                                 "time_type": {"type": "string", "enum": ["h", "30s"], "default": "h"},
+                                 "time_type": {"type": "string", "enum": ["h", "30s"], "default": "h",
+                                               "description": "数据时间粒度：h 为小时值（默认，单次时间范围最长 31 天）；30s 为 30 秒瞬时值（单次时间范围最长 1 天）。"},
                                  "pollutant_codes": {"type": "array", "items": {"type": "string"},
                                                      "description": "只查询需要核验的动环编码（如 StationTemp、VA、IA）。"
                                                                     "应先用站房告警定位异常项后只传异常编码；多站点查询时必须显式指定。"},

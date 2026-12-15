@@ -331,7 +331,9 @@ async def test_area_statistics_reject_station_type_dimension(monkeypatch):
 
     assert result["success"] is False
     assert "city_rank/district_rank" in result["summary"]
-    assert tool.function_schema["parameters"]["properties"]["station_type"]["default"] == "全部"
+    # 不传 station_type 等同“全部”，但站点级统计在未给任何站点参数时会进一步缺省为省控子集：
+    # 这类条件默认不发布成固定 default，避免模型把省控子集的数据说成全网。
+    assert "default" not in tool.function_schema["parameters"]["properties"]["station_type"]
 
 
 @pytest.mark.asyncio

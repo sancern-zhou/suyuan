@@ -21,6 +21,7 @@ import structlog
 
 from app.tools.base.tool_interface import LLMTool, ToolCategory
 from app.utils.sql_validator import SQLValidator
+from app.tools.query.query_failure import describe_query_failure
 from app.tools.query.jiangsu_cube_metrics.semantic_registry import dataset_metadata
 from app.tools.query.jiangsu_cube_metrics.result_contract import validate_result
 from app.tools.query.jiangsu_cube_metrics.quality_policy import quality_guidance
@@ -170,11 +171,9 @@ class ExecuteJiangsuOpsSQLQueryTool(LLMTool):
         **kwargs,
     ) -> Dict[str, Any]:
         if describe_table and sql:
-            return {"success": False, "data": None,
-                    "summary": "describe_table 和 sql 参数不能同时使用"}
+            return self._failed("参数校验", "describe_table 和 sql 参数不能同时使用")
         if not describe_table and not sql:
-            return {"success": False, "data": None,
-                    "summary": "请提供 sql 或 describe_table 参数，二者必选其一"}
+            return self._failed("参数校验", "请提供 sql 或 describe_table 参数，二者必选其一")
 
         if describe_table is not None:
             raw = describe_table.strip()
@@ -190,7 +189,7 @@ class ExecuteJiangsuOpsSQLQueryTool(LLMTool):
                     int((time.monotonic() - started) * 1000),
                     describe_table=raw, dataset="unknown",
                 )
-                return {"success": False, "data": None, "summary": summary}
+                return self._failed("参数校验", summary, describe_table=raw)
             try:
                 payload = await self._describe_table(table, schema)
             except Exception as exc:  # noqa: BLE001
@@ -201,8 +200,11 @@ class ExecuteJiangsuOpsSQLQueryTool(LLMTool):
                     int((time.monotonic() - started) * 1000),
                     describe_table=table, dataset=schema,
                 )
-                return {"success": False, "data": None,
-                        "summary": f"describe_table 失败: {error}"}
+                return self._failed(
+                    "describe_table",
+                    f"describe_table 失败：{self._visible_error(exc)}，本次未获得数据。",
+                    describe_table=table,
+                )
             await self._audit(
                 context, None, payload.get("column_count", 0), "ok", None, False,
                 int((time.monotonic() - started) * 1000),
@@ -214,6 +216,34 @@ class ExecuteJiangsuOpsSQLQueryTool(LLMTool):
             limit = self.DEFAULT_LIMIT
         limit = min(limit, self.sql_validator.max_limit)
         return await self._execute_sql(sql, limit, context)
+
+    def _failed(self, stage: str, summary: str, **meta: Any) -> Dict[str, Any]:
+        """UDF 失败结果：未获得数据用 data=None，不与合法零行([])混淆。
+
+        不回显模型刚提交的 SQL（它自己有）；审计仍走各调用点自己的 _audit，
+        审计列沿用 ok/rejected/error，这里只管模型可见面。
+        """
+        return {
+            "status": "failed",
+            "success": False,
+            "data": None,
+            "metadata": {"tool_name": self.tool_name, "failed_stage": stage, **meta},
+            "summary": summary,
+        }
+
+    @staticmethod
+    def _visible_error(exc: Exception) -> str:
+        """模型可见的失败原因：只保留纠错所需的信息，连接信息与凭据一律不进结果。
+
+        语句被服务端拒绝（SQLSTATE 42 语法/名称解析、22 数据格式）时消息只含 SQL 标识符
+        与原因，是模型自愈所需，保留；认证、连接、资源、内部错误只给类别；完整异常只进日志。
+        """
+        sqlstate = str(getattr(exc, "sqlstate", "") or "")
+        if sqlstate[:2] in {"42", "22"}:
+            return f"{type(exc).__name__}: {exc}"[:300]
+        if isinstance(exc, RuntimeError) and str(exc).startswith("OPS_MART_DATABASE_URL"):
+            return "数据源连接未配置（OPS_MART_DATABASE_URL 缺失），查询未执行"
+        return describe_query_failure(exc)
 
     def _mart_dsn(self) -> str:
         import os
@@ -249,7 +279,13 @@ class ExecuteJiangsuOpsSQLQueryTool(LLMTool):
             )
 
         payload = {
+            "status": "success",
             "success": True,
+            "metadata": {
+                "tool_name": self.tool_name,
+                "operation": "catalog",
+                "table_count": len(MART_TABLES) + len(ODS_TABLES),
+            },
             "data": {
                 "jiangsu_mart": {
                     "count": len(MART_TABLES),
@@ -328,10 +364,19 @@ class ExecuteJiangsuOpsSQLQueryTool(LLMTool):
                 if value:
                     semantic_context[key] = value
             payload = {
+                "status": "success",
                 "success": True,
                 "table": table,
                 "schema": schema,
                 "column_count": len(columns),
+                # 结构查询按结果契约不返回行数据（schema_introspection）。
+                "metadata": {
+                    "tool_name": self.tool_name,
+                    "operation": "describe_table",
+                    "table": table,
+                    "schema": schema,
+                    "column_count": len(columns),
+                },
                 # 紧凑格式 "列名:类型"，一列一条；比 {name,type} 对象省约一半体积
                 "columns": [f"{c['name']}:{c['type']}" for c in columns],
                 "semantic_context": semantic_context,
@@ -360,11 +405,11 @@ class ExecuteJiangsuOpsSQLQueryTool(LLMTool):
             if not is_valid:
                 status = "rejected"
                 error = error_msg
-                return {
-                    "success": False,
-                    "data": [],
-                    "summary": f"SQL验证失败: {error_msg}{self._disallowed_table_hint(sql)}",
-                }
+                # 被拒绝的语句没有执行：data 用 null，不能让空列表被读成“查到了 0 行”。
+                return self._failed(
+                    "参数校验",
+                    f"SQL验证失败: {error_msg}{self._disallowed_table_hint(sql)}；查询未执行",
+                )
 
             # 行数上限用外层包裹强制，不依赖LLM写LIMIT；多取一行用于判定是否被截断
             safe_sql = f"SELECT * FROM ({sql.rstrip('; ')}) AS _mart_query LIMIT {limit + 1}"
@@ -403,8 +448,19 @@ class ExecuteJiangsuOpsSQLQueryTool(LLMTool):
                 sample_data = results[:12] + results[-12:]
 
             payload = {
+                # 显式状态：零行是执行完成后的合法结果（empty）；统计零值仍是有行的 success。
+                "status": "empty" if not results else "success",
                 "success": True,
                 "data": sample_data,
+                "metadata": {
+                    "tool_name": self.tool_name,
+                    "row_count": len(results),
+                    "sample_count": len(sample_data),
+                    "truncated": truncated,
+                    "limit": limit,
+                    "quality_status": quality_status,
+                    "data_as_of": data_as_of,
+                },
                 "file_path": file_path,
                 "count": len(results),
                 "sample_count": len(sample_data),
@@ -436,8 +492,11 @@ class ExecuteJiangsuOpsSQLQueryTool(LLMTool):
                     ),
                 },
                 "summary": (
-                    f"返回 {len(results)} 行（数据截至 {data_as_of}，质量状态：{quality_status}）"
+                    ("查询完成，当前条件匹配 0 行" if not results else f"返回 {len(results)} 行")
+                    + f"（数据截至 {data_as_of or '未知'}，质量状态：{quality_status}）"
                     + (f"；已达返回上限 {limit} 行，结果被截断，匹配行数更多" if truncated else "")
+                    + (f"；完整结果已保存为会话资源（见 file_path），此处仅展示首尾 {len(sample_data)} 条样本"
+                       if file_path else "")
                 ),
             }
             contract_errors = validate_result("evidence_sql", payload)
@@ -448,8 +507,13 @@ class ExecuteJiangsuOpsSQLQueryTool(LLMTool):
             status = "error"
             error = f"{type(exc).__name__}: {exc}"
             logger.warning("jiangsu_mart_sql_failed", error=error)
+            reason = self._visible_error(exc)
             hint = await self._schema_hint_for_error(exc, sql)
-            return {"success": False, "data": [], "summary": f"查询失败: {error}{hint}"}
+            return self._failed(
+                "sql_execution",
+                f"查询失败：{reason}，本次未获得数据。{hint}",
+                reason=reason,
+            )
         finally:
             if conn is not None:
                 await conn.close()
@@ -572,7 +636,9 @@ class ExecuteJiangsuOpsSQLQueryTool(LLMTool):
                 return " 可用列结构: " + (text[:1500] + "…" if len(text) > 1500 else text)
             finally:
                 await conn.close()
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            # 提示取不到不影响原始错误返回，但留一条日志，便于排查"为什么没给出可用列结构"。
+            logger.info("jiangsu_mart_schema_hint_failed", error_type=type(exc).__name__)
             return ""
 
     async def _audit(self, context, sql, row_count, status, error, truncated, duration_ms,

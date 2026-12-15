@@ -14,6 +14,7 @@ from app.tools.jiangsu.result_filter import (
     compact_air_quality_records,
     compact_statistics_records,
     externalize_compact_records,
+    externalization_note,
 )
 from app.tools.jiangsu.station_type import (
     close_directory_names,
@@ -186,6 +187,9 @@ class _JiangsuAreaDataTool(_JiangsuApiTool):
             description=f"查询江苏省{scope_cn}小时或日均空气质量明细数据（平台区域汇总口径，不提供国控/省控/市控站点类型筛选）。",
             category=ToolCategory.QUERY,
             version="1.1.0",
+            # 大结果外置与原始附件落盘依赖 ExecutionContext；不声明则适配器不注入，
+            # 超过 24 条的结果会全量内联而不是落盘取样本。
+            requires_context=True,
             function_schema={
                 "name": f"jiangsu_fetch_{self._SCOPE}_data",
                 "description": (
@@ -196,7 +200,8 @@ class _JiangsuAreaDataTool(_JiangsuApiTool):
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "data_kind": {"type": "string", "enum": [f"{self._SCOPE}_hour", f"{self._SCOPE}_day"]},
+                        "data_kind": {"type": "string", "enum": [f"{self._SCOPE}_hour", f"{self._SCOPE}_day"],
+                                      "description": f"{scope_cn}数据粒度：{self._SCOPE}_hour 为小时值，{self._SCOPE}_day 为日均值。"},
                         "codes": {"type": "array", "items": {"type": "string"}, "description": f"{scope_cn}行政区划编码；已知编码时使用。"},
                         "area_names": {"type": "array", "items": {"type": "string"}, "description": f"{scope_cn}、区县或省辖市名称；工具内部自动解析编码并展开下级区域。{province_note}"},
                         "start_time": {"type": "string", "description": "YYYY-MM-DD HH:mm:ss"},
@@ -262,7 +267,8 @@ class _JiangsuAreaDataTool(_JiangsuApiTool):
             return {
                 "status": "success" if compact_items else "empty", "success": True, "data": inline_items,
                 "metadata": metadata,
-                "summary": f"江苏{self._SCOPE}数据查询完成：原始 {len(items)} 条，清洗并删除完全重复记录后保留完整时间序列 {len(compact_items)} 条。",
+                "summary": f"江苏{self._SCOPE}数据查询完成：原始 {len(items)} 条，清洗并删除完全重复记录后保留完整时间序列 {len(compact_items)} 条。"
+                           + externalization_note(externalization),
                 **{key: externalization[key] for key in ("data_complete", "record_count", "returned_records", "sample_strategy")},
                 **({"file_path": filtered_file_path} if filtered_file_path else {}),
             }
@@ -456,6 +462,9 @@ class JiangsuStatisticsTool(_JiangsuApiTool):
         super().__init__(
             name="jiangsu_query_statistics", description="查询江苏省城市、区县、站点的均值浓度、排名、综合指数及传输率、有效率等平台统计结果。",
             category=ToolCategory.QUERY, version="1.5.1",
+            # 排名/获取率结果超过 24 行时外置落盘依赖 ExecutionContext（见 externalize_compact_records）；
+            # 不声明则适配器不注入 context，描述里承诺的外置不会发生、全量内联。
+            requires_context=True,
             function_schema={
                 "name": "jiangsu_query_statistics",
                 "description": (
@@ -486,11 +495,11 @@ class JiangsuStatisticsTool(_JiangsuApiTool):
                 "statistic_kind": {"type": "string", "enum": list(self._ENDPOINTS) + list(self._COMPUTED_KINDS) + list(self._NETWORKING_KINDS), "description": "统计类型。city_rank/district_rank/station_rank/station_o3_rank 为时段平均浓度排名（station_rank 按站点、district_rank 按区县、city_rank 按城市）；station_overday 为超标天数；station_transfer_rate/station_effective_rate/station_daily_effective_rate 为传输率/有效率/日有效率（平台页面口径）；station_data_rate 为数据获取率（平台页面计数口径，原始实况）；city_networking_summary 为综合数据获取率（城市级联网汇总+合计行）。"},
                     "ns_type": {"type": "integer", "enum": [1, 2], "default": 2,
                                 "description": "国标类型，仅传输率/有效率/日有效率生效：2新国标（默认，与平台页面一致）、1旧国标。"},
-                    "codes": {"type": "array", "items": {"type": "string"}, "description": "城市、区县或站点编码，最多300个。站点级统计可省略（默认全网站点）或改用名称参数；city_rank/district_rank 必传。"},
+                    "codes": {"type": "array", "items": {"type": "string"}, "description": "城市、区县或站点编码，最多300个。city_rank/district_rank 必传。站点级统计未传任何站点/区域参数时缺省查询全省省控站点（不是全网），查其他站型须传 station_type 或名称参数。"},
                     "city_names": {"type": "array", "items": {"type": "string"}, "description": "城市名称（如 南京市；江苏省=全网），站点级统计专用；按实时站点目录自动映射辖区站点编码，可与 codes 并用。"},
                     "district_names": {"type": "array", "items": {"type": "string"}, "description": "区县名称（如 海门区），站点级统计专用；自动映射辖区站点编码。"},
                     "station_names": {"type": "array", "items": {"type": "string"}, "description": "站点名称（如 海门城悦建筑），站点级统计专用；自动映射站点编码。"},
-                    "station_type": {"type": "string", "enum": ["全部", "国控", "省控", "市控", "区域站", "乡镇站", "省建站", "省乡镇站"], "default": "全部", "description": "站点级统计（station_rank/station_o3_rank/station_overday/传输率/有效率/日有效率/获取率）仅支持 全部/国控/省控/市控，按实时站点目录过滤站点编码，未传任何站点/区域参数时缺省按省控站点子集查询；city_networking_summary 支持 国控(1)/省控(2)/市控(3)/区域站(4)/乡镇站(5)/省建站(6)/省乡镇站(7)，缺省省控（页面默认），不支持全部。city_rank/district_rank 是平台区域汇总口径，不支持该维度。"},
+                    "station_type": {"type": "string", "enum": ["全部", "国控", "省控", "市控", "区域站", "乡镇站", "省建站", "省乡镇站"], "description": "站点类型筛选。不传等同全部；但站点级统计在未传任何站点/区域参数时，全部会进一步缺省为省控站点子集（平台不支持省略站点的全网查询），要查其他站型必须显式传本参数或名称参数。站点级统计（station_rank/station_o3_rank/station_overday/传输率/有效率/日有效率/获取率）仅支持 全部/国控/省控/市控，按实时站点目录过滤站点编码；city_networking_summary 支持 国控(1)/省控(2)/市控(3)/区域站(4)/乡镇站(5)/省建站(6)/省乡镇站(7)，缺省省控（页面默认），不支持全部。city_rank/district_rank 是平台区域汇总口径，不支持该维度。"},
                     "start_time": {"type": "string", "description": "YYYY-MM-DD HH:mm:ss"},
                     "end_time": {"type": "string", "description": "YYYY-MM-DD HH:mm:ss"},
                     "data_type": {"type": "integer", "enum": [0, 1, 2, 3],
@@ -498,7 +507,8 @@ class JiangsuStatisticsTool(_JiangsuApiTool):
                     "pollutant_code": {"type": "string", "description": "仅 station_overday 必填，如 PM2_5 或 O3_8h。"},
                     "cal_area_type": {"type": "integer", "description": "城市/区县排名的计算区域类型，可选。"},
                     "ascending": {"type": "boolean", "description": "排名升序，默认 true。"},
-                    "max_results": {"type": "integer", "minimum": 1, "maximum": 1000},
+                    "max_results": {"type": "integer", "minimum": 1, "maximum": 1000,
+                                    "description": "单次返回记录上限，默认 200。超过 24 条时完整结果保存为会话资源，data 只含首尾样本（见 file_path）。"},
                 }, "required": ["statistic_kind", "start_time", "end_time"]},
             },
         )
@@ -657,7 +667,8 @@ class JiangsuStatisticsTool(_JiangsuApiTool):
             return {
                 "status": "success" if compact_items else "empty", "success": True, "data": inline_items,
                 "metadata": metadata,
-                "summary": f"江苏{statistic_kind}统计查询完成：保留 {len(compact_items)} 个名次档位记录（各指标的名称/值/排名互相独立归属，空值已剔除；无数据区域见 metadata.no_data_names）。",
+                "summary": f"江苏{statistic_kind}统计查询完成：保留 {len(compact_items)} 个名次档位记录（各指标的名称/值/排名互相独立归属，空值已剔除；无数据区域见 metadata.no_data_names）。"
+                           + externalization_note(externalization),
                 **{key: externalization[key] for key in ("data_complete", "record_count", "returned_records", "sample_strategy")},
                 **({"file_path": filtered_file_path} if filtered_file_path else {}),
             }
@@ -743,7 +754,8 @@ class JiangsuStatisticsTool(_JiangsuApiTool):
             "status": "success" if rows else "empty", "success": True, "data": inline_items,
             "metadata": metadata,
             "summary": f"数据获取率（平台口径）查询完成：{len(rows)} 个站点，应测 {denominator} 小时/站"
-                       f"（{start_day} ~ {end_day} 闭区间整天数×24，原始实况）；每站点按污染物给出率值与有效小时数（分子）。",
+                       f"（{start_day} ~ {end_day} 闭区间整天数×24，原始实况）；每站点按污染物给出率值与有效小时数（分子）。"
+                       + externalization_note(externalization),
             **{key: externalization[key] for key in ("data_complete", "record_count", "returned_records", "sample_strategy")},
             **({"file_path": filtered_file_path} if filtered_file_path else {}),
         }
@@ -803,7 +815,8 @@ class JiangsuStatisticsTool(_JiangsuApiTool):
             "metadata": metadata,
             "summary": f"综合数据获取率（联网汇总，{station_type_name}站点）查询完成："
                        f"{len(rows) - len(summary_rows)} 个城市行 + {len(summary_rows)} 条合计行；"
-                       "rate=联网率%、hourAppRate=小时获取率%、dayAppRate=日获取率%，remark 为离线站点名。",
+                       "rate=联网率%、hourAppRate=小时获取率%、dayAppRate=日获取率%，remark 为离线站点名。"
+                       + externalization_note(externalization),
             **{key: externalization[key] for key in ("data_complete", "record_count", "returned_records", "sample_strategy")},
             **({"file_path": filtered_file_path} if filtered_file_path else {}),
         }

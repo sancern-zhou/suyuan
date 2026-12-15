@@ -168,7 +168,8 @@ class JiangsuSmartEventWorkspaceTool(LLMTool):
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "nodes": {"type": "array", "maxItems": 2, "items": {"type": "string"}},
+                        "nodes": {"type": "array", "maxItems": 2, "items": {"type": "string"},
+                                  "description": "仅 command=workbench_view（旧入口）使用：要定位的时间线节点编号，一至两个；编号取本轮 work_item.view.nodes 每行第一个 \" | \" 之前的部分（每行格式为 id | 时间戳 | 标题），不要传整行或标题。事件复核工作台请改用 workbench_view 工具。"},
                         "window": {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2,
                                    "description": "视图起止时间戳（毫秒）"},
                         "note": {"type": "string", "maxLength": 500, "description": "待人核对的意见或补充请求"},

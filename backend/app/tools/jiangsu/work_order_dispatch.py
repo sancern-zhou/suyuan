@@ -386,6 +386,9 @@ class JiangsuFaultWorkOrderDraftTool(LLMTool):
                 "确认前不会在运维平台创建任何工单。"
             ),
             category=ToolCategory.TASK_MANAGEMENT,
+            # 草案与审计行要记录产生它的会话（session_id 取自 ExecutionContext）；
+            # 不声明则适配器不注入，草案的会话归属恒为空。
+            requires_context=True,
             function_schema={
                 "name": "jiangsu_prepare_fault_work_order",
                 "description": (

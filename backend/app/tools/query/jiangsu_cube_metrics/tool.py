@@ -506,11 +506,24 @@ class JiangsuQueryMetricsTool(LLMTool):
             if describe_cube not in catalog:
                 status = "error"
                 error = f"unknown cube: {describe_cube}"
-                return {"success": False, "summary": f"未知 Cube: {describe_cube}。允许: {', '.join(catalog)}"}
+                return {
+                    "status": "failed",
+                    "success": False,
+                    "data": None,
+                    "metadata": {"tool_name": self.tool_name, "failed_stage": "参数校验"},
+                    "summary": f"未知 Cube: {describe_cube}。允许: {', '.join(catalog)}",
+                }
             semantic = cube_metadata(describe_cube, catalog)
             payload = {
+                # 目录查询：结果契约（metric_definition）不带行数据，内容都在 semantic_context。
+                "status": "success",
                 "success": True,
                 "cube": describe_cube,
+                "metadata": {
+                    "tool_name": self.tool_name,
+                    "cube": describe_cube,
+                    "registry_version": semantic.get("registry_version", 0),
+                },
                 "semantic_context": {
                     "registry_version": semantic.get("registry_version", 0),
                     "dataset": semantic.get("dataset"),
@@ -675,9 +688,11 @@ class JiangsuQueryMetricsTool(LLMTool):
                         "查询完成，当前条件匹配 0 行" if row_count == 0
                         else f"返回 {row_count} 行"
                     )
-                    + f"（数据截至 {data_as_of}，质量状态：{quality_status}）"
+                    + f"（数据截至 {data_as_of or '未知'}，质量状态：{quality_status}）"
                     + (f"；已达返回上限 {requested_limit} 行，结果被截断，匹配行数更多"
                        if truncated else "")
+                    + (f"；完整结果已保存为会话资源（见 file_path），此处仅展示首尾 {len(sample_data)} 条样本"
+                       if file_path else "")
                 ),
             }
             contract_errors = validate_result("metric_query", payload)

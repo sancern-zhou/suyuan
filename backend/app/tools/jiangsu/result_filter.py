@@ -238,3 +238,17 @@ def externalize_compact_records(
             "file_root_type": "array",
         },
     }
+
+
+def externalization_note(externalization: dict[str, Any]) -> str:
+    """外置生效时给 summary 用的限制说明：data 只是样本，完整结果在 file_path。
+
+    查询规范要求“已保存完整结果、仅展示样本”的限制不能只放在可能被裁掉的
+    metadata 字段里；未外置时返回空串，调用方直接拼接即可。
+    """
+    if not externalization.get("externalized"):
+        return ""
+    return (
+        f"；共 {externalization['record_count']} 条已完整保存为会话资源（见 file_path），"
+        f"此处仅展示首尾 {externalization['returned_records']} 条样本"
+    )

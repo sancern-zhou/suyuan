@@ -63,7 +63,9 @@ class HourImpact(task_review.ReviewModel):
 
 
 class WorkOrderJudgment(task_review.ReviewModel):
-    decision: Literal["approve", "reject", "needs_evidence"]
+    decision: Literal["approve", "reject", "needs_evidence"] = Field(
+        description="审核建议：approve 建议通过；reject 建议退回（不通过）；needs_evidence 现有证据不足以判断，需要人工补证。"
+    )
     key_reason: str = Field(min_length=1, max_length=400, description="一两句说明建议的关键依据或缺口")
     timeline: list[TimelineNote] = Field(max_length=32, description="只写有证据支持的节点，一节点一条解读")
     data_impact: list[HourImpact] = Field(max_length=32, description="逐污染物填写小时处置，无影响可为空")

@@ -406,8 +406,10 @@ class JiangsuOpsMetricsTool(JiangsuQueryMetricsTool):
                 for cube, parts in self._catalog().items()
             ]
             return {
+                "status": "success",
                 "success": True,
                 "mode": "cube_index",
+                "metadata": {"tool_name": self.tool_name, "operation": "cube_index", "cube_count": len(items)},
                 "total": len(items),
                 "cubes": items,
                 "summary": (
