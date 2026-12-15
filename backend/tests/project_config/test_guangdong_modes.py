@@ -479,3 +479,13 @@ def test_unreachable_observed_meteorology_tool_stays_out_of_guangdong():
         tools = set(get_tools_by_mode(mode))
         assert "get_observed_meteorology" not in tools, mode
         assert "get_weather_data" in tools, mode
+
+
+def test_ops_mode_exposes_case_library_for_feedback_resume():
+    """人工反馈续跑提示要求用 agent_case_library 写案例，工具集必须真有它。
+
+    历史事故：项目全量接管 ops 白名单时漏了这个工具，续跑运行工具集里没有它，
+    模型读源码定位到案例库文件后用脚本直写，绕过了入库校验与条数上限。
+    """
+    tools = get_tools_by_mode("ops")
+    assert "agent_case_library" in tools
