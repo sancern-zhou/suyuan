@@ -218,6 +218,10 @@ class WorkflowCoordinator:
         self.node_specs = {node.task_id: node for node in self.definition.nodes}
         self.node_results: Dict[str, Any] = {}
         self.node_sessions: Dict[str, str] = {}
+        # 节点 → 真实子运行（session_id + run_id；重试/修复轮按次保留）。
+        self.node_runs: Dict[str, List[Dict[str, Any]]] = {}
+        # 发起本次编排的父运行与工具调用；用于诊断时把工作流挂回根运行。
+        self.parent_run: Dict[str, Any] = {}
         self.node_errors: Dict[str, str] = {}
         self.node_lineage: Dict[str, Dict[str, Any]] = {}
         self.node_progress: Dict[str, Any] = {}
@@ -662,6 +666,10 @@ class WorkflowCoordinator:
             "graph": self.graph.snapshot(),
             "node_results": dict(self.node_results),
             "node_sessions": dict(self.node_sessions),
+            "node_runs": {
+                key: [dict(item) for item in value] for key, value in self.node_runs.items()
+            },
+            "parent_run": dict(self.parent_run),
             "node_errors": dict(self.node_errors),
             "node_progress": dict(self.node_progress),
             "node_input_hashes": dict(self.node_input_hashes),
@@ -785,6 +793,7 @@ class WorkflowCoordinator:
             child_session_id = metadata.get("session_id") if isinstance(metadata, dict) else None
             if isinstance(child_session_id, str) and child_session_id:
                 self.node_sessions[task_id] = child_session_id
+            self._record_node_runs(task_id, node_run.attempt, metadata)
             # 进度流水账：已交付文件清单（失败也保留，供重试"接着干"）
             if isinstance(result, dict) and isinstance(result.get("data"), Mapping):
                 delivered = [
@@ -935,6 +944,12 @@ class WorkflowCoordinator:
         self.cancel_reason = str(snapshot.get("cancel_reason") or "")
         self.node_results = dict(snapshot.get("node_results") or {})
         self.node_sessions = dict(snapshot.get("node_sessions") or {})
+        self.node_runs = {
+            str(task_id): [dict(item) for item in rows if isinstance(item, Mapping)]
+            for task_id, rows in (snapshot.get("node_runs") or {}).items()
+            if isinstance(rows, list)
+        }
+        self.parent_run = dict(snapshot.get("parent_run") or {})
         self.node_errors = {str(key): str(value) for key, value in (snapshot.get("node_errors") or {}).items()}
         self.node_progress = dict(snapshot.get("node_progress") or {})
         self.node_decisions = dict(snapshot.get("node_decisions") or {})
@@ -1238,6 +1253,33 @@ class WorkflowCoordinator:
             if isinstance(value, Mapping) and value.get("task_id") == task_id:
                 return str(run_id)
         return f"{self.definition.workflow_id}:{task_id}"
+
+    def _record_node_runs(self, task_id: str, attempt: int, metadata: Any) -> None:
+        """记录节点实际产生的子运行；重试按次追加，恢复快照后不重复计数。"""
+        refs = metadata.get("child_run_refs") if isinstance(metadata, Mapping) else None
+        if not isinstance(refs, list):
+            return
+        rows = self.node_runs.setdefault(task_id, [])
+        seen = {
+            (str(row.get("session_id") or ""), str(row.get("run_id") or ""))
+            for row in rows
+        }
+        for ref in refs[:50]:
+            if not isinstance(ref, Mapping):
+                continue
+            session_id = str(ref.get("session_id") or "").strip()
+            run_id = str(ref.get("run_id") or "").strip()
+            if not session_id or not run_id:
+                continue
+            key = (session_id, run_id)
+            if key in seen:
+                continue
+            seen.add(key)
+            rows.append({
+                "session_id": session_id,
+                "run_id": run_id,
+                "attempt": max(1, int(attempt or 1)),
+            })
 
     @staticmethod
     def _result_failed(result: Any) -> bool:

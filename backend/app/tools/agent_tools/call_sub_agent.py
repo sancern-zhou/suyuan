@@ -1469,6 +1469,9 @@ class CallSubAgentTool(LLMTool):
             enhanced_metadata["workflow_run_id"] = workflow_run.run_id
             enhanced_metadata["workflow_status"] = workflow_runtime.get_run(workflow_run.run_id).status
             enhanced_metadata["workflow_event_count"] = len(workflow_runtime.events(run_id=workflow_run.run_id))
+            child_run_refs = self._extract_child_run_refs(result_events, str(session_id))
+            if child_run_refs:
+                enhanced_metadata["child_run_refs"] = child_run_refs
             if parent_task_id:
                 enhanced_metadata["parent_task_id"] = parent_task_id
             if result_schema:
@@ -1786,6 +1789,30 @@ class CallSubAgentTool(LLMTool):
             event for event in events
             if event.get("type") in {"tool_call", "tool_use"}
         ])
+
+    @staticmethod
+    def _extract_child_run_refs(events: list, session_id: str) -> list:
+        """子运行的真实标识（修复轮也会新建 run，按出现顺序保留）。"""
+        refs = []
+        seen = set()
+        for event in events:
+            data = event.get("data") if isinstance(event.get("data"), dict) else {}
+            run_id = event.get("run_id") or data.get("run_id")
+            if not isinstance(run_id, str) or not run_id:
+                continue
+            child_session_id = (
+                event.get("session_id") or data.get("session_id") or session_id
+            )
+            if not isinstance(child_session_id, str) or not child_session_id:
+                continue
+            key = (child_session_id, run_id)
+            if key in seen:
+                continue
+            seen.add(key)
+            refs.append({"session_id": child_session_id, "run_id": run_id})
+            if len(refs) >= 50:
+                break
+        return refs
 
     @staticmethod
     def _aggregate_usage(events: list) -> Optional[Dict[str, Any]]:

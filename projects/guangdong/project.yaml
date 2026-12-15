@@ -747,6 +747,9 @@ backend:
     - ops_audit_inspect
     - ops_audit_reconcile_checklist
     - ops_audit_retrospective_stats
+    # 人工反馈续跑要求用专用工具写入案例库；项目全量接管白名单后必须显式列出，
+    # 否则续跑运行缺这个工具，模型只能绕道脚本直写案例库文件（绕过入库校验）。
+    - agent_case_library
     - gd_ops_audit_evaluation
     - guangdong_station_catalog
     - execute_guangdong_mart_sql

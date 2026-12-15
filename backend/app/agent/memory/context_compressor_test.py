@@ -1,4 +1,5 @@
 import json
+import re
 
 import pytest
 
@@ -80,8 +81,11 @@ def test_restore_preserves_current_result_reference_contract(tmp_path, result):
     assert "context_refs" not in restored
 
 
-def _tool_pair(index: int):
+def _tool_pair(index: int, result_chars: int | None = None):
     tool_id = f"toolu_{index}"
+    result = f'{{"success": true, "summary": "result {index}", "data_id": "data:{index}"}}'
+    if result_chars is not None:
+        result = result + " " + "r" * result_chars
     return [
         {
             "role": "assistant",
@@ -100,7 +104,7 @@ def _tool_pair(index: int):
                 {
                     "type": "tool_result",
                     "tool_use_id": tool_id,
-                    "content": f'{{"success": true, "summary": "result {index}", "data_id": "data:{index}"}}',
+                    "content": result,
                     "is_error": False,
                 }
             ],
@@ -108,14 +112,26 @@ def _tool_pair(index: int):
     ]
 
 
-def _long_history():
+def _long_history(result_chars: int | None = None, turns: int = 7):
     messages = [
         {"role": "user", "content": "请检索半年内东莞市生态环境局相关招标信息"}
     ]
-    for index in range(1, 8):
-        messages.extend(_tool_pair(index))
+    for index in range(1, turns + 1):
+        messages.extend(_tool_pair(index, result_chars=result_chars))
         messages.append({"role": "assistant", "content": f"阶段 {index} 小结"})
         messages.append({"role": "user", "content": f"继续第 {index} 批筛选"})
+    return messages
+
+
+def _marked_history(turns: int):
+    """每轮的工具入参、工具结果与后续指令都带该轮的标记（marker-轮次）。"""
+    messages = [{"role": "user", "content": "请检索相关招标信息"}]
+    for index in range(1, turns + 1):
+        messages.extend(_tool_pair(index))
+        messages[-2]["content"][0]["input"] = {"query": f"marker-{index}"}
+        messages[-1]["content"][0]["content"] = f'{{"success": true, "summary": "marker-{index}"}}'
+        messages.append({"role": "assistant", "content": f"阶段 {index} 小结"})
+        messages.append({"role": "user", "content": f"继续第 {index} 批筛选 marker-{index}"})
     return messages
 
 
@@ -161,15 +177,33 @@ async def test_force_compaction_creates_plain_text_memory_and_keeps_recent_tool_
     assert "Return exactly one <memory>" in client.calls[0]["messages"][0]["content"]
 
 
+def _tool_result_text(messages, tool_id):
+    for msg in messages:
+        for block in msg["content"] if isinstance(msg.get("content"), list) else []:
+            if block.get("type") == "tool_result" and block.get("tool_use_id") == tool_id:
+                return block["content"]
+    raise AssertionError(f"tool result {tool_id} missing")
+
+
+def _without_tool_results(messages):
+    return [
+        msg for msg in messages
+        if not any(
+            block.get("type") == "tool_result"
+            for block in (msg["content"] if isinstance(msg.get("content"), list) else [])
+        )
+    ]
+
+
 @pytest.mark.asyncio
-async def test_compaction_failure_uses_anchor_and_recent_history_not_recent_half_only():
+async def test_summary_failure_preserves_history_and_shrinks_only_older_tool_results():
     class FailingLLMClient(FakeLLMClient):
         async def chat(self, **kwargs):
             self.calls.append(kwargs)
             raise RuntimeError("summary unavailable")
 
     compressor = ContextCompressor(FailingLLMClient())
-    original = _long_history()
+    original = _long_history(result_chars=3000, turns=8)
 
     compacted = await compressor.compress(
         original,
@@ -177,20 +211,252 @@ async def test_compaction_failure_uses_anchor_and_recent_history_not_recent_half
         force_reason="test_failure",
     )
 
-    assert compacted[0]["type"] == "system"
-    anchor_messages = [
-        msg for msg in compacted
-        if isinstance(msg.get("content"), str)
-        and msg["content"].startswith(ContextCompressor.ANCHOR_LABEL)
-    ]
-    assert len(anchor_messages) == 1
-    assert "东莞市生态环境局" in anchor_messages[0]["content"]
-    assert any(
-        msg.get("metadata", {}).get("compact_boundary")
-        and msg.get("metadata", {}).get("compression_type") == "fallback"
-        for msg in compacted
+    # 丢弃式回退只剩锚点和最近两轮；现在一条消息都不丢，用户此前的要求原位保留
+    boundary = compacted[0]
+    assert boundary["type"] == "system"
+    assert boundary["metadata"]["compression_type"] == "fallback"
+    assert boundary["metadata"]["history_preserved"] is True
+    assert len(compacted) == len(original) + 1
+    assert not any(msg.get("type") == "compact_memory" for msg in compacted)
+    # 原始任务消息就地改成锚点形态（全文不变，只加标签），硬下限才会钉住它
+    assert compacted[1]["content"] == (
+        ContextCompressor.ANCHOR_PREFIX + "请检索半年内东莞市生态环境局相关招标信息"
     )
-    assert len(compacted) < len(original)
+    assert compacted[2]["content"] == original[1]["content"]  # 工具入参不动
+    assert sum("东莞市生态环境局" in str(msg["content"]) for msg in compacted) == 1
+    assert any("继续第 7 批" in str(msg["content"]) for msg in compacted)
+
+    # 最近几轮之外的工具输出被缩短并留标记；最近几轮的工具输出原样保留
+    for index in range(1, 7):
+        shrunk = _tool_result_text(compacted[1:], f"toolu_{index}")
+        assert "已截断" in shrunk
+        assert len(shrunk) < len(_tool_result_text(original, f"toolu_{index}"))
+    for index in (7, 8):
+        assert _tool_result_text(compacted[1:], f"toolu_{index}") == _tool_result_text(
+            original, f"toolu_{index}"
+        )
+
+
+@pytest.mark.asyncio
+async def test_repeated_summary_failure_does_not_stack_boundary_messages():
+    class FailingLLMClient(FakeLLMClient):
+        async def chat(self, **kwargs):
+            raise RuntimeError("summary unavailable")
+
+    compressor = ContextCompressor(FailingLLMClient())
+    once = await compressor.compress(_long_history(), force=True, force_reason="test_failure")
+    twice = await compressor.compress(once, force=True, force_reason="test_failure")
+
+    boundaries = [msg for msg in twice if msg.get("type") == "system"]
+    assert len(boundaries) == 1
+    assert len(twice) == len(once)
+
+
+@pytest.mark.asyncio
+async def test_recompaction_merges_large_prior_memory_instead_of_falling_back():
+    """续跑时的系统性回退：旧守卫只拿新增的一小段作分母，合并后的摘要必然不小于它。"""
+    client = FakeLLMClient("<memory>" + "合并后的记忆。" * 40 + "</memory>")
+    compressor = ContextCompressor(client)
+    prior = {
+        "type": "compact_memory",
+        "role": "user",
+        "content": compressor.COMPACT_MEMORY_PREFIX + "既有记忆。" * 300,
+    }
+    # 刚压缩完不久再次触发：旧记忆很长，其后只新增了很少的几条消息
+    original = [prior, {"role": "user", "content": "补充约束：只看东莞市"}]
+    for index in range(1, 5):
+        original.append({"role": "assistant", "content": f"第 {index} 步完成"})
+        original.append({"role": "user", "content": f"继续第 {index} 步"})
+
+    compacted = await compressor.compress(original, force=True, force_reason="test_recompaction")
+
+    memories = [msg for msg in compacted if msg.get("type") == "compact_memory"]
+    assert len(memories) == 1
+    assert memories[0]["metadata"]["compression_type"] == "harness_summary"
+    assert memories[0]["metadata"]["had_existing_memory"] is True
+    assert "合并后的记忆" in memories[0]["content"]
+    assert not any(
+        msg.get("metadata", {}).get("compression_type") == "fallback" for msg in compacted
+    )
+    assert compressor._count_message_tokens(compacted) < compressor._count_message_tokens(original)
+
+    # 复现旧守卫被拒的形态：摘要比"新增的被摘要轮次"长，但比"旧记忆 + 新增轮次"短
+    assert memories[0]["metadata"]["compacted_group_count"] >= 1
+    _, eligible = compressor._split_existing_compact_memory(original)
+    compacted_groups, _ = compressor._split_recent_groups(
+        compressor._drop_existing_anchor_messages(eligible)
+    )
+    new_part_tokens = compressor._count_message_tokens(compressor._flatten_groups(compacted_groups))
+    assert compressor._count_message_tokens(memories) > new_part_tokens
+    assert compressor._count_message_tokens(memories) < (
+        compressor._count_message_tokens([prior]) + new_part_tokens
+    )
+
+    # 提示词同时带上了旧记忆与新增历史
+    prompt = client.calls[0]["messages"][0]["content"]
+    assert "既有记忆。" in prompt
+    assert "补充约束：只看东莞市" in prompt
+
+
+@pytest.mark.asyncio
+async def test_summary_not_smaller_than_replaced_history_keeps_history():
+    client = FakeLLMClient("<memory>" + "逐字照抄。" * 2000 + "</memory>")
+    compressor = ContextCompressor(client)
+    original = _long_history()
+
+    compacted = await compressor.compress(original, force=True, force_reason="test_not_smaller")
+
+    assert compacted[0]["metadata"]["compression_type"] == "fallback"
+    assert compacted[0]["metadata"]["history_preserved"] is True
+    assert len(compacted) == len(original) + 1
+    assert not any(msg.get("type") == "compact_memory" for msg in compacted)
+    assert compacted[1]["content"].startswith(ContextCompressor.ANCHOR_LABEL)
+    assert compacted[2]["content"] == original[1]["content"]
+    assert len(client.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_history_smaller_than_summary_envelope_skips_the_summary_call():
+    client = FakeLLMClient("<memory>summary-marker</memory>")
+    compressor = ContextCompressor(client)
+    messages = [
+        {"type": "user", "role": "user", "content": f"user-{index}"}
+        for index in range(8)
+    ]
+
+    result = await compressor._harness_compact(
+        messages_to_compress=messages,
+        protected_messages=[],
+        anchor_messages=[],
+        original_count=len(messages),
+    )
+
+    # 被替换的内容不比一份空摘要长：调模型也不可能让历史变短
+    assert result == messages
+    assert client.calls == []
+
+
+@pytest.mark.asyncio
+async def test_summary_tolerates_null_text_block_from_gateway():
+    class NullTextClient(FakeLLMClient):
+        async def chat_anthropic(self, **kwargs):
+            self.calls.append(kwargs)
+            return {
+                "content": [
+                    {"type": "text", "text": None},
+                    {"type": "text", "text": "<memory>Goal\n- Continue.</memory>"},
+                ],
+                "model": "m",
+                "usage": {"input_tokens": 1, "output_tokens": 1},
+                "stop_reason": "end_turn",
+            }
+
+    compressor = ContextCompressor(NullTextClient())
+
+    compacted = await compressor.compress(_long_history(), force=True, force_reason="test_null_text")
+
+    assert compacted[0]["type"] == "compact_memory"
+    assert compacted[0]["content"].endswith("Goal\n- Continue.")
+
+
+@pytest.mark.asyncio
+async def test_compaction_materializes_original_task_as_pinnable_anchor():
+    """硬下限从最早的消息开始丢：原始任务必须带锚点标签才钉得住。"""
+    from types import SimpleNamespace
+
+    from app.agent.context.context_builder import SimplifiedContextBuilder
+
+    class FailingLLMClient(FakeLLMClient):
+        async def chat(self, **kwargs):
+            raise RuntimeError("summary unavailable")
+
+    compressor = ContextCompressor(FailingLLMClient())
+    compacted = await compressor.compress(_long_history(), force=True, force_reason="test")
+
+    builder = object.__new__(SimplifiedContextBuilder)
+    builder.max_context_tokens = 100_000
+    builder.compression_threshold = 0.8
+    builder.memory = SimpleNamespace(session_id="s")
+    # 回退后仍超限：硬下限会从最早的非钉住消息开始收缩
+    builder._estimate_messages_tokens = lambda msgs: 100_000
+
+    trimmed = builder._enforce_compact_floor(compacted)
+
+    assert any(
+        isinstance(msg.get("content"), str)
+        and msg["content"].startswith(ContextCompressor.ANCHOR_LABEL)
+        and "东莞市生态环境局" in msg["content"]
+        for msg in trimmed
+    )
+
+
+@pytest.mark.asyncio
+async def test_large_history_is_summarized_in_rolling_passes_without_dropping_groups(monkeypatch):
+    monkeypatch.setattr(ContextCompressor, "MAX_RENDERED_HISTORY_CHARS", 1500)
+    seen_per_call = []
+
+    class MergingClient(FakeLLMClient):
+        """把摘要输入里出现的轮次标记并入既有记忆，模拟"旧记忆 + 新历史"的滚动合并。"""
+
+        async def chat_anthropic(self, **kwargs):
+            self.calls.append(kwargs)
+            prompt = kwargs["messages"][0]["content"]
+            history_part = prompt.split("Older history to compress:\n", 1)[1]
+            seen = set(re.findall(r"marker-(\d+)", history_part))
+            seen_per_call.append(seen)
+            carried_block = re.search(
+                r"Previously compressed memory to preserve and refine:\n(.*?)\n\n", prompt, re.DOTALL
+            )
+            merged = set(re.findall(r"\d+", carried_block.group(1))) if carried_block else set()
+            merged |= seen
+            return {
+                "content": [{
+                    "type": "text",
+                    "text": "<memory>carried " + " ".join(sorted(merged, key=int)) + "</memory>",
+                }],
+                "model": "m",
+                "usage": {"input_tokens": 1, "output_tokens": 1},
+                "stop_reason": "end_turn",
+            }
+
+    client = MergingClient()
+    compressor = ContextCompressor(client)
+    original = _marked_history(turns=12)
+
+    compacted = await compressor.compress(original, force=True, force_reason="test_rolling")
+
+    memory = compacted[0]
+    assert memory["type"] == "compact_memory"
+    # 轮组：首条用户消息 1 组，之后每轮 2 组；保护段占第 12 轮与第 11 轮末尾，
+    # 最近 4 组（含第 10、11 轮）原样保留，被摘要的是第 1–9 轮共 19 组
+    assert memory["metadata"]["compacted_group_count"] == 19
+    # 分多段滚动摘要：每一段都送进了模型，且没有哪一组被送两次
+    assert len(seen_per_call) >= 2
+    counted = [marker for seen in seen_per_call for marker in seen]
+    assert len(counted) == len(set(counted))
+    # 被摘要的第 1–9 轮全部并入了最终记忆，不因渲染预算被丢掉
+    merged_markers = set(re.findall(
+        r"\d+", memory["content"].replace(compressor.COMPACT_MEMORY_PREFIX, "", 1)
+    ))
+    assert merged_markers == {str(index) for index in range(1, 10)}
+    assert any("marker-12" in str(msg["content"]) for msg in compacted[1:])
+
+
+@pytest.mark.asyncio
+async def test_summary_exceeding_bounded_passes_preserves_history(monkeypatch):
+    monkeypatch.setattr(ContextCompressor, "MAX_RENDERED_HISTORY_CHARS", 600)
+    monkeypatch.setattr(ContextCompressor, "COMPACT_MAX_SUMMARY_PASSES", 3)
+    client = FakeLLMClient("<memory>Goal\n- Continue.</memory>")
+    compressor = ContextCompressor(client)
+    original = _long_history(result_chars=2000, turns=12)
+
+    compacted = await compressor.compress(original, force=True, force_reason="test_bounded")
+
+    assert compacted[0]["metadata"]["compression_type"] == "fallback"
+    assert compacted[0]["metadata"]["history_preserved"] is True
+    assert len(compacted) == len(original) + 1
+    assert not any(msg.get("type") == "compact_memory" for msg in compacted)
+    assert len(client.calls) == 3
 
 
 def test_split_recent_groups_respects_optional_history_token_target():

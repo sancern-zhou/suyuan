@@ -11,6 +11,7 @@ from typing import Optional, List, Dict, Any, Literal
 from datetime import datetime, timezone
 from pathlib import Path
 import asyncio
+from functools import lru_cache
 import json
 import structlog
 import uuid
@@ -41,6 +42,13 @@ from app.agent.user_questions import format_answers, validate_answers
 from app.agent.runtime.cancellation import PauseCheckpointError, cancellation_registry
 from app.agent.runtime.steering import steering_registry
 from app.agent.runtime.ownership import run_ownership_registry
+from app.agent.runtime.question_interactions import (
+    QuestionTargetStale,
+    SAME_RUN,
+    bind_question_target,
+    question_interaction_store,
+    question_target_matches,
+)
 from app.agent.runtime.session_advisory_lock import SessionRunConflict, session_advisory_lock
 from app.agent.selection_context import (
     InvalidContextReference,
@@ -131,6 +139,36 @@ async def _finish_detached_run(
         )
     finally:
         await _await_cancellation_resistant(stream.close(stream_id))
+
+
+async def _publish_detached_timeout_frame(
+    stream: RunEventStream,
+    stream_id: str,
+    *,
+    max_seconds: float,
+) -> None:
+    """detached 运行超时：先补一条带正文的终局帧，再关闭生成器。
+
+    超时时生成器被直接 aclose，运行时的取消检查点不会执行，也不会产出
+    complete/interrupted，用户端只看到"停在工具调用"。这里在镜像流上补一帧
+    可读说明，保证超时也是用户可见的终态。
+    """
+    answer = (
+        "本次运行已超过单次时长上限（约 "
+        f"{int(max_seconds // 60)} 分钟）并自动停止。"
+        "已取到的数据、已生成的文件与会话记录均已保留，可继续追问或要求接着做。"
+    )
+    event = {
+        "type": "complete",
+        "stream": "final",
+        "data": {"answer": answer, "response": answer, "status": "incomplete", "reason": "detached_run_timeout"},
+    }
+    try:
+        await _await_cancellation_resistant(
+            stream.publish(stream_id, f"data: {dumps_safe(event)}\n\n")
+        )
+    except Exception:
+        logger.warning("detached_run_timeout_frame_failed", stream_id=stream_id, exc_info=True)
 
 
 def _build_user_message_for_history(
@@ -503,6 +541,35 @@ class WorkbenchView(BaseModel):
         return self
 
 
+class WorkbenchViewReceiptRequest(BaseModel):
+    """浏览器对一条工作台视图请求的实际执行结果。
+
+    只提交结果本身；用户、会话、运行、业务对象与版本以服务端登记为准。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    request_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    status: Literal["applied", "not_found", "stale", "rejected", "failed"]
+    nodes: list[str] = Field(default_factory=list, max_length=24)
+    window: Optional[list[int]] = Field(default=None, max_length=2)
+    note_shown: bool = False
+    reason: str = Field(default="", max_length=300)
+    instance: str = Field(default="", max_length=64)
+    revision: int = Field(default=0, ge=0)
+    version: str = Field(default="", max_length=100)
+
+    @model_validator(mode="after")
+    def bounded_receipt(self):
+        if self.window is not None and (
+            len(self.window) != 2 or any(type(value) is not int for value in self.window)
+        ):
+            raise ValueError("window must be two integer timestamps")
+        if any(len(node) > 180 for node in self.nodes):
+            raise ValueError("oversized workbench node")
+        return self
+
+
 class WorkItemContext(BaseModel):
     """场景工作台对话浮窗随提问提交的当前工作项事实。
 
@@ -518,6 +585,7 @@ class WorkItemContext(BaseModel):
     kind: Optional[str] = Field(default=None, min_length=1, max_length=32)
     subject_id: str = Field(min_length=1, max_length=160)
     review_id: Optional[str] = Field(default=None, min_length=1, max_length=80)
+    review_version: Optional[int] = Field(default=None, strict=True, ge=1)
     title: Optional[str] = Field(default=None, min_length=1, max_length=200)
     stage: Optional[str] = Field(default=None, min_length=1, max_length=16)
     decision: Optional[str] = Field(default=None, min_length=1, max_length=32)
@@ -672,6 +740,11 @@ class AgentSteerRequest(BaseModel):
     """执行中用户补充/纠偏输入。"""
     message: str = Field(..., description="追加到当前 active run 的用户输入")
     input_id: Optional[str] = Field(default=None, description="客户端追加输入唯一标识")
+    # 当前工作项事实（与 analyze 同一契约）：服务端据此绑定投递目标，
+    # 切项或版本变化时拒投，避免 A 的补充注入 B。
+    work_item: Optional[WorkItemContext] = Field(
+        default=None, description="提交时的工作项快照，仅用于目标一致性校验"
+    )
 
 
 class AgentCancelRequest(BaseModel):
@@ -685,6 +758,25 @@ class AgentInteractionResolution(BaseModel):
     decision: Literal["approve", "reject", "answer"]
     response: Optional[str] = Field(default=None, max_length=4000)
     answers: Optional[List[Dict[str, Any]]] = None
+    run_id: Optional[str] = Field(default=None, min_length=1, max_length=160)
+    work_item: Optional[WorkItemContext] = None
+
+
+def _record_same_run_question_close(session: Session, event_data: dict) -> None:
+    pending = session.metadata.get("pending_interaction")
+    if (
+        not isinstance(pending, dict)
+        or pending.get("continuation") != SAME_RUN
+        or pending.get("interaction_id") != event_data.get("interaction_id")
+        or pending.get("run_id") != event_data.get("run_id")
+    ):
+        return
+    session.metadata.pop("pending_interaction")
+    session.metadata["last_interaction"] = {
+        **{key: event_data[key] for key in ("status", "decision", "answers", "reason") if key in event_data},
+        **{key: pending[key] for key in ("interaction_id", "run_id", "continuation", "work_item")},
+        "resolved_at": event_data.get("timestamp") or datetime.now(timezone.utc).isoformat(),
+    }
 
 
 async def persist_new_web_session(
@@ -775,6 +867,18 @@ def resolve_custom_session_tool_names(session_metadata: dict) -> Optional[List[s
     return list(dict.fromkeys(task.tool_names or []))
 
 
+def _scheduled_task_case_library_mode(persisted_context: Any) -> str | None:
+    """定时任务声明的案例库目标模式（缺省 None，由调用方兜底）。
+
+    工单审核类任务产出的用户判定属于 ops 域的案例；custom 运行本身没有模式
+    记忆范围，不显式绑定就会写进 memory/custom/，语义复核读不到。
+    """
+    if not isinstance(persisted_context, dict):
+        return None
+    declared = persisted_context.get("case_library_mode")
+    return str(declared).strip() or None if declared else None
+
+
 def get_custom_continuation_agent(tool_names: List[str]):
     """Build (or reuse) a fixed-toolset agent matching the executor's custom runs."""
     key = tuple(tool_names)
@@ -802,6 +906,32 @@ logger.info(
 # ========================================
 # API Endpoints
 # ========================================
+
+@lru_cache(maxsize=16)
+def _workbench_modes(project_id: str):
+    from app.project_config.loader import load_project_context
+
+    return load_project_context(project_id).manifest.backend.admin_workbench_modes
+
+
+def _check_workbench_request(request, user, bindings):
+    binding = bindings.get(request.mode)
+    if binding is None:
+        return
+    if not user.is_admin:
+        raise HTTPException(status_code=403, detail="workbench_admin_only")
+    item = request.work_item
+    if not item or item.workbench_id != binding.workbench_id or item.kind != binding.kind:
+        raise HTTPException(status_code=400, detail="workbench_item_mismatch")
+
+
+def _check_workbench_session(mode, metadata, bindings):
+    previous = (metadata or {}).get("mode")
+    if mode in bindings and (metadata or {}).get("scheduled_task_context") is not None:
+        raise HTTPException(status_code=409, detail="workbench_session_mode_mismatch")
+    if previous and previous != mode and (previous in bindings or mode in bindings):
+        raise HTTPException(status_code=409, detail="workbench_session_mode_mismatch")
+
 
 @router.post("/analyze")
 async def analyze_stream(
@@ -841,6 +971,8 @@ async def analyze_stream(
     - `error`: 迭代错误
     - `fatal_error`: 致命错误
     """
+    bindings = await asyncio.to_thread(_workbench_modes, settings.project_id)
+    _check_workbench_request(request, user, bindings)
     # The frontend assigns an ID before the first analyze request. An absent ID
     # is therefore a creation request, while a cataloged ID is a continuation
     # and must pass the normal ownership check. Never let an uncataloged source
@@ -957,6 +1089,9 @@ async def analyze_stream(
                 # 唯一可信来源：认证中间件解析出的 CurrentUser.is_admin。本端点在此
                 # 重建 runtime_metadata，客户端请求体透传的同名字段一律被丢弃。
                 "authenticated_is_admin": bool(getattr(user, "is_admin", False)),
+                # 同一来源的服务端身份：工作台视图回执、草稿与反馈的归属校验用，
+                # 不接受客户端自报身份。
+                "authenticated_user_id": str(getattr(user, "id", "") or ""),
             },
         }
         web_assistant = request.mode == "assistant" and getattr(user, "auth_source", "") != "app"
@@ -995,6 +1130,9 @@ async def analyze_stream(
         if request.work_item is not None:
             analyze_kwargs["runtime_metadata"]["work_item"] = request.work_item.model_dump(
                 exclude_none=True
+            )
+            analyze_kwargs["runtime_metadata"]["same_run_questions"] = (
+                request.mode in bindings and getattr(user, "auth_source", "") != "app"
             )
         if request.mode == "board" and request.board_context:
             analyze_kwargs["board_context"] = request.board_context
@@ -1042,6 +1180,9 @@ async def analyze_stream(
             if source_session_checked and actual_session_id == request.session_id
             else await load_session(actual_session_id) if actual_session_id else None
         )
+
+        if bindings and preloaded_session is not None:
+            _check_workbench_session(request.mode, preloaded_session.metadata, bindings)
 
         # A scheduled task conversation may continue with the same review
         # execution. Restore only the exact persisted runtime context; do not
@@ -1094,6 +1235,15 @@ async def analyze_stream(
             custom_tool_names = resolve_custom_session_tool_names(preloaded_session.metadata)
             if not custom_tool_names:
                 raise HTTPException(status_code=409, detail="scheduled_custom_tools_unresolved")
+            # 人工反馈续跑要求用 agent_case_library 写入本轮判定，但 custom 续跑的
+            # 工具集被固定为定时任务持久化的 tool_names（不读模式白名单、也不认
+            # extra_tool_names）。续跑提示点名了专用工具却没有它，模型只能绕道脚本
+            # 直写案例库文件，绕过入库校验。这里只对反馈续跑补这一个工具。
+            feedback_resume = str(request.query or "").lstrip().startswith("【人工反馈续跑】")
+            if feedback_resume:
+                custom_tool_names = list(
+                    dict.fromkeys([*custom_tool_names, "agent_case_library"])
+                )
             missing_tools = sorted(set(custom_tool_names) - set(global_tool_registry.list_tools()))
             if missing_tools:
                 raise HTTPException(
@@ -1104,10 +1254,18 @@ async def analyze_stream(
             effective_manual_mode = "custom"
             analyze_kwargs["manual_mode"] = "custom"
             analyze_kwargs["session_storage_mode"] = "custom"
-            analyze_kwargs["runtime_metadata"] = {
+            runtime_metadata = {
                 **(analyze_kwargs.get("runtime_metadata") or {}),
                 "scheduled_task": persisted_context,
             }
+            if feedback_resume:
+                # custom 运行无记忆范围，案例库目标模式会回退到 "custom"，案例写进
+                # memory/custom/ 而语义复核读 memory/ops/，等于白写。反馈续跑显式
+                # 绑定案例目标为业务侧模式。
+                runtime_metadata["case_library_mode"] = (
+                    _scheduled_task_case_library_mode(persisted_context) or "ops"
+                )
+            analyze_kwargs["runtime_metadata"] = runtime_metadata
             # assistant 视图发来的上下文（个人记忆/灵魂档案等）只对 assistant
             # 运行时生效，续聊 custom 会话时不得带入。
             for assistant_key in [key for key in analyze_kwargs if key.startswith("assistant_")]:
@@ -1273,6 +1431,31 @@ async def analyze_stream(
                 yield f"data: {dumps_safe(error_event)}\n\n"
                 return
             session = None
+            analysis_events = None
+
+            async def close_pending_question() -> Optional[dict]:
+                pending = session.metadata.get("pending_interaction") if session is not None else None
+                if (
+                    not isinstance(pending, dict) or pending.get("continuation") != SAME_RUN
+                    or pending.get("run_id") != latest_event_run_id
+                ):
+                    return None
+                event = {
+                    "type": "interaction_resolved",
+                    "stream": "lifecycle",
+                    "data": {
+                        **{key: pending[key] for key in ("interaction_id", "run_id", "session_id", "continuation", "kind")},
+                        "status": "cancelled",
+                        "timestamp": datetime.now(timezone.utc).isoformat(),
+                    },
+                }
+                try:
+                    await question_interaction_store.close(pending["interaction_id"], status="cancelled")
+                except RedisError:
+                    logger.warning("question_interaction_cleanup_failed", exc_info=True)
+                _record_same_run_question_close(session, event["data"])
+                return event
+
             try:
                 current_task = asyncio.current_task()
                 if current_task is not None:
@@ -1399,7 +1582,8 @@ async def analyze_stream(
                     llm_service.use_model_tier(request.model_tier),
                     llm_service.use_opencode_session(actual_session_id),
                 ):
-                    async for event in agent.analyze(**analyze_kwargs):
+                    analysis_events = agent.analyze(**analyze_kwargs)
+                    async for event in analysis_events:
                         event_count += 1
                         event_type = event.get("type")
                         latest_event_run_id = _event_run_id(event) or latest_event_run_id
@@ -1422,7 +1606,13 @@ async def analyze_stream(
 
                         if event_type == "interaction_required":
                             interaction_data = event.get("data") or {}
-                            if interaction_data.get("kind") == "structured_question":
+                            if interaction_data.get("continuation") == SAME_RUN:
+                                session.metadata["pending_interaction"] = {
+                                    **interaction_data, "mode": effective_manual_mode,
+                                }
+                                if not await session_manager.save_session_metadata(session):
+                                    raise RuntimeError("interaction_request_save_failed")
+                            elif interaction_data.get("kind") == "structured_question":
                                 publish_descriptor = normalize_publish_descriptor(interaction_data)
                                 interaction = {
                                     "interaction_id": f"interaction_{uuid.uuid4().hex}",
@@ -1477,6 +1667,20 @@ async def analyze_stream(
                                     "session_id": actual_session_id,
                                     "run_id": latest_event_run_id,
                                 }
+
+                        if event_type == "interaction_resolved" and event.get("data", {}).get("continuation") == SAME_RUN:
+                            question_result = event["data"]
+                            _record_same_run_question_close(session, question_result)
+                            if content := question_result.get("content"):
+                                conversation_history.append({
+                                    **_build_user_message_for_history(
+                                        content, None, timestamp=question_result["timestamp"],
+                                    ),
+                                    "source": "structured_question_answer",
+                                    "interaction_id": question_result["interaction_id"],
+                                })
+                            if not await session_manager.save_session_metadata(session):
+                                raise RuntimeError("interaction_resolution_save_failed")
 
                         # 收集对话历史（转换为前端格式，添加 content 字段）
                         if event["type"] in ["thought", "tool_use", "tool_result"]:
@@ -1690,6 +1894,8 @@ async def analyze_stream(
                             agent._session_store[actual_session_id]["display_history_persisted"] = True
                             await run_ownership_registry.complete(actual_session_id, event_run_id)
                         elif event["type"] in ["incomplete", "fatal_error", "interrupted"]:
+                            if question_closed := await close_pending_question():
+                                yield f"data: {dumps_safe(question_closed)}\n\n"
                             event_run_id = _event_run_id(event)
                             if not await run_ownership_registry.can_write(actual_session_id, event_run_id):
                                 logger.info(
@@ -1739,6 +1945,7 @@ async def analyze_stream(
                             break
 
             except asyncio.CancelledError:
+                question_closed = None
                 if (
                     actual_session_id
                     and session is not None
@@ -1746,6 +1953,8 @@ async def analyze_stream(
                     and await cancellation_registry.can_finalize(actual_session_id, cancel_event)
                 ):
                     async def persist_interrupted_transcript() -> None:
+                        nonlocal question_closed
+                        question_closed = await close_pending_question()
                         pause_reason = await cancellation_registry.pause_reason(
                             actual_session_id,
                             cancel_event,
@@ -1791,14 +2000,18 @@ async def analyze_stream(
                             pause_error,
                         )
                         raise
+                if question_closed is not None:
+                    yield f"data: {dumps_safe(question_closed)}\n\n"
                 raise
             except Exception as e:
+                question_closed = None
                 logger.error(
                     "stream_generation_error",
                     error=str(e),
                     exc_info=True
                 )
                 if session is not None and await run_ownership_registry.can_write(actual_session_id, latest_event_run_id):
+                    question_closed = await close_pending_question()
                     # 保存失败会话
                     persistence.append_terminal(
                         session,
@@ -1828,6 +2041,8 @@ async def analyze_stream(
                             session_id=actual_session_id,
                         )
 
+                if question_closed is not None:
+                    yield f"data: {dumps_safe(question_closed)}\n\n"
                 error_event = {
                     "type": "fatal_error",
                     "data": {
@@ -1837,8 +2052,15 @@ async def analyze_stream(
                 }
                 yield f"data: {dumps_safe(error_event, default=str)}\n\n"
             finally:
-                if actual_session_id and cancel_event is not None:
-                    await cancellation_registry.unregister(actual_session_id, cancel_event)
+                try:
+                    if analysis_events is not None:
+                        await close_async_generator(analysis_events)
+                    if await close_pending_question():
+                        if not await _await_cancellation_resistant(session_manager.save_session_metadata(session)):
+                            raise RuntimeError("interaction_cleanup_save_failed")
+                finally:
+                    if actual_session_id and cancel_event is not None:
+                        await cancellation_registry.unregister(actual_session_id, cancel_event)
 
         async def event_generator():
             # Serialize the complete read-run-write lifecycle, including route
@@ -1884,6 +2106,17 @@ async def analyze_stream(
                 yield f"data: {dumps_safe(error_event)}\n\n"
 
         detached_stream = _detached_run_stream(raw_request)
+        if detached_stream is not None and analyze_kwargs["runtime_metadata"].get("same_run_questions"):
+            # Question handoff works on Redis 3. The optional detached stream
+            # additionally needs Redis Streams, introduced in Redis 5.
+            try:
+                redis_client = raw_request.app.state.auth_redis
+                server = await redis_client.info(section="server")
+                if int(server["redis_version"].split(".", 1)[0]) < 5:
+                    detached_stream = None
+            except (RedisError, KeyError, ValueError):
+                logger.warning("workbench_detached_stream_capability_unavailable", exc_info=True)
+                detached_stream = None
         if detached_stream is None or not actual_session_id:
             # Redis 不可用 / 功能关闭：回退旧内联模式（断开即取消）
             return create_sse_response(event_generator())
@@ -1902,6 +2135,14 @@ async def analyze_stream(
                     "detached_run_timeout",
                     session_id=actual_session_id,
                     stream_id=stream_id,
+                    max_seconds=settings.agent_detached_run_max_seconds,
+                )
+                # 超时直接 aclose 会让运行时收不到取消检查点，也就不产出任何
+                # complete/interrupted 帧——用户在页面上只看到"停在工具调用"。
+                # 先向镜像流补一条终局说明，再关闭生成器。
+                await _publish_detached_timeout_frame(
+                    detached_stream,
+                    stream_id,
                     max_seconds=settings.agent_detached_run_max_seconds,
                 )
             except asyncio.CancelledError:
@@ -2008,6 +2249,11 @@ async def steer_analysis(
         session_id,
         request.message,
         input_id=request.input_id,
+        work_item=(
+            request.work_item.model_dump(exclude_none=True)
+            if request.work_item is not None
+            else None
+        ),
     )
     return {
         "success": True,
@@ -2015,6 +2261,117 @@ async def steer_analysis(
         "session_id": session_id,
         "reason": None if accepted else "no_active_steerable_run_or_store_unavailable",
         "message": "已追加到当前执行任务" if accepted else "没有找到可追加的运行中任务",
+    }
+
+
+@router.post("/{session_id}/workbench/view-receipts")
+async def submit_workbench_view_receipt(
+    session_id: str,
+    request: WorkbenchViewReceiptRequest,
+    user: CurrentUser = Depends(require_current_user),
+    catalog: ConversationCatalogService = Depends(get_conversation_catalog),
+):
+    """Resolve one same-turn workbench view request with the browser result.
+
+    The request was registered by the workbench view tool with the trusted
+    session, run, user and business object.  The client only contributes the
+    result; a mismatched user, session or an already resolved request is
+    rejected.  A view receipt never proves any business submission.
+    """
+    await catalog.require_write(session_id, user)
+    from app.agent.runtime.view_receipts import view_receipt_registry
+
+    pending = await view_receipt_registry.get(request.request_id)
+    if pending is None or pending.session_id != session_id or pending.user_id != str(user.id):
+        raise HTTPException(status_code=403, detail="view_receipt_belongs_to_another_owner")
+    if request.status == "applied":
+        # applied 必须与登记时的视图绑定一致；缺失或不匹配一律拒绝且不消费，
+        # 既不让错误响应抢占合法回执，也不影响 stale/rejected 这类状态报告。
+        def _matches(sent, registered):
+            return bool(sent) and str(sent) == str(registered)
+
+        # revision 有默认值 0，必须确认客户端确实提交了该字段，
+        # 否则“省略 revision”会被默认值冒充成合法绑定。
+        revision_submitted = "revision" in request.model_fields_set
+        binding_ok = (
+            _matches(request.instance, pending.instance)
+            and revision_submitted
+            and isinstance(request.revision, int) and request.revision == pending.revision
+            and _matches(request.version, pending.version)
+        )
+        if not binding_ok:
+            raise HTTPException(status_code=409, detail="view_receipt_binding_mismatch")
+    receipt = request.model_dump(exclude_none=True)
+    receipt.pop("request_id", None)
+    resolved = await view_receipt_registry.resolve(
+        request.request_id, outcome=request.status, receipt=receipt
+    )
+    if resolved is None:
+        raise HTTPException(status_code=409, detail="view_receipt_not_found_or_resolved")
+    return {
+        "success": True,
+        "request_id": request.request_id,
+        "session_id": session_id,
+        "status": request.status,
+        "business_object": resolved.subject_id,
+        "run_id": resolved.run_id,
+    }
+
+
+async def _resolve_same_run_question(
+    session_id: str, interaction_id: str, request: AgentInteractionResolution, user: CurrentUser,
+) -> dict:
+    if request.run_id is None or request.work_item is None:
+        raise HTTPException(422, "interaction_binding_required")
+    if request.decision not in {"answer", "reject"}:
+        raise HTTPException(422, "invalid_question_decision")
+
+    user_id = str(user.id)
+    try:
+        stored = await question_interaction_store.get(interaction_id)
+        if stored.get("user_id") != user_id or stored.get("session_id") != session_id:
+            raise HTTPException(404, "interaction_not_found")
+        if stored.get("run_id") != request.run_id:
+            raise HTTPException(409, "interaction_run_changed")
+        if stored["status"] != "pending":
+            raise HTTPException(409, f"interaction_{stored['status']}")
+
+        raw_question = stored["question"]
+        question = json.loads(raw_question)
+        current = await bind_question_target(request.work_item.model_dump(exclude_none=True))
+        if not question_target_matches(question["work_item"], current):
+            raise HTTPException(409, "interaction_work_item_changed")
+
+        answers = None
+        if request.decision == "answer":
+            try:
+                answers = validate_answers(question["questions"], request.answers or [])
+            except (ValueError, TypeError) as exc:
+                raise HTTPException(422, str(exc)) from exc
+        result = {
+            "status": "resolved" if answers is not None else "cancelled",
+            "decision": request.decision,
+            **({"answers": answers} if answers is not None else {}),
+        }
+        outcome = await question_interaction_store.resolve(
+            interaction_id, user_id=user_id, session_id=session_id, run_id=request.run_id,
+            registered_question=raw_question, resolution=result,
+        )
+    except QuestionTargetStale as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except RedisError as exc:
+        raise HTTPException(503, "question_interaction_store_unavailable") from exc
+
+    if outcome == "missing":
+        raise HTTPException(404, "interaction_not_found")
+    if outcome != "accepted":
+        raise HTTPException(409, f"interaction_{outcome}")
+    return {
+        "status": "resolved",
+        "decision": request.decision,
+        "interaction_id": interaction_id,
+        "run_id": request.run_id,
+        "continuation": SAME_RUN,
     }
 
 
@@ -2045,6 +2402,15 @@ async def resolve_agent_interaction(
                 )
         except SessionRunConflict as exc:
             raise HTTPException(409, "session_run_in_progress") from exc
+
+    # The live run holds the session lock. Redis owns the answer handoff;
+    # only the run updates its transcript and session metadata.
+    if request.run_id is not None or (
+        isinstance(pending, dict)
+        and pending.get("interaction_id") == interaction_id
+        and pending.get("continuation") == SAME_RUN
+    ):
+        return await _resolve_same_run_question(session_id, interaction_id, request, user)
 
     # App transport acknowledgements remain idempotent even when answered on Web.
     if request.decision in {"answer", "reject"}:

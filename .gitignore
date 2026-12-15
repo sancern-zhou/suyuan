@@ -291,6 +291,9 @@ backend/docs/skills/*
 !backend/docs/skills/knowledge-evidence-answering/**
 !backend/docs/skills/office-document-reading/
 !backend/docs/skills/office-document-reading/**
+# 技能写作方法技能（compute 插件声明：能用 write_file 落盘就配写法技能）
+!backend/docs/skills/skill-authoring/
+!backend/docs/skills/skill-authoring/**
 # scripts/ 锚定到仓库根：原规则任意深度匹配，曾命中 frontend/scripts 构建工具
 # 与 Bidding-Information-Crawling/scripts
 /scripts/

@@ -368,8 +368,12 @@ _PARENT_NODE_EVIDENCE_ITEMS = 20
 
 # 工作流返回正文里的节点摘要预算：观察层截断前必须完整可见。
 _NODE_DIGEST_PER_NODE_CHARS = 220
-_NODE_DIGEST_MAX_TOTAL_CHARS = 2600
+_NODE_DIGEST_MAX_TOTAL_CHARS = 4000
 _NODE_DIGEST_SUMMARY_CHARS = 900
+# 节点过程上报（report_finding）单条在摘要里的长度
+_NODE_FINDING_LINE_CHARS = 300
+# 每个节点在正文摘要里最多并入几条过程上报（正文预算内取最近的上报）
+_NODE_DIGEST_FINDINGS_PER_NODE = 3
 
 
 def _node_first_finding_text(envelope: Mapping[str, Any]) -> str:
@@ -390,12 +394,21 @@ def _node_first_finding_text(envelope: Mapping[str, Any]) -> str:
     return ""
 
 
-def _render_node_digest(node_views: Mapping[str, Any]) -> str:
+def _render_node_digest(
+    node_views: Mapping[str, Any],
+    node_findings: Mapping[str, Any] | None = None,
+) -> str:
     """构造父 Agent 直读的节点结论摘要（每节点一行，含首个数值结论）。
 
     上游节点算出的数值必须随工具结果正文回传：观察层会把 data 截断，
     正文是父 Agent 无需挖文件就能看到的部分。
+
+    渐进发现（report_finding / 节点 result 信封补齐）单独并入摘要：节点取到
+    数值后只在上报里写明、最终信封仍为占位/空结果时，这条发现是唯一能到达
+    父运行的通道。历史上曾因只读信封 findings，节点上报的年份数值全部丢失，
+    父运行据此答错。
     """
+    findings_by_task = node_findings if isinstance(node_findings, Mapping) else {}
     lines: list[str] = []
     used = 0
     for task_id, view in (node_views or {}).items():
@@ -406,6 +419,11 @@ def _render_node_digest(node_views: Mapping[str, Any]) -> str:
         text = _node_first_finding_text(envelope) or str(envelope.get("summary") or "").strip()
         text = text[:_NODE_DIGEST_PER_NODE_CHARS]
         line = f"- {task_id} [{status}]: {text}" if text else f"- {task_id} [{status}]"
+        reported = _reported_finding_lines(
+            findings_by_task.get(task_id), exclude=text
+        )
+        if reported:
+            line = line + "\n  过程上报：" + "；".join(reported)
         if lines and used + len(line) > _NODE_DIGEST_MAX_TOTAL_CHARS:
             lines.append(f"- （其余 {len(node_views) - len(lines)} 个节点结论见 data.node_results / full_results.path）")
             break
@@ -414,6 +432,30 @@ def _render_node_digest(node_views: Mapping[str, Any]) -> str:
     if not lines:
         return ""
     return "## 各节点结论摘要\n" + "\n".join(lines)
+
+
+def _reported_finding_lines(findings: Any, *, exclude: str, limit: int = 3) -> list[str]:
+    """取节点上报的发现文本（去重、去掉与信封结论重复的那条）。"""
+    lines: list[str] = []
+    # 子代理输出形状不可控：非序列一律视为没有上报，避免切片/迭代异常。
+    items = list(findings) if isinstance(findings, (list, tuple)) else []
+    for item in items:
+        text = (
+            str(item.get("content") or "").strip()
+            if isinstance(item, Mapping)
+            else str(item or "").strip()
+        )
+        if not text:
+            continue
+        text = text[:_NODE_FINDING_LINE_CHARS]
+        if exclude and (text in exclude or exclude in text):
+            continue
+        if text in lines:
+            continue
+        lines.append(text)
+        if len(lines) >= limit:
+            break
+    return lines
 
 
 def _node_digest_one_line(node_views: Mapping[str, Any], *, per_node_chars: int = 70) -> str:
@@ -1005,6 +1047,12 @@ class RunAgentWorkflowTool(LLMTool):
                 completed_results=completed_results,
                 journal=workflow_journal,
             )
+            if not coordinator.parent_run:
+                from app.services.model_trajectory import current_trajectory_ref
+
+                parent_ref = current_trajectory_ref(include_tool_call_id=True)
+                if parent_ref:
+                    coordinator.parent_run = {**parent_ref, "tool": "run_agent_workflow"}
             workflow_registry = self._build_workflow_registry()
             await workflow_registry.register(
                 str(definition["workflow_id"]),
@@ -1097,9 +1145,10 @@ class RunAgentWorkflowTool(LLMTool):
                 "quota_pause": dict(quota_pause) if isinstance(quota_pause, Mapping) else None,
                 "delivery": snapshot.get("delivery", {}),
                 # 渐进发现摘要：失败/被阻断节点的发现优先（envelope 可能缺失），
-                # 供父 Agent 在最终视图组织"抢救到了什么"
+                # 供父 Agent 在最终视图组织"抢救到了什么"。这里只带末尾若干条：
+                # data 会被观察层截断，正文摘要（_render_node_digest）才是必达通道。
                 "node_findings": {
-                    task_id: _seq(findings)[-5:]
+                    task_id: _seq(findings)[-_NODE_DIGEST_FINDINGS_PER_NODE:]
                     for task_id, findings in (snapshot.get("node_findings") or {}).items()
                     if findings
                 },
@@ -1156,7 +1205,9 @@ class RunAgentWorkflowTool(LLMTool):
             # "工作流执行完成"，被迫用 execute_python 分批挖结果文件——历史上
             # 一次周度风险分析因此多付约 25 次工具调用。摘要直接进正文，
             # 父 Agent 免挖即得各节点结论。
-            node_digest = _render_node_digest(node_views)
+            # 过程上报（report_finding）同样并入：节点只用上报写明数值、
+            # 信封却交付了占位/空结果时，这是唯一到达父运行的通道。
+            node_digest = _render_node_digest(node_views, result_data.get("node_findings"))
             if node_digest:
                 result_message = result_message + "\n\n" + node_digest
             summary_message = (
@@ -1230,6 +1281,15 @@ class RunAgentWorkflowTool(LLMTool):
                 "node_results": snapshot.get("node_results") or {},
                 "node_errors": snapshot.get("node_errors") or {},
                 "node_lineage": snapshot.get("node_lineage") or {},
+                # 诊断关联：工作流挂回发起它的父运行/工具调用，节点挂回真实子运行。
+                "parent_run": snapshot.get("parent_run") or {},
+                "node_sessions": snapshot.get("node_sessions") or {},
+                "node_runs": snapshot.get("node_runs") or {},
+                "node_statuses": {
+                    str(task_id): node.get("status")
+                    for task_id, node in (snapshot.get("graph") or {}).items()
+                    if isinstance(node, Mapping)
+                },
             }
             path.write_text(
                 json.dumps(payload, ensure_ascii=False, default=str),

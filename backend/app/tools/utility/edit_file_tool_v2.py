@@ -41,7 +41,7 @@ from app.agent.memory.memory_limits import (
     MEMORY_MD_MAX_CHARS,
     memory_capacity_error,
 )
-from app.utils.path_config import BACKEND_ROOT, TEMP_ROOT, get_data_registry, is_agent_protected_write_path, is_path_within, resolve_agent_path
+from app.utils.path_config import BACKEND_ROOT, TEMP_ROOT, agent_skill_write_roots, get_data_registry, is_agent_protected_write_path, is_path_within, resolve_agent_path
 import structlog
 
 logger = structlog.get_logger()
@@ -588,6 +588,15 @@ class EditFileToolV2(LLMTool):
             }
             summary = f"编辑成功：{resolved_path.name}，替换了 {changes} 处；文件读取状态已同步，无需 read_file 重读确认"
 
+            # 改的是技能文档时同步重建技能索引，否则描述变化进不了 list_skills 与技能页。
+            from app.services.skills_index import refresh_skills_index_for_path
+
+            index_refresh = await asyncio.to_thread(
+                refresh_skills_index_for_path, resolved_path
+            )
+            if index_refresh:
+                result_data["skills_index"] = index_refresh
+                summary += f"，技能索引已刷新（{index_refresh['count']} 条）"
             preview_refresh = await asyncio.to_thread(
                 refresh_preview_for_managed_document_path, resolved_path
             )
@@ -629,15 +638,20 @@ class EditFileToolV2(LLMTool):
     # ========================================================================
 
     def _resolve_path(self, path: str, allow_protected: bool = False) -> Optional[Path]:
-        """解析文件路径，确保在允许目录范围内"""
+        """解析文件路径，确保在允许目录范围内
+
+        技能目录（``backend/docs/skills``、``projects/<id>/skills``）单独放行：
+        技能是用户可维护的资产，生效目录在仓库根下而不在 backend/ 内。
+        """
         try:
             file_path = resolve_agent_path(path)
 
-            if not is_path_within(file_path, self.allowed_dirs):
+            allowed_dirs = self.allowed_dirs + agent_skill_write_roots()
+            if not is_path_within(file_path, allowed_dirs):
                 logger.warning(
                     "edit_file_v2_path_escape",
                     requested_path=path,
-                    allowed_dirs=", ".join(str(allowed_dir) for allowed_dir in self.allowed_dirs)
+                    allowed_dirs=", ".join(str(allowed_dir) for allowed_dir in allowed_dirs)
                 )
                 return None
 

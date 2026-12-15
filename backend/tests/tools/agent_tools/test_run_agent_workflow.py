@@ -1088,3 +1088,54 @@ async def test_report_policy_rejects_shared_air_and_primary_modes(monkeypatch):
     )
     assert query_result["success"] is False
     assert "不允许作为子 Agent" in query_result["result"]
+
+
+@pytest.mark.asyncio
+async def test_full_results_persist_parent_and_node_run_lineage(monkeypatch, tmp_path):
+    import json as _json
+    from app.services import model_trajectory as trajectory
+
+    monkeypatch.setattr(
+        "app.utils.path_config.get_sessions_dir",
+        lambda: tmp_path / "sessions",
+    )
+
+    class FakeSubAgentTool:
+        async def execute(self, **kwargs):
+            assert kwargs["task_id"] == "wf-lineage:node-a"
+            return {
+                "status": "success", "success": True, "result": "done",
+                "data": {"result_envelope": {"status": "completed", "summary": "done"}},
+                "metadata": {
+                    "session_id": "child-session",
+                    "child_run_refs": [{"session_id": "child-session", "run_id": "child-run-1"}],
+                },
+            }
+
+    monkeypatch.setattr(
+        RunAgentWorkflowTool, "_build_sub_agent_tool", staticmethod(lambda: FakeSubAgentTool()),
+    )
+    context = SimpleNamespace(runtime_mode="expert", session_id="parent-lineage")
+    with trajectory.trajectory_scope("parent-lineage", run_id="parent-run"):
+        with trajectory.trajectory_tool_scope("wf-call"):
+            result = await RunAgentWorkflowTool().execute(
+                context=context,
+                workflow={"workflow_id": "wf-lineage", "nodes": [{
+                    "task_id": "node-a", "target_mode": "expert_analysis", "goal": "分析",
+                }]},
+            )
+    assert result["success"] is True, result
+    full = _json.loads((
+        tmp_path / "sessions" / "agent_session_parent-lineage" / "data"
+        / "workflow_wf-lineage_node_results.json"
+    ).read_text(encoding="utf-8"))
+    assert full["parent_run"] == {
+        "session_id": "parent-lineage", "root_session_id": "parent-lineage",
+        "run_id": "parent-run", "root_run_id": "parent-run", "tool_call_id": "wf-call",
+        "tool": "run_agent_workflow",
+    }
+    assert full["node_sessions"] == {"node-a": "child-session"}
+    assert full["node_runs"] == {"node-a": [
+        {"session_id": "child-session", "run_id": "child-run-1", "attempt": 1},
+    ]}
+    assert full["node_statuses"] == {"node-a": "succeeded"}

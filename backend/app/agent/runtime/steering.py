@@ -13,7 +13,27 @@ import structlog
 
 
 logger = structlog.get_logger()
+# Shared default steerable modes.  Projects extend this list by declaring
+# ``backend.steerable_modes``; the default stays unchanged so other deployments
+# keep their current behaviour.
 STEERABLE_MODES = {"assistant", "office"}
+
+
+def _project_steerable_modes() -> set[str]:
+    try:
+        from app.project_config.loader import load_project_context
+        from config.settings import settings
+
+        declared = load_project_context(settings.project_id).manifest.backend.steerable_modes
+        return {str(mode).strip() for mode in declared or [] if str(mode).strip()}
+    except Exception:  # noqa: BLE001 - a broken manifest must not break steering
+        logger.warning("steering_project_modes_unavailable", exc_info=True)
+        return set()
+
+
+def is_steerable_mode(mode: str | None) -> bool:
+    value = str(mode or "").strip()
+    return bool(value) and (value in STEERABLE_MODES or value in _project_steerable_modes())
 
 
 @dataclass
@@ -22,6 +42,10 @@ class SteeringInput:
     attachments: List[Dict[str, Any]] = field(default_factory=list)
     created_at: str = field(default_factory=lambda: datetime.now().isoformat())
     input_id: str = field(default_factory=lambda: f"steer_{uuid4().hex}")
+    # 提交时的可信目标快照（服务端从 work_item 生成，不接受客户端自报身份）。
+    # 投递前与当前运行目标比对，切项或版本变化时拒投而非串入新对象。
+    work_item: Dict[str, Any] = field(default_factory=dict)
+    view: Dict[str, Any] = field(default_factory=dict)
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), ensure_ascii=False, separators=(",", ":"))
@@ -38,6 +62,16 @@ class SteeringInput:
             ],
             created_at=str(payload.get("created_at") or datetime.now().isoformat()),
             input_id=str(payload.get("input_id") or f"steer_{uuid4().hex}"),
+            work_item=(
+                dict(payload.get("work_item"))
+                if isinstance(payload.get("work_item"), dict)
+                else {}
+            ),
+            view=(
+                dict(payload.get("view"))
+                if isinstance(payload.get("view"), dict)
+                else {}
+            ),
         )
 
 
@@ -47,6 +81,7 @@ class ActiveRun:
     run_id: str
     mode: str
     status: str = "accepting"
+    steerable: bool = False
     queue: List[SteeringInput] = field(default_factory=list)
 
 
@@ -71,10 +106,13 @@ class InMemorySteeringStore:
 
     async def register(self, session_id: str, run_id: str, mode: str) -> bool:
         async with self._lock:
-            if mode not in STEERABLE_MODES:
+            steerable = is_steerable_mode(mode)
+            if not steerable:
                 self._runs.pop(session_id, None)
                 return False
-            self._runs[session_id] = ActiveRun(session_id=session_id, run_id=run_id, mode=mode)
+            self._runs[session_id] = ActiveRun(
+                session_id=session_id, run_id=run_id, mode=mode, steerable=True
+            )
             return True
 
     async def unregister(self, session_id: str, run_id: str) -> None:
@@ -88,7 +126,7 @@ class InMemorySteeringStore:
             active = self._runs.get(session_id)
             if (
                 not active
-                or active.mode not in STEERABLE_MODES
+                or not active.steerable
                 or active.status != "accepting"
             ):
                 return False
@@ -235,7 +273,7 @@ return {run_id, redis.call('HGET', KEYS[1], 'mode'), redis.call('HGET', KEYS[1],
             run_id,
             mode,
             self.ttl_seconds,
-            "1" if mode in STEERABLE_MODES else "0",
+            "1" if is_steerable_mode(mode) else "0",
         )
         return bool(result)
 
@@ -351,6 +389,8 @@ class SteeringRegistry:
         content: str,
         attachments: Optional[List[Dict[str, Any]]] = None,
         input_id: Optional[str] = None,
+        work_item: Optional[Dict[str, Any]] = None,
+        view: Optional[Dict[str, Any]] = None,
     ) -> bool:
         text = (content or "").strip()
         clean_attachments = [dict(item) for item in attachments or [] if isinstance(item, dict)]
@@ -360,6 +400,8 @@ class SteeringRegistry:
             content=text,
             attachments=clean_attachments,
             input_id=str(input_id or f"steer_{uuid4().hex}"),
+            work_item=dict(work_item or {}),
+            view=dict(view or {}),
         )
         return await self._safe("add_input", False, self.store.add_input(session_id, item))
 

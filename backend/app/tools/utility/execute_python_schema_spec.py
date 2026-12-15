@@ -1,10 +1,17 @@
 import pytest
 
-from app.agent.prompts.expert_prompt import build_expert_prompt
+from pathlib import Path
+
+from app.agent.prompts.expert_prompt import (
+    build_expert_analysis_prompt,
+    build_expert_meteorology_prompt,
+)
 from app.agent.prompts.query_prompt import build_query_prompt
 from app.agent.prompts.report_prompt import build_report_prompt
 from app.tools.utility.execute_python_tool import ExecutePythonTool, ExecuteEChartsPythonTool
 from app.tools.visualization.create_business_chart.tool import CreateBusinessChartTool
+
+_CHART_MANUAL = Path(__file__).with_name("execute_python_chart_manual.md")
 
 
 def test_execute_python_schema_describes_general_capability_and_bash_boundary():
@@ -82,31 +89,33 @@ def test_query_mode_sql_schemas_hide_describe_table():
 
 def test_python_is_primary_report_plotting_tool_with_shared_style():
     schema = ExecutePythonTool().get_function_schema()
-    assert "专家/报告模式的静态分析和正式报告图表优先使用 execute_python" in schema["description"]
-    assert "问数模式绘图优先使用 execute_echarts_python" in schema["description"]
-    assert "无需用户预先指定" in schema["description"]
-    assert "默认一个独立图表一个图片文件" in schema["description"]
-    assert "一次调用可保存多张图" in schema["description"]
-    assert "仅联合阅读确有必要或用户明确要求时使用多子图" in schema["description"]
-    code_description = schema["parameters"]["properties"]["code"]["description"]
-    assert "5.8 英寸插入宽度" in code_description
-    assert "最终刻度/图例一般不小于 9 pt" in code_description
-    assert "dpi=240" in code_description
-    assert "apply_report_style()" in schema["parameters"]["properties"]["code"]["description"]
-    assert "正式报告静态图表优先使用 create_business_chart" not in schema["description"]
+    description = schema["description"]
+    # 绘图风格细节已收敛到 chart 手册（描述声明"绘图规范细节以手册为准"），
+    # 描述只保留模式路由契约
+    assert "其他通用图：专家/报告模式优先使用 execute_python" in description
+    assert "首次绘图前必须先读 execute_python_chart_manual.md" in description
+    assert "绘图规范细节以手册为准" in description
+    assert "问数模式绘图优先使用 execute_echarts_python" in description
+    assert "已支持的专用业务图型在所有模式必须使用 create_business_chart" in description
+    # 共享样式契约仍由手册承载
+    manual = _CHART_MANUAL.read_text(encoding="utf-8")
+    assert "apply_report_style" in manual
+    assert "dpi=240" in manual
+    assert "5.8 英寸" in manual
 
 
 def test_environment_constraints_use_existing_tool_description():
     description = ExecutePythonTool().get_function_schema()["parameters"]["properties"]["code"]["description"]
-    assert "图例默认在下方" in description
-    assert "小时值不得直接按日均限值判断达标" in description
-    for helper in ("aqi_color", "pollutant_color", "get_pollutant_scale",
-                   "get_environment_limit", "add_standard_limit", "legend_below"):
-        assert helper in description
+    # 不依赖手册的禁令与存取契约保留在描述里
     assert "标准限值线禁止凭记忆硬编码数值" in description
+    assert "get_environment_limit/add_standard_limit" in description
     assert "标注标准版本、适用阶段、区类、平均时间和单位" in description
     assert "首次绘图前必须先用 read_file 阅读 backend/app/tools/utility/execute_python_chart_manual.md" in description
-    assert "风向箭头须明确来向/去向" in description
+    # 配色/图例等规范细节由手册承载
+    manual = _CHART_MANUAL.read_text(encoding="utf-8")
+    for helper in ("aqi_color", "pollutant_color", "get_pollutant_scale",
+                   "get_environment_limit", "add_standard_limit", "legend_below"):
+        assert helper in manual
 
 
 @pytest.mark.parametrize("tool_class", [ExecutePythonTool, ExecuteEChartsPythonTool, CreateBusinessChartTool])
@@ -119,9 +128,17 @@ def test_business_chart_requirement_precedes_mode_defaults_in_tool_descriptions(
         assert "优先于模式默认工具" in normalized
 
 
-@pytest.mark.parametrize("builder", [build_query_prompt, build_expert_prompt, build_report_prompt])
+@pytest.mark.parametrize(
+    "builder",
+    [build_query_prompt, build_report_prompt, build_expert_meteorology_prompt, build_expert_analysis_prompt],
+)
 def test_business_chart_requirement_is_in_existing_mode_prompts(builder):
     prompt = builder(["execute_python", "execute_echarts_python", "create_business_chart"])
-    assert "已支持的专用业务图型必须使用 `create_business_chart`" in prompt
-    assert "禁止用 Python/ECharts 重绘替代" in prompt
-    assert "优先于模式默认工具" in prompt
+    # 通用 expert 提示词已不含图表工具指引；携带该契约的是 query/report 与
+    # expert 变体（气象/常规分析）。query/report 用"必须使用…禁止重绘"，
+    # expert 变体用"统一使用…其他静态分析图"。
+    assert "使用 `create_business_chart`" in prompt
+    assert (
+        "禁止用 Python/ECharts 重绘替代" in prompt
+        or "其他静态分析图使用 `execute_python`" in prompt
+    )

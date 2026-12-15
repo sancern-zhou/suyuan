@@ -253,6 +253,7 @@ async def _handle_wake_cancellation(
     except Exception:
         reason = None
     superseded = reason in {None, "superseded_by_new_run"}
+    discarded: list[dict] = []
     for record in eligible:
         attempts = int(record.get("wake_attempts") or 0) + 1
         record["wake_attempts"] = attempts
@@ -260,16 +261,41 @@ async def _handle_wake_cancellation(
             _set_wake_state(
                 record, "discarded", reason=f"wake_cancelled:{reason or 'unknown'}"
             )
+            discarded.append(record)
             continue
         record["wake_state"] = "pending"
         _persist_record(record)
         _requeue_front(session_id, record)
+    if discarded:
+        # 丢弃即静默曾让用户既拿不到结果也拿不到失败说明。收口前必须留一句
+        # 可读说明，把"哪些委派已结束、状态如何"如实告诉用户。
+        await _append_discarded_notice(session_id, discarded, reason)
     logger.info(
         "delegation_wake_turn_cancelled",
         session_id=session_id,
         reason=reason,
         superseded=superseded,
+        discarded=len(discarded),
     )
+
+
+async def _append_discarded_notice(
+    session_id: str, discarded: list[dict], reason: str | None
+) -> None:
+    """为被丢弃的委派通知补一条用户可见说明（fail-soft，不影响唤醒主流程）。"""
+    try:
+        lines = ["后台委派已结束，但本次结果通知未能整理成回复："]
+        for record in discarded:
+            status = str(record.get("status") or "unknown")
+            goal = str(record.get("goal") or record.get("description") or "").strip()
+            lines.append(f"- {goal[:120] or '（未提供任务描述）'}：{status}")
+        lines.append(
+            "可用 manage_assistant_runs 查询该委派的状态与完整结果；"
+            f"原因：{reason or 'wake_turn_cancelled'}。"
+        )
+        await _append_wake_reply(session_id, "\n".join(lines), discarded, "notice_" + uuid4().hex)
+    except Exception:
+        logger.exception("delegation_wake_discard_notice_failed", session_id=session_id)
 
 
 async def _synthesize_wake_reply(
@@ -291,6 +317,7 @@ async def _synthesize_wake_reply(
     user = CurrentUser(id=owner, username="", display_name="")
     prompt = build_wake_prompt(records)
     answer = ""
+    completion_answer = ""
     agent = create_react_agent(max_iterations=WAKE_SYNTHESIS_MAX_ITERATIONS)
     async for event in agent.analyze(
         prompt,
@@ -300,13 +327,21 @@ async def _synthesize_wake_reply(
         cancel_event=cancel_event,
         **web_assistant_context(user),
     ):
-        if event.get("type") != "agent_finish":
+        event_type = event.get("type")
+        if event_type == "agent_finish":
+            payload = event.get("data") if isinstance(event.get("data"), dict) else {}
+            candidate = payload.get("answer") or payload.get("final_message") or ""
+            if candidate:
+                answer = str(candidate)
             continue
-        payload = event.get("data") if isinstance(event.get("data"), dict) else {}
-        candidate = payload.get("answer") or payload.get("final_message") or ""
-        if candidate:
-            answer = str(candidate)
-    return answer.strip()
+        if event_type == "complete":
+            # 预算/超时终局只发 complete（无 agent_finish），这里必须同样取正文，
+            # 否则本轮明明给了收尾文案却被丢弃，用户什么也收不到。
+            payload = event.get("data") if isinstance(event.get("data"), dict) else {}
+            candidate = payload.get("answer") or payload.get("response") or ""
+            if candidate:
+                completion_answer = str(candidate)
+    return (answer or completion_answer).strip()
 
 
 async def _resolve_owner(session_id: str, record: dict) -> str | None:
