@@ -90,8 +90,7 @@ result = calculate_vocs_pmf(station_name="阳江市", file_path="vocs_unified:xx
                     },
                     "nimfa_rank": {
                         "type": "integer",
-                        "description": "NIMFA因子数（预设为5个VOCs源）",
-                        "default": 5
+                        "description": "NIMFA 因子数。省略时自动选取，自动分析失败时使用 5。"
                     }
                 },
                 "required": ["station_name", "file_path"]

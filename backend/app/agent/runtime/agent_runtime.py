@@ -84,7 +84,7 @@ def _todo_messages_since_activity(messages: List[Dict[str, Any]]) -> int:
         if isinstance(content, list) and any(
             isinstance(block, dict)
             and block.get("type") == "tool_use"
-            and block.get("name") == "TodoWrite"
+            and block.get("name") in {"todo_write", "TodoWrite"}
             for block in content
         ):
             break
@@ -132,7 +132,7 @@ def _round_progress(records, previous_signatures: frozenset | None) -> tuple[boo
     # previous business signature through Todo-only rounds as well.
     business_records = [
         record for record in (records or [])
-        if not isinstance(record, dict) or record.get("tool_name") not in {"TodoRead", "TodoWrite"}
+        if not isinstance(record, dict) or record.get("tool_name") not in {"todo_read", "todo_write", "TodoRead", "TodoWrite"}
     ]
     signatures = _round_tool_signatures(business_records)
     pure_repeat = bool(signatures) and signatures == previous_signatures
@@ -1562,8 +1562,8 @@ class AgentRuntime:
                 original_tool_count=original_count,
                 filtered_tool_count=len(tool_schemas),
             )
-        if "TodoWrite" in executor_registry and any(
-            schema.get("name") == "TodoWrite" for schema in tool_schemas
+        if "todo_write" in executor_registry and any(
+            schema.get("name") == "todo_write" for schema in tool_schemas
         ):
             reminder = await self._maybe_todo_reminder(state, conversation_history)
             if reminder:
@@ -2192,7 +2192,7 @@ class AgentRuntime:
 
         reminder = (
             f"{_TODO_REMINDER_PREFIX}已有一段时间未更新。"
-            "如果当前工作适合跟踪进度，请按需使用 TodoWrite 更新，或清理已过时的清单。"
+            "如果当前工作适合跟踪进度，请按需使用 todo_write 更新，或清理已过时的清单。"
             "这只是一条轻量提醒，不适用时直接忽略。"
         )
         if todos:
@@ -2205,7 +2205,7 @@ class AgentRuntime:
             return
         if action.get("type") not in {"TOOL_CALL", "TOOL_CALLS", "PLAIN_TEXT_REPLY"}:
             return
-        if any(name == "TodoWrite" for name, _ in self._planner_action_tool_calls(action)):
+        if any(name == "todo_write" for name, _ in self._planner_action_tool_calls(action)):
             state.todo_messages_since_activity = 0
         else:
             state.todo_messages_since_activity += 1
@@ -2216,7 +2216,7 @@ class AgentRuntime:
         data = event.get("data") or {}
         if data.get("session_id") != state.session_id or data.get("run_id") != state.run_id:
             return None
-        if data.get("tool_name") != "TodoWrite" or data.get("is_error"):
+        if data.get("tool_name") != "todo_write" or data.get("is_error"):
             return None
         result = data.get("result") or {}
         if not isinstance(result, dict) or result.get("success") is not True:

@@ -385,8 +385,8 @@ GRAPH_TOOL_NAMES = [
 # 个人记忆与其他模式同一套机制（只是按用户隔离）：常驻层 MEMORY.md 用 edit_file
 # 维护；事实层只由后台整合器维护，记忆三件套不进任何交互面。
 ASSISTANT_TOOL_NAMES = [
-    "TodoRead",
-    "TodoWrite",
+    "todo_read",
+    "todo_write",
     "list_session_resources",
     "publish_session_file",
     "read_session_resource",
@@ -451,16 +451,16 @@ DELIBERATION_METEOROLOGY_TOOL_NAMES = [
     "get_observed_meteorology",
     "meteorological_trajectory_analysis",
     "analyze_trajectory_sources",
-    "TodoRead",
-    "TodoWrite",
+    "todo_read",
+    "todo_write",
 ]
 
 DELIBERATION_MONITORING_TOOL_NAMES = [
     "list_session_resources",
     "publish_session_file",
     "execute_python",
-    "TodoRead",
-    "TodoWrite",
+    "todo_read",
+    "todo_write",
 ]
 
 DELIBERATION_CHEMISTRY_TOOL_NAMES = [
@@ -477,8 +477,8 @@ DELIBERATION_CHEMISTRY_TOOL_NAMES = [
     "calculate_crustal",
     "calculate_trace",
     "execute_python",
-    "TodoRead",
-    "TodoWrite",
+    "todo_read",
+    "todo_write",
 ]
 
 DELIBERATION_REVIEWER_TOOL_NAMES = [
@@ -491,8 +491,8 @@ DELIBERATION_REVIEWER_TOOL_NAMES = [
     "list_directory",
     "search_files",
     "execute_python",
-    "TodoRead",
-    "TodoWrite",
+    "todo_read",
+    "todo_write",
 ]
 
 # ========================================
@@ -612,6 +612,8 @@ def get_tools_by_mode(mode: str) -> Dict[str, str]:
             tool_names.append("ask_user_question")
         extra_tool_names = _get_project_extra_tool_names_by_mode(mode)
         tool_names += [name for name in (extra_tool_names or []) if name not in tool_names]
+    aliases = {"TodoRead": "todo_read", "TodoWrite": "todo_write"}
+    tool_names = [aliases.get(name, name) for name in tool_names]
     if mode in {"assistant", "office"}:
         # Project overrides cannot restore professional executors to either role.
         role_tools = ASSISTANT_TOOL_NAMES if mode == "assistant" else OFFICE_TOOL_NAMES
@@ -619,7 +621,7 @@ def get_tools_by_mode(mode: str) -> Dict[str, str]:
         tool_names = [name for name in tool_names if name in role_tools or name == "ask_user_question"]
     tools = _build_tool_dict(tool_names)
 
-    disabled_tools = _get_project_disabled_tool_names()
+    disabled_tools = {aliases.get(name, name) for name in _get_project_disabled_tool_names()}
     if not disabled_tools:
         return tools
     return {name: description for name, description in tools.items() if name not in disabled_tools}
@@ -691,8 +693,8 @@ def get_tool_order(mode: str) -> List[str]:
 
 # 永不存根：交付边界与交互工具必须全 schema 常驻（存根收益小、代价高）。
 DEFERRED_NEVER_STUB_TOOL_NAMES = frozenset({
-    "TodoRead",
-    "TodoWrite",
+    "todo_read",
+    "todo_write",
     "tool_search",
     "ask_user_question",
     "submit_result",
