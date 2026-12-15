@@ -33,3 +33,4 @@
 - [知识证据问答](backend/docs/skills/knowledge-evidence-answering/SKILL.md) - 用授权知识库回答制度、标准与业务规程问题：构造检索词、按命中位置精读原文、给出可核对的出处，并区分证据不足与无此规定。
 - [office-document-reading](backend/docs/skills/office-document-reading/SKILL.md) - 在对话里直接读取 Word 与 PPT 文档并回答、摘录或整理，区分轻量阅读与需要 DAG 办公节点的格式化制作和批量加工。
 - [技能写作与落盘](backend/docs/skills/skill-authoring/SKILL.md) - 用户要求把一套流程沉淀成技能，或要求新建/修改技能时使用：规定 SKILL.md 的 frontmatter 字段、包目录与平铺两种布局、写入哪个技能目录、写完如何校验能被 list_skills 与 view_skill 检索到，以及哪些内容不该写成技能。
+- [气象来源选择与时段合并](backend/docs/skills/weather-data-routing/SKILL.md) - 气象问题先按时段和数据类型选来源再合并：站点逐小时观测、历史网格、模式预报三者口径不同，混称会让结论失去依据。问"今天/未来""边界层高度""历史气象""有没有实测"时使用；单纯查一个时段的数值不需要本技能。
