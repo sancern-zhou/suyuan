@@ -10,4 +10,6 @@ tools:
   resident: [execute_python, write_file, search_files]
   deferred: [execute_echarts_python, grep, list_directory]
 requires: []
-skills: []
+# 技能是用户可维护的方法资产：能用 write_file 落盘技能，就配一份写法技能，
+# 否则模型每次都要读源码去拼 frontmatter 契约与目录规则。
+skills: [skill-authoring]

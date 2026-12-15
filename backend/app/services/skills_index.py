@@ -90,3 +90,19 @@ def generate_skills_index(skills_dir: Path | None = None) -> dict[str, object]:
         "count": len(entries),
         "index_path": format_agent_path(index_path),
     }
+
+
+def refresh_skills_index_for_path(path: str | Path) -> dict[str, object] | None:
+    """当写入的文件落在某个生效技能目录内时，重建技能索引。
+
+    ``list_skills`` 与技能管理页都读 ``SKILLS_INDEX.md``；新增或删除技能后不刷新，
+    文件已落盘但目录与页面上看不到它，用户会以为没生成成功。非技能目录的写入
+    直接返回 None，不触发任何 IO。
+    """
+    from app.utils.path_config import agent_skill_write_root
+
+    resolved = Path(path).expanduser().resolve()
+    root = agent_skill_write_root(resolved)
+    if root is None or resolved.name == INDEX_FILENAME:
+        return None
+    return generate_skills_index()
