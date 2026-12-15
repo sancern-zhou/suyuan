@@ -59,6 +59,16 @@ const clampText = (value, limit = 120) => {
 }
 
 // 事件证据里的全部线索行（平台告警 + 线索标签，已按 id 去重），带原始线索标签供节点面板展开。
+export function smartEventAlarms(event, range) {
+  return eventAlarmRows(event).map(row => {
+    const at = toTime(row.time)
+    return {
+      ...row, id: `clue:${row.key}`, at,
+      outside: at !== null && !!range && (at < range.start || at > range.end),
+    }
+  })
+}
+
 const clueRows = event => eventAlarmRows(event).map(row => {
   const tag = (event?.clue_tags || []).find(item =>
     String(item?.clue_id || item?.tag_id) === String(row.key))
@@ -393,7 +403,7 @@ export const SMART_EVENT_ICON_PATHS = Object.freeze({
   zap: 'M13 2 3 14h9l-1 8 10-12h-9l1-8z',
   alert: 'm21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z M12 9v4 M12 17h.01',
   trending: 'M22 7l-8.5 8.5-5-5L2 17 M16 7h6v6',
-  sparkles: 'M10.5 6 Q10.5 13 17.5 13 Q10.5 13 10.5 20 Q10.5 13 3.5 13 Q10.5 13 10.5 6 Z M19 3 Q19 5.5 21.5 5.5 Q19 5.5 19 8 Q19 5.5 16.5 5.5 Q19 5.5 19 3 Z',
+  sparkles: 'M12 2 15 9 22 12 15 15 12 22 9 15 2 12 9 9Z',
   check: 'M4.5 12.5 9.5 17.5 19.5 6.5',
   x: 'M6 6l12 12 M18 6 6 18',
   radio: 'M4.9 19.1C1 15.2 1 8.8 4.9 4.9 M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5 M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5 M19.1 4.9C23 8.8 23 15.1 19.1 19.1 M12 10a2 2 0 1 0 0 4 2 2 0 0 0 0-4z',
@@ -402,7 +412,7 @@ export const SMART_EVENT_ICON_PATHS = Object.freeze({
   door: 'M18 20V6a2 2 0 0 0-2-2H8a2 2 0 0 0-2 2v14 M2 20h20 M14 12v.01',
   table: 'M4 5.5A1.5 1.5 0 0 1 5.5 4h13A1.5 1.5 0 0 1 20 5.5v13a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18.5z M4 10h16 M10 10v10',
   send: 'M22 2 11 13 M22 2l-7 20-4-9-9-4z',
-  tag: 'M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l6.58-6.58a2.426 2.426 0 0 0 0-3.42z M7.5 7.5h.01',
+  tag: 'M5 3h14v18H5z M9 8h6 M9 12h6 M9 16h3',
   message: 'M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z',
   archive: 'M3 4h18v4H3z M5 8v11a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8 M10 12h4',
   sliders: 'M21 4H14 M10 4H3 M14 2v4 M21 12H12 M8 12H3 M8 10v4 M21 20H16 M12 20H3 M16 18v4',

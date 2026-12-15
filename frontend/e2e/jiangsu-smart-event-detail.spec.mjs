@@ -127,13 +127,13 @@ test('详情两栏：左栏事件档案、右栏事件带与目标污染物曲�
   const pane = page.getByRole('complementary', { name: '事件档案' })
   await expect(pane).toBeVisible()
   await expect(pane).toContainText('靖江站疑似仪器故障')
-  await expect(pane).toContainText('仪器状态超上下限报警')
-  await expect(pane).toContainText('线索标签')
+  await expect(pane).not.toContainText('告警内容')
+  await expect(pane).not.toContainText('线索标签')
   // 未派单：显示系统预填的待派发工单
   await expect(pane).toContainText('待派发工单')
   await expect(pane).toContainText('靖江监测站智能事件处置工单')
   await expect(pane).toContainText('PM2.5 小时值降到 1μg/m³，请核查采样泵与流量计。')
-  await expect(pane).toContainText('暂无处置记录')
+  await expect(pane.locator('.sep-operations')).toHaveCount(0)
 
   // 页签行只留事件脉络；右端是 AI 建议、状态与完整意见入口；没有决策栏
   await expect(page.getByRole('tab', { name: '事件脉络', exact: true })).toBeVisible()
@@ -144,8 +144,8 @@ test('详情两栏：左栏事件档案、右栏事件带与目标污染物曲�
 
   // 时序图：节点图例、事件带与目标污染物曲线（同区对比站并进同一行，默认显示）
   const timeline = page.getByRole('region', { name: '事件脉络', exact: true })
-  await expect(timeline.locator('.sev-node-legend')).toContainText('异常开始')
-  await expect(timeline.locator('.sev-node-legend')).toContainText('AI 研判')
+  await expect(timeline.locator('.sev-node-legend')).toContainText('11:00')
+  await expect(timeline.locator('.sev-alarm-list')).toContainText('PM2.5小时值1μg/m3')
   await expect(timeline.locator('.sev-event[data-kind="clue"]')).toHaveCount(2)
   // 异常开始的时刻与 09:00 的线索重合：解读合并挂到既有告警节点上，不再单独合成节点
   await expect(timeline.locator('.sev-event[data-kind="onset"]')).toHaveCount(0)
@@ -200,8 +200,10 @@ test('已派单事件：左栏显示平台工单信息与流转记录，不再�
   await expect(pane).toContainText('请核查采样泵与流量计。')
   await expect(pane).toContainText('流转记录')
   await expect(pane).toContainText('平台工单流转：现场核查')
-  // 处置记录按时间倒序列出派单与平台回执
-  await expect(pane.locator('.sep-operations li').first()).toContainText('平台工单流转')
+  // 平台回执按时间顺序只展示一次
+  await expect(pane.locator('.sep-operations li')).toHaveCount(2)
+  await expect(pane.locator('.sep-operations li').first()).toContainText('平台告警工单已创建')
+  await expect(pane.getByText('平台工单流转：现场核查', { exact: true })).toHaveCount(1)
   await expect(page.locator('.sep-tab-meta')).toContainText('待反馈')
 })
 
@@ -280,4 +282,17 @@ test('完整意见弹窗：研判结论、分项依据与未挂到节点的解�
   await expect(dialog).toBeHidden()
   // 关闭后焦点回到触发按钮
   await expect(page.getByRole('button', { name: '完整意见' })).toBeFocused()
+})
+
+test('平台工单反馈与人工事件反馈分开显示', async ({ page }, testInfo) => {
+  await mountDetail(page, { event: { ...baseEvent, platform_order_code: 'JS001', operation_records: [
+    { operation_id: 'a', action: 'event_feedback', created_at: '2026-12-04T12:00:00', details: { source: 'platform_sync', feedback: '采样泵已更换' } },
+    { operation_id: 'b', action: 'event_feedback', created_at: '2026-12-04T13:00:00', details: { feedback: '流量恢复', attachments: ['现场.jpg'] } },
+  ] } })
+  const rows = page.locator('.sep-operations li')
+  await expect(rows.first()).toContainText('平台工单反馈')
+  await expect(rows.first()).toContainText('采样泵已更换')
+  await expect(rows.last()).toContainText('事件反馈')
+  await expect(rows.last()).toContainText('现场.jpg')
+  await page.screenshot({ path: testInfo.outputPath('feedback.png') })
 })

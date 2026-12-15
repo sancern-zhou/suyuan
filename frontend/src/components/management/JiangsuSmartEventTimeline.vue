@@ -1,5 +1,17 @@
 <template>
   <section ref="surface" class="sev-timeline" aria-label="事件脉络" @keydown.esc="dismiss">
+    <section v-if="alarms.length" class="sev-alarms" aria-label="告警原文">
+      <strong><NodeIcon icon="alert" kind="clue"/> 告警原文 · {{ alarms.length }}</strong>
+      <div class="sev-alarm-list">
+        <button v-for="alarm in alarms" :key="alarm.id" type="button"
+          :disabled="alarm.at === null" :class="{ 'is-active': current?.nodes.some(node => node.id === alarm.id) }"
+          @pointerenter="alarmPoint(alarm, $event)" @pointerleave="deferClose"
+          @focus="alarmPoint(alarm, $event)" @blur="deferClose" @click="alarmPoint(alarm, $event, true)">
+          <span><time :title="alarm.time">{{ alarm.at === null ? (alarm.time || '时间未知') : fmtDayClock(alarm.at) }}</time><b v-if="alarm.outside">时段外</b><b v-else-if="alarm.time && alarm.at === null">时间无效</b></span>
+          <span><small>{{ alarm.type }}</small>{{ alarm.content }}</span>
+        </button>
+      </div>
+    </section>
     <div class="sev-tools">
       <div class="sev-controls" aria-label="证据对照" role="group">
         <button v-if="hasPeers" type="button" :aria-pressed="showPeers" @click="peersChoice = !showPeers">同区对比</button>
@@ -36,11 +48,14 @@
         >
           <div ref="eventBand" class="sev-events" :style="{ paddingInline: `${LEFT}px ${rightPad}px` }">
             <div class="sev-event-legend">
-              <!-- 节点图例：不同节点不同图标与颜色，不点开也能认出类型 -->
-              <span class="sev-node-legend" aria-label="节点图例">
-                <span v-for="item in nodeLegend" :key="item.kind" class="sev-node-legend-item">
-                  <NodeIcon :icon="item.icon" :kind="item.kind"/>{{ item.short }}
-                </span>
+              <span class="sev-node-legend" aria-label="关键节点">
+                <strong>关键节点</strong>
+                <button v-for="node in keyEvents" :key="node.id" type="button" class="sev-node-legend-item"
+                  @pointerenter="previewTail(node, $event)" @pointerleave="deferClose"
+                  @focus="previewTail(node, $event)" @blur="deferClose" @click="pinTail(node, $event)">
+                  <NodeIcon :icon="iconOf(node).icon" :kind="iconOf(node).kind"/>
+                  <time>{{ fmtClock(node.at) }}</time>{{ node.kind === 'judgment' ? 'AI ' : '' }}{{ node.title }}
+                </button>
               </span>
               <!-- 事件时段之外的核心节点（次日的派单、反馈）：时间轴画不到，列在标题行里 -->
               <span v-if="tailEvents.length" class="sev-event-tail" aria-label="事件时段外的节点">
@@ -164,8 +179,8 @@ import { faultEventGroups, faultWeatherTracks } from './jiangsuFaultReviewTimeli
 import { fmtClock, fmtDayClock, fmtDuration, fmtSpanFull, toTime } from './jiangsuWorkOrderTimeline.js'
 import {
   SMART_EVENT_ICON_PATHS,
-  SMART_EVENT_NODE_LEGEND,
   buildSmartEventNodes,
+  smartEventAlarms,
   smartEventChainEvents,
   smartEventEvidenceWindow,
   smartEventNarrative,
@@ -254,7 +269,16 @@ const skippedText = computed(() => !range.value ? ''
   : tracks.value.main.length || restTracks.value.length ? ''
     : sources.value.monitoring?.status === 'success' ? '本日设备未返回小时观测，时序图无曲线可画' : '未采集本站小时监测数据')
 const iconOf = smartEventNodeIcon
-const nodeLegend = SMART_EVENT_NODE_LEGEND
+const alarms = computed(() => smartEventAlarms(props.event, range.value))
+const keyEvents = computed(() => events.value.filter(node => node.core && node.kind !== 'clue' && !isOutside(node)))
+function alarmPoint(alarm, event, fixed = false) {
+  const node = nodes.value.find(item => item.id === alarm.id)
+  if (!node || !range.value) return
+  if (fixed && !alarm.outside && (node.at < viewRange.value.start || node.at > viewRange.value.end)) zoomChoice.value = null
+  const point = { at: node.at, lead: node, nodes: [node], groupId: `alarm:${node.id}`, y: 0 }
+  if (fixed) pin(point, event.currentTarget)
+  else preview(point)
+}
 // 节点图标：单色线性 SVG（currentColor 描边），形状随 icon 键取自 SMART_EVENT_ICON_PATHS，
 // 颜色随节点类型的 data-kind 配色走（图例、节点、浮窗共用同一套形状）
 const NodeIcon = props => h('svg', {
@@ -276,10 +300,9 @@ const rowHeight = computed(() => {
 const ratioOf = at => Math.min(1, Math.max(0, (at - viewRange.value.start) / (viewRange.value.end - viewRange.value.start)))
 const isOutside = node => !range.value || node.at < range.value.start || node.at > range.value.end
 // 事件时段外的核心节点：时间轴画不到，列在事件带标题行里；「更多事件」清单不再重复列它们
-const tailEvents = computed(() => range.value ? events.value.filter(node => node.core && isOutside(node)) : [])
-const tailIds = computed(() => new Set(tailEvents.value.map(node => node.id)))
-const outsideEvents = computed(() => range.value ? events.value.filter(node => isOutside(node) && !tailIds.value.has(node.id)) : [])
-const hasMoreEvents = computed(() => range.value && events.value.some(node => (!node.core || isOutside(node)) && !tailIds.value.has(node.id)))
+const tailEvents = computed(() => events.value.filter(node => node.core && node.kind !== 'clue' && isOutside(node)))
+const outsideEvents = computed(() => events.value.filter(node => !node.core && isOutside(node)))
+const hasMoreEvents = computed(() => events.value.some(node => !node.core))
 // 事件带只画当前视野内的核心节点；其余节点由「更多事件」控制
 const eventGroups = computed(() => range.value
   ? faultEventGroups(events.value.filter(node => (node.core || showEvents.value) && !isOutside(node)), viewRange.value, width.value - LEFT - rightPad.value)
@@ -333,7 +356,7 @@ const popupStyle = computed(() => {
   const left = anchor + blockWidth + 16 <= width.value ? anchor + 8 : (point.box ? point.box.left : anchor) - blockWidth - 8
   const preferredTop = Math.max(6, Math.min(point.y - 22, availableHeight.value - (pinned.value ? 286 : 152)))
   // 事件节点带是持续操作区：浮层只能从这里向下展开，空间不足时内部滚动
-  const top = Math.max(eventBandHeight.value + 4, preferredTop)
+  const top = Math.min(Math.max(4, availableHeight.value - 130), Math.max(eventBandHeight.value + 4, preferredTop))
   return {
     width: `${blockWidth}px`,
     left: `${Math.max(8, Math.min(left, width.value - blockWidth - 8))}px`,
@@ -402,7 +425,10 @@ const tailPoint = (node, event) => {
 const previewGroup = (group, event) => preview(groupPoint(group, event))
 const pinGroup = (group, event) => pin(groupPoint(group, event), event.currentTarget)
 const previewTail = (node, event) => preview(tailPoint(node, event))
-const pinTail = (node, event) => pin(tailPoint(node, event), event.currentTarget)
+const pinTail = (node, event) => {
+  if (!isOutside(node) && (node.at < viewRange.value.start || node.at > viewRange.value.end)) zoomChoice.value = null
+  pin(tailPoint(node, event), event.currentTarget)
+}
 
 const hourPoint = (at, y = 76) => ({ at, nodes: events.value.filter(node => node.at === at), y })
 function pointAtPointer(event) {
@@ -553,7 +579,20 @@ button.is-marked { outline: 3px solid #d97706; outline-offset: 2px; }
   font: 600 10px var(--font-mono, monospace);
   cursor: pointer;
 }
-.sev-event-icon { width: 12px; height: 12px; flex: none; }
+.sev-timeline :deep(.sev-event-icon) { width: 15px; height: 15px; flex: none; vertical-align: -2px; }
+.sev-alarms { padding: 8px 12px; border-bottom: 1px solid var(--border-2); font-size: 13px; min-height: 0; overflow: auto; max-height: 30%; }
+.sev-alarms strong, .sev-alarm-list time { color: #995000; font-weight: 600; }
+.sev-alarm-list { margin-top: 4px; max-height: 144px; overflow: auto; }
+.sev-alarm-list button { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 12px; width: 100%; padding: 6px; border: none; background: transparent; color: inherit; text-align: left; font: inherit; line-height: 1.55; cursor: pointer; opacity: 1; }
+.sev-alarm-list button:disabled { cursor: text; user-select: text; }
+.sev-alarm-list button:enabled:hover, .sev-alarm-list button.is-active { background: #fff6e5; }
+.sev-alarm-list span { overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.sev-alarm-list span:last-child { flex: 1 1 240px; white-space: pre-wrap; }
+.sev-alarm-list small, .sev-alarm-list b { color: var(--text-3); font-size: 11px; margin-inline: 4px 8px; }
+.sev-events .sev-event-legend { flex-wrap: wrap; max-height: 84px; overflow: auto; font-size: 12px; }
+.sev-node-legend strong { color: var(--text-1); }
+.sev-event-legend .sev-node-legend-item { white-space: normal; overflow-wrap: anywhere; text-align: left; }
+.sev-node-legend-item time { font-variant-numeric: tabular-nums; font-weight: 600; }
 .sev-popup-event strong .sev-event-icon { vertical-align: -2px; margin-right: 4px; }
 .sev-event-count { margin-left: 2px; font-size: 10px; }
 /* 节点类型配色：图标即类型 */

@@ -7,6 +7,27 @@ import {
   smartEventTargetCodes, smartEventTracks, smartEventWindow, targetPollutant,
 } from './jiangsuSmartEventTimeline.js'
 
+import { smartEventAlarms, SMART_EVENT_ICON_PATHS } from './jiangsuSmartEventTimeline.js'
+
+test('告警原文保留秒、同刻多条、跨日和无时间记录，只有有效时间参与联动', () => {
+  const time = '2026-12-07 11:23:45'
+  const event = { evidence: { alarms: [
+    { id: 1, alarmTime: time, content: '站点，原文\n第二行' },
+    { id: 2, alarmTime: time, content: '同刻' },
+    { id: 3, alarmTime: '2026-12-08 01:00:00', content: '次日' },
+    { id: 4, content: '时间缺失' }, { id: 5, alarmTime: '未知', content: '不可解析' },
+  ] }, clue_tags: [{ clue_id: 1, tag_name: '重复' }] }
+  const rows = smartEventAlarms(event, smartEventRange(baseEvent()))
+  assert.equal(rows.length, 5)
+  assert.equal(rows.find(row => row.id === 'clue:1').content, '站点，原文\n第二行')
+  assert.equal(rows.filter(row => row.time === time).length, 2)
+  assert.deepEqual(rows.filter(row => row.outside).map(row => row.id), ['clue:3'])
+  assert.equal(rows.filter(row => row.at === null).length, 2)
+  assert.deepEqual(rows.filter(row => row.at !== null).map(row => row.id).sort(), buildSmartEventNodes({ event }).map(node => node.id).sort())
+  assert.equal(smartEventAlarms({ alarm_content: '旧告警' })[0].at, null)
+  for (const item of SMART_EVENT_NODE_LEGEND) assert.match(SMART_EVENT_ICON_PATHS[item.icon], /^[Mm]/)
+})
+
 const HOUR = 3600000
 
 const baseEvent = () => ({

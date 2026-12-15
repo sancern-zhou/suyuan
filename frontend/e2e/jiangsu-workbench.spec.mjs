@@ -1844,14 +1844,14 @@ test('视觉验收：智能事件详情两栏——左栏事件档案、右栏�
     .getByRole('button', { name: '详情', exact: true }).click()
   await expect(page.locator('[data-queue-page]')).toHaveCount(0)
 
-  // 左栏：事件信息、告警内容、待派发工单（系统预填）与处置记录
+  // 左栏：事件信息与待派发工单，告警原文在右侧
   const pane = page.getByRole('complementary', { name: '事件档案' })
   await expect(pane).toBeVisible()
   await expect(pane).toContainText('事件信息')
-  await expect(pane).toContainText('仪器状态超上下限报警')
+  await expect(pane).not.toContainText('告警内容')
   await expect(pane).toContainText('待派发工单')
   await expect(pane).toContainText('靖江站智能事件处置工单')
-  await expect(pane).toContainText('暂无处置记录')
+  await expect(pane.locator('.sep-operations')).toHaveCount(0)
 
   // 右栏：页签行只留「事件脉络」，右端是 AI 建议、状态与完整意见入口；没有决策栏
   await expect(page.getByRole('tab', { name: '事件脉络', exact: true })).toBeVisible()
@@ -1866,7 +1866,7 @@ test('视觉验收：智能事件详情两栏——左栏事件档案、右栏�
   expect(paneBox.width).toBeGreaterThan(420)
   expect(paneBox.width).toBeLessThan(460)
   const timeline = page.getByRole('region', { name: '事件脉络', exact: true })
-  await expect(timeline.locator('.sev-node-legend')).toContainText('异常开始')
+  await expect(timeline.locator('.sev-node-legend')).toContainText('11:00')
   await expect(timeline.locator('.sev-event')).not.toHaveCount(0)
   const plot = timeline.locator('[aria-label="本站小时趋势"]')
   await expect(plot.locator('.fault-track-heading strong').first()).toHaveText('PM2.5')
