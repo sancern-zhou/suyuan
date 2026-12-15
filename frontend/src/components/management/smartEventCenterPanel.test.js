@@ -345,3 +345,11 @@ test('dispatch dialog submits a platform-defined alarm order type', () => {
   assert.match(source, /platformOrderTypeOptions\.value = detail\.platform_order_types/)
   assert.match(source, /orderType: selectedEvent\.value\?\.platform_order_type \|\| 'InstrumentFault'/)
 })
+
+test('event center panel suppresses the global assistant floating ball', () => {
+  // 对话页的事件详情面板（整页管理面板与右侧 tab）挂载即带工作台同款让位标记，
+  // App.vue 的 :has 规则隐藏全局助手浮球；面板卸载（关闭/切会话）后浮球自动恢复。
+  assert.match(source, /<section ref="rootRef" data-workbench-active class="smart-event-center"/)
+  const app = fs.readFileSync(path.join(import.meta.dirname, '../../App.vue'), 'utf8')
+  assert.match(app, /#app:has\(\[data-workbench-active\]\) > \.assistant-floating-host\s*\{\s*display: none;/)
+})

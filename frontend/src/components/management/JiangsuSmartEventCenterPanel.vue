@@ -1,5 +1,7 @@
 <template>
-  <section ref="rootRef" class="smart-event-center" :class="{ 'detail-mode': viewMode !== 'list', 'workbench-fit': workbenchActive }">
+  <!-- data-workbench-active：与工作台骨架共用 App.vue 的助手浮球让位规则，
+       整页管理面板与对话右侧 tab 打开时全局助手浮球都隐藏，关闭后自动恢复 -->
+  <section ref="rootRef" data-workbench-active class="smart-event-center" :class="{ 'detail-mode': viewMode !== 'list', 'workbench-fit': workbenchActive }">
     <header v-if="!hosted" class="panel-header">
       <div class="panel-title">
         <i class="title-mark"></i>
