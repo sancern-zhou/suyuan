@@ -81,7 +81,7 @@ def test_work_order_review_default_task_uses_custom_mode_and_compact_submit_tool
     assert task.event_type == "jiangsu.fault_work_order.review_requested"
     assert task.execution_mode == "custom"
     assert set(task.tool_names) == {
-        "read_file", "jiangsu_fetch_station_data", "jiangsu_submit_fault_work_order_review",
+        "read_file", "jiangsu_fetch_station_data", "execute_python", "jiangsu_submit_fault_work_order_review",
     }
     assert task.skill_id == "fault-work-order-review"
     assert task.history_learning.enabled is True

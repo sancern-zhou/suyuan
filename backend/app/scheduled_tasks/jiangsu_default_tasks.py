@@ -179,7 +179,9 @@ def build_jiangsu_fault_work_order_review_task() -> ScheduledTask:
         name="江苏故障工单审核",
         description="按省中心工单取证或工作台人工反馈事件研判，提交工作台结果。",
         execution_mode="custom",
-        tool_names=["read_file", "jiangsu_fetch_station_data", SUBMIT_TOOL],
+        # execute_python 用于一次性解析数百 KB 的 review_evidence_pack.json；
+        # 只有 read_file 时上下文预算每次只回约 70 行，120 轮迭代读不完一个真实证据包。
+        tool_names=["read_file", "jiangsu_fetch_station_data", "execute_python", SUBMIT_TOOL],
         skill_id="fault-work-order-review",
         history_learning={"enabled": True, "memory_char_budget": 8000},
         trigger_type=TriggerType.EVENT,
