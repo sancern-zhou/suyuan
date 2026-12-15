@@ -30,12 +30,24 @@ from .session_database import session_engine
 
 logger = structlog.get_logger()
 
-# 有效的语义类型集合
-VALID_MSG_TYPES = {"user", "thought", "tool_use", "tool_result", "final", "todo_reminder"}
+# 有效的语义类型集合。新增运行时公告类型必须在此登记：未登记的类型会被
+# 兜底成 final，恢复会话时当成 AI 回复渲染，还会以 assistant 身份回灌模型
+# （2026-12-14 技能目录公告即因此整份出现在AI回复里）。
+VALID_MSG_TYPES = {
+    "user",
+    "thought",
+    "tool_use",
+    "tool_result",
+    "final",
+    "todo_reminder",
+    "skill_catalog",
+}
 
 # These messages are rendered as conversation turns and must never be reduced
 # to a preview during lightweight history restoration.
-FULL_DISPLAY_CONTENT_MSG_TYPES = {"user", "final"}
+# skill_catalog 必须全量保留：轻量行截断正文会让回放时按行重算的技能目录
+# 指纹失效，下一轮把整份清单重新公告一遍。
+FULL_DISPLAY_CONTENT_MSG_TYPES = {"user", "final", "skill_catalog"}
 
 MESSAGE_METADATA_EXCLUDED_KEYS = {
     "type",
@@ -59,6 +71,7 @@ TYPE_TO_ROLE = {
     "user": "user",
     "tool_result": "user",
     "todo_reminder": "user",
+    "skill_catalog": "user",
     "thought": "assistant",
     "tool_use": "assistant",
     "final": "assistant",
@@ -920,11 +933,45 @@ class SessionRepository:
                 msg_dict.update(metadata_without_id)
         return msg_dict
 
+    @staticmethod
+    def _legacy_row_semantics_mismatch(role: Any, msg_type: Any, content: Any) -> bool:
+        """存量行是否被旧版兜底错归成 final 的运行时公告。
+
+        ``skill_catalog`` 公告早在 2026-12-04 就写进转写，但类型直到
+        2026-12-14 才登记进 ``VALID_MSG_TYPES``；此前落库时被判为未知类型并
+        兜底成 ``final``，恢复会话时整份技能清单被当成 AI 回复渲染，还会以
+        assistant 身份回灌模型。读到这类行时按正文识别并改回公告语义，
+        无需改库，历史会话即刻修正。
+        """
+        if msg_type != "final":
+            return False
+        text = content if isinstance(content, str) else ""
+        if not text:
+            return False
+        from app.agent.skills.listing import CATALOG_HEADING
+
+        return text.lstrip().startswith(CATALOG_HEADING)
+
+    @classmethod
+    def _row_role_and_type(cls, row: Any, content: Any = None) -> tuple:
+        """行的 (role, msg_type)，对存量的错误类型做读取侧归一化。
+
+        ``content`` 用于显式传入该行实际正文：轻量投影的行只有
+        ``display_content`` 投影列，没有 ``content`` 属性。
+        """
+        role, msg_type = row.role, row.msg_type
+        if content is None:
+            content = getattr(row, "content", None)
+        if cls._legacy_row_semantics_mismatch(role, msg_type, content):
+            return TYPE_TO_ROLE["skill_catalog"], "skill_catalog"
+        return role, msg_type
+
     @classmethod
     def _message_row_to_context_dict(cls, row: Any, include_data: bool = True) -> Dict[str, Any]:
+        role, msg_type = cls._row_role_and_type(row)
         message = {
-            "role": row.role,
-            "type": row.msg_type,
+            "role": role,
+            "type": msg_type,
             "content": cls._deserialize_content(row.content),
             "timestamp": row.timestamp.isoformat() if row.timestamp else None,
             "id": f"msg_{row.id}",
@@ -1100,10 +1147,16 @@ class SessionRepository:
         display_content = getattr(row, "display_content", None)
         content_preview = row.content_preview or ""
         has_full_display_content = display_content is not None
+        # 归一化判定按完整正文：display_content 覆盖的正是 user/final/
+        # skill_catalog，缺它时退回预览（预览也以标题开头，足够识别）。
+        role, msg_type = self._row_role_and_type(
+            row,
+            display_content if has_full_display_content else content_preview,
+        )
 
         msg_dict: Dict[str, Any] = {
-            "role": row.role,
-            "type": row.msg_type,
+            "role": role,
+            "type": msg_type,
             "content": display_content if has_full_display_content else content_preview,
             "timestamp": row.timestamp.isoformat() if row.timestamp else None,
             "id": f"msg_{row.id}",
@@ -1118,7 +1171,7 @@ class SessionRepository:
 
         # ✅ 从 content_preview 中提取工具名称（用于前端显示）
         # tool_use 消息的 content 通常包含："调用工具：check_order" 等信息
-        if row.msg_type == "tool_use" and content_preview:
+        if msg_type == "tool_use" and content_preview:
             content = content_preview
             # 尝试从 content 中提取工具名称（兼容多种格式）
             import re
@@ -1132,7 +1185,7 @@ class SessionRepository:
 
         # ✅ 恢复待确认面板：轻量 tool_result 行只提取 human_feedback 子树，
         # 组装成与完整 data 相同的嵌套结构供前端会话恢复重放识别。
-        if row.msg_type == "tool_result":
+        if msg_type == "tool_result":
             human_feedback = getattr(row, "human_feedback", None)
             if isinstance(human_feedback, str):
                 try:
@@ -1160,7 +1213,7 @@ class SessionRepository:
 
         # ✅ 轻量 final 行回填交付所有权（run/资源组关联），供前端把资源组
         # 归属到产生它的回复；缺了则恢复会话不渲染成果卡与内嵌 HTML 报告。
-        if row.msg_type == "final":
+        if msg_type == "final":
             ownership: Dict[str, Any] = {}
             for key in ("run_id", "resource_ids", "resource_group_ids", "resource_run_ids"):
                 value = getattr(row, f"ownership_{key}", None)

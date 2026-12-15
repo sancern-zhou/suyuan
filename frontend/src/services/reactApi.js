@@ -225,7 +225,9 @@ class ReactAgentAPI {
     })
 
     if (!response.ok) {
-      throw new Error(`HTTP error! status: ${response.status}`)
+      const error = new Error(`HTTP error! status: ${response.status}`)
+      error.status = response.status
+      throw error
     }
 
     return await response.json()

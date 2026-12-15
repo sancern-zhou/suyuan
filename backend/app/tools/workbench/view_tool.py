@@ -11,6 +11,7 @@ the runtime injects the actual outcome before the next model call.
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from app.agent.runtime.view_receipts import PendingViewRequest, view_receipt_registry
@@ -23,6 +24,28 @@ MAX_NOTE_CHARS = 500
 
 def _fail(reason: str) -> dict[str, Any]:
     return {"status": "failed", "success": False, "summary": reason}
+
+
+def _node_ids(raw_nodes: list) -> list[str]:
+    """view.nodes 每行是 ``id | 时间戳 | 标题``，可提交的节点编号只取 `` | `` 之前的部分。"""
+    return [str(line).split(" | ", 1)[0] for line in raw_nodes]
+
+
+def _invalid_nodes_message(submitted: Any, raw_nodes: list) -> str:
+    values = submitted if isinstance(submitted, list) else [submitted]
+    shown = "、".join(str(value)[:60] for value in values[:3]) or "空"
+    sample = "、".join(_node_ids(raw_nodes)[:6])
+    tail = " 等。" if len(raw_nodes) > 6 else "。"
+    return (
+        f"节点编号无效（收到：{shown}）。"
+        "请从本轮 work_item.view.nodes 每行第一个 \" | \" 之前的部分选取一至两个节点编号，"
+        f"不要传整行、标题或时间戳。可用编号：{sample}{tail}"
+    )
+
+
+def _window_bounds(view: dict) -> tuple[int, int] | None:
+    numbers = [int(token) for token in re.findall(r"\d{10,}", str(view.get("window") or ""))]
+    return (numbers[0], numbers[1]) if len(numbers) == 2 and numbers[0] < numbers[1] else None
 
 
 def _trusted_identity(context) -> tuple[str, str, str]:
@@ -53,11 +76,11 @@ async def prepare_view_command(context, nodes, note, window) -> dict[str, Any]:
         return _fail("用户已停止跟随，保留文字建议，不能控制视图。")
     nodes = [] if nodes is None else nodes
     raw_nodes = view.get("nodes") or []
-    available = {str(line).split(" | ", 1)[0] for line in raw_nodes}
+    available = set(_node_ids(raw_nodes))
     if not isinstance(nodes, list) or len(nodes) > MAX_NODES or any(
         not isinstance(key, str) or key not in available for key in nodes
     ):
-        return _fail("请从本轮 work_item.view.nodes 选取一至两个节点编号。")
+        return _fail(_invalid_nodes_message(nodes, raw_nodes))
     if window is not None and (
         not isinstance(window, list)
         or len(window) != 2
@@ -65,6 +88,13 @@ async def prepare_view_command(context, nodes, note, window) -> dict[str, Any]:
         or window[0] >= window[1]
     ):
         return _fail("时间窗须为递增的两个毫秒时间戳。")
+    if window is not None:
+        bounds = _window_bounds(view)
+        if bounds and (window[0] < bounds[0] or window[1] > bounds[1]):
+            return _fail(
+                f"时间窗超出可用证据范围（{bounds[0]} 至 {bounds[1]} 毫秒）；"
+                "请改取该范围内的起止毫秒时间戳。"
+            )
     if note is not None and (not isinstance(note, str) or len(note) > MAX_NOTE_CHARS):
         return _fail("意见草稿限 500 字。")
     if not nodes and not window and not (note or "").strip():
@@ -151,14 +181,18 @@ class WorkbenchViewTool(LLMTool):
                             "type": "array",
                             "maxItems": MAX_NODES,
                             "items": {"type": "string"},
-                            "description": "取自本轮 work_item.view.nodes 的节点编号，最多两个",
+                            "description": (
+                                "节点编号列表，最多两个；编号取本轮 work_item.view.nodes 每行"
+                                "第一个 \" | \" 之前的部分（形如 process:248436、chain:recovered:1796784300000），"
+                                "不要传整行、标题或时间戳"
+                            ),
                         },
                         "window": {
                             "type": "array",
                             "items": {"type": "integer"},
                             "minItems": 2,
                             "maxItems": 2,
-                            "description": "视图起止时间戳（毫秒），须在可用证据范围内",
+                            "description": "视图起止时间戳（毫秒），须在 work_item.view.window 范围内且递增",
                         },
                         "note": {
                             "type": "string",
