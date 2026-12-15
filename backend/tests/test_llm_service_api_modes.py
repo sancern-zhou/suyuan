@@ -248,6 +248,42 @@ def test_settings_exposes_scnet_provider_config():
     }
 
 
+def test_llm_service_loads_scnet2_anthropic_config(monkeypatch):
+    monkeypatch.setattr(settings, "llm_provider", "scnet2")
+    monkeypatch.setattr(settings, "scnet2_api_key", "scnet2-key")
+    monkeypatch.setattr(
+        settings,
+        "scnet2_base_url",
+        "https://api.scnet.cn/api/llm/anthropic",
+    )
+    monkeypatch.setattr(settings, "scnet2_model", "DeepSeek-V4.1-Flash")
+    monkeypatch.setattr(settings, "scnet2_api_mode", "anthropic_messages")
+
+    service = LLMService()
+
+    assert service.provider == "scnet2"
+    assert service.api_mode == "anthropic_messages"
+    assert service.api_key == "scnet2-key"
+    assert service.base_url == "https://api.scnet.cn/api/llm/anthropic"
+    assert service.model == "DeepSeek-V4.1-Flash"
+    assert service.anthropic_client is not None
+
+
+def test_settings_exposes_scnet2_provider_config():
+    configured = Settings(
+        llm_provider="scnet2",
+        scnet2_api_key="scnet2-key",
+    ).get_llm_config()
+
+    assert configured == {
+        "provider": "scnet2",
+        "api_key": "scnet2-key",
+        "base_url": "https://api.scnet.cn/api/llm/anthropic",
+        "model": "DeepSeek-V4.1-Flash",
+        "api_mode": "anthropic_messages",
+    }
+
+
 
 
 
@@ -907,10 +943,10 @@ def test_env_example_documents_deepseek_v4_chat_completions():
 
 
 def test_chat_completions_payload_uses_tool_choice_without_prompt_guardrails(monkeypatch):
-    monkeypatch.setattr(settings, "llm_provider", "glm")
-    monkeypatch.setattr(settings, "glm_api_mode", "chat_completions")
-    monkeypatch.setattr(settings, "glm_api_key", "api-key")
-    monkeypatch.setattr(settings, "glm_model", "glm-4.7")
+    monkeypatch.setattr(settings, "llm_provider", "agnes")
+    monkeypatch.setattr(settings, "agnes_api_mode", "chat_completions")
+    monkeypatch.setattr(settings, "agnes_api_key", "api-key")
+    monkeypatch.setattr(settings, "agnes_model", "agnes-2.0-flash")
 
     service = LLMService()
     payload = service._build_chat_completions_payload(
@@ -943,11 +979,11 @@ def test_chat_completions_payload_uses_tool_choice_without_prompt_guardrails(mon
 @pytest.mark.asyncio
 async def test_chat_completions_retries_malformed_tool_arguments_with_named_tool_choice(monkeypatch):
     monkeypatch.setattr(settings, "llm_chat_completions_stream_collect", False)
-    monkeypatch.setattr(settings, "llm_provider", "glm")
-    monkeypatch.setattr(settings, "glm_api_mode", "chat_completions")
-    monkeypatch.setattr(settings, "glm_base_url", "https://open.bigmodel.cn/api/coding/paas/v4")
-    monkeypatch.setattr(settings, "glm_api_key", "api-key")
-    monkeypatch.setattr(settings, "glm_model", "glm-4.7")
+    monkeypatch.setattr(settings, "llm_provider", "agnes")
+    monkeypatch.setattr(settings, "agnes_api_mode", "chat_completions")
+    monkeypatch.setattr(settings, "agnes_base_url", "https://apihub.agnes-ai.com/v1")
+    monkeypatch.setattr(settings, "agnes_api_key", "api-key")
+    monkeypatch.setattr(settings, "agnes_model", "agnes-2.0-flash")
 
     captured_payloads = []
 
@@ -958,7 +994,7 @@ async def test_chat_completions_retries_malformed_tool_arguments_with_named_tool
             return httpx.Response(
                 200,
                 json={
-                    "model": "glm-4.7",
+                    "model": "agnes-2.0-flash",
                     "choices": [
                         {
                             "finish_reason": "tool_calls",
@@ -982,7 +1018,7 @@ async def test_chat_completions_retries_malformed_tool_arguments_with_named_tool
         return httpx.Response(
             200,
             json={
-                "model": "glm-4.7",
+                "model": "agnes-2.0-flash",
                 "choices": [
                     {
                         "finish_reason": "tool_calls",
