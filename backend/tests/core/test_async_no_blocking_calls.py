@@ -292,7 +292,7 @@ def test_async_functions_do_not_call_blocking_io_directly():
     violations = _findings()
     formatted = "\n".join(
         f"  app/{relative}:{lineno} async 内直接调用 {api}"
-        for relative, lineno, api, _ in violations
+        for relative, lineno, api in violations
     )
     assert not violations, (
         "async 代码中存在直接同步阻塞调用（会冻结事件循环，拖慢同进程全部"
@@ -303,6 +303,6 @@ def test_async_functions_do_not_call_blocking_io_directly():
 
 if __name__ == "__main__":
     findings = _findings()
-    for relative, lineno, api, _ in findings:
+    for relative, lineno, api in findings:
         print(f"app/{relative}:{lineno} {api}")
     raise SystemExit(1 if findings else 0)

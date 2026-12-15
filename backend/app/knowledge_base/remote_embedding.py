@@ -269,7 +269,7 @@ def build_llama_index_embedding(
             return self._remote.encode(texts).tolist()
 
         async def _aget_query_embedding(self, query: str) -> list[float]:
-            # encode 是同步 HTTP 调用，放线程池避免阻塞事件循环。
+            # 同步 encode 走 HTTP 调嵌入服务，放线程里避免冻结事件循环。
             return await asyncio.to_thread(self._get_query_embedding, query)
 
         async def _aget_text_embedding(self, text: str) -> list[float]:
