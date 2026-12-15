@@ -68,7 +68,9 @@ class BashTool(LLMTool):
             return self._failure("Missing required parameter: command", "spawn_error", "MISSING_PARAMETER")
 
         command = command.strip()
-        validation = self._validate_command(command)
+        # _validate_command 在非 Windows 上跑 `bash -n` 子进程（timeout 5s），
+        # 必须放线程里，避免冻结事件循环。
+        validation = await asyncio.to_thread(self._validate_command, command)
         if not validation["valid"]:
             self._log_command(command, validation["error"])
             return self._failure(validation["error"], "spawn_error", "COMMAND_NOT_PARSABLE", command=command)
