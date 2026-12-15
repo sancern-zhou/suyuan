@@ -139,7 +139,7 @@ function world() {
         actor: { username: 'system' }, created_at: at(12), details: { node: '现场核查' } }
     ]
   })
-  return { records, decisions: [], feedback: [], dispatch: [], eventFeedback: [], orderQueries: [], smartQueries: [], packRequests: {}, eventRequests: {}, resultQueries: [], sessionRequests: [], resourceRequests: [], analyzeCalls: [], viewReceipts: [], interactionPosts: [], steerCalls: [], steerStatuses: [], analyzeGate: null, deferSteering: false, versionGate: null, sessionSeq: 0 }
+  return { records, decisions: [], feedback: [], dispatch: [], eventFeedback: [], orderQueries: [], smartQueries: [], packRequests: {}, eventRequests: {}, resultQueries: [], sessionRequests: [], resourceRequests: [], analyzeCalls: [], viewReceipts: [], interactionPosts: [], steerCalls: [], steerStatuses: [], emitSteerApplied: false, analyzeGate: null, deferSteering: false, versionGate: null, sessionSeq: 0 }
 }
 
 // 会话消息：用户提问、过程消息（页签不展开）、助手结论。
@@ -730,9 +730,15 @@ async function open(page, { workbench, panel, code, subject, keepDefaultDates = 
       // 才能验证两个工作台、同台新建对话之间的会话隔离。
       state.sessionSeq += 1
       const sessionId = body.session_id || `workbench-conversation-${state.sessionSeq}`
+      // 被接受的运行中补充在收尾前由后端回报 steering_applied，前端据此把挂起的引导标为已应用。
+      const appliedEvent = state.emitSteerApplied && state.steerCalls.length
+        ? `data: ${JSON.stringify({ type: 'steering_applied', data: {
+            session_id: sessionId, messages: [state.lastSteerMessage],
+            input_ids: [state.lastSteerInputId], count: 1 } })}\n\n`
+        : ''
       return route.fulfill({ contentType: 'text/event-stream', body:
         `data: ${JSON.stringify({ type: 'start', data: { session_id: sessionId, mode: body.mode } })}\n\n` +
-        toolEvent + (state.deferSteering
+        toolEvent + appliedEvent + (state.deferSteering
           ? (state.deferSteering = false, `data: ${JSON.stringify({ type: 'steering_deferred', data: {
               inputs: [{ input_id: state.lastSteerInputId, message: state.lastSteerMessage, work_item: state.steerCalls.at(-1)?.work_item || null }] } })}\n\n`)
           : '') +
@@ -2414,6 +2420,7 @@ test('首轮补充遇到 steer 暂未落位（404）时重试，而不是退回�
   gate.promise = new Promise(resolve => { gate.release = resolve })
   state.analyzeGate = gate
   state.steerStatuses = [404, 200]
+  state.emitSteerApplied = true
 
   await ask('第一问：当前结论')
   await expect.poll(() => state.analyzeCalls.length).toBe(1)
