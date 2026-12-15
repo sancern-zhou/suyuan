@@ -32,7 +32,7 @@ def build_parser() -> argparse.ArgumentParser:
     create = map_spec_sub.add_parser("create")
     create_sub = create.add_subparsers(dest="kind", required=True)
     point = create_sub.add_parser("point-layer")
-    point.add_argument("--data-id", required=True)
+    point.add_argument("--file-path", required=True)
     point.add_argument("--layer-id", required=True)
     point.add_argument("--name", required=True)
     point.add_argument("--lon", required=True)
@@ -52,7 +52,7 @@ def run(argv: Sequence[str] | None = None) -> GisctlResult:
     args = build_parser().parse_args(argv)
     if args.family == "map-spec" and args.action == "create" and args.kind == "point-layer":
         program = create_point_layer_program(
-            data_id=args.data_id,
+            file_path=args.file_path,
             layer_id=args.layer_id,
             name=args.name,
             longitude_field=args.lon,
@@ -63,7 +63,7 @@ def run(argv: Sequence[str] | None = None) -> GisctlResult:
         )
         return GisctlResult.from_map_program(
             command="map-spec create point-layer",
-            data_ids=[args.data_id],
+            file_paths=[args.file_path],
             map_program=program.model_dump(),
             summary=f"Created point layer map program {args.layer_id}",
         )
@@ -75,7 +75,7 @@ def run(argv: Sequence[str] | None = None) -> GisctlResult:
         )
         return GisctlResult.from_map_program(
             command="map-spec create set-view",
-            data_ids=[],
+            file_paths=[],
             map_program=program.model_dump(),
             summary=f"Created set-view map program {args.name}",
         )

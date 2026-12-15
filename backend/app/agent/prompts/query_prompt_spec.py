@@ -1,4 +1,5 @@
 from unittest.mock import Mock
+from pathlib import Path
 
 import pytest
 
@@ -9,7 +10,16 @@ from app.agent.prompts.query_prompt import build_query_prompt
 from app.project_config import ProjectConfigError, load_project_context
 from config.settings import settings
 
+# projects/jiangxi 的项目资产（提示词覆盖等）不随本仓库分发（部署机私有），
+# 依赖它的用例在该项目环境外跳过
+_jiangxi_manifest = Path(__file__).resolve().parents[3] / "projects" / "jiangxi" / "project.yaml"
+requires_jiangxi_assets = pytest.mark.skipif(
+    not _jiangxi_manifest.exists(),
+    reason="projects/jiangxi 项目资产不在本工作树（部署机私有），无法验证项目级覆盖",
+)
 
+
+@requires_jiangxi_assets
 def test_jiangxi_query_prompt_is_project_owned_role_policy():
     context = load_project_context("jiangxi")
     prompt = load_project_mode_prompt("query", context)
@@ -85,6 +95,7 @@ def test_query_sub_mode_prompts_default_to_actual_state_data():
         assert "数据源未说明差异原因时不得自行解释" in prompt
 
 
+@requires_jiangxi_assets
 def test_jiangxi_query_system_prompt_uses_exact_project_override(monkeypatch):
     monkeypatch.setattr(settings, "project_id", "jiangxi")
 
@@ -95,6 +106,7 @@ def test_jiangxi_query_system_prompt_uses_exact_project_override(monkeypatch):
     assert "publish_session_file" not in prompt
 
 
+@requires_jiangxi_assets
 def test_jiangxi_query_map_context_does_not_add_gis_instructions(monkeypatch):
     monkeypatch.setattr(settings, "project_id", "jiangxi")
     builder = SimplifiedContextBuilder(Mock(), Mock(), {})
@@ -108,6 +120,7 @@ def test_jiangxi_query_map_context_does_not_add_gis_instructions(monkeypatch):
     assert "map_program" not in mode_policy
 
 
+@requires_jiangxi_assets
 def test_project_prompt_cannot_escape_its_project_directory():
     context = load_project_context("jiangxi")
     context.manifest.backend.mode_prompt_files["query"] = "backend/.env"

@@ -16,6 +16,7 @@ import structlog
 
 from app.config.weather_targets import normalize_city_name, resolve_weather_city_target
 from app.db.repositories.weather_repo import WeatherRepository
+from app.tools.query.query_failure import describe_query_failure
 from app.tools.base.tool_interface import LLMTool, ToolCategory
 from app.utils.data_features_extractor import DataFeaturesExtractor  # 数据特征提取
 from app.utils.data_standardizer import get_data_standardizer  # UDF v2.0 集成
@@ -213,7 +214,7 @@ data_type="era5" 是历史兼容名称，不保证纯ERA5模型；数据来源�
                     status=DataStatus.FAILED,
                     success=False,
                     error=f"不支持的数据类型: {data_type}",
-                    data=[],
+                    data=None,
                     metadata=DataMetadata(
                         data_type=DataType.WEATHER,
                         source="weather_repo"
@@ -228,16 +229,18 @@ data_type="era5" 是历史兼容名称，不保证纯ERA5模型；数据来源�
                 exc_info=True
             )
             from app.schemas.unified import UnifiedData, DataType, DataStatus, DataMetadata
+            # 原始异常可能带账号、连接串或 SQL 文本，只写日志；结果里只给原因类别。
+            reason = describe_query_failure(e)
             result = UnifiedData(
                 status=DataStatus.FAILED,
                 success=False,
-                error=str(e),
-                data=[],
+                error=reason,
+                data=None,
                 metadata=DataMetadata(
                     data_type=DataType.WEATHER,
                     source="weather_repo"
                 ),
-                summary=f"[ERROR] 气象数据查询失败: {str(e)[:50]}"
+                summary=f"[ERROR] 气象数据查询失败（{reason}），本次无法确认是否有记录。"
             ).dict()
             result["error_code"] = "WEATHER_QUERY_FAILED"
             return result
@@ -593,7 +596,8 @@ data_type="era5" 是历史兼容名称，不保证纯ERA5模型；数据来源�
             "warnings": warnings,
             **({"data_complete": True, "record_count": len(combined), "returned_records": len(combined),
                 "data_structure": weather_data_structure(len(combined), len(combined), False)} if data_type == "era5" else {}),
-            "data": combined,
+            # 全部城市未完成查询＝未获得任何结果：data 必须是 null（空数组会冒充"查了没数据"）
+            "data": combined if status != "failed" else None,
             "file_path": saved_file_path,
             "metadata": {
                 "schema_version": "v2.0",
@@ -628,7 +632,7 @@ data_type="era5" 是历史兼容名称，不保证纯ERA5模型；数据来源�
             "status": "failed",
             "success": False,
             "error": error,
-            "data": [],
+            "data": None,
             "file_path": None,
             "metadata": {
                 "schema_version": "v2.0",

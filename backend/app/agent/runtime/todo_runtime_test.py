@@ -39,8 +39,8 @@ def test_todo_only_updates_are_not_business_progress():
     query = _tool_record("query_data", {"date": "2026-12-01"})
     progress, signature = _round_progress([query], None)
     assert progress
-    todo = _tool_record("TodoWrite", {"todos": TODOS})
-    progress, kept = _round_progress([todo, _tool_record("TodoRead")], signature)
+    todo = _tool_record("todo_write", {"todos": TODOS})
+    progress, kept = _round_progress([todo, _tool_record("todo_read")], signature)
     assert not progress and kept == signature
     progress, kept = _round_progress([query, todo], kept)
     assert not progress and kept == signature
@@ -71,14 +71,14 @@ async def test_todo_reminder_is_optional_and_restarts_after_activity(tmp_path, m
     assert await runtime._maybe_todo_reminder(state, history) is None
 
     state.todo_messages_since_activity = TODO_REMINDER_INTERVAL - 1
-    runtime._count_todo_response(state, {"type": "TOOL_CALL", "tool": "TodoWrite"})
+    runtime._count_todo_response(state, {"type": "TOOL_CALL", "tool": "todo_write"})
     assert state.todo_messages_since_activity == 0
     assert await runtime._maybe_todo_reminder(state, history) is None
 
 
 def test_reminder_seed_uses_latest_write_or_reminder():
     answer = {"role": "assistant", "content": "analysis"}
-    write = {"role": "assistant", "content": [{"type": "tool_use", "name": "TodoWrite", "input": {"todos": TODOS}}]}
+    write = {"role": "assistant", "content": [{"type": "tool_use", "name": "todo_write", "input": {"todos": TODOS}}]}
     reminder = {"role": "user", "content": "【系统提醒】计划清单已有一段时间未更新。"}
     assert _todo_messages_since_activity([answer] * 12 + [write, answer]) == 1
     assert _todo_messages_since_activity([answer] * 12 + [reminder, answer, answer]) == 2
@@ -89,7 +89,7 @@ def test_successful_todo_write_projects_complete_snapshot():
     runtime = _runtime()
     state = _state()
     event = runtime.events.tool_result(
-        state, "call-a", {"success": True, "data": {"todos": TODOS}}, False, "TodoWrite"
+        state, "call-a", {"success": True, "data": {"todos": TODOS}}, False, "todo_write"
     )
     assert runtime._todo_update_from_result(state, runtime._with_run_identity(state, event)) == {
         "type": "todo_update",
@@ -107,7 +107,7 @@ def test_successful_todo_write_projects_complete_snapshot():
 
 def test_compressor_keeps_todo_tool_names_and_inputs():
     history = [
-        {"role": "assistant", "content": [{"type": "tool_use", "id": "call-a", "name": "TodoWrite", "input": {"todos": TODOS}}]},
+        {"role": "assistant", "content": [{"type": "tool_use", "id": "call-a", "name": "todo_write", "input": {"todos": TODOS}}]},
         {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "call-a", "content": json.dumps({"success": True, "data": {"todos": TODOS}})}]},
     ]
     assert ContextCompressor(None)._truncate_tool_outputs(history) == history

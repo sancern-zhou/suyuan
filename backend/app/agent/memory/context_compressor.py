@@ -39,6 +39,17 @@ def extract_memory_block(text: str) -> str:
     return match.group(1).strip() if match else ""
 
 
+class CompactionSummaryRejected(ValueError):
+    """摘要没能替代原历史（不比被替换的内容短，或分段超出上限）。
+
+    这不是调用故障：不按错误堆栈告警，历史完整保留后交给调用方的硬下限。
+    """
+
+    def __init__(self, message: str, *, cause: str):
+        super().__init__(message)
+        self.cause = cause
+
+
 class ContextCompressor:
     """上下文压缩器（使用 LLM）"""
 
@@ -99,6 +110,10 @@ The full session history and persisted files remain authoritative.
     MAX_RENDERED_HISTORY_CHARS = 64_000
     COMPACT_SUMMARY_MAX_TOKENS = 8192
     COMPACT_SUMMARY_RETRY_MAX_TOKENS = 16384
+    # 一次压缩最多做几段滚动摘要；超过说明旧历史异常庞大，转保历史的失败路径
+    COMPACT_MAX_SUMMARY_PASSES = 8
+    # 摘要不可用时，较早工具输出（最近几轮之外）的保留上限
+    FALLBACK_TOOL_RESULT_CHARS = 400
 
     def __init__(self, llm_client):
         """
@@ -385,7 +400,12 @@ The full session history and persisted files remain authoritative.
         compacted_count = max(0, len(groups) - len(recent_groups))
         return groups[:compacted_count], recent_groups
 
-    def _render_history_text(self, groups: List[List[Dict[str, Any]]]) -> str:
+    def _render_history_text(
+        self,
+        groups: List[List[Dict[str, Any]]],
+        char_cap: int | None = None,
+    ) -> str:
+        """把轮次渲染成摘要输入。char_cap 限定渲染总长（超出部分截断并标注），不传则完整渲染。"""
         parts = []
         used = 0
         max_chars_per_message = 3000
@@ -397,10 +417,13 @@ The full session history and persisted files remain authoritative.
                 content = self._content_to_text(msg.get("content", ""), max_chars=max_chars_per_message)
                 lines.append(f"{role}/{kind}: {content}")
             rendered = "\n".join(lines)
-            if parts and used + len(rendered) > self.MAX_RENDERED_HISTORY_CHARS:
-                remaining = self.MAX_RENDERED_HISTORY_CHARS - used
+            if char_cap is not None and used + len(rendered) > char_cap:
+                remaining = char_cap - used
                 if remaining > 80:
                     parts.append(rendered[: remaining - 40].rstrip() + "\n...[history truncated]")
+                elif not parts:
+                    # 单条就超出很小的预算时也要留下内容，空历史会让摘要静默丢掉这一段
+                    parts.append(rendered[: max(1, char_cap)] + "\n...[history truncated]")
                 break
             parts.append(rendered)
             used += len(rendered)
@@ -441,63 +464,142 @@ The full session history and persisted files remain authoritative.
             flattened.extend(dict(msg) for msg in group)
         return flattened
 
+    @staticmethod
+    def _count_message_tokens(messages: List[Dict[str, Any]]) -> int:
+        """按上下文预算的同一序列化方式计数（与 _split_recent_groups 一致）。"""
+        return sum(
+            max(1, token_budget_manager.count_tokens(json.dumps(msg, ensure_ascii=False, default=str)))
+            for msg in messages
+        )
+
+    @staticmethod
+    def _is_preserved_history_boundary(msg: Dict[str, Any]) -> bool:
+        metadata = msg.get("metadata")
+        return (
+            msg.get("type") == "system"
+            and isinstance(metadata, dict)
+            and metadata.get("history_preserved") is True
+        )
+
+    def _pin_as_anchor(self, msg: Dict[str, Any]) -> Dict[str, Any]:
+        """给原始任务消息加锚点标签（全文保留，不截断），使硬下限钉住它。
+
+        只对纯文本用户消息生效：工具结果、系统提示、已有锚点原样返回。
+        """
+        if self._message_kind(msg) != "user" or self._is_compact_memory_message(msg):
+            return msg
+        content = msg.get("content")
+        if not isinstance(content, str):
+            return msg
+        text = content.strip()
+        if not text or text.startswith("[系统提示]") or text.startswith(self.ANCHOR_LABEL):
+            return msg
+        pinned = dict(msg)
+        pinned["content"] = self.ANCHOR_PREFIX + text
+        return pinned
+
     def _fallback_compact(
         self,
         messages: List[Dict[str, Any]],
-        anchor_messages: List[Dict[str, Any]],
         original_count: int,
         error: Exception,
     ) -> List[Dict[str, Any]]:
-        prior_memory = [dict(msg) for msg in messages if self._is_compact_memory_message(msg)]
-        new_messages = [msg for msg in messages if not self._is_compact_memory_message(msg)]
-        compacted_groups, recent_groups = self._split_recent_groups(new_messages)
-        recent_messages = self._drop_existing_anchor_messages(
-            self._flatten_groups(recent_groups)
-        )
+        """摘要拿不到时保住历史：一条消息都不丢，只缩短较早的工具输出。
+
+        丢弃式回退会把用户此前给出的约束和已取到的证据一起移出上下文，结果还会
+        持久化，模型无从察觉。这里保留全部消息（压缩记忆原位不动），最近几轮之外
+        的工具输出压到 FALLBACK_TOOL_RESULT_CHARS 以内并保留数据引用；是否仍超限
+        交给调用方的硬下限。
+
+        调用方的硬下限会从最早的消息开始丢，原始任务首当其冲。这里把承载原始任务
+        的那条用户消息就地规范成锚点形态（内容不变，只加锚点标签），使硬下限会钉住
+        它——不再另插一条锚点消息，避免同一段任务在上下文里出现两遍。
+        """
+        new_messages = [
+            msg for msg in messages
+            if not self._is_compact_memory_message(msg)
+            and not self._is_preserved_history_boundary(msg)
+        ]
+        _, recent_groups = self._split_recent_groups(new_messages)
+        recent_count = sum(len(group) for group in recent_groups)
+        shrink_count = len(new_messages) - recent_count
+
+        kept = []
+        index = 0
+        anchor_set = any(self._is_existing_anchor_message(msg) for msg in messages)
+        for msg in messages:
+            if self._is_compact_memory_message(msg):
+                kept.append(msg)
+                continue
+            if self._is_preserved_history_boundary(msg):
+                # 上一次回退留下的提示由新边界替换，不逐次叠加
+                continue
+            if index < shrink_count:
+                prepared = self._truncate_tool_outputs(
+                    [msg], char_limit=self.FALLBACK_TOOL_RESULT_CHARS
+                )
+            else:
+                prepared = [msg]
+            if not anchor_set and prepared:
+                pinned = self._pin_as_anchor(prepared[0])
+                if pinned is not prepared[0]:
+                    prepared = [pinned]
+                    anchor_set = True
+            kept.extend(prepared)
+            index += 1
+
         boundary_msg = self._create_compaction_boundary(
             original_count=original_count,
-            compressed_count=len(prior_memory) + len(anchor_messages) + 1 + len(recent_messages),
+            compressed_count=len(kept),
             compression_type="fallback",
         )
         boundary_msg["content"] = (
-            f"[系统提示] 上下文压缩失败，已保留原始任务锚点和最近消息。错误: {str(error)[:200]}"
+            "[系统提示] 本次上下文压缩未采用摘要，历史已完整保留（较早的工具输出已缩短）。"
+            f"原因: {str(error)[:200]}"
         )
-        return [boundary_msg] + prior_memory + anchor_messages + recent_messages
+        boundary_msg["metadata"]["history_preserved"] = True
+        return [boundary_msg] + kept
 
-    @trajectory_source('compact')
-    async def _harness_compact(
+    def _render_prior_memory_block(self, prior_memory_text: str) -> str:
+        if not prior_memory_text:
+            return ""
+        # 旧记忆与本次新摘要一并受渲染预算约束，各占一半上限
+        kept = self._content_to_text(prior_memory_text, max_chars=self.MAX_RENDERED_HISTORY_CHARS // 2)
+        return f"Previously compressed memory to preserve and refine:\n{kept}\n\n"
+
+    def _take_summary_chunk(
         self,
-        messages_to_compress: List[Dict[str, Any]],
-        protected_messages: List[Dict[str, Any]],
-        anchor_messages: List[Dict[str, Any]],
-        original_count: int,
-        history_target_tokens: int | None = None,
-    ) -> List[Dict[str, Any]]:
-        existing_memory_text, eligible_messages = self._split_existing_compact_memory(messages_to_compress)
-        eligible_messages = self._drop_existing_anchor_messages(eligible_messages)
-        compacted_groups, recent_groups = self._split_recent_groups(eligible_messages, history_target_tokens)
+        groups: List[List[Dict[str, Any]]],
+        char_budget: int,
+    ) -> tuple[List[List[Dict[str, Any]]], List[List[Dict[str, Any]]]]:
+        """从待摘要轮次里取一段：渲染后不超过预算，至少一组。
 
-        if not compacted_groups:
-            logger.info("[ContextCompressor] 没有可摘要的旧轮次，使用确定性裁剪")
-            return self._fallback_compact(
-                messages_to_compress + protected_messages,
-                anchor_messages,
-                original_count,
-                RuntimeError("no older turn groups to summarize"),
-            )
+        按未截断的真实长度度量；一组本身就超预算时单独成段，由摘要调用按预算截断。
+        """
+        chunk = []
+        used = 0
+        while groups:
+            rendered = len(self._render_history_text([groups[0]]))
+            if chunk and used + rendered > char_budget:
+                break
+            chunk.append(groups.pop(0))
+            used += rendered
+        return chunk, groups
 
-        history_text = self._render_history_text(compacted_groups)
-        original_task = self._content_to_text(anchor_messages[0].get("content", ""), max_chars=4000) if anchor_messages else ""
-        prior_memory_block = ""
-        if existing_memory_text:
-            prior_memory_block = (
-                "Previously compressed memory to preserve and refine:\n"
-                f"{self._content_to_text(existing_memory_text, max_chars=12000)}\n\n"
-            )
-
+    async def _summarize_history_chunk(
+        self,
+        original_task: str,
+        prior_block: str,
+        chunk: List[List[Dict[str, Any]]],
+        char_budget: int,
+        pass_index: int,
+        step: Any,
+    ) -> str:
+        """把一段旧轮次并入既有记忆；有界重试后仍无 <memory> 块则抛错。"""
+        history_text = self._render_history_text(chunk, char_cap=char_budget)
         prompt = self.COMPACT_MEMORY_PROMPT.format(
             original_task=original_task,
-            prior_memory_block=prior_memory_block,
+            prior_memory_block=prior_block,
             history_text=history_text,
         )
         max_tokens = int(getattr(settings, "llm_compact_summary_max_tokens", self.COMPACT_SUMMARY_MAX_TOKENS) or self.COMPACT_SUMMARY_MAX_TOKENS)
@@ -509,9 +611,6 @@ The full session history and persisted files remain authoritative.
         summary_text = ""
         response_metadata = {}
         retry_instruction = ""
-        from app.services.context_trajectory import current_context_step
-
-        step = current_context_step()
         attempts = (max_tokens, retry_max_tokens)
         for attempt, token_limit in enumerate(attempts, start=1):
             chat_params = {
@@ -537,9 +636,10 @@ The full session history and persisted files remain authoritative.
                 text_parts = []
                 for block in blocks:
                     if hasattr(block, "text"):
-                        text_parts.append(block.text)
+                        text_parts.append(block.text or "")
                     elif isinstance(block, dict) and block.get("type") == "text":
-                        text_parts.append(block.get("text", ""))
+                        # 网关偶发返回 text 为 null 的文本块，不能让它打断整次压缩
+                        text_parts.append(block.get("text") or "")
                 raw_text = "".join(text_parts).strip()
                 stop_reason = raw.get("stop_reason") if isinstance(raw, dict) else getattr(raw, "stop_reason", None)
                 response_metadata = {
@@ -560,13 +660,21 @@ The full session history and persisted files remain authoritative.
                 else:
                     outcome = "invalid_format"
             if step is not None:
-                step.record("compaction_summary_attempt", attempt=attempt, outcome=outcome, max_tokens=token_limit)
+                step.record(
+                    "compaction_summary_attempt",
+                    attempt=attempt,
+                    outcome=outcome,
+                    max_tokens=token_limit,
+                    pass_index=pass_index,
+                    groups=len(chunk),
+                )
             logger.info(
                 "context_compaction_summary_attempt",
                 attempt=attempt,
                 max_tokens=token_limit,
                 protocol=protocol,
                 outcome=outcome,
+                pass_index=pass_index,
                 valid_memory_block=bool(summary_text),
                 response_metadata=response_metadata,
             )
@@ -589,18 +697,80 @@ The full session history and persisted files remain authoritative.
                 "context compaction summary call missing <memory> block "
                 f"after bounded retry ({failure_kind})"
             )
-        source_tokens = token_budget_manager.count_tokens(history_text)
-        summary_tokens = token_budget_manager.count_tokens(summary_text)
-        if summary_tokens >= source_tokens:
-            logger.warning(
-                "context_compaction_summary_not_smaller",
+        return summary_text
+
+    @trajectory_source('compact')
+    async def _harness_compact(
+        self,
+        messages_to_compress: List[Dict[str, Any]],
+        protected_messages: List[Dict[str, Any]],
+        anchor_messages: List[Dict[str, Any]],
+        original_count: int,
+        history_target_tokens: int | None = None,
+    ) -> List[Dict[str, Any]]:
+        existing_memory_text, eligible_messages = self._split_existing_compact_memory(messages_to_compress)
+        eligible_messages = self._drop_existing_anchor_messages(eligible_messages)
+        compacted_groups, recent_groups = self._split_recent_groups(eligible_messages, history_target_tokens)
+
+        if not compacted_groups:
+            # 没有可摘要的旧轮次：原样返回，是否仍超限由调用方的硬下限决定。
+            logger.info("[ContextCompressor] 没有可摘要的旧轮次，保持原历史")
+            return messages_to_compress + protected_messages
+
+        # 守卫口径：摘要替换的是"既有压缩记忆 + 被摘要的旧轮次"。
+        # 旧实现拿被摘要轮次的截断渲染文本作分母：续跑时那一段很小，而提示词要求把旧
+        # 记忆合并进新摘要，摘要必然不小于它，于是每次续跑都被拒、落入丢弃式回退。
+        replaced_messages = [
+            msg for msg in messages_to_compress if self._is_compact_memory_message(msg)
+        ] + self._flatten_groups(compacted_groups)
+        source_tokens = self._count_message_tokens(replaced_messages)
+        summary_overhead_tokens = self._count_message_tokens([
+            self._create_compact_memory_message(
+                summary_text="",
+                original_count=original_count,
+                compacted_group_count=0,
+                kept_group_count=0,
+            )
+        ])
+        if source_tokens <= summary_overhead_tokens:
+            # 摘要消息自带信封前缀与元数据：被替换的内容不比一份空摘要长时，
+            # 调模型也不可能让历史变短，直接保持原历史。
+            logger.info(
+                "context_compaction_skipped_source_too_small",
                 source_tokens=source_tokens,
-                summary_tokens=summary_tokens,
+                summary_overhead_tokens=summary_overhead_tokens,
                 compacted_group_count=len(compacted_groups),
             )
-            raise ValueError(
-                "context compaction summary did not reduce source token count "
-                f"({summary_tokens} >= {source_tokens})"
+            return messages_to_compress + protected_messages
+
+        original_task = self._content_to_text(anchor_messages[0].get("content", ""), max_chars=4000) if anchor_messages else ""
+        from app.services.context_trajectory import current_context_step
+
+        step = current_context_step()
+
+        # 分段滚动摘要：每一段连同上一段产出的记忆一起送入模型，被摘要的旧轮次全部
+        # 进入摘要，不再有"预截断丢中段、渲染截断丢尾部"这两处静默丢失。
+        summary_text = existing_memory_text
+        remaining_groups = list(compacted_groups)
+        pass_index = 0
+        while remaining_groups:
+            pass_index += 1
+            if pass_index > self.COMPACT_MAX_SUMMARY_PASSES:
+                raise CompactionSummaryRejected(
+                    "context compaction exceeded the bounded summary passes "
+                    f"({self.COMPACT_MAX_SUMMARY_PASSES})",
+                    cause="exceeded_summary_passes",
+                )
+            prior_block = self._render_prior_memory_block(summary_text)
+            char_budget = self.MAX_RENDERED_HISTORY_CHARS - len(prior_block)
+            chunk, remaining_groups = self._take_summary_chunk(remaining_groups, char_budget)
+            summary_text = await self._summarize_history_chunk(
+                original_task=original_task,
+                prior_block=prior_block,
+                chunk=chunk,
+                char_budget=char_budget,
+                pass_index=pass_index,
+                step=step,
             )
 
         compact_memory = self._create_compact_memory_message(
@@ -610,6 +780,20 @@ The full session history and persisted files remain authoritative.
             kept_group_count=len(recent_groups) + (1 if protected_messages else 0),
             existing_memory_text=existing_memory_text,
         )
+        summary_tokens = self._count_message_tokens([compact_memory])
+        if summary_tokens >= source_tokens:
+            logger.warning(
+                "context_compaction_summary_not_smaller",
+                source_tokens=source_tokens,
+                summary_tokens=summary_tokens,
+                compacted_group_count=len(compacted_groups),
+                summary_passes=pass_index,
+            )
+            raise CompactionSummaryRejected(
+                "context compaction summary did not reduce the history it replaces "
+                f"({summary_tokens} >= {source_tokens})",
+                cause="summary_not_smaller",
+            )
 
         recent_messages = self._drop_existing_anchor_messages(
             self._flatten_groups(recent_groups)
@@ -625,6 +809,9 @@ The full session history and persisted files remain authoritative.
             recent_group_count=len(recent_groups),
             protected_count=len(protected_messages),
             summary_length=len(summary_text),
+            summary_passes=pass_index,
+            source_tokens=source_tokens,
+            summary_tokens=summary_tokens,
         )
         return final_messages
 
@@ -646,6 +833,8 @@ The full session history and persisted files remain authoritative.
            - < FULL_COMPRESS_THRESHOLD: 轻量压缩（仅工具输出截断）
            - >= FULL_COMPRESS_THRESHOLD: 全量 LLM 压缩
         4. 添加压缩边界标记（阶段三）
+        5. 摘要不可用或没有让历史变短时，保留完整历史、只缩短较早的工具输出，
+           不丢弃消息（是否仍超限由调用方的硬下限决定）
 
         Args:
             messages: 需要压缩的消息列表
@@ -660,7 +849,9 @@ The full session history and persisted files remain authoritative.
 
         # 记录压缩前的状态
         original_count = len(messages)
-        original_chars = sum(len(json.dumps(m, ensure_ascii=False)) for m in messages)
+        original_chars = sum(
+            len(json.dumps(m, ensure_ascii=False, default=str)) for m in messages
+        )
         logger.info(
             f"[ContextCompressor] 开始压缩，原始消息数: {original_count}，原始字符数: {original_chars}，"
             f"force={force}，force_reason={force_reason or 'none'}"
@@ -706,14 +897,8 @@ The full session history and persisted files remain authoritative.
         else:
             logger.info(f"[ContextCompressor] 消息数 {compressible_count} > {self.FULL_COMPRESS_THRESHOLD}，全量 LLM 压缩")
 
-        # 预截断：LLM 无法处理超大输入，限制发送的消息量
-        MAX_COMPRESS_CHARS = 300_000
-        messages_to_compress = self._pre_truncate_for_compression(messages_to_compress, MAX_COMPRESS_CHARS)
-        if len(messages_to_compress) < compressible_count:
-            logger.warning(
-                f"[ContextCompressor] 预截断: {compressible_count} → {len(messages_to_compress)} 条消息 "
-                f"(原始内容过大，仅压缩最近部分)"
-            )
+        # 待摘要的旧轮次由 _harness_compact 分段滚动摘要，全部进入摘要；
+        # 这里不再预截断（预截断丢掉的中段既不进摘要也不保留）。
 
         # 如果可压缩的消息太少，直接返回
         if len(messages_to_compress) <= 2 and not force:
@@ -729,6 +914,15 @@ The full session history and persisted files remain authoritative.
                 history_target_tokens=history_target_tokens,
             )
 
+        except CompactionSummaryRejected as e:
+            logger.warning(
+                "context_compaction_fallback_history_preserved",
+                cause=e.cause,
+                error=str(e)[:200],
+                original_count=original_count,
+            )
+            return self._fallback_compact(messages, original_count, e)
+
         except Exception as e:
             import traceback
             logger.error(
@@ -740,8 +934,13 @@ The full session history and persisted files remain authoritative.
                 f"llm_client_type={type(self.llm_client).__name__ if self.llm_client else None}"
             )
             logger.debug(f"[ContextCompressor] 压缩失败堆栈:\n{traceback.format_exc()}")
-            logger.warning("[ContextCompressor] 使用 Harness 降级策略，保留任务锚点和最近消息")
-            return self._fallback_compact(messages, anchor_messages, original_count, e)
+            logger.warning(
+                "context_compaction_fallback_history_preserved",
+                cause="summary_unavailable",
+                error_type=type(e).__name__,
+                original_count=original_count,
+            )
+            return self._fallback_compact(messages, original_count, e)
 
     async def compress_messages(
         self,
@@ -773,6 +972,11 @@ The full session history and persisted files remain authoritative.
         """
         from datetime import datetime
 
+        compression_ratio = (
+            round((1 - compressed_count / original_count) * 100, 1)
+            if original_count > 0
+            else 0
+        )
         return {
             "type": "system",
             "role": "user",
@@ -783,7 +987,8 @@ The full session history and persisted files remain authoritative.
                 "compression_type": compression_type,
                 "original_count": original_count,
                 "compressed_count": compressed_count,
-                "compression_ratio": round((1 - compressed_count / original_count) * 100, 1) if original_count > 0 else 0,
+                # 保历史的回退条数会略增，比例按 0 记，不显示负值
+                "compression_ratio": max(0.0, compression_ratio),
                 "compressed_at": datetime.now().isoformat()
             }
         }
@@ -929,38 +1134,11 @@ The full session history and persisted files remain authoritative.
 
         return protected, compressible
 
-    def _pre_truncate_for_compression(
+    def _truncate_tool_outputs(
         self,
         messages: List[Dict[str, Any]],
-        max_chars: int
+        char_limit: int | None = None
     ) -> List[Dict[str, Any]]:
-        """
-        压缩前预截断：确保发给 LLM 的内容不超过其输入上限。
-        策略：保留头部 2 条（初始上下文）+ 尽可能多的尾部最近消息。
-        """
-        total_chars = sum(len(json.dumps(m, ensure_ascii=False)) for m in messages)
-        if total_chars <= max_chars:
-            return messages
-
-        # 头部保留前 2 条
-        head = messages[:2]
-        tail_candidates = messages[2:]
-
-        # 从尾部往前累积，直到接近上限
-        head_chars = sum(len(json.dumps(m, ensure_ascii=False)) for m in head)
-        budget = max_chars - head_chars
-        tail = []
-        accumulated = 0
-        for msg in reversed(tail_candidates):
-            msg_chars = len(json.dumps(msg, ensure_ascii=False))
-            if accumulated + msg_chars > budget:
-                break
-            tail.insert(0, msg)
-            accumulated += msg_chars
-
-        return head + tail
-
-    def _truncate_tool_outputs(self, messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """
         阶段一：在 LLM 压缩前，预截断过长的工具输出
 
@@ -968,6 +1146,9 @@ The full session history and persisted files remain authoritative.
         - observation/tool_result 类型：截断到 MAX_OBSERVATION_CHARS，保留 file_path
         - action/tool_use 类型：保留工具名和关键参数
         - user/final 类型：不处理
+
+        char_limit 不为空时，observation 与 tool_result 一律按该上限截断（保历史的失败路径
+        用来压缩较早的工具输出）。
         """
         import re
 
@@ -1032,7 +1213,9 @@ The full session history and persisted files remain authoritative.
 
             # 处理 observation/tool_result 类型
             if msg_type in ('observation', 'tool_result'):
-                max_chars = self.MAX_TOOL_RESULT_CHARS if msg_type == 'tool_result' else self.MAX_OBSERVATION_CHARS
+                max_chars = char_limit or (
+                    self.MAX_TOOL_RESULT_CHARS if msg_type == 'tool_result' else self.MAX_OBSERVATION_CHARS
+                )
                 truncated_content, changed = truncate_tool_result_blocks(content, max_chars)
                 if changed:
                     if isinstance(truncated_content, str) and content_char_len(content) > max_chars:

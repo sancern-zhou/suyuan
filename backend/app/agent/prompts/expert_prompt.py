@@ -133,7 +133,11 @@ _SUBAGENT_RETURN_RULES = [
 
 
 def _common_rules(tool_guidance: List[str]) -> List[str]:
-    """所有变体共享的骨架段落（工具指引由变体注入）。"""
+    """所有变体共享的骨架段落（工具指引由变体注入，必须拼入最终提示词）。
+
+    2026-12-13 修复：tool_guidance 曾被本函数静默丢弃，气象/常规分析专家
+    的绘图规范与业务图型优先规则从未进入系统提示词。
+    """
     return [
         *_USER_SCENARIO_RULES,
         *_POLLUTION_INVESTIGATION_FRAMEWORK,
@@ -143,6 +147,7 @@ def _common_rules(tool_guidance: List[str]) -> List[str]:
         *_SUBAGENT_RETURN_RULES,
         *_OUTPUT_RULES,
         *_SAFETY_RULES,
+        *tool_guidance,
     ]
 
 

@@ -46,6 +46,13 @@ if TYPE_CHECKING:
 logger = structlog.get_logger()
 
 HUMAN_FEEDBACK_DETAILS_MARKER = "本次反馈明细（请据此总结经验）："
+# 历史与现行人类反馈路由使用过的明细标记。解析端同时接受，避免出现"提示词
+# 写了一种、解析只认另一种"导致学习目标永远解析失败、只能回退到默认模式。
+HUMAN_FEEDBACK_DETAILS_MARKER_ALIASES = (
+    HUMAN_FEEDBACK_DETAILS_MARKER,
+    "本次反馈明细（判定对象以 report_input 中对应条目为准）：",
+    "本次反馈明细：",
+)
 MEMORY_CONSOLIDATION_BATCH_SIZE = 10
 # 触发门槛保持 50：实测 35 个有整合的会话里 21 个（60%）落在 50—99 条区间，
 # 含定时审核、ops、query 等业务会话；门槛提到 100 会让这些会话完全不再整合，
@@ -90,10 +97,16 @@ def _human_feedback_learning_mode(user_query: str, fallback: str) -> str:
     text = str(user_query or "")
     if not _is_human_feedback_resume(text):
         return fallback
-    marker_index = text.find(HUMAN_FEEDBACK_DETAILS_MARKER)
+    marker_index = -1
+    marker_length = 0
+    for marker in HUMAN_FEEDBACK_DETAILS_MARKER_ALIASES:
+        candidate = text.find(marker)
+        if candidate >= 0:
+            marker_index, marker_length = candidate, len(marker)
+            break
     if marker_index < 0:
         return fallback
-    payload_text = text[marker_index + len(HUMAN_FEEDBACK_DETAILS_MARKER):].lstrip()
+    payload_text = text[marker_index + marker_length:].lstrip()
     try:
         payload, _end = json.JSONDecoder().raw_decode(payload_text)
     except (TypeError, ValueError, json.JSONDecodeError):

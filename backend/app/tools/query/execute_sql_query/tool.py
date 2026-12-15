@@ -19,6 +19,7 @@ from app.agent.context.data_shape import (
     infer_column_types,
     shape_summary_suffix,
 )
+from app.tools.query.query_failure import describe_query_failure
 from app.utils.sql_validator import SQLValidator
 
 if TYPE_CHECKING:
@@ -982,7 +983,7 @@ class BaseSQLQueryTool(LLMTool):
                 "success": False,
                 "data": None,
                 "metadata": {"tool_name": self.tool_name, "database": database},
-                "summary": f"数据库 {database} 查询失败，本次无法确认是否有匹配记录。"
+                "summary": f"数据库 {database} 查询失败（{describe_query_failure(e)}），本次无法确认是否有匹配记录。"
             }
 
     def _sanitize_limit_for_sqlserver(self, sql: str, limit: int) -> str:

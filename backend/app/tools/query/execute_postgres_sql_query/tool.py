@@ -15,6 +15,7 @@ from app.db.database import engine
 from app.db.sound_database import sound_engine
 from app.db.weather_database import weather_engine
 from app.tools.base.tool_interface import LLMTool, ToolCategory
+from app.tools.query.query_failure import describe_query_failure
 from app.utils.sql_validator import SQLValidator
 
 if TYPE_CHECKING:
@@ -401,13 +402,16 @@ class ExecutePostgresSQLQueryTool(LLMTool):
                 error=str(exc),
             )
             hint = _cross_backend_table_hint(lookup)
-            hint_suffix = f" {hint}" if hint else ""
             return {
                 "status": "failed",
                 "success": False,
                 "data": None,
                 "metadata": {"tool_name": self.name, "database": target_db, "table": lookup},
-                "summary": f"查询表结构失败: {exc}{hint_suffix}",
+                "summary": (
+                    f"数据库 {target_db} 表 {lookup} 的结构查询失败"
+                    f"（{describe_query_failure(exc)}），本次无法确认表结构。"
+                    + (f" {hint}" if hint else "")
+                ),
             }
 
         if not columns:
@@ -523,7 +527,6 @@ class ExecutePostgresSQLQueryTool(LLMTool):
                 "status": "failed",
                 "success": False,
                 "data": None,
-                "metadata": {"tool_name": self.name, "database": database},
                 "summary": f"SQL 验证失败: {error}。字段不确定时请先调用 describe_table。",
             }
         if re.search(r"\bpassword\b", normalized_sql, re.IGNORECASE):
@@ -531,7 +534,6 @@ class ExecutePostgresSQLQueryTool(LLMTool):
                 "status": "failed",
                 "success": False,
                 "data": None,
-                "metadata": {"tool_name": self.name, "database": database},
                 "summary": "不允许查询 password 等凭据字段。",
             }
 
@@ -593,7 +595,10 @@ class ExecutePostgresSQLQueryTool(LLMTool):
                 "success": False,
                 "data": None,
                 "metadata": {"tool_name": self.name, "database": target_db},
-                "summary": f"数据库 {target_db} 查询失败，本次无法确认是否有匹配记录。{hint}",
+                "summary": (
+                    f"数据库 {target_db} 查询失败（{describe_query_failure(exc)}），本次无法确认是否有匹配记录。"
+                    + (f" {hint}" if hint else "")
+                ),
             }
 
         data_shape = await self._build_data_shape(

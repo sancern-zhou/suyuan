@@ -29,11 +29,10 @@ def test_prompt_builder():
     print(expert_prompt[:200])
     print(f"\n提示词长度: {len(expert_prompt)} 字符")
 
-    # 许昌助手是综合协调者：可直接执行监测分析，也保留委派子 Agent 的能力。
-    assert "call_sub_agent" in assistant_prompt, "助手协调者 prompt 应保留 call_sub_agent"
-    delegation_contract = build_react_system_prompt("assistant")
-    assert "target_mode" in delegation_contract, "助手 prompt 缺少委派契约"
-    assert "TodoWrite" not in expert_prompt, "Expert prompt 不应依赖任务管理工具"
+    # 现行架构（657b2c65 甲方模式归一）：assistant 即协调者，承担委派与 DAG 编排，
+    # social 不再是独立模式（旧叶子/协调者二分已废弃）。
+    assert "call_sub_agent" in assistant_prompt, "assistant（协调者）prompt 应保留委派契约"
+    assert "todo_write" not in expert_prompt, "Expert prompt 不应依赖任务管理工具"
     print("\n[OK] 提示词构建器测试通过")
 
 
@@ -55,16 +54,17 @@ def test_tool_registry():
     for tool_name, description in list(expert_tools.items())[:5]:
         print(f"  - {tool_name}: {description[:50]}...")
 
-    # 许昌助手是综合协调者：可直接执行监测分析，也保留委派子 Agent 的能力。
-    assert "call_sub_agent" in assistant_tools, "助手协调者模式应保留 call_sub_agent"
+    # 验证模式工具边界：assistant 作为协调者同时持有委派与 DAG 编排能力
+    assert "call_sub_agent" in assistant_tools, "assistant（协调者）应开放委派"
+    assert "run_agent_workflow" in assistant_tools, "assistant（协调者）应开放 DAG 编排"
     # 项目接管可为 expert/query 配置委派工具（子模式白名单由 delegation.py 约束），
     # 但不得把任务管理/未注册工具带进注册表。
-    assert "TodoWrite" not in expert_tools, "Expert 模式不应暴露 TodoWrite"
+    assert "todo_write" not in expert_tools, "Expert 模式不应暴露 todo_write"
     assert "calculate_pmf" not in expert_tools, "Expert 模式不应暴露未注册的 calculate_pmf"
     assert "calculate_obm_ofp" not in expert_tools, "Expert 模式不应暴露未注册的 calculate_obm_ofp"
 
     query_tools = get_tools_by_mode("query")
-    assert "TodoWrite" not in query_tools, "Query 模式不应暴露 TodoWrite"
+    assert "todo_write" not in query_tools, "Query 模式不应暴露 todo_write"
     print("\n[OK] 工具注册表测试通过")
 
 

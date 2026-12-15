@@ -60,7 +60,9 @@ def test_repeated_session_file_analysis_gets_wrapup_hint(tmp_path):
         data_manager=SimpleNamespace(memory=SimpleNamespace(session=SimpleNamespace(data_dir=session_dir)))
     )
     tool = module.ExecutePythonTool()
-    code = f"rows=json.load(open('{data_file}'))\nprint(len(rows))"
+    # 用 repr() 生成带转义的路径字面量：Windows 反斜杠直接插入会被
+    # ast.parse 当作转义序列（\U 等）而抛 SyntaxError
+    code = f"rows=json.load(open({str(data_file)!r}))\nprint(len(rows))"
     assert tool._session_file_repeat_hint(context, code) == ""
     assert tool._session_file_repeat_hint(context, code) == ""
     hint = tool._session_file_repeat_hint(context, code)

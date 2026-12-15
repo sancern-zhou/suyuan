@@ -7,6 +7,7 @@ from fastapi import FastAPI
 
 from app.auth.middleware import GatewayAuthenticationMiddleware
 from app.auth.share_access import (
+    RESOURCE_PREVIEW_TICKET_PATH_SEGMENT,
     ShareAccessService,
     external_api_path,
     resource_preview_identity,
@@ -72,10 +73,10 @@ async def test_preview_ticket_permits_only_bound_resource_subtree():
             f"/api/sessions/session-1/resources/resource-1/content/assets/chart.png?preview_ticket={grant}",
         )
         inherited = await client.get(
-            f"/api/sessions/session-1/resources/resource-1/content/_preview/{grant}/assets/chart.png",
+            f"/api/sessions/session-1/resources/resource-1/content/{RESOURCE_PREVIEW_TICKET_PATH_SEGMENT}/{grant}/assets/chart.png",
         )
         cross_resource = await client.get(
-            f"/api/sessions/session-1/resources/resource-2/content/_preview/{grant}/assets/chart.png",
+            f"/api/sessions/session-1/resources/resource-2/content/{RESOURCE_PREVIEW_TICKET_PATH_SEGMENT}/{grant}/assets/chart.png",
         )
         altered = await client.get(
             f"/api/sessions/session-1/resources/resource-1/content/assets/chart.png?preview_ticket={grant}x",

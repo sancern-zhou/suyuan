@@ -62,6 +62,8 @@ export function createProjectConfig(value) {
     features,
     agentModeIds,
     defaultAgentMode,
+    workbenchModes: Object.freeze([...(value.frontend.workbenchModes || [])]),
+    steerableFollowupModes: Object.freeze([...(value.frontend.steerableFollowupModes || [])]),
     agentModeOverrides,
     agentSceneOverrides,
     agentPlatformLayout: value.frontend.agentPlatformLayout || 'scenes',
@@ -94,6 +96,7 @@ const injected = typeof __SUYUAN_PROJECT_CONFIG__ === 'undefined'
         agentPlatformLayout: 'scenes',
         agentScenes: [],
         sidebarAgentModes: ['query'],
+        workbenchModes: [],
         platformGuide: null
       }
     }

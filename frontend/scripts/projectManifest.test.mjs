@@ -23,6 +23,8 @@ test('default project enables core and legacy', () => {
     features: {},
     agentModes: ['assistant', 'ppt', 'expert', 'query', 'report', 'board', 'ops'],
     defaultAgentMode: 'assistant',
+    workbenchModes: [],
+    steerableFollowupModes: [],
     agentModeOverrides: {},
     agentSceneOverrides: {},
     agentPlatformLayout: 'scenes',
@@ -191,4 +193,21 @@ test('agent scene override name and description must be non-empty strings', () =
     () => loadProjectBuildConfig({ projectId: 'demo', repoRoot: tempRoot }),
     /agent_scene_overrides\.office\.name must be a non-empty string/
   )
+})
+
+test('private workbench modes require a binding, tools and prompt', () => {
+  const root = resolve(import.meta.dirname, '../../../tmp/opencode/manifest-workbench')
+  mkdirSync(resolve(root, 'projects/demo'), { recursive: true })
+  mkdirSync(resolve(root, 'modules'), { recursive: true })
+  const yaml = resolve(root, 'projects/demo/project.yaml')
+  const base = [
+    'schema_version: 1', 'project: demo', 'frontend:', '  agent_modes: [query, review_chat]',
+    'backend:', '  admin_workbench_modes: {review_chat: {workbench_id: demo, kind: order}}',
+    '  agent_mode_tools: {review_chat: [read_file]}'
+  ]
+  const load = () => loadProjectBuildConfig({ projectId: 'demo', repoRoot: root })
+  writeFileSync(yaml, base.join('\n'))
+  assert.throws(load, /unknown agent mode/)
+  writeFileSync(yaml, [...base, '  mode_prompt_files: {review_chat: review.md}'].join('\n'))
+  assert.deepEqual(load().frontend.agentModes, ['query', 'review_chat'])
 })

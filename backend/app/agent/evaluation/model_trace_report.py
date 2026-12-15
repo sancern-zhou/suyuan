@@ -35,7 +35,9 @@ from typing import Any
 
 from app.services.model_trajectory import ModelTrajectoryStore
 
-REPORT_VERSION = "2"
+REPORT_VERSION = "3"
+_MAX_STATUS_PAYLOAD_CHARS = 65_536
+_RESULT_STATUSES = {"success", "empty", "partial", "failed", "created"}
 _MAX_TOOL_INPUT_HEAD = 600
 # Error envelopes put long metadata before "summary"; a short head hides the cause.
 _MAX_ERROR_HEAD = 2000
@@ -97,6 +99,22 @@ class ToolCallRow:
     is_error: bool | None
     error_head: str
     started_at: str | None
+    result_status: str | None = None
+
+
+def _result_status(content: Any) -> str | None:
+    if isinstance(content, str):
+        if len(content) > _MAX_STATUS_PAYLOAD_CHARS or not content.lstrip().startswith("{"):
+            return None
+        try:
+            content = json.loads(content)
+        except (ValueError, RecursionError):
+            return None
+    if isinstance(content, dict):
+        status = content.get("status")
+        if isinstance(status, str) and status in _RESULT_STATUSES:
+            return status
+    return None
 
 
 def _text_length(content: Any) -> int:
@@ -242,6 +260,7 @@ def _scan_record(
 
     tool_results: dict[str, int] = {}
     error_heads: dict[str, str] = {}
+    result_statuses: dict[str, str] = {}
 
     def take_result(call_id: str, content: Any, is_error: bool) -> None:
         size = 0
@@ -257,6 +276,11 @@ def _scan_record(
         row.tool_result_n += 1
         if call_id:
             tool_results[call_id] = size
+            status = _result_status(content)
+            if status is not None:
+                previous = result_statuses.setdefault(call_id, status)
+                if previous != status:
+                    result_statuses[call_id] = "conflicting"
         if not is_error:
             return
         row.tool_result_errors += 1
@@ -320,20 +344,27 @@ def _scan_record(
 
     for call_id, size in tool_results.items():
         tool = tools.get(call_id)
+        status = result_statuses.get(call_id)
         if tool is None:
             if keep_orphans:
                 # No scanned record issued it (unreadable or inherited history): keep the outcome.
                 tools[call_id] = ToolCallRow(
                     tool="unknown", call_id=call_id, session_id=session_id, run_id=run_id,
                     input_key=None, input_head=None, result_chars=size,
-                    is_error=True if call_id in error_heads else None,
+                    is_error=call_id in error_heads,
                     error_head=error_heads.get(call_id, ""), started_at=started_at,
+                    result_status=status,
                 )
             continue
         head = error_heads.get(call_id)
-        if head and len(head) > len(tool.error_head):
-            # Every later request resends the result; compaction may have shortened it.
-            tool.is_error, tool.error_head = True, head
+        if head is not None:
+            tool.is_error = True
+            if len(head) > len(tool.error_head):
+                tool.error_head = head
+        if status is not None:
+            tool.result_status = (
+                "conflicting" if tool.result_status not in (None, status) else status
+            )
         if tool.result_chars is None or size > tool.result_chars:
             tool.result_chars = size
             if tool.is_error is None:
@@ -424,11 +455,15 @@ def summarize(
     composition_total = sum(composition.values()) or 1
 
     tool_outcome: dict[str, dict] = defaultdict(lambda: {"calls": 0, "errors": 0, "without_result": 0})
+    result_outcome: dict[str, dict] = defaultdict(lambda: {"calls": 0, "error_flags": 0})
     for tool in tools.values():
         cell = tool_outcome[tool.tool]
         cell["calls"] += 1
         cell["errors"] += int(bool(tool.is_error))
         cell["without_result"] += int(tool.is_error is None)
+        status = tool.result_status or ("missing" if tool.result_chars is None else "unknown")
+        result_outcome[status]["calls"] += 1
+        result_outcome[status]["error_flags"] += int(tool.is_error is True)
     for cell in tool_outcome.values():
         cell["error_rate"] = round(cell["errors"] / cell["calls"], 4) if cell["calls"] else 0.0
 
@@ -528,6 +563,7 @@ def summarize(
                 sum(cell["errors"] for cell in tool_outcome.values()) / max(1, len(tools)), 4
             ),
             "by_tool": dict(sorted(tool_outcome.items(), key=lambda item: (-item[1]["errors"], -item[1]["calls"]))),
+            "by_result_status": dict(sorted(result_outcome.items())),
             "failure_causes": failure_causes,
             "repeated_calls": {
                 "redundant_total": sum(repeats.values()),

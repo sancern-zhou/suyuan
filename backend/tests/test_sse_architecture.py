@@ -7,6 +7,8 @@ SSE_ROUTES = {
     Path("api/knowledge_qa.py"),
     Path("api/report_generation.py"),
     Path("api/expert_deliberation.py"),
+    # App 端会话流（/api/social/app/chat/stream、/chat/runs/{id}/events）
+    Path("api/social_app_routes.py"),
 }
 
 
@@ -46,5 +48,9 @@ def test_application_has_no_raw_sse_streaming_responses():
 def test_every_current_sse_route_uses_the_system_factory():
     for relative_path in SSE_ROUTES:
         source = (APP_ROOT / relative_path).read_text(encoding="utf-8")
-        assert "from app.core.sse import create_sse_response" in source
-        assert "create_sse_response(" in source
+        # 统一入口两种等价形态：直接调用工厂，或转发到已走工厂的 agent 流
+        assert (
+            "from app.core.sse import create_sse_response" in source
+            or "from app.api.agent import AgentAnalyzeRequest, analyze_stream" in source
+        ), relative_path
+        assert "create_sse_response(" in source or "analyze_stream(" in source, relative_path

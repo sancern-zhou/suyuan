@@ -38,7 +38,8 @@ def test_function_schema():
     # 检查新参数是否存在
     properties = schema["parameters"].get("properties", {})
     assert "goal" in properties, "应该包含 goal 参数"
-    assert "context" in properties, "应该包含 context 参数"
+    assert "context" not in properties
+    assert "context_str" in properties
     assert "workspace_path" in properties, "应该包含 workspace_path 参数"
     assert properties["skill_ids"]["maxItems"] == 1, "skill_ids 应限制为单个技能"
 

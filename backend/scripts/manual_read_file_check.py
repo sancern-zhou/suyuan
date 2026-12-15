@@ -1,5 +1,10 @@
 """
-测试 read_file 工具功能
+read_file 工具手工检查脚本
+
+曾在 tests/ 下作为无断言诊断用例存在（全 print、返回布尔、引用已删除的
+result['status'] 键）。read_file 的行为已由 test_read_file_docx_pagination /
+test_read_file_dedup_and_visibility / test_read_file_limits 等专项测试覆盖，
+本脚本保留用于人工核查端到端读取（文本/图片/大文件）。
 """
 import asyncio
 import sys
@@ -36,7 +41,7 @@ async def test_read_text_file():
         encoding="utf-8"
     )
 
-    print(f"\n状态: {result['status']}")
+    print(f"\n状态: {'成功' if result.get('success') else '失败'}")
     print(f"成功: {result['success']}")
     print(f"摘要: {result.get('summary', 'N/A')}")
 
@@ -82,7 +87,7 @@ async def test_read_nonexistent_file():
         path="nonexistent_file.txt"
     )
 
-    print(f"\n状态: {result['status']}")
+    print(f"\n状态: {'成功' if result.get('success') else '失败'}")
     print(f"成功: {result['success']}")
     print(f"摘要: {result.get('summary', 'N/A')}")
 
@@ -131,7 +136,7 @@ async def test_read_image_file():
         auto_analyze=False
     )
 
-    print(f"状态: {result['status']}")
+    print(f"状态: {'成功' if result.get('success') else '失败'}")
     print(f"摘要: {result.get('summary', 'N/A')}")
 
     if result.get('success'):
@@ -157,7 +162,7 @@ async def test_read_image_file():
         analysis_type="describe"
     )
 
-    print(f"状态: {result['status']}")
+    print(f"状态: {'成功' if result.get('success') else '失败'}")
     print(f"摘要: {result.get('summary', 'N/A')}")
 
     if result.get('success'):
@@ -213,7 +218,7 @@ async def test_read_large_file():
         encoding="utf-8"
     )
 
-    print(f"\n状态: {result['status']}")
+    print(f"\n状态: {'成功' if result.get('success') else '失败'}")
     print(f"摘要: {result.get('summary', 'N/A')}")
 
     if result.get('success'):

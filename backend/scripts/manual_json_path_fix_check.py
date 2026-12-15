@@ -1,11 +1,18 @@
 """
-测试LLM响应解析器的Windows路径修复功能
+LLM响应解析器 Windows 路径 JSON 手工检查脚本
+
+历史背景：解析器曾有专门的 Windows 路径预处理（_preprocess_content），
+后已移除；现在只做中文标点预处理（_preprocess_llm_output），未转义路径
+交给 json-repair 兜底。本脚本保留当时的真实失败案例，用于手工核查
+parse() 全链路对这类输出的行为。曾在 tests/ 下作为无断言用例存在，
+因 pytest 收集它没有价值且会连累同批用例的报告，移入 scripts/。
 """
 import sys
 import os
 
-# 设置UTF-8编码输出
-if sys.platform == 'win32':
+# 仅脚本直跑时切 UTF-8 输出；pytest 导入时重包 sys.stdout 会替换掉 pytest 的
+# 捕获流（旧包装器被回收时连带关闭底层缓冲），导致整批测试 INTERNALERROR
+if __name__ == "__main__" and sys.platform == 'win32':
     import io
     sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8')
 
@@ -14,7 +21,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 from app.utils.llm_response_parser import LLMResponseParser
 
 def test_windows_path_fixing():
-    """测试Windows路径修复"""
+    """手工核查未转义/已转义/无路径三类 JSON 的 parse() 行为"""
     parser = LLMResponseParser()
 
     # 测试用例1：包含未转义的Windows路径
@@ -38,7 +45,7 @@ def test_windows_path_fixing():
 
     # 先测试预处理功能
     print("\n1. 测试预处理功能:")
-    fixed = parser._preprocess_content(test_case_1)
+    fixed = parser._preprocess_llm_output(test_case_1)
     print(f"原始内容长度: {len(test_case_1)}")
     print(f"修复后长度: {len(fixed)}")
     print(f"内容是否变化: {fixed != test_case_1}")
@@ -91,7 +98,7 @@ def test_windows_path_fixing():
     print("测试用例2: 已正确转义的路径（应该保持不变）")
     print("="*80)
 
-    fixed2 = parser._preprocess_content(test_case_2)
+    fixed2 = parser._preprocess_llm_output(test_case_2)
     result2 = parser.parse(test_case_2)
 
     print(f"预处理改变内容: {fixed2 != test_case_2}")
@@ -116,7 +123,7 @@ def test_windows_path_fixing():
     print("测试用例3: 无路径的普通JSON")
     print("="*80)
 
-    fixed3 = parser._preprocess_content(test_case_3)
+    fixed3 = parser._preprocess_llm_output(test_case_3)
     result3 = parser.parse(test_case_3)
 
     print(f"预处理改变内容: {fixed3 != test_case_3}")

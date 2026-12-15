@@ -1,5 +1,6 @@
 """Security regression tests for the 2026-08 hardening sweep."""
 
+import os
 from types import SimpleNamespace
 
 import pytest
@@ -171,6 +172,10 @@ def test_internal_identity_rejects_tampered_envelope():
 # ---------- bash tool delegates command policy to the shell sandbox ----------
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="Windows 无 python 可执行别名（仅有 py/conda 环境），该命令策略用例按 POSIX 环境验证",
+)
 @pytest.mark.asyncio
 async def test_bash_tool_allows_python_inline_code_in_sandbox():
     tool = BashTool()

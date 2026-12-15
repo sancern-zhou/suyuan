@@ -76,3 +76,102 @@ def test_case_library_mode_follows_the_run_scope():
         SimpleNamespace(memory_scope=MemoryScope("assistant", "user-a"), runtime_mode="assistant")
     ) is None
     assert case_library_mode(None) is None
+
+
+def test_record_rejects_process_titles_without_writing(tmp_path, monkeypatch):
+    library = AgentCaseLibrary("ops", base_dir=tmp_path / "ops")
+    monkeypatch.setattr(tool_module, "AgentCaseLibrary", lambda mode: library)
+    tool = tool_module.AgentCaseLibraryTool()
+    context = SimpleNamespace(runtime_mode="ops")
+
+    result = asyncio.run(tool.execute(
+        action="record",
+        scenario="ops_work_order_audit",
+        title="本周审核完成与报告定稿",
+        user_feedback="用户确认继续出报告",
+        lesson="重读条数、重新统计、不重复追问",
+        context=context,
+    ))
+
+    assert result["success"] is False
+    assert result["error"] == "process_title"
+    assert "判定对象" in result["result"]
+    assert library.count() == 0
+
+
+def test_record_requires_user_feedback_or_explicit_absence(tmp_path, monkeypatch):
+    library = AgentCaseLibrary("ops", base_dir=tmp_path / "ops")
+    monkeypatch.setattr(tool_module, "AgentCaseLibrary", lambda mode: library)
+    tool = tool_module.AgentCaseLibraryTool()
+    context = SimpleNamespace(runtime_mode="ops")
+
+    rejected = asyncio.run(tool.execute(
+        action="record",
+        scenario="ops_work_order_audit",
+        title="组分网巡检单环境温湿度为空的判定",
+        lesson="湿度校准读数缺失时按待核验处理",
+        context=context,
+    ))
+    assert rejected["error"] == "missing_user_feedback"
+
+    accepted = asyncio.run(tool.execute(
+        action="record",
+        scenario="ops_work_order_audit",
+        title="组分网巡检单环境温湿度为空的判定",
+        user_feedback="无补充说明",
+        lesson="湿度校准读数缺失时按待核验处理",
+        context=context,
+    ))
+    assert accepted["success"] is True
+    assert library.count() == 1
+
+
+def test_record_rejects_duplicate_title_and_points_to_existing(tmp_path, monkeypatch):
+    library = AgentCaseLibrary("ops", base_dir=tmp_path / "ops")
+    monkeypatch.setattr(tool_module, "AgentCaseLibrary", lambda mode: library)
+    tool = tool_module.AgentCaseLibraryTool()
+    context = SimpleNamespace(runtime_mode="ops")
+
+    first = asyncio.run(tool.execute(
+        action="record",
+        scenario="ops_work_order_audit",
+        title="METONE 无采样管温度检查项的判定",
+        user_feedback="用户确认排除",
+        lesson="同型号且表单字段不适用时不要列入正式问题清单",
+        context=context,
+    ))
+    again = asyncio.run(tool.execute(
+        action="record",
+        scenario="ops_work_order_audit",
+        title="METONE无采样管温度检查项的判定",
+        user_feedback="用户再次确认排除",
+        lesson="同型号且表单字段不适用时不要列入正式问题清单",
+        context=context,
+    ))
+
+    assert first["success"] is True
+    assert again["success"] is False
+    assert again["error"] == "duplicate_case"
+    assert "METONE 无采样管温度检查项的判定" in again["result"]
+    assert library.count() == 1
+
+
+def test_custom_run_uses_caller_bound_case_library_mode():
+    """custom 定时任务续跑没有自己的业务模式：按调用方绑定的目标写入。"""
+    from app.tools.utility.agent_case_library_tool import case_library_mode
+
+    bound = SimpleNamespace(
+        runtime_mode="custom",
+        runtime_metadata={"case_library_mode": "ops"},
+    )
+    unbound = SimpleNamespace(runtime_mode="custom", runtime_metadata={})
+    unsafe = SimpleNamespace(
+        runtime_mode="custom",
+        runtime_metadata={"case_library_mode": "assistant"},
+    )
+
+    assert case_library_mode(bound) == "ops"
+    # 未绑定时保持历史行为，不静默改写目标
+    assert case_library_mode(unbound) == "custom"
+    # 用户隔离目标不得成为案例库目标
+    assert case_library_mode(unsafe) == "custom"

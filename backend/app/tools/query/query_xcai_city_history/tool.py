@@ -181,7 +181,9 @@ class QueryXcAiCityHistoryTool(LLMTool):
             }
             table_name = table_map.get(data_type)
             if not table_name:
-                raise ValueError(f"不支持的数据类型: {data_type}")
+                raise ValueError(
+                    f"不支持的数据类型: {data_type}，合法值 hour（小时）/ day（日）"
+                )
 
             # Step 2: 执行SQL查询
             raw_records = await asyncio.to_thread(

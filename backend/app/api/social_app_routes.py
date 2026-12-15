@@ -22,7 +22,11 @@ from urllib.parse import quote
 import structlog
 from aiohttp import WSMsgType
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse
+
+from sse_starlette import EventSourceResponse
+
+from app.core.sse import create_sse_response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -1720,14 +1724,13 @@ async def chat_stream(
     payload: AppChatRequest,
     db: AsyncSession = Depends(get_db),
     identity: AppIdentity = Depends(require_app_identity),
-) -> StreamingResponse:
+) -> EventSourceResponse:
     run = await start_app_run(request, payload, db, identity)
-    response = StreamingResponse(
+    # 统一 SSE 工厂：心跳与业务帧分离，并统一传输头（X-Accel-Buffering 等）
+    return create_sse_response(
         get_app_run_store().stream(run["run_id"]),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Session-Id": run["session_id"], "X-Run-Id": run["run_id"], "X-Accel-Buffering": "no"},
+        headers={"X-Session-Id": run["session_id"], "X-Run-Id": run["run_id"]},
     )
-    return response
 
 
 def _public_app_run(run: dict) -> dict:
@@ -1793,9 +1796,9 @@ async def app_run_status(run_id: str, identity: AppIdentity = Depends(require_ap
 
 
 @router.get("/chat/runs/{run_id}/events")
-async def app_run_events(run_id: str, after: int = Query(default=0, ge=0), identity: AppIdentity = Depends(require_app_identity)) -> StreamingResponse:
+async def app_run_events(run_id: str, after: int = Query(default=0, ge=0), identity: AppIdentity = Depends(require_app_identity)) -> EventSourceResponse:
     await _read_app_run(run_id, identity)
-    return StreamingResponse(get_app_run_store().stream(run_id, after), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+    return create_sse_response(get_app_run_store().stream(run_id, after))
 
 
 async def _require_app_question_session(session_id: str, identity: AppIdentity):

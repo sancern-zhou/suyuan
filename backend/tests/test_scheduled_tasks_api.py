@@ -52,14 +52,32 @@ async def test_create_scheduled_task_tool():
             "tags": ["O3"],
         }
 
+        # 工具要求把任务归属到会话登录用户（防越权创建），这里提供会话上下文
+        # 与编目记录替身，避免访问真实会话库。
+        class _Context:
+            session_id = "session-scheduled-tool"
+
+        class _CatalogRecord:
+            owner_user_id = "user-1"
+            owner_username = "tester"
+            owner_display_name = "Tester"
+
+        class _Catalog:
+            async def find(self, session_id):
+                return _CatalogRecord()
+
         with patch(
             "app.tools.scheduled_tasks.create_scheduled_task.get_scheduled_task_service",
             lambda: service,
         ), patch.object(
             create_scheduled_task_tool, "_parse_user_request", return_value=parsed_config,
+        ), patch(
+            "app.conversations.dependencies.get_conversation_catalog",
+            lambda: _Catalog(),
         ):
             result = await create_scheduled_task_tool.execute(
-                user_request="每天早上8点分析广州昨天的O3污染情况"
+                context=_Context(),
+                user_request="每天早上8点分析广州昨天的O3污染情况",
             )
 
         assert result["success"] is True, result
