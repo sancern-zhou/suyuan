@@ -233,6 +233,7 @@ class TestGrepTool:
         )
         assert result["success"] is True
         # 默认 output_mode=files_with_matches：无匹配时不提供 numMatches
+        assert result["status"] == "empty"
         assert result["data"]["numFiles"] == 0
         assert result["data"]["numMatches"] is None
 
@@ -247,6 +248,8 @@ class TestGrepTool:
             path=str(test_files)
         )
         assert result["success"] is False
+        assert result["status"] == "failed"
+        assert result["data"] is None
         assert "正则" in result["error"]
 
     # ------------------------------------------------------------------
@@ -279,3 +282,33 @@ class TestGrepTool:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+@pytest.mark.asyncio
+async def test_grep_contract_and_thread_isolation(monkeypatch):
+    import threading
+    from app.tools.utility import grep_tool
+    from app.agent.tool_adapter import _standardize_tool_result
+    from app.agent.memory.session_memory import _prepare_tool_result_for_history
+
+    tool = GrepTool()
+    properties = tool.get_function_schema()["parameters"]["properties"]
+    assert "context" not in properties
+    assert {"context_lines", "context_lines_before", "context_lines_after"} <= properties.keys()
+    caller = threading.get_ident()
+    calls = []
+
+    def run(cmd, **kwargs):
+        calls.append((threading.get_ident(), cmd))
+        return grep_tool.subprocess.CompletedProcess(cmd, 2, "", "regex parse error")
+
+    monkeypatch.setattr(grep_tool, "_RIPGREP_PATH", "rg")
+    monkeypatch.setattr(grep_tool.subprocess, "run", run)
+    for options in ({"context_before": 2}, {"context_lines_before": 2}):
+        result = await tool.execute(pattern="[", output_mode="content", **options)
+        assert result["metadata"]["tool_name"] == "grep"
+        history = _prepare_tool_result_for_history(_standardize_tool_result("grep", result, 0.01))
+        assert history["status"] == "failed" and history["success"] is False
+    assert len(calls) == 2
+    for thread, command in calls:
+        assert thread != caller
+        assert command[command.index("-B") + 1] == "2"

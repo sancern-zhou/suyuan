@@ -32,15 +32,15 @@ def test_undeclared_mode_remains_invalid(monkeypatch):
 def test_assistant_mode_exposes_only_snapshot_todo_tools():
     tools = get_tools_by_mode("assistant")
 
-    assert {"TodoRead", "TodoWrite"}.issubset(tools)
+    assert {"todo_read", "todo_write"}.issubset(tools)
     assert {"TaskCreate", "TaskUpdate", "TaskList", "TaskGet"}.isdisjoint(tools)
-    assert {"TodoRead", "TodoWrite"}.issubset(ASSISTANT_TOOL_ORDER)
+    assert {"todo_read", "todo_write"}.issubset(ASSISTANT_TOOL_ORDER)
     assert {"TaskCreate", "TaskUpdate", "TaskList", "TaskGet"}.isdisjoint(ASSISTANT_TOOL_ORDER)
 
 
 def test_todo_tools_are_not_exposed_in_professional_modes():
     for mode in ("expert", "query", "report", "ops", "office"):
-        assert {"TodoRead", "TodoWrite"}.isdisjoint(get_tools_by_mode(mode))
+        assert {"todo_read", "todo_write"}.isdisjoint(get_tools_by_mode(mode))
 
 
 def test_four_deliberation_roles_expose_snapshot_todo_tools():
@@ -50,7 +50,7 @@ def test_four_deliberation_roles_expose_snapshot_todo_tools():
         "deliberation_chemistry",
         "deliberation_reviewer",
     ):
-        assert {"TodoRead", "TodoWrite"}.issubset(get_tools_by_mode(mode))
+        assert {"todo_read", "todo_write"}.issubset(get_tools_by_mode(mode))
 
 
 def test_assistant_mode_does_not_expose_diagram_artifact_tool():
@@ -154,10 +154,10 @@ def test_ops_prompt_discovers_active_audit_skill_without_hardcoded_shared_path()
 
 
 def test_assistant_prompt_does_not_duplicate_todo_tool_descriptions():
-    prompt = build_assistant_prompt(["TodoRead", "TodoWrite"])
+    prompt = build_assistant_prompt(["todo_read", "todo_write"])
 
-    assert "TodoRead" not in prompt
-    assert "TodoWrite" not in prompt
+    assert "todo_read" not in prompt
+    assert "todo_write" not in prompt
     assert "任务清单工具" not in prompt
 
 

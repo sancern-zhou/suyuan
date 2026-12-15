@@ -1714,8 +1714,7 @@ class ReadFileTool(LLMTool):
                     },
                     "auto_analyze": {
                         "type": "boolean",
-                        "description": "兼容参数：关闭原生图片附件后是否调用 OCR/图片分析",
-                        "default": False
+                        "description": "兼容参数。省略时默认使用原生图片附件，显式传入时走旧流程并按此值决定是否分析，除非另行指定 as_multimodal_attachment。"
                     },
                     "analysis_type": {
                         "type": "string",
@@ -1753,8 +1752,7 @@ class ReadFileTool(LLMTool):
                     },
                     "as_multimodal_attachment": {
                         "type": "boolean",
-                        "description": "图片默认以原生多模态附件返回；设为 false 才使用旧的图片分析流程",
-                        "default": True
+                        "description": "显式选择是否以原生多模态附件返回图片。省略时由 auto_analyze 是否传入决定。"
                     }
                 },
                 "required": ["path"]

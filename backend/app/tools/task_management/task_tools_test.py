@@ -32,10 +32,10 @@ def test_tools_have_exact_schemas():
     read_schema = TodoReadTool().function_schema
     write_schema = TodoWriteTool().function_schema
 
-    assert read_schema["name"] == "TodoRead"
+    assert read_schema["name"] == "todo_read"
     assert read_schema["parameters"]["properties"] == {}
     assert read_schema["parameters"]["required"] == []
-    assert write_schema["name"] == "TodoWrite"
+    assert write_schema["name"] == "todo_write"
     assert write_schema["parameters"]["required"] == ["todos"]
     assert set(write_schema["parameters"]["properties"]) == {"todos"}
     item = write_schema["parameters"]["properties"]["todos"]["items"]
@@ -124,12 +124,13 @@ async def test_todos_are_isolated_by_session(todo_sessions_dir):
 
 
 @pytest.mark.asyncio
-async def test_adapter_injects_current_execution_context(todo_sessions_dir):
+@pytest.mark.parametrize("name", ["todo_write", "TodoWrite"])
+async def test_adapter_injects_current_execution_context(todo_sessions_dir, name):
     context = make_context()
     context.data_manager = object()
 
     result = await call_llm_tool(
-        "TodoWrite",
+        name,
         context,
         todos=sample_todos(),
         data_context_manager=object(),
