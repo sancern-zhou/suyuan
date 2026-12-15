@@ -200,6 +200,32 @@ class GuangdongQueryMetricsTool(LLMTool):
             return cube
         return None
 
+    @staticmethod
+    def _member_candidates(catalog: Dict[str, Any], member: Any, kind: str) -> str:
+        """未知成员的相近候选，只来自实际语义目录（规范 §1：候选项来自实际目录）。
+
+        按成员名比对，所以漏写或写错 Cube 前缀也能召回，返回带前缀的完整写法；
+        带了前缀时同 Cube 的候选排在前面。
+        """
+        part_key = "measures" if kind == "measure" else "dimensions"
+        text = str(member or "")
+        prefix = text.split(".", 1)[0] + "." if "." in text else ""
+        bare = text.split(".", 1)[-1].lower()
+        if not bare:
+            return ""
+        scored: List[Tuple[float, int, str]] = []
+        for cube, entry in (catalog.get("cubes") or {}).items():
+            if not isinstance(entry, dict):
+                continue
+            for name in entry.get(part_key) or {}:
+                ratio = difflib.SequenceMatcher(None, bare, str(name).lower()).ratio()
+                if ratio >= 0.5:
+                    option = f"{cube}.{name}"
+                    scored.append((ratio, 0 if option.startswith(prefix) else 1, option))
+        scored.sort(key=lambda item: (-item[0], item[1], item[2]))
+        close = [option for _, _, option in scored[:3]]
+        return f"相近成员：{', '.join(close)}。" if close else ""
+
     def _validate(self, catalog: Dict[str, Any], measures, dimensions,
                   time_dimension, filters) -> Tuple[Optional[str], Optional[str]]:
         if not measures:
@@ -212,25 +238,29 @@ class GuangdongQueryMetricsTool(LLMTool):
         for m in measures:
             c = self._member_cube(catalog, m, "measure")
             if c is None:
-                return None, f"未知度量 {m}(不在语义目录中)。{hint}"
+                return None, f"未知度量 {m}(不在语义目录中)。{self._member_candidates(catalog, m, 'measure')}{hint}"
             cubes.add(c)
         for d in dimensions or []:
             c = self._member_cube(catalog, d, "dimension")
             if c is None:
-                return None, f"未知维度 {d}(不在语义目录中)。{hint}"
+                return None, f"未知维度 {d}(不在语义目录中)。{self._member_candidates(catalog, d, 'dimension')}{hint}"
             cubes.add(c)
         if time_dimension:
             c = self._member_cube(catalog, time_dimension, "dimension")
             if c is None:
-                return None, f"未知时间维度 {time_dimension}。{hint}"
+                return None, f"未知时间维度 {time_dimension}。{self._member_candidates(catalog, time_dimension, 'dimension')}{hint}"
             cubes.add(c)
         for f in filters or []:
             member = f.get("member", "")
             c = self._member_cube(catalog, member, "dimension")
             if c is None:
-                return None, f"过滤条件成员未知或不是维度: {member}。{hint}"
+                return None, f"过滤条件成员未知或不是维度: {member}。{self._member_candidates(catalog, member, 'dimension')}{hint}"
             if f.get("operator") not in ALLOWED_FILTER_OPERATORS:
-                return None, f"不支持的过滤操作符: {f.get('operator')}"
+                # 规范 §1：需要修正时指出具体字段和合法值
+                return None, (
+                    f"不支持的过滤操作符: {f.get('operator')!r}。"
+                    f"合法值：{', '.join(sorted(ALLOWED_FILTER_OPERATORS))}"
+                )
             cubes.add(c)
         if len(cubes) > 1:
             return None, f"一次查询只能用一个 Cube 的成员,当前跨了: {sorted(cubes)}"
@@ -258,7 +288,8 @@ class GuangdongQueryMetricsTool(LLMTool):
         describe_cube: Optional[str] = None,
         **kwargs,
     ) -> Dict[str, Any]:
-        if describe_cube:
+        if describe_cube and not measures:
+            # 没带取数参数才是纯目录查询
             return await self._describe(context, describe_cube)
         catalog = load_catalog(CATALOG_PATH)
         cube, err = self._validate(catalog, measures, dimensions, time_dimension, filters)
@@ -314,6 +345,27 @@ class GuangdongQueryMetricsTool(LLMTool):
                 data_as_of=data_as_of_value, include_data_as_of=True,
                 quality_status=quality, quality_checks=quality_checks,
             )
+            # 规范 §2：summary 写实际执行范围（Cube/度量/维度/时间），不只是行数
+            scope_note = f"Cube {cube}（{', '.join(measures or [])}）"
+            if dimensions:
+                scope_note += f"，按 {', '.join(dimensions)} 分组"
+            time_parts = [
+                str(part) for part in (
+                    time_dimension,
+                    f"范围 {date_range}" if date_range else "",
+                    f"粒度 {granularity}" if granularity else "",
+                ) if part
+            ]
+            if time_parts:
+                scope_note += f"，时间：{'，'.join(time_parts)}"
+            if filters:
+                scope_note += f"，{len(filters)} 个过滤条件"
+            # 规范 §1：意图明确时直接服务意图——describe_cube 与取数参数同时传入按查询
+            # 执行，被忽略的 describe_cube 在 summary 轻注（硬拒绝曾致真实对话多轮弹回）
+            ignored_note = (
+                "（附注：describe_cube 与取数参数同时传入，已按查询执行并忽略；"
+                "成员目录请单独调用 describe_cube）" if describe_cube else ""
+            )
             payload = {
                 # 零行是合法结果（已执行匹配 0 行）→ empty；统计零值是 1 行 → success。
                 "status": "empty" if row_count == 0 else "success",
@@ -341,15 +393,16 @@ class GuangdongQueryMetricsTool(LLMTool):
                     "semantic_context": semantic_context_value,
                 },
                 "summary": (
-                    f"返回 {row_count} 行（数据截至 {data_as_of_value}，"
+                    f"已查询 {scope_note}，返回 {row_count} 行（数据截至 {data_as_of_value}，"
                     f"质量状态：{quality}）"
                     + (f"；全量已保存至 {file_path}，此处展示 {len(sample_data)} 条样例"
                        if file_path else "")
                     + (f"；已达返回上限 {requested_limit} 行，结果被截断，匹配行数更多"
                        if truncated else "")
+                    + ignored_note
                     if row_count else
-                    f"已查询 Cube {cube}（{', '.join(measures or [])}），"
-                    f"匹配 0 行（数据截至 {data_as_of_value}，质量状态：{quality}）"
+                    f"已查询 {scope_note}，匹配 0 行（数据截至 {data_as_of_value}，质量状态：{quality}）"
+                    + ignored_note
                 ),
             }
             contract_errors = validate_result(CONTRACT, "metric_query", payload)

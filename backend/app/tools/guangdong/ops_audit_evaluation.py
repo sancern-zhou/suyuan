@@ -19,6 +19,8 @@ from app.agent.evaluation.jobs import EvaluationJob, EvaluationRequestError, get
 from app.agent.evaluation.runner import read_case_scores, require_comparable_runs
 from app.agent.evaluation.store import _canonical_json
 from app.tools.base.tool_interface import LLMTool, ToolCategory
+
+from app.tools.guangdong.query_result_status import sanitize_error_text
 from app.utils.path_config import format_agent_path, get_data_registry, resolve_agent_path
 from .ops_audit_eval_cases import (
     FINAL_STAGE, RANGE_STAGE, RULE_STAGE, RANGE_RULE, LABEL_STATES, VALID_CAUSES,
@@ -997,11 +999,40 @@ class GuangdongOpsAuditEvaluationTool(LLMTool):
     async def execute(self, context=None, action: str = "", **args: Any) -> dict:
         try:
             data = await asyncio.to_thread(self._execute_sync, context, action, args)
-            return {"status": "success", "success": True, "summary": f"工单评测操作 {action} 完成", "data": data,
+            status, ok = "success", True
+            summary = f"工单评测操作 {action} 完成"
+            # 规范（query-tool-development §2/§3）：summary 给出足以决定下一步的事实。
+            # 核验未完成或覆盖不完整时不得只说"完成"——决定性限制不能只放在 data 里。
+            state = data.get("status") if isinstance(data, dict) else None
+            if action == "verify" and state:
+                order_code = data.get("order_code")
+                if state == "failed":
+                    status, ok = "failed", False
+                    summary = (
+                        f"工单核验未完成：源库回查失败（{data.get('error_type') or '原因未知'}），"
+                        f"工单 {order_code} 的当前状态无法确认"
+                    )
+                elif state == "incomplete":
+                    status = "partial"
+                    summary = (
+                        f"工单核验已完成但覆盖不完整：工单 {order_code} 部分表回查失败"
+                        "（失败表见 data.coverage.failed_tables）"
+                    )
+                elif state == "changed":
+                    summary = f"工单核验完成：工单 {order_code} 当前内容较快照已变化（变化章节见 data.changed_sections）"
+                elif state == "same":
+                    summary = f"工单核验完成：工单 {order_code} 当前内容与快照一致"
+                else:
+                    summary = f"工单核验完成：工单 {order_code} 状态 {state}"
+            elif isinstance(data, dict) and data.get("value") is None and state and "verification_id" in data:
+                summary = f"评测字段未取回：核验状态 {state}，value 为 null（不代表取值为空）"
+            return {"status": status, "success": ok, "summary": summary, "data": data,
                     "metadata": {"tool_name": self.name, "generator": self.name}}
         except Exception as exc:
-            return {"status": "failed", "success": False, "summary": f"工单评测操作失败：{exc}",
-                    "data": {"error": str(exc)}, "metadata": {"tool_name": self.name, "error": str(exc)}}
+            # 规范 §2/§3：失败且未获得结果时 data 为 null；错误去连接信息后保留纠正指引
+            reason = sanitize_error_text(exc)
+            return {"status": "failed", "success": False, "summary": f"工单评测操作失败：{reason}",
+                    "data": None, "metadata": {"tool_name": self.name, "error": reason, "error_type": type(exc).__name__}}
 
     def _execute_sync(self, context: Any, action: str, args: dict) -> dict:
         store = _store(context)

@@ -1,8 +1,9 @@
 """广东运维工单数据集受控 SQL 查询工具（本地 PostgreSQL 同步层）。
 
 对称 jiangsu 分支的 jiangsu_ops_sql_query：查询本地 guangdong_mart schema 的
-工单数据集 + guangdong_ods 兜底层原始表，SELECT-only、表白名单、行数上限、
-强制超时由外层包裹实现，每次查询审计写入 guangdong_sync.query_audit。
+工单数据集 + guangdong_ods 兜底层原始表，SELECT-only、表白名单、行数上限由
+外层包裹强制，语句级超时 5 分钟（连接参数，与仓内其他 PostgreSQL 连接一致），
+每次查询审计写入 guangdong_sync.query_audit。
 
 2026-10-24 data-ops 化：数据链路改为 data-ops 三层
 （sync_table.py → guangdong_ods → dbt → guangdong_mart），不再由
@@ -51,6 +52,8 @@ FRESHNESS_COLUMN = {
     "mart_work_order_analysis": "refreshed_at",
 }
 
+# 语句级超时（毫秒）：与 app/db/* 的 PostgreSQL 连接一致
+STATEMENT_TIMEOUT_MS = 300000
 # describe_table 一次最多展开的表数量（防止批量取列撑爆单条工具结果）。
 DESCRIBE_BATCH_MAX = 8
 # describe_table='tables'（或等义关键词）返回全量表名与一句话索引。
@@ -267,10 +270,13 @@ class ExecuteGuangdongMartSQLTool(LLMTool):
         return None
 
     async def _connect(self):
-        """search_path 同时暴露 mart 契约表与 ODS 兜底表。"""
+        """search_path 同时暴露 mart 契约表与 ODS 兜底表；语句级超时防止失控查询长期占用连接。"""
         return await asyncpg.connect(
             self._mart_dsn(),
-            server_settings={"search_path": f"{MART_SCHEMA},{ODS_SCHEMA}"},
+            server_settings={
+                "search_path": f"{MART_SCHEMA},{ODS_SCHEMA}",
+                "statement_timeout": str(STATEMENT_TIMEOUT_MS),
+            },
         )
 
     # ------------------------------------------------------------ 表结构
@@ -318,6 +324,12 @@ class ExecuteGuangdongMartSQLTool(LLMTool):
                 "mode": "table_index",
                 "total": len(items),
                 "tables": items,
+                # 规范 §2：目录分支同样显式给 metadata（内容载荷由适配层收进 data）
+                "metadata": {
+                    "tool_name": self.tool_name,
+                    "mode": "table_index",
+                    "table_count": len(items),
+                },
                 "summary": (
                     f"共 {len(items)} 张表（mart {len(MART_TABLES)} + ods 兜底 {len(ODS_TABLES)}）；"
                     "用 describe_table('表名') 取字段契约（业务含义+统计口径+列结构）。"
@@ -372,6 +384,13 @@ class ExecuteGuangdongMartSQLTool(LLMTool):
             "mode": "table_contract",
             "tables": entries,
             "contract_rules": _trim(rules, 1600),
+            # 规范 §2：显式给 metadata；结构缺失的表在此留一份模型可见副本
+            "metadata": {
+                "tool_name": self.tool_name,
+                "mode": "table_contract",
+                "tables": [table for table, _ in resolved],
+                "missing_structure_tables": no_columns,
+            },
             "summary": "；".join(item["summary"] for item in entries) + missing_note,
         }
         if len(entries) == 1:
@@ -441,7 +460,7 @@ class ExecuteGuangdongMartSQLTool(LLMTool):
                 truncated = len(rows) > limit
                 results = [dict(r) for r in rows[:limit]]
                 row_count = len(results)
-                data_as_of = await self._data_as_of(conn, sql)
+                freshness = await self._data_as_of(conn, sql)
             finally:
                 await conn.close()
 
@@ -456,6 +475,21 @@ class ExecuteGuangdongMartSQLTool(LLMTool):
                               "row_count": len(results), "columns": columns},
                 )
                 sample_data = results[:12] + results[-12:]
+
+            # 只返回时间字符串的实现（含测试替身）按表级新鲜度表述
+            if isinstance(freshness, tuple):
+                data_as_of, data_as_of_basis = freshness
+            else:
+                data_as_of, data_as_of_basis = freshness, "table"
+            if not data_as_of:
+                as_of_note = "未能获取数据截至时间"
+            elif data_as_of_basis == "source":
+                as_of_note = (
+                    f"同步源整体水位 {data_as_of}（所查表没有表级新鲜度，"
+                    "该时间是同步源整体更新时间，不代表本表数据时点）"
+                )
+            else:
+                as_of_note = f"数据截至 {data_as_of}"
 
             elapsed_ms = int((time.monotonic() - started) * 1000)
             # 适配层对带 data 的结果只透传白名单顶层键：截断/数据截至在 metadata 放一份模型可见副本。
@@ -476,11 +510,12 @@ class ExecuteGuangdongMartSQLTool(LLMTool):
                     "row_limit": limit,
                     "truncated": truncated,
                     "data_as_of": data_as_of,
+                    "data_as_of_basis": data_as_of_basis,
                     "externalized": bool(file_path),
                 },
                 "summary": (
                     (f"返回 {len(results)} 行" if results else "已执行查询，匹配 0 行")
-                    + f"（数据截至 {data_as_of}，耗时 {elapsed_ms}ms）"
+                    + f"（{as_of_note}，耗时 {elapsed_ms}ms）"
                     + (f"；已达返回上限 {limit} 行，结果被截断，匹配行数更多" if truncated else "")
                     + (f"；全部 {len(results)} 行已保存至 {file_path}，此处展示 {len(sample_data)} 条样例"
                        if file_path else "")
@@ -504,8 +539,10 @@ class ExecuteGuangdongMartSQLTool(LLMTool):
     async def _statement_timeout_sql(self, sql: str) -> str:
         return sql
 
-    async def _data_as_of(self, conn: asyncpg.Connection, sql: str) -> Optional[str]:
-        """以查询涉及的首个可判定表的水位给出数据截至时间。"""
+    async def _data_as_of(self, conn: asyncpg.Connection, sql: str) -> Tuple[Optional[str], str]:
+        """返回 ``(时间, 口径)``。口径 ``table`` = 所查表自己的新鲜度/同步水位；
+        ``source`` = 所查表都没有表级新鲜度列时取同步源整体水位——规范 §3：
+        「本次结果数据时点」与「数据源已更新至」不是一回事，必须分开表述。"""
         try:
             tables = self.sql_validator.extract_tables(sql)
             for table in tables:
@@ -519,7 +556,7 @@ class ExecuteGuangdongMartSQLTool(LLMTool):
                         [table],
                     )
                     if watermark:
-                        return watermark
+                        return watermark, "table"
                     continue
                 column = FRESHNESS_COLUMN.get(table)
                 if not column:
@@ -528,7 +565,7 @@ class ExecuteGuangdongMartSQLTool(LLMTool):
                     f"SELECT MAX({column})::text FROM {MART_SCHEMA}.{table}"
                 )
                 if value:
-                    return value
+                    return value, "table"
             # data-ops 水位（sync_table.py 维护）；旧 fetcher 水位表作为迁移期兜底。
             try:
                 watermark = await conn.fetchval(
@@ -540,9 +577,9 @@ class ExecuteGuangdongMartSQLTool(LLMTool):
                 watermark = await conn.fetchval(
                     f"SELECT MAX(updated_at)::text FROM {AUDIT_SCHEMA}.sync_watermark"
                 )
-            return watermark
+            return watermark, "source"
         except Exception:  # noqa: BLE001
-            return None
+            return None, "unknown"
 
     async def _audit_query(self, sql: str, row_count: int, status: str) -> None:
         try:

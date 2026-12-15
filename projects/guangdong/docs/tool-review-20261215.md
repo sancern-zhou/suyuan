@@ -60,8 +60,28 @@
 - **P1**：get_weather_data 批量逐城/逐站异常隔离；get_weather_forecast daily 数据丢弃误报 empty；全国空气质量空响应误报 failed；knowledge_qa_workflow 检索未执行报 empty（应 failed，测试同步更新）；knowledge_document_reader chunk 索引全越界报 success；sql_validator 逗号多表绕过白名单（实测 `FROM 白名单表, 机密表`）与 `SELECT setval()` 绕过只读（均实测复现后修复）、字符串字面量分号误拒；report_compare 未匹配城市静默混入已查询范围（P0，项目层）；4 个标准报表零行+未解析误报 empty → partial、站点报表命中上限无截断提示、异常脱敏；execute_guangdong_mart_sql describe+sql 混传硬拒绝 → 按查询执行+轻注（对齐 2026-11-27 定版）；cube 200 缺 data 键误报零行 → failed；station_operation_daily 部分切片失败误报 failed → partial、collect 摘要歧义文案。
 - **P2**：错误信息脱敏（weather_image 内网 URL、xcai pyodbc 连接串、知识三件套 raw str(e)——提炼共享 `app/utils/error_sanitizer.py`）；monitoring/component 目录零匹配补相近候选、component 条件回显补全；trace 参考列回退披露与截断标记；xcai 样本量声明；get_5min_data 站名未匹配给目录候选。
 
-### 未验证项 / 遗留（按审查证据单列）
+### 遗留项处理结果（2026-12-15 第二轮，全部已整改或说明）
 
-- **P1 遗留**：meteorological_trajectory_analysis start_time 解析失败静默替换为当前时间（tool.py:232-235）、上游空端点 success 与 summary 自相矛盾；analyze_trajectory_sources 批量部分失败不透出 partial（trajectory_runner.py:280）；predict_air_quality 预测时间戳以 now() 为基准而非输入序列末端（tool.py:455,479）；calculate_pm_pmf/calculate_soluble 必填附加数据加载失败仅 warning 继续（partial 语义缺失）；ops_audit_fetch_dataset 单位解析缺口不上浮 summary、命中上限无截断提示；guangdong_query_metrics 未知成员无 difflib 候选、过滤操作符不列合法值。
-- **P2 遗留**：get_current_weather NaN 与硬编码 quality_score；weather_image not_found 状态词越轨、通用产品路径引用不存在文件；mart sql 未映射表"数据截至"回退全局水位混淆口径、describe 分支不显式给 data/metadata、docstring 超时描述失实；zhiliao_tender_detail failed 分支 data 非 null、异常吞平为"请稍后重试"；analyze_city_pollutant_rankings 静默广东过滤未入描述；trajectory 完整性硬编码"✓ 完整"；predict_air_quality 描述承诺置信区间未实现；query_gd_suncere_report_compare 描述大段内联瘦身；tool_city_day_old_standard_report 为休眠工具（未注册，启用前必须修：分段失败吞成 empty）。
+共享层（main `069565b84`，已回合本分支 `3785e9d70`）：
+
+- 分析计算组 8 个工具全部落地：pm_pmf（碳组分缺失 partial、0 源 empty、截断声明；并修复显式指定 nimfa_rank 时 summary 取 None.confidence 导致工具崩溃的原有缺陷）、vocs_pmf（calculate 异常工具内捕获）、soluble（SOR/NOR 不可用内联表述，不再"None + 警告"自相矛盾）、crustal（缺测不再 fillna(0) 计入总量）、trace（Taylor 未完成 partial）、trajectory 轨迹（时间解析失败 failed 不再静默替换、空端点 failed、完整性按实际层数）、analyze_trajectory_sources（部分失败 partial 点名、analysis_period 用 runner 实际窗口、重试统计可见）、predict_air_quality（预测基准改为输入序列末端、删除未实现的置信区间承诺、回退与多步误差披露）。
+- 气象/全国：current_weather（缺测 null、quality_score 按实际要素占比）、weather_data（21 处 NaN→null）、weather_image（not_found→failed+error_code、download=false 不再登记不存在的文件）、national 空气质量（两路径补齐 metadata、空响应=零行）、city_rankings（零行 empty、未知污染物列合法值、广东过滤入 rule_note）。
+- 运维审计/明细：fetch_dataset（上限提示、RF 抽查失败点名、脱敏）、run_rules（latest 别名回退声明实际数据集）、inspect（脱敏）、zhiliao_tender_detail（失败 data=null、区分可重试与永久失败、非业务异常只给类别）。
+- cube_client.flatten_rows（200 缺 data 键 → failed）：上一轮误改在项目分支，本轮已在 main 同步，共享路径以 main 为准。
+
+项目层（本分支）：
+
+- guangdong_query_metrics：未知成员 difflib 候选（含漏写 Cube 前缀）、操作符错误列合法值、describe+取数混传按查询执行并轻注、summary 补执行范围（Cube/度量/维度/时间/过滤）。
+- guangdong_ops_metrics：操作符合法值、order 校验在混传时同样生效。
+- execute_guangdong_mart_sql："数据截至"区分表级新鲜度与同步源整体水位（metadata.data_as_of_basis）、补语句级超时 5 分钟（与仓内其他 PG 连接一致，修正 docstring 失实）、describe 分支显式给 metadata。
+- query_gd_suncere_report_compare 描述瘦身；city_hour/station_hour 口径回退（结束时间解析失败）写进 summary。
+- tool_city_day_old_standard_report（休眠工具）：分段失败不再吞成零行，全部失败 failed、部分失败 partial 点名。
+- gd_ops_audit_evaluation：信封 summary 带结果事实（核验失败/覆盖不完整/一致/变化分别表述），失败 data=null。
+- sanitize_error_text 改为转出共享实现（app/utils/error_sanitizer.py），项目侧只保留 close_candidates。
+
+仍未验证（需真实环境）：
+
+- 各工具真实上游取数的四态表现（ionic/carbon/vocs 端点、长窗口落盘精度、站点与城市报表审核口径比对）。
+- predict_air_quality 时间基准改动对既有历史分析结论的影响需用真实序列回归。
+- tool_city_day_old_standard_report 仍为休眠工具（未注册），启用前建议补一条集成测试。
 - 正面标杆：execute_guangdong_mart_sql（describe_table 契约+截断实证+脱敏）、三个站点目录工具、query_gd_suncere 站点级工具与 tool_wrapper（四态+外部化声明有模型侧回归）。

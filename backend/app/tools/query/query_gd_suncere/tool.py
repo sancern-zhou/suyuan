@@ -36,6 +36,17 @@ def _data_type_label(data_type: Optional[int]) -> str:
     return DATA_TYPE_LABELS.get(data_type, f"data_type={data_type}")
 
 
+def _data_source_fallback_note(data_source_fallback: bool) -> str:
+    """结束时间解析失败、口径按原始实况回退判定时的提示。
+
+    规范（query-tool-development §2）：影响结论的限制必须在模型可见内容中保留——
+    此前只写进 metadata.data_source_fallback，summary 的口径标注在回退时失真。
+    """
+    if not data_source_fallback:
+        return ""
+    return "。注意：结束时间格式无法解析，数据口径按原始实况回退判定，请核对 time_point 格式"
+
+
 def _limit_hint(total_count: int, max_result_count: Optional[int] = None, api_total_count=None) -> str:
     """命中行数上限/已知总数时的截断提示；无限制信息时返回空串。"""
     if api_total_count and api_total_count > total_count:
@@ -2139,6 +2150,7 @@ class QueryGDSuncereDataTool:
                 base_summary = (
                     f"已查询 {', '.join(cities)} 在 {start_time} 至 {end_time} 的小时数据，匹配 0 条"
                     f"（{_data_type_label(data_type)}口径）"
+                    + _data_source_fallback_note(data_source_fallback)
                 )
                 result_metadata = {
                     "tool_name": "query_gd_suncere_city_hour",
@@ -2292,6 +2304,7 @@ class QueryGDSuncereDataTool:
                 "summary": (
                     f"成功获取 {', '.join(queried_cities)} 在 {start_time} 至 {end_time} 的小时数据"
                     f"（{_data_type_label(data_type)}口径）共 {total_count} 条，已保存为 {data_id}。"
+                    + _data_source_fallback_note(data_source_fallback)
                     + (f"{limit_hint}。" if limit_hint else "")
                     + ("（完整数据已外部化存储，当前仅返回前24条样本）" if is_externalized else "")
                     + _unresolved_note(unmatched_cities, "城市")
@@ -3114,6 +3127,7 @@ def execute_query_gd_suncere_station_hour_real(
                 "summary": (
                     f"已查询 {_scope_text(stations, cities, station_codes)}"
                     f" 在 {start_time} 至 {end_time} 的小时数据（{_data_type_label(resolved_data_type)}口径），匹配 0 条"
+                    + _data_source_fallback_note(data_source_fallback)
                     + _unresolved_note(unmatched, "站点/城市")
                 ),
             }
@@ -3327,7 +3341,8 @@ def execute_query_gd_suncere_station_hour_real(
             "summary": (
                 f"成功获取 {_scope_text(stations, cities, station_codes)}"
                 f" 在 {start_time} 至 {end_time} 的小时数据（{_data_type_label(resolved_data_type)}口径）"
-                f"共 {total_count} 条，已保存为 {data_id}。"
+                + _data_source_fallback_note(data_source_fallback)
+                + f"共 {total_count} 条，已保存为 {data_id}。"
                 + (f"{limit_hint}。" if limit_hint else "")
                 + ("（完整数据已外部化存储，当前仅返回前24条样本）" if is_externalized else "")
                 + _unresolved_note(unmatched, "站点/城市")
