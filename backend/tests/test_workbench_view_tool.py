@@ -92,6 +92,39 @@ async def test_tool_rejects_stop_following_wrong_node_and_unknown_node(registry)
 
 
 @pytest.mark.asyncio
+async def test_invalid_nodes_error_is_self_healing(registry):
+    tool = WorkbenchViewTool()
+    # 整行、标题、裸时间戳都会被拒：回显收到的值并给出可用节点编号，模型下一步能改对。
+    for submitted in (["N1 | 1700000000000 | 开始"], ["开始"], ["1700000000000"]):
+        result = await tool.execute(context=_context(), nodes=submitted)
+        assert result["success"] is False
+        summary = result["summary"]
+        assert submitted[0] in summary
+        assert "work_item.view.nodes" in summary
+        assert "N1" in summary and "N2" in summary
+    # 校验失败不占用待回执名额，紧接着用正确编号仍能下发。
+    ok = await tool.execute(context=_context(), nodes=["N1"])
+    assert ok["success"] is True
+    pending = await registry.pending_for_run("run-1", max_iteration=2)
+    assert len(pending) == 1
+
+
+@pytest.mark.asyncio
+async def test_window_outside_view_range_is_rejected_with_bounds(registry):
+    context = _context()
+    context.runtime_metadata["work_item"]["view"]["window"] = "1700000000000 – 1700003600000"
+    result = await WorkbenchViewTool().execute(
+        context=context, window=[1699999999999, 1700003600000]
+    )
+    assert result["success"] is False
+    assert "1700000000000" in result["summary"] and "1700003600000" in result["summary"]
+    ok = await WorkbenchViewTool().execute(
+        context=context, window=[1700000000000, 1700003600000]
+    )
+    assert ok["success"] is True
+
+
+@pytest.mark.asyncio
 async def test_tool_requires_trusted_work_item_and_identity(registry):
     empty = SimpleNamespace(session_id="s", iteration=1, runtime_metadata={})
     result = await WorkbenchViewTool().execute(context=empty, nodes=["N1"])
