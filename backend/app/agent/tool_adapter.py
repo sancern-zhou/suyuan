@@ -179,6 +179,8 @@ async def call_llm_tool(tool_name: str, /, *args, **kwargs) -> Dict[str, Any]:
     if len(args) > 1:
         raise TypeError(f"call_llm_tool expected at most 1 positional context argument, got {len(args)}")
 
+    # Accept old task calls without exporting duplicate schemas.
+    tool_name = {"TodoRead": "todo_read", "TodoWrite": "todo_write"}.get(tool_name, tool_name)
     context = args[0] if args else None
     runtime_context = kwargs.pop("__execution_context", None)
     if runtime_context is not None:

@@ -20,6 +20,7 @@ Grep 工具 - 基于ripgrep的高速文件内容搜索（完整版）
 - 大小写不敏感搜索
 - 默认结果限制：DEFAULT_HEAD_LIMIT = 250
 """
+import asyncio
 import subprocess
 import re
 from pathlib import Path
@@ -192,12 +193,25 @@ class GrepTool(LLMTool):
                 "summary": str
             }
         """
-        try:
-            # ✅ 处理 context 参数（如果用户提供了 context，映射到 context_lines）
-            if context is not None:
-                # 如果用户提供了 context 参数，覆盖 context_lines
-                context_lines = context
+        result = await asyncio.to_thread(
+            self._search, pattern, path, glob, type, output_mode,
+            context_lines if context_lines is not None else context,
+            context_lines_before if context_lines_before is not None else kwargs.get("context_before"),
+            context_lines_after if context_lines_after is not None else kwargs.get("context_after"),
+            show_line_numbers, case_insensitive, multiline, head_limit, offset,
+        )
+        result.setdefault("data", None)
+        result["metadata"] = {"tool_name": self.name}
+        result.setdefault("status", "success" if result["success"] else "failed")
+        return result
 
+    def _search(
+        self, pattern, path, glob, type, output_mode, context_lines,
+        context_lines_before, context_lines_after, show_line_numbers,
+        case_insensitive, multiline, head_limit, offset,
+    ) -> Dict[str, Any]:
+        """Keep path checks, bounded subprocess and result file stats off the event loop."""
+        try:
             # 1. 验证路径
             search_path = self._resolve_path(path)
             if not search_path or not search_path.exists():
@@ -224,8 +238,6 @@ class GrepTool(LLMTool):
 
             logger.info(
                 "grep_executing",
-                command=" ".join(cmd),
-                path=path,
                 output_mode=output_mode
             )
 
@@ -233,7 +245,8 @@ class GrepTool(LLMTool):
             result = subprocess.run(
                 cmd,
                 capture_output=True,
-                text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=30,
                 cwd=str(self.backend_dir)
             )
@@ -251,7 +264,7 @@ class GrepTool(LLMTool):
             )
 
         except subprocess.TimeoutExpired:
-            logger.error("grep_timeout", pattern=pattern, path=path)
+            logger.error("grep_timeout")
             return {
                 "success": False,
                 "error": "搜索超时（30秒）",
@@ -265,7 +278,7 @@ class GrepTool(LLMTool):
                 "summary": "搜索失败：缺少ripgrep"
             }
         except Exception as e:
-            logger.error("grep_failed", pattern=pattern, path=path, error=str(e))
+            logger.error("grep_failed", error_type=e.__class__.__name__)
             return {
                 "success": False,
                 "error": str(e),
@@ -490,15 +503,15 @@ class GrepTool(LLMTool):
     ) -> Dict[str, Any]:
         """解析ripgrep输出为标准格式"""
         # rg 约定：0=有匹配，1=无匹配，2=用法/正则等错误。
-        # exit 2 时 stdout 必为空，若不当错误处理会把无效正则静默当成"无匹配"。
+        # 出错时即使有部分输出，也不能据此确认完整搜索结果。
         if returncode not in (0, 1):
             stderr_head = (stderr or "").strip().splitlines()
-            detail = stderr_head[0] if stderr_head else f"ripgrep 退出码 {returncode}"
+            detail = stderr_head[0][:200] if stderr_head else f"ripgrep 退出码 {returncode}"
             if "regex" in (stderr or "").lower():
                 error = f"无效的正则表达式: {detail}"
             else:
                 error = f"ripgrep 搜索失败: {detail}"
-            logger.error("grep_rg_error", returncode=returncode, error=detail)
+            logger.error("grep_rg_error", returncode=returncode)
             return {
                 "success": False,
                 "error": error,
@@ -509,6 +522,7 @@ class GrepTool(LLMTool):
 
         if not lines:
             return {
+                "status": "empty",
                 "success": True,
                 "data": {
                     "mode": output_mode,
@@ -715,17 +729,17 @@ class GrepTool(LLMTool):
                         "description": "输出模式。",
                         "default": "files_with_matches"
                     },
-                    "context": {
+                    "context_lines": {
                         "type": "integer",
                         "description": "前后上下文行数。",
                         "default": None
                     },
-                    "context_before": {
+                    "context_lines_before": {
                         "type": "integer",
                         "description": "匹配前行数。",
                         "default": None
                     },
-                    "context_after": {
+                    "context_lines_after": {
                         "type": "integer",
                         "description": "匹配后行数。",
                         "default": None

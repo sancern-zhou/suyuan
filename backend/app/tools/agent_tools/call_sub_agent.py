@@ -199,10 +199,6 @@ class CallSubAgentTool(LLMTool):
                         "type": "string",
                         "description": "补充上下文。"
                     },
-                    "context": {
-                        "type": "string",
-                        "description": "补充上下文（兼容旧调用，等同于 context_str）。"
-                    },
                     # ✅ 新设计：workspace_path（可选）- 工作目录
                     "workspace_path": {
                         "type": "string",
