@@ -139,7 +139,7 @@ function world() {
         actor: { username: 'system' }, created_at: at(12), details: { node: '现场核查' } }
     ]
   })
-  return { records, decisions: [], feedback: [], dispatch: [], eventFeedback: [], orderQueries: [], smartQueries: [], packRequests: {}, eventRequests: {}, resultQueries: [], sessionRequests: [], resourceRequests: [], analyzeCalls: [], viewReceipts: [], interactionPosts: [], steerCalls: [], analyzeGate: null, deferSteering: false, versionGate: null, sessionSeq: 0 }
+  return { records, decisions: [], feedback: [], dispatch: [], eventFeedback: [], orderQueries: [], smartQueries: [], packRequests: {}, eventRequests: {}, resultQueries: [], sessionRequests: [], resourceRequests: [], analyzeCalls: [], viewReceipts: [], interactionPosts: [], steerCalls: [], steerStatuses: [], analyzeGate: null, deferSteering: false, versionGate: null, sessionSeq: 0 }
 }
 
 // 会话消息：用户提问、过程消息（页签不展开）、助手结论。
@@ -638,11 +638,16 @@ async function open(page, { workbench, panel, code, subject, keepDefaultDates = 
       return route.fulfill({ status: 404, json: { detail: 'video_not_found' } })
     }
 
-    // 运行中补充：接受并记录，供收尾退回队列时回填 input_id
+    // 运行中补充：接受并记录，供收尾退回队列时回填 input_id。
+    // steerStatuses 可按次指定非 200 响应（首轮会话目录/注册表尚未落位时的 404 场景）。
     const steer = /\/agent\/([^/]+)\/steer$/.exec(pathname)
     if (steer && route.request().method() === 'POST') {
       const body = route.request().postDataJSON()
       state.steerCalls.push({ session_id: decodeURIComponent(steer[1]), ...body })
+      if (state.steerStatuses.length) {
+        const status = state.steerStatuses.shift()
+        if (status !== 200) return route.fulfill({ status, json: { detail: 'session_not_found' } })
+      }
       state.lastSteerInputId = body.input_id
       state.lastSteerMessage = body.message
       return json({ success: true, accepted: true, session_id: decodeURIComponent(steer[1]) })
@@ -2390,8 +2395,39 @@ test('运行中补充收尾退回队列后，续发请求保留工作项与工�
   expect(second.mode).toBe('jiangsu_smart_event_chat')
   expect(second.work_item?.subject_id).toBe('EVT-2')
   expect(second.work_item?.review_id).toBe(state.steerCalls[0].work_item.review_id)
+  // 队列续发沿用原会话：嵌入式浮窗不能被 switchMode 当成“进入模式开新会话”。
+  expect(second.session_id).toBe(state.analyzeCalls[0].session_id)
   expect(state.feedback).toHaveLength(0)
   expect(state.dispatch).toHaveLength(0)
+})
+
+test('首轮补充遇到 steer 暂未落位（404）时重试，而不是退回下一轮（B）', async ({ page }, testInfo) => {
+  testInfo.setTimeout(60000)
+  const { state } = await open(page, { workbench: 'jiangsu-smart-event-review', subject: 'EVT-2' })
+  await page.getByRole('button', { name: '展开工作台对话' }).click()
+  const ask = async text => {
+    const input = page.getByLabel('向智能体提问')
+    await input.fill(text)
+    await input.press('Enter')
+  }
+  const gate = { promise: null, release: null }
+  gate.promise = new Promise(resolve => { gate.release = resolve })
+  state.analyzeGate = gate
+  state.steerStatuses = [404, 200]
+
+  await ask('第一问：当前结论')
+  await expect.poll(() => state.analyzeCalls.length).toBe(1)
+  await ask('现场正在洒水')
+  await expect.poll(() => state.steerCalls.length, { timeout: 10000 }).toBe(2)
+  expect(state.steerCalls[0].message).toBe('现场正在洒水')
+  expect(state.steerCalls[1].message).toBe('现场正在洒水')
+  expect(state.steerCalls[1].session_id).toBe(state.analyzeCalls[0].session_id)
+  gate.release()
+  // 重试成功后补充已注入当前轮，不再产生第二次 analyze
+  await expect.poll(() => state.analyzeCalls.length).toBe(1)
+  await page.waitForTimeout(800)
+  expect(state.analyzeCalls).toHaveLength(1)
+  expect(state.analyzeCalls[0].session_id).toBe(state.steerCalls[1].session_id)
 })
 
 test('切项后旧目标的排队补充不发送，仅提示重新确认（B）', async ({ page }) => {
