@@ -284,6 +284,77 @@ def test_settings_exposes_scnet2_provider_config():
     }
 
 
+@pytest.mark.asyncio
+async def test_chat_delegates_anthropic_mode_provider_to_anthropic_path(monkeypatch):
+    """anthropic_messages 模式的 provider 走 chat() 时必须委托 anthropic 路径。
+
+    修复前 chat() 无条件拼 {base_url}/chat/completions，scnet 网关对该路径返回
+    401，导致 scnet/scnet2 在简化聊天接口上永远失败并烧穿整条回退链。
+    """
+    from app.services import llm_failover
+
+    monkeypatch.setattr(settings, "llm_provider", "scnet")
+    monkeypatch.setattr(settings, "scnet_api_key", "scnet-key")
+    monkeypatch.setattr(
+        settings, "scnet_base_url", "https://api.scnet.cn/api/llm/anthropic"
+    )
+    monkeypatch.setattr(settings, "scnet_model", "DeepSeek-V4.1-Flash")
+    monkeypatch.setattr(settings, "scnet_api_mode", "anthropic_messages")
+    monkeypatch.setattr(settings, "llm_fallbacks", "")
+    llm_failover._cooldowns.pop("scnet", None)
+
+    service = LLMService()
+
+    captured = {}
+
+    class FakeTextBlock:
+        type = "text"
+        text = "可用"
+
+    class FakeUsage:
+        input_tokens = 3
+        output_tokens = 2
+
+    class FakeResponse:
+        content = [FakeTextBlock()]
+        model = "DeepSeek-V4.1-Flash"
+        usage = FakeUsage()
+        stop_reason = "end_turn"
+
+    class FakeMessages:
+        async def create(self, **kwargs):
+            captured.update(kwargs)
+            return FakeResponse()
+
+    class FakeAnthropicClient:
+        messages = FakeMessages()
+
+    service.anthropic_client = FakeAnthropicClient()
+
+    chat_completions_urls = []
+
+    class BlockedTransport:
+        async def handle_async_request(self, request):
+            chat_completions_urls.append(str(request.url))
+            raise AssertionError(
+                "chat() 不应为 anthropic 模式 provider 发起 chat_completions 请求"
+            )
+
+    original_async_client = httpx.AsyncClient
+
+    def fake_async_client(*args, **kwargs):
+        kwargs["transport"] = BlockedTransport()
+        return original_async_client(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", fake_async_client)
+
+    result = await service.chat([{"role": "user", "content": "hi"}], max_tokens=64)
+
+    assert result == "可用"
+    assert captured["model"] == "DeepSeek-V4.1-Flash"
+    assert chat_completions_urls == []
+
+
 
 
 

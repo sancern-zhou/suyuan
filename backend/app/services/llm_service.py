@@ -1731,6 +1731,23 @@ class LLMService:
         Returns:
             LLM响应的文本内容
         """
+        # anthropic_messages 模式的 provider（scnet/scnet2 等）不能拼 OpenAI 风格的
+        # /chat/completions URL（网关返回 401）。整体委托 chat_anthropic：其候选链
+        # 按候选各自的 api_mode 选择协议，混合链（如 scnet → go2）也能正确回退。
+        # 该路径下超时由 anthropic client 的 provider_http_timeout 决定，chat 的
+        # timeout 参数不生效；流式避免网关首字节超时的优化仅 chat_completions 需要。
+        if self.api_mode == "anthropic_messages":
+            response = await self.chat_anthropic(
+                messages=messages,
+                max_tokens=max_tokens,
+                temperature=self.temperature if temperature is None else temperature,
+            )
+            return "".join(
+                block.text
+                for block in response.get("content", [])
+                if getattr(block, "type", None) == "text" and getattr(block, "text", None)
+            )
+
         original_state = self._snapshot_provider_state()
         candidates = parse_fallback_candidates(
             original_state["provider"],
