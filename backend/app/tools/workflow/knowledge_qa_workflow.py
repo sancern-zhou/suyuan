@@ -35,6 +35,8 @@
 from typing import Dict, Any, List, Optional
 import structlog
 
+from app.utils.error_sanitizer import sanitize_error_text
+
 from .workflow_tool import WorkflowTool
 from .enforcement_exam_knowledge import (
     ENFORCEMENT_EXAM_KNOWLEDGE_BASE_NAME,
@@ -180,35 +182,37 @@ class KnowledgeQAWorkflow(WorkflowTool):
                         if inaccessible_kb_ids
                         else "当前账号没有可检索的知识库"
                     )
+                    # 规范（query-tool-development §2 边界表）：覆盖边界确认、检索
+                    # 未执行 → failed；empty 只表示"执行后零行"
                     return self._build_udf_v2_result(
-                        status="empty",
-                        success=True,
+                        status="failed",
+                        success=False,
                         data={
                             "query": actual_query,
                             "sources": [],
                             "total_retrieved": 0,
                             "inaccessible_knowledge_base_ids": inaccessible_kb_ids,
-                            "retrieval_summary": summary,
+                            "retrieval_summary": f"{summary}，检索未执行",
                         },
-                        summary=summary,
+                        summary=f"{summary}，检索未执行",
                     )
             if is_enforcement_exam_context(context):
                 knowledge_base_ids = await resolve_enforcement_exam_knowledge_base_ids(user_id)
                 if not knowledge_base_ids:
+                    # 规范（query-tool-development §2 边界表）：检索未执行 → failed
+                    summary = (
+                        f"未找到可访问的“{ENFORCEMENT_EXAM_KNOWLEDGE_BASE_NAME}”知识库，检索未执行"
+                    )
                     return self._build_udf_v2_result(
-                        status="empty",
-                        success=True,
+                        status="failed",
+                        success=False,
                         data={
                             "query": actual_query,
                             "sources": [],
                             "total_retrieved": 0,
-                            "retrieval_summary": (
-                                f"未找到可访问的“{ENFORCEMENT_EXAM_KNOWLEDGE_BASE_NAME}”知识库"
-                            ),
+                            "retrieval_summary": summary,
                         },
-                        summary=(
-                            f"未找到可访问的“{ENFORCEMENT_EXAM_KNOWLEDGE_BASE_NAME}”知识库"
-                        ),
+                        summary=summary,
                     )
 
             self._record_step("knowledge_retrieval_start", "running", {
@@ -237,7 +241,8 @@ class KnowledgeQAWorkflow(WorkflowTool):
             })
 
             if not documents:
-                # 没有检索到相关文档
+                # 规范（query-tool-development §2）：empty 须含"已执行的范围 + 零行事实"
+                scope_note = f"已在 {len(knowledge_base_ids or [])} 个知识库中检索"
                 return self._build_udf_v2_result(
                     status="empty",
                     success=True,
@@ -245,12 +250,13 @@ class KnowledgeQAWorkflow(WorkflowTool):
                         "query": actual_query,
                         "sources": [],
                         "total_retrieved": 0,
-                        "retrieval_summary": "未在知识库中找到相关文档"
+                        "retrieval_summary": f"{scope_note}，未找到相关文档"
                     },
-                    summary="未检索到相关文档",
+                    summary=f"{scope_note}，未检索到相关文档",
                     extra_metadata={
                         "retrieval_only": True,
-                        "documents_count": 0
+                        "documents_count": 0,
+                        "knowledge_base_count": len(knowledge_base_ids or []),
                     }
                 )
 
@@ -316,20 +322,29 @@ class KnowledgeQAWorkflow(WorkflowTool):
             }
 
             # 让主 Agent 决定如何使用检索结果
+            # 规范（query-tool-development §2）：sources 截到前 5 篇时必须声明，
+            # 不能让"找到 N 篇"掩盖截断事实
+            source_note = (
+                f"，返回前 {len(sources)} 篇详情，其余按 document_read_targets 定点精读"
+                if len(documents) > len(sources) else ""
+            )
             return self._build_udf_v2_result(
                 status="success",
                 success=True,
                 data=data,
-                summary=f"知识检索完成，找到{len(documents)}篇相关文档",
+                summary=f"知识检索完成，找到{len(documents)}篇相关文档{source_note}",
                 extra_metadata={
                     "retrieval_only": True,  # ✅ 标记：仅检索，不生成回答
                     "documents_count": len(documents),
+                    "sources_count": len(sources),
                     "document_read_targets_count": len(document_read_targets),
                     "retrieval_metadata": retrieval_metadata
                 }
             )
 
         except Exception as e:
+            # 规范（query-tool-development §3）：错误信息去密钥、连接信息后再入模型可见内容
+            safe_error = sanitize_error_text(e)
             logger.error(
                 "knowledge_qa_workflow_failed",
                 query=actual_query[:100] if actual_query else "",
@@ -338,7 +353,7 @@ class KnowledgeQAWorkflow(WorkflowTool):
             )
 
             self._record_step("knowledge_retrieval_failed", "failed", {
-                "error": str(e)
+                "error": safe_error
             })
 
             return self._build_udf_v2_result(
@@ -348,9 +363,9 @@ class KnowledgeQAWorkflow(WorkflowTool):
                     "query": actual_query,
                     "sources": [],
                     "total_retrieved": 0,
-                    "error": str(e)
+                    "error": safe_error
                 },
-                summary=f"知识检索失败: {str(e)}"
+                summary=f"知识检索失败: {safe_error}"
             )
 
     def get_function_schema(self) -> Dict[str, Any]:

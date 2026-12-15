@@ -382,18 +382,21 @@ def calculate_crustal(
         note="地壳元素箱线图由 ParticulateVisualizer 生成，时序图可在图表模式中按需生成"
     )
 
+    statistics = {  # 统计结论供LLM分析
+        "element_count": len(dust_df.columns),
+        "crustal_mean": round(float(crustal_series.mean()), 4) if not crustal_series.empty else None,
+        "crustal_max": round(float(crustal_series.max()), 4) if not crustal_series.empty else None,
+        "elements": list(dust_df.columns)
+    }
     return {
         "status": "success",
         "success": True,
+        "summary": summary,  # 规范（query-tool-development §2）：缺 summary 会触发适配层
+                             # 格式转换并丢弃顶层 statistics，模型将收不到任何计算结论
         "data": None,  # 大量时序数据已省略，直接返回统计摘要
         "visuals": visuals,  # 地壳元素箱线图（已包含image_url和markdown_image）
-        "statistics": {  # 统计结论供LLM分析
-            "element_count": len(dust_df.columns),
-            "crustal_mean": round(float(crustal_series.mean()), 4) if not crustal_series.empty else None,
-            "crustal_max": round(float(crustal_series.max()), 4) if not crustal_series.empty else None,
-            "elements": list(dust_df.columns)
-        },
-        "metadata": metadata
+        "statistics": statistics,
+        "metadata": {**metadata, "statistics": statistics}
     }
     # 原返回结构（保留注释供参考）
     # return {

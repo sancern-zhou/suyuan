@@ -227,15 +227,20 @@ def calculate_iaqi_for_aggregate(concentration: float, pollutant: str) -> int:
         pollutant: 污染物名称（'SO2', 'NO2', 'PM10', 'CO', 'O3_8h', 'PM2_5'）
 
     Returns:
-        IAQI值（整数）
+        IAQI值（整数）；输入浓度不可用时返回 None
     """
     # 确保concentration是数值类型（处理API返回的字符串类型）
+    # 规范（query-tool-development §2 边界表）：输入不可用时返回 None（不可用），
+    # 不得填 0——IAQI=0/AQI=0 会被解读为"优"，与真实零值无法区分
     if concentration is None or concentration == '' or concentration == '-':
-        return 0
+        return None
     try:
         concentration = float(concentration)
     except (TypeError, ValueError):
-        return 0
+        return None
+
+    if isinstance(concentration, float) and math.isnan(concentration):
+        return None
 
     if concentration <= 0:
         return 0
@@ -630,6 +635,28 @@ class AggregateDataTool(LLMTool):
                 time_column=time_column
             )
 
+            # 规范（query-tool-development §1/§2）：
+            # - 条件解析失败 → failed：未按请求口径过滤的结果不能充当答案
+            # - 部分聚合列缺失被跳过 → partial：summary 明确指出缺了哪些
+            condition_errors = result.get("condition_errors") or []
+            if condition_errors:
+                return {
+                    "status": "failed",
+                    "success": False,
+                    "data": None,
+                    "error": (
+                        f"条件过滤失败，查询未按请求口径执行：{'；'.join(condition_errors)}。"
+                        "未返回未过滤的全量聚合结果，请修正 condition 后重试"
+                    ),
+                    "summary": f"聚合未执行：{len(condition_errors)} 个过滤条件无法解析，未按请求口径计算",
+                    "metadata": {
+                        "schema_version": "v2.0",
+                        "generator": "aggregate_data",
+                        "condition_errors": condition_errors,
+                    },
+                }
+            skipped = result.get("skipped_aggregations") or []
+
             # 步骤4：保存聚合结果
             aggregated_file_path = None
             try:
@@ -650,9 +677,16 @@ class AggregateDataTool(LLMTool):
 
             # 步骤5：生成返回结果（UDF v2.0格式）
             agg_desc = self._format_aggregation_description(aggregations)
+            skipped_note = (
+                f"；请求项 {', '.join(skipped)} 因列不存在被跳过，未参与计算"
+                if skipped else ""
+            )
+            has_zero_metrics = any(
+                v is None for record in result["aggregated_data"] for v in (record.values() if isinstance(record, dict) else [])
+            )
 
             response = {
-                "status": "success",
+                "status": "partial" if skipped else "success",
                 "success": True,
                 "data": result["aggregated_data"],
                 "file_path": aggregated_file_path,
@@ -664,11 +698,17 @@ class AggregateDataTool(LLMTool):
                     "field_mapping_info": {"source": "aggregate_data"},
                     "source_file_paths": [file_path],
                     "aggregations": aggregations,
+                    "skipped_aggregations": skipped,
                     "group_by": group_by,
                     "time_granularity": time_granularity,
                     "record_count": len(result["aggregated_data"])
                 },
-                "summary": f"聚合完成：{agg_desc}，返回{len(result['aggregated_data'])}条结果"
+                "summary": (
+                    f"聚合完成：{agg_desc}，返回{len(result['aggregated_data'])}条结果"
+                    + (f"（{len(result['aggregated_data'][0]) if result['aggregated_data'] else 0} 个统计项中含不可用值 null，"
+                       "null 表示该指标输入数据不足，非真实零值）" if has_zero_metrics else "")
+                    + skipped_note
+                )
             }
             response.update(
                 build_data_resume_context(
@@ -710,6 +750,12 @@ class AggregateDataTool(LLMTool):
         """
         import pandas as pd
         from collections import defaultdict
+
+        # 规范（query-tool-development §1/§2）：
+        # - 条件解析失败不得回退全量数据充当请求口径的结果 → 由上层报 failed
+        # - 请求的聚合列不存在被跳过时不得只留日志 → 由上层 partial 说明
+        condition_errors: List[str] = []
+        skipped_aggregations: List[str] = []
 
         # 展平嵌套数据（将measurements.PM2_5提升到顶层）
         # 支持通过点号语法访问嵌套字段
@@ -788,6 +834,7 @@ class AggregateDataTool(LLMTool):
 
             if column not in df.columns:
                 logger.warning("aggregation_column_missing", column=column)
+                skipped_aggregations.append(f"{func}({column})")
                 continue
 
             # 应用条件过滤（如果有）
@@ -813,17 +860,17 @@ class AggregateDataTool(LLMTool):
                             else:
                                 current_grouped = None
                     else:
+                        # 规范（query-tool-development §1）：条件解析失败不得静默回退全量
+                        # 数据充当请求口径的结果——记录错误，由上层报 failed
                         logger.warning("condition_filter_failed", condition=condition,
                                        error="parse_condition returned None",
-                                       fallback="using_original_data")
-                        current_df = df
-                        current_grouped = grouped
+                                       fallback="aborting_with_error")
+                        condition_errors.append(condition)
 
                 except Exception as e:
                     logger.warning("condition_filter_failed", condition=condition,
-                                   error=str(e), fallback="using_original_data")
-                    current_df = df
-                    current_grouped = grouped
+                                   error=str(e), fallback="aborting_with_error")
+                    condition_errors.append(f"{condition}（解析异常: {e}）")
 
             # 执行聚合
             if current_grouped is not None:
@@ -891,9 +938,9 @@ class AggregateDataTool(LLMTool):
                         continue
                     # 先计算每组的平均浓度
                     avg_concentrations = current_grouped[column].mean()
-                    # 对平均浓度计算IAQI
+                    # 对平均浓度计算IAQI（输入不可用 → None，不填 0）
                     agg_values = avg_concentrations.apply(
-                        lambda x: calculate_iaqi_for_aggregate(x, pollutant) if pd.notna(x) else 0
+                        lambda x: calculate_iaqi_for_aggregate(x, pollutant) if pd.notna(x) else None
                     )
                 elif func == "SINGLE_INDEX":
                     # 计算单项指数 Ii = Ci / Si
@@ -906,7 +953,7 @@ class AggregateDataTool(LLMTool):
                         continue
                     agg_values = current_grouped[column].mean() / standard_limit
                     agg_values = agg_values.apply(
-                        lambda x: safe_round_for_index(x, 3) if pd.notna(x) else 0.0
+                        lambda x: safe_round_for_index(x, 3) if pd.notna(x) else None
                     )
                 elif func == "AQI":
                     # 计算AQI（空气质量指数）= max(IAQI_PM2.5, IAQI_PM10, IAQI_O3, IAQI_NO2, IAQI_SO2, IAQI_CO)
@@ -1034,7 +1081,9 @@ class AggregateDataTool(LLMTool):
 
         return {
             "aggregated_data": aggregated_data,
-            "statistics": statistics if not grouped else {}
+            "statistics": statistics if not grouped else {},
+            "condition_errors": condition_errors,
+            "skipped_aggregations": skipped_aggregations,
         }
 
     def _flatten_dict(self, d: Dict[str, Any], parent_key: str = '', sep: str = '.') -> Dict[str, Any]:
@@ -1164,8 +1213,9 @@ class AggregateDataTool(LLMTool):
                     iaqi = calculate_iaqi_for_aggregate(avg_concentration, pollutant)
                     iaqi_values.append(iaqi)
 
-        # AQI为各IAQI的最大值，向上进位取整数
-        return math.ceil(max(iaqi_values)) if iaqi_values else 0
+        # AQI为各IAQI的最大值，向上进位取整数；无有效 IAQI → None（不可用），不填 0
+        valid_iaqi = [v for v in iaqi_values if v is not None]
+        return math.ceil(max(valid_iaqi)) if valid_iaqi else None
 
     def _calculate_aqi_for_dataframe(self, df: pd.DataFrame, time_column: str) -> int:
         """
@@ -1213,12 +1263,13 @@ class AggregateDataTool(LLMTool):
                 "aggregate_data_aqi_calculation_debug",
                 note="DataFrame 包含 2026-01-17 数据",
                 iaqi_details=iaqi_details,
-                max_iaqi=max(iaqi_values) if iaqi_values else 0,
+                max_iaqi=max(iaqi_values) if iaqi_values else None,
                 data_sample={col: str(df[col].iloc[0]) if col in df.columns else None for col in list(df.columns)[:10]}
             )
 
-        # AQI为各IAQI的最大值，向上进位取整数
-        return math.ceil(max(iaqi_values)) if iaqi_values else 0
+        # AQI为各IAQI的最大值，向上进位取整数；无有效 IAQI → None（不可用），不填 0
+        valid_iaqi = [v for v in iaqi_values if v is not None]
+        return math.ceil(max(valid_iaqi)) if valid_iaqi else None
 
     def _calculate_comprehensive_index_for_group(self, group: pd.DataFrame) -> float:
         """
@@ -1259,7 +1310,9 @@ class AggregateDataTool(LLMTool):
                         weighted_index = single_index * weight
                         weighted_indexes.append(weighted_index)
 
-        # 综合指数 = Σ(加权单项指数)
+        # 综合指数 = Σ(加权单项指数)；无有效单项指数 → None（不可用），不填 0
+        if not weighted_indexes:
+            return None
         comprehensive_index = sum(weighted_indexes)
         return safe_round_for_index(comprehensive_index, 2)
 
@@ -1302,7 +1355,9 @@ class AggregateDataTool(LLMTool):
                         weighted_index = single_index * weight
                         weighted_indexes.append(weighted_index)
 
-        # 综合指数 = Σ(加权单项指数)
+        # 综合指数 = Σ(加权单项指数)；无有效单项指数 → None（不可用），不填 0
+        if not weighted_indexes:
+            return None
         comprehensive_index = sum(weighted_indexes)
         return safe_round_for_index(comprehensive_index, 2)
 
@@ -1335,7 +1390,10 @@ class AggregateDataTool(LLMTool):
         if not iaqi_values:
             return "-"
 
-        primary_pollutant = max(iaqi_values.items(), key=lambda x: x[1])[0]
+        valid_items = {k: v for k, v in iaqi_values.items() if v is not None}
+        if not valid_items:
+            return "-"
+        primary_pollutant = max(valid_items.items(), key=lambda x: x[1])[0]
 
         # 转换为显示名称
         pollutant_display_names = {
@@ -1378,7 +1436,10 @@ class AggregateDataTool(LLMTool):
         if not iaqi_values:
             return "-"
 
-        primary_pollutant = max(iaqi_values.items(), key=lambda x: x[1])[0]
+        valid_items = {k: v for k, v in iaqi_values.items() if v is not None}
+        if not valid_items:
+            return "-"
+        primary_pollutant = max(valid_items.items(), key=lambda x: x[1])[0]
 
         # 转换为显示名称
         pollutant_display_names = {
@@ -1404,8 +1465,9 @@ class AggregateDataTool(LLMTool):
         """
         parts = []
         for agg in aggregations:
-            column = agg["column"]
-            func = agg["function"]
+            # schema 允许 field 作为 column 的别名（_aggregate 同样兼容），不能硬取
+            column = agg.get("column") or agg.get("field") or "?"
+            func = agg.get("function", "?")
             alias = agg.get("alias", f"{func}_{column}")
             parts.append(f"{func}({column}) AS {alias}")
 

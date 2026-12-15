@@ -7,6 +7,7 @@ import logging
 from typing import Any
 
 from app.tools.base.tool_interface import LLMTool, ToolCategory
+from app.utils.error_sanitizer import sanitize_error_text
 
 logger = logging.getLogger(__name__)
 
@@ -89,7 +90,8 @@ class KnowledgeGraphBuildTool(LLMTool):
             data = {"task_id": str(task.id), "knowledge_base_id": kb_ids[0], "status": task.status}
             return self._ok(f"图谱任务已{('创建' if action == 'build' else '更新')}。", data)
         except Exception as exc:
-            return self._error(str(exc), "graph_build_operation_failed")
+            # 规范（query-tool-development §3）：错误信息去连接信息后再入模型可见内容
+            return self._error(sanitize_error_text(exc), "graph_build_operation_failed")
 
     @staticmethod
     def _ok(summary: str, data: dict[str, Any]) -> dict[str, Any]:

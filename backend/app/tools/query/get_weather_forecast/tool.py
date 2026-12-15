@@ -248,6 +248,28 @@ past_days=0包含北京时间今天00:00起的数据；past_days=1增加昨天�
                     )
                     records.append(record)
 
+            # 每日预报数据（规范 §2：hourly=False 且 daily=True 时，已成功获取的
+            # daily 数据不得整体丢弃、更不得误报 empty）
+            if daily and "daily" in forecast_data:
+                daily_data = forecast_data["daily"]
+                daily_time_list = daily_data.get("time", [])
+                for i, time_str in enumerate(daily_time_list):
+                    record = UnifiedDataRecord(
+                        timestamp=open_meteo_time(time_str, forecast_data).astimezone(BEIJING),
+                        lat=lat,
+                        lon=lon,
+                        station_name=location_name,
+                        metadata={"data_source": "Open-Meteo Forecast", "timezone": "Asia/Shanghai", "granularity": "daily"},
+                        measurements={
+                            "daily_temperature_max": daily_data.get("temperature_2m_max", [])[i] if i < len(daily_data.get("temperature_2m_max", [])) else None,
+                            "daily_temperature_min": daily_data.get("temperature_2m_min", [])[i] if i < len(daily_data.get("temperature_2m_min", [])) else None,
+                            "daily_wind_speed_max": daily_data.get("wind_speed_10m_max", [])[i] if i < len(daily_data.get("wind_speed_10m_max", [])) else None,
+                            "daily_precipitation_sum": daily_data.get("precipitation_sum", [])[i] if i < len(daily_data.get("precipitation_sum", [])) else None,
+                            "daily_weather_code": daily_data.get("weather_code", [])[i] if i < len(daily_data.get("weather_code", [])) else None,
+                        }
+                    )
+                    records.append(record)
+
             # 构建元数据
             metadata = DataMetadata(
                 data_type=DataType.WEATHER,
@@ -402,7 +424,14 @@ past_days=0包含北京时间今天00:00起的数据；past_days=1增加昨天�
                 result_dict["summary"] += " 数据文件保存失败，完整记录已内联返回。"
             if not records_dicts:
                 # 正常完成的空结果：success 必须为 True（empty 是合法结果，不是执行失败）
-                result_dict.update(status="empty", success=True, error_code="NO_DATA", summary="上游未返回逐小时气象数据。")
+                result_dict.update(
+                    status="empty", success=True, error_code="NO_DATA",
+                    summary=(
+                        f"已查询 {location_name or f'({lat},{lon})'} 从今天起 {forecast_days} 天"
+                        + (f"及过去 {past_days} 天" if past_days else "")
+                        + f"（hourly={hourly}, daily={daily}）的预报，上游未返回任何数据记录。"
+                    ),
+                )
             result_dict.update({
                 "data_complete": not externalized,
                 "record_count": len(records),
