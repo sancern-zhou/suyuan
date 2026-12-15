@@ -151,7 +151,7 @@ class Settings(BaseSettings):
     town_cloud_username: str = Field(default="")
     town_cloud_password: str = Field(default="")
     town_cloud_timeout_seconds: float = Field(default=30.0, gt=0, le=120)
-    town_cloud_login_retries: int = Field(default=8, ge=1, le=30, description="验证码识别重试次数（GLM 视觉识别）")
+    town_cloud_login_retries: int = Field(default=8, ge=1, le=30, description="验证码识别重试次数（视觉模型识别）")
     town_five_minute_lookback_minutes: int = Field(
         default=180,
         ge=15,

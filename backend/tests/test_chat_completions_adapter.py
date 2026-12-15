@@ -441,7 +441,7 @@ def test_stream_adapter_waits_for_tool_call_finish_before_emitting_tool_use():
 
 
 def test_stream_adapter_does_not_treat_pseudo_tool_markup_as_tool_call():
-    adapter = ChatCompletionsStreamAdapter(model="glm-4.7")
+    adapter = ChatCompletionsStreamAdapter(model="DeepSeek-V4.1-Flash")
 
     events = []
     events.extend(
@@ -486,7 +486,7 @@ def test_stream_adapter_does_not_treat_pseudo_tool_markup_as_tool_call():
 
 
 def test_stream_adapter_raises_when_tool_call_arguments_remain_malformed_at_finish():
-    adapter = ChatCompletionsStreamAdapter(model="glm-4.7")
+    adapter = ChatCompletionsStreamAdapter(model="DeepSeek-V4.1-Flash")
 
     adapter.feed_chunk(
         {
@@ -547,7 +547,7 @@ def test_stream_adapter_salvages_raw_control_chars_in_tool_arguments():
     任何位置都非法，替换为空格后 token 间空白语义不变、字符串内容轻微
     改写——两者都优于整次调用报废。
     """
-    adapter = ChatCompletionsStreamAdapter(model="glm-4.7")
+    adapter = ChatCompletionsStreamAdapter(model="DeepSeek-V4.1-Flash")
     raw = '{"workflow": {"workflow_id": "r4", "nodes": [' \
           '{"task_id": "a", "goal": "第一行\n第二行"}]}, "max_concurrency": 4}'
     assert "\n" in raw  # 裸换行确实在参数串里
@@ -568,7 +568,7 @@ def test_stream_adapter_salvages_raw_control_chars_in_tool_arguments():
 
 def test_stream_adapter_keeps_escaped_newlines_untouched():
     """合法的 \\n 转义序列不参与抢救，内容保持原样。"""
-    adapter = ChatCompletionsStreamAdapter(model="glm-4.7")
+    adapter = ChatCompletionsStreamAdapter(model="DeepSeek-V4.1-Flash")
     raw = '{"goal": "第一行\\n第二行"}'
 
     _feed_single_tool_call(adapter, name="run_agent_workflow", arguments=raw)

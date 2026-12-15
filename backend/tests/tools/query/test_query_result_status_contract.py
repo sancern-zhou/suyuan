@@ -126,7 +126,7 @@ async def test_weather_forecast_empty_keeps_success_true(monkeypatch):
     assert result["data"] == []
 
 
-def test_platform_weather_image_not_found_is_empty(monkeypatch):
+def test_platform_weather_image_not_found_is_failed_with_error_code(monkeypatch):
     tool = GetPlatformWeatherImageTool()
     monkeypatch.setattr(tool, "_find_nmc_chart", lambda *args, **kwargs: None)
     monkeypatch.setattr(tool, "_nmc_available_dates", lambda *args, **kwargs: [])
@@ -137,8 +137,9 @@ def test_platform_weather_image_not_found_is_empty(monkeypatch):
         download=False,
     )
 
-    _assert_result_contract(result, "empty", True)
-    assert result["data"] == []
+    _assert_result_contract(result, "failed", False)
+    assert result["data"] is None
+    assert result["error_code"] == "CHART_NOT_CACHED"
     assert "无法回填历史日期" in result["summary"]
 
 

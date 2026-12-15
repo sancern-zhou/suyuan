@@ -119,6 +119,58 @@ async def test_unavailable_asset_reports_status(tmp_path):
         inventory_data_id="pollution_source_asset:v1:missing",
     )
     result = await tool.execute(enterprise_names=[" anything "])
-    assert result["status"] == "unavailable"
+    assert result["status"] == "failed"
     assert result["success"] is False
+    assert result["error"]
+    assert result["metadata"]["error_code"] == "inventory_unavailable"
     assert "inventory" in result["metadata"]
+
+
+async def test_invalid_pollutant_reports_legal_values(tool):
+    result = await tool.execute(pollutant="emission_unknown")
+    assert result["status"] == "failed"
+    assert result["success"] is False
+    assert result["data"] is None
+    assert result["metadata"]["error_code"] == "invalid_pollutant"
+    assert "emission_pm25" in result["summary"]
+
+
+async def test_invalid_top_n_and_coordinate_pair_are_rejected(tool):
+    bad_top_n = await tool.execute(top_n=0)
+    assert bad_top_n["status"] == "failed"
+    assert "1~100" in bad_top_n["summary"]
+
+    bad_coords = await tool.execute(lat=34.15)
+    assert bad_coords["status"] == "failed"
+    assert "同时提供" in bad_coords["summary"]
+
+    bad_radius = await tool.execute(lat=34.15, lon=113.53, radius_km=200)
+    assert bad_radius["status"] == "failed"
+    assert "0.5~100" in bad_radius["summary"]
+
+
+async def test_unknown_sector_reports_available_sectors(tool):
+    result = await tool.execute(sectors=["不存在的扇区"])
+
+    assert result["status"] == "failed"
+    assert result["metadata"]["error_code"] == "invalid_sectors"
+    assert "堆场" in result["summary"]
+
+
+async def test_list_sectors_empty_asset_is_empty(tmp_path):
+    registry = DataRegistryService(base_dir=str(tmp_path / "registry"))
+    registry.register_dataset(
+        "pollution_source_asset",
+        "v1",
+        [],
+        data_id="pollution_source_asset:v1:empty_inventory",
+    )
+    tool = XuchangEmissionInventoryTool(
+        registry=registry,
+        inventory_data_id="pollution_source_asset:v1:empty_inventory",
+    )
+
+    result = await tool.execute(list_sectors=True)
+
+    assert result["status"] == "empty"
+    assert result["success"] is True

@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 import structlog
 
 from app.tools.base.tool_interface import LLMTool, ToolCategory
+from app.utils.error_sanitizer import sanitize_error_text
 
 from .engine import (
     MAX_WIND_DIRECTION_DIFFERENCE_DEG,
@@ -90,11 +91,27 @@ class AnalyzeXuchangUpwindPermitSourcesTool(LLMTool):
                         "station_name": {"type": "string", "description": "异常受体站名称"},
                         "lat": {"type": "number", "description": "异常受体纬度"},
                         "lon": {"type": "number", "description": "异常受体经度"},
-                        "pollutant": {"type": "string", "enum": ["PM2.5", "O3", "NOX"]},
+                        "pollutant": {
+                            "type": "string",
+                            "enum": ["PM2.5", "O3", "NOX"],
+                            "description": "污染物类型，仅支持 PM2.5、O3、NOX（NOX 以站点 NO2 为空间异常代理）",
+                        },
                         "start_time": {"type": "string", "description": "事件窗口开始，ISO-8601 或 YYYY-MM-DD HH:MM:SS"},
                         "end_time": {"type": "string", "description": "事件窗口结束，ISO-8601 或 YYYY-MM-DD HH:MM:SS"},
-                        "candidate_radius_km": {"type": "number", "default": 5, "minimum": 1, "maximum": 50},
-                        "top_n": {"type": "integer", "default": 15, "minimum": 1, "maximum": 50},
+                        "candidate_radius_km": {
+                            "type": "number",
+                            "default": 5,
+                            "minimum": 1,
+                            "maximum": 50,
+                            "description": "候选企业搜索半径（公里），1~50，默认 5",
+                        },
+                        "top_n": {
+                            "type": "integer",
+                            "default": 15,
+                            "minimum": 1,
+                            "maximum": 50,
+                            "description": "返回候选企业数量上限，1~50，默认 15",
+                        },
                         "include_emission_inventory": {
                             "type": "boolean",
                             "default": True,
@@ -122,43 +139,94 @@ class AnalyzeXuchangUpwindPermitSourcesTool(LLMTool):
         event_context: dict[str, Any] | None = None,
         **_: Any,
     ) -> dict[str, Any]:
+        try:
+            lat = float(lat)
+            lon = float(lon)
+        except (TypeError, ValueError):
+            return self._failure(
+                "invalid_receptor_coordinates",
+                message="lat/lon 需为数值，请核对异常受体坐标",
+            )
         if not (-90 <= lat <= 90 and -180 <= lon <= 180):
-            return self._failure("invalid_receptor_coordinates")
+            return self._failure(
+                "invalid_receptor_coordinates",
+                message="lat 需在 -90~90、lon 需在 -180~180，请核对异常受体坐标",
+            )
+        pollutant = str(pollutant or "").strip().upper()
         if pollutant not in {"PM2.5", "O3", "NOX"}:
-            return self._failure("unsupported_pollutant")
+            return self._failure(
+                "unsupported_pollutant",
+                message=f"pollutant 仅支持 PM2.5、O3、NOX，收到: {pollutant!r}",
+            )
+        try:
+            candidate_radius_km = float(candidate_radius_km)
+        except (TypeError, ValueError):
+            candidate_radius_km = 0.0
         if not 1 <= candidate_radius_km <= 50:
-            return self._failure("candidate_radius_km_must_be_between_1_and_50")
+            return self._failure(
+                "candidate_radius_km_must_be_between_1_and_50",
+                message=f"candidate_radius_km 需在 1~50 之间，收到: {candidate_radius_km!r}",
+            )
+        if isinstance(top_n, bool):
+            return self._failure("invalid_top_n", message=f"top_n 需为 1~50 的整数，收到: {top_n!r}")
+        try:
+            top_n = int(top_n)
+        except (TypeError, ValueError):
+            top_n = 0
+        if not 1 <= top_n <= 50:
+            return self._failure("invalid_top_n", message=f"top_n 需为 1~50 的整数，收到: {top_n!r}")
 
         try:
-            start = _parse_time(start_time)
-            end = _parse_time(end_time)
-        except ValueError:
-            return self._failure("invalid_time_format")
+            start = _parse_time(str(start_time))
+            end = _parse_time(str(end_time))
+        except (ValueError, TypeError, AttributeError):
+            return self._failure(
+                "invalid_time_format",
+                message="start_time/end_time 需为 ISO-8601 或 YYYY-MM-DD HH:MM:SS",
+            )
         if end < start or end - start > timedelta(hours=24):
-            return self._failure("event_window_must_be_between_0_and_24_hours")
+            return self._failure(
+                "event_window_must_be_between_0_and_24_hours",
+                message="end_time 不得早于 start_time，且事件窗口不能超过 24 小时",
+            )
 
         representative = nearest_station(lat, lon)
-        observed, era5 = await self.repository.load_weather(
-            station_ids=[station.station_id for station in XUCHANG_WEATHER_STATIONS],
-            start_time=_query_time(start),
-            end_time=_query_time(end),
-            receptor_lat=lat,
-            receptor_lon=lon,
-        )
-        candidates = await self.repository.load_candidates(
-            receptor_lat=lat,
-            receptor_lon=lon,
-            radius_km=candidate_radius_km,
-            include_emission_inventory=include_emission_inventory,
-        )
-        inventory_status_loader = getattr(self.repository, "inventory_status", None)
-        inventory_status = (
-            inventory_status_loader()
-            if include_emission_inventory and inventory_status_loader is not None
-            else {"status": "not_requested"}
-        )
-        historical_wind_speed_ms, historical_wind_source = await self._historical_wind_mean(
-            representative.station_id, start
+        try:
+            observed, era5 = await self.repository.load_weather(
+                station_ids=[station.station_id for station in XUCHANG_WEATHER_STATIONS],
+                start_time=_query_time(start),
+                end_time=_query_time(end),
+                receptor_lat=lat,
+                receptor_lon=lon,
+            )
+            candidates = await self.repository.load_candidates(
+                receptor_lat=lat,
+                receptor_lon=lon,
+                radius_km=candidate_radius_km,
+                include_emission_inventory=include_emission_inventory,
+            )
+            inventory_status_loader = getattr(self.repository, "inventory_status", None)
+            inventory_status = (
+                inventory_status_loader()
+                if include_emission_inventory and inventory_status_loader is not None
+                else {"status": "not_requested"}
+            )
+            historical_wind_speed_ms, historical_wind_source = await self._historical_wind_mean(
+                representative.station_id, start
+            )
+        except Exception as exc:
+            logger.error(
+                "xuchang_upwind_sources_data_failed",
+                error_type=type(exc).__name__,
+            )
+            safe_error = sanitize_error_text(exc, limit=200) or "上游数据读取失败"
+            return self._failure(
+                "data_source_error",
+                message=f"读取气象或企业许可/排放清单数据失败：{safe_error}",
+            )
+        inventory_unavailable = (
+            include_emission_inventory
+            and str((inventory_status or {}).get("status") or "") == "unavailable"
         )
 
         observed_by_hour: dict[datetime, dict[str, dict[str, Any]]] = {}
@@ -216,10 +284,14 @@ class AnalyzeXuchangUpwindPermitSourcesTool(LLMTool):
             else:
                 summary = f"严格风场校验后仅有{len(usable_hours)}个有效小时，少于{min_required_hours}个，未生成企业候选排序。"
             return {
-                "status": "insufficient_meteorology",
+                "status": "failed",
                 "success": False,
+                "error": "insufficient_meteorology",
                 "summary": summary,
-                "metadata": self._result_metadata(candidate_count=0, total_candidate_count=0),
+                "metadata": {
+                    **self._result_metadata(candidate_count=0, total_candidate_count=0),
+                    "error_code": "insufficient_meteorology",
+                },
                 "data": {
                     "trigger_context": event_context or {},
                     "weather_selection": self._weather_selection(representative, lat, lon, hourly),
@@ -282,14 +354,23 @@ class AnalyzeXuchangUpwindPermitSourcesTool(LLMTool):
                 "algorithm_version": self.version,
             },
         }
+        summary = (
+            f"{station_name}在严格风场校验后有{len(usable_hours)}个有效小时，"
+            f"发现{enterprises_in_fan}家空间-时间一致的候选企业。"
+        )
+        if inventory_unavailable:
+            summary += "；排放清单资产不可用，候选仅来自有效排污许可证，部分候选可能缺失。"
         return {
-            "status": "success",
+            "status": "partial" if inventory_unavailable else "success",
             "success": True,
-            "summary": f"{station_name}在严格风场校验后有{len(usable_hours)}个有效小时，发现{enterprises_in_fan}家空间-时间一致的候选企业。",
-            "metadata": self._result_metadata(
-                candidate_count=len(matched),
-                total_candidate_count=enterprises_in_fan,
-            ),
+            "summary": summary,
+            "metadata": {
+                **self._result_metadata(
+                    candidate_count=len(matched),
+                    total_candidate_count=enterprises_in_fan,
+                ),
+                **({"partial": True} if inventory_unavailable else {}),
+            },
             "data": payload,
         }
 
@@ -617,16 +698,18 @@ class AnalyzeXuchangUpwindPermitSourcesTool(LLMTool):
         return longest
 
     @staticmethod
-    def _failure(reason: str) -> dict[str, Any]:
+    def _failure(reason: str, *, message: str | None = None) -> dict[str, Any]:
+        detail = message or reason
         return {
             "status": "failed",
             "success": False,
             "error": reason,
-            "summary": f"许昌上风向候选企业分析失败：{reason}",
+            "summary": f"许昌上风向候选企业分析失败：{detail}",
             "metadata": {
                 "schema_version": "v1.0",
                 "tool_name": TOOL_NAME,
                 "generator": TOOL_NAME,
+                "error_code": reason,
             },
             "data": None,
         }

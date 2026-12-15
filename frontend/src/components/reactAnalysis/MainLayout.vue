@@ -44,6 +44,15 @@
         :definition="workbenchDefinition"
         @switch="$emit('switch-workbench', $event)"
       />
+      <component
+        :is="AirQualityForecastView"
+        v-else-if="workspace === 'forecast' && AirQualityForecastView"
+        class="forecast-workspace"
+        embedded
+      />
+      <div v-else-if="workspace === 'bigscreen' && BigScreenView" class="bigscreen-workspace">
+        <component :is="BigScreenView" embedded />
+      </div>
       <template v-else>
         <div class="conversation-workspace">
           <ChatArea

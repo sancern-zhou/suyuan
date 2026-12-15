@@ -396,3 +396,166 @@ def test_measure_passed_as_dimension_gives_targeted_guidance():
 
     assert "是度量不是维度" in error
     assert "measures" in error
+
+
+class _CubeSavingContext:
+    def __init__(self):
+        self.saved = []
+
+    def save_data(self, **kwargs):
+        self.saved.append(kwargs)
+        return f"metrics-{len(self.saved)}"
+
+
+async def _run_cube_with_rows(monkeypatch, count, *, limit=None, with_context=True):
+    rows = [
+        {
+            "SsfbCityHour.dataTime": f"2026-10-{idx + 1:02d} 00:00:00",
+            "SsfbCityHour.avgPm25": idx,
+        }
+        for idx in range(count)
+    ]
+
+    async def load(query):
+        return rows[:query["limit"]]
+
+    monkeypatch.setattr("app.tools.query.xuchang_cube_metrics.tool.cube_load", load)
+    context = _CubeSavingContext() if with_context else None
+    kwargs = {"measures": ["SsfbCityHour.avgPm25"], "context": context}
+    if limit is not None:
+        kwargs["limit"] = limit
+    result = await XuchangCubeMetricsTool().execute(**kwargs)
+    return result, context
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("count", "limit", "expected_displayed", "expect_truncated", "expect_saved"),
+    [
+        (24, 50, 24, False, False),
+        (25, 50, 24, True, True),
+        (50, 50, 24, True, True),
+    ],
+)
+async def test_cube_large_result_summary_names_counts_and_reference(
+    monkeypatch, count, limit, expected_displayed, expect_truncated, expect_saved
+):
+    result, context = await _run_cube_with_rows(monkeypatch, count, limit=limit)
+
+    assert result["success"] is True
+    assert len(result["data"]) == expected_displayed
+    assert result["metadata"]["row_count"] == count
+    assert result["metadata"]["displayed_count"] == expected_displayed
+    assert result["metadata"]["preview_truncated"] is expect_truncated
+    assert f"返回 {count} 行" in result["summary"]
+    if expect_truncated:
+        first = result["data"][0]["SsfbCityHour.avgPm25"]
+        last = result["data"][-1]["SsfbCityHour.avgPm25"]
+        assert (first, last) == (0, count - 1)
+        assert f"仅展示首尾各 12 行共 24 行" in result["summary"]
+        assert "metrics-1" in result["summary"]
+        assert result["file_path"] == "metrics-1"
+        assert len(context.saved) == 1
+        assert len(context.saved[0]["data"]) == count
+    else:
+        assert result["metadata"]["truncated_to_sample"] is False
+        assert "file_path" not in result
+    if count == limit:
+        assert f"命中 {limit} 行上限" in result["summary"]
+    else:
+        assert "行上限" not in result["summary"]
+
+
+@pytest.mark.asyncio
+async def test_cube_large_result_without_context_flags_unsaved(monkeypatch):
+    result, context = await _run_cube_with_rows(
+        monkeypatch, 30, limit=50, with_context=False
+    )
+
+    assert len(result["data"]) == 24
+    assert result["metadata"]["preview_truncated"] is True
+    assert "完整结果未落盘" in result["summary"]
+    assert context is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limit", [0, -1, 1001, "bad"])
+async def test_invalid_limit_is_rejected_with_bounds(limit):
+    result = await XuchangCubeMetricsTool().execute(
+        measures=["SsfbCityHour.avgPm25"],
+        limit=limit,
+    )
+
+    assert result["status"] == "failed"
+    assert result["success"] is False
+    assert result["data"] is None
+    assert "1~1000" in result["summary"]
+
+
+@pytest.mark.asyncio
+async def test_invalid_granularity_and_order_are_rejected_with_legal_values():
+    bad_granularity = await XuchangCubeMetricsTool().execute(
+        measures=["SsfbCityHour.avgPm25"],
+        time_dimension="SsfbCityHour.dataTime",
+        granularity="minute",
+    )
+    assert bad_granularity["status"] == "failed"
+    assert "hour, day, week, month, year" in bad_granularity["summary"]
+
+    bad_order = await XuchangCubeMetricsTool().execute(
+        measures=["SsfbCityHour.avgPm25"],
+        order={"SsfbCityHour.typo": "asc"},
+    )
+    assert bad_order["status"] == "failed"
+    assert "avgPm25" in bad_order["summary"]
+
+    bad_dir = await XuchangCubeMetricsTool().execute(
+        measures=["SsfbCityHour.avgPm25"],
+        order={"SsfbCityHour.avgPm25": "up"},
+    )
+    assert bad_dir["status"] == "failed"
+    assert "asc/desc" in bad_dir["summary"]
+
+
+@pytest.mark.asyncio
+async def test_filter_requires_values_for_value_operators():
+    result = await XuchangCubeMetricsTool().execute(
+        measures=["SsfbCityHour.avgPm25"],
+        filters=[{"member": "SsfbCityHour.city", "operator": "equals"}],
+    )
+
+    assert result["status"] == "failed"
+    assert "values" in result["summary"]
+
+
+@pytest.mark.asyncio
+async def test_cube_error_is_sanitized(monkeypatch):
+    async def load(query):
+        raise RuntimeError("connect mysql://cube:secret@10.0.0.9:3306/cube failed")
+
+    monkeypatch.setattr("app.tools.query.xuchang_cube_metrics.tool.cube_load", load)
+    result = await XuchangCubeMetricsTool().execute(measures=["SsfbCityHour.avgPm25"])
+
+    assert result["status"] == "failed"
+    assert "10.0.0.9" not in result["summary"]
+    assert "secret" not in result["summary"]
+
+
+@pytest.mark.asyncio
+async def test_unknown_member_errors_are_stratified():
+    tool = XuchangCubeMetricsTool()
+
+    missing_prefix = await tool.execute(measures=["avgPm25"])
+    assert missing_prefix["status"] == "failed"
+    assert "缺少 Cube 前缀" in missing_prefix["summary"]
+    assert "Cube.成员" in missing_prefix["summary"]
+
+    wrong_cube = await tool.execute(measures=["SsfbCityDayy.avgPm25"])
+    assert wrong_cube["status"] == "failed"
+    assert "未知 Cube" in wrong_cube["summary"]
+    assert "SsfbCityDay" in wrong_cube["summary"]
+
+    dimension_as_measure = await tool.execute(measures=["SsfbCityDay.city"])
+    assert dimension_as_measure["status"] == "failed"
+    assert "是维度不是度量" in dimension_as_measure["summary"]
+    assert "dimensions" in dimension_as_measure["summary"]

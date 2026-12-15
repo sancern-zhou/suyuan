@@ -222,7 +222,7 @@ def build_report_prompt(available_tools: List[str], memory_context: Optional[str
         "## 数值计算规范\n",
         "\n",
         "**常见报告计算场景**：\n",
-        "- 综合指数计算（新标准加权：PM2.5权重3、O3/NO2权重2、其余1；旧标准等权，详见标准口径段落）\n",
+        "- 综合指数计算（涉及单项指数/综合指数时，首次计算前必须先 read_file 阅读 backend/app/tools/utility/execute_python_air_quality_index_manual.md，并调用注入的 calculate_air_quality_index；不得手写公式、权重或修约）\n",
         "- 超标率/达标率计算\n",
         "- 同比/环比变化率\n",
         "- 浓度均值、最大值、最小值统计\n",

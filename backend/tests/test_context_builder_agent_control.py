@@ -25,3 +25,14 @@ def test_non_social_mode_keeps_agent_control():
     assert "必须在同一轮一次性并行发起" in system_prompt
     assert "只有下一步确实依赖上一步结果时才分轮" in system_prompt
     assert "同一维度的查询不要跨轮重复" in system_prompt
+
+
+def test_agent_control_anchors_relative_dates_to_runtime_metadata():
+    builder = SimplifiedContextBuilder(llm_client=None, memory_manager=None)
+    builder.current_mode = "query"
+
+    system_prompt = builder._build_system_prompt()
+
+    assert "只能以本轮开始时注入的系统参考时间为当前时间" in system_prompt
+    assert "不得用来反推当前日期" in system_prompt
+    assert "不得把数据缺测解释成“当天数据还没上传”" in system_prompt

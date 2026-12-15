@@ -109,6 +109,26 @@ class QueryNationalProvinceAirQualityTool(LLMTool):
                 province_count=len(data)
             )
 
+            query_metadata = {
+                "tool_name": self.name,
+                "source": "GDQFWS",
+                "area_type": "province",
+                "start_date": start_date,
+                "end_date": end_date,
+                "ns_type": ns_type,
+                "total_count": len(data),
+            }
+            if not data:
+                return {
+                    "status": "empty",
+                    "success": True,
+                    "data": [],
+                    "metadata": {**query_metadata, "returned_records": 0},
+                    "summary": (
+                        f"已查询 {start_date} 至 {end_date} 全国省份空气质量数据，匹配 0 条。"
+                    ),
+                }
+
             # 数据外部化存储
             if context and len(data) > 24:
                 file_path = context.save_data(
@@ -125,8 +145,9 @@ class QueryNationalProvinceAirQualityTool(LLMTool):
                     "data": sample_data,  # 只返回样本数据
                     "file_path": file_path,    # 完整数据文件路径
                     "metadata": {
-                        "total_count": len(data),
+                        **query_metadata,
                         "sample_count": len(sample_data),
+                        "returned_records": len(sample_data),
                         "schema": "national_province_statistics",
                         "schema_version": "v2.0",
                         "generator": "query_national_province_air_quality",
@@ -141,9 +162,9 @@ class QueryNationalProvinceAirQualityTool(LLMTool):
                     "success": True,
                     "data": data,
                     "metadata": {
-                        "tool_name": "query_national_province_air_quality",
-                        "total_count": len(data),
+                        **query_metadata,
                         "sample_count": len(data),
+                        "returned_records": len(data),
                         "schema_version": "v2.0",
                         "generator": "query_national_province_air_quality",
                         "field_mapping_applied": False,
@@ -270,6 +291,27 @@ class QueryNationalCityAirQualityTool(LLMTool):
                 city_count=len(data)
             )
 
+            query_metadata = {
+                "tool_name": self.name,
+                "source": "GDQFWS",
+                "area_type": "city",
+                "start_date": start_date,
+                "end_date": end_date,
+                "ns_type": ns_type,
+                "province_code": province_code,
+                "total_count": len(data),
+            }
+            if not data:
+                return {
+                    "status": "empty",
+                    "success": True,
+                    "data": [],
+                    "metadata": {**query_metadata, "returned_records": 0},
+                    "summary": (
+                        f"已查询 {start_date} 至 {end_date} 全国城市空气质量数据，匹配 0 条。"
+                    ),
+                }
+
             # 数据外部化存储
             if context and len(data) > 24:
                 file_path = context.save_data(
@@ -286,8 +328,9 @@ class QueryNationalCityAirQualityTool(LLMTool):
                     "data": sample_data,  # 只返回样本数据
                     "file_path": file_path,    # 完整数据文件路径
                     "metadata": {
-                        "total_count": len(data),
+                        **query_metadata,
                         "sample_count": len(sample_data),
+                        "returned_records": len(sample_data),
                         "schema": "national_city_statistics",
                         "schema_version": "v2.0",
                         "generator": "query_national_city_air_quality",
@@ -301,10 +344,19 @@ class QueryNationalCityAirQualityTool(LLMTool):
                     "status": "success",
                     "success": True,
                     "data": data,
+                    "metadata": {
+                        **query_metadata,
+                        "sample_count": len(data),
+                        "returned_records": len(data),
+                        "schema_version": "v2.0",
+                        "generator": "query_national_city_air_quality",
+                        "field_mapping_applied": False,
+                    },
                     "summary": f"成功获取{len(data)}个城市的空气质量统计数据"
                 }
 
         except Exception as e:
+            safe_error = sanitize_error_text(e)
             logger.error(
                 "query_national_city_air_quality_failed",
                 error=str(e),
@@ -314,5 +366,11 @@ class QueryNationalCityAirQualityTool(LLMTool):
                 "status": "failed",
                 "success": False,
                 "data": None,
-                "summary": f"查询失败: {str(e)}"
+                "metadata": {
+                    "tool_name": self.name,
+                    "source": "GDQFWS",
+                    "area_type": "city",
+                    "error_type": type(e).__name__,
+                },
+                "summary": f"查询失败: {safe_error}"
             }

@@ -23,7 +23,7 @@ from app.agent.workflow.model_failure_policy import (
         ("insufficient_quota: billing limit reached", STOP_QUOTA),
         ("Error code: 401 - invalid api key", STOP_AUTH),
         ("HTTP 403 Forbidden", STOP_AUTH),
-        ("model not found: glm-nonexistent", STOP_MODEL_UNAVAILABLE),
+        ("model not found: scnet-nonexistent", STOP_MODEL_UNAVAILABLE),
         ("prompt is too long: 210000 tokens > 128000 maximum context length", CONTEXT_EXCEEDED),
         ("Error code: 400 - invalid request: request format error", STOP_INVALID_REQUEST),
         ("Error code: 429 - rate limit exceeded", RETRY_TRANSIENT),

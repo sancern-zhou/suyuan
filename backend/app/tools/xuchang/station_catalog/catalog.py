@@ -61,7 +61,12 @@ ZONE_NAME_ALIASES = ("示范区",)
 CACHE_DIR_NAME = "xuchang_station_catalog"
 CACHE_FILE_NAME = "catalog_cache.json"
 CACHE_TTL_HOURS = 168.0
-CATALOG_SCHEMA_VERSION = 2
+CATALOG_SCHEMA_VERSION = 3
+PLATFORM_SNAPSHOT_NOTE = (
+    "platform_snapshot_time / platform_snapshot_status 是旧云平台站点目录的抓取快照，"
+    "只表示建目录时上游页面的在线与采集状态，不是实时数据时间，也不代表当前时间；"
+    "禁止据此推断“今天/昨天”，相对日期以系统参考时间为准。"
+)
 TOWNSHIP_COORDINATES_FILE = Path(__file__).with_name("township_coordinates.tsv")
 OFFICE_COORDINATES_FILE = Path(__file__).with_name("office_coordinates.tsv")
 SHENGKONG_COORDINATES_FILE = Path(__file__).with_name("shengkong_coordinates.tsv")
@@ -448,8 +453,8 @@ def normalize_oldcloud_extra_stations(
             "data_source": "oldcloud:airNetwork/page",
             "platform_station_code": code,
             "platform_data_source": "oldcloud:airNetwork/page",
-            "platform_networking_status": row.get("networkingStatusStr"),
-            "platform_collection_time": row.get("collectionTime"),
+            "platform_snapshot_status": row.get("networkingStatusStr"),
+            "platform_snapshot_time": row.get("collectionTime"),
         })
     return sorted(stations, key=lambda item: (item["district"], item["station_name"]))
 
@@ -481,8 +486,8 @@ def merge_oldcloud_townships(
             by_name[_normalize_station_name(name)] = item
         item["platform_station_code"] = code
         item["platform_data_source"] = "oldcloud:airNetwork/page"
-        item["platform_networking_status"] = row.get("networkingStatusStr")
-        item["platform_collection_time"] = row.get("collectionTime")
+        item["platform_snapshot_status"] = row.get("networkingStatusStr")
+        item["platform_snapshot_time"] = row.get("collectionTime")
     return sorted(townships, key=lambda item: (item["district"], item["station_name"]))
 
 

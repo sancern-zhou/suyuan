@@ -15,6 +15,8 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.tools.base.tool_interface import LLMTool, ToolCategory
 from app.agent.context.data_shape import shape_summary_suffix
+from app.tools.query.query_failure import describe_query_failure
+from app.utils.error_sanitizer import sanitize_error_text
 from app.utils.sql_validator import SQLValidator
 
 if TYPE_CHECKING:
@@ -376,12 +378,14 @@ class ExecuteCrawlerSQLQueryTool(LLMTool):
             )
         except Exception as exc:
             logger.error("crawler_sql_describe_failed", table_name=table_name, error=str(exc))
+            safe_error = sanitize_error_text(exc, limit=200) or "上游数据库错误"
             return {
                 "status": "failed",
                 "success": False,
+                "error": safe_error,
                 "data": None,
                 "metadata": {"tool_name": self.name, "table": table_name},
-                "summary": f"查询表结构失败: {exc}",
+                "summary": f"查询表结构失败: {safe_error}",
             }
 
         if not columns:
@@ -430,6 +434,18 @@ class ExecuteCrawlerSQLQueryTool(LLMTool):
                 "summary": f"SQL 验证失败: {error}。字段不确定时请先调用 describe_table。",
             }
 
+        if limit is not None and (
+            isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= MAX_LIMIT
+        ):
+            message = f"limit 需为 1~{MAX_LIMIT} 的整数，收到: {limit!r}"
+            return {
+                "status": "failed",
+                "success": False,
+                "error": message,
+                "data": None,
+                "metadata": {"tool_name": self.name},
+                "summary": message,
+            }
         effective_limit = self._resolve_limit(limit)
         safe_sql, limit_error = self._sanitize_limit(normalized_sql, effective_limit)
         if limit_error:
@@ -440,6 +456,8 @@ class ExecuteCrawlerSQLQueryTool(LLMTool):
                 "metadata": {"tool_name": self.name},
                 "summary": limit_error,
             }
+        applied_match = re.search(r"\blimit\s+(\d+)\b", safe_sql, re.IGNORECASE)
+        applied_limit = int(applied_match.group(1)) if applied_match else effective_limit
 
         referenced_tables = self.sql_validator.extract_tables(normalized_sql)
 
@@ -469,15 +487,25 @@ class ExecuteCrawlerSQLQueryTool(LLMTool):
         logger.info(
             "crawler_sql_query_start",
             sql_preview=normalized_sql[:200],
-            limit=effective_limit,
+            limit=applied_limit,
             session_id=getattr(context, "session_id", "unknown") if context else "unknown",
         )
         try:
             rows = await self._run_query(safe_sql, tables=referenced_tables)
         except Exception as exc:
             logger.error("crawler_sql_query_failed", error=str(exc), sql_preview=normalized_sql[:200])
-            summary = f"查询失败: {exc}。"
+            original = getattr(exc, "orig", None)
+            code = ""
+            if original is not None and getattr(original, "args", None):
+                code = str(original.args[0])
+            sqlstate = str(
+                getattr(original, "sqlstate", None)
+                or getattr(exc, "sqlstate", "")
+                or ""
+            )
             if self._is_column_error(exc):
+                safe_error = sanitize_error_text(exc, limit=200) or "上游数据库错误"
+                summary = f"查询失败: {safe_error}。"
                 hint = self._columns_hint(
                     referenced_tables,
                     unknown_column=self._unknown_column_name(exc),
@@ -489,18 +517,50 @@ class ExecuteCrawlerSQLQueryTool(LLMTool):
                     )
                 else:
                     summary += "字段不确定时请先调用 describe_table。"
+                error_code = "column_error"
+            elif (
+                code in {"1064", "1146"}
+                or sqlstate.startswith("42")
+                or any(
+                    text in str(exc)
+                    for text in ("Unknown table", "doesn't exist", "syntax", "Syntax error")
+                )
+            ):
+                safe_error = sanitize_error_text(exc, limit=200) or "上游数据库错误"
+                summary = (
+                    f"查询失败: {safe_error}。语句未能通过数据库语法/名称解析，"
+                    "请对照 describe_table 返回的真实表名/列名与 MySQL 方言改写。"
+                )
+                error_code = "statement_rejected"
+            elif code in {"1264", "1265", "1292", "1366"} or sqlstate.startswith("22"):
+                safe_error = sanitize_error_text(exc, limit=200) or "上游数据库错误"
+                summary = (
+                    f"查询失败: {safe_error}。参数值类型与列定义不符，"
+                    "可用 describe_table 核对列类型后重写条件。"
+                )
+                error_code = "data_format_error"
             else:
-                summary += "字段不确定时请先调用 describe_table。"
+                category = describe_query_failure(exc)
+                safe_error = category
+                summary = (
+                    f"查询失败：{category}，本次无法确认是否有匹配记录。"
+                    "本次失败与表结构无关，无需改写 SQL。"
+                )
+                error_code = "execution_failed"
             return {
                 "status": "failed",
                 "success": False,
+                "error": safe_error,
                 "data": None,
-                "metadata": {"tool_name": self.name},
+                "metadata": {
+                    "tool_name": self.name,
+                    "error_code": error_code,
+                },
                 "summary": summary,
             }
 
         result = self._format_result(
-            rows, normalized_sql, effective_limit, context, tables=referenced_tables
+            rows, normalized_sql, applied_limit, context, tables=referenced_tables
         )
         if not rows:
             # 0 行不是执行失败，但也不是“有进展”：显式标 empty，让运行时把
@@ -1080,6 +1140,14 @@ class ExecuteCrawlerSQLQueryTool(LLMTool):
     ) -> dict[str, Any]:
         columns = list(rows[0]) if rows else []
         data_shape = self._build_data_shape(columns, rows, len(rows), tables)
+        hit_limit = bool(rows) and len(rows) >= limit
+        hit_note = ""
+        externalize_failed = False
+        if hit_limit:
+            hit_note = (
+                f"（命中 LIMIT {limit} 行上限，可能还有更多记录；"
+                f"可增大 limit（上限 {MAX_LIMIT}）或缩小筛选范围）"
+            )
         if context and len(rows) > 24:
             try:
                 data_id = context.save_data(
@@ -1094,6 +1162,8 @@ class ExecuteCrawlerSQLQueryTool(LLMTool):
                         "data_shape": data_shape,
                     },
                 )
+                if not data_id:
+                    raise RuntimeError("save_data returned no resource path")
                 sample = rows[:12] + rows[-12:]
                 return {
                     "status": "success",
@@ -1103,7 +1173,8 @@ class ExecuteCrawlerSQLQueryTool(LLMTool):
                     "count": len(rows),
                     "sample_count": len(sample),
                     "summary": _append_caliber_notes(
-                        f"查询到 {len(rows)} 条记录，完整结果已保存，当前返回 24 条样例。"
+                        f"查询到 {len(rows)} 条记录，本次取得的数据已保存为 {data_id}"
+                        f"（可用 load_data 读取），当前返回 {len(sample)} 条样例。{hit_note}"
                         f"{shape_summary_suffix(data_shape)}",
                         columns,
                     ),
@@ -1113,11 +1184,20 @@ class ExecuteCrawlerSQLQueryTool(LLMTool):
                         "columns": columns,
                         "row_count": len(rows),
                         "row_limit": limit,
+                        "hit_limit": hit_limit,
+                        "result_is_likely_truncated": hit_limit,
                         "externalized": True,
                     },
                 }
             except Exception as exc:
                 logger.warning("crawler_sql_externalize_failed", error=str(exc))
+                externalize_failed = True
+                externalize_note = (
+                    "完整结果落盘失败，以下直接返回本次取得的全部 "
+                    f"{len(rows)} 条记录。"
+                )
+        else:
+            externalize_note = ""
 
         return {
             "status": "empty" if not rows else "success",
@@ -1125,7 +1205,9 @@ class ExecuteCrawlerSQLQueryTool(LLMTool):
             "data": rows,
             "count": len(rows),
             "summary": _append_caliber_notes(
-                f"查询到 {len(rows)} 条记录。{shape_summary_suffix(data_shape)}", columns
+                f"查询到 {len(rows)} 条记录。{hit_note}{externalize_note}"
+                f"{shape_summary_suffix(data_shape)}",
+                columns,
             ),
             "data_shape": data_shape,
             "metadata": {
@@ -1133,7 +1215,10 @@ class ExecuteCrawlerSQLQueryTool(LLMTool):
                 "columns": columns,
                 "row_count": len(rows),
                 "row_limit": limit,
+                "hit_limit": hit_limit,
+                "result_is_likely_truncated": hit_limit,
                 "externalized": False,
+                **({"externalize_failed": True} if externalize_failed else {}),
             },
         }
 

@@ -13,16 +13,22 @@
 """
 from __future__ import annotations
 
+import difflib
+import time
+from datetime import datetime
 from typing import Any
 
 import structlog
 
 from app.tools.base.tool_interface import LLMTool, ToolCategory
+from app.utils.error_sanitizer import sanitize_error_text
 
 from .catalog import (
+    PLATFORM_SNAPSHOT_NOTE,
     StationCatalogError,
     henan_cities as filter_henan_cities,
     henan_districts as filter_henan_districts,
+    iter_stations,
 )
 from .provider import XuchangStationCatalogProvider
 
@@ -30,6 +36,18 @@ logger = structlog.get_logger()
 
 STATION_TYPE_CHOICES = ("township", "regular", "county", "office", "shengkong", "all")
 HENAN_ACTIONS = ("lookup_henan_cities", "lookup_henan_districts")
+VALID_ACTIONS = ("lookup", *HENAN_ACTIONS, "sync_knowledge_graph")
+
+
+def _normalize_name_list(value: Any, field_name: str) -> tuple[list[str] | None, str | None]:
+    if value is None:
+        return None, None
+    if isinstance(value, str):
+        cleaned = value.strip()
+        return ([cleaned] if cleaned else []), None
+    if isinstance(value, (list, tuple)):
+        return [str(item).strip() for item in value if str(item).strip()], None
+    return None, f"{field_name} 需为字符串数组，收到: {type(value).__name__}"
 
 
 class XuchangStationCatalogTool(LLMTool):
@@ -51,6 +69,9 @@ class XuchangStationCatalogTool(LLMTool):
                 "station_type=township 乡镇站（含坐标），regular 国控站（含唯一编码），"
                 "county 县级站（河南实时发布系统，市控/省控），office 办事处站（旧云平台，"
                 "仅PM2.5/PM10），shengkong 省控站（旧云平台六参数），all 覆盖以上五类。"
+                "各站 platform_snapshot_time / platform_snapshot_status 是旧云平台目录的抓取快照，"
+                "不是实时数据时间，更不是当前时间；禁止用它们推断“今天/昨天”，相对日期一律以 "
+                "runtime_metadata 的系统参考时间或本工具返回的 server_today 为准。"
                 "示范区、开发区、东城区等功能区的区域浓度/过程查询优先 SsfbCountyHour/Day，"
                  "本目录只用于选择空间佐证站点，不能用单站替代区县聚合值；区县过程先查Cube，"
                  "无需先调用本目录，仅在确需站点下钻时按目标区县/站网查询，避免全量目录。"
@@ -124,20 +145,40 @@ class XuchangStationCatalogTool(LLMTool):
         action: str = "lookup",
         **_: Any,
     ) -> dict[str, Any]:
+        action = str(action or "lookup").strip()
+        if action not in VALID_ACTIONS:
+            return self._failed(
+                f"不支持的 action: {action}；合法值: {', '.join(VALID_ACTIONS)}"
+            )
+        stations, err = _normalize_name_list(stations, "stations")
+        if err:
+            return self._failed(err)
+        station_codes, err = _normalize_name_list(station_codes, "station_codes")
+        if err:
+            return self._failed(err)
+        districts, err = _normalize_name_list(districts, "districts")
+        if err:
+            return self._failed(err)
+        cities, err = _normalize_name_list(cities, "cities")
+        if err:
+            return self._failed(err)
         if action == "sync_knowledge_graph":
             return await self._sync_knowledge_graph(force_refresh=bool(refresh))
         if action in HENAN_ACTIONS:
             return await self._lookup_henan_directory(
                 action, names=cities, refresh=bool(refresh)
             )
+        station_type = str(station_type or "all").strip()
+        if station_type not in STATION_TYPE_CHOICES:
+            return self._failed(
+                f"不支持的 station_type: {station_type}；合法值: {', '.join(STATION_TYPE_CHOICES)}"
+            )
         try:
             stations_payload, catalog = await self._provider.resolve_legacy(
                 stations=stations,
                 station_codes=station_codes,
                 districts=districts,
-                station_type=station_type
-                if station_type in STATION_TYPE_CHOICES
-                else "all",
+                station_type=station_type,
                 refresh=bool(refresh),
             )
         except StationCatalogError as exc:
@@ -158,10 +199,31 @@ class XuchangStationCatalogTool(LLMTool):
             "districts": district_names,
             "hidden_station_count": int(catalog.get("hidden_station_count") or 0),
             "coverage": "township/regular/county/office/shengkong；功能区区域值优先 SsfbCountyHour/Day",
+            **self._time_metadata(catalog),
         }
 
         if not stations_payload:
             requested = list(stations or []) + list(station_codes or [])
+            all_entries = iter_stations(catalog, "all")
+            candidates = []
+            for item in all_entries:
+                name = str(item.get("station_name") or item.get("name") or "").strip()
+                district = str(item.get("district") or "").strip()
+                if name:
+                    candidates.append(name)
+                    if district and name.startswith(district) and len(name) > len(district):
+                        candidates.append(name[len(district):])
+                for key in ("station_code", "unique_code", "site_id"):
+                    value = item.get(key)
+                    if value is not None and str(value).strip():
+                        candidates.append(str(value))
+            close: list[str] = []
+            for token in requested:
+                for match in difflib.get_close_matches(token, candidates, n=2, cutoff=0.6):
+                    if match not in close and match not in requested:
+                        close.append(match)
+            close = close[:5]
+            close_hint = f"相近站点/编码：{'、'.join(close)}。" if close else ""
             return {
                 "status": "empty",
                 "success": True,
@@ -169,10 +231,11 @@ class XuchangStationCatalogTool(LLMTool):
                 "metadata": {
                     **metadata,
                     "unresolved": requested,
+                    "close_matches": close,
                     "message": "目录中未匹配到站点",
                 },
                 "summary": (
-                    f"未匹配到站点 {requested}；可用区县：{'、'.join(district_names)}。"
+                    f"未匹配到站点 {requested}；{close_hint}可用区县：{'、'.join(district_names)}。"
                     "可只用名称简称重试或按区县展开。若查示范区/开发区/东城区等区域浓度，"
                     "应直接查 SsfbCountyHour/SsfbCountyDay，不要求存在同名站点。"
                 ),
@@ -195,8 +258,9 @@ class XuchangStationCatalogTool(LLMTool):
         if "office" in station_types or "shengkong" in station_types:
             summary_parts.append(
                 "（办事处/省控站来自旧云平台；查 OfficeFiveMinute/OfficeHour 或 ShengkongHour，"
-                "在线状态与最新平台时间见各站字段）"
+                "快照在线状态与目录快照时间见各站字段，该时间不是实时数据时间）"
             )
+        summary_parts.append(self._time_summary(catalog))
         return {
             "status": "success",
             "success": True,
@@ -204,6 +268,46 @@ class XuchangStationCatalogTool(LLMTool):
             "metadata": metadata,
             "summary": "，".join(summary_parts),
         }
+
+    @staticmethod
+    def _time_metadata(catalog: dict[str, Any]) -> dict[str, Any]:
+        now = datetime.now()
+        generated_at = float(catalog.get("generated_at") or 0)
+        generated_text = (
+            datetime.fromtimestamp(generated_at).strftime("%Y-%m-%d %H:%M:%S")
+            if generated_at
+            else None
+        )
+        age_hours = (
+            round(max(0.0, (time.time() - generated_at) / 3600), 1)
+            if generated_at
+            else None
+        )
+        return {
+            "server_now": now.strftime("%Y-%m-%d %H:%M:%S"),
+            "server_today": now.strftime("%Y-%m-%d"),
+            "catalog_generated_at": generated_text,
+            "catalog_age_hours": age_hours,
+            "platform_snapshot_note": PLATFORM_SNAPSHOT_NOTE,
+        }
+
+    @staticmethod
+    def _time_summary(catalog: dict[str, Any]) -> str:
+        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        generated_at = float(catalog.get("generated_at") or 0)
+        if generated_at:
+            age_hours = max(0.0, (time.time() - generated_at) / 3600)
+            snapshot = (
+                f"目录缓存生成于 {datetime.fromtimestamp(generated_at):%Y-%m-%d %H:%M}，"
+                f"约 {age_hours:.1f} 小时前"
+            )
+        else:
+            snapshot = "目录缓存生成时间未知"
+        return (
+            f"当前服务端时间 {now}（server_today 以此为准）；{snapshot}；"
+            "platform_snapshot_time/platform_snapshot_status 只是旧云平台目录快照，"
+            "不是实时数据时间，不能据此推断今天/昨天"
+        )
 
     async def _lookup_henan_directory(
         self, action: str, names: list[str] | None, refresh: bool
@@ -223,10 +327,22 @@ class XuchangStationCatalogTool(LLMTool):
             rows = filter_henan_cities(catalog, names)
             label = "河南城市组目录（含济源市）"
             hint = "group_id 用于 execute_crawler_sql_query 查 SsfbCityHour/SsfbCityDay 的 GroupID 过滤"
+            all_rows = filter_henan_cities(catalog, None) if not rows and names else []
+            candidate_pool = [str(item.get("name") or "") for item in all_rows]
         else:
             rows = filter_henan_districts(catalog, names)
             label = "河南区县目录"
             hint = "区县可用于站点归属与聚合口径说明"
+            all_rows = filter_henan_districts(catalog, None) if not rows and names else []
+            candidate_pool = [str(item.get("name") or "") for item in all_rows]
+        close = []
+        for token in names or []:
+            for match in difflib.get_close_matches(token, candidate_pool, n=2, cutoff=0.6):
+                if match not in close:
+                    close.append(match)
+        close_hint = f"相近项：{'、'.join(close[:5])}。" if close else ""
+        scope = f"（过滤: {names}）" if names else ""
+        empty_hint = "未找到匹配项；可去掉 cities 查看全量目录。" if not rows and names else ""
         return {
             "status": "success" if rows else "empty",
             "success": True,
@@ -235,8 +351,14 @@ class XuchangStationCatalogTool(LLMTool):
                 "tool_name": self.name,
                 "entry_count": len(rows),
                 "from_cache": bool(catalog.get("from_cache")),
+                "filters": names or [],
+                "close_matches": close[:5],
+                **self._time_metadata(catalog),
             },
-            "summary": f"{label} {len(rows)} 条；{hint}。",
+            "summary": (
+                f"{label} {len(rows)} 条{scope}；{hint}。{close_hint}{empty_hint}"
+                f"{self._time_summary(catalog)}。"
+            ),
         }
 
     async def _sync_knowledge_graph(self, force_refresh: bool) -> dict[str, Any]:
@@ -266,11 +388,12 @@ class XuchangStationCatalogTool(LLMTool):
         }
 
     def _failed(self, message: str) -> dict[str, Any]:
+        safe_message = sanitize_error_text(message, limit=300) or "站点目录查询失败"
         return {
             "status": "failed",
             "success": False,
-            "error": message,
+            "error": safe_message,
             "data": None,
             "metadata": {"tool_name": self.name},
-            "summary": f"站点目录解析失败: {message}",
+            "summary": f"站点目录解析失败: {safe_message}",
         }

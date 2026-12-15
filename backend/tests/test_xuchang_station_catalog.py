@@ -1,5 +1,7 @@
 """许昌站点目录工具与知识库同步测试"""
 import json
+import time
+from datetime import datetime
 
 import pytest
 
@@ -176,7 +178,12 @@ def fake_catalog(monkeypatch, tmp_path):
         if tstype == "3" else []
     ))
     monkeypatch.setattr(catalog_module, "load_oldcloud_township_directory", lambda: [
-        {"tsno": "411082113", "name": "长葛市和尚桥镇", "networkingStatusStr": "在线"},
+        {
+            "tsno": "411082113",
+            "name": "长葛市和尚桥镇",
+            "networkingStatusStr": "在线",
+            "collectionTime": "2026-12-09 10:05:00",
+        },
         {"tsno": "411023114", "name": "示范区尚集镇", "networkingStatusStr": "在线"},
         {"tsno": "411025116", "name": "襄城县城关镇", "networkingStatusStr": "在线"},
     ])
@@ -207,7 +214,7 @@ def test_oldcloud_extra_station_directory_uses_verified_county_fallback():
 
     assert offices[0]["district"] == "魏都区"
     assert offices[0]["station_type"] == "office"
-    assert offices[0]["platform_networking_status"] == "在线"
+    assert offices[0]["platform_snapshot_status"] == "在线"
     assert offices[0]["longitude"] == pytest.approx(113.82808)
 
 
@@ -346,6 +353,36 @@ def test_load_catalog_uses_cache_within_ttl(fake_catalog):
     assert cached["townships"][0]["station_code"]
 
 
+def test_platform_snapshot_fields_do_not_claim_to_be_data_time(fake_catalog):
+    catalog = build_catalog()
+    township = {item["station_name"]: item for item in catalog["townships"]}["长葛市和尚桥镇"]
+
+    assert township["platform_snapshot_time"] == "2026-12-09 10:05:00"
+    assert township["platform_snapshot_status"] == "在线"
+    assert "platform_collection_time" not in township
+    assert "platform_networking_status" not in township
+
+
+@pytest.mark.asyncio
+async def test_cached_catalog_warns_snapshot_is_not_current_time(fake_catalog):
+    load_catalog(force_refresh=True)
+    path = fake_catalog / "xuchang_station_catalog" / "catalog_cache.json"
+    cached = json.loads(path.read_text(encoding="utf-8"))
+    cached["generated_at"] = time.time() - 100 * 3600
+    path.write_text(json.dumps(cached, ensure_ascii=False), encoding="utf-8")
+
+    result = await XuchangStationCatalogTool().execute(stations=["和尚桥镇"])
+
+    metadata = result["metadata"]
+    assert metadata["from_cache"] is True
+    assert metadata["catalog_age_hours"] >= 99
+    assert metadata["server_today"] == datetime.now().strftime("%Y-%m-%d")
+    assert "server_now" in metadata
+    assert "不是实时数据时间" in metadata["platform_snapshot_note"]
+    assert "小时前" in result["summary"]
+    assert "不能据此推断今天/昨天" in result["summary"]
+
+
 def test_resolve_stations_by_fuzzy_name_and_code(fake_catalog):
     catalog = load_catalog()
 
@@ -408,6 +445,7 @@ def test_render_station_directory_contains_relations(fake_catalog):
 
 def test_xuchang_registers_station_catalog_tool():
     from app.project_config.loader import load_project_context
+    from app.project_config.models import BackendManifest, ProjectContext, ProjectManifest
     from app.tools import create_global_tool_registry
 
     xuchang_registry = create_global_tool_registry(
@@ -415,10 +453,18 @@ def test_xuchang_registers_station_catalog_tool():
     )
     assert "xuchang_station_catalog" in xuchang_registry.list_tools()
 
-    jiangxi_registry = create_global_tool_registry(
-        context=load_project_context("jiangxi")
+    other_context = ProjectContext(
+        manifest=ProjectManifest(
+            schema_version=1,
+            project="other",
+            modules=[],
+            backend=BackendManifest(),
+        ),
+        module_manifests={},
+        enabled_modules=frozenset({"core"}),
     )
-    assert "xuchang_station_catalog" not in jiangxi_registry.list_tools()
+    other_registry = create_global_tool_registry(context=other_context)
+    assert "xuchang_station_catalog" not in other_registry.list_tools()
 
 
 def test_query_payload_auto_fields_for_township_views():
@@ -524,3 +570,51 @@ def test_legacy_cache_without_henan_block_triggers_rebuild(fake_catalog):
     rebuilt = load_catalog()
     assert rebuilt["from_cache"] is False
     assert rebuilt["henan_cities"]
+
+
+@pytest.mark.asyncio
+async def test_catalog_tool_rejects_invalid_action_and_station_type(fake_catalog):
+    tool = XuchangStationCatalogTool()
+
+    bad_action = await tool.execute(action="unknown_action")
+    assert bad_action["status"] == "failed"
+    assert "lookup_henan_cities" in bad_action["summary"]
+
+    bad_type = await tool.execute(station_type="unknown_type")
+    assert bad_type["status"] == "failed"
+    assert "township" in bad_type["summary"]
+
+
+@pytest.mark.asyncio
+async def test_catalog_tool_empty_lookup_lists_close_matches(fake_catalog):
+    tool = XuchangStationCatalogTool()
+
+    result = await tool.execute(stations=["和尚侨镇"])
+
+    assert result["status"] == "empty"
+    assert "和尚桥" in result["summary"]
+
+
+@pytest.mark.asyncio
+async def test_catalog_tool_henan_lookup_zero_rows_reports_scope(fake_catalog):
+    tool = XuchangStationCatalogTool()
+
+    result = await tool.execute(action="lookup_henan_districts", cities=["不存在市"])
+
+    assert result["status"] == "empty"
+    assert "过滤: ['不存在市']" in result["summary"]
+    assert "未找到匹配项" in result["summary"]
+
+
+@pytest.mark.asyncio
+async def test_catalog_tool_sanitizes_provider_error():
+    class FailingProvider:
+        async def resolve_legacy(self, **_kwargs):
+            raise RuntimeError("connect http://admin:secret@10.0.0.7:5287 failed")
+
+    tool = XuchangStationCatalogTool(provider=FailingProvider())
+    result = await tool.execute(stations=["和尚桥"])
+
+    assert result["status"] == "failed"
+    assert "10.0.0.7" not in result["error"]
+    assert "secret" not in result["error"]

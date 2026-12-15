@@ -91,7 +91,7 @@ REFERENCE_API_FILTERABLE_FIELDS: dict[str, tuple] = {
 
 VALID_OPERATORS = ("eq", "like", "in", "between", "gte", "lte")
 
-VALID_AREA_TYPES = (0, 1, 2, 3)
+VALID_AREA_TYPES = (0, 2, 3)
 
 VALID_REPORT_TIME_TYPES = (4, 5, 6, 7, 8)
 
@@ -112,7 +112,9 @@ class AirDataPlatformError(RuntimeError):
 
 def get_page_size_limit(api_code: str) -> int:
     if api_code not in API_PAGE_SIZE_LIMITS:
-        raise AirDataPlatformError(f"接口编码错误: {api_code}")
+        raise AirDataPlatformError(
+            f"接口编码错误: {api_code}；可用接口: {', '.join(ALL_API_CODES)}"
+        )
     return API_PAGE_SIZE_LIMITS[api_code]
 
 
@@ -121,7 +123,9 @@ def get_filterable_fields(api_code: str) -> tuple:
         return REFERENCE_API_FILTERABLE_FIELDS[api_code]
     if api_code in DATA_API_CODES:
         return DATA_API_FILTERABLE_FIELDS
-    raise AirDataPlatformError(f"接口编码错误: {api_code}")
+    raise AirDataPlatformError(
+        f"接口编码错误: {api_code}；可用接口: {', '.join(ALL_API_CODES)}"
+    )
 
 
 def normalize_filters(filters: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
@@ -135,7 +139,9 @@ def normalize_filters(filters: list[dict[str, Any]] | None) -> list[dict[str, An
             raise AirDataPlatformError("过滤条件缺少 field")
         operator = str(item.get("operator") or "eq").strip().lower()
         if operator not in VALID_OPERATORS:
-            raise AirDataPlatformError(f"不支持的过滤谓词: {operator}")
+            raise AirDataPlatformError(
+                f"不支持的过滤谓词: {operator}；可用: {', '.join(VALID_OPERATORS)}"
+            )
         value = item.get("value")
         if value is None or value == "":
             raise AirDataPlatformError(f"过滤条件 {field} 缺少 value")
@@ -266,10 +272,18 @@ class AirDataPlatformClient:
         data = self._post(f"/openapi/v1/custom-apis/{api_code}/query", payload)
         if not isinstance(data, dict):
             raise AirDataPlatformError("中台查询接口响应 data 结构异常")
+        raw_total = data.get("total")
+        if raw_total in (None, ""):
+            total = None
+        else:
+            try:
+                total = int(raw_total)
+            except (TypeError, ValueError):
+                total = None
         return {
             "columns": data.get("columns", []),
             "rows": data.get("rows", []),
-            "total": int(data.get("total") or 0),
+            "total": total,
             "page": int(data.get("page") or page),
             "size": int(data.get("size") or effective_size),
             "execution_time_ms": data.get("executionTimeMs"),
@@ -284,49 +298,87 @@ class AirDataPlatformClient:
         max_rows: int = 2000,
         page_size: int | None = None,
     ) -> dict[str, Any]:
-        """自动翻页聚合查询，最多取 max_rows 行"""
+        """自动翻页聚合查询，最多取 max_rows 行。
+
+        源端总数缺失（或返回 0 但没有空页）时按未知处理，不据此提前停止翻页；
+        后续页失败时保留已取得行并标记 partial，交由调用方如实说明缺口。
+        """
         size_limit = get_page_size_limit(api_code)
         effective_page_size = min(int(page_size) if page_size else size_limit, size_limit)
         max_rows = max(int(max_rows), 1)
 
         rows: list[dict[str, Any]] = []
         columns: list[dict[str, Any]] = []
-        total = 0
+        total: int | None = None
         page = 1
         pages_fetched = 0
         truncated = False
+        exhausted = False
+        partial_error: str | None = None
+        failed_page: int | None = None
 
         while len(rows) < max_rows:
-            result = self.query_page(
-                api_code,
-                filters=filters,
-                selected_fields=selected_fields,
-                sort_config=sort_config,
-                page=page,
-                size=effective_page_size,
-            )
+            try:
+                result = self.query_page(
+                    api_code,
+                    filters=filters,
+                    selected_fields=selected_fields,
+                    sort_config=sort_config,
+                    page=page,
+                    size=effective_page_size,
+                )
+            except Exception as exc:
+                if not rows:
+                    raise
+                partial_error = str(exc)
+                failed_page = page
+                break
             columns = result["columns"] or columns
-            total = result["total"]
             batch = result["rows"]
+            result_total = result["total"]
+            if result_total is not None:
+                if result_total > 0 or (not batch and not rows):
+                    total = result_total
+            pages_fetched += 1
             if not batch:
+                exhausted = True
                 break
             remaining = max_rows - len(rows)
-            rows.extend(batch[:remaining])
-            pages_fetched += 1
-            if len(batch) < effective_page_size or len(rows) >= total:
+            page_rows = batch[:remaining]
+            rows.extend(page_rows)
+            if len(batch) > len(page_rows):
+                truncated = True
+                break
+            if len(batch) < effective_page_size:
+                exhausted = True
+                break
+            if total is not None and total > 0 and len(rows) >= total:
                 break
             if len(rows) >= max_rows:
-                truncated = len(rows) < total
                 break
             page += 1
 
-        truncated = truncated or (0 < total > len(rows))
+        if partial_error is None and total is not None:
+            if total > len(rows):
+                truncated = True
+        possible_more = (
+            partial_error is None
+            and total is None
+            and not truncated
+            and not exhausted
+            and len(rows) >= max_rows
+        )
         return {
             "columns": columns,
             "rows": rows,
             "total": total,
             "pages_fetched": pages_fetched,
             "truncated": truncated,
+            "partial": partial_error is not None,
+            "error": partial_error,
+            "failed_page": failed_page,
+            "hit_max_rows": len(rows) >= max_rows,
+            "possible_more": possible_more,
         }
 
     def calc_report_summary(
@@ -357,7 +409,9 @@ class AirDataPlatformClient:
         对比期与当期不一致时必须给 year_input_table_name，否则平台报错。
         """
         if area_type not in VALID_AREA_TYPES:
-            raise AirDataPlatformError(f"area_type 必须是 {VALID_AREA_TYPES}: {area_type}")
+            raise AirDataPlatformError(
+                f"area_type 仅支持 0(站点)/2(城市)/3(区域)，不支持 1(区县市)；收到 {area_type}"
+            )
         if report_time_type not in VALID_REPORT_TIME_TYPES:
             raise AirDataPlatformError(
                 f"report_time_type 必须是 {VALID_REPORT_TIME_TYPES}: {report_time_type}"

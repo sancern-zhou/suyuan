@@ -83,6 +83,42 @@ class ExecuteBigDataSQLQueryTool(BaseSQLQueryTool):
             allowed_databases=["Big_Data"],
             allow_information_schema_sql=False,
         )
+        limit_schema = self.function_schema["parameters"]["properties"].get("limit")
+        if isinstance(limit_schema, dict):
+            limit_schema["minimum"] = 1
+            limit_schema["maximum"] = 1000
+            limit_schema["description"] = "返回记录数限制（默认50，1~1000，仅用于sql查询）"
+
+    async def execute(
+        self,
+        context=None,
+        describe_table=None,
+        sql=None,
+        database=None,
+        limit=None,
+        **kwargs,
+    ):
+        max_limit = getattr(getattr(self, "sql_validator", None), "max_limit", 1000)
+        if limit is not None and (
+            isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= max_limit
+        ):
+            message = f"limit 需为 1~{max_limit} 的整数，收到: {limit!r}"
+            return {
+                "status": "failed",
+                "success": False,
+                "error": message,
+                "data": None,
+                "metadata": {"tool_name": self.tool_name},
+                "summary": message,
+            }
+        return await super().execute(
+            context=context,
+            describe_table=describe_table,
+            sql=sql,
+            database=database,
+            limit=limit,
+            **kwargs,
+        )
 
     def _get_connection_string(self, database: str) -> str:
         """Big_Data 位于独立 SQL Server 实例，不走 XcAi 连接配置。"""

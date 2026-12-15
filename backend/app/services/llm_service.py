@@ -2446,7 +2446,6 @@ class LLMService:
         - OpenAI/DeepSeek: "maximum context length" / "token limit exceeded"
         - Anthropic: "prompt is too long"
         - MIMO/火山: "context length exceeded" / "token limit"
-        - 智谱 GLM: "maximum context length"
 
         Args:
             error: 异常对象
