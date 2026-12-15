@@ -7,6 +7,7 @@
 
 - 新增或调整场景、模式、委派和工作流，先读[智能体开发规范](backend/docs/agent-development.md)。先复用现有助手。方法用 Skill，操作用 Tool，能力组合用 Plugin，默认入口用 Entry。只有明确需要独立职责或执行流程时才新增模式。
 - 修改提示词、技能、工具加载、记忆或资源上下文，读[上下文与记忆](backend/docs/agent-context-rules.md)。系统提示词只放定位、流程和输出规范。禁止加入具体工具说明。记忆统一用 `MemoryScope`，禁止为单个模式另开读写路径。
+- 新增、修改或评审工具，先读[工具开发规范](backend/docs/tool-development.md)。核对接口、上下文、并发与副作用、结果契约和实际开放范围。
 - **查询类工具**：新增、修改或评审取数工具时遵循[查询类工具开发规范](backend/docs/query-tool-development.md)。明确区分零行、统计零值、部分结果与执行失败，只提供有依据的建议，验收时检查模型实际收到的反馈。
 - 修改异步代码、数据库访问或后台任务，读[事件循环隔离](backend/docs/async-isolation.md)。禁止在事件循环直接执行阻塞 IO 或重计算，优先异步客户端，同步批次用 `asyncio.to_thread`，长批处理走独立进程。
 - 涉及共享与项目归属、合并或提交，读[分支与存量特例](backend/docs/project-ownership.md)。项目分支每天开工先合并 main。共享改动先提交 main，项目合并后再提交专属改动。项目专属注册块只保留一份，合并注册文件后重启验证。
