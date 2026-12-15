@@ -318,6 +318,9 @@ async def submit_human_feedback(
         },
         ensure_ascii=False,
     )
+    # 明细标记必须与解析端同一常量：曾因两侧文案不同，学习目标永远解析失败。
+    from app.agent.react_agent import HUMAN_FEEDBACK_DETAILS_MARKER
+
     resume_query = (
         "【人工反馈续跑】用户反馈已提交。"
         + (
@@ -333,7 +336,7 @@ async def submit_human_feedback(
         "记录一条判定案例，tags 携带 rule_id、rf_table、rf_field、brand，lesson 写清"
         "“下次遇到什么证据应如何判定”；流程性提醒（如重读条数、不重复追问）只在首次发生时记录。"
         "若排除疑似档案/配置层根因（如品牌范围阈值失准），在回复中明确指出建议修正的档案条目。\n"
-        "本次反馈明细（请据此总结经验）："
+        + HUMAN_FEEDBACK_DETAILS_MARKER
         + feedback_context
     )
     return {

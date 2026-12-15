@@ -1982,13 +1982,27 @@ class AgentRuntime:
         if not blocked:
             return None
         phase = fixed_workflow_current_phase(definition, state.fixed_workflow_progress)
+        allowed = sorted(allowed)
+        # 报错必须能自愈：列出本阶段真实可用工具与"取数缺口怎么办"，否则模型
+        # 只能换着工具反复试（曾在一个运行里被同一阶段拦下 59 次）。
+        if phase.name == "normalize":
+            guidance = (
+                "本阶段是归一化阶段，不再新增数据源查询：请用已有结果做聚合、分箱与统计。"
+                "确有数据缺口时，在交付文本的 data_gaps 中如实声明缺什么、哪个时间范围，"
+                "由调用方决定是否补取，不要重复尝试取数工具。"
+            )
+        elif phase.name == "deliver":
+            guidance = "本阶段只输出最终交付文本（或提交结构化结果），不再调用分析或取数工具。"
+        else:
+            guidance = "请使用本阶段可见工具继续；若本阶段无法取得所需数据，如实说明缺口。"
         return {
             "success": False,
             "error": "fixed_workflow_tool_not_allowed",
-            "data": {"phase": phase.name, "blocked_tools": blocked},
+            "data": {"phase": phase.name, "blocked_tools": blocked, "allowed_tools": allowed},
             "summary": (
                 f"固定工作流阶段 {phase.name} 不允许调用 {', '.join(blocked)}；"
-                "请使用本阶段可见工具继续。"
+                f"本阶段可用工具：{', '.join(allowed) if allowed else '（无，仅交付）'}。"
+                f"{guidance}"
             ),
         }
 
