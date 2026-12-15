@@ -71,29 +71,28 @@ class GetWeatherForecastTool(LLMTool):
     def __init__(self):
         function_schema = {
             "name": "get_weather_forecast",
-            "description": """获取指定位置的Open-Meteo模式预报，包含边界层高度(m)、短波辐射(W/m²)、温度、降水、风速(m/s)。
+            "description": """获取指定位置（经纬度）的 Open-Meteo 模式预报：边界层高度、短波辐射、温度、降水、风速。覆盖今天 00:00 起至未来；今天之前更长的历史用 get_weather_data。
 
-【工具选择与调用】
-1. 今天（含00:00至当前已过小时）和未来的边界层高度、短波辐射：直接使用本工具，不要先用get_weather_data试查未来，也不要用站点温湿度估算边界层高度。
-2. 仅查今天：forecast_days=1,past_days=0；昨天到今天：forecast_days=1,past_days=1；过去5天缺口：past_days=5。forecast_days从今天开始计数且包含今天（1=今天，4=今天及后三个日历日）。
-3. 今天之前超过5天的历史网格：使用get_weather_data；跨时段分别查询，根据实际覆盖范围合并并按timestamp去重，保留每段来源。纯ERA5发布有延迟，不能用ERA5接口补当天。
-4. 本工具必须提供lat/lon；location_name仅是显示名，不做地理解析。坐标取自项目城市代表点、用户指定位置或历史工具返回的网格坐标，不猜测坐标。
-5. 查询“截至此刻”时只保留timestamp<=用户截止时刻的记录；不得将今天尚未到来的小时计入已发生时段。字段为空就报告缺失，不用0或估算值补齐。
+【参数口径】
+- lat/lon 必填；location_name 只用于显示，不做地理解析。坐标取自项目城市代表点、用户指定位置或已有结果返回的坐标，不要猜。
+- forecast_days：从北京时间今天起的日历天数，含今天（1=今天，4=今天及后三天）。
+- past_days：额外包含今天之前的天数（0-5）；0 已含今天 00:00 起全部小时，1 增加昨天，用于补历史库近期缺口。
+- hourly/daily：是否返回逐小时/逐日记录；两者都关且无数据时返回 empty。
 
-【时间、单位与来源】
-past_days=0包含北京时间今天00:00起的数据；past_days=1增加昨天，最多可补过去5天。
-时间已为北京时间（+08:00），禁止再次加8小时。短波辐射为标注时刻之前一小时平均值。
-短波辐射字段为measurements.shortwave_radiation，单位W/m²；不要使用每日累计辐射(MJ/m²)替代。边界层高度字段为measurements.boundary_layer_height，单位m。
-这是模式数据（Open-Meteo Forecast），即便时间已过去也不能称为实测或ERA5再分析；不同来源衔接时按时间去重并保留来源。
+【数据性质】
+这是模式预报数据，即便时段已经过去也不能称为实测或 ERA5 再分析。不同来源衔接时按时间去重并保留 data_source。
 
-按北京时间日历日返回，包含今天尚未到来的小时；统计“截至某时刻”必须先按截止时间过滤完整数据。
+【时间与单位】
+时间为北京时间（+08:00），不要再次加 8 小时。shortwave_radiation 单位 W/m²，是标注时刻前一小时平均值（不用日累计 MJ/m² 替代）；boundary_layer_height 单位 m；风速 m/s。
+返回按北京时间日历日，含今天尚未到来的小时；统计"截至某时刻"必须先按截止时间过滤完整数据。
 
-返回约定：
-- 不超过24条时，data包含全部记录，不生成外部数据文件
-- 超过24条时，data返回首尾共24条样本，file_path指向完整JSON数组
-- data_structure明确描述JSON根类型和嵌套字段；不要调用Python探测数据结构
-- 需要分析外部化明细时，使用execute_python的load_data(file_path)直接加载
-""",
+【返回】
+五核心字段：status（success/empty/partial/failed）、success、data、metadata、summary。
+- 不超过 24 条时 data 含全部记录、不生成外部文件；超过 24 条时 data 为首尾共 24 条样本，file_path 指向完整 JSON 数组，data_structure 描述其根类型与嵌套字段（不要用 Python 探测结构）。
+- 需要分析完整明细时用 execute_python 的 load_data(file_path) 加载。
+- 字段为空就是缺失，不补 0、不用估算值补齐。
+
+【跨来源合并】选源、分段与去重的完整规则见 view_skill: weather-data-routing。""",
             "parameters": {
                 "type": "object",
                 "properties": {
