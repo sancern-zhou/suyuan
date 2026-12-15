@@ -14,6 +14,42 @@ from app.external_apis.noaa_hysplit_api import NOAAHysplitAPI
 logger = structlog.get_logger()
 
 
+def _iso_utc(value: datetime) -> str:
+    """时间统一输出 UTC ISO 字符串（naive 视为 UTC，补 Z 后缀）。"""
+    if value.tzinfo is None:
+        return value.isoformat() + "Z"
+    return value.astimezone(timezone.utc).isoformat()
+
+
+def _compute_time_window(configs: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """按实际配置计算轨迹覆盖窗口。
+
+    backward 轨迹从 start_time 向前回溯 hours 小时（覆盖 [start-hours, start]），
+    forward 轨迹向后顺推（覆盖 [start, start+hours]）；取全部配置的并集。
+    """
+    if not configs:
+        return None
+    directions = {c.get("direction") for c in configs}
+    start_times = [c.get("start_time") for c in configs if isinstance(c.get("start_time"), datetime)]
+    if not start_times or len(directions) != 1:
+        return None
+    direction = directions.pop()
+    total_hours = max(int(c.get("hours") or 0) for c in configs)
+    min_start = min(start_times)
+    max_start = max(start_times)
+    if direction == "Backward":
+        return {
+            "start": _iso_utc(min_start - timedelta(hours=total_hours)),
+            "end": _iso_utc(max_start),
+            "direction": "backward",
+        }
+    return {
+        "start": _iso_utc(min_start),
+        "end": _iso_utc(max_start + timedelta(hours=total_hours)),
+        "direction": "forward",
+    }
+
+
 class TrajectoryRunner:
     """
     批量轨迹运行器
@@ -233,21 +269,23 @@ class TrajectoryRunner:
                     "error": result["result"].get("error")
                 })
         
-        # 重试失败的轨迹（可选）
+        # 重试失败的轨迹（可选，属传输层单次重取）
+        retry_stats = {"attempted": 0, "recovered": 0, "still_failed": 0}
         if retry_failed and failed_jobs:
             logger.info(
                 "retrying_failed_trajectories",
                 failed_count=len(failed_jobs)
             )
-            
+            retry_stats["attempted"] = len(failed_jobs)
+
             retry_configs = [configs[f["index"]] for f in failed_jobs]
             retry_tasks = [
                 self.run_single_trajectory(config, f["index"])
                 for config, f in zip(retry_configs, failed_jobs)
             ]
-            
+
             retry_results = await asyncio.gather(*retry_tasks, return_exceptions=True)
-            
+
             recovered_indices = set()
             for result in retry_results:
                 if isinstance(result, Exception):
@@ -268,14 +306,16 @@ class TrajectoryRunner:
                 item for item in failed_jobs
                 if item["index"] not in recovered_indices
             ]
-        
+            retry_stats["recovered"] = len(recovered_indices)
+        retry_stats["still_failed"] = len(failed_jobs)
+
         logger.info(
             "batch_trajectories_complete",
             successful=len(successful_jobs),
             failed=len(failed_jobs),
             total_endpoints=len(all_endpoints)
         )
-        
+
         return {
             "success": len(successful_jobs) > 0,
             "endpoints": all_endpoints,
@@ -286,7 +326,10 @@ class TrajectoryRunner:
                 "total_endpoints": len(all_endpoints)
             },
             "successful_jobs": successful_jobs,
-            "failed_jobs": failed_jobs
+            "failed_jobs": failed_jobs,
+            "retry_stats": retry_stats,
+            # 规范（query-tool-development §2）：实际覆盖窗口由调用方透出
+            "time_window_utc": _compute_time_window(configs),
         }
     
     async def run_analysis_trajectories(

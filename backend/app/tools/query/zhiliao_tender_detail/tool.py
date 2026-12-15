@@ -2,6 +2,8 @@ from app.services.tenders.detail_service import TenderDetailService
 from app.tools.base.tool_interface import LLMTool, ToolCategory
 import structlog
 
+from app.utils.error_sanitizer import sanitize_error_text
+
 logger = structlog.get_logger()
 
 
@@ -31,12 +33,15 @@ class ZhiliaoTenderDetailTool(LLMTool):
             "fetched": "已获取完整公告详情并保存入库，可直接使用正文回答。",
             "cached": "已读取本地完整公告详情，本次未消耗详情积分，可直接使用正文回答。",
         }
+        detail = {k: v for k, v in payload.items() if k not in {"success", "summary"}}
+        # 规范（query-tool-development §2）：执行失败且未获得结果时 data 为 null；
+        # 状态细节（detail_status）已在 metadata 里，不必占 data 位
         return {
             "status": "success" if success else "failed",
             "success": success,
-            "data": {k: v for k, v in payload.items() if k not in {"success", "summary"}},
+            "data": detail if success else None,
             "metadata": {"tool_name": self.name, "schema_version": "v1.0",
-                         "detail_status": state},
+                         "detail_status": state, "detail": detail},
             "summary": payload.get("summary") or summaries.get(state, "公告详情查询完成"),
         }
 
@@ -52,6 +57,21 @@ class ZhiliaoTenderDetailTool(LLMTool):
             return self._result(payload)
         except Exception as exc:
             logger.warning("tender_detail_failed", bid_id=bid_id, error_type=type(exc).__name__)
-            # Do not expose connection strings or upstream credentials in errors.
-            return self._result({"success":False,"status":"detail_failed",
-                    "summary":"获取或保存详情失败，未标记获取成功。已有正文保留；请稍后重试或检查服务日志。"})
+            # 规范（query-tool-development §3）：保留具体原因类别，只对"可重试"的原因建议重试；
+            # 永久失败（bid_type 缺失、ID 不匹配、正文为空）重试无意义。错误去连接信息后入摘要。
+            # 上游异常文本可能夹带连接串/凭据片段（脱敏助手只能识别已知形态），
+            # 因此模型可见文案只给"异常类别 + 业务含义"，原文只落日志。
+            # 已知的 ValueError 都是本服务自己抛的业务校验，可安全展示其文案。
+            if isinstance(exc, ValueError):
+                reason = sanitize_error_text(exc)
+                detail_text = f"（{reason}）"
+            else:
+                detail_text = "（内部/依赖异常）"
+            retryable = isinstance(exc, RuntimeError) and "正在获取详情" in str(exc)
+            hint = "；这是并发获取冲突，可稍后重试" if retryable else "；该问题重试通常无效，请核对公告数据或服务日志"
+            return self._result({
+                "success": False,
+                "status": "detail_failed",
+                "error_type": type(exc).__name__,
+                "summary": f"获取或保存详情失败{detail_text}，未标记获取成功。已有正文保留{hint}。",
+            })

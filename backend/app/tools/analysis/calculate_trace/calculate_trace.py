@@ -309,6 +309,21 @@ def calculate_trace(
     normalized = trace_elements_normalize(trace_df, al_series)
     divided = divide_by_taylor(normalized, effective_taylor)
 
+    # 规范（query-tool-development §2）：Taylor 除算失败不得谎报"执行完成"，
+    # 需以 partial 声明哪些输出缺失及原因
+    taylor_failure_reason = None
+    if divided is None or divided.empty:
+        if normalized is None or normalized.empty:
+            taylor_failure_reason = "铝归一化后无有效数据（参考列或微量元素列缺少有效数值）"
+        else:
+            matched_cols = [c for c in normalized.columns if c in effective_taylor]
+            if not matched_cols:
+                taylor_failure_reason = (
+                    f"微量元素列 {trace_cols} 与 Taylor 丰度字典无交集，无法进行丰度对比"
+                )
+            else:
+                taylor_failure_reason = "Taylor 除算后无有效结果"
+
     # 构建时间索引
     if "TimePoint" in df.columns:
         time_index = pd.to_datetime(df["TimePoint"])
@@ -325,6 +340,7 @@ def calculate_trace(
         "scenario": "pm_trace_analysis",
         "reference_column": al_column,
         "trace_elements": trace_cols,
+        "taylor_failure_reason": taylor_failure_reason,
         # 保留原始数据 ID，供下游读取与可视化。
         "source_file_path": original_file_path,
     }
@@ -357,8 +373,20 @@ def calculate_trace(
 
     # 添加图片URL到summary
     summary_lines = [
-        f"✅ calculate_trace 执行完成 - 微量元素: {trace_cols}, 参考元素: {al_column}"
+        (
+            f"⚠️ calculate_trace 部分完成 - 微量元素: {trace_cols}, 参考元素: {al_column}"
+            if taylor_failure_reason
+            else f"✅ calculate_trace 执行完成 - 微量元素: {trace_cols}, 参考元素: {al_column}"
+        )
     ]
+
+    if taylor_failure_reason:
+        available_parts = ["微量元素基础统计 trace_statistics"]
+        if normalized is not None and not normalized.empty:
+            available_parts.append("铝归一化结果 normalized")
+        summary_lines.append(
+            f"⚠️ Taylor 丰度对比/富集因子未能计算：{taylor_failure_reason}。仍可用: {'、'.join(available_parts)}。"
+        )
 
     # 如果有图表，添加图片URL
     if visuals:
@@ -377,7 +405,7 @@ def calculate_trace(
         summary = f"{summary}。{reference_fallback_note}"
 
     return {
-        "status": "success",
+        "status": "partial" if taylor_failure_reason else "success",
         "success": True,
         "data": {
             "original": original_records,

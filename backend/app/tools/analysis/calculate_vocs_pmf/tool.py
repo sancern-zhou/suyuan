@@ -17,6 +17,7 @@ import numpy as np
 import structlog
 
 from app.schemas.vocs import VOCsSample, UnifiedVOCsData
+from app.utils.error_sanitizer import sanitize_error_text
 from app.tools.analysis.calculate_vocs_pmf.calculator import PMFCalculator
 from app.tools.analysis.calculate_pm_pmf.result_truncation import truncate_data_for_llm
 from app.tools.analysis.calculate_pm_pmf.pmf_weights import PMFWeightCalculator, PMFWeights
@@ -280,12 +281,28 @@ result = calculate_vocs_pmf(station_name="阳江市", file_path="vocs_unified:xx
 
         calculator = PMFCalculator(pollutant_type="VOCs")
 
-        result = calculator.calculate(
-            component_data,
-            pollutant="VOCs",
-            run_quality_control=True,
-            rank=optimal_rank
-        )
+        # 规范（query-tool-development §2）：计算异常须在本工具内转为 failed，不依赖适配层兜底
+        try:
+            result = calculator.calculate(
+                component_data,
+                pollutant="VOCs",
+                run_quality_control=True,
+                rank=optimal_rank
+            )
+        except Exception as exc:
+            logger.error(
+                "calculate_vocs_pmf_calculate_exception",
+                file_path=file_path,
+                error=str(exc),
+                error_type=type(exc).__name__
+            )
+            return {
+                "status": "failed", "success": False, "data": None,
+                "metadata": {"tool_name": "calculate_vocs_pmf", "error_type": "calculation_exception",
+                             "file_path": file_path,
+                             "error": sanitize_error_text(exc)},
+                "summary": f"[FAIL] VOCs PMF计算异常: {sanitize_error_text(exc)}"
+            }
 
         # Step 8.1: 校验计算结果完整性
         if not result.get("success"):
