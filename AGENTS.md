@@ -6,6 +6,9 @@
 ## 开发前按任务阅读
 
 - 新增或调整场景、模式、委派和工作流，先读[智能体开发规范](backend/docs/agent-development.md)。先复用现有助手。方法用 Skill，操作用 Tool，能力组合用 Plugin，默认入口用 Entry。只有明确需要独立职责或执行流程时才新增模式。
+- 工作台场景、共同操作与回执按[工作台规范](backend/docs/workbench-development.md)开发。插件清单、依赖、开关与发布确认按[插件规范](backend/docs/plugin-development.md)开发。
+- 评测设计、轨迹诊断、数据集冻结和版本对比遵循[评测规范](backend/docs/agent-evaluation.md)。区分业务结果、诊断信号与未评分案例。
+- 文档按读者选型。工具渐进式说明仅供智能体按需阅读。Skill 面向用户和智能体，须方便用户阅读、编辑，并让智能体能据此执行。
 - 修改提示词、技能、工具加载、记忆或资源上下文，读[上下文与记忆](backend/docs/agent-context-rules.md)。系统提示词只放定位、流程和输出规范。禁止加入具体工具说明。记忆统一用 `MemoryScope`，禁止为单个模式另开读写路径。
 - 新增、修改或评审工具，先读[工具开发规范](backend/docs/tool-development.md)。核对接口、上下文、并发与副作用、结果契约和实际开放范围。
 - **查询类工具**：新增、修改或评审取数工具时遵循[查询类工具开发规范](backend/docs/query-tool-development.md)。明确区分零行、统计零值、部分结果与执行失败，只提供有依据的建议，验收时检查模型实际收到的反馈。
