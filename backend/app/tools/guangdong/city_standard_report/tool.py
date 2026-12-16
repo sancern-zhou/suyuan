@@ -17,7 +17,7 @@ import structlog
 from app.agent.context.execution_context import ExecutionContext
 from app.services.gd_suncere_api_client import get_gd_suncere_api_client
 from app.tools.base import LLMTool, ToolCategory
-from app.tools.guangdong.query_result_status import close_candidates
+from app.tools.guangdong.query_result_status import close_candidates, sanitize_error_text
 from app.tools.query.query_gd_suncere.tool import QueryGDSuncereDataTool
 from app.tools.query.report_data_package import save_report_data_package
 
@@ -946,10 +946,10 @@ async def execute_query_city_standard_report(
         )
 
         result: Dict[str, Any] = {
-            # 审计 P3：部分城市未匹配编码 → partial 并点名未查询对象；零行是合法 empty
+            # 审计 P3：部分城市未匹配编码 → partial 并点名未查询对象；零行是合法 empty。
+            # 规范（§2 边界表）：已解析城市零行 + 部分城市未解析 → partial，不是 empty
             "status": (
-                "partial" if (records and unresolved_cities)
-                else "empty" if not records and unresolved_cities
+                "partial" if unresolved_cities
                 else "success" if records else "empty"
             ),
             "success": True,
@@ -1019,10 +1019,10 @@ async def execute_query_city_standard_report(
             "data": None,
             "metadata": {
                 "tool_name": "query_city_standard_report",
-                "error": str(exc),
+                "error": sanitize_error_text(exc),
                 "request_payload": payload,
             },
-            "summary": f"城市统计报表接口查询失败：{exc}",
+            "summary": f"城市统计报表接口查询失败：{sanitize_error_text(exc)}",
         }
 
 
@@ -1209,11 +1209,11 @@ async def execute_query_city_standard_yoy_report(
         }
 
         result: Dict[str, Any] = {
-            # 审计 P3/P5：部分城市未解析或 PM2.5 同比补算失败 → partial，如实点名缺口
+            # 审计 P3/P5：部分城市未解析或 PM2.5 同比补算失败 → partial，如实点名缺口。
+            # 规范（§2 边界表）：已解析城市零行 + 部分城市未解析 → partial，不是 empty
             "status": (
                 "partial"
-                if (records and (unresolved_cities or pm25_decimal_increase_status == "failed"))
-                else "empty" if not records and unresolved_cities
+                if (unresolved_cities or pm25_decimal_increase_status == "failed")
                 else "success" if records else "empty"
             ),
             "success": True,
@@ -1288,10 +1288,10 @@ async def execute_query_city_standard_yoy_report(
             "data": None,
             "metadata": {
                 "tool_name": "query_city_standard_yoy_report",
-                "error": str(exc),
+                "error": sanitize_error_text(exc),
                 "request_payload": payload,
             },
-            "summary": f"城市同比统计报表接口查询失败：{exc}",
+            "summary": f"城市同比统计报表接口查询失败：{sanitize_error_text(exc)}",
         }
 
 

@@ -3,9 +3,13 @@ from __future__ import annotations
 
 from typing import Any
 
+import structlog
+
 from app.agent.resources.contracts import ResourceKind, ResourceStatus
 from app.agent.resources.resource_service import SessionResourceService
 from app.tools.base.tool_interface import LLMTool, ToolCategory
+
+logger = structlog.get_logger()
 
 
 class ListSessionResourcesTool(LLMTool):
@@ -50,6 +54,17 @@ class ListSessionResourcesTool(LLMTool):
         )
         self.service = service or SessionResourceService.database()
 
+    def _failed(self, error_code: str, summary: str) -> dict[str, Any]:
+        """失败结果：未获得数据用 data=None，不与合法零行([])混淆；error 保留机器可读错误码。"""
+        return {
+            "status": "failed",
+            "success": False,
+            "data": None,
+            "error": error_code,
+            "metadata": {"tool_name": self.name, "error_code": error_code},
+            "summary": summary,
+        }
+
     async def execute(
         self,
         context=None,
@@ -67,17 +82,20 @@ class ListSessionResourcesTool(LLMTool):
     ) -> dict[str, Any]:
         session_id = getattr(context, "session_id", None)
         if not session_id:
-            return {"success": False, "error": "current_session_context_required", "data": []}
+            return self._failed(
+                "current_session_context_required",
+                "缺少当前会话上下文（current_session_context_required），未执行查询。",
+            )
         try:
             kind_filter = ResourceKind(kind) if kind else None
             status_filter = ResourceStatus(status) if status else None
         except ValueError as exc:
-            return {"success": False, "error": str(exc), "data": []}
+            return self._failed("invalid_filter", f"筛选参数无效：{exc}；未执行查询。")
         bounded_limit = min(max(int(limit), 1), 100)
         try:
             match_offset = max(int(cursor or 0), 0)
         except ValueError:
-            return {"success": False, "error": "invalid_cursor", "data": []}
+            return self._failed("invalid_cursor", "cursor 参数无效（invalid_cursor）；未执行查询。")
         try:
             # Filtering belongs in the catalog query path. Until every filter
             # is represented by a DB column, scan bounded pages rather than
@@ -97,8 +115,12 @@ class ListSessionResourcesTool(LLMTool):
                 if not store_cursor:
                     break
             version = await self.service.catalog_version(session_id)
-        except Exception:
-            return {"success": False, "error": "resource_store_unavailable", "data": []}
+        except Exception as exc:
+            logger.warning("session_resources_list_failed", error=str(exc))
+            return self._failed(
+                "resource_store_unavailable",
+                "会话资源存储不可用（resource_store_unavailable），未获得数据；请稍后重试。",
+            )
         query_text = (query or "").casefold()
         matches = [
             r for r in scanned
@@ -144,11 +166,27 @@ class ListSessionResourcesTool(LLMTool):
             if match_offset + bounded_limit < len(matches)
             else None
         )
+        truncated = next_match_cursor is not None or bool(store_cursor)
         return {
+            "status": "success" if selected else "empty",
             "success": True,
             "data": [compact(r) for r in selected],
             "total_matches": len(matches),
-            "truncated": next_match_cursor is not None or bool(store_cursor),
+            "truncated": truncated,
             "next_cursor": next_match_cursor,
             "resource_version": version,
+            "metadata": {
+                "tool_name": self.name,
+                "total_matches": len(matches),
+                "returned": len(selected),
+                "truncated": truncated,
+                "next_cursor": next_match_cursor,
+                "resource_version": version,
+            },
+            "summary": (
+                f"匹配 {len(matches)} 条会话资源，返回 {len(selected)} 条"
+                + ("；还有更多匹配，可用 next_cursor 翻页。" if truncated else "。")
+                if selected
+                else f"已扫描 {len(scanned)} 条会话资源，当前筛选条件下匹配 0 条。"
+            ),
         }

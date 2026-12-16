@@ -1,6 +1,6 @@
 <template>
-  <div class="management-panel ops-audit-evaluation-panel">
-    <header class="page-header">
+  <div class="management-panel ops-audit-evaluation-panel" :class="{ 'embedded-mode': embedded }">
+    <header v-if="!embedded" class="page-header">
       <div class="header-title">
         <h2>评测标注</h2>
         <span v-if="selected" class="count-chip">{{ selected.name }}</span>
@@ -23,6 +23,33 @@
         </button>
       </div>
     </header>
+
+    <div v-if="embedded" class="embedded-toolbar">
+      <div class="embedded-meta">
+        <span v-if="selected" class="count-chip">{{ selected.name }}</span>
+        <span v-if="progress" class="count-chip" :class="{ 'count-chip-warn': progress.pending }">
+          已标注 {{ progress.labeled }} / {{ progress.cases }}
+        </span>
+      </div>
+      <div class="header-tools">
+        <select v-model="selectedDatasetId" class="select" aria-label="选择评测数据集" @change="loadDataset">
+          <option value="">选择评测数据集…</option>
+          <option v-for="dataset in datasets" :key="dataset.dataset_id" :value="dataset.dataset_id">
+            {{ datasetLabel(dataset) }}
+          </option>
+        </select>
+        <button type="button" class="icon-btn" :disabled="loading" title="刷新" @click="refresh">
+          <svg class="refresh-icon" :class="{ spinning: loading }" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M20 11a8 8 0 1 0-2.6 6" />
+            <path d="M20 5v6h-6" />
+          </svg>
+        </button>
+      </div>
+    </div>
+
+    <p v-if="embedded" class="muted boundary-note">
+      工单候选配置编辑与规则重放提交仍通过原项目工具/流程执行；此处只做标注、诊断、历史评分与比较复核。
+    </p>
 
     <p v-if="error" class="alert" role="alert">{{ error }}</p>
 
@@ -298,7 +325,7 @@
 
       <section v-else class="tab-body">
         <table class="table">
-          <thead><tr><th>比较</th><th>阶段</th><th class="num">配对</th><th class="num">查准变化</th><th>阻断项</th></tr></thead>
+          <thead><tr><th>比较</th><th>阶段</th><th class="num">配对</th><th class="num">查准变化</th><th>阻断项</th><th></th></tr></thead>
           <tbody>
             <tr v-for="row in comparisons" :key="row.comparison_id">
               <td class="mono">{{ row.comparison_id.slice(0, 10) }}</td>
@@ -306,24 +333,77 @@
               <td class="num">{{ row.paired_count }}</td>
               <td class="num">{{ delta(row.deltas && row.deltas.precision) }}</td>
               <td class="muted">{{ (row.review_blockers || []).join('、') || '无' }}</td>
+              <td><button type="button" class="link" :disabled="sharedLoading" @click="openSharedReport(row)">变化明细</button></td>
             </tr>
           </tbody>
         </table>
         <p v-if="!comparisons.length" class="empty-hint">还没有基准与候选的比较记录。</p>
+        <!-- 报告缺席/请求失败提示不依赖 sharedReport 存在，否则无报告时永远不可见。 -->
+        <p v-if="sharedError" class="inline-error">{{ sharedError }}</p>
+
+        <template v-if="sharedReport">
+          <h3 class="section-title">共享差异报告
+            <span class="hint">基线 {{ shortId(sharedReport.experiment.baseline.run_id) }}
+              → 候选 {{ shortId(sharedReport.experiment.candidate.run_id) }}（差值 = 候选 − 基线）</span>
+          </h3>
+          <!-- 不可比时不给业务结论：隐藏修复/退化数字与变化筛选，显示阻断原因，
+               避免被读成"零修复"的正式结论；旧记录无 comparable 字段按可比处理。 -->
+          <p v-if="!sharedComparable" class="inline-error">
+            该比较不可比，不给出业务结论：{{ incomparableReasons.join('、') || '原因未记录' }}
+          </p>
+          <div class="toolbar" v-else>
+            <select v-model="sharedFilter" class="select">
+              <option value="all">全部案例</option>
+              <option value="changed">业务变化（修复/退化）</option>
+              <option value="fixed">修复</option>
+              <option value="regressed">退化</option>
+              <option value="lost_scoring">失去评分</option>
+              <option value="gained_scoring">新增评分</option>
+              <option value="unscored_both">双方未评分</option>
+            </select>
+            <span class="muted">修复 {{ sharedReport.business_changes.fixed.length }} ·
+              退化 {{ sharedReport.business_changes.regressed.length }}</span>
+          </div>
+          <p v-if="sharedError" class="inline-error">{{ sharedError }}</p>
+          <table v-if="filteredSharedCases.length" class="table">
+            <thead><tr><th>案例</th><th>业务变化</th><th>预期</th><th>基线实际</th><th>候选实际</th><th>证据</th></tr></thead>
+            <tbody>
+              <tr v-for="row in filteredSharedCases" :key="row.case_id">
+                <td class="mono">{{ shortId(row.case_id) }}</td>
+                <td>{{ changeLabel(row.business_change) || relationLabel(row.relation) }}</td>
+                <td class="wrap">{{ evidenceOf(row.expected) }}</td>
+                <td class="wrap">{{ summaryOf(row.baseline_output) }}</td>
+                <td class="wrap">{{ summaryOf(row.candidate_output) }}</td>
+                <td class="muted wrap">{{ evidenceOf(row.evidence) }}</td>
+              </tr>
+            </tbody>
+          </table>
+          <p v-else class="empty-hint">当前筛选没有案例。</p>
+          <p v-if="sharedReport.experiment.notes.length" class="muted">
+            {{ sharedReport.experiment.notes.join('、') }}
+          </p>
+        </template>
       </section>
     </template>
   </div>
 </template>
 
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import OpsAuditEvidence from './OpsAuditEvidence.vue'
 import {
-  freezeDataset, getCase, getDiagnostics, getProgress, getRunResult,
-  getWorklist, listAuditTasks, listComparisons, listDatasets, listExecutions, listRuns, submitLabels, submitScore
+  freezeDataset, getCase, getComparison, getDiagnostics, getProgress, getRunResult,
+  getWorklist, listAuditTasks, listComparisons, listDatasets, listExecutions, listRuns,
+  submitLabels, submitScore
 } from './opsAuditEvaluation.js'
 
+const props = defineProps({
+  embedded: { type: Boolean, default: false },
+  active: { type: Boolean, default: true },
+})
 defineEmits(['close'])
+let disposed = false
+let scoringPollTimer = null
 
 const TABS = [
   { id: 'labeling', label: '待标注' },
@@ -385,6 +465,46 @@ const scoring = ref(false)
 const runs = ref([])
 const runResult = ref(null)
 const comparisons = ref([])
+// 共享差异报告：变化筛选与逐例证据回查（与工单原流程并存，不外推整单结论）。
+const sharedReport = ref(null)
+const sharedFilter = ref('all')
+const sharedLoading = ref(false)
+const sharedError = ref('')
+let sharedGeneration = 0
+const SHARED_CHANGE_LABELS = {
+  fixed: '修复', regressed: '退化', same_correct: '持续正确', same_error: '持续判错',
+}
+const SHARED_RELATION_LABELS = {
+  paired: '双方已评分', lost_scoring: '失去评分',
+  gained_scoring: '新增评分', unscored_both: '双方未评分',
+}
+// 旧记录可能没有 comparable 字段：缺失按可比处理（向后兼容）。
+const sharedComparable = computed(() => sharedReport.value?.experiment?.comparable !== false)
+const incomparableReasons = computed(() => sharedReport.value?.experiment?.not_comparable_reasons || [])
+const filteredSharedCases = computed(() => {
+  const cases = sharedReport.value?.cases || []
+  if (sharedFilter.value === 'all') return cases
+  if (sharedFilter.value === 'changed') {
+    return cases.filter(row => row.business_change === 'fixed' || row.business_change === 'regressed')
+  }
+  if (Object.hasOwn(SHARED_CHANGE_LABELS, sharedFilter.value)) {
+    return cases.filter(row => row.business_change === sharedFilter.value)
+  }
+  return cases.filter(row => row.relation === sharedFilter.value)
+})
+const changeLabel = value => SHARED_CHANGE_LABELS[value] || ''
+const relationLabel = value => SHARED_RELATION_LABELS[value] || value || '—'
+const shortId = value => (value ? String(value).slice(0, 10) + '…' : '—')
+const evidenceOf = value => (typeof value === 'string' ? value : JSON.stringify(value) || '—')
+const summaryOf = value => {
+  if (!value) return '—'
+  if (typeof value === 'string') return value.slice(0, 200)
+  const parts = []
+  for (const key of ('status,prediction,summary'.split(','))) {
+    if (value[key] !== undefined && value[key] !== null) parts.push(`${key}=${value[key]}`)
+  }
+  return parts.join('、') || JSON.stringify(value).slice(0, 200)
+}
 
 const selected = computed(() => datasets.value.find(row => row.dataset_id === selectedDatasetId.value) || null)
 const activeItemData = computed(() => worklist.value.find(row => itemKey(row) === activeItemKey.value) || null)
@@ -462,6 +582,7 @@ async function loadDataset() {
   diagnostics.value = null
   runs.value = []
   runResult.value = null
+  clearSharedReport()
   if (!selectedDatasetId.value) return
   loading.value = true
   error.value = ''
@@ -501,16 +622,56 @@ async function loadWorklist(offset = 0) {
 
 async function loadRuns() {
   if (!selectedDatasetId.value) return
+  if (scoringPollTimer) {
+    clearTimeout(scoringPollTimer)
+    scoringPollTimer = null
+  }
   try {
     runs.value = (await listRuns(selectedDatasetId.value)).runs
-    // 后台作业没有推送：有未完成的作业时轮询，完成后自动刷新列表。
-    if (runs.value.some(row => ['queued', 'running'].includes(row.status))) {
-      setTimeout(async () => {
-        if (activeTab.value === 'scoring') await loadRuns()
+    // 后台作业没有推送：仅当前页签可见时轮询，切走后服务端继续执行。
+    if (!disposed && props.active !== false
+        && runs.value.some(row => ['queued', 'running'].includes(row.status))) {
+      scoringPollTimer = setTimeout(async () => {
+        scoringPollTimer = null
+        if (!disposed && props.active !== false && activeTab.value === 'scoring') await loadRuns()
       }, 3000)
     }
   } catch (exc) {
     fail(exc)
+  }
+}
+
+// 切任务、换数据集、离开比较页或关闭面板时清理旧报告并作废在途请求；
+// 迟到响应与失败都不能留下前一条详情。
+function clearSharedReport() {
+  sharedGeneration += 1
+  sharedReport.value = null
+  sharedError.value = ''
+  sharedLoading.value = false
+  sharedFilter.value = 'all'
+}
+
+async function openSharedReport(row) {
+  const generation = ++sharedGeneration
+  sharedLoading.value = true
+  sharedError.value = ''
+  try {
+    const artifact = await getComparison(row.comparison_id)
+    // 用户换比较后，迟到响应不得覆盖当前报告。
+    if (generation !== sharedGeneration) return
+    sharedReport.value = artifact.shared_report || null
+    sharedFilter.value = 'all'
+    if (!sharedReport.value) {
+      sharedError.value = '该比较没有共享差异报告（共享模块合入前生成的记录）。'
+    }
+  } catch (exc) {
+    if (generation === sharedGeneration) {
+      // 请求失败时不得留下前一条报告；提示在报告条件之外可见。
+      sharedReport.value = null
+      sharedError.value = exc.message || String(exc)
+    }
+  } finally {
+    if (generation === sharedGeneration) sharedLoading.value = false
   }
 }
 
@@ -524,10 +685,27 @@ async function loadComparisons() {
 
 async function switchTab(tab) {
   activeTab.value = tab
+  if (tab !== 'comparisons') clearSharedReport()
   if (tab === 'diagnostics' && !diagnostics.value) await loadDiagnostics()
   if (tab === 'scoring') await loadRuns()
   if (tab === 'comparisons') await loadComparisons()
 }
+
+watch(() => props.active, (active) => {
+  if (active === false && scoringPollTimer) {
+    clearTimeout(scoringPollTimer)
+    scoringPollTimer = null
+  }
+})
+
+onBeforeUnmount(() => {
+  disposed = true
+  if (scoringPollTimer) {
+    clearTimeout(scoringPollTimer)
+    scoringPollTimer = null
+  }
+  clearSharedReport()
+})
 
 function resetDetail() {
   worklist.value = []
@@ -669,6 +847,10 @@ onMounted(refresh)
 
 <style scoped>
 .management-panel { height: 100%; overflow-y: auto; background: var(--bg-container, #fff); }
+.management-panel.embedded-mode { height: auto; overflow: visible; }
+.embedded-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 10px 18px; border-bottom: 1px solid var(--border-2, #e8e8e8); }
+.embedded-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.boundary-note { margin: 8px 18px 0; }
 .page-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 18px; border-bottom: 1px solid var(--border-2, #e8e8e8); position: sticky; top: 0; background: inherit; z-index: 2; }
 .header-title { display: flex; align-items: center; gap: 8px; }
 .header-title h2 { margin: 0; font-size: 15px; }

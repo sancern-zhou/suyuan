@@ -41,6 +41,7 @@ from app.tools.query.query_gd_suncere.tool import (
     format_pollutant_value
 )
 from app.services.gd_suncere_api_client import get_gd_suncere_api_client
+from app.tools.guangdong.query_result_status import sanitize_error_text
 from app.tools.query.report_data_package import (
     attach_report_data_id,
     save_report_data_package,
@@ -247,6 +248,9 @@ async def execute_query_old_standard_report(
         ]
 
         all_daily_records = []
+        # 规范（query-tool-development §2）：分段失败是"部分范围失败"，必须点名，
+        # 不得吞成零行；全部分段失败是 failed
+        failed_segments = []
         segment_results = await asyncio.gather(*query_tasks, return_exceptions=True)
 
         for i, result in enumerate(segment_results):
@@ -256,9 +260,31 @@ async def execute_query_old_standard_report(
                     segment=segments[i],
                     error=str(result),
                 )
+                failed_segments.append({
+                    "date_range": f"{segments[i][0]} 至 {segments[i][1]}",
+                    "error": sanitize_error_text(result),
+                })
                 continue
 
             all_daily_records.extend(result)
+
+        failed_ranges = "、".join(item["date_range"] for item in failed_segments)
+        if failed_segments and len(failed_segments) == len(segments):
+            return {
+                "status": "failed",
+                "success": False,
+                "data": None,
+                "metadata": {
+                    "cities": cities,
+                    "date_range": f"{start_date} 至 {end_date}",
+                    "failed_segments": failed_segments,
+                    "schema_version": "v2.0",
+                },
+                "summary": (
+                    f"旧标准统计报表查询失败：{len(failed_segments)} 个时间段全部查询失败"
+                    f"（{failed_segments[0]['error']}），本次无法确认是否有记录"
+                ),
+            }
 
         logger.info(
             "old_standard_daily_data_collected",
@@ -266,18 +292,26 @@ async def execute_query_old_standard_report(
             total_records=len(all_daily_records),
         )
 
+        failed_note = (
+            f"；另有 {len(failed_segments)} 个时间段查询失败，这些时段是否有记录未知：{failed_ranges}"
+            if failed_segments else ""
+        )
         if not all_daily_records:
             return {
-                "status": "empty",
+                "status": "partial" if failed_segments else "empty",
                 "success": True,
                 "data": [],
                 "metadata": {
                     "cities": cities,
                     "date_range": f"{start_date} to {end_date}",
                     "total_records": 0,
+                    "failed_segments": failed_segments,
                     "schema_version": "v2.0"
                 },
-                "summary": f"未查询到数据：{', '.join(cities)} {start_date} 至 {end_date}"
+                "summary": (
+                    f"已查询 {', '.join(cities)} {start_date} 至 {end_date} 的旧标准日数据，匹配 0 条"
+                    + failed_note
+                ),
             }
 
         # 步骤3: 标准化数据
@@ -458,8 +492,11 @@ async def execute_query_old_standard_report(
             "sand_type": sand_type
         }
 
+        if failed_segments:
+            result_summary += failed_note
+            metadata["failed_segments"] = failed_segments
         result = {
-            "status": "success",
+            "status": "partial" if failed_segments else "success",
             "success": True,
             "data": None,
             "metadata": metadata,

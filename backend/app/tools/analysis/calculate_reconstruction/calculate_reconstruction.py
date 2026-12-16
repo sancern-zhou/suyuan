@@ -52,9 +52,11 @@ def merge_particulate_data_from_multiple_sources(
     carbon_file_path: Optional[str] = None,
     crustal_file_path: Optional[str] = None,
     trace_file_path: Optional[str] = None,
-) -> List[Dict[str, Any]]:
+) -> "tuple[List[Dict[str, Any]], List[str]]":
     """
     从多个独立的组分查询结果中合并数据。
+
+    返回 (合并记录, 加载失败的数据源类型列表)；失败源由调用方以 partial 披露。
 
     用于处理4个独立查询（水溶性离子、碳组分、地壳元素、微量元素）
     返回的合并数据。
@@ -82,7 +84,7 @@ def merge_particulate_data_from_multiple_sources(
 
     if data_context_manager is None:
         logger.warning("merge_particulate_data: data_context_manager is None")
-        return []
+        return [], []
 
     # 收集所有数据源
     data_sources = []
@@ -97,12 +99,13 @@ def merge_particulate_data_from_multiple_sources(
 
     if not data_sources:
         logger.warning("merge_particulate_data: no data sources provided")
-        return []
+        return [], []
 
     # 收集所有原始数据
     all_raw_data = defaultdict(dict)
     source_timestamps = defaultdict(set)
 
+    failed_sources: List[str] = []
     for source_type, d_id in data_sources:
         try:
             raw = data_context_manager.get_raw_data(d_id)
@@ -126,10 +129,11 @@ def merge_particulate_data_from_multiple_sources(
                     source_timestamps[source_type].add(timestamp)
         except Exception as e:
             logger.warning(f"merge_particulate_data: failed to load {source_type} data from {d_id}: {e}")
+            failed_sources.append(source_type)
 
     if not all_raw_data:
         logger.warning("merge_particulate_data: no data extracted from any source")
-        return []
+        return [], failed_sources
 
     # 构建合并后的记录列表
     merged_records = []
@@ -156,7 +160,7 @@ def merge_particulate_data_from_multiple_sources(
         source_timestamps={k: len(v) for k, v in source_timestamps.items()}
     )
 
-    return merged_records
+    return merged_records, failed_sources
 
 
 def _extract_components_from_records(records: List[Dict], oc_to_om: float = DEFAULT_OC_TO_OM) -> pd.DataFrame:
@@ -331,7 +335,7 @@ def calculate_reconstruction(
     if data is None:
         # 检查是否提供了多个独立的数据源
         if (file_path or carbon_file_path or crustal_file_path or trace_file_path) and data_context_manager:
-            data = merge_particulate_data_from_multiple_sources(
+            data, failed_sources = merge_particulate_data_from_multiple_sources(
                 data_context_manager=data_context_manager,
                 file_path=file_path,
                 carbon_file_path=carbon_file_path,
@@ -395,14 +399,18 @@ def calculate_reconstruction(
             df[col] = np.nan
 
     # 计算地壳物质
-    crustal_series = pd.Series(0.0, index=df.index, dtype=float)
+    # 规范（query-tool-development §2 边界表）：无任何地壳元素输入时 crustal 为
+    # 不可用（NaN），不得填 0——"没查地壳元素"不能被读成"地壳物质为零"
+    crustal_series = pd.Series(np.nan, index=df.index, dtype=float)
     if oxide_coeff_dict:
         valid_elements = [col for col in oxide_coeff_dict.keys() if col in df.columns]
-        for col in valid_elements:
-            coeff = oxide_coeff_dict.get(col, None)
-            if coeff is None:
-                continue
-            crustal_series = crustal_series + df[col].fillna(0.0).astype(float) * float(coeff)
+        if valid_elements:
+            crustal_series = pd.Series(0.0, index=df.index, dtype=float)
+            for col in valid_elements:
+                coeff = oxide_coeff_dict.get(col, None)
+                if coeff is None:
+                    continue
+                crustal_series = crustal_series + df[col].fillna(0.0).astype(float) * float(coeff)
     else:
         crustal_components = []
         for eng_sym, cn_name in ELEMENT_NAME_MAP.items():
@@ -410,10 +418,12 @@ def calculate_reconstruction(
                 crustal_components.append(eng_sym)
             elif cn_name in df.columns:
                 crustal_components.append(cn_name)
-        for col in crustal_components:
-            crustal_series = crustal_series + df[col].fillna(0.0).apply(
-                lambda v, c=col: element_to_oxide_mass(v, c)
-            )
+        if crustal_components:
+            crustal_series = pd.Series(0.0, index=df.index, dtype=float)
+            for col in crustal_components:
+                crustal_series = crustal_series + df[col].fillna(0.0).apply(
+                    lambda v, c=col: element_to_oxide_mass(v, c)
+                )
     df["crustal"] = crustal_series
 
     # 微量元素
@@ -422,7 +432,8 @@ def calculate_reconstruction(
     if numeric_cols:
         df["trace"] = df[numeric_cols].sum(axis=1)
     else:
-        df["trace"] = 0.0
+        # 无微量元素输入 → 不可用（NaN），不填 0
+        df["trace"] = np.nan
 
     # 按时间聚合
     df_out = _aggregate_time(df, reconstruction_type)
@@ -517,9 +528,18 @@ def calculate_reconstruction(
     # 生成摘要信息
     closure_ratio = statistics.get("mass_closure", {}).get("closure_ratio")
 
+    # 规范（query-tool-development §2）：部分数据源加载失败 → partial，点名缺哪些源
+    failed_sources_note = ""
+    if failed_sources:
+        failed_sources_note = (
+            f"。数据源加载失败：{', '.join(failed_sources)}"
+            "（相关组分不可用，重构结果不完整）"
+        )
+
     # 添加图片URL到summary
     summary_lines = [
         f"[OK] calculate_reconstruction 执行完成 - 重构组分: {available_cols}, 质量闭合度: {closure_ratio}"
+        + ("（部分数据源缺失，闭合度仅供参考）" if failed_sources else "")
     ]
 
     # 如果有图表，添加图片URL
@@ -533,8 +553,9 @@ def calculate_reconstruction(
     summary = "\n".join(summary_lines)
 
     return {
-        "status": "success",
+        "status": "partial" if failed_sources else "success",
         "success": True,
+        "summary": summary + failed_sources_note,
         "data": {
             "records": df_out.to_dict(orient="records"),
             "series": series_data,
@@ -542,7 +563,6 @@ def calculate_reconstruction(
         },
         "metadata": metadata,
         "visuals": visuals,
-        "summary": summary,
     }
 
 

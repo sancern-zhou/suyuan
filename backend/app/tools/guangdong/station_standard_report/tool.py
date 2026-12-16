@@ -23,7 +23,7 @@ from app.tools.guangdong.city_standard_report.tool import (
     build_station_reporting_records,
     get_standard_report_field_descriptions,
 )
-from app.tools.guangdong.query_result_status import close_candidates
+from app.tools.guangdong.query_result_status import close_candidates, sanitize_error_text
 from app.tools.query.query_gd_suncere.tool import QueryGDSuncereDataTool
 from app.tools.query.report_data_package import save_report_data_package
 
@@ -120,9 +120,9 @@ def _build_station_codes(
                         "requested_cities": requested_cities,
                         "requested_stations": requested_stations,
                         "station_type": station_type,
-                        "error": str(exc),
+                        "error": sanitize_error_text(exc),
                     },
-                    "summary": str(exc),
+                    "summary": sanitize_error_text(exc),
                 }, []
             unresolved_cities.extend(station_type_metadata.get("unmatched_cities") or [])
             station_codes.extend(city_station_codes)
@@ -283,15 +283,22 @@ def execute_query_station_standard_report(
         }
         if unresolved_inputs:
             metadata["unresolved_stations_or_cities"] = unresolved_inputs
+        # 规范（§2 边界表）：命中行数上限要说明可能还有记录
+        station_limit_note = (
+            f"；返回条数达到上限 {max_result_count}，可能还有记录（可用 skip_count 翻页）"
+            if max_result_count and len(records) >= max_result_count else ""
+        )
         result: Dict[str, Any] = {
-            # 审计 P7：部分站点/城市未匹配编码 → partial 并点名未查询对象
-            "status": "partial" if records and unresolved_inputs else ("empty" if not records and unresolved_inputs else ("success" if records else "empty")),
+            # 审计 P7：部分站点/城市未匹配编码 → partial 并点名未查询对象。
+            # 规范（§2 边界表）：已解析对象零行 + 部分对象未解析 → partial，不是 empty
+            "status": "partial" if unresolved_inputs else ("success" if records else "empty"),
             "success": True,
             "data": records[:24],
             "result": records,
             "metadata": metadata,
             "summary": (
                 f"{standard_label}站点统计报表接口查询完成，{start} 至 {end}，返回 {len(records)} 条记录"
+                + station_limit_note
                 + (
                     f"；{', '.join(unresolved_inputs)} 未匹配到站点编码，未查询"
                     if unresolved_inputs else ""
@@ -349,8 +356,8 @@ def execute_query_station_standard_report(
             "status": "failed",
             "success": False,
             "data": None,
-            "metadata": {"tool_name": tool_name, "error": str(exc), "request_payload": payload},
-            "summary": f"站点统计报表接口查询失败：{exc}",
+            "metadata": {"tool_name": tool_name, "error": sanitize_error_text(exc), "request_payload": payload},
+            "summary": f"站点统计报表接口查询失败：{sanitize_error_text(exc)}",
         }
 
 
@@ -475,8 +482,14 @@ def execute_query_station_standard_yoy_report(
         }
         if unresolved_inputs:
             metadata["unresolved_stations_or_cities"] = unresolved_inputs
+        # 规范（§2 边界表）：命中行数上限要说明可能还有记录
+        yoy_limit_note = (
+            f"；返回条数达到上限 {max_result_count}，可能还有记录（可用 skip_count 翻页）"
+            if max_result_count and len(records) >= max_result_count else ""
+        )
         result: Dict[str, Any] = {
-            "status": "partial" if records and unresolved_inputs else ("empty" if not records and unresolved_inputs else ("success" if records else "empty")),
+            # 规范（§2 边界表）：已解析对象零行 + 部分对象未解析 → partial，不是 empty
+            "status": "partial" if unresolved_inputs else ("success" if records else "empty"),
             "success": True,
             "data": records[:24],
             "result": records,
@@ -485,6 +498,7 @@ def execute_query_station_standard_yoy_report(
                 f"{standard_label}站点同比统计报表接口查询完成，"
                 f"{current_range[0]} 至 {current_range[1]} 对比 "
                 f"{comparison_range[0]} 至 {comparison_range[1]}，返回 {len(records)} 条记录"
+                + yoy_limit_note
                 + (
                     f"；{', '.join(unresolved_inputs)} 未匹配到站点编码，未查询"
                     if unresolved_inputs else ""
@@ -542,8 +556,8 @@ def execute_query_station_standard_yoy_report(
             "status": "failed",
             "success": False,
             "data": None,
-            "metadata": {"tool_name": tool_name, "error": str(exc), "request_payload": payload},
-            "summary": f"站点同比统计报表接口查询失败：{exc}",
+            "metadata": {"tool_name": tool_name, "error": sanitize_error_text(exc), "request_payload": payload},
+            "summary": f"站点同比统计报表接口查询失败：{sanitize_error_text(exc)}",
         }
 
 

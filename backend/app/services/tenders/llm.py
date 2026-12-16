@@ -336,7 +336,7 @@ class OpenAICompatibleTenderLLMClient:
         self.retry_transient_errors = True
         if not self.api_key:
             raise RuntimeError(
-                "启用 LLM 时需要配置 TENDER_LLM_API_KEY、BAILIAN_API_KEY、GLM_API_KEY 或 OPENAI_API_KEY"
+                "启用 LLM 时需要配置 TENDER_LLM_API_KEY、BAILIAN_API_KEY 或 OPENAI_API_KEY"
             )
 
     async def review_candidate(
@@ -676,8 +676,6 @@ class OpenAICompatibleTenderLLMClient:
             return ["DOUBAO_API_KEY"]
         if provider == "bailian":
             return ["BAILIAN_API_KEY"]
-        if provider == "glm":
-            return ["GLM_API_KEY"]
         return []
 
     def _provider_base_url(self, provider: str) -> str | None:
@@ -685,8 +683,6 @@ class OpenAICompatibleTenderLLMClient:
             return os.getenv("DOUBAO_BASE_URL")
         if provider == "bailian":
             return os.getenv("BAILIAN_BASE_URL")
-        if provider == "glm":
-            return os.getenv("GLM_BASE_URL")
         return None
 
     def _provider_model(self, provider: str) -> str | None:
@@ -694,8 +690,6 @@ class OpenAICompatibleTenderLLMClient:
             return os.getenv("DOUBAO_MODEL")
         if provider == "bailian":
             return os.getenv("BAILIAN_MODEL")
-        if provider == "glm":
-            return os.getenv("GLM_MODEL")
         return None
 
     def _provider_api_mode(self, provider: str) -> str:
@@ -703,7 +697,6 @@ class OpenAICompatibleTenderLLMClient:
             "doubao": "DOUBAO_API_MODE",
             "agnes": "AGNES_API_MODE",
             "bailian": "BAILIAN_API_MODE",
-            "glm": "GLM_API_MODE",
         }.get(provider)
         if env_name:
             configured = os.getenv(env_name)

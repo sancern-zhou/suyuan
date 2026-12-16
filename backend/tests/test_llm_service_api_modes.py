@@ -270,6 +270,113 @@ def test_settings_exposes_scnet_provider_config():
     }
 
 
+def test_llm_service_loads_scnet2_anthropic_config(monkeypatch):
+    monkeypatch.setattr(settings, "llm_provider", "scnet2")
+    monkeypatch.setattr(settings, "scnet2_api_key", "scnet2-key")
+    monkeypatch.setattr(
+        settings,
+        "scnet2_base_url",
+        "https://api.scnet.cn/api/llm/anthropic",
+    )
+    monkeypatch.setattr(settings, "scnet2_model", "DeepSeek-V4.1-Flash")
+    monkeypatch.setattr(settings, "scnet2_api_mode", "anthropic_messages")
+
+    service = LLMService()
+
+    assert service.provider == "scnet2"
+    assert service.api_mode == "anthropic_messages"
+    assert service.api_key == "scnet2-key"
+    assert service.base_url == "https://api.scnet.cn/api/llm/anthropic"
+    assert service.model == "DeepSeek-V4.1-Flash"
+    assert service.anthropic_client is not None
+
+
+def test_settings_exposes_scnet2_provider_config():
+    configured = Settings(
+        llm_provider="scnet2",
+        scnet2_api_key="scnet2-key",
+    ).get_llm_config()
+
+    assert configured == {
+        "provider": "scnet2",
+        "api_key": "scnet2-key",
+        "base_url": "https://api.scnet.cn/api/llm/anthropic",
+        "model": "DeepSeek-V4.1-Flash",
+        "api_mode": "anthropic_messages",
+    }
+
+
+@pytest.mark.asyncio
+async def test_chat_delegates_anthropic_mode_provider_to_anthropic_path(monkeypatch):
+    """anthropic_messages 模式的 provider 走 chat() 时必须委托 anthropic 路径。
+
+    修复前 chat() 无条件拼 {base_url}/chat/completions，scnet 网关对该路径返回
+    401，导致 scnet/scnet2 在简化聊天接口上永远失败并烧穿整条回退链。
+    """
+    from app.services import llm_failover
+
+    monkeypatch.setattr(settings, "llm_provider", "scnet")
+    monkeypatch.setattr(settings, "scnet_api_key", "scnet-key")
+    monkeypatch.setattr(
+        settings, "scnet_base_url", "https://api.scnet.cn/api/llm/anthropic"
+    )
+    monkeypatch.setattr(settings, "scnet_model", "DeepSeek-V4.1-Flash")
+    monkeypatch.setattr(settings, "scnet_api_mode", "anthropic_messages")
+    monkeypatch.setattr(settings, "llm_fallbacks", "")
+    llm_failover._cooldowns.pop("scnet", None)
+
+    service = LLMService()
+
+    captured = {}
+
+    class FakeTextBlock:
+        type = "text"
+        text = "可用"
+
+    class FakeUsage:
+        input_tokens = 3
+        output_tokens = 2
+
+    class FakeResponse:
+        content = [FakeTextBlock()]
+        model = "DeepSeek-V4.1-Flash"
+        usage = FakeUsage()
+        stop_reason = "end_turn"
+
+    class FakeMessages:
+        async def create(self, **kwargs):
+            captured.update(kwargs)
+            return FakeResponse()
+
+    class FakeAnthropicClient:
+        messages = FakeMessages()
+
+    service.anthropic_client = FakeAnthropicClient()
+
+    chat_completions_urls = []
+
+    class BlockedTransport:
+        async def handle_async_request(self, request):
+            chat_completions_urls.append(str(request.url))
+            raise AssertionError(
+                "chat() 不应为 anthropic 模式 provider 发起 chat_completions 请求"
+            )
+
+    original_async_client = httpx.AsyncClient
+
+    def fake_async_client(*args, **kwargs):
+        kwargs["transport"] = BlockedTransport()
+        return original_async_client(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", fake_async_client)
+
+    result = await service.chat([{"role": "user", "content": "hi"}], max_tokens=64)
+
+    assert result == "可用"
+    assert captured["model"] == "DeepSeek-V4.1-Flash"
+    assert chat_completions_urls == []
+
+
 
 
 
@@ -928,10 +1035,10 @@ def test_env_example_documents_deepseek_v4_chat_completions():
 
 
 def test_chat_completions_payload_uses_tool_choice_without_prompt_guardrails(monkeypatch):
-    monkeypatch.setattr(settings, "llm_provider", "glm")
-    monkeypatch.setattr(settings, "glm_api_mode", "chat_completions")
-    monkeypatch.setattr(settings, "glm_api_key", "api-key")
-    monkeypatch.setattr(settings, "glm_model", "glm-4.7")
+    monkeypatch.setattr(settings, "llm_provider", "agnes")
+    monkeypatch.setattr(settings, "agnes_api_mode", "chat_completions")
+    monkeypatch.setattr(settings, "agnes_api_key", "api-key")
+    monkeypatch.setattr(settings, "agnes_model", "agnes-2.0-flash")
 
     service = LLMService()
     payload = service._build_chat_completions_payload(
@@ -964,11 +1071,11 @@ def test_chat_completions_payload_uses_tool_choice_without_prompt_guardrails(mon
 @pytest.mark.asyncio
 async def test_chat_completions_retries_malformed_tool_arguments_with_named_tool_choice(monkeypatch):
     monkeypatch.setattr(settings, "llm_chat_completions_stream_collect", False)
-    monkeypatch.setattr(settings, "llm_provider", "glm")
-    monkeypatch.setattr(settings, "glm_api_mode", "chat_completions")
-    monkeypatch.setattr(settings, "glm_base_url", "https://open.bigmodel.cn/api/coding/paas/v4")
-    monkeypatch.setattr(settings, "glm_api_key", "api-key")
-    monkeypatch.setattr(settings, "glm_model", "glm-4.7")
+    monkeypatch.setattr(settings, "llm_provider", "agnes")
+    monkeypatch.setattr(settings, "agnes_api_mode", "chat_completions")
+    monkeypatch.setattr(settings, "agnes_base_url", "https://apihub.agnes-ai.com/v1")
+    monkeypatch.setattr(settings, "agnes_api_key", "api-key")
+    monkeypatch.setattr(settings, "agnes_model", "agnes-2.0-flash")
 
     captured_payloads = []
 
@@ -979,7 +1086,7 @@ async def test_chat_completions_retries_malformed_tool_arguments_with_named_tool
             return httpx.Response(
                 200,
                 json={
-                    "model": "glm-4.7",
+                    "model": "agnes-2.0-flash",
                     "choices": [
                         {
                             "finish_reason": "tool_calls",
@@ -1003,7 +1110,7 @@ async def test_chat_completions_retries_malformed_tool_arguments_with_named_tool
         return httpx.Response(
             200,
             json={
-                "model": "glm-4.7",
+                "model": "agnes-2.0-flash",
                 "choices": [
                     {
                         "finish_reason": "tool_calls",

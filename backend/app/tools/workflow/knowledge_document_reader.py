@@ -10,6 +10,7 @@ import structlog
 
 from app.agent.resources.resource_service import SessionResourceService
 from app.tools.resource_declarations import primary_file
+from app.utils.error_sanitizer import sanitize_error_text
 from app.utils.path_config import format_agent_path
 
 from .workflow_tool import WorkflowTool
@@ -159,6 +160,34 @@ class KnowledgeDocumentReader(WorkflowTool):
                 window=max(0, int(window or 0)),
                 max_chunks=max(1, int(max_chunks or 1))
             )
+
+            # 规范（query-tool-development §2/§3）：按索引选择但全部越界是"实体无法
+            # 解析"→ failed 并给出合法范围；不得报 success"返回0/N个chunks"
+            requested_indices: List[int] = []
+            if mode != "all_chunks":
+                if chunk_indices:
+                    requested_indices = [int(i) for i in chunk_indices if i is not None]
+                elif chunk_index is not None:
+                    requested_indices = [int(chunk_index)]
+            if requested_indices and not selected_chunks:
+                legal_range = f"0..{max(0, len(all_chunks) - 1)}"
+                summary = (
+                    f"chunk 索引越界，读取未执行：请求 {sorted(set(requested_indices))}，"
+                    f"文档共 {len(all_chunks)} 块，合法范围 {legal_range}"
+                )
+                return self._build_udf_v2_result(
+                    status="failed",
+                    success=False,
+                    data={
+                        "knowledge_base_id": knowledge_base_id,
+                        "document_id": document_id,
+                        "requested_chunk_indices": sorted(set(requested_indices)),
+                        "total_chunks": len(all_chunks),
+                        "legal_range": legal_range,
+                    },
+                    summary=summary,
+                )
+
             bounded_chunks, content_stats = self._bound_chunk_content(
                 selected_chunks,
                 max_chars=min(
@@ -250,6 +279,8 @@ class KnowledgeDocumentReader(WorkflowTool):
             return response
 
         except Exception as e:
+            # 规范（query-tool-development §3）：错误信息去密钥、连接信息后再入模型可见内容
+            safe_error = sanitize_error_text(e)
             logger.error(
                 "knowledge_document_reader_failed",
                 knowledge_base_id=knowledge_base_id,
@@ -257,16 +288,16 @@ class KnowledgeDocumentReader(WorkflowTool):
                 error=str(e),
                 exc_info=True
             )
-            self._record_step("document_chunks_read_failed", "failed", {"error": str(e)})
+            self._record_step("document_chunks_read_failed", "failed", {"error": safe_error})
             return self._build_udf_v2_result(
                 status="failed",
                 success=False,
                 data={
                     "knowledge_base_id": knowledge_base_id,
                     "document_id": document_id,
-                    "error": str(e)
+                    "error": safe_error
                 },
-                summary=f"读取知识文档失败: {str(e)}"
+                summary=f"读取知识文档失败: {safe_error}"
             )
 
     def _select_chunks(

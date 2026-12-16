@@ -146,7 +146,9 @@ class CreateScheduledTaskTool(LLMTool):
             category=ToolCategory.QUERY,
             function_schema=function_schema,
             version="2.1.0",
-            requires_context=True
+            requires_context=True,
+            # 写操作不可并行：同轮多个创建调用并行会重复建任务。
+            concurrency_policy="serial",
         )
 
     async def execute(

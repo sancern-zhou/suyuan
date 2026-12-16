@@ -18,6 +18,7 @@ export default [
     badge: '管理',
     isAction: true,
     requiredModule: 'legacy',
-    requiredFeature: 'ops_audit_evaluation'
+    requiredFeature: 'ops_audit_evaluation',
+    evaluationCenter: { label: '工单审核' }
   }
 ]

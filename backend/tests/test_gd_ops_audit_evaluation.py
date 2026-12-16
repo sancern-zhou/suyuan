@@ -18,6 +18,97 @@ def test_metric_does_not_treat_unknown_as_negative():
     assert (values["tp"], values["fp"], values["unknown"], values["accuracy"]) == (1, 1, 1, 0.5)
 
 
+class _FakeProfileStore:
+    """量程计划变化核对的存储替身：只提供 profile 读取。"""
+
+    def __init__(self, rows):
+        self._rows = rows
+
+    def get(self, kind, artifact_id):
+        return self._rows[(kind, artifact_id)]
+
+
+def _profile_row(profiles, declared):
+    return {"profiles": profiles, "declared_changes": declared}
+
+
+def test_range_planned_change_verification_matrix():
+    """计划变化逐项核对：同配置复现、单/多阈值声明一致可归因；缺配置、跨分节、
+    声明与实际不符、整体覆盖未声明路径 → 不可归因并列明 ID。"""
+    from app.tools.guangdong.ops_audit_evaluation import _range_planned_changes
+
+    section = "co_weekly_check_profiles"
+    table = "RF_W_GASEOUSCHECK_CO"
+    base_profiles = {section: {table: {"fields": [
+        {"field": "SO2_CONC", "ranges": {"API": {"min": 0, "max": 100}}},
+        {"field": "NOX_CONC", "ranges": {"API": {"min": 0, "max": 120}}},
+    ]}}}
+    path_max = [section, table, "fields", 0, "ranges", "API", "max"]
+    path_min = [section, table, "fields", 0, "ranges", "API", "min"]
+    left = {"profile_id": "p1", "profiles_sha256": "sha-base"}
+
+    # 同配置：无实际差异 → 复现检查，不标未验证。
+    store = _FakeProfileStore({("profile", "p1"): _profile_row(base_profiles, None),
+                               ("profile", "p2"): _profile_row(deepcopy(base_profiles), [])})
+    planned, unverified = _range_planned_changes(
+        store, left, {"profile_id": "p2", "profiles_sha256": "sha-base"})
+    assert planned == [] and unverified == []
+
+    def candidate(declared, edits):
+        profiles = deepcopy(base_profiles)
+        for path, value in edits:
+            node = profiles
+            for key in path[:-1]:
+                node = node[int(key)] if isinstance(key, str) and key.isdigit() else node[key]
+            node[path[-1]] = value
+        store = _FakeProfileStore({("profile", "p1"): _profile_row(base_profiles, None),
+                                   ("profile", "p2"): _profile_row(profiles, declared)})
+        return store
+
+    # 单阈值：声明与实际一致 → 可归因（记录旧值/新值与生效摘要）。
+    store = candidate([path_max], [(path_max, 110)])
+    planned, unverified = _range_planned_changes(
+        store, left, {"profile_id": "p2", "profiles_sha256": "sha-cand"})
+    assert unverified == [] and planned[0]["item"] == "range_threshold"
+    assert planned[0]["applied"] is True and planned[0]["change_count"] == 1
+    change = planned[0]["changes"][0]
+    assert change["path"] == [str(part) for part in path_max]
+    assert (change["baseline"], change["candidate"]) == (100, 110)
+
+    # 多阈值：声明两条与实际一致 → 可归因（逐条列出）。
+    store = candidate([path_max, path_min], [(path_max, 110), (path_min, -10)])
+    planned, unverified = _range_planned_changes(
+        store, left, {"profile_id": "p2", "profiles_sha256": "sha-cand"})
+    assert unverified == [] and planned[0]["change_count"] == 2
+
+    # 多阈值但只声明一条 → 不可归因，列明未声明的差异路径。
+    store = candidate([path_max], [(path_max, 110), (path_min, -10)])
+    planned, unverified = _range_planned_changes(
+        store, left, {"profile_id": "p2", "profiles_sha256": "sha-cand"})
+    assert planned is None and "ranges/API/min" in unverified[0]
+
+    # 整体覆盖（未声明路径）但有实际差异 → 不可归因。
+    store = candidate([], [(path_max, 110)])
+    planned, unverified = _range_planned_changes(
+        store, left, {"profile_id": "p2", "profiles_sha256": "sha-cand"})
+    assert planned is None and "ranges/API/max" in unverified[0]
+
+    # 缺 profile 产物 → 不可归因（profile_missing），不得当作空计划复现。
+    store = _FakeProfileStore({("profile", "p1"): _profile_row(base_profiles, None)})
+    planned, unverified = _range_planned_changes(
+        store, left, {"profile_id": None, "profiles_sha256": "sha-cand"})
+    assert planned is None and unverified == ["profile_missing"]
+
+    # 跨分节（非周检量程分节出现差异）→ 不可归因。
+    tampered = deepcopy(base_profiles)
+    tampered["brand_aliases"] = {"LD": ["LD-X"]}
+    store = _FakeProfileStore({("profile", "p1"): _profile_row(base_profiles, None),
+                               ("profile", "p2"): _profile_row(tampered, [path_max])})
+    planned, unverified = _range_planned_changes(
+        store, left, {"profile_id": "p2", "profiles_sha256": "sha-cand"})
+    assert planned is None and any("brand_aliases" in item for item in unverified)
+
+
 def test_store_rejects_global_owner():
     from app.tools.guangdong.ops_audit_evaluation import _store
 
@@ -125,6 +216,56 @@ async def test_frozen_audit_range_comparison(frozen_audit):
     assert details["manifest"]["versions"]["code"]["range_checker"]
     assert "new_false_negatives" in comparison["review_blockers"]
     assert "coverage_decreased" in result["review_blockers"]
+    # 共享差异报告（main 合入后出现；未合入时必须显式阻断而非静默缺席）。
+    shared = comparison.get("shared_report")
+    if shared is None:
+        assert any("shared_report" in blocker for blocker in comparison["review_blockers"])
+    else:
+        assert shared["experiment"]["scenario"] == "gd_ops_audit_rf_weekly_range"
+        planned = shared["experiment"]["planned_changes"][0]
+        assert planned["item"] == "range_threshold"
+        assert planned["applied"] is True
+        # 计划变化记录实际变动字段与旧值/新值（夹具：冻结基线 max=value-100，候选改到 value+1）。
+        change = planned["changes"][0]
+        assert change["path"][-1] == "max"
+        assert change["baseline"] == value - 100 and change["candidate"] == value + 1
+        assert shared["business_changes"]["metric"] == "correct"
+        # comparison 直接使用 A 的 compare_runs 结果：配对均值、四态与逐例差值可回查。
+        # FP 修复（+1）与新增 FN（−1）配对均值相互抵消，但逐例关系与差值保留。
+        assert shared["comparison"]["baseline"]["correct"] == 0.5
+        assert shared["comparison"]["candidate"]["correct"] == 0.5
+        assert shared["comparison"]["deltas"]["correct"] == 0.0
+        assert shared["comparison"]["mean_comparison"] == "paired_means"
+        paired_rows = [row for row in shared["comparison"]["cases"]
+                       if row["relation"] == "paired"]
+        assert {row["metric_deltas"]["correct"] for row in paired_rows} == {-1.0, 1.0}
+        # 新增漏报（高风险）在待复核列明 ID；正常 paired 不进 review。
+        review_kinds = {item["kind"]: item["case_ids"] for item in shared["review"]}
+        assert review_kinds.get("new_false_negatives"), "新增漏报必须列明案例 ID"
+        assert review_kinds.get("high_risk_new_false_negatives") == \
+            review_kinds["new_false_negatives"]
+        assert "paired" not in review_kinds
+        # 逐例证据映射：表行定位 + 标签来源可回查。
+        row_with_evidence = next(row for row in shared["cases"] if row["evidence"])
+        assert row_with_evidence["evidence"]["order_code"]
+        assert row_with_evidence["evidence"]["field"]
+        assert row_with_evidence["evidence"]["label_source"]
+        # 阈值放宽：原误报（FP）修复，同时该字段按新阈值不再是阳性命中。
+        assert shared["cases"][0]["baseline_output"].get("prediction") is not None
+        changed = {row["case_id"]: row["business_change"] for row in shared["cases"]}
+        assert any(value is not None for value in changed.values())
+    shared_without = result.get("shared_report")
+    if shared_without is not None:
+        # 整体覆盖候选未声明具体路径：计划变化无法归因 → 报告显式不可比（不给正式修复结论）。
+        assert shared_without["experiment"]["comparable"] is False
+        assert "shared_report_planned_change_unverified" in \
+            shared_without["experiment"]["not_comparable_reasons"]
+        review_kinds = {item["kind"]: item["case_ids"] for item in shared_without["review"]}
+        assert review_kinds.get("shared_report_planned_change_unverified"), \
+            "未声明的差异路径必须列明 ID"
+        assert review_kinds.get("lost_coverage"), "范围外失去覆盖必须进入待复核"
+        assert all(row["relation"] == "unscored_both" or row["relation"] == "lost_scoring"
+                   for row in shared_without["cases"])
     assert len(comparison["changes"]["high_risk_new_false_negatives"]) == 1
     jobs = await _call(context, "jobs")
     assert jobs["total"] == 3

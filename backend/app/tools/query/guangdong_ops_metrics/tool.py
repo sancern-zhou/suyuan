@@ -276,7 +276,11 @@ class QueryGuangdongOpsMetricsTool(GuangdongQueryMetricsTool):
             if err:
                 return None, f"过滤条件成员不可用：{err}"
             if item.get("operator") not in ALLOWED_FILTER_OPERATORS:
-                return None, f"不支持的过滤操作符: {item.get('operator')}"
+                # 规范 §1：需要修正时指出具体字段和合法值
+                return None, (
+                    f"不支持的过滤操作符: {item.get('operator')!r}。"
+                    f"合法值：{', '.join(sorted(ALLOWED_FILTER_OPERATORS))}"
+                )
             cubes.add(cube)
         if len(cubes) > 1:
             return None, f"一次查询只能用一个 Cube 的成员，当前跨了: {sorted(cubes)}"
@@ -301,8 +305,10 @@ class QueryGuangdongOpsMetricsTool(GuangdongQueryMetricsTool):
         return None
 
     async def execute(self, context=None, *args: Any, **kwargs: Any) -> Dict[str, Any]:
-        # describe_cube 分支在父类里不校验查询参数；其余分支先补上父类未覆盖的 order 校验。
-        if not kwargs.get("describe_cube"):
+        # 纯 describe_cube 分支（未带 measures）在父类里不校验查询参数；其余分支先补上
+        # 父类未覆盖的 order 校验。describe_cube 与 measures 同时传入时父类按查询执行，
+        # 所以同样要校验。
+        if not kwargs.get("describe_cube") or kwargs.get("measures"):
             err = self._validate_order(
                 load_catalog(CATALOG_PATH), kwargs.get("order"), kwargs.get("measures")
             )
