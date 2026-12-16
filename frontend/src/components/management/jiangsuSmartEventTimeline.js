@@ -21,8 +21,8 @@ import {
 export const SMART_EVENT_SIDE = TIMELINE_SIDES
 
 export const SMART_EVENT_KIND_LABELS = Object.freeze({
-  clue: '线索告警', judgment: 'AI 研判', qc: '质控记录', acquisition: '数采告警', instrument: '仪器状态',
-  disposition: '数据处置', compliance: '运维工单', door: '门禁记录', operation: '处置操作', chain: '事件脉络',
+  clue: '线索告警', judgment: 'AI 研判', qc: '质控记录', acquisition: '数采告警', instrument: '仪器异常',
+  environment: '动力环境异常', disposition: '数据处置', compliance: '运维工单', door: '门禁记录', operation: '处置操作', chain: '事件脉络',
 })
 
 // 处置操作的动作 → 时间线与节点面板上的名称（与面板 OPERATION_ACTION_LABELS 同源，防漂移放这里）
@@ -57,6 +57,18 @@ const clampText = (value, limit = 120) => {
   const text = String(value ?? '').trim()
   return text.length > limit ? `${text.slice(0, limit)}…` : text
 }
+
+const firstTime = (row, keys) => {
+  for (const key of keys) {
+    const value = toTime(row?.[key])
+    if (value !== null) return value
+  }
+  return null
+}
+
+const stableRecordId = (row, fallback) => String(
+  row?.id ?? row?.ID ?? row?.alarmId ?? row?.AlarmId ?? row?.alarmID ?? row?.AlarmID ?? fallback,
+)
 
 // 事件证据里的全部线索行（平台告警 + 线索标签，已按 id 去重），带原始线索标签供节点面板展开。
 export function smartEventAlarms(event, range) {
@@ -174,29 +186,87 @@ export function buildSmartEventNodes({ event, review, evidencePackage } = {}) {
     })
   })
 
-  // 仪器状态：新包为按参数的投影（first_t~last_t），旧包为逐行记录
+  // 仪器状态按异常采样点落节点；first_t/last_t 只是查询范围，不代表异常发生时间。
   const instrumentData = evidencePackage?.sources?.instrument_status?.data
-  const instrumentRows = Array.isArray(instrumentData?.series) ? instrumentData.series
-    : (Array.isArray(instrumentData) ? instrumentData : [])
-  instrumentRows.forEach((row, index) => {
-    if (!row || typeof row !== 'object') return
-    const start = toTime(row.first_t) ?? toTime(row.timePoint) ?? toTime(row.time)
+  const instrumentResolutions = ['five_minute', 'hour']
+    .filter(resolution => Array.isArray(instrumentData?.[resolution]?.series))
+    .map(resolution => [resolution, instrumentData[resolution].series])
+  if (Array.isArray(instrumentData?.series)) instrumentResolutions.push(['legacy', instrumentData.series])
+  if (Array.isArray(instrumentData)) instrumentResolutions.push(['legacy', instrumentData])
+  const instrumentPoints = new Map()
+  for (const [resolution, rows] of instrumentResolutions) {
+    rows.forEach((row, index) => {
+      if (!row || typeof row !== 'object') return
+      const rawAbnormal = Array.isArray(row.abnormal) ? row.abnormal
+        : (row.mark && String(row.mark).trim().toUpperCase() !== 'N' ? [row] : [])
+      for (const point of rawAbnormal) {
+        if (!point || typeof point !== 'object') continue
+        const at = firstTime(point, ['t', 'timePoint', 'time', 'TimePoint'])
+        if (at === null) continue
+        const pollutant = String(row.p || row.pollutantName || point.pollutantName || '').trim()
+        const param = String(row.param || row.statusName || point.statusName || '').trim()
+        const pointKey = `${resolution}:${pollutant}:${param}:${at}`
+        const existing = instrumentPoints.get(pointKey)
+        if (existing) {
+          existing.abnormal.push({ t: point.t ?? point.timePoint ?? point.time, v: point.v ?? point.moniterValue, m: point.m ?? point.mark })
+          continue
+        }
+        const abnormal = [{ t: point.t ?? point.timePoint ?? point.time, v: point.v ?? point.moniterValue, m: point.m ?? point.mark }]
+        instrumentPoints.set(pointKey, {
+          id: `instrument:${pointKey}`,
+          kind: 'instrument',
+          side: TIMELINE_SIDES.SYSTEM,
+          origin: 'system',
+          source: '仪器状态',
+          resolution,
+          start: at,
+          end: null,
+          at,
+          title: [pollutant, param].filter(Boolean).join(' · ') || '仪器状态异常',
+          pollutant,
+          param,
+          abnormal,
+          unit: String(row.unit || point.targetUnit || '').trim(),
+          tone: 'uncertain',
+          core: false,
+        })
+      }
+    })
+  }
+  nodes.push(...instrumentPoints.values())
+
+  // 动力环境告警是独立事实节点；仅消费带可靠发生时间的异常告警并按来源 ID 去重。
+  const environmentSource = evidencePackage?.sources?.environment
+  const environmentData = environmentSource?.data
+  const environmentRows = Array.isArray(environmentData?.list) ? environmentData.list
+    : (Array.isArray(environmentData?.rows) ? environmentData.rows : (Array.isArray(environmentData) ? environmentData : []))
+  const environmentAlarms = [
+    ...environmentRows.map((row, index) => ({ row, key: stableRecordId(row, `history:${index}`), source: 'environment' })),
+    ...(Array.isArray(environmentSource?.gate?.alarms) ? environmentSource.gate.alarms : [])
+      .map((row, index) => ({ row, key: stableRecordId(row, `gate:${index}`), source: 'gate' })),
+  ]
+  const seenEnvironment = new Set()
+  environmentAlarms.forEach(({ row, key, source }, index) => {
+    if (!row || typeof row !== 'object' || seenEnvironment.has(key)) return
+    const start = firstTime(row, ['lauchTime', 'LauchTime', 'alarmTime', 'AlarmTime', 'eventTime', 'Event_Time', 'createTime', 'Create_Time', 'timePoint', 'time'])
     if (start === null) return
-    const end = toTime(row.last_t)
-    const pollutant = String(row.p || row.pollutantName || '').trim()
-    const param = String(row.param || row.statusName || '').trim()
+    seenEnvironment.add(key)
+    const end = firstTime(row, ['resumeTime', 'ResumeTime', 'endTime', 'EndTime'])
     nodes.push({
-      id: `instrument:${index}`,
-      kind: 'instrument',
+      id: `environment:${key}`,
+      kind: 'environment',
       side: TIMELINE_SIDES.SYSTEM,
       origin: 'system',
+      source: '动力环境告警',
       start,
-      end: end != null && end > start ? end : null,
+      end: end !== null && end > start ? end : null,
       at: start,
-      title: [pollutant, param].filter(Boolean).join(' · ') || '仪器状态异常',
-      abnormal: Array.isArray(row.abnormal) ? row.abnormal : [],
-      unit: row.unit || '',
-      tone: 'uncertain',
+      title: clampText(row.descriptionDE || row.DescriptionDE || row.description || row.typeStr || row.type || row.alarmName || '动力环境异常', 40),
+      description: String(row.descriptionDE || row.DescriptionDE || row.description || row.alarmContent || row.content || '').trim(),
+      status: String(row.processStatusStr || row.ProcessStatusStr || row.status || row.alarmStatus || '').trim(),
+      record: row,
+      recordSource: source,
+      tone: 'clue',
       core: false,
     })
   })
@@ -432,7 +502,8 @@ export function smartEventNodeIcon(node = {}) {
       : { kind: 'qc', icon: 'check', label: '质控合格' }
   }
   if (node.kind === 'acquisition') return { kind: 'acquisition', icon: 'radio', label: '数采告警' }
-  if (node.kind === 'instrument') return { kind: 'instrument', icon: 'wrench', label: '仪器状态' }
+  if (node.kind === 'instrument') return { kind: 'instrument', icon: 'wrench', label: '仪器异常' }
+  if (node.kind === 'environment') return { kind: 'environment', icon: 'radio', label: '动力环境异常' }
   if (node.kind === 'compliance') return { kind: 'compliance', icon: 'clipboard', label: '运维工单' }
   if (node.kind === 'door') return { kind: 'door', icon: 'door', label: '门禁记录' }
   if (node.kind === 'disposition') return { kind: 'disposition', icon: 'table', label: '数据处置' }
@@ -539,13 +610,16 @@ export function smartEventChainEvents(nodes, narrative) {
 }
 
 // 时序图的横轴：证据包的事件自然日窗口；没有窗口时退到事件时间所在自然日（smartEventRange）。
+// 当天尚未结束时（当前时刻落在窗口内）右端截到当前时刻，避免把未来时段画成空白轴。
 // 次日的派单、反馈这类窗口外的核心节点由事件带标题行的小标签承担。
-export function smartEventReviewRange(event, evidencePackage, nodes = []) {
+export function smartEventReviewRange(event, evidencePackage, nodes = [], now = Date.now()) {
   const day = evidencePackage?.time_windows?.day
   const start = toTime(day?.start)
   const end = toTime(day?.end)
-  if (start !== null && end !== null && end > start) return timelineRange(start, end)
-  return smartEventRange(event, nodes)
+  const range = start !== null && end !== null && end > start
+    ? timelineRange(start, end)
+    : smartEventRange(event, nodes)
+  return range && now > range.start && now < range.end ? { ...range, end: now } : range
 }
 
 // 事件时段：图上高亮的范围。证据包的 time_windows.event 优先，缺失时退到事件的起止时间。

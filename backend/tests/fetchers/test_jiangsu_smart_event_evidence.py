@@ -581,6 +581,34 @@ async def test_comparison_computes_regional_deltas_for_nearby_and_city_rest():
     assert {row["stationName"] for row in result["data"]} == {"本站", "邻站"}
 
 
+@pytest.mark.asyncio
+async def test_comparison_alignment_stops_at_collection_time():
+    directory = [
+        {"stationCode": "A", "positionName": "本站", "cityName": "南通", "districtCode": "D1", "districtName": "如皋", "stationTypeName": "省控"},
+        {"stationCode": "B", "positionName": "邻站", "cityName": "南通", "districtCode": "D1", "districtName": "如皋", "stationTypeName": "省控"},
+    ]
+    records_by_code = {
+        "A": [{"stationCode": "A", "timePoint": "2026-09-09 10:00:00", "pM10": 90}],
+        "B": [{"stationCode": "B", "timePoint": "2026-09-09 10:00:00", "pM10": 100}],
+    }
+    fetcher = JiangsuSmartEventEvidenceFetcher(
+        station_data_tool=StubStationDataTool(directory, records_by_code)
+    )
+    windows = {
+        "event": {"start": "2026-09-09 10:00:00", "end": "2026-09-09 10:00:00"},
+        "hour": {"start": "2026-09-09 10:00:00", "end": "2026-09-09 10:59:59"},
+        "day": {"start": "2026-09-09 00:00:00", "end": "2026-09-09 23:59:59"},
+    }
+    result = await fetcher._comparison(
+        {"site_name": "本站", "city_name": "南通", "district_name": "如皋"}, "A", windows,
+        as_of="2026-09-09 10:26:00",
+    )
+    times = [row["time"] for row in result["regional_deltas"]["event_hourly_alignment"]]
+    assert times[0] == "2026-09-09T07:00:00"
+    assert times[-1] == "2026-09-09T10:00:00"
+    assert "2026-09-09T11:00:00" not in times
+
+
 def test_target_pollutants_reads_all_merged_alarm_contents():
     assert _target_pollutants({"evidence": {"alarms": [
         {"content": "PM₂.₅浓度异常"}, {"alarmContent": "SO₂-API-M100流量异常"},

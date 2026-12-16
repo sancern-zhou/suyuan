@@ -255,7 +255,6 @@
                   </template>
 
                   <section v-else-if="section.key === 'judgment'" class="special-panel judgment" aria-label="AI研判结果">
-                    <p v-if="selectedEvent.data_impact_conflict" class="delta-note" role="status">{{ selectedEvent.data_impact_conflict_note }}</p>
                     <template v-if="judgment?.final_response">
                       <div v-if="judgmentText" class="j-note"><MarkdownRenderer :content="judgmentText" :streaming="false" /></div>
                       <details v-if="judgmentDetails.length" :key="selectedEvent.event_id" class="judgment-details">
@@ -855,7 +854,7 @@ const alarmGroupTimeText = group => {
   return !group.startTime || group.startTime === group.endTime ? end : `${end} – ${start}`
 }
 const displayDataImpact = event => ['有数据影响', '无数据影响'].includes(event?.ai_data_impact)
-  ? event.ai_data_impact : (event?.system_data_impact || '待确认')
+  ? event.ai_data_impact : '待确认'
 const eventFacts = computed(() => [
   { label: '站点名称', value: selectedEvent.value?.site_name || selectedEvent.value?.site_id || '-' },
   { label: '发生时间', value: formatTime(selectedEvent.value?.latest_occurrence_time || selectedEvent.value?.event_start_time) },
@@ -867,8 +866,7 @@ const eventFacts = computed(() => [
   { label: 'AI事件类型', value: selectedEvent.value?.ai_event_type || '待研判' },
   { label: '处理状态', value: selectedEvent.value?.event_status || '未研判' },
   { label: '数据影响', value: displayDataImpact(selectedEvent.value) },
-  { label: '系统数据影响初判', value: selectedEvent.value?.system_data_impact || '待确认' },
-  { label: 'AI 研判优先级', value: selectedEvent.value?.ai_task_priority === 'urgent' ? '紧急' : '普通' },
+  { label: '调度优先级', value: selectedEvent.value?.ai_task_priority === 'urgent' ? '紧急' : '普通' },
   { label: '建议等级', value: selectedEvent.value?.ai_suggested_level || '待研判' },
   { label: '研判轮次', value: judgmentRounds.value || '待研判' },
 ])

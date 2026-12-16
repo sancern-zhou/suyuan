@@ -51,7 +51,7 @@ const KEYWORD_FILTER = { key: 'keyword', label: '搜索', type: 'text', placehol
 const DECISION_FILTER = { key: 'decision', label: '审核建议', type: 'select', options: REVIEW_DECISION_LABELS, advanced: true }
 // 工单有还没出结论的行（待研判）：加"无建议"把它们筛出来；智能事件的结论必填，不需要
 const WORK_ORDER_DECISION_FILTER = { ...DECISION_FILTER, options: { ...REVIEW_DECISION_LABELS, none: '无建议' } }
-// 智能事件按 AI 的数据影响结论筛（查询参数 data_impact），口径与系统初判一致
+// 智能事件按 AI 的数据影响结论筛（查询参数 data_impact）
 const DATA_IMPACT_OPTIONS = Object.freeze({ 有数据影响: '有数据影响', 无数据影响: '无数据影响', 待确认: '待确认' })
 const DATA_IMPACT_FILTER = { key: 'data_impact', label: '数据影响', type: 'select', options: DATA_IMPACT_OPTIONS, advanced: true }
 const DATE_FILTER = { key: 'dateRange', label: '完成日期', type: 'dateRange', initial: recentWeekRange }

@@ -10,6 +10,7 @@ fields into readable Chinese text without leaking file paths.
 
 from __future__ import annotations
 
+from pathlib import PurePosixPath, PureWindowsPath
 from typing import Any
 
 MAX_FEEDBACK_CHARS = 8000
@@ -118,14 +119,21 @@ def _process_step_lines(dto: dict[str, Any], order_type: str) -> list[str]:
     return lines
 
 
-def _step_lines(step: dict[str, Any], order_type: str) -> list[str]:
-    form_code = _text(step.get("formCode"))
-    if form_code == "CreateOrder":
-        return []
+def _step_dto(step: dict[str, Any]) -> dict[str, Any] | None:
+    if _text(step.get("formCode")) == "CreateOrder":
+        return None
     dto = step.get("orderDetailDto") if isinstance(step.get("orderDetailDto"), dict) else {}
     submitted = dto.get("isSubmit")
     history = dto.get("isHistory")
     if submitted is False and history is not True:
+        return None
+    return dto
+
+
+def _step_lines(step: dict[str, Any], order_type: str) -> list[str]:
+    form_code = _text(step.get("formCode"))
+    dto = _step_dto(step)
+    if dto is None:
         return []
 
     process_type = _PROCESS_ORDER_TYPES.get(form_code)
@@ -170,13 +178,17 @@ def _step_lines(step: dict[str, Any], order_type: str) -> list[str]:
 
 def _file_name(item: Any) -> str:
     if isinstance(item, str):
-        return item.strip()
+        raw = item.strip().split("?", 1)[0].split("#", 1)[0]
+        name = PureWindowsPath(raw.replace("/", "\\")).name
+        return name if name and name not in {".", ".."} else ""
     if not isinstance(item, dict):
         return ""
     for key in ("fileName", "FILENAME", "filename", "name", "originalName"):
         name = _text(item.get(key))
         if name:
-            return name
+            raw = name.split("?", 1)[0].split("#", 1)[0]
+            clean = PureWindowsPath(raw.replace("/", "\\")).name
+            return clean if clean and clean not in {".", ".."} else ""
     return ""
 
 
@@ -210,6 +222,8 @@ def summarize_alarm_order_feedback(detail: dict[str, Any]) -> dict[str, Any]:
         lines = _step_lines(step, order_type)
         if lines:
             sections.append("\n".join(lines))
+        if _step_dto(step) is None:
+            continue
         for name in _attachments_for_step(step):
             if name not in attachments:
                 attachments.append(name)

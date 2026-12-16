@@ -10,7 +10,7 @@ from app.scheduled_tasks.storage.event_claim_storage import EventClaimStorage
 from app.services.jiangsu_smart_event import JiangsuSmartEventService, normalize_alarm_event, _event_fingerprint
 from app.services.jiangsu_smart_event_automation import (
     JiangsuSmartEventAutomation, _PROCESS_BOOT_ID, evidence_signature,
-    parse_time, update_initial_assessment,
+    parse_time, update_task_priority,
 )
 
 
@@ -80,21 +80,25 @@ async def seed(service, rows):
     await service._collect_event_evidence(store, store['events'])
 
 
-def test_initial_impact_does_not_confuse_exceedance_or_unavailable_data():
+def test_task_priority_does_not_confuse_exceedance_or_treat_failures_as_impact():
     event = {'clue_tags': [{'tag_id': 'exceed', 'tag_category': '超限', 'tag_name': '小时超限'}],
              'ai_data_impact': '有数据影响'}
     package = {'sources': {'monitoring': {'data': {'station_hour': {'success': True, 'data': [{'PM10': 300}]}}}}}
-    update_initial_assessment(event, package)
-    assert event['system_data_impact'] == '无数据影响'
+    update_task_priority(event, package)
     assert event['ai_task_priority'] == 'normal'
-    assert event['data_impact_conflict'] is True
+    assert 'system_data_impact' not in event
+    assert 'data_impact' not in event
+    assert 'data_impact_conflict' not in event
     assert event['ai_data_impact'] == '有数据影响'
-    update_initial_assessment(event, {'sources': {}})
-    assert event['system_data_impact'] == '待确认'
+    update_task_priority(event, {'sources': {}})
+    assert event['ai_task_priority'] == 'normal'
     event['clue_tags'].append({'tag_id': 'missing', 'tag_name': '断数报警'})
-    update_initial_assessment(event, {'sources': {}})
-    assert event['system_data_impact'] == '有数据影响'
+    update_task_priority(event, {'sources': {}})
     assert event['ai_task_priority'] == 'urgent'
+    negative = {'clue_tags': []}
+    update_task_priority(negative, {'sources': {'monitoring': {
+        'data': {'station_hour': {'success': True, 'data': [{'PM10': -1}]}}}}})
+    assert negative['ai_task_priority'] == 'urgent'
 
 
 def test_evidence_signature_ignores_collection_metadata_but_detects_new_records():
@@ -118,7 +122,8 @@ async def test_queue_prioritizes_impact_respects_capacity_and_persists_across_in
     assert result['dispatched'] == 1
     assert [event.event_id for event in scheduler.events] == ['alarm:2']
     assert scheduler.events[0].attributes['ai_task_priority'] == 'urgent'
-    assert scheduler.events[0].payload['smart_event']['system_data_impact'] == '有数据影响'
+    assert scheduler.events[0].payload['smart_event']['ai_task_priority'] == 'urgent'
+    assert 'system_data_impact' not in scheduler.events[0].payload['smart_event']
     restarted = JiangsuSmartEventService(data_root=service.store_path.parent.parent, evidence_fetcher=evidence)
     assert (await JiangsuSmartEventAutomation(restarted).dispatch_queue(now=now))['dispatched'] == 0
     cards = restarted.list_tasks()

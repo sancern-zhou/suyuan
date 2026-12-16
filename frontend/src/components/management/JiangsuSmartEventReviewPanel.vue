@@ -13,7 +13,7 @@
           </header>
           <h5 class="sep-heading">{{ dispatched ? '工单信息' : '事件信息' }}</h5>
           <dl class="sep-facts">
-            <div v-for="field in eventFacts" :key="field.label" class="sep-fact" :class="{ 'is-conflict': field.tone === 'conflict' }">
+            <div v-for="field in eventFacts" :key="field.label" class="sep-fact">
               <dt>{{ field.label }}</dt><dd>{{ field.value }}</dd>
             </div>
           </dl>
@@ -189,7 +189,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import MarkdownRenderer from '@/components/MarkdownRenderer.vue'
 import WidthResizer from '@/components/reactAnalysis/WidthResizer.vue'
 import { getJiangsuSmartEventWorkbench } from '@/services/jiangsuSmartEventsApi.js'
-import { jiangsuOpinionGroups, jiangsuSystemAssessment } from './jiangsuJudgmentPresentation.js'
+import { jiangsuOpinionGroups } from './jiangsuJudgmentPresentation.js'
 import { REVIEW_DECISION_LABELS } from './jiangsuReviewWorkbenchQueue.js'
 import JiangsuSmartEventTimeline from './JiangsuSmartEventTimeline.vue'
 import { fmtDayClock, toTime } from './jiangsuWorkOrderTimeline.js'
@@ -247,7 +247,6 @@ const opinion = computed(() => jiangsuOpinionGroups(review.value, {
     event: event.value, review: review.value, evidencePackage: event.value.evidence_package
   })).rest
 }))
-const systemAssessment = computed(() => jiangsuSystemAssessment(event.value))
 const statusLabel = computed(() => props.item?.row?.status || event.value.event_status || '待复核')
 const statusClass = computed(() => ({
   review: 'is-pending', working: 'is-working', blocked: 'is-blocked', done: 'is-done',
@@ -262,8 +261,6 @@ const eventFacts = computed(() => [
   { label: '事件时段', value: [event.value.event_start_time || event.value.latest_occurrence_time, event.value.event_end_time].filter(Boolean).map(timeText).join(' ~ ') || '-' },
   { label: '事件类型', value: event.value.ai_event_type || event.value.source_alarm_rule_type || '待研判' },
   { label: '数据影响', value: event.value.ai_data_impact },
-  systemAssessment.value?.row,
-  systemAssessment.value?.conflict && { ...systemAssessment.value.conflict, tone: 'conflict' },
 ].filter(field => field?.value))
 const orderFacts = computed(() => {
   // 已派单只使用派单快照，避免把后续研判生成的草稿当成已下发内容。
@@ -442,8 +439,6 @@ onBeforeUnmount(() => {
 }
 .sep-fact dt::after { content: '：'; }
 .sep-fact dd { flex: 1; min-width: 0; margin: 0; color: var(--text-1); white-space: pre-wrap; overflow-wrap: anywhere; }
-/* 系统初判与 AI 数据影响相左的冲突行：红字提示请人工复核 */
-.sep-fact.is-conflict dd { color: #cf1322; }
 .sep-empty { margin: 4px 0; color: var(--text-3); font-size: 12px; }
 .sep-draft-note { margin: 8px 0 0; color: var(--text-3); font-size: 11px; line-height: 17px; }
 .sep-operations { margin: 0 0 0 6px; padding: 0; list-style: none; }

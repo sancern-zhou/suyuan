@@ -413,8 +413,7 @@ const eventOf = record => {
     review_id: record.review_id, archived: record.status === 'archived',
     latest_occurrence_time: '2026-12-04 09:00:00', event_start_time: '2026-12-04 08:00:00', event_end_time: '2026-12-04 10:00:00',
     ai_suggested_level: record.level || 'P2', ai_data_impact: record.ai_data_impact || '无数据影响',
-    system_data_impact: record.system_data_impact, data_impact_basis: record.data_impact_basis,
-    data_impact_conflict: record.data_impact_conflict, data_impact_conflict_note: record.data_impact_conflict_note,
+    ai_task_priority: record.ai_task_priority,
     ai_structured_judgment: record.ai_structured_judgment,
     ai_judgment: { final_response: record.comment, completed_at: '2026-12-04T11:00:00' },
     judgment_history: [], operation_records: record.operation_records || [],
@@ -1907,13 +1906,11 @@ test('视觉验收：智能事件详情两栏——左栏事件档案、右栏�
   expect(errors).toEqual([])
 })
 
-test('完整意见展示新旧字段并去除重复建议，左栏显示系统初判', async ({ page }) => {
+test('完整意见展示新旧字段并去除重复建议，左栏显示 AI 数据影响', async ({ page }) => {
   const { state, errors, unexpected } = await open(page, { workbench: 'jiangsu-smart-event-review' })
   const record = state.records.find(item => item.subject_id === 'EVT-2')
   Object.assign(record, {
     summary: '新研判摘要', comment: '独立人工复核建议', ai_data_impact: '有数据影响',
-    system_data_impact: '无数据影响', data_impact_basis: { note: '系统初判依据' },
-    data_impact_conflict: true, data_impact_conflict_note: '两种影响结论冲突',
     actions: ['现场检查泵', '恢复后复测'],
     checks: [{ name: '流量核验', status: 'uncertain', basis: '采样流量低', missing_evidence: ['流量记录'] }],
     sections: [
@@ -1940,8 +1937,9 @@ test('完整意见展示新旧字段并去除重复建议，左栏显示系统�
   await page.locator('.wbq-option').filter({ hasText: '靖江站' }).getByRole('button', { name: '详情', exact: true }).click()
   await expect(page.locator('.wb-queue-page')).toHaveCount(0)
   const pane = page.getByRole('complementary', { name: '事件档案' })
-  await expect(pane).toContainText('系统初判依据')
-  await expect(pane).toContainText('两种影响结论冲突')
+  await expect(pane).toContainText('有数据影响')
+  await expect(pane).not.toContainText('系统初判')
+  await expect(pane).not.toContainText('初判冲突')
   await page.getByRole('button', { name: '完整意见' }).click()
   const dialog = page.getByRole('dialog', { name: '完整意见' })
   for (const value of ['新研判摘要', '独立人工复核建议', '时序独立证据', '区域独立证据', '影响独立证据',

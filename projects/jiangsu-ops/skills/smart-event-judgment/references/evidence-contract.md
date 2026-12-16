@@ -4,7 +4,7 @@
 
 ## 阅读顺序
 
-1. 先读 `evidence_entry_path` 指向的证据导读（证据包目录下的 `digest-00-index.txt`，2000 字符以内）：事件上下文与时间窗、来源与摘要文件表（各来源的状态、记录数、原因和对应的摘要页）、缺口和系统初判。
+1. 先读 `evidence_entry_path` 指向的证据导读（证据包目录下的 `digest-00-index.txt`，2000 字符以内）：事件上下文与时间窗、来源与摘要文件表（各来源的状态、记录数、原因和对应的摘要页）、缺口。
 2. 按来源表只读与本次类型相关的摘要分片（均为 `.txt`，每页不超过 6000 字符）：本站小时监测、区域对比与逐小时对齐、仪器状态量程与异常点、数采诊断告警、站房设备告警、城市气象、动环历史、合规工单、质控记录、门禁、视频线索。过长的来源拆成 `-a`、`-b` 等续页，每页开头的“原始数据”行标明原文路径；采集口径说明单独一页（含未采集来源的判定条件），需要知道某来源为何被跳过时再读。摘要里的表：`—` 表示空值或未提供；每行取值都相同的列不占表宽，折成表前的一句说明（如“站码=3103A（各行相同）”）；本站气象与污染物在同一张小时表里。
 3. 摘要页和本轮简报（`round_brief_path`）每页一次读完：正文在读取结果的 `data.content` 里是完整的。结果里“因上下文预算仅展示前 N 行、请续读”的提示对它们不适用，不要按提示重复读取同一页。
 4. 摘要不够时再读原始来源。`index.json` 与 `sources/<name>.json` 是 JSON，用 `execute_python` 解析（路径以仓库根为基准）；导读缺失的旧包是单行 JSON，`read_file` 只返回预览。
@@ -20,14 +20,13 @@
 - `sources`：各来源检查 `success`、`status`、`summary`、`record_count`、`metadata` 和 `data`。`gaps`：未接入、接口不可用、空结果或其他证据缺口；`empty`、`failed`、`unavailable` 不得混为一谈。
 - `sources.comparison`：`data` 是本站与同区周边站点的逐小时六项污染物原始记录，图表也读这份原始行；`regional_deltas`（事件窗口均值差、`event_hourly_alignment` 事件窗口前后各 3 小时的逐小时对齐序列、`event_trend_comparison`、`trend_comparison`）在 `index.json` 的 `sources.comparison.regional_deltas` 下，`sources/comparison.json` 里只有 `data/event_id/source`。同区邻站数量以 `nearby_stations.station_count` 为准。
 - `sources.video`：`data[].image_path` 指向画面图片（项目相对路径），用 `read_file` 读取即可直接查看画面；`data[].image_description`（如有）是画面内容的人工回补描述，与图片一并参照。
-- `system_assessment`：系统初判，不是 AI 结论，也不是证据本身；系统检测标签需要结合原始数据核验。
 - `ai_judgment`：任务完成后由系统回写的研判结果，不作为本次研判的先验事实。
 
 ## 文件的物理布局
 
 ```
 evidence-<digest>/
-  digest-00-index.txt          # 证据导读：事件上下文、来源与摘要文件表、缺口、系统初判
+  digest-00-index.txt          # 证据导读：事件上下文、来源与摘要文件表、缺口
   digest-01-monitoring.txt     # 各来源摘要，超过 6000 字符时拆续页；最后一页是采集口径说明
   ...
   index.json                  # 事件上下文、profile、time_windows、gaps、source_status
@@ -48,6 +47,8 @@ evidence-<digest>/
 - `monitoring` 宽表已剔除 `id`、`createTime`、`modifyTime` 及 `*_IAQI` 派生列；被剔除的列名记在来源文件 `sources/monitoring.json` 的 `data.station_hour.dropped_fields`，摘要不列。污染物序列字段与 `timePoint` 保持原样，时间序列口径不变。浓度单位：CO 为 mg/m³，其余表列污染物为 μg/m³。
 
 先核对事件上下文与证据包事件编号和站点编码，再解释业务时间。`metadata.time_range` 是查询范围，不能直接当作故障发生时间。没有小时/五分钟数据时可以分析报警，但必须把数据影响标为“待确认”；气象为空或失败时不能写成“没有气象影响”。
+
+证据按采集时刻生成：`time_windows.day` 与各来源 `metadata.time_range` 的结束时间可能晚于实际采集时刻（`collected_at`）。采集时刻之后尚未发生的时段在证据中为空，**不算缺测、不算数据中断，也不纳入事件影响区间**；`event_hourly_alignment` 只生成到采集时刻，不包含之后的未来空行。
 
 事件起止时间取全部线索的最早、最晚时间；`latest_occurrence_time` 只是最新发生时间的展示字段，不可替代事件起点。查询窗口可以扩展到小时或自然日，按实际 `time_windows` 和各来源 `metadata.time_range` 使用，不把整个查询范围当作影响区间。
 

@@ -31,11 +31,11 @@ def _seed_event(service, *, event_id="evt-feedback", site="320382004"):
     return next(item for item in store["events"] if item["site_id"] == site)
 
 
-def _dispatch(service, event_id):
+def _dispatch(service, event_id, work_order_code="AL2601"):
     service.dispatch_order(event_id, title="示范站仪器故障处置")
     return service.record_platform_dispatch(
         event_id,
-        {"status": "synced", "work_order_code": "AL2601", "order_type": "InstrumentFault"},
+        {"status": "synced", "work_order_code": work_order_code, "order_type": "InstrumentFault"},
     )
 
 
@@ -78,6 +78,17 @@ def test_record_platform_order_sync_finish_without_detail_keeps_generic_notice(s
     record = next(op for op in result["operation_records"] if op["action"] == "event_feedback")
     assert record["details"]["feedback"] == "平台工单 AL2601 已完成（运维处置闭环），请复盘处置结论。"
     assert record["details"]["attachments"] == []
+
+
+def test_platform_finish_merges_new_metadata_when_feedback_text_matches(service):
+    existing = {"feedback": "相同正文", "source": "manual", "attachments": ["人工.jpg"]}
+    incoming = {"feedback": "相同正文", "source": "platform_sync",
+                "work_order_code": "AL2602", "attachments": ["平台.jpg"]}
+    merged = JiangsuSmartEventService._merge_feedback_payload(existing, incoming)
+    assert merged["feedback"] == "相同正文"
+    assert merged["source"] == "platform_sync"
+    assert merged["work_order_code"] == "AL2602"
+    assert set(merged["attachments"]) == {"人工.jpg", "平台.jpg"}
 
 
 def test_platform_finish_merges_into_pending_manual_feedback_card(service):
@@ -246,3 +257,95 @@ def test_platform_sync_fetcher_tracks_feedback_event_until_platform_finish(tmp_p
     again = asyncio.run(fetcher.fetch_and_store())
     assert again["status"] == "empty"
     assert len(api.gets) == calls
+
+
+def test_platform_sync_fetcher_tracks_new_order_after_old_order_feedback(tmp_path, monkeypatch):
+    from app.fetchers import jiangsu_smart_event_platform_sync as fetcher_module
+    from app.tools.jiangsu import platform_workflow as module
+
+    service = JiangsuSmartEventService(data_root=tmp_path, evidence_fetcher=object())
+    event = _seed_event(service)
+    _dispatch(service, event["event_id"], "AL2601")
+    service.record_platform_order_sync(
+        event["event_id"], work_order_code="AL2601", order_status="Finish",
+        feedback="旧工单反馈")
+    service.dispatch_order(event["event_id"], title="再次派单")
+    service.record_platform_dispatch(
+        event["event_id"],
+        {"status": "synced", "work_order_code": "AL2602", "order_type": "InstrumentFault"})
+
+    api = _wire_fetcher(
+        monkeypatch, tmp_path, service,
+        list_rows=[{"workingOrderCode": "AL2602", "orderStatus": "Finish",
+                    "currentPoint": "step-2", "updateTime": "2026-12-05 12:00:00"}],
+        detail=_alarm_detail("AL2602", submit_remark="新工单现场反馈"),
+    )
+    result = asyncio.run(fetcher_module.JiangsuSmartEventPlatformSyncFetcher().fetch_and_store())
+    assert result["tracked_events"] == 1
+    assert result["finished_events"] == 1
+    assert any(path == module._ALARM_ORDER_DETAIL_PATH
+               and ("workingOrderCode", "AL2602") in params for path, params in api.gets)
+    stored = next(ev for ev in service._load_store()["events"] if ev["event_id"] == event["event_id"])
+    feedbacks = [op for op in stored["operation_records"]
+                 if op["action"] == "event_feedback" and op["details"].get("source") == "platform_sync"]
+    assert [op["details"]["work_order_code"] for op in feedbacks] == ["AL2601", "AL2602"]
+
+
+@pytest.mark.parametrize("order_type", ["Fault", "InstrumentFault"])
+def test_validate_completed_detail_checks_shared_workflow_contract(order_type):
+    from app.fetchers.jiangsu_smart_event_platform_sync import JiangsuSmartEventPlatformSyncFetcher
+
+    detail = {
+        "wo": {"workingOrderCode": "WO2601"},
+        "workFlowInfo": {"stepList": [
+            {"formCode": "CreateOrder", "orderDetailDto": {"isSubmit": True}},
+            {"formCode": "InstrumentFaultProcess", "orderDetailDto": {"isSubmit": True}},
+        ]},
+    }
+    JiangsuSmartEventPlatformSyncFetcher._validate_completed_detail(
+        detail, "WO2601", order_type, "Finish")
+    detail["workFlowInfo"]["stepList"] = [{
+        "formCode": "CreateOrder", "orderDetailDto": {"isSubmit": True},
+    }]
+    with pytest.raises(ValueError, match="没有已提交的处置节点"):
+        JiangsuSmartEventPlatformSyncFetcher._validate_completed_detail(
+            detail, "WO2601", order_type, "Finish")
+
+
+def test_platform_sync_fetcher_retries_incomplete_alarm_detail(tmp_path, monkeypatch):
+    from app.fetchers import jiangsu_smart_event_platform_sync as fetcher_module
+
+    service = JiangsuSmartEventService(data_root=tmp_path, evidence_fetcher=object())
+    event = _seed_event(service)
+    _dispatch(service, event["event_id"])
+    fetcher_module_detail = _alarm_detail("AL2601")
+    fetcher_module_detail["workFlowInfo"]["stepList"] = []
+    api = _wire_fetcher(
+        monkeypatch, tmp_path, service,
+        list_rows=[{"workingOrderCode": "AL2601", "orderStatus": "Finish",
+                    "currentPoint": "step-2", "updateTime": "2026-12-05 12:00:00"}],
+        detail=fetcher_module_detail)
+
+    fetcher = fetcher_module.JiangsuSmartEventPlatformSyncFetcher()
+    result = asyncio.run(fetcher.fetch_and_store())
+    assert result["failed_queries"] == 1
+    assert result["finished_events"] == 0
+    stored = next(ev for ev in service._load_store()["events"] if ev["event_id"] == event["event_id"])
+    assert stored["event_status"] == "待反馈"
+    assert not any(op["action"] == "event_feedback" for op in stored["operation_records"])
+
+    api.gets.clear()
+    complete = _alarm_detail("AL2601", submit_remark="第二次取得有效平台反馈")
+    for step in complete["workFlowInfo"]["stepList"]:
+        if step.get("formCode") == "InstrumentFaultProcess":
+            step["orderDetailDto"]["alarmJudgments"] = []
+            step["orderDetailDto"]["alarmHandlingMethod"] = ""
+    _wire_fetcher(monkeypatch, tmp_path, service,
+                  list_rows=[{"workingOrderCode": "AL2601", "orderStatus": "Finish",
+                              "currentPoint": "step-2", "updateTime": "2026-12-05 12:01:00"}],
+                  detail=complete)
+    result = asyncio.run(fetcher.fetch_and_store())
+    assert result["finished_events"] == 1
+    stored = next(ev for ev in service._load_store()["events"] if ev["event_id"] == event["event_id"])
+    record = next(op for op in stored["operation_records"] if op["action"] == "event_feedback")
+    assert "第二次取得有效平台反馈" in record["details"]["feedback"]

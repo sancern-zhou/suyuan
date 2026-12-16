@@ -511,7 +511,6 @@ def _index_lines(package, names, pages):
     if "comparison" in names:
         yield "区域统计与逐小时对齐原文在 index.json → index.sources.comparison.regional_deltas。"
     for key, label in (("gaps", "缺口"), ("source_alarm", "触发告警"), ("source_alarms", "合并线索告警"),
-                       ("system_assessment", "系统初判"),
                        ("ai_judgment", "历史研判"), ("ai_structured_judgment", "结构化研判")):
         if _present(package.get(key)):
             yield f"## {label}（{key}）"

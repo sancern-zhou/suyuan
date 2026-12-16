@@ -94,8 +94,6 @@ def sample_package() -> dict:
         "gaps": [{"source": "video", "status": "unavailable", "reason": "原始视频线索接口尚未接入，暂不抓取。"}],
         "missing_sources": [],
         "source_status": {"monitoring": "success", "comparison": "success"},
-        "system_assessment": {"system_data_impact": "无数据影响", "ai_task_priority": "normal",
-                              "data_impact_basis": {"note": "监测查询成功"}},
         "collection_notes": ["小时监测数据按事件自然日抓取。"],
         "sources": {"monitoring": monitoring_source(12), "comparison": comparison_source(),
                     "weather": {"status": "empty", "record_count": 0}},
@@ -199,6 +197,7 @@ def test_digest_entry_files_and_index_manifest(tmp_path):
     assert "|comparison（区域对比与逐小时对齐）|digest-02-comparison.txt|" in entry_text
     # 原文位置写一次通用规则，不再逐行重复
     assert "sources/<来源名>.json → data" in entry_text
+    assert "系统初判" not in entry_text
 
 
 def test_package_digest_unchanged_by_new_layout(tmp_path):

@@ -150,6 +150,13 @@
           <strong><NodeIcon :icon="iconOf(node).icon" :kind="iconOf(node).kind"/> {{ node.title }}<template v-if="node.resultText"> · {{ node.resultText }}</template></strong>
           <small v-if="pinned && node.at !== current.at">{{ fmtDayClock(node.at) }}</small>
           <p v-if="pinned && nodeDetail(node)" class="sev-popup-note">{{ nodeDetail(node) }}</p>
+          <ul v-if="pinned && node.kind === 'instrument'" class="sev-abnormal-points" aria-label="仪器异常点">
+            <li v-for="(point, index) in node.abnormal" :key="`${point.t}:${index}`">
+              <time>{{ point.t || fmtDayClock(node.at) }}</time>
+              <span>{{ point.m || '异常标记' }}</span>
+              <span>{{ point.v ?? '无数值' }}<template v-if="node.unit"> {{ node.unit }}</template></span>
+            </li>
+          </ul>
           <span v-if="pinned && node.end" class="sev-popup-note">持续到 {{ fmtDayClock(node.end) }}<template v-if="spanText(node)">（{{ spanText(node) }}）</template></span>
           <!-- AI 研判挂到节点的解读：悬停给摘要，固定看全文 -->
           <p v-if="narrative.byNode[node.id]" class="sev-popup-ai" :class="{ 'is-full': pinned }">
@@ -218,6 +225,7 @@ const current = ref(null)
 const pinned = ref(false)
 let observer
 let closeTimer
+let clockTimer
 let trigger
 let suppressFocus = false
 let dismissedPoint = ''
@@ -229,9 +237,10 @@ const weatherRows = computed(() => (Array.isArray(sources.value.weather?.data) ?
 const nodes = computed(() => buildSmartEventNodes({
   event: props.event, review: props.review, evidencePackage: props.evidencePackage,
 }))
+const clock = ref(Date.now())
 const narrative = computed(() => smartEventNarrative(props.review?.sections || [], nodes.value))
 const events = computed(() => smartEventChainEvents(nodes.value, narrative.value))
-const range = computed(() => smartEventReviewRange(props.event, props.evidencePackage, events.value))
+const range = computed(() => smartEventReviewRange(props.event, props.evidencePackage, events.value, clock.value))
 const window = computed(() => smartEventEvidenceWindow(props.event, props.evidencePackage))
 const targets = computed(() => smartEventTargetCodes(props.event, props.evidencePackage))
 const tracks = computed(() => smartEventTracks({
@@ -331,7 +340,8 @@ const nodeDetail = node => {
   if (node.kind === 'judgment') return node.response || ''
   if (node.kind === 'qc') return [node.station, node.resultText].filter(Boolean).join(' · ')
   if (node.kind === 'acquisition') return [node.type, node.source, node.status].filter(Boolean).join(' · ')
-  if (node.kind === 'instrument') return [node.unit, node.abnormal?.length ? `${node.abnormal.length} 个异常点` : ''].filter(Boolean).join(' · ')
+  if (node.kind === 'instrument') return [node.source, node.resolution === 'five_minute' ? '5分钟采样' : node.resolution === 'hour' ? '小时采样' : '旧版采样', node.unit].filter(Boolean).join(' · ')
+  if (node.kind === 'environment') return [node.source, node.description, node.status].filter(Boolean).join(' · ')
   if (node.kind === 'compliance') return [node.orderType, node.orderStatus, node.who].filter(Boolean).join(' · ')
   if (node.kind === 'door') return [node.doorName, node.eventType].filter(Boolean).join(' · ')
   if (node.kind === 'operation') return [node.summary, node.who].filter(Boolean).join(' · ')
@@ -491,12 +501,14 @@ onMounted(() => {
   observer.observe(viewport.value)
   if (eventBand.value) observer.observe(eventBand.value)
   document.addEventListener('keydown', dismissHoverOutside)
+  clockTimer = setInterval(() => { clock.value = Date.now() }, 60000)
   measure()
 })
 watch([showPeers, showRest, weatherChoice, showEvents, zoomChoice], clearPreview, { deep: true })
 watch([range, window], clearPreview)
 onBeforeUnmount(() => {
   document.removeEventListener('keydown', dismissHoverOutside)
+  clearInterval(clockTimer)
   observer?.disconnect()
   cancelClose()
 })

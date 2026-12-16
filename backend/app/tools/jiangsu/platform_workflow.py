@@ -143,7 +143,9 @@ async def fetch_alarm_order_detail(
     if not isinstance(result, dict) or not isinstance(result.get("wo"), dict):
         raise ValueError(f"平台未返回工单 {code} 的详单")
     actual_code = str(result["wo"].get("workingOrderCode") or "").strip()
-    if actual_code and actual_code.casefold() != code.casefold():
+    if not actual_code:
+        raise ValueError(f"平台工单 {code} 的详单缺少工单编号")
+    if actual_code.casefold() != code.casefold():
         raise ValueError(f"平台工单详单编号不匹配：期望 {code}，返回 {actual_code}")
     return result
 

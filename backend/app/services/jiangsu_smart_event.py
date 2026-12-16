@@ -37,8 +37,7 @@ from app.services.jiangsu_smart_event_automation import (
     evidence_signature,
     parse_time as automation_parse_time,
     schedule_retry,
-    update_impact_conflict,
-    update_initial_assessment,
+    update_task_priority,
 )
 from app.services.jiangsu_smart_event_store import SCHEMA as EVENT_STORE_SCHEMA
 from app.services.jiangsu_smart_event_store import EventStoreConflict
@@ -454,8 +453,6 @@ def normalize_alarm_event(record: dict[str, Any]) -> dict[str, Any]:
         "ai_event_type": None,
         "ai_event_name": None,
         "ai_data_impact": "待确认",
-        "system_data_impact": "待确认",
-        "data_impact": "待确认",
         "ai_task_priority": "normal",
         "ai_suggested_level": None,
         "ai_diagnosis_note": None,
@@ -610,8 +607,7 @@ class JiangsuSmartEventService:
             "site_id", "site_name", "event_start_time", "event_end_time", "latest_occurrence_time", "alarm_content", "clue_tags",
             "primary_clue_tag", "source_alarm_rule_type", "pending_delta", "archived",
             "ai_event_type", "ai_data_impact", "ai_suggested_level", "clue_count", "review_id",
-            "system_data_impact", "data_impact", "ai_task_priority", "data_impact_basis",
-            "data_impact_conflict", "data_impact_conflict_note",
+            "ai_task_priority",
         }
         return {**{key: item[key] for key in fields if key in item},
                 "has_judgment": item.get("has_judgment", bool((item.get("ai_judgment") or {}).get("final_response")))}
@@ -1248,7 +1244,7 @@ class JiangsuSmartEventService:
                 target["evidence_fingerprint"] = _event_fingerprint(target) if unchanged else fingerprint
             else:
                 target.pop("evidence_fingerprint", None)
-            update_initial_assessment(target, package)
+            update_task_priority(target, package)
             target["evidence_signature"] = evidence_signature(package)
             if evidence_changed and self._bucket_judged(target) and package.get("status") in {"success", "partial"}:
                 pending = target.setdefault("pending_delta", {})
@@ -2231,24 +2227,31 @@ class JiangsuSmartEventService:
             if details.get("source") != "platform_sync":
                 continue
             recorded = str(details.get("work_order_code") or "").strip().casefold()
-            if not code or not recorded or recorded == code:
+            if code and recorded and recorded == code:
                 return True
         return False
 
     @staticmethod
     def _merge_feedback_payload(existing: Any, incoming: dict[str, Any]) -> dict[str, Any]:
         """Merge a newly arrived feedback into a pending card without dropping earlier text."""
-        if not isinstance(existing, dict) or not str(existing.get("feedback") or "").strip():
+        if not isinstance(existing, dict):
             return incoming
+        if not str(existing.get("feedback") or "").strip():
+            merged = {**existing, **incoming}
+            merged["attachments"] = list(dict.fromkeys(
+                [*(existing.get("attachments") or []), *(incoming.get("attachments") or [])]
+            ))[:20]
+            return merged
         old_text = str(existing.get("feedback") or "").strip()
         new_text = str(incoming.get("feedback") or "").strip()
-        if not new_text or new_text == old_text or new_text in old_text:
-            return existing
-        labels = {"platform_sync": "平台工单反馈", "review_reject": "审核退回反馈"}
-        old_label = labels.get(existing.get("source"), "事件反馈")
-        new_label = labels.get(incoming.get("source"), "事件反馈")
-        merged = dict(incoming)
-        merged["feedback"] = f"【{old_label}】{old_text}\n【{new_label}】{new_text}"
+        merged = {**existing, **incoming}
+        if new_text and new_text != old_text:
+            labels = {"platform_sync": "平台工单反馈", "review_reject": "审核退回反馈"}
+            old_label = labels.get(existing.get("source"), "事件反馈")
+            new_label = labels.get(incoming.get("source"), "事件反馈")
+            merged["feedback"] = f"【{old_label}】{old_text}\n【{new_label}】{new_text}"
+        else:
+            merged["feedback"] = old_text or new_text
         attachments: list[str] = []
         for item in [*(existing.get("attachments") or []), *(incoming.get("attachments") or [])]:
             text = str(item).strip()
@@ -2697,7 +2700,6 @@ class JiangsuSmartEventService:
         else:
             # Execution failure belongs to the task; retain the last business state.
             event.setdefault("event_status", "未研判")
-        update_impact_conflict(event)
         if success:
             current_ids = [str(tag.get("tag_id")) for tag in event.get("clue_tags", [])]
             covered_ids = (completed_card or {}).get("input_clue_ids", current_ids)

@@ -75,7 +75,7 @@ const impactSummary = computed(() => {
     return `${pollutant} · ${impactLabels[firstImpact.value.decision] || firstImpact.value.decision || '待确认'}${suffix}`
   }
   if (!isWorkOrder.value && props.event) {
-    return props.event.ai_data_impact || props.event.system_data_impact || '待确认'
+    return props.event.ai_data_impact || '待确认'
   }
   return '未申报数据处置'
 })

@@ -110,16 +110,13 @@ def evidence_signature(package):
     return hashlib.sha256(json.dumps(material, ensure_ascii=False, sort_keys=True, default=str).encode()).hexdigest()
 
 
-def update_initial_assessment(event, package, detected_tags=None):
+def update_task_priority(event, package, detected_tags=None):
+    """按线索类别与监测负值决定队列优先级；不产出数据影响结论。"""
     from app.fetchers.jiangsu_smart_event_evidence import POLLUTANT_FIELDS, _numeric
 
-    # DB 队列只装载证据索引，不能把未装载的小时表误判为「查询失败」。
+    # DB 队列只装载证据索引，保留已落库的调度优先级。
     if "sources" not in package and package.get("persisted_path"):
-        assessment = package.get("system_assessment") or {}
-        for key in ("system_data_impact", "ai_task_priority", "data_impact_basis"):
-            if key in assessment:
-                event[key] = assessment[key]
-        update_impact_conflict(event)
+        event.setdefault("ai_task_priority", "normal")
         return
     tags = [tag for tag in event.get("clue_tags", []) if not tag.get("detected")]
     tags.extend(detected_tags or [])
@@ -136,28 +133,7 @@ def update_initial_assessment(event, package, detected_tags=None):
         for _, aliases in POLLUTANT_FIELDS
         for value in [_numeric(next((row[key] for key in aliases if key in row), None))]
     )
-    impact = "有数据影响" if impact_tags or negative else ("无数据影响" if query_ok else "待确认")
-    event["system_data_impact"] = impact
-    event["data_impact"] = impact
-    event["ai_task_priority"] = "urgent" if impact == "有数据影响" else "normal"
-    event["data_impact_basis"] = {
-        "clue_ids": [tag.get("tag_id") for tag in impact_tags],
-        "monitoring_available": query_ok,
-        "note": "本站小时监测出现污染物负值" if negative else "命中数据异常或断数线索" if impact_tags else (
-            "监测查询成功，未命中数据异常；超限本身不计为数据影响" if query_ok else "监测证据不足，数据影响待确认"),
-    }
-    update_impact_conflict(event)
-    package["system_assessment"] = {key: event[key] for key in (
-        "system_data_impact", "ai_task_priority", "data_impact_basis")}
-
-
-def update_impact_conflict(event):
-    system, ai = event.get("system_data_impact"), event.get("ai_data_impact")
-    definitive = {"有数据影响", "无数据影响"}
-    conflict = system in definitive and ai in definitive and system != ai
-    event["data_impact_conflict"] = conflict
-    event["data_impact_conflict_note"] = (
-        f"系统初判为{system}，AI 判断为{ai}，请人工复核差异及依据。" if conflict else None)
+    event["ai_task_priority"] = "urgent" if impact_tags or negative else "normal"
 
 
 def schedule_retry(card, config, *, error=None, now=None):
@@ -295,7 +271,7 @@ class JiangsuSmartEventAutomation:
                 if not auto_dispatch_eligible(event, auto_watermark):
                     continue
                 package = event.get("evidence_package") or {}
-                update_initial_assessment(event, package)
+                update_task_priority(event, package)
                 if "sources" in package:
                     event["evidence_signature"] = evidence_signature(package)
                 related = [card for card in cards if card.get("event_id") == event["event_id"] and card.get("task_type") == "ai_judgment"]

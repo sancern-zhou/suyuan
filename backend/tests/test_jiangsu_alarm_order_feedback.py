@@ -15,7 +15,8 @@ def test_summarize_instrument_fault_feedback_reads_steps_and_file_names_only():
         "details": [],
         "workFlowInfo": {"stepList": [
             {"guid": "create", "formCode": "CreateOrder", "taskName": "创建工单",
-             "orderDetailDto": {"isSubmit": True, "submitRemark": "不应出现"}},
+             "orderDetailDto": {"isSubmit": True, "submitRemark": "不应出现"},
+             "commonFile": [{"fileName": "创建草稿附件.jpg"}]},
             {"guid": "process", "formCode": "InstrumentFaultProcess", "taskName": "故障处理",
              "orderDetailDto": {
                  "isSubmit": True, "isHistory": True,
@@ -41,7 +42,8 @@ def test_summarize_instrument_fault_feedback_reads_steps_and_file_names_only():
                  "processUserName": "李四", "processTimeStr": "2026-12-05 11:00:00",
              }},
             {"guid": "pending", "formCode": "InstrumentFaultProcess", "taskName": "待处理节点",
-             "orderDetailDto": {"isSubmit": False, "isHistory": False, "processStatus": True}},
+             "orderDetailDto": {"isSubmit": False, "isHistory": False, "processStatus": True},
+             "commonFile": [{"fileName": "未提交附件.jpg"}]}, 
         ]},
     }
     result = summarize_alarm_order_feedback(detail)
@@ -60,6 +62,19 @@ def test_summarize_instrument_fault_feedback_reads_steps_and_file_names_only():
     assert "待处理节点" not in text
     assert "/secret/" not in text
     assert result["attachments"] == ["现场照片.jpg", "维修单.pdf"]
+
+
+def test_summarize_feedback_filters_pending_attachments_and_strips_paths():
+    detail = {"wo": {"orderType": "InstrumentFault"}, "workFlowInfo": {"stepList": [
+        {"formCode": "CreateOrder", "commonFile": ["C:\\private\\draft.jpg"]},
+        {"formCode": "InstrumentFaultProcess", "orderDetailDto": {"isSubmit": False},
+         "commonFile": [{"fileName": "https://files.invalid/private/pending.png?token=secret"}]},
+        {"formCode": "InstrumentFaultProcess", "orderDetailDto": {"isSubmit": True},
+         "commonFile": ["C:\\private\\final.jpg", {"fileName": "/private/final.jpg"}]},
+    ]}}
+    result = summarize_alarm_order_feedback(detail)
+    assert result["attachments"] == ["final.jpg"]
+    assert "private" not in " ".join(result["attachments"])
 
 
 def test_summarize_person_intrusion_and_fog_cannon_feedback_fields():
@@ -146,3 +161,6 @@ def test_fetch_alarm_order_detail_uses_alarm_order_endpoint_and_validates_code()
     missing = FakeApi({"result": None})
     with pytest.raises(ValueError, match="未返回工单"):
         asyncio.run(module.fetch_alarm_order_detail("AL2601", api=missing))
+    missing_code = FakeApi({"result": {"wo": {"orderType": "InstrumentFault"}}})
+    with pytest.raises(ValueError, match="缺少工单编号"):
+        asyncio.run(module.fetch_alarm_order_detail("AL2601", api=missing_code))

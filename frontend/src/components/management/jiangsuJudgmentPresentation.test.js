@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { jiangsuJudgmentDetails, jiangsuOpinionGroups, jiangsuReviewStatus, jiangsuSystemAssessment } from './jiangsuJudgmentPresentation.js'
+import { jiangsuJudgmentDetails, jiangsuOpinionGroups, jiangsuReviewStatus } from './jiangsuJudgmentPresentation.js'
 import { smartEventNarrative } from './jiangsuSmartEventTimeline.js'
 
 test('impact analysis keeps all four dimensions including historical missing data', () => {
@@ -114,22 +114,6 @@ test('有数据影响但缺某段分析时只显示已提交的分析', () => {
   ] }
   const opinion = jiangsuOpinionGroups(review, timeline)
   assert.deepEqual(opinion.analyses.map(item => item.key), ['station_series_analysis'])
-})
-
-test('系统初判行与初判冲突提示', () => {
-  assert.equal(jiangsuSystemAssessment({}), null)
-  const plain = jiangsuSystemAssessment({ system_data_impact: '无数据影响', data_impact_basis: { note: '监测查询成功，未命中数据异常。' } })
-  assert.equal(plain.row.value, '无数据影响\n监测查询成功，未命中数据异常。')
-  assert.equal(plain.conflict, null)
-  const conflict = jiangsuSystemAssessment({
-    system_data_impact: '无数据影响', ai_data_impact: '有数据影响', data_impact_conflict: true,
-    data_impact_conflict_note: '系统初判为无数据影响，AI 判断为有数据影响，请人工复核差异及依据。'
-  })
-  assert.equal(conflict.conflict.label, '初判冲突')
-  assert.match(conflict.conflict.value, /请人工复核差异及依据/)
-  // 后端没给冲突说明时也能看出两边的结论
-  const bare = jiangsuSystemAssessment({ system_data_impact: '无数据影响', ai_data_impact: '有数据影响', data_impact_conflict: true })
-  assert.equal(bare.conflict.value, '无数据影响 / 有数据影响')
 })
 
 test('任意区块标题的字段按 key 分组，保留同标签同值的其他字段和无 key 字段', () => {

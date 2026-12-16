@@ -196,17 +196,20 @@ def _event_hourly_alignment(
     event_window: dict[str, Any],
     target_records: list[dict[str, Any]],
     peer_records: list[dict[str, Any]],
+    *,
+    as_of: Any = None,
 ) -> list[dict[str, Any]]:
     """事件窗口（前后各扩 ``ALIGNMENT_PADDING_HOURS`` 小时）的逐小时对齐序列。
 
     每行给出同一整点本站（target）与周边站点均值（nearby）的六项污染物值，
     供研判直接核验异常开始、持续、结束时间上是否同步；某侧缺失数据时该侧
-    为空对象，保持时间轴对齐。
+    为空对象，保持时间轴对齐。采集时刻之后的时段尚未发生，不生成空行。
     """
     start = _parse_time(event_window.get("start"))
     end = _parse_time(event_window.get("end"))
     if start is None or end is None:
         return []
+    limit = _parse_time(as_of) if as_of is not None else None
     start = start.replace(minute=0, second=0, microsecond=0) - timedelta(hours=ALIGNMENT_PADDING_HOURS)
     end = end.replace(minute=0, second=0, microsecond=0) + timedelta(hours=ALIGNMENT_PADDING_HOURS)
     target = _hourly_pollutant_series(target_records)
@@ -214,6 +217,8 @@ def _event_hourly_alignment(
     rows: list[dict[str, Any]] = []
     moment = start
     while moment <= end:
+        if limit is not None and moment > limit:
+            break
         timestamp = moment.strftime("%Y-%m-%dT%H:00:00")
         rows.append({
             "time": timestamp,
@@ -890,6 +895,8 @@ class JiangsuSmartEventEvidenceFetcher:
         target_records: list[dict[str, Any]],
         peer_records: list[dict[str, Any]],
         city_rest: dict[str, Any],
+        *,
+        as_of: Any = None,
     ) -> dict[str, Any]:
         """V3.0 4.4：本站均值 - 周边站点/全市其余站点均值及差异比例。
 
@@ -923,7 +930,7 @@ class JiangsuSmartEventEvidenceFetcher:
             _in_event_window(target_records, event_window),
             _in_event_window(peer_records, event_window),
         )
-        event_alignment = _event_hourly_alignment(event_window, target_records, peer_records)
+        event_alignment = _event_hourly_alignment(event_window, target_records, peer_records, as_of=as_of)
         peer_codes = {
             str(record.get("stationCode") or record.get("code") or "").strip()
             for record in peer_records
@@ -949,7 +956,8 @@ class JiangsuSmartEventEvidenceFetcher:
         }
 
     async def _comparison(
-        self, event: dict[str, Any], station_code: str, window: dict[str, Any]
+        self, event: dict[str, Any], station_code: str, window: dict[str, Any],
+        *, as_of: Any = None,
     ) -> dict[str, Any]:
         try:
             directory = await self.station_data_tool.fetch_station_directory()
@@ -986,7 +994,7 @@ class JiangsuSmartEventEvidenceFetcher:
                     row.setdefault("stationName", station_names.get(code) or code)
             city_rest = await self._city_rest_summary(event, station_code, directory, window)
             regional_deltas = self._build_regional_deltas(
-                window, target_records, peer_records, city_rest
+                window, target_records, peer_records, city_rest, as_of=as_of
             )
             records = peer_records + target_records
             payload = {
@@ -1153,6 +1161,7 @@ class JiangsuSmartEventEvidenceFetcher:
         windows = self._windows(event, config)
         profile = _profile(event)
         target_pollutants = _target_pollutants(event)
+        collected_at = datetime.now().astimezone()
         package: dict[str, Any] = {
             "schema_version": EVIDENCE_SCHEMA,
             "package_version": 2,
@@ -1164,7 +1173,7 @@ class JiangsuSmartEventEvidenceFetcher:
                 "primary_clue_tag": event.get("primary_clue_tag"),
                 "source_alarm_id": event.get("source_alarm_id"),
             },
-            "collected_at": datetime.now().astimezone().isoformat(),
+            "collected_at": collected_at.isoformat(),
             "profile": profile,
             "time_windows": windows,
             "collection_policy": {
@@ -1258,7 +1267,7 @@ class JiangsuSmartEventEvidenceFetcher:
 
             sources["qc_history"] = qc_history()
         if "comparison" in fetch_set:
-            sources["comparison"] = self._comparison(event, station_code, windows)
+            sources["comparison"] = self._comparison(event, station_code, windows, as_of=collected_at)
         if "weather" in fetch_set:
             sources["weather"] = self._safe(
                 "城市气象",
@@ -1306,7 +1315,7 @@ class JiangsuSmartEventEvidenceFetcher:
             "仪器状态仅在事件窗口命中目标污染物仪器告警时抓取；告警回看七天并按恢复时间判断重叠，查询失败不视为无告警。",
             "动环历史仅在站房设备告警日志出现动环（动力环境）类告警时抓取。",
             "动环历史统一取自本地同步分片表（jiangsu_ods.integrated_h_<年>_<站>，小时级增量同步），"
-            "覆盖 100 个省控站的小时分片 11 项动环指标，数据截至最近一次同步整点；"
+            "覆盖启用省控站中 100 个有分片站点的小时分片 11 项动环指标（3072A、7099A 无分片，非省控站总数），数据截至最近一次同步整点；"
             "30 秒曲线与分片未覆盖项（钢瓶压力/烟感/水浸等）不在证据包内，分片缺失时记录为 failed gap。",
             "质控操作记录仅保留严重告警类型（不合格/超差等非合格结果）。",
             "站房设备告警接口原生仅返回查询当日数据，且与数采报警同源；入包仅保留动环明细与分类统计/设备状态位，通用明细见数采报警源。",

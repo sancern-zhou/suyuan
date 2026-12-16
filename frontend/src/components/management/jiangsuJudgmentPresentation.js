@@ -34,18 +34,6 @@ export function jiangsuReviewStatus(review) {
   return { in_disposal: '待反馈', archived: '已归档', rejected: '待复核' }[review.status] || null
 }
 
-export function jiangsuSystemAssessment(event) {
-  const impact = text(event?.system_data_impact)
-  if (!impact) return null
-  const basis = event.data_impact_basis
-  const note = text(typeof basis === 'string' ? basis : basis?.note)
-  const conflict = text(event.data_impact_conflict_note) || [impact, text(event.ai_data_impact)].filter(Boolean).join(' / ')
-  return {
-    row: { label: '系统初判', value: [impact, note].filter(Boolean).join('\n') },
-    conflict: event.data_impact_conflict ? { label: '初判冲突', value: conflict } : null
-  }
-}
-
 // 没有关联审核记录时，只用事件上保存的这一轮结构化结果，不与其他版本的审核字段混用。
 function structuredReview(result) {
   const fields = [

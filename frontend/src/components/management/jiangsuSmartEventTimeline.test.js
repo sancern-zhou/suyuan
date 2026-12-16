@@ -66,7 +66,8 @@ test('buildSmartEventNodes turns clues, rounds, operations, and package facts in
       qc_history: { data: [{ createTime: '2026-12-07 10:00:00', missionName: '零点跨漂核查', result: '不合格', stationName: '江阴迎阳桥' }] },
       compliance: { data: [{ createTime: '2026-12-07 09:00:00', orderTitle: '站点例行巡检', workingOrderCode: 'WO1', orderStatus: 'Finish', handler: '李四' }] },
       door: { data: { list: [{ eventTime: '2026-12-07 11:30:00', personName: '王五', direction: '入', doorName: '站房门', eventType: '正常' }] } },
-      instrument_status: { data: { series: [{ p: 'PM2.5', param: 'sampleFlow', first_t: '2026-12-07T10:00:00', last_t: '2026-12-07T11:00:00', unit: 'L/min' }] } },
+      instrument_status: { data: { five_minute: { series: [{ p: 'PM2.5', param: 'sampleFlow', first_t: '2026-12-07T10:00:00', last_t: '2026-12-07T11:00:00', unit: 'L/min', abnormal: [{ t: '2026-12-07T10:15:00', v: '0.4', m: 'L' }] }] } } },
+      environment: { success: true, data: [{ id: 9, lauchTime: '2026-12-07T10:30:00', descriptionDE: '站房温度异常', processStatusStr: '未处理' }], gate: { alarms: [{ id: 9, lauchTime: '2026-12-07T10:30:00', descriptionDE: '站房温度异常', processStatusStr: '未处理' }] } },
       acquisition_alarm: { data: [{ id: 9, lauchTime: '2026-12-07T10:30:00', descriptionDE: '总管静压突变', typeStr: '警报', source: '动环监控', processStatusStr: '未处理' }] },
     },
   }
@@ -90,12 +91,20 @@ test('buildSmartEventNodes turns clues, rounds, operations, and package facts in
   // 质控不合格、仪器状态、数采告警、数据处置都在系统侧；处置沿用工单审核的 tone 语义
   assert.equal(kinds.qc[0].outcome, 'fail')
   assert.equal(kinds.qc[0].core, true)
+  assert.equal(kinds.instrument.length, 1)
   assert.equal(kinds.instrument[0].title, 'PM2.5 · sampleFlow')
+  assert.equal(kinds.instrument[0].at, new Date('2026-12-07T10:15:00').getTime())
+  assert.equal(kinds.instrument[0].resolution, 'five_minute')
+  assert.deepEqual(kinds.instrument[0].abnormal, [{ t: '2026-12-07T10:15:00', v: '0.4', m: 'L' }])
   assert.equal(kinds.instrument[0].core, false)
+  assert.equal(kinds.environment.length, 1)
+  assert.equal(kinds.environment[0].title, '站房温度异常')
+  assert.equal(kinds.environment[0].source, '动力环境告警')
+  assert.equal(kinds.environment[0].at, new Date('2026-12-07T10:30:00').getTime())
   assert.equal(kinds.acquisition[0].title, '总管静压突变')
   assert.equal(kinds.acquisition[0].core, false)
   assert.equal(kinds.disposition[0].tone, 'keep')
-  assert.ok(['qc', 'instrument', 'acquisition', 'disposition', 'clue', 'judgment'].every(kind => kinds[kind].every(node => node.side === 'system')))
+  assert.ok(['qc', 'instrument', 'environment', 'acquisition', 'disposition', 'clue', 'judgment'].every(kind => kinds[kind].every(node => node.side === 'system')))
 
   // 人的处置：合规工单、门禁、操作；没有时间的操作不进时间线。派单与平台流转是核心节点
   assert.equal(kinds.operation.length, 2)
@@ -108,6 +117,41 @@ test('buildSmartEventNodes turns clues, rounds, operations, and package facts in
   // 全部节点按时间升序
   const starts = nodes.map(node => node.start)
   assert.deepEqual(starts, [...starts].sort((a, b) => a - b))
+})
+
+test('仪器仅将有异常标记和有效时间的点作为节点，普通五分钟监测不产生节点', () => {
+  const evidencePackage = { sources: { instrument_status: { data: {
+    five_minute: { series: [
+      { p: 'PM2.5', param: 'sampleFlow', first_t: '2026-12-07T10:00:00', last_t: '2026-12-07T11:00:00', abnormal: [] },
+      { p: 'PM2.5', param: 'pressure', abnormal: [{ t: '无效时间', v: 1, m: 'E' }] },
+      { p: 'PM2.5', param: 'sampleFlow', unit: 'L/min', abnormal: [
+        { t: '2026-12-07T10:15:00', v: 0.4, m: 'L' },
+        { t: '2026-12-07T10:15:00', v: 0.5, m: 'H' },
+      ] },
+    ] },
+    monitoring: { data: { station_5minute: { data: [{ timePoint: '2026-12-07T10:15:00', pM2_5: 5 }] } } },
+  } } } }
+  const nodes = buildSmartEventNodes({ event: {}, evidencePackage })
+  assert.equal(nodes.length, 1)
+  assert.equal(nodes[0].at, new Date('2026-12-07T10:15:00').getTime())
+  assert.equal(nodes[0].abnormal.length, 2)
+})
+
+test('动环节点只接受有时间的告警并去重，普通状态不生成节点', () => {
+  const evidencePackage = { sources: { environment: {
+    data: [
+      { id: 'env-1', eventTime: '2026-12-07T10:30:00', description: '温度过高' },
+      { id: 'env-2', description: '无时间告警' },
+    ],
+    gate: { alarms: [
+      { id: 'env-1', eventTime: '2026-12-07T10:30:00', description: '温度过高' },
+      { id: 'env-3', status: 'normal', description: '正常状态' },
+    ] },
+  } } }
+  const nodes = buildSmartEventNodes({ event: {}, evidencePackage })
+  assert.equal(nodes.length, 1)
+  assert.equal(nodes[0].kind, 'environment')
+  assert.equal(nodes[0].title, '温度过高')
 })
 
 test('operationActionLabel keeps the shared action labels', () => {
@@ -220,12 +264,20 @@ test('structured narrative merges same-moment nodes, synthesizes chain nodes, an
   assert.deepEqual(legacy.rest.map(group => group.title), ['事件结论'])
 })
 
-test('timeline range covers the evidence natural day; the event window comes from the package', () => {
+test('timeline range covers the evidence natural day; ongoing days clip at now', () => {
   const day = { start: '2026-12-07 00:00:00', end: '2026-12-07 23:59:59' }
   const range = smartEventReviewRange(baseEvent(), { time_windows: { day } })
   assert.equal(range.start, new Date('2026-12-07T00:00:00').getTime())
   assert.equal(range.end, new Date('2026-12-07T23:59:59').getTime())
-  // 没有证据窗口时退到事件自然日
+  // 当天尚未结束：右端截到当前时刻
+  const now = new Date('2026-12-07T10:30:00').getTime()
+  const ongoing = smartEventReviewRange(baseEvent(), { time_windows: { day } }, [], now)
+  assert.equal(ongoing.start, new Date('2026-12-07T00:00:00').getTime())
+  assert.equal(ongoing.end, now)
+  // 无证据窗口时退到事件自然日，同样按当前时刻截断
+  const fallback = smartEventReviewRange(baseEvent(), {}, [], now)
+  assert.equal(fallback.end, now)
+  // 没有证据窗口且已过当日时保持完整自然日
   assert.equal(smartEventReviewRange(baseEvent(), {}).start, new Date('2026-12-07T00:00:00').getTime())
 
   assert.deepEqual(smartEventEvidenceWindow(baseEvent(), {

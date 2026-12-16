@@ -72,19 +72,17 @@ class JiangsuSmartEventPlatformSyncFetcher(DataFetcher):
         store = await service.aload_store()
         # 人工事件反馈会把事件置为「已反馈」，但平台工单仍可能在办；按平台工单号跟踪
         # 直到写入一次平台完结反馈，归档或已回流的事件不再查询。
-        tracked = [
-            (
-                str(event.get("event_id") or ""),
-                str(event.get("platform_order_code") or "").strip(),
-                str(event.get("platform_order_type") or "").strip() or "Fault",
-            )
-            for event in store.get("events", [])
-            if isinstance(event, dict)
-            and not event.get("archived")
-            and event.get("event_status") != "已归档"
-            and str(event.get("platform_order_code") or "").strip()
-            and not self._has_platform_feedback(event)
-        ][: _MAX_TRACKED_EVENTS]
+        tracked = []
+        for event in store.get("events", []):
+            if not isinstance(event, dict) or event.get("archived") or event.get("event_status") == "已归档":
+                continue
+            code = str(event.get("platform_order_code") or "").strip()
+            if not code or self._has_platform_feedback(event, code):
+                continue
+            tracked.append((str(event.get("event_id") or ""), code,
+                            str(event.get("platform_order_type") or "").strip() or "Fault"))
+            if len(tracked) >= _MAX_TRACKED_EVENTS:
+                break
         if not tracked:
             return {"success": True, "status": "empty", "summary": "无待回流的平台派单事件"}
 
@@ -122,6 +120,7 @@ class JiangsuSmartEventPlatformSyncFetcher(DataFetcher):
                 # 详单失败不落通用完成文案，留待下一轮重试以免丢失真实反馈。
                 try:
                     detail = await self._fetch_order_detail(api, code, order_type)
+                    self._validate_completed_detail(detail, code, order_type, order_status)
                     parsed = summarize_alarm_order_feedback(detail)
                     feedback = parsed.get("feedback") or None
                     attachments = parsed.get("attachments") or None
@@ -162,12 +161,38 @@ class JiangsuSmartEventPlatformSyncFetcher(DataFetcher):
                 **result}
 
     @staticmethod
-    def _has_platform_feedback(event: dict[str, Any]) -> bool:
+    def _validate_completed_detail(detail: dict[str, Any], work_order_code: str,
+                                   order_type: str, list_status: str = "") -> None:
+        workflow = detail.get("workFlowInfo")
+        if not isinstance(workflow, dict):
+            raise ValueError("平台工单详单缺少流程信息")
+        steps = workflow.get("stepList")
+        if not isinstance(steps, list) or not steps:
+            raise ValueError("平台完结工单详单缺少流程节点")
+        if not any(isinstance(step, dict) and step.get("formCode") != "CreateOrder"
+                   and (step.get("orderDetailDto") or {}).get("isSubmit") is not False
+                   for step in steps):
+            raise ValueError("平台完结工单详单没有已提交的处置节点")
+        wo = detail.get("wo") if isinstance(detail.get("wo"), dict) else {}
+        actual_code = str(wo.get("workingOrderCode") or "").strip().casefold()
+        requested_code = str(work_order_code or "").strip().casefold()
+        if actual_code and actual_code != requested_code:
+            raise ValueError("平台完结详单工单编号不匹配")
+        status = str(wo.get("orderStatus") or wo.get("workFlowStatus") or list_status or "").strip()
+        if status and status not in {"Finish", "Completed", "已完成", "已归档"}:
+            raise ValueError("平台告警工单详单尚未显示完结")
+
+    @staticmethod
+    def _has_platform_feedback(event: dict[str, Any], work_order_code: str) -> bool:
+        code = str(work_order_code or "").strip().casefold()
+        if not code:
+            return False
         for record in event.get("operation_records") or []:
             if not isinstance(record, dict) or record.get("action") != "event_feedback":
                 continue
             details = record.get("details") if isinstance(record.get("details"), dict) else {}
-            if details.get("source") == "platform_sync":
+            recorded_code = str(details.get("work_order_code") or "").strip().casefold()
+            if details.get("source") == "platform_sync" and recorded_code == code:
                 return True
         return False
 

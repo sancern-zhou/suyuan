@@ -18,7 +18,7 @@
 | 反馈 | `event_feedback` 中 `details.source=platform_sync` 标为平台工单反馈，其余为事件反馈。读取 `details.feedback`，缺失时展示记录摘要。`details.attachments` 仅展示文件名。平台工单完结时现从 `AlarmOrder/GetWorkingOrderInfo` 详单解析现场填报与审核字段写入 `details.feedback` 并回传附件文件名；详单读取失败保留待重试，不落通用完成文案。 |
 | 事件复核 | `review.human_decision` 对应事件确认归档或退回重研。平台工单审核结果须另行核实。 |
 
-保留系统初判与 AI 数据影响冲突提示。当前流转时间取 `created_at`，平台同步时间可能晚于 App 操作时间。旧事件只有工单号时，不据此推断反馈人、审核人或状态。
+左栏事件信息显示 AI 数据影响结论；系统初判与冲突提示已移除。当前流转时间取 `created_at`，平台同步时间可能晚于 App 操作时间。旧事件只有工单号时，不据此推断反馈人、审核人或状态。
 
 ### 右侧事件脉络
 
