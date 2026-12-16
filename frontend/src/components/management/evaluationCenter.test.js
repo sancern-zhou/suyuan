@@ -8,7 +8,42 @@ import * as Vue from 'vue'
 import { computed, nextTick, ref } from 'vue'
 import { renderToString } from '@vue/server-renderer'
 import * as evaluationShared from './evaluationCenterShared.js'
-import * as queryTemplates from './queryDatasetTemplates.js'
+
+// 导入样例由测试内联提供：产品面不再内置演示数据（城市目录随项目而变）。
+const WINDOW = { start_time: '2025-11-01T08:00:00+08:00', end_time: '2025-11-01T09:00:00+08:00' }
+const FEEDBACK_CASE = {
+  question: '查询示例市 2025-11-01 08–09 时的逐小时气温',
+  params: { data_type: 'era5', city: '示例市', ...WINDOW },
+  frozen_sources: [{
+    data_type: 'era5', city: '示例市', lat: 23.0, lon: 113.0, ...WINDOW,
+    data_source: 'era5_reanalysis',
+    rows: [{ time: '2025-11-01T08:00:00+08:00', temperature_2m: 16.0,
+      relative_humidity_2m: 62.0, data_source: 'era5_reanalysis' }],
+  }],
+  expected: { status: 'success', success: true, kind: 'normal', record_count: 1 },
+  expected_basis: '冻结返回 1 行',
+  verification: 'deterministic',
+  source_refs: ['测试内联样例'],
+}
+const FEEDBACK_IMPORT = { stage: 'query_feedback', name: '脱敏问数反馈示例', cases: [FEEDBACK_CASE] }
+const ANSWER_IMPORT = {
+  stage: 'query_answer', name: '脱敏问数回答示例',
+  cases: [{
+    ...FEEDBACK_CASE, answer_source: 'synthetic',
+    answer_variants: {
+      legacy: { status: 'success', scope: { missing_cities: [] },
+        key_figures: { record_count: 1 } },
+      gap_communicated: { status: 'success', scope: { missing_cities: [] },
+        key_figures: { record_count: 1 } },
+    },
+  }],
+}
+
+function fillImport(panel, stage = 'query_feedback') {
+  panel.state.importText.value = JSON.stringify(
+    stage === 'query_answer' ? ANSWER_IMPORT : FEEDBACK_IMPORT, null, 2)
+  panel.state.invalidatePreview()
+}
 
 const here = dirname(fileURLToPath(import.meta.url))
 const read = relative => readFile(resolve(here, relative), 'utf8')
@@ -34,7 +69,6 @@ async function compileSetup(file, bindings, props = {}) {
     onMounted: callback => { mounted = callback },
     onBeforeUnmount: callback => { unmounted = callback },
     ...evaluationShared,
-    ...queryTemplates,
     setTimeout: (callback, delay) => {
       const id = ++timerSeq
       timers.set(id, { callback, delay, cleared: false })
@@ -317,12 +351,12 @@ test('datasets panel preview invalidates on content change and save requires mat
     previewQueryDataset: payload => previewDeferred.promise,
     createQueryDataset: (payload, hash) => saveDeferred.promise,
   })
-  // 两份内置最小示例可直接解析预览。
-  panel.state.fillTemplate('query_feedback')
+  // 内联样例可直接解析预览（产品面不再内置演示数据）。
+  fillImport(panel)
   assert.equal(JSON.parse(panel.state.importText.value).stage, 'query_feedback')
-  panel.state.fillTemplate('query_answer')
+  fillImport(panel, 'query_answer')
   assert.equal(JSON.parse(panel.state.importText.value).stage, 'query_answer')
-  panel.state.fillTemplate('query_feedback')
+  fillImport(panel)
   const previewing = panel.state.previewImport()
   // 修改内容立即作废旧预览；旧响应迟到不得恢复确认状态。
   panel.state.importText.value = panel.state.importText.value.replace('脱敏问数反馈示例', '改名')
@@ -340,7 +374,7 @@ test('datasets panel preview invalidates on content change and save requires mat
   const panel2 = await setupDatasetsPanel({
     createQueryDataset: (payload, hash) => { panel2.calls.create.push({ payload, hash }); return saveDeferred.promise },
   })
-  panel2.state.fillTemplate('query_feedback')
+  fillImport(panel2)
   await panel2.state.previewImport()
   assert.ok(panel2.state.queryPreview.value)
   assert.deepEqual(panel2.state.queryPreview.value.available_versions, ['legacy', 'gap_communicated'])
@@ -365,7 +399,7 @@ test('datasets panel surfaces field errors, conflicts and oversized files', asyn
       throw error
     },
   })
-  panel.state.fillTemplate('query_feedback')
+  fillImport(panel)
   await panel.state.previewImport()
   assert.match(panel.state.importError.value, /cases\[0\]\.question/)
   assert.match(panel.state.importError.value, /网络地址/)
@@ -383,7 +417,7 @@ test('datasets panel surfaces field errors, conflicts and oversized files', asyn
     },
     createQueryDataset: () => new Promise((resolve, reject) => { resolveSave = reject }),
   })
-  panel2.state.fillTemplate('query_feedback')
+  fillImport(panel2)
   await panel2.state.previewImport()
   const saving = panel2.state.saveImport()
   const conflict = new Error('样例内容与预览摘要不一致，请重新预览后再保存')

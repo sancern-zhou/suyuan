@@ -11,7 +11,12 @@ from app.agent.evaluation.query_eval import (
     build_query_answer_dataset,
     build_query_feedback_dataset,
 )
-from app.agent.evaluation.query_experiment_cli import DEMO_ANSWER_CASES, DEMO_FEEDBACK_CASES
+from tests.agent.evaluation.query_case_fixtures import (
+    ANSWER_CASES as DEMO_ANSWER_CASES,
+    FEEDBACK_CASES as DEMO_FEEDBACK_CASES,
+    PARTIAL_MISSING_CITY,
+    PARTIAL_PRESENT_CITY,
+)
 from app.agent.evaluation.store import EvaluationStore
 
 PROJECT, OWNER = "query-project", "query-owner"
@@ -83,7 +88,7 @@ async def test_feedback_pair_report_with_fixed_partial(env):
     assert partial["baseline_output"]["status"] == "partial"
     assert "coverage" not in partial["baseline_output"]
     assert partial["candidate_output"]["data_complete"] is False
-    assert partial["candidate_output"]["coverage"]["missing_cities"] == ["镇江市"]
+    assert partial["candidate_output"]["coverage"]["missing_cities"] == [PARTIAL_MISSING_CITY.city]
     assert "check_failed:missing_scope_communicated" in partial["reasons"]["baseline"]
     # 待复核清单不收正常 paired 案例；演示无退化/缺口 → 空。
     assert report["review"] == []
@@ -252,7 +257,7 @@ async def test_statistic_zero_evidence_conflict_through_queue(env):
     from app.agent.evaluation.runner import read_case_scores
 
     store, jobs = env
-    base = DEMO_ANSWER_CASES[3]  # 扬州超阈统计（完整序列，均未超 30℃）
+    base = DEMO_ANSWER_CASES[3]  # 超阈统计（完整序列，均未超 30℃）
     tampered = dict(base)
     tampered["question"] = base["question"] + "（队列实算冲突）"
     source_window = base["frozen_sources"][0]
@@ -282,8 +287,10 @@ async def test_statistic_zero_evidence_conflict_through_queue(env):
 async def test_missing_frozen_fixture_fails_job_with_gap_notice(env):
     """夹具未命中在作业级预检显式报缺证，不被 continue_on_case_error 吞掉。"""
     store, jobs = env
-    partial = dict(DEMO_FEEDBACK_CASES[4], question="查询泰州市、镇江市（缺镇江夹具）")
-    partial["frozen_sources"] = [partial["frozen_sources"][0]]  # 只留泰州
+    partial = dict(
+        DEMO_FEEDBACK_CASES[4],
+        question=f"查询{PARTIAL_PRESENT_CITY.city}、{PARTIAL_MISSING_CITY.city}（缺后者夹具）")
+    partial["frozen_sources"] = [partial["frozen_sources"][0]]  # 只留第一个城市
     dataset_id = store.put(
         "dataset", build_query_feedback_dataset("缺证集", [partial]))
     job = _submit(jobs, store, dataset_id, KIND_FEEDBACK, "legacy")
@@ -291,7 +298,7 @@ async def test_missing_frozen_fixture_fails_job_with_gap_notice(env):
         PROJECT, {KIND_FEEDBACK: query_experiments.make_query_experiment_handler(store)})
     assert finished.job_id == job.job_id and finished.status == "failed"
     assert "冻结数据源响应缺失" in finished.error
-    assert "镇江市" in finished.error
+    assert PARTIAL_MISSING_CITY.city in finished.error
 
 
 @pytest.mark.asyncio
