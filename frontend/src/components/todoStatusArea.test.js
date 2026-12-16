@@ -39,7 +39,7 @@ test('full chat and floating use the shared list with a session-keyed disclosure
   const [list, chat, floating] = await Promise.all([
     readComponent('ReActMessageList.vue'),
     readComponent('reactAnalysis/ChatArea.vue'),
-    readComponent('assistantFloating/AssistantFloatingPanel.vue')
+    readComponent('floating/FloatingConversationPanel.vue')
   ])
   assert.match(list, /<TodoStatusArea :key="sessionId" :todos="todos"\s*\/>/)
   assert.match(chat, /<ReActMessageList[^>]+:todos="todos"[^>]+:session-id="sessionId"/)

@@ -58,19 +58,6 @@ export function prepareConversationState(store, mode) {
   if (store.currentMode !== mode) store._restoreModeState(mode)
 }
 
-// 运行中的一行进度：数本轮里用户提问之后的工具调用步数，不把工具名露给业务用户。
-export function progressText(state) {
-  if (!state?.isAnalyzing) return ''
-  const messages = Array.isArray(state.messages) ? state.messages : []
-  let steps = 0
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const type = String(messages[index]?.type || '').toLowerCase()
-    if (type === 'user') break
-    if (type === 'tool_use') steps += 1
-  }
-  return steps ? `正在分析…（已执行 ${steps} 步）` : '正在分析…'
-}
-
 // Enter 发送、Shift+Enter 换行；输入法合成过程中的 Enter 是选词，不发送。
 export function isSendKey(event) {
   if (event?.key !== 'Enter' || event.shiftKey) return false

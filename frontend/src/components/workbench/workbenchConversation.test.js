@@ -9,7 +9,6 @@ import {
   messageRole,
   messageText,
   prepareConversationState,
-  progressText,
   resolveConversationState,
   supportsConversationMode,
   toMessageViews,
@@ -113,21 +112,6 @@ test('打开浮窗时只在内存里没有该模式的会话、且它不是全�
   assert.deepEqual(unknown.restored, [])
 })
 
-test('进度只数本轮里用户提问之后的工具调用步数，不露出工具名', () => {
-  assert.equal(progressText({ isAnalyzing: false, messages: [] }), '')
-  assert.equal(progressText({ isAnalyzing: true, messages: [] }), '正在分析…')
-  assert.equal(progressText({ isAnalyzing: true, messages: [{ type: 'user' }] }), '正在分析…')
-  const messages = [
-    { type: 'tool_use', data: { tool_name: 'some_internal_tool' } },
-    { type: 'user' },
-    { type: 'tool_use', data: { tool_name: 'a' } },
-    { type: 'tool_result' },
-    { type: 'tool_use', data: { tool_name: 'b' } }
-  ]
-  assert.equal(progressText({ isAnalyzing: true, messages }), '正在分析…（已执行 2 步）')
-  assert.doesNotMatch(progressText({ isAnalyzing: true, messages }), /some_internal_tool|tool_name/)
-})
-
 test('Enter 发送、Shift+Enter 换行，输入法合成中的 Enter 不发送', () => {
   assert.equal(isSendKey({ key: 'Enter' }), true)
   assert.equal(isSendKey({ key: 'Enter', shiftKey: true }), false)
@@ -176,7 +160,7 @@ test('内联图表被正文引用时不再重复列图，文件附件照常保�
   assert.deepEqual(view.files.map(file => file.resource_id), ['f1'])
 })
 
-test('对话浮窗由场景声明才会出现，发送时带上工作项事实，消息用共享的只读列表', () => {
+test('对话浮窗由场景声明才会出现，发送时带上工作项事实，呈现复用助手浮窗', () => {
   const frame = read('WorkbenchFrame.vue')
   assert.match(frame, /<WorkbenchConversationHost v-if="definition\.conversation" :definition="definition" \/>/)
 
@@ -193,13 +177,17 @@ test('对话浮窗由场景声明才会出现，发送时带上工作项事实�
   const app = fs.readFileSync(path.join(import.meta.dirname, '../../App.vue'), 'utf8')
   assert.match(app, /#app:has\(\[data-workbench-active\]\) > \.assistant-floating-host\s*\{\s*display: none;/)
 
+  // 呈现复用公共的浮窗对话组件；这里只管跟哪个模式对话、带什么上下文。
   const panel = read('WorkbenchConversationPanel.vue')
+  assert.match(panel, /import FloatingConversationPanel from '@\/components\/floating\/FloatingConversationPanel\.vue'/)
+  assert.match(panel, /<FloatingConversationPanel[\s\S]*?:state="state"[\s\S]*?:agent-mode="agentMode"[\s\S]*?:subtitle="itemTitle"[\s\S]*?:send="send"/)
   assert.match(panel, /useConversationActions\(store, \{[\s\S]*?preserveCurrentMode: true/)
-  assert.match(panel, /handleSend\(\{ query, agentMode: props\.agentMode, workItem: props\.workItem \}\)/)
-  assert.match(panel, /import ConversationMessageList from '@\/components\/ConversationMessageList\.vue'/)
-  assert.match(panel, /store\.pauseAnalysis\(state\.value\)/)
+  assert.match(panel, /handleSend\(\{ \.\.\.payload, agentMode: props\.agentMode, workItem: props\.workItem \}\)/)
+  assert.match(panel, /resources\.loadCatalog\(sessionId\)/)
   assert.match(panel, /store\.resetModeConversation\(props\.agentMode\)/)
-  assert.match(panel, /resolvePendingInteraction\(\{ \.\.\.resolution, targetState: state\.value \}\)/)
+  // 悬浮输入框的提交走浮窗同一个发送入口
+  assert.match(panel, /defineExpose\(\{ sendQuery \}\)/)
+  assert.match(panel, /conversation\.value\?\.send\(\{ query \}\)/)
 
   // reactApi.analyze 用白名单转交参数：这里漏了 workItem，请求体里就不会有它。
   const reactApi = fs.readFileSync(path.join(import.meta.dirname, '../../services/reactApi.js'), 'utf8')
