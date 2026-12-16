@@ -2,12 +2,12 @@
 
 The event generator only normalizes alarm clues.  This fetcher turns each
 event into a bounded, auditable evidence package for a later Agent judgment.
-It deliberately records the unavailable video source instead of fabricating
-video evidence.
+Video-security alarms are read from the ops source table ``VDO_Alarm`` (read
+only) and snapshot images are cached on demand; failures stay explicit gaps.
 
 抓取窗口约定（窗口定义见 ``_windows``）：
-- ``day``：事件自然日（当天）。小时监测数据、门禁、气象、区域对比、数采报警、
-  合规工单、质控记录使用该窗口。
+- ``day``：事件自然日（当天）。小时监测数据、门禁、安防告警、气象、区域对比、
+  数采报警、合规工单、质控记录使用该窗口。
 - ``hour``：事件起止时间所在小时构成的完整整点区间（合并事件桶即首末线索所在
   小时之间的全部整点周期）。仪器状态、动环历史使用该窗口；
   动环历史仅在站房设备告警日志出现动环（动力环境）类告警时才抓取。
@@ -33,11 +33,19 @@ from app.tools.jiangsu.fault_diagnosis import (
 )
 from app.tools.jiangsu.legacy_evidence import JiangsuLegacyEvidenceAdapter, filter_diagnostic_alarm_rows
 from app.tools.jiangsu.review_station_selection import select_district_stations
+from app.tools.jiangsu.security_alarm_source import (
+    JiangsuSecurityAlarmSource,
+    MAX_ALARM_RECORDS as VIDEO_MAX_RECORDS,
+    MAX_PREFETCH_IMAGES as VIDEO_MAX_PREFETCH_IMAGES,
+    SecurityAlarmSourceUnavailable,
+)
 from app.tools.jiangsu.station_data import JiangsuStationDataTool
 from app.tools.jiangsu.station_type import station_type_from_row
+from app.utils.path_config import format_agent_path
 
 EVIDENCE_SCHEMA = "jiangsu_smart_event_evidence/v1"
 MAX_INLINE_RECORDS = 500
+VIDEO_IMAGE_CONCURRENCY = 4
 
 # 原平台 StationIntegrateAppService.GetAlarmTypeCount 的告警分类：
 # 动力环境（动环）= SubCatalog ∈ (1100, 1300)，排除水浸 1205、火警 1207、
@@ -275,14 +283,12 @@ def _build_trend_comparison(
 
 
 def _pollutant_in_text(text: str, alias: str) -> bool:
-    return (
-        re.search(rf"(?<![A-Za-z0-9]){re.escape(alias)}(?![A-Za-z0-9])", text, re.IGNORECASE)
-        is not None
-    )
+    # 中文告警常写“SO2监测设备离线”；仅阻止紧邻 ASCII 字母/数字的代码子串。
+    return re.search(rf"(?<![A-Za-z0-9]){re.escape(alias)}(?![A-Za-z0-9])", text, re.IGNORECASE) is not None
 
 
-def _target_pollutants(event: dict[str, Any]) -> list[str]:
-    """从全部合并告警提取目标污染物；未识别时查询六项污染物。"""
+def _target_pollutants(event: dict[str, Any], *, default_all: bool = True) -> list[str]:
+    """从全部合并告警提取目标污染物；调用方可拒绝未识别时扩展为全部污染物。"""
     texts = [
         str(event.get("primary_clue_tag") or ""),
         str(event.get("alarm_content") or ""),
@@ -308,7 +314,7 @@ def _target_pollutants(event: dict[str, Any]) -> list[str]:
         for name, aliases in _POLLUTANT_TEXT_ALIASES
         if any(_pollutant_in_text(text, alias) for alias in aliases)
     ]
-    return found or ["PM10", "PM2.5", "SO2", "NO2", "CO", "O3"]
+    return found or (["PM10", "PM2.5", "SO2", "NO2", "CO", "O3"] if default_all else [])
 
 
 def _instrument_pollutant_codes(pollutants: list[str]) -> list[str]:
@@ -554,68 +560,112 @@ def _project_instrument_status_rows(rows: Any) -> dict[str, Any]:
             info["brand"] = row.get("brand")
         if row.get("series") not in (None, ""):
             info["series"] = row.get("series")
-    series: list[dict[str, Any]] = []
+    abnormal_series: list[dict[str, Any]] = []
     abnormal_count = 0
+    abnormal_mark_count = 0
     for (pollutant, param), group in sorted(grouped.items()):
-        values = [_numeric(row.get("moniterValue")) for row in group]
-        numeric = [value for value in values if value is not None]
         timepoints = [str(row.get("timePoint") or "") for row in group]
         abnormal = [
             {"t": timepoint, "v": row.get("moniterValue"), "m": row.get("mark")}
             for row, timepoint in zip(group, timepoints, strict=True)
             if str(row.get("mark") or "N").strip().upper() not in {"", "N"}
+            and timepoint.strip()
         ]
         abnormal_count += len(abnormal)
-        entry: dict[str, Any] = {
+        if not abnormal:
+            continue
+        abnormal_mark_count += len(abnormal)
+        abnormal_series.append({
             "p": pollutant,
             "param": param,
             "unit": group[0].get("targetUnit") or "",
             "n": len(group),
             "first_t": timepoints[0],
             "last_t": timepoints[-1],
-        }
-        if numeric:
-            entry.update(
-                {
-                    "min": min(numeric),
-                    "max": max(numeric),
-                    "mean": round(sum(numeric) / len(numeric), 4),
-                    "first": numeric[0],
-                    "last": numeric[-1],
-                }
-            )
-        if abnormal:
-            entry["abnormal"] = abnormal
-        series.append(entry)
+            "abnormal": abnormal,
+        })
     return {
         **header,
         "pollutants": pollutants,
         "points": len(valid),
-        "series": series,
+        "parameter_count": len(grouped),
+        "series": abnormal_series,
         "abnormal_count": abnormal_count,
+        "normal_parameter_count": len(grouped) - len(abnormal_series),
     }
 
 
 def _project_instrument_status(data: Any) -> Any:
-    """将 legacy 仪器状态接口返回的原始长表替换为映射投影，避免整包入上下文。"""
+    """只内联非 N 异常点；正常序列仅保留计数，不进入 Agent 证据正文。"""
     if not isinstance(data, dict):
         return data
     projection: dict[str, Any] = {"schema_version": INSTRUMENT_STATUS_PROJECTION}
     raw_points = 0
+    parameter_count = 0
+    abnormal_count = 0
     for resolution in ("five_minute", "hour"):
         rows = data.get(resolution)
         if isinstance(rows, list) and rows:
             projected = _project_instrument_status_rows(rows)
             projection[resolution] = projected
             raw_points += int(projected.get("points") or 0)
+            parameter_count += int(projected.get("parameter_count") or 0)
+            abnormal_count += int(projected.get("abnormal_count") or 0)
     if len(projection) == 1:  # 只有 schema_version，无可用分辨率
         return data
-    projection["raw_points"] = raw_points
-    projection["note"] = (
-        "原始仪器状态为逐行长表；此处按（污染物×参数）投影为量程统计与非 N 标记异常点，"
-        "不再内联逐行记录。需要原始行时另行查询接口。"
-    )
+    projection.update({
+        "raw_points": raw_points,
+        "parameter_count": parameter_count,
+        "abnormal_count": abnormal_count,
+        "status": "abnormal" if abnormal_count else "success_no_abnormal",
+        "note": (
+            "状态查询成功；只内联带有效时间的非 N 标记异常点，正常参数序列仅计数、不提供明细。"
+            "无异常标记仅表示本次查询范围内未发现已标记异常，不代表整台仪器正常。"
+        ),
+    })
     return projection
+
+
+def _project_environment_result(result: Any) -> Any:
+    """Keep only explicitly marked environment anomalies; summarize normal/unclassified rows."""
+    if not isinstance(result, dict) or result.get("success") is not True:
+        return result
+    data = result.get("data")
+    if not isinstance(data, dict):
+        return result
+    rows = data.get("tableData")
+    if not isinstance(rows, list):
+        return result
+    marked = [
+        row for row in rows
+        if isinstance(row, dict)
+        and str(row.get("mark", row.get("Mark", "")) or "").strip().upper() not in {"", "N"}
+    ]
+    mark_available = any(
+        isinstance(row, dict) and ("mark" in row or "Mark" in row)
+        for row in rows
+    )
+    state = "abnormal" if marked else ("success_no_abnormal" if mark_available else "success_unclassified")
+    summary = (
+        f"动环查询完成：返回 {len(rows)} 条小时记录，发现 {len(marked)} 条带非 N 标记异常记录。"
+        if marked else
+        f"动环查询成功：返回 {len(rows)} 条小时记录，未发现非 N 标记异常。"
+        if mark_available else
+        f"动环查询成功：返回 {len(rows)} 条小时记录，但来源未提供异常标记；不据此判定正常。"
+    )
+    metadata = dict(result.get("metadata")) if isinstance(result.get("metadata"), dict) else {}
+    metadata["raw_record_count"] = len(rows)
+    metadata["abnormal_record_count"] = len(marked)
+    metadata["normal_record_count"] = len(rows) - len(marked) if mark_available else None
+    metadata["abnormal_mark_available"] = mark_available
+    return {
+        **result,
+        "evidence_state": state,
+        "summary": summary,
+        "record_count": len(marked),
+        "data": {**data, "tableData": marked, "normal_record_count": len(rows) - len(marked) if mark_available else None},
+        "metadata": metadata,
+    }
 
 
 def _project_wide_rows(rows: Any, *, hoist_constants: bool = False) -> dict[str, Any]:
@@ -686,19 +736,19 @@ def _profile(event: dict[str, Any]) -> dict[str, Any]:
     profiles = {
         "power": {
             "name": "供电/UPS告警证据",
-            "fetch": ["monitoring", "station_alarm", "acquisition_alarm", "environment", "comparison", "weather", "door", "compliance"],
+            "fetch": ["monitoring", "station_alarm", "acquisition_alarm", "environment", "comparison", "weather", "door", "compliance", "video"],
         },
         "network": {
             "name": "数采网络告警证据",
-            "fetch": ["monitoring", "station_alarm", "acquisition_alarm", "comparison", "weather", "door", "compliance"],
+            "fetch": ["monitoring", "station_alarm", "acquisition_alarm", "comparison", "weather", "door", "compliance", "video"],
         },
         "environment": {
             "name": "站房环境告警证据",
-            "fetch": ["monitoring", "station_alarm", "acquisition_alarm", "environment", "comparison", "weather", "door", "compliance"],
+            "fetch": ["monitoring", "station_alarm", "acquisition_alarm", "environment", "comparison", "weather", "door", "compliance", "video"],
         },
         "instrument": {
             "name": "仪器告警证据",
-            "fetch": ["monitoring", "station_alarm", "acquisition_alarm", "instrument_status", "environment", "comparison", "weather", "door", "qc_history", "compliance"],
+            "fetch": ["monitoring", "station_alarm", "acquisition_alarm", "instrument_status", "environment", "comparison", "weather", "door", "qc_history", "compliance", "video"],
         },
     }
     selected = profiles[trigger]
@@ -717,6 +767,7 @@ class JiangsuSmartEventEvidenceFetcher:
         work_order_tool: JiangsuFaultWorkOrdersTool | None = None,
         qc_history_tool: JiangsuQcTaskHistoryTool | None = None,
         legacy_adapter: JiangsuLegacyEvidenceAdapter | None = None,
+        security_alarm_source: JiangsuSecurityAlarmSource | None = None,
         weather_fetcher: Callable[..., Awaitable[dict[str, Any]]] = fetch_city_weather,
     ) -> None:
         self.station_data_tool = station_data_tool or JiangsuStationDataTool()
@@ -725,6 +776,7 @@ class JiangsuSmartEventEvidenceFetcher:
         self.work_order_tool = work_order_tool or JiangsuFaultWorkOrdersTool()
         self.qc_history_tool = qc_history_tool or JiangsuQcTaskHistoryTool()
         self.legacy_adapter = legacy_adapter or JiangsuLegacyEvidenceAdapter()
+        self.security_alarm_source = security_alarm_source or JiangsuSecurityAlarmSource()
         self.weather_fetcher = weather_fetcher
 
     @staticmethod
@@ -1036,7 +1088,10 @@ class JiangsuSmartEventEvidenceFetcher:
         if not gate["available"]:
             return {"success": False, "status": "failed", "record_count": 0, "data": [], "gate": gate,
                     "summary": "仪器告警查询失败，无法判定是否需要抓取状态数据。", "metadata": alarm_result.get("metadata", {})}
-        targets = _target_pollutants(event)
+        event_type = str(event.get("ai_event_type") or event.get("event_type") or "").strip()
+        initial_event_type = str(event.get("initial_event_name") or event.get("event_name") or "").strip()
+        suspected_instrument_fault = "疑似仪器故障" in {event_type, initial_event_type}
+        targets = _target_pollutants(event, default_all=not suspected_instrument_fault)
         matched = []
         alarm_pollutants = set()
         def parse_time(value):
@@ -1071,9 +1126,22 @@ class JiangsuSmartEventEvidenceFetcher:
             alarm_pollutants.update(set(targets).intersection(alarm_targets))
             matched.append(row)
         query_targets = [name for name in targets if name in alarm_pollutants]
-        gate["pollutants"] = query_targets
-        gate.update(alarm_count=len(matched), alarms=matched)
-        if not matched:
+        if suspected_instrument_fault and not matched:
+            query_targets = targets
+        gate.update(
+            alarm_count=len(matched),
+            alarms=matched,
+            pollutants=query_targets,
+            fallback_reason=("疑似仪器故障：无匹配仪器告警，按已知目标污染物补查状态" if suspected_instrument_fault and not matched else None),
+        )
+        if not query_targets:
+            reason = (
+                "疑似仪器故障但无法从事件线索可靠确定目标污染物，未执行无范围仪器查询。"
+                if suspected_instrument_fault else "未确定目标污染物，未抓取仪器状态。"
+            )
+            return {"success": True, "status": "skipped", "summary": reason,
+                    "record_count": 0, "data": [], "gate": gate}
+        if not matched and not suspected_instrument_fault:
             return {"success": True, "status": "skipped", "summary": "事件时段未命中目标污染物的仪器告警，未抓取仪器状态。",
                     "record_count": 0, "data": [], "gate": gate}
         result = await self.legacy_adapter.instrument_status(
@@ -1082,10 +1150,24 @@ class JiangsuSmartEventEvidenceFetcher:
         )
         result["gate"] = gate
         raw_record_count = result.get("record_count")
-        result["data"] = _project_instrument_status(result.get("data"))
+        original_data = result.get("data")
+        result["data"] = _project_instrument_status(original_data)
+        projected = result["data"] if isinstance(result["data"], dict) else {}
+        abnormal_count = int(projected.get("abnormal_count") or 0)
+        result["status"] = result.get("status") or ("success" if raw_record_count else "empty")
+        if result.get("success") is True:
+            result["summary"] = (
+                f"仪器状态查询完成：返回 {raw_record_count or 0} 条原始点，覆盖 {projected.get('parameter_count', 0)} 个参数；"
+                f"发现 {abnormal_count} 个带有效时间的非 N 标记异常点。"
+                if abnormal_count else
+                f"仪器状态查询成功：返回 {raw_record_count or 0} 条原始点，覆盖 {projected.get('parameter_count', 0)} 个参数，"
+                "本次范围内未发现带有效时间的非 N 标记异常点；不代表整台仪器正常。"
+            )
         metadata = result.get("metadata") if isinstance(result.get("metadata"), dict) else {}
         metadata["projection"] = INSTRUMENT_STATUS_PROJECTION
         metadata["raw_record_count"] = raw_record_count
+        metadata["parameter_count"] = projected.get("parameter_count", 0)
+        metadata["abnormal_count"] = abnormal_count
         result["metadata"] = metadata
         return result
 
@@ -1141,7 +1223,119 @@ class JiangsuSmartEventEvidenceFetcher:
             "environment_alarm_count": len(env_alarms),
             "alarms": _compact(env_alarms[:10]),
         }
-        return result
+        return _project_environment_result(result)
+
+    async def _video(
+        self,
+        station_code: str,
+        window: dict[str, Any],
+        *,
+        event_window: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """安防告警按事件自然日读取源库 VDO_Alarm，并预缓存最相关的抓拍图片。"""
+        day_window = window["day"]
+        try:
+            result = await self.security_alarm_source.fetch_window(
+                station_code=station_code,
+                start_time=day_window["start"],
+                end_time=day_window["end"],
+                limit=VIDEO_MAX_RECORDS,
+            )
+        except SecurityAlarmSourceUnavailable as exc:
+            return {
+                "success": False,
+                "status": "unavailable",
+                "summary": f"安防告警源不可用：{exc}",
+                "record_count": 0,
+                "data": [],
+            }
+        except Exception as exc:  # noqa: BLE001 - keep query failures visible as a gap
+            return {
+                "success": False,
+                "status": "failed",
+                "summary": f"安防告警查询失败：{exc}",
+                "record_count": 0,
+                "data": [],
+            }
+        raw_rows = result.get("rows") if isinstance(result, dict) else []
+        rows: list[dict[str, Any]] = []
+        image_candidates: list[tuple[int, dict[str, Any], str]] = []
+        for raw in raw_rows if isinstance(raw_rows, list) else []:
+            if not isinstance(raw, dict):
+                continue
+            row = {key: value for key, value in raw.items() if not str(key).startswith("_")}
+            row["image_path"] = None
+            rows.append(row)
+            image_url = raw.get("_image_url")
+            if row.get("image_available") and image_url:
+                image_candidates.append((len(rows) - 1, row, str(image_url)))
+        event_start = _parse_time((event_window or {}).get("start"))
+        event_end = _parse_time((event_window or {}).get("end")) or event_start
+
+        def relevance(item: tuple[int, dict[str, Any], str]) -> tuple[int, float, int]:
+            index, row, _url = item
+            captured = _parse_time(row.get("captured_at"))
+            if captured is None or event_start is None:
+                return (2, captured.timestamp() if captured is not None else 0.0, index)
+            if captured < event_start:
+                return (1, (event_start - captured).total_seconds(), index)
+            if event_end is not None and captured > event_end:
+                return (1, (captured - event_end).total_seconds(), index)
+            return (0, (captured - event_start).total_seconds(), index)
+
+        picked = sorted(image_candidates, key=relevance)[:VIDEO_MAX_PREFETCH_IMAGES]
+        semaphore = asyncio.Semaphore(VIDEO_IMAGE_CONCURRENCY)
+
+        async def prefetch(item: tuple[int, dict[str, Any], str]) -> None:
+            _index, row, image_url = item
+            alarm_id = row.get("alarm_id") or row.get("id")
+            if alarm_id in (None, ""):
+                return
+            try:
+                async with semaphore:
+                    path = await self.security_alarm_source.ensure_image(
+                        int(alarm_id), image_url=image_url
+                    )
+                row["image_path"] = format_agent_path(path)
+            except Exception:  # noqa: BLE001 - one snapshot failure must not drop alarm rows
+                row["image_path"] = None
+
+        if picked:
+            await asyncio.gather(*(prefetch(item) for item in picked))
+        image_count = sum(1 for row in rows if row.get("image_available"))
+        prefetched = sum(1 for row in rows if row.get("image_path"))
+        truncated = bool(result.get("truncated")) if isinstance(result, dict) else False
+        event_type_counts: dict[str, int] = {}
+        for row in rows:
+            label = str(row.get("event_type_label") or row.get("event_type") or "安防告警")
+            event_type_counts[label] = event_type_counts.get(label, 0) + 1
+        summary = (
+            f"安防告警查询完成（事件自然日）：{len(rows)} 条"
+            + ("（达到条数上限，已截断）" if truncated else "")
+            + f"，其中 {image_count} 条有抓拍图片，已预缓存 {prefetched} 张。"
+            if rows
+            else "安防告警查询完成（事件自然日）：时间窗口内无安防告警记录。"
+        )
+        return {
+            "success": True,
+            "status": "success" if rows else "empty",
+            "summary": summary,
+            "metadata": {
+                "time_range": [day_window["start"], day_window["end"]],
+                "window_scope": "事件自然日（当天）",
+                "station_code": station_code,
+                "source_table": "opa_product_data.dbo.VDO_Alarm",
+                "record_limit": VIDEO_MAX_RECORDS,
+                "truncated": truncated,
+                "image_count": image_count,
+                "prefetched_image_count": prefetched,
+                "event_type_counts": event_type_counts,
+                "note": "AlarmEndTime 全空，无处理状态列；设备名称来自 VDO_Equipment，未包含其敏感连接字段。",
+            },
+            "record_count": len(rows),
+            "truncated": truncated,
+            "data": rows,
+        }
 
     async def _resolve_city(self, station_code: str) -> str:
         """上游告警行可能不带城市名；从站点目录按站点编码补齐，供气象与区域对比使用。"""
@@ -1187,21 +1381,22 @@ class JiangsuSmartEventEvidenceFetcher:
                 "environment_gated_by": "站房设备告警日志中的动环（动力环境）类告警",
                 "qc_severe_only": True,
                 "compliance_scope": "event_natural_day",
+                "video_window_scope": "事件自然日（当天）",
+                "video_source_table": "opa_product_data.dbo.VDO_Alarm",
+                "video_max_records": VIDEO_MAX_RECORDS,
+                "video_max_prefetch_images": VIDEO_MAX_PREFETCH_IMAGES,
                 "max_inline_records": MAX_INLINE_RECORDS,
             },
             "sources": {},
-            "gaps": [
-                {
-                    "source": "video",
-                    "status": "unavailable",
-                    "reason": "原始视频线索接口尚未接入，暂不抓取。",
-                }
-            ],
+            "gaps": [],
         }
         if not station_code:
             package["status"] = "failed"
             package["gaps"].append(
                 {"source": "station", "status": "failed", "reason": "事件缺少站点编码。"}
+            )
+            package["gaps"].append(
+                {"source": "video", "status": "unavailable", "reason": "事件缺少站点编码，未查询安防告警。"}
             )
             return package
 
@@ -1283,6 +1478,10 @@ class JiangsuSmartEventEvidenceFetcher:
                 start_time=day_window["start"],
                 end_time=day_window["end"],
             )
+        if "video" in fetch_set:
+            sources["video"] = self._video(
+                station_code, windows, event_window=windows["event"]
+            )
 
         results = await asyncio.gather(*sources.values(), return_exceptions=True)
         for name, result in zip(sources, results, strict=True):
@@ -1310,7 +1509,7 @@ class JiangsuSmartEventEvidenceFetcher:
         ]
         package["status"] = "partial" if package["gaps"] else "success"
         package["collection_notes"] = [
-            "小时监测数据、门禁记录、城市气象、区域对比、数采报警、合规工单、质控记录均按事件自然日（当天）抓取。",
+            "小时监测数据、门禁记录、安防告警、城市气象、区域对比、数采报警、合规工单、质控记录均按事件自然日（当天）抓取。",
             "仪器状态、动环历史按事件起止时间所在整点小时区间抓取（合并桶即首末线索所在小时之间）。",
             "仪器状态仅在事件窗口命中目标污染物仪器告警时抓取；告警回看七天并按恢复时间判断重叠，查询失败不视为无告警。",
             "动环历史仅在站房设备告警日志出现动环（动力环境）类告警时抓取。",
@@ -1322,6 +1521,9 @@ class JiangsuSmartEventEvidenceFetcher:
             "平台告警源已移除：原 ALMsummary 仓储无平台 API 可查。",
             "合规工单按事件涉及自然日查询，用于判断同站点同日操作是否能够解释异常线索。",
             "区域对比按同区县省控站点取原始记录；全市其余省控站点仅计算事件窗口均值与差值，不落原始记录。",
-            "视频线索接口尚未接入，已显式记录为 evidence gap，不推断视频结论。",
+            "安防告警按事件自然日从运维源库 opa_product_data.dbo.VDO_Alarm 抓取（站点编码+AlarmTime，最多 500 条）；"
+            "设备名称经 VDO_Equipment.indexCode 关联；AlarmEndTime 全空、无处理状态列，处理字段仅少量行有值；"
+            "抓拍图片预缓存最相关的前 20 张到数据注册表（image_path），其余有图告警由页面按 alarm_id 按需获取；"
+            "FaceStrange/BehavioralAnalysis 是安防告警类型，不是雾炮喷淋/人员进入采样区等视频行为标签；无记录、失败或未配置分别记为 empty/failed/unavailable。",
         ]
         return _json_safe(package)

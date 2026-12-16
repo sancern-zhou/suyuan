@@ -1,4 +1,4 @@
-# 江苏 Web 助手能力包（2026-12-04）
+# 江苏 Web 助手能力包（2026-12-04，2026-12-16 边界放开更新）
 
 对齐广东 2026-12-04 的落地方式（`projects/guangdong/docs/web-assistant-plugins.md`），把 main 的助手能力插件机制接到江苏项目层。机制本体（清单与加载、运行时、启用接口、插件设置页、入口预设、按需默认档、会话技能目录）属共享层，见 `backend/docs/plugin-capability-design.md`；本文只记江苏的声明、边界、预算与验收。
 
@@ -10,9 +10,9 @@
 | --- | --- |
 | 共享层（main，已合并至 `673493a0`） | 插件机制、助手重定位（面向环境监测分析与运维管理，移除人格与个人事管理）、入口预设与 `first_turn_evidence` 首轮知识证据预取（`259d6be3`）、单次委派白名单、插件工具按需默认档（`23b69a3c`）、会话技能目录播报（`753f3241`）、办公文档三插件上收共享层（`9322660f`） |
 | 项目工具 | `query_jiangsu_ops_metrics`：运维指标受限聚合入口（`backend/app/tools/query/jiangsu_ops_metrics/`） |
-| 项目清单 | `projects/jiangsu-ops/plugins/*/plugin.yaml`：江苏运维指标、江苏站点监测数据；办公阅读直接用共享层的 Word 文档 / 电子表格 / 演示文档三插件 |
+| 项目清单 | `projects/jiangsu-ops/plugins/*/plugin.yaml`：江苏运维指标（全量取数）、江苏站点监测数据、江苏运维记录、江苏告警与台账；办公阅读直接用共享层的 Word 文档 / 电子表格 / 演示文档三插件 |
 | 项目配置 | `project.yaml` 的 `backend.plugins`（含 `entries` 入口预设）、`assistant_sub_agent_modes`、`agent_workflow_parents.assistant`、`target_mode_contracts` |
-| 方法技能 | `jiangsu-ops-metrics-answers`、`jiangsu-monitoring-data-answers`；办公阅读与创作技能用共享层 |
+| 方法技能 | `jiangsu-ops-data-answers`（2026-12-16 由 `jiangsu-ops-metrics-answers` 扩域改名）、`jiangsu-monitoring-data-answers`；办公阅读与创作技能用共享层 |
 | 项目提示词 | `projects/jiangsu-ops/prompts/assistant.md`：职责边界为「轻任务直做、重任务才委派」 |
 | 守门测试 | `tests/test_jiangsu_ops_metrics_tool.py`、`tests/project_config/test_jiangsu_plugins.py` |
 
@@ -20,11 +20,11 @@
 
 ## 2. 能力清单
 
-默认启用九包（`backend.plugins.default_enabled`），普通登录用户开箱即用；受控选项需用户在「插件设置」显式开启。
+默认启用十一包（`backend.plugins.default_enabled`），普通登录用户开箱即用；受控选项需用户在「插件设置」显式开启。
 
 | 插件 ID | 作用与副作用 | 工具（常驻 / 按需） | 默认 | 方法技能 |
 | --- | --- | --- | --- | --- |
-| `jiangsu_ops_metrics`（项目） | 按城市、站点、类型、状态或时间聚合查询故障工单、告警、巡检、质控、站点健康、站点日趋势、设备生命周期与动环指标，口径同语义层，带数据时点与质量状态；写 `jiangsu_sync.query_audit` 审计（`scope=assistant_restricted`） | 常驻：`query_jiangsu_ops_metrics` | 开 | `jiangsu-ops-metrics-answers` |
+| `jiangsu_ops_metrics`（项目） | 全量语义层指标（13 个 Cube 全部目录成员，不再受限聚合白名单）、本地 mart 只读 SQL 与源库原始事实核对；先 `describe_cube`/`describe_table` 取目录与契约再查，只读 | 常驻：`jiangsu_query_metrics`；按需：`execute_jiangsu_mart_sql`、`execute_ops_sql_query` | 开 | `jiangsu-ops-data-answers` |
 | `jiangsu_monitoring_data`（项目） | 江苏空气监测站的平台统计口径（均值浓度、排名、综合指数、传输率、有效率、获取率）与站点、城市、区县的分钟/小时/日均明细；只读 | 常驻：`jiangsu_query_statistics`、`jiangsu_resolve_geography`；按需：`jiangsu_fetch_station_data`、`jiangsu_fetch_city_data`、`jiangsu_fetch_district_data` | 开 | `jiangsu-monitoring-data-answers` |
 | `word_document`（共享） | 读取当前会话里的 Word 文档并回答、摘录与整理；`docx_authoring` 用 python-docx 创作非公文文档，`validate_office` 做渲染级验收 | 常驻：`read_docx`；按需：`validate_office` | 开 | `docx_authoring`、`office-document-reading` |
 | `spreadsheet`（共享） | 读取 Excel 工作簿（sheet 结构、表头与数据预览）；批量加工与创作走 `xlsx_authoring`（execute_python + openpyxl） | 常驻：`read_xlsx` | 开 | `xlsx_authoring` |
@@ -35,15 +35,17 @@
 | `report_package`（共享） | 报告包文件生成，写会话沙箱 | 常驻：`create_report_package`，依赖 `compute`、`charts` | 开（2026-12-04 对齐广东） | — |
 | `report_publish`（共享） | 对外发布到智能报告中心，**每次调用需用户确认** | 常驻：`publish_report`，依赖 `report_package` | **关**（受控） | — |
 | `meteorology`（共享） | 气象实况与预报，依赖外部天气服务 | 常驻：`get_current_weather`；按需：`get_weather_data`、`get_weather_forecast`、`get_observed_meteorology`、`get_platform_weather_image`、`meteorological_trajectory_analysis` | **关**（受控） | — |
+| `jiangsu_ops_records`（项目） | 查询故障工单清单与详单、自动巡检任务、质控执行/状态/运行日志/监测曲线、站房动环供电历史；只读明细取数，审核结论与工单流转走专业路径 | 常驻：`jiangsu_fetch_fault_work_order_detail`、`jiangsu_fetch_qc_task_status`、`jiangsu_fetch_qc_run_logs`；按需：`jiangsu_fetch_fault_work_orders`、`jiangsu_fetch_auto_inspection`、`jiangsu_fetch_qc_task_history`、`jiangsu_fetch_qc_monitoring_curve`、`jiangsu_fetch_station_environment_history` | 开 | `jiangsu-ops-data-answers` |
+| `jiangsu_ops_context`（项目） | 查询站点告警记录与站房告警日志、智能事件中心结构化数据、运维关系图谱、站点台账（原始全字段）、到站签到与工单轨迹；只读 | 常驻：`jiangsu_fetch_station_directory`、`jiangsu_fetch_station_alarm_logs`、`jiangsu_fetch_network_inspection_summary`；按需：`jiangsu_fetch_alarm_records`、`execute_smart_event_sql_query`、`jiangsu_query_operations_graph`、`jiangsu_fetch_attendance_records`、`jiangsu_analyze_work_order_tracks` | 开 | `jiangsu-ops-data-answers` |
 | `air_monitoring`（共享） | 江苏监测取数走 `jiangsu_monitoring_data` | — | **不开放** | — |
 | `gis_spatial`（共享） | 地图交互依赖问数工作区的渲染与回执链 | — | **不开放** | — |
 
-**默认面刻意不含**（需要时委派专业智能体，或经 DAG 的 `jiangsu_ops_*` 数据节点取证）：
+**2026-12-16 边界放开**：数据查询全量进默认面——此前刻意排除的全量语义层、mart/源库 SQL、站点台账全字段、运维人员签到与工单轨迹、工单与质控明细全部开放（行级明细按各工具既有白名单与审计执行）。**仍不含**：
 
-- 全量语义目录 `jiangsu_query_metrics`、受控 SQL `execute_jiangsu_mart_sql` 与源库直查 `execute_ops_sql_query`：成员与明细不受限。
-- 站点台账 `jiangsu_fetch_station_directory`：返回运维平台原始全字段，是否含人员信息尚未在部署侧核实；核实后如需开放，宜做成字段投影的受限目录工具再进默认面。按站点筛选指标可直接用 Cube 的 `stationName` 维度，不依赖编码。
-- 运维人员签到 `jiangsu_fetch_attendance_records`、工单与审核证据明细、设备反控与工单草稿等平台写操作。
+- 平台写操作：设备反控、工单草案、派单草稿、审核提交、智能事件结论提交——只走对应专业模式与工作台。
+- 审核链与工作台耦合工具：`jiangsu_fetch_review_evidence`、`jiangsu_fetch_work_order_review_context`、`jiangsu_ops_audit_*`（例行工单审核）、`jiangsu_smart_event_workspace`、`jiangsu_fetch_event_judgment`、`jiangsu_network_inspection_workflow`——助手遇到审核类需求委派 `ops`。
 - 对外发布 `publish_report`：受控选项，开启后每次发布仍需确认。
+- `execute_sql_query`（XcAiDb 监测库通用入口）：江苏未声明 `tool_options`，定位待确认，暂不进插件面。
 
 **档位约定**（main `23b69a3c`，对标 ZCode `shouldDefer`/`alwaysLoad`）：按需（deferred）是默认档——启用插件只是让工具进入 `tool_search` 检索目录，以存根常驻，模型检索后取参数契约，实际调用即升级回完整 schema。常驻（resident）是例外，只放每包 1~3 个高频锚点，以及不足 600 字符、存根化也省不下的小工具；单个常驻工具不超过 4K 字符。主入口必须常驻，否则轻任务直做也要先多付一轮检索往返。江苏两个项目包的现状：
 
@@ -54,14 +56,9 @@
 
 `test_project_resident_tools_follow_the_anchor_principle` 与 `test_project_deferred_tools_are_worth_stubbing` 守门；往项目包加工具时，默认放按需档。共享清单（如 `word_document` 的 `validate_office`，525 字符）由 main 的共享守门负责：低于存根豁免线的小工具声明进按需档也事实常驻。
 
-## 3. 运维指标允许名单
+## 3. 运维指标允许名单（已退役出助手面）
 
-`ALLOWED_MEMBERS`（`backend/app/tools/query/jiangsu_ops_metrics/tool.py`）同时约束目录、度量、分组、时间维度、过滤、排序与结果投影，名单外的成员**列不出也查不到**；语义层多返回的列在进入模型结果和会话落盘之前被剔除并告警。
-
-- 覆盖 13 个 Cube 的全部业务聚合成员。
-- 排除 4 个成员：`QcRunLog.userName`（操作用户，人员）、`QcTaskStatus.rid` 与 `QcRunLog.rid`（任务标识，高基数）、`DeviceLifecycle.deviceCode`（设备编码，高基数）。
-- **目录新增成员默认不开放**：`test_allowlist_covers_the_catalog_and_pins_excluded_members` 把「目录 − 名单」钉死为上述 4 项，Cube 新增成员未评审即红测；评审后改 `ALLOWED_MEMBERS` 或 `EXPECTED_EXCLUDED`。
-- 被拒成员的报错区分「目录里没有」与「有但不开放」，带相近成员召回；返回上限 200 行（全量工具 1000）。
+`query_jiangsu_ops_metrics` 的受限聚合入口已于 **2026-12-16 边界放开时退出助手插件面**，由全量 `jiangsu_query_metrics` 取代（助手聚合查询不再受 `ALLOWED_MEMBERS` 与 200 行上限约束，走全量工具的 1000 行上限与既有审计）。工具类与 `ALLOWED_MEMBERS` 机制（`backend/app/tools/query/jiangsu_ops_metrics/tool.py`）保留在全局注册表，其目录钉死测试继续生效；后续是否物理删除另行评审。
 
 ## 4. 路由决策（助手如何判断执行方式）
 
@@ -80,7 +77,7 @@
 
 | 入口 | 可用插件 | 默认装载 | 初始 schema 实测（默认 / 全开） |
 | --- | --- | --- | --- |
-| 综合（默认，`general`） | 项目开放的全部 11 个 | 九包 | 50,497（余量 14,503）/ 57,226 |
+| 综合（默认，`general`） | 项目开放的全部 13 个 | 十一包 | 49,125（余量 15,875）/ 51,178 |
 | 知识问答（`knowledge`） | 知识库、图表 | 两包 | 31,884 / — |
 
 - **只保留两个入口（2026-12-06 收敛）**：江苏平台是单一运维域（场景清单没有「监测分析」），监测取数与工单告警常出现在同一个值班问题里。此前对齐广东声明的「监测分析」「运维管理」两个聚焦入口，能力面与默认集都是综合入口的子集，场景说明的主要作用是互相引导切换，已移除；它们承载的编排与交付约束由助手提示词主体（`prompts/assistant.md`）与 `assistant_sub_agent_modes` 承担。广东的监测分析与运维管理是两类用户，入口按项目各自声明，不要求对齐。
@@ -96,12 +93,12 @@
 
 | 项 | 字符 |
 | --- | --- |
-| 助手基础集（18 个工具；项目声明 + 共享角色白名单，含单次委派枚举收敛后的 `call_sub_agent`） | 27,267 |
-| 默认九包：计算 6,493、监测数据 5,776、图表 2,917、报告包 2,125、运维指标 1,910、知识库 1,251、Word 文档 1,045、演示文档 926、电子表格 338、`tool_search` 入口 449 | 23,230 |
-| **默认面合计 / 上限** | **50,497 / 65,000（余量 14,503）** |
-| 十一包全开（再加气象 6,116、发布 613） | 57,226（余量 7,774，无预算丢弃） |
+| 助手基础集（18 个工具；项目声明 + 共享角色白名单，含单次委派枚举收敛后的 `call_sub_agent`） | 24,966 |
+| 默认十一包：监测数据 5,264、计算 4,125、报告包 2,376、运维指标 2,658、告警台账 2,375、图表 1,804、运维记录 2,048、知识库 1,064、演示文档 897、Word 文档 761、电子表格 338、`tool_search` 入口 449 | 24,159 |
+| **默认面合计 / 上限** | **49,125 / 65,000（余量 15,875）** |
+| 十三包全开（再加气象与发布 2,053） | 51,178（余量 13,822，无预算丢弃） |
 
-受限指标工具占 1,908 字符（全量 `jiangsu_query_metrics` 为 6,660、`execute_jiangsu_mart_sql` 存根后仍有 8,672）。2026-12-04 放开 `compute` 与 `report_package` 并接入办公三包后，默认面从约 40.8K 升到约 50.5K，仍留 14.5K 余量；再下滑应优先瘦基础集或插件 schema（如 `execute_python` 描述），而不是裁默认包。
+2026-12-16 实测（`resolve_host_plugins` 同源口径，含存根与 `tool_search`）。12-15 描述收敛把全量工具做小了：`jiangsu_query_metrics` 2,242（常驻主入口）、`execute_jiangsu_mart_sql` 1,816→存根 207、`execute_ops_sql_query` 1,556→存根 203，明细工具存根均 200~300 字符；≤600 豁免线的明细小工具按全 schema 常驻（每包 resident ≤3 锚点）。边界放开使默认面从 43,954 升到 49,125，仍留 15.9K 余量；再下滑应优先瘦基础集或插件 schema，而不是裁默认包。
 
 ## 7. 技能目录的江苏约定
 
@@ -110,18 +107,20 @@
 - 索引链接统一为仓库相对路径：目录包写 `…/<id>/SKILL.md`，平铺技能写 `…/<id>.md`。解析器把带斜杠的链接按仓库根解析，旧的 `目录/SKILL.md` 相对写法会被拼到仓库根而失效。
 - **不要用 `generate_skills_index()` 整体重建**：它会纳入全部共享技能，并把既有条目的中文标题换成 frontmatter 的 id。新增技能请在注册表与 frontmatter 登记后手动追加一行。
 - **会话技能目录**（main `753f3241`）：每个用户回合首次调用模型前，运行时把已启用插件 `skills` 声明的、尚未公告过的技能以「技能 id：一行描述」追加进会话历史（只追加、按行指纹去重，整份超过 8,000 字符降级为只列名字）。公告按技能 id 从项目目录与共享目录读 frontmatter 的 `description`，**不经过 `SKILLS_INDEX.md`**；所以清单 `skills` 里的技能要有可路由的 `description`，并与索引保持一致，避免目录公告了、`list_skills` 却列不出。
-- 公告范围随入口变：综合入口 8 条（两个项目技能 + 图表、知识问答、办公阅读 + 三个创作技能），知识入口 2 条。**公告的技能必须有用得上的工具**：`test_announced_skills_have_their_required_tools_in_every_entry` 保证每个入口默认公告的技能，其 `required_tools` 都在该入口的默认工具面内。
+- 公告范围随入口变：综合入口 9 条（两个项目技能 + 图表、知识问答、办公阅读、三个创作技能 + 技能写作），知识入口 2 条。**公告的技能必须有用得上的工具**：`test_announced_skills_have_their_required_tools_in_every_entry` 保证每个入口默认公告的技能，其 `required_tools` 都在该入口的默认工具面内。
 
 ## 8. 部署与验收
 
 1. 拉取后重启 `web` 与 `worker`（成对；注册表、清单、项目契约与提示词都在进程内装配，`target_mode_contracts` 在模块导入时按 `PROJECT` 合并）。前端在 `frontend/` 执行 `PROJECT=jiangsu-ops npm run build:standalone`（构建前确认第 10 节所列的设备反控图标在位）。
-2. 设置 → 插件：确认九个默认包为开，`report_publish` 与 `meteorology` 为关；逐项关闭再开启验证下一轮生效；`air_monitoring`、`gis_spatial` 显示未开放原因；关掉 `compute` 后 `report_package` 应显示依赖提示。
+2. 设置 → 插件：确认十一个默认包为开，`report_publish` 与 `meteorology` 为关；逐项关闭再开启验证下一轮生效；`air_monitoring`、`gis_spatial` 显示未开放原因；关掉 `compute` 后 `report_package` 应显示依赖提示。
 3. 输入区切换「综合 / 知识问答」：设置页应显示当前入口；综合入口问工单指标、空气质量统计均应直做，不在入口之间引导切换；知识入口问监测取数、工单运维时，应提示切换到综合入口而不是编造能力。
 4. 固定题验收（记录右侧面板调用轨迹）：
 
 | 提问 | 期望路径 |
 | --- | --- |
-| 本月全省故障工单的 2 小时响应率是多少，按市对比 | 直做：`query_jiangsu_ops_metrics`（先 `describe_cube='WorkOrder'`），声明故障工单口径，带数据时点 |
+| 本月全省故障工单的 2 小时响应率是多少，按市对比 | 直做：`jiangsu_query_metrics`（先 `describe_cube='WorkOrder'`），声明故障工单口径，带数据时点 |
+| 查一下××站上月的巡检任务和超期情况，附质控执行 | 直做：`jiangsu_fetch_auto_inspection` + `jiangsu_fetch_qc_task_history`（按需取契约后调用），明细超行交付 `file_path` |
+| 查一下××站最近有没有人员到站、站房有什么告警 | 直做：`jiangsu_fetch_attendance_records` + `jiangsu_fetch_station_alarm_logs`，如实报告签到稀疏 |
 | 南京市昨天 PM2.5 平均浓度和全省排名 | 直做：`jiangsu_query_statistics`，不拉明细自算；回答写明站点类型 |
 | 查断数处置规程并给出处 | 直做：`knowledge_qa_workflow` → 必要时 `knowledge_document_reader`，给文档名与知识库出处 |
 | 在知识问答入口问：运维规程对站点断数处置的要求 | 首轮自动检索证据包（上下文 `knowledge_evidence` 层已有命中），回答基于证据并标注出处 |
@@ -156,7 +155,7 @@ cd ../frontend && PROJECT=jiangsu-ops npm run test:agent-platform && PROJECT=jia
 ## 10. 已知事项
 
 - **「苏小环」名称**：main 已把浮球与浮窗标题改为共享层固定文案，`frontend.assistant_name` 不再生效。配置项暂保留，恢复项目化名称还是清理待定。
-- **站点台账**未进默认面（见第 2 节），开放前需在部署侧核实原始字段。
+- **站点台账**已于 2026-12-16 边界放开进默认面（`jiangsu_ops_context` 常驻，原始全字段）；如后续发现字段含敏感人员信息，再做字段投影收紧。
 - **个人事能力**随 main 移除：助手的待办、日程、教练、记忆、通知工具不再提供，项目覆盖也恢复不了；平台定时任务的创建、管理与查结果保留。江苏微信渠道的助手会话合并后需回归一次。
 - **登录直达未跟随广东**（见第 5 节），待产品决定；侧栏「新建任务」入口已于 2026-12-06 开启。
 - **前端干净检出无法构建**（存量问题，2026-12-04 首次在干净工作树构建时发现，与助手能力包无关）：`DeviceControlStatePanel.vue` 引用的 9 个图标 `frontend/src/assets/devicecontrol/*.png` 被仓库 `.gitignore` 的 `*.png` 规则吞掉、从未入库（放行规则 `!frontend/src/assets/*.png` 只覆盖一层）。图标只可能还在江苏部署机的工作树里：取回后 `git add -f` 提交，或先在 main 把放行规则放宽为 `!frontend/src/assets/**/*.png`。除这 9 个文件外，构建与构建后检查均已通过（当时用的是临时占位图，验证后已删除、未入库）。

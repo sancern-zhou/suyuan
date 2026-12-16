@@ -64,6 +64,31 @@ async def test_image_summary_failure_keeps_native_attachment(tmp_path, monkeypat
 
 
 @pytest.mark.asyncio
+async def test_empty_image_is_rejected_without_calling_model(tmp_path, monkeypatch):
+    image_path = tmp_path / "empty.png"
+    image_path.write_bytes(b"")
+    called = False
+
+    async def fake_chat_anthropic(**kwargs):
+        nonlocal called
+        called = True
+        return {"content": []}
+
+    monkeypatch.setattr(llm_module.llm_service, "chat_anthropic", fake_chat_anthropic)
+
+    result = await ReadFileTool()._read_image_as_multimodal_attachment(
+        image_path, image_path.stat().st_size
+    )
+
+    assert result["success"] is False
+    assert result["status"] == "failed"
+    assert result["data"]["size"] == 0
+    assert "为空" in result["data"]["error"]
+    assert result["summary"].startswith("图片文件为空")
+    assert called is False
+
+
+@pytest.mark.asyncio
 async def test_large_image_is_downscaled_before_summary(tmp_path, monkeypatch):
     import io
     import os

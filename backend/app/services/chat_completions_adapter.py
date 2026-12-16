@@ -7,6 +7,10 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Optional
 
+import structlog
+
+logger = structlog.get_logger(__name__)
+
 
 class AttrDict(dict):
     """Dict-compatible content object with Anthropic SDK-style attributes."""
@@ -105,6 +109,12 @@ def _image_url_block(block: Any) -> Optional[Dict[str, Any]]:
                 "url": f"data:{media_type};base64,{source['data']}",
             },
         }
+    logger.warning(
+        "chat_image_block_dropped",
+        source_type=source.get("type"),
+        media_type=source.get("media_type"),
+        data_length=len(str(source.get("data") or "")),
+    )
     return None
 
 

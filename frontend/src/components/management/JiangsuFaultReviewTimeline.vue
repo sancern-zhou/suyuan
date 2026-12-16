@@ -153,6 +153,14 @@
               <span class="fault-ai-tag">AI 解读</span>{{ pinned ? narrative[node.id].text : narrativeBrief(node.id) }}
             </p>
             <p v-if="pinned && node.remark" class="fault-popup-note">{{ node.remark }}</p>
+            <p v-if="pinned && nodeDetail(node)" class="fault-popup-note">{{ nodeDetail(node) }}</p>
+            <div v-if="pinned && node.kind === 'video'" class="fault-video-evidence">
+              <img v-if="videoImageUrlOf(node)" :src="videoImageUrlOf(node)" :alt="node.title || '安防告警抓拍图片'"
+                @click="previewImageUrl = videoImageUrlOf(node)" />
+              <span v-else-if="videoImageFailed(node)" class="fault-popup-note">抓拍图片不可用</span>
+              <span v-else-if="node.imageAvailable" class="fault-popup-note">抓拍图片加载中…</span>
+              <span v-else class="fault-popup-note">该告警无抓拍图片</span>
+            </div>
             <button v-if="pinned && node.kind === 'qc'" type="button" class="fault-text-button" aria-haspopup="dialog" @click="openQc(node, $event)">查看质控详情</button>
           </div>
           <small v-if="!pinned && current.nodes.length > popupEvents.length" class="fault-popup-hint">另有 {{ current.nodes.length - popupEvents.length }} 条事件，点击查看</small>
@@ -240,10 +248,16 @@
         </section>
       </div>
     </Teleport>
+    <div v-if="previewImageUrl" class="fault-image-preview" role="dialog" aria-modal="true" aria-label="抓拍图片预览"
+      @click.self="previewImageUrl = ''">
+      <button type="button" class="fault-image-close" aria-label="关闭图片预览" @click="previewImageUrl = ''">×</button>
+      <img :src="previewImageUrl" alt="安防告警抓拍图片放大预览" />
+    </div>
   </section>
 </template>
 
 <script setup>
+import { authFetch } from '@/auth/http'
 import JiangsuTimelineCollaboration from './JiangsuTimelineCollaboration.vue'
 import { useTimelineCollaboration } from './jiangsuTimelineCollaboration.js'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
@@ -268,11 +282,13 @@ const props = defineProps({
   alarms: { type: Array, default: () => [] },
   bandData: { type: Object, default: null },
   weather: { type: Object, default: null },
+  doorData: { type: Object, default: null },
+  videoData: { type: Object, default: null },
   humanDecision: { type: Object, default: null },
   humanDecisionError: { type: String, default: '' },
   // AI 梳理按节点挂载（面板由 faultNarrativeByNode 算好）：nodeId → { title, text }
   narrative: { type: Object, default: () => ({}) },
-  // 事件脉络里工单记录没有的节点（故障开始、处置开始…），面板按 LLM 给定的时刻合成，并入事件带
+  // 事件脉络里工单记录没有的节点（故障开始、运维填报开始…），面板按 LLM 给定的时刻合成，并入事件带
   chainNodes: { type: Array, default: () => [] },
 })
 const LEFT = 53
@@ -302,6 +318,11 @@ const showEvents = ref(false)
 const impactNoteOpen = ref(false)
 const current = ref(null)
 const pinned = ref(false)
+const previewImageUrl = ref('')
+const videoImages = ref({})
+const videoImageErrors = ref({})
+const videoImagePending = ref({})
+let videoObjectUrls = []
 let observer
 let closeTimer
 let trigger
@@ -320,10 +341,10 @@ const impacts = computed(() => faultReviewImpacts({
 const events = computed(() => {
   const base = faultReviewEvents(buildTimelineNodes({
     workOrder: props.workOrder, qcTasks: props.qcTasks,
-  }), props.workOrder, props.alarms)
-  // 模型给了独立的「处置结束」节点时，故障处理的流转记录不再当节点显示：它的时刻是补录/提交
-  // 时间，不是处置发生的时刻（处置开始与结束已由脉络节点表达）。结束时刻挂回记录上（同刻）
-  // 时记录仍保留，否则处置结束的解读会跟着丢失
+  }), props.workOrder, props.alarms, { door: props.doorData, video: props.videoData })
+  // 模型给了独立的「运维填报结束」节点时，故障处理流转记录不再当节点显示：它的时刻是补录/提交
+  // 时间，不是填报发生的时刻（填报开始与结束已由脉络节点表达）。结束时刻挂回记录上（同刻）
+  // 时记录仍保留，否则运维填报结束的解读会跟着丢失
   const separateFixEnd = props.chainNodes.some(node => node.id.startsWith('chain:fix_end:'))
   const merged = separateFixEnd
     ? base.map(node => (iconOf(node).kind === 'fix' ? { ...node, core: false } : node))
@@ -387,9 +408,16 @@ const tailLabel = node => [fmtDayClock(node.at), displayTitle(node), node.result
 // 节点分类图标与图例：不点开浮窗也能认出节点类型
 const iconOf = faultNodeIcon
 const nodeLegend = FAULT_NODE_LEGEND
-// 节点显示名与工单流程的节点定义一致：创建工单 / 运维审核 / 省中心审核（匹配仍用原始 title）
-const CHAIN_DISPLAY_TITLES = { created: '创建工单', retest: '运维审核', closed: '省中心审核' }
-const displayTitle = node => CHAIN_DISPLAY_TITLES[iconOf(node).kind] || node.title
+// 节点显示名与工单流程的节点定义一致：创建工单 / 运维审核 / 省中心审核；
+// 平台「故障处理」步骤是运维填报记录，不是实际处置起止，显示为运维填报
+const CHAIN_DISPLAY_TITLES = {
+  created: '创建工单', retest: '运维审核', closed: '省中心审核',
+  'fix-start': '运维填报开始', 'fix-end': '运维填报结束',
+}
+const displayTitle = node => {
+  if (node.kind === 'process' && /^故障处理/.test(String(node.title || ''))) return '运维填报'
+  return CHAIN_DISPLAY_TITLES[iconOf(node).kind] || node.title
+}
 const rowHeight = computed(() => {
   const rows = Math.max(visibleTracks.value.length, 1)
   // 行多（工单点名了全站指标）时压低每一行，少滚动一些；58 = 共享刻度条 28 + 时间滑条 30
@@ -411,6 +439,40 @@ const popupEvents = computed(() => {
   const lead = point.lead || point.nodes[0]
   return [lead, ...point.nodes.filter(node => node !== lead && props.narrative[node.id])].filter(Boolean)
 })
+const nodeDetail = node => {
+  if (node.kind === 'door') return [node.doorName, node.eventType, node.personName ? `人员 ${node.personName}` : ''].filter(Boolean).join(' · ')
+  if (node.kind === 'video') return [node.cameraIndexCode, node.processResult, node.processUserName].filter(Boolean).join(' · ')
+  return ''
+}
+const videoImageUrlOf = node => videoImages.value[node.id] || ''
+const videoImageFailed = node => Boolean(videoImageErrors.value[node.id])
+async function loadVideoImage(node) {
+  const code = props.entry?.working_order_code
+  if (!node || node.kind !== 'video' || !code || node.alarmId === undefined || node.alarmId === null) return
+  if (videoImages.value[node.id] || videoImagePending.value[node.id] || videoImageErrors.value[node.id]) return
+  videoImagePending.value = { ...videoImagePending.value, [node.id]: true }
+  try {
+    const query = new URLSearchParams({ alarm_id: String(node.alarmId) })
+    const response = await authFetch(`/api/jiangsu/work-order-reviews/${encodeURIComponent(code)}/video-image?${query.toString()}`)
+    if (!response.ok) throw new Error(`image ${response.status}`)
+    const url = URL.createObjectURL(await response.blob())
+    videoObjectUrls.push(url)
+    videoImages.value = { ...videoImages.value, [node.id]: url }
+  } catch {
+    videoImageErrors.value = { ...videoImageErrors.value, [node.id]: true }
+  } finally {
+    videoImagePending.value = { ...videoImagePending.value, [node.id]: false }
+  }
+}
+function clearVideoImages() {
+  videoObjectUrls.forEach(url => {
+    try { URL.revokeObjectURL(url) } catch { /* ignore */ }
+  })
+  videoObjectUrls = []
+  videoImages.value = {}
+  videoImageErrors.value = {}
+  videoImagePending.value = {}
+}
 // 悬停摘要：只截一行左右，全文点开固定后看
 const narrativeBrief = id => {
   const text = props.narrative[id]?.text || ''
@@ -583,6 +645,11 @@ function hideImpactNote() {
   lastTrigger?.focus({ preventScroll: true })
 }
 function dismiss(event) {
+  if (previewImageUrl.value) {
+    previewImageUrl.value = ''
+    event.stopPropagation()
+    return
+  }
   if (impactNoteOpen.value) hideImpactNote()
   else if (current.value) {
     dismissedPoint = pointKey(current.value)
@@ -592,12 +659,17 @@ function dismiss(event) {
 }
 function dismissHoverOutside(event) {
   if (event.key !== 'Escape') return
+  if (previewImageUrl.value) {
+    event.preventDefault()
+    previewImageUrl.value = ''
+    return
+  }
   if (detailDialog.value) {
     event.preventDefault()
     closeDetail()
     return
   }
-  if (current.value && !pinned.value && !surface.value?.contains(event.target)) dismiss(event)
+  if (current.value && (pinned.value || !surface.value?.contains(event.target))) dismiss(event)
 }
 function openDetail(dialog, event) {
   detailTrigger = event?.currentTarget || document.activeElement
@@ -665,10 +737,21 @@ onMounted(() => {
   measure()
 })
 watch([showPeers, showBand, weatherChoice, showEvents, zoomChoice], clearPreview, { deep: true })
+watch([current, pinned], () => {
+  if (!pinned.value || !current.value) return
+  popupEvents.value.forEach(node => {
+    if (node.kind === 'video' && node.imageAvailable) loadVideoImage(node)
+  })
+})
+watch(() => props.entry?.working_order_code, () => {
+  clearVideoImages()
+  previewImageUrl.value = ''
+})
 onBeforeUnmount(() => {
   document.removeEventListener('keydown', dismissHoverOutside)
   observer?.disconnect()
   cancelClose()
+  clearVideoImages()
   if (detailDialog.value) document.body.style.overflow = detailBodyOverflow
 })
 </script>
@@ -764,6 +847,8 @@ button.is-marked { outline: 3px solid #d97706; outline-offset: 2px; }
 .fault-event[data-kind="retest"] { color: #725bb5; border-color: #cfc3ea; background: #f4f0fc; }
 .fault-event[data-kind="closed"] { color: #4b6478; border-color: #c3d0dc; background: #f0f4f8; }
 .fault-event[data-kind="alarm"] { color: #ad6800; border-color: #ecd3a0; background: #fff8e8; }
+.fault-event[data-kind="door"] { color: #4b6478; border-color: #c3d0dc; background: #f0f4f8; }
+.fault-event[data-kind="video"] { color: #6b3fa0; border-color: #d3c1ea; background: #f7f2fd; }
 .fault-event[data-kind="qc-fail"] { color: #aa3730; border-color: #e7b6ad; background: #fff1ee; }
 .fault-event[data-kind="qc"] { color: #0c7668; border-color: #a9d8cf; background: #ecf7f4; }
 /* 图例：事件带标题行左侧，图标+简称 */
@@ -799,6 +884,11 @@ button.is-marked { outline: 3px solid #d97706; outline-offset: 2px; }
 .fault-ai-tag { display: inline-block; margin-right: 6px; padding: 1px 5px; border-radius: 3px; background: #e8f1fb; color: #2b5f9e; font-size: 10px; vertical-align: 1px; }
 .fault-popup .fault-text-button { margin: 4px 10px 2px 0; }
 .fault-popup-hint { color: var(--text-3); }
+.fault-video-evidence { margin: 6px 0 4px; }
+.fault-video-evidence img { display: block; max-width: 100%; max-height: 220px; border: 1px solid var(--border-2); border-radius: 6px; background: #0e1726; object-fit: contain; cursor: zoom-in; }
+.fault-image-preview { position: fixed; inset: 0; z-index: 60; display: flex; align-items: center; justify-content: center; background: rgba(0, 0, 0, 0.6); }
+.fault-image-preview img { max-width: 90vw; max-height: 90vh; border-radius: 8px; box-shadow: 0 8px 24px rgba(31, 42, 68, 0.16); }
+.fault-image-close { position: fixed; top: 24px; right: 32px; border: 0; background: transparent; color: #fff; cursor: pointer; font-size: 32px; line-height: 1; }
 .fault-readings { margin: 6px 0 0; padding-top: 3px; border-top: 1px solid var(--border-2); }
 .fault-readings > div { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; margin: 2px 0; }
 .fault-readings dt small { margin-left: 4px; color: var(--text-3); font-variant-numeric: tabular-nums; }

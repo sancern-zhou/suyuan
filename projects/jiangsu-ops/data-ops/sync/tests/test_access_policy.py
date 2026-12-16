@@ -27,21 +27,21 @@ class AccessPolicyTests(unittest.TestCase):
         cls.policy = load_access_policy()
         cls.tables = cls.policy["tables"]
 
-    def test_complete_271_object_universe(self):
-        # 248 runtime SQL Server entries + 1 door API ODS input + 22 local dbt
-        # datasets = 271.  No runtime/local name overlap is allowed.
+    def test_complete_272_object_universe(self):
+        # 249 runtime SQL Server entries + 1 door API ODS input + 22 local dbt
+        # datasets = 272.  No runtime/local name overlap is allowed.
         runtime_count = self.policy["runtime_evidence"]["logical_table_count"]
         local = set(self.policy["local_datasets"])
-        self.assertEqual(runtime_count, 248)
+        self.assertEqual(runtime_count, 249)
         self.assertEqual(len(local), 22)
         self.assertIn("acs_door_records", self.tables)
         self.assertFalse(local & {name for name, e in self.tables.items() if e["origin"] == "sql_server"})
         self.assertEqual(len(self.tables), runtime_count + 1 + len(local))
-        self.assertEqual(len(self.tables), 271)
+        self.assertEqual(len(self.tables), 272)
 
     def test_counts_and_explicit_source_only_set(self):
         self.assertEqual(self.policy["counts"], {
-            "source_only": 6,
+            "source_only": 7,
             "hybrid": 25,
             "local_derived": 18,
             "local_dimension": 20,
@@ -49,7 +49,7 @@ class AccessPolicyTests(unittest.TestCase):
         })
         self.assertEqual(set(self.policy["source_only"]), {
             "bsd_supply", "mtc_dataentry", "mtc_dataentry_data", "mtc_fault",
-            "opa_qcqa_deduction", "qc_historymonthresultoverview",
+            "opa_qcqa_deduction", "qc_historymonthresultoverview", "vdo_alarm",
         })
 
     def test_source_only_has_no_retained_consumer(self):
@@ -71,7 +71,7 @@ class AccessPolicyTests(unittest.TestCase):
         }
         direct = set(self.policy["source_query_whitelist"])
         self.assertTrue(required <= direct)
-        self.assertEqual(len(direct), 31)
+        self.assertEqual(len(direct), 32)
         for name in direct:
             entry = self.tables[name]
             self.assertIn(entry["policy"], {"source_only", "hybrid"})
@@ -92,7 +92,7 @@ class AccessPolicyTests(unittest.TestCase):
 
     def test_every_retained_sync_has_batch_and_dbt_source(self):
         kept = set(self.policy["kept_sync"])
-        self.assertEqual(len(kept), 243)  # 249 ODS inputs minus 6 source_only
+        self.assertEqual(len(kept), 243)  # 250 ODS inputs minus 7 source_only
         for name in kept:
             self.assertTrue(self.tables[name]["sync_batches"], name)
         for batch, members in self.policy["sync_batch_now"].items():
@@ -103,7 +103,7 @@ class AccessPolicyTests(unittest.TestCase):
     def test_fallback_and_grant_manifest_are_consistent(self):
         plan = gen_ods_fallback_contract.build_plan()
         self.assertEqual(len(plan["fallback"]), 10)
-        self.assertEqual(len(plan["source_direct"]), 31)
+        self.assertEqual(len(plan["source_direct"]), 32)
         self.assertEqual(plan["local_gap"], [])
         self.assertEqual(plan["source_direct_gap"], [])
         self.assertFalse(set(plan["fallback"]) & set(plan["source_direct"]))
@@ -116,13 +116,13 @@ class AccessPolicyTests(unittest.TestCase):
 
     def test_source_reader_grant_is_minimal_and_dry_run(self):
         _policy, groups = gen_source_readonly_grant.selected_objects()
-        self.assertEqual(sum(map(len, groups.values())), 31)
+        self.assertEqual(sum(map(len, groups.values())), 32)
         self.assertEqual(set(groups), {
             "opa_product_data", "air_province_data", "air_province_bsd",
         })
         content = gen_source_readonly_grant.render()
         self.assertIn(':setvar DryRun "true"', content)
-        self.assertEqual(content.count("GRANT SELECT ON OBJECT::"), 31)
+        self.assertEqual(content.count("GRANT SELECT ON OBJECT::"), 32)
         executable = [line for line in content.splitlines() if not line.lstrip().startswith("--")]
         self.assertFalse(any("db_datareader" in line for line in executable))
         self.assertFalse(any("alarmlog_" in line or "integrated_h_" in line for line in executable))

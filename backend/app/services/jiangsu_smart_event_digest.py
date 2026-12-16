@@ -5,6 +5,7 @@ import json
 import os
 import re
 import tempfile
+from datetime import datetime
 from pathlib import Path
 
 from app.utils.path_config import format_agent_path
@@ -28,7 +29,7 @@ SOURCE_TITLES = {
     "compliance": "合规运维工单",
     "qc_history": "质控严重记录",
     "door": "门禁进出记录",
-    "video": "视频线索画面",
+    "video": "安防告警记录（视频画面）",
 }
 
 
@@ -168,9 +169,15 @@ _COLUMNS = {
                               ("rValue", "实测值"), ("unit", "单位"), ("rStartStr", "开始"), ("rStart", "rStart"),
                               ("endTimeStr", "结束"), ("endTime", "endTime"), ("mrk", "标记"),
                               ("operationUnitName", "运维单位"), ("tStatusStr", "执行状态")),
-    "video": (("id", "ID"), ("title", "标题"), ("camera_name", "摄像头"), ("captured_at", "时间"),
-              ("tag_name", "线索标签"), ("tag_confidence", "置信度"), ("summary", "摘要"),
-              ("image_description", "画面描述"), ("image_path", "画面文件 image_path")),
+    "door": (("personName", "姓名"), ("eventTime", "事件时间"), ("eventName", "事件名称"),
+             ("eventType", "事件类型"), ("doorName", "门禁点"), ("devName", "设备"),
+             ("inAndOutType", "进出标识"), ("receiveTime", "接收时间"), ("eventId", "事件ID")),
+    "video": (("id", "ID"), ("event_type_label", "告警事件"), ("event_type", "事件类型码"),
+              ("event_type_real", "实际类型"), ("camera_name", "设备名称"),
+              ("camera_index_code", "cameraIndexCode"), ("captured_at", "时间"),
+              ("title", "标题"), ("tag_name", "线索标签"), ("tag_confidence", "置信度"), ("summary", "摘要"),
+              ("process_result", "处理结果"), ("process_user_name", "处理人员"),
+              ("image_description", "画面描述"), ("image_path", "抓拍图片 image_path")),
 }
 _TREND_KEYS = ("target_direction", "nearby_direction", "pearson_correlation", "aligned_hours", "consistency",
                "direction_consistent")
@@ -365,29 +372,25 @@ def _regional(deltas):
 
 
 def _instrument(data):
+    overall = {key: value for key, value in data.items() if key not in ("hour", "five_minute", "note", "schema_version")}
+    if overall:
+        yield "仪器状态摘要 " + _fields(overall, sorted(overall))
     for key, value in sorted(data.items()):
         if key not in ("hour", "five_minute") or not isinstance(value, dict):
             if key in ("note", "schema_version"):
-                # 采集器写给接口使用方的投影说明（含"另行查询接口"的旧指引），不是证据
                 continue
-            yield f"{key}={_cell(value)}"
+            if key not in overall:
+                yield f"{key}={_cell(value)}"
             continue
-        series = _list(value.get("series"))
+        series = [item for item in _list(value.get("series")) if isinstance(item, dict) and item.get("abnormal")]
         header = {name: item for name, item in value.items() if name != "series"}
-        columns = [("p", "污染物"), ("param", "参数"), ("unit", "单位"), ("n", "点数"), ("min", "最小"),
-                   ("max", "最大"), ("mean", "均值"), ("first", "首值"), ("last", "末值")]
-        spans = {(item.get("first_t"), item.get("last_t")) for item in series if isinstance(item, dict)}
-        if len(spans) == 1:
-            # 各序列的时间跨度相同时只在标题写一次，不必每行重复两个时刻。
-            header.update(zip(("first_t", "last_t"), next(iter(spans))))
-        else:
-            columns += [("first_t", "首时"), ("last_t", "末时")]
-        yield f"## {key} " + _fields(header, sorted(header))
-        yield from _records(series, tuple(columns))
+        yield f"## {key} 摘要 " + _fields(header, sorted(header))
+        if not series:
+            yield f"{key} 无异常参数明细；只保留查询范围与计数，不展开正常序列。"
+            continue
         for item in series:
-            if _dict(item).get("abnormal"):
-                yield f"{key} 异常点 " + _fields(item, ("p", "param", "unit"))
-                yield from _records(item["abnormal"], (("t", "时间"), ("v", "值"), ("m", "标记")))
+            yield f"{key} 异常参数 " + _fields(item, ("p", "param", "unit", "n", "first_t", "last_t"))
+            yield from _records(item["abnormal"], (("t", "时间"), ("v", "值"), ("m", "标记")))
 
 
 def _count_note(count, rows):
@@ -411,6 +414,53 @@ def _gate_lines(source):
     if alarms:
         yield "触发采集的仪器告警（gate.alarms）："
         yield from _records(alarms, _ALARM)
+
+
+def _parse_dt(value):
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        return datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        pass
+    try:
+        return datetime.strptime(text, "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return None
+
+
+# 异常线索开始前的短时间窗：门禁进站/安防人脸抓拍优先核对是否运维维护操作（judgment-rules 同口径）。
+PRE_EVENT_MINUTES = 60
+
+
+def _pre_event_lines(name, source, package):
+    """事件开始前短时间窗内的门禁/安防告警单独列出，供运维进站核验优先阅读。"""
+    if name not in ("door", "video"):
+        return
+    event = _dict(_dict(_dict(package.get("time_windows")).get("event")))
+    start = _parse_dt(event.get("start"))
+    if start is None:
+        return
+    data = source.get("data")
+    rows = _list(_dict(data).get("list")) if isinstance(data, dict) else _list(data)
+    time_key = "eventTime" if name == "door" else "captured_at"
+    hits = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        at = _parse_dt(row.get(time_key))
+        if at is None:
+            continue
+        minutes = (start - at).total_seconds() / 60
+        if 0 <= minutes <= PRE_EVENT_MINUTES:
+            hits.append((minutes, row))
+    if not hits:
+        return
+    hits.sort(key=lambda item: item[0])
+    yield (f"## 事件开始（{event.get('start')}）前 {PRE_EVENT_MINUTES} 分钟内的记录"
+           "（运维进站优先核验：门禁看人员姓名，安防告警看抓拍图片）")
+    yield from _records([row for _minutes, row in hits], _COLUMNS.get(name, ()))
 
 
 def _source_lines(name, source, package):
@@ -442,14 +492,19 @@ def _source_lines(name, source, package):
             yield _fields(data, sorted(set(data) - {"station_hour"}))
     elif name == "instrument_status" and isinstance(data, dict):
         yield from _instrument(data)
-    elif name == "environment" and _dict(data).get("tableData"):
+    elif name == "environment" and isinstance(_dict(data).get("tableData"), list):
         rows = data["tableData"]
-        yield _count_note(data.get("total", source.get("record_count")), rows)
-        yield "动环单位仅按原文 unit 展示，未提供时无法从包内确认。值与 mark 原样保留。"
-        yield from _records(rows, (_TIME, ("stationName", "站名"), ("itemCode", "指标码"), ("itemName", "指标"),
-                                   ("value", "值"), ("unit", "单位"), ("mark", "标记")))
-        if data.get("chartData"):
-            yield "曲线 chartData 见 sources/environment.json，以上按 tableData 展示。"
+        marked = [row for row in rows if isinstance(row, dict)
+                  and str(row.get("mark", row.get("Mark", "")) or "").strip().upper() not in {"", "N"}]
+        summary = {key: data.get(key) for key in ("normal_record_count", "abnormal_mark_available") if key in data}
+        yield f"动环查询摘要：返回 {len(rows)} 条，带非 N 标记异常 {len(marked)} 条；metadata={_cell(summary)}"
+        if marked:
+            yield "动环异常记录（仅异常项）："
+            yield from _records(marked, (_TIME, ("timepoint", "时间"), ("stationName", "站名"),
+                                         ("pollutantCode", "指标码"), ("itemCode", "指标码"), ("itemName", "指标"),
+                                         ("monValue", "值"), ("value", "值"), ("unit", "单位"), ("mark", "标记")))
+        else:
+            yield "没有需要展开的动环异常行；不将未采集数据或缺少 mark 的行解释为正常。"
     elif name == "station_alarm" and isinstance(data, list):
         for item in data:
             result = _dict(_dict(item).get("result"))
@@ -466,6 +521,7 @@ def _source_lines(name, source, package):
             data = data["list"]
         yield _count_note(source.get("record_count"), data)
         yield from _records(data, _COLUMNS.get(name, ()))
+    yield from _pre_event_lines(name, source, package)
 
 
 def _windows(value):

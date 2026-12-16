@@ -951,6 +951,81 @@ async def test_dispatch_order_moves_event_to_dispatching_state(tmp_path):
         service.dispatch_order("alarm:1", title="归档后不可派单", actor=actor)
 
 
+def test_update_dispatch_draft_persists_override_and_clears_after_dispatch(tmp_path):
+    from app.services.jiangsu_smart_event_workbench import dispatch_draft
+
+    service = JiangsuSmartEventService(FakeAlarmTool(), data_root=tmp_path)
+    event = {
+        "event_id": "EVT-DRAFT", "event_name": "草稿测试事件", "site_name": "甲站",
+        "event_status": "待复核",
+        "clue_tags": [{"tag_name": "疑似雾炮喷淋"}],
+        "ai_judgment": {"final_response": "原研判结论"},
+        "ai_task_priority": "urgent",
+        "event_start_time": "2026-12-10T08:00:00+08:00",
+        "latest_occurrence_time": "2026-12-10T09:00:00+08:00",
+        "updated_at": "2026-12-10T09:00:00+08:00",
+        "operation_records": [],
+    }
+    service._save_store({"events": [event], "tasks": []})
+
+    updated = service.update_dispatch_draft(
+        "EVT-DRAFT",
+        {
+            "order_type": "雾炮喷淋报警", "urgency_type": "中等",
+            "issued_types": ["App", "SMS"], "assignee": "张三",
+            "title": "调整后的标题", "description": "调整后的工单内容",
+        },
+        actor={"user_id": "u1", "username": "operator"},
+    )
+    assert updated["dispatch_draft_override"]["order_type"] == "FogCannon"
+    assert updated["dispatch_draft_updated_by"] == {"user_id": "u1", "username": "operator"}
+    assert updated["dispatch_draft_updated_at"]
+    draft = dispatch_draft(updated, None)
+    assert draft["order_type"] == "FogCannon" and draft["order_type_label"] == "雾炮喷淋报警"
+    assert draft["urgency_type"] == "Middle" and draft["title"] == "调整后的标题"
+    assert draft["assignee"] == "张三" and draft["issued_types"] == ["App", "SMS"]
+    assert draft["description"] == "调整后的工单内容"
+
+    reloaded = service._load_store(event_ids={"EVT-DRAFT"})["events"][0]
+    assert dispatch_draft(reloaded, None)["title"] == "调整后的标题"
+    listed = next(item for item in service._load_list_store()["events"] if item["event_id"] == "EVT-DRAFT")
+    assert listed["dispatch_draft_override"]["title"] == "调整后的标题"
+    assert listed["dispatch_draft_updated_at"]
+
+    with pytest.raises(ValueError, match="至少提供一项"):
+        service.update_dispatch_draft("EVT-DRAFT", {})
+    with pytest.raises(ValueError, match="报警类型"):
+        service.update_dispatch_draft("EVT-DRAFT", {"order_type": "不存在"})
+
+    dispatched = service.dispatch_order(
+        "EVT-DRAFT", title="正式派单标题", order_type="FogCannon",
+        urgency_type="Middle", issued_types=["App"], assignee="运维处置人员",
+        description="正式工单内容", actor={"user_id": "u1", "username": "operator"},
+    )
+    assert "dispatch_draft_override" not in dispatched
+    assert "dispatch_draft_updated_at" not in dispatched
+    assert dispatch_draft(dispatched, None)["title"] == "甲站智能事件处置工单"
+    with pytest.raises(ValueError, match="smart_event_already_dispatched"):
+        service.update_dispatch_draft("EVT-DRAFT", {"title": "已派单后不可再改"})
+
+
+def test_update_dispatch_draft_rejects_archived_and_non_dispatchable_events(tmp_path):
+    service = JiangsuSmartEventService(FakeAlarmTool(), data_root=tmp_path)
+    base = {
+        "event_name": "状态测试事件", "site_name": "乙站", "event_start_time": "2026-12-10T08:00:00+08:00",
+        "latest_occurrence_time": "2026-12-10T09:00:00+08:00",
+        "updated_at": "2026-12-10T09:00:00+08:00", "operation_records": [],
+    }
+    service._save_store({"events": [
+        {**base, "event_id": "EVT-ARCHIVED", "event_status": "已归档", "archived": True},
+        {**base, "event_id": "EVT-DISPATCHED", "event_status": "待反馈"},
+    ], "tasks": []})
+    with pytest.raises(ValueError, match="smart_event_archived"):
+        service.update_dispatch_draft("EVT-ARCHIVED", {"title": "归档后修改"})
+    with pytest.raises(ValueError, match="smart_event_dispatch_not_allowed"):
+        service.update_dispatch_draft("EVT-DISPATCHED", {"title": "待反馈不可改"})
+
+
 @pytest.mark.asyncio
 async def test_platform_feedback_starts_incremental_round_and_replaces_conclusion(tmp_path):
     service = JiangsuSmartEventService(FakeAlarmTool(), data_root=tmp_path, evidence_fetcher=FakeEvidenceFetcher())

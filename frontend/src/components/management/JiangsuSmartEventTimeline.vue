@@ -1,17 +1,5 @@
 <template>
   <section ref="surface" class="sev-timeline" aria-label="事件脉络" @keydown.esc="dismiss">
-    <section v-if="alarms.length" class="sev-alarms" aria-label="告警原文">
-      <strong><NodeIcon icon="alert" kind="clue"/> 告警原文 · {{ alarms.length }}</strong>
-      <div class="sev-alarm-list">
-        <button v-for="alarm in alarms" :key="alarm.id" type="button"
-          :disabled="alarm.at === null" :class="{ 'is-active': current?.nodes.some(node => node.id === alarm.id) }"
-          @pointerenter="alarmPoint(alarm, $event)" @pointerleave="deferClose"
-          @focus="alarmPoint(alarm, $event)" @blur="deferClose" @click="alarmPoint(alarm, $event, true)">
-          <span><time :title="alarm.time">{{ alarm.at === null ? (alarm.time || '时间未知') : fmtDayClock(alarm.at) }}</time><b v-if="alarm.outside">时段外</b><b v-else-if="alarm.time && alarm.at === null">时间无效</b></span>
-          <span><small>{{ alarm.type }}</small>{{ alarm.content }}</span>
-        </button>
-      </div>
-    </section>
     <div class="sev-tools">
       <div class="sev-controls" aria-label="证据对照" role="group">
         <button v-if="hasPeers" type="button" :aria-pressed="showPeers" @click="peersChoice = !showPeers">同区对比</button>
@@ -150,6 +138,13 @@
           <strong><NodeIcon :icon="iconOf(node).icon" :kind="iconOf(node).kind"/> {{ node.title }}<template v-if="node.resultText"> · {{ node.resultText }}</template></strong>
           <small v-if="pinned && node.at !== current.at">{{ fmtDayClock(node.at) }}</small>
           <p v-if="pinned && nodeDetail(node)" class="sev-popup-note">{{ nodeDetail(node) }}</p>
+          <div v-if="pinned && node.kind === 'video'" class="sev-video-evidence">
+            <img v-if="videoImageUrlOf(node)" :src="videoImageUrlOf(node)" :alt="node.title || '安防告警抓拍图片'"
+              @click="previewImageUrl = videoImageUrlOf(node)" />
+            <span v-else-if="videoImageFailed(node)" class="sev-popup-note">抓拍图片不可用</span>
+            <span v-else-if="node.imageAvailable" class="sev-popup-note">抓拍图片加载中…</span>
+            <span v-else class="sev-popup-note">该告警无抓拍图片</span>
+          </div>
           <ul v-if="pinned && node.kind === 'instrument'" class="sev-abnormal-points" aria-label="仪器异常点">
             <li v-for="(point, index) in node.abnormal" :key="`${point.t}:${index}`">
               <time>{{ point.t || fmtDayClock(node.at) }}</time>
@@ -174,10 +169,16 @@
       </div>
     </div>
     <div v-if="skippedText" class="sev-footnote">{{ skippedText }}</div>
+    <div v-if="previewImageUrl" class="sev-image-preview" role="dialog" aria-modal="true" aria-label="抓拍图片预览"
+      @click.self="previewImageUrl = ''">
+      <button type="button" class="sev-image-close" aria-label="关闭图片预览" @click="previewImageUrl = ''">×</button>
+      <img :src="previewImageUrl" alt="安防告警抓拍图片放大预览" />
+    </div>
   </section>
 </template>
 
 <script setup>
+import { authFetch } from '@/auth/http'
 import JiangsuTimelineCollaboration from './JiangsuTimelineCollaboration.vue'
 import { useTimelineCollaboration } from './jiangsuTimelineCollaboration.js'
 import { computed, h, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
@@ -187,7 +188,6 @@ import { fmtClock, fmtDayClock, fmtDuration, fmtSpanFull, toTime } from './jiang
 import {
   SMART_EVENT_ICON_PATHS,
   buildSmartEventNodes,
-  smartEventAlarms,
   smartEventChainEvents,
   smartEventEvidenceWindow,
   smartEventNarrative,
@@ -223,6 +223,11 @@ const showEvents = ref(false)
 const weatherChoice = ref({})
 const current = ref(null)
 const pinned = ref(false)
+const videoImages = ref({})
+const videoImageErrors = ref({})
+const videoImagePending = ref({})
+const previewImageUrl = ref('')
+let videoObjectUrls = []
 let observer
 let closeTimer
 let clockTimer
@@ -278,16 +283,7 @@ const skippedText = computed(() => !range.value ? ''
   : tracks.value.main.length || restTracks.value.length ? ''
     : sources.value.monitoring?.status === 'success' ? '本日设备未返回小时观测，时序图无曲线可画' : '未采集本站小时监测数据')
 const iconOf = smartEventNodeIcon
-const alarms = computed(() => smartEventAlarms(props.event, range.value))
 const keyEvents = computed(() => events.value.filter(node => node.core && node.kind !== 'clue' && !isOutside(node)))
-function alarmPoint(alarm, event, fixed = false) {
-  const node = nodes.value.find(item => item.id === alarm.id)
-  if (!node || !range.value) return
-  if (fixed && !alarm.outside && (node.at < viewRange.value.start || node.at > viewRange.value.end)) zoomChoice.value = null
-  const point = { at: node.at, lead: node, nodes: [node], groupId: `alarm:${node.id}`, y: 0 }
-  if (fixed) pin(point, event.currentTarget)
-  else preview(point)
-}
 // 节点图标：单色线性 SVG（currentColor 描边），形状随 icon 键取自 SMART_EVENT_ICON_PATHS，
 // 颜色随节点类型的 data-kind 配色走（图例、节点、浮窗共用同一套形状）
 const NodeIcon = props => h('svg', {
@@ -344,8 +340,38 @@ const nodeDetail = node => {
   if (node.kind === 'environment') return [node.source, node.description, node.status].filter(Boolean).join(' · ')
   if (node.kind === 'compliance') return [node.orderType, node.orderStatus, node.who].filter(Boolean).join(' · ')
   if (node.kind === 'door') return [node.doorName, node.eventType].filter(Boolean).join(' · ')
+  if (node.kind === 'video') return [node.cameraIndexCode, node.processResult, node.processUserName].filter(Boolean).join(' · ')
   if (node.kind === 'operation') return [node.summary, node.who].filter(Boolean).join(' · ')
   return ''
+}
+const videoImageUrlOf = node => videoImages.value[node.id] || ''
+const videoImageFailed = node => Boolean(videoImageErrors.value[node.id])
+async function loadVideoImage(node) {
+  const eventId = props.event?.event_id
+  if (!node || node.kind !== 'video' || !eventId || node.alarmId === undefined || node.alarmId === null) return
+  if (videoImages.value[node.id] || videoImagePending.value[node.id] || videoImageErrors.value[node.id]) return
+  videoImagePending.value = { ...videoImagePending.value, [node.id]: true }
+  try {
+    const query = new URLSearchParams({ alarm_id: String(node.alarmId) })
+    const response = await authFetch(`/api/jiangsu/smart-events/${encodeURIComponent(eventId)}/video-image?${query.toString()}`)
+    if (!response.ok) throw new Error(`image ${response.status}`)
+    const url = URL.createObjectURL(await response.blob())
+    videoObjectUrls.push(url)
+    videoImages.value = { ...videoImages.value, [node.id]: url }
+  } catch {
+    videoImageErrors.value = { ...videoImageErrors.value, [node.id]: true }
+  } finally {
+    videoImagePending.value = { ...videoImagePending.value, [node.id]: false }
+  }
+}
+function clearVideoImages() {
+  videoObjectUrls.forEach(url => {
+    try { URL.revokeObjectURL(url) } catch { /* ignore */ }
+  })
+  videoObjectUrls = []
+  videoImages.value = {}
+  videoImageErrors.value = {}
+  videoImagePending.value = {}
 }
 const allReadings = computed(() => {
   const point = current.value
@@ -480,6 +506,11 @@ function pinCurrentHour() {
   pin(current.value, stage.value)
 }
 function dismiss(event) {
+  if (previewImageUrl.value) {
+    previewImageUrl.value = ''
+    event?.stopPropagation?.()
+    return
+  }
   if (!current.value) return
   dismissedPoint = pointKey(current.value)
   closeEvidence(pinned.value)
@@ -506,11 +537,22 @@ onMounted(() => {
 })
 watch([showPeers, showRest, weatherChoice, showEvents, zoomChoice], clearPreview, { deep: true })
 watch([range, window], clearPreview)
+watch(() => props.event?.event_id, () => {
+  clearVideoImages()
+  previewImageUrl.value = ''
+})
+watch([current, pinned], () => {
+  if (!pinned.value || !current.value) return
+  popupEvents.value.forEach(node => {
+    if (node.kind === 'video' && node.imageAvailable) loadVideoImage(node)
+  })
+})
 onBeforeUnmount(() => {
   document.removeEventListener('keydown', dismissHoverOutside)
   clearInterval(clockTimer)
   observer?.disconnect()
   cancelClose()
+  clearVideoImages()
 })
 </script>
 
@@ -592,15 +634,6 @@ button.is-marked { outline: 3px solid #d97706; outline-offset: 2px; }
   cursor: pointer;
 }
 .sev-timeline :deep(.sev-event-icon) { width: 15px; height: 15px; flex: none; vertical-align: -2px; }
-.sev-alarms { padding: 8px 12px; border-bottom: 1px solid var(--border-2); font-size: 13px; min-height: 0; overflow: auto; max-height: 30%; }
-.sev-alarms strong, .sev-alarm-list time { color: #995000; font-weight: 600; }
-.sev-alarm-list { margin-top: 4px; max-height: 144px; overflow: auto; }
-.sev-alarm-list button { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 12px; width: 100%; padding: 6px; border: none; background: transparent; color: inherit; text-align: left; font: inherit; line-height: 1.55; cursor: pointer; opacity: 1; }
-.sev-alarm-list button:disabled { cursor: text; user-select: text; }
-.sev-alarm-list button:enabled:hover, .sev-alarm-list button.is-active { background: #fff6e5; }
-.sev-alarm-list span { overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
-.sev-alarm-list span:last-child { flex: 1 1 240px; white-space: pre-wrap; }
-.sev-alarm-list small, .sev-alarm-list b { color: var(--text-3); font-size: 11px; margin-inline: 4px 8px; }
 .sev-events .sev-event-legend { flex-wrap: wrap; max-height: 84px; overflow: auto; font-size: 12px; }
 .sev-node-legend strong { color: var(--text-1); }
 .sev-event-legend .sev-node-legend-item { white-space: normal; overflow-wrap: anywhere; text-align: left; }
@@ -618,6 +651,7 @@ button.is-marked { outline: 3px solid #d97706; outline-offset: 2px; }
 .sev-event[data-kind="qc"] { color: #0c7668; border-color: #a9d8cf; background: #ecf7f4; }
 .sev-event[data-kind="compliance"] { color: #725bb5; border-color: #cfc3ea; background: #f4f0fc; }
 .sev-event[data-kind="door"] { color: #4b6478; border-color: #c3d0dc; background: #f0f4f8; }
+.sev-event[data-kind="video"] { color: #6b3fa0; border-color: #d3c1ea; background: #f7f2fd; }
 .sev-event[data-kind="dispatch"], .sev-event[data-kind="platform"] { color: #2c649c; border-color: #a9c6e3; background: #eef6ff; }
 .sev-event[data-kind="feedback"] { color: #aa6a1e; border-color: #e8cda1; background: #fdf6ea; }
 .sev-event[data-kind="closed"] { color: #4b6478; border-color: #c3d0dc; background: #f0f4f8; }
@@ -650,6 +684,11 @@ button.is-marked { outline: 3px solid #d97706; outline-offset: 2px; }
 .sev-popup-event { margin: 5px 0 0; overflow-wrap: anywhere; }
 .sev-popup-event small { margin-left: 5px; color: var(--text-3); }
 .sev-popup-note { display: block; margin: 4px 0; color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.sev-video-evidence { margin: 6px 0 4px; }
+.sev-video-evidence img { display: block; max-width: 100%; max-height: 220px; border: 1px solid var(--border-2); border-radius: 6px; background: #0e1726; object-fit: contain; cursor: zoom-in; }
+.sev-image-preview { position: fixed; inset: 0; z-index: 60; display: flex; align-items: center; justify-content: center; background: rgba(0, 0, 0, 0.6); }
+.sev-image-preview img { max-width: 90vw; max-height: 90vh; border-radius: 8px; box-shadow: 0 8px 24px rgba(31, 42, 68, 0.16); }
+.sev-image-close { position: fixed; top: 24px; right: 32px; border: 0; background: transparent; color: #fff; cursor: pointer; font-size: 32px; line-height: 1; }
 .sev-popup-ai { margin: 4px 0 0; color: var(--text-2); }
 .sev-popup-ai.is-full { white-space: pre-wrap; overflow-wrap: anywhere; }
 .sev-ai-tag { display: inline-block; margin-right: 6px; padding: 1px 5px; border-radius: 3px; background: #e8f1fb; color: #2b5f9e; font-size: 10px; vertical-align: 1px; }

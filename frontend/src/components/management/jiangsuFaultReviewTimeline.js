@@ -315,7 +315,71 @@ const PROCESS_MILESTONES = [
   /复测|恢复|复核|办结|完结/,
 ]
 
-export function faultReviewEvents(nodes, workOrder = {}, alarms = []) {
+function firstText(row, keys) {
+  for (const key of keys) {
+    const value = row?.[key]
+    if (value !== undefined && value !== null && String(value).trim()) return String(value).trim()
+  }
+  return ''
+}
+
+function clampText(text, limit) {
+  const value = String(text || '').trim()
+  return value.length > limit ? `${value.slice(0, limit - 1)}…` : value
+}
+
+// 门禁记录：人员进出站房的物理事实，研判运维人员是否进站的关键证据（姓名来自门禁记录）。
+export function faultDoorNodes(doorData) {
+  const rows = Array.isArray(doorData?.list) ? doorData.list : (Array.isArray(doorData) ? doorData : [])
+  const nodes = []
+  rows.forEach((row, index) => {
+    if (!row || typeof row !== 'object') return
+    const at = toTime(row.eventTime) ?? toTime(row.EventTime) ?? toTime(row.Event_Time)
+      ?? toTime(row.swipeTime) ?? toTime(row.openTime) ?? toTime(row.time)
+    if (at === null) return
+    const person = firstText(row, ['personName', 'PersonName', 'employeeName', 'staffName', 'name', 'Name'])
+    const direction = firstText(row, ['direction', 'Direction'])
+    const eventType = firstText(row, ['eventType', 'EventType', 'eventName', 'EventName', 'accessType', 'openType'])
+    const doorName = firstText(row, ['doorName', 'DoorName', 'deviceName', 'channelName', 'readerName', 'pointName'])
+    nodes.push({
+      id: `door:${row.eventId || row.event_id || index}`,
+      kind: 'door', origin: 'system', at, start: at, core: true, tone: 'process',
+      title: [person || '门禁记录', direction || eventType].filter(Boolean).join(' '),
+      doorName, eventType, personName: person, who: person,
+    })
+  })
+  return nodes
+}
+
+// 安防告警：源库 VDO_Alarm 的人脸抓拍/行为分析记录，带抓拍图片（image_path 或按 alarm_id 现取）。
+export function faultVideoNodes(videoData) {
+  const rows = Array.isArray(videoData?.list) ? videoData.list : (Array.isArray(videoData) ? videoData : [])
+  const nodes = []
+  rows.forEach((row, index) => {
+    if (!row || typeof row !== 'object') return
+    const at = toTime(row.captured_at) ?? toTime(row.alarm_time) ?? toTime(row.time)
+    if (at === null) return
+    const eventType = String(row.event_type || '').trim()
+    const eventTypeLabel = String(row.event_type_label || eventType || '安防告警').trim()
+    const cameraName = String(row.camera_name || '').trim()
+    const alarmId = row.alarm_id ?? row.id ?? index
+    nodes.push({
+      id: `video:${alarmId}`,
+      kind: 'video', origin: 'system', at, start: at, core: true, tone: 'clue',
+      title: clampText([eventTypeLabel, cameraName].filter(Boolean).join(' · ') || '安防告警', 48),
+      eventType, eventTypeLabel, cameraName,
+      cameraIndexCode: String(row.camera_index_code || '').trim(),
+      alarmId,
+      imagePath: String(row.image_path || '').trim(),
+      imageAvailable: row.image_available === true || Boolean(row.image_path),
+      processResult: String(row.process_result || '').trim(),
+      processUserName: String(row.process_user_name || '').trim(),
+    })
+  })
+  return nodes
+}
+
+export function faultReviewEvents(nodes, workOrder = {}, alarms = [], sources = {}) {
   const source = { ...workOrder.order, ...workOrder.wo }
   const records = nodes.filter(node => node.kind !== 'disposition').map(node => ({
     ...node, at: node.at ?? node.start, core: node.kind === 'qc' && node.outcome === 'fail',
@@ -362,6 +426,8 @@ export function faultReviewEvents(nodes, workOrder = {}, alarms = []) {
     seen.add(key)
     records.push({ id: `alarm:${index}`, kind: 'alarm', title, at, start: at, core: false })
   }
+  // 门禁/安防告警是运维人员是否实际进站的关键证据，默认显示在事件带上
+  records.push(...faultDoorNodes(sources.door), ...faultVideoNodes(sources.video))
   return records.sort((left, right) => left.at - right.at)
 }
 
@@ -389,29 +455,31 @@ export const faultHourAt = time => Math.floor(time / HOUR) * HOUR
 // 两路信号，结构化优先，都是确定性挂载：
 //
 // 1. 结构化（输出契约的「事件脉络」节）：LLM 为每个脉络节点写一条解读，key 固定为
-//    event_<节点>[@<该节点的时刻>]（fault 故障开始 / created 工单创建 / fix_start 处置开始 /
-//    fix_end 处置结束 / recovered 数据恢复 / retest 复核确认 / closed 平台办结）。同 key 只能
+//    event_<节点>[@<该节点的时刻>]（fault 故障开始 / created 工单创建 / fix_start 运维填报开始 /
+//    fix_end 运维填报结束 / recovered 数据恢复 / retest 复核确认 / closed 平台办结）。同 key 只能
 //    一条（后端把带 key 的字段当结果字段，重复即校验失败）；时刻与既有工单节点一致时合并挂载，
 //    工单记录里没有的节点按时刻合成新节点，与下方曲线共用同一横轴。
-// 2. 文本兜底（存量包没有这一节）：字段名先得认出是哪一步的描述（建单 / 处置 / 恢复复测），
+// 2. 文本兜底（存量包没有这一节）：字段名先得认出是哪一步的描述（建单 / 运维填报 / 恢复复测），
 //    该步只有一个节点时直接挂；有多个同类节点时用值内时间消歧，分不清就不挂。值里全是
 //    时间的数据事实（异常时段、剔除范围）不参与——宁缺毋错。
 //
 // 挂不上节点的留在 rest，由「AI 解读」弹窗兜底展示，不丢内容。
 
 const NARRATIVE_EVENT = /^event_(fault|created|fix|fix_start|fix_end|recovered|retest|closed)(?:@(.+))?$/
-// 工单记录里没有的节点（故障开始/数据恢复取自监测数据判定、处置开始取自记录开始时刻）由前端
+// 工单记录里没有的节点（故障开始/数据恢复取自监测数据判定、运维填报开始取自记录开始时刻）由前端
 // 按给定时刻合成，与曲线共用同一横轴；其余节点是工单流转记录，时刻合并挂载
+// 平台「故障处理」流转记录是运维填报记录（processSdtTime/processEdtTime 是填报开始/完成时刻，
+// 不代表实际到场或维修开始），节点名称统一显示为运维填报。
 const NARRATIVE_CHAIN_TITLES = {
-  fault: '故障开始', created: '创建工单', fix: '故障处理', fix_start: '故障处理开始',
-  fix_end: '故障处理结束', recovered: '数据恢复', retest: '运维审核', closed: '省中心审核',
+  fault: '故障开始', created: '创建工单', fix: '运维填报', fix_start: '运维填报开始',
+  fix_end: '运维填报结束', recovered: '数据恢复', retest: '运维审核', closed: '省中心审核',
 }
 const NARRATIVE_TIME = /(?:(20\d{2})[-/年])?(?:(\d{1,2})[-/月](\d{1,2})[日]?)?\s*(\d{1,2}):(\d{2})(?::(\d{2}))?/g
 // 字段名 → 阶段。多个里程碑词都出现时取最后出现的（"处置后恢复"归恢复复测）。
 // 建单一类包含工单因何而来（异常表现、申报现象、工单标题）
 const NARRATIVE_FIELD_STAGES = [
   { key: 'created', pattern: /创建时间|建单时间|报修时间|派单时间|下单时间|时间线|流程节点|关键时间|流转|工单标题|工单描述|异常表现|故障现象|异常现象|申报现象|申报内容|工单申报/ },
-  { key: 'fix', pattern: /处置|维修|维护|抢修|检修|接单|处理|现场(检查|核查)/ },
+  { key: 'fix', pattern: /处置|维修|维护|抢修|检修|接单|处理|填报|现场(检查|核查)/ },
   { key: 'retest', pattern: /恢复|复测|复核/ },
   { key: 'closed', pattern: /办结|完结|关闭工单/ },
 ]
@@ -422,7 +490,7 @@ const NARRATIVE_TOPICAL = /标识|边界|剔除|保留|对比|气象|缺口|结�
 // 节标题只有在整节只讲这一步时才外推到字段名认不出的字段（"处置""恢复验证"）；
 // "处置与恢复""故障事实与处置"这类复合标题不外推
 const NARRATIVE_TITLE_STAGES = [
-  { key: 'fix', pattern: /^(?:故障|现场|运维)?(?:处置|处理|维修|维护|抢修|检修)(?:过程|记录|经过|动作|情况|说明|内容|措施|结果|时间)?$/ },
+  { key: 'fix', pattern: /^(?:故障|现场|运维)?(?:处置|处理|维修|维护|抢修|检修|填报)(?:过程|记录|经过|动作|情况|说明|内容|措施|结果|时间)?$/ },
   { key: 'retest', pattern: /^(?:数据|故障)?(?:恢复|复测|复核)(?:过程|记录|经过|验证|情况|结果|表现|时间|时点)?$/ },
 ]
 const NARRATIVE_TOLERANCE = 2 * HOUR
@@ -529,7 +597,7 @@ export function faultNarrativeByNode(sections = [], events = []) {
   if (live.some(section => section.fields.some(field => NARRATIVE_EVENT.test(narrativeKey(field))))) {
     // 结构化事件脉络：key 里带时刻的按时刻落位——同一时刻（抄写变体误差内）已有节点直接挂
     // （节点位置仍以工单记录为准）；该阶段有既有节点时挂容差内最近的；工单记录里没有的节点
-    // （故障开始、处置开始…）按给定时刻合成新节点，与曲线同一横轴。其余区块整体留在 rest
+    // （故障开始、运维填报开始…）按给定时刻合成新节点，与曲线同一横轴。其余区块整体留在 rest
     const chainNodes = []
     for (const section of live) {
       for (const field of section.fields) {
@@ -540,7 +608,9 @@ export function faultNarrativeByNode(sections = [], events = []) {
         if (time) {
           // 同时刻常有 core 固定节点与非 core 流转记录并存（如 工单创建+创建工单）：优先挂
           // core——默认显示的节点上，解读才看得见
-          const sameMoment = events.map(node => ({ node, delta: narrativeDelta(time, node.at) }))
+          const sameMoment = events
+            .filter(node => node.kind !== 'door' && node.kind !== 'video')
+            .map(node => ({ node, delta: narrativeDelta(time, node.at) }))
             .sort((left, right) => (left.node.core ? 0 : 1) - (right.node.core ? 0 : 1) || left.delta - right.delta)[0]
           if (sameMoment && sameMoment.delta <= NARRATIVE_SAME_MOMENT) {
             attach(sameMoment.node, text)
@@ -603,8 +673,8 @@ export function faultNodeIcon(node = {}) {
   const id = String(node.id || '')
   const title = String(node.title || '')
   if (id.startsWith('chain:fault:')) return { kind: 'fault', icon: '⚡', label: '故障开始' }
-  if (id.startsWith('chain:fix_start:')) return { kind: 'fix-start', icon: '🔧', label: '处置开始' }
-  if (id.startsWith('chain:fix_end:')) return { kind: 'fix-end', icon: '✔', label: '处置结束' }
+  if (id.startsWith('chain:fix_start:')) return { kind: 'fix-start', icon: '🔧', label: '运维填报开始' }
+  if (id.startsWith('chain:fix_end:')) return { kind: 'fix-end', icon: '✔', label: '运维填报结束' }
   if (id.startsWith('chain:recovered:')) return { kind: 'recovered', icon: '📈', label: '数据恢复' }
   if (node.kind === 'qc') {
     return node.outcome === 'fail'
@@ -612,21 +682,25 @@ export function faultNodeIcon(node = {}) {
       : { kind: 'qc', icon: '✓', label: '质控合格' }
   }
   if (node.kind === 'alarm') return { kind: 'alarm', icon: '⚠', label: '站房/设备告警' }
+  if (node.kind === 'door') return { kind: 'door', icon: '🚪', label: '门禁记录' }
+  if (node.kind === 'video') return { kind: 'video', icon: '📷', label: '安防告警' }
   if (id === 'closed' || /办结|完结/.test(title)) return { kind: 'closed', icon: '🏁', label: '省中心审核' }
   if (id === 'created' || /创建|建单/.test(title)) return { kind: 'created', icon: '📄', label: '创建工单' }
   if (/复测|恢复|复核/.test(title)) return { kind: 'retest', icon: '🔍', label: '运维审核' }
-  return { kind: 'fix', icon: '🛠', label: '故障处理记录' }
+  return { kind: 'fix', icon: '🛠', label: '运维填报' }
 }
 
 // 事件带标题行的图例：脉络节点的图标与简称（与工单流程的节点定义一致；告警/质控在「更多事件」里，不占这行）
 export const FAULT_NODE_LEGEND = [
   { kind: 'fault', icon: '⚡', short: '故障开始' },
   { kind: 'created', icon: '📄', short: '创建工单' },
-  { kind: 'fix-start', icon: '🔧', short: '处置开始' },
-  { kind: 'fix-end', icon: '✔', short: '处置结束' },
+  { kind: 'fix-start', icon: '🔧', short: '运维填报开始' },
+  { kind: 'fix-end', icon: '✔', short: '运维填报结束' },
   { kind: 'recovered', icon: '📈', short: '数据恢复' },
   { kind: 'retest', icon: '🔍', short: '运维审核' },
   { kind: 'closed', icon: '🏁', short: '省中心审核' },
+  { kind: 'door', icon: '🚪', short: '门禁记录' },
+  { kind: 'video', icon: '📷', short: '安防告警' },
 ]
 
 // 默认聚焦视野：故障开始 → 数据恢复。没有明确故障开始时（如质控跨度不合格单），从第一个

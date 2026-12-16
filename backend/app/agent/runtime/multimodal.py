@@ -163,6 +163,8 @@ def _cached_inline_image(
     13 张图重复编码），缓存避免每轮重新解码大图。
     """
     data = Path(path).read_bytes()
+    if not data:
+        return None
     data, media_type = _downscale_image(data, media_type)
     if len(data) > MAX_INLINE_IMAGE_BYTES:
         return None

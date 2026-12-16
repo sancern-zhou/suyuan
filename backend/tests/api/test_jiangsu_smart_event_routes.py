@@ -10,6 +10,23 @@ def test_smart_event_router_is_registered():
     assert any(spec.module == "app.api.jiangsu_smart_event_routes" for spec in ROUTER_REGISTRY)
 
 
+def test_video_image_helpers_pick_rows_from_evidence_package_and_legacy():
+    from app.api.jiangsu_smart_event_routes import _pick_video_image_row, _video_image_rows
+
+    event = {"evidence_package": {"sources": {"video": {"data": [
+        {"alarm_id": 5, "image_path": "backend/data/p5.jpg", "image_available": True},
+        {"alarm_id": 6, "image_available": True},
+    ]}}}}
+    rows = _video_image_rows(event)
+    assert [row["alarm_id"] for row in rows] == [5, 6]
+    assert _pick_video_image_row(rows, index=0, alarm_id=None)["alarm_id"] == 5
+    assert _pick_video_image_row(rows, index=0, alarm_id="6")["alarm_id"] == 6
+    assert _pick_video_image_row(rows, index=5, alarm_id=None) is None
+    legacy = {"evidence": {"video": {"metadata": {"image_path": "legacy.png"}}}}
+    assert _video_image_rows(legacy)[0]["image_path"] == "legacy.png"
+    assert _video_image_rows({"evidence": {"video": [{"image_path": "a.png"}]}})[0]["image_path"] == "a.png"
+
+
 def test_smart_event_router_exposes_workbench_queue_and_detail_routes():
     from app.api.jiangsu_smart_event_routes import router
 

@@ -1,0 +1,11 @@
+id: jiangsu_ops_records
+name: 江苏运维记录
+version: 1
+risk: read
+default_enabled: true
+description: 查询江苏运维记录明细：故障工单清单与详单、自动巡检任务、质控执行与曲线、站房动环供电历史；只读明细取数，审核结论与工单流转走专业路径。
+tools:
+  # 低于存根豁免线的明细下钻小工具常驻；批量清单与历史序列按需取契约。
+  resident: [jiangsu_fetch_fault_work_order_detail, jiangsu_fetch_qc_task_status, jiangsu_fetch_qc_run_logs]
+  deferred: [jiangsu_fetch_fault_work_orders, jiangsu_fetch_auto_inspection, jiangsu_fetch_qc_task_history, jiangsu_fetch_qc_monitoring_curve, jiangsu_fetch_station_environment_history]
+skills: [jiangsu-ops-data-answers]

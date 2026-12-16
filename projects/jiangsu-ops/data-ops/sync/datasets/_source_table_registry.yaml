@@ -1624,6 +1624,10 @@ tables:
     note: 规则项当前值供源库直查及固定审核源查询；本地副本继续保留SCD2与既有契约。
     local_consumers:
     - ops_audit_review
+  vdo_alarm:
+    policy: source_only
+    category: video_security_alarm
+    note: 视频安防告警原始事实（人脸抓拍 FaceStrange、行为分析 BehavioralAnalysis），只直查不同步。城市/区县/站点名称/运维单位/设备名称不在本表：站点按 StationCode/UniqueCode 关联站点维度，运维单位按运维关系图解析，设备名称需另查设备台账（含敏感凭据列，未暴露给自由SQL）；AlarmEndTime 全空，ProcessResult/ProcessUserName 仅 107/691713 行有值；ImageUrl 含临时签名且可能存错误文本，人脸图片属敏感信息；查询必须按 AlarmTime 或 StationCode 过滤，禁止整表扫描/SELECT *。
   wfl_workflow:
     policy: local_dimension
     category: shared_dimension_or_scd2

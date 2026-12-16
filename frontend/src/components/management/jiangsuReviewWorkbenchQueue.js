@@ -318,12 +318,36 @@ async function runSmartEventDispatch(item, values) {
   await dispatchJiangsuSmartEventOrder(item.subjectId, {
     order_type: values.order_type,
     urgency_type: values.urgency_type,
-    // 下发方式与指派人员沿用系统预填（与研判中心派单弹窗的默认项一致），队列表单不单独让填
+    // 下发方式与指派人员沿用系统预填（可由智能体修改待派发草稿）；队列表单不单独让填
     issued_types: draft.issued_types?.length ? draft.issued_types : ['App'],
     assignee: draft.assignee || '运维处置人员',
     title: values.title,
     description: values.description
   })
+}
+
+// 派单表单打开时记下当前待派发草稿；提交前若智能体或队列刷新改过草稿/可派单状态，
+// 阻断旧预填提交，保留用户输入并要求重新打开核对。
+function dispatchDraftSignature(row) {
+  return JSON.stringify({
+    draft: row?.dispatch_draft || null,
+    updated_at: row?.dispatch_draft_updated_at || null,
+  })
+}
+function dispatchDraftToken(item) {
+  return dispatchDraftSignature(item?.row)
+}
+function dispatchDraftBlocked(item, token, currentItem) {
+  if (!currentItem || currentItem.subjectId !== item?.subjectId) {
+    return '当前事件已不在队列或状态无法核实，请刷新队列后重试。'
+  }
+  if (currentItem.row?.actions?.dispatch !== true) {
+    return '当前事件已不可派单，请刷新队列后查看。'
+  }
+  if (dispatchDraftSignature(currentItem.row) !== token) {
+    return '待派发工单草稿已更新，请关闭后重新打开派单表单确认。'
+  }
+  return ''
 }
 
 // 归档即审核记录的「确认归档」：确认对象是队列行上展示的审核版本，版本已被更新时后端拒绝。
@@ -357,6 +381,8 @@ export const SMART_EVENT_ROW_ACTIONS = Object.freeze([
     when: item => item.row.actions?.dispatch === true,
     submitLabel: '提交派单',
     success: '派单已提交，事件进入待反馈',
+    draftToken: dispatchDraftToken,
+    draftBlocked: dispatchDraftBlocked,
     fields: [
       { key: 'order_type', type: 'select', label: '报警类型', options: item => item.orderTypes, value: item => item.row.dispatch_draft?.order_type },
       { key: 'urgency_type', type: 'select', label: '紧急程度', options: SMART_EVENT_URGENCY_OPTIONS, value: item => item.row.dispatch_draft?.urgency_type },

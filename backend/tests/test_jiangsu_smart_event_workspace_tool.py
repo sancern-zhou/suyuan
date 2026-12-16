@@ -266,6 +266,59 @@ async def test_tool_adapter_uses_runtime_context_and_returns_current_event_only(
 
 
 @pytest.mark.asyncio
+async def test_query_current_event_exposes_left_panel_work_order_view(workbench_context, monkeypatch):
+    from types import SimpleNamespace
+
+    event = {
+        "event_id": "evt-1", "review_id": "review-evt-1", "event_status": "待复核",
+        "event_name": "示例站智能事件", "site_name": "示例站", "event_type": "数据异常",
+        "event_start_time": "2026-12-10T08:00:00+08:00", "event_end_time": "2026-12-10T09:00:00+08:00",
+        "ai_event_type": "疑似仪器故障", "ai_data_impact": "数据无效",
+        "alarm_content": "原始告警", "clue_tags": [{"tag_display_text": "疑似仪器故障"}],
+        "dispatch_draft_override": {"title": "人工偏好标题"},
+        "operation_records": [{
+            "operation_id": "op:feedback", "action": "event_feedback", "summary": "收到平台工单反馈",
+            "actor": {"username": "system"}, "created_at": "2026-12-10T10:00:00+08:00",
+            "details": {"source": "platform_sync", "feedback": "现场已处置", "attachments": ["现场.jpg"]},
+        }],
+    }
+
+    class _Service:
+        async def get_event(self, event_id):
+            assert event_id == "evt-1"
+            return event
+
+    review = {
+        "review_id": "review-evt-1", "version": 2,
+        "human_decision": {"action": "reject", "comment": "补证", "actor": {"username": "审核员"}},
+    }
+    monkeypatch.setattr(smart_event_workspace, "JiangsuSmartEventService", lambda: _Service())
+    monkeypatch.setattr(
+        "app.services.task_review.load_reviews",
+        lambda review_ids, columns=None: {review["review_id"]: review},
+    )
+    context = SimpleNamespace(
+        runtime_mode="jiangsu_smart_event_chat",
+        runtime_metadata={"work_item": {"subject_id": "evt-1"}},
+    )
+    result = await JiangsuSmartEventWorkspaceTool().execute(
+        command="query_current_event", context=context, runtime_mode="jiangsu_smart_event_chat",
+    )
+
+    assert result["success"] is True
+    data = result["data"]
+    assert data["event"]["ai_event_type"] == "疑似仪器故障"
+    assert data["event"]["ai_data_impact"] == "数据无效"
+    work_order = data["work_order"]
+    assert work_order["dispatched"] is False
+    assert work_order["pending_dispatch"]["title"] == "人工偏好标题"
+    assert work_order["pending_dispatch_editable"] is True
+    assert work_order["flow_records"][0]["action_label"] == "平台工单反馈"
+    assert work_order["flow_records"][0]["feedback"] == "现场已处置"
+    assert work_order["human_decision"]["action_label"] == "退回重研"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("work_item, event_id", [({}, None), ({"subject_id": "evt-1"}, "evt-2")])
 async def test_current_event_query_rejects_unbound_or_different_event(work_item, event_id, workbench_context, monkeypatch):
     workbench_context.runtime_metadata["work_item"] = work_item

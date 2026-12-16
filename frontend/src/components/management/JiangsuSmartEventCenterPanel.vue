@@ -319,12 +319,12 @@
                     <template v-if="section.key === 'video'">
                       <div v-if="videoEvidenceRows(section).length" class="video-evidence-grid">
                         <figure v-for="item in videoEvidenceRows(section)" :key="item.index" class="video-evidence-card">
-                          <img v-if="item.path && videoImageUrls[item.index]" :src="videoImageUrls[item.index]" :alt="`${item.row.title || '视频'}截图`" loading="lazy" @click="previewImageUrl = videoImageUrls[item.index]">
+                          <img v-if="item.hasImage && videoImageUrls[item.index]" :src="videoImageUrls[item.index]" :alt="`${item.row.title || item.row.event_type_label || '安防告警'}截图`" loading="lazy" @click="previewImageUrl = videoImageUrls[item.index]">
                           <div v-else class="video-evidence-missing">暂无可预览图片</div>
-                          <figcaption><strong>{{ item.row.title || '视频线索' }}</strong><span>{{ formatTime(item.row.time) }}</span></figcaption>
+                          <figcaption><strong>{{ item.row.title || item.row.event_type_label || item.row.event_type || '安防告警' }}<template v-if="item.row.camera_name"> · {{ item.row.camera_name }}</template></strong><span>{{ formatTime(item.row.captured_at || item.row.time) }}</span></figcaption>
                         </figure>
                       </div>
-                      <p v-else class="source-empty">暂无视频监控记录</p>
+                      <p v-else class="source-empty">暂无安防告警记录</p>
                     </template>
                     <template v-else-if="section.key === 'comparison'">
                       <div class="comparison-overview">
@@ -801,7 +801,7 @@ const hiddenTagCount = event => {
 const expandTags = id => { expandedTagIds.value = new Set(expandedTagIds.value).add(String(id)) }
 const detailTagChips = computed(() => tagChips(selectedEvent.value))
 const evidenceSourceEntries = computed(() => {
-  const labels = { monitoring: '本站监测数据', station_alarm: '站房设备报警', acquisition_alarm: '数采报警', environment: '动力环境历史', qc_history: '质控操作记录', compliance: '运维工单检索', comparison: '片区小时对比', weather: '气象时序数据', instrument_status: '仪器状态', door: '门禁记录', video: '视频监控记录' }
+  const labels = { monitoring: '本站监测数据', station_alarm: '站房设备报警', acquisition_alarm: '数采报警', environment: '动力环境历史', qc_history: '质控操作记录', compliance: '运维工单检索', comparison: '片区小时对比', weather: '气象时序数据', instrument_status: '仪器状态', door: '门禁记录', video: '安防告警记录' }
   const packageData = selectedEvent.value?.evidence_package || {}
   // 平台告警源已下线，存量旧证据包中的该源不再展示。
   // 本站小时监测数据仍保留在证据包中供研判和气象联动使用，界面统一在片区对比中呈现。
@@ -945,17 +945,34 @@ const videoEvidenceRows = section => {
       const candidate = String(item?.path || '')
       return path && candidate === String(path)
     })
-    return { row, index, path, evidenceIndex }
-  }).filter(item => item.path)
+    return { row, index, path, evidenceIndex, hasImage: Boolean(path || row?.image_available) }
+  }).filter(item => item.hasImage)
 }
 const reviewEvidenceUrl = evidenceIndex => evidenceIndex >= 0 && selectedEvent.value?.review_id
   ? `/api/task-reviews/${encodeURIComponent(selectedEvent.value.review_id)}/evidence/${evidenceIndex}` : ''
 const videoEvidenceUrl = item => item?.path && selectedEvent.value?.event_id
   ? `/api/jiangsu/smart-events/${encodeURIComponent(selectedEvent.value.event_id)}/video-image` : ''
 const loadVideoImages = async eventId => {
+  Object.values(videoImageUrls.value).forEach(url => {
+    try { URL.revokeObjectURL(url) } catch { /* ignore */ }
+  })
   videoImageUrls.value = {}
-  const response = await authFetch(`/api/jiangsu/smart-events/${encodeURIComponent(eventId)}/video-image`)
-  if (response.ok) videoImageUrls.value = { 0: URL.createObjectURL(await response.blob()) }
+  const source = selectedEvent.value?.evidence_package?.sources?.video
+  // 证据目录一次最多预取 24 张（优先已缓存 image_path 的记录），其余记录仍列在列表中
+  const items = videoEvidenceRows({ key: 'video', value: source })
+    .sort((left, right) => Number(Boolean(right.path)) - Number(Boolean(left.path)))
+    .slice(0, 24)
+  await Promise.all(items.map(async item => {
+    const alarmId = item.row?.alarm_id ?? item.row?.id
+    const query = alarmId !== undefined && alarmId !== null
+      ? `?alarm_id=${encodeURIComponent(String(alarmId))}` : `?index=${item.index}`
+    try {
+      const response = await authFetch(`/api/jiangsu/smart-events/${encodeURIComponent(eventId)}/video-image${query}`)
+      if (!response.ok) return
+      const url = URL.createObjectURL(await response.blob())
+      videoImageUrls.value = { ...videoImageUrls.value, [item.index]: url }
+    } catch { /* 单张图片失败不影响其余记录 */ }
+  }))
 }
 const normalizeQcRow = row => ({
   ...row,

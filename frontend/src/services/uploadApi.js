@@ -84,6 +84,13 @@ export function getFileUrl(fileId) {
  * @returns {Object} 验证结果 {valid: boolean, message: string, category: string}
  */
 export function validateFile(file) {
+  if (!file || !Number.isFinite(file.size) || file.size <= 0) {
+    return {
+      valid: false,
+      message: '文件内容为空，请重新截图、复制或选择文件后再上传'
+    };
+  }
+
   const maxSize = {
     image: 5 * 1024 * 1024, // 5MB
     document: 50 * 1024 * 1024, // 50MB
@@ -185,4 +192,47 @@ export function createImagePreview(file) {
     reader.onerror = (e) => reject(e);
     reader.readAsDataURL(file);
   });
+}
+
+/**
+ * 从图片 Data URL 还原独立 File。
+ *
+ * 剪贴板粘贴得到的 File 在部分浏览器里是延迟绑定的（剪贴板释放后可能变空），
+ * 预览阶段已同步读出的 data URL 是稳定快照，用它构造上传用的 File 可以避免上传时变成 0 字节。
+ * 空图片数据返回 null。
+ *
+ * @param {string} dataUrl - FileReader 生成的图片 Data URL
+ * @param {string} filename - 上传文件名
+ * @param {string} fallbackType - Data URL 未带 MIME 时的兜底类型
+ * @returns {File|null}
+ */
+export function imageFileFromDataUrl(dataUrl, filename = 'image.png', fallbackType = 'image/png') {
+  if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:')) return null;
+  const commaIndex = dataUrl.indexOf(',');
+  if (commaIndex < 0) return null;
+  const header = dataUrl.slice(5, commaIndex);
+  const payload = dataUrl.slice(commaIndex + 1);
+  if (!payload) return null;
+
+  const [mimePart, ...flags] = header.split(';');
+  const mimeType = (mimePart || fallbackType || 'image/png').trim() || 'image/png';
+  if (!mimeType.toLowerCase().startsWith('image/')) return null;
+
+  let bytes;
+  try {
+    if (flags.includes('base64')) {
+      const binary = atob(payload);
+      bytes = new Uint8Array(binary.length);
+      for (let index = 0; index < binary.length; index += 1) {
+        bytes[index] = binary.charCodeAt(index);
+      }
+    } else {
+      bytes = new TextEncoder().encode(decodeURIComponent(payload));
+    }
+  } catch {
+    return null;
+  }
+  if (!bytes.length) return null;
+
+  return new File([bytes], filename || 'image.png', { type: mimeType });
 }

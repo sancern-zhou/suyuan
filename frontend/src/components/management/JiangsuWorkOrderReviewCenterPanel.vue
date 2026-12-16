@@ -291,6 +291,8 @@
           :alarms="sourceCache.alarms?.data?.alarm_logs"
           :band-data="sourceCache.band?.data"
           :weather="sourceCache.weather?.data"
+          :door-data="sourceCache.door?.data"
+          :video-data="sourceCache.video?.data"
           :human-decision="humanDecision"
           :narrative="faultNarrative.byNode"
           :chain-nodes="faultNarrative.nodes"
@@ -1008,6 +1010,8 @@ const SECTION_LABELS = {
   alarms: '站房设备告警',
   env_power: '站房动环历史',
   qc: '质控任务清单',
+  door: '门禁记录',
+  video: '安防告警',
 }
 const SOURCE_TABLE_FIELDS = {
   band: 'band',
@@ -1052,6 +1056,10 @@ const operations = computed(() => index.value.operations || [])
 
 function tableRows(key) {
   const data = sourceCache.value[key]?.data || {}
+  if (key === 'door' || key === 'video') {
+    const rows = Array.isArray(data) ? data : (data?.list || [])
+    return Array.isArray(rows) ? rows : []
+  }
   const field = SOURCE_TABLE_FIELDS[key]
   return field ? (data[field] || []) : []
 }
@@ -1471,7 +1479,12 @@ const timelineNodes = computed(() => buildTimelineNodes({
   dataImpacts: judgment.value?.data_impact || [],
 }))
 // 事件脉络的事件带（工单流转/质控/告警；剔除区间已画在图上，faultReviewEvents 自行排除）
-const faultEvents = computed(() => faultReviewEvents(timelineNodes.value, workOrderData.value, sourceCache.value.alarms?.data?.alarm_logs))
+const faultEvents = computed(() => faultReviewEvents(
+  timelineNodes.value,
+  workOrderData.value,
+  sourceCache.value.alarms?.data?.alarm_logs,
+  { door: sourceCache.value.door?.data, video: sourceCache.value.video?.data },
+))
 // AI 梳理（judgment.sections）挂到事件节点上：LLM 给的「事件脉络」结构节按 key 确定性挂载，
 // 没有这一节的存量包按步骤类字段名保守挂；挂不上的留在 rest，由「AI 解读」弹窗兜底展示
 const faultNarrative = computed(() => faultNarrativeByNode(judgment.value?.sections || [], faultEvents.value))

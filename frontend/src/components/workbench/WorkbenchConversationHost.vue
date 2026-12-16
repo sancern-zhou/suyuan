@@ -62,8 +62,21 @@ const itemTitle = computed(() => wb.currentItem?.title || wb.currentItem?.subjec
 const surface = surfaceFor(wb)
 const workItem = computed(() => surfaceContext(toWorkItemContext(props.definition, wb.currentItem), surface.value))
 // Observe each newly appended result, including commands emitted in the same tick.
+function asksWorkbenchRefresh(message) {
+  if (message?.type !== 'tool_result') return false
+  const { result, is_error } = message.data || {}
+  if (is_error || !result?.success) return false
+  const data = result.data && typeof result.data === 'object' ? result.data : {}
+  const command = result.ui_command || data.ui_command
+  if (command?.type !== 'workbench_refresh' || !command.subject) return false
+  return command.subject === wb.currentItem?.subjectId
+}
 watch(() => resolveConversationState(store, conversation.value?.agentMode)?.messages?.at(-1),
-  message => { void deliverSurfaceResult(surface.value, message) }, { flush: 'sync' })
+  message => {
+    void deliverSurfaceResult(surface.value, message)
+    // 场景工具已把修改持久化到当前工作项后可请求刷新队列/详情；只认当前对象，不替代服务端校验。
+    if (asksWorkbenchRefresh(message)) void wb.load({ retainSelection: true })
+  }, { flush: 'sync' })
 // 回执只提交到当前模式的会话；服务端按登记记录校验用户、会话、运行和业务对象。
 watch([surface, () => resolveConversationState(store, conversation.value?.agentMode)?.sessionId],
   ([binding, sessionId]) => {

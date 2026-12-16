@@ -20,8 +20,8 @@ from app.tools.base.tool_interface import LLMTool, ToolCategory
 from app.utils.path_config import format_agent_path
 
 NODE_LABELS = {
-    "fault": "故障开始", "created": "创建工单", "fix_start": "处置开始",
-    "fix_end": "处置结束", "recovered": "数据恢复", "retest": "运维审核", "closed": "省中心审核",
+    "fault": "故障开始", "created": "创建工单", "fix_start": "运维填报开始",
+    "fix_end": "运维填报结束", "recovered": "数据恢复", "retest": "运维审核", "closed": "省中心审核",
 }
 CHINA_TZ = timezone(timedelta(hours=8))
 # 走紧凑提交的定时任务及其提交工具：智能事件研判与故障工单审核。

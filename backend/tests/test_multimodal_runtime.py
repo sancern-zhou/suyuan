@@ -102,3 +102,28 @@ def test_current_turn_image_ref_must_resolve_to_an_existing_file(tmp_path):
 
     with pytest.raises(ValueError, match="current_turn_image_missing"):
         resource_refs_to_runtime_attachments([missing])
+
+
+def test_build_anthropic_user_content_rejects_empty_current_turn_image(tmp_path):
+    empty_path = tmp_path / "empty.png"
+    empty_path.write_bytes(b"")
+
+    with pytest.raises(ValueError, match="native_image_build_failed"):
+        build_anthropic_user_content(
+            "看图",
+            [{
+                "type": "image",
+                "name": "empty.png",
+                "local_path": str(empty_path),
+                "mime_type": "image/png",
+            }],
+        )
+
+
+def test_current_turn_image_ref_must_not_be_empty(tmp_path):
+    empty_path = tmp_path / "empty.png"
+    empty_path.write_bytes(b"")
+    empty = _stored_image_resource("empty-image", str(empty_path))
+
+    with pytest.raises(ValueError, match="current_turn_image_empty: empty-image"):
+        resource_refs_to_runtime_attachments([empty])

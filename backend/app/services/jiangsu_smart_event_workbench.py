@@ -13,9 +13,14 @@ incremental judgment cards.
 from __future__ import annotations
 
 from datetime import date, datetime, time, timedelta
-from typing import Any
+from typing import Any, Mapping
 
-from app.tools.jiangsu.alarm_order_types import platform_order_type_label, resolve_platform_order_type
+from app.tools.jiangsu.alarm_order_types import (
+    ALARM_ORDER_TYPE_LABELS,
+    LEGACY_ORDER_TYPE_LABELS,
+    platform_order_type_label,
+    resolve_platform_order_type,
+)
 
 # 研判任务卡的非终态：平台工单反馈、审核退回或新线索触发的增量研判正在排队或执行
 ACTIVE_CARD_STATUSES = ("待执行", "待调度", "执行中")
@@ -46,6 +51,22 @@ WORKBENCH_REVIEW_COLUMNS = (
 # 派单表单的系统默认值：下发方式与指派人员沿用研判中心派单弹窗的默认项
 DEFAULT_ISSUED_TYPES = ("App",)
 DEFAULT_ASSIGNEE = "运维处置人员"
+# 待派发工单草稿可修改字段；工单提交仍由人工在队列「派单」确认。
+DISPATCH_DRAFT_FIELDS = ("order_type", "urgency_type", "issued_types", "assignee", "title", "description")
+DISPATCH_DRAFT_LIMITS = {"assignee": 120, "title": 240, "description": 120}
+URGENCY_TYPE_LABELS = {"Normal": "一般", "Middle": "中等", "Urgent": "紧急"}
+ISSUED_TYPE_LABELS = {"App": "App 推送", "SMS": "短信", "Mail": "邮件"}
+# 与前端 jiangsuSmartEventTimeline.js 的 OPERATION_ACTION_LABELS 保持同口径（含平台反馈特例）
+FLOW_ACTION_LABELS = {
+    "dispatch_order": "派单处置",
+    "platform_dispatch": "平台工单创建",
+    "platform_order_sync": "平台工单流转",
+    "event_feedback": "事件反馈",
+    "archive_event": "事件归档",
+    "confirm_ai_judgment": "人工确认研判",
+    "save_ai_judgment_draft": "保存确认草稿",
+}
+HUMAN_DECISION_LABELS = {"confirm": "确认归档", "reject": "退回重研"}
 
 
 def states_for_stage(stage: str | None) -> tuple[str, ...] | None:
@@ -134,29 +155,209 @@ def state_label(state: str, status: str, card_status: str | None = None) -> str:
     return status or "待复核"
 
 
+def _normalise_order_type(value: Any) -> str:
+    text = str(value or "").strip()
+    if text in ALARM_ORDER_TYPE_LABELS:
+        return text
+    if text in LEGACY_ORDER_TYPE_LABELS:
+        return LEGACY_ORDER_TYPE_LABELS[text]
+    for code, label in ALARM_ORDER_TYPE_LABELS.items():
+        if text == label:
+            return code
+    choices = "、".join(f"{code}（{label}）" for code, label in ALARM_ORDER_TYPE_LABELS.items())
+    raise ValueError(f"报警类型 {text or '（空）'} 无效；可选值：{choices}。")
+
+
+def _normalise_urgency(value: Any) -> str:
+    text = str(value or "").strip()
+    for code, label in URGENCY_TYPE_LABELS.items():
+        if text == code or text.lower() == code.lower() or text == label:
+            return code
+    choices = "、".join(f"{code}（{label}）" for code, label in URGENCY_TYPE_LABELS.items())
+    raise ValueError(f"紧急程度 {text or '（空）'} 无效；可选值：{choices}。")
+
+
+def _normalise_issued_types(value: Any) -> list[str]:
+    if isinstance(value, str):
+        raw = [value]
+    elif isinstance(value, (list, tuple)):
+        raw = list(value)
+    else:
+        raise ValueError("下发方式须为列表；可选值：App（App 推送）、SMS（短信）、Mail（邮件）。")
+    aliases = {
+        "app": "App", "app 推送": "App", "app推送": "App",
+        "sms": "SMS", "短信": "SMS",
+        "mail": "Mail", "邮件": "Mail",
+    }
+    resolved: list[str] = []
+    for item in raw:
+        text = str(item or "").strip()
+        code = aliases.get(text.casefold()) or aliases.get(text)
+        if not code:
+            raise ValueError(
+                f"下发方式 {text or '（空）'} 无效；可选值：App（App 推送）、SMS（短信）、Mail（邮件）。"
+            )
+        if code not in resolved:
+            resolved.append(code)
+    if not resolved:
+        raise ValueError("下发方式至少保留一项；可选值：App（App 推送）、SMS（短信）、Mail（邮件）。")
+    return resolved
+
+
+def _required_draft_text(value: Any, label: str, limit: int) -> str:
+    text = str(value if value is not None else "").strip()
+    if not text:
+        raise ValueError(f"{label}不能为空。")
+    if len(text) > limit:
+        raise ValueError(f"{label}不能超过 {limit} 字。")
+    return text
+
+
+def normalize_dispatch_draft_patch(patch: Mapping[str, Any] | None) -> dict[str, Any]:
+    """校验并归一待派发工单草稿修改值；只返回本次要覆盖的字段。"""
+    if not isinstance(patch, Mapping):
+        raise ValueError("待派发工单修改内容须为对象。")
+    unknown = set(patch) - set(DISPATCH_DRAFT_FIELDS)
+    if unknown:
+        raise ValueError(
+            f"不支持修改的字段：{'、'.join(sorted(str(item) for item in unknown))}；"
+            f"可修改字段：{'、'.join(DISPATCH_DRAFT_FIELDS)}。"
+        )
+    result: dict[str, Any] = {}
+    if patch.get("order_type") is not None:
+        result["order_type"] = _normalise_order_type(patch["order_type"])
+    if patch.get("urgency_type") is not None:
+        result["urgency_type"] = _normalise_urgency(patch["urgency_type"])
+    if patch.get("issued_types") is not None:
+        result["issued_types"] = _normalise_issued_types(patch["issued_types"])
+    if patch.get("assignee") is not None:
+        result["assignee"] = _required_draft_text(
+            patch["assignee"], "指派人员", DISPATCH_DRAFT_LIMITS["assignee"]
+        )
+    if patch.get("title") is not None:
+        result["title"] = _required_draft_text(patch["title"], "工单标题", DISPATCH_DRAFT_LIMITS["title"])
+    if patch.get("description") is not None:
+        result["description"] = _required_draft_text(
+            patch["description"], "工单内容", DISPATCH_DRAFT_LIMITS["description"]
+        )
+    if not result:
+        raise ValueError(
+            "至少提供一项待派发工单修改内容（报警类型、紧急程度、下发方式、指派人员、工单标题、工单内容）。"
+        )
+    return result
+
+
+def _clip_text(value: Any, limit: int = 1200) -> str:
+    text = str(value or "").strip()
+    if len(text) <= limit:
+        return text
+    return f"{text[:max(0, limit - 1)]}…"
+
+
+def _work_order_narrative(event: Mapping[str, Any], review: Mapping[str, Any] | None) -> dict[str, str]:
+    """取研判叙事中的告警/成因/影响三段；事件结构化字段优先，旧记录回退审核区块。"""
+    values = {"event_alarm": "", "event_cause": "", "event_impact": ""}
+    structured = event.get("ai_structured_judgment")
+    narrative = structured.get("narrative") if isinstance(structured, Mapping) else None
+    if isinstance(narrative, Mapping):
+        for key, aliases in (
+            ("event_alarm", ("event_alarm", "alarm")),
+            ("event_cause", ("event_cause", "cause")),
+            ("event_impact", ("event_impact", "impact")),
+        ):
+            for alias in aliases:
+                value = _clip_text(narrative.get(alias))
+                if value:
+                    values[key] = value
+                    break
+    if isinstance(review, Mapping):
+        for section in review.get("sections") or []:
+            if not isinstance(section, Mapping):
+                continue
+            for field in section.get("fields") or []:
+                if not isinstance(field, Mapping):
+                    continue
+                key = str(field.get("key") or "")
+                if key in values and not values[key]:
+                    values[key] = _clip_text(field.get("value"))
+    return values
+
+
+def _work_order_content(
+    event: Mapping[str, Any],
+    review: Mapping[str, Any] | None,
+    judgment: Mapping[str, Any],
+) -> str:
+    """面向现场运维的工单内容：线索、数据影响、可能原因组成一段话。"""
+    narrative = _work_order_narrative(event, review)
+    if not any(narrative.values()):
+        return ""
+    summary = (
+        str(judgment.get("final_response") or "").strip()
+        or str((review or {}).get("summary") or "").strip()
+        or str(event.get("ai_diagnosis_note") or "").strip()
+    )
+    clue = narrative["event_alarm"] or _clip_text(event.get("primary_clue_tag"))
+    impact = narrative["event_impact"] or _clip_text(event.get("ai_data_impact"))
+    cause = narrative["event_cause"] or _clip_text(summary) or _clip_text(event.get("primary_clue_tag"))
+    parts = []
+    if clue:
+        parts.append(f"线索：{clue}")
+    if impact:
+        parts.append(f"数据影响：{impact}")
+    if cause:
+        parts.append(f"可能原因：{cause}")
+    return _clip_text("；".join(parts) + "。", DISPATCH_DRAFT_LIMITS["description"]) if parts else ""
+
+
 def dispatch_draft(event: dict[str, Any], review: dict[str, Any] | None = None) -> dict[str, Any]:
     """系统按事件预填的待派发工单，与研判中心派单弹窗的默认值同一口径。
 
     报警类型按事件线索匹配平台类型枚举，与派单接口 ``dispatch_order`` 的归一
-    用同一个函数；队列行与详情页读同一份预填。
+    用同一个函数；队列行与详情页读同一份预填。工作台协作修改待派发草稿时只保存
+    相对默认值的覆盖字段（``dispatch_draft_override``），未改字段仍跟随事件与审核
+    记录的最新默认值；真正提交派单前不创建平台工单。
+
+    工单内容优先由研判叙事三段组成一段给现场运维定位问题的话（线索、数据影响、
+    可能原因）；旧记录没有结构化叙事时退回到研判结论、审核摘要等原有口径。
     """
     judgment = (event.get("ai_judgment") or {}) if isinstance(event.get("ai_judgment"), dict) else {}
     order_type = resolve_platform_order_type(event)
-    return {
+    description = _work_order_content(event, review, judgment) or (
+        judgment.get("final_response")
+        or (review or {}).get("summary")
+        or event.get("ai_data_impact")
+        or event.get("primary_clue_tag")
+        or "请根据事件证据完成现场核查与处置。"
+    )
+    draft = {
         "order_type": order_type,
         "order_type_label": platform_order_type_label(order_type),
         "urgency_type": "Urgent" if event.get("ai_task_priority") == "urgent" else "Middle",
         "issued_types": list(DEFAULT_ISSUED_TYPES),
         "assignee": DEFAULT_ASSIGNEE,
         "title": f"{event.get('site_name') or ''}智能事件处置工单",
-        "description": (
-            judgment.get("final_response")
-            or (review or {}).get("summary")
-            or event.get("ai_data_impact")
-            or event.get("primary_clue_tag")
-            or "请根据事件证据完成现场核查与处置。"
-        ),
+        "description": description,
     }
+    override = event.get("dispatch_draft_override")
+    if isinstance(override, Mapping):
+        overridden_order_type = override.get("order_type")
+        if isinstance(overridden_order_type, str) and overridden_order_type in ALARM_ORDER_TYPE_LABELS:
+            draft["order_type"] = overridden_order_type
+            draft["order_type_label"] = platform_order_type_label(overridden_order_type)
+        overridden_urgency = override.get("urgency_type")
+        if isinstance(overridden_urgency, str) and overridden_urgency in URGENCY_TYPE_LABELS:
+            draft["urgency_type"] = overridden_urgency
+        overridden_issued = override.get("issued_types")
+        if isinstance(overridden_issued, list):
+            valid = [item for item in overridden_issued if item in ISSUED_TYPE_LABELS]
+            if valid:
+                draft["issued_types"] = list(dict.fromkeys(valid))
+        for key in ("assignee", "title", "description"):
+            value = override.get(key)
+            if isinstance(value, str) and value.strip():
+                draft[key] = value.strip()
+    return draft
 
 
 def workbench_event_fields(event: dict[str, Any], review: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -166,6 +367,90 @@ def workbench_event_fields(event: dict[str, Any], review: dict[str, Any] | None 
         "platform_order_type": order_type,
         "platform_order_type_label": platform_order_type_label(order_type),
         "dispatch_draft": dispatch_draft(event, review),
+        "dispatch_draft_updated_at": event.get("dispatch_draft_updated_at"),
+    }
+
+
+def _flow_record_view(record: dict[str, Any]) -> dict[str, Any]:
+    """左侧「工单流转记录 / 事件处置记录」的单条投影，保留页面展示所需的关键信息。"""
+    details = record.get("details") if isinstance(record.get("details"), dict) else {}
+    action = str(record.get("action") or "")
+    label = FLOW_ACTION_LABELS.get(action, action or "事件操作")
+    if action == "event_feedback" and details.get("source") == "platform_sync":
+        label = "平台工单反馈"
+    actor = record.get("actor") if isinstance(record.get("actor"), dict) else {}
+    item: dict[str, Any] = {
+        "action": action,
+        "action_label": label,
+        "summary": record.get("summary") or "",
+        "actor": actor.get("username"),
+        "created_at": record.get("created_at"),
+    }
+    if action == "event_feedback":
+        item["feedback"] = details.get("feedback") or record.get("summary") or ""
+        item["attachments"] = list(details.get("attachments") or [])
+        if details.get("source"):
+            item["source"] = details.get("source")
+        if details.get("work_order_code"):
+            item["work_order_code"] = details.get("work_order_code")
+    elif action == "platform_order_sync":
+        for key in ("work_order_code", "order_status", "node", "order_type"):
+            if details.get(key) not in (None, ""):
+                item[key] = details.get(key)
+    return item
+
+
+def work_order_view(event: dict[str, Any], review: dict[str, Any] | None = None) -> dict[str, Any]:
+    """页面左侧「工单」区块的只读投影：工单信息、待派发工单、工单流转记录与复核意见。"""
+    fields = workbench_event_fields(event, review)
+    records = [record for record in event.get("operation_records") or [] if isinstance(record, dict)]
+    ordered = sorted(records, key=lambda record: _time_value(record.get("created_at")))
+    dispatch_record = next((record for record in ordered if record.get("action") == "dispatch_order"), None)
+    dispatched = bool(event.get("platform_order_code") or dispatch_record)
+    archived = event.get("archived") is True or event.get("event_status") == "已归档"
+    dispatch = None
+    if dispatch_record is not None:
+        details = dispatch_record.get("details") if isinstance(dispatch_record.get("details"), dict) else {}
+        order_type = str(details.get("order_type") or event.get("platform_order_type") or "").strip()
+        actor = dispatch_record.get("actor") if isinstance(dispatch_record.get("actor"), dict) else {}
+        dispatch = {
+            "order_type": order_type or None,
+            "order_type_label": platform_order_type_label(order_type) if order_type else None,
+            "urgency_type": details.get("urgency_type"),
+            "issued_types": list(details.get("issued_types") or []),
+            "assignee": details.get("assignee"),
+            "title": details.get("title"),
+            "description": details.get("description") or dispatch_record.get("summary"),
+            "dispatched_at": dispatch_record.get("created_at"),
+            "dispatched_by": actor.get("username"),
+        }
+    human = review.get("human_decision") if isinstance(review, dict) else None
+    human_decision = None
+    if isinstance(human, dict) and human:
+        human_actor = human.get("actor") if isinstance(human.get("actor"), dict) else {}
+        action = human.get("action")
+        human_decision = {
+            "action": action,
+            "action_label": HUMAN_DECISION_LABELS.get(action, action),
+            "comment": human.get("comment") or "",
+            "occurred_at": human.get("occurred_at"),
+            "actor": human_actor.get("username"),
+        }
+    editable = bool(
+        not dispatched and not archived and event.get("event_status") in DISPATCH_STATUSES
+    )
+    return {
+        "dispatched": dispatched,
+        "platform_order_code": event.get("platform_order_code") or None,
+        "platform_order_type": fields["platform_order_type"],
+        "platform_order_type_label": fields["platform_order_type_label"],
+        "dispatch": dispatch,
+        # 与左侧「待派发工单」区块的展示条件一致：仅可派单的未派发事件展示待派发草稿。
+        "pending_dispatch": fields["dispatch_draft"] if editable else None,
+        "pending_dispatch_editable": editable,
+        "dispatch_draft_updated_at": fields["dispatch_draft_updated_at"],
+        "flow_records": [_flow_record_view(record) for record in ordered if record is not dispatch_record],
+        "human_decision": human_decision,
     }
 
 
@@ -206,6 +491,7 @@ def project_workbench_event(event: dict[str, Any], review: dict[str, Any] | None
         # 人工意见（确认归档可空、退回必有）
         "human_comment": human.get("comment") or None,
         "dispatch_draft": dispatch_draft(event, review),
+        "dispatch_draft_updated_at": event.get("dispatch_draft_updated_at"),
         "platform_order_type": event.get("platform_order_type"),
         "platform_order_code": event.get("platform_order_code"),
         "pending_delta": event.get("pending_delta") if isinstance(event.get("pending_delta"), dict) else None,

@@ -37,6 +37,7 @@ EVENT_TOOLS = {
     "workbench_view",
     "jiangsu_smart_event_workspace",
     "jiangsu_fetch_event_judgment",
+    "jiangsu_update_smart_event_dispatch_draft",
     "jiangsu_fetch_station_data",
     "jiangsu_fetch_alarm_records",
     "jiangsu_fetch_station_alarm_logs",
@@ -48,7 +49,7 @@ EVENT_TOOLS = {
 }
 # 项目声明的交互提问模式自动获得 ask_user_question（只提问，不代表批准业务操作）。
 INTERACTION_TOOLS = {"ask_user_question"}
-# 工作台协作只到意见草稿，正式提交、审核、派单、归档与写操作都不进交互工具面。
+# 工作台协作只到意见草稿与待派发工单草稿；正式提交、审核、派单、归档与文件/代码写操作都不进交互工具面。
 FORBIDDEN_WRITE_TOOLS = {
     "submit_task_review",
     "jiangsu_submit_fault_work_order_review",
@@ -107,6 +108,9 @@ def test_workbench_modes_have_independent_read_only_tool_surfaces():
     # 工单不暴露事件列表/对照/任务跳转；事件侧保留只读事件查询。
     assert "jiangsu_smart_event_workspace" not in set(tools_by_mode[WORK_ORDER_MODE])
     assert "jiangsu_smart_event_workspace" in set(tools_by_mode[EVENT_MODE])
+    # 待派发工单草稿修改只开放给事件工作台，且不包含提交派单工具。
+    assert "jiangsu_update_smart_event_dispatch_draft" in set(tools_by_mode[EVENT_MODE])
+    assert "jiangsu_update_smart_event_dispatch_draft" not in set(tools_by_mode[WORK_ORDER_MODE])
     # 门禁平台未接入（2026-09-22 下线），事件协作模式不得假装能取门禁数据。
     assert "jiangsu_fetch_door_access_records" not in set(tools_by_mode[EVENT_MODE])
     assert "jiangsu_fetch_door_access_records" not in set(tools_by_mode[WORK_ORDER_MODE])
@@ -160,6 +164,9 @@ def test_workbench_prompts_follow_business_boundaries_without_tool_manuals():
     assert "已有研判" in event_prompt
     assert "审核版本" in event_prompt
     assert "不得提交正式研判" in event_prompt
+    assert "待派发工单" in event_prompt
+    assert "工单内容" in event_prompt
+    assert "线索" in event_prompt and "数据影响" in event_prompt and "可能原因" in event_prompt
     assert "人工" in event_prompt
 
     # 新提示词写业务口径和输出，不在系统提示词里堆工具名/参数说明。

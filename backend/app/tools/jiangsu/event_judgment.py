@@ -48,13 +48,13 @@ EVIDENCE_TITLES = {
     "compliance": "合规运维工单",
     "qc_history": "质控严重记录",
     "door": "门禁进出记录",
-    "video": "视频线索画面",
+    "video": "安防告警记录（视频画面）",
 }
 # 这些来源即使缺失也必须显式说明未接入/无结果，不能用推断补齐。
 # weather 同样列入：原包缺气象时不得虚构天气过程，只能记为缺口。
 NEVER_INFER_SOURCES = {"video", "door", "weather"}
 ABSENT_SOURCE_NOTES = {
-    "video": "视频结果未接入或本次无结果；不得推断画面内容。",
+    "video": "安防告警未接入或本次无结果；不得推断画面内容。",
     "door": "门禁记录未接入或本次无结果；无记录不等于无人到场。",
     "weather": "城市气象未接入或本次无结果；不得虚构天气过程，只能记为缺口。",
 }
@@ -160,15 +160,20 @@ def _review_diff(current: dict[str, Any], previous: dict[str, Any] | None) -> di
 
 
 def _source_status(source: dict[str, Any]) -> str:
+    evidence_state = str(source.get("evidence_state") or "").strip().lower()
+    if evidence_state in {"success_no_abnormal", "success_unclassified", "abnormal"}:
+        return evidence_state
     status = str(source.get("status") or "").strip().lower()
     count = int(source.get("record_count") or 0)
     if source.get("truncated") or source.get("partial"):
         return "truncated"
     if status in {"failed", "error", "unavailable"}:
         return "failed"
+    if status == "skipped":
+        return "skipped"
     if status in {"not_connected", "not_supported", "disabled"}:
         return "not_connected"
-    if status in {"empty", "skipped"}:
+    if status == "empty":
         return "empty"
     if count > 0:
         return "success"
@@ -193,6 +198,13 @@ def _evidence_catalog(event: dict[str, Any], limit: int) -> dict[str, Any]:
             "summary": _text(source.get("summary"), 300),
             "coverage": {},
         }
+        if source.get("evidence_state"):
+            item["evidence_state"] = source["evidence_state"]
+        if isinstance(data, dict):
+            for key in ("parameter_count", "abnormal_count", "normal_parameter_count", "normal_record_count"):
+                value = data.get(key)
+                if value is not None:
+                    item["coverage"][key] = value
         for key in (
             "station_codes", "scope", "district_name", "failures", "gaps",
             "city_name", "valid_station_count", "missing_station_count",

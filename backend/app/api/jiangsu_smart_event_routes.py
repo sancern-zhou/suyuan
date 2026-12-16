@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import mimetypes
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -28,6 +29,7 @@ from app.tools.jiangsu.demo_freeze import (
     demo_freeze_date,
     demo_freeze_window,
 )
+from app.tools.jiangsu.security_alarm_source import JiangsuSecurityAlarmSource
 from app.utils.path_config import get_data_registry, is_path_within, resolve_agent_path
 
 router = APIRouter(prefix="/api/jiangsu/smart-events", tags=["jiangsu-smart-events"])
@@ -47,28 +49,89 @@ def _json(payload: Any) -> Response:
     )
 
 
-@router.get("/{event_id}/video-image")
-async def video_image(event_id: str, user: CurrentUser = Depends(require_current_user)):
-    event = await JiangsuSmartEventService().get_event(event_id)
-    evidence = (event or {}).get("evidence", {})
-    video = evidence.get("video", {}) if isinstance(evidence, dict) else {}
-    # Video evidence is stored as a list of recognition rows.  Older records
-    # may use a metadata object, so accept both shapes and serve the first
-    # available source image for the event.
-    path_value = None
+def _video_image_rows(event: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """Collect video/security-alarm rows from the evidence package (legacy fallback included)."""
+    event = event if isinstance(event, dict) else {}
+    package = event.get("evidence_package")
+    if isinstance(package, dict):
+        sources = package.get("sources")
+        source = sources.get("video") if isinstance(sources, dict) else None
+        rows = source.get("data") if isinstance(source, dict) else None
+        if isinstance(rows, list):
+            selected = [row for row in rows if isinstance(row, dict)]
+            if selected:
+                return selected
+    evidence = event.get("evidence")
+    video = evidence.get("video") if isinstance(evidence, dict) else None
     if isinstance(video, dict):
-        path_value = video.get("metadata", {}).get("image_path")
+        metadata = video.get("metadata") if isinstance(video.get("metadata"), dict) else {}
+        if metadata.get("image_path"):
+            return [{"image_path": metadata["image_path"]}]
+        rows = video.get("data")
+        if isinstance(rows, list):
+            return [row for row in rows if isinstance(row, dict)]
     elif isinstance(video, list):
-        path_value = next(
-            (row.get("image_path") for row in video if isinstance(row, dict) and row.get("image_path")),
-            None,
-        )
-    if not path_value:
+        return [row for row in video if isinstance(row, dict)]
+    return []
+
+
+def _pick_video_image_row(
+    rows: list[dict[str, Any]], *, index: int, alarm_id: str | None
+) -> dict[str, Any] | None:
+    if alarm_id not in (None, ""):
+        key = str(alarm_id).strip()
+        for row in rows:
+            value = row.get("alarm_id")
+            if value in (None, ""):
+                value = row.get("id")
+            if str(value if value is not None else "") == key:
+                return row
+        return None
+    return rows[index] if 0 <= index < len(rows) else None
+
+
+def _image_response(path: Any) -> FileResponse:
+    media_type = mimetypes.guess_type(str(path))[0] or "application/octet-stream"
+    return FileResponse(
+        path,
+        media_type=media_type,
+        headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store"},
+    )
+
+
+@router.get("/{event_id}/video-image")
+async def video_image(
+    event_id: str,
+    index: int = Query(default=0, ge=0),
+    alarm_id: str | None = Query(default=None, max_length=80),
+    user: CurrentUser = Depends(require_current_user),
+):
+    event = await JiangsuSmartEventService().get_event(event_id)
+    rows = _video_image_rows(event)
+    row = _pick_video_image_row(rows, index=index, alarm_id=alarm_id)
+    if row is None:
         raise HTTPException(status_code=404, detail="video_image_not_found")
-    path = resolve_agent_path(path_value)
+    path_value = row.get("image_path")
+    if path_value:
+        path = resolve_agent_path(path_value)
+        if is_path_within(path, [get_data_registry()]) and path.is_file():
+            return _image_response(path)
+    alarm_key = row.get("alarm_id") if row.get("alarm_id") is not None else row.get("id")
+    if alarm_key in (None, "") or row.get("image_available") is not True:
+        raise HTTPException(status_code=404, detail="video_image_not_found")
+    try:
+        path = await JiangsuSecurityAlarmSource().ensure_image(int(alarm_key))
+    except Exception as exc:  # noqa: BLE001 - image absence is a normal 404
+        logger.warning(
+            "smart_event_video_image_unavailable",
+            event_id=event_id,
+            alarm_id=str(alarm_key),
+            error=str(exc)[:200],
+        )
+        raise HTTPException(status_code=404, detail="video_image_not_found") from exc
     if not is_path_within(path, [get_data_registry()]) or not path.is_file():
         raise HTTPException(status_code=404, detail="video_image_not_found")
-    return FileResponse(path, media_type="image/png", headers={"X-Content-Type-Options": "nosniff"})
+    return _image_response(path)
 
 
 class SmartEventConfigRequest(BaseModel):

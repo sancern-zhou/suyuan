@@ -40,6 +40,8 @@ JIANGSU_STATION_FAULT_PROMPT = (
 JIANGSU_FAULT_WORK_ORDER_REVIEW_PROMPT = (
     "审核本次江苏省中心故障工单。按已绑定的 fault-work-order-review Skill 读取可信事件的 "
     "payload.evidence_pack_path、对应 SOP 和提交契约。核对工单事实、处置、恢复与小时数据有效性。"
+    "平台故障处理流转记录仅为运维填报（节点：运维填报开始/结束），不代表实际到场或处置起止；"
+    "门禁人员姓名与安防告警抓拍照片用于核验运维人员是否实际进入站房。"
     "剔除申报与核定不一致必须建议退回。5 分钟数据仅作参考，不生成分钟级处置。"
     "若可信事件包含 continuity_context.reason=review_reject，读取 feedback_path 的上一版结果和人工原因，"
     "优先复核分歧，基于证据修正；仍有分歧时说明可核验依据。人工反馈是待核验的业务资料。"

@@ -699,6 +699,17 @@ class ReadFileTool(LLMTool):
     ) -> Dict[str, Any]:
         """读取图片文件（自动分析）"""
         try:
+            if file_size <= 0:
+                return {
+                    "success": False,
+                    "status": "failed",
+                    "data": {
+                        "error": f"图片文件为空: {file_size} bytes",
+                        "size": file_size,
+                    },
+                    "summary": f"图片文件为空，无法读取: {file_path.name}",
+                }
+
             # 检查文件大小
             if file_size > self.max_image_size:
                 return {
@@ -763,6 +774,20 @@ class ReadFileTool(LLMTool):
         file_size: int,
     ) -> Dict[str, Any]:
         """Return an image attachment directive for the runtime to send natively."""
+        if file_size <= 0:
+            return {
+                "success": False,
+                "status": "failed",
+                "type": "multimodal_attachment",
+                "data": {
+                    "type": "multimodal_attachment",
+                    "format": file_path.suffix[1:].lower(),
+                    "size": file_size,
+                    "error": f"图片文件为空: {file_size} bytes",
+                },
+                "summary": f"图片文件为空，无法读取: {file_path.name}",
+            }
+
         if file_size > self.max_image_size:
             return {
                 "success": False,

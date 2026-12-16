@@ -607,7 +607,8 @@ class JiangsuSmartEventService:
             "site_id", "site_name", "event_start_time", "event_end_time", "latest_occurrence_time", "alarm_content", "clue_tags",
             "primary_clue_tag", "source_alarm_rule_type", "pending_delta", "archived",
             "ai_event_type", "ai_data_impact", "ai_suggested_level", "clue_count", "review_id",
-            "ai_task_priority",
+            "ai_task_priority", "platform_order_code", "platform_order_type",
+            "dispatch_draft_override", "dispatch_draft_updated_at",
         }
         return {**{key: item[key] for key in fields if key in item},
                 "has_judgment": item.get("has_judgment", bool((item.get("ai_judgment") or {}).get("final_response")))}
@@ -2138,6 +2139,47 @@ class JiangsuSmartEventService:
         self._save_store(store)
         return record
 
+    def update_dispatch_draft(
+        self,
+        event_id: str,
+        patch: dict[str, Any],
+        *,
+        actor: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """修改待派发工单草稿；只落事件上的草稿覆盖，不提交派单、不创建平台工单。"""
+        from app.services.jiangsu_smart_event_workbench import (
+            DISPATCH_STATUSES,
+            normalize_dispatch_draft_patch,
+        )
+
+        normalized = normalize_dispatch_draft_patch(patch)
+        store = self._load_store(event_ids={event_id})
+        event = self._stored_event(store, event_id)
+        if event is None:
+            raise KeyError(event_id)
+        self._ensure_not_archived(event)
+        already_dispatched = bool(event.get("platform_order_code")) or any(
+            isinstance(record, dict) and record.get("action") == "dispatch_order"
+            for record in event.get("operation_records") or []
+        )
+        if already_dispatched:
+            raise ValueError("smart_event_already_dispatched")
+        if event.get("event_status") not in DISPATCH_STATUSES:
+            raise ValueError("smart_event_dispatch_not_allowed")
+        override = dict(event.get("dispatch_draft_override") or {})
+        override.update(normalized)
+        now = datetime.now().astimezone().isoformat()
+        event["dispatch_draft_override"] = override
+        event["dispatch_draft_updated_at"] = now
+        if isinstance(actor, dict) and actor:
+            event["dispatch_draft_updated_by"] = {
+                key: actor.get(key) for key in ("user_id", "username") if actor.get(key)
+            }
+        event["updated_at"] = now
+        store["updated_at"] = now
+        self._save_store(store)
+        return event
+
     def dispatch_order(
         self, event_id: str, *, title: str, order_type: str | None = None,
         urgency_type: str | None = None, issued_types: list[str] | None = None,
@@ -2159,6 +2201,9 @@ class JiangsuSmartEventService:
         resolved_order_type = normalise_platform_order_type(order_type, event=event)
         requested_alarm_type = str(order_type or "").strip() or None
         event["platform_order_type"] = resolved_order_type
+        # 正式派单已提交，待派发草稿覆盖不再保留，避免后续回退状态误用旧草稿。
+        for key in ("dispatch_draft_override", "dispatch_draft_updated_at", "dispatch_draft_updated_by"):
+            event.pop(key, None)
         now = datetime.now().astimezone().isoformat()
         self._append_operation(
             event,

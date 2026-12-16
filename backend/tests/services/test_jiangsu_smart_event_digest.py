@@ -240,18 +240,69 @@ def test_read_package_file_reassembles_sources_and_roundtrips(tmp_path):
     assert "regional_deltas" in index["sources"]["comparison"]
 
 
-def test_digest_notes_capped_content_explicitly(tmp_path):
+def test_digest_environment_omits_unmarked_rows_even_when_source_is_truncated():
     package = sample_package()
-    # 接口 total 超过入包行数时必须写明截断
     package["sources"]["environment"] = {
         "status": "success", "record_count": 608,
         "data": {"tableData": [{"itemCode": "IA", "itemName": "IA", "timePoint": "2026-10-26 01:00",
                                 "value": "0.000", "mark": ""}],
-                 "chartData": [], "total": 608},
+                 "chartData": [], "total": 608, "abnormal_mark_available": True},
     }
     entries = build_evidence_digest(package)
     environment_text = "".join(entry["text"] for entry in entries if "environment" in entry["name"])
-    assert "报告共 608 行" in environment_text and "包内仅有 1 行" in environment_text
+    assert "动环查询摘要" in environment_text
+    assert "0.000" not in environment_text and "|IA|" not in environment_text
+    assert "未将" in environment_text or "不将" in environment_text
+
+
+def test_digest_instrument_does_not_expand_normal_series():
+    package = sample_package()
+    package["sources"]["instrument_status"] = {
+        "status": "success", "evidence_state": "success_no_abnormal", "record_count": 900,
+        "summary": "仪器状态查询成功：覆盖 2 个参数，本次未发现异常。",
+        "data": {"schema_version": "instrument_status_series/v1", "status": "success_no_abnormal",
+                 "parameter_count": 2, "abnormal_count": 0, "raw_points": 900,
+                 "five_minute": {"points": 864, "parameter_count": 2, "normal_parameter_count": 2,
+                                 "abnormal_count": 0, "series": []},
+                 "hour": {"points": 36, "parameter_count": 2, "normal_parameter_count": 2,
+                          "abnormal_count": 0, "series": []}},
+    }
+    entries = {entry["name"]: entry["text"] for entry in build_evidence_digest(package)}
+    text = "".join(value for key, value in entries.items() if "instrument_status" in key)
+    assert "normal_parameter_count=2" in text
+    assert "864" in text and "36" in text
+    assert "无异常参数明细" in text
+    assert "min=" not in text and "首值" not in text
+
+
+def test_digest_instrument_keeps_only_abnormal_points():
+    package = sample_package()
+    package["sources"]["instrument_status"] = {
+        "status": "success", "record_count": 2, "summary": "发现异常点。",
+        "data": {"five_minute": {"points": 2, "parameter_count": 1, "abnormal_count": 1,
+                                 "series": [{"p": "PM10", "param": "采样流量", "unit": "L/min",
+                                             "abnormal": [{"t": "2026-10-26T01:05:00", "v": 0, "m": "L"}]}]}},
+    }
+    entries = {entry["name"]: entry["text"] for entry in build_evidence_digest(package)}
+    text = "".join(value for key, value in entries.items() if "instrument_status" in key)
+    assert "2026-10-26T01:05:00" in text and "L/min" in text and "L" in text
+    assert "PM10" in text and "采样流量" in text
+
+
+def test_digest_environment_omits_normal_and_unclassified_rows():
+    package = sample_package()
+    package["sources"]["environment"] = {
+        "success": True, "status": "success", "evidence_state": "success_no_abnormal", "record_count": 0,
+        "summary": "动环查询成功：返回 2 条，未发现非 N 标记异常。",
+        "data": {"tableData": [], "normal_record_count": 2, "abnormal_mark_available": True},
+        "metadata": {"raw_record_count": 2, "abnormal_record_count": 0, "normal_record_count": 2,
+                    "abnormal_mark_available": True},
+    }
+    entries = {entry["name"]: entry["text"] for entry in build_evidence_digest(package)}
+    text = "".join(value for key, value in entries.items() if "environment" in key)
+    assert "返回 2 条" in text and "异常 0 条" in text
+    assert "正常" not in text or "不将未采集" in text
+    assert "30.1" not in text
 
 
 def test_digest_comparison_reports_regional_deltas_verbatim():
@@ -353,6 +404,35 @@ def test_long_fields_split_losslessly_and_index_maps_actual_files():
     assert "images/test.png" in video
 
 
+def test_pre_event_door_and_video_records_are_highlighted():
+    package = sample_package()
+    package["time_windows"]["event"] = {"start": "2026-10-26 10:00:00", "end": "2026-10-26 11:00:00"}
+    package["sources"]["door"] = {"status": "success", "record_count": 3, "data": {"list": [
+        {"eventId": "d1", "personName": "李四", "eventTime": "2026-10-26 09:40:00",
+         "eventName": "合法卡比对通过", "eventType": "successCard", "doorName": "站房门", "devName": "东门闸机"},
+        {"eventId": "d2", "personName": "王五", "eventTime": "2026-10-26 08:00:00",
+         "eventName": "按钮开门", "eventType": "infoOpenDoorByButton", "doorName": "站房门"},
+        {"eventId": "d3", "personName": "赵六", "eventTime": "2026-10-26 12:00:00",
+         "eventName": "合法卡比对通过", "eventType": "successCard", "doorName": "站房门"},
+    ]}}
+    package["sources"]["video"] = {"status": "success", "record_count": 2, "data": [
+        {"alarm_id": 101, "event_type": "FaceStrange", "event_type_label": "人脸抓拍告警",
+         "captured_at": "2026-10-26 09:30:00", "camera_name": "站房内摄像机", "image_available": True},
+        {"alarm_id": 102, "event_type": "FaceStrange", "captured_at": "2026-10-26 07:30:00",
+         "camera_name": "站房内摄像机", "image_available": False},
+    ]}
+    entries = build_evidence_digest(package)
+    door_page = "\n".join(e["text"] for e in entries if "door" in e["name"])
+    video_page = "\n".join(e["text"] for e in entries if "video" in e["name"])
+    for page in (door_page, video_page):
+        assert "前 60 分钟内的记录" in page
+        assert "运维进站优先核验" in page
+    assert "李四" in door_page and "09:40:00" in door_page
+    assert "人脸抓拍告警" in video_page and "09:30:00" in video_page
+    # 窗口外的记录仍保留在完整明细表里（不因窗口过滤而丢失）
+    assert "王五" in door_page and "08:00:00" in door_page
+
+
 def test_missing_digest_publish_is_atomic_and_never_replaces_existing(tmp_path, monkeypatch):
     package = sample_package()
     entries = build_evidence_digest(package)
@@ -451,24 +531,27 @@ def test_comparison_only_omits_verified_duplicate_target_values():
     assert package == before
 
 
-def test_instrument_environment_and_qc_show_actual_values_units_and_identifiers():
+def test_instrument_environment_and_qc_show_only_abnormal_equipment_details():
     package = {"event_id": "data-check", "sources": {
         "instrument_status": {"status": "success", "data": {
             "hour": {"series": [{"p": "SO2", "param": "流量", "unit": "L/min", "n": 2,
-                                 "min": 3.21, "max": 4.56, "abnormal": [{"t": "2026-12-12T01:00", "v": 4.56, "m": "D"}]}]},
-            "five_minute": {"series": [{"p": "SO2", "param": "流量", "unit": "L/min", "n": 12,
-                                        "min": 1.23, "max": 7.89}]}}},
+                                 "abnormal": [{"t": "2026-12-12T01:00", "v": 4.56, "m": "D"}]}]},
+            "five_minute": {"series": [{"p": "SO2", "param": "压力", "unit": "mmHg", "n": 12,
+                                        "min": 1.23, "max": 7.89, "first_t": "t0", "last_t": "t1"}]}}},
         "environment": {"status": "success", "data": {"total": 2, "tableData": [
-            {"timePoint": "2026-12-12 01:00", "stationName": "站甲", "itemCode": "IA", "value": -99, "mark": "F"}]}},
+            {"timePoint": "2026-12-12 01:00", "stationName": "站甲", "itemCode": "IA", "value": -99, "mark": "F"},
+            {"timePoint": "2026-12-12 02:00", "stationName": "站甲", "itemCode": "VA", "value": 220, "mark": "N"}]}},
         "qc_history": {"status": "success", "data": [{"id": "qc-001", "poll": "SO2", "qcResult": "不合格",
                                                       "rValue": 19.876, "unit": "μg/m³"}]},
         "monitoring": {"status": "empty", "data": ""},
     }}
     entries = build_evidence_digest(package)
     text = "\n".join(e["text"] for e in entries)
-    for value in ("hour", "five_minute", "3.21", "4.56", "1.23", "7.89", "L/min", "异常点", "D",
-                  "IA", "-99", "F", "qc-001", "不合格", "19.876", "μg/m³", "报告共 2 行", "包内仅有 1 行"):
+    for value in ("hour", "five_minute", "4.56", "L/min", "异常参数", "异常记录", "D",
+                  "IA", "-99", "F", "qc-001", "不合格", "19.876", "μg/m³"):
         assert value in text
+    for value in ("1.23", "7.89", "t0", "t1", "02:00", "220"):
+        assert value not in text
     assert "digest-01-instrument_status" in {e["name"] for e in entries}
     assert not any("monitoring" in e["name"] for e in entries)
 
@@ -539,10 +622,10 @@ def test_gate_alarms_use_alarm_columns_without_null_fields():
     # 采集溯源（接口、查询时间、重复的条数）不进摘要；投影类型和原始行数保留
     assert "endpoint" not in text and "queried_at" not in text
     assert '"projection":"instrument_status_series/v1"' in text and '"raw_record_count":3564' in text
-    # 各序列时间跨度相同：只在标题写一次，表里不再有首时/末时两列
-    assert text.count(span["first_t"]) == 1 and text.count(span["last_t"]) == 1
-    assert "|首时|" not in text and "|末时|" not in text
-    assert "|采样流量|l/min|0.021|0.347|0.1581|" in text and "764.9786" in text
+    # 正常仪器参数只保留摘要，不展开跨度、量程和首末值。
+    assert span["first_t"] not in text and span["last_t"] not in text
+    assert "无异常参数明细" in text
+    assert "0.021" not in text and "764.9786" not in text
 
 
 def test_trend_stats_and_alignment_are_tables_with_every_value():

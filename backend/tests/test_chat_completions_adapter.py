@@ -182,6 +182,29 @@ def test_convert_anthropic_messages_to_chat_preserves_image_url_blocks():
     ]
 
 
+def test_convert_anthropic_messages_to_chat_drops_empty_base64_image_block():
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "描述这张图片"},
+                {
+                    "type": "image",
+                    "source": {
+                        "type": "base64",
+                        "media_type": "image/png",
+                        "data": "",
+                    },
+                },
+            ],
+        }
+    ]
+
+    converted = convert_anthropic_messages_to_chat(messages)
+
+    assert converted == [{"role": "user", "content": "描述这张图片"}]
+
+
 def test_chat_completions_payload_includes_explicit_false_stream():
     service = object.__new__(LLMService)
     service.provider = "openai"

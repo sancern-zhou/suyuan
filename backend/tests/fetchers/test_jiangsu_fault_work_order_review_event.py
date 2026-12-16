@@ -341,6 +341,38 @@ async def test_same_city_monitoring_uses_full_client_when_station_tool_is_proxie
     assert all(call["station_type"] == "省控" for call in fetcher.station_data_tool.calls)
 
 
+class FakeLegacyAdapter:
+    def __init__(self, rows=None):
+        self.rows = list(rows or [])
+        self.calls = []
+
+    async def door_records(self, **kwargs):
+        self.calls.append(kwargs)
+        return {
+            "success": True,
+            "status": "success" if self.rows else "empty",
+            "summary": f"门禁记录查询完成：返回 {len(self.rows)} 条记录。",
+            "metadata": {"endpoint": "stationintegrate/HK/GetACSDoorRecordsAsync"},
+            "record_count": len(self.rows),
+            "data": {"list": self.rows},
+        }
+
+
+class FakeSecurityAlarmSource:
+    def __init__(self, rows=None):
+        self.rows = list(rows or [])
+        self.calls = []
+        self.image_calls = []
+
+    async def fetch_window(self, **kwargs):
+        self.calls.append(kwargs)
+        return {"available": True, "rows": self.rows, "truncated": False}
+
+    async def ensure_image(self, alarm_id, *, image_url=None):
+        self.image_calls.append((alarm_id, image_url))
+        raise AssertionError("unexpected image prefetch")
+
+
 class FakeCurveTool:
     def __init__(self):
         self.calls = []
@@ -427,6 +459,8 @@ async def test_fetcher_publishes_qc_review_event_and_evidence_pack(tmp_path, mon
         qc_status_tool=FakeSimpleTool({"jsonStr": json.dumps(status_payload, ensure_ascii=False)}),
         qc_run_log_tool=FakeSimpleTool([{"step": "span", "result": "failed"}]),
         qc_curve_tool=curve_tool,
+        legacy_adapter=FakeLegacyAdapter(),
+        security_alarm_source=FakeSecurityAlarmSource(),
     )
 
     result = await fetcher.fetch_and_store()
@@ -518,6 +552,8 @@ async def test_fetcher_routes_sop02_data_anomaly_event_and_slims_same_city_serie
         qc_status_tool=FakeSimpleTool(),
         qc_run_log_tool=FakeSimpleTool(),
         qc_curve_tool=FakeSimpleTool(),
+        legacy_adapter=FakeLegacyAdapter(),
+        security_alarm_source=FakeSecurityAlarmSource(),
     )
 
     result = await fetcher.fetch_and_store()
@@ -613,6 +649,8 @@ async def test_fetcher_routes_sop03_transmission_event_and_exposes_missing_evide
         qc_status_tool=FakeSimpleTool(),
         qc_run_log_tool=FakeSimpleTool(),
         qc_curve_tool=FakeSimpleTool(),
+        legacy_adapter=FakeLegacyAdapter(),
+        security_alarm_source=FakeSecurityAlarmSource(),
     )
 
     result = await fetcher.fetch_and_store()
@@ -640,6 +678,117 @@ async def test_fetcher_routes_sop03_transmission_event_and_exposes_missing_evide
     assert qc_history_tool.calls == []
     same_city_calls = [call for call in station_data_tool.calls if call.get("city_names") == ["淮安市"]]
     assert same_city_calls == []
+
+
+@pytest.mark.asyncio
+async def test_fetcher_includes_door_and_security_alarm_evidence(tmp_path, monkeypatch):
+    events = []
+    monkeypatch.setattr(module, "has_active_review", lambda task_id, code: False)
+    monkeypatch.setattr(
+        JiangsuFaultWorkOrderReviewEventFetcher,
+        "_ensure_feedback_case",
+        staticmethod(lambda event: None),
+    )
+
+    async def publish(event):
+        events.append(event)
+
+    class ImageSource(FakeSecurityAlarmSource):
+        async def ensure_image(self, alarm_id, *, image_url=None):
+            self.image_calls.append((alarm_id, image_url))
+            path = tmp_path / f"{alarm_id}.jpg"
+            path.write_bytes(b"\xff\xd8\xff\xe0")
+            return path
+
+    legacy = FakeLegacyAdapter([{
+        "eventId": "door-1", "eventTime": "2026-09-02 00:20:00",
+        "personName": "王五", "doorName": "站房门", "eventName": "合法卡比对通过",
+        "inAndOutType": 1,
+    }])
+    security = ImageSource([
+        {"id": 101, "alarm_id": 101, "event_id": "evt-101", "event_type": "FaceStrange",
+         "event_type_label": "人脸抓拍告警", "captured_at": "2026-09-02 00:21:00",
+         "camera_index_code": "cam1", "camera_name": "站房门人脸抓拍摄像机",
+         "image_available": True, "_image_url": "http://img/101.jpg",
+         "process_result": "", "process_user_name": ""},
+        {"id": 102, "alarm_id": 102, "event_type": "BehavioralAnalysis",
+         "event_type_label": "行为分析告警", "captured_at": "2026-09-02 02:00:00",
+         "camera_index_code": "cam1", "camera_name": "站房内摄像机",
+         "image_available": False, "_image_url": None},
+    ])
+    fetcher = JiangsuFaultWorkOrderReviewEventFetcher(
+        registry_root=tmp_path,
+        event_publisher=publish,
+        clock=lambda: NOW,
+        work_order_tool=FakeWorkOrderTool(),
+        detail_tool=FakeDetailTool(),
+        station_data_tool=FakeStationDataTool(),
+        station_alarm_tool=FakeSimpleTool([{"alarm": "platform lift"}]),
+        environment_tool=FakeSimpleTool({"tableData": []}),
+        qc_history_tool=FakeSimpleTool([{
+            "rId": "RID-1", "rStart": "2026-09-02 00:00:00",
+            "endTime": "2026-09-02 01:05:30", "qcType": "span", "poll": "NO",
+            "qcResult": "合格",
+        }]),
+        qc_status_tool=FakeSimpleTool(),
+        qc_run_log_tool=FakeSimpleTool(),
+        qc_curve_tool=FakeSimpleTool(),
+        legacy_adapter=legacy,
+        security_alarm_source=security,
+    )
+
+    result = await fetcher.fetch_and_store()
+
+    assert result["published_events"] == 1
+    evidence = json.loads(Path(events[0].payload["evidence_pack_path"]).read_text(encoding="utf-8"))
+    # 门禁按取证窗口查询，保留进站人员姓名等原始行
+    assert legacy.calls[0]["station_code"] == "3001A"
+    assert legacy.calls[0]["start_time"] == "2026-08-31 00:00:00"
+    assert legacy.calls[0]["end_time"] == "2026-09-02 23:59:59"
+    assert evidence["door"]["success"] is True
+    assert evidence["door"]["record_count"] == 1
+    assert evidence["door"]["data"]["list"][0]["personName"] == "王五"
+    # 安防告警按同一窗口查询，最相关抓拍预缓存，签名 URL 不进入证据包
+    assert security.calls[0]["station_code"] == "3001A"
+    assert security.calls[0]["limit"] == 500
+    assert evidence["video"]["success"] is True, evidence["video"]
+    assert evidence["video"]["status"] == "success"
+    assert evidence["video"]["record_count"] == 2
+    by_id = {row["id"]: row for row in evidence["video"]["data"]}
+    assert by_id[101]["image_path"].endswith("101.jpg")
+    assert security.image_calls == [(101, "http://img/101.jpg")]
+    assert by_id[102]["image_path"] is None
+    assert all("_image_url" not in row for row in evidence["video"]["data"])
+    assert evidence["collection_notes"] and any("门禁" in note for note in evidence["collection_notes"])
+    assert any("VDO_Alarm" in note for note in evidence["collection_notes"])
+    # 工作台拆分存储同步带上门禁 / 安防告警来源
+    from app.services.jiangsu_work_order_review import get_order, get_order_source
+
+    doc = get_order("FA260902001")
+    assert {"door", "video"}.issubset(doc["index"]["sources"])
+    assert doc["index"]["sources"]["door"]["record_count"] == 1
+    assert doc["index"]["sources"]["video"]["record_count"] == 2
+    assert get_order_source("FA260902001", "door")["data"]["list"][0]["personName"] == "王五"
+    assert get_order_source("FA260902001", "video")["data"][0]["alarm_id"] == 101
+
+
+@pytest.mark.asyncio
+async def test_security_alarm_unavailable_is_explicit():
+    from app.tools.jiangsu.security_alarm_source import SecurityAlarmSourceUnavailable
+
+    class Unavailable:
+        async def fetch_window(self, **kwargs):
+            raise SecurityAlarmSourceUnavailable("未配置 OPS_SQLSERVER_*")
+
+    result = await JiangsuFaultWorkOrderReviewEventFetcher(
+        legacy_adapter=FakeLegacyAdapter(),
+        security_alarm_source=Unavailable(),
+    )._fetch_security_alarms(
+        station_code="3001A", start_time="2026-08-31 00:00:00", end_time="2026-09-02 23:59:59",
+    )
+    assert result["success"] is False
+    assert result["status"] == "unavailable"
+    assert "未配置" in result["summary"]
 
 
 def test_fetcher_runs_once_each_morning_by_default():

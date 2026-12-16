@@ -226,6 +226,29 @@ def test_process_summary_caps_length():
     assert len(steps[1]) <= len("调用工具：x ") + module.MAX_STEP_ARGS_CHARS + 1
 
 
+def test_evidence_catalog_distinguishes_no_abnormal_and_unclassified():
+    event = _event_with_evidence()
+    event["evidence_package"]["sources"].update({
+        "instrument_status": {
+            "status": "success", "evidence_state": "success_no_abnormal", "record_count": 0,
+            "summary": "成功查询，未发现异常标记。",
+            "data": {"parameter_count": 2, "abnormal_count": 0, "normal_parameter_count": 2},
+        },
+        "environment": {
+            "status": "success", "evidence_state": "success_unclassified", "record_count": 0,
+            "summary": "成功查询，但来源没有异常标记。",
+            "data": {"normal_record_count": None, "abnormal_mark_available": False},
+        },
+        "instrument_skipped": {"status": "skipped", "record_count": 0, "summary": "未采集。", "data": []},
+    })
+    catalog = module._evidence_catalog(event, 200)
+    by_name = {item["name"]: item for item in catalog["sources"]}
+    assert by_name["instrument_status"]["status"] == "success_no_abnormal"
+    assert by_name["instrument_status"]["coverage"]["parameter_count"] == 2
+    assert by_name["environment"]["status"] == "success_unclassified"
+    assert by_name["instrument_skipped"]["status"] == "skipped"
+
+
 def test_judgment_is_read_only_tool():
     tool = JiangsuEventJudgmentTool()
 

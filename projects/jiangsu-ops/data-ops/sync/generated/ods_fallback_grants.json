@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "policy_revision": "e92126ec8911a8bab05f46e9d824d4fbe2c821c8432aa8fd9d84b6b63bce10ff",
+  "policy_revision": "f7ec271dd29f62578d51155c45cc6c887e1249dbd0185d58997062ee5f3bcdc5",
   "schema": "jiangsu_ods",
   "role": "agent_reader",
   "tables": [

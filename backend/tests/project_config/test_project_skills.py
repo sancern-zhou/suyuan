@@ -61,7 +61,7 @@ def test_runtime_skill_resolution_uses_the_jiangsu_directory(monkeypatch):
         "smart-event-judgment",
         "station-alarm-diagnosis",
         "工单轨迹合理性分析",
-        "jiangsu-ops-metrics-answers",
+        "jiangsu-ops-data-answers",
         "jiangsu-monitoring-data-answers",
         "office-document-reading",
         "data-chart-delivery",

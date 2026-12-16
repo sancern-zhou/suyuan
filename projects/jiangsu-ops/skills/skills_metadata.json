@@ -196,14 +196,15 @@
         "publish_report"
       ]
     },
-    "jiangsu-ops-metrics-answers": {
+    "jiangsu-ops-data-answers": {
       "enabled": true,
       "aliases": [
-        "运维指标问答",
+        "运维数据问答",
         "工单响应率统计"
       ],
       "required_tools": [
-        "query_jiangsu_ops_metrics"
+        "jiangsu_query_metrics",
+        "jiangsu_query_statistics"
       ]
     },
     "jiangsu-monitoring-data-answers": {

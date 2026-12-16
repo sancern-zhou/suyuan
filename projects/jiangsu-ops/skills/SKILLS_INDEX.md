@@ -13,7 +13,7 @@
 - [江苏站点告警诊断](projects/jiangsu-ops/skills/station-alarm-diagnosis/SKILL.md) - Analyze Jiangsu air-monitoring station platform alarms, device alarms, monitoring-data anomalies, quality-control faults, communication faults, and environment/power faults from an event evidence package. Use when a station fault event needs evidence-based diagnosis, remediation steps, verification criteria, and a review-ready work-order draft.
 - [工单轨迹合理性分析 SOP](projects/jiangsu-ops/skills/工单轨迹合理性分析/SKILL.md) - 江苏运维签到轨迹月度分析，生成正式报告并创建人工复核待办。
 - [jiangsu-monitoring-data-answers](projects/jiangsu-ops/skills/jiangsu-monitoring-data-answers/SKILL.md) - 回答江苏空气监测站的均值浓度、排名、综合指数、传输率与有效率等统计问题，以及站点、城市、区县的分钟、小时、日均明细取数，包括口径选择与区域编码解析。
-- [jiangsu-ops-metrics-answers](projects/jiangsu-ops/skills/jiangsu-ops-metrics-answers/SKILL.md) - 用语义层受限聚合回答江苏故障工单、告警、巡检、质控、站点健康与设备指标问题，包括口径声明、成员选择、分组过滤和结果交付。
+- [jiangsu-ops-data-answers](projects/jiangsu-ops/skills/jiangsu-ops-data-answers/SKILL.md) - 回答江苏运维数据问题：语义层全量指标、mart 与源库只读 SQL、工单/巡检/质控/告警/台账明细取数，包括入口选择、口径声明、明细数据边界与结果交付。
 - [办公文档阅读技能](backend/docs/skills/office-document-reading/SKILL.md) - 在对话里直接读取 Word 与 PPT 文档并回答、摘录或整理，区分轻量阅读与需要 DAG 办公节点的格式化制作和批量加工。
 - [Word 文档创作技能](backend/docs/skills/docx_authoring.md) - 用 execute_python 编写 python-docx 代码自由创作高质量可交付 Word 文档（技术方案/数据说明/纪要/信函等非公文文档）：标题层级、表格图片、页码目录规范，配合 validate_office 渲染验收闭环。
 - [Excel 表格设计技能](backend/docs/skills/xlsx_authoring.md) - 用 execute_python + openpyxl 设计高质量可交付 Excel（台账/汇总表/附表）：sheet 组织、表头样式、列宽与数字格式规范，继承 data_manual Excel 规则，配合 validate_office 读回校验闭环。

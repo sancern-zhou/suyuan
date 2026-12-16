@@ -349,6 +349,7 @@ backend:
     - jiangsu_fetch_alarm_records
     - jiangsu_smart_event_workspace
     - jiangsu_fetch_event_judgment
+    - jiangsu_update_smart_event_dispatch_draft
     - jiangsu_fetch_attendance_records
     - jiangsu_analyze_work_order_tracks
     - jiangsu_fetch_station_directory
@@ -527,30 +528,32 @@ backend:
   # Web 助手能力插件（2026-12-04 对齐广东；机制与归属见 backend/docs/plugin-capability-design.md）。
   # enabled = 本项目开放的候选集；default_enabled = 普通用户缺省装载的能力，用户仍可在
   # 插件设置里关闭，下一轮对话生效。requires 不自动启用依赖，启用时需分别打开。
-  # 默认九包：江苏运维指标、江苏站点监测数据、知识库、业务图表、Word 文档、电子表格、
-  # 演示文档、计算、报告包。
+  # 默认十一包：江苏运维指标、江苏站点监测数据、江苏运维记录、江苏告警与台账、知识库、
+  # 业务图表、Word 文档、电子表格、演示文档、计算、报告包。
   # - 办公阅读拆为共享层三插件（word_document / spreadsheet / presentation，main 9322660f）：
   #   每个插件 = 阅读工具（常驻）+ 创作技能 + 验收工具（按需）；read_xlsx 已上收共享层。
-  # - 2026-12-04 对齐广东放开 compute 与 report_package 进默认集合：deferred 默认档后预算
-  #   充裕；办公三插件的创作技能依赖 execute_python 与验收工具，不放开则默认面只能读不能写。
-  #   execute_python 在 Linux 部署为 Bubblewrap 沙箱；报告包只写会话沙箱。
+  # - 2026-12-04 对齐广东放开 compute 与 report_package 进默认集合；execute_python 在
+  #   Linux 部署为 Bubblewrap 沙箱；报告包只写会话沙箱。
+  # - 2026-12-16 边界放开：数据查询全量进插件面——语义层全量指标、mart/源库受控 SQL、
+  #   工单/巡检/质控/动环明细、告警与事件中心查询、站点台账全字段、签到与轨迹、运维图谱；
+  #   query_jiangsu_ops_metrics 受限聚合退出助手面（由全量 jiangsu_query_metrics 取代）。
+  #   写操作与审核链仍不进插件：设备反控、工单草案、派单草稿、审核提交、审核取证、
+  #   例行工单审核、智能事件工作台、全网巡检工作流。
   # 受控选项（默认不装载，用户显式开启后生效）：
   # - report_publish：对外发布到智能报告中心，每次发布仍需用户确认；正式报告默认交回
   #   平台「运维分析报告」模式及复核入口。
   # - meteorology：气象实况与预报，依赖外部天气服务，条件可用。
   # 不开放：air_monitoring（江苏监测取数走 jiangsu_monitoring_data）、gis_spatial
-  # （地图交互依赖问数工作区的渲染与回执链）。
-  # 默认面不含：全量 jiangsu_query_metrics / execute_jiangsu_mart_sql / execute_ops_sql_query
-  # （成员与明细不受限）；站点台账 jiangsu_fetch_station_directory（返回平台原始全字段，
-  # 是否含人员信息尚未核实）；设备反控、工单草稿等写操作。需要时委派专业智能体。
-  # 助手单次委派白名单：轻任务不再委派——监测取数、运维指标、知识问答、办公阅读与创作、
-  # 图表交付由助手直做，存在独立证据分支或依赖时组织 DAG；只有工单审核、站点故障诊断这类
-  # 重任务才 call_sub_agent。DAG 叶节点集合不受本字段影响；未声明的项目保持共享默认。
+  # （地图交互依赖问数工作区的渲染与回执链）、execute_sql_query（XcAiDb 监测库通用入口，
+  # 江苏未声明 tool_options，定位待确认）。
+  # 助手单次委派白名单：监测取数、运维指标与明细、知识问答、办公阅读与创作、图表交付由
+  # 助手直做，存在独立证据分支或依赖时组织 DAG；只有工单审核、站点故障诊断这类重任务才
+  # call_sub_agent。DAG 叶节点集合不受本字段影响；未声明的项目保持共享默认。
   assistant_sub_agent_modes: [ops, station_fault_diagnosis]
   plugins:
     host_modes: [assistant]
-    enabled: [jiangsu_ops_metrics, jiangsu_monitoring_data, word_document, spreadsheet, presentation, knowledge_base, charts, compute, report_package, report_publish, meteorology]
-    default_enabled: [jiangsu_ops_metrics, jiangsu_monitoring_data, word_document, spreadsheet, presentation, knowledge_base, charts, compute, report_package]
+    enabled: [jiangsu_ops_metrics, jiangsu_monitoring_data, jiangsu_ops_records, jiangsu_ops_context, word_document, spreadsheet, presentation, knowledge_base, charts, compute, report_package, report_publish, meteorology]
+    default_enabled: [jiangsu_ops_metrics, jiangsu_monitoring_data, jiangsu_ops_records, jiangsu_ops_context, word_document, spreadsheet, presentation, knowledge_base, charts, compute, report_package]
     # 入口预设（2026-12-04 对齐广东）：同一助手运行时，只换默认能力集合与一小段场景说明；
     # 缺省/未带 entry_id = 综合入口（上面的 enabled/default_enabled）。入口不是新 Agent 模式，
     # 也不是权限边界；各入口全开均远低于 65K 预算，入口只承担场景收敛语义。
@@ -633,8 +636,8 @@ backend:
       - jiangsu_submit_smart_event_judgment
       - create_report_package
       - execute_python
-    # 两个工作台专用交互模式只做只读取证、视图协作和意见草稿。正式提交、审核、
-    # 派单、归档、代码执行与文件写入不进入工具集；后台 custom 任务与智能事件
+    # 两个工作台专用交互模式做只读取证、视图协作和意见草稿；事件协作可修改待派发工单草稿但不提交派单。
+    # 正式提交、审核、派单、归档、代码执行与文件写入不进入工具集；后台 custom 任务与智能事件
     # 自动研判模式继续使用各自原有的提交工具，不因本组交互模式改变。
     jiangsu_work_order_review_chat:
       - read_file
@@ -656,6 +659,7 @@ backend:
       - workbench_view
       - jiangsu_smart_event_workspace
       - jiangsu_fetch_event_judgment
+      - jiangsu_update_smart_event_dispatch_draft
       - jiangsu_fetch_station_data
       - jiangsu_fetch_alarm_records
       - jiangsu_fetch_station_alarm_logs

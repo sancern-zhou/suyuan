@@ -5,12 +5,16 @@
 """
 from __future__ import annotations
 
+import asyncio
 import json
+import mimetypes
+from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from structlog import get_logger
 
 from app.auth.dependencies import require_admin_user, require_current_user
 from app.auth.models import CurrentUser
@@ -21,9 +25,11 @@ from app.services.jiangsu_work_order_review_workbench import (
     submit_feedback,
     workbench_order,
 )
+from app.tools.jiangsu.security_alarm_source import JiangsuSecurityAlarmSource
 from app.utils.path_config import get_data_registry, is_path_within, resolve_agent_path
 
 router = APIRouter(prefix="/api/jiangsu/work-order-reviews", tags=["jiangsu-work-order-reviews"])
+logger = get_logger(__name__)
 
 
 def _json(payload: Any) -> Response:
@@ -96,6 +102,81 @@ def attachment(code: str, index: int, user: CurrentUser = Depends(require_curren
         filename=str(item.get("fileName") or path.name),
         headers={"X-Content-Type-Options": "nosniff"},
     )
+
+
+def _video_rows_from_source(payload: dict[str, Any] | None) -> list[dict[str, Any]]:
+    data = (payload or {}).get("data")
+    return [row for row in data if isinstance(row, dict)] if isinstance(data, list) else []
+
+
+def _pick_video_image_row(
+    rows: list[dict[str, Any]], *, index: int, alarm_id: str | None
+) -> dict[str, Any] | None:
+    if alarm_id not in (None, ""):
+        key = str(alarm_id).strip()
+        for row in rows:
+            value = row.get("alarm_id")
+            if value in (None, ""):
+                value = row.get("id")
+            if str(value if value is not None else "") == key:
+                return row
+        return None
+    return rows[index] if 0 <= index < len(rows) else None
+
+
+def _image_response(path: Any) -> FileResponse:
+    media_type = mimetypes.guess_type(str(path))[0] or "application/octet-stream"
+    return FileResponse(
+        path,
+        media_type=media_type,
+        headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store"},
+    )
+
+
+def _registry_image_file(value: Any) -> Path | None:
+    path = resolve_agent_path(str(value))
+    if is_path_within(path, [get_data_registry()]) and path.is_file():
+        return path
+    return None
+
+
+@router.get("/{code}/video-image")
+async def video_image(
+    code: str,
+    index: int = Query(default=0, ge=0),
+    alarm_id: str | None = Query(default=None, max_length=80),
+    user: CurrentUser = Depends(require_current_user),
+):
+    """安防告警抓拍图片：优先读预缓存文件，否则按 alarm_id 从 VDO_Alarm 现取。"""
+    try:
+        payload = await asyncio.to_thread(get_order_source, code, "video")
+    except (KeyError, ValueError):
+        raise HTTPException(404, "video_image_not_found") from None
+    rows = _video_rows_from_source(payload)
+    row = _pick_video_image_row(rows, index=index, alarm_id=alarm_id)
+    if row is None:
+        raise HTTPException(404, "video_image_not_found")
+    path_value = row.get("image_path")
+    if path_value:
+        path = await asyncio.to_thread(_registry_image_file, path_value)
+        if path is not None:
+            return _image_response(path)
+    alarm_key = row.get("alarm_id") if row.get("alarm_id") is not None else row.get("id")
+    if alarm_key in (None, "") or row.get("image_available") is not True:
+        raise HTTPException(404, "video_image_not_found")
+    try:
+        path = await JiangsuSecurityAlarmSource().ensure_image(int(alarm_key))
+    except Exception as exc:  # noqa: BLE001 - image absence is a normal 404
+        logger.warning(
+            "work_order_video_image_unavailable",
+            work_order_code=code,
+            alarm_id=str(alarm_key),
+            error=str(exc)[:200],
+        )
+        raise HTTPException(404, "video_image_not_found") from exc
+    if await asyncio.to_thread(_registry_image_file, path) is None:
+        raise HTTPException(404, "video_image_not_found")
+    return _image_response(path)
 
 
 class WorkOrderReviewFeedbackRequest(BaseModel):

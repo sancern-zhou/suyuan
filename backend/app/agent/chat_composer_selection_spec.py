@@ -268,6 +268,14 @@ def test_inactive_persisted_image_is_rejected(tmp_path):
         resource_refs_to_runtime_attachments([image_ref])
 
 
+def test_empty_persisted_image_is_rejected(tmp_path):
+    image_ref = _stored_resource(tmp_path, filename="empty.png")
+    (tmp_path / "empty.png").write_bytes(b"")
+
+    with pytest.raises(ValueError, match="current_turn_image_empty: resource-1"):
+        resource_refs_to_runtime_attachments([image_ref])
+
+
 def test_uploaded_image_ref_builds_safe_message_attachment(tmp_path):
     image_ref = _stored_resource(
         tmp_path, file_id="image-1", filename="现场.png"

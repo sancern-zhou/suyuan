@@ -111,8 +111,9 @@ test('buildSmartEventNodes turns clues, rounds, operations, and package facts in
   assert.deepEqual(kinds.operation.map(node => node.core), [true, true])
   assert.equal(kinds.compliance[0].orderCode, 'WO1')
   assert.equal(kinds.door[0].title, '王五 入')
+  assert.equal(kinds.door[0].personName, '王五')
   assert.ok(['operation', 'compliance', 'door'].every(kind => kinds[kind].every(node => node.side === 'people')))
-  assert.ok(kinds.compliance.every(node => !node.core) && kinds.door.every(node => !node.core))
+  assert.ok(kinds.compliance.every(node => !node.core) && kinds.door.every(node => node.core))
 
   // 全部节点按时间升序
   const starts = nodes.map(node => node.start)
@@ -152,6 +153,44 @@ test('动环节点只接受有时间的告警并去重，普通状态不生成�
   assert.equal(nodes.length, 1)
   assert.equal(nodes[0].kind, 'environment')
   assert.equal(nodes[0].title, '温度过高')
+})
+
+test('安防告警节点按抓拍时间落点，保留 alarm_id 与图片信息并使用独立图标', () => {
+  const evidencePackage = { sources: { video: { data: [
+    { alarm_id: 101, event_type: 'FaceStrange', event_type_label: '人脸抓拍告警', captured_at: '2026-12-07 11:05:00',
+      camera_name: '站房内摄像机', camera_index_code: 'cam1', image_available: true,
+      image_path: 'backend/registry/video_media/101.jpg', process_result: '运维人员', process_user_name: '张三' },
+    { id: 102, event_type: 'BehavioralAnalysis', captured_at: '2026-12-07 11:10:00', image_available: false },
+    { event_type: 'FaceStrange', captured_at: '' },
+  ] } } }
+  const nodes = buildSmartEventNodes({ event: baseEvent(), evidencePackage })
+  const video = nodes.filter(node => node.kind === 'video')
+  assert.equal(video.length, 2)
+  assert.equal(video[0].id, 'video:101')
+  assert.match(video[0].title, /人脸抓拍告警 · 站房内摄像机/)
+  assert.equal(video[0].alarmId, 101)
+  assert.equal(video[0].imageAvailable, true)
+  assert.equal(video[0].imagePath, 'backend/registry/video_media/101.jpg')
+  assert.equal(video[0].core, true)
+  assert.equal(video[0].side, 'system')
+  assert.equal(video[1].title, 'BehavioralAnalysis')
+  assert.equal(video[1].imageAvailable, false)
+  assert.deepEqual(smartEventNodeIcon(video[0]), { kind: 'video', icon: 'video', label: '安防告警' })
+  assert.match(SMART_EVENT_ICON_PATHS.video, /^M/)
+})
+
+test('门禁节点兼容投影字段：事件名称优先于类型码，设备名兜底门禁点', () => {
+  const evidencePackage = { sources: { door: { data: { list: [
+    { eventId: 'd1', personName: '李四', eventTime: '2026-12-07 10:55:00',
+      eventName: '合法卡比对通过', eventType: 'successCard', devName: '东门闸机', doorName: '' },
+  ] } } } }
+  const nodes = buildSmartEventNodes({ event: {}, evidencePackage })
+  const door = nodes.find(node => node.kind === 'door')
+  assert.equal(door.id, 'door:d1')
+  assert.equal(door.title, '李四 合法卡比对通过')
+  assert.equal(door.doorName, '东门闸机')
+  assert.equal(door.personName, '李四')
+  assert.equal(door.core, true)
 })
 
 test('operationActionLabel keeps the shared action labels', () => {

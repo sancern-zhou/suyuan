@@ -117,6 +117,19 @@ def register_audit(registry, context):
         except ImportError as e:
             logger.warning("tool_import_failed", tool="jiangsu_fetch_event_judgment", error=str(e))
 
+    if is_project_tool_enabled(context, "legacy", "jiangsu_update_smart_event_dispatch_draft"):
+        try:
+            from app.tools.jiangsu.smart_event_dispatch_draft import (
+                JiangsuUpdateSmartEventDispatchDraftTool,
+            )
+
+            registry.register(JiangsuUpdateSmartEventDispatchDraftTool(), priority=52)
+            logger.info("tool_loaded", tool="jiangsu_update_smart_event_dispatch_draft")
+        except ImportError as e:
+            logger.warning(
+                "tool_import_failed", tool="jiangsu_update_smart_event_dispatch_draft", error=str(e)
+            )
+
     if is_project_tool_enabled(context, "legacy", "jiangsu_fetch_work_order_review_context"):
         try:
             from app.tools.jiangsu.workbench_review_context import (

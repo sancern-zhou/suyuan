@@ -3,7 +3,7 @@
 :setvar AgentLogin "jiangsu_ops_agent_ro"
 
 -- Jiangsu execute_ops_sql_query least-privilege source-reader template.
--- Policy revision: e92126ec8911a8bab05f46e9d824d4fbe2c821c8432aa8fd9d84b6b63bce10ff; objects: 31; no shards and no door API data.
+-- Policy revision: f7ec271dd29f62578d51155c45cc6c887e1249dbd0185d58997062ee5f3bcdc5; objects: 32; no shards and no door API data.
 -- Default is DRY-RUN. This file is never executed by the generator or CI.
 -- A security officer provisions the dedicated login separately over a secure channel;
 -- do not reuse the historical sync account and do not save its password here.
@@ -11,7 +11,7 @@
 --   login: jiangsu_ops_agent_ro
 --   password: <PROVISION_OUTSIDE_SOURCE_CONTROL>
 -- To apply in an approved window, invoke SQLCMD with DryRun=false and
--- ApplyConfirmation=APPLY_JS_SOURCE_RO_e92126ec8911a8bab05f46e9d824d4fbe2c821c8432aa8fd9d84b6b63bce10ff.
+-- ApplyConfirmation=APPLY_JS_SOURCE_RO_f7ec271dd29f62578d51155c45cc6c887e1249dbd0185d58997062ee5f3bcdc5.
 -- Do not print SQLCMD variables or persist a real password in this file/logs.
 
 IF N'$(DryRun)' <> N'false'
@@ -20,7 +20,7 @@ BEGIN
     RETURN;
 END;
 
-IF N'$(ApplyConfirmation)' <> N'APPLY_JS_SOURCE_RO_e92126ec8911a8bab05f46e9d824d4fbe2c821c8432aa8fd9d84b6b63bce10ff'
+IF N'$(ApplyConfirmation)' <> N'APPLY_JS_SOURCE_RO_f7ec271dd29f62578d51155c45cc6c887e1249dbd0185d58997062ee5f3bcdc5'
     THROW 51001, 'ApplyConfirmation does not match the reviewed access policy', 1;
 IF N'$(AgentLogin)' NOT LIKE N'jiangsu_ops_agent_ro%'
     THROW 51002, 'Use a dedicated Agent reader, not the historical sync login', 1;
@@ -30,7 +30,7 @@ IF NOT EXISTS (SELECT 1 FROM sys.server_principals WHERE name = N'$(AgentLogin)'
 USE [opa_product_data];
 IF NOT EXISTS (SELECT 1 FROM sys.database_principals WHERE name = N'$(AgentLogin)')
     CREATE USER [$(AgentLogin)] FOR LOGIN [$(AgentLogin)];
--- 20 policy-approved objects; no db_datareader/schema-wide grant.
+-- 21 policy-approved objects; no db_datareader/schema-wide grant.
 GRANT SELECT ON OBJECT::[dbo].[alm_summary] TO [$(AgentLogin)]; -- alm_summary (hybrid)
 GRANT SELECT ON OBJECT::[dbo].[DEV_SCRAP] TO [$(AgentLogin)]; -- dev_scrap (hybrid)
 GRANT SELECT ON OBJECT::[dbo].[log_device] TO [$(AgentLogin)]; -- log_device (hybrid)
@@ -49,6 +49,7 @@ GRANT SELECT ON OBJECT::[dbo].[pw_Task] TO [$(AgentLogin)]; -- pw_task (hybrid)
 GRANT SELECT ON OBJECT::[dbo].[pw_TaskItem] TO [$(AgentLogin)]; -- pw_taskitem (hybrid)
 GRANT SELECT ON OBJECT::[dbo].[rf_common] TO [$(AgentLogin)]; -- rf_common (hybrid)
 GRANT SELECT ON OBJECT::[dbo].[rf_RuleItem] TO [$(AgentLogin)]; -- rf_ruleitem (hybrid)
+GRANT SELECT ON OBJECT::[dbo].[VDO_Alarm] TO [$(AgentLogin)]; -- vdo_alarm (source_only)
 GRANT SELECT ON OBJECT::[dbo].[wfl_workflowtask] TO [$(AgentLogin)]; -- wfl_workflowtask (hybrid)
 GRANT SELECT ON OBJECT::[dbo].[wo_CommonFile] TO [$(AgentLogin)]; -- wo_commonfile (hybrid)
 

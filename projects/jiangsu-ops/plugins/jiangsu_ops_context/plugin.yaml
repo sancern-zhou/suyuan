@@ -1,0 +1,11 @@
+id: jiangsu_ops_context
+name: 江苏告警与台账
+version: 1
+risk: read
+default_enabled: true
+description: 查询江苏站点告警记录与日志、智能事件中心结构化数据、运维关系图谱、到站签到与工单轨迹；只读，事件处置与审核走专业路径。
+tools:
+  # 站点速查小工具常驻（台账/站房告警日志/巡检汇总）；告警、事件、人员与图谱按需取契约。
+  resident: [jiangsu_fetch_station_directory, jiangsu_fetch_station_alarm_logs, jiangsu_fetch_network_inspection_summary]
+  deferred: [jiangsu_fetch_alarm_records, execute_smart_event_sql_query, jiangsu_query_operations_graph, jiangsu_fetch_attendance_records, jiangsu_analyze_work_order_tracks]
+skills: [jiangsu-ops-data-answers]

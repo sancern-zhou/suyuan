@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { test } from 'node:test'
 
-import { actionsColumnWidth, initialActionValues } from '../workbench/workbenchCore.js'
+import { actionsColumnWidth, blockedActionDraft, initialActionValues, openActionDraftToken } from '../workbench/workbenchCore.js'
 import { validateWorkbenchDefinition } from '../workbench/workbenchRegistry.js'
 import {
   IMPACT_DECISION_LABELS,
@@ -325,6 +325,18 @@ test('智能事件行操作：派单 / 归档按后端给出的可用性显示�
   assert.equal(initialActionValues(dispatch, stale).order_type, 'FogCannon')
   assert.equal(dispatch.fields.find(field => field.key === 'urgency_type').options.length, 3)
 
+  // 派单表单打开后，若智能体修改了待派发草稿或事件已不可派单，提交前阻断旧预填
+  const opened = openActionDraftToken(dispatch, item)
+  assert.equal(blockedActionDraft(dispatch, item, opened, item), '')
+  const changedDraft = {
+    subjectId: 'EVT1',
+    row: smartRow({ dispatch_draft: { ...smartRow().dispatch_draft, title: '智能体修改后的标题' } }),
+  }
+  assert.match(blockedActionDraft(dispatch, item, opened, changedDraft), /草稿已更新/)
+  const closedDispatch = { subjectId: 'EVT1', row: smartRow({ actions: { dispatch: false, archive: true } }) }
+  assert.match(blockedActionDraft(dispatch, item, opened, closedDispatch), /不可派单/)
+  assert.match(blockedActionDraft(dispatch, item, opened, null), /无法核实/)
+
   // 归档需二次确认并把 AI 复核建议带进确认框，审核意见可空
   assert.match(archive.confirm(open), /确认归档/)
   assert.doesNotMatch(archive.confirm(open), /AI 复核建议/)
@@ -346,7 +358,6 @@ test('两个场景的队列定义通过骨架校验', () => {
   for (const queue of [workOrder, smartEvent]) {
     assert.deepEqual(validateWorkbenchDefinition({ id: 'demo', title: '演示', queue, work: { component: {} } }), [])
   }
-  // 操作列按按钮数量估宽：智能事件四个按钮比故障工单三个按钮宽
   // 操作列按按钮数量估宽：智能事件与故障工单现在都是三个按钮
   assert.deepEqual(smartEvent.rowActions.map(action => action.label), ['派单', '归档', '详情'])
   assert.equal(actionsColumnWidth(smartEvent.rowActions), 44 + 44 + 44 + 12)

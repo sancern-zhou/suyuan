@@ -2,7 +2,7 @@
   "schema_version": 1,
   "project": "jiangsu-ops",
   "source_of_truth": "sync/datasets/_source_table_registry.yaml",
-  "policy_revision": "454664ebe3dca9b36727ae78bcb1e1985c82d733e4365fbc36a15bed5d879e20",
+  "policy_revision": "f7ec271dd29f62578d51155c45cc6c887e1249dbd0185d58997062ee5f3bcdc5",
   "source_query_default_database": "opa_product_data",
   "source_query_allowed_databases": [
     "opa_product_data",
@@ -11,11 +11,11 @@
   ],
   "runtime_evidence": {
     "kind": "read-only sync_config.json; credentials and SQL predicates excluded",
-    "logical_table_count": 248,
+    "logical_table_count": 249,
     "full_load_since": "2026-06-01T00:00:00"
   },
   "counts": {
-    "source_only": 6,
+    "source_only": 7,
     "hybrid": 25,
     "local_derived": 18,
     "local_dimension": 20,
@@ -11853,6 +11853,44 @@
         "source_query"
       ]
     },
+    "vdo_alarm": {
+      "policy": "source_only",
+      "category": "video_security_alarm",
+      "note": "视频安防告警原始事实（人脸抓拍 FaceStrange、行为分析 BehavioralAnalysis），只直查不同步。城市/区县/站点名称/运维单位/设备名称不在本表：站点按 StationCode/UniqueCode 关联站点维度，运维单位按运维关系图解析，设备名称需另查设备台账（含敏感凭据列，未暴露给自由SQL）；AlarmEndTime 全空，ProcessResult/ProcessUserName 仅 107/691713 行有值；ImageUrl 含临时签名且可能存错误文本，人脸图片属敏感信息；查询必须按 AlarmTime 或 StationCode 过滤，禁止整表扫描/SELECT *。",
+      "declared_in": "datasets/_source_table_registry.yaml",
+      "origin": "sql_server",
+      "source_db": "opa_product_data",
+      "source_table": "dbo.VDO_Alarm",
+      "source_endpoint": null,
+      "business_keys": [
+        "id"
+      ],
+      "time_fields": [
+        "alarmendtime",
+        "alarmtime",
+        "createtime",
+        "dealtime"
+      ],
+      "sync_mode": "daily_full",
+      "incremental_column": null,
+      "incremental_type": null,
+      "apply_window": false,
+      "full_window_days": null,
+      "sync_driver": "sync_table.py",
+      "relation": "jiangsu_ods.vdo_alarm",
+      "is_shard": false,
+      "local_dataset": false,
+      "local_consumers": [],
+      "sync_required": true,
+      "sync_batches": [],
+      "in_sync_batch": false,
+      "referenced_by_models": [],
+      "referenced_by_snapshots": [],
+      "referenced_by_cube": [],
+      "access_routes": [
+        "source_query"
+      ]
+    },
     "wfl_workflow": {
       "policy": "local_dimension",
       "category": "shared_dimension_or_scd2",
@@ -12230,7 +12268,8 @@
     "mtc_dataentry_data",
     "mtc_fault",
     "opa_qcqa_deduction",
-    "qc_historymonthresultoverview"
+    "qc_historymonthresultoverview",
+    "vdo_alarm"
   ],
   "source_query_whitelist": [
     "alm_summary",
@@ -12262,6 +12301,7 @@
     "qc_task",
     "rf_common",
     "rf_ruleitem",
+    "vdo_alarm",
     "wfl_workflowtask",
     "wo_commonfile"
   ],

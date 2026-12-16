@@ -33,7 +33,10 @@ _NO_EXCLUSION_DECLARATION_RE = re.compile(
     r"无异常数据剔除|无数据剔除|无需(?:数据)?剔除|不需要剔除|不用剔除|无剔除"
 )
 
-_SOURCE_ORDER = ("work_order", "station_hour", "station_5minute", "band", "weather", "alarms", "env_power", "qc")
+_SOURCE_ORDER = (
+    "work_order", "station_hour", "station_5minute", "band", "weather",
+    "alarms", "env_power", "qc", "door", "video",
+)
 
 _DECISION_STATUS = {
     "pass": "待归档",

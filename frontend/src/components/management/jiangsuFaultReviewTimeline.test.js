@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { buildTimelineNodes, fmtClock, fmtDay, toTime } from './jiangsuWorkOrderTimeline.js'
-import { faultBandSeries, faultFocusWindow, faultHourTracks, faultWeatherTracks, faultLayout, faultNarrativeByNode, faultNodeIcon, faultPollutantList, faultReviewEvents, faultReviewImpacts, faultReviewRange, faultVisibleTracks } from './jiangsuFaultReviewTimeline.js'
+import { faultBandSeries, faultDoorNodes, faultFocusWindow, faultHourTracks, faultWeatherTracks, faultLayout, faultNarrativeByNode, faultNodeIcon, faultPollutantList, faultReviewEvents, faultReviewImpacts, faultReviewRange, faultVideoNodes, faultVisibleTracks } from './jiangsuFaultReviewTimeline.js'
 
 const time = hour => `2026-12-04T${String(hour).padStart(2, '0')}:00:00+08:00`
 const range = { start: toTime(time(8)), end: toTime(time(13)) }
@@ -219,6 +219,8 @@ test('faultNodeIcon：按节点类型给图标', () => {
   assert.equal(faultNodeIcon({ id: 'process:2', title: '运维单位复核' }).kind, 'retest')
   assert.equal(faultNodeIcon({ id: 'qc:1', kind: 'qc', outcome: 'fail' }).kind, 'qc-fail')
   assert.equal(faultNodeIcon({ id: 'alarm:1', kind: 'alarm' }).kind, 'alarm')
+  assert.equal(faultNodeIcon({ id: 'door:1', kind: 'door' }).kind, 'door')
+  assert.equal(faultNodeIcon({ id: 'video:1', kind: 'video' }).kind, 'video')
 })
 
 // 时间滑条的默认聚焦视野：故障开始→数据恢复（合成节点），留边距、钳制全程；没有合成节点不聚焦
@@ -247,13 +249,47 @@ test('faultFocusWindow：默认聚焦故障开始→数据恢复', () => {
 
 // AI 梳理挂到事件节点：LLM 结构化「事件脉络」按 key 确定性挂载（主路径）；存量包只认步骤类字段名，
 // 同类节点多个时用值内时间消歧，分不清、认不出的进 rest
+test('门禁与安防告警是默认显示的关键证据节点，携带人员姓名与抓拍图片信息', () => {
+  const door = faultDoorNodes({ list: [
+    { eventId: 'd1', eventTime: '2026-12-04 09:05:00', personName: '王五', direction: '入', doorName: '站房门', eventName: '合法卡比对通过' },
+    { PersonName: '赵六', EventTime: '2026-12-04 09:10:00', DoorName: '站房门', EventName: '按钮开门' },
+    { eventTime: '', personName: '无时间' },
+  ] })
+  assert.deepEqual(door.map(node => [node.id, node.kind, node.title, node.doorName, node.eventType, node.core]), [
+    ['door:d1', 'door', '王五 入', '站房门', '合法卡比对通过', true],
+    ['door:1', 'door', '赵六 按钮开门', '站房门', '按钮开门', true],
+  ])
+  assert.equal(door[0].personName, '王五')
+  const videoRows = [
+    { alarm_id: 101, event_type: 'FaceStrange', event_type_label: '人脸抓拍告警', captured_at: '2026-12-04 09:06:00',
+      camera_name: '站房门人脸抓拍摄像机', camera_index_code: 'cam1', image_available: true,
+      image_path: 'backend/registry/video_media/101.jpg', process_result: '运维人员', process_user_name: '张三' },
+    { id: 102, event_type: 'BehavioralAnalysis', captured_at: '2026-12-04 09:20:00', image_available: false },
+    { event_type: 'FaceStrange', captured_at: '' },
+  ]
+  const video = faultVideoNodes(videoRows)
+  assert.equal(video.length, 2)
+  assert.equal(video[0].id, 'video:101')
+  assert.equal(video[0].kind, 'video')
+  assert.equal(video[0].core, true)
+  assert.match(video[0].title, /人脸抓拍告警 · 站房门人脸抓拍摄像机/)
+  assert.equal(video[0].alarmId, 101)
+  assert.equal(video[0].imageAvailable, true)
+  assert.equal(video[0].imagePath, 'backend/registry/video_media/101.jpg')
+  assert.equal(video[1].title, 'BehavioralAnalysis')
+  assert.equal(video[1].imageAvailable, false)
+  // 并入事件流后与其他节点一起按时间排序
+  const events = faultReviewEvents([], {}, [], { door: { list: [{ eventTime: '2026-12-04 09:05:00', personName: '王五' }] }, video: videoRows })
+  assert.deepEqual(events.map(node => node.kind), ['door', 'video', 'video'])
+})
+
 test('faultNarrativeByNode：结构化事件脉络按 key 挂载，存量兜底宁缺毋错', () => {
   const workOrder = { order: { createTime: time(8) }, details: [
     { processTimeStr: time(10), processStepName: '现场维修' },
     { processTimeStr: time(11), processStepName: '恢复复测' },
   ] }
   const events = faultReviewEvents(buildTimelineNodes({ workOrder }), workOrder)
-  // 结构化事件脉络：工单记录里有的节点按时刻合并挂载；故障开始/处置开始/数据恢复是监测数据
+  // 结构化事件脉络：工单记录里有的节点按时刻合并挂载；故障开始/运维填报开始/数据恢复是监测数据
   // 或记录开始时刻，工单记录里没有，按给定时刻合成新节点（与曲线同一横轴）
   const chain = faultNarrativeByNode([
     { title: '工单信息', fields: [
@@ -263,8 +299,8 @@ test('faultNarrativeByNode：结构化事件脉络按 key 挂载，存量兜底�
     { title: '事件脉络', fields: [
       { key: 'event_fault@2026-12-04T04:00:00+08:00', label: '故障开始', value: '04 时起小时值异常。' },
       { key: `event_created@${time(8)}`, label: '工单创建', value: 'PM2.5 凌晨 4 时起异常高值，省中心建单。' },
-      { key: 'event_fix_start@2026-12-04T09:30:00+08:00', label: '处置开始', value: '09:30 进场检查。' },
-      { key: `event_fix_end@${time(10)}`, label: '处置结束', value: '更换采样管路，10:30 完成现场维修。' },
+      { key: 'event_fix_start@2026-12-04T09:30:00+08:00', label: '运维填报开始', value: '09:30 进场检查。' },
+      { key: `event_fix_end@${time(10)}`, label: '运维填报结束', value: '更换采样管路，10:30 完成现场维修。' },
       { key: 'event_recovered@2026-12-04T11:30:00+08:00', label: '数据恢复', value: '11:30 起小时值回归常态。' },
       { key: 'event_retest', label: '恢复复核', value: '复测合格，数据回稳。' },
       { key: `event_closed@${time(13)}`, label: '平台办结', value: '复核通过后办结。' },
@@ -281,12 +317,12 @@ test('faultNarrativeByNode：结构化事件脉络按 key 挂载，存量兜底�
   // 合成的脉络节点：标题取节点名，带时刻，默认显示
   assert.deepEqual(chain.nodes.map(node => [node.id, node.title]), [
     [chainId('fault', '2026-12-04T04:00:00+08:00'), '故障开始'],
-    [chainId('fix_start', '2026-12-04T09:30:00+08:00'), '故障处理开始'],
+    [chainId('fix_start', '2026-12-04T09:30:00+08:00'), '运维填报开始'],
     [chainId('recovered', '2026-12-04T11:30:00+08:00'), '数据恢复'],
     [chainId('closed', '2026-12-04T13:00:00+08:00'), '省中心审核'],
   ])
   assert.equal(chain.byNode.created.text, 'PM2.5 凌晨 4 时起异常高值，省中心建单。')
-  // 处置结束与现场维修记录同一时刻 → 合并到记录节点；复核无时间 → 唯一候选挂载
+  // 运维填报结束与现场维修记录同一时刻 → 合并到记录节点；复核无时间 → 唯一候选挂载
   assert.equal(chain.byNode['process:0'].text, '更换采样管路，10:30 完成现场维修。')
   assert.equal(chain.byNode['process:1'].text, '复测合格，数据回稳。')
   assert.deepEqual(chain.rest, [

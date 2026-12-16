@@ -32,9 +32,15 @@ from app.tools.jiangsu.fault_diagnosis import (
     JiangsuStationAlarmLogsTool,
     JiangsuStationEnvironmentHistoryDbTool,
 )
-from app.tools.jiangsu.legacy_evidence import filter_diagnostic_alarm_rows
+from app.tools.jiangsu.legacy_evidence import JiangsuLegacyEvidenceAdapter, filter_diagnostic_alarm_rows
 from app.tools.jiangsu.result_filter import compact_air_quality_records
 from app.tools.jiangsu.review_station_selection import select_district_stations
+from app.tools.jiangsu.security_alarm_source import (
+    JiangsuSecurityAlarmSource,
+    MAX_ALARM_RECORDS as VIDEO_MAX_RECORDS,
+    MAX_PREFETCH_IMAGES as VIDEO_MAX_PREFETCH_IMAGES,
+    SecurityAlarmSourceUnavailable,
+)
 from app.tools.jiangsu.station_data import JiangsuStationDataTool
 from app.tools.jiangsu.demo_freeze import demo_freeze_active, demo_freeze_skip_result
 from app.utils.path_config import format_agent_path, get_data_registry
@@ -58,6 +64,7 @@ EVIDENCE_PACKAGE_TIMEOUT_SECONDS = float(
 )
 EVIDENCE_HOUR_CHUNK_DAYS = int(os.getenv("JIANGSU_FAULT_WORK_ORDER_REVIEW_HOUR_CHUNK_DAYS", "31"))
 EVIDENCE_5MIN_CHUNK_DAYS = int(os.getenv("JIANGSU_FAULT_WORK_ORDER_REVIEW_5MIN_CHUNK_DAYS", "7"))
+VIDEO_IMAGE_CONCURRENCY = 4
 SAME_CITY_SUMMARY_TIMELINE_LIMIT = int(
     os.getenv("JIANGSU_FAULT_WORK_ORDER_REVIEW_SAME_CITY_SUMMARY_TIMELINE_LIMIT", "96")
 )
@@ -1453,6 +1460,8 @@ class JiangsuFaultWorkOrderReviewEventFetcher(DataFetcher):
         qc_status_tool: JiangsuQcTaskStatusTool | None = None,
         qc_run_log_tool: JiangsuQcRunLogTool | None = None,
         qc_curve_tool: JiangsuQcMonitoringCurveTool | None = None,
+        legacy_adapter: JiangsuLegacyEvidenceAdapter | None = None,
+        security_alarm_source: JiangsuSecurityAlarmSource | None = None,
     ) -> None:
         super().__init__(
             name="jiangsu_fault_work_order_review_event",
@@ -1474,6 +1483,196 @@ class JiangsuFaultWorkOrderReviewEventFetcher(DataFetcher):
         self.qc_status_tool = qc_status_tool or JiangsuQcTaskStatusTool()
         self.qc_run_log_tool = qc_run_log_tool or JiangsuQcRunLogTool()
         self.qc_curve_tool = qc_curve_tool or JiangsuQcMonitoringCurveTool()
+        self.legacy_adapter = legacy_adapter or JiangsuLegacyEvidenceAdapter()
+        self.security_alarm_source = security_alarm_source or JiangsuSecurityAlarmSource()
+
+    @staticmethod
+    def _door_rows(data: Any) -> list[dict[str, Any]]:
+        if isinstance(data, list):
+            return [row for row in data if isinstance(row, dict)]
+        if isinstance(data, dict):
+            for key in ("list", "items", "rows", "records", "data"):
+                rows = data.get(key)
+                if isinstance(rows, list):
+                    return [row for row in rows if isinstance(row, dict)]
+        return []
+
+    async def _fetch_door_access(
+        self, *, station_code: str, start_time: str, end_time: str,
+    ) -> dict[str, Any]:
+        """门禁进出记录：人员进站姓名信息，作为运维人员是否实际进入站房的证据。"""
+        try:
+            result = await self._with_timeout(
+                self.legacy_adapter.door_records(
+                    station_code=station_code,
+                    start_time=start_time,
+                    end_time=end_time,
+                    max_result_count=EVIDENCE_MAX_RECORDS,
+                ),
+                "门禁记录查询",
+            )
+        except Exception as exc:  # noqa: BLE001 - keep source failures explicit
+            return {
+                "success": False,
+                "status": "failed",
+                "summary": f"门禁记录查询失败：{exc}",
+                "metadata": {"time_range": [start_time, end_time]},
+                "record_count": 0,
+                "data": {"list": []},
+            }
+        if not isinstance(result, dict):
+            return {
+                "success": False,
+                "status": "failed",
+                "summary": "门禁记录查询返回格式异常",
+                "metadata": {"time_range": [start_time, end_time]},
+                "record_count": 0,
+                "data": {"list": []},
+            }
+        rows = self._door_rows(result.get("data"))
+        raw_data = result.get("data")
+        data = raw_data if isinstance(raw_data, dict) else {"list": rows}
+        if not isinstance(data.get("list"), list):
+            data = {**data, "list": rows}
+        status = str(result.get("status") or ("success" if rows else "empty"))
+        success = result.get("success") is True
+        if not success and status == "success":
+            status = "failed"
+        return {
+            "success": success,
+            "status": status,
+            "summary": str(result.get("summary") or f"门禁记录查询完成：返回 {len(rows)} 条记录。"),
+            "metadata": {
+                **(result.get("metadata") if isinstance(result.get("metadata"), dict) else {}),
+                "time_range": [start_time, end_time],
+                "window_scope": "审核取证窗口",
+            },
+            "record_count": int(result.get("record_count") or len(rows)),
+            "data": data,
+        }
+
+    async def _fetch_security_alarms(
+        self,
+        *,
+        station_code: str,
+        start_time: str,
+        end_time: str,
+        anchor_times: list[datetime] | None = None,
+    ) -> dict[str, Any]:
+        """安防告警（VDO_Alarm）按取证窗口读取，并预缓存最相关抓拍图片。"""
+        try:
+            result = await self._with_timeout(
+                self.security_alarm_source.fetch_window(
+                    station_code=station_code,
+                    start_time=start_time,
+                    end_time=end_time,
+                    limit=VIDEO_MAX_RECORDS,
+                ),
+                "安防告警查询",
+            )
+        except SecurityAlarmSourceUnavailable as exc:
+            return {
+                "success": False,
+                "status": "unavailable",
+                "summary": f"安防告警源不可用：{exc}",
+                "metadata": {"time_range": [start_time, end_time]},
+                "record_count": 0,
+                "data": [],
+            }
+        except Exception as exc:  # noqa: BLE001 - keep query failures visible as a gap
+            return {
+                "success": False,
+                "status": "failed",
+                "summary": f"安防告警查询失败：{exc}",
+                "metadata": {"time_range": [start_time, end_time]},
+                "record_count": 0,
+                "data": [],
+            }
+        if not isinstance(result, dict) or result.get("success") is False:
+            summary = result.get("summary") if isinstance(result, dict) else None
+            status = result.get("status") if isinstance(result, dict) else None
+            return {
+                "success": False,
+                "status": str(status or "failed"),
+                "summary": str(summary or "安防告警查询失败"),
+                "metadata": {"time_range": [start_time, end_time]},
+                "record_count": 0,
+                "data": [],
+            }
+        raw_rows = result.get("rows") if isinstance(result.get("rows"), list) else []
+        rows: list[dict[str, Any]] = []
+        image_candidates: list[tuple[int, dict[str, Any], str]] = []
+        for raw in raw_rows:
+            if not isinstance(raw, dict):
+                continue
+            row = {key: value for key, value in raw.items() if not str(key).startswith("_")}
+            row["image_path"] = None
+            rows.append(row)
+            image_url = raw.get("_image_url")
+            if row.get("image_available") and image_url:
+                image_candidates.append((len(rows) - 1, row, str(image_url)))
+        anchors = [value for value in (anchor_times or []) if value is not None]
+
+        def relevance(item: tuple[int, dict[str, Any], str]) -> tuple[int, float, int]:
+            index, row, _url = item
+            captured = _parse_datetime(row.get("captured_at"))
+            if captured is None or not anchors:
+                return (1, float(index), index)
+            return (0, min(abs((captured - anchor).total_seconds()) for anchor in anchors), index)
+
+        picked = sorted(image_candidates, key=relevance)[:VIDEO_MAX_PREFETCH_IMAGES]
+        semaphore = asyncio.Semaphore(VIDEO_IMAGE_CONCURRENCY)
+
+        async def prefetch(item: tuple[int, dict[str, Any], str]) -> None:
+            _index, row, image_url = item
+            alarm_id = row.get("alarm_id") or row.get("id")
+            if alarm_id in (None, ""):
+                return
+            try:
+                async with semaphore:
+                    path = await self.security_alarm_source.ensure_image(
+                        int(alarm_id), image_url=image_url
+                    )
+                row["image_path"] = format_agent_path(path)
+            except Exception:  # noqa: BLE001 - one snapshot failure must not drop alarm rows
+                row["image_path"] = None
+
+        if picked:
+            await asyncio.gather(*(prefetch(item) for item in picked))
+        image_count = sum(1 for row in rows if row.get("image_available"))
+        prefetched = sum(1 for row in rows if row.get("image_path"))
+        truncated = bool(result.get("truncated"))
+        event_type_counts: dict[str, int] = {}
+        for row in rows:
+            label = str(row.get("event_type_label") or row.get("event_type") or "安防告警")
+            event_type_counts[label] = event_type_counts.get(label, 0) + 1
+        summary = (
+            f"安防告警查询完成（审核取证窗口）：{len(rows)} 条"
+            + ("（达到条数上限，已截断）" if truncated else "")
+            + f"，其中 {image_count} 条有抓拍图片，已预缓存 {prefetched} 张。"
+            if rows
+            else "安防告警查询完成（审核取证窗口）：时间窗口内无安防告警记录。"
+        )
+        return {
+            "success": True,
+            "status": "success" if rows else "empty",
+            "summary": summary,
+            "metadata": {
+                "time_range": [start_time, end_time],
+                "window_scope": "审核取证窗口",
+                "station_code": station_code,
+                "source_table": "opa_product_data.dbo.VDO_Alarm",
+                "record_limit": VIDEO_MAX_RECORDS,
+                "truncated": truncated,
+                "image_count": image_count,
+                "prefetched_image_count": prefetched,
+                "event_type_counts": event_type_counts,
+                "note": "AlarmEndTime 全空，无处理状态列；设备名称来自 VDO_Equipment，未包含其敏感连接字段。",
+            },
+            "record_count": len(rows),
+            "truncated": truncated,
+            "data": rows,
+        }
 
     async def _fetch_target_qc_history(
         self,
@@ -1702,7 +1901,15 @@ class JiangsuFaultWorkOrderReviewEventFetcher(DataFetcher):
                 pollutants=pollutants,
             )
 
-        qc_history, station_alarm, environment, monitoring, same_city_monitoring, city_weather = await asyncio.gather(
+        anchor_times = [
+            entry["time"] for key in ("fault_start_anchor", "processing_end_anchor")
+            if isinstance((entry := window.get(key)), dict)
+            and isinstance(entry.get("time"), datetime)
+        ]
+        (
+            qc_history, station_alarm, environment, monitoring,
+            same_city_monitoring, city_weather, door_access, security_alarms,
+        ) = await asyncio.gather(
             qc_history_query,
             self._with_timeout(
                 self.station_alarm_tool.execute(station_codes=[station_code]),
@@ -1724,6 +1931,13 @@ class JiangsuFaultWorkOrderReviewEventFetcher(DataFetcher):
             fetch_city_weather(
                 city_name=station.get("city_name"), start_time=start_text, end_time=end_text,
             ) if route["sop_id"] == "SOP-02" else self._empty("当前 SOP 不需要城市气象取证"),
+            self._fetch_door_access(
+                station_code=station_code, start_time=start_text, end_time=end_text,
+            ) if station_code else self._empty("缺少站点编码，跳过门禁记录查询"),
+            self._fetch_security_alarms(
+                station_code=station_code, start_time=start_text, end_time=end_text,
+                anchor_times=anchor_times,
+            ) if station_code else self._empty("缺少站点编码，跳过安防告警查询"),
             return_exceptions=True,
         )
         qc_history_records = qc_history.get("data") if isinstance(qc_history, dict) else None
@@ -1799,6 +2013,8 @@ class JiangsuFaultWorkOrderReviewEventFetcher(DataFetcher):
         monitoring_payload = monitoring if isinstance(monitoring, dict) else _compact_result(monitoring)
         station_alarm_payload = _compact_result(_filter_station_alarm_result(station_alarm))
         environment_payload = _compact_result(environment)
+        door_access_payload = door_access if isinstance(door_access, dict) else _compact_result(door_access)
+        security_alarm_payload = security_alarms if isinstance(security_alarms, dict) else _compact_result(security_alarms)
         same_city_monitoring_payload = _compact_same_city_monitoring_payload(same_city_monitoring)
         same_city_raw_resource = None
         raw_resources: list[dict[str, Any]] = []
@@ -1872,6 +2088,9 @@ class JiangsuFaultWorkOrderReviewEventFetcher(DataFetcher):
             "自动巡检快照不纳入本证据包：该接口只返回查询时刻状态，不按证据窗口对齐。",
             "本站 5 分钟监测数据按平台宽表整行抓取，不传 pollutantCodes；关联污染物仅用于下游审核聚焦。",
             "PM2.5不提供5分钟数据；宽表即使含pM2_5字段，也不得作为PM2.5独立5分钟观测使用，PM2.5请核验小时数据。",
+            "门禁记录按取证窗口从平台门禁接口查询，用于核对运维人员进入站房的姓名和时间；门禁是离散开门事件，人员姓名可能为空，无记录不等于无人进站。",
+            "安防告警按取证窗口从运维源库 opa_product_data.dbo.VDO_Alarm 抓取（站点编码+AlarmTime，最多 500 条），抓拍图片预缓存最相关的前 20 张到数据注册表；"
+            "FaceStrange/BehavioralAnalysis 是安防告警类型，不是雾炮喷淋/人员进入采样区等行为标签，需结合抓拍图片人工核验。",
         ]
         if sop_id == "SOP-01":
             collection_notes.extend([
@@ -1946,6 +2165,8 @@ class JiangsuFaultWorkOrderReviewEventFetcher(DataFetcher):
             "monitoring": monitoring_payload,
             "station_alarm_logs": station_alarm_payload,
             "station_environment_history": environment_payload,
+            "door": door_access_payload,
+            "video": security_alarm_payload,
             "same_city_monitoring": same_city_agent_payload,
             "city_weather": city_weather if isinstance(city_weather, dict) else {
                 "status": "unavailable", "data": [], "scope": "supporting",

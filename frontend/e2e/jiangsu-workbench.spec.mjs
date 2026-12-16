@@ -62,7 +62,7 @@ function world() {
           start: faultHour(9), end: faultHour(11), basis: '需补充 NO2 恢复核验', boundary_sources: ['恢复复测'] }
       ],
       // AI 梳理按输出契约带「事件脉络」结构节（key=event_<节点>@<该节点时刻>）：工单记录里有的
-      // 节点按时刻合并挂载，故障开始/处置开始/数据恢复是数据或记录开始时刻，前端按时刻合成节点，
+      // 节点按时刻合并挂载，故障开始/运维填报开始/数据恢复是数据或记录开始时刻，前端按时刻合成节点，
       // 与下方曲线同一时间轴；没有对应节点的段落收进「AI 解读」弹窗
       // FA-3 取证窗口放宽到 06:00~20:00：时间滑条的默认聚焦（故障开始→数据恢复）
       // 才能看出与全程的区别；其余工单保持 08:00~12:00
@@ -75,8 +75,8 @@ function world() {
         { title: '事件脉络', fields: [
           { key: 'event_fault@2026-12-04T08:20:00+08:00', label: '故障开始', value: '08:20 起 NO 小时值失真，曲线阶跃。' },
           { key: 'event_created@2026-12-04T08:10:00+08:00', label: '工单创建', value: '兴化站自动质控跨度不合格，省中心建单，申报剔除 08—10 时。' },
-          { key: 'event_fix_start@2026-12-04T09:40:00+08:00', label: '处置开始', value: '09:40 进场检查采样管路。' },
-          { key: 'event_fix_end@2026-12-04T10:06:00+08:00', label: '处置结束', value: '检查采样管路并处理，10:06 完成现场维修。' },
+          { key: 'event_fix_start@2026-12-04T09:40:00+08:00', label: '运维填报开始', value: '09:40 进场检查采样管路。' },
+          { key: 'event_fix_end@2026-12-04T10:06:00+08:00', label: '运维填报结束', value: '检查采样管路并处理，10:06 完成现场维修。' },
           { key: 'event_recovered@2026-12-04T11:30:00+08:00', label: '数据恢复', value: '11:30 起小时值回归常态。' },
           { key: 'event_retest@2026-12-06T09:00:00+08:00', label: '运维单位复核', value: '复核通过：数据回稳，同意按申报剔除。' }
         ] },
@@ -271,7 +271,17 @@ const faultReviewSources = {
       band: [10, 11].map(hour => ({ time: faultHour(hour), min: 10, median: 15, max: 20 }))
     },
     // 气象按组合进时间线：风速+风向（箭头）、温湿度+大气压
-    weather: { rows: [10, 11].map(hour => ({ timePoint: faultHour(hour), windSpeed: 3.2, windDirection: 225, temperature: 18, humidity: 64, pressure: 1013 })) }
+    weather: { rows: [10, 11].map(hour => ({ timePoint: faultHour(hour), windSpeed: 3.2, windDirection: 225, temperature: 18, humidity: 64, pressure: 1013 })) },
+    // 门禁与安防告警：运维人员是否进入站房的关键证据节点
+    door: { list: [{
+      eventId: 'door-1', eventTime: '2026-12-04 10:20:00', personName: '王五', direction: '入',
+      doorName: '站房门', eventName: '合法卡比对通过',
+    }] },
+    video: [{
+      alarm_id: 101, event_type: 'FaceStrange', event_type_label: '人脸抓拍告警',
+      captured_at: '2026-12-04 09:15:00', camera_name: '站房门人脸抓拍摄像机', camera_index_code: 'cam1',
+      image_available: true, image_path: '', process_result: '', process_user_name: '',
+    }],
   },
   'FA-2': {
     // 单污染物工单：同站互证曲线与同域对照并进 SO2 这一张图
@@ -533,6 +543,16 @@ async function open(page, { workbench, panel, code, subject, keepDefaultDates = 
     if (source) {
       const [, code, name] = source
       return json({ source: name, data: sourcesOf(code)[name] || null })
+    }
+    const orderVideoImage = /\/work-order-reviews\/([^/]+)\/video-image$/.exec(pathname)
+    if (orderVideoImage) {
+      if (url.searchParams.get('alarm_id') !== '101') {
+        return route.fulfill({ status: 404, json: { detail: 'video_image_not_found' } })
+      }
+      return route.fulfill({
+        status: 200, contentType: 'image/png',
+        body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/lD2w0QAAAABJRU5ErkJggg==', 'base64'),
+      })
     }
     const pack = /\/work-order-reviews\/([^/]+)$/.exec(pathname)
     if (pack) {
@@ -1166,11 +1186,11 @@ test('AI 梳理挂到事件节点：浮窗 AI 解读、工作台无 AI 梳理页
   await expect(tooltip).toContainText('省中心建单')
   await expect(tooltip).not.toContainText('检查采样管路并处理')
 
-  // 故障开始/处置开始/数据恢复是工单记录里没有的节点：按 LLM 给定的时刻合成，
+  // 故障开始/运维填报开始/数据恢复是工单记录里没有的节点：按 LLM 给定的时刻合成，
   // 与下方曲线同一时间轴（固定弹窗标题即 key 时刻）；窗口内的合成节点直接显示在事件带上
   for (const [name, text] of [
     ['12-04 08:20 故障开始', '曲线阶跃'],
-    ['12-04 09:40 故障处理开始', '进场检查采样管路'],
+    ['12-04 09:40 运维填报开始', '进场检查采样管路'],
     ['12-04 11:30 数据恢复', '小时值回归常态'],
   ]) {
     const chainNode = timeline.getByRole('button', { name, exact: true })
@@ -1204,6 +1224,29 @@ test('AI 梳理挂到事件节点：浮窗 AI 解读、工作台无 AI 梳理页
   await expect(timeline.locator('.fault-cursor')).toHaveCount(0)
   await page.keyboard.press('Escape')
   await expect(tailDialog).toBeHidden()
+
+  // 门禁人员姓名与安防告警抓拍照片作为关键证据节点显示在事件带上：门禁节点给出进站人员
+  // 姓名/门禁点/事件类型，安防告警节点固定后直接显示抓拍照片并支持放大预览
+  const doorNode = timeline.getByRole('button', { name: /12-04 10:20 王五 入/ })
+  await doorNode.click()
+  const doorDialog = timeline.getByRole('dialog', { name: '时序证据', exact: true })
+  await expect(doorDialog).toContainText('王五 入')
+  await expect(doorDialog).toContainText('站房门')
+  await expect(doorDialog).toContainText('合法卡比对通过')
+  await page.keyboard.press('Escape')
+  await expect(doorDialog).toBeHidden()
+  const videoNode = timeline.getByRole('button', { name: /12-04 09:15 人脸抓拍告警 · 站房门人脸抓拍摄像机/ })
+  await videoNode.click()
+  const videoDialog = timeline.getByRole('dialog', { name: '时序证据', exact: true })
+  const videoImage = videoDialog.locator('.fault-video-evidence img')
+  await expect(videoImage).toBeVisible()
+  await videoImage.click()
+  const imagePreview = timeline.locator('.fault-image-preview')
+  await expect(imagePreview.locator('img')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(imagePreview).toBeHidden()
+  await page.keyboard.press('Escape')
+  await expect(videoDialog).toBeHidden()
 
   // 点按固定看全文，Esc 关闭
   await event.click()
@@ -1240,6 +1283,9 @@ test('时间滑条：默认聚焦故障开始→数据恢复，事件带随缩�
   await expect(timeline.locator('.fault-node-legend')).toContainText('故障开始')
   await expect(timeline.locator('.fault-node-legend')).toContainText('数据恢复')
   await expect(timeline.locator('.fault-node-legend')).toContainText('运维审核')
+  await expect(timeline.locator('.fault-node-legend')).toContainText('运维填报开始')
+  await expect(timeline.locator('.fault-node-legend')).toContainText('门禁记录')
+  await expect(timeline.locator('.fault-node-legend')).toContainText('安防告警')
 
   // 图上滚轮放大：视野收窄，右侧的数据恢复被挤出事件带，故障开始仍在
   const box = await plot.boundingBox()

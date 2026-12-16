@@ -73,17 +73,26 @@ def _clue_texts(event: dict[str, Any], cap: int) -> list[str]:
     ]
 
 
-def _event_detail(event: dict[str, Any]) -> dict[str, Any]:
+def _event_detail(event: dict[str, Any], work_order_fields: dict[str, Any] | None = None) -> dict[str, Any]:
+    fields = work_order_fields if isinstance(work_order_fields, dict) else {}
     return {
         "event_id": event.get("event_id"),
         "event_name": event.get("event_name") or event.get("initial_event_name"),
         "site_name": event.get("site_name"),
+        "site_id": event.get("site_id"),
         "event_status": event.get("event_status"),
         "event_start_time": event.get("event_start_time"),
+        "event_end_time": event.get("event_end_time"),
         "latest_occurrence_time": event.get("latest_occurrence_time"),
         "alarm_content": event.get("alarm_content"),
         "primary_clue_tag": event.get("primary_clue_tag"),
         "source_alarm_rule_type": event.get("source_alarm_rule_type"),
+        "ai_event_type": event.get("ai_event_type"),
+        "ai_suggested_level": event.get("ai_suggested_level"),
+        "ai_data_impact": event.get("ai_data_impact"),
+        "platform_order_code": event.get("platform_order_code"),
+        "platform_order_type": fields.get("platform_order_type") or event.get("platform_order_type"),
+        "platform_order_type_label": fields.get("platform_order_type_label"),
         "clue_texts": _clue_texts(event, MAX_DETAIL_CLUE_TEXTS),
     }
 
@@ -151,15 +160,17 @@ class JiangsuSmartEventWorkspaceTool(LLMTool):
     def __init__(self) -> None:
         super().__init__(
             name="jiangsu_smart_event_workspace",
-            description="只读查询江苏智能事件。事件复核工作台仅查询当前事件；其他入口兼容事件中心导航命令。",
+            description="只读查询江苏智能事件。事件复核工作台仅查询当前事件（含工单信息、待派发工单、工单流转记录）；其他入口兼容事件中心导航命令。",
             category=ToolCategory.QUERY,
             requires_context=True,
             function_schema={
                 "name": "jiangsu_smart_event_workspace",
                 "description": (
-                    "事件复核工作台仅用 query_current_event 读取当前 work_item 的原始告警、线索和处置记录，"
-                    "无需传 event_id，不切换页面。调整当前视图请调用独立的 workbench_view 工具，"
+                    "事件复核工作台仅用 query_current_event 读取当前 work_item 的原始告警、线索、工单信息、"
+                    "待派发工单草稿、工单流转记录和处置记录，无需传 event_id，不切换页面。"
+                    "调整当前视图请调用独立的 workbench_view 工具，"
                     "研判结论和证据目录请用 jiangsu_fetch_event_judgment。"
+                    "修改待派发工单草稿请用 jiangsu_update_smart_event_dispatch_draft（不提交派单）。"
                     "其他入口可用 show_event_list / filter_event_list 按 filters 找事件，使用返回的 event_id "
                     "打开详情、聚焦证据、对比事件、查看处置历史或定位关联任务，无需向用户索要 ID。"
                     "事件摘要及详情含原始报警 alarm_content 和逐条线索 clue_texts；"
@@ -284,14 +295,38 @@ class JiangsuSmartEventWorkspaceTool(LLMTool):
         event = await JiangsuSmartEventService().get_event(event_id)
         if event is None:
             return {"status": "failed", "success": False, "data": None, "summary": f"未找到当前事件 {event_id}。"}
+        review = None
+        review_id = str(event.get("review_id") or "").strip()
+        if review_id:
+            from app.services.jiangsu_smart_event_workbench import WORKBENCH_REVIEW_COLUMNS
+            from app.services.task_review import load_reviews
+
+            records_by_id = await asyncio.to_thread(
+                load_reviews, [review_id], columns=WORKBENCH_REVIEW_COLUMNS
+            )
+            review = records_by_id.get(review_id)
+        from app.services.jiangsu_smart_event_workbench import (
+            work_order_view,
+            workbench_event_fields,
+        )
+
+        order_fields = workbench_event_fields(event, review)
+        work_order = work_order_view(event, review)
         records = _operation_records(event)
         history = f"共 {len(records)} 条处置记录" if records else "暂无处置记录"
         return {
             "status": "success",
             "success": True,
-            "data": {"event": _event_detail(event), "operation_records": records},
+            "data": {
+                "event": _event_detail(event, order_fields),
+                "operation_records": records,
+                "work_order": work_order,
+            },
             "metadata": {"event_id": event_id, "operation_record_count": len(records)},
-            "summary": f"已查询当前事件 {event_id} 的原始告警和线索（最多 {MAX_DETAIL_CLUE_TEXTS} 条），{history}。",
+            "summary": (
+                f"已查询当前事件 {event_id} 的原始告警和线索（最多 {MAX_DETAIL_CLUE_TEXTS} 条），"
+                f"并读取左侧工单信息与流转记录（{history}）。"
+            ),
         }
 
     async def execute(

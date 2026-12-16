@@ -551,7 +551,7 @@ import { AGENT_MODES, AGENT_MODE_IDS } from '@/config/agentModes.js'
 import { projectConfig } from '@/config/projectConfig.js'
 import KnowledgeBaseSelector from '@/components/knowledge/KnowledgeBaseSelector.vue'
 import AuthenticatedImage from '@/components/AuthenticatedImage.vue'
-import { uploadChatFile, validateFile, createImagePreview, getFileUrl } from '@/services/uploadApi'
+import { uploadChatFile, validateFile, createImagePreview, getFileUrl, imageFileFromDataUrl } from '@/services/uploadApi'
 import { transcribeVoice } from '@/services/voiceApi.js'
 import { getPlugins, setPluginEnabled } from '@/api/pluginManagement.js'
 import { getPendingSteeringDisplay } from '@/components/inputBoxPendingSteering.js'
@@ -1769,6 +1769,46 @@ const handleFileSelect = async (event) => {
   }
 }
 
+// 从剪贴板的其他表示（HTML / 纯文本 / image/* 字符串项）里找回图片数据。
+// 部分浏览器粘贴截图时会给页面一个 0 字节的 image.png 文件，但剪贴板里仍保留
+// data:image/... 表示；这里只在文件项为空时作为兜底，且必须在 paste 事件同步阶段读取。
+const collectPastedImageFiles = (clipboardData) => {
+  const sources = []
+  const push = (value) => {
+    const text = String(value || '').trim()
+    if (text && !sources.includes(text)) sources.push(text)
+  }
+
+  try {
+    const html = clipboardData.getData?.('text/html') || ''
+    if (html) {
+      const doc = new DOMParser().parseFromString(html, 'text/html')
+      const image = doc.querySelector('img[src]')
+      if (image) push(image.getAttribute('src'))
+    }
+  } catch (error) {
+    console.warn('[InputBox] Failed to parse pasted html:', error)
+  }
+
+  const plainText = clipboardData.getData?.('text/plain') || ''
+  if (/^data:image\//i.test(plainText.trim())) push(plainText.trim())
+
+  for (let i = 0; i < (clipboardData.items?.length || 0); i++) {
+    const item = clipboardData.items[i]
+    if (item?.kind === 'string' && String(item.type || '').startsWith('image/')) {
+      push(clipboardData.getData?.(item.type))
+    }
+  }
+
+  const files = []
+  for (const source of sources) {
+    if (!/^data:image\//i.test(source)) continue
+    const file = imageFileFromDataUrl(source, 'image.png')
+    if (file) files.push(file)
+  }
+  return files
+}
+
 // 处理粘贴板粘贴事件
 const handlePaste = async (event) => {
   const clipboardData = event.clipboardData || window.clipboardData
@@ -1801,7 +1841,10 @@ const handlePaste = async (event) => {
   if (pastedFiles.length > 0) {
     // 阻止默认的粘贴行为（避免将图片URL粘贴到文本框）
     event.preventDefault()
-    await processFiles(pastedFiles)
+    const usableFiles = pastedFiles.some(file => file && file.size > 0)
+      ? pastedFiles
+      : collectPastedImageFiles(clipboardData)
+    await processFiles(usableFiles.length > 0 ? usableFiles : pastedFiles)
   }
 }
 
@@ -1886,32 +1929,37 @@ const processFiles = async (files) => {
   if (!files || files.length === 0) return
 
   for (const file of files) {
-    // 验证文件
+    // 验证文件（含 0 字节拦截）
     const validation = validateFile(file)
     if (!validation.valid) {
       alert(`${file.name}: ${validation.message}`)
       continue
     }
 
-    // 创建附件对象
-    const attachment = {
-      file,
-      name: file.name,
-      type: validation.category,
-      size: file.size,
-      preview: null,
-      uploading: true,
-      file_id: null,
-      url: null
-    }
-
-    // 如果是图片，创建预览
+    // 图片先从预览 data URL 还原一份独立快照再上传：
+    // 剪贴板粘贴得到的 File 在个别浏览器里会随剪贴板释放变空，预览快照不受影响。
+    let uploadFile = file
+    let preview = null
     if (validation.category === 'image') {
       try {
-        attachment.preview = await createImagePreview(file)
+        preview = await createImagePreview(file)
+        const stableFile = imageFileFromDataUrl(preview, file.name, file.type)
+        if (stableFile) uploadFile = stableFile
       } catch (err) {
         console.error('Failed to create image preview:', err)
       }
+    }
+
+    // 创建附件对象
+    const attachment = {
+      file: uploadFile,
+      name: file.name,
+      type: validation.category,
+      size: uploadFile.size,
+      preview,
+      uploading: true,
+      file_id: null,
+      url: null
     }
 
     // 添加到附件列表
@@ -1928,7 +1976,7 @@ const processFiles = async (files) => {
         uploadSessionId = reactStore.ensureModeSessionId(uploadMode)
       }
       const result = await uploadChatFile(
-        file,
+        uploadFile,
         uploadSessionId,
         uploadMode
       )

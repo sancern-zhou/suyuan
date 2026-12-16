@@ -125,6 +125,21 @@ def _result(*, endpoint: str, data: Any, query: dict[str, Any], success: bool = 
     }
 
 
+# 门禁行进入证据前只保留核验需要的字段：证件号/卡号/人员ID等原文按项目口径不进 Agent 证据。
+_DOOR_SAFE_KEYS = (
+    "eventId", "devName", "doorName", "eventTime", "receiveTime",
+    "eventName", "eventType", "inAndOutType", "personName",
+)
+
+
+def _door_safe_rows(data: Any) -> list[dict[str, Any]]:
+    return [
+        {key: row[key] for key in _DOOR_SAFE_KEYS if key in row}
+        for row in _records(data)
+        if isinstance(row, dict)
+    ]
+
+
 class JiangsuLegacyEvidenceAdapter:
     """Read legacy review evidence through the current authenticated gateway."""
 
@@ -230,11 +245,21 @@ class JiangsuLegacyEvidenceAdapter:
 
     async def door_records(self, *, station_code: str, start_time: str, end_time: str, max_result_count: int = 1000) -> dict[str, Any]:
         query = {"station_code": station_code, "start_time": start_time, "end_time": end_time, "max_result_count": max_result_count}
-        params = [("StationCode", station_code), ("EventTime", start_time), ("EventTime", end_time), ("MaxResultCount", str(max_result_count))]
+        # 平台门禁接口要求数组下标绑定并携带 ConfigType=2；缺少 ConfigType 时恒返回空列表（2026-11-02 实测）。
+        params = [
+            ("skipCount", "0"),
+            ("sorting", "id"),
+            ("maxResultCount", str(max_result_count)),
+            ("StationCode[0]", station_code),
+            ("EventTime[0]", start_time),
+            ("EventTime[1]", end_time),
+            ("ConfigType", "2"),
+        ]
         try:
             payload = await self._get_retry(self._DOOR_PATH, params)
             data = _payload_data(payload)
-            rows = _records(data)
-            return _result(endpoint=self._DOOR_PATH, data=data, query=query, summary=f"门禁记录查询完成：返回 {len(rows)} 条记录。")
+            safe_rows = _door_safe_rows(data)
+            safe_data = {**data, "list": safe_rows} if isinstance(data, dict) else safe_rows
+            return _result(endpoint=self._DOOR_PATH, data=safe_data, query=query, summary=f"门禁记录查询完成：返回 {len(safe_rows)} 条记录。")
         except Exception as exc:  # noqa: BLE001
             return {"success": False, "status": "failed", "summary": f"门禁记录查询失败：{exc}", "metadata": {"endpoint": self._DOOR_PATH, "query": query}, "record_count": 0, "data": None}

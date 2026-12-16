@@ -5,8 +5,8 @@
 // 数据处置区间），轴下方是人的处置（运维工单、门禁进出、派单/反馈等操作）。每个节点都带
 // 确定的起止时间；没有时间的信息不进时间线。
 //
-// 节点分核心与非核心：核心节点（告警线索、AI 研判、异常开始/数据恢复、派单/反馈/平台工单）
-// 默认画在事件带上，其余收在「更多事件」里按需展开。
+// 节点分核心与非核心：核心节点（告警线索、AI 研判、异常开始/数据恢复、安防告警、门禁记录、
+// 派单/反馈/平台工单）默认画在事件带上，其余收在「更多事件」里按需展开。
 //
 // 轴范围取事件所在自然日（跨日时顺延到事件结束），与下方小时曲线共用横轴。事件发生当晚的
 // 派单、次日反馈这类窗口外的核心节点收进事件带标题行的小标签，卡上写日期。
@@ -22,7 +22,7 @@ export const SMART_EVENT_SIDE = TIMELINE_SIDES
 
 export const SMART_EVENT_KIND_LABELS = Object.freeze({
   clue: '线索告警', judgment: 'AI 研判', qc: '质控记录', acquisition: '数采告警', instrument: '仪器异常',
-  environment: '动力环境异常', disposition: '数据处置', compliance: '运维工单', door: '门禁记录', operation: '处置操作', chain: '事件脉络',
+  environment: '动力环境异常', disposition: '数据处置', compliance: '运维工单', door: '门禁记录', video: '安防告警', operation: '处置操作', chain: '事件脉络',
 })
 
 // 处置操作的动作 → 时间线与节点面板上的名称（与面板 OPERATION_ACTION_LABELS 同源，防漂移放这里）
@@ -327,23 +327,62 @@ export function buildSmartEventNodes({ event, review, evidencePackage } = {}) {
   const doorRows = Array.isArray(doorData?.list) ? doorData.list : (Array.isArray(doorData) ? doorData : [])
   doorRows.forEach((row, index) => {
     if (!row || typeof row !== 'object') return
-    const start = toTime(row.eventTime) ?? toTime(row.Event_Time) ?? toTime(row.time)
+    const start = toTime(row.eventTime) ?? toTime(row.EventTime) ?? toTime(row.Event_Time)
+      ?? toTime(row.swipeTime) ?? toTime(row.openTime) ?? toTime(row.time)
     if (start === null) return
-    const person = String(row.personName || '').trim()
-    const direction = String(row.direction || '').trim()
+    const person = String(row.personName || row.PersonName || row.employeeName || row.staffName || row.name || row.Name || '').trim()
+    const direction = String(row.direction || row.Direction || '').trim()
+    const eventType = String(row.eventName || row.EventName || row.eventType || row.EventType || row.accessType || row.openType || '').trim()
+    const doorName = String(row.doorName || row.DoorName || row.devName || row.DevName || row.deviceName || row.channelName || row.readerName || row.pointName || '').trim()
     nodes.push({
-      id: `door:${index}`,
+      id: `door:${row.eventId || row.event_id || index}`,
       kind: 'door',
       side: TIMELINE_SIDES.PEOPLE,
       origin: 'system',
       start,
       end: null,
       at: start,
-      title: [person || '人员', direction || row.eventType].filter(Boolean).join(' '),
-      doorName: String(row.doorName || '').trim(),
-      eventType: String(row.eventType || '').trim(),
+      title: [person || '门禁记录', direction || eventType].filter(Boolean).join(' '),
+      doorName,
+      eventType,
+      who: person,
+      personName: person,
       tone: 'process',
-      core: false,
+      core: true,
+    })
+  })
+
+  // 安防告警：源库 VDO_Alarm 的人脸抓拍/行为分析记录，带抓拍图片（image_path 或按 alarm_id 现取）
+  const videoData = evidencePackage?.sources?.video?.data
+  const videoRows = Array.isArray(videoData?.list) ? videoData.list : (Array.isArray(videoData) ? videoData : [])
+  videoRows.forEach((row, index) => {
+    if (!row || typeof row !== 'object') return
+    const start = toTime(row.captured_at) ?? toTime(row.alarm_time) ?? toTime(row.time)
+    if (start === null) return
+    const eventType = String(row.event_type || '').trim()
+    const eventTypeLabel = String(row.event_type_label || eventType || '安防告警').trim()
+    const cameraName = String(row.camera_name || '').trim()
+    const alarmId = row.alarm_id ?? row.id ?? index
+    nodes.push({
+      id: `video:${alarmId}`,
+      kind: 'video',
+      side: TIMELINE_SIDES.SYSTEM,
+      origin: 'system',
+      start,
+      end: null,
+      at: start,
+      title: clampText([eventTypeLabel, cameraName].filter(Boolean).join(' · ') || '安防告警', 48),
+      eventType,
+      eventTypeLabel,
+      cameraName,
+      cameraIndexCode: String(row.camera_index_code || '').trim(),
+      alarmId,
+      imagePath: String(row.image_path || '').trim(),
+      imageAvailable: row.image_available === true || Boolean(row.image_path),
+      processResult: String(row.process_result || '').trim(),
+      processUserName: String(row.process_user_name || '').trim(),
+      tone: 'clue',
+      core: true,
     })
   })
 
@@ -480,6 +519,7 @@ export const SMART_EVENT_ICON_PATHS = Object.freeze({
   wrench: 'M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z',
   clipboard: 'M8 4H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-2 M9 4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v1a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1z M9 12h6 M9 16h4',
   door: 'M18 20V6a2 2 0 0 0-2-2H8a2 2 0 0 0-2 2v14 M2 20h20 M14 12v.01',
+  video: 'M15 10l5-3v10l-5-3 M3 7a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',
   table: 'M4 5.5A1.5 1.5 0 0 1 5.5 4h13A1.5 1.5 0 0 1 20 5.5v13a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18.5z M4 10h16 M10 10v10',
   send: 'M22 2 11 13 M22 2l-7 20-4-9-9-4z',
   tag: 'M5 3h14v18H5z M9 8h6 M9 12h6 M9 16h3',
@@ -506,6 +546,7 @@ export function smartEventNodeIcon(node = {}) {
   if (node.kind === 'environment') return { kind: 'environment', icon: 'radio', label: '动力环境异常' }
   if (node.kind === 'compliance') return { kind: 'compliance', icon: 'clipboard', label: '运维工单' }
   if (node.kind === 'door') return { kind: 'door', icon: 'door', label: '门禁记录' }
+  if (node.kind === 'video') return { kind: 'video', icon: 'video', label: '安防告警' }
   if (node.kind === 'disposition') return { kind: 'disposition', icon: 'table', label: '数据处置' }
   if (node.kind === 'operation') {
     if (node.action === 'dispatch_order') return { kind: 'dispatch', icon: 'send', label: '派单处置' }

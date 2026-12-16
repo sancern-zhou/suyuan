@@ -108,7 +108,7 @@ test('fixed event detail exposes confirmation and archive controls', () => {
   assert.doesNotMatch(source, /label: '人工确认'/)
   assert.doesNotMatch(source, /platform_alarm: '平台报警'/)
   assert.match(source, /hiddenSources/)
-  assert.match(source, /video: '视频监控记录'/)
+  assert.match(source, /video: '安防告警记录'/)
   assert.doesNotMatch(source, /ALMsummary/)
 })
 

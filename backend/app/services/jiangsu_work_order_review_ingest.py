@@ -34,7 +34,10 @@ _VALUE_WITH_FLAG = re.compile(r"^\s*(-?\d+(?:\.\d+)?)\s*[（(]([^)）]{1,12})[)�
 _MAX_TABLE_ROWS = 200
 _MAX_ALARM_ROWS = 50
 
-_SOURCE_ORDER = ("work_order", "station_hour", "station_5minute", "band", "weather", "alarms", "env_power", "qc")
+_SOURCE_ORDER = (
+    "work_order", "station_hour", "station_5minute", "band", "weather",
+    "alarms", "env_power", "qc", "door", "video",
+)
 
 
 def _as_list(value: Any) -> list[Any]:
@@ -424,6 +427,60 @@ def _qc_source(pack: dict[str, Any], pollutant: str) -> dict[str, Any]:
             "data": {"qc_tasks": tasks}}
 
 
+def _door_rows(data: Any) -> list[Any]:
+    if isinstance(data, list):
+        return data
+    if isinstance(data, dict):
+        for key in ("list", "items", "rows", "records", "data"):
+            rows = data.get(key)
+            if isinstance(rows, list):
+                return rows
+    return []
+
+
+def _door_source(pack: dict[str, Any]) -> dict[str, Any]:
+    payload = pack.get("door")
+    if not isinstance(payload, dict):
+        return {"status": "skipped", "record_count": 0, "data": {"list": []},
+                "summary": "事件包未含门禁记录"}
+    rows = _door_rows(payload.get("data"))
+    raw_data = payload.get("data")
+    data = raw_data if isinstance(raw_data, dict) else {"list": rows}
+    if not isinstance(data.get("list"), list):
+        data = {**data, "list": rows}
+    status = str(payload.get("status") or ("success" if rows else "empty"))
+    if status == "success" and not rows:
+        status = "empty"
+    return {
+        "success": payload.get("success") is True,
+        "status": status,
+        "record_count": int(payload.get("record_count") or len(rows)),
+        "summary": str(payload.get("summary") or "门禁进出记录"),
+        "metadata": payload.get("metadata") if isinstance(payload.get("metadata"), dict) else {},
+        "data": data,
+    }
+
+
+def _video_source(pack: dict[str, Any]) -> dict[str, Any]:
+    payload = pack.get("video")
+    if not isinstance(payload, dict):
+        return {"status": "skipped", "record_count": 0, "data": [],
+                "summary": "事件包未含安防告警"}
+    rows = [row for row in _as_list(payload.get("data")) if isinstance(row, dict)]
+    status = str(payload.get("status") or ("success" if rows else "empty"))
+    if status == "success" and not rows:
+        status = "empty"
+    return {
+        "success": payload.get("success") is True,
+        "status": status,
+        "record_count": int(payload.get("record_count") or len(rows)),
+        "summary": str(payload.get("summary") or "安防告警记录"),
+        "metadata": payload.get("metadata") if isinstance(payload.get("metadata"), dict) else {},
+        "truncated": bool(payload.get("truncated")),
+        "data": rows,
+    }
+
+
 def build_workbench_package(pack: dict[str, Any], *,
                             event_dir: Path | None = None) -> dict[str, Any] | None:
     """agent_slim_v1 事件证据包 → 工作台拆分存储包（save_evidence 入参）。"""
@@ -451,6 +508,8 @@ def build_workbench_package(pack: dict[str, Any], *,
         "alarms": _alarms_source(pack),
         "env_power": _env_power_source(pack),
         "qc": _qc_source(pack, pollutant),
+        "door": _door_source(pack),
+        "video": _video_source(pack),
     }
     return {
         "working_order_code": code,

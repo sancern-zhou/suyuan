@@ -192,6 +192,8 @@ def resource_refs_to_runtime_attachments(
         resolved_path = Path(path).resolve()
         if not resolved_path.exists() or not resolved_path.is_file():
             raise ValueError(f"current_turn_image_missing: {ref.resource_id}")
+        if resolved_path.stat().st_size <= 0:
+            raise ValueError(f"current_turn_image_empty: {ref.resource_id}")
         attachments.append({
             "file_id": str(ref.metadata.get("file_id") or ref.resource_id),
             "name": ref.label,

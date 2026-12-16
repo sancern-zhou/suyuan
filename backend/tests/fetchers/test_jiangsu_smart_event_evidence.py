@@ -681,6 +681,67 @@ async def test_instrument_alarm_gate(rows, success, status, expected):
 
 
 @pytest.mark.asyncio
+async def test_suspected_instrument_fault_fetches_known_target_without_alarm():
+    calls = []
+
+    class Adapter:
+        async def instrument_alarm_logs(self, **kwargs):
+            return {"success": True, "data": []}
+
+        async def instrument_status(self, **kwargs):
+            calls.append(kwargs)
+            return {"success": True, "status": "success", "record_count": 0, "data": {"five_minute": [], "hour": []}}
+
+    fetcher = JiangsuSmartEventEvidenceFetcher(legacy_adapter=Adapter())
+    event = {"event_type": "疑似仪器故障", "alarm_content": "SO2采样流量异常",
+             "event_start_time": "2026-09-10T10:00:00+08:00"}
+    result = await fetcher._instrument_status(event, "3013A", fetcher._windows(event))
+    assert result["success"] is True
+    assert result["gate"]["alarm_count"] == 0
+    assert result["gate"]["fallback_reason"]
+    assert calls[0]["pollutant_codes"] == ["SO2"]
+
+
+@pytest.mark.asyncio
+async def test_suspected_instrument_fault_without_target_does_not_fetch_all():
+    calls = []
+
+    class Adapter:
+        async def instrument_alarm_logs(self, **kwargs):
+            return {"success": True, "data": []}
+
+        async def instrument_status(self, **kwargs):
+            calls.append(kwargs)
+            return {"success": True, "status": "success", "data": {}}
+
+    fetcher = JiangsuSmartEventEvidenceFetcher(legacy_adapter=Adapter())
+    event = {"event_type": "疑似仪器故障", "alarm_content": "仪器状态异常", "event_start_time": "2026-09-10T10:00:00+08:00"}
+    result = await fetcher._instrument_status(event, "3013A", fetcher._windows(event))
+    assert result["status"] == "skipped"
+    assert "无法" in result["summary"] or "未确定" in result["summary"]
+    assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_non_instrument_event_without_matching_alarm_stays_skipped():
+    calls = []
+
+    class Adapter:
+        async def instrument_alarm_logs(self, **kwargs):
+            return {"success": True, "data": []}
+
+        async def instrument_status(self, **kwargs):
+            calls.append(kwargs)
+            return {"success": True, "status": "success", "data": {}}
+
+    fetcher = JiangsuSmartEventEvidenceFetcher(legacy_adapter=Adapter())
+    event = {"event_type": "疑似外界环境影响", "alarm_content": "PM2.5浓度异常", "event_start_time": "2026-09-10T10:00:00+08:00"}
+    result = await fetcher._instrument_status(event, "3013A", fetcher._windows(event))
+    assert result["status"] == "skipped"
+    assert calls == []
+
+
+@pytest.mark.asyncio
 async def test_instrument_alarm_api_validates_response(monkeypatch):
     adapter = JiangsuLegacyEvidenceAdapter()
     async def get(path, params):
@@ -716,17 +777,60 @@ def test_project_instrument_status_replaces_raw_long_table():
     assert projection["five_minute"]["station_code"] == "3013A"
     assert projection["five_minute"]["pollutants"]["PM10"]["brand"] == "METONE"
     series = projection["five_minute"]["series"]
-    assert [item["param"] for item in series] == ["采样流量", "斜率"]
-    flow = next(item for item in series if item["param"] == "采样流量")
-    assert flow["n"] == 2 and flow["min"] == 1.0 and flow["max"] == 1.2
+    assert [item["param"] for item in series] == ["采样流量"]
+    flow = series[0]
     assert flow["abnormal"] == [{"t": "2026-09-10T10:05:00", "v": "1.200", "m": "R"}]
+    assert "min" not in flow and "mean" not in flow and "first" not in flow
     assert "id" not in flow and "stationCode" not in flow
+    assert projection["five_minute"]["parameter_count"] == 2
+    assert projection["five_minute"]["normal_parameter_count"] == 1
+    assert projection["five_minute"]["abnormal_count"] == 1
 
 
 def test_project_instrument_status_passthrough_without_rows():
     assert _project_instrument_status({}) == {}
     assert _project_instrument_status([]) == []
     assert _project_instrument_status({"five_minute": []}) == {"five_minute": []}
+
+
+def test_project_instrument_status_keeps_summary_but_drops_normal_series():
+    rows = _instrument_status_rows()
+    for row in rows:
+        row["mark"] = "N"
+    projection = _project_instrument_status({"five_minute": rows, "hour": []})
+    assert projection["status"] == "success_no_abnormal"
+    assert projection["abnormal_count"] == 0
+    assert projection["parameter_count"] == 2
+    assert projection["five_minute"]["series"] == []
+    assert projection["five_minute"]["normal_parameter_count"] == 2
+    assert "不代表整台仪器正常" in projection["note"]
+
+
+def test_project_environment_result_keeps_only_marked_anomalies():
+    from app.fetchers.jiangsu_smart_event_evidence import _project_environment_result
+
+    result = _project_environment_result({
+        "success": True, "status": "success", "record_count": 3,
+        "data": {"tableData": [
+            {"timepoint": "2026-09-10T10:00:00", "pollutantCode": "VA", "monValue": 220, "mark": "N"},
+            {"timepoint": "2026-09-10T11:00:00", "pollutantCode": "VA", "monValue": 245, "mark": "H"},
+            {"timepoint": "2026-09-10T12:00:00", "pollutantCode": "VA", "monValue": 221, "mark": "N"},
+        ], "chartData": []},
+    })
+    assert result["evidence_state"] == "abnormal"
+    assert result["record_count"] == 1
+    assert result["data"]["tableData"] == [{"timepoint": "2026-09-10T11:00:00", "pollutantCode": "VA", "monValue": 245, "mark": "H"}]
+    assert result["metadata"]["raw_record_count"] == 3
+
+
+def test_project_environment_result_never_infers_normal_without_mark_field():
+    from app.fetchers.jiangsu_smart_event_evidence import _project_environment_result
+
+    result = _project_environment_result({"success": True, "status": "success", "record_count": 2,
+        "data": {"tableData": [{"timepoint": "t1", "value": 20}, {"timepoint": "t2", "value": 21}]}})
+    assert result["evidence_state"] == "success_unclassified"
+    assert result["data"]["tableData"] == []
+    assert "不据此判定正常" in result["summary"]
 
 
 @pytest.mark.asyncio
@@ -750,6 +854,10 @@ async def test_instrument_status_projects_adapter_payload():
     assert result["data"]["schema_version"] == "instrument_status_series/v1"
     assert result["metadata"]["projection"] == "instrument_status_series/v1"
     assert result["metadata"]["raw_record_count"] == 3
+    assert result["metadata"]["abnormal_count"] == 1
+    assert result["data"]["status"] == "abnormal"
+    assert len(result["data"]["five_minute"]["series"]) == 1
+    assert "未发现" in result["summary"] or "发现 1 个" in result["summary"]
 
 
 def test_project_monitoring_result_drops_internal_columns():
@@ -766,3 +874,86 @@ def test_project_monitoring_result_drops_internal_columns():
     assert "id" not in row and "createTime" not in row and "pM10_IAQI" not in row
     assert row["pM10"] == "10" and row["timePoint"] == "2026-09-10T10:00:00"
     assert inner["dropped_fields"] == ["createTime", "id", "modifyTime", "pM10_IAQI"]
+
+
+@pytest.mark.asyncio
+async def test_video_source_fetches_day_window_and_prefetches_images(tmp_path):
+    from app.tools.jiangsu.security_alarm_source import SecurityAlarmSourceUnavailable
+
+    class Source:
+        def __init__(self):
+            self.calls = []
+            self.images = []
+
+        async def fetch_window(self, *, station_code, start_time, end_time, limit):
+            self.calls.append({
+                "station_code": station_code, "start_time": start_time,
+                "end_time": end_time, "limit": limit,
+            })
+            return {"available": True, "truncated": False, "rows": [
+                {"id": 101, "alarm_id": 101, "event_id": "evt-101",
+                 "event_type": "FaceStrange", "event_type_real": "FaceStrange",
+                 "event_type_label": "人脸抓拍告警", "captured_at": "2026-09-09 10:20:00",
+                 "station_code": "3011A", "unique_code": "320000001",
+                 "camera_index_code": "cam1", "camera_name": "站房内摄像机",
+                 "image_available": True, "_image_url": "http://img/101.jpg",
+                 "process_result": "", "process_user_name": ""},
+                {"id": 102, "alarm_id": 102, "event_type": "BehavioralAnalysis",
+                 "event_type_label": "行为分析告警", "captured_at": "2026-09-09 08:00:00",
+                 "camera_index_code": "cam1", "camera_name": "站房内摄像机",
+                 "image_available": True, "_image_url": "http://img/102.jpg"},
+                {"id": 103, "alarm_id": 103, "event_type": "FaceStrange",
+                 "captured_at": "2026-09-09 09:00:00", "image_available": False,
+                 "_image_url": None},
+                {"id": 104, "alarm_id": 104, "event_type": "FaceStrange",
+                 "captured_at": "2026-09-09 10:25:00", "image_available": True,
+                 "_image_url": "http://img/104.jpg"},
+            ]}
+
+        async def ensure_image(self, alarm_id, *, image_url=None):
+            self.images.append((alarm_id, image_url))
+            if alarm_id == 104:
+                raise RuntimeError("image broken")
+            path = tmp_path / f"{alarm_id}.jpg"
+            path.write_bytes(b"\xff\xd8\xff\xe0")
+            return path
+
+    source = Source()
+    fetcher = JiangsuSmartEventEvidenceFetcher(security_alarm_source=source)
+    windows = JiangsuSmartEventEvidenceFetcher._windows({
+        "event_start_time": "2026-09-09T10:15:00+08:00",
+        "event_end_time": "2026-09-09T11:20:00+08:00",
+    })
+    result = await fetcher._video("3011A", windows, event_window=windows["event"])
+    assert source.calls[0]["start_time"] == "2026-09-09 00:00:00"
+    assert source.calls[0]["end_time"] == "2026-09-09 23:59:59"
+    assert source.calls[0]["station_code"] == "3011A"
+    assert result["success"] is True and result["status"] == "success"
+    assert result["record_count"] == 4
+    assert all("_image_url" not in row for row in result["data"])
+    by_id = {row["id"]: row for row in result["data"]}
+    assert by_id[101]["image_path"]
+    assert by_id[102]["image_path"]
+    assert by_id[103]["image_path"] is None and by_id[103]["image_available"] is False
+    assert by_id[104]["image_path"] is None and by_id[104]["image_available"] is True
+    assert result["metadata"]["image_count"] == 3
+    assert result["metadata"]["prefetched_image_count"] == 2
+    assert source.images[0][0] == 101
+    assert source.images[0][1] == "http://img/101.jpg"
+
+    class Unavailable:
+        async def fetch_window(self, **kwargs):
+            raise SecurityAlarmSourceUnavailable("未配置 OPS_SQLSERVER_*")
+
+    unavailable = await JiangsuSmartEventEvidenceFetcher(
+        security_alarm_source=Unavailable()
+    )._video("3011A", windows)
+    assert unavailable["success"] is False
+    assert unavailable["status"] == "unavailable"
+    assert "未配置" in unavailable["summary"]
+
+
+def test_video_profile_is_fetched_for_all_triggers():
+    for trigger in ("power", "network", "environment", "instrument"):
+        profile = _profile({"event_trigger_type": f"jiangsu.smart_event.alarm.{trigger}"})
+        assert "video" in profile["fetch"], trigger

@@ -441,6 +441,12 @@ async def upload_chat_file(
     file_size = file.file.tell()
     file.file.seek(0)
 
+    if file_size <= 0:
+        raise HTTPException(
+            status_code=400,
+            detail="文件内容为空，请重新截图、复制或选择文件后再上传"
+        )
+
     if file_size > max_size:
         max_mb = max_size // 1024 // 1024
         raise HTTPException(

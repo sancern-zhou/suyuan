@@ -3,7 +3,7 @@ from inspect import signature
 from io import BytesIO
 
 import pytest
-from fastapi import UploadFile
+from fastapi import HTTPException, UploadFile
 from starlette.datastructures import Headers
 
 from app.agent.resources.resource_service import (
@@ -76,6 +76,30 @@ def test_chat_upload_rejects_an_empty_session_id_at_the_http_boundary():
         "session_id"
     ].default
     assert session_id_form.metadata[0].min_length == 1
+
+
+@pytest.mark.asyncio
+async def test_chat_upload_rejects_an_empty_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(upload_routes, "UPLOAD_STORAGE_DIR", str(tmp_path))
+    upload = UploadFile(
+        file=BytesIO(b""),
+        filename="image.png",
+        headers=Headers({"content-type": "image/png"}),
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        await upload_routes.upload_chat_file(
+            file=upload,
+            session_id="assistant_session_empty_upload",
+            mode="assistant",
+            db=UploadDatabase(),
+            user=object(),
+            catalog=Catalog(),
+        )
+
+    assert exc_info.value.status_code == 400
+    assert "为空" in exc_info.value.detail
+    assert list(tmp_path.iterdir()) == []
 
 
 @pytest.mark.parametrize(

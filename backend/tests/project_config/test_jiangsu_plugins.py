@@ -16,6 +16,8 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_PACKS = (
     "jiangsu_ops_metrics",
     "jiangsu_monitoring_data",
+    "jiangsu_ops_records",
+    "jiangsu_ops_context",
     "word_document",
     "spreadsheet",
     "presentation",
@@ -28,7 +30,12 @@ DEFAULT_PACKS = (
 OPT_IN_PACKS = ("report_publish", "meteorology")
 # 项目未开放：江苏监测取数走 jiangsu_monitoring_data；地图交互依赖问数工作区。
 NOT_OFFERED = ("air_monitoring", "gis_spatial")
-PROJECT_PACKS = ("jiangsu_ops_metrics", "jiangsu_monitoring_data")
+PROJECT_PACKS = (
+    "jiangsu_ops_metrics",
+    "jiangsu_monitoring_data",
+    "jiangsu_ops_records",
+    "jiangsu_ops_context",
+)
 # 办公阅读拆为共享层三插件（main 9322660f）：阅读工具常驻，创作技能与验收工具随包。
 OFFICE_PACKS = ("word_document", "spreadsheet", "presentation")
 PACKS_WITHOUT_SKILLS = frozenset({"compute", "report_package", "report_publish", "meteorology"})
@@ -104,23 +111,26 @@ def test_default_initial_schema_budget_keeps_headroom():
     assert HOST_TOOL_SCHEMA_TOTAL_CAP - total >= 5000, total
 
 
-def test_default_surface_keeps_unrestricted_data_and_platform_writes_out():
-    """默认面的写能力只有会话沙箱内的计算、报告包与办公验收（2026-12-04 对齐广东）；
-    平台数据写操作、人员明细、不受限的全量取数入口与对外发布都不在默认面。"""
+def test_default_surface_keeps_platform_writes_and_review_chain_out():
+    """2026-12-16 边界放开后，数据查询全量进默认面（语义层、mart/源库 SQL、运维明细、
+    台账、签到轨迹、图谱）；平台写操作、审核链取证与对外发布仍不在默认面
+    （发布走受控选项逐次确认）。"""
     enabled = _resolve().enabled
     tools = set(enabled.resident_tools) | set(enabled.deferred_tools)
     assert not tools & {
-        "jiangsu_query_metrics",  # 全量语义目录成员
-        "execute_jiangsu_mart_sql",
-        "execute_ops_sql_query",
-        "jiangsu_fetch_station_directory",  # 平台台账原始全字段，是否含人员信息未核实
-        "jiangsu_fetch_attendance_records",  # 运维人员签到
-        "jiangsu_fetch_fault_work_orders",
-        "jiangsu_fetch_fault_work_order_detail",
-        "jiangsu_fetch_review_evidence",
         "jiangsu_prepare_device_control",
         "jiangsu_execute_device_control",
         "jiangsu_prepare_fault_work_order",
+        "jiangsu_submit_smart_event_judgment",
+        "submit_task_review",
+        "jiangsu_fetch_review_evidence",
+        "jiangsu_fetch_work_order_review_context",
+        "jiangsu_smart_event_workspace",
+        "jiangsu_fetch_event_judgment",
+        "jiangsu_network_inspection_workflow",
+        "jiangsu_ops_audit_fetch_dataset",
+        "jiangsu_ops_audit_run_rules",
+        "jiangsu_check_sync_consistency",
         "publish_report",  # 对外发布：受控选项，逐次确认
         "knowledge_graph_build",
         "spawn",
@@ -128,10 +138,26 @@ def test_default_surface_keeps_unrestricted_data_and_platform_writes_out():
     assert enabled.publish_tools == ()
     assert {"execute_python", "create_report_package", "read_xlsx"} <= set(enabled.resident_tools)
     assert {"validate_office", "validate_pptx"} <= set(enabled.deferred_tools)
-    assert "query_jiangsu_ops_metrics" in enabled.resident_tools
+    # 数据查询全量面：语义层全量主入口常驻，明细与全量 SQL 按需。
+    assert "jiangsu_query_metrics" in enabled.resident_tools
     assert "jiangsu_query_statistics" in enabled.resident_tools
     assert "create_data_chart" in enabled.resident_tools
     assert "knowledge_qa_workflow" in enabled.resident_tools
+    assert {
+        "execute_jiangsu_mart_sql",
+        "execute_ops_sql_query",
+        "jiangsu_fetch_fault_work_orders",
+        "jiangsu_fetch_fault_work_order_detail",
+        "jiangsu_fetch_auto_inspection",
+        "jiangsu_fetch_qc_task_history",
+        "jiangsu_fetch_station_environment_history",
+        "jiangsu_fetch_alarm_records",
+        "execute_smart_event_sql_query",
+        "jiangsu_fetch_station_directory",
+        "jiangsu_fetch_attendance_records",
+        "jiangsu_analyze_work_order_tracks",
+        "jiangsu_query_operations_graph",
+    } <= tools
     assert "knowledge_graph_query" in enabled.deferred_tools
 
 
@@ -151,7 +177,7 @@ def test_turning_off_a_default_pack_removes_only_its_tools():
     assert set(default.deferred_tools) - set(without_monitoring.deferred_tools) == {
         "jiangsu_fetch_station_data", "jiangsu_fetch_city_data", "jiangsu_fetch_district_data",
     }
-    assert "query_jiangsu_ops_metrics" in without_monitoring.resident_tools
+    assert "jiangsu_query_metrics" in without_monitoring.resident_tools
     assert "knowledge_qa_workflow" in without_monitoring.resident_tools
     assert {plugin.id for plugin in without_monitoring.plugins} == set(DEFAULT_PACKS) - {"jiangsu_monitoring_data"}
 
@@ -237,7 +263,7 @@ def test_declared_method_skills_are_discoverable_and_readable():
     assert set(skill_ids) == {
         "data-chart-delivery",
         "knowledge-evidence-answering",
-        "jiangsu-ops-metrics-answers",
+        "jiangsu-ops-data-answers",
         "jiangsu-monitoring-data-answers",
         "office-document-reading",
         "docx_authoring",

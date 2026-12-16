@@ -24,7 +24,7 @@
                 <dt>{{ field.label }}</dt><dd>{{ field.value }}</dd>
               </div>
             </dl>
-            <p v-if="!dispatched" class="sep-draft-note">系统预填，可在队列「派单」时修改。</p>
+            <p v-if="!dispatched" class="sep-draft-note">系统预填，可在对话中修改，或在队列「派单」时调整；提交派单需人工确认。</p>
           </template>
           <template v-if="flowRecords.length">
             <h5 class="sep-heading">{{ dispatched ? '工单流转记录' : '事件处置记录' }}</h5>
@@ -362,8 +362,16 @@ function resetPaneWidth() {
 }
 
 onMounted(() => { void load() })
-// 队列刷新（行状态、审核版本、更新时间变化）或动作后重新取详情，右栏时序图随版本重建
-watch(() => [props.eventId, props.item?.row?.updated_at, props.item?.row?.review_version, props.item?.row?.status], ([eventId], [previous]) => {
+// 队列刷新（行状态、审核版本、更新时间变化）或动作后重新取详情，右栏时序图随版本重建；
+// 待派发工单草稿被智能体修改后也需重新读取左侧工单信息。
+watch(() => [
+  props.eventId,
+  props.item?.row?.updated_at,
+  props.item?.row?.review_version,
+  props.item?.row?.status,
+  props.item?.row?.dispatch_draft_updated_at,
+  JSON.stringify(props.item?.row?.dispatch_draft || null),
+], ([eventId], [previous]) => {
   if (eventId !== previous) {
     detail.value = null
     void load()

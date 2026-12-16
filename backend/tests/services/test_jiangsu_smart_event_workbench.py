@@ -185,8 +185,156 @@ def test_dispatch_draft_is_prefilled_from_event_and_review():
     assert fields == {
         "platform_order_type": "PersonIntrusion", "platform_order_type_label": "人员入侵报警",
         "dispatch_draft": dispatch_draft({"site_name": "丙站", "platform_order_type": "PersonIntrusion"}, None),
+        "dispatch_draft_updated_at": None,
     }
     assert workbench_event_fields({"clue_tags": [{"tag_name": "人员闯入"}]})["platform_order_type_label"] == "人员入侵报警"
+    # 待派发草稿覆盖只改指定字段，其余仍跟随事件/审核默认值；修改时间随详情与队列返回
+    event = {
+        "site_name": "丙站", "platform_order_type": "PersonIntrusion", "ai_task_priority": "urgent",
+        "ai_judgment": {"final_response": "研判全文"},
+        "dispatch_draft_override": {
+            "order_type": "FogCannon", "urgency_type": "Normal",
+            "title": "自定义标题", "assignee": "张三", "issued_types": ["App", "SMS"],
+        },
+        "dispatch_draft_updated_at": "2026-12-16T10:00:00+08:00",
+    }
+    overridden = dispatch_draft(event, None)
+    assert overridden["order_type"] == "FogCannon" and overridden["order_type_label"] == "雾炮喷淋报警"
+    assert overridden["urgency_type"] == "Normal"
+    assert overridden["title"] == "自定义标题" and overridden["assignee"] == "张三"
+    assert overridden["issued_types"] == ["App", "SMS"]
+    assert overridden["description"] == "研判全文"
+    fields = workbench_event_fields(event, None)
+    assert fields["dispatch_draft_updated_at"] == "2026-12-16T10:00:00+08:00"
+    assert fields["dispatch_draft"]["title"] == "自定义标题"
+
+
+def test_dispatch_draft_description_is_work_order_paragraph_from_narrative():
+    event = {
+        "site_name": "甲站", "primary_clue_tag": "疑似仪器故障", "ai_data_impact": "有数据影响",
+        "ai_judgment": {"final_response": "研判摘要"},
+        "ai_structured_judgment": {
+            "narrative": {
+                "event_alarm": "12 月 10 日 08–09 时 PM2.5 小时值持续偏低，伴采样流量低报警",
+                "event_cause": "疑似采样管路堵塞",
+                "event_impact": "PM2.5 小时数据有效性受影响",
+            }
+        },
+    }
+    description = dispatch_draft(event)["description"]
+    assert description == (
+        "线索：12 月 10 日 08–09 时 PM2.5 小时值持续偏低，伴采样流量低报警；"
+        "数据影响：PM2.5 小时数据有效性受影响；"
+        "可能原因：疑似采样管路堵塞。"
+    )
+    # 旧审核记录没有 ai_structured_judgment 时，从审核区块的 event_* 字段取同样三段
+    legacy_event = {"site_name": "乙站", "primary_clue_tag": "疑似仪器故障"}
+    review = {"summary": "研判摘要", "sections": [{"title": "研判叙事", "fields": [
+        {"key": "event_alarm", "value": "NO2 小时值异常"},
+        {"key": "event_cause", "value": "疑似仪器响应异常"},
+        {"key": "event_impact", "value": "有数据影响"},
+    ]}]}
+    legacy = dispatch_draft(legacy_event, review)["description"]
+    assert legacy == "线索：NO2 小时值异常；数据影响：有数据影响；可能原因：疑似仪器响应异常。"
+    # 缺项时按事件字段与摘要补齐，仍组成含三类的段落
+    partial = dispatch_draft(
+        {"primary_clue_tag": "疑似雾炮喷淋", "ai_data_impact": "无数据影响",
+         "ai_structured_judgment": {"narrative": {"event_alarm": "站点周边有喷淋作业线索"}},
+         "ai_judgment": {"final_response": "无数据影响，疑似区域外源影响"}},
+    )["description"]
+    assert partial == (
+        "线索：站点周边有喷淋作业线索；数据影响：无数据影响；"
+        "可能原因：无数据影响，疑似区域外源影响。"
+    )
+
+
+def test_normalize_dispatch_draft_patch_validates_and_self_heals():
+    from app.services.jiangsu_smart_event_workbench import normalize_dispatch_draft_patch
+
+    patch = normalize_dispatch_draft_patch({
+        "order_type": "雾炮喷淋报警", "urgency_type": "紧急", "issued_types": ["App", "短信", "App"],
+        "assignee": " 张三 ", "title": " 工单标题 ", "description": " 内容 ",
+    })
+    assert patch == {
+        "order_type": "FogCannon", "urgency_type": "Urgent",
+        "issued_types": ["App", "SMS"], "assignee": "张三", "title": "工单标题", "description": "内容",
+    }
+    assert normalize_dispatch_draft_patch({"order_type": "PersonIntrusion"}) == {"order_type": "PersonIntrusion"}
+    with pytest.raises(ValueError, match="报警类型"):
+        normalize_dispatch_draft_patch({"order_type": "不存在"})
+    with pytest.raises(ValueError, match="紧急程度"):
+        normalize_dispatch_draft_patch({"urgency_type": "High"})
+    with pytest.raises(ValueError, match="下发方式"):
+        normalize_dispatch_draft_patch({"issued_types": []})
+    with pytest.raises(ValueError, match="工单标题"):
+        normalize_dispatch_draft_patch({"title": "  "})
+    with pytest.raises(ValueError, match="不支持修改的字段"):
+        normalize_dispatch_draft_patch({"unknown": "x"})
+    with pytest.raises(ValueError, match="至少提供一项"):
+        normalize_dispatch_draft_patch({})
+
+
+def test_work_order_view_reads_left_panel_work_order_flow_and_pending_draft():
+    from app.services.jiangsu_smart_event_workbench import work_order_view
+
+    feedback = {
+        "operation_id": "op:feedback", "action": "event_feedback", "summary": "收到平台工单反馈",
+        "actor": {"username": "system"}, "created_at": "2026-12-10T10:00:00+08:00",
+        "details": {"source": "platform_sync", "feedback": "现场已清理", "attachments": ["现场.jpg"]},
+    }
+    sync = {
+        "operation_id": "op:sync", "action": "platform_order_sync", "summary": "平台工单流转：处置中",
+        "actor": {"username": "system"}, "created_at": "2026-12-10T10:05:00+08:00",
+        "details": {"work_order_code": "WO-1", "order_status": "Processing", "node": "处置中", "order_type": "FogCannon"},
+    }
+    pending_event = {
+        "event_id": "EVT-1", "event_status": "待复核", "site_name": "丙站",
+        "platform_order_type": "PersonIntrusion",
+        "dispatch_draft_override": {"title": "草稿标题"},
+        "operation_records": [feedback, sync],
+    }
+    review = {
+        "human_decision": {
+            "action": "reject", "comment": "补充现场核实", "occurred_at": "2026-12-10T09:00:00+08:00",
+            "actor": {"username": "审核员"},
+        },
+    }
+    view = work_order_view(pending_event, review)
+    assert view["dispatched"] is False and view["dispatch"] is None
+    assert view["pending_dispatch"]["title"] == "草稿标题"
+    assert view["pending_dispatch"]["order_type"] == "PersonIntrusion"
+    assert view["pending_dispatch_editable"] is True
+    assert [record["action"] for record in view["flow_records"]] == ["event_feedback", "platform_order_sync"]
+    assert view["flow_records"][0]["action_label"] == "平台工单反馈"
+    assert view["flow_records"][0]["feedback"] == "现场已清理"
+    assert view["flow_records"][0]["attachments"] == ["现场.jpg"]
+    assert view["flow_records"][1]["node"] == "处置中"
+    assert view["human_decision"] == {
+        "action": "reject", "action_label": "退回重研", "comment": "补充现场核实",
+        "occurred_at": "2026-12-10T09:00:00+08:00", "actor": "审核员",
+    }
+
+    dispatch_record = {
+        "operation_id": "op:dispatch", "action": "dispatch_order", "summary": "派单处置：已派单标题",
+        "actor": {"username": "审核员"}, "created_at": "2026-12-10T09:30:00+08:00",
+        "details": {
+            "order_type": "FogCannon", "urgency_type": "Urgent", "issued_types": ["App"],
+            "assignee": "张三", "title": "已派单标题", "description": "请现场核实",
+        },
+    }
+    dispatched_event = {
+        "event_id": "EVT-1", "event_status": "待反馈", "site_name": "丙站",
+        "platform_order_code": "WO-9", "platform_order_type": "FogCannon",
+        "operation_records": [dispatch_record, feedback],
+    }
+    dispatched = work_order_view(dispatched_event, None)
+    assert dispatched["dispatched"] is True and dispatched["pending_dispatch"] is None
+    assert dispatched["pending_dispatch_editable"] is False
+    assert dispatched["platform_order_code"] == "WO-9"
+    assert dispatched["dispatch"]["title"] == "已派单标题"
+    assert dispatched["dispatch"]["urgency_type"] == "Urgent"
+    assert dispatched["dispatch"]["dispatched_by"] == "审核员"
+    assert [record["action"] for record in dispatched["flow_records"]] == ["event_feedback"]
 
 
 def test_detail_review_columns_exclude_history_and_submission():
