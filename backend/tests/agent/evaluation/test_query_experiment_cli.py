@@ -1,7 +1,26 @@
-"""问数评测 CLI：demo 与 report 子命令的离线契约（临时目录隔离，不碰生产 registry）。"""
+"""问数评测 CLI：report 子命令按两个已完成作业重开共享差异报告（临时目录隔离）。
+
+CLI 不再内置演示样例；作业由测试按真实队列路径（导入数据集 → 提交两侧变体 → 轮询）
+生成，再调用 report 子命令核对结论一致且不触发重放。
+"""
+import asyncio
 import json
 
-from app.agent.evaluation.query_experiment_cli import main
+from app.agent.evaluation.jobs import EvaluationJobs
+from app.agent.evaluation.query_eval import (
+    ANSWER_EVALUATOR,
+    FEEDBACK_EVALUATOR,
+    KIND_FEEDBACK,
+    build_query_feedback_dataset,
+)
+from app.agent.evaluation.query_experiment_cli import PROJECT, OWNER, main
+from app.agent.evaluation.query_experiments import (
+    compare_query_experiments,
+    enqueue_query_experiment,
+    make_query_experiment_handler,
+)
+from app.agent.evaluation.store import EvaluationStore
+from tests.agent.evaluation.query_case_fixtures import FEEDBACK_CASES
 
 
 def _payload(capsys) -> dict:
@@ -11,62 +30,53 @@ def _payload(capsys) -> dict:
     return json.loads("\n".join(lines[start:]))
 
 
-def test_cli_demo_feedback_stage_produces_shared_report(tmp_path, capsys):
-    assert main(["demo", "--root", str(tmp_path)]) == 0
-    payload = _payload(capsys)
-    assert payload["stage"] == "query_feedback"
-    assert [job["variant"] for job in payload["jobs"]] == ["legacy", "gap_communicated"]
-    assert payload["jobs"][0]["evaluation_run_id"] != payload["jobs"][1]["evaluation_run_id"]
-    report = payload["report"]
-    assert report["experiment"]["planned_changes"] == [{
-        "item": "partial_gap_communication",
-        "baseline": "legacy", "candidate": "gap_communicated",
-    }]
-    assert report["experiment"]["comparable"] is True
-    partial = next(row for row in report["cases"]
-                   if row["expected"] and row["expected"].get("kind") == "partial")
-    assert partial["business_change"] == "fixed"
-    assert "coverage" not in partial["baseline_output"]
-    assert "coverage" in partial["candidate_output"]
-    assert "check_failed:missing_scope_communicated" in partial["reasons"]["baseline"]
-    # 数据源失败案例：两种变体都不得把它当零行；合法零行/统计零值/正常案例保持同正确。
-    failed = next(row for row in report["cases"]
-                  if row["expected"] and row["expected"].get("kind") == "source_failed")
-    assert failed["baseline_output"]["status"] == failed["candidate_output"]["status"] == "failed"
-    assert len(report["business_changes"]["same_correct"]) == 5
-    assert report["review"] == []  # 正常 paired 不进待复核，演示无退化/缺口
+def _seed_finished_pair(root) -> tuple[EvaluationStore, EvaluationJobs, list[dict]]:
+    """按 CLI 的 PROJECT/OWNER 作用域跑完 legacy/gap 两侧，返回作业列表。"""
+    store = EvaluationStore(root / "evaluations", PROJECT, OWNER)
+    jobs = EvaluationJobs(root / "evaluations")
+    dataset_id = store.put("dataset", build_query_feedback_dataset("报告重开集", FEEDBACK_CASES))
+    handler = make_query_experiment_handler(store)
 
+    async def _run() -> list[dict]:
+        finished = []
+        for variant in ("legacy", "gap_communicated"):
+            job = enqueue_query_experiment(
+                jobs, store, PROJECT, OWNER, dataset_id=dataset_id,
+                kind=KIND_FEEDBACK, evaluator_name=FEEDBACK_EVALUATOR["name"],
+                evaluator_version=FEEDBACK_EVALUATOR["version"], variant=variant,
+            )
+            done = None
+            while done is None or done.job_id != job.job_id:
+                done = await jobs.poll_once(PROJECT, {KIND_FEEDBACK: handler})
+            assert done.status == "completed", done.error
+            finished.append({"job_id": done.job_id, "variant": variant,
+                             "evaluation_run_id": done.result["evaluation_run_id"]})
+        return finished
 
-def test_cli_demo_answer_stage_with_variants(tmp_path, capsys):
-    assert main(["demo", "--root", str(tmp_path), "--stage", "query_answer"]) == 0
-    payload = _payload(capsys)
-    assert payload["stage"] == "query_answer"
-    report = payload["report"]
-    # 回答阶段计划变化记录两侧实际选择与录制来源（合成对）。
-    assert report["experiment"]["planned_changes"] == [{
-        "item": "answer_recording_variant",
-        "baseline": "legacy", "candidate": "gap_communicated",
-        "baseline_source": "synthetic", "candidate_source": "synthetic",
-    }]
-    changes = report["business_changes"]
-    # 一对修复（部分缺口、失败冒充零行）+ 一对退化（合法零行被说成成功）。
-    assert len(changes["fixed"]) == 2 and len(changes["regressed"]) == 1
-    fixed = next(row for row in report["cases"] if row["business_change"] == "fixed")
-    assert fixed["baseline_output"]["status"] != fixed["candidate_output"]["status"]
-    degraded = next(row for row in report["cases"] if row["business_change"] == "regressed")
-    assert "check_failed:status_cited" in degraded["reasons"]["candidate"]
-    open_row = next(row for row in report["cases"] if row["relation"] == "unscored_both")
-    assert open_row["candidate_output"]["shape"] == "open_text"
-    baseline_versions = report["experiment"]["baseline"]["versions"]
-    assert baseline_versions["variant"] == "legacy"
-    assert baseline_versions["recordings"]  # 每案例录制摘要（digest+shape）随快照保存
+    return store, jobs, asyncio.run(_run())
 
 
 def test_cli_report_reopens_the_same_conclusion_without_replay(tmp_path, capsys):
-    main(["demo", "--root", str(tmp_path)])
-    payload = _payload(capsys)
-    jobs = payload["jobs"]
+    store, jobs, finished = _seed_finished_pair(tmp_path)
+    expected = compare_query_experiments(jobs, store, PROJECT, OWNER,
+                                         finished[0]["job_id"], finished[1]["job_id"])
+
     assert main(["report", "--root", str(tmp_path),
-                 "--baseline-job", jobs[0]["job_id"], "--candidate-job", jobs[1]["job_id"]]) == 0
+                 "--baseline-job", finished[0]["job_id"],
+                 "--candidate-job", finished[1]["job_id"]]) == 0
     reopened = _payload(capsys)
-    assert reopened["report"] == payload["report"]  # 重开结论一致，不触发重放
+    assert reopened["stage"] == expected["stage"]
+    # 重开结论一致，不触发重放。
+    assert reopened["report"]["cases"] == expected["report"]["cases"]
+    assert reopened["report"]["business_changes"] == expected["report"]["business_changes"]
+    assert reopened["report"]["experiment"] == expected["report"]["experiment"]
+
+
+def test_cli_has_no_builtin_demo_data():
+    """内置演示样例已移除：CLI 只保留 report 子命令，不再携带任何夹具。"""
+    import app.agent.evaluation.query_experiment_cli as cli
+
+    assert not hasattr(cli, "DEMO_FEEDBACK_CASES")
+    assert not hasattr(cli, "DEMO_ANSWER_CASES")
+    with __import__("pytest").raises(SystemExit):
+        main(["demo", "--root", "unused"])
