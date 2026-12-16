@@ -103,18 +103,21 @@
         :class="{ 'has-queue-overlay': queueOverlay && !queueFirst, 'is-queue-page': showQueuePage }"
         :data-queue-page="showQueuePage ? '' : undefined"
       >
-        <!-- 队列优先：进入工作台先显示全宽队列页，点「详情」才进详情 -->
-        <template v-if="showQueuePage">
-          <WorkbenchQueue
-            :filters="definition.queue.filters || []"
-            :columns="definition.queue.columns || []"
-            :row-actions="definition.queue.rowActions || []"
-            :stage-labels="definition.queue.stageLabels || null"
-            platform
-            @open="openDetail"
-          />
-        </template>
-        <template v-else>
+        <!-- 队列优先：进入工作台先显示全宽队列页，点「详情」才进详情。
+             离开队列页时整页收缩进详情页顶部的队列按钮，提示列表收到了那个按钮后面 -->
+        <Transition name="wb-queue-page" @leave="shrinkQueuePage">
+          <div v-if="showQueuePage" class="wb-queue-page">
+            <WorkbenchQueue
+              :filters="definition.queue.filters || []"
+              :columns="definition.queue.columns || []"
+              :row-actions="definition.queue.rowActions || []"
+              :stage-labels="definition.queue.stageLabels || null"
+              platform
+              @open="openDetail"
+            />
+          </div>
+        </Transition>
+        <template v-if="!showQueuePage">
           <!-- 详情页：队列收缩成顶部一条极窄栏，图标下拉展开，浮层只盖上半部分。
                这里不显示当前工作项标题与站点：标题在场景左栏（原始工单/事件档案）里已出现一次，
                顶栏重复展示会造成同一标题两处出现。 -->
@@ -289,6 +292,39 @@ function openDetail(subjectId) {
   wb.select(subjectId)
   detailOpen.value = true
   closeDropdown()
+}
+
+// 队列页离开时整页收缩到详情页顶部的队列按钮，让人看到列表收到了那个按钮后面。
+// 按钮属于详情页，要等详情页渲染出来才量得到位置：隔一帧再设目标点并启动过渡，
+// 过渡结束（或超时兜底）后才摘掉队列页。
+const QUEUE_PAGE_SHRINK_MS = 280
+function shrinkQueuePage(element, done) {
+  let finished = false
+  let fallbackTimer = null
+  const finish = () => {
+    if (finished) return
+    finished = true
+    clearTimeout(fallbackTimer)
+    element.removeEventListener('transitionend', onEnd)
+    done()
+  }
+  const onEnd = event => { if (event.target === element && event.propertyName === 'transform') finish() }
+  element.addEventListener('transitionend', onEnd)
+  fallbackTimer = setTimeout(finish, QUEUE_PAGE_SHRINK_MS + 160)
+  requestAnimationFrame(() => {
+    if (finished) return
+    const toggle = bodyRef.value?.querySelector('.wb-queue-toggle')
+    const page = element.getBoundingClientRect()
+    const target = toggle?.getBoundingClientRect()
+    const centerX = target ? target.left + target.width / 2 - page.left : 0
+    const centerY = target ? target.top + target.height / 2 - page.top : 0
+    const scale = 0.04
+    // transform-origin 在左上角：先把整页缩到 4%，再把左上角移到按钮中心
+    element.style.setProperty('--wb-queue-shrink-x', `${centerX * (1 - scale)}px`)
+    element.style.setProperty('--wb-queue-shrink-y', `${centerY * (1 - scale)}px`)
+    void element.offsetWidth // 先按未变换的状态布局一次，过渡才从整页开始
+    element.classList.add('is-shrinking')
+  })
 }
 
 function toggleDropdown() {
@@ -626,6 +662,12 @@ function startDrag(region) {
 }
 .wb-main.is-queue-page { padding: 0; }
 .wb-main.is-queue-page .wbq { flex: 1 1 0%; }
+
+/* 队列页：详情页出现时整页收缩进顶部的队列按钮（目标点由 shrinkQueuePage 量按钮后设置） */
+.wb-queue-page { display: flex; flex: 1 1 0%; flex-direction: column; min-height: 0; }
+.wb-queue-page-leave-active { position: absolute; inset: 0; z-index: 35; overflow: hidden; pointer-events: none; transform-origin: 0 0; background: var(--bg-container); }
+.wb-queue-page-leave-active.is-shrinking { transition: transform 280ms cubic-bezier(.4, 0, .2, 1), opacity 180ms ease 100ms; transform: translate(var(--wb-queue-shrink-x, 0px), var(--wb-queue-shrink-y, 0px)) scale(0.04); opacity: 0; }
+@media (prefers-reduced-motion: reduce) { .wb-queue-page-leave-active.is-shrinking { transition: none; } }
 
 /* 队列优先的详情页：顶栏只放图标开关与当前工单身份，队列在下拉浮层里。
    外壳的侧栏开关常驻在内容区左上角（左 10px、宽 28px），图标开关让出这个位置，两个开关才都点得到 */

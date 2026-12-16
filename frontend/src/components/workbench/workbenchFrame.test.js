@@ -66,6 +66,24 @@ test('队列优先场景先渲染全宽队列页，详情页用顶部图标下�
   assert.match(frame, /@open="openDetail"/)
 })
 
+test('队列页离开时整页收缩进顶部的队列按钮', () => {
+  const frame = read('WorkbenchFrame.vue')
+  // 队列页是 Transition 的单个子元素；离开时绝对定位盖在详情页上收缩
+  assert.match(frame, /<Transition name="wb-queue-page" @leave="shrinkQueuePage">\s*\n\s*<div v-if="showQueuePage" class="wb-queue-page">/)
+  assert.match(frame, /<template v-if="!showQueuePage">/)
+  assert.match(frame, /function shrinkQueuePage\(element, done\)/)
+  // 目标点是详情页顶部的队列按钮（详情页渲染出来后才量得到），缩到按钮中心
+  assert.match(frame, /bodyRef\.value\?\.querySelector\('\.wb-queue-toggle'\)/)
+  assert.match(frame, /--wb-queue-shrink-x/)
+  assert.match(frame, /--wb-queue-shrink-y/)
+  // 显式 done：过渡结束或超时兜底都要摘掉队列页，不能卡在离开态
+  assert.match(frame, /event\.propertyName === 'transform'\) finish\(\)/)
+  assert.match(frame, /fallbackTimer = setTimeout\(finish, QUEUE_PAGE_SHRINK_MS \+ 160\)/)
+  assert.match(frame, /\.wb-queue-page-leave-active\s*\{[^}]*position: absolute;[^}]*inset: 0;/)
+  assert.match(frame, /\.wb-queue-page-leave-active\.is-shrinking\s*\{[^}]*transition: transform 280ms[^}]*transform: translate\(var\(--wb-queue-shrink-x, 0px\), var\(--wb-queue-shrink-y, 0px\)\) scale\(0\.04\)/)
+  assert.match(frame, /prefers-reduced-motion: reduce/)
+})
+
 test('侧栏的工作台入口只来自注册表，声明 adminOnly 的工作台仅管理员可见', () => {
   const sidebar = fs.readFileSync(path.join(import.meta.dirname, '..', 'AssistantSidebar.vue'), 'utf8')
   assert.match(sidebar, /import \{ listWorkbenches \} from '\.\/workbench\/workbenchRegistry\.js'/)
