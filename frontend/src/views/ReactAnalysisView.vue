@@ -854,6 +854,8 @@ const handleSidebarAction = async (actionId) => {
     if (!await confirmResourcePreviewLeave()) return
     hideManagementPanel()
     resetPanelState()
+    // 工作台是全页工作区：进入时收起侧栏，把宽度让给队列；离开时各入口的 resetPanelState 会恢复
+    leftSidebarCollapsed.value = true
     workbenchId.value = actionId.workbenchId
     workbenchSubjectId.value = String(actionId.subjectId || '').trim()
     workspace.value = 'workbench'
