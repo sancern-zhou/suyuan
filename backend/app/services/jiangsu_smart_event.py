@@ -2221,21 +2221,72 @@ class JiangsuSmartEventService:
         self._save_store(store)
         return event
 
+    @staticmethod
+    def _has_platform_sync_feedback(event: dict[str, Any], work_order_code: str = "") -> bool:
+        code = str(work_order_code or "").strip().casefold()
+        for record in event.get("operation_records") or []:
+            if not isinstance(record, dict) or record.get("action") != "event_feedback":
+                continue
+            details = record.get("details") if isinstance(record.get("details"), dict) else {}
+            if details.get("source") != "platform_sync":
+                continue
+            recorded = str(details.get("work_order_code") or "").strip().casefold()
+            if not code or not recorded or recorded == code:
+                return True
+        return False
+
+    @staticmethod
+    def _merge_feedback_payload(existing: Any, incoming: dict[str, Any]) -> dict[str, Any]:
+        """Merge a newly arrived feedback into a pending card without dropping earlier text."""
+        if not isinstance(existing, dict) or not str(existing.get("feedback") or "").strip():
+            return incoming
+        old_text = str(existing.get("feedback") or "").strip()
+        new_text = str(incoming.get("feedback") or "").strip()
+        if not new_text or new_text == old_text or new_text in old_text:
+            return existing
+        labels = {"platform_sync": "平台工单反馈", "review_reject": "审核退回反馈"}
+        old_label = labels.get(existing.get("source"), "事件反馈")
+        new_label = labels.get(incoming.get("source"), "事件反馈")
+        merged = dict(incoming)
+        merged["feedback"] = f"【{old_label}】{old_text}\n【{new_label}】{new_text}"
+        attachments: list[str] = []
+        for item in [*(existing.get("attachments") or []), *(incoming.get("attachments") or [])]:
+            text = str(item).strip()
+            if text and text not in attachments:
+                attachments.append(text)
+        merged["attachments"] = attachments[:20]
+        if existing.get("human_decision") and not merged.get("human_decision"):
+            merged["human_decision"] = existing["human_decision"]
+        return merged
+
     def record_platform_order_sync(
         self, event_id: str, *, work_order_code: str, order_status: str,
         node_name: str = "", actor: dict[str, Any] | None = None,
+        feedback: str | None = None, attachments: list[str] | None = None,
     ) -> dict[str, Any]:
         """平台工单状态回流：处置节点推进记审计；工单完成转“已反馈”并排队增量研判。
 
-        调用方（回流抓取器）负责按状态去重；本方法只做幂等写入。
+        ``Finish`` 优先记录平台详单解析出的现场反馈正文与附件名；无正文时保留
+        通用完成提示。同一平台工单重复完成回流为幂等写入，不重复追加记录或排队。
         """
         status_text = str(order_status or "").strip()
         if status_text == "Finish":
+            store = self._load_store(event_ids={event_id})
+            event = self._stored_event(store, event_id)
+            if event is None:
+                raise KeyError(event_id)
+            if self._has_platform_sync_feedback(event, work_order_code):
+                return event
+            feedback_text = str(feedback or "").strip() or (
+                f"平台工单 {work_order_code} 已完成（运维处置闭环），请复盘处置结论。"
+            )
             return self._record_feedback(
                 event_id,
-                feedback=f"平台工单 {work_order_code} 已完成（运维处置闭环），请复盘处置结论。",
+                feedback=feedback_text,
+                attachments=attachments,
                 source="platform_sync",
                 actor=actor or {"user_id": "system", "username": "system"},
+                work_order_code=str(work_order_code or "").strip(),
             )[0]
         store = self._load_store(event_ids={event_id})
         event = self._stored_event(store, event_id)
@@ -2268,6 +2319,7 @@ class JiangsuSmartEventService:
         self, event_id: str, *, feedback: str, attachments: list[str] | None = None,
         actor: dict[str, Any] | None = None, source: str = "manual",
         human_decision: dict[str, Any] | None = None,
+        work_order_code: str | None = None,
     ) -> tuple[dict[str, Any], dict[str, Any] | None]:
         """落盘一次反馈并排队增量研判卡；不在当前进程派发，Web/Worker 均可调用。"""
         store = self._load_store(event_ids={event_id})
@@ -2282,8 +2334,13 @@ class JiangsuSmartEventService:
             raise ValueError("feedback_required")
         attachment_names = [str(item).strip()[:200] for item in (attachments or []) if str(item).strip()][:20]
         now = datetime.now().astimezone().isoformat()
-        summary_prefix = "收到审核退回反馈" if source == "review_reject" else "收到事件反馈"
+        summary_prefix = {
+            "review_reject": "收到审核退回反馈",
+            "platform_sync": "收到平台工单反馈",
+        }.get(source, "收到事件反馈")
         details: dict[str, Any] = {"feedback": feedback_text, "attachments": attachment_names, "source": source}
+        if work_order_code:
+            details["work_order_code"] = work_order_code
         if human_decision:
             details["human_decision"] = human_decision
         self._append_operation(
@@ -2305,6 +2362,8 @@ class JiangsuSmartEventService:
             "submitted_at": now,
             "source": source,
         }
+        if work_order_code:
+            feedback_payload["work_order_code"] = work_order_code
         if human_decision:
             feedback_payload["human_decision"] = human_decision
         incremental_task = None
@@ -2314,7 +2373,9 @@ class JiangsuSmartEventService:
         if pending_card is not None:
             # 已有待执行增量卡（如新线索合并触发）：把反馈并入该卡，不重复排队。
             if isinstance(pending_card.get("continuity"), dict):
-                pending_card["continuity"]["feedback"] = feedback_payload
+                pending_card["continuity"]["feedback"] = self._merge_feedback_payload(
+                    pending_card["continuity"].get("feedback"), feedback_payload,
+                )
                 incremental_task = pending_card
         elif not any(item.get("status") == "执行中" for item in cards):
             base = next((item for item in reversed(cards) if item.get("status") == "已完成"), None)

@@ -55,6 +55,9 @@ _FAULT_ORDER_CREATE_PATH = "operation/FaultOrder/CreateAsync"
 # 江苏运维新国标分支的告警工单建单入口（AlarmOrderAppService.CreateAsync）。
 # 告警工单必须走该入口：它会创建 mtc_alarmorder 辅助记录并按类型选用独立流程。
 _ALARM_ORDER_CREATE_PATH = "operation/AlarmOrder/CreateAsync"
+# 告警工单详单入口（平台 AlarmOrderDetail.vue / AlarmStepList.vue 同源），
+# 返回 wo / workFlowInfo.stepList / details，现场反馈字段在 stepList 的 orderDetailDto。
+_ALARM_ORDER_DETAIL_PATH = "operation/AlarmOrder/GetWorkingOrderInfo"
 
 _CLOSED_ORDER_STATUSES = {"Finish", "Invalid"}
 _CLAIMABLE_WORKFLOW_STATUSES = {"ToAssign", "ToAccept"}
@@ -92,13 +95,13 @@ def _result(
     return record
 
 
-async def fetch_platform_order(work_order_code: str) -> dict[str, Any]:
+async def fetch_platform_order(work_order_code: str, *, api: Any | None = None) -> dict[str, Any]:
     """Resolve one exact order into its full platform detail (wo/details/workFlowInfo)."""
     code = str(work_order_code or "").strip()
     if not code:
         raise ValueError("工单号不能为空")
-    api = _JiangsuAuthenticatedApi(source="ops")
-    list_payload = await api.get(_LIST_PATH, [
+    client = api or _JiangsuAuthenticatedApi(source="ops")
+    list_payload = await client.get(_LIST_PATH, [
         ("OrderType", "Fault"),
         ("MaxResultCount", "50"),
         ("SkipCount", "0"),
@@ -116,13 +119,33 @@ async def fetch_platform_order(work_order_code: str) -> dict[str, Any]:
     unique_code = str(list_row.get("uniqueCode") or "").strip()
     if not unique_code:
         raise ValueError(f"工单 {code} 缺少站点唯一编码，无法读取详单")
-    detail_payload = await api.get(_DETAIL_PATH, [("uniqueCode", unique_code), ("take", "20")])
+    detail_payload = await client.get(_DETAIL_PATH, [("uniqueCode", unique_code), ("take", "20")])
     entries = detail_payload.get("result") or []
     for entry in entries:
         if isinstance(entry, dict) and _detail_working_order_code(entry).casefold() == code.casefold():
             entry["listRow"] = list_row
             return entry
     raise ValueError(f"工单 {code} 的站点详单中未找到匹配记录")
+
+
+async def fetch_alarm_order_detail(
+    work_order_code: str,
+    *,
+    api: Any | None = None,
+) -> dict[str, Any]:
+    """Read one platform alarm work order's detail (wo / stepList / details)."""
+    code = str(work_order_code or "").strip()
+    if not code:
+        raise ValueError("工单号不能为空")
+    client = api or _JiangsuAuthenticatedApi(source="ops")
+    payload = await client.get(_ALARM_ORDER_DETAIL_PATH, [("workingOrderCode", code)])
+    result = payload.get("result") if isinstance(payload, dict) else None
+    if not isinstance(result, dict) or not isinstance(result.get("wo"), dict):
+        raise ValueError(f"平台未返回工单 {code} 的详单")
+    actual_code = str(result["wo"].get("workingOrderCode") or "").strip()
+    if actual_code and actual_code.casefold() != code.casefold():
+        raise ValueError(f"平台工单详单编号不匹配：期望 {code}，返回 {actual_code}")
+    return result
 
 
 def _resolve_current_step(detail: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:

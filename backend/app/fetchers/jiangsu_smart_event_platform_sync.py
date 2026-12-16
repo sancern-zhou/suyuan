@@ -15,10 +15,15 @@ from typing import Any
 import structlog
 
 from app.fetchers.base.fetcher_interface import DataFetcher
+from app.tools.jiangsu.alarm_order_feedback import summarize_alarm_order_feedback
 from app.tools.jiangsu.alarm_order_types import platform_order_type_params
 from app.tools.jiangsu.fault_diagnosis import (
     _JiangsuAuthenticatedApi,
     JiangsuFaultWorkOrdersTool,
+)
+from app.tools.jiangsu.platform_workflow import (
+    fetch_alarm_order_detail,
+    fetch_platform_order,
 )
 
 logger = structlog.get_logger(__name__)
@@ -65,6 +70,8 @@ class JiangsuSmartEventPlatformSyncFetcher(DataFetcher):
 
         service = JiangsuSmartEventService()
         store = await service.aload_store()
+        # 人工事件反馈会把事件置为「已反馈」，但平台工单仍可能在办；按平台工单号跟踪
+        # 直到写入一次平台完结反馈，归档或已回流的事件不再查询。
         tracked = [
             (
                 str(event.get("event_id") or ""),
@@ -73,8 +80,10 @@ class JiangsuSmartEventPlatformSyncFetcher(DataFetcher):
             )
             for event in store.get("events", [])
             if isinstance(event, dict)
-            and event.get("event_status") == "待反馈"
+            and not event.get("archived")
+            and event.get("event_status") != "已归档"
             and str(event.get("platform_order_code") or "").strip()
+            and not self._has_platform_feedback(event)
         ][: _MAX_TRACKED_EVENTS]
         if not tracked:
             return {"success": True, "status": "empty", "summary": "无待回流的平台派单事件"}
@@ -106,6 +115,21 @@ class JiangsuSmartEventPlatformSyncFetcher(DataFetcher):
             previous = (state.get(code) or {}).get("signature")
             if order_status != "Finish" and signature == previous:
                 continue
+            feedback = None
+            attachments = None
+            if order_status == "Finish":
+                # 完结时读取平台告警工单详单，把现场填报与审核结果写回反馈；
+                # 详单失败不落通用完成文案，留待下一轮重试以免丢失真实反馈。
+                try:
+                    detail = await self._fetch_order_detail(api, code, order_type)
+                    parsed = summarize_alarm_order_feedback(detail)
+                    feedback = parsed.get("feedback") or None
+                    attachments = parsed.get("attachments") or None
+                except Exception as exc:
+                    failed += 1
+                    logger.warning("jiangsu_smart_event_platform_sync_detail_failed",
+                                   event_id=event_id, work_order_code=code, error=str(exc))
+                    continue
             try:
                 await asyncio.to_thread(
                     service.record_platform_order_sync,
@@ -113,6 +137,8 @@ class JiangsuSmartEventPlatformSyncFetcher(DataFetcher):
                     work_order_code=code,
                     order_status=order_status,
                     node_name=node_name,
+                    feedback=feedback,
+                    attachments=attachments,
                 )
             except Exception as exc:
                 failed += 1
@@ -134,6 +160,26 @@ class JiangsuSmartEventPlatformSyncFetcher(DataFetcher):
         return {"success": failed == 0, "status": "success" if synced or not failed else "failed",
                 "summary": f"平台工单回流完成：同步 {synced}，完成 {finished}，失败 {failed}",
                 **result}
+
+    @staticmethod
+    def _has_platform_feedback(event: dict[str, Any]) -> bool:
+        for record in event.get("operation_records") or []:
+            if not isinstance(record, dict) or record.get("action") != "event_feedback":
+                continue
+            details = record.get("details") if isinstance(record.get("details"), dict) else {}
+            if details.get("source") == "platform_sync":
+                return True
+        return False
+
+    @staticmethod
+    async def _fetch_order_detail(
+        api: _JiangsuAuthenticatedApi, code: str, order_type: str = "Fault",
+    ) -> dict[str, Any]:
+        if order_type == "Fault":
+            request = fetch_platform_order(code, api=api)
+        else:
+            request = fetch_alarm_order_detail(code, api=api)
+        return await asyncio.wait_for(request, timeout=_API_TIMEOUT_SECONDS)
 
     @staticmethod
     async def _load_node_names(

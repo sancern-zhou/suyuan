@@ -209,7 +209,12 @@ def render_round_brief(*, reason: Any, previous: dict | None, ledger: list[dict]
     if feedback:
         who = (feedback.get("human_decision") or {}).get("actor") or {}
         actor = f"（{who.get('username') or '审核员'}）" if feedback.get("source") == "review_reject" else ""
-        label = "审核退回意见" if feedback.get("source") == "review_reject" else "现场反馈"
+        if feedback.get("source") == "review_reject":
+            label = "审核退回意见"
+        elif feedback.get("source") == "platform_sync":
+            label = "平台工单反馈"
+        else:
+            label = "现场反馈"
         lines.append(f"- {label}{actor}（{_clock(feedback.get('submitted_at'))}）：{feedback.get('feedback')}")
         if feedback.get("attachments"):
             lines.append(f"- 反馈附件：{'、'.join(str(item) for item in feedback['attachments'])}")
