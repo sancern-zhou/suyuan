@@ -16,6 +16,8 @@ onBeforeUnmount(stop)
 </script>
 
 <style lang="scss">
+// 带让位标记的界面在屏时隐藏全局助手浮球。:has 在 Chrome 105 以前的内核不生效，
+// AssistantFloatingHost.vue 按同一标记用 JS 维护 is-yielded，两处要一起改。
 #app:has([data-workbench-active]) > .assistant-floating-host {
   display: none;
 }
