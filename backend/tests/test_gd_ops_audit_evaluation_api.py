@@ -19,6 +19,8 @@ from app.tools.guangdong.ops_audit_eval_cases import (
 ADMIN = CurrentUser(id="ops-suncereltd", username="suncereltd", display_name="管理员", is_admin=True)
 VIEWER = CurrentUser(id="viewer", username="viewer", display_name="普通用户", is_admin=False)
 TABLE = "RF_W_GASEOUSCHECK_CO"
+CALIBRATION_RULE = "RF_CALIBRATION_DATE_EXPIRED"
+TAPE_RULE = "RF_PM_TAPE_USAGE_INVALID"
 
 
 @pytest.fixture
@@ -55,13 +57,19 @@ def page(tmp_path, monkeypatch):
                 "review_stage": "semantic_remark",
                 "decision_evidence": {"brand": "API", "raw_value": f"{values['WO-2']} {unit}", "expected_range": range_text},
                 "semantic_exclusion": {"reason": "厂家备案范围覆盖该读数"}}]
+    # 非字段级案例的夹具：一条确定性阶段的最终清单条目、一条零产出规则的候选。
+    deterministic = {"working_order_code": "WO-1", "issue_id": "issue-wo-1-calibration", "rule_id": CALIBRATION_RULE,
+                     "review_stage": "deterministic", "severity": "高", "message": "校准已过期"}
+    zero_yield = {"rule_id": TAPE_RULE, "assessment": "candidate_issue", "severity": "中", "category": "规范性问题",
+                  "message": "纸带使用量需语义复核", "evidence": "{}"}
     snapshot = {
         "original_audit": {"records": [
             {"working_order_code": "WO-1", "operation_unit": "甲单位", "audit_level": "有问题", "scoring_issues": [issue("WO-1")]},
-            {"working_order_code": "WO-2", "operation_unit": "甲单位", "audit_level": "有问题", "scoring_issues": [issue("WO-2")]},
+            {"working_order_code": "WO-2", "operation_unit": "甲单位", "audit_level": "有问题", "scoring_issues": [issue("WO-2"), zero_yield]},
             {"working_order_code": "WO-3", "operation_unit": "乙单位", "audit_level": "", "scoring_issues": []},
         ]},
-        "final": {"items": [kept], "semantic_excluded_items": cleared, "rule_counts": {RANGE_RULE: 1},
+        "final": {"items": [kept, deterministic], "semantic_excluded_items": cleared,
+                  "rule_counts": {RANGE_RULE: 1, CALIBRATION_RULE: 1},
                   "last_human_feedback": {"decisions": []}, "affected_order_count": 1},
         "dataset": dataset, "orders": order_evidence(dataset), "range_profiles": profiles,
         "audit_digest": "page-fixture",
@@ -179,6 +187,52 @@ def test_label_requires_standard_and_note(page):
     unknown = client.post(f"/api/gd/ops-audit-evaluation/datasets/{page.dataset_id}/labels",
                           json={"case_ids": [case_id], "label": "unknown", "note": "证据不足"})
     assert unknown.status_code == 200, unknown.text
+
+
+def test_clear_verdicts_on_non_field_cases(page):
+    """工单、规则、清单条目级案例没有字段路径可引用：页面不传证据时自动引用整单，
+    明确判定不再被"须提供证据路径"拒掉，并进入页面提交的历史清单评分。"""
+    from app.tools.guangdong.ops_audit_eval_cases import FINAL_STAGE, historical_outputs, score_case
+
+    client = make_client()
+    worklist = client.get(f"/api/gd/ops-audit-evaluation/datasets/{page.dataset_id}/worklist").json()
+    by_kind = {item["kind"]: item for item in worklist["items"]}
+
+    def scope_of(case_id):
+        detail = client.get(f"/api/gd/ops-audit-evaluation/datasets/{page.dataset_id}/cases/{case_id}")
+        assert detail.status_code == 200, detail.text
+        return detail.json()["case"]["scope"]
+
+    targets = [
+        (by_kind["deterministic_final"]["case_ids"][0], "issue"),
+        (by_kind["zero_yield_sample"]["case_ids"][0], "issue"),
+        (next(case_id for case_id in by_kind["negative_control"]["case_ids"] if scope_of(case_id) == "order"),
+         "no_issue"),
+    ]
+    # 规则级抽样在标注前不在数据集里，详情须能按清单标识重建，否则这类条目点开就报错。
+    assert scope_of(targets[1][0]) == "rule"
+    dataset_id = page.dataset_id
+    for case_id, label in targets:
+        response = client.post(f"/api/gd/ops-audit-evaluation/datasets/{dataset_id}/labels",
+                               json={"case_ids": [case_id], "label": label, "cause": "new_rule",
+                                     "standard_ref": "周检规范 §1", "note": "实测值与判据"})
+        assert response.status_code == 200, response.text
+        dataset_id = response.json()["dataset_id"]
+    dataset = page.store.get("dataset", dataset_id)
+    orders = page.store.get("snapshot", dataset["snapshot_id"])["orders"]
+    labeled = {case["id"]: case for case in dataset["cases"] if case["id"] in {case_id for case_id, _ in targets}}
+    for case_id, label in targets:
+        code = labeled[case_id]["order_code"]
+        assert labeled[case_id]["label"]["label"] == label
+        assert labeled[case_id]["label"]["source"] == "human_feedback"
+        assert labeled[case_id]["label"]["evidence"] == [
+            {"path": code, "value": {"sha256": evaluation._digest(orders[code])}, "source": "original_snapshot"}]
+    # 三类都属于最终清单阶段：标注后即进入页面提交的历史清单评分。
+    _, cases = evaluation._stage_dataset(page.store, dataset_id, dataset, page.snapshot, FINAL_STAGE)
+    outputs = historical_outputs(cases, page.snapshot)
+    scored = [score_case(case, outputs[case["id"]]) for case in cases if case["id"] in labeled]
+    assert all(score.status == "scored" for score in scored)
+    assert {score.details["truth"] for score in scored} == {"issue", "no_issue"}
 
 
 def test_score_submits_job_for_the_worker(page):

@@ -11,7 +11,7 @@
 - [gd-ops-audit-evaluation](projects/guangdong/skills/gd-ops-audit-evaluation/SKILL.md) - 广东工单审核评测。先用无标注诊断定位零产出规则、报了又清的量程口径与未覆盖品牌，再由待标注清单驱动标注；在冻结数据上做周检量程与确定性规则阶段的候选实验，对比配置与代码版本的影响。
 - [guangdong-air-monitoring-answers](projects/guangdong/skills/guangdong-air-monitoring-answers/SKILL.md) - 用广东正式报表和监测接口回答城市、区县、站点的空气质量问题，覆盖同比、趋势、排名与取数口径，并把结果接成图表。
 - [guangdong-meteorology-lookup](projects/guangdong/skills/guangdong-meteorology-lookup/SKILL.md) - 区分广东气象实况、历史与预报，选择 NMC 观测、ERA5 历史网格或 Open-Meteo 预报，并正确处理时间、单位和缺数。
-- [guangdong-ops-metrics-answers](projects/guangdong/skills/guangdong-ops-metrics-answers/SKILL.md) - 用语义层受限聚合回答广东工单、告警、巡检、设备与绩效指标问题，包括口径声明、成员选择、分组过滤和结果交付。
+- [guangdong-ops-metrics-answers](projects/guangdong/skills/guangdong-ops-metrics-answers/SKILL.md) - 用语义层受限聚合回答广东工单、告警、巡检、设备与绩效指标问题，包括口径声明、成员选择、分组过滤和结果交付；工单审核历次识别了多少问题等审核产出指标也在这里（查定时任务结果层）。
 - [源库表单取证](projects/guangdong/skills/guangdong-ops-source-evidence/SKILL.md) - 广东运维源库（Operation_SC_GD）取原始表单证据的方法：表目录 → 表单类型（RuleItemTag）→ 承载表与过滤条件 → 列语义 → 周期计划表定位"最近一次"。原始表单/质控/字段级取证问题在语义层找不到答案时查看本技能。
 - [guangdong-station-lookup](projects/guangdong/skills/guangdong-station-lookup/SKILL.md) - 核对广东监测站点的名称、监测平台编码、城市区县，以及超级站的组分监测能力。适用于站名简称、同名站区分、编码核验和“某市有没有组分站”。
 - [运维风险监管报告](projects/guangdong/skills/operations-risk-prevention-report/SKILL.md) - 面向广东省运维风险线索扫描与风险防范报告，覆盖故障处置与超时在办、重复故障聚集、告警通知集中、巡检超期、绩效异常波动、设备生命周期与连续缺数等方向，输出确定问题与疑似线索分级清单及人工复核建议。

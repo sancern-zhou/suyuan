@@ -339,6 +339,36 @@ def test_evidence_identity_matches_reordered_rows_by_primary_key():
     assert evidence_identity(current, "A", second) is None
 
 
+def test_whole_order_evidence_is_recorded_as_digest():
+    """整单引用：解析为整张工单，标签里只记内容指纹，且不作为漂移归因的字段身份。"""
+    from app.tools.guangdong import ops_audit_evaluation as evaluation
+    from app.tools.guangdong.ops_audit_eval_cases import (
+        FINAL_STAGE, evidence_identity, evidence_value, make_case, order_root_path,
+    )
+
+    order = {"WORKINGORDERCODE": "A", "rf_forms": {"RF_W_GASEOUSCHECK_CO": [{"GYCHECKVALUE": "3000 mV"}]}}
+    assert evidence_value(order, "A", order_root_path("A")) is order
+    assert evidence_identity(order, "A", order_root_path("A")) is None
+    case = make_case(FINAL_STAGE, "A", "rule", rule_id="RF_PM_TAPE_USAGE_INVALID")
+    evaluation._apply_label(SimpleNamespace(owner_id="u-1"), None, {"snapshot_id": "s"}, {"orders": {"A": order}}, case, {
+        "label": "issue", "cause": "new_rule", "evidence": [order_root_path("A")],
+        "note": "整单判定", "standard_ref": "规范"})
+    assert case["label"]["evidence"] == [
+        {"path": "A", "value": {"sha256": evaluation._digest(order)}, "source": "original_snapshot"}]
+
+
+def test_materialize_case_rebuilds_on_demand_case():
+    """规则级抽样案例标注前不在数据集里：详情与判定都靠清单里的标识原样重建出同一个案例 ID。"""
+    from app.tools.guangdong.ops_audit_eval_cases import FINAL_STAGE, make_case
+    from app.tools.guangdong.ops_audit_eval_labeling import materialize_case
+
+    case = make_case(FINAL_STAGE, "A", "rule", rule_id="RF_PM_TAPE_USAGE_INVALID")
+    view = {key: case[key] for key in ("id", "stage", "scope", "rule_id", "order_code")}
+    assert materialize_case(view)["id"] == case["id"]
+    assert materialize_case({**view, "rule_id": "RF_OTHER"}) is None
+    assert materialize_case({"id": "x", "stage": FINAL_STAGE}) is None
+
+
 @pytest.mark.asyncio
 async def test_candidate_profile_validation_and_worker_registration(frozen_audit):
     from app.agent.evaluation.jobs import _handlers

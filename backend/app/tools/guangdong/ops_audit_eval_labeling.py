@@ -3,14 +3,14 @@ from __future__ import annotations
 
 from copy import deepcopy
 
-from .ops_audit_eval_cases import LABEL_STATES, VALID_CAUSES, field_path, make_case
+from .ops_audit_eval_cases import LABEL_STATES, VALID_CAUSES, field_path, make_case, order_root_path
 
 
 def materialize_case(case_view: dict) -> dict | None:
     """按清单里保存的案例标识重建案例；标识缺失或与冻结快照不一致时返回 None。"""
     if not all(key in case_view for key in ("id", "stage", "order_code", "scope")):
         return None
-    identity = {key: case_view[key] for key in ("stage", "order_code", "scope")}
+    identity = {"stage": case_view["stage"], "code": case_view["order_code"], "scope": case_view["scope"]}
     identity.update({key: value for key, value in case_view.items()
                      if key not in {"id", "stage", "order_code", "scope"}})
     case = make_case(**identity)
@@ -58,6 +58,10 @@ def apply_human_labels(store, dataset_id: str, verdict: dict, reviewer: dict) ->
         # 字段级判定的依据就是该字段本身，页面上已直接展示，这里自动引用。
         if case["scope"] == "rf_field" and field_path(case) not in evidence:
             evidence.insert(0, field_path(case))
+        elif not evidence and label != "unknown":
+            # 工单、规则、清单条目级判定同样按工单展示依据，而页面没有证据输入：
+            # 不自动引用整单的话，明确判定会被"须提供证据路径"拒掉，只能选待定。
+            evidence = [order_root_path(case["order_code"])]
         evaluation._apply_label(store, None, dataset, snapshot, case, {
             "label": label, "cause": cause, "note": note, "standard_ref": standard, "evidence": evidence,
         }, reviewer=reviewer)
