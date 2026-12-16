@@ -40,6 +40,18 @@ def register_queries(registry, context):
     except ImportError as e:
         logger.warning("tool_import_failed", tool="jiangsu_query_metrics", error=str(e))
 
+    # 源库/ODS 同步一致性周检（只读；供自定义定时任务调用）
+    if is_project_tool_enabled(context, "legacy", "jiangsu_check_sync_consistency"):
+        try:
+            from app.tools.jiangsu.sync_consistency import JiangsuSyncConsistencyTool
+
+            registry.register(JiangsuSyncConsistencyTool(), priority=55)
+            logger.info("tool_loaded", tool="jiangsu_check_sync_consistency")
+        except ImportError as e:
+            logger.warning(
+                "tool_import_failed", tool="jiangsu_check_sync_consistency", error=str(e)
+            )
+
     # 智能事件中心 PostgreSQL 结构化查询工具（按模式注入事件中心表白名单）。
     if is_project_tool_enabled(context, "legacy", "execute_smart_event_sql_query"):
         try:

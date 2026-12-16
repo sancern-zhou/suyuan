@@ -208,7 +208,7 @@ cubes:
   QcExecution:
     dataset: mart_qc_execution_analysis
     grain: 一行 = 一条质控任务执行结果
-    applicability: 约 101 个省控试点站，不得外推全网
+    applicability: 省控站（启用且不含超站 7099A，2026-12-14 为 101 个），仅代表省控站口径，不得外推全网启用 1439 站
     source_window: 2026-06-01 起
     freshness_slo: 30分钟
     limitations: []
@@ -385,16 +385,16 @@ cubes:
       mark: 平台原始标记
   StationHealth:
     dataset: mart_station_device_health
-    grain: 一行 = 一个站点当前健康快照
-    applicability: 当前站点健康和风险分级，不代表历史风险轨迹
+    grain: 一行 = 一个启用站点当前健康快照
+    applicability: 当前启用站点（status=true）的健康和风险分级，不代表历史风险轨迹；停用站不入本表
     source_window: 当前快照；明细窗口自 2026-06-01 起
     freshness_slo: 30分钟
     limitations:
     - 站点汇总指标是站点合计，不能与工单明细行数直接相加
     measures:
       count:
-        name: 站点数
-        definition: 站点数
+        name: 启用站点数(本表仅含 status=true 站点)
+        definition: 启用站点数(本表仅含 status=true 站点)
       highRiskCount:
         name: 高风险站点数(当前快照)
         definition: 高风险站点数(当前快照)
@@ -430,7 +430,7 @@ cubes:
       stationCode: 站点编码
       stationName: 站点名
       riskLevel: 风险分级(高/中/低/稳定)
-      stationStatus: 站点启用状态
+      stationStatus: 站点启用状态(本表仅含启用站)
       isMonitor: 是否监测站
       lastAlarmTime: 最近告警时间(时间维度)
   WorkOrder:

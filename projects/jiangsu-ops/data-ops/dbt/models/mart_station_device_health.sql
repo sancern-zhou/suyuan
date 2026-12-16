@@ -11,7 +11,7 @@
 
 -- ============================================================
 -- mart_station_device_health 站点设备健康数据集（阶段二）
--- 粒度: 一行 = 一个站点 (bsd_station 全量, 含无工单/告警站点)
+-- 粒度: 一行 = 一个启用站点 (bsd_station status=true, 含无工单/告警站点; 停用站不入本表)
 -- 指标窗口: 工单/超期/响应 取近30天, 告警取近7天/30天
 -- risk_level 规则(代理口径, 待业务确认):
 --   高 = (30天工单>=5 且 超期率>=50%) 或 未处理告警>=10
@@ -79,3 +79,5 @@ left join {{ source('jiangsu_ods', 'bsd_city') }} c
 left join w on w.station_code = s.stationcode
 left join a on a.station_code = s.stationcode
 left join d on d.stationcode = s.stationcode
+-- 站数口径(2026-12-14 统一): 只保留启用站, 与 dim_station 的“站数只算启用站”一致
+where s.status = true

@@ -1920,7 +1920,8 @@ class JiangsuStationEnvironmentHistoryDbTool(LLMTool):
 
     2026-10-25 起智能事件/工单审核的动环证据统一取自本地同步分片
     (jiangsu_ods.integrated_h_<年>_<站>, 小时级增量同步), 不再在证据采集时
-    实时调用平台 GetStationEnvPowerData 接口。分片仅覆盖 100 个省控站与
+    实时调用平台 GetStationEnvPowerData 接口。分片仅覆盖启用省控站中 100 个有分片的站点
+    (3072A、7099A 无分片, 不是省控站总数)与
     小时分片实测 11 个动环项(VA/VB/VC/IA/IB/IC/StationTemp/StationHum/
     PipeTemp/PipeHum/SamplePipeSPress); 30 秒曲线、钢瓶压力/烟感/水浸等
     未覆盖项仍需 API 工具(jiangsu_fetch_station_environment_history)。
@@ -1933,7 +1934,7 @@ class JiangsuStationEnvironmentHistoryDbTool(LLMTool):
             name="jiangsu_query_station_environment_history_local",
             description=(
                 "读取本地同步的江苏站房动环小时历史(jiangsu_ods.integrated_h_<年>_<站>)，"
-                "覆盖 100 个省控站的小时分片 11 项动环指标，数据截至最近一次同步整点。"
+                "覆盖启用省控站中 100 个有分片站点的小时分片 11 项动环指标（3072A、7099A 无分片，非省控站总数），数据截至最近一次同步整点。"
                 "仅供证据采集链路内部使用；30 秒曲线与未覆盖项请用 jiangsu_fetch_station_environment_history。"
             ),
             category=ToolCategory.QUERY,
@@ -1977,8 +1978,8 @@ class JiangsuStationEnvironmentHistoryDbTool(LLMTool):
             }
             if not existing:
                 return {"status": "failed", "success": False, "data": None,
-                        "summary": (f"站房动环本地同步表无该站点分片（{code}）：分片仅覆盖 100 个省控站"
-                                    f"（3072A 无分片），且小时数据自 2026-10 起同步。")}
+                        "summary": (f"站房动环本地同步表无该站点分片（{code}）：分片仅覆盖启用省控站中"
+                                    f" 100 个有分片的站点（3072A、7099A 无分片，非省控站总数），且小时数据自 2026-10 起同步。")}
 
             rows: list[dict[str, Any]] = []
             shard_hits: list[str] = []

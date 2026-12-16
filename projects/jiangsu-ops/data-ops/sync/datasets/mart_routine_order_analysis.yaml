@@ -23,6 +23,10 @@ known_caveats:
   - 巡检任务项的完成台账（含处理人/周期窗口/超期判定）仍以 mart_inspection_analysis 为准，
     本表是工单级视角；两者按 working_order_code 可关联
   - 同步窗口以源表为准，实测最早建单 2025-04；统计口径建议自 2026-06-01 起与故障单宽表对齐
+  - 源表 mtc_WorkingOrder.UpdateTime 可能为 NULL（平台新建单未回填更新时间）。同步已改为按
+    COALESCE(UpdateTime, CreateTime) 增量，并在全量窗口内用 CreateTime 兜底 NULL 行；
+    2026-12-14 修复过 11 月 8 张省乡镇巡检单漏同步（273→281）。若平台单量与本表不一致，
+    先查源库 UpdateTime IS NULL 的新单，不要直接判定平台口径不同
 columns:
   - {name: id, business: 工单源ID(主键)}
   - {name: working_order_code, business: 工单号}
@@ -79,6 +83,10 @@ guide: >-
   is_overdue(未完成且过计划日)/finished_after_plan。
   本表=例行单全集(非Fault)，与 mart_work_order_analysis(仅Fault)互补，两表合计=工单全集；
   工单号前缀即类型: FA=故障单(查故障单表), CH=巡检/现场检查, CAL=校准, QC/QA=质控(后三类查本表)；
-  按工单号核查工单是否存在时先查本表再查故障单表，两表皆空才可下"不存在"结论；
-  "巡检工单"建单量/填报率/形式闭环统计查本表，巡检任务项完成率/超期查 mart_inspection_analysis；
-  QC/QA 类型细分语义待业务确认，约8张CAL校准单无站点码属正常。
+  按站点/城市/工单类型/节点的聚合统计（含省乡镇站、省建站等任意站点类型）直接查本表一次出数：
+  station_type_name + order_type_cn + workflow_status_cn 分组即可，不需要 join 站点表；
+  current_point 是节点 GUID，节点名称用 execute_ops_sql_query 查源库 wfl_workflowtask
+  （guid→taskname，可按 mtc_working_order 的 WorkFlowId 过滤）映射；
+  工单存在性/单号清单/字段级核对才用 execute_ops_sql_query 直查源库 mtc_working_order；
+  源库直查白名单不含 bsd_station 等维度表，站点类型/城市过滤不要在源库 join 维度表；
+  巡检任务项完成率/超期查 mart_inspection_analysis；QC/QA 类型细分语义待业务确认，约8张CAL校准单无站点码属正常。

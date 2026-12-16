@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""生成 dbt 模型 mart_station_alarm_log.sql(union 101 告警分片表)。"""
+"""生成 dbt 模型 mart_station_alarm_log.sql(union 启用省控站中有告警分片的站点表)。"""
 import argparse
 import json
 from pathlib import Path
@@ -56,7 +56,7 @@ MODEL = """{{ config(
     ],
     post_hook=[
         "GRANT SELECT ON {{ this }} TO agent_reader",
-        "COMMENT ON TABLE {{ this }} IS '站房/仪器告警长表(每日02:30增量)。一行=一条告警;窗口自2026-07-01;覆盖101省控站(按年分片union);alarm_grade_cn 为级别中文(1/40/60=一般,2/80=严重,3=紧急,20=提示,其余未知)。'",
+        "COMMENT ON TABLE {{ this }} IS '站房/仪器告警长表(每日02:30增量)。一行=一条告警;窗口自2026-07-01;分片覆盖省控站中有告警分片的{N}个(2026-12-14为101/101;超站7099A不计入省控网络);alarm_grade_cn 为级别中文(1/40/60=一般,2/80=严重,3=紧急,20=提示,其余未知)。'",
     ],
 ) }}
 

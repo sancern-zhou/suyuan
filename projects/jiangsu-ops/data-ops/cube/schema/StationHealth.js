@@ -1,5 +1,5 @@
 // 站点健康语义模型 — 口径唯一来源: sync/datasets/mart_station_device_health.yaml + dbt 模型
-// 一行=一个站点(当前态势快照, 全省含无事件站点)。
+// 一行=一个启用站点(status=true, 当前 1439 个; 停用站不入本表, 含无事件站点)。
 // 工单侧统计仅故障单口径(宽表来源 mart_work_order_analysis 已过滤 ordertype='Fault');
 // risk_level 为代理规则(高/中/低/稳定), 阈值待业务确认后可调整。
 cube(`StationHealth`, {

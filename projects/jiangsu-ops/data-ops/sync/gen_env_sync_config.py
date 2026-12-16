@@ -2,11 +2,12 @@
 """生成/刷新 sync_config.json 中的站房动环小时表条目(integrated_h_2026_<站>)。
 
 用法(在 runtime 目录运行, 需要真实凭据):
-    E:\Tools\Python311\python.exe gen_env_sync_config.py            # 增改 101 条目(备份后写入)
+    E:\Tools\Python311\python.exe gen_env_sync_config.py            # 增改有分片的启用省控站条目(备份后写入)
     E:\Tools\Python311\python.exe gen_env_sync_config.py --check    # 只校验, 不写
 
 规则:
-- 站名录 = PostgreSQL jiangsu_mart.dim_station 中 is_active_provincial = true 的 101 站;
+- 站名录 = PostgreSQL jiangsu_mart.dim_station 中 is_active_provincial = true 的启用省控站
+  (2026-12-14 为 101 个; 只登记源库实际有分片表的站点, 无分片站点跳过);
 - 源表   = SQL Server air_province_data.dbo.integrated_h_2026_<站小写>(按年分片, 每年 1 月需换年份);
 - 范围   = where timepoint >= CUTOFF(当前 2026-06-01; 2026-10-19 用户决策从 10 月窗口前推到 6 月, 此谓词每次拉取都生效);
 - 增量   = id 整型严格递增(平台不回写旧行, mark 变更极少, 如需修正走 --full 重拉)。

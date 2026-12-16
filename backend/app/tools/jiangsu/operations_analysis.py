@@ -146,7 +146,8 @@ class JiangsuOperationsKnowledgeGraphTool(_JiangsuOperationsTool):
                     "查询“运维单位”可返回目录中的全部运维单位（建议将 depth 设为 1）；"
                     "站点、区县、城市、运维单位和运维人员之间支持双向关系展开；"
                     "不得猜测或编造人员、单位和站点标识。返回的是实时业务目录关系，不依赖用户手动选择知识库。"
-                    "本工具只保留省控站点：国控、市控站点一律不返回，站点类型固定为省控。"
+                    "本工具只保留有运维单位的省控责任站点（不含无运维单位的超站 7099A）：国控、市控站点一律不返回，站点类型固定为省控。"
+                    "省控站总数为 101 个（启用且不含超站 7099A），本图的责任站点即该口径。"
                     "仅返回精简标识与关系（名称、编码、归属、站点类型），不含站点完整台账字段（如经纬度）。"
                     "如果结果超过上下文容量，完整实体/关系会外置保存并返回 file_path；需要完整清单时应让 execute_python 使用 load_data(file_path) 读取，"
                     "不要把内联 preview 当作全量结果。"
@@ -219,6 +220,7 @@ class JiangsuOperationsKnowledgeGraphTool(_JiangsuOperationsTool):
                         "queries": queries,
                         "station_type": effective_station_type,
                         "station_type_filter_applied": type_filter_applied,
+                        "station_scope": "省控站(启用且有运维单位;不含超站7099A)",
                         "graph_counts": graph["counts"],
                     },
                     "summary": "江苏运维关系图未找到与查询名称或编码匹配的实体。",
@@ -307,6 +309,7 @@ class JiangsuOperationsKnowledgeGraphTool(_JiangsuOperationsTool):
                     "cache_ttl_seconds": self._CACHE_TTL_SECONDS,
                     "station_type": effective_station_type,
                     "station_type_filter_applied": type_filter_applied,
+                    "station_scope": "省控站(启用且有运维单位;不含超站7099A)",
                     "queried_at": datetime.now().astimezone().isoformat(),
                 },
                 "summary": (
@@ -829,12 +832,13 @@ class JiangsuStationDirectoryTool(_JiangsuOperationsTool):
     def __init__(self) -> None:
         super().__init__(
             name="jiangsu_fetch_station_directory",
-            description="查询江苏运维省控站点台账明细：返回省控站点完整原始字段（城市、区县、运维单位、经纬度、站点类型等），适合解读签到定位、核对站点属性。",
+            description="查询江苏运维责任省控站台账明细：返回有运维单位的省控站完整原始字段（城市、区县、运维单位、经纬度、站点类型等），适合解读签到定位、核对站点属性。",
             function_schema={
                 "name": "jiangsu_fetch_station_directory",
                 "description": (
-                    "只读获取江苏运维省控站点台账明细，返回站点完整字段（城市、区县、运维单位、经纬度、站点类型等空间位置）。"
-                    "仅保留省控站点，国控、市控站点一律不返回。"
+                    "只读获取江苏运维责任省控站台账明细，返回站点完整字段（城市、区县、运维单位、经纬度、站点类型等空间位置）。"
+                    "仅保留有运维单位的省控站，国控、市控站点一律不返回；无运维单位的省控超站 7099A 不在本台账。"
+                    "省控站总数为 101 个（启用且不含超站 7099A），本工具返回的即该口径。"
                     "适用场景：解读签到定位、核对站点属性、按站点编码筛选台账。不得用台账修改站点。"
                 ),
                 "parameters": {"type": "object", "properties": {
@@ -866,8 +870,10 @@ class JiangsuStationDirectoryTool(_JiangsuOperationsTool):
                              "station_codes": sorted(requested), "record_count": len(records), "total_count": total_count,
                              "station_type": PROVINCIAL_STATION_TYPE, "station_type_filter_applied": type_filter_applied,
                              "operation_unit_filter_applied": operation_unit_filter_applied,
+                             "scope": "省控站(启用且有运维单位;不含超站7099A)",
                              "queried_at": datetime.now().astimezone().isoformat()},
-                "summary": f"江苏运维省控站点台账查询完成：返回 {len(records)} 条记录。",
+                "summary": (f"江苏运维责任省控站台账查询完成：返回 {len(records)} 条记录"
+                            "（有运维单位的启用省控站；不含无运维单位的超站 7099A）。"),
             }
         except (ValueError, httpx.HTTPError) as exc:
             logger.warning("jiangsu_station_directory_failed", error=str(exc))

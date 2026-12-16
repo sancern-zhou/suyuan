@@ -6,7 +6,8 @@
     E:\Tools\Python311\python.exe gen_alarmlog_sync_config.py --check    # 只校验
 
 四组条目:
-- alarmlog_2026_<站小写> × 101(站房/仪器告警, 与 101 省控名录全交集; 窗口 lauchtime >= 2026-07-01);
+- alarmlog_2026_<站小写> × 101 个省控站(站房/仪器告警; 省控站口径=启用且不含超站 7099A;
+  窗口 lauchtime >= 2026-07-01);
 - qc_his_task_status_result_2026 / qc_his_run_log_result_2026 / qc_his_air_data_result_2026
   (质控状态/运行日志/监测曲线, 按年单表, 省控过滤, 初始窗口 createtime >= 2026-07-01)。
 每年 1 月: 改 YEAR 后重跑(质控三件套表名带年份, alarmlog 分片表名带年份)。

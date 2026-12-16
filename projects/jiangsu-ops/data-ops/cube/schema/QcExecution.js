@@ -1,6 +1,6 @@
 // 质控执行语义模型 — 口径唯一来源: sync/datasets/mart_qc_execution_analysis.yaml + dbt 模型
 // 合格判定直接采用平台 qcresult 文本前缀, 不重算;
-// 覆盖范围=站点名录启用的省控站(2026-10-14 时点101个, 不含超站7099A与40开头试点站)。
+// 覆盖范围=站点名录启用的省控站且不含超站7099A(2026-12-14 为101个; 40开头试点站为省建站不在范围)。
 // is_qualified 可空(任务失败/终止/校准类未判定), 合格率分母=已判定数(合格+不合格)。
 cube(`QcExecution`, {
   sql: `select * from jiangsu_mart.mart_qc_execution_analysis`,

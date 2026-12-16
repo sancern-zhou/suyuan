@@ -64,13 +64,13 @@ MODEL = """{{ config(
     ],
     post_hook=[
         "GRANT SELECT ON {{ this }} TO agent_reader",
-        "COMMENT ON TABLE {{ this }} IS '站房动环小时长表(每日02:30增量)。一行=一站x一小时x一动环项;窗口自2026-10-01;覆盖{N}/101省控站(3072A源库无分片表);当日实时仍走API工具;按年分片,每年1月换年份。'",
+        "COMMENT ON TABLE {{ this }} IS '站房动环小时长表(每日02:30增量)。一行=一站x一小时x一动环项;窗口自2026-10-01;分片覆盖省控站中已在 sync_config 登记的{N}个(无分片站点不覆盖,2026-12-14为100/101);当日实时仍走API工具;按年分片,每年1月换年份。'",
     ],
 ) }}
 
 -- mart_station_env_power: 站房动环供电/温湿度小时数据(长表)
 -- 源: air_province_data.dbo.integrated_h_2026_<站>(按年分片; 每年1月用 gen_env_sync_config.py 换年份后重跑 gen_env_model.py)
--- 覆盖: {N}/101 省控站(3072A 无 2026 分片表), 窗口自 2026-10-01(用户决策回填窗口)
+-- 覆盖: 省控站中已在 sync_config 登记的 {N} 个(无 2026 分片表的站点不覆盖; 2026-12-14 为 100/101), 窗口自 2026-10-01(用户决策回填窗口)
 -- 编码: 小时表实测 11 项(VA/VB/VC/IA/IB/IC/StationTemp/StationHum/PipeTemp/PipeHum/SamplePipeSPress);
 --       API 默认 25 项中其余项(钢瓶压力/烟感/水浸等)小时表无数据, 实时取证走 jiangsu_fetch_station_environment_history
 {% set env_stations = [{LIST}] %}

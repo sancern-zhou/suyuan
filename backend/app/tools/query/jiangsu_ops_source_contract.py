@@ -328,7 +328,13 @@ def build_jiangsu_ops_contract() -> JiangsuOpsSQLContract:
 
     database_text = "、".join(databases)
     schema_description = (
-        "江苏运维 SQL Server 源库受控直查。describe_table='tables' 返回按库分组的"
+        "江苏运维 SQL Server 源库受控直查（原始事实权威入口）。"
+        "工单/任务项/人员/设备等原始事实的存在性、类型、状态、单号清单、字段级核对、"
+        "本地窗口外历史优先用本工具；按站点/城市/类型的聚合统计优先本地 mart/Cube"
+        "（如 mart_routine_order_analysis 的 station_type_name/workflow_status_cn）。"
+        "源库白名单不含 bsd_station 等维度表，站点类型/城市过滤不要在源库 join 维度表；"
+        "源库与本地 mart 不一致时，原始量以源库为准。"
+        "describe_table='tables' 返回按库分组的"
         "紧凑白名单索引且不访问源库；describe_table='表名' 只返回白名单表字段和业务注记，"
         "不返回样例行；sql 只允许 SELECT。裸表名和 schema.表名均可，大小写不敏感。"
         f"实际源库：{database_text}。省略 database 时按涉及表自动路由到唯一源库；"
@@ -569,8 +575,10 @@ class JiangsuSourceSQLQueryTool(ExecuteOpsSQLQueryTool):
         entry = self._jiangsu_contract.table_entries.get(key)
         if entry is None:
             raise _QueryRejected(
-                f"表 {reference.parts[-1]} 不在江苏源库白名单；请调用 "
-                "describe_table='tables' 获取准确表名，不要猜测或改查本地 ODS。"
+        f"表 {reference.parts[-1]} 不在江苏源库直查白名单（维度表 bsd_station/bsd_device 等在本地"
+        " dim_* 层，不在源库侧）。请调用 describe_table='tables' 获取白名单；"
+        "站点/设备/人员等维度过滤用本地 dim_station/dim_device/dim_person 或含维度字段的 mart 表；"
+        "工单/任务项等原始事实在白名单内可直查。"
             )
         if reference.schema and reference.schema != entry["source_schema"].casefold():
             raise _QueryRejected(

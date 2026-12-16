@@ -127,3 +127,53 @@ Rollback 不使用含糊的 `--full`：按每张表明确的半开时间窗读�
 端到端实测（00:28，真实源库）：白名单索引 31 张（opa 20/bsd 3/data 8）；rf_RuleItem 真查 success + 自动路由 opa_product_data；白名单门（sys_user 拒绝）、错库门（database 与路由不一致拒绝）通过；query_audit 审计落库正常。**预算门空转**：registry 未给任何表标记 requires_filter（0 张），『大表强制业务键/时间过滤』尚未实际生效，仅靠 TOP 1000 行上限与 30s 语句超时兜底——待给 mtc_working_order/mtc_taskitem/mtc_dataentry/rf_common 等真大表补标记并重新生成策略。
 
 待办：①平台侧或经授权后用现有管理凭据创建 jiangsu_ops_agent_ro 并执行 source_readonly_grant.sql，然后替换 env 凭据（备份 .env.jiangsu-ops.bak-20261202-pre-ops-direct-query）；②补 requires_filter 标记。
+
+## 8. 2026-12-14 补充：原始工单量与 mart 的边界
+
+- 现象：平台 11 月省乡镇站巡检工单 281 张，`mart_routine_order_analysis` 只有 273 张。差集 8 张在源库 `mtc_WorkingOrder.UpdateTime` 为 NULL，按 `UpdateTime` 增量永远取不到；这是同步缺口，不是平台口径不同。
+- 已修复：`mtc_working_order` 增量改为 `COALESCE([UpdateTime], [CreateTime])`，全量模板的 NULL 行按 `CreateTime` 限定窗口；回填 2026-06-01 以来数据后，宽表 273→281。
+- 路由边界（此后按此执行）：工单**存在性/类型/状态、原始建单量/清单**优先 `execute_ops_sql_query` 直查源库 `mtc_working_order`（站点类型 join `bsd_station` 或 `dim_station`）；`mart_work_order_analysis` / `mart_routine_order_analysis` 只用于需要任务项填报、形式闭环、节点数、响应/恢复/重复故障等派生指标的分析，不能代表源库工单全集。
+- `mtc_working_order` 仍保留 hybrid：本地副本继续服务两个派生 mart 与 `ops_audit_review`，不降级为 source_only；但“同步层价值”只在派生指标与审核链路，原始量不依赖它。
+- 同类风险：`pw_taskitem` 等仍按 `UpdateTime` 增量的表没有 NULL 兜底，后续发现巡检任务项计数不一致时先查源库 `UpdateTime IS NULL`。
+
+### 8.1 全量时间列增量表审计（2026-12-14）
+
+运行时 `sync_config.json` 共 9 张按时间列增量的表，逐表核查结果：
+
+| 表 | 增量列 | 源库 NULL 情况 | 处理 |
+|---|---|---|---|
+| `mtc_working_order` | `UpdateTime` | 11 月省乡镇 8 张单 NULL | 已改 `COALESCE(UpdateTime, CreateTime)` + 回填 |
+| `pw_taskitem` | `UpdateTime` | 当前 0 行 NULL（窗口内 50,864 行） | 预防性改 `COALESCE(UpdateTime, CreateTime)` + 回填 |
+| `bsd_station` | `updatetime` | **964/1509 行 NULL** | 改 `COALESCE(updatetime, createtime)` + 全量重载 |
+| `alm_summary` | expr | `COALESCE(removetime, handletime, alarmtime)` | 已安全 |
+| `mot_alarm` | expr | `COALESCE(cleartime, alarmtime, createtime)` | 已安全 |
+| `rf_common` | expr | 五个时间戳取 MAX | 已安全 |
+| `log_device` | `timepoint` | 0 NULL；`daily_full` | 不改 |
+| `opa_kq_attendance` | `createtime` | 0 NULL | 不改 |
+| `qc_backorderarrangelog` | `create_time` | 0 NULL；`daily_full` | 不改 |
+
+规则：新增按时间列增量的表，若该列可空，必须配置 `incremental_expr` 的非空兜底（优先 `COALESCE(UpdateTime, CreateTime)`）或 `full_window_days`/`daily_full`；`initial_where_tpl` 的 NULL 行也要按窗口内的创建时间限定，避免全量回填把历史 NULL 行全部拉入。
+
+守门：`python projects/jiangsu-ops/data-ops/sync/check_incremental_null_safety.py` 会静态扫描运行时 `sync_config.json`，对裸 `UpdateTime`/`updatetime` 增量且无 expression 的表告警。2026-12-14 实测 9 张时间列增量表全部通过（`opa_kq_attendance.createtime` 仅提示确认非空，源库实测 0 NULL）。
+
+### 8.2 源库 / ODS 三方对账（2026-12-14）
+
+新增 `python projects/jiangsu-ops/data-ops/sync/check_source_consistency.py`，按“源库窗口缺失 / ODS 残留 / 窗口外历史”三类核对关键表。残留清理用 `python projects/jiangsu-ops/data-ops/sync/cleanup_stale_rows.py`（默认 dry-run，`--apply` 执行；自动备份到 `jiangsu_sync.stale_backup_<table>_<timestamp>`）。2026-12-14 清理后实测：
+
+| 表 | 源库窗口 | ODS | 缺失 | ODS 残留 | 窗口外历史 |
+|---|---:|---:|---:|---:|---:|
+| `mtc_working_order` | 10,601 | 32,136 | **0** | 0 | 21,535 |
+| `pw_taskitem` | 50,871 | 50,871 | **0** | 0 | 0 |
+| `mtc_taskitem` | 52,663 | 181,133 | **0** | 0 | 128,470 |
+| `mtc_working_order_detail` | 32,245 | 119,509 | **0** | 0 | 87,264 |
+| `bsd_station` | 1,509 | 1,509 | **0** | 0 | 0 |
+| `log_device` | 1,411 | 1,411 | **0** | 0 | 0 |
+
+结论：关键表源库窗口内**无缺失**，ODS 残留已清理完毕。清理前 `pw_taskitem` stale=414、`mtc_working_order_detail` stale=6、`log_device` stale=20；`cleanup_stale_rows.py --apply` 已按源库全量主键重新计算、备份到 `jiangsu_sync.stale_backup_<table>_20261214_165103` 后删除，复跑对账 stale=0。原始量/清单仍以源库直查为准；mart 派生指标重建后与源库窗口一致。
+
+`log_device` 是 `daily_full` 表：02:30 日更之后源库新增的行会显示为 `lag`（预期滞后），不计入 `missing`、不判失败；等待下一次日更或手工 `sync_table.py log_device --full` 即可。其余 5 张表为 strict，`missing>0` 才判失败。
+
+口径差异说明：
+- 11 月故障单源库/ODS 均为 174，`mart_work_order_analysis` 为 171：3 张 `OrderStatus='Invalid'` 且无完成时间，mart 按业务口径排除，不是漏同步。
+- 11 月巡检任务项清理后源库/ODS/mart 均为 7,862；按省乡镇站正确关联键 `uniquecode` 核对，三方均为 2,449。`pw_TaskItem.StationCode` 不能直接关联 `bsd_station.stationcode`，正确键是 `uniquecode`。
+- `log_device` 清理后 ODS 1,411 与源库窗口一致；该表为 `daily_full`，源库当天 10:31 的新行需等下一次 02:30 日更，或手工 `--full` 立即补齐（本次已手工补齐）。

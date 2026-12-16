@@ -65,7 +65,7 @@ frontend:
             range: 平台在线数据，历史深度以平台为准
             sync: 接口实时读取
             desc: 全省区县污染物浓度与排名查询
-          - name: 站点监测数据（全省 101 个省控站）
+          - name: 站点监测数据（全省启用省控站，当前 101 个，不含超站 7099A）
             granularity: 5 分钟、1 小时、1 日
             range: 平台在线数据，历史深度以平台为准
             sync: 接口实时读取；审核口径待平台审核完成，滞后于原始数据
@@ -91,7 +91,7 @@ frontend:
             granularity: 条
             range: 平台历史全量，持续同步
             sync: 每 5 分钟同步
-            desc: 101 个省控站按站点分片全覆盖，含电话记录
+            desc: 启用省控站（当前 101 个，不含超站 7099A）按站点分片，含电话记录
           - name: 智能事件中心
             granularity: 事件
             range: 2026-06-01 起自动汇聚
@@ -106,7 +106,7 @@ frontend:
             granularity: 任务/条
             range: 2026 年至今（按年分表）
             sync: 执行明细每 5 分钟同步；安排与补测每日 02:30 重建；质控曲线接口实时读取
-            desc: 质控执行、质控安排与过期任务、补测闭环、运行日志与质控监测曲线；口径为省控 101 站名录，结论不得外推全省
+            desc: 质控执行、质控安排与过期任务、补测闭环、运行日志与质控监测曲线；口径为启用省控站名录（当前 101 站，不含超站 7099A），结论不得外推全省
           - name: 设备与停电
             granularity: 事件/台账
             range: 2026-07-01 至今；站房动环供电小时自 2026-10 起
@@ -384,6 +384,8 @@ backend:
     # 非故障例行工单审核（真实平台接口）。
     - jiangsu_ops_audit_fetch_dataset
     - jiangsu_ops_audit_run_rules
+    # 源库/ODS 同步一致性周检（只读，供自定义定时任务调用；不自动清理残留）。
+    - jiangsu_check_sync_consistency
   # 江苏项目按模式向工单审核、故障诊断和其他运维智能体暴露经评审的工具。
   # 该白名单同时用于提示词和函数 schema；新增工具必须经过项目评审后加入。
   # 内部子模式仅由 operations_analysis 委派，不出现在前台。
@@ -1215,3 +1217,4 @@ scheduled_tasks:
   - jiangsu_network_inspection_watch
   - jiangsu_fault_work_order_monthly_report
   - jiangsu_backup_quarterly_report
+  - jiangsu_sync_consistency_weekly

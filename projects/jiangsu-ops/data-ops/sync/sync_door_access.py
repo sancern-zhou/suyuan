@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """站点门禁出入事件同步(每日, sync-daily.cmd 调用)。
 
-源: 平台海康门禁 API stationintegrate/HK/GetACSDoorRecordsAsync(省控 101 站一把查询,
+源: 平台海康门禁 API stationintegrate/HK/GetACSDoorRecordsAsync(启用省控站一把查询,
 数组下标参数 + ConfigType=2, 缺 ConfigType 接口恒返回空 — 2026-11-02 实测定案)。
 目标: jiangsu_ods.acs_door_records, 主键 event_id 幂等 upsert。
 水位: jiangsu_sync.sync_watermark 存最大 event_time; 增量窗口 = 水位 - 3 天重叠
@@ -247,7 +247,7 @@ async def main_async() -> int:
         await sync_table.ensure_meta(pg)
         await pg.execute(DDL)
 
-        # 只同步省控 101 站(与门禁平台配置一致; 全量站点会让 URL 超 414 上限)
+        # 只同步省控站(is_active_provincial,当前101个;全量站点会让 URL 超 414 上限)
         stations = await pg.fetch(
             "SELECT station_code, station_name FROM jiangsu_mart.dim_station "
             "WHERE is_active_provincial = true")

@@ -424,7 +424,7 @@ async def test_no_table_expression_uses_policy_default(monkeypatch):
             "AirPollutionAnalysis",
             "不支持的数据库",
         ),
-        ("SELECT * FROM Not_Registered", None, "不在江苏源库白名单"),
+        ("SELECT * FROM Not_Registered", None, "不在江苏源库直查白名单"),
         (
             "SELECT * FROM information_schema.tables",
             None,

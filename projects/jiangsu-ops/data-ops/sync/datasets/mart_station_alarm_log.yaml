@@ -1,12 +1,15 @@
 # 数据集契约：mart_station_alarm_log
 dataset: mart_station_alarm_log
 description: >
-  江苏站房/仪器告警长表。一行 = 一条告警记录(101 省控站按年分片 union,每日 02:30 增量,窗口自 2026-06-01)。
+  江苏站房/仪器告警长表。一行 = 一条告警记录(101 个省控站按年分片 union;超站 7099A
+  不计入省控网络,无分片;每日 02:30 增量,窗口自 2026-06-01)。
   工具 jiangsu_fetch_station_alarm_logs 已改读本同步链(近 24h 实时窗),本表提供全窗口历史语义查询。
 owner: 江苏运维平台组
 grain: 一行 = 一条告警
 freshness_slo: 26小时
 known_caveats:
+  - 分片覆盖 101 个省控站(省控站口径=启用且不含超站 7099A);超站 7099A 不在省控网络,无分片;
+    引用“覆盖站数”时必须说明是有分片的省控站数
   - 按年分片,每年 1 月须用 gen_alarmlog_sync_config.py 换年份表名并重跑同步与 gen_alarmlog_model.py
   - alarm_grade 为平台数值编码,alarm_grade_cn 按 1/40/60=一般、2/80=严重、3=紧急、20=提示 映射,其余显示"未知"
   - 设备状态位图(alarmState)不在告警分片表中,告警工具该字段置空

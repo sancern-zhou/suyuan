@@ -228,7 +228,7 @@ CATALOG: Dict[str, Dict[str, List[Dict[str, str]]]] = {
     # StationHealth 为当前态势快照(一行=一个站点), 工单侧统计仅故障单口径(Fault)。
     "StationHealth": {
         "measures": [
-            {"name": "count", "title": "站点数"},
+            {"name": "count", "title": "启用站点数(本表仅含 status=true 站点)"},
             {"name": "highRiskCount", "title": "高风险站点数(当前快照)"},
             {"name": "midRiskCount", "title": "中风险站点数(当前快照)"},
             {"name": "totalOrders30d", "title": "近30天故障工单总数(站点合计)"},
@@ -245,7 +245,7 @@ CATALOG: Dict[str, Dict[str, List[Dict[str, str]]]] = {
             {"name": "stationCode", "title": "站点编码"},
             {"name": "stationName", "title": "站点名"},
             {"name": "riskLevel", "title": "风险分级(高/中/低/稳定)"},
-            {"name": "stationStatus", "title": "站点启用状态"},
+            {"name": "stationStatus", "title": "站点启用状态(本表仅含启用站)"},
             {"name": "isMonitor", "title": "是否监测站"},
             {"name": "lastAlarmTime", "title": "最近告警时间(时间维度)"},
         ],

@@ -760,7 +760,8 @@ tables:
   bsd_station:
     policy: local_dimension
     category: shared_dimension_or_scd2
-    note: 统一维度、字典或SCD2/自动审核依赖输入；保留同步。
+    note: 站点统一维度保留同步；updatetime 大量 NULL（2026-12-14 实测 964/1509），
+      增量按 COALESCE(updatetime, createtime) 兜底。
     local_consumers:
     - ops_audit_review
   bsd_supply:
@@ -1522,19 +1523,20 @@ tables:
   mtc_taskitem:
     policy: hybrid
     category: source_fact_with_local_models
-    note: 原始事实可源库直查；本地副本仍供保留mart、统一口径或自动审核工具，继续同步。
+    note: 任务项原始明细优先源库直查；本地副本供 mart 填报聚合与 ops_audit_review 审核使用，继续同步。
     local_consumers:
     - ops_audit_review
   mtc_working_order:
     policy: hybrid
     category: source_fact_with_local_models
-    note: 原始事实可源库直查；本地副本仍供保留mart、统一口径或自动审核工具，继续同步。
+    note: 工单存在性/类型/状态与原始建单量/清单优先源库直查；本地副本只供 mart_work_order_analysis/
+      mart_routine_order_analysis 派生指标与 ops_audit_review 审核使用，继续同步。
     local_consumers:
     - ops_audit_review
   mtc_working_order_detail:
     policy: hybrid
     category: source_fact_with_local_models
-    note: 原始事实可源库直查；本地副本仍供保留mart、统一口径或自动审核工具，继续同步。
+    note: 工单流转明细原始事实优先源库直查；本地副本供 mart 节点聚合与 ops_audit_review 审核使用，继续同步。
     local_consumers:
     - ops_audit_review
   opa_kq_attendance:
@@ -1564,7 +1566,8 @@ tables:
   pw_taskitem:
     policy: hybrid
     category: source_fact_with_local_models
-    note: 原始事实可源库直查；本地副本仍供保留mart、统一口径或自动审核工具，继续同步。
+    note: 巡检任务项原始明细可源库直查；本地副本供巡检 mart/自动审核；增量按
+      COALESCE(UpdateTime, CreateTime) 兜底（2026-12-14 加固）。
   qa_standardmaterialstorage:
     policy: hybrid
     category: source_fact_with_local_models

@@ -1,0 +1,35 @@
+{
+  "task_id": "jiangsu_sync_consistency_weekly",
+  "name": "江苏同步数据一致性周检",
+  "description": "每周核对江苏源库与本地 ODS 关键表是否缺失、是否有源库已删除的残留，并检查时间列增量配置的 NULL 安全；只读，不自动清理。",
+  "execution_mode": "custom",
+  "tool_names": [
+    "jiangsu_check_sync_consistency"
+  ],
+  "schedule_type": "weekly_custom",
+  "day_of_week": 0,
+  "hour": 8,
+  "minute": 0,
+  "trigger_type": "schedule",
+  "enabled": true,
+  "prompt": "调用 jiangsu_check_sync_consistency 工具执行本周同步一致性检查，只使用工具返回结果，不得自行查询或改写数字。\n- status=success：输出一行通过结论，包含检查表数量、missing=0、stale=0、NULL 安全检查通过；若 summary 提到 daily_full lag，属预期日更滞后，可一并说明。\n- status=warning：列出 stale>0 的表和条数、NULL 告警；说明无源库缺失；提示先运行 cleanup_stale_rows.py dry-run，确认后再 --apply，不得自动删除。\n- status=failed：列出缺失表、缺失条数和样本；明确标记失败并建议核对源库/同步配置，不要清理残留。\n不要调用其他工具，不要修改任何数据。",
+  "timeout_seconds": 600,
+  "created_by": "project-default",
+  "owner_user_id": "system",
+  "owner_username": "jiangsu-sync-consistency-agent",
+  "owner_display_name": "同步一致性巡检",
+  "tags": [
+    "江苏",
+    "同步",
+    "对账",
+    "周检",
+    "只读"
+  ],
+  "workspace_entry": {
+    "enabled": true,
+    "title": "同步一致性周检"
+  },
+  "history_learning": {
+    "enabled": false
+  }
+}
