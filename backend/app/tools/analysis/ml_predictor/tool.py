@@ -116,7 +116,7 @@ class MLPredictorTool(LLMTool):
 - test_size: 测试集比例（可选，默认0.2）
 
 **输出**:
-- 预测值序列和置信区间
+- 预测值序列
 - 模型性能指标（MAE、RMSE、R²）
 - 预测趋势图（Chart v3.1格式）
 - 特征重要性分析
@@ -193,14 +193,19 @@ class MLPredictorTool(LLMTool):
         Returns:
             预测结果
         """
+        # 规范（query-tool-development §2）：依赖缺失/空数据/列缺失 → 显式 failed，
+        # 不再 raise 依赖适配层兜底
         if not HAS_SKLEARN:
-            raise ImportError(
-                "需要安装 scikit-learn: pip install scikit-learn"
+            return self._failed_result(
+                "scikit-learn 未安装，预测未执行。请在部署环境安装 scikit-learn（pip install scikit-learn）。",
+                error_type="dependency_missing",
             )
 
+        fallback_note = None
         if model_type == 'lstm' and not HAS_TENSORFLOW:
             logger.warning("tensorflow_not_available", fallback_to_random_forest=True)
             model_type = 'random_forest'
+            fallback_note = "请求的 LSTM 模型不可用（未安装 tensorflow），已回退为 random_forest"
 
         logger.info(
             "ml_prediction_start",
@@ -213,7 +218,14 @@ class MLPredictorTool(LLMTool):
         # 数据预处理
         df = pd.DataFrame(historical_data)
         if df.empty:
-            raise ValueError("历史数据不能为空")
+            return self._failed_result(
+                "历史数据不能为空，预测未执行。请提供包含目标列与时间戳的历史序列。",
+                error_type="empty_data",
+            )
+
+        # 规范（query-tool-development §2）：预测时间戳以输入序列末端为基准顺推，
+        # 步长按输入序列频率推断，不以当前墙钟时间为基准
+        base_time, step_hours, time_note = self._infer_prediction_time_base(df)
 
         # 自动特征选择
         if features is None:
@@ -222,10 +234,23 @@ class MLPredictorTool(LLMTool):
 
         # 数据验证
         if target not in df.columns:
-            raise ValueError(f"目标列 '{target}' 不存在")
+            return self._failed_result(
+                f"目标列 '{target}' 不存在，预测未执行。数据实际可用列: {[str(c) for c in df.columns]}",
+                error_type="target_column_missing",
+                extra_metadata={
+                    "available_columns": [str(c) for c in df.columns],
+                },
+            )
         if not all(f in df.columns for f in features):
             missing = [f for f in features if f not in df.columns]
-            raise ValueError(f"特征列缺失: {missing}")
+            return self._failed_result(
+                f"特征列缺失: {missing}，预测未执行。数据实际可用列: {[str(c) for c in df.columns]}",
+                error_type="feature_columns_missing",
+                extra_metadata={
+                    "missing_features": missing,
+                    "available_columns": [str(c) for c in df.columns],
+                },
+            )
 
         # 数据清洗
         df_clean = self._clean_data(df, features + [target])
@@ -249,7 +274,8 @@ class MLPredictorTool(LLMTool):
 
         # 生成预测
         predictions = self._generate_predictions(
-            model, scaler, X, features, target, prediction_hours, model_type
+            model, scaler, X, features, target, prediction_hours, model_type,
+            base_time=base_time, step_hours=step_hours
         )
 
         # 创建可视化
@@ -266,6 +292,18 @@ class MLPredictorTool(LLMTool):
             metrics=metrics,
             prediction_count=len(predictions)
         )
+
+        # 规范（query-tool-development §3）：模型回退与多步预测误差累积必须在模型可见内容中声明
+        summary_parts = [
+            f"✅ ML预测完成：{target}，模型={self.SUPPORTED_MODELS[model_type]['name']}，"
+            f"预测{prediction_hours}小时，R²={metrics['r2']:.3f}"
+        ]
+        if fallback_note:
+            summary_parts.append(f"注意：{fallback_note}。")
+        if prediction_hours > 1:
+            summary_parts.append("注意：多步预测以前步预测值作为输入特征，误差随步数累积。")
+        if time_note:
+            summary_parts.append(f"注意：{time_note}。")
 
         return {
             "status": "success",
@@ -289,10 +327,68 @@ class MLPredictorTool(LLMTool):
                 "target": target,
                 "model_type": model_type,
                 "prediction_hours": prediction_hours,
-                "features": features
+                "features": features,
+                "model_fallback_note": fallback_note,
+                "multi_step_uses_previous_predictions": prediction_hours > 1,
+                "prediction_time_note": time_note,
             },
-            "summary": f"✅ ML预测完成：{target}，模型={self.SUPPORTED_MODELS[model_type]['name']}，预测{prediction_hours}小时，R²={metrics['r2']:.3f}"
+            "summary": " ".join(summary_parts)
         }
+
+    @staticmethod
+    def _failed_result(
+        reason: str,
+        error_type: str,
+        extra_metadata: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """规范（query-tool-development §2）：显式五字段 failed 信封"""
+        metadata = {
+            "schema_version": "v2.0",
+            "generator": "predict_air_quality",
+            "error_type": error_type,
+        }
+        if extra_metadata:
+            metadata.update(extra_metadata)
+        return {
+            "status": "failed",
+            "success": False,
+            "data": None,
+            "visuals": [],
+            "metadata": metadata,
+            "summary": f"[FAIL] {reason}"
+        }
+
+    _TIME_COLUMN_CANDIDATES = ("timestamp", "time", "date", "datetime")
+
+    def _infer_prediction_time_base(self, df: pd.DataFrame):
+        """从输入序列推断预测时间基准与步长。
+
+        Returns:
+            (base_time, step_hours, time_note)：base_time 为输入序列最后一个时间戳
+            （无可用时间列时为 None，预测按序号偏移），step_hours 为推断步长（小时）。
+        """
+        time_col = next((c for c in self._TIME_COLUMN_CANDIDATES if c in df.columns), None)
+        no_time_note = "输入数据没有可用时间列，预测时间戳按序号偏移（t+1、t+2…）标注"
+        if time_col is None:
+            return None, 1.0, no_time_note
+        try:
+            ts = pd.to_datetime(df[time_col], errors="coerce").dropna().sort_values()
+        except Exception:
+            return None, 1.0, no_time_note
+        if ts.empty:
+            return None, 1.0, no_time_note
+        base_time = ts.iloc[-1]
+        step_hours = 1.0
+        if len(ts) >= 2:
+            diffs = ts.diff().dropna()
+            diffs = diffs[diffs > pd.Timedelta(0)]
+            if not diffs.empty:
+                step_hours = diffs.mode().iloc[0].total_seconds() / 3600.0
+        note = (
+            f"预测时间戳以输入序列最后时间点 {base_time.isoformat()} 为基准、"
+            f"按 {step_hours:g} 小时步长顺推"
+        )
+        return base_time, step_hours, note
 
     def _auto_feature_selection(self, df: pd.DataFrame, target: str) -> List[str]:
         """自动特征选择"""
@@ -445,14 +541,13 @@ class MLPredictorTool(LLMTool):
         features: List[str],
         target: str,
         prediction_hours: int,
-        model_type: str = 'random_forest'
+        model_type: str = 'random_forest',
+        base_time: Optional[datetime] = None,
+        step_hours: float = 1.0
     ) -> List[Dict[str, Any]]:
-        """生成预测"""
+        """生成预测（时间戳以 base_time 为基准顺推；无时间基准时按序号偏移）"""
         predictions = []
         last_data = X[-1:].copy()
-
-        # 获取最后一个时间点
-        base_time = datetime.now()
 
         for i in range(prediction_hours):
             # 标准化
@@ -475,15 +570,19 @@ class MLPredictorTool(LLMTool):
                     else:
                         pred = model.predict(last_data_scaled)[0]
 
-            # 创建预测记录
-            pred_time = base_time + timedelta(hours=i+1)
+            # 创建预测记录（规范 §2：以输入序列末端为基准，不以当前墙钟时间起报）
+            if base_time is not None:
+                pred_time = base_time + timedelta(hours=step_hours * (i + 1))
+                pred_timestamp = pred_time.isoformat()
+            else:
+                pred_timestamp = f"t+{i + 1}"
             predictions.append({
-                'timestamp': pred_time.isoformat(),
+                'timestamp': pred_timestamp,
                 'predicted_value': round(pred, 2),
                 'hour_ahead': i + 1
             })
 
-            # 更新特征（简化处理）
+            # 更新特征（简化处理：以前步预测值作为输入特征，误差随步数累积）
             last_data[0][0] = pred
 
         return predictions

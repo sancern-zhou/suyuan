@@ -688,9 +688,9 @@ const allModules = [
   {
     id: 'evaluation-trajectory',
     settingsGroup: true,
-    name: '调用轨迹评测',
-    abbr: '轨迹',
-    desc: '全库模型调用报告与单次运行的调用轨迹诊断',
+    name: '智能体评测中心',
+    abbr: '评测',
+    desc: '质量概览、调用轨迹、数据集与评测实验的统一入口',
     adminOnly: true,
     badge: '管理',
     isAction: true
@@ -735,6 +735,7 @@ const SETTINGS_ORDER = [
 ]
 const settingsModules = computed(() => modules
   .filter(module => module.settingsGroup)
+  .filter(module => !module.evaluationCenter)
   .filter(module => !module.adminOnly || isAdmin.value)
   .sort((left, right) => {
     const rank = id => {

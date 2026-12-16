@@ -176,12 +176,28 @@ class Get5MinDataTool(LLMTool):
             # 1. 解析站点代码
             station_code = self._resolve_station_code(station)
             if not station_code:
+                # 规范（query-tool-development §3）：站名未命中给目录相近候选（错误即召回钩子）
+                station_name_hint = "请使用正确的站点名称或代码"
+                try:
+                    from app.tools.guangdong.query_result_status import close_candidates as _close
+                    from app.tools.query.query_gd_suncere.tool import GeoMappingResolver
+
+                    names = list(getattr(GeoMappingResolver, "STATION_CODE_MAP", {}).keys())
+                    hits = _close(str(station), names) if names else []
+                    if hits:
+                        station_name_hint = f"目录相近名称：{'、'.join(hits)}"
+                except Exception:
+                    pass
                 return {
                     "status": "failed",
                     "success": False,
                     "data": None,
                     "metadata": {"tool_name": "get_5min_data", "station": station, "error": "station_not_resolved"},
-                    "summary": f"未找到站点 '{station}'，查询未执行。请使用正确的站点名称或代码。"
+                    "summary": (
+                        f"未找到站点 '{station}'，查询未执行"
+                        + station_name_hint
+                        + "。"
+                    )
                 }
 
             # 2. 解析时间并检查是否跨年

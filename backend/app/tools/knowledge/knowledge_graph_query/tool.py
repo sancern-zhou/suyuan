@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from app.tools.base.tool_interface import LLMTool, ToolCategory
+from app.utils.error_sanitizer import sanitize_error_text
 
 
 class KnowledgeGraphQueryTool(LLMTool):
@@ -95,13 +96,24 @@ class KnowledgeGraphQueryTool(LLMTool):
                 },
             }
         service = self.service or self._default_service()
-        chunks = await service.search(
-            query=query,
-            kb_ids=kb_ids,
-            top_k=max(1, min(int(top_k), 50)),
-            use_graph_retrieval=True,
-            graph_depth=max(1, min(int(depth), 2)),
-        )
+        try:
+            chunks = await service.search(
+                query=query,
+                kb_ids=kb_ids,
+                top_k=max(1, min(int(top_k), 50)),
+                use_graph_retrieval=True,
+                graph_depth=max(1, min(int(depth), 2)),
+            )
+        except Exception as exc:
+            # 规范（query-tool-development §2）：在能确定结果含义的位置显式报 failed，
+            # 错误信息去连接信息后再入模型可见内容
+            safe_error = sanitize_error_text(exc)
+            return {
+                "status": "failed",
+                "success": False,
+                "summary": f"图谱检索执行失败: {safe_error}",
+                "data": {"error": safe_error, "chunks": []},
+            }
         business_rules = self._unique_nested(chunks, "business_rules", "summary")
         graph_paths = self._unique_nested(chunks, "graph_paths", "relation_id")
         summary = f"从 {len(kb_ids)} 个可读知识库召回 {len(chunks)} 个可追溯分块。"
