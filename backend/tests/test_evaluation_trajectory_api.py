@@ -1252,7 +1252,7 @@ QUERY_EVALUATORS_BODY = {"evaluators": []}
 
 
 def _seed_query_dataset(registry, kinds=(0, 3)):
-    from app.agent.evaluation.query_experiment_cli import DEMO_FEEDBACK_CASES
+    from tests.agent.evaluation.query_case_fixtures import FEEDBACK_CASES as DEMO_FEEDBACK_CASES
     from app.agent.evaluation.query_eval import build_query_feedback_dataset
     cases = [DEMO_FEEDBACK_CASES[index] for index in kinds]
     return EvaluationStore(registry / "evaluations", "test-project", ADMIN.id).put(
@@ -1359,7 +1359,9 @@ def test_query_experiment_cancel_and_compare_guards(client, registry):
 
 # ---- 数据集目录与问数样例导入（首版） ----
 def _query_preview_body(stage="query_feedback", cases=None, name="导入样例"):
-    from app.agent.evaluation.query_experiment_cli import DEMO_ANSWER_CASES, DEMO_FEEDBACK_CASES
+    from tests.agent.evaluation.query_case_fixtures import (
+        ANSWER_CASES as DEMO_ANSWER_CASES,
+        FEEDBACK_CASES as DEMO_FEEDBACK_CASES)
     source = DEMO_FEEDBACK_CASES if stage == "query_feedback" else DEMO_ANSWER_CASES
     return {"stage": stage, "name": name, "cases": cases if cases is not None else [source[0]]}
 
@@ -1370,7 +1372,7 @@ def _dataset_files_all(registry):
 
 def test_dataset_catalog_and_detail_isolate_scope(client, registry):
     from app.agent.evaluation.query_eval import build_query_feedback_dataset
-    from app.agent.evaluation.query_experiment_cli import DEMO_FEEDBACK_CASES
+    from tests.agent.evaluation.query_case_fixtures import FEEDBACK_CASES as DEMO_FEEDBACK_CASES
     from app.agent.evaluation.trace_dataset import build_frozen_dataset
 
     store = EvaluationStore(registry / "evaluations", "test-project", ADMIN.id)
@@ -1414,7 +1416,7 @@ def test_dataset_catalog_and_detail_isolate_scope(client, registry):
 
 
 def test_query_dataset_preview_import_and_validation(client, registry):
-    from app.agent.evaluation.query_experiment_cli import DEMO_FEEDBACK_CASES
+    from tests.agent.evaluation.query_case_fixtures import FEEDBACK_CASES as DEMO_FEEDBACK_CASES
 
     before = _dataset_files_all(registry)
     body = _query_preview_body()
@@ -1483,7 +1485,7 @@ def test_query_dataset_preview_import_and_validation(client, registry):
 
 
 def test_query_dataset_import_requires_explicit_answer_source(client, registry):
-    from app.agent.evaluation.query_experiment_cli import DEMO_ANSWER_CASES
+    from tests.agent.evaluation.query_case_fixtures import ANSWER_CASES as DEMO_ANSWER_CASES
     case = {key: value for key, value in DEMO_ANSWER_CASES[0].items() if key != "answer_source"}
     response = client.post(f"{BASE}/query-datasets/preview",
                            json=_query_preview_body("query_answer", [case]))

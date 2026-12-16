@@ -124,10 +124,6 @@
       禁止上传脚本、文件路径、网络地址、凭据或外部数据源配置；回答必须显式标注 recorded 或 synthetic。
     </p>
     <div class="toolbar">
-      <button type="button" class="ghost" @click="fillTemplate('query_feedback')">填入反馈示例</button>
-      <button type="button" class="ghost" @click="fillTemplate('query_answer')">填入回答示例</button>
-      <button type="button" class="ghost" @click="downloadTemplate('query_feedback')">下载反馈模板</button>
-      <button type="button" class="ghost" @click="downloadTemplate('query_answer')">下载回答模板</button>
       <label class="ghost file-pick">
         选择本地 JSON
         <input type="file" accept=".json,application/json" @change="pickFile" />
@@ -182,7 +178,6 @@ import {
 import {
   errorText, fieldErrorsText, shortId, sourceLabel, stageLabel
 } from './evaluationCenterShared.js'
-import { TEMPLATE_FILE_NAMES, serializeTemplate, templateForStage } from './queryDatasetTemplates.js'
 
 const props = defineProps({
   active: { type: Boolean, default: true },
@@ -271,27 +266,6 @@ function invalidatePreview() {
   clearImportMessages()
   importedDatasetId.value = ''
   importedStage.value = ''
-}
-
-function fillTemplate(stage) {
-  importText.value = serializeTemplate(stage)
-  invalidatePreview()
-}
-
-function downloadTemplate(stage) {
-  try {
-    const blob = new Blob([serializeTemplate(stage)], { type: 'application/json' })
-    const url = URL.createObjectURL(blob)
-    const link = document.createElement('a')
-    link.href = url
-    link.download = TEMPLATE_FILE_NAMES[stage]
-    document.body.appendChild(link)
-    link.click()
-    link.remove()
-    URL.revokeObjectURL(url)
-  } catch {
-    importError.value = '当前环境无法下载模板，请使用「填入示例」后复制内容'
-  }
 }
 
 async function pickFile(event) {
