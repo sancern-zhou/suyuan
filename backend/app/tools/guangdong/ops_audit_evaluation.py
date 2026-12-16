@@ -25,9 +25,9 @@ from app.utils.path_config import format_agent_path, get_data_registry, resolve_
 from .ops_audit_eval_cases import (
     FINAL_STAGE, RANGE_STAGE, RULE_STAGE, RANGE_RULE, LABEL_STATES, VALID_CAUSES,
     additional_range_checks, build_cases, build_rule_cases, additional_rule_issues, rule_outputs,
-    evidence_identity, evidence_value, field_path, historical_outputs, issues_from_audit,
-    make_case, order_code, order_evidence, orders, paired_comparison, range_outputs,
-    score_case, summarize,
+    case_evidence, evidence_identity, evidence_value, field_path, historical_outputs,
+    issues_from_audit, make_case, order_code, order_evidence, orders, paired_comparison,
+    range_outputs, score_case, summarize,
 )
 from .ops_audit_eval_diagnostics import (
     WORKLIST_KINDS, diagnose as _diagnose, load_worklist, progress_summary, with_progress,
@@ -671,7 +671,15 @@ def _rule_candidate_config(snapshot: dict, args: dict, variant: str) -> dict:
                 raise ValueError(f"无效的配置目标：{'/'.join(map(str, path))}")
             files[name] = yaml.safe_dump(document, allow_unicode=True, sort_keys=False)
     _canonical_json(files)
-    return {"files": files, "baseline_origin": "deployment_current" if changes else "candidate_supplied"}
+    # 计划变化声明：候选改了哪些配置文件（整体覆盖=所给文件；按路径补丁=涉及的文件）。
+    if supplied is not None:
+        declared_files = sorted(files)
+    elif changes:
+        declared_files = sorted({change["path"][0] for change in changes})
+    else:
+        declared_files = None  # 基准使用部署当前配置，无候选声明
+    return {"files": files, "baseline_origin": "deployment_current" if changes else "candidate_supplied",
+            "declared_files": declared_files}
 
 
 def _prepare_rule_stage(store: EvaluationStore, dataset: dict, snapshot: dict, stage: str) -> tuple[dict, dict]:
@@ -742,6 +750,7 @@ def _submit(store: EvaluationStore, args: dict, action: str) -> dict:
     stage = FINAL_STAGE if action == "score" else (requested_stage or RANGE_STAGE)
     variant = "historical" if action == "score" else args.get("variant", "baseline")
     profiles, rule_config = None, None
+    declared_changes: list | None = None
     if stage == RANGE_STAGE:
         if variant not in {"baseline", "candidate"} or not snapshot.get("range_profiles"):
             raise ValueError("候选重放需要冻结的规则配置及 baseline/candidate 版本")
@@ -752,6 +761,12 @@ def _submit(store: EvaluationStore, args: dict, action: str) -> dict:
             raise ValueError("基准实验使用原始冻结配置")
         if variant == "candidate":
             profiles = _candidate_profiles(profiles, args)
+            # 计划变化声明随配置留档：比较时核对实际差异是否恰为声明的路径集合
+            # （整体覆盖 profiles 时声明为空列表，视为未声明具体路径）。
+            if args.get("profile_changes") is not None:
+                declared_changes = [list(change["path"]) for change in args["profile_changes"]]
+            elif args.get("profiles") is not None:
+                declared_changes = []
     elif stage == RULE_STAGE:
         # 确定性规则阶段：配置按整份文件替换，或按路径在冻结快照上打补丁。
         if variant not in {"baseline", "candidate"}:
@@ -761,7 +776,8 @@ def _submit(store: EvaluationStore, args: dict, action: str) -> dict:
         raise ValueError(f"不支持的评测阶段：{stage}")
     dataset, snapshot = _prepare_rule_stage(store, dataset, snapshot, stage)
     selected_id, _ = _stage_dataset(store, dataset_id, dataset, snapshot, stage)
-    profile_id = store.put("profile", {"profiles": profiles}) if profiles is not None else None
+    profile_id = store.put("profile", {"profiles": profiles,
+                                       "declared_changes": declared_changes}) if profiles is not None else None
     config_id = store.put("rule_config", rule_config) if rule_config is not None else None
     execution_snapshot = {"source_snapshot_id": dataset["snapshot_id"], "variant": variant,
                           "stage": stage, "profile_id": profile_id, "config_id": config_id,
@@ -890,6 +906,133 @@ def _run_details(store: EvaluationStore, run_id: str) -> tuple[dict, dict, dict]
     return run, dataset, scores
 
 
+def _flat_profile_changes(baseline: Any, candidate: Any, prefix: tuple = ()) -> list[dict]:
+    """冻结基线与候选配置的扁平差异（路径、旧值、新值），作为计划变化的实际生效证据。"""
+    if isinstance(baseline, dict) and isinstance(candidate, dict):
+        changes = []
+        for key in sorted(set(baseline) | set(candidate), key=str):
+            changes.extend(_flat_profile_changes(baseline.get(key), candidate.get(key),
+                                                 (*prefix, str(key))))
+        return changes
+    if isinstance(baseline, list) and isinstance(candidate, list):
+        changes = []
+        for index in range(max(len(baseline), len(candidate))):
+            changes.extend(_flat_profile_changes(
+                baseline[index] if index < len(baseline) else None,
+                candidate[index] if index < len(candidate) else None,
+                (*prefix, index)))
+        return changes
+    if baseline != candidate:
+        return [{"path": [str(part) for part in prefix],
+                 "baseline": baseline, "candidate": candidate}]
+    return []
+
+
+def _range_planned_changes(store: EvaluationStore, left: dict, right: dict
+                           ) -> tuple[list[dict] | None, list[str]]:
+    """量程阶段计划变化：实际差异必须与候选声明完全一致（路径集合相等）才可归因。
+
+    返回 ``(planned_changes, unverified_ids)``：planned 为 None 或 unverified 非空
+    表示不可归因（缺失配置、计划外分节、声明与实际不符、整体覆盖未声明路径）。
+    同配置（无实际差异）视为复现检查，不算未验证。
+    """
+    left_row = store.get("profile", left["profile_id"]) if left.get("profile_id") else None
+    right_row = store.get("profile", right["profile_id"]) if right.get("profile_id") else None
+    left_profiles = (left_row or {}).get("profiles")
+    right_profiles = (right_row or {}).get("profiles")
+    if left_profiles is None or right_profiles is None:
+        return None, ["profile_missing"]
+    changes = _flat_profile_changes(left_profiles, right_profiles)
+    if not changes:
+        return [], []  # 同配置：无实际差异，报告按复现检查处理
+    outside = [item for item in changes
+               if not str(item["path"][0]).endswith("_weekly_check_profiles")]
+    declared = (right_row or {}).get("declared_changes")
+    declared_paths = {tuple(str(part) for part in path) for path in declared} \
+        if isinstance(declared, list) and all(isinstance(path, list) for path in declared) else None
+    actual_paths = {tuple(item["path"]) for item in changes}
+    if outside or declared_paths is None or actual_paths != declared_paths:
+        unverified = ["/".join(item["path"]) for item in changes]
+        if declared_paths is not None and not outside:
+            unverified = sorted({"/".join(path) for path in actual_paths ^ declared_paths})
+        return None, unverified or ["range_threshold"]
+    return [{"item": "range_threshold",
+             "baseline": left.get("profiles_sha256"), "candidate": right.get("profiles_sha256"),
+             "applied": left.get("profiles_sha256") != right.get("profiles_sha256"),
+             "changes": changes[:50], "change_count": len(changes)}], []
+
+
+def _rule_planned_changes(store: EvaluationStore, left: dict, right: dict,
+                          left_details: dict, right_details: dict
+                          ) -> tuple[list[dict] | None, list[str]]:
+    """规则阶段计划变化：实际变动的配置文件必须都在候选声明范围内。"""
+    baseline_sha = left_details.get("config_sha256")
+    candidate_sha = right_details.get("config_sha256")
+    if not baseline_sha or not candidate_sha:
+        return None, ["config_sha256_missing"]
+    left_row = store.get("rule_config", left["config_id"]) if left.get("config_id") else None
+    right_row = store.get("rule_config", right["config_id"]) if right.get("config_id") else None
+    changed_files = None
+    if isinstance(left_row, dict) and isinstance(right_row, dict):
+        left_files = left_row.get("files") or {}
+        right_files = right_row.get("files") or {}
+        changed_files = sorted(name for name in set(left_files) | set(right_files)
+                               if left_files.get(name) != right_files.get(name))
+    declared_files = (right_row or {}).get("declared_files")
+    if changed_files is None or declared_files is None:
+        return None, [f"rule_config:{name}" for name in (changed_files or [])] or ["rule_config_unverifiable"]
+    if not set(changed_files) <= set(declared_files):
+        outside = sorted(set(changed_files) - set(declared_files))
+        return None, [f"rule_config:{name}" for name in outside]
+    return [{"item": "rule_config",
+             "baseline": baseline_sha, "candidate": candidate_sha,
+             "applied": bool(right_details.get("config_applied")),
+             "baseline_origin": (right_row or {}).get("baseline_origin"),
+             "changed_files": changed_files}], []
+
+
+def _outside_hit_ids(rows: list[dict]) -> list[str]:
+    ids = []
+    for row in rows:
+        code = str(row.get("working_order_code") or row.get("order_code") or "")
+        tail = [str(row[key]) for key in ("table", "row_index", "field", "rule_id", "issue_id")
+                if row.get(key) is not None]
+        ids.append(".".join([code, *tail]))
+    return ids
+
+
+def _outside_hits(store: EvaluationStore, details: dict) -> list[str]:
+    """范围外新增命中：候选在冻结案例集合之外给出的判断（列明定位 ID）。"""
+    diagnostics_id = (details or {}).get("diagnostics_id")
+    if not diagnostics_id:
+        return []
+    try:
+        diagnostics = store.get("replay_details", diagnostics_id)
+    except (FileNotFoundError, ValueError):
+        return []
+    if "additional_range_checks" in diagnostics:
+        rows = [row for row in diagnostics.get("additional_range_checks") or []
+                if row.get("status") == "issue"]
+    else:
+        rows = diagnostics.get("additional_rule_issues") or []
+    return _outside_hit_ids(rows)
+
+
+def _shared_report_review(result: dict, store: EvaluationStore, right_details: dict) -> list[dict]:
+    """待复核条目：丢失覆盖、新增漏报（含高风险）与范围外新增命中，列明 ID。"""
+    changes = result["changes"]
+    review = []
+    for kind in ("lost_coverage", "new_false_negatives", "high_risk_new_false_negatives"):
+        case_ids = changes.get(kind) or []
+        if case_ids:
+            review.append({"kind": kind, "case_ids": case_ids, "count": len(case_ids)})
+    outside = _outside_hits(store, right_details)
+    if outside:
+        review.append({"kind": "added_hits_outside_cohort",
+                       "case_ids": outside, "count": len(outside)})
+    return review
+
+
 def _compare(store: EvaluationStore, args: dict) -> dict:
     baseline_id, candidate_id = args.get("baseline_run_id", ""), args.get("candidate_run_id", "")
     baseline, dataset, before = _run_details(store, baseline_id)
@@ -923,6 +1066,67 @@ def _compare(store: EvaluationStore, args: dict) -> dict:
                   "dataset_id": baseline["dataset_id"], "dataset_name": dataset.get("name"),
                   "task_id": dataset.get("task_id"), "source_execution": dataset.get("source_execution"),
                   "created_at": _now(), "output_stage": baseline["manifest"]["output_stage"], **result}
+    # 共享差异报告（main 的通用投影）：comparison 直接使用 A 的 compare_runs 结果
+    # （配对均值、四态、零配对、逐例关系与差值）；业务判据 correct；证据用表行定位。
+    # lost_coverage（规则不再给判断）单列，不与 A 的 lost_scoring（失去评分）混用；
+    # 计划变化按输出阶段与声明逐项核实：无法归因时报告仍产出（旧记录可查），
+    # 但显式标记不可比（comparable=false + 计划外变化列明），不给正式修复结论。
+    stage = baseline["manifest"]["output_stage"]
+    if stage == RANGE_STAGE:
+        planned_changes, unverified = _range_planned_changes(store, left, right)
+    elif stage == RULE_STAGE:
+        planned_changes, unverified = _rule_planned_changes(store, left, right,
+                                                           left_details, right_details)
+    else:
+        planned_changes, unverified = [], []  # 最终历史阶段：同源复现，无计划变化
+    if unverified:
+        result["review_blockers"].append("shared_report_planned_change_unverified")
+        planned_changes = []
+    extra_review = _shared_report_review(result, store, right_details)
+    if unverified:
+        extra_review = [{"kind": "shared_report_planned_change_unverified",
+                         "case_ids": unverified, "count": len(unverified)}] + extra_review
+    try:
+        from app.agent.evaluation.diff_report import build_comparison_report
+        from app.agent.evaluation.runner import compare_runs
+
+        def _expected_of(case):
+            return (case.get("label") or {}).get("label")
+
+        a_comparison = asdict(compare_runs(store, baseline_id, candidate_id))
+        comparison["shared_report"] = build_comparison_report(
+            scenario=f"gd_ops_audit_{stage}",
+            stage=stage,
+            dataset_id=baseline["dataset_id"],
+            dataset_name=dataset.get("name"),
+            dataset_digest=left.get("dataset_digest"),
+            baseline={"job_id": (baseline["manifest"] or {}).get("job_id"),
+                      "run_id": baseline_id, "snapshot_id": baseline.get("snapshot_id"),
+                      "evaluator": baseline["manifest"].get("evaluator"),
+                      "versions": left, "scores": before, "outputs": baseline["outputs"],
+                      "dataset_digest": left.get("dataset_digest")},
+            candidate={"job_id": (candidate["manifest"] or {}).get("job_id"),
+                       "run_id": candidate_id, "snapshot_id": candidate.get("snapshot_id"),
+                       "evaluator": candidate["manifest"].get("evaluator"),
+                       "versions": right, "scores": after, "outputs": candidate["outputs"],
+                       "dataset_digest": right.get("dataset_digest")},
+            comparison=a_comparison,
+            dataset_cases=dataset["cases"],
+            planned_changes=planned_changes,
+            binary_metric="correct",
+            expected_of=_expected_of,
+            evidence_of=case_evidence,
+            extra_review=extra_review,
+            extra_fatal_reasons=(
+                ["shared_report_planned_change_unverified"] if unverified else None),
+        )
+    except ImportError:
+        # main 共享模块尚未合入广东分支（见 C2 交接的跨树流程）：增量报告缺席时
+        # 单列显式阻断，不推翻已完成的重放比较；合入后本分支自动出现报告。
+        result["review_blockers"].append("shared_report_module_not_merged")
+    except ValueError as exc:
+        # 二元判据值非法等投影问题不能推翻已完成的重放比较；单列待复核。
+        result["review_blockers"].append(f"shared_report_projection_failed:{exc}")
     cid = store.put("audit_comparison", comparison)
     return {"comparison_id": cid, "comparison": comparison}
 

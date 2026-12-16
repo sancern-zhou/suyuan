@@ -96,6 +96,18 @@ def make_case(stage: str, code: str, scope: str, **identity: Any) -> dict:
             "label": {"label": "unknown", "source": "unlabeled"}}
 
 
+_EVIDENCE_KEYS = ("order_code", "scope", "table", "row_index", "field", "issue_id", "rule_id")
+
+
+def case_evidence(case: dict) -> dict:
+    """脱敏证据定位：表行/字段/问题定位与标签来源，逐例可回查独立依据。"""
+    evidence = {key: case[key] for key in _EVIDENCE_KEYS if case.get(key) is not None}
+    label_source = (case.get("label") or {}).get("source")
+    if label_source:
+        evidence["label_source"] = label_source
+    return evidence
+
+
 def build_cases(snapshot: dict) -> list[dict]:
     evidence = snapshot["orders"]
     profiles = snapshot.get("range_profiles") or {}
