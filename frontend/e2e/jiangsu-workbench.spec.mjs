@@ -691,6 +691,10 @@ async function open(page, { workbench, panel, code, subject, keepDefaultDates = 
       state.resourceRequests.push(sessionResources[1])
       return json({ session_id: sessionResources[1], resources: [], total: 0, next_cursor: null })
     }
+    // 工作台对话浮窗复用主对话区的输入框：常用问题、技能与会话详情（选中态恢复用）按空处理
+    if (pathname.endsWith('/project/coordinator/quick-prompts')) return json({ items: [] })
+    if (pathname.endsWith('/skills')) return json({ skills: [] })
+    if (/\/sessions\/[^/]+$/.test(pathname)) return json({ metadata: {} })
 
     // 工作台对话浮窗：回流式应答，session_id 回传请求里的那个，事件才落回同一条对话
     if (pathname.endsWith('/agent/analyze')) {
@@ -803,6 +807,8 @@ async function enterDetail(page, code = 'FA-3') {
   await expect(row).toHaveCount(1)
   await row.getByRole('button', { name: '详情', exact: true }).click()
   await expect(page.locator('.wb-work [data-order-code]')).toHaveAttribute('data-order-code', code)
+  // 队列页离开有收缩动画（约 280ms）：等它摘掉再量尺寸/截图/操作，避免抓到过渡帧
+  await expect(page.locator('.wb-queue-page')).toHaveCount(0)
 }
 
 // 平台表格（队列页）的实测：表头与首行各列的宽度、列线、单元格高度
@@ -993,6 +999,7 @@ test('故障工单队列操作：通过二次确认、不通过必填原因、�
   // 详情：从队列页进入该工单详情，队列收缩为顶部图标栏
   await rows.filter({ hasText: 'FA-2' }).getByRole('button', { name: '详情', exact: true }).click()
   await expect(page.locator('[data-queue-page]')).toHaveCount(0)
+  await expect(page.locator('.wb-queue-page')).toHaveCount(0)
   await expect(page.locator('.wb-queue-pop')).toHaveCount(0)
   await expect(page.locator('.wb-queue-topbar')).toBeVisible()
   await expect(code).toHaveAttribute('data-order-code', 'FA-2')
@@ -1843,6 +1850,7 @@ test('视觉验收：智能事件详情两栏——左栏事件档案、右栏�
   await page.locator('.wbq-option').filter({ hasText: '靖江站' })
     .getByRole('button', { name: '详情', exact: true }).click()
   await expect(page.locator('[data-queue-page]')).toHaveCount(0)
+  await expect(page.locator('.wb-queue-page')).toHaveCount(0)
 
   // 左栏：事件信息与待派发工单，告警原文在右侧
   const pane = page.getByRole('complementary', { name: '事件档案' })
@@ -1930,6 +1938,7 @@ test('完整意见展示新旧字段并去除重复建议，左栏显示系统�
     ]
   })
   await page.locator('.wbq-option').filter({ hasText: '靖江站' }).getByRole('button', { name: '详情', exact: true }).click()
+  await expect(page.locator('.wb-queue-page')).toHaveCount(0)
   const pane = page.getByRole('complementary', { name: '事件档案' })
   await expect(pane).toContainText('系统初判依据')
   await expect(pane).toContainText('两种影响结论冲突')
@@ -1959,6 +1968,7 @@ test('无审核记录的完整意见保留结构化研判分析', async ({ page 
     data_analysis: { station_series_analysis: '结构化时序分析' }
   }
   await page.locator('.wbq-option').filter({ hasText: '靖江站' }).getByRole('button', { name: '详情', exact: true }).click()
+  await expect(page.locator('.wb-queue-page')).toHaveCount(0)
   await page.getByRole('button', { name: '完整意见' }).click()
   const dialog = page.getByRole('dialog', { name: '完整意见' })
   for (const value of ['尚无审核记录', '结构化结论', '结构化复核建议', '检查采样泵', '结构化时序分析']) {
@@ -2009,8 +2019,8 @@ test('独立智能事件审核卡片：空白意见拦截，填写意见后退�
 test('智能事件研判对话浮窗：悬浮输入框发送后展开、发问带当前事件、切换事件后对话延续、新建对话清空', async ({ page }) => {
   const { state, errors, unexpected } = await open(page, { workbench: 'jiangsu-smart-event-review' })
   const composer = page.locator('.workbench-composer')
-  const panel = page.locator('.wbc')
-  const textarea = panel.getByLabel('向智能体提问')
+  const panel = page.locator('.floating-conversation')
+  const textarea = panel.locator('textarea.input-field')
 
   await expect(composer).toBeVisible()
   await expect(page.locator('.floating-ball')).toHaveCount(0)
@@ -2029,10 +2039,10 @@ test('智能事件研判对话浮窗：悬浮输入框发送后展开、发问�
   await compactInput.press('Enter')
   await expect(panel).toBeVisible()
   await expect(composer).toHaveCount(0)
-  await expect(panel.locator('.wbc-titles strong')).toHaveText('研判智能体')
-  await expect(panel.locator('.wbc-item')).toHaveText('靖江站疑似仪器故障')
-  await expect(panel.locator('.message-row.user')).toContainText('这个事件为什么判成仪器故障？')
-  await expect(panel.locator('.message-row.assistant')).toContainText('关于 EVT-2 的研判结论：证据一致。')
+  await expect(panel.locator('.floating-titles strong')).toHaveText('研判智能体')
+  await expect(panel.locator('.floating-subtitle')).toHaveText('靖江站疑似仪器故障')
+  await expect(panel.locator('.message.user-message')).toContainText('这个事件为什么判成仪器故障？')
+  await expect(panel.locator('.message.agent-message.final')).toContainText('关于 EVT-2 的研判结论：证据一致。')
   expect(state.analyzeCalls).toHaveLength(1)
   const first = state.analyzeCalls[0]
   expect(first.mode).toBe('jiangsu_smart_event_chat')
@@ -2050,10 +2060,10 @@ test('智能事件研判对话浮窗：悬浮输入框发送后展开、发问�
 
   // 切换事件：浮窗不关、对话不断，只是"当前事件"变了；会话仍是同一条
   await page.locator('.wbq-option').nth(1).click()
-  await expect(panel.locator('.wbc-item')).toHaveText('泰兴站疑似站房环境影响')
+  await expect(panel.locator('.floating-subtitle')).toHaveText('泰兴站疑似站房环境影响')
   await textarea.fill('当前事件的研判依据是什么？')
   await textarea.press('Enter')
-  await expect(panel.locator('.message-row.user')).toHaveCount(2)
+  await expect(panel.locator('.message.user-message')).toHaveCount(2)
   expect(state.analyzeCalls).toHaveLength(2)
   const second = state.analyzeCalls[1]
   expect(second.work_item.subject_id).toBe('EVT-1')
@@ -2062,18 +2072,18 @@ test('智能事件研判对话浮窗：悬浮输入框发送后展开、发问�
   expect(second.session_id).toBeTruthy()
 
   // 收起后浮球回来，再点开对话还在
-  await panel.getByRole('button', { name: '收起对话浮窗' }).click()
+  await panel.getByRole('button', { name: '收起对话' }).click()
   await expect(panel).toHaveCount(0)
   await expect(composer).toBeVisible()
   await composer.getByRole('button', { name: '展开工作台对话' }).click()
-  await expect(panel.locator('.message-row.user')).toHaveCount(2)
+  await expect(panel.locator('.message.user-message')).toHaveCount(2)
 
   // 新建对话：清空消息，下一条从新会话开始
   await panel.getByRole('button', { name: '新建对话' }).click()
-  await expect(panel.locator('.message-row')).toHaveCount(0)
+  await expect(panel.locator('.message')).toHaveCount(0)
   await textarea.fill('重新开始：这条事件的结论是什么？')
   await textarea.press('Enter')
-  await expect(panel.locator('.message-row.user')).toHaveCount(1)
+  await expect(panel.locator('.message.user-message')).toHaveCount(1)
   expect(state.analyzeCalls).toHaveLength(3)
   expect(state.analyzeCalls[2].session_id).not.toBe(first.session_id)
   // 工作台上跑完这一轮不会触发任何意料之外的接口
@@ -2085,17 +2095,17 @@ test('故障工单审核对话浮窗：发问带当前工单、换条沿用会�
   const { state, errors, unexpected } = await open(page, { workbench: 'jiangsu-fault-work-order-review' })
   await enterDetail(page, 'FA-3')
   const composer = page.locator('.workbench-composer')
-  const panel = page.locator('.wbc')
-  const textarea = panel.getByLabel('向智能体提问')
+  const panel = page.locator('.floating-conversation')
+  const textarea = panel.locator('textarea.input-field')
 
   await expect(composer).toBeVisible()
   const compactInput = composer.getByLabel('向智能体提问')
   await compactInput.fill('把维修完成和监测恢复放在一起核对，先别提交。')
   await compactInput.press('Enter')
   await expect(panel).toBeVisible()
-  await expect(panel.locator('.wbc-titles strong')).toHaveText('工单协作')
-  await expect(panel.locator('.wbc-item')).toContainText('兴化站')
-  await expect(panel.locator('.message-row.assistant')).toContainText('关于 FA-3 的研判结论：证据一致。')
+  await expect(panel.locator('.floating-titles strong')).toHaveText('工单协作')
+  await expect(panel.locator('.floating-subtitle')).toContainText('兴化站')
+  await expect(panel.locator('.message.agent-message.final')).toContainText('关于 FA-3 的研判结论：证据一致。')
 
   expect(state.analyzeCalls).toHaveLength(1)
   const first = state.analyzeCalls[0]
@@ -2112,10 +2122,10 @@ test('故障工单审核对话浮窗：发问带当前工单、换条沿用会�
   await openQueue(page)
   await page.locator('.wbq-option').filter({ hasText: 'FA-2' }).click()
   await expect(page.locator('.wb-work [data-order-code]')).toHaveAttribute('data-order-code', 'FA-2')
-  await expect(panel.locator('.wbc-item')).toContainText('靖江站')
+  await expect(panel.locator('.floating-subtitle')).toContainText('靖江站')
   await textarea.fill('这条工单的申报和恢复时间差是多少？')
   await textarea.press('Enter')
-  await expect(panel.locator('.message-row.user')).toHaveCount(2)
+  await expect(panel.locator('.message.user-message')).toHaveCount(2)
   expect(state.analyzeCalls).toHaveLength(2)
   const second = state.analyzeCalls[1]
   expect(second.mode).toBe('jiangsu_work_order_review_chat')
@@ -2124,7 +2134,7 @@ test('故障工单审核对话浮窗：发问带当前工单、换条沿用会�
 
   // 新建对话：只清空本工作台模式的会话，下一条从新会话开始。
   await panel.getByRole('button', { name: '新建对话' }).click()
-  await expect(panel.locator('.message-row')).toHaveCount(0)
+  await expect(panel.locator('.message')).toHaveCount(0)
   await textarea.fill('重新开始：这条工单的审核意见是什么？')
   await textarea.press('Enter')
   expect(state.analyzeCalls).toHaveLength(3)
@@ -2140,8 +2150,8 @@ test('两个工作台使用不同对话模式，会话互不共享', async ({ co
   const eventComposer = eventPage.locator('.workbench-composer')
   await eventComposer.getByLabel('向智能体提问').fill('这个事件为什么这样判？')
   await eventComposer.getByLabel('向智能体提问').press('Enter')
-  await expect(eventPage.locator('.wbc')).toBeVisible()
-  await expect(eventPage.locator('.wbc')).toContainText('关于 EVT-2 的研判结论')
+  await expect(eventPage.locator('.floating-conversation')).toBeVisible()
+  await expect(eventPage.locator('.floating-conversation')).toContainText('关于 EVT-2 的研判结论')
   await expect.poll(() => eventState.state.resourceRequests).toContain(eventState.state.analyzeCalls[0].session_id)
 
   const orderPage = await context.newPage()
@@ -2152,8 +2162,8 @@ test('两个工作台使用不同对话模式，会话互不共享', async ({ co
   const orderComposer = orderPage.locator('.workbench-composer')
   await orderComposer.getByLabel('向智能体提问').fill('这张工单的恢复依据是什么？')
   await orderComposer.getByLabel('向智能体提问').press('Enter')
-  await expect(orderPage.locator('.wbc')).toBeVisible()
-  await expect(orderPage.locator('.wbc')).toContainText('关于 FA-3 的研判结论')
+  await expect(orderPage.locator('.floating-conversation')).toBeVisible()
+  await expect(orderPage.locator('.floating-conversation')).toContainText('关于 FA-3 的研判结论')
   await expect.poll(() => orderState.state.resourceRequests).toContain(orderState.state.analyzeCalls[0].session_id)
 
   expect(eventState.state.analyzeCalls).toHaveLength(1)
@@ -2180,30 +2190,30 @@ test('智能事件研判对话浮窗：刷新后接着本地存储恢复的会�
     void import('/src/auth/accountSession.js').then(({ setAccountIdentity }) => setAccountIdentity({ id: 'reviewer' }))
   })
   const composer = page.locator('.workbench-composer')
-  const panel = page.locator('.wbc')
-  const textarea = panel.getByLabel('向智能体提问')
+  const panel = page.locator('.floating-conversation')
+  const textarea = panel.locator('textarea.input-field')
 
   const { state, errors, unexpected } = await open(page, { workbench: 'jiangsu-smart-event-review' })
   await composer.getByRole('button', { name: '展开工作台对话' }).click()
   await textarea.fill('这个事件为什么判成仪器故障？')
   await textarea.press('Enter')
-  await expect(panel.locator('.message-row.assistant')).toContainText('关于 EVT-2 的研判结论：证据一致。')
+  await expect(panel.locator('.message.agent-message.final')).toContainText('关于 EVT-2 的研判结论：证据一致。')
   const sessionId = state.analyzeCalls[0].session_id
 
   // 刷新：会话指针随内存清空，浮窗重开时从本地存储接回上一条会话
   await page.reload()
   await expect(composer).toBeVisible()
   await composer.getByRole('button', { name: '展开工作台对话' }).click()
-  await expect(panel.locator('.message-row.user')).toHaveCount(1)
-  await expect(panel.locator('.message-row.assistant')).toContainText('关于 EVT-2 的研判结论：证据一致。')
+  await expect(panel.locator('.message.user-message')).toHaveCount(1)
+  await expect(panel.locator('.message.agent-message.final')).toContainText('关于 EVT-2 的研判结论：证据一致。')
 
   await textarea.fill('刷新后接着问：结论还成立吗？')
   await textarea.press('Enter')
-  await expect(panel.locator('.message-row.user')).toHaveCount(2)
+  await expect(panel.locator('.message.user-message')).toHaveCount(2)
   // 终态事件落回浮窗观察的那份状态：回答出现、进度行消失、发送键回来
-  await expect(panel.locator('.message-row.assistant')).toHaveCount(2)
-  await expect(panel.locator('.wbc-progress')).toHaveCount(0)
-  await expect(panel.getByRole('button', { name: '停止' })).toHaveCount(0)
+  await expect(panel.locator('.message.agent-message.final')).toHaveCount(2)
+  await expect(panel.locator('.send-button')).toBeVisible()
+  await expect(panel.locator('.pause-button')).toHaveCount(0)
   expect(state.analyzeCalls).toHaveLength(2)
   expect(state.analyzeCalls[1].session_id).toBe(sessionId)
   expect(state.analyzeCalls[1].mode).toBe('jiangsu_smart_event_chat')
@@ -2249,14 +2259,17 @@ for (const [workbench, subject] of [
   })
   await page.getByRole('button', { name: '展开工作台对话' }).click()
   const ask = async text => {
-    const input = page.getByLabel('向智能体提问')
+    const input = page.locator('.floating-conversation textarea.input-field')
     await input.fill(text)
     await input.press('Enter')
   }
   await ask('定位节点')
   await expect(bar).toContainText('请复核恢复时间')
   await expect(page.locator('button.is-marked').first()).toBeVisible()
+  // 浮窗固定在右侧，盖住协作条右端：收起后接管视图，再展开浮窗继续对话（会话与状态不丢）
+  await page.getByLabel('收起对话').click()
   await bar.getByText('停止跟随').click()
+  await page.locator('.workbench-composer').getByRole('button', { name: '展开工作台对话' }).click()
   await ask('继续')
   await expect(bar).toContainText('用户已接管')
   expect(state.analyzeCalls[1].work_item.view.receipt).toContain('视图已更新')
@@ -2265,7 +2278,7 @@ for (const [workbench, subject] of [
   expect(state.viewReceipts[0]).toMatchObject({ status: 'applied', request_id: 'cmd-1', note_shown: true })
   expect(state.viewReceipts[1]).toMatchObject({ status: 'rejected', request_id: 'cmd-2' })
   if (subject === 'FA-2') {
-    await page.getByLabel('收起对话浮窗').click()
+    await page.getByLabel('收起对话').click()
     await bar.getByRole('button', { name: /带入不通过原因/ }).click()
     await openQueue(page)
     await page.locator('.wbq-option').filter({ hasText: subject }).getByRole('button', { name: '不通过', exact: true }).click()
@@ -2334,13 +2347,13 @@ for (const [workbench, subject, outcome] of [
   try {
     const { state } = await open(page, { workbench, subject, questionStream })
     await page.getByRole('button', { name: '展开工作台对话' }).click()
-    const input = page.getByLabel('向智能体提问')
+    const input = page.locator('.floating-conversation textarea.input-field')
     await input.fill('缺一个关键事实：现在无法判断是不是现场干扰')
     await input.press('Enter')
 
     const dialog = page.locator('.interaction-strip')
     await expect(dialog).toContainText('现场是否正在洒水？')
-    await expect(page.getByRole('button', { name: '停止', exact: true })).toBeVisible()
+    await expect(page.locator('.floating-conversation .pause-button')).toBeVisible()
     if (outcome === 'resolved') {
       await dialog.locator('.question-option').filter({ hasText: '是' }).locator('input').check()
       await dialog.getByRole('button', { name: '提交' }).click()
@@ -2351,7 +2364,7 @@ for (const [workbench, subject, outcome] of [
     }
 
     await expect(dialog).toHaveCount(0)
-    await expect(page.locator('.wbc').getByText(`本轮研判结论：${outcome}。`)).toBeVisible()
+    await expect(page.locator('.floating-conversation').getByText(`本轮研判结论：${outcome}。`)).toBeVisible()
     expect(state.analyzeCalls).toHaveLength(1)
     if (outcome === 'expired') {
       expect(state.interactionPosts).toHaveLength(0)
@@ -2375,7 +2388,7 @@ test('运行中补充收尾退回队列后，续发请求保留工作项与工�
   const { state } = await open(page, { workbench: 'jiangsu-smart-event-review', subject: 'EVT-2' })
   await page.getByRole('button', { name: '展开工作台对话' }).click()
   const ask = async text => {
-    const input = page.getByLabel('向智能体提问')
+    const input = page.locator('.floating-conversation textarea.input-field')
     await input.fill(text)
     await input.press('Enter')
   }
@@ -2412,7 +2425,7 @@ test('首轮补充遇到 steer 暂未落位（404）时重试，而不是退回�
   const { state } = await open(page, { workbench: 'jiangsu-smart-event-review', subject: 'EVT-2' })
   await page.getByRole('button', { name: '展开工作台对话' }).click()
   const ask = async text => {
-    const input = page.getByLabel('向智能体提问')
+    const input = page.locator('.floating-conversation textarea.input-field')
     await input.fill(text)
     await input.press('Enter')
   }
@@ -2441,7 +2454,7 @@ test('切项后旧目标的排队补充不发送，仅提示重新确认（B）'
   const { state } = await open(page, { workbench: 'jiangsu-smart-event-review' })
   await page.getByRole('button', { name: '展开工作台对话' }).click()
   const ask = async text => {
-    const input = page.getByLabel('向智能体提问')
+    const input = page.locator('.floating-conversation textarea.input-field')
     await input.fill(text)
     await input.press('Enter')
   }
@@ -2457,12 +2470,12 @@ test('切项后旧目标的排队补充不发送，仅提示重新确认（B）'
 
   // 运行结束前切到另一个事件（浮窗跟随当前工作项）
   await page.locator('.wbq-option').nth(1).click()
-  await expect(page.locator('.wbc-item')).toHaveText('泰兴站疑似站房环境影响')
+  await expect(page.locator('.floating-subtitle')).toHaveText('泰兴站疑似站房环境影响')
 
   gate.release()
   // 旧目标（EVT-2）的排队项不得自动发送：只有第一问的请求，且出现重新确认提示。
   await expect.poll(() => state.analyzeCalls.length).toBe(1)
-  await expect(page.locator('.wbc-notice').filter({ hasText: '目标工作项或审核版本已变化' })).toBeVisible()
+  await expect(page.locator('.floating-notice').filter({ hasText: '目标工作项或审核版本已变化' })).toBeVisible()
   expect(state.analyzeCalls.every(call => call.work_item?.subject_id !== 'EVT-2' || call.query === '第一问：当前结论')).toBe(true)
   expect(state.feedback).toHaveLength(0)
   expect(state.dispatch).toHaveLength(0)
@@ -2479,14 +2492,14 @@ test('工单：手写值不被旧 AI 预填覆盖，过期后旧预填不再回�
   })
   await page.getByRole('button', { name: '展开工作台对话' }).click()
   const ask = async text => {
-    const input = page.getByLabel('向智能体提问')
+    const input = page.locator('.floating-conversation textarea.input-field')
     await input.fill(text)
     await input.press('Enter')
   }
   await ask('定位节点')
   await expect(bar).toContainText('V1_AI 旧意见')
   await bar.getByRole('button', { name: /带入不通过原因/ }).click()
-  await page.getByLabel('收起对话浮窗').click()
+  await page.getByLabel('收起对话').click()
   await openQueue(page)
   const row = page.locator('.wbq-option').filter({ hasText: 'FA-2' })
   await row.getByRole('button', { name: '不通过', exact: true }).click()
@@ -2528,14 +2541,14 @@ test('事件：手写反馈不被旧 AI 预填覆盖，过期后旧预填不再�
   })
   await page.getByRole('button', { name: '展开工作台对话' }).click()
   const ask = async text => {
-    const input = page.getByLabel('向智能体提问')
+    const input = page.locator('.floating-conversation textarea.input-field')
     await input.fill(text)
     await input.press('Enter')
   }
   await ask('定位线索')
   await expect(bar).toContainText('V1_EVT_AI 旧反馈')
   await bar.getByRole('button', { name: /带入事件反馈/ }).click()
-  await page.getByLabel('收起对话浮窗').click()
+  await page.getByLabel('收起对话').click()
   await openQueue(page)
   const row = page.locator('.wbq-option').filter({ hasText: '靖江站' })
   await row.getByRole('button', { name: '事件反馈', exact: true }).click()
@@ -2576,14 +2589,14 @@ test('事件：表单打开期间版本过期，旧 AI 预填提交零请求' + 
   })
   await page.getByRole('button', { name: '展开工作台对话' }).click()
   const ask = async text => {
-    const input = page.getByLabel('向智能体提问')
+    const input = page.locator('.floating-conversation textarea.input-field')
     await input.fill(text)
     await input.press('Enter')
   }
   await ask('定位线索')
   await expect(bar).toContainText('V1_EVT_AI 旧反馈')
   await bar.getByRole('button', { name: /带入事件反馈/ }).click()
-  await page.getByLabel('收起对话浮窗').click()
+  await page.getByLabel('收起对话').click()
 
   // 挂起“查版本”的响应：表单先打开并完成预填
   let release
@@ -2591,7 +2604,7 @@ test('事件：表单打开期间版本过期，旧 AI 预填提交零请求' + 
   await page.getByRole('button', { name: '展开工作台对话' }).click()
   await ask('查版本')
   await expect.poll(() => state.analyzeCalls.length).toBe(2)
-  await page.getByLabel('收起对话浮窗').click()
+  await page.getByLabel('收起对话').click()
 
   await openQueue(page)
   const row = page.locator('.wbq-option').filter({ hasText: '靖江站' })
@@ -2627,7 +2640,7 @@ test('事件：表单打开期间版本过期，旧 AI 预填提交零请求' + 
     await ask('重新定位线索')
     await expect(bar).toContainText('V2_EVT_AI 新反馈')
     await bar.getByRole('button', { name: /带入事件反馈/ }).click()
-    await page.getByLabel('收起对话浮窗').click()
+    await page.getByLabel('收起对话').click()
     await openQueue(page)
     await row.getByRole('button', { name: '事件反馈', exact: true }).click()
     await expect(textarea).toHaveValue('V2_EVT_AI 新反馈')
@@ -2647,21 +2660,21 @@ test('工单：表单打开期间版本过期，旧 AI 预填提交零请求' + 
   })
   await page.getByRole('button', { name: '展开工作台对话' }).click()
   const ask = async text => {
-    const input = page.getByLabel('向智能体提问')
+    const input = page.locator('.floating-conversation textarea.input-field')
     await input.fill(text)
     await input.press('Enter')
   }
   await ask('定位节点')
   await expect(bar).toContainText('V1_AI 旧意见')
   await bar.getByRole('button', { name: /带入不通过原因/ }).click()
-  await page.getByLabel('收起对话浮窗').click()
+  await page.getByLabel('收起对话').click()
 
   let release
   state.versionGate = new Promise(resolve => { release = resolve })
   await page.getByRole('button', { name: '展开工作台对话' }).click()
   await ask('查版本')
   await expect.poll(() => state.analyzeCalls.length).toBe(2)
-  await page.getByLabel('收起对话浮窗').click()
+  await page.getByLabel('收起对话').click()
 
   await openQueue(page)
   const row = page.locator('.wbq-option').filter({ hasText: 'FA-2' })
@@ -2697,7 +2710,7 @@ test('工单：表单打开期间版本过期，旧 AI 预填提交零请求' + 
     await ask('重新定位节点')
     await expect(bar).toContainText('V2_AI 新意见')
     await bar.getByRole('button', { name: /带入不通过原因/ }).click()
-    await page.getByLabel('收起对话浮窗').click()
+    await page.getByLabel('收起对话').click()
     await openQueue(page)
     await row.getByRole('button', { name: '不通过', exact: true }).click()
     const fresh = ['V2_AI 新意见', '新增人工补充：按 V2 核对。'].join(String.fromCharCode(10))
