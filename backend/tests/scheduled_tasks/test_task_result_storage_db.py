@@ -34,6 +34,7 @@ def _result(index: int, task_id: str = "task-1", **overrides) -> TaskResult:
         report_refs=[{"kind": "report", "ref": "r1"}],
         trigger_type="scheduled",
         extra={"case": {"conclusion": "x"}},
+        metrics={"ops_audit_run_rules": {"report_issue_count": index}},
     )
     payload.update(overrides)
     return TaskResult(**payload)
@@ -98,6 +99,7 @@ def test_task_result_storage_roundtrip_and_filters(tmp_path):
         assert record.document_paths == ["/data/report.docx"]
         assert record.evidence_package_paths == ["/data/evidence/episode.json"]
         assert record.extra == {"case": {"conclusion": "x"}}
+        assert record.metrics == {"ops_audit_run_rules": {"report_issue_count": 0}}
 
         storage.upsert(_result(0, conclusion="更新结论"))
         assert storage.get("execution-0").conclusion == "更新结论"

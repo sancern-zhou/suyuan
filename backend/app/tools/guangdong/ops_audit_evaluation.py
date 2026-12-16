@@ -26,7 +26,7 @@ from .ops_audit_eval_cases import (
     FINAL_STAGE, RANGE_STAGE, RULE_STAGE, RANGE_RULE, LABEL_STATES, VALID_CAUSES,
     additional_range_checks, build_cases, build_rule_cases, additional_rule_issues, rule_outputs,
     case_evidence, evidence_identity, evidence_value, field_path, historical_outputs,
-    issues_from_audit, make_case, order_code, order_evidence, orders, paired_comparison,
+    issues_from_audit, make_case, order_code, order_evidence, order_root_path, orders, paired_comparison,
     range_outputs, score_case, summarize,
 )
 from .ops_audit_eval_diagnostics import (
@@ -432,6 +432,17 @@ def _label(store: EvaluationStore, context: Any, dataset_id: str, dataset: dict,
             "label": args.get("label"), "source_status": source_status}
 
 
+def _evidence_value(order: dict, code: str, path: str) -> Any:
+    """标签证据记录的值：字段路径记冻结值，整单引用只记内容指纹。
+
+    整单数据已在冻结快照里；逐标签重复落盘会让数据集版本随标注数膨胀，而数据集
+    每次读取都要整份反序列化并校验规范形式。
+    """
+    if path == order_root_path(code):
+        return {"sha256": _digest(order)}
+    return evidence_value(order, code, path)
+
+
 def _apply_label(store: EvaluationStore, context: Any, dataset: dict, snapshot: dict, case: dict, args: dict,
                  *, reviewer: dict | None = None) -> str:
     """校验一条判定并写到 case["label"]，不落盘。传入 reviewer 时记为标注页的人工判定。"""
@@ -447,7 +458,7 @@ def _apply_label(store: EvaluationStore, context: Any, dataset: dict, snapshot: 
         raise ValueError("明确判定须提供证据路径、业务规范依据 standard_ref 及判定说明 note")
     code = case["order_code"]
     order = snapshot["orders"][code]
-    evidence = [{"path": path, "value": evidence_value(order, code, path),
+    evidence = [{"path": path, "value": _evidence_value(order, code, path),
                  "source": "original_snapshot"} for path in paths]
     if label != "unknown" and case["scope"] == "rf_field" and field_path(case) not in paths:
         raise ValueError(f"该字段判定需直接引用 {field_path(case)}")
@@ -463,7 +474,7 @@ def _apply_label(store: EvaluationStore, context: Any, dataset: dict, snapshot: 
         source_status = verified["status"]
         if current_paths and verified.get("current") is None:
             raise ValueError("该核验记录没有现查工单证据")
-        evidence.extend({"path": path, "value": evidence_value(verified["current"], code, path),
+        evidence.extend({"path": path, "value": _evidence_value(verified["current"], code, path),
                          "source": "current_source", "verification_id": verification_id}
                         for path in current_paths)
     if cause == "data_drift":

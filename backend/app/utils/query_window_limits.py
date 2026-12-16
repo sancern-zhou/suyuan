@@ -10,11 +10,15 @@ from datetime import datetime, timedelta
 from typing import Any, Optional
 
 # 单次查询允许的最大时间跨度（按数据粒度）
+# 单次查询允许的最大时间跨度（按数据粒度）
 MAX_SPAN_BY_GRANULARITY: dict[str, timedelta] = {
     "hour": timedelta(days=31),
     "day": timedelta(days=92),
     "month": timedelta(days=366),
-    "year": timedelta(days=3660),
+    # 年粒度一次只返回每年一个值，跨度本身不产生数据量压力；上限卡在 10 年
+    # （3660 天）时覆盖不了"建站至今"，模型只能换粒度反复试探（2026-12-10 实测
+    # 下埔 2016→2026 被连拒多次）。放宽到 50 年，仍保留防误传的兜底作用。
+    "year": timedelta(days=365 * 50),
 }
 
 _GRANULARITY_LABELS = {

@@ -11,6 +11,7 @@ from app.services.ops_audit.config import load_rule_catalog, rules_for_review_st
 from app.services.ops_audit.evaluation_replay import freeze_original_audit
 from app.services.ops_audit.evidence_builder import build_dataset_evidence, build_inspection_item
 from app.services.ops_audit.final_issue_list import build_final_issue_list
+from app.services.ops_audit.result_metrics import build_audit_metrics
 from app.services.ops_audit.review_artifacts import (
     REPORT_INPUT_FILENAME,
     build_human_feedback_request,
@@ -158,6 +159,7 @@ def run_rule_engine(
         "report_ready": report_input["report_ready"],
         "coverage": dataset_coverage,
         "data_source_mode": (dataset.get("query_info") or {}).get("data_source_mode"),
+        "metrics": build_audit_metrics(report_input, final_issue_list, dataset),
         "human_feedback": human_feedback if human_feedback["required"] else None,
         "pending_review_count": report_input["summary"]["pending_review_count"],
         "pending_semantic_review_count": report_input["summary"]["pending_semantic_review_count"],

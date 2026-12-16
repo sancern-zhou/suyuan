@@ -307,6 +307,21 @@ def test_ops_records_declares_the_source_db_query_tool():
     assert "execute_ops_sql_query" not in plugin.manifest.tools.resident
 
 
+def test_trajectory_analysis_is_owned_by_analysis_computation_with_timeout():
+    """轨迹分析在广东归专业计算包并带 600s 超时；超时不能依赖 extensions 补回。
+
+    extensions 合并在清单校验之后，tools_timeout 引用 extension 工具会被
+    "引用了插件外工具"校验拒绝，所以工具必须在项目清单里直接声明。
+    2026-12-16 实测：成功调用最长 323s，6/12 次被默认 120s 精确掐断。
+    """
+    from app.agent.plugins.loader import load_plugin_catalog
+
+    plugin = load_plugin_catalog("guangdong").get("analysis_computation")
+    assert plugin is not None
+    assert "meteorological_trajectory_analysis" in plugin.manifest.tools.deferred
+    assert plugin.manifest.tools_timeout.get("meteorological_trajectory_analysis") == 600
+
+
 def test_sensitive_packs_stay_out_of_the_operations_entry_default():
     """运维入口默认装运维记录明细，但工单审核链路与对外发布仍默认关。"""
     operations = _entry_resolution("operations").enabled

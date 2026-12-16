@@ -45,7 +45,7 @@ required_tools:
 | `rf_weekly_range` | 工单 × 周检 RF 表 × 表单行 × 字段的量程超限 | 根据权威量程口径独立判断字段数值是否应判异常，然后做候选配置实验。 |
 | `rule_deterministic` | 工单 × 规则 × 表单 × 字段的确定性规则判定 | 周检量程之外的确定性规则（校准日期、多点量程、气压单位、必填项等）。案例集合在首次提交该阶段实验时由「历史已报 ∪ 基准重跑」固定下来的。 |
 
-- `label(dataset_id=..., case_id=..., label="issue"/"no_issue"/"unknown", evidence=[...], standard_ref=..., note=..., cause=...)` 保存判定。证据路径带工单号前缀，如 `WO-1.rf_forms.RF_W_GASEOUSCHECK_CO.0.GYCHECKVALUE`。RF 字段标签须引用对应字段。
+- `label(dataset_id=..., case_id=..., label="issue"/"no_issue"/"unknown", evidence=[...], standard_ref=..., note=..., cause=...)` 保存判定。证据路径带工单号前缀，如 `WO-1.rf_forms.RF_W_GASEOUSCHECK_CO.0.GYCHECKVALUE`。RF 字段标签须引用对应字段。工单、规则或类别级判定没有单一字段可引用时，可只写工单号（如 `WO-1`）引用整张冻结工单；数据漂移归因仍须引用具体字段。
 - `standard_ref` 填业务规则、文档及具体条款或仪器说明资料。`note` 写实际值、判据、事实与依据，不省略关键推导。`cause` 选择 `none`、`data_drift`、`data_missing`、`rule_scope`、`rule_implementation`、`semantic_decision`、`output_delivery`、`new_rule`、`evidence_missing` 或 `undetermined`。数据漂移归因须带 `verification_id` 与 `current_evidence`，并引用实际发生变化的同一业务事实。
 - 缺证据或业务适用性仍有争议时标 `unknown`。现查值变更不能直接当作历史执行错误。每次标签修改使用返回的新 `dataset_id`，保持原版本可追溯。人工面板裁决与 Agent 核验标签分源统计，类别/工单级裁决保留原粒度。
 

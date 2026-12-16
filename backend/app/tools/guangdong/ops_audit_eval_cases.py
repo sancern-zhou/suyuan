@@ -137,7 +137,14 @@ def build_cases(snapshot: dict) -> list[dict]:
     return list(unique.values())
 
 
+def order_root_path(code: str) -> str:
+    """整单引用的证据路径：工单号本身（不带字段），指向该工单的全部冻结内容。"""
+    return code
+
+
 def evidence_value(order: dict, code: str, path: str) -> Any:
+    if path == order_root_path(code):
+        return order
     prefix = f"{code}."
     if not isinstance(path, str) or not path.startswith(prefix) or not path[len(prefix):]:
         raise ValueError("证据引用必须以当前工单号开头")
@@ -163,8 +170,13 @@ def _source_primary_keys() -> dict[str, tuple[str, ...]]:
 
 
 def evidence_identity(order: dict, code: str, path: str) -> tuple | None:
-    """Resolve a database row identity across historical and current evidence."""
+    """Resolve a database row identity across historical and current evidence.
+
+    整单引用不对应任何业务字段，返回 None：漂移归因必须落到具体字段或表单行。
+    """
     evidence_value(order, code, path)
+    if path == order_root_path(code):
+        return None
     parts = path[len(code) + 1:].split(".")
     sections = {
         "details": "working_order_details", "attachments": "wo_commonfile_links",

@@ -9,10 +9,18 @@ tools:
   # 本包是项目清单而非共享清单（2026-12-12 从共享目录下沉）：六个 calculate_*
   # 在 main 属 AGENT_HIDDEN_TOOL_NAMES、仅广东分支放出，放共享目录过不了 main 的
   # 注册表守门（test_every_manifest_tool_is_registered_on_main）。
-  # meteorological_trajectory_analysis 在共享层归 meteorology（共享版已声明）；
-  # 广东项目版 meteorology 未带它，由 project.yaml 的 extensions 补回本包。
+  # meteorological_trajectory_analysis 原由 project.yaml 的 extensions 从被替换的
+  # 共享 meteorology 补回本包；2026-12-16 改为本清单直接声明——extensions 合并在
+  # 清单校验之后，tools_timeout 引用 extension 工具会被"引用了插件外工具"校验
+  # 拒绝，声明归位后超时才能随包配置。
   # deep_trace_workflow/download_gfs_data/process_gfs_data 已随 main 注册表清理
   # 摘除（2026-12-07 chore(tools) 判定无模式引用的死面），不再声明。
-  deferred: [calculate_carbon, calculate_crustal, calculate_reconstruction, calculate_soluble, calculate_trace, calculate_vocs_pmf]
+  deferred: [calculate_carbon, calculate_crustal, calculate_reconstruction, calculate_soluble, calculate_trace, calculate_vocs_pmf, meteorological_trajectory_analysis]
+# NOAA HYSPLIT 全流程是 6 步串行 HTTP + 轮询等待，单请求超时 180s、重试 3 次；
+# 2026-12-16 生产轨迹实测 12 次调用：成功的最长 323s（慢站点），6 次被默认
+# 120s 精确掐断（p50=120s 即半数死于超时）——客户端自身轮询预算就是 120s，
+# 包装层超时与它相同等于注定杀掉正常慢调用。放宽到上限 600s。
+tools_timeout:
+  meteorological_trajectory_analysis: 600
 requires: []
 skills: []

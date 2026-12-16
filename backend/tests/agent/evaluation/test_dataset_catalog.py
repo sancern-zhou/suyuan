@@ -23,13 +23,17 @@ from app.agent.evaluation.query_eval import (
     build_query_answer_dataset,
     build_query_feedback_dataset,
 )
-from app.agent.evaluation.query_experiment_cli import DEMO_ANSWER_CASES, DEMO_FEEDBACK_CASES
 from app.agent.evaluation.query_experiments import (
     enqueue_query_experiment,
     make_query_experiment_handler,
 )
 from app.agent.evaluation.store import EvaluationStore, _filesystem_path
 from app.agent.evaluation.trace_dataset import build_frozen_dataset
+from tests.agent.evaluation.query_case_fixtures import (
+    ANSWER_CASES as DEMO_ANSWER_CASES,
+    EMPTY_CITY,
+    FEEDBACK_CASES as DEMO_FEEDBACK_CASES,
+)
 
 PROJECT, OWNER = "catalog-project", "catalog-owner"
 
@@ -183,8 +187,9 @@ def test_query_dataset_import_rejects_unsafe_or_mismatched_inputs():
         ("unknown param", {**base, "params": {**base["params"], "station_id": "54511"}}),
         ("missing source", {**base, "frozen_sources": []}),
         ("mismatched source", {**base, "frozen_sources": [
-            {**base["frozen_sources"][0], "city": "盐城市",
-             "lat": 33.3495, "lon": 120.1633}]}),
+            {**base["frozen_sources"][0], "city": EMPTY_CITY.city,
+             "lat": EMPTY_CITY.era5_point["lat"],
+             "lon": EMPTY_CITY.era5_point["lon"]}]}),
         ("italic source", {**base, "frozen_sources": [
             {**base["frozen_sources"][0], "data_type": "gfs"}]}),
         ("external data source", {**base, "frozen_sources": [
@@ -277,7 +282,9 @@ async def test_imported_dataset_runs_offline_without_network(tmp_path, monkeypat
     assert finished.result["evaluation_run_id"]
     # Unknown source / missing frozen data never falls back to online fetching.
     broken = dict(DEMO_FEEDBACK_CASES[0])
-    broken["frozen_sources"] = [{**broken["frozen_sources"][0], "city": "盐城市",
-                                 "lat": 33.3495, "lon": 120.1633}]
+    broken["frozen_sources"] = [{
+        **broken["frozen_sources"][0], "city": EMPTY_CITY.city,
+        "lat": EMPTY_CITY.era5_point["lat"],
+        "lon": EMPTY_CITY.era5_point["lon"]}]
     with pytest.raises(DatasetImportError):
         build_query_dataset_preview("query_feedback", "缺冻结源", [broken])

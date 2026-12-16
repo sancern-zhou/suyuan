@@ -100,6 +100,7 @@ class DatabaseTaskResultStorage:
             "event_id": result.event_id,
             "event_type": result.event_type,
             "extra": result.extra,
+            "metrics": result.metrics,
             "updated_at": now,
         }
 
@@ -325,4 +326,5 @@ class DatabaseTaskResultStorage:
             event_id=row.event_id,
             event_type=row.event_type,
             extra=row.extra or {},
+            metrics=row.metrics or {},
         )
