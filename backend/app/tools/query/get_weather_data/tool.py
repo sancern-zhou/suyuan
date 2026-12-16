@@ -42,49 +42,30 @@ class GetWeatherDataTool(LLMTool):
     def __init__(self):
         function_schema = {
             "name": "get_weather_data",
-            "description": """查询已入库的历史气象网格数据（历史兼容参数data_type="era5"）。
+            "description": """查询已入库的历史气象数据：站点逐小时观测（data_type="observed"）或历史网格（data_type="era5"）。覆盖面是历史，不含今天未过小时之后的未来；未来与当天边界层高度/短波辐射用 get_weather_forecast。
 
-【工具选择】
-1. 历史网格气象、历史边界层高度或短波辐射：用本工具。配置城市历史采集的项目优先读库，边界层缺失时小范围在线补采，大范围提交后台；检查history_backfill中的进度和警告，排队不代表已获取数据。
-2. 今天（含已过小时）、未来、或历史库未覆盖的近5天边界层高度/短波辐射：直接调用get_weather_forecast。不要向本工具传未来时段试探；纯ERA5有发布延迟，无法提供当天数据。
-3. 跨历史与未来的请求：历史段用本工具，当天及未来段用get_weather_forecast；根据actual_time_range核对缺口，按带时区的timestamp去重，每条保留data_source，不混称为ERA5或实测。
-4. 路由红线：站点级历史气象（城市/站点逐小时风向、风速、温湿度等观测）必须优先 data_type="observed"（或 execute_postgres_sql_query 查 observed_weather_data 观测表）；era5 网格是 0.25° 插值非站点实测，仅作无站点数据时的兜底，且答复必须声明网格口径。站点实测不能替代模式边界层高度/短波辐射，不得从气温风速自行估算缺失字段。
-5. 仅当用户明确要求纯ERA5时，核对data_source；本工具不能保证纯ERA5。不能因工具名或请求坐标按0.25°对齐，就声称数据来自ERA5网格。
+【data_type 与必填参数】
+- era5（历史网格，0.25° 插值、非站点实测）：传 city/cities，或 lat+lon。不要传 station_id。
+- observed（站点实测）：传 city/cities，或 station_id。不能用 lat/lon 代替观测站或城市。
+- 站点级风向风速等实测问历史时用 observed；era5 只作无站点数据时的兜底，回答须声明网格口径。
 
-【时间与覆盖】
-输入支持Z或+08:00，无时区按北京时间。输出timestamp已带+08:00，不得再次加减8小时，也不得用日变化拟合时差。
-库内历史由项目预采集窗口维护（配置约近90天，实况类似）：一般只能直接读近 90 天以内；更早时段需在线补采（近5天即时补采、更大范围提交后台排队），不保证即时可得，也不要对很早期的历史空查后再断言"无数据"。
-缺失值必须保留为缺失，不补0、不用短波辐射日累计(MJ/m²)替代小时平均(W/m²)。请求范围不等于实际覆盖范围；有缺口时，仅对近5天调用get_weather_forecast补充，仍缺失则明确说明。
+【时间】
+输入 ISO 8601，支持 Z 或 +08:00，无时区按北京时间。输出 timestamp 已带 +08:00，不要再加减 8 小时。
+end_time 含边界。
 
-data_type="era5" 是历史兼容名称，不保证纯ERA5模型；数据来源以返回的data_source为准。
-历史网格查询的无时区输入按北京时间解释；输出timestamp带+08:00，禁止再次加8小时。
-网格数据输出风速和阵风统一为m/s，边界层高度为m。实际覆盖范围见actual_time_range，不能将请求范围当作实际范围。
+【覆盖】
+历史由项目预采集窗口维护（常见约近 90 天），更早时段需在线补采（近 5 天即时、更大范围转后台排队）；history_backfill 里 pending/running 只说明任务在跑，不代表已取到。很早期历史查空时，说明"库未覆盖或补采未完成"，不能直接断言该时段无数据。
+实际覆盖以返回的 actual_time_range 为准，请求范围不等于实际范围；近 5 天内的缺口可用 get_weather_forecast 补。
 
-【调用规则 - 严格遵守】
+【返回】
+五核心字段：status（success/empty/partial/failed）、success、data、metadata、summary。
+- 明细超过 24 条时 data 只含首尾样本、file_path 指向完整 JSON 数组；data_complete 只说明本次明细是否完整，不代表用户时段无缺失，做全时段统计须读 file_path 的完整数组。
+- 成功但缺采、或保存失败降级内联时为 partial，原因见 warnings。
+- success=false 是查询失败，不能解释为"没有气象数据"。
+- 单位：网格风速与阵风 m/s，边界层高度 m，短波辐射 W/m²（前一小时平均，不用日累计 MJ/m² 替代）。
+- 缺失保留缺失，不补 0、不用估算值。data_type="era5" 是历史兼容名称，不保证纯 ERA5 模型，来源以 data_source 为准。
 
-1. data_type="era5"（推荐使用）：
-   - 城市查询：提供 city 或 cities，工具内部解析城市代表点并查询历史网格
-   - 精确查询：提供 lat, lon
-   - 无需提供 station_id
-
-2. data_type="observed"：
-   - 城市查询：提供 city 或 cities，工具内部解析该城市的观测站
-   - 精确查询：提供 station_id
-   - 不能用 lat/lon 替代观测站或城市
-
-【禁止的调用方式】
-- data_type="observed" 但只提供 lat/lon ❌
-- data_type="era5" 但只提供 station_id ❌
-
-【返回格式】
-{
-    "success": bool,              # 查询是否成功
-    "file_path": string,            # 数据ID（下游工具通过 context.get_data() 获取）
-    "has_data": bool,             # 是否有实际数据
-    "data_type": "era5|observed", # 查询的数据类型
-    "count": int,                 # 记录数量
-    "summary": str                # 结果摘要（含数据质量信息）
-}""",
+【跨来源合并】选源、分段与去重的完整规则见 view_skill: weather-data-routing。""",
             "parameters": {
                 "type": "object",
                 "properties": {

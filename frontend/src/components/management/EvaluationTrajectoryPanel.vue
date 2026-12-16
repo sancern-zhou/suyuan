@@ -1,6 +1,6 @@
 <template>
-  <section class="management-panel trajectory">
-    <header class="page-header">
+  <section class="management-panel trajectory" :class="{ embedded: !showHeader }">
+    <header v-if="showHeader" class="page-header">
       <div class="header-title">
         <h2>调用轨迹评测</h2>
         <span class="count-chip">全库模型调用轨迹</span>
@@ -20,6 +20,7 @@
       </div>
     </header>
 
+    <template v-if="showOverview">
     <div class="toolbar">
       <label class="field">
         <span>统计范围</span>
@@ -41,7 +42,6 @@
       <span v-else-if="!running" class="muted">还没有报告。扫描在独立子进程里进行，耗时随数据量增长（实测约 7MB/s、30 分钟上限），范围过大时会被拒绝并提示改用更近的统计范围。</span>
       <button v-if="report" type="button" class="ghost" :disabled="running" @click="compare">与上一版对比</button>
     </div>
-    <p v-if="error" class="alert" role="alert">{{ error }}</p>
 
     <div v-if="running" class="progress" role="status">正在扫描模型调用轨迹（{{ job && job.since ? `自 ${job.since}` : '全部' }}），完成后自动载入…</div>
 
@@ -49,7 +49,11 @@
       <div class="stat-row">
         <div class="stat">
           <span class="stat-value">{{ num(overview.model_calls) }}</span>
-          <span class="stat-label">模型调用 · 根会话 {{ num(overview.root_sessions) }} / 运行 {{ num(overview.runs) }}</span>
+          <span class="stat-label">模型调用 · 会话 {{ num(overview.sessions) }}（根会话 {{ num(overview.root_sessions) }}）/ 运行 {{ num(overview.runs) }}</span>
+        </div>
+        <div class="stat">
+          <span class="stat-value">{{ num(toolCalls.unique) }}</span>
+          <span class="stat-label">工具调用（去重）</span>
         </div>
         <div class="stat" :class="{ warn: toolCalls.error_rate >= 0.1 }">
           <span class="stat-value">{{ pct(toolCalls.error_rate) }}</span>
@@ -68,11 +72,12 @@
           <span class="stat-label">单请求工具结果占比 p50 / p90（{{ num(composition.tool_result_share_per_request.count) }} 次）</span>
         </div>
         <div class="stat" :class="{ warn: usage.unreported_calls > 0 }">
-          <span class="stat-value">{{ num(usage.unreported_calls) }}</span>
-          <span class="stat-label">用量未上报的调用 · 占 {{ pct(1 - usage.input_reported_share) }}</span>
+          <span class="stat-value">{{ pct(usage.input_reported_share) }}</span>
+          <span class="stat-label">Token 上报覆盖 · 未上报 {{ num(usage.unreported_calls) }} 次</span>
         </div>
       </div>
       <p v-if="unreadableCount" class="alert" role="alert">有 {{ num(unreadableCount) }} 条轨迹记录无法解析，未计入统计。</p>
+      <p class="muted">模型调用统计只反映调用轨迹；completed 表示单次模型请求完成，不代表业务任务完成，人工抽样结论与模型调用报告分开查看。</p>
 
       <h3 class="section-title">上下文构成<span class="hint">发给模型的全部字符按部分拆分；工具参数是模型自己写的代码、SQL 与写入内容</span></h3>
       <div class="composition-bar" role="img" aria-label="上下文构成">
@@ -131,7 +136,7 @@
             </tbody>
           </table>
 
-          <h3 class="section-title">重复调用<span class="hint">同一次运行里同工具同参数再次调用，多为失败后原样重试</span></h3>
+          <h3 class="section-title">重复调用<span class="hint">同一次运行里同工具同参数再次调用，仅作核查线索，不能直接判定浪费</span></h3>
           <p class="inline-list">
             <span v-for="[name, count] in Object.entries(repeats.by_tool || {})" :key="name" class="chip">
               <span class="mono">{{ name }}</span> {{ num(count) }}
@@ -253,7 +258,11 @@
         </div>
       </template>
     </template>
+    </template>
+    <p v-if="error" class="alert" role="alert">{{ error }}</p>
+    <p v-if="datasetError && !standalone" class="inline-error">{{ datasetError }}</p>
 
+    <template v-if="showTrajectory">
     <h3 class="section-title section-gap">按运行诊断<span class="hint">报告回答“哪类问题多”，这里回答“发生在哪次运行、是哪几次调用”</span></h3>
     <template v-if="runs.length">
       <div class="toolbar">
@@ -345,7 +354,13 @@
       </template>
     </template>
     <p v-else class="empty-hint">{{ report ? '正在载入运行索引…' : '生成报告后可按运行检索。已有冻结数据集仍可按 ID 打开。' }}</p>
+    <p v-if="savedDataset" class="inline-list">
+      已保存：<span class="mono break">{{ savedDataset.dataset_id }}</span>
+      <button type="button" class="link" @click="openSourceDataset(savedDataset.dataset_id)">查看数据集详情</button>
+    </p>
+    </template>
 
+    <template v-if="standalone">
     <h4 class="sub-title">按 ID 打开冻结数据集<span class="hint">冻结内容来自已保存工件，不读取实时轨迹，也不依赖当前运行索引</span></h4>
     <p v-if="datasetError" class="inline-error">{{ datasetError }}</p>
     <p v-if="savedDataset">
@@ -380,8 +395,26 @@
         </tbody>
       </table>
     </template>
+    </template>
 
+    <template v-if="showDiagnosticExperiments">
+    <p v-if="datasetLoading" class="muted">正在载入诊断数据集…</p>
+    <p v-else-if="!frozenDataset" class="empty-hint">
+      尚未选择诊断冻结数据集。请到「数据集」页选择冻结诊断数据集并点击运行，或在下方按 ID 载入。
+    </p>
+    <div v-if="!frozenDataset && !datasetLoading" class="toolbar">
+      <input v-model.trim="openDatasetId" type="text" class="select search"
+             placeholder="粘贴诊断数据集 ID" @keyup.enter="openDatasetById" />
+      <button type="button" class="ghost" :disabled="datasetLoading || !openDatasetId" @click="openDatasetById">
+        {{ datasetLoading ? '读取中…' : '载入诊断数据集' }}
+      </button>
+    </div>
     <template v-if="frozenDataset">
+      <p v-if="!standalone" class="muted break">
+        所选诊断数据集 <span class="mono">{{ short(frozenDataset.dataset_id, 16) }}…</span> · {{ frozenDataset.name }} ·
+        {{ num(frozenDataset.total) }} 例 · 可评分 {{ num(frozenDataset.counts?.scored) }}
+        <button type="button" class="link" @click="openSourceDataset(frozenDataset.dataset_id)">查看数据集详情</button>
+      </p>
       <h4 class="sub-title">运行诊断复评<span class="hint">冻结诊断复评，未重新执行智能体；重新执行用户任务需要业务输入与数据快照</span></h4>
       <p class="muted break">
         数据集 <span class="mono">{{ short(frozenDataset.dataset_id, 16) }}…</span>
@@ -389,7 +422,9 @@
       </p>
       <p v-if="experimentEvaluator" class="muted">{{ experimentEvaluator.purpose }}</p>
       <p v-else class="muted">评分器信息未加载。<button type="button" class="link" @click="loadExperimentEvaluators">重试</button></p>
-      <button type="button" class="primary" :disabled="experimentSubmitting || !experimentEvaluator" @click="submitExperiment">
+      <button type="button" class="primary"
+              :disabled="experimentSubmitting || datasetLoading || !experimentEvaluator || !frozenDataset"
+              @click="submitExperiment">
         {{ experimentSubmitting ? '提交中…' : '运行诊断复评' }}
       </button>
       <p v-if="experimentSubmitError" class="inline-error">{{ experimentSubmitError }}</p>
@@ -441,6 +476,7 @@
       <p class="muted break">
         数据集 <span class="mono">{{ short(compareResult.dataset_id, 16) }}…</span>
         · 评分器 {{ compareResult.evaluator.name }} v{{ compareResult.evaluator.version }}
+        <button type="button" class="link" @click="openSourceDataset(compareResult.dataset_id)">查看来源数据集</button>
       </p>
       <div class="stat-row">
         <div class="stat"><span class="stat-value">{{ num(compareResult.comparison.total_cases) }}</span><span class="stat-label">总案例</span></div>
@@ -494,7 +530,10 @@
     </template>
 
     <template v-if="currentExperimentJobId">
-      <h4 class="sub-title">实验详情<span class="hint">{{ experimentDetail ? experimentDetail.job_id : currentExperimentJobId }}</span></h4>
+      <h4 class="sub-title">实验详情<span class="hint">{{ experimentDetail ? experimentDetail.job_id : currentExperimentJobId }}</span>
+        <button v-if="experimentDetail?.dataset_id || frozenDataset" type="button" class="link"
+                @click="openSourceDataset(experimentDetail?.dataset_id || frozenDataset?.dataset_id)">查看来源数据集</button>
+      </h4>
       <p class="muted">
         <template v-if="experimentDetail">
           状态 {{ experimentStatusLabel(experimentDetail.status) }} · 进度 {{ num(experimentDetail.progress) }}%
@@ -527,13 +566,13 @@
         </table>
       </template>
       <p v-else-if="experimentDetail && (experimentDetail.status === 'queued' || experimentDetail.status === 'running')" class="muted">
-        作业仍在执行；页面只轮询当前查看的作业。
+        作业仍在队列/执行中；页面只轮询当前查看的作业。若本环境未启动 worker 进程，作业会保持排队，可稍后手动刷新。
       </p>
     </template>
     <p v-if="experimentDetailError" class="inline-error">{{ experimentDetailError }}</p>
+    </template>
 
-
-    <article v-if="selected" ref="detail" class="run-detail">
+    <article v-if="selected && showRunDetail" ref="detail" class="run-detail">
       <header class="detail-head">
         <div>
           <h4 v-if="entry">{{ sourceLabel(entry.source) }} · {{ entry.provider }} / {{ entry.model }}</h4>
@@ -737,7 +776,7 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   cancelExperiment as cancelExperimentApi,
   compareExperiments as compareExperimentsApi,
@@ -747,7 +786,22 @@ import {
   submitExperiment as submitExperimentApi
 } from '@/api/evaluationTrajectory.js'
 
-defineEmits(['close'])
+const props = defineProps({
+  embedded: { type: Boolean, default: false },
+  // '' = 原独立面板完整视图；分区供评测中心复用同一份状态逻辑。
+  section: { type: String, default: '' },
+  active: { type: Boolean, default: true },
+  presetDatasetId: { type: String, default: '' },
+  presetDatasetNonce: { type: Number, default: 0 },
+})
+const emit = defineEmits(['close', 'navigate-tab', 'open-dataset'])
+
+const standalone = computed(() => !props.section)
+const showHeader = computed(() => !props.embedded && standalone.value)
+const showOverview = computed(() => standalone.value || props.section === 'overview')
+const showTrajectory = computed(() => standalone.value || props.section === 'trajectory')
+const showDiagnosticExperiments = computed(() => standalone.value || props.section === 'diagnostic-experiments')
+const showRunDetail = computed(() => standalone.value || props.section === 'trajectory')
 
 const COMPOSITION = [
   { key: 'system', label: '系统提示词' },
@@ -918,6 +972,8 @@ let experimentPollToken = null
 let timer = null
 // 报告由哪次作业产出；换了一份报告就重取运行索引并清掉对比结果。
 let loadedJob = null
+let reportGeneration = 0
+let compareReportGeneration = 0
 // 运行诊断的请求代次：切换或关闭运行后，旧请求的返回不再写入。
 let detailGeneration = 0
 let disposed = false
@@ -1121,21 +1177,30 @@ function fail(exc) {
   error.value = exc && exc.message ? exc.message : String(exc)
 }
 
+function reportVisible() {
+  return props.active !== false && (!props.section || props.section === 'overview')
+}
+
+function experimentVisible() {
+  return props.active !== false && (!props.section || props.section === 'diagnostic-experiments')
+}
+
 function schedule() {
   clearTimeout(timer)
-  if (disposed) return
+  if (disposed || !reportVisible()) return
   timer = setTimeout(async () => {
     timer = null
-    if (disposed || !running.value) return
+    if (disposed || !reportVisible() || !running.value) return
     elapsed.value = Math.round((Date.now() - new Date(job.value.started_at).getTime()) / 1000)
     await loadReport()
   }, POLL_MS)
 }
 
 async function loadReport() {
+  const generation = ++reportGeneration
   try {
     const body = await getReport()
-    if (disposed) return
+    if (disposed || generation !== reportGeneration) return
     report.value = body.report
     job.value = body.status
     // 作业标识：每份报告对应一次作业；状态文件缺失时退回固定标识，保证索引至少加载一次。
@@ -1143,12 +1208,13 @@ async function loadReport() {
     if (report.value && jobKey !== loadedJob) {
       comparison.value = null
       await loadRuns()
+      if (generation !== reportGeneration) return
       loadedJob = jobKey
     }
   } catch (exc) {
-    if (!disposed) error.value = exc.message || String(exc)
+    if (!disposed && generation === reportGeneration) error.value = exc.message || String(exc)
   } finally {
-    if (!disposed && running.value) schedule()
+    if (!disposed && generation === reportGeneration && reportVisible() && running.value) schedule()
   }
 }
 
@@ -1177,10 +1243,12 @@ async function generate() {
 }
 
 async function compare() {
+  const generation = ++compareReportGeneration
   error.value = ''
   comparison.value = null
   try {
     const body = await compareReport()
+    if (disposed || generation !== compareReportGeneration) return
     const { baseline, candidate, delta } = body.comparison
     comparison.value = {
       ...body,
@@ -1195,9 +1263,11 @@ async function compare() {
       causes: body.comparison.failure_cause_deltas.filter(row => row.delta !== 0).slice(0, 20)
     }
   } catch (exc) {
-    error.value = exc.message === 'no_previous_report'
-      ? '同一范围还没有更早的报告，再生成一次后即可对比。'
-      : exc.message || String(exc)
+    if (!disposed && generation === compareReportGeneration) {
+      error.value = exc.message === 'no_previous_report'
+        ? '同一范围还没有更早的报告，再生成一次后即可对比。'
+        : exc.message || String(exc)
+    }
   }
 }
 
@@ -1214,6 +1284,11 @@ const signed = (value, unit) => {
 
 function toggleCause(cause) {
   causeFilter.value = causeFilter.value === cause ? '' : cause
+  if (props.section === 'overview') emit('navigate-tab', 'trajectory')
+}
+
+function openSourceDataset(datasetId) {
+  if (datasetId) emit('open-dataset', datasetId)
 }
 
 async function openRun(run) {
@@ -1222,7 +1297,9 @@ async function openRun(run) {
     return
   }
   returnTo.value = null
+  const fromOverview = props.section === 'overview'
   await showRun(run)
+  if (fromOverview && selected.value) emit('navigate-tab', 'trajectory')
 }
 
 async function openChild(child) {
@@ -1342,6 +1419,7 @@ async function saveDataset() {
     frozenDataset.value = body
     copiedDataset.value = false
     resetExperimentView()
+    if (props.section) emit('open-dataset', body.dataset_id)
   } catch (exc) {
     if (disposed) return
     // 409 = 证据或选择已变化：停止使用旧预览，提示重新预览。
@@ -1352,25 +1430,36 @@ async function saveDataset() {
   }
 }
 
-async function openDatasetById() {
-  const datasetId = openDatasetId.value.trim().toLowerCase()
-  if (!/^[0-9a-f]{64}$/.test(datasetId)) {
+async function loadFrozenDatasetById(datasetId) {
+  const requestedId = String(datasetId || '').trim().toLowerCase()
+  const generation = ++datasetLoadGeneration
+  // 切换数据集时立即清除旧选择，读取中或失败后都不能继续提交旧数据集。
+  frozenDataset.value = null
+  resetExperimentView()
+  datasetError.value = ''
+  if (!/^[0-9a-f]{64}$/.test(requestedId)) {
+    datasetLoading.value = false
     datasetError.value = '数据集 ID 应为 64 位十六进制摘要'
     return
   }
-  const generation = ++datasetLoadGeneration
   datasetLoading.value = true
-  datasetError.value = ''
   try {
-    const body = await getTrajectoryDataset(datasetId)
+    const body = await getTrajectoryDataset(requestedId)
     if (generation !== datasetLoadGeneration || disposed) return
+    if (!body || body.dataset_id !== requestedId) {
+      datasetError.value = '返回的数据集 ID 与请求不一致，已拒绝使用'
+      return
+    }
     frozenDataset.value = body
-    resetExperimentView()
   } catch (exc) {
     if (generation === datasetLoadGeneration) datasetError.value = exc.message || String(exc)
   } finally {
     if (generation === datasetLoadGeneration) datasetLoading.value = false
   }
+}
+
+async function openDatasetById() {
+  await loadFrozenDatasetById(openDatasetId.value)
 }
 
 async function copyDatasetId() {
@@ -1448,7 +1537,8 @@ function refreshExperiments() {
 }
 
 async function submitExperiment() {
-  if (!frozenDataset.value || !experimentEvaluator.value || experimentSubmitting.value || disposed) return
+  if (!frozenDataset.value || !experimentEvaluator.value || experimentSubmitting.value
+      || datasetLoading.value || disposed) return
   experimentSubmitting.value = true
   experimentSubmitError.value = ''
   const datasetId = frozenDataset.value.dataset_id
@@ -1504,13 +1594,13 @@ function stopExperimentPoll() {
 }
 
 function scheduleExperimentPoll() {
-  if (experimentPollTimer || disposed) return
+  if (experimentPollTimer || disposed || !experimentVisible()) return
   experimentPollTimer = setTimeout(pollExperimentDetail, 2000)
 }
 
 async function pollExperimentDetail() {
   experimentPollTimer = null
-  if (disposed || !currentExperimentJobId.value) return
+  if (disposed || !experimentVisible() || !currentExperimentJobId.value) return
   const generation = experimentDetailGeneration
   if (experimentPollToken === generation) return  // 同一代次已有轮询在飞，避免重叠
   experimentPollToken = generation
@@ -1518,7 +1608,8 @@ async function pollExperimentDetail() {
   try {
     const body = await getExperiment(jobId)
     // 手动刷新、切换作业或再看详情都会推进代次；旧 running 响应不得覆盖新状态。
-    if (disposed || generation !== experimentDetailGeneration || jobId !== currentExperimentJobId.value) return
+    if (disposed || !experimentVisible() || generation !== experimentDetailGeneration
+        || jobId !== currentExperimentJobId.value) return
     experimentDetail.value = body
     experimentDetailError.value = ''
     if (body.status === 'queued' || body.status === 'running') scheduleExperimentPoll()
@@ -1636,12 +1727,39 @@ async function loadOlderSteps() {
   }
 }
 
+watch(() => [props.active, props.section], () => {
+  if (!reportVisible()) {
+    clearTimeout(timer)
+    timer = null
+  } else if (running.value) {
+    schedule()
+  }
+  if (!experimentVisible()) {
+    stopExperimentPoll()
+  } else if (experimentDetail.value && ['queued', 'running'].includes(experimentDetail.value.status)) {
+    scheduleExperimentPoll()
+  }
+})
+
+watch(() => [props.presetDatasetId, props.presetDatasetNonce], async ([datasetId]) => {
+  if (!datasetId) return
+  openDatasetId.value = String(datasetId)
+  await loadFrozenDatasetById(String(datasetId).toLowerCase())
+})
+
 onMounted(async () => {
-  await Promise.all([loadReport(), loadExperimentEvaluators(), loadExperiments()])
+  const tasks = [loadReport(), loadExperimentEvaluators(), loadExperiments()]
+  if (props.presetDatasetId) {
+    openDatasetId.value = props.presetDatasetId
+    tasks.push(loadFrozenDatasetById(props.presetDatasetId.toLowerCase()))
+  }
+  await Promise.all(tasks)
 })
 
 onBeforeUnmount(() => {
   disposed = true
+  reportGeneration++
+  compareReportGeneration++
   detailGeneration++
   experimentDetailGeneration++
   compareGeneration++
@@ -1652,6 +1770,8 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .management-panel { height: 100%; overflow-y: auto; background: var(--bg-container, #fff); }
+.management-panel.embedded { height: auto; overflow: visible; }
+.management-panel.embedded .table-wrap { overflow-x: auto; }
 .page-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 18px; border-bottom: 1px solid var(--border-2, #e8e8e8); position: sticky; top: 0; background: inherit; z-index: 2; }
 .header-title { display: flex; align-items: center; gap: 8px; }
 .header-title h2 { margin: 0; font-size: 15px; }

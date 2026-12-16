@@ -324,3 +324,47 @@ def test_sanitize_error_text_strips_url_and_credentials():
     assert "10.10.10.112" not in cleaned
     assert "secret123" not in cleaned
     assert "password" in cleaned  # 类别词保留
+
+
+# ---------------------------------------------------------------------------
+# execute_postgres_sql_query：库表清单从描述移入 describe_table 按需返回
+# ---------------------------------------------------------------------------
+
+def test_postgres_tool_catalog_served_by_describe_not_description():
+    """库表业务目录由 describe_table 按需返回；描述只留路由与红线。
+
+    描述不再内联清单（此前约 1.8K 字符随每次请求计费），但目录内容一条不能少：
+    三个库的业务分组、表族命名与使用要点必须仍在 TABLE_CATALOG 里。
+    """
+    from app.tools.query.execute_postgres_sql_query.tool import (
+        MAIN_DATABASE, SOUND_DATA_DATABASE, TABLE_CATALOG, WEATHER_DATABASE,
+        ExecutePostgresSQLQueryTool,
+    )
+
+    desc = ExecutePostgresSQLQueryTool().get_function_schema()["description"]
+    # 描述瘦身：不再逐表罗列，但保留三个库的路由与红线
+    assert len(desc) < 900, f"描述仍有 {len(desc)} 字符，应只留路由与红线"
+    for db in (MAIN_DATABASE, SOUND_DATA_DATABASE, WEATHER_DATABASE):
+        assert db in desc
+    assert "describe_table='tables'" in desc and "先取目录再写 SQL" in desc
+    assert "只允许 SELECT" in desc and "统计红线" in desc
+    # 清单细节已移出描述
+    assert "noise_1m_<年>_<站号>a_src" not in desc
+
+    # 目录完整：三库分组与非显然的使用要点都在
+    assert set(TABLE_CATALOG) == {MAIN_DATABASE, SOUND_DATA_DATABASE, WEATHER_DATABASE}
+    groups = {g["group"] for g in TABLE_CATALOG[MAIN_DATABASE]}
+    assert {"会话与资源", "权限区划", "数据服务", "日志", "业务"} <= groups
+    sound_notes = " ".join(
+        note for g in TABLE_CATALOG[SOUND_DATA_DATABASE] for note in g.get("notes", [])
+    )
+    # 性能提示：分钟级大表必须过滤，能取小时就别扫分钟
+    assert "千万级" in sound_notes and "小时级" in sound_notes
+    weather_notes = " ".join(
+        note for g in TABLE_CATALOG[WEATHER_DATABASE] for note in g.get("notes", [])
+    )
+    assert "NULL 表示缺测" in weather_notes and "00-24 北京时" in weather_notes
+    main_notes = " ".join(
+        note for g in TABLE_CATALOG[MAIN_DATABASE] for note in g.get("notes", [])
+    )
+    assert "license_id" in main_notes and "task_id" in main_notes

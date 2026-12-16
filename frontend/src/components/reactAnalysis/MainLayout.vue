@@ -212,14 +212,21 @@
             @close="$emit('close-management-panel')"
           />
 
-          <component
-            v-else-if="activeProjectPanel"
-            :is="activeProjectPanel.component"
+          <EvaluationCenter
+            v-else-if="managementPanel === 'evaluation-trajectory'"
             @close="$emit('close-management-panel')"
           />
 
-          <EvaluationTrajectoryPanel
-            v-else-if="managementPanel === 'evaluation-trajectory'"
+          <EvaluationCenter
+            v-else-if="embeddedProjectPanel"
+            :key="embeddedProjectPanel.id"
+            :initial-tab="embeddedProjectPanel.id"
+            @close="$emit('close-management-panel')"
+          />
+
+          <component
+            v-else-if="activeProjectPanel"
+            :is="activeProjectPanel.component"
             @close="$emit('close-management-panel')"
           />
         </template>
@@ -318,7 +325,7 @@ import SessionHistoryPanel from '@/components/management/SessionHistoryPanel.vue
 import SharedConversationsPanel from '@/components/management/SharedConversationsPanel.vue'
 import PlatformGuidePanel from '@/components/management/PlatformGuidePanel.vue'
 import ToolsManagementPanel from '@/components/management/ToolsManagementPanel.vue'
-import EvaluationTrajectoryPanel from '@/components/management/EvaluationTrajectoryPanel.vue'
+import EvaluationCenter from '@/components/management/EvaluationCenter.vue'
 import SkillsManagementPanel from '@/components/management/SkillsManagementPanel.vue'
 import PluginManagementPanel from '@/components/management/PluginManagementPanel.vue'
 import QuickPromptsPanel from '@/components/management/QuickPromptsPanel.vue'
@@ -340,6 +347,9 @@ const isAdmin = computed(() => isAdminUser(auth.user))
 const activeProjectPanel = computed(() => projectPanels.find(panel =>
   panel.id === props.managementPanel && (!panel.adminOnly || isAdmin.value)
 ))
+const embeddedProjectPanel = computed(() =>
+  activeProjectPanel.value?.evaluationCenter ? activeProjectPanel.value : null
+)
 
 // 共享对话报告停靠面板：与聊天右侧面板同款交互（拖拽调宽/展开收起/新窗口）
 const sharedReportView = ref(null)

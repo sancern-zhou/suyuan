@@ -13,7 +13,7 @@ import { runQuery, stepsQuery } from '../../api/evaluationTrajectory.js'
 const here = dirname(fileURLToPath(import.meta.url))
 const read = relative => readFile(resolve(here, relative), 'utf8')
 
-async function setupPanel(overrides = {}) {
+async function setupPanel(overrides = {}, props = {}) {
   const source = await read('./EvaluationTrajectoryPanel.vue')
   const { descriptor } = parse(source)
   const compiled = compileScript(descriptor, { id: 'trajectory-test' }).content
@@ -21,6 +21,8 @@ async function setupPanel(overrides = {}) {
     .replace('export default', 'return')
   let mounted, unmounted
   const timers = []
+  const timerStates = []
+  const watchers = []
   const api = {
     getReport: async () => ({ report: null, status: null }), listRuns: async () => ({ runs: [] }),
     getAssessment: async (session, run) => ({ session_id: session, run_id: run }),
@@ -45,13 +47,25 @@ async function setupPanel(overrides = {}) {
   api.compareExperimentsApi = api.compareExperiments
   const bindings = {
     computed, nextTick, ref, ...api,
+    watch: (sourceFn, callback, options) => {
+      watchers.push({ sourceFn, callback, options })
+      if (options?.immediate) callback(sourceFn())
+      return () => {}
+    },
     onMounted: callback => { mounted = callback },
     onBeforeUnmount: callback => { unmounted = callback },
-    setTimeout: callback => { timers.push(callback); return timers.length }, clearTimeout: () => {}
+    setTimeout: callback => {
+      timers.push(callback)
+      timerStates.push({ callback, cleared: false })
+      return timers.length
+    },
+    clearTimeout: id => {
+      if (timerStates[id - 1]) timerStates[id - 1].cleared = true
+    }
   }
   const component = new Function(...Object.keys(bindings), compiled)(...Object.values(bindings))
-  const state = component.setup({}, { expose: () => {}, emit: () => {} })
-  return { state, mount: () => mounted(), unmount: () => unmounted(), timers }
+  const state = component.setup(props, { expose: () => {}, emit: () => {} })
+  return { state, mount: () => mounted(), unmount: () => unmounted(), timers, timerStates, watchers }
 }
 
 test('compiled template renders request duration buckets and process diagnostics', async () => {
@@ -182,7 +196,7 @@ test('trajectory evaluation is a shared admin entry outside any project feature 
   const view = await read('../../views/ReactAnalysisView.vue')
   assert.match(view, /case 'evaluation-trajectory':\s*\n\s*showManagementPanel\('evaluation-trajectory'\)/)
   const layout = await read('../reactAnalysis/MainLayout.vue')
-  assert.match(layout, /<EvaluationTrajectoryPanel\s+v-else-if="managementPanel === 'evaluation-trajectory'"/)
+  assert.match(layout, /<EvaluationCenter\s+v-else-if="managementPanel === 'evaluation-trajectory'"/)
 })
 
 test('trajectory panel talks to the shared evaluation route', async () => {
@@ -952,4 +966,97 @@ test('experiment times are seconds and render in the current era', async () => {
   const html = await renderToString(app)
   assert.match(html, /2025/)
   assert.doesNotMatch(html, /1970/)
+})
+
+
+test('switching diagnostic dataset clears old selection and blocks stale submit on failure', async () => {
+  const datasetA = 'a'.repeat(64)
+  const datasetB = 'b'.repeat(64)
+  const datasetC = 'c'.repeat(64)
+  const submits = []
+  const panel = await setupPanel({
+    getTrajectoryDataset: async id => {
+      if (id === datasetA) return { dataset_id: id, name: 'A', total: 1, counts: { scored: 1 }, cases: [] }
+      if (id === datasetC) return { dataset_id: datasetA, name: '错配', total: 1, counts: { scored: 1 }, cases: [] }
+      throw new Error('读取失败')
+    },
+    submitExperiment: async (...args) => { submits.push(args); return { job_id: 'j'.repeat(32), status: 'queued' } },
+  }, { section: 'diagnostic-experiments', active: true })
+  await panel.mount()
+  await panel.state.loadFrozenDatasetById(datasetA)
+  assert.equal(panel.state.frozenDataset.value.dataset_id, datasetA)
+
+  // 切到 B 读取失败：旧选择立即清空，提交按钮/动作被阻断。
+  await panel.state.loadFrozenDatasetById(datasetB)
+  assert.equal(panel.state.frozenDataset.value, null)
+  assert.match(panel.state.datasetError.value, /读取失败/)
+  await panel.state.submitExperiment()
+  assert.equal(submits.length, 0)
+
+  // 返回 ID 与请求不一致：拒绝写入并保持空选择。
+  await panel.state.loadFrozenDatasetById(datasetC)
+  assert.equal(panel.state.frozenDataset.value, null)
+  assert.match(panel.state.datasetError.value, /ID 与请求不一致/)
+
+  // 读取中提交被阻断，成功返回后恢复。
+  let release
+  const pending = new Promise(resolve => { release = resolve })
+  const panel2 = await setupPanel({
+    getTrajectoryDataset: () => pending,
+    submitExperiment: async (...args) => { submits.push(args); return { job_id: 'j'.repeat(32), status: 'queued' } },
+  }, { section: 'diagnostic-experiments', active: true })
+  await panel2.mount()
+  const loading = panel2.state.loadFrozenDatasetById(datasetA)
+  assert.equal(panel2.state.datasetLoading.value, true)
+  assert.equal(panel2.state.frozenDataset.value, null)
+  await panel2.state.submitExperiment()
+  assert.equal(submits.length, 0)
+  release({ dataset_id: datasetA, name: 'A', total: 1, counts: { scored: 1 }, cases: [] })
+  await loading
+  assert.equal(panel2.state.frozenDataset.value.dataset_id, datasetA)
+  assert.equal(panel2.state.datasetLoading.value, false)
+})
+
+test('section visibility scopes report and experiment polling', async () => {
+  const runningReport = async () => ({
+    report: { overview: {} },
+    status: { state: 'running', started_at: '2026-12-15T00:00:00Z' },
+  })
+  const activeTimers = panel => panel.timerStates.filter(item => !item.cleared).length
+
+  // 概览 section：只轮询报告，不轮询不可见的诊断实验详情。
+  const overview = await setupPanel({
+    getReport: runningReport,
+    getExperiment: async id => ({ job_id: id, status: 'running', progress: 10, result: null }),
+  }, { section: 'overview', active: true })
+  await overview.mount()
+  assert.equal(activeTimers(overview), 1)
+  await overview.state.openExperiment('e'.repeat(32))
+  assert.equal(activeTimers(overview), 1)
+
+  // 诊断复评选区：不轮询概览报告；切回概览后停实验轮询、恢复报告轮询。
+  const props = { section: 'diagnostic-experiments', active: true }
+  const diagnostic = await setupPanel({
+    getReport: runningReport,
+    getExperiment: async id => ({ job_id: id, status: 'running', progress: 10, result: null }),
+  }, props)
+  await diagnostic.mount()
+  assert.equal(activeTimers(diagnostic), 0)
+  await diagnostic.state.openExperiment('e'.repeat(32))
+  const experimentTimer = diagnostic.timerStates.at(-1)
+  assert.equal(activeTimers(diagnostic), 1)
+  const sectionWatcher = diagnostic.watchers.find(item => {
+    const text = String(item.sourceFn)
+    return text.includes('props.section')
+  })
+  assert.ok(sectionWatcher)
+  props.section = 'overview'
+  sectionWatcher.callback()
+  assert.equal(experimentTimer.cleared, true)
+  assert.equal(activeTimers(diagnostic), 1, '切回概览只保留报告轮询')
+  const reportTimer = diagnostic.timerStates.at(-1)
+  props.section = 'trajectory'
+  sectionWatcher.callback()
+  assert.equal(reportTimer.cleared, true)
+  assert.equal(activeTimers(diagnostic), 0, '轨迹页不可见时两类轮询都停止')
 })

@@ -57,6 +57,11 @@ TRAJECTORY_PATHS = [
     "GET /experiments/evaluators", "GET /experiments",
     f"GET /experiments/{'0' * 32}", f"POST /experiments/{'0' * 32}/cancel",
     "POST /experiments", "POST /experiments/compare",
+    "GET /query-experiments/evaluators", "GET /query-experiments",
+    f"GET /query-experiments/{'0' * 32}", f"POST /query-experiments/{'0' * 32}/cancel",
+    "POST /query-experiments", "POST /query-experiments/compare",
+    "GET /dataset-catalog", f"GET /dataset-catalog/{DATASET_ID}",
+    "POST /query-datasets/preview", "POST /query-datasets",
 ]
 REQUEST = "0000000000000-" + "a" * 32
 DEAD_PID = 424242
@@ -157,6 +162,13 @@ def test_every_trajectory_route_rejects_non_admin(registry):
         "POST /experiments": {"dataset_id": DATASET_ID,
                               "evaluator": {"name": "context_trajectory_checks", "version": "1"}},
         "POST /experiments/compare": {"baseline_job_id": "0" * 32, "candidate_job_id": "1" * 32},
+        "POST /query-experiments": {"dataset_id": DATASET_ID, "kind": "query_feedback_rescore",
+                                    "evaluator": {"name": "query_feedback_scorer", "version": "1"}},
+        "POST /query-experiments/compare": {"baseline_job_id": "0" * 32,
+                                            "candidate_job_id": "1" * 32},
+        "POST /query-datasets/preview": {"stage": "query_feedback", "name": "样例", "cases": []},
+        "POST /query-datasets": {"stage": "query_feedback", "name": "样例", "cases": [],
+                                 "preview_hash": DATASET_ID},
     }
     codes = {}
     for path in TRAJECTORY_PATHS:
@@ -1233,3 +1245,277 @@ def test_experiment_missing_snapshot_is_a_safe_conflict(client, registry):
     assert response.status_code == 409
     assert "快照" in response.json()["detail"]
     assert str(registry) not in response.text
+
+
+# ---- C2 P1 问数实验接口 ----
+QUERY_EVALUATORS_BODY = {"evaluators": []}
+
+
+def _seed_query_dataset(registry, kinds=(0, 3)):
+    from app.agent.evaluation.query_experiment_cli import DEMO_FEEDBACK_CASES
+    from app.agent.evaluation.query_eval import build_query_feedback_dataset
+    cases = [DEMO_FEEDBACK_CASES[index] for index in kinds]
+    return EvaluationStore(registry / "evaluations", "test-project", ADMIN.id).put(
+        "dataset", build_query_feedback_dataset("问数接口集", cases))
+
+
+def _submit_query_experiment(client, dataset_id, *, kind="query_feedback_rescore", version=None,
+                             variant=None, extra=None):
+    from app.agent.evaluation.query_eval import ANSWER_EVALUATOR, FEEDBACK_EVALUATOR
+    builtin = FEEDBACK_EVALUATOR if kind == "query_feedback_rescore" else ANSWER_EVALUATOR
+    body = {"dataset_id": dataset_id, "kind": kind,
+            "evaluator": {"name": builtin["name"], "version": version or builtin["version"]}}
+    if variant:
+        body["variant"] = variant
+    if extra:
+        body.update(extra)
+    return client.post(f"{BASE}/query-experiments", json=body)
+
+
+def _drain_query_jobs(registry, kinds=("query_feedback_rescore",)):
+    store = EvaluationStore(registry / "evaluations", "test-project", ADMIN.id)
+    jobs = EvaluationJobs(registry / "evaluations")
+    handlers = {kind: __import__("app.agent.evaluation.query_experiments", fromlist=["make_query_experiment_handler"])
+                .make_query_experiment_handler(store) for kind in kinds}
+
+    async def drain():
+        while True:
+            job = await jobs.poll_once("test-project", handlers)
+            if job is None:
+                return
+
+    asyncio.run(drain())
+
+
+def test_query_experiment_endpoints_flow(client, registry):
+    evaluators = client.get(f"{BASE}/query-experiments/evaluators").json()["evaluators"]
+    assert [item["stage"] for item in evaluators] == ["query_feedback", "query_answer"]
+    assert evaluators[0]["variants"] == ["legacy", "gap_communicated"]
+
+    dataset_id = _seed_query_dataset(registry)
+    accepted = _submit_query_experiment(client, dataset_id, variant="legacy")
+    assert accepted.status_code == 202, accepted.text
+    baseline_job = accepted.json()["job_id"]
+    accepted = _submit_query_experiment(client, dataset_id, variant="gap_communicated")
+    candidate_job = accepted.json()["job_id"]
+
+    listed = client.get(f"{BASE}/query-experiments").json()
+    assert listed["total"] == 2
+    assert all(item["stage"] == "query_feedback" for item in listed["jobs"])
+
+    _drain_query_jobs(registry)
+    detail = client.get(f"{BASE}/query-experiments/{baseline_job}")
+    assert detail.status_code == 200, detail.text
+    body = detail.json()
+    assert body["status"] == "completed"
+    assert body["result"]["counts"]["scored"] == 2
+    text = detail.text
+    for forbidden in ("\"request\"", "manifest", "diagnostic", "details"):
+        assert forbidden not in text
+
+    comparison = client.post(f"{BASE}/query-experiments/compare", json={
+        "baseline_job_id": baseline_job, "candidate_job_id": candidate_job})
+    assert comparison.status_code == 200, comparison.text
+    report = comparison.json()["report"]
+    assert report["experiment"]["planned_changes"][0]["item"] == "partial_gap_communication"
+    assert report["business_changes"]["declared"] is True
+
+    # 非法参数与未知数据集（未知数据集用当前内置评分器版本，确保到达数据集查找）
+    assert client.post(f"{BASE}/query-experiments", json={
+        "dataset_id": dataset_id, "kind": "query_feedback_rescore",
+        "evaluator": {"name": "query_feedback_scorer", "version": "9"}}).status_code == 422
+    from app.agent.evaluation.query_eval import FEEDBACK_EVALUATOR_VERSION
+    assert client.post(f"{BASE}/query-experiments", json={
+        "dataset_id": "0" * 64, "kind": "query_feedback_rescore",
+        "evaluator": {"name": "query_feedback_scorer", "version": FEEDBACK_EVALUATOR_VERSION},
+        "variant": "legacy"}).status_code == 404
+    assert client.post(f"{BASE}/query-experiments", json={
+        "dataset_id": dataset_id, "kind": "query_feedback_rescore",
+        "evaluator": {"name": "query_feedback_scorer", "version": "1"},
+        "owner": "other"}).status_code == 422
+    assert client.get(f"{BASE}/query-experiments/{'0' * 32}").status_code == 404
+
+
+def test_query_experiment_cancel_and_compare_guards(client, registry):
+    dataset_id = _seed_query_dataset(registry, kinds=(4,))  # 数据源失败
+    job_id = _submit_query_experiment(client, dataset_id, variant="gap_communicated").json()["job_id"]
+    cancelled = client.post(f"{BASE}/query-experiments/{job_id}/cancel")
+    assert cancelled.status_code == 200
+    assert cancelled.json()["status"] == "cancelled"
+    _drain_query_jobs(registry)
+    body = client.get(f"{BASE}/query-experiments/{job_id}").json()
+    assert body["status"] == "cancelled" and body["result"] is None
+
+    first = _submit_query_experiment(client, dataset_id, variant="legacy").json()["job_id"]
+    _submit_query_experiment(client, dataset_id, variant="legacy")
+    _drain_query_jobs(registry)
+    same = client.post(f"{BASE}/query-experiments/compare", json={
+        "baseline_job_id": first, "candidate_job_id": first})
+    assert same.status_code == 422
+    mismatch = client.post(f"{BASE}/query-experiments/compare", json={
+        "baseline_job_id": first, "candidate_job_id": "0" * 32})
+    assert mismatch.status_code == 404
+
+
+# ---- 数据集目录与问数样例导入（首版） ----
+def _query_preview_body(stage="query_feedback", cases=None, name="导入样例"):
+    from app.agent.evaluation.query_experiment_cli import DEMO_ANSWER_CASES, DEMO_FEEDBACK_CASES
+    source = DEMO_FEEDBACK_CASES if stage == "query_feedback" else DEMO_ANSWER_CASES
+    return {"stage": stage, "name": name, "cases": cases if cases is not None else [source[0]]}
+
+
+def _dataset_files_all(registry):
+    return sorted((registry / "evaluations").rglob("kind-dataset/*.json"))
+
+
+def test_dataset_catalog_and_detail_isolate_scope(client, registry):
+    from app.agent.evaluation.query_eval import build_query_feedback_dataset
+    from app.agent.evaluation.query_experiment_cli import DEMO_FEEDBACK_CASES
+    from app.agent.evaluation.trace_dataset import build_frozen_dataset
+
+    store = EvaluationStore(registry / "evaluations", "test-project", ADMIN.id)
+    diagnostic_id = store.put("dataset", build_frozen_dataset("冻结诊断", [
+        ("trace-session-raw", "trace-run-raw", {
+            "steps_recorded": False, "reason": "no_context_steps",
+        }),
+    ]))
+    feedback_id = store.put("dataset", build_query_feedback_dataset("问数反馈", DEMO_FEEDBACK_CASES))
+    legacy_id = store.put("dataset", {"schema_version": 1, "target": "agent_trace",
+                                      "cases": [{"id": "trace"}]})
+    other_store = EvaluationStore(registry / "evaluations", "test-project", "other-admin")
+    other_store.put("dataset", build_query_feedback_dataset("别的管理员", DEMO_FEEDBACK_CASES))
+
+    catalog = client.get(f"{BASE}/dataset-catalog").json()
+    assert catalog["total"] == 2 and catalog["corrupt_count"] == 0
+    assert {item["dataset_id"] for item in catalog["items"]} == {diagnostic_id, feedback_id}
+    assert "trace-session-raw" not in json.dumps(catalog)
+
+    filtered = client.get(f"{BASE}/dataset-catalog?type=query_feedback").json()
+    assert [item["dataset_id"] for item in filtered["items"]] == [feedback_id]
+    assert client.get(f"{BASE}/dataset-catalog?type=bogus").status_code == 422
+    paged = client.get(f"{BASE}/dataset-catalog?offset=1&limit=1").json()
+    assert paged["total"] == 2 and len(paged["items"]) == 1
+
+    detail = client.get(f"{BASE}/dataset-catalog/{feedback_id}").json()
+    assert detail["available_versions"] == ["legacy", "gap_communicated"]
+    assert detail["cases"] and set(detail["cases"][0]) == {
+        "case_id", "verification_status", "evidence_refs"}
+    assert client.get(f"{BASE}/dataset-catalog/{legacy_id}").status_code == 404
+    assert client.get(f"{BASE}/dataset-catalog/{'0' * 64}").status_code == 404
+    assert client.get(f"{BASE}/dataset-catalog/not-a-digest").status_code == 422
+
+    other_client = TestClient(_app(CurrentUser(id="other-admin", username="other",
+                                               display_name="其他管理员", is_admin=True)))
+    assert other_client.get(f"{BASE}/dataset-catalog/{feedback_id}").status_code == 404
+    assert other_client.get(f"{BASE}/dataset-catalog").json()["total"] == 1
+    other_project = TestClient(_app(ADMIN, project="other-project"))
+    assert other_project.get(f"{BASE}/dataset-catalog/{feedback_id}").status_code == 404
+    assert other_project.get(f"{BASE}/dataset-catalog/{feedback_id}").json()["detail"]
+
+
+def test_query_dataset_preview_import_and_validation(client, registry):
+    from app.agent.evaluation.query_experiment_cli import DEMO_FEEDBACK_CASES
+
+    before = _dataset_files_all(registry)
+    body = _query_preview_body()
+    preview = client.post(f"{BASE}/query-datasets/preview", json=body)
+    assert preview.status_code == 200, preview.text
+    payload = preview.json()
+    assert payload["preview_hash"] and len(payload["preview_hash"]) == 64
+    assert payload["total"] == 1 and payload["stage"] == "query_feedback"
+    assert payload["available_versions"] == ["legacy", "gap_communicated"]
+    assert _dataset_files_all(registry) == before  # preview never writes
+
+    conflict = client.post(f"{BASE}/query-datasets", json={**body, "preview_hash": "0" * 64})
+    assert conflict.status_code == 409
+    assert _dataset_files_all(registry) == before
+
+    created = client.post(f"{BASE}/query-datasets", json={**body, "preview_hash": payload["preview_hash"]})
+    assert created.status_code == 201, created.text
+    dataset_id = created.json()["dataset_id"]
+    assert dataset_id == payload["preview_hash"]
+    assert len(_dataset_files_all(registry)) == len(before) + 1
+    detail = client.get(f"{BASE}/dataset-catalog/{dataset_id}").json()
+    assert detail["stage"] == "query_feedback" and detail["case_count"] == 1
+    # 同一内容再次保存得到相同 ID，不重复写文件。
+    again = client.post(f"{BASE}/query-datasets", json={**body, "preview_hash": payload["preview_hash"]})
+    assert again.status_code == 201 and again.json()["dataset_id"] == dataset_id
+
+    invalid_cases = [
+        {**DEMO_FEEDBACK_CASES[0], "question": "查看 https://example.com 轨迹"},
+        {**DEMO_FEEDBACK_CASES[0], "unknown_field": 1},
+        {**DEMO_FEEDBACK_CASES[0], "frozen_sources": []},
+    ]
+    for case in invalid_cases:
+        response = client.post(f"{BASE}/query-datasets/preview", json=_query_preview_body(cases=[case]))
+        assert response.status_code == 422, response.text
+        assert response.json()["detail"]["message"]
+        assert response.json()["detail"]["errors"]
+    assert client.post(f"{BASE}/query-datasets/preview", json={
+        "stage": "query_feedback", "name": "超限",
+        "cases": [DEMO_FEEDBACK_CASES[0]] * 21,
+    }).status_code == 422
+    assert client.post(f"{BASE}/query-datasets/preview", json={
+        "stage": "query_feedback", "name": "多字段", "cases": [], "owner": "other",
+    }).status_code == 422
+    oversized = {**DEMO_FEEDBACK_CASES[0], "question": "x" * 300000}
+    assert client.post(f"{BASE}/query-datasets/preview",
+                       json=_query_preview_body(cases=[oversized])).status_code == 422
+    assert client.post(f"{BASE}/query-datasets", json={
+        **_query_preview_body(), "preview_hash": "0" * 64, "project": "other",
+    }).status_code == 422
+    # 非法请求不写文件。
+    assert len(_dataset_files_all(registry)) == len(before) + 1
+    # 错误体不回显敏感输入内容（超限/多字段/坏 JSON 均只回字段级原因）。
+    secret_payload = {"stage": "query_feedback", "name": "SECRETNAME",
+                      "cases": [{"question": "SECRETTOKEN"}] * 21}
+    secret_response = client.post(f"{BASE}/query-datasets/preview", json=secret_payload)
+    assert secret_response.status_code == 422
+    assert "SECRETTOKEN" not in secret_response.text
+    assert "SECRETNAME" not in secret_response.text
+    extra_secret = client.post(f"{BASE}/query-datasets/preview", json={
+        "stage": "query_feedback", "name": "合法", "cases": [], "SECRETKEY": "SECRETVAL",
+    })
+    assert extra_secret.status_code == 422 and "SECRETVAL" not in extra_secret.text
+    bad_json = client.post(f"{BASE}/query-datasets/preview", content=b"{SECRETBROKEN",
+                           headers={"Content-Type": "application/json"})
+    assert bad_json.status_code == 422 and "SECRETBROKEN" not in bad_json.text
+
+
+def test_query_dataset_import_requires_explicit_answer_source(client, registry):
+    from app.agent.evaluation.query_experiment_cli import DEMO_ANSWER_CASES
+    case = {key: value for key, value in DEMO_ANSWER_CASES[0].items() if key != "answer_source"}
+    response = client.post(f"{BASE}/query-datasets/preview",
+                           json=_query_preview_body("query_answer", [case]))
+    assert response.status_code == 422
+    assert any("answer_source" in item["field"] for item in response.json()["detail"]["errors"])
+    valid = client.post(f"{BASE}/query-datasets/preview",
+                        json=_query_preview_body("query_answer", [DEMO_ANSWER_CASES[0]]))
+    assert valid.status_code == 200
+    assert valid.json()["source_type"] == "query_answer_synthetic"
+    assert valid.json()["pending_manual_count"] >= 0
+
+
+def test_query_experiment_views_expose_variant_and_source(client, registry):
+    dataset_id = _seed_query_dataset(registry)
+    baseline = _submit_query_experiment(client, dataset_id, variant="legacy").json()["job_id"]
+    _submit_query_experiment(client, dataset_id, variant="gap_communicated")
+    listed = client.get(f"{BASE}/query-experiments").json()["jobs"]
+    assert {item["variant"] for item in listed} == {"legacy", "gap_communicated"}
+    assert {item["source"] for item in listed} == {"offline_replay"}
+    _drain_query_jobs(registry)
+    detail = client.get(f"{BASE}/query-experiments/{baseline}").json()
+    assert detail["variant"] == "legacy"
+    assert detail["result"]["variant"] == "legacy"
+    assert detail["result"]["source"] == "offline_replay"
+
+
+def test_query_experiment_scope_isolation(client, registry):
+    dataset_id = _seed_query_dataset(registry)
+    job_id = _submit_query_experiment(client, dataset_id, variant="legacy").json()["job_id"]
+    other_owner = TestClient(_app(CurrentUser(id="other-admin", username="other",
+                                              display_name="其他管理员", is_admin=True)))
+    assert other_owner.get(f"{BASE}/query-experiments/{job_id}").status_code == 404
+    assert other_owner.get(f"{BASE}/query-experiments").json()["total"] == 0
+    other_project = TestClient(_app(ADMIN, project="other-project"))
+    assert other_project.get(f"{BASE}/query-experiments/{job_id}").status_code == 404
