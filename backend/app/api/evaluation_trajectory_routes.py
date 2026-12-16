@@ -3,15 +3,18 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 
 import structlog
-from fastapi import APIRouter, Depends, HTTPException, Path, Query
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.agent.evaluation.context_assessment import (
     EVALUATOR_NAME, EVALUATOR_VERSION, assess_context_page, assess_context_run,
 )
+from app.agent.evaluation import dataset_catalog as dataset_catalog_service
 from app.agent.evaluation import experiments as experiment_service
+from app.agent.evaluation import query_experiments as query_experiment_service
 from app.agent.evaluation.contracts import EvaluationTarget, EvaluatorVersion, RunManifest
 from app.agent.evaluation.runner import run_evaluation
 from app.agent.evaluation.store import EvaluationStore
@@ -74,6 +77,22 @@ class ExperimentCompareRequest(BaseModel):
     candidate_job_id: str = Field(..., min_length=1, max_length=64)
 
 
+class QueryExperimentRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    dataset_id: str = Field(..., pattern="^[0-9a-f]{64}$")
+    kind: str = Field(..., pattern="^(query_feedback_rescore|query_answer_rescore)$")
+    evaluator: ExperimentEvaluatorRef
+    variant: str | None = Field(default=None, min_length=1, max_length=40)
+
+
+class QueryExperimentCompareRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    baseline_job_id: str = Field(..., min_length=1, max_length=64)
+    candidate_job_id: str = Field(..., min_length=1, max_length=64)
+
+
+
+
 class DatasetConflict(Exception):
     """预览后证据或选择发生变化，必须重新预览。"""
 
@@ -99,6 +118,84 @@ def _experiment_http(exc: Exception) -> HTTPException:
                         experiment_service.ExperimentConflict)):
         return HTTPException(status_code=409, detail=str(exc))
     return _http(exc)
+
+
+def _query_experiment_http(exc: Exception) -> HTTPException:
+    if isinstance(exc, query_experiment_service.QueryExperimentNotFound):
+        return HTTPException(status_code=404, detail=str(exc))
+    if isinstance(exc, query_experiment_service.QueryExperimentDatasetNotFound):
+        return HTTPException(status_code=404, detail=str(exc))
+    if isinstance(exc, query_experiment_service.QueryExperimentDatasetInvalid):
+        return HTTPException(status_code=400, detail=str(exc))
+    if isinstance(exc, query_experiment_service.QueryExperimentParameterError):
+        return HTTPException(status_code=422, detail=str(exc))
+    if isinstance(exc, (query_experiment_service.QueryExperimentResultCorrupt,
+                        query_experiment_service.QueryExperimentConflict)):
+        return HTTPException(status_code=409, detail=str(exc))
+    return _http(exc)
+
+
+def _catalog_http(exc: Exception) -> HTTPException:
+    if isinstance(exc, dataset_catalog_service.DatasetCatalogNotFound):
+        return HTTPException(status_code=404, detail=str(exc))
+    if isinstance(exc, dataset_catalog_service.DatasetImportError):
+        return HTTPException(status_code=422, detail={"message": exc.message, "errors": exc.errors})
+    if isinstance(exc, dataset_catalog_service.DatasetPreviewConflict):
+        return HTTPException(status_code=409, detail=str(exc))
+    if isinstance(exc, ValueError):
+        return HTTPException(status_code=422, detail=str(exc))
+    return _http(exc)
+
+
+async def _read_query_dataset_body(request) -> bytes:
+    """Read and bound the raw JSON body; parsing/validation runs off the event loop."""
+    max_bytes = dataset_catalog_service.MAX_PAYLOAD_BYTES
+    raw_length = request.headers.get("content-length")
+    try:
+        length = int(raw_length) if raw_length else 0
+    except ValueError:
+        length = 0
+    if length > max_bytes:
+        raise dataset_catalog_service.DatasetImportError(
+            [{"field": "body", "message": f"请求体不能超过 {max_bytes // 1024}KB"}], "请求体过大")
+    body = await request.body()
+    if len(body) > max_bytes:
+        raise dataset_catalog_service.DatasetImportError(
+            [{"field": "body", "message": f"请求体不能超过 {max_bytes // 1024}KB"}], "请求体过大")
+    if not body:
+        raise dataset_catalog_service.DatasetImportError([{"field": "body", "message": "请求体不能为空"}])
+    return body
+
+
+def _query_dataset_fields(body: bytes, *, require_hash: bool) -> tuple[str, str, object, str | None]:
+    try:
+        payload = json.loads(body)
+    except (ValueError, UnicodeDecodeError):
+        raise dataset_catalog_service.DatasetImportError(
+            [{"field": "body", "message": "请求体必须是合法 JSON"}]) from None
+    if not isinstance(payload, dict):
+        raise dataset_catalog_service.DatasetImportError(
+            [{"field": "body", "message": "请求体顶层必须是 JSON 对象"}])
+    allowed = {"stage", "name", "cases", "preview_hash"} if require_hash else {"stage", "name", "cases"}
+    errors = []
+    extra = sorted(set(payload) - allowed)
+    if extra:
+        errors.append({"field": "body", "message": f"包含不允许的字段：{', '.join(extra)}"})
+    stage = payload.get("stage")
+    if not isinstance(stage, str) or not stage or len(stage) > 40:
+        errors.append({"field": "stage", "message": "stage 必须是非空字符串且不超过 40 字符"})
+    name = payload.get("name")
+    if not isinstance(name, str) or len(name) > 80:
+        errors.append({"field": "name", "message": "name 必须是字符串且不超过 80 字符"})
+    cases = payload.get("cases")
+    if not isinstance(cases, list):
+        errors.append({"field": "cases", "message": "cases 必须是案例列表"})
+    preview_hash = payload.get("preview_hash")
+    if require_hash and (not isinstance(preview_hash, str) or not re.fullmatch(r"[0-9a-f]{64}", preview_hash)):
+        errors.append({"field": "preview_hash", "message": "预览摘要必须是 64 位十六进制字符串"})
+    if errors:
+        raise dataset_catalog_service.DatasetImportError(errors)
+    return stage, name, cases, preview_hash
 
 
 def _http(exc: Exception) -> HTTPException:
@@ -393,6 +490,110 @@ async def get_dataset(
         raise _http(exc) from exc
 
 
+@router.get("/query-experiments/evaluators")
+async def list_query_experiment_evaluators(
+    user: CurrentUser = Depends(require_admin_user),
+) -> dict:
+    """问数两个阶段各自唯一内置评分器；不支持自定义代码。"""
+    return {"evaluators": [
+        {"stage": query_experiment_service.STAGE_FEEDBACK,
+         **{key: query_experiment_service.FEEDBACK_EVALUATOR[key]
+            for key in ("name", "version", "method")},
+         "variants": list(query_experiment_service.FEEDBACK_VARIANTS),
+         "planned_item": query_experiment_service.PLANNED_ITEM},
+        {"stage": query_experiment_service.STAGE_ANSWER,
+         **{key: query_experiment_service.ANSWER_EVALUATOR[key]
+            for key in ("name", "version", "method")},
+         "note": "回答需真实执行或脱敏录制；开放文本交人工复核"},
+    ]}
+
+
+@router.post("/query-experiments", status_code=202)
+async def create_query_experiment(
+    body: QueryExperimentRequest,
+    user: CurrentUser = Depends(require_admin_user),
+    project: ProjectContext = Depends(get_project_context),
+) -> dict:
+    store = EvaluationStore(get_data_registry() / "evaluations", project.manifest.project, user.id)
+    logger.info("query_experiment_submit", user=user.id, dataset_id=body.dataset_id, kind=body.kind)
+    try:
+        job = await asyncio.to_thread(
+            query_experiment_service.enqueue_query_experiment,
+            get_evaluation_jobs(), store, project.manifest.project, user.id,
+            dataset_id=body.dataset_id, kind=body.kind,
+            evaluator_name=body.evaluator.name, evaluator_version=body.evaluator.version,
+            variant=body.variant,
+        )
+        return {"job_id": job.job_id, "status": job.status}
+    except Exception as exc:
+        raise _query_experiment_http(exc) from exc
+
+
+@router.get("/query-experiments")
+async def list_query_experiments(
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=10, ge=1, le=50),
+    user: CurrentUser = Depends(require_admin_user),
+    project: ProjectContext = Depends(get_project_context),
+) -> dict:
+    try:
+        return await asyncio.to_thread(
+            query_experiment_service.list_query_experiments,
+            get_evaluation_jobs(), project.manifest.project, user.id,
+            offset=offset, limit=limit,
+        )
+    except Exception as exc:
+        raise _query_experiment_http(exc) from exc
+
+
+@router.post("/query-experiments/compare")
+async def compare_query_experiments(
+    body: QueryExperimentCompareRequest,
+    user: CurrentUser = Depends(require_admin_user),
+    project: ProjectContext = Depends(get_project_context),
+) -> dict:
+    store = EvaluationStore(get_data_registry() / "evaluations", project.manifest.project, user.id)
+    try:
+        return await asyncio.to_thread(
+            query_experiment_service.compare_query_experiments,
+            get_evaluation_jobs(), store, project.manifest.project, user.id,
+            body.baseline_job_id, body.candidate_job_id,
+        )
+    except Exception as exc:
+        raise _query_experiment_http(exc) from exc
+
+
+@router.get("/query-experiments/{job_id}")
+async def get_query_experiment(
+    job_id: str = Path(..., pattern=r"^[0-9a-f]{32}$"),
+    user: CurrentUser = Depends(require_admin_user),
+    project: ProjectContext = Depends(get_project_context),
+) -> dict:
+    store = EvaluationStore(get_data_registry() / "evaluations", project.manifest.project, user.id)
+    try:
+        return await asyncio.to_thread(
+            query_experiment_service.get_query_experiment_detail,
+            get_evaluation_jobs(), store, project.manifest.project, user.id, job_id,
+        )
+    except Exception as exc:
+        raise _query_experiment_http(exc) from exc
+
+
+@router.post("/query-experiments/{job_id}/cancel")
+async def cancel_query_experiment(
+    job_id: str = Path(..., pattern=r"^[0-9a-f]{32}$"),
+    user: CurrentUser = Depends(require_admin_user),
+    project: ProjectContext = Depends(get_project_context),
+) -> dict:
+    try:
+        return await asyncio.to_thread(
+            query_experiment_service.cancel_query_experiment,
+            get_evaluation_jobs(), project.manifest.project, user.id, job_id,
+        )
+    except Exception as exc:
+        raise _query_experiment_http(exc) from exc
+
+
 @router.get("/experiments/evaluators")
 async def list_experiment_evaluators(
     user: CurrentUser = Depends(require_admin_user),
@@ -483,6 +684,87 @@ async def cancel_experiment(
         )
     except Exception as exc:
         raise _experiment_http(exc) from exc
+
+
+@router.get("/dataset-catalog")
+async def list_dataset_catalog(
+    type: str | None = Query(default=None, max_length=40),
+    q: str | None = Query(default=None, max_length=128),
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=20, ge=1, le=50),
+    user: CurrentUser = Depends(require_admin_user),
+    project: ProjectContext = Depends(get_project_context),
+) -> dict:
+    """List the caller's frozen diagnostic and query datasets (filter before paging)."""
+    store = EvaluationStore(get_data_registry() / "evaluations", project.manifest.project, user.id)
+    try:
+        result = await asyncio.to_thread(
+            dataset_catalog_service.list_dataset_catalog, store,
+            type_filter=type, query=q, offset=offset, limit=limit,
+        )
+        logger.info("dataset_catalog_scanned", user=user.id, scanned=result.get("scanned"),
+                    total=result.get("total"), corrupt_count=result.get("corrupt_count"),
+                    scan_seconds=result.get("scan_seconds"))
+        return result
+    except Exception as exc:
+        raise _catalog_http(exc) from exc
+
+
+@router.get("/dataset-catalog/{dataset_id}")
+async def get_dataset_catalog_detail(
+    dataset_id: str = Path(..., pattern=r"^[0-9a-f]{64}$"),
+    user: CurrentUser = Depends(require_admin_user),
+    project: ProjectContext = Depends(get_project_context),
+) -> dict:
+    """Read-only metadata and sanitized case summary for one catalog dataset."""
+    store = EvaluationStore(get_data_registry() / "evaluations", project.manifest.project, user.id)
+    try:
+        return await asyncio.to_thread(
+            dataset_catalog_service.get_dataset_catalog_detail, store, dataset_id,
+        )
+    except Exception as exc:
+        raise _catalog_http(exc) from exc
+
+
+@router.post("/query-datasets/preview")
+async def preview_query_dataset(
+    request: Request,
+    user: CurrentUser = Depends(require_admin_user),
+    project: ProjectContext = Depends(get_project_context),
+) -> dict:
+    """Validate and preview a sanitized query sample set without writing anything."""
+    try:
+        body = await _read_query_dataset_body(request)
+        stage, name, cases, _ = await asyncio.to_thread(
+            _query_dataset_fields, body, require_hash=False)
+        logger.info("query_dataset_preview", user=user.id, stage=stage, cases=len(cases))
+        result = await asyncio.to_thread(
+            dataset_catalog_service.build_query_dataset_preview, stage, name, cases,
+        )
+    except Exception as exc:
+        raise _catalog_http(exc) from exc
+    return {key: value for key, value in result.items() if key != "dataset"}
+
+
+@router.post("/query-datasets", status_code=201)
+async def create_query_dataset(
+    request: Request,
+    user: CurrentUser = Depends(require_admin_user),
+    project: ProjectContext = Depends(get_project_context),
+) -> dict:
+    """Rebuild and verify the preview digest before saving into the caller's store."""
+    store = EvaluationStore(get_data_registry() / "evaluations", project.manifest.project, user.id)
+    try:
+        body = await _read_query_dataset_body(request)
+        stage, name, cases, preview_hash = await asyncio.to_thread(
+            _query_dataset_fields, body, require_hash=True)
+        logger.info("query_dataset_create", user=user.id, stage=stage, cases=len(cases))
+        return await asyncio.to_thread(
+            dataset_catalog_service.save_query_dataset,
+            store, stage, name, cases, preview_hash,
+        )
+    except Exception as exc:
+        raise _catalog_http(exc) from exc
 
 
 __all__ = ["router"]
