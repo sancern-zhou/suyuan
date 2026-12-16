@@ -17,13 +17,13 @@ from typing import Any
 
 from app.tools.jiangsu.alarm_order_types import platform_order_type_label, resolve_platform_order_type
 
-# 研判任务卡的非终态：事件反馈、审核退回或新线索触发的增量研判正在排队或执行
+# 研判任务卡的非终态：平台工单反馈、审核退回或新线索触发的增量研判正在排队或执行
 ACTIVE_CARD_STATUSES = ("待执行", "待调度", "执行中")
 REVIEW_STATES = ("awaiting_review", "rerunning", "rejected", "rerun_failed", "archived")
 # 与工作台骨架的队列阶段词表同一口径（frontend workbenchCore.WORKBENCH_STAGES），数组顺序即置顶顺序
 STAGE_ORDER = ("review", "blocked", "working", "queued", "done")
 ALL_STAGES = "all"
-# 用户口径只有三个阶段：待我处理（等人工派单/反馈/归档）、待研判（AI 还没出结论，含增量研判排队、
+# 用户口径只有三个阶段：待我处理（等人工派单/归档）、待研判（AI 还没出结论，含增量研判排队、
 # 进行中、人工已退回待重判与研判失败）、已完成（已归档）。研判排队/研判中/失败是内部状态，
 # 不作为阶段暴露给用户，行上的事件状态列仍显示具体状态
 STAGE_BY_STATE = {
@@ -33,9 +33,9 @@ STAGE_BY_STATE = {
     "rerun_failed": "working",
     "archived": "done",
 }
-# 与 JiangsuSmartEventService.dispatch_order / _record_feedback / task_review.decide_review 的准入状态同一口径
+# 与 JiangsuSmartEventService.dispatch_order / task_review.decide_review 的准入状态同一口径。
+# 人工处置只有派单与归档：事件反馈由平台工单完结回流自动写入，不提供人工入口。
 DISPATCH_STATUSES = frozenset({"待复核", "已反馈"})
-FEEDBACK_STATUSES = frozenset({"待复核", "待反馈", "已反馈"})
 ARCHIVE_REVIEW_STATUSES = frozenset({"pending_review", "in_disposal"})
 # 工作台详情随事件返回的审核记录字段（history 逐版带全量提交，不进详情）
 WORKBENCH_REVIEW_COLUMNS = (
@@ -176,9 +176,8 @@ def project_workbench_event(event: dict[str, Any], review: dict[str, Any] | None
     review_status = (review or {}).get("status")
     human = (review or {}).get("human_decision") or {}
     updated_at = (review or {}).get("updated_at") or event.get("updated_at")
-    # 增量研判进行中不提供事件反馈与归档：上一条反馈还没被消化、当前审核版本即将被替换。
+    # 增量研判进行中不提供归档：当前审核版本即将被替换。
     # 派单不看审核版本，只按派单接口的状态准入（待复核 / 已反馈），研判中照常可派。
-    idle = state != "rerunning"
     current = state == "awaiting_review"
     return {
         "event_id": event.get("event_id"),
@@ -214,7 +213,6 @@ def project_workbench_event(event: dict[str, Any], review: dict[str, Any] | None
         "archived": state == "archived",
         "actions": {
             "dispatch": status in DISPATCH_STATUSES,
-            "feedback": idle and status in FEEDBACK_STATUSES,
             "archive": current and bool(review) and review_status in ARCHIVE_REVIEW_STATUSES,
         },
         "updated_at": updated_at,

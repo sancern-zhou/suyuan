@@ -206,7 +206,7 @@ const smartRow = overrides => ({
   ai_suggested_level: 'P1', ai_data_impact: '无数据影响', ai_summary: '疑似仪器故障，无数据影响：NO2 采样压力低于下限，小时值未见断数。',
   ai_advice: '', decision: 'needs_action', status: '待复核', event_status: '待复核',
   review_state: 'awaiting_review', stage: 'review', review_id: 'review_1', review_version: 2,
-  updated_at: '2026-12-10T10:00:00', actions: { dispatch: true, feedback: true, archive: true },
+  updated_at: '2026-12-10T10:00:00', actions: { dispatch: true, archive: true },
   dispatch_draft: { order_type: 'InstrumentFault', urgency_type: 'Middle', issued_types: ['App'], assignee: '运维处置人员',
     title: '甲站智能事件处置工单', description: '请根据事件证据完成现场核查与处置。' },
   ...overrides
@@ -295,16 +295,19 @@ test('智能事件队列对不合规的接口数据显式报错', async () => {
   )
 })
 
-test('智能事件行操作：派单 / 事件反馈 / 归档按后端给出的可用性显示，详情常在', () => {
-  assert.deepEqual(SMART_EVENT_ROW_ACTIONS.map(action => action.key), ['dispatch', 'feedback', 'archive', 'detail'])
-  const [dispatch, feedback, archive, detail] = SMART_EVENT_ROW_ACTIONS
-  const closed = { subjectId: 'EVT9', row: smartRow({ actions: { dispatch: false, feedback: false, archive: false } }) }
-  const dispatched = { subjectId: 'EVT3', row: smartRow({ event_status: '待反馈', actions: { dispatch: false, feedback: true, archive: true } }) }
-  const rerunning = { subjectId: 'EVT4', row: smartRow({ review_state: 'rerunning', actions: { dispatch: true, feedback: false, archive: false } }) }
+test('智能事件行操作：派单 / 归档按后端给出的可用性显示，详情常在，没有人工事件反馈', () => {
+  assert.deepEqual(SMART_EVENT_ROW_ACTIONS.map(action => action.key), ['dispatch', 'archive', 'detail'])
+  const [dispatch, archive, detail] = SMART_EVENT_ROW_ACTIONS
+  // 事件反馈只由平台工单完结回流写入：队列不再提供人工入口，也不调用反馈接口
+  const queueSource = read('jiangsuReviewWorkbenchQueue.js')
+  assert.doesNotMatch(queueSource, /submitJiangsuSmartEventFeedback|\/feedback/)
+  const closed = { subjectId: 'EVT9', row: smartRow({ actions: { dispatch: false, archive: false } }) }
+  const dispatched = { subjectId: 'EVT3', row: smartRow({ event_status: '待反馈', actions: { dispatch: false, archive: true } }) }
+  const rerunning = { subjectId: 'EVT4', row: smartRow({ review_state: 'rerunning', actions: { dispatch: true, archive: false } }) }
   const open = { subjectId: 'EVT1', row: smartRow() }
-  for (const [item, expected] of [[open, [true, true, true]], [dispatched, [false, true, true]], [rerunning, [true, false, false]],
-    [closed, [false, false, false]], [{ subjectId: 'X', row: {} }, [false, false, false]]]) {
-    assert.deepEqual([dispatch.when(item), feedback.when(item), archive.when(item)], expected)
+  for (const [item, expected] of [[open, [true, true]], [dispatched, [false, true]], [rerunning, [true, false]],
+    [closed, [false, false]], [{ subjectId: 'X', row: {} }, [false, false]]]) {
+    assert.deepEqual([dispatch.when(item), archive.when(item)], expected)
     // 详情没有 when：对任何行都显示
     assert.equal(detail.when, undefined)
   }
@@ -322,9 +325,7 @@ test('智能事件行操作：派单 / 事件反馈 / 归档按后端给出的�
   assert.equal(initialActionValues(dispatch, stale).order_type, 'FogCannon')
   assert.equal(dispatch.fields.find(field => field.key === 'urgency_type').options.length, 3)
 
-  // 事件反馈必填反馈内容；归档需二次确认并把 AI 复核建议带进确认框，审核意见可空
-  assert.match(feedback.fields[0].label, /反馈内容/)
-  assert.equal(feedback.fields[0].required, true)
+  // 归档需二次确认并把 AI 复核建议带进确认框，审核意见可空
   assert.match(archive.confirm(open), /确认归档/)
   assert.doesNotMatch(archive.confirm(open), /AI 复核建议/)
   const advised = { subjectId: 'EVT1', row: smartRow({ ai_advice: '建议确认为疑似仪器故障，按 P2 处置。\n小时值完整，仅采样压力偏低。' }) }
@@ -346,8 +347,10 @@ test('两个场景的队列定义通过骨架校验', () => {
     assert.deepEqual(validateWorkbenchDefinition({ id: 'demo', title: '演示', queue, work: { component: {} } }), [])
   }
   // 操作列按按钮数量估宽：智能事件四个按钮比故障工单三个按钮宽
-  assert.ok(actionsColumnWidth(smartEvent.rowActions) > actionsColumnWidth(workOrder.rowActions))
-  assert.equal(actionsColumnWidth([{ label: '通过' }, { label: '不通过' }, { label: '详情' }]), 42 + 54 + 42 + 12)
+  // 操作列按按钮数量估宽：智能事件与故障工单现在都是三个按钮
+  assert.deepEqual(smartEvent.rowActions.map(action => action.label), ['派单', '归档', '详情'])
+  assert.equal(actionsColumnWidth(smartEvent.rowActions), 44 + 44 + 44 + 12)
+  assert.equal(actionsColumnWidth([{ label: '通过' }, { label: '不通过' }, { label: '详情' }]), 44 + 57 + 44 + 12)
 })
 
 test('审核建议与数据处置的文案和任务调度中心、审核卡片保持一致', () => {
@@ -421,7 +424,7 @@ test('主工作面用定位命令嵌入现有详情视图，不带列表操作',
 })
 
 test('两个场景都在队列操作列处置，不再有决策栏', () => {
-  // 故障工单的通过/不通过、智能事件的派单/事件反馈/归档都在队列操作列
+  // 故障工单的通过/不通过、智能事件的派单/归档都在队列操作列
   const workOrder = read('jiangsuFaultWorkOrderReviewWorkbench.js')
   assert.doesNotMatch(workOrder, /decision:/)
   assert.match(workOrder, /first: true/)
@@ -475,7 +478,8 @@ test('需介入只收失败项，计数在工单分页前计算，事件走服�
 
 test('工单/事件动作把 AI 预填绑定到打开时的审核版本（含队列刷新重解析）', () => {
   const orderAction = WORK_ORDER_ROW_ACTIONS.find(action => action.key === 'fail')
-  const eventAction = SMART_EVENT_ROW_ACTIONS.find(action => action.key === 'feedback')
+  // 事件没有人工反馈入口：工作台对话的 AI 草稿带入归档的审核意见
+  const eventAction = SMART_EVENT_ROW_ACTIONS.find(action => action.key === 'archive')
   for (const action of [orderAction, eventAction]) {
     assert.equal(typeof action.draftToken, 'function')
     assert.equal(typeof action.draftBlocked, 'function')
@@ -487,7 +491,7 @@ test('工单/事件动作把 AI 预填绑定到打开时的审核版本（含队
       review_state: 'awaiting_review' }
   }
   const eventItem = { subjectId: 'EVT-2', reviewId: 'review_EVT-2',
-    row: { review_id: 'review_EVT-2', review_version: 1, actions: { feedback: true } } }
+    row: { review_id: 'review_EVT-2', review_version: 1, actions: { archive: true } } }
 
   // 打开时无 AI 预填：纯人工表单不绑定、不误拦（即便当前对象暂不可解析）。
   assert.equal(reviewDraftToken(orderItem, ''), null)
@@ -505,8 +509,12 @@ test('工单/事件动作把 AI 预填绑定到打开时的审核版本（含队
   }
   assert.match(reviewDraftBlocked(orderItem, token, orderV2), /刷新/)
   const eventV2 = { subjectId: 'EVT-2', reviewId: 'review_EVT-2',
-    row: { review_id: 'review_EVT-2', review_version: 2, actions: { feedback: true } } }
+    row: { review_id: 'review_EVT-2', review_version: 2, actions: { archive: true } } }
   assert.match(reviewDraftBlocked(eventItem, reviewDraftToken(eventItem, 'V1'), eventV2), /刷新/)
+  // 当前版本已不可归档（如增量研判中）：旧 AI 草稿不能随归档提交
+  const eventBusy = { subjectId: 'EVT-2', reviewId: 'review_EVT-2',
+    row: { review_id: 'review_EVT-2', review_version: 1, actions: { dispatch: true, archive: false } } }
+  assert.match(reviewDraftBlocked(eventItem, reviewDraftToken(eventItem, 'V1'), eventBusy), /刷新/)
   const reId = { ...orderV2, review: { ...orderV2.review, review_id: 'review-other' } }
   assert.match(reviewDraftBlocked(orderItem, token, reId), /刷新/)
   const archived = { ...orderV2, review: { ...orderV2.review, review_state: 'archived' } }

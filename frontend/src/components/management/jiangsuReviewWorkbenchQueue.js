@@ -3,8 +3,7 @@ import { reviewDraft, reportReview, staleVersionFor } from './jiangsuTimelineCol
 import { submitWorkOrderReviewFeedback } from '../../services/jiangsuWorkOrderReviewApi.js'
 import { decideTaskReview } from '../../services/taskReviewsApi.js'
 import {
-  dispatchJiangsuSmartEventOrder,
-  submitJiangsuSmartEventFeedback
+  dispatchJiangsuSmartEventOrder
 } from '../../services/jiangsuSmartEventsApi.js'
 import {
   WORK_ORDER_REVIEW_STATUS,
@@ -33,7 +32,7 @@ const WORK_ORDER_STAGE_BY_STATE = {
 }
 export const workOrderStageOf = order => WORK_ORDER_STAGE_BY_STATE[order?.review_state]
 
-// 用户口径与故障工单一致（待我处理 = 需要派单/反馈/归档的事件）：已退回会自动增量研判、
+// 用户口径与故障工单一致（待我处理 = 需要派单/归档的事件）：已退回会自动增量研判、
 // 研判失败要重跑，都归入"待研判"，不单独暴露"受阻"
 export const SMART_EVENT_STAGE_BY_STATE = Object.freeze({
   awaiting_review: 'review',
@@ -143,8 +142,9 @@ const reviewIdOf = item => item?.reviewId ?? item?.row?.review_id
 
 const isActionable = item => {
   if (!item) return false
-  // 事件行由后端给出可办理动作；工单行沿用反馈目标校验（版本完整且待反馈）。
-  return item?.row?.actions?.feedback === true || Boolean(feedbackTargetOf(item))
+  // 事件行由后端给出可办理动作（AI 草稿带入的是归档意见，看归档是否可办）；
+  // 工单行沿用反馈目标校验（版本完整且待反馈）。
+  return item?.row?.actions?.archive === true || Boolean(feedbackTargetOf(item))
 }
 
 export function reviewDraftBlocked(
@@ -346,8 +346,9 @@ export const SMART_EVENT_URGENCY_OPTIONS = Object.freeze([
   { value: 'Urgent', label: '紧急' }
 ])
 
-// 队列操作列：派单就地填工单表单（系统已按事件预填），事件反馈必填反馈内容，归档二次确认。
-// 三个处置动作只对当前可处置的行显示，可用性由后端按事件与审核状态给出（row.actions）。
+// 队列操作列：派单就地填工单表单（系统已按事件预填），归档二次确认、可顺带写审核意见。
+// 两个处置动作只对当前可处置的行显示，可用性由后端按事件与审核状态给出（row.actions）。
+// 事件反馈没有人工入口：平台工单完结时由系统自动回流并触发增量研判。
 const ARCHIVE_CONFIRM_TEXT = '确认归档该事件的 AI 研判？归档后处置入口关闭。审核意见可空。'
 export const SMART_EVENT_ROW_ACTIONS = Object.freeze([
   {
@@ -365,20 +366,6 @@ export const SMART_EVENT_ROW_ACTIONS = Object.freeze([
     run: runSmartEventDispatch
   },
   {
-    key: 'feedback',
-    label: '事件反馈',
-    when: item => item.row.actions?.feedback === true,
-    fields: [{ key: 'reason', type: 'textarea', value: reviewDraft, label: '反馈内容', required: true, placeholder: '核对现场事实，提交后按反馈增量研判' }],
-    draftToken: reviewDraftToken,
-    draftBlocked: reviewDraftBlocked,
-    submitLabel: '提交反馈',
-    success: '已提交事件反馈，等待增量研判',
-    run: async (item, { reason }) => {
-      await submitJiangsuSmartEventFeedback(item.subjectId, reason)
-      reportReview(item, '已提交事件反馈，等待增量研判')
-    }
-  },
-  {
     key: 'archive',
     label: '归档',
     when: item => item.row.actions?.archive === true,
@@ -389,11 +376,17 @@ export const SMART_EVENT_ROW_ACTIONS = Object.freeze([
     },
     submitLabel: '确认归档',
     success: '已归档',
-    // 归档时顺带写意见（可空）：一处完成「确认归档 + 人工意见」，不必另找反馈入口
+    // 归档时顺带写意见（可空）：一处完成「确认归档 + 人工意见」，不必另找反馈入口。
+    // 工作台对话的 AI 草稿由人带入这条意见（不自动提交），与审核版本绑定，版本变化后不能提交。
     fields: [
-      { key: 'comment', type: 'textarea', label: '审核意见（可空）', placeholder: '补充核验意见或说明；写了会随归档进入人工反馈', required: false }
+      { key: 'comment', type: 'textarea', value: reviewDraft, label: '审核意见（可空）', placeholder: '补充核验意见或说明；写了会随归档进入人工反馈', required: false }
     ],
-    run: (item, { comment }) => archiveSmartEvent(item, comment)
+    draftToken: reviewDraftToken,
+    draftBlocked: reviewDraftBlocked,
+    run: async (item, { comment }) => {
+      await archiveSmartEvent(item, comment)
+      reportReview(item, '已归档')
+    }
   },
   { key: 'detail', label: '详情', open: true }
 ])

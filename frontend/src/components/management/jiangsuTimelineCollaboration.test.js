@@ -260,3 +260,19 @@ test('人工直接办理（无 AI 草稿）不受版本绑定影响', () => {
     scope.stop()
   }
 })
+
+test('事件行没有人工反馈入口：AI 草稿带入归档意见，仅在可归档时提供', () => {
+  const scope = effectScope()
+  // 智能事件队列行把审核版本与可办理动作放在 row 上，没有 review
+  const wb = reactive({ position: 1, currentItem: { subjectId: 'EVT-3', reviewId: 'r',
+    row: { review_version: 1, actions: { dispatch: true, archive: true } } } })
+  const timeline = { events: ref(nodes), range: ref(range), viewRange: ref(range), zoomChoice: ref(null), showEvents: ref(false) }
+  const c = scope.run(() => useTimelineCollaboration(timeline, wb))
+  assert.equal(c.action.value, '归档意见')
+  // 增量研判中等情形不可归档：没有带入入口
+  wb.currentItem.row.actions = { dispatch: true, archive: false }
+  assert.equal(c.action.value, '')
+  wb.currentItem.row.actions = { dispatch: true, archive: true }
+  assert.equal(c.action.value, '归档意见')
+  scope.stop()
+})

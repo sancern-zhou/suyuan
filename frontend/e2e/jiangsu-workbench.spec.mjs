@@ -139,7 +139,7 @@ function world() {
         actor: { username: 'system' }, created_at: at(12), details: { node: '现场核查' } }
     ]
   })
-  return { records, decisions: [], feedback: [], dispatch: [], eventFeedback: [], orderQueries: [], smartQueries: [], packRequests: {}, eventRequests: {}, resultQueries: [], sessionRequests: [], resourceRequests: [], analyzeCalls: [], viewReceipts: [], interactionPosts: [], steerCalls: [], steerStatuses: [], emitSteerApplied: false, analyzeGate: null, deferSteering: false, versionGate: null, sessionSeq: 0 }
+  return { records, decisions: [], feedback: [], dispatch: [], orderQueries: [], smartQueries: [], packRequests: {}, eventRequests: {}, resultQueries: [], sessionRequests: [], resourceRequests: [], analyzeCalls: [], viewReceipts: [], interactionPosts: [], steerCalls: [], steerStatuses: [], emitSteerApplied: false, analyzeGate: null, deferSteering: false, versionGate: null, sessionSeq: 0 }
 }
 
 // 会话消息：用户提问、过程消息（页签不展开）、助手结论。
@@ -453,9 +453,9 @@ const eventRowOf = record => {
     review_status: record.status, decision: record.decision, ai_summary: record.summary,
     ai_data_impact: detail.ai_data_impact, ai_advice: record.comment, updated_at: record.updated_at,
     dispatch_draft: detail.dispatch_draft, platform_order_code: record.platform_order_code || null,
+    // 人工处置只有派单与归档：事件反馈由平台工单完结回流写入，行上没有反馈入口
     actions: {
       dispatch: !archived && ['待复核', '已反馈'].includes(eventStatus),
-      feedback: reviewState !== 'rerunning' && ['待复核', '待反馈', '已反馈'].includes(eventStatus),
       archive: reviewState === 'awaiting_review' && ['pending_review', 'in_disposal'].includes(record.status),
     },
   }
@@ -608,16 +608,7 @@ async function open(page, { workbench, panel, code, subject, keepDefaultDates = 
       }]
       return json({ event: eventOf(record) })
     }
-    const smartFeedback = /\/smart-events\/(EVT-[^/]+)\/feedback$/.exec(pathname)
-    if (smartFeedback) {
-      const record = state.records.find(item => item.subject_id === smartFeedback[1])
-      const body = route.request().postDataJSON()
-      state.eventFeedback.push({ code: smartFeedback[1], ...body })
-      // 反馈后事件进入已反馈，增量研判卡排上队：队列行显示「待增量研判」
-      record.event_status = '已反馈'
-      record.card_status = '待执行'
-      return json({ status: 'feedback_recorded' })
-    }
+    // 事件反馈接口已下线：没有模拟，场景包若再调用会记入 unexpected 让用例失败。
     if (pathname.endsWith('/smart-events')) {
       return json({ events: [], page: 1, total: 0, stats: { total: 0, pending: 0, stations: 0 }, filters: { statuses: [], types: [], levels: [] } })
     }
@@ -1513,7 +1504,7 @@ test('单污染物异常：同站互证曲线与同域对照默认并在同一�
   expect(errors).toEqual([])
 })
 
-test('智能事件研判：队列内派单 / 事件反馈 / 归档，行状态随处置刷新', async ({ page }) => {
+test('智能事件研判：队列内派单 / 归档，没有人工事件反馈，行状态随处置刷新', async ({ page }) => {
   const { state, errors, unexpected } = await open(page, { workbench: 'jiangsu-smart-event-review' })
   const rows = page.locator('.wbq-option')
   const rowOf = title => rows.filter({ hasText: title })
@@ -1527,20 +1518,21 @@ test('智能事件研判：队列内派单 / 事件反馈 / 归档，行状态�
   // 队列表格与故障工单同版式：事件列直接是 AI 的一句研判结论，另补事件类型、数据影响与建议等级
   await expect(page.locator('.wbq-head span')).toHaveText(
     ['站点', '事件', '事件类型', '数据影响', '建议等级', '事件状态', '更新时间', '操作'])
-  // 阶段是用户口径的三个选项：待我处理 = 需要派单/反馈/归档的事件
+  // 阶段是用户口径的三个选项：待我处理 = 需要派单/归档的事件
   await expect(page.locator('.wbq-filter', { hasText: '阶段' }).locator('select').locator('option')).toHaveText(
     ['未结束', '待我处理', '待研判', '已完成', '全部阶段'])
   await expect(rows).toHaveCount(2)
 
-  // 待复核：派单 / 事件反馈 / 归档 / 详情都在行内；已派单的泰兴站（待反馈）不再有派单
+  // 待复核：派单 / 归档 / 详情都在行内，没有事件反馈入口；已派单的泰兴站（待反馈）不再有派单
   const evt2 = rowOf('靖江站')
   await expect(evt2).toContainText('待复核')
   // 事件列是研判结论而不是事件标题；数据影响单列，审核建议由等级决定不再占列
   await expect(evt2).toContainText('SO2 与 NO 同步归零且站房温度异常，判定为仪器故障，无数据影响。')
   await expect(evt2).toContainText('无数据影响')
-  for (const name of ['派单', '事件反馈', '归档', '详情']) {
+  for (const name of ['派单', '归档', '详情']) {
     await expect(evt2.getByRole('button', { name, exact: true })).toBeVisible()
   }
+  await expect(evt2.getByRole('button', { name: '事件反馈', exact: true })).toHaveCount(0)
   const evt1 = rowOf('泰兴站')
   await expect(evt1).toContainText('待反馈')
   await expect(evt1.getByRole('button', { name: '派单', exact: true })).toHaveCount(0)
@@ -1562,17 +1554,9 @@ test('智能事件研判：队列内派单 / 事件反馈 / 归档，行状态�
   }])
   await expect(rowOf('靖江站')).toContainText('待反馈')
   await expect(rowOf('靖江站').getByRole('button', { name: '派单', exact: true })).toHaveCount(0)
-
-  // 事件反馈：必填反馈内容，提交后事件进入「待增量研判」（处理中阶段）
-  await rowOf('靖江站').getByRole('button', { name: '事件反馈', exact: true }).click()
-  await expect(actionPanel.getByRole('textbox')).toBeVisible()
-  await expect(actionPanel.getByRole('button', { name: '提交反馈' })).toBeDisabled()
-  await actionPanel.getByRole('textbox').fill('现场核查：采样泵流量不足，已更换滤芯。')
-  await actionPanel.getByRole('button', { name: '提交反馈' }).click()
-  await expect(page.locator('.wbq-action-message.is-ok')).toContainText('已提交事件反馈')
-  expect(state.eventFeedback).toEqual([{ code: 'EVT-2', feedback: '现场核查：采样泵流量不足，已更换滤芯。', attachments: [] }])
-  await expect(rowOf('靖江站')).toContainText('待增量研判')
+  // 已派单的事件等平台工单完结自动回流：行上同样没有事件反馈入口，等反馈期间可以直接归档
   await expect(rowOf('靖江站').getByRole('button', { name: '事件反馈', exact: true })).toHaveCount(0)
+  await expect(rowOf('靖江站').getByRole('button', { name: '归档', exact: true })).toBeVisible()
 
   // 归档：二次确认框带上 AI 复核建议供归档前过目，审核意见可空（写了随归档进入人工反馈），绑定队列行上展示的审核版本
   await evt1.getByRole('button', { name: '归档', exact: true }).click()
@@ -1684,22 +1668,24 @@ test('平台表格：列宽按基准成比例分摊，列间有分隔线且通�
   expect(errors).toEqual([])
   expect(unexpected).toEqual([])
 
-  // 智能事件列更多。行宽不够时固定列保持放得下内容的宽度，余下的都给标题列
+  // 智能事件列更多。行宽低于列下限之和时固定列保持放得下内容的宽度、标题列收到下限，
+  // 余下的靠整行横向滚动（操作列从四按钮减到三按钮后下限之和变小，1100 视口的行宽已经
+  // 够分摊、固定列会参与 grow，这里用 900 保证真的不够）。
   const narrow = await page.context().newPage()
-  await narrow.setViewportSize({ width: 1100, height: 800 })
+  await narrow.setViewportSize({ width: 900, height: 700 })
   const smartColumns = renderedColumns(createSmartEventReviewQueue(async () => ({})))
   const smartState = await open(narrow, { workbench: 'jiangsu-smart-event-review' })
   const tight = await platformTable(narrow)
   let fixed = 0
   smartColumns.forEach((column, index) => {
     if (!column.width) return
-    expect(Math.abs(tight.widths[index] - Number.parseFloat(platformCellStyle(column).minWidth))).toBeLessThan(1)
+    expect(Math.abs(tight.widths[index] - Number.parseFloat(platformCellStyle(column).minWidth)),
+      `窄行第 ${index} 列 ${column.key}`).toBeLessThan(1)
     fixed += tight.widths[index]
   })
   expect(Math.abs(tight.widths[1] - (tight.widths.reduce((sum, width) => sum + width, 0) - fixed))).toBeLessThan(1)
 
-  // 再窄下去标题列也收到下限：整行横向滚动，操作列的按钮不被裁掉，滚到右侧后「详情」可点
-  await narrow.setViewportSize({ width: 900, height: 700 })
+  // 行宽不够：整行横向滚动，操作列的按钮不被裁掉，滚到右侧后「详情」可点
   const scrolled = await narrow.evaluate(() => {
     const list = document.querySelector('.wbq-list')
     const row = document.querySelector('.wbq-option')
@@ -2529,13 +2515,13 @@ test('工单：手写值不被旧 AI 预填覆盖，过期后旧预填不再回�
   await expect(page.locator('.wbq-action-message')).toContainText('工单研判结果已更新')
 })
 
-test('事件：手写反馈不被旧 AI 预填覆盖，过期后旧预填不再回填（第四轮）', async ({ page }) => {
+test('事件：带入归档意见的手写内容不被旧 AI 预填覆盖，过期后旧预填不再回填（第四轮）', async ({ page }) => {
   test.slow()
   const { state } = await open(page, { workbench: 'jiangsu-smart-event-review', subject: 'EVT-2' })
   const bar = page.locator('.js-collab')
   state.makeCommand = item => ({
     ...item.view, request: 'r4-evt-v1', type: 'workbench_view', subject: item.subject_id,
-    nodes: [item.view.nodes[0].split(' | ')[0]], window: null, note: 'V1_EVT_AI 旧反馈'
+    nodes: [item.view.nodes[0].split(' | ')[0]], window: null, note: 'V1_EVT_AI 旧意见'
   })
   await page.getByRole('button', { name: '展开工作台对话' }).click()
   const ask = async text => {
@@ -2544,16 +2530,20 @@ test('事件：手写反馈不被旧 AI 预填覆盖，过期后旧预填不再�
     await input.press('Enter')
   }
   await ask('定位线索')
-  await expect(bar).toContainText('V1_EVT_AI 旧反馈')
-  await bar.getByRole('button', { name: /带入事件反馈/ }).click()
+  await expect(bar).toContainText('V1_EVT_AI 旧意见')
+  // 事件没有人工反馈入口：AI 草稿由人带进归档的「审核意见」，带入本身不提交
+  await expect(bar.getByRole('button', { name: /带入事件反馈/ })).toHaveCount(0)
+  await bar.getByRole('button', { name: /带入归档意见/ }).click()
+  await expect(bar).toContainText('核对并提交归档意见')
   await page.getByLabel('收起对话').click()
   await openQueue(page)
   const row = page.locator('.wbq-option').filter({ hasText: '靖江站' })
-  await row.getByRole('button', { name: '事件反馈', exact: true }).click()
+  await row.getByRole('button', { name: '归档', exact: true }).click()
   const actionPanel = page.locator('.wbq-action-panel')
+  await expect(actionPanel).toContainText('确认归档该事件的 AI 研判')
   const textarea = actionPanel.getByRole('textbox')
-  await expect(textarea).toHaveValue('V1_EVT_AI 旧反馈')
-  const handwritten = ['V1_EVT_AI 旧反馈', '手写补充：现场已核验。']
+  await expect(textarea).toHaveValue('V1_EVT_AI 旧意见')
+  const handwritten = ['V1_EVT_AI 旧意见', '手写补充：现场已核验。']
     .join(String.fromCharCode(10))
   await textarea.fill(handwritten)
   await expect(textarea).toHaveValue(handwritten)
@@ -2563,27 +2553,29 @@ test('事件：手写反馈不被旧 AI 预填覆盖，过期后旧预填不再�
   await page.locator('.workbench-composer').getByRole('button', { name: '展开工作台对话' }).click()
   await ask('查版本')
   await expect(bar).toContainText('页面审核版本落后')
-  await expect(bar).toContainText('V1_EVT_AI 旧反馈')
+  await expect(bar).toContainText('V1_EVT_AI 旧意见')
   await page.keyboard.press('Escape')
 
-  // 重新打开反馈表单：旧 AI 预填不得回填。
+  // 重新打开归档表单：旧 AI 预填不得回填；人工照常写意见归档。
   await openQueue(page)
-  await row.getByRole('button', { name: '事件反馈', exact: true }).click()
+  await row.getByRole('button', { name: '归档', exact: true }).click()
   await expect(textarea).toHaveValue('')
-  await textarea.fill('人工新反馈：按当前版本重新核验。')
-  await actionPanel.getByRole('button', { name: '提交反馈' }).click()
-  await expect(page.locator('.wbq-action-message.is-ok')).toContainText('已提交事件反馈')
+  await textarea.fill('人工新意见：按当前版本重新核验。')
+  await actionPanel.getByRole('button', { name: '确认归档' }).click()
+  await expect(page.locator('.wbq-action-message.is-ok')).toContainText('已归档')
+  expect(state.decisions).toHaveLength(1)
+  expect(state.decisions[0]).toMatchObject({ action: 'confirm', comment: '人工新意见：按当前版本重新核验。' })
 })
 
 
 for (const afterReload of [false, true]) {
-test('事件：表单打开期间版本过期，旧 AI 预填提交零请求' + (afterReload ? '（第六轮自动刷新）' : '（第五轮）'), async ({ page }) => {
+test('事件：归档表单打开期间版本过期，旧 AI 预填提交零请求' + (afterReload ? '（第六轮自动刷新）' : '（第五轮）'), async ({ page }) => {
   test.slow()
   const { state } = await open(page, { workbench: 'jiangsu-smart-event-review', subject: 'EVT-2' })
   const bar = page.locator('.js-collab')
   state.makeCommand = item => ({
     ...item.view, request: 'r5-evt-v1', type: 'workbench_view', subject: item.subject_id,
-    nodes: [item.view.nodes[0].split(' | ')[0]], window: null, note: 'V1_EVT_AI 旧反馈'
+    nodes: [item.view.nodes[0].split(' | ')[0]], window: null, note: 'V1_EVT_AI 旧意见'
   })
   await page.getByRole('button', { name: '展开工作台对话' }).click()
   const ask = async text => {
@@ -2592,8 +2584,8 @@ test('事件：表单打开期间版本过期，旧 AI 预填提交零请求' + 
     await input.press('Enter')
   }
   await ask('定位线索')
-  await expect(bar).toContainText('V1_EVT_AI 旧反馈')
-  await bar.getByRole('button', { name: /带入事件反馈/ }).click()
+  await expect(bar).toContainText('V1_EVT_AI 旧意见')
+  await bar.getByRole('button', { name: /带入归档意见/ }).click()
   await page.getByLabel('收起对话').click()
 
   // 挂起“查版本”的响应：表单先打开并完成预填
@@ -2606,10 +2598,10 @@ test('事件：表单打开期间版本过期，旧 AI 预填提交零请求' + 
 
   await openQueue(page)
   const row = page.locator('.wbq-option').filter({ hasText: '靖江站' })
-  await row.getByRole('button', { name: '事件反馈', exact: true }).click()
+  await row.getByRole('button', { name: '归档', exact: true }).click()
   const actionPanel = page.locator('.wbq-action-panel')
   const textarea = actionPanel.getByRole('textbox')
-  await expect(textarea).toHaveValue('V1_EVT_AI 旧反馈')
+  await expect(textarea).toHaveValue('V1_EVT_AI 旧意见')
 
   // 表单保持打开时释放过期通知
   release()
@@ -2620,31 +2612,31 @@ test('事件：表单打开期间版本过期，旧 AI 预填提交零请求' + 
     await expect.poll(() => state.smartQueries.length, { timeout: 30000 }).toBeGreaterThan(count)
     await expect(bar).toContainText('已刷新到最新审核版本')
   }
-  await expect(textarea).toHaveValue('V1_EVT_AI 旧反馈')
+  await expect(textarea).toHaveValue('V1_EVT_AI 旧意见')
   // 不修改内容直接提交：前端阻断，零网络请求
-  await actionPanel.getByRole('button', { name: '提交反馈' }).click()
+  await actionPanel.getByRole('button', { name: '确认归档' }).click()
   await expect(actionPanel.locator('.wbq-action-error')).toContainText('刷新')
-  await expect(textarea).toHaveValue('V1_EVT_AI 旧反馈')
-  expect(state.eventFeedback).toHaveLength(0)
+  await expect(textarea).toHaveValue('V1_EVT_AI 旧意见')
+  expect(state.decisions).toHaveLength(0)
 
   if (afterReload) {
     // 刷新后关闭旧表单，新版本的新 AI 草稿可正常提交一次。
     await page.keyboard.press('Escape')
     state.makeCommand = item => ({
       ...item.view, request: 'r6-evt-v2', type: 'workbench_view', subject: item.subject_id,
-      nodes: [item.view.nodes[0].split(' | ')[0]], window: null, note: 'V2_EVT_AI 新反馈'
+      nodes: [item.view.nodes[0].split(' | ')[0]], window: null, note: 'V2_EVT_AI 新意见'
     })
     await page.locator('.workbench-composer').getByRole('button', { name: '展开工作台对话' }).click()
     await ask('重新定位线索')
-    await expect(bar).toContainText('V2_EVT_AI 新反馈')
-    await bar.getByRole('button', { name: /带入事件反馈/ }).click()
+    await expect(bar).toContainText('V2_EVT_AI 新意见')
+    await bar.getByRole('button', { name: /带入归档意见/ }).click()
     await page.getByLabel('收起对话').click()
     await openQueue(page)
-    await row.getByRole('button', { name: '事件反馈', exact: true }).click()
-    await expect(textarea).toHaveValue('V2_EVT_AI 新反馈')
-    await actionPanel.getByRole('button', { name: '提交反馈' }).click()
-    await expect.poll(() => state.eventFeedback.length).toBe(1)
-    expect(state.eventFeedback[0]).toMatchObject({ code: 'EVT-2', feedback: 'V2_EVT_AI 新反馈' })
+    await row.getByRole('button', { name: '归档', exact: true }).click()
+    await expect(textarea).toHaveValue('V2_EVT_AI 新意见')
+    await actionPanel.getByRole('button', { name: '确认归档' }).click()
+    await expect.poll(() => state.decisions.length).toBe(1)
+    expect(state.decisions[0]).toMatchObject({ action: 'confirm', version: 2, comment: 'V2_EVT_AI 新意见' })
   }
 })
 

@@ -94,11 +94,6 @@ class SmartEventDispatchOrderRequest(BaseModel):
     description: str | None = Field(default=None, max_length=4000)
 
 
-class SmartEventFeedbackRequest(BaseModel):
-    feedback: str = Field(min_length=1, max_length=8000)
-    attachments: list[str] = Field(default_factory=list)
-
-
 def _default_times() -> tuple[str, str]:
     if demo_freeze_active():
         frozen_start, frozen_end = demo_freeze_window()
@@ -250,7 +245,8 @@ async def list_smart_event_workbench(
 ) -> dict:
     """智能事件工作台队列：已出 AI 研判的事件联当前审核记录，按阶段计数与分页。
 
-    行上带审核状态、AI 建议、增量研判状态与行内操作可用性（派单 / 事件反馈 / 归档）。
+    行上带审核状态、AI 建议、增量研判状态与行内操作可用性（派单 / 归档）。
+    事件反馈不再由人工提交：平台工单完结时由回流抓取器自动写入并触发增量研判。
     """
     try:
         return await JiangsuSmartEventService().list_workbench_events(
@@ -413,32 +409,6 @@ async def dispatch_smart_event_order(
     except Exception as exc:  # 平台编排异常不阻断本地派单
         logger.warning("smart_event_platform_dispatch_failed", event_id=event_id, error=str(exc))
     return {"event": event}
-
-
-@router.post("/{event_id}/feedback")
-async def submit_smart_event_feedback(
-    event_id: str,
-    request: SmartEventFeedbackRequest,
-    user: CurrentUser = Depends(require_current_user),
-) -> dict:
-    """记录事件反馈，并以增量对话继续上一轮 AI 研判（结论替换）。
-
-    在 Web 进程该请求由 ``JiangsuSmartEventWorkerProxyMiddleware`` 代理到
-    worker 执行，确保反馈触发的增量研判能真正派发。
-    """
-    service = JiangsuSmartEventService()
-    try:
-        result = await service.submit_feedback(
-            event_id,
-            feedback=request.feedback,
-            attachments=request.attachments,
-            actor={"user_id": user.id, "username": user.username},
-        )
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail="smart_event_not_found") from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    return {"status": "feedback_recorded", **result}
 
 
 @router.post("/{event_id}/tasks")

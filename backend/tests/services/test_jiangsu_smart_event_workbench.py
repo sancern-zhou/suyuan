@@ -133,30 +133,31 @@ def test_row_actions_follow_backend_admission_statuses():
             review, card_status=card_status,
         )
 
-    # 待复核：派单、反馈、归档都可以
-    assert row("待复核", "pending_review")["actions"] == {"dispatch": True, "feedback": True, "archive": True}
-    assert row("已反馈", "pending_review")["actions"] == {"dispatch": True, "feedback": True, "archive": True}
-    # 待反馈（已派单）：不能再派单，反馈与归档可以
-    assert row("待反馈", "pending_review")["actions"] == {"dispatch": False, "feedback": True, "archive": True}
-    # 增量研判中：派单不看审核版本照常可派；反馈与归档等新一轮结论
+    # 人工处置只有派单与归档；事件反馈由平台工单完结回流写入，行上不给出反馈入口
+    # 待复核：派单、归档都可以
+    assert row("待复核", "pending_review")["actions"] == {"dispatch": True, "archive": True}
+    assert row("已反馈", "pending_review")["actions"] == {"dispatch": True, "archive": True}
+    # 待反馈（已派单）：不能再派单，可以归档
+    assert row("待反馈", "pending_review")["actions"] == {"dispatch": False, "archive": True}
+    # 增量研判中：派单不看审核版本照常可派；归档等新一轮结论
     working = row("已反馈", "rejected", "待执行")
-    assert working["actions"] == {"dispatch": True, "feedback": False, "archive": False}
+    assert working["actions"] == {"dispatch": True, "archive": False}
     assert (working["status"], working["review_state"], working["stage"]) == ("待增量研判", "rerunning", "working")
-    # 增量研判失败：可以重新反馈或直接派单，不能归档；阶段归入"待研判"，不暴露"受阻"
+    # 增量研判失败：可以直接派单，不能归档；阶段归入"待研判"，不暴露"受阻"
     failed = row("已反馈", "rejected", "failed")
-    assert failed["actions"] == {"dispatch": True, "feedback": True, "archive": False}
+    assert failed["actions"] == {"dispatch": True, "archive": False}
     assert (failed["status"], failed["stage"]) == ("增量研判失败", "working")
     # 已归档：处置入口全部关闭
     archived = row("待复核", "archived")
-    assert archived["actions"] == {"dispatch": False, "feedback": False, "archive": False}
+    assert archived["actions"] == {"dispatch": False, "archive": False}
     assert (archived["status"], archived["archived"], archived["stage"]) == ("已归档", True, "done")
-    # 已退回且没有排上增量卡：仍可反馈（会重新触发增量研判）或派单
-    assert row("已反馈", "rejected")["actions"] == {"dispatch": True, "feedback": True, "archive": False}
+    # 已退回且没有排上增量卡：仍可派单
+    assert row("已反馈", "rejected")["actions"] == {"dispatch": True, "archive": False}
     # 没有审核记录：不能归档
     assert row("待复核", None)["actions"]["archive"] is False
     # in_disposal 是存量状态，事件有效状态折算为待反馈
     legacy = row("待复核", "in_disposal")
-    assert legacy["event_status"] == "待反馈" and legacy["actions"] == {"dispatch": False, "feedback": True, "archive": True}
+    assert legacy["event_status"] == "待反馈" and legacy["actions"] == {"dispatch": False, "archive": True}
 
 
 def test_dispatch_draft_is_prefilled_from_event_and_review():
@@ -452,7 +453,7 @@ async def test_workbench_rows_carry_review_state_and_actions(workbench_db):
     )
     assert (review_a["review_id"], review_a["review_version"], review_a["decision"]) == ("r-a", 2, "approve")
     assert review_a["ai_summary"] == "review-a 研判结论"
-    assert review_a["actions"] == {"dispatch": True, "feedback": True, "archive": True}
+    assert review_a["actions"] == {"dispatch": True, "archive": True}
     assert review_a["updated_at"] == "2026-12-10T10:00:00"
     assert review_a["dispatch_draft"]["order_type"] == "FogCannon"
     assert review_a["dispatch_draft"]["description"] == "review-a 研判结论"
@@ -462,20 +463,20 @@ async def test_workbench_rows_carry_review_state_and_actions(workbench_db):
     )
 
     assert rows["review-b"]["status"] == "待归档" and rows["review-b"]["decision"] == "needs_evidence"
-    assert rows["review-dispatch"]["actions"] == {"dispatch": False, "feedback": True, "archive": True}
+    assert rows["review-dispatch"]["actions"] == {"dispatch": False, "archive": True}
     working = rows["working"]
     assert (working["status"], working["review_state"], working["stage"]) == ("待增量研判", "rerunning", "working")
-    assert working["actions"] == {"dispatch": True, "feedback": False, "archive": False}
+    assert working["actions"] == {"dispatch": True, "archive": False}
     failed = rows["failed"]
     assert (failed["status"], failed["event_status"], failed["stage"]) == ("增量研判失败", "待复核", "working")
-    assert failed["actions"] == {"dispatch": True, "feedback": True, "archive": False}
+    assert failed["actions"] == {"dispatch": True, "archive": False}
     archived = rows["archived"]
     assert (archived["status"], archived["archived"], archived["stage"]) == ("已归档", True, "done")
-    assert archived["actions"] == {"dispatch": False, "feedback": False, "archive": False}
+    assert archived["actions"] == {"dispatch": False, "archive": False}
     # 审核记录缺失的历史事件：照常列出，但按"没有审核记录"处理，不提供归档
     missing = rows["review-missing"]
     assert missing["review_id"] == "r-missing" and missing["review_status"] is None
-    assert missing["actions"] == {"dispatch": True, "feedback": True, "archive": False}
+    assert missing["actions"] == {"dispatch": True, "archive": False}
     assert missing["updated_at"] == "2026-12-09T08:30:00"
 
 

@@ -80,13 +80,13 @@ test('平台表格列宽：固定列的基准与下限都是放得下内容的�
   // 固定列：基准 = 下限 = 内容宽度 + 单元格内边距与列线，行宽不够时也不收（收了内容就被截）
   assert.deepEqual(platformCellStyle(site), { flex: `${130 + PLATFORM_CELL_CHROME} 1 0px`, minWidth: `${130 + PLATFORM_CELL_CHROME}px` })
   // 操作列同理：按钮被裁掉就点不到了
-  assert.deepEqual(platformCellStyle(actions), { flex: `${210 + PLATFORM_CELL_CHROME} 1 0px`, minWidth: `${210 + PLATFORM_CELL_CHROME}px` })
+  assert.deepEqual(platformCellStyle(actions), { flex: `${220 + PLATFORM_CELL_CHROME} 1 0px`, minWidth: `${220 + PLATFORM_CELL_CHROME}px` })
   // 弹性列（标题）：按默认基准参与分摊，行宽不够时收到下限为止
   assert.deepEqual(platformCellStyle(title), {
     flex: `${PLATFORM_FLEX_BASE + PLATFORM_CELL_CHROME} 1 0px`, minWidth: '160px'
   })
   // 弹性列也收到下限时的行宽：固定列下限 + 弹性列下限，比这还窄就整行横向滚动
-  assert.equal(platformRowMinWidth([site, title, actions]), 130 + 210 + 160 + 2 * PLATFORM_CELL_CHROME)
+  assert.equal(platformRowMinWidth([site, title, actions]), 130 + 220 + 160 + 2 * PLATFORM_CELL_CHROME)
   assert.equal(platformRowMinWidth([]), 0)
 })
 

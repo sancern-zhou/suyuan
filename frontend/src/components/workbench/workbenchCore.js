@@ -202,11 +202,13 @@ export function actionPayload(action, values) {
   return payload
 }
 
-// 队列操作列的宽度：按声明的操作按钮估宽（每个按钮 = 内边距与边框 18px + 每个字 12px，按钮间距 6px）。
-// 写死一个固定值时，四个按钮的操作列会被单元格裁掉。
+// 队列操作列的宽度：按声明的操作按钮估宽（每个按钮 = 内边距与边框 18px + 每个字 13px，按钮间距 6px）。
+// 每字按 13px 估：中文按钮实际渲染略宽于 12px/字，估小了列会被内容撑大、行宽分配失真
+// （2026-12-16 三按钮操作列实测渲染比 12px/字 的估宽大 3.4px）。写死一个固定值时，
+// 四个按钮的操作列会被单元格裁掉。
 export function actionsColumnWidth(actions) {
   return (Array.isArray(actions) ? actions : [])
-    .reduce((width, action) => width + 18 + 12 * String(action?.label || '').length, 0)
+    .reduce((width, action) => width + 18 + 13 * String(action?.label || '').length, 0)
     + 6 * Math.max(0, (Array.isArray(actions) ? actions.length : 0) - 1)
 }
 

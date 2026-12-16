@@ -112,15 +112,12 @@ test('fixed event detail exposes confirmation and archive controls', () => {
   assert.doesNotMatch(source, /ALMsummary/)
 })
 
-test('disposal area submits dispatch order, incremental feedback, and archive confirmation', () => {
+test('disposal area submits dispatch order and archive confirmation; event feedback has no manual entry', () => {
   assert.match(source, /dispatchJiangsuSmartEventOrder/)
-  assert.match(source, /submitJiangsuSmartEventFeedback/)
-  assert.match(source, /事件反馈/)
-  assert.match(source, /aria-label="事件反馈"/)
-  assert.match(source, /反馈将以增量对话提交给上一轮 AI 研判/)
-  assert.match(source, /handleFeedbackAttachments/)
+  // 事件反馈只由平台工单完结回流写入：研判中心不再提供人工反馈入口（按钮、弹窗与接口调用）
+  assert.doesNotMatch(source, /submitJiangsuSmartEventFeedback|openFeedbackDialog|handleFeedbackAttachments|submitFeedback/)
+  assert.doesNotMatch(source, /aria-label="事件反馈"/)
   assert.match(source, /submitDispatchOrder/)
-  assert.match(source, /submitFeedback/)
   assert.match(source, /aria-label="操作历史"/)
   assert.match(source, /operationActionLabel/)
   assert.match(source, /暂无处置记录/)

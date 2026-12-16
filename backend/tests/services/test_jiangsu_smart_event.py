@@ -952,9 +952,7 @@ async def test_dispatch_order_moves_event_to_dispatching_state(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_feedback_starts_incremental_round_and_replaces_conclusion(tmp_path, monkeypatch):
-    scheduled = CapturingScheduledTaskService()
-    monkeypatch.setattr("app.scheduled_tasks.get_scheduled_task_service", lambda: scheduled)
+async def test_platform_feedback_starts_incremental_round_and_replaces_conclusion(tmp_path):
     service = JiangsuSmartEventService(FakeAlarmTool(), data_root=tmp_path, evidence_fetcher=FakeEvidenceFetcher())
     await service.sync_alarm_events(
         start_time="2026-09-09T00:00:00+08:00", end_time="2026-09-09T23:59:59+08:00", dispatch_ai=False
@@ -962,25 +960,26 @@ async def test_feedback_starts_incremental_round_and_replaces_conclusion(tmp_pat
     first_card = service.list_tasks()[0]
     service.apply_task_execution("alarm:1", build_jiangsu_smart_event_task(), _finished_execution("第一轮结论。", execution_id="exec:1"))
 
-    result = await service.submit_feedback(
-        "alarm:1", feedback="现场确认喷淋作业，已停用并提交照片。", attachments=["现场照片.jpg"], actor={"user_id": "u1", "username": "operator"}
+    # 人工不再直接提交事件反馈：反馈由平台工单完结回流写入，同样排队一轮增量研判。
+    assert not hasattr(service, "submit_feedback")
+    event = service.record_platform_order_sync(
+        "alarm:1", work_order_code="FA2601", order_status="Finish",
+        feedback="现场确认喷淋作业，已停用并提交照片。", attachments=["现场照片.jpg"],
     )
 
-    event = result["event"]
     assert event["event_status"] == "已反馈"
     assert event["operation_records"][-1]["action"] == "event_feedback"
-    feedback_card = result["task"]
+    feedback_card = next(
+        task for task in service._load_store()["tasks"]
+        if task["event_id"] == "alarm:1" and task["task_type"] == "ai_judgment"
+        and (task.get("continuity") or {}).get("reason") == "feedback"
+    )
     # 反馈是增量对话：复用上一轮会话，标记反馈原因。
-    assert feedback_card["continuity"]["reason"] == "feedback"
     assert feedback_card["conversation_id"] == first_card["conversation_id"]
+    assert feedback_card["continuity"]["feedback"]["source"] == "platform_sync"
     assert feedback_card["continuity"]["feedback"]["attachments"] == ["现场照片.jpg"]
-    dispatched = scheduled.events[-1][0]
-    context = dispatched.payload["continuity_context"]
-    assert context["reason"] == "feedback"
-    assert "现场确认喷淋" in context["feedback"]["feedback"]
-    assert scheduled.force_retries[-1] is True
 
-    # 反馈增量研判完成后：上一轮结论进入历史，新结论替换，状态回到已反馈。
+    # 反馈增量研判完成后：上一轮结论进入历史，新结论替换，状态保持已反馈。
     service.apply_task_execution(
         "alarm:1", build_jiangsu_smart_event_task(),
         _finished_execution("反馈复核后的更新结论。", execution_id="exec:2"),

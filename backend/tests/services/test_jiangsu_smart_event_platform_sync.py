@@ -99,6 +99,31 @@ def test_record_platform_order_sync_progress_only_appends_operation(service):
     assert last["details"]["order_status"] == "Doing"
 
 
+def test_record_platform_order_sync_invalid_returns_event_to_review(service):
+    event = _seed_event(service)
+    service.dispatch_order(event["event_id"], title="派单")
+    service.record_platform_dispatch(event["event_id"], {"status": "synced", "work_order_code": "FA2601"})
+    event = service.record_platform_order_sync(
+        event["event_id"], work_order_code="FA2601", order_status="Invalid")
+    # 作废的工单不会再有完结反馈：事件回到待复核，可以重新派单或归档；工单号留在流转记录里。
+    assert event["event_status"] == "待复核"
+    last = event["operation_records"][-1]
+    assert last["action"] == "platform_order_sync"
+    assert "已作废" in last["summary"]
+    assert last["details"]["order_status"] == "Invalid"
+    assert event["platform_order_code"] == "FA2601"
+    assert not any(op["action"] == "event_feedback" for op in event["operation_records"])
+    again = service.dispatch_order(event["event_id"], title="重新派单")
+    assert again["event_status"] == "待反馈"
+    # 没有在办工单的事件收到作废回流：状态与记录都不变
+    untouched = _seed_event(service, event_id="evt-2", site="320382005")
+    before = list(untouched["operation_records"])
+    result = service.record_platform_order_sync(
+        untouched["event_id"], work_order_code="FA2602", order_status="Invalid")
+    assert result["event_status"] == "待复核"
+    assert [op["operation_id"] for op in result["operation_records"]] == [op["operation_id"] for op in before]
+
+
 def _patch_platform_helpers(monkeypatch, *, station=None, devices=None, order_code="FA2601",
                             fail_create=False, settings_enabled=True, create_result=True):
     from config.settings import settings

@@ -15,7 +15,7 @@ logger = structlog.get_logger()
 
 
 SMART_EVENT_DISPATCH_PREFIX = "/api/jiangsu/smart-events/"
-SMART_EVENT_PROXY_SUFFIXES = ("/ai-dispatch", "/feedback")
+SMART_EVENT_PROXY_SUFFIXES = ("/ai-dispatch",)
 SMART_EVENT_INTERNAL_PREFIX = "/internal/jiangsu/smart-events/"
 
 

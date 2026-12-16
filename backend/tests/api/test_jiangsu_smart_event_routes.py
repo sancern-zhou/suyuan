@@ -102,18 +102,19 @@ def test_smart_event_router_exposes_disposal_closure_routes():
 
     paths = {(route.path, tuple(sorted(route.methods or []))) for route in router.routes}
     assert ("/api/jiangsu/smart-events/{event_id}/dispatch-order", ("POST",)) in paths
-    assert ("/api/jiangsu/smart-events/{event_id}/feedback", ("POST",)) in paths
+    # 事件反馈不再由人工提交：平台工单完结时由回流抓取器自动写入并触发增量研判
+    assert ("/api/jiangsu/smart-events/{event_id}/feedback", ("POST",)) not in paths
 
 
-def test_smart_event_worker_router_exposes_feedback_internal_route():
+def test_smart_event_worker_router_exposes_dispatch_internal_route_only():
     from app.api.jiangsu_smart_event_worker_routes import router
 
     paths = {(route.path, tuple(sorted(route.methods or []))) for route in router.routes}
-    assert ("/internal/jiangsu/smart-events/{event_id}/feedback", ("POST",)) in paths
+    assert ("/internal/jiangsu/smart-events/{event_id}/feedback", ("POST",)) not in paths
     assert ("/internal/jiangsu/smart-events/{event_id}/ai-dispatch", ("POST",)) in paths
 
 
-def test_worker_proxy_covers_dispatch_and_feedback_suffixes():
+def test_worker_proxy_covers_dispatch_suffix_only():
     from app.core.jiangsu_smart_event_worker_proxy import (
         build_worker_jiangsu_smart_event_dispatch_url,
         should_proxy_jiangsu_smart_event_dispatch,
@@ -122,7 +123,7 @@ def test_worker_proxy_covers_dispatch_and_feedback_suffixes():
     assert should_proxy_jiangsu_smart_event_dispatch(
         "/api/jiangsu/smart-events/alarm:1/ai-dispatch", "POST", "web"
     )
-    assert should_proxy_jiangsu_smart_event_dispatch(
+    assert not should_proxy_jiangsu_smart_event_dispatch(
         "/api/jiangsu/smart-events/alarm:1/feedback", "POST", "web"
     )
     assert not should_proxy_jiangsu_smart_event_dispatch(
@@ -132,5 +133,5 @@ def test_worker_proxy_covers_dispatch_and_feedback_suffixes():
         "/api/jiangsu/smart-events/alarm:1/feedback", "POST", "worker"
     )
     assert build_worker_jiangsu_smart_event_dispatch_url(
-        "http://worker:8012", "/api/jiangsu/smart-events/alarm:1/feedback"
-    ) == "http://worker:8012/internal/jiangsu/smart-events/alarm:1/feedback"
+        "http://worker:8012", "/api/jiangsu/smart-events/alarm:1/ai-dispatch"
+    ) == "http://worker:8012/internal/jiangsu/smart-events/alarm:1/ai-dispatch"

@@ -2267,10 +2267,12 @@ class JiangsuSmartEventService:
         node_name: str = "", actor: dict[str, Any] | None = None,
         feedback: str | None = None, attachments: list[str] | None = None,
     ) -> dict[str, Any]:
-        """平台工单状态回流：处置节点推进记审计；工单完成转“已反馈”并排队增量研判。
+        """平台工单状态回流：处置节点推进记审计；工单完成转“已反馈”并排队增量研判，
+        工单作废回到“待复核”。
 
         ``Finish`` 优先记录平台详单解析出的现场反馈正文与附件名；无正文时保留
         通用完成提示。同一平台工单重复完成回流为幂等写入，不重复追加记录或排队。
+        ``Invalid`` 的工单不会再有完结反馈，事件回到“待复核”后可重新派单或归档。
         """
         status_text = str(order_status or "").strip()
         if status_text == "Finish":
@@ -2312,6 +2314,8 @@ class JiangsuSmartEventService:
                 "order_type": event.get("platform_order_type"),
             },
         )
+        if status_text == "Invalid" and event.get("event_status") == "待反馈":
+            event["event_status"] = "待复核"
         now = datetime.now().astimezone().isoformat()
         event["updated_at"] = now
         store["updated_at"] = now
@@ -2319,12 +2323,16 @@ class JiangsuSmartEventService:
         return event
 
     def _record_feedback(
-        self, event_id: str, *, feedback: str, attachments: list[str] | None = None,
-        actor: dict[str, Any] | None = None, source: str = "manual",
+        self, event_id: str, *, feedback: str, source: str, attachments: list[str] | None = None,
+        actor: dict[str, Any] | None = None,
         human_decision: dict[str, Any] | None = None,
         work_order_code: str | None = None,
     ) -> tuple[dict[str, Any], dict[str, Any] | None]:
-        """落盘一次反馈并排队增量研判卡；不在当前进程派发，Web/Worker 均可调用。"""
+        """落盘一次反馈并排队增量研判卡；不在当前进程派发，Web/Worker 均可调用。
+
+        反馈只来自平台工单完结回流（``platform_sync``）与审核退回（``review_reject``）；
+        人工不再直接提交事件反馈，核实结论写在归档的审核意见里。
+        """
         store = self._load_store(event_ids={event_id})
         event = self._stored_event(store, event_id)
         if event is None:
@@ -2340,7 +2348,7 @@ class JiangsuSmartEventService:
         summary_prefix = {
             "review_reject": "收到审核退回反馈",
             "platform_sync": "收到平台工单反馈",
-        }.get(source, "收到事件反馈")
+        }[source]
         details: dict[str, Any] = {"feedback": feedback_text, "attachments": attachment_names, "source": source}
         if work_order_code:
             details["work_order_code"] = work_order_code
@@ -2413,36 +2421,6 @@ class JiangsuSmartEventService:
         )
         return incremental_task
 
-    async def submit_feedback(
-        self, event_id: str, *, feedback: str, attachments: list[str] | None = None,
-        actor: dict[str, Any] | None = None, dispatch: bool = True,
-    ) -> dict[str, Any]:
-        """记录事件反馈，并以增量对话继续上一轮 AI 研判。
-
-        反馈是增量对话：反馈内容作为新增输入推送给上一轮研判会话，Agent
-        输出的更新结论会替换上一轮 ``ai_judgment``（旧结论进入
-        ``judgment_history``），完成后事件状态回到“已反馈”。
-        """
-        event, incremental_task = self._record_feedback(
-            event_id, feedback=feedback, attachments=attachments, actor=actor,
-        )
-        dispatches: list[dict[str, Any]] = []
-        if dispatch and incremental_task is not None:
-            dispatches = await self._dispatch_pending_tasks(
-                self._load_store(event_ids={event_id}), event_ids={event_id},
-                # Feedback is a deliberate continuation of the completed
-                # event round. Reopen the event claim so the scheduler does
-                # not mistake it for a duplicate initial judgment.
-                force_retry=True,
-            )
-        latest_store = self._load_store(event_ids={event_id})
-        latest_event = self._stored_event(latest_store, event_id) or event
-        latest_task = next(
-            (item for item in latest_store.get("tasks", []) if item.get("task_id") == (incremental_task or {}).get("task_id")),
-            incremental_task,
-        )
-        return {"event": latest_event, "task": latest_task, "dispatches": dispatches}
-
     def create_task(self, event_id: str, *, actor: dict[str, Any] | None = None) -> dict[str, Any]:
         store = self._load_store(event_ids={event_id})
         event = next((item for item in store.get("events", []) if item.get("event_id") == event_id), None)
@@ -2467,7 +2445,7 @@ class JiangsuSmartEventService:
         and the previous conclusion is superseded into judgment_history when
         the new round completes.  First-time judgments simply reuse their
         pending card.  Feedback rounds continue the conversation instead and
-        are created by ``submit_feedback``.
+        are created by ``_record_feedback``.
         """
         store = self._load_store(event_ids={event_id})
         event = self._stored_event(store, event_id)

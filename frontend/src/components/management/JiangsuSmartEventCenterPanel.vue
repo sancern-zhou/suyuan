@@ -270,7 +270,7 @@
                       <button v-if="!hasCompletedJudgment(selectedEvent) || selectedEvent?.pending_delta" type="button" class="disposal-button" :disabled="isAiBusy(String(selectedEvent?.event_id || ''))" @click="dispatchAiJudgment(selectedEvent)">
                         {{ isAiBusy(String(selectedEvent?.event_id || '')) ? '研判中…' : (judgment?.final_response ? 'AI 增量研判' : '执行 AI 研判') }}
                       </button>
-                      <p v-else class="judgment-done-note">AI 研判已完成，不再提供手动研判入口；后续合并新线索或提交事件反馈时会自动发起增量研判。</p>
+                      <p v-else class="judgment-done-note">AI 研判已完成，不再提供手动研判入口；后续合并新线索或平台工单完结回流时会自动发起增量研判。</p>
                     </div>
                     <div v-if="selectedEvent?.pending_delta" class="delta-note">本事件在上一轮研判后合并了 {{ (selectedEvent.pending_delta.clue_ids || []).length }} 条新线索，触发 AI 研判将进行增量研判。</div>
                     <div v-if="judgmentHistory.length" class="judgment-history">
@@ -288,7 +288,6 @@
                   <section v-else-if="section.key === 'disposal'" v-show="!selectedEvent.archived" class="special-panel confirmation" aria-label="处置操作">
                     <div class="disposal-actions">
                       <button type="button" class="disposal-button primary" :disabled="!['待复核', '已反馈'].includes(selectedEvent.event_status)" @click="openDispatchPage">派单处理</button>
-                      <button type="button" class="disposal-button" :disabled="!['待复核', '待反馈', '已反馈'].includes(selectedEvent.event_status)" @click="openFeedbackDialog">事件反馈</button>
                         <button v-if="!hosted" type="button" class="disposal-button" @click="reviewDialogVisible = true" :disabled="!selectedEvent.review_id">审核与归档</button>
                     </div>
                     <div class="operation-history-block" aria-label="操作历史">
@@ -440,19 +439,6 @@
           </div>
         </div>
       </div>
-      <div v-if="feedbackDialogVisible" class="archive-overlay" role="dialog" aria-modal="true" aria-label="事件反馈">
-        <div class="archive-dialog">
-          <header><strong>事件反馈</strong><button type="button" aria-label="关闭事件反馈窗口" @click="feedbackDialogVisible = false">×</button></header>
-          <p class="dialog-note">反馈将以增量对话提交给上一轮 AI 研判，研判结论会被更新替换。</p>
-          <label class="dispatch-description"><span>反馈信息</span><textarea v-model="feedbackText" rows="5" placeholder="请输入现场处理结果、核查结论或补充说明" /></label>
-          <label class="dispatch-attachment"><span>附件（仅记录附件名称）</span><input type="file" multiple @change="handleFeedbackAttachments" /></label>
-          <p v-if="feedbackAttachmentNames.length" class="attachment-names">已选择：{{ feedbackAttachmentNames.join('、') }}</p>
-          <div class="confirmation-actions">
-            <button type="button" class="primary-button" :disabled="confirmationBusy || !feedbackText.trim()" @click="submitFeedback">提交反馈</button>
-            <button type="button" class="secondary-button" @click="feedbackDialogVisible = false">取消</button>
-          </div>
-        </div>
-      </div>
       <div v-if="reviewDialogVisible && selectedEvent?.review_id" class="archive-overlay" role="dialog" aria-modal="true" aria-label="审核事项">
         <div class="archive-dialog" style="height:85vh;display:flex;flex-direction:column;width:min(1000px,95vw)">
           <button type="button" @click="reviewDialogVisible = false">关闭</button>
@@ -486,7 +472,6 @@ import {
   listJiangsuSmartEventTasks,
   listJiangsuSmartEvents,
   collectJiangsuSmartEventEvidence,
-  submitJiangsuSmartEventFeedback,
   dispatchJiangsuSmartEventAiJudgment,
   saveJiangsuSmartEventConfig,
 } from '@/services/jiangsuSmartEventsApi.js'
@@ -569,9 +554,6 @@ const evidenceFocus = ref('')
 const confirmationBusy = ref(false)
 const actionMessage = ref('')
 const dispatchDialogVisible = ref(false)
-const feedbackDialogVisible = ref(false)
-const feedbackText = ref('')
-const feedbackAttachmentNames = ref([])
 const dispatchOrder = ref({ orderType: 'InstrumentFault', urgencyType: 'Middle', issuedTypes: ['App'], assignee: '运维处置人员', title: '', description: '' })
 // 平台「运维告警工单」类型枚举，请求必须使用平台定义值；详情接口返回后覆盖。
 const platformOrderTypeOptions = ref([
@@ -1525,37 +1507,6 @@ const submitDispatchOrder = async () => {
     actionMessage.value = '派单已提交，事件进入待反馈'
   } catch (err) {
     actionMessage.value = err?.message || '派单提交失败'
-  } finally {
-    confirmationBusy.value = false
-  }
-}
-
-const openFeedbackDialog = () => {
-  actionMessage.value = ''
-  feedbackText.value = ''
-  feedbackAttachmentNames.value = []
-  feedbackDialogVisible.value = true
-}
-
-const handleFeedbackAttachments = event => {
-  feedbackAttachmentNames.value = [...(event?.target?.files || [])].map(file => file.name)
-}
-
-const submitFeedback = async () => {
-  if (!selectedEvent.value || confirmationBusy.value) return
-  confirmationBusy.value = true
-  actionMessage.value = ''
-  try {
-    const payload = await submitJiangsuSmartEventFeedback(
-      selectedEvent.value.event_id,
-      feedbackText.value.trim(),
-      feedbackAttachmentNames.value,
-    )
-    selectedEvent.value = payload.event || selectedEvent.value
-    feedbackDialogVisible.value = false
-    actionMessage.value = '反馈已提交，AI 增量研判结论将自动更新'
-  } catch (err) {
-    actionMessage.value = err?.message || '反馈提交失败'
   } finally {
     confirmationBusy.value = false
   }

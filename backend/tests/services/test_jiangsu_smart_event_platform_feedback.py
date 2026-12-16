@@ -91,12 +91,13 @@ def test_platform_finish_merges_new_metadata_when_feedback_text_matches(service)
     assert set(merged["attachments"]) == {"人工.jpg", "平台.jpg"}
 
 
-def test_platform_finish_merges_into_pending_manual_feedback_card(service):
+def test_platform_finish_merges_into_pending_reject_feedback_card(service):
     event = _seed_event(service)
     _dispatch(service, event["event_id"])
+    # 反馈来源只剩平台工单完结回流与审核退回；退回反馈的增量卡未执行时，平台完结反馈并入同一张卡。
     service._record_feedback(
-        event["event_id"], feedback="人工反馈：已到现场核查", attachments=["人工照片.jpg"],
-        actor={"user_id": "u1", "username": "op"})
+        event["event_id"], feedback="审核退回：请核对现场后重判", attachments=["人工照片.jpg"],
+        source="review_reject", actor={"user_id": "u1", "username": "op"})
     service.record_platform_order_sync(
         event["event_id"], work_order_code="AL2601", order_status="Finish", node_name="省中心审核",
         feedback="故障处理：更换采样泵", attachments=["平台照片.jpg"])
@@ -104,7 +105,7 @@ def test_platform_finish_merges_into_pending_manual_feedback_card(service):
              if task["event_id"] == event["event_id"] and task["task_type"] == "ai_judgment"]
     assert len(cards) == 1
     merged = cards[0]["continuity"]["feedback"]
-    assert "人工反馈：已到现场核查" in merged["feedback"]
+    assert "审核退回：请核对现场后重判" in merged["feedback"]
     assert "故障处理：更换采样泵" in merged["feedback"]
     assert set(merged["attachments"]) == {"人工照片.jpg", "平台照片.jpg"}
 
@@ -228,9 +229,10 @@ def test_platform_sync_fetcher_tracks_feedback_event_until_platform_finish(tmp_p
     service = JiangsuSmartEventService(data_root=tmp_path, evidence_fetcher=object())
     event = _seed_event(service)
     _dispatch(service, event["event_id"])
+    # 审核退回反馈会把事件置为「已反馈」，但平台工单仍可能在办：按平台工单号继续跟踪。
     service._record_feedback(
-        event["event_id"], feedback="人工反馈：已到现场核查", attachments=["人工照片.jpg"],
-        actor={"user_id": "u1", "username": "op"})
+        event["event_id"], feedback="审核退回：请核对现场后重判", attachments=["人工照片.jpg"],
+        source="review_reject", actor={"user_id": "u1", "username": "op"})
     stored = next(ev for ev in service._load_store()["events"] if ev["event_id"] == event["event_id"])
     assert stored["event_status"] == "已反馈"
 
@@ -246,11 +248,11 @@ def test_platform_sync_fetcher_tracks_feedback_event_until_platform_finish(tmp_p
     assert result["finished_events"] == 1
     stored = next(ev for ev in service._load_store()["events"] if ev["event_id"] == event["event_id"])
     feedback_records = [op for op in stored["operation_records"] if op["action"] == "event_feedback"]
-    assert [op["details"]["source"] for op in feedback_records] == ["manual", "platform_sync"]
+    assert [op["details"]["source"] for op in feedback_records] == ["review_reject", "platform_sync"]
     assert "更换采样泵" in feedback_records[-1]["details"]["feedback"]
     card = next(task for task in service._load_store()["tasks"]
                 if task["event_id"] == event["event_id"] and task["task_type"] == "ai_judgment")
-    assert "人工反馈：已到现场核查" in card["continuity"]["feedback"]["feedback"]
+    assert "审核退回：请核对现场后重判" in card["continuity"]["feedback"]["feedback"]
     assert "更换采样泵" in card["continuity"]["feedback"]["feedback"]
 
     calls = len(api.gets)
@@ -289,6 +291,33 @@ def test_platform_sync_fetcher_tracks_new_order_after_old_order_feedback(tmp_pat
     feedbacks = [op for op in stored["operation_records"]
                  if op["action"] == "event_feedback" and op["details"].get("source") == "platform_sync"]
     assert [op["details"]["work_order_code"] for op in feedbacks] == ["AL2601", "AL2602"]
+
+
+def test_platform_sync_fetcher_voided_order_returns_event_to_review_and_stops_tracking(tmp_path, monkeypatch):
+    from app.fetchers import jiangsu_smart_event_platform_sync as fetcher_module
+
+    service = JiangsuSmartEventService(data_root=tmp_path, evidence_fetcher=object())
+    event = _seed_event(service)
+    _dispatch(service, event["event_id"], "AL2601")
+    api = _wire_fetcher(
+        monkeypatch, tmp_path, service,
+        list_rows=[{"workingOrderCode": "AL2601", "orderStatus": "Invalid",
+                    "currentPoint": "step-2", "updateTime": "2026-12-05 12:00:00"}],
+    )
+    fetcher = fetcher_module.JiangsuSmartEventPlatformSyncFetcher()
+    result = asyncio.run(fetcher.fetch_and_store())
+    assert (result["synced_events"], result["finished_events"], result["failed_queries"]) == (1, 0, 0)
+    stored = next(ev for ev in service._load_store()["events"] if ev["event_id"] == event["event_id"])
+    # 平台工单作废：事件回到待复核（可重新派单或归档），不写反馈、不排增量研判
+    assert stored["event_status"] == "待复核"
+    assert stored["platform_order_code"] == "AL2601"
+    assert stored["operation_records"][-1]["summary"] == "平台工单已作废"
+    assert not [task for task in service._load_store()["tasks"] if task.get("task_type") == "ai_judgment"]
+    # 作废的工单不会再有完结反馈：下一轮不再查询平台
+    calls = len(api.gets)
+    again = asyncio.run(fetcher.fetch_and_store())
+    assert again["status"] == "empty"
+    assert len(api.gets) == calls
 
 
 @pytest.mark.parametrize("order_type", ["Fault", "InstrumentFault"])

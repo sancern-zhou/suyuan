@@ -91,7 +91,7 @@ const reviewOf = {
 const itemOf = overrides => ({
   kind: 'smart_event', subjectId: 'EVT-2', reviewId: 'review_EVT-2', title: '靖江站疑似仪器故障',
   site: '靖江监测站', stage: 'review', decision: 'approve',
-  row: { status: '待复核', review_version: 2, updated_at: '2026-12-04T11:00:00', actions: { dispatch: true, feedback: true, archive: true } },
+  row: { status: '待复核', review_version: 2, updated_at: '2026-12-04T11:00:00', actions: { dispatch: true, archive: true } },
   ...overrides,
 })
 
@@ -191,7 +191,7 @@ test('已派单事件：左栏显示平台工单信息与流转记录，不再�
   }
   await mountDetail(page, {
     event: dispatched,
-    item: itemOf({ row: { status: '待反馈', review_version: 2, updated_at: '2026-12-04T12:00:00', actions: { dispatch: false, feedback: true, archive: true } } }),
+    item: itemOf({ row: { status: '待反馈', review_version: 2, updated_at: '2026-12-04T12:00:00', actions: { dispatch: false, archive: true } } }),
   })
   const pane = page.getByRole('complementary', { name: '事件档案' })
   await expect(pane).not.toContainText('待派发工单')

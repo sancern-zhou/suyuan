@@ -2,7 +2,8 @@
 
 智能事件人工派单后在平台创建真实工单（platform_order_code）；本抓取器周期性
 回查这些工单的节点状态，把处置进展回写到事件审计，工单完成后事件转“已反馈”
-并自动排队一次增量 AI 研判，形成 派单 → 平台处置 → 反馈复盘 的闭环。
+并自动排队一次增量 AI 研判，形成 派单 → 平台处置 → 反馈复盘 的闭环；
+工单作废时事件回到“待复核”，由人工重新派单或归档。
 """
 
 from __future__ import annotations
@@ -70,14 +71,13 @@ class JiangsuSmartEventPlatformSyncFetcher(DataFetcher):
 
         service = JiangsuSmartEventService()
         store = await service.aload_store()
-        # 人工事件反馈会把事件置为「已反馈」，但平台工单仍可能在办；按平台工单号跟踪
-        # 直到写入一次平台完结反馈，归档或已回流的事件不再查询。
+        # 按平台工单号跟踪直到写入一次平台完结反馈或工单作废；归档、已回流、已作废的事件不再查询。
         tracked = []
         for event in store.get("events", []):
             if not isinstance(event, dict) or event.get("archived") or event.get("event_status") == "已归档":
                 continue
             code = str(event.get("platform_order_code") or "").strip()
-            if not code or self._has_platform_feedback(event, code):
+            if not code or self._has_platform_feedback(event, code) or self._has_voided_order(event, code):
                 continue
             tracked.append((str(event.get("event_id") or ""), code,
                             str(event.get("platform_order_type") or "").strip() or "Fault"))
@@ -193,6 +193,21 @@ class JiangsuSmartEventPlatformSyncFetcher(DataFetcher):
             details = record.get("details") if isinstance(record.get("details"), dict) else {}
             recorded_code = str(details.get("work_order_code") or "").strip().casefold()
             if details.get("source") == "platform_sync" and recorded_code == code:
+                return True
+        return False
+
+    @staticmethod
+    def _has_voided_order(event: dict[str, Any], work_order_code: str) -> bool:
+        """该平台工单已回流过「作废」：不会再有完结反馈（事件已回到待复核），不再跟踪。"""
+        code = str(work_order_code or "").strip().casefold()
+        if not code:
+            return False
+        for record in reversed(event.get("operation_records") or []):
+            if not isinstance(record, dict) or record.get("action") != "platform_order_sync":
+                continue
+            details = record.get("details") if isinstance(record.get("details"), dict) else {}
+            recorded_code = str(details.get("work_order_code") or "").strip().casefold()
+            if details.get("order_status") == "Invalid" and recorded_code == code:
                 return True
         return False
 

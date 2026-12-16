@@ -82,7 +82,8 @@ export function useTimelineCollaboration(timeline, wb = inject(WORKBENCH_CONTEXT
   const action = computed(() => {
     const item = wb.currentItem
     if (!live.value || !item?.reviewId || stale.value) return ''
-    if (item.row?.actions?.feedback) return '事件反馈'
+    // 事件没有人工反馈入口：AI 草稿由人带进归档的「审核意见」，提交即归档。
+    if (item.row?.actions?.archive) return '归档意见'
     if (item.review?.review_state === 'awaiting_review' && item.review.review_version) return '不通过原因'
     return ''
   })

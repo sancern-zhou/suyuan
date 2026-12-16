@@ -94,14 +94,6 @@ export async function dispatchJiangsuSmartEventOrder(eventId, order) {
   }))
 }
 
-export async function submitJiangsuSmartEventFeedback(eventId, feedback, attachments = []) {
-  return parse(await authFetch(`${BASE}/${encodeURIComponent(eventId)}/feedback`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ feedback, attachments }),
-  }))
-}
-
 export async function recordJiangsuSmartEventOperation(eventId, operation) {
   return parse(await authFetch(`${BASE}/${encodeURIComponent(eventId)}/operations`, {
     method: 'POST',
