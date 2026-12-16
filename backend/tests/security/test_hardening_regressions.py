@@ -222,6 +222,31 @@ def test_protected_write_paths_are_flagged():
     )
 
 
+def test_only_resident_memory_md_is_writable_in_memory_dir():
+    """常驻层 MEMORY.md 走 edit_file 维护；事实层与其他记忆资产仍受保护。
+
+    AGENTS.md 约定会话内维护常驻层走 edit_file、事实层走记忆三件套。此前整条
+    规则把 memory/ 全目录保护，导致 memory/query/MEMORY.md 写入被判路径非法
+    （2026-12-16 实测 5 次），模型只能改用事实工具兜底。
+    """
+    from app.utils.path_config import get_memory_dir
+
+    memory_dir = get_memory_dir()
+    assert not is_agent_protected_write_path(memory_dir / "query" / "MEMORY.md")
+    # 用户隔离模式：memory/<mode>/<user>/MEMORY.md 同样放行
+    assert not is_agent_protected_write_path(
+        memory_dir / "assistant" / "web_abc123" / "MEMORY.md"
+    )
+
+    # 事实层、其他记忆资产与任意深层路径仍受保护
+    assert is_agent_protected_write_path(memory_dir / "query" / "facts" / "a.json")
+    assert is_agent_protected_write_path(memory_dir / "query" / "notes.md")
+    assert is_agent_protected_write_path(memory_dir / "query" / "facts" / "MEMORY.md")
+    assert is_agent_protected_write_path(
+        memory_dir / "query" / "user" / "deep" / "MEMORY.md"
+    )
+
+
 # ---------- scheduled task endpoints enforce ownership ----------
 
 

@@ -45,6 +45,27 @@ def _canonical_agent_path(path: str) -> str:
         return str(path or "")
 
 
+def _resources_are_unpublishable(observation: Dict[str, Any]) -> bool:
+    """本次发布失败是否属于"该目标按设计就不发布"（技能目录）。
+
+    技能目录（``projects/<id>/skills``、``docs/skills``）是 Agent 文件工具明确
+    放行写入的用户资产，但不在会话资源的可发布范围内（发布器只接受数据注册表、
+    上传目录与临时目录）。写入成功 + 不可发布是预期组合，不应把整次调用判失败；
+    路径写错、越权等真实错误仍按失败上报。
+    """
+    from app.utils.path_config import agent_skill_write_root
+
+    resources = observation.get("resources")
+    if not isinstance(resources, list) or not resources:
+        return False
+    for item in resources:
+        locator = item.get("locator") if isinstance(item, dict) else None
+        path = locator.get("path") if isinstance(locator, dict) else None
+        if not path or agent_skill_write_root(path) is None:
+            return False
+    return True
+
+
 def _match_result_shape(
     result_shapes: Dict[str, Any],
     file_path: str,
@@ -560,12 +581,25 @@ class ToolExecutor:
                 observation["resource_tracking"] = tracking
                 if tracking.get("error"):
                     original_summary = str(observation.get("summary") or "工具执行完成")
-                    observation.update(
-                        status="failed",
-                        success=False,
-                        error="resource_persistence_failed",
-                        summary=f"{original_summary}，但资源发布失败，结果未交付到文件面板",
-                    )
+                    if _resources_are_unpublishable(observation):
+                        # 技能目录等按设计不可发布的写入目标：文件已按工具语义写成功，
+                        # 仅"文件面板交付"这一步不适用。整次调用改判 failed 会让模型
+                        # 以为写入失败并重试整篇内容（2026-12-14 实测 4 次），因此只降级
+                        # 为提示，success 保持工具自身的判定。
+                        observation["resource_tracking"] = {
+                            **tracking,
+                            "notice": "该写入目标不发布为会话文件面板资源",
+                        }
+                        observation["summary"] = (
+                            f"{original_summary}（写入目标不发布为会话资源，无文件面板条目）"
+                        )
+                    else:
+                        observation.update(
+                            status="failed",
+                            success=False,
+                            error="resource_persistence_failed",
+                            summary=f"{original_summary}，但资源发布失败，结果未交付到文件面板",
+                        )
 
             self._append_chart_markers(observation)
 

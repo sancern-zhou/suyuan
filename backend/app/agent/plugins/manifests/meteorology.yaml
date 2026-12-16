@@ -9,5 +9,10 @@ default_enabled: true
 tools:
   resident: [get_current_weather]
   deferred: [get_weather_data, get_weather_forecast, get_observed_meteorology, get_platform_weather_image, meteorological_trajectory_analysis]
+# NOAA HYSPLIT 轨迹分析全流程是 6 步串行 HTTP + 最长 120s 轮询等待，单请求
+# 超时 180s、重试 3 次，客户端自身预算就超过默认 120s。2026-12-16 生产轨迹
+# 实测：成功的调用最长 323s，6/12 次调用被默认超时精确掐断。放宽到上限 600s。
+tools_timeout:
+  meteorological_trajectory_analysis: 600
 requires: []
 skills: []
