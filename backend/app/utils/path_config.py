@@ -91,11 +91,34 @@ def is_chart_snapshot_path(path: str | Path) -> bool:
     return Path(path).expanduser().resolve().is_relative_to(get_chart_snapshots_dir().resolve())
 
 
+def _is_memory_md_path(path: Path) -> bool:
+    """``memory/<mode>/MEMORY.md`` 与 ``memory/<mode>/<user>/MEMORY.md`` 才是常驻层文件。
+
+    用户隔离模式（assistant、enforcement_exam）多一层用户目录。事实层目录
+    （``facts``）下的任何文件都不放行——事实条目必须经记忆工具写入，带校验与
+    文件锁；即便文件名恰好是 MEMORY.md 也不能绕过。
+    """
+    memory_root = get_memory_dir().resolve()
+    try:
+        relative = path.resolve().relative_to(memory_root)
+    except ValueError:
+        return False
+    parts = relative.parts
+    directories = parts[:-1]
+    if not 1 <= len(directories) <= 2:
+        return False
+    return not any(part.casefold() == "facts" for part in directories)
+
+
 def is_agent_protected_write_path(path: str | Path) -> bool:
     """Source/config/deploy areas that agent file tools must never modify."""
     if is_agent_sensitive_path(path) or is_chart_snapshot_path(path):
         return True
     resolved = Path(path).expanduser().resolve()
+    # 常驻层 MEMORY.md 按约定由会话 Agent 用 edit_file 维护（事实层才走记忆工具），
+    # 因此它是 memory 目录下唯一的文件放行项；其余记忆资产仍是保护范围。
+    if resolved.name == "MEMORY.md" and _is_memory_md_path(resolved):
+        return False
     protected_roots = [
         BACKEND_ROOT / "app",
         BACKEND_ROOT / "config",
