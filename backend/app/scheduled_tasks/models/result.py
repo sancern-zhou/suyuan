@@ -36,4 +36,7 @@ class TaskResult(BaseModel):
     trigger_type: str = Field(default="scheduled")
     event_id: Optional[str] = None
     event_type: Optional[str] = None
+    # 工具产出的可聚合指标，按工具名分组（{tool_name: {指标名: 标量}}）。
+    # 结论与 findings 是给人读的摘要，跨执行求和/计数只能用这里的数。
+    metrics: Dict[str, Any] = Field(default_factory=dict)
     extra: Dict[str, Any] = Field(default_factory=dict)

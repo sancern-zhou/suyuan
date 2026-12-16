@@ -43,6 +43,8 @@ class ScheduledTaskResultDB(Base):
     event_type = Column(String(120), nullable=True)
 
     extra = Column(JSON, nullable=False, default=dict)
+    # {tool_name: {指标名: 标量}}；由工具在返回体顶层声明 metrics，落库时确定性收集
+    metrics = Column(JSON, nullable=False, default=dict)
     created_at = Column(DateTime, nullable=False)
     updated_at = Column(DateTime, nullable=False)
 
