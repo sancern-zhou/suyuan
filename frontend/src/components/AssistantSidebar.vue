@@ -123,50 +123,6 @@
             <p class="module-title">知识管理</p>
           </div>
         </button>
-        <div
-          v-if="projectConfig.project === 'jiangsu-ops'"
-          ref="quickEntryRef"
-          class="quick-entry"
-          :class="{ open: quickEntryOpen }"
-          @mouseenter="openQuickEntry"
-          @mouseleave="scheduleQuickEntryClose"
-        >
-          <button
-            class="module-card"
-            :class="{ active: quickEntryActive }"
-            type="button"
-            aria-haspopup="menu"
-            :aria-expanded="quickEntryOpen"
-            @click="toggleQuickEntry"
-            @focus="openQuickEntry"
-            :title="isCollapsed ? '快捷入口' : ''"
-          >
-            <span class="module-icon" v-html="getModuleIcon('quick-entry')"></span>
-            <div v-if="!isCollapsed" class="module-info">
-              <p class="module-title">快捷入口</p>
-            </div>
-            <span v-if="!isCollapsed" class="quick-entry-caret" aria-hidden="true"></span>
-          </button>
-          <div
-            v-if="quickEntryOpen"
-            class="quick-entry-flyout"
-            role="menu"
-            aria-label="运维快捷入口"
-          >
-            <button
-              v-for="entry in quickEntries"
-              :key="entry.id"
-              class="quick-entry-item"
-              :class="{ active: isActive(entry.id) }"
-              type="button"
-              role="menuitem"
-              @click="handleQuickEntrySelect(entry.id)"
-            >
-              <span class="module-icon" v-html="getModuleIcon(entry.icon)"></span>
-              <span class="quick-entry-label">{{ entry.name }}</span>
-            </button>
-          </div>
-        </div>
         <button
           v-if="showSharedConversations"
           class="module-card"
@@ -452,7 +408,6 @@ const toggleSettingsMenu = () => {
 watch(() => props.collapsed, (newValue) => {
   isCollapsed.value = newValue
   closeSettingsMenu()
-  closeQuickEntry()
 })
 
 const userDisplayName = computed(() => {
@@ -599,62 +554,11 @@ const conversationListEmptyText = computed(() => ({
 
 const platformEntryLabel = computed(() => '智能体平台')
 
-// 运维管理类智能体模式统一收纳到“快捷入口”，悬停时在右侧展开。
-// 收起带 300ms 宽限期：从按钮斜向滑向列表时会短暂离开悬停区域，不立即收起。
-const quickEntryRef = ref(null)
-const quickEntryOpen = ref(false)
-const QUICK_ENTRY_CLOSE_DELAY_MS = 300
-let quickEntryCloseTimer = null
-const cancelQuickEntryClose = () => {
-  if (quickEntryCloseTimer !== null) {
-    window.clearTimeout(quickEntryCloseTimer)
-    quickEntryCloseTimer = null
-  }
-}
-const openQuickEntry = () => {
-  cancelQuickEntryClose()
-  quickEntryOpen.value = true
-}
-const closeQuickEntry = () => {
-  cancelQuickEntryClose()
-  quickEntryOpen.value = false
-}
-const scheduleQuickEntryClose = () => {
-  cancelQuickEntryClose()
-  quickEntryCloseTimer = window.setTimeout(() => {
-    quickEntryCloseTimer = null
-    quickEntryOpen.value = false
-  }, QUICK_ENTRY_CLOSE_DELAY_MS)
-}
-const toggleQuickEntry = () => { quickEntryOpen.value = !quickEntryOpen.value }
 // 问数入口绑定当前项目实际启用的问数模式：江苏使用 jiangsu_query，
 // 其他项目回退到共享的 query 模式，避免江苏误入 main 的问数生图智能体。
 const queryDashboardMode = computed(() => (
   projectConfig.agentModeIds.includes('jiangsu_query') ? 'jiangsu_query' : 'query'
 ))
-
-// 排序与“智能体平台”一致：问数（监测分析）在前，其余按平台运维管理场景卡片顺序。
-// 名称取模式配置 shortName（与平台卡片、聊天模式切换共用同一来源），统一为 6 字命名。
-const QUICK_ENTRY_DEFS = Object.freeze([
-  { id: 'query-dashboard', fallbackName: '运维问数生图', icon: 'query-dashboard' },
-  { id: 'work-order-review', modeId: 'ops', fallbackName: '智能工单审核', icon: 'work-order-review' },
-  { id: 'smart-inspection', modeId: 'smart_inspection', fallbackName: '站点智能巡检', icon: 'smart-inspection' },
-  { id: 'operations-analysis', modeId: 'operations_analysis', fallbackName: '运维分析报告', icon: 'operations-analysis' },
-  { id: 'device-control', modeId: 'device_control', fallbackName: '智能设备反控', icon: 'device-control' },
-  { id: 'station-fault-diagnosis', modeId: 'station_fault_diagnosis', fallbackName: '站点故障诊断', icon: 'station-fault-diagnosis' },
-  { id: 'smart-event-external', modeId: 'smart_event_external', fallbackName: '外界环境识别', icon: 'smart-event-external' },
-  { id: 'smart-event-instrument', modeId: 'smart_event_instrument', fallbackName: '仪器故障识别', icon: 'smart-event-instrument' }
-])
-const quickEntries = computed(() => QUICK_ENTRY_DEFS.map((def) => {
-  const modeId = def.modeId || queryDashboardMode.value
-  const mode = getAgentMode(modeId, projectConfig.agentModeOverrides)
-  return { id: def.id, icon: def.icon, name: mode?.shortName || mode?.name || def.fallbackName }
-}))
-const quickEntryActive = computed(() => quickEntries.value.some(entry => isActive(entry.id)))
-const handleQuickEntrySelect = (moduleId) => {
-  closeQuickEntry()
-  handleModuleSelect(moduleId)
-}
 
 const queryDashboardModule = computed(() => {
   if (queryDashboardMode.value === 'query') {
@@ -1008,62 +912,6 @@ const moduleIcons = {
       <path d="m19 4 2 2" />
     </svg>
   `,
-  'smart-inspection': `
-    <svg viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M5 4.5h14v15H5z" />
-      <path d="M8 8h5M8 11.5h8M8 15h5" />
-      <path d="m14.5 17.5 1.7 1.7 3.3-3.7" />
-    </svg>
-  `,
-  'operations-analysis': `
-    <svg viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M5 19.5V7.5l7-4 7 4v12" />
-      <path d="M10 19.5v-4h4v4" />
-      <path d="M3.5 5.5c3 0 3 4 6 4s3-4 6-4 3 4 5 4" />
-    </svg>
-  `,
-  'device-control': `
-    <svg viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M4.5 8.5h15v10h-15z" />
-      <path d="M8 8.5V5h8v3.5" />
-      <path d="M8 13.5h.01M12 13.5h.01M16 13.5h.01" />
-      <path d="M12 18.5v2M9 20.5h6" />
-    </svg>
-  `,
-  'station-fault-diagnosis': `
-    <svg viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M4.5 5.5h15v13h-15z" />
-      <path d="M8 9.5h8M8 13h4" />
-      <path d="M17.5 16.5a3 3 0 1 0 0 6 3 3 0 0 0 0-6Zm2.1 5.1 1.9 1.9" />
-    </svg>
-  `,
-  'quick-entry': `
-    <svg viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M4.5 5.5h6v6h-6z" />
-      <path d="M13.5 5.5h6v6h-6z" />
-      <path d="M4.5 12.5h6v6h-6z" />
-      <path d="M13.5 12.5h6v6h-6z" />
-    </svg>
-  `,
-  'smart-event-external': `
-    <svg viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M4 5h16v14H4z" />
-      <path d="M6 15c2-5 4-5 6 0s4 5 6 0" />
-    </svg>
-  `,
-  'smart-event-instrument': `
-    <svg viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M4 5h16v14H4z" />
-      <path d="M12 7v10M8 11h8M9 17h6" />
-    </svg>
-  `,
-  'work-order-review': `
-    <svg viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M6 4.5h12v15H6z" />
-      <path d="M9 4.5V3h6v1.5" />
-      <path d="M9 10h6M9 13.5h6M9 17h3" />
-    </svg>
-  `,
   'social-platform': `
     <svg viewBox="0 0 24 24" aria-hidden="true">
       <path d="M7 9.5a4 4 0 1 1 8 0v3a4 4 0 0 1-8 0v-3Z" />
@@ -1137,15 +985,11 @@ const handleDocumentPointerDown = (event) => {
   if (settingsMenuOpen.value && !settingsFooterRef.value?.contains(event.target)) {
     closeSettingsMenu()
   }
-  if (quickEntryOpen.value && !quickEntryRef.value?.contains(event.target)) {
-    closeQuickEntry()
-  }
 }
 
 const handleDocumentKeydown = (event) => {
   if (event.key === 'Escape') {
     closeSettingsMenu()
-    closeQuickEntry()
     qrcodeDialogOpen.value = false
   }
 }
@@ -1460,92 +1304,6 @@ onUnmounted(() => {
   font-size: 12px;
   color: var(--text-3);
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Helvetica Neue', Arial, sans-serif;
-}
-
-.quick-entry {
-  position: relative;
-
-  // button 元素默认按内容收缩（不像其它条目作为 flex 子项被拉伸），显式撑满与其它入口对齐
-  > .module-card {
-    width: 100%;
-  }
-
-  &.open > .module-card {
-    background: var(--sidebar-hover);
-    color: var(--color-primary);
-  }
-}
-
-.quick-entry-caret {
-  width: 7px;
-  height: 7px;
-  flex: 0 0 auto;
-  margin-left: auto;
-  border-right: 1.6px solid currentColor;
-  border-bottom: 1.6px solid currentColor;
-  transform: rotate(-45deg);
-  opacity: 0.65;
-}
-
-.quick-entry-flyout {
-  position: absolute;
-  top: 0;
-  left: calc(100% - 6px);
-  z-index: 200;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 184px;
-  padding: 6px;
-  border: 1px solid #e0e7f0;
-  border-radius: 10px;
-  background: var(--bg-container);
-  box-shadow: 0 12px 30px rgba(31, 42, 68, 0.14);
-
-  // 触发按钮与弹出层之间的接缝桥：斜向滑动经过缝隙时不脱离悬停区域
-  &::before {
-    content: '';
-    position: absolute;
-    top: 0;
-    left: -12px;
-    width: 12px;
-    height: 100%;
-  }
-}
-
-.quick-entry-item {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-  min-height: 36px;
-  padding: 7px 9px;
-  border: none;
-  border-radius: 7px;
-  color: var(--text-2);
-  background: transparent;
-  cursor: pointer;
-  font: inherit;
-  font-size: 14px;
-  text-align: left;
-
-  &:hover,
-  &:focus-visible {
-    color: var(--color-primary);
-    background: var(--sidebar-hover);
-    outline: none;
-  }
-
-  &.active {
-    color: var(--color-primary);
-    background: var(--color-primary-bg);
-  }
-}
-
-.quick-entry-label {
-  flex: 1;
-  min-width: 0;
-  white-space: nowrap;
 }
 
 .user-settings-footer {

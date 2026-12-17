@@ -27,7 +27,7 @@ test('sidebar exposes project-configured agent mode entries that switch the chat
   assert.match(sidebar, /expert: \{ action: 'expert-analysis', title: '专家分析'/)
   assert.match(sidebar, /projectConfig\.sidebarAgentModes/)
   assert.match(sidebar, /sidebarAgentModeEntries/)
-  assert.match(sidebar, /@click="handleQuickEntrySelect\(entry\.id\)"/)
+  assert.doesNotMatch(sidebar, /quick-entry-flyout|handleQuickEntrySelect/)
   assert.match(sidebar, /import \{[^}]*getAgentMode[^}]*\} from '@\/config\/agentModes\.js'/)
   assert.match(sidebar, /id: 'query-dashboard',[\s\S]*name: '智能问数'/)
   assert.match(sidebar, /queryDashboardMode[\s\S]*'jiangsu_query'[\s\S]*'query'/)
