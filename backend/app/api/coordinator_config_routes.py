@@ -7,7 +7,8 @@ Two surfaces are served from the same table:
   manifest's ``frontend.coordinator.quick_prompts`` when empty.
 - ``input``: per-agent-mode recommended questions above the chat input box.
   The full ``prompt`` text is displayed as the clickable question and is sent
-  directly on click; ``label`` is the admin-side identifier. Read with
+  directly on click; ``label`` is an internal unique identifier auto-derived
+  from the prompt by the admin UI. Read with
   ``?surface=input``; seeded from ``INPUT_QUICK_PROMPT_DEFAULTS`` (mirroring
   the lists that used to be hardcoded in ``InputBox.vue``) when empty.
 
