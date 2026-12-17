@@ -48,6 +48,7 @@ OFFICE_TOOL_NAMES = [
     "list_directory",
     "search_files",
     "read_file",
+    "read_data",
     "write_file",
     "edit_file",
     "grep",
@@ -75,6 +76,7 @@ PPT_TOOL_NAMES = [
     "validate_pptx",
     # 文件读取与代码迭代
     "read_file",
+    "read_data",
     "write_file",
     "edit_file",
     "grep",
@@ -127,6 +129,7 @@ EXPERT_TOOL_NAMES = [
     "execute_python",
     # 文件操作
     "read_file",
+    "read_data",
     "write_file",
     "edit_file",
     "grep",
@@ -141,6 +144,7 @@ EXPERT_METEOROLOGY_TOOL_NAMES = [
     "publish_session_file",
     # 上游产物复用与中间产物落地
     "read_file",
+    "read_data",
     "write_file",
     # 长期记忆维护（MEMORY.md）
     "edit_file",
@@ -166,6 +170,7 @@ EXPERT_ANALYSIS_TOOL_NAMES = [
     "publish_session_file",
     # 上游产物复用与中间产物落地
     "read_file",
+    "read_data",
     "write_file",
     # 长期记忆维护（MEMORY.md）
     "edit_file",
@@ -188,6 +193,7 @@ QUERY_TOOL_NAMES = [
     # === 源码查看工具 ===
     "grep",
     "read_file",
+    "read_data",
     "write_file",
     "edit_file",
     "list_directory",
@@ -303,6 +309,7 @@ EXPERT_COMPONENT_TOOL_NAMES = [
     "publish_session_file",
     # 上游产物复用与中间产物落地
     "read_file",
+    "read_data",
     "write_file",
     # 长期记忆维护（MEMORY.md）
     "edit_file",
@@ -362,6 +369,7 @@ KNOWLEDGE_TOOL_NAMES = [
     "knowledge_graph_query",
     "read_session_resource",
     "read_file",
+    "read_data",
     "list_directory",
     "search_files",
     "grep",
@@ -378,6 +386,7 @@ REPORT_TOOL_NAMES = [
     "publish_session_file",
     # 读取参考资料、报告草稿与记忆；编辑交付物与记忆，数据查询由 DAG 子节点完成
     "read_file",
+    "read_data",
     "write_file",
     "edit_file",
     "grep",
@@ -398,6 +407,7 @@ BOARD_TOOL_NAMES = [
     "list_session_resources",
     "publish_session_file",
     "read_file",
+    "read_data",
     "edit_file",
     "create_drawio_board",
     "render_drawio_board_candidate",
@@ -412,6 +422,7 @@ OPS_TOOL_NAMES = [
     "list_skills",
     "view_skill",
     "read_file",
+    "read_data",
     # 工单查询
     "ops_audit_fetch_dataset",
     "ops_audit_run_rules",
@@ -444,6 +455,7 @@ GRAPH_TOOL_NAMES = [
     "knowledge_graph_query",
     "knowledge_graph_build",
     "read_file",
+    "read_data",
     "edit_file",
     "grep",
     "list_directory",
@@ -463,6 +475,7 @@ ASSISTANT_TOOL_NAMES = [
     "publish_session_file",
     "read_session_resource",
     "read_file",
+    "read_data",
     "edit_file",
     "list_skills",
     "view_skill",
@@ -562,6 +575,7 @@ DELIBERATION_REVIEWER_TOOL_NAMES = [
     "list_session_resources",
     "publish_session_file",
     "read_file",
+    "read_data",
     "write_file",
     "edit_file",
     "grep",

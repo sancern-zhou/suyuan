@@ -315,17 +315,15 @@ def test_bounded_workbench_view():
             routes.WorkItemContext(**_work_item(), view={**view, **invalid})
 
 
-def test_admin_workbench_binding_and_session_isolation():
+def test_workbench_binding_validates_item_for_all_users():
     bindings = {"review": SimpleNamespace(workbench_id="smart-event", kind="smart_event")}
     admin = SimpleNamespace(is_admin=True)
     routes._check_workbench_request(_request("review"), admin, bindings)
+    routes._check_workbench_request(_request("review"), USER, bindings)
     routes._check_workbench_request(_request("assistant", work_item=None), USER, bindings)
-    with pytest.raises(routes.HTTPException) as denied:
-        routes._check_workbench_request(_request("review"), USER, bindings)
-    assert denied.value.status_code == 403
     for item in (None, dict(_work_item(), kind="order"), dict(_work_item(), workbench_id="other")):
         with pytest.raises(routes.HTTPException) as mismatch:
-            routes._check_workbench_request(_request("review", work_item=item), admin, bindings)
+            routes._check_workbench_request(_request("review", work_item=item), USER, bindings)
         assert mismatch.value.status_code == 400
     routes._check_workbench_session("review", {"mode": "review"}, bindings)
     for old, new in (("custom", "review"), ("review", "assistant"), ("order", "review")):
