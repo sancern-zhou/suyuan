@@ -32,9 +32,10 @@ def test_station_and_city_query_modes_split_by_table_level():
     progress = {}
 
     assert station is not None and city is not None
-    # 站点模式：采集库 SQL + 乡镇站目录解析/中台链路（成对配置）+ 5 分钟工具
+    # 站点模式：中台国控站表 SQL（execute_sql_query）+ 采集库目录/乡镇链路 + 5 分钟工具
     assert allowed_tools(station, progress) == {
         "execute_crawler_sql_query",
+        "execute_sql_query",
         "xuchang_station_catalog",
         "query_airdata_platform",
         "get_5min_data",
@@ -44,8 +45,9 @@ def test_station_and_city_query_modes_split_by_table_level():
 
     station_acquire = current_phase(station, progress).description
     city_acquire = current_phase(city, progress).description
-    # 表契约直接注入 acquire 阶段说明，避免模型猜字段
-    assert "StationHour" in station_acquire and "StationDay" in station_acquire
+    # 停更镜像表 StationHour/StationDay 已下架不再注入契约；站点层级保留 Station 目录契约
+    assert "**StationHour**" not in station_acquire and "**StationDay**" not in station_acquire
+    assert "**Station**" in station_acquire
     assert "CityHour" in city_acquire and "CityYearPm25Avg" in city_acquire
     # 城市契约只注入城市表字段；站点独有字段（如 UniqueCode）不出现
     assert "UniqueCode" not in city_acquire

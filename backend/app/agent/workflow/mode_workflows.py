@@ -19,7 +19,9 @@ from .catalog import (
 logger = structlog.get_logger()
 
 
-_STATION_CONTRACT_TABLES = ("StationHour", "StationDay", "Station")
+# 采集库站点目录表仍保留；国控站小时/日历史改走中台表（XcAiDb execute_sql_query）：
+# 旧镜像 StationHour/StationDay 已停更（2026-11-15）并下架，不再注入契约。
+_STATION_CONTRACT_TABLES = ("Station",)
 _CITY_CONTRACT_TABLES = ("CityHour", "CityDay", "CitySandDay", "CityYearPm25Avg")
 
 _MONITORING_QUERY_TOOLS = (
@@ -32,10 +34,11 @@ _MONITORING_QUERY_TOOLS = (
     "airdata_calc_report_summary",
 )
 
-# 站点层级问数：国控站走采集库 SQL；乡镇站/中台口径走"目录解析编码 → 中台查询"
+# 站点层级问数：国控站走中台表 SQL（execute_sql_query）；乡镇站/中台口径走"目录解析编码 → 中台查询"
 # （编码不可猜，该串行为必要轮次）。目录工具与中台工具必须成对配置。
 _MONITORING_STATION_QUERY_TOOLS = (
     "execute_crawler_sql_query",
+    "execute_sql_query",
     "xuchang_station_catalog",
     "query_airdata_platform",
 )
@@ -173,8 +176,9 @@ _SHARED_QUERY_WORKFLOW_SPECS: dict[str, dict[str, Any]] = {
         "tools": _MONITORING_STATION_QUERY_TOOLS,
         "title": "国控站点层级空气质量监测固定问数流程",
         "scope_line": (
-            "聚焦站点层级取数：国控站小时/日历史用采集库 SQL 直接查询"
-            "（StationHour/StationDay，按名称或区域 LIKE 过滤，无需解析目录）；"
+            "聚焦站点层级取数：国控站小时/日历史用 execute_sql_query 查中台表"
+            "（dat_zhongda_station_hour/dat_zhongda_station_minute，按 station_name/station_code 过滤，"
+            "2026-08-26 起；旧镜像 StationHour/StationDay 已停更下架，勿用）；"
             "乡镇站与中台口径数据先用 xuchang_station_catalog 解析编码"
             "（支持按名称模糊、按区县展开下辖站点），再调 query_airdata_platform 查询。"
         ),

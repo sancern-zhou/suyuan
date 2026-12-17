@@ -32,9 +32,7 @@ logger = structlog.get_logger()
 # SQL 兜底可直接对基表自写 RANK() OVER（MySQL 8），口径为升序并列、1=最优
 #（与 Rank168CityMonthly 的倒序 1=最重 相反，勿混淆）。
 CRAWLER_SQL_TABLES = [
-    "StationHour",
     "CityHour",
-    "StationDay",
     "CityDay",
     "CitySandDay",
     "CityYearPm25Avg",
@@ -62,11 +60,11 @@ CRAWLER_SQL_TABLES = [
 ]
 
 # 各表白名单对应的数据时间范围（实测），供 Agent 直接判断可查窗口、避免空查。
+# StationHour/StationDay 镜像（政府侧采集，2026-11-15 起停更）已下架不开放：
+# 国控站小时/5分钟实时与 2026-08-26 以来的历史改走 execute_sql_query 的
+# dat_zhongda_station_hour/dat_zhongda_station_minute（XcAiDb，实时在流）。
 TABLE_TIME_RANGES: dict[str, str] = {
-    "StationHour": "2016-01~2026-11-15，许昌 6 国控站逐小时（政府侧采集镜像，2026-11-15 起停更，勿用于最新值；"
-                   "最新小时与 5 分钟实时数据走 execute_sql_query 的 dat_zhongda_station_hour/dat_zhongda_station_minute）",
     "CityHour": "2020-07 起，许昌市逐小时",
-    "StationDay": "2018-09 起，许昌站点逐日",
     "CityDay": "2018-09 起，许昌市逐日",
     "CitySandDay": "2019-04 起，许昌市沙尘日清单（仅城市+日期，无数值列，累计约 200 天）",
     "CityYearPm25Avg": "2014-2025，许昌市 PM2.5 年均值（每年 1 行）",
@@ -273,12 +271,13 @@ class ExecuteCrawlerSQLQueryTool(LLMTool):
             "排名/最新值/县级站/乡镇站同样优先语义层；"
             "国控站日值（含昨日）优先 query_airdata_platform；国控站最近小时与 5 分钟实时数据"
             "走 execute_sql_query（dat_zhongda_station_hour/dat_zhongda_station_minute，实时在流）；"
-            "本工具用于长历史、同比、跨年趋势与语义层未覆盖的明细"
-            "（StationHour 镜像 2026-11-15 起停更，勿用于最新值）。"
+            "已停更的旧镜像表 StationHour/StationDay 已下架不开放，国控站小时/日历史"
+            "统一走 execute_sql_query（dat_zhongda_station_hour，2026-08-26 起）；"
+            "本工具用于城市长历史、同比、跨年趋势与语义层未覆盖的明细。"
             "\n【状态口径】用户未明确要求标况（标准状态/参比状态）时，仅查询并返回实况数据，不得并列返回两种口径；"
             "仅用户明确要求标况或实况/标况对比时才查标况并分别标注。状态口径与原始/审核、实时/定版、考核口径不得混同；"
             "数据源未说明差异原因时不得自行解释。"
-            "\n【统计口径硬规则】月度/季度/年度等统计禁止从 CityDay/StationDay/Ssfb* 等明细自算："
+            "\n【统计口径硬规则】月度/季度/年度等统计禁止从 CityDay/Ssfb* 等明细自算："
             "许昌市及县市区当月MTD、当年截至某日YTD、完整月/年及官方报表缺期一律优先"
             "xuchang_cube_metrics 的 HenanPlatformAqMonth/Year/Accumulate（也可用本工具查同名Stat表，"
             "固定data_type='SK'、is_deduct=1、单一standard，累计另过滤period_type=mtd/ytd）；"
@@ -288,7 +287,7 @@ class ExecuteCrawlerSQLQueryTool(LLMTool):
             "168 城排名 Rank168CityMonthly。报表没有的口径如实说明，不得明细手算。"
             "\n【扣沙天】用 CitySandDay（仅城市+日期清单，无数值）过滤："
             "WHERE Date NOT IN (SELECT DayTime FROM CitySandDay)。"
-            "\n【易错列名】StationHour 站点列=StationName；StationDay/CityDay 用 PositionName/Area。"
+            "\n【易错列名】CityDay 站点列用 PositionName/Area。"
             "老表仅许昌单城市，Ssfb* 覆盖 18 城市，两套口径勿混算同比。"
             "\n示例：SELECT Date, Area, AQI, PM2_5 FROM CityDay "
             "WHERE Area LIKE '%许昌%' AND Date >= '2020-01-01' ORDER BY Date LIMIT 100"

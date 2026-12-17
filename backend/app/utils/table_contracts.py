@@ -133,7 +133,7 @@ def render_table_contracts(table_names: Optional[List[str]] = None) -> str:
         if marks:
             lines.append(f"  - 审核标记列：{'/'.join(marks)}")
     lines.append(
-        "  - 注意：各表审核标记命名不一致（如 StationDay 为 COMark、CityDay 为 CO_Mark），"
+        "  - 注意：各表审核标记命名不一致（如 CityDay 为 CO_Mark），"
         "严禁跨表套用字段名；查询失败返回的错误会附该表真实字段，直接据此修正。"
     )
     return "\n".join(lines) + "\n"

@@ -257,11 +257,13 @@ QUERY_FORECAST_TOOL_NAMES = [
     "execute_python",
 ]
 
-# 站点层级监测问数：国控站走采集库 SQL（Station 表即站点目录）；乡镇站/中台口径
+# 站点层级监测问数：国控站走中台表 SQL（dat_zhongda_station_hour/minute，execute_sql_query）；
+# 采集库仅保留 Station 站点目录；乡镇站/中台口径
 # 走"目录解析编码 → 中台查询"（编码不可猜，必要串行），目录工具与中台工具成对配置。
 QUERY_MONITORING_STATION_TOOL_NAMES = [
-    # 站点层级取数（采集库 StationHour/StationDay/Station）
+    # 站点层级取数（中台国控站表 + 采集库 Station 目录）
     "execute_crawler_sql_query",
+    "execute_sql_query",
     # 乡镇站/中台口径链路（先 xuchang_station_catalog 解析编码，再查询）
     "xuchang_station_catalog",
     "query_airdata_platform",
