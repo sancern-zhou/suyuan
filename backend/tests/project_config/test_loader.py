@@ -96,6 +96,8 @@ def test_jiangsu_project_owns_station_fault_automation_surfaces():
         "jiangsu_network_inspection_watch",
         "jiangsu_fault_work_order_monthly_report",
         "jiangsu_backup_quarterly_report",
+        # 75b3faa9f（2026-12-16）补齐源库/ODS 同步一致性周检。
+        "jiangsu_sync_consistency_weekly",
     ]
     assert project_skills_dir(context) == REPO_ROOT / "projects" / "jiangsu-ops" / "skills"
 

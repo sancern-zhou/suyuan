@@ -36,5 +36,7 @@ async def test_jiangsu_initializes_scheduled_task_service_and_seeds_defaults(mon
         ("create", "jiangsu_network_inspection_watch"),
         ("create", "jiangsu_fault_work_order_monthly_report"),
         ("create", "jiangsu_backup_quarterly_report"),
+        # 75b3faa9f（2026-12-16）补齐源库/ODS 同步一致性周检。
+        ("create", "jiangsu_sync_consistency_weekly"),
         ("start", None),
     ]
