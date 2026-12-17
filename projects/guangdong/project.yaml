@@ -1100,24 +1100,11 @@ backend:
     - query_city_standard_report
     - query_city_standard_yoy_report
     - query_gd_suncere_district_report
-    # 2026-12-10 get_observed_meteorology 项目级禁用后，气象专家子代理与会商气象
-    # 专家的历史/实况气象查询由气象库 get_weather_data 承接（共享白名单里只有
+    # 2026-12-10 get_observed_meteorology 项目级禁用后，气象专家子代理的
+    # 历史/实况气象查询由气象库 get_weather_data 承接（共享白名单里只有
     # 那个已禁用的小时观测工具，没有 get_weather_data）。
     expert_meteorology:
     - get_weather_data
-    deliberation_meteorology:
-    - query_gd_suncere_city_hour
-    - query_gd_suncere_station_hour_new
-    - get_weather_data
-    deliberation_monitoring:
-    - query_gd_suncere_city_hour
-    - query_gd_suncere_city_day
-    - query_gd_suncere_district_day
-    - query_gd_suncere_district_report
-    - query_gd_suncere_station_hour_new
-    - query_gd_suncere_station_day_new
-    - query_city_standard_report
-    - query_city_standard_yoy_report
   # deferred tools opt-in（共享层 eac48eb1 机制，对标江苏 jiangsu_query 2026-11-16
   # 落地）：值 = 模式 always_on 工具（全 schema 常驻），其余模式白名单工具以薄存根
   # 常驻（描述/路由在，参数契约经运行时注入的 tool_search 按需取回，调用即升级回

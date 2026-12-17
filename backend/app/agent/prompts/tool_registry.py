@@ -14,7 +14,7 @@ from typing import Dict, FrozenSet, Iterable, List, Optional
 
 # 工具实现可由显式后端工作流继续使用，但不得向任何 Agent 暴露。
 # 组分查询（get_vocs_data 等）与组分分析（calculate_carbon 等）已对
-# query_component / expert_component / deliberation_chemistry / 问数与专家主模式开放。
+# query_component / expert_component / 问数与专家主模式开放。
 # 仍隐藏：综合兜底聚合、综合 PMF、轨迹源解析、地图生成、空气质量预报。
 AGENT_HIDDEN_TOOL_NAMES = frozenset({
     "aggregate_data",
