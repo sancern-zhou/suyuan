@@ -213,6 +213,7 @@
       :queue-paused="queuePaused"
       :queue-pause-reason="queuePauseReason"
       :background-runs="backgroundDelegation?.runs || []"
+      :hide-quick-prompts="messages.length > 0 || todos.length > 0"
       :session-id="sessionId"
       :disabled="inputDisabled || readOnly"
       :is-analyzing="isAnalyzing"
@@ -759,7 +760,7 @@ defineExpose({
   flex-direction: column;
   overflow: hidden;
   position: relative;
-  background: var(--bg-hover);
+  background: var(--bg-container);
   transition: background-color 0.3s;
 }
 
