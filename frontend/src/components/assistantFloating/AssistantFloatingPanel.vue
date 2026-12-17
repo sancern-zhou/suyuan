@@ -27,7 +27,7 @@
       @load-more="store.loadMoreMessages(state)"
       @preview-message-attachment="preview"
     />
-    <div v-if="!policy.readOnly && quickPrompts.length && !state.isAnalyzing" class="floating-quick-prompts" aria-label="快捷提问">
+    <div v-if="!policy.readOnly && quickPrompts.length && !state.isAnalyzing && !hasConversation" class="floating-quick-prompts" aria-label="快捷提问">
       <button v-for="prompt in quickPrompts" :key="prompt.label" type="button" :title="prompt.prompt" @click="send({ query: prompt.prompt })">{{ prompt.label }}</button>
     </div>
     <div v-if="policy.readOnly" class="read-only-notice">{{ policy.notice }}</div>
@@ -47,6 +47,7 @@
       :queue-paused="state.queuePaused === true"
       :queue-pause-reason="state.queuePauseReason || ''"
       :background-runs="state.backgroundDelegation?.runs || []"
+      :hide-quick-prompts="hasConversation"
       agent-mode="assistant"
       :placeholder="inputPlaceholder"
       @send="send"
@@ -84,6 +85,10 @@ const { handleSend, currentConversationPolicy: policy } = useConversationActions
   onSettled: () => floating.refresh()
 })
 const state = computed(() => floating.state)
+// 会话已有消息（或待办）后隐藏推荐问题，新建对话时重新显示。
+const hasConversation = computed(() => Boolean(
+  (state.value?.messages || []).length || (state.value?.todos || []).length
+))
 const error = ref('')
 const interactionResolving = ref(false)
 // 助手是面向环境监测分析和运维管理的智能体，不再有可配置的人设名。

@@ -1,7 +1,7 @@
 <template>
   <div class="input-area">
     <!-- 入口切换只保留在新建对话页的居中胶囊（ReActMessageList 欢迎区），输入框顶部不再展示 -->
-    <div class="input-container" :class="{ 'has-quick-prompts': quickPrompts.length }">
+    <div class="input-container" :class="{ 'has-quick-prompts': showQuickPrompts }">
       <!-- 待发送队列（ZCode 式面板）：拖拽排序 / 编辑 / 删除 / 立发 / 暂停继续 -->
       <PendingQueuePanel
         :items="pendingQueue"
@@ -19,7 +19,7 @@
         <button type="button" class="queue-editing-cancel" @click="cancelQueueEdit">取消</button>
       </div>
       <!-- 推荐问题直接显示完整问题文本，点击即发送（不再只回填输入框） -->
-      <div v-if="quickPrompts.length" class="input-quick-prompts" aria-label="常用问题">
+      <div v-if="showQuickPrompts" class="input-quick-prompts" aria-label="常用问题">
         <span class="input-quick-prompts-title">为你推荐</span>
         <div class="input-quick-prompts-list">
           <button
@@ -657,6 +657,11 @@ const props = defineProps({
     type: Array,
     default: () => []
   },
+  // 会话已有消息（或已发送）后隐藏推荐问题，新建对话时重新显示
+  hideQuickPrompts: {
+    type: Boolean,
+    default: false
+  },
   assistantMode: {
     type: String,
     default: 'general-agent'
@@ -702,6 +707,18 @@ const quickPrompts = computed(() => {
     }))
     .filter(item => item.prompt)
 })
+// 用户发送过消息后当前输入实例不再显示推荐问题；parent 传 hideQuickPrompts
+// 覆盖已有会话（含恢复历史会话），新建对话时重置。
+const quickPromptsDismissed = ref(false)
+const showQuickPrompts = computed(() => (
+  quickPrompts.value.length > 0 && !props.hideQuickPrompts && !quickPromptsDismissed.value
+))
+watch(
+  () => [props.hideQuickPrompts, props.sessionId],
+  ([hidden]) => {
+    if (!hidden) quickPromptsDismissed.value = false
+  }
+)
 // 推荐问题直接发送：不改动输入框草稿，也不消耗已选附件/技能；
 // 发送被拒且输入框为空时把问题回填，方便用户直接重试。
 const sendQuickPrompt = prompt => {
@@ -709,6 +726,7 @@ const sendQuickPrompt = prompt => {
   const activeAgentMode = validAgentModes.includes(reactStore.currentMode)
     ? reactStore.currentMode
     : 'assistant'
+  quickPromptsDismissed.value = true
   emit('send', {
     ...buildComposerPayload({
       query: prompt,
@@ -722,6 +740,7 @@ const sendQuickPrompt = prompt => {
     }),
     followupModifier: false,
     onRejected: () => {
+      quickPromptsDismissed.value = false
       if (localValue.value.trim()) return
       localValue.value = prompt
       emit('update:modelValue', prompt)
@@ -1623,6 +1642,7 @@ const handleSend = async () => {
 
   // 请求被拒（未受理/失败）时还原草稿；用户已重新输入或重新选择附件则保留新草稿。
   const restoreRejectedDraft = () => {
+    quickPromptsDismissed.value = false
     const board = reactStore.currentMode === 'board' ? reactStore.currentState?.board : null
     if (sentBoardSnapshot && board && !board.pendingSnapshotAttachment) {
       reactStore.setDrawioBoardSnapshotAttachment(sentBoardSnapshot)
@@ -1663,7 +1683,9 @@ const handleSend = async () => {
     onRejected: restoreRejectedDraft
   }
 
-  // 发送即清空输入区，不等服务端受理（受理回调可能晚于首字节/首个 AI 事件）。
+  // 发送即清空输入区，不等服务端受理（受理回调可能晚于首字节/首个 AI 事件）；
+  // 发送后推荐问题随之隐藏，不再显示。
+  quickPromptsDismissed.value = true
   localValue.value = ''
   attachments.value = attachments.value.filter(file => file.pinnedPolicy)
   if (sentBoardSnapshot) reactStore.setDrawioBoardSnapshotAttachment(null)
@@ -1990,7 +2012,7 @@ defineExpose({
 <style lang="scss" scoped>
 .input-area {
   padding: 16px 20px;
-  background: #fff;
+  background: var(--bg-container);
   border-top: 1px solid #f0f0f0;
   flex-shrink: 0;
 }
