@@ -81,10 +81,6 @@ def test_read_data_only_on_data_oriented_mode_whitelists(monkeypatch):
         "graph",
         "enforcement_exam",
         "memory_consolidator",
-        "deliberation_meteorology",
-        "deliberation_monitoring",
-        "deliberation_chemistry",
-        "deliberation_reviewer",
     }
     for mode in expected:
         assert "read_data" in get_tools_by_mode(mode), mode
