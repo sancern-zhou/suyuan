@@ -2836,7 +2836,6 @@ export const useReactStore = defineStore('react', {
     async startAnalysis(query, options = {}) {
       const accountEpoch = accountGeneration()
       const {
-        assistantMode = null,
         useFullChemistry = false,  // RACM2完整化学机理分析选项
         gridResolution = 21,  // 网格分辨率选项
         agentMode = this.agentMode,  // ✅ 双模式架构：assistant | expert
@@ -3095,7 +3094,6 @@ export const useReactStore = defineStore('react', {
           userIdentifier: this.userIdentifier,  // ✅ 传递用户标识（跨会话持久化）
           enhanceWithHistory: true,
           maxIterations: this.maxIterations,
-          assistantMode: assistantMode,  // 传递助手模式
           useFullChemistry: useFullChemistry,  // RACM2完整化学机理分析选项
           gridResolution: gridResolution,  // 网格分辨率选项
           isInterruption: isInterruption,  // ✅ 传递中断标志

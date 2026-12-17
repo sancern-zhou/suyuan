@@ -61,10 +61,7 @@ async def api_info():
 @router.get("/sso", include_in_schema=False)
 @router.get("/fetchers", include_in_schema=False)
 @router.get("/knowledge-base", include_in_schema=False)
-@router.get("/tools-management", include_in_schema=False)
-@router.get("/skills-management", include_in_schema=False)
 @router.get("/social-accounts", include_in_schema=False)
-@router.get("/expert-deliberation", include_in_schema=False)
 async def frontend_route():
     """Serve known Vue history-mode routes from the backend deployment port."""
     frontend_dist = get_frontend_dist_path()

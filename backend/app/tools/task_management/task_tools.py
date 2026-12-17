@@ -155,10 +155,6 @@ def _summarize_todos(todos: list[dict[str, str]]) -> dict[str, int]:
 
 _TODO_ALLOWED_MODES = frozenset({
     "assistant",
-    "deliberation_meteorology",
-    "deliberation_monitoring",
-    "deliberation_chemistry",
-    "deliberation_reviewer",
 })
 
 

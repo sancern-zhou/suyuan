@@ -22,22 +22,22 @@ async def initialize_tools_and_agents() -> None:
 
         try:
             from app.api.agent import (
-                data_viz_agent_instance,
-                meteorology_expert_agent_instance,
+                board_agent_instance,
                 multi_expert_agent_instance,
+                ppt_agent_instance,
             )
 
             logger.info("refreshing_global_agent_tools")
 
             multi_expert_agent_instance.refresh_tools()
-            meteorology_expert_agent_instance.refresh_tools()
-            data_viz_agent_instance.refresh_tools()
+            ppt_agent_instance.refresh_tools()
+            board_agent_instance.refresh_tools()
 
             logger.info(
                 "global_agents_refreshed",
                 multi_expert_tools=len(multi_expert_agent_instance.get_available_tools()),
-                meteorology_tools=len(meteorology_expert_agent_instance.get_available_tools()),
-                data_viz_tools=len(data_viz_agent_instance.get_available_tools()),
+                ppt_tools=len(ppt_agent_instance.get_available_tools()),
+                board_tools=len(board_agent_instance.get_available_tools()),
             )
         except Exception as e:
             logger.warning("agent_refresh_failed", error=str(e))

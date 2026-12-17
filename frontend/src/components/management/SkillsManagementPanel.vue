@@ -10,10 +10,4 @@ import SkillsManagementView from '@/views/SkillsManagementView.vue'
 defineEmits(['close'])
 </script>
 
-<style scoped>
-.management-panel {
-  height: 100%;
-  overflow-y: auto;
-  background: white;
-}
-</style>
+<style scoped src="./managementPanel.css"></style>

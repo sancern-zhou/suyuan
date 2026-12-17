@@ -6,7 +6,6 @@ SSE_ROUTES = {
     Path("api/agent.py"),
     Path("api/knowledge_qa.py"),
     Path("api/report_generation.py"),
-    Path("api/expert_deliberation.py"),
     # App 端会话流（/api/social/app/chat/stream、/chat/runs/{id}/events）
     Path("api/social_app_routes.py"),
 }

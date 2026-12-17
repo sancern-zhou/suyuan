@@ -369,7 +369,6 @@ async def test_chat_delegates_anthropic_mode_provider_to_anthropic_path(monkeypa
         "graph",
         "custom",
         "memory_consolidator",
-        "deliberation_monitoring",
         "future_mode",
         "",
         None,
