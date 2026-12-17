@@ -6,6 +6,8 @@
 import asyncio
 from typing import Dict, Any, List, Optional
 import structlog
+
+from app.utils.error_sanitizer import sanitize_error_text
 from datetime import datetime
 
 from app.tools.base.tool_interface import LLMTool, ToolCategory
@@ -133,15 +135,24 @@ class QueryNationalProvinceAirQualityTool(LLMTool):
                     "summary": f"成功获取{len(data)}个省份的空气质量统计数据（已外部化，样本前24条）"
                 }
             else:
-                # 数据量小，直接返回
+                # 数据量小，直接返回（规范 §2：五个核心字段显式给全，不依赖适配层补默认）
                 return {
                     "status": "success",
                     "success": True,
                     "data": data,
+                    "metadata": {
+                        "tool_name": "query_national_province_air_quality",
+                        "total_count": len(data),
+                        "sample_count": len(data),
+                        "schema_version": "v2.0",
+                        "generator": "query_national_province_air_quality",
+                        "field_mapping_applied": False,
+                    },
                     "summary": f"成功获取{len(data)}个省份的空气质量统计数据"
                 }
 
         except Exception as e:
+            safe_error = sanitize_error_text(e)
             logger.error(
                 "query_national_province_air_quality_failed",
                 error=str(e),
@@ -151,7 +162,11 @@ class QueryNationalProvinceAirQualityTool(LLMTool):
                 "status": "failed",
                 "success": False,
                 "data": None,
-                "summary": f"查询失败: {str(e)}"
+                "metadata": {
+                    "tool_name": "query_national_province_air_quality",
+                    "error_type": type(e).__name__,
+                },
+                "summary": f"查询失败: {safe_error}"
             }
 
 

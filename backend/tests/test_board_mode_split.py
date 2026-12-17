@@ -51,7 +51,22 @@ class _ObservationProcessor:
 
 
 class _Finalizer:
-    async def complete(self, state, answer, **kwargs):
+    def __init__(self, writer):
+        self.writer = writer
+
+    async def complete(
+        self,
+        state,
+        answer,
+        *,
+        planner_result=None,
+        thought=None,
+        completion_action=None,
+        structured_result=False,
+        **kwargs,
+    ):
+        # 与真实 finalizer 一致：终态回答写入会话历史
+        self.writer.add_iteration(thought, completion_action or {}, {"type": "final"})
         yield {"type": "captured_final", "data": {"answer": answer}}
 
 
@@ -62,17 +77,27 @@ async def _no_events():
 
 def test_board_mode_has_minimal_dedicated_tool_whitelist():
     board_tools = get_tools_by_mode("board")
-    chart_tools = get_tools_by_mode("chart")
 
+    # 画板专属白名单：读资源/发布/读写文件 + 画板三件套 + 追问。
+    # read_session_resource 与 ask_user_question 由 get_tools_by_mode 统一注入，
+    # 不进 BOARD_TOOL_ORDER。
     assert list(board_tools) == [
         "list_session_resources",
+        "read_session_resource",
+        "publish_session_file",
         "read_file",
+        "edit_file",
         "create_drawio_board",
+        "render_drawio_board_candidate",
         "accept_drawio_board_candidate",
+        "ask_user_question",
     ]
-    assert list(board_tools) == BOARD_TOOL_ORDER
-    assert "create_drawio_board" not in chart_tools
-    assert "execute_echarts_python" in chart_tools
+    assert [name for name in board_tools if name in BOARD_TOOL_ORDER] == list(BOARD_TOOL_ORDER)
+    # chart 模式已下线（87f7e45c）：通用图表能力留在 expert 等模式，与画板职责分离
+    with pytest.raises(ValueError, match="chart"):
+        get_tools_by_mode("chart")
+    assert "create_drawio_board" not in get_tools_by_mode("expert")
+    assert "execute_echarts_python" in get_tools_by_mode("expert")
 
 
 def test_board_prompt_is_separate_from_chart_workflows():
@@ -108,7 +133,9 @@ def test_board_prompt_requires_progressive_design_guide_reading_before_drawing()
     assert "禁止一次性读取全部 `drawio_patterns` 文档" in prompt
     assert "仅修改文字、颜色、字号、尺寸或位置" in prompt
     assert "可以跳过专项设计文档" in prompt
-    assert "必须实际查看截图" in prompt
+    # 截图核查已从强制改为推荐流程（由模型结合任务自主决定）
+    assert "生成截图并实际检查视觉效果" in prompt
+    assert "截图检查和接受属于推荐流程" in prompt
 
 
 def test_prompt_builder_routes_board_mode_to_board_prompt():
@@ -158,10 +185,13 @@ async def test_board_mode_streams_plain_text_like_other_modes():
 async def test_board_completion_preserves_model_answer_after_board_tool_result():
     runtime = AgentRuntime.__new__(AgentRuntime)
     runtime.config = SimpleNamespace()
-    runtime.writer = _Writer()
+    writer = _Writer()
+    runtime.writer = writer
     runtime.observation_processor = _ObservationProcessor()
-    runtime.finalizer = _Finalizer()
-    runtime._apply_steering_inputs = lambda state: _no_events()
+    runtime.finalizer = _Finalizer(writer)
+    # 终态收尾会读会话历史（self.memory.session.get_messages_for_llm）
+    runtime.memory = SimpleNamespace(session=SimpleNamespace(get_messages_for_llm=lambda: []))
+    runtime._apply_steering_inputs = lambda state, *, completion_boundary=False: _no_events()
 
     state = RunState(session_id="board-session", user_query="修改后解释", mode="board")
     state.last_observation = {

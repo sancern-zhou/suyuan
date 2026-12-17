@@ -26,6 +26,7 @@ import structlog
 
 from app.schemas.particulate import ParticulateSample
 from app.schemas.vocs import VOCsSample, UnifiedVOCsData
+from app.utils.error_sanitizer import sanitize_error_text
 from app.tools.analysis.calculate_pm_pmf.calculator import PMFCalculator
 from app.tools.analysis.calculate_pm_pmf.result_truncation import truncate_data_for_llm
 from app.tools.analysis.calculate_pm_pmf.pmf_weights import PMFWeightCalculator, PMFWeights
@@ -136,8 +137,7 @@ class CalculatePMFTool(LLMTool):
                     },
                     "nimfa_rank": {
                         "type": "integer",
-                        "description": "NIMFA因子数（预设为5个污染源）",
-                        "default": 5
+                        "description": "NIMFA 因子数。省略时自动选取，自动分析失败时使用 5。"
                     },
                     "gas_file_path": {
                         "type": "string",
@@ -374,6 +374,7 @@ class CalculatePMFTool(LLMTool):
 
         # Step 5: Load gas data if provided
         gas_records = None
+        gas_missing_reason = None
         if gas_file_path:
             logger.info("pmf_loading_gas_data", gas_file_path=gas_file_path)
             try:
@@ -386,19 +387,28 @@ class CalculatePMFTool(LLMTool):
                         gas_records.append(record.model_dump())
                     else:
                         gas_records.append(dict(record))
-                logger.info(
-                    "pmf_gas_data_loaded",
-                    gas_file_path=gas_file_path,
-                    record_count=len(gas_records),
-                    schema=gas_handle.schema
-                )
+                if not gas_records:
+                    # 规范（query-tool-development §2）：碳组分为空不得静默降级，需声明缺失
+                    gas_records = None
+                    gas_missing_reason = f"碳组分数据引用 {gas_file_path} 加载成功但内容为空"
+                    logger.warning("pmf_gas_data_empty", gas_file_path=gas_file_path)
+                else:
+                    logger.info(
+                        "pmf_gas_data_loaded",
+                        gas_file_path=gas_file_path,
+                        record_count=len(gas_records),
+                        schema=gas_handle.schema
+                    )
             except Exception as exc:
+                gas_missing_reason = f"碳组分数据加载失败: {sanitize_error_text(exc)}"
                 logger.warning(
                     "pmf_gas_data_load_failed",
                     gas_file_path=gas_file_path,
                     error=str(exc),
                     error_type=type(exc).__name__
                 )
+        else:
+            gas_missing_reason = "未提供碳组分数据引用 gas_file_path"
 
         # Step 6: Transform data
         logger.info("pmf_transforming_data", file_path=file_path, record_count=len(typed_data))
@@ -735,6 +745,32 @@ class CalculatePMFTool(LLMTool):
         # Apply token truncation
         result, was_truncated = truncate_data_for_llm(result, max_tokens=20000)
 
+        # 规范（query-tool-development §2）：结果超预算必须有截断声明，否则模型以为拿到了全量。
+        # 事实口径：truncate_data_for_llm 只打标记并报告原始条数/原始 token 数，
+        # 时间序列本身不裁剪（裁剪发生在会话投影层），所以这里按实际情况表述。
+        truncation_note = ""
+        truncation_meta = {}
+        if was_truncated:
+            ts_original = result.get("timeseries_original_count")
+            ts_kept = len(result["timeseries"]) if isinstance(result.get("timeseries"), list) else None
+            original_tokens = result.get("_original_token_count")
+            truncation_meta = {"result_truncated": True}
+            if original_tokens is not None:
+                truncation_meta["original_token_count"] = original_tokens
+            if ts_original is not None:
+                truncation_meta["timeseries_original_count"] = ts_original
+                truncation_meta["timeseries_kept_count"] = ts_kept
+                truncation_note = (
+                    f"注意：结果超出上下文预算（原始约 {original_tokens or '?'} tokens，"
+                    f"时间序列 {ts_original} 条），会话投影可能裁剪部分明细，"
+                    f"完整结果已保存至 {pmf_file_path}。"
+                )
+            else:
+                truncation_note = (
+                    f"注意：结果数据超出上下文预算，会话投影可能裁剪部分明细，"
+                    f"完整结果已保存至 {pmf_file_path}。"
+                )
+
         logger.info(
             "calculate_pm_pmf_complete",
             station_name=station_name,
@@ -745,11 +781,52 @@ class CalculatePMFTool(LLMTool):
             file_path=pmf_file_path,
             sample_count=len(component_data),
             main_source=main_source,
-            main_contribution=main_contribution
+            main_contribution=main_contribution,
+            was_truncated=was_truncated,
+            gas_missing_reason=gas_missing_reason
         )
 
+        # 规范（query-tool-development §2）：按结果事实区分 success / partial / empty
+        # 因子数分析没有执行（显式指定 nimfa_rank）或失败时 factor_analysis_result 为 None，
+        # 置信度不可用——此前无条件取 .confidence 会让整个工具 AttributeError 崩掉
+        confidence_note = (
+            f"置信度{factor_analysis_result.confidence:.1%}，"
+            if factor_analysis_result is not None else
+            "因子数自动分析未执行（已指定 nimfa_rank 或分析失败），无置信度，"
+        )
+        sources_count = len(sources)
+        carbon_missing_note = ""
+        if gas_missing_reason:
+            carbon_missing_note = (
+                f"注意：{gas_missing_reason}，本次分解仅基于水溶性离子完成，"
+                "碳组分（OC/EC）相关的因子解读与源类型判别不可用。"
+            )
+        if sources_count == 0:
+            # 计算正常完成但结果为零：empty（success=True），保留零源事实
+            result_status = "empty"
+            summary_text = (
+                f"[EMPTY] PMF计算正常完成，识别 0 个源（当前输入未分解出有效因子），文件路径: {pmf_file_path}。"
+                f"最优因子数{optimal_rank}，模型R²={r2_str}。{carbon_missing_note}{truncation_note}"
+            )
+        elif gas_missing_reason:
+            result_status = "partial"
+            summary_text = (
+                f"[PARTIAL] PMF源解析完成（最优因子数{optimal_rank}，识别{sources_count}个源），文件路径: {pmf_file_path}。"
+                f"{confidence_note}"
+                f"主要因子{main_source} ({main_contribution:.1f}%)，"
+                f"模型R²={r2_str}。{carbon_missing_note}{truncation_note}"
+            )
+        else:
+            result_status = "success"
+            summary_text = (
+                f"[OK] PMF源解析完成（最优因子数{optimal_rank}，识别{sources_count}个源），文件路径: {pmf_file_path}。"
+                f"{confidence_note}"
+                f"主要因子{main_source} ({main_contribution:.1f}%)，"
+                f"模型R²={r2_str}。请根据因子载荷矩阵解读各因子对应的污染源类型。{truncation_note}"
+            )
+
         final_result = {
-            "status": "success",
+            "status": result_status,
             "success": True,
             "data": result,
             "file_path": pmf_file_path,
@@ -762,7 +839,8 @@ class CalculatePMFTool(LLMTool):
                 "file_path": file_path,
                 "pmf_result_file_path": pmf_file_path,
                 "gas_file_path": gas_file_path,
-                "sources_count": len(sources),
+                "gas_data_missing": gas_missing_reason,
+                "sources_count": sources_count,
                 "sample_count": len(component_data),
                 "optimal_rank": optimal_rank,
                 "source_contributions": source_contributions,
@@ -775,14 +853,10 @@ class CalculatePMFTool(LLMTool):
                     "6.1.2_weight_selection": True,
                     "6.1.3_factor_determination": True
                 },
-                "source_file_paths": [file_path, pmf_file_path] + ([gas_file_path] if gas_file_path else [])
+                "source_file_paths": [file_path, pmf_file_path] + ([gas_file_path] if gas_file_path else []),
+                **truncation_meta
             },
-            "summary": (
-                f"[OK] PMF源解析完成（最优因子数{optimal_rank}，识别{len(sources)}个源），文件路径: {pmf_file_path}。"
-                f"置信度{factor_analysis_result.confidence:.1%}，"
-                f"主要因子{main_source} ({main_contribution:.1f}%)，"
-                f"模型R²={r2_str}。请根据因子载荷矩阵解读各因子对应的污染源类型。"
-            )
+            "summary": summary_text
         }
 
         logger.info(

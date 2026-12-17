@@ -26,7 +26,8 @@ def test_query_mode_declares_visual_interaction_tool():
     assert "visual_interaction" in get_tools_by_mode("query")
     assert "gisctl" not in get_tools_by_mode("query")
     assert "resolve_map_data_asset" in get_tools_by_mode("query")
-    assert "cognitive_map_guidance" in get_tools_by_mode("query")
+    # cognitive_map_guidance 已于 2026-06-04 移除（诊断图改为委派画板 Agent）
+    assert "cognitive_map_guidance" not in get_tools_by_mode("query")
     assert "resolve_station_geo" in get_tools_by_mode("query")
     assert "create_map_point_asset" in get_tools_by_mode("query")
     assert "spatial_interpolation" in get_tools_by_mode("query")
@@ -38,7 +39,12 @@ def test_query_mode_exposes_visual_interaction_schema_to_llm():
     assert "visual_interaction" in schema_names
     assert "gisctl" not in schema_names
     assert "resolve_map_data_asset" in schema_names
-    assert "cognitive_map_guidance" in schema_names
-    assert "resolve_station_geo" in schema_names
+    assert "cognitive_map_guidance" not in schema_names
     assert "create_map_point_asset" in schema_names
     assert "spatial_interpolation" in schema_names
+    # resolve_station_geo 依赖项目 geo_mappings（广东项目资产）：只在注册了
+    # 该工具的项目进入 LLM schema；main 默认项目白名单声明但不注册
+    from app.tools import create_global_tool_registry
+
+    if create_global_tool_registry().get_tool("resolve_station_geo") is not None:
+        assert "resolve_station_geo" in schema_names

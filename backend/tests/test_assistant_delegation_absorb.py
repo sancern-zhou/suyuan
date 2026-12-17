@@ -71,6 +71,8 @@ def _make_runtime(runtime_mode="assistant"):
     runtime = object.__new__(AgentRuntime)
     runtime.config = NS(runtime_mode=runtime_mode)
     runtime.writer = NS(add_iteration=Mock(), add_user_message=Mock())
+    # 委派吸收会读会话历史（self.memory.session.get_messages_for_llm）
+    runtime.memory = NS(session=NS(get_messages_for_llm=lambda: []))
     return runtime
 
 

@@ -6,9 +6,10 @@ import asyncio
 import inspect
 import math
 import time
+from collections import Counter
 from collections.abc import Awaitable, Callable
 from copy import deepcopy
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from statistics import mean
 from typing import Any, TypeVar
@@ -22,10 +23,17 @@ Evaluator = Callable[[dict, Any], dict[str, float] | CaseScore | Awaitable[dict[
 Progress = Callable[[int, int], Any]
 _T = TypeVar("_T")
 
+_SCORE_STATUSES = ("scored", "unknown", "unsupported", "failed")
+
 
 @dataclass(frozen=True, slots=True)
 class RunComparison:
-    """Unweighted per-case means and candidate-minus-baseline deltas by metric."""
+    """Unweighted per-case means and candidate-minus-baseline deltas by metric.
+
+    Means and deltas still pair only cases scored on both sides. Status counts and
+    scoring coverage use the full dataset as their denominator so partially scored
+    runs stay visible; ``cases`` holds one stable entry per dataset case.
+    """
 
     baseline_run_id: str
     candidate_run_id: str
@@ -33,6 +41,14 @@ class RunComparison:
     candidate: dict[str, float]
     deltas: dict[str, float]
     paired_count: int = 0
+    total_cases: int = 0
+    baseline_counts: dict[str, int] = field(default_factory=dict)
+    candidate_counts: dict[str, int] = field(default_factory=dict)
+    baseline_coverage: float | None = None
+    candidate_coverage: float | None = None
+    paired_coverage: float | None = None
+    cases: list[dict[str, Any]] = field(default_factory=list)
+    mean_comparison: str = "paired_means"
 
 
 def _dataset_cases(dataset: dict) -> list[dict]:
@@ -191,15 +207,26 @@ def read_case_scores(store: EvaluationStore, run: dict, case_ids: set[str]) -> d
     return verified
 
 
-def _run_means(scores: list[dict]) -> dict[str, float]:
+def _run_means(metrics_by_case: list[dict[str, float]]) -> dict[str, float]:
     values: dict[str, list[float]] = {}
-    for score in scores:
-        metrics = _metrics(score.get("metrics"))
+    for metrics in metrics_by_case:
         if values and metrics.keys() != values.keys():
             raise ValueError("Each case in a run must have the same metric names")
         for name, value in metrics.items():
             values.setdefault(name, []).append(value)
     return {name: mean(values[name]) for name in sorted(values)}
+
+
+def _scored_metrics(scores: dict[str, dict], statuses: dict[str, str]) -> dict[str, dict[str, float]]:
+    """Validate every scored record once, including cases whose counterpart is unscored.
+
+    A ``scored`` record with empty or malformed metrics must fail the comparison
+    instead of silently inflating scoring coverage outside the paired means.
+    """
+    return {
+        case_id: _metrics(scores[case_id].get("metrics"))
+        for case_id, status in statuses.items() if status == "scored"
+    }
 
 
 def require_comparable_runs(baseline: dict, candidate: dict) -> None:
@@ -210,6 +237,45 @@ def require_comparable_runs(baseline: dict, candidate: dict) -> None:
         left[key] != right[key] for key in ("target", "evaluator", "output_stage")
     )):
         raise ValueError("Runs must use the same target, evaluator version, and output stage")
+
+
+def _score_status(score: dict) -> str:
+    status = score.get("status", "scored")
+    if status not in _SCORE_STATUSES:
+        raise ValueError("Run score has an unsupported evaluation status")
+    return status
+
+
+def _compare_cases(baseline_status: dict[str, str], candidate_status: dict[str, str],
+                   baseline_metrics: dict[str, dict[str, float]],
+                   candidate_metrics: dict[str, dict[str, float]],
+                   case_ids: set[str]) -> list[dict[str, Any]]:
+    """One stable entry per dataset case; deltas only when both sides are scored."""
+    rows = []
+    for case_id in sorted(case_ids):
+        baseline_state, candidate_state = baseline_status[case_id], candidate_status[case_id]
+        row: dict[str, Any] = {
+            "case_id": case_id,
+            "baseline_status": baseline_state,
+            "candidate_status": candidate_state,
+        }
+        if baseline_state == "scored" and candidate_state == "scored":
+            left, right = baseline_metrics[case_id], candidate_metrics[case_id]
+            if left.keys() != right.keys():
+                raise ValueError("Paired cases must have the same metric names on both sides")
+            deltas = {name: right[name] - left[name] for name in sorted(left)}
+            if not all(map(math.isfinite, deltas.values())):
+                raise ValueError("Metric delta must fit in a finite float")
+            row["relation"] = "paired"
+            row["metric_deltas"] = deltas
+        elif baseline_state == "scored":
+            row["relation"] = "lost_scoring"
+        elif candidate_state == "scored":
+            row["relation"] = "gained_scoring"
+        else:
+            row["relation"] = "unscored_both"
+        rows.append(row)
+    return rows
 
 
 def compare_runs(
@@ -223,14 +289,40 @@ def compare_runs(
     case_ids = {case["id"] for case in cases}
     baseline_scores = read_case_scores(store, baseline, case_ids)
     candidate_scores = read_case_scores(store, candidate, case_ids)
+    baseline_status = {case_id: _score_status(score) for case_id, score in baseline_scores.items()}
+    candidate_status = {case_id: _score_status(score) for case_id, score in candidate_scores.items()}
+    # Validate every scored record once before coverage is computed; single-sided
+    # scored cases must not bypass the shared metric contract.
+    baseline_metrics = _scored_metrics(baseline_scores, baseline_status)
+    candidate_metrics = _scored_metrics(candidate_scores, candidate_status)
     paired = sorted(case_id for case_id in case_ids
-                    if baseline_scores[case_id].get("status", "scored") == "scored"
-                    and candidate_scores[case_id].get("status", "scored") == "scored")
-    baseline_means = _run_means([baseline_scores[case_id] for case_id in paired])
-    candidate_means = _run_means([candidate_scores[case_id] for case_id in paired])
+                    if baseline_status[case_id] == "scored"
+                    and candidate_status[case_id] == "scored")
+    baseline_means = _run_means([baseline_metrics[case_id] for case_id in paired])
+    candidate_means = _run_means([candidate_metrics[case_id] for case_id in paired])
     if baseline_means.keys() != candidate_means.keys():
         raise ValueError("Runs must have the same metric names to be compared")
     deltas = {name: candidate_means[name] - baseline_means[name] for name in baseline_means}
     if not all(map(math.isfinite, deltas.values())):
         raise ValueError("Metric delta must fit in a finite float")
-    return RunComparison(baseline_run_id, candidate_run_id, baseline_means, candidate_means, deltas, len(paired))
+
+    total_cases = len(case_ids)
+    baseline_counts = Counter(baseline_status.values())
+    candidate_counts = Counter(candidate_status.values())
+    coverage = lambda scored: scored / total_cases if total_cases else None
+    return RunComparison(
+        baseline_run_id,
+        candidate_run_id,
+        baseline_means,
+        candidate_means,
+        deltas,
+        len(paired),
+        total_cases=total_cases,
+        baseline_counts={status: baseline_counts[status] for status in _SCORE_STATUSES},
+        candidate_counts={status: candidate_counts[status] for status in _SCORE_STATUSES},
+        baseline_coverage=coverage(baseline_counts["scored"]),
+        candidate_coverage=coverage(candidate_counts["scored"]),
+        paired_coverage=coverage(len(paired)),
+        cases=_compare_cases(baseline_status, candidate_status, baseline_metrics, candidate_metrics, case_ids),
+        mean_comparison="no_paired_cases" if not paired else "paired_means",
+    )

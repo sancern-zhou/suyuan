@@ -1,4 +1,4 @@
-"""Integration tests for Browser Tool v2.0
+"""Integration tests for Browser Tool v3.x
 
 Tests end-to-end functionality of all browser tool features.
 """
@@ -18,10 +18,10 @@ class TestBrowserToolIntegration:
         """Test browser tool can be created"""
         assert browser_tool is not None
         assert browser_tool.name == "browser"
-        assert browser_tool.version == "2.0.0"
+        assert browser_tool.version.startswith("3.")
 
     def test_supported_actions(self, browser_tool):
-        """Test all v2.0 actions are supported"""
+        """Test all actions are supported"""
         schema = browser_tool.get_function_schema()
         action_enum = schema["parameters"]["properties"]["action"]["enum"]
 
@@ -39,7 +39,7 @@ class TestBrowserToolIntegration:
         assert "extract" in action_enum
         assert "act" in action_enum
 
-        # New v2.0 actions
+        # Extended actions
         assert "console" in action_enum
         assert "pdf" in action_enum
         assert "download" in action_enum
@@ -71,41 +71,30 @@ class TestBrowserToolIntegration:
             except ValueError as e:
                 pytest.fail(f"Failed to get handler for action '{action}': {e}")
 
-    def test_v2_parameters_in_schema(self, browser_tool):
-        """Test v2.0 parameters are in function schema"""
+    def test_v3_schema_shape(self, browser_tool):
+        """Test v3 action-based schema shape"""
         schema = browser_tool.get_function_schema()
         properties = schema["parameters"]["properties"]
 
-        # Original parameters
-        assert "url" in properties
-        assert "selector" in properties
-        assert "text" in properties
-        assert "click" in properties
-        assert "scroll" in properties
-        assert "timeout" in properties
+        # v3 顶层三段式：action + params + session_id
+        assert "action" in properties
+        assert "params" in properties
         assert "session_id" in properties
 
-        # New v2.0 parameters
-        assert "format" in properties
-        assert "max_refs" in properties
-        assert "interactive_only" in properties
-        assert "console_action" in properties
-        assert "pdf_action" in properties
-        assert "file_path" in properties
-        assert "trace_action" in properties
-        assert "dialog_action" in properties
+        # 高频参数收敛到 params 内
+        params = properties["params"]["properties"]
+        assert "url" in params
+        assert "selector" in params
+        assert "text" in params
+        assert "click" in params
+        assert "timeout" in params
+        assert "file_path" in params
 
-    def test_snapshot_format_values(self, browser_tool):
-        """Test snapshot format parameter has correct values"""
-        schema = browser_tool.get_function_schema()
-        format_param = schema["parameters"]["properties"]["format"]
-        assert format_param["type"] == "string"
-        assert set(format_param["enum"]) == {"text", "ai", "aria"}
-
-    def test_tool_description_mentions_v2(self, browser_tool):
-        """Test tool description mentions v2.0 features"""
+    def test_tool_description_mentions_current_version(self, browser_tool):
+        """Test tool description mentions current major version and features"""
         description = browser_tool.description
-        assert "v2.0" in description or "2.0" in description
+        assert "v3" in description
+        assert "snapshot" in description
         assert "console" in description
         assert "pdf" in description
         assert "download" in description

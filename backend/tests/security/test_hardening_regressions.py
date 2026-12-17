@@ -1,5 +1,6 @@
 """Security regression tests for the 2026-08 hardening sweep."""
 
+import os
 from types import SimpleNamespace
 
 import pytest
@@ -171,6 +172,10 @@ def test_internal_identity_rejects_tampered_envelope():
 # ---------- bash tool delegates command policy to the shell sandbox ----------
 
 
+@pytest.mark.skipif(
+    os.name == "nt",
+    reason="Windows 无 python 可执行别名（仅有 py/conda 环境），该命令策略用例按 POSIX 环境验证",
+)
 @pytest.mark.asyncio
 async def test_bash_tool_allows_python_inline_code_in_sandbox():
     tool = BashTool()
@@ -214,6 +219,31 @@ def test_protected_write_paths_are_flagged():
     assert is_agent_protected_write_path(PROJECT_ROOT / "deploy" / "nginx" / "x")
     assert not is_agent_protected_write_path(
         BACKEND_ROOT / "docs" / "skills" / ".drafts" / "d.md"
+    )
+
+
+def test_only_resident_memory_md_is_writable_in_memory_dir():
+    """常驻层 MEMORY.md 走 edit_file 维护；事实层与其他记忆资产仍受保护。
+
+    AGENTS.md 约定会话内维护常驻层走 edit_file、事实层走记忆三件套。此前整条
+    规则把 memory/ 全目录保护，导致 memory/query/MEMORY.md 写入被判路径非法
+    （2026-12-16 实测 5 次），模型只能改用事实工具兜底。
+    """
+    from app.utils.path_config import get_memory_dir
+
+    memory_dir = get_memory_dir()
+    assert not is_agent_protected_write_path(memory_dir / "query" / "MEMORY.md")
+    # 用户隔离模式：memory/<mode>/<user>/MEMORY.md 同样放行
+    assert not is_agent_protected_write_path(
+        memory_dir / "assistant" / "web_abc123" / "MEMORY.md"
+    )
+
+    # 事实层、其他记忆资产与任意深层路径仍受保护
+    assert is_agent_protected_write_path(memory_dir / "query" / "facts" / "a.json")
+    assert is_agent_protected_write_path(memory_dir / "query" / "notes.md")
+    assert is_agent_protected_write_path(memory_dir / "query" / "facts" / "MEMORY.md")
+    assert is_agent_protected_write_path(
+        memory_dir / "query" / "user" / "deep" / "MEMORY.md"
     )
 
 

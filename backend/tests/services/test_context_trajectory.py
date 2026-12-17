@@ -213,8 +213,9 @@ async def test_run_summary_counts_root_and_child_calls_without_opening_child_con
     assert result["tools"]["by_tool"]["tool_search"]["retries_observed"] == 1
     assert result["tools"]["cumulative_execution_ms"] == 10
     assert result["child_runs"] == [{
-        "session_id": "child", "run_id": "child-run", "parent_run_id": "target",
-        "parent_tool_call_id": None, "model_calls": 1,
+        "session_id": "child", "run_id": "child-run", "parent_session_id": "root",
+        "parent_run_id": "target", "parent_tool_call_id": None, "model_calls": 1,
+        "association": {"status": "unknown", "reason": "partial_parent_ids", "parent_tool": None},
     }]
     assert result["child_runs_truncated"] is False
     assert "private answer" not in json.dumps(result)

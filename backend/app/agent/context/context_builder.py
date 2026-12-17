@@ -458,7 +458,8 @@ class SimplifiedContextBuilder:
         from .graph_entry_context import build_graph_entry_context
 
         self.graph_entry_context = await build_graph_entry_context(query)
-        step = current_context_step(self.memory.session_id)
+        # 轨迹记录是可选遥测：无 memory 的构建方（如部分测试/离线调用）不得因此失败
+        step = current_context_step(self.memory.session_id) if self.memory is not None else None
         if step is not None:
             step.record("graph_entry", matched=bool(self.graph_entry_context))
 

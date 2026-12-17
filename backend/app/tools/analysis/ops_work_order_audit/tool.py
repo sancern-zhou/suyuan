@@ -7,7 +7,10 @@ import fcntl
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+from datetime import datetime
 import structlog
+
+from app.utils.error_sanitizer import sanitize_error_text
 
 from app.services.ops_work_order_audit import (
     OUTPUT_DIR,
@@ -245,7 +248,10 @@ class OpsAuditFetchDatasetTool(LLMTool):
         **_: Any,
     ) -> Dict[str, Any]:
         try:
-            result = fetch_ops_audit_dataset(
+            # fetch_ops_audit_dataset 是 pyodbc 同步源库查询（单次可达数十秒），
+            # 必须放线程里，避免冻结事件循环。
+            result = await asyncio.to_thread(
+                fetch_ops_audit_dataset,
                 OpsWorkOrderAuditConfig(
                     limit=max(1, min(int(limit or 200), 3000)),
                     order_statuses=_merge_single_and_many(None, order_statuses),
@@ -267,7 +273,11 @@ class OpsAuditFetchDatasetTool(LLMTool):
             return _standard_success(self.name, summary_text, result)
         except Exception as exc:
             logger.error("ops_audit_fetch_dataset_failed", error=str(exc), exc_info=True)
-            return _standard_failure(self.name, f"工单审核数据抽取失败: {str(exc)}", str(exc))
+            return _standard_failure(
+                self.name,
+                f"工单审核数据抽取失败: {sanitize_error_text(exc)}",
+                sanitize_error_text(exc),
+            )
 
     def _summary_text(self, result: Dict[str, Any]) -> str:
         summary = result.get("summary", {})
@@ -289,12 +299,32 @@ class OpsAuditFetchDatasetTool(LLMTool):
                 f"审核窗口：创建时间 {audit_window.get('create_time_start')} 至 "
                 f"{audit_window.get('create_time_end')}；"
             )
+        order_count = summary.get("order_count", 0)
+        # 规范（query-tool-development §2 边界表）：命中条数上限要说明可能还有记录
+        requested_limit = (result.get("query_info", {}).get("limit")
+                           or (result.get("summary", {}) or {}).get("limit"))
+        limit_note = (
+            f"；已达抽取上限 {requested_limit} 条，可能还有工单未纳入本次数据集"
+            if requested_limit and order_count >= int(requested_limit) else ""
+        )
+        # 逐表抽查失败（_query_error）会让相关审核规则缺输入，必须在模型可见摘要里点名
+        rf_query_errors = sorted({
+            str(row.get("_query_error"))
+            for rows in (result.get("rf_forms") or {}).values()
+            for row in rows if isinstance(row, dict) and row.get("_query_error")
+        })
+        rf_error_note = (
+            f"；{len(rf_query_errors)} 类 RF 抽查查询失败，相关 RF 规则缺少输入"
+            "（详见 data.rf_forms 的 _query_error）"
+            if rf_query_errors else ""
+        )
         return (
-            window_text + f"已抽取 {summary.get('order_count', 0)} 条工单，"
+            window_text + f"已抽取 {order_count} 条工单，"
             f"流程 {summary.get('detail_count', 0)} 条，RF记录 {summary.get('rf_record_count', 0)} 条，"
             f"附件 {summary.get('attachment_count', 0)} 条，通用文件 {summary.get('wo_commonfile_count', 0)} 条，"
             f"设备 {summary.get('device_count', 0)} 条，"
-            f"同设备历史工单 {summary.get('device_history_order_count', 0)} 条。数据集：{result.get('dataset_path')}"
+            f"同设备历史工单 {summary.get('device_history_order_count', 0)} 条{limit_note}{rf_error_note}。"
+            f"数据集：{result.get('dataset_path')}"
         )
 
 
@@ -520,7 +550,19 @@ class OpsAuditRunRulesTool(LLMTool):
         if not dataset_path:
             return _standard_failure(self.name, "请提供 dataset_path。", "missing_dataset_path")
         try:
-            resolved_dataset_path = _resolve_dataset_path(Path(dataset_path))
+            requested_dataset_path = Path(dataset_path)
+            resolved_dataset_path = _resolve_dataset_path(requested_dataset_path)
+            # 规范（query-tool-development §4）：latest 别名回退到"全库最新"是猜测式换条件，
+            # 保留该便利行为但必须在结果里声明实际用了哪份数据
+            dataset_substitution = None
+            if resolved_dataset_path != requested_dataset_path.resolve() and resolved_dataset_path.exists():
+                dataset_substitution = {
+                    "requested": str(requested_dataset_path),
+                    "resolved": str(resolved_dataset_path),
+                    "resolved_mtime": datetime.fromtimestamp(
+                        resolved_dataset_path.stat().st_mtime
+                    ).isoformat(),
+                }
             if not resolved_dataset_path.exists():
                 return _standard_failure(
                     self.name,
@@ -575,11 +617,21 @@ class OpsAuditRunRulesTool(LLMTool):
                         },
                     )
             summary_text = self._summary_text(result)
+            if dataset_substitution:
+                result["dataset_substitution"] = dataset_substitution
+                summary_text += (
+                    f"（注意：数据集按 latest 别名解析为 {dataset_substitution['resolved']}，"
+                    f"修改时间 {dataset_substitution['resolved_mtime']}）"
+                )
             result["summary_text"] = summary_text
             return _standard_success(self.name, summary_text, result)
         except Exception as exc:
             logger.error("ops_audit_run_rules_failed", error=str(exc), exc_info=True)
-            return _standard_failure(self.name, f"工单确定性规则执行失败: {str(exc)}", str(exc))
+            return _standard_failure(
+                self.name,
+                f"工单确定性规则执行失败: {sanitize_error_text(exc)}",
+                sanitize_error_text(exc),
+            )
 
     def _summary_text(self, result: Dict[str, Any]) -> str:
         levels = result.get("summary", {}).get("audit_level_counts", {})
@@ -726,7 +778,11 @@ class OpsAuditInspectTool(LLMTool):
             return _standard_success(self.name, summary_text, result)
         except Exception as exc:
             logger.error("ops_audit_inspect_failed", error=str(exc), exc_info=True)
-            return _standard_failure(self.name, f"工单审核结果查看失败: {str(exc)}", str(exc))
+            return _standard_failure(
+                self.name,
+                f"工单审核结果查看失败: {sanitize_error_text(exc)}",
+                sanitize_error_text(exc),
+            )
 
     def _summary_text(self, mode: str, result: Dict[str, Any]) -> str:
         if mode == "rules":

@@ -84,8 +84,10 @@ def build_city_pollutant_rankings(
     top_n: int = 5,
 ) -> Dict[str, Any]:
     """Build deterministic city pollutant low/high rankings."""
+    # 规范（query-tool-development §2）：上游正常返回但零行是 empty，不是执行失败；
+    # 由调用方按 records 为空识别（normalized_records 为空时返回空榜单）
     if not records:
-        raise ValueError("records 不能为空")
+        return {"rankings": {}, "top_n": int(top_n or 5), "record_count": 0, "empty": True}
 
     requested_pollutants = [_normalize_pollutant_name(p) for p in (pollutants or ("PM2.5", "PM10", "O3"))]
     top_n = int(top_n or 5)
@@ -136,6 +138,11 @@ def build_city_pollutant_rankings(
             "较高排名按主污染物浓度从高到低，并列时按AQI达标率低、其他污染物浓度高排序；"
             "主污染物对应的次指标会跳过，最后按城市名稳定排序。"
             "字段口径：PM2.5只能使用阶段均值，其他污染物指标只能使用修约均值。"
+            + (
+                "范围口径：输入记录含广东城市时，排名只统计广东城市（其余城市已排除）。"
+                if any(_city_base_name(row.get("城市")) in GUANGDONG_CITY_NAMES for row in normalized_records)
+                and len(normalized_records) < len(records) else ""
+            )
         ),
     }
 
@@ -149,7 +156,9 @@ def _normalize_pollutant_name(value: str) -> str:
         return "PM10"
     if key in {"O3", "O38H"} or cleaned in {"臭氧", "臭氧(O3)", "O3评价浓度"}:
         return "O3"
-    raise ValueError(f"不支持的污染物: {value}")
+    raise ValueError(
+        f"不支持的污染物: {value!r}。合法值：PM2.5、PM10、O3（也接受 臭氧 等中文别名）"
+    )
 
 
 def _ranking_keys_for_pollutant(pollutant: str) -> List[str]:
@@ -175,6 +184,11 @@ def _normalize_record(record: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _filter_city_rows(records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """含广东城市时只保留广东城市。
+
+    规范（query-tool-development §1）：这种"换地区"的口径不能静默应用——
+    返回 (行, 是否应用广东过滤, 被丢弃的行数) 由调用方写进 metadata 与 summary。
+    """
     guangdong_city_rows = [row for row in records if _city_base_name(row.get("城市")) in GUANGDONG_CITY_NAMES]
     if guangdong_city_rows:
         return guangdong_city_rows
@@ -394,7 +408,7 @@ class CityPollutantRankingsTool(LLMTool):
                     return {
                         "status": "failed",
                         "success": False,
-                        "data": {},
+                        "data": None,
                         "metadata": {"tool_name": self.name, "error": "missing_data_source"},
                         "summary": "缺少 records 或 file_path，无法进行排名分析。",
                     }
@@ -403,12 +417,35 @@ class CityPollutantRankingsTool(LLMTool):
                 records, source = _records_from_file_path(context, file_path, view)
 
             result = build_city_pollutant_rankings(records, pollutants=pollutants, top_n=top_n)
+            input_count = len([r for r in records if isinstance(r, dict)])
+            ranked_count = result.get("record_count", input_count)
+            gd_filter_applied = bool(records) and ranked_count < input_count
+            if result.get("empty"):
+                return {
+                    "status": "empty",
+                    "success": True,
+                    "data": [],
+                    "metadata": {
+                        "tool_name": self.name,
+                        "source": source,
+                        "input_file_path": file_path,
+                        "input_record_count": input_count,
+                        "city_count": 0,
+                    },
+                    "summary": (
+                        f"已读取 {source} 的 {input_count} 条记录并构建排名，"
+                        "没有可用于排名的城市行（城市列缺失或为空）"
+                    ),
+                }
             metadata = {
                 "tool_name": self.name,
                 "source": source,
                 "input_file_path": file_path,
                 "pollutants": list(result["rankings"].keys()),
                 "top_n": result["top_n"],
+                "input_record_count": input_count,
+                "ranked_city_count": ranked_count,
+                "guangdong_filter_applied": gd_filter_applied,
             }
             output_file_path = None
             try:
@@ -443,7 +480,7 @@ class CityPollutantRankingsTool(LLMTool):
             return {
                 "status": "failed",
                 "success": False,
-                "data": {},
+                "data": None,
                 "metadata": {"tool_name": self.name, "error": str(exc)},
                 "summary": f"城市污染物排名分析失败：{exc}",
             }

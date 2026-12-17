@@ -17,7 +17,7 @@ from app.tools.base import LLMTool, ToolCategory
 class TodoReadTool(LLMTool):
     def __init__(self) -> None:
         super().__init__(
-            name="TodoRead",
+            name="todo_read",
             description=(
                 "读取当前会话待办清单；仅在复杂多步骤工作确有跟踪价值时使用，"
                 "简单查询或一次性任务无需调用。"
@@ -26,7 +26,7 @@ class TodoReadTool(LLMTool):
             requires_context=False,
             concurrency_policy="parallel_read",
             function_schema={
-                "name": "TodoRead",
+                "name": "todo_read",
                 "description": "读取当前会话待办清单。续办复杂任务或需要核对进度时使用。简单查询通常无需调用。",
                 "parameters": {"type": "object", "properties": {}, "required": []},
             },
@@ -72,7 +72,7 @@ class TodoWriteTool(LLMTool):
             "additionalProperties": False,
         }
         super().__init__(
-            name="TodoWrite",
+            name="todo_write",
             description=(
                 "整体替换当前会话的待办清单；仅复杂多步骤工作确有跟踪价值时使用，"
                 "简单查询或一次性任务无需调用，避免连续调用待办工具。新清单须清除过期旧计划；"
@@ -82,7 +82,7 @@ class TodoWriteTool(LLMTool):
             category=ToolCategory.TASK_MANAGEMENT,
             requires_context=False,
             function_schema={
-                "name": "TodoWrite",
+                "name": "todo_write",
                 "description": (
                     "整体替换当前会话待办；空数组会清空。仅复杂多步骤工作使用，简单查询无需调用，"
                     "避免连续调用待办工具。清除过期旧计划，真实业务完成后保留 completed 事项，"

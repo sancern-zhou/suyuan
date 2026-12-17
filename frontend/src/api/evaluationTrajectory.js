@@ -13,7 +13,14 @@ async function request(path, options = {}) {
     } catch {
       // 非 JSON 错误体保留原文
     }
-    throw new Error(typeof detail === 'string' ? detail : `请求失败（${response.status}）`)
+    const error = new Error(
+      typeof detail === 'string'
+        ? detail
+        : (detail && typeof detail.message === 'string' ? detail.message : `请求失败（${response.status}）`)
+    )
+    error.status = response.status
+    if (detail && Array.isArray(detail.errors)) error.fieldErrors = detail.errors
+    throw error
   }
   return response.json()
 }
@@ -42,3 +49,49 @@ export const compareReport = () => request('/report/compare')
 export const listRuns = () => request('/runs')
 export const getAssessment = (sessionId, runId) => request(`/runs/assessment?${runQuery(sessionId, runId)}`)
 export const getSteps = (sessionId, runId, paging = {}) => request(`/runs/steps?${stepsQuery(sessionId, runId, paging)}`)
+
+// 冻结数据集：预览不落盘；确认时携带 preview_hash 校验证据未变；读取只返回已保存内容。
+export const previewTrajectoryDataset = (name, runs) =>
+  request('/datasets/preview', json({ name, runs }))
+export const createTrajectoryDataset = (name, runs, previewHash) =>
+  request('/datasets', json({ name, runs, preview_hash: previewHash }))
+export const getTrajectoryDataset = datasetId =>
+  request(`/datasets/${encodeURIComponent(datasetId)}`)
+
+// 数据集目录：只列本人冻结诊断与问数数据集，先过滤后分页。
+export const listDatasetCatalog = ({ type = '', q = '', offset = 0, limit = 20 } = {}) => {
+  const query = new URLSearchParams({ offset: String(offset), limit: String(limit) })
+  if (type) query.set('type', type)
+  if (q) query.set('q', q)
+  return request(`/dataset-catalog?${query}`)
+}
+export const getDatasetCatalogDetail = datasetId =>
+  request(`/dataset-catalog/${encodeURIComponent(datasetId)}`)
+
+// 问数样例导入：预览不落盘；保存携带 preview_hash 由服务端重新构造核验。
+export const previewQueryDataset = payload => request('/query-datasets/preview', json(payload))
+export const createQueryDataset = (payload, previewHash) =>
+  request('/query-datasets', json({ ...payload, preview_hash: previewHash }))
+
+// 诊断复评实验：复用共享评测队列；评分器固定为服务端内置版本。
+export const listExperimentEvaluators = () => request('/experiments/evaluators')
+export const submitExperiment = (datasetId, evaluator) =>
+  request('/experiments', json({ dataset_id: datasetId, evaluator }))
+export const listExperiments = ({ offset = 0, limit = 10 } = {}) =>
+  request(`/experiments?offset=${encodeURIComponent(offset)}&limit=${encodeURIComponent(limit)}`)
+export const getExperiment = jobId => request(`/experiments/${encodeURIComponent(jobId)}`)
+export const cancelExperiment = jobId =>
+  request(`/experiments/${encodeURIComponent(jobId)}/cancel`, { method: 'POST' })
+export const compareExperiments = (baselineJobId, candidateJobId) =>
+  request('/experiments/compare', json({ baseline_job_id: baselineJobId, candidate_job_id: candidateJobId }))
+
+// 问数评测实验：反馈/回答两阶段，作业 ID 与诊断复评分开不混用。
+export const listQueryExperimentEvaluators = () => request('/query-experiments/evaluators')
+export const submitQueryExperiment = payload => request('/query-experiments', json(payload))
+export const listQueryExperiments = ({ offset = 0, limit = 10 } = {}) =>
+  request(`/query-experiments?offset=${encodeURIComponent(offset)}&limit=${encodeURIComponent(limit)}`)
+export const getQueryExperiment = jobId => request(`/query-experiments/${encodeURIComponent(jobId)}`)
+export const cancelQueryExperiment = jobId =>
+  request(`/query-experiments/${encodeURIComponent(jobId)}/cancel`, { method: 'POST' })
+export const compareQueryExperiments = (baselineJobId, candidateJobId) =>
+  request('/query-experiments/compare', json({ baseline_job_id: baselineJobId, candidate_job_id: candidateJobId }))

@@ -4,7 +4,7 @@
       <div class="header-copy">
         <div>
           <h2>常用问题管理</h2>
-          <p>维护首页“快捷提问”与对话输入框上方的常用问题按钮，保存后用户下次进入即生效</p>
+          <p>维护首页“快捷提问”与对话输入框左上方“为你推荐”的完整问题，保存后用户下次进入即生效</p>
         </div>
       </div>
       <div class="header-actions">
@@ -29,7 +29,7 @@
         :aria-selected="activeSurface === 'input'"
         :class="{ active: activeSurface === 'input' }"
         @click="activeSurface = 'input'"
-      >输入框常用问题（{{ inputItems.length }}）</button>
+      >输入框推荐问题（{{ inputItems.length }}）</button>
     </nav>
 
     <section v-if="error" class="state-panel error" role="alert">{{ error }}</section>
@@ -76,8 +76,8 @@
     <!-- 输入框常用问题：按智能体模式分组 -->
     <template v-else>
       <section v-if="inputGroups.length === 0" class="state-panel empty">
-        <strong>暂无输入框常用问题</strong>
-        <span>选择右上角“新增”为当前智能体模式添加建议问题。</span>
+        <strong>暂无输入框推荐问题</strong>
+        <span>选择右上角或分组内的“新增”为对应智能体模式添加推荐问题；完整问题会显示在输入框左上方，用户点击后直接发送。</span>
       </section>
       <section v-else class="mode-groups">
         <article v-for="group in inputGroups" :key="group.mode" class="mode-group">
@@ -97,7 +97,10 @@
                 <button type="button" title="前移" :disabled="index === 0 || saving" @click="move(item, index, -1, group)">←</button>
                 <button type="button" title="后移" :disabled="index === group.items.length - 1 || saving" @click="move(item, index, 1, group)">→</button>
               </div>
-              <span class="input-row-label" :title="item.prompt">{{ item.label }}</span>
+              <div class="input-row-main">
+                <span class="input-row-label" :title="item.prompt">{{ item.prompt }}</span>
+                <span class="input-row-name" :title="item.label">管理名称：{{ item.label }}</span>
+              </div>
               <span v-if="!item.enabled" class="prompt-disabled-badge">已停用</span>
               <span class="input-row-meta">{{ item.updatedBy || '' }}</span>
               <div class="prompt-actions">
@@ -116,20 +119,21 @@
 
     <div v-if="dialogVisible" class="dialog-mask" @click.self="closeDialog">
       <div class="dialog" role="dialog" aria-modal="true" aria-label="编辑常用问题">
-        <h3>{{ editing ? '编辑常用问题' : (form.surface === 'input' ? '新增输入框常用问题' : '新增首页快捷提问') }}</h3>
+        <h3>{{ editing ? '编辑常用问题' : (form.surface === 'input' ? '新增输入框推荐问题' : '新增首页快捷提问') }}</h3>
         <div class="dialog-error" v-if="dialogError" role="alert">{{ dialogError }}</div>
         <label class="field">
-          <span>按钮标题（{{ form.label.length }}/{{ MAX_LABEL }}）</span>
+          <span v-if="form.surface === 'input'">管理名称（{{ form.label.length }}/{{ MAX_LABEL }}，仅用于后台列表识别）</span>
+          <span v-else>按钮标题（{{ form.label.length }}/{{ MAX_LABEL }}）</span>
           <input v-model="form.label" type="text" maxlength="30" placeholder="例如：今日运维态势">
         </label>
         <label class="field">
-          <span v-if="form.surface === 'input'">填入输入框的内容（{{ form.prompt.length }}/{{ MAX_PROMPT }}，留空则与标题相同）</span>
+          <span v-if="form.surface === 'input'">完整推荐问题（{{ form.prompt.length }}/{{ MAX_PROMPT }}，显示在输入框左上方，点击后直接发送）</span>
           <span v-else>发送内容（{{ form.prompt.length }}/{{ MAX_PROMPT }}）</span>
           <textarea
             v-model="form.prompt"
             rows="4"
             maxlength="500"
-            :placeholder="form.surface === 'input' ? '点击按钮后填入对话输入框的文字' : '点击按钮后发送给智能体的完整问题'"
+            :placeholder="form.surface === 'input' ? '输入用户点击后直接发送给智能体的完整问题' : '点击按钮后发送给智能体的完整问题'"
           ></textarea>
         </label>
         <label class="field">
@@ -196,6 +200,7 @@ const inputGroups = computed(() => {
 const formValid = computed(() => {
   if (form.value.label.trim().length === 0) return false
   if (form.value.surface === 'input' && !form.value.mode) return false
+  if (form.value.surface === 'input' && form.value.prompt.trim().length === 0) return false
   return true
 })
 
@@ -548,14 +553,28 @@ onMounted(load)
   }
 }
 
-.input-row-label {
+.input-row-main {
   min-width: 0;
   flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.input-row-label {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   color: #1f2d3d;
   font-size: 13px;
+}
+
+.input-row-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #9aa7b8;
+  font-size: 11px;
 }
 
 .input-row-meta {

@@ -259,7 +259,11 @@ export function loadProjectBuildConfig({ projectId, repoRoot }) {
   const selected = uniqueStrings(manifest.modules ?? [], 'modules')
   const agentModes = uniqueStrings(manifest.frontend?.agent_modes ?? [], 'frontend.agent_modes')
   for (const modeId of agentModes) {
-    if (!AGENT_MODE_IDS.has(modeId)) throw new Error(`unknown agent mode: ${modeId}`)
+    // Project workbench modes are private to their hosts, never navigation defaults.
+    const binding = manifest.backend?.admin_workbench_modes?.[modeId]
+    const workbenchMode = IDENTIFIER.test(modeId) && binding?.workbench_id && binding.kind &&
+      manifest.backend?.mode_prompt_files?.[modeId] && Array.isArray(manifest.backend?.agent_mode_tools?.[modeId])
+    if (!AGENT_MODE_IDS.has(modeId) && !workbenchMode) throw new Error(`unknown agent mode: ${modeId}`)
   }
   const defaultAgentMode = manifest.frontend?.default_agent_mode ?? agentModes[0] ?? 'assistant'
   if (!AGENT_MODE_IDS.has(defaultAgentMode)) {
@@ -281,6 +285,21 @@ export function loadProjectBuildConfig({ projectId, repoRoot }) {
     if (!SIDEBAR_AGENT_MODE_IDS.has(modeId)) throw new Error(`unknown sidebar agent mode: ${modeId}`)
     if (agentModes.length > 0 && !agentModes.includes(modeId)) {
       throw new Error('frontend.sidebar_agent_modes entries must be declared in frontend.agent_modes')
+    }
+  }
+  // 可引导（运行中补充注入当前轮）的模式：共享默认之外的模式必须与
+  // 后端 backend.steerable_modes 同步声明，避免前端给出后端不接受的引导入口。
+  const steerableFollowupModes = uniqueStrings(
+    manifest.frontend?.steerable_followup_modes ?? [],
+    'frontend.steerable_followup_modes'
+  )
+  for (const modeId of steerableFollowupModes) {
+    if (!agentModes.includes(modeId)) {
+      throw new Error('frontend.steerable_followup_modes entries must be declared in frontend.agent_modes')
+    }
+    if (!['assistant', 'office'].includes(modeId) &&
+        (!Array.isArray(manifest.backend?.steerable_modes) || !manifest.backend.steerable_modes.includes(modeId))) {
+      throw new Error('frontend.steerable_followup_modes must match backend.steerable_modes')
     }
   }
   for (const moduleId of selected) {
@@ -312,6 +331,10 @@ export function loadProjectBuildConfig({ projectId, repoRoot }) {
       features: manifest.frontend?.features ?? {},
       agentModes,
       defaultAgentMode,
+      // 工作台专用模式（backend.admin_workbench_modes 的键）：前端据此区分
+      // “工作台会话必须带目标快照”与普通助手兼容路径，不硬编码项目名称。
+      workbenchModes: Object.keys(manifest.backend?.admin_workbench_modes || {}),
+      steerableFollowupModes,
       agentModeOverrides: normalizeAgentModeOverrides(manifest.frontend?.agent_mode_overrides),
       agentSceneOverrides: normalizeAgentSceneOverrides(manifest.frontend?.agent_scene_overrides),
       agentPlatformLayout,

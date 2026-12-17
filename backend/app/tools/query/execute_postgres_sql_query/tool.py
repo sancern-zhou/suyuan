@@ -15,6 +15,7 @@ from app.db.database import engine
 from app.db.sound_database import sound_engine
 from app.db.weather_database import weather_engine
 from app.tools.base.tool_interface import LLMTool, ToolCategory
+from app.tools.query.query_failure import describe_query_failure
 from app.utils.sql_validator import SQLValidator
 
 if TYPE_CHECKING:
@@ -133,6 +134,56 @@ DATABASE_NAMES = (MAIN_DATABASE, SOUND_DATA_DATABASE, WEATHER_DATABASE)
 MAX_LIMIT = 1000
 DEFAULT_LIMIT = 50
 
+# 库表业务目录：分组、表族与使用要点。工具描述不再内联这份清单（此前约 1.8K 字符
+# 随每次请求计费），改为 describe_table='tables' 按需返回，与 mart SQL 的契约按需
+# 读取保持同一套做法。键为库名，值为分组列表。
+TABLE_CATALOG = {
+    MAIN_DATABASE: [
+        {"group": "会话与资源",
+         "tables": "sessions/session_messages/session_resources/conversation_catalog"},
+        {"group": "权限区划",
+         "tables": "sys_user/sys_role/sys_user_role/sys_menu/sys_role_menu/sys_region/"
+                   "sys_institution/sys_dictionary(_item)"},
+        {"group": "数据服务", "tables": "data_service*/data_contract*/data_ip"},
+        {"group": "日志",
+         "tables": "sys_operation_log(_detail)/sys_log(_detail)/sys_menu_log"},
+        {"group": "业务",
+         "tables": "permit_licenses 及 permit_* 子表、scheduled_task_results/executions、"
+                   "report_*、documents",
+         "notes": ["permit_* 子表以 license_id 关联 permit_licenses 主表",
+                   "scheduled_task_results/executions：conclusion 为结论，findings 与 "
+                   "image_paths 为 JSON 列，查具体任务按 task_id 过滤"]},
+    ],
+    SOUND_DATA_DATABASE: [
+        {"group": "站点主档",
+         "tables": "dat_station、noise_areastation/noise_funstation/noise_roadstation（三类站点）"},
+        {"group": "实测时序",
+         "tables": "dat_station_day、dat_station_hour_<年>、dat_city_day/hour、"
+                   "biz_station_day/hour、noise_1m_<年>_<站号>a_src、"
+                   "noise_h_<年>_<站号>a_app、noise_1s/noise_5m/noise_livedata(_his)/"
+                   "noise_station_monitor_data/record、"
+                   "noise_areastationdata_<年>/noise_funstationdata_<年>/"
+                   "noise_roadstationdata_<年>",
+         "notes": ["本库约 1809 张表，多数按年或按站分表；先用 describe_table 的关键字"
+                   "模糊匹配定位表",
+                   "noise_1m_* 为分钟级明细（单表可达千万级），必须带时间与站点过滤并加 LIMIT",
+                   "noise_h_* 是对应的小时级表，能取小时值就不要扫分钟表"]},
+        {"group": "业务/运维/审核",
+         "tables": "noise_event(_strategy)/noise_alarmlog/aud_noise_event、"
+                   "dm_*（声源/静音城市/敏感区）、opa_*（运维）、aud_*（审核）、"
+                   "qc_*（质控）、sub_*（子站与车流量）、task_*、alm_shortmessege、"
+                   "sys_alarm_2026、sys_selfcheck_2026"},
+    ],
+    WEATHER_DATABASE: [
+        {"group": "气象观测",
+         "tables": "observed_weather_data（逐小时观测）、observed_weather_daily（逐日聚合）",
+         "notes": ["observed_weather_data 主键 time+station_id；站点清单用 "
+                   "SELECT DISTINCT station_id, station_name；值为 NULL 表示缺测",
+                   "observed_weather_daily 的 obs_date 为 00-24 北京时口径，"
+                   "判可靠性建议附带 data_quality/valid_hours"]},
+    ],
+}
+
 
 def _load_postgres_tool_options() -> dict[str, Any]:
     """读取 backend.tool_options 中的 execute_postgres_sql_query 项目扩展。
@@ -169,43 +220,10 @@ class ExecutePostgresSQLQueryTool(LLMTool):
             options.get("allowed_tables_extra") or []
         )
         project_notes = str(options.get("schema_notes") or "")
-        schema_description = (
-            "KingbaseES/PostgreSQL 只读 SQL 查询工具，覆盖三个库：bigdata_system（平台库）、"
-            "sound_data（声环境监测库）与 weather（独立气象库，按表名自动路由）。"
-            "describe_table 查表结构/表清单，或 sql 执行 SELECT/CTE，二者二选一。"
-            "只允许 SELECT（禁写/DDL/注释/多语句），"
-            f"LIMIT 分页最大 {MAX_LIMIT} 条；字段不确定先 describe_table，禁查 information_schema。"
-            "\n\n【bigdata_system｜平台库】"
-            "会话与资源：sessions/session_messages/session_resources/conversation_catalog；"
-            "权限区划：sys_user/sys_role/sys_user_role/sys_menu/sys_role_menu/sys_region/sys_institution/sys_dictionary(_item)；"
-            "数据服务：data_service*/data_contract*/data_ip；日志：sys_operation_log(_detail)/sys_log(_detail)/sys_menu_log；"
-            "业务：permit_licenses 及 permit_* 子表（以 license_id 关联主表）、scheduled_task_results/executions"
-            "（conclusion 结论 / findings、image_paths 为 JSON 列，查具体任务按 task_id 过滤）、report_*、documents。"
-            "\n【sound_data｜声环境监测库，1809 张表，多数按年/按站分表】"
-            "站点主档：dat_station、noise_areastation/noise_funstation/noise_roadstation（三类站点）；"
-            "实测时序：dat_station_day、dat_station_hour_<年>、dat_city_day/hour、biz_station_day/hour、"
-            "noise_1m_<年>_<站号>a_src（分钟级，单表千万级）、noise_h_<年>_<站号>a_app（对应小时级）、"
-            "noise_1s/noise_5m/noise_livedata(_his)/noise_station_monitor_data/record、"
-            "noise_areastationdata_<年>/noise_funstationdata_<年>/noise_roadstationdata_<年>（功能区/道路交通年表族）；"
-            "业务：noise_event(_strategy)/noise_alarmlog/aud_noise_event/dm_*（声源、静音城市、敏感区）/opa_*（运维）/"
-            "aud_*（审核）/qc_*（质控）/sub_*（子站与车流量）/task_*/alm_shortmessege/sys_alarm_2026/sys_selfcheck_2026。"
-            "\n【weather｜独立气象库】"
-            "observed_weather_data 逐小时观测（主键 time+station_id，站点清单 SELECT DISTINCT station_id, station_name；NULL=缺测）；"
-            "observed_weather_daily 逐日聚合（obs_date 为 00-24 北京时口径，建议附带 data_quality/valid_hours 判可靠性）。"
-            "\ndescribe_table 用法：传具体表名查字段+一条样例；传 'tables' 列出该库表清单；"
-            "传关键字（如 'noise_1m'、'dat_station'）做表名模糊匹配；database 指定 bigdata_system/sound_data/weather。"
-            "\n硬约束：只允许 SELECT/CTE；禁写/DDL/注释/多语句；LIMIT 最大 1000（默认 50）；禁查 information_schema；"
-            "不得查询 sys_user.password 等凭据字段；多库不支持跨库 JOIN，需在应用层合并；大表必须带时间/站点过滤与 LIMIT。"
-            "\n统计红线：环境统计值（均值/分位数/达标率/同比环比等）的计算由数据源完成——优先所属领域的统计接口，"
-            "库内现成的统计字段/聚合结果列（日值/小时值等）也可直接查询使用；"
-            "禁止查询秒/分等原始明细后自行汇总计算统计值，自算必有口径与精度偏差；"
-            "数据缺口如实上报，不得估算补齐。"
-            "\n示例："
-            "\n- 站点日噪声：SELECT * FROM dat_station_day WHERE station_code = '36010001' ORDER BY monitor_time DESC LIMIT 20"
-            "\n- 声环境事件：SELECT * FROM noise_event WHERE alarm_time >= '2026-01-01' ORDER BY alarm_time DESC LIMIT 50"
-            "\n- 企业大气污染物：SELECT l.enterprise_name, p.air_pollutant_types FROM permit_licenses l JOIN permit_pollution_details p ON p.license_id = l.id "
-            "WHERE l.city_name = N'城市名称' LIMIT 50"
-        )
+        schema_description = """KingbaseES/PostgreSQL 只读 SQL 查询工具，覆盖三个库：bigdata_system（平台库）、sound_data（声环境监测库，约 1800 张表、多数按年或按站分表）与 weather（独立气象库），按表名自动路由。describe_table 查目录/表结构，或 sql 执行 SELECT/CTE，二者按参数选择。
+【先取目录再写 SQL】具体表名、业务分组、表族命名规律与使用要点不在本描述内：先 describe_table='tables'（可带 database 指定库）列出该库表清单与业务分组；再用 describe_table='<关键字>' 做表名模糊匹配（如 'noise_1m'、'dat_station'、'permit'）定位表；最后 describe_table='<表名>' 取字段与一条样例。不要凭记忆猜表名或列名。
+硬约束：只允许 SELECT/CTE；禁写/DDL/注释/多语句；LIMIT 最大 1000（默认 50）；禁查 information_schema；不得查询 sys_user.password 等凭据字段；多库不支持跨库 JOIN，需在应用层合并；大表必须带时间/站点过滤与 LIMIT。
+统计红线：环境统计值（均值/分位数/达标率/同比环比等）的计算由数据源完成——优先所属领域的统计接口，库内现成的统计字段/聚合结果列（日值/小时值等）也可直接查询使用；禁止查询秒/分等原始明细后自行汇总计算统计值，自算必有口径与精度偏差；数据缺口如实上报，不得估算补齐。"""
         # 项目专属业务表的路由口径与示例经 tool_options.schema_notes 追加（如许昌
         # 路况时序/站点快速告警 task_id/站点点编码），共享层不写死任何项目地名。
         if project_notes:
@@ -272,12 +290,14 @@ class ExecutePostgresSQLQueryTool(LLMTool):
         del kwargs
         if database and database not in DATABASE_NAMES:
             return {
+                "status": "failed",
                 "success": False,
                 "data": None,
                 "summary": f"database 只支持: {', '.join(DATABASE_NAMES)}。",
             }
         if bool(describe_table) == bool(sql):
             return {
+                "status": "failed",
                 "success": False,
                 "data": None,
                 "summary": "请且只能提供 describe_table 或 sql 其中一个参数。",
@@ -308,6 +328,7 @@ class ExecutePostgresSQLQueryTool(LLMTool):
                     ),
                 }
             return {
+                "status": "failed",
                 "success": False,
                 "data": None,
                 "summary": (
@@ -340,10 +361,19 @@ class ExecutePostgresSQLQueryTool(LLMTool):
                 database=target_db,
                 error=str(exc),
             )
-            return {"success": False, "data": None, "summary": f"查询表结构失败: {exc}"}
+            return {
+                "status": "failed",
+                "success": False,
+                "data": None,
+                "summary": (
+                    f"数据库 {target_db} 表 {lookup} 的结构查询失败"
+                    f"（{describe_query_failure(exc)}），本次无法确认表结构。"
+                ),
+            }
 
         if not columns:
             return {
+                "status": "failed",
                 "success": False,
                 "data": None,
                 "summary": f"库 {target_db} 中未找到白名单表 '{lookup}'。",
@@ -361,13 +391,25 @@ class ExecutePostgresSQLQueryTool(LLMTool):
 
     async def _list_tables(self, database: str, keyword: str) -> dict[str, Any]:
         tables = await self._find_tables(keyword, database)
+        data: dict[str, Any] = {"database": database, "keyword": keyword, "tables": tables}
+        catalog_note = ""
+        if not keyword:
+            # 不带关键字时返回该库的业务分组、表族与使用要点（目录按需读取，不进工具描述）
+            groups = TABLE_CATALOG.get(database)
+            if groups:
+                data["catalog"] = groups
+                catalog_note = (
+                    "该库按业务分组："
+                    + "；".join(f"{g['group']}（{g['tables']}）" for g in groups)
+                    + "。"
+                )
         return {
             "success": True,
-            "data": {"database": database, "keyword": keyword, "tables": tables},
+            "data": data,
             "summary": (
                 f"库 {database} 中匹配的白名单表 {len(tables)} 张"
                 + (f"（关键字 '{keyword}'）" if keyword else "")
-                + "。"
+                + "。" + catalog_note
             ),
         }
 
@@ -432,21 +474,23 @@ class ExecutePostgresSQLQueryTool(LLMTool):
         valid, error = self.sql_validator.validate(normalized_sql)
         if not valid:
             return {
+                "status": "failed",
                 "success": False,
-                "data": [],
+                "data": None,
                 "summary": f"SQL 验证失败: {error}。字段不确定时请先调用 describe_table。",
             }
         if re.search(r"\bpassword\b", normalized_sql, re.IGNORECASE):
             return {
+                "status": "failed",
                 "success": False,
-                "data": [],
+                "data": None,
                 "summary": "不允许查询 password 等凭据字段。",
             }
 
         effective_limit = self._resolve_limit(limit)
         safe_sql, limit_error = self._sanitize_limit(normalized_sql, effective_limit)
         if limit_error:
-            return {"success": False, "data": [], "summary": limit_error}
+            return {"status": "failed", "success": False, "data": None, "summary": limit_error}
 
         referenced_tables = self.sql_validator.extract_tables(normalized_sql)
         databases = {
@@ -454,8 +498,9 @@ class ExecutePostgresSQLQueryTool(LLMTool):
         }
         if len(databases) > 1:
             return {
+                "status": "failed",
                 "success": False,
-                "data": [],
+                "data": None,
                 "summary": (
                     "多库分属不同连接，不支持跨库 JOIN："
                     f"{', '.join(sorted(databases))}。请分开查询后在应用层合并。"
@@ -484,9 +529,10 @@ class ExecutePostgresSQLQueryTool(LLMTool):
                 sql_preview=normalized_sql[:200],
             )
             return {
+                "status": "failed",
                 "success": False,
-                "data": [],
-                "summary": f"查询失败: {exc}。字段不确定时请先调用 describe_table。",
+                "data": None,
+                "summary": f"数据库 {target_db} 查询失败（{describe_query_failure(exc)}），本次无法确认是否有匹配记录。",
             }
 
         data_shape = await self._build_data_shape(
@@ -496,10 +542,11 @@ class ExecutePostgresSQLQueryTool(LLMTool):
             referenced_tables,
             target_db,
         )
+        limit_match = re.search(r"\bLIMIT\s+(\d+)\s*;?\s*$", safe_sql, re.IGNORECASE)
         return self._format_result(
             rows,
-            normalized_sql,
-            effective_limit,
+            safe_sql,
+            int(limit_match.group(1)) if limit_match else None,
             context,
             database=target_db,
             data_shape=data_shape,
@@ -598,13 +645,23 @@ class ExecutePostgresSQLQueryTool(LLMTool):
         self,
         rows: list[dict[str, Any]],
         sql: str,
-        limit: int,
+        limit: Optional[int],
         context: Optional["ExecutionContext"],
         database: str = MAIN_DATABASE,
         data_shape: Optional[dict[str, Any]] = None,
     ) -> dict[str, Any]:
         columns = list(rows[0]) if rows else []
         suffix = shape_summary_suffix(data_shape)
+        hit_cap = limit is not None and len(rows) == limit
+        if hit_cap:
+            suffix += f"（命中 {limit} 行上限，可能还有匹配记录）"
+        query_metadata = {
+            "database": database,
+            "row_count": len(rows),
+            "columns": columns,
+            "row_limit": limit,
+            "result_is_likely_truncated": hit_cap,
+        }
         if context and len(rows) > 24:
             try:
                 data_id = context.save_data(
@@ -621,15 +678,16 @@ class ExecutePostgresSQLQueryTool(LLMTool):
                 )
                 sample = rows[:12] + rows[-12:]
                 return {
+                    "status": "success",
                     "success": True,
                     "data": sample,
                     "file_path": data_id,
                     "record_count": len(rows),
                     "count": len(rows),
                     "sample_count": len(sample),
-                    "summary": f"查询到 {len(rows)} 条记录，完整结果已保存，当前返回 24 条样例。{suffix}",
+                    "summary": f"本次返回的 {len(rows)} 条记录已全部保存，当前展示 24 条样例。{suffix}",
                     "data_shape": data_shape,
-                    "metadata": {"columns": columns, "externalized": True, "file_path": data_id},
+                    "metadata": {**query_metadata, "externalized": True, "file_path": data_id},
                 }
             except Exception as exc:
                 logger.warning("postgres_sql_externalize_failed", error=str(exc))
@@ -643,15 +701,16 @@ class ExecutePostgresSQLQueryTool(LLMTool):
             rows_warnings = []
 
         return {
+            "status": "success" if rows else "empty",
             "success": True,
             "data": rows,
             "record_count": len(rows),
             "count": len(rows),
-            "summary": f"查询到 {len(rows)} 条记录。{suffix}"
+            "summary": f"已在数据库 {database} 执行查询，匹配 {len(rows)} 条记录。{suffix}"
             + (f"；{rows_warnings[0]['message']}" if rows_warnings else ""),
             "warnings": rows_warnings,
             "data_shape": data_shape,
-            "metadata": {"columns": columns, "externalized": False},
+            "metadata": {**query_metadata, "externalized": False},
         }
 
     @staticmethod

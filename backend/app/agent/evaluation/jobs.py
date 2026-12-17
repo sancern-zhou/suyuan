@@ -137,6 +137,26 @@ class EvaluationJobs:
                 (*scope, limit, offset)).fetchall()
             return [self._job(row) for row in rows], total
 
+    def list_jobs_multi(self, project_id: str, owner_id: str, *, kinds: tuple[str, ...],
+                        offset: int = 0, limit: int = 30) -> tuple[list[EvaluationJob], int]:
+        """多种 kind 合并的统一分页：一次 SQL 排序截页，total 同条件（避免双重分页）。"""
+        offset = max(0, offset)
+        limit = min(100, max(1, limit))
+        kinds = tuple(kinds)
+        with closing(self._connect()) as conn:
+            marks = ",".join("?" for _ in kinds)
+            scope = (project_id, owner_id, *kinds)
+            total = conn.execute(
+                f"""SELECT count(*) FROM evaluation_jobs
+                    WHERE project_id=? AND owner_id=? AND kind IN ({marks})""",
+                scope).fetchone()[0]
+            rows = conn.execute(
+                f"""SELECT * FROM evaluation_jobs
+                    WHERE project_id=? AND owner_id=? AND kind IN ({marks})
+                    ORDER BY created_at DESC, job_id DESC LIMIT ? OFFSET ?""",
+                (*scope, limit, offset)).fetchall()
+            return [self._job(row) for row in rows], total
+
     def attempts(self, job_id: str, project_id: str, owner_id: str) -> list[dict]:
         with closing(self._connect()) as conn:
             return [dict(row) for row in conn.execute("""SELECT a.* FROM evaluation_job_attempts a
@@ -282,6 +302,12 @@ def get_evaluation_jobs() -> EvaluationJobs:
 async def evaluation_worker_loop(stop_event: asyncio.Event) -> None:
     from config.settings import settings
 
+    # 内置实验 handler 必须在读取 handlers 之前注册；重复初始化同一函数是安全的。
+    from app.agent.evaluation.experiments import register_experiment_handlers
+    from app.agent.evaluation.query_experiments import register_query_handlers
+
+    register_experiment_handlers(settings.project_id)
+    register_query_handlers(settings.project_id)
     handlers = _handlers.get(settings.project_id, {})
     if not handlers:
         return

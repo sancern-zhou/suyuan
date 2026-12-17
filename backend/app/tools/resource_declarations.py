@@ -20,7 +20,21 @@ def _file_format(path: Path) -> str:
     return path.suffix.lower().lstrip(".") or "file"
 
 
+# 常见文本型表格的媒体类型显式钉住：Windows 注册表把 .csv 映射成
+# application/vnd.ms-excel，与 Linux/macOS 的 text/csv 不一致，会让前端
+# 预览选择随部署平台漂移。
+_STABLE_MEDIA_TYPES = {
+    ".csv": "text/csv",
+    ".tsv": "text/tab-separated-values",
+    ".md": "text/markdown",
+    ".json": "application/json",
+}
+
+
 def _media_type(path: Path) -> str:
+    stable = _STABLE_MEDIA_TYPES.get(path.suffix.lower())
+    if stable:
+        return stable
     return mimetypes.guess_type(path.name)[0] or "application/octet-stream"
 
 

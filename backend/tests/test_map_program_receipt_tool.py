@@ -79,15 +79,15 @@ def test_wait_map_program_receipt_summary_includes_rendered_layer_data_id():
         )
 
         assert result["success"] is True
+        # 摘要只暴露渲染状态与要素数（会话文件化后不再附带 data_id）
         assert result["data"]["rendered_layers"] == [
             {
                 "layer_id": "sanshui_pollution_sources_3km",
                 "status": "layer_rendered",
                 "feature_count": 51,
-                "data_id": "spatial_point_asset:v1:15c312211d3c496bb356f9af9d725605",
             }
         ]
-        assert "data_id=spatial_point_asset:v1:15c312211d3c496bb356f9af9d725605" in result["summary"]
+        assert "sanshui_pollution_sources_3km" in result["summary"]
     finally:
         map_program_receipt_store.clear()
 

@@ -3,7 +3,7 @@ from app.tools.gisctl.map_spec import create_point_layer_program
 
 def test_point_layer_program_carries_controlled_icon_style():
     program = create_point_layer_program(
-        data_id="pollution_source:v1:test",
+        file_path="sessions/agent_session_demo/data/pollution_sources.json",
         layer_id="pollution_sources",
         name="污染源",
         longitude_field="longitude",

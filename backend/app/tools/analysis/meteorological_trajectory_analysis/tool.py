@@ -232,7 +232,26 @@ NOAA HYSPLIT气象轨迹分析工具 - 自动生成轨迹图和数据
                 try:
                     start_datetime = datetime.fromisoformat(start_time.replace('Z', '+00:00'))
                 except Exception:
-                    start_datetime = datetime.now(timezone.utc)
+                    # 规范（query-tool-development §2）：显式传入的时间无法解析时不得静默
+                    # 替换为当前时间继续执行，模型必须能发现请求时间被丢弃
+                    logger.error("noaa_trajectory_start_time_parse_failed", start_time=start_time)
+                    return {
+                        "status": "failed",
+                        "success": False,
+                        "data": None,
+                        "visuals": [],
+                        "metadata": {
+                            "schema_version": "v2.0",
+                            "generator": "meteorological_trajectory_analysis",
+                            "error_type": "invalid_start_time",
+                            "start_time": start_time,
+                        },
+                        "summary": (
+                            f"[FAIL] start_time '{start_time}' 无法解析，NOAA 请求未执行。"
+                            "请使用 ISO 8601 格式，例如 '2026-07-08T00:00:00'（无时区按北京时间理解）"
+                            "或带时区的 '2026-07-08T00:00:00+08:00'。"
+                        )
+                    }
             else:
                 start_datetime = datetime.now(timezone.utc)
 
@@ -290,7 +309,7 @@ NOAA HYSPLIT气象轨迹分析工具 - 自动生成轨迹图和数据
             if not result.get("success"):
                 error_msg = result.get("error", "Unknown error")
                 logger.error("noaa_trajectory_failed", error=error_msg)
-                
+
                 return {
                     "status": "failed",
                     "success": False,
@@ -304,6 +323,29 @@ NOAA HYSPLIT气象轨迹分析工具 - 自动生成轨迹图和数据
                     "summary": f"NOAA HYSPLIT轨迹分析失败: {error_msg}"
                 }
 
+            # 规范（query-tool-development §2）：上游 success 但端点为空 → failed，
+            # 与 summary 文本保持一致，不得报 success
+            endpoints = result.get("endpoints_data", [])
+            if not endpoints:
+                logger.error(
+                    "noaa_trajectory_empty_endpoints",
+                    job_id=result.get("job_id")
+                )
+                return {
+                    "status": "failed",
+                    "success": False,
+                    "data": None,
+                    "visuals": [],
+                    "metadata": {
+                        "schema_version": "v2.0",
+                        "generator": "meteorological_trajectory_analysis",
+                        "error_type": "empty_endpoints",
+                        "job_id": result.get("job_id"),
+                        "noaa_result_page_url": result.get("noaa_result_page_url"),
+                    },
+                    "summary": "[FAIL] NOAA HYSPLIT 轨迹任务执行成功但端点数据为空，无法进行轨迹分析。"
+                }
+
             # 生成Chart v3.1可视化配置
             chart_result = self.noaa_client.generate_trajectory_chart_config(
                 result=result,
@@ -311,7 +353,6 @@ NOAA HYSPLIT气象轨迹分析工具 - 自动生成轨迹图和数据
             )
 
             # 保存数据到Context
-            endpoints = result.get("endpoints_data", [])
             trajectory_file_path = None
             if endpoints:
                 try:
@@ -434,6 +475,13 @@ NOAA HYSPLIT气象轨迹分析工具 - 自动生成轨迹图和数据
                 trajectory_image_url=trajectory_image_url,
                 file_path=trajectory_file_path  # 添加 file_path
             )
+
+            # 规范（query-tool-development §2）：默认时间必须声明，模型要知道请求窗口的基准
+            if not start_time:
+                detailed_summary += (
+                    f"\n\n> 注: 未提供 start_time，起始时间默认取当前时间"
+                    f"（实际使用北京时间 {_format_beijing_time(timing.effective_start)}）。"
+                )
 
             logger.info(
                 "noaa_trajectory_analysis_success",
@@ -661,10 +709,21 @@ NOAA HYSPLIT气象轨迹分析工具 - 自动生成轨迹图和数据
         else:
             lines.append("- 源区识别失败（轨迹数据不足）")
 
+        # 规范（query-tool-development §2）：完整性按实际返回层数/请求层数计算，
+        # 层数不足时点名缺失的高度层，不硬编码"完整"
+        missing_layers = [heights[i] for i in range(len(heights)) if i not in layers]
+        if missing_layers:
+            completeness_line = (
+                f"- 数据完整性: ⚠ 不完整（实际返回 {len(layers)}/{len(heights)} 层，"
+                f"缺失高度层: {missing_layers} 米）"
+            )
+        else:
+            completeness_line = f"- 数据完整性: ✓ 完整 ({len(layers)}/{len(heights)}层)"
+
         lines.extend([
             "",
             "### 4. 轨迹质量评估",
-            f"- 数据完整性: ✓ 完整 ({len(layers)}/{len(heights)}层)",
+            completeness_line,
             f"- 气象数据源: {meteo_source.upper()} (质量: 高)",
             f"- 轨迹点总数: {len(endpoints)}个"
         ])

@@ -10,6 +10,7 @@ tool-call media/attachments and the final agent response.
 from __future__ import annotations
 
 import re
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -43,6 +44,14 @@ _EVIDENCE_PATH_KEYS = (
 )
 
 _IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"}
+
+# 指标只收标量且限量：结果行会整页返回给模型，嵌套结构或长文本会把它撑成
+# 又一份需要翻页的产物。
+METRICS_MAX_KEYS_PER_TOOL = 64
+METRICS_MAX_KEY_CHARS = 64
+
+# 哨兵：区分"指标值为 None"（未知，保留）与"不是标量"（丢弃）。
+_UNSCALAR = object()
 
 
 def _first_str(*values: Any) -> str | None:
@@ -323,6 +332,49 @@ def _extract_document_paths(
     return paths, unique_report_refs[:10]
 
 
+def _scalar_metric(value: Any) -> Any:
+    """指标值只保留可比较、可求和的标量；嵌套结构不是指标，时间统一成 ISO 文本。"""
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    return _UNSCALAR
+
+
+def _extract_metrics(agent_result: dict | None) -> dict[str, Any]:
+    """收集工具在返回体顶层声明的 ``metrics``，按工具名分组。
+
+    约定：工具在返回体（或其 ``data``）顶层给出 ``metrics: {指标名: 标量}``，
+    即视为本次执行的可聚合指标。同名工具多次调用以最后一次成功为准——重跑、
+    复核的终态才是该次执行的结果。失败调用与未声明的工具不产生条目。
+    """
+    metrics: dict[str, Any] = {}
+    for call in (agent_result or {}).get("tool_calls") or []:
+        if not isinstance(call, dict) or call.get("success") is False:
+            continue
+        result = call.get("result")
+        if not isinstance(result, dict):
+            continue
+        payload = result.get("data") if isinstance(result.get("data"), dict) else {}
+        declared = result.get("metrics")
+        if not isinstance(declared, dict):
+            declared = payload.get("metrics")
+        if not isinstance(declared, dict):
+            continue
+        tool_name = _first_str(call.get("tool")) or "unknown"
+        cleaned: dict[str, Any] = {}
+        for key, value in declared.items():
+            scalar = _scalar_metric(value)
+            if scalar is _UNSCALAR:
+                continue
+            cleaned[str(key)[:METRICS_MAX_KEY_CHARS]] = scalar
+            if len(cleaned) >= METRICS_MAX_KEYS_PER_TOOL:
+                break
+        if cleaned:
+            metrics[tool_name] = cleaned
+    return metrics
+
+
 def extract_task_result(
     execution: TaskExecution,
     event: TaskEvent | None,
@@ -366,6 +418,7 @@ def extract_task_result(
         trigger_type=execution.trigger_type,
         event_id=execution.event_id,
         event_type=execution.event_type,
+        metrics=_extract_metrics(agent_result),
         extra={
             "case": case,
             "event_attributes": attributes,

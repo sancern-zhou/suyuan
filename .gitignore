@@ -283,6 +283,8 @@ backend/docs/skills/*
 !backend/docs/skills/weather_analysis_expert.md
 !backend/docs/skills/xuchang_station_daily_source_report.md
 !backend/docs/skills/interactive_html_report.md
+!backend/docs/skills/weather-data-routing/
+!backend/docs/skills/weather-data-routing/**
 # 已入库的正式设计与运维文档（此前靠强制添加维持，补白名单防止新同名文件静默丢失）
 !backend/docs/*.md
 !backend/docs/third_party/
@@ -294,6 +296,9 @@ backend/docs/skills/*
 !backend/docs/skills/knowledge-evidence-answering/**
 !backend/docs/skills/office-document-reading/
 !backend/docs/skills/office-document-reading/**
+# 技能写作方法技能（compute 插件声明：能用 write_file 落盘就配写法技能）
+!backend/docs/skills/skill-authoring/
+!backend/docs/skills/skill-authoring/**
 # scripts/ 锚定到仓库根：原规则任意深度匹配，曾命中 frontend/scripts 构建工具
 # 与 Bidding-Information-Crawling/scripts
 /scripts/

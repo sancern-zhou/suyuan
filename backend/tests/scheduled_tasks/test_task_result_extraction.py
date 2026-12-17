@@ -224,3 +224,64 @@ def test_extraction_carries_trigger_metadata():
     assert result.event_id == "evt-9"
     assert result.event_type == "daily_report"
     assert result.status == "success"
+
+
+def test_extraction_collects_tool_metrics_grouped_by_tool_name():
+    agent_result = {
+        "tool_calls": [
+            {
+                "tool": "ops_audit_run_rules",
+                "success": True,
+                "result": {
+                    "status": "success",
+                    "data": {
+                        "metrics": {
+                            "report_issue_count": 26,
+                            "report_ready": True,
+                            "audit_window_start": datetime(2026, 12, 1, 0, 0),
+                            "pending_review_count": None,
+                            "items": [{"nested": "不是指标"}],
+                        }
+                    },
+                },
+            },
+            {"tool": "create_report_package", "success": True, "result": {"data": {"report_id": "r1"}}},
+            {"tool": "other_tool", "success": True, "result": {"metrics": {"ratio": 1.5}}},
+        ]
+    }
+    result = extract_task_result(
+        execution=_execution(), event=None, agent_result=agent_result, case=None
+    )
+    assert result.metrics == {
+        "ops_audit_run_rules": {
+            "report_issue_count": 26,
+            "report_ready": True,
+            "audit_window_start": "2026-12-01T00:00:00",
+            "pending_review_count": None,
+        },
+        "other_tool": {"ratio": 1.5},
+    }
+
+
+def test_extraction_metrics_last_successful_call_wins_and_failures_skipped():
+    agent_result = {
+        "tool_calls": [
+            {"tool": "t", "success": True, "result": {"data": {"metrics": {"n": 1}}}},
+            {"tool": "t", "success": False, "result": {"status": "failed", "data": {"metrics": {"n": 999}}}},
+            {"tool": "t", "success": True, "result": {"data": {"metrics": {"n": 3}}}},
+        ]
+    }
+    result = extract_task_result(
+        execution=_execution(), event=None, agent_result=agent_result, case=None
+    )
+    assert result.metrics == {"t": {"n": 3}}
+
+
+def test_extraction_without_tool_metrics_leaves_metrics_empty():
+    result = extract_task_result(
+        execution=_execution(),
+        event=None,
+        agent_result={"tool_calls": [{"tool": "t", "success": True, "result": {"data": {"x": 1}}}]},
+        case=None,
+    )
+    assert result.metrics == {}

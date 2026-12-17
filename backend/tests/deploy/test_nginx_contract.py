@@ -8,6 +8,15 @@ COMPOSE = ROOT / "deploy/nginx/docker-compose.yml"
 STANDALONE_ENV = ROOT / "frontend/.env.standalone"
 PACKAGE_JSON = ROOT / "frontend/package.json"
 
+# 仓库有两种 Nginx 布局（deploy/nginx/README.md「统一入口子路径部署的构建基路径」），
+# .env.standalone 的两个基址必须成对匹配其中一种：混搭会白屏或“后端没有连接”。
+STANDALONE_LAYOUTS = {
+    # 独立入口：deploy/nginx/templates/default.conf.template
+    ("/", "/api/suyuan"),
+    # 统一入口：/suyuan/ 网关前缀，网关 rewrite /suyuan/api/(.*) → /api/$1
+    ("/suyuan/", "/suyuan/api/suyuan"),
+}
+
 
 def test_nginx_routes_auth_business_websocket_and_spa():
     text = CONFIG.read_text(encoding="utf-8")
@@ -36,12 +45,22 @@ def test_compose_uses_host_network_read_only_mounts_and_restart_policy():
     assert "${BUSINESS_UPSTREAM:-http://127.0.0.1:8000}" in text
 
 
+def _read_env(path):
+    values = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if line and not line.startswith("#") and "=" in line:
+            key, value = line.split("=", 1)
+            values[key.strip()] = value.strip()
+    return values
+
+
 def test_standalone_build_keeps_the_existing_root_login_url():
-    env_text = STANDALONE_ENV.read_text(encoding="utf-8")
+    env = _read_env(STANDALONE_ENV)
     package = json.loads(PACKAGE_JSON.read_text(encoding="utf-8"))
 
-    assert "VITE_APP_BASE_PATH=/" in env_text
-    assert "VITE_API_BASE_URL=/api/suyuan" in env_text
+    bases = (env.get("VITE_APP_BASE_PATH"), env.get("VITE_API_BASE_URL"))
+    assert bases in STANDALONE_LAYOUTS, f"standalone 基址 {bases} 不是受支持的 Nginx 布局"
     assert package["scripts"]["build:standalone"] == "vite build --mode standalone"
 
 
