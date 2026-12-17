@@ -53,6 +53,8 @@ DEFAULT_ASSIGNEE = "运维处置人员"
 # 待派发工单草稿可修改字段；工单提交仍由人工在队列「派单」确认。
 DISPATCH_DRAFT_FIELDS = ("order_type", "urgency_type", "issued_types", "assignee", "title", "description")
 DISPATCH_DRAFT_LIMITS = {"assignee": 120, "title": 240, "description": 120}
+# 系统预填工单内容要完整覆盖三段叙事（告警 300 + 成因 400 + 影响 300 字）
+WORK_ORDER_CONTENT_LIMIT = 1200
 URGENCY_TYPE_LABELS = {"Normal": "一般", "Middle": "中等", "Urgent": "紧急"}
 ISSUED_TYPE_LABELS = {"App": "App 推送", "SMS": "短信", "Mail": "邮件"}
 # 与前端 jiangsuSmartEventTimeline.js 的 OPERATION_ACTION_LABELS 保持同口径（含平台反馈特例）
@@ -299,14 +301,44 @@ def _work_order_content(
     clue = narrative["event_alarm"] or _clip_text(event.get("primary_clue_tag"))
     impact = narrative["event_impact"] or _clip_text(event.get("ai_data_impact"))
     cause = narrative["event_cause"] or _clip_text(summary) or _clip_text(event.get("primary_clue_tag"))
-    parts = []
+    sections = []
     if clue:
-        parts.append(f"现象：{clue}")
+        sections.append(("现象", clue))
     if impact:
-        parts.append(f"影响：{impact}")
+        sections.append(("影响", impact))
     if cause:
-        parts.append(f"可能原因：{cause}")
-    return _clip_text("；".join(parts) + "。", DISPATCH_DRAFT_LIMITS["description"]) if parts else ""
+        sections.append(("可能原因", cause))
+    return _compose_work_order_content(sections, WORK_ORDER_CONTENT_LIMIT)
+
+
+def _compose_work_order_content(sections: list[tuple[str, str]], limit: int) -> str:
+    """拼接工单内容；超长时按段分配预算，避免靠前的段落挤掉后面段落。"""
+    cleaned = []
+    for label, body in sections:
+        text = str(body or "").strip().rstrip("。；;，,")
+        if text:
+            cleaned.append((label, text))
+    sections = cleaned
+    if not sections:
+        return ""
+    joined = "；".join(f"{label}：{body}" for label, body in sections) + "。"
+    if len(joined) <= limit:
+        return joined
+    overhead = sum(len(label) + 1 for label, _ in sections) + max(0, len(sections) - 1) + 1
+    remaining = max(0, limit - overhead)
+    lengths = [len(body) for _, body in sections]
+    budgets = [0] * len(sections)
+    order = sorted(range(len(sections)), key=lambda index: lengths[index])
+    for position, index in enumerate(order):
+        share = remaining // (len(order) - position)
+        budgets[index] = min(lengths[index], share)
+        remaining -= budgets[index]
+    trimmed = []
+    for (label, body), budget in zip(sections, budgets):
+        if budget <= 0:
+            continue
+        trimmed.append(f"{label}：{body if len(body) <= budget else _clip_text(body, budget)}")
+    return "；".join(trimmed) + "。" if trimmed else ""
 
 
 def dispatch_draft(event: dict[str, Any], review: dict[str, Any] | None = None) -> dict[str, Any]:

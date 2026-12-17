@@ -246,11 +246,24 @@ def test_dispatch_draft_description_is_work_order_paragraph_from_narrative():
         "现象：站点周边有喷淋作业线索；影响：无数据影响；"
         "可能原因：无数据影响，疑似区域外源影响。"
     )
+    punctuated = dispatch_draft({"ai_structured_judgment": {"narrative": {
+        "event_alarm": "告警线索。", "event_impact": "无数据影响。", "event_cause": "疑似仪器故障。",
+    }}})["description"]
+    assert punctuated == "现象：告警线索；影响：无数据影响；可能原因：疑似仪器故障。"
     long_event = {"ai_structured_judgment": {"narrative": {
         "event_alarm": "异" * 200, "event_impact": "影" * 200, "event_cause": "因" * 200,
     }}}
     long_description = dispatch_draft(long_event)["description"]
-    assert len(long_description) <= 120 and long_description.endswith("…")
+    assert long_description == (
+        "现象：" + "异" * 200 + "；影响：" + "影" * 200 + "；可能原因：" + "因" * 200 + "。"
+    )
+    # 超过上限时按段分配预算，保留三段标签，避免靠前段落挤掉影响和原因
+    huge_event = {"ai_structured_judgment": {"narrative": {
+        "event_alarm": "异" * 1200, "event_impact": "影" * 1200, "event_cause": "因" * 1200,
+    }}}
+    huge_description = dispatch_draft(huge_event)["description"]
+    assert len(huge_description) <= 1200
+    assert all(label in huge_description for label in ("现象：", "影响：", "可能原因："))
 
 
 def test_normalize_dispatch_draft_patch_validates_and_self_heals():
@@ -273,6 +286,7 @@ def test_normalize_dispatch_draft_patch_validates_and_self_heals():
         normalize_dispatch_draft_patch({"issued_types": []})
     with pytest.raises(ValueError, match="工单标题"):
         normalize_dispatch_draft_patch({"title": "  "})
+    assert normalize_dispatch_draft_patch({"description": "字" * 120}) == {"description": "字" * 120}
     with pytest.raises(ValueError, match="工单内容"):
         normalize_dispatch_draft_patch({"description": "字" * 121})
     with pytest.raises(ValueError, match="不支持修改的字段"):
