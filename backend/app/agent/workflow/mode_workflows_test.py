@@ -294,12 +294,12 @@ def test_normalize_still_blocks_non_workflow_tools():
     runtime.config = SimpleNamespace(extra_tool_names=None)
     state = RunState(session_id="s", user_query="取数", mode="query_monitoring")
     state.fixed_workflow_progress = {"phase_index": 1}
-    action = {"type": "TOOL_CALL", "tool": "create_data_chart", "args": {}}
+    action = {"type": "TOOL_CALL", "tool": "create_business_chart", "args": {}}
 
     observation = runtime._fixed_workflow_blocked_observation(state, action)
 
     assert observation is not None
-    assert "create_data_chart" in observation["summary"]
+    assert "create_business_chart" in observation["summary"]
 
 
 def test_blocked_observation_names_available_tools_and_how_to_report_gaps():
@@ -313,7 +313,7 @@ def test_blocked_observation_names_available_tools_and_how_to_report_gaps():
     state = RunState(session_id="s", user_query="取数", mode="query_monitoring")
     state.fixed_workflow_progress = {"phase_index": 1}  # normalize
     # 用非本工作流取数工具触发拦截（本工作流取数工具已改为回退 acquire）。
-    action = {"type": "TOOL_CALL", "tool": "create_data_chart", "args": {}}
+    action = {"type": "TOOL_CALL", "tool": "create_business_chart", "args": {}}
 
     observation = runtime._fixed_workflow_blocked_observation(state, action)
 

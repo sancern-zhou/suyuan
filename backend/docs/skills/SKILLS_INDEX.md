@@ -11,7 +11,7 @@
 - [PPT 设计与生成技能](backend/docs/skills/pptx_authoring.md) - 用 execute_python 编写 python-pptx 代码自由创作高质量可交付 PPTX：版式系统、字号阶梯、环保主题配色与图表规范，配合 validate_pptx 渲染验收闭环（生成→检查→修复）。
 - [Excel 表格设计技能](backend/docs/skills/xlsx_authoring.md) - 用 execute_python + openpyxl 设计高质量可交付 Excel（台账/汇总表/附表）：sheet 组织、表头样式、列宽与数字格式规范，继承 data_manual Excel 规则，配合 validate_office 读回校验闭环。
 - [生态环境招投标市场分析](backend/docs/skills/生态环境招投标市场分析.md) - 面向广东旭诚科技有限公司市场分析人员和大气环境产品经理的可追溯分析报告工作流，覆盖招投标市场研究、数据分析、洞察提炼和 Word/PPT/HTML/Excel 交付。
-- [数据图表交付](backend/docs/skills/data-chart-delivery/SKILL.md) - 把已取到的结构化数据整理成趋势、对比、堆积或占比图：选图型、整理分类与数值序列、处理缺数，并按会话资源标记交付图表。
+- [数据图表交付](backend/docs/skills/data-chart-delivery/SKILL.md) - 为已取到的结构化数据选图并交付图表：专用业务图型走 create_business_chart，对话交互图走 execute_echarts_python，静态图走 execute_python，处理缺数与口径并按会话资源标记嵌入。
 - [知识证据问答](backend/docs/skills/knowledge-evidence-answering/SKILL.md) - 用授权知识库回答制度、标准与业务规程问题：构造检索词、按命中位置精读原文、给出可核对的出处，并区分证据不足与无此规定。
 - [office-document-reading](backend/docs/skills/office-document-reading/SKILL.md) - 在对话里直接读取 Word 与 PPT 文档并回答、摘录或整理，区分轻量阅读与需要 DAG 办公节点的格式化制作和批量加工。
 - [技能写作与落盘](backend/docs/skills/skill-authoring/SKILL.md) - 用户要求把一套流程沉淀成技能，或要求新建/修改技能时使用：规定 SKILL.md 的 frontmatter 字段、包目录与平铺两种布局、写入哪个技能目录、写完如何校验能被 list_skills 与 view_skill 检索到，以及哪些内容不该写成技能。

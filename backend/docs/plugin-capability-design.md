@@ -48,7 +48,7 @@
 5. **发布授权跨 worker**（§8.3 修订）。确认卡在 Redis 登记 `pending`（项目+用户+会话+交互四维键，TTL 900 秒）；用户同意后经 Lua CAS 转为 `approved`，工具执行前原子消费为 `consumed`。参数摘要变化、授权过期、重复消费、非 Web 交互入口与无人值守都拒绝执行；Redis 不可用视为未发布。授权不再经会话元数据回传。
 6. **数据授权仍在能力接口**。插件开关控制助手直载，不构成新的行级/列级权限体系；委派不扩大同一用户可达的专业路径。广东运维指标另设受限聚合入口 `query_guangdong_ops_metrics`：同一份允许名单约束目录、度量、分组、时间维度、过滤、排序与结果投影，人员、金额与高基数标识成员不开放直载。
 7. **知识库 Web 入口校验**。`/api/agent/analyze` 把服务端认证账号 ID 写入 `runtime_metadata.authenticated_user_id`（不进模型上下文），知识检索、原文读取与图谱查询据此按「存储范围可见 + 公开或本人所有」校验；图谱在所有带上下文的入口至少应用存储范围过滤。助手记忆哈希身份不参与知识库归属判断。
-8. **能力包划分修正**：`create_data_chart`（结构化数据 → 趋势/对比/堆积/占比图，不执行代码）与 `create_business_chart` 组成 `charts`；通用脚本 `execute_echarts_python` 从 `charts` 移到 `compute`。广东默认启用站点名录、空气质量监测、气象与预报、运维指标、知识库、业务图表、办公文档阅读七包，`compute`/`report_package`/`report_publish` 仅受控账号显式开启，`gis_spatial` 不开放。能力清单与验收步骤见 `projects/guangdong/docs/web-assistant-plugins.md`。
+8. **能力包划分修正**：`create_data_chart`（结构化数据 → 趋势/对比/堆积/占比图，不执行代码）与 `create_business_chart` 组成 `charts`；通用脚本 `execute_echarts_python` 从 `charts` 移到 `compute`。广东默认启用站点名录、空气质量监测、气象与预报、运维指标、知识库、业务图表、办公文档阅读七包，`compute`/`report_package`/`report_publish` 仅受控账号显式开启，`gis_spatial` 不开放。能力清单与验收步骤见 `projects/guangdong/docs/web-assistant-plugins.md`。2026-12-17：`create_data_chart` 已删除，`charts` 现只声明 `create_business_chart`。
 9. **入口预设已实施，场景预设页未做**（§14 修订）。`backend.plugins.entries` 声明入口：`plugins`（该入口可用的插件子集）+ `default_enabled`（入口默认装载）+ 可选 `prompt`（≤1000 字场景说明，附加在助手契约之后）。未带 `entry_id` 或 `general` = 内置综合入口，行为与未声明 entries 完全一致。入口存于用户偏好 `assistant_entry`，`PUT /api/plugins/entry` 切换、`GET /api/plugins` 按当前入口返回可用集合；`/api/agent/analyze` 接受 `entry_id` 并校验已声明。入口不是权限边界，不新增 Agent 模式。前端为输入区分段切换器（`AssistantEntrySwitch.vue`），选择经 `entry_id` 随请求传递。`@插件` 面板分组与 `assistant_capabilities.py` 的 `plugin` 一类仍未做，能力发现沿用 `list_skills`/`view_skill` 与生效插件目录。
 10. **单次委派可按项目收敛到重任务**（§19 修订）。`backend.assistant_sub_agent_modes` 声明后，`call_sub_agent` 的目标枚举只剩白名单（可含项目主模式，白名单同时是授权），`delegation_error(channel="sub_agent")` 对盲调同样拒绝并指引直做或 DAG；DAG 的叶节点集合不变。缺省 None = 共享默认，其它项目零变化。广东声明 `[ops, station_fault_diagnosis, operations_analysis]`，办公、取数、问答、专家分析与报告正文直做，办公重加工与组分批量取数走 DAG 叶节点。角色契约随声明切换（`web_assistant_role_contract()`），未声明项目文本不变。
 
@@ -419,7 +419,7 @@ ZCode 的 `@插件` 是 capability hint：用户消息里持久化 `[@Name](plug
 | `meteorology` 气象与预报 | read | `get_weather_data`、`get_current_weather`、`get_weather_forecast`、`get_observed_meteorology` | `get_platform_weather_image`、`meteorological_trajectory_analysis` | 无 | 是 |
 | `knowledge_base` 知识库 | read | `knowledge_qa_workflow`、`knowledge_document_reader` | `knowledge_graph_query` | 无 | 是 |
 | `compute` 计算 | write | `execute_python`、`write_file`、`list_directory`、`search_files` | `execute_echarts_python`、`grep` | 无 | 是 |
-| `charts` 业务图表 | write | `create_business_chart`、`create_data_chart` | 无 | 无 | 是 |
+| `charts` 业务图表 | write | — | `create_business_chart` | 无 | 是 |
 | `report_package` 报告包 | write | `create_report_package` | 无 | compute、charts | 是 |
 | `report_publish` 报告发布 | publish | `publish_report` | 无 | report_package | 是 |
 | `ops_data` 运维业务数据 | read | 见附录 C | 见附录 C | 无 | 广东 |

@@ -2,7 +2,7 @@
 name: 大气科研报告撰写
 description: 用户提供数据集与标题框架、要求产出大气复合污染科研报告（O3/PM2.5/VOCs/组分/气粒转化等）时使用：按所给章节层级成稿，强制第三人称、数据先行、四段论证链、统一数值与术语口径、编号结论落到管控建议。普通分析报告、政务简报、运维报告不使用本技能。
 aliases: [科研报告, 论文式报告, 学术报告, 科研报告写作, 文献笔法, 对标文献文风]
-required_tools: [read_file, write_file, execute_python, create_report_package, create_data_chart, list_session_resources]
+required_tools: [read_file, write_file, execute_python, create_report_package, list_session_resources]
 enabled: true
 ---
 
