@@ -261,6 +261,16 @@ def register_audit(registry, context):
             logger.warning("tool_import_failed", tool="jiangsu_ops_audit_tools", error=str(e))
 
 
+def register_evaluation(registry, context):
+    # 研判评测的评分作业 handler：注册进共享评测队列，由后台 worker 消费。
+    # 评分是纯历史对照，不调模型、不写业务审核记录。
+    from app.agent.evaluation.jobs import register_evaluation_handler
+    from app.services.jiangsu_review_evaluation import JOB_KIND, run_evaluation_job
+
+    register_evaluation_handler(context.manifest.project, JOB_KIND, run_evaluation_job)
+    logger.info("evaluation_handler_loaded", kind=JOB_KIND)
+
+
 def register_workflows(registry, context):
     with _loading_tool("jiangsu_network_inspection_workflow"):
         from app.tools.workflow.jiangsu_network_inspection_workflow import JiangsuNetworkInspectionWorkflow
@@ -271,4 +281,5 @@ REGISTRARS = {
     "queries": register_queries,
     "audit": register_audit,
     "workflows": register_workflows,
+    "evaluation": register_evaluation,
 }

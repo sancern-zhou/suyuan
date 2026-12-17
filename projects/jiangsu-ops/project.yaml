@@ -17,6 +17,7 @@ frontend:
   features:
     # 2026-11-05 收敛：助手浮窗统一走 main 共享层（assistantFloating），本地 Dock 退役。
     assistant_floating: true
+    jiangsu_review_evaluation: true
   # 平台使用说明面板内容：PlatformGuidePanel 已纯渲染化（内容随 main 迁到项目
   # 配置），构建时经 projectManifest.normalizePlatformGuide 校验烘焙进产物。
   platform_guide:
