@@ -91,3 +91,22 @@ def test_disabled_tool_config_still_filters_the_surface(monkeypatch):
         lambda: ["TodoWrite"],
     )
     assert "todo_write" not in get_tool_order("assistant")
+
+
+def test_every_mode_exposing_execute_python_also_exposes_read_data(monkeypatch):
+    """read_data 与 execute_python 成对补配（2026-12-17）。
+
+    共享 execute_python 描述已把「查看字段、筛选、抽样」路由给 read_data，
+    缺配模式会指向不存在的工具。social 不走 get_tool_order（自身工具面契约，
+    见 test_jiangsu_social_tool_surface）；assistant 的 execute_python 由
+    compute 插件携带，白名单层面无成对约束。
+    """
+    from config.settings import settings
+
+    monkeypatch.setattr(settings, "project_id", "jiangsu-ops")
+    modes = set(load_project_context("jiangsu-ops", repo_root=REPO_ROOT).manifest.backend.agent_mode_tools)
+    modes -= {"social"}
+    for mode in modes:
+        order = get_tool_order(mode)
+        if "execute_python" in order:
+            assert "read_data" in order, (mode, order)

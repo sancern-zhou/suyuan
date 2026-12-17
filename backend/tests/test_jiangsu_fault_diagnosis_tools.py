@@ -72,6 +72,8 @@ STATION_FAULT_DIAGNOSIS_TOOLS = [
     "jiangsu_prepare_fault_work_order",
     "create_report_package",
     "execute_python",
+    # 2026-12-17 read_data 与 execute_python 成对补配（共享描述把抽样/筛选路由给它）。
+    "read_data",
 ]
 
 

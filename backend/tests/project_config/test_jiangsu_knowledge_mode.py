@@ -20,6 +20,8 @@ EXPECTED_TOOLS = [
     "create_report_package",
     # 2026-10-13 全模式统一补配 execute_python（Python 分析兜底）。
     "execute_python",
+    # 2026-12-17 read_data 与 execute_python 成对补配（共享描述把抽样/筛选路由给它）。
+    "read_data",
 ]
 
 

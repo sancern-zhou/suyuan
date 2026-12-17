@@ -640,6 +640,10 @@ backend:
     # 「能力插件」进入：一轮工具集 = 基础集 ∪ 当前用户已启用插件的工具。
     # 此处声明 run_agent_workflow 是 agent_workflow_parents.assistant 的校验要求
     # （工作流父模式必须声明该工具）。交互提问与平台定时任务管理由共享层自动追加。
+    # 2026-12-17 read_data（会话 JSON/CSV 有界分页查看，schema 518 字符 ≤600 存根豁免线）
+    # 与 execute_python 成对补配：共享 execute_python 描述已把「查看字段、筛选、抽样」
+    # 路由给 read_data，缺配模式会指向不存在的工具。assistant 不在此声明（项目声明
+    # 越界项会被角色白名单过滤），由 compute 插件携带。
     assistant:
       - list_session_resources
       - read_session_resource
@@ -658,6 +662,7 @@ backend:
       - jiangsu_submit_smart_event_judgment
       - create_report_package
       - execute_python
+      - read_data
     smart_event_instrument:
       - read_file
       - jiangsu_smart_event_workspace
@@ -668,6 +673,7 @@ backend:
       - jiangsu_submit_smart_event_judgment
       - create_report_package
       - execute_python
+      - read_data
     # 两个工作台专用交互模式做只读取证、视图协作和意见草稿；事件协作可修改待派发工单草稿但不提交派单。
     # 正式提交、审核、派单、归档、代码执行与文件写入不进入工具集；后台 custom 任务与智能事件
     # 自动研判模式继续使用各自原有的提交工具，不因本组交互模式改变。
@@ -713,6 +719,7 @@ backend:
       - web_fetch
       - create_report_package
       - execute_python
+      - read_data
     # 江苏社交模式独立声明工具面，不继承共享“风清气智”的社交工具集合。
     # 移动端仅开放用户隔离能力、江苏只读业务查询和成果发布能力。
     social:
@@ -753,6 +760,7 @@ backend:
       - get_current_weather
       - create_business_chart
       - execute_python
+      - read_data
       - execute_echarts_python
       - create_report_package
     jiangsu_query:
@@ -782,6 +790,7 @@ backend:
       - create_business_chart
       - execute_echarts_python
       - execute_python
+      - read_data
       - create_report_package
     # 2026-09-23 专家研判场景暂时下线（方案未定）：模式已从 agent_modes 移除，
     # 此键改名后不再被任何模式命中；恢复时把键名改回 expert 并在 agent_modes 加回。
@@ -821,6 +830,7 @@ backend:
       - create_business_chart
       - execute_echarts_python
       - execute_python
+      - read_data
       - read_file
       - edit_file
       - write_file
@@ -868,6 +878,7 @@ backend:
       - create_business_chart
       # 2026-10-13 项目要求全模式统一补配 execute_python（Python 分析兜底），不受上述瘦身约束。
       - execute_python
+      - read_data
       - call_sub_agent
     # 站房巡检的业务查询仍为只读；巡检执行、工单生成与派发仍需后续单独评审。
     smart_inspection:
@@ -897,6 +908,7 @@ backend:
       - jiangsu_query_metrics
       - create_report_package
       - execute_python
+      - read_data
     # 2026-10-12 父模式裁剪为编排与报告生成：不持有任何取数工具，
     # 取数一律委派子 Agent——快问快答用 call_sub_agent 直接调用对应
     # 子模式，多专题报告用 run_agent_workflow 编排 DAG；父模式只做编排、
@@ -918,6 +930,7 @@ backend:
       # 报告出具链路。
       - create_report_package
       - execute_python
+      - read_data
       - publish_report
     # 设备反控仅允许固定指令集。所有执行动作必须先生成待确认指令，再由用户明确确认。
     device_control:
@@ -937,6 +950,7 @@ backend:
       - knowledge_graph_query
       - create_report_package
       - execute_python
+      - read_data
     station_fault_diagnosis:
       - read_file
       - edit_file
@@ -967,6 +981,7 @@ backend:
       - jiangsu_prepare_fault_work_order
       - create_report_package
       - execute_python
+      - read_data
     # 2026-10-12 数据准备子模式按数据域拆分（参照许昌 query_monitoring/query_forecast）：
     # 每个子模式只暴露本域取数工具，跨域任务必须由父 Agent 委派对应子模式。
     # 共同基础面：会话资源读写、文件、execute_python。
@@ -981,6 +996,7 @@ backend:
       - execute_ops_sql_query
       - jiangsu_query_metrics
       - execute_python
+      - read_data
     jiangsu_ops_data_alarm:
       # 告警与事件域：语义层目录指标 + 智能事件中心结构化查询 + mart 告警事件宽表。
       - list_session_resources
@@ -993,6 +1009,7 @@ backend:
       - execute_jiangsu_mart_sql
       - execute_ops_sql_query
       - execute_python
+      - read_data
     jiangsu_ops_data_inspection:
       # 巡检域：语义层目录指标 + mart 巡检分析宽表，无平台接口依赖。
       - list_session_resources
@@ -1004,6 +1021,7 @@ backend:
       - execute_jiangsu_mart_sql
       - execute_ops_sql_query
       - execute_python
+      - read_data
     jiangsu_ops_data_qc:
       # 质控域：语义层目录指标 + mart 质控执行/安排/补测宽表 + 质控任务明细下钻（只读）。
       - list_session_resources
@@ -1017,6 +1035,7 @@ backend:
       - jiangsu_fetch_qc_task_status
       - jiangsu_fetch_qc_task_history
       - execute_python
+      - read_data
     jiangsu_ops_data_device:
       # 设备与停电域：语义层目录指标 + mart 生命周期/参数/停电宽表 + 站房动环供电历史（限指定窗口）。
       - list_session_resources
@@ -1029,6 +1048,7 @@ backend:
       - execute_ops_sql_query
       - jiangsu_fetch_station_environment_history
       - execute_python
+      - read_data
     jiangsu_ops_data_station:
       # 站点与人员域：语义层目录指标 + 站点台账/概况 + 到站签到与签到轨迹平台接口。
       - list_session_resources
@@ -1044,6 +1064,7 @@ backend:
       - jiangsu_fetch_attendance_records
       - jiangsu_analyze_work_order_tracks
       - execute_python
+      - read_data
     jiangsu_ops_data_rates:
       # 平台率值域：两率/合格率以平台统计接口为唯一口径，禁止自算；不取业务明细。
       - list_session_resources
@@ -1054,6 +1075,7 @@ backend:
       - jiangsu_query_statistics
       - jiangsu_query_metrics
       - execute_python
+      - read_data
     jiangsu_ops_regular_analysis:
       - list_session_resources
       - read_session_resource
@@ -1061,6 +1083,7 @@ backend:
       - write_file
       - publish_session_file
       - execute_python
+      - read_data
       - create_business_chart
     jiangsu_ops_risk_analysis:
       - list_session_resources
@@ -1069,6 +1092,7 @@ backend:
       - write_file
       - publish_session_file
       - execute_python
+      - read_data
       - create_business_chart
     jiangsu_ops_evidence:
       - list_session_resources
@@ -1086,6 +1110,7 @@ backend:
       - jiangsu_fetch_attendance_records
       - jiangsu_fetch_station_data
       - execute_python
+      - read_data
   # deferred tools opt-in（共享层 eac48eb1 机制）：值 = 模式 always_on 工具（全 schema 常驻），
   # 其余模式白名单工具以薄存根常驻（描述/路由在，参数契约经运行时注入的 tool_search
   # 按需取回，调用即升级回全 schema；≤600 字符小工具自动豁免存根，
@@ -1096,6 +1121,8 @@ backend:
   # 数据域子模式（jiangsu_ops_data_*/regular/risk/evidence）主力工具（mart_sql/
   # query_metrics/execute_python/business_chart/fetch_*）按提示词即核心路由目标，
   # 存根面薄收益 <8%，本轮不启用；assistant/knowledge 会话量极小（5/1），暂不启用。
+  # 2026-12-17 read_data（518 字符，本就在豁免线内）随 execute_python 成对补配，
+  # 按 jiangsu_query 的小工具惯例在已 opt-in 模式显式列入 always_on 防日后越过豁免线。
   agent_mode_deferred_tools:
     jiangsu_query:
       # 全量 50,814 → 38,251（-24.7%）；选型与量化见 28d7b329。
@@ -1113,6 +1140,7 @@ backend:
       - write_file
       - publish_session_file
       - get_current_weather
+      - read_data
     ops:
       # 全量 57,414 → 约 36,243（-36.9%，模拟值）。主力=read_file(207 会话)/python(135)/
       # submit_task_review(186)/station_data(70)/mart_sql(50)；存根=call_sub_agent
@@ -1132,6 +1160,7 @@ backend:
       - jiangsu_fetch_qc_task_status
       - write_file
       - publish_session_file
+      - read_data
     station_fault_diagnosis:
       # 全量 41,962 → 约 30,854（-26.5%，模拟值）。主力=read_file(121)/station_data(122)/
       # python(72)/mart_sql(102)/knowledge_graph_query(97)/edit_file(47)；
@@ -1151,6 +1180,7 @@ backend:
       - jiangsu_fetch_qc_run_logs
       - jiangsu_fetch_station_alarm_logs
       - write_file
+      - read_data
     smart_inspection:
       # 全量 35,482 → 约 27,987（-21.1%，模拟值）。主力=mart_sql(14 会话)/
       # auto_inspection(17)/network_inspection_workflow(15)/network_summary(13)/
@@ -1167,6 +1197,7 @@ backend:
       - jiangsu_fetch_qc_run_logs
       - jiangsu_fetch_station_directory
       - write_file
+      - read_data
     operations_analysis:
       # 全量 21,044 → 约 14,563（-30.8%，模拟值）。编排模式：run_agent_workflow 为 DAG
       # 主入口保持全 schema（goal 化契约精度优先）；存根=call_sub_agent(6237 字符仅
@@ -1180,6 +1211,7 @@ backend:
       - read_session_resource
       - write_file
       - publish_session_file
+      - read_data
     device_control:
       # 全量 14,131 → 约 10,985（-22.3%，模拟值）。主力=qc_task_history(8/8 会话)/
       # operations_graph(7)/python(6)；存根=report_package(2 会话)/qc_monitoring_curve(1)/
@@ -1194,6 +1226,7 @@ backend:
       - jiangsu_get_device_control_state
       - jiangsu_execute_device_control
       - write_file
+      - read_data
     smart_event_external:
       # Worker 进程的智能事件外部处置（672 会话/近 30 天 580，历史 token 大户）。
       # 仅存根全时段 0 调用的两个工具（report_package/prepare_fault_work_order），
@@ -1204,6 +1237,7 @@ backend:
       - execute_python
       - jiangsu_smart_event_workspace
       - read_file
+      - read_data
     smart_event_instrument:
       # Worker 进程的仪器事件研判（9 会话）。主力=workspace(8/9)/fault_work_orders(5)；
       # 存根=python/read_file/prepare_fault_work_order/report_package(均 0 调用)/
@@ -1212,6 +1246,7 @@ backend:
       - jiangsu_smart_event_workspace
       - jiangsu_fetch_fault_work_orders
       - jiangsu_fetch_fault_work_order_detail
+      - read_data
   mode_prompt_files:
     jiangsu_ops_data_workorder: projects/jiangsu-ops/prompts/internal/jiangsu_ops_data_workorder.md
     jiangsu_ops_data_alarm: projects/jiangsu-ops/prompts/internal/jiangsu_ops_data_alarm.md
