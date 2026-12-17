@@ -86,6 +86,7 @@ def test_board_mode_has_minimal_dedicated_tool_whitelist():
         "read_session_resource",
         "publish_session_file",
         "read_file",
+        "read_data",
         "edit_file",
         "create_drawio_board",
         "render_drawio_board_candidate",
