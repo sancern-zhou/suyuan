@@ -309,6 +309,7 @@ EXPERT_COMPONENT_TOOL_NAMES = [
     "publish_session_file",
     # 上游产物复用与中间产物落地
     "read_file",
+    "read_data",
     "write_file",
     # 长期记忆维护（MEMORY.md）
     "edit_file",

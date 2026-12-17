@@ -738,6 +738,7 @@ backend:
     - read_session_resource
     - publish_session_file
     - read_file
+    - read_data
     - edit_file
     - write_file
     - list_skills
@@ -768,6 +769,7 @@ backend:
     - read_session_resource
     - publish_session_file
     - read_file
+    - read_data
     - edit_file
     - write_file
     - guangdong_station_catalog
@@ -824,6 +826,7 @@ backend:
     - read_session_resource
     - publish_session_file
     - read_file
+    - read_data
     - edit_file
     - monitoring_station_catalog
     # 组分站名录/某城市有无组分站、VOCs 与颗粒物组分能力用组分体系目录
@@ -871,6 +874,7 @@ backend:
     - read_session_resource
     - publish_session_file
     - read_file
+    - read_data
     - write_file
     - edit_file
     - create_business_chart
@@ -886,6 +890,7 @@ backend:
     - read_session_resource
     - publish_session_file
     - read_file
+    - read_data
     - edit_file
     - write_file
     - knowledge_graph_query
@@ -905,6 +910,7 @@ backend:
     - read_session_resource
     - publish_session_file
     - read_file
+    - read_data
     - edit_file
     - write_file
     - create_report_package
@@ -913,6 +919,7 @@ backend:
     - list_session_resources
     - read_session_resource
     - read_file
+    - read_data
     - write_file
     - publish_session_file
     - guangdong_query_metrics
@@ -924,6 +931,7 @@ backend:
     - list_session_resources
     - read_session_resource
     - read_file
+    - read_data
     - write_file
     - publish_session_file
     - guangdong_query_metrics
@@ -933,6 +941,7 @@ backend:
     - list_session_resources
     - read_session_resource
     - read_file
+    - read_data
     - write_file
     - publish_session_file
     - guangdong_query_metrics
@@ -944,6 +953,7 @@ backend:
     - list_session_resources
     - read_session_resource
     - read_file
+    - read_data
     - write_file
     - publish_session_file
     - guangdong_query_metrics
@@ -953,6 +963,7 @@ backend:
     - list_session_resources
     - read_session_resource
     - read_file
+    - read_data
     - write_file
     - publish_session_file
     - guangdong_query_metrics
@@ -962,6 +973,7 @@ backend:
     - list_session_resources
     - read_session_resource
     - read_file
+    - read_data
     - write_file
     - publish_session_file
     - guangdong_station_catalog
@@ -972,6 +984,7 @@ backend:
     - list_session_resources
     - read_session_resource
     - read_file
+    - read_data
     - write_file
     - publish_session_file
     - guangdong_query_metrics
@@ -981,6 +994,7 @@ backend:
     - list_session_resources
     - read_session_resource
     - read_file
+    - read_data
     - write_file
     - publish_session_file
     - execute_python
@@ -989,6 +1003,7 @@ backend:
     - list_session_resources
     - read_session_resource
     - read_file
+    - read_data
     - write_file
     - publish_session_file
     - execute_python
@@ -1123,6 +1138,8 @@ backend:
       - execute_python
       - execute_echarts_python
       - read_file
+      # 会话 JSON/CSV 有界查看：518 字符在 ≤600 存根豁免线内，显式列出防描述日后增长
+      - read_data
       - guangdong_station_catalog
       - read_session_resource
       # 交付边界小工具：本就在 ≤600 豁免线内，显式列出防描述日后增长越过豁免线
@@ -1144,6 +1161,8 @@ backend:
       - execute_ops_sql_query
       - execute_python
       - read_file
+      # 会话 JSON/CSV 有界查看：518 字符在 ≤600 存根豁免线内，显式列出防描述日后增长
+      - read_data
       - guangdong_station_catalog
       - ops_audit_fetch_dataset
       - ops_audit_run_rules
