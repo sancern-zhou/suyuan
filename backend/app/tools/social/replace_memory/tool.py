@@ -94,6 +94,15 @@ class ReplaceMemoryTool(LLMTool):
                         "未找到匹配条目，请确认后使用以下候选的完整原文重试："
                         + "；".join(item["fact"] for item in suggestions)
                     )
+                else:
+                    # 无相近候选时也要给出可执行的下一步，否则模型只能反复改字重试
+                    # （2026-12-16 实测同一会话 4 次 not_found）。常驻层 MEMORY.md
+                    # 不属事实层，改它是另一个工具的事。
+                    result_payload["error"] = (
+                        "事实层没有与 old_text 匹配的条目：old_text 必须是既有条目的原文子串。"
+                        "若要新增请用 remember_fact；只有目标内容属于常驻层 MEMORY.md 时才用"
+                        " edit_file 修改该文件，不要继续用本工具试探。"
+                    )
             return result_payload
 
         try:

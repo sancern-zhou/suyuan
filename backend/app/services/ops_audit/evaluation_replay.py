@@ -6,7 +6,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
-from tempfile import NamedTemporaryFile
+import tempfile
 from typing import Any
 
 from app.services.ops_audit.rules.rf_range_rules import RANGE_PROFILES, check_rf_range_values
@@ -50,6 +50,22 @@ def audit_code_versions() -> dict[str, str]:
     return dict(_CODE_VERSIONS)
 
 
+def _long_path(path: Path) -> str:
+    """Windows 扩展长度路径前缀：执行目录 + 64 位内容哈希常超 MAX_PATH(260)。
+
+    超长时 ``os.link`` 抛的是 WinError 3「系统找不到指定的路径」，与"目录不存在"
+    难以区分（2026-12-14 定时任务实测连续 3 次失败）。非 Windows 原样返回。
+    """
+    if os.name != "nt":
+        return str(path)
+    resolved = str(Path(path).resolve())
+    if resolved.startswith("\\\\?\\"):
+        return resolved
+    if resolved.startswith("\\\\"):
+        return "\\\\?\\UNC\\" + resolved[2:]
+    return "\\\\?\\" + resolved
+
+
 def freeze_original_audit(output_dir: Path, *, dataset: dict, audit: dict, final: dict,
                           semantic: dict, report_input: dict, source_execution: dict | None = None) -> Path:
     """Publish a content-addressed, pre-feedback snapshot alongside task artifacts."""
@@ -61,19 +77,23 @@ def freeze_original_audit(output_dir: Path, *, dataset: dict, audit: dict, final
                "code_versions": audit_code_versions(), "source_execution": source_execution or {}}
     content = json.dumps(payload, ensure_ascii=False, sort_keys=True, allow_nan=False).encode("utf-8")
     target = output_dir / f"original_audit_{sha256(content).hexdigest()}.json"
-    with NamedTemporaryFile(dir=output_dir, delete=False) as stream:
-        temporary = Path(stream.name)
-        try:
+    # 临时文件也走扩展长度路径：执行目录本身就可能已接近 MAX_PATH，再拼一个
+    # 随机文件名同样会失败，且报错与"目录不存在"无法区分。
+    # mkstemp 返回的 fd 必须显式关闭，否则 Windows 上后续 link/unlink 会报
+    # WinError 32（文件被占用）。
+    descriptor, temporary_name = tempfile.mkstemp(
+        dir=_long_path(output_dir), prefix="tmp", suffix=".json"
+    )
+    os.close(descriptor)
+    temporary = Path(temporary_name)
+    try:
+        # 写入与链接必须串行：Windows 上文件仍打开时 link/unlink 会报 WinError 32。
+        with open(_long_path(temporary), "wb") as stream:
             stream.write(content)
             stream.flush()
             os.fsync(stream.fileno())
-        except BaseException:
-            stream.close()
-            temporary.unlink(missing_ok=True)
-            raise
-    try:
         try:
-            os.link(temporary, target)
+            os.link(_long_path(temporary), _long_path(target))
         except FileExistsError:
             if target.read_bytes() != content:
                 raise ValueError("Original audit snapshot checksum mismatch")

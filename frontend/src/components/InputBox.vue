@@ -18,14 +18,19 @@
         <span>正在编辑排队消息</span>
         <button type="button" class="queue-editing-cancel" @click="cancelQueueEdit">取消</button>
       </div>
-      <div v-if="quickPrompts.length" class="smart-event-quick-prompts" aria-label="常用问题">
-        <button
-          v-for="prompt in quickPrompts"
-          :key="prompt.id || prompt.label"
-          type="button"
-          :disabled="disabled || isAnalyzing"
-          @click="fillQuickPrompt(prompt.prompt)"
-        >{{ prompt.label }}</button>
+      <!-- 推荐问题直接显示完整问题文本，点击即发送（不再只回填输入框） -->
+      <div v-if="quickPrompts.length" class="input-quick-prompts" aria-label="常用问题">
+        <span class="input-quick-prompts-title">为你推荐</span>
+        <div class="input-quick-prompts-list">
+          <button
+            v-for="prompt in quickPrompts"
+            :key="prompt.id || prompt.prompt"
+            type="button"
+            :title="prompt.prompt"
+            :disabled="disabled || isAnalyzing || Boolean(editingQueueItem)"
+            @click="sendQuickPrompt(prompt.prompt)"
+          >{{ prompt.prompt }}</button>
+        </div>
       </div>
       <div v-if="selectedSkill || selectedFileRefs.length" class="composer-selection-bar">
         <button
@@ -685,8 +690,7 @@ const emit = defineEmits([
 const textareaRef = ref(null)
 const fileInputRef = ref(null)
 const localValue = ref(props.modelValue)
-
-// 输入框上方常用问题：运行时接口（后台可维护）优先，加载失败时回退到内置默认。
+// 输入框左上方推荐问题：运行时接口（后台可维护）优先，加载失败时回退到内置默认。
 const BUILTIN_QUICK_PROMPTS = {
   smart_event_external: ['今日识别结果', '每周事件统计', '待办统计', '数据影响诊断'],
   smart_event_instrument: ['今日故障识别结果', '故障原因研判', '历史故障查询', '故障响应跟踪'],
@@ -706,23 +710,46 @@ const BUILTIN_QUICK_PROMPTS = {
 }
 const runtimeQuickPrompts = ref(null)
 const quickPrompts = computed(() => {
-  const mode = props.agentMode
-  if (Array.isArray(runtimeQuickPrompts.value)) {
-    return runtimeQuickPrompts.value
-      .filter(item => item.mode === mode)
-      .map(item => ({ label: item.label, prompt: item.prompt || item.label }))
-  }
-  return (BUILTIN_QUICK_PROMPTS[mode] || []).map(text => ({ label: text, prompt: text }))
+  const mode = props.agentMode || props.assistantMode
+  const items = Array.isArray(runtimeQuickPrompts.value)
+    ? runtimeQuickPrompts.value
+        .filter(item => item.mode === mode && item.enabled !== false)
+        .map(item => ({
+          id: item.id,
+          label: item.label,
+          prompt: item.prompt || item.label
+        }))
+    : (BUILTIN_QUICK_PROMPTS[mode] || []).map(text => ({ label: text, prompt: text }))
+  return items.filter(item => item.prompt)
 })
-const fillQuickPrompt = (query) => {
-  if (!query || props.disabled || props.isAnalyzing) return
-  localValue.value = query
-  nextTick(() => {
-    const textarea = textareaRef.value
-    if (!textarea) return
-    textarea.focus()
-    const end = textarea.value.length
-    textarea.setSelectionRange(end, end)
+// 推荐问题直接发送：不改动输入框草稿，也不消耗已选附件/技能；
+// 发送被拒且输入框为空时把问题回填，方便用户直接重试。
+const sendQuickPrompt = prompt => {
+  if (!prompt || props.disabled || props.isAnalyzing) return
+  const activeAgentMode = validAgentModes.includes(reactStore.currentMode)
+    ? reactStore.currentMode
+    : 'assistant'
+  emit('send', {
+    ...buildComposerPayload({
+      query: prompt,
+      skill: null,
+      files: [],
+      knowledgeBaseIds: kbStore.selectedIds,
+      agentMode: activeAgentMode,
+      modelTier: getEffectiveModelTier(modelTier.value, activeAgentMode),
+      activeContextsLoaded: false,
+      activeContextsDirty: false
+    }),
+    followupModifier: false,
+    onRejected: () => {
+      if (localValue.value.trim()) return
+      localValue.value = prompt
+      emit('update:modelValue', prompt)
+      nextTick(() => {
+        autoResize()
+        textareaRef.value?.focus()
+      })
+    }
   })
 }
 getInputQuickPrompts()
@@ -2041,7 +2068,60 @@ defineExpose({
 }
 
 .input-container.has-quick-prompts {
-  gap: 2px;
+  gap: 8px;
+}
+
+.input-quick-prompts {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 0 2px 2px;
+}
+
+.input-quick-prompts-title {
+  color: #9aa3b2;
+  font-size: 12px;
+  line-height: 1.2;
+}
+
+.input-quick-prompts-list {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+
+.input-quick-prompts-list button {
+  max-width: 100%;
+  padding: 9px 16px;
+  border: 1px solid #e1e5ec;
+  border-radius: 10px;
+  background: #fff;
+  color: #2c3440;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.45;
+  text-align: left;
+  white-space: normal;
+  word-break: break-word;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease, color 0.16s ease;
+}
+
+.input-quick-prompts-list button:hover:not(:disabled) {
+  border-color: #1976d2;
+  background: #f5f9ff;
+  color: #145ea8;
+}
+
+.input-quick-prompts-list button:disabled {
+  cursor: not-allowed;
+  opacity: .55;
 }
 
 .composer-selection-bar {
@@ -3250,35 +3330,6 @@ defineExpose({
   &:hover {
     opacity: 0.8;
   }
-}
-
-.smart-event-quick-prompts {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 2px 12px;
-  margin: 0;
-  padding: 0 4px;
-}
-
-.smart-event-quick-prompts button {
-  min-height: 30px;
-  padding: 6px 14px;
-  border: 1px solid #000;
-  border-radius: 4px;
-  background: transparent;
-  color: #000;
-  font-size: 12px;
-  line-height: 1.25;
-  cursor: pointer;
-}
-
-.smart-event-quick-prompts button:hover:not(:disabled) {
-  background: #f0f7ff;
-}
-
-.smart-event-quick-prompts button:disabled {
-  cursor: not-allowed;
-  opacity: .5;
 }
 
 .attachment-file-icon {
