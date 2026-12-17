@@ -38,7 +38,7 @@
       @load-more="store.loadMoreMessages(state)"
       @preview-message-attachment="payload => $emit('preview-attachment', payload)"
     />
-    <div v-if="!policy.readOnly && quickPrompts.length && !state.isAnalyzing" class="floating-quick-prompts" aria-label="快捷提问">
+    <div v-if="!policy.readOnly && quickPrompts.length && !state.isAnalyzing && !hasConversation" class="floating-quick-prompts" aria-label="快捷提问">
       <button v-for="prompt in quickPrompts" :key="prompt.label" type="button" :title="prompt.prompt" @click="send({ query: prompt.prompt })">{{ prompt.label }}</button>
     </div>
     <div v-if="policy.readOnly" class="read-only-notice">{{ policy.notice }}</div>
@@ -58,6 +58,7 @@
       :queue-paused="state.queuePaused === true"
       :queue-pause-reason="state.queuePauseReason || ''"
       :background-runs="state.backgroundDelegation?.runs || []"
+      :hide-quick-prompts="hasConversation"
       :agent-mode="agentMode"
       :placeholder="inputPlaceholder"
       @send="send"
