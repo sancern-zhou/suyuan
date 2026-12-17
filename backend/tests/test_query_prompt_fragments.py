@@ -2,7 +2,7 @@
 
 共享 query_data_prompt builder 不写死任何项目内容；项目专属路由口径（中台视图、
 地名规则）经 backend.prompt_fragment_files 声明的片段文件在"项目补充口径"锚点
-追加，memory_context 注入行为不受影响。
+追加。
 """
 
 from app.agent.prompts import query_data_prompt as qdp
@@ -12,15 +12,13 @@ def _with_fragment(monkeypatch, segment_id, text):
     monkeypatch.setattr(qdp, "_project_fragment", lambda sid: text if sid == segment_id else None)
 
 
-def test_station_prompt_appends_project_fragment_and_keeps_memory_context(monkeypatch):
+def test_station_prompt_appends_project_fragment(monkeypatch):
     _with_fragment(monkeypatch, "query_monitoring_station", "国控站日值统一走中台 v_s_d_app_145。")
 
-    prompt = qdp.build_query_monitoring_station_prompt([], memory_context="MEMORY_CTX_MARKER")
+    prompt = qdp.build_query_monitoring_station_prompt([])
 
     assert "## 项目补充口径" in prompt
     assert "国控站日值统一走中台 v_s_d_app_145。" in prompt
-    # memory_context 注入行为不受片段注入影响（DAG 节点记忆上下文契约）
-    assert "MEMORY_CTX_MARKER" in prompt
     # 共享默认能力边界保持中性（不含项目地名口径）
     assert "项目口径" not in prompt.split("## 项目补充口径")[0]
 

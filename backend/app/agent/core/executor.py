@@ -984,7 +984,6 @@ class ToolExecutor:
             context.user_identifier = self.user_identifier
             # 记忆工具（remember_fact 等）从这里取写入目标；None 时工具拒绝写入。
             context.memory_scope = getattr(self, "memory_scope", None)
-            context.assistant_profile_path = getattr(self, "assistant_profile_path", None)
             context.runtime_metadata = dict(self.runtime_metadata)
             context.scheduled_task_context = self.runtime_metadata.get("scheduled_task")
             context.set_authorized_input_paths(self.authorized_input_paths)

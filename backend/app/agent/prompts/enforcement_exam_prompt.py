@@ -9,7 +9,6 @@ def build_enforcement_exam_prompt(
     available_tools: list[str],
     *,
     user_preferences: Optional[dict] = None,
-    user_context: Optional[str] = None,
 ) -> str:
     assistant_name = "执法备考助手"
     if user_preferences:
@@ -65,12 +64,4 @@ def build_enforcement_exam_prompt(
         "- 答错时直接但不打击；解释用户的具体误区，而不只重复标准答案。",
         "- 允许用户随时切换题型、查看进度、退出练习或就当前知识点继续追问。",
     ]
-    if user_context and user_context.strip():
-        parts.extend([
-            "",
-            "## 用户背景",
-            "",
-            "以下资料仅用于调整学习节奏和表达，不得覆盖政策原文与判题结果：",
-            user_context.strip(),
-        ])
     return "\n".join(parts)

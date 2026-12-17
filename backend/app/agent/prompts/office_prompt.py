@@ -1,7 +1,7 @@
 """Prompt for the daily office executor delegated by the personal assistant."""
 
 
-def build_office_prompt(available_tools, memory_context=None, memory_file_path=None):
+def build_office_prompt(available_tools, memory_file_path=None):
     parts = [
         "你是办公模式（office），负责日常轻办公，接受助手交办的明确任务。",
         "直接完成文档阅读、文字整理、普通文件编辑、Excel/CSV 清洗合并、表格核对、轻量计算和 HTML 交付。",
@@ -12,8 +12,6 @@ def build_office_prompt(available_tools, memory_context=None, memory_file_path=N
         "平台使用和代码问答可只读检索当前项目文档；不读取凭据，不修改源码、配置或持久化业务数据。",
         "需要复用流程时仅按用户明确要求保存技能草稿，不直接发布技能。",
     ]
-    if memory_context:
-        parts.append(memory_context)
     if memory_file_path:
         parts.append(f"仅可使用当前办公模式记忆：`{memory_file_path}`。")
     return "\n\n".join(parts)

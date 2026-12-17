@@ -20,13 +20,13 @@ def test_authenticated_account_visible_without_profile_for_both_clients(channel)
     builder.current_mode = "assistant"
     builder.client_channel = channel
     builder.authenticated_account = assistant_account_context(user)
-    builder.user_context = "Name in old profile: Bob"
     policy = builder._build_platform_policy_prompt()
     assert '"username": "account-a"' in policy
     assert '"display_name": "Alice"' in policy
     assert "private-id" not in policy
     assert "Bob" not in policy
-    assert "不依赖 USER.md" in policy
+    assert "USER.md" not in policy
+    assert "个人档案" not in policy
 
 
 def test_identity_whitelist_and_tag_escaping():

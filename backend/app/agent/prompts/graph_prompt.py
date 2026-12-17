@@ -5,15 +5,9 @@ from typing import List, Optional
 
 def build_graph_prompt(
     available_tools: List[str],
-    memory_context: Optional[str] = None,
     memory_file_path: Optional[str] = None,
 ) -> str:
     prompt_parts: list[str] = []
-
-    if memory_context:
-        prompt_parts.append("## 历史记忆\n")
-        prompt_parts.append(memory_context.strip())
-        prompt_parts.append("\n\n")
 
     prompt_parts.append(
         "你是知识库图谱编辑 Agent，负责通过多轮对话帮助用户理解和修正当前知识库图谱。\n"

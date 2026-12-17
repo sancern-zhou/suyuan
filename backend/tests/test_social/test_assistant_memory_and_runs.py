@@ -12,13 +12,10 @@ from app.tools.social.assistant_runs.tool import ManageAssistantRunsTool
 
 @pytest.fixture
 def context(tmp_path):
-    profile = tmp_path / "USER.md"
-    profile.write_text("# Profile\n", encoding="utf-8")
     return SimpleNamespace(
         session_id="parent-a",
         runtime_mode="assistant",
         scheduled_task_context=None,
-        assistant_profile_path=str(profile),
     )
 
 
@@ -335,13 +332,12 @@ def test_run_executor_injects_bound_memory_into_tool_context():
     executor.user_identifier = "server-bound-user"
     executor.runtime_metadata = {}
     executor.authorized_input_paths = []
-    executor.assistant_profile_path = "/profiles/user-a/USER.md"
     executor.memory_scope = MemoryScope("assistant", "server-bound-user")
 
     bound = executor._create_execution_context(1)
 
     assert bound.memory_scope == MemoryScope("assistant", "server-bound-user")
-    assert bound.assistant_profile_path == "/profiles/user-a/USER.md"
+    assert not hasattr(bound, "assistant_profile_path")
     assert bound.session_storage_mode == "channel"
     # 没有记忆的运行不伪造范围：工具此时拒绝写入。
     executor.memory_scope = None
