@@ -421,3 +421,13 @@ def test_path_layout_matches_the_design():
         "publish_approval.py",
         "runtime.py",
     ]
+
+
+def test_compute_switch_controls_read_data(monkeypatch):
+    catalog = _open_all_shared_plugins(monkeypatch)
+    on = resolve_enabled_plugins(catalog, {"compute": True}).enabled
+    off = resolve_enabled_plugins(catalog, {"compute": False}).enabled
+    assert on.plugin_id_for("read_data") == "compute"
+    assert "read_data" in on.deferred_tools
+    assert off.plugin_id_for("read_data") is None
+    assert "read_data" not in off.deferred_tools + off.resident_tools

@@ -447,6 +447,10 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
         from app.tools.utility.list_session_resources_tool import ListSessionResourcesTool
         registry.register(ListSessionResourcesTool(), priority=299)
 
+    with _loading_tool("read_data"):
+        from app.tools.utility.read_data_tool import ReadDataTool
+        registry.register(ReadDataTool(), priority=299)
+
     with _loading_tool("read_session_resource"):
         from app.tools.utility.read_session_resource_tool import ReadSessionResourceTool
         registry.register(ReadSessionResourceTool(), priority=299)
