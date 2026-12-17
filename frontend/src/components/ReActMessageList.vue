@@ -442,10 +442,6 @@ const props = defineProps({
     type: Boolean,
     default: true  // 默认启用Markdown渲染
   },
-  assistantMode: {
-    type: String,
-    default: 'general-agent'
-  },
   agentMode: {
     type: String,
     default: 'assistant'

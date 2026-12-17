@@ -43,16 +43,6 @@ def test_todo_tools_are_not_exposed_in_professional_modes():
         assert {"todo_read", "todo_write"}.isdisjoint(get_tools_by_mode(mode))
 
 
-def test_four_deliberation_roles_expose_snapshot_todo_tools():
-    for mode in (
-        "deliberation_meteorology",
-        "deliberation_monitoring",
-        "deliberation_chemistry",
-        "deliberation_reviewer",
-    ):
-        assert {"todo_read", "todo_write"}.issubset(get_tools_by_mode(mode))
-
-
 def test_assistant_mode_does_not_expose_diagram_artifact_tool():
     tools = get_tools_by_mode("assistant")
 

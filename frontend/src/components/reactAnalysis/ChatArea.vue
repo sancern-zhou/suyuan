@@ -177,7 +177,6 @@
       :show-reflexion="showReflexion"
       :reflexion-count="reflexionCount"
       :use-markdown="true"
-      :assistant-mode="assistantMode"
       :agent-mode="agentMode"
       :selected-message-id="selectedMessageId"
       :on-message-click="handleMessageClick"
@@ -218,7 +217,6 @@
       :disabled="inputDisabled || readOnly"
       :is-analyzing="isAnalyzing"
       :placeholder="inputPlaceholder"
-      :assistant-mode="assistantMode"
       :agent-mode="agentMode"
       :use-reranker="useReranker"
       @send="$emit('send', $event)"
@@ -314,10 +312,6 @@ const props = defineProps({
     type: Number,
     default: 0
   },
-  assistantMode: {
-    type: String,
-    default: 'general-agent'
-  },
   agentMode: {
     type: String,
     default: 'assistant'
@@ -411,15 +405,7 @@ const inputValue = computed({
 })
 
 const inputPlaceholder = computed(() => {
-  const placeholders = {
-    'general-agent': '输入您的问题...',
-    'weather-expert': '描述您想分析的气象问题...',
-    'component-expert': '描述您想分析的污染物组分问题...',
-    'viz-expert': '描述您想生成的可视化需求...',
-    'report-generation-expert': '输入报告生成需求...',
-    'office-assistant': '输入您需要处理的办公任务...'
-  }
-  return withComposerShortcutGuide(placeholders[props.assistantMode])
+  return withComposerShortcutGuide()
 })
 
 // 事件处理
