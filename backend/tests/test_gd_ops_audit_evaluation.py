@@ -369,6 +369,23 @@ def test_materialize_case_rebuilds_on_demand_case():
     assert materialize_case({"id": "x", "stage": FINAL_STAGE}) is None
 
 
+def test_only_agent_verdicts_must_cite_standard_and_note():
+    """规范依据与判定说明只约束 Agent 提交的判定；人的判定本身即依据。证据路径对两边都是硬要求。"""
+    from app.tools.guangdong import ops_audit_evaluation as evaluation
+    from app.tools.guangdong.ops_audit_eval_cases import FINAL_STAGE, make_case
+
+    store, dataset, snapshot = SimpleNamespace(owner_id="u-1"), {"snapshot_id": "s"}, {"orders": {"A": {"WORKINGORDERCODE": "A"}}}
+    args = {"label": "issue", "cause": "none", "evidence": ["A"], "note": "", "standard_ref": ""}
+    with pytest.raises(ValueError, match="业务规范依据"):
+        evaluation._apply_label(store, None, dataset, snapshot, make_case(FINAL_STAGE, "A", "order"), args)
+    case = make_case(FINAL_STAGE, "A", "order")
+    evaluation._apply_label(store, None, dataset, snapshot, case, args, reviewer={"user_id": "u-1"})
+    assert case["label"]["label"] == "issue" and case["label"]["source"] == "human_feedback"
+    with pytest.raises(ValueError, match="证据路径"):
+        evaluation._apply_label(store, None, dataset, snapshot, make_case(FINAL_STAGE, "A", "order"),
+                                {**args, "evidence": []}, reviewer={"user_id": "u-1"})
+
+
 @pytest.mark.asyncio
 async def test_candidate_profile_validation_and_worker_registration(frozen_audit):
     from app.agent.evaluation.jobs import _handlers

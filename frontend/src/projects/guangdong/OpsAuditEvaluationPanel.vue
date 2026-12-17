@@ -5,7 +5,7 @@
         <h2>评测标注</h2>
         <span v-if="selected" class="count-chip">{{ selected.name }}</span>
         <span v-if="progress" class="count-chip" :class="{ 'count-chip-warn': progress.pending }">
-          已标注 {{ progress.labeled }} / {{ progress.cases }}
+          已标注 {{ progress.labeled }} / {{ progress.cases }} 条案例 · {{ progress.pending_items }} 项待办
         </span>
       </div>
       <div class="header-tools">
@@ -28,7 +28,7 @@
       <div class="embedded-meta">
         <span v-if="selected" class="count-chip">{{ selected.name }}</span>
         <span v-if="progress" class="count-chip" :class="{ 'count-chip-warn': progress.pending }">
-          已标注 {{ progress.labeled }} / {{ progress.cases }}
+          已标注 {{ progress.labeled }} / {{ progress.cases }} 条案例 · {{ progress.pending_items }} 项待办
         </span>
       </div>
       <div class="header-tools">
@@ -88,7 +88,8 @@
         <button v-for="tab in TABS" :key="tab.id" type="button" role="tab"
                 :aria-selected="activeTab === tab.id" :class="{ active: activeTab === tab.id }"
                 @click="switchTab(tab.id)">
-          {{ tab.label }}<span v-if="tab.id === 'labeling' && progress" class="tab-count">{{ progress.pending }}</span>
+          {{ tab.label }}<span v-if="tab.id === 'labeling' && progress" class="tab-count"
+                             :title="`待办 ${progress.pending_items} 项，共 ${progress.pending} 条案例未判定`">{{ progress.pending_items }}</span>
         </button>
       </nav>
 
@@ -154,22 +155,13 @@
                     <span>{{ option.label }}</span>
                   </label>
                 </fieldset>
+                <!-- 只问判定，说明选填：依据条款与原因归类只在对话里要求 Agent 填。 -->
                 <label class="field">
-                  <span>归因</span>
-                  <select v-model="verdict.cause" class="select">
-                    <option v-for="cause in CAUSES" :key="cause.value" :value="cause.value">{{ cause.label }}</option>
-                  </select>
-                </label>
-                <label class="field">
-                  <span>业务规范依据 <em v-if="verdict.label !== 'unknown'">*</em></span>
-                  <input v-model.trim="verdict.standard_ref" type="text" placeholder="规则条款或仪器说明，如 RF 周检量程规范 §3" />
-                </label>
-                <label class="field">
-                  <span>判定说明 <em v-if="verdict.label !== 'unknown'">*</em></span>
-                  <textarea v-model.trim="verdict.note" rows="3" placeholder="写清实测值、判据与结论，不省略关键推导" />
+                  <span>判定说明（选填）</span>
+                  <textarea v-model.trim="verdict.note" rows="3" placeholder="写一句你的判断依据，例如：实测 48℃，该型号正常范围是 8–47℃" />
                 </label>
                 <div class="form-actions">
-                  <button type="submit" class="primary" :disabled="submitting || (verdict.label !== 'unknown' && (!verdict.standard_ref || !verdict.note))">
+                  <button type="submit" class="primary" :disabled="submitting">
                     {{ submitting ? '提交中…' : (groupMode ? `整组判为${labelText(verdict.label)}` : `判为${labelText(verdict.label)}`) }}
                   </button>
                   <span v-if="submitMessage" class="muted">{{ submitMessage }}</span>
@@ -511,7 +503,7 @@ const activeItemData = computed(() => worklist.value.find(row => itemKey(row) ==
 const members = computed(() => activeItemData.value?.case_ids || [])
 const activeCaseId = computed(() => members.value[activeIndex.value] || '')
 
-const verdict = ref({ label: 'issue', cause: 'undetermined', standard_ref: '', note: '' })
+const verdict = ref({ label: 'issue', note: '' })
 
 const itemKey = item => `${item.kind}:${item.rule_id || ''}:${(item.case_ids || [])[0] || ''}`
 const kindLabel = kind => (KIND_LABELS.find(row => row.id === kind) || {}).label || kind
@@ -739,7 +731,7 @@ async function loadCase() {
   caseLoading.value = true
   try {
     caseEvidence.value = await getCase(selectedDatasetId.value, activeCaseId.value)
-    verdict.value = { label: 'issue', cause: 'undetermined', standard_ref: '', note: '' }
+    verdict.value = { label: 'issue', note: '' }
   } catch (exc) {
     caseError.value = exc.message || String(exc)
   } finally {
@@ -761,8 +753,6 @@ async function submit() {
     const result = await submitLabels(selectedDatasetId.value, {
       case_ids: caseIds,
       label: verdict.value.label,
-      cause: verdict.value.cause,
-      standard_ref: verdict.value.standard_ref,
       note: verdict.value.note
     })
     // 判定生成新的数据集版本，后续标注与评分都落在最新版本上。
@@ -895,7 +885,6 @@ onMounted(refresh)
 .verdict-form legend { float: left; margin-right: 10px; font-size: 12px; color: var(--text-2, #666); }
 .radio { display: inline-flex; gap: 5px; align-items: center; font-size: 12px; }
 .field { display: grid; gap: 4px; font-size: 12px; color: var(--text-2, #666); }
-.field em { color: var(--color-danger, #a52e29); font-style: normal; }
 .field textarea { resize: vertical; }
 .form-actions { display: flex; align-items: center; gap: 10px; }
 .primary { border: 1px solid var(--color-primary, #1890ff); background: var(--color-primary, #1890ff); color: #fff; border-radius: 4px; padding: 6px 14px; font: inherit; font-size: 12px; cursor: pointer; }

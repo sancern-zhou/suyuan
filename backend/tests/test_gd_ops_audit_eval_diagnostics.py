@@ -247,6 +247,8 @@ def test_progress_merges_labels_from_the_current_dataset_version(world):
     cases = build_cases(world.snapshot)
     pending = diag.progress_summary(diag.with_progress(worklist["items"], {"cases": cases}))
     assert pending["labeled"] == 0 and pending["cases"] == len(worklist["evidence"])
+    # 清单项数与案例条数分开：一项可含多条案例，页面不能拿案例数当项数。
+    assert pending["items"] == len(worklist["items"]) and pending["pending_items"] == pending["items"]
     assert pending["by_kind"]["range_kept"] == {"items": 1, "cases": 1, "labeled": 0}
     target = worklist["items"][0]["case_ids"][0]
     for case in cases:
@@ -257,6 +259,8 @@ def test_progress_merges_labels_from_the_current_dataset_version(world):
     assert progress["labeled"] == 1 and progress["pending"] == progress["cases"] - 1
     assert progress["by_kind"]["range_kept"]["labeled"] == 1
     assert (merged[0]["labeled"], merged[0]["case_states"][target]) == (1, "issue")
+    # 该项已判定完 → 待办项数减一；其余未动。
+    assert progress["pending_items"] == progress["items"] - 1
 
 
 def test_summarize_breaks_down_by_rule_and_cause():

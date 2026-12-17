@@ -647,12 +647,19 @@ def with_progress(items: list[dict], dataset: dict) -> list[dict]:
 
 
 def progress_summary(items: list[dict]) -> dict:
+    """清单进度：清单项数与案例条数分开给。
+
+    一项是一组同口径案例（可整组判定），案例数才是实际要逐条判定的条数；页面上
+    "还有多少要处理"看 ``pending_items``，"还剩多少条案例"看 ``pending``——两者
+    相差一个数量级，混用会让管理员以为清单条数对不上。
+    """
     states: dict[str, str] = {}
     for item in items:
         for case_id, state in item.get("case_states", {}).items():
             states.setdefault(case_id, state)
     by_kind: dict[str, dict] = {}
     seen: dict[str, set[str]] = defaultdict(set)
+    pending_items = 0
     for item in items:
         entry = by_kind.setdefault(item["kind"], {"items": 0, "cases": 0, "labeled": 0})
         entry["items"] += 1
@@ -661,10 +668,15 @@ def progress_summary(items: list[dict]) -> dict:
                 seen[item["kind"]].add(case_id)
                 entry["cases"] += 1
                 entry["labeled"] += item.get("case_states", {}).get(case_id) in DECIDED_LABELS
+        # 尚有未判定案例的项才算待办；整组判定后该项即清零。
+        if any(item.get("case_states", {}).get(case_id) not in DECIDED_LABELS
+               for case_id in item["case_ids"]):
+            pending_items += 1
     return {
         "items": len(items), "cases": len(states),
         "labeled": sum(state in DECIDED_LABELS for state in states.values()),
         "pending": sum(state not in DECIDED_LABELS for state in states.values()),
+        "pending_items": pending_items,
         "by_kind": by_kind,
     }
 

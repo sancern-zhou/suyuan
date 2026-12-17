@@ -445,7 +445,10 @@ def _evidence_value(order: dict, code: str, path: str) -> Any:
 
 def _apply_label(store: EvaluationStore, context: Any, dataset: dict, snapshot: dict, case: dict, args: dict,
                  *, reviewer: dict | None = None) -> str:
-    """校验一条判定并写到 case["label"]，不落盘。传入 reviewer 时记为标注页的人工判定。"""
+    """校验一条判定并写到 case["label"]，不落盘。传入 reviewer 时记为标注页的人工判定。
+
+    人工判定不要求规范依据与说明；Agent 提交的明确判定必须写明依据，防止凭感觉打标签。
+    """
     label = args.get("label")
     if label not in LABEL_STATES:
         raise ValueError("标签须为 issue / no_issue / unknown")
@@ -454,8 +457,10 @@ def _apply_label(store: EvaluationStore, context: Any, dataset: dict, snapshot: 
         raise ValueError("cause 不属于评测归因类别")
     note, standard = str(args.get("note") or "").strip(), str(args.get("standard_ref") or "").strip()
     paths = args.get("evidence") or []
-    if label != "unknown" and (not paths or not note or not standard):
-        raise ValueError("明确判定须提供证据路径、业务规范依据 standard_ref 及判定说明 note")
+    if label != "unknown" and not paths:
+        raise ValueError("明确判定须提供证据路径")
+    if label != "unknown" and reviewer is None and (not note or not standard):
+        raise ValueError("明确判定须提供业务规范依据 standard_ref 及判定说明 note")
     code = case["order_code"]
     order = snapshot["orders"][code]
     evidence = [{"path": path, "value": _evidence_value(order, code, path),

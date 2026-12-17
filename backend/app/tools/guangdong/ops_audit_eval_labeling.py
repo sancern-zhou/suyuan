@@ -19,7 +19,11 @@ def materialize_case(case_view: dict) -> dict | None:
 
 
 def apply_human_labels(store, dataset_id: str, verdict: dict, reviewer: dict) -> dict:
-    """把一条判定（单条或整组）写到数据集的新版本上。与对话标注共用同一套校验。"""
+    """把一条判定（单条或整组）写到数据集的新版本上。
+
+    标签与证据的校验和对话标注共用；规范依据、判定说明与归因只有 Agent 提交时才必须填，
+    人是判定者，标注页只要求给出判定。
+    """
     from . import ops_audit_evaluation as evaluation  # 延迟导入：评测工具本身不依赖本模块
     from .ops_audit_eval_diagnostics import load_worklist
 
@@ -38,8 +42,6 @@ def apply_human_labels(store, dataset_id: str, verdict: dict, reviewer: dict) ->
         raise ValueError("cause 不属于评测归因类别")
     note = str(verdict.get("note") or "").strip()
     standard = str(verdict.get("standard_ref") or "").strip()
-    if label != "unknown" and (not note or not standard):
-        raise ValueError("明确判定须填写业务规范依据与判定说明")
     cases = deepcopy(dataset["cases"])
     by_id = {case["id"]: case for case in cases}
     for case_id in case_ids:

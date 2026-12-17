@@ -177,16 +177,19 @@ def test_group_label_writes_many_cases_in_one_version(page):
     assert progress["progress"]["labeled"] == len(cleared["case_ids"])
 
 
-def test_label_requires_standard_and_note(page):
+def test_human_verdict_needs_only_the_verdict(page):
+    """标注页只问判定：说明选填，不要求规范依据，归因缺省为未定。"""
     client = make_client()
     worklist = client.get(f"/api/gd/ops-audit-evaluation/datasets/{page.dataset_id}/worklist").json()
     case_id = worklist["items"][0]["case_ids"][0]
-    missing = client.post(f"/api/gd/ops-audit-evaluation/datasets/{page.dataset_id}/labels",
-                          json={"case_ids": [case_id], "label": "issue", "note": ""})
-    assert missing.status_code == 400 and "业务规范依据" in missing.json()["detail"]
-    unknown = client.post(f"/api/gd/ops-audit-evaluation/datasets/{page.dataset_id}/labels",
-                          json={"case_ids": [case_id], "label": "unknown", "note": "证据不足"})
-    assert unknown.status_code == 200, unknown.text
+    bare = client.post(f"/api/gd/ops-audit-evaluation/datasets/{page.dataset_id}/labels",
+                       json={"case_ids": [case_id], "label": "no_issue"})
+    assert bare.status_code == 200, bare.text
+    labeled = next(case for case in page.store.get("dataset", bare.json()["dataset_id"])["cases"]
+                   if case["id"] == case_id)
+    assert labeled["label"]["label"] == "no_issue"
+    assert labeled["label"]["note"] == "" and labeled["label"]["standard_ref"] == ""
+    assert labeled["label"]["cause"] == "undetermined"
 
 
 def test_clear_verdicts_on_non_field_cases(page):

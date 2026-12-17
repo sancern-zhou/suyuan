@@ -253,6 +253,34 @@ test('page keeps the labeling flow: worklist, evidence, verdict submission, scor
   assert.match(panel, /selectedDatasetId\.value = result\.dataset_id/)
 })
 
+test('verdict form asks only for a verdict and an optional note', async () => {
+  const calls = []
+  const item = { kind: 'range_kept', rule_id: 'RF_RANGE_OUT_OF_SPEC', title: '留存超量程', reason: '',
+                 case_ids: ['c1'], labeled: 0 }
+  const { state } = await setupPanel({
+    getWorklist: async () => ({ items: [item], total: 1, next_offset: null,
+                                progress: { labeled: 0, cases: 1, pending: 1 } }),
+    submitLabels: async (datasetId, body) => { calls.push(body); return { dataset_id: 'd2', case_ids: body.case_ids } },
+  })
+  state.selectedDatasetId.value = 'd1'
+  state.worklist.value = [item]
+  await state.openItem(item)
+  state.verdict.value = { label: 'no_issue', note: '' }
+  await state.submit()
+  assert.deepEqual(calls, [{ case_ids: ['c1'], label: 'no_issue', note: '' }])
+  const form = panelTemplate().match(/<form class="verdict-form"[\s\S]*?<\/form>/)[0]
+  assert.match(form, /判定说明（选填）/)
+  assert.doesNotMatch(form, /归因|业务规范依据|standard_ref|verdict\.cause/)
+})
+
+test('progress shows worklist items and case counts separately', async () => {
+  // 一项可含多条案例：页签徽标给"项"，标题给"条案例"，避免把 110 条案例误读成 110 项。
+  const panel = panelTemplate()
+  assert.match(panel, /已标注 \{\{ progress\.labeled \}\} \/ \{\{ progress\.cases \}\} 条案例/)
+  assert.match(panel, /progress\.pending_items \}\} 项待办/)
+  assert.match(panel, /tab-count[\s\S]{0,260}progress\.pending_items/)
+})
+
 
 test('embedded mode hides duplicate page header and keeps dataset toolbar', async () => {
   const panel = await setupPanel({}, { embedded: true, active: true })
