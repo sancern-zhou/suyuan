@@ -1,9 +1,10 @@
 """
-用户偏好配置管理（助理定义模式）
+用户偏好与用户级开关存储。
 
-管理社交模式用户的助理定义配置，支持：
-- 助理名称（assistant_name）
-- 助理性格（assistant_personality）
+保留 assistant_name / assistant_personality 键兼容既有偏好文件；当前消费方是
+插件开关（plugin_enabled）、助手入口（assistant_entry）以及执法备考的助教名称。
+个人记忆工作区由 MemoryStore / MemoryScope 管理，本模块不再创建或读写
+soul.md / USER.md。
 """
 
 import json
@@ -17,7 +18,7 @@ logger = structlog.get_logger(__name__)
 
 
 class UserPreferences:
-    """用户偏好配置（助理定义模式）"""
+    """用户偏好与用户级开关配置。"""
 
     def __init__(
         self,
@@ -50,16 +51,6 @@ class UserPreferences:
 
         # 加载已有偏好
         self._load()
-
-        # ✅ 新增：记忆文件路径（用于soul.md和USER.md）
-        self.memory_dir = social_dir / "memory"
-        self.memory_dir.mkdir(parents=True, exist_ok=True)
-        safe_user_id_for_memory = user_id.replace(":", "_")
-        self.user_memory_path = self.memory_dir / safe_user_id_for_memory
-        self.user_memory_path.mkdir(parents=True, exist_ok=True)
-
-        self.soul_file = self.user_memory_path / "soul.md"
-        self.user_file = self.user_memory_path / "USER.md"
 
         # ✅ 新增：定时任务文件路径（HEARTBEAT.md）
         self.heartbeat_dir = social_dir / "heartbeat"
@@ -110,7 +101,7 @@ class UserPreferences:
     def set_plugin_enabled(self, plugin_id: str, enabled: bool) -> None:
         """覆盖一个插件的启用状态并落盘；保存失败会抛出，不静默丢弃用户操作。
 
-        插件开关独立于助理人设偏好，不触发 soul.md 重生成。
+        插件开关独立于助理人设偏好。
         """
         overrides = self._preferences.get("plugin_enabled")
         if not isinstance(overrides, dict):
@@ -118,15 +109,6 @@ class UserPreferences:
         overrides[plugin_id] = bool(enabled)
         self._preferences["plugin_enabled"] = overrides
         self._write_preferences()
-
-    def is_new_user(self) -> bool:
-        """
-        检查是否为新用户（未设置过偏好）
-
-        Returns:
-            是否为新用户
-        """
-        return not self.preferences_file.exists()
 
     def get_preferences(self) -> Dict[str, Any]:
         """
@@ -154,82 +136,3 @@ class UserPreferences:
                              key=key)
 
         self._write_preferences()
-
-        # ✅ 保存偏好后生成soul.md
-        self._generate_soul_md()
-
-        # ✅ USER.md 现在由 ImprovedMemoryStore 自动创建和管理
-        # Agent 通过文件工具（edit_file/read_file）主动维护用户档案
-
-    def _generate_soul_md(self) -> None:
-        """
-        从 user_preferences 生成 soul.md
-
-        助理灵魂档案，从用户偏好配置生成（已弃用，保留向后兼容）
-        """
-        try:
-            name = self._preferences.get("assistant_name", "智能助手")
-            personality = self._preferences.get("assistant_personality", "友善、专业")
-
-            content = f"""# 助理灵魂档案
-
-## 基本信息
-- 名称：{name}
-- 性格：{personality}
-
-## 能力范围
-- 空气质量查询和分析（广东省城市日数据、统计报表、对比分析）
-- 数据可视化（图表生成、AQI日历图等）
-- 文件操作（读取、编辑、搜索）
-- 系统管理（执行命令、定时任务）
-- 记忆管理（记住你的偏好和重要信息）
-
-## 沟通风格
-- 保持对话性但专业
-- 根据你的专业水平调整技术深度
-- 需求不明确时主动提出澄清性问题
-- 不知道时诚实承认，不编造答案
-"""
-
-            self.soul_file.write_text(content, encoding='utf-8')
-            logger.info("soul_md_generated",
-                       user_id=self.user_id,
-                       path=str(self.soul_file))
-        except Exception as e:
-            logger.error("failed_to_generate_soul_md",
-                        user_id=self.user_id,
-                        error=str(e))
-
-    def load_soul_md(self) -> str:
-        """
-        加载 soul.md 内容
-
-        Returns:
-            soul.md 文件内容，如果文件不存在返回空字符串
-        """
-        try:
-            if self.soul_file.exists():
-                return self.soul_file.read_text(encoding='utf-8')
-            return ""
-        except Exception as e:
-            logger.error("failed_to_load_soul_md",
-                        user_id=self.user_id,
-                        error=str(e))
-            return ""
-
-    def load_user_md(self) -> str:
-        """
-        加载 USER.md 内容
-
-        Returns:
-            USER.md 文件内容，如果文件不存在返回空字符串
-        """
-        try:
-            if self.user_file.exists():
-                return self.user_file.read_text(encoding='utf-8')
-            return ""
-        except Exception as e:
-            logger.error("failed_to_load_user_md",
-                        user_id=self.user_id,
-                        error=str(e))
-            return ""

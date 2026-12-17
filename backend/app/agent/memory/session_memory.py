@@ -912,50 +912,6 @@ class SessionMemory:
             )
             return None
 
-    # ------------------------------------------------------------------ #
-    # Convenience helpers
-    # ------------------------------------------------------------------ #
-    def update_agent_context(
-        self,
-        goal: str,
-        findings: Optional[List[str]] = None,
-        data_status: Optional[Dict[str, str]] = None,
-    ) -> str:
-        """Render and persist an AGENT.md markdown document."""
-
-        sections = ["# Agent Context\n", f"\n## Goal\n{goal}\n"]
-
-        if data_status:
-            status_labels = {
-                "completed": "[done]",
-                "in_progress": "[doing]",
-            }
-            sections.append("\n## Data Collection Status\n")
-            for name, status in data_status.items():
-                label = status_labels.get(status, "[paused]")
-                sections.append(f"- {label} {name}\n")
-
-        if findings:
-            sections.append("\n## Key Findings\n")
-            sections.extend(f"- {finding}\n" for finding in findings)
-
-        return self.save_data_to_file(
-            "".join(sections),
-            "AGENT",
-            file_format="md",
-        )
-
-    def get_compressed_summary(self) -> str:
-        """Return a markdown style summary of earlier steps."""
-
-        if not self.compressed_iterations:
-            return ""
-
-        lines = ["Earlier steps summary:\n"]
-        for index, item in enumerate(self.compressed_iterations, start=1):
-            lines.append(f"{index}. {item['summary']}\n")
-        return "".join(lines)
-
     def compact_completed_drawio_turns_for_next_user_turn(self) -> None:
         """Compact completed draw.io XML before a new user turn starts.
 

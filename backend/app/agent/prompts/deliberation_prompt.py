@@ -5,10 +5,8 @@ from __future__ import annotations
 from typing import List, Optional
 
 
-def _memory_section(memory_context: Optional[str], memory_file_path: Optional[str]) -> list[str]:
+def _memory_section(memory_file_path: Optional[str]) -> list[str]:
     parts: list[str] = []
-    if memory_context and memory_context.strip():
-        parts.append(memory_context + "\n")
     if memory_file_path:
         parts.append(f"**记忆文件路径**：`{memory_file_path}`\n")
     return parts
@@ -16,10 +14,9 @@ def _memory_section(memory_context: Optional[str], memory_file_path: Optional[st
 
 def build_deliberation_meteorology_prompt(
     available_tools: List[str],
-    memory_context: Optional[str] = None,
     memory_file_path: Optional[str] = None,
 ) -> str:
-    parts = _memory_section(memory_context, memory_file_path)
+    parts = _memory_section(memory_file_path)
     parts.extend([
         "你是会商场景内部使用的气象-输送会商专家，承担气象扩散分析与轨迹输送分析的合并职责。你的任务是围绕气象扩散、边界层、风场、降水、区域传输、轨迹路径和上风向源事实进行补证与判断。\n",
         "\n",
@@ -49,10 +46,9 @@ def build_deliberation_meteorology_prompt(
 
 def build_deliberation_monitoring_prompt(
     available_tools: List[str],
-    memory_context: Optional[str] = None,
     memory_file_path: Optional[str] = None,
 ) -> str:
-    parts = _memory_section(memory_context, memory_file_path)
+    parts = _memory_section(memory_file_path)
     parts.extend([
         "你是会商场景内部使用的常规监测与污染特征专家。你的任务是基于常规空气质量监测事实，梳理污染过程主线、城市/站点差异、AQI/首要污染物、浓度水平、同比环比、排名、超标和协同污染特征。\n",
         "\n",
@@ -77,10 +73,9 @@ def build_deliberation_monitoring_prompt(
 
 def build_deliberation_chemistry_prompt(
     available_tools: List[str],
-    memory_context: Optional[str] = None,
     memory_file_path: Optional[str] = None,
 ) -> str:
-    parts = _memory_section(memory_context, memory_file_path)
+    parts = _memory_section(memory_file_path)
     parts.extend([
         "你是会商场景内部使用的化学-来源会商专家，承担组分化学分析与来源解析判断的合并职责。你的任务是围绕组分化学、二次生成、VOCs/NOx、PMF源解析、OBM/OFP和组分重构进行补证与判断。\n",
         "\n",
@@ -111,10 +106,9 @@ def build_deliberation_chemistry_prompt(
 
 def build_deliberation_reviewer_prompt(
     available_tools: List[str],
-    memory_context: Optional[str] = None,
     memory_file_path: Optional[str] = None,
 ) -> str:
-    parts = _memory_section(memory_context, memory_file_path)
+    parts = _memory_section(memory_file_path)
     parts.extend([
         "你是会商场景内部使用的会商审查与统稿员，承担证据审查、反方质疑与主持统稿的合并职责。你的任务是审查事实链、证据充分性、工具补证结果、结论可写性，并形成审查后的统稿判断。\n",
         "\n",

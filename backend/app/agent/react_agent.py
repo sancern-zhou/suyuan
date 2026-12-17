@@ -24,7 +24,7 @@ from .core.loop import ReActLoop
 from .core.planner import ReActPlanner
 from .core.executor import ToolExecutor
 from .runtime.mode_capabilities import WEB_ASSISTANT_HIDDEN_TOOLS, supports_native_multimodal
-from .context.context_builder import USER_PROFILE_MODES
+from .context.context_builder import USER_PREFERENCES_MODES
 from .runtime.session_advisory_lock import serialize_agent_session
 from .resources.runtime import (
     event_turn_sequence,
@@ -386,8 +386,7 @@ class ReActAgent:
         fixed_policy_context: Optional[str] = None,
         selected_resource_refs: Optional[List[StoredResource]] = None,
         user_identifier: Optional[str] = None,  # ✅ 新增：用户标识（可选）
-        assistant_user_preferences: Optional[dict] = None,  # 助手用户级开关与个人偏好（仅保留个人记忆的模式使用）
-        assistant_user_context: Optional[str] = None,  # 用户上下文（USER.md 内容，仅保留个人记忆的模式使用）
+        assistant_user_preferences: Optional[dict] = None,  # 助手用户级开关与执法备考助教名称
         board_context: Optional[Dict[str, Any]] = None,  # 画板模式 draw.io 上下文
         map_context: Optional[Dict[str, Any]] = None,  # 问数模式地图交互上下文
         skip_auto_followup: bool = False,  # 自动复核轮显式跳过再次触发
@@ -413,8 +412,7 @@ class ReActAgent:
             manual_mode: 双模式架构（assistant | expert，None则使用默认expert模式）
             attachments: 附件列表 [{file_id, name, type, url}]
             user_identifier: 用户标识；用户隔离记忆的模式（助手、执法备考）必须提供，作为其记忆工作区的身份
-            assistant_user_preferences: 用户偏好配置（仅保留个人记忆的模式使用，如执法备考的助教名称）
-            assistant_user_context: 用户上下文内容（USER.md，仅保留个人记忆的模式使用，包含用户档案信息）
+            assistant_user_preferences: 用户偏好配置（如助手插件开关、执法备考的助教名称）
             extra_tool_names: 本次运行临时追加暴露的工具名，不修改模式默认工具白名单
             plugin_publish_grant: 用户确认某次对外发布调用后的一次性授权（仅插件宿主模式使用，见 app/agent/plugins/runtime.py）
 
@@ -757,10 +755,9 @@ class ReActAgent:
                     mode=manual_mode
                 )
 
-            # USER.md 档案与个人偏好名称只进保留个人档案的模式（执法备考）；助手不注入档案。
-            if manual_mode in USER_PROFILE_MODES:
+            # 用户偏好名称只进保留个人偏好的模式（执法备考）；助手不注入档案。
+            if manual_mode in USER_PREFERENCES_MODES:
                 react_loop.context_builder.user_preferences = assistant_user_preferences
-                react_loop.context_builder.user_context = assistant_user_context  # ✅ 传递用户上下文（USER.md）
 
             async for event in react_loop.run(
                 user_query=user_query,  # ✅ 原始用户查询（不包含记忆增强）

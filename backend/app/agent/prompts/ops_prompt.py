@@ -18,7 +18,6 @@ def _ops_database_name() -> str:
 
 def build_ops_prompt(
     available_tools: List[str],
-    memory_context: Optional[str] = None,
     memory_file_path: Optional[str] = None,
 ) -> str:
     """
@@ -27,9 +26,6 @@ def build_ops_prompt(
     运维管理模式面向运维过程相关数据的查询、分析和辅助判断。
     """
     prompt_parts = []
-
-    if memory_context and memory_context.strip():
-        prompt_parts.append(memory_context + "\n")
 
     if memory_file_path:
         prompt_parts.extend(

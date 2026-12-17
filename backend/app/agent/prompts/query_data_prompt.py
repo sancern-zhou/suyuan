@@ -17,12 +17,9 @@ def _project_fragment(segment_id: str) -> Optional[str]:
 
 def _common_part(
     role_line: str,
-    memory_context: Optional[str],
     memory_file_path: Optional[str],
 ) -> List[str]:
     prompt_parts: List[str] = []
-    if memory_context and memory_context.strip():
-        prompt_parts.extend([memory_context.strip(), ""])
     if memory_file_path:
         prompt_parts.extend([
             f"记忆文件路径：{memory_file_path}",
@@ -58,14 +55,12 @@ def _common_part(
 
 def build_query_monitoring_prompt(
     available_tools: List[str],
-    memory_context: Optional[str] = None,
     memory_file_path: Optional[str] = None,
 ) -> str:
     """Build the monitoring-data acquisition prompt."""
     del available_tools
     prompt_parts = _common_part(
         "你是常规空气质量监测问数 Agent（报告编排子节点），负责国控/省控监测数据的取数与统计核算。",
-        memory_context,
         memory_file_path,
     )
     prompt_parts.extend([
@@ -81,14 +76,12 @@ def build_query_monitoring_prompt(
 
 def build_query_monitoring_station_prompt(
     available_tools: List[str],
-    memory_context: Optional[str] = None,
     memory_file_path: Optional[str] = None,
 ) -> str:
     """Build the station-level monitoring acquisition prompt."""
     del available_tools
     prompt_parts = _common_part(
         "你是国控站点层级监测问数 Agent（报告编排子节点），负责站点小时/日历史与站点目录的取数与统计核算。",
-        memory_context,
         memory_file_path,
     )
     prompt_parts.extend([
@@ -109,14 +102,12 @@ def build_query_monitoring_station_prompt(
 
 def build_query_monitoring_city_prompt(
     available_tools: List[str],
-    memory_context: Optional[str] = None,
     memory_file_path: Optional[str] = None,
 ) -> str:
     """Build the city-level monitoring acquisition prompt."""
     del available_tools
     prompt_parts = _common_part(
         "你是城市层级监测问数 Agent（报告编排子节点），负责城市小时/日历史、城市发布历史与全国对比的取数与统计核算。",
-        memory_context,
         memory_file_path,
     )
     prompt_parts.extend([
@@ -136,14 +127,12 @@ def build_query_monitoring_city_prompt(
 
 def build_query_forecast_prompt(
     available_tools: List[str],
-    memory_context: Optional[str] = None,
     memory_file_path: Optional[str] = None,
 ) -> str:
     """Build the weather and air-quality forecast acquisition prompt."""
     del available_tools
     prompt_parts = _common_part(
         "你是气象与空气质量预报问数 Agent（报告编排子节点），负责气象实况、气象预报与空气质量预报产品的取数整理。",
-        memory_context,
         memory_file_path,
     )
     prompt_parts.extend([

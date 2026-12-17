@@ -142,7 +142,7 @@ def test_assistant_entry_round_trips_through_real_preferences(preferences_file):
     assert reloaded.get_preferences()["assistant_entry"] == "monitoring"
     assert reloaded.get_preferences()["assistant_name"] == "小助手"
 
-    # 换入口不丢插件开关，也不触发 soul.md 之外的状态文件
+    # 换入口不丢插件开关，也不再生成已移除的档案文件
     reloaded.set_plugin_enabled("alpha", True)
     reloaded.set_preferences(assistant_entry="operations")
     saved = _load(preferences_file)

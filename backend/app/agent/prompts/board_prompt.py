@@ -17,7 +17,6 @@ BOARD_PROMPT_INLINE_XML_LIMIT = 24_000
 
 def build_board_prompt(
     available_tools: List[str],
-    memory_context: Optional[str] = None,
     memory_file_path: Optional[str] = None,
     board_context: Optional[Dict[str, Any]] = None,
 ) -> str:
@@ -106,6 +105,4 @@ def build_board_prompt(
             "编辑时 create_drawio_board 会由运行时注入权威 current_xml；",
             "请使用 structural_digest、selected_cells 和结构化 operations 定位修改。\n",
         ])
-    if memory_context and memory_context.strip():
-        parts.extend(["\n## 长期偏好\n", memory_context.strip(), "\n"])
     return "".join(parts)

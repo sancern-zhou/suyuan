@@ -9,10 +9,8 @@
 from typing import List, Optional
 
 
-def _memory_blocks(memory_context: Optional[str], memory_file_path: Optional[str]) -> List[str]:
+def _memory_blocks(memory_file_path: Optional[str]) -> List[str]:
     blocks: List[str] = []
-    if memory_context and memory_context.strip():
-        blocks.extend([memory_context.strip(), ""])
     if memory_file_path:
         blocks.extend([
             f"**记忆文件路径**：`{memory_file_path}`",
@@ -171,7 +169,6 @@ def _boundary_section(variant_bullets: List[str]) -> List[str]:
 
 def build_expert_prompt(
     available_tools: List[str],
-    memory_context: Optional[str] = None,
     memory_file_path: Optional[str] = None,
 ) -> str:
     """
@@ -181,9 +178,8 @@ def build_expert_prompt(
     - 专注大气环境专业解释、局部机制判断和证据充分性说明
     - 不承担主Agent编排、流程管理、办公文件处理或子Agent调度
     - 工具参数和描述由原生 tool schema 提供
-    - 记忆注入（从快照获取，直接注入到系统提示词）
     """
-    prompt_parts = _memory_blocks(memory_context, memory_file_path)
+    prompt_parts = _memory_blocks(memory_file_path)
 
     tool_guidance = [
         "按分析目标选择数据查询、组分分析、气象输送、源解析、预测、可视化、轻量计算或文档编辑工具；工具参数和可用工具以本次 tool schema 为准。",
@@ -230,7 +226,6 @@ def build_expert_prompt(
 
 def build_expert_meteorology_prompt(
     available_tools: List[str],
-    memory_context: Optional[str] = None,
     memory_file_path: Optional[str] = None,
 ) -> str:
     """
@@ -238,7 +233,7 @@ def build_expert_meteorology_prompt(
 
     定位：只负责气象条件与输送过程研判，不解读污染物化学成因。
     """
-    prompt_parts = _memory_blocks(memory_context, memory_file_path)
+    prompt_parts = _memory_blocks(memory_file_path)
 
     tool_guidance = [
         "按分析目标选择气象观测/预报、平台气象图、输送轨迹、SQL 查询或轻量计算工具；工具参数和可用工具以本次 tool schema 为准。",
@@ -274,7 +269,6 @@ def build_expert_meteorology_prompt(
 
 def build_expert_analysis_prompt(
     available_tools: List[str],
-    memory_context: Optional[str] = None,
     memory_file_path: Optional[str] = None,
 ) -> str:
     """
@@ -282,7 +276,7 @@ def build_expert_analysis_prompt(
 
     定位：只负责空气质量监测数据研判；气象归因引用上游气象节点结论。
     """
-    prompt_parts = _memory_blocks(memory_context, memory_file_path)
+    prompt_parts = _memory_blocks(memory_file_path)
 
     tool_guidance = [
         "按分析目标选择六参数历史监测、站点与城市对比、SQL 查询、统计计算或业务图表工具；工具参数和可用工具以本次 tool schema 为准。",
