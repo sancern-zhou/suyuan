@@ -1962,7 +1962,7 @@ const downloadPreviewedImage = async () => {
 
 .agent-message.final {
   padding: 10px 16px;
-  background: var(--bg-hover);
+  background: transparent;
   border-radius: var(--radius-lg);
   border-top-left-radius: 2px;
   margin-left: 0;
