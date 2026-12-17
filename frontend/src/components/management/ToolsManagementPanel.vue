@@ -10,10 +10,4 @@ import ToolsManagementView from '@/views/ToolsManagementView.vue'
 defineEmits(['close'])
 </script>
 
-<style scoped>
-.management-panel {
-  height: 100%;
-  overflow-y: auto;
-  background: white;
-}
-</style>
+<style scoped src="./managementPanel.css"></style>

@@ -340,8 +340,7 @@ class HybridMemoryManager:
     # ------------------------------------------------------------------ #
 
     # Note: get_context_for_llm() and get_enhanced_context_for_llm() removed.
-    # All context is managed via session.get_messages_for_llm() and
-    # session.get_compressed_summary().
+    # All context is managed via session.get_messages_for_llm().
 
     def cleanup(self) -> None:
         """Remove any session-specific artefacts."""

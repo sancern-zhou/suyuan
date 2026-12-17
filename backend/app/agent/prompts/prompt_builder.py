@@ -40,12 +40,6 @@ from .project_prompt import (
     load_project_prompt_switches,
 )
 from app.utils.path_config import format_agent_path, resolve_agent_path
-from .deliberation_prompt import (
-    build_deliberation_chemistry_prompt,
-    build_deliberation_meteorology_prompt,
-    build_deliberation_monitoring_prompt,
-    build_deliberation_reviewer_prompt,
-)
 from .tool_registry import get_tools_by_mode
 from .data_source_map import render_data_source_map
 import structlog
@@ -146,10 +140,6 @@ AgentMode = Literal[
     "graph",
     "custom",
     "memory_consolidator",
-    "deliberation_meteorology",
-    "deliberation_monitoring",
-    "deliberation_chemistry",
-    "deliberation_reviewer",
 ]
 
 
@@ -184,8 +174,6 @@ def _build_react_system_prompt(
     available_tools: Optional[List[str]] = None,
     user_preferences: Optional[dict] = None,
     memory_file_path: Optional[str] = None,
-    memory_context: Optional[str] = None,  # ✅ 记忆上下文内容（MEMORY.md）
-    user_context: Optional[str] = None,  # ✅ 用户档案上下文（仅执法备考模式使用）
     board_context: Optional[dict] = None,  # 画板模式 draw.io 上下文
     *,
     web_assistant_interactive: bool = False,
@@ -199,8 +187,6 @@ def _build_react_system_prompt(
         available_tools: 可用工具列表（如果为None，自动加载该模式的所有工具）
         user_preferences: 用户偏好配置（仅执法备考模式使用；助手无人格，不消费该参数）
         memory_file_path: 模式记忆文件路径
-        memory_context: 记忆上下文内容（从快照获取，直接注入到系统提示词）
-        user_context: 用户档案上下文（仅执法备考模式使用；助手不保留个人档案）
         board_context: 画板模式 draw.io 上下文
 
     Returns:
@@ -227,8 +213,6 @@ def _build_react_system_prompt(
         tool_count=len(filtered_tools),
         has_user_preferences=user_preferences is not None,
         memory_file_path=memory_file_path,
-        has_memory_context=memory_context is not None,
-        has_user_context=user_context is not None,
         has_board_context=board_context is not None,
     )
 
@@ -248,31 +232,31 @@ def _build_react_system_prompt(
     if mode == "custom":
         return _with_platform_contracts(build_custom_prompt(filtered_tools))
     if mode == "office":
-        return _with_platform_contracts(build_office_prompt(filtered_tools, memory_context, memory_file_path))
+        return _with_platform_contracts(build_office_prompt(filtered_tools, memory_file_path))
     elif mode == "ppt":
-        return _with_platform_contracts(build_ppt_prompt(filtered_tools, memory_context, memory_file_path))
+        return _with_platform_contracts(build_ppt_prompt(filtered_tools, memory_file_path))
     elif mode == "expert":
-        return _with_platform_contracts(build_expert_prompt(filtered_tools, memory_context, memory_file_path)
+        return _with_platform_contracts(build_expert_prompt(filtered_tools, memory_file_path)
                                         + build_delegation_contract(mode, filtered_tools))
     elif mode == "expert_meteorology":
-        return _with_platform_contracts(build_expert_meteorology_prompt(filtered_tools, memory_context, memory_file_path))
+        return _with_platform_contracts(build_expert_meteorology_prompt(filtered_tools, memory_file_path))
     elif mode == "expert_analysis":
-        return _with_platform_contracts(build_expert_analysis_prompt(filtered_tools, memory_context, memory_file_path))
+        return _with_platform_contracts(build_expert_analysis_prompt(filtered_tools, memory_file_path))
     elif mode == "query":
-        return _with_platform_contracts(build_query_prompt(filtered_tools, memory_context, memory_file_path)
+        return _with_platform_contracts(build_query_prompt(filtered_tools, memory_file_path)
                                         + build_delegation_contract(mode, filtered_tools))
     elif mode == "query_monitoring":
-        return _with_platform_contracts(build_query_monitoring_prompt(filtered_tools, memory_context, memory_file_path))
+        return _with_platform_contracts(build_query_monitoring_prompt(filtered_tools, memory_file_path))
     elif mode == "query_monitoring_station":
-        return _with_platform_contracts(build_query_monitoring_station_prompt(filtered_tools, memory_context, memory_file_path))
+        return _with_platform_contracts(build_query_monitoring_station_prompt(filtered_tools, memory_file_path))
     elif mode == "query_monitoring_city":
-        return _with_platform_contracts(build_query_monitoring_city_prompt(filtered_tools, memory_context, memory_file_path))
+        return _with_platform_contracts(build_query_monitoring_city_prompt(filtered_tools, memory_file_path))
     elif mode == "query_forecast":
-        return _with_platform_contracts(build_query_forecast_prompt(filtered_tools, memory_context, memory_file_path))
+        return _with_platform_contracts(build_query_forecast_prompt(filtered_tools, memory_file_path))
     elif mode == "knowledge":
-        return _with_platform_contracts(build_knowledge_prompt(filtered_tools, memory_context, memory_file_path))
+        return _with_platform_contracts(build_knowledge_prompt(filtered_tools, memory_file_path))
     elif mode == "report":
-        return _with_platform_contracts(build_report_prompt(filtered_tools, memory_context, memory_file_path))
+        return _with_platform_contracts(build_report_prompt(filtered_tools, memory_file_path))
     elif mode == "assistant":
         return _with_platform_contracts(
             build_assistant_prompt(filtered_tools, web_assistant_interactive=web_assistant_interactive,
@@ -284,27 +268,17 @@ def _build_react_system_prompt(
         return _with_platform_contracts(build_enforcement_exam_prompt(
             filtered_tools,
             user_preferences=user_preferences,
-            user_context=user_context,
         ))
     elif mode == "board":
         return _with_platform_contracts(build_board_prompt(
             filtered_tools,
-            memory_context,
             memory_file_path,
             board_context,
         ))
     elif mode == "ops":
-        return _with_platform_contracts(build_ops_prompt(filtered_tools, memory_context, memory_file_path))
+        return _with_platform_contracts(build_ops_prompt(filtered_tools, memory_file_path))
     elif mode == "graph":
-        return _with_platform_contracts(build_graph_prompt(filtered_tools, memory_context, memory_file_path))
-    elif mode == "deliberation_meteorology":
-        return _with_platform_contracts(build_deliberation_meteorology_prompt(filtered_tools, memory_context, memory_file_path))
-    elif mode == "deliberation_monitoring":
-        return _with_platform_contracts(build_deliberation_monitoring_prompt(filtered_tools, memory_context, memory_file_path))
-    elif mode == "deliberation_chemistry":
-        return _with_platform_contracts(build_deliberation_chemistry_prompt(filtered_tools, memory_context, memory_file_path))
-    elif mode == "deliberation_reviewer":
-        return _with_platform_contracts(build_deliberation_reviewer_prompt(filtered_tools, memory_context, memory_file_path))
+        return _with_platform_contracts(build_graph_prompt(filtered_tools, memory_file_path))
     elif mode == "memory_consolidator":
         from .memory_consolidator_prompt import build_memory_consolidator_prompt
         return _with_platform_contracts(build_memory_consolidator_prompt(filtered_tools))
@@ -316,7 +290,7 @@ def _build_react_system_prompt(
     extension = load_extension(settings.project_id, "prompts")
     if extension is not None and mode in extension.BUILDERS:
         build = extension.BUILDERS[mode]
-        return _with_platform_contracts(build(filtered_tools, memory_context, memory_file_path))
+        return _with_platform_contracts(build(filtered_tools, memory_file_path))
     raise ValueError(f"Unknown mode: {mode}")
 
 

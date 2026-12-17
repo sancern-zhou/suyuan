@@ -7,7 +7,6 @@ from typing import List, Optional
 
 def build_ppt_prompt(
     available_tools: List[str],
-    memory_context: Optional[str] = None,
     memory_file_path: Optional[str] = None,
 ) -> str:
     """Build the dedicated prompt for skill-driven, freeform editable PPT production."""
@@ -44,8 +43,6 @@ def build_ppt_prompt(
         "失败时回到代码修复、重新生成和验证，不得用旧 PPTX 或文字宣称完成。\n",
         "- 最终回复说明产物、页数、验证结果及仍存在的限制，不把本地绝对路径当作主要交付内容。\n",
     ]
-    if memory_context and memory_context.strip():
-        parts.extend(["\n## 用户长期偏好\n", memory_context.strip(), "\n"])
     if memory_file_path:
         parts.extend(["\n记忆文件路径：`", memory_file_path, "`。仅在确有必要时读取。\n"])
     parts.extend(["\n当前可用工具：", "、".join(available_tools), "。\n"])

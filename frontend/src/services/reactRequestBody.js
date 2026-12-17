@@ -7,7 +7,6 @@ export function buildAnalyzeRequestBody(query, options = {}) {
     enhanceWithHistory = true,
     // null = 不设步数上限（后端靠上下文压缩续跑）；显式传值仍作兜底上限
     maxIterations = null,
-    assistantMode = null,
     agentMode = 'expert',
     knowledgeBaseIds = null,
     // 默认档位随项目配置（frontend.default_model_tier）。
@@ -34,7 +33,6 @@ export function buildAnalyzeRequestBody(query, options = {}) {
     session_id: sessionId,
     user_id: userIdentifier,
     enhance_with_history: enhanceWithHistory,
-    assistant_mode: assistantMode,
     mode: agentMode,
     knowledge_base_ids: knowledgeBaseIds,
     model_tier: modelTier,

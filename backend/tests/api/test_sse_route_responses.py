@@ -9,13 +9,6 @@ from sse_starlette.sse import AppStatus
 from app.auth.models import CurrentUser
 from app.api import agent, knowledge_qa, report_generation
 from app.core.sse import create_sse_response
-from app.api.expert_deliberation import run_deliberation_stream
-from app.services.expert_deliberation import ExpertDeliberationEngine
-from app.services.expert_deliberation.schemas import (
-    DeliberationRequest,
-    DeliberationResult,
-    TimeRange,
-)
 from config.settings import settings
 
 
@@ -141,54 +134,6 @@ async def test_report_generation_preserves_first_and_terminal_frames(monkeypatch
     assert sum(frame.startswith(b"event: complete\n") for frame in frames) == 1
 
 
-async def test_expert_deliberation_uses_system_sse_response():
-    response = await run_deliberation_stream(DeliberationRequest())
-
-    _assert_system_sse_response(response)
-
-
-async def test_expert_deliberation_preserves_first_and_terminal_frames(monkeypatch):
-    async def fail_run_async(self, request, progress_callback=None):
-        raise RuntimeError("deliberation failed")
-
-    monkeypatch.setattr(ExpertDeliberationEngine, "run_async", fail_run_async)
-    response = await run_deliberation_stream(DeliberationRequest())
-
-    frames = await _collect_wire_frames(response)
-
-    assert b'"event": "connected"' in frames[0]
-    assert b'"event": "error"' in frames[-1]
-    assert b"deliberation failed" in frames[-1]
-
-
-async def test_expert_deliberation_success_preserves_result_terminal_frame(monkeypatch):
-    result = DeliberationResult(
-        topic="test",
-        region="test",
-        time_range=TimeRange(),
-        pollutants=[],
-        facts=[],
-        experts=[],
-        analyses=[],
-        conclusions=[],
-        dissents=[],
-        forbidden_claims=[],
-        report_markdown="done",
-    )
-
-    async def succeed_run_async(self, request, progress_callback=None):
-        return result
-
-    monkeypatch.setattr(ExpertDeliberationEngine, "run_async", succeed_run_async)
-    response = await run_deliberation_stream(DeliberationRequest())
-
-    frames = await _collect_wire_frames(response)
-
-    assert b'"event": "connected"' in frames[0]
-    assert b'"event": "result"' in frames[-1]
-    assert b'"report_markdown": "done"' in frames[-1]
-
-
 async def test_knowledge_qa_preserves_start_and_complete_frames(monkeypatch):
     class Store:
         async def get_or_create_session(self, **kwargs):
@@ -312,47 +257,3 @@ async def test_agent_heartbeat_stays_out_of_wire_contract_and_persistence(monkey
         "user",
         "final",
     ]
-
-
-async def test_expert_deliberation_disconnect_cancels_engine_task(monkeypatch):
-    engine_started = asyncio.Event()
-    engine_cleaned = asyncio.Event()
-    release_engine = asyncio.Event()
-    engine_cancelled = False
-    disconnect = asyncio.Event()
-
-    async def fake_run_async(self, request, progress_callback=None):
-        nonlocal engine_cancelled
-        engine_started.set()
-        try:
-            await release_engine.wait()
-        except asyncio.CancelledError:
-            engine_cancelled = True
-            raise
-        finally:
-            engine_cleaned.set()
-
-    monkeypatch.setattr(ExpertDeliberationEngine, "run_async", fake_run_async)
-    response = await run_deliberation_stream(DeliberationRequest())
-
-    async def receive():
-        await disconnect.wait()
-        return {"type": "http.disconnect"}
-
-    async def send(message):
-        if message["type"] == "http.response.body" and b'"event": "connected"' in message.get(
-            "body", b""
-        ):
-            await engine_started.wait()
-            disconnect.set()
-
-    await asyncio.wait_for(
-        response(_http_scope("/expert-deliberation/run-stream"), receive, send),
-        timeout=1,
-    )
-    await asyncio.sleep(0)
-
-    cancelled_before_release = engine_cancelled
-    release_engine.set()
-    await asyncio.wait_for(engine_cleaned.wait(), timeout=1)
-    assert cancelled_before_release is True

@@ -79,14 +79,9 @@ def test_ppt_skill_references_define_qa_loop_protocol():
     assert "as_multimodal_attachment" in qa_loop
 
 
-def test_ppt_mode_prompt_keeps_memory_preferences():
-    prompt = build_react_system_prompt(
-        "ppt",
-        memory_context="用户偏好：深蓝色、简洁风格",
-        memory_file_path="/tmp/MEMORY.md",
-    )
+def test_ppt_mode_prompt_keeps_memory_file_path():
+    prompt = build_react_system_prompt("ppt", memory_file_path="/tmp/MEMORY.md")
 
-    assert "用户偏好：深蓝色、简洁风格" in prompt
     assert "MEMORY.md" in prompt and "记忆文件路径" in prompt
 
 

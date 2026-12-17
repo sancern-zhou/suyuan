@@ -287,7 +287,6 @@ class SessionRepository:
                         SessionDB.updated_at,
                         SessionDB.mode,
                         SessionDB.current_step,
-                        SessionDB.current_expert,
                         SessionDB.error,
                     )
                 )
@@ -317,7 +316,6 @@ class SessionRepository:
                 "updated_at": db_session.updated_at.isoformat() if db_session.updated_at else None,
                 "mode": db_session.mode,
                 "current_step": db_session.current_step,
-                "current_expert": db_session.current_expert,
                 "error": db_session.error,
                 "metadata": db_session.session_metadata or {} if include_artifacts else {},
                 "conversation_history": []
@@ -376,7 +374,7 @@ class SessionRepository:
 
         # 过滤掉无效的字段名（只保留 SessionDB 模型中定义的字段）
         valid_fields = {
-            "query", "mode", "current_step", "current_expert",
+            "query", "mode", "current_step",
             "error", "session_metadata"
         }
         filtered_kwargs = {k: v for k, v in kwargs.items() if k in valid_fields}

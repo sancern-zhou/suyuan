@@ -5,7 +5,6 @@ from typing import List, Optional
 
 def build_query_prompt(
     available_tools: List[str],
-    memory_context: Optional[str] = None,
     memory_file_path: Optional[str] = None,
 ) -> str:
     """
@@ -13,15 +12,9 @@ def build_query_prompt(
 
     Args:
         available_tools: 可用工具列表
-        memory_context: 记忆上下文内容（从快照获取）
         memory_file_path: 问数模式记忆文件路径
     """
     prompt_parts = []
-
-    # 记忆注入：从快照获取的记忆内容直接注入到系统提示词
-    if memory_context and memory_context.strip():
-        prompt_parts.append(memory_context.strip())
-        prompt_parts.append("")
 
     if memory_file_path:
         prompt_parts.extend([

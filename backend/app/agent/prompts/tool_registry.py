@@ -392,7 +392,7 @@ GRAPH_TOOL_NAMES = [
 
 # ===== 助手模式工具（Web / App / 社交渠道） =====
 # 助手定位为面向环境监测分析和运维管理的智能体：没有人格，也不承载个人事管理
-# （USER.md 档案、提醒与后台计划、事项跟进、使用指导建议、主动通知）。
+# （个人档案、提醒与后台计划、事项跟进、使用指导建议、主动通知）。
 # 这些能力所属的工具不进本白名单，项目覆盖也无法恢复（见 get_tools_by_mode）。
 # 个人记忆与其他模式同一套机制（只是按用户隔离）：常驻层 MEMORY.md 用 edit_file
 # 维护；事实层只由后台整合器维护，记忆三件套不进任何交互面。
@@ -456,58 +456,6 @@ MEMORY_CONSOLIDATOR_TOOL_NAMES = [
     "agent_case_library",
 ]
 
-# ===== 会商专用模式工具 =====
-DELIBERATION_METEOROLOGY_TOOL_NAMES = [
-    "list_session_resources",
-    "publish_session_file",
-    "get_weather_forecast",
-    "get_observed_meteorology",
-    "meteorological_trajectory_analysis",
-    "analyze_trajectory_sources",
-    "todo_read",
-    "todo_write",
-]
-
-DELIBERATION_MONITORING_TOOL_NAMES = [
-    "list_session_resources",
-    "publish_session_file",
-    "execute_python",
-    "todo_read",
-    "todo_write",
-]
-
-DELIBERATION_CHEMISTRY_TOOL_NAMES = [
-    "list_session_resources",
-    "publish_session_file",
-    "get_vocs_data",
-    "get_pm25_ionic",
-    "get_pm25_carbon",
-    "get_pm25_crustal",
-    "calculate_vocs_pmf",
-    "calculate_reconstruction",
-    "calculate_carbon",
-    "calculate_soluble",
-    "calculate_crustal",
-    "calculate_trace",
-    "execute_python",
-    "todo_read",
-    "todo_write",
-]
-
-DELIBERATION_REVIEWER_TOOL_NAMES = [
-    "list_session_resources",
-    "publish_session_file",
-    "read_file",
-    "write_file",
-    "edit_file",
-    "grep",
-    "list_directory",
-    "search_files",
-    "execute_python",
-    "todo_read",
-    "todo_write",
-]
-
 # ========================================
 # 工具字典生成（向后兼容）
 # ========================================
@@ -546,10 +494,6 @@ GRAPH_TOOLS = _build_tool_dict(GRAPH_TOOL_NAMES)
 ASSISTANT_TOOLS = _build_tool_dict(ASSISTANT_TOOL_NAMES)
 ENFORCEMENT_EXAM_TOOLS = _build_tool_dict(ENFORCEMENT_EXAM_TOOL_NAMES)
 MEMORY_CONSOLIDATOR_TOOLS = _build_tool_dict(MEMORY_CONSOLIDATOR_TOOL_NAMES)
-DELIBERATION_METEOROLOGY_TOOLS = _build_tool_dict(DELIBERATION_METEOROLOGY_TOOL_NAMES)
-DELIBERATION_MONITORING_TOOLS = _build_tool_dict(DELIBERATION_MONITORING_TOOL_NAMES)
-DELIBERATION_CHEMISTRY_TOOLS = _build_tool_dict(DELIBERATION_CHEMISTRY_TOOL_NAMES)
-DELIBERATION_REVIEWER_TOOLS = _build_tool_dict(DELIBERATION_REVIEWER_TOOL_NAMES)
 
 # Backward-compatible order aliases used by tests and older callers.
 PPT_TOOL_ORDER = PPT_TOOL_NAMES
@@ -577,7 +521,7 @@ def get_tools_by_mode(mode: str) -> Dict[str, str]:
     根据模式获取工具有序白名单。
 
     Args:
-        mode: "assistant" | "ppt" | "expert" | "expert_meteorology" | "expert_analysis" | "query" | "query_monitoring" | "query_monitoring_station" | "query_monitoring_city" | "query_forecast" | "report" | "office" | "enforcement_exam" | "board" | "ops" | "memory_consolidator" | "deliberation_*"
+        mode: "assistant" | "ppt" | "expert" | "expert_meteorology" | "expert_analysis" | "query" | "query_monitoring" | "query_monitoring_station" | "query_monitoring_city" | "query_forecast" | "report" | "office" | "enforcement_exam" | "board" | "ops" | "memory_consolidator"
 
     Returns:
         工具字典 {tool_name: ""}，key 顺序即工具顺序。
@@ -601,10 +545,6 @@ def get_tools_by_mode(mode: str) -> Dict[str, str]:
         "ops": OPS_TOOLS,
         "graph": GRAPH_TOOLS,
         "memory_consolidator": MEMORY_CONSOLIDATOR_TOOLS,
-        "deliberation_meteorology": DELIBERATION_METEOROLOGY_TOOLS,
-        "deliberation_monitoring": DELIBERATION_MONITORING_TOOLS,
-        "deliberation_chemistry": DELIBERATION_CHEMISTRY_TOOLS,
-        "deliberation_reviewer": DELIBERATION_REVIEWER_TOOLS,
     }
 
     if mode == "social":

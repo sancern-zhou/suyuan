@@ -160,18 +160,6 @@ async def test_todo_write_rejects_stale_run(todo_sessions_dir):
 
 
 @pytest.mark.asyncio
-async def test_four_deliberation_modes_are_allowed(todo_sessions_dir):
-    tool = TodoReadTool()
-    for mode in (
-        "deliberation_meteorology",
-        "deliberation_monitoring",
-        "deliberation_chemistry",
-        "deliberation_reviewer",
-    ):
-        assert (await tool.execute(context=make_context(runtime_mode=mode)))["success"] is True
-
-
-@pytest.mark.asyncio
 async def test_parallel_tool_writes_keep_each_whole_list(todo_sessions_dir):
     context = make_context()
     first = sample_todos()

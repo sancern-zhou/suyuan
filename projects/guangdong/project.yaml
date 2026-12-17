@@ -65,18 +65,6 @@ backend:
     ops:
       - query_gd_suncere_station_hour_new
       - query_gd_suncere_station_day_new
-    deliberation_meteorology:
-      - query_gd_suncere_city_hour
-      - query_gd_suncere_station_hour_new
-    deliberation_monitoring:
-      - query_gd_suncere_city_hour
-      - query_gd_suncere_city_day
-      - query_gd_suncere_district_day
-      - query_gd_suncere_district_report
-      - query_gd_suncere_station_hour_new
-      - query_gd_suncere_station_day_new
-      - query_city_standard_report
-      - query_city_standard_yoy_report
 knowledge:
   collections: []
 scheduled_tasks: []

@@ -19,7 +19,7 @@
 | 个人事实召回：助手不再注入 MEMORY.md / 个人事实索引 | `react_agent.py`（用户隔离会话存储保留）——**2026-12-08 起恢复**，见下 |
 | 前端：事项与建议面板、入口、`AssistantPanel.vue` | `ChatArea`、`MainLayout`、`AssistantFloatingPanel` |
 
-提示词改为"定位 + 回复方式 + 执行方式判断"（§19 的规则原文进入 `ASSISTANT_ROLE_CONTRACT`），逐场景的 `target_mode` 路由文案删除，改由委派工具描述承载（与本文 §9.1 一致）。执法备考模式（`enforcement_exam`）仍保留个人记忆与 USER.md 档案，不受影响。
+提示词改为"定位 + 回复方式 + 执行方式判断"（§19 的规则原文进入 `ASSISTANT_ROLE_CONTRACT`），逐场景的 `target_mode` 路由文案删除，改由委派工具描述承载（与本文 §9.1 一致）。执法备考模式（`enforcement_exam`）仍保留用户隔离记忆与用户偏好，不受影响；USER.md 档案链路已移除。
 
 ### 个人记忆（2026-12-08 恢复，2026-12-11 并入统一机制）
 

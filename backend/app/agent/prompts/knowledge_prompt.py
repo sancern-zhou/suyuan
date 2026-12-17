@@ -5,12 +5,9 @@ from typing import List, Optional
 
 def build_knowledge_prompt(
     available_tools: List[str],
-    memory_context: Optional[str] = None,
     memory_file_path: Optional[str] = None,
 ) -> str:
     parts: list[str] = []
-    if memory_context and memory_context.strip():
-        parts.extend([memory_context.strip(), ""])
     if memory_file_path:
         parts.extend([
             f"记忆文件路径：{memory_file_path}",

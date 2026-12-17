@@ -4,7 +4,6 @@
 DATA_REGISTRY/memory/{mode}/ 下持有独立记忆目录（模式内所有用户共享）：
     MEMORY.md          常驻长期记忆（会话 Agent 用 edit_file 维护；人工经本 API 编辑）
     facts/*.md         事实层记忆（后台整合 Agent 每 50 轮对话后自动维护，带有效期、过期遗忘）
-    USER.md            用户档案
     memory_meta.json   人工编辑版本元信息（仅由本 API 维护，用于乐观锁）
 
 注意：后台整合只写 facts/*.md，不改写 MEMORY.md；PUT 用

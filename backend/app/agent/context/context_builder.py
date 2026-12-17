@@ -20,8 +20,8 @@ logger = structlog.get_logger()
 
 # 可携带专属运行上下文的对话入口模式：Web/App 对话（页面导航事实、账号上下文）与执法备考。
 ASSISTANT_CONTEXT_MODES = {"assistant", "enforcement_exam"}
-# 允许注入用户档案（USER.md）的模式；助手不保留个人档案。
-USER_PROFILE_MODES = {"enforcement_exam"}
+# 允许注入用户偏好（如执法备考的助教名称）的模式；助手不保留人格与个人档案。
+USER_PREFERENCES_MODES = {"enforcement_exam"}
 
 SYSTEM_CONTEXT_LAYER_ORDER = (
     "platform_policy",
@@ -84,14 +84,11 @@ class SimplifiedContextBuilder:
         # ✅ 新增：记忆上下文内容（从快照获取，用于系统提示词注入）
         self.memory_context = None
 
-        # 兼容路径：社交模式使用用户 MEMORY.md；非社交模式另有 facts/*.md 索引。
+        # 当前模式 MEMORY.md 的路径，用于提示词中的记忆维护契约。
         self.memory_file_path = None
 
-        # 用户偏好与档案上下文，仅执法备考模式使用（备考助教名称、USER.md 档案）。
-        # 助手定位为环境监测分析与运维管理智能体：不保留人格与个人档案，
-        # soul/心跳等人格字段已不存在，这两个字段也不会为助手模式赋值。
+        # 用户偏好仅执法备考模式使用（备考助教名称）；助手不赋值。
         self.user_preferences = None
-        self.user_context = None
 
         # draw.io 画板上下文仅允许注入 board 模式。
         self.board_context = None
@@ -378,9 +375,8 @@ class SimplifiedContextBuilder:
                 else None
             ),
             memory_file_path=self.memory_file_path,
-            memory_context=None,
             # 仅执法备考模式消费（备考助教名称）；助手模式不赋值。
-            user_preferences=self.user_preferences if self.current_mode in USER_PROFILE_MODES else None,
+            user_preferences=self.user_preferences if self.current_mode in USER_PREFERENCES_MODES else None,
             board_context=None,
             web_assistant_interactive=self.web_assistant_interactive,
             assistant_entry_prompt=self.assistant_entry_prompt,
@@ -520,12 +516,6 @@ class SimplifiedContextBuilder:
 
     def _build_long_term_memory_layer(self) -> str:
         parts = []
-        if self.current_mode in USER_PROFILE_MODES and self.user_context:
-            parts.append(
-                "<user_profile>\n"
-                + self.user_context.strip()
-                + "\n</user_profile>"
-            )
         if self.memory_context:
             parts.append(
                 "<memory_document>\n"
@@ -608,9 +598,9 @@ class SimplifiedContextBuilder:
 
         assistant:
             环境监测分析与运维管理智能体：可携带页面导航等运行上下文，但不保留人格与
-            个人档案——用户偏好与 USER.md 即使被上游误设也会被清除。
+            个人档案——用户偏好即使被上游误设也会被清除。
         enforcement_exam:
-            May inject user preferences and the USER.md profile.
+            May inject user preferences.
         all other modes:
             May inject only the mode memory document. Social profile fields are
             explicitly cleared even if an upstream caller accidentally sets them.
@@ -618,19 +608,17 @@ class SimplifiedContextBuilder:
         if mode in ASSISTANT_CONTEXT_MODES:
             self.board_context = None
             self.map_context = None
-            if mode in USER_PROFILE_MODES:
+            if mode in USER_PREFERENCES_MODES:
                 return
 
-        if any([self.user_preferences, self.user_context]):
+        if self.user_preferences is not None:
             logger.warning(
                 "non_social_context_stripped",
                 mode=mode,
-                had_user_preferences=self.user_preferences is not None,
-                had_user_context=self.user_context is not None,
+                had_user_preferences=True,
             )
 
         self.user_preferences = None
-        self.user_context = None
 
         if mode != "board" and self.board_context is not None:
             logger.warning(

@@ -253,7 +253,6 @@ async def test_db_session_load_defaults_to_repository_not_worker_cache(monkeypat
             "metadata": {},
             "error": None,
             "current_step": None,
-            "current_expert": None,
         }
 
     monkeypatch.setattr(manager.repository, "get_session_with_messages", fake_get_session_with_messages)

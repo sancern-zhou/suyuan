@@ -2,14 +2,14 @@
 
 守三件事：个人事工具不进助手白名单（项目覆盖也恢复不了）、人格与个人档案不进
 上下文、个人记忆与其他模式同一条记忆机制（注入两层记忆、后台整合、记忆工具
-常驻），只是按用户隔离，且没有 USER.md 档案。执法备考模式仍保留个人记忆与档案。
+常驻），只是按用户隔离，且没有 USER.md 档案。执法备考模式仍保留用户隔离记忆与用户偏好。
 """
 
 from unittest.mock import Mock
 
 import pytest
 
-from app.agent.context.context_builder import USER_PROFILE_MODES, SimplifiedContextBuilder
+from app.agent.context.context_builder import USER_PREFERENCES_MODES, SimplifiedContextBuilder
 from app.agent.memory.memory_paths import USER_SCOPED_MEMORY_MODES, resolve_memory_scope
 from app.agent.prompts import tool_registry
 from app.agent.prompts.prompt_builder import build_react_system_prompt
@@ -167,37 +167,35 @@ def _builder():
     return SimplifiedContextBuilder(Mock(), Mock(), {})
 
 
-def test_assistant_context_strips_profile_fields_even_if_set_upstream():
+def test_assistant_context_strips_preference_fields_even_if_set_upstream():
     builder = _builder()
     builder.user_preferences = {"assistant_name": "苏小环"}
-    builder.user_context = "姓名：张三"
     builder.board_context = {"current_xml": "<xml/>"}
     builder.map_context = {"events": []}
 
     builder._apply_mode_context_policy("assistant")
 
-    assert builder.user_preferences is None and builder.user_context is None
+    assert builder.user_preferences is None
     assert builder.board_context is None and builder.map_context is None
+    assert not hasattr(builder, "user_context")
     assert not hasattr(builder, "soul_context") and not hasattr(builder, "heartbeat_context")
 
 
-def test_exam_mode_keeps_its_profile_and_preferences():
+def test_exam_mode_keeps_its_preferences():
     builder = _builder()
     builder.current_mode = "enforcement_exam"
     builder.user_preferences = {"assistant_name": "执法备考助手"}
-    builder.user_context = "姓名：张三"
 
     builder._apply_mode_context_policy("enforcement_exam")
 
     assert builder.user_preferences == {"assistant_name": "执法备考助手"}
-    assert builder.user_context == "姓名：张三"
-    assert "<user_profile>" in builder._build_long_term_memory_layer()
+    assert not hasattr(builder, "user_context")
+    assert "<user_profile>" not in builder._build_long_term_memory_layer()
 
 
 def test_assistant_never_renders_a_user_profile_layer():
     builder = _builder()
     builder.current_mode = "assistant"
-    builder.user_context = "姓名：张三"
 
     builder._apply_mode_context_policy("assistant")
 
@@ -207,7 +205,6 @@ def test_assistant_never_renders_a_user_profile_layer():
 def test_assistant_renders_memory_layer_but_not_user_profile():
     builder = _builder()
     builder.current_mode = "assistant"
-    builder.user_context = "姓名：张三"
     builder.memory_context = "## 长期记忆\n- 用户负责 A、B 站点"
 
     builder._apply_mode_context_policy("assistant")
@@ -224,8 +221,8 @@ def test_assistant_memory_is_user_scoped_on_the_shared_mechanism():
     assert resolve_memory_scope("assistant", "web:someone").user_id == "web:someone"
     with pytest.raises(ValueError, match="user-scoped"):
         resolve_memory_scope("assistant")
-    # 档案（USER.md）只属于执法备考；助手不收。
-    assert USER_PROFILE_MODES == {"enforcement_exam"}
+    # 用户偏好（助教名称）只属于执法备考；助手不入上下文。
+    assert USER_PREFERENCES_MODES == {"enforcement_exam"}
 
 
 async def test_web_assistant_context_no_longer_loads_persona_files(tmp_path, monkeypatch):
@@ -253,6 +250,7 @@ def test_analyze_no_longer_accepts_persona_parameters():
         "assistant_soul_file_path", "assistant_user_file_path", "assistant_heartbeat_file_path",
         "assistant_soul_context", "assistant_memory_store",
     }.isdisjoint(parameters)
-    # 用户身份是用户隔离记忆的唯一入口；执法备考仍需要用户偏好与档案
+    # 用户身份是用户隔离记忆的唯一入口；执法备考仍需要用户偏好，档案链路已移除。
     assert "user_identifier" in parameters
-    assert {"assistant_user_preferences", "assistant_user_context"} <= set(parameters)
+    assert "assistant_user_preferences" in parameters
+    assert "assistant_user_context" not in parameters

@@ -33,7 +33,6 @@
       :loading-more="store.currentState.pagination.loadingMore"
       :session-id="currentModeSessionId"
       :todos="store.currentState.todos"
-      :expert-results="currentModeExpertResults"
       :human-feedback="store.pendingHumanFeedback"
       :human-feedback-submitting="store.isHumanFeedbackSubmitting"
       :human-feedback-error="store.humanFeedbackSubmitError"
@@ -415,7 +414,6 @@ const handleHumanFeedbackSubmit = async (payload) => {
 
 const currentModeMessages = computed(() => store.currentState.messages)
 
-const currentModeExpertResults = computed(() => store.currentState.lastExpertResults)
 const currentModeSessionId = computed(() => store.currentState.sessionId)
 const currentModeIsAnalyzing = computed(() => store.currentState.isAnalyzing)
 const currentModeCurrentMessage = computed(() => store.currentState.currentMessage)

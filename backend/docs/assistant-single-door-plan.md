@@ -3,18 +3,14 @@
 > 历史方案。2026-11-08 起，DAG 的机械 delivery checklist、固定 task_contract 和
 > input/output resource contracts 已移除，改由可选 result_schema、真实文件路径
 > 和父 Agent 业务验收承担。文中相关 C 阶段设计不再作为当前实现依据。
-
-> 历史方案。2026-11-08 起，DAG 的机械 delivery checklist、固定 task_contract 和
-> input/output resource contracts 已移除，改由可选 result_schema、真实文件路径
-> 和父 Agent 业务验收承担。文中相关 C 阶段设计不再作为当前实现依据。
 >
 本文只覆盖"路由—交付—可控性—入口收敛"主线，不重复共享基础设施（统一 Effects/Outbox、事件订阅）那部分。
 
 ## 0. 问题与目标
 
 **问题**：用户面对 8 个 Agent 入口（assistant/ppt/expert/query/knowledge/report/board/ops，
-`frontend/src/config/agentModes.js`；后端另有 `mode` + 遗留 `assistant_mode` 双轨参数）不知道怎么选，
-学习成本高；助手模式已具备委派能力，但对话效率、交付质量、过程可控性存在卡点。
+`frontend/src/config/agentModes.js`；历史版本曾并存 `mode` 与 `assistant_mode` 双轨参数）
+不知道怎么选，学习成本高；助手模式已具备委派能力，但对话效率、交付质量、过程可控性存在卡点。
 
 **目标**：
 
@@ -154,7 +150,7 @@ qualitative 部分交由提示词条目。测试：`tests/test_delivery_checklis
 | --- | --- | --- |
 | F1 | `AGENT_MODES` 收敛：默认仅暴露 assistant；expert/query/ppt/knowledge 等改为场景（scene）定义——welcome 文案、预填提示、route_hint、示例，不再是独立智能体入口 | `frontend/src/config/agentModes.js`、`frontend/src/config/projectConfig.js` |
 | F2 | 场景快捷方式交互：点击场景 = 新建 assistant 会话 + 预填输入框 + route_hint 随请求携带 | `frontend/src/services/reactRequestBody.js`、`frontend/src/stores/reactStore.js`（currentMode 收敛为"会话属性"） |
-| F3 | 后端双轨收敛：请求参数合并为 `mode` + 可选 `route_hint`；`assistant_mode`（meteorology-expert 等）标记 deprecated，保留读取兼容一个版本周期；`select_agent_instance`（`backend/app/api/agent.py:627`）仅服务兼容路径 | `backend/app/api/agent.py`（:455/:519/:627/:775-800） |
+| F3 | 后端单协议：请求合并为 `mode` + 可选 `route_hint`；旧 `assistant_mode` 双轨与旧气象/可视化/模板报告专家分支已删除（`0578cb72d`），流式请求携带旧字段直接拒绝；`select_agent_instance` 仅按 `mode` 选择现有实例 | 已实施 |
 | F4 | 历史会话兼容：按旧 mode 创建的会话原样打开，不强制迁移 | 会话目录 `backend/app/conversations/` |
 
 灰度顺序：本机广东项目 → 其他项目，按 projectConfig 逐项目生效；四个独立开关（入口收敛、后台化默认值、直通、enforce）任一可单独回退。
@@ -180,6 +176,6 @@ qualitative 部分交由提示词条目。测试：`tests/test_delivery_checklis
 ## 6. 遗留与后续
 
 - 试运行期间旧入口与 assistant 并存产生的数据口径差异（任务从哪个入口发起）需在指标统计中区分标注；
-- `mode`/`assistant_mode` 双轨的 deprecated 周期（F3 起）结束后删除兼容分支；
+- 已完成：`mode`/`assistant_mode` 双轨兼容与旧专家模式已删除（`0578cb72d`）；历史会话继续按原 `mode` 打开；
 - 事件驱动（TaskEvent thread_key、订阅扇出、Gate+observe 告警评估）按借鉴文档 P1 另行立项，届时任务卡片直接复用 D1 阶段模型；
 - 对话运行移交 worker 进程（借鉴文档 P2-10）与本方案解耦，若立项则 B1/B2 的投递通道不变，仅执行位置迁移。
