@@ -165,6 +165,17 @@ def test_every_manifest_tool_is_registered_on_main():
     assert unknown == {}, f"清单引用了 main 上未注册的工具: {unknown}"
 
 
+def test_trajectory_analysis_timeout_exceeds_its_own_client_budget():
+    """轨迹分析的包装层超时必须大于客户端内部预算，否则正常慢调用注定被杀。
+
+    NOAA HYSPLIT 客户端自带 6 步串行 HTTP（单请求 180s、重试 3 次）加最长 120s
+    轮询等待；2026-12-16 生产实测成功的调用最长 323s，而默认 120s 把 6/12 次
+    精确掐断（p50=120s 即半数死于超时）。
+    """
+    manifest = _shared_manifests()["meteorology"]
+    assert manifest.tools_timeout.get("meteorological_trajectory_analysis") == 600
+
+
 def test_full_catalog_packs_are_declared_but_not_default_enabled():
     """全量目录新增的包：声明存在、默认不装载、不带 resident（全部 deferred 存根），
     是否生效只看项目 enabled 与用户开关。"""

@@ -51,6 +51,15 @@ async def init_session_tables():
 
         logger.info("session_tables_created_successfully")
 
+        # create_all(checkfirst) 只建缺失的表，不会给已有表加列：结果表后加的
+        # 列在这里补齐（与 migrations/019_add_scheduled_task_result_metrics.sql 同义）。
+        if engine.dialect.name == "postgresql":
+            async with engine.begin() as conn:
+                await conn.execute(text(
+                    "ALTER TABLE scheduled_task_results "
+                    "ADD COLUMN IF NOT EXISTS metrics JSON NOT NULL DEFAULT '{}'::json"
+                ))
+
         # 验证表是否创建成功
         async with engine.begin() as conn:
             result = await conn.execute(text("""

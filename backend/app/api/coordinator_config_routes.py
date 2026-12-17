@@ -5,7 +5,9 @@ Two surfaces are served from the same table:
 - ``home``: coordinator home page quick prompts. Read by any authenticated
   user at ``GET /api/project/coordinator/quick-prompts``; seeded from the
   manifest's ``frontend.coordinator.quick_prompts`` when empty.
-- ``input``: per-agent-mode suggestions above the chat input box. Read with
+- ``input``: per-agent-mode recommended questions above the chat input box.
+  The full ``prompt`` text is displayed as the clickable question and is sent
+  directly on click; ``label`` is the admin-side identifier. Read with
   ``?surface=input``; seeded from ``INPUT_QUICK_PROMPT_DEFAULTS`` (mirroring
   the lists that used to be hardcoded in ``InputBox.vue``) when empty.
 
@@ -36,8 +38,8 @@ MAX_LABEL_LENGTH = 30
 MAX_PROMPT_LENGTH = 500
 
 # Formerly hardcoded in InputBox.vue per agent mode; seeded into the input
-# surface when a project has no input-surface rows yet. label doubles as the
-# composer fill text.
+# surface when a project has no input-surface rows yet. prompt is shown in
+# full and sent directly on click; label is the admin-side identifier.
 INPUT_QUICK_PROMPT_DEFAULTS: dict[str, list[str]] = {
     "smart_event_external": ["今日识别结果", "每周事件统计", "待办统计", "数据影响诊断"],
     "smart_event_instrument": ["今日故障识别结果", "故障原因研判", "历史故障查询", "故障响应跟踪"],

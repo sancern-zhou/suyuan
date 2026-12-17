@@ -919,52 +919,6 @@ const handleSidebarAction = async (actionId) => {
     return
   }
 
-  if (actionId === 'smart-inspection' || actionId === 'operations-analysis' || actionId === 'device-control' || actionId === 'station-fault-diagnosis') {
-    if (!await confirmResourcePreviewLeave()) return
-    if (route.name !== 'analysis') await router.replace({ name: 'analysis' })
-    hideManagementPanel()
-    resetPanelState()
-    workspace.value = 'chat'
-    const targetMode = {
-      'smart-inspection': 'smart_inspection',
-      'operations-analysis': 'operations_analysis',
-      'device-control': 'device_control',
-      'station-fault-diagnosis': 'station_fault_diagnosis'
-    }[actionId]
-    store.enterModeConversation(targetMode)
-    if (actionId === 'device-control') {
-      activeRightTab.value = 'device-control'
-      rightPanelVisible.value = true
-      leftSidebarCollapsed.value = true
-    }
-    return
-  }
-
-  if (actionId === 'work-order-review') {
-    if (!await confirmResourcePreviewLeave()) return
-    if (route.name !== 'analysis') await router.replace({ name: 'analysis' })
-    hideManagementPanel()
-    resetPanelState()
-    workspace.value = 'chat'
-    store.enterModeConversation('ops')
-    openWorkOrderReviewSidePanel()
-    return
-  }
-
-  if (actionId === 'smart-event-external' || actionId === 'smart-event-instrument') {
-    if (!await confirmResourcePreviewLeave()) return
-    if (route.name !== 'analysis') await router.replace({ name: 'analysis' })
-    hideManagementPanel()
-    resetPanelState()
-    workspace.value = 'chat'
-    const targetMode = actionId === 'smart-event-instrument' ? 'smart_event_instrument' : 'smart_event_external'
-    store.enterModeConversation(targetMode)
-    activeRightTab.value = 'smart-event'
-    rightPanelVisible.value = true
-    leftSidebarCollapsed.value = true
-    return
-  }
-
   workspace.value = 'chat'
   if (projectPanels.some(panel => panel.id === actionId)) {
     showManagementPanel(actionId)

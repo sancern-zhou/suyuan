@@ -169,6 +169,37 @@ frontend:
   # （回到综合入口）。江苏未开 assistant_landing，首页仍是「苏环智管」统筹页，由该入口进入助手。
   sidebar_agent_modes:
     - assistant
+  # 智能体平台首页按江苏运维业务逻辑分组展示专业智能体，不再沿用共享目录的
+  # 办公 / 监测分析 / 运维管理（大部分能力集中在运维管理，拆法失真）。
+  # 共享场景标识只有 office / monitoring / operations 三个，这里按项目业务语义
+  # 改名并重排各场景的模式清单：监测问数与知识服务 → 巡检诊断与事件处置 →
+  # 工单审核与监管报告。未列入的助手模式由浮窗入口承载，工作台专用模式不上卡片。
+  agent_scenes:
+    - office
+    - monitoring
+    - operations
+  agent_scene_overrides:
+    office:
+      name: 监测数据与知识服务
+      description: 监测与气象数据查询、统计分析、图表生成及规程依据检索
+      mode_ids:
+        - jiangsu_query
+        - knowledge
+    monitoring:
+      name: 巡检诊断与事件处置
+      description: 全网巡检、单站故障根因诊断、设备反控及外界/仪器异常事件核验处置
+      mode_ids:
+        - smart_inspection
+        - station_fault_diagnosis
+        - device_control
+        - smart_event_external
+        - smart_event_instrument
+    operations:
+      name: 工单审核与监管报告
+      description: 故障与例行工单人工复核、日常监管与风险分析报告出具
+      mode_ids:
+        - ops
+        - operations_analysis
   # 运行中补充说明可直接注入当前轮（引导）的场景模式；须与 backend.steerable_modes 同步。
   steerable_followup_modes:
     - jiangsu_work_order_review_chat
