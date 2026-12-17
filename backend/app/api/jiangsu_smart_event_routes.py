@@ -305,20 +305,24 @@ async def list_smart_event_workbench(
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     user: CurrentUser = Depends(require_current_user),
-) -> dict:
+) -> Response:
     """智能事件工作台队列：已出 AI 研判的事件联当前审核记录，按阶段计数与分页。
 
     行上带审核状态、AI 建议、增量研判状态与行内操作可用性（派单 / 归档）。
     事件反馈不再由人工提交：平台工单完结时由回流抓取器自动写入并触发增量研判。
+
+    队列每页可达上百 KB，在线程里直接序列化（见 ``_json``）：返回 dict 时 FastAPI 会在
+    事件循环上做 jsonable_encoder，这段时间同进程其他请求都在排队。
     """
     try:
-        return await JiangsuSmartEventService().list_workbench_events(
+        result = await JiangsuSmartEventService().list_workbench_events(
             keyword=keyword, site=site, status=status, event_type=event_type, event_types=event_types,
             level=level, decision=decision, data_impact=data_impact, date_from=date_from, date_to=date_to, stage=stage,
             limit=limit, offset=offset,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return await asyncio.to_thread(_json, result)
 
 
 @router.get("/{event_id}")

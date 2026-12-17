@@ -11,7 +11,7 @@ in ``app/services/smart_event_db.py`` (``_event_row_values`` /
 uses ``data["review_id"].astext`` and ``jsonb_extract_path_text``. Reconcile
 against the developer's original before further schema changes.
 """
-from sqlalchemy import Boolean, Column, DateTime, Index, String, func
+from sqlalchemy import Boolean, Column, DateTime, Index, String, func, text
 from sqlalchemy.dialects.postgresql import JSONB
 
 from app.db.database import Base
@@ -50,6 +50,18 @@ class SmartEventDB(Base):
         # （smart_event_db._time_column），与 migration 027 同款。
         Index("ix_smart_events_effective_time",
               func.coalesce(latest_occurrence_time, event_start_time).desc().nullslast()),
+        # 工作台队列的"已出研判事件"轻量扫描：部分覆盖索引，只收带审核指针的事件，队列分类 /
+        # 计数 / 筛选项要用的列都在索引里（Index Only Scan 不回表、不解压 data）。已有库补建
+        # 见 migration 028；查询见 jiangsu_smart_event_db.query_workbench_events_async。
+        Index(
+            "ix_smart_events_workbench",
+            data["review_id"].astext,
+            postgresql_include=[
+                event_id, event_name, initial_event_name, site_id, site_name, event_type, ai_event_type,
+                ai_suggested_level, archived, event_status, updated_at,
+            ],
+            postgresql_where=text("coalesce(data->>'review_id', '') <> ''"),
+        ),
     )
 
 
