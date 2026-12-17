@@ -370,7 +370,7 @@ const embeddedProjectPanel = computed(() =>
 )
 
 if (projectConfig.project === 'jiangsu-ops') {
-  const available = computed(() => isAdmin.value && Boolean(getWorkbench(FAULT_WORK_ORDER_WORKBENCH_ID)))
+  const available = computed(() => Boolean(getWorkbench(FAULT_WORK_ORDER_WORKBENCH_ID)))
   provide(OPEN_FAULT_WORK_ORDER_WORKBENCH, {
     available,
     open(subjectId) {

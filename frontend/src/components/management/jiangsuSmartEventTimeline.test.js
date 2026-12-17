@@ -2,12 +2,42 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   OPERATION_ACTION_LABELS, SMART_EVENT_NODE_LEGEND, buildSmartEventNodes, clueTitle,
-  operationActionLabel, pollutantMeta, smartEventChainEvents, smartEventEvidenceWindow,
+  foldClueNodes, operationActionLabel, pollutantMeta, smartEventChainEvents, smartEventEvidenceWindow,
   smartEventNarrative, smartEventNodeIcon, smartEventRange, smartEventReviewRange,
   smartEventTargetCodes, smartEventTracks, smartEventWindow, targetPollutant,
 } from './jiangsuSmartEventTimeline.js'
 
 import { smartEventAlarms, SMART_EVENT_ICON_PATHS } from './jiangsuSmartEventTimeline.js'
+
+test('foldClueNodes folds same-type clues into one group at the first appearance', () => {
+  const nodes = [
+    { id: 'clue:1', kind: 'clue', type: '仪器状态超上下限报警', title: 'A' },
+    { id: 'judgment:1', kind: 'judgment', title: '第 1 轮研判' },
+    { id: 'clue:2', kind: 'clue', type: '仪器状态超上下限报警', title: 'B' },
+    { id: 'clue:3', kind: 'clue', type: '监测数据实时报警', title: 'C' },
+    { id: 'clue:4', kind: 'clue', title: '无类型线索' },
+    { id: 'clue:5', kind: 'clue', type: '   ', title: '空类型线索' },
+    { id: 'clue:6', kind: 'clue', type: '仪器状态超上下限报警', title: 'D' },
+  ]
+  const items = foldClueNodes(nodes)
+  assert.deepEqual(items.map(item => item.kind), ['clueGroup', 'node', 'node', 'node', 'node'])
+  assert.equal(items[0].type, '仪器状态超上下限报警')
+  assert.deepEqual(items[0].nodes.map(node => node.id), ['clue:1', 'clue:2', 'clue:6'])
+  assert.equal(items[0].key, 'clues:仪器状态超上下限报警:clue:1')
+  assert.deepEqual(items.slice(1).map(item => item.node.id), ['judgment:1', 'clue:3', 'clue:4', 'clue:5'])
+  // 只有同类型且多于一条才折叠
+  assert.deepEqual(foldClueNodes([{ id: 'clue:x', kind: 'clue', type: '同类型', title: 'X' }])
+    .map(item => item.kind), ['node'])
+  assert.deepEqual(foldClueNodes([]), [])
+})
+
+test('foldClueNodes leaves non-clue duplicates alone', () => {
+  const items = foldClueNodes([
+    { id: 'judgment:1', kind: 'judgment', title: '第 1 轮研判' },
+    { id: 'judgment:2', kind: 'judgment', title: '第 2 轮研判' },
+  ])
+  assert.deepEqual(items.map(item => item.node.id), ['judgment:1', 'judgment:2'])
+})
 
 test('告警原文保留秒、同刻多条、跨日和无时间记录，只有有效时间参与联动', () => {
   const time = '2026-12-07 11:23:45'
@@ -66,7 +96,7 @@ test('buildSmartEventNodes turns clues, rounds, operations, and package facts in
       qc_history: { data: [{ createTime: '2026-12-07 10:00:00', missionName: '零点跨漂核查', result: '不合格', stationName: '江阴迎阳桥' }] },
       compliance: { data: [{ createTime: '2026-12-07 09:00:00', orderTitle: '站点例行巡检', workingOrderCode: 'WO1', orderStatus: 'Finish', handler: '李四' }] },
       door: { data: { list: [{ eventTime: '2026-12-07 11:30:00', personName: '王五', direction: '入', doorName: '站房门', eventType: '正常' }] } },
-      instrument_status: { data: { five_minute: { series: [{ p: 'PM2.5', param: 'sampleFlow', first_t: '2026-12-07T10:00:00', last_t: '2026-12-07T11:00:00', unit: 'L/min', abnormal: [{ t: '2026-12-07T10:15:00', v: '0.4', m: 'L' }] }] } } },
+      instrument_status: { data: { five_minute: { series: [{ p: 'PM2.5', param: '采样流量', first_t: '2026-12-07T10:00:00', last_t: '2026-12-07T11:00:00', unit: 'L/min', abnormal: [{ t: '2026-12-07T10:15:00', v: '0.4', m: 'L' }] }] } } },
       environment: { success: true, data: [{ id: 9, lauchTime: '2026-12-07T10:30:00', descriptionDE: '站房温度异常', processStatusStr: '未处理' }], gate: { alarms: [{ id: 9, lauchTime: '2026-12-07T10:30:00', descriptionDE: '站房温度异常', processStatusStr: '未处理' }] } },
       acquisition_alarm: { data: [{ id: 9, lauchTime: '2026-12-07T10:30:00', descriptionDE: '总管静压突变', typeStr: '警报', source: '动环监控', processStatusStr: '未处理' }] },
     },
@@ -92,11 +122,11 @@ test('buildSmartEventNodes turns clues, rounds, operations, and package facts in
   assert.equal(kinds.qc[0].outcome, 'fail')
   assert.equal(kinds.qc[0].core, true)
   assert.equal(kinds.instrument.length, 1)
-  assert.equal(kinds.instrument[0].title, 'PM2.5 · sampleFlow')
+  assert.equal(kinds.instrument[0].title, 'PM2.5 · 采样流量')
   assert.equal(kinds.instrument[0].at, new Date('2026-12-07T10:15:00').getTime())
   assert.equal(kinds.instrument[0].resolution, 'five_minute')
   assert.deepEqual(kinds.instrument[0].abnormal, [{ t: '2026-12-07T10:15:00', v: '0.4', m: 'L' }])
-  assert.equal(kinds.instrument[0].core, false)
+  assert.equal(kinds.instrument[0].core, true)
   assert.equal(kinds.environment.length, 1)
   assert.equal(kinds.environment[0].title, '站房温度异常')
   assert.equal(kinds.environment[0].source, '动力环境告警')
@@ -136,6 +166,41 @@ test('仪器仅将有异常标记和有效时间的点作为节点，普通五�
   assert.equal(nodes.length, 1)
   assert.equal(nodes[0].at, new Date('2026-12-07T10:15:00').getTime())
   assert.equal(nodes[0].abnormal.length, 2)
+  assert.equal(nodes[0].core, true)
+})
+
+test('直接指向数据异常的节点默认是核心节点，其余仍收在更多事件里', () => {
+  const evidencePackage = { sources: {
+    acquisition_alarm: { data: [
+      { id: 1, lauchTime: '2026-12-07T10:01:00', descriptionDE: 'PM2.5监测设备离线' },
+      { id: 2, lauchTime: '2026-12-07T10:02:00', descriptionDE: '跨度检查：不合格，相对误差超控制限' },
+      { id: 3, lauchTime: '2026-12-07T10:03:00', descriptionDE: '工控机异常重启' },
+      { id: 4, lauchTime: '2026-12-07T10:04:00', descriptionDE: 'PM2.5污染物浓度值突变' },
+      { id: 5, lauchTime: '2026-12-07T10:05:00', descriptionDE: '采样流量异常：当前值0.0000 L/min，超出范围' },
+      { id: 6, lauchTime: '2026-12-07T10:06:00', descriptionDE: '总管静压突变' },
+      { id: 7, lauchTime: '2026-12-07T10:07:00', descriptionDE: '网络异常' },
+    ] },
+    qc_history: { data: [
+      { createTime: '2026-12-07T10:08:00', qcType: '跨度检查', qcResult: '不合格，相对误差超警告限' },
+      { createTime: '2026-12-07T10:09:00', qcType: '零点检查', qcResult: '合格' },
+      { createTime: '2026-12-07T10:10:00', qcType: '零点检查', qcResult: '任务终止：用户终止' },
+    ] },
+    instrument_status: { data: { five_minute: { series: [
+      { p: 'PM2.5', param: '采样流量', first_t: '2026-12-07T10:00:00', last_t: '2026-12-07T11:00:00', abnormal: [{ t: '2026-12-07T10:11:00', v: '0.4', m: 'L' }] },
+      { p: 'SO2', param: '样气流量', first_t: '2026-12-07T10:00:00', last_t: '2026-12-07T11:00:00', abnormal: [{ t: '2026-12-07T10:12:00', v: '0.2', m: 'L' }] },
+      { p: 'SO2', param: 'PMT信号', first_t: '2026-12-07T10:00:00', last_t: '2026-12-07T11:00:00', abnormal: [{ t: '2026-12-07T10:13:00', v: '1', m: 'H' }] },
+    ] } } },
+  } }
+  const nodes = buildSmartEventNodes({ event: {}, evidencePackage })
+  const acquisition = nodes.filter(node => node.kind === 'acquisition')
+  assert.deepEqual(acquisition.map(node => node.core), [true, true, true, true, true, false, false])
+  const qc = nodes.filter(node => node.kind === 'qc')
+  assert.deepEqual(qc.map(node => node.title), ['跨度检查', '零点检查', '零点检查'])
+  assert.deepEqual(qc.map(node => node.resultText),
+    ['不合格，相对误差超警告限', '合格', '任务终止：用户终止'])
+  assert.deepEqual(qc.map(node => node.core), [true, false, false])
+  const instrument = nodes.filter(node => node.kind === 'instrument')
+  assert.deepEqual(instrument.map(node => node.core), [true, true, false])
 })
 
 test('动环节点只接受有时间的告警并去重，普通状态不生成节点', () => {

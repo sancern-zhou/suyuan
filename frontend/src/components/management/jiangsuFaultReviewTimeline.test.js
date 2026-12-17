@@ -71,6 +71,20 @@ test('只从有记录的时间生成节点，办结和处置原文分别保留�
   assert.equal(faultReviewRange({}, []), null)
 })
 
+test('直接指向数据异常的告警默认是关键节点，其余告警仍收在更多事件里', () => {
+  const alarms = [
+    { alarmTime: '2026-12-04T10:00:00+08:00', alarmContent: 'PM2.5监测设备离线' },
+    { alarmTime: '2026-12-04T10:01:00+08:00', alarmContent: '跨度检查：不合格，相对误差超控制限' },
+    { alarmTime: '2026-12-04T10:02:00+08:00', alarmContent: '工控机异常重启' },
+    { alarmTime: '2026-12-04T10:03:00+08:00', alarmContent: 'PM2.5污染物浓度值突变' },
+    { alarmTime: '2026-12-04T10:04:00+08:00', alarmContent: '采样流量异常：当前值0.0000 L/min，超出范围' },
+    { alarmTime: '2026-12-04T10:05:00+08:00', alarmContent: '【数据库有高CPU占用】数值：3046' },
+    { alarmTime: '2026-12-04T10:06:00+08:00', alarmContent: '总管静压突变' },
+  ]
+  const events = faultReviewEvents([], {}, alarms)
+  assert.deepEqual(events.map(node => node.core), [true, true, true, true, true, false, false])
+})
+
 // 真实工单里 AI 常把多个污染物写进同一条处置，或对全站每项都给"保留"
 test('一条处置写了多个污染物时拆到各自指标；只给"保留"的指标不占图的高度', () => {
   const impacts = faultReviewImpacts({ ai: [

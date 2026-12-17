@@ -144,8 +144,8 @@ test('智能事件与工单审核各自接入专用协作模式', () => {
   // 两个工作台共用 station_fault_diagnosis 会把站点诊断、工单审核、事件研判混在一起。
   assert.doesNotMatch(smart, /station_fault_diagnosis/)
   assert.doesNotMatch(order, /station_fault_diagnosis/)
-  assert.match(smart, /adminOnly: true/)
-  assert.match(order, /adminOnly: true/)
+  assert.doesNotMatch(smart, /adminOnly: true/)
+  assert.doesNotMatch(order, /adminOnly: true/)
 
   // 消息整理上移到共享骨架后，项目模块只再导出，不另存一份实现
   const helpers = read('jiangsuWorkbenchConversation.js')

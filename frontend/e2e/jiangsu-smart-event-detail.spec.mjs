@@ -145,7 +145,6 @@ test('详情两栏：左栏事件档案、右栏事件带与目标污染物曲�
   // 时序图：节点图例、事件带与目标污染物曲线（同区对比站并进同一行，默认显示）
   const timeline = page.getByRole('region', { name: '事件脉络', exact: true })
   await expect(timeline.locator('.sev-node-legend')).toContainText('11:00')
-  await expect(timeline.locator('.sev-alarm-list')).toContainText('PM2.5小时值1μg/m3')
   await expect(timeline.locator('.sev-event[data-kind="clue"]')).toHaveCount(2)
   // 异常开始的时刻与 09:00 的线索重合：解读合并挂到既有告警节点上，不再单独合成节点
   await expect(timeline.locator('.sev-event[data-kind="onset"]')).toHaveCount(0)
@@ -171,6 +170,44 @@ test('详情两栏：左栏事件档案、右栏事件带与目标污染物曲�
 
   await page.screenshot({ path: testInfo.outputPath('smart-event-detail-1440.png'), fullPage: true })
   expect(errors).toEqual([])
+})
+
+test('同类告警折叠：浮窗内同类型告警默认收起，展开后逐条看原文', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const event = {
+    ...baseEvent,
+    clue_tags: [
+      { clue_id: '1', tag_name: '仪器状态超上下限报警', tag_source: '子站报警',
+        tag_object: '靖江监测站，2026年12月04日 09时 PM2.5小时值1μg/m3，采样流量 0.2L/min',
+        tag_start_time: '2026-12-04T09:00:00', tag_end_time: '2026-12-04T09:00:00' },
+      { clue_id: '2', tag_name: '仪器状态超上下限报警', tag_source: '子站报警',
+        tag_object: '靖江监测站，2026年12月04日 09时 PM2.5小时值2μg/m3，采样流量 0.1L/min',
+        tag_start_time: '2026-12-04T09:00:00', tag_end_time: '2026-12-04T09:00:00' },
+    ],
+  }
+  await mountDetail(page, { event })
+  const timeline = page.getByRole('region', { name: '事件脉络', exact: true })
+  await timeline.locator('.sev-event[data-kind="clue"]').first().click()
+
+  const evidence = timeline.getByRole('dialog', { name: '时序证据' })
+  await expect(evidence).toBeVisible()
+  const group = evidence.locator('details.sev-clue-group')
+  await expect(group).toHaveCount(1)
+  await expect(group).not.toHaveAttribute('open')
+  await expect(group.locator('summary')).toContainText('仪器状态超上下限报警')
+  await expect(group.locator('summary')).toContainText('×2')
+  await expect(group.locator('.sev-clue-member')).toHaveCount(2)
+  await expect(group.locator('.sev-clue-member').first()).toBeHidden()
+  // AI 解读挂在同类告警组上：收起时只在组头标出，展开后才能看到全文
+  await expect(group.locator('summary')).toContainText('AI 解读')
+  await expect(group.locator('.sev-popup-ai')).toBeHidden()
+
+  await group.locator('summary').click()
+  await expect(group).toHaveAttribute('open', '')
+  await expect(group.locator('.sev-clue-member').first()).toBeVisible()
+  await expect(group).toContainText('PM2.5小时值1μg/m3')
+  await expect(group).toContainText('PM2.5小时值2μg/m3')
+  await expect(group).toContainText('采样流量同步偏低')
 })
 
 test('已派单事件：左栏显示平台工单信息与流转记录，不再显示待派发工单', async ({ page }) => {

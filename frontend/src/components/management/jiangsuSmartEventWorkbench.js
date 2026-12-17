@@ -13,8 +13,7 @@ registerWorkbench({
   order: 2,
   // 紧凑外壳：骨架不渲染标题行与工作项工具行，首屏整段留给事件时间线
   chrome: 'compact',
-  // 审核工作台仅管理员可见（侧栏按 isAdminUser 过滤 adminOnly 入口）
-  adminOnly: true,
+  // 审核工作台向所有登录用户开放
   queue: {
     ...createSmartEventReviewQueue(listJiangsuSmartEventWorkbench),
     // 队列优先：先显示全宽队列页；详情页的队列收进顶部图标下拉。队列每 15 秒自动刷新。

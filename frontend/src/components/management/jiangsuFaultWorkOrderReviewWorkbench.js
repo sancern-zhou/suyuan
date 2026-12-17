@@ -12,8 +12,7 @@ registerWorkbench({
   order: 1,
   // 紧凑外壳：骨架不渲染标题行与工作项工具行，首屏整段留给证据时间线（换条在队列浮层）
   chrome: 'compact',
-  // 审核工作台仅管理员可见（侧栏按 isAdminUser 过滤 adminOnly 入口）
-  adminOnly: true,
+  // 审核工作台向所有登录用户开放
   // 队列优先：进入工作台先显示全宽队列页；详情页的队列收进顶部图标下拉。
   queue: {
     ...createWorkOrderReviewQueue(listWorkOrderReviews),

@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from structlog import get_logger
 
-from app.auth.dependencies import require_admin_user, require_current_user
+from app.auth.dependencies import require_current_user
 from app.auth.models import CurrentUser
 from app.services.jiangsu_work_order_review import get_order_source
 from app.services.jiangsu_work_order_review_workbench import (
@@ -196,7 +196,7 @@ class WorkOrderReviewFeedbackRequest(BaseModel):
 
 @router.post("/{code}/feedback")
 def feedback(code: str, payload: WorkOrderReviewFeedbackRequest,
-             user: CurrentUser = Depends(require_admin_user)):
+             user: CurrentUser = Depends(require_current_user)):
     try:
         entry = submit_feedback(
             code, **payload.model_dump(), actor={"user_id": user.id, "username": user.username},

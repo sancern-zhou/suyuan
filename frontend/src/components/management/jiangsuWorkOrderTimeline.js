@@ -109,6 +109,22 @@ export function qcOutcome(result) {
   return 'unknown'
 }
 
+// 与数据异常强关联的告警：监测设备离线、质控不合格、工控机异常重启、污染物浓度突变/异常、
+// 采样流量异常等。工单审核与智能事件的时间线共用这套判定，命中后按关键节点默认展示。
+const DATA_ANOMALY_ALARM_PATTERNS = [
+  /离线/,
+  /不合格|不校准|超差/,
+  /重启/,
+  /污染物浓度(?:值)?(?:突变|异常)/,
+  /监测数据异常/,
+  /采样流量|样气流量|流量标准差/,
+]
+
+export function isDataAnomalyAlarm(text) {
+  const value = String(text || '').trim()
+  return Boolean(value) && DATA_ANOMALY_ALARM_PATTERNS.some(pattern => pattern.test(value))
+}
+
 // 数据处置的审核决策 → 时间线上的着色；智能事件研判复用同一套语义。
 export const IMPACT_TONES = Object.freeze({
   exclude: 'exclude', partial_exclude: 'exclude', needs_evidence: 'uncertain',

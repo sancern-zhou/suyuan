@@ -134,30 +134,50 @@
           <strong>{{ popupTime }}</strong>
           <button v-if="pinned" ref="closePoint" type="button" class="sev-close" aria-label="关闭时序证据" @click="closeEvidence(true)">×</button>
         </header>
-        <div v-for="node in popupEvents" :key="node.id" class="sev-popup-event">
-          <strong><NodeIcon :icon="iconOf(node).icon" :kind="iconOf(node).kind"/> {{ node.title }}<template v-if="node.resultText"> · {{ node.resultText }}</template></strong>
-          <small v-if="pinned && node.at !== current.at">{{ fmtDayClock(node.at) }}</small>
-          <p v-if="pinned && nodeDetail(node)" class="sev-popup-note">{{ nodeDetail(node) }}</p>
-          <div v-if="pinned && node.kind === 'video'" class="sev-video-evidence">
-            <img v-if="videoImageUrlOf(node)" :src="videoImageUrlOf(node)" :alt="node.title || '安防告警抓拍图片'"
-              @click="previewImageUrl = videoImageUrlOf(node)" />
-            <span v-else-if="videoImageFailed(node)" class="sev-popup-note">抓拍图片不可用</span>
-            <span v-else-if="node.imageAvailable" class="sev-popup-note">抓拍图片加载中…</span>
-            <span v-else class="sev-popup-note">该告警无抓拍图片</span>
+        <template v-for="item in popupItems" :key="item.key">
+          <details v-if="item.kind === 'clueGroup'" class="sev-popup-event sev-clue-group">
+            <summary :aria-label="`${item.type}，同类告警 ${item.nodes.length} 条，展开查看告警原文`">
+              <span class="sev-clue-arrow" aria-hidden="true">▸</span>
+              <NodeIcon icon="alert" kind="clue"/>
+              <strong>{{ item.type }}</strong>
+              <span class="sev-clue-count">×{{ item.nodes.length }}</span>
+              <span v-if="item.nodes.some(node => narrative.byNode[node.id])" class="sev-ai-tag">AI 解读</span>
+              <small class="sev-clue-hint"><span class="when-closed">展开原文</span><span class="when-open">收起原文</span></small>
+            </summary>
+            <div v-for="node in item.nodes" :key="node.id" class="sev-clue-member">
+              <strong>{{ node.title }}</strong>
+              <small v-if="node.at !== current.at">{{ fmtDayClock(node.at) }}</small>
+              <p v-if="nodeDetail(node) && nodeDetail(node) !== node.title" class="sev-popup-note">{{ nodeDetail(node) }}</p>
+              <p v-if="narrative.byNode[node.id]" class="sev-popup-ai is-full">
+                <span class="sev-ai-tag">AI 解读</span>{{ narrative.byNode[node.id].text }}
+              </p>
+            </div>
+          </details>
+          <div v-else class="sev-popup-event">
+            <strong><NodeIcon :icon="iconOf(item.node).icon" :kind="iconOf(item.node).kind"/> {{ item.node.title }}<template v-if="item.node.resultText"> · {{ item.node.resultText }}</template></strong>
+            <small v-if="pinned && item.node.at !== current.at">{{ fmtDayClock(item.node.at) }}</small>
+            <p v-if="pinned && nodeDetail(item.node)" class="sev-popup-note">{{ nodeDetail(item.node) }}</p>
+            <div v-if="pinned && item.node.kind === 'video'" class="sev-video-evidence">
+              <img v-if="videoImageUrlOf(item.node)" :src="videoImageUrlOf(item.node)" :alt="item.node.title || '安防告警抓拍图片'"
+                @click="previewImageUrl = videoImageUrlOf(item.node)" />
+              <span v-else-if="videoImageFailed(item.node)" class="sev-popup-note">抓拍图片不可用</span>
+              <span v-else-if="item.node.imageAvailable" class="sev-popup-note">抓拍图片加载中…</span>
+              <span v-else class="sev-popup-note">该告警无抓拍图片</span>
+            </div>
+            <ul v-if="pinned && item.node.kind === 'instrument'" class="sev-abnormal-points" aria-label="仪器异常点">
+              <li v-for="(point, index) in item.node.abnormal" :key="`${point.t}:${index}`">
+                <time>{{ point.t || fmtDayClock(item.node.at) }}</time>
+                <span>{{ point.m || '异常标记' }}</span>
+                <span>{{ point.v ?? '无数值' }}<template v-if="item.node.unit"> {{ item.node.unit }}</template></span>
+              </li>
+            </ul>
+            <span v-if="pinned && item.node.end" class="sev-popup-note">持续到 {{ fmtDayClock(item.node.end) }}<template v-if="spanText(item.node)">（{{ spanText(item.node) }}）</template></span>
+            <!-- AI 研判挂到节点的解读：悬停给摘要，固定看全文 -->
+            <p v-if="narrative.byNode[item.node.id]" class="sev-popup-ai" :class="{ 'is-full': pinned }">
+              <span class="sev-ai-tag">AI 解读</span>{{ pinned ? narrative.byNode[item.node.id].text : narrativeBrief(item.node.id) }}
+            </p>
           </div>
-          <ul v-if="pinned && node.kind === 'instrument'" class="sev-abnormal-points" aria-label="仪器异常点">
-            <li v-for="(point, index) in node.abnormal" :key="`${point.t}:${index}`">
-              <time>{{ point.t || fmtDayClock(node.at) }}</time>
-              <span>{{ point.m || '异常标记' }}</span>
-              <span>{{ point.v ?? '无数值' }}<template v-if="node.unit"> {{ node.unit }}</template></span>
-            </li>
-          </ul>
-          <span v-if="pinned && node.end" class="sev-popup-note">持续到 {{ fmtDayClock(node.end) }}<template v-if="spanText(node)">（{{ spanText(node) }}）</template></span>
-          <!-- AI 研判挂到节点的解读：悬停给摘要，固定看全文 -->
-          <p v-if="narrative.byNode[node.id]" class="sev-popup-ai" :class="{ 'is-full': pinned }">
-            <span class="sev-ai-tag">AI 解读</span>{{ pinned ? narrative.byNode[node.id].text : narrativeBrief(node.id) }}
-          </p>
-        </div>
+        </template>
         <small v-if="!pinned && current.nodes.length > popupEvents.length" class="sev-popup-hint">另有 {{ current.nodes.length - popupEvents.length }} 条事件，点击查看</small>
         <dl v-if="readings.length" class="sev-readings">
           <div v-for="item in readings" :key="item.id">
@@ -188,6 +208,7 @@ import { fmtClock, fmtDayClock, fmtDuration, fmtSpanFull, toTime } from './jiang
 import {
   SMART_EVENT_ICON_PATHS,
   buildSmartEventNodes,
+  foldClueNodes,
   smartEventChainEvents,
   smartEventEvidenceWindow,
   smartEventNarrative,
@@ -325,6 +346,10 @@ const popupEvents = computed(() => {
   const lead = point.lead || point.nodes[0]
   return [lead, ...point.nodes.filter(node => node !== lead && narrative.value.byNode[node.id])].filter(Boolean)
 })
+// 固定看全文时同类告警折叠成组；悬停保持单条摘要
+const popupItems = computed(() => pinned.value
+  ? foldClueNodes(popupEvents.value)
+  : popupEvents.value.map(node => ({ kind: 'node', key: node.id, node })))
 const narrativeBrief = id => {
   const text = narrative.value.byNode[id]?.text || ''
   return text.length > 60 ? `${text.slice(0, 59)}…` : text
@@ -684,6 +709,18 @@ button.is-marked { outline: 3px solid #d97706; outline-offset: 2px; }
 .sev-popup-event { margin: 5px 0 0; overflow-wrap: anywhere; }
 .sev-popup-event small { margin-left: 5px; color: var(--text-3); }
 .sev-popup-note { display: block; margin: 4px 0; color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.sev-clue-group > summary { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; cursor: pointer; list-style: none; color: var(--text-2); }
+.sev-clue-group > summary::-webkit-details-marker { display: none; }
+.sev-clue-arrow { flex: none; color: var(--text-3); font-size: 10px; transition: transform 0.12s; }
+.sev-clue-group[open] > summary .sev-clue-arrow { transform: rotate(90deg); }
+.sev-clue-group > summary strong { color: var(--text-1); }
+.sev-clue-count { color: var(--text-3); font-size: 11px; }
+.sev-clue-hint { margin-left: auto; color: var(--text-3); font-size: 11px; }
+.sev-clue-group .when-open { display: none; }
+.sev-clue-group[open] .when-open { display: inline; }
+.sev-clue-group[open] .when-closed { display: none; }
+.sev-clue-member { margin: 5px 0 0 4px; padding-left: 9px; border-left: 2px solid #f0dcb8; }
+.sev-clue-member > small { margin-left: 5px; color: var(--text-3); }
 .sev-video-evidence { margin: 6px 0 4px; }
 .sev-video-evidence img { display: block; max-width: 100%; max-height: 220px; border: 1px solid var(--border-2); border-radius: 6px; background: #0e1726; object-fit: contain; cursor: zoom-in; }
 .sev-image-preview { position: fixed; inset: 0; z-index: 60; display: flex; align-items: center; justify-content: center; background: rgba(0, 0, 0, 0.6); }

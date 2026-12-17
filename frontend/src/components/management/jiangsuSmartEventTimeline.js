@@ -5,8 +5,8 @@
 // 数据处置区间），轴下方是人的处置（运维工单、门禁进出、派单/反馈等操作）。每个节点都带
 // 确定的起止时间；没有时间的信息不进时间线。
 //
-// 节点分核心与非核心：核心节点（告警线索、AI 研判、异常开始/数据恢复、安防告警、门禁记录、
-// 派单/反馈/平台工单）默认画在事件带上，其余收在「更多事件」里按需展开。
+// 节点分核心与非核心：核心节点（告警线索、AI 研判、质控不合格、异常开始/数据恢复、安防告警、门禁记录、
+// 与数据异常直接相关的数采/仪器告警、派单/反馈/平台工单）默认画在事件带上，其余收在「更多事件」里按需展开。
 //
 // 轴范围取事件所在自然日（跨日时顺延到事件结束），与下方小时曲线共用横轴。事件发生当晚的
 // 派单、次日反馈这类窗口外的核心节点收进事件带标题行的小标签，卡上写日期。
@@ -15,7 +15,7 @@ import { dataImpactLabel } from '../../services/jiangsuWorkOrderReviewLabels.js'
 import { normalizeReviewPoints } from '../visualization/reviewTimeSeriesData.js'
 import { eventAlarmRows } from './jiangsuEventAlarms.js'
 import {
-  DAY, IMPACT_TONES, TIMELINE_SIDES, fmtDayClock, qcOutcome, timelineRange, toTime,
+  DAY, IMPACT_TONES, TIMELINE_SIDES, fmtDayClock, isDataAnomalyAlarm, qcOutcome, timelineRange, toTime,
 } from './jiangsuWorkOrderTimeline.js'
 
 export const SMART_EVENT_SIDE = TIMELINE_SIDES
@@ -66,6 +66,13 @@ const firstTime = (row, keys) => {
   return null
 }
 
+// 仪器状态里与采样/数据异常直接相关的流量参数：采样流量、样气流量、臭氧流量等
+const INSTRUMENT_FLOW_PARAM = /流量|flow/i
+const qcResultOf = row => String(
+  [row?.result, row?.qcResult, row?.QCResult, row?.qc_result]
+    .find(value => value != null && String(value).trim()) ?? '',
+).trim()
+
 const stableRecordId = (row, fallback) => String(
   row?.id ?? row?.ID ?? row?.alarmId ?? row?.AlarmId ?? row?.alarmID ?? row?.AlarmID ?? fallback,
 )
@@ -79,6 +86,36 @@ export function smartEventAlarms(event, range) {
       outside: at !== null && !!range && (at < range.start || at > range.end),
     }
   })
+}
+
+// 时序证据浮窗：同一告警类型的多条线索折叠为一组，默认收起；单条或没有类型的线索保持原样，
+// 其余节点仍在首次出现的位置按时间顺序穿插。
+export function foldClueNodes(nodes = []) {
+  const list = Array.isArray(nodes) ? nodes : []
+  const cluesByType = new Map()
+  for (const node of list) {
+    if (node?.kind !== 'clue') continue
+    const type = String(node.type || '').trim()
+    if (!type) continue
+    const rows = cluesByType.get(type) || []
+    rows.push(node)
+    cluesByType.set(type, rows)
+  }
+  const grouped = new Map([...cluesByType].filter(([, rows]) => rows.length > 1))
+  const emitted = new Set()
+  const items = []
+  for (const node of list) {
+    const type = node?.kind === 'clue' ? String(node.type || '').trim() : ''
+    const rows = type ? grouped.get(type) : null
+    if (!rows) {
+      items.push({ kind: 'node', key: node.id, node })
+      continue
+    }
+    if (emitted.has(type)) continue
+    emitted.add(type)
+    items.push({ kind: 'clueGroup', key: `clues:${type}:${rows[0].id}`, type, nodes: rows })
+  }
+  return items
 }
 
 const clueRows = event => eventAlarmRows(event).map(row => {
@@ -144,7 +181,8 @@ export function buildSmartEventNodes({ event, review, evidencePackage } = {}) {
     if (!row || typeof row !== 'object') return
     const start = toTime(row.createTime) ?? toTime(row.Create_Time) ?? toTime(row.startTime)
     if (start === null) return
-    const outcome = qcOutcome(row.result)
+    const result = qcResultOf(row)
+    const outcome = qcOutcome(result)
     nodes.push({
       id: `qc:${index}`,
       kind: 'qc',
@@ -153,8 +191,8 @@ export function buildSmartEventNodes({ event, review, evidencePackage } = {}) {
       start,
       end: null,
       at: start,
-      title: String(row.missionName || '质控任务').trim(),
-      resultText: String(row.result || '').trim() || '结果未知',
+      title: String(row.missionName || row.qcType || row.task_type_name || '质控任务').trim(),
+      resultText: result || '结果未知',
       station: String(row.stationName || '').trim(),
       outcome,
       tone: outcome,
@@ -169,6 +207,7 @@ export function buildSmartEventNodes({ event, review, evidencePackage } = {}) {
     const start = toTime(row.lauchTime) ?? toTime(row.lastDetectTime) ?? toTime(row.resumeTime)
     if (start === null) return
     const end = toTime(row.resumeTime)
+    const title = String(row.descriptionDE || row.typeStr || '数采告警').trim()
     nodes.push({
       id: `acquisition:${row.id ?? index}`,
       kind: 'acquisition',
@@ -177,12 +216,12 @@ export function buildSmartEventNodes({ event, review, evidencePackage } = {}) {
       start,
       end: end != null && end > start ? end : null,
       at: start,
-      title: String(row.descriptionDE || row.typeStr || '数采告警').trim(),
+      title,
       type: String(row.typeStr || '').trim(),
       source: String(row.source || '').trim(),
       status: String(row.processStatusStr || '').trim(),
       tone: 'clue',
-      core: false,
+      core: isDataAnomalyAlarm(title),
     })
   })
 
@@ -228,7 +267,7 @@ export function buildSmartEventNodes({ event, review, evidencePackage } = {}) {
           abnormal,
           unit: String(row.unit || point.targetUnit || '').trim(),
           tone: 'uncertain',
-          core: false,
+          core: INSTRUMENT_FLOW_PARAM.test(param),
         })
       }
     })

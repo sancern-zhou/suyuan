@@ -57,7 +57,7 @@ from app.agent.selection_context import (
     select_conversation_resources,
 )
 from app.agent.resources.resource_service import SessionResourceService
-from app.auth.dependencies import require_admin_user, require_current_user
+from app.auth.dependencies import require_current_user
 from app.auth.models import CurrentUser
 from app.boards.application import BoardApplicationService
 from app.boards.service import BoardNotFound, BoardVersionConflict, BoardVersionNotFound

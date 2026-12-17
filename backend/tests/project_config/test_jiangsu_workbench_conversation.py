@@ -166,7 +166,8 @@ def test_workbench_prompts_follow_business_boundaries_without_tool_manuals():
     assert "不得提交正式研判" in event_prompt
     assert "待派发工单" in event_prompt
     assert "工单内容" in event_prompt
-    assert "线索" in event_prompt and "数据影响" in event_prompt and "可能原因" in event_prompt
+    assert "现象" in event_prompt and "影响" in event_prompt and "可能的原因" in event_prompt
+    assert "120 字" in event_prompt
     assert "人工" in event_prompt
 
     # 新提示词写业务口径和输出，不在系统提示词里堆工具名/参数说明。
@@ -209,7 +210,7 @@ def test_background_task_modes_keep_their_original_contracts():
     assert "jiangsu_submit_smart_event_judgment" in event_task.prompt
 
 
-def test_workbench_definitions_use_their_own_modes_and_keep_admin_scope():
+def test_workbench_definitions_use_their_own_modes_and_are_open_to_all_users():
     work_order = (REPO_ROOT / "frontend" / "src" / "components" / "management"
                   / "jiangsuFaultWorkOrderReviewWorkbench.js").read_text(encoding="utf-8")
     event = (REPO_ROOT / "frontend" / "src" / "components" / "management"
@@ -217,8 +218,8 @@ def test_workbench_definitions_use_their_own_modes_and_keep_admin_scope():
 
     assert f"agentMode: '{WORK_ORDER_MODE}'" in work_order
     assert f"agentMode: '{EVENT_MODE}'" in event
-    assert "adminOnly: true" in work_order
-    assert "adminOnly: true" in event
+    assert "adminOnly" not in work_order
+    assert "adminOnly" not in event
     # 工作台对话不绑定正式任务会话，只声明模式与标题。
     assert "sessionId" not in work_order
     assert "sessionId" not in event

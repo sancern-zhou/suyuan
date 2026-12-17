@@ -1,7 +1,7 @@
 import { dataImpactLabel, DETAIL_CONTENT_KEYS } from '../../services/jiangsuWorkOrderReviewLabels.js'
 import { finiteObservation, normalizeReviewPoints, POLLUTANT_UNIT_OVERRIDES, CHART_COMPARISON_PAIRS } from '../visualization/reviewTimeSeriesData.js'
 import { hourlyWeatherPoints } from '../visualization/jiangsuWeatherSeries.js'
-import { fmtClock, fmtDay, fmtSpanFull, timelineRange, toTime } from './jiangsuWorkOrderTimeline.js'
+import { fmtClock, fmtDay, fmtSpanFull, isDataAnomalyAlarm, timelineRange, toTime } from './jiangsuWorkOrderTimeline.js'
 
 const HOUR = 3600000
 const DAY = 24 * HOUR
@@ -424,7 +424,7 @@ export function faultReviewEvents(nodes, workOrder = {}, alarms = [], sources = 
     const key = `${at}|${title}`
     if (seen.has(key)) continue
     seen.add(key)
-    records.push({ id: `alarm:${index}`, kind: 'alarm', title, at, start: at, core: false })
+    records.push({ id: `alarm:${index}`, kind: 'alarm', title, at, start: at, core: isDataAnomalyAlarm(title) })
   }
   // 门禁/安防告警是运维人员是否实际进站的关键证据，默认显示在事件带上
   records.push(...faultDoorNodes(sources.door), ...faultVideoNodes(sources.video))

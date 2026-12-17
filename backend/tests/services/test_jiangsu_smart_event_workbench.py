@@ -223,8 +223,8 @@ def test_dispatch_draft_description_is_work_order_paragraph_from_narrative():
     }
     description = dispatch_draft(event)["description"]
     assert description == (
-        "线索：12 月 10 日 08–09 时 PM2.5 小时值持续偏低，伴采样流量低报警；"
-        "数据影响：PM2.5 小时数据有效性受影响；"
+        "现象：12 月 10 日 08–09 时 PM2.5 小时值持续偏低，伴采样流量低报警；"
+        "影响：PM2.5 小时数据有效性受影响；"
         "可能原因：疑似采样管路堵塞。"
     )
     # 旧审核记录没有 ai_structured_judgment 时，从审核区块的 event_* 字段取同样三段
@@ -235,7 +235,7 @@ def test_dispatch_draft_description_is_work_order_paragraph_from_narrative():
         {"key": "event_impact", "value": "有数据影响"},
     ]}]}
     legacy = dispatch_draft(legacy_event, review)["description"]
-    assert legacy == "线索：NO2 小时值异常；数据影响：有数据影响；可能原因：疑似仪器响应异常。"
+    assert legacy == "现象：NO2 小时值异常；影响：有数据影响；可能原因：疑似仪器响应异常。"
     # 缺项时按事件字段与摘要补齐，仍组成含三类的段落
     partial = dispatch_draft(
         {"primary_clue_tag": "疑似雾炮喷淋", "ai_data_impact": "无数据影响",
@@ -243,9 +243,14 @@ def test_dispatch_draft_description_is_work_order_paragraph_from_narrative():
          "ai_judgment": {"final_response": "无数据影响，疑似区域外源影响"}},
     )["description"]
     assert partial == (
-        "线索：站点周边有喷淋作业线索；数据影响：无数据影响；"
+        "现象：站点周边有喷淋作业线索；影响：无数据影响；"
         "可能原因：无数据影响，疑似区域外源影响。"
     )
+    long_event = {"ai_structured_judgment": {"narrative": {
+        "event_alarm": "异" * 200, "event_impact": "影" * 200, "event_cause": "因" * 200,
+    }}}
+    long_description = dispatch_draft(long_event)["description"]
+    assert len(long_description) <= 120 and long_description.endswith("…")
 
 
 def test_normalize_dispatch_draft_patch_validates_and_self_heals():
@@ -268,6 +273,8 @@ def test_normalize_dispatch_draft_patch_validates_and_self_heals():
         normalize_dispatch_draft_patch({"issued_types": []})
     with pytest.raises(ValueError, match="工单标题"):
         normalize_dispatch_draft_patch({"title": "  "})
+    with pytest.raises(ValueError, match="工单内容"):
+        normalize_dispatch_draft_patch({"description": "字" * 121})
     with pytest.raises(ValueError, match="不支持修改的字段"):
         normalize_dispatch_draft_patch({"unknown": "x"})
     with pytest.raises(ValueError, match="至少提供一项"):

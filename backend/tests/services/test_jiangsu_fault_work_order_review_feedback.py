@@ -466,7 +466,7 @@ def test_workbench_list_keeps_one_current_row_for_recollected_order(first_review
     assert row == workbench.workbench_order(ORDER_CODE)["entry"]
 
 
-def test_feedback_route_requires_admin_and_blocks_legacy_decision(first_review, monkeypatch):
+def test_feedback_route_allows_logged_in_users_and_blocks_legacy_decision(first_review, monkeypatch):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
@@ -490,11 +490,7 @@ def test_feedback_route_requires_admin_and_blocks_legacy_decision(first_review, 
         assert client.post(feedback_path, json=request).status_code == 401
         app.dependency_overrides[require_current_user] = lambda: user
         assert client.get(detail_path).status_code == 200
-        assert client.post(feedback_path, json=request).status_code == 403
-        assert task_review.load_review(review_id) == first_review
 
-        admin = user.model_copy(update={"is_admin": True})
-        app.dependency_overrides[require_current_user] = lambda: admin
         legacy = client.post(f"/api/task-reviews/{review_id}/decision", json={
             "action": "confirm", "version": version, "data_impact": [],
         })

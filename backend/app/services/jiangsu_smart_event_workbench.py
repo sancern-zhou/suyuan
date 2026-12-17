@@ -6,9 +6,8 @@ their current task review (status / version / decision), mirroring what
 are derived from existing facts only: the review record plus the event's
 incremental judgment cards.
 
-数据库模式在 SQL 里重算同一套口径（``jiangsu_smart_event_db``.
-``query_workbench_events_async``），文件模式在这里逐行计算；改这里的判定
-时两处要一起改。
+数据库模式（``jiangsu_smart_event_db``.``query_workbench_events_async``）先取
+轻量行，再复用这里的同一组函数逐行判定与投影：两种存储共用一套口径。
 """
 from __future__ import annotations
 
@@ -288,7 +287,7 @@ def _work_order_content(
     review: Mapping[str, Any] | None,
     judgment: Mapping[str, Any],
 ) -> str:
-    """面向现场运维的工单内容：线索、数据影响、可能原因组成一段话。"""
+    """面向现场运维的工单内容：现象、影响、可能原因组成一段话。"""
     narrative = _work_order_narrative(event, review)
     if not any(narrative.values()):
         return ""
@@ -302,9 +301,9 @@ def _work_order_content(
     cause = narrative["event_cause"] or _clip_text(summary) or _clip_text(event.get("primary_clue_tag"))
     parts = []
     if clue:
-        parts.append(f"线索：{clue}")
+        parts.append(f"现象：{clue}")
     if impact:
-        parts.append(f"数据影响：{impact}")
+        parts.append(f"影响：{impact}")
     if cause:
         parts.append(f"可能原因：{cause}")
     return _clip_text("；".join(parts) + "。", DISPATCH_DRAFT_LIMITS["description"]) if parts else ""
@@ -318,7 +317,7 @@ def dispatch_draft(event: dict[str, Any], review: dict[str, Any] | None = None) 
     相对默认值的覆盖字段（``dispatch_draft_override``），未改字段仍跟随事件与审核
     记录的最新默认值；真正提交派单前不创建平台工单。
 
-    工单内容优先由研判叙事三段组成一段给现场运维定位问题的话（线索、数据影响、
+    工单内容优先由研判叙事三段组成一段给现场运维定位问题的话（现象、影响、
     可能原因）；旧记录没有结构化叙事时退回到研判结论、审核摘要等原有口径。
     """
     judgment = (event.get("ai_judgment") or {}) if isinstance(event.get("ai_judgment"), dict) else {}
