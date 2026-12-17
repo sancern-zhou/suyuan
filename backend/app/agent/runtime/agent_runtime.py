@@ -2003,6 +2003,45 @@ class AgentRuntime:
         hidden_tools = self._web_assistant_hidden_tools(state) | self._admin_hidden_tools()
         return list(dict.fromkeys(name for name in names if name not in hidden_tools))
 
+    #: normalize 阶段回退到 acquire 的次数上限。分批取数的后续批次走完即止，
+    #: 避免归一化阶段被无限打开的取数窗口拖成无界会话。
+    MAX_ACQUIRE_ROLLBACKS = 2
+
+    def _rollback_to_acquire(
+        self,
+        definition,
+        progress: Dict[str, Any],
+        blocked: List[str],
+    ) -> bool:
+        """把归一化阶段收到的本工作流取数请求回退给 acquire 执行（有副作用）。
+
+        只有被拦的工具全部属于本工作流 acquire 阶段的取数工具时才回退；夹杂其他
+        工具时保守拦截。回退次数记在 ``acquire_rollbacks``，上限
+        :attr:`MAX_ACQUIRE_ROLLBACKS`；回退后 acquire 重新拥有自己的
+        ``max_attempts`` 修复预算。
+        """
+        acquire_index = next(
+            (index for index, phase in enumerate(definition.phases) if phase.name == "acquire"),
+            None,
+        )
+        if acquire_index is None:
+            return False
+        if not set(blocked) <= set(definition.phases[acquire_index].allowed_tools):
+            return False
+        used = int(progress.get("acquire_rollbacks") or 0)
+        if used >= self.MAX_ACQUIRE_ROLLBACKS:
+            return False
+        progress["phase_index"] = acquire_index
+        progress["phase_attempt"] = 0
+        progress["acquire_rollbacks"] = used + 1
+        logger.info(
+            "fixed_workflow_rolled_back_to_acquire",
+            phase="normalize",
+            tools=blocked,
+            rollback=used + 1,
+        )
+        return True
+
     def _fixed_workflow_blocked_observation(
         self,
         state: RunState,
@@ -2023,6 +2062,15 @@ class AgentRuntime:
         if not blocked:
             return None
         phase = fixed_workflow_current_phase(definition, state.fixed_workflow_progress)
+        # 归一化阶段请求本工作流的取数工具，不是越权，而是"分批取数"的下一批：
+        # acquire 每轮全成功就推进，而通用提示词要求重查询每轮 4~6 个、超出下一轮
+        # 继续，多站点×多时段取数必然跨轮（2026-12-15 实测一个运行被拦 57 次，
+        # 紫马岭整站数据缺失）。回退到 acquire 执行（受回退预算约束），让"下一轮
+        # 继续"真正可用；预算耗尽后仍按原语义拦截并声明缺口。
+        if phase.name == "normalize" and self._rollback_to_acquire(
+            definition, state.fixed_workflow_progress, blocked
+        ):
+            return None
         allowed = sorted(allowed)
         # 报错必须能自愈：列出本阶段真实可用工具与"取数缺口怎么办"，否则模型
         # 只能换着工具反复试（曾在一个运行里被同一阶段拦下 59 次）。

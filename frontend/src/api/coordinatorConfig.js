@@ -18,7 +18,7 @@ export async function getCoordinatorQuickPrompts() {
 }
 
 /**
- * 获取输入框上方按智能体模式显示的常用问题（surface=input）
+ * 获取输入框左上方按智能体模式显示的推荐问题（surface=input，显示完整问题文本，点击后直接发送）
  * @returns {Promise<{items: Array<{id:number,label:string,prompt:string,mode:string}>}>}
  */
 export async function getInputQuickPrompts() {

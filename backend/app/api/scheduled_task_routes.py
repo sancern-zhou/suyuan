@@ -663,6 +663,10 @@ class TaskResultItem(BaseModel):
     trigger_type: str = Field(default="scheduled")
     event_id: Optional[str] = None
     event_type: Optional[str] = None
+    metrics: Dict[str, Any] = Field(
+        default_factory=dict,
+        description="工具产出的可聚合指标（按工具名分组）",
+    )
     preview_ticket: Optional[str] = Field(
         default=None,
         description="免登录预览票据，用于 <img>/<iframe> 等无法携带 Bearer 的请求",

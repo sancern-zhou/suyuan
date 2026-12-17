@@ -5,7 +5,10 @@ Two surfaces are served from the same table:
 - ``home``: coordinator home page quick prompts. Read by any authenticated
   user at ``GET /api/project/coordinator/quick-prompts``; seeded from the
   manifest's ``frontend.coordinator.quick_prompts`` when empty.
-- ``input``: per-agent-mode suggestions above the chat input box. Read with
+- ``input``: per-agent-mode recommended questions above the chat input box.
+  The full ``prompt`` text is displayed as the clickable question and is sent
+  directly on click; ``label`` is an internal unique identifier auto-derived
+  from the prompt by the admin UI. Read with
   ``?surface=input``; seeded from ``INPUT_QUICK_PROMPT_DEFAULTS`` (mirroring
   the lists that used to be hardcoded in ``InputBox.vue``) when empty.
 

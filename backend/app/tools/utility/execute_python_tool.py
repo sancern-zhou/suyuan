@@ -66,6 +66,28 @@ _EXECUTION_LOCKS: weakref.WeakValueDictionary[tuple[int, str], asyncio.Lock] = w
 _MAX_CAPTURE_BYTES = 256 * 1024
 
 
+def _externalize_output(context, result, output, tool_name):
+    from uuid import uuid4
+    from app.tools.resource_declarations import data_file_resource
+    from app.utils.path_config import format_agent_path
+
+    data = result["data"]
+    notice = "仅显示输出首尾。请在程序内筛选、聚合后仅打印所需结果。"
+    try:
+        session = context.data_manager.memory.session
+        path = session.save_data_to_file(output, "python-output--" + uuid4().hex, file_format="txt")
+        declaration = data_file_resource(path, tool_name=tool_name, role="source")
+        result.setdefault("resources", []).append(declaration)
+        data["output_file_path"] = format_agent_path(path)
+        notice += " 已保存捕获内容：" + data["output_file_path"]
+    except (AttributeError, OSError, ValueError, TypeError) as exc:
+        logger.warning("python_output_archive_failed", error_type=type(exc).__name__)
+        notice += " 输出未能登记，请勿假定明细可回读。"
+    data["output"] = output[:1800] + " …[省略中段]… " + output[-1800:]
+    result.pop("stdout", None)
+    result["summary"] = str(result.get("summary") or "").split("完整输出在 data.output：")[0] + " " + notice
+
+
 def _python_success_summary(output: str, stdout_bytes: int) -> "tuple[str, str]":
     """成功结果的 (summary, stdout 别名)。
 
@@ -126,7 +148,7 @@ class ExecutePythonTool(LLMTool):
             description=(
                 "执行 Python 代码，用于数据处理、数值计算、Excel/文件处理、"
                 "⭐ **主要绘图工具**：matplotlib/seaborn 绘制日常分析、深度分析及正式报告图表。"
-                "每次调用是独立环境；读取输入文件须通过 input_files 声明，声明的路径可在代码中通过 input_files 列表访问；用 load_data(file_path) 读取会话数据文件，"
+                "每次调用是独立环境；读取输入文件须通过 input_files 声明，声明的路径可在代码中通过 input_files 列表访问；计算时用 load_data(file_path) 加载数据，只打印汇总，不整表打印；查看字段、筛选或抽样优先使用可用的 read_data，"
                 "跨调用或跨工具复用结构化结果必须用 save_data(...) 保存，并原样复用其返回的 file_path；"
                 "不得将自行写入或推断得到的中间数据路径传给后续工具。"
                 "生成 Excel、Word、PDF 等交付文件时必须先调用 artifact_path(filename) 获取输出路径，"
@@ -348,6 +370,12 @@ class ExecutePythonTool(LLMTool):
             summary = result.get("summary") or ""
             if repeat_hint not in summary:
                 result["summary"] = f"{summary} {repeat_hint}".strip()
+        # 图表和报告已完成解析，此时才缩短模型看到的打印内容。
+        if context is not None and isinstance(result, dict):
+            data = result.get("data")
+            output = data.get("output") if isinstance(data, dict) else None
+            if isinstance(output, str) and len(output) > 4000:
+                await asyncio.to_thread(_externalize_output, context, result, output, self.name)
         return result
 
     async def _execute_unlocked(
@@ -3584,7 +3612,7 @@ class ExecuteEChartsPythonTool(ExecutePythonTool):
                     "code": {
                         "type": "string",
                         "description": (
-                            "要执行的 Python 代码。使用 load_data(file_path) 读取会话数据文件。"
+                            "要执行的 Python 代码。使计算时用 load_data(file_path) 加载数据，只打印汇总，不整表打印；查看字段、筛选或抽样优先使用可用的 read_data。"
                             "保持精简（约 ≤1500 字符/≤150 行），禁止内联大段数据；"
                             "必须在 stdout 中逐行 print 纯 JSON ECharts option；"
                             "不要打印 CHART_1:、Markdown、自然语言说明或本地路径作为图表协议。"

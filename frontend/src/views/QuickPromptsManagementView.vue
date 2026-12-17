@@ -4,7 +4,7 @@
       <div class="header-copy">
         <div>
           <h2>常用问题管理</h2>
-          <p>维护首页“快捷提问”与对话输入框上方的常用问题按钮，保存后用户下次进入即生效</p>
+          <p>维护首页“快捷提问”与对话输入框左上方“为你推荐”的完整问题，保存后用户下次进入即生效</p>
         </div>
       </div>
       <div class="header-actions">
@@ -29,7 +29,7 @@
         :aria-selected="activeSurface === 'input'"
         :class="{ active: activeSurface === 'input' }"
         @click="activeSurface = 'input'"
-      >输入框常用问题（{{ inputItems.length }}）</button>
+      >输入框推荐问题（{{ inputItems.length }}）</button>
     </nav>
 
     <section v-if="error" class="state-panel error" role="alert">{{ error }}</section>
@@ -76,8 +76,8 @@
     <!-- 输入框常用问题：按智能体模式分组 -->
     <template v-else>
       <section v-if="inputGroups.length === 0" class="state-panel empty">
-        <strong>暂无输入框常用问题</strong>
-        <span>选择右上角“新增”为当前智能体模式添加建议问题。</span>
+        <strong>暂无输入框推荐问题</strong>
+        <span>选择右上角或分组内的“新增”为对应智能体模式添加推荐问题；完整问题会显示在输入框左上方，用户点击后直接发送。</span>
       </section>
       <section v-else class="mode-groups">
         <article v-for="group in inputGroups" :key="group.mode" class="mode-group">
@@ -97,7 +97,9 @@
                 <button type="button" title="前移" :disabled="index === 0 || saving" @click="move(item, index, -1, group)">←</button>
                 <button type="button" title="后移" :disabled="index === group.items.length - 1 || saving" @click="move(item, index, 1, group)">→</button>
               </div>
-              <span class="input-row-label" :title="item.prompt">{{ item.label }}</span>
+              <div class="input-row-main">
+                <span class="input-row-label" :title="item.prompt">{{ item.prompt }}</span>
+              </div>
               <span v-if="!item.enabled" class="prompt-disabled-badge">已停用</span>
               <span class="input-row-meta">{{ item.updatedBy || '' }}</span>
               <div class="prompt-actions">
@@ -116,20 +118,20 @@
 
     <div v-if="dialogVisible" class="dialog-mask" @click.self="closeDialog">
       <div class="dialog" role="dialog" aria-modal="true" aria-label="编辑常用问题">
-        <h3>{{ editing ? '编辑常用问题' : (form.surface === 'input' ? '新增输入框常用问题' : '新增首页快捷提问') }}</h3>
+        <h3>{{ editing ? '编辑常用问题' : (form.surface === 'input' ? '新增输入框推荐问题' : '新增首页快捷提问') }}</h3>
         <div class="dialog-error" v-if="dialogError" role="alert">{{ dialogError }}</div>
-        <label class="field">
+        <label v-if="form.surface !== 'input'" class="field">
           <span>按钮标题（{{ form.label.length }}/{{ MAX_LABEL }}）</span>
           <input v-model="form.label" type="text" maxlength="30" placeholder="例如：今日运维态势">
         </label>
         <label class="field">
-          <span v-if="form.surface === 'input'">填入输入框的内容（{{ form.prompt.length }}/{{ MAX_PROMPT }}，留空则与标题相同）</span>
+          <span v-if="form.surface === 'input'">完整推荐问题（{{ form.prompt.length }}/{{ MAX_PROMPT }}，显示在输入框左上方，点击后直接发送）</span>
           <span v-else>发送内容（{{ form.prompt.length }}/{{ MAX_PROMPT }}）</span>
           <textarea
             v-model="form.prompt"
             rows="4"
             maxlength="500"
-            :placeholder="form.surface === 'input' ? '点击按钮后填入对话输入框的文字' : '点击按钮后发送给智能体的完整问题'"
+            :placeholder="form.surface === 'input' ? '输入用户点击后直接发送给智能体的完整问题' : '点击按钮后发送给智能体的完整问题'"
           ></textarea>
         </label>
         <label class="field">
@@ -194,10 +196,28 @@ const inputGroups = computed(() => {
 })
 
 const formValid = computed(() => {
-  if (form.value.label.trim().length === 0) return false
-  if (form.value.surface === 'input' && !form.value.mode) return false
-  return true
+  if (form.value.surface === 'input') {
+    return Boolean(form.value.mode && form.value.prompt.trim())
+  }
+  return form.value.label.trim().length > 0
 })
+
+// 输入框推荐问题不再让管理员填写额外名称：label 仅作为库内唯一标识，按完整问题自动派生。
+const deriveInputLabel = (prompt, mode, currentId = null) => {
+  const base = prompt.trim().slice(0, MAX_LABEL).trim() || '推荐问题'
+  const used = new Set(
+    items.value
+      .filter(item => item.surface === 'input' && item.mode === mode && item.id !== currentId)
+      .map(item => item.label)
+  )
+  if (!used.has(base)) return base
+  for (let index = 2; index < 10000; index += 1) {
+    const suffix = `（${index}）`
+    const candidate = `${base.slice(0, MAX_LABEL - suffix.length).trim()}${suffix}`
+    if (!used.has(candidate)) return candidate
+  }
+  return base
+}
 
 const modeLabel = modeId => {
   if (!modeId) return '自动路由'
@@ -251,9 +271,13 @@ const submitDialog = async () => {
   if (!formValid.value || saving.value) return
   saving.value = true
   dialogError.value = ''
+  const promptText = form.value.prompt.trim()
+  const label = form.value.surface === 'input'
+    ? deriveInputLabel(promptText, form.value.mode, editing.value?.id ?? null)
+    : form.value.label.trim()
   const payload = {
-    label: form.value.label.trim(),
-    prompt: (form.value.prompt.trim() || form.value.label.trim()),
+    label,
+    prompt: form.value.surface === 'input' ? promptText : (promptText || label),
     mode: form.value.mode || null,
     surface: form.value.surface
   }
@@ -548,9 +572,13 @@ onMounted(load)
   }
 }
 
-.input-row-label {
+.input-row-main {
   min-width: 0;
   flex: 1;
+}
+
+.input-row-label {
+  display: block;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

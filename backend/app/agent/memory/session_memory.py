@@ -1956,7 +1956,7 @@ class SessionMemory:
             # Only fields whose contracts explicitly identify readable files,
             # registry data, or session resources are projected. Display-only
             # visual IDs/paths are intentionally not treated as data references.
-            for key in ("file_path", "report_file_path", "file_paths", "report_file_paths",
+            for key in ("output_file_path", "file_path", "report_file_path", "file_paths", "report_file_paths",
                         "data_file_paths", "source_file_paths", "source_report_file_paths",
                         "declared_data_file_paths"):
                 add_strings(file_paths, value.get(key))
@@ -2057,33 +2057,25 @@ class SessionMemory:
 
                 # tool_result blocks 必须放在 user 消息中（Anthropic API 规范）
                 if "tool_result" in content_types:
-                    turn_plan = projection_plan.get(turn_index)
-                    if turn_plan:
-                        # Fresh run: project verbatim tool results. Blocks are
-                        # copied so the stored (compacted) history stays intact
-                        # and keeps the append-only/cache-friendly invariant.
-                        projected_blocks = []
-                        for block in turn.content:
-                            if (
-                                isinstance(block, dict)
-                                and block.get("type") == "tool_result"
-                                and block.get("tool_use_id") in turn_plan
-                            ):
-                                projected_blocks.append({
-                                    **block,
-                                    "content": turn_plan[block["tool_use_id"]],
-                                })
-                            else:
-                                projected_blocks.append(block)
-                        messages.append({
-                            "role": "user",
-                            "content": projected_blocks
-                        })
-                        continue
-                    messages.append({
-                        "role": "user",
-                        "content": turn.content
-                    })
+                    # 原文和降级结果共用同一个批次预算；保留每个调用的响应块。
+                    plan = projection_plan.get(turn_index, {})
+                    budget, single = _fresh_budgets()
+                    projected = []
+                    remaining = len(turn.content)
+                    for block in turn.content:
+                        if isinstance(block, dict) and block.get("type") == "tool_result":
+                            text = plan.get(block.get("tool_use_id"), block.get("content"))
+                            if isinstance(text, str):
+                                cap = min(single, max(budget // remaining, budget - 800 * (remaining - 1)))
+                                if len(text) > cap:
+                                    text = _downsample_raw_to_budget(text, cap) or self._result_stub(text)
+                                if len(text) > cap:
+                                    text = '{"tool_result_truncated":true}'[:cap] if cap >= 30 else ""
+                                budget -= len(text)
+                                block = {**block, "content": text}
+                        projected.append(block)
+                        remaining -= 1
+                    messages.append({"role": "user", "content": projected})
                     continue
 
                 # tool_use blocks 必须放在 assistant 消息中

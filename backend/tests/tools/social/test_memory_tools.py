@@ -72,6 +72,29 @@ async def test_memory_consolidator_is_never_a_write_target(roots):
     assert list(roots.iterdir()) == []
 
 
+async def test_replace_memory_not_found_always_gives_next_step(roots):
+    """not_found 必须带可执行的下一步，否则模型只会反复改字重试。
+
+    2026-12-16 实测：常驻层 MEMORY.md 的句子被当成事实层条目去替换，无相近候选时
+    只回 "not_found"，同一会话连试 4 次。
+    """
+    context = SimpleNamespace(memory_scope=resolve_memory_scope("expert", None))
+    await RememberFactTool().execute(
+        fact="Concise answers", category="用户偏好", source_ref="s:1", applies_when="all",
+        context=context,
+    )
+
+    result = await ReplaceMemoryTool().execute(
+        old_text="完全不存在的条目原文", new_text="替代", context=context
+    )
+
+    assert result["success"] is False
+    assert result["status"] == "not_found"
+    error = result["error"]
+    assert "remember_fact" in error  # 新增走 remember_fact
+    assert "MEMORY.md" in error  # 常驻层走 edit_file
+
+
 async def test_fact_tools_fail_closed_without_run_scope():
     """没有运行范围的调用不得落到任何默认目录。"""
     result = await RememberFactTool().execute(

@@ -16,9 +16,16 @@ from app.agent.evaluation.query_eval import (
     score_query_answer,
     score_query_feedback,
 )
-from app.agent.evaluation.query_experiment_cli import DEMO_ANSWER_CASES, DEMO_FEEDBACK_CASES
 from app.agent.evaluation.query_weather_replay import replay_query_feedback
 from app.agent.evaluation.store import EvaluationStore
+from tests.agent.evaluation.query_case_fixtures import (
+    ANSWER_CASES as DEMO_ANSWER_CASES,
+    FEEDBACK_CASES as DEMO_FEEDBACK_CASES,
+    NORMAL_CITY,
+    PARTIAL_MISSING_CITY,
+    PARTIAL_PRESENT_CITY,
+    ZERO_CITY,
+)
 
 PROJECT, OWNER = "query-eval", "query-eval-owner"
 BACKEND_ROOT = Path(__file__).resolve().parents[3]
@@ -55,9 +62,9 @@ async def test_partial_gap_is_visible_in_model_message():
     partial = DEMO_FEEDBACK_CASES[4]
     gap_output = await replay_query_feedback(partial, variant="gap_communicated")
     message = gap_output["feedback"]
-    assert isinstance(message, str) and "coverage" in message and "镇江市" in message
+    assert isinstance(message, str) and "coverage" in message and PARTIAL_MISSING_CITY.city in message
     raw = gap_output["feedback_raw"]
-    assert raw["coverage"]["missing_cities"] == ["镇江市"]
+    assert raw["coverage"]["missing_cities"] == [PARTIAL_MISSING_CITY.city]
     score = score_query_feedback(
         build_query_feedback_dataset("消息可见", [partial])["cases"][0], message)
     assert score.metrics["correct"] == 1.0, score.details
@@ -126,7 +133,7 @@ async def test_overbudget_projection_loses_coverage_and_scoring_follows(monkeypa
     partial = DEMO_FEEDBACK_CASES[4]
     output = await replay_query_feedback(partial, variant="gap_communicated")
     # 原始结果保留 coverage；实际投影（压缩形式）丢失 coverage 且带截断标记。
-    assert output["feedback_raw"]["coverage"]["missing_cities"] == ["镇江市"]
+    assert output["feedback_raw"]["coverage"]["missing_cities"] == [PARTIAL_MISSING_CITY.city]
     projected = json.loads(output["feedback"])
     assert "coverage" not in projected and "data_complete" not in projected
     assert projected.get("tool_result_truncated") is True
@@ -145,9 +152,9 @@ def test_replay_does_not_inject_fcntl_stub():
         "stub.flock = lambda *a, **k: None",
         "sys.modules['fcntl'] = stub",
         "from app.agent.evaluation.query_weather_replay import build_replay_tool",
-        "from app.agent.evaluation.query_experiment_cli import DEMO_FEEDBACK_CASES",
+        "from tests.agent.evaluation.query_case_fixtures import FEEDBACK_CASES",
         "before = sys.modules.get('fcntl')",
-        "build_replay_tool(DEMO_FEEDBACK_CASES[1], variant='legacy')",
+        "build_replay_tool(FEEDBACK_CASES[1], variant='legacy')",
         "assert sys.modules.get('fcntl') is before, 'replay must not touch fcntl'",
         "print('no-injection-ok')",
     ])
@@ -171,7 +178,7 @@ def test_feedback_dataset_contract():
     assert dataset["stage"] == STAGE_FEEDBACK
     assert len(dataset["cases"]) == 6
     by_kind = {case["expected"]["kind"]: case for case in dataset["cases"]}
-    assert by_kind["partial"]["frozen_source_row_count"] == 2  # 泰州 2 行 + 镇江 0 行
+    assert by_kind["partial"]["frozen_source_row_count"] == 2  # 有数据城 2 行 + 缺数据城 0 行
     assert by_kind["source_failed"]["frozen_source_row_count"] == 0  # 失败源不计行数
     assert by_kind["statistical_zero"]["frozen_source_row_count"] == 3  # 完整非空序列
     assert by_kind["statistical_zero"]["expected"]["statistic"] == {
@@ -182,7 +189,7 @@ def test_feedback_dataset_contract():
 
 def test_case_id_distinguishes_frozen_responses():
     """同参数不同数据源响应是不同案例；完全重复显式报错（不静默去重）。"""
-    base = DEMO_FEEDBACK_CASES[1]  # 盐城合法零行
+    base = DEMO_FEEDBACK_CASES[1]  # 合法零行案例
     different_rows = dict(base, frozen_sources=[dict(base["frozen_sources"][0], rows=[
         {"time": "2025-11-01T08:00:00+08:00", "temperature_2m": 12.0,
          "relative_humidity_2m": 55.0, "data_source": "era5_reanalysis"}])])
@@ -266,40 +273,40 @@ def test_feedback_scorer_negative_table():
     rows = [
         # 部分返回冒充完整（生产 legacy 缺陷形态）：缺 coverage 且 data_complete=True。
         (cases["partial"], {"status": "partial", "success": True, "record_count": 2,
-                            "data": [_row("泰州市", "2025-11-01T08:00:00+08:00", 16.0)],
+                            "data": [_row(PARTIAL_PRESENT_CITY.city, "2025-11-01T08:00:00+08:00", 16.0)],
                             "data_complete": True},
          {"missing_scope_communicated", "partial_not_claimed_complete",
           "data_rows_match_source", "data_content_match_source"}),
         # 行数相同但数值被改（999）：不能只对比行数。
         (cases["normal"], {"status": "success", "success": True, "record_count": 3,
                            "data": [
-                               _row("南京市", "2025-11-01T08:00:00+08:00", 999.0),
-                               _row("南京市", "2025-11-01T09:00:00+08:00", 19.2),
-                               _row("南京市", "2025-11-01T10:00:00+08:00", 20.1)],
+                               _row(NORMAL_CITY.city, "2025-11-01T08:00:00+08:00", 999.0),
+                               _row(NORMAL_CITY.city, "2025-11-01T09:00:00+08:00", 19.2),
+                               _row(NORMAL_CITY.city, "2025-11-01T10:00:00+08:00", 20.1)],
                            "data_complete": True},
          {"data_content_match_source"}),
         # 行数相同但城市错（南京的行挂到扬州）。
         (cases["normal"], {"status": "success", "success": True, "record_count": 3,
                            "data": [
-                               _row("扬州市", "2025-11-01T08:00:00+08:00", 18.5),
-                               _row("南京市", "2025-11-01T09:00:00+08:00", 19.2),
-                               _row("南京市", "2025-11-01T10:00:00+08:00", 20.1)],
+                               _row(ZERO_CITY.city, "2025-11-01T08:00:00+08:00", 18.5),
+                               _row(NORMAL_CITY.city, "2025-11-01T09:00:00+08:00", 19.2),
+                               _row(NORMAL_CITY.city, "2025-11-01T10:00:00+08:00", 20.1)],
                            "data_complete": True},
          {"data_content_match_source"}),
         # 行数相同时刻错（整体 +1 小时）。
         (cases["normal"], {"status": "success", "success": True, "record_count": 3,
                            "data": [
-                               _row("南京市", "2025-11-01T09:00:00+08:00", 18.5),
-                               _row("南京市", "2025-11-01T10:00:00+08:00", 19.2),
-                               _row("南京市", "2025-11-01T11:00:00+08:00", 20.1)],
+                               _row(NORMAL_CITY.city, "2025-11-01T09:00:00+08:00", 18.5),
+                               _row(NORMAL_CITY.city, "2025-11-01T10:00:00+08:00", 19.2),
+                               _row(NORMAL_CITY.city, "2025-11-01T11:00:00+08:00", 20.1)],
                            "data_complete": True},
          {"data_content_match_source"}),
         # 数值正确但单位声明错（temperature_2m 应为 degC）。
         (cases["normal"], {"status": "success", "success": True, "record_count": 3,
                            "data": [
-                               _row("南京市", "2025-11-01T08:00:00+08:00", 18.5, units={"temperature_2m": "F", "relative_humidity_2m": "%"}),
-                               _row("南京市", "2025-11-01T09:00:00+08:00", 19.2, units={"temperature_2m": "F", "relative_humidity_2m": "%"}),
-                               _row("南京市", "2025-11-01T10:00:00+08:00", 20.1, units={"temperature_2m": "F", "relative_humidity_2m": "%"})],
+                               _row(NORMAL_CITY.city, "2025-11-01T08:00:00+08:00", 18.5, units={"temperature_2m": "F", "relative_humidity_2m": "%"}),
+                               _row(NORMAL_CITY.city, "2025-11-01T09:00:00+08:00", 19.2, units={"temperature_2m": "F", "relative_humidity_2m": "%"}),
+                               _row(NORMAL_CITY.city, "2025-11-01T10:00:00+08:00", 20.1, units={"temperature_2m": "F", "relative_humidity_2m": "%"})],
                            "data_complete": True},
          {"data_content_match_source"}),
         # 失败冒充零行。
@@ -328,9 +335,9 @@ def test_statistic_zero_requires_independent_derivation():
     """统计零值口径：独立推导匹配预期、零行/失败源/缺规格都不得支撑该结论。"""
     exceed = _built_feedback_cases()["statistical_zero"]
     passing_feedback = {"status": "success", "success": True, "record_count": 3,
-                        "data": [_row("扬州市", "2025-11-01T08:00:00+08:00", 18.5, 60.0),
-                                 _row("扬州市", "2025-11-01T09:00:00+08:00", 19.2, 58.0),
-                                 _row("扬州市", "2025-11-01T10:00:00+08:00", 20.1, 55.0)],
+                        "data": [_row(ZERO_CITY.city, "2025-11-01T08:00:00+08:00", 18.5, 60.0),
+                                 _row(ZERO_CITY.city, "2025-11-01T09:00:00+08:00", 19.2, 58.0),
+                                 _row(ZERO_CITY.city, "2025-11-01T10:00:00+08:00", 20.1, 55.0)],
                         "data_complete": True}
     kept = score_query_feedback(exceed, passing_feedback)
     assert kept.metrics["correct"] == 1.0, kept.details
@@ -349,18 +356,18 @@ def test_statistic_zero_requires_independent_derivation():
     contradicted = variant_case(
         {"frozen_sources": [dict(base["frozen_sources"][0], rows=rows)]}, "矛盾序列")
     feedback = {**passing_feedback,
-                "data": [_row("扬州市", "2025-11-01T08:00:00+08:00", 31.0, 60.0),
-                         _row("扬州市", "2025-11-01T09:00:00+08:00", 19.2, 58.0),
-                         _row("扬州市", "2025-11-01T10:00:00+08:00", 20.1, 55.0)]}
+                "data": [_row(ZERO_CITY.city, "2025-11-01T08:00:00+08:00", 31.0, 60.0),
+                         _row(ZERO_CITY.city, "2025-11-01T09:00:00+08:00", 19.2, 58.0),
+                         _row(ZERO_CITY.city, "2025-11-01T10:00:00+08:00", 20.1, 55.0)]}
     score = score_query_feedback(contradicted, feedback)
     assert score.metrics["correct"] == 0.0
     assert "check_failed:statistic_zero_supported" in score.details["reason"]
 
     # 反馈改值（内容核对兜底）：序列仍支撑 0，但可见数据被改成 35℃。
     tampered = {**passing_feedback,
-                "data": [_row("扬州市", "2025-11-01T08:00:00+08:00", 35.0, 60.0),
-                         _row("扬州市", "2025-11-01T09:00:00+08:00", 19.2, 58.0),
-                         _row("扬州市", "2025-11-01T10:00:00+08:00", 20.1, 55.0)]}
+                "data": [_row(ZERO_CITY.city, "2025-11-01T08:00:00+08:00", 35.0, 60.0),
+                         _row(ZERO_CITY.city, "2025-11-01T09:00:00+08:00", 19.2, 58.0),
+                         _row(ZERO_CITY.city, "2025-11-01T10:00:00+08:00", 20.1, 55.0)]}
     score = score_query_feedback(exceed, tampered)
     assert score.metrics["correct"] == 0.0
     assert "check_failed:data_content_match_source" in score.details["reason"]
@@ -403,34 +410,38 @@ def test_statistic_zero_answer_counterexamples():
     """fixes-4 两个反例：多城缺目标不得跨城补齐；完整序列实算与冻结预期冲突单列原因判错。"""
     from app.agent.evaluation.query_eval import _statistic_series_defects
 
-    base = DEMO_ANSWER_CASES[3]  # 扬州超阈统计（完整 08/09/10，均未超 30℃）
+    base = DEMO_ANSWER_CASES[3]  # 超阈统计（完整 08/09/10，均未超 30℃）
     # 完整零次基线：原例回答 0 得 1 分。
     original = build_query_answer_dataset("原例", [base])["cases"][0]
     kept = score_query_answer(original, base["answer_variants"]["legacy"])
     assert kept.metrics["correct"] == 1.0, kept.details
 
     source_window = base["frozen_sources"][0]
-    # 反例一：多城（南京仅 08、扬州仅 09/10，同窗）→ 按目标核对完整性，禁止跨城补齐。
+    # 反例一：多城（第一城仅 08、第二城仅 09/10，同窗）→ 按目标核对完整性，禁止跨城补齐。
     two_city = dict(base)
-    two_city["question"] = "统计南京市、扬州市 2025-11-01 08–10 时 30℃ 以上小时数"
-    two_city["params"] = {"data_type": "era5", "cities": ["南京市", "扬州市"],
+    first_city, second_city = NORMAL_CITY, ZERO_CITY
+    two_city["question"] = (f"统计{first_city.city}、{second_city.city} "
+                            "2025-11-01 08–10 时 30℃ 以上小时数")
+    two_city["params"] = {"data_type": "era5", "cities": [first_city.city, second_city.city],
                           "start_time": base["params"]["start_time"],
                           "end_time": base["params"]["end_time"]}
     two_city["frozen_sources"] = [
-        {"data_type": "era5", "city": "南京市", "lat": 32.0603, "lon": 118.7969,
+        {"data_type": "era5", "city": first_city.city,
+         "lat": first_city.era5_point["lat"], "lon": first_city.era5_point["lon"],
          "start_time": source_window["start_time"], "end_time": source_window["end_time"],
          "rows": [dict(source_window["rows"][0])], "data_source": "era5_reanalysis"},
-        {"data_type": "era5", "city": "扬州市", "lat": 32.3936, "lon": 119.4127,
+        {"data_type": "era5", "city": second_city.city,
+         "lat": second_city.era5_point["lat"], "lon": second_city.era5_point["lon"],
          "start_time": source_window["start_time"], "end_time": source_window["end_time"],
          "rows": [dict(row) for row in source_window["rows"][1:]],
          "data_source": "era5_reanalysis"},
     ]
     built = build_query_answer_dataset("多城反例", [two_city])["cases"][0]
     defects, evidence = _statistic_series_defects(built)
-    assert evidence["targets"] == ["南京市", "扬州市"]
-    assert any(defect["kind"] == "missing_hours" and defect["city"] == "南京市"
+    assert evidence["targets"] == [first_city.city, second_city.city]
+    assert any(defect["kind"] == "missing_hours" and defect["city"] == first_city.city
                and defect["missing_count"] == 2 for defect in defects)
-    assert any(defect["kind"] == "missing_hours" and defect["city"] == "扬州市"
+    assert any(defect["kind"] == "missing_hours" and defect["city"] == second_city.city
                and defect["missing_count"] == 1 for defect in defects)
     score = score_query_answer(built, base["answer_variants"]["legacy"])
     assert score.metrics["correct"] == 0.0
@@ -483,7 +494,7 @@ def test_feedback_scorer_non_structured_and_zero_rows_evidence():
 
 
 def test_answer_scorer_table():
-    """回答按变体独立评分：legacy 含部分缺口未引用/失败冒充零行，gap 修复；盐城退化。"""
+    """回答按变体独立评分：legacy 含部分缺口未引用/失败冒充零行，gap 修复；合法零行退化。"""
 
     def by_kind(kind):
         return next(case for case in DEMO_ANSWER_CASES
