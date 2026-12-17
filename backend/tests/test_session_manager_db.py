@@ -56,7 +56,6 @@ class FakeSessionRepository:
             "metadata": {"mode": "assistant"},
             "error": None,
             "current_step": None,
-            "current_expert": None,
             "conversation_history": self.full_messages[:] if include_messages else [],
         }
 

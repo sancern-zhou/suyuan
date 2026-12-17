@@ -39,7 +39,6 @@ class Session(BaseModel):
 
     # 当前执行状态
     current_step: Optional[str] = Field(default=None, description="当前执行步骤")
-    current_expert: Optional[str] = Field(default=None, description="当前执行的专家")
 
 
     # 子Agent专用字段

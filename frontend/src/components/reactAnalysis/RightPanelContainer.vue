@@ -200,10 +200,6 @@ const props = defineProps({
     type: String,
     default: ''
   },
-  expertResults: {
-    type: Object,
-    default: null
-  },
   knowledgeSources: {
     type: Array,
     default: () => []
