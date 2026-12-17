@@ -918,8 +918,6 @@ def _check_workbench_request(request, user, bindings):
     binding = bindings.get(request.mode)
     if binding is None:
         return
-    if not user.is_admin:
-        raise HTTPException(status_code=403, detail="workbench_admin_only")
     item = request.work_item
     if not item or item.workbench_id != binding.workbench_id or item.kind != binding.kind:
         raise HTTPException(status_code=400, detail="workbench_item_mismatch")
