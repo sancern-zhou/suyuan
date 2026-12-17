@@ -272,6 +272,21 @@ export function loadProjectBuildConfig({ projectId, repoRoot }) {
   if (agentModes.length > 0 && !agentModes.includes(defaultAgentMode)) {
     throw new Error('frontend.default_agent_mode must be declared in frontend.agent_modes')
   }
+  const defaultAssistantEntry = manifest.frontend?.default_assistant_entry ?? 'general'
+  if (typeof defaultAssistantEntry !== 'string' || !IDENTIFIER.test(defaultAssistantEntry)) {
+    throw new Error('frontend.default_assistant_entry must be an identifier')
+  }
+  if (defaultAssistantEntry !== 'general') {
+    const declaredEntries = manifest.backend?.plugins?.entries
+    const entryDeclared = Array.isArray(declaredEntries)
+      && declaredEntries.some(entry => entry?.id === defaultAssistantEntry)
+    if (!entryDeclared) {
+      throw new Error('frontend.default_assistant_entry must be declared in backend.plugins.entries')
+    }
+    if (agentModes.length > 0 && !agentModes.includes('assistant')) {
+      throw new Error('frontend.default_assistant_entry requires assistant in frontend.agent_modes')
+    }
+  }
   const agentPlatformLayout = manifest.frontend?.agent_platform_layout ?? 'scenes'
   if (!AGENT_PLATFORM_LAYOUTS.has(agentPlatformLayout)) {
     throw new Error(`unknown agent platform layout: ${agentPlatformLayout}`)
@@ -331,6 +346,7 @@ export function loadProjectBuildConfig({ projectId, repoRoot }) {
       features: manifest.frontend?.features ?? {},
       agentModes,
       defaultAgentMode,
+      defaultAssistantEntry,
       // 工作台专用模式（backend.admin_workbench_modes 的键）：前端据此区分
       // “工作台会话必须带目标快照”与普通助手兼容路径，不硬编码项目名称。
       workbenchModes: Object.keys(manifest.backend?.admin_workbench_modes || {}),

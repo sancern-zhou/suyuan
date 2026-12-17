@@ -6,7 +6,7 @@ from app.tools import is_project_tool_enabled, logger
 
 
 def register_regional_queries(registry, context):
-    # 江西项目专属噪声数据查询工具
+    # 江西项目专属噪声数据查询工具（共享注册器的 regional_queries 入口）
     if is_project_tool_enabled(
         context,
         "jiangxi-noise",
@@ -24,6 +24,8 @@ def register_regional_queries(registry, context):
                 error=str(e),
             )
 
+
+def register_jiangxi_queries(registry, context):
     # 江西项目专属：噪声统计评价考核 / 趋势对比 / 噪声源与事件 / 运行状态 / 站点目录
     jiangxi_extra_tools = (
         (
@@ -103,4 +105,8 @@ def register_regional_queries(registry, context):
                 )
 
 
-REGISTRARS = {"regional_queries": register_regional_queries}
+# 分别挂接共享注册器中的地域查询和通用查询阶段，避免重复注册基础数据工具。
+REGISTRARS = {
+    "regional_queries": register_regional_queries,
+    "queries": register_jiangxi_queries,
+}

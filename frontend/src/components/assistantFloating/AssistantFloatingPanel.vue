@@ -8,6 +8,9 @@
         <button type="button" title="收起（Esc）" aria-label="收起助手" @click="close"><ChevronDown :size="19" /></button>
       </div>
     </header>
+    <div class="floating-entry-row">
+      <AssistantEntrySwitch />
+    </div>
     <div v-if="error" class="floating-error" role="alert">{{ error }}<button type="button" @click="error = ''">知道了</button></div>
     <div v-if="state.backgroundDelegation" class="delegation-banner" :class="state.backgroundDelegation.phase">
       {{ state.backgroundDelegation.phase === 'completed' ? '后台任务已完成' : '后台任务运行中，可直接追问进展' }}
@@ -66,6 +69,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { ChevronDown, Maximize2, Plus } from 'lucide-vue-next'
 import ReActMessageList from '@/components/ReActMessageList.vue'
+import AssistantEntrySwitch from '@/components/AssistantEntrySwitch.vue'
 import InputBox from '@/components/InputBox.vue'
 import AgentInteractionDialog from '@/components/reactAnalysis/dialogs/AgentInteractionDialog.vue'
 import { projectConfig } from '@/config/projectConfig.js'
@@ -150,7 +154,11 @@ async function resolveInteraction(resolution) {
 .assistant-floating-panel :deep(.action-group) { padding: 2px; }
 .assistant-floating-panel :deep(.pending-steering-indicator) { position: absolute; top: -22px; left: 10px; padding: 0; }
 .assistant-floating-panel :deep(.input-box), .assistant-floating-panel :deep(.input-area) { flex-shrink: 0; }
-.floating-error { padding: 6px 14px; background: #fff0f0; color: #b73838; font-size: 12px; display: flex; justify-content: space-between; gap: 8px; } .floating-error button { border: 0; color: inherit; background: transparent; cursor: pointer; } .read-only-notice { font-size: 12px; padding: 6px 14px; color: #78612c; background: #fff9e7; }
+	.floating-entry-row { display: flex; justify-content: center; padding: 5px 8px 0; flex-shrink: 0; }
+	.floating-entry-row :deep(.assistant-entry-switch) { margin: 0; max-width: 100%; overflow-x: auto; }
+	.floating-entry-row :deep(.entry-pill) { padding: 4px 9px; font-size: 11px; line-height: 17px; }
+	.floating-error { padding: 6px 14px; background: #fff0f0; color: #b73838; font-size: 12px; display: flex; justify-content: space-between; gap: 8px; } .floating-error button { border: 0; color: inherit; background: transparent; cursor: pointer; } .read-only-notice { font-size: 12px; padding: 6px 14px; color: #78612c; background: #fff9e7; }
+
 .items-backdrop { position: absolute; inset: 0; z-index: 6; background: rgba(13, 34, 54, .24); display: flex; justify-content: flex-end; }
 .items-drawer { position: absolute !important; top: 0; right: 0; bottom: 0; left: auto; width: min(400px, 92%) !important; border: 0 !important; border-left: 1px solid var(--border-color, #dce1e7) !important; border-radius: 0 !important; box-shadow: -14px 0 34px rgba(13, 34, 54, .16) !important; }
 .items-drawer-enter-active, .items-drawer-leave-active { transition: opacity .2s ease; } .items-drawer-enter-active :deep(.assistant-panel), .items-drawer-leave-active :deep(.assistant-panel) { transition: transform .22s ease; } .items-drawer-enter-from, .items-drawer-leave-to { opacity: 0; } .items-drawer-enter-from :deep(.assistant-panel), .items-drawer-leave-to :deep(.assistant-panel) { transform: translateX(24px); }

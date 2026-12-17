@@ -1,5 +1,6 @@
 import { reactive } from 'vue'
 import { getPlugins, setAssistantEntry } from '../api/pluginManagement.js'
+import { projectConfig, resolveDefaultAssistantEntry } from '../config/projectConfig.js'
 
 // Web 助手入口预设（能力组合）。入口只决定默认启用哪些插件和一小段场景说明，
 // 不是新的 Agent 模式，也不是权限边界；切换从下一轮对话生效，与插件开关同规则。
@@ -11,6 +12,11 @@ export const assistantEntryStore = reactive({
 })
 
 let pending = null
+
+/** 项目默认助手入口；未配置或入口清单中已不存在时回退内置 general。 */
+export function resolveDefaultAssistantEntryId(entries = assistantEntryStore.entries) {
+  return resolveDefaultAssistantEntry(projectConfig, entries)
+}
 
 /** 读取入口与当前选择；插件接口同时承载入口清单，避免再开一条配置通道。 */
 export async function loadAssistantEntries(force = false) {
@@ -46,17 +52,23 @@ export async function chooseAssistantEntry(entryId) {
 }
 
 /**
- * 重置回内置综合入口：登录落地 / 新建对话时调用，保证每次进来都从综合开始。
- * 服务端偏好一并重置（下一轮按综合入口组装）；失败不阻塞页面，仅记录告警，
- * 后端在偏好缺失时同样按综合入口兜底。
+ * 重置到项目默认助手入口：登录落地 / 新建对话时调用；未配置项目默认入口时
+ * 回退内建 general。服务端偏好一并重置（下一轮按该入口组装）；失败不阻塞页面，
+ * 仅记录告警，后端在偏好缺失时同样按默认入口兜底。
  */
-export async function resetAssistantEntryToGeneral() {
-  assistantEntryStore.currentEntry = 'general'
+export async function resetAssistantEntryToDefault() {
+  const entryId = resolveDefaultAssistantEntryId()
+  assistantEntryStore.currentEntry = entryId
   try {
-    await setAssistantEntry('general')
+    await setAssistantEntry(entryId)
     assistantEntryStore.loaded = true
   } catch (error) {
-    console.warn('[assistantEntry] 重置综合入口失败，本轮按本地综合入口组装:', error)
+    console.warn('[assistantEntry] 重置默认入口失败，本轮按本地入口组装:', error)
   }
   return assistantEntryStore
+}
+
+/** 旧调用名兼容；实际按项目默认助手入口重置（无配置时即 general）。 */
+export async function resetAssistantEntryToGeneral() {
+  return resetAssistantEntryToDefault()
 }

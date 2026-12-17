@@ -176,7 +176,12 @@ import { PANEL_SIZES } from '@/utils/constants'
 import { confirmResourcePreviewLeave } from '@/services/resourcePreviewLeaveGuard.js'
 import { AGENT_MODE_IDS } from '@/config/agentModes.js'
 import { projectConfig, resolveProjectDefaultAgentMode } from '@/config/projectConfig.js'
-import { assistantEntryStore, loadAssistantEntries, resetAssistantEntryToGeneral } from '@/stores/assistantEntryStore.js'
+import {
+  assistantEntryStore,
+  loadAssistantEntries,
+  resetAssistantEntryToGeneral,
+  resolveDefaultAssistantEntryId
+} from '@/stores/assistantEntryStore.js'
 import {
   getRunningAgentSessionId,
   isAgentModeRunning,
@@ -357,7 +362,7 @@ const applyAssistantLanding = () => {
   if (store.currentMode !== defaultAgentMode) {
     store.switchMode(defaultAgentMode)
   }
-  if (assistantEntryStore.currentEntry !== 'general') {
+  if (assistantEntryStore.currentEntry !== resolveDefaultAssistantEntryId()) {
     resetAssistantEntryToGeneral()
   }
 }
@@ -713,8 +718,8 @@ const handleSidebarAction = async (actionId) => {
       console.log('[ReactAnalysisView] Restarting session')
       if (newTaskMode !== store.currentMode) store.switchMode(newTaskMode)
       store.restart()
-      // 新建对话回到助手模式与综合入口，与登录落地同规则
-      if (assistantEntryStore.currentEntry !== 'general') resetAssistantEntryToGeneral()
+      // 新建对话回到助手模式与项目默认入口，与登录落地同规则
+      if (assistantEntryStore.currentEntry !== resolveDefaultAssistantEntryId()) resetAssistantEntryToGeneral()
       mainLayoutRef.value?.clearComposerDraft?.()
       hideManagementPanel()
       resetPanelState()
@@ -733,8 +738,8 @@ const handleSidebarAction = async (actionId) => {
       }
       if (store.currentMode !== 'assistant') store.switchMode('assistant')
       store.restart()
-      // 新任务从综合入口开始，与登录落地同规则
-      if (assistantEntryStore.currentEntry !== 'general') resetAssistantEntryToGeneral()
+      // 新任务从项目默认助手入口开始（江西为「江西综合助手」），与登录落地同规则
+      if (assistantEntryStore.currentEntry !== resolveDefaultAssistantEntryId()) resetAssistantEntryToGeneral()
       // 首屏居中入口胶囊按入口清单渲染：从别的模式切进助手不会重挂载消息区，
       // 这里补一次拉取（store 内已有缓存与并发去重，已加载过不会重复请求）。
       if (!assistantEntryStore.entries.length) void loadAssistantEntries()

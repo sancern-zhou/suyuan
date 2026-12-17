@@ -54,3 +54,39 @@ def test_compute_is_only_owner_of_read_data():
             if "read_data" in plugin["tools"].get(group, []):
                 owners.append((plugin["id"], group))
     assert owners == [("compute", "deferred")]
+
+
+def test_read_data_only_on_data_oriented_mode_whitelists(monkeypatch):
+    from app.agent.prompts.tool_registry import get_tools_by_mode
+    from config.settings import settings
+
+    monkeypatch.setattr(settings, "project_id", "default")
+    expected = {
+        "office",
+        "ppt",
+        "expert",
+        "expert_meteorology",
+        "expert_analysis",
+        "query",
+        "query_monitoring",
+        "query_forecast",
+        "query_monitoring_station",
+        "query_monitoring_city",
+        "report",
+        "ops",
+    }
+    excluded = {
+        "knowledge",
+        "board",
+        "graph",
+        "enforcement_exam",
+        "memory_consolidator",
+        "deliberation_meteorology",
+        "deliberation_monitoring",
+        "deliberation_chemistry",
+        "deliberation_reviewer",
+    }
+    for mode in expected:
+        assert "read_data" in get_tools_by_mode(mode), mode
+    for mode in excluded:
+        assert "read_data" not in get_tools_by_mode(mode), mode

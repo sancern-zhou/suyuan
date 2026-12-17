@@ -36,12 +36,17 @@ def test_jiangxi_project_enables_fetchers_with_explicit_allowlist():
 
     assert context.manifest.frontend.brand_name == "江西省噪声智能分析平台"
     assert context.manifest.frontend.agent_modes == [
+        "assistant",
         "query",
         "knowledge",
         "expert",
         "report",
     ]
-    assert context.manifest.frontend.default_agent_mode == "query"
+    assert context.manifest.frontend.default_agent_mode == "assistant"
+    assert context.manifest.frontend.default_assistant_entry == "noise_general"
+    assert context.manifest.frontend.features["assistant_floating"] is True
+    assert context.manifest.backend.plugins is not None
+    assert context.manifest.backend.plugins.host_modes == ["assistant"]
     assert (
         context.manifest.frontend.agent_mode_overrides["query"]["name"]
         == "智能问数生图智能体"
@@ -106,6 +111,17 @@ def test_jiangxi_project_enables_fetchers_with_explicit_allowlist():
     ]
     for mode in ("query", "expert", "chart"):
         assert "get_jiangxi_noise_data" in context.manifest.backend.agent_mode_tools[mode]
+    assert "read_data" not in context.manifest.backend.agent_mode_tools["knowledge"]
+    for mode in (
+        "expert",
+        "query",
+        "report",
+        "chart",
+        "noise_query_monitoring",
+        "noise_query_evaluation",
+        "noise_expert_analysis",
+    ):
+        assert "read_data" in context.manifest.backend.agent_mode_tools[mode], mode
     # 2026-11-17 report 收敛为整合者：业务取数下沉到问数子节点，父模式不再持有
     # 噪声取数工具，只保留核算、图表、报告包与 DAG 委派
     assert "run_agent_workflow" in context.manifest.backend.agent_mode_tools["report"]

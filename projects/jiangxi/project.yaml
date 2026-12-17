@@ -13,7 +13,9 @@ frontend:
     era5HistoricalBackfill: false
     hide_sidebar_brand: true  # 侧边栏不显示品牌名（标题仍保留）
     sharedKnowledgeBase: false  # 未部署中心共享 Qdrant，下线共享知识库入口
+    assistant_floating: true  # 江西统一助手入口启用浮球/浮窗
   agent_modes:
+    - assistant
     - query
     # 2026-11-19 知识问答由借用 assistant 模式 ID 改为独立 knowledge 模式
     # （对标江苏）：assistant 是前端硬编码的通用助手（事项与建议面板、个人
@@ -23,7 +25,10 @@ frontend:
     - knowledge
     - expert
     - report
-  default_agent_mode: query
+  default_agent_mode: assistant
+  default_assistant_entry: noise_general
+  sidebar_agent_modes:
+    - assistant
   agent_mode_overrides:
     knowledge:
       name: 声环境知识问答智能体
@@ -89,6 +94,70 @@ backend:
   report_final_review_prompt_file: projects/jiangxi/prompts/report_final_review.md
   # 项目私有技能目录（周报/月报等江西专属业务技能），与共享 skills 目录叠加检索
   skills_dir: projects/jiangxi/skills
+  plugins:
+    host_modes:
+      - assistant
+    enabled:
+      - jiangxi_noise
+      - knowledge_base
+      - compute
+      - charts
+      - report_package
+      - spreadsheet
+      - presentation
+      - word_document
+      - document_parsing
+    disabled:
+      - report_publish
+      - developer_tools
+      - gis_spatial
+      - regional_business_data
+      - platform_ops
+      - social_messaging
+      - knowledge_ingest
+      - enforcement_exam
+    default_enabled:
+      - jiangxi_noise
+      - knowledge_base
+      - compute
+      - charts
+      - report_package
+      - spreadsheet
+      - presentation
+      - word_document
+      - document_parsing
+    entries:
+      - id: noise_general
+        name: 江西综合助手
+        description: 通过同一个助手入口使用江西噪声问数、知识、研判、报告和文档能力
+        plugins: [jiangxi_noise, knowledge_base, compute, charts, report_package, spreadsheet, presentation, word_document, document_parsing]
+        default_enabled: [jiangxi_noise, knowledge_base, compute, charts, report_package, spreadsheet, presentation, word_document, document_parsing]
+        prompt: 你是江西省声环境智能助手。根据用户目标自行判断使用监测数据、授权知识库、分析、图表、报告或文档能力；数据和结论必须基于实际工具与会话证据，不得编造。江西部署禁用外网搜索和浏览器，不得尝试绕过。
+      - id: noise_query
+        name: 噪声问数
+        description: 查询江西噪声数据、统计评价并生成图表
+        plugins: [jiangxi_noise, compute, charts, report_package]
+        default_enabled: [jiangxi_noise, compute, charts]
+        prompt: 面向江西噪声监测数据查询与分析；平台 API 不可用时明确说明，不能编造数据。
+      - id: noise_knowledge
+        name: 声环境知识
+        description: 基于授权知识库回答标准、政策和治理问题
+        plugins: [knowledge_base]
+        default_enabled: [knowledge_base]
+        first_turn_evidence: true
+        prompt: 回答声环境专业问题时先基于已授权知识库检索并给出可追溯出处；当前项目无外网访问能力。
+      - id: noise_expert
+        name: 噪声研判
+        description: 综合监测与业务证据研判噪声问题
+        plugins: [jiangxi_noise, compute, charts, knowledge_base]
+        default_enabled: [jiangxi_noise, compute, charts, knowledge_base]
+        prompt: 面向江西声环境开展证据驱动研判，区分事实、推断与不确定性；不作无依据的责任认定。
+      - id: noise_report
+        name: 噪声报告
+        description: 基于江西噪声证据生成并验收报告包
+        plugins: [jiangxi_noise, compute, charts, report_package, knowledge_base]
+        default_enabled: [jiangxi_noise, compute, charts, report_package, knowledge_base]
+        prompt: 生成江西噪声报告时严格遵循已发布技能、报告程序结构校验和工具返回的证据，不编造指标。
   tools:
     - get_jiangxi_noise_data
     - get_jiangxi_noise_statistics
@@ -139,6 +208,7 @@ backend:
       - execute_echarts_python
       - execute_python
       - read_file
+      - read_data
       - write_file
       - edit_file
       - grep
@@ -161,6 +231,7 @@ backend:
       - publish_session_file
       - grep
       - read_file
+      - read_data
       - write_file
       - edit_file
       - list_directory
@@ -186,6 +257,7 @@ backend:
       - list_session_resources
       - publish_session_file
       - read_file
+      - read_data
       - write_file
       - edit_file
       - execute_python
@@ -200,6 +272,7 @@ backend:
       - list_session_resources
       - publish_session_file
       - read_file
+      - read_data
       - write_file
       - edit_file
       - grep
@@ -215,6 +288,7 @@ backend:
       - list_session_resources
       - publish_session_file
       - read_file
+      - read_data
       - write_file
       - execute_python
       - get_jiangxi_noise_data
@@ -231,6 +305,7 @@ backend:
       - list_session_resources
       - publish_session_file
       - read_file
+      - read_data
       - write_file
       - execute_python
       - get_jiangxi_noise_events
@@ -248,6 +323,7 @@ backend:
       - list_session_resources
       - publish_session_file
       - read_file
+      - read_data
       - write_file
       - execute_python
       - get_jiangxi_noise_data

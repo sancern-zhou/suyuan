@@ -1,0 +1,15 @@
+id: report_package
+name: 报告包
+version: 2
+risk: write
+default_enabled: true
+description: 将江西声环境问数与研判结果按项目周报/月报技能整理为会话报告包，不对外发布。
+tools:
+  resident: [create_report_package]
+  deferred: []
+tools_timeout:
+  create_report_package: 600
+requires: [compute, charts]
+skills:
+  - jiangxi_noise_weekly_report
+  - jiangxi_noise_monthly_report

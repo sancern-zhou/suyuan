@@ -110,9 +110,10 @@ python scripts/probe_jiangxi_noise_apis.py --env-file .env --timeout 20
 > `app_secret` 为 `NOISE` 的记录，`grant_type=password`，`username`/`password`
 > 使用 SM4-CBC（密钥 `GJwsXX_BzW=gJWJW`，PKCS7）加密后 Base64 提交。
 
-判定口径：`200`/`400`/`500` 视为已发版；平台用 `403 + msg` 承载业务校验失败
+判定口径：`200`/`400`/`500` 视为路由已发版；平台用 `403 + msg` 承载业务校验失败
 （如"请选择统计期次"、"流程设计不存在"）也算已发版；无业务消息的 `401/403`
-才是真正的认证问题；`404` 为未发版（退出码 1）。
+才是真正的认证问题。详情接口使用分页结果中的真实记录 ID；`404` 需结合路径与资源 ID 复核，
+不能仅凭状态码判定接口未发版。没有可用记录 ID 的详情接口会跳过，不计为未发版。
 
 2026-11-18 生产实测：57 项中 49 项已发版，8 项未发版——
 `exceed_statistics`、`overlimit_analysis`、`area_average_report`、`district_report`、

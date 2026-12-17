@@ -24,6 +24,7 @@ test('default project enables core and legacy', () => {
     features: {},
     agentModes: ['assistant', 'ppt', 'expert', 'query', 'report', 'board', 'ops'],
     defaultAgentMode: 'assistant',
+    defaultAssistantEntry: 'general',
     workbenchModes: [],
     steerableFollowupModes: [],
     agentModeOverrides: {},
@@ -41,8 +42,11 @@ test('jiangxi project uses the reduced noise interface', () => {
 
   assert.equal(config.project, 'jiangxi')
   assert.equal(config.frontend.brandName, '江西省噪声智能分析平台')
-  assert.deepEqual(config.frontend.agentModes, ['query', 'knowledge', 'expert', 'report'])
-  assert.equal(config.frontend.defaultAgentMode, 'query')
+  assert.deepEqual(config.frontend.agentModes, ['assistant', 'query', 'knowledge', 'expert', 'report'])
+  assert.equal(config.frontend.defaultAgentMode, 'assistant')
+  assert.equal(config.frontend.defaultAssistantEntry, 'noise_general')
+  assert.equal(config.frontend.features.assistant_floating, true)
+  assert.equal(config.frontend.sidebarAgentModes.includes('assistant'), true)
   assert.equal(config.frontend.agentModeOverrides.query.name, '智能问数生图智能体')
   assert.equal(config.frontend.agentModeOverrides.query.tags.includes('图表生成'), true)
   assert.equal(config.frontend.agentPlatformLayout, 'environment-grid')

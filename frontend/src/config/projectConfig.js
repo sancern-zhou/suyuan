@@ -63,6 +63,7 @@ export function createProjectConfig(value) {
     features,
     agentModeIds,
     defaultAgentMode,
+    defaultAssistantEntry: value.frontend.defaultAssistantEntry || 'general',
     workbenchModes: Object.freeze([...(value.frontend.workbenchModes || [])]),
     steerableFollowupModes: Object.freeze([...(value.frontend.steerableFollowupModes || [])]),
     agentModeOverrides,
@@ -91,6 +92,7 @@ const injected = typeof __SUYUAN_PROJECT_CONFIG__ === 'undefined'
       features: {},
       agentModes: ['assistant', 'ppt', 'expert', 'query', 'knowledge', 'report', 'board', 'ops'],
       defaultAgentMode: 'assistant',
+      defaultAssistantEntry: 'general',
       assistantLanding: false,
         agentModeOverrides: {},
         agentSceneOverrides: {},
@@ -124,4 +126,13 @@ export function isProjectAgentMode(mode, config = projectConfig, validModeIds = 
 
   const projectModeIds = Array.isArray(config?.agentModeIds) ? config.agentModeIds : []
   return projectModeIds.length === 0 || projectModeIds.includes(mode)
+}
+
+export function resolveDefaultAssistantEntry(config = projectConfig, entries = []) {
+  const configured = config?.defaultAssistantEntry || 'general'
+  if (configured === 'general') return 'general'
+  if (Array.isArray(entries) && entries.length > 0 && !entries.some(entry => entry?.id === configured)) {
+    return 'general'
+  }
+  return configured
 }

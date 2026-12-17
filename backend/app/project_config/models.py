@@ -68,6 +68,9 @@ class FrontendManifest(StrictModel):
     features: dict[str, bool] = Field(default_factory=dict)
     agent_modes: list[str] = Field(default_factory=list)
     default_agent_mode: str | None = None
+    # 助手模式新建任务/登录落地时的默认入口预设；仅前端烘焙消费，后端透传。
+    # 未声明或未在项目 entry 中声明时回退内建 general 入口。
+    default_assistant_entry: str | None = None
     # 前端「运行中发送」可按引导投递的场景模式；仅供前端烘焙消费，后端透传。
     # 非共享默认（assistant/office）的模式须同时在 backend.steerable_modes 声明。
     steerable_followup_modes: list[str] = Field(default_factory=list)
@@ -96,6 +99,8 @@ class FrontendManifest(StrictModel):
                 raise ValueError(
                     f"steerable_followup_modes must be declared in agent_modes: {sorted(unknown)}"
                 )
+        if self.default_assistant_entry is not None:
+            validate_identifier(self.default_assistant_entry)
         if self.default_agent_mode is None:
             return self
         validate_identifier(self.default_agent_mode)
@@ -491,6 +496,23 @@ class ProjectManifest(StrictModel):
                 "frontend.steerable_followup_modes must match backend.steerable_modes: "
                 f"{sorted(undeclared)}"
             )
+        default_assistant_entry = self.frontend.default_assistant_entry
+        if default_assistant_entry is not None:
+            if "assistant" not in self.frontend.agent_modes:
+                raise ValueError(
+                    "frontend.default_assistant_entry requires assistant in frontend.agent_modes"
+                )
+            if default_assistant_entry != "general":
+                declared = (
+                    {entry.id for entry in self.backend.plugins.entries}
+                    if self.backend.plugins is not None
+                    else set()
+                )
+                if default_assistant_entry not in declared:
+                    raise ValueError(
+                        "frontend.default_assistant_entry must be declared in backend.plugins.entries: "
+                        f"{default_assistant_entry!r}"
+                    )
         return self
 
 

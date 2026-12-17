@@ -47,6 +47,7 @@ OFFICE_TOOL_NAMES = [
     "list_directory",
     "search_files",
     "read_file",
+    "read_data",
     "write_file",
     "edit_file",
     "grep",
@@ -74,6 +75,7 @@ PPT_TOOL_NAMES = [
     "validate_pptx",
     # 文件读取与代码迭代
     "read_file",
+    "read_data",
     "write_file",
     "edit_file",
     "grep",
@@ -118,6 +120,7 @@ EXPERT_TOOL_NAMES = [
     "execute_python",
     # 文件操作
     "read_file",
+    "read_data",
     "write_file",
     "edit_file",
     "grep",
@@ -132,6 +135,7 @@ EXPERT_METEOROLOGY_TOOL_NAMES = [
     "publish_session_file",
     # 上游产物复用与中间产物落地
     "read_file",
+    "read_data",
     "write_file",
     # 长期记忆维护（MEMORY.md）
     "edit_file",
@@ -157,6 +161,7 @@ EXPERT_ANALYSIS_TOOL_NAMES = [
     "publish_session_file",
     # 上游产物复用与中间产物落地
     "read_file",
+    "read_data",
     "write_file",
     # 长期记忆维护（MEMORY.md）
     "edit_file",
@@ -178,6 +183,7 @@ QUERY_TOOL_NAMES = [
     # === 源码查看工具 ===
     "grep",
     "read_file",
+    "read_data",
     "write_file",
     "edit_file",
     "list_directory",
@@ -219,6 +225,7 @@ QUERY_TOOL_NAMES = [
 QUERY_MONITORING_TOOL_NAMES = [
     "list_session_resources",
     "read_session_resource",
+    "read_data",
     "publish_session_file",
     # 上游产物复用与中间产物落地（read_file 不进问数流程：
     # 质检/合并用 execute_python，读上游结果用 read_session_resource）
@@ -241,6 +248,7 @@ QUERY_MONITORING_TOOL_NAMES = [
 QUERY_FORECAST_TOOL_NAMES = [
     "list_session_resources",
     "read_session_resource",
+    "read_data",
     "publish_session_file",
     # 上游产物复用与中间产物落地（read_file 不进问数流程，同上）
     "write_file",
@@ -264,6 +272,7 @@ QUERY_MONITORING_STATION_TOOL_NAMES = [
     # 乡镇站/中台口径链路（若项目提供站点目录工具，先解析编码，再查询）
     "query_airdata_platform",
     # 可选归一化计算
+    "read_data",
     "execute_python",
 ]
 
@@ -278,6 +287,7 @@ QUERY_MONITORING_CITY_TOOL_NAMES = [
     "airdata_calc_report_summary",
     # 【暂时下线 2026-10-27】query_national_city_air_quality 不对 Agent 暴露
     # 可选归一化计算
+    "read_data",
     "execute_python",
 ]
 # ===== 知识问答模式工具 =====
@@ -306,6 +316,7 @@ REPORT_TOOL_NAMES = [
     "publish_session_file",
     # 读取参考资料、报告草稿与记忆；编辑交付物与记忆，数据查询由 DAG 子节点完成
     "read_file",
+    "read_data",
     "write_file",
     "edit_file",
     "grep",
@@ -340,6 +351,7 @@ OPS_TOOL_NAMES = [
     "list_skills",
     "view_skill",
     "read_file",
+    "read_data",
     # 工单查询
     "ops_audit_fetch_dataset",
     "ops_audit_run_rules",
@@ -385,6 +397,7 @@ GRAPH_TOOL_NAMES = [
 # 个人记忆与其他模式同一套机制（只是按用户隔离）：常驻层 MEMORY.md 用 edit_file
 # 维护；事实层只由后台整合器维护，记忆三件套不进任何交互面。
 ASSISTANT_TOOL_NAMES = [
+    # read_data 由 assistant 的 compute 插件声明（插件工具不得与宿主基础集重叠）。
     "todo_read",
     "todo_write",
     "list_session_resources",
