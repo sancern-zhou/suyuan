@@ -13,3 +13,13 @@ test('chat area and input box share the same white background', async () => {
   assert.doesNotMatch(chatBlock, /background:\s*var\(--bg-hover\)/)
   assert.match(inputBox, /\.input-area\s*\{[\s\S]*?background:\s*var\(--bg-container\)/)
 })
+
+test('final AI reply box has no background fill', async () => {
+  const messages = await read('../ReActMessageList.vue')
+  const start = messages.indexOf('.agent-message.final {')
+  const finalBlock = messages.slice(start, start + 400)
+
+  assert.ok(start >= 0)
+  assert.match(finalBlock, /background:\s*transparent/)
+  assert.doesNotMatch(finalBlock, /background:\s*var\(--bg-hover\)/)
+})
