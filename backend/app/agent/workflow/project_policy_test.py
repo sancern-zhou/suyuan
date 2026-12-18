@@ -55,8 +55,12 @@ def test_hybrid_parent_keeps_shared_children_and_direct_tool_description(monkeyp
     monkeypatch.setattr(project_policy, "active_backend", lambda: backend)
 
     assert delegation_error("assistant", ["internal_data"]) is None
-    assert delegation_error("assistant", ["office"]) is None
     assert delegation_error("assistant", ["query_monitoring_station"]) is None
+    # 2026-12-18 DAG 只编排叶子 Agent：office/ops 等非叶子共享模式在 workflow
+    # 通道拒绝（默认通道即 workflow）；call_sub_agent 直连通道不受限。
+    assert delegation_error("assistant", ["office"])
+    assert delegation_error("assistant", ["ops"])
+    assert delegation_error("assistant", ["office"], channel="sub_agent") is None
     # 未列入共享父边界或项目清单的目标仍然拒收
     assert delegation_error("assistant", ["query"])
     assert delegation_error("assistant", ["manager"])
@@ -93,7 +97,14 @@ def test_hybrid_parent_keeps_shared_children_and_direct_tool_description(monkeyp
     assert scoped_dag["description"].startswith("dag orchestration tool")
     assert f"本部署 assistant 可编排的 DAG 叶节点 target_mode：{', '.join(dag_target['enum'])}" in scoped_dag["description"]
     assert dag_target["description"] == "d"
-    assert set(dag_target["enum"]) == set(direct_target["enum"])
+    # DAG 枚举=项目子模式+共享叶子；office/knowledge/ppt/board/ops 只保留在直连枚举。
+    from app.agent.workflow.delegation import DAG_LEAF_MODES
+
+    assert "internal_data" in dag_target["enum"]
+    assert {"query_monitoring_station", "expert_analysis"} <= set(dag_target["enum"])
+    assert not {"office", "knowledge", "ppt", "board", "ops"} & set(dag_target["enum"])
+    assert set(dag_target["enum"]) - {"internal_data"} <= DAG_LEAF_MODES
+    assert set(direct_target["enum"]) - set(dag_target["enum"]) == {"office", "knowledge", "ppt", "board", "ops"}
 
     # 纯项目父模式行为不变：工具描述整体替换为编排契约
     scoped_manager = project_policy.scope_delegation_schema(deepcopy(direct), "manager")
