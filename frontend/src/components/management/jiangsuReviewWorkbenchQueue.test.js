@@ -434,6 +434,18 @@ test('主工作面用定位命令嵌入现有详情视图，不带列表操作',
   assert.doesNotMatch(workOrder, /feedback-saved/)
 })
 
+test('智能事件工作台面板撑满工作区高度，左右两栏不随内容缩短', () => {
+  // .wb-work 是块级容器，面板需要 height: 100% 才能让两栏与内部滚动区铺满
+  const panel = read('JiangsuSmartEventReviewPanel.vue')
+  const panelBlock = panel.slice(panel.indexOf('.sep-panel {'), panel.indexOf('.sep-panel.is-dragging'))
+  assert.match(panelBlock, /height:\s*100%/)
+  assert.match(panel, /\.sep-panes\s*\{[^}]*flex:\s*1/)
+  assert.match(panel, /\.sep-pane-scroll\s*\{[^}]*overflow-y:\s*auto/)
+  const timeline = read('JiangsuSmartEventTimeline.vue')
+  const timelineBlock = timeline.slice(timeline.indexOf('.sev-timeline {'), timeline.indexOf('.sev-tools'))
+  assert.match(timelineBlock, /flex:\s*1 1 0%/)
+})
+
 test('两个场景都在队列操作列处置，不再有决策栏', () => {
   // 故障工单的通过/不通过、智能事件的派单/归档都在队列操作列
   const workOrder = read('jiangsuFaultWorkOrderReviewWorkbench.js')
