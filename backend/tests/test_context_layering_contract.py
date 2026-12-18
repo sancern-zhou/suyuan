@@ -112,7 +112,7 @@ def test_delegation_and_document_routing_live_in_tool_descriptions():
     assert "都不构成 DAG 理由" in workflow
 
     sub_agent = schemas["call_sub_agent"]["description"]
-    assert "只用于重任务" in sub_agent
+    assert "任务量大、耗时长不是委派理由" in sub_agent
     assert "不要为此委派" in sub_agent
 
 

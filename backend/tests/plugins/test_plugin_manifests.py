@@ -423,11 +423,21 @@ def test_path_layout_matches_the_design():
     ]
 
 
-def test_compute_switch_controls_read_data(monkeypatch):
+def test_compute_switch_keeps_host_owned_read_data_out_of_manifest(monkeypatch):
+    """read_data 自 8f4f842e5 起归宿主模式白名单，插件不得再声明。
+
+    compute.yaml 曾在 deferred 声明 read_data；宿主白名单收编后所有权冲突让
+    整个 compute 被判 invalid_manifest，连带 execute_python/write_file/
+    search_files 与依赖它的 report_package 链路全部下线（2026-12-18 事故）。
+    """
     catalog = _open_all_shared_plugins(monkeypatch)
+    compute = next(plugin for plugin in catalog.plugins if plugin.id == "compute")
+    assert "read_data" not in (*compute.resident, *compute.deferred)
     on = resolve_enabled_plugins(catalog, {"compute": True}).enabled
     off = resolve_enabled_plugins(catalog, {"compute": False}).enabled
-    assert on.plugin_id_for("read_data") == "compute"
-    assert "read_data" in on.deferred_tools
+    # read_data 由宿主白名单提供，不随 compute 开关消失
+    assert on.plugin_id_for("read_data") is None
     assert off.plugin_id_for("read_data") is None
-    assert "read_data" not in off.deferred_tools + off.resident_tools
+    # compute 自身工具不受影响
+    assert "execute_python" in on.resident_tools
+    assert "execute_python" not in off.resident_tools + off.deferred_tools

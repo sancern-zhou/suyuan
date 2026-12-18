@@ -22,6 +22,22 @@ def scope_delegation_schema(schema, parent_mode):
     """Expose only the configured child roles to a project orchestrator."""
     policy = parent_policy(parent_mode)
     if policy is None:
+        # 无项目父策略时枚举仍须与运行时 delegation_error 同集合：有共享父边界
+        # 的父模式（query/expert）只列其精简子集合；其余父模式（ops 等复核用法）
+        # 排除 assistant 专属 office 与项目工作流子模式（运行时同样拒绝）。
+        # 否则照全量枚举提交清单外目标会白跑一轮校验才知道边界。
+        if schema["name"] == "call_sub_agent":
+            from app.agent.workflow.delegation import PARENT_CHILD_MODES
+            from app.agent.workflow.target_mode_contract import target_mode_values
+
+            allowed = PARENT_CHILD_MODES.get(parent_mode)
+            if allowed is not None:
+                enum = [mode for mode in target_mode_values() if mode in allowed]
+            else:
+                excluded = {"office", *child_modes()}
+                enum = [mode for mode in target_mode_values() if mode not in excluded]
+            schema = deepcopy(schema)
+            schema["parameters"]["properties"]["target_mode"]["enum"] = enum
         return schema
     schema = deepcopy(schema)
     properties = schema["parameters"]["properties"]
@@ -29,13 +45,18 @@ def scope_delegation_schema(schema, parent_mode):
         target = properties["target_mode"]
     else:
         target = properties["workflow"]["properties"]["nodes"]["items"]["properties"]["target_mode"]
-    from app.agent.workflow.delegation import PARENT_CHILD_MODES, PRIMARY_ONLY_MODES
+    from app.agent.workflow.delegation import DAG_LEAF_MODES, PARENT_CHILD_MODES, PRIMARY_ONLY_MODES
 
+    is_direct_call = schema["name"] == "call_sub_agent"
     enabled_modes = [mode for mode in policy.child_modes if mode not in PRIMARY_ONLY_MODES]
     shared_children = PARENT_CHILD_MODES.get(parent_mode) or set()
     # 混合父模式（既有共享子模式又有项目子模式，如 assistant）：项目子模式在前，
     # 共享可委派子模式追加在后；纯项目父模式（共享父边界无记录）行为不变。
-    for mode in sorted(shared_children):
+    # DAG 工具只追加共享叶子子模式：office/knowledge/ppt/board/ops 等非叶子共享
+    # 模式不入编排（delegation_error workflow 通道同样拒绝）；call_sub_agent 保持
+    # 共享全量，按既有规则单次委派。
+    shared_for_schema = shared_children if is_direct_call else (shared_children & DAG_LEAF_MODES)
+    for mode in sorted(shared_for_schema):
         if mode not in PRIMARY_ONLY_MODES and mode not in enabled_modes:
             enabled_modes.append(mode)
     if schema["name"] == "call_sub_agent" and parent_mode == "assistant":
@@ -43,7 +64,7 @@ def scope_delegation_schema(schema, parent_mode):
 
         declared = assistant_sub_agent_mode_list()
         if declared is not None:
-            # 单次委派收敛到项目声明的重任务集合（可含项目主模式）；DAG 不受影响。
+            # 单次委派收敛到项目声明的场景集合（可含项目主模式）；DAG 只编排叶子。
             enabled_modes = list(declared)
     target["enum"] = enabled_modes
     from app.agent.workflow.target_mode_contract import TARGET_MODE_CONTRACTS
@@ -64,7 +85,6 @@ def scope_delegation_schema(schema, parent_mode):
         value = spec.get(name) if isinstance(spec, dict) else getattr(spec, name)
         return str(value).strip().rstrip("。")
 
-    is_direct_call = schema["name"] == "call_sub_agent"
     if shared_children and not is_direct_call:
         # 混合父模式（如 assistant）的 DAG 工具只收窄 enum：子模式定位与边界
         # 已在同父模式的 call_sub_agent 承载，双份注入属重复计费。
