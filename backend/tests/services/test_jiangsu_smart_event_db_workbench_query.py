@@ -52,10 +52,13 @@ EVENTS = [
     _event("EV-A", site="甲站", status="待复核", review_id="r-a", updated="2026-12-10T09:55:00",
            impact="有数据影响",
            ai_judgment={"final_response": "EV-A 研判结论"},
-           ai_structured_judgment={"narrative": {
-               "event_alarm": "08–09 时 PM2.5 持续偏低", "event_impact": "小时数据有效性受影响",
-               "event_cause": "疑似采样管路堵塞",
-           }}),
+           ai_structured_judgment={
+               "work_order_content": "现象：PM2.5 持续偏低；影响：小时数据有效性受影响；可能原因：疑似采样管路堵塞。",
+               "narrative": {
+                   "event_alarm": "08–09 时 PM2.5 持续偏低", "event_impact": "小时数据有效性受影响",
+                   "event_cause": "疑似采样管路堵塞",
+               }},
+           ),
     _event("EV-B", site="乙站", status="待归档", review_id="r-b", event_type="站房环境",
            updated="2026-12-10T11:05:00", impact="无数据影响"),
     _event("EV-C", site="丙站", status="待反馈", review_id="r-c", updated="2026-12-10T09:05:00",
@@ -216,9 +219,10 @@ def test_workbench_page_statement_strips_unused_jsonb_blocks_on_postgresql():
     statement = smart_event_db._workbench_page_statement(["e1"], slim=True)
     sql = " ".join(statement.compile(
         dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}).string.split())
-    # 队列不用的结构化研判正文 / 研判历程 / 操作记录不传，叙事单独取
+    # 队列不用的结构化研判正文 / 研判历程 / 操作记录不传，工单内容单独取
     assert "((smart_events.data - 'ai_structured_judgment') - 'judgment_history') - 'operation_records'" in sql
-    assert "(smart_events.data -> 'ai_structured_judgment') -> 'narrative'" in sql
+    assert "(smart_events.data -> 'ai_structured_judgment') -> 'work_order_content'" in sql
+    assert "(smart_events.data -> 'ai_structured_judgment') -> 'narrative'" not in sql
     assert "smart_events.event_id IN ('e1')" in sql
 
 

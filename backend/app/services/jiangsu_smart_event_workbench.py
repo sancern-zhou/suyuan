@@ -43,8 +43,7 @@ DISPATCH_STATUSES = frozenset({"待复核", "已反馈"})
 ARCHIVE_REVIEW_STATUSES = frozenset({"pending_review", "in_disposal"})
 # 工作台详情随事件返回的审核记录字段（history 逐版带全量提交，不进详情）
 WORKBENCH_REVIEW_COLUMNS = (
-    "review_id", "subject_id", "category", "title", "summary", "status", "decision", "comment",
-    "version", "updated_at", "review_basis", "checks", "data_impact", "sections", "actions",
+    "review_id", "version", "decision", "summary", "comment", "checks", "sections", "actions",
     "human_decision",
 )
 # 派单表单的系统默认值：下发方式与指派人员沿用研判中心派单弹窗的默认项
@@ -53,8 +52,6 @@ DEFAULT_ASSIGNEE = "运维处置人员"
 # 待派发工单草稿可修改字段；工单提交仍由人工在队列「派单」确认。
 DISPATCH_DRAFT_FIELDS = ("order_type", "urgency_type", "issued_types", "assignee", "title", "description")
 DISPATCH_DRAFT_LIMITS = {"assignee": 120, "title": 240, "description": 120}
-# 系统预填工单内容要完整覆盖三段叙事（告警 300 + 成因 400 + 影响 300 字）
-WORK_ORDER_CONTENT_LIMIT = 1200
 URGENCY_TYPE_LABELS = {"Normal": "一般", "Middle": "中等", "Urgent": "紧急"}
 ISSUED_TYPE_LABELS = {"App": "App 推送", "SMS": "短信", "Mail": "邮件"}
 # 与前端 jiangsuSmartEventTimeline.js 的 OPERATION_ACTION_LABELS 保持同口径（含平台反馈特例）
@@ -248,97 +245,14 @@ def normalize_dispatch_draft_patch(patch: Mapping[str, Any] | None) -> dict[str,
     return result
 
 
-def _clip_text(value: Any, limit: int = 1200) -> str:
-    text = str(value or "").strip()
-    if len(text) <= limit:
-        return text
-    return f"{text[:max(0, limit - 1)]}…"
-
-
-def _work_order_narrative(event: Mapping[str, Any], review: Mapping[str, Any] | None) -> dict[str, str]:
-    """取研判叙事中的告警/成因/影响三段；事件结构化字段优先，旧记录回退审核区块。"""
-    values = {"event_alarm": "", "event_cause": "", "event_impact": ""}
+def _structured_work_order_content(event: Mapping[str, Any]) -> str:
+    """取研判时由模型生成的待派发工单内容；旧事件没有该字段时返回空串。"""
     structured = event.get("ai_structured_judgment")
-    narrative = structured.get("narrative") if isinstance(structured, Mapping) else None
-    if isinstance(narrative, Mapping):
-        for key, aliases in (
-            ("event_alarm", ("event_alarm", "alarm")),
-            ("event_cause", ("event_cause", "cause")),
-            ("event_impact", ("event_impact", "impact")),
-        ):
-            for alias in aliases:
-                value = _clip_text(narrative.get(alias))
-                if value:
-                    values[key] = value
-                    break
-    if isinstance(review, Mapping):
-        for section in review.get("sections") or []:
-            if not isinstance(section, Mapping):
-                continue
-            for field in section.get("fields") or []:
-                if not isinstance(field, Mapping):
-                    continue
-                key = str(field.get("key") or "")
-                if key in values and not values[key]:
-                    values[key] = _clip_text(field.get("value"))
-    return values
-
-
-def _work_order_content(
-    event: Mapping[str, Any],
-    review: Mapping[str, Any] | None,
-    judgment: Mapping[str, Any],
-) -> str:
-    """面向现场运维的工单内容：现象、影响、可能原因组成一段话。"""
-    narrative = _work_order_narrative(event, review)
-    if not any(narrative.values()):
-        return ""
-    summary = (
-        str(judgment.get("final_response") or "").strip()
-        or str((review or {}).get("summary") or "").strip()
-        or str(event.get("ai_diagnosis_note") or "").strip()
-    )
-    clue = narrative["event_alarm"] or _clip_text(event.get("primary_clue_tag"))
-    impact = narrative["event_impact"] or _clip_text(event.get("ai_data_impact"))
-    cause = narrative["event_cause"] or _clip_text(summary) or _clip_text(event.get("primary_clue_tag"))
-    sections = []
-    if clue:
-        sections.append(("现象", clue))
-    if impact:
-        sections.append(("影响", impact))
-    if cause:
-        sections.append(("可能原因", cause))
-    return _compose_work_order_content(sections, WORK_ORDER_CONTENT_LIMIT)
-
-
-def _compose_work_order_content(sections: list[tuple[str, str]], limit: int) -> str:
-    """拼接工单内容；超长时按段分配预算，避免靠前的段落挤掉后面段落。"""
-    cleaned = []
-    for label, body in sections:
-        text = str(body or "").strip().rstrip("。；;，,")
-        if text:
-            cleaned.append((label, text))
-    sections = cleaned
-    if not sections:
-        return ""
-    joined = "；".join(f"{label}：{body}" for label, body in sections) + "。"
-    if len(joined) <= limit:
-        return joined
-    overhead = sum(len(label) + 1 for label, _ in sections) + max(0, len(sections) - 1) + 1
-    remaining = max(0, limit - overhead)
-    lengths = [len(body) for _, body in sections]
-    budgets = [0] * len(sections)
-    order = sorted(range(len(sections)), key=lambda index: lengths[index])
-    for position, index in enumerate(order):
-        share = remaining // (len(order) - position)
-        budgets[index] = min(lengths[index], share)
-        remaining -= budgets[index]
-    trimmed = []
-    for (label, body), budget in zip(sections, budgets):
-        if budget <= 0:
-            continue
-        trimmed.append(f"{label}：{body if len(body) <= budget else _clip_text(body, budget)}")
-    return "；".join(trimmed) + "。" if trimmed else ""
+    if isinstance(structured, Mapping):
+        value = structured.get("work_order_content")
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
 
 
 def dispatch_draft(event: dict[str, Any], review: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -349,12 +263,12 @@ def dispatch_draft(event: dict[str, Any], review: dict[str, Any] | None = None) 
     相对默认值的覆盖字段（``dispatch_draft_override``），未改字段仍跟随事件与审核
     记录的最新默认值；真正提交派单前不创建平台工单。
 
-    工单内容优先由研判叙事三段组成一段给现场运维定位问题的话（现象、影响、
-    可能原因）；旧记录没有结构化叙事时退回到研判结论、审核摘要等原有口径。
+    工单内容由研判提交时模型一次性生成（``work_order_content``，不超过 120 字）；
+    旧记录没有该字段时退回到研判结论、审核摘要等原有口径。
     """
     judgment = (event.get("ai_judgment") or {}) if isinstance(event.get("ai_judgment"), dict) else {}
     order_type = resolve_platform_order_type(event)
-    description = _work_order_content(event, review, judgment) or (
+    description = _structured_work_order_content(event) or (
         judgment.get("final_response")
         or (review or {}).get("summary")
         or event.get("ai_data_impact")

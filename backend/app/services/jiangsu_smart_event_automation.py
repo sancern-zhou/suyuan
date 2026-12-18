@@ -68,8 +68,13 @@ def incremental_ready_at(event: dict, card: dict, config: dict):
     # 只有证据更新、没有新线索时按较长周期合并，保留 pending_delta，不虚记为已研判。
     if delta.get("evidence_changed") and not delta.get("clue_ids"):
         previous = parse_time((event.get("ai_judgment") or {}).get("completed_at"))
-        checks = (event.get("ai_structured_judgment") or {}).get("checks") or []
-        unresolved = any(check.get("missing_evidence") for check in checks if isinstance(check, dict))
+        structured = event.get("ai_structured_judgment") if isinstance(event.get("ai_structured_judgment"), dict) else {}
+        if "has_unresolved_evidence" in structured:
+            unresolved = bool(structured.get("has_unresolved_evidence"))
+        else:
+            # 旧事件只记录了核验清单，没有汇总布尔值。
+            checks = structured.get("checks") or []
+            unresolved = any(check.get("missing_evidence") for check in checks if isinstance(check, dict))
         if (previous and not unresolved and event.get("ai_data_impact") in {"有数据影响", "无数据影响"}
                 and event.get("ai_suggested_level") in {"P0", "P1", "P2", "P3"}):
             ready = max(ready, previous + timedelta(minutes=int(config.get("evidence_rejudge_minutes", 360))))

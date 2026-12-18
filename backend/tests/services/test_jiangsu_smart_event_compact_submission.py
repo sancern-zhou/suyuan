@@ -24,6 +24,7 @@ def judgment(**overrides):
         "compliance_explanation_result": "无合规记录", "residual_risk": True,
         "summary": "疑似仪器故障，无数据影响，采样压力持续偏低。",
         "advice": "建议现场核查采样压力。\n小时数据完整，仪器参数仍有风险。",
+        "work_order_content": "现象：采样压力持续偏低；影响：小时数据完整；可能原因：采样管路堵塞。",
         "narrative": {"alarm": "参数报警与采样压力对应。", "cause": "采样压力偏低。", "impact": "小时数据完整。"},
         "checks": [{"name": "小时有效性", "basis": "六项小时值完整。", "missing_evidence": ["现场压力计读数"]}],
         "actions": ["现场核查采样压力"],
@@ -56,6 +57,8 @@ def test_enum_and_output_contract():
     fields = {f.key: f.value for s in validated.sections for f in s.fields}
     assert level == "P2" and validated.decision == "needs_action"
     assert fields["level_basis"] == basis
+    assert fields["work_order_content"] == model.work_order_content
+    assert any(section.title == rules.WORK_ORDER_TITLE for section in validated.sections)
     assert {"event_alarm", "event_cause", "event_impact"} <= fields.keys()
     assert "same_cause" not in fields and "primary_evidence_tags" not in fields
     assert set(ignored) == {"same_cause", "continuity_basis"}
@@ -70,6 +73,7 @@ def test_enum_and_output_contract():
     ({"data_impact": "待确认"}, "evidence_insufficient_reason"),
     ({"event_type": "其他待人工复核"}, "evidence_insufficient_reason"),
     ({"suggested_level": "P3"}, "Extra inputs"),
+    ({"work_order_content": "字" * 121}, "at most 120 characters"),
 ])
 def test_invalid_semantics_are_rejected(change, match):
     with pytest.raises(ValidationError, match=match):
