@@ -155,3 +155,84 @@ def test_cleaning_photo_time_issue_reaches_audit_results(monkeypatch):
     audit = audit_dataset(dataset, enable_visual=True)
 
     assert CLEANING_RULE in {issue["rule_id"] for issue in audit["records"][0]["candidate_issues"]}
+
+
+def test_cleaning_photo_date_only_watermark_is_judged_by_date(monkeypatch):
+    """只读出日期的打卡水印按日期比：日期在维护范围内不报，不把缺时刻当成 0 点。"""
+    order, forms, details, photos = _cleaning_task()
+    task = attachment_ocr_rules.build_two_week_cleaning_photo_tasks(order, forms, details, [], photos)[0]
+    monkeypatch.setattr(
+        attachment_ocr_rules,
+        "extract_attachment_json",
+        lambda *args, **kwargs: {
+            "status": "success",
+            "data": {"watermark_date": "2026-09-20", "watermark_confidence": 0.95},
+        },
+    )
+    issues = []
+    attachment_ocr_rules.run_flow_visual_task(task, issues)
+    assert issues == []
+
+
+def test_cleaning_photo_date_only_outside_range_flags_date_level(monkeypatch):
+    order, forms, details, photos = _cleaning_task()
+    task = attachment_ocr_rules.build_two_week_cleaning_photo_tasks(order, forms, details, [], photos)[0]
+    monkeypatch.setattr(
+        attachment_ocr_rules,
+        "extract_attachment_json",
+        lambda *args, **kwargs: {
+            "status": "success",
+            "data": {"watermark_date": "2026-09-25", "watermark_confidence": 0.95},
+        },
+    )
+    issues = []
+    attachment_ocr_rules.run_flow_visual_task(task, issues)
+
+    matched = [issue for issue in issues if issue.rule_id == CLEANING_RULE]
+    assert len(matched) == 1
+    evidence = json.loads(matched[0].evidence)
+    assert evidence["date_only_watermark"] is True
+    assert "打卡日期" in matched[0].message
+
+
+def test_cleaning_photo_short_pre_window_gap_goes_to_manual_review(monkeypatch):
+    """同日、窗口开始前 2 小时内的打卡不作为违规断言，转人工复核（实测 34 条命中里 13 条属这类）。"""
+    order, forms, details, photos = _cleaning_task()
+    task = attachment_ocr_rules.build_two_week_cleaning_photo_tasks(order, forms, details, [], photos)[0]
+    monkeypatch.setattr(
+        attachment_ocr_rules,
+        "extract_attachment_json",
+        lambda *args, **kwargs: {
+            "status": "success",
+            "data": {"watermark_datetime": "2026-09-20 09:30:00", "watermark_confidence": 0.95},
+        },
+    )
+    issues = []
+    attachment_ocr_rules.run_flow_visual_task(task, issues)
+
+    matched = [issue for issue in issues if issue.rule_id == CLEANING_RULE]
+    assert len(matched) == 1
+    evidence = json.loads(matched[0].evidence)
+    assert evidence["needs_manual_review"] is True
+    assert evidence["report_classification"] == "疑似问题待人工复核"
+    assert evidence["minutes_before_window"] == 30.0
+
+
+def test_cleaning_photo_long_pre_window_gap_still_flags_normally(monkeypatch):
+    order, forms, details, photos = _cleaning_task()
+    task = attachment_ocr_rules.build_two_week_cleaning_photo_tasks(order, forms, details, [], photos)[0]
+    monkeypatch.setattr(
+        attachment_ocr_rules,
+        "extract_attachment_json",
+        lambda *args, **kwargs: {
+            "status": "success",
+            "data": {"watermark_datetime": "2026-09-20 07:30:00", "watermark_confidence": 0.95},
+        },
+    )
+    issues = []
+    attachment_ocr_rules.run_flow_visual_task(task, issues)
+
+    matched = [issue for issue in issues if issue.rule_id == CLEANING_RULE]
+    assert len(matched) == 1
+    evidence = json.loads(matched[0].evidence)
+    assert "needs_manual_review" not in evidence

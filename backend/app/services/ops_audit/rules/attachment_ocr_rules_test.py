@@ -1120,7 +1120,9 @@ def test_quarter_gas_flow_measured_photo_compares_rf_value(monkeypatch):
         {
             "task_type": "flow_visual",
             "order": {"WORKINGORDERCODE": "WO-Q"},
-            "forms": [("RF_Q_GaseousFlowCheck", {"RF_Valuve_60": "6105"})],
+            # 表单值取明显超出季度容差（2%）的量级：6200 对 6400 差 3.2%；
+            # 实测分布里 1% 上下的誊写噪声属正常（80.84 对 79.71 ≈ 1.4%），不应报。
+            "forms": [("RF_Q_GaseousFlowCheck", {"RF_Valuve_60": "6400"})],
             "item": {
                 "filename": "6L实测流量.jpg",
                 "source_path": "/WebFiles/NewFiles/Check/RF_Q_GaseousFlowCheck/6l.jpg",
@@ -1133,7 +1135,65 @@ def test_quarter_gas_flow_measured_photo_compares_rf_value(monkeypatch):
 
     assert len(issues) == 1
     assert issues[0].rule_id == "ATTACHMENT_GAS_FLOW_MEASURED_VALUE_MISMATCH"
-    assert "RF_Valuve_60=6105.0" in issues[0].message
+    assert "RF_Valuve_60=6400.0" in issues[0].message
+
+
+def test_quarter_gas_flow_photo_within_tolerance_is_consistent(monkeypatch):
+    """照片读数与表单誊写差 ~1.4% 属实测正常范围：季度容差（2%）内不报不一致。"""
+
+    def fake_extract_attachment_json(source, *, provider, task, prompt):
+        return {
+            "status": "success",
+            "data": {
+                "is_gas_flow_panel_photo": True,
+                "display_values": {},
+                "measured_values": {},
+                "unit": "",
+                "visible_flow_values": [{"label": "CCM", "value": 80.84, "unit": "CCM"}],
+                "confidence": 0.95,
+                "reason": "80测值照片",
+            },
+        }
+
+    monkeypatch.setattr(attachment_ocr_rules, "extract_attachment_json", fake_extract_attachment_json)
+
+    issues = []
+    attachment_ocr_rules.run_flow_visual_task(
+        {
+            "task_type": "flow_visual",
+            "order": {"WORKINGORDERCODE": "WO-Q"},
+            "forms": [("RF_Q_GaseousFlowCheck", {"RF_Valuve_80": "79.71"})],
+            "item": {
+                "filename": "80测值.jpg",
+                "source_path": "/WebFiles/NewFiles/Check/RF_Q_GaseousFlowCheck/80.jpg",
+                "typecode": "RF_Q_GaseousFlowCheck",
+                "types": ["photo"],
+            },
+        },
+        issues,
+    )
+
+    assert issues == []
+
+
+def test_quarterly_flow_filename_point_roles():
+    parse = attachment_ocr_rules._quarterly_flow_point_role
+    assert parse({"filename": "8500示值.jpg"}) == ("85", "display")
+    assert parse({"filename": "6000测值.jpg"}) == ("60", "measured")
+    assert parse({"filename": "零气35%测值.jpg"}) == ("35", "measured")
+    assert parse({"filename": "80测值.jpg"}) == ("80", "measured")
+    assert parse({"filename": "50示值.JPG"}) == ("50", "display")
+    assert parse({"filename": "20小流量显示.jpg"}) == ("20", "display")
+    assert parse({"filename": "6.0大流量显示.jpg"}) == ("60", "display")
+    assert parse({"filename": "3500实测流量.jpg"}) == ("35", "measured")
+    assert parse({"filename": "6L实测流量.jpg"}) == ("60", "measured")
+    # 月度照片与无关照片不得误配成季度点位
+    assert parse({"filename": "50ml流量测值.JPG"}) is None
+    assert parse({"filename": "2.5测值.jpg"}) is None
+    assert parse({"filename": "PM10流量测值.jpg"}) is None
+    assert parse({"filename": "室内温湿度.jpg"}) is None
+    assert parse({"filename": "SO2流量示值.jpg"}) is None
+    assert parse({"filename": "8500.jpg"}) is None  # 无角色不比
 
 
 def test_pm_membrane_attachment_matches_pm10_form_by_typecode(monkeypatch):
@@ -1431,3 +1491,106 @@ def test_pm_temp_pressure_visual_rule_marks_mismatch_as_visual_review_candidate(
     evidence = json.loads(issues[0].evidence)
     assert evidence["needs_visual_review"] is True
     assert "高置信度" in evidence["promotion_policy"]
+
+
+def test_pm_flow_calibration_reading_matches_any_of_the_six_fields(monkeypatch):
+    """照片分不清校准前还是后（实测 11/11 读数=某表单字段但角色收窄后只有 3 次比对）：
+    读数对 Prev/Next × S/A/B 六个字段任一比对，命中即视为记录一致。"""
+
+    def fake_ocr(source, *, provider, task, prompt):
+        return {
+            "status": "success",
+            "data": {
+                "is_flow_calibration_photo": True,
+                "before_flow": 16.63,
+                "after_flow": None,
+                "unit": "L/min",
+                "confidence": 0.95,
+                "reason": "校准前读数 16.63",
+            },
+        }
+
+    monkeypatch.setattr(attachment_ocr_rules, "extract_attachment_json", fake_ocr)
+    issues = []
+
+    attachment_ocr_rules.run_flow_visual_task(
+        {
+            "task_type": "flow_visual",
+            "order": {"WORKINGORDERCODE": "CH2606011780295505974"},
+            "forms": [
+                (
+                    "RF_TW_PmFlowCalibrate",
+                    {
+                        "WORKINGORDERCODE": "CH2606011780295505974",
+                        "PollutantType": "PM10",
+                        "Prev_S": "15.00",
+                        "Prev_A": "14.80",
+                        "Prev_B": "15.20",
+                        "Next_S": "16.661",
+                        "Next_A": "16.63",
+                        "Next_B": "16.66",
+                    },
+                )
+            ],
+            "item": {
+                "filename": "PM10流量校准前.jpg",
+                "source_path": "/WebFiles/NewFiles/Check/RF_TW_PmFlowCalibrate/before.jpg",
+                "typecode": "RF_TW_PmFlowCalibrate",
+                "types": ["photo"],
+            },
+        },
+        issues,
+    )
+
+    assert issues == []
+
+
+def test_pm_flow_calibration_reading_matching_no_field_flags_mismatch(monkeypatch):
+    def fake_ocr(source, *, provider, task, prompt):
+        return {
+            "status": "success",
+            "data": {
+                "is_flow_calibration_photo": True,
+                "before_flow": 18.0,
+                "after_flow": None,
+                "unit": "L/min",
+                "confidence": 0.95,
+                "reason": "读数与表单完全对不上",
+            },
+        }
+
+    monkeypatch.setattr(attachment_ocr_rules, "extract_attachment_json", fake_ocr)
+    issues = []
+    attachment_ocr_rules.run_flow_visual_task(
+        {
+            "task_type": "flow_visual",
+            "order": {"WORKINGORDERCODE": "CH2606011780295505974"},
+            "forms": [
+                (
+                    "RF_TW_PmFlowCalibrate",
+                    {
+                        "WORKINGORDERCODE": "CH2606011780295505974",
+                        "PollutantType": "PM10",
+                        "Prev_S": "15.00",
+                        "Prev_A": "14.80",
+                        "Prev_B": "15.20",
+                        "Next_S": "16.661",
+                        "Next_A": "16.63",
+                        "Next_B": "16.66",
+                    },
+                )
+            ],
+            "item": {
+                "filename": "PM10流量校准前.jpg",
+                "source_path": "/WebFiles/NewFiles/Check/RF_TW_PmFlowCalibrate/before.jpg",
+                "typecode": "RF_TW_PmFlowCalibrate",
+                "types": ["photo"],
+            },
+        },
+        issues,
+    )
+
+    assert [issue.rule_id for issue in issues] == ["ATTACHMENT_PM_FLOW_CALIBRATION_VALUE_MISMATCH"]
+    evidence = json.loads(issues[0].evidence)
+    fields = {comparison["field"] for comparison in evidence["comparisons"]}
+    assert fields == {"Prev_S", "Prev_A", "Prev_B", "Next_S", "Next_A", "Next_B"}

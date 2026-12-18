@@ -31,6 +31,8 @@ PROMPTS_FILE = "visual_prompts.yaml"
 DEFAULT_VISUAL_PROFILE: dict[str, Any] = {
     "value_tolerance": 0.05,
     "value_rel_tolerance": 0.01,
+    # 季度气表：手持流量计照片读数对表单誊写值的实测偏差可达 ~1.4%，全局 1% 会误报。
+    "quarterly_value_rel_tolerance": 0.02,
     "pm_membrane_value_tolerance": 0.001,
     "watermark_confidence_min": 0.85,
     "promotion_confidence_min": 0.85,
@@ -45,6 +47,7 @@ DEFAULT_VISUAL_PROFILE: dict[str, Any] = {
 _ENV_OVERRIDES = {
     "value_tolerance": "OPS_AUDIT_FLOW_VISUAL_VALUE_TOLERANCE",
     "value_rel_tolerance": "OPS_AUDIT_FLOW_VISUAL_VALUE_REL_TOLERANCE",
+    "quarterly_value_rel_tolerance": "OPS_AUDIT_QUARTERLY_FLOW_VALUE_REL_TOLERANCE",
     "pm_membrane_value_tolerance": "OPS_AUDIT_PM_MEMBRANE_VISUAL_VALUE_TOLERANCE",
     "max_attachments_per_order": "OPS_AUDIT_OCR_MAX_ATTACHMENTS_PER_ORDER",
     "concurrency": "OPS_AUDIT_FLOW_VISUAL_CONCURRENCY",

@@ -159,6 +159,54 @@ def test_pm_temp_pressure_photo_task_is_selected():
     assert tasks[0]["item"]["filename"] == "PM10温度压力读数.jpg"
 
 
+def test_pm_temp_pressure_hpa_reading_is_converted_and_both_slots_checked(monkeypatch):
+    """空盒气压表按 hPa 读数（实测 1014.8 对表单 101.48）：换算后与标准槽一致即不再误报。"""
+
+    def fake_extract_attachment_json(source, provider, task, prompt):
+        assert "temperature_display" in prompt
+        assert "pressure_standard" in prompt
+        return {
+            "status": "success",
+            "data": {
+                "is_pm_temp_pressure_photo": True,
+                "values": {
+                    "PM10": {
+                        "temperature_display": 27.0,
+                        "temperature_standard": None,
+                        "pressure_display": 1014.8,
+                        "pressure_standard": None,
+                    }
+                },
+                "confidence": 0.95,
+                "reason": "空盒气压表与温度显示",
+            },
+        }
+
+    monkeypatch.setattr(attachment_ocr_rules, "extract_attachment_json", fake_extract_attachment_json)
+    issues: list[Issue] = []
+    forms = [
+        (
+            "RF_Q_PMPRESSURE",
+            {
+                "WORKINGORDERCODE": "CH2605131778663451989",
+                "PM10CHECKTEMP1VALUE": "27",
+                "PM10CHECKTEMP2VALUE": "26.1",
+                "PM10CHECKPRES1VALUE": "101.48",
+                "PM10CHECKPRES2VALUE": "101.53",
+            },
+        )
+    ]
+    task = {
+        "order": _order("CH2605131778663451989"),
+        "forms": forms,
+        "item": {"filename": "PM10温度气压.jpg", "source_path": "http://example.test/pm10.jpg", "types": ["photo"]},
+    }
+
+    attachment_ocr_rules.run_flow_visual_task(task, issues)
+
+    assert not issues
+
+
 def test_pm_temp_pressure_photo_compares_display_and_standard_values(monkeypatch):
     def fake_extract_attachment_json(source, provider, task, prompt):
         assert "temperature_display" in prompt
@@ -305,3 +353,80 @@ def test_pm_temp_pressure_filename_without_pm_compares_standard_fields(monkeypat
     attachment_ocr_rules.run_flow_visual_task(tasks[0], issues)
 
     assert not issues
+
+
+def _watermark_task(watermark_fields):
+    return {
+        "task_type": "flow_visual",
+        "order": {"WORKINGORDERCODE": "WO-WATERMARK"},
+        "forms": [
+            (
+                "RF_TW_PmFlowCalibrate",
+                {
+                    "CHECKDATE": "2026-06-23 10:14:00",
+                    "CheckSdt": "06 23 2026 10:00AM",
+                    "CheckEdt": "06 23 2026 10:30AM",
+                },
+            )
+        ],
+        "item": {
+            "filename": "PM10流量校准前.jpg",
+            "source_path": "/WebFiles/pm10.jpg",
+            "typecode": "RF_TW_PmFlowCalibrate",
+            "types": ["photo"],
+        },
+    } | {"_data": watermark_fields}
+
+
+def test_flow_watermark_with_date_only_same_day_is_not_flagged(monkeypatch):
+    """只读出日期的水印只按日期比：同天即合规，不把缺时刻当成 0 点去比时刻窗（实测误报 1/25）。"""
+
+    def fake_extract(source, *, provider, task, prompt):
+        return {
+            "status": "success",
+            "data": {
+                "is_flow_calibration_photo": True,
+                "before_flow": 16.7,
+                "unit": "L/min",
+                "watermark_datetime": None,
+                "watermark_time": None,
+                "watermark_date": "2026-06-23",
+                "watermark_text": "2026-06-23 星期二",
+                "watermark_confidence": 0.95,
+            },
+        }
+
+    monkeypatch.setattr(attachment_ocr_rules, "extract_attachment_json", fake_extract)
+    issues = []
+    attachment_ocr_rules.run_flow_visual_task(_watermark_task({}), issues)
+    assert not [issue for issue in issues if issue.rule_id == "ATTACHMENT_FLOW_PHOTO_WATERMARK_TIME_MISMATCH"]
+
+
+def test_flow_watermark_date_only_on_a_different_date_still_flags(monkeypatch):
+    def fake_extract(source, *, provider, task, prompt):
+        return {
+            "status": "success",
+            "data": {
+                "is_flow_calibration_photo": True,
+                "before_flow": 16.7,
+                "unit": "L/min",
+                "watermark_datetime": None,
+                "watermark_time": None,
+                "watermark_date": "2026-06-25",
+                "watermark_text": "2026-06-25 星期四",
+                "watermark_confidence": 0.95,
+            },
+        }
+
+    monkeypatch.setattr(attachment_ocr_rules, "extract_attachment_json", fake_extract)
+    issues = []
+    attachment_ocr_rules.run_flow_visual_task(_watermark_task({}), issues)
+
+    watermark_issues = [
+        issue for issue in issues if issue.rule_id == "ATTACHMENT_FLOW_PHOTO_WATERMARK_TIME_MISMATCH"
+    ]
+    assert len(watermark_issues) == 1
+    evidence = json.loads(watermark_issues[0].evidence)
+    assert evidence["date_only_watermark"] is True
+    # date-only 解析成当日 0 点后时刻窗也不匹配，级别取两者皆不一致；有效信号是日期不同。
+    assert evidence["mismatch_level"] == "date_and_time_window"

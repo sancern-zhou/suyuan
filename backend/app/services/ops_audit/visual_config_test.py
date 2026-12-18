@@ -58,6 +58,7 @@ def test_shipped_profile_section_matches_builtin_defaults():
     assert set(load_visual_profile()) == {
         "value_tolerance",
         "value_rel_tolerance",
+        "quarterly_value_rel_tolerance",
         "pm_membrane_value_tolerance",
         "watermark_confidence_min",
         "promotion_confidence_min",

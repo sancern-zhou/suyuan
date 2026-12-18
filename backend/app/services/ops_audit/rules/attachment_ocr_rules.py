@@ -22,6 +22,8 @@ PM_TEMP_PRESSURE_VISUAL_RULE_TABLES = {"RF_Q_PMPRESSURE"}
 FLOW_PHOTO_WATERMARK_TIME_RULE_ID = "ATTACHMENT_FLOW_PHOTO_WATERMARK_TIME_MISMATCH"
 CLEANING_PHOTO_TIME_RULE_ID = "ATTACHMENT_TW_CLEANING_PHOTO_TIME_OUTSIDE_MAINTENANCE"
 HALFYEAR_STATION_PHOTO_DATE_RULE_ID = "ATTACHMENT_HY_STATION_PHOTO_DATE_OUTSIDE_MAINTENANCE"
+# 同日、窗口开始前这么多小时内的打卡不作为违规断言，转人工复核（候选 C2 实证）。
+_CLEANING_PRE_WINDOW_MANUAL_MINUTES = 120
 O3_TRANSFER_SIX_POINT_RULE_ID = "ATTACHMENT_O3_TRANSFER_SIX_POINT_REVIEW"
 FLOW_VISUAL_RULE_TABLES = {
     "RF_TW_PmFlowCalibrate",
@@ -275,7 +277,12 @@ def _check_two_week_cleaning_photo_time(task: dict[str, Any], issues: list[Issue
     captured_at = _parse_watermark_datetime(data)
     if confidence is None or confidence < _watermark_confidence_min() or captured_at is None:
         return
-    if any(start <= captured_at <= end for start, end in task["windows"]):
+    has_time = _watermark_has_time(data)
+    if has_time:
+        if any(start <= captured_at <= end for start, end in task["windows"]):
+            return
+    elif any(start.date() <= captured_at.date() <= end.date() for start, end in task["windows"]):
+        # 只读出日期的水印只按日期比：把缺时刻当成 0 点去比完整时段会系统性误报。
         return
 
     evidence = {
@@ -285,6 +292,7 @@ def _check_two_week_cleaning_photo_time(task: dict[str, Any], issues: list[Issue
         "source": item.get("source_path"),
         "watermark_text": data.get("watermark_text"),
         "captured_at": captured_at.isoformat(sep=" "),
+        "date_only_watermark": not has_time,
         "watermark_confidence": confidence,
         "vision_image_sha256": result.get("image_sha256"),
         "maintenance_windows": [
@@ -292,13 +300,32 @@ def _check_two_week_cleaning_photo_time(task: dict[str, Any], issues: list[Issue
             for start, end in task["windows"]
         ],
     }
+    message = f"两周清洗照片打卡时间{captured_at.strftime('%Y-%m-%d %H:%M:%S')}不在维护时段内"
+    if not has_time:
+        message = f"两周清洗照片打卡日期{captured_at.date().isoformat()}不在维护日期范围内"
+    else:
+        earliest_start = min(start for start, _ in task["windows"])
+        minutes_before = round((earliest_start - captured_at).total_seconds() / 60, 1)
+        if (
+            captured_at.date() == earliest_start.date()
+            and 0 < minutes_before <= _CLEANING_PRE_WINDOW_MANUAL_MINUTES
+        ):
+            # 同日、窗口开始前 2 小时内的打卡大概率是先拍照后做其他步骤：
+            # 不作为违规断言，转人工复核（实测 34 条命中里 13 条属于这类）。
+            evidence["minutes_before_window"] = minutes_before
+            evidence["needs_manual_review"] = True
+            evidence["report_classification"] = "疑似问题待人工复核"
+            message = (
+                f"两周清洗照片打卡时间{captured_at.strftime('%Y-%m-%d %H:%M:%S')}"
+                f"早于维护开始{minutes_before:g}分钟（同日），待人工复核"
+            )
     add_issue(
         issues,
         CLEANING_PHOTO_TIME_RULE_ID,
         "附件时间一致性",
         "中",
         "attachment.RF_TW_CleanCuttingHead.watermark_datetime",
-        f"两周清洗照片打卡时间{captured_at.strftime('%Y-%m-%d %H:%M:%S')}不在维护时段内",
+        message,
         json.dumps(evidence, ensure_ascii=False, default=str),
     )
 
@@ -807,9 +834,10 @@ def _check_pm_flow_calibration_visual(
     _check_flow_photo_watermark_time(order, table, form, item, result, issues)
 
     comparisons = []
-    before_fields, after_fields = _pm_flow_calibration_fields_for_attachment(item)
-    comparisons.extend(_compare_visual_value("before_flow", data.get("before_flow"), form, before_fields))
-    comparisons.extend(_compare_visual_value("after_flow", data.get("after_flow"), form, after_fields))
+    calibration_fields = _pm_flow_calibration_comparison_fields(item)
+    comparisons.extend(_compare_visual_value("before_flow", data.get("before_flow"), form, calibration_fields))
+    comparisons.extend(_compare_visual_value("after_flow", data.get("after_flow"), form, calibration_fields))
+    comparisons = _prefer_matched_comparisons(comparisons)
     violations = [item for item in comparisons if item.get("status") == "mismatch"]
     if not violations:
         return
@@ -833,7 +861,8 @@ def _check_gas_flow_display_visual(
     item: dict[str, Any],
     issues: list[Issue],
 ) -> None:
-    if table == "RF_M_GASEOUSFLOWCHECK" and not _monthly_flow_brand_allowed(form):
+    allowed_gases = _monthly_flow_allowed_gases(form) if table == "RF_M_GASEOUSFLOWCHECK" else None
+    if allowed_gases is not None and not allowed_gases:
         return
     display_rule_enabled = _flow_visual_rule_enabled("ATTACHMENT_GAS_FLOW_DISPLAY_VALUE_MISMATCH")
     measured_rule_enabled = _flow_visual_rule_enabled("ATTACHMENT_GAS_FLOW_MEASURED_VALUE_MISMATCH")
@@ -864,6 +893,8 @@ def _check_gas_flow_display_visual(
         for gas in ("SO2", "NO2", "CO", "O3"):
             if filename_pollutants and gas not in filename_pollutants:
                 continue
+            if gas not in allowed_gases:
+                continue
             if photo_value_role != "measured":
                 display_value = display_values.get(gas)
                 display_comparisons.extend(
@@ -888,23 +919,25 @@ def _check_gas_flow_display_visual(
                     )
                 )
     elif table == "RF_Q_GaseousFlowCheck":
-        for point in ("85", "60", "35", "80", "50", "20"):
-            display_comparisons.extend(
-                _compare_visual_value(
-                    f"DF_{point}",
-                    display_values.get(point),
-                    form,
-                    [f"DF_Valuve_{point}"],
-                )
-            )
-            measured_comparisons.extend(
-                _compare_visual_value(
-                    f"RF_{point}",
-                    measured_values.get(point),
-                    form,
-                    [f"RF_Valuve_{point}"],
-                )
-            )
+        point_role = _quarterly_flow_point_role(item)
+        if point_role is None:
+            return
+        point, photo_role = point_role
+        field = f"{'DF' if photo_role == 'display' else 'RF'}_Valuve_{point}"
+        # 手持流量计照片读数与表单誊写值的实测偏差可达 ~1.4%（80.84 对 79.71），
+        # 全局 1% 容差会把这类正常照片判成不一致；季度分支用独立容差（候选变量）。
+        relative_tolerance = visual_profile()["quarterly_value_rel_tolerance"]
+        rows = []
+        for reading, unit in _quarterly_flow_reading_candidates(data, point, photo_role):
+            for row in _compare_visual_value(
+                f"{photo_role}_{point}", reading, form, [field],
+                relative_tolerance=relative_tolerance,
+            ):
+                if unit:
+                    row = {**row, "visual_unit": unit}
+                rows.append(row)
+        display_comparisons = _prefer_matched_comparisons(rows) if photo_role == "display" else []
+        measured_comparisons = _prefer_matched_comparisons(rows) if photo_role == "measured" else []
 
     display_violations = [item for item in display_comparisons if item.get("status") == "mismatch"]
     if display_rule_enabled and display_violations:
@@ -959,14 +992,11 @@ def _check_pm_membrane_visual(
     if not data.get("is_pm_membrane_photo"):
         return
 
-    data = _normalize_pm_membrane_values_by_filename(data, item)
     profile = _pm_membrane_profile(table)
     if not profile:
         return
 
-    comparisons = []
-    comparisons.extend(_compare_pm_membrane_value("original_value", data.get("original_value"), form, profile["original_field"]))
-    comparisons.extend(_compare_pm_membrane_value("check_value", data.get("check_value"), form, profile["check_field"]))
+    comparisons = _membrane_value_comparisons(data, form, profile)
 
     value_violations = [item for item in comparisons if item.get("status") == "mismatch"]
     if value_violations:
@@ -1013,24 +1043,24 @@ def _check_pm_temp_pressure_visual(
     comparisons = []
     for pollutant in filename_profile["pollutants"]:
         pollutant_values = values.get(pollutant) if isinstance(values.get(pollutant), dict) else {}
-        if filename_profile["temperature"]:
-            comparisons.extend(
-                _compare_pm_temp_pressure_value(
-                    f"{pollutant}.temperature_{filename_profile['value_role']}",
-                    _pm_temp_pressure_value_for_role(pollutant_values, "temperature", filename_profile["value_role"]),
-                    form,
-                    f"{pollutant}CHECKTEMP{filename_profile['field_slot']}VALUE",
+        for metric, field_label, has_flag in (
+            ("temperature", "TEMP", "temperature"),
+            ("pressure", "PRES", "pressure"),
+        ):
+            if not filename_profile[has_flag]:
+                continue
+            reading = _pm_temp_pressure_value_for_role(pollutant_values, metric, filename_profile["value_role"])
+            rows = []
+            for slot in ("1", "2"):
+                rows.extend(
+                    _compare_pm_temp_pressure_value(
+                        f"{pollutant}.{metric}_{filename_profile['value_role']}",
+                        reading,
+                        form,
+                        f"{pollutant}CHECK{field_label}{slot}VALUE",
+                    )
                 )
-            )
-        if filename_profile["pressure"]:
-            comparisons.extend(
-                _compare_pm_temp_pressure_value(
-                    f"{pollutant}.pressure_{filename_profile['value_role']}",
-                    _pm_temp_pressure_value_for_role(pollutant_values, "pressure", filename_profile["value_role"]),
-                    form,
-                    f"{pollutant}CHECKPRES{filename_profile['field_slot']}VALUE",
-                )
-            )
+            comparisons.extend(_prefer_matched_comparisons(rows))
 
     value_violations = [item for item in comparisons if item.get("status") == "mismatch"]
     if value_violations:
@@ -1070,9 +1100,11 @@ def _check_flow_photo_watermark_time(
     reference_fields = _flow_photo_reference_window_fields(form)
     reference_dates = {item["date"] for item in reference_fields if item.get("date")}
 
+    has_time = _watermark_has_time(data)
     date_matched = watermark_dt.date() == check_date
     time_matched, nearest_delta_minutes = _watermark_datetime_matches_rf_window_clock(watermark_dt, windows)
-    if date_matched and time_matched:
+    # 只读出日期的水印只按日期比：把缺时刻当成 0 点去比时刻窗，会把当天合规照片误报（实测 1/25）。
+    if date_matched and (time_matched or not has_time):
         return
     mismatch_level = _flow_photo_watermark_mismatch_level(date_matched, time_matched)
 
@@ -1083,6 +1115,7 @@ def _check_flow_photo_watermark_time(
         "source": item.get("source_path"),
         "watermark_date": watermark_dt.date().isoformat(),
         "parsed_watermark_datetime": watermark_dt.isoformat(sep=" "),
+        "date_only_watermark": not has_time,
         "watermark_datetime": data.get("watermark_datetime"),
         "watermark_time": data.get("watermark_time"),
         "watermark_text": data.get("watermark_text"),
@@ -1248,6 +1281,8 @@ def _compare_visual_value(
     visual_value: Any,
     form: dict[str, Any],
     candidate_fields: list[str],
+    *,
+    relative_tolerance: float | None = None,
 ) -> list[dict[str, Any]]:
     visual_number = _parse_number(visual_value)
     if visual_number is None:
@@ -1259,7 +1294,13 @@ def _compare_visual_value(
         form_number = _parse_number(form_value)
         if form_number is None:
             continue
-        matched = _numbers_close(visual_number, form_number)
+        if relative_tolerance is None:
+            matched = _numbers_close(visual_number, form_number)
+        else:
+            tolerance = float(visual_profile()["value_tolerance"])
+            matched = abs(visual_number - form_number) <= max(
+                tolerance, abs(form_number) * float(relative_tolerance)
+            )
         comparisons.append(
             {
                 "label": label,
@@ -1277,11 +1318,38 @@ def _compare_visual_value(
     return comparisons
 
 
-def _monthly_flow_brand_allowed(form: dict[str, Any]) -> bool:
-    brand = str(form.get("DEVICEBRAND") or form.get("BRAND") or "").strip().upper()
-    if not brand:
+def _prefer_matched_comparisons(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """多读数×多槽位比对后的聚合：有任何一致即视为记录一致，只保留一致行。"""
+
+    matched = [row for row in rows if row.get("status") == "matched"]
+    return matched or rows
+
+
+def _monthly_flow_brand_allowed(form: dict[str, Any], gas: str | None = None) -> bool:
+    """月度气表只对读数面板约定成熟的热电/API 系分析仪做视觉比对。
+
+    表单没有独立品牌字段：型号按污染物记在 ``DEVICEMODEL<gas>``（4 个周快照 316 份
+    表单全部填写），``DEVICEBRAND``/``BRAND`` 保留为将来平台补字段时的首选。
+    """
+
+    fields = [f"DEVICEMODEL{gas}"] if gas else []
+    fields.extend(["DEVICEBRAND", "BRAND"])
+    return any(_model_in_visual_flow_scope(form.get(field)) for field in fields)
+
+
+def _monthly_flow_allowed_gases(form: dict[str, Any]) -> set[str]:
+    return {gas for gas in ("SO2", "NO2", "CO", "O3") if _monthly_flow_brand_allowed(form, gas)}
+
+
+def _model_in_visual_flow_scope(value: Any) -> bool:
+    text = str(value or "").strip().upper().replace(" ", "")
+    if not text:
         return False
-    return "API" in brand or brand == "TE" or brand.startswith("TE ") or brand in {"THERMO", "热电"}
+    if text in {"TE", "API"} or "THERMO" in text or "热电" in str(value or ""):
+        return True
+    if re.search(r"(?:TE[-_])?\d{2}I$", text):  # 43i / TE-43I / 热电48i
+        return True
+    return bool(re.search(r"API[-_]?T\d{3}", text) or re.search(r"^T\d{3}$", text))
 
 
 def _monthly_flow_photo_brand_allowed(
@@ -1290,7 +1358,7 @@ def _monthly_flow_photo_brand_allowed(
     if not _is_monthly_gaseous_flow_attachment(item):
         return True
     monthly_forms = [form for table, form in forms if table == "RF_M_GASEOUSFLOWCHECK" and not form.get("_query_error")]
-    return any(_monthly_flow_brand_allowed(form) for form in monthly_forms)
+    return any(_monthly_flow_brand_allowed(form, gas) for form in monthly_forms for gas in ("SO2", "NO2", "CO", "O3"))
 
 
 def _compare_monthly_measured_flow_candidates(
@@ -1334,30 +1402,48 @@ def _compare_pm_membrane_value(
     ]
 
 
-def _normalize_pm_membrane_values_by_filename(data: dict[str, Any], item: dict[str, Any]) -> dict[str, Any]:
-    slot = _pm_membrane_filename_slot(item)
-    if slot not in {"original", "check"}:
-        return data
-    original = _parse_number(data.get("original_value"))
-    check = _parse_number(data.get("check_value"))
-    if original is not None and check is not None:
-        value = original if slot == "original" else check
-    else:
-        value = original if original is not None else check
-    if value is None:
-        visible_values = data.get("visible_values")
-        if isinstance(visible_values, list) and len(visible_values) == 1:
-            value = _parse_number(visible_values[0].get("value") if isinstance(visible_values[0], dict) else None)
-    if value is None:
-        return data
-    normalized = dict(data)
-    if slot == "original":
-        normalized["original_value"] = value
-        normalized["check_value"] = None
-    else:
-        normalized["original_value"] = None
-        normalized["check_value"] = value
-    return normalized
+def _membrane_value_comparisons(
+    data: dict[str, Any],
+    form: dict[str, Any],
+    profile: dict[str, str],
+) -> list[dict[str, Any]]:
+    """照片读数对表单原始/检查两个槽位都比对，任一一致即视为记录一致。
+
+    模型分不清 K 系数与 ABS 读数该进哪个槽位（实测 8 次比对错 2 次，错全在槽位：
+    屏幕上 ABS 0.843 与 K 0.986 并存时选了 K）：结构化槽位读不到时用可见读数兜底，
+    两个槽位都对不上才报不一致。容差 0.001 下"错槽撞对"不可能发生（两槽位值差远大于容差）。
+    """
+
+    readings: list[tuple[str, Any]] = [
+        ("original_value", data.get("original_value")),
+        ("check_value", data.get("check_value")),
+    ]
+    visible = data.get("visible_values")
+    visible_entries = [
+        (str(entry.get("label") or f"visible_{index}"), entry.get("value"))
+        for index, entry in enumerate(visible[:6])
+        if isinstance(entry, dict)
+    ] if isinstance(visible, list) else []
+    # 膜片标签值（每张膜的印刷标签，与本表单无关）与标准膜读数恒不参与比对；
+    # 出现"标签"字样说明拍的是膜包而非仪器屏，手写记号是批号也不是读数
+    # （实测裁决：膜包照片只有标签 4.950/6.960mg/cm² 与手写批号，表单值 2.01 来自别的照片；
+    # 而仪器屏照片里手写的 0.843 正是检查读数）。
+    filtered_visible = [
+        (label, value)
+        for label, value in visible_entries
+        if "标签" not in label and "校准膜" not in label
+    ]
+    if any("标签" in label for label, _ in visible_entries):
+        filtered_visible = [(label, value) for label, value in filtered_visible if "手写" not in label]
+    readings.extend(filtered_visible)
+    rows: list[dict[str, Any]] = []
+    for reading_name, value in readings:
+        for slot_name, field in (
+            ("original", profile["original_field"]),
+            ("check", profile["check_field"]),
+        ):
+            rows.extend(_compare_pm_membrane_value(f"{reading_name}~{slot_name}", value, form, field))
+    return _prefer_matched_comparisons(rows)
 
 
 def _pm_membrane_filename_slot(item: dict[str, Any]) -> str | None:
@@ -1495,7 +1581,40 @@ def _parse_watermark_datetime(data: dict[str, Any]) -> datetime | None:
         parsed = _parse_datetime_value(f"{date_text} {time_text}")
         if parsed is not None:
             return parsed
-    return _parse_datetime_value(data.get("watermark_text"))
+    # 水印文本里日期与时刻常被"星期X/地点"隔开（实测 "2026.12.04 星期五 19:20"）：
+    # 日期与时刻都抓到才组合，先于整段文本解析——后者会落成当日 0 点。
+    text = str(data.get("watermark_text") or "")
+    date_match = re.search(r"(20\d{2})[.\-/年](\d{1,2})[.\-/月](\d{1,2})", text)
+    time_match = re.search(r"(\d{1,2}):(\d{2})(?::(\d{2}))?", text)
+    if date_match and time_match:
+        try:
+            return datetime(
+                int(date_match.group(1)),
+                int(date_match.group(2)),
+                int(date_match.group(3)),
+                int(time_match.group(1)),
+                int(time_match.group(2)),
+                int(time_match.group(3) or 0),
+            )
+        except ValueError:
+            return None
+    parsed = _parse_datetime_value(data.get("watermark_text"))
+    if parsed is not None:
+        return parsed
+    parsed = _parse_datetime_value(data.get("watermark_text"))
+    if parsed is not None:
+        return parsed
+    # 只有日期的 watermark_date：返回当日 0 点，调用方用 _watermark_has_time 决定只按日期比。
+    return _parse_datetime_value(date_text)
+
+
+def _watermark_has_time(data: dict[str, Any]) -> bool:
+    """水印里是否读出了时刻。只有日期时按日期比，不把缺时刻当成 0 点。"""
+
+    for key in ("watermark_datetime", "watermark_time", "watermark_text"):
+        if re.search(r"\d{1,2}:\d{2}", str(data.get(key) or "")):
+            return True
+    return False
 
 
 def _parse_datetime_value(value: Any) -> datetime | None:
@@ -1584,6 +1703,13 @@ def _normalize_pm_temp_pressure_value_for_comparison(
     precision = _decimal_places(form_value)
     if (
         "pressure" in lower_label
+        and 900 <= abs(visual_number) <= 1100
+        and 80 <= abs(form_number) <= 120
+    ):
+        # 空盒气压表按 hPa 读数（实测 1014.8 hPa 对表单 101.48 kPa）
+        return round(visual_number / 10, precision), "hPa->kPa"
+    if (
+        "pressure" in lower_label
         and 600 <= abs(visual_number) <= 850
         and 80 <= abs(form_number) <= 120
     ):
@@ -1640,6 +1766,73 @@ def _gas_flow_filename_pollutants(item: dict[str, Any]) -> set[str]:
     return pollutants
 
 
+_QUARTERLY_FLOW_POINT_TOKENS = (("8500", "85"), ("6000", "60"), ("3500", "35"))
+
+
+def _quarterly_flow_point_role(item: dict[str, Any]) -> tuple[str, str] | None:
+    """从文件名解析季度气表照片的点位与角色（示值=仪器显示 DF，测值=流量计测量 RF）。
+
+    实测文件名规律：``8500示值``/``6000测值``/``零气35%测值``/``80测值``/``6.0大流量显示``。
+    模型从不按 "85/60/…" 的键返回，季度分支此前因此 0 比对；``50ml流量测值``（月度）
+    这类带单位的数字不得误配成点位。
+    """
+
+    filename = str(item.get("filename") or "").strip()
+    if not filename:
+        return None
+    stem = re.sub(r"\.[^.]+$", "", filename).upper().replace(" ", "")
+    if re.search(r"示值|显示", stem):
+        role = "display"
+    elif re.search(r"测值|实测|测量", stem):
+        role = "measured"
+    else:
+        return None
+    point = None
+    for token, name in _QUARTERLY_FLOW_POINT_TOKENS:
+        if token in stem:
+            point = name
+            break
+    if point is None and re.search(r"(?<!\d)6\.0L?|(?<![\d.])6L(?!\d)", stem):
+        point = "60"  # 6.0大流量显示 / 6L实测流量 = 6000 SCCM 点
+    if point is None:
+        match = re.search(r"(?<![\d.%])(35|80|50|20)(?!ML)(?![\d.])", stem)
+        point = match.group(1) if match else None
+    if point is None:
+        return None
+    return point, role
+
+
+def _quarterly_flow_reading_candidates(data: dict[str, Any], point: str, role: str) -> list[tuple[float, str]]:
+    """该点位/角色的读数候选（统一为 SCCM）：角色槽位优先，可见读数兜底。"""
+
+    candidates: list[tuple[float, str]] = []
+    slots = data.get("display_values" if role == "display" else "measured_values")
+    value = _parse_number(slots.get(point) if isinstance(slots, dict) else None)
+    if value is not None:
+        candidates.append((value, ""))
+    for entry in data.get("visible_flow_values") or []:
+        if not isinstance(entry, dict):
+            continue
+        number = _parse_number(entry.get("value"))
+        if number is None:
+            continue
+        unit = str(entry.get("unit") or "").strip().upper()
+        if unit in {"LPM", "L/MIN", "LMIN"}:
+            number *= 1000.0
+            unit = "SCCM"
+        elif unit in {"CCM", "ML/MIN", ""}:
+            unit = "SCCM"
+        candidates.append((number, unit))
+    deduped: list[tuple[float, str]] = []
+    seen: set[tuple[float, str]] = set()
+    for number, unit in candidates:
+        key = (round(number, 6), unit)
+        if key not in seen:
+            seen.add(key)
+            deduped.append((number, unit))
+    return deduped[:6]
+
+
 def _pm_membrane_profile(table: str) -> dict[str, str] | None:
     if table == "RF_Q_PM25RUNSTATUSCHECK":
         return {
@@ -1688,6 +1881,21 @@ def _pm_flow_form_pollutant(form: dict[str, Any]) -> str | None:
         if pollutant:
             return pollutant
     return None
+
+
+def _pm_flow_calibration_comparison_fields(item: dict[str, Any]) -> list[str]:
+    """校准读数对 Prev/Next × S/A/B 六个字段任一比对，角色命中的字段组排前。
+
+    照片分不清是校准前还是校准后（实测 11/11 读数精确等于某表单字段，但按角色
+    收窄后只有 3 次比对发生）：读数与任一字段一致即视为与记录一致。
+    """
+
+    role = _pm_flow_photo_value_role(item)
+    before_fields = ["Prev_S", "Prev_A", "Prev_B"]
+    after_fields = ["Next_S", "Next_A", "Next_B"]
+    if role == "after":
+        return [*after_fields, *before_fields]
+    return [*before_fields, *after_fields]
 
 
 def _normalize_pm_pollutant(value: Any) -> str | None:
