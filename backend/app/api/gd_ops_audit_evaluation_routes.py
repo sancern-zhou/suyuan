@@ -175,6 +175,15 @@ async def freeze_dataset(body: FreezeRequest, user: CurrentUser = Depends(requir
     return await _run(user, "freeze", **args)
 
 
+def _visual_counts(store: EvaluationStore, dataset_id: str) -> dict:
+    """图片案例数与是否已抽样。索引里已有就直接取；改版前建的索引没有这两项，整份读一次补建。"""
+    entry = evaluation.dataset_index_entry(store, dataset_id)
+    if "visual_case_count" in entry:
+        return {key: entry[key] for key in ("visual_case_count", "sampled")}
+    entry = evaluation._index_dataset(store, dataset_id, store.get("dataset", dataset_id))
+    return {key: entry[key] for key in ("visual_case_count", "sampled")}
+
+
 @router.get("/datasets")
 async def list_datasets(task_id: str | None = None, user: CurrentUser = Depends(require_admin_user)) -> dict:
     def read() -> dict:
@@ -182,7 +191,8 @@ async def list_datasets(task_id: str | None = None, user: CurrentUser = Depends(
         entries = [store.get("dataset_index", artifact_id) for artifact_id in store.list_ids("dataset_index")]
         selected = [entry for entry in entries
                     if not entry.get("stage") and (not task_id or entry.get("task_id") == task_id)]
-        return {"datasets": _family_latest(selected)}
+        return {"datasets": [{**head, **_visual_counts(store, head["dataset_id"])}
+                             for head in _family_latest(selected)]}
 
     return await asyncio.to_thread(read)
 

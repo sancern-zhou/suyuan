@@ -1,152 +1,220 @@
 <template>
-  <section class="eval-evidence" aria-label="判定依据">
-    <div class="evidence-order">
-      <strong>{{ order.working_order_code || '—' }}</strong>
-      <span v-if="order.station_name">{{ order.station_name }}</span>
-      <span v-if="order.operation_unit" class="muted">{{ order.operation_unit }}</span>
-      <span v-if="order.order_type" class="muted">{{ order.order_type }}</span>
-      <span v-if="order.finish_time" class="muted">完成 {{ order.finish_time }}</span>
+  <section class="eval-evidence" :class="{ 'has-photo': hasImages }" aria-label="判定依据">
+    <div class="case-side">
+      <header class="case-meta">
+        <div class="case-meta-main">
+          <span class="order-code">{{ order.working_order_code || '—' }}</span>
+          <span v-if="order.station_name" class="case-meta-strong">{{ order.station_name }}</span>
+          <span v-for="text in metaItems" :key="text" class="case-meta-text">{{ text }}</span>
+        </div>
+        <span v-if="caseTag" class="case-tag" :title="caseTag">{{ caseTag }}</span>
+      </header>
+
+      <!-- 图片识别：先给规则问题、照片与表单填写值，判定提交后才揭晓对照与审核结论。 -->
+      <section v-if="ruleQuestion" class="question-card">
+        <span class="eyebrow">要判断的问题</span>
+        <p class="question-text">{{ ruleQuestion }}</p>
+      </section>
     </div>
 
-    <!-- 图片识别：先给照片、规则问题与表单填写值，判定提交后才揭晓识别与复核结论。 -->
-    <div v-if="ruleQuestion" class="evidence-block">
-      <h4>要判断的问题</h4>
-      <p class="question">{{ ruleQuestion }}</p>
-    </div>
-
-    <div v-if="images.length" class="evidence-block">
-      <h4>现场照片（{{ images.length }}）</h4>
-      <div class="photo-grid">
-        <figure v-for="photo in images" :key="photo.sha256" class="photo">
-          <button v-if="photo.url" type="button" class="photo-btn" :title="photo.filename || '点击放大'"
-                  @click="zoomed = photo">
-            <img :src="photo.url" :alt="photo.filename || '现场照片'" loading="lazy" />
+    <section v-if="photoSection" class="evidence-card photo-card">
+      <div class="card-head">
+        <h4>现场照片<span class="card-count">{{ imageTotal }}</span></h4>
+        <span v-if="hasImages" class="card-hint">点击放大 · 滚轮缩放</span>
+      </div>
+      <div v-if="activePhoto" class="photo-stage">
+        <button type="button" class="photo-main"
+                :disabled="!activePhoto.url" :title="activePhoto.url ? (activePhoto.filename || '点击放大') : undefined"
+                @click="openLightbox(activeIndex)">
+          <img v-if="activePhoto.url" :src="activePhoto.url" :alt="activePhoto.filename || '现场照片'" />
+          <span v-else-if="activePhoto.url === ''" class="photo-missing">照片加载失败（{{ shortSha(activePhoto.sha256) }}…）</span>
+          <span v-else class="photo-loading" role="status" aria-label="正在加载照片"></span>
+        </button>
+        <div class="photo-caption">
+          <span>{{ activePhoto.filename || '现场照片' }}</span>
+          <span v-if="images.length > 1" class="case-meta-text">{{ activeIndex + 1 }} / {{ images.length }}</span>
+        </div>
+        <div v-if="images.length > 1" class="photo-thumbs">
+          <button v-for="(photo, index) in images" :key="photo.sha256" type="button" class="photo-thumb"
+                  :class="{ active: index === activeIndex }"
+                  :aria-label="`第 ${index + 1} 张：${photo.filename || '现场照片'}`"
+                  :aria-pressed="index === activeIndex" @click="activeIndex = index">
+            <img v-if="photo.url" :src="photo.url" alt="" loading="lazy" />
+            <span v-else class="photo-thumb-blank" aria-hidden="true"></span>
           </button>
-          <div v-else class="photo-missing">照片加载失败（{{ (photo.sha256 || '').slice(0, 8) }}…）</div>
-          <figcaption class="muted">{{ photo.filename || '现场照片' }}</figcaption>
-        </figure>
+        </div>
       </div>
-      <p v-if="imageMissingCount" class="muted">{{ imageMissingCount }} 张照片未封存，无法显示。</p>
-    </div>
+      <div v-else class="no-photo">
+        <svg class="empty-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M4 8a2 2 0 0 1 2-2h3l1.6 2H18a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z" />
+          <path d="m9.6 11.4 4.8 4.8M14.4 11.4l-4.8 4.8" />
+        </svg>
+        <p class="no-photo-title">该案例没有可用的照片</p>
+        <p class="no-photo-text">{{ noPhotoText }}</p>
+      </div>
+      <p v-if="imageMissingCount" class="card-note">{{ imageMissingCount }} 张照片未封存，无法显示。</p>
+    </section>
 
-    <div v-if="formEntries.length" class="evidence-block">
-      <h4>表单填写值</h4>
-      <dl class="evidence-grid">
-        <div v-for="entry in formEntries" :key="entry.key">
-          <dt>{{ entry.label }}</dt><dd class="mono">{{ entry.value }}</dd>
+    <div class="case-side">
+      <section v-if="field" class="evidence-card">
+        <div class="card-head">
+          <h4>量程比对</h4>
+          <span class="card-hint">{{ field.form_name || field.table }} · {{ field.field_label || field.field }}</span>
         </div>
-      </dl>
-    </div>
-
-    <div v-if="field" class="evidence-block">
-      <h4>表单字段</h4>
-      <dl class="evidence-grid">
-        <div><dt>表单</dt><dd>{{ field.form_name || field.table }}</dd></div>
-        <div><dt>字段</dt><dd>{{ field.field_label || field.field }}（{{ field.field }}）</dd></div>
-        <div><dt>实测值</dt><dd class="mono">{{ display(field.raw_value) }}</dd></div>
-        <div>
-          <dt>配置量程</dt>
-          <dd class="mono">{{ field.expected_range ? rangeText(field.expected_range) : '未配置（不做阈值比对）' }}</dd>
+        <div class="range-row">
+          <div class="range-cell">
+            <span class="range-label">实测值</span>
+            <span class="range-value mono">{{ display(field.raw_value) }}</span>
+          </div>
+          <div class="range-cell">
+            <span class="range-label">配置量程</span>
+            <span class="range-value mono">{{ field.expected_range ? rangeText(field.expected_range) : '未配置（不做阈值比对）' }}</span>
+          </div>
+          <span :class="['verdict-badge', field.check_status]">{{ statusLabel(field.check_status) }}</span>
+          <span class="range-device">设备 {{ field.device_model || '—' }} / {{ field.brand || '—' }}</span>
         </div>
-        <div><dt>判定</dt><dd :class="['verdict', field.check_status]">{{ statusLabel(field.check_status) }}</dd></div>
-        <div><dt>设备</dt><dd>{{ field.device_model || '—' }} / {{ field.brand || '—' }}</dd></div>
-      </dl>
-    </div>
+      </section>
 
-    <div v-if="remarks && remarks.length" class="evidence-block">
-      <h4>表单填写说明</h4>
-      <ul class="evidence-list">
-        <li v-for="note in remarks" :key="note.field">
-          <span class="muted">{{ note.label }}</span>：{{ note.value }}
-        </li>
-      </ul>
-    </div>
+      <section v-if="formRows.length" class="evidence-card">
+        <div class="card-head">
+          <h4>表单填写值<span class="card-count">{{ formRows.length }}</span></h4>
+          <span v-if="singleTable" class="case-tag mono">{{ singleTable }}</span>
+          <template v-if="formRows.length > FORM_LIMIT">
+            <input v-model.trim="formFilter" type="search" class="card-filter" aria-label="筛选表单字段" placeholder="筛选字段" />
+            <button type="button" class="text-btn" :aria-expanded="formExpanded" @click="formExpanded = !formExpanded">
+              {{ formExpanded ? '收起' : `展开全部 ${formRows.length} 项` }}
+            </button>
+          </template>
+        </div>
+        <dl class="value-grid">
+          <div v-for="row in visibleFormRows" :key="row.key" class="value-row">
+            <dt><span v-if="row.table && !singleTable" class="value-table">{{ row.table }}.</span>{{ FORM_LABELS[row.name] || row.name }}</dt>
+            <dd class="mono">{{ row.value }}</dd>
+          </div>
+        </dl>
+      </section>
 
-    <!-- 以下区块在抽检模式下由父组件判定提交后才显示（reveal=true）。 -->
-    <template v-if="reveal">
-      <div v-if="ruleHits && ruleHits.length" class="evidence-block">
-        <h4>规则命中（{{ ruleHits.length }}）</h4>
-        <ul class="evidence-list">
-          <li v-for="(hit, index) in ruleHits" :key="index">
-            <span class="tag">{{ hit.rule_id }}</span>
-            <span class="tag soft">{{ hit.assessment || '未分类' }}</span>
-            <span v-if="hit.severity" class="tag soft">{{ hit.severity }}</span>
-            <div class="hit-message">{{ hit.message }}</div>
-            <dl v-if="hitEntries(hit).length" class="evidence-grid compact">
-              <div v-for="entry in hitEntries(hit)" :key="entry.key">
-                <dt>{{ entry.label }}</dt><dd class="mono">{{ entry.value }}</dd>
+      <section v-if="remarks && remarks.length" class="evidence-card">
+        <div class="card-head"><h4>表单填写说明<span class="card-count">{{ remarks.length }}</span></h4></div>
+        <dl class="value-grid">
+          <div v-for="note in remarks" :key="note.field" class="value-row">
+            <dt>{{ note.label }}</dt>
+            <dd>{{ note.value }}</dd>
+          </div>
+        </dl>
+      </section>
+
+      <!-- 以下区块在抽检模式下由父组件判定提交后才显示（reveal=true）。 -->
+      <template v-if="reveal">
+        <section v-if="outcome" class="evidence-card outcome-card" :class="`is-${outcome.tone}`">
+          <div class="card-head"><h4>判定对照</h4><span class="card-hint">自动审核结论取自该项清单的输出去向</span></div>
+          <p class="outcome-text">{{ outcome.text }}</p>
+          <div class="compare-grid">
+            <div class="compare-cell">
+              <span class="compare-label">自动审核</span>
+              <span>{{ auditConclusion(kind) }}</span>
+            </div>
+            <div v-if="prelabel && prelabel.prelabel" class="compare-cell">
+              <span class="compare-label">盲评预标</span>
+              <span>{{ labelText(prelabel.prelabel.label) }}</span>
+              <p v-if="prelabel.prelabel.reason" class="compare-note">{{ prelabel.prelabel.reason }}</p>
+            </div>
+            <div class="compare-cell">
+              <span class="compare-label">你的判定</span>
+              <span>{{ labelText(label.label) }}</span>
+              <p v-if="label.note" class="compare-note">{{ label.note }}</p>
+            </div>
+          </div>
+          <p v-if="prelabel && prelabel.prelabel" class="outcome-note" :class="{ disagree: prelabel.agree === false }">
+            预标{{ prelabel.agree === null ? '为待定，与你的判定无可比结论'
+              : (prelabel.agree ? '与你的判定一致' : '与你的判定不一致') }}
+          </p>
+        </section>
+
+        <section v-if="ruleHits && ruleHits.length" class="evidence-card">
+          <div class="card-head"><h4>规则命中<span class="card-count">{{ ruleHits.length }}</span></h4></div>
+          <ul class="hit-list">
+            <li v-for="(hit, index) in ruleHits" :key="index">
+              <div class="hit-head">
+                <span class="case-tag mono">{{ hit.rule_id }}</span>
+                <span class="tag soft">{{ hit.assessment || '未分类' }}</span>
+                <span v-if="hit.severity" class="tag soft">严重度 {{ hit.severity }}</span>
               </div>
-            </dl>
-            <ul v-if="hit.evidence && hit.evidence.remarks" class="evidence-list inline">
-              <li v-for="note in hit.evidence.remarks" :key="note.field">{{ note.label }}：{{ note.value }}</li>
-            </ul>
-          </li>
-        </ul>
-      </div>
+              <p class="hit-message">{{ hit.message }}</p>
+              <dl v-if="hitEntries(hit).length" class="value-grid compact">
+                <div v-for="entry in hitEntries(hit)" :key="entry.key" class="value-row">
+                  <dt>{{ entry.label }}</dt><dd class="mono">{{ entry.value }}</dd>
+                </div>
+              </dl>
+              <ul v-if="hit.evidence && hit.evidence.remarks" class="inline-list">
+                <li v-for="note in hit.evidence.remarks" :key="note.field">{{ note.label }}：{{ note.value }}</li>
+              </ul>
+            </li>
+          </ul>
+        </section>
 
-      <div v-if="diagnostics && diagnostics.length" class="evidence-block">
-        <h4>技术诊断（不计入工单问题）</h4>
-        <ul class="evidence-list">
-          <li v-for="(hit, index) in diagnostics" :key="index">
-            <span class="tag">{{ hit.rule_id }}</span>{{ hit.message }}
-          </li>
-        </ul>
-      </div>
+        <section v-if="diagnostics && diagnostics.length" class="evidence-card">
+          <div class="card-head"><h4>技术诊断</h4><span class="card-hint">不计入工单问题</span></div>
+          <ul class="hit-list">
+            <li v-for="(hit, index) in diagnostics" :key="index">
+              <span class="case-tag mono">{{ hit.rule_id }}</span>{{ hit.message }}
+            </li>
+          </ul>
+        </section>
 
-      <div v-if="finalItems && finalItems.length" class="evidence-block">
-        <h4>生产审核结论</h4>
-        <ul class="evidence-list">
-          <li v-for="(item, index) in finalItems" :key="index">
-            <span :class="['tag', item.status === 'reported' ? 'ok' : 'warn']">
-              {{ item.status === 'reported' ? '进入最终清单' : '被语义复核清除' }}
-            </span>
-            <span class="muted">{{ item.rule_id }}</span>
-            <div class="hit-message">{{ item.message }}</div>
-            <div v-if="item.semantic_reason" class="muted">清除理由：{{ item.semantic_reason }}</div>
-            <div v-if="item.human_decision" class="muted">人工裁决：{{ item.human_decision === 'include' ? '纳入' : '排除' }}</div>
-          </li>
-        </ul>
-      </div>
-    </template>
+        <section v-if="finalItems && finalItems.length" class="evidence-card">
+          <div class="card-head"><h4>生产审核结论<span class="card-count">{{ finalItems.length }}</span></h4></div>
+          <ul class="hit-list">
+            <li v-for="(item, index) in finalItems" :key="index">
+              <div class="hit-head">
+                <span :class="['tag', item.status === 'reported' ? 'ok' : 'warn']">
+                  {{ item.status === 'reported' ? '进入最终清单' : '被语义复核清除' }}
+                </span>
+                <span class="case-tag mono">{{ item.rule_id }}</span>
+              </div>
+              <p class="hit-message">{{ item.message }}</p>
+              <p v-if="item.semantic_reason" class="compare-note">清除理由：{{ item.semantic_reason }}</p>
+              <p v-if="item.human_decision" class="compare-note">人工裁决：{{ item.human_decision === 'include' ? '纳入' : '排除' }}</p>
+            </li>
+          </ul>
+        </section>
+      </template>
 
-    <p v-if="label" class="evidence-label">
-      当前标签：<strong>{{ labelText(label.label) }}</strong>
-      <span v-if="label.source === 'human_feedback'" class="muted">（人工判定 {{ label.recorded_at }}）</span>
-      <span v-if="label.note" class="muted"> · {{ label.note }}</span>
-    </p>
-
-    <!-- 页内放大：不跳转、不新开标签页；点空白处或"关闭"退出。 -->
-    <div v-if="zoomed" class="lightbox" role="dialog" aria-label="照片放大" @click.self="zoomed = null">
-      <img :src="zoomed.url" :alt="zoomed.filename || '现场照片'" />
-      <div class="lightbox-bar">
-        <span class="muted">{{ zoomed.filename || '现场照片' }}</span>
-        <button type="button" class="lightbox-close" @click="zoomed = null">关闭</button>
-      </div>
+      <p v-if="label" class="evidence-label">
+        当前标签：<strong>{{ labelText(label.label) }}</strong>
+        <span v-if="label.source === 'human_feedback'" class="case-meta-text">（人工判定 {{ label.recorded_at }}）</span>
+        <span v-if="label.note" class="case-meta-text"> · {{ label.note }}</span>
+      </p>
     </div>
+
+    <!-- 页内放大：复用共享灯箱（滚轮缩放、拖动、左右切图），不跳转、不新开标签页。 -->
+    <ImageLightbox v-model:visible="lightboxVisible" :images="lightboxImages" :start-index="activeIndex" />
   </section>
 </template>
 
 <script setup>
-import { computed, ref, watch, onBeforeUnmount } from 'vue'
+import { computed, ref, watch } from 'vue'
+import ImageLightbox from '@/components/ImageLightbox.vue'
+import {
+  auditAgreement, auditConclusion, formValueRows, labelText,
+} from './opsAuditEvaluationPresentation.js'
 
 const props = defineProps({
   evidence: { type: Object, default: () => ({}) },
   // 抽检模式：判定提交前只显示照片、规则问题与表单值，之后才揭晓识别与复核结论。
-  reveal: { type: Boolean, default: true }
+  reveal: { type: Boolean, default: true },
+  // 清单类别与预标结论：用于判定后的对照（自动审核、盲评预标、人工判定）。
+  kind: { type: String, default: '' },
+  prelabel: { type: Object, default: null },
 })
 
-// 页内放大：点击缩略图打开遮罩层，Esc 或点击空白/关闭退出，不发生页面跳转。
-const zoomed = ref(null)
-function onKeydown(event) {
-  if (event.key === 'Escape') zoomed.value = null
+// 表单字段超过这个数就折叠：原始 RF 表单常有几十列，先给前面的关键字段。
+const FORM_LIMIT = 8
+// 已知的表单键用中文名，其余保留原始字段名。
+const FORM_LABELS = {
+  maintenance_windows: '维护时段', check_step: '检查步骤', pollutant: '污染物', unit: '单位', form_concentrations: '表单浓度点',
 }
-watch(zoomed, value => {
-  if (value) window.addEventListener('keydown', onKeydown)
-  else window.removeEventListener('keydown', onKeydown)
-})
-onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 
-// 广东工单专用的字段口径都收在这里，页面其余部分与具体业务无关。
 const field = computed(() => props.evidence.field || null)
 const order = computed(() => props.evidence.order || {})
 const remarks = computed(() => props.evidence.remarks || [])
@@ -155,85 +223,209 @@ const diagnostics = computed(() => props.evidence.diagnostics || [])
 const finalItems = computed(() => props.evidence.final_items || [])
 const label = computed(() => props.evidence.label || null)
 const ruleQuestion = computed(() => props.evidence.rule_question || '')
-// 照片地址由父组件按封存哈希取回后传进来：组件自己不请求，也不使用附件原始地址。
+const attachment = computed(() => props.evidence.attachment || null)
+const photoSection = computed(() => Array.isArray(props.evidence.images))
+// 照片地址由父组件按封存哈希取回后挂进 image_urls：组件自己不请求，也不使用附件原始地址。
+// 值未到（undefined）表示仍在取图，空串表示取图失败。
+const imageUrlsOf = sha256 => {
+  const urls = props.evidence.image_urls || {}
+  return Object.hasOwn(urls, sha256) ? urls[sha256] : undefined
+}
 const images = computed(() => (props.evidence.images || []).map(photo => ({
   ...photo,
-  url: (props.evidence.image_urls || {})[photo.sha256] || ''
+  url: imageUrlsOf(photo.sha256),
 })))
+const hasImages = computed(() => images.value.length > 0)
+const imageTotal = computed(() => images.value.length + (props.evidence.image_missing_count || 0))
 const imageMissingCount = computed(() => props.evidence.image_missing_count || 0)
-const FORM_LABELS = {
-  maintenance_windows: '维护时段',
-  check_step: '检查步骤',
-  pollutant: '污染物',
-  unit: '单位',
-  form_concentrations: '表单浓度点'
-}
-const formEntries = computed(() => Object.entries(props.evidence.form_values || {}).map(([key, value]) => ({
-  key,
-  label: FORM_LABELS[key] || key.split('.').pop(),
-  value: Array.isArray(value)
-    ? value.join('、')
-    : (typeof value === 'object' && value !== null ? JSON.stringify(value) : String(value))
-})))
+const activeIndex = ref(0)
+watch(images, () => { activeIndex.value = 0 })
+const activePhoto = computed(() => images.value[activeIndex.value] || images.value[0] || null)
 
-const HIT_LABELS = {
-  expected_range: '量程',
-  observed_value: '实测',
-  brand: '品牌',
-  rf_table: '表单',
-  field: '字段',
-  reason: '原因',
-  device_model: '型号',
-  violations: '违规项'
+const metaItems = computed(() => [props.evidence.case?.table, order.value.operation_unit, order.value.order_type,
+  order.value.maintenance_type, order.value.finish_time ? `完成 ${order.value.finish_time}` : ''].filter(Boolean))
+const caseTag = computed(() => {
+  if (attachment.value) {
+    // 照片卡片已标出文件名：有照片可看时这里不再重复一遍。
+    return hasImages.value && attachment.value.filename ? '' : (attachment.value.filename || attachment.value.identity || '')
+  }
+  const source = props.evidence.case || {}
+  return source.field ? `${source.table}.${source.field}` : (source.rule_id || '')
+})
+const noPhotoText = computed(() => {
+  const identity = attachment.value?.identity
+  return `附件记录：${identity || '（未记录附件）'}。没有照片可核对，请依据规则问题与表单填写值判断；无法判断时选「待定」。`
+})
+
+const formRows = computed(() => formValueRows(props.evidence.form_values))
+const formFilter = ref('')
+const formExpanded = ref(false)
+const tables = computed(() => [...new Set(formRows.value.map(row => row.table).filter(Boolean))])
+const singleTable = computed(() => (tables.value.length === 1 ? tables.value[0] : ''))
+const visibleFormRows = computed(() => {
+  const keyword = formFilter.value.toLowerCase()
+  const rows = keyword
+    ? formRows.value.filter(row => row.key.toLowerCase().includes(keyword) || row.value.toLowerCase().includes(keyword))
+    : formRows.value
+  return keyword || formExpanded.value ? rows : rows.slice(0, FORM_LIMIT)
+})
+
+// 人工给出明确判定后才有对照：未判定不下结论。
+const humanDecided = computed(() => label.value && label.value.source === 'human_feedback'
+  && ['issue', 'no_issue', 'unknown'].includes(label.value.label))
+const outcome = computed(() => (humanDecided.value && props.kind ? auditAgreement(props.kind, label.value.label) : null))
+
+const lightboxVisible = ref(false)
+const lightboxImages = computed(() => images.value.filter(photo => photo.url)
+  .map(photo => ({ src: photo.url, alt: photo.filename || '现场照片' })))
+const openLightbox = index => {
+  if (!images.value[index]?.url) return
+  activeIndex.value = index
+  lightboxVisible.value = true
 }
+
+// 规则命中证据里的常见键用中文名，其余保留原始键名；布尔值与已知的状态枚举也写成可读文案。
+const HIT_LABELS = {
+  expected_range: '量程', observed_value: '实测', brand: '品牌', rf_table: '表单', field: '字段',
+  reason: '原因', device_model: '型号', violations: '违规项',
+  severity: '严重度', field_label: '字段名称', measured: '实测值', needs_semantic_review: '需语义复核',
+  pollutant_type: '污染物', table: '表单', status: '状态',
+}
+const HIT_VALUES = { candidate_issue: '候选问题' }
 
 const display = value => (value === null || value === undefined || value === '' ? '（空）' : String(value))
 const statusLabel = status => ({ issue: '规则判为越界', no_issue: '规则判为正常' }[status] || '未比对')
-const labelText = value => ({ issue: '问题', no_issue: '非问题', unknown: '待定' }[value] || '未标注')
 const rangeText = range => {
   if (!range) return '—'
   if (range.text) return `${range.text}${range.unit ? ` ${range.unit}` : ''}`
   if (range.min != null && range.max != null) return `${range.min}–${range.max} ${range.unit || ''}`.trim()
-  return `${range.min ?? range.max} ${range.unit || ''}`.trim()
+  if (range.operator && range.min != null) return `${range.operator} ${range.min} ${range.unit || ''}`.trim()
+  return `${range.min ?? range.max ?? '—'} ${range.unit || ''}`.trim()
+}
+const shortSha = value => String(value || '').slice(0, 8)
+const hitValueText = value => {
+  if (value === true) return '是'
+  if (value === false) return '否'
+  if (typeof value === 'object') return JSON.stringify(value)
+  return HIT_VALUES[value] || String(value)
 }
 const hitEntries = hit => Object.entries(hit.evidence || {})
   .filter(([key, value]) => value !== null && value !== undefined && value !== '' && key !== 'remarks')
-  .map(([key, value]) => ({
-    key,
-    label: HIT_LABELS[key] || key,
-    value: typeof value === 'object' ? JSON.stringify(value) : String(value)
-  }))
+  .map(([key, value]) => ({ key, label: HIT_LABELS[key] || key, value: hitValueText(value) }))
   .slice(0, 8)
 </script>
 
 <style scoped>
-.eval-evidence { display: grid; gap: 12px; font-size: 12px; color: var(--text-1, #333); }
-.evidence-order { display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; }
-.evidence-block h4 { margin: 0 0 6px; font-size: 12px; font-weight: 600; color: var(--text-2, #666); }
-.evidence-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 6px 12px; margin: 0; }
-.evidence-grid.compact { margin-top: 4px; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); }
-.evidence-grid dt { color: var(--text-3, #999); font-size: 11px; }
-.evidence-grid dd { margin: 0; word-break: break-all; }
-.evidence-list { margin: 0; padding-left: 16px; display: grid; gap: 6px; }
-.evidence-list.inline { padding-left: 0; list-style: none; margin-top: 4px; }
-.question { margin: 0; line-height: 1.6; }
-.photo-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; }
-.photo { margin: 0; display: grid; gap: 4px; }
-.photo-btn { border: none; padding: 0; background: none; cursor: zoom-in; }
-.photo-btn img { width: 100%; max-height: 220px; object-fit: contain; border: 1px solid var(--border-2, #e8e8e8); border-radius: 4px; background: var(--bg-muted, #f7f7f7); }
-.photo-missing { padding: 18px 8px; border: 1px dashed var(--border-2, #e8e8e8); border-radius: 4px; text-align: center; color: var(--text-3, #999); }
-.lightbox { position: fixed; inset: 0; z-index: 1000; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 24px; background: rgba(0, 0, 0, 0.62); }
-.lightbox img { max-width: min(1100px, 92vw); max-height: 82vh; object-fit: contain; background: #fff; border-radius: 6px; }
-.lightbox-bar { display: flex; align-items: center; gap: 12px; color: #eee; font-size: 12px; }
-.lightbox-close { border: 1px solid rgba(255, 255, 255, 0.5); background: rgba(0, 0, 0, 0.3); color: #fff; border-radius: 4px; padding: 4px 12px; font: inherit; font-size: 12px; cursor: pointer; }
-.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-.muted { color: var(--text-3, #999); }
-.tag { display: inline-block; padding: 0 6px; margin-right: 6px; border-radius: 3px; background: var(--bg-muted, #f2f3f5); font-size: 11px; }
-.tag.soft { color: var(--text-2, #666); }
-.tag.ok { background: var(--color-success-bg, #eaf8f1); color: #106a49; }
-.tag.warn { background: var(--color-warning-bg, #fff7e5); color: #8c5c08; }
-.verdict.issue { color: var(--color-danger, #a52e29); font-weight: 600; }
-.verdict.no_issue { color: var(--color-success, #16845b); }
-.hit-message { margin-top: 2px; }
-.evidence-label { margin: 0; padding-top: 8px; border-top: 1px dashed var(--border-2, #e8e8e8); }
+.eval-evidence {
+  --oa-line: var(--border-2, #e8e8e8);
+  --oa-line-soft: var(--border-1, #f0f0f0);
+  --oa-muted: var(--text-2, #666);
+  --oa-accent: var(--color-primary, #1890ff);
+  --oa-accent-bg: var(--color-primary-bg, #e6f7ff);
+  --oa-accent-text: #0958a9;
+  --oa-success: #106a49;
+  --oa-success-bg: var(--color-success-bg, #f6ffed);
+  --oa-warning: #8c5c08;
+  --oa-warning-bg: var(--color-warning-bg, #fffbe6);
+  --oa-danger: #a52e29;
+  --oa-danger-bg: var(--color-danger-bg, #fff1f0);
+  display: grid;
+  gap: 12px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text-1, #333);
+}
+/* 宽屏且有照片：照片在左、规则问题与表单值在右，照片随右侧内容滚动而停在原处。 */
+@media (min-width: 1400px) {
+  .eval-evidence.has-photo {
+    grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+    grid-template-areas: "photo head" "photo tail";
+    align-items: start;
+  }
+  .eval-evidence.has-photo > .photo-card { grid-area: photo; position: sticky; top: calc(var(--oa-tabs-h, 43px) + 8px); }
+  .eval-evidence.has-photo > .case-side:first-child { grid-area: head; }
+  .eval-evidence.has-photo > .case-side:last-of-type { grid-area: tail; }
+}
+.case-side { display: grid; gap: 12px; min-width: 0; align-content: start; grid-template-columns: minmax(0, 1fr); }
+.case-meta { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; }
+.case-meta-main { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 12px; min-width: 0; }
+.order-code { font-family: var(--font-mono, ui-monospace, Consolas, monospace); font-size: 14px; font-weight: 600; letter-spacing: 0.01em; }
+.case-meta-strong { font-weight: 600; }
+.case-meta-text { color: var(--oa-muted); font-size: 12px; }
+.case-tag { display: inline-block; max-width: 100%; padding: 1px 8px; border: 1px solid var(--oa-line); border-radius: var(--radius-pill, 999px); font-size: 12px; color: var(--oa-muted); overflow-wrap: anywhere; }
+.mono { font-family: var(--font-mono, ui-monospace, Consolas, monospace); }
+
+.question-card { padding: 12px 16px; border: 1px solid var(--color-primary-ring, rgba(24, 144, 255, 0.12)); border-radius: var(--radius-lg, 8px); background: var(--oa-accent-bg); }
+.eyebrow { display: block; margin-bottom: 2px; font-size: 12px; font-weight: 600; color: #096dd9; letter-spacing: 0.02em; }
+.question-text { margin: 0; font-size: 16px; font-weight: 600; line-height: 1.6; }
+
+.evidence-card { padding: 14px 16px; border: 1px solid var(--oa-line); border-radius: var(--radius-lg, 8px); background: var(--bg-container, #fff); min-width: 0; }
+.card-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; margin-bottom: 10px; }
+.card-head h4 { display: inline-flex; align-items: center; gap: 6px; margin: 0; font-size: 13px; font-weight: 600; color: var(--text-1, #333); }
+.card-count { padding: 0 7px; border-radius: var(--radius-pill, 999px); background: var(--bg-muted, #f2f3f5); font-size: 12px; font-weight: 500; color: var(--oa-muted); font-variant-numeric: tabular-nums; }
+.card-hint { margin-left: auto; font-size: 12px; color: var(--oa-muted); }
+.card-note { margin: 8px 0 0; font-size: 12px; color: var(--oa-warning); }
+.card-filter { height: var(--control-h-md, 32px); margin-left: auto; padding: 0 10px; border: 1px solid var(--border-3, #d9d9d9); border-radius: var(--radius-md, 6px); font: inherit; font-size: 13px; color: var(--text-1, #333); background: var(--bg-container, #fff); }
+.card-filter:focus { outline: none; border-color: var(--oa-accent); box-shadow: 0 0 0 3px var(--color-primary-ring, rgba(24, 144, 255, 0.12)); }
+.text-btn { border: none; background: none; padding: 4px 6px; font: inherit; font-size: 13px; color: var(--oa-accent-text); cursor: pointer; border-radius: var(--radius-sm, 4px); }
+.text-btn:hover { background: var(--oa-accent-bg); }
+
+.photo-stage { display: grid; gap: 8px; }
+.photo-main { display: grid; place-items: center; width: 100%; min-height: 240px; padding: 0; overflow: hidden; border: 1px solid var(--oa-line); border-radius: var(--radius-md, 6px); background: var(--bg-muted, #f8fafc); cursor: zoom-in; }
+.photo-main:disabled { cursor: default; }
+.photo-main img { display: block; max-width: 100%; max-height: max(280px, calc(100vh - 340px)); object-fit: contain; }
+.photo-missing { padding: 32px; color: var(--oa-muted); font-size: 13px; }
+.photo-loading { display: block; width: 70%; height: 200px; border-radius: var(--radius-md, 6px); background: var(--bg-hover, #f0f0f0); animation: evidence-pulse 1.4s ease-in-out infinite; }
+.photo-caption { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 12px; color: var(--oa-muted); overflow-wrap: anywhere; }
+.photo-thumbs { display: flex; flex-wrap: wrap; gap: 8px; }
+.photo-thumb { width: 72px; height: 54px; padding: 0; overflow: hidden; border: 2px solid transparent; border-radius: var(--radius-md, 6px); background: var(--bg-muted, #f8fafc); cursor: pointer; }
+.photo-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.photo-thumb-blank { display: block; width: 100%; height: 100%; background: var(--bg-hover, #f0f0f0); }
+.photo-thumb.active { border-color: var(--oa-accent); }
+.photo-thumb:focus-visible, .photo-main:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--color-primary-ring, rgba(24, 144, 255, 0.12)); }
+.no-photo { display: grid; justify-items: start; gap: 4px; padding: 18px; border: 1px dashed var(--border-3, #d9d9d9); border-radius: var(--radius-md, 6px); background: var(--bg-muted, #f8fafc); }
+.empty-icon { width: 28px; height: 28px; margin-bottom: 4px; fill: none; stroke: var(--text-3, #999); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.no-photo-title { margin: 0; font-size: 14px; font-weight: 600; }
+.no-photo-text { margin: 0; font-size: 13px; color: var(--oa-muted); overflow-wrap: anywhere; }
+@keyframes evidence-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.55; } }
+
+.value-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 0 24px; margin: 0; }
+.value-grid.compact { grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 0 18px; }
+.value-row { display: grid; grid-template-columns: minmax(90px, 42%) 1fr; gap: 10px; padding: 6px 0; border-top: 1px solid var(--oa-line-soft); }
+.value-row:first-child { border-top: none; }
+.value-row dt { font-size: 12px; color: var(--oa-muted); overflow-wrap: anywhere; }
+.value-row dd { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
+.value-table { color: var(--oa-muted); }
+
+.range-row { display: flex; align-items: center; flex-wrap: wrap; gap: 12px 20px; }
+.range-cell { display: grid; gap: 2px; }
+.range-label { font-size: 12px; color: var(--oa-muted); }
+.range-value { font-size: 16px; font-weight: 600; }
+.verdict-badge { padding: 2px 10px; border-radius: var(--radius-pill, 999px); font-size: 12px; font-weight: 600; }
+.verdict-badge.issue { background: var(--oa-danger-bg); color: var(--oa-danger); }
+.verdict-badge.no_issue { background: var(--oa-success-bg); color: var(--oa-success); }
+.range-device { font-size: 12px; color: var(--oa-muted); }
+
+.outcome-text { margin: 0 0 10px; font-size: 15px; font-weight: 600; }
+.outcome-card.is-success .outcome-text { color: var(--oa-success); }
+.outcome-card.is-danger .outcome-text { color: var(--oa-danger); }
+.compare-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px 18px; padding-top: 10px; border-top: 1px solid var(--oa-line-soft); }
+.compare-cell { display: grid; gap: 2px; align-content: start; }
+.compare-label { font-size: 12px; color: var(--oa-muted); }
+.compare-cell > span:nth-child(2) { font-weight: 600; }
+.compare-note { margin: 0; font-size: 12px; color: var(--oa-muted); overflow-wrap: anywhere; }
+.outcome-note { margin: 10px 0 0; padding: 6px 10px; border-radius: var(--radius-md, 6px); background: var(--oa-success-bg); color: var(--oa-success); font-size: 13px; }
+.outcome-note.disagree { background: var(--oa-warning-bg); color: var(--oa-warning); }
+
+.hit-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.hit-list > li + li { padding-top: 10px; border-top: 1px solid var(--oa-line-soft); }
+.hit-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.hit-message { margin: 4px 0; }
+.inline-list { margin: 6px 0 0; padding: 0; list-style: none; display: grid; gap: 2px; font-size: 12px; color: var(--oa-muted); }
+.tag { display: inline-block; padding: 1px 8px; border-radius: var(--radius-pill, 999px); background: var(--bg-muted, #f2f3f5); font-size: 12px; color: var(--oa-muted); }
+.tag.soft { background: var(--bg-muted, #f2f3f5); }
+.tag.ok { background: var(--oa-success-bg); color: var(--oa-success); }
+.tag.warn { background: var(--oa-warning-bg); color: var(--oa-warning); }
+
+.evidence-label { margin: 0; padding-top: 10px; border-top: 1px dashed var(--oa-line); font-size: 13px; }
 </style>

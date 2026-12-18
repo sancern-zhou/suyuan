@@ -201,6 +201,9 @@ def _index_dataset(store: EvaluationStore, dataset_id: str, dataset: dict) -> di
     """
     entry = {
         "dataset_id": dataset_id, "case_count": len(dataset.get("cases") or []),
+        # 图片案例数与是否已抽样写进索引：标注页的流程步骤条列数据集时不必加载案例数组。
+        "visual_case_count": sum(case.get("stage") == VISUAL_STAGE for case in dataset.get("cases") or []),
+        "sampled": bool(dataset.get("sampling")),
         **{key: dataset.get(key) for key in ("parent_id", "dataset_key", "name", "snapshot_id", "task_id", "created_at", "stage")},
     }
     store.put("dataset_index", entry)

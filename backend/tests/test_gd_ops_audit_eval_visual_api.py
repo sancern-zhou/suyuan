@@ -175,6 +175,35 @@ def test_worklist_and_evidence_show_the_photo_without_any_conclusion(page):
         assert leaked not in body
 
 
+def test_dataset_list_reports_visual_cases_and_sampling(page):
+    client = make_client()
+    rows = client.get(f"{BASE}/datasets").json()["datasets"]
+    assert len(rows) == 1, "同一版本族只列最新一版"
+    first = rows[0]
+    assert first["dataset_id"] == page.dataset_id
+    assert first["visual_case_count"] == len(_visual_cases(page)) and first["sampled"] is False
+    # 抽样生成的是子数据集（新的版本族）：原数据集保持未抽样，子数据集标记为已抽样。
+    sampled = client.post(f"{BASE}/datasets/{page.dataset_id}/sample", json={"sample_size": 1}).json()
+    heads = {row["dataset_id"]: row for row in client.get(f"{BASE}/datasets").json()["datasets"]}
+    assert heads[page.dataset_id]["sampled"] is False
+    child = heads[sampled["dataset_id"]]
+    assert child["parent_id"] == page.dataset_id and child["sampled"] is True
+    assert child["visual_case_count"] == sampled["visual_case_count"] > 0
+
+
+def test_dataset_list_backfills_indexes_written_before_visual_counts(page, monkeypatch):
+    # 改版前建的索引没有图片案例数：列数据集时整份读一次补建，之后直接读索引。
+    client = make_client()
+    original = page.routes._family_latest
+    monkeypatch.setattr(page.routes, "_family_latest",
+                        lambda rows: [{key: value for key, value in head.items() if key != "visual_case_count"}
+                                      for head in original(rows)])
+    row = client.get(f"{BASE}/datasets").json()["datasets"][0]
+    assert row["visual_case_count"] == len(_visual_cases(page)) and row["sampled"] is False
+    entry = evaluation.dataset_index_entry(page.store, page.dataset_id)
+    assert entry["visual_case_count"] == len(_visual_cases(page))
+
+
 def test_sealed_image_route_serves_only_hashes_in_the_callers_seals(page):
     client = make_client()
     sha = next(iter(page.seal["images"].values()))["sha256"]

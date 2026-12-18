@@ -6,8 +6,9 @@ import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
 import { compileScript, compileTemplate, parse } from '@vue/compiler-sfc'
 import * as Vue from 'vue'
-import { computed, ref } from 'vue'
+import { computed, nextTick, ref } from 'vue'
 import { renderToString } from '@vue/server-renderer'
+import * as presentation from './opsAuditEvaluationPresentation.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const read = relative => readFile(resolve(here, relative), 'utf8')
@@ -49,6 +50,9 @@ const INCOMPARABLE_REPORT = {
             count: 1}],
 }
 
+const VISUAL_ITEM = { kind: 'visual_hit_pending', rule_id: null, title: '命中待判：共 1 条', reason: '',
+                      case_ids: ['v1'], labeled: 0, pending: 1, case_states: { v1: 'unknown' } }
+const keyEvent = (key, target = { tagName: 'BODY' }) => ({ key, target, preventDefault() {} })
 
 async function setupPanel(overrides = {}, props = {}) {
   const source = await read('./OpsAuditEvaluationPanel.vue')
@@ -87,10 +91,12 @@ async function setupPanel(overrides = {}, props = {}) {
     listComparisons: async () => ({ comparisons: [{ comparison_id: 'c1', output_stage: 'rf_weekly_range' }] }),
     getComparison: async id => ({ comparison_id: id, shared_report: SHARED_REPORT }),
     OpsAuditEvidence: {},
+    OpsAuditStepper: {},
+    OpsAuditGateCards: {},
     ...overrides,
   }
   const bindings = {
-    computed, ref,
+    computed, ref, nextTick,
     watch: (sourceFn, callback, options) => {
       watchers.push({ sourceFn, callback, options })
       if (options?.immediate) callback(sourceFn())
@@ -104,6 +110,7 @@ async function setupPanel(overrides = {}, props = {}) {
       return id
     },
     clearTimeout: id => { if (timers.has(id)) timers.get(id).cleared = true },
+    ...presentation,
     ...api,
   }
   const component = new Function(...Object.keys(bindings), compiled)(...Object.values(bindings))
@@ -156,6 +163,10 @@ test('filter switch is client-side only and re-computes without refetching', asy
   await state.openSharedReport({ comparison_id: 'c1' })
   state.sharedFilter.value = 'regressed'
   assert.deepEqual(state.filteredSharedCases.value.map(row => row.case_id), ['case-b'])
+  // 筛选条上的数字按同一口径现算，不受当前筛选影响。
+  assert.equal(state.sharedCount('fixed'), 1)
+  assert.equal(state.sharedCount('changed'), 2)
+  assert.equal(state.sharedCount('all'), 3)
   state.sharedFilter.value = 'changed'
   assert.deepEqual(state.filteredSharedCases.value.map(row => row.case_id), ['case-a', 'case-b'])
   state.sharedFilter.value = 'unscored_both'
@@ -236,9 +247,13 @@ test('incomparable report hides business numbers/filter and shows blocking reaso
   const row = state.filteredSharedCases.value[0]
   assert.equal(row.relation, 'paired')
   assert.ok(row.baseline_output && row.candidate_output)
-  assert.match(panelTemplate(), /v-if="!sharedComparable"/)
-  assert.match(panelTemplate(), /incomparableReasons\.join/)
-  assert.match(panelTemplate(), /<div class="toolbar" v-else>/)
+  const panel = panelTemplate()
+  assert.match(panel, /v-if="!sharedComparable"/)
+  assert.match(panel, /reasonCodesText\(incomparableReasons\)/)
+  // 不可比时筛选条整块不渲染：不能把"零修复"读成正式结论。
+  const comparable = panel.indexOf('<div class="chip-row" v-else>')
+  const blocked = panel.indexOf('v-if="!sharedComparable"')
+  assert.ok(comparable > blocked, '筛选条必须在阻断提示之后以 v-else 出现')
 })
 
 test('comparable control report still shows one fix', async () => {
@@ -275,27 +290,103 @@ test('verdict form asks only for a verdict and an optional note', async () => {
   state.selectedDatasetId.value = 'd1'
   state.worklist.value = [item]
   await state.openItem(item)
+  assert.equal(state.verdict.value.label, '', '未判定的案例不预选结论')
+  assert.equal(state.verdictDirty.value, false)
+  await state.submit()
+  assert.deepEqual(calls, [], '没有明确选择时提交无效')
   state.verdict.value = { label: 'no_issue', note: '' }
   await state.submit()
   assert.deepEqual(calls, [{ case_ids: ['c1'], label: 'no_issue', note: '' }])
-  const form = panelTemplate().match(/<form class="verdict-form"[\s\S]*?<\/form>/)[0]
+  const form = panelTemplate().match(/<form v-if="[^"]*" class="verdict-form"[\s\S]*?<\/form>/)[0]
   assert.match(form, /判定说明（选填）/)
   assert.doesNotMatch(form, /归因|业务规范依据|standard_ref|verdict\.cause/)
+  // 同一时刻只有一个"下一步"按钮：有待提交改动给"判为…"，已有判定给"下一条"，不再并列两个"下一条"。
+  assert.match(form, /v-if="verdictDirty" ref="submitBtn"[\s\S]*?v-else-if="humanLabel" ref="nextBtn"[\s\S]*?v-else type="button"/)
+  assert.doesNotMatch(form, /verdictDirty \? '下一条'/)
+  // 判定依据没读到（读取中或失败）时整个判定栏不渲染：没看过依据不能下结论。
+  assert.match(form.slice(0, 90), /v-if="!caseError && !caseLoading"/)
+})
+
+test('no verdict can be submitted while the evidence is loading or failed to load', async () => {
+  const calls = []
+  const item = { ...VISUAL_ITEM, title: '命中待判：共 1 条' }
+  const { state } = await setupPanel({
+    getVisualCase: async () => { throw new Error('读取判定依据失败') },
+    submitLabels: async (datasetId, body) => { calls.push(body); return { dataset_id: 'd2', case_ids: body.case_ids } },
+  })
+  state.selectedDatasetId.value = 'd1'
+  state.worklist.value = [item]
+  await state.openItem(item)
+  assert.equal(state.caseError.value, '读取判定依据失败')
+  state.verdict.value = { label: 'issue', note: '' }
+  await state.submit()
+  assert.deepEqual(calls, [], '证据读取失败时提交无效')
+  state.caseError.value = ''
+  state.caseLoading.value = true
+  await state.submit()
+  assert.deepEqual(calls, [], '证据还在读取时提交无效')
+})
+
+test('refresh re-reads in place and keeps the open item, tab and results', async () => {
+  const item = { ...VISUAL_ITEM, title: '未命中抽样：共 2 条', case_ids: ['a', 'b'], case_states: { a: 'unknown', b: 'unknown' } }
+  const loaded = []
+  const { state } = await setupPanel({
+    listDatasets: async () => ({ datasets: [{ dataset_id: 'd1', name: '工单集', case_count: 2 }] }),
+    getProgress: async () => ({ progress: { items: 1, cases: 2, labeled: 0, pending: 2, pending_items: 1, by_kind: {} } }),
+    getWorklist: async () => ({ items: [item], total: 1, next_offset: null,
+                                progress: { items: 1, cases: 2, labeled: 0, pending: 2, pending_items: 1, by_kind: {} } }),
+    getVisualCase: async (datasetId, caseId) => { loaded.push(caseId); return { rule_question: 'q', form_values: {},
+                                 images: [], image_missing_count: 0, label: { label: 'unknown', source: 'unlabeled' } } },
+  })
+  state.selectedDatasetId.value = 'd1'
+  state.worklist.value = [item]
+  await state.openItem(item)
+  await state.stepItem(1)
+  state.activeTab.value = 'scoring'
+  state.visualResult.value = { run_id: 'run-v' }
+  await state.refresh()
+  assert.equal(state.activeItemKey.value, state.itemKey(item), '刷新后仍是原来那条')
+  assert.equal(state.activeIndex.value, 1)
+  assert.deepEqual(loaded, ['a', 'b', 'b'], '当前案例（第 2 条）的证据被重读')
+  assert.equal(state.caseError.value, '')
+  assert.equal(state.activeTab.value, 'scoring', '刷新不跳回标注页')
+  assert.equal(state.visualResult.value?.run_id, 'run-v', '刷新不关掉已打开的结果')
+
+  // 刷新后这条已不在清单里（例如别处判定归档）：回到未选中状态，不留旧证据。
+  const { state: gone } = await setupPanel({
+    listDatasets: async () => ({ datasets: [{ dataset_id: 'd1', name: '工单集', case_count: 2 }] }),
+    getWorklist: async () => ({ items: [], total: 0, next_offset: null, progress: { items: 0, cases: 0, labeled: 0, pending: 0, pending_items: 0, by_kind: {} } }),
+    getVisualCase: async () => ({ rule_question: 'q', form_values: {}, images: [], image_missing_count: 0,
+                                 label: { label: 'unknown', source: 'unlabeled' } }),
+  })
+  gone.selectedDatasetId.value = 'd1'
+  gone.worklist.value = [item]
+  await gone.openItem(item)
+  assert.ok(gone.caseEvidence.value)
+  await gone.refresh()
+  assert.equal(gone.activeItemKey.value, '')
+  assert.equal(gone.caseEvidence.value, null)
+})
+
+test('case head shows the kind badge once and clamps long titles', async () => {
+  const panel = panelTemplate()
+  assert.match(panel, /<h3 class="case-title" :title="activeItemData\.title">\{\{ itemTitle\(activeItemData\) \}\}<\/h3>/)
+  assert.doesNotMatch(panel, /kind-dot/)
 })
 
 test('progress shows worklist items and case counts separately', async () => {
-  // 一项可含多条案例：页签徽标给"项"，标题给"条案例"，避免把 110 条案例误读成 110 项。
+  // 一项可含多条案例：页签徽标给清单条目（组），标题给"条案例"，避免把 110 条案例误读成 110 项。
   const panel = panelTemplate()
   assert.match(panel, /已标注 \{\{ progress\.labeled \}\} \/ \{\{ progress\.cases \}\} 条案例/)
-  assert.match(panel, /progress\.pending_items \}\} 项待办/)
+  assert.match(panel, /progress\.pending_items \}\} 组待办/)
   assert.match(panel, /tab-count[\s\S]{0,260}progress\.pending_items/)
+  // 图片阶段的数据集由流程步骤条承载进度（同一个数），不再并排两个口径不同的进度。
+  assert.match(panel, /<div v-if="!showPipeline" class="progress-main">/)
+  assert.match(panel, /<OpsAuditStepper v-else class="pipeline" :steps="pipeline"/)
+  assert.match(panel, /:steps="pipeline"/)
 })
 
-
-test('embedded mode hides duplicate page header and keeps dataset toolbar', async () => {
-  const panel = await setupPanel({}, { embedded: true, active: true })
-  panel.state.datasets.value = [{ dataset_id: 'd1', name: '工单集', case_count: 2, created_at: '2026-12-15' }]
-  panel.state.selectedDatasetId.value = 'd1'
+async function renderPanel(panel, props = {}) {
   const { descriptor } = parse(panel.source)
   const { code, errors } = compileTemplate({
     source: descriptor.template.content, id: 'gd-render-embedded',
@@ -305,16 +396,60 @@ test('embedded mode hides duplicate page header and keeps dataset toolbar', asyn
   const render = new Function('Vue', code)(Vue)
   const warnings = []
   const app = Vue.createSSRApp({
-    components: { OpsAuditEvidence: { render: () => null } },
-    setup: () => ({ ...panel.state, embedded: true, active: true }),
+    components: {
+      OpsAuditEvidence: { render: () => null },
+      OpsAuditStepper: { render: () => null },
+      OpsAuditGateCards: { render: () => null },
+    },
+    setup: () => ({ ...panel.state, embedded: true, active: true, ...props }),
     render,
   })
   app.config.warnHandler = message => warnings.push(message)
-  const html = await renderToString(app)
+  return { html: await renderToString(app), warnings }
+}
+
+test('embedded mode hides duplicate page header and keeps dataset toolbar', async () => {
+  const panel = await setupPanel({}, { embedded: true, active: true })
+  panel.state.datasets.value = [{ dataset_id: 'd1', name: '工单集', case_count: 2, created_at: '2026-12-15' }]
+  panel.state.selectedDatasetId.value = 'd1'
+  const { html, warnings } = await renderPanel(panel)
   assert.deepEqual(warnings, [])
   assert.match(html, /embedded-toolbar/)
   assert.match(html, /工单集/)
-  assert.doesNotMatch(html, /<h2>评测标注<\/h2>/)
+  assert.doesNotMatch(html, /<h2[^>]*>评测标注<\/h2>/)
+})
+
+test('populated labeling tab renders the active queue item without render-time warnings', async () => {
+  // 回归：模板曾引用未定义的 activeItem（应为 activeItemKey），选中高亮从未生效且每次渲染告警。
+  const hit = { ...VISUAL_ITEM, title: '命中待判：共 1 条' }
+  const miss = { ...VISUAL_ITEM, kind: 'visual_miss_sample', title: '未命中抽样：共 2 条',
+                 case_ids: ['m1', 'm2'], case_states: { m1: 'issue', m2: 'unknown' }, labeled: 1, pending: 1 }
+  const progress = { items: 2, cases: 3, labeled: 1, pending: 2, pending_items: 2,
+                     by_kind: { visual_hit_pending: { items: 1, cases: 1, labeled: 0 },
+                                visual_miss_sample: { items: 1, cases: 2, labeled: 1 } } }
+  const panel = await setupPanel({
+    getWorklist: async () => ({ items: [hit, miss], total: 2, next_offset: null, progress,
+                                visual: { run_id: 'run-v', progress } }),
+    // 与真实数据一致：预标与回放都已完成，流程走到人工抽检。
+    listRuns: async () => ({ runs: [{ job_id: 'j-prelabel', mode: 'visual_prelabel', status: 'completed', updated_at: 1 },
+                                     { job_id: 'j-run', mode: 'visual_run', status: 'completed', run_id: 'run-v', updated_at: 2 }] }),
+    getVisualCase: async () => ({ rule_question: '水印时间是否在维护时段内？', form_values: { a: 1 },
+                                 images: [], image_missing_count: 0, label: { label: 'unknown' } }),
+  }, { embedded: true, active: true })
+  panel.state.datasets.value = [{ dataset_id: 'd1', name: '工单集', case_count: 3, visual_case_count: 3, sampled: true }]
+  panel.state.selectedDatasetId.value = 'd1'
+  await panel.state.loadDataset()
+  await panel.state.openItem(hit)
+  const { html, warnings } = await renderPanel(panel)
+  assert.deepEqual(warnings, [])
+  assert.match(html, /queue-item active/)
+  assert.match(html, /aria-current="true"/)
+  // 类别由徽标给出一次；进度进流程步骤条的"人工抽检"，与页签、类型筛选同一个数。
+  assert.match(html, /kind-badge tone-danger/)
+  assert.match(html, />共 1 条<\/h3>/, '标题去掉类别名前缀')
+  assert.equal(panel.state.pipeline.value[4].fact, '已判 1 / 3 条')
+  assert.equal(panel.state.pipeline.value[4].state, 'active')
+  assert.match(html, /盲评中/)
 })
 
 test('hidden embedded panel stops scoring poll timer', async () => {
@@ -338,8 +473,7 @@ test('hidden embedded panel stops scoring poll timer', async () => {
 })
 
 test('visual labeling keeps evidence hidden until a human verdict is written', async () => {
-  const item = { kind: 'visual_hit_pending', rule_id: null, title: '命中待判：共 1 条', reason: '',
-                 case_ids: ['v1'], labeled: 0, pending: 1, case_states: { v1: 'unknown' } }
+  const item = { ...VISUAL_ITEM, title: '命中待判：共 1 条' }
   let verdictWritten = false
   const photos = []
   const { state } = await setupPanel({
@@ -360,7 +494,7 @@ test('visual labeling keeps evidence hidden until a human verdict is written', a
   state.worklist.value = [item]
   await state.openItem(item)
   assert.equal(state.isVisualItem.value, true)
-  assert.equal(state.evidenceRevealed.value, false, '判定前不揭晓自动审核结论')
+  assert.equal(state.evidenceRevealed.value, false)
   assert.equal(state.caseEvidence.value.rule_question.includes('水印打卡时间'), true)
   assert.deepEqual(state.caseEvidence.value.form_values, {
     maintenance_windows: ['2026-12-01 09:00:00 ~ 2026-12-01 12:00:00']
@@ -368,16 +502,72 @@ test('visual labeling keeps evidence hidden until a human verdict is written', a
   assert.equal(state.caseEvidence.value.image_urls['a'.repeat(64)], `data:image/jpeg;base64,${'a'.repeat(64)}`)
   assert.deepEqual(photos, ['a'.repeat(64)], '照片只按封存哈希取')
   assert.equal(state.prelabel.value, null, '判定前不取预标')
+  assert.equal(state.outcome.value, null, '判定前不给出审核对错的结论')
 
   verdictWritten = true
   await state.loadCase()
   assert.equal(state.evidenceRevealed.value, true)
   assert.equal(state.prelabel.value.agree, true)
+  assert.deepEqual(state.outcome.value, { text: '审核报对了', tone: 'success' })
+  assert.equal(state.prelabelText.value, '与预标一致')
+  assert.equal(state.verdict.value.label, 'issue', '已有判定的案例预选当前结论')
+  assert.equal(state.verdictDirty.value, false, '未改动时没有待提交的判定')
   const evidence = await read('./OpsAuditEvidence.vue')
   assert.match(evidence, /<template v-if="reveal">/)
   assert.match(evidence, /rule_question/)
   assert.match(evidence, /现场照片/)
   assert.match(evidence, /表单填写值/)
+})
+
+test('keyboard shortcuts choose a verdict and step cases, but never while typing', async () => {
+  const first = { ...VISUAL_ITEM, title: '未命中抽样：共 2 条', case_ids: ['a', 'b'],
+                  case_states: { a: 'unknown', b: 'unknown' } }
+  const { state } = await setupPanel({
+    getWorklist: async () => ({ items: [first], total: 1, next_offset: null, progress: null }),
+    getVisualCase: async () => ({ rule_question: 'q', form_values: {}, images: [], image_missing_count: 0,
+                                 label: { label: 'unknown', source: 'unlabeled' } }),
+  })
+  state.selectedDatasetId.value = 'd1'
+  state.worklist.value = [first]
+  await state.openItem(first)
+  state.onKeydown(keyEvent('2'))
+  assert.equal(state.verdict.value.label, 'no_issue', '数字键选择判定')
+  state.onKeydown(keyEvent('3', { tagName: 'TEXTAREA' }))
+  assert.equal(state.verdict.value.label, 'no_issue', '输入框内的按键不改动判定')
+  state.onKeydown(keyEvent('1'))
+  assert.equal(state.verdict.value.label, 'issue')
+  assert.equal(state.activeIndex.value, 0)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(state.verdictDirty.value, true, '选择后出现待提交的判定')
+  state.onKeydown(keyEvent('ArrowRight'))
+  assert.equal(state.activeIndex.value, 1, '右方向键进入下一条')
+  state.onKeydown(keyEvent('ArrowRight', { tagName: 'INPUT' }))
+  assert.equal(state.activeIndex.value, 1, '输入框内的方向键不翻页')
+  state.onKeydown(keyEvent('ArrowLeft'))
+  assert.equal(state.activeIndex.value, 0)
+})
+
+test('goNext moves on to the next pending item after the last case', async () => {
+  const done = { ...VISUAL_ITEM, title: '命中待判：共 1 条', case_ids: ['d'], labeled: 1, pending: 0, done: true,
+                 case_states: { d: 'issue' } }
+  const first = { ...VISUAL_ITEM, kind: 'visual_miss_sample', title: '未命中抽样：共 1 条', case_ids: ['m'], done: false }
+  const second = { ...VISUAL_ITEM, kind: 'visual_manual_review', title: '转人工抽样：共 1 条', case_ids: ['r'], done: false }
+  const { state } = await setupPanel({
+    getWorklist: async () => ({ items: [done, first, second], total: 3, next_offset: null, progress: null }),
+    getVisualCase: async () => ({ rule_question: 'q', form_values: {}, images: [], image_missing_count: 0,
+                                 label: { label: 'unknown', source: 'unlabeled' } }),
+  })
+  state.worklist.value = [done, first, second]
+  await state.openItem(first)
+  assert.equal(state.canGoNext.value, true)
+  assert.equal(state.nextLabel.value, '下一待办项', '已是本项最后一条时提示进入下一待办项')
+  await state.goNext()
+  assert.equal(state.activeCaseId.value, 'r')
+  assert.equal(state.nextLabel.value, '下一待办项', '绕回到仍未完成的待办项')
+  state.showArchived.value = true
+  state.worklist.value = [done, { ...first, done: true }, { ...second, done: true }]
+  assert.equal(state.canGoNext.value, false, '没有未完成项时不能继续')
+  assert.equal(state.nextLabel.value, '全部已判定')
 })
 
 test('visual scoring tab submits sampling, sealing, prelabel and replay as jobs', async () => {
@@ -415,12 +605,13 @@ test('visual scoring tab submits sampling, sealing, prelabel and replay as jobs'
   assert.match(panel, /盲评预标/)
   assert.match(panel, /跑基线回放/)
   assert.match(panel, /按人工标签重评/)
-  assert.match(panel, /未达标规则/)
+  // 规则数按达标口径给：达标数为主数字，抽检不足与指标未达标分开列。
+  assert.match(panel, /达标规则/)
+  assert.match(panel, /待补抽检 \{\{ gateTotals\.pendingChecks \}\} · 未达标 \{\{ gateTotals\.failed \}\}/)
 })
 
 test('submitting a verdict switches version in place and includes visual progress', async () => {
-  const item = { kind: 'visual_hit_pending', rule_id: null, title: '命中待判：共 1 条', reason: '',
-                 case_ids: ['v1'], labeled: 0, pending: 1, case_states: { v1: 'unknown' } }
+  const item = { ...VISUAL_ITEM, title: '命中待判：共 1 条' }
   let progressCalls = 0
   const { state, watchers } = await setupPanel({
     getWorklist: async () => ({ items: [{ ...item, case_states: { v1: 'issue' }, labeled: 1 }],
@@ -438,6 +629,7 @@ test('submitting a verdict switches version in place and includes visual progres
   state.selectedDatasetId.value = 'd1'
   state.worklist.value = [item]
   await state.openItem(item)
+  state.verdict.value = { label: 'issue', note: '水印不在维护时段' }
   await state.submit()
   assert.equal(state.selectedDatasetId.value, 'd2', '判定后切到新数据集版本')
   assert.equal(state.submitMessage.value, '已记录 1 条判定')
@@ -451,11 +643,44 @@ test('submitting a verdict switches version in place and includes visual progres
   assert.equal(state.caseEvidence.value.label.label, 'issue', '当前条目保持不动')
   const panel = panelTemplate()
   assert.match(panel, /skipDatasetWatch/)
-  // 照片页内放大，不再跳转新页面。
+  // 照片页内放大：复用共享灯箱（缩放、拖动、切图），不再跳转新页面。
   const evidence = await read('./OpsAuditEvidence.vue')
-  assert.match(evidence, /@click="zoomed = photo"/)
+  assert.match(evidence, /<ImageLightbox/)
   assert.doesNotMatch(evidence, /target="_blank"/)
-  assert.match(evidence, /class="lightbox"/)
+  assert.doesNotMatch(panel, /\bactiveItem\b/)
+})
+
+test('pipeline steps follow recorded facts only', async () => {
+  const dataset = { dataset_id: 'd1', visual_case_count: 188, sampled: true }
+  assert.deepEqual(
+    presentation.pipelineSteps({ dataset, runs: [], progress: null, gates: null }).map(step => step.state),
+    ['done', 'active', 'todo', 'todo', 'todo', 'todo'])
+  const runs = [
+    { mode: 'visual_seal', status: 'completed', progress: 100 },
+    { mode: 'visual_prelabel', status: 'completed', progress: 100 },
+    { mode: 'visual_run', status: 'completed', run_id: 'run-a'.repeat(4) },
+    { mode: 'visual_run', status: 'running', progress: 40, rescored_from: 'run-a'.repeat(4) },
+  ]
+  const steps = presentation.pipelineSteps({
+    dataset, runs, progress: { cases: 36, labeled: 2, pending: 34 }, gates: null,
+  })
+  assert.deepEqual(steps.map(step => step.state), ['done', 'done', 'done', 'done', 'active', 'todo'])
+  assert.equal(steps[4].fact, '已判 2 / 36 条')
+  assert.equal(steps[5].fact, '重评进行中 40%', '重评作业在跑时如实显示进度，但不记为完成')
+  const panel = await setupPanel({
+    listRuns: async () => ({ runs }),
+    getWorklist: async () => ({ items: [], total: 0, next_offset: null,
+                                progress: { items: 0, cases: 36, labeled: 2, pending: 34, pending_items: 2, by_kind: {} },
+                                visual: { run_id: 'run-a'.repeat(4), progress: { cases: 36, labeled: 2, pending: 34 } } }),
+  })
+  panel.state.datasets.value = [dataset]
+  panel.state.selectedDatasetId.value = 'd1'
+  await panel.state.loadDataset()
+  assert.equal(panel.state.showPipeline.value, true)
+  assert.equal(panel.state.pipeline.value[4].state, 'active')
+  assert.equal(panel.state.pipeline.value[4].fact, '已判 2 / 36 条', '步骤条取整个待标注队列的进度')
+  // 点步骤条跳转：先等页签内容渲染再定位，否则滚动落在旧页签上。
+  assert.match(panelTemplate(), /await switchTab\(step\.tab\)[\s\S]{0,420}await nextTick\(\)[\s\S]{0,120}scrollIntoView/)
 })
 
 test('fully labeled items are archived out of the pending list until explicitly shown', async () => {
@@ -471,6 +696,8 @@ test('fully labeled items are archived out of the pending list until explicitly 
   state.showArchived.value = true
   assert.deepEqual(state.displayItems.value.map(row => row.case_ids[0]), ['v1', 'v3'],
                    '勾选后待办在前、归档在后')
-  assert.match(panelTemplate(), /已完成/)
-  assert.match(panelTemplate(), /显示已归档/)
+  const panel = panelTemplate()
+  assert.match(panel, /已完成/)
+  assert.match(panel, /显示已归档/)
+  assert.match(panel, /待办已清空/)
 })
