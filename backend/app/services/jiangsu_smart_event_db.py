@@ -304,8 +304,7 @@ async def query_events_overview_async(
 
 
 # 当前页审核记录只投影工作台投影与派单预填要读的列：整行读会把 history / submission
-# 等逐版全量提交的大 JSONB 一起解出来（50 条实测 0.8s）；sections 也只有缺结构化叙事
-# 的旧事件才补取（见 query_workbench_events_async）。
+# 等逐版全量提交的大 JSONB 一起解出来（50 条实测 0.8s）。
 _PAGE_REVIEW_COLUMNS = (
     "review_id", "status", "version", "decision", "summary", "comment", "human_decision", "updated_at",
 )
@@ -374,10 +373,10 @@ def _workbench_light_statement(include_impact: bool):
 
 
 def _workbench_page_statement(event_ids, *, slim: bool = False):
-    """当前页事件文档；``slim``（PostgreSQL）去掉队列不用的 jsonb 大块、只取叙事。
+    """当前页事件文档；``slim``（PostgreSQL）去掉队列不用的 jsonb 大块、只取工单内容。
 
     ``ai_structured_judgment`` 占文档的大头（50 条约 290KB 文档里 282KB），队列只用它的
-    ``narrative``；整份取 data 单次解压，逐字段取反而每个 -> 表达式各解压一次。
+    ``work_order_content``；整份取 data 单次解压，逐字段取反而每个 -> 表达式各解压一次。
     SQLite（测试库）没有 jsonb 减号，整份取。
     """
     from sqlalchemy import null
@@ -388,27 +387,18 @@ def _workbench_page_statement(event_ids, *, slim: bool = False):
     if slim:
         document = (data.op("-")("ai_structured_judgment").op("-")("judgment_history")
                     .op("-")("operation_records"))
-        narrative = data["ai_structured_judgment"]["narrative"]
+        work_order_content = data["ai_structured_judgment"]["work_order_content"]
     else:
         document = data
-        narrative = null()
+        work_order_content = null()
     return select(
         SmartEventDB.event_id.label("event_id"),
         document.label("data"),
-        narrative.label("narrative"),
+        work_order_content.label("work_order_content"),
     ).where(SmartEventDB.event_id.in_(event_ids))
 
 
-def _has_narrative(event: dict) -> bool:
-    structured = event.get("ai_structured_judgment")
-    narrative = structured.get("narrative") if isinstance(structured, dict) else None
-    return isinstance(narrative, dict) and any(
-        str(narrative.get(key) or "").strip()
-        for key in ("event_alarm", "alarm", "event_cause", "cause", "event_impact", "impact")
-    )
-
-
-def _page_event(document: dict, light: dict, narrative=None) -> dict:
+def _page_event(document: dict, light: dict, work_order_content=None) -> dict:
     """当前页事件的视图：事件文档盖上提升列与有效状态（键与文件模式的事件文档一致）。"""
     event = dict(document)
     for key in ("event_id", "event_name", "initial_event_name", "site_id", "site_name", "ai_suggested_level"):
@@ -420,8 +410,8 @@ def _page_event(document: dict, light: dict, narrative=None) -> dict:
         event["event_status"] = light["event_status"]
     event["archived"] = bool(light["archived"])
     event["updated_at"] = light["updated_at"]
-    if narrative is not None:
-        event["ai_structured_judgment"] = {"narrative": narrative}
+    if work_order_content is not None:
+        event["ai_structured_judgment"] = {"work_order_content": work_order_content}
     return event
 
 
@@ -573,7 +563,7 @@ async def query_workbench_events_async(
             )).mappings().all()}
     light_by_id = {row["event_id"]: row for row in selected[offset:offset + limit]}
     page_events = {
-        event_id: _page_event(row["data"], light_by_id[event_id], row["narrative"])
+        event_id: _page_event(row["data"], light_by_id[event_id], row.get("work_order_content"))
         for event_id, row in page_rows.items()
     }
     # 页内事件用与分类相同的审核记录（轻量行选中的那条；没有审核记录时按事件文档的 review_id 查）
@@ -586,21 +576,6 @@ async def query_workbench_events_async(
     # 已在桥接线程上：直接等同一个协程，比 load_reviews 的 run_db 包装少一次线程往返
     page_reviews = (await task_review._db_load_reviews(review_ids, _PAGE_REVIEW_COLUMNS)
                     if review_ids else {})
-    legacy_review_ids = [
-        rid for event_id, rid in page_review_ids.items()
-        if rid in page_reviews and _has_narrative(page_events[event_id]) is False
-    ]
-    if legacy_review_ids:
-        # 旧事件没有结构化叙事时派单预填回退读审核区块（sections），只给这些旧事件补取
-        from app.db.models.jiangsu_task_review_db import TaskReviewDB
-        from app.db.sync_bridge import bridge_session
-
-        async with bridge_session() as session:
-            for review_id, sections in (await session.execute(
-                select(TaskReviewDB.review_id, TaskReviewDB.sections)
-                .where(TaskReviewDB.review_id.in_(legacy_review_ids))
-            )).all():
-                page_reviews[review_id] = {**page_reviews[review_id], "sections": sections}
     return {
         "events": [
             project_workbench_event(

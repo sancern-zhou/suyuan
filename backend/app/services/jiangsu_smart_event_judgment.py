@@ -51,6 +51,7 @@ LEVEL_DECISIONS = {
 
 CONCLUSION_TITLE = "事件结论"
 NARRATIVE_TITLE = "事件脉络"
+WORK_ORDER_TITLE = "待派发工单"
 ANALYSIS_TITLE = "数据分析"
 HISTORY_TITLE = "历史对照"
 CONTINUITY_TITLE = "连续性判断"
@@ -129,6 +130,10 @@ def analysis_section(analysis: dict) -> dict:
     return {"title": ANALYSIS_TITLE, "fields": [
         _field(key, label, analysis[key]) for key, label in ANALYSIS_KEYS
     ]}
+
+
+def work_order_section(content: str) -> dict:
+    return {"title": WORK_ORDER_TITLE, "fields": [_field("work_order_content", "工单内容", content)]}
 
 
 def history_section(history_comparison: str) -> dict:

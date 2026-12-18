@@ -78,6 +78,9 @@ export function jiangsuOpinionGroups(review, { structured, finalResponse, remain
     }
   }
   const used = new Set()
+  // 工单内容由左侧“待派发工单”读取 dispatch_draft 展示，完整意见里不再重复列出。
+  const workOrderContent = fields.get('work_order_content')
+  if (workOrderContent) used.add(workOrderContent)
   const take = key => {
     const field = fields.get(key)
     if (field) used.add(field)

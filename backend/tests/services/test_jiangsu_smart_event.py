@@ -2049,7 +2049,7 @@ def test_same_day_merge_ignores_minute_threshold_and_keeps_next_day_separate(tmp
     assert 'T23:59:00' in events[0]['latest_occurrence_time']
 
 @pytest.mark.asyncio
-async def test_validated_review_backfills_analysis_tags_and_uncertain_continuity(tmp_path):
+async def test_validated_review_writes_event_fields_and_minimal_structured_judgment(tmp_path):
     from app.services.task_review import submit_review, list_reviews
     from app.scheduled_tasks.jiangsu_default_tasks import build_jiangsu_smart_event_task
     service = JiangsuSmartEventService(SameDayAlarmsTool(), data_root=tmp_path)
@@ -2058,8 +2058,9 @@ async def test_validated_review_backfills_analysis_tags_and_uncertain_continuity
     source = {"task_id": task.task_id, "execution_id": "exec:validated", "review_subject_bound": True,
               "expected_subject_id": "alarm:1", "result_requirements": [r.model_dump() for r in task.result_requirements]}
     values = {"event_type": "疑似仪器故障", "data_impact": "有数据影响", "suggested_level": "P1",
-              "compliance_explanation_result": "无合规记录", "primary_evidence_tags": "仪器报警",
-              "supporting_evidence_tags": "断数", "same_cause": "待确认", "continuity_basis": "缺少设备日志"}
+              "compliance_explanation_result": "无合规记录",
+              "work_order_content": "现象：SO2 断数；影响：小时数据受损；可能原因：疑似采样管路堵塞。",
+              "same_cause": "待确认", "continuity_basis": "缺少设备日志"}
     def payload():
         return {"subject_id": "alarm:1", "event_id": "alarm:1", "category": "智能事件", "title": "示例站疑似仪器故障",
                 "summary": "出现断数，需要人工核验。", "decision": "needs_action", "comment": "补设备日志",
@@ -2079,10 +2080,13 @@ async def test_validated_review_backfills_analysis_tags_and_uncertain_continuity
     service.apply_task_execution("alarm:1", task, execution)
     event = await service.get_event("alarm:1")
     assert event["review_id"] == review["review_id"]
+    assert event["ai_event_type"] == event["event_type"] == "疑似仪器故障"
+    assert event["ai_data_impact"] == "有数据影响"
+    assert event["ai_suggested_level"] == "P1"
+    assert event["ai_diagnosis_note"] == "出现断数，需要人工核验。"
     result = event["ai_structured_judgment"]
-    assert len(result["data_analysis"]) == 4
-    assert result["primary_evidence_tags"] == "仪器报警"
-    assert result["supporting_evidence_tags"] == "断数"
-    assert result["continuity_same_cause"] is None
-    assert result["continuity_basis"] == "缺少设备日志"
+    assert result == {
+        "work_order_content": "现象：SO2 断数；影响：小时数据受损；可能原因：疑似采样管路堵塞。",
+        "has_unresolved_evidence": False,
+    }
     assert event["event_status"] == "待复核"

@@ -67,6 +67,12 @@ class SmartEventJudgment(task_review.ReviewModel):
     advice: str = Field(
         min_length=1, max_length=600,
         description="人工复核建议，两段：第一段写研判结果与处置意见，第二段一句话核心原因")
+    work_order_content: str = Field(
+        min_length=1, max_length=120,
+        description=(
+            "待派发工单的工单内容：一段面向现场运维人员的连续文字（不分点、不用 Markdown），"
+            "写明现象、影响和可能的原因或排查方向（证据不足时说明需现场核实，不得编造）；"
+            "只概括关键现象，不逐条罗列全部信息，全文不超过 120 字"))
     narrative: Narrative = Field(description="事件脉络：把研判过程挂到事件链的节点上")
     analysis: Analysis | None = Field(
         default=None, description="有数据影响时必填的四段分析；无数据影响时不填，核验过程写进 checks")
@@ -76,7 +82,6 @@ class SmartEventJudgment(task_review.ReviewModel):
     same_cause: Literal["true", "false", "待确认"] | None = Field(
         default=None, description="仅增量研判填写：新增线索与上一轮事件是否同一原因")
     continuity_basis: str | None = Field(default=None, max_length=300, description="仅增量研判填写：同因、不同原因或无法确认的依据")
-    review_basis: list[str] = Field(default_factory=list, max_length=5, description="引用的外部标准或规范；没有就不填")
 
     @model_validator(mode="after")
     def validate_combination(self):
@@ -168,6 +173,7 @@ def _build_submission(judgment: SmartEventJudgment, *, event_id: str, execution_
             onset=judgment.narrative.onset, recovered=judgment.narrative.recovered,
             onset_note=judgment.narrative.onset_note, recovered_note=judgment.narrative.recovered_note,
             alarm=judgment.narrative.alarm, cause=judgment.narrative.cause, impact=judgment.narrative.impact),
+        rules.work_order_section(judgment.work_order_content),
     ]
     if analysis is not None:
         sections.append(rules.analysis_section(analysis))
@@ -183,18 +189,14 @@ def _build_submission(judgment: SmartEventJudgment, *, event_id: str, execution_
         "summary": judgment.summary,
         "comment": judgment.advice,
         "decision": rules.LEVEL_DECISIONS[level],
-        "review_basis": judgment.review_basis,
         "sections": sections,
         # 智能事件只研判事件类型、原因与数据影响，不输出剔除时间段。
-        "data_impact": [],
         "checks": [{
             "name": check.name,
             "status": "uncertain" if check.missing_evidence else "pass",
-            "scope": "core",
             "basis": check.basis,
             "missing_evidence": check.missing_evidence,
         } for check in judgment.checks],
-        "evidence": [],
         "actions": judgment.actions,
     }
     return submission, level, level_basis, ignored

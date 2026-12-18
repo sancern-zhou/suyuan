@@ -114,11 +114,6 @@ def _card_accepts_execution(card: dict[str, Any], attributes: dict[str, Any], st
         started = started.replace(tzinfo=dispatched.tzinfo or local_tz)
     return started >= dispatched
 
-JUDGMENT_ANALYSIS_KEYS = (
-    "station_series_analysis", "regional_comparison_analysis",
-    "data_impact_assessment", "logic_direction_check",
-)
-
 # 主线索标签 → V3.0 初始命名词（第 7.2 节命名模板）。
 NAMING_LABELS = {
     "供电报警": "供电断数",
@@ -2583,22 +2578,13 @@ class JiangsuSmartEventService:
         status = "success" if success else "failed"
         fields = {field["key"]: field["value"] for section in submitted["sections"] for field in section["fields"]
                   if field.get("key")} if submitted else {}
+        checks = submitted.get("checks") or [] if submitted else []
         structured = {
-            "event_type": fields.get("event_type"), "event_name": submitted["title"],
-            "data_impact": fields.get("data_impact"), "suggested_level": fields.get("suggested_level"),
-            "diagnosis_note": submitted["summary"], "manual_review_suggestion": submitted["comment"],
-            "disposal_suggestions": submitted["actions"],
-            "compliance_explanation_result": fields.get("compliance_explanation_result"),
-            "data_analysis": {key: fields[key] for key in JUDGMENT_ANALYSIS_KEYS if key in fields},
-            "primary_evidence_tags": fields.get("primary_evidence_tags"),
-            "supporting_evidence_tags": fields.get("supporting_evidence_tags"),
-            "continuity_basis": fields.get("continuity_basis"),
-            "continuity_same_cause": {"true": True, "false": False}.get(fields.get("same_cause")),
-            "level_basis": fields.get("level_basis"),
-            "narrative": {key: value for key, value in fields.items()
-                          if key in {"event_alarm", "event_cause", "event_impact"}
-                          or key.startswith(("event_onset@", "event_recovered@"))},
-            "checks": submitted.get("checks") or [],
+            "work_order_content": fields.get("work_order_content"),
+            "has_unresolved_evidence": any(
+                isinstance(check, dict) and bool(check.get("missing_evidence"))
+                for check in checks
+            ),
         } if submitted else None
         if submitted:
             event["review_id"] = submitted["review_id"]
@@ -2615,7 +2601,6 @@ class JiangsuSmartEventService:
         if success and previous and previous.get("final_response"):
             history = event.setdefault("judgment_history", [])
             # 研判历程用：记下这一轮的结论要点与触发原因，增量简报据此渲染「较上一轮变化」。
-            prior = event.get("ai_structured_judgment") if isinstance(event.get("ai_structured_judgment"), dict) else {}
             prior_card = next((item for item in store.get("tasks", [])
                                if item.get("task_id") == previous.get("task_id")), None)
             history.append({
@@ -2624,9 +2609,9 @@ class JiangsuSmartEventService:
                 "final_response": previous.get("final_response"),
                 "completed_at": previous.get("completed_at"),
                 "archived_at": result["updated_at"],
-                "event_type": prior.get("event_type"),
-                "data_impact": prior.get("data_impact"),
-                "suggested_level": prior.get("suggested_level"),
+                "event_type": event.get("ai_event_type"),
+                "data_impact": event.get("ai_data_impact"),
+                "suggested_level": event.get("ai_suggested_level"),
                 "reason": ((prior_card or {}).get("continuity") or {}).get("reason") or "first_round",
             })
             history[:] = history[-20:]
@@ -2634,16 +2619,19 @@ class JiangsuSmartEventService:
             event["ai_judgment"] = result
         if structured is not None:
             event["ai_structured_judgment"] = structured
-            if structured.get("event_type"):
-                event["ai_event_type"] = structured["event_type"]
-                event["event_type"] = structured["event_type"]
-            if structured.get("data_impact"):
-                event["ai_data_impact"] = structured["data_impact"]
-            if structured.get("suggested_level"):
-                event["ai_suggested_level"] = structured["suggested_level"]
-            judgment_name = structured.get("event_name") or (
-                f"{event.get('site_name')}{structured['event_type']}（{structured.get('data_impact') or '待确认'}）"
-                if structured.get("event_type") else None
+            event_type = fields.get("event_type")
+            data_impact = fields.get("data_impact")
+            suggested_level = fields.get("suggested_level")
+            if event_type:
+                event["ai_event_type"] = event_type
+                event["event_type"] = event_type
+            if data_impact:
+                event["ai_data_impact"] = data_impact
+            if suggested_level:
+                event["ai_suggested_level"] = suggested_level
+            judgment_name = submitted.get("title") or (
+                f"{event.get('site_name')}{event_type}（{data_impact or '待确认'}）"
+                if event_type else None
             )
             if judgment_name:
                 # V3.0 2.3：AI 研判完成后当前事件名称更新为 AI 事件名称。
@@ -2672,7 +2660,7 @@ class JiangsuSmartEventService:
                 if isinstance(card.get("continuity"), dict) and card["continuity"].get("mode") == "incremental":
                     incremental_card = card
         if success and incremental_card is not None:
-            same_cause = (structured or {}).get("continuity_same_cause")
+            same_cause = {"true": True, "false": False}.get(fields.get("same_cause"))
             if same_cause is True:
                 continuity_result = CONTINUITY_SAME_CAUSE
             elif same_cause is False:
@@ -2702,9 +2690,7 @@ class JiangsuSmartEventService:
             if structured is not None:
                 evidence_package["ai_structured_judgment"] = structured
             event.setdefault("evidence", {})["package"] = evidence_package
-        event["ai_diagnosis_note"] = (
-            (structured or {}).get("diagnosis_note") or final_response or event.get("ai_diagnosis_note")
-        )
+        event["ai_diagnosis_note"] = final_response or event.get("ai_diagnosis_note")
         feedback_round = incremental_card is not None and (
             (incremental_card.get("continuity") or {}).get("reason") == "feedback"
         )

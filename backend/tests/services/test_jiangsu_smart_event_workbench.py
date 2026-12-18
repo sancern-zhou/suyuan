@@ -209,61 +209,30 @@ def test_dispatch_draft_is_prefilled_from_event_and_review():
     assert fields["dispatch_draft"]["title"] == "自定义标题"
 
 
-def test_dispatch_draft_description_is_work_order_paragraph_from_narrative():
+def test_dispatch_draft_description_prefers_llm_work_order_content_and_falls_back():
     event = {
         "site_name": "甲站", "primary_clue_tag": "疑似仪器故障", "ai_data_impact": "有数据影响",
         "ai_judgment": {"final_response": "研判摘要"},
         "ai_structured_judgment": {
+            "work_order_content": "现象：NO2 采样流量偏低；影响：小时数据受损；可能原因：疑似采样管路堵塞。",
             "narrative": {
                 "event_alarm": "12 月 10 日 08–09 时 PM2.5 小时值持续偏低，伴采样流量低报警",
                 "event_cause": "疑似采样管路堵塞",
                 "event_impact": "PM2.5 小时数据有效性受影响",
-            }
+            },
         },
     }
-    description = dispatch_draft(event)["description"]
-    assert description == (
-        "现象：12 月 10 日 08–09 时 PM2.5 小时值持续偏低，伴采样流量低报警；"
-        "影响：PM2.5 小时数据有效性受影响；"
-        "可能原因：疑似采样管路堵塞。"
-    )
-    # 旧审核记录没有 ai_structured_judgment 时，从审核区块的 event_* 字段取同样三段
-    legacy_event = {"site_name": "乙站", "primary_clue_tag": "疑似仪器故障"}
-    review = {"summary": "研判摘要", "sections": [{"title": "研判叙事", "fields": [
-        {"key": "event_alarm", "value": "NO2 小时值异常"},
-        {"key": "event_cause", "value": "疑似仪器响应异常"},
-        {"key": "event_impact", "value": "有数据影响"},
-    ]}]}
-    legacy = dispatch_draft(legacy_event, review)["description"]
-    assert legacy == "现象：NO2 小时值异常；影响：有数据影响；可能原因：疑似仪器响应异常。"
-    # 缺项时按事件字段与摘要补齐，仍组成含三类的段落
+    assert dispatch_draft(event)["description"] == "现象：NO2 采样流量偏低；影响：小时数据受损；可能原因：疑似采样管路堵塞。"
+    # 旧事件没有模型生成的工单内容时退回研判结论/审核摘要，不再从叙事三段拼接
+    legacy_event = {"site_name": "乙站", "primary_clue_tag": "疑似仪器故障",
+                    "ai_structured_judgment": {"narrative": {"event_alarm": "NO2 小时值异常"}}}
+    assert dispatch_draft(legacy_event, {"summary": "研判摘要"})["description"] == "研判摘要"
     partial = dispatch_draft(
         {"primary_clue_tag": "疑似雾炮喷淋", "ai_data_impact": "无数据影响",
          "ai_structured_judgment": {"narrative": {"event_alarm": "站点周边有喷淋作业线索"}},
          "ai_judgment": {"final_response": "无数据影响，疑似区域外源影响"}},
     )["description"]
-    assert partial == (
-        "现象：站点周边有喷淋作业线索；影响：无数据影响；"
-        "可能原因：无数据影响，疑似区域外源影响。"
-    )
-    punctuated = dispatch_draft({"ai_structured_judgment": {"narrative": {
-        "event_alarm": "告警线索。", "event_impact": "无数据影响。", "event_cause": "疑似仪器故障。",
-    }}})["description"]
-    assert punctuated == "现象：告警线索；影响：无数据影响；可能原因：疑似仪器故障。"
-    long_event = {"ai_structured_judgment": {"narrative": {
-        "event_alarm": "异" * 200, "event_impact": "影" * 200, "event_cause": "因" * 200,
-    }}}
-    long_description = dispatch_draft(long_event)["description"]
-    assert long_description == (
-        "现象：" + "异" * 200 + "；影响：" + "影" * 200 + "；可能原因：" + "因" * 200 + "。"
-    )
-    # 超过上限时按段分配预算，保留三段标签，避免靠前段落挤掉影响和原因
-    huge_event = {"ai_structured_judgment": {"narrative": {
-        "event_alarm": "异" * 1200, "event_impact": "影" * 1200, "event_cause": "因" * 1200,
-    }}}
-    huge_description = dispatch_draft(huge_event)["description"]
-    assert len(huge_description) <= 1200
-    assert all(label in huge_description for label in ("现象：", "影响：", "可能原因："))
+    assert partial == "无数据影响，疑似区域外源影响"
 
 
 def test_normalize_dispatch_draft_patch_validates_and_self_heals():
@@ -495,14 +464,17 @@ async def test_list_workbench_events_falls_back_to_file_store_and_adds_order_typ
 
 
 def _event(event_id, *, site, status, review_id=None, event_type="数据异常", clue=None, updated,
-           occurred="2026-12-10T06:00:00"):
+           occurred="2026-12-10T06:00:00", structured=None):
+    data = {
+        "event_id": event_id, "event_status": status, "review_id": review_id,
+        "clue_tags": [{"tag_name": clue}] if clue else [], "ai_task_priority": "normal",
+        "ai_data_impact": "无数据影响", "clue_count": 2,
+    }
+    if structured is not None:
+        data["ai_structured_judgment"] = structured
     return SmartEventDB(
         event_id=event_id,
-        data={
-            "event_id": event_id, "event_status": status, "review_id": review_id,
-            "clue_tags": [{"tag_name": clue}] if clue else [], "ai_task_priority": "normal",
-            "ai_data_impact": "无数据影响", "clue_count": 2,
-        },
+        data=data,
         event_name=f"{site}{event_type}", initial_event_name=f"{site}{event_type}", event_status=status,
         event_type=event_type, ai_event_type=event_type, ai_suggested_level="P1", site_id=f"code-{site}",
         site_name=site, event_start_time=datetime.fromisoformat(occurred),
@@ -547,7 +519,9 @@ async def workbench_db(tmp_path, monkeypatch):
     async with sessions() as session:
         session.add_all([
             _event("review-a", site="甲站", status="待复核", review_id="r-a", clue="疑似雾炮喷淋",
-                   updated="2026-12-10T09:55:00"),
+                   updated="2026-12-10T09:55:00",
+                   structured={"work_order_content": "现象：PM2.5 持续偏低；影响：小时数据有效性受影响；"
+                                                     "可能原因：疑似采样管路堵塞。"}),
             _event("review-b", site="乙站", status="待归档", review_id="r-b", event_type="站房环境",
                    updated="2026-12-10T11:05:00"),
             _event("review-dispatch", site="丙站", status="待反馈", review_id="r-f", updated="2026-12-10T09:05:00"),
@@ -625,7 +599,9 @@ async def test_workbench_rows_carry_review_state_and_actions(workbench_db):
     assert review_a["actions"] == {"dispatch": True, "archive": True}
     assert review_a["updated_at"] == "2026-12-10T10:00:00"
     assert review_a["dispatch_draft"]["order_type"] == "FogCannon"
-    assert review_a["dispatch_draft"]["description"] == "review-a 研判结论"
+    assert review_a["dispatch_draft"]["description"] == (
+        "现象：PM2.5 持续偏低；影响：小时数据有效性受影响；可能原因：疑似采样管路堵塞。"
+    )
     assert review_a["dispatch_draft"]["title"] == "甲站智能事件处置工单"
     assert (review_a["site_name"], review_a["site_id"], review_a["event_type"], review_a["ai_suggested_level"]) == (
         "甲站", "code-甲站", "数据异常", "P1",

@@ -130,12 +130,11 @@ def round_ledger(event: dict) -> list[dict]:
               for item in event.get("judgment_history") or [] if isinstance(item, dict)]
     current = event.get("ai_judgment") if isinstance(event.get("ai_judgment"), dict) else {}
     if current.get("final_response"):
-        structured = event.get("ai_structured_judgment") if isinstance(event.get("ai_structured_judgment"), dict) else {}
         rounds.append({
             "round": len(rounds) + 1,
-            "event_type": structured.get("event_type") or event.get("ai_event_type"),
-            "data_impact": structured.get("data_impact") or event.get("ai_data_impact"),
-            "suggested_level": structured.get("suggested_level") or event.get("ai_suggested_level"),
+            "event_type": event.get("ai_event_type"),
+            "data_impact": event.get("ai_data_impact"),
+            "suggested_level": event.get("ai_suggested_level"),
             "reason": event.get("last_round_reason"),
             "completed_at": current.get("completed_at"),
         })
