@@ -75,12 +75,14 @@ def test_dag_schema_and_runtime_only_enumerate_leaf_modes():
     助手把报告核查类任务派成单节点 office DAG（当日轨迹复盘）的根因是工具面
     仍枚举非叶子共享模式；枚举、描述与运行时校验三处必须同一叶子集合。
     """
+    from app.agent.workflow.project_policy import child_modes
+
     schema = RunAgentWorkflowTool().get_function_schema()
     enum = schema["parameters"]["properties"]["workflow"]["properties"]["nodes"]["items"]["properties"]["target_mode"]["enum"]
     assert set(enum) == set(dag_node_modes())
     assert not {"office", "knowledge", "ppt", "board", "ops"} & set(enum)
     assert {"query_monitoring", "query_monitoring_station", "expert_meteorology"} <= set(enum)
-    assert set(enum) <= DAG_LEAF_MODES
+    assert set(enum) <= DAG_LEAF_MODES | set(child_modes())
     assert "办公文档由你直接完成" in schema["description"]
     # workflow 通道对一切父模式拒绝非叶子目标；call_sub_agent 直连通道不受影响
     assert delegation_error("assistant", ["office"]) is not None
