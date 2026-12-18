@@ -21,6 +21,7 @@ from app.services.ops_work_order_audit import (
     run_ops_audit_rules,
 )
 from app.agent.context.data_files import safe_file_stem
+from app.services.ops_audit.review_artifacts import VISUAL_PENDING_POLICIES
 from app.tools.base.tool_interface import LLMTool, ToolCategory
 from app.utils.path_config import get_data_registry, resolve_agent_path
 from app.tools.resource_refs import build_data_file_ref, build_file_ref, merge_refs
@@ -36,6 +37,21 @@ _OUTPUT_PATH_FIELDS = (
     "semantic_review_results_path",
     "final_issue_list_path",
     "report_input_path",
+)
+
+# 报告上下文里图片待核验项的字段与条数上限。
+_VISUAL_PENDING_CONTEXT_LIMIT = 50
+_VISUAL_PENDING_ITEM_FIELDS = (
+    "rule_id",
+    "working_order_code",
+    "station_name",
+    "message",
+    "attachment_filename",
+)
+_VISUAL_PENDING_REVIEW_FIELDS = (
+    "rule_id",
+    "working_order_code",
+    "conclusion",
 )
 
 
@@ -372,6 +388,7 @@ def _merge_single_and_many(single: Optional[str], many: Optional[list[str]]) -> 
 
 def _context_summary_record(result: Dict[str, Any]) -> Dict[str, Any]:
     business = result.get("business_review", {})
+    visual_stats = (result.get("audit_info") or {}).get("visual_stats") or {}
     return {
         "dataset_path": result.get("dataset_path"),
         "audit_result_path": result.get("audit_result_path"),
@@ -383,9 +400,16 @@ def _context_summary_record(result: Dict[str, Any]) -> Dict[str, Any]:
         "report_input_path": result.get("report_input_path"),
         "report_ready": result.get("report_ready"),
         "pending_review_count": result.get("pending_review_count", 0),
+        "visual_pending_count": result.get("visual_pending_count", 0),
         "report_issue_count": result.get("report_issue_count", 0),
         "enable_visual": result.get("enable_visual", False),
         "visual_rule_id": result.get("visual_rule_id"),
+        "visual_pending_policy": result.get("visual_pending_policy"),
+        "visual_review": {
+            "status": visual_stats.get("status"),
+            "task_count": visual_stats.get("task_count", 0),
+            "metrics": result.get("metrics", {}),
+        } if result.get("enable_visual", False) else None,
         "enable_non_visual": result.get("enable_non_visual", True),
         "classification_counts": result.get("summary", {}).get("audit_level_counts", {}),
         "semantic_candidate_count": result.get("semantic_candidate_count", 0),
@@ -436,12 +460,32 @@ def _report_context_payload(result: Dict[str, Any]) -> Dict[str, Any] | None:
                 if item.get(key) not in (None, "", [], {})
             }
         )
+    # 图片待核验（separate 模式）不属于正式报告问题，但综述必须如实交代：
+    # 只带写一句话需要的字段，条数上限防止上下文膨胀，总数在 summary 里。
+    visual_pending: list[Dict[str, Any]] = []
+    if report.get("visual_pending_policy") == "separate":
+        for kind, rows, fields in (
+            ("item", report.get("visual_pending_items", []), _VISUAL_PENDING_ITEM_FIELDS),
+            ("review", report.get("visual_pending_reviews", []), _VISUAL_PENDING_REVIEW_FIELDS),
+        ):
+            for row in rows[:_VISUAL_PENDING_CONTEXT_LIMIT]:
+                if not isinstance(row, dict):
+                    continue
+                visual_pending.append(
+                    {"kind": kind}
+                    | {
+                        key: row.get(key)
+                        for key in fields
+                        if row.get(key) not in (None, "", [], {})
+                    }
+                )
     return {
         "schema_version": "ops_audit_report_context.v1",
         "source_report_input_path": str(Path(str(report_path)).resolve()),
         "summary": report.get("summary", {}),
         "report_ready": report.get("report_ready"),
         "items": items,
+        "visual_pending": visual_pending,
     }
 
 
@@ -474,6 +518,7 @@ def _run_ops_audit_rules_with_lock(
     enable_visual: bool,
     enable_non_visual: bool,
     visual_rule_id: Optional[str],
+    visual_pending_policy: str,
     source_execution: dict | None = None,
 ) -> Dict[str, Any]:
     effective_output_dir = (output_dir or dataset_path.parent).resolve()
@@ -488,6 +533,7 @@ def _run_ops_audit_rules_with_lock(
             enable_visual=enable_visual,
             enable_non_visual=enable_non_visual,
             visual_rule_id=visual_rule_id,
+            visual_pending_policy=visual_pending_policy,
             source_execution=source_execution,
         )
 
@@ -551,11 +597,17 @@ class OpsAuditRunRulesTool(LLMTool):
                                 "SUP_ATTACHMENT_WATERMARK_STATION",
                             ],
                         },
+                        "visual_pending_policy": {
+                            "type": "string",
+                            "enum": ["block", "separate"],
+                            "description": "图片识别产生的待核验项如何处理。block（默认）：与其他待核验项一样阻断 report_ready，需人工核验后才能出报告；separate：图片待核验项单列为 visual_pending_items，不阻断正式问题清单，报告中如实说明有图片待核验。仅在 enable_visual=true 时生效。",
+                            "default": "block",
+                        },
                     },
                     "required": ["dataset_path"],
                 },
             },
-            version="0.3.0",
+            version="0.4.0",
             requires_context=True,
         )
 
@@ -568,6 +620,7 @@ class OpsAuditRunRulesTool(LLMTool):
         enable_visual: bool = False,
         enable_non_visual: bool = True,
         visual_rule_id: Optional[str] = None,
+        visual_pending_policy: str = "block",
         **_: Any,
     ) -> Dict[str, Any]:
         if not dataset_path:
@@ -600,6 +653,13 @@ class OpsAuditRunRulesTool(LLMTool):
                 )
             visual_enabled = _coerce_bool(enable_visual, default=False)
             non_visual_enabled = _coerce_bool(enable_non_visual, default=True)
+            pending_policy = str(visual_pending_policy or "block").strip().lower()
+            if pending_policy not in VISUAL_PENDING_POLICIES:
+                return _standard_failure(
+                    self.name,
+                    f"visual_pending_policy 只支持 {'/'.join(VISUAL_PENDING_POLICIES)}。",
+                    "invalid_visual_pending_policy",
+                )
             effective_output_dir = _effective_audit_output_dir(context, output_dir)
             from app.services.model_trajectory import current_trajectory_ref
 
@@ -621,6 +681,7 @@ class OpsAuditRunRulesTool(LLMTool):
                 enable_visual=visual_enabled,
                 enable_non_visual=non_visual_enabled,
                 visual_rule_id=str(visual_rule_id).strip() if visual_rule_id else None,
+                visual_pending_policy=pending_policy,
                 source_execution=source_execution,
             )
             if context and hasattr(context, "save_data"):
@@ -640,14 +701,27 @@ class OpsAuditRunRulesTool(LLMTool):
                         },
                     )
             summary_text = self._summary_text(result)
+            envelope = _standard_success(self.name, summary_text, result)
+            # 视觉链路预检失败时整批图片未审核：必须 partial 并写明原因，
+            # 不能让"未审核"被读成"图片无问题"。
+            visual_stats = (result.get("audit_info") or {}).get("visual_stats") or {}
+            if visual_enabled and visual_stats.get("status") == "skipped":
+                envelope["status"] = "partial"
+                visual_note = (
+                    f"图片视觉审核未执行（{visual_stats.get('skip_reason')}："
+                    f"{visual_stats.get('skip_error')}），涉及 {visual_stats.get('skipped_order_count')} 单，"
+                    "这些工单的图片问题不在本次结论内。"
+                )
+                envelope["summary"] = summary_text + "；" + visual_note
+                envelope["metadata"]["visual_review_status"] = "skipped"
             if dataset_substitution:
                 result["dataset_substitution"] = dataset_substitution
-                summary_text += (
+                envelope["summary"] += (
                     f"（注意：数据集按 latest 别名解析为 {dataset_substitution['resolved']}，"
                     f"修改时间 {dataset_substitution['resolved_mtime']}）"
                 )
-            result["summary_text"] = summary_text
-            return _standard_success(self.name, summary_text, result)
+            result["summary_text"] = envelope["summary"]
+            return envelope
         except Exception as exc:
             logger.error("ops_audit_run_rules_failed", error=str(exc), exc_info=True)
             return _standard_failure(
@@ -666,10 +740,25 @@ class OpsAuditRunRulesTool(LLMTool):
             if no_form_count
             else ""
         )
-        visual_text = (
-            "图片视觉审核已执行"
-            if result.get("enable_visual", True)
-            else "图片视觉审核已关闭"
+        visual_stats = (result.get("audit_info") or {}).get("visual_stats") or {}
+        if not result.get("enable_visual", True):
+            visual_text = "图片视觉审核已关闭"
+        elif visual_stats.get("status") == "skipped":
+            visual_text = "图片视觉审核未执行（预检失败）"
+        elif visual_stats:
+            real_calls = int(visual_stats.get("calls") or 0) - sum(
+                int(value) for value in (visual_stats.get("cache_hits") or {}).values()
+            )
+            visual_text = (
+                f"图片视觉审核已执行：识别任务 {visual_stats.get('task_count', 0)} 个，"
+                f"实际调用模型 {real_calls} 次，失败 {visual_stats.get('calls', 0) - visual_stats.get('success', 0)} 次"
+            )
+        else:
+            visual_text = "图片视觉审核已执行"
+        visual_pending_text = (
+            f"图片待核验 {result.get('visual_pending_count', 0)} 条（单列，不阻断报告）。"
+            if result.get("visual_pending_policy") == "separate"
+            else ""
         )
         non_visual_text = (
             "非视觉规则已执行"
@@ -686,7 +775,7 @@ class OpsAuditRunRulesTool(LLMTool):
             f"最终问题清单 {result.get('final_issue_count', 0)} 条，"
             f"涉及工单 {result.get('final_affected_order_count', 0)} 条。"
             f"报告问题 {result.get('report_issue_count', 0)} 条，"
-            f"待人工核验 {result.get('pending_review_count', 0)} 条。"
+            f"待人工核验 {result.get('pending_review_count', 0)} 条。{visual_pending_text}"
             f"确定问题 {len(business.get('confirmed_issues', []))} 类，"
             f"待确认问题 {len(business.get('candidate_issues', []))} 类。"
             f"附件清单问题 {result.get('attachment_issue_count', 0)} 条，"

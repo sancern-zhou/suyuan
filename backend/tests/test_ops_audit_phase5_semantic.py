@@ -85,6 +85,42 @@ def test_semantic_review_tasks_skip_future_ocr_attachment_content_rules():
                 "score": 82,
                 "attachment_count": 1,
                 "attachment_review_required": True,
+                # 证书封面仍属 future_ocr：没有复核管线消费，不生成任务。
+                "attachment_review_rules": ["ATTACHMENT_CERT_INCOMPLETE"],
+                "workflow_steps": ["CreateOrder", "CheckOrder"],
+                "rf_tables": ["RF_M_GASEOUSFLOWCHECK"],
+                "scoring_issues": [
+                    {
+                        "rule_id": "ATTACHMENT_CERT_INCOMPLETE",
+                        "severity": "高",
+                        "assessment": "candidate_issue",
+                        "message": "证书附件不完整",
+                    }
+                ],
+            }
+        ]
+    }
+
+    tasks = build_semantic_review_tasks(audit)
+
+    assert tasks["task_count"] == 0
+
+
+def test_semantic_review_tasks_cover_rules_moved_out_of_future_ocr():
+    """报告附件缺失已移入附件语义复核：候选必须生成任务，由裁决决定晋升或清除。"""
+
+    audit = {
+        "records": [
+            {
+                "working_order_code": "WO-1",
+                "station_id": "ST-1",
+                "order_type": "Check",
+                "maintenance_type": "Month",
+                "finish_time": "2026-05-20 11:00:00",
+                "audit_level": "需补正",
+                "score": 82,
+                "attachment_count": 1,
+                "attachment_review_required": True,
                 "attachment_review_rules": ["ATTACHMENT_REPORT_MISSING"],
                 "workflow_steps": ["CreateOrder", "CheckOrder"],
                 "rf_tables": ["RF_M_GASEOUSFLOWCHECK"],
@@ -102,4 +138,6 @@ def test_semantic_review_tasks_skip_future_ocr_attachment_content_rules():
 
     tasks = build_semantic_review_tasks(audit)
 
-    assert tasks["task_count"] == 0
+    assert tasks["task_count"] == 1
+    assert tasks["tasks"][0]["review_kind"] == "attachment_issue_semantic"
+    assert tasks["tasks"][0]["semantic_focus"] == ["ATTACHMENT_REPORT_MISSING"]

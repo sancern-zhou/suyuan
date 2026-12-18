@@ -36,15 +36,14 @@ from app.services.ops_audit.rules.sup_form_rules import (
     parse_form_date,
 )
 from app.services.ops_audit.semantic.ocr_adapter import extract_attachment_json
+from app.services.ops_audit.visual_config import visual_prompt
 
 WATERMARK_RULE_ID = "SUP_ATTACHMENT_WATERMARK_STATION"
 WATERMARK_READ_FAILED_RULE_ID = "SUP_ATTACHMENT_WATERMARK_READ_FAILED"
 
-WATERMARK_PROMPT = (
-    "识别现场照片中的水印信息（通常在照片角落，含地点、经纬度、时间）。"
-    '以JSON返回：{"地点": "...", "经纬度": "纬度N,经度E", "时间": "YYYY-MM-DD HH:MM"}。'
-    '若某项缺失对应值为null；整张照片无水印时返回 {"无水印": true}。只输出JSON。'
-)
+
+def _watermark_prompt() -> str:
+    return visual_prompt("sup_watermark")
 
 _COORD_RE = re.compile(r"(\d{1,3}(?:\.\d+)?)\s*[°º]?\s*([NS])?[,，\s]+(\d{1,3}(?:\.\d+)?)\s*[°º]?\s*([EW])?")
 _DATE_RE = re.compile(r"(20\d{2})[-/年.](\d{1,2})[-/月.](\d{1,2})")
@@ -112,7 +111,7 @@ def run_sup_watermark_task(task: dict[str, Any], issues: list[Issue]) -> None:
     station_meta = task.get("station_meta") or {}
     watermark_check = task.get("watermark_check") or {}
     source = str(item.get("source_path") or "")
-    result = extract_attachment_json(source, prompt=WATERMARK_PROMPT, task="sup_watermark")
+    result = extract_attachment_json(source, prompt=_watermark_prompt(), task="sup_watermark")
     if result.get("status") != "success":
         add_issue(
             issues,
@@ -126,6 +125,8 @@ def run_sup_watermark_task(task: dict[str, Any], issues: list[Issue]) -> None:
                     "working_order_code": order.get("WORKINGORDERCODE"),
                     "filename": item.get("filename"),
                     "source": source,
+                    "vision_failure_type": result.get("failure_type") or "",
+                    "vision_image_sha256": result.get("image_sha256"),
                     "error": result.get("error"),
                     "report_classification": "technical_diagnostic",
                 },

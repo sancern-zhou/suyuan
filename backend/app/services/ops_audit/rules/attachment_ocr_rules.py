@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 from datetime import date, datetime, timedelta
-from typing import Any
+from typing import Any, Callable
 
 from app.services.ops_audit.models import Issue
 from app.services.ops_audit.rules.base import add_issue
@@ -14,6 +13,7 @@ from app.services.ops_audit.semantic.attachment_classifier import classify_attac
 from app.services.ops_audit.semantic.ocr_adapter import extract_attachment_json
 from app.services.ops_audit.semantic.reviewer import check_photo_watermark, review_attachment_quality
 from app.services.ops_audit.config import load_attachment_requirements, load_semantic_review_profiles
+from app.services.ops_audit.visual_config import flow_visual_enabled_rule_ids, visual_profile, visual_prompt
 
 
 ATTACHMENT_PROFILE = load_attachment_requirements()
@@ -48,6 +48,10 @@ OCR_RULE_IDS = {
 
 
 def _enabled_flow_visual_rule_ids() -> set[str]:
+    # 评测候选实验可以按上下文覆盖启用清单（不改部署配置）；没有覆盖时读部署配置。
+    override = flow_visual_enabled_rule_ids()
+    if override is not None:
+        return override
     configured = load_semantic_review_profiles().get("flow_visual_enabled_rule_ids")
     if not isinstance(configured, list):
         return set(OCR_RULE_IDS)
@@ -56,6 +60,60 @@ def _enabled_flow_visual_rule_ids() -> set[str]:
 
 def _flow_visual_rule_enabled(rule_id: str) -> bool:
     return rule_id in _enabled_flow_visual_rule_ids()
+
+
+# 流程图片任务会触发的规则：表单 → 规则。识别分派（_check_flow_visual_values）与
+# 评测枚举（工单 × 规则 × 附件案例）共用这一份，避免两处各写一份而走样。
+GAS_FLOW_VISUAL_RULE_IDS = (
+    "ATTACHMENT_GAS_FLOW_DISPLAY_VALUE_MISMATCH",
+    "ATTACHMENT_GAS_FLOW_MEASURED_VALUE_MISMATCH",
+    FLOW_PHOTO_WATERMARK_TIME_RULE_ID,
+)
+FLOW_VISUAL_RULES_BY_TABLE: dict[str, tuple[str, ...]] = {
+    "RF_TW_PmFlowCalibrate": ("ATTACHMENT_PM_FLOW_CALIBRATION_VALUE_MISMATCH",),
+    "RF_HY_O3VALUEPASS": (O3_TRANSFER_SIX_POINT_RULE_ID,),
+    "RF_M_GASEOUSFLOWCHECK": GAS_FLOW_VISUAL_RULE_IDS,
+    "RF_Q_GaseousFlowCheck": GAS_FLOW_VISUAL_RULE_IDS,
+    **{table: ("ATTACHMENT_PM_MEMBRANE_VALUE_MISMATCH",) for table in PM_MEMBRANE_VISUAL_RULE_TABLES},
+    **{table: ("ATTACHMENT_PM_TEMP_PRESSURE_VALUE_MISMATCH",) for table in PM_TEMP_PRESSURE_VISUAL_RULE_TABLES},
+}
+
+
+def flow_visual_rule_targets(task: dict[str, Any]) -> list[tuple[str, tuple[str, ...]]]:
+    """一张流程图片对应的 (表单, 规则) 组合，与识别时的分派同口径。"""
+    targets = []
+    for table, _form in _forms_for_attachment(task["forms"], task["item"]):
+        rules = FLOW_VISUAL_RULES_BY_TABLE.get(table)
+        if rules:
+            targets.append((table, rules))
+    return targets
+
+
+def flow_visual_recognition_task(rule_id: str, table: str) -> str | None:
+    """读数类规则用哪个识别任务；评测据此判断规则是否真的看了这张图。"""
+    if rule_id == "ATTACHMENT_PM_FLOW_CALIBRATION_VALUE_MISMATCH":
+        return "pm_flow_calibration_value"
+    if rule_id in GAS_FLOW_VISUAL_RULE_IDS:
+        return f"gas_flow_display_value_{table}"
+    if rule_id == O3_TRANSFER_SIX_POINT_RULE_ID:
+        return "o3_transfer_six_point_review"
+    if rule_id == "ATTACHMENT_PM_MEMBRANE_VALUE_MISMATCH":
+        return f"pm_membrane_value_{table}"
+    if rule_id == "ATTACHMENT_PM_TEMP_PRESSURE_VALUE_MISMATCH":
+        return f"pm_temp_pressure_value_{table}"
+    return None
+
+
+def _watermark_confidence_min() -> float:
+    """水印读数低于此置信度不产生候选（semantic_review.yaml: visual_rules）。"""
+
+    return float(visual_profile()["watermark_confidence_min"])
+
+
+def _promotion_confidence_min() -> float:
+    """识别结果进入复核与清单的最低识别置信度（semantic_review.yaml: visual_rules）。"""
+
+    return float(visual_profile()["promotion_confidence_min"])
 
 
 def check_attachment_ocr_quality(
@@ -107,7 +165,7 @@ def build_halfyear_station_photo_tasks(
         and "photo" in set(item.get("types", []))
         and item.get("source_path")
     ]
-    max_items = max(1, int(os.getenv("OPS_AUDIT_OCR_MAX_ATTACHMENTS_PER_ORDER", "12") or "12"))
+    max_items = max(1, int(visual_profile()["max_attachments_per_order"]))
     return [
         {"task_type": "halfyear_station_photo_date", "order": order, "item": item, "windows": windows}
         for item in photos[:max_items]
@@ -129,7 +187,7 @@ def build_flow_visual_tasks(
     if not items:
         return []
 
-    max_items = max(1, int(os.getenv("OPS_AUDIT_OCR_MAX_ATTACHMENTS_PER_ORDER", "12") or "12"))
+    max_items = max(1, int(visual_profile()["max_attachments_per_order"]))
     prioritized_items = _prioritized_items(items)
     flow_items = [
         item
@@ -193,7 +251,7 @@ def build_two_week_cleaning_photo_tasks(
         and "photo" in set(item.get("types", []))
         and item.get("source_path")
     ]
-    max_items = max(1, int(os.getenv("OPS_AUDIT_OCR_MAX_ATTACHMENTS_PER_ORDER", "12") or "12"))
+    max_items = max(1, int(visual_profile()["max_attachments_per_order"]))
     return [
         {"task_type": "two_week_cleaning_photo_time", "order": order, "item": item, "windows": windows}
         for item in photos[:max_items]
@@ -206,20 +264,16 @@ def _check_two_week_cleaning_photo_time(task: dict[str, Any], issues: list[Issue
         str(item["source_path"]),
         provider="flow_visual",
         task="two_week_cleaning_photo_time",
-        prompt=(
-            "读取这张清洗维护照片上现场打卡水印中的拍摄日期和时刻。"
-            "只根据图片可见水印，不根据文件名、上传时间或其他文字猜测。"
-            "看不清时返回null。只输出JSON："
-            '{"watermark_datetime":"YYYY-MM-DD HH:MM:SS或null",'
-            '"watermark_text":"原始水印文字或空","watermark_confidence":0到1}'
-        ),
+        prompt=visual_prompt("two_week_cleaning_photo_time"),
     )
     if result.get("status") != "success":
+        # 识别失败要留痕：此前这里静默返回，调用全部 400 时表现成"没有问题"。
+        _add_visual_diagnostic_issue(issues, task["order"], "RF_TW_CleanCuttingHead", item, result)
         return
     data = result.get("data") if isinstance(result.get("data"), dict) else {}
     confidence = _float_or_none(data.get("watermark_confidence"))
     captured_at = _parse_watermark_datetime(data)
-    if confidence is None or confidence < 0.85 or captured_at is None:
+    if confidence is None or confidence < _watermark_confidence_min() or captured_at is None:
         return
     if any(start <= captured_at <= end for start, end in task["windows"]):
         return
@@ -232,6 +286,7 @@ def _check_two_week_cleaning_photo_time(task: dict[str, Any], issues: list[Issue
         "watermark_text": data.get("watermark_text"),
         "captured_at": captured_at.isoformat(sep=" "),
         "watermark_confidence": confidence,
+        "vision_image_sha256": result.get("image_sha256"),
         "maintenance_windows": [
             {"start": start.isoformat(sep=" "), "end": end.isoformat(sep=" ")}
             for start, end in task["windows"]
@@ -254,19 +309,15 @@ def _check_halfyear_station_photo_date(task: dict[str, Any], issues: list[Issue]
         str(item["source_path"]),
         provider="flow_visual",
         task="halfyear_station_photo_date",
-        prompt=(
-            "读取站点设备维护照片中现场打卡水印的日期。只根据图片可见水印识别，"
-            "不根据文件名、上传时间或其他文字猜测；看不清时返回null。只输出JSON："
-            '{"watermark_date":"YYYY-MM-DD或null","watermark_text":"原始水印文字或空",'
-            '"watermark_confidence":0到1}'
-        ),
+        prompt=visual_prompt("halfyear_station_photo_date"),
     )
     if result.get("status") != "success":
+        _add_visual_diagnostic_issue(issues, task["order"], "RF_HY_STATIONDEVICEMAINTAIN", item, result)
         return
     data = result.get("data") if isinstance(result.get("data"), dict) else {}
     confidence = _float_or_none(data.get("watermark_confidence"))
     captured = _parse_date_value(data.get("watermark_date")) or _parse_date_value(data.get("watermark_text"))
-    if confidence is None or confidence < 0.85 or captured is None:
+    if confidence is None or confidence < _watermark_confidence_min() or captured is None:
         return
     if any(start <= captured <= end for start, end in task["windows"]):
         return
@@ -278,6 +329,7 @@ def _check_halfyear_station_photo_date(task: dict[str, Any], issues: list[Issue]
         "watermark_date": captured.isoformat(),
         "watermark_text": data.get("watermark_text"),
         "watermark_confidence": confidence,
+        "vision_image_sha256": result.get("image_sha256"),
         "maintenance_date_windows": [
             {"start": start.isoformat(), "end": end.isoformat()} for start, end in task["windows"]
         ],
@@ -355,16 +407,10 @@ def _check_flow_visual_values(
     for table, form in _forms_for_attachment(forms, item):
         if form.get("_query_error"):
             continue
-        if table == "RF_TW_PmFlowCalibrate":
-            _check_pm_flow_calibration_visual(order, table, form, item, issues)
-        elif table == "RF_HY_O3VALUEPASS":
-            _check_o3_transfer_six_point_visual(order, table, form, item, issues)
-        elif table in {"RF_M_GASEOUSFLOWCHECK", "RF_Q_GaseousFlowCheck"}:
-            _check_gas_flow_display_visual(order, table, form, item, issues)
-        elif table in PM_MEMBRANE_VISUAL_RULE_TABLES:
-            _check_pm_membrane_visual(order, table, form, item, issues)
-        elif table in PM_TEMP_PRESSURE_VISUAL_RULE_TABLES:
-            _check_pm_temp_pressure_visual(order, table, form, item, issues)
+        # 分派表与 FLOW_VISUAL_RULES_BY_TABLE 的键同源：新增表单只改一处。
+        checker = _FLOW_VISUAL_CHECKERS_BY_TABLE.get(table)
+        if checker is not None:
+            checker(order, table, form, item, issues)
 
 
 def _check_o3_transfer_six_point_visual(
@@ -392,29 +438,14 @@ def _check_o3_transfer_six_point_visual(
         str(item["source_path"]),
         provider="flow_visual",
         task="o3_transfer_six_point_review",
-        prompt=(
-            f"附件文件名：{item.get('filename') or ''}。"
-            "请判断这是否为臭氧(O3)校准仪/工作标准量值传递记录或其截图。"
-            "重点读取臭氧发生器初始浓度、六次传递结果行，以及每行的传递日期/结果。"
-            "若图片明确显示本次初始浓度已更新，但六次传递结果仍有旧日期、旧批次或未全部重填，"
-            "将 six_results_refreshed 返回 false；无法从图片确认时返回 null。"
-            "不要根据文件名猜测，不要把看不清的内容判为问题。"
-            "仅输出JSON："
-            "{\"is_o3_transfer_record\":true/false,"
-            "\"initial_concentration\":数值或null,"
-            "\"initial_concentration_updated\":true/false/null,"
-            "\"six_results_count\":整数或null,"
-            "\"six_results_refreshed\":true/false/null,"
-            "\"stale_result_rows\":[{\"row\":整数或null,\"date\":\"原图日期或空\",\"reason\":\"简短原因\"}],"
-            "\"confidence\":0到1,\"reason\":\"简短依据\"}"
-        ),
+        prompt=visual_prompt("o3_transfer_six_point_review", filename=item.get("filename")),
     )
     if result.get("status") != "success":
         _add_visual_diagnostic_issue(issues, order, table, item, result)
         return
     data = result.get("data") if isinstance(result.get("data"), dict) else {}
     confidence = _float_or_none(data.get("confidence"))
-    if not data.get("is_o3_transfer_record") or confidence is None or confidence < 0.85:
+    if not data.get("is_o3_transfer_record") or confidence is None or confidence < _promotion_confidence_min():
         return
     if data.get("initial_concentration_updated") is not True or data.get("six_results_refreshed") is not False:
         return
@@ -765,21 +796,7 @@ def _check_pm_flow_calibration_visual(
         str(item["source_path"]),
         provider="flow_visual",
         task="pm_flow_calibration_value",
-        prompt=(
-            "请判断图片是否为颗粒物流量校准前/校准后相关照片，并只读取照片中明确属于流量读数的数值。"
-            "不要读取日期水印、时间、站点编号、设备序列号、证书编号、量程、百分比误差或表格编号。"
-            "如果图片同时包含校准前和校准后，请分别返回；如果只能看出一个读数，请按图片文字或上下文放到对应字段。"
-            "同时提取照片水印中的拍摄日期时间；如果没有水印或看不清，相关字段保持 null，不能猜测。"
-            "只输出JSON，格式："
-            "{\"is_flow_calibration_photo\": true/false, "
-            "\"before_flow\": 数值或null, \"after_flow\": 数值或null, "
-            "\"unit\": \"L/min或ml/min或空\", "
-            "\"visible_flow_values\": [{\"label\":\"原图文字标签\", \"value\":数值, \"unit\":\"单位\"}], "
-            "\"watermark_datetime\": \"YYYY-MM-DD HH:MM:SS或null\", "
-            "\"watermark_date\": \"YYYY-MM-DD或null\", \"watermark_time\": \"HH:MM:SS或null\", "
-            "\"watermark_text\": \"原始水印文字或空\", \"watermark_confidence\": 0到1, "
-            "\"confidence\": 0到1, \"reason\":\"简短依据\"}"
-        ),
+        prompt=visual_prompt("pm_flow_calibration_value"),
     )
     if result.get("status") != "success":
         _add_visual_diagnostic_issue(issues, order, table, item, result)
@@ -827,33 +844,7 @@ def _check_gas_flow_display_visual(
         str(item["source_path"]),
         provider="flow_visual",
         task=f"gas_flow_display_value_{table}",
-        prompt=(
-            f"附件文件名：{item.get('filename') or ''}。"
-            "请判断图片是否为气体流量检查的仪器面板、分析仪流量显示照片，或外接流量计/质量流量计测量照片，并只读取明确属于流量的读数。"
-            "display_values 只能填写分析仪/仪器面板显示流量值，常见标签包括 FLOW、SAMPLE FLOW、SAMP FL、FLOW CHECK、采样流量、流量显示值、仪器显示流量、示值。"
-            "measured_values 只能填写外接流量计/质量流量计/便携流量计测量值，常见标签包括 Volu Flow、LPM、SLPM、实测流量、测量值、测值、流量计读数。"
-            "必须保留图片原始单位，常见单位包括 LPM、SLPM、L/min、L/h、ml/min、SCCM、cc/min，不确定单位时保持空。"
-            "严禁把污染物浓度读数填入 display_values；凡是带 PPM、PPB、ug/m3、mg/m3 或标注为浓度/CONC 的数值都不是流量，应忽略。"
-            "不要读取日期水印、时间、站点编号、设备序列号、证书编号、量程或百分比误差。"
-            "如能从图片文字、文件名或上下文区分污染物对应的流量，请按 SO2、NO2、CO、O3 返回；不能区分则只放入 visible_flow_values，对应项保持 null。"
-            "热电/THERMO 臭氧(O3)分析仪比较特殊，仪器显示值可能由图片中的流量A/Flow A 与流量B/Flow B 相加得到；"
-            "如图片中明确出现这两个 O3 流量分量，请在 display_components.O3 中分别返回流量A和流量B，不要把单个分量当作合计。"
-            "如果热电/THERMO O3 图片不能同时识别流量A和流量B，则 display_values.O3 保持 null，只把可见单个分量放入 visible_flow_values。"
-            "同时提取照片水印中的拍摄日期时间；如果没有水印或看不清，相关字段保持 null，不能猜测。"
-            "只输出JSON，格式："
-            "{\"is_gas_flow_panel_photo\": true/false, "
-            "\"display_values\": {\"SO2\": 数值或null, \"NO2\": 数值或null, \"CO\": 数值或null, \"O3\": 数值或null}, "
-            "\"display_components\": {\"O3\": [{\"label\":\"流量A或Flow A\", \"value\":数值, \"unit\":\"单位\"}, {\"label\":\"流量B或Flow B\", \"value\":数值, \"unit\":\"单位\"}]}, "
-            "\"measured_values\": {\"SO2\": 数值或null, \"NO2\": 数值或null, \"CO\": 数值或null, \"O3\": 数值或null}, "
-            "\"display_units\": {\"SO2\": \"原始单位或空\", \"NO2\": \"原始单位或空\", \"CO\": \"原始单位或空\", \"O3\": \"原始单位或空\"}, "
-            "\"measured_units\": {\"SO2\": \"原始单位或空\", \"NO2\": \"原始单位或空\", \"CO\": \"原始单位或空\", \"O3\": \"原始单位或空\"}, "
-            "\"unit\": \"原始单位或空\", "
-            "\"visible_flow_values\": [{\"label\":\"原图文字标签\", \"value\":数值, \"unit\":\"单位\"}], "
-            "\"watermark_datetime\": \"YYYY-MM-DD HH:MM:SS或null\", "
-            "\"watermark_date\": \"YYYY-MM-DD或null\", \"watermark_time\": \"HH:MM:SS或null\", "
-            "\"watermark_text\": \"原始水印文字或空\", \"watermark_confidence\": 0到1, "
-            "\"confidence\": 0到1, \"reason\":\"简短依据\"}"
-        ),
+        prompt=visual_prompt("gas_flow_display_value", filename=item.get("filename")),
     )
     if result.get("status") != "success":
         _add_visual_diagnostic_issue(issues, order, table, item, result)
@@ -959,23 +950,7 @@ def _check_pm_membrane_visual(
         str(item["source_path"]),
         provider="flow_visual",
         task=f"pm_membrane_value_{table}",
-        prompt=(
-            f"附件文件名：{item.get('filename') or ''}。"
-            "请判断图片是否为颗粒物PM10/PM2.5季度运行状态检查中的校准膜、标准膜、膜片检查照片，并只读取膜片校准相关读数。"
-            "本规则要与表单 PM10CHECKTEMP1VALUE/PM25CHECKTEMP1VALUE、PM10CHECKTEMP2VALUE/PM25CHECKTEMP2VALUE 比对，"
-            "这些表单字段对应图片屏幕中的 MASS系数、CAL MASS、MASS COEF、MASS FACTOR、质量系数等数值。"
-            "original_value 只能填写原始值照片中的 MASS系数/CAL MASS/质量系数；check_value 只能填写结果、检查值、实测值照片中的 MASS系数/CAL MASS/质量系数。"
-            "如果文件名或图片文字包含“原始值/初始值/膜前/检查1”，只填写 original_value，check_value 必须为 null。"
-            "如果文件名或图片文字包含“结果/检查值/实测值/膜后/检查2”，只填写 check_value，original_value 必须为 null。"
-            "严禁把校准膜读数、标准膜标称值、膜片标签值、膜片重量、1400/1404 μg、ug、μg 对应的数值填入 original_value 或 check_value；这些只可作为 visible_values 记录。"
-            "不要读取日期水印、时间、站点编号、设备序列号、证书编号、温度、湿度、气压、流量、PM浓度或误差百分比。"
-            "如果图片只包含一个明确读数，请根据文件名或图片文字放入 original_value 或 check_value；不能判断则保持 null。"
-            "只输出JSON，格式："
-            "{\"is_pm_membrane_photo\": true/false, "
-            "\"original_value\": 数值或null, \"check_value\": 数值或null, "
-            "\"visible_values\": [{\"label\":\"原图文字标签\", \"value\":数值}], "
-            "\"confidence\": 0到1, \"reason\":\"简短依据\"}"
-        ),
+        prompt=visual_prompt("pm_membrane_value", filename=item.get("filename")),
     )
     if result.get("status") != "success":
         _add_visual_diagnostic_issue(issues, order, table, item, result)
@@ -1024,26 +999,7 @@ def _check_pm_temp_pressure_visual(
         str(item["source_path"]),
         provider="flow_visual",
         task=f"pm_temp_pressure_value_{table}",
-        prompt=(
-            f"附件文件名：{item.get('filename') or ''}。"
-            "请判断图片是否为颗粒物温度、压力校准或检查照片，并只读取PM10/PM2.5分析仪对应的温度和气压读数。"
-            "temperature_display 只能填写仪器显示的气温/温度值，temperature_standard 只能填写标准值或实际值。"
-            "若屏幕上同时出现多个温度值，temperature_display 优先读取 AT 标签后的环境温度/气温读数。"
-            "不要把 Delta、Error、Diff、误差、差值、修正值或偏差对应的温度读数填入 temperature_display。"
-            "pressure_display 只能填写仪器显示的气压/压力值，pressure_standard 只能填写标准值或实际值。"
-            "若屏幕上出现 BP 标签，pressure_display 优先读取 BP 标签后的气压读数；保留图片原始单位，例如 mmHg。"
-            "不要读取日期水印、时间、站点编号、设备序列号、证书编号、误差值、校准情况或备注。"
-            "如能从图片文字、文件名或上下文区分PM10、PM2.5，请分别返回；不能区分则保持对应项为null。"
-            "只输出JSON，格式："
-            "{\"is_pm_temp_pressure_photo\": true/false, "
-            "\"values\": {"
-            "\"PM10\": {\"temperature_display\": 数值或null, \"temperature_standard\": 数值或null, "
-            "\"pressure_display\": 数值或null, \"pressure_standard\": 数值或null}, "
-            "\"PM25\": {\"temperature_display\": 数值或null, \"temperature_standard\": 数值或null, "
-            "\"pressure_display\": 数值或null, \"pressure_standard\": 数值或null}"
-            "}, \"visible_values\": [{\"label\":\"原图文字标签\", \"value\":数值, \"unit\":\"单位\"}], "
-            "\"confidence\": 0到1, \"reason\":\"简短依据\"}"
-        ),
+        prompt=visual_prompt("pm_temp_pressure_value", filename=item.get("filename")),
     )
     if result.get("status") != "success":
         _add_visual_diagnostic_issue(issues, order, table, item, result)
@@ -1100,7 +1056,7 @@ def _check_flow_photo_watermark_time(
 ) -> None:
     data = result.get("data") if isinstance(result.get("data"), dict) else {}
     confidence = _float_or_none(data.get("watermark_confidence"))
-    if confidence is None or confidence < 0.85:
+    if confidence is None or confidence < _watermark_confidence_min():
         return
     watermark_dt = _parse_watermark_datetime(data)
     if watermark_dt is None:
@@ -1362,7 +1318,7 @@ def _compare_pm_membrane_value(
     form_number = _parse_number(form.get(field))
     if visual_number is None or form_number is None:
         return []
-    tolerance = float(os.getenv("OPS_AUDIT_PM_MEMBRANE_VISUAL_VALUE_TOLERANCE", "0.001") or "0.001")
+    tolerance = float(visual_profile()["pm_membrane_value_tolerance"])
     matched = abs(visual_number - form_number) <= tolerance
     return [
         {
@@ -1499,8 +1455,9 @@ def _pm_temp_pressure_filename_has_pressure(text: str) -> bool:
 
 
 def _numbers_close(left: float, right: float) -> bool:
-    tolerance = float(os.getenv("OPS_AUDIT_FLOW_VISUAL_VALUE_TOLERANCE", "0.05") or "0.05")
-    relative_tolerance = float(os.getenv("OPS_AUDIT_FLOW_VISUAL_VALUE_REL_TOLERANCE", "0.01") or "0.01")
+    profile = visual_profile()
+    tolerance = float(profile["value_tolerance"])
+    relative_tolerance = float(profile["value_rel_tolerance"])
     return abs(left - right) <= max(tolerance, abs(right) * relative_tolerance)
 
 
@@ -1757,8 +1714,12 @@ def _add_visual_value_issue(
         "rf_table": rf_table,
         "filename": item.get("filename"),
         "source": item.get("source_path"),
+        "attachment_filename": item.get("filename"),
+        "attachment_original_path": item.get("source_path"),
         "types": item.get("types", []),
         "vision_status": result.get("status"),
+        "vision_task": result.get("task"),
+        "vision_image_sha256": result.get("image_sha256"),
         "vision_confidence": (result.get("data") or {}).get("confidence"),
         "vision_reason": (result.get("data") or {}).get("reason"),
         "vision_data": result.get("data"),
@@ -1792,7 +1753,11 @@ def _add_visual_diagnostic_issue(
         "source": item.get("source_path"),
         "types": item.get("types", []),
         "vision_provider": result.get("provider"),
+        "vision_task": result.get("task"),
+        "vision_image_sha256": result.get("image_sha256"),
         "vision_status": result.get("status"),
+        # failure_type 区分请求失败/模型拒收/输出截断/图片取不到，诊断统计按它分组。
+        "vision_failure_type": result.get("failure_type") or "",
         "vision_error": result.get("error"),
         "report_classification": "technical_diagnostic",
         "counts_as_work_order_issue": False,
@@ -2130,3 +2095,16 @@ def _parse_date_text(value: Any) -> str:
         return ""
     year, month, day = match.groups()
     return f"{int(year):04d}-{int(month):02d}-{int(day):02d}"
+
+
+# 表单 → 识别入口。放在全部规则函数之后定义；键必须与 FLOW_VISUAL_RULES_BY_TABLE 一致，
+# 否则评测枚举出的案例与识别实际执行的表单对不上。
+_FLOW_VISUAL_CHECKERS_BY_TABLE: dict[str, Callable[..., None]] = {
+    "RF_TW_PmFlowCalibrate": _check_pm_flow_calibration_visual,
+    "RF_HY_O3VALUEPASS": _check_o3_transfer_six_point_visual,
+    "RF_M_GASEOUSFLOWCHECK": _check_gas_flow_display_visual,
+    "RF_Q_GaseousFlowCheck": _check_gas_flow_display_visual,
+    **{table: _check_pm_membrane_visual for table in PM_MEMBRANE_VISUAL_RULE_TABLES},
+    **{table: _check_pm_temp_pressure_visual for table in PM_TEMP_PRESSURE_VISUAL_RULE_TABLES},
+}
+assert set(_FLOW_VISUAL_CHECKERS_BY_TABLE) == set(FLOW_VISUAL_RULES_BY_TABLE)

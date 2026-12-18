@@ -9,9 +9,11 @@ stages:
     - RF_PM_TAPE_USAGE_INVALID
     - RF_PM_PRESSURE_UNIT_MISMATCH
     - ATTACHMENT_STATION_MAINTAIN_PHOTO_SEMANTIC_MISSING
-  # 附件读数类图片识别规则（视觉读数值与表单值比对）统一先经 LLM 语义复核再定稿：
-  # confirmed 才进入正式问题清单，cleared 撤销，uncertain 转人工核验。
-  # 水印/日期类视觉规则仍走现有视觉待人工复核路径，本阶段暂不纳入；
+  # 附件图片识别规则（读数比对 5 条 + 水印/日期 3 条）统一先经 LLM 语义复核再定稿：
+  # confirmed 才进入正式问题清单，cleared 撤销并登记为排除项，uncertain 转人工核验。
+  # 复核只依据既有识别证据，不重新识别图片。
+  # 水印/日期类原先留在 flow_visual，但该阶段的晋升门槛要求比对明细，而水印证据
+  # 没有比对明细，命中后三处（清单/排除/待人工复核）都查无此项——20261218 实测后并入本阶段。
   # manual_visual_review 规则本身只输出"待人工复核"，不经该阶段。
   # 本阶段必须排在 flow_visual 之前，review_stage_for_rule 按首个命中阶段返回；
   # flow_visual 仍保留，用于视觉证据强度门槛。
@@ -21,6 +23,9 @@ stages:
     - ATTACHMENT_GAS_FLOW_MEASURED_VALUE_MISMATCH
     - ATTACHMENT_PM_MEMBRANE_VALUE_MISMATCH
     - ATTACHMENT_PM_TEMP_PRESSURE_VALUE_MISMATCH
+    - ATTACHMENT_FLOW_PHOTO_WATERMARK_TIME_MISMATCH
+    - ATTACHMENT_TW_CLEANING_PHOTO_TIME_OUTSIDE_MAINTENANCE
+    - ATTACHMENT_HY_STATION_PHOTO_DATE_OUTSIDE_MAINTENANCE
     # 报告附件缺失原挂在 future_ocr（无任何复核管线消费，候选静默消失——
     # 20261207 批次 6 条候选零留痕）。移入语义复核由裁决决定晋升或清除。
     - ATTACHMENT_REPORT_MISSING

@@ -52,10 +52,6 @@ def _request_params(*, image_url: str, prompt: str, model: str, max_tokens: int)
     return {
         "model": model,
         "max_tokens": max_tokens,
-        # Structured attachment checks need a short, machine-readable answer.
-        # Qwen models may otherwise spend the whole output budget in a
-        # `thinking` block and never emit the requested JSON payload.
-        "thinking": {"type": "disabled"},
         "messages": [
             {
                 "role": "user",
@@ -66,6 +62,21 @@ def _request_params(*, image_url: str, prompt: str, model: str, max_tokens: int)
             }
         ],
     }
+
+
+def _thinking_extra_body(thinking: str) -> dict[str, Any] | None:
+    """Structured attachment checks need a short, machine-readable answer.
+
+    Thinking models otherwise spend the output budget in a `thinking` block and
+    the JSON payload gets cut off at ``max_tokens``. The installed SDK (0.39) has
+    no typed ``thinking`` argument, so the field travels in ``extra_body`` — the
+    same convention the chat path uses in ``llm_service``. ``thinking="auto"``
+    omits the field for gateways that reject it.
+    """
+
+    if thinking == "disabled":
+        return {"thinking": {"type": "disabled"}}
+    return None
 
 
 def _response_text(response: Any) -> str:
@@ -82,12 +93,36 @@ def _response_text(response: Any) -> str:
 
 
 def _response_dict(response: Any) -> dict[str, Any]:
-    model_dump = getattr(response, "model_dump", None)
-    if callable(model_dump):
-        dumped = model_dump()
-        if isinstance(dumped, dict):
-            return dumped
-    return {"content": getattr(response, "content", [])}
+    """Summarize the answer for callers: text blocks by type, stop reason and token usage.
+
+    ``model_dump()`` is deliberately not used: reasoning models return
+    ``thinking`` blocks the installed SDK's typed model cannot serialize, which
+    emits a Pydantic warning on every call and loses the usage figures.
+    """
+
+    blocks: list[dict[str, Any]] = []
+    for block in getattr(response, "content", []) or []:
+        if isinstance(block, dict):
+            entry = {"type": block.get("type")}
+            if block.get("type") == "text" and isinstance(block.get("text"), str):
+                entry["text"] = block["text"]
+            blocks.append(entry)
+            continue
+        block_type = getattr(block, "type", None)
+        entry = {"type": block_type}
+        text = getattr(block, "text", None)
+        if block_type == "text" and isinstance(text, str):
+            entry["text"] = text
+        blocks.append(entry)
+    usage = getattr(response, "usage", None)
+    usage_dict: dict[str, Any] = {}
+    if usage is not None:
+        usage_dict = usage.model_dump() if hasattr(usage, "model_dump") else dict(usage)
+    return {
+        "content": blocks,
+        "stop_reason": getattr(response, "stop_reason", None),
+        "usage": {key: value for key, value in usage_dict.items() if value},
+    }
 
 
 def call_bailian_vision_sync(
@@ -99,19 +134,26 @@ def call_bailian_vision_sync(
     model: str,
     timeout: float,
     max_tokens: int = 4096,
+    thinking: str = "disabled",
+    extra_headers: dict[str, str] | None = None,
 ) -> tuple[str, dict[str, Any]]:
-    """Call Bailian's Anthropic-compatible multimodal API synchronously."""
+    """Call an Anthropic-compatible multimodal endpoint synchronously.
 
-    client = Anthropic(api_key=api_key, base_url=base_url.rstrip("/"), timeout=timeout, max_retries=2)
+    Shared by Bailian and by other Anthropic-compatible providers (``thinking``
+    and ``extra_headers`` let the caller adapt to gateways that reject the
+    thinking field or require session headers).
+    """
+
+    client = Anthropic(
+        api_key=api_key, base_url=base_url.rstrip("/"), timeout=timeout, max_retries=2,
+        default_headers=extra_headers or None,
+    )
     try:
-        response = client.messages.create(
-            **_request_params(
-                image_url=image_url,
-                prompt=prompt,
-                model=model,
-                max_tokens=max_tokens,
-            )
-        )
+        request = _request_params(image_url=image_url, prompt=prompt, model=model, max_tokens=max_tokens)
+        extra_body = _thinking_extra_body(thinking)
+        if extra_body is not None:
+            request["extra_body"] = extra_body
+        response = client.messages.create(**request)
         return _response_text(response), _response_dict(response)
     finally:
         client.close()
@@ -131,14 +173,9 @@ async def call_bailian_vision(
 
     client = AsyncAnthropic(api_key=api_key, base_url=base_url.rstrip("/"), timeout=timeout, max_retries=2)
     try:
-        response = await client.messages.create(
-            **_request_params(
-                image_url=image_url,
-                prompt=prompt,
-                model=model,
-                max_tokens=max_tokens,
-            )
-        )
+        request = _request_params(image_url=image_url, prompt=prompt, model=model, max_tokens=max_tokens)
+        request["extra_body"] = _thinking_extra_body("disabled")
+        response = await client.messages.create(**request)
         return _response_text(response), _response_dict(response)
     finally:
         await client.close()

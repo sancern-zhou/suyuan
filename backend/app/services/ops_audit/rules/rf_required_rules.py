@@ -96,6 +96,11 @@ def _check_pm_tape_usage(
     if field not in form:
         return
     value = _text(form.get(field))
+    if is_teom:
+        # 纸带字段适用性是独立的确定性检查，先于下面的早退：它针对的是纸带字段
+        # 误填，与滤膜字段是否有实质内容无关。放在早退之后时，滤膜填写规范的
+        # 工单（绝大多数）反而查不到纸带误填。
+        _check_teom_paper_tape_not_applicable(order, table, form, device_model, issues)
     # 只对"无实质内容"的填报发射候选（空、占位符、低信息词）。实质陈述（如
     # "够一周使用量"）不再产生候选、不占语义复核额度——20261207 批次实证：
     # 195 条"已填写"候选被语义复核 100% 清除、历史最终清单恒为 0。
@@ -106,8 +111,6 @@ def _check_pm_tape_usage(
     is_placeholder = value in {"", "/"}
     expected_label = "TEOM滤膜负载及处置情况" if is_teom else "纸带使用量及处置情况"
     instrument_type = "teom_filter" if is_teom else "paper_tape"
-    if is_teom:
-        _check_teom_paper_tape_not_applicable(order, table, form, device_model, issues)
     if is_teom:
         problem_reason = (
             f"DEVICEMODEL={device_model}按TEOM/振荡天平类设备审核，"

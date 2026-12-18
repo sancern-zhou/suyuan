@@ -14,6 +14,8 @@ from app.services.ops_audit.final_issue_list import build_final_issue_list
 from app.services.ops_audit.result_metrics import build_audit_metrics
 from app.services.ops_audit.review_artifacts import (
     REPORT_INPUT_FILENAME,
+    VISUAL_PENDING_BLOCK,
+    VISUAL_PENDING_POLICIES,
     build_human_feedback_request,
     build_report_input,
     persist_report_input,
@@ -64,10 +66,13 @@ def run_rule_engine(
     enable_visual: bool = True,
     enable_non_visual: bool = True,
     visual_rule_id: str | None = None,
+    visual_pending_policy: str = VISUAL_PENDING_BLOCK,
     source_execution: dict | None = None,
 ) -> dict[str, Any]:
     """Run selected audit rule families, classify issues, and persist outputs."""
 
+    if visual_pending_policy not in VISUAL_PENDING_POLICIES:
+        raise ValueError(f"unknown visual_pending_policy: {visual_pending_policy}")
     output_dir = (output_dir or OUTPUT_DIR).resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
     audit = audit_dataset(
@@ -116,6 +121,7 @@ def run_rule_engine(
             final_issue_list,
             report_input_path,
             source_path=final_issue_list_path,
+            visual_pending_policy=visual_pending_policy,
         )
         original_snapshot = freeze_original_audit(
             output_dir, dataset=dataset, audit=audit, final=final_issue_list,
@@ -135,7 +141,11 @@ def run_rule_engine(
                 logger.warning("ops_audit_evidence_result_write_failed",
                                extra={"error": str(exc)})
     else:
-        report_input = build_report_input(final_issue_list, source_path=final_issue_list_path)
+        report_input = build_report_input(
+            final_issue_list,
+            source_path=final_issue_list_path,
+            visual_pending_policy=visual_pending_policy,
+        )
 
     human_feedback = build_human_feedback_request(
         report_input,
@@ -159,10 +169,13 @@ def run_rule_engine(
         "report_ready": report_input["report_ready"],
         "coverage": dataset_coverage,
         "data_source_mode": (dataset.get("query_info") or {}).get("data_source_mode"),
-        "metrics": build_audit_metrics(report_input, final_issue_list, dataset),
+        "metrics": build_audit_metrics(
+            report_input, final_issue_list, dataset, audit.get("audit_info")
+        ),
         "human_feedback": human_feedback if human_feedback["required"] else None,
         "pending_review_count": report_input["summary"]["pending_review_count"],
         "pending_semantic_review_count": report_input["summary"]["pending_semantic_review_count"],
+        "visual_pending_count": report_input["summary"]["visual_pending_count"],
         "report_issue_count": report_input["summary"]["report_issue_count"],
         "visual_evidence_manifest_path": visual_evidence["manifest_path"],
         "summary": audit.get("summary", {}),
@@ -170,6 +183,7 @@ def run_rule_engine(
         "enable_visual": enable_visual,
         "enable_non_visual": enable_non_visual,
         "visual_rule_id": visual_rule_id,
+        "visual_pending_policy": visual_pending_policy,
         "semantic_candidate_count": semantic_candidates.get("candidate_count", 0),
         "semantic_review_task_count": semantic_review_tasks.get("task_count", 0),
         "semantic_review_result_count": semantic_review_results.get("result_count", 0),

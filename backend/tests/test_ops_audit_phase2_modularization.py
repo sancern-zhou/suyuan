@@ -46,11 +46,21 @@ def test_attachment_requirements_are_config_driven():
 
 def test_rule_review_stages_separate_current_semantic_and_future_ocr():
     assert "RF_Q_PENDING_NO_REMARK" in rules_for_review_stage("semantic_remark")
-    assert review_stage_for_rule("ATTACHMENT_REPORT_MISSING") == "future_ocr"
+    # 报告附件缺失 20261213 起移入附件语义复核：留在 future_ocr 时没有复核管线消费，候选静默消失。
+    assert review_stage_for_rule("ATTACHMENT_REPORT_MISSING") == "attachment_semantic_review"
+    assert review_stage_for_rule("ATTACHMENT_CERT_INCOMPLETE") == "future_ocr"
     assert (
         review_stage_for_rule("ATTACHMENT_PM_FLOW_CALIBRATION_VALUE_MISMATCH")
         == "attachment_semantic_review"
     )
+    # 水印/日期类三条 20261218 并入附件语义复核（复核阶段按首个命中阶段返回，须排在 flow_visual 之前）。
+    for rule_id in (
+        "ATTACHMENT_FLOW_PHOTO_WATERMARK_TIME_MISMATCH",
+        "ATTACHMENT_TW_CLEANING_PHOTO_TIME_OUTSIDE_MAINTENANCE",
+        "ATTACHMENT_HY_STATION_PHOTO_DATE_OUTSIDE_MAINTENANCE",
+    ):
+        assert review_stage_for_rule(rule_id) == "attachment_semantic_review"
+        assert rule_id in rules_for_review_stage("flow_visual")
     assert review_stage_for_rule("ATTACHMENT_FLOW_VISUAL_DIAGNOSTIC") == "technical_diagnostic"
     assert review_stage_for_rule("RF_RANGE_UNIT_MISMATCH") == "technical_diagnostic"
     assert review_stage_for_rule("RF_MISSING") == "deterministic"

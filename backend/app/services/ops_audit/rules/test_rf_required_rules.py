@@ -25,7 +25,8 @@ def test_pm_1405_teom_placeholder_message_explains_required_field_reason():
     evidence = json.loads(matched[0].evidence)
     assert evidence["field"] == "TEOMMEMBRANEDISPOSAL"
     assert evidence["instrument_type"] == "teom_filter"
-    assert evidence["needs_semantic_review"] is False
+    # 占位符候选一律送语义复核裁决（复核可晋升或清除），不再依赖阶段门控静默丢弃。
+    assert evidence["needs_semantic_review"] is True
     assert evidence["problem_reason"] == (
         "DEVICEMODEL=1405按TEOM/振荡天平类设备审核，"
         "应填写TEOM滤膜负载及处置情况；当前TEOMMEMBRANEDISPOSAL为空或为/，"
@@ -52,6 +53,8 @@ def test_pm_paper_tape_placeholder_message_names_paper_tape_field():
 
 
 def test_pm_1405_substantive_paper_tape_value_is_not_applicable():
+    """纸带误填检查不依赖滤膜字段：滤膜填写规范时同样要查出纸带误填。"""
+
     issues = []
     order = {"WORKINGORDERCODE": "WO-TEOM-PAPER-TAPE"}
     form = {

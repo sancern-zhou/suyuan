@@ -18,7 +18,8 @@ from app.services.ops_audit.remote_fetch import guarded_get
 from app.services.ops_audit.config import load_semantic_review_profiles
 from app.services.ops_audit.models import Issue
 from app.services.ops_audit.rules.base import add_issue
-from app.services.ops_audit.semantic.ocr_adapter import extract_attachment_json
+from app.services.ops_audit.semantic.ocr_adapter import extract_attachment_json, sealed_image
+from app.services.ops_audit.visual_config import flow_visual_enabled_rule_ids, visual_profile, visual_prompt
 
 
 RULE_ID = "ATTACHMENT_MULTIPOINT_GRADIENT_REVIEW"
@@ -57,10 +58,7 @@ def build_multipoint_curve_visual_tasks(
 ) -> list[dict[str, Any]]:
     """Build one visual-review task for each quarterly gas multipoint form."""
 
-    enabled_rule_ids = {
-        str(rule_id)
-        for rule_id in load_semantic_review_profiles().get("flow_visual_enabled_rule_ids", [])
-    }
+    enabled_rule_ids = _enabled_rule_ids()
     if not {RULE_ID, WATERMARK_RULE_ID} & enabled_rule_ids:
         return []
     items = _attachment_items(attachments, wo_commonfiles)
@@ -243,17 +241,20 @@ def _review_candidate(task: dict[str, Any], item: dict[str, Any]) -> dict[str, A
                 "IMAGE_UNREADABLE",
                 f"多模态模型无法完成曲线审核：{result.get('error') or '未知错误'}",
             ),
-            **evidence,
-            "model_status": result.get("status"),
-            "model_error": result.get("error"),
-            "model_result_path": model_result_path,
-        }
+        **evidence,
+        "model_status": result.get("status"),
+        "model_failure_type": result.get("failure_type"),
+        "vision_image_sha256": result.get("image_sha256"),
+        "model_error": result.get("error"),
+        "model_result_path": model_result_path,
+    }
     data = result.get("data")
     normalized = _normalize_model_result(data)
     return {
         **normalized,
         **evidence,
         "model_status": result.get("status"),
+        "vision_image_sha256": result.get("image_sha256"),
         "model_text": result.get("text"),
         "model_result_path": model_result_path,
     }
@@ -262,27 +263,18 @@ def _review_candidate(task: dict[str, Any], item: dict[str, Any]) -> dict[str, A
 def _review_prompt(task: dict[str, Any], item: dict[str, Any]) -> str:
     concentrations = "、".join(_display_number(value) for value in task["form_concentrations"])
     station_name = _expected_station_name(task)
-    return (
-        f"你正在审核{task['pollutant']}多点校准曲线，附件文件名为{item.get('filename') or '未命名'}。"
-        f"RF表单填写的多点校准浓度依次为：{concentrations} {task['unit']}。"
-        f"工单期望站点名称为：{station_name or '未知'}。"
-        "请结合图片直接判断曲线是否呈现与这些表单浓度点一致的多级平台和明显浓度梯度。"
-        f"图片可能是四气态合并记录；只要其中能看到{task['pollutant']}对应栏目，就按该栏目审核，不能因为同时出现其他污染物栏目就判定POLLUTANT_MISMATCH。"
-        "曲线可以按浓度升序或降序；允许轻微波动、拍摄倾斜、屏幕摩尔纹和坐标刻度不清。"
-        "只比较平台数量、明显梯度、顺序和相对量级，不审核站点、作业时间、平台持续时长或校准偏差。"
-        "不要求精确提取每个平台数值，不要输出置信度，也不要根据看不清的内容猜测为无问题。"
-        "无法确认时返回INSUFFICIENT_EVIDENCE。"
-        "同时检查图片是否有清晰的现场水印日期，以及是否能看到与期望站点对应的站点名称。"
-        "若图片没有水印、日期或站点名称，相关字段返回false；看不清或无法判断返回null。"
-        "只输出JSON："
-        '{"result":"PASS|ISSUE_REVIEW|INSUFFICIENT_EVIDENCE",'
-        '"reason_code":"NONE|GRADIENT_MISMATCH|POINT_COUNT_MISMATCH|NO_CLEAR_GRADIENT|'
-        'POLLUTANT_MISMATCH|NOT_MULTIPOINT_CURVE|CURVE_INCOMPLETE|IMAGE_UNREADABLE",'
-        '"reason":"简明中文原因","observed_summary":"图片中实际看到的梯度或资料不足情况",'
-        '"watermark_date_present":true/false/null,"station_name_present":true/false/null,'
-        '"station_name_match":true/false/null,"station_name_text":"图片中看到的站点名称或空",'
-        '"watermark_text":"图片中看到的水印文字或空","evidence_confidence":0到1}'
+    return visual_prompt(
+        "multipoint_curve_gradient_review",
+        pollutant=task["pollutant"],
+        filename=item.get("filename") or "未命名",
+        concentrations=concentrations,
+        unit=task["unit"],
+        station_name=station_name or "未知",
     )
+
+
+def _promotion_confidence_min() -> float:
+    return float(visual_profile()["promotion_confidence_min"])
 
 
 def _display_number(value: float) -> str:
@@ -346,15 +338,24 @@ def _expected_station_name(task: dict[str, Any]) -> str:
     return ""
 
 
-def _add_watermark_review_issues(task: dict[str, Any], reviews: list[dict[str, Any]], issues: list[Issue]) -> None:
-    if WATERMARK_RULE_ID not in {
+def _enabled_rule_ids() -> set[str]:
+    """启用的视觉规则清单；评测候选实验按上下文覆盖，否则读部署配置。"""
+
+    override = flow_visual_enabled_rule_ids()
+    if override is not None:
+        return override
+    return {
         str(rule_id)
         for rule_id in load_semantic_review_profiles().get("flow_visual_enabled_rule_ids", [])
-    }:
+    }
+
+
+def _add_watermark_review_issues(task: dict[str, Any], reviews: list[dict[str, Any]], issues: list[Issue]) -> None:
+    if WATERMARK_RULE_ID not in _enabled_rule_ids():
         return
     for review in reviews:
         confidence = review.get("evidence_confidence")
-        if confidence is None or confidence < 0.85:
+        if confidence is None or confidence < _promotion_confidence_min():
             continue
         missing = []
         if review.get("watermark_date_present") is False:
@@ -373,6 +374,7 @@ def _add_watermark_review_issues(task: dict[str, Any], reviews: list[dict[str, A
             "station_name_text": review.get("station_name_text"),
             "watermark_text": review.get("watermark_text"),
             "evidence_confidence": confidence,
+            "vision_image_sha256": review.get("vision_image_sha256"),
             "attachment_filename": review.get("attachment_filename"),
             "attachment_local_path": review.get("attachment_local_path"),
             "model_result_path": review.get("model_result_path"),
@@ -414,7 +416,13 @@ def _persist_attachment(task: dict[str, Any], item: dict[str, Any]) -> dict[str,
     digest = hashlib.sha256(source.encode("utf-8")).hexdigest()[:10]
     target = target_dir / f"{Path(filename).stem}_{digest}{Path(filename).suffix.lower()}"
     if not target.exists():
-        if source.startswith(("http://", "https://")):
+        # 评测回放：来源已封存时用封存内容落盘，不访问附件源。
+        sealed = sealed_image(source)
+        if sealed is not None:
+            if sealed.get("status") != "success":
+                raise ValueError(str(sealed.get("error") or "封存图片不可用"))
+            target.write_bytes(sealed["data"])
+        elif source.startswith(("http://", "https://")):
             response = guarded_get(source, timeout=30)
             response.raise_for_status()
             target.write_bytes(response.content)

@@ -138,6 +138,11 @@ def test_cleaning_photo_time_issue_reaches_audit_results(monkeypatch):
             "data": {"watermark_datetime": "2026-09-20 09:30:00", "watermark_confidence": 0.95},
         },
     )
+    # 规则层已替换识别调用；引擎的链路预检针对真实模型，这里同样替换为通过。
+    monkeypatch.setattr(
+        "app.services.ops_work_order_audit_engine.preflight_vision_target",
+        lambda **kwargs: {"status": "ok"},
+    )
     dataset = {
         "orders": [order],
         "details": [{"WORKINGORDERCODE": "WO-CLEAN", **detail} for detail in details],
