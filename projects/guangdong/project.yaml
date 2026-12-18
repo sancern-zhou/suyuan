@@ -1187,6 +1187,9 @@ backend:
       # tool_search 已随插件 deferred 存根每轮注入，宿主存根零新增注入成本。
       # always_on 保留高频读写、会话资源交付边界与技能发现锚点（全 schema 常驻）：
       - read_file
+      # read_file 的结构化数据搭档（2026-12-18 随宿主白名单收编补入）：518 字符
+      # 在 ≤600 存根豁免线内，显式列出防描述日后增长被存根化（gd_query/ops 同款处理）。
+      - read_data
       - edit_file
       - list_session_resources
       - read_session_resource
