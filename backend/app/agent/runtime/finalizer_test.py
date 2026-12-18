@@ -68,3 +68,38 @@ async def test_structured_result_may_complete_without_user_text():
     complete = [event for event in events if event.get("type") == "complete"]
     assert complete
     assert complete[0]["data"]["answer"] == ""
+
+
+@pytest.mark.asyncio
+async def test_timeout_fallback_is_last_resort_not_fixed_prompt():
+    """步数耗尽兜底文案不再是“分析任务较复杂，是否继续？”。"""
+    writer = _Writer()
+    finalizer = Finalizer(writer, RuntimeEventBus())
+    state = RunState(session_id="s", user_query="问一个问题", mode="expert")
+    state.assistant_message_written = True
+
+    events = [event async for event in finalizer.timeout(state)]
+
+    assert "已停止本轮分析" in state.response_text
+    assert "分析任务较复杂" not in state.response_text
+    complete = [event for event in events if event.get("type") == "complete"]
+    assert complete
+    assert complete[0]["data"]["status"] == "incomplete"
+    assert complete[0]["data"]["reason"] == "max_iterations_reached"
+
+
+@pytest.mark.asyncio
+async def test_no_progress_fallback_is_last_resort():
+    writer = _Writer()
+    finalizer = Finalizer(writer, RuntimeEventBus())
+    state = RunState(session_id="s", user_query="问一个问题", mode="expert")
+    state.assistant_message_written = True
+
+    events = [event async for event in finalizer.no_progress(state)]
+
+    assert "已停止继续调用工具" in state.response_text
+    assert "无成功的工具调用" not in state.response_text
+    complete = [event for event in events if event.get("type") == "complete"]
+    assert complete
+    assert complete[0]["data"]["status"] == "incomplete"
+    assert complete[0]["data"]["reason"] == "no_progress_detected"

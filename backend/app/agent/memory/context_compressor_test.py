@@ -474,8 +474,9 @@ def test_split_recent_groups_respects_optional_history_token_target():
     )
 
     assert compacted
-    assert recent
-    # 预算越小保留的完整轮组越少；无论如何至少留一组给摘要（不会全留）。
+    assert recent == []
+    # 目标不足时不能强行保留一组突破预算；预算足够时才保留近期轮组。
+    assert len(compacted) == len(compressor._turn_groups(messages))
     assert len(recent) < len(generous_recent)
     assert generous_compacted
     assert len(generous_recent) < len(compressor._turn_groups(messages))
@@ -1240,3 +1241,89 @@ async def test_compaction_extracts_memory_envelope_and_discards_outside_text():
     assert "**Goal**" in compact_memory["content"]
     assert "We need answer" not in compact_memory["content"]
     assert "trailing reasoning" not in compact_memory["content"]
+
+
+@pytest.mark.asyncio
+async def test_compaction_target_counts_summary_anchor_and_retained_history():
+    class SmallSummaryClient(FakeLLMClient):
+        async def chat_anthropic(self, **kwargs):
+            self.calls.append(kwargs)
+            return {
+                "content": [{"type": "text", "text": "<memory>verified summary</memory>"}],
+                "model": "m",
+                "usage": {"input_tokens": 1, "output_tokens": 1},
+                "stop_reason": "end_turn",
+            }
+
+    compressor = ContextCompressor(SmallSummaryClient())
+    history = _long_history(result_chars=1200, turns=8)
+    anchor = compressor._extract_user_anchor(history)
+    result = await compressor.compress(
+        history,
+        force=True,
+        force_reason="budget_regression",
+        history_target_tokens=2000,
+    )
+
+    assert result[0]["type"] == "compact_memory"
+    assert compressor._count_message_tokens(result) <= 2000
+    assert compressor._count_message_tokens(anchor) > 0
+
+
+def test_history_target_tokens_uses_seventy_five_percent():
+    from types import SimpleNamespace
+    from app.agent.context.context_builder import SimplifiedContextBuilder
+
+    builder = object.__new__(SimplifiedContextBuilder)
+    builder.max_context_tokens = 200_000
+    builder.compression_threshold = 0.8
+
+    assert builder._history_target_tokens(fixed_tokens=20_000) == 105_000
+
+
+@pytest.mark.asyncio
+async def test_compaction_rebudgets_oldest_retained_round_when_summary_exceeds_reserve(monkeypatch):
+    import app.agent.memory.context_compressor as compressor_module
+
+    monkeypatch.setattr(
+        compressor_module.token_budget_manager,
+        "count_tokens",
+        lambda text: max(1, len(text)),
+    )
+
+    class LargeSummaryClient(FakeLLMClient):
+        async def chat_anthropic(self, **kwargs):
+            self.calls.append(kwargs)
+            size = 5000 if len(self.calls) == 1 else 5100
+            return {
+                "content": [{"type": "text", "text": "<memory>" + "S" * size + "</memory>"}],
+                "model": "m",
+                "usage": {"input_tokens": 1, "output_tokens": 1},
+                "stop_reason": "end_turn",
+            }
+
+    client = LargeSummaryClient()
+    compressor = ContextCompressor(client)
+    messages = [{"role": "user", "content": "原始任务"}]
+    for index in range(1, 7):
+        messages.extend([
+            {"role": "assistant", "content": f"answer-{index} " + "A" * 1000},
+            {"role": "user", "content": f"question-{index} " + "B" * 1000},
+        ])
+
+    target = 11000
+    result = await compressor.compress(
+        messages,
+        force=True,
+        force_reason="budget_rebudget",
+        history_target_tokens=target,
+    )
+
+    assert result[0]["type"] == "compact_memory"
+    assert len(client.calls) == 2
+    first_markers = set(re.findall(r"(?:answer|question)-\d+", client.calls[0]["messages"][0]["content"]))
+    second_markers = set(re.findall(r"(?:answer|question)-\d+", client.calls[1]["messages"][0]["content"]))
+    assert second_markers - first_markers
+    assert "Previously compressed memory to preserve and refine" in client.calls[1]["messages"][0]["content"]
+    assert compressor._count_message_tokens(result) <= target
+    assert result[0]["metadata"]["compacted_group_count"] >= 5

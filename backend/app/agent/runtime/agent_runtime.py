@@ -438,8 +438,16 @@ class AgentRuntime:
                             deferred_event = await self._close_steering_event(state)
                             if deferred_event:
                                 yield deferred_event
-                            async for event in self.finalizer.no_progress(state):
+                            # 统一收尾：先停用工具让模型基于已有结果总结，
+                            # 总结失败/为空才退回 finalizer 的最后兜底文案。
+                            async for event in self._finalize_with_tool_less_summary(
+                                state,
+                                reason="连续多轮没有产生新的进展（重复调用、空结果或无有效输出）",
+                            ):
                                 yield event
+                            if not state.task_completed:
+                                async for event in self.finalizer.no_progress(state):
+                                    yield event
                             return
                     else:
                         no_progress_count = 0
@@ -559,8 +567,23 @@ class AgentRuntime:
                     async for event in self.finalizer.fatal_error(state, error):
                         yield event
                 else:
-                    async for event in self.finalizer.timeout(state, reason=state.budget_termination):
+                    # 步数/时间预算耗尽同样先停用工具 + 强制模型文本收尾，
+                    # 只有收尾回合失败或为空才退回 finalizer 的最后兜底文案。
+                    if state.budget_termination == "stalled_no_progress":
+                        summary_reason = "时间预算已用尽且连续空转"
+                    elif state.budget_termination:
+                        summary_reason = "时间预算已用尽"
+                    else:
+                        summary_reason = "已达到本轮允许的最大步骤数"
+                    async for event in self._finalize_with_tool_less_summary(
+                        state, reason=summary_reason
+                    ):
                         yield event
+                    if not state.task_completed:
+                        async for event in self.finalizer.timeout(
+                            state, reason=state.budget_termination
+                        ):
+                            yield event
 
         except Exception as exc:
             if isinstance(exc, AgentRunCancelled):
@@ -618,7 +641,14 @@ class AgentRuntime:
         # 用户回合首次迭代前公告可用技能目录（只追加，不占系统提示词与工具 schema）。
         async for event in self._announce_skill_catalog(state):
             yield event
-        context_result, conversation_history = await self._build_context(state)
+        prepared_tool_schemas, stubbed_names = self._prepare_planner_tool_schemas(
+            state,
+            self.memory.session.get_messages_for_llm(),
+        )
+        context_result, conversation_history = await self._build_context(
+            state,
+            tool_schemas=prepared_tool_schemas,
+        )
         attachments = self._effective_attachments(state)
         self._record_visual_context(state, attachments)
         if supports_native_multimodal(state.mode) and attachments:
@@ -637,7 +667,13 @@ class AgentRuntime:
         self._raise_if_cancelled()
         planner_result = None
         streaming_tool_executor = None
-        async for event in self._run_planner_stream(state, context_result, conversation_history):
+        async for event in self._run_planner_stream(
+            state,
+            context_result,
+            conversation_history,
+            tool_schemas=prepared_tool_schemas,
+            stubbed_names=stubbed_names,
+        ):
             self._raise_if_cancelled()
             if event.get("type") == "_planner_done":
                 planner_result = event["planner_result"]
@@ -1479,16 +1515,39 @@ class AgentRuntime:
             })
         return refs
 
-    async def _build_context(self, state: RunState) -> tuple[Dict[str, Any], List[Dict[str, Any]]]:
+    def _estimate_planner_tool_schema_tokens(
+        self,
+        tool_schemas: Optional[List[Dict[str, Any]]],
+    ) -> int:
+        """用硬预算校验同一估算器计量 tool schema，避免压缩触发漏算工具开销。"""
+        if not tool_schemas:
+            return 0
+        from app.utils.token_budget import estimate_final_request_input_tokens
+
+        return int(estimate_final_request_input_tokens(
+            messages=[],
+            tools=tool_schemas,
+            provider=getattr(self.config, "llm_provider", None),
+            model=getattr(self.config, "llm_model", None),
+            system="",
+        ))
+
+    async def _build_context(
+        self,
+        state: RunState,
+        *,
+        tool_schemas: Optional[List[Dict[str, Any]]] = None,
+    ) -> tuple[Dict[str, Any], List[Dict[str, Any]]]:
         latest_observation = ""
         if state.last_observation:
             latest_observation = self._format_observation(state.last_observation)
 
-        # 按本轮实际模型刷新构建器预算（未配置模型沿用全局 200K 默认）。
+        # 按本轮实际模型刷新构建器预算（未配置模型沿用全局默认）。
         self.context_builder.apply_model_budget(
             getattr(self.config, "llm_provider", None),
             getattr(self.config, "llm_model", None),
         )
+        tool_schema_tokens = self._estimate_planner_tool_schema_tokens(tool_schemas)
         conversation_history = self.memory.session.get_messages_for_llm()
         context_result = await self.context_builder.build_for_thought_action(
             query=state.user_query,
@@ -1497,6 +1556,7 @@ class AgentRuntime:
             conversation_history=conversation_history,
             mode=state.mode,
             is_interruption=self.config.is_interruption if state.iteration == 1 else False,
+            tool_schema_tokens=tool_schema_tokens,
         )
         workflow_definition = get_mode_workflow(state.mode)
         if workflow_definition:
@@ -1518,14 +1578,13 @@ class AgentRuntime:
         conversation_history = self.transcript_repairer.repair(conversation_history)
         return context_result, conversation_history
 
-    async def _run_planner_stream(
+    def _prepare_planner_tool_schemas(
         self,
         state: RunState,
-        context_result: Dict[str, Any],
-        conversation_history: List[Dict[str, Any]],
-    ) -> AsyncGenerator[Dict[str, Any], None]:
+        conversation_history: Optional[List[Dict[str, Any]]] = None,
+    ) -> tuple[List[Dict[str, Any]], set[str]]:
+        """组装本轮实际发送给模型的 tool schemas，并应用 deferred 存根。"""
         from app.agent.tool_adapter import get_tool_schemas
-        from ..core.streaming_tool_executor import StreamingToolExecutor
 
         # 按模式过滤工具 schema（节省 token）
         allowed_tool_names = self._allowed_tool_names_for_state(state)
@@ -1571,14 +1630,7 @@ class AgentRuntime:
                 original_tool_count=original_count,
                 filtered_tool_count=len(tool_schemas),
             )
-        if "todo_write" in executor_registry and any(
-            schema.get("name") == "todo_write" for schema in tool_schemas
-        ):
-            reminder = await self._maybe_todo_reminder(state, conversation_history)
-            if reminder:
-                conversation_history = [*conversation_history, {"role": "user", "content": reminder}]
-                yield {"type": "todo_reminder", "data": {"content": reminder}}
-        stubbed_names = set()
+        stubbed_names: set[str] = set()
         if state.deferred_tool_names:
             from app.agent.tool_adapter import (
                 apply_deferred_tool_stubs,
@@ -1588,7 +1640,7 @@ class AgentRuntime:
             # 发现状态 = 会话历史派生（调用即升级跨轮次持久，ZCode 派生思想）
             # ∪ 本运行内增量（本轮刚调用、尚未写回历史的工具）。
             discovered_names = (
-                collect_called_deferred_tools(conversation_history, state.deferred_tool_names)
+                collect_called_deferred_tools(conversation_history or [], state.deferred_tool_names)
                 | state.discovered_tools
             )
             full_schemas = tool_schemas
@@ -1609,17 +1661,51 @@ class AgentRuntime:
                     discovered_count=len(state.discovered_tools & set(state.deferred_tool_names)),
                     saved_chars_est=stub_saved_chars,
                 )
+        return tool_schemas, stubbed_names
+
+    async def _run_planner_stream(
+        self,
+        state: RunState,
+        context_result: Dict[str, Any],
+        conversation_history: List[Dict[str, Any]],
+        *,
+        tool_schemas: Optional[List[Dict[str, Any]]] = None,
+        stubbed_names: Optional[set[str]] = None,
+    ) -> AsyncGenerator[Dict[str, Any], None]:
+        from ..core.streaming_tool_executor import StreamingToolExecutor
+
+        if tool_schemas is None:
+            tool_schemas, stubbed_names = AgentRuntime._prepare_planner_tool_schemas(
+                self,
+                state,
+                conversation_history,
+            )
+        else:
+            stubbed_names = set(stubbed_names or ())
+        executor_registry = getattr(self.executor, "tool_registry", None) or {}
+        if "todo_write" in executor_registry and any(
+            schema.get("name") == "todo_write" for schema in tool_schemas
+        ):
+            reminder = await self._maybe_todo_reminder(state, conversation_history)
+            if reminder:
+                conversation_history = [*conversation_history, {"role": "user", "content": reminder}]
+                yield {"type": "todo_reminder", "data": {"content": reminder}}
         tool_schema_chars = len(json.dumps(tool_schemas, ensure_ascii=False, default=str))
-        tool_schema_tokens_est = int(tool_schema_chars / 1.5)
         context_tokens = context_result.get("tokens", {})
+        context_tool_tokens = context_tokens.get("tools")
+        tool_schema_tokens_est = (
+            int(context_tool_tokens)
+            if isinstance(context_tool_tokens, (int, float))
+            else int(tool_schema_chars / 1.5)
+        )
         state.context_estimate_tokens = (
-            int(context_tokens.get("total") or 0) + int(tool_schema_tokens_est)
+            int(context_tokens.get("total") or 0) + tool_schema_tokens_est
         )
         state.context_breakdown = {
             "system_prompt": int(context_tokens.get("system") or 0),
             "messages": int(context_tokens.get("user") or 0)
             + int(context_tokens.get("history") or 0),
-            "tools": int(tool_schema_tokens_est),
+            "tools": tool_schema_tokens_est,
         }
         logger.info(
             "planner_context_with_tools",
@@ -2657,6 +2743,104 @@ class AgentRuntime:
             completion_action=completion_action,
             structured_result=structured_result,
         ):
+            yield event
+
+    async def _finalize_with_tool_less_summary(
+        self,
+        state: RunState,
+        *,
+        reason: str,
+    ) -> AsyncGenerator[Dict[str, Any], None]:
+        """停用工具并强制模型基于已有上下文给出文本收尾。
+
+        无进展熔断与步数/时间预算耗尽统一走这里：正常情况由模型输出最终
+        答复（经 finalizer.complete 落库并置 task_completed=True）；模型调用
+        失败或返回空文本时不写任何内容，由调用方回退到 finalizer 最后兜底。
+        """
+        if state.task_completed:
+            return
+        self._raise_if_cancelled()
+        try:
+            context_result, conversation_history = await self._build_context(state)
+            base_user = context_result.get("user_conversation") or state.user_query
+            instruction = (
+                f"\n\n【系统收尾指令】本轮已停止继续调用工具（原因：{reason}）。"
+                "本轮不再提供任何工具。请只基于以上已获得的对话与工具结果，"
+                "直接用文本给出最终答复，并覆盖：\n"
+                "1) 已经确认的事实与数据（数据覆盖时间、实体/站点状态、关键数值）；\n"
+                "2) 仍缺失或无法获得的信息，以及原因；\n"
+                "3) 给用户的下一步建议或需要补充的条件。\n"
+                "不要再次请求工具，也不要重复已经做过的查询。"
+            )
+            user_content = None
+            attachments = self._effective_attachments(state)
+            if supports_native_multimodal(state.mode) and attachments:
+                from .multimodal import build_anthropic_user_content
+
+                user_content = build_anthropic_user_content(
+                    f"{base_user}{instruction}", attachments
+                )
+            async with capture_context_step(
+                state.session_id,
+                state.run_id,
+                state.mode,
+                state.iteration,
+                phase="tool_less_summary",
+                cancellation_error=AgentRunCancelled,
+            ) as step:
+                step.record("tool_less_summary", reason=reason, tool_count=0)
+                raw_result = await self.planner.think_and_action(
+                    query=state.user_query,
+                    system_prompt=context_result.get("system_prompt_blocks")
+                    or context_result["system_prompt"],
+                    user_conversation=f"{base_user}{instruction}",
+                    tools=[],
+                    iteration=state.iteration,
+                    mode=state.mode,
+                    conversation_history=conversation_history,
+                    user_content=user_content,
+                    attachments=attachments,
+                    llm_provider=self.config.llm_provider,
+                    llm_model=self.config.llm_model,
+                    auto_profile=self.config.auto_profile,
+                )
+            self._raise_if_cancelled()
+        except AgentRunCancelled:
+            raise
+        except Exception as exc:
+            logger.warning(
+                "tool_less_summary_failed",
+                session_id=state.session_id,
+                iteration=state.iteration,
+                error_type=type(exc).__name__,
+                error=str(exc),
+            )
+            return
+
+        action = dict((raw_result or {}).get("action") or {})
+        answer = str(action.get("answer") or "").strip()
+        if action.get("type") != "PLAIN_TEXT_REPLY" or not answer:
+            # 模型无视工具停用、仍返回工具意图时，退回它的思考文本作为答复。
+            answer = str((raw_result or {}).get("thought") or "").strip()
+        if not answer:
+            logger.info(
+                "tool_less_summary_empty",
+                session_id=state.session_id,
+                iteration=state.iteration,
+            )
+            return
+
+        logger.info(
+            "tool_less_summary_completed",
+            session_id=state.session_id,
+            iteration=state.iteration,
+            answer_chars=len(answer),
+        )
+        planner_result = PlannerResult(
+            thought=(raw_result or {}).get("thought"),
+            action={**action, "type": "PLAIN_TEXT_REPLY", "answer": answer},
+        )
+        async for event in self._complete_response(state, planner_result, answer):
             yield event
 
     @staticmethod
