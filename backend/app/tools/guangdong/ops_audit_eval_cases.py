@@ -15,6 +15,9 @@ RANGE_STAGE = "rf_weekly_range"
 FINAL_STAGE = "final_issue_list"
 # 确定性规则阶段：工单 × 规则 × 表单 × 字段，覆盖周检量程之外的全部确定性规则。
 RULE_STAGE = "rule_deterministic"
+# 图片识别阶段：工单 × 规则 × 附件。识别结果经读数比对与附件语义复核后给出判定。
+VISUAL_STAGE = "attachment_visual"
+VISUAL_SCOPE = "attachment"
 RANGE_RULE = "RF_RANGE_OUT_OF_SPEC"
 LABEL_STATES = {"issue", "no_issue", "unknown"}
 VALID_CAUSES = {
@@ -96,7 +99,7 @@ def make_case(stage: str, code: str, scope: str, **identity: Any) -> dict:
             "label": {"label": "unknown", "source": "unlabeled"}}
 
 
-_EVIDENCE_KEYS = ("order_code", "scope", "table", "row_index", "field", "issue_id", "rule_id")
+_EVIDENCE_KEYS = ("order_code", "scope", "stage", "table", "row_index", "field", "issue_id", "rule_id", "attachment")
 
 
 def case_evidence(case: dict) -> dict:

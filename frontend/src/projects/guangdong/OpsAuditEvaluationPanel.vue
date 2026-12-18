@@ -145,7 +145,16 @@
 
               <p v-if="caseError" class="alert" role="alert">{{ caseError }}</p>
               <div v-if="caseLoading" class="empty-hint">正在读取判定依据…</div>
-              <OpsAuditEvidence v-else-if="caseEvidence" :evidence="caseEvidence" />
+              <OpsAuditEvidence v-else-if="caseEvidence" :evidence="caseEvidence" :reveal="evidenceRevealed" />
+
+              <div v-if="isVisualItem" class="group-hint">
+                抽检模式：先按照片与规则问题判定，提交后才显示自动审核结论与预标。
+                <span v-if="prelabel" class="muted">
+                  预标：{{ labelText(prelabel.prelabel && prelabel.prelabel.label) }}
+                  <template v-if="prelabel.prelabel && prelabel.prelabel.reason">（{{ prelabel.prelabel.reason }}）</template>
+                  · <strong>{{ prelabel.agree === null ? '无可比结论' : (prelabel.agree ? '与你的判定一致' : '与你的判定不一致') }}</strong>
+                </span>
+              </div>
 
               <form class="verdict-form" @submit.prevent="submit">
                 <fieldset>
@@ -272,6 +281,75 @@
           </button>
           <span class="muted">评分在后台 worker 执行；需已标注样本才会产生指标。</span>
         </div>
+
+        <!-- 图片识别阶段：抽样、封存、预标与回放都提交后台作业；真实调用量受限额约束。 -->
+        <h3 class="section-title">图片识别评测</h3>
+        <p class="muted">
+          先封存抽样工单的现场照片，再跑回放；回放失败或超出调用限额时整次作废，不留部分结果。
+          <span v-if="visualInfo">当前清单基于回放 {{ shortId(visualInfo.run_id) }}。</span>
+        </p>
+        <div class="score-actions">
+          <label class="field">
+            <span>抽样单数</span>
+            <input v-model.number="visualForm.sampleSize" type="number" min="1" max="2000" class="select" />
+          </label>
+          <label class="field">
+            <span>稀有表单保底</span>
+            <input v-model.number="visualForm.rareFloor" type="number" min="1" max="50" class="select" />
+          </label>
+          <button type="button" class="link" :disabled="visualSubmitting" @click="doSample">分层抽样</button>
+          <button type="button" class="link" :disabled="visualSubmitting" @click="doSeal">封存照片</button>
+          <button type="button" class="link" :disabled="visualSubmitting" @click="doPrelabel">盲评预标</button>
+        </div>
+        <div class="score-actions">
+          <label class="field">
+            <span>识别重复遍数</span>
+            <input v-model.number="visualForm.repeat" type="number" min="1" max="3" class="select" />
+          </label>
+          <label class="field">
+            <span>调用上限</span>
+            <input v-model.number="visualForm.maxVisionCalls" type="number" min="1" max="20000" class="select" />
+          </label>
+          <button type="button" class="primary" :disabled="visualSubmitting" @click="doVisualRun('baseline')">跑基线回放</button>
+          <button type="button" class="link" :disabled="visualSubmitting" @click="doVisualRun('candidate')">跑候选回放</button>
+          <span v-if="visualMessage" class="muted">{{ visualMessage }}</span>
+        </div>
+
+        <template v-if="visualResult">
+          <div class="stat-row">
+            <div class="stat"><span class="stat-value">{{ visualResult.usage ? visualResult.usage.model_calls : '—' }}</span><span class="stat-label">识别调用</span></div>
+            <div class="stat"><span class="stat-value">{{ percent(visualResult.stability && visualResult.stability.identical_rate) }}</span><span class="stat-label">重复一致率</span></div>
+            <div class="stat"><span class="stat-value">{{ visualResult.usage && visualResult.usage.judge ? visualResult.usage.judge.calls : '—' }}</span><span class="stat-label">复核调用</span></div>
+            <div class="stat warn"><span class="stat-value">{{ visualNotPassedCount }}</span><span class="stat-label">未达标规则</span></div>
+          </div>
+          <p class="muted">
+            预检 {{ (visualResult.preflight || {}).status || '—' }} · 封存 {{ visualResult.sealed_image_count ?? '—' }} 张 ·
+            未封存 {{ visualResult.unsealed_image_count ?? '—' }} 张
+            <span v-if="visualResult.rescored_from"> · 按人工标签重评自 {{ shortId(visualResult.rescored_from) }}</span>
+          </p>
+          <table class="table">
+            <thead><tr><th>规则</th><th class="num">案例</th><th class="num">命中(复核确认)</th><th class="num">未命中</th>
+                       <th class="num">待人工</th><th class="num">不适用/失败</th><th class="num">人工已判</th><th class="num">查准</th>
+                       <th class="num">不确定率</th><th>达标</th></tr></thead>
+            <tbody>
+              <tr v-for="(row, rule) in visualResult.funnel" :key="rule">
+                <td class="mono">{{ rule }}</td>
+                <td class="num">{{ row.cases }}</td>
+                <td class="num">{{ row.confirmed_by_review }}</td>
+                <td class="num">{{ row.no_hit }}</td>
+                <td class="num">{{ row.pending_review + row.manual_review }}</td>
+                <td class="num">{{ row.not_applicable + row.image_unavailable + row.recognition_failed + row.task_error + row.rule_disabled }}</td>
+                <td class="num">{{ gateOf(rule).human_labeled ?? 0 }}</td>
+                <td class="num">{{ ratio(gateOf(rule).precision) }}</td>
+                <td class="num">{{ percent(gateOf(rule).uncertain_rate) }}</td>
+                <td>
+                  <span v-if="gateOf(rule).passed" class="tag ok">达标</span>
+                  <span v-else class="tag warn">{{ gateReasons(rule) }}</span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </template>
         <table class="table">
           <thead><tr><th>作业</th><th>状态</th><th class="num">进度</th><th>提交时间</th><th>运行结果</th></tr></thead>
           <tbody>
@@ -284,6 +362,8 @@
                 <button v-if="run.run_id" type="button" class="link" @click="openResult(run.run_id)">查看指标</button>
                 <span v-else-if="run.error" class="muted">{{ run.error }}</span>
                 <span v-else class="muted">执行中</span>
+                <button v-if="run.run_id && run.stage === 'attachment_visual'" type="button" class="link"
+                        @click="rescoreVisual(run.run_id)">按人工标签重评</button>
               </td>
             </tr>
           </tbody>
@@ -385,8 +465,9 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import OpsAuditEvidence from './OpsAuditEvidence.vue'
 import {
   freezeDataset, getCase, getComparison, getDiagnostics, getProgress, getRunResult,
-  getWorklist, listAuditTasks, listComparisons, listDatasets, listExecutions, listRuns,
-  submitLabels, submitScore
+  getSealedImage, getVisualCase, getVisualPlan, getVisualPrelabel, getVisualResult, getWorklist,
+  listAuditTasks, listComparisons, listDatasets, listExecutions, listRuns,
+  sampleDataset, submitLabels, submitPrelabel, submitScore, submitSeal, submitVisualRun
 } from './opsAuditEvaluation.js'
 
 const props = defineProps({
@@ -409,8 +490,14 @@ const KIND_LABELS = [
   { id: 'other_cleared', label: '其他清除' },
   { id: 'deterministic_final', label: '确定性问题' },
   { id: 'zero_yield_sample', label: '零产出抽样' },
-  { id: 'negative_control', label: '对照样本' }
+  { id: 'negative_control', label: '对照样本' },
+  { id: 'visual_hit_pending', label: '图片命中待判' },
+  { id: 'visual_cleared_sample', label: '图片复核撤销' },
+  { id: 'visual_manual_review', label: '图片转人工' },
+  { id: 'visual_miss_sample', label: '图片未命中抽样' }
 ]
+// 图片识别的四类清单：抽检先判定后揭晓，证据走图片接口。
+const VISUAL_KINDS = new Set(['visual_hit_pending', 'visual_cleared_sample', 'visual_manual_review', 'visual_miss_sample'])
 const LABEL_OPTIONS = [
   { value: 'issue', label: '问题' },
   { value: 'no_issue', label: '非问题' },
@@ -457,6 +544,14 @@ const scoring = ref(false)
 const runs = ref([])
 const runResult = ref(null)
 const comparisons = ref([])
+// 图片识别阶段：抽样、封存、预标与回放作业；抽检先判定后揭晓。
+const visualInfo = ref(null)
+const visualForm = ref({ sampleSize: 100, rareFloor: 3, repeat: 1, maxVisionCalls: 1000 })
+const visualSubmitting = ref(false)
+const visualMessage = ref('')
+const visualResult = ref(null)
+const prelabel = ref(null)
+const imageUrls = ref({})
 // 共享差异报告：变化筛选与逐例证据回查（与工单原流程并存，不外推整单结论）。
 const sharedReport = ref(null)
 const sharedFilter = ref('all')
@@ -502,6 +597,13 @@ const selected = computed(() => datasets.value.find(row => row.dataset_id === se
 const activeItemData = computed(() => worklist.value.find(row => itemKey(row) === activeItemKey.value) || null)
 const members = computed(() => activeItemData.value?.case_ids || [])
 const activeCaseId = computed(() => members.value[activeIndex.value] || '')
+const isVisualItem = computed(() => VISUAL_KINDS.has(activeItemData.value?.kind))
+// 抽检模式：图片案例有明确人工判定后才揭晓自动审核结论与预标（判定来源须是人工反馈）。
+const currentLabel = computed(() => caseEvidence.value?.label || null)
+const evidenceRevealed = computed(() => !isVisualItem.value || Boolean(
+  currentLabel.value && currentLabel.value.source === 'human_feedback'
+  && ['issue', 'no_issue'].includes(currentLabel.value.label)
+))
 
 const verdict = ref({ label: 'issue', note: '' })
 
@@ -607,6 +709,8 @@ async function loadWorklist(offset = 0) {
     worklist.value = page.items
     worklistPaging.value = { offset, limit: 20, total: page.total, next: page.next_offset }
     progress.value = page.progress
+    // 图片识别的四类清单来自最近一次回放；没有回放时服务端不返回 visual。
+    visualInfo.value = page.visual || null
   } catch (exc) {
     fail(exc)
   }
@@ -708,6 +812,10 @@ function resetDetail() {
   groupMode.value = false
   submitMessage.value = ''
   runResult.value = null
+  visualResult.value = null
+  visualMessage.value = ''
+  prelabel.value = null
+  imageUrls.value = {}
 }
 
 async function openItem(item) {
@@ -727,15 +835,47 @@ async function stepItem(step) {
 async function loadCase() {
   caseEvidence.value = null
   caseError.value = ''
+  prelabel.value = null
+  imageUrls.value = {}
   if (!selectedDatasetId.value || !activeCaseId.value) return
   caseLoading.value = true
   try {
-    caseEvidence.value = await getCase(selectedDatasetId.value, activeCaseId.value)
+    const evidence = isVisualItem.value
+      ? await getVisualCase(selectedDatasetId.value, activeCaseId.value)
+      : await getCase(selectedDatasetId.value, activeCaseId.value)
+    caseEvidence.value = evidence
+    if (isVisualItem.value) await loadPhotos(evidence)
     verdict.value = { label: 'issue', note: '' }
+    // 已有人工判定的案例直接揭晓预标：重看同一条时不必再判一遍才能看到对比。
+    if (evidenceRevealed.value) await loadPrelabel()
   } catch (exc) {
     caseError.value = exc.message || String(exc)
   } finally {
     caseLoading.value = false
+  }
+}
+
+// 照片只按封存的内容哈希取：页面上不出现附件原始地址。
+async function loadPhotos(evidence) {
+  const urls = {}
+  for (const photo of evidence.images || []) {
+    try {
+      urls[photo.sha256] = (await getSealedImage(photo.sha256)).data_url
+    } catch {
+      urls[photo.sha256] = ''
+    }
+  }
+  imageUrls.value = urls
+  caseEvidence.value = { ...evidence, image_urls: urls }
+}
+
+async function loadPrelabel() {
+  if (!isVisualItem.value || !activeCaseId.value) return
+  try {
+    prelabel.value = await getVisualPrelabel(selectedDatasetId.value, activeCaseId.value)
+  } catch {
+    // 没有预标或尚未判定：页面只少了揭晓区块，不影响判定。
+    prelabel.value = null
   }
 }
 
@@ -791,8 +931,108 @@ async function startScoring() {
   }
 }
 
+// ---- 图片识别阶段 ----
+
+function gateOf(rule) {
+  return (visualResult.value?.gates?.by_rule || {})[rule] || {}
+}
+
+// 没过门槛的规则数：页面上"要不要继续迭代"的第一个数字。
+const visualNotPassedCount = computed(() =>
+  Object.keys(visualResult.value?.gates?.not_passed || {}).length)
+
+const GATE_LABELS = {
+  human_checks: '人工抽检不足',
+  prelabel_agreement: '预标一致率未达',
+  precision: '查准率未达',
+  uncertain_rate: '不确定率过高',
+  call_success_rate: '调用成功率不足'
+}
+
+function gateReasons(rule) {
+  const reasons = gateOf(rule).not_passed || (visualResult.value?.gates?.not_passed || {})[rule] || []
+  if (!reasons.length) return '未达标'
+  return reasons.map(name => GATE_LABELS[name] || name).join('、')
+}
+
+// 作业提交后由 worker 执行：这里只提交并提示，进度看「评分结果」页的作业列表。
+async function runVisualJob(label, submit) {
+  if (!selectedDatasetId.value) return
+  visualSubmitting.value = true
+  visualMessage.value = ''
+  error.value = ''
+  try {
+    const job = await submit(selectedDatasetId.value)
+    visualMessage.value = `${label}已提交（作业 ${String(job.job_id || '').slice(0, 8)}），进度见下方作业列表。`
+    await loadRuns()
+  } catch (exc) {
+    error.value = exc.message || String(exc)
+  } finally {
+    visualSubmitting.value = false
+  }
+}
+
+async function doSample() {
+  visualSubmitting.value = true
+  visualMessage.value = ''
+  error.value = ''
+  try {
+    const plan = await getVisualPlan(selectedDatasetId.value)
+    const result = await sampleDataset(selectedDatasetId.value, {
+      sample_size: visualForm.value.sampleSize,
+      rare_floor: visualForm.value.rareFloor
+    })
+    visualMessage.value = `抽样完成：候选 ${plan.candidate_orders} 单，抽中 ${result.order_codes.length} 单，`
+      + `图片案例 ${result.visual_case_count} 条（已生成新数据集版本）。`
+    datasets.value = (await listDatasets()).datasets
+    selectedDatasetId.value = result.dataset_id
+    await loadDataset()
+  } catch (exc) {
+    error.value = exc.message || String(exc)
+  } finally {
+    visualSubmitting.value = false
+  }
+}
+
+const doSeal = () => runVisualJob('封存照片', datasetId => submitSeal(datasetId, {}))
+const doPrelabel = () => runVisualJob('盲评预标', datasetId =>
+  submitPrelabel(datasetId, { max_vision_calls: visualForm.value.maxVisionCalls }))
+
+async function doVisualRun(variant) {
+  await runVisualJob(variant === 'baseline' ? '基线回放' : '候选回放', datasetId => submitVisualRun(datasetId, {
+    variant,
+    repeat: visualForm.value.repeat,
+    max_vision_calls: visualForm.value.maxVisionCalls
+  }))
+}
+
+async function rescoreVisual(runId) {
+  if (!selectedDatasetId.value) return
+  visualSubmitting.value = true
+  visualMessage.value = ''
+  error.value = ''
+  try {
+    const job = await submitScore(selectedDatasetId.value, { stage: 'attachment_visual', run_id: runId })
+    visualMessage.value = `重评已提交（作业 ${String(job.job_id || '').slice(0, 8)}）。`
+    await loadRuns()
+  } catch (exc) {
+    error.value = exc.message || String(exc)
+  } finally {
+    visualSubmitting.value = false
+  }
+}
+
+async function loadVisualResult(runId) {
+  try {
+    visualResult.value = await getVisualResult(runId)
+  } catch (exc) {
+    fail(exc)
+  }
+}
+
 async function openResult(runId) {
   try {
+    visualResult.value = null
     const detail = await getRunResult(runId)
     // 逐项评分里带有规则与归因，用它算出页面需要的两个维度。
     const byRule = {}
@@ -811,6 +1051,8 @@ async function openResult(runId) {
       by_rule: decorate(byRule),
       by_cause: decorate(byCause)
     }
+    // 图片识别阶段的指标在专属区块里（漏斗、用量、逐条规则门槛），不是按规则/归因的混淆矩阵。
+    if (detail.manifest && detail.manifest.output_stage === 'attachment_visual') await loadVisualResult(runId)
   } catch (exc) {
     fail(exc)
   }

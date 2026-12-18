@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 from types import SimpleNamespace
 from typing import Any, Literal
 
@@ -23,6 +24,7 @@ from app.api.scheduled_task_routes import _can_view_task
 from app.auth.dependencies import require_admin_user
 from app.auth.models import CurrentUser
 from app.scheduled_tasks.service import get_scheduled_task_service
+from app.services.ops_audit import vision_store
 from app.tools.guangdong import ops_audit_evaluation as evaluation
 from app.tools.guangdong import ops_audit_eval_labeling as labeling
 from app.tools.guangdong.ops_audit_eval_diagnostics import (
@@ -53,7 +55,35 @@ class LabelRequest(BaseModel):
 
 
 class ScoreRequest(BaseModel):
-    stage: Literal["final_issue_list", "rf_weekly_range"] | None = None
+    stage: Literal["final_issue_list", "rf_weekly_range", "attachment_visual"] | None = None
+    run_id: str | None = None
+
+
+class SampleRequest(BaseModel):
+    sample_size: int = Field(default=100, ge=1, le=2000)
+    rare_floor: int = Field(default=3, ge=1, le=50)
+    seed: int | None = None
+
+
+class VisualChange(BaseModel):
+    path: list[str | int] = Field(..., min_length=1)
+    value: Any = None
+
+
+class VisualRunRequest(BaseModel):
+    variant: Literal["baseline", "candidate"]
+    visual_changes: list[VisualChange] | None = None
+    repeat: int = Field(default=1, ge=1, le=3)
+    max_vision_calls: int = Field(default=1000, ge=1, le=20000)
+
+
+class SealRequest(BaseModel):
+    reseal: bool = False
+
+
+class PrelabelRequest(BaseModel):
+    rule_ids: list[str] | None = None
+    max_vision_calls: int = Field(default=1000, ge=1, le=20000)
 
 
 def _internal(exc: Exception) -> HTTPException:
@@ -223,10 +253,104 @@ async def submit_labels(dataset_id: str, body: LabelRequest, user: CurrentUser =
 
 @router.post("/datasets/{dataset_id}/score")
 async def submit_score(dataset_id: str, body: ScoreRequest, user: CurrentUser = Depends(require_admin_user)) -> dict:
-    """历史清单评分：直接沿用工具的历史阶段评分。"""
+    """历史清单评分：直接沿用工具的历史阶段评分。
+
+    图片识别阶段按当前人工标签重评已有回放：零模型调用，必须指明那次回放的 run_id。
+    """
+    if body.stage == "attachment_visual":
+        if not body.run_id:
+            raise HTTPException(status_code=400, detail="图片识别阶段重评须提供回放的 run_id")
+        return await _run(user, "score", dataset_id=dataset_id, stage="attachment_visual", run_id=body.run_id)
     if body.stage and body.stage != "final_issue_list":
         raise HTTPException(status_code=400, detail="该接口只提交历史最终清单评分，量程实验请用 run")
     return await _run(user, "score", dataset_id=dataset_id)
+
+
+# ---- 图片识别阶段 ----
+
+
+@router.get("/datasets/{dataset_id}/visual-plan")
+async def get_visual_plan(dataset_id: str, user: CurrentUser = Depends(require_admin_user)) -> dict:
+    """抽样前的分布：各候选表单层有多少工单。只枚举任务，不封存、不调模型。"""
+    return await _run(user, "visual_plan", dataset_id=dataset_id)
+
+
+@router.post("/datasets/{dataset_id}/sample")
+async def sample_dataset(dataset_id: str, body: SampleRequest, user: CurrentUser = Depends(require_admin_user)) -> dict:
+    """分层抽样：生成一个新数据集版本（抽中工单的既有案例 + 这些工单的图片识别案例）。"""
+    return await _run(user, "sample", dataset_id=dataset_id, sample_size=body.sample_size,
+                      rare_floor=body.rare_floor, seed=body.seed)
+
+
+@router.post("/datasets/{dataset_id}/seal")
+async def submit_seal(dataset_id: str, body: SealRequest, user: CurrentUser = Depends(require_admin_user)) -> dict:
+    """封存候选照片（异步作业）：只取图落盘，不调模型；完成后给出调用量上界。"""
+    return await _run(user, "seal", dataset_id=dataset_id, reseal=body.reseal)
+
+
+@router.post("/datasets/{dataset_id}/prelabel")
+async def submit_prelabel(dataset_id: str, body: PrelabelRequest,
+                          user: CurrentUser = Depends(require_admin_user)) -> dict:
+    """盲评预标（异步作业）：模型只看照片、规则问题与表单值。"""
+    return await _run(user, "prelabel", dataset_id=dataset_id, rule_ids=body.rule_ids,
+                      max_vision_calls=body.max_vision_calls)
+
+
+@router.post("/datasets/{dataset_id}/visual-runs")
+async def submit_visual_run(dataset_id: str, body: VisualRunRequest,
+                            user: CurrentUser = Depends(require_admin_user)) -> dict:
+    """图片识别回放（异步作业）：封存图片上识别 → 判定 → 附件语义复核。"""
+    args: dict[str, Any] = {"stage": "attachment_visual", "variant": body.variant,
+                            "repeat": body.repeat, "max_vision_calls": body.max_vision_calls}
+    if body.visual_changes is not None:
+        args["visual_changes"] = [change.model_dump() for change in body.visual_changes]
+    return await _run(user, "run", dataset_id=dataset_id, **args)
+
+
+@router.get("/datasets/{dataset_id}/visual-cases/{case_id}")
+async def get_visual_case(dataset_id: str, case_id: str, user: CurrentUser = Depends(require_admin_user)) -> dict:
+    """抽检页的单例证据：照片、规则问题、表单值与当前标签（不含识别、命中与复核结论）。"""
+    return await _run(user, "case_evidence", dataset_id=dataset_id, case_id=case_id)
+
+
+@router.get("/datasets/{dataset_id}/visual-cases/{case_id}/prelabel")
+async def reveal_prelabel(dataset_id: str, case_id: str, user: CurrentUser = Depends(require_admin_user)) -> dict:
+    """先判定、后揭晓：案例提交明确判定后才返回预标结论与是否一致。"""
+    return await _run(user, "reveal", dataset_id=dataset_id, case_id=case_id)
+
+
+@router.get("/images/{sha256}")
+async def get_sealed_image(sha256: str, user: CurrentUser = Depends(require_admin_user)) -> dict:
+    """封存的现场照片：只按内容哈希取图，且该哈希必须出现在当前用户名下的封存记录里。
+
+    返回 JSON 的 data URL：页面上图片与 PDF 附件共用一条内联通路，不必为 MIME 类型另开分支。
+    """
+    def read() -> dict:
+        store = _store(user)
+        allowed = set()
+        for artifact_id in store.list_ids("visual_seal"):
+            record = store.get("visual_seal", artifact_id)
+            allowed.update(image.get("sha256") for image in (record.get("images") or {}).values())
+        if sha256 not in allowed:
+            # 与"不存在"同一响应：不暴露他人数据集里的图片是否封存过。
+            raise HTTPException(status_code=404, detail="image_not_found")
+        loaded = vision_store.load_image(sha256)
+        if loaded is None:
+            raise HTTPException(status_code=404, detail="image_not_found")
+        data, media_type = loaded
+        return {"sha256": sha256, "media_type": media_type,
+                "data_url": f"data:{media_type};base64,{base64.b64encode(data).decode('ascii')}"}
+
+    return await asyncio.to_thread(read)
+
+
+@router.get("/runs/{run_id}/visual")
+async def get_visual_result(run_id: str, rule_id: str | None = None, reason: str | None = None,
+                            order_code: str | None = None, labeled: bool = False, offset: int = 0, limit: int = 30,
+                            user: CurrentUser = Depends(require_admin_user)) -> dict:
+    """图片识别回放的结论数据：漏斗、用量、重复一致性、逐条规则门槛与逐例明细。"""
+    return await _run(user, "result", run_id=run_id, field="visual_details", rule_id=rule_id, reason=reason,
+                      order_code=order_code, labeled=labeled, offset=offset, limit=limit)
 
 
 @router.get("/datasets/{dataset_id}/runs")
@@ -251,6 +375,8 @@ async def list_runs(dataset_id: str, user: CurrentUser = Depends(require_admin_u
             rows.append({"job_id": job.job_id, "status": job.status, "progress": job.progress,
                          "dataset_id": request.get("dataset_id"), "created_at": job.created_at,
                          "updated_at": job.updated_at, "error": job.error,
+                         "mode": request.get("mode"), "stage": (job.result or {}).get("stage"),
+                         "rescored_from": (job.result or {}).get("rescored_from"),
                          "run_id": (job.result or {}).get("run_id")})
         return {"dataset_id": dataset_id, "dataset_key": family, "runs": rows}
 

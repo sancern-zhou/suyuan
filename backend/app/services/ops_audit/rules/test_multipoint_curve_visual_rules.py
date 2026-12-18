@@ -363,6 +363,8 @@ def test_audit_dataset_schedules_multipoint_review_only_when_visual_enabled(monk
             },
         },
     )
+    # 规则层已替换识别调用；引擎的链路预检针对真实模型，这里同样替换为通过。
+    monkeypatch.setattr(audit_engine, "preflight_vision_target", lambda **kwargs: {"status": "ok"})
 
     enabled = audit_engine.audit_dataset(
         _dataset_with_curve(),
@@ -379,6 +381,10 @@ def test_audit_dataset_schedules_multipoint_review_only_when_visual_enabled(monk
     disabled_rules = {issue["rule_id"] for issue in disabled["records"][0]["issues"]}
     assert rules.RULE_ID in enabled_rules
     assert rules.RULE_ID not in disabled_rules
+    assert enabled["audit_info"]["visual_stats"]["status"] == "completed"
+    assert enabled["records"][0]["visual_review_status"] == "executed"
+    assert disabled["audit_info"]["visual_stats"] == {}
+    assert disabled["audit_info"]["vision_target"] == {}
 
 
 def test_multipoint_review_rule_is_enabled_cataloged_and_not_hard_error():

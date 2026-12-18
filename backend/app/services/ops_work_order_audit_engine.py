@@ -15,13 +15,14 @@ import os
 import re
 import sys
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, asdict
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 import pyodbc
 
@@ -68,7 +69,19 @@ from app.services.ops_audit.rules.multipoint_curve_visual_rules import (  # noqa
     build_multipoint_curve_visual_tasks,
     run_multipoint_curve_visual_task,
 )
-from app.services.ops_audit.semantic.ocr_adapter import flow_visual_provider_summary  # noqa: E402
+from app.services.ops_audit.semantic.ocr_adapter import (  # noqa: E402
+    enter_vision_context,
+    flow_visual_provider_summary,
+    preflight_vision_target,
+    vision_context,
+    vision_run_scope,
+    vision_target_summary,
+)
+from app.services.ops_audit.visual_config import (  # noqa: E402
+    current_visual_overrides,
+    use_visual_overrides,
+    visual_profile,
+)
 from app.services.ops_audit.rules.o3_transfer_quality_rules import check_o3_transfer_quality_values  # noqa: E402
 from app.services.ops_audit.sup_station_geo import fill_missing_station_coordinates  # noqa: E402
 from app.services.ops_audit.rules.o3_value_pass_xls_rules import (  # noqa: E402
@@ -1339,9 +1352,17 @@ def dedupe_issues(issues: list[Issue]) -> list[Issue]:
 def _run_flow_visual_tasks(
     tasks: list[dict[str, Any]],
     record_issues_by_code: dict[str, list[Issue]],
-) -> None:
+) -> dict[str, Any]:
+    """Run the visual tasks and return the run's visual statistics for ``audit_info``.
+
+    One preflight call comes first: when the chain cannot read images every task
+    is skipped and the result says why. A batch of per-task failures used to be
+    indistinguishable from "no findings" (20261117 run, 40 orders, zero hits,
+    nothing to trace).
+    """
+
     total = len(tasks)
-    concurrency = max(1, int(os.getenv("OPS_AUDIT_FLOW_VISUAL_CONCURRENCY", "8") or "8"))
+    concurrency = max(1, int(visual_profile()["concurrency"]))
     selected_rule_ids = {str(task.get("visual_rule_id") or "").strip() for task in tasks}
     if selected_rule_ids - {""}:
         concurrency = 1
@@ -1357,82 +1378,141 @@ def _run_flow_visual_tasks(
         json.dumps(provider_limits, ensure_ascii=False),
     )
     if not tasks:
-        return
+        return {"status": "no_tasks", "task_count": 0}
 
-    started_at = time.monotonic()
-    completed = 0
-    issue_count = 0
-    progress_every = max(1, int(os.getenv("OPS_AUDIT_FLOW_VISUAL_PROGRESS_EVERY", "10") or "10"))
-    with ThreadPoolExecutor(max_workers=concurrency) as executor:
-        future_to_task = {executor.submit(_run_one_flow_visual_task, task): task for task in tasks}
-        for future in as_completed(future_to_task):
-            task = future_to_task[future]
-            code = str(task.get("working_order_code") or "")
-            completed += 1
-            try:
-                issues = future.result()
-            except Exception as exc:
-                logger.exception(
-                    "ops_audit_flow_visual_task_failed working_order_code=%s filename=%s",
-                    code,
-                    (task.get("item") or {}).get("filename"),
-                )
-                issues = [
-                    Issue(
-                        "ATTACHMENT_FLOW_VISUAL_ERROR",
-                        "附件读数一致性",
-                        "低",
-                        "attachment.vision.error",
-                        f"流量照片视觉识别失败：{exc}",
-                        json.dumps(
-                            {
-                                "working_order_code": code,
-                                "filename": (task.get("item") or {}).get("filename"),
-                                "source": (task.get("item") or {}).get("source_path"),
-                                "error": str(exc),
-                            },
-                            ensure_ascii=False,
-                            default=str,
-                        ),
-                        "稍后重试视觉识别，或人工核对该附件。",
+    with vision_run_scope() as stats:
+        preflight = preflight_vision_target()
+        stats.preflight = preflight
+        if preflight.get("status") == "failed":
+            for task in tasks:
+                task["visual_skipped_reason"] = str(preflight.get("failure_type") or "preflight_failed")
+            skipped_orders = {
+                str(task.get("working_order_code") or "") for task in tasks
+            } - {""}
+            logger.warning(
+                "ops_audit_flow_visual_skipped task_count=%s order_count=%s failure_type=%s error=%s",
+                total,
+                len(skipped_orders),
+                preflight.get("failure_type"),
+                preflight.get("error"),
+            )
+            return {
+                **stats.snapshot(),
+                "status": "skipped",
+                "skip_reason": str(preflight.get("failure_type") or "preflight_failed"),
+                "skip_error": str(preflight.get("error") or ""),
+                "task_count": total,
+                "skipped_order_count": len(skipped_orders),
+                "skipped_order_codes": sorted(skipped_orders)[:20],
+            }
+
+        for task in tasks:
+            # 评测回放会给任务自带一份统计或封存映射，这里只补当前线程里还没带的设置。
+            captured = _capture_vision_context()
+            for key, value in captured.items():
+                if task.get(key) is None and value is not None:
+                    task[key] = value
+        started_at = time.monotonic()
+        completed = 0
+        issue_count = 0
+        progress_every = max(1, int(os.getenv("OPS_AUDIT_FLOW_VISUAL_PROGRESS_EVERY", "10") or "10"))
+        with ThreadPoolExecutor(max_workers=concurrency) as executor:
+            future_to_task = {executor.submit(_run_one_flow_visual_task, task): task for task in tasks}
+            for future in as_completed(future_to_task):
+                task = future_to_task[future]
+                code = str(task.get("working_order_code") or "")
+                completed += 1
+                try:
+                    issues = future.result()
+                except Exception as exc:
+                    logger.exception(
+                        "ops_audit_flow_visual_task_failed working_order_code=%s filename=%s",
+                        code,
+                        (task.get("item") or {}).get("filename"),
                     )
-                ]
-            if issues:
-                record_issues_by_code.setdefault(code, []).extend(issues)
-                issue_count += len(issues)
-            if completed == total or completed % progress_every == 0:
-                logger.info(
-                    "ops_audit_flow_visual_progress completed=%s total=%s issue_count=%s elapsed_seconds=%s",
-                    completed,
-                    total,
-                    issue_count,
-                    round(time.monotonic() - started_at, 2),
-                )
+                    issues = [
+                        Issue(
+                            "ATTACHMENT_FLOW_VISUAL_ERROR",
+                            "附件读数一致性",
+                            "低",
+                            "attachment.vision.error",
+                            f"流量照片视觉识别失败：{exc}",
+                            json.dumps(
+                                {
+                                    "working_order_code": code,
+                                    "filename": (task.get("item") or {}).get("filename"),
+                                    "source": (task.get("item") or {}).get("source_path"),
+                                    "error": str(exc),
+                                },
+                                ensure_ascii=False,
+                                default=str,
+                            ),
+                            "稍后重试视觉识别，或人工核对该附件。",
+                        )
+                    ]
+                if issues:
+                    record_issues_by_code.setdefault(code, []).extend(issues)
+                    issue_count += len(issues)
+                if completed == total or completed % progress_every == 0:
+                    logger.info(
+                        "ops_audit_flow_visual_progress completed=%s total=%s issue_count=%s elapsed_seconds=%s",
+                        completed,
+                        total,
+                        issue_count,
+                        round(time.monotonic() - started_at, 2),
+                    )
+    return {**stats.snapshot(), "status": "completed", "task_count": total, "issue_count": issue_count}
+
+
+def _capture_vision_context() -> dict[str, Any]:
+    """把提交线程里与视觉相关的上下文变量显式带走。
+
+    线程池工作线程不继承提交线程的上下文（Python 3.11）：评测回放的注入点、
+    封存图片映射、调用限额与候选参数覆盖如果不显式传递，在线程里读不到——
+    注入被绕过会照常调真实模型，候选实验则在规则里静默不生效。
+    """
+
+    return {**vision_context(), "visual_overrides": current_visual_overrides()}
+
+
+@contextmanager
+def _vision_task_context(task: dict[str, Any]) -> Iterator[None]:
+    with ExitStack() as stack:
+        stack.enter_context(enter_vision_context(task))
+        overrides = task.get("visual_overrides")
+        if overrides is not None:
+            stack.enter_context(use_visual_overrides(**overrides))
+        yield
 
 
 def _run_one_flow_visual_task(task: dict[str, Any]) -> list[Issue]:
+    with _vision_task_context(task):
+        return _execute_flow_visual_task(task)
+
+
+def _execute_flow_visual_task(task: dict[str, Any]) -> list[Issue]:
     issues: list[Issue] = []
     target = task.get("llm_target") or {}
     if target.get("provider") and target.get("model"):
         from app.services.llm_service import llm_service
 
         with llm_service.use_provider_model(target["provider"], target["model"]):
-            if task.get("task_type") == "multipoint_curve_visual":
-                run_multipoint_curve_visual_task(task, issues)
-            elif task.get("task_type") == "sup_watermark":
-                run_sup_watermark_task(task, issues)
-            else:
-                run_flow_visual_task(task, issues)
-    elif task.get("task_type") == "multipoint_curve_visual":
+            _dispatch_flow_visual_task(task, issues)
+    else:
+        _dispatch_flow_visual_task(task, issues)
+    selected_rule_id = str(task.get("visual_rule_id") or "").strip()
+    if selected_rule_id:
+        issues = [issue for issue in issues if issue.rule_id == selected_rule_id]
+    return issues
+
+
+def _dispatch_flow_visual_task(task: dict[str, Any], issues: list[Issue]) -> None:
+    if task.get("task_type") == "multipoint_curve_visual":
         run_multipoint_curve_visual_task(task, issues)
     elif task.get("task_type") == "sup_watermark":
         run_sup_watermark_task(task, issues)
     else:
         run_flow_visual_task(task, issues)
-    selected_rule_id = str(task.get("visual_rule_id") or "").strip()
-    if selected_rule_id:
-        issues = [issue for issue in issues if issue.rule_id == selected_rule_id]
-    return issues
 
 
 def _select_visual_tasks(tasks: list[dict[str, Any]], visual_rule_id: str | None) -> list[dict[str, Any]]:
@@ -1524,7 +1604,9 @@ def audit_dataset(
     enable_non_visual: bool = True,
     visual_evidence_dir: Path | None = None,
     visual_rule_id: str | None = None,
+    visual_plan_only: bool = False,
 ) -> dict[str, Any]:
+    """visual_plan_only：只构建视觉任务、不识别（评测用生产口径枚举案例，不调模型）。"""
     visual_evidence_dir = (visual_evidence_dir or (OUTPUT_DIR / "visual_evidence" / "multipoint_curves")).resolve()
     details_by_code = defaultdict(list)
     for detail in dataset.get("details", []):
@@ -1794,6 +1876,7 @@ def audit_dataset(
             }
         )
 
+    visual_stats: dict[str, Any] = {}
     if enable_visual:
         sup_watermark_cap = _sup_watermark_run_cap()
         if sup_watermark_cap is not None:
@@ -1806,7 +1889,27 @@ def audit_dataset(
                     continue
                 extra.append(task)
             flow_visual_tasks = extra + kept
-        _run_flow_visual_tasks(flow_visual_tasks, record_issues_by_code)
+        if visual_plan_only:
+            # 评测枚举：任务与生产完全同口径（同样的筛选、上限与排序），只是不识别。
+            visual_stats = {"status": "planned", "task_count": len(flow_visual_tasks)}
+        else:
+            visual_stats = _run_flow_visual_tasks(flow_visual_tasks, record_issues_by_code)
+        # 逐单留痕：哪些单做了图片审核、哪些单因预检失败没做，避免"无命中"与"未审核"混淆。
+        visual_task_codes: dict[str, int] = {}
+        visual_skipped_codes: set[str] = set()
+        for task in flow_visual_tasks:
+            code = str(task.get("working_order_code") or "")
+            visual_task_codes[code] = visual_task_codes.get(code, 0) + 1
+            if task.get("visual_skipped_reason"):
+                visual_skipped_codes.add(code)
+        for record in records:
+            code = str(record.get("working_order_code") or "")
+            record["visual_task_count"] = visual_task_codes.get(code, 0)
+            record["visual_review_status"] = (
+                "skipped"
+                if code in visual_skipped_codes
+                else ("executed" if code in visual_task_codes else "no_tasks")
+            )
     for record in records:
         code = str(record.get("working_order_code") or "")
         issues = [issue for issue in dedupe_issues(record_issues_by_code.get(code, [])) if not is_excluded_rule(issue.rule_id)]
@@ -1878,6 +1981,9 @@ def audit_dataset(
             "enable_visual": enable_visual,
             "visual_rule_id": visual_rule_id,
             "enable_non_visual": enable_non_visual,
+            # 视觉运行的调用统计与预检结果；视觉关闭时为空，指标层按 0 聚合。
+            "visual_stats": visual_stats,
+            "vision_target": vision_target_summary() if enable_visual else {},
         },
         "summary": {
             "excluded_void_order_count": len(void_current_codes),
@@ -1900,6 +2006,8 @@ def audit_dataset(
         },
         "rule_patterns": rule_patterns,
         "records": records,
+        # 仅 visual_plan_only：枚举出的视觉任务本身（评测据此生成案例）。
+        **({"visual_tasks": flow_visual_tasks} if visual_plan_only and enable_visual else {}),
     }
 
 

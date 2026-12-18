@@ -633,18 +633,20 @@ def test_obsolete_batch_ozone_report_script_is_removed():
     assert not (REPO_ROOT / "backend/scripts/batch_ozone_report_processor.py").exists()
 
 
-def test_ocr_adapter_keeps_mimo_on_openai_protocol(tmp_path, monkeypatch):
+def test_ocr_adapter_hands_the_mimo_target_to_llm_service(tmp_path, monkeypatch):
+    from app.services.ops_audit import vision_store
     from app.services.ops_audit.semantic import ocr_adapter
 
+    monkeypatch.setattr(vision_store, "get_data_registry", lambda: tmp_path)
     image_path = tmp_path / "sample.png"
     image_path.write_bytes(b"fake-image-bytes")
     captured = {}
 
-    def fake_openai_call(**kwargs):
-        captured.update(kwargs)
-        return "Mimo结果", {"choices": [{"message": {"content": "Mimo结果"}}]}
+    def fake_chat(messages, *, provider, model, timeout):
+        captured.update(provider=provider, model=model, messages=messages)
+        return {"content": [{"type": "text", "text": "Mimo结果"}], "model": model, "stop_reason": "end_turn"}
 
-    monkeypatch.setattr(ocr_adapter, "_call_openai_vision_sync", fake_openai_call)
+    monkeypatch.setattr(ocr_adapter, "_chat_with_image", fake_chat)
 
     result = ocr_adapter._call_vision_model(
         str(image_path),
@@ -653,6 +655,7 @@ def test_ocr_adapter_keeps_mimo_on_openai_protocol(tmp_path, monkeypatch):
             "model": "mimo-v2.5",
             "base_url": "https://mimo.example/v1",
             "api_key": "mimo-key",
+            "api_mode": "chat_completions",
         },
         mode="flow_visual",
         prompt="识别图片",
@@ -661,7 +664,10 @@ def test_ocr_adapter_keeps_mimo_on_openai_protocol(tmp_path, monkeypatch):
 
     assert result["status"] == "success"
     assert result["text"] == "Mimo结果"
-    assert captured["base_url"] == "https://mimo.example/v1"
+    # OpenAI 协议的通道同样经对话模型服务发出：适配器只交出选定的通道，协议转换在服务内按候选完成。
+    assert (captured["provider"], captured["model"]) == ("mimo", "mimo-v2.5")
+    assert captured["messages"][0]["content"][0]["type"] == "image"
+    assert captured["messages"][0]["content"][1] == {"type": "text", "text": "识别图片"}
 
 
 @pytest.mark.parametrize("tier", ["flash", "pro"])
@@ -752,7 +758,10 @@ def test_bailian_multimodal_uses_native_anthropic_image_blocks(monkeypatch):
         "type": "image",
         "source": {"type": "base64", "media_type": "image/png", "data": "YWJj"},
     }
-    assert captured["request"]["thinking"] == {"type": "disabled"}
+    # SDK 0.39 的 messages.create 没有 thinking 形参：顶层传入会抛 TypeError。
+    # 思考开关必须走 extra_body，否则思考型模型把输出预算耗在思考块上。
+    assert "thinking" not in captured["request"]
+    assert captured["request"]["extra_body"] == {"thinking": {"type": "disabled"}}
 
 
 def test_bailian_multimodal_normalizes_jpg_and_bmp_media_types():

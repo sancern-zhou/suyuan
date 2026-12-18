@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from app.services.ops_audit import feedback_ledger
+from app.services.ops_audit.config import rules_for_review_stage
 from app.services.ops_audit.field_labels import remark_field_display_name
 from app.services.ops_audit.final_issue_list import ensure_issue_ids
 from app.services.ops_audit.issue_linking import is_abnormal_fact_rule, parse_issue_evidence
@@ -25,6 +26,10 @@ REVIEWED_ISSUES_FILENAME = "latest_finished_work_orders_reviewed_issue_list.json
 REVIEW_INPUT_FILENAME = "latest_finished_work_orders_review_input.json"
 ALLOWED_DECISIONS = {"retain", "exclude", "manual_review"}
 HUMAN_FEEDBACK_DECISIONS = {"include", "exclude", "pending"}
+# 图片识别待核验项的处理方式：阻断报告（默认，与其他待核验项一致）或单列不阻断。
+VISUAL_PENDING_BLOCK = "block"
+VISUAL_PENDING_SEPARATE = "separate"
+VISUAL_PENDING_POLICIES = (VISUAL_PENDING_BLOCK, VISUAL_PENDING_SEPARATE)
 
 
 def issue_list_sha256(issue_list: dict[str, Any]) -> str:
@@ -37,6 +42,7 @@ def build_report_input(
     *,
     source_path: Path | None = None,
     coverage: dict[str, Any] | None = None,
+    visual_pending_policy: str = VISUAL_PENDING_BLOCK,
 ) -> dict[str, Any]:
     """Build the report projection without a second LLM decision pass.
 
@@ -44,12 +50,34 @@ def build_report_input(
     （coverage.status == "incomplete"）时强制 report_ready=False——
     查询失败不得被解释成"无表单/无异常"，不完整批次不得发布完整结论。
     运维单位解析缺口（unit_resolution_gap）随报告输入透出，由审核综述如实表达。
+
+    visual_pending_policy：图片识别产生的待核验项（识别结论不确定、水印/曲线
+    人工复核）如何处理。``block``（默认）与其他待核验项一样阻断 report_ready；
+    ``separate`` 把它们单列为 visual_pending_items / visual_pending_reviews，
+    不阻断正式问题清单的发布。只按规则的复核阶段识别，不改变问题清单本身。
     """
 
+    if visual_pending_policy not in VISUAL_PENDING_POLICIES:
+        raise ValueError(f"unknown visual_pending_policy: {visual_pending_policy}")
     ensure_issue_ids(final_issue_list)
     source_items = final_issue_list.get("items", [])
     reportable, pending = _partition_report_items(source_items)
-    pending_semantic_reviews = final_issue_list.get("pending_semantic_reviews", [])
+    pending_semantic_reviews = list(final_issue_list.get("pending_semantic_reviews", []))
+    visual_rule_ids = rules_for_review_stage("flow_visual") | rules_for_review_stage(
+        "manual_visual_review"
+    )
+    visual_pending_items = [item for item in pending if _is_visual_item(item, visual_rule_ids)]
+    visual_pending_reviews = [
+        review
+        for review in pending_semantic_reviews
+        if any(str(rule_id) in visual_rule_ids for rule_id in review.get("semantic_focus") or [])
+    ]
+    separate_visual = visual_pending_policy == VISUAL_PENDING_SEPARATE
+    if separate_visual:
+        pending = [item for item in pending if item not in visual_pending_items]
+        pending_semantic_reviews = [
+            review for review in pending_semantic_reviews if review not in visual_pending_reviews
+        ]
     semantic_excluded = final_issue_list.get("semantic_excluded_items", [])
     report_items = _group_report_items(reportable)
     affected_orders = {
@@ -65,6 +93,7 @@ def build_report_input(
     }
     if source_path is not None:
         source["path"] = str(source_path.resolve())
+    visual_pending_count = len(visual_pending_items) + len(visual_pending_reviews)
     return {
         "schema_version": "ops_audit_report_input.v3",
         "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -87,18 +116,25 @@ def build_report_input(
         },
         "pending_review_items": [_review_item(item) for item in pending],
         "pending_semantic_reviews": pending_semantic_reviews,
+        # separate 模式下图片待核验项在此单列：不属于正式报告问题，也不进人工反馈面板。
+        "visual_pending_policy": visual_pending_policy,
+        "visual_pending_items": [_review_item(item) for item in visual_pending_items] if separate_visual else [],
+        "visual_pending_reviews": visual_pending_reviews if separate_visual else [],
         "semantic_excluded_items": semantic_excluded,
         "report_contract": {
             "one_item_per_report_row": True,
             "components_are_evidence_not_additional_rows": True,
             "report_issue_count_unit": "grouped_abnormality",
             "pending_items_are_not_reportable": True,
+            "visual_pending_items_are_not_reportable": True,
         },
         "summary": {
             "source_issue_count": len(source_items),
             "reportable_issue_count": len(reportable),
             "pending_review_count": len(pending),
             "pending_semantic_review_count": len(pending_semantic_reviews),
+            "visual_pending_count": visual_pending_count,
+            "visual_pending_separated": separate_visual,
             "semantic_excluded_count": len(semantic_excluded),
             "affected_order_count": len(affected_orders),
             "report_issue_count": len(report_items),
@@ -110,13 +146,24 @@ def build_report_input(
     }
 
 
+def _is_visual_item(item: dict[str, Any], visual_rule_ids: set[str]) -> bool:
+    return str(item.get("review_stage") or "") == "manual_visual_review" or str(
+        item.get("rule_id") or ""
+    ) in visual_rule_ids
+
+
 def persist_report_input(
     final_issue_list: dict[str, Any],
     path: Path,
     *,
     source_path: Path | None = None,
+    visual_pending_policy: str = VISUAL_PENDING_BLOCK,
 ) -> dict[str, Any]:
-    report_input = build_report_input(final_issue_list, source_path=source_path)
+    report_input = build_report_input(
+        final_issue_list,
+        source_path=source_path,
+        visual_pending_policy=visual_pending_policy,
+    )
     _atomic_write_json(path, report_input)
     return report_input
 

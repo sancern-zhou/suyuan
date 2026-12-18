@@ -472,6 +472,15 @@ class AgentRuntime:
                     if recovery_event is not None:
                         yield recovery_event
                         continue
+                    # 首轮规划失败时立刻落一条本轮用户消息再重试：查询原本只随
+                    # 第 1 轮 user_conversation 注入、不写历史（成功路径在首个
+                    # 工具交换前由 _ensure_user_message_written 补写）。不补写
+                    # 的话重试轮请求只剩历史，尾部是上一轮 assistant 消息——
+                    # go 网关按 assistant prefill 拒绝（400 code 10013，
+                    # 2026-12-18 广东助手委派汇报连续熔断实测），且模型完全
+                    # 看不到本轮任务。
+                    if state.iteration == 1:
+                        self._ensure_user_message_written(state)
                     if self._iteration_error_is_transient(exc):
                         last_transient_error = exc
                     yield self._iteration_error_event(state, exc)

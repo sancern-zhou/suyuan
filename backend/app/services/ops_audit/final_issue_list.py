@@ -15,6 +15,7 @@ from app.services.ops_audit.issue_linking import (
     issue_link_metadata,
 )
 from app.services.ops_audit.rf_form_names import rf_form_display_name, sup_form_display_name
+from app.services.ops_audit.visual_config import visual_profile
 
 EXCLUDED_RULE_IDS = rules_for_review_stage("excluded")
 SEMANTIC_REMARK_RULE_IDS = rules_for_review_stage("semantic_remark")
@@ -57,14 +58,30 @@ def build_final_issue_list(
     """Build the structured issue list that reports should consume."""
 
     items: list[dict[str, Any]] = []
+    # 证据强度不够、没有进入问题清单的视觉命中。它们不是问题也不是排除项，
+    # 但必须留痕：此前在清单、排除记录、待人工复核三处都查无此项。
+    gated: list[dict[str, Any]] = []
     seen: set[tuple[str, str, str, str]] = set()
+    gated_seen: set[tuple[str, str, str, str]] = set()
     record_context_by_code = {
         str(record.get("working_order_code")): record
         for record in audit.get("records", [])
         if record.get("working_order_code")
     }
+    reviewed_hit_keys = {
+        _visual_hit_key(result.get("source_issue"))
+        for result in (semantic_review_results or {}).get("results", [])
+        if isinstance(result.get("source_issue"), dict)
+    }
     for record in audit.get("records", []):
         for issue in record.get("scoring_issues", []):
+            gate_reason = _gated_visual_reason(issue)
+            if gate_reason:
+                # 已有复核结论的命中以复核结论为准（撤销进排除项、不确定转人工），
+                # 只给没有任何下游结论的命中登记"证据不足未晋升"。
+                if _visual_hit_key(issue) not in reviewed_hit_keys:
+                    _append_gated_visual_item(gated, gated_seen, issue, gate_reason, record)
+                continue
             if _should_exclude_issue(issue):
                 continue
             stage = review_stage_for_rule(issue.get("rule_id"))
@@ -83,6 +100,12 @@ def build_final_issue_list(
             if rule_id in EXCLUDED_RULE_IDS:
                 continue
             context = record_context_by_code.get(str(result.get("working_order_code") or ""))
+            # 复核确认了命中，但识别证据本身不够强：登记为未晋升而不是凭复核结论放行。
+            source_issue = result.get("source_issue")
+            gate_reason = _gated_visual_reason(source_issue) if isinstance(source_issue, dict) else None
+            if gate_reason:
+                _append_gated_visual_item(gated, gated_seen, source_issue, gate_reason, context, result)
+                continue
             item = _semantic_item(result, rule_id, context)
             if item is None:
                 continue
@@ -97,6 +120,7 @@ def build_final_issue_list(
     )
     _assign_issue_ids(items)
     _assign_issue_ids(semantic_excluded_items)
+    _assign_issue_ids(gated)
     return {
         "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         "purpose": "final_issue_list_for_reporting",
@@ -110,6 +134,8 @@ def build_final_issue_list(
         "items": items,
         "semantic_excluded_count": len(semantic_excluded_items),
         "semantic_excluded_items": semantic_excluded_items,
+        "visual_gated_count": len(gated),
+        "visual_gated_items": gated,
         "pending_semantic_reviews": [
             {
                 key: result.get(key)
@@ -231,56 +257,6 @@ def _semantic_stage_cleared_items(
     return excluded
 
 
-def _semantic_stage_cleared_items(
-    results: dict[str, Any],
-    record_context_by_code: dict[str, dict[str, Any]],
-) -> list[dict[str, Any]]:
-    """把语义复核阶段（semantic_remark）的 cleared 结论登记为排除项。
-
-    旧口径下这些结论不落盘：候选既不进清单也不进 semantic_excluded_items，
-    漏斗上表现为"候选 305、清单 0、排除 0"的静默消失（20261207 批次实证）。
-    异常事实链（RF_ABNORMAL_VALUE_NO_REMARK 来源）由 _apply_semantic_fact_reviews
-    处理，此处跳过以免重复登记。
-    """
-
-    excluded: list[dict[str, Any]] = []
-    seen: set[tuple[str, str, str, str]] = set()
-    for result in (results or {}).get("results", []):
-        if result.get("can_promote_to_final_issue") or result.get("judgment") != "cleared":
-            continue
-        source_rule = str((result.get("source_issue") or {}).get("rule_id") or "")
-        rule_ids = [str(item) for item in (result.get("supported_rule_ids") or [])]
-        if not rule_ids and source_rule:
-            rule_ids = [source_rule]
-        if not rule_ids:
-            rule_ids = [str(item) for item in (result.get("semantic_focus") or [])]
-        context = record_context_by_code.get(str(result.get("working_order_code") or ""))
-        for rule_id in rule_ids:
-            if rule_id == ABNORMAL_WITHOUT_EXPLANATION_RULE_ID or rule_id in EXCLUDED_RULE_IDS:
-                continue
-            if rule_id not in SEMANTIC_REMARK_RULE_IDS:
-                continue
-            item = _semantic_item(result, rule_id, context)
-            if item is None:
-                continue
-            key = _item_key(item)
-            if key in seen:
-                continue
-            seen.add(key)
-            excluded.append(
-                {
-                    **item,
-                    "semantic_exclusion": {
-                        "assessment": "cleared",
-                        "reason": result.get("conclusion"),
-                        "review_item_id": result.get("review_item_id"),
-                        "confidence": result.get("confidence"),
-                    },
-                }
-            )
-    return excluded
-
-
 def _should_exclude_issue(issue: dict[str, Any]) -> bool:
     rule_id = str(issue.get("rule_id") or "")
     if rule_id in EXCLUDED_RULE_IDS:
@@ -344,9 +320,25 @@ def _issue_item(record: dict[str, Any], issue: dict[str, Any], stage: str) -> di
         "form_concentrations",
         "concentration_unit",
         "evidence_images",
+        "vision_image_sha256",
+        "vision_failure_type",
     ):
         if key in evidence_data:
             item[key] = evidence_data[key]
+    # 读数/水印类规则的证据用 filename / source 记附件：统一提升到条目层，
+    # 报告、人工核验与评测不必解析原始 evidence 才知道是哪张图。
+    for target, source_keys in (
+        ("attachment_filename", ("attachment_filename", "filename")),
+        ("attachment_original_path", ("attachment_original_path", "source")),
+    ):
+        if item.get(target) not in (None, ""):
+            continue
+        found = next(
+            (evidence_data.get(key) for key in source_keys if evidence_data.get(key) not in (None, "")),
+            None,
+        )
+        if found is not None:
+            item[target] = found
     _attach_range_decision_evidence(item, evidence_data)
     _attach_evidence_remarks(item, evidence_data)
     if _orphan_semantic_review(issue):
@@ -729,21 +721,113 @@ def _is_flow_visual_rule(rule_id: str) -> bool:
     return rule_id in rules_for_review_stage("flow_visual")
 
 
+# 读数比对规则的强证据是逐项比对明细（字段、图片值、表单值、单位）；水印/日期规则
+# 没有比对明细，强证据是水印读数的置信度。此前两类规则共用"必须有比对明细"的
+# 门槛，水印/日期规则命中后在清单、排除记录、待人工复核三处都查无此项。
+FLOW_VISUAL_WATERMARK_RULE_IDS = frozenset({
+    "ATTACHMENT_FLOW_PHOTO_WATERMARK_TIME_MISMATCH",
+    "ATTACHMENT_TW_CLEANING_PHOTO_TIME_OUTSIDE_MAINTENANCE",
+    "ATTACHMENT_HY_STATION_PHOTO_DATE_OUTSIDE_MAINTENANCE",
+})
+
+
 def _flow_visual_issue_can_promote(issue: dict[str, Any]) -> bool:
+    return _flow_visual_evidence_gap(issue) is None
+
+
+def _flow_visual_evidence_gap(issue: dict[str, Any]) -> str | None:
+    """视觉命中的证据是否够进入问题清单；不够时返回具体缺口，够时返回 None。
+
+    阈值取当前上下文生效的视觉参数（评测候选可覆盖），缺口原因写进清单的
+    visual_gated_items，命中不会无痕消失。
+    """
+
     evidence = _parse_evidence(issue.get("evidence"))
+    profile = visual_profile()
+    if str(issue.get("rule_id") or "") in FLOW_VISUAL_WATERMARK_RULE_IDS:
+        watermark_confidence = _float_or_none(evidence.get("watermark_confidence"))
+        watermark_min = _float_or_none(profile.get("watermark_confidence_min"))
+        if watermark_confidence is None or watermark_min is None or watermark_confidence < watermark_min:
+            return "watermark_confidence_below_min"
+        return None
     confidence = _float_or_none(evidence.get("vision_confidence"))
-    threshold = 0.85
-    if confidence is None or confidence < threshold:
-        return False
+    threshold = _float_or_none(profile.get("promotion_confidence_min"))
+    if confidence is None:
+        return "vision_confidence_missing"
+    if threshold is None or confidence < threshold:
+        return "vision_confidence_below_min"
     comparisons = evidence.get("comparisons")
     if not isinstance(comparisons, list):
-        return False
+        return "comparisons_missing"
     mismatches = [
         item for item in comparisons if isinstance(item, dict) and item.get("status") == "mismatch"
     ]
     if not mismatches:
-        return False
-    return all(_flow_visual_mismatch_has_strong_evidence(item) for item in mismatches)
+        return "mismatch_detail_missing"
+    if not all(_flow_visual_mismatch_has_strong_evidence(item) for item in mismatches):
+        return "weak_mismatch_evidence"
+    return None
+
+
+def _gated_visual_reason(issue: dict[str, Any] | None) -> str | None:
+    if not isinstance(issue, dict):
+        return None
+    if not _is_flow_visual_rule(str(issue.get("rule_id") or "")):
+        return None
+    return _flow_visual_evidence_gap(issue)
+
+
+def _visual_hit_key(issue: dict[str, Any]) -> tuple[str, str, str, str]:
+    """一条视觉命中的身份：工单 + 规则 + 字段 + 附件，用于对照复核结论。"""
+
+    evidence = _parse_evidence(issue.get("evidence")) if issue else {}
+    return (
+        str(evidence.get("working_order_code") or issue.get("working_order_code") or ""),
+        str(issue.get("rule_id") or ""),
+        str(issue.get("field") or ""),
+        str(evidence.get("filename") or evidence.get("attachment_filename") or evidence.get("source") or ""),
+    )
+
+
+def _append_gated_visual_item(
+    gated: list[dict[str, Any]],
+    gated_seen: set[tuple[str, ...]],
+    issue: dict[str, Any],
+    reason: str,
+    context: dict[str, Any] | None,
+    review: dict[str, Any] | None = None,
+) -> None:
+    if not context:
+        return
+    item = _gated_visual_item(issue, reason, context, review)
+    key = _item_key(item)
+    if key in gated_seen:
+        return
+    gated_seen.add(key)
+    gated.append(item)
+
+
+def _gated_visual_item(
+    issue: dict[str, Any],
+    reason: str,
+    context: dict[str, Any],
+    review: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """登记一条证据不足、未进入问题清单的视觉命中。"""
+
+    item = _issue_item(context, issue, "flow_visual")
+    item["visual_gate"] = {
+        "promoted": False,
+        "reason": reason,
+        "watermark_confidence_min": visual_profile().get("watermark_confidence_min"),
+        "promotion_confidence_min": visual_profile().get("promotion_confidence_min"),
+    }
+    if review is not None:
+        item["semantic_judgment"] = review.get("judgment")
+        item["semantic_conclusion"] = review.get("conclusion")
+        item["semantic_confidence"] = review.get("confidence")
+        item["review_item_id"] = review.get("review_item_id")
+    return item
 
 
 def _flow_visual_mismatch_has_strong_evidence(comparison: dict[str, Any]) -> bool:

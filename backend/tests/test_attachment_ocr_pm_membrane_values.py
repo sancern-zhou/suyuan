@@ -50,9 +50,11 @@ def test_pm_membrane_visual_tasks_include_quarterly_pm_run_status_photos():
     assert "pm2.5加热正常.jpg" not in filenames
 
 
-def test_pm_membrane_ocr_compares_original_and_check_values(monkeypatch):
-    # 膜片核查是否启用由 ops_audit 配置（flow_visual_enabled_rule_ids）决定；
-    # 本用例验证比对逻辑本身，显式钉住规则启用
+def test_pm_membrane_ocr_matching_either_slot_is_consistent(monkeypatch):
+    # 槽位语义已改为"任一读数与任一槽位一致即视为记录一致"：照片读数 0.810 与
+    # 表单检查值 0.804 不同，但另一读数 0.806 与原始槽一致，不再整条报不一致。
+    # 模型经常分不清 K 系数与 ABS 读数该进哪个槽位（实测 8 次比对错 2 次），
+    # 按槽位严格比对会系统性误报；两个槽位都对不上才报（见下一条用例）。
     monkeypatch.setattr(
         attachment_ocr_rules,
         "_enabled_flow_visual_rule_ids",
@@ -97,10 +99,58 @@ def test_pm_membrane_ocr_compares_original_and_check_values(monkeypatch):
         issues,
     )
 
+    assert issues == []
+
+
+def test_pm_membrane_ocr_flags_reading_that_matches_neither_slot(monkeypatch):
+    monkeypatch.setattr(
+        attachment_ocr_rules,
+        "_enabled_flow_visual_rule_ids",
+        lambda: {"ATTACHMENT_PM_MEMBRANE_VALUE_MISMATCH"},
+    )
+
+    def fake_extract(source, *, provider, task, prompt):
+        return {
+            "status": "success",
+            "data": {
+                "is_pm_membrane_photo": True,
+                "original_value": 0.701,
+                "check_value": 0.902,
+                "confidence": 0.94,
+                "reason": "膜片读数与表单完全对不上",
+            },
+        }
+
+    monkeypatch.setattr(attachment_ocr_rules, "extract_attachment_json", fake_extract)
+    issues: list[Issue] = []
+
+    run_flow_visual_task(
+        {
+            "order": _order(),
+            "forms": [
+                (
+                    "RF_Q_PM25RUNSTATUSCHECK",
+                    {
+                        "WORKINGORDERCODE": "CH2605251779692955875",
+                        "PM25CHECKTEMP1VALUE": "0.806",
+                        "PM25CHECKTEMP2VALUE": "0.804",
+                        "PM25CHECKTEMP3VALUE": "0.2",
+                    },
+                )
+            ],
+            "item": {
+                "filename": "pm2.5膜片检查.jpg",
+                "source_path": "http://example.test/pm25-check.jpg",
+                "types": ["photo"],
+            },
+        },
+        issues,
+    )
+
     assert [issue.rule_id for issue in issues] == ["ATTACHMENT_PM_MEMBRANE_VALUE_MISMATCH"]
     evidence = json.loads(issues[0].evidence)
     fields = {comparison["field"] for comparison in evidence["comparisons"]}
-    assert "PM25CHECKTEMP2VALUE" in fields
+    assert fields == {"PM25CHECKTEMP1VALUE", "PM25CHECKTEMP2VALUE"}
 
 
 def test_pm_membrane_ocr_does_not_duplicate_formula_rules(monkeypatch):

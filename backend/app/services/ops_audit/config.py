@@ -590,8 +590,7 @@ DEFAULT_RULE_REVIEW_STAGES = {
             "RF_Q_PENDING_NO_REMARK",
             "RF_ABNORMAL_VALUE_NO_REMARK",
         ],
-        # 附件读数类图片识别规则（视觉读数值与表单值比对）统一先经 LLM 语义复核再定稿。
-        # 水印/日期类视觉规则仍走现有视觉待人工复核路径，本阶段暂不纳入；
+        # 附件图片识别规则（读数比对 5 条 + 水印/日期 3 条）统一先经 LLM 语义复核再定稿；
         # manual_visual_review 规则本身只输出"待人工复核"，不经该阶段。
         # 必须排在 flow_visual 之前（review_stage_for_rule 按首个命中阶段返回）；
         # flow_visual 保留用于视觉证据强度门槛。
@@ -601,6 +600,9 @@ DEFAULT_RULE_REVIEW_STAGES = {
             "ATTACHMENT_GAS_FLOW_MEASURED_VALUE_MISMATCH",
             "ATTACHMENT_PM_MEMBRANE_VALUE_MISMATCH",
             "ATTACHMENT_PM_TEMP_PRESSURE_VALUE_MISMATCH",
+            "ATTACHMENT_FLOW_PHOTO_WATERMARK_TIME_MISMATCH",
+            "ATTACHMENT_TW_CLEANING_PHOTO_TIME_OUTSIDE_MAINTENANCE",
+            "ATTACHMENT_HY_STATION_PHOTO_DATE_OUTSIDE_MAINTENANCE",
         ],
         "flow_visual": [
             "ATTACHMENT_PM_FLOW_CALIBRATION_VALUE_MISMATCH",
@@ -608,6 +610,9 @@ DEFAULT_RULE_REVIEW_STAGES = {
             "ATTACHMENT_GAS_FLOW_MEASURED_VALUE_MISMATCH",
             "ATTACHMENT_PM_MEMBRANE_VALUE_MISMATCH",
             "ATTACHMENT_PM_TEMP_PRESSURE_VALUE_MISMATCH",
+            "ATTACHMENT_FLOW_PHOTO_WATERMARK_TIME_MISMATCH",
+            "ATTACHMENT_TW_CLEANING_PHOTO_TIME_OUTSIDE_MAINTENANCE",
+            "ATTACHMENT_HY_STATION_PHOTO_DATE_OUTSIDE_MAINTENANCE",
         ],
         "manual_visual_review": [
             "ATTACHMENT_MULTIPOINT_GRADIENT_REVIEW",

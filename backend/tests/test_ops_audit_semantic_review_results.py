@@ -55,7 +55,9 @@ def test_build_semantic_review_results_is_generated(monkeypatch) -> None:
         ],
         "rf_forms": {"RF_W_PMCHECK": [{
             "WORKINGORDERCODE": "WO-SEM", "DEVICEMODEL": "BAM1020",
-            "POLLUTANTTYPE": "PM10", "TAPEUSAGEDISPOSAL": "足够一周使用",
+            "POLLUTANTTYPE": "PM10",
+            # 低信息词仍发射语义复核候选；实质陈述（如"足够一周使用"）不再产生候选。
+            "TAPEUSAGEDISPOSAL": "正常",
         }]},
         "attachments": [],
         "wo_commonfile": [],

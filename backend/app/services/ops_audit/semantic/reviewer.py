@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextvars import copy_context
 from datetime import datetime
 from hashlib import sha1
-from typing import Any
+from typing import Any, Callable
 
 import structlog
 
@@ -35,6 +35,7 @@ from app.services.ops_audit.semantic.prompts import (
     REMARK_SEMANTIC_JSON_PROMPT,
 )
 from app.services.ops_audit.issue_linking import issue_link_metadata
+from app.services.ops_audit.visual_config import visual_profile
 
 logger = structlog.get_logger()
 
@@ -1489,13 +1490,19 @@ def _review_attachment_issue_tasks_batch(
     dataset_orders: dict[str, dict[str, Any]],
     details_by_code: dict[str, list[dict[str, Any]]],
     rf_forms_by_code: dict[str, list[tuple[str, dict[str, Any]]]],
+    *,
+    llm_json: Callable[..., dict[str, Any] | None] | None = None,
 ) -> dict[str, dict[str, Any]]:
-    """LLM-review image-recognition findings before they enter the final list."""
+    """LLM-review image-recognition findings before they enter the final list.
+
+    ``llm_json`` 是评测回放的显式模型依赖（与备注批复核同一注入方式）；
+    不传时走生产的服务调用。
+    """
 
     if not tasks:
         return {}
     items = [_attachment_issue_review_payload(task) for task in tasks]
-    raw = _call_semantic_llm_json(
+    raw = (llm_json or _call_semantic_llm_json)(
         ATTACHMENT_ISSUE_SEMANTIC_JSON_PROMPT,
         json.dumps({"items": items}, ensure_ascii=False, default=str),
         context={
@@ -1520,14 +1527,15 @@ def _review_attachment_issue_tasks_batch(
         original_message = str(
             (source_issue or {}).get("message") or "附件图片识别问题"
         )
-        if verdict == "confirmed" and confidence >= 0.7:
+        review_confidence_min = float(visual_profile()["review_confidence_min"])
+        if verdict == "confirmed" and confidence >= review_confidence_min:
             judgment = "confirmed_issue"
             conclusion = (
                 f"{original_message}（语义复核确认"
                 f"{'：' + reason if reason else ''}）"
             )
             problem_description = original_message
-        elif verdict == "cleared" and confidence >= 0.7:
+        elif verdict == "cleared" and confidence >= review_confidence_min:
             judgment = "cleared"
             conclusion = (
                 "附件图片识别问题经语义复核不成立："
