@@ -99,7 +99,7 @@ def test_web_assistant_routes_formal_reports_to_the_platform_and_keeps_workspace
     from config.settings import settings
 
     # 共享默认契约：未声明 assistant_sub_agent_modes 的项目保持轻任务可委派。
-    # 广东的重任务委派版由项目侧测试守护。
+    # 广东的场景收敛版由项目侧测试守护。
     monkeypatch.setattr(settings, "project_id", "default")
     monkeypatch.setattr(prompt_builder, "load_project_mode_prompt", lambda mode: "项目自定义助手提示词")
     web_prompt = build_react_system_prompt("assistant", web_assistant_interactive=True)
