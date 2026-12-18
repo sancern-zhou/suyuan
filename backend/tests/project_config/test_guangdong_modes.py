@@ -351,7 +351,7 @@ def test_ops_mode_is_audit_focused_with_lean_whitelist():
 
 
 def test_assistant_parent_scopes_project_children_with_shared_set():
-    """助手混合父模式：DAG 只保留叶子节点（gd_ops 项目子模式+共享问数/专家），单次委派收敛到重任务。"""
+    """助手混合父模式：DAG 只保留叶子节点（gd_ops 项目子模式+共享问数/专家），单次委派收敛到声明场景。"""
     manifest = _guangdong_context().manifest
     children = set(manifest.backend.agent_workflow_modes)
     assert set(manifest.backend.agent_workflow_parents["assistant"].child_modes) == children
@@ -371,7 +371,7 @@ def test_assistant_parent_scopes_project_children_with_shared_set():
     direct = schemas["call_sub_agent"]["parameters"]["properties"]["target_mode"]
     dag = schemas["run_agent_workflow"]["parameters"]["properties"]["workflow"][
         "properties"]["nodes"]["items"]["properties"]["target_mode"]
-    # 轻任务不再单次委派；重任务白名单同时是授权（含项目主模式）。
+    # 白名单同时是授权（含项目主模式）；枚举外不存在单次委派路径。
     # operations_analysis 是纯编排父模式，不由助手单次委派（运维风险分析走 DAG）。
     assert direct["enum"] == ["ops", "station_fault_diagnosis"]
     assert children <= set(dag["enum"])
@@ -381,7 +381,7 @@ def test_assistant_parent_scopes_project_children_with_shared_set():
     assert set(dag["enum"]) - children <= {"query_monitoring", "query_monitoring_station", "query_monitoring_city",
                                            "query_forecast", "query_component",
                                            "expert_meteorology", "expert_analysis", "expert_component"}
-    # 重任务定位与边界进入 call_sub_agent；DAG 工具描述不被覆盖
+    # 声明场景的定位与边界进入 call_sub_agent；DAG 工具描述不被覆盖
     assert "站点故障诊断：" in direct["description"]
     assert "运维操作风险分析：" not in direct["description"]
     assert "gd_ops_data_workorder：" not in direct["description"]
@@ -435,7 +435,7 @@ def test_crawler_sql_query_disabled_for_guangdong():
 
 
 def test_assistant_scoped_contract_converges_routing_to_tool_descriptions(monkeypatch):
-    """重任务委派版助手提示词：提示词不写工具路由，只指向工具描述。"""
+    """场景收敛版助手提示词：提示词不写工具路由，只指向工具描述。"""
     from app.agent.prompts import prompt_builder
 
     monkeypatch.setattr(prompt_builder, "load_project_mode_prompt", lambda mode: "项目自定义助手提示词")
@@ -443,7 +443,8 @@ def test_assistant_scoped_contract_converges_routing_to_tool_descriptions(monkey
 
     # 分工原则保留在提示词
     assert "办公文档阅读与整理、监测与运维取数、知识问答、专家分析、报告正文与文档制作都由你直接完成" in web_prompt
-    assert "只有重任务才委派" in web_prompt
+    assert "单次委派仅限 target_mode 枚举内的场景" in web_prompt
+    assert "任务量大、耗时长也不构成委派理由" in web_prompt
     # 具体路由指向工具描述，提示词不再复述判据与文档做法
     assert "run_agent_workflow 描述里的判据" in web_prompt
     for leaked in ("create_report_package", "python-docx", "validate_office", "output_formats"):

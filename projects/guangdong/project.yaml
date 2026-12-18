@@ -356,9 +356,9 @@ backend:
   # 工具档位（2026-12-04，对标 ZCode shouldDefer/alwaysLoad）：deferred 是
   # 默认档，启用插件只进 tool_search 检索目录（存根常驻、调用即升级）；
   # resident 是可空逃生舱，各插件清单只留 1~2 个高频锚点。
-  # 助手单次委派白名单（2026-12-03）：轻任务不再委派——办公、取数、知识问答、
-  # 专家分析与报告正文由助手直做；只有工单审核、站点故障诊断这类助手自己没有
-  # 数据能力的专业执行模式才 call_sub_agent。
+  # 助手单次委派白名单（2026-12-03，2026-12-18 语义澄清）：单次委派只有两个场景——
+  # 工单审核、站点故障诊断（助手自身没有该执行链路）。办公、取数、知识问答、
+  # 专家分析与报告正文由助手直做，任务量大、耗时不构成委派理由；并行取证走 DAG 叶子。
   # 2026-12-08 收敛：路由判据（何时委派 / 何时用 DAG / 文档与 Word 怎么出）统一写在
   # 工具描述里，见 tools/agent_tools/call_sub_agent.py、run_agent_workflow.py、
   # tools/report/report_package/tool.py、tools/office/validate_office_tool.py；
@@ -690,8 +690,9 @@ backend:
   # target_mode 子代理契约的项目声明：组分问数/组分专家新契约 + expert_analysis
   # boundary 指向组分专家 + office 压缩包能力（字段级覆盖保留共享默认其余字段）。
   target_mode_contracts:
-    # 助手重任务委派目标（assistant_sub_agent_modes）：主模式也可被单次委派，
-    # 委派后按各自提示词与工具白名单执行，不再开放轻量任务委派。
+    # 助手单次委派目标（assistant_sub_agent_modes）：单次委派只有两个场景——
+    # ops 工单审核、station_fault_diagnosis 站点故障诊断（助手自身没有该执行链路）。
+    # 主模式也可被声明委派，委派后按各自提示词与工具白名单执行；任务量大不是委派理由。
     # operations_analysis 不在此声明（2026-12-03）：它是纯编排父模式，助手既不单次
     # 委派它，也不能把它当 DAG 节点；运维风险分析由助手直接编排 gd_ops 子模式完成。
     station_fault_diagnosis:
@@ -1197,7 +1198,7 @@ backend:
       - web_fetch
       # 存根化候选（= 基础白名单 - always_on - 共享 DEFERRED_NEVER_STUB_TOOL_NAMES，
       # 无需在此列出）：run_agent_workflow（DAG 参数契约按需，节点目录路由仍在
-      # 存根描述里）、call_sub_agent（desc 仅一行路由，委派属低频重任务）、
+      # 存根描述里）、call_sub_agent（desc 仅一行路由，单次委派属低频场景调用）、
       # create_scheduled_task / manage_scheduled_tasks / query_scheduled_task_results
       # （工作台任务族：前端工作台走 REST 直连，会话内建任务为低频）、
       # wait_task / manage_assistant_runs（后台运行管理）。

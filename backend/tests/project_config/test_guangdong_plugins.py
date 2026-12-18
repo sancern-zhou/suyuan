@@ -545,8 +545,8 @@ def test_entry_prompt_is_an_optional_web_assistant_section():
     assert "不是权限边界" in focused
 
 
-def test_single_delegation_is_reserved_for_heavy_tasks():
-    """轻任务直做或 DAG；只有审核/诊断开放 call_sub_agent，运维风险分析由助手直接编排 DAG。"""
+def test_single_delegation_only_covers_declared_scenarios():
+    """单次委派只有声明场景（审核/诊断）；运维风险分析由助手直接编排 DAG 叶子。"""
     from app.agent.workflow.delegation import delegation_error
 
     for mode in ("ops", "station_fault_diagnosis"):
@@ -554,7 +554,7 @@ def test_single_delegation_is_reserved_for_heavy_tasks():
     # operations_analysis 是纯编排父模式：助手不整体委派，盲调被拒并指向 DAG。
     for mode in ("office", "knowledge", "query_monitoring_city", "expert_analysis", "ppt", "operations_analysis"):
         error = delegation_error("assistant", [mode], channel="sub_agent")
-        assert error and "重任务" in error, mode
+        assert error and "仅限声明场景" in error, mode
     assert "run_agent_workflow" in delegation_error("assistant", ["operations_analysis"], channel="sub_agent")
 
     # DAG 叶节点集合不受单次委派白名单影响。

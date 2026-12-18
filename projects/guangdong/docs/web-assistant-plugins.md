@@ -40,7 +40,7 @@
 
 1. 正式报告先整理材料、口径与待确认问题，再引导到平台「报告」模式。`query`/`expert`/`report` 主模式不能作为子 Agent。
 2. **轻任务直接做**：办公文档阅读与整理、监测与运维取数、知识问答、专家分析、报告正文都在对话内完成（取数 → 核算 → 图表 → 资源交付）。轻任务单次委派的固定开销（子 Agent 冷启动 + 父 Agent 两轮整合）远大于任务本身。
-3. **只有重任务才单次委派**（`assistant_sub_agent_modes` 硬约束）：`ops` 工单审核、`station_fault_diagnosis` 站点故障诊断。其它目标（含 `operations_analysis`）在 `call_sub_agent` 的 schema 枚举里就不出现，盲调也会被拒绝并给出替代路径。
+3. **单次委派只有两个场景**（`assistant_sub_agent_modes` 硬约束）：`ops` 工单审核、`station_fault_diagnosis` 站点故障诊断——都是助手自身没有执行链路的专业场景，任务量大、耗时不构成委派理由。其它目标（含 `operations_analysis`）在 `call_sub_agent` 的 schema 枚举里就不出现，盲调也会被拒绝并给出替代路径。
 4. **需要并行证据分支或先后依赖时用 DAG**：DAG 只编排叶子 Agent（2026-12-18 收敛）——`query_monitoring_*`、`query_component`、`expert_*` 与 `gd_ops_*` 项目子模式；`office`/`knowledge`/`ppt`/`board`/`ops` 不入 DAG（`run_agent_workflow` 枚举与 workflow 通道校验同步收紧）。组分批量取数、运维风险专题分析走 DAG；办公的格式化制作与批量加工由助手直做。
 5. 没有可执行路径时说明缺什么能力或输入，不虚构结果。
 
