@@ -390,6 +390,8 @@ onBeforeUnmount(() => {
   display: flex;
   flex: 1 1 0%;
   flex-direction: column;
+  /* 父级 .wb-work 是块级容器，flex 不生效；用 100% 撑满工作区，左右两栏随内容多少都铺满 */
+  height: 100%;
   min-height: 0;
   min-width: 0;
   gap: 7px;
