@@ -10,6 +10,10 @@ EXPERT_CHILD_MODES = QUERY_CHILD_MODES | frozenset({
     "expert_meteorology", "expert_analysis", "expert_component",
 })
 LEAF_MODES = EXPERT_CHILD_MODES | frozenset({"query_monitoring", "office"})
+# DAG 只编排叶子 Agent：共享层=问数/专家精简子模式，项目层=child_modes()。
+# office/knowledge/ppt/board（面向用户交付交互）与 ops（可再委派复核）不入 DAG：
+# 办公由助手直接完成，其余按既有规则 call_sub_agent 单次委派。
+DAG_LEAF_MODES = EXPERT_CHILD_MODES | frozenset({"query_monitoring"})
 PARENT_CHILD_MODES = {
     "query": QUERY_CHILD_MODES,
     "expert": EXPERT_CHILD_MODES,
@@ -17,6 +21,15 @@ PARENT_CHILD_MODES = {
 }
 DELEGATION_TOOLS = frozenset({"call_sub_agent", "run_agent_workflow"})
 PRIMARY_ONLY_MODES = frozenset({"query", "expert", "report"})
+
+
+def dag_node_modes() -> list[str]:
+    """DAG 叶节点取值：共享问数/专家精简子模式 + 项目工作流子模式（均为叶子）。"""
+    from app.agent.workflow.project_policy import child_modes
+    from app.agent.workflow.target_mode_contract import target_mode_values
+
+    project = set(child_modes())
+    return [mode for mode in target_mode_values() if mode in DAG_LEAF_MODES or mode in project]
 
 
 def is_leaf_mode(mode: str) -> bool:
@@ -67,6 +80,18 @@ def delegation_error(parent_mode: str, target_modes: list[str], *, channel: str 
                     "存在独立证据分支或先后依赖时使用 run_agent_workflow 组织 DAG。"
                 )
             return None
+    if channel == "workflow":
+        # DAG 只编排叶子 Agent（call_sub_agent 的 _workflow_node 分支复用本通道
+        # 校验，节点执行层同样被拦）。非叶子共享模式对一切父模式拒绝，避免
+        # 文档/知识/幻灯片/画板/工单审核类任务绕道单节点 DAG。
+        non_leaf = sorted(set(target_modes) - DAG_LEAF_MODES - set(child_modes()))
+        if non_leaf:
+            return (
+                "DAG 只编排叶子 Agent（问数/专家精简子模式与项目工作流子模式）；"
+                f"非叶子模式：{', '.join(non_leaf)}。"
+                "办公文档任务由父 Agent 直接完成；知识问答、幻灯片、画板、工单审核"
+                "按各自开放范围用 call_sub_agent 单次委派，不进 DAG。"
+            )
     if "office" in target_modes and parent_mode != "assistant":
         return "office 是助手模式的办公子 Agent，仅允许由 assistant 助手委派。"
     if is_leaf_mode(parent_mode):

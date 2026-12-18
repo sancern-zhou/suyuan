@@ -102,31 +102,31 @@ _SHARED_TARGET_MODE_CONTRACTS: dict[str, dict[str, str]] = {
     "board": {
         "positioning": "画板 Agent：面向流程图、架构图、决策树等可编辑图形。",
         "scope": "draw.io 画板与图形文件。",
-        "boundary": "不做数据分析与报告成稿。",
+        "boundary": "不做数据分析与报告成稿；不入 DAG 编排，需要时用 call_sub_agent 单次委派。",
         "outputs": "可编辑图形文件。",
     },
     "ppt": {
         "positioning": "演示 Agent：面向 PPT 制作与多轮修改。",
         "scope": "演示文稿的生成与编辑。",
-        "boundary": "不做业务取数与专业研判。",
+        "boundary": "不做业务取数与专业研判；不入 DAG 编排，需要时用 call_sub_agent 单次委派。",
         "outputs": "PPT 文件。",
     },
     "knowledge": {
         "positioning": "知识 Agent：面向制度、标准、授权资料与知识库依据。",
         "scope": "知识库检索与依据引用。",
-        "boundary": "不做数据查询与专业研判。",
+        "boundary": "不做数据查询与专业研判；不入 DAG 编排，需要时用 call_sub_agent 单次委派。",
         "outputs": "带出处的知识依据。",
     },
     "ops": {
         "positioning": "运维 Agent：面向工单查询、审核判断、异常分析与闭环建议。",
         "scope": "工单/日志/处置方案。",
-        "boundary": "不做正式报告包与专题可视化。",
+        "boundary": "不做正式报告包与专题可视化；不入 DAG 编排，工单审核由 call_sub_agent 单次委派。",
         "outputs": "结构化处置结论与建议。",
     },
     "office": {
         "positioning": "办公模式：助手专属的日常轻办公子 Agent。",
         "scope": "文档阅读、文件整理、普通文件编辑、表格清洗核对、轻量计算与 HTML 交付。",
-        "boundary": "仅由 assistant 委派，不再次委派；不取业务或气象数据，不做业务图表、专业研判、知识问答和正式报告。",
+        "boundary": "轻办公任务由助手直接完成；仅由 assistant 单次委派，不入 DAG 编排，不再次委派；不取业务或气象数据，不做业务图表、专业研判、知识问答和正式报告。",
         "outputs": "经核对的办公文件、处理说明和资源引用。",
     },
 }
