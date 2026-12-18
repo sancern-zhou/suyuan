@@ -148,7 +148,7 @@ def test_tool_routing_lives_in_tool_descriptions_not_the_prompt():
     from app.tools.report.report_package.tool import CreateReportPackageTool
 
     sub_desc = CallSubAgentTool().function_schema["description"]
-    assert "只用于重任务" in sub_desc
+    assert "任务量大、耗时长不是委派理由" in sub_desc
     assert "不要为此委派" in sub_desc
 
     workflow_desc = RunAgentWorkflowTool().function_schema["description"]

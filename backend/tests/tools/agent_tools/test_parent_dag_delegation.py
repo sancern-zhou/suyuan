@@ -95,6 +95,44 @@ def test_dag_schema_and_runtime_only_enumerate_leaf_modes():
     assert delegation_error("expert", ["expert_meteorology"], channel="sub_agent") is None
 
 
+def test_call_sub_agent_enum_matches_runtime_per_parent():
+    """无项目父策略时 call_sub_agent 枚举必须与运行时硬校验同集合。
+
+    query/expert 照共享父边界只列精简子集合；ops 等其余父模式排除 assistant
+    专属 office 与项目工作流子模式。此前枚举展示全量 23 个模式、运行时才拒收，
+    模型照枚举提交清单外目标要白跑一轮校验才知道边界（2026-12-18 实测）。
+    """
+    from copy import deepcopy
+
+    from app.agent.workflow.project_policy import scope_delegation_schema
+    from app.agent.workflow.target_mode_contract import target_mode_values
+
+    direct = {
+        "name": "call_sub_agent",
+        "description": "direct delegation tool",
+        "parameters": {"type": "object", "properties": {
+            "target_mode": {"enum": target_mode_values(), "description": "d"},
+        }},
+    }
+
+    def scoped_enum(mode):
+        scoped = scope_delegation_schema(deepcopy(direct), mode)
+        return set(scoped["parameters"]["properties"]["target_mode"]["enum"])
+
+    from app.agent.workflow.delegation import EXPERT_CHILD_MODES, QUERY_CHILD_MODES
+
+    registered = set(target_mode_values())
+    # 枚举 = 共享父边界 ∩ 当前部署已注册契约（query_component 等项目契约按部署出现）。
+    assert scoped_enum("query") == QUERY_CHILD_MODES & registered
+    assert scoped_enum("expert") == EXPERT_CHILD_MODES & registered
+    assert scoped_enum("query") <= scoped_enum("expert")
+    ops_enum = scoped_enum("ops")
+    assert "office" not in ops_enum
+    assert {"query_monitoring_station", "knowledge"} <= ops_enum
+    assert ops_enum <= registered
+    # 有项目父策略的父模式（assistant 等）走既有收窄逻辑，不在本用例范围。
+
+
 def test_pure_project_parent_contract_lists_only_project_children(monkeypatch):
     """纯项目父模式（共享父边界无记录）的委派契约只列项目 child_modes：
 

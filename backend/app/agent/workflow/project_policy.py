@@ -22,6 +22,22 @@ def scope_delegation_schema(schema, parent_mode):
     """Expose only the configured child roles to a project orchestrator."""
     policy = parent_policy(parent_mode)
     if policy is None:
+        # 无项目父策略时枚举仍须与运行时 delegation_error 同集合：有共享父边界
+        # 的父模式（query/expert）只列其精简子集合；其余父模式（ops 等复核用法）
+        # 排除 assistant 专属 office 与项目工作流子模式（运行时同样拒绝）。
+        # 否则照全量枚举提交清单外目标会白跑一轮校验才知道边界。
+        if schema["name"] == "call_sub_agent":
+            from app.agent.workflow.delegation import PARENT_CHILD_MODES
+            from app.agent.workflow.target_mode_contract import target_mode_values
+
+            allowed = PARENT_CHILD_MODES.get(parent_mode)
+            if allowed is not None:
+                enum = [mode for mode in target_mode_values() if mode in allowed]
+            else:
+                excluded = {"office", *child_modes()}
+                enum = [mode for mode in target_mode_values() if mode not in excluded]
+            schema = deepcopy(schema)
+            schema["parameters"]["properties"]["target_mode"]["enum"] = enum
         return schema
     schema = deepcopy(schema)
     properties = schema["parameters"]["properties"]
@@ -48,7 +64,7 @@ def scope_delegation_schema(schema, parent_mode):
 
         declared = assistant_sub_agent_mode_list()
         if declared is not None:
-            # 单次委派收敛到项目声明的重任务集合（可含项目主模式）；DAG 不受影响。
+            # 单次委派收敛到项目声明的场景集合（可含项目主模式）；DAG 只编排叶子。
             enabled_modes = list(declared)
     target["enum"] = enabled_modes
     from app.agent.workflow.target_mode_contract import TARGET_MODE_CONTRACTS

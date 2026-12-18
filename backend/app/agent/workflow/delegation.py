@@ -68,16 +68,16 @@ def delegation_error(parent_mode: str, target_modes: list[str], *, channel: str 
     if parent_mode == "assistant" and channel == "sub_agent":
         declared = assistant_sub_agent_modes()
         if declared is not None:
-            # 项目把单次委派收敛到重任务：轻任务直做或 DAG，避免简单问题背上
-            # 子 Agent 冷启动与父 Agent 两轮整合的固定开销。白名单可包含项目
-            # 主模式（如 station_fault_diagnosis），因此它同时是授权而非仅过滤。
+            # 项目把单次委派收敛到声明场景（白名单同时是授权而非仅过滤，可含
+            # 项目主模式）。日常任务由助手直接完成、并行取证走 DAG，避免简单
+            # 问题背上子 Agent 冷启动与父 Agent 两轮整合的固定开销。
             invalid = sorted(set(target_modes) - declared)
             if invalid:
                 return (
-                    f"本部署助手只对重任务开放单次委派：{', '.join(sorted(declared))}；"
+                    f"本部署助手单次委派仅限声明场景：{', '.join(sorted(declared))}；"
                     f"越界模式：{', '.join(invalid)}。"
-                    "办公、取数、知识问答、专家分析与报告正文由助手直接完成；"
-                    "存在独立证据分支或先后依赖时使用 run_agent_workflow 组织 DAG。"
+                    "办公、取数、知识问答、专家分析与报告正文由助手直接完成，任务量大不是委派理由；"
+                    "存在独立证据分支或先后依赖时使用 run_agent_workflow 编排叶子子 Agent。"
                 )
             return None
     if channel == "workflow":
