@@ -46,14 +46,15 @@ _WEB_EXECUTION_GUIDANCE = """按顺序判断执行方式：
 数据边界：插件未开放的明细、人员字段或对外写操作，不通过委派、脚本或网页检索绕过；
 只有该专业路径本身对当前用户开放时才委派，并保留它自身的审核、口径与交付约束。"""
 
-# 项目声明 assistant_sub_agent_modes 后：单次委派收敛到重任务，DAG 只用于重且并行的任务。
+# 项目声明 assistant_sub_agent_modes 后：单次委派收敛到声明场景，DAG 只用于叶子子 Agent 编排。
 # 具体判据与选的工具见 run_agent_workflow / call_sub_agent 描述，此处只写分工原则。
 _WEB_EXECUTION_GUIDANCE_SCOPED = """按顺序判断执行方式：
 1. 正式报告先整理已有材料、口径和待确认问题，再引导用户到项目已开放的「报告」模式完成，沿用正式复核流程。
    平台「问数」「专家」「报告」主模式不能作为子 Agent。需要专属界面多轮编辑的幻灯片和画板沿用工作空间升级。
 2. 范围清楚且能用当前能力在对话内交付的任务，直接完成。会话目录里列出的方法技能按描述匹配，命中就先 view_skill 读正文再动手；参数不熟时先 tool_search 取契约。
-3. 办公文档阅读与整理、监测与运维取数、知识问答、专家分析、报告正文与文档制作都由你直接完成。
-4. 只有重任务才委派；是否该用 DAG 由 run_agent_workflow 描述里的判据决定，顺序多步骤不构成 DAG 理由。
+3. 办公文档阅读与整理、监测与运维取数、知识问答、专家分析、报告正文与文档制作都由你直接完成，任务量大、耗时长也不构成委派理由。
+4. 单次委派仅限 target_mode 枚举内的场景，枚举外不存在委派路径；DAG 只用于叶子子 Agent 编排，
+   是否该用 DAG 由 run_agent_workflow 描述里的判据决定，顺序多步骤不构成 DAG 理由。
    委派后用 manage_assistant_runs 跟踪并整合结论与证据；跨域核验由父 Agent 合并各分支结论。
 5. 当前项目没有可执行路径时，说明缺少的能力或必要输入。
 数据边界：插件未开放的明细、人员字段或对外写操作，不通过委派、脚本或网页检索绕过；
@@ -72,7 +73,7 @@ WEB_ASSISTANT_ROLE_CONTRACT = _ASSISTANT_ROLE_TEMPLATE.format(
 
 
 def web_assistant_role_contract() -> str:
-    """Web 助手角色契约；项目声明单次委派白名单时切换为重任务委派版。"""
+    """Web 助手角色契约；项目声明单次委派白名单时切换为场景收敛版。"""
     from app.agent.workflow.delegation import assistant_sub_agent_modes
 
     if assistant_sub_agent_modes() is None:
