@@ -3,12 +3,13 @@
 此文件由技能管理服务自动生成，请勿手动编辑。
 
 - [Agent工作流编排细则](projects/guangdong/skills/agent-workflow-orchestration/SKILL.md) - 使用 run_agent_workflow 编排 DAG 的必读细则：goal 写法、领域拆分、并行/合并判据、硬约束红线、result_schema/when 字段用法、图表随节点产出、结果消费、预算调优与 DAG 示例。编排多节点取数/研判/分阶段报告任务前必须查看；单一取数或一次性委派不需要本技能。
+- [大气文献精读与文献卡片](projects/guangdong/skills/atmospheric-literature-digest/SKILL.md) - 精读大气与环境领域文献（PDF 文献）并沉淀成可复用文献卡片时使用。产出摘要式概括、核心数值、方法判据、可迁移结论、引用红线与跨文献知识链；撰写科研报告的文献综述、对标引用与口径对标前先读本技能与 references/文献卡片-基准三篇.md。单纯取数问答、政务与运维监管报告不使用本技能。
 - [备机季度分析](projects/guangdong/skills/backup-quarterly-analysis/SKILL.md) - 广东备机合规与使用季度分析。基于广东设备生命周期事件、故障工单与设备台账数据集，统计备机启用时效、连续运行超期和站点更换频次，生成面向运维统筹管理用户的正式报告。
 - [日常运维监管月度报告](projects/guangdong/skills/daily-operations-supervision-report/SKILL.md) - 面向广东省周/月常态化监管与月度绩效考核，围绕工单处置、告警通知、巡检执行、绩效得分与金额、平台到报率、设备生命周期等链路开展全量扫描，输出真实业务指标、问题清单与异常站点，并生成面向环境业务管理用户的正式报告。
 - [数据审核 AI 复核（未接入）](projects/guangdong/skills/data-audit-review/SKILL.md) - 江苏审核平台专用技能，依赖平台初审事件、证据包和人工审核日志回流。广东部署当前未接入对应平台与事件流，暂不启用。
 - [故障工单月度分析](projects/guangdong/skills/fault-work-order-monthly-analysis/SKILL.md) - 广东故障工单月度综合分析与报告生成。基于广东工单分析宽表与流程明细，统计故障结构、响应与修复时效、重复故障、高频站点和单位对比，生成面向运维管理用户的正式报告。
 - [故障工单审核](projects/guangdong/skills/fault-work-order-review/SKILL.md) - 广东故障工单人工复核。按工单号、站点或时间窗口核对故障单的处置流程、响应与修复时效、附件与表单证据、告警与设备事件、站点监测佐证，输出接口事实、复核建议和尚需补充证据三类结论。
-- [gd-ops-audit-evaluation](projects/guangdong/skills/gd-ops-audit-evaluation/SKILL.md) - 广东工单审核评测。先用无标注诊断定位零产出规则、报了又清的量程口径与未覆盖品牌，再由待标注清单驱动标注；在冻结数据上做周检量程与确定性规则阶段的候选实验，对比配置与代码版本的影响。
+- [gd-ops-audit-evaluation](projects/guangdong/skills/gd-ops-audit-evaluation/SKILL.md) - 广东工单审核评测。先用无标注诊断定位零产出规则、报了又清的量程口径与未覆盖品牌，再由待标注清单驱动标注；在冻结数据上做周检量程、确定性规则与图片识别三个阶段的候选实验，对比配置与代码版本的影响。
 - [guangdong-air-monitoring-answers](projects/guangdong/skills/guangdong-air-monitoring-answers/SKILL.md) - 用广东正式报表和监测接口回答城市、区县、站点的空气质量问题，覆盖同比、趋势、排名与取数口径，并把结果接成图表。
 - [guangdong-meteorology-lookup](projects/guangdong/skills/guangdong-meteorology-lookup/SKILL.md) - 区分广东气象实况、历史与预报，选择 NMC 观测、ERA5 历史网格或 Open-Meteo 预报，并正确处理时间、单位和缺数。
 - [guangdong-ops-metrics-answers](projects/guangdong/skills/guangdong-ops-metrics-answers/SKILL.md) - 用语义层受限聚合回答广东工单、告警、巡检、设备与绩效指标问题，包括口径声明、成员选择、分组过滤和结果交付；工单审核历次识别了多少问题等审核产出指标也在这里（查定时任务结果层）。
