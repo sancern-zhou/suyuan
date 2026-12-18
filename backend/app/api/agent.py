@@ -391,7 +391,7 @@ def _terminal_display_content(event_type: str, event_data: Dict[str, Any]) -> st
     if event_type == "incomplete":
         return event_data.get(
             "reason",
-            "分析任务较复杂，在限定步骤内未完成，是否继续？",
+            "本轮运行未完成，已保留会话记录与已生成文件。",
         )
     return (
         event_data.get("user_message")

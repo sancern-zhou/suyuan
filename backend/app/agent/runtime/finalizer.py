@@ -18,6 +18,18 @@ from .types import PlannerResult, RunState
 
 logger = structlog.get_logger()
 
+# 最后一层兜底：正常情况下 runtime 会先停用工具、强制模型基于已有结果文本收尾
+# （AgentRuntime._finalize_with_tool_less_summary），只有收尾回合本身失败或为空时
+# 才会使用这两段文案。
+_TIMEOUT_FALLBACK = (
+    "已停止本轮分析，未能生成收尾总结。"
+    "当前会话上下文与已生成文件均已保留，可补充说明或调整任务后重试。"
+)
+_NO_PROGRESS_FALLBACK = (
+    "已停止继续调用工具以避免无效消耗。"
+    "已保留当前会话上下文；你可以补充时间范围、站点或口径后继续。"
+)
+
 
 class Finalizer:
     def __init__(self, writer: ConversationWriter, event_bus: RuntimeEventBus, agent_logger=None) -> None:
@@ -93,10 +105,11 @@ class Finalizer:
             yield text[index:index + size]
 
     async def timeout(self, state: RunState, reason: Optional[str] = None) -> AsyncGenerator[dict, None]:
+        """步数/时间预算耗尽终态：仅在强制文本收尾失败或为空时的最后兜底。"""
         # reason 取自时间预算终态（extended_timeout / stalled_no_progress）；
         # 缺省维持历史语义 max_iterations_reached（轮次预算模式）。
         reason = reason or "max_iterations_reached"
-        state.response_text = "分析任务较复杂，在限定步骤内未完成，是否继续？"
+        state.response_text = _TIMEOUT_FALLBACK
         state.task_completed = False
         if not state.assistant_message_written:
             self.writer.session.add_assistant_response(state.response_text)
@@ -113,13 +126,10 @@ class Finalizer:
     async def no_progress(self, state: RunState) -> AsyncGenerator[dict, None]:
         """无进展熔断：连续多轮无成功工具结果与正文输出，判定任务停摆。
 
-        无步数上限模式下接管原迭代上限的失控保护职能；会话上下文保留，
-        用户可补充指示后继续。
+        正常路径由 runtime 停用工具、让模型自己输出收尾总结；这里的文案只是
+        收尾回合失败或为空时的最后兜底。会话上下文保留，用户可补充指示后继续。
         """
-        state.response_text = (
-            "任务已连续多轮没有新的进展（无成功的工具调用或有效输出），"
-            "为避免无效消耗已停止。请补充说明或调整任务后重试。"
-        )
+        state.response_text = _NO_PROGRESS_FALLBACK
         state.task_completed = False
         if not state.assistant_message_written:
             self.writer.session.add_assistant_response(state.response_text)
