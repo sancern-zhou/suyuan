@@ -908,9 +908,11 @@ def _run_visual_prelabel_job(store: EvaluationStore, job: EvaluationJob, report)
         tasks = visual.plan_visual_tasks(snapshot["dataset"], order_codes)
         budget = visual.CallBudget(job.request.get("max_vision_calls") or visual.DEFAULT_MAX_VISION_CALLS,
                                    should_stop=_visual_job_cancelled(store, job))
+        config = visual.deployment_visual_config()
         record = visual.prelabel_cases(
-            tasks, dataset["cases"], config=visual.deployment_visual_config(), sealed=images, budget=budget,
+            tasks, dataset["cases"], config=config, sealed=images, budget=budget,
             rule_ids=job.request.get("rule_ids"),
+            concurrency=int((config["profile"] or {}).get("concurrency") or 8),
             on_progress=lambda done, total: report(0.3 + 0.7 * done / total),
         )
     except (visual.VisionBudgetExceeded, visual.VisualReplayCancelled) as exc:

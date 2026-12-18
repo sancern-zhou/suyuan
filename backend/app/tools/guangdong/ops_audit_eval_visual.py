@@ -897,9 +897,13 @@ def _scalar_fields(form: dict, *, prefix: str = "", limit: int = 40) -> dict:
 
 
 def prelabel_cases(tasks: list[dict], cases: list[dict], *, config: dict, sealed: dict, budget: CallBudget,
-                   rule_ids: Iterable[str] | None = None,
+                   rule_ids: Iterable[str] | None = None, concurrency: int = 1,
                    on_progress: Callable[[int, int], None] | None = None) -> dict:
-    """盲评预标：模型只看照片、规则问题与表单值，不看规则的命中与复核结论。"""
+    """盲评预标：模型只看照片、规则问题与表单值，不看规则的命中与复核结论。
+
+    识别调用与回放同一延迟量级（推理型模型单次可达分钟级），并发数与回放共用
+    视觉配置；预算闸口与统计都按调用粒度收集，进度在完成线程里汇总上报。
+    """
     image_map = {source: image["sha256"] for source, image in sealed.items()}
     wanted = {str(rule_id) for rule_id in rule_ids or []}
     case_ids = {case["id"] for case in cases}
@@ -909,8 +913,48 @@ def prelabel_cases(tasks: list[dict], cases: list[dict], *, config: dict, sealed
             case = case_for_target(_code(task), target)
             if case["id"] in case_ids and (not wanted or target.rule_id in wanted):
                 pending.append((case, task, target))
+
+    def run_one(case: dict, task: dict, target: Target) -> tuple[str, dict, Any]:
+        # 线程池工作线程不继承提交线程的上下文（Python 3.11）：注入的评测客户端与
+        # 候选钉住的模型通道不显式带进线程，就会绕过注入照常调真实模型、或用错通道
+        # ——与引擎给任务带上下文同一处理。
+        with _pinned_target(config), ocr_adapter.enter_vision_context(captured):
+            sealed_sources = [source for source in target.sources if source in image_map]
+            if not target.sources or not sealed_sources:
+                return case["id"], {"label": "uncertain", "confidence": None, "reason": "照片未封存"}, None
+            if len(target.sources) > 1:
+                # 多张曲线图是一组证据，单张图回答不了规则问题：不预标，留给人工判定。
+                return case["id"], {"label": "uncertain", "confidence": None,
+                                    "reason": "多图组合未预标，需人工判定",
+                                    "image_sha256": [image_map[source] for source in sealed_sources]}, None
+            source = sealed_sources[0]
+            prompt = prelabel_prompt(target.filename, RULE_QUESTIONS.get(target.rule_id, target.rule_id),
+                                     target_form_values(task, target))
+            stats = ocr_adapter.VisionStats()
+            with ocr_adapter.use_vision_stats(stats), ocr_adapter.use_vision_image_map({source: image_map[source]}), \
+                    ocr_adapter.use_vision_call_guard(budget.before_call):
+                result = ocr_adapter.extract_attachment_json(
+                    source, prompt=prompt, task=f"prelabel:{target.rule_id}", provider="flow_visual",
+                )
+        data = result.get("data") if isinstance(result.get("data"), dict) else {}
+        label = str(data.get("label") or "").strip().lower()
+        if result.get("status") != "success" or label not in {"issue", "no_issue", "uncertain"}:
+            # 预标没有给出有效判定时记 uncertain 并保留原因：不猜测，也不中断整批。
+            return case["id"], {"label": "uncertain", "confidence": None,
+                                "reason": _clip(str(result.get("error") or "模型未给出有效判定")),
+                                "status": result.get("status")}, stats
+        confidence = data.get("confidence")
+        try:
+            confidence = min(1.0, max(0.0, float(confidence))) if confidence is not None else None
+        except (TypeError, ValueError):
+            confidence = None
+        return case["id"], {"label": label, "confidence": confidence,
+                            "reason": _clip(str(data.get("reason") or "")),
+                            "image_sha256": image_map[source]}, stats
+
     records: dict[str, dict] = {}
     stats_objects: list[Any] = []
+    captured = ocr_adapter.vision_context()
     with _pinned_target(config) as target_info:
         # 与回放同一道预检：链路读不了图时整批预标作废，不拿一次次的失败结果去凑"不确定"。
         preflight = ocr_adapter.preflight_vision_target()
@@ -918,43 +962,29 @@ def prelabel_cases(tasks: list[dict], cases: list[dict], *, config: dict, sealed
             raise VisualReplayError(
                 f"视觉链路预检失败（{preflight.get('failure_type')}）：{preflight.get('error')}；预标未执行"
             )
-        for done, (case, task, target) in enumerate(pending, start=1):
-            sealed_sources = [source for source in target.sources if source in image_map]
-            if not target.sources or not sealed_sources:
-                records[case["id"]] = {"label": "uncertain", "confidence": None, "reason": "照片未封存"}
-            elif len(target.sources) > 1:
-                # 多张曲线图是一组证据，单张图回答不了规则问题：不预标，留给人工判定。
-                records[case["id"]] = {"label": "uncertain", "confidence": None, "reason": "多图组合未预标，需人工判定",
-                                       "image_sha256": [image_map[source] for source in sealed_sources]}
-            else:
-                source = sealed_sources[0]
-                prompt = prelabel_prompt(target.filename, RULE_QUESTIONS.get(target.rule_id, target.rule_id),
-                                         target_form_values(task, target))
-                stats = ocr_adapter.VisionStats()
-                stats_objects.append(stats)
-                with ocr_adapter.use_vision_stats(stats), ocr_adapter.use_vision_image_map({source: image_map[source]}), \
-                        ocr_adapter.use_vision_call_guard(budget.before_call):
-                    result = ocr_adapter.extract_attachment_json(
-                        source, prompt=prompt, task=f"prelabel:{target.rule_id}", provider="flow_visual",
-                    )
-                data = result.get("data") if isinstance(result.get("data"), dict) else {}
-                label = str(data.get("label") or "").strip().lower()
-                if result.get("status") != "success" or label not in {"issue", "no_issue", "uncertain"}:
-                    # 预标没有给出有效判定时记 uncertain 并保留原因：不猜测，也不中断整批。
-                    records[case["id"]] = {"label": "uncertain", "confidence": None,
-                                           "reason": _clip(str(result.get("error") or "模型未给出有效判定")),
-                                           "status": result.get("status")}
-                else:
-                    confidence = data.get("confidence")
-                    try:
-                        confidence = min(1.0, max(0.0, float(confidence))) if confidence is not None else None
-                    except (TypeError, ValueError):
-                        confidence = None
-                    records[case["id"]] = {"label": label, "confidence": confidence,
-                                           "reason": _clip(str(data.get("reason") or "")),
-                                           "image_sha256": image_map[source]}
-            if on_progress is not None and (done % 10 == 0 or done == len(pending)):
-                on_progress(done, len(pending))
+        workers = max(1, min(int(concurrency or 1), len(pending) or 1))
+        if workers == 1:
+            for done, (case, task, target) in enumerate(pending, start=1):
+                case_id, record, stats = run_one(case, task, target)
+                records[case_id] = record
+                if stats is not None:
+                    stats_objects.append(stats)
+                if on_progress is not None and (done % 10 == 0 or done == len(pending)):
+                    on_progress(done, len(pending))
+        else:
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                futures = [pool.submit(run_one, case, task, target) for case, task, target in pending]
+                try:
+                    for done, future in enumerate(as_completed(futures), start=1):
+                        case_id, record, stats = future.result()
+                        records[case_id] = record
+                        if stats is not None:
+                            stats_objects.append(stats)
+                        if on_progress is not None and (done % 10 == 0 or done == len(pending)):
+                            on_progress(done, len(pending))
+                finally:
+                    for pending_future in futures:
+                        pending_future.cancel()
     usage = merge_stats([stats.snapshot() for stats in stats_objects])
     usage["latency_ms"] = ocr_adapter._latency_summary(sorted(value for stats in stats_objects for value in stats.latencies))
     usage["budget"] = budget.snapshot()

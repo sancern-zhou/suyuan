@@ -363,6 +363,62 @@ def test_prelabel_prompt_is_blind_to_rule_outputs():
         assert leaked not in prompt
 
 
+def test_prelabel_cases_concurrent_matches_sequential(tmp_path, monkeypatch):
+    """并发预标与串行预标结果一致：预算按调用粒度计数，统计按调用收集，
+    且注入的评测客户端在线程里可见（不绕过、不回退真实链路）。"""
+    import io
+    import threading
+    from datetime import datetime
+
+    from app.services.ops_audit import vision_store
+    from app.tools.guangdong import ops_audit_eval_visual as visual
+    from app.tools.guangdong.ops_audit_eval_visual import CallBudget, prelabel_cases
+
+    monkeypatch.setattr(vision_store, "get_data_registry", lambda: tmp_path)
+    responses = {"W1": "no_issue", "W2": "issue", "W3": "uncertain"}
+    calls = []
+
+    def client(source, *, prompt, task, mode):
+        calls.append({"task": task, "prompt": prompt, "thread": threading.get_ident()})
+        return {"status": "success", "latency_ms": 1.0,
+                "text": json.dumps({"label": responses[Path(source).stem], "confidence": 0.9, "reason": "水印"})}
+
+    tasks = [{"task_type": "two_week_cleaning_photo_time", "working_order_code": code,
+              "item": {"filename": f"{code}.jpg", "source_path": f"M:/photos/{code}.jpg"},
+              "windows": [(datetime(2026, 12, 1, 9, 0), datetime(2026, 12, 1, 12, 0))]}
+             for code in responses]
+    cases = visual.build_visual_cases(tasks)
+    assert len(cases) == 3
+    # 注入路径同样先核对封存内容：预标用的哈希必须是真实封存的图片。
+    sealed = {}
+    for code in responses:
+        buffer = io.BytesIO()
+        Image.new("RGB", (8, 8), (len(responses[code]), 60, 90)).save(buffer, format="PNG")
+        sealed[f"M:/photos/{code}.jpg"] = {"sha256": vision_store.store_image(
+            buffer.getvalue(), "image/png")["sha256"], "filename": f"{code}.jpg"}
+    config = {"profile": {}, "prompts": {}, "enabled_rule_ids": [CLEANING], "vision_target": {}}
+
+    def run(concurrency):
+        budget = CallBudget(None)
+        with visual.ocr_adapter.use_vision_client(client):
+            result = prelabel_cases(tasks, cases, config=config, sealed=sealed, budget=budget,
+                                    concurrency=concurrency)
+        return result, budget.snapshot()
+
+    sequential, seq_budget = run(1)
+    concurrent, conc_budget = run(4)
+    assert {cid: row["label"] for cid, row in sequential["cases"].items()} == \
+        {cid: row["label"] for cid, row in concurrent["cases"].items()}
+    assert {cid: row["reason"] for cid, row in sequential["cases"].items()} == \
+        {cid: row["reason"] for cid, row in concurrent["cases"].items()}
+    assert len(calls) == 6  # 3 案例 × 2 遍
+    assert len({call["thread"] for call in calls}) > 1, "并发跑必须真的用了多个线程"
+    assert seq_budget["used"] == conc_budget["used"] == 3
+    assert concurrent["usage"]["calls"] == 3 and concurrent["usage"]["success"] == 3
+    assert concurrent["usage"]["budget"]["used"] == 3
+    assert all(call["prompt"].startswith("你是运维工单审核员") for call in calls)
+
+
 def test_gate_summary_reports_insufficient_samples_instead_of_passing():
     from app.tools.guangdong.ops_audit_eval_visual import gate_summary
 
