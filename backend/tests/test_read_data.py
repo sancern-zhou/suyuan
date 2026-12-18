@@ -43,7 +43,7 @@ def test_python_archive_is_a_source(tmp_path, monkeypatch):
     assert len(result["data"]["output"]) < 4000 and "stdout" not in result
 
 
-def test_compute_is_only_owner_of_read_data():
+def test_read_data_is_host_owned_not_plugin_owned():
     from pathlib import Path
     import yaml
     manifests = Path(__file__).resolve().parents[1] / "app/agent/plugins/manifests"
@@ -53,7 +53,7 @@ def test_compute_is_only_owner_of_read_data():
         for group in ("resident", "deferred"):
             if "read_data" in plugin["tools"].get(group, []):
                 owners.append((plugin["id"], group))
-    assert owners == [("compute", "deferred")]
+    assert owners == []
 
 
 def test_read_data_only_on_data_oriented_mode_whitelists(monkeypatch):
@@ -62,6 +62,7 @@ def test_read_data_only_on_data_oriented_mode_whitelists(monkeypatch):
 
     monkeypatch.setattr(settings, "project_id", "default")
     expected = {
+        "assistant",
         "office",
         "ppt",
         "expert",
@@ -72,13 +73,13 @@ def test_read_data_only_on_data_oriented_mode_whitelists(monkeypatch):
         "query_forecast",
         "query_monitoring_station",
         "query_monitoring_city",
+        "knowledge",
         "report",
+        "board",
         "ops",
+        "graph",
     }
     excluded = {
-        "knowledge",
-        "board",
-        "graph",
         "enforcement_exam",
         "memory_consolidator",
     }

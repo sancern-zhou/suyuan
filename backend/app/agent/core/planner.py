@@ -213,11 +213,23 @@ class ReActPlanner:
     def _build_messages(
         conversation_history: List[Dict[str, Any]],
         user_content: Any,
+        current_query: str = "",
     ) -> List[Dict[str, Any]]:
-        """Append real input while keeping tool continuations at tool_result."""
+        """Append real input while keeping tool continuations at tool_result.
+
+        本轮查询只随第 1 轮 user_conversation 注入、不写历史；第 1 轮规划失败
+        后的重试轮 user_conversation 为空，请求就只剩历史。唤醒会话尾部必然是
+        上一轮的 assistant final，此时请求以 assistant 消息收尾，chat_completions
+        网关按 assistant prefill 处理，go/go2 的 flash 模型不支持，直接 HTTP 400
+        code 10013 连续熔断（2026-12-18 广东助手委派汇报实测）。这里用本轮查询
+        收尾，保证请求永远以 user 消息结束。
+        """
         messages = list(conversation_history)
         if isinstance(user_content, str):
             if not user_content.strip():
+                messages = ReActPlanner._close_trailing_assistant_turn(
+                    messages, current_query
+                )
                 return messages
         elif isinstance(user_content, list):
             # Image/document-only input is meaningful even without any text.
@@ -231,6 +243,31 @@ class ReActPlanner:
             ]
         if user_content:
             messages.append({"role": "user", "content": user_content})
+        else:
+            messages = ReActPlanner._close_trailing_assistant_turn(
+                messages, current_query
+            )
+        return messages
+
+    @staticmethod
+    def _close_trailing_assistant_turn(
+        messages: List[Dict[str, Any]],
+        current_query: str,
+    ) -> List[Dict[str, Any]]:
+        """Ensure the request does not end on an assistant message."""
+        if (
+            not current_query
+            or not current_query.strip()
+            or not messages
+            or messages[-1].get("role") != "assistant"
+        ):
+            return messages
+        logger.warning(
+            "planner_trailing_assistant_guard",
+            history_messages=len(messages),
+            query_chars=len(current_query),
+        )
+        messages.append({"role": "user", "content": current_query})
         return messages
 
     @staticmethod
@@ -304,6 +341,7 @@ class ReActPlanner:
         messages = self._build_messages(
             conversation_history,
             user_content if user_content is not None else user_conversation,
+            current_query=query,
         )
 
         # 转换工具为 Anthropic 格式
@@ -335,7 +373,9 @@ class ReActPlanner:
                 model=llm_model,
                 error=str(exc)[:300],
             )
-            retry_messages = self._build_messages(conversation_history, retry_content)
+            retry_messages = self._build_messages(
+                conversation_history, retry_content, current_query=query
+            )
             llm_response = await self.llm_service.chat_anthropic(
                 messages=retry_messages,
                 tools=anthropic_tools,
@@ -456,6 +496,7 @@ class ReActPlanner:
         messages = self._build_messages(
             conversation_history,
             user_content if user_content is not None else user_conversation,
+            current_query=query,
         )
 
         # 转换工具为 Anthropic 格式

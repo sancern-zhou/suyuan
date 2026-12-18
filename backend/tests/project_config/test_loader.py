@@ -100,6 +100,7 @@ def test_jiangxi_project_enables_fetchers_with_explicit_allowlist():
         "knowledge_graph_query",
         "read_session_resource",
         "read_file",
+        "read_data",
         "publish_session_file",
         "edit_file",
     ]
@@ -111,8 +112,8 @@ def test_jiangxi_project_enables_fetchers_with_explicit_allowlist():
     ]
     for mode in ("query", "expert", "chart"):
         assert "get_jiangxi_noise_data" in context.manifest.backend.agent_mode_tools[mode]
-    assert "read_data" not in context.manifest.backend.agent_mode_tools["knowledge"]
     for mode in (
+        "knowledge",
         "expert",
         "query",
         "report",

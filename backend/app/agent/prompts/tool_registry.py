@@ -300,6 +300,7 @@ KNOWLEDGE_TOOL_NAMES = [
     "knowledge_graph_query",
     "read_session_resource",
     "read_file",
+    "read_data",
     "list_directory",
     "search_files",
     "grep",
@@ -337,6 +338,7 @@ BOARD_TOOL_NAMES = [
     "list_session_resources",
     "publish_session_file",
     "read_file",
+    "read_data",
     "edit_file",
     "create_drawio_board",
     "render_drawio_board_candidate",
@@ -384,6 +386,7 @@ GRAPH_TOOL_NAMES = [
     "knowledge_graph_query",
     "knowledge_graph_build",
     "read_file",
+    "read_data",
     "edit_file",
     "grep",
     "list_directory",
@@ -397,13 +400,13 @@ GRAPH_TOOL_NAMES = [
 # 个人记忆与其他模式同一套机制（只是按用户隔离）：常驻层 MEMORY.md 用 edit_file
 # 维护；事实层只由后台整合器维护，记忆三件套不进任何交互面。
 ASSISTANT_TOOL_NAMES = [
-    # read_data 由 assistant 的 compute 插件声明（插件工具不得与宿主基础集重叠）。
     "todo_read",
     "todo_write",
     "list_session_resources",
     "publish_session_file",
     "read_session_resource",
     "read_file",
+    "read_data",
     "edit_file",
     "list_skills",
     "view_skill",

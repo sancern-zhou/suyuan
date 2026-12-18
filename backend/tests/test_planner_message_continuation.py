@@ -124,3 +124,35 @@ async def test_new_input_is_preserved_after_tool_result(streaming, new_content, 
 async def test_first_user_query_is_preserved(streaming):
     messages = await request_messages(streaming, [], "把图片注册为资源")
     assert messages == [{"role": "user", "content": "把图片注册为资源"}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("empty_content", [None, "", " \n", [], [{"type": "text", "text": " "}]])
+async def test_assistant_tailed_history_gets_query_back(streaming, empty_content):
+    """历史以 assistant 收尾且本轮输入为空时，用本轮查询闭合请求。
+
+    2026-12-18 广东实测：唤醒 prompt 不写历史，第 1 轮规划失败后的重试轮
+    user_conversation 为空，请求以 assistant 消息收尾，go 网关按 assistant
+    prefill 处理而 flash 模型不支持，直接 400 code 10013 熔断。
+    """
+    history = [
+        {"role": "user", "content": "上一轮问题"},
+        {
+            "role": "assistant",
+            "content": [{"type": "text", "text": "已暂停，等待用户回答后继续。"}],
+        },
+    ]
+    original = deepcopy(history)
+    messages = await request_messages(streaming, history, "", empty_content)
+
+    assert messages[:-1] == original
+    assert messages[-1] == {"role": "user", "content": "把图片注册为资源"}
+    assert history == original
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [False, True])
+async def test_empty_history_with_empty_input_stays_empty(streaming):
+    messages = await request_messages(streaming, [], "")
+    assert messages == []

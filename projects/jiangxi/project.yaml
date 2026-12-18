@@ -198,6 +198,7 @@ backend:
       # edit_file 硬性要求先 read_file，两者需成对保留。
       - read_session_resource
       - read_file
+      - read_data
       - publish_session_file
       # 模式级 MEMORY.md 维护（knowledge 非 assistant，提示词自动附加
       # 长期记忆契约，需要 edit_file 才能执行增改删）
