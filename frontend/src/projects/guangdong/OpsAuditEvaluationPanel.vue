@@ -101,20 +101,29 @@
                 <option value="">全部类型</option>
                 <option v-for="kind in KIND_LABELS" :key="kind.id" :value="kind.id">{{ kind.label }}</option>
               </select>
+              <label class="archived-toggle">
+                <input v-model="showArchived" type="checkbox" />
+                <span>显示已归档（{{ doneItems.length }}）</span>
+              </label>
             </div>
             <ul class="worklist-list" role="list">
-              <li v-for="item in worklist" :key="itemKey(item)" :class="{ active: activeItem === itemKey(item) }">
+              <li v-for="item in displayItems" :key="itemKey(item)"
+                  :class="{ active: activeItem === itemKey(item), done: item.done }">
                 <button type="button" class="worklist-item" @click="openItem(item)">
                   <span class="item-head">
-                    <span :class="['tag', `kind-${item.kind}`]">{{ kindLabel(item.kind) }}</span>
+                    <span :class="['tag', item.done ? 'ok' : `kind-${item.kind}`]">
+                      {{ item.done ? '已完成' : kindLabel(item.kind) }}
+                    </span>
                     <span class="item-progress">{{ item.labeled }}/{{ item.case_ids.length }}</span>
                   </span>
                   <span class="item-title">{{ item.title }}</span>
-                  <span class="item-reason">{{ item.reason }}</span>
+                  <span class="item-reason">{{ item.done ? '全部案例已判定，归档存查' : item.reason }}</span>
                 </button>
               </li>
             </ul>
-            <div v-if="!worklist.length" class="empty-hint">该类型下没有待标注项。</div>
+            <div v-if="!displayItems.length" class="empty-hint">
+              {{ doneItems.length ? '待办已清空；勾选“显示已归档”查看已判定项。' : '该类型下没有待标注项。' }}
+            </div>
             <div v-if="worklistPaging.total > worklistPaging.limit" class="pager">
               <button type="button" :disabled="worklistPaging.offset === 0" @click="loadWorklist(worklistPaging.offset - worklistPaging.limit)">上一页</button>
               <span>第 {{ worklistPaging.offset / worklistPaging.limit + 1 }} 页 · 共 {{ worklistPaging.total }} 项</span>
@@ -598,6 +607,11 @@ const activeItemData = computed(() => worklist.value.find(row => itemKey(row) ==
 const members = computed(() => activeItemData.value?.case_ids || [])
 const activeCaseId = computed(() => members.value[activeIndex.value] || '')
 const isVisualItem = computed(() => VISUAL_KINDS.has(activeItemData.value?.kind))
+// 归档显示：全部案例已判定（done）的项默认收起，勾选"显示已归档"才列出；待办在前。
+const showArchived = ref(false)
+const doneItems = computed(() => worklist.value.filter(row => row.done))
+const pendingItems = computed(() => worklist.value.filter(row => !row.done))
+const displayItems = computed(() => (showArchived.value ? [...pendingItems.value, ...doneItems.value] : pendingItems.value))
 // 抽检模式：图片案例有明确人工判定后才揭晓自动审核结论与预标（判定来源须是人工反馈）。
 const currentLabel = computed(() => caseEvidence.value?.label || null)
 const evidenceRevealed = computed(() => !isVisualItem.value || Boolean(
@@ -1116,8 +1130,11 @@ onMounted(refresh)
 .tab-body { padding: 14px 18px 28px; }
 .labeling-layout { display: grid; grid-template-columns: minmax(280px, 340px) 1fr; gap: 16px; align-items: start; }
 .worklist { border: 1px solid var(--border-2, #e8e8e8); border-radius: 6px; overflow: hidden; }
-.worklist-toolbar { padding: 8px; border-bottom: 1px solid var(--border-2, #e8e8e8); }
+.worklist-toolbar { padding: 8px; border-bottom: 1px solid var(--border-2, #e8e8e8); display: grid; gap: 6px; }
 .worklist-toolbar .select { width: 100%; }
+.archived-toggle { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--text-2, #666); cursor: pointer; }
+.worklist-list li.done { background: var(--bg-muted, #fafafa); }
+.worklist-list li.done .item-title { color: var(--text-3, #999); }
 .worklist-list { list-style: none; margin: 0; padding: 0; max-height: 60vh; overflow-y: auto; }
 .worklist-list li + li { border-top: 1px solid var(--border-1, #f0f0f0); }
 .worklist-list li.active { background: var(--bg-hover, #f5f8ff); }

@@ -635,15 +635,17 @@ def build_worklist(snapshot: dict, diagnostics: dict | None = None, *, sample_li
 
 
 def with_progress(items: list[dict], dataset: dict) -> list[dict]:
-    """把当前数据集版本的标签状态合并到清单项上。"""
+    """把当前数据集版本的标签状态合并到清单项上；全部判定的项标记 done 供页面归档。"""
     labels = {case["id"]: (case.get("label") or {}) for case in dataset.get("cases") or []}
     merged = []
     for item in items:
         states = {case_id: labels.get(case_id, {}).get("label", "unknown") for case_id in item["case_ids"]}
+        pending = sum(state not in DECIDED_LABELS for state in states.values())
         merged.append({
             **item, "case_states": states,
-            "labeled": sum(state in DECIDED_LABELS for state in states.values()),
-            "pending": sum(state not in DECIDED_LABELS for state in states.values()),
+            "labeled": len(states) - pending,
+            "pending": pending,
+            "done": pending == 0,
         })
     return merged
 

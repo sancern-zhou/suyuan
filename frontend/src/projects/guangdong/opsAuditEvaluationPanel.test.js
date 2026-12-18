@@ -457,3 +457,20 @@ test('submitting a verdict switches version in place and includes visual progres
   assert.doesNotMatch(evidence, /target="_blank"/)
   assert.match(evidence, /class="lightbox"/)
 })
+
+test('fully labeled items are archived out of the pending list until explicitly shown', async () => {
+  const pendingItem = { kind: 'visual_hit_pending', case_ids: ['v1', 'v2'], labeled: 1, pending: 1,
+                        case_states: { v1: 'issue', v2: 'unknown' }, done: false }
+  const doneItem = { kind: 'visual_hit_pending', case_ids: ['v3', 'v4'], labeled: 2, pending: 0,
+                     case_states: { v3: 'issue', v4: 'no_issue' }, done: true }
+  const { state } = await setupPanel({})
+  state.worklist.value = [pendingItem, doneItem]
+  assert.deepEqual(state.displayItems.value.map(row => row.case_ids[0]), ['v1'],
+                   '默认只显示待办，已判完的项归档')
+  assert.equal(state.doneItems.value.length, 1)
+  state.showArchived.value = true
+  assert.deepEqual(state.displayItems.value.map(row => row.case_ids[0]), ['v1', 'v3'],
+                   '勾选后待办在前、归档在后')
+  assert.match(panelTemplate(), /已完成/)
+  assert.match(panelTemplate(), /显示已归档/)
+})

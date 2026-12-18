@@ -203,6 +203,16 @@ def test_prelabel_is_revealed_only_after_a_verdict(page):
     combined = client.get(f"{BASE}/datasets/{labeled.json()['dataset_id']}/worklist").json()
     assert combined["progress"]["labeled"] == 1
     assert combined["visual"]["progress"]["labeled"] == 1
+    # 清单项带 done 标记：判完一部分是待办，全部判完则归档（前端据此收起）。
+    hit_item = next(item for item in combined["items"] if item["kind"] == "visual_hit_pending")
+    assert (hit_item["labeled"], hit_item["pending"], hit_item["done"]) == (1, 1, False)
+    other = next(case for case in _visual_cases(page) if case["id"] != case_id)
+    labeled_twice = client.post(f"{BASE}/datasets/{labeled.json()['dataset_id']}/labels",
+                                json={"case_ids": [other["id"]], "label": "no_issue", "cause": "semantic_decision"})
+    assert labeled_twice.status_code == 200, labeled_twice.text
+    final = client.get(f"{BASE}/datasets/{labeled_twice.json()['dataset_id']}/worklist").json()
+    hit_item = next(item for item in final["items"] if item["kind"] == "visual_hit_pending")
+    assert (hit_item["labeled"], hit_item["pending"], hit_item["done"]) == (2, 0, True)
 
 
 def test_sample_seal_and_visual_run_submit_jobs(page):
