@@ -14,7 +14,7 @@ from typing import Dict, FrozenSet, Iterable, List, Optional
 
 # 工具实现可由显式后端工作流继续使用，但不得向任何 Agent 暴露。
 # 组分查询（get_vocs_data 等）与组分分析（calculate_carbon 等）已对
-# query_component / expert_component / deliberation_chemistry / 问数与专家主模式开放。
+# query_component / expert_component / 问数与专家主模式开放。
 # 仍隐藏：综合兜底聚合、综合 PMF、轨迹源解析、地图生成、空气质量预报。
 AGENT_HIDDEN_TOOL_NAMES = frozenset({
     "aggregate_data",
@@ -528,64 +528,6 @@ MEMORY_CONSOLIDATOR_TOOL_NAMES = [
     "agent_case_library",
 ]
 
-# ===== 会商专用模式工具 =====
-DELIBERATION_METEOROLOGY_TOOL_NAMES = [
-    "list_session_resources",
-    "publish_session_file",
-    "get_weather_forecast",
-    "get_observed_meteorology",
-    "meteorological_trajectory_analysis",
-    "analyze_trajectory_sources",
-    "todo_read",
-    "todo_write",
-]
-
-DELIBERATION_MONITORING_TOOL_NAMES = [
-    "list_session_resources",
-    "publish_session_file",
-    "execute_python",
-    "todo_read",
-    "todo_write",
-]
-
-DELIBERATION_CHEMISTRY_TOOL_NAMES = [
-    "list_session_resources",
-    "publish_session_file",
-    "get_vocs_data",
-    "get_vocs_species",
-    "get_vocs_ofp",
-    "get_ofp_top10",
-    "get_pm25_ionic",
-    "get_pm25_carbon",
-    "get_pm25_crustal",
-    "get_pm25_recovery",
-    "get_pm25_trace",
-    "calculate_vocs_pmf",
-    "calculate_reconstruction",
-    "calculate_carbon",
-    "calculate_soluble",
-    "calculate_crustal",
-    "calculate_trace",
-    "execute_python",
-    "todo_read",
-    "todo_write",
-]
-
-DELIBERATION_REVIEWER_TOOL_NAMES = [
-    "list_session_resources",
-    "publish_session_file",
-    "read_file",
-    "read_data",
-    "write_file",
-    "edit_file",
-    "grep",
-    "list_directory",
-    "search_files",
-    "execute_python",
-    "todo_read",
-    "todo_write",
-]
-
 # ========================================
 # 工具字典生成（向后兼容）
 # ========================================
@@ -626,10 +568,6 @@ GRAPH_TOOLS = _build_tool_dict(GRAPH_TOOL_NAMES)
 ASSISTANT_TOOLS = _build_tool_dict(ASSISTANT_TOOL_NAMES)
 ENFORCEMENT_EXAM_TOOLS = _build_tool_dict(ENFORCEMENT_EXAM_TOOL_NAMES)
 MEMORY_CONSOLIDATOR_TOOLS = _build_tool_dict(MEMORY_CONSOLIDATOR_TOOL_NAMES)
-DELIBERATION_METEOROLOGY_TOOLS = _build_tool_dict(DELIBERATION_METEOROLOGY_TOOL_NAMES)
-DELIBERATION_MONITORING_TOOLS = _build_tool_dict(DELIBERATION_MONITORING_TOOL_NAMES)
-DELIBERATION_CHEMISTRY_TOOLS = _build_tool_dict(DELIBERATION_CHEMISTRY_TOOL_NAMES)
-DELIBERATION_REVIEWER_TOOLS = _build_tool_dict(DELIBERATION_REVIEWER_TOOL_NAMES)
 
 # Backward-compatible order aliases used by tests and older callers.
 PPT_TOOL_ORDER = PPT_TOOL_NAMES
@@ -657,7 +595,7 @@ def get_tools_by_mode(mode: str) -> Dict[str, str]:
     根据模式获取工具有序白名单。
 
     Args:
-        mode: "assistant" | "ppt" | "expert" | "expert_meteorology" | "expert_analysis" | "expert_component" | "query" | "query_monitoring" | "query_monitoring_station" | "query_monitoring_city" | "query_forecast" | "query_component" | "report" | "office" | "enforcement_exam" | "board" | "ops" | "memory_consolidator" | "deliberation_*"
+        mode: "assistant" | "ppt" | "expert" | "expert_meteorology" | "expert_analysis" | "expert_component" | "query" | "query_monitoring" | "query_monitoring_station" | "query_monitoring_city" | "query_forecast" | "query_component" | "report" | "office" | "enforcement_exam" | "board" | "ops" | "memory_consolidator"
 
     Returns:
         工具字典 {tool_name: ""}，key 顺序即工具顺序。
@@ -683,10 +621,6 @@ def get_tools_by_mode(mode: str) -> Dict[str, str]:
         "ops": OPS_TOOLS,
         "graph": GRAPH_TOOLS,
         "memory_consolidator": MEMORY_CONSOLIDATOR_TOOLS,
-        "deliberation_meteorology": DELIBERATION_METEOROLOGY_TOOLS,
-        "deliberation_monitoring": DELIBERATION_MONITORING_TOOLS,
-        "deliberation_chemistry": DELIBERATION_CHEMISTRY_TOOLS,
-        "deliberation_reviewer": DELIBERATION_REVIEWER_TOOLS,
     }
 
     if mode == "social":

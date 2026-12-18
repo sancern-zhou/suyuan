@@ -19,7 +19,6 @@ LLM Tools
 3. Visualization Tools - 可视化工具（生成图表和地图配置）
    - execute_echarts_python - 生成前端交互式 ECharts 图表
    - create_business_chart - 绘制特定业务图型和固定报告模板
-   - create_data_chart - 用结构化数据绘制趋势、对比与占比图（不执行代码）
    - generate_map - 生成高德地图配置
 
 4. Task Management Tools - 任务管理工具（housekeeping状态管理）
@@ -432,10 +431,6 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
     with _loading_tool("create_business_chart"):
         from app.tools.visualization.create_business_chart import CreateBusinessChartTool
         registry.register(CreateBusinessChartTool(), priority=213)
-
-    with _loading_tool("create_data_chart"):
-        from app.tools.visualization.create_data_chart import CreateDataChartTool
-        registry.register(CreateDataChartTool(), priority=214)
 
     register_project_tools("station_reports")
 

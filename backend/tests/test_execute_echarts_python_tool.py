@@ -8,6 +8,7 @@ from app.agent.resources.contracts import ResourceDeclaration
 from app.agent.prompts.tool_registry import get_tools_by_mode
 from app.tools import create_global_tool_registry
 from app.tools.utility.execute_python_tool import ExecuteEChartsPythonTool, ExecutePythonTool
+from app.tools.visualization.echarts_visual import build_echarts_visuals
 
 
 def test_execute_python_discovers_session_path_used_by_open():
@@ -239,3 +240,14 @@ def test_execute_python_schema_does_not_advertise_echarts_visuals():
     assert "返回visuals" not in description
     assert "visuals" not in str(schema.get("parameters", {}))
     assert "[[chart:" in description
+
+
+def test_shared_echarts_visual_builder_keeps_the_existing_contract():
+    visuals = build_echarts_visuals(
+        [{"title": {"text": "demo"}, "series": [{"type": "line", "data": [1, 2]}], "xAxis": {}, "yAxis": {}}],
+        generator="execute_python",
+    )
+    (visual,) = visuals
+    assert visual["meta"] == {"generator": "execute_python", "schema_version": "echarts_standard"}
+    assert visual["type"] == "line" and visual["title"] == "demo"
+    assert visual["id"].startswith("echarts_")

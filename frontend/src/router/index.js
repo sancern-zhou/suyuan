@@ -2,9 +2,6 @@ import { createRouter, createWebHistory, createWebHashHistory } from 'vue-router
 import ReactAnalysisView from '@/views/ReactAnalysisView.vue'
 import FetchersView from '@/views/FetchersView.vue'
 import KnowledgeBaseView from '@/views/KnowledgeBaseView.vue'
-import ToolsManagementView from '@/views/ToolsManagementView.vue'
-import SkillsManagementView from '@/views/SkillsManagementView.vue'
-import ExpertDeliberationView from '@/views/ExpertDeliberationView.vue'
 import LoginView from '@/views/LoginView.vue'
 import AccessDeniedView from '@/views/AccessDeniedView.vue'
 import SsoView from '@/views/SsoView.vue'
@@ -52,24 +49,6 @@ const routes = [
       name: 'knowledge-base',
       component: KnowledgeBaseView,
       meta: { title: '知识库管理', requiredModule: 'legacy' }
-    },
-    {
-      path: '/tools-management',
-      name: 'tools-management',
-      component: ToolsManagementView,
-      meta: { title: '工具管理', requiredModule: 'legacy' }
-    },
-    {
-      path: '/skills-management',
-      name: 'skills-management',
-      component: SkillsManagementView,
-      meta: { title: '技能管理', requiredModule: 'legacy' }
-    },
-    {
-      path: '/expert-deliberation',
-      name: 'expert-deliberation',
-      component: ExpertDeliberationView,
-      meta: { title: '专家会商推演', requiredModule: 'legacy' }
     },
     {
       path: '/:pathMatch(.*)*',

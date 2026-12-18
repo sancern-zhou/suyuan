@@ -258,7 +258,6 @@ def test_sensitive_tools_stay_out_of_the_default_surface():
     # deferred 默认档：各插件只留锚点，其余工具以存根常驻。
     assert "execute_python" in enabled.resident_tools
     assert "create_report_package" in enabled.resident_tools
-    assert "create_data_chart" in enabled.resident_tools
     assert "create_business_chart" in enabled.deferred_tools
     # 综合入口默认不装任何新增包（含 report_publish）；它们全部由开关控制。
     assert not {plugin.id for plugin in enabled.plugins} & set(OPT_IN_PACKS)
@@ -335,7 +334,6 @@ def test_platform_modes_do_not_gain_assistant_only_tools():
     for mode in ("query", "gd_query", "ops", "report", "expert", "station_fault_diagnosis", "operations_analysis"):
         tools = set(get_tools_by_mode(mode))
         assert "query_guangdong_ops_metrics" not in tools, mode
-        assert "create_data_chart" not in tools, mode
         assert "spawn" not in tools or mode == "assistant"
 
 

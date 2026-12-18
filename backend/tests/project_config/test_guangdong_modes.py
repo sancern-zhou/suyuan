@@ -483,8 +483,8 @@ def test_unreachable_observed_meteorology_tool_stays_out_of_guangdong():
         tools = set(plugin.manifest.tools.resident) | set(plugin.manifest.tools.deferred)
         assert "get_observed_meteorology" not in tools, plugin.id
 
-    # 共享白名单仍点名该工具的四个模式：禁用后不可见，历史/实况气象有替代入口。
-    for mode in ("query", "expert", "expert_meteorology", "deliberation_meteorology"):
+    # 共享白名单仍点名该工具的三个模式：禁用后不可见，历史/实况气象有替代入口。
+    for mode in ("query", "expert", "expert_meteorology"):
         tools = set(get_tools_by_mode(mode))
         assert "get_observed_meteorology" not in tools, mode
         assert "get_weather_data" in tools, mode

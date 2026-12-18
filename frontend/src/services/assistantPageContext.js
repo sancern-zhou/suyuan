@@ -6,7 +6,6 @@ const ROUTE_TITLES = {
   'tools-management': '工具管理',
   'skills-management': '技能管理',
   'social-accounts': '社交账号管理',
-  'expert-deliberation': '专家会商推演'
 }
 
 export function buildAssistantPageContext(route) {

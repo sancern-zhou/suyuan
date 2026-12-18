@@ -9,7 +9,6 @@
         :show-reflexion="false"
         :reflexion-count="0"
         :use-markdown="true"
-        assistant-mode="graph"
         :selected-message-id="null"
         :visualization-panel-ref="null"
         :has-more-messages="false"

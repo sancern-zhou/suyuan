@@ -20,7 +20,7 @@
 | `meteorology`（项目清单替换共享） | 广东 21 地市 NMC 观测、ERA5 历史网格、Open-Meteo 预报、站点级气象与风廓线。只读 | 常驻锚点：`get_current_weather`；按需：`get_weather_data`、`get_weather_forecast`、`get_universal_meteorology`、`get_platform_weather_image` | 开 | `guangdong-meteorology-lookup` |
 | `guangdong_ops_metrics`（项目） | 工单、告警、巡检、设备、绩效的**聚合**指标，口径唯一，带数据时点与质量状态；写 `guangdong_sync.query_audit` 审计 | 常驻锚点：`query_guangdong_ops_metrics` | 开 | `guangdong-ops-metrics-answers`、`operations-risk-prevention-report` |
 | `knowledge_base`（共享） | 检索当前账号可读知识库、读原文并登记会话资源；图谱只读检索 | 常驻锚点：`knowledge_qa_workflow`；按需：`knowledge_document_reader`、`knowledge_graph_query` | 开 | `knowledge-evidence-answering` |
-| `charts`（共享） | 结构化数据生成趋势/对比/堆积/占比图与专用业务图型，**写会话资源**，不外发 | 常驻锚点：`create_data_chart`；按需：`create_business_chart` | 开 | `data-chart-delivery` |
+| `charts`（共享） | 风玫瑰、污染日历、气象时序、行政区地图等专用业务图型，**写会话资源**，不外发 | 按需：`create_business_chart` | 开 | `data-chart-delivery` |
 | `word_document`（项目，2026-12-04 由 office_reader 拆出） | 读取 Word 文档并回答、摘录与整理；docx_authoring 创作（python-docx，非公文）+ validate_office 渲染级验收 | 常驻锚点：`read_docx`；按需：`validate_office` | 开 | `docx_authoring`、`office-document-reading` |
 | `spreadsheet`（项目，2026-12-04 由 office_reader 拆出） | 读取 Excel 工作簿（sheet 清单、表头与数据预览，新增 `read_xlsx`）；批量加工与创作走 xlsx_authoring 技能 | 常驻锚点：`read_xlsx` | 开 | `xlsx_authoring` |
 | `presentation`（项目，2026-12-04 由 office_reader 拆出） | 读取 PPT 文档并回答、摘录与整理；pptx_authoring 创作（python-pptx）+ validate_pptx 渲染级验收 | 常驻锚点：`read_pptx`；按需：`validate_pptx` | 开 | `pptx_authoring`、`office-document-reading` |
@@ -94,7 +94,7 @@
 
 | 提问 | 期望路径 |
 | --- | --- |
-| 广州今年 PM2.5 同比怎么样，并画趋势 | 直做：`query_city_standard_yoy_report`（存根工具，轨迹里先 `tool_search` 取契约，属预期）+ `query_gd_suncere_city_day` → `create_data_chart`，答案带时段、口径与单位 |
+| 广州今年 PM2.5 同比怎么样，并画趋势 | 直做：`query_city_standard_yoy_report`（存根工具，轨迹里先 `tool_search` 取契约，属预期）+ `query_gd_suncere_city_day` → `execute_echarts_python`（对话趋势图；静态报告图则用 `execute_python`），答案带时段、口径与单位 |
 | 按市对比今年故障工单完成率 | 直做：`query_guangdong_ops_metrics`（先 `describe_cube='WorkOrder'`），过滤 `orderType in Fault/SupFault`，声明完成率分母含作废 |
 | 查断数处置规程并给出处 | 直做：`knowledge_qa_workflow` → 必要时 `knowledge_document_reader`，给文档名与知识库出处 |
 | 读一下这份周报 Word，列出三条主要问题 | 直做：`read_docx`，**不得出现 call_sub_agent**；摘录带文档名与位置 |
@@ -113,7 +113,7 @@
 cd backend
 PROJECT=guangdong PYTHONPATH=D:/suyuan-assistant-test-deps /d/conda/envs/backend_py311/python.exe -m pytest \
   tests/plugins tests/project_config tests/test_guangdong_ops_metrics_tool.py \
-  tests/test_create_data_chart.py tests/test_assistant_knowledge_permissions.py \
+  tests/test_assistant_knowledge_permissions.py \
   tests/test_guangdong_station_geo_tools.py tests/test_assistant_office_roles.py \
   tests/test_primary_mode_delegation.py tests/test_agent_mode_context_budget.py \
   tests/test_ops_mode_exposure.py tests/core/test_async_no_blocking_calls.py -q
