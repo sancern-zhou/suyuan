@@ -363,6 +363,11 @@ backend:
       - grep
       - edit_file
       - list_session_resources
+  # 助手单次委派白名单（assistant_sub_agent_modes）：江西统一助手已通过能力插件
+  # 直接挂载问数、知识、研判、报告与文档能力，不存在助手自身缺少执行链路的单次
+  # 委派场景；空清单关闭 call_sub_agent 单次委派（任务量大、耗时不构成委派理由）。
+  # 报告三个项目子模式仅归 report 父策略编排，assistant DAG 不编排它们。
+  assistant_sub_agent_modes: []
   # 报告 DAG 项目子模式（参照广东 gd_ops_* 做法：按数据域拆分，每个子模式只
   # 暴露本域工具，父 Agent 无法把跨域任务塞给单个节点；跨域取数列入 data_gaps
   # 交父委派）。噪声域站点/城市/区县是同一 API 族的参数分支（无链路差异），
