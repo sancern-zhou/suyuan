@@ -159,16 +159,16 @@ scheduled_tasks 到点执行 → 工作流 / 报告 → 产出文件与待审核
 | 改首页布局、地图、任务卡片 | `frontend/src/components/coordinator/` | `AgentPlatform.vue`、`MainLayout.vue` | 后端提示词 |
 | 改对话后的业务规则 | `project.yaml → mode_prompt_files` + `agent_mode_tools` | 对应 prompt、Skill、工具实现 | 聊天页面组件 |
 | 改工单审核台字段或交互 | `WorkOrderReviewCenterPanel.vue` | `jiangsuWorkOrderReviewApi.js` → API → service | Agent 运行时 |
-| 改工单取数或证据内容 | `project.yaml → ops` 工具清单 | `tools/jiangsu/fault_diagnosis.py`、`review_evidence.py` 及抓取器 | 仅改页面提示 |
-| 改例行工单审核规则 | `skills/ops-work-order-audit/SKILL.md` | `tools/jiangsu/ops_audit_review.py` → `services/ops_audit/` 规则与配置 | 只改 AI 最终措辞 |
-| 改监测数据查询 | `project.yaml → jiangsu_query` 工具清单 | `prompts/jiangsu_query.md` → `tools/jiangsu/query_tools.py`、`station_data.py` | 首页组件 |
+| 改工单取数或证据内容 | `project.yaml → ops` 工具清单 | `backend/app/tools/jiangsu/fault_diagnosis.py`、`review_evidence.py` 及抓取器 | 仅改页面提示 |
+| 改例行工单审核规则 | `skills/ops-work-order-audit/SKILL.md` | `backend/app/tools/jiangsu/ops_audit_review.py` → `services/ops_audit/` 规则与配置 | 只改 AI 最终措辞 |
+| 改监测数据查询 | `project.yaml → jiangsu_query` 工具清单 | `prompts/jiangsu_query.md` → `backend/app/tools/jiangsu/query_tools.py`、`station_data.py` | 首页组件 |
 | 改统计指标定义/计算 | 工具名 `jiangsu_query_metrics`、`execute_jiangsu_mart_sql` | `tools/query/` 语义层与受控 SQL；口径变化先经业务确认 | 让 AI 在提示词里现场算数 |
 | 改报告某数据域 | `project.yaml → agent_workflow_modes` 对应子模式 | `prompts/internal/`、对应 Skill、该域工具与超时 | 整个 Agent 框架 |
 | 改报告章节、写作和证据边界 | `prompts/operations_analysis.md` | 对应报告 Skill | 取数工具（除非数据本身错） |
 | 改定时任务周期或说明 | `projects/jiangsu-ops/scheduled_tasks/*.json` | `project.yaml → scheduled_tasks`、任务构造与 worker | 前端任务页面 |
 | 改数据同步周期/字段 | `project.yaml → backend.fetchers` | `backend/app/fetchers/` 对应文件与 service | 只改页面 |
 | 改智能事件中心 | `smart_event_*` 模式与提示词 | `SmartEventCenterPanel.vue`、`jiangsuSmartEventsApi.js`、对应 API 与 service | 故障工单工具 |
-| 改设备反控确认流程 | `device_control` 模式与提示词 | `DeviceControlProcessPanel.vue`、`tools/jiangsu/device_control.py` | 绕过人工确认；必须专项评审 |
+| 改设备反控确认流程 | `device_control` 模式与提示词 | `DeviceControlProcessPanel.vue`、`backend/app/tools/jiangsu/device_control.py` | 绕过人工确认；必须专项评审 |
 
 注意：快捷问题（首页“今日运维态势”等）除 YAML 种子外还有运行时管理接口（`backend/app/api/coordinator_config_routes.py`，管理台可增删改）。线上已维护过的快捷问题以数据库为准，改 YAML 不一定覆盖。
 

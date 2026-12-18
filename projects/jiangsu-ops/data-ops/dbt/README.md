@@ -3,7 +3,7 @@
 ## 这是什么
 
 ODS → mart/dim 加工层的 dbt 化重建（2026-10-02 起），替代原 `sync/mart_*.sql` + `dim_*.sql` 的
-psql 脚本序列。抽数（SQL Server → jiangsu_ods）仍由 `sync/sync_table.py` 负责，dbt 只管
+psql 脚本序列。抽数（SQL Server → jiangsu_ods）仍由 `../sync/sync_table.py` 负责，dbt 只管
 加工：建模、依赖排序、原子换名重建、数据测试、字典表变更快照。
 
 ## 目录

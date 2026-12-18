@@ -489,7 +489,7 @@ P3 另有两个候选，是否做取决于第九节的待定结论：
 
 | 文件 | 职责 |
 | --- | --- |
-| `jiangsuWorkbenchConversation.js` | 按工作项解析执行会话（列表接口不带会话，只有审核详情按权限给出 `conversation_session_id`）；按 sequence 倒序分页往前翻、按序拼成一段；只留用户提问与助手回答，过程消息不展开；内联图表被正文引用时不再重复列图 |
+| `jiangsuWorkbenchConversation.js` | 按工作项解析执行会话（列表接口不带会话，只有审核详情按权限给出 `conversation_session_id`）；按 sequence 倒序分页往前翻、按序拼成一段；只留用户提问与助手回答，过程消息不展开；内联图表被正文引用时不再重复列图（2026-12-18 已删除：对话记录页签早已移除，工作台只保留对话浮窗） |
 | `JiangsuWorkbenchConversationTab.vue` | 页签：只读呈现，无输入框；复用 `ConversationMessageList` |
 | 两个场景包 | `tabs` 增加 `{ id: 'conversation', label: '对话记录' }` |
 
