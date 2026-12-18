@@ -147,6 +147,10 @@ class SimplifiedContextBuilder:
         # knowledge.graph_entry_modes 中声明当前模式时由每轮入口确定性生成。
         self.graph_entry_context: Optional[str] = None
 
+        # 最近一次完整构建计入的固定上下文（system + 当前输入 + 工具 schema）。
+        # 溢出恢复时沿用同一口径，不能退化成 fixed_tokens=0。
+        self._last_fixed_context_tokens = 0
+
         logger.info(
             "context_builder_initialized",
             max_context=self.max_context_tokens,
@@ -161,7 +165,8 @@ class SimplifiedContextBuilder:
         latest_observation: str = "",
         conversation_history: Optional[List[Dict[str, Any]]] = None,
         mode: str = "expert",  # ✅ 新增：Agent模式
-        is_interruption: bool = False  # ✅ 新增：中断标志
+        is_interruption: bool = False,  # ✅ 新增：中断标志
+        tool_schema_tokens: int = 0,
     ) -> Dict[str, Any]:
         """
         为 Thought + Action 构建完整上下文
@@ -172,6 +177,7 @@ class SimplifiedContextBuilder:
             latest_observation: 最新观察结果（可选）
             conversation_history: 对话历史（可选，LLM消息格式）
             mode: Agent模式（"assistant" | "expert"）
+            tool_schema_tokens: 本轮 tool schema 的 Token 估算；固定开销的一部分
 
         Returns:
             {
@@ -180,7 +186,10 @@ class SimplifiedContextBuilder:
                 "tokens": {
                     "system": int,
                     "user": int,
+                    "history": int,
+                    "tools": int,
                     "total": int,
+                    "total_with_tools": int,
                     "compressed": bool
                 }
             }
@@ -213,12 +222,15 @@ class SimplifiedContextBuilder:
             conversation_history=conversation_history,
             is_interruption=is_interruption  # ✅ 传递中断标志
         )
+        tool_tokens = max(0, int(tool_schema_tokens or 0))
         user_tokens = token_budget_manager.count_tokens(user_conversation)
         history_tokens = self._estimate_messages_tokens(conversation_history)
 
-        # 3. 计算总token（包含结构化历史的估算）
-        total_tokens = system_tokens + user_tokens + history_tokens
+        # 3. 计算总token：硬预算校验也计入工具 schema，这里不能漏算。
+        fixed_tokens = system_tokens + user_tokens + tool_tokens
+        total_tokens = fixed_tokens + history_tokens
         max_allowed = int(self.max_context_tokens * self.compression_threshold)
+        self._last_fixed_context_tokens = fixed_tokens
 
         logger.info(
             "context_built",
@@ -226,6 +238,7 @@ class SimplifiedContextBuilder:
             system_tokens=system_tokens,
             user_tokens=user_tokens,
             history_tokens=history_tokens,
+            tool_schema_tokens=tool_tokens,
             total_tokens=total_tokens,
             max_allowed=max_allowed,
             usage_ratio=f"{total_tokens/self.max_context_tokens*100:.1f}%"
@@ -245,7 +258,7 @@ class SimplifiedContextBuilder:
             # ✅ 修复：直接压缩 conversation_history 并持久化到 session
             compressed_history = await self._compress_and_persist_history(
                 conversation_history,
-                fixed_tokens=system_tokens + user_tokens,
+                fixed_tokens=fixed_tokens,
             )
 
             # 用压缩后的历史重新构建 user_conversation
@@ -274,6 +287,8 @@ class SimplifiedContextBuilder:
             user_tokens = user_tokens_after
             history_tokens = history_tokens_after
             conversation_history = compressed_history
+            fixed_tokens = system_tokens + user_tokens + tool_tokens
+            self._last_fixed_context_tokens = fixed_tokens
 
         self._append_message_layer_metadata(conversation_history)
 
@@ -300,7 +315,9 @@ class SimplifiedContextBuilder:
                 "system": system_tokens,
                 "user": user_tokens,
                 "history": history_tokens,
+                "tools": tool_tokens,
                 "total": system_tokens + user_tokens + history_tokens,
+                "total_with_tools": system_tokens + user_tokens + tool_tokens + history_tokens,
                 "compressed": compressed
             }
         }
@@ -982,23 +999,57 @@ class SimplifiedContextBuilder:
 
         return "\n\n".join(sections)
 
-    async def force_compact_history(self, *, reason: str = "provider_context_overflow") -> bool:
+    async def force_compact_history(
+        self,
+        *,
+        reason: str = "provider_context_overflow",
+        fixed_tokens: Optional[int] = None,
+    ) -> bool:
         """强制压缩会话历史并持久化（供 provider 溢出后的续跑路径调用）。
 
+        fixed_tokens 缺省沿用上一次正常上下文构建的固定开销
+        （system + 当前输入 + tool schema），避免恢复路径退回 fixed_tokens=0。
+
         Returns:
-            是否实际缩减了历史（False = 已无可压缩空间，调用方应终止运行）。
+            是否实际缩减了历史，且压缩后仍低于压缩预算线；否则调用方应终止。
         """
         messages = self.memory.session.get_messages_for_llm()
         if not messages:
             return False
+        effective_fixed = (
+            max(0, int(getattr(self, "_last_fixed_context_tokens", 0) or 0))
+            if fixed_tokens is None else max(0, int(fixed_tokens))
+        )
         before_tokens = self._estimate_messages_tokens(messages)
-        compacted = await self._compress_and_persist_history(messages, force_reason=reason)
+        if effective_fixed:
+            compacted = await self._compress_and_persist_history(
+                messages,
+                force_reason=reason,
+                fixed_tokens=effective_fixed,
+            )
+        else:
+            compacted = await self._compress_and_persist_history(
+                messages,
+                force_reason=reason,
+            )
         if compacted is None:
             return False
         after_tokens = self._estimate_messages_tokens(compacted)
-        # 以实际上下文体积判断进展：摘要重排后条数可能相同甚至更多，
-        # 但内容显著缩短时仍应继续，避免误判"无法缩减"而终止运行。
-        return after_tokens < before_tokens or len(compacted) < len(messages)
+        reduced = after_tokens < before_tokens or len(compacted) < len(messages)
+        max_context = int(getattr(self, "max_context_tokens", 0) or 0)
+        threshold = float(getattr(self, "compression_threshold", 0.0) or 0.0)
+        if max_context > 0 and threshold > 0:
+            max_allowed = int(max_context * threshold) - max(0, effective_fixed)
+            if max_allowed <= 0 or after_tokens > max_allowed:
+                logger.warning(
+                    "context_overflow_compaction_still_over_budget",
+                    before_tokens=before_tokens,
+                    after_tokens=after_tokens,
+                    max_allowed=max_allowed,
+                    fixed_tokens=effective_fixed,
+                )
+                return False
+        return reduced
 
     def _enforce_compact_floor(
         self,

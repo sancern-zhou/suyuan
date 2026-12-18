@@ -641,7 +641,14 @@ class AgentRuntime:
         # 用户回合首次迭代前公告可用技能目录（只追加，不占系统提示词与工具 schema）。
         async for event in self._announce_skill_catalog(state):
             yield event
-        context_result, conversation_history = await self._build_context(state)
+        prepared_tool_schemas, stubbed_names = self._prepare_planner_tool_schemas(
+            state,
+            self.memory.session.get_messages_for_llm(),
+        )
+        context_result, conversation_history = await self._build_context(
+            state,
+            tool_schemas=prepared_tool_schemas,
+        )
         attachments = self._effective_attachments(state)
         self._record_visual_context(state, attachments)
         if supports_native_multimodal(state.mode) and attachments:
@@ -660,7 +667,13 @@ class AgentRuntime:
         self._raise_if_cancelled()
         planner_result = None
         streaming_tool_executor = None
-        async for event in self._run_planner_stream(state, context_result, conversation_history):
+        async for event in self._run_planner_stream(
+            state,
+            context_result,
+            conversation_history,
+            tool_schemas=prepared_tool_schemas,
+            stubbed_names=stubbed_names,
+        ):
             self._raise_if_cancelled()
             if event.get("type") == "_planner_done":
                 planner_result = event["planner_result"]
@@ -1502,16 +1515,39 @@ class AgentRuntime:
             })
         return refs
 
-    async def _build_context(self, state: RunState) -> tuple[Dict[str, Any], List[Dict[str, Any]]]:
+    def _estimate_planner_tool_schema_tokens(
+        self,
+        tool_schemas: Optional[List[Dict[str, Any]]],
+    ) -> int:
+        """用硬预算校验同一估算器计量 tool schema，避免压缩触发漏算工具开销。"""
+        if not tool_schemas:
+            return 0
+        from app.utils.token_budget import estimate_final_request_input_tokens
+
+        return int(estimate_final_request_input_tokens(
+            messages=[],
+            tools=tool_schemas,
+            provider=getattr(self.config, "llm_provider", None),
+            model=getattr(self.config, "llm_model", None),
+            system="",
+        ))
+
+    async def _build_context(
+        self,
+        state: RunState,
+        *,
+        tool_schemas: Optional[List[Dict[str, Any]]] = None,
+    ) -> tuple[Dict[str, Any], List[Dict[str, Any]]]:
         latest_observation = ""
         if state.last_observation:
             latest_observation = self._format_observation(state.last_observation)
 
-        # 按本轮实际模型刷新构建器预算（未配置模型沿用全局 200K 默认）。
+        # 按本轮实际模型刷新构建器预算（未配置模型沿用全局默认）。
         self.context_builder.apply_model_budget(
             getattr(self.config, "llm_provider", None),
             getattr(self.config, "llm_model", None),
         )
+        tool_schema_tokens = self._estimate_planner_tool_schema_tokens(tool_schemas)
         conversation_history = self.memory.session.get_messages_for_llm()
         context_result = await self.context_builder.build_for_thought_action(
             query=state.user_query,
@@ -1520,6 +1556,7 @@ class AgentRuntime:
             conversation_history=conversation_history,
             mode=state.mode,
             is_interruption=self.config.is_interruption if state.iteration == 1 else False,
+            tool_schema_tokens=tool_schema_tokens,
         )
         workflow_definition = get_mode_workflow(state.mode)
         if workflow_definition:
@@ -1541,14 +1578,13 @@ class AgentRuntime:
         conversation_history = self.transcript_repairer.repair(conversation_history)
         return context_result, conversation_history
 
-    async def _run_planner_stream(
+    def _prepare_planner_tool_schemas(
         self,
         state: RunState,
-        context_result: Dict[str, Any],
-        conversation_history: List[Dict[str, Any]],
-    ) -> AsyncGenerator[Dict[str, Any], None]:
+        conversation_history: Optional[List[Dict[str, Any]]] = None,
+    ) -> tuple[List[Dict[str, Any]], set[str]]:
+        """组装本轮实际发送给模型的 tool schemas，并应用 deferred 存根。"""
         from app.agent.tool_adapter import get_tool_schemas
-        from ..core.streaming_tool_executor import StreamingToolExecutor
 
         # 按模式过滤工具 schema（节省 token）
         allowed_tool_names = self._allowed_tool_names_for_state(state)
@@ -1594,14 +1630,7 @@ class AgentRuntime:
                 original_tool_count=original_count,
                 filtered_tool_count=len(tool_schemas),
             )
-        if "todo_write" in executor_registry and any(
-            schema.get("name") == "todo_write" for schema in tool_schemas
-        ):
-            reminder = await self._maybe_todo_reminder(state, conversation_history)
-            if reminder:
-                conversation_history = [*conversation_history, {"role": "user", "content": reminder}]
-                yield {"type": "todo_reminder", "data": {"content": reminder}}
-        stubbed_names = set()
+        stubbed_names: set[str] = set()
         if state.deferred_tool_names:
             from app.agent.tool_adapter import (
                 apply_deferred_tool_stubs,
@@ -1611,7 +1640,7 @@ class AgentRuntime:
             # 发现状态 = 会话历史派生（调用即升级跨轮次持久，ZCode 派生思想）
             # ∪ 本运行内增量（本轮刚调用、尚未写回历史的工具）。
             discovered_names = (
-                collect_called_deferred_tools(conversation_history, state.deferred_tool_names)
+                collect_called_deferred_tools(conversation_history or [], state.deferred_tool_names)
                 | state.discovered_tools
             )
             full_schemas = tool_schemas
@@ -1632,17 +1661,51 @@ class AgentRuntime:
                     discovered_count=len(state.discovered_tools & set(state.deferred_tool_names)),
                     saved_chars_est=stub_saved_chars,
                 )
+        return tool_schemas, stubbed_names
+
+    async def _run_planner_stream(
+        self,
+        state: RunState,
+        context_result: Dict[str, Any],
+        conversation_history: List[Dict[str, Any]],
+        *,
+        tool_schemas: Optional[List[Dict[str, Any]]] = None,
+        stubbed_names: Optional[set[str]] = None,
+    ) -> AsyncGenerator[Dict[str, Any], None]:
+        from ..core.streaming_tool_executor import StreamingToolExecutor
+
+        if tool_schemas is None:
+            tool_schemas, stubbed_names = AgentRuntime._prepare_planner_tool_schemas(
+                self,
+                state,
+                conversation_history,
+            )
+        else:
+            stubbed_names = set(stubbed_names or ())
+        executor_registry = getattr(self.executor, "tool_registry", None) or {}
+        if "todo_write" in executor_registry and any(
+            schema.get("name") == "todo_write" for schema in tool_schemas
+        ):
+            reminder = await self._maybe_todo_reminder(state, conversation_history)
+            if reminder:
+                conversation_history = [*conversation_history, {"role": "user", "content": reminder}]
+                yield {"type": "todo_reminder", "data": {"content": reminder}}
         tool_schema_chars = len(json.dumps(tool_schemas, ensure_ascii=False, default=str))
-        tool_schema_tokens_est = int(tool_schema_chars / 1.5)
         context_tokens = context_result.get("tokens", {})
+        context_tool_tokens = context_tokens.get("tools")
+        tool_schema_tokens_est = (
+            int(context_tool_tokens)
+            if isinstance(context_tool_tokens, (int, float))
+            else int(tool_schema_chars / 1.5)
+        )
         state.context_estimate_tokens = (
-            int(context_tokens.get("total") or 0) + int(tool_schema_tokens_est)
+            int(context_tokens.get("total") or 0) + tool_schema_tokens_est
         )
         state.context_breakdown = {
             "system_prompt": int(context_tokens.get("system") or 0),
             "messages": int(context_tokens.get("user") or 0)
             + int(context_tokens.get("history") or 0),
-            "tools": int(tool_schema_tokens_est),
+            "tools": tool_schema_tokens_est,
         }
         logger.info(
             "planner_context_with_tools",
