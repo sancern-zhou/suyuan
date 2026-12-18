@@ -11,10 +11,11 @@
         <span v-if="caseTag" class="case-tag" :title="caseTag">{{ caseTag }}</span>
       </header>
 
-      <!-- 图片识别：先给规则问题、照片与表单填写值，判定提交后才揭晓对照与审核结论。 -->
-      <section v-if="ruleQuestion" class="question-card">
+      <!-- 要判断的问题放在依据上方：图片识别用随案例下发的规则问题，规则类清单按类别给出。
+           图片案例的对照与审核结论在判定提交后才揭晓。 -->
+      <section v-if="question" class="question-card">
         <span class="eyebrow">要判断的问题</span>
-        <p class="question-text">{{ ruleQuestion }}</p>
+        <p class="question-text">{{ question }}</p>
       </section>
     </div>
 
@@ -203,7 +204,7 @@
 import { computed, ref, watch } from 'vue'
 import ImageLightbox from '@/components/ImageLightbox.vue'
 import {
-  auditAgreement, auditConclusion, formValueRows, labelText,
+  auditAgreement, auditConclusion, formValueRows, kindQuestion, labelText,
 } from './opsAuditEvaluationPresentation.js'
 
 const props = defineProps({
@@ -226,6 +227,8 @@ const diagnostics = computed(() => props.evidence.diagnostics || [])
 const finalItems = computed(() => props.evidence.final_items || [])
 const label = computed(() => props.evidence.label || null)
 const ruleQuestion = computed(() => props.evidence.rule_question || '')
+// 规则类清单的案例不带规则问题：按清单类别给出要判断的问题，否则依据上方没有一句话说明要核对什么。
+const question = computed(() => ruleQuestion.value || kindQuestion(props.kind))
 const attachment = computed(() => props.evidence.attachment || null)
 const photoSection = computed(() => Array.isArray(props.evidence.images))
 // 照片地址由父组件按封存哈希取回后挂进 image_urls：组件自己不请求，也不使用附件原始地址。
@@ -308,7 +311,10 @@ const rangeText = range => {
   if (!range) return '—'
   if (range.text) return `${range.text}${range.unit ? ` ${range.unit}` : ''}`
   if (range.min != null && range.max != null) return `${range.min}–${range.max} ${range.unit || ''}`.trim()
-  if (range.operator && range.min != null) return `${range.operator} ${range.min} ${range.unit || ''}`.trim()
+  // 单边量程带运算符（如采样管温度 <=50 ℃）：上下限哪个有用哪个；只写一个数会让人分不清是上限还是目标值。
+  if (range.operator && (range.min != null || range.max != null)) {
+    return `${range.operator} ${range.min ?? range.max} ${range.unit || ''}`.trim()
+  }
   return `${range.min ?? range.max ?? '—'} ${range.unit || ''}`.trim()
 }
 const shortSha = value => String(value || '').slice(0, 8)

@@ -9,7 +9,7 @@ export const KINDS = [
   { id: 'other_cleared', label: '其他清除', tone: 'warning' },
   { id: 'deterministic_final', label: '确定性问题', tone: 'danger' },
   { id: 'zero_yield_sample', label: '零产出抽样', tone: 'info' },
-  { id: 'negative_control', label: '对照样本', tone: 'success' },
+  { id: 'negative_control', label: '判为正常字段', tone: 'success' },
   // 图片识别的四类清单：抽检先判定后揭晓，证据走图片接口。
   { id: 'visual_hit_pending', label: '图片命中待判', tone: 'danger', visual: true },
   { id: 'visual_cleared_sample', label: '图片复核撤销', tone: 'warning', visual: true },
@@ -67,6 +67,19 @@ export function verdictHint(kind, value) {
   }
   return auditAgreement(kind, value).text
 }
+
+// 规则类清单要回答的问题，写在依据上方。清单说明讲的是"这一项为什么在清单里"，
+// 这里讲的是"你要核对什么"，与 verdictHint 给出的选项含义指向同一个判定。
+// 图片类清单的问题随案例下发（证据里的规则问题），类别本身不给，免得盖掉具体规则的问题。
+const KIND_QUESTIONS = {
+  range_kept: '自动审核判这项实测值超出量程，并报进了最终清单。核对实测值与配置量程：确实越界、应该报吗？',
+  range_cleared: '规则判这项实测值超出量程，复核依据表单填写说明把它清除了。核对实测值、量程与填写说明：清除得对吗？',
+  other_cleared: '规则把这个工单列为候选问题，复核把它清除了。看规则命中的证据与清除理由：确实不该报吗？',
+  deterministic_final: '规则判这是确定性问题，报进了最终清单。看规则命中的证据：这个问题确实存在吗？',
+  zero_yield_sample: '这条规则报了候选问题，却没有一条进入最终清单。看规则命中的证据：这个工单确实有问题、被漏掉了吗？',
+  negative_control: '自动审核没有报这项实测值：它在配置量程内，判为正常。核对实测值、量程与表单填写说明：确实没有问题吗？',
+}
+export const kindQuestion = kind => KIND_QUESTIONS[kind] || ''
 
 export const stateTone = state => ({ issue: 'danger', no_issue: 'success' }[state] || 'neutral')
 export const stateLabel = state => ({ issue: '问题', no_issue: '非问题' }[state] || '未判定')

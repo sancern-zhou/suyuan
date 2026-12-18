@@ -264,7 +264,7 @@
                 <path d="M9 5.5h11M9 12h11M9 18.5h11M4 5.5h.5M4 12h.5M4 18.5h.5" />
               </svg>
               <h3 class="empty-title">从左侧队列选择一项</h3>
-              <p class="empty-text">打开后先看规则问题、现场照片与表单填写值，再给出判定。</p>
+              <p class="empty-text">打开后先看「要判断的问题」，再核对量程比对、规则命中、表单填写值或现场照片，然后给出判定。</p>
             </div>
           </article>
         </div>

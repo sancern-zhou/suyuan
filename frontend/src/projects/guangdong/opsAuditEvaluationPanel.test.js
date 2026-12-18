@@ -408,6 +408,65 @@ async function renderPanel(panel, props = {}) {
   return { html: await renderToString(app), warnings }
 }
 
+// 证据组件单独渲染：脚本去掉 import 后注入依赖（与 setupPanel 同一办法），模板编译成渲染函数。
+async function renderEvidence(evidence, { kind = '', reveal = true, prelabel = null } = {}) {
+  const { descriptor } = parse(await read('./OpsAuditEvidence.vue'))
+  const compiled = compileScript(descriptor, { id: 'gd-evidence-test' }).content
+    .replace(/^import[\s\S]*?from ['"][^'"]+['"];?\s*$/gm, '')
+    .replace('export default', 'return')
+  const { code, errors } = compileTemplate({
+    source: descriptor.template.content, id: 'gd-evidence-render',
+    filename: 'OpsAuditEvidence.vue', compilerOptions: { mode: 'function' },
+  })
+  assert.deepEqual(errors, [])
+  const bindings = { computed, ref, watch: Vue.watch, ImageLightbox: {}, ...presentation }
+  const props = { evidence, kind, reveal, prelabel }
+  const component = new Function(...Object.keys(bindings), compiled)(...Object.values(bindings))
+  const state = component.setup(props, { expose: () => {}, emit: () => {} })
+  const warnings = []
+  // 与 renderPanel 一致：展开成普通对象再交给实例（带 __isScriptSetup 的原对象不进实例代理）；
+  // 模板直接引用的 prop（reveal、prelabel）在页面上来自父组件，这里一并给出。
+  const app = Vue.createSSRApp({
+    components: { ImageLightbox: { render: () => null } },
+    setup: () => ({ ...state, reveal, prelabel }), render: new Function('Vue', code)(Vue),
+  })
+  app.config.warnHandler = message => warnings.push(message)
+  return { html: await renderToString(app), warnings }
+}
+
+test('rule worklist kinds show the question to judge above the evidence', async () => {
+  // 对照样本的案例没有规则问题也没有照片：以前证据区只有工单号，看不出要核对什么。
+  const fieldEvidence = {
+    case: { scope: 'rf_field', table: 'RF_W_GASEOUSCHECK_CO', field: 'GYCHECKVALUE', rule_id: 'RF_RANGE_OUT_OF_SPEC' },
+    order: { working_order_code: 'WO-5', station_name: '站点5' },
+    field: { table: 'RF_W_GASEOUSCHECK_CO', form_name: 'CO周检', field_label: '测量信号', raw_value: '2500 mV',
+             check_status: 'no_issue', expected_range: { min: 2500, max: 4800, unit: 'mV' },
+             device_model: 'T400', brand: 'API' },
+    rule_hits: [], final_items: [],
+  }
+  const { html, warnings } = await renderEvidence(fieldEvidence, { kind: 'negative_control' })
+  assert.deepEqual(warnings, [])
+  assert.match(html, /要判断的问题/)
+  assert.match(html, /自动审核没有报这项实测值：它在配置量程内，判为正常。核对实测值、量程与表单填写说明：确实没有问题吗？/)
+  assert.match(html, /量程比对/)
+  assert.match(html, /规则判为正常/)
+  assert.match(html, /2500–4800 mV/)
+  // 规则类清单没有照片：不渲染照片卡片，也就没有"该案例没有可用的照片"的空状态。
+  assert.doesNotMatch(html, /现场照片/)
+  // 只有上限的量程（真实数据：采样管温度 <=50 ℃）要连运算符一起写，不能只剩"50 ℃"。
+  const upperBound = await renderEvidence({
+    ...fieldEvidence, field: { ...fieldEvidence.field, field_label: '采样管温度', raw_value: '38.0',
+                               expected_range: { max: 50, operator: '<=', unit: '℃' } },
+  }, { kind: 'negative_control' })
+  assert.deepEqual(upperBound.warnings, [])
+  assert.match(upperBound.html, /(?:&lt;|<)= 50 ℃/)
+  assert.doesNotMatch(upperBound.html, /None|null|undefined/)
+  // 图片案例的问题随证据下发，类别不给问题，具体规则的问题不被盖掉。
+  const visual = await renderEvidence({ images: [], rule_question: '水印时间是否落在维护时段内？' },
+    { kind: 'visual_hit_pending' })
+  assert.match(visual.html, /水印时间是否落在维护时段内？/)
+})
+
 test('embedded mode hides duplicate page header and keeps dataset toolbar', async () => {
   const panel = await setupPanel({}, { embedded: true, active: true })
   panel.state.datasets.value = [{ dataset_id: 'd1', name: '工单集', case_count: 2, created_at: '2026-12-15' }]

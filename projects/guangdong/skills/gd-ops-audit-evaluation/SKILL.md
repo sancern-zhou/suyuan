@@ -23,8 +23,8 @@ required_tools:
   - `uncovered_profiles`：没有量程档案的表与品牌，附工单数、字段和运维单位分布。这里是召回盲区。
   - `derived_issues`：由其他规则派生出来的候选（如备注规则跟随量程命中），`remark_present` 是派生时备注其实非空的条数。
   - `availability` 说明哪些段落可用；`non_json_evidence_count` 是证据不是 JSON 对象的条数（个别规则按文本拼接证据，不是数据损坏）。
-- `worklist(dataset_id=..., kind=...)` 返回按优先级排序的待标注项，六类：`range_kept`（留到最终清单的超量程）、`range_cleared`（被复核清除的超量程）、`other_cleared`（其他被清除的候选）、`deterministic_final`（最终清单里的确定性问题）、`zero_yield_sample`（零产出规则抽样）、`negative_control`（对照样本：无问题工单与同族正常字段）。每项带 `case_ids`、`members`（含实测值与判定状态）和 `progress`。**按清单标注，不要逐条翻案例。**
-- 对照样本里的真问题就是漏报，优先标这一类——它比复核已报问题更有价值。
+- `worklist(dataset_id=..., kind=...)` 返回按优先级排序的待标注项，六类：`range_kept`（留到最终清单的超量程）、`range_cleared`（被复核清除的超量程）、`other_cleared`（其他被清除的候选）、`deterministic_final`（最终清单里的确定性问题）、`zero_yield_sample`（零产出规则抽样）、`negative_control`（判为正常字段，即对照样本：量程比对判为正常、自动审核因而没有报出的字段，优先取与已报或被清除的超量程同字段、同品牌者，没有同族字段时取全部表单）。每项带 `case_ids`、`members`（含实测值与判定状态）和 `progress`。**按清单标注，不要逐条翻案例。**
+- 判为正常字段里的真问题就是漏报，优先标这一类——它比复核已报问题更有价值。核对实测值、配置量程与表单填写说明。清单不列整单级的"未报问题工单"：页面上没有可核对的依据，不凭工单号下结论。
 
 ## 2. 选择审核执行并独立取证
 

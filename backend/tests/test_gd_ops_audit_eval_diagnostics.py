@@ -217,11 +217,48 @@ def test_worklist_is_deterministic_and_resolves_field_cases(world):
     assert samples == {REMARK_RULE: sorted([make_case(FINAL_STAGE, code, "rule", rule_id=REMARK_RULE)["id"] for code in ("WO-1", "WO-2", "WO-3", "WO-4")]),
                        NO_DEVICE_RULE: sorted([make_case(FINAL_STAGE, code, "rule", rule_id=NO_DEVICE_RULE)["id"] for code in ("WO-4", "WO-7")]),
                        PM_TEMP_RULE: [make_case(FINAL_STAGE, "WO-4", "rule", rule_id=PM_TEMP_RULE)["id"]]}
-    negative = items[-1]["case_ids"]
-    # 对照样本：无问题工单，加上与命中同族、同品牌但判为正常的字段。
-    assert make_case(FINAL_STAGE, "WO-5", "order")["id"] in negative and make_case(FINAL_STAGE, "WO-6", "order")["id"] in negative
-    assert field_case("WO-5") in negative and field_case("WO-6") not in negative
+    negative = items[-1]
+    # 对照样本只收量程比对判为正常的字段：整单案例在证据页上只有工单号、无从判定，不进清单。
+    assert negative["kind"] == "negative_control" and negative["case_ids"] == [field_case("WO-5")]
+    assert negative["title"] == "量程比对判为正常的字段：与已报超量程同字段、同品牌，抽 1 条"
+    assert negative["members"][0]["summary"] == f"{world.values['WO-5']} {world.spec['unit']}（判为正常）"
     assert first["totals"] == {"items": len(items), "cases": len(first["evidence"])}
+
+
+def _add_normal_field(snapshot, code, field):
+    """给工单的表单行补一个落在量程内的字段，使它成为另一条"判为正常"的比对。"""
+    spec = field["ranges"]["API"]
+    for row in (*snapshot["dataset"]["rf_forms"][TABLE], *snapshot["orders"][code]["rf_forms"][TABLE]):
+        if row["WORKINGORDERCODE"] == code:
+            row[field["field"]] = f"{spec['min']} {spec['unit']}"
+    return field["field"]
+
+
+def test_field_control_prefers_the_matched_family(world):
+    """同族优先：只收与已报超量程同字段的正常值，别的字段判为正常也不混进来。"""
+    snapshot = deepcopy(world.snapshot)
+    _add_normal_field(snapshot, "WO-5", deepcopy(RANGE_PROFILES)["co_weekly_check_profiles"][TABLE]["fields"][1])
+    negative = diag.build_worklist(snapshot)["items"][-1]
+    assert negative["kind"] == "negative_control"
+    assert negative["case_ids"] == [make_case(RANGE_STAGE, "WO-5", "rf_field", rule_id=RANGE_RULE,
+                                              table=TABLE, row_index=0, field=world.field)["id"]]
+
+
+def test_field_control_falls_back_to_all_normal_fields_without_a_matched_family(world):
+    """没有已报或被清除的超量程时没有同族字段：退回全部判为正常的字段，标题如实说明抽样范围。"""
+    snapshot = deepcopy(world.snapshot)
+    other = _add_normal_field(snapshot, "WO-5", deepcopy(RANGE_PROFILES)["co_weekly_check_profiles"][TABLE]["fields"][1])
+    final = snapshot["final"]
+    final["items"] = [item for item in final["items"] if item["rule_id"] != RANGE_RULE]
+    final["semantic_excluded_items"] = [item for item in final["semantic_excluded_items"] if item["rule_id"] != RANGE_RULE]
+    worklist = diag.build_worklist(snapshot)
+    negative = worklist["items"][-1]
+    assert negative["kind"] == "negative_control"
+    assert negative["case_ids"] == [make_case(RANGE_STAGE, "WO-5", "rf_field", rule_id=RANGE_RULE,
+                                              table=TABLE, row_index=0, field=field)["id"]
+                                    for field in sorted((world.field, other))]
+    assert negative["title"] == "量程比对判为正常的字段：全部表单随机，抽 2 条"
+    assert all(worklist["evidence"][case_id]["field"]["check_status"] == "no_issue" for case_id in negative["case_ids"])
 
 
 def test_field_without_configured_range_shows_no_check_and_its_diagnostic(world):
@@ -233,13 +270,12 @@ def test_field_without_configured_range_shows_no_check_and_its_diagnostic(world)
     assert evidence["diagnostics"][0]["evidence"]["reason"] == "brand_range_not_configured"
 
 
-def test_worklist_without_frozen_profiles_skips_field_controls(world):
+def test_worklist_without_frozen_profiles_has_no_field_control(world):
+    """没有冻结量程配置就没有可核对的"判为正常"字段：对照样本整项不出现，不退回只有工单号的整单案例。"""
     snapshot = deepcopy(world.snapshot)
     snapshot["range_profiles"] = None
     items = diag.build_worklist(snapshot)["items"]
-    negative = items[-1]
-    assert negative["kind"] == "negative_control"
-    assert all(case_id in {make_case(FINAL_STAGE, code, "order")["id"] for code in ("WO-5", "WO-6")} for case_id in negative["case_ids"])
+    assert "negative_control" not in _kinds(items) and "range_kept" not in _kinds(items)
 
 
 def test_progress_merges_labels_from_the_current_dataset_version(world):

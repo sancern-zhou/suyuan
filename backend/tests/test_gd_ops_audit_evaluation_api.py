@@ -209,9 +209,11 @@ def test_clear_verdicts_on_non_field_cases(page):
     targets = [
         (by_kind["deterministic_final"]["case_ids"][0], "issue"),
         (by_kind["zero_yield_sample"]["case_ids"][0], "issue"),
-        (next(case_id for case_id in by_kind["negative_control"]["case_ids"] if scope_of(case_id) == "order"),
-         "no_issue"),
+        # 整单案例不在待标注清单里（证据页上无从判定），但接口仍须能按数据集里的案例写入判定。
+        (make_case(FINAL_STAGE, "WO-3", "order")["id"], "no_issue"),
     ]
+    assert scope_of(targets[2][0]) == "order"
+    assert all(scope_of(case_id) == "rf_field" for case_id in by_kind["negative_control"]["case_ids"])
     # 规则级抽样在标注前不在数据集里，详情须能按清单标识重建，否则这类条目点开就报错。
     assert scope_of(targets[1][0]) == "rule"
     dataset_id = page.dataset_id

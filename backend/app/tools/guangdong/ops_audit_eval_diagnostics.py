@@ -18,7 +18,8 @@ from .ops_audit_eval_cases import (
 
 UNCOVERED_RULE = "RF_RANGE_BRAND_PROFILE_UNCOVERED"
 DIAGNOSTICS_SCHEMA_VERSION = 1
-WORKLIST_SCHEMA_VERSION = 1
+# 清单按（快照, 结构版本）缓存：对照样本改为只收字段级案例后升到 2，旧清单不再命中、按新结构重建。
+WORKLIST_SCHEMA_VERSION = 2
 WORKLIST_KINDS = (
     "range_kept", "range_cleared", "other_cleared", "deterministic_final", "zero_yield_sample", "negative_control",
 )
@@ -608,28 +609,38 @@ def build_worklist(snapshot: dict, diagnostics: dict | None = None, *, sample_li
                     "规则产生候选但无一进入最终清单；若抽样中有真问题，说明复核环节把问题清掉了",
                     builder.remember([make_case(FINAL_STAGE, code, "rule", rule_id=entry["rule_id"]) for code in chosen]))
 
-    quiet = sorted(code for code, record in index.records_by_code.items()
-                   if _in_snapshot(snapshot, code) and not _text(record.get("audit_level")) and not index.scoring_by_code.get(code))
-    negative = [builder.by_id.get(make_case(FINAL_STAGE, code, "order")["id"])
-                for code in builder.rng.sample(quiet, min(builder.limits["negative_control"], len(quiet)))]
-    if families and builder.checks:
+    # 对照样本只收量程比对判为正常、自动审核因而没有报出的字段：证据页上有实测值与配置量程可核对。
+    # 优先取与已报或被清除的超量程同表单、同字段、同品牌的（同一量程口径下的对照组），没有这样的
+    # 字段时从全部判为正常的字段里抽。整单级的"未报问题工单"不进清单：证据页上只有工单号，
+    # 没有可核对的依据，标注人无从判定。
+    if builder.checks:
         from app.services.ops_audit.rules.rf_range_rules import _normalize_profile_brand, _profile_model_text
 
         aliases = (snapshot.get("range_profiles") or {}).get("brand_aliases", {})
         fields = {(table, field) for table, field, _ in families}
         brands = {brand for _, _, brand in families if brand}
-        pool = []
+        matched, normal = [], []
         for (code, table, row_index, field), check in builder.checks.items():
-            if check.get("status") != "no_issue" or (table, field) not in fields:
+            if check.get("status") != "no_issue":
                 continue
+            case = builder.by_id.get(make_case(RANGE_STAGE, code, "rf_field", rule_id=RANGE_RULE,
+                                               table=table, row_index=row_index, field=field)["id"])
+            if case is None:
+                continue
+            normal.append(case)
             row = _form_row(snapshot, {"order_code": code, "table": table, "row_index": row_index}) or {}
-            if _normalize_profile_brand(row.get("DEVICEBRAND") or row.get("BRAND"), aliases, _profile_model_text(row)) in brands:
-                pool.append(builder.by_id.get(make_case(RANGE_STAGE, code, "rf_field", rule_id=RANGE_RULE,
-                                                        table=table, row_index=row_index, field=field)["id"]))
-        pool = [case for case in pool if case]
-        negative.extend(builder.rng.sample(pool, min(builder.limits["negative_control"], len(pool))))
-    builder.add("negative_control", 6, None, "对照样本：无问题工单与同族正常字段",
-                "规则与复核都未报问题的样本；若其中有真问题，说明存在漏报", builder.remember(negative))
+            same_brand = _normalize_profile_brand(row.get("DEVICEBRAND") or row.get("BRAND"), aliases, _profile_model_text(row))
+            if (table, field) in fields and same_brand in brands:
+                matched.append(case)
+        same_family = bool(matched)
+        pool = matched if same_family else normal
+        chosen = sorted(builder.rng.sample(pool, min(builder.limits["negative_control"], len(pool))),
+                        key=lambda case: (case["order_code"], case["table"], case["row_index"], case["field"]))
+        builder.add("negative_control", 6, None,
+                    "量程比对判为正常的字段：" + ("与已报超量程同字段、同品牌" if same_family else "全部表单随机")
+                    + f"，抽 {len(chosen)} 条",
+                    "自动审核未报这些字段，实测值在配置量程内；需核对实测值、量程与表单填写说明，确认确实没有问题",
+                    builder.remember(chosen))
     return {"schema_version": WORKLIST_SCHEMA_VERSION, "items": builder.items, "evidence": builder.evidence,
             "totals": {"items": len(builder.items), "cases": len(builder.evidence)}}
 

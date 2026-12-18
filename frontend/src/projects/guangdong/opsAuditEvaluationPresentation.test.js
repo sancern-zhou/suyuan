@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
   auditAgreement, auditConclusion, clockText, datasetLabel, delta, durationText, evidenceText, formValueRows,
-  gateChecks, gateSummary, isVisualKind, itemTitle, jobLabel, jobStatus, outputText, outcomeSegments, pipelineSteps,
+  gateChecks, gateSummary, isVisualKind, itemTitle, jobLabel, jobStatus, kindLabel, kindQuestion, outputText,
+  outcomeSegments, pipelineSteps,
   reasonCodesText, relationLabel, changeLabel, sharedChangeTone, stageLabel, stateLabel, stateTone, verdictHint,
 } from './opsAuditEvaluationPresentation.js'
 
@@ -49,6 +50,23 @@ test('verdict hints and audit outcome follow the worklist kind, not the chosen b
   assert.equal(auditConclusion('visual_cleared_sample'), '报出后复核清除')
   assert.equal(auditConclusion('visual_manual_review'), '转人工复核，未给出结论')
   assert.equal(auditConclusion('something_else'), '未记录')
+})
+
+test('rule worklist kinds state the question to judge; visual kinds take it from the evidence', () => {
+  // 对照样本改叫"判为正常字段"：名称直接说清清单里是什么，不用先理解"对照"是什么。
+  assert.equal(kindLabel('negative_control'), '判为正常字段')
+  assert.equal(itemTitle({ title: '量程比对判为正常的字段：与已报超量程同字段、同品牌，抽 20 条' }),
+    '与已报超量程同字段、同品牌，抽 20 条')
+  // 规则类清单的案例不带规则问题：每一类都要有一句要核对的话，且与选项含义指向同一个判定。
+  for (const kind of ['range_kept', 'range_cleared', 'other_cleared', 'deterministic_final', 'zero_yield_sample',
+    'negative_control']) {
+    assert.ok(kindQuestion(kind), kind)
+  }
+  assert.match(kindQuestion('negative_control'), /量程/)
+  assert.match(kindQuestion('range_cleared'), /填写说明/)
+  // 图片类清单的问题随案例下发（证据里的规则问题），类别本身不给，免得盖掉具体规则的问题。
+  assert.equal(kindQuestion('visual_hit_pending'), '')
+  assert.equal(kindQuestion('unknown_kind'), '')
 })
 
 test('queue titles drop the kind prefix that the badge already shows', () => {
