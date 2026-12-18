@@ -1180,9 +1180,9 @@ class SimplifiedContextBuilder:
         return await self.compressor.compress(conversation_history, **kwargs)
 
     def _history_target_tokens(self, fixed_tokens: int = 0) -> int:
-        """历史部分可用的目标 Token：压缩线扣除固定上下文后再留一层余量。"""
+        """历史总目标 Token：压缩线扣除固定上下文后保留 75%，包含摘要、锚点与近期轮次。"""
         allowed = int(self.max_context_tokens * self.compression_threshold) - max(0, fixed_tokens)
-        return max(4096, int(allowed * 0.9))
+        return max(0, int(allowed * 0.75))
 
     def apply_model_budget(self, provider: Optional[str] = None, model: Optional[str] = None) -> None:
         """按本轮实际模型的输入窗口与压缩线刷新构建器预算（未配置模型沿用全局默认）。"""
