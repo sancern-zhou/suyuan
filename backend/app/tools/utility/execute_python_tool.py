@@ -512,7 +512,6 @@ class ExecutePythonTool(LLMTool):
 
             result["data"]["files"] = final_files
             result["data"]["engine"] = self.execution_engine
-            result["data"]["artifact_schema"] = self._artifact_schema()
 
             # ✅ DOCX 后处理：优先用同目录 report.html 作为源重建正式 Word；
             # 若没有 HTML 源，再兜底替换图片占位符。
@@ -1087,12 +1086,11 @@ class ExecutePythonTool(LLMTool):
                     "summary": error_info["summary"]
                 }
 
-            summary, stdout_alias = _python_success_summary(output, stdout_bytes)
+            summary, _stdout_alias = _python_success_summary(output, stdout_bytes)
 
             return {
                 "status": "success",
                 "success": True,
-                "stdout": stdout_alias,
                 "data": {"output": output, "declared_data_file_paths": declared_data_paths,
                          "execution": diagnostics},
                 "summary": summary,

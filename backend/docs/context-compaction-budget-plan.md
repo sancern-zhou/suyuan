@@ -17,10 +17,13 @@
 
   例如 200K 窗口、80% 压缩线、固定上下文 20K 时，历史目标为 105K，压缩后总上下文约为 125K，距离 160K 触发线约 35K。
 
+- 运行时在构建上下文前组装实际发送给模型的 tool schemas，并用硬预算校验同一估算器 `estimate_final_request_input_tokens()` 计算工具 Schema Token；`total_tokens`、`fixed_tokens` 和压缩目标都包含该固定开销。
+- 溢出恢复 `force_compact_history()` 沿用最近一次构建的固定开销（system + 当前输入 + tool schema），压缩后除检查历史是否缩短，还检查 `after_tokens <= 压缩线 - fixed_tokens`；仍超预算时记录 `context_overflow_compaction_still_over_budget` 并停止重试。
 - [`ContextCompressor._harness_compact()`](../app/agent/memory/context_compressor.py) 在挑选近期轮次前，把任务锚点、受保护消息、摘要信封（含已有压缩记忆）及摘要输出预留计入同一目标。
 - 摘要生成后按完整组装结果重新计量 Token。如果仍超过目标，将最旧的近期轮次逐组并入滚动摘要，直到达标或没有可回填轮次。
 - 摘要、锚点和受保护消息本身无法压入目标时，记录 `context_compaction_target_unreachable`，由外层 `_enforce_compact_floor()` 在压缩触发线上做最终兜底，不静默报告目标已达成。
 - 对禁用摘要或目标预算不足的输入，不强行保留超出预算的近期轮次。
+- `execute_python` 成功结果不再重复附带 `artifact_schema`，也不再同时返回顶层 `stdout` 别名与 `data.output`；子 Agent 修复证据缺失 `stdout` 时回退读取 `data.output`。
 
 ## 为什么暂时从 75% 开始
 

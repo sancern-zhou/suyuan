@@ -2023,7 +2023,8 @@ class CallSubAgentTool(LLMTool):
                 # 不带回 stdout 尾部，修复轮看到的证据就是一堆空壳调用记录，
                 # 模型只能报"无可引用数值"——历史事故的直接来源。
                 if tool == "execute_python":
-                    stdout = str(result.get("stdout") or "").strip()
+                    result_data = result.get("data") if isinstance(result.get("data"), dict) else {}
+                    stdout = str(result.get("stdout") or result_data.get("output") or "").strip()
                     if stdout:
                         tail = stdout[-_REPAIR_STDOUT_CHARS:]
                         piece += f"\n  stdout 尾部：{tail}"
