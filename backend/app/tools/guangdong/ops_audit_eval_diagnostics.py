@@ -444,10 +444,12 @@ def case_evidence(snapshot: dict, case: dict, index: _Index | None = None, check
                     return source.get(name)
         return None
 
-    # 只保留案例自带的标识键：清单里的案例尚未入集时，要靠它原样重建出同一个案例 ID。
+    # 只保留案例自带的标识键：清单里的案例尚未入集时，要靠它原样重建出同一个案例 ID
+    # （图片识别案例的标识还包含附件）。
     result: dict[str, Any] = {
         "case": {key: case[key] for key in (
-            "id", "stage", "scope", "rule_id", "order_code", "table", "row_index", "field", "issue_id", "severity", "category")
+            "id", "stage", "scope", "rule_id", "order_code", "table", "row_index", "field", "issue_id", "severity",
+            "category", "attachment")
             if key in case},
         "order": {
             "working_order_code": code, "station_name": order_field("station_name", "STATIONNAME", "station_name"),

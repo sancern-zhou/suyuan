@@ -39,9 +39,33 @@ export const getCase = (datasetId, caseId) =>
   request(`/datasets/${encodeURIComponent(datasetId)}/cases/${encodeURIComponent(caseId)}`)
 export const submitLabels = (datasetId, body) =>
   request(`/datasets/${encodeURIComponent(datasetId)}/labels`, json(body))
-export const submitScore = datasetId => request(`/datasets/${encodeURIComponent(datasetId)}/score`, json({}))
+export const submitScore = (datasetId, body = {}) =>
+  request(`/datasets/${encodeURIComponent(datasetId)}/score`, json(body))
 export const getJob = jobId => request(`/jobs/${encodeURIComponent(jobId)}`)
 export const listRuns = datasetId => request(`/datasets/${encodeURIComponent(datasetId)}/runs`)
+
+// ---- 图片识别阶段 ----
+export const getVisualPlan = datasetId =>
+  request(`/datasets/${encodeURIComponent(datasetId)}/visual-plan`)
+export const sampleDataset = (datasetId, body) =>
+  request(`/datasets/${encodeURIComponent(datasetId)}/sample`, json(body))
+export const submitSeal = (datasetId, body = {}) =>
+  request(`/datasets/${encodeURIComponent(datasetId)}/seal`, json(body))
+export const submitPrelabel = (datasetId, body = {}) =>
+  request(`/datasets/${encodeURIComponent(datasetId)}/prelabel`, json(body))
+export const submitVisualRun = (datasetId, body) =>
+  request(`/datasets/${encodeURIComponent(datasetId)}/visual-runs`, json(body))
+export const getVisualCase = (datasetId, caseId) =>
+  request(`/datasets/${encodeURIComponent(datasetId)}/visual-cases/${encodeURIComponent(caseId)}`)
+export const getVisualPrelabel = (datasetId, caseId) =>
+  request(`/datasets/${encodeURIComponent(datasetId)}/visual-cases/${encodeURIComponent(caseId)}/prelabel`)
+export const getSealedImage = sha256 => request(`/images/${encodeURIComponent(sha256)}`)
+export const getVisualResult = (runId, { ruleId = null, reason = null, offset = 0, limit = 30 } = {}) => {
+  const query = new URLSearchParams({ offset: String(offset), limit: String(limit) })
+  if (ruleId) query.set('rule_id', ruleId)
+  if (reason) query.set('reason', reason)
+  return request(`/runs/${encodeURIComponent(runId)}/visual?${query}`)
+}
 export const getRunResult = (runId, { orderCode = null, offset = 0, limit = 30 } = {}) => {
   const query = new URLSearchParams({ offset: String(offset), limit: String(limit) })
   if (orderCode) query.set('order_code', orderCode)

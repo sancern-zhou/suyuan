@@ -74,6 +74,16 @@ async function setupPanel(overrides = {}, props = {}) {
     getJob: async () => ({}),
     listRuns: async () => ({ runs: [] }),
     getRunResult: async () => ({}),
+    getVisualPlan: async () => ({ task_count: 0, candidate_orders: 0, strata: [] }),
+    sampleDataset: async () => ({ dataset_id: 'd3', order_codes: [], visual_case_count: 0 }),
+    submitSeal: async () => ({ job_id: 'job-seal', status: 'queued' }),
+    submitPrelabel: async () => ({ job_id: 'job-prelabel', status: 'queued' }),
+    submitVisualRun: async () => ({ job_id: 'job-run', status: 'queued', stage: 'attachment_visual' }),
+    getVisualCase: async () => ({ rule_question: '照片水印时间是否在维护时段内？', form_values: {},
+                                 images: [], image_missing_count: 0, label: { label: 'unknown' } }),
+    getVisualPrelabel: async () => ({ prelabel: { label: 'issue' }, agree: true }),
+    getSealedImage: async sha => ({ sha256: sha, data_url: `data:image/jpeg;base64,${sha}` }),
+    getVisualResult: async () => ({ run_id: 'run-v', funnel: {}, gates: { by_rule: {}, not_passed: {} } }),
     listComparisons: async () => ({ comparisons: [{ comparison_id: 'c1', output_stage: 'rf_weekly_range' }] }),
     getComparison: async id => ({ comparison_id: id, shared_report: SHARED_REPORT }),
     OpsAuditEvidence: {},
@@ -325,4 +335,85 @@ test('hidden embedded panel stops scoring poll timer', async () => {
   hidden.state.selectedDatasetId.value = 'd1'
   await hidden.state.loadRuns()
   assert.equal(hidden.timers.size, 0)
+})
+
+test('visual labeling keeps evidence hidden until a human verdict is written', async () => {
+  const item = { kind: 'visual_hit_pending', rule_id: null, title: '命中待判：共 1 条', reason: '',
+                 case_ids: ['v1'], labeled: 0, pending: 1, case_states: { v1: 'unknown' } }
+  let verdictWritten = false
+  const photos = []
+  const { state } = await setupPanel({
+    getWorklist: async () => ({ items: [item], total: 1, next_offset: null, progress: null,
+                                visual: { run_id: 'run-v', progress: { pending: 1 } } }),
+    getVisualCase: async () => ({
+      rule_question: '两周清洗维护照片的水印打卡时间，是否落在流程记录的维护时段内？',
+      form_values: { maintenance_windows: ['2026-12-01 09:00:00 ~ 2026-12-01 12:00:00'] },
+      images: [{ sha256: 'a'.repeat(64), filename: 'W2.jpg' }], image_missing_count: 1,
+      label: verdictWritten
+        ? { label: 'issue', source: 'human_feedback', recorded_at: '2026-12-18T00:00:00Z' }
+        : { label: 'unknown', source: 'unlabeled' }
+    }),
+    getSealedImage: async sha => { photos.push(sha); return { data_url: `data:image/jpeg;base64,${sha}` } },
+    getVisualPrelabel: async () => ({ prelabel: { label: 'issue', reason: '水印在维护时段之外' }, agree: true }),
+  })
+  state.selectedDatasetId.value = 'd1'
+  state.worklist.value = [item]
+  await state.openItem(item)
+  assert.equal(state.isVisualItem.value, true)
+  assert.equal(state.evidenceRevealed.value, false, '判定前不揭晓自动审核结论')
+  assert.equal(state.caseEvidence.value.rule_question.includes('水印打卡时间'), true)
+  assert.deepEqual(state.caseEvidence.value.form_values, {
+    maintenance_windows: ['2026-12-01 09:00:00 ~ 2026-12-01 12:00:00']
+  })
+  assert.equal(state.caseEvidence.value.image_urls['a'.repeat(64)], `data:image/jpeg;base64,${'a'.repeat(64)}`)
+  assert.deepEqual(photos, ['a'.repeat(64)], '照片只按封存哈希取')
+  assert.equal(state.prelabel.value, null, '判定前不取预标')
+
+  verdictWritten = true
+  await state.loadCase()
+  assert.equal(state.evidenceRevealed.value, true)
+  assert.equal(state.prelabel.value.agree, true)
+  const evidence = await read('./OpsAuditEvidence.vue')
+  assert.match(evidence, /<template v-if="reveal">/)
+  assert.match(evidence, /rule_question/)
+  assert.match(evidence, /现场照片/)
+  assert.match(evidence, /表单填写值/)
+})
+
+test('visual scoring tab submits sampling, sealing, prelabel and replay as jobs', async () => {
+  const calls = []
+  const { state } = await setupPanel({
+    getVisualPlan: async () => ({ task_count: 12, candidate_orders: 10, strata: [] }),
+    sampleDataset: async (datasetId, body) => {
+      calls.push(['sample', body])
+      return { dataset_id: 'd2', order_codes: ['W1', 'W2'], visual_case_count: 3 }
+    },
+    submitSeal: async (datasetId, body) => { calls.push(['seal', body]); return { job_id: 'job-1' } },
+    submitPrelabel: async (datasetId, body) => { calls.push(['prelabel', body]); return { job_id: 'job-2' } },
+    submitVisualRun: async (datasetId, body) => { calls.push(['run', body]); return { job_id: 'job-3' } },
+    submitScore: async (datasetId, body) => { calls.push(['score', body]); return { job_id: 'job-4' } },
+    listRuns: async () => ({ runs: [{ job_id: 'job-1', status: 'completed', run_id: 'run-1',
+                                     stage: 'attachment_visual' }] }),
+  })
+  state.selectedDatasetId.value = 'd1'
+  state.visualForm.value = { sampleSize: 50, rareFloor: 2, repeat: 2, maxVisionCalls: 300 }
+  await state.doSample()
+  await state.doSeal()
+  await state.doPrelabel()
+  await state.doVisualRun('candidate')
+  await state.rescoreVisual('run-1')
+  assert.deepEqual(calls, [
+    ['sample', { sample_size: 50, rare_floor: 2 }],
+    ['seal', {}],
+    ['prelabel', { max_vision_calls: 300 }],
+    ['run', { variant: 'candidate', repeat: 2, max_vision_calls: 300 }],
+    ['score', { stage: 'attachment_visual', run_id: 'run-1' }],
+  ])
+  assert.match(state.visualMessage.value, /重评已提交/)
+  const panel = panelTemplate()
+  assert.match(panel, /分层抽样/)
+  assert.match(panel, /盲评预标/)
+  assert.match(panel, /跑基线回放/)
+  assert.match(panel, /按人工标签重评/)
+  assert.match(panel, /未达标规则/)
 })
