@@ -58,6 +58,7 @@ async def test_smart_event_workbench_detail_returns_current_review_and_dispatch_
     from app.api import jiangsu_smart_event_routes as routes
 
     event = {"event_id": "e1", "event_status": "待复核", "review_id": "r1", "site_name": "甲站",
+             "event_type": "疑似雾炮喷淋", "ai_event_type": "疑似雾炮喷淋",
              "clue_tags": [{"tag_name": "疑似雾炮喷淋"}]}
     review = {"review_id": "r1", "status": "pending_review", "version": 2, "sections": [], "history": [{"big": True}]}
 

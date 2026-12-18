@@ -160,7 +160,8 @@ _COLUMNS = {
     "acquisition_alarm": _STATION + _ALARM,
     "weather": (_TIME,) + _WEATHER,
     "compliance": (("workingOrderCode", "工单号"), ("id", "ID"), ("stationCodeStr", "站码"),
-                   ("orderTypeStr", "类型"), ("orderStatusStr", "状态"), ("currentPointName", "当前节点"),
+                   ("orderTypeStr", "类型"), ("orderCreateTypeStr", "创建方式"), ("ruleTypeName", "周期"),
+                   ("orderStatusStr", "状态"), ("currentPointName", "当前节点"), ("workFlowStatusStr", "流程状态"),
                    ("createTime", "创建"), ("updateTime", "更新"), ("urgencyTypeStr", "紧急度"),
                    ("operationUnitName", "运维单位"), ("orderTitle", "标题"), ("orderContent", "内容"),
                    ("deviceInfo", "设备")),
@@ -539,12 +540,145 @@ def _windows(value):
     return "time_windows：" + "；".join(parts)
 
 
+def _door_label(row):
+    raw = str(row.get("eventName") or row.get("eventType") or "").strip()
+    low = raw.lower()
+    if "successcard" in low:
+        return "刷卡"
+    if "button" in low:
+        return "按钮开门"
+    return raw or "门禁事件"
+
+
+def _monitoring_mark_hours(sources):
+    """小时数据里带非 N 有效标识（H/B/M 等）的时次，供人员在场与异常时段对齐。"""
+    rows = _list(_monitoring_rows(_dict(_dict(sources.get("monitoring")).get("data"))))
+    labels = {key.lower(): label for key, label in _POLLUTANTS}
+    order = {key.lower(): index for index, (key, _label) in enumerate(_POLLUTANTS)}
+    marks = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        at = _parse_dt(row.get("timePoint"))
+        if at is None:
+            continue
+        flagged = []
+        for key, value in row.items():
+            text_key = str(key)
+            if not text_key.endswith("_Mark"):
+                continue
+            text = str(value if value is not None else "").strip()
+            if not text or text.upper() == "N":
+                continue
+            base = text_key[:-5]
+            flagged.append((base.lower(), labels.get(base.lower(), base), text))
+        if flagged:
+            flagged.sort(key=lambda item: order.get(item[0], 99))
+            marks.append((at, [(label, text) for _, label, text in flagged]))
+    marks.sort(key=lambda item: item[0])
+    return marks
+
+
+def _format_mark_hours(marks):
+    groups = []
+    for at, flagged in marks:
+        by_mark = {}
+        for pollutant, mark in flagged:
+            by_mark.setdefault(mark, []).append(pollutant)
+        detail = "、".join(f"{'/'.join(pollutants)} {mark}" for mark, pollutants in by_mark.items())
+        groups.append(f"{at.strftime('%H:%M')} {detail}")
+    if len(groups) <= 3:
+        return "；".join(groups)
+    return "；".join([*groups[:2], f"…（共{len(groups)}小时）", groups[-1]])
+
+
+def _plan_order_lines(sources):
+    """当日新建计划工单摘要：事前计划是运维进站的正常合规依据（完成工单内容多为事后填报）。"""
+    data = _dict(sources.get("compliance")).get("data")
+    rows = _list(data) if isinstance(data, list) else _list(_dict(data).get("list"))
+    lines = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        create_type = str(row.get("orderCreateTypeStr") or row.get("orderCreateType") or "").strip()
+        if create_type not in {"计划", "Plan"}:
+            continue
+        at = _parse_dt(row.get("createTime"))
+        label = f"{row.get('ruleTypeName') or ''}{row.get('orderTypeStr') or ''}".strip() or "计划工单"
+        status = (str(row.get("orderStatusStr") or "").strip()
+                  or str(row.get("workFlowStatusStr") or "").strip()
+                  or str(row.get("currentPointName") or "").strip() or "—")
+        when = at.strftime("%H:%M:%S") if at is not None else "—"
+        lines.append(f"{when} {label}（计划/{status}）")
+    return lines
+
+
+def _presence_lines(sources, package):
+    """入口页摘要门禁/安防人员在场时段，便于先核对运维进站；完整明细仍在来源页。"""
+    door = _dict(sources.get("door"))
+    door_data = door.get("data")
+    door_rows = _list(_dict(door_data).get("list")) if isinstance(door_data, dict) else _list(door_data)
+    video_rows = _list(_dict(sources.get("video")).get("data"))
+    start = _parse_dt(_dict(_dict(_dict(package.get("time_windows")).get("event"))).get("start"))
+    plan_lines = _plan_order_lines(sources)
+    mark_hours = _monitoring_mark_hours(sources)
+    door_hits = []
+    for row in door_rows:
+        if not isinstance(row, dict):
+            continue
+        at = _parse_dt(row.get("eventTime"))
+        if at is not None:
+            door_hits.append((at, row))
+    video_hits = []
+    for row in video_rows:
+        if not isinstance(row, dict):
+            continue
+        at = _parse_dt(row.get("captured_at"))
+        if at is not None:
+            video_hits.append((at, row))
+    if not door_hits and not video_hits and not plan_lines:
+        return
+    yield "## 门禁与安防在场线索"
+    door_hits.sort(key=lambda item: item[0])
+    if door_hits:
+        shown = door_hits if len(door_hits) <= 3 else door_hits[-3:]
+        parts = []
+        for at, row in shown:
+            who = str(row.get("personName") or "").strip() or "无姓名"
+            parts.append(f"{at.strftime('%H:%M:%S')} {who} {_door_label(row)}")
+        prefix = (f"门禁{len(door_hits)}条：" if len(door_hits) <= 3
+                  else f"门禁{len(door_hits)}条（近{len(shown)}条）：")
+        yield prefix + "；".join(parts)
+    video_hits.sort(key=lambda item: item[0])
+    if video_hits:
+        first_at, _first_row = video_hits[0]
+        last_at, _last_row = video_hits[-1]
+        labels = sorted({str(row.get("event_type_label") or row.get("event_type") or "安防告警")
+                         for _, row in video_hits})
+        if first_at.date() == last_at.date():
+            span = f"{first_at.strftime('%H:%M:%S')}—{last_at.strftime('%H:%M:%S')}"
+        else:
+            span = f"{first_at.strftime('%m-%d %H:%M')}—{last_at.strftime('%m-%d %H:%M')}"
+        yield f"安防{len(video_hits)}条（{'/'.join(labels)}）{span}"
+        if start is not None and first_at <= start <= last_at:
+            yield "抓拍首末时间跨越告警触发时刻，不代表持续在场。"
+    if mark_hours:
+        yield "异常标记：" + _format_mark_hours(mark_hours)
+    if start is not None:
+        yield f"触发线索：{start:%H:%M:%S}；跨时段另核同因。"
+    if plan_lines:
+        shown_plans = plan_lines[:2]
+        extra = f"；另有{len(plan_lines) - 2}条" if len(plan_lines) > 2 else ""
+        yield "计划工单：" + "；".join(shown_plans) + extra
+
+
 def _index_lines(package, names, pages):
     sources = _dict(package.get("sources"))
     statuses = _dict(package.get("source_status"))
     yield _fields(package, ("event_id", "collected_at", "status", "missing_sources"))
     yield _fields(package, ("event_context",))
     yield _windows(package.get("time_windows"))
+    yield from _presence_lines(sources, package)
     # 来源与摘要文件合成一张表：导读每轮必读，两处各列一遍来源名只会把它推过 2000 字符
     # （read_file 从 2000 字符起会附带“仅展示前 N 行”的续读提示）。
     yield "## 来源与摘要文件"

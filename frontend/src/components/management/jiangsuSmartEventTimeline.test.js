@@ -9,6 +9,19 @@ import {
 
 import { smartEventAlarms, SMART_EVENT_ICON_PATHS } from './jiangsuSmartEventTimeline.js'
 
+test('触发告警按事件编号定位，与白天的异常开始分别保留', () => {
+  const event = { event_id: 'alarm:123', event_start_time: '2026-12-17T22:00:00', clue_tags: [
+    { clue_id: 'other', tag_start_time: '2026-12-17T23:20:01', tag_category: '合规' },
+    { clue_id: '123', tag_start_time: '2026-12-17T22:00:00', tag_name: '仪器状态超上下限报警', tag_object: '参考PMT信号超限' },
+  ] }
+  const nodes = buildSmartEventNodes({ event })
+  const narrative = smartEventNarrative([{ fields: [{ key: 'event_onset@2026-12-17T11:00:00', value: '小时数据带 H' }] }], nodes)
+  const chain = smartEventChainEvents(nodes, narrative)
+  assert.deepEqual(chain.filter(node => node.trigger).map(node => node.id), ['clue:123'])
+  assert.equal(chain.find(node => node.trigger).at, Date.parse(event.event_start_time))
+  assert.equal(chain.find(node => node.stage === 'onset').at, Date.parse('2026-12-17T11:00:00'))
+})
+
 test('foldClueNodes folds same-type clues into one group at the first appearance', () => {
   const nodes = [
     { id: 'clue:1', kind: 'clue', type: '仪器状态超上下限报警', title: 'A' },

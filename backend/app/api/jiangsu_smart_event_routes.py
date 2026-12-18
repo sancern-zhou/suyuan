@@ -20,9 +20,9 @@ from app.services.jiangsu_smart_event_workbench import WORKBENCH_REVIEW_COLUMNS,
 from app.services.task_review import load_reviews
 from app.tools.jiangsu.alarm_order_types import (
     build_clue_json,
+    dispatch_order_type_for_event,
     platform_order_type_catalog,
     platform_order_type_label,
-    resolve_platform_order_type,
 )
 from app.tools.jiangsu.demo_freeze import (
     demo_freeze_active,
@@ -345,9 +345,15 @@ async def get_smart_event(
     if event is None:
         raise HTTPException(status_code=404, detail="smart_event_not_found")
     # 派单弹窗按平台定义的类型枚举展示；已派单事件保留当时写入的类型。
-    order_type = str(event.get("platform_order_type") or "").strip() or resolve_platform_order_type(event)
-    event["platform_order_type"] = order_type
-    event["platform_order_type_label"] = platform_order_type_label(order_type)
+    # 仅三类可派单事件给出平台类型和派单入口，其余事件类型不生成待派发工单。
+    order_type = (
+        str(event.get("platform_order_type") or "").strip()
+        or dispatch_order_type_for_event(event)
+        or ""
+    )
+    event["platform_order_type"] = order_type or None
+    event["platform_order_type_label"] = platform_order_type_label(order_type) if order_type else ""
+    event["dispatch_allowed"] = dispatch_order_type_for_event(event) is not None
     return await asyncio.to_thread(
         _json, {"event": event, "platform_order_types": platform_order_type_catalog()}
     )

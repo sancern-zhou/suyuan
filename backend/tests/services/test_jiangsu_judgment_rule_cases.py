@@ -150,6 +150,18 @@ def test_case_4_mixed_clues_keep_counter_evidence():
     assert "event-type-dictionary" in EVENT_SKILL
 
 
+def test_compliance_plan_order_rule_is_documented():
+    """计划工单是事前合规依据，完成工单内容多为事后填报；进站在场覆盖异常时按合规运维核查。"""
+    rules = (SKILLS / "smart-event-judgment" / "references" / "judgment-rules.md").read_text(encoding="utf-8")
+    dictionary = (SKILLS / "smart-event-judgment" / "references" / "event-type-dictionary.md").read_text(encoding="utf-8")
+    assert "orderCreateType=Plan" in rules
+    assert "事后填报" in rules
+    assert "事件开始前后" in rules and "覆盖或紧邻事件开始时刻" in rules
+    assert "事件窗口取的是线索时刻" in rules and "异常标记" in rules
+    assert "合规运维核查" in dictionary and "计划巡检" in dictionary
+    assert "疑似人员进入采样区干扰操作" in dictionary and "人为操作影响" in dictionary
+
+
 def test_workbench_rules_route_through_skills_not_prompt_manuals():
     """两侧规则同源：模式提示词只路由到技能与规则章节，不复述 SOP 正文。"""
     prompt_order = (REPO_ROOT / "projects" / "jiangsu-ops" / "prompts"

@@ -6,6 +6,8 @@ import json
 from app.tools.jiangsu.alarm_order_types import (
     ALARM_ORDER_TYPE_LABELS,
     build_clue_json,
+    dispatch_order_type_for_event,
+    is_dispatchable_event,
     platform_order_type_catalog,
     platform_order_type_params,
     normalise_platform_order_type,
@@ -25,6 +27,24 @@ def test_resolve_from_ai_event_type():
     assert resolve_platform_order_type({"ai_event_type": "疑似人员进入采样区干扰操作"}) == "PersonIntrusion"
     assert resolve_platform_order_type({"ai_event_type": "疑似雾炮喷淋"}) == "FogCannon"
     assert resolve_platform_order_type({"ai_event_type": "疑似仪器故障"}) == "InstrumentFault"
+
+
+def test_only_three_event_types_are_dispatchable():
+    assert dispatch_order_type_for_event({"ai_event_type": "疑似仪器故障"}) == "InstrumentFault"
+    assert dispatch_order_type_for_event({"event_type": "疑似雾炮喷淋"}) == "FogCannon"
+    assert dispatch_order_type_for_event({"ai_event_type": "疑似人员进入采样区干扰操作"}) == "PersonIntrusion"
+    # 设备故障类包含事件中心的仪器故障分类：供电/公共系统/站房环境同样归 InstrumentFault
+    for event_type in ("疑似站房停电", "疑似公共系统异常", "疑似站房环境影响"):
+        assert dispatch_order_type_for_event({"ai_event_type": event_type}) == "InstrumentFault"
+    # 人工最终类型优先于 AI 类型
+    assert dispatch_order_type_for_event({
+        "ai_event_type": "合规运维核查", "manual_final_event_type": "疑似仪器故障",
+    }) == "InstrumentFault"
+    for event_type in ("合规运维核查", "疑似外界环境影响", "数据异常待研判", "其他待人工复核",
+                       "待 AI 研判", ""):
+        assert dispatch_order_type_for_event({"ai_event_type": event_type}) is None
+        assert is_dispatchable_event({"ai_event_type": event_type}) is False
+    assert is_dispatchable_event({"clue_tags": [{"tag_name": "疑似雾炮喷淋"}]}) is False
 
 
 def test_resolve_from_alarm_rule_and_tags():

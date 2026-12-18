@@ -287,7 +287,7 @@
 
                   <section v-else-if="section.key === 'disposal'" v-show="!selectedEvent.archived" class="special-panel confirmation" aria-label="处置操作">
                     <div class="disposal-actions">
-                      <button type="button" class="disposal-button primary" :disabled="!['待复核', '已反馈'].includes(selectedEvent.event_status)" @click="openDispatchPage">派单处理</button>
+                      <button type="button" class="disposal-button primary" :disabled="!['待复核', '已反馈'].includes(selectedEvent.event_status) || selectedEvent.dispatch_allowed === false" @click="openDispatchPage">派单处理</button>
                         <button v-if="!hosted" type="button" class="disposal-button" @click="reviewDialogVisible = true" :disabled="!selectedEvent.review_id">审核与归档</button>
                     </div>
                     <div class="operation-history-block" aria-label="操作历史">
@@ -1494,6 +1494,10 @@ const collectEvidence = async () => {
 
 const openDispatchPage = () => {
   actionMessage.value = ''
+  if (selectedEvent.value?.dispatch_allowed === false) {
+    actionMessage.value = '当前事件类型不生成待派发工单'
+    return
+  }
   dispatchOrder.value = {
     orderType: selectedEvent.value?.platform_order_type || 'InstrumentFault',
     urgencyType: selectedEvent.value?.ai_task_priority === 'urgent' ? 'Urgent' : 'Middle',

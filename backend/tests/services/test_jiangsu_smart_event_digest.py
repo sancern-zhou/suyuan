@@ -433,6 +433,86 @@ def test_pre_event_door_and_video_records_are_highlighted():
     assert "王五" in door_page and "08:00:00" in door_page
 
 
+def test_presence_summary_and_compliance_plan_columns():
+    package = sample_package()
+    package["time_windows"]["event"] = {"start": "2026-12-17 12:00:00", "end": "2026-12-17 12:00:00"}
+    package["sources"]["door"] = {"status": "success", "record_count": 2, "data": {"list": [
+        {"personName": "刘烨", "eventTime": "2026-12-17T09:54:02",
+         "eventName": "acs.acs.eventType.successCard"},
+        {"personName": None, "eventTime": "2026-12-17T10:49:16",
+         "eventName": "acs.acs.eventType.infoOpenDoorByButton"},
+    ]}}
+    package["sources"]["video"] = {"status": "success", "record_count": 2, "data": [
+        {"alarm_id": 1, "event_type": "FaceStrange", "event_type_label": "人脸抓拍告警",
+         "captured_at": "2026-12-17 09:50:44", "camera_name": "站房门口人脸抓拍摄像机"},
+        {"alarm_id": 2, "event_type": "FaceStrange", "event_type_label": "人脸抓拍告警",
+         "captured_at": "2026-12-17 12:04:20", "camera_name": "站房门口人脸抓拍摄像机"},
+    ]}
+    package["sources"]["compliance"] = {"status": "success", "record_count": 1, "data": [
+        {"workingOrderCode": "CH1", "id": 1, "stationCodeStr": "3093A", "orderTypeStr": "巡检单",
+         "orderCreateTypeStr": "计划", "ruleTypeName": "周", "orderStatusStr": "处理中",
+         "currentPointName": "运维复核", "workFlowStatusStr": "待分配",
+         "createTime": "2026-12-17T09:55:06.553", "updateTime": "2026-12-17T11:04:55.303",
+         "orderTitle": "计划任务单", "orderContent": "计划任务单"},
+    ]}
+    entries = build_evidence_digest(package)
+    index_text = "\n".join(e["text"] for e in entries if e["name"].startswith("digest-00-index"))
+    assert "## 门禁与安防在场线索" in index_text
+    assert "09:54:02 刘烨 刷卡" in index_text and "10:49:16 无姓名 按钮开门" in index_text
+    assert "安防2条（人脸抓拍告警）09:50:44—12:04:20" in index_text
+    assert "抓拍首末时间跨越告警触发时刻" in index_text
+    assert "计划工单：09:55:06 周巡检单（计划/处理中）" in index_text
+    compliance_page = "\n".join(e["text"] for e in entries if "compliance" in e["name"])
+    assert "创建方式" in compliance_page and "计划" in compliance_page
+    assert "周期" in compliance_page and "周" in compliance_page
+    assert "流程状态" in compliance_page and "待分配" in compliance_page
+    assert len(index_text) < 2000
+
+
+def test_untriggered_mark_hours_remain_separate_from_trigger():
+    package = sample_package()
+    package["time_windows"]["event"] = {"start": "2026-12-17 22:00:00", "end": "2026-12-17 22:00:00"}
+    rows = []
+    for hour in range(13):
+        row = {"timePoint": f"2026-12-17T{hour:02d}:00:00", "pM10": "50", "pM2_5": "25",
+               "sO2": "5", "nO2": "30", "co": "0.6", "o3": "80", "aqi": "60",
+               "pM10_Mark": "", "sO2_Mark": "", "nO2_Mark": "", "cO_Mark": ""}
+        if hour == 11:
+            row["sO2_Mark"] = "H"
+            row["nO2_Mark"] = "H"
+        if hour == 12:
+            row["cO_Mark"] = "H"
+        rows.append(row)
+    package["sources"]["monitoring"] = {
+        "status": "success", "record_count": len(rows),
+        "data": {"station_hour": {"success": True, "status": "success", "record_count": len(rows), "data": rows}},
+    }
+    package["sources"]["door"] = {"status": "success", "record_count": 1, "data": {"list": [
+        {"personName": "陈忠科", "eventTime": "2026-12-17T09:19:03",
+         "eventName": "acs.acs.eventType.successCard"},
+    ]}}
+    package["sources"]["video"] = {"status": "success", "record_count": 2, "data": [
+        {"alarm_id": 1, "event_type": "FaceStrange", "event_type_label": "人脸抓拍告警",
+         "captured_at": "2026-12-17 10:09:13", "camera_name": "站房门口人脸抓拍摄像机"},
+        {"alarm_id": 2, "event_type": "FaceStrange", "event_type_label": "人脸抓拍告警",
+         "captured_at": "2026-12-17 12:38:41", "camera_name": "站房门口人脸抓拍摄像机"},
+    ]}
+    package["sources"]["compliance"] = {"status": "success", "record_count": 1, "data": [
+        {"workingOrderCode": "CH2", "id": 2, "stationCodeStr": "3086A", "orderTypeStr": "巡检单",
+         "orderCreateTypeStr": "计划", "ruleTypeName": "周", "orderStatusStr": "处理中",
+         "currentPointName": "运维填写", "createTime": "2026-12-17T10:13:43.537",
+         "orderTitle": "计划任务单", "orderContent": "计划任务单"},
+    ]}
+    entries = build_evidence_digest(package)
+    index_text = "\n".join(e["text"] for e in entries if e["name"].startswith("digest-00-index"))
+    assert "异常标记：11:00 SO2/NO2 H；12:00 CO H" in index_text
+    assert "触发线索：22:00:00" in index_text
+    assert "跨越告警触发时刻" not in index_text
+    assert "在场覆盖" not in index_text
+    assert "计划工单：10:13:43 周巡检单（计划/处理中）" in index_text
+    assert len(index_text) < 2000
+
+
 def test_missing_digest_publish_is_atomic_and_never_replaces_existing(tmp_path, monkeypatch):
     package = sample_package()
     entries = build_evidence_digest(package)
