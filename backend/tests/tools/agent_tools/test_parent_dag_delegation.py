@@ -6,7 +6,13 @@ import pytest
 from app.agent.prompts.prompt_builder import build_react_system_prompt
 from app.agent.prompts.tool_registry import get_tools_by_mode
 from app.agent.workflow.capabilities import build_child_capability_policy
-from app.agent.workflow.delegation import LEAF_MODES, build_delegation_contract, delegation_error
+from app.agent.workflow.delegation import (
+    DAG_LEAF_MODES,
+    LEAF_MODES,
+    build_delegation_contract,
+    dag_node_modes,
+    delegation_error,
+)
 from app.tools.agent_tools.call_sub_agent import CallSubAgentTool
 from app.tools.agent_tools.run_agent_workflow import RunAgentWorkflowTool
 
@@ -61,6 +67,25 @@ def test_leaf_registries_strip_both_delegation_tools():
     assert delegation_error("query", ["query_forecast"]) is None
     assert delegation_error("query", ["expert_analysis"])
     assert delegation_error("expert", ["expert_analysis"]) is None
+
+
+def test_dag_schema_and_runtime_only_enumerate_leaf_modes():
+    """DAG 节点枚举与 workflow 通道校验统一收敛到叶子 Agent（2026-12-18）。
+
+    助手把报告核查类任务派成单节点 office DAG（当日轨迹复盘）的根因是工具面
+    仍枚举非叶子共享模式；枚举、描述与运行时校验三处必须同一叶子集合。
+    """
+    schema = RunAgentWorkflowTool().get_function_schema()
+    enum = schema["parameters"]["properties"]["workflow"]["properties"]["nodes"]["items"]["properties"]["target_mode"]["enum"]
+    assert set(enum) == set(dag_node_modes())
+    assert not {"office", "knowledge", "ppt", "board", "ops"} & set(enum)
+    assert {"query_monitoring", "query_monitoring_station", "expert_meteorology"} <= set(enum)
+    assert set(enum) <= DAG_LEAF_MODES
+    assert "办公文档由你直接完成" in schema["description"]
+    # workflow 通道对一切父模式拒绝非叶子目标；call_sub_agent 直连通道不受影响
+    assert delegation_error("assistant", ["office"]) is not None
+    assert delegation_error("expert", ["expert_meteorology"]) is None
+    assert delegation_error("expert", ["expert_meteorology"], channel="sub_agent") is None
 
 
 def test_pure_project_parent_contract_lists_only_project_children(monkeypatch):
