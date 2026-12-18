@@ -517,6 +517,10 @@ test('visual labeling keeps evidence hidden until a human verdict is written', a
   assert.match(evidence, /rule_question/)
   assert.match(evidence, /现场照片/)
   assert.match(evidence, /表单填写值/)
+  // 字段与表单显示中文名（接口按字典给出），原始列名跟在后面，没有登记的保持原名。
+  assert.match(evidence, /formValueRows\(props\.evidence\.form_values, fieldLabels\.value\)/)
+  assert.match(evidence, /<small v-if="row\.label" class="value-code mono">\{\{ row\.name \}\}<\/small>/)
+  assert.match(evidence, /\{\{ fieldLabels\[note\.field\] \|\| note\.label \}\}/)
 })
 
 test('keyboard shortcuts choose a verdict and step cases, but never while typing', async () => {

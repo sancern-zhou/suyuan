@@ -212,8 +212,10 @@ async def get_worklist(dataset_id: str, kind: str | None = None, offset: int = 0
 async def get_progress(dataset_id: str, user: CurrentUser = Depends(require_admin_user)) -> dict:
     def read() -> dict:
         store = _store(user)
-        dataset, snapshot = evaluation._load_pair(store, dataset_id)
-        _, record = load_worklist(store, dataset, lambda: snapshot)
+        dataset = store.get("dataset", dataset_id)
+        # 清单按快照缓存，命中时不加载几十 MB 的冻结快照（与 diagnose 的惰性加载同约定）。
+        _, record = load_worklist(store, dataset,
+                                  lambda: store.get("snapshot", dataset["snapshot_id"]))
         items = with_progress(record["items"], dataset)
         # 与 worklist 同一口径：图片识别的判定也要计入顶部进度。
         visual = evaluation._visual_worklist(store, dataset)
@@ -231,19 +233,26 @@ async def get_progress(dataset_id: str, user: CurrentUser = Depends(require_admi
 async def get_case(dataset_id: str, case_id: str, user: CurrentUser = Depends(require_admin_user)) -> dict:
     def read() -> dict:
         store = _store(user)
-        dataset, snapshot = evaluation._load_pair(store, dataset_id)
+        dataset = store.get("dataset", dataset_id)
         case = next((row for row in dataset["cases"] if row["id"] == case_id), None)
         found = find_artifact(store, "worklist", dataset["snapshot_id"], WORKLIST_SCHEMA_VERSION)
         if found is None:
-            _, record = load_worklist(store, dataset, lambda: snapshot)
+            _, record = load_worklist(store, dataset, lambda: store.get("snapshot", dataset["snapshot_id"]))
         else:
             _, record = found
+        cached = record.get("evidence", {}).get(case_id)
         if case is None:
-            # 清单里按需创建的案例还没进数据集，从清单证据里取标识重建。
-            case = labeling.materialize_case((record.get("evidence", {}).get(case_id) or {}).get("case") or {})
+            # 清单里按需创建的案例还没进数据集，从清单证据里取标识重建；其证据已随清单缓存。
+            case = labeling.materialize_case(cached and (cached.get("case") or {}) or {})
+            cached = None
         if case is None:
             raise HTTPException(status_code=404, detail="case_not_found")
-        return resolve_case_evidence(snapshot, case, record.get("evidence", {}).get(case_id))
+        if cached is not None:
+            evidence = {**cached, "label": case.get("label")}
+        else:
+            # 清单外或清单证据缺席的案例现算：快照在这里才加载。
+            evidence = resolve_case_evidence(store.get("snapshot", dataset["snapshot_id"]), case, None)
+        return {**evidence, **labeling.display_labels(case, evidence)}
 
     try:
         return await asyncio.to_thread(read)

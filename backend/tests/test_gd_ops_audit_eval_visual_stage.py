@@ -235,7 +235,10 @@ async def test_visual_stage_closed_loop_with_injected_client(visual_audit):
     w2_member = next(member for member in kinds["visual_hit_pending"]["members"] if member["order_code"] == "W2")
     evidence = await _call(context, "case_evidence", dataset_id=dataset_id, case_id=w2_member["case_id"])
     assert set(evidence) == {"case", "order", "rule_question", "form_values", "attachment", "images",
-                             "image_missing_count", "label", "visual_run_id"}
+                             "image_missing_count", "label", "visual_run_id", "table_labels", "field_labels"}
+    # 显示名只是表单与字段的中文名（标注页给用户看），不含任何识别、命中或预标结论。
+    assert evidence["field_labels"] == {"maintenance_windows": "维护时段", "check_step": "检查步骤"}
+    assert evidence["table_labels"] == {"RF_TW_CleanCuttingHead": "颗粒物切割头清洗记录表（两周）"}
     assert evidence["rule_question"].startswith("两周清洗维护照片的水印打卡时间")
     assert evidence["form_values"]["maintenance_windows"] == ["2026-12-01 09:00:00 ~ 2026-12-01 12:00:00"]
     assert len(evidence["images"]) == 1

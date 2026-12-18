@@ -1123,29 +1123,53 @@ def visual_case_evidence(snapshot: dict, case: dict, task: dict, target: Target,
     }
 
 
-def latest_visual_run(store, dataset: dict) -> tuple[str, dict] | None:
-    """数据集版本族里最近一次完成的图片识别回放。
+# 运行工件内容寻址、发布后不可变：按（项目, 所有者, 工件 id）记住"属于哪个阶段与数据集、何时完成"。
+# 清单、进度、单例证据与揭晓每次都要找版本族里最近的回放，没有这份小结就得把全部运行工件
+# （单个可达数 MB）读出来解析，是标注页每次请求固定慢近一秒的原因。
+_RUN_BRIEFS: dict[tuple[str, str, str], tuple[Any, Any, str]] = {}
+_RUN_BRIEF_LIMIT = 512
 
-    运行工件只在整次回放成功结束后才发布（``run_evaluation`` 的发布步骤），
-    所以"存在运行工件"本身就是完成证明，不必再回查作业队列。
-    """
+
+def run_brief(store, artifact_id: str) -> tuple[Any, Any, str]:
+    """（输出阶段, 数据集 id, 完成时间）：首次读取运行工件后记住，之后不再整份读取。"""
+    key = (store.project_id, store.owner_id, artifact_id)
+    brief = _RUN_BRIEFS.get(key)
+    if brief is None:
+        run = store.get("run", artifact_id)
+        manifest = run.get("manifest") or {}
+        brief = (manifest.get("output_stage"), run.get("dataset_id"), str(run.get("finished_at") or ""))
+        if len(_RUN_BRIEFS) >= _RUN_BRIEF_LIMIT:
+            _RUN_BRIEFS.clear()
+        _RUN_BRIEFS[key] = brief
+    return brief
+
+
+def latest_visual_run_id(store, dataset: dict) -> str | None:
+    """版本族里最近一次完成的图片识别回放的编号：只读小结，不加载运行工件本体。"""
     family = dataset.get("dataset_key")
-    views = {}
+    views = set()
     for artifact_id in store.list_ids("dataset_index"):
         entry = store.get("dataset_index", artifact_id)
         if entry.get("dataset_key") == family:
-            views[entry.get("dataset_id")] = entry
+            views.add(entry.get("dataset_id"))
     found = []
     for artifact_id in store.list_ids("run"):
-        run = store.get("run", artifact_id)
-        manifest = run.get("manifest") or {}
-        if manifest.get("output_stage") != VISUAL_STAGE or run.get("dataset_id") not in views:
+        stage, dataset_id, finished_at = run_brief(store, artifact_id)
+        if stage != VISUAL_STAGE or dataset_id not in views:
             continue
-        found.append((str(run.get("finished_at") or ""), artifact_id, run))
-    if not found:
-        return None
-    _at, run_id, run = max(found, key=lambda row: row[0])
-    return run_id, run
+        found.append((finished_at, artifact_id))
+    return max(found, key=lambda row: row[0])[1] if found else None
+
+
+def latest_visual_run(store, dataset: dict) -> tuple[str, dict] | None:
+    """数据集版本族里最近一次完成的图片识别回放（编号与运行工件本体）。
+
+    运行工件只在整次回放成功结束后才发布（``run_evaluation`` 的发布步骤），
+    所以"存在运行工件"本身就是完成证明，不必再回查作业队列。
+    只要编号时用 ``latest_visual_run_id``：运行工件可达数 MB。
+    """
+    run_id = latest_visual_run_id(store, dataset)
+    return (run_id, store.get("run", run_id)) if run_id else None
 
 
 def build_visual_worklist(dataset: dict, run_id: str | None, outputs: dict | None) -> dict:
@@ -1191,6 +1215,40 @@ def find_visual_worklist(store, dataset_key: str | None, run_id: str | None) -> 
                 and record.get("dataset_key") == dataset_key and record.get("run_id") == run_id):
             return record
     return None
+
+
+# ---- 单例证据缓存 ----
+
+# 证据只随冻结快照与封存内容变化：按（快照, 数据集家族, 案例）缓存，省去每次打开案例
+# 都整份读取并解析几十 MB 的冻结快照。人工标签与回放编号在缓存外实时叠加，不进缓存。
+VISUAL_CASE_EVIDENCE_SCHEMA_VERSION = 1
+
+
+def sealed_images_fingerprint(store) -> str:
+    """全部封存记录的（来源 → 内容哈希、文件名）指纹：重新封存会改变它，缓存的证据随之失效。"""
+    images: dict[str, dict] = {}
+    for artifact_id in store.list_ids("visual_seal"):
+        record = store.get("visual_seal", artifact_id)
+        for source, image in (record.get("images") or {}).items():
+            images.setdefault(source, image)
+    content = json.dumps(sorted((source, image.get("sha256"), image.get("filename") or "")
+                                for source, image in images.items()), separators=(",", ":"))
+    return hashlib.sha256(content.encode("utf-8")).hexdigest()
+
+
+def find_visual_case_evidence(store, dataset_key: str | None, snapshot_id: str,
+                              case_id: str, fingerprint: str) -> dict | None:
+    for artifact_id in store.list_ids("visual_case_evidence"):
+        record = store.get("visual_case_evidence", artifact_id)
+        if (isinstance(record, dict) and record.get("schema_version") == VISUAL_CASE_EVIDENCE_SCHEMA_VERSION
+                and record.get("snapshot_id") == snapshot_id and record.get("dataset_key") == dataset_key
+                and record.get("case_id") == case_id and record.get("sealed_fingerprint") == fingerprint):
+            return record
+    return None
+
+
+def store_visual_case_evidence(store, record: dict) -> str:
+    return store.put("visual_case_evidence", record)
 
 
 # ---- 上线门槛 ----

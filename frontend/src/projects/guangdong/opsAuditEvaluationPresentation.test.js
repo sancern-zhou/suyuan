@@ -178,11 +178,15 @@ test('jobs are labelled by what they did, including rescoring', () => {
 test('form values drop the shared table prefix into a group key and keep raw names', () => {
   const rows = formValueRows({ 'RF_Q_FLOW.AREAID': '440200', 'RF_Q_FLOW.POINTS': [2010, 4000], NOTE: null, FLAG: '' })
   assert.deepEqual(rows, [
-    { key: 'RF_Q_FLOW.AREAID', table: 'RF_Q_FLOW', name: 'AREAID', value: '440200' },
-    { key: 'RF_Q_FLOW.POINTS', table: 'RF_Q_FLOW', name: 'POINTS', value: '2010、4000' },
-    { key: 'NOTE', table: '', name: 'NOTE', value: '（空）' },
-    { key: 'FLAG', table: '', name: 'FLAG', value: '（空）' },
+    { key: 'RF_Q_FLOW.AREAID', table: 'RF_Q_FLOW', name: 'AREAID', value: '440200', label: '' },
+    { key: 'RF_Q_FLOW.POINTS', table: 'RF_Q_FLOW', name: 'POINTS', value: '2010、4000', label: '' },
+    { key: 'NOTE', table: '', name: 'NOTE', value: '（空）', label: '' },
+    { key: 'FLAG', table: '', name: 'FLAG', value: '（空）', label: '' },
   ])
+  // 接口给了中文名的键带上名字；没有登记的键保持原名（label 为空）。
+  const named = formValueRows({ 'RF_Q_GASEOUSFLOWCHECK.AREAID': '1', X_NOPE: '2' },
+    { 'RF_Q_GASEOUSFLOWCHECK.AREAID': '省市区' })
+  assert.deepEqual(named.map(row => [row.name, row.label]), [['AREAID', '省市区'], ['X_NOPE', '']])
   assert.deepEqual(formValueRows(null), [])
 })
 

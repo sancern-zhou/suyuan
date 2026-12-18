@@ -298,7 +298,8 @@ export const valueText = value => {
 }
 
 // 表前缀相同的字段归为一组，键名去掉前缀；原始表单常有几十个字段，由页面折叠。
-export function formValueRows(formValues) {
+// labels 是接口按字典给出的 {原始键: 中文名}（源系统列名 → 平台上的中文名）；没有登记的键保持原名。
+export function formValueRows(formValues, labels = {}) {
   return Object.entries(formValues || {}).map(([key, value]) => {
     const dot = key.indexOf('.')
     return {
@@ -306,6 +307,7 @@ export function formValueRows(formValues) {
       table: dot > 0 ? key.slice(0, dot) : '',
       name: dot > 0 ? key.slice(dot + 1) : key,
       value: valueText(value),
+      label: labels[key] || '',
     }
   })
 }

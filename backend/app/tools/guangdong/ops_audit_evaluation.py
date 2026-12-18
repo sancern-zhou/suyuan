@@ -173,9 +173,16 @@ def _load_pair(store: EvaluationStore, dataset_id: str) -> tuple[dict, dict]:
     return dataset, snapshot
 
 
-def _save_dataset(store: EvaluationStore, snapshot_id: str, snapshot: dict, cases: list[dict],
+def _order_digests(snapshot: dict, cases: list[dict]) -> dict:
+    """案例涉及工单的整单指纹。人工判定引用整单证据时只需这个指纹，
+    生成新版本后标注提交不再整份读取冻结快照（快照可能有几十 MB）。"""
+    return {code: _digest(snapshot["orders"][code])
+            for code in sorted({case["order_code"] for case in cases})}
+
+
+def _save_dataset(store: EvaluationStore, snapshot_id: str, snapshot: dict | None, cases: list[dict],
                   *, parent_id: str | None = None, dataset_name: str | None = None,
-                  extra: dict | None = None) -> str:
+                  extra: dict | None = None, order_digests: dict | None = None) -> str:
     if not cases:
         raise ValueError("评测数据集不能为空")
     if len({case["id"] for case in cases}) != len(cases):
@@ -183,10 +190,11 @@ def _save_dataset(store: EvaluationStore, snapshot_id: str, snapshot: dict, case
     name = dataset_name or "工单审核评测"
     payload = {
         "schema_version": 2, "owner_id": store.owner_id, "project_id": store.project_id,
-        "snapshot_id": snapshot_id, "task_id": snapshot.get("task_id"),
-        "source_execution": snapshot.get("source_execution", {}),
+        "snapshot_id": snapshot_id, "task_id": (snapshot or {}).get("task_id"),
+        "source_execution": (snapshot or {}).get("source_execution", {}),
         "name": name, "dataset_key": _digest({"snapshot_id": snapshot_id, "name": name}),
         "parent_id": parent_id, "created_at": _now(), "cases": cases,
+        **({"order_digests": order_digests} if order_digests else {}),
         **(extra or {}),
     }
     did = store.put("dataset", payload)
@@ -346,7 +354,8 @@ def _freeze(store: EvaluationStore, context: Any, args: dict) -> dict:
         _panel_labels(snapshot, path, cases)
     cases = [*cases, *visual_cases]
     sid = store.put("snapshot", snapshot)
-    did = _save_dataset(store, sid, snapshot, cases, dataset_name=args.get("name"))
+    did = _save_dataset(store, sid, snapshot, cases, dataset_name=args.get("name"),
+                        order_digests=_order_digests(snapshot, cases))
     return {"dataset_id": did, "snapshot_id": sid, "orders": len(evidence), "cases": len(cases),
             "legacy": not frozen, "source_execution": provenance, "source_trace": snapshot["source_trace"],
             "visual_case_count": len(visual_cases), "visual_cases_error": visual_error,
@@ -444,7 +453,8 @@ def _label(store: EvaluationStore, context: Any, dataset_id: str, dataset: dict,
         raise ValueError("已核实的人工标签应通过人工反馈修订")
     source_status = _apply_label(store, context, dataset, snapshot, case, args)
     did = _save_dataset(store, dataset["snapshot_id"], snapshot, cases,
-                        parent_id=dataset_id, dataset_name=dataset.get("name"))
+                        parent_id=dataset_id, dataset_name=dataset.get("name"),
+                        order_digests=dataset.get("order_digests") or _order_digests(snapshot, cases))
     return {"dataset_id": did, "snapshot_id": dataset["snapshot_id"], "case_id": case["id"],
             "label": args.get("label"), "source_status": source_status}
 
@@ -460,11 +470,13 @@ def _evidence_value(order: dict, code: str, path: str) -> Any:
     return evidence_value(order, code, path)
 
 
-def _apply_label(store: EvaluationStore, context: Any, dataset: dict, snapshot: dict, case: dict, args: dict,
+def _apply_label(store: EvaluationStore, context: Any, dataset: dict, snapshot: dict | None, case: dict, args: dict,
                  *, reviewer: dict | None = None) -> str:
     """校验一条判定并写到 case["label"]，不落盘。传入 reviewer 时记为标注页的人工判定。
 
     人工判定不要求规范依据与说明；Agent 提交的明确判定必须写明依据，防止凭感觉打标签。
+    snapshot 可为 None：判定证据只引用整单指纹且数据集已带 order_digests 时（标注页的人工
+    判定正是如此），不必整份读取冻结快照；字段级证据值与 Agent 标注仍需要快照。
     """
     label = args.get("label")
     if label not in LABEL_STATES:
@@ -479,9 +491,20 @@ def _apply_label(store: EvaluationStore, context: Any, dataset: dict, snapshot: 
     if label != "unknown" and reviewer is None and (not note or not standard):
         raise ValueError("明确判定须提供业务规范依据 standard_ref 及判定说明 note")
     code = case["order_code"]
-    order = snapshot["orders"][code]
-    evidence = [{"path": path, "value": _evidence_value(order, code, path),
-                 "source": "original_snapshot"} for path in paths]
+    digests = dataset.get("order_digests") or {}
+    root = order_root_path(code)
+    # 整单引用且数据集带指纹时免读快照（标注页的人工判定正是如此）；
+    # 字段级证据值与漂移比对仍需要快照里的工单。
+    if snapshot is None and (not paths or any(path != root for path in paths) or code not in digests):
+        raise ValueError("该判定引用了字段级证据，需要重新读取数据集后再提交")
+    order = snapshot["orders"][code] if snapshot is not None else None
+    evidence = []
+    for path in paths:
+        if path == root and code in digests:
+            value = {"sha256": digests[code]}
+        else:
+            value = _evidence_value(order, code, path)
+        evidence.append({"path": path, "value": value, "source": "original_snapshot"})
     if label != "unknown" and case["scope"] == "rf_field" and field_path(case) not in paths:
         raise ValueError(f"该字段判定需直接引用 {field_path(case)}")
     verification_id = args.get("verification_id")
@@ -803,6 +826,7 @@ def _sample_visual(store: EvaluationStore, args: dict, dataset_id: str, dataset:
         store, dataset["snapshot_id"], snapshot, cases, parent_id=dataset_id,
         dataset_name=f"{dataset.get('name') or '工单审核评测'} · 抽样{len(selected)}单",
         extra={"sampling": sampling, "visual_case_count": len(visual_cases)},
+        order_digests=dataset.get("order_digests") or _order_digests(snapshot, cases),
     )
     return {"dataset_id": did, "parent_id": dataset_id, "snapshot_id": dataset["snapshot_id"],
             "case_count": len(cases), "visual_case_count": len(visual_cases), **selection}
@@ -1047,7 +1071,7 @@ def _rescore_visual_run(store: EvaluationStore, job: EvaluationJob, dataset: dic
 def _submit_visual_job(store: EvaluationStore, args: dict, mode: str) -> dict:
     """封存与预标是异步作业：取图、调模型都可能跑几分钟到几十分钟。"""
     dataset_id = str(args.get("dataset_id") or "")
-    dataset, _snapshot = _load_pair(store, dataset_id)
+    dataset = store.get("dataset", dataset_id)
     if dataset.get("stage"):
         raise ValueError("请在原始数据集上封存或预标，不要在阶段视图上操作")
     visual = _visual_module()
@@ -1079,20 +1103,38 @@ def _visual_worklist(store: EvaluationStore, dataset: dict) -> dict:
 
 
 def _visual_case_evidence(store: EvaluationStore, dataset: dict, snapshot: dict, case_id: str) -> dict:
-    """抽检页的单例证据：照片、规则问题、表单值与当前标签，不含识别、命中、复核与预标结论。"""
+    """抽检页的单例证据：照片、规则问题、表单填写值与当前标签，不含识别、命中、复核与预标结论。
+
+    证据本体只随冻结快照与封存内容变化，按（快照, 数据集家族, 案例, 封存指纹）缓存；
+    重新封存会改变指纹，缓存随之失效。人工标签与回放编号实时叠加，不进缓存。
+    """
     visual = _visual_module()
     case = next((row for row in dataset["cases"] if row["id"] == case_id), None)
     if case is None or case.get("stage") != VISUAL_STAGE:
         raise ValueError("案例不在该数据集的图片识别案例中")
-    found = visual.latest_visual_run(store, dataset)
-    return {**visual.visual_case_evidence_for(store, snapshot, dataset, case),
-            "label": case.get("label"), "visual_run_id": found[0] if found else None}
+    # 只要回放编号：运行工件本体可达数 MB，单例证据用不到它的内容。
+    run_id = visual.latest_visual_run_id(store, dataset)
+    fingerprint = visual.sealed_images_fingerprint(store)
+    record = visual.find_visual_case_evidence(store, dataset.get("dataset_key"),
+                                              dataset["snapshot_id"], case_id, fingerprint)
+    if record is None:
+        core = visual.visual_case_evidence_for(store, snapshot, dataset, case)
+        record = {"schema_version": visual.VISUAL_CASE_EVIDENCE_SCHEMA_VERSION,
+                  "snapshot_id": dataset["snapshot_id"], "dataset_key": dataset.get("dataset_key"),
+                  "case_id": case_id, "sealed_fingerprint": fingerprint, **core}
+        visual.store_visual_case_evidence(store, record)
+    cached = {key: value for key, value in record.items()
+              if key not in ("schema_version", "snapshot_id", "dataset_key", "case_id", "sealed_fingerprint")}
+    evidence = {**cached, "label": case.get("label"), "visual_run_id": run_id}
+    from .ops_audit_eval_labeling import display_labels  # 延迟导入：标注模块反向依赖本模块
+
+    return {**evidence, **display_labels(case, evidence)}
 
 
 def _reveal_prelabel(store: EvaluationStore, dataset_id: str, case_id: str) -> dict:
     """抽检"先判定、后揭晓"：案例有明确人工判定后才返回预标结论与是否一致。"""
     visual = _visual_module()
-    dataset, _snapshot = _load_pair(store, dataset_id)
+    dataset = store.get("dataset", dataset_id)
     scope = _scope_dataset(store, dataset)
     case = next((row for row in scope["cases"] if row["id"] == case_id), None)
     if case is None or case.get("stage") != VISUAL_STAGE:
@@ -1948,11 +1990,17 @@ class GuangdongOpsAuditEvaluationTool(LLMTool):
                     "finished_at": run["finished_at"], "metrics_by_scope": {key: summarize(value) for key, value in groups.items()},
                     **_page([{**case, "score": scores[case["id"]], "output": run["outputs"][case["id"]]} for case in selected], args)}
         dataset_id = args.get("dataset_id", "")
-        dataset, snapshot = _load_pair(store, dataset_id)
+        dataset = store.get("dataset", dataset_id)
+
+        def _snapshot():
+            # 冻结快照可能有几十 MB，读取与内容校验要一秒上下：清单与诊断按快照缓存，
+            # 命中时根本不需要它，因此在这里惰性加载（与 _diagnose 的 load_snapshot 同约定）。
+            return store.get("snapshot", dataset["snapshot_id"])
+
         if action == "diagnose":
-            return {"dataset_id": dataset_id, **_diagnose(store, dataset, lambda: snapshot)}
+            return {"dataset_id": dataset_id, **_diagnose(store, dataset, _snapshot)}
         if action == "worklist":
-            worklist_id, record = load_worklist(store, dataset, lambda: snapshot)
+            worklist_id, record = load_worklist(store, dataset, _snapshot)
             items = with_progress(record["items"], dataset)
             # 图片识别的四类清单来自版本族里最近一次回放；没有回放时不出现，快照清单的进度口径不变。
             visual = _visual_worklist(store, dataset)
@@ -1966,9 +2014,11 @@ class GuangdongOpsAuditEvaluationTool(LLMTool):
                                if visual.get("run_id") else None),
                     **_page(selected, args)}
         if action == "case_evidence":
-            return _visual_case_evidence(store, dataset, snapshot, str(args.get("case_id") or ""))
+            return _visual_case_evidence(store, dataset, _snapshot(), str(args.get("case_id") or ""))
         if action == "reveal":
             return _reveal_prelabel(store, dataset_id, str(args.get("case_id") or ""))
+        # 以下操作要读工单内容（Agent 标注的证据指纹、核验、追溯、补视觉案例），快照在这里才加载。
+        snapshot = _snapshot()
         if action == "upgrade":
             if dataset.get("schema_version") == 2:
                 # 冻结时还没有视觉案例的旧数据集：补齐后生成新版本（与重新冻结同一口径）。
@@ -1976,7 +2026,8 @@ class GuangdongOpsAuditEvaluationTool(LLMTool):
                 return {"dataset_id": dataset_id, "snapshot_id": dataset["snapshot_id"],
                         "visual_case_count": sum(case.get("stage") == VISUAL_STAGE for case in dataset["cases"])}
             cases = _legacy_cases(dataset, snapshot)
-            did = _save_dataset(store, dataset["snapshot_id"], snapshot, cases, parent_id=dataset_id)
+            did = _save_dataset(store, dataset["snapshot_id"], snapshot, cases, parent_id=dataset_id,
+                                order_digests=_order_digests(snapshot, cases))
             return {"dataset_id": did, "snapshot_id": dataset["snapshot_id"], "cases": len(cases), "legacy_labels_retained": True}
         if action == "cases":
             if dataset.get("schema_version") != 2:

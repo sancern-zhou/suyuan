@@ -1215,10 +1215,22 @@ async function loadCase() {
 }
 
 // 照片只按封存的内容哈希取：页面上不出现附件原始地址。
+// 内容寻址意味着同一张照片跨案例、跨提交都相同，缓存后重读证据不必重新传输大图。
+const photoCache = new Map()
+const PHOTO_CACHE_LIMIT = 40
+
 async function loadPhotos(evidence) {
   await Promise.all((evidence.images || []).map(async photo => {
+    const cached = photoCache.get(photo.sha256)
+    if (cached) {
+      imageUrls.value[photo.sha256] = cached
+      return
+    }
     try {
-      imageUrls.value[photo.sha256] = (await getSealedImage(photo.sha256)).data_url
+      const url = (await getSealedImage(photo.sha256)).data_url
+      imageUrls.value[photo.sha256] = url
+      if (photoCache.size >= PHOTO_CACHE_LIMIT) photoCache.clear()
+      photoCache.set(photo.sha256, url)
     } catch {
       imageUrls.value[photo.sha256] = ''
     }
@@ -1254,13 +1266,16 @@ async function submit() {
     })
     // 判定生成新的数据集版本，后续标注与评分都落在最新版本上。
     // 跳过数据集切换的全量重载（会清空当前条目、像整页刷新），只做定向刷新：
-    // 刷新清单与进度、保持当前位置，并重读本条证据（含预标揭晓）。
+    // 数据集列表与标注清单互不依赖，并行重读；随后重读本条证据（含预标揭晓）。
     skipDatasetWatch = true
     selectedDatasetId.value = result.dataset_id
-    datasets.value = (await listDatasets()).datasets
     submitMessage.value = `已记录 ${result.case_ids.length} 条判定`
     const currentKey = activeItemKey.value
-    await loadWorklist(worklistPaging.value.offset)
+    await Promise.all([
+      // 列表失败只影响顶栏元数据的一次显示，不推翻已提交成功的判定。
+      listDatasets().then(res => { datasets.value = res.datasets }).catch(() => {}),
+      loadWorklist(worklistPaging.value.offset),
+    ])
     const updated = worklist.value.find(row => itemKey(row) === currentKey)
     if (updated) {
       activeItemKey.value = currentKey

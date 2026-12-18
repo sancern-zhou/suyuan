@@ -5,6 +5,7 @@
         <div class="case-meta-main">
           <span class="order-code">{{ order.working_order_code || '—' }}</span>
           <span v-if="order.station_name" class="case-meta-strong">{{ order.station_name }}</span>
+          <span v-if="caseTable" class="case-meta-strong" :title="caseTable">{{ tableLabel(caseTable) }}</span>
           <span v-for="text in metaItems" :key="text" class="case-meta-text">{{ text }}</span>
         </div>
         <span v-if="caseTag" class="case-tag" :title="caseTag">{{ caseTag }}</span>
@@ -78,7 +79,8 @@
       <section v-if="formRows.length" class="evidence-card">
         <div class="card-head">
           <h4>表单填写值<span class="card-count">{{ formRows.length }}</span></h4>
-          <span v-if="singleTable" class="case-tag mono">{{ singleTable }}</span>
+          <!-- 表名已在上方元信息里给出时不重复；只有跨表字段才在这里再标一次。 -->
+          <span v-if="singleTable && singleTable !== evidence.case?.table" class="case-tag" :title="singleTable">{{ tableLabel(singleTable) }}</span>
           <template v-if="formRows.length > FORM_LIMIT">
             <input v-model.trim="formFilter" type="search" class="card-filter" aria-label="筛选表单字段" placeholder="筛选字段" />
             <button type="button" class="text-btn" :aria-expanded="formExpanded" @click="formExpanded = !formExpanded">
@@ -88,7 +90,12 @@
         </div>
         <dl class="value-grid">
           <div v-for="row in visibleFormRows" :key="row.key" class="value-row">
-            <dt><span v-if="row.table && !singleTable" class="value-table">{{ row.table }}.</span>{{ FORM_LABELS[row.name] || row.name }}</dt>
+            <!-- 有中文名时原名跟在后面：看得懂，也能和源系统的列对上；没有登记的列保持原名。 -->
+            <dt>
+              <span v-if="row.table && !singleTable" class="value-table">{{ tableLabel(row.table) }}.</span>
+              <span>{{ row.label || row.name }}</span>
+              <small v-if="row.label" class="value-code mono">{{ row.name }}</small>
+            </dt>
             <dd class="mono">{{ row.value }}</dd>
           </div>
         </dl>
@@ -98,7 +105,7 @@
         <div class="card-head"><h4>表单填写说明<span class="card-count">{{ remarks.length }}</span></h4></div>
         <dl class="value-grid">
           <div v-for="note in remarks" :key="note.field" class="value-row">
-            <dt>{{ note.label }}</dt>
+            <dt :title="fieldLabels[note.field] ? note.field : null">{{ fieldLabels[note.field] || note.label }}</dt>
             <dd>{{ note.value }}</dd>
           </div>
         </dl>
@@ -143,7 +150,7 @@
               <p class="hit-message">{{ hit.message }}</p>
               <dl v-if="hitEntries(hit).length" class="value-grid compact">
                 <div v-for="entry in hitEntries(hit)" :key="entry.key" class="value-row">
-                  <dt>{{ entry.label }}</dt><dd class="mono">{{ entry.value }}</dd>
+                  <dt>{{ entry.label }}</dt><dd class="mono" :title="entry.title">{{ entry.title ? tableLabel(entry.title) : entry.value }}</dd>
                 </div>
               </dl>
               <ul v-if="hit.evidence && hit.evidence.remarks" class="inline-list">
@@ -210,10 +217,6 @@ const props = defineProps({
 
 // 表单字段超过这个数就折叠：原始 RF 表单常有几十列，先给前面的关键字段。
 const FORM_LIMIT = 8
-// 已知的表单键用中文名，其余保留原始字段名。
-const FORM_LABELS = {
-  maintenance_windows: '维护时段', check_step: '检查步骤', pollutant: '污染物', unit: '单位', form_concentrations: '表单浓度点',
-}
 
 const field = computed(() => props.evidence.field || null)
 const order = computed(() => props.evidence.order || {})
@@ -242,7 +245,12 @@ const activeIndex = ref(0)
 watch(images, () => { activeIndex.value = 0 })
 const activePhoto = computed(() => images.value[activeIndex.value] || images.value[0] || null)
 
-const metaItems = computed(() => [props.evidence.case?.table, order.value.operation_unit, order.value.order_type,
+// 表单与字段的中文名由接口按字典给出（键是原始名称）；没有登记的保持原名，不自行推断。
+const tableLabels = computed(() => props.evidence.table_labels || {})
+const fieldLabels = computed(() => props.evidence.field_labels || {})
+const tableLabel = table => tableLabels.value[table] || table
+const caseTable = computed(() => (props.evidence.case?.table ? tableLabel(props.evidence.case.table) : ''))
+const metaItems = computed(() => [order.value.operation_unit, order.value.order_type,
   order.value.maintenance_type, order.value.finish_time ? `完成 ${order.value.finish_time}` : ''].filter(Boolean))
 const caseTag = computed(() => {
   if (attachment.value) {
@@ -257,7 +265,7 @@ const noPhotoText = computed(() => {
   return `附件记录：${identity || '（未记录附件）'}。没有照片可核对，请依据规则问题与表单填写值判断；无法判断时选「待定」。`
 })
 
-const formRows = computed(() => formValueRows(props.evidence.form_values))
+const formRows = computed(() => formValueRows(props.evidence.form_values, fieldLabels.value))
 const formFilter = ref('')
 const formExpanded = ref(false)
 const tables = computed(() => [...new Set(formRows.value.map(row => row.table).filter(Boolean))])
@@ -265,7 +273,8 @@ const singleTable = computed(() => (tables.value.length === 1 ? tables.value[0] 
 const visibleFormRows = computed(() => {
   const keyword = formFilter.value.toLowerCase()
   const rows = keyword
-    ? formRows.value.filter(row => row.key.toLowerCase().includes(keyword) || row.value.toLowerCase().includes(keyword))
+    ? formRows.value.filter(row => row.key.toLowerCase().includes(keyword) || row.value.toLowerCase().includes(keyword)
+      || row.label.includes(keyword))
     : formRows.value
   return keyword || formExpanded.value ? rows : rows.slice(0, FORM_LIMIT)
 })
@@ -311,7 +320,9 @@ const hitValueText = value => {
 }
 const hitEntries = hit => Object.entries(hit.evidence || {})
   .filter(([key, value]) => value !== null && value !== undefined && value !== '' && key !== 'remarks')
-  .map(([key, value]) => ({ key, label: HIT_LABELS[key] || key, value: hitValueText(value) }))
+  .map(([key, value]) => ({ key, label: HIT_LABELS[key] || key,
+    // 规则证据里的表名同样显示中文表单名（原始表名放在悬停提示里）。
+    value: hitValueText(value), title: key === 'rf_table' ? hitValueText(value) : null }))
   .slice(0, 8)
 </script>
 
@@ -396,6 +407,7 @@ const hitEntries = hit => Object.entries(hit.evidence || {})
 .value-row dt { font-size: 12px; color: var(--oa-muted); overflow-wrap: anywhere; }
 .value-row dd { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
 .value-table { color: var(--oa-muted); }
+.value-code { margin-left: 6px; font-size: 12px; font-weight: 400; color: var(--oa-muted); overflow-wrap: anywhere; }
 
 .range-row { display: flex; align-items: center; flex-wrap: wrap; gap: 12px 20px; }
 .range-cell { display: grid; gap: 2px; }
