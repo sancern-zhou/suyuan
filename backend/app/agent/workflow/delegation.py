@@ -73,8 +73,12 @@ def delegation_error(parent_mode: str, target_modes: list[str], *, channel: str 
             # 问题背上子 Agent 冷启动与父 Agent 两轮整合的固定开销。
             invalid = sorted(set(target_modes) - declared)
             if invalid:
+                scope_text = (
+                    f"单次委派仅限声明场景：{', '.join(sorted(declared))}"
+                    if declared else "不开放单次委派"
+                )
                 return (
-                    f"本部署助手单次委派仅限声明场景：{', '.join(sorted(declared))}；"
+                    f"本部署助手{scope_text}；"
                     f"越界模式：{', '.join(invalid)}。"
                     "办公、取数、知识问答、专家分析与报告正文由助手直接完成，任务量大不是委派理由；"
                     "存在独立证据分支或先后依赖时使用 run_agent_workflow 编排叶子子 Agent。"
