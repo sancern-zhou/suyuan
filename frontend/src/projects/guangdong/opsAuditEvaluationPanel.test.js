@@ -417,3 +417,43 @@ test('visual scoring tab submits sampling, sealing, prelabel and replay as jobs'
   assert.match(panel, /按人工标签重评/)
   assert.match(panel, /未达标规则/)
 })
+
+test('submitting a verdict switches version in place and includes visual progress', async () => {
+  const item = { kind: 'visual_hit_pending', rule_id: null, title: '命中待判：共 1 条', reason: '',
+                 case_ids: ['v1'], labeled: 0, pending: 1, case_states: { v1: 'unknown' } }
+  let progressCalls = 0
+  const { state, watchers } = await setupPanel({
+    getWorklist: async () => ({ items: [{ ...item, case_states: { v1: 'issue' }, labeled: 1 }],
+                               total: 1, next_offset: null,
+                               progress: { labeled: 1, cases: 1, pending: 0, pending_items: 0 },
+                               visual: { run_id: 'run-v', progress: { labeled: 1, cases: 1, pending: 0 } } }),
+    getProgress: async () => { progressCalls += 1; return { progress: null } },
+    submitLabels: async () => ({ dataset_id: 'd2', case_ids: ['v1'] }),
+    listDatasets: async () => ({ datasets: [{ dataset_id: 'd2', name: 'v2', case_count: 1 }] }),
+    getVisualCase: async () => ({ rule_question: 'q', form_values: {}, images: [], image_missing_count: 0,
+                                 label: { label: 'issue', source: 'human_feedback' } }),
+    getVisualPrelabel: async () => ({ prelabel: { label: 'issue' }, agree: true }),
+    getSealedImage: async () => ({ data_url: 'x' }),
+  })
+  state.selectedDatasetId.value = 'd1'
+  state.worklist.value = [item]
+  await state.openItem(item)
+  await state.submit()
+  assert.equal(state.selectedDatasetId.value, 'd2', '判定后切到新数据集版本')
+  assert.equal(state.submitMessage.value, '已记录 1 条判定')
+  assert.equal(state.caseEvidence.value.label.label, 'issue', '判定后重读证据并揭晓')
+  assert.equal(state.prelabel.value.agree, true)
+  const before = progressCalls
+  // 数据集切换 watcher 被置位跳过一次：不再整页重载（清空当前条目）。
+  const datasetWatcher = watchers.find(row => String(row.callback).includes('skipDatasetWatch'))
+  datasetWatcher.callback('d2')
+  assert.equal(progressCalls, before, '提交后的版本切换不得触发全量重载')
+  assert.equal(state.caseEvidence.value.label.label, 'issue', '当前条目保持不动')
+  const panel = panelTemplate()
+  assert.match(panel, /skipDatasetWatch/)
+  // 照片页内放大，不再跳转新页面。
+  const evidence = await read('./OpsAuditEvidence.vue')
+  assert.match(evidence, /@click="zoomed = photo"/)
+  assert.doesNotMatch(evidence, /target="_blank"/)
+  assert.match(evidence, /class="lightbox"/)
+})

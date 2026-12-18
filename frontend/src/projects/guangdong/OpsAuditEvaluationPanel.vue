@@ -896,6 +896,9 @@ async function submit() {
       note: verdict.value.note
     })
     // 判定生成新的数据集版本，后续标注与评分都落在最新版本上。
+    // 跳过数据集切换的全量重载（会清空当前条目、像整页刷新），只做定向刷新：
+    // 刷新清单与进度、保持当前位置，并重读本条证据（含预标揭晓）。
+    skipDatasetWatch = true
     selectedDatasetId.value = result.dataset_id
     datasets.value = (await listDatasets()).datasets
     submitMessage.value = `已记录 ${result.case_ids.length} 条判定`
@@ -1073,7 +1076,15 @@ function decorate(groups) {
   return out
 }
 
-watch(selectedDatasetId, () => { if (selectedDatasetId.value) loadDataset() })
+// 判定提交会切换到新数据集版本：置位跳过一次 watcher 的全量重载，由 submit 自己做定向刷新。
+let skipDatasetWatch = false
+watch(selectedDatasetId, () => {
+  if (skipDatasetWatch) {
+    skipDatasetWatch = false
+    return
+  }
+  if (selectedDatasetId.value) loadDataset()
+})
 onMounted(refresh)
 </script>
 

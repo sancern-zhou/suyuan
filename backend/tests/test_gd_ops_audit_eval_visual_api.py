@@ -199,6 +199,10 @@ def test_prelabel_is_revealed_only_after_a_verdict(page):
     revealed = client.get(f"{BASE}/datasets/{labeled.json()['dataset_id']}/visual-cases/{case_id}/prelabel")
     assert revealed.status_code == 200, revealed.text
     assert revealed.json()["prelabel"]["label"] == "issue" and revealed.json()["agree"] is True
+    # 图片判定计入顶部进度（与 worklist 同一口径），否则页面判完看不到变化。
+    combined = client.get(f"{BASE}/datasets/{labeled.json()['dataset_id']}/worklist").json()
+    assert combined["progress"]["labeled"] == 1
+    assert combined["visual"]["progress"]["labeled"] == 1
 
 
 def test_sample_seal_and_visual_run_submit_jobs(page):

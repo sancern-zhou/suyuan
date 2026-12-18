@@ -1955,8 +1955,10 @@ class GuangdongOpsAuditEvaluationTool(LLMTool):
             visual = _visual_worklist(store, dataset)
             visual_items = with_progress(visual["items"], dataset) if visual.get("run_id") else []
             selected = [item for item in [*items, *visual_items] if not args.get("kind") or item["kind"] == args["kind"]]
+            # 顶部进度合并两个清单：标注记录（含图片判定）必须反映在同一份进度里，
+            # 否则页面判完看不到任何变化。
             return {"worklist_id": worklist_id, "dataset_id": dataset_id, "totals": record["totals"],
-                    "progress": progress_summary(items),
+                    "progress": progress_summary([*items, *visual_items]),
                     "visual": ({"run_id": visual["run_id"], "progress": progress_summary(visual_items)}
                                if visual.get("run_id") else None),
                     **_page(selected, args)}

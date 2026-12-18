@@ -205,7 +205,11 @@ async def get_progress(dataset_id: str, user: CurrentUser = Depends(require_admi
         dataset, snapshot = evaluation._load_pair(store, dataset_id)
         _, record = load_worklist(store, dataset, lambda: snapshot)
         items = with_progress(record["items"], dataset)
-        return {"dataset_id": dataset_id, "totals": record["totals"], "progress": progress_summary(items)}
+        # 与 worklist 同一口径：图片识别的判定也要计入顶部进度。
+        visual = evaluation._visual_worklist(store, dataset)
+        visual_items = with_progress(visual["items"], dataset) if visual.get("run_id") else []
+        return {"dataset_id": dataset_id, "totals": record["totals"],
+                "progress": progress_summary([*items, *visual_items])}
 
     try:
         return await asyncio.to_thread(read)

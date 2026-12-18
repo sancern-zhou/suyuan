@@ -18,9 +18,10 @@
       <h4>现场照片（{{ images.length }}）</h4>
       <div class="photo-grid">
         <figure v-for="photo in images" :key="photo.sha256" class="photo">
-          <a v-if="photo.url" :href="photo.url" target="_blank" rel="noopener" :title="photo.filename || '查看原图'">
+          <button v-if="photo.url" type="button" class="photo-btn" :title="photo.filename || '点击放大'"
+                  @click="zoomed = photo">
             <img :src="photo.url" :alt="photo.filename || '现场照片'" loading="lazy" />
-          </a>
+          </button>
           <div v-else class="photo-missing">照片加载失败（{{ (photo.sha256 || '').slice(0, 8) }}…）</div>
           <figcaption class="muted">{{ photo.filename || '现场照片' }}</figcaption>
         </figure>
@@ -113,17 +114,37 @@
       <span v-if="label.source === 'human_feedback'" class="muted">（人工判定 {{ label.recorded_at }}）</span>
       <span v-if="label.note" class="muted"> · {{ label.note }}</span>
     </p>
+
+    <!-- 页内放大：不跳转、不新开标签页；点空白处或"关闭"退出。 -->
+    <div v-if="zoomed" class="lightbox" role="dialog" aria-label="照片放大" @click.self="zoomed = null">
+      <img :src="zoomed.url" :alt="zoomed.filename || '现场照片'" />
+      <div class="lightbox-bar">
+        <span class="muted">{{ zoomed.filename || '现场照片' }}</span>
+        <button type="button" class="lightbox-close" @click="zoomed = null">关闭</button>
+      </div>
+    </div>
   </section>
 </template>
 
 <script setup>
-import { computed } from 'vue'
+import { computed, ref, watch, onBeforeUnmount } from 'vue'
 
 const props = defineProps({
   evidence: { type: Object, default: () => ({}) },
   // 抽检模式：判定提交前只显示照片、规则问题与表单值，之后才揭晓识别与复核结论。
   reveal: { type: Boolean, default: true }
 })
+
+// 页内放大：点击缩略图打开遮罩层，Esc 或点击空白/关闭退出，不发生页面跳转。
+const zoomed = ref(null)
+function onKeydown(event) {
+  if (event.key === 'Escape') zoomed.value = null
+}
+watch(zoomed, value => {
+  if (value) window.addEventListener('keydown', onKeydown)
+  else window.removeEventListener('keydown', onKeydown)
+})
+onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 
 // 广东工单专用的字段口径都收在这里，页面其余部分与具体业务无关。
 const field = computed(() => props.evidence.field || null)
@@ -198,8 +219,13 @@ const hitEntries = hit => Object.entries(hit.evidence || {})
 .question { margin: 0; line-height: 1.6; }
 .photo-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; }
 .photo { margin: 0; display: grid; gap: 4px; }
-.photo img { width: 100%; max-height: 220px; object-fit: contain; border: 1px solid var(--border-2, #e8e8e8); border-radius: 4px; background: var(--bg-muted, #f7f7f7); }
+.photo-btn { border: none; padding: 0; background: none; cursor: zoom-in; }
+.photo-btn img { width: 100%; max-height: 220px; object-fit: contain; border: 1px solid var(--border-2, #e8e8e8); border-radius: 4px; background: var(--bg-muted, #f7f7f7); }
 .photo-missing { padding: 18px 8px; border: 1px dashed var(--border-2, #e8e8e8); border-radius: 4px; text-align: center; color: var(--text-3, #999); }
+.lightbox { position: fixed; inset: 0; z-index: 1000; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 24px; background: rgba(0, 0, 0, 0.62); }
+.lightbox img { max-width: min(1100px, 92vw); max-height: 82vh; object-fit: contain; background: #fff; border-radius: 6px; }
+.lightbox-bar { display: flex; align-items: center; gap: 12px; color: #eee; font-size: 12px; }
+.lightbox-close { border: 1px solid rgba(255, 255, 255, 0.5); background: rgba(0, 0, 0, 0.3); color: #fff; border-radius: 4px; padding: 4px 12px; font: inherit; font-size: 12px; cursor: pointer; }
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 .muted { color: var(--text-3, #999); }
 .tag { display: inline-block; padding: 0 6px; margin-right: 6px; border-radius: 3px; background: var(--bg-muted, #f2f3f5); font-size: 11px; }
