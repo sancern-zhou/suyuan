@@ -10,6 +10,7 @@
 """
 import asyncio
 import json
+import re
 from datetime import datetime, timedelta
 
 import structlog
@@ -70,6 +71,34 @@ _HISTORY_USAGE_NOTE = """历史记忆使用要求：
 2. 结论连续性：本次结论与历史矛盾时，必须显式对比并说明变化原因。
 3. 吸收「经验教训」，避免重复历史错误；历史产出引用（报告 ID 等）可用于检索上次的成品做对比。
 4. 历史记忆仅供参考，不得代替本次执行的事实核查。"""
+
+# 长期记忆的固定骨架：日度维护按它重写，反馈提炼沿用原章节。写入与注入前据此识别跑偏的产出
+# （2026-12-18 江苏三个定时任务的记忆都被写成模型的作答草稿：「我们需要回答用户……」「We need
+# answer Markdown……」，正文夹着旧案例与已下线的提交工具名，每次执行照常注入）。
+MEMORY_TITLE = "# 任务记忆"
+MEMORY_SECTIONS = ("使命与背景", "已确认的模式与规律", "经验教训", "输出偏好", "当前关注")
+
+
+def memory_follows_skeleton(text: str) -> bool:
+    """标题与五个章节齐全：日度维护的产出符合它才允许落库。"""
+    lines = [line.strip() for line in str(text or "").splitlines()]
+    if not any(line.startswith(MEMORY_TITLE) for line in lines):
+        return False
+    return all(
+        any(re.match(rf"#{{1,3}}\s*{re.escape(section)}\s*$", line) for line in lines)
+        for section in MEMORY_SECTIONS
+    )
+
+
+def memory_is_injectable(text: str) -> bool:
+    """首行是任务记忆标题才注入。日度维护与反馈提炼的产出都以这一行起头；作答草稿以
+    「我们需要回答用户……」之类的推理文字开头，即使后面抄了骨架，注入也只会把结论带偏。"""
+    for line in str(text or "").splitlines():
+        stripped = line.strip()
+        if stripped:
+            return stripped.startswith(MEMORY_TITLE)
+    return False
+
 
 _CONSOLIDATION_PROMPT_TEMPLATE = """你是定时任务的执行案例提取器。任务「{task_name}」刚完成一次执行，请只回顾本次执行（做了什么、结论如何、关键事实发现）。长期记忆由每日维护任务单独改写，本次不要生成长期记忆内容。
 
@@ -241,6 +270,11 @@ def build_history_section(
     if not config.enabled:
         return None
     memory = storage.read_memory()
+    if memory and not memory_is_injectable(memory):
+        # 作答草稿不是记忆：不注入，原文件留给日度维护按骨架重写。
+        logger.warning("scheduled_task_memory_not_injectable",
+                       task_id=task.task_id, chars=len(memory), head=memory[:60])
+        memory = ""
     recent = storage.recent_cases(config.max_recent_cases)
     filter_fields = {
         "city": config.case_filter_by_city,
@@ -448,6 +482,9 @@ async def _daily_memory_consolidation_call(
     memory = str(response or "").strip()
     if not memory:
         raise ValueError("daily memory response is empty")
+    if not memory_follows_skeleton(memory):
+        # 模型有时把作答草稿（「我们需要回答用户……」）当正文返回；落库后每次执行都会注入。
+        raise ValueError("daily memory response does not follow the required skeleton")
     return memory[:memory_budget].rstrip()
 
 
@@ -470,7 +507,9 @@ async def maybe_consolidate_daily_memory(
     ]
     if not cases:
         return False
-    old_memory = storage.read_memory()
+    # 作答草稿不作为「旧记忆」喂回给维护模型，避免它沿着草稿续写。
+    stored = storage.read_memory()
+    old_memory = stored if memory_is_injectable(stored) else ""
     version = int(meta.get("version", 0))
     try:
         memory = await asyncio.wait_for(
