@@ -24,6 +24,8 @@
         <h4>现场照片<span class="card-count">{{ imageTotal }}</span></h4>
         <span v-if="hasImages" class="card-hint">点击放大 · 滚轮缩放</span>
       </div>
+      <!-- 多点校准没有曲线截图时，下面的照片不是规则要读的曲线图：接口给一句说明，写明它们是什么。 -->
+      <p v-if="attachment && attachment.notice" class="card-notice">{{ attachment.notice }}</p>
       <div v-if="activePhoto" class="photo-stage">
         <button type="button" class="photo-main"
                 :disabled="!activePhoto.url" :title="activePhoto.url ? (activePhoto.filename || '点击放大') : undefined"
@@ -54,7 +56,9 @@
         <p class="no-photo-title">该案例没有可用的照片</p>
         <p class="no-photo-text">{{ noPhotoText }}</p>
       </div>
-      <p v-if="imageMissingCount" class="card-note">{{ imageMissingCount }} 张照片未封存，无法显示。</p>
+      <p v-if="imageMissingCount" class="card-note">
+        {{ imageMissingCount }} 张照片尚未封存，无法显示：在「评分结果」页的图片识别评测里点「封存照片」，完成后重新打开本条。
+      </p>
     </section>
 
     <div class="case-side">
@@ -82,24 +86,40 @@
           <h4>表单填写值<span class="card-count">{{ formRows.length }}</span></h4>
           <!-- 表名已在上方元信息里给出时不重复；只有跨表字段才在这里再标一次。 -->
           <span v-if="singleTable && singleTable !== evidence.case?.table" class="case-tag" :title="singleTable">{{ tableLabel(singleTable) }}</span>
-          <template v-if="formRows.length > FORM_LIMIT">
+          <template v-if="otherRows.length > FORM_LIMIT">
             <input v-model.trim="formFilter" type="search" class="card-filter" aria-label="筛选表单字段" placeholder="筛选字段" />
             <button type="button" class="text-btn" :aria-expanded="formExpanded" @click="formExpanded = !formExpanded">
-              {{ formExpanded ? '收起' : `展开全部 ${formRows.length} 项` }}
+              {{ formExpanded ? '收起' : `展开其余 ${otherRows.length - FORM_LIMIT} 项` }}
             </button>
           </template>
         </div>
-        <dl class="value-grid">
-          <div v-for="row in visibleFormRows" :key="row.key" class="value-row">
-            <!-- 有中文名时原名跟在后面：看得懂，也能和源系统的列对上；没有登记的列保持原名。 -->
-            <dt>
-              <span v-if="row.table && !singleTable" class="value-table">{{ tableLabel(row.table) }}.</span>
-              <span>{{ row.label || row.name }}</span>
-              <small v-if="row.label" class="value-code mono">{{ row.name }}</small>
-            </dt>
-            <dd class="mono">{{ row.value }}</dd>
-          </div>
-        </dl>
+        <!-- 规则要比对的字段单列成组、不折叠：判断时先看它们（说法由规则自己给出，如"示值流量 · 85% 点"）。 -->
+        <div v-if="visibleFocusRows.length" class="focus-block">
+          <span class="block-title">规则要比对的字段</span>
+          <dl class="value-grid">
+            <div v-for="row in visibleFocusRows" :key="row.key" class="value-row is-focus">
+              <dt>
+                <span class="value-name">{{ row.label || row.name }}</span>
+                <small v-if="rowCode(row)" class="value-code mono">{{ rowCode(row) }}</small>
+              </dt>
+              <dd class="mono">{{ row.value }}</dd>
+            </div>
+          </dl>
+        </div>
+        <template v-if="visibleOtherRows.length">
+          <span v-if="visibleFocusRows.length" class="block-title block-title-plain">其他字段</span>
+          <dl class="value-grid">
+            <!-- 名字与值同行，原始列名单独一行小字：看得懂，也能和源系统的列对上；没有登记的列只显示原名。 -->
+            <div v-for="row in visibleOtherRows" :key="row.key" class="value-row">
+              <dt>
+                <span class="value-name">{{ row.label || row.name }}</span>
+                <small v-if="rowCode(row)" class="value-code mono">{{ rowCode(row) }}</small>
+              </dt>
+              <dd class="mono">{{ row.value }}</dd>
+            </div>
+          </dl>
+        </template>
+        <p v-else-if="formFilter" class="card-note">没有匹配「{{ formFilter }}」的字段</p>
       </section>
 
       <section v-if="remarks && remarks.length" class="evidence-card">
@@ -216,7 +236,7 @@ const props = defineProps({
   prelabel: { type: Object, default: null },
 })
 
-// 表单字段超过这个数就折叠：原始 RF 表单常有几十列，先给前面的关键字段。
+// 规则要比对的字段始终显示；其余字段超过这个数就折叠：原始 RF 表单常有几十列。
 const FORM_LIMIT = 8
 
 const field = computed(() => props.evidence.field || null)
@@ -258,27 +278,46 @@ const metaItems = computed(() => [order.value.operation_unit, order.value.order_
 const caseTag = computed(() => {
   if (attachment.value) {
     // 照片卡片已标出文件名：有照片可看时这里不再重复一遍。
-    return hasImages.value && attachment.value.filename ? '' : (attachment.value.filename || attachment.value.identity || '')
+    if (hasImages.value && attachment.value.filename) return ''
+    // 没有曲线截图的多点案例没有文件名：写明情况，不把"表名:(无曲线图片)"这样的内部标识直接给用户看。
+    return attachment.value.filename || attachment.value.label || attachment.value.identity || ''
   }
   const source = props.evidence.case || {}
   return source.field ? `${source.table}.${source.field}` : (source.rule_id || '')
 })
 const noPhotoText = computed(() => {
-  const identity = attachment.value?.identity
+  const info = attachment.value
+  if (info?.notice) {
+    // 补存入口写在照片卡片下方的提示里（见 imageMissingCount），这里只说明为什么没有照片。
+    return imageMissingCount.value
+      ? '这张表单下上传的照片尚未封存。'
+      : '这张表单下没有上传图片附件。请依据规则问题与表单填写值判断；无法判断时选「待定」。'
+  }
+  const identity = info?.identity
   return `附件记录：${identity || '（未记录附件）'}。没有照片可核对，请依据规则问题与表单填写值判断；无法判断时选「待定」。`
 })
 
-const formRows = computed(() => formValueRows(props.evidence.form_values, fieldLabels.value))
+const formRows = computed(() => formValueRows(props.evidence.form_values, fieldLabels.value,
+  (props.evidence.form_focus || []).map(entry => entry.key)))
+const focusRows = computed(() => formRows.value.filter(row => row.focus))
+const otherRows = computed(() => formRows.value.filter(row => !row.focus))
 const formFilter = ref('')
 const formExpanded = ref(false)
 const tables = computed(() => [...new Set(formRows.value.map(row => row.table).filter(Boolean))])
 const singleTable = computed(() => (tables.value.length === 1 ? tables.value[0] : ''))
-const visibleFormRows = computed(() => {
+// 原始列名单独一行：有中文名时才写出原名；跨表的字段带上中文表名，便于和源系统的列对上。
+const rowCode = row => [row.table && !singleTable.value ? tableLabel(row.table) : '', row.label ? row.name : '']
+  .filter(Boolean).join(' · ')
+const matchesFilter = (row, keyword) => !keyword || row.key.toLowerCase().includes(keyword)
+  || row.value.toLowerCase().includes(keyword) || row.label.includes(keyword)
+// 筛选时两组都按关键词过滤；折叠只收起其余字段，要比对的字段始终显示。
+const visibleFocusRows = computed(() => {
   const keyword = formFilter.value.toLowerCase()
-  const rows = keyword
-    ? formRows.value.filter(row => row.key.toLowerCase().includes(keyword) || row.value.toLowerCase().includes(keyword)
-      || row.label.includes(keyword))
-    : formRows.value
+  return keyword ? focusRows.value.filter(row => matchesFilter(row, keyword)) : focusRows.value
+})
+const visibleOtherRows = computed(() => {
+  const keyword = formFilter.value.toLowerCase()
+  const rows = otherRows.value.filter(row => matchesFilter(row, keyword))
   return keyword || formExpanded.value ? rows : rows.slice(0, FORM_LIMIT)
 })
 
@@ -382,6 +421,7 @@ const hitEntries = hit => Object.entries(hit.evidence || {})
 .card-count { padding: 0 7px; border-radius: var(--radius-pill, 999px); background: var(--bg-muted, #f2f3f5); font-size: 12px; font-weight: 500; color: var(--oa-muted); font-variant-numeric: tabular-nums; }
 .card-hint { margin-left: auto; font-size: 12px; color: var(--oa-muted); }
 .card-note { margin: 8px 0 0; font-size: 12px; color: var(--oa-warning); }
+.card-notice { margin: 0 0 10px; padding: 8px 12px; border: 1px solid var(--color-primary-ring, rgba(24, 144, 255, 0.12)); border-radius: var(--radius-md, 6px); background: var(--oa-accent-bg); font-size: 13px; line-height: 1.6; }
 .card-filter { height: var(--control-h-md, 32px); margin-left: auto; padding: 0 10px; border: 1px solid var(--border-3, #d9d9d9); border-radius: var(--radius-md, 6px); font: inherit; font-size: 13px; color: var(--text-1, #333); background: var(--bg-container, #fff); }
 .card-filter:focus { outline: none; border-color: var(--oa-accent); box-shadow: 0 0 0 3px var(--color-primary-ring, rgba(24, 144, 255, 0.12)); }
 .text-btn { border: none; background: none; padding: 4px 6px; font: inherit; font-size: 13px; color: var(--oa-accent-text); cursor: pointer; border-radius: var(--radius-sm, 4px); }
@@ -406,14 +446,21 @@ const hitEntries = hit => Object.entries(hit.evidence || {})
 .no-photo-text { margin: 0; font-size: 13px; color: var(--oa-muted); overflow-wrap: anywhere; }
 @keyframes evidence-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.55; } }
 
-.value-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 0 24px; margin: 0; }
+/* 名字与值同行的两栏行：卡片窄时单列，证据区占满宽时才排成多列。 */
+.value-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 0 24px; margin: 0; }
 .value-grid.compact { grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 0 18px; }
-.value-row { display: grid; grid-template-columns: minmax(90px, 42%) 1fr; gap: 10px; padding: 6px 0; border-top: 1px solid var(--oa-line-soft); }
+.value-row { display: grid; grid-template-columns: minmax(0, 46%) minmax(0, 1fr); column-gap: 12px; padding: 7px 0; border-top: 1px solid var(--oa-line-soft); }
 .value-row:first-child { border-top: none; }
-.value-row dt { font-size: 12px; color: var(--oa-muted); overflow-wrap: anywhere; }
-.value-row dd { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
-.value-table { color: var(--oa-muted); }
-.value-code { margin-left: 6px; font-size: 12px; font-weight: 400; color: var(--oa-muted); overflow-wrap: anywhere; }
+.value-row dt { min-width: 0; font-size: 13px; line-height: 1.5; color: var(--text-1, #333); overflow-wrap: anywhere; }
+.value-row dd { margin: 0; min-width: 0; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.value-code { display: block; margin-top: 1px; font-size: 12px; font-weight: 400; color: var(--oa-muted); overflow-wrap: anywhere; }
+
+/* 规则要比对的字段：浅色底的一组，值加重，与其余字段分开。 */
+.focus-block { margin-bottom: 4px; padding: 8px 12px 4px; border: 1px solid var(--color-primary-ring, rgba(24, 144, 255, 0.12)); border-radius: var(--radius-md, 6px); background: var(--oa-accent-bg); }
+.focus-block .value-row { padding: 5px 0; }
+.focus-block .value-row dd { font-size: 14px; font-weight: 600; }
+.block-title { display: block; margin-bottom: 2px; font-size: 12px; font-weight: 600; color: var(--oa-accent-text); }
+.block-title-plain { margin: 10px 0 0; font-weight: 500; color: var(--oa-muted); }
 
 .range-row { display: flex; align-items: center; flex-wrap: wrap; gap: 12px 20px; }
 .range-cell { display: grid; gap: 2px; }

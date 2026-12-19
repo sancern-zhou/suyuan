@@ -196,16 +196,24 @@ test('jobs are labelled by what they did, including rescoring', () => {
 test('form values drop the shared table prefix into a group key and keep raw names', () => {
   const rows = formValueRows({ 'RF_Q_FLOW.AREAID': '440200', 'RF_Q_FLOW.POINTS': [2010, 4000], NOTE: null, FLAG: '' })
   assert.deepEqual(rows, [
-    { key: 'RF_Q_FLOW.AREAID', table: 'RF_Q_FLOW', name: 'AREAID', value: '440200', label: '' },
-    { key: 'RF_Q_FLOW.POINTS', table: 'RF_Q_FLOW', name: 'POINTS', value: '2010、4000', label: '' },
-    { key: 'NOTE', table: '', name: 'NOTE', value: '（空）', label: '' },
-    { key: 'FLAG', table: '', name: 'FLAG', value: '（空）', label: '' },
+    { key: 'RF_Q_FLOW.AREAID', table: 'RF_Q_FLOW', name: 'AREAID', value: '440200', label: '', focus: false },
+    { key: 'RF_Q_FLOW.POINTS', table: 'RF_Q_FLOW', name: 'POINTS', value: '2010、4000', label: '', focus: false },
+    { key: 'NOTE', table: '', name: 'NOTE', value: '（空）', label: '', focus: false },
+    { key: 'FLAG', table: '', name: 'FLAG', value: '（空）', label: '', focus: false },
   ])
   // 接口给了中文名的键带上名字；没有登记的键保持原名（label 为空）。
   const named = formValueRows({ 'RF_Q_GASEOUSFLOWCHECK.AREAID': '1', X_NOPE: '2' },
     { 'RF_Q_GASEOUSFLOWCHECK.AREAID': '省市区' })
   assert.deepEqual(named.map(row => [row.name, row.label]), [['AREAID', '省市区'], ['X_NOPE', '']])
   assert.deepEqual(formValueRows(null), [])
+  // 规则要比对的字段按接口给的顺序排在最前并打上标记（缓存的表单值会被重排成字母序，顺序以 form_focus 为准）；
+  // 没填的值照样列出。
+  const focused = formValueRows(
+    { 'RF_Q_GaseousFlowCheck.AREAID': '440200', 'RF_Q_GaseousFlowCheck.RF_Valuve_85': null, 'RF_Q_GaseousFlowCheck.DF_Valuve_85': '8497' },
+    { 'RF_Q_GaseousFlowCheck.DF_Valuve_85': '示值流量 · 85% 点', 'RF_Q_GaseousFlowCheck.AREAID': '省市区' },
+    ['RF_Q_GaseousFlowCheck.DF_Valuve_85', 'RF_Q_GaseousFlowCheck.RF_Valuve_85'])
+  assert.deepEqual(focused.map(row => [row.name, row.focus]), [['DF_Valuve_85', true], ['RF_Valuve_85', true], ['AREAID', false]])
+  assert.equal(focused[1].value, '（空）')
 })
 
 test('formatters never print null as a number and keep the sign of deltas', () => {

@@ -870,20 +870,38 @@ def _visual_job_cancelled(store: EvaluationStore, job: EvaluationJob) -> Any:
 
 def _sealed_images(store: EvaluationStore, snapshot_id: str, snapshot: dict, order_codes: list[str],
                    job: EvaluationJob, report, *, reseal: bool = False) -> tuple[str, dict, dict, bool]:
-    """同一冻结快照、同一工单范围只封存一次；返回（封存记录 id, 成功, 失败, 是否新建）。"""
+    """同一冻结快照、同一工单范围只封存一次；返回（封存记录 id, 成功, 失败, 是否新建）。
+
+    已有记录里缺的照片只补存缺的：标注页的补充照片（多点校准没有曲线截图时，该表单下
+    实际上传的图片）是按旧范围封存的记录里没有的，不补存的话页面上永远看不到。
+    """
     visual = _visual_module()
+    cancel = _visual_job_cancelled(store, job)
     if not reseal:
         found = visual.find_seal(store, snapshot_id, order_codes)
         if found is not None:
-            return found[0], found[1].get("images") or {}, found[1].get("failed") or {}, False
+            images, failed = found[1].get("images") or {}, found[1].get("failed") or {}
+            wanted = visual.evidence_sources(snapshot, visual.plan_visual_tasks(snapshot["dataset"], order_codes))
+            missing = {source: name for source, name in wanted.items() if source not in images and source not in failed}
+            if not missing:
+                return found[0], images, failed, False
+            topped, top_failed = visual.seal_images(
+                missing, should_stop=cancel,
+                on_progress=(lambda done, total: report(done / total)) if report is not None else None,
+            )
+            images, failed = {**images, **topped}, {**failed, **top_failed}
+            seal_id, _record = visual.save_seal(store, snapshot_id, order_codes, images, failed)
+            return seal_id, images, failed, True
     tasks = visual.plan_visual_tasks(snapshot["dataset"], order_codes)
     sources: dict[str, str | None] = {}
     for task in tasks:
         for target in visual.task_targets(task):
             for source in target.sources:
                 sources.setdefault(source, target.filename)
+    for source, name in visual.evidence_sources(snapshot, tasks).items():
+        sources.setdefault(source, name)
     images, failed = visual.seal_images(
-        sources, should_stop=_visual_job_cancelled(store, job),
+        sources, should_stop=cancel,
         on_progress=(lambda done, total: report(done / total)) if report is not None else None,
     )
     seal_id, _record = visual.save_seal(store, snapshot_id, order_codes, images, failed)

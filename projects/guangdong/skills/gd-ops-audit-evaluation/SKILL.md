@@ -68,7 +68,7 @@ required_tools:
       - 换识别模型：`[{"path":["vision_target","provider"],"value":...},{"path":["vision_target","model"],"value":...}]`，须用已配置的通道
       `repeat=2` 或 `3` 会绕过缓存重跑识别，给出重复一致率（模型输出稳定性），代价是调用量翻倍。
    4. `prelabel(dataset_id=..., rule_ids=[...])` 提交盲评预标：模型只看照片、规则问题与表单值，不看规则的命中与复核结论。预标来源记为 `model_prelabel`，与人工标签分开统计。
-   5. `worklist(dataset_id=...)` 里出现四类图片待标注项：`visual_hit_pending`（命中待判）、`visual_cleared_sample`（复核撤销）、`visual_manual_review`（转人工）、`visual_miss_sample`（未命中抽样）。抽检页先给照片、规则问题与表单值，判定提交后 `reveal(dataset_id=..., case_id=...)` 才揭晓预标与是否一致。
+   5. `worklist(dataset_id=...)` 里出现四类图片待标注项：`visual_hit_pending`（命中待判）、`visual_cleared_sample`（复核撤销）、`visual_manual_review`（转人工）、`visual_miss_sample`（未命中抽样）。抽检页先给照片、规则问题与表单值，判定提交后 `reveal(dataset_id=..., case_id=...)` 才揭晓预标与是否一致。`visual_manual_review` 里多点校准没有曲线截图的案例，规则没有读图：证据里的照片是该表单下实际上传的图片，按规则问题核对各浓度点的读数是否齐全。
    6. `score(dataset_id=..., stage="attachment_visual", run_id=<回放 run_id>)` 按当前人工标签重评那次回放：零模型调用，输出与原回放一致。`result(run_id=..., field="visual_details")` 返回漏斗、用量、重复一致性、逐条规则门槛（`gates`）与逐例明细。
    7. 上线门槛按规则判定：人工抽检 ≥30 条（不足 30 条则全量人工）、与预标一致率 ≥90%、复核后查准率 ≥80%、不确定率 ≤20%、调用成功率 ≥95%。`gates.passed` 为空就还有规则没过；`not_passed` 写明是哪个门槛、样本不足时该比率是 `null`（不等于达标）。未达标的规则保持关闭。
 5. `jobs` 查询当前用户的评测作业，`job(job_id=...)` 查看排队、运行、完成、失败或取消及其尝试记录。提交成功返回 job_id，后台 worker 完成后才能读取 run_id。未完成时向用户如实反馈当前状态及 job_id，避免在对话中连续密集轮询。需要停止时使用 `cancel(job_id=...)`。

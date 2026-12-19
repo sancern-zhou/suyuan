@@ -73,6 +73,12 @@ RULE_QUESTIONS = {
 }
 assert set(RULE_QUESTIONS) == set(ALL_VISUAL_RULE_IDS)
 
+# 多点校准没有曲线截图时，标注页对这条案例的说明。规则这时没有读任何图，直接以"资料不足"
+# 转人工；页面给标注人看的是这张表单下实际上传的图片，不是规则本来要读的曲线图。
+NO_CURVE_LABEL = "未上传曲线截图"
+# 与"要判断的问题"互补：问题卡已说明没有曲线截图、为何转人工，这里只说下面这些照片是什么。
+NO_CURVE_NOTICE = "下面是这张表单下实际上传的照片，不是曲线图；自动审核没有读取它们。"
+
 SEAL_SCHEMA_VERSION = 1
 PRELABEL_SCHEMA_VERSION = 1
 DEFAULT_RARE_FLOOR = 3
@@ -864,13 +870,20 @@ def prelabel_prompt(filename: str | None, question: str, form_values: dict) -> s
 
 
 def target_form_values(task: dict, target: Target) -> dict:
-    """预标与标注页看到的表单值：与规则比对用的字段同一来源，不包含任何识别或审核结论。"""
+    """预标与标注页看到的表单值：规则要比对的列排在最前，其后是同一张表单的其余列。
+
+    只含表单填写的内容，不包含任何识别或审核结论。
+    """
     task_type = task.get("task_type")
     values: dict[str, Any] = {}
     if task_type == "flow_visual":
+        focus = focus_form_fields(task, target)
         for table, form in task.get("forms") or []:
             if table == target.table and isinstance(form, dict):
-                values.update(_scalar_fields(form, prefix=f"{table}."))
+                prefix = f"{table}."
+                # 要比对的列即使没填也列出来：比对列空着本身就是判断依据。
+                values.update({f"{prefix}{name}": _form_value(form.get(name)) for name, _ in focus})
+                values.update(_scalar_fields(form, prefix=prefix))
     elif task_type in {"two_week_cleaning_photo_time", "halfyear_station_photo_date"}:
         values["maintenance_windows"] = [f"{start} ~ {end}" for start, end in (task.get("windows") or [])][:6]
         values["check_step"] = "CheckOrder"
@@ -881,6 +894,73 @@ def target_form_values(task: dict, target: Target) -> dict:
     elif task_type == "sup_watermark":
         values.update({"checkdate": task.get("checkdate"), "watermark_check": _brief(task.get("watermark_check") or {})})
     return values
+
+
+def _form_value(value: Any) -> Any:
+    return None if value in (None, "") else _clip(str(value), 60)
+
+
+# 值比对规则会拿去与照片比对的表单列：列随规则的比对分支，说法取自规则问题里的用词。
+GAS_DISPLAY_RULE = "ATTACHMENT_GAS_FLOW_DISPLAY_VALUE_MISMATCH"
+GAS_MEASURED_RULE = "ATTACHMENT_GAS_FLOW_MEASURED_VALUE_MISMATCH"
+PM_FLOW_RULE = "ATTACHMENT_PM_FLOW_CALIBRATION_VALUE_MISMATCH"
+PM_MEMBRANE_RULE = "ATTACHMENT_PM_MEMBRANE_VALUE_MISMATCH"
+PM_TEMP_PRESSURE_RULE = "ATTACHMENT_PM_TEMP_PRESSURE_VALUE_MISMATCH"
+# 季度气表的量程点：规则从文件名解析点位，解析不出时按流量从大到列出全部点位。
+QUARTERLY_FLOW_POINTS = ("85", "60", "35", "80", "50", "20")
+MONTHLY_FLOW_GASES = ("SO2", "NO2", "CO", "O3")
+# 流量/校准照片水印规则读的检查日期列，以及可能给出运维时分窗口的列（见 _flow_photo_reference_window_fields）。
+FLOW_PHOTO_DATE_FIELDS = ("CHECKDATE", "CheckSdt", "CHECKSDT", "STARTTIME", "STARTDATETIME",
+                          "CheckEdt", "CHECKEDT", "ENDTIME", "ENDDATETIME")
+
+
+def focus_form_fields(task: dict, target: Target) -> list[tuple[str, str]]:
+    """这条案例的规则要比对的表单列 ``[(列名, 说法)]``，按比对顺序；规则不比对表单值时为空。
+
+    列与规则同源：量程点、角色、污染物都调用规则自己的解析函数，规则改了这里跟着变
+    （测试用真实规则函数核对）。说法取自规则问题里的用词，不从列名缩写猜含义；
+    字典里已有名字的列说法留空，由显示名补上。
+    """
+    rules = attachment_ocr_rules
+    rule_id = target.rule_id
+    if task.get("task_type") != "flow_visual":
+        return []
+    table, item = target.table, task.get("item") or {}
+    form = next((row for name, row in task.get("forms") or []
+                 if name == table and isinstance(row, dict)), {})
+    if rule_id == rules.FLOW_PHOTO_WATERMARK_TIME_RULE_ID:
+        # 水印规则按检查日期与运维时分窗口判断：窗口取自表单的开始/结束列（见 _flow_photo_reference_windows）。
+        return [(name, "") for name in FLOW_PHOTO_DATE_FIELDS if form.get(name) not in (None, "")]
+    if table == "RF_Q_GaseousFlowCheck" and rule_id in (GAS_DISPLAY_RULE, GAS_MEASURED_RULE):
+        # 季度气表：示值 = 仪器显示（DF），测值 = 流量计测量（RF）；照片点位的角色与本规则不同时列出全部点位。
+        role = "display" if rule_id == GAS_DISPLAY_RULE else "measured"
+        found = rules._quarterly_flow_point_role(item)
+        points = (found[0],) if found and found[1] == role else QUARTERLY_FLOW_POINTS
+        prefix, name = ("DF", "示值流量") if role == "display" else ("RF", "实测流量")
+        return [(f"{prefix}_Valuve_{point}", f"{name} · {point}% 点") for point in points]
+    if table == "RF_M_GASEOUSFLOWCHECK" and rule_id in (GAS_DISPLAY_RULE, GAS_MEASURED_RULE):
+        # 月度气表：只比对型号在视觉范围内、且文件名点到的污染物；照片角色与本规则相反时没有可比的列。
+        role = "display" if rule_id == GAS_DISPLAY_RULE else "measured"
+        photo_role = rules._gas_flow_photo_value_role(item)
+        allowed = rules._monthly_flow_allowed_gases(form)
+        named = rules._gas_flow_filename_pollutants(item)
+        if photo_role not in (None, role):
+            return []
+        prefix = "DISPLAYVALUE" if role == "display" else "MEASUREDVALUE"
+        return [(f"{prefix}{gas}", "") for gas in MONTHLY_FLOW_GASES
+                if gas in allowed and (not named or gas in named)]
+    if table == "RF_TW_PmFlowCalibrate" and rule_id == PM_FLOW_RULE:
+        return [(name, f"校准{'前' if name.startswith('Prev') else '后'}流量 · {name[-1]}")
+                for name in rules._pm_flow_calibration_comparison_fields(item)]
+    if table in rules.PM_MEMBRANE_VISUAL_RULE_TABLES and rule_id == PM_MEMBRANE_RULE:
+        profile = rules._pm_membrane_profile(table) or {}
+        return [(profile[key], "") for key in ("original_field", "check_field") if profile.get(key)]
+    if table in rules.PM_TEMP_PRESSURE_VISUAL_RULE_TABLES and rule_id == PM_TEMP_PRESSURE_RULE:
+        profile = rules._pm_temp_pressure_filename_profile(item)
+        return [(f"{pollutant}CHECK{'TEMP' if metric == 'temperature' else 'PRES'}{slot}VALUE", "")
+                for pollutant in profile["pollutants"] for metric in ("temperature", "pressure")
+                if profile[metric] for slot in ("1", "2")]
+    return []
 
 
 def _scalar_fields(form: dict, *, prefix: str = "", limit: int = 40) -> dict:
@@ -921,7 +1001,9 @@ def prelabel_cases(tasks: list[dict], cases: list[dict], *, config: dict, sealed
         with _pinned_target(config), ocr_adapter.enter_vision_context(captured):
             sealed_sources = [source for source in target.sources if source in image_map]
             if not target.sources or not sealed_sources:
-                return case["id"], {"label": "uncertain", "confidence": None, "reason": "照片未封存"}, None
+                # 没有曲线截图的多点案例本来就没有图可读，与"照片未封存"是两回事，原因要写准。
+                reason = "没有曲线截图，规则未读图，未预标" if _without_curve_image(task) else "照片未封存"
+                return case["id"], {"label": "uncertain", "confidence": None, "reason": reason}, None
             if len(target.sources) > 1:
                 # 多张曲线图是一组证据，单张图回答不了规则问题：不预标，留给人工判定。
                 return case["id"], {"label": "uncertain", "confidence": None,
@@ -1106,17 +1188,75 @@ def find_sealed_images(store, sources: Iterable[str]) -> dict[str, dict]:
     return found
 
 
+def _without_curve_image(task: dict) -> bool:
+    """多点校准任务没有任何曲线图候选：规则不读图，直接以"资料不足"转人工。"""
+    return task.get("task_type") == "multipoint_curve_visual" and not task.get("candidate_items")
+
+
+def table_image_attachments(order: dict, table: str) -> list[dict]:
+    """工单归在这张表单下的图片附件，按文件名排序。与生产规则找曲线图用的是同一份附件清单、同一套匹配。"""
+    from app.services.ops_audit.rules.multipoint_curve_visual_rules import (
+        IMAGE_EXTENSIONS, _attachment_items, _attachment_matches_table,
+    )
+
+    items = _attachment_items(order.get("attachments") or [], order.get("wo_commonfile") or [])
+    filed = [item for item in items if _attachment_matches_table(item, table)
+             and Path(str(item.get("filename") or "")).suffix.lower() in IMAGE_EXTENSIONS]
+    return sorted(filed, key=lambda item: (str(item.get("filename") or ""), _item_source(item)))
+
+
+def evidence_attachments(snapshot: dict, code: str, task: dict) -> list[dict]:
+    """标注页给人看的补充照片，只有"多点校准没有曲线截图"一种情形。
+
+    这时规则什么图都没读，案例没有照片来源；而要判断这张工单的多点校准资料是否完整，
+    能看的只有该表单下实际传了的图片（各浓度点的校准仪读数、分析仪测值等）。
+    """
+    if not _without_curve_image(task) or not code or not task.get("table"):
+        return []
+    return table_image_attachments((snapshot.get("orders") or {}).get(code) or {}, task["table"])
+
+
+def evidence_sources(snapshot: dict, tasks: list[dict]) -> dict[str, str | None]:
+    """封存范围里的补充照片（来源 → 文件名）：没有曲线截图的多点任务，其表单下实际传了的全部图片。"""
+    sources: dict[str, str | None] = {}
+    for task in tasks:
+        for item in evidence_attachments(snapshot, _code(task), task):
+            sources.setdefault(_item_source(item), item.get("filename"))
+    return sources
+
+
+def target_rule_question(task: dict, target: Target) -> str:
+    """标注页"要判断的问题"。多点校准没有曲线截图时，规则自己的问题（曲线与表单是否一致）
+    没有图可对；改问这张工单的多点校准资料是否完整——这正是规则转人工要人确认的事。"""
+    if not _without_curve_image(task):
+        return RULE_QUESTIONS.get(target.rule_id)
+    points = "、".join(f"{value:g}" for value in task.get("form_concentrations") or [])
+    listed = (points + f" {task.get('unit') or ''}".rstrip()) if points else "未填写"
+    return (
+        f"这张工单的{task.get('pollutant') or ''}多点校准没有上传曲线截图，自动审核无法核对曲线，转人工。"
+        f"表单填写的多点校准浓度点：{listed}。"
+        "请对照这些浓度点查看下面的照片：每个浓度点是否都有读数，分析仪测值是否随浓度点相应变化。"
+        "各点齐全、读数对应选「非问题」；缺浓度点、缺读数照片或测值对不上选「问题」。")
+
+
 def visual_case_evidence(snapshot: dict, case: dict, task: dict, target: Target, images: dict) -> dict:
     """抽检页看到的全部内容：照片、规则问题、表单填写值。不含任何自动审核结论。"""
     from .ops_audit_eval_diagnostics import case_evidence
 
     base = case_evidence(snapshot, case)
-    sources = list(target.sources)
+    # 照片 = 规则读的图；没有曲线截图的多点案例没有这种图，改给该表单下实际上传的图片。
+    extra = evidence_attachments(snapshot, case["order_code"], task)
+    sources = [*target.sources, *(_item_source(item) for item in extra)]
+    table = target.table or ""
     return {
         "case": base["case"], "order": base["order"],
-        "rule_question": RULE_QUESTIONS.get(target.rule_id),
+        "rule_question": target_rule_question(task, target),
         "form_values": target_form_values(task, target),
-        "attachment": {"identity": target.attachment, "filename": target.filename},
+        # 规则要比对的表单列（键与 form_values 一致，排在其最前）：标注页把它们单列成组。
+        "form_focus": [{"key": f"{table}.{name}", "label": label}
+                       for name, label in focus_form_fields(task, target)],
+        "attachment": {"identity": target.attachment, "filename": target.filename,
+                       "label": NO_CURVE_LABEL if extra else "", "notice": NO_CURVE_NOTICE if extra else ""},
         "images": [{"sha256": images[source]["sha256"], "filename": images[source].get("filename")}
                    for source in sources if source in images],
         "image_missing_count": sum(source not in images for source in sources),
@@ -1201,7 +1341,8 @@ def visual_case_evidence_for(store, snapshot: dict, dataset: dict, case: dict) -
     if found is None:
         raise ValueError("案例不在该数据集的图片识别案例中")
     task, target = found
-    return visual_case_evidence(snapshot, case, task, target, find_sealed_images(store, target.sources))
+    sources = [*target.sources, *(_item_source(item) for item in evidence_attachments(snapshot, case["order_code"], task))]
+    return visual_case_evidence(snapshot, case, task, target, find_sealed_images(store, sources))
 
 
 def store_visual_worklist(store, record: dict) -> str:
@@ -1221,7 +1362,9 @@ def find_visual_worklist(store, dataset_key: str | None, run_id: str | None) -> 
 
 # 证据只随冻结快照与封存内容变化：按（快照, 数据集家族, 案例）缓存，省去每次打开案例
 # 都整份读取并解析几十 MB 的冻结快照。人工标签与回放编号在缓存外实时叠加，不进缓存。
-VISUAL_CASE_EVIDENCE_SCHEMA_VERSION = 1
+# 版本 2：没有曲线截图的多点案例改为带该表单下上传的照片。封存补齐前指纹不会变，靠版本号让旧缓存失效。
+# 版本 3：表单值改为规则要比对的列在前，并带 form_focus；旧证据按字母序截前 40 列，比对列被截掉。
+VISUAL_CASE_EVIDENCE_SCHEMA_VERSION = 3
 
 
 def sealed_images_fingerprint(store) -> str:
@@ -1336,11 +1479,13 @@ __all__ = [
     "ALL_VISUAL_RULE_IDS", "CallBudget", "GO_LIVE_GATES", "OUTPUT_REASONS", "PRELABEL_PROMPT", "RULE_QUESTIONS",
     "UNCERTAIN_REASONS", "VISUAL_WORKLIST_KINDS", "VisionBudgetExceeded", "VisualReplayCancelled",
     "VisualReplayError", "WORKLIST_SAMPLE_LIMITS", "build_visual_cases", "build_visual_worklist",
-    "candidate_visual_config", "case_for_target", "case_targets", "deployment_visual_config", "find_seal",
-    "find_sealed_images", "find_visual_worklist", "flat_changes", "gate_summary", "latest_prelabel",
+    "candidate_visual_config", "case_for_target", "case_targets", "deployment_visual_config", "evidence_sources",
+    "find_seal", "find_sealed_images", "find_visual_worklist", "flat_changes", "focus_form_fields", "gate_summary",
+    "latest_prelabel",
     "latest_visual_run", "merge_stats",
     "plan_visual_tasks", "prelabel_agreement", "prelabel_cases", "prelabel_prompt", "replay_visual",
     "rule_funnel", "sample_seed", "save_prelabel", "save_seal", "seal_images", "store_visual_worklist",
-    "stratified_sample", "task_targets", "target_form_values", "visual_case_evidence",
+    "stratified_sample", "table_image_attachments", "target_rule_question", "task_targets", "target_form_values",
+    "visual_case_evidence",
     "visual_case_evidence_for", "visual_strata", "visual_worklist_items",
 ]

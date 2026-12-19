@@ -312,8 +312,17 @@ export const valueText = value => {
 
 // 表前缀相同的字段归为一组，键名去掉前缀；原始表单常有几十个字段，由页面折叠。
 // labels 是接口按字典给出的 {原始键: 中文名}（源系统列名 → 平台上的中文名）；没有登记的键保持原名。
-export function formValueRows(formValues, labels = {}) {
-  return Object.entries(formValues || {}).map(([key, value]) => {
+// focus 是规则要比对的字段键，按规则的比对顺序给出：这些行打上标记并排在最前，由页面单列成组、始终显示。
+// 顺序以 focus 为准——证据缓存按规范化 JSON 存放，表单值的键会被重排成字母序。
+export function formValueRows(formValues, labels = {}, focus = []) {
+  const entries = Object.entries(formValues || {})
+  const rank = new Map((focus || []).map((key, index) => [key, index]))
+  const compared = ([key]) => rank.has(key)
+  const ordered = [
+    ...entries.filter(compared).sort((left, right) => rank.get(left[0]) - rank.get(right[0])),
+    ...entries.filter(entry => !compared(entry)),
+  ]
+  return ordered.map(([key, value]) => {
     const dot = key.indexOf('.')
     return {
       key,
@@ -321,6 +330,7 @@ export function formValueRows(formValues, labels = {}) {
       name: dot > 0 ? key.slice(dot + 1) : key,
       value: valueText(value),
       label: labels[key] || '',
+      focus: rank.has(key),
     }
   })
 }

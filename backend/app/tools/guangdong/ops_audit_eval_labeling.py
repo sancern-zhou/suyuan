@@ -23,6 +23,7 @@ def display_labels(case: dict, evidence: dict) -> dict:
 
     随证据实时计算，不写进按快照缓存的证据工件：字典补充后已缓存的案例立即用上。
     没有登记中文名的表与字段不在返回里，页面保持显示原名。
+    规则要比对的列若带有规则自己说法（如"示值流量 · 85% 点"），优先于字典名。
     """
     from app.services.ops_audit.rf_field_labels import field_label, form_field_labels
     from app.services.ops_audit.rf_form_names import rf_form_display_name
@@ -38,6 +39,8 @@ def display_labels(case: dict, evidence: dict) -> dict:
         if name and label:
             field_labels[name] = label
     field_labels.update(form_field_labels(form_values, table))
+    field_labels.update({str(entry["key"]): str(entry["label"]) for entry in evidence.get("form_focus") or []
+                         if entry.get("key") and entry.get("label")})
     return {"table_labels": {name: rf_form_display_name(name) for name in sorted(tables)
                               if name and rf_form_display_name(name)},
             "field_labels": field_labels}

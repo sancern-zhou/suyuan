@@ -234,10 +234,12 @@ async def test_visual_stage_closed_loop_with_injected_client(visual_audit):
     assert worklist["visual"]["run_id"] == baseline and worklist["visual"]["progress"]["pending"] == 4
     w2_member = next(member for member in kinds["visual_hit_pending"]["members"] if member["order_code"] == "W2")
     evidence = await _call(context, "case_evidence", dataset_id=dataset_id, case_id=w2_member["case_id"])
-    assert set(evidence) == {"case", "order", "rule_question", "form_values", "attachment", "images",
+    assert set(evidence) == {"case", "order", "rule_question", "form_values", "form_focus", "attachment", "images",
                              "image_missing_count", "label", "visual_run_id", "table_labels", "field_labels"}
     # 显示名只是表单与字段的中文名（标注页给用户看），不含任何识别、命中或预标结论。
     assert evidence["field_labels"] == {"maintenance_windows": "维护时段", "check_step": "检查步骤"}
+    # 两周清洗按维护时段判断，不按列比对：没有要比对的列。
+    assert evidence["form_focus"] == []
     assert evidence["table_labels"] == {"RF_TW_CleanCuttingHead": "颗粒物切割头清洗记录表（两周）"}
     assert evidence["rule_question"].startswith("两周清洗维护照片的水印打卡时间")
     assert evidence["form_values"]["maintenance_windows"] == ["2026-12-01 09:00:00 ~ 2026-12-01 12:00:00"]
@@ -337,6 +339,128 @@ def test_visual_case_identity_only_depends_on_order_rule_and_attachment():
     rebuilt = materialize_case({"id": case["id"], "stage": VISUAL_STAGE, "order_code": "W2", "scope": VISUAL_SCOPE,
                                 "rule_id": CLEANING, "table": "RF_TW_CleanCuttingHead", "attachment": "M:/photos/W2.jpg"})
     assert rebuilt == case
+
+
+def _multipoint_dataset(tmp_path: Path) -> dict:
+    """一张季检工单：多点校准逐点拍了照（校准仪读数、分析仪测值、标气），没有曲线截图；
+    另有一份不是图片的附件，和一张归在别的表单下的照片。"""
+    photos = tmp_path / "multipoint"
+    photos.mkdir()
+
+    def photo(name: str, color) -> dict:
+        buffer = io.BytesIO()
+        Image.new("RGB", (8, 8), color).save(buffer, format="JPEG")
+        (photos / name).write_bytes(buffer.getvalue())
+        return {"refid": "M1", "typecode": "RF_Q_GaseousMultipoint_CO", "filename": name,
+                "filepath": f"/WebFiles/{name}", "file_url": str(photos / name)}
+
+    return {
+        "orders": [{"WORKINGORDERCODE": "M1", "STATIONID": "1001", "STATIONNAME": "测试站点",
+                    "DDWORKINGORDERTYPE": "Check", "MAINTENANCETYPE": "Quarter", "ORDERSTATUS": "Finish"}],
+        "details": [], "attachments": [
+            photo("CO标气.jpg", (0, 0, 200)),
+            photo("CO-40%分析仪测值.jpg", (120, 0, 0)),
+            photo("CO-40%校准仪读数.jpg", (200, 0, 0)),
+            {"refid": "M1", "typecode": "RF_Q_GaseousMultipoint_CO", "filename": "CO校准记录.pdf",
+             "filepath": "/WebFiles/CO校准记录.pdf", "file_url": str(photos / "CO校准记录.pdf")},
+            {**photo("周检照片.jpg", (0, 200, 0)), "typecode": "RF_W_GASEOUSCHECK_CO"},
+        ],
+        "wo_commonfile": [], "stations": [], "devices": [], "device_history": {},
+        "rf_forms": {"RF_Q_GASEOUSMULTIPOINT_CO": [{
+            "WORKINGORDERCODE": "M1", "RFQGASEOUSCHECKID": "1", "POLLUTANTTYPE": "CO",
+            "MCLBZ10": "50", "MCLBZ20": "100", "MCLBZ40": "200", "MCLBZ60": "300", "MCLBZ80": "400"}]},
+    }
+
+
+@pytest.mark.asyncio
+async def test_multipoint_without_curve_image_shows_uploaded_photos_on_the_labeling_page(visual_audit, monkeypatch):
+    """多点校准没有曲线截图：规则不读图，直接转人工。标注页此前既没有照片，问的又是"曲线与表单
+    是否一致"，无从标注。页面要能看到这张表单下实际上传的照片，问题换成能回答的；封存只补存
+    已有记录里缺的这些照片，它们也不进盲评预标。"""
+    from app.services.ops_audit import config as config_module
+    from app.services.ops_audit.evaluation_replay import freeze_original_audit
+    from app.tools.guangdong.ops_audit_eval_visual import (
+        MULTIPOINT_GRADIENT_RULE as GRADIENT, MULTIPOINT_WATERMARK_RULE as WATERMARK,
+    )
+
+    env = visual_audit
+    module, queue, context, visual, store = env.module, env.queue, env.context, env.visual, env.store
+    path = freeze_original_audit(
+        env.path.parent, dataset=_multipoint_dataset(env.path.parent),
+        audit={"records": [{"working_order_code": "M1"}]}, final={"items": []}, semantic={}, report_input={},
+        source_execution={"session_id": "s-1", "run_id": "audit-run"})
+    frozen = await _call(context, "freeze", audit_path=str(path), name="多点校准无曲线截图")
+    dataset_id = frozen["dataset_id"]
+    assert frozen["visual_case_count"] == 2
+    cases = (await _call(context, "cases", dataset_id=dataset_id, stage="attachment_visual", limit=10))["items"]
+    gradient = next(case for case in cases if case["rule_id"] == GRADIENT)
+    watermark = next(case for case in cases if case["rule_id"] == WATERMARK)
+    assert gradient["attachment"] == watermark["attachment"] == "RF_Q_GASEOUSMULTIPOINT_CO:(无曲线图片)"
+
+    # 封存前：规则没有读任何图，页面给的是这张表单下实际上传的三张图片（非图片附件、别的表单的照片不算）。
+    evidence = await _call(context, "case_evidence", dataset_id=dataset_id, case_id=gradient["id"])
+    assert evidence["image_missing_count"] == 3 and evidence["images"] == []
+    assert evidence["attachment"]["label"] == "未上传曲线截图"
+    assert "实际上传的照片" in evidence["attachment"]["notice"]
+    assert "没有上传曲线截图" in evidence["rule_question"]
+    assert "50、100、200、300、400 ppm" in evidence["rule_question"]
+    assert evidence["form_values"]["form_concentrations"] == [50.0, 100.0, 200.0, 300.0, 400.0]
+
+    sealed = await _finish(module, queue, await _call(context, "seal", dataset_id=dataset_id))
+    assert sealed.status == "completed", sealed
+    assert (sealed.result["image_count"], sealed.result["failed_count"]) == (3, 0)
+    # 这些照片不是规则的识别输入：调用量上界不受影响。
+    assert sealed.result["estimated_calls"]["unique_requests"] == 0
+    evidence = await _call(context, "case_evidence", dataset_id=dataset_id, case_id=gradient["id"])
+    assert [image["filename"] for image in evidence["images"]] == [
+        "CO-40%分析仪测值.jpg", "CO-40%校准仪读数.jpg", "CO标气.jpg"]
+    assert evidence["image_missing_count"] == 0
+
+    # 已有封存记录按旧范围取图、没有这些照片：只补存缺的，已有的不重取；补齐后再封存不再取图。
+    stored = store.get("dataset", dataset_id)
+    codes = sorted({case["order_code"] for case in stored["cases"]})
+    visual.save_seal(store, stored["snapshot_id"], codes, {}, {})
+    fetched, seal_images = [], visual.seal_images
+    monkeypatch.setattr(visual, "seal_images", lambda sources, **kwargs: (
+        fetched.append(sorted(sources)), seal_images(sources, **kwargs))[1])
+    topped = await _finish(module, queue, await _call(context, "seal", dataset_id=dataset_id))
+    assert topped.status == "completed", topped
+    assert (topped.result["image_count"], topped.result["sealed_now"]) == (3, True)
+    assert [Path(source).name for source in fetched[0]] == ["CO-40%分析仪测值.jpg", "CO-40%校准仪读数.jpg", "CO标气.jpg"]
+    again = await _finish(module, queue, await _call(context, "seal", dataset_id=dataset_id))
+    assert again.status == "completed" and again.result["sealed_now"] is False
+    assert len(fetched) == 1
+    assert sorted(image["filename"] for image in store.get("visual_seal", topped.result["seal_id"])["images"].values()) == [
+        "CO-40%分析仪测值.jpg", "CO-40%校准仪读数.jpg", "CO标气.jpg"]
+
+    # 补充照片不进盲评预标：规则没有读图，预标也不对着读数照片问"曲线是否一致"（客户端可用，但一次都没被调用）；
+    # 两条多点案例各记一条待定，原因写明是没有曲线截图，而不是"照片未封存"。
+    with env.ocr.use_vision_client(env.client):
+        prelabel = await _finish(module, queue, await _call(context, "prelabel", dataset_id=dataset_id))
+    assert prelabel.status == "completed", prelabel
+    assert env.calls == []
+    revealed = await _call(context, "reveal", dataset_id=(await _call(
+        context, "label", dataset_id=dataset_id, case_id=gradient["id"], label="no_issue",
+        evidence=["M1"], note="各浓度点读数齐全", standard_ref="夹具规范", cause="none"))["dataset_id"],
+        case_id=gradient["id"])
+    assert revealed["prelabel"] == {"label": "uncertain", "confidence": None, "reason": "没有曲线截图，规则未读图，未预标"}
+    assert revealed["agree"] is None
+
+    # 启用多点曲线规则后回放：没有曲线截图的案例以"转人工"进入图片转人工清单，仍然不调模型。
+    deployment = config_module.load_semantic_review_profiles
+    monkeypatch.setattr(config_module, "load_semantic_review_profiles",
+                        lambda: {**deployment(), "flow_visual_enabled_rule_ids": [GRADIENT]})
+    with env.ocr.use_vision_client(env.client):
+        baseline = await _run(module, queue, context, dataset_id, "baseline")
+    assert env.calls == []
+    report = await _call(context, "result", run_id=baseline, field="visual_details")
+    rows = {row["case_id"]: row for row in report["items"]}
+    assert (rows[gradient["id"]]["prediction"], rows[gradient["id"]]["reason"]) == ("unsupported", "manual_review")
+    worklist = await _call(context, "worklist", dataset_id=dataset_id, limit=50)
+    manual = next(item for item in worklist["items"] if item["kind"] == "visual_manual_review")
+    assert manual["case_ids"] == [gradient["id"]]
+    evidence = await _call(context, "case_evidence", dataset_id=dataset_id, case_id=gradient["id"])
+    assert len(evidence["images"]) == 3 and evidence["image_missing_count"] == 0
 
 
 def test_stratified_sample_is_reproducible_and_gives_rare_strata_a_floor():

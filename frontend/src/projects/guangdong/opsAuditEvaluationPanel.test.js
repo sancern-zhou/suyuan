@@ -467,6 +467,33 @@ test('rule worklist kinds show the question to judge above the evidence', async 
   assert.match(visual.html, /水印时间是否落在维护时段内？/)
 })
 
+test('a multipoint case without a curve image explains what the photos are and how to get them', async () => {
+  // 多点校准没有曲线截图：规则没读图、转人工。以前页面零张照片、问题却问"曲线是否一致"，
+  // 还把"表名:(无曲线图片)"这个内部标识直接给用户看。
+  const attachment = { identity: 'RF_Q_GASEOUSMULTIPOINT_CO:(无曲线图片)', filename: null, label: '未上传曲线截图',
+                       notice: '下面是这张表单下实际上传的照片，不是曲线图；自动审核没有读取它们。' }
+  const rule_question = '这张工单的CO多点校准没有上传曲线截图，自动审核无法核对曲线，转人工。'
+  // 照片尚未封存：说清有几张、为什么看不到、去哪里补。
+  const pending = await renderEvidence({ images: [], image_missing_count: 13, attachment, rule_question,
+                                         form_values: {} }, { kind: 'visual_manual_review' })
+  assert.deepEqual(pending.warnings, [])
+  assert.match(pending.html, /要判断的问题/)
+  assert.match(pending.html, /没有上传曲线截图，自动审核无法核对曲线，转人工。/)
+  assert.match(pending.html, /未上传曲线截图/)
+  assert.doesNotMatch(pending.html, /无曲线图片/)
+  assert.match(pending.html, /13 张照片尚未封存，无法显示：在「评分结果」页的图片识别评测里点「封存照片」/)
+  assert.match(pending.html, /这张表单下上传的照片尚未封存。/)
+  assert.doesNotMatch(pending.html, /附件记录：/)
+  // 封存后：照片卡片带一句说明，写明这些照片是什么。
+  const sealed = await renderEvidence({ images: [{ sha256: 'b'.repeat(64), filename: 'CO-40%分析仪测值.jpg' }],
+                                        image_missing_count: 0, attachment, rule_question, form_values: {} },
+  { kind: 'visual_manual_review' })
+  assert.deepEqual(sealed.warnings, [])
+  assert.match(sealed.html, /不是曲线图；自动审核没有读取它们。/)
+  assert.match(sealed.html, /CO-40%分析仪测值\.jpg/)
+  assert.doesNotMatch(sealed.html, /尚未封存/)
+})
+
 test('embedded mode hides duplicate page header and keeps dataset toolbar', async () => {
   const panel = await setupPanel({}, { embedded: true, active: true })
   panel.state.datasets.value = [{ dataset_id: 'd1', name: '工单集', case_count: 2, created_at: '2026-12-15' }]
@@ -576,10 +603,16 @@ test('visual labeling keeps evidence hidden until a human verdict is written', a
   assert.match(evidence, /rule_question/)
   assert.match(evidence, /现场照片/)
   assert.match(evidence, /表单填写值/)
-  // 字段与表单显示中文名（接口按字典给出），原始列名跟在后面，没有登记的保持原名。
-  assert.match(evidence, /formValueRows\(props\.evidence\.form_values, fieldLabels\.value\)/)
-  assert.match(evidence, /<small v-if="row\.label" class="value-code mono">\{\{ row\.name \}\}<\/small>/)
+  // 字段与表单显示中文名（接口按字典给出）；原始列名单独一行小字，没有登记的只显示原名。
+  assert.match(evidence, /formValueRows\(props\.evidence\.form_values, fieldLabels\.value,/)
+  assert.match(evidence, /<span class="value-name">\{\{ row\.label \|\| row\.name \}\}<\/span>/)
+  assert.match(evidence, /<small v-if="rowCode\(row\)" class="value-code mono">\{\{ rowCode\(row\) \}\}<\/small>/)
   assert.match(evidence, /\{\{ fieldLabels\[note\.field\] \|\| note\.label \}\}/)
+  // 规则要比对的字段单列成组、始终显示；折叠与筛选只作用于其余字段。
+  assert.match(evidence, /<span class="block-title">规则要比对的字段<\/span>/)
+  assert.match(evidence, /\(props\.evidence\.form_focus \|\| \[\]\)\.map\(entry => entry\.key\)\)/)
+  assert.match(evidence, /v-if="otherRows\.length > FORM_LIMIT"/)
+  assert.match(evidence, /return keyword \|\| formExpanded\.value \? rows : rows\.slice\(0, FORM_LIMIT\)/)
 })
 
 test('keyboard shortcuts choose a verdict and step cases, but never while typing', async () => {
