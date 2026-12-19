@@ -2,6 +2,7 @@
 
 - 实体：`SummerFresh.Maintenance/Entity/ReportForms/**`（`[Table]` 表名 + 属性 `<summary>` 注释；ORM 列名=属性名）。
 - 视图：`SummerFresh.MVC/Views/ReportForms`、`Views/MtcWorkingOrder`、`Areas/Sup/Views/QcForm` 的 `RF_*.cshtml`（中文标签 ↔ `@Html.TextBoxFor(m => m.列)` 绑定 + `validator` 校验器）。
+- 视图标签列 2026-12-19 按精确位置绑定补全：取绑定控件前方的标签格（或同格前缀文字），控件之间的文字属于后一个控件、选项型控件的选项文字不当标签；取值有歧义（if/else 双分支等）的列保持原样。仍带 " / " 的是解析不到唯一候选的合集。
 - 用途：主网 `rf_*` 审计规则（range/required/formula/enum/multipoint/position/unit 等档案）的列语义与必填口径核对；同时纠正 `column-semantics.md`「主网表单题目项字典」误用（`RF_ITEM` 实为工单耗材/附件记录表，见 `opa-source-gap-analysis.md`）。
 
 覆盖：实体表 73 个（带注释 73），视图模型 59 个。
@@ -96,57 +97,57 @@
 
 | 列 | 含义（实体注释） | 视图标签 |
 | --- | --- | --- |
-| `CAP` |  | 防虫雨帽 / 检查/清洁 |
+| `CAP` |  | 防虫雨帽 |
 | `OTHER` |  | 其它 |
 | `AREAID` |  |  |
-| `CUTTER` |  | 切割器 / 检查/清洁 |
-| `FILTER` |  | 过滤器 / 按需 |
+| `CUTTER` |  | 切割器 |
+| `FILTER` |  | 过滤器 |
 | `FORMTYPE` |  |  |
 | `CAPREMARK` |  | 防虫雨帽 / 检查/清洁 |
 | `CHECKDATE` |  |  |
-| `PAPERTAPE` |  | 纸带 / 按需 |
+| `PAPERTAPE` |  | 纸带 |
 | `STATIONID` |  |  |
 | `CREATEDATE` |  |  |
-| `DEVICECODE` |  | 仪器型号 / 仪器编号 |
+| `DEVICECODE` |  | 仪器编号 |
 | `REVIEWDATE` |  |  |
 | `AUDITORDATE` |  |  |
-| `DEVICEMODEL` |  | 仪器型号 / 仪器编号 |
-| `LEAKAGETEST` |  | 检漏测试 / 检查 |
+| `DEVICEMODEL` |  | 仪器型号 |
+| `LEAKAGETEST` |  | 检漏测试 |
 | `PROCESSTYPE` |  |  |
-| `CLEANAIRTEST` |  | 清洁空气测试 / 检查 |
+| `CLEANAIRTEST` |  | 清洁空气测试 |
 | `CUTTERREMARK` |  | 切割器 / 检查/清洁 |
 | `FILTERREMARK` |  | 过滤器 / 按需 |
 | `PREPARERDATE` |  |  |
 | `REVIEWUSERID` |  |  |
 | `AUDITORUSERID` |  |  |
-| `DEWATERBOTTLE` |  | 除水汽瓶 / 检查 |
-| `OPTICALCAVITY` |  | 光腔 / 检查/清洁 / 半年 |
-| `STABILITYTEST` |  | 稳定性测试 / 检查 |
-| `TIMEDATEAFTER` |  | 时间日期 / 检查/校准 |
+| `DEWATERBOTTLE` |  | 除水汽瓶 |
+| `OPTICALCAVITY` |  | 光腔 |
+| `STABILITYTEST` |  | 稳定性测试 |
+| `TIMEDATEAFTER` |  | 检查后 |
 | `PREPARERUSERID` |  |  |
 | `RFWBCMONITORID` |  |  |
-| `SAMPLELINETUBE` |  | 样气线管 / 检查/清洁 / 每月 |
-| `TIMEDATEBEFORE` |  | 时间日期 / 检查/校准 |
+| `SAMPLELINETUBE` |  | 样气线管 |
+| `TIMEDATEBEFORE` |  | 检查前 |
 | `TIMEDATEREMARK` |  | 时间日期 / 检查/校准 |
 | `PAPERTAPEREMARK` |  | 纸带 / 按需 |
-| `DATATRANSMISSION` |  | 数据传输 / 检查 / 每周 |
+| `DATATRANSMISSION` |  | 数据传输 |
 | `OPERATIONSUNITID` |  |  |
 | `WORKINGORDERCODE` |  |  |
 | `LEAKAGETESTREMARK` |  | 检漏测试 / 检查 |
 | `CLEANAIRTESTREMARK` |  | 清洁空气测试 / 检查 |
 | `MAINTENANCERESULTS` |  | 维修结果 |
-| `PROBLEMDESCRIPTION` |  | 维修记录 / 问题描述 |
+| `PROBLEMDESCRIPTION` |  | 问题描述 |
 | `DEWATERBOTTLEREMARK` |  | 除水汽瓶 / 检查 |
 | `OPTICALCAVITYREMARK` |  | 光腔 / 检查/清洁 / 半年 |
 | `STABILITYTESTREMARK` |  | 稳定性测试 / 检查 |
-| `INSTRUMENTPARAMETERS` |  | 仪器参数 / 检查 |
+| `INSTRUMENTPARAMETERS` |  | 仪器参数 |
 | `SAMPLELINETUBEREMARK` |  | 样气线管 / 检查/清洁 / 每月 |
-| `FLOWVERIFICATIONAFTER` |  | 流量验证 / 检查/清洁 |
+| `FLOWVERIFICATIONAFTER` |  | 检查后 |
 | `DATATRANSMISSIONREMARK` |  | 数据传输 / 检查 / 每周 |
-| `FLOWVERIFICATIONBEFORE` |  | 流量验证 / 检查/清洁 |
+| `FLOWVERIFICATIONBEFORE` |  | 检查前 |
 | `FLOWVERIFICATIONREMARK` |  | 流量验证 / 检查/清洁 |
 | `INSTRUMENTPARAMETERSREMARK` |  | 仪器参数 / 检查 |
-| `OPTICALCAVITYSLIDERLUBRICATION` |  | 光腔滑块润滑 / 保养 / 每年 |
+| `OPTICALCAVITYSLIDERLUBRICATION` |  | 光腔滑块润滑 |
 | `OPTICALCAVITYSLIDERLUBRICATIONREMARK` |  | 光腔滑块润滑 / 保养 / 每年 |
 
 **平台校验器：**`DEVICECODE`=required；`DEVICEMODEL`=required
@@ -180,21 +181,21 @@
 | --- | --- | --- |
 | `ID` |  |  |
 | `AREAID` | 省市区 |  |
-| `REMARK` |  |  |
-| `EDTTIME` |  | 操作日期 / 开始时间 / 结束时间 |
-| `SDTTIME` |  | 操作日期 / 开始时间 / 结束时间 |
-| `HUMIDITY` | 室内湿度 | 室内温度 / 室内湿度 |
-| `SENSORNO` | 传感器编号 | 传感器编号 / 上次校准日期 |
+| `REMARK` |  | 备注 |
+| `EDTTIME` |  | 结束时间 |
+| `SDTTIME` |  | 开始时间 |
+| `HUMIDITY` | 室内湿度 | 室内湿度 |
+| `SENSORNO` | 传感器编号 | 传感器编号 |
 | `SERIALNO` | 序列号 |  |
 | `CHECKDATE` | 检查时间 |  |
 | `STATIONID` | 站点ID |  |
-| `CREATEDATE` | 创建日期 | 操作日期 / 开始时间 / 结束时间 |
+| `CREATEDATE` | 创建日期 | 操作日期 |
 | `REVIEWDATE` | 复核时间 |  |
 | `AUDITORDATE` | 审核时间 |  |
 | `DEVICEMODEL` | 仪器型号 |  |
 | `PROCESSTYPE` | 处理方式/类型 |  |
 | `STATIONCODE` |  |  |
-| `TEMPERATURE` | 室内温度 | 室内温度 / 室内湿度 |
+| `TEMPERATURE` | 室内温度 | 室内温度 |
 | `DEVICEMODEL2` |  |  |
 | `OUTFACTORYNO` | 出厂编号 |  |
 | `PREPARERDATE` | 填报时间(单据每次点保存更新的时间) |  |
@@ -207,7 +208,7 @@
 | `CAILBPREVREADNUM` |  |  |
 | `OPERATIONSUNITID` | 运维单位ID |  |
 | `WORKINGORDERCODE` | 工单号 |  |
-| `LASTTIMECAILBTIME1` | 环境湿度传感器资料-上次校准日期 | 传感器编号 / 上次校准日期 |
+| `LASTTIMECAILBTIME1` | 环境湿度传感器资料-上次校准日期 | 上次校准日期 |
 | `LASTTIMECAILBTIME2` | 使用的标准湿度计资料-上次校准日期 |  |
 
 **平台校验器：**`CAILBNEXTREADNUM`=required；`CAILBPREVREADNUM`=required；`DEVICEMODEL`=required；`HUMIDITY`=required；`OUTFACTORYNO`=required；`POLLUTANTTYPE`=required；`SENSORNO`=required；`STANDARDREADNUM`=required；`TEMPERATURE`=required
@@ -218,16 +219,16 @@
 
 | 列 | 含义（实体注释） | 视图标签 |
 | --- | --- | --- |
-| `QY` | 气压 | 气压 / 温度 / 湿度 |
-| `SD` | 湿度 | 气压 / 温度 / 湿度 |
-| `WD` | 温度 | 气压 / 温度 / 湿度 |
-| `JUA1` | 截距a1 | 斜率b= / 截距a= / 相关系数r= |
-| `JUA2` | 截距a2 |  |
-| `XLB1` | 斜率b1 | 斜率b= / 截距a= / 相关系数r= |
-| `XLB2` | 斜率b2 |  |
+| `QY` | 气压 | 气压 |
+| `SD` | 湿度 | 湿度 |
+| `WD` | 温度 | 温度 |
+| `JUA1` | 截距a1 | 截距a |
+| `JUA2` | 截距a2 | 截距a |
+| `XLB1` | 斜率b1 | 斜率b |
+| `XLB2` | 斜率b2 | 斜率b |
 | `AREAID` | 省市区 |  |
-| `XGXSR1` | 相关系数r1 | 斜率b= / 截距a= / 相关系数r= |
-| `XGXSR2` | 相关系数r2 |  |
+| `XGXSR1` | 相关系数r1 | 相关系数r |
+| `XGXSR2` | 相关系数r2 | 相关系数r |
 | `YQDSROW1` | 第一行仪器读数 | 1 / 1 L/min |
 | `YQDSROW2` | 第二行仪器读数 | 2 / 2 L/min |
 | `YQDSROW3` | 第三行仪器读数 | 3 / 3 L/min |
@@ -237,8 +238,8 @@
 | `YQDSROW7` | 第七行仪器读数 | 7 / 7 L/min |
 | `YQDSROW8` | 第八行仪器读数 | 8 / 8 L/min |
 | `YQDSROW9` | 第九行仪器读数 | 9 / 9 L/min |
-| `CHECKDATE` | 检查时间 | 仪器型号/编号 / 检查时间 |
-| `JZLLJCODE` | 校准流量计编号 | 校准流量计型号 / 校准流量计编号 |
+| `CHECKDATE` | 检查时间 | 检查时间 |
+| `JZLLJCODE` | 校准流量计编号 | 校准流量计编号 |
 | `LLJDSROW1` | 第一行流量计读数 | 1 / 1 L/min |
 | `LLJDSROW2` | 第二行流量计读数 | 2 / 2 L/min |
 | `LLJDSROW3` | 第三行流量计读数 | 3 / 3 L/min |
@@ -269,8 +270,8 @@
 | `SYJZQROW9` | 第九行输入校准器值 | 9 / 9 L/min |
 | `YQDSROW10` | 第十行仪器读数 | 10 / 10 L/min |
 | `CREATEDATE` | 创建日期 |  |
-| `DEVICECODE` | 设备型号/编号 | 仪器型号/编号 / 检查时间 |
-| `JZLLJMODEL` | 校准流量计型号 | 校准流量计型号 / 校准流量计编号 |
+| `DEVICECODE` | 设备型号/编号 | 仪器型号/编号 |
+| `JZLLJMODEL` | 校准流量计型号 | 校准流量计型号 |
 | `LLJDSROW10` | 第十行流量计读数 | 10 / 10 L/min |
 | `LLJXZROW10` | 第十行流量计修正读数 | 10 / 10 L/min |
 | `LLKZQROW11` | 第一行一列流量控制器 | 1 / 10 ml/min |
@@ -318,9 +319,9 @@
 | `LLKZQROW104` | 第十行四列流量控制器 | 10 / 100 ml/min |
 | `PROCESSTYPE` | 处理方式/类型 |  |
 | `PREPARERDATE` | 填报时间(单据每次点保存更新的时间) |  |
-| `REVIEWUSERID` | 复核人 |  |
-| `AUDITORUSERID` | 审核人 |  |
-| `PREPARERUSERID` | 填表人 |  |
+| `REVIEWUSERID` | 复核人 | 复核人 |
+| `AUDITORUSERID` | 审核人 | 审核人 |
+| `PREPARERUSERID` | 填表人 | 填表人 |
 | `OPERATIONSUNITID` | 运维单位ID |  |
 | `WORKINGORDERCODE` | 工单号 |  |
 | `RFHYGASEOUSCALIDEVICECHECKID` | 流水号 |  |
@@ -333,21 +334,21 @@
 | --- | --- | --- |
 | `ID` |  |  |
 | `AREAID` | 省市区 |  |
-| `REMARK` |  |  |
-| `EDTTIME` |  | 操作日期 / 开始时间 / 结束时间 |
-| `SDTTIME` |  | 操作日期 / 开始时间 / 结束时间 |
-| `HUMIDITY` | 室内湿度 | 室内温度 / 室内湿度 |
-| `SENSORNO` | 传感器编号 | 传感器编号 / 上次校准日期 |
+| `REMARK` |  | 备注 |
+| `EDTTIME` |  | 结束时间 |
+| `SDTTIME` |  | 开始时间 |
+| `HUMIDITY` | 室内湿度 | 室内湿度 |
+| `SENSORNO` | 传感器编号 | 传感器编号 |
 | `SERIALNO` | 序列号 |  |
 | `CHECKDATE` | 检查时间 |  |
 | `STATIONID` | 站点ID |  |
-| `CREATEDATE` | 创建日期 | 操作日期 / 开始时间 / 结束时间 |
+| `CREATEDATE` | 创建日期 | 操作日期 |
 | `REVIEWDATE` | 复核时间 |  |
 | `AUDITORDATE` | 审核时间 |  |
 | `DEVICEMODEL` | 仪器型号 |  |
 | `PROCESSTYPE` | 处理方式/类型 |  |
 | `STATIONCODE` |  |  |
-| `TEMPERATURE` | 室内温度 | 室内温度 / 室内湿度 |
+| `TEMPERATURE` | 室内温度 | 室内温度 |
 | `DEVICEMODEL2` |  |  |
 | `OUTFACTORYNO` | 出厂编号 |  |
 | `PREPARERDATE` | 填报时间(单据每次点保存更新的时间) |  |
@@ -360,7 +361,7 @@
 | `CAILBPREVREADNUM` |  | 控制限要求：±4%RH |
 | `OPERATIONSUNITID` | 运维单位ID |  |
 | `WORKINGORDERCODE` | 工单号 |  |
-| `LASTTIMECAILBTIME1` | 环境湿度传感器资料-上次校准日期 | 传感器编号 / 上次校准日期 |
+| `LASTTIMECAILBTIME1` | 环境湿度传感器资料-上次校准日期 | 上次校准日期 |
 | `LASTTIMECAILBTIME2` | 使用的标准湿度计资料-上次校准日期 |  |
 
 **平台校验器：**`CAILBNEXTREADNUM`=required；`CAILBPREVREADNUM`=required；`DEVICEMODEL`=required；`HUMIDITY`=required；`OUTFACTORYNO`=required；`POLLUTANTTYPE`=required；`SENSORNO`=required；`STANDARDREADNUM`=required；`TEMPERATURE`=required
@@ -376,15 +377,15 @@
 | `ZHXL2` | 转化效率第二次 | 转化效率 |
 | `ZHXL3` | 转化效率第三次 | 转化效率 |
 | `AREAID` | 省市区 |  |
-| `REMARK` | 结果评价 |  |
-| `REMROW11` | rem一行第一次 | 开 / [NO]rem |
+| `REMARK` | 结果评价 | 结果评价 |
+| `REMROW11` | rem一行第一次 | 开 |
 | `REMROW12` | rem一行第二次 | 开 / [NO]rem |
 | `REMROW13` | rem一行第三次 | 开 / [NO]rem |
 | `REMROW21` | rem二行第一次 | [NOx]rem |
 | `REMROW22` | rem二行第二次 | [NOx]rem |
 | `REMROW23` | rem二行第三次 | [NOx]rem |
-| `CHECKDATE` | 检查时间 | 设备型号/编号 / 检查时间 |
-| `ORIGROW11` | orig一行第一次 | 满量程80% / 关 / [NO]orig |
+| `CHECKDATE` | 检查时间 | 检查时间 |
+| `ORIGROW11` | orig一行第一次 | 关 |
 | `ORIGROW12` | orig一行第二次 | 满量程80% / 关 / [NO]orig |
 | `ORIGROW13` | orig一行第三次 | 满量程80% / 关 / [NO]orig |
 | `ORIGROW21` | orig二行第一次 | [NOx]orig |
@@ -392,7 +393,7 @@
 | `ORIGROW23` | orig二行第三次 | [NOx]orig |
 | `STATIONID` | 站点ID |  |
 | `CREATEDATE` | 创建日期 |  |
-| `DEVICECODE` | 设备型号/编号 | 设备型号/编号 / 检查时间 |
+| `DEVICECODE` | 设备型号/编号 | 设备型号/编号 |
 | `REVIEWDATE` | 复核时间 |  |
 | `AUDITORDATE` | 审核时间 |  |
 | `PROCESSTYPE` | 处理方式/类型 |  |
@@ -414,14 +415,14 @@
 | `AREAID` | 省市区 |  |
 | `AVALUE` | 外光光强（外光光强）检查值 | 校准曲线 |
 | `BVALUE` | 外光光强（外光光强）异常时处理记录 | 校准曲线 |
-| `REMARK` | 备注 | 备注： |
+| `REMARK` | 备注 | 备注 |
 | `RVALUE` | 汞灯通道偏差检查值 | 校准曲线 |
 | `DELIVERFC` | 传递标准溯源方程 | 传递标准溯源方程 |
 | `STATIONID` | 站点ID |  |
 | `CREATEDATE` | 创建日期 |  |
 | `REVIEWDATE` | 复核时间 |  |
 | `AUDITORDATE` | 审核时间 |  |
-| `DELIVERDATE` | 传递标准溯源日期 | 臭氧传递标准 型号及编号： / 传递标准溯源日期 |
+| `DELIVERDATE` | 传递标准溯源日期 | 传递标准溯源日期 |
 | `PROCESSTYPE` | 处理方式/类型 |  |
 | `PREPARERDATE` | 填报时间(单据每次点保存更新的时间) |  |
 | `REVIEWUSERID` | 复核人 |  |
@@ -439,7 +440,7 @@
 | `DENSITY5VALUE` | 传递标准输出浓度 | 满量程的60％ |
 | `DENSITY6VALUE` | 传递标准输出浓度 | 满量程的80％ |
 | `PREPARERUSERID` | 填表人 |  |
-| `CALIBRATIONDATE` | 传递日期 | 臭氧校准设备 （工作标准） 型号及编号： / 传递日期 |
+| `CALIBRATIONDATE` | 传递日期 | 传递日期 |
 | `DELIVERTO1VALUE` | 传递用监测仪示值对应的标准值 | 零点 |
 | `DELIVERTO2VALUE` | 传递用监测仪示值对应的标准值 | 满量程的10％ |
 | `DELIVERTO3VALUE` | 传递用监测仪示值对应的标准值 | 满量程的20％ |
@@ -463,7 +464,7 @@
 | `WORKDENSITY6VALUE` | 工作标准输出浓度 | 满量程的80％ |
 | `DEVICEDELIVERMODEL` | 臭氧传递标准型号及编号： | 臭氧传递标准 型号及编号： / 传递标准溯源日期 |
 | `DEVICEDELIVERTOMODEL` | 传递用臭氧监测仪型号及编号 | 传递用臭氧监测仪型号及编号 |
-| `DEVICECALIBRATIONMODEL` | 臭氧校准设备 （工作标准） 型号及编号： | 臭氧校准设备 （工作标准） 型号及编号： / 传递日期 |
+| `DEVICECALIBRATIONMODEL` | 臭氧校准设备 （工作标准） 型号及编号： | 臭氧校准设备 （工作标准） 型号及编号 |
 
 **平台校验器：**`AVALUE`=required；`DELIVER4VALUE`=required；`DELIVER5VALUE`=required；`DELIVER6VALUE`=required；`DELIVERFC`=required；`DELIVERFROM4VALUE`=required；`DELIVERFROM5VALUE`=required；`DELIVERFROM6VALUE`=required；`DELIVERTO4VALUE`=required；`DELIVERTO5VALUE`=required；`DENSITY1VALUE`=required；`DENSITY5VALUE`=required；`DEVICECALIBRATIONMODEL`=required；`DEVICEDELIVERMODEL`=required；`DEVICEDELIVERTOMODEL`=required；`ISOK`=required；`RVALUE`=required；`WORKDENSITY4VALUE`=required；`WORKDENSITY5VALUE`=required；`WORKDENSITY6VALUE`=required
 
@@ -474,12 +475,12 @@
 | 列 | 含义（实体注释） | 视图标签 |
 | --- | --- | --- |
 | `AREAID` | 省市区 |  |
-| `REMARK` | 备注 |  |
+| `REMARK` | 备注 | 异常情况 |
 | `CHECKDATE` | 检查时间 |  |
 | `STATIONID` | 站点ID |  |
 | `CHECK1DATE` | 检查PM2.5、PM10分析仪相对湿度、温度传感器和动态加热装置是否正常工作维护时间 | 1 / 检查PM2.5、PM10分析仪相对湿度、温度传感器和动态加热装置是否正常工作 |
-| `CHECK2DATE` | 更换振荡天平法颗粒物分析仪旁路过滤器维护时间 | 2 / 更换振荡天平法颗粒物分析仪旁路过滤器 |
-| `CHECK3DATE` | 更换零气源净化剂和氧化剂维护时间 | 3 / 更换零气源净化剂和氧化剂 |
+| `CHECK2DATE` | 更换振荡天平法颗粒物分析仪旁路过滤器维护时间 | 更换振荡天平法颗粒物分析仪旁路过滤器 |
+| `CHECK3DATE` | 更换零气源净化剂和氧化剂维护时间 | 更换零气源净化剂和氧化剂 |
 | `CREATEDATE` | 创建日期 |  |
 | `REVIEWDATE` | 复核时间 |  |
 | `AUDITORDATE` | 审核时间 |  |
@@ -501,7 +502,7 @@
 
 | 列 | 含义（实体注释） | 视图标签 |
 | --- | --- | --- |
-| `YEAR` | 真正的年份 | 年份： |
+| `YEAR` | 真正的年份 | 年份 |
 | `MONTH` | 上半年还是下半年 |  |
 | `AREAID` |  |  |
 | `CODDRK` | 对CO监测仪进行多点校准 备注 | 5 / 对CO监测仪进行多点校准 |
@@ -512,28 +513,28 @@
 | `NJDJZRK` | 对能见度仪器进行校准 备注 | 11 / 对能见度仪器进行校准 |
 | `NOXDDRK` | 对NOX监测仪进行多点校准 备注 | 4 / 对NOX监测仪进行多点校准 |
 | `SO2DDRK` | 对SO2监测仪进行多点校准 备注 | 3 / 对SO2监测仪进行多点校准 |
-| `CODDGZQK` | 对CO监测仪进行多点校准 工作情况 | 5 / 对CO监测仪进行多点校准 |
+| `CODDGZQK` | 对CO监测仪进行多点校准 工作情况 | 对CO监测仪进行多点校准 |
 | `CODDUSER` | 对CO监测仪进行多点校准 运维人员 |  |
-| `CYCDGZQK` | 进行臭氧量值传递 工作情况 | 8 / 进行臭氧量值传递 |
+| `CYCDGZQK` | 进行臭氧量值传递 工作情况 | 进行臭氧量值传递 |
 | `CYCDUSER` | 进行臭氧量值传递 运维人员 |  |
 | `DTJZLLRK` | 对动态校准仪流量进行20点检查 备注 | 7 / 对动态校准仪流量进行20点检查 |
-| `LQGHGZQK` | 更换零气源净化剂和氧化剂 工作情况 | 9 / 更换零气源净化剂和氧化剂 对零气性能进行检查 |
+| `LQGHGZQK` | 更换零气源净化剂和氧化剂 工作情况 | 更换零气源净化剂和氧化剂 对零气性能进行检查 |
 | `LQGHUSER` | 更换零气源净化剂和氧化剂 运维人员 |  |
 | `NOXFXYRK` | 对NOX分析仪钼炉 备注 | 10 / 对NOX分析仪钼炉 转化率进行检查 |
-| `O3DDGZQK` | 对O3监测仪进行多点校准 工作情况 | 6 / 对O3监测仪进行多点校准 |
+| `O3DDGZQK` | 对O3监测仪进行多点校准 工作情况 | 对O3监测仪进行多点校准 |
 | `O3DDUSER` | 对O3监测仪进行多点校准 运维人员 |  |
 | `CHECKDATE` |  |  |
-| `NJDJZGZQK` | 对能见度仪器进行校准 工作情况 | 11 / 对能见度仪器进行校准 |
+| `NJDJZGZQK` | 对能见度仪器进行校准 工作情况 | 对能见度仪器进行校准 |
 | `NJDJZUSER` | 对能见度仪器进行校准 运维人员 |  |
-| `NOXDDGZQK` | 对NOX监测仪进行多点校准 工作情况 | 4 / 对NOX监测仪进行多点校准 |
+| `NOXDDGZQK` | 对NOX监测仪进行多点校准 工作情况 | 对NOX监测仪进行多点校准 |
 | `NOXDDUSER` | 对NOX监测仪进行多点校准 运维人员 |  |
-| `SO2DDGZQK` | 对SO2监测仪进行多点校准 工作情况 | 3 / 对SO2监测仪进行多点校准 |
+| `SO2DDGZQK` | 对SO2监测仪进行多点校准 工作情况 | 对SO2监测仪进行多点校准 |
 | `SO2DDUSER` | 对SO2监测仪进行多点校准 运维人员 |  |
 | `STATIONID` |  |  |
 | `CREATEDATE` |  |  |
-| `DTJZLLGZQK` | 对动态校准仪流量进行20点检查 工作情况 | 7 / 对动态校准仪流量进行20点检查 |
+| `DTJZLLGZQK` | 对动态校准仪流量进行20点检查 工作情况 | 对动态校准仪流量进行20点检查 |
 | `DTJZLLUSER` | 对动态校准仪流量进行20点检查 运维人员 |  |
-| `NOXFXYGZQK` | 对NOX分析仪钼炉 工作情况 | 10 / 对NOX分析仪钼炉 转化率进行检查 |
+| `NOXFXYGZQK` | 对NOX分析仪钼炉 工作情况 | 对NOX分析仪钼炉 转化率进行检查 |
 | `NOXFXYUSER` | 对NOX分析仪钼炉 运维人员 |  |
 | `REVIEWDATE` |  |  |
 | `AUDITORDATE` |  |  |
@@ -561,10 +562,10 @@
 
 | 列 | 含义（实体注释） | 视图标签 |
 | --- | --- | --- |
-| `NJD` | 能见度值 | 环境条件 |
-| `ATMO` | 大气压力 | 环境条件 |
-| `DAMP` | 湿度 | 环境条件 |
-| `TEMP` | 温度 | 环境条件 |
+| `NJD` | 能见度值 | 当前能见度值 |
+| `ATMO` | 大气压力 | 大气压力(Pa) |
+| `DAMP` | 湿度 | 湿度（%） |
+| `TEMP` | 温度 | 温度（℃） |
 | `AREAID` | 省市区 |  |
 | `DEBQDD` | 不确定度 |  |
 | `REMARK` | 备注 | 备注 |
@@ -572,24 +573,24 @@
 | `DEXISHU` | 消光系数 |  |
 | `STATIONID` | 站点ID |  |
 | `CREATEDATE` | 创建日期 |  |
-| `DEVICECODE` | 仪器编号： | 仪器型号 / 仪器编号 / 校准日期 |
+| `DEVICECODE` | 仪器编号： | 仪器编号 |
 | `ISOK1VALUE` | 是否合格 | 零点 / ≤±10% |
 | `ISOK2VALUE` | 是否合格 | 标点 |
-| `OTHERVALUE` | 其它 | 环境条件 |
+| `OTHERVALUE` | 其它 | 其它 |
 | `REVIEWDATE` | 复核时间 |  |
 | `AUDITORDATE` | 审核时间 |  |
-| `DEVICEMODEL` | 仪器型号 | 仪器型号 / 仪器编号 / 校准日期 |
+| `DEVICEMODEL` | 仪器型号 | 仪器型号 |
 | `PROCESSTYPE` | 处理方式/类型 |  |
 | `PREPARERDATE` | 填报时间(单据每次点保存更新的时间) |  |
 | `REVIEWUSERID` | 复核人 |  |
 | `AUDITORUSERID` | 审核人 |  |
-| `JIAOYAN1VALUE` | 校验结果 | 零点 / ≤±10% |
+| `JIAOYAN1VALUE` | 校验结果 | 零点 |
 | `JIAOYAN2VALUE` | 校验结果 | 标点 |
 | `BIAOZHUN1VALUE` | 标准要求 | 零点 / ≤±10% |
 | `BIAOZHUN2VALUE` | 标准要求 | 标点 |
 | `JIAOZHUNRESULT` | 校验结论 | 校验结论 |
 | `PREPARERUSERID` | 填表人 |  |
-| `CALIBRATIONDATE` | 校准日期 | 仪器型号 / 仪器编号 / 校准日期 |
+| `CALIBRATIONDATE` | 校准日期 | 校准日期 |
 | `RFWINSPECTIONID` | 流水号 |  |
 | `OPERATIONSUNITID` | 运维单位ID |  |
 | `WORKINGORDERCODE` | 工单号 |  |
@@ -626,22 +627,22 @@
 | --- | --- | --- |
 | `AREAID` | 省市区 |  |
 | `REMARK` | 备注 |  |
-| `HUMIDITY` | 湿度 |  |
-| `PRESSURE` | 气压 |  |
+| `HUMIDITY` | 湿度 | 湿度 |
+| `PRESSURE` | 气压 | 气压 |
 | `CHECKDATE` | 检查日期 |  |
 | `STATIONID` | 站点ID |  |
 | `CREATEDATE` | 创建日期 |  |
 | `REVIEWDATE` | 复核时间 |  |
 | `AUDITORDATE` | 审核时间 |  |
 | `DEVICECODEN` | 仪器编号 |  |
-| `DEVICEMODEL` | 仪器型号 |  |
+| `DEVICEMODEL` | 仪器型号 | 仪器型号/编号 |
 | `PROCESSTYPE` | 处理方式/类型 |  |
-| `TEMPERATURE` | 温度 |  |
-| `CALIFLOWCODE` | 校准流量计编号 |  |
+| `TEMPERATURE` | 温度 | 温度 |
+| `CALIFLOWCODE` | 校准流量计编号 | 校准流量计编号 |
 | `PREPARERDATE` | 填报时间(单据每次点保存更新的时间) |  |
 | `REVIEWUSERID` | 复核人 |  |
 | `AUDITORUSERID` | 审核人 |  |
-| `CALIFLOWMODEL` | 校准流量计型号 |  |
+| `CALIFLOWMODEL` | 校准流量计型号 | 校准流量计型号 |
 | `PREPARERUSERID` | 填表人 |  |
 | `OPERATIONSUNITID` | 运维单位ID |  |
 | `WORKINGORDERCODE` | 工单号 |  |
@@ -661,16 +662,16 @@
 
 | 列 | 含义（实体注释） | 视图标签 |
 | --- | --- | --- |
-| `QY` | 气压 | 气压 / 温度 / 湿度 |
-| `SD` | 湿度 | 气压 / 温度 / 湿度 |
-| `WD` | 温度 | 气压 / 温度 / 湿度 |
-| `JUA1` | 截距a1 | 斜率b= / 截距a= / 相关系数r= |
-| `JUA2` | 截距a2 |  |
-| `XLB1` | 斜率b1 | 斜率b= / 截距a= / 相关系数r= |
-| `XLB2` | 斜率b2 |  |
+| `QY` | 气压 | 气压 |
+| `SD` | 湿度 | 湿度 |
+| `WD` | 温度 | 温度 |
+| `JUA1` | 截距a1 | 截距a |
+| `JUA2` | 截距a2 | 截距a |
+| `XLB1` | 斜率b1 | 斜率b |
+| `XLB2` | 斜率b2 | 斜率b |
 | `AREAID` | 省市区 |  |
-| `XGXSR1` | 相关系数r1 | 斜率b= / 截距a= / 相关系数r= |
-| `XGXSR2` | 相关系数r2 |  |
+| `XGXSR1` | 相关系数r1 | 相关系数r |
+| `XGXSR2` | 相关系数r2 | 相关系数r |
 | `YQDSROW1` | 第一行仪器读数 | 1 / 1 L/min |
 | `YQDSROW2` | 第二行仪器读数 | 2 / 2 L/min |
 | `YQDSROW3` | 第三行仪器读数 | 3 / 3 L/min |
@@ -680,8 +681,8 @@
 | `YQDSROW7` | 第七行仪器读数 | 7 / 7 L/min |
 | `YQDSROW8` | 第八行仪器读数 | 8 / 8 L/min |
 | `YQDSROW9` | 第九行仪器读数 | 9 / 9 L/min |
-| `CHECKDATE` | 检查时间 | 仪器型号/编号 / 检查时间 |
-| `JZLLJCODE` | 校准流量计编号 | 校准流量计型号 / 校准流量计编号 |
+| `CHECKDATE` | 检查时间 | 检查时间 |
+| `JZLLJCODE` | 校准流量计编号 | 校准流量计编号 |
 | `LLJDSROW1` | 第一行流量计读数 | 1 / 1 L/min |
 | `LLJDSROW2` | 第二行流量计读数 | 2 / 2 L/min |
 | `LLJDSROW3` | 第三行流量计读数 | 3 / 3 L/min |
@@ -712,8 +713,8 @@
 | `SYJZQROW9` | 第九行输入校准器值 | 9 / 9 L/min |
 | `YQDSROW10` | 第十行仪器读数 | 10 / 10 L/min |
 | `CREATEDATE` | 创建日期 |  |
-| `DEVICECODE` | 设备型号/编号 | 仪器型号/编号 / 检查时间 |
-| `JZLLJMODEL` | 校准流量计型号 | 校准流量计型号 / 校准流量计编号 |
+| `DEVICECODE` | 设备型号/编号 | 仪器型号/编号 |
+| `JZLLJMODEL` | 校准流量计型号 | 校准流量计型号 |
 | `LLJDSROW10` | 第十行流量计读数 | 10 / 10 L/min |
 | `LLJXZROW10` | 第十行流量计修正读数 | 10 / 10 L/min |
 | `LLKZQROW11` | 第一行一列流量控制器 | 1 / 10 ml/min |
@@ -793,10 +794,10 @@
 | `SITUATIONNO2` | NO2处理情况 |  |
 | `SITUATIONSO2` | SO2处理情况 |  |
 | `AUDITORUSERID` | 审核人 |  |
-| `DEVICEMODELCO` | CO仪器型号 |  |
-| `DEVICEMODELO3` | O3仪器型号 |  |
-| `DEVICEMODELNO2` | NO2仪器型号 |  |
-| `DEVICEMODELSO2` | SO2仪器型号 |  |
+| `DEVICEMODELCO` | CO仪器型号 | 一氧化碳 |
+| `DEVICEMODELO3` | O3仪器型号 | 臭氧 |
+| `DEVICEMODELNO2` | NO2仪器型号 | 二氧化氮 |
+| `DEVICEMODELSO2` | SO2仪器型号 | 二氧化硫 |
 | `DISPLAYVALUECO` | CO显示值 |  |
 | `DISPLAYVALUEO3` | O3显示值 |  |
 | `PREPARERUSERID` | 填表人 |  |
@@ -835,18 +836,18 @@
 
 | 列 | 含义（实体注释） | 视图标签 |
 | --- | --- | --- |
-| `CYRQ` | 采样日期 | if (Model.STATUS != 2) { switch (item.STATUS) { case 0: ; break; case 1: ; break; default: ; break; } } else { ; } } |
+| `CYRQ` | 采样日期 | 采样日期(年月日) |
 | `CYSD` | 采样时段 |  |
 | `CYXM` | 采样项目 |  |
 | `LJLL` | 累计流量(标况，m3) |  |
-| `LMBH` | 滤膜编号 |  |
-| `LMZZ` | 滤膜增重(mg) |  |
-| `TQZK` | 天气状况 |  |
-| `CYHMZ` | 采样后膜重(mg) |  |
-| `CYQMZ` | 采样前膜重(mg) |  |
+| `LMBH` | 滤膜编号 | 滤膜编号 |
+| `LMZZ` | 滤膜增重(mg) | 滤膜增重(mg) |
+| `TQZK` | 天气状况 | 天气情况 |
+| `CYHMZ` | 采样后膜重(mg) | 采样后膜重(mg) |
+| `CYQMZ` | 采样前膜重(mg) | 采样前膜重(mg) |
 | `CYRID` | 采样人 |  |
-| `CZRID` | 称重人 |  |
-| `KLWND` | 颗粒物浓度（μg/m3） |  |
+| `CZRID` | 称重人 | 称重人 |
+| `KLWND` | 颗粒物浓度（μg/m3） | 颗粒物浓度(μg/m3) |
 | `AREAID` | 省市区 |  |
 | `REMARK` | 备注 | 备注 |
 | `STATUS` | 状态 0未保存 1 已保存 |  |
@@ -873,55 +874,55 @@
 
 | 列 | 含义（实体注释） | 视图标签 |
 | --- | --- | --- |
-| `CCBH` | 出厂编号 | 采样器型号 / 出厂编号 |
+| `CCBH` | 出厂编号 | 出厂编号 |
 | `CYDD` | 采样地点 |  |
-| `CYLL` | 采样流量 | 采样流量(L/min) / 实际流量(L/min) |
-| `CYRQ` | 采样日期 | 采样日期(年月日) / 采样地点 |
+| `CYLL` | 采样流量 | 采样流量(L/min) |
+| `CYRQ` | 采样日期 | 采样日期(年月日) |
 | `CYSJ` | 采样时间 | 采样时间 / 累计工况体积 / 累计标况体积 |
-| `LJLL` | 采样体积(标况，m3) | 颗粒物浓度(μg/m3) / 累计流量(标况，m3) |
-| `LMBH` | 滤膜编号 | 滤膜编号 / 颗粒物浓度(μg/m3) |
-| `LMZZ` | 滤膜增重(mg) | 滤膜增重(mg) / 称重人 |
-| `SJLL` | 实际流量 | 采样流量(L/min) / 实际流量(L/min) |
+| `LJLL` | 采样体积(标况，m3) | 累计流量(标况，m3) |
+| `LMBH` | 滤膜编号 | 滤膜编号 |
+| `LMZZ` | 滤膜增重(mg) | 滤膜增重(mg) |
+| `SJLL` | 实际流量 | 实际流量(L/min) |
 | `TQQK` | 天气情况 |  |
-| `TQZK` | 天气状况 | 相对湿度(%RH) / 天气情况 |
-| `XDSD` | 相对湿度 | 相对湿度(%RH) / 天气情况 |
+| `TQZK` | 天气状况 | 天气情况 |
+| `XDSD` | 相对湿度 | 相对湿度(%RH) |
 | `XDWC` | 相对误差（%） |  |
-| `CYHMZ` | 采样后膜重(mg) | 采样前膜重(mg) / 采样后膜重(mg) |
-| `CYQMZ` | 采样前膜重(mg) | 采样前膜重(mg) / 采样后膜重(mg) |
-| `CYQXH` | 采样器型号及编号 | 采样器型号 / 出厂编号 |
-| `CYRID` | 采样人 |  |
-| `CZRID` | 称重人 | 滤膜增重(mg) / 称重人 |
-| `JLRID` | 记录人 |  |
-| `KLWND` | 颗粒物浓度（μg/m3） | 滤膜编号 / 颗粒物浓度(μg/m3) |
+| `CYHMZ` | 采样后膜重(mg) | 采样后膜重(mg) |
+| `CYQMZ` | 采样前膜重(mg) | 采样前膜重(mg) |
+| `CYQXH` | 采样器型号及编号 | 采样器型号 |
+| `CYRID` | 采样人 | 采样人 |
+| `CZRID` | 称重人 | 称重人 |
+| `JLRID` | 记录人 | 记录人 |
+| `KLWND` | 颗粒物浓度（μg/m3） | 颗粒物浓度(μg/m3) |
 | `AREAID` | 省市区 |  |
-| `CYJSSJ` | 采样结束时间 | 采样开始时间 / 采样结束时间 |
-| `CYKSSJ` | 采样开始时间 | 采样开始时间 / 采样结束时间 |
-| `CYSJJG` | 采样时间间隔 | 采样时间 / 累计工况体积 / 累计标况体积 |
-| `LJBKTJ` | 累计标况体积 | 采样时间 / 累计工况体积 / 累计标况体积 |
-| `LJGKTJ` | 累计工况体积 | 采样时间 / 累计工况体积 / 累计标况体积 |
-| `REMARK` | 备注 | 备注： |
+| `CYJSSJ` | 采样结束时间 | 采样结束时间 |
+| `CYKSSJ` | 采样开始时间 | 采样开始时间 |
+| `CYSJJG` | 采样时间间隔 | 采样时间 |
+| `LJBKTJ` | 累计标况体积 | 累计标况体积 |
+| `LJGKTJ` | 累计工况体积 | 累计工况体积 |
+| `REMARK` | 备注 | 备注 |
 | `SGJCJG` | 手工监测结果（μg/m3） |  |
-| `SJHJWD` | 实际环境温度 | 采样器环境温度(℃) / 实际环境温度(℃) |
+| `SJHJWD` | 实际环境温度 | 实际环境温度(℃) |
 | `STATUS` | 状态 0未保存 1 已保存 |  |
-| `YJQKCL` | 异常情况说明及处置 | 异常情况说明及处置： |
+| `YJQKCL` | 异常情况说明及处置 | 异常情况说明及处置 |
 | `ZDJCJG` | 自动监测结果（μg/m3） |  |
-| `CYQHJWD` | 采样器环境温度 | 采样器环境温度(℃) / 实际环境温度(℃) |
-| `SJHJDQY` | 实际环境大气压 | 采样器环境大气压(kPa) / 实际环境大气压(kPa) |
-| `CYQHJDQY` | 采样器环境大气压 | 采样器环境大气压(kPa) / 实际环境大气压(kPa) |
+| `CYQHJWD` | 采样器环境温度 | 采样器环境温度(℃) |
+| `SJHJDQY` | 实际环境大气压 | 实际环境大气压(kPa) |
+| `CYQHJDQY` | 采样器环境大气压 | 采样器环境大气压(kPa) |
 | `CHECKDATE` | 检查时间 |  |
-| `STATIONID` | 站点ID |  |
+| `STATIONID` | 站点ID | 采样地点 |
 | `ZDJCYXHBH` | 自动监测仪器型号及编号 |  |
 | `CREATEDATE` | 创建日期 |  |
 | `MCDETAILID` |  |  |
 | `REVIEWDATE` | 复核时间 |  |
 | `SUBMITDATE` | 提交时间 |  |
 | `UPDATETIME` | 最后更新时间 |  |
-| `AUDITORDATE` | 审核时间 | 采样人： / 审核人： / 审核日期： |
+| `AUDITORDATE` | 审核时间 | 审核日期 |
 | `PROCESSTYPE` | 处理方式/类型 |  |
 | `PREPARERDATE` | 填报时间(单据每次点保存更新的时间) |  |
 | `REVIEWUSERID` | 复核人 |  |
 | `SUBMITUSERID` | 提交人 |  |
-| `AUDITORUSERID` | 审核人 |  |
+| `AUDITORUSERID` | 审核人 | 审核人 |
 | `POLLUTANTTYPE` | 采样项目 | 采样项目 |
 | `PREPARERUSERID` | 填表人 |  |
 | `OPERATIONSUNITID` | 运维单位ID |  |
@@ -938,11 +939,11 @@
 | `AREAID` | 省市区 |  |
 | `BEMAVG` | 采样后两次空白滤膜称量平均值 | 采样后两次空白滤膜称量平均值(单位：mg) |
 | `BMBAVG` | 采样后两次滤膜称量平均值 | 采样后两次滤膜称量平均值(单位：mg) |
-| `HEMAVG` | 采样前两次空白滤膜称量平均值 | 采样前两次空白滤膜称量平均值(单位：mg)： |
-| `HMBAVG` | 采样前两次滤膜称量平均值 | 采样前两次滤膜称量平均值(单位：mg)： |
-| `REMARK` | 备注 | 备注： |
-| `ADDRESS` | 地点 | 日期 / 地点 |
-| `CHECKDATE` | 检查时间 | 日期 / 地点 |
+| `HEMAVG` | 采样前两次空白滤膜称量平均值 | 采样前两次空白滤膜称量平均值(单位：mg) |
+| `HMBAVG` | 采样前两次滤膜称量平均值 | 采样前两次滤膜称量平均值(单位：mg) |
+| `REMARK` | 备注 | 备注 |
+| `ADDRESS` | 地点 | 地点 |
+| `CHECKDATE` | 检查时间 | 日期 |
 | `RFMMBWHID` |  |  |
 | `STATIONID` | 站点ID |  |
 | `BFIRSTTEMP` | 采样后滤膜第一次温度 | 温度(单位:℃) |
@@ -952,64 +953,64 @@
 | `REVIEWDATE` | 复核时间 |  |
 | `SUBMITDATE` | 提交时间 |  |
 | `AUDITORDATE` | 审核时间 |  |
-| `BALANCECODE` | 天平编号 | 天平型号 / 天平编号 |
+| `BALANCECODE` | 天平编号 | 天平编号 |
 | `BSECONDTEMP` | 采样后滤膜第二次温度 | 温度(单位:℃) |
 | `HSECONDTEMP` | 采样前滤膜第二次温度 | 温度(单位:℃) |
-| `BALANCEMODEL` | 天平型号 | 天平型号 / 天平编号 |
-| `BEMFIRSTTIME` | 采样后空白滤膜第一次称量时间 |  |
-| `BMBFIRSTTIME` | 采样后滤膜第一次称量时间 |  |
+| `BALANCEMODEL` | 天平型号 | 天平型号 |
+| `BEMFIRSTTIME` | 采样后空白滤膜第一次称量时间 | 称量时间 |
+| `BMBFIRSTTIME` | 采样后滤膜第一次称量时间 | 称量时间 |
 | `CKCONCLUSION` | 检查结论 |  |
 | `PREPARERDATE` | 填报时间(单据每次点保存更新的时间) |  |
 | `REVIEWUSERID` | 复核人 |  |
 | `SUBMITUSERID` | 提交人 |  |
-| `AUDITORUSERID` | 审核人 |  |
-| `BEMSECONDTIME` | 采样后空白滤膜第二次称量时间 |  |
-| `BFIRSTENDDATE` | 采样后滤膜第一次结束日期时间 | 结束日期时间： |
-| `BMBSECONDTIME` | 采样后滤膜第二次称量时间 |  |
-| `HFIRSTENDDATE` | 采样前滤膜第一次结束日期时间 | 结束日期时间： |
-| `BEMBRFIRSTTEMP` | 采样后空白滤膜第一次天平室温度 |  |
-| `BMBBRFIRSTTEMP` | 采样后滤膜第一次天平室温度 |  |
-| `BSECONDENDDATE` | 采样后滤膜第二次结束日期时间 | 结束日期时间： |
-| `HEMBRFIRSTTEMP` | 采样前空白滤膜第一次天平室温度 |  |
-| `HMBBRFIRSTTEMP` | 采样前滤膜第一次天平室温度 |  |
-| `HSECONDENDDATE` | 采样前滤膜第二次结束日期时间 | 结束日期时间： |
-| `PREPARERUSERID` | 填表人 |  |
-| `BEMBRSECONDTEMP` | 采样后空白滤膜第二次天平室温度 |  |
-| `BEMFIRSTQUALITY` | 采样后空白滤膜第一次质量 |  |
-| `BFIRSTSTARTDATE` | 采样后滤膜第一次开始日期时间 | 开始日期时间： |
+| `AUDITORUSERID` | 审核人 | 审核人 |
+| `BEMSECONDTIME` | 采样后空白滤膜第二次称量时间 | 称量时间 |
+| `BFIRSTENDDATE` | 采样后滤膜第一次结束日期时间 | 结束日期时间 |
+| `BMBSECONDTIME` | 采样后滤膜第二次称量时间 | 称量时间 |
+| `HFIRSTENDDATE` | 采样前滤膜第一次结束日期时间 | 结束日期时间 |
+| `BEMBRFIRSTTEMP` | 采样后空白滤膜第一次天平室温度 | 天平室温度 |
+| `BMBBRFIRSTTEMP` | 采样后滤膜第一次天平室温度 | 天平室温度 |
+| `BSECONDENDDATE` | 采样后滤膜第二次结束日期时间 | 结束日期时间 |
+| `HEMBRFIRSTTEMP` | 采样前空白滤膜第一次天平室温度 | 天平室温度 |
+| `HMBBRFIRSTTEMP` | 采样前滤膜第一次天平室温度 | 天平室温度 |
+| `HSECONDENDDATE` | 采样前滤膜第二次结束日期时间 | 结束日期时间 |
+| `PREPARERUSERID` | 填表人 | 称量人 |
+| `BEMBRSECONDTEMP` | 采样后空白滤膜第二次天平室温度 | 天平室温度 |
+| `BEMFIRSTQUALITY` | 采样后空白滤膜第一次质量 | 采样后空白滤膜第一次称量 |
+| `BFIRSTSTARTDATE` | 采样后滤膜第一次开始日期时间 | 开始日期时间 |
 | `BFIRSTTHUMIDITY` | 采样后滤膜第一次湿度 | 湿度(单位：%RH) |
-| `BMBBRSECONDTEMP` | 采样后滤膜第二次天平室温度 |  |
-| `BMBFIRSTQUALITY` | 采样后滤膜第一次质量 |  |
-| `HEMBRSECONDTEMP` | 采样前空白滤膜第二次天平室温度 |  |
-| `HEMFIRSTQUALITY` | 采样前空白滤膜第一次质量 |  |
-| `HFIRSTSTARTDATE` | 采样前滤膜第一次开始日期时间 | 开始日期时间： |
+| `BMBBRSECONDTEMP` | 采样后滤膜第二次天平室温度 | 天平室温度 |
+| `BMBFIRSTQUALITY` | 采样后滤膜第一次质量 | 采样后滤膜第一次称量 |
+| `HEMBRSECONDTEMP` | 采样前空白滤膜第二次天平室温度 | 天平室温度 |
+| `HEMFIRSTQUALITY` | 采样前空白滤膜第一次质量 | 采样前空白滤膜第一次质量 |
+| `HFIRSTSTARTDATE` | 采样前滤膜第一次开始日期时间 | 开始日期时间 |
 | `HFIRSTTHUMIDITY` | 采样前滤膜第一次湿度 | 湿度(单位：%RH) |
-| `HMBBRSECONDTEMP` | 采样前滤膜第二次天平室温度 |  |
-| `HMBFIRSTQUALITY` | 采样前滤膜第一次质量 |  |
-| `BEMSECONDQUALITY` | 采样后空白滤膜第二次质量 |  |
-| `BMBSECONDQUALITY` | 采样后滤膜第二次质量 |  |
-| `BSECONDSTARTDATE` | 采样后滤膜第二次开始日期时间 | 开始日期时间： |
+| `HMBBRSECONDTEMP` | 采样前滤膜第二次天平室温度 | 天平室温度 |
+| `HMBFIRSTQUALITY` | 采样前滤膜第一次质量 | 采样前滤膜第一次质量 |
+| `BEMSECONDQUALITY` | 采样后空白滤膜第二次质量 | 采样后空白滤膜第二次称量 |
+| `BMBSECONDQUALITY` | 采样后滤膜第二次质量 | 采样后滤膜第二次称量 |
+| `BSECONDSTARTDATE` | 采样后滤膜第二次开始日期时间 | 开始日期时间 |
 | `BSECONDTHUMIDITY` | 采样后滤膜第二次湿度 | 湿度(单位：%RH) |
-| `HEMSECONDQUALITY` | 采样前空白滤膜第二次质量 |  |
-| `HMBSECONDQUALITY` | 采样前滤膜第二次质量 |  |
-| `HSECONDSTARTDATE` | 采样前滤膜第二次开始日期时间 | 开始日期时间： |
+| `HEMSECONDQUALITY` | 采样前空白滤膜第二次质量 | 采样前空白滤膜第二次质量 |
+| `HMBSECONDQUALITY` | 采样前滤膜第二次质量 | 采样前滤膜第二次质量 |
+| `HSECONDSTARTDATE` | 采样前滤膜第二次开始日期时间 | 开始日期时间 |
 | `HSECONDTHUMIDITY` | 采样前滤膜第二次湿度 | 湿度(单位：%RH) |
-| `MEMBRANEMATERIAL` | 滤膜材质 |  |
-| `MEMBRANEQUALITY1` | 标准滤膜原始质量 |  |
-| `MEMBRANEQUALITY2` | 标准滤膜本次称量质量 |  |
+| `MEMBRANEMATERIAL` | 滤膜材质 | 滤膜材质 |
+| `MEMBRANEQUALITY1` | 标准滤膜原始质量 | 标准滤膜原始质量 |
+| `MEMBRANEQUALITY2` | 标准滤膜本次称量质量 | 标准滤膜本次称量质量 |
 | `OPERATIONSUNITID` | 运维单位ID |  |
 | `WORKINGORDERCODE` | 工单编号 |  |
-| `EMPTYMEMBRANECODE` | 空白滤膜编号 |  |
-| `BEMBRFIRSTHUMIDITY` | 采样后空白滤膜第一次天平室湿度 |  |
-| `BMBBRFIRSTHUMIDITY` | 采样后滤膜第一次天平室湿度 |  |
-| `HEMBRFIRSTHUMIDITY` | 采样前空白滤膜第一次天平室湿度 |  |
-| `HMBBRFIRSTHUMIDITY` | 采样前滤膜第一次天平室湿度 |  |
-| `BEMBRSECONDHUMIDITY` | 采样后空白滤膜第二次天平室湿度 |  |
-| `BMBBRSECONDHUMIDITY` | 采样后滤膜第二次天平室湿度 |  |
-| `HEMBRSECONDHUMIDITY` | 采样前空白滤膜第二次天平室湿度 |  |
-| `HMBBRSECONDHUMIDITY` | 采样前滤膜第二次天平室湿度 |  |
-| `SAMPLINGMEMBRANECODE` | 采样滤膜编号 |  |
-| `STANDARDMEMBRANECODE` | 标准滤膜编号 | 标准滤膜检查 / 检查结论 |
+| `EMPTYMEMBRANECODE` | 空白滤膜编号 | 空白滤膜编号 |
+| `BEMBRFIRSTHUMIDITY` | 采样后空白滤膜第一次天平室湿度 | 天平室湿度 |
+| `BMBBRFIRSTHUMIDITY` | 采样后滤膜第一次天平室湿度 | 天平室湿度 |
+| `HEMBRFIRSTHUMIDITY` | 采样前空白滤膜第一次天平室湿度 | 天平室湿度 |
+| `HMBBRFIRSTHUMIDITY` | 采样前滤膜第一次天平室湿度 | 天平室湿度 |
+| `BEMBRSECONDHUMIDITY` | 采样后空白滤膜第二次天平室湿度 | 天平室湿度 |
+| `BMBBRSECONDHUMIDITY` | 采样后滤膜第二次天平室湿度 | 天平室湿度 |
+| `HEMBRSECONDHUMIDITY` | 采样前空白滤膜第二次天平室湿度 | 天平室湿度 |
+| `HMBBRSECONDHUMIDITY` | 采样前滤膜第二次天平室湿度 | 天平室湿度 |
+| `SAMPLINGMEMBRANECODE` | 采样滤膜编号 | 采样滤膜编号 |
+| `STANDARDMEMBRANECODE` | 标准滤膜编号 | 标准滤膜编号 |
 
 **平台校验器：**`ADDRESS`=required；`BALANCECODE`=required；`BALANCEMODEL`=required；`BEMAVG`=required；`BEMBRFIRSTHUMIDITY`=required；`BEMBRFIRSTTEMP`=required；`BEMBRSECONDHUMIDITY`=required；`BEMBRSECONDTEMP`=required；`BEMFIRSTQUALITY`=required；`BEMSECONDQUALITY`=required；`BFIRSTTEMP`=required；`BFIRSTTHUMIDITY`=required；`BMBAVG`=required；`BMBBRFIRSTHUMIDITY`=required；`BMBBRFIRSTTEMP`=required；`BMBBRSECONDHUMIDITY`=required；`BMBBRSECONDTEMP`=required；`BMBFIRSTQUALITY`=required；`BMBSECONDQUALITY`=required；`BSECONDTEMP`=required；`BSECONDTHUMIDITY`=required；`EMPTYMEMBRANECODE`=required；`HEMAVG`=required；`HEMBRFIRSTHUMIDITY`=required；`HEMBRFIRSTTEMP`=required；`HEMBRSECONDHUMIDITY`=required；`HEMBRSECONDTEMP`=required；`HEMFIRSTQUALITY`=required；`HEMSECONDQUALITY`=required；`HFIRSTTEMP`=required；`HFIRSTTHUMIDITY`=required；`HMBAVG`=required；`HMBBRFIRSTHUMIDITY`=required；`HMBBRFIRSTTEMP`=required；`HMBBRSECONDHUMIDITY`=required；`HMBBRSECONDTEMP`=required；`HMBFIRSTQUALITY`=required；`HMBSECONDQUALITY`=required；`HSECONDTEMP`=required；`HSECONDTHUMIDITY`=required；`MEMBRANEMATERIAL`=required；`MEMBRANEQUALITY1`=required；`MEMBRANEQUALITY2`=required；`SAMPLINGMEMBRANECODE`=required；`STANDARDMEMBRANECODE`=required
 
@@ -1023,26 +1024,26 @@
 | `GHLM` | 更换滤膜 |  |
 | `AREAID` | 省市区 |  |
 | `REMARK` | 备注 |  |
-| `ENDTIME` | 结束检查时间 | 巡查月份 / 到 |
+| `ENDTIME` | 结束检查时间 | 到 |
 | `CHECKDATE` | 检查时间 |  |
-| `CLOCKPM10` | 校准或检查PM10分析仪的时钟 | 5 / 校准或检查PM10分析仪的时钟 |
-| `CLOCKPM25` | 校准或检查PM2.5分析仪的时钟 | 8 / 校准或检查PM2.5分析仪的时钟 |
-| `STARTTIME` | 开始检查时间 | 巡查月份 / 到 |
+| `CLOCKPM10` | 校准或检查PM10分析仪的时钟 | 校准或检查PM10分析仪的时钟 |
+| `CLOCKPM25` | 校准或检查PM2.5分析仪的时钟 | 校准或检查PM2.5分析仪的时钟 |
+| `STARTTIME` | 开始检查时间 | 巡查月份 |
 | `STATIONID` | 站点ID |  |
 | `CREATEDATE` | 创建日期 |  |
 | `REVIEWDATE` | 复核时间 |  |
 | `AUDITORDATE` | 审核时间 |  |
 | `PROCESSTYPE` | 处理方式/类型 |  |
 | `PREPARERDATE` | 填报时间(单据每次点保存更新的时间) |  |
-| `PRESSUREPM10` | 校准或检查PM10分析仪的气压 | 4 / 校准或检查PM10分析仪的气压 |
-| `PRESSUREPM25` | 校准或检查PM2.5分析仪的气压 | 7 / 校准或检查PM2.5分析仪的气压 |
+| `PRESSUREPM10` | 校准或检查PM10分析仪的气压 | 校准或检查PM10分析仪的气压 |
+| `PRESSUREPM25` | 校准或检查PM2.5分析仪的气压 | 校准或检查PM2.5分析仪的气压 |
 | `REVIEWUSERID` | 复核人 |  |
 | `AUDITORUSERID` | 审核人 |  |
 | `PREPARERUSERID` | 填表人 |  |
-| `FILTERPAPERPM10` | 更换PM10分析仪滤纸带（必要时） | 1 / 更换PM10分析仪滤纸带（必要时） |
-| `FILTERPAPERPM25` | 更换PM2.5分析仪滤纸带（必要时） | 2 / 更换PM2.5分析仪滤纸带（必要时） |
-| `TEMPERATUREPM10` | 校准或检查PM10分析仪的温度 | 3 / 校准或检查PM10分析仪的温度 |
-| `TEMPERATUREPM25` | 校准或检查PM2.5分析仪的温度 | 6 / 校准或检查PM2.5分析仪的温度 |
+| `FILTERPAPERPM10` | 更换PM10分析仪滤纸带（必要时） | 更换PM10分析仪滤纸带（必要时） |
+| `FILTERPAPERPM25` | 更换PM2.5分析仪滤纸带（必要时） | 更换PM2.5分析仪滤纸带（必要时） |
+| `TEMPERATUREPM10` | 校准或检查PM10分析仪的温度 | 校准或检查PM10分析仪的温度 |
+| `TEMPERATUREPM25` | 校准或检查PM2.5分析仪的温度 | 校准或检查PM2.5分析仪的温度 |
 | `OPERATIONSUNITID` | 运维单位ID |  |
 | `WORKINGORDERCODE` | 工单号 |  |
 
@@ -1054,23 +1055,23 @@
 | 列 | 含义（实体注释） | 视图标签 |
 | --- | --- | --- |
 | `AREAID` | 省市区 |  |
-| `REMARK` | 备注 |  |
+| `REMARK` | 备注 | 异常情况 |
 | `CHECKDATE` | 检查时间 |  |
 | `STATIONID` | 站点ID |  |
-| `CHECK1DATE` | 每月清洗一次制冷系统过滤网维护时间 |  |
+| `CHECK1DATE` | 每月清洗一次制冷系统过滤网维护时间 | 每月清洗一次制冷系统过滤网 |
 | `CHECK2DATE` | 每月清洁一次颗粒物采样头、清理滤水瓶积水维护时间 |  |
-| `CHECK3DATE` | 检查、清洁颗粒物分析仪仪器喷嘴、压环、振荡原件腔室等部件维护时间 |  |
-| `CHECK4DATE` | 每月清洁仪器风扇防尘网维护时间 |  |
-| `CHECK5DATE` | 颗粒物仪器时钟检查；数据采集仪时钟检查维护时间 |  |
-| `CHECK6DATE` | 仪器显示数据和数据采集仪之间的一致性检查维护时间 |  |
-| `CHECK7DATE` | 检查设备电机运转功能(针对长光程仪器)维护时间 |  |
-| `CHECK8DATE` | 每月清洁望远镜前窗玻璃(针对长光程仪器)维护时间 |  |
-| `CHECK9DATE` | 每月调整光路(针对长光程仪器)维护时间 |  |
+| `CHECK3DATE` | 检查、清洁颗粒物分析仪仪器喷嘴、压环、振荡原件腔室等部件维护时间 | 检查、清洁颗粒物分析仪仪器喷嘴、压环、振荡原件腔室等部件 |
+| `CHECK4DATE` | 每月清洁仪器风扇防尘网维护时间 | 每月清洁仪器风扇防尘网 |
+| `CHECK5DATE` | 颗粒物仪器时钟检查；数据采集仪时钟检查维护时间 | 颗粒物仪器时钟检查；数据采集仪时钟检查 |
+| `CHECK6DATE` | 仪器显示数据和数据采集仪之间的一致性检查维护时间 | 仪器显示数据和数据采集仪之间的一致性检查 |
+| `CHECK7DATE` | 检查设备电机运转功能(针对长光程仪器)维护时间 | 检查设备电机运转功能(针对长光程仪器) |
+| `CHECK8DATE` | 每月清洁望远镜前窗玻璃(针对长光程仪器)维护时间 | 每月清洁望远镜前窗玻璃(针对长光程仪器) |
+| `CHECK9DATE` | 每月调整光路(针对长光程仪器)维护时间 | 每月调整光路(针对长光程仪器) |
 | `CREATEDATE` | 创建日期 |  |
 | `REVIEWDATE` | 复核时间 |  |
 | `AUDITORDATE` | 审核时间 |  |
-| `CHECK10DATE` | 每月颗粒物监测仪气路检漏 维护时间 |  |
-| `CHECK11DATE` | 每月检查采样管加热装置 维护时间 |  |
+| `CHECK10DATE` | 每月颗粒物监测仪气路检漏 维护时间 | 每月颗粒物监测仪气路检漏 |
+| `CHECK11DATE` | 每月检查采样管加热装置 维护时间 | 每月检查采样管加热装置 |
 | `PROCESSTYPE` | 处理方式/类型 |  |
 | `CHACK1USERID` | 每月清洗一次制冷系统过滤网巡检人 |  |
 | `CHACK2USERID` | 每月清洁一次颗粒物采样头、清理滤水瓶积水巡检人 |  |
@@ -1097,27 +1098,27 @@
 
 | 列 | 含义（实体注释） | 视图标签 |
 | --- | --- | --- |
-| `COLL` | 检查CO分析仪流量 | 7 / 检查CO分析仪流量 |
+| `COLL` | 检查CO分析仪流量 | 检查CO分析仪流量 |
 | `GHLM` | 更换滤膜 |  |
-| `O3LL` | 检查O3分析仪流量 | 8 / 检查O3分析仪流量 |
-| `SJBF` | 数据备份 | 10 / 数据备份 |
-| `YEAR` | 年 | 年份： / 月份： / 运维人员： |
-| `MONTH` | 月 |  |
-| `NOXLL` | 检查NOX分析仪流量 | 6 / 检查NOX分析仪流量 |
-| `SO2LL` | 检查SO2分析仪流量 | 5 / 检查SO2分析仪流量 |
+| `O3LL` | 检查O3分析仪流量 | 检查O3分析仪流量 |
+| `SJBF` | 数据备份 | 数据备份 |
+| `YEAR` | 年 | 年份 |
+| `MONTH` | 月 | 月份 |
+| `NOXLL` | 检查NOX分析仪流量 | 检查NOX分析仪流量 |
+| `SO2LL` | 检查SO2分析仪流量 | 检查SO2分析仪流量 |
 | `AREAID` |  |  |
 | `COLLRK` | 检查CO分析仪流量 | 7 / 检查CO分析仪流量 |
 | `O3LLRK` | 检查O3分析仪流量 | 8 / 检查O3分析仪流量 |
 | `OPUSER` | 运维人员 |  |
-| `PM10DB` | PM10自动监测系统同步比对监测 | 11 / PM10自动监测系统同步比对监测 |
-| `PM10LL` | 检查PM10监测仪流量 | 3 / 检查PM10监测仪流量 |
-| `PM10QG` | 清洗PM10切割器 | 1 / 清洗PM10切割器 |
-| `PM25DB` | PM2.5自动监测系统同步比对监测 | 12 / PM2.5自动监测系统同步比对监测 |
-| `PM25LL` | 检查PM2.5监测仪流量 | 4 / 检查PM2.5监测仪流量 |
-| `PM25QG` | 清洗PM2.5切割器 | 2 / 清洗PM2.5切割器 |
+| `PM10DB` | PM10自动监测系统同步比对监测 | PM10自动监测系统同步比对监测 |
+| `PM10LL` | 检查PM10监测仪流量 | 检查PM10监测仪流量 |
+| `PM10QG` | 清洗PM10切割器 | 清洗PM10切割器 |
+| `PM25DB` | PM2.5自动监测系统同步比对监测 | PM2.5自动监测系统同步比对监测 |
+| `PM25LL` | 检查PM2.5监测仪流量 | 检查PM2.5监测仪流量 |
+| `PM25QG` | 清洗PM2.5切割器 | 清洗PM2.5切割器 |
 | `REMARK` |  |  |
 | `SJBFRK` | 数据备份 | 10 / 数据备份 |
-| `DTJZYLL` | 检查动态校准仪流量 | 9 / 检查动态校准仪流量 |
+| `DTJZYLL` | 检查动态校准仪流量 | 检查动态校准仪流量 |
 | `NOXLLRK` | 检查NOX分析仪流量 | 6 / 检查NOX分析仪流量 |
 | `SO2LLRK` | 检查SO2分析仪流量 | 5 / 检查SO2分析仪流量 |
 | `OPUSERRK` | 运维人员 |  |
@@ -1151,68 +1152,68 @@
 
 | 列 | 含义（实体注释） | 视图标签 |
 | --- | --- | --- |
-| `TIME` |  | 时间 / 是否正常 / 月 |
+| `TIME` |  | 是否正常 |
 | `OTHER` |  | 其它 |
 | `AREAID` |  |  |
 | `FLOWCODE` |  | 流量计 / ±5% |
 | `FORMTYPE` |  |  |
 | `CHECKDATE` |  |  |
-| `FLOWMETER` |  | 流量 / 仪器显示值 / 流量计显示值 / 是否校准 |
-| `FLOWMODEL` |  | 流量计 / ±5% |
-| `PAPERTAPE` |  | 纸带 / 是否正常 |
+| `FLOWMETER` |  | 流量计显示值 |
+| `FLOWMODEL` |  | 流量计 |
+| `PAPERTAPE` |  | 是否正常 |
 | `STATIONID` |  |  |
-| `THISVALUE` |  | 校准膜 / 是否合格 |
+| `THISVALUE` |  | 本次值 |
 | `CREATEDATE` |  |  |
-| `DEVICECODE` |  | 仪器型号 / 仪器编号 |
+| `DEVICECODE` |  | 仪器编号 |
 | `REVIEWDATE` |  |  |
 | `AUDITORDATE` |  |  |
-| `DEVICEMODEL` |  | 仪器型号 / 仪器编号 |
+| `DEVICEMODEL` |  | 仪器型号 |
 | `PROCESSTYPE` |  |  |
 | `WETNESSCODE` |  | 湿度计 / ±5% |
-| `HEADANDBLOCK` |  | 压头和垫块 / 采样头及切割头 / 是否漏气 |
-| `ISAIRLEAKAGE` |  | 压头和垫块 / 采样头及切割头 / 是否漏气 |
+| `HEADANDBLOCK` |  | 压头和垫块 |
+| `ISAIRLEAKAGE` |  | 是否漏气 |
 | `PREPARERDATE` |  |  |
 | `PRESSURECODE` |  | 压力计 / ±1kPa |
 | `REVIEWUSERID` |  |  |
-| `WETNESSMODEL` |  | 湿度计 / ±5% |
+| `WETNESSMODEL` |  | 湿度计 |
 | `AUDITORUSERID` |  |  |
-| `MOISTUREMETER` |  | 环境湿度 / 仪器显示值 / 流量计显示值 / 是否校准 |
-| `ORIGINALVALUE` |  | 校准膜 / 是否合格 |
-| `PRESSUREMETER` |  | 环境压力 / 仪器显示值 / 流量计显示值 / 是否校准 |
-| `PRESSUREMODEL` |  | 压力计 / ±1kPa |
+| `MOISTUREMETER` |  | 流量计显示值 |
+| `ORIGINALVALUE` |  | 原始值 |
+| `PRESSUREMETER` |  | 流量计显示值 |
+| `PRESSUREMODEL` |  | 压力计 |
 | `PREPARERUSERID` |  |  |
 | `RFWPM1MONITORID` |  |  |
 | `TEMPERATURECODE` |  | 温度计 / ±2℃ |
-| `CALIBRATIONPOINT` |  | 校准膜 / 是否合格 |
-| `DATATRANSMISSION` |  | 数据传输 / 是否正常 / 周 |
-| `EXTERNALCLEANING` |  | 清洗部件 / 外部清洁 / 内部清洁 / 采样管路 / 半年 |
-| `INTERNALCLEANING` |  | 清洗部件 / 外部清洁 / 内部清洁 / 采样管路 / 半年 |
-| `MEASUREMENTERROR` |  | 校准膜 / 是否合格 |
+| `CALIBRATIONPOINT` |  | 校准点 |
+| `DATATRANSMISSION` |  | 是否正常 |
+| `EXTERNALCLEANING` |  | 外部清洁 |
+| `INTERNALCLEANING` |  | 内部清洁 |
+| `MEASUREMENTERROR` |  | 测量误差 |
 | `OPERATIONSUNITID` |  |  |
-| `SAMPLINGTUBEROAD` |  | 清洗部件 / 外部清洁 / 内部清洁 / 采样管路 / 半年 |
-| `TEMPERATUREMODEL` |  | 温度计 / ±2℃ |
-| `THERMOMETERVALUE` |  | 环境温度 / 仪器显示值 / 流量计显示值 / 是否校准 / 季度 |
+| `SAMPLINGTUBEROAD` |  | 采样管路 |
+| `TEMPERATUREMODEL` |  | 温度计 |
+| `THERMOMETERVALUE` |  | 流量计显示值 |
 | `WORKINGORDERCODE` |  |  |
-| `FLOWISCALIBRATION` |  | 流量 / 仪器显示值 / 流量计显示值 / 是否校准 |
+| `FLOWISCALIBRATION` |  | 是否校准 |
 | `FLOWEXPIRATIONDATE` |  | 流量计 / ±5% |
 | `MAINTENANCERESULTS` |  | 维修结果 |
-| `PROBLEMDESCRIPTION` |  | 维修记录 / 问题描述 |
-| `FLOWINSTRUMENTVALUE` |  | 流量 / 仪器显示值 / 流量计显示值 / 是否校准 |
+| `PROBLEMDESCRIPTION` |  | 问题描述 |
+| `FLOWINSTRUMENTVALUE` |  | 仪器显示值 |
 | `FLOWOUTLOOKISNORMAL` |  | 流量计 / ±5% |
-| `INSTRUMENTPARAMETERS` |  | 仪器参数 / 是否正常 |
-| `WETNESSISCALIBRATION` |  | 环境湿度 / 仪器显示值 / 流量计显示值 / 是否校准 |
-| `PRESSUREISCALIBRATION` |  | 环境压力 / 仪器显示值 / 流量计显示值 / 是否校准 |
+| `INSTRUMENTPARAMETERS` |  | 是否正常 |
+| `WETNESSISCALIBRATION` |  | 是否校准 |
+| `PRESSUREISCALIBRATION` |  | 是否校准 |
 | `WETNESSEXPIRATIONDATE` |  | 湿度计 / ±5% |
 | `PRESSUREEXPIRATIONDATE` |  | 压力计 / ±1kPa |
-| `WETNESSINSTRUMENTVALUE` |  | 环境湿度 / 仪器显示值 / 流量计显示值 / 是否校准 |
+| `WETNESSINSTRUMENTVALUE` |  | 仪器显示值 |
 | `WETNESSOUTLOOKISNORMAL` |  | 湿度计 / ±5% |
-| `PRESSUREINSTRUMENTVALUE` |  | 环境压力 / 仪器显示值 / 流量计显示值 / 是否校准 |
+| `PRESSUREINSTRUMENTVALUE` |  | 仪器显示值 |
 | `PRESSUREOUTLOOKISNORMAL` |  | 压力计 / ±1kPa |
-| `TEMPERATUREISCALIBRATION` |  | 环境温度 / 仪器显示值 / 流量计显示值 / 是否校准 / 季度 |
-| `CALIBRATIONMEMBRANEISPASS` |  | 校准膜 / 是否合格 |
+| `TEMPERATUREISCALIBRATION` |  | 是否校准 |
+| `CALIBRATIONMEMBRANEISPASS` |  | 是否合格 |
 | `TEMPERATUREEXPIRATIONDATE` |  | 温度计 / ±2℃ |
-| `SAMPLINGHEADANDCUTTINGHEAD` |  | 压头和垫块 / 采样头及切割头 / 是否漏气 |
-| `TEMPERATUREINSTRUMENTVALUE` |  | 环境温度 / 仪器显示值 / 流量计显示值 / 是否校准 / 季度 |
+| `SAMPLINGHEADANDCUTTINGHEAD` |  | 采样头及切割头 |
+| `TEMPERATUREINSTRUMENTVALUE` |  | 仪器显示值 |
 | `TEMPERATUREOUTLOOKISNORMAL` |  | 温度计 / ±2℃ |
 
 **平台校验器：**`DEVICECODE`=required；`DEVICEMODEL`=required
@@ -1222,16 +1223,16 @@
 
 | 列 | 含义（实体注释） | 视图标签 |
 | --- | --- | --- |
-| `JU` | 截距a |  |
-| `XL` | 斜率b |  |
-| `PPB` | 使用量程 |  |
-| `PPM` | 标气瓶浓度 |  |
-| `XGXS` | 相关系数r |  |
-| `XZJG` | 校准结果 //（合格/不合格） |  |
+| `JU` | 截距a | 截距a |
+| `XL` | 斜率b | 斜率b |
+| `PPB` | 使用量程 | 使用量程（PPB） |
+| `PPM` | 标气瓶浓度 | 标气瓶浓度（PPM） |
+| `XGXS` | 相关系数r | 相关系数r |
+| `XZJG` | 校准结果 //（合格/不合格） | 校准结果（合格/不合格） |
 | `AREAID` | 省市区 |  |
-| `LDCODE` | 零气源编号 |  |
-| `JZQCODE` | 校准器编号 |  |
-| `LDMODEL` | 零气源型号 |  |
+| `LDCODE` | 零气源编号 | 零气源编号 |
+| `JZQCODE` | 校准器编号 | 校准器编号 |
+| `LDMODEL` | 零气源型号 | 零气源型号 |
 | `MCLBZ10` | 满程量10标准值 |  |
 | `MCLBZ20` | 满程量20标准值 |  |
 | `MCLBZ40` | 满程量40标准值 |  |
@@ -1242,9 +1243,9 @@
 | `MCLXY40` | 满程量40响应值 |  |
 | `MCLXY60` | 满程量60响应值 |  |
 | `MCLXY80` | 满程量80响应值 |  |
-| `PPMCODE` | 标气瓶编号及有效期 |  |
-| `REMARKS` | 备注 |  |
-| `JZQMODEL` | 校准器型号 |  |
+| `PPMCODE` | 标气瓶编号及有效期 | 标气瓶编号 |
+| `REMARKS` | 备注 | 备注 |
+| `JZQMODEL` | 校准器型号 | 校准器型号 |
 | `MCLBY101` | 满程量10备用记录1 |  |
 | `MCLBY102` | 满程量10备用记录2 |  |
 | `MCLBY201` | 满程量20备用记录1 |  |
@@ -1258,34 +1259,34 @@
 | `CHECKDATE` | 检查时间 |  |
 | `STATIONID` | 站点ID |  |
 | `CREATEDATE` | 创建日期 |  |
-| `DEVICECODE` | 仪器编号 |  |
+| `DEVICECODE` | 仪器编号 | 仪器编号 |
 | `LINGDIANBZ` | 零点标准值 |  |
 | `LINGDIANXY` | 零点响应值 |  |
 | `REVIEWDATE` | 复核时间 |  |
 | `AUDITORDATE` | 审核时间 |  |
-| `DEVICEMODEL` | 监测仪器名称 |  |
+| `DEVICEMODEL` | 监测仪器名称 | 监测仪器名称 |
 | `LINGDIANBY1` | 零点备用记录1 |  |
 | `LINGDIANBY2` | 零点备用记录2 |  |
-| `PPMCODEDATE` | 标气瓶有效期 |  |
+| `PPMCODEDATE` | 标气瓶有效期 | 标气瓶有效期 |
 | `PROCESSTYPE` | 处理方式/类型 |  |
 | `MCLEDTDATE10` | 满程量10结束时间 |  |
 | `MCLEDTDATE20` | 满程量20结束时间 |  |
 | `MCLEDTDATE40` | 满程量40结束时间 |  |
 | `MCLEDTDATE60` | 满程量60结束时间 |  |
 | `MCLEDTDATE80` | 满程量80结束时间 |  |
-| `MCLSDTDATE10` | 满程量10开始时间 |  |
-| `MCLSDTDATE20` | 满程量20开始时间 |  |
-| `MCLSDTDATE40` | 满程量40开始时间 |  |
-| `MCLSDTDATE60` | 满程量60开始时间 |  |
-| `MCLSDTDATE80` | 满程量80开始时间 |  |
+| `MCLSDTDATE10` | 满程量10开始时间 | 满量程的10％ |
+| `MCLSDTDATE20` | 满程量20开始时间 | 满量程的20％ |
+| `MCLSDTDATE40` | 满程量40开始时间 | 满量程的40％ |
+| `MCLSDTDATE60` | 满程量60开始时间 | 满量程的60％ |
+| `MCLSDTDATE80` | 满程量80开始时间 | 满量程的80％ |
 | `PREPARERDATE` | 填报时间 |  |
 | `REVIEWUSERID` | 复核人 |  |
 | `AUDITORUSERID` | 审核人 |  |
 | `POLLUTANTTYPE` | 污染物类型 |  |
 | `PREPARERUSERID` | 填表人 |  |
-| `CALIBRATIONDATE` | 校准日期 |  |
+| `CALIBRATIONDATE` | 校准日期 | 校准日期 |
 | `LINGDIANEDTDATE` | 零点结束始时间 |  |
-| `LINGDIANSDTDATE` | 零点开始时间 |  |
+| `LINGDIANSDTDATE` | 零点开始时间 | 零点 |
 | `OPERATIONSUNITID` | 运维单位ID |  |
 | `WORKINGORDERCODE` | 工单编号 |  |
 | `RFQGASEOUSCHECKID` |  |  |
@@ -1511,25 +1512,25 @@
 
 | 列 | 含义（实体注释） | 视图标签 |
 | --- | --- | --- |
-| `PPB` | 使用量程（PPB） |  |
+| `PPB` | 使用量程（PPB） | 使用量程（PPB） |
 | `PPM` | 标气瓶浓度 |  |
-| `BZPC` | 标准偏差 |  |
-| `SHJG` | 审核结果 |  |
-| `SSPJS` | 算术平均数 |  |
-| `YQSZ1` | 仪器示值1 |  |
+| `BZPC` | 标准偏差 | 标准偏差 |
+| `SHJG` | 审核结果 | 审核结果 |
+| `SSPJS` | 算术平均数 | 算数平均数 |
+| `YQSZ1` | 仪器示值1 | 仪器示值 |
 | `YQSZ2` | 仪器示值2 |  |
 | `YQSZ3` | 仪器示值3 |  |
 | `YQSZ4` | 仪器示值4 |  |
 | `YQSZ5` | 仪器示值5 |  |
 | `YQSZ6` | 仪器示值6 |  |
 | `AREAID` | 省市区 |  |
-| `LDCODE` | 零气源编号 |  |
-| `XDBZPC` | 相对标准偏差 |  |
-| `JZQCODE` | 校准器编号 |  |
-| `LDMODEL` | 零气源型号 |  |
-| `MCLBZ20` | 满程量20标准值 |  |
+| `LDCODE` | 零气源编号 | 零气源编号 |
+| `XDBZPC` | 相对标准偏差 | 相对标准偏差 |
+| `JZQCODE` | 校准器编号 | 校准器编号 |
+| `LDMODEL` | 零气源型号 | 零气源型号 |
+| `MCLBZ20` | 满程量20标准值 | 标准值 (满量程20%) |
 | `PPMCODE` | 标气瓶来源及编号 |  |
-| `REMARKS` | 备注 |  |
+| `REMARKS` | 备注 | 备注 |
 | `YQSZ1BZ` | 第一次仪器示值标准值 |  |
 | `YQSZ1XY` | 第一次仪器示值响应值 |  |
 | `YQSZ2BZ` | 第二次仪器示值标准值 |  |
@@ -1542,7 +1543,7 @@
 | `YQSZ5XY` | 第五次仪器示值响应值 |  |
 | `YQSZ6BZ` | 第六次仪器示值标准值 |  |
 | `YQSZ6XY` | 第六次仪器示值响应值 |  |
-| `JZQMODEL` | 校准器型号 |  |
+| `JZQMODEL` | 校准器型号 | 校准器型号 |
 | `YQSZ1BY1` | 第一次仪器示值备用记录1 |  |
 | `YQSZ1BY2` | 第一次仪器示值备用记录2 |  |
 | `YQSZ2BY1` | 第二次仪器示值备用记录1 |  |
@@ -1555,33 +1556,33 @@
 | `YQSZ5BY2` | 第五次仪器示值备用记录2 |  |
 | `YQSZ6BY1` | 第六次仪器示值备用记录1 |  |
 | `YQSZ6BY2` | 第六次仪器示值备用记录2 |  |
-| `AUDITDATE` | 审核日期 |  |
+| `AUDITDATE` | 审核日期 | 审核日期 |
 | `STATIONID` | 站点ID |  |
 | `CREATEDATE` | 创建日期 |  |
 | `DEVICECODE` | 仪器名称及编号 |  |
 | `REVIEWDATE` | 复核时间 |  |
 | `AUDITORDATE` | 审核时间 |  |
-| `DEVICEMODEL` | 仪器型号 |  |
-| `PPMCODEDATE` | 标气瓶有效期 |  |
+| `DEVICEMODEL` | 仪器型号 | 监测仪器名称 |
+| `PPMCODEDATE` | 标气瓶有效期 | 标气瓶有效期 |
 | `PROCESSTYPE` | 处理方式/类型 |  |
 | `PREPARERDATE` | 填报时间 |  |
 | `REVIEWUSERID` | 复核人 |  |
 | `YQSZ1EDTDATE` | 第一次仪器示值结束时间 |  |
-| `YQSZ1SDTDATE` | 第一次仪器示值开始时间 |  |
+| `YQSZ1SDTDATE` | 第一次仪器示值开始时间 | 第一次仪器示值 |
 | `YQSZ2EDTDATE` | 第二次仪器示值结束时间 |  |
-| `YQSZ2SDTDATE` | 第二次仪器示值开始时间 |  |
+| `YQSZ2SDTDATE` | 第二次仪器示值开始时间 | 第二次仪器示值 |
 | `YQSZ3EDTDATE` | 第三次仪器示值结束时间 |  |
-| `YQSZ3SDTDATE` | 第三次仪器示值开始时间 |  |
+| `YQSZ3SDTDATE` | 第三次仪器示值开始时间 | 第三次仪器示值 |
 | `YQSZ4EDTDATE` | 第四次仪器示值结束时间 |  |
-| `YQSZ4SDTDATE` | 第四次仪器示值开始时间 |  |
+| `YQSZ4SDTDATE` | 第四次仪器示值开始时间 | 第四次仪器示值 |
 | `YQSZ5EDTDATE` | 第五次仪器示值结束时间 |  |
-| `YQSZ5SDTDATE` | 第五次仪器示值开始时间 |  |
+| `YQSZ5SDTDATE` | 第五次仪器示值开始时间 | 第五次仪器示值 |
 | `YQSZ6EDTDATE` | 第六次仪器示值结束时间 |  |
-| `YQSZ6SDTDATE` | 第六次仪器示值开始时间 |  |
+| `YQSZ6SDTDATE` | 第六次仪器示值开始时间 | 第六次仪器示值 |
 | `AUDITORUSERID` | 审核人 |  |
 | `POLLUTANTTYPE` | 污染物类型 |  |
 | `PREPARERUSERID` | 填表人 |  |
-| `CALIBRATIONDATE` | 校准日期 |  |
+| `CALIBRATIONDATE` | 校准日期 | 校准日期 |
 | `OPERATIONSUNITID` | 运维单位ID |  |
 | `WORKINGORDERCODE` | 工单编号 |  |
 | `RFQGASEOUSPRECISIONID` |  |  |
@@ -1591,25 +1592,25 @@
 
 | 列 | 含义（实体注释） | 视图标签 |
 | --- | --- | --- |
-| `PPB` | 使用量程（PPB） |  |
+| `PPB` | 使用量程（PPB） | 使用量程（PPB） |
 | `PPM` | 标气瓶浓度 |  |
-| `BZPC` | 标准偏差 |  |
-| `SHJG` | 审核结果 |  |
-| `SSPJS` | 算术平均数 |  |
-| `YQSZ1` | 仪器示值1 |  |
+| `BZPC` | 标准偏差 | 标准偏差 |
+| `SHJG` | 审核结果 | 审核结果 |
+| `SSPJS` | 算术平均数 | 算数平均数 |
+| `YQSZ1` | 仪器示值1 | 仪器示值 |
 | `YQSZ2` | 仪器示值2 |  |
 | `YQSZ3` | 仪器示值3 |  |
 | `YQSZ4` | 仪器示值4 |  |
 | `YQSZ5` | 仪器示值5 |  |
 | `YQSZ6` | 仪器示值6 |  |
 | `AREAID` | 省市区 |  |
-| `LDCODE` | 零气源编号 |  |
-| `XDBZPC` | 相对标准偏差 |  |
-| `JZQCODE` | 校准器编号 |  |
-| `LDMODEL` | 零气源型号 |  |
-| `MCLBZ20` | 满程量20标准值 |  |
+| `LDCODE` | 零气源编号 | 零气源编号 |
+| `XDBZPC` | 相对标准偏差 | 相对标准偏差 |
+| `JZQCODE` | 校准器编号 | 校准器编号 |
+| `LDMODEL` | 零气源型号 | 零气源型号 |
+| `MCLBZ20` | 满程量20标准值 | 标准值 (满量程20%) |
 | `PPMCODE` | 标气瓶来源及编号 |  |
-| `REMARKS` | 备注 |  |
+| `REMARKS` | 备注 | 备注 |
 | `YQSZ1BZ` | 第一次仪器示值标准值 |  |
 | `YQSZ1XY` | 第一次仪器示值响应值 |  |
 | `YQSZ2BZ` | 第二次仪器示值标准值 |  |
@@ -1622,7 +1623,7 @@
 | `YQSZ5XY` | 第五次仪器示值响应值 |  |
 | `YQSZ6BZ` | 第六次仪器示值标准值 |  |
 | `YQSZ6XY` | 第六次仪器示值响应值 |  |
-| `JZQMODEL` | 校准器型号 |  |
+| `JZQMODEL` | 校准器型号 | 校准器型号 |
 | `YQSZ1BY1` | 第一次仪器示值备用记录1 |  |
 | `YQSZ1BY2` | 第一次仪器示值备用记录2 |  |
 | `YQSZ2BY1` | 第二次仪器示值备用记录1 |  |
@@ -1635,33 +1636,33 @@
 | `YQSZ5BY2` | 第五次仪器示值备用记录2 |  |
 | `YQSZ6BY1` | 第六次仪器示值备用记录1 |  |
 | `YQSZ6BY2` | 第六次仪器示值备用记录2 |  |
-| `AUDITDATE` | 审核日期 |  |
+| `AUDITDATE` | 审核日期 | 审核日期 |
 | `STATIONID` | 站点ID |  |
 | `CREATEDATE` | 创建日期 |  |
 | `DEVICECODE` | 仪器名称及编号 |  |
 | `REVIEWDATE` | 复核时间 |  |
 | `AUDITORDATE` | 审核时间 |  |
-| `DEVICEMODEL` | 仪器型号 |  |
-| `PPMCODEDATE` | 标气瓶有效期 |  |
+| `DEVICEMODEL` | 仪器型号 | 监测仪器名称 |
+| `PPMCODEDATE` | 标气瓶有效期 | 标气瓶有效期 |
 | `PROCESSTYPE` | 处理方式/类型 |  |
 | `PREPARERDATE` | 填报时间 |  |
 | `REVIEWUSERID` | 复核人 |  |
 | `YQSZ1EDTDATE` | 第一次仪器示值结束时间 |  |
-| `YQSZ1SDTDATE` | 第一次仪器示值开始时间 |  |
+| `YQSZ1SDTDATE` | 第一次仪器示值开始时间 | 第一次仪器示值 |
 | `YQSZ2EDTDATE` | 第二次仪器示值结束时间 |  |
-| `YQSZ2SDTDATE` | 第二次仪器示值开始时间 |  |
+| `YQSZ2SDTDATE` | 第二次仪器示值开始时间 | 第二次仪器示值 |
 | `YQSZ3EDTDATE` | 第三次仪器示值结束时间 |  |
-| `YQSZ3SDTDATE` | 第三次仪器示值开始时间 |  |
+| `YQSZ3SDTDATE` | 第三次仪器示值开始时间 | 第三次仪器示值 |
 | `YQSZ4EDTDATE` | 第四次仪器示值结束时间 |  |
-| `YQSZ4SDTDATE` | 第四次仪器示值开始时间 |  |
+| `YQSZ4SDTDATE` | 第四次仪器示值开始时间 | 第四次仪器示值 |
 | `YQSZ5EDTDATE` | 第五次仪器示值结束时间 |  |
-| `YQSZ5SDTDATE` | 第五次仪器示值开始时间 |  |
+| `YQSZ5SDTDATE` | 第五次仪器示值开始时间 | 第五次仪器示值 |
 | `YQSZ6EDTDATE` | 第六次仪器示值结束时间 |  |
-| `YQSZ6SDTDATE` | 第六次仪器示值开始时间 |  |
+| `YQSZ6SDTDATE` | 第六次仪器示值开始时间 | 第六次仪器示值 |
 | `AUDITORUSERID` | 审核人 |  |
 | `POLLUTANTTYPE` | 污染物类型 |  |
 | `PREPARERUSERID` | 填表人 |  |
-| `CALIBRATIONDATE` | 校准日期 |  |
+| `CALIBRATIONDATE` | 校准日期 | 校准日期 |
 | `OPERATIONSUNITID` | 运维单位ID |  |
 | `WORKINGORDERCODE` | 工单编号 |  |
 | `RFQGASEOUSPRECISIONID` |  |  |
@@ -1671,25 +1672,25 @@
 
 | 列 | 含义（实体注释） | 视图标签 |
 | --- | --- | --- |
-| `PPB` | 使用量程（PPB） |  |
+| `PPB` | 使用量程（PPB） | 使用量程（PPB） |
 | `PPM` | 标气瓶浓度 |  |
-| `BZPC` | 标准偏差 |  |
-| `SHJG` | 审核结果 |  |
-| `SSPJS` | 算术平均数 |  |
-| `YQSZ1` | 仪器示值1 |  |
+| `BZPC` | 标准偏差 | 标准偏差 |
+| `SHJG` | 审核结果 | 审核结果 |
+| `SSPJS` | 算术平均数 | 算数平均数 |
+| `YQSZ1` | 仪器示值1 | 仪器示值 |
 | `YQSZ2` | 仪器示值2 |  |
 | `YQSZ3` | 仪器示值3 |  |
 | `YQSZ4` | 仪器示值4 |  |
 | `YQSZ5` | 仪器示值5 |  |
 | `YQSZ6` | 仪器示值6 |  |
 | `AREAID` | 省市区 |  |
-| `LDCODE` | 零气源编号 |  |
-| `XDBZPC` | 相对标准偏差 |  |
-| `JZQCODE` | 校准器编号 |  |
-| `LDMODEL` | 零气源型号 |  |
-| `MCLBZ20` | 满程量20标准值 |  |
+| `LDCODE` | 零气源编号 | 零气源编号 |
+| `XDBZPC` | 相对标准偏差 | 相对标准偏差 |
+| `JZQCODE` | 校准器编号 | 校准器编号 |
+| `LDMODEL` | 零气源型号 | 零气源型号 |
+| `MCLBZ20` | 满程量20标准值 | 标准值 (满量程20%) |
 | `PPMCODE` | 标气瓶来源及编号 |  |
-| `REMARKS` | 备注 |  |
+| `REMARKS` | 备注 | 备注 |
 | `YQSZ1BZ` | 第一次仪器示值标准值 |  |
 | `YQSZ1XY` | 第一次仪器示值响应值 |  |
 | `YQSZ2BZ` | 第二次仪器示值标准值 |  |
@@ -1702,7 +1703,7 @@
 | `YQSZ5XY` | 第五次仪器示值响应值 |  |
 | `YQSZ6BZ` | 第六次仪器示值标准值 |  |
 | `YQSZ6XY` | 第六次仪器示值响应值 |  |
-| `JZQMODEL` | 校准器型号 |  |
+| `JZQMODEL` | 校准器型号 | 校准器型号 |
 | `YQSZ1BY1` | 第一次仪器示值备用记录1 |  |
 | `YQSZ1BY2` | 第一次仪器示值备用记录2 |  |
 | `YQSZ2BY1` | 第二次仪器示值备用记录1 |  |
@@ -1715,33 +1716,33 @@
 | `YQSZ5BY2` | 第五次仪器示值备用记录2 |  |
 | `YQSZ6BY1` | 第六次仪器示值备用记录1 |  |
 | `YQSZ6BY2` | 第六次仪器示值备用记录2 |  |
-| `AUDITDATE` | 审核日期 |  |
+| `AUDITDATE` | 审核日期 | 审核日期 |
 | `STATIONID` | 站点ID |  |
 | `CREATEDATE` | 创建日期 |  |
 | `DEVICECODE` | 仪器名称及编号 |  |
 | `REVIEWDATE` | 复核时间 |  |
 | `AUDITORDATE` | 审核时间 |  |
-| `DEVICEMODEL` | 仪器型号 |  |
-| `PPMCODEDATE` | 标气瓶有效期 |  |
+| `DEVICEMODEL` | 仪器型号 | 监测仪器名称 |
+| `PPMCODEDATE` | 标气瓶有效期 | 标气瓶有效期 |
 | `PROCESSTYPE` | 处理方式/类型 |  |
 | `PREPARERDATE` | 填报时间 |  |
 | `REVIEWUSERID` | 复核人 |  |
 | `YQSZ1EDTDATE` | 第一次仪器示值结束时间 |  |
-| `YQSZ1SDTDATE` | 第一次仪器示值开始时间 |  |
+| `YQSZ1SDTDATE` | 第一次仪器示值开始时间 | 第一次仪器示值 |
 | `YQSZ2EDTDATE` | 第二次仪器示值结束时间 |  |
-| `YQSZ2SDTDATE` | 第二次仪器示值开始时间 |  |
+| `YQSZ2SDTDATE` | 第二次仪器示值开始时间 | 第二次仪器示值 |
 | `YQSZ3EDTDATE` | 第三次仪器示值结束时间 |  |
-| `YQSZ3SDTDATE` | 第三次仪器示值开始时间 |  |
+| `YQSZ3SDTDATE` | 第三次仪器示值开始时间 | 第三次仪器示值 |
 | `YQSZ4EDTDATE` | 第四次仪器示值结束时间 |  |
-| `YQSZ4SDTDATE` | 第四次仪器示值开始时间 |  |
+| `YQSZ4SDTDATE` | 第四次仪器示值开始时间 | 第四次仪器示值 |
 | `YQSZ5EDTDATE` | 第五次仪器示值结束时间 |  |
-| `YQSZ5SDTDATE` | 第五次仪器示值开始时间 |  |
+| `YQSZ5SDTDATE` | 第五次仪器示值开始时间 | 第五次仪器示值 |
 | `YQSZ6EDTDATE` | 第六次仪器示值结束时间 |  |
-| `YQSZ6SDTDATE` | 第六次仪器示值开始时间 |  |
+| `YQSZ6SDTDATE` | 第六次仪器示值开始时间 | 第六次仪器示值 |
 | `AUDITORUSERID` | 审核人 |  |
 | `POLLUTANTTYPE` | 污染物类型 |  |
 | `PREPARERUSERID` | 填表人 |  |
-| `CALIBRATIONDATE` | 校准日期 |  |
+| `CALIBRATIONDATE` | 校准日期 | 校准日期 |
 | `OPERATIONSUNITID` | 运维单位ID |  |
 | `WORKINGORDERCODE` | 工单编号 |  |
 | `RFQGASEOUSPRECISIONID` |  |  |
@@ -1751,25 +1752,25 @@
 
 | 列 | 含义（实体注释） | 视图标签 |
 | --- | --- | --- |
-| `PPB` | 使用量程（PPB） |  |
+| `PPB` | 使用量程（PPB） | 使用量程（PPB） |
 | `PPM` | 标气瓶浓度 |  |
-| `BZPC` | 标准偏差 |  |
-| `SHJG` | 审核结果 |  |
-| `SSPJS` | 算术平均数 |  |
-| `YQSZ1` | 仪器示值1 |  |
+| `BZPC` | 标准偏差 | 标准偏差 |
+| `SHJG` | 审核结果 | 审核结果 |
+| `SSPJS` | 算术平均数 | 算数平均数 |
+| `YQSZ1` | 仪器示值1 | 仪器示值 |
 | `YQSZ2` | 仪器示值2 |  |
 | `YQSZ3` | 仪器示值3 |  |
 | `YQSZ4` | 仪器示值4 |  |
 | `YQSZ5` | 仪器示值5 |  |
 | `YQSZ6` | 仪器示值6 |  |
 | `AREAID` | 省市区 |  |
-| `LDCODE` | 零气源编号 |  |
-| `XDBZPC` | 相对标准偏差 |  |
-| `JZQCODE` | 校准器编号 |  |
-| `LDMODEL` | 零气源型号 |  |
-| `MCLBZ20` | 满程量20标准值 |  |
+| `LDCODE` | 零气源编号 | 零气源编号 |
+| `XDBZPC` | 相对标准偏差 | 相对标准偏差 |
+| `JZQCODE` | 校准器编号 | 校准器编号 |
+| `LDMODEL` | 零气源型号 | 零气源型号 |
+| `MCLBZ20` | 满程量20标准值 | 标准值 (满量程20%) |
 | `PPMCODE` | 标气瓶来源及编号 |  |
-| `REMARKS` | 备注 |  |
+| `REMARKS` | 备注 | 备注 |
 | `YQSZ1BZ` | 第一次仪器示值标准值 |  |
 | `YQSZ1XY` | 第一次仪器示值响应值 |  |
 | `YQSZ2BZ` | 第二次仪器示值标准值 |  |
@@ -1782,7 +1783,7 @@
 | `YQSZ5XY` | 第五次仪器示值响应值 |  |
 | `YQSZ6BZ` | 第六次仪器示值标准值 |  |
 | `YQSZ6XY` | 第六次仪器示值响应值 |  |
-| `JZQMODEL` | 校准器型号 |  |
+| `JZQMODEL` | 校准器型号 | 校准器型号 |
 | `YQSZ1BY1` | 第一次仪器示值备用记录1 |  |
 | `YQSZ1BY2` | 第一次仪器示值备用记录2 |  |
 | `YQSZ2BY1` | 第二次仪器示值备用记录1 |  |
@@ -1795,33 +1796,33 @@
 | `YQSZ5BY2` | 第五次仪器示值备用记录2 |  |
 | `YQSZ6BY1` | 第六次仪器示值备用记录1 |  |
 | `YQSZ6BY2` | 第六次仪器示值备用记录2 |  |
-| `AUDITDATE` | 审核日期 |  |
+| `AUDITDATE` | 审核日期 | 审核日期 |
 | `STATIONID` | 站点ID |  |
 | `CREATEDATE` | 创建日期 |  |
 | `DEVICECODE` | 仪器名称及编号 |  |
 | `REVIEWDATE` | 复核时间 |  |
 | `AUDITORDATE` | 审核时间 |  |
-| `DEVICEMODEL` | 仪器型号 |  |
-| `PPMCODEDATE` | 标气瓶有效期 |  |
+| `DEVICEMODEL` | 仪器型号 | 监测仪器名称 |
+| `PPMCODEDATE` | 标气瓶有效期 | 标气瓶有效期 |
 | `PROCESSTYPE` | 处理方式/类型 |  |
 | `PREPARERDATE` | 填报时间 |  |
 | `REVIEWUSERID` | 复核人 |  |
 | `YQSZ1EDTDATE` | 第一次仪器示值结束时间 |  |
-| `YQSZ1SDTDATE` | 第一次仪器示值开始时间 |  |
+| `YQSZ1SDTDATE` | 第一次仪器示值开始时间 | 第一次仪器示值 |
 | `YQSZ2EDTDATE` | 第二次仪器示值结束时间 |  |
-| `YQSZ2SDTDATE` | 第二次仪器示值开始时间 |  |
+| `YQSZ2SDTDATE` | 第二次仪器示值开始时间 | 第二次仪器示值 |
 | `YQSZ3EDTDATE` | 第三次仪器示值结束时间 |  |
-| `YQSZ3SDTDATE` | 第三次仪器示值开始时间 |  |
+| `YQSZ3SDTDATE` | 第三次仪器示值开始时间 | 第三次仪器示值 |
 | `YQSZ4EDTDATE` | 第四次仪器示值结束时间 |  |
-| `YQSZ4SDTDATE` | 第四次仪器示值开始时间 |  |
+| `YQSZ4SDTDATE` | 第四次仪器示值开始时间 | 第四次仪器示值 |
 | `YQSZ5EDTDATE` | 第五次仪器示值结束时间 |  |
-| `YQSZ5SDTDATE` | 第五次仪器示值开始时间 |  |
+| `YQSZ5SDTDATE` | 第五次仪器示值开始时间 | 第五次仪器示值 |
 | `YQSZ6EDTDATE` | 第六次仪器示值结束时间 |  |
-| `YQSZ6SDTDATE` | 第六次仪器示值开始时间 |  |
+| `YQSZ6SDTDATE` | 第六次仪器示值开始时间 | 第六次仪器示值 |
 | `AUDITORUSERID` | 审核人 |  |
 | `POLLUTANTTYPE` | 污染物类型 |  |
 | `PREPARERUSERID` | 填表人 |  |
-| `CALIBRATIONDATE` | 校准日期 |  |
+| `CALIBRATIONDATE` | 校准日期 | 校准日期 |
 | `OPERATIONSUNITID` | 运维单位ID |  |
 | `WORKINGORDERCODE` | 工单编号 |  |
 | `RFQGASEOUSPRECISIONID` |  |  |
@@ -1833,13 +1834,13 @@
 | 列 | 含义（实体注释） | 视图标签 |
 | --- | --- | --- |
 | `ID` |  |  |
-| `P_AS` |  | 出厂编号 / 斜率 |
-| `P_BS` |  | 上次校准日期 / 截距 / 测量显示值 |
-| `P_PA` |  | 下次校准日期 / 截距 / 真实值(Pa) |
-| `P_RS` |  | 下次校准日期 / 截距 / 真实值(Pa) |
-| `T_TA` |  | 上次校准日期 / 下次校准日期 / 真实值(Ta) |
-| `D_AC1` |  | 流量检查日期 / 上一次 / 零气 |
-| `D_AC2` |  | 下一次 / 标准气 |
+| `P_AS` |  | 斜率 |
+| `P_BS` |  | 截距 |
+| `P_PA` |  | 真实值(Pa) |
+| `P_RS` |  | 截距 |
+| `T_TA` |  | 真实值(Ta) |
+| `D_AC1` |  | 零气 |
+| `D_AC2` |  | 标准气 |
 | `D_BC1` |  | 流量检查日期 / 上一次 / 零气 |
 | `D_BC2` |  | 下一次 / 标准气 |
 | `D_RC1` |  | 流量检查日期 / 上一次 / 零气 |
@@ -1852,21 +1853,21 @@
 | `F_RS2` |  | 标准气 |
 | `AREAID` |  |  |
 | `REMARK` |  | 备注 |
-| `EDTTIME` |  | 操作日期 / 开始时间 / 结束时间 |
+| `EDTTIME` |  | 结束时间 |
 | `RF_D_20` |  | 20% |
 | `RF_D_35` |  | 35% |
 | `RF_D_50` |  | 50% |
 | `RF_D_60` |  | 60% |
 | `RF_D_80` |  | 标准气 / 80% |
 | `RF_D_85` |  | 零气 / 85% |
-| `SDTTIME` |  | 操作日期 / 开始时间 / 结束时间 |
+| `SDTTIME` |  | 开始时间 |
 | `DF_QM_20` |  | 20% |
 | `DF_QM_35` |  | 35% |
 | `DF_QM_50` |  | 50% |
 | `DF_QM_60` |  | 60% |
 | `DF_QM_80` |  | 标准气 / 80% |
 | `DF_QM_85` |  | 零气 / 85% |
-| `HUMIDITY` |  | 校准人员 / 室内温度 / 室内湿度 |
+| `HUMIDITY` |  | 室内湿度 |
 | `RF_QA_20` |  | 20% |
 | `RF_QA_35` |  | 35% |
 | `RF_QA_50` |  | 50% |
@@ -1881,17 +1882,17 @@
 | `RF_QS_85` |  | 零气 / 85% |
 | `CHECKDATE` |  |  |
 | `STATIONID` |  |  |
-| `CREATEDATE` |  | 操作日期 / 开始时间 / 结束时间 |
+| `CREATEDATE` |  | 操作日期 |
 | `REVIEWDATE` |  |  |
 | `AUDITORDATE` |  |  |
 | `PROCESSTYPE` |  |  |
-| `TEMPERATURE` |  | 校准人员 / 室内温度 / 室内湿度 |
+| `TEMPERATURE` |  | 室内温度 |
 | `DF_VALUVE_20` |  | 20% |
 | `DF_VALUVE_35` |  | 35% |
 | `DF_VALUVE_50` |  | 50% |
 | `DF_VALUVE_60` |  | 60% |
-| `DF_VALUVE_80` |  | 标准气 / 80% |
-| `DF_VALUVE_85` |  | 零气 / 85% |
+| `DF_VALUVE_80` |  | 标准气 |
+| `DF_VALUVE_85` |  | 零气 |
 | `PREPARERDATE` |  |  |
 | `REVIEWUSERID` |  |  |
 | `RF_VALUVE_20` |  | 20% |
@@ -1901,36 +1902,36 @@
 | `RF_VALUVE_80` |  | 标准气 / 80% |
 | `RF_VALUVE_85` |  | 零气 / 85% |
 | `AUDITORUSERID` |  |  |
-| `D_DEVICEMODEL` |  | 仪器型号 / 流量校准方程(Y_真实值，X_显示值) |
-| `D_FACTORYCODE` |  | 出厂编号 / 斜率(Ac) / 截距(Bc) / 相关系数(Rc) |
+| `D_DEVICEMODEL` |  | 仪器型号 |
+| `D_FACTORYCODE` |  | 出厂编号 |
 | `POLLUTANTTYPE` |  |  |
-| `P_DEVICEMODEL` |  | 设备型号 / 校准方程(Y_真实值，X_显示值) |
-| `P_FACTORYCODE` |  | 出厂编号 / 斜率 |
-| `T_DEVICEMODEL` |  | 设备型号 / 出厂编号 |
-| `T_FACTORYCODE` |  | 设备型号 / 出厂编号 |
+| `P_DEVICEMODEL` |  | 设备型号 |
+| `P_FACTORYCODE` |  | 出厂编号 |
+| `T_DEVICEMODEL` |  | 设备型号 |
+| `T_FACTORYCODE` |  | 出厂编号 |
 | `F_DEVICEMODEL1` |  | 零气 |
 | `F_DEVICEMODEL2` |  | 标准气 |
 | `F_FACTORYCODE1` |  | 零气 |
 | `F_FACTORYCODE2` |  | 标准气 |
 | `PREPARERUSERID` |  |  |
-| `CALIBRATEUSERID` |  |  |
+| `CALIBRATEUSERID` |  | 校准人员 |
 | `OPERATIONSUNITID` |  |  |
 | `P_MEASURINGRANGE` |  |  |
-| `P_MEASURINGVALUE` |  | 上次校准日期 / 截距 / 测量显示值 |
-| `T_MEASURINGRANGE` |  | 测量范围 / 示值修正量 / 测量显示值 |
-| `T_MEASURINGVALUE` |  | 测量范围 / 示值修正量 / 测量显示值 |
+| `P_MEASURINGVALUE` |  | 测量显示值 |
+| `T_MEASURINGRANGE` |  | 测量范围 |
+| `T_MEASURINGVALUE` |  | 测量显示值 |
 | `WORKINGORDERCODE` |  |  |
-| `CALCULATIONMETHOD` | 加热方式 |  |
+| `CALCULATIONMETHOD` | 加热方式 | 计算方式 |
 | `P_CORRECTIONVALUE` |  |  |
-| `T_CORRECTIONVALUE` |  | 测量范围 / 示值修正量 / 测量显示值 |
-| `D_CALIBRATEDATENEXT` |  | 下一次 / 标准气 |
-| `D_CALIBRATEDATEPREV` |  | 流量检查日期 / 上一次 / 零气 |
+| `T_CORRECTIONVALUE` |  | 示值修正量 |
+| `D_CALIBRATEDATENEXT` |  | 下一次 |
+| `D_CALIBRATEDATEPREV` |  | 上一次 |
 | `F_CALIBRATIONRANGE1` |  | 零气 |
 | `F_CALIBRATIONRANGE2` |  | 标准气 |
-| `P_CALIBRATEDATENEXT` |  | 下次校准日期 / 截距 / 真实值(Pa) |
-| `P_CALIBRATEDATEPREV` |  | 上次校准日期 / 截距 / 测量显示值 |
-| `T_CALIBRATEDATENEXT` |  | 上次校准日期 / 下次校准日期 / 真实值(Ta) |
-| `T_CALIBRATEDATEPREV` |  | 上次校准日期 / 下次校准日期 / 真实值(Ta) |
+| `P_CALIBRATEDATENEXT` |  | 下次校准日期 |
+| `P_CALIBRATEDATEPREV` |  | 上次校准日期 |
+| `T_CALIBRATEDATENEXT` |  | 下次校准日期 |
+| `T_CALIBRATEDATEPREV` |  | 上次校准日期 |
 | `F_CALIBRATEDATENEXT1` |  | 零气 |
 | `F_CALIBRATEDATENEXT2` |  | 标准气 |
 | `F_CALIBRATEDATEPREV1` |  | 零气 |
@@ -2176,10 +2177,10 @@
 | 列 | 含义（实体注释） | 视图标签 |
 | --- | --- | --- |
 | `AREAID` | 省市区 |  |
-| `REMARK` | 备注 |  |
+| `REMARK` | 备注 | 异常情况 |
 | `STATIONID` | 站点ID |  |
 | `CREATEDATE` | 创建日期 |  |
-| `DEIVCECODE` | 仪器编号 | 仪器编号 / 检查日期 |
+| `DEIVCECODE` | 仪器编号 | 仪器编号 |
 | `REVIEWDATE` | 复核时间 |  |
 | `AUDITORDATE` | 审核时间 |  |
 | `DEIVCEMODEL` | 仪器型号(PM10) | 仪器编号 / 检查日期 |
@@ -2188,15 +2189,15 @@
 | `REVIEWUSERID` | 复核人 |  |
 | `AUDITORUSERID` | 审核人 |  |
 | `PREPARERUSERID` | 填表人 |  |
-| `CALIBRATIONDATE` | 校准日期 | 仪器编号 / 检查日期 |
+| `CALIBRATIONDATE` | 校准日期 | 检查日期 |
 | `RFWINSPECTIONID` | 流水号 |  |
 | `OPERATIONSUNITID` | 运维单位ID |  |
 | `WORKINGORDERCODE` | 工单号 |  |
-| `PM10CHECKKO1VALUE` | K0值检查原始值 | K0值检查 / ≤±2% |
+| `PM10CHECKKO1VALUE` | K0值检查原始值 | K0值检查 |
 | `PM10CHECKKO2VALUE` | K0值检查检查值 | K0值检查 / ≤±2% |
 | `PM10CHECKKO3VALUE` | K0值检查误差 | K0值检查 / ≤±2% |
 | `PM10CHECKKO4VALUE` | K0值检查异常时处理记录 | K0值检查 / ≤±2% |
-| `PM10CHECKTEMP1VALUE` | 标准膜检查原始值 | 标准膜检查 / ≤±2% |
+| `PM10CHECKTEMP1VALUE` | 标准膜检查原始值 | 标准膜检查 |
 | `PM10CHECKTEMP2VALUE` | 标准膜检查检查值 | 标准膜检查 / ≤±2% |
 | `PM10CHECKTEMP3VALUE` | 标准膜检查误差 | 标准膜检查 / ≤±2% |
 | `PM10CHECKTEMP4VALUE` | 标准膜检查异常时处理记录 | 标准膜检查 / ≤±2% |
@@ -2210,10 +2211,10 @@
 | 列 | 含义（实体注释） | 视图标签 |
 | --- | --- | --- |
 | `AREAID` | 省市区 |  |
-| `REMARK` | 备注 |  |
+| `REMARK` | 备注 | 异常情况 |
 | `STATIONID` | 站点ID |  |
 | `CREATEDATE` | 创建日期 |  |
-| `DEIVCECODE` | 仪器编号 | 仪器编号 / 检查日期 |
+| `DEIVCECODE` | 仪器编号 | 仪器编号 |
 | `REVIEWDATE` | 复核时间 |  |
 | `AUDITORDATE` | 审核时间 |  |
 | `DEIVCEMODEL` | 仪器型号(PM25) | 仪器编号 / 检查日期 |
@@ -2222,15 +2223,15 @@
 | `REVIEWUSERID` | 复核人 |  |
 | `AUDITORUSERID` | 审核人 |  |
 | `PREPARERUSERID` | 填表人 |  |
-| `CALIBRATIONDATE` | 校准日期 | 仪器编号 / 检查日期 |
+| `CALIBRATIONDATE` | 校准日期 | 检查日期 |
 | `RFWINSPECTIONID` | 流水号 |  |
 | `OPERATIONSUNITID` | 运维单位ID |  |
 | `WORKINGORDERCODE` | 工单号 |  |
-| `PM25CHECKKO1VALUE` | K0值检查原始值 | K0值检查 / ≤±2% |
+| `PM25CHECKKO1VALUE` | K0值检查原始值 | K0值检查 |
 | `PM25CHECKKO2VALUE` | K0值检查检查值 | K0值检查 / ≤±2% |
 | `PM25CHECKKO3VALUE` | K0值检查误差 | K0值检查 / ≤±2% |
 | `PM25CHECKKO4VALUE` | K0值检查异常时处理记录 | K0值检查 / ≤±2% |
-| `PM25CHECKTEMP1VALUE` | 标准膜检查原始值 | 标准膜检查 / ≤±2% |
+| `PM25CHECKTEMP1VALUE` | 标准膜检查原始值 | 标准膜检查 |
 | `PM25CHECKTEMP2VALUE` | 标准膜检查检查值 | 标准膜检查 / ≤±2% |
 | `PM25CHECKTEMP3VALUE` | 标准膜检查误差 | 标准膜检查 / ≤±2% |
 | `PM25CHECKTEMP4VALUE` | 标准膜检查异常时处理记录 | 标准膜检查 / ≤±2% |
@@ -2262,7 +2263,7 @@
 | `PM10CHECKPRES2VALUE` | PM10气压标准值（实际值） | 气压 |
 | `PM10CHECKPRES3VALUE` | PM10气压误差 | 气压 |
 | `PM10CHECKPRES4VALUE` | PM10气压校准情况 | 气压 |
-| `PM10CHECKTEMP1VALUE` | PM10气温仪器显示 | PM10分析仪 / 气温 |
+| `PM10CHECKTEMP1VALUE` | PM10气温仪器显示 | 气温 |
 | `PM10CHECKTEMP2VALUE` | PM10气温标准值（实际值） | PM10分析仪 / 气温 |
 | `PM10CHECKTEMP3VALUE` | PM10气温误差 | PM10分析仪 / 气温 |
 | `PM10CHECKTEMP4VALUE` | PM10气温校准情况 | PM10分析仪 / 气温 |
@@ -2270,7 +2271,7 @@
 | `PM25CHECKPRES2VALUE` | PM25气温标准值（实际值） | 气压 |
 | `PM25CHECKPRES3VALUE` | PM25气温误差 | 气压 |
 | `PM25CHECKPRES4VALUE` | PM25气温校准情况 | 气压 |
-| `PM25CHECKTEMP1VALUE` | PM25气温仪器显示 | PM2.5分析仪 / 气温 |
+| `PM25CHECKTEMP1VALUE` | PM25气温仪器显示 | 气温 |
 | `PM25CHECKTEMP2VALUE` | PM25气温标准值（实际值） | PM2.5分析仪 / 气温 |
 | `PM25CHECKTEMP3VALUE` | PM25气温误差 | PM2.5分析仪 / 气温 |
 | `PM25CHECKTEMP4VALUE` | PM25气温校准情况 | PM2.5分析仪 / 气温 |
@@ -2284,11 +2285,11 @@
 | 列 | 含义（实体注释） | 视图标签 |
 | --- | --- | --- |
 | `AREAID` | 省市区 |  |
-| `REMARK` | 备注 |  |
+| `REMARK` | 备注 | 异常情况 |
 | `CHECKTYPE` | 检查类型(PM10/PM25) |  |
 | `STATIONID` | 站点ID |  |
 | `CREATEDATE` | 创建日期 |  |
-| `DEIVCECODE` | 仪器编号 | 仪器编号 / 检查日期 |
+| `DEIVCECODE` | 仪器编号 | 仪器编号 |
 | `REVIEWDATE` | 复核时间 |  |
 | `AUDITORDATE` | 审核时间 |  |
 | `DEIVCEMODEL` | 仪器型号(PM10) | 仪器编号 / 检查日期 |
@@ -2297,15 +2298,15 @@
 | `REVIEWUSERID` | 复核人 |  |
 | `AUDITORUSERID` | 审核人 |  |
 | `PREPARERUSERID` | 填表人 |  |
-| `CALIBRATIONDATE` | 校准日期 | 仪器编号 / 检查日期 |
-| `PMCHECKKO1VALUE` | K0值检查原始值 | K0值检查 / ≤±2% |
+| `CALIBRATIONDATE` | 校准日期 | 检查日期 |
+| `PMCHECKKO1VALUE` | K0值检查原始值 | K0值检查 |
 | `PMCHECKKO2VALUE` | K0值检查检查值 | K0值检查 / ≤±2% |
 | `PMCHECKKO3VALUE` | K0值检查误差 | K0值检查 / ≤±2% |
 | `PMCHECKKO4VALUE` | K0值检查异常时处理记录 | K0值检查 / ≤±2% |
 | `RFWINSPECTIONID` | 流水号 |  |
 | `OPERATIONSUNITID` | 运维单位ID |  |
 | `WORKINGORDERCODE` | 工单号 |  |
-| `PMCHECKTEMP1VALUE` | 标准膜检查原始值 | 标准膜检查 / ≤±2% |
+| `PMCHECKTEMP1VALUE` | 标准膜检查原始值 | 标准膜检查 |
 | `PMCHECKTEMP2VALUE` | 标准膜检查检查值 | 标准膜检查 / ≤±2% |
 | `PMCHECKTEMP3VALUE` | 标准膜检查误差 | 标准膜检查 / ≤±2% |
 | `PMCHECKTEMP4VALUE` | 标准膜检查异常时处理记录 | 标准膜检查 / ≤±2% |
@@ -2318,14 +2319,14 @@
 | 列 | 含义（实体注释） | 视图标签 |
 | --- | --- | --- |
 | `AREAID` | 省市区 |  |
-| `REMARK` | 备注 |  |
+| `REMARK` | 备注 | 异常情况 |
 | `CHECKDATE` | 检查时间 |  |
 | `STATIONID` | 站点ID |  |
-| `CHECK1DATE` | 清洁采样总管维护时间 |  |
-| `CHECK2DATE` | 清洁采样支管维护时间 |  |
-| `CHECK3DATE` | 清洁采样风机维护时间 |  |
-| `CHECK4DATE` | 清洁颗粒物采样管维护时间 |  |
-| `CHECK5DATE` | 清洁角反射镜（长光程）维护时间 |  |
+| `CHECK1DATE` | 清洁采样总管维护时间 | 清洁采样总管 |
+| `CHECK2DATE` | 清洁采样支管维护时间 | 清洁采样支管 |
+| `CHECK3DATE` | 清洁采样风机维护时间 | 清洁采样风机 |
+| `CHECK4DATE` | 清洁颗粒物采样管维护时间 | 清洁颗粒物采样管 |
+| `CHECK5DATE` | 清洁角反射镜（长光程）维护时间 | 清洁角反射镜（长光程） |
 | `CHECK6DATE` |  |  |
 | `CHECK7DATE` |  |  |
 | `CHECK8DATE` |  |  |
@@ -2357,18 +2358,18 @@
 
 | 列 | 含义（实体注释） | 视图标签 |
 | --- | --- | --- |
-| `YEAR` | 年 | 年份： / 季度： |
+| `YEAR` | 年 | 年份 |
 | `CFJRK` | 清洗采样总管及采样风机 备注 | 1 / 清洗采样总管及采样风机 |
 | `AREAID` |  |  |
 | `PM10RK` | PM10 备注 | 2 / PM10 监测仪器进行标准膜校准 或K0值检查 |
 | `PM25RK` | PM25 备注 | 3 / PM2.5 监测仪器进行标准膜校准 或K0值检查 |
 | `REMARK` |  |  |
-| `CFJGZQK` | 清洗采样总管及采样风机 工作情况 | 1 / 清洗采样总管及采样风机 |
+| `CFJGZQK` | 清洗采样总管及采样风机 工作情况 | 清洗采样总管及采样风机 |
 | `CFJUSER` | 清洗采样总管及采样风机 运维人员 |  |
 | `QUARTER` | 第几季度 |  |
-| `PM10GZQK` | PM10 工作情况 | 2 / PM10 监测仪器进行标准膜校准 或K0值检查 |
+| `PM10GZQK` | PM10 工作情况 | PM10 监测仪器进行标准膜校准 或K0值检查 |
 | `PM10USER` | PM10 运维人员 |  |
-| `PM25GZQK` | PM25 工作情况 | 3 / PM2.5 监测仪器进行标准膜校准 或K0值检查 |
+| `PM25GZQK` | PM25 工作情况 | PM2.5 监测仪器进行标准膜校准 或K0值检查 |
 | `PM25USER` | PM25 运维人员 |  |
 | `CHECKDATE` |  |  |
 | `STATIONID` |  |  |
@@ -2511,14 +2512,14 @@
 | `SO2WC` | SO2误差 |  |
 | `SO2XL` | SO2斜率 |  |
 | `AREAID` | 省市区 |  |
-| `COREAMK` | CO备注 |  |
-| `NOREAMK` | NO备注 |  |
-| `O3REAMK` | O3备注 |  |
-| `NO2REAMK` | NO2备注 |  |
-| `NOXREAMK` | NOX备注 |  |
-| `SO2REAMK` | SO2备注 |  |
+| `COREAMK` | CO备注 | 备注 |
+| `NOREAMK` | NO备注 | 备注 |
+| `O3REAMK` | O3备注 | 备注 |
+| `NO2REAMK` | NO2备注 | 备注 |
+| `NOXREAMK` | NOX备注 | 备注 |
+| `SO2REAMK` | SO2备注 | 备注 |
 | `CHECKDATE` | 检查时间 |  |
-| `STATIONID` | 站点ID |  |
+| `STATIONID` | 站点ID | 站点 |
 | `CREATEDATE` | 创建日期 |  |
 | `REVIEWDATE` | 复核时间 |  |
 | `AUDITORDATE` | 审核时间 |  |
@@ -2538,47 +2539,47 @@
 
 | 列 | 含义（实体注释） | 视图标签 |
 | --- | --- | --- |
-| `AREAID` | 省市区 |  |
-| `CITYID` | 城市 |  |
-| `REMARK` | 备注 |  |
-| `INSIDE9` | 站房环境卫生是否合格 | 9 / 站房环境卫生是否合格 |
-| `INSIDE10` | 消防器材是否在使用有效期内 | 10 / 消防器材是否在使用有效期内 |
-| `INSIDE11` | 站房内部的供电、通讯是否畅通 | 11 / 站房内部的供电、通讯是否畅通 |
-| `INSIDE12` | 站房内部给排水、供暖设施、空调工作状况 | 12 / 站房内部给排水、供暖设施、空调工作状况 |
-| `INSIDE13` | 站房内有无气泵产生的异常声音 | 13 / 站房内有无气泵产生的异常声音 |
-| `INSIDE14` | 站房内有无异常气味 | 14 / 站房内有无异常气味 |
-| `INSIDE15` | 自动监测室内温度、湿度是否符合要求 | 15 / 自动监测室内温度、湿度是否符合要求 |
-| `INSIDE16` | 气体采样管路是否由于室外温差产生冷凝水 | 16 / 气体采样管路是否由于室外温差产生冷凝水 |
-| `INSIDE17` | 排风扇是否正常运行 | 17 / 排风扇是否正常运行 |
-| `INSIDE18` | 稳压电源参数是否正常 | 18 / 稳压电源参数是否正常 |
-| `INSIDE19` | 各电源插头、线板工作是否正常 | 19 / 各电源插头、线板工作是否正常 |
-| `INSIDE20` | 检查清洁采样头、颗粒物切割头，清理滤水瓶积水 | 20 / 检查清洁采样头、颗粒物切割头，清理滤水瓶积水 |
-| `INSIDE21` | 仪器气泵工作是否正常 | 21 / 仪器气泵工作是否正常 |
+| `AREAID` | 省市区 | 省（区、市） |
+| `CITYID` | 城市 | 城市 |
+| `REMARK` | 备注 | 异常情况及处理说明 |
+| `INSIDE9` | 站房环境卫生是否合格 | 站房环境卫生是否合格 |
+| `INSIDE10` | 消防器材是否在使用有效期内 | 消防器材是否在使用有效期内 |
+| `INSIDE11` | 站房内部的供电、通讯是否畅通 | 站房内部的供电、通讯是否畅通 |
+| `INSIDE12` | 站房内部给排水、供暖设施、空调工作状况 | 站房内部给排水、供暖设施、空调工作状况 |
+| `INSIDE13` | 站房内有无气泵产生的异常声音 | 站房内有无气泵产生的异常声音 |
+| `INSIDE14` | 站房内有无异常气味 | 站房内有无异常气味 |
+| `INSIDE15` | 自动监测室内温度、湿度是否符合要求 | 自动监测室内温度、湿度是否符合要求 |
+| `INSIDE16` | 气体采样管路是否由于室外温差产生冷凝水 | 气体采样管路是否由于室外温差产生冷凝水 |
+| `INSIDE17` | 排风扇是否正常运行 | 排风扇是否正常运行 |
+| `INSIDE18` | 稳压电源参数是否正常 | 稳压电源参数是否正常 |
+| `INSIDE19` | 各电源插头、线板工作是否正常 | 各电源插头、线板工作是否正常 |
+| `INSIDE20` | 检查清洁采样头、颗粒物切割头，清理滤水瓶积水 | 检查清洁采样头、颗粒物切割头，清理滤水瓶积水 |
+| `INSIDE21` | 仪器气泵工作是否正常 | 仪器气泵工作是否正常 |
 | `INSIDE22` | 检查/更换干燥剂：蓝色变为粉红时显示失效程度，蓝色剩1/3～1/4 时即应更换。 ///(干燥剂-变色硅胶的处理方法：放在表面皿/搪瓷盘中在烘箱120°C烘干，时间为4小时左右;烘干后放在干燥器中保存) | 22 / 检查/更换干燥剂：蓝色变为粉红时显示失效程度，蓝色剩1/3～1/4 时即应更换。 (干燥剂-变色硅胶的处理方法：放在表面皿/搪瓷盘中在烘箱120°C烘干，时间为4小时左右;烘干后放在干燥器中保存) |
-| `INSIDE23` | 检查钢瓶气及减压阀安全情况 | 23 / 检查钢瓶气及减压阀安全情况 |
-| `INSIDE24` | 检查采样总管和支管有无冷凝水或污物 | 24 / 检查采样总管和支管有无冷凝水或污物 |
-| `INSIDE25` | 检查/更换颗粒物分析仪滤带或TEOM采样滤膜 | 25 / 检查/更换颗粒物分析仪滤带或TEOM采样滤膜 |
-| `OUTSIDE1` | 点位周围环境变化情况 | 1 / 点位周围环境变化情况 |
-| `OUTSIDE2` | 点位周围安全隐患 | 2 / 点位周围安全隐患 |
-| `OUTSIDE3` | 点位周围道路、供电线路、通讯线路、给排水设施完好或损坏状况 | 3 / 点位周围道路、供电线路、通讯线路、给排水设施完好或损坏状况 |
-| `OUTSIDE4` | 站房外围的防护栏、隔离带有无损坏情况 | 4 / 站房外围的防护栏、隔离带有无损坏情况 |
-| `OUTSIDE5` | 监控视屏是否运行正常和清洁 | 5 / 监控视屏是否运行正常和清洁 |
-| `OUTSIDE6` | 周围树木是否需要修剪 | 6 / 周围树木是否需要修剪 |
-| `OUTSIDE7` | 站房防雷接地是否完好 | 7 / 站房防雷接地是否完好 |
-| `OUTSIDE8` | 站房屋顶是否完好，有无漏雨 | 8 / 站房屋顶是否完好，有无漏雨 |
-| `CHECKDATE` | 检查时间 | 运维单位： / 现场检查单位： / 检查时间： |
-| `STATIONID` | 站点ID |  |
+| `INSIDE23` | 检查钢瓶气及减压阀安全情况 | 检查钢瓶气及减压阀安全情况 |
+| `INSIDE24` | 检查采样总管和支管有无冷凝水或污物 | 检查采样总管和支管有无冷凝水或污物 |
+| `INSIDE25` | 检查/更换颗粒物分析仪滤带或TEOM采样滤膜 | 检查/更换颗粒物分析仪滤带或TEOM采样滤膜 |
+| `OUTSIDE1` | 点位周围环境变化情况 | 点位周围环境变化情况 |
+| `OUTSIDE2` | 点位周围安全隐患 | 点位周围安全隐患 |
+| `OUTSIDE3` | 点位周围道路、供电线路、通讯线路、给排水设施完好或损坏状况 | 点位周围道路、供电线路、通讯线路、给排水设施完好或损坏状况 |
+| `OUTSIDE4` | 站房外围的防护栏、隔离带有无损坏情况 | 站房外围的防护栏、隔离带有无损坏情况 |
+| `OUTSIDE5` | 监控视屏是否运行正常和清洁 | 监控视屏是否运行正常和清洁 |
+| `OUTSIDE6` | 周围树木是否需要修剪 | 周围树木是否需要修剪 |
+| `OUTSIDE7` | 站房防雷接地是否完好 | 站房防雷接地是否完好 |
+| `OUTSIDE8` | 站房屋顶是否完好，有无漏雨 | 站房屋顶是否完好，有无漏雨 |
+| `CHECKDATE` | 检查时间 | 检查时间 |
+| `STATIONID` | 站点ID | 站点名称 |
 | `CREATEDATE` | 创建日期 |  |
 | `REVIEWDATE` | 复核时间 |  |
 | `AUDITORDATE` | 审核时间 |  |
-| `FIELDUNITID` | 现场单位ID |  |
+| `FIELDUNITID` | 现场单位ID | 现场检查单位 |
 | `PROCESSTYPE` |  |  |
 | `PREPARERDATE` | 填报时间(单据每次点保存更新的时间) |  |
 | `REVIEWUSERID` | 复核人 |  |
 | `AUDITORUSERID` | 审核人 |  |
 | `POLLUTANTTYPE` |  |  |
 | `PREPARERUSERID` | 填表人 |  |
-| `OPERATIONSUNITID` | 运维单位ID |  |
+| `OPERATIONSUNITID` | 运维单位ID | 运维单位 |
 | `WORKINGORDERCODE` | 工单编号 |  |
 | `RFSECINSPECTIONID` | 主键 |  |
 
@@ -2590,12 +2591,12 @@
 | --- | --- | --- |
 | `LLXH` | 流量计型号 | 流量计 |
 | `QYXH` | 气压计型号 | 气压计 |
-| `TEMP` | 温度 | 环境条件 |
+| `TEMP` | 温度 | 温度（℃） |
 | `WDXH` | 温度计型号 | 温度计 |
-| `OTHER` | 其它 | 环境条件 |
+| `OTHER` | 其它 | 其它 |
 | `AREAID` | 省市区 |  |
-| `JZBZQY` | 温度、气压校准标准气压计 | 标准气压计 / 仪器显示气压 / 仪器显示气压 |
-| `JZBZWD` | 温度、气压校准标准温度计 | 标准温度计 / 仪器显示温度 / 仪器显示温度 |
+| `JZBZQY` | 温度、气压校准标准气压计 | 标准气压计 |
+| `JZBZWD` | 温度、气压校准标准温度计 | 标准温度计 |
 | `LLJDRQ` | 流量计检定日期 | 流量计 |
 | `LLZNBH` | 流量计站内编号 | 流量计 |
 | `QYJDRQ` | 气压计检定日期 | 气压计 |
@@ -2610,32 +2611,32 @@
 | `CSJCSFKG` | 是否合格 |  |
 | `CSJCWCK0` | 误差% |  |
 | `CSJCXSK0` | 显示K0 |  |
-| `HUMIDITY` | 湿度 | 环境条件 |
+| `HUMIDITY` | 湿度 | 湿度（%） |
 | `JLFLLJDS` | 检漏辅流量净读数 | 辅流量读数[L/min.] |
 | `JLZLLJDS` | 检漏主流量净读数 | 主流量读数[L/min.] |
-| `QYJCBZQY` | 气压检查标准气压计读数 | 标准温度计读数 / 标准气压计读数 |
-| `QYJCSFHG` | 气压检查是否合格 | 是否合格 / 是否合格 |
-| `QYJCYQXS` | 气压检查仪器显示读数 | 温度 检查 / 仪器显示温度 / 气压 检查 / 仪器显示读数 |
-| `WDJCBZWD` | 温度检查标准温度计读数 | 标准温度计读数 / 标准气压计读数 |
-| `WDJCSFHG` | 温度检查是否合格 | 是否合格 / 是否合格 |
-| `WDJCYQXS` | 温度检查仪器显示温度 | 温度 检查 / 仪器显示温度 / 气压 检查 / 仪器显示读数 |
+| `QYJCBZQY` | 气压检查标准气压计读数 | 标准气压计读数 |
+| `QYJCSFHG` | 气压检查是否合格 | 是否合格 |
+| `QYJCYQXS` | 气压检查仪器显示读数 | 仪器显示读数 |
+| `WDJCBZWD` | 温度检查标准温度计读数 | 标准温度计读数 |
+| `WDJCSFHG` | 温度检查是否合格 | 是否合格 |
+| `WDJCYQXS` | 温度检查仪器显示温度 | 仪器显示温度 |
 | `CHECKDATE` | 检查时间 |  |
 | `JLFLLSFHG` | 检漏辅流量是否合格 | 辅流量读数[L/min.] |
 | `JLZLLSFHG` | 检漏主流量是否合格 | 主流量读数[L/min.] |
-| `JQHYQXSQY` | 校准后仪器显示气压 | 标准气压计 / 仪器显示气压 / 仪器显示气压 |
-| `JQHYQXSWD` | 校准后仪器显示温度 | 标准温度计 / 仪器显示温度 / 仪器显示温度 |
-| `JZQYQXSQY` | 校准前仪器显示气压 | 标准气压计 / 仪器显示气压 / 仪器显示气压 |
-| `JZQYQXSWD` | 校准前仪器显示温度 | 标准温度计 / 仪器显示温度 / 仪器显示温度 |
+| `JQHYQXSQY` | 校准后仪器显示气压 | 仪器显示气压 |
+| `JQHYQXSWD` | 校准后仪器显示温度 | 仪器显示温度 |
+| `JZQYQXSQY` | 校准前仪器显示气压 | 仪器显示气压 |
+| `JZQYQXSWD` | 校准前仪器显示温度 | 仪器显示温度 |
 | `LLJCZSDPC` | 流量检查总流量设定流量偏差 | 总流量 |
 | `LLJCZSFHG` | 流量检查总流量是否合格 | 总流量 |
 | `LLJCZXSPC` | 流量检查总流量显示流量偏差 | 总流量 |
 | `LLJCZYQLL` | 流量检查总流量仪器示值流量 | 总流量 |
 | `LLJZFYQSZ` | 流量校准辅流量仪器设定流量 | 辅流量 |
 | `LLJZZYQSZ` | 流量校准主流量仪器设定流量 | 主流量 |
-| `STATIONID` | 站点ID |  |
+| `STATIONID` | 站点ID | 子站名称 |
 | `CREATEDATE` | 创建日期 |  |
 | `CSJCJZCSK0` | 校准常数K0 |  |
-| `DEVICECODE` | 仪器型号 | 仪器型号 / 出厂编号 |
+| `DEVICECODE` | 仪器型号 | 仪器型号 |
 | `LLJCZBZXZH` | 流量检查总流量标准流量计修正后 | 总流量 |
 | `LLJCZBZXZQ` | 流量检查总流量标准流量计修正前 | 总流量 |
 | `LLJCZHSDPC` | 流量检查主流量设定流量偏差 | 主流量 |
@@ -2664,7 +2665,7 @@
 | `LLJZZJZQXZH` | 流量校准主流量校准前修正后 | 主流量 |
 | `LLJZZJZQXZQ` | 流量校准主流量校准前修正前 | 主流量 |
 | `PROCESSTYPE` | 处理方式/类型 |  |
-| `STATIONCODE` | 站内编号 | 子站名称 / 站内编号 |
+| `STATIONCODE` | 站内编号 | 站内编号 |
 | `LLJCZHREMARK` |  |  |
 | `LLJZFJZHXZH1` | 流量校准辅流量校准后修正后1 |  |
 | `LLJZFJZHXZH2` | 流量校准辅流量校准后修正后2 |  |
@@ -2686,7 +2687,7 @@
 | `REVIEWUSERID` | 复核人 |  |
 | `AUDITORUSERID` | 审核人 |  |
 | `PREPARERUSERID` | 填表人 |  |
-| `LEAVEFACTORYCODE` | 出厂编号 | 仪器型号 / 出厂编号 |
+| `LEAVEFACTORYCODE` | 出厂编号 | 出厂编号 |
 | `OPERATIONSUNITID` | 运维单位ID |  |
 | `WORKINGORDERCODE` | 工单编号 |  |
 | `INSTRUMENTRECORDID` | 主键 |  |
@@ -2699,8 +2700,8 @@
 
 | 列 | 含义（实体注释） | 视图标签 |
 | --- | --- | --- |
-| `CERQ` | 测试日期 | 测试指标 / 测试日期 |
-| `CSZB` | 测试指标 | 测试指标 / 测试日期 |
+| `CERQ` | 测试日期 | 测试日期 |
+| `CSZB` | 测试指标 | 测试指标 |
 | `AREAID` | 省市区 |  |
 | `REMARK` | 备注 | 结论 |
 | `DDJZSFHG` | 多点校准是否合格 | 多点校准 |
@@ -2709,12 +2710,12 @@
 | `XYSJSFHG` | t90响应时间是否合格 | t90响应时间 |
 | `CHECKDATE` | 检查时间 |  |
 | `QMXJCSFHG` | 气密性检查是否合格 | 气密性检查 |
-| `STATIONID` | 站点ID |  |
+| `STATIONID` | 站点ID | 站点名称 |
 | `CREATEDATE` | 创建日期 |  |
 | `DDJZREMARK` | 多点校准备注 | 多点校准 |
 | `DDJZRESULT` | 多点校准测试结果 | 多点校准 |
-| `DEVICECODE` | 仪器型号 | 仪器名称 / 仪器型号 |
-| `DEVICENAME` | 仪器名称 | 仪器名称 / 仪器型号 |
+| `DEVICECODE` | 仪器型号 | 仪器型号 |
+| `DEVICENAME` | 仪器名称 | 仪器名称 |
 | `KDJCREMARK` | 24h跨度检查备注 | 24h跨度检查 |
 | `KDJCRESULT` | 24h跨度检查测试结果 | 24h跨度检查 |
 | `LDJCREMARK` | 24h零点检查备注 | 24h零点检查 |
@@ -2741,24 +2742,24 @@
 
 | 列 | 含义（实体注释） | 视图标签 |
 | --- | --- | --- |
-| `IMG` | 附件图片 |  |
+| `IMG` | 附件图片 | 上传附件 |
 | `AREAID` | 省市区 |  |
 | `REMARK` | 备注 也是建议和意见 |  |
 | `STATUS` | 状态 0保存 1（待反馈） 2（已解决） |  |
-| `FEEDBACK` | 反馈内容 |  |
-| `STATIONID` | 站点ID |  |
+| `FEEDBACK` | 反馈内容 | 反馈内容 |
+| `STATIONID` | 站点ID | 站点 |
 | `CREATEDATE` | 创建日期 |  |
 | `REVIEWDATE` | 复核时间 |  |
-| `SUBMITDATE` | 提交时间 |  |
+| `SUBMITDATE` | 提交时间 | 建议意见时间 |
 | `UPDATETIME` | 最后更新时间 |  |
 | `AUDITORDATE` | 审核时间 |  |
 | `PROCESSTYPE` | 处理方式/类型 |  |
-| `FEEDBACKDATE` | 反馈时间 |  |
+| `FEEDBACKDATE` | 反馈时间 | 反馈时间 |
 | `REVIEWUSERID` | 复核人 |  |
 | `SUBMITUSERID` | 提交人 |  |
 | `AUDITORUSERID` | 审核人 |  |
-| `FEEDBACKUSERID` | 反馈人 |  |
-| `PREPARERUSERID` | 填表人 |  |
+| `FEEDBACKUSERID` | 反馈人 | 反馈人 |
+| `PREPARERUSERID` | 填表人 | 建议意见人员 |
 | `OPERATIONSUNITID` | 运维单位ID |  |
 | `WORKINGORDERCODE` | 工单编号 |  |
 | `RFSECSTATIONPROPOSALID` | 主键 |  |
@@ -2771,7 +2772,7 @@
 | --- | --- | --- |
 | `ID` |  |  |
 | `AREAID` | 省市区 |  |
-| `REMARK` | 备注 | 备注： |
+| `REMARK` | 备注 | 备注 |
 | `DEVICEID` | 仪器id |  |
 | `CHECKDATE` | 检查日期 |  |
 | `STATIONID` | 站点ID |  |
@@ -2812,12 +2813,12 @@
 | `PREV_A` |  | 校准前 / 是 否 |
 | `PREV_B` |  | 校准前 / 是 否 |
 | `PREV_C` |  | 校准前 / 是 否 |
-| `PREV_S` |  | 校准前 / 是 否 |
-| `REMARK` | 备注 | 备注： |
-| `CHECKEDT` |  | 室内温度(℃) / 室内湿度(％RH) / 开始时间 / 结束时间 |
-| `CHECKSDT` |  | 室内温度(℃) / 室内湿度(％RH) / 开始时间 / 结束时间 |
+| `PREV_S` |  | 校准前 |
+| `REMARK` | 备注 | 备注 |
+| `CHECKEDT` |  | 结束时间 |
+| `CHECKSDT` |  | 开始时间 |
 | `DEVICEID` | 仪器id |  |
-| `HUMIDITY` |  | 室内温度(℃) / 室内湿度(％RH) / 开始时间 / 结束时间 |
+| `HUMIDITY` |  | 室内湿度(％RH) |
 | `CHECKDATE` | 检查日期 |  |
 | `STATIONID` | 站点ID |  |
 | `CREATEDATE` | 创建日期 |  |
@@ -2829,7 +2830,7 @@
 | `PM_NEXTDATE` |  |  |
 | `PM_PREVDATE` |  |  |
 | `PROCESSTYPE` | 处理方式/类型 |  |
-| `TEMPERATURE` |  | 室内温度(℃) / 室内湿度(％RH) / 开始时间 / 结束时间 |
+| `TEMPERATURE` |  | 室内温度(℃) |
 | `F_DEVICECODE` |  |  |
 | `PREPARERDATE` | 填报时间(单据每次点保存更新的时间) |  |
 | `REVIEWUSERID` | 复核人 |  |
@@ -2856,12 +2857,12 @@
 | `F_R` |  |  |
 | `P_R` |  |  |
 | `AREAID` | 省市区 |  |
-| `REMARK` | 备注 | 备注： |
+| `REMARK` | 备注 | 备注 |
 | `T_VALUE` |  | 温度计 |
-| `CHECKEDT` |  | 室内温度(℃) / 室内湿度(％RH) / 开始时间 / 结束时间 |
-| `CHECKSDT` |  | 室内温度(℃) / 室内湿度(％RH) / 开始时间 / 结束时间 |
+| `CHECKEDT` |  | 结束时间 |
+| `CHECKSDT` |  | 开始时间 |
 | `DEVICEID` | 仪器id |  |
-| `HUMIDITY` |  | 室内温度(℃) / 室内湿度(％RH) / 开始时间 / 结束时间 |
+| `HUMIDITY` |  | 室内湿度(％RH) |
 | `CHECKDATE` | 检查日期 |  |
 | `STATIONID` | 站点ID |  |
 | `CREATEDATE` | 创建日期 |  |
@@ -2877,7 +2878,7 @@
 | `PM_PREVDATE` |  |  |
 | `PROCESSTYPE` | 处理方式/类型 |  |
 | `P_VALUEREAL` |  |  |
-| `TEMPERATURE` |  | 室内温度(℃) / 室内湿度(％RH) / 开始时间 / 结束时间 |
+| `TEMPERATURE` |  | 室内温度(℃) |
 | `F_DEVICECODE` |  |  |
 | `MAINFLOWDIFF` |  | 主流量读数（l/min）_（在主流量显示屏上） |
 | `MAINFLOWOPEN` |  | 主流量读数（l/min）_（在主流量显示屏上） |
@@ -2920,15 +2921,15 @@
 | 列 | 含义（实体注释） | 视图标签 |
 | --- | --- | --- |
 | `MPA` | 标气瓶压力 | 标气瓶压力(MPa) |
-| `PPB` | 使用满量程 | 仪器编号： / 使用满量程（PPM） |
-| `PPM` | 标气瓶浓度 | 标气瓶编号 / 标气瓶浓度（PPM） |
+| `PPB` | 使用满量程 | 使用满量程（PPM） |
+| `PPM` | 标气瓶浓度 | 标气瓶浓度（PPM） |
 | `GHLM` | 更换滤膜 |  |
 | `KDPY` | 跨度漂移(％) | 跨度漂移(％) |
 | `AREAID` | 省市区 |  |
 | `MCLPPM` | 满程量浓度 | 满量程的80％ |
-| `REMARK` | 备注 | 备注： |
+| `REMARK` | 备注 | 备注 |
 | `LDPYPPB` | 零点漂移(PPB) | 零点漂移(PPM) |
-| `PPMCODE` | 标气瓶 | 标气瓶编号 / 标气瓶浓度（PPM） |
+| `PPMCODE` | 标气瓶 | 标气瓶编号 |
 | `QYCKROW` | 气压导常记录 |  |
 | `AGCCKROW` | AGC异常记录 |  |
 | `BJREGION` | 背景范围 | 背景 |
@@ -2941,7 +2942,7 @@
 | `BJCHECKROW` | 背景导常记录 | 背景 |
 | `CBCHECKROW` |  | 测量信号 (参比信号) / 1.17～1.22(API) 1.1～1.3(聚光) 20～90 mV(零气信号M)(大西比) 120～300 mV(标气信号M)(大西比) 2000～4900 mV（新先河） |
 | `CREATEDATE` | 创建日期 |  |
-| `DEVICECODE` | 仪器编号 | 仪器编号： / 使用满量程（PPM） |
+| `DEVICECODE` | 仪器编号 | 仪器编号 |
 | `FYCHECKROW` | 反应室温度导常记录 | 样品温度 / 48±4 ℃(API) 15～55 ℃(聚光) 8～47 ℃(赛默飞) 20～45 ℃(大西比) 48±1 ℃（新先河） |
 | `GYCHECKROW` | 高压电源导常记录 | 测量信号 (测量电压) / 2500～4800 mV(API) 1～4 V(聚光) 2000～10000 mV(天虹) 300-3000 mV（新先河） |
 | `JCQDLCKROW` | 检测器电流导常记录 |  |
@@ -2952,8 +2953,8 @@
 | `YLCHECKROW` | 斜率导常记录 | 斜率(Slope) / 1±0.3(API) 0.85～1.15(聚光) 0.500～2.000(赛默飞) 0.5～2(天虹) 0.7-1.3（新先河） |
 | `ZYCHECKROW` | 增益导常记录 | 增益 |
 | `AUDITORDATE` | 审核时间 |  |
-| `DEVICEBRAND` |  | 仪器品牌： |
-| `DEVICEMODEL` | 仪器型号 | 仪器型号： / 校准日期 |
+| `DEVICEBRAND` |  | 仪器品牌 |
+| `DEVICEMODEL` | 仪器型号 | 仪器型号 |
 | `GFCCHECKROW` | 相关轮温度异常记录 | 相关轮温度 ( GFC轮温度) / 68±2 ℃(API) 66～70 ℃(聚光) 44±1 ℃(大西比) 68±10 ℃（新先河） |
 | `HWGYDLCKROW` | 红外光源电流导常记录 |  |
 | `JXWDCKVALUE` | 机箱温度 |  |
@@ -2965,31 +2966,31 @@
 | `PZDYCKVALUE` | 偏置电压 |  |
 | `ZWDCHECKROW` | 紫外灯光强导常记录 |  |
 | `BJCHECKVALUE` | 背景检查值 | 背景 |
-| `CBCHECKVALUE` |  | 测量信号 (参比信号) / 1.17～1.22(API) 1.1～1.3(聚光) 20～90 mV(零气信号M)(大西比) 120～300 mV(标气信号M)(大西比) 2000～4900 mV（新先河） |
+| `CBCHECKVALUE` |  | 测量信号 (参比信号) |
 | `CYLLCHECKROW` | 室采样流量导常记录 | 采样流量 (试样流量/样气) / 800±10% ml/min(API) 0.5～1.1 LPM(EC) 720～880 SCCM(聚光) 0.350～1.500 L/min(赛默飞) 300～1200 ml/min(天虹) 0.8～1.2 L/min(大西比) 1000±100 ml/min（新先河） |
 | `CYYLCHECKROW` | 采样压力导常记录 | 采样压力 (样气压力) / 环境压力25～35 In-Hg-A(API) 430～800 TORR(EC) 7～15 PSIA(聚光) 250～1000 mmHg(赛默飞) 50～110 kPa(天虹) 79～106 kPa(大西比) 50-102 Kpa（新先河） |
 | `DEFAULTVALUE` | 设置保存默认值 |  |
-| `FYCHECKVALUE` | 反应室温度检查值 | 样品温度 / 48±4 ℃(API) 15～55 ℃(聚光) 8～47 ℃(赛默飞) 20～45 ℃(大西比) 48±1 ℃（新先河） |
+| `FYCHECKVALUE` | 反应室温度检查值 | 样品温度 |
 | `GSWDCHECKROW` | 光室温度异常记录 | 光室温度 (光学室温度) / 48±2 ℃(API) 47～49 ℃(聚光) 380～500 mV(ESA) 40～52 ℃(赛默飞) 0～60 ℃(天虹) 40～45 ℃(大西比) 48±1 ℃（新先河） |
-| `GYCHECKVALUE` | 高压电源检查值 | 测量信号 (测量电压) / 2500～4800 mV(API) 1～4 V(聚光) 2000～10000 mV(天虹) 300-3000 mV（新先河） |
+| `GYCHECKVALUE` | 高压电源检查值 | 测量信号 (测量电压) |
 | `JCQDLCKVALUE` | 检测器电流 |  |
-| `JGCHECKVALUE` | 截距检查值 | 截距(Offset) / 0±5 mV(API) -200～500(聚光) ＞-10.75 ppm(赛默飞) -5～5 ppm(天虹) -6.0～6.0 umol/mol(新先河) |
+| `JGCHECKVALUE` | 截距检查值 | 截距(Offset) |
 | `PREPARERDATE` | 填报时间 |  |
 | `REVIEWUSERID` | 复核人 |  |
-| `YLCHECKVALUE` | 斜率检查值 | 斜率(Slope) / 1±0.3(API) 0.85～1.15(聚光) 0.500～2.000(赛默飞) 0.5～2(天虹) 0.7-1.3（新先河） |
+| `YLCHECKVALUE` | 斜率检查值 | 斜率(Slope) |
 | `ZYCHECKVALUE` | 增益检查值 | 增益 |
 | `AUDITORUSERID` | 审核人 |  |
 | `CSCOCKXHCKROW` | 初始CO参考信号导常记录 |  |
-| `GFCCHECKVALUE` | 相关轮温度检查值 | 相关轮温度 ( GFC轮温度) / 68±2 ℃(API) 66～70 ℃(聚光) 44±1 ℃(大西比) 68±10 ℃（新先河） |
+| `GFCCHECKVALUE` | 相关轮温度检查值 | 相关轮温度 ( GFC轮温度) |
 | `HWGYDLCKVALUE` | 红外光源电流 |  |
-| `PMTCHECKVALUE` | 参考PMT信号检查值 | 参比信号 (参比电压) / 2500～4800 mV(API) 1～4 V(聚光) 2000～10000 mV(天虹) 5000～9000 mV(大西比) 300～3000 mV（新先河） |
+| `PMTCHECKVALUE` | 参考PMT信号检查值 | 参比信号 (参比电压) |
 | `POLLUTANTTYPE` | 污染物类型 |  |
 | `ZWDCHECKVALUE` | 紫外灯光强检查值 |  |
-| `CYLLCHECKVALUE` | 室采样流量检查值 | 采样流量 (试样流量/样气) / 800±10% ml/min(API) 0.5～1.1 LPM(EC) 720～880 SCCM(聚光) 0.350～1.500 L/min(赛默飞) 300～1200 ml/min(天虹) 0.8～1.2 L/min(大西比) 1000±100 ml/min（新先河） |
-| `CYYLCHECKVALUE` | 采样压力检查值 | 采样压力 (样气压力) / 环境压力25～35 In-Hg-A(API) 430～800 TORR(EC) 7～15 PSIA(聚光) 250～1000 mmHg(赛默飞) 50～110 kPa(天虹) 79～106 kPa(大西比) 50-102 Kpa（新先河） |
-| `GSWDCHECKVALUE` | 光室温度检查值 | 光室温度 (光学室温度) / 48±2 ℃(API) 47～49 ℃(聚光) 380～500 mV(ESA) 40～52 ℃(赛默飞) 0～60 ℃(天虹) 40～45 ℃(大西比) 48±1 ℃（新先河） |
+| `CYLLCHECKVALUE` | 室采样流量检查值 | 采样流量 (试样流量/样气) |
+| `CYYLCHECKVALUE` | 采样压力检查值 | 采样压力 (样气压力) |
+| `GSWDCHECKVALUE` | 光室温度检查值 | 光室温度 (光学室温度) |
 | `PREPARERUSERID` | 填表人 |  |
-| `CALIBRATIONDATE` | 校准日期 | 仪器型号： / 校准日期 |
+| `CALIBRATIONDATE` | 校准日期 | 校准日期 |
 | `CSCOCKXHCKVALUE` | 初始CO参考信号 |  |
 | `LDBIAODINGVALUE` | 零点标定值 | 零点 |
 | `LINGDIANEDTDATE` | 零点结束始时间 | 零点 |
@@ -3008,16 +3009,16 @@
 | 列 | 含义（实体注释） | 视图标签 |
 | --- | --- | --- |
 | `MPA` | 标气瓶压力 | 标气瓶压力(MPa) |
-| `PPB` | 使用满量程 | 仪器编号： / 使用满量程（PPB） |
-| `PPM` | 标气瓶浓度 | 标气瓶编号 / 标气瓶浓度（PPM） |
+| `PPB` | 使用满量程 | 使用满量程（PPB） |
+| `PPM` | 标气瓶浓度 | 标气瓶浓度（PPM） |
 | `GHLM` | 更换滤膜 |  |
 | `KDPY` | 跨度漂移(％) | 跨度漂移(％) |
 | `AREAID` | 省市区 |  |
 | `MCLPPM` | 满程量浓度 | 满量程的80％ |
-| `REMARK` | 备注 | 备注： |
+| `REMARK` | 备注 | 备注 |
 | `CYCKROW` | 臭氧流量异常记录 |  |
 | `LDPYPPB` | 零点漂移(PPB) | 零点漂移(PPB) |
-| `PPMCODE` | 标气瓶 | 标气瓶编号 / 标气瓶浓度（PPM） |
+| `PPMCODE` | 标气瓶 | 标气瓶编号 |
 | `BJREGION` | 背景范围 | 背景 |
 | `PTMCKROW` | PMT 温度异常记录 |  |
 | `ZHLCKROW` | 转换炉异常记录 |  |
@@ -3031,7 +3032,7 @@
 | `STATIONID` | 站点ID |  |
 | `BJCHECKROW` | 背景导常记录 | 背景 |
 | `CREATEDATE` | 创建日期 |  |
-| `DEVICECODE` | 仪器编号 | 仪器编号： / 使用满量程（PPB） |
+| `DEVICECODE` | 仪器编号 | 仪器编号 |
 | `FYCHECKROW` | 反应室温度导常记录 | 反应室温度 (测量室温度/试样槽温度) / 50±1 ℃(API) 47.0～53.0 ℃(EC) 50±1 ℃(聚光) 1350～1450 mV(ESA) 43±0.5 ℃(大西比) 48～52 ℃(赛默飞) 45～55 ℃(天虹) 50±1 ℃（新先河） |
 | `FYCYLCKROW` | 反应室压力异常记录 |  |
 | `GYCHECKROW` | 高压电源导常记录 | 高压电源 (光电倍增管高压) / 450～900 V(API) 640～700 V(EC) 450～900 v（聚光) 500～950 mV(ESA) -1200～0 V(赛默飞) -500～-1100 v(天虹) 500～900 V(大西比) |
@@ -3049,8 +3050,8 @@
 | `ZHLWDVALUE` | 转化炉温度 |  |
 | `ZYCHECKROW` | 增益导常记录 | 增益 |
 | `AUDITORDATE` | 审核时间 |  |
-| `DEVICEBRAND` | 仪器品牌 | 仪器品牌： |
-| `DEVICEMODEL` | 仪器型号 | 仪器型号： / 校准日期 |
+| `DEVICEBRAND` | 仪器品牌 | 仪器品牌 |
+| `DEVICEMODEL` | 仪器型号 | 仪器型号 |
 | `JXWDCKVALUE` | 机箱温度 |  |
 | `LDSHOWVALUE` | 零点显示值 | 零点 |
 | `LINGDIANPPM` | 零点浓度 | 零点 |
@@ -3065,9 +3066,9 @@
 | `CYLLCHECKROW` | 室采样流量导常记录 | 采样流量 （试样流量/样气流量/总量) / 500±50 ml/min(API) 0.35～0.7 SLPM(EC) 350～650 sccm(聚光) 0.350～0.900 L/min(赛默飞) 300～800 ml/min(天虹) 0.15～0.5 L/min(大西比) 500±50 ml/min（新先河） |
 | `CYYLCHECKROW` | 采样压力导常记录 | 采样压力 (样气压力/试样压力) / 环境压力25～30 In-Hg-A(API) 75～375 TORR(EC) 0～15 psia(聚光) 408～610 mV(ESA) 150～300 mmHg(赛默飞) 60～110 kpa(天虹) 8～40 kpa(大西比) 84～102 KPa(新先河) |
 | `DEFAULTVALUE` | 设置保存默认值 |  |
-| `FYCHECKVALUE` | 反应室温度检查值 | 反应室温度 (测量室温度/试样槽温度) / 50±1 ℃(API) 47.0～53.0 ℃(EC) 50±1 ℃(聚光) 1350～1450 mV(ESA) 43±0.5 ℃(大西比) 48～52 ℃(赛默飞) 45～55 ℃(天虹) 50±1 ℃（新先河） |
+| `FYCHECKVALUE` | 反应室温度检查值 | 反应室温度 (测量室温度/试样槽温度) |
 | `FYCYLCKVALUE` | 反应室压力 |  |
-| `GYCHECKVALUE` | 高压电源检查值 | 高压电源 (光电倍增管高压) / 450～900 V(API) 640～700 V(EC) 450～900 v（聚光) 500～950 mV(ESA) -1200～0 V(赛默飞) -500～-1100 v(天虹) 500～900 V(大西比) |
+| `GYCHECKVALUE` | 高压电源检查值 | 高压电源 (光电倍增管高压) |
 | `JGCHECKVALUE` | 截距检查值 |  |
 | `NOJGCHECKROW` | no截距导常记录 | NO截距 (Offset) / -50～150 mv (API) -20～50 ppb(聚光) >0(赛默飞) -50～50 ppb(天虹) -160 mv（先河） |
 | `NOXJJCKVALUE` | NOx截距 |  |
@@ -3082,28 +3083,28 @@
 | `FYSHICHECKROW` | 反应室压力异常记录 | 反应室压力 (测量室内部的真空压) / 0～15 psia(聚光) 133～433 mV(ESA) 13-34 KPa（新先河） |
 | `NOXJGCHECKROW` | nox截距导常记录 | NOx截距 (Offset) / -10～150 mv(API) -20～50 ppb(聚光) >0(赛默飞) -50～50 ppb(天虹) -100～100 mv（新先河） |
 | `NOXYLCHECKROW` | nox斜率导常记录 | NOx斜率 (Slope) / 1±0.3(API) 0.85～1.15(聚光) 0.500～2.000(赛默飞) 0.5～2(天虹) 1±0.3（新先河) |
-| `PMTCHECKVALUE` | 参考PMT信号检查值 | 参考PMT信号 (光电倍增管测量信号/模拟电压) / 0～5000 mv(API) 0-9999 mV(ESA) 1.5～4.096 v(聚光) -100-5000 mv（新先河） |
+| `PMTCHECKVALUE` | 参考PMT信号检查值 | 参考PMT信号 (光电倍增管测量信号/模拟电压) |
 | `POLLUTANTTYPE` | 污染物类型 |  |
-| `ZHLCHECKVALUE` | 转化炉温度 | 转化炉温度 (转换炉) / 315±5 ℃(API) 315～335 ℃(EC) 305～350 ℃(聚光) 300～350 ℃(赛默飞) 180-360 ℃(天虹) 260～290 ℃(大西比) 315±5 ℃（新先河） |
+| `ZHLCHECKVALUE` | 转化炉温度 | 转化炉温度 (转换炉) |
 | `ZWDCHECKVALUE` | 紫外灯光强检查值 |  |
-| `CYLLCHECKVALUE` | 室采样流量检查值 | 采样流量 （试样流量/样气流量/总量) / 500±50 ml/min(API) 0.35～0.7 SLPM(EC) 350～650 sccm(聚光) 0.350～0.900 L/min(赛默飞) 300～800 ml/min(天虹) 0.15～0.5 L/min(大西比) 500±50 ml/min（新先河） |
-| `CYYLCHECKVALUE` | 采样压力检查值 | 采样压力 (样气压力/试样压力) / 环境压力25～30 In-Hg-A(API) 75～375 TORR(EC) 0～15 psia(聚光) 408～610 mV(ESA) 150～300 mmHg(赛默飞) 60～110 kpa(天虹) 8～40 kpa(大西比) 84～102 KPa(新先河) |
-| `NOJGCHECKVALUE` | no截距检查值 | NO截距 (Offset) / -50～150 mv (API) -20～50 ppb(聚光) >0(赛默飞) -50～50 ppb(天虹) -160 mv（先河） |
-| `NOYLCHECKVALUE` | no斜率检查值 | NO斜率 (Slope) / 1±0.3(API) 0.85～1.15(聚光) 0.500～2.000(赛默飞) 0.5～2(天虹) 1±0.3（先河） |
+| `CYLLCHECKVALUE` | 室采样流量检查值 | 采样流量 （试样流量/样气流量/总量) |
+| `CYYLCHECKVALUE` | 采样压力检查值 | 采样压力 (样气压力/试样压力) |
+| `NOJGCHECKVALUE` | no截距检查值 | NO截距 (Offset) |
+| `NOYLCHECKVALUE` | no斜率检查值 | NO斜率 (Slope) |
 | `PREPARERUSERID` | 填表人 |  |
-| `CALIBRATIONDATE` | 校准日期 | 仪器型号： / 校准日期 |
-| `FYSHICHECKVALUE` | 反应室压力 | 反应室压力 (测量室内部的真空压) / 0～15 psia(聚光) 133～433 mV(ESA) 13-34 KPa（新先河） |
+| `CALIBRATIONDATE` | 校准日期 | 校准日期 |
+| `FYSHICHECKVALUE` | 反应室压力 | 反应室压力 (测量室内部的真空压) |
 | `LDBIAODINGVALUE` | 零点标定值 | 零点 |
 | `LINGDIANEDTDATE` | 零点结束始时间 | 零点 |
 | `LINGDIANSDTDATE` | 零点开始时间 | 零点 |
-| `NOXJGCHECKVALUE` | nox截距检查值 | NOx截距 (Offset) / -10～150 mv(API) -20～50 ppb(聚光) >0(赛默飞) -50～50 ppb(天虹) -100～100 mv（新先河） |
-| `NOXYLCHECKVALUE` | nox斜率检查值 | NOx斜率 (Slope) / 1±0.3(API) 0.85～1.15(聚光) 0.500～2.000(赛默飞) 0.5～2(天虹) 1±0.3（新先河) |
+| `NOXJGCHECKVALUE` | nox截距检查值 | NOx截距 (Offset) |
+| `NOXYLCHECKVALUE` | nox斜率检查值 | NOx斜率 (Slope) |
 | `CYLLIANGCHECKROW` | 臭氧流量异常记录 | 臭氧流量 (氧量) / 80±15 ml/min(API) 72～88 scc(聚光) >50 mL/min(赛默飞) 30～120 ml/min(天虹) 80±15 ml/min(新先河) 0.02～0.071 L/min（大西比） |
 | `MCLBIAODINGVALUE` | 满程量标定值 | 满量程的80％ |
 | `OPERATIONSUNITID` | 运维单位ID |  |
 | `WORKINGORDERCODE` | 工单编号 |  |
 | `RFWGASEOUSCHECKID` | id |  |
-| `CYLLIANGCHECKVALUE` | 臭氧流量 | 臭氧流量 (氧量) / 80±15 ml/min(API) 72～88 scc(聚光) >50 mL/min(赛默飞) 30～120 ml/min(天虹) 80±15 ml/min(新先河) 0.02～0.071 L/min（大西比） |
+| `CYLLIANGCHECKVALUE` | 臭氧流量 | 臭氧流量 (氧量) |
 
 **平台校验器：**`BJCHECKVALUE`=required；`BJREGION`=required；`CYLLCHECKVALUE`=required；`CYLLIANGCHECKVALUE`=required；`CYYLCHECKVALUE`=required；`DEVICEBRAND`=required；`DEVICECODE`=required；`DEVICEMODEL`=required；`FYCHECKVALUE`=required；`FYSHICHECKVALUE`=required；`GYCHECKVALUE`=required；`LDBIAODINGVALUE`=required；`LINGDIANPPM`=required；`MCLBIAODINGVALUE`=required；`MCLPPM`=required；`MPA`=required；`NOJGCHECKVALUE`=required；`NOXJGCHECKVALUE`=required；`NOXYLCHECKVALUE`=required；`NOYLCHECKVALUE`=required；`PMTCHECKVALUE`=required；`PPB`=required；`PPM`=required；`PPMCODE`=required；`ZHLCHECKVALUE`=required；`ZYCHECKVALUE`=required；`ZYREGION`=required
 
@@ -3390,32 +3391,32 @@
 | 列 | 含义（实体注释） | 视图标签 |
 | --- | --- | --- |
 | `AREAID` | 省市区 |  |
-| `REMARK` | 备注 |  |
+| `REMARK` | 备注 | 异常情况及处理说明 |
 | `ENDTIME` |  |  |
-| `INSIDE1` | 站房内部的供电、通讯是否畅通 |  |
-| `INSIDE2` | 站房内部给排水、供暖设施、空调工作状况 |  |
-| `INSIDE3` | 站房内有无气泵产生的异常声音 |  |
-| `INSIDE4` | 站房内有无异常气味 |  |
-| `INSIDE5` | 站房温度、湿度是否符合要求 |  |
-| `INSIDE6` | 气体采样总管采样风扇工作是否正常 |  |
-| `INSIDE7` | 气体采样总管及支管是否由于室外温差产生冷凝水 |  |
-| `INSIDE8` | 站房排风扇是否正常运行 |  |
-| `INSIDE9` | 稳压电源参数是否正常 |  |
-| `INSIDE10` | 各电源插头、线板工作是否正常 |  |
-| `INSIDE11` | 检查颗粒物采样头、清理雨水瓶积水 |  |
-| `INSIDE12` | 仪器气泵工作是否正常 |  |
-| `INSIDE13` | 检查/更换干燥剂，蓝色剩1/3～1/4 时及时更换 |  |
-| `INSIDE14` | 检查钢瓶气减压阀压力指示情况 |  |
-| `INSIDE15` | 检查颗粒物分析仪纸带位置是否正常，如长度不足时应提前更换 |  |
-| `INSIDE16` | 检查振荡天平法仪器气水分离器是否有积水，必要时进行清理 |  |
-| `OUTSIDE1` | 点位周围环境变化情况 |  |
-| `OUTSIDE2` | 点位周围安全隐患 |  |
-| `OUTSIDE3` | 点位周围道路、供电线路、通讯线路、给排水设施完好或损坏状况 |  |
-| `OUTSIDE4` | 站房外围的防护栏、隔离带有无损坏情况 |  |
-| `OUTSIDE5` | 视频监控系统是否正常 |  |
-| `OUTSIDE6` | 周围树木是否需要修剪 |  |
-| `OUTSIDE7` | 站房防雷接地是否完好 |  |
-| `OUTSIDE8` | 站房屋顶是否完好，有无漏雨 |  |
+| `INSIDE1` | 站房内部的供电、通讯是否畅通 | 站房内部的供电、通讯是否畅通 |
+| `INSIDE2` | 站房内部给排水、供暖设施、空调工作状况 | 站房内部给排水、供暖设施、空调工作状况 |
+| `INSIDE3` | 站房内有无气泵产生的异常声音 | 站房内有无气泵产生的异常声音 |
+| `INSIDE4` | 站房内有无异常气味 | 站房内有无异常气味 |
+| `INSIDE5` | 站房温度、湿度是否符合要求 | 站房温度、湿度是否符合要求 |
+| `INSIDE6` | 气体采样总管采样风扇工作是否正常 | 气体采样总管采样风扇工作是否正常 |
+| `INSIDE7` | 气体采样总管及支管是否由于室外温差产生冷凝水 | 气体采样总管及支管是否由于室外温差产生冷凝水 |
+| `INSIDE8` | 站房排风扇是否正常运行 | 站房排风扇是否正常运行 |
+| `INSIDE9` | 稳压电源参数是否正常 | 稳压电源参数是否正常 |
+| `INSIDE10` | 各电源插头、线板工作是否正常 | 各电源插头、线板工作是否正常 |
+| `INSIDE11` | 检查颗粒物采样头、清理雨水瓶积水 | 检查颗粒物采样头、清理雨水瓶积水 |
+| `INSIDE12` | 仪器气泵工作是否正常 | 仪器气泵工作是否正常 |
+| `INSIDE13` | 检查/更换干燥剂，蓝色剩1/3～1/4 时及时更换 | 检查/更换干燥剂，蓝色剩1/3～1/4&nbsp;时及时更换 |
+| `INSIDE14` | 检查钢瓶气减压阀压力指示情况 | 检查钢瓶气减压阀压力指示情况 |
+| `INSIDE15` | 检查颗粒物分析仪纸带位置是否正常，如长度不足时应提前更换 | 检查颗粒物分析仪纸带位置是否正常，如长度不足时应提前更换 |
+| `INSIDE16` | 检查振荡天平法仪器气水分离器是否有积水，必要时进行清理 | 检查振荡天平法仪器气水分离器是否有积水，必要时进行清理 |
+| `OUTSIDE1` | 点位周围环境变化情况 | 点位周围环境变化情况 |
+| `OUTSIDE2` | 点位周围安全隐患 | 点位周围安全隐患 |
+| `OUTSIDE3` | 点位周围道路、供电线路、通讯线路、给排水设施完好或损坏状况 | 点位周围道路、供电线路、通讯线路、给排水设施完好或损坏状况 |
+| `OUTSIDE4` | 站房外围的防护栏、隔离带有无损坏情况 | 站房外围的防护栏、隔离带有无损坏情况 |
+| `OUTSIDE5` | 视频监控系统是否正常 | 视频监控系统是否正常 |
+| `OUTSIDE6` | 周围树木是否需要修剪 | 周围树木是否需要修剪 |
+| `OUTSIDE7` | 站房防雷接地是否完好 | 站房防雷接地是否完好 |
+| `OUTSIDE8` | 站房屋顶是否完好，有无漏雨 | 站房屋顶是否完好，有无漏雨 |
 | `CHECKDATE` | 检查时间 |  |
 | `STARTTIME` |  |  |
 | `STATIONID` | 站点ID |  |
@@ -3444,7 +3445,7 @@
 | `AREAID` | 省市区 |  |
 | `REMARK` | 备注 |  |
 | `CHECKDATE` | 检查时间 |  |
-| `PATROLMAN` | 巡检人 |  |
+| `PATROLMAN` | 巡检人 | 巡检人 |
 | `STATIONID` | 站点ID |  |
 | `CREATEDATE` | 创建日期 |  |
 | `REVIEWDATE` | 复核时间 |  |
@@ -3455,7 +3456,7 @@
 | `REVIEWUSERID` | 复核人 |  |
 | `AUDITORUSERID` | 审核人 |  |
 | `CHANGEMACHINE` | 更换备机类 | 更换备机类 |
-| `STATIONINTIME` | 进站房时间 | 巡检人 / 进站房时间 |
+| `STATIONINTIME` | 进站房时间 | 进站房时间 |
 | `PREPARERUSERID` | 填表人 |  |
 | `STATIONOUTTIME` | 出站房时间 | 出站房时间 |
 | `CALIBRATIONCLASS` | 仪器检查校准类 | 仪器检查校准类 |
@@ -3476,18 +3477,18 @@
 | 列 | 含义（实体注释） | 视图标签 |
 | --- | --- | --- |
 | `AREAID` | 省市区 |  |
-| `REMARK` | 备注 | 备注： |
+| `REMARK` | 备注 | 备注 |
 | `CHECKDATE` | 检查时间 |  |
 | `ENDTIMEO3` | O3结束时间 | O3 / , Model.STARTTIMEO3 , true , "yyyy-MM-dd HH:mm", "ENDTIMEO3", false , minDate: DateTime.Now.AddDays(-1).ToString() , maxDate: DateTime.Now.AddDays(1).ToString() , onpicked: "onpicked" ) / , Model.ENDTIMEO3 , true , "yyyy-MM-dd HH:mm", "STARTTIMEO3", true , minDate: DateTime.Now.AddDays(-1).ToString() , maxDate: DateTime.Now.AddDays(1).ToString() , onpicked: "onpicked") |
 | `STATIONID` | 站点ID |  |
 | `CREATEDATE` | 创建日期 |  |
-| `DEVICECODE` | 仪器编号 | 仪器编号： |
+| `DEVICECODE` | 仪器编号 | 仪器编号 |
 | `ENDTIMENO2` | NO2结束时间 | NO2 / , Model.STARTTIMENO2 , true , "yyyy-MM-dd HH:mm", "ENDTIMENO2", false , minDate: DateTime.Now.AddDays(-1).ToString() , maxDate: DateTime.Now.AddDays(1).ToString() , onpicked: "onpicked" ) / , Model.ENDTIMENO2 , true , "yyyy-MM-dd HH:mm", "STARTTIMENO2", true , minDate: DateTime.Now.AddDays(-1).ToString() , maxDate: DateTime.Now.AddDays(1).ToString() , onpicked: "onpicked") |
 | `ENDTIMESO2` | SO2结束时间 | 蓝盾设备零点校准 / SO2 / , Model.STARTTIMESO2 , true , "yyyy-MM-dd HH:mm", "ENDTIMESO2", false , minDate: DateTime.Now.AddDays(-1).ToString() , maxDate: DateTime.Now.AddDays(1).ToString() , onpicked: "onpicked" ) / , Model.ENDTIMESO2 , true , "yyyy-MM-dd HH:mm", "STARTTIMESO2", true , minDate: DateTime.Now.AddDays(-1).ToString() , maxDate: DateTime.Now.AddDays(1).ToString() , onpicked: "onpicked") |
-| `ISLDDEVICE` | 是否蓝盾设备 |  |
+| `ISLDDEVICE` | 是否蓝盾设备 | 是否为蓝盾设备 |
 | `REVIEWDATE` | 复核时间 |  |
 | `AUDITORDATE` | 审核时间 |  |
-| `DEVICEMODEL` | 仪器型号 | 仪器型号： / 校准日期： |
+| `DEVICEMODEL` | 仪器型号 | 仪器型号 |
 | `PROCESSTYPE` | 处理方式/类型 |  |
 | `STARTTIMEO3` | O3开始时间 | O3 / , Model.STARTTIMEO3 , true , "yyyy-MM-dd HH:mm", "ENDTIMEO3", false , minDate: DateTime.Now.AddDays(-1).ToString() , maxDate: DateTime.Now.AddDays(1).ToString() , onpicked: "onpicked" ) / , Model.ENDTIMEO3 , true , "yyyy-MM-dd HH:mm", "STARTTIMEO3", true , minDate: DateTime.Now.AddDays(-1).ToString() , maxDate: DateTime.Now.AddDays(1).ToString() , onpicked: "onpicked") |
 | `DEFAULTVALUE` | 设置保存默认值 |  |
@@ -3495,12 +3496,12 @@
 | `PREPARERDATE` | 填报时间(单据每次点保存更新的时间) |  |
 | `REVIEWUSERID` | 复核人 |  |
 | `STARTTIMENO2` | NO2开始时间 | NO2 / , Model.STARTTIMENO2 , true , "yyyy-MM-dd HH:mm", "ENDTIMENO2", false , minDate: DateTime.Now.AddDays(-1).ToString() , maxDate: DateTime.Now.AddDays(1).ToString() , onpicked: "onpicked" ) / , Model.ENDTIMENO2 , true , "yyyy-MM-dd HH:mm", "STARTTIMENO2", true , minDate: DateTime.Now.AddDays(-1).ToString() , maxDate: DateTime.Now.AddDays(1).ToString() , onpicked: "onpicked") |
-| `STARTTIMESO2` | SO2开始时间 | 蓝盾设备零点校准 / SO2 / , Model.STARTTIMESO2 , true , "yyyy-MM-dd HH:mm", "ENDTIMESO2", false , minDate: DateTime.Now.AddDays(-1).ToString() , maxDate: DateTime.Now.AddDays(1).ToString() , onpicked: "onpicked" ) / , Model.ENDTIMESO2 , true , "yyyy-MM-dd HH:mm", "STARTTIMESO2", true , minDate: DateTime.Now.AddDays(-1).ToString() , maxDate: DateTime.Now.AddDays(1).ToString() , onpicked: "onpicked") |
+| `STARTTIMESO2` | SO2开始时间 | 蓝盾设备零点校准 |
 | `AUDITORUSERID` | 审核人 |  |
 | `SPECTRUMCHECK` | 光谱采样的稳定性是否通过 | 光谱采样的稳定性 |
 | `DISPLAYVALUEO3` | O3显示值 | O3 / , Model.STARTTIMEO3 , true , "yyyy-MM-dd HH:mm", "ENDTIMEO3", false , minDate: DateTime.Now.AddDays(-1).ToString() , maxDate: DateTime.Now.AddDays(1).ToString() , onpicked: "onpicked" ) / , Model.ENDTIMEO3 , true , "yyyy-MM-dd HH:mm", "STARTTIMEO3", true , minDate: DateTime.Now.AddDays(-1).ToString() , maxDate: DateTime.Now.AddDays(1).ToString() , onpicked: "onpicked") |
 | `PREPARERUSERID` | 填表人 |  |
-| `CALIBRATIONDATE` | 校准日期 | 仪器型号： / 校准日期： |
+| `CALIBRATIONDATE` | 校准日期 | 校准日期 |
 | `DISPLAYVALUENO2` | NO2显示值 | NO2 / , Model.STARTTIMENO2 , true , "yyyy-MM-dd HH:mm", "ENDTIMENO2", false , minDate: DateTime.Now.AddDays(-1).ToString() , maxDate: DateTime.Now.AddDays(1).ToString() , onpicked: "onpicked" ) / , Model.ENDTIMENO2 , true , "yyyy-MM-dd HH:mm", "STARTTIMENO2", true , minDate: DateTime.Now.AddDays(-1).ToString() , maxDate: DateTime.Now.AddDays(1).ToString() , onpicked: "onpicked") |
 | `DISPLAYVALUESO2` | SO2显示值 | 蓝盾设备零点校准 / SO2 / , Model.STARTTIMESO2 , true , "yyyy-MM-dd HH:mm", "ENDTIMESO2", false , minDate: DateTime.Now.AddDays(-1).ToString() , maxDate: DateTime.Now.AddDays(1).ToString() , onpicked: "onpicked" ) / , Model.ENDTIMESO2 , true , "yyyy-MM-dd HH:mm", "STARTTIMESO2", true , minDate: DateTime.Now.AddDays(-1).ToString() , maxDate: DateTime.Now.AddDays(1).ToString() , onpicked: "onpicked") |
 | `GRATINGSITUATION` | 光栅定位的准确性异常时处理记录 | 光栅定位的准确性 |
@@ -3510,7 +3511,7 @@
 | `CALIBRATIONVALUEO3` | O3标定值 | O3 / , Model.STARTTIMEO3 , true , "yyyy-MM-dd HH:mm", "ENDTIMEO3", false , minDate: DateTime.Now.AddDays(-1).ToString() , maxDate: DateTime.Now.AddDays(1).ToString() , onpicked: "onpicked" ) / , Model.ENDTIMEO3 , true , "yyyy-MM-dd HH:mm", "STARTTIMEO3", true , minDate: DateTime.Now.AddDays(-1).ToString() , maxDate: DateTime.Now.AddDays(1).ToString() , onpicked: "onpicked") |
 | `CALIBRATIONVALUENO2` | NO2标定值 | NO2 / , Model.STARTTIMENO2 , true , "yyyy-MM-dd HH:mm", "ENDTIMENO2", false , minDate: DateTime.Now.AddDays(-1).ToString() , maxDate: DateTime.Now.AddDays(1).ToString() , onpicked: "onpicked" ) / , Model.ENDTIMENO2 , true , "yyyy-MM-dd HH:mm", "STARTTIMENO2", true , minDate: DateTime.Now.AddDays(-1).ToString() , maxDate: DateTime.Now.AddDays(1).ToString() , onpicked: "onpicked") |
 | `CALIBRATIONVALUESO2` | SO2标定值 | 蓝盾设备零点校准 / SO2 / , Model.STARTTIMESO2 , true , "yyyy-MM-dd HH:mm", "ENDTIMESO2", false , minDate: DateTime.Now.AddDays(-1).ToString() , maxDate: DateTime.Now.AddDays(1).ToString() , onpicked: "onpicked" ) / , Model.ENDTIMESO2 , true , "yyyy-MM-dd HH:mm", "STARTTIMESO2", true , minDate: DateTime.Now.AddDays(-1).ToString() , maxDate: DateTime.Now.AddDays(1).ToString() , onpicked: "onpicked") |
-| `LIGHTINTENSITYVALUE` | 光路光强(外光光强）检查值 | 光路光强(外光光强） / &gt;30000 |
+| `LIGHTINTENSITYVALUE` | 光路光强(外光光强）检查值 | 光路光强(外光光强） |
 | `RFWLONGOPTICALPATHID` | 流水号 |  |
 | `LIGHTINTENSITYSITUATION` | 光路光强(外光光强）异常时处理记录 | 光路光强(外光光强） / &gt;30000 |
 
@@ -3522,9 +3523,9 @@
 | 列 | 含义（实体注释） | 视图标签 |
 | --- | --- | --- |
 | `ISOK1` |  |  |
-| `ISOK2` |  |  |
-| `ISOK3` |  |  |
-| `ISOK4` |  |  |
+| `ISOK2` |  | 清扫能见度仪，检查设备状态，正常或故障 |
+| `ISOK3` |  | 是否故障送修 |
+| `ISOK4` |  | 是否维护雨量传感器 |
 | `AREAID` | 省市区 |  |
 | `CHECKDATE` | 检查时间 |  |
 | `STATIONID` | 站点ID |  |
@@ -3540,14 +3541,14 @@
 | `OPERATIONSUNITID` | 运维单位ID |  |
 | `WEATHERSITUATION` | 气象五参数运行状况及处置情况 |  |
 | `WORKINGORDERCODE` | 工单号 |  |
-| `WEATHERDEVICEMODEL` | 气象五参数仪器型号 |  |
+| `WEATHERDEVICEMODEL` | 气象五参数仪器型号 | 气象五参数 |
 | `CITYCAMERASITUATION` | 城市摄影系统运行状况及处置情况 |  |
 | `VISIBILITYSITUATION` | 能见度仪器运行状况及处置情况 |  |
-| `CITYCAMERADEVICEMODEL` | 城市摄影系统仪器型号 |  |
+| `CITYCAMERADEVICEMODEL` | 城市摄影系统仪器型号 | 城市摄影系统 |
 | `RFWOTHERDEVICECHECKID` | 流水号 |  |
-| `VISIBILITYDEVICEMODEL` | 能见度仪器型号 |  |
+| `VISIBILITYDEVICEMODEL` | 能见度仪器型号 | 能见度仪器 |
 | `DATAACQUISITIONSITUATION` | 数采系统软硬件运行状况及处置情况 |  |
-| `DATAACQUISITIONDEVICEMODEL` | 数采系统软硬件仪器型号 |  |
+| `DATAACQUISITIONDEVICEMODEL` | 数采系统软硬件仪器型号 | 数采系统软硬件 |
 
 ## RF_W_PmCheck
 - 实体文件：`ReportForms/RF_W_PmCheck.cs`
@@ -3555,25 +3556,25 @@
 | 列 | 含义（实体注释） | 视图标签 |
 | --- | --- | --- |
 | `AREAID` | 省市区 |  |
-| `REMARK` | 备注 |  |
+| `REMARK` | 备注 | 备注 |
 | `CHECKDATE` | 检查时间 |  |
 | `STATIONID` | 站点ID |  |
 | `CREATEDATE` | 创建日期 |  |
 | `OTHERVALUE` | 其他参数 |  |
 | `REVIEWDATE` | 复核时间 |  |
 | `AUDITORDATE` | 审核时间 |  |
-| `DEVICEBRAND` |  |  |
-| `DEVICECODEN` | 仪器编号 |  |
-| `DEVICEMODEL` | 仪器型号 |  |
+| `DEVICEBRAND` |  | 仪器品牌 |
+| `DEVICECODEN` | 仪器编号 | 仪器编号 |
+| `DEVICEMODEL` | 仪器型号 | 仪器型号 |
 | `PROCESSTYPE` | 处理方式（1：现场维修/调试，2：更换备机，3：其他） |  |
-| `AIRTEMPVALUE` | 采样管温度检查值 |  |
+| `AIRTEMPVALUE` | 采样管温度检查值 | 采样管温度(Air.Temp) |
 | `DEFAULTVALUE` | 设置保存默认值 |  |
 | `PREPARERDATE` | 填报时间(单据每次点保存更新的时间) |  |
 | `REVIEWUSERID` | 复核人 |  |
 | `RFWPMCHECKID` | 流水号 |  |
 | `AUDITORUSERID` | 审核人 |  |
 | `CHECKISNORMAL` | 检查PM2.5、PM10分析仪相对湿度、温度传感器、压力和动态加热装置是否正常 |  |
-| `MAINFLOWVALUE` | 流量检查值 |  |
+| `MAINFLOWVALUE` | 流量检查值 | 流量(Main Flow) |
 | `POLLUTANTTYPE` | 污染物类型 |  |
 | `PREPARERUSERID` | 填表人 |  |
 | `AIRTEMPISNORMAL` | 采样管温度是否正常 |  |
@@ -3582,7 +3583,7 @@
 | `OPERATIONSUNITID` | 运维单位ID |  |
 | `WORKINGORDERCODE` | 工单号 |  |
 | `MAINFLOWEXCEPTION` | 流量异常时处理记录 |  |
-| `TAPEUSAGEDISPOSAL` | 纸带使用量及处置情况 |  |
+| `TAPEUSAGEDISPOSAL` | 纸带使用量及处置情况 | 纸带使用量及处置情况 |
 | `TEOMMEMBRANEDISPOSAL` | TEOM滤膜负载及处置情况 |  |
 
 ## RF_W_STANDARD_ALL
@@ -3604,14 +3605,14 @@
 | `REVIEWUSERID` | 复核人 |  |
 | `AUDITORUSERID` | 审核人 |  |
 | `POLLUTANTTYPE` | 污染物类型 |  |
-| `DEVICEMODEL_CO` | 型号CO | 一氧化碳分析仪 / 与仪器显示流量误差在10%范围内 |
-| `DEVICEMODEL_DT` | 型号DT | 动态气体校准仪 / &nbsp; |
-| `DEVICEMODEL_LJ` | 型号LJ | 零气发生器 / &nbsp; |
-| `DEVICEMODEL_O3` | 型号O3 | 臭氧分析仪 / 与仪器显示流量误差在10%范围内 |
+| `DEVICEMODEL_CO` | 型号CO | 一氧化碳分析仪 |
+| `DEVICEMODEL_DT` | 型号DT | 动态气体校准仪 |
+| `DEVICEMODEL_LJ` | 型号LJ | 零气发生器 |
+| `DEVICEMODEL_O3` | 型号O3 | 臭氧分析仪 |
 | `PREPARERUSERID` | 填表人 |  |
 | `CALIBRATIONDATE` | 校准日期 |  |
-| `DEVICEMODEL_NO2` | 型号NO2 | 氮氧化物分析仪 / 与仪器显示流量误差在10%范围内 |
-| `DEVICEMODEL_SO2` | 型号SO2 | 二氧化硫分析仪 / 与仪器显示流量误差在10%范围内 |
+| `DEVICEMODEL_NO2` | 型号NO2 | 氮氧化物分析仪 |
+| `DEVICEMODEL_SO2` | 型号SO2 | 二氧化硫分析仪 |
 | `RFSTANDARDALLID` | id |  |
 | `DEVICEBZVALUE_CO` | 标准值CO | 一氧化碳分析仪 / 与仪器显示流量误差在10%范围内 |
 | `DEVICEBZVALUE_DT` | 标准值DT | 动态气体校准仪 / &nbsp; |
@@ -3621,7 +3622,7 @@
 | `DEVICEJCVALUE_DT` | 监测值DT | 动态气体校准仪 / &nbsp; |
 | `DEVICEJCVALUE_LJ` | 监测值LJ | 零气发生器 / &nbsp; |
 | `DEVICEJCVALUE_O3` | 监测值O3 | 臭氧分析仪 / 与仪器显示流量误差在10%范围内 |
-| `DEVICEMODEL_PM10` | 型号PM10 | 颗粒物在线分析仪 / 16.7L/min,与仪器标准流量误差在5%范围内 |
+| `DEVICEMODEL_PM10` | 型号PM10 | 颗粒物在线分析仪 |
 | `DEVICEMODEL_PM25` | 型号PM25 | 颗粒物在线分析仪 PM25 / 16.7L/min,与仪器标准流量误差在5%范围内 |
 | `DEVICEWCVALUE_CO` | 误差CO | 一氧化碳分析仪 / 与仪器显示流量误差在10%范围内 |
 | `DEVICEWCVALUE_DT` | 误差DT | 动态气体校准仪 / &nbsp; |
@@ -3651,24 +3652,24 @@
 | 列 | 含义（实体注释） | 视图标签 |
 | --- | --- | --- |
 | `AREAID` | 省市区 |  |
-| `REMARK` | 备注 | 设备预计 修回时间 / 备注 |
+| `REMARK` | 备注 | 备注 |
 | `PROJECT` | 项目 | 项目 |
 | `CHECKDATE` | 检查时间 |  |
 | `CONDITION` | 设备维修情况 | 维修情况 |
-| `FLOWCHECK` | 流量检查 | 流量检查 / 颗粒物标准膜校准 |
-| `SPANCHECK` | 跨度检查 | 零点检查 / 跨度检查 |
+| `FLOWCHECK` | 流量检查 | 流量检查 |
+| `SPANCHECK` | 跨度检查 | 跨度检查 |
 | `STATIONID` | 站点ID |  |
-| `ZEROCHECK` | 零点检查 | 零点检查 / 跨度检查 |
-| `CHANGETIME` | 备机更换时间 | 备机 厂家及型号 / 备机 更换时间 |
+| `ZEROCHECK` | 零点检查 | 零点检查 |
+| `CHANGETIME` | 备机更换时间 | 备机 更换时间 |
 | `CREATEDATE` | 创建日期 |  |
 | `REVIEWDATE` | 复核时间 |  |
 | `AUDITORDATE` | 审核时间 |  |
-| `CALIBRATION` | 颗粒物标准膜校准 | 流量检查 / 颗粒物标准膜校准 |
-| `INSTALLTIME` | 设备安装时间 | 原设备 厂家及型号 / 设备 安装时间 |
+| `CALIBRATION` | 颗粒物标准膜校准 | 颗粒物标准膜校准 |
+| `INSTALLTIME` | 设备安装时间 | 设备 安装时间 |
 | `PROCESSTYPE` | 处理方式（1：现场维修/调试，2：更换备机，3：其他） |  |
-| `DEVICEMODEL1` | 原设备厂家及型号 | 原设备 厂家及型号 / 设备 安装时间 |
-| `DEVICEMODEL2` | 备机厂家及型号 | 备机 厂家及型号 / 备机 更换时间 |
-| `EXCHANGETIME` | 设备预计修回时间 | 设备预计 修回时间 / 备注 |
+| `DEVICEMODEL1` | 原设备厂家及型号 | 原设备 厂家及型号 |
+| `DEVICEMODEL2` | 备机厂家及型号 | 备机 厂家及型号 |
+| `EXCHANGETIME` | 设备预计修回时间 | 设备预计 修回时间 |
 | `FAILURECAUSE` | 故障原因 | 故障原因 |
 | `PREPARERDATE` | 填报时间(单据每次点保存更新的时间) |  |
 | `REVIEWUSERID` | 复核人 |  |
@@ -3731,7 +3732,7 @@
 | `HAS_NO` |  |  |
 | `HAS_O3` |  |  |
 | `HAS_PM` |  |  |
-| `REMARK` | 备注 | 维护总结： |
+| `REMARK` | 备注 | 维护总结 |
 | `HAS_SO2` |  |  |
 | `CHECKDATE` | 检查日期 |  |
 | `STATIONID` | 站点ID |  |
