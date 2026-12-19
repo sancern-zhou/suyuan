@@ -11,16 +11,20 @@ from contextvars import ContextVar
 from datetime import datetime
 from typing import Literal
 
+import structlog
 from pydantic import Field, model_validator
 
 from app.scheduled_tasks.models.event import TaskEvent
 from app.scheduled_tasks.models.execution import ExecutionStatus
 from app.services import jiangsu_smart_event_judgment as rules
+from app.services import jiangsu_smart_event_presence as presence
 from app.services import task_review
 from app.services.jiangsu_smart_event import (
     SMART_EVENT_EVENT_TYPE, SMART_EVENT_TASK_ID, JiangsuSmartEventService, _card_accepts_execution,
 )
 from app.tools.base.tool_interface import LLMTool, ToolCategory
+
+logger = structlog.get_logger()
 
 SUBMIT_TOOL = rules.SMART_EVENT_SUBMIT_TOOL
 DECISION_LABELS = {"needs_action": "建议处置", "approve": "建议通过", "needs_evidence": "需人工补证"}
@@ -82,6 +86,11 @@ class SmartEventJudgment(task_review.ReviewModel):
     same_cause: Literal["true", "false", "待确认"] | None = Field(
         default=None, description="仅增量研判填写：新增线索与上一轮事件是否同一原因")
     continuity_basis: str | None = Field(default=None, max_length=300, description="仅增量研判填写：同因、不同原因或无法确认的依据")
+    onsite_om_note: str | None = Field(
+        default=None, max_length=200,
+        description=(
+            "证据导读「在场与工单对齐」的事实与结论不符时必填（提交被驳回时会说明是哪种情形）："
+            "写明在场人员与工单为何不适用；工单处理中、待分配或未填执行内容不构成理由"))
 
     @model_validator(mode="after")
     def validate_combination(self):
@@ -147,6 +156,26 @@ def _round_problems(judgment: SmartEventJudgment, smart_event: dict, continuity:
     return problems
 
 
+def _onsite_review_problem(payload: dict, judgment: SmartEventJudgment) -> str | None:
+    """核对本轮锁定的证据包：结论有没有绕开「在场与工单对齐」里的事实。
+
+    规则正文要模型自己读，实测多数研判并不读；提交这一步由代码把事实和规则一起送回，
+    模型仍然自己下结论——要么改判，要么写下在场与工单为何不适用。
+    """
+    path = payload.get("evidence_package_path")
+    if not path:
+        return None
+    try:
+        alignment = presence.load_alignment(str(path))
+    except (OSError, ValueError) as exc:
+        # 证据包读不到时复核无从做起；提交本身仍以模型已读的证据为准，缺口留在日志里。
+        logger.warning("smart_event_onsite_review_unavailable", path=str(path), error=str(exc))
+        return None
+    return presence.review_problem(
+        alignment, event_type=judgment.event_type,
+        compliance=judgment.compliance_explanation_result, note=judgment.onsite_om_note)
+
+
 def _build_submission(judgment: SmartEventJudgment, *, event_id: str, execution_event_id: str, site_name: str,
                       continuity: dict | None) -> tuple[dict, str, str, list[str]]:
     level, level_basis = rules.derive_level(
@@ -196,7 +225,11 @@ def _build_submission(judgment: SmartEventJudgment, *, event_id: str, execution_
             "status": "uncertain" if check.missing_evidence else "pass",
             "basis": check.basis,
             "missing_evidence": check.missing_evidence,
-        } for check in judgment.checks],
+        } for check in judgment.checks]
+        # 模型顶着「在场与工单对齐」的事实仍判不能解释时，它的理由要留在复核卡上。
+        + ([{"name": presence.NOTE_CHECK_NAME, "status": "uncertain",
+             "basis": judgment.onsite_om_note.strip(), "missing_evidence": []}]
+           if (judgment.onsite_om_note or "").strip() else []),
         "actions": judgment.actions,
     }
     return submission, level, level_basis, ignored
@@ -226,6 +259,9 @@ def _persist_judgment(judgment: SmartEventJudgment, context) -> dict:
     problems = _round_problems(judgment, smart_event, continuity)
     if problems:
         raise ValueError("；".join(problems))
+    onsite_problem = _onsite_review_problem(payload, judgment)
+    if onsite_problem:
+        raise ValueError(onsite_problem)
     submission, level, level_basis, ignored = _build_submission(
         judgment, event_id=event_id, execution_event_id=event.event_id,
         site_name=str(attributes.get("site_name") or smart_event.get("site_name") or ""), continuity=continuity)

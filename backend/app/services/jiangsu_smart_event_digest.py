@@ -5,10 +5,15 @@ import json
 import os
 import re
 import tempfile
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
+import structlog
+
+from app.services import jiangsu_smart_event_presence as presence
 from app.utils.path_config import format_agent_path
+
+logger = structlog.get_logger(__name__)
 
 # 页面上限按 read_file 结果进入模型上下文时的真实体积定（2026-12-12 实测）：结果里除正文
 # 外还带 2000 字符续读预览等副本，.md 会再多一份 markdown 预览。单页 6000 字符以内的
@@ -431,37 +436,35 @@ def _parse_dt(value):
         return None
 
 
-# 异常线索开始前的短时间窗：门禁进站/安防人脸抓拍优先核对是否运维维护操作（judgment-rules 同口径）。
-PRE_EVENT_MINUTES = 60
+def _near_clue_lines(name, source, package):
+    """线索时刻前后临近时段内的门禁/安防告警单独列出，供运维进站核验优先阅读。
 
-
-def _pre_event_lines(name, source, package):
-    """事件开始前短时间窗内的门禁/安防告警单独列出，供运维进站核验优先阅读。"""
+    窗口取线索前后各 NEAR_MINUTES（放宽到异常发生前 3 小时内）：触发后才到场的运维（如接
+    报警后进站处置）同样要列出。每条注明相对线索的时刻，与入口页「在场与工单对齐」同一口径。
+    """
     if name not in ("door", "video"):
         return
-    event = _dict(_dict(_dict(package.get("time_windows")).get("event")))
-    start = _parse_dt(event.get("start"))
-    if start is None:
+    alignment = presence.align(_dict(package.get("sources")), package)
+    if alignment is None:
         return
     data = source.get("data")
     rows = _list(_dict(data).get("list")) if isinstance(data, dict) else _list(data)
     time_key = "eventTime" if name == "door" else "captured_at"
+    margin = timedelta(minutes=presence.NEAR_MINUTES)
     hits = []
     for row in rows:
         if not isinstance(row, dict):
             continue
-        at = _parse_dt(row.get(time_key))
-        if at is None:
+        at = presence.parse_time(row.get(time_key))
+        if at is None or not alignment.start - margin <= at <= alignment.end + margin:
             continue
-        minutes = (start - at).total_seconds() / 60
-        if 0 <= minutes <= PRE_EVENT_MINUTES:
-            hits.append((minutes, row))
+        hits.append((at, {**row, "相对线索": alignment.relation(at)}))
     if not hits:
         return
     hits.sort(key=lambda item: item[0])
-    yield (f"## 事件开始（{event.get('start')}）前 {PRE_EVENT_MINUTES} 分钟内的记录"
+    yield (f"## 线索时刻（{alignment.end:%Y-%m-%d %H:%M:%S}）前后{presence.window_text()}内的记录"
            "（运维进站优先核验：门禁看人员姓名，安防告警看抓拍图片）")
-    yield from _records([row for _minutes, row in hits], _COLUMNS.get(name, ()))
+    yield from _records([row for _at, row in hits], (("相对线索", "相对线索"),) + _COLUMNS.get(name, ()))
 
 
 def _source_lines(name, source, package):
@@ -522,7 +525,7 @@ def _source_lines(name, source, package):
             data = data["list"]
         yield _count_note(source.get("record_count"), data)
         yield from _records(data, _COLUMNS.get(name, ()))
-    yield from _pre_event_lines(name, source, package)
+    yield from _near_clue_lines(name, source, package)
 
 
 def _windows(value):
@@ -538,16 +541,6 @@ def _windows(value):
     if extra:
         parts.append(_fields(extra, sorted(extra)))
     return "time_windows：" + "；".join(parts)
-
-
-def _door_label(row):
-    raw = str(row.get("eventName") or row.get("eventType") or "").strip()
-    low = raw.lower()
-    if "successcard" in low:
-        return "刷卡"
-    if "button" in low:
-        return "按钮开门"
-    return raw or "门禁事件"
 
 
 def _monitoring_mark_hours(sources):
@@ -592,84 +585,14 @@ def _format_mark_hours(marks):
     return "；".join([*groups[:2], f"…（共{len(groups)}小时）", groups[-1]])
 
 
-def _plan_order_lines(sources):
-    """当日新建计划工单摘要：事前计划是运维进站的正常合规依据（完成工单内容多为事后填报）。"""
-    data = _dict(sources.get("compliance")).get("data")
-    rows = _list(data) if isinstance(data, list) else _list(_dict(data).get("list"))
-    lines = []
-    for row in rows:
-        if not isinstance(row, dict):
-            continue
-        create_type = str(row.get("orderCreateTypeStr") or row.get("orderCreateType") or "").strip()
-        if create_type not in {"计划", "Plan"}:
-            continue
-        at = _parse_dt(row.get("createTime"))
-        label = f"{row.get('ruleTypeName') or ''}{row.get('orderTypeStr') or ''}".strip() or "计划工单"
-        status = (str(row.get("orderStatusStr") or "").strip()
-                  or str(row.get("workFlowStatusStr") or "").strip()
-                  or str(row.get("currentPointName") or "").strip() or "—")
-        when = at.strftime("%H:%M:%S") if at is not None else "—"
-        lines.append(f"{when} {label}（计划/{status}）")
-    return lines
-
-
 def _presence_lines(sources, package):
-    """入口页摘要门禁/安防人员在场时段，便于先核对运维进站；完整明细仍在来源页。"""
-    door = _dict(sources.get("door"))
-    door_data = door.get("data")
-    door_rows = _list(_dict(door_data).get("list")) if isinstance(door_data, dict) else _list(door_data)
-    video_rows = _list(_dict(sources.get("video")).get("data"))
-    start = _parse_dt(_dict(_dict(_dict(package.get("time_windows")).get("event"))).get("start"))
-    plan_lines = _plan_order_lines(sources)
-    mark_hours = _monitoring_mark_hours(sources)
-    door_hits = []
-    for row in door_rows:
-        if not isinstance(row, dict):
-            continue
-        at = _parse_dt(row.get("eventTime"))
-        if at is not None:
-            door_hits.append((at, row))
-    video_hits = []
-    for row in video_rows:
-        if not isinstance(row, dict):
-            continue
-        at = _parse_dt(row.get("captured_at"))
-        if at is not None:
-            video_hits.append((at, row))
-    if not door_hits and not video_hits and not plan_lines:
-        return
-    yield "## 门禁与安防在场线索"
-    door_hits.sort(key=lambda item: item[0])
-    if door_hits:
-        shown = door_hits if len(door_hits) <= 3 else door_hits[-3:]
-        parts = []
-        for at, row in shown:
-            who = str(row.get("personName") or "").strip() or "无姓名"
-            parts.append(f"{at.strftime('%H:%M:%S')} {who} {_door_label(row)}")
-        prefix = (f"门禁{len(door_hits)}条：" if len(door_hits) <= 3
-                  else f"门禁{len(door_hits)}条（近{len(shown)}条）：")
-        yield prefix + "；".join(parts)
-    video_hits.sort(key=lambda item: item[0])
-    if video_hits:
-        first_at, _first_row = video_hits[0]
-        last_at, _last_row = video_hits[-1]
-        labels = sorted({str(row.get("event_type_label") or row.get("event_type") or "安防告警")
-                         for _, row in video_hits})
-        if first_at.date() == last_at.date():
-            span = f"{first_at.strftime('%H:%M:%S')}—{last_at.strftime('%H:%M:%S')}"
-        else:
-            span = f"{first_at.strftime('%m-%d %H:%M')}—{last_at.strftime('%m-%d %H:%M')}"
-        yield f"安防{len(video_hits)}条（{'/'.join(labels)}）{span}"
-        if start is not None and first_at <= start <= last_at:
-            yield "抓拍首末时间跨越告警触发时刻，不代表持续在场。"
-    if mark_hours:
-        yield "异常标记：" + _format_mark_hours(mark_hours)
-    if start is not None:
-        yield f"触发线索：{start:%H:%M:%S}；跨时段另核同因。"
-    if plan_lines:
-        shown_plans = plan_lines[:2]
-        extra = f"；另有{len(plan_lines) - 2}条" if len(plan_lines) > 2 else ""
-        yield "计划工单：" + "；".join(shown_plans) + extra
+    """入口页写代码对齐好的在场与工单事实（与提交复核同一口径）；完整明细仍在来源页。
+
+    首末时间加一句「不代表持续在场」要模型自己做时间对齐，实测它会把触发前几秒的抓拍
+    读成「门禁仅一条、不能解释」；这里直接给出线索前后最近的记录和工单与触发的先后。
+    """
+    yield from presence.alignment_lines(
+        presence.align(sources, package), _format_mark_hours(_monitoring_mark_hours(sources)))
 
 
 def _index_lines(package, names, pages):
@@ -692,7 +615,15 @@ def _index_lines(package, names, pages):
         if files and source_file_name(name) != f"{name}.json":
             files.append(f"原文 sources/{source_file_name(name)} → data")
         title = SOURCE_TITLES.get(name)
-        summary = _fields(source, ("summary", "message", "error", "reason")) if source else sources.get(name)
+        # 成功且已有摘要页的来源不再在首页重复 summary（每个摘要页首行都会再写一遍）：
+        # 首页要留给「在场与工单对齐」，整页保持在 read_file 的 2000 字符预览以内。
+        # 为空、失败、未采集与部分成功的来源没有可读正文，仍在这里写明原因。
+        paged = source.get("status") == "success" and any(item.startswith("digest-") for item in files)
+        if source:
+            summary = (_fields(source, ("message", "error", "reason")) if paged
+                       else _fields(source, ("summary", "message", "error", "reason")))
+        else:
+            summary = sources.get(name)
         rows.append([f"{name}（{title}）" if title else name, "、".join(files) or "—",
                      source.get("status") or statuses.get(name), source.get("record_count"), summary])
     if "collection_notes" in pages:
@@ -759,10 +690,23 @@ def build_evidence_digest(package: dict) -> list[dict]:
     return [*index, *sections]
 
 
-def _publish_missing(path: Path, text: str) -> None:
-    """同目录临时文件写完再原子链接；并发补写者也不能替换已有文件。"""
-    if path.is_file():
-        return
+def _needs_publish(path: Path, text: str) -> bool:
+    """已有页与当前渲染结果一致就不动它；读不了（撞上并发补写的共享冲突）按需要发布处理。"""
+    try:
+        return path.read_text(encoding="utf-8") != text
+    except OSError:
+        return True
+
+
+def _publish(path: Path, text: str) -> int:
+    """同目录临时文件写完再原子发布，返回落盘后的字符数。
+
+    缺页用硬链接一次到位；已有但与当前渲染结果不同的页原子替换——摘要页是代码渲染的视图，
+    渲染规则更新后旧页不让位，研判读到的就还是旧视图。读者正开着这一页时 Windows 不允许替换，
+    留到下次调用再换并留下告警。原始 index 与来源文件不经过这里。
+    """
+    if path.is_file() and not _needs_publish(path, text):
+        return len(text)
     fd, name = tempfile.mkstemp(dir=path.parent)
     try:
         with os.fdopen(fd, "wb") as handle:
@@ -774,12 +718,27 @@ def _publish_missing(path: Path, text: str) -> None:
         except FileExistsError:
             if not path.is_file():
                 raise
+            if not _needs_publish(path, text):
+                return len(text)
+            try:
+                os.replace(name, path)
+            except OSError as exc:
+                logger.warning("smart_event_digest_refresh_deferred", path=str(path), error=str(exc))
+                try:
+                    return len(path.read_text(encoding="utf-8"))
+                except OSError:
+                    return len(text)
     finally:
         Path(name).unlink(missing_ok=True)
+    return len(text)
 
 
 def ensure_evidence_digest(dir_path: Path, package: dict) -> list[dict] | None:
-    """对重组后的完整包补齐派生文件，入口最后发布，旧 index 和原始来源不变。"""
+    """对重组后的完整包补齐派生文件，入口最后发布，旧 index 和原始来源不变。
+
+    摘要页跟着当前代码的渲染结果走：缺的补上，内容过期的重新发布（2026-12-19 实测近 6 天
+    71 个事件的最新证据包导读都停在旧格式，只重启不换页，研判读到的仍是旧视图）。
+    """
     entries = build_evidence_digest(package)
     if not entries:
         return None
@@ -787,9 +746,7 @@ def ensure_evidence_digest(dir_path: Path, package: dict) -> list[dict] | None:
     manifest = []
     for entry in reversed(entries):
         path = dir_path / f"{entry['name']}{PAGE_SUFFIX}"
-        _publish_missing(path, entry["text"])
-        # 字符数按刚写入的正文算：并发补写时回读文件在 Windows 上会撞上共享冲突，
-        # 而同一份证据的重建结果确定，回读不会得到别的值。
+        # 字符数按落盘的正文算；旧页被读者占着没能替换时，就是旧页的长度。
         manifest.append({"name": entry["name"], "path": format_agent_path(path),
-                         "title": entry["title"], "chars": len(entry["text"])})
+                         "title": entry["title"], "chars": _publish(path, entry["text"])})
     return manifest[::-1]
