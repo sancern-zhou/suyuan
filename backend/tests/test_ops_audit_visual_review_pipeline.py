@@ -810,3 +810,32 @@ def test_run_rules_tool_schema_exposes_the_pending_policy():
     assert parameters["visual_pending_policy"]["enum"] == ["block", "separate"]
     assert parameters["visual_pending_policy"]["default"] == "block"
     assert parameters["enable_visual"]["default"] is False
+
+
+def test_multipoint_curve_evidence_dir_stays_on_the_short_engine_root(monkeypatch, tmp_path):
+    """多点校准的曲线证据目录固定用引擎短路径，不随 output_dir 进执行目录。
+
+    2026-12-19 首轮每日视觉审核实测：执行目录本身已接近 MAX_PATH，曲线证据再拼
+    工单/污染物/文件名后必超（WinError 206），4 条多点任务全部"资料不足"。
+    """
+
+    from app.services.ops_audit import rule_engine
+    from app.services.ops_work_order_audit_engine import OUTPUT_DIR
+
+    class _Stop(Exception):
+        pass
+
+    captured: dict = {}
+
+    def fake_audit_dataset(dataset, **kwargs):
+        captured.update(kwargs)
+        raise _Stop()
+
+    monkeypatch.setattr(rule_engine, "audit_dataset", fake_audit_dataset)
+    deep_output_dir = tmp_path / "executions" / ("gd_routine_work_order_visual_audit" + "-x" * 12) / "ops_audit"
+    with pytest.raises(_Stop):
+        rule_engine.run_rule_engine({"orders": []}, output_dir=deep_output_dir, persist_outputs=False)
+
+    expected = (OUTPUT_DIR / "visual_evidence" / "multipoint_curves").resolve()
+    assert Path(captured["visual_evidence_dir"]).resolve() == expected
+    assert expected != deep_output_dir.resolve()

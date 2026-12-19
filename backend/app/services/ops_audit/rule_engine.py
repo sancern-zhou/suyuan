@@ -75,11 +75,15 @@ def run_rule_engine(
         raise ValueError(f"unknown visual_pending_policy: {visual_pending_policy}")
     output_dir = (output_dir or OUTPUT_DIR).resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
+    # 多点校准的曲线证据固定落在引擎短路径（registry/memory/ops/audit），不随 output_dir
+    # 进执行目录：生产里执行目录本身已接近 MAX_PATH，再拼曲线图文件名必超
+    # （2026-12-19 首轮每日视觉审核 4 条多点任务全部 WinError 206 资料不足）。
+    # 证据按（工单, 污染物, 文件名+摘要）寻址，共享目录跨运行去重。
     audit = audit_dataset(
         dataset,
         enable_visual=enable_visual,
         enable_non_visual=enable_non_visual,
-        visual_evidence_dir=output_dir / "visual_evidence" / "multipoint_curves",
+        visual_evidence_dir=OUTPUT_DIR / "visual_evidence" / "multipoint_curves",
         visual_rule_id=visual_rule_id,
     )
     audit["evidence"] = build_dataset_evidence(dataset, audit=audit, evidence_level=evidence_level)
