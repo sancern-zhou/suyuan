@@ -430,3 +430,90 @@ def test_flow_watermark_date_only_on_a_different_date_still_flags(monkeypatch):
     assert evidence["date_only_watermark"] is True
     # date-only 解析成当日 0 点后时刻窗也不匹配，级别取两者皆不一致；有效信号是日期不同。
     assert evidence["mismatch_level"] == "date_and_time_window"
+
+
+def _quarterly_watermark_task(form):
+    task = _watermark_task({})
+    task["forms"] = [("RF_Q_GaseousFlowCheck", form)]
+    task["item"] = {
+        "filename": "标气测量流量-50.jpg",
+        "source_path": "/WebFiles/NewFiles/Check/RF_Q_GaseousFlowCheck/50.jpg",
+        "typecode": "RF_Q_GaseousFlowCheck",
+        "types": ["photo"],
+    }
+    return task
+
+
+def _gas_flow_result_with_watermark(watermark_datetime):
+    def fake_extract(source, *, provider, task, prompt):
+        return {
+            "status": "success",
+            "data": {
+                "is_gas_flow_panel_photo": True,
+                "display_values": {},
+                "measured_values": {},
+                "watermark_datetime": watermark_datetime,
+                "watermark_confidence": 1.0,
+                "confidence": 0.95,
+            },
+        }
+
+    return fake_extract
+
+
+def _watermark_issues(issues):
+    return [issue for issue in issues if issue.rule_id == attachment_ocr_rules.FLOW_PHOTO_WATERMARK_TIME_RULE_ID]
+
+
+def test_flow_watermark_uses_quarterly_form_operation_window(monkeypatch):
+    """季度气表的运维时分窗口记在 SdtTime/EdtTime、检查日期记在 CREATEDATE：窗口内不报，窗口外要报。
+    此前这些列不在规则的参照表里，季度照片一次都不评估。"""
+    form = {"CREATEDATE": "2026-12-10 00:00:00", "SdtTime": "2026-12-10 17:20:00", "EdtTime": "2026-12-10 17:50:00"}
+    monkeypatch.setattr(
+        attachment_ocr_rules, "extract_attachment_json", _gas_flow_result_with_watermark("2026-12-10 17:24:00")
+    )
+    issues = []
+    attachment_ocr_rules.run_flow_visual_task(_quarterly_watermark_task(form), issues)
+
+    assert not _watermark_issues(issues)
+
+    monkeypatch.setattr(
+        attachment_ocr_rules, "extract_attachment_json", _gas_flow_result_with_watermark("2026-12-10 15:10:00")
+    )
+    issues = []
+    attachment_ocr_rules.run_flow_visual_task(_quarterly_watermark_task(form), issues)
+
+    watermark_issues = _watermark_issues(issues)
+    assert len(watermark_issues) == 1
+    evidence = json.loads(watermark_issues[0].evidence)
+    assert evidence["mismatch_level"] == "time_window"
+    assert evidence["check_date"] == "2026-12-10"
+    assert {row["field"] for row in evidence["reference_time_fields"]} == {"SdtTime", "EdtTime"}
+
+
+def test_flow_watermark_monthly_form_without_operation_window_is_not_evaluated(monkeypatch):
+    """月度气表只有建单时间 CREATEDATE、没有运维时分窗口：不拿建单时间去比照片时间。"""
+    task = _quarterly_watermark_task(
+        {"CREATEDATE": "2026-12-10 18:15:22", "DEVICEMODELSO2": "43i"}
+    )
+    task["forms"] = [("RF_M_GASEOUSFLOWCHECK", task["forms"][0][1])]
+    task["item"]["typecode"] = "RF_M_GASEOUSFLOWCHECK"
+    monkeypatch.setattr(
+        attachment_ocr_rules, "extract_attachment_json", _gas_flow_result_with_watermark("2026-12-10 15:19:00")
+    )
+    issues = []
+    attachment_ocr_rules.run_flow_visual_task(task, issues)
+
+    assert not _watermark_issues(issues)
+
+
+def test_flow_watermark_created_timestamp_is_not_taken_as_check_date(monkeypatch):
+    """有运维窗口、没有检查日期列时：带时刻的 CREATEDATE 是建单时间（可以晚于现场日期），不当检查日用。"""
+    form = {"CheckSdt": "2026-06-23 10:00:00", "CheckEdt": "2026-06-23 10:30:00", "CREATEDATE": "2026-06-25 09:12:00"}
+    monkeypatch.setattr(
+        attachment_ocr_rules, "extract_attachment_json", _gas_flow_result_with_watermark("2026-06-23 10:14:00")
+    )
+    issues = []
+    attachment_ocr_rules.run_flow_visual_task(_quarterly_watermark_task(form), issues)
+
+    assert not _watermark_issues(issues)

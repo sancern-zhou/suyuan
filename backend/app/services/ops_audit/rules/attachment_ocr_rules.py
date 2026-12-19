@@ -837,6 +837,15 @@ def _check_pm_flow_calibration_visual(
     calibration_fields = _pm_flow_calibration_comparison_fields(item)
     comparisons.extend(_compare_visual_value("before_flow", data.get("before_flow"), form, calibration_fields))
     comparisons.extend(_compare_visual_value("after_flow", data.get("after_flow"), form, calibration_fields))
+    if not comparisons:
+        # 照片没有校准前/后标识时，模型把读数只放进 visible_flow_values、前后字段留空
+        # （M3 首批 13 张里 9 张），此前这些照片一次比对都不发生。可见读数对同一组校准字段
+        # 比对，口径不变：任一字段一致即视为与记录一致。模型给了前/后读数时仍以它为准。
+        for entry in data.get("visible_flow_values") or []:
+            if isinstance(entry, dict):
+                comparisons.extend(
+                    _compare_visual_value("visible_flow", entry.get("value"), form, calibration_fields)
+                )
     comparisons = _prefer_matched_comparisons(comparisons)
     violations = [item for item in comparisons if item.get("status") == "mismatch"]
     if not violations:
@@ -1094,7 +1103,13 @@ def _check_flow_photo_watermark_time(
     windows = _flow_photo_reference_windows(form)
     if not windows:
         return
+    # 季度气表没有 CHECKDATE，检查日期记在 CREATEDATE。只认纯日期的 CREATEDATE（时刻 0 点）：
+    # 带时刻的是建单时间，可以晚于现场日期，拿它当检查日会误报日期不一致。
+    # 日期只在表单给出时分窗口时才用得到：月度气表两者皆无，照旧不评估。
+    created = _parse_datetime_value(form.get("CREATEDATE"))
     check_date = _parse_date_value(form.get("CHECKDATE"))
+    if check_date is None and created is not None and not (created.hour or created.minute or created.second):
+        check_date = created.date()
     if check_date is None:
         return
     reference_fields = _flow_photo_reference_window_fields(form)
@@ -1193,9 +1208,9 @@ def _flow_photo_reference_time_fields(form: dict[str, Any]) -> list[dict[str, An
 
 def _flow_photo_reference_window_fields(form: dict[str, Any]) -> list[dict[str, Any]]:
     fields: list[dict[str, Any]] = []
-    for field in ("CheckSdt", "CHECKSDT", "STARTTIME", "STARTDATETIME"):
+    for field in _FLOW_PHOTO_WINDOW_START_FIELDS:
         _append_flow_photo_reference_time_field(fields, form, field, "window_start")
-    for field in ("CheckEdt", "CHECKEDT", "ENDTIME", "ENDDATETIME"):
+    for field in _FLOW_PHOTO_WINDOW_END_FIELDS:
         _append_flow_photo_reference_time_field(fields, form, field, "window_end")
     return fields
 
@@ -1237,6 +1252,12 @@ def _watermark_datetime_matches_rf_window_clock(
     return False, min(deltas) if deltas else None
 
 
+# 运维时分窗口的起止列。季度气表填的是 SdtTime/EdtTime（M3 首批 6 单全是，此前不在表里，
+# 15 张季度照片因此一次都没评估）；其余是各流程表单出现过的写法。
+_FLOW_PHOTO_WINDOW_START_FIELDS = ("CheckSdt", "CHECKSDT", "STARTTIME", "STARTDATETIME", "SdtTime")
+_FLOW_PHOTO_WINDOW_END_FIELDS = ("CheckEdt", "CHECKEDT", "ENDTIME", "ENDDATETIME", "EdtTime")
+
+
 def _flow_photo_watermark_mismatch_level(date_matched: bool, time_matched: bool) -> str:
     if not date_matched and not time_matched:
         return "date_and_time_window"
@@ -1260,10 +1281,8 @@ def _clock_delta_minutes(left: Any, right: Any) -> int:
 
 def _flow_photo_reference_windows(form: dict[str, Any]) -> list[tuple[datetime, datetime]]:
     windows: list[tuple[datetime, datetime]] = []
-    start_fields = ("CheckSdt", "CHECKSDT", "STARTTIME", "STARTDATETIME")
-    end_fields = ("CheckEdt", "CHECKEDT", "ENDTIME", "ENDDATETIME")
-    starts = [_parse_datetime_value(form.get(field)) for field in start_fields]
-    ends = [_parse_datetime_value(form.get(field)) for field in end_fields]
+    starts = [_parse_datetime_value(form.get(field)) for field in _FLOW_PHOTO_WINDOW_START_FIELDS]
+    ends = [_parse_datetime_value(form.get(field)) for field in _FLOW_PHOTO_WINDOW_END_FIELDS]
     for start_dt in [value for value in starts if value is not None]:
         for end_dt in [value for value in ends if value is not None]:
             if end_dt < start_dt:
@@ -1772,9 +1791,9 @@ _QUARTERLY_FLOW_POINT_TOKENS = (("8500", "85"), ("6000", "60"), ("3500", "35"))
 def _quarterly_flow_point_role(item: dict[str, Any]) -> tuple[str, str] | None:
     """从文件名解析季度气表照片的点位与角色（示值=仪器显示 DF，测值=流量计测量 RF）。
 
-    实测文件名规律：``8500示值``/``6000测值``/``零气35%测值``/``80测值``/``6.0大流量显示``。
-    模型从不按 "85/60/…" 的键返回，季度分支此前因此 0 比对；``50ml流量测值``（月度）
-    这类带单位的数字不得误配成点位。
+    实测文件名规律：``8500示值``/``6000测值``/``零气35%测值``/``80测值``/``6.0大流量显示``/
+    ``标气50%流量计读数``。模型从不按 "85/60/…" 的键返回，季度分支此前因此 0 比对；
+    ``50ml流量测值``（月度）这类带单位的数字不得误配成点位。
     """
 
     filename = str(item.get("filename") or "").strip()
@@ -1783,7 +1802,8 @@ def _quarterly_flow_point_role(item: dict[str, Any]) -> tuple[str, str] | None:
     stem = re.sub(r"\.[^.]+$", "", filename).upper().replace(" ", "")
     if re.search(r"示值|显示", stem):
         role = "display"
-    elif re.search(r"测值|实测|测量", stem):
+    elif re.search(r"测值|实测|测量|流量计读数", stem):
+        # 流量计读数与测值同义（与月度分支的角色词一致）；M3 首批 6 张季度照片因此解析不出角色、未比对。
         role = "measured"
     else:
         return None
@@ -1794,6 +1814,10 @@ def _quarterly_flow_point_role(item: dict[str, Any]) -> tuple[str, str] | None:
             break
     if point is None and re.search(r"(?<!\d)6\.0L?|(?<![\d.])6L(?!\d)", stem):
         point = "60"  # 6.0大流量显示 / 6L实测流量 = 6000 SCCM 点
+    if point is None:
+        # 带百分号的点位直接可信：60、85 只有 6000/8500 一种写法时才辨得出，``零气60%流量计读数`` 会漏。
+        percent = re.search(r"(?<![\d.])(85|60|35|80|50|20)%(?!\d)", stem)
+        point = percent.group(1) if percent else None
     if point is None:
         match = re.search(r"(?<![\d.%])(35|80|50|20)(?!ML)(?![\d.])", stem)
         point = match.group(1) if match else None
@@ -1817,7 +1841,8 @@ def _quarterly_flow_reading_candidates(data: dict[str, Any], point: str, role: s
         if number is None:
             continue
         unit = str(entry.get("unit") or "").strip().upper()
-        if unit in {"LPM", "L/MIN", "LMIN"}:
+        # SLPM（标准升流量）与 LPM 同量纲：Alicat 同屏显示两种读数，只归一 LPM 时 SLPM 会被拿去直接比 SCCM。
+        if unit in {"LPM", "SLPM", "L/MIN", "LMIN"}:
             number *= 1000.0
             unit = "SCCM"
         elif unit in {"CCM", "ML/MIN", ""}:

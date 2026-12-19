@@ -1194,6 +1194,72 @@ def test_quarterly_flow_filename_point_roles():
     assert parse({"filename": "室内温湿度.jpg"}) is None
     assert parse({"filename": "SO2流量示值.jpg"}) is None
     assert parse({"filename": "8500.jpg"}) is None  # 无角色不比
+    # 流量计读数与测值同义；60、85 只在带百分号时辨得出（M3 首批 6 张季度照片因此未比对）
+    assert parse({"filename": "标气50%流量计读数.jpg"}) == ("50", "measured")
+    assert parse({"filename": "零气60%流量计读数.jpg"}) == ("60", "measured")
+    assert parse({"filename": "零气85%流量计读数.JPG"}) == ("85", "measured")
+    assert parse({"filename": "85%示值.jpg"}) == ("85", "display")
+    assert parse({"filename": "仪器读数.jpg"}) is None  # 读数未点明流量计，不比
+
+
+def _quarter_meter_reading_task(filename, value, unit, form_value):
+    return {
+        "task_type": "flow_visual",
+        "order": {"WORKINGORDERCODE": "WO-Q"},
+        "forms": [("RF_Q_GaseousFlowCheck", {"RF_Valuve_85" if "85%" in filename else "RF_Valuve_50": form_value})],
+        "item": {
+            "filename": filename,
+            "source_path": f"/WebFiles/NewFiles/Check/RF_Q_GaseousFlowCheck/{filename}",
+            "typecode": "RF_Q_GaseousFlowCheck",
+            "types": ["photo"],
+        },
+    }, {
+        "status": "success",
+        "data": {
+            "is_gas_flow_panel_photo": True,
+            "display_values": {},
+            "measured_values": {},
+            "visible_flow_values": [{"label": "CCM", "value": value, "unit": unit}],
+            "confidence": 0.95,
+            "reason": "外接流量计读数",
+        },
+    }
+
+
+def test_quarter_gas_flow_meter_reading_filename_compares_rf_value(monkeypatch):
+    """``标气50%流量计读数`` 是流量计测值：此前文件名解析不出角色，读数与表单对不上也不报。"""
+    _enable_flow_visual_rules(monkeypatch, "ATTACHMENT_GAS_FLOW_MEASURED_VALUE_MISMATCH")
+    task, result = _quarter_meter_reading_task("标气50%流量计读数.jpg", 51.2, "CCM", "49.11")
+
+    monkeypatch.setattr(
+        attachment_ocr_rules, "extract_attachment_json", lambda *args, **kwargs: result
+    )
+    issues = []
+    attachment_ocr_rules.run_flow_visual_task(task, issues)
+
+    assert [issue.rule_id for issue in issues] == ["ATTACHMENT_GAS_FLOW_MEASURED_VALUE_MISMATCH"]
+    assert "RF_Valuve_50=49.11" in issues[0].message
+
+
+def test_quarter_gas_flow_slpm_only_reading_matches_sccm_form_value(monkeypatch):
+    """只有 SLPM 读数的照片按同量纲归一为 SCCM 再比：8.492 SLPM 对表单 8455 一致，不报。"""
+    _enable_flow_visual_rules(monkeypatch, "ATTACHMENT_GAS_FLOW_MEASURED_VALUE_MISMATCH")
+    task, result = _quarter_meter_reading_task("零气85%流量计读数.jpg", 8.492, "SLPM", "8455")
+
+    monkeypatch.setattr(
+        attachment_ocr_rules, "extract_attachment_json", lambda *args, **kwargs: result
+    )
+    issues = []
+    attachment_ocr_rules.run_flow_visual_task(task, issues)
+
+    assert issues == []
+    # 归一后仍对不上的要报，且证据里是归一后的值
+    task, result = _quarter_meter_reading_task("零气85%流量计读数.jpg", 9.9, "SLPM", "8455")
+    issues = []
+    attachment_ocr_rules.run_flow_visual_task(task, issues)
+
+    assert len(issues) == 1
+    assert "图片值 9900.0 / 表单 RF_Valuve_85=8455.0" in issues[0].message
 
 
 def test_pm_membrane_attachment_matches_pm10_form_by_typecode(monkeypatch):
@@ -1594,3 +1660,84 @@ def test_pm_flow_calibration_reading_matching_no_field_flags_mismatch(monkeypatc
     evidence = json.loads(issues[0].evidence)
     fields = {comparison["field"] for comparison in evidence["comparisons"]}
     assert fields == {"Prev_S", "Prev_A", "Prev_B", "Next_S", "Next_A", "Next_B"}
+
+
+def _pm_flow_calibration_task(data):
+    return {
+        "task_type": "flow_visual",
+        "order": {"WORKINGORDERCODE": "CH2612101796900080048"},
+        "forms": [
+            (
+                "RF_TW_PmFlowCalibrate",
+                {
+                    "WORKINGORDERCODE": "CH2612101796900080048",
+                    "PollutantType": "PM10",
+                    "Prev_S": "16.675",
+                    "Prev_A": "16.87",
+                    "Prev_B": "16.67",
+                },
+            )
+        ],
+        "item": {
+            "filename": "PM10测量流量.jpg",
+            "source_path": "/WebFiles/NewFiles/Check/RF_TW_PmFlowCalibratePM10/meter.jpg",
+            "typecode": "RF_TW_PmFlowCalibratePM10",
+            "types": ["photo"],
+        },
+    }, {"status": "success", "data": {"is_flow_calibration_photo": True, "unit": "L/min", **data}}
+
+
+def test_pm_flow_calibration_visible_readings_match_form_when_photo_has_no_before_after_label(monkeypatch):
+    """照片没有校准前/后标识时模型只把读数放进 visible_flow_values（M3 首批 13 张里 9 张）：
+    可见读数对同一组校准字段比对，与记录一致就不报。此前这些照片一次比对都不发生。"""
+    _enable_flow_visual_rules(monkeypatch, "ATTACHMENT_PM_FLOW_CALIBRATION_VALUE_MISMATCH")
+    task, result = _pm_flow_calibration_task(
+        {"before_flow": None, "after_flow": None,
+         "visible_flow_values": [{"label": "Volu Flow", "value": 16.675, "unit": "L/min"}], "confidence": 0.95}
+    )
+
+    monkeypatch.setattr(
+        attachment_ocr_rules, "extract_attachment_json", lambda *args, **kwargs: result
+    )
+    issues = []
+    attachment_ocr_rules.run_flow_visual_task(task, issues)
+
+    assert issues == []
+
+
+def test_pm_flow_calibration_visible_readings_matching_no_field_flags_mismatch(monkeypatch):
+    _enable_flow_visual_rules(monkeypatch, "ATTACHMENT_PM_FLOW_CALIBRATION_VALUE_MISMATCH")
+    task, result = _pm_flow_calibration_task(
+        {"before_flow": None, "after_flow": None,
+         "visible_flow_values": [{"label": "Volu Flow", "value": 18.0, "unit": "L/min"}], "confidence": 0.95}
+    )
+
+    monkeypatch.setattr(
+        attachment_ocr_rules, "extract_attachment_json", lambda *args, **kwargs: result
+    )
+    issues = []
+    attachment_ocr_rules.run_flow_visual_task(task, issues)
+
+    assert [issue.rule_id for issue in issues] == ["ATTACHMENT_PM_FLOW_CALIBRATION_VALUE_MISMATCH"]
+    assert "visible_flow 图片值 18.0 / 表单 Prev_S=16.675" in issues[0].message
+    evidence = json.loads(issues[0].evidence)
+    # 表单只填了校准前三个字段：证据里就是参与比对的这三列。
+    assert {comparison["field"] for comparison in evidence["comparisons"]} == {"Prev_S", "Prev_A", "Prev_B"}
+
+
+def test_pm_flow_calibration_slot_reading_takes_precedence_over_visible_readings(monkeypatch):
+    """模型给出了前/后读数时仍以它为准：可见读数里恰有一个能对上别的字段，不能据此放行。"""
+    _enable_flow_visual_rules(monkeypatch, "ATTACHMENT_PM_FLOW_CALIBRATION_VALUE_MISMATCH")
+    task, result = _pm_flow_calibration_task(
+        {"before_flow": 18.0, "after_flow": None,
+         "visible_flow_values": [{"label": "Volu Flow", "value": 16.675, "unit": "L/min"}], "confidence": 0.95}
+    )
+
+    monkeypatch.setattr(
+        attachment_ocr_rules, "extract_attachment_json", lambda *args, **kwargs: result
+    )
+    issues = []
+    attachment_ocr_rules.run_flow_visual_task(task, issues)
+
+    assert [issue.rule_id for issue in issues] == ["ATTACHMENT_PM_FLOW_CALIBRATION_VALUE_MISMATCH"]
+    assert "before_flow 图片值 18.0" in issues[0].message
