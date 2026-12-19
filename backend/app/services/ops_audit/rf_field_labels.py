@@ -4,10 +4,19 @@
 
 1. 规则配置 ``rf_range_profiles.yaml`` 按表、按字段登记的 ``label``（复核过的口径）；
 2. ``projects/guangdong/docs/rf-main-net-field-mappings.md``：从广东运维平台源码
-   （实体注释与视图标签）提取的列名→含义映射；
+   （实体注释与单一视图标签）提取的列名→含义映射；
 3. 同一列在多数表里含义一致时的公共名（如 CREATEDATE=创建日期、AUDITORUSERID=审核人）。
 
-没有登记的列保持原名显示。数据在 ``rf_field_labels.json``，源文件更新后重新生成：
+映射文档里的视图标签有两种不是列名、不当列名用：
+
+- 带 " / " 的是页面上同一行（或同一块）几个控件的标签合集（如 ``校准人员 / 室内温度 / 室内湿度``
+  同时挂在 TEMPERATURE 和 HUMIDITY 上），说不准对应哪一列；
+- 同一张表里 3 列以上共用的是表头（列标题或分节标题，如季度气表的 ``零气`` 挂在 8 列上，
+  其中 ``F_DeviceModel11`` 填的是型号），它说的是输入框在页面上的位置，不是这一列的内容。
+
+没有登记的列保持原名显示。
+
+数据在 ``rf_field_labels.json``，源文件更新后重新生成：
 
     cd backend && python -m app.services.ops_audit.rf_field_labels
 """
@@ -32,6 +41,8 @@ VISUAL_FIELD_LABELS = {
 }
 # 公共列名：至少这么多张表的实体注释一致，且占该列全部注释的这个比例以上。
 _COLUMN_MIN_TABLES, _COLUMN_MIN_SHARE = 3, 0.75
+# 同一张表里至少这么多列共用同一个视图标签时，它是表头（列标题或分节标题），不是列名。
+_SHARED_VIEW_LABEL_MIN = 3
 
 
 def _data() -> dict[str, Any]:
@@ -57,10 +68,9 @@ def field_label(table: Any, field: Any) -> str:
     upper = name.upper()
     tables = str(table or "").strip().upper()
     data = _loaded()
-    # 本表的实体注释或单一视图标签 → 多表一致的公共列名 → 本表的多义视图标签。
+    # 本表的实体注释、单一视图标签或规则配置登记 → 多表一致的公共列名。
     return ((data.get("tables") or {}).get(tables, {}).get(upper)
-            or (data.get("columns") or {}).get(upper)
-            or (data.get("views") or {}).get(tables, {}).get(upper) or "")
+            or (data.get("columns") or {}).get(upper) or "")
 
 
 def form_field_labels(form_values: Any, table: Any = None) -> dict[str, str]:
@@ -91,15 +101,13 @@ _SECTION = re.compile(r"^## (.+)$")
 _ROW = re.compile(r"^\|\s*`([^`]+)`\s*\|\s*(.*?)\s*\|\s*(.*?)\s*\|\s*$")
 
 
-def _doc_labels() -> tuple[dict[str, dict[str, str]], dict[str, dict[str, str]], dict[str, Counter]]:
-    """映射文档 → （表级列名, 表级多义视图标签, 各列在多少张表里叫什么）。
+def _doc_labels() -> tuple[dict[str, dict[str, str]], dict[str, Counter]]:
+    """映射文档 → （表级列名, 各列在多少张表里叫什么）。
 
-    多义视图标签（同一列在页面上绑了几个控件，如"流量检查日期 / 上一次 / 零气"）单独存放：
-    它不如实体注释和单一视图标签确切，排在公共列名之后，但仍按原样保留。
+    列名取实体注释，没有注释时取只挂在一两列上的视图标签。两种视图标签不成名、也不参与公共列名投票：
+    带 " / " 的（几个控件共用的标签合集，说不准对应哪一列）和同一张表里多列共用的表头。
     """
-    tables: dict[str, dict[str, str]] = {}
-    views: dict[str, dict[str, str]] = {}
-    votes: dict[str, Counter] = {}
+    rows: dict[str, list[tuple[str, str, str]]] = {}    # 表 → [(列, 实体注释, 视图标签)]
     section = None
     for line in _DOC.read_text(encoding="utf-8").splitlines():
         head = _SECTION.match(line)
@@ -107,21 +115,24 @@ def _doc_labels() -> tuple[dict[str, dict[str, str]], dict[str, dict[str, str]],
             section = head.group(1).strip().upper()
             continue
         row = _ROW.match(line)
-        if not row or not section:
-            continue
-        column, meaning, view = (part.strip() for part in row.groups())
-        column = column.upper()
-        if not (meaning or view):
-            continue
-        if meaning or " / " not in view:
-            tables.setdefault(section, {})[column] = meaning or view
-        else:
-            views.setdefault(section, {})[column] = view
-        # 只有含义唯一的名字参与公共列名投票：多义视图标签在不同表里指的不是同一件事。
-        for label in (meaning, view):
-            if label and " / " not in label:
+        if row and section:
+            column, meaning, view = (part.strip() for part in row.groups())
+            if meaning or view:
+                rows.setdefault(section, []).append((column.upper(), meaning, view))
+
+    tables: dict[str, dict[str, str]] = {}
+    votes: dict[str, Counter] = {}
+    for table, columns in rows.items():
+        view_labels = {column: view for column, meaning, view in columns
+                       if not meaning and view and " / " not in view}
+        headers = {label for label, count in Counter(view_labels.values()).items()
+                   if count >= _SHARED_VIEW_LABEL_MIN}
+        for column, meaning, view in columns:
+            label = meaning or ("" if view_labels.get(column) in headers else view_labels.get(column, ""))
+            if label:
+                tables.setdefault(table, {})[column] = label
                 votes.setdefault(column, Counter())[label] += 1
-    return tables, views, votes
+    return tables, votes
 
 
 def _profile_labels() -> dict[str, dict[str, str]]:
@@ -142,7 +153,7 @@ def _profile_labels() -> dict[str, dict[str, str]]:
 
 
 def build() -> dict[str, Any]:
-    tables, views, votes = _doc_labels()
+    tables, votes = _doc_labels()
     columns = {}
     for column, counter in votes.items():
         label, count = counter.most_common(1)[0]
@@ -152,11 +163,10 @@ def build() -> dict[str, Any]:
     for table, fields in _profile_labels().items():
         tables.setdefault(table, {}).update(fields)
     return {
-        "source": "rf_range_profiles.yaml 的字段 label；rf-main-net-field-mappings.md（广东运维平台源码的实体注释与视图标签）；"
-                  "多表一致的公共列名；最后是同一列绑了多个控件的多义视图标签。未登记的列保持原名。",
+        "source": "rf_range_profiles.yaml 的字段 label；rf-main-net-field-mappings.md（广东运维平台源码的实体注释与只挂在一两列上的视图标签）；"
+                  "多表一致的公共列名。几个控件共用的视图标签（带 \" / \"）和同一张表里多列共用的表头不成名；未登记的列保持原名。",
         "tables": dict(sorted(tables.items())),
         "columns": dict(sorted(columns.items())),
-        "views": dict(sorted(views.items())),
     }
 
 
