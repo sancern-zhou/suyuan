@@ -909,9 +909,10 @@ PM_TEMP_PRESSURE_RULE = "ATTACHMENT_PM_TEMP_PRESSURE_VALUE_MISMATCH"
 # 季度气表的量程点：规则从文件名解析点位，解析不出时按流量从大到列出全部点位。
 QUARTERLY_FLOW_POINTS = ("85", "60", "35", "80", "50", "20")
 MONTHLY_FLOW_GASES = ("SO2", "NO2", "CO", "O3")
-# 流量/校准照片水印规则读的检查日期列，以及可能给出运维时分窗口的列（见 _flow_photo_reference_window_fields）。
-FLOW_PHOTO_DATE_FIELDS = ("CHECKDATE", "CheckSdt", "CHECKSDT", "STARTTIME", "STARTDATETIME",
-                          "CheckEdt", "CHECKEDT", "ENDTIME", "ENDDATETIME")
+# 流量/校准照片水印规则读的检查日期列，以及给出运维时分窗口的列。窗口列直接取规则里的同一份清单：
+# 规则补了列而这里没跟上时，标注页就看不到规则实际在读的列。CREATEDATE 是没有检查日期列时的日期参照。
+FLOW_PHOTO_DATE_FIELDS = ("CHECKDATE", *attachment_ocr_rules._FLOW_PHOTO_WINDOW_START_FIELDS,
+                          *attachment_ocr_rules._FLOW_PHOTO_WINDOW_END_FIELDS, "CREATEDATE")
 
 
 def focus_form_fields(task: dict, target: Target) -> list[tuple[str, str]]:

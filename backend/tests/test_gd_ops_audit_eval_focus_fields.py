@@ -76,6 +76,10 @@ def test_other_value_rules_list_the_fields_they_compare():
     watermark = attachment_ocr_rules.FLOW_PHOTO_WATERMARK_TIME_RULE_ID
     assert _focus(_task("RF_Q_GaseousFlowCheck", form, "8500示值.jpg"), watermark) == [
         ("CHECKDATE", ""), ("CheckSdt", ""), ("CheckEdt", "")]
+    # 季度气表的日期与窗口列（CREATEDATE / SdtTime / EdtTime）规则在读，这里同样要列：取的是规则里的同一份清单。
+    form = {"CREATEDATE": "2026-12-10 00:00:00", "SdtTime": "2026-12-10 17:20:00", "EdtTime": "2026-12-10 17:50:00"}
+    assert _focus(_task("RF_Q_GaseousFlowCheck", form, "8500示值.jpg"), watermark) == [
+        ("SdtTime", ""), ("EdtTime", ""), ("CREATEDATE", "")]
 
 
 def test_rules_that_compare_no_form_value_have_no_focus():
