@@ -14,6 +14,13 @@ POLLUTANTS = ('sO2', 'nO2', 'pM10', 'co', 'o3', 'pM2_5')
 # consecutive hours: a brief bounce-back reads as one flapping incident, a
 # longer healthy stretch reads as a genuine recovery and starts a new episode.
 MAX_MERGE_GAP_HOURS = 3
+# Flags the platform attaches to values its own QC rejects. Inside an outage a
+# station can keep sending all-zero or negative values flagged this way: 清城银盏
+# 2026-12-15 15:00-17:00 did so between two offline runs, read as a recovery, and
+# a 94-hour outage went out as 26 + 65 hours. H and Re remain valid values (they
+# do not block recovery); PM is the particulate-channel flag paired with TSL/SC,
+# not a fault mark. Extend this set only on values confirmed invalid.
+INVALID_MARKS = frozenset({'PS', 'PZ', 'PF'})
 
 
 def merge_hour_spans(items):
@@ -64,15 +71,20 @@ def normalize(record):
     timestamp = local_time(stamp)
     if timestamp.minute or timestamp.second or timestamp.microsecond:
         raise ValueError('non-hourly timestamp')
-    values, marks = {}, {}
+    values, marks, valid = {}, {}, {}
     for field in POLLUTANTS:
         values[field], embedded = parse_value(record.get(field))
         mark_field = 'cO_Mark' if field == 'co' else field + '_Mark'
         marks[field] = record.get(mark_field) or embedded
+        valid[field] = (values[field] is not None
+                        and str(marks[field] or '').strip().upper() not in INVALID_MARKS)
+    # The station uploaded when some parameter carries a value that is not
+    # fault-flagged; one valid factor is still an upload.
+    present = any(valid.values())
     return {
         'code': code, 'hour': hour_key(timestamp), 'values': values, 'marks': marks,
-        'present': any(v is not None for v in values.values()),
-        'data_complete': all(v is not None for v in values.values()),
+        'present': present,
+        'data_complete': present and all(v is not None for v in values.values()),
         'quality_complete': all(v is not None and not marks[k] for k, v in values.items()),
         'raw': record,
     }
@@ -82,8 +94,43 @@ def _missing_fields(raw_text):
     """Parameter fields absent in one raw hourly record; a NULL record means all absent."""
     if raw_text is None:
         return set(POLLUTANTS)
-    values = normalize(json.loads(raw_text))['values']
-    return {field for field in POLLUTANTS if values[field] is None}
+    cell = normalize(json.loads(raw_text))
+    if not cell['present']:
+        # Nothing but fault-flagged values: no parameter carried data.
+        return set(POLLUTANTS)
+    return {field for field in POLLUTANTS if cell['values'][field] is None}
+
+
+def _seen_back(cell):
+    """When the hour was first seen back; None while it has not come back."""
+    if not cell['present']:
+        return None
+    return local_time(cell['recovered_at'] or cell['observed_at'])
+
+
+def _longest_simultaneous(cells):
+    """Longest run of adjacent hours observed missing at one and the same time.
+
+    An hour is missing from the moment it was first seen absent until the
+    moment it was first seen back. Hours that were never down together — a
+    late hour beside a three-hour gap (西马 2026-12-16), or single hours spread
+    over a day (南沙大稳 2026-12-17) — do not add up to an outage, however
+    they accumulate.
+    """
+    best = run = 0
+    first = back = previous = None
+    for cell in cells:
+        hour = local_time(cell['hour'])
+        seen_first = local_time(cell['first_missing_at'] or cell['observed_at'])
+        seen_back = _seen_back(cell)
+        until = seen_back if back is None else back if seen_back is None else min(back, seen_back)
+        if run and hour - previous == timedelta(hours=1) and (until is None or max(first, seen_first) < until):
+            run, first, back = run + 1, max(first, seen_first), until
+        else:
+            run, first, back = 1, seen_first, seen_back
+        best = max(best, run)
+        previous = hour
+    return best
 
 
 def _consecutive_groups(cells):
@@ -130,11 +177,34 @@ class MonitorStore:
             columns = {row['name'] for row in db.execute('PRAGMA table_info(cells)')}
             if 'first_missing_raw' not in columns:
                 db.execute('ALTER TABLE cells ADD COLUMN first_missing_raw TEXT')
+            if db.execute('PRAGMA user_version').fetchone()[0] < 1:
+                # Hours stored as uploads before INVALID_MARKS existed were
+                # judged on numeric presence alone: re-judge them once.
+                self._rejudge_flagged_uploads(db)
+                db.execute('PRAGMA user_version=1')
 
     def connect(self):
         db = sqlite3.connect(self.path, timeout=60)
         db.row_factory = sqlite3.Row
         return db
+
+    @staticmethod
+    def _rejudge_flagged_uploads(db):
+        """Turn stored uploads that carry nothing but fault-flagged values into
+        missing hours, dated from when each record first arrived."""
+        if not INVALID_MARKS:
+            return
+        marks = sorted(INVALID_MARKS)
+        rows = db.execute('SELECT code,source,hour,raw FROM cells WHERE present=1 AND ('
+                          + ' OR '.join(['raw LIKE ?'] * len(marks)) + ')',
+                          [f'%{mark}%' for mark in marks]).fetchall()
+        for row in rows:
+            if normalize(json.loads(row['raw']))['present']:
+                continue
+            db.execute('''UPDATE cells SET present=0,data_complete=0,quality_complete=0,
+                first_missing_at=COALESCE(first_missing_at,first_present_at,observed_at),
+                first_missing_raw=COALESCE(first_missing_raw,raw)
+                WHERE code=? AND source=? AND hour=?''', (row['code'],row['source'],row['hour']))
 
     def seed(self, stations):
         with self.connect() as db:
@@ -322,17 +392,27 @@ class MonitorStore:
 
         return True
 
-    def pending_hours(self):
-        """Gaps still worth re-checking: ongoing offline runs without any later
-        hour carrying data. Recovered gaps only ever served backfill detection,
-        which is no longer a follow-up criterion."""
+    def pending_hours(self, *, before):
+        """Still-missing hours worth re-checking, as spans per city/source/station.
+
+        Two kinds stay queued and nothing else does:
+          * a recent hour (`before` <= hour) whose row never arrived on time.
+            The platform may still backfill it, and until someone asks again
+            the report can only keep saying 待回补 for it (南沙大稳 2026-12-17
+            16:00 was backfilled only after it had left the lookback window).
+          * an hour of a trailing outage, whatever its age: no later hour
+            proves the station is back, so it is re-asked until data shows up.
+        An hour that has arrived again is never queued, and one past `before`
+        with later data has left the rotation.
+        """
         with self.connect() as db:
             rows = list(db.execute('''SELECT DISTINCT s.city,c.source,c.code,c.hour
                 FROM cells c JOIN stations s ON s.code=c.code
                 WHERE c.first_missing_at IS NOT NULL AND c.present=0 AND s.active=1
-                  AND NOT EXISTS (SELECT 1 FROM cells c2 WHERE c2.code=c.code AND c2.source=c.source
-                                 AND c2.hour>c.hour AND c2.present=1)
-                ORDER BY s.city,c.source,c.code,c.hour'''))
+                  AND (c.hour>=? OR NOT EXISTS (
+                        SELECT 1 FROM cells c2 WHERE c2.code=c.code AND c2.source=c.source
+                          AND c2.hour>c.hour AND c2.present=1))
+                ORDER BY s.city,c.source,c.code,c.hour''', (local_time(before).isoformat(),)))
         intervals = []
         for row in rows:
             if (intervals and intervals[-1]['city'] == row['city']
@@ -409,7 +489,8 @@ class MonitorStore:
                 sources = national_sources if station['type'] == '国控' else [provincial_source]
                 main_source = sources[0]
                 # Hour classification:
-                #   offline  — every parameter absent or '—' at some observation
+                #   offline  — no parameter with an unflagged or validly flagged
+                #              value (absent, '—' or a fault mark) at some observation
                 #   impaired — data arrived but a factor is missing or flagged
                 #   healthy  — complete, unflagged data
                 # Episodes are built from offline hours only (all-parameter rule).
@@ -496,6 +577,12 @@ class MonitorStore:
                     # threshold judges this counted duration.
                     counted_hours = span_hours - healthy_gap_hours
                     if counted_hours < min_missing_hours:
+                        continue
+                    # The threshold is reached by min_missing_hours adjacent hours
+                    # missing at one and the same observation, nothing less:
+                    # merged hours that were never down together shape the
+                    # duration of a listed episode but cannot start one.
+                    if _longest_simultaneous(offline_hours) < min_missing_hours:
                         continue
                     window_affected_hours = sum(
                         start < local_time(hour_key(event_start + timedelta(hours=offset))) <= end
@@ -631,7 +718,7 @@ class MonitorStore:
             'collection_errors': errors, 'report_ready': not errors,
             'national_sources': national_sources, 'provincial_source': provincial_source,
             'limitations': [
-                f'站点离线指全部参数无数据或为"—"；离线达到{min_missing_hours}小时即列入日报。单因子缺失（未发生整站离线）不计入离线，保留在原始快照中，不单独列入日报。',
+                f'站点离线指全部参数无数据、为"—"或全部为带故障标记（PS、PZ、PF）的无效值；同一时刻连续{min_missing_hours}小时整站无数据即列入日报，先后缺失但从未同时缺到{min_missing_hours}小时的不列入。单因子缺失（未发生整站离线）不计入离线，保留在原始快照中，不单独列入日报。',
                 '离线时长只按整站无数据小时累计（无法证明恢复的盲区按起止跨度计入）；数据恢复上传后的部分缺失小时是站点已恢复上传的证据，不再计入离线时长、也不延长离线起止；若其后一直未出现六参数齐全的小时，事件仍未恢复，备注注明仍有因子无数据并持续跟进；质控标记（如H、Re）属有效数值，不阻断恢复判定。',
                 '已完全恢复的事件仅在过去24小时缺失窗口内展示，窗口外不再跟进；未完全恢复的事件持续跟进，不设期数上限；平台回补不抹掉事件，缺失时段被整段补回的当期仍会列出并标注数据已回补；原始证据保留。',
                 '小时数据缺失用于运行监控，不能直接证明设备离线或无法回补。',

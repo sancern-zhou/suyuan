@@ -2,7 +2,7 @@ from datetime import datetime,timedelta
 
 import pytest
 
-from app.services.station_operation_monitor.core import MonitorStore, hours, local_time, normalize, parse_value
+from app.services.station_operation_monitor.core import POLLUTANTS, MonitorStore, hour_key, hours, local_time, normalize, parse_value
 from app.services.station_operation_monitor.runtime import collect, generate_report
 
 
@@ -117,7 +117,7 @@ def test_only_gaps_over_four_hours_are_recorded(tmp_path):
     assert [e['code'] for e in entries]==['A','B']
     assert [e['affected_hours'] for e in entries]==[4,5]
     assert entries[0]['evidence_kind'].startswith('整站小时数据无数据达到4小时')
-    assert any('离线达到4小时即列入日报' in item for item in report(store,end)['limitations'])
+    assert any('连续4小时整站无数据即列入日报' in item for item in report(store,end)['limitations'])
 
 
 def test_entries_list_earliest_offline_start_first(tmp_path):
@@ -127,8 +127,9 @@ def test_entries_list_earliest_offline_start_first(tmp_path):
     # A（国控、编码靠前）离线较晚；B（省控）离线较早：B 必须排在前面。
     missing={('A',h) for h in hours(BASE+timedelta(hours=10),BASE+timedelta(hours=15))}
     ingest(store,BASE,end,rows(BASE,end,missing=missing))
+    # A comes back one observation later; B goes down in the same slice.
     missing={('B',h) for h in hours(BASE+timedelta(hours=2),BASE+timedelta(hours=7))}
-    ingest(store,BASE,end,rows(BASE,end,missing=missing))
+    ingest(store,BASE,end,rows(BASE,end,missing=missing),observed=end+timedelta(minutes=31))
     entries=report(store,end)['entries']
     assert [e['code'] for e in entries]==['B','A']
     assert local_time(entries[0]['offline_start'])<local_time(entries[1]['offline_start'])
@@ -374,19 +375,83 @@ def test_feedback_requires_matching_station(tmp_path):
         record_feedback(config(),station='NOPE',reason='x',unrecoverable=True,root=tmp_path)
 
 
-def test_pending_rechecks_only_ongoing_offline_spans(tmp_path):
+def test_pending_rechecks_ongoing_and_recent_unbackfilled_spans(tmp_path):
     store=MonitorStore(tmp_path/'state.sqlite');store.seed(ROSTER)
     end=BASE+timedelta(days=1)
     absent={('B',h) for h in hours(BASE,BASE+timedelta(hours=2))}
     absent.update(('B',h) for h in hours(BASE+timedelta(hours=20),end))
     ingest(store,BASE,end,rows(BASE,end,missing=absent))
-    intervals=store.pending_hours()
-    # The first gap has complete data after it (recovered): re-checking it only
-    # ever served backfill detection, so it leaves the rotation. Only the outage
-    # that still extends past the last observed hour stays pending.
+    # Both gaps are recent and still missing. The first has complete data after
+    # it, but until the platform backfills it the report can only say 待回补,
+    # so it stays in the rotation next to the outage with no later data.
+    intervals=store.pending_hours(before=BASE)
+    assert [(local_time(i['start']),local_time(i['end'])) for i in intervals]==[
+        (local_time(BASE+timedelta(hours=1)),local_time(BASE+timedelta(hours=2))),
+        (local_time(BASE+timedelta(hours=21)),local_time(BASE+timedelta(hours=24)))]
+    # Past the retention horizon the recovered gap leaves the rotation; the
+    # trailing outage is re-asked whatever its age.
+    intervals=store.pending_hours(before=end-timedelta(hours=3))
     assert len(intervals)==1
     assert local_time(intervals[0]['start'])==local_time(BASE+timedelta(hours=21))
     assert local_time(intervals[0]['end'])==local_time(BASE+timedelta(hours=24))
+
+
+def test_late_backfill_after_lookback_is_detected(tmp_path):
+    """南沙大稳 12-17 模式：缺数小时滑出回看窗、其后站点又有数据，迟到回补曾发现不了。
+
+    仍缺失的小时留在回扫里，迟到的回补拿到后日报改标"已回补"；
+    超过保留期的小时不再追问。
+    """
+    roster=[{'code':code,'name':code,'city':'测试市','type':'国控','confirmed':True,'active':True}
+            for code in ('A','B','C','D','E')]
+    cfg={'stations':roster,'sources':[{'name':'primary'}],'national_sources':['primary'],
+         'provincial_source':'primary','lookback_hours':6}
+    late={('B',hour_key(BASE+timedelta(hours=k))) for k in (2,3,4,5)}
+
+    class Platform:
+        calls=[]
+        backfilled=False
+        def __init__(self,config):pass
+        def fetch(self,codes,start,end):
+            self.calls.append((start,end))
+            return rows(start,end,codes=codes,missing=() if self.backfilled else late)
+
+    def prepared(name):
+        root=tmp_path/name;root.mkdir()
+        store=MonitorStore(root/'monitor.sqlite3');store.seed(roster)
+        ingest(store,BASE,BASE+timedelta(hours=10),
+               rows(BASE,BASE+timedelta(hours=10),codes=tuple('ABCDE'),missing=late))
+        (root/'initialized.json').write_text('{}')
+        return root,store
+
+    # Next day's run: the four hours lie outside its 6-hour lookback window.
+    now=BASE+timedelta(days=1,minutes=30)
+    root,store=prepared('pending')
+    Platform.calls.clear();Platform.backfilled=False
+    assert collect(cfg,now=now,root=root,source_factory=Platform)['success']
+    # The four hours lie outside its 6-hour lookback window: one re-check window.
+    assert [(local_time(c[0]),local_time(c[1])) for c in Platform.calls]==[
+        (BASE+timedelta(hours=1),BASE+timedelta(hours=5)),(BASE+timedelta(hours=18),BASE+timedelta(days=1))]
+    # Still absent after the re-check: the report keeps 待回补 and the hours
+    # stay queued for the next run.
+    entry=[e for e in report(store,BASE+timedelta(days=1))['entries'] if e['code']=='B'][0]
+    assert entry['backfill_status']=='待回补'
+    assert entry['remaining_hours']['primary']==sorted(late_h[1] for late_h in late)
+    assert [(local_time(i['start']),local_time(i['end'])) for i in store.pending_hours(before=now-timedelta(hours=72))
+            if i['code']=='B']==[(BASE+timedelta(hours=2),BASE+timedelta(hours=5))]
+
+    root,store=prepared('backfilled')
+    Platform.calls.clear();Platform.backfilled=True
+    assert collect(cfg,now=now,root=root,source_factory=Platform)['success']
+    entry=[e for e in report(store,BASE+timedelta(days=1))['entries'] if e['code']=='B'][0]
+    assert entry['affected_hours']==4 and entry['recovered']
+    assert entry['backfill_status']=='已回补' and entry['remaining_hours']['primary']==[]
+
+    # Past the retention horizon the upstream is no longer asked.
+    root,store=prepared('expired')
+    Platform.calls.clear()
+    assert collect({**cfg,'unpublished_retention_hours':12},now=now,root=root,source_factory=Platform)['success']
+    assert [local_time(c[0]) for c in Platform.calls]==[BASE+timedelta(hours=18)]
 
 
 def test_single_parameter_gap_is_not_an_offline_incident(tmp_path):
@@ -403,7 +468,7 @@ def test_single_parameter_gap_is_not_an_offline_incident(tmp_path):
 
 
 def test_intermittent_outages_merge_into_one_cumulative_event(tmp_path):
-    """窗口内被正常小时隔开的间断缺数合并为一个事件，按缺数小时之和满4小时判定。"""
+    """窗口内被正常小时隔开的间断缺数合并为一个事件累计时长；两段各有连续5小时同时缺失，列入。"""
     store=MonitorStore(tmp_path/'state.sqlite');store.seed(ROSTER)
     end=BASE+timedelta(days=1)
     labels=list(hours(BASE,end))
@@ -427,6 +492,56 @@ def test_intermittent_outages_below_four_total_hours_not_listed(tmp_path):
     missing={('A',h) for h in labels[0:2]}|{('A',h) for h in labels[3:4]}
     ingest(store,BASE,end,rows(BASE,end,missing=missing))
     assert report(store,end)['entries']==[]
+
+
+def test_intermittent_outages_never_down_together_are_not_listed(tmp_path):
+    """3小时 + 正常1小时 + 3小时：累计6小时，但从未同时缺到4小时，不列入。"""
+    store=MonitorStore(tmp_path/'state.sqlite');store.seed(ROSTER)
+    end=BASE+timedelta(days=1)
+    labels=list(hours(BASE,end))
+    missing={('A',h) for h in labels[0:3]}|{('A',h) for h in labels[4:7]}
+    ingest(store,BASE,end,rows(BASE,end,missing=missing))
+    assert [e for e in report(store,end)['entries'] if e['code']=='A']==[]
+
+
+def observe_like_collector(store, down, back, *, until=14, lookback=6):
+    """Observe the way the hourly collector does: every hour re-reads the
+    trailing `lookback` hours. Hour k (label BASE+k h) is absent until the
+    observation `back[k]`, and absent throughout when `back` has no entry."""
+    for t in range(min(down), until+1):
+        start,end=BASE+timedelta(hours=t-lookback),BASE+timedelta(hours=t)
+        missing={('B',hour_key(BASE+timedelta(hours=k))) for k in down if k<=t and t<back.get(k,until+1)}
+        ingest(store,start,end,rows(start,end,missing=missing),
+               observed=BASE+timedelta(hours=t,minutes=30))
+    end=BASE+timedelta(days=1)
+    ingest(store,BASE+timedelta(hours=until),end,rows(BASE+timedelta(hours=until),end))
+
+
+def test_late_hour_beside_a_three_hour_gap_is_not_an_outage(tmp_path):
+    """西马 12-16 模式：09时迟到约3小时，10-12时始终未到。
+
+    先后缺4小时，但同一时刻最多缺3小时，不列入；迟到的那一小时再晚到一轮，
+    四小时曾同时缺失，列入。
+    """
+    store=MonitorStore(tmp_path/'first.sqlite');store.seed(ROSTER)
+    observe_like_collector(store,down={9,10,11,12},back={9:12})
+    assert [e for e in report(store,BASE+timedelta(days=1))['entries'] if e['code']=='B']==[]
+    store=MonitorStore(tmp_path/'second.sqlite');store.seed(ROSTER)
+    observe_like_collector(store,down={9,10,11,12},back={9:13})
+    entry=[e for e in report(store,BASE+timedelta(days=1))['entries'] if e['code']=='B'][0]
+    assert entry['affected_hours']==4 and entry['recovered']
+    assert local_time(entry['offline_start'])==local_time(BASE+timedelta(hours=8))
+
+
+def test_single_missing_hours_spread_over_a_day_are_not_an_outage(tmp_path):
+    """南沙大稳 12-17 模式：4个互不相邻的单小时缺报，各自下一轮即到，累计满4小时。
+
+    从未同时缺到4小时，不列入。
+    """
+    store=MonitorStore(tmp_path/'state.sqlite');store.seed(ROSTER)
+    down={2,6,8,10}
+    observe_like_collector(store,down=down,back={k:k+1 for k in down},until=12)
+    assert [e for e in report(store,BASE+timedelta(days=1))['entries'] if e['code']=='B']==[]
 
 
 def test_gap_outside_window_keeps_old_episode_separate(tmp_path):
@@ -966,6 +1081,86 @@ def test_flagged_backfill_is_reported_recovered(tmp_path):
     assert entry['affected_hours']==4 and entry['recovered']
     assert entry['backfill_status']=='已回补'
     assert entry['missing_parameters']==['co','nO2','o3','pM10','pM2_5','sO2']
+
+
+def test_only_fault_flags_hide_station_data():
+    """六参数全是故障标记值才算无数据；单因子带标记、H/Re、PM 仍算上传。"""
+    import json
+    from app.services.station_operation_monitor.core import _missing_fields
+    base=rows(BASE,BASE+timedelta(hours=1),codes=('A',))[0]
+    fault=dict(base,sO2='0(PS)',nO2='0(PS)',pM10='0(PS)',co='0.0(PS)',o3='20(PZ)',pM2_5='0(PS)')
+    assert not normalize(fault)['present'] and not normalize(fault)['data_complete']
+    assert _missing_fields(json.dumps(fault))==set(POLLUTANTS)
+    # One unflagged factor is still an upload.
+    assert normalize(dict(fault,co='0.8'))['data_complete']
+    paired=dict(base,sO2='7(TSL)',nO2='0(TSL)',pM10='11(PM)',co='0.4(TSL)',o3='30(TSL)',pM2_5='8(PM)')
+    assert normalize(paired)['present'] and normalize(paired)['data_complete']
+
+
+def test_fault_flagged_hours_inside_outage_do_not_split_it(tmp_path):
+    """清城银盏 12-14/12-18 模式：离线中间三小时上传全零/负值，全部带 PS/PZ 故障标记。
+
+    这些小时不是站点恢复上传：前后两段是同一事件，按 94 小时列出；前一段
+    不再因为"其后出现过数值"被当成已恢复而丢掉。
+    """
+    store=MonitorStore(tmp_path/'state.sqlite');store.seed(ROSTER)
+    end=BASE+timedelta(hours=94)
+    flagged=list(hours(BASE+timedelta(hours=28),BASE+timedelta(hours=30)))
+    records=rows(BASE,end,missing={('B',h) for h in hours(BASE,end)})
+    for hour,values in zip(flagged,[('0(PS)','0(PS)','0(PS)','0.0(PS)','20(PZ)','0(PS)'),
+                                    ('13(PS)','-1(PS)','-8(PS)','2.3(PS)','20(PZ)','-2(PS)'),
+                                    ('7(PS)','-2(PS)','466(PS)','2.8(PS)','19(PZ)','-92(PS)')]):
+        records.append({'code':'B','timePoint':hour,**dict(zip(POLLUTANTS,values))})
+    ingest(store,BASE,end,records)
+    entries=[e for e in report(store,end)['entries'] if e['code']=='B']
+    assert len(entries)==1
+    entry=entries[0]
+    assert local_time(entry['offline_start'])==local_time(BASE)
+    assert local_time(entry['offline_end'])==local_time(end)
+    assert entry['affected_hours']==94 and entry['observed_missing_hours']==94
+    assert entry['missing_parameters']==['co','nO2','o3','pM10','pM2_5','sO2']
+
+
+def test_stored_fault_flagged_uploads_are_rejudged_once(tmp_path):
+    """规则生效前入库的"全故障标记上传"按存量原始记录重判一次，之后不再重复。"""
+    import app.services.station_operation_monitor.core as core
+    path=tmp_path/'state.sqlite'
+    store=MonitorStore(path);store.seed(ROSTER)
+    end=BASE+timedelta(days=1)
+    flagged=list(hours(BASE+timedelta(hours=2),BASE+timedelta(hours=5)))
+    hour=next(hours(BASE,BASE+timedelta(hours=1)))
+    records=rows(BASE,end,missing={('B',h) for h in hours(BASE+timedelta(hours=2),end)}|{('A',hour)})
+    records.append({'code':'A','timePoint':hour,'sO2':'7(H)','nO2':'0(H)','pM10':'11(H)',
+                    'co':'0.4(H)','o3':'30(H)','pM2_5':'8(H)'})
+    for h in flagged:
+        records.append({'code':'B','timePoint':h,'sO2':'0(PS)','nO2':'0(PS)','pM10':'0(PS)',
+                        'co':'0.0(PS)','o3':'20(PZ)','pM2_5':'0(PS)'})
+    # The rule before INVALID_MARKS: any numeric value was an upload.
+    saved=core.INVALID_MARKS
+    try:
+        core.INVALID_MARKS=frozenset()
+        ingest(store,BASE,end,records)
+    finally:
+        core.INVALID_MARKS=saved
+    with store.connect() as db:
+        db.execute('PRAGMA user_version=0')
+
+    def snapshot():
+        store=MonitorStore(path)
+        with store.connect() as db:
+            rows=[dict(r) for r in db.execute('SELECT present,data_complete,first_missing_at,first_present_at FROM cells '
+                    'WHERE code=? AND hour>=? AND hour<=? ORDER BY hour',
+                    ('B',flagged[0],flagged[-1]))]
+            healthy=dict(db.execute('SELECT present,first_missing_at FROM cells WHERE code=? AND hour=?',
+                                    ('A',hour)).fetchone())
+        return rows,healthy
+
+    rejudged,healthy=snapshot()
+    # Dated from when each record first arrived, like any other first-seen missing hour.
+    assert [(r['present'],r['data_complete']) for r in rejudged]==[(0,0)]*3
+    assert all(r['first_missing_at']==r['first_present_at'] for r in rejudged)
+    assert healthy=={'present':1,'first_missing_at':None}
+    assert snapshot()==(rejudged,healthy)
 
 
 def test_hour_by_hour_outage_backfilled_before_report_is_listed(tmp_path):

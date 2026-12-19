@@ -281,17 +281,19 @@ def collect(config=None, *, now=None, end=None, source_factory=StationHourHTTPSo
     run_id = now.strftime('%Y%m%d_%H%M%S') + '_' + uuid4().hex[:8]
     raw_root = root / 'snapshots' / run_id
     raw_root.mkdir(parents=True, exist_ok=True)
-    pending = store.pending_hours()
+    # Hours the source did not deliver are re-asked for this long, whether the
+    # whole hour was unpublished (see MIN_HOUR_COVERAGE / published_through) or
+    # only one station's row was absent (see MonitorStore.pending_hours). Beyond
+    # it they will not show up any more, so stop asking.
+    retention = timedelta(hours=int(config.get('unpublished_retention_hours', 72)))
+    store.prune_unpublished(now - retention)
+    pending = store.pending_hours(before=now - retention)
     # User-confirmed unrecoverable spans leave the re-check rotation entirely.
     closed = closed_unrecoverable(root)
     def _still_tracked(item):
         start_span, end_span = local_time(item['start']), local_time(item['end'])
         return not any(fs <= start_span and fe >= end_span for fs, fe in closed.get(item['code'], []))
     pending = [item for item in pending if _still_tracked(item)]
-    # Hours the source had not published when we asked: re-ask for them instead of
-    # treating them as station silence (see MIN_HOUR_COVERAGE / published_through).
-    # Beyond `unpublished_retention_hours` they will never show up, so stop asking.
-    store.prune_unpublished(now - timedelta(hours=int(config.get('unpublished_retention_hours', 72))))
     pending += store.unpublished_hours()
     # The "is this hour thin" check needs a baseline, and a fresh database has none:
     # without this the very first runs are protected only by the uneven-publication
