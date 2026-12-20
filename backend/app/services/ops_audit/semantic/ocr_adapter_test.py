@@ -504,6 +504,33 @@ def test_preflight_reports_why_the_chain_cannot_read_images(monkeypatch):
     assert ocr_adapter.preflight_vision_target()["failure_type"] == "image_not_read"
 
 
+def test_preflight_probes_the_pinned_vision_target_not_the_dialog_chain(monkeypatch):
+    """预检与实际识别同一目标：任务切到 GLM 后，OPS_AUDIT_VISION_* 固定的 DeepSeek 才是答题链路。"""
+    _use_fake_service(monkeypatch)
+    monkeypatch.delenv("OPS_AUDIT_VISION_PROVIDER", raising=False)
+    monkeypatch.delenv("OPS_AUDIT_VISION_MODEL", raising=False)
+    targets = []
+
+    def record_target(_target, image_url, prompt, timeout):
+        targets.append(dict(_target))
+        return "7319", {}
+
+    monkeypatch.setattr(ocr_adapter, "_invoke_target", record_target)
+
+    monkeypatch.setenv("OPS_AUDIT_VISION_PROVIDER", "scnet")
+    monkeypatch.setenv("OPS_AUDIT_VISION_MODEL", "DeepSeek-V4.1-Flash")
+    assert ocr_adapter.preflight_vision_target()["status"] == "ok"
+    assert targets[-1]["provider"] == "scnet"
+    assert targets[-1]["model"] == "DeepSeek-V4.1-Flash"
+
+    # 没有固定时预检跟随当前对话链路（任务作用域里的 GLM）
+    monkeypatch.delenv("OPS_AUDIT_VISION_PROVIDER", raising=False)
+    monkeypatch.delenv("OPS_AUDIT_VISION_MODEL", raising=False)
+    assert ocr_adapter.preflight_vision_target()["status"] == "ok"
+    assert targets[-1]["provider"] == "go"
+    assert targets[-1]["model"] == "test-vision"
+
+
 def test_preflight_is_skipped_for_injected_clients_and_missing_keys(monkeypatch):
     _use_fake_service(monkeypatch)
 

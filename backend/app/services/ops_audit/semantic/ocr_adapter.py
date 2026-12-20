@@ -356,7 +356,9 @@ def preflight_vision_target(*, timeout: float | None = None) -> dict[str, Any]:
 
     if _VISION_CLIENT.get() is not None:
         return {"status": "skipped", "reason": "injected_client"}
-    target = _resolve_target("flow_visual")
+    # 与实际识别同一目标（含 OPS_AUDIT_VISION_PROVIDER/_MODEL 的固定）：
+    # 预检查的就是"将要答题的链路"能不能读图，而不是当前对话链路。
+    target = _effective_target()
     report: dict[str, Any] = {"status": "failed", "target": _public_target(target)}
     if not target["api_key"]:
         report["error"] = f"未配置 {target['provider']} 视觉模型 API Key"
