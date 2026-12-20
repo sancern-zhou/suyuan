@@ -62,7 +62,7 @@ RULE_QUESTIONS = {
     "ATTACHMENT_GAS_FLOW_DISPLAY_VALUE_MISMATCH": "气体流量检查照片上仪器面板显示的流量值，与RF表单填写的示值流量是否一致？",
     "ATTACHMENT_GAS_FLOW_MEASURED_VALUE_MISMATCH": "气体流量检查照片上外接流量计的测量值，与RF表单填写的实测流量是否一致？",
     attachment_ocr_rules.FLOW_PHOTO_WATERMARK_TIME_RULE_ID: "流量/校准照片的水印日期与时间，是否与RF表单的检查日期及运维时分窗口一致？",
-    CLEANING_RULE: "两周清洗维护照片的水印打卡时间，是否落在流程记录的维护时段内？",
+    CLEANING_RULE: "两周清洗维护照片的水印打卡日期，是否与流程记录的维护时段在同一天？",
     HALFYEAR_RULE: "站点设备半年维护照片的水印日期，是否落在流程记录的维护日期范围内？",
     attachment_ocr_rules.O3_TRANSFER_SIX_POINT_RULE_ID: "臭氧量值传递记录中，初始浓度更新后，六次传递结果是否仍有旧日期或旧批次未重填？",
     MULTIPOINT_GRADIENT_RULE: "多点校准曲线的浓度平台数量与梯度，是否与RF表单填写的多点校准浓度点一致？",

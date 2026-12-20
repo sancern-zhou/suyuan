@@ -80,15 +80,21 @@ def test_cleaning_photo_tasks_require_matching_form_window_and_photo():
 @pytest.mark.parametrize(
     ("captured_at", "confidence", "expected_issue"),
     [
-        ("2026-09-20 09:59:59", 0.95, True),
+        # 同日打卡不论早晚都不计问题：维护时段起点基本就是建单时间，先清洗拍照、后建单是常态
+        ("2026-09-20 06:30:00", 0.95, False),
+        ("2026-09-20 09:59:59", 0.95, False),
         ("2026-09-20 10:00:00", 0.95, False),
         ("2026-09-20 11:00:00", 0.95, False),
-        ("2026-09-20 11:00:01", 0.95, True),
-        ("2026-09-20 11:00:01", 0.80, False),
+        ("2026-09-20 11:00:01", 0.95, False),
+        ("2026-09-20 23:30:00", 0.95, False),
+        # 跨日才报：前一天、后一天
+        ("2026-09-19 18:00:00", 0.95, True),
+        ("2026-09-21 00:10:00", 0.95, True),
+        ("2026-09-19 18:00:00", 0.80, False),
         (None, 0.95, False),
     ],
 )
-def test_cleaning_photo_capture_time_must_be_in_maintenance_window(
+def test_cleaning_photo_capture_date_must_match_maintenance_date(
     monkeypatch, captured_at, confidence, expected_issue
 ):
     order, forms, details, photos = _cleaning_task()
@@ -135,7 +141,7 @@ def test_cleaning_photo_time_issue_reaches_audit_results(monkeypatch):
         "extract_attachment_json",
         lambda *args, **kwargs: {
             "status": "success",
-            "data": {"watermark_datetime": "2026-09-20 09:30:00", "watermark_confidence": 0.95},
+            "data": {"watermark_datetime": "2026-09-19 16:20:00", "watermark_confidence": 0.95},
         },
     )
     # 规则层已替换识别调用；引擎的链路预检针对真实模型，这里同样替换为通过。
@@ -195,8 +201,8 @@ def test_cleaning_photo_date_only_outside_range_flags_date_level(monkeypatch):
     assert "打卡日期" in matched[0].message
 
 
-def test_cleaning_photo_short_pre_window_gap_goes_to_manual_review(monkeypatch):
-    """同日、窗口开始前 2 小时内的打卡不作为违规断言，转人工复核（实测 34 条命中里 13 条属这类）。"""
+def test_cleaning_photo_cross_day_capture_is_reported_with_dates(monkeypatch):
+    """跨日打卡报问题：消息点明与维护时段不在同一天，证据带维护时段，直接进问题清单。"""
     order, forms, details, photos = _cleaning_task()
     task = attachment_ocr_rules.build_two_week_cleaning_photo_tasks(order, forms, details, [], photos)[0]
     monkeypatch.setattr(
@@ -204,7 +210,7 @@ def test_cleaning_photo_short_pre_window_gap_goes_to_manual_review(monkeypatch):
         "extract_attachment_json",
         lambda *args, **kwargs: {
             "status": "success",
-            "data": {"watermark_datetime": "2026-09-20 09:30:00", "watermark_confidence": 0.95},
+            "data": {"watermark_datetime": "2026-09-18 12:58:00", "watermark_confidence": 0.95},
         },
     )
     issues = []
@@ -212,27 +218,54 @@ def test_cleaning_photo_short_pre_window_gap_goes_to_manual_review(monkeypatch):
 
     matched = [issue for issue in issues if issue.rule_id == CLEANING_RULE]
     assert len(matched) == 1
-    evidence = json.loads(matched[0].evidence)
-    assert evidence["needs_manual_review"] is True
-    assert evidence["report_classification"] == "疑似问题待人工复核"
-    assert evidence["minutes_before_window"] == 30.0
-
-
-def test_cleaning_photo_long_pre_window_gap_still_flags_normally(monkeypatch):
-    order, forms, details, photos = _cleaning_task()
-    task = attachment_ocr_rules.build_two_week_cleaning_photo_tasks(order, forms, details, [], photos)[0]
-    monkeypatch.setattr(
-        attachment_ocr_rules,
-        "extract_attachment_json",
-        lambda *args, **kwargs: {
-            "status": "success",
-            "data": {"watermark_datetime": "2026-09-20 07:30:00", "watermark_confidence": 0.95},
-        },
-    )
-    issues = []
-    attachment_ocr_rules.run_flow_visual_task(task, issues)
-
-    matched = [issue for issue in issues if issue.rule_id == CLEANING_RULE]
-    assert len(matched) == 1
+    assert "2026-09-18 12:58:00" in matched[0].message and "不在同一天" in matched[0].message
     evidence = json.loads(matched[0].evidence)
     assert "needs_manual_review" not in evidence
+    assert evidence["maintenance_windows"] == [
+        {"start": "2026-09-20 10:00:00", "end": "2026-09-20 11:00:00"}
+    ]
+
+
+def test_cleaning_photo_same_day_capture_before_window_is_not_an_issue(monkeypatch):
+    """同日、早于维护时段几小时的打卡不计问题，也不转人工。
+
+    2026-12-14~12-18 五个窗口 87 条命中里 83 条是同日早于时段 0.1~10 小时，跨日只有 4 条：
+    维护时段起点基本就是建单时间，先清洗拍照、后建单是常态。
+    """
+    order, forms, details, photos = _cleaning_task()
+    task = attachment_ocr_rules.build_two_week_cleaning_photo_tasks(order, forms, details, [], photos)[0]
+    for captured_at in ("2026-09-20 09:30:00", "2026-09-20 05:10:00"):
+        monkeypatch.setattr(
+            attachment_ocr_rules,
+            "extract_attachment_json",
+            lambda *args, captured_at=captured_at, **kwargs: {
+                "status": "success",
+                "data": {"watermark_datetime": captured_at, "watermark_confidence": 0.95},
+            },
+        )
+        issues = []
+        attachment_ocr_rules.run_flow_visual_task(task, issues)
+        assert [issue for issue in issues if issue.rule_id == CLEANING_RULE] == []
+
+
+def test_cleaning_photo_is_judged_against_every_maintenance_window(monkeypatch):
+    """跨两天的工单有两个维护时段：打卡与任一时段同日即不计，都不同日才报。"""
+    order, forms, _details, photos = _cleaning_task()
+    details = [
+        {"PROCESSSTEP": "CheckOrder", "PROCESSSTARTDATETIME": "2026-12-15 16:40:00", "PROCESSENDDATETIME": "2026-12-15 17:11:00"},
+        {"PROCESSSTEP": "CheckOrder", "PROCESSSTARTDATETIME": "2026-12-16 15:43:00", "PROCESSENDDATETIME": "2026-12-16 17:54:00"},
+    ]
+    task = attachment_ocr_rules.build_two_week_cleaning_photo_tasks(order, forms, details, [], photos)[0]
+    for captured_at, expected in (("2026-12-15 10:03:00", []), ("2026-12-16 09:30:00", []), ("2026-12-14 18:00:00", [CLEANING_RULE])):
+        monkeypatch.setattr(
+            attachment_ocr_rules,
+            "extract_attachment_json",
+            lambda *args, captured_at=captured_at, **kwargs: {
+                "status": "success",
+                "data": {"watermark_datetime": captured_at, "watermark_confidence": 0.95},
+            },
+        )
+        issues = []
+        attachment_ocr_rules.run_flow_visual_task(task, issues)
+
+        assert [issue.rule_id for issue in issues] == expected

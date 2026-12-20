@@ -23,8 +23,6 @@ PM_TEMP_PRESSURE_VISUAL_RULE_TABLES = {"RF_Q_PMPRESSURE"}
 FLOW_PHOTO_WATERMARK_TIME_RULE_ID = "ATTACHMENT_FLOW_PHOTO_WATERMARK_TIME_MISMATCH"
 CLEANING_PHOTO_TIME_RULE_ID = "ATTACHMENT_TW_CLEANING_PHOTO_TIME_OUTSIDE_MAINTENANCE"
 HALFYEAR_STATION_PHOTO_DATE_RULE_ID = "ATTACHMENT_HY_STATION_PHOTO_DATE_OUTSIDE_MAINTENANCE"
-# 同日、窗口开始前这么多小时内的打卡不作为违规断言，转人工复核（候选 C2 实证）。
-_CLEANING_PRE_WINDOW_MANUAL_MINUTES = 120
 O3_TRANSFER_SIX_POINT_RULE_ID = "ATTACHMENT_O3_TRANSFER_SIX_POINT_REVIEW"
 FLOW_VISUAL_RULE_TABLES = {
     "RF_TW_PmFlowCalibrate",
@@ -282,11 +280,10 @@ def _check_two_week_cleaning_photo_time(task: dict[str, Any], issues: list[Issue
     if confidence is None or confidence < _watermark_confidence_min() or captured_at is None:
         return
     has_time = _watermark_has_time(data)
-    if has_time:
-        if any(start <= captured_at <= end for start, end in task["windows"]):
-            return
-    elif any(start.date() <= captured_at.date() <= end.date() for start, end in task["windows"]):
-        # 只读出日期的水印只按日期比：把缺时刻当成 0 点去比完整时段会系统性误报。
+    if any(start.date() <= captured_at.date() <= end.date() for start, end in task["windows"]):
+        # 只报跨日。维护时段的起点基本就是建单时间，现场先清洗拍照、回办公室再建单是常态
+        # （2026-12-14~12-18 五个窗口 87 条命中里，83 条是同日早于时段 0.1~10 小时，跨日只有 4 条）：
+        # 同日打卡不论早晚都不计问题。只读出日期的水印同样只按日期比，不把缺时刻当成 0 点。
         return
 
     evidence = {
@@ -304,25 +301,9 @@ def _check_two_week_cleaning_photo_time(task: dict[str, Any], issues: list[Issue
             for start, end in task["windows"]
         ],
     }
-    message = f"两周清洗照片打卡时间{captured_at.strftime('%Y-%m-%d %H:%M:%S')}不在维护时段内"
+    message = f"两周清洗照片打卡时间{captured_at.strftime('%Y-%m-%d %H:%M:%S')}与维护时段不在同一天"
     if not has_time:
         message = f"两周清洗照片打卡日期{captured_at.date().isoformat()}不在维护日期范围内"
-    else:
-        earliest_start = min(start for start, _ in task["windows"])
-        minutes_before = round((earliest_start - captured_at).total_seconds() / 60, 1)
-        if (
-            captured_at.date() == earliest_start.date()
-            and 0 < minutes_before <= _CLEANING_PRE_WINDOW_MANUAL_MINUTES
-        ):
-            # 同日、窗口开始前 2 小时内的打卡大概率是先拍照后做其他步骤：
-            # 不作为违规断言，转人工复核（实测 34 条命中里 13 条属于这类）。
-            evidence["minutes_before_window"] = minutes_before
-            evidence["needs_manual_review"] = True
-            evidence["report_classification"] = "疑似问题待人工复核"
-            message = (
-                f"两周清洗照片打卡时间{captured_at.strftime('%Y-%m-%d %H:%M:%S')}"
-                f"早于维护开始{minutes_before:g}分钟（同日），待人工复核"
-            )
     add_issue(
         issues,
         CLEANING_PHOTO_TIME_RULE_ID,

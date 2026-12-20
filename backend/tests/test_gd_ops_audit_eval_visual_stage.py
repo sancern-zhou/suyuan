@@ -241,7 +241,7 @@ async def test_visual_stage_closed_loop_with_injected_client(visual_audit):
     # 两周清洗按维护时段判断，不按列比对：没有要比对的列。
     assert evidence["form_focus"] == []
     assert evidence["table_labels"] == {"RF_TW_CleanCuttingHead": "颗粒物切割头清洗记录表（两周）"}
-    assert evidence["rule_question"].startswith("两周清洗维护照片的水印打卡时间")
+    assert evidence["rule_question"].startswith("两周清洗维护照片的水印打卡日期")
     assert evidence["form_values"]["maintenance_windows"] == ["2026-12-01 09:00:00 ~ 2026-12-01 12:00:00"]
     assert len(evidence["images"]) == 1
     assert evidence["images"][0]["sha256"] == rows["W2"]["detail"]["attachment"]["image_sha256"][0]
@@ -282,7 +282,7 @@ async def test_visual_stage_closed_loop_with_injected_client(visual_audit):
     assert (prelabel.result["case_count"], prelabel.result["usage"]["calls"]) == (6, 5)
     prompts = [call["prompt"] for call in env.calls[calls_before:]]
     assert len(prompts) == 5 and all("不要参考、也不要猜测任何自动审核结论" in p for p in prompts)
-    assert any("两周清洗维护照片的水印打卡时间" in prompt and "2026-12-01 09:00:00" in prompt for prompt in prompts)
+    assert any("两周清洗维护照片的水印打卡日期" in prompt and "2026-12-01 09:00:00" in prompt for prompt in prompts)
     for prompt in prompts:
         assert "不在维护时段内" not in prompt and "语义复核" not in prompt and "watermark_confidence" not in prompt
 

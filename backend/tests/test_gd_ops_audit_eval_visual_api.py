@@ -168,7 +168,7 @@ def test_worklist_and_evidence_show_the_photo_without_any_conclusion(page):
     evidence = client.get(f"{BASE}/datasets/{page.dataset_id}/visual-cases/{member['case_id']}")
     assert evidence.status_code == 200, evidence.text
     body = evidence.json()
-    assert body["rule_question"].startswith("两周清洗维护照片的水印打卡时间")
+    assert body["rule_question"].startswith("两周清洗维护照片的水印打卡日期")
     assert body["form_values"]["maintenance_windows"] == ["2026-12-01 09:00:00 ~ 2026-12-01 12:00:00"]
     assert body["images"] and body["images"][0]["sha256"] and body["label"]["label"] == "unknown"
     for leaked in ("prediction", "recognition", "hit", "review", "prelabel", "reason_code"):
