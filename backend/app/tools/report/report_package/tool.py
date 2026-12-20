@@ -8,7 +8,9 @@ deliverable formats from the same report.qmd source.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
+import os
 import re
 import shutil
 from datetime import datetime
@@ -49,6 +51,11 @@ logger = structlog.get_logger()
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg"}
 TABLE_EXTENSIONS = {".csv", ".json", ".xlsx", ".xls"}
 REPORT_ID_PATTERN = re.compile(r"[^A-Za-z0-9_-]+")
+# 报告目录直接以 report_id 命名。Windows 部署下目录内还有 Quarto 支撑库等长文件名，
+# report_id 过长会让渲染路径超出 MAX_PATH（2026-12-20 实测约 100 字符即渲染失败）。
+MAX_REPORT_ID_LENGTH = 80
+# 模型偶发把工具调用标记写进参数值：``…ea9cfe1b</report_id>``、``<｜｜DSML｜｜ parameter name="title"…``。
+_TOOL_CALL_MARKUP = re.compile(r"</[A-Za-z_]+>|[<＜]\s*/?\s*[|｜]{1,2}\s*DSML")
 MARKDOWN_IMAGE_PATTERN = re.compile(r"!\[[^\]]*\]\((?P<src>[^)]+)\)")
 RESERVED_REPORT_META_KEYS = {
     "report_id",
@@ -64,10 +71,20 @@ RESERVED_REPORT_META_KEYS = {
 }
 
 
+def _strip_tool_call_markup(value: Any) -> str:
+    """参数值里混入工具调用标记时只保留标记之前的第一段。"""
+
+    return _TOOL_CALL_MARKUP.split(str(value or ""), maxsplit=1)[0].strip()
+
+
 def _safe_report_id(raw_id: str) -> str:
-    report_id = REPORT_ID_PATTERN.sub("_", str(raw_id or "").strip()).strip("_")
+    report_id = REPORT_ID_PATTERN.sub("_", _strip_tool_call_markup(raw_id)).strip("_")
     if not report_id:
         report_id = f"report_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+    if os.name == "nt" and len(report_id) > MAX_REPORT_ID_LENGTH:
+        # 同一原始 ID 始终收敛到同一目录；摘要后缀保证不同 ID 不相撞。
+        digest = hashlib.sha1(report_id.encode("utf-8")).hexdigest()[:8]
+        report_id = f"{report_id[:MAX_REPORT_ID_LENGTH - 9]}_{digest}"
     return report_id
 
 
@@ -593,6 +610,10 @@ class CreateReportPackageTool(LLMTool):
         **kwargs,
     ) -> Dict[str, Any]:
         safe_id = _safe_report_id(report_id)
+        title = _strip_tool_call_markup(title) or None
+        report_type = _strip_tool_call_markup(report_type) or None
+        design_profile = _strip_tool_call_markup(design_profile) or None
+        design_intent = _strip_tool_call_markup(design_intent) or None
         requested_formats = list(
             dict.fromkeys(output_formats if output_formats is not None else (["html"] if render_html else []))
         )
