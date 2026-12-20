@@ -1187,19 +1187,123 @@ def test_quarterly_flow_filename_point_roles():
     assert parse({"filename": "6.0大流量显示.jpg"}) == ("60", "display")
     assert parse({"filename": "3500实测流量.jpg"}) == ("35", "measured")
     assert parse({"filename": "6L实测流量.jpg"}) == ("60", "measured")
-    # 月度照片与无关照片不得误配成季度点位
-    assert parse({"filename": "50ml流量测值.JPG"}) is None
-    assert parse({"filename": "2.5测值.jpg"}) is None
+    # 点了污染物或 PM 的命名（月度、校准照片）不属季度点位，不得误配
     assert parse({"filename": "PM10流量测值.jpg"}) is None
-    assert parse({"filename": "室内温湿度.jpg"}) is None
     assert parse({"filename": "SO2流量示值.jpg"}) is None
-    assert parse({"filename": "8500.jpg"}) is None  # 无角色不比
+    assert parse({"filename": "室内温湿度.jpg"}) is None
+    # 只写了点位、没写示值/测值：角色留空，由读数对示值、测值两个槽位比对确认
+    assert parse({"filename": "8500流量.jpg"}) == ("85", None)
+    assert parse({"filename": "20流量.jpg"}) == ("20", None)
+    assert parse({"filename": "8500.jpg"}) == ("85", None)
     # 流量计读数与测值同义；60、85 只在带百分号时辨得出（M3 首批 6 张季度照片因此未比对）
     assert parse({"filename": "标气50%流量计读数.jpg"}) == ("50", "measured")
     assert parse({"filename": "零气60%流量计读数.jpg"}) == ("60", "measured")
     assert parse({"filename": "零气85%流量计读数.JPG"}) == ("85", "measured")
     assert parse({"filename": "85%示值.jpg"}) == ("85", "display")
+    # 流量检查拍的是流量计读数：按测值
+    assert parse({"filename": "20%标气流量检查.jpg"}) == ("20", "measured")
+    assert parse({"filename": "35%零气流量检查.jpg"}) == ("35", "measured")
+    assert parse({"filename": "连中小流量检查输出值80.jpg"}) == ("80", "measured")
+    # 角色明确、点位辨不出（带单位的数字不是点位）：点位留空，按该角色的全部点位比对
+    assert parse({"filename": "实测8.5L.jpg"}) == (None, "measured")
+    assert parse({"filename": "实测80ML.jpg"}) == (None, "measured")
+    assert parse({"filename": "50ml流量示值.JPG"}) == (None, "display")
+    assert parse({"filename": "50ml流量测值.JPG"}) == (None, "measured")
+    assert parse({"filename": "2.5测值.jpg"}) == (None, "measured")
     assert parse({"filename": "仪器读数.jpg"}) is None  # 读数未点明流量计，不比
+    assert parse({"filename": "压力.jpg"}) is None
+
+
+def test_quarterly_point_flow_filename_is_flow_visual_candidate():
+    candidate = attachment_ocr_rules._is_flow_visual_candidate
+    # ``8500流量`` 没有角色关键词，此前不进识别范围，读数无从比对
+    assert candidate({"filename": "8500流量.jpg", "types": ["photo"]})
+    assert candidate({"filename": "20流量.jpg", "types": ["photo"]})
+    assert candidate({"filename": "35%零气流量检查.jpg", "types": ["photo"]})
+    assert not candidate({"filename": "SO2流量.jpg", "types": ["photo"]})
+    assert not candidate({"filename": "大流量计.jpg", "types": ["photo"]})
+    assert not candidate({"filename": "工控机时间.jpg", "types": ["photo"]})
+
+
+def _run_quarter_photo(monkeypatch, filename, form, readings):
+    """季度气表照片：读数 ``[(值, 单位)]`` 都在可见读数里（模型对这类照片从不填角色槽位）。"""
+
+    _enable_flow_visual_rules(
+        monkeypatch,
+        "ATTACHMENT_GAS_FLOW_DISPLAY_VALUE_MISMATCH",
+        "ATTACHMENT_GAS_FLOW_MEASURED_VALUE_MISMATCH",
+    )
+    task = {
+        "task_type": "flow_visual",
+        "order": {"WORKINGORDERCODE": "WO-Q"},
+        "forms": [("RF_Q_GaseousFlowCheck", form)],
+        "item": {
+            "filename": filename,
+            "source_path": f"/WebFiles/NewFiles/Check/RF_Q_GaseousFlowCheck/{filename}",
+            "typecode": "RF_Q_GaseousFlowCheck",
+            "types": ["photo"],
+        },
+    }
+    result = {
+        "status": "success",
+        "data": {
+            "is_gas_flow_panel_photo": True,
+            "display_values": {},
+            "measured_values": {},
+            "visible_flow_values": [{"label": unit, "value": value, "unit": unit} for value, unit in readings],
+            "confidence": 0.95,
+            "reason": "外接流量计读数",
+        },
+    }
+    monkeypatch.setattr(attachment_ocr_rules, "extract_attachment_json", lambda *args, **kwargs: result)
+    issues = []
+    attachment_ocr_rules.run_flow_visual_task(task, issues)
+    return issues
+
+
+def test_quarter_gas_flow_filename_without_role_is_confirmed_by_either_slot(monkeypatch):
+    """``8500流量`` 这类没写示值/测值的照片：读数与示值、测值任一槽位一致即确认，都对不上才报。"""
+
+    # 实拍：读数 8.68/8.53 LPM，表单示值 8500、测值 8663
+    assert _run_quarter_photo(
+        monkeypatch, "8500流量.jpg", {"DF_Valuve_85": "8500", "RF_Valuve_85": "8663"}, [(8.68, "LPM"), (8.53, "SLPM")]
+    ) == []
+    # 读数只与示值槽一致同样确认
+    assert _run_quarter_photo(monkeypatch, "20流量.jpg", {"DF_Valuve_20": "20.0", "RF_Valuve_20": "21.15"}, [(20.0, "CCM")]) == []
+    # 两个槽位都对不上：只报一条，归测值规则（这类照片与示值照片成对拍摄，拍的是流量计），证据带两个槽位
+    issues = _run_quarter_photo(monkeypatch, "20流量.jpg", {"DF_Valuve_20": "20.0", "RF_Valuve_20": "20.09"}, [(19.2, "CCM")])
+
+    assert [issue.rule_id for issue in issues] == ["ATTACHMENT_GAS_FLOW_MEASURED_VALUE_MISMATCH"]
+    assert [row["field"] for row in json.loads(issues[0].evidence)["comparisons"]] == ["RF_Valuve_20", "DF_Valuve_20"]
+    assert "RF_Valuve_20=20.09" in issues[0].message
+
+
+def test_quarter_gas_flow_flow_check_filename_compares_measured_slot(monkeypatch):
+    """``流量检查`` 拍的是流量计读数（测值）：按测值槽比对，读数等于示值槽也不算一致。"""
+
+    # 实拍：20%标气流量检查 读数 20.09，表单测值 20.09、示值 20.0 → 一致
+    assert _run_quarter_photo(
+        monkeypatch, "20%标气流量检查.jpg", {"DF_Valuve_20": "20.0", "RF_Valuve_20": "20.09"}, [(20.09, "CCM")]
+    ) == []
+    issues = _run_quarter_photo(monkeypatch, "35%零气流量检查.jpg", {"DF_Valuve_35": "3400", "RF_Valuve_35": "3570"}, [(3.40, "LPM")])
+
+    assert [issue.rule_id for issue in issues] == ["ATTACHMENT_GAS_FLOW_MEASURED_VALUE_MISMATCH"]
+    assert "RF_Valuve_35=3570.0" in issues[0].message
+
+
+def test_quarter_gas_flow_role_without_point_compares_every_point_of_that_role(monkeypatch):
+    """``实测8.5L`` 这类角色明确、点位辨不出的照片：读数与该角色任一点位一致即确认。"""
+
+    # 实拍：读数 8.4233 L/min，表单测值 8423.3、示值 8500 → 与测值槽一致
+    assert _run_quarter_photo(
+        monkeypatch, "实测8.5L.jpg", {"DF_Valuve_85": "8500", "RF_Valuve_85": "8423.3"}, [(8.4233, "L/min")]
+    ) == []
+    issues = _run_quarter_photo(
+        monkeypatch, "实测80ML.jpg", {"DF_Valuve_80": "80.0", "RF_Valuve_80": "78.71", "RF_Valuve_20": "19.8"}, [(70.0, "CCM")]
+    )
+
+    assert [issue.rule_id for issue in issues] == ["ATTACHMENT_GAS_FLOW_MEASURED_VALUE_MISMATCH"]
+    assert "RF_Valuve_80=78.71" in issues[0].message
 
 
 def _quarter_meter_reading_task(filename, value, unit, form_value):

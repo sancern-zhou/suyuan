@@ -906,8 +906,8 @@ GAS_MEASURED_RULE = "ATTACHMENT_GAS_FLOW_MEASURED_VALUE_MISMATCH"
 PM_FLOW_RULE = "ATTACHMENT_PM_FLOW_CALIBRATION_VALUE_MISMATCH"
 PM_MEMBRANE_RULE = "ATTACHMENT_PM_MEMBRANE_VALUE_MISMATCH"
 PM_TEMP_PRESSURE_RULE = "ATTACHMENT_PM_TEMP_PRESSURE_VALUE_MISMATCH"
-# 季度气表的量程点：规则从文件名解析点位，解析不出时按流量从大到列出全部点位。
-QUARTERLY_FLOW_POINTS = ("85", "60", "35", "80", "50", "20")
+# 季度气表的量程点：规则从文件名解析点位，解析不出时列出全部点位（清单取规则里的同一份）。
+QUARTERLY_FLOW_POINTS = attachment_ocr_rules._QUARTERLY_FLOW_POINTS
 MONTHLY_FLOW_GASES = ("SO2", "NO2", "CO", "O3")
 # 流量/校准照片水印规则读的检查日期列，以及给出运维时分窗口的列。窗口列直接取规则里的同一份清单：
 # 规则补了列而这里没跟上时，标注页就看不到规则实际在读的列。CREATEDATE 是没有检查日期列时的日期参照。
@@ -933,12 +933,20 @@ def focus_form_fields(task: dict, target: Target) -> list[tuple[str, str]]:
         # 水印规则按检查日期与运维时分窗口判断：窗口取自表单的开始/结束列（见 _flow_photo_reference_windows）。
         return [(name, "") for name in FLOW_PHOTO_DATE_FIELDS if form.get(name) not in (None, "")]
     if table == "RF_Q_GaseousFlowCheck" and rule_id in (GAS_DISPLAY_RULE, GAS_MEASURED_RULE):
-        # 季度气表：示值 = 仪器显示（DF），测值 = 流量计测量（RF）；照片点位的角色与本规则不同时列出全部点位。
+        # 季度气表：示值 = 仪器显示（DF），测值 = 流量计测量（RF）；照片点位的角色与本规则不同时列出全部点位，
+        # 没辨出点位（``实测8.5L``）时同样列出全部点位。文件名没写角色（``8500流量``）的照片：
+        # 两条规则都对示值、测值两个槽位比对。
         role = "display" if rule_id == GAS_DISPLAY_RULE else "measured"
+        own = ("DF", "示值流量") if role == "display" else ("RF", "实测流量")
         found = rules._quarterly_flow_point_role(item)
-        points = (found[0],) if found and found[1] == role else QUARTERLY_FLOW_POINTS
-        prefix, name = ("DF", "示值流量") if role == "display" else ("RF", "实测流量")
-        return [(f"{prefix}_Valuve_{point}", f"{name} · {point}% 点") for point in points]
+        photo_point, photo_role = found if found else (None, None)
+        if photo_role is None and photo_point:
+            slots = [("DF", "示值流量"), ("RF", "实测流量")]
+        else:
+            slots = [own]
+        # 照片点位的角色与本规则不同、或没辨出点位（``实测8.5L``）时列出全部点位。
+        points = (photo_point,) if photo_point and photo_role in (None, role) else QUARTERLY_FLOW_POINTS
+        return [(f"{prefix}_Valuve_{point}", f"{name} · {point}% 点") for prefix, name in slots for point in points]
     if table == "RF_M_GASEOUSFLOWCHECK" and rule_id in (GAS_DISPLAY_RULE, GAS_MEASURED_RULE):
         # 月度气表：只比对型号在视觉范围内、且文件名点到的污染物；照片角色与本规则相反时没有可比的列。
         role = "display" if rule_id == GAS_DISPLAY_RULE else "measured"

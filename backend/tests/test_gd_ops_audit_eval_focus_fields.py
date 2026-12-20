@@ -38,6 +38,13 @@ def test_quarterly_gas_flow_focus_follows_the_photo_point_and_rule_role():
     # 文件名里解析不出点位与角色（如压力照片）：两条规则各列出自己角色的全部点位。
     task = _task("RF_Q_GaseousFlowCheck", form, "压力.jpg")
     assert [name for name, _ in _focus(task, GAS_DISPLAY)] == [f"DF_Valuve_{point}" for point in visual.QUARTERLY_FLOW_POINTS]
+    # 文件名没写角色（8500流量）：读数对示值、测值两个槽位比对，两条规则列的都是这两列。
+    task = _task("RF_Q_GaseousFlowCheck", form, "8500流量.jpg")
+    assert _focus(task, GAS_DISPLAY) == [("DF_Valuve_85", "示值流量 · 85% 点"), ("RF_Valuve_85", "实测流量 · 85% 点")]
+    assert _focus(task, GAS_MEASURED) == [("DF_Valuve_85", "示值流量 · 85% 点"), ("RF_Valuve_85", "实测流量 · 85% 点")]
+    # 角色明确、点位辨不出（实测8.5L）：与该角色的全部点位比对。
+    task = _task("RF_Q_GaseousFlowCheck", form, "实测8.5L.jpg")
+    assert [name for name, _ in _focus(task, GAS_MEASURED)] == [f"RF_Valuve_{point}" for point in visual.QUARTERLY_FLOW_POINTS]
 
 
 def test_monthly_gas_flow_focus_follows_allowed_gases_and_filename_pollutants():
@@ -140,6 +147,8 @@ def test_focus_covers_every_field_the_real_rules_compare(monkeypatch):
                                    for point in visual.QUARTERLY_FLOW_POINTS}, "零气35%测值.jpg"),
         ("RF_Q_GaseousFlowCheck", {f"{prefix}_Valuve_{point}": "1" for prefix in ("DF", "RF")
                                    for point in visual.QUARTERLY_FLOW_POINTS}, "流量检查.jpg"),
+        ("RF_Q_GaseousFlowCheck", {f"{prefix}_Valuve_{point}": "1" for prefix in ("DF", "RF")
+                                   for point in visual.QUARTERLY_FLOW_POINTS}, "8500流量.jpg"),
         ("RF_M_GASEOUSFLOWCHECK", {"DEVICEBRAND": "THERMO", **{f"{kind}{gas}": "1" for kind in ("DISPLAYVALUE", "MEASUREDVALUE")
                                    for gas in visual.MONTHLY_FLOW_GASES}}, "CO测.jpg"),
         ("RF_M_GASEOUSFLOWCHECK", {"DEVICEBRAND": "THERMO", **{f"{kind}{gas}": "1" for kind in ("DISPLAYVALUE", "MEASUREDVALUE")

@@ -932,21 +932,29 @@ def _check_gas_flow_display_visual(
         if point_role is None:
             return
         point, photo_role = point_role
-        field = f"{'DF' if photo_role == 'display' else 'RF'}_Valuve_{point}"
+        # 文件名没写角色（``8500流量``）：读数与示值、测值任一槽位一致即确认；都对不上才报，
+        # 归测值规则（这类照片与示值照片成对拍摄，拍的是流量计）。没辨出点位（``实测8.5L``）：
+        # 与该角色的全部点位比对。
+        roles = (photo_role,) if photo_role else ("measured", "display")
+        points = (point,) if point else _QUARTERLY_FLOW_POINTS
         # 手持流量计照片读数与表单誊写值的实测偏差可达 ~1.4%（80.84 对 79.71），
         # 全局 1% 容差会把这类正常照片判成不一致；季度分支用独立容差（候选变量）。
         relative_tolerance = visual_profile()["quarterly_value_rel_tolerance"]
         rows = []
-        for reading, unit in _quarterly_flow_reading_candidates(data, point, photo_role):
-            for row in _compare_visual_value(
-                f"{photo_role}_{point}", reading, form, [field],
-                relative_tolerance=relative_tolerance,
-            ):
-                if unit:
-                    row = {**row, "visual_unit": unit}
-                rows.append(row)
-        display_comparisons = _prefer_matched_comparisons(rows) if photo_role == "display" else []
-        measured_comparisons = _prefer_matched_comparisons(rows) if photo_role == "measured" else []
+        for role in roles:
+            prefix = "DF" if role == "display" else "RF"
+            fields = [f"{prefix}_Valuve_{name}" for name in points]
+            for reading, unit in _quarterly_flow_reading_candidates(data, point, role):
+                for row in _compare_visual_value(
+                    f"{role}_{point or 'any'}", reading, form, fields,
+                    relative_tolerance=relative_tolerance,
+                ):
+                    if unit:
+                        row = {**row, "visual_unit": unit}
+                    rows.append(row)
+        rows = _prefer_matched_comparisons(rows)
+        display_comparisons = rows if photo_role == "display" else []
+        measured_comparisons = rows if photo_role in ("measured", None) else []
 
     display_violations = [item for item in display_comparisons if item.get("status") == "mismatch"]
     if display_rule_enabled and display_violations:
@@ -1786,14 +1794,19 @@ def _gas_flow_filename_pollutants(item: dict[str, Any]) -> set[str]:
 
 
 _QUARTERLY_FLOW_POINT_TOKENS = (("8500", "85"), ("6000", "60"), ("3500", "35"))
+# 量程点：表单列名就是点位（DF_Valuve_85 / RF_Valuve_80 …）。
+_QUARTERLY_FLOW_POINTS = ("85", "60", "35", "80", "50", "20")
 
 
-def _quarterly_flow_point_role(item: dict[str, Any]) -> tuple[str, str] | None:
+def _quarterly_flow_point_role(item: dict[str, Any]) -> tuple[str | None, str | None] | None:
     """从文件名解析季度气表照片的点位与角色（示值=仪器显示 DF，测值=流量计测量 RF）。
 
     实测文件名规律：``8500示值``/``6000测值``/``零气35%测值``/``80测值``/``6.0大流量显示``/
-    ``标气50%流量计读数``。模型从不按 "85/60/…" 的键返回，季度分支此前因此 0 比对；
-    ``50ml流量测值``（月度）这类带单位的数字不得误配成点位。
+    ``标气50%流量计读数``/``20%标气流量检查``/``8500流量``/``实测8.5L``。模型从不按 "85/60/…"
+    的键返回，季度分支此前因此 0 比对；带单位的数字（``50ml流量测值``）不是点位。
+
+    文件名缺角色或缺点位时对应项为 None，由比对分支拿读数对槽位确认（读数与槽位一致即确认）：
+    ``8500流量`` 与 ``8500示值`` 成对拍摄，读数逐张等于测值槽，但文件名本身没有角色词。
     """
 
     filename = str(item.get("filename") or "").strip()
@@ -1802,11 +1815,12 @@ def _quarterly_flow_point_role(item: dict[str, Any]) -> tuple[str, str] | None:
     stem = re.sub(r"\.[^.]+$", "", filename).upper().replace(" ", "")
     if re.search(r"示值|显示", stem):
         role = "display"
-    elif re.search(r"测值|实测|测量|流量计读数", stem):
-        # 流量计读数与测值同义（与月度分支的角色词一致）；M3 首批 6 张季度照片因此解析不出角色、未比对。
+    elif re.search(r"测值|实测|测量|流量计读数|流量检查", stem):
+        # 流量计读数与测值同义（与月度分支的角色词一致）；流量检查拍的是流量计读数：
+        # 6 张读数与测值槽逐张相等（20.09 / 3570 / 3498 / 19.8 / 81.75 / 82.55）。
         role = "measured"
     else:
-        return None
+        role = None
     point = None
     for token, name in _QUARTERLY_FLOW_POINT_TOKENS:
         if token in stem:
@@ -1821,12 +1835,15 @@ def _quarterly_flow_point_role(item: dict[str, Any]) -> tuple[str, str] | None:
     if point is None:
         match = re.search(r"(?<![\d.%])(35|80|50|20)(?!ML)(?![\d.])", stem)
         point = match.group(1) if match else None
-    if point is None:
+    if _gas_flow_filename_pollutants(item) or re.search(r"PM(?:10|2\.5)", stem):
+        # 点了污染物或 PM（月度、校准照片的命名）：不是季度点位照片。
+        return None
+    if point is None and role is None:
         return None
     return point, role
 
 
-def _quarterly_flow_reading_candidates(data: dict[str, Any], point: str, role: str) -> list[tuple[float, str]]:
+def _quarterly_flow_reading_candidates(data: dict[str, Any], point: str | None, role: str) -> list[tuple[float, str]]:
     """该点位/角色的读数候选（统一为 SCCM）：角色槽位优先，可见读数兜底。"""
 
     candidates: list[tuple[float, str]] = []
@@ -2162,6 +2179,9 @@ def _is_flow_visual_candidate(item: dict[str, Any]) -> bool:
             "浓度数采",
         )
     ):
+        return True
+    if re.search(r"(?<![\d.])(?:8500|6000|3500|85|80|60|50|35|20)%?流量", normalized):
+        # 季度点位按流量命名（``8500流量``）：没有角色关键词，读数由规则对槽位确认。
         return True
     if re.search(r"(?:SO2|SO|NO2|NOX|NO|CO|O3|臭氧|二氧化硫|一氧化碳|氮氧).{0,4}测(?:\.|_|-|$)", normalized):
         return True
