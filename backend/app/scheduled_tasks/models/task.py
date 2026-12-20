@@ -85,6 +85,14 @@ class ScheduledTask(BaseModel):
         description="执行模式（assistant/office/expert/ops/query/custom/workflow）"
     )
     model_tier: Literal["auto", "flash", "pro"] = Field(default="flash", description="模型档位")
+    llm_provider: Optional[str] = Field(
+        default=None,
+        description="按任务指定的模型通道（如 scnet）；留空沿用全局主配置",
+    )
+    llm_model: Optional[str] = Field(
+        default=None,
+        description="按任务指定的模型名；留空取通道默认模型",
+    )
     tool_names: Optional[List[str]] = Field(
         default=None,
         description="custom 模式固定使用的工具名称列表",

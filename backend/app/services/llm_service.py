@@ -259,8 +259,14 @@ class LLMService:
         provider: str,
         model: Optional[str] = None,
         fallbacks: Optional[str] = None,
+        keep_on_init: bool = False,
     ):
-        """Temporarily inherit an explicit provider/model fallback chain."""
+        """Temporarily inherit an explicit provider/model fallback chain.
+
+        ``keep_on_init``：作用域内新建的 :class:`LLMService` 沿用这条链。默认不保留——构造函数会把
+        请求级状态重置回全局默认通道，一次性的显式选通道靠这个行为隔离；长链路（如定时任务
+        整次执行）里的工具会各自新建实例，不保留就会被悄悄改回默认模型。
+        """
         selected_provider = (provider or "").strip().lower()
         if not selected_provider:
             yield
@@ -271,6 +277,8 @@ class LLMService:
             state = _llm_request_state.get()
             if state is not None:
                 state["selection_source"] = "inherited_chain"
+                if keep_on_init:
+                    state["keep_on_init"] = True
             self.provider = selected_provider
             self._load_provider_config()
             if model:
@@ -1136,18 +1144,22 @@ class LLMService:
 
     def __init__(self, *, request_timeout_seconds: Optional[float] = None):
         self._request_timeout_seconds = request_timeout_seconds
-        # 优先使用 settings 中的配置，确保与 .env 文件一致
-        self.provider = settings.llm_provider.lower()
         self.temperature = settings.llm_temperature
+        # 显式声明"构造时保留"的作用域里（见 use_provider_chain 的 keep_on_init），
+        # 新实例沿用当前请求级通道，不再重置回全局默认。
+        state = _llm_request_state.get()
+        if not (state is not None and state.get("keep_on_init")):
+            # 优先使用 settings 中的配置，确保与 .env 文件一致
+            self.provider = settings.llm_provider.lower()
 
-        # 调试信息：检查配置是否正确
-        logger.debug(
-            "llm_provider_config_check",
-            provider_from_settings=self.provider,
-            temperature=self.temperature
-        )
+            # 调试信息：检查配置是否正确
+            logger.debug(
+                "llm_provider_config_check",
+                provider_from_settings=self.provider,
+                temperature=self.temperature
+            )
 
-        self._load_provider_config()
+            self._load_provider_config()
 
         logger.info(
             "llm_service_initialized",
