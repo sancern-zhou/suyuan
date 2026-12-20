@@ -1210,9 +1210,16 @@ def test_quarterly_flow_filename_point_roles():
     assert parse({"filename": "实测80ML.jpg"}) == (None, "measured")
     assert parse({"filename": "50ml流量示值.JPG"}) == (None, "display")
     assert parse({"filename": "50ml流量测值.JPG"}) == (None, "measured")
-    assert parse({"filename": "2.5测值.jpg"}) == (None, "measured")
+    assert parse({"filename": "2.5测值.jpg"}) is None  # 没点明是流量照片，不比
+    # 温湿度计、大气压计的显示照片画面里可能带分析仪采样流量，不是季度点位（12-14 预跑 …478379 被语义复核撤销）
+    assert parse({"filename": "温湿度计显示.jpg"}) is None
+    assert parse({"filename": "现场温湿度、大气压测值.jpg"}) is None
+    assert parse({"filename": "大气压计示值.jpg"}) is None
     assert parse({"filename": "仪器读数.jpg"}) is None  # 读数未点明流量计，不比
     assert parse({"filename": "压力.jpg"}) is None
+    # 点位 + 大/小流量（第三种命名，12-14 …478379）：没有角色词，对两个槽位确认
+    assert parse({"filename": "6000大流量.jpg"}) == ("60", None)
+    assert parse({"filename": "20小流量.jpg"}) == ("20", None)
 
 
 def test_quarterly_point_flow_filename_is_flow_visual_candidate():
@@ -1220,6 +1227,8 @@ def test_quarterly_point_flow_filename_is_flow_visual_candidate():
     # ``8500流量`` 没有角色关键词，此前不进识别范围，读数无从比对
     assert candidate({"filename": "8500流量.jpg", "types": ["photo"]})
     assert candidate({"filename": "20流量.jpg", "types": ["photo"]})
+    assert candidate({"filename": "6000大流量.jpg", "types": ["photo"]})
+    assert candidate({"filename": "20小流量.jpg", "types": ["photo"]})
     assert candidate({"filename": "35%零气流量检查.jpg", "types": ["photo"]})
     assert not candidate({"filename": "SO2流量.jpg", "types": ["photo"]})
     assert not candidate({"filename": "大流量计.jpg", "types": ["photo"]})
@@ -1305,6 +1314,27 @@ def test_quarter_gas_flow_role_without_point_compares_every_point_of_that_role(m
 
     assert [issue.rule_id for issue in issues] == ["ATTACHMENT_GAS_FLOW_MEASURED_VALUE_MISMATCH"]
     assert "RF_Valuve_80=78.71" in issues[0].message
+
+
+def test_quarter_gas_flow_display_role_without_flow_in_name_is_not_compared(monkeypatch):
+    """``温湿度计显示`` 只带角色词、没点明流量：画面里的分析仪采样流量不是季度点位读数，不比对。
+
+    12-14 预跑 …478379：4.75 L/min 对全部示值点位都不一致，成了候选，靠语义复核才撤销。
+    """
+
+    assert _run_quarter_photo(
+        monkeypatch, "温湿度计显示.jpg", {"DF_Valuve_85": "8500", "DF_Valuve_60": "6000"}, [(4.75, "L/min")]
+    ) == []
+
+
+def test_quarter_gas_flow_big_small_flow_filename_is_confirmed_by_either_slot(monkeypatch):
+    """``6000大流量``/``20小流量``：没有角色词的第三种命名，读数对两个槽位任一一致即确认。"""
+
+    # 实拍 …478379：表单示值 6000、测值 5850
+    assert _run_quarter_photo(monkeypatch, "6000大流量.jpg", {"DF_Valuve_60": "6000", "RF_Valuve_60": "5850"}, [(5.85, "L/min")]) == []
+    issues = _run_quarter_photo(monkeypatch, "20小流量.jpg", {"DF_Valuve_20": "20.0", "RF_Valuve_20": "19.40"}, [(30.0, "CCM")])
+
+    assert [issue.rule_id for issue in issues] == ["ATTACHMENT_GAS_FLOW_MEASURED_VALUE_MISMATCH"]
 
 
 def test_flow_visual_slots_go_to_photos_a_visual_rule_can_use(monkeypatch):

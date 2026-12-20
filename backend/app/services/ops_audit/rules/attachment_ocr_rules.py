@@ -1808,8 +1808,9 @@ def _quarterly_flow_point_role(item: dict[str, Any]) -> tuple[str | None, str | 
     ``标气50%流量计读数``/``20%标气流量检查``/``8500流量``/``实测8.5L``。模型从不按 "85/60/…"
     的键返回，季度分支此前因此 0 比对；带单位的数字（``50ml流量测值``）不是点位。
 
-    文件名缺角色或缺点位时对应项为 None，由比对分支拿读数对槽位确认（读数与槽位一致即确认）：
-    ``8500流量`` 与 ``8500示值`` 成对拍摄，读数逐张等于测值槽，但文件名本身没有角色词。
+    文件名缺角色时角色为 None，由比对分支拿读数对示值、测值两个槽位确认（读数与任一槽位一致即确认）：
+    ``8500流量``/``6000大流量`` 与 ``8500示值`` 成对拍摄，读数逐张等于测值槽，但文件名本身没有角色词。
+    缺点位时只有文件名点明流量的照片（``实测8.5L``/``50ml流量示值``）才按该角色的全部点位比对。
     """
 
     filename = str(item.get("filename") or "").strip()
@@ -1841,7 +1842,9 @@ def _quarterly_flow_point_role(item: dict[str, Any]) -> tuple[str | None, str | 
     if _gas_flow_filename_pollutants(item) or re.search(r"PM(?:10|2\.5)", stem):
         # 点了污染物或 PM（月度、校准照片的命名）：不是季度点位照片。
         return None
-    if point is None and role is None:
+    if point is None and not re.search(r"流量|实测", stem):
+        # 没辨出点位时，文件名还须点明是流量照片：``温湿度计显示`` 的画面里带分析仪采样流量
+        # （4.75 L/min），拿去对全部点位会报出与季度点位无关的不一致（12-14 预跑 …478379）。
         return None
     return point, role
 
@@ -2183,8 +2186,8 @@ def _is_flow_visual_candidate(item: dict[str, Any]) -> bool:
         )
     ):
         return True
-    if re.search(r"(?<![\d.])(?:8500|6000|3500|85|80|60|50|35|20)%?流量", normalized):
-        # 季度点位按流量命名（``8500流量``）：没有角色关键词，读数由规则对槽位确认。
+    if re.search(r"(?<![\d.])(?:8500|6000|3500|85|80|60|50|35|20)%?(?:大|小)?流量", normalized):
+        # 季度点位按流量命名（``8500流量``/``6000大流量``/``20小流量``）：没有角色关键词，读数由规则对槽位确认。
         return True
     if re.search(r"(?:SO2|SO|NO2|NOX|NO|CO|O3|臭氧|二氧化硫|一氧化碳|氮氧).{0,4}测(?:\.|_|-|$)", normalized):
         return True
