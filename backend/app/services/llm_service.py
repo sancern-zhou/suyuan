@@ -2063,10 +2063,16 @@ class LLMService:
                 try:
                     update_trajectory_provider(self)
                     record_json_trajectory_usage(None)
-                    result = await self._run_llm_request_with_global_limit(
-                        "json_response",
-                        lambda: self._call_llm_with_json_response_once(prompt, max_retries=max_retries),
-                    )
+                    if self._json_response_uses_anthropic_path():
+                        # Anthropic 兼容分支的每次请求尝试由 _run_anthropic_with_fallback 自行取 AIMD 槽位。
+                        # 外层再取一次会同桶嵌套占位：该桶被持续限流压到下限 1 时，外层占住唯一名额、
+                        # 内层永远等不到，调用挂到调用方超时。
+                        result = await self._call_llm_with_json_response_once(prompt, max_retries=max_retries)
+                    else:
+                        result = await self._run_llm_request_with_global_limit(
+                            "json_response",
+                            lambda: self._call_llm_with_json_response_once(prompt, max_retries=max_retries),
+                        )
                     reset_provider_failures(self.provider)
                     if attempts:
                         logger.warning(
@@ -2111,6 +2117,9 @@ class LLMService:
         finally:
             self._restore_provider_state(original_state)
 
+    def _json_response_uses_anthropic_path(self) -> bool:
+        return bool(self.anthropic_client) and "/anthropic" in (self.base_url or "")
+
     async def _call_llm_with_json_response_once(
         self,
         prompt: str,
@@ -2129,7 +2138,7 @@ class LLMService:
         except Exception as e:
             logger.warning("llm_json_request_debug_failed", error=str(e))
 
-        if self.anthropic_client and "/anthropic" in (self.base_url or ""):
+        if self._json_response_uses_anthropic_path():
             return await self._call_anthropic_with_json_response(prompt, max_retries=max_retries)
 
         url, headers = self._get_request_config()
