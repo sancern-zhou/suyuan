@@ -427,6 +427,95 @@ async def record_smart_event_operation(
     return {"operation": record}
 
 
+async def _enqueue_dispatch_wechat_push(
+    *,
+    event_id: str,
+    event: dict[str, Any],
+    request: SmartEventDispatchOrderRequest,
+    platform_result: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """派单后按站点解析运维单位微信群并入队推送；任何失败只记录，不影响派单。
+
+    站点→运维单位→群名解析不到（未启用/未配置/歧义）明确跳过并给原因，
+    不兜底乱发；文案为确定性渲染（不经 LLM），场景前缀写在首行。
+    """
+    try:
+        from app.scenarios.jiangsu_wechat_push.dispatch_routing import (
+            compose_dispatch_message,
+            resolve_station_group,
+        )
+        from app.scenarios.jiangsu_wechat_push.wechat_push_queue import (
+            enqueue_wechat_message,
+        )
+
+        try:
+            routing = await resolve_station_group(str(event.get("site_id") or ""))
+        except Exception as exc:  # noqa: BLE001 — 数据库不可达等，明确区别于未配置跳过
+            logger.warning(
+                "jiangsu_wechat_push_resolve_failed",
+                event_id=event_id,
+                error=str(exc),
+            )
+            return {"status": "failed", "reason": "unit_query_failed"}
+        if not routing.get("ok"):
+            reason = str(routing.get("reason") or "unresolved")
+            logger.info(
+                "jiangsu_wechat_push_skipped", event_id=event_id, reason=reason
+            )
+            return {"status": "skipped", "reason": reason}
+
+        order_type = str(
+            request.order_type or event.get("platform_order_type") or ""
+        ).strip()
+        text = compose_dispatch_message(
+            event=event,
+            order_type=order_type,
+            urgency_type=request.urgency_type,
+            assignee=request.assignee,
+            title=request.title,
+            description=request.description,
+            platform_result=platform_result,
+        )
+        result = platform_result or {}
+        record = await asyncio.to_thread(
+            enqueue_wechat_message,
+            "smart_event_dispatch",
+            text,
+            target_group=str(routing.get("group_name") or ""),
+            metadata={
+                "event_id": event_id,
+                "site_id": event.get("site_id"),
+                "site_name": event.get("site_name"),
+                "order_type": order_type,
+                "urgency_type": request.urgency_type,
+                "assignee": request.assignee,
+                "operation_unit": routing.get("unit_name"),
+                "platform_status": result.get("status"),
+                "platform_order_code": result.get("work_order_code"),
+            },
+        )
+        if record is None:
+            return {"status": "skipped", "reason": "empty_message"}
+        logger.info(
+            "jiangsu_wechat_push_enqueued",
+            event_id=event_id,
+            message_id=record["id"],
+            target_group=routing.get("group_name"),
+            operation_unit=routing.get("unit_name"),
+        )
+        return {
+            "status": "queued",
+            "message_id": record["id"],
+            "target_group": routing.get("group_name"),
+            "operation_unit": routing.get("unit_name"),
+        }
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "jiangsu_wechat_push_enqueue_failed", event_id=event_id, error=str(exc)
+        )
+        return {"status": "failed", "reason": "enqueue_failed"}
+
+
 @router.post("/{event_id}/dispatch-order")
 async def dispatch_smart_event_order(
     event_id: str,
@@ -455,6 +544,7 @@ async def dispatch_smart_event_order(
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     actor = {"user_id": user.id, "username": user.username}
+    platform_result: dict[str, Any] | None = None
     try:
         from app.tools.jiangsu.platform_workflow import create_smart_event_dispatch_order
 
@@ -475,7 +565,15 @@ async def dispatch_smart_event_order(
         event = service.record_platform_dispatch(event_id, platform_result, actor=actor)
     except Exception as exc:  # 平台编排异常不阻断本地派单
         logger.warning("smart_event_platform_dispatch_failed", event_id=event_id, error=str(exc))
-    return {"event": event}
+    # 派单落盘后推送运维单位微信群：入队失败/解析不到不影响派单结果，
+    # 推送状态以 wechat_push 字段增量返回（业务回执证据）。
+    wechat_push = await _enqueue_dispatch_wechat_push(
+        event_id=event_id,
+        event=event,
+        request=request,
+        platform_result=platform_result,
+    )
+    return {"event": event, "wechat_push": wechat_push}
 
 
 @router.post("/{event_id}/tasks")
