@@ -4,6 +4,8 @@
   "description": "每周一上午对上上周完整周（周一至周日；若该完整周为月末最后一个完整周、当月剩余日期不足一个完整周，则该完整周的窗口扩展至月末，一次性完成当月剩余日期审核，下一轮只承接跨月周中属于新月份的日期）创建的组分网例行工单（组分站巡检 SupCheck、组分网现场检查 SupSECCheck，限 10 家第三方运维单位，仅按短名精确匹配，不限完成状态）执行审核规则集，通用规则（表单必填与审核流转、检查时间、附件）先行覆盖，生成最终问题清单并出具正式审核报告，不生成任务调度中心审核卡片",
   "execution_mode": "custom",
   "model_tier": "auto",
+  "llm_provider": "scnet",
+  "llm_model": "GLM-5.3-Flash",
   "tool_names": [
     "list_skills",
     "view_skill",

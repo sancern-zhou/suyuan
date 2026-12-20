@@ -642,7 +642,7 @@ def test_ocr_adapter_hands_the_mimo_target_to_llm_service(tmp_path, monkeypatch)
     image_path.write_bytes(b"fake-image-bytes")
     captured = {}
 
-    def fake_chat(messages, *, provider, model, timeout):
+    def fake_chat(messages, *, provider, model, timeout, task=None):
         captured.update(provider=provider, model=model, messages=messages)
         return {"content": [{"type": "text", "text": "Mimo结果"}], "model": model, "stop_reason": "end_turn"}
 

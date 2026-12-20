@@ -4,6 +4,8 @@
   "description": "每天上午对 7 天前那一天创建的组分网例行工单执行图片视觉审核（现场照片水印核验），与非视觉的每周审核分开单独执行；图片待人工复核项单列，不阻断报告",
   "execution_mode": "custom",
   "model_tier": "auto",
+  "llm_provider": "scnet",
+  "llm_model": "GLM-5.3-Flash",
   "tool_names": [
     "list_skills",
     "view_skill",

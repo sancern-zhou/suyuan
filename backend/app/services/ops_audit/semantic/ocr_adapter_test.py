@@ -3,6 +3,7 @@ import base64
 from io import BytesIO
 
 import fitz
+import pytest
 from PIL import Image
 
 from app.services.ops_audit import vision_store
@@ -52,7 +53,7 @@ def _use_fake_chat(monkeypatch, text, **response):
 
     calls = []
 
-    def fake_chat(messages, *, provider, model, timeout):
+    def fake_chat(messages, *, provider, model, timeout, task=None):
         calls.append({"messages": messages, "provider": provider, "model": model, "timeout": timeout})
         return {
             "content": [{"type": "text", "text": text}],
@@ -602,3 +603,127 @@ def test_usage_is_normalized_for_both_protocols(monkeypatch, tmp_path):
         str(image_path), prompt="read", task="unit_probe", provider="flow_visual"
     )
     assert result["usage"] == {"input_tokens": 77, "output_tokens": 21}
+
+
+def test_watermark_json_from_ocr_lines():
+    def picked(lines):
+        result = ocr_adapter._watermark_json_from_ocr(lines, 0.95)
+        return result.get("watermark_date"), result.get("watermark_datetime")
+
+    # 今日水印相机：时刻、日期、星期天气在同一行
+    assert picked(["10:06 | 2026-12-14 星期一 晴 17℃", "中山市·云衢中学", "经纬度: 22.494523°N,113.516226°E"]) == (
+        "2026-12-14", "2026-12-14 10:06:00")
+    # 同一相机的另一种 OCR 排版：时刻单独一行，日期单独一行
+    assert picked(["10:06", "中山市·云衢中学", "2026-12-14", "星期一 晴 17℃", "经纬度: 22.494523°N,113.516226°E"]) == (
+        "2026-12-14", "2026-12-14 10:06:00")
+    # 另一种水印相机：日期时刻在"时间："行
+    assert picked(["经度：112.093424", "纬度：24.569341", "地址：广东省清远市", "时间：2026-12-17 12:17:49"]) == (
+        "2026-12-17", "2026-12-17 12:17:49")
+    # 点分日期、月日时不补零
+    assert picked(["新湖街道站", "时间：2026.12.15 12:03", "地点：深圳市光明区"]) == ("2026-12-15", "2026-12-15 12:03:00")
+    # 照片里其他文字上的时间不能当成打卡时刻：营业时间不是时刻行，也不是独立时刻行
+    assert picked(["营业时间 8:00-17:30", "2026-12-16 星期三 阴 15℃", "中山市·怡景路"]) == ("2026-12-16", None)
+    # 几行都带日期时取有水印特征词的那行，而不是屏幕上的日期
+    assert picked(["2026-12-15 16:20", "08:48 | 2026-12-16 星期三 阴 15℃"]) == ("2026-12-16", "2026-12-16 08:48:00")
+    # 没有日期的水印
+    assert picked(["中山市·怡景路", "海拔：38.9米"]) == (None, None)
+
+
+def test_ocr_is_off_until_a_key_or_an_injected_client_is_present(monkeypatch):
+    monkeypatch.delenv("OPS_AUDIT_OCR_API_KEY", raising=False)
+    assert ocr_adapter.ocr_enabled_for("two_week_cleaning_photo_time") is False
+
+    monkeypatch.setenv("OPS_AUDIT_OCR_API_KEY", "dashscope-key")
+    assert ocr_adapter.ocr_enabled_for("two_week_cleaning_photo_time") is True
+    assert ocr_adapter.ocr_enabled_for("halfyear_station_photo_date") is True
+    # 组分站水印还要地点和经纬度，读数类任务更不能只靠文字识别
+    assert ocr_adapter.ocr_enabled_for("sup_watermark") is False
+    assert ocr_adapter.ocr_enabled_for("gas_flow_display_value_RF_Q_GaseousFlowCheck") is False
+
+
+def test_watermark_task_reads_through_ocr_and_other_tasks_stay_on_the_model(monkeypatch, tmp_path):
+    monkeypatch.delenv("OPS_AUDIT_OCR_API_KEY", raising=False)
+    _use_fake_service(monkeypatch, api_mode="anthropic_messages")
+    _tmp_registry(monkeypatch, tmp_path)
+    image_path = tmp_path / "photo.jpg"
+    image_path.write_bytes(_png_bytes())
+    model_calls = _use_fake_chat(monkeypatch, '{"watermark_datetime": "2000-01-01 00:00:00"}')
+    ocr_calls = []
+
+    def fake_ocr(data, *, media_type):
+        ocr_calls.append((len(data), media_type))
+        return "\n".join(["10:06", "中山市·云衢中学", "2026-12-14", "星期一 晴 17℃", "今日水印"])
+
+    with ocr_adapter.use_ocr_client(fake_ocr):
+        result = ocr_adapter.extract_attachment_json(
+            str(image_path), prompt="读取水印", task="two_week_cleaning_photo_time", provider="flow_visual"
+        )
+        ocr_adapter.extract_attachment_json(
+            str(image_path), prompt="读取流量", task="gas_flow_display_value_RF_Q_GaseousFlowCheck", provider="flow_visual"
+        )
+
+    assert result["status"] == "success"
+    assert result["provider"] == "aliyun-ocr"
+    assert result["data"]["watermark_datetime"] == "2026-12-14 10:06:00"
+    assert result["data"]["watermark_date"] == "2026-12-14"
+    assert result["data"]["watermark_confidence"] == 0.95
+    assert result["data"]["ocr_text"][0] == "10:06"
+    assert len(ocr_calls) == 1 and ocr_calls[0][1] == "image/png"
+    assert [call["messages"][0]["content"][1]["text"] for call in model_calls] == ["读取流量"]
+
+
+def test_ocr_http_failure_is_recorded_as_a_recognition_failure(monkeypatch, tmp_path):
+    monkeypatch.setenv("OPS_AUDIT_OCR_API_KEY", "dashscope-key")
+    _use_fake_service(monkeypatch, api_mode="anthropic_messages")
+    registry = _tmp_registry(monkeypatch, tmp_path)
+    image_path = tmp_path / "photo.jpg"
+    image_path.write_bytes(_png_bytes())
+    model_calls = _use_fake_chat(monkeypatch, '{"watermark_datetime": "2000-01-01 00:00:00"}')
+    posted = []
+
+    class _Response:
+        status_code = 401
+        text = '{"error":"InvalidApiKey","message":"无效的API-key"}'
+
+    def fake_post(url, **kwargs):
+        posted.append((url, kwargs))
+        return _Response()
+
+    monkeypatch.setattr(ocr_adapter.requests, "post", fake_post)
+
+    result = ocr_adapter.extract_attachment_json(
+        str(image_path), prompt="读取水印", task="two_week_cleaning_photo_time", provider="flow_visual"
+    )
+
+    # 不回退到多模态模型：失败原样留痕，也不入缓存。
+    assert result["status"] == "error"
+    assert "401" in result["error"]
+    assert model_calls == []
+    assert not list((registry / "ops_audit" / "vision" / "results").rglob("*.json"))
+    assert posted[0][0] == ocr_adapter.DASHSCOPE_OCR_URL
+    assert posted[0][1]["headers"] == {"Authorization": "Bearer dashscope-key"}
+    content = posted[0][1]["json"]["messages"][0]["content"]
+    assert content[0]["type"] == "image_url" and content[0]["image_url"]["url"].startswith("data:image/png;base64,")
+    assert content[1]["text"] == ocr_adapter.OCR_INSTRUCTION
+
+
+def test_watermark_only_recognition_runs_without_thinking(monkeypatch):
+    from app.services import llm_service as llm_service_module
+
+    _use_fake_llm_service(monkeypatch)
+    tiers = []
+    real_scope = llm_service_module.llm_service.use_model_tier
+
+    def recording_scope(tier, **kwargs):
+        tiers.append(tier)
+        return real_scope(tier, **kwargs)
+
+    monkeypatch.setattr(llm_service_module.llm_service, "use_model_tier", recording_scope)
+    messages = [{"role": "user", "content": []}]
+
+    ocr_adapter._chat_with_image(messages, provider="go", model="m", timeout=5, task="two_week_cleaning_photo_time")
+    ocr_adapter._chat_with_image(messages, provider="go", model="m", timeout=5, task="sup_watermark")
+    ocr_adapter._chat_with_image(messages, provider="go", model="m", timeout=5, task="gas_flow_display_value_RF_Q")
+    ocr_adapter._chat_with_image(messages, provider="go", model="m", timeout=5)  # 预检不带任务名
+
+    assert tiers == ["flash", "flash"]

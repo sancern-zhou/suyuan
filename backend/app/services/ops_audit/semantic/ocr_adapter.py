@@ -36,6 +36,7 @@ from urllib.parse import urljoin, urlparse, urlsplit
 
 import requests
 import structlog
+from datetime import datetime
 
 from config.settings import settings
 from app.services.bailian_multimodal import build_anthropic_image_block
@@ -494,7 +495,12 @@ def _call_vision_model(source: str, *, target: dict[str, str], mode: str, prompt
 
     started = time.monotonic()
     try:
-        text, raw_response = _invoke_target(target, _data_url(data, media_type), prompt, _request_timeout_seconds(mode))
+        if ocr_enabled_for(task):
+            text, raw_response = _invoke_ocr(data, media_type, timeout=_request_timeout_seconds(mode))
+        else:
+            text, raw_response = _invoke_target(
+                target, _data_url(data, media_type), prompt, _request_timeout_seconds(mode), task=task
+            )
     except Exception as exc:
         latency = (time.monotonic() - started) * 1000
         return _failed(
@@ -521,7 +527,8 @@ def _call_vision_model(source: str, *, target: dict[str, str], mode: str, prompt
 
     confidence = _estimate_confidence(text, raw_response)
     result = {
-        "provider": model,
+        # 在线 OCR 的结果要能从识别模型字段上看出来，证据和审核信息里才分得清是谁读的。
+        "provider": "aliyun-ocr" if raw_response.get("transport") == "aliyun_ocr" else model,
         "provider_id": provider_id,
         "api_mode": target.get("api_mode") or "",
         "mode": mode,
@@ -605,7 +612,9 @@ def _normalized_usage(raw_response: Any) -> dict[str, int]:
     }
 
 
-def _invoke_target(target: dict[str, str], image_url: str, prompt: str, timeout: float) -> tuple[str, dict[str, Any]]:
+def _invoke_target(
+    target: dict[str, str], image_url: str, prompt: str, timeout: float, task: str | None = None
+) -> tuple[str, dict[str, Any]]:
     """经对话模型服务（llm_service）发图片消息：同一入口、同一 LLM_FALLBACKS 回退链路。
 
     协议（Anthropic 图片块 / OpenAI image_url）、网关会话头、思考开关都由各候选通道
@@ -624,6 +633,7 @@ def _invoke_target(target: dict[str, str], image_url: str, prompt: str, timeout:
         provider=str(target.get("provider") or ""),
         model=str(target.get("model") or ""),
         timeout=timeout,
+        task=task,
     )
     raw_response = {
         "transport": "llm_service",
@@ -634,8 +644,152 @@ def _invoke_target(target: dict[str, str], image_url: str, prompt: str, timeout:
     return _text_of_blocks(response.get("content")), raw_response
 
 
+# ---- 在线文字识别（阿里云百炼 qwen-vl-ocr）与不带思考的水印识别 ----
+# 只读水印日期/时刻的任务不必让多模态模型长篇思考：2026-12-20 用识别缓存里的真实照片实测，
+# DeepSeek-V4.1-Flash 关闭思考后 48 张清洗照片、18 张组分站水印照片读出的日期时刻全部一致
+# （只是日期写法有无补零、秒位有无的区别，规则解析两种都认），输出 token 从 1812~2541 降到 57、
+# 507~889 降到 43。读数类提示词关闭思考会认不出校准照片（30 张里 7 张），不在此列。
+# GLM-5.3-Flash 在 scnet 网关上关不掉思考（Anthropic / OpenAI 两种协议的开关参数都实测无效）。
+WATERMARK_ONLY_TASKS = frozenset({"two_week_cleaning_photo_time", "halfyear_station_photo_date", "sup_watermark"})
+# 配置了 OPS_AUDIT_OCR_API_KEY 时，这些只读日期/时刻的任务改用在线 OCR；组分站水印还要
+# 地点和经纬度，继续用多模态模型。OCR 失败按识别失败留痕，不回退到多模态模型。
+OCR_WATERMARK_TASKS = WATERMARK_ONLY_TASKS - {"sup_watermark"}
+# 阿里云百炼（DashScope）OpenAI 兼容端点上的 qwen-vl-ocr：只做文字识别，不支持工具与系统提示词。
+DASHSCOPE_OCR_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"
+OCR_INSTRUCTION = "Read all the text in this image."
+_OCR_DATE_RE = re.compile(r"(20\d{2})[.\-/年](\d{1,2})[.\-/月](\d{1,2})日?")
+_OCR_TIME_RE = re.compile(r"(?<!\d)(\d{1,2}):(\d{2})(?::(\d{2}))?(?!\d)")
+# "今日水印"等相机把时刻单独放在日期旁边一行（"10:06"），正文里独立的时刻行按它配对。
+_OCR_STANDALONE_TIME_RE = re.compile(r"^(\d{1,2}):(\d{2})(?::(\d{2}))?$")
+# 水印相机文字行的特征。照片里其他带日期的文字（屏幕、标牌、证书）没有这些词。
+_OCR_WATERMARK_HINT_RE = re.compile(r"星期|周[一二三四五六日天]|经纬度|经度|纬度|地址|海拔|今日水印|打卡|[晴阴雨雪]")
+
+OCRProvider = Callable[..., str]
+# 评测回放与用例注入 OCR 应答的接缝（返回识别出的文字）；生产路径为空。
+_OCR_CLIENT: ContextVar[OCRProvider | None] = ContextVar("ops_audit_ocr_client_override", default=None)
+
+
+@contextmanager
+def use_ocr_client(client: OCRProvider | None) -> Iterator[None]:
+    """在当前上下文里换掉 OCR 调用（评测回放、用例）；退出后恢复。"""
+
+    token = _OCR_CLIENT.set(client)
+    try:
+        yield
+    finally:
+        _OCR_CLIENT.reset(token)
+
+
+def _ocr_config() -> dict[str, str]:
+    """阿里云在线 OCR 的接入配置。密钥为空即未启用，水印任务照旧用多模态模型。"""
+
+    return {
+        "api_key": os.getenv("OPS_AUDIT_OCR_API_KEY", "").strip(),
+        "url": os.getenv("OPS_AUDIT_OCR_BASE_URL", "").strip() or DASHSCOPE_OCR_URL,
+        "model": os.getenv("OPS_AUDIT_OCR_MODEL", "").strip() or "qwen-vl-ocr",
+    }
+
+
+def ocr_enabled_for(task: str) -> bool:
+    """这个识别任务是否走在线 OCR：只读日期/时刻的水印任务，且已配置 OCR 密钥（或注入了客户端）。"""
+
+    config = _ocr_config()
+    return task in OCR_WATERMARK_TASKS and bool(config["api_key"] or _OCR_CLIENT.get() is not None)
+
+
+def _watermark_json_from_ocr(lines: list[str], confidence: Any) -> dict[str, Any]:
+    """把 OCR 文字条整理成水印任务的识别结果；日期与时刻的语义仍由规则解析。
+
+    日期只取带完整日期的文字行，时刻只从这些行（或标了"时间"的行）里取，避免把照片里其他
+    文字上的时间（屏幕时钟、门牌号）当成打卡时刻。几行都带日期时，有水印特征词的优先，
+    否则取最后一行——水印通常叠在照片底部。
+    """
+
+    dated = [line for line in lines if _OCR_DATE_RE.search(line)]
+    preferred = [line for line in dated if _OCR_WATERMARK_HINT_RE.search(line)] or dated[-1:]
+    # 时刻只从日期所在行取；取不到再配对整段文字里只写时刻的那一行（水印相机的排版，不是正文）。
+    # 不从"营业时间 8:00-17:30"这类正文行兜底取时刻，那会把营业时间当成打卡时间。
+    time_match = next((match for match in map(_OCR_TIME_RE.search, preferred) if match), None)
+    if time_match is None:
+        time_match = next((match for match in map(_OCR_STANDALONE_TIME_RE.match, lines) if match), None)
+    date_match = next((match for match in map(_OCR_DATE_RE.search, preferred) if match), None)
+    result: dict[str, Any] = {
+        "watermark_text": "\n".join(preferred),
+        "watermark_confidence": confidence,
+        "ocr_text": lines,
+    }
+    if date_match:
+        year, month, day = (int(part) for part in date_match.group(1, 2, 3))
+        try:
+            datetime(year, month, day)
+        except ValueError:
+            return result
+        result["watermark_date"] = f"{year:04d}-{month:02d}-{day:02d}"
+        if time_match:
+            result["watermark_datetime"] = (
+                f"{result['watermark_date']} {int(time_match.group(1)):02d}:{time_match.group(2)}:{time_match.group(3) or '00'}"
+            )
+    return result
+
+
+def _invoke_ocr(data: bytes, media_type: str, *, timeout: float) -> tuple[str, dict[str, Any]]:
+    """调阿里云 qwen-vl-ocr 读图上的文字，返回（水印任务 JSON 文本, 应答摘要）。失败抛错，由调用方记为识别失败。"""
+
+    injected = _OCR_CLIENT.get()
+    if injected is not None:
+        text = injected(data, media_type=media_type)
+    else:
+        config = _ocr_config()
+        payload = {
+            "model": config["model"],
+            "messages": [{"role": "user", "content": [
+                {"type": "image_url", "image_url": {"url": _data_url(data, media_type)}},
+                {"type": "text", "text": OCR_INSTRUCTION},
+            ]}],
+        }
+        response = requests.post(
+            config["url"],
+            headers={"Authorization": f"Bearer {config['api_key']}"},
+            json=payload,
+            timeout=timeout,
+        )
+        if response.status_code != 200:
+            raise RuntimeError(f"在线OCR HTTP {response.status_code}：{response.text[:200]}")
+        try:
+            body = response.json()
+        except ValueError as exc:
+            raise RuntimeError(f"在线OCR应答不是JSON：{response.text[:200]}") from exc
+        choice = (body.get("choices") or [{}])[0]
+        text = str(((choice.get("message") or {}).get("content")) or "").strip()
+        if not text:
+            raise RuntimeError("在线OCR没有读出文字")
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    # qwen-vl-ocr 不给置信度：按"在线文字识别读得清楚"给整档置信度，规则的阈值门槛照常生效。
+    confidence = 0.95 if lines else 0.0
+    return (
+        json.dumps(_watermark_json_from_ocr(lines, confidence), ensure_ascii=False),
+        {"transport": "aliyun_ocr", "line_count": len(lines)},
+    )
+
+
+def _recognition_scope(task: str | None):
+    """水印专用识别任务不带思考（flash 挡位）；其余识别任务沿用调用方的思考开关。
+
+    识别任务跑在线程池里，会继承调用方（如定时任务的 auto 档位）的思考开关，不显式关掉的话
+    读一张打卡照片也要先思考上千 token。
+    """
+
+    from contextlib import nullcontext
+
+    from app.services.llm_service import llm_service
+
+    if task not in WATERMARK_ONLY_TASKS:
+        return nullcontext()
+    return llm_service.use_model_tier("flash")
+
+
 def _chat_with_image(
-    messages: list[dict[str, Any]], *, provider: str, model: str, timeout: float
+    messages: list[dict[str, Any]], *, provider: str, model: str, timeout: float, task: str | None = None
 ) -> dict[str, Any]:
     """同步等一次带图对话。视觉任务跑在线程池里，每次调用起私有事件循环。"""
 
@@ -649,17 +803,18 @@ def _chat_with_image(
         # 引擎用请求级状态（use_provider_model）为本次任务选定通道，而 LLMService() 的
         # 初始化会把请求级状态重置成默认通道。实例只在一次性上下文里构造，请求在本次调用
         # 自己的请求级上下文里发出：选定的通道与回退链路都不受影响，也不改写外层状态。
-        with llm_service.use_provider_model(provider, model):
-            service = LLMService(request_timeout_seconds=timeout)
-        with llm_service.use_provider_model(provider, model):
-            try:
-                with trajectory_scope(source="ops_audit_visual"):
-                    return await asyncio.wait_for(
-                        service.chat_anthropic(messages=messages, temperature=service.temperature),
-                        timeout=overall_timeout,
-                    )
-            finally:
-                await _release_anthropic_client(service)
+        with _recognition_scope(task):
+            with llm_service.use_provider_model(provider, model):
+                service = LLMService(request_timeout_seconds=timeout)
+            with llm_service.use_provider_model(provider, model):
+                try:
+                    with trajectory_scope(source="ops_audit_visual"):
+                        return await asyncio.wait_for(
+                            service.chat_anthropic(messages=messages, temperature=service.temperature),
+                            timeout=overall_timeout,
+                        )
+                finally:
+                    await _release_anthropic_client(service)
 
     try:
         asyncio.get_running_loop()
