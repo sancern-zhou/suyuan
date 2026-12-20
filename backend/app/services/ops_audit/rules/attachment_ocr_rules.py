@@ -9,6 +9,7 @@ from typing import Any, Callable
 
 from app.services.ops_audit.models import Issue
 from app.services.ops_audit.rules.base import add_issue
+from app.services.ops_audit.rules.rf_range_rules import _canonical_unit, _convert_unit
 from app.services.ops_audit.semantic.attachment_classifier import classify_attachment_metadata
 from app.services.ops_audit.semantic.ocr_adapter import extract_attachment_json
 from app.services.ops_audit.semantic.reviewer import check_photo_watermark, review_attachment_quality
@@ -897,6 +898,8 @@ def _check_gas_flow_display_visual(
 
     display_values = data.get("display_values") if isinstance(data.get("display_values"), dict) else {}
     measured_values = data.get("measured_values") if isinstance(data.get("measured_values"), dict) else {}
+    display_units = data.get("display_units") if isinstance(data.get("display_units"), dict) else {}
+    measured_units = data.get("measured_units") if isinstance(data.get("measured_units"), dict) else {}
     display_comparisons = []
     measured_comparisons = []
     photo_value_role = _gas_flow_photo_value_role(item)
@@ -907,12 +910,14 @@ def _check_gas_flow_display_visual(
                 continue
             if gas not in allowed_gases:
                 continue
+            form_unit = _monthly_flow_form_unit(form, gas)
             if photo_value_role != "measured":
-                display_value = display_values.get(gas)
                 display_comparisons.extend(
-                    _compare_visual_value(
+                    _compare_monthly_flow_reading(
                         gas,
-                        display_value,
+                        display_values.get(gas),
+                        display_units.get(gas),
+                        form_unit,
                         form,
                         [f"DISPLAYVALUE{gas}"],
                     )
@@ -928,6 +933,9 @@ def _check_gas_flow_display_visual(
                             if photo_value_role == "measured" and measured_values.get(gas) is not None
                             else None
                         ),
+                        measured_unit=measured_units.get(gas),
+                        alternate_unit=display_units.get(gas),
+                        form_unit=form_unit,
                     )
                 )
     elif table == "RF_Q_GaseousFlowCheck":
@@ -1396,14 +1404,69 @@ def _compare_monthly_measured_flow_candidates(
     form: dict[str, Any],
     measured_value: Any,
     alternate_value: Any = None,
+    *,
+    measured_unit: Any = None,
+    alternate_unit: Any = None,
+    form_unit: str = "",
 ) -> list[dict[str, Any]]:
     field = f"MEASUREDVALUE{gas}"
-    comparisons = _compare_visual_value(gas, measured_value, form, [field])
+    comparisons = _compare_monthly_flow_reading(gas, measured_value, measured_unit, form_unit, form, [field])
     if alternate_value is not None:
-        comparisons.extend(_compare_visual_value(gas, alternate_value, form, [field]))
+        comparisons.extend(_compare_monthly_flow_reading(gas, alternate_value, alternate_unit, form_unit, form, [field]))
     if any(item.get("status") == "matched" for item in comparisons):
         return [item for item in comparisons if item.get("status") == "matched"]
     return comparisons
+
+
+# 识别给出的面板流量单位里，rf_range_rules 单位表没收录的写法（1 cc = 1 ml）。
+_VISION_FLOW_UNIT_ALIASES = {"CC/M": "ml/min", "CC/MIN": "ml/min"}
+
+
+def _vision_flow_unit(unit: Any) -> str:
+    return _canonical_unit(_VISION_FLOW_UNIT_ALIASES.get(str(unit or "").strip().upper(), unit))
+
+
+def _monthly_flow_form_unit(form: dict[str, Any], gas: str) -> str:
+    """表单量程字段末尾声明的流量单位（``650±10% ml/min``、``0.35-1.5 L/min``）；没声明返回空串。"""
+
+    match = re.search(r"([A-Za-z]+(?:/[A-Za-z]+)?)\s*$", str(form.get(f"FLOWRANG{gas}") or "").strip())
+    return _canonical_unit(match.group(1)) if match else ""
+
+
+def _compare_monthly_flow_reading(
+    label: str,
+    value: Any,
+    unit: Any,
+    form_unit: str,
+    form: dict[str, Any],
+    fields: list[str],
+) -> list[dict[str, Any]]:
+    """月度气表读数先按原值比对；面板单位与表单量程声明的单位不同时，换算后再比。
+
+    面板单位随仪器而异（Teledyne T300 样品流量显示 801 CC/M），表单按量程声明的单位填写：
+    ``650±10% ml/min`` 的站照抄 685，``0.35-1.5 L/min`` 的站填 0.801。单位不同、数值一致是
+    写法不同，不是记录不一致（12-16 预跑 …174962 靠语义复核撤销）。量程没声明单位就不换算。
+    """
+
+    comparisons = _compare_visual_value(label, value, form, fields)
+    if any(row["status"] == "matched" for row in comparisons):
+        return comparisons
+    number = _parse_number(value)
+    reading_unit = _vision_flow_unit(unit)
+    if number is None or number == 0 or not reading_unit or not form_unit:
+        return comparisons
+    converted = _convert_unit(number, reading_unit, form_unit)
+    if converted is None or converted == number:
+        return comparisons
+    matched = [
+        row for row in _compare_visual_value(label, round(converted, 6), form, fields) if row["status"] == "matched"
+    ]
+    if not matched:
+        return comparisons
+    return [
+        {**row, "visual_value": number, "raw_visual_value": number, "visual_unit": str(unit or ""), "converted_visual_value": row["visual_value"]}
+        for row in matched
+    ]
 
 
 def _compare_pm_membrane_value(

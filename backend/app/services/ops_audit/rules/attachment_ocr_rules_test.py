@@ -345,6 +345,105 @@ def test_monthly_gas_flow_display_ccm_matches_ml_min_form_range(monkeypatch):
     assert issues == []
 
 
+def _run_monthly_unit_photo(monkeypatch, form, data, filename):
+    _enable_flow_visual_rules(
+        monkeypatch,
+        "ATTACHMENT_GAS_FLOW_DISPLAY_VALUE_MISMATCH",
+        "ATTACHMENT_GAS_FLOW_MEASURED_VALUE_MISMATCH",
+    )
+
+    def fake_ocr(source, *, provider, task, prompt):
+        return {"status": "success", "data": {"is_gas_flow_panel_photo": True, **data}}
+
+    monkeypatch.setattr(attachment_ocr_rules, "extract_attachment_json", fake_ocr)
+    issues = []
+    attachment_ocr_rules.run_flow_visual_task(
+        {
+            "order": {"WORKINGORDERCODE": "WO-M-UNIT"},
+            "forms": [("RF_M_GASEOUSFLOWCHECK", {"DEVICEBRAND": "TE", "DEVICEMODELCO": "T300", **form})],
+            "item": {
+                "filename": filename,
+                "source_path": "/WebFiles/NewFiles/Check/RF_M_GASEOUSFLOWCHECK/co.jpg",
+                "typecode": "RF_M_GASEOUSFLOWCHECK",
+                "types": ["photo"],
+            },
+        },
+        issues,
+    )
+    return issues
+
+
+def test_monthly_gas_flow_display_ccm_matches_form_value_written_in_l_min(monkeypatch):
+    # 面板按 CC/M 显示（801），表单按量程声明的 L/min 填写（0.801）：单位写法不同，不是记录不一致。
+    issues = _run_monthly_unit_photo(
+        monkeypatch,
+        {"FLOWRANGCO": "0.35-1.5 L/min", "DISPLAYVALUECO": "0.801"},
+        {"display_values": {"CO": 801}, "display_units": {"CO": "CC/M"}, "measured_values": {}, "measured_units": {}},
+        "CO显示流量.jpg",
+    )
+
+    assert issues == []
+
+
+def test_monthly_gas_flow_display_ccm_still_compared_as_is_when_range_declares_ml_min(monkeypatch):
+    issues = _run_monthly_unit_photo(
+        monkeypatch,
+        {"DEVICEMODELSO2": "API-T100", "FLOWRANGSO2": "650±10% ml/min", "DISPLAYVALUESO2": "685"},
+        {"display_values": {"SO2": 685}, "display_units": {"SO2": "CC/M"}, "measured_values": {}, "measured_units": {}},
+        "SO仪器流量.jpg",
+    )
+    mismatched = _run_monthly_unit_photo(
+        monkeypatch,
+        {"DEVICEMODELSO2": "API-T100", "FLOWRANGSO2": "650±10% ml/min", "DISPLAYVALUESO2": "600"},
+        {"display_values": {"SO2": 685}, "display_units": {"SO2": "CC/M"}, "measured_values": {}, "measured_units": {}},
+        "SO仪器流量.jpg",
+    )
+
+    assert issues == []
+    assert [issue.rule_id for issue in mismatched] == ["ATTACHMENT_GAS_FLOW_DISPLAY_VALUE_MISMATCH"]
+
+
+def test_monthly_gas_flow_display_value_still_reported_when_not_unit_equivalent(monkeypatch):
+    issues = _run_monthly_unit_photo(
+        monkeypatch,
+        {"FLOWRANGCO": "0.35-1.5 L/min", "DISPLAYVALUECO": "0.900"},
+        {"display_values": {"CO": 801}, "display_units": {"CO": "CC/M"}, "measured_values": {}, "measured_units": {}},
+        "CO显示流量.jpg",
+    )
+
+    assert [issue.rule_id for issue in issues] == ["ATTACHMENT_GAS_FLOW_DISPLAY_VALUE_MISMATCH"]
+
+
+def test_monthly_gas_flow_reading_without_unit_is_compared_as_is(monkeypatch):
+    # 识别没给单位、或量程没声明单位（0.63 L/min 对 630）：不做换算，照常比对。
+    no_vision_unit = _run_monthly_unit_photo(
+        monkeypatch,
+        {"FLOWRANGCO": "0.35-1.5 L/min", "DISPLAYVALUECO": "0.801"},
+        {"display_values": {"CO": 801}, "display_units": {}, "measured_values": {}, "measured_units": {}},
+        "CO显示流量.jpg",
+    )
+    no_form_unit = _run_monthly_unit_photo(
+        monkeypatch,
+        {"FLOWRANGCO": "0.35-1.5", "DISPLAYVALUECO": "0.801"},
+        {"display_values": {"CO": 801}, "display_units": {"CO": "CC/M"}, "measured_values": {}, "measured_units": {}},
+        "CO显示流量.jpg",
+    )
+
+    assert [issue.rule_id for issue in no_vision_unit] == ["ATTACHMENT_GAS_FLOW_DISPLAY_VALUE_MISMATCH"]
+    assert [issue.rule_id for issue in no_form_unit] == ["ATTACHMENT_GAS_FLOW_DISPLAY_VALUE_MISMATCH"]
+
+
+def test_monthly_gas_flow_measured_lh_matches_form_value_written_in_l_min(monkeypatch):
+    issues = _run_monthly_unit_photo(
+        monkeypatch,
+        {"FLOWRANGCO": "0.5-1.0 L/min", "MEASUREDVALUECO": "0.713"},
+        {"display_values": {}, "display_units": {}, "measured_values": {"CO": 42.8}, "measured_units": {"CO": "L/h"}},
+        "CO流量检查(流量计测值).jpg",
+    )
+
+    assert issues == []
+
+
 def test_monthly_gas_flow_measured_photo_does_not_create_display_mismatch(monkeypatch):
     def fake_ocr(source, *, provider, task, prompt):
         return {
