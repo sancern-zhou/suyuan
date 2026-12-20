@@ -3,6 +3,7 @@
 负责执行任务步骤，与ReAct Agent集成
 """
 import asyncio
+import contextlib
 import json
 import structlog
 from datetime import datetime
@@ -32,6 +33,23 @@ _COMPACT_VALUE_MAX_CHARS = 200
 _COMPACT_CONTAINER_MAX_CHARS = 400
 SCHEDULED_HISTORY_SEARCH_TOOL = "search_scheduled_task_history"
 SCHEDULED_BROADCAST_TOOL = "broadcast_social_users"
+
+
+def task_model_scope(task: ScheduledTask):
+    """任务指定了模型通道时，整次执行（智能体与工具内的模型调用）都走这条通道；没指定就不干预全局主配置。
+
+    作用域内工具新建的 LLMService 也沿用这条链（keep_on_init），否则语义复核这类自己建实例的
+    工具会把它悄悄改回默认模型。回退链仍取全局 LLM_FALLBACKS；模型档位另行叠加，思考开关不受影响。
+    """
+
+    from app.services.llm_service import llm_service
+
+    provider = str(getattr(task, "llm_provider", None) or "").strip().lower()
+    if not provider:
+        return contextlib.nullcontext()
+    return llm_service.use_provider_chain(
+        provider, str(task.llm_model or "").strip() or None, None, keep_on_init=True
+    )
 
 
 def _is_path_like(value: str) -> bool:
@@ -276,6 +294,7 @@ class ScheduledTaskExecutor:
 
                 with (
                     llm_service.use_model_tier(task.model_tier),
+                    task_model_scope(task),
                     llm_service.use_opencode_session(
                         f"scheduled-{execution.execution_id}"
                     ),
