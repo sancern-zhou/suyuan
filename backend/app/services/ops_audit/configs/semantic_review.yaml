@@ -75,7 +75,7 @@ visual_rules:
   watermark_confidence_min: 0.85      # 水印读数低于此置信度不产生候选
   promotion_confidence_min: 0.85      # 识别结果进入复核与清单的最低识别置信度
   review_confidence_min: 0.7          # 附件语义复核"确认/撤销"的最低置信度，低于则转人工
-  max_attachments_per_order: 12       # 每单最多送识别的附件数
+  max_attachments_per_order: 20       # 每单最多送识别的附件数（不低于实际峰值：单张工单最多 19 张可比对照片）
   concurrency: 8                      # 识别调用并发数
   timeout_seconds: 90                 # 单次识别调用超时
 

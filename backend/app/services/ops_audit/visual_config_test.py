@@ -69,6 +69,16 @@ def test_shipped_profile_section_matches_builtin_defaults():
     }
 
 
+def test_recognition_slots_cover_the_largest_audited_order():
+    """每单识别名额不低于实际工单的峰值。
+
+    2026-12-11/12 常规站 70 单里，单张工单可比对照片最多 19 张（…006855：季度 12 张 + 月度 4 张 +
+    环境照 3 张）；名额不足时排在后面的照片按文件名被截掉、从不识别。
+    """
+
+    assert load_visual_profile()["max_attachments_per_order"] >= 20
+
+
 def test_unknown_profile_keys_in_yaml_are_ignored(monkeypatch):
     monkeypatch.setattr(visual_config, "_load_document", lambda name: _document({"concurrency": 3, "typo_key": 1}))
 

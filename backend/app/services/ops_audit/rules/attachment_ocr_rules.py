@@ -197,6 +197,9 @@ def build_flow_visual_tasks(
         if "photo" in set(item.get("types", []))
         and _is_flow_visual_candidate(item)
         and _monthly_flow_photo_brand_allowed(forms, item)
+        # 没有视觉规则消费的照片（如站点维护表的流量检查照片）识别后不进任何比对，
+        # 却会占每单识别名额，把排在其后的可比对照片截掉。
+        and flow_visual_rule_targets({"forms": forms, "item": item})
     ]
     tasks = []
     for item in flow_items[:max_items]:

@@ -37,7 +37,8 @@ DEFAULT_VISUAL_PROFILE: dict[str, Any] = {
     "watermark_confidence_min": 0.85,
     "promotion_confidence_min": 0.85,
     "review_confidence_min": 0.7,
-    "max_attachments_per_order": 12,
+    # 每单识别名额不低于实际工单的峰值（2026-12-11 常规站单张工单最多 19 张可比对照片）。
+    "max_attachments_per_order": 20,
     "concurrency": 8,
     "timeout_seconds": 90,
 }

@@ -1,6 +1,7 @@
 import json
 
 from app.services.ops_audit.rules import attachment_ocr_rules
+from app.services.ops_audit.visual_config import load_visual_profile
 
 
 def _enable_flow_visual_rules(monkeypatch, *rule_ids):
@@ -1304,6 +1305,43 @@ def test_quarter_gas_flow_role_without_point_compares_every_point_of_that_role(m
 
     assert [issue.rule_id for issue in issues] == ["ATTACHMENT_GAS_FLOW_MEASURED_VALUE_MISMATCH"]
     assert "RF_Valuve_80=78.71" in issues[0].message
+
+
+def test_flow_visual_slots_go_to_photos_a_visual_rule_can_use(monkeypatch):
+    """每单识别名额有限：没有视觉规则消费的照片（站点维护表的 PM 流量检查照片）不占名额。
+
+    2026-12-11 实测工单 …421803：4 张 PM 流量检查照片占了名额，排在其后的 SO2 月度流量照片
+    被截掉、从未识别。
+    """
+    monkeypatch.setattr(
+        attachment_ocr_rules,
+        "visual_profile",
+        lambda: {**load_visual_profile(), "max_attachments_per_order": 3},
+    )
+    forms = [
+        ("RF_M_StationDeviceMaintain", {"WORKINGORDERCODE": "WO-SLOT"}),
+        ("RF_Q_GaseousFlowCheck", {"WORKINGORDERCODE": "WO-SLOT", "DF_Valuve_85": "8500"}),
+    ]
+    attachments = [
+        {
+            "FILENAME": f"PM10流量检查{index}.jpg",
+            "FILEPATH": f"http://example.test/Check/RF_M_StationDeviceMaintain/pm{index}.jpg",
+            "TYPECODE": "RF_M_StationDeviceMaintain",
+        }
+        for index in (1, 2, 3)
+    ]
+    attachments.append(
+        {
+            "FILENAME": "零气85%流量计读数.jpg",
+            "FILEPATH": "http://example.test/Check/RF_Q_GaseousFlowCheck/q85.jpg",
+            "TYPECODE": "RF_Q_GaseousFlowCheck",
+        }
+    )
+
+    tasks = attachment_ocr_rules.build_flow_visual_tasks({"WORKINGORDERCODE": "WO-SLOT"}, forms, attachments, [])
+
+    names = [task["item"]["filename"] for task in tasks if task.get("task_type") == "flow_visual"]
+    assert names == ["零气85%流量计读数.jpg"]
 
 
 def _quarter_meter_reading_task(filename, value, unit, form_value):
