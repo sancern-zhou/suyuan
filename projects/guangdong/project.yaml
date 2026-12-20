@@ -1236,7 +1236,7 @@ scheduled_tasks:
 - gd_fault_work_order_audit
 - gd_routine_work_order_audit
 - gd_sup_station_work_order_audit
-- gd_routine_work_order_visual_audit
-- gd_sup_station_work_order_visual_audit
+- gd_routine_visual_audit
+- gd_sup_visual_audit
 - gd_ops_audit_monthly_retrospective
 - gd_sup_station_ops_audit_monthly_retrospective

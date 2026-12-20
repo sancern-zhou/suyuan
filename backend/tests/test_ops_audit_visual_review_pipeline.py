@@ -832,7 +832,7 @@ def test_multipoint_curve_evidence_dir_stays_on_the_short_engine_root(monkeypatc
         raise _Stop()
 
     monkeypatch.setattr(rule_engine, "audit_dataset", fake_audit_dataset)
-    deep_output_dir = tmp_path / "executions" / ("gd_routine_work_order_visual_audit" + "-x" * 12) / "ops_audit"
+    deep_output_dir = tmp_path / "executions" / ("gd_routine_visual_audit" + "-x" * 12) / "ops_audit"
     with pytest.raises(_Stop):
         rule_engine.run_rule_engine({"orders": []}, output_dir=deep_output_dir, persist_outputs=False)
 

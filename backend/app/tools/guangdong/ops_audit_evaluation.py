@@ -37,7 +37,7 @@ PROJECT_ID = "guangdong"
 JOB_KIND = "ops_audit_evaluation"
 # 常规站与组分站的例行工单审核；标注页只列这两类任务。
 AUDIT_TASK_IDS = frozenset({"gd_routine_work_order_audit", "gd_sup_station_work_order_audit",
-                            "gd_routine_work_order_visual_audit", "gd_sup_station_work_order_visual_audit"})
+                            "gd_routine_visual_audit", "gd_sup_visual_audit"})
 EVALUATOR = EvaluatorVersion("guangdong.ops_audit", "2", "code")
 
 
