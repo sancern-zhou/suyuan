@@ -1334,14 +1334,15 @@ def test_quarterly_point_flow_filename_is_flow_visual_candidate():
     assert not candidate({"filename": "工控机时间.jpg", "types": ["photo"]})
 
 
-def _run_quarter_photo(monkeypatch, filename, form, readings):
-    """季度气表照片：读数 ``[(值, 单位)]`` 都在可见读数里（模型对这类照片从不填角色槽位）。"""
+def _run_quarter_photo(monkeypatch, filename, form, readings, slots=None):
+    """季度气表照片：读数 ``[(值, 单位)]`` 在可见读数里，``slots`` 另给角色槽位（校准器面板照片会填）。"""
 
     _enable_flow_visual_rules(
         monkeypatch,
         "ATTACHMENT_GAS_FLOW_DISPLAY_VALUE_MISMATCH",
         "ATTACHMENT_GAS_FLOW_MEASURED_VALUE_MISMATCH",
     )
+    slots = slots or {}
     task = {
         "task_type": "flow_visual",
         "order": {"WORKINGORDERCODE": "WO-Q"},
@@ -1357,8 +1358,8 @@ def _run_quarter_photo(monkeypatch, filename, form, readings):
         "status": "success",
         "data": {
             "is_gas_flow_panel_photo": True,
-            "display_values": {},
-            "measured_values": {},
+            "display_values": slots.get("display_values", {}),
+            "measured_values": slots.get("measured_values", {}),
             "visible_flow_values": [{"label": unit, "value": value, "unit": unit} for value, unit in readings],
             "confidence": 0.95,
             "reason": "外接流量计读数",
@@ -1424,6 +1425,33 @@ def test_quarter_gas_flow_display_role_without_flow_in_name_is_not_compared(monk
     assert _run_quarter_photo(
         monkeypatch, "温湿度计显示.jpg", {"DF_Valuve_85": "8500", "DF_Valuve_60": "6000"}, [(4.75, "L/min")]
     ) == []
+
+
+def test_quarter_gas_flow_reading_filed_under_channel_key_is_a_candidate(monkeypatch):
+    """校准器面板照片的读数可能按通道名入槽（MGC101 的 ``SO2=49.957 CCM``），可见读数里只剩未用通道的 0。
+
+    12-17 预跑 …761518：点位槽位取不到读数，0.0 对 49.957 成了候选，靠语义复核才撤销。
+    """
+
+    # 实拍：同角色的其他槽位读数也是候选，与示值槽一致即确认
+    assert _run_quarter_photo(
+        monkeypatch,
+        "标准气流量显示50%.jpg",
+        {"DF_Valuve_50": "49.957", "RF_Valuve_50": "49.38"},
+        [(0.0, "CCM")],
+        slots={"display_values": {"SO2": 49.957}},
+    ) == []
+    # 槽位读数对不上照常报，报的是槽位读数而不是 0.0
+    issues = _run_quarter_photo(
+        monkeypatch,
+        "标准气流量显示50%.jpg",
+        {"DF_Valuve_50": "49.957", "RF_Valuve_50": "49.38"},
+        [(0.0, "CCM")],
+        slots={"display_values": {"SO2": 45.0}},
+    )
+
+    assert [issue.rule_id for issue in issues] == ["ATTACHMENT_GAS_FLOW_DISPLAY_VALUE_MISMATCH"]
+    assert {row["visual_value"] for row in json.loads(issues[0].evidence)["comparisons"]} == {45.0, 0.0}
 
 
 def test_quarter_gas_flow_big_small_flow_filename_is_confirmed_by_either_slot(monkeypatch):

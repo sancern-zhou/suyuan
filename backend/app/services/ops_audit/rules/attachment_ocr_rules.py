@@ -1917,9 +1917,21 @@ def _quarterly_flow_reading_candidates(data: dict[str, Any], point: str | None, 
 
     candidates: list[tuple[float, str]] = []
     slots = data.get("display_values" if role == "display" else "measured_values")
-    value = _parse_number(slots.get(point) if isinstance(slots, dict) else None)
-    if value is not None:
-        candidates.append((value, ""))
+    slots = slots if isinstance(slots, dict) else {}
+    units = data.get("display_units" if role == "display" else "measured_units")
+    units = units if isinstance(units, dict) else {}
+    # 校准器面板照片的读数会按通道名入槽（MGC101 的 SO2=49.957 CCM），可见读数里可能只剩
+    # 未用通道的 0：槽位里同角色的读数都是候选，点位槽位优先，按槽位单位统一成 SCCM
+    # （12-17 预跑 …761518 靠语义复核撤销）。
+    for key in [point] + [name for name in slots if name != point]:
+        if key not in slots:
+            continue
+        number = _parse_number(slots.get(key))
+        if number is None:
+            continue
+        if str(units.get(key) or "").strip().upper() in {"LPM", "SLPM", "L/MIN", "LMIN"}:
+            number *= 1000.0
+        candidates.append((number, ""))
     for entry in data.get("visible_flow_values") or []:
         if not isinstance(entry, dict):
             continue
