@@ -860,6 +860,33 @@ def test_mode_switch_is_recorded_and_never_approves_candidates(tmp_path):
         storage.record_operator_action("mode", actor="", mode="active")
 
 
+def test_host_launcher_loads_env_then_forwards_to_manage(tmp_path, monkeypatch):
+    """宿主机入口先装载项目环境文件再转发；缺文件直接报错，不带病运行。"""
+    import importlib.util
+    import os
+
+    script = Path(__file__).resolve().parents[2] / "scripts" / "business_memory.py"
+    spec = importlib.util.spec_from_file_location("business_memory_launcher", script)
+    launcher = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(launcher)
+    env_file = tmp_path / ".env.demo"
+    env_file.write_text("# 注释\nBUSINESS_MEMORY_TEST_PROJECT=demo-ops\nQUOTED='x'\n", encoding="utf-8")
+    monkeypatch.delenv("BUSINESS_MEMORY_TEST_PROJECT", raising=False)
+    monkeypatch.setenv("BUSINESS_MEMORY_TEST_KEEP", "kept")
+    env_file.write_text(env_file.read_text(encoding="utf-8") + "BUSINESS_MEMORY_TEST_KEEP=overwritten\n", encoding="utf-8")
+    forwarded = []
+    monkeypatch.setattr(manage, "main", lambda argv: forwarded.append(argv) or 0)
+
+    assert launcher.main(["--env-file", str(env_file), "list"]) == 0
+    assert forwarded == [["list"]]
+    assert os.environ["BUSINESS_MEMORY_TEST_PROJECT"] == "demo-ops" and os.environ["QUOTED"] == "x"
+    assert os.environ["BUSINESS_MEMORY_TEST_KEEP"] == "kept"  # 已存在的环境变量优先
+    with pytest.raises(SystemExit, match="环境文件不存在"):
+        launcher.main(["--env-file", str(tmp_path / "missing.env"), "list"])
+    with pytest.raises(SystemExit, match="需要一个路径"):
+        launcher.main(["--env-file"])
+
+
 def test_manage_refuses_to_approve_stale_candidate(tmp_path):
     task, source = make_task(mode="active"), FakeSource(["task_a"], four_records())
     asyncio.run(run_consolidation(task, source, tmp_path))

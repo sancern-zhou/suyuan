@@ -1,6 +1,6 @@
-"""业务记忆内部管理命令：查看候选、按任务与候选版本批准发布、回退、强制重建。
+"""业务记忆内部管理命令：查看候选、按任务与候选版本批准发布、回退、强制重建、切换模式。
 
-首版不新增页面。在 ``backend/`` 目录下执行::
+首版不新增页面。在 Linux 容器或宿主机的 ``backend/`` 目录下执行::
 
     python -m app.scheduled_tasks.business_memory.manage list
     python -m app.scheduled_tasks.business_memory.manage show --task <task_id> [--version N]
@@ -8,6 +8,9 @@
     python -m app.scheduled_tasks.business_memory.manage revoke --task <task_id> --approver <审批人>
     python -m app.scheduled_tasks.business_memory.manage rebuild --task <task_id>
     python -m app.scheduled_tasks.business_memory.manage mode --task <task_id> --mode shadow --approver <操作人>
+
+Windows 开发机没有 fcntl，用 ``python scripts/business_memory.py --env-file .env.<项目> <子命令> …``：
+它先装载项目环境文件，再转发给这里的 ``main``。
 
 候选与发布指针隔离：批准只移动指针并记录审批人；切换模式不自动批准旧候选。
 """
