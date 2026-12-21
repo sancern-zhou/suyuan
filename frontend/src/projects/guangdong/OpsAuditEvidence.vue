@@ -53,7 +53,8 @@
           <path d="M4 8a2 2 0 0 1 2-2h3l1.6 2H18a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z" />
           <path d="m9.6 11.4 4.8 4.8M14.4 11.4l-4.8 4.8" />
         </svg>
-        <p class="no-photo-title">该案例没有可用的照片</p>
+        <!-- 照片有、只是还没取回来时，标题要这么说：写成"没有照片"会让人以为工单没传图。 -->
+        <p class="no-photo-title">{{ imageMissingCount ? '照片尚未封存' : '该案例没有可用的照片' }}</p>
         <p class="no-photo-text">{{ noPhotoText }}</p>
       </div>
       <p v-if="imageMissingCount" class="card-note">

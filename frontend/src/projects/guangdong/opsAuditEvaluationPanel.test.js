@@ -473,7 +473,7 @@ test('a multipoint case without a curve image explains what the photos are and h
   const attachment = { identity: 'RF_Q_GASEOUSMULTIPOINT_CO:(无曲线图片)', filename: null, label: '未上传曲线截图',
                        notice: '下面是这张表单下实际上传的照片，不是曲线图；自动审核没有读取它们。' }
   const rule_question = '这张工单的CO多点校准没有上传曲线截图，自动审核无法核对曲线，转人工。'
-  // 照片尚未封存：说清有几张、为什么看不到、去哪里补。
+  // 照片尚未封存：说清有几张、为什么看不到、去哪里补；标题不能写成"没有照片"——工单其实传了图。
   const pending = await renderEvidence({ images: [], image_missing_count: 13, attachment, rule_question,
                                          form_values: {} }, { kind: 'visual_manual_review' })
   assert.deepEqual(pending.warnings, [])
@@ -481,6 +481,8 @@ test('a multipoint case without a curve image explains what the photos are and h
   assert.match(pending.html, /没有上传曲线截图，自动审核无法核对曲线，转人工。/)
   assert.match(pending.html, /未上传曲线截图/)
   assert.doesNotMatch(pending.html, /无曲线图片/)
+  assert.match(pending.html, /照片尚未封存/)
+  assert.doesNotMatch(pending.html, /该案例没有可用的照片/)
   assert.match(pending.html, /13 张照片尚未封存，无法显示：在「评分结果」页的图片识别评测里点「封存照片」/)
   assert.match(pending.html, /这张表单下上传的照片尚未封存。/)
   assert.doesNotMatch(pending.html, /附件记录：/)
