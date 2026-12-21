@@ -29,6 +29,8 @@ from .executor import ScheduledTaskExecutor
 from .event_delivery import EventTaskDelivery
 from .event_output import parse_event_task_output
 from .event_bus import get_event_bus  # ✅ 导入EventBus
+from .business_memory import BusinessMemoryStorage, BusinessMemoryWorker
+from .business_memory.consolidation import ConsolidationResult
 from app.monitoring.anomaly_emitter import emit_task_failure
 
 logger = structlog.get_logger()
@@ -100,6 +102,9 @@ class ScheduledTaskService:
         self._started = False
         self._event_tasks: set[asyncio.Task] = set()
 
+        # 业务记忆检查器随本服务启动、停止、超时与取消（worker 后台调度生命周期）
+        self.business_memory = BusinessMemoryWorker(self)
+
     @staticmethod
     def _default_execution_storage() -> DatabaseExecutionStorage:
         """Use the database as the sole scheduled execution store."""
@@ -165,6 +170,7 @@ class ScheduledTaskService:
         self.scheduler.start()
         self._started = True
         self._resume_claimed_event_tasks()
+        self.business_memory.start()
         logger.info("ScheduledTaskService started")
 
     def stop(self):
@@ -180,6 +186,7 @@ class ScheduledTaskService:
     async def stop_async(self):
         """Stop scheduling and cancel tracked event executions promptly."""
         self.stop()
+        await self.business_memory.stop()
         if self._event_tasks:
             for task in list(self._event_tasks):
                 task.cancel()
@@ -231,6 +238,11 @@ class ScheduledTaskService:
 
     def create_task(self, task: ScheduledTask) -> ScheduledTask:
         """创建任务"""
+        # 新建任务不继承经验：同名任务的旧快照只可能来自已删除的前身。
+        lookup = getattr(self.task_storage, "get", None)
+        if callable(lookup) and lookup(task.task_id) is None:
+            self._delete_business_memory(task)
+
         # 保存到存储
         task = self.task_storage.create(task)
 
@@ -296,6 +308,11 @@ class ScheduledTaskService:
                 error=str(cleanup_error),
             )
 
+        # 删除任务专属业务记忆（候选快照、发布指针与状态）
+        existing = self.task_storage.get(task_id)
+        if existing is not None:
+            self._delete_business_memory(existing)
+
         # 删除任务
         success = self.task_storage.delete(task_id)
 
@@ -308,6 +325,23 @@ class ScheduledTaskService:
             )
 
         return success
+
+    @staticmethod
+    def _delete_business_memory(task: ScheduledTask) -> None:
+        try:
+            BusinessMemoryStorage(task).delete()
+        except Exception as cleanup_error:  # noqa: BLE001 - 清理失败不阻断任务创建或删除
+            logger.warning(
+                "scheduled_task_business_memory_cleanup_failed",
+                task_id=task.task_id,
+                error=str(cleanup_error),
+            )
+
+    async def rebuild_business_memory(self, task_id: str, *, force: bool = True) -> ConsolidationResult | None:
+        """内部按任务强制重建入口；任务不存在时抛错，其余结果原样返回。"""
+        if self.task_storage.get(task_id) is None:
+            raise ValueError(f"Task {task_id} not found")
+        return await self.business_memory.consolidate(task_id, force=force)
 
     def get_task(self, task_id: str) -> Optional[ScheduledTask]:
         """获取任务"""
