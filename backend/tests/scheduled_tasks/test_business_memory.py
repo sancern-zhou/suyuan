@@ -207,7 +207,9 @@ def test_project_sources_are_registered_through_the_project_extension(monkeypatc
         return Extension
 
     monkeypatch.setattr("app.project_config.extensions.load_extension", fake_load_extension)
-    monkeypatch.setattr("config.settings.settings.project_id", "demo-ops", raising=False)
+    from config.settings import settings
+
+    monkeypatch.setattr(settings, "project_id", "demo-ops")
     task = make_task("task_ext")
     assert registry.resolve_task_source(task) is not None
     assert calls == [("demo-ops", registry.SOURCE_EXTENSION)]
