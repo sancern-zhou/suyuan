@@ -9,6 +9,7 @@ from starlette.types import ASGIApp
 
 from app.auth.internal_identity import INTERNAL_USER_HEADER, encode_internal_user
 from app.auth.models import CurrentUser
+from app.core.worker_http_client import WorkerHttpClient
 
 
 FETCHERS_PREFIX = "/api/fetchers"
@@ -66,8 +67,16 @@ class FetcherWorkerProxyMiddleware:
         self.worker_token = worker_token
         self.timeout_seconds = timeout_seconds
         self.fetchers_enabled = fetchers_enabled
+        self._http = WorkerHttpClient(worker_base_url)
 
     async def __call__(self, scope, receive, send):
+        if scope["type"] == "lifespan":
+            try:
+                await self.app(scope, receive, send)
+            finally:
+                await self._http.aclose()
+            return
+
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
@@ -102,13 +111,13 @@ class FetcherWorkerProxyMiddleware:
             )
 
         try:
-            async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
-                worker_response = await client.request(
-                    method=request.method,
-                    url=url,
-                    content=body,
-                    headers=headers,
-                )
+            worker_response = await self._http.request(
+                method=request.method,
+                url=url,
+                content=body,
+                headers=headers,
+                timeout=httpx.Timeout(self.timeout_seconds),
+            )
         except httpx.RequestError as exc:
             response = JSONResponse(
                 {"detail": f"Fetcher worker unavailable: {exc}"},
