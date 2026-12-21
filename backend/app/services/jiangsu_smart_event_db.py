@@ -94,6 +94,38 @@ def _task_row_values(task: dict) -> dict:
     }
 
 
+async def case_index_async(symptom: str) -> list[dict]:
+    """只读同类线索和有效归档状态，不加载全库任务、研判正文或证据。"""
+    from sqlalchemy import or_
+    from app.db.models.jiangsu_smart_event_db import SmartEventDB as E
+    from app.db.models.jiangsu_task_review_db import TaskReviewDB as R
+    from app.db.sync_bridge import bridge_session
+
+    archived = or_(E.archived, E.event_status == "已归档", R.status == "archived")
+    feedback = E.data["has_field_result"].astext == "true"
+    stmt = select(
+        E.event_id, E.site_id, E.primary_clue_tag,
+        E.data["event_start_time"].astext.label("event_start_time"),
+        E.data["clue_tags"].label("clue_tags"),
+        E.data["merged_alarm_ids"].label("merged_alarm_ids"),
+        archived.label("archived"), feedback.label("has_field_result"),
+    ).outerjoin(R, E.data["review_id"].astext == R.review_id).where(
+        E.primary_clue_tag == symptom, or_(archived, feedback))
+    async with bridge_session() as session:
+        return [dict(row) for row in (await session.execute(stmt)).mappings()]
+
+
+async def claimed_event_ids_async(task_id: str) -> set[str]:
+    """工作卡上写着本任务的事件，只作归属初筛；是否真属本任务还要看事件上的研判结果。"""
+    from app.db.models.jiangsu_smart_event_db import SmartEventTaskDB as T
+    from app.db.sync_bridge import bridge_session
+
+    async with bridge_session() as session:
+        rows = await session.execute(select(T.event_id).where(
+            T.data["task_type"].astext == "ai_judgment", T.scheduled_task_id == task_id))
+        return {str(row[0]) for row in rows.all() if row[0]}
+
+
 async def load_store_async(event_ids=None) -> dict:
     from app.db.models.jiangsu_smart_event_db import SmartEventDB, SmartEventStateDB, SmartEventTaskDB
     from app.db.sync_bridge import bridge_session

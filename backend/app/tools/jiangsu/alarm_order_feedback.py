@@ -205,6 +205,25 @@ def _attachments_for_step(step: dict[str, Any]) -> list[str]:
     return names
 
 
+def field_result(detail: dict[str, Any]) -> str:
+    """只取现场处理节点，排除流转、审核、人员、附件和派单信息。"""
+    steps = (detail.get("workFlowInfo") or {}).get("stepList") or []
+    for step in reversed(steps):
+        if not isinstance(step, dict):
+            continue
+        kind = _PROCESS_ORDER_TYPES.get(step.get("formCode"))
+        dto = _step_dto(step)
+        if not kind or not dto:
+            continue
+        lines = _alarm_judgment_lines(dto.get("alarmJudgments"), kind)
+        for key, label in (("isUnplannedEntry", "是否计划外进站"),
+                           ("alarmHandlingMethod", "处理方式"), ("submitRemark", "处理说明")):
+            if isinstance(dto.get(key), (str, bool, int)) and _has_value(dto[key]):
+                lines.append(_field(label, dto[key]))
+        return "；".join(lines)
+    return ""
+
+
 def summarize_alarm_order_feedback(detail: dict[str, Any]) -> dict[str, Any]:
     """Return readable feedback text and attachment file names for one alarm order."""
     if not isinstance(detail, dict):

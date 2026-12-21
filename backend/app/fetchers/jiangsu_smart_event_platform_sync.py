@@ -4,19 +4,24 @@
 回查这些工单的节点状态，把处置进展回写到事件审计，工单完成后事件转“已反馈”
 并自动排队一次增量 AI 研判，形成 派单 → 平台处置 → 反馈复盘 的闭环；
 工单作废时事件回到“待复核”，由人工重新派单或归档。
+
+完结回流不是终点：平台仍可能作废已完结的工单，或更正、撤回现场填报的结论。
+所以已完结的工单在限期窗口内继续复查（每天至多一次），把作废、更正、撤回和
+退回重做如实追加到操作记录；超出窗口后不再查询。
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import structlog
 
 from app.fetchers.base.fetcher_interface import DataFetcher
-from app.tools.jiangsu.alarm_order_feedback import summarize_alarm_order_feedback
+from app.tools.jiangsu.alarm_order_feedback import field_result, summarize_alarm_order_feedback
 from app.tools.jiangsu.alarm_order_types import platform_order_type_params
 from app.tools.jiangsu.fault_diagnosis import (
     _JiangsuAuthenticatedApi,
@@ -31,6 +36,17 @@ logger = structlog.get_logger(__name__)
 
 _MAX_TRACKED_EVENTS = 50
 _API_TIMEOUT_SECONDS = 45
+# 已完结工单的复查窗口与最小间隔：窗口内平台作废、更正或撤回都能被追上，之后不再查询。
+_POST_FINISH_WATCH_DAYS = 7
+_POST_FINISH_RECHECK_HOURS = 24
+
+
+def _parse_local(value: Any, reference: datetime) -> datetime | None:
+    try:
+        parsed = datetime.fromisoformat(str(value or ""))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=reference.tzinfo)
 
 
 class JiangsuSmartEventPlatformSyncFetcher(DataFetcher):
@@ -68,31 +84,40 @@ class JiangsuSmartEventPlatformSyncFetcher(DataFetcher):
             return {"success": True, "status": "skipped", "summary": "平台写回开关未开启"}
 
         from app.services.jiangsu_smart_event import JiangsuSmartEventService
+        from app.services.jiangsu_smart_event_cases import platform_order_states
 
         service = JiangsuSmartEventService()
         store = await service.aload_store()
-        # 按平台工单号跟踪直到写入一次平台完结反馈或工单作废；归档、已回流、已作废的事件不再查询。
-        tracked = []
+        # 两类事件要查平台：平台工单尚未完结回流的；已完结、但在复查窗口内且到期的。
+        # 归档的事件与已作废的工单不再查询。
+        now = self._now()
+        state = self._read_state()
+        pending, watching = [], []
         for event in store.get("events", []):
             if not isinstance(event, dict) or event.get("archived") or event.get("event_status") == "已归档":
                 continue
             code = str(event.get("platform_order_code") or "").strip()
-            if not code or self._has_platform_feedback(event, code) or self._has_voided_order(event, code):
+            if not code or self._has_voided_order(event, code):
                 continue
-            tracked.append((str(event.get("event_id") or ""), code,
-                            str(event.get("platform_order_type") or "").strip() or "Fault"))
-            if len(tracked) >= _MAX_TRACKED_EVENTS:
-                break
+            item = (str(event.get("event_id") or ""), code,
+                    str(event.get("platform_order_type") or "").strip() or "Fault", event)
+            current = platform_order_states(event).get(code.casefold())
+            if current is None or current["state"] != "finished":
+                pending.append(item)
+            elif self._recheck_due(state.get(code), current["at"], now):
+                watching.append(item)
+        # 未回流的优先，复查只占剩余名额。
+        tracked = (pending + watching)[:_MAX_TRACKED_EVENTS]
         if not tracked:
             return {"success": True, "status": "empty", "summary": "无待回流的平台派单事件"}
 
         api = _JiangsuAuthenticatedApi(source="ops")
         node_names_by_type: dict[str, dict[str, str]] = {}
-        state = self._read_state()
         synced = 0
         finished = 0
         failed = 0
-        for event_id, code, order_type in tracked:
+        rechecked = 0
+        for event_id, code, order_type, event in tracked:
             if order_type not in node_names_by_type:
                 node_names_by_type[order_type] = await self._load_node_names(api, order_type)
             try:
@@ -115,20 +140,32 @@ class JiangsuSmartEventPlatformSyncFetcher(DataFetcher):
                 continue
             feedback = None
             attachments = None
+            conclusion = ""
+            # 已完结过的工单这一次是复查：结论未变不追加记录，详单失败按间隔重试。
+            recheck = platform_order_states(event).get(code.casefold(), {}).get("state") == "finished"
             if order_status == "Finish":
                 # 完结时读取平台告警工单详单，把现场填报与审核结果写回反馈；
                 # 详单失败不落通用完成文案，留待下一轮重试以免丢失真实反馈。
                 try:
                     detail = await self._fetch_order_detail(api, code, order_type)
                     self._validate_completed_detail(detail, code, order_type, order_status)
-                    parsed = summarize_alarm_order_feedback(detail)
-                    feedback = parsed.get("feedback") or None
-                    attachments = parsed.get("attachments") or None
+                    conclusion = field_result(detail)
                 except Exception as exc:
                     failed += 1
                     logger.warning("jiangsu_smart_event_platform_sync_detail_failed",
                                    event_id=event_id, work_order_code=code, error=str(exc))
+                    if recheck:
+                        state[code] = {**(state.get(code) or {}), "rechecked_at": now.isoformat()}
                     continue
+                # 是否追加记录由服务层按内容判定：同一工单、同一结论的完结回流是幂等写入，
+                # 结论变了（更正、由有变无的撤回）才追加一条新反馈。
+                if self._same_conclusion(event, code, conclusion):
+                    state[code] = self._state_entry(signature, row, now)
+                    rechecked += 1
+                    continue
+                parsed = summarize_alarm_order_feedback(detail)
+                feedback = parsed.get("feedback") or None
+                attachments = parsed.get("attachments") or None
             try:
                 await asyncio.to_thread(
                     service.record_platform_order_sync,
@@ -137,6 +174,7 @@ class JiangsuSmartEventPlatformSyncFetcher(DataFetcher):
                     order_status=order_status,
                     node_name=node_name,
                     feedback=feedback,
+                    field_conclusion=conclusion,
                     attachments=attachments,
                 )
             except Exception as exc:
@@ -144,13 +182,15 @@ class JiangsuSmartEventPlatformSyncFetcher(DataFetcher):
                 logger.warning("jiangsu_smart_event_platform_sync_write_failed",
                                event_id=event_id, work_order_code=code, error=str(exc))
                 continue
-            state[code] = {"signature": signature, "checked_at": row.get("updateTime") or ""}
+            state[code] = self._state_entry(signature, row, now)
             synced += 1
             if order_status == "Finish":
                 finished += 1
         self._write_state(state)
         result = {
             "tracked_events": len(tracked),
+            "watched_events": min(len(watching), max(0, _MAX_TRACKED_EVENTS - len(pending))),
+            "rechecked_events": rechecked,
             "synced_events": synced,
             "finished_events": finished,
             "failed_queries": failed,
@@ -159,6 +199,34 @@ class JiangsuSmartEventPlatformSyncFetcher(DataFetcher):
         return {"success": failed == 0, "status": "success" if synced or not failed else "failed",
                 "summary": f"平台工单回流完成：同步 {synced}，完成 {finished}，失败 {failed}",
                 **result}
+
+    @staticmethod
+    def _now() -> datetime:
+        return datetime.now().astimezone()
+
+    @staticmethod
+    def _state_entry(signature: str, row: dict[str, Any], now: datetime) -> dict[str, Any]:
+        # 完结回流本身就算一次详单核对，所以首条状态即带复查时间，下一轮不会立刻重复查。
+        return {"signature": signature, "checked_at": row.get("updateTime") or "",
+                "rechecked_at": now.isoformat()}
+
+    @staticmethod
+    def _recheck_due(entry: dict[str, Any] | None, finished_at: Any, now: datetime) -> bool:
+        """已完结工单只在限期窗口内复查，且间隔不小于 _POST_FINISH_RECHECK_HOURS。"""
+        finished = _parse_local(finished_at, now)
+        if finished is None or now - finished > timedelta(days=_POST_FINISH_WATCH_DAYS):
+            return False
+        last = _parse_local((entry or {}).get("rechecked_at"), now)
+        return last is None or now - last >= timedelta(hours=_POST_FINISH_RECHECK_HOURS)
+
+    @staticmethod
+    def _same_conclusion(event: dict[str, Any], work_order_code: str, conclusion: str) -> bool:
+        """平台详单里的现场结论与事件上该工单当前有效结论一致。"""
+        from app.services.jiangsu_smart_event_cases import platform_order_states
+
+        current = platform_order_states(event).get(str(work_order_code or "").strip().casefold())
+        text = str(conclusion or "").strip() or None
+        return bool(current) and current["state"] == "finished" and current["conclusion"] == text
 
     @staticmethod
     def _validate_completed_detail(detail: dict[str, Any], work_order_code: str,
@@ -181,20 +249,6 @@ class JiangsuSmartEventPlatformSyncFetcher(DataFetcher):
         status = str(wo.get("orderStatus") or wo.get("workFlowStatus") or list_status or "").strip()
         if status and status not in {"Finish", "Completed", "已完成", "已归档"}:
             raise ValueError("平台告警工单详单尚未显示完结")
-
-    @staticmethod
-    def _has_platform_feedback(event: dict[str, Any], work_order_code: str) -> bool:
-        code = str(work_order_code or "").strip().casefold()
-        if not code:
-            return False
-        for record in event.get("operation_records") or []:
-            if not isinstance(record, dict) or record.get("action") != "event_feedback":
-                continue
-            details = record.get("details") if isinstance(record.get("details"), dict) else {}
-            recorded_code = str(details.get("work_order_code") or "").strip().casefold()
-            if details.get("source") == "platform_sync" and recorded_code == code:
-                return True
-        return False
 
     @staticmethod
     def _has_voided_order(event: dict[str, Any], work_order_code: str) -> bool:

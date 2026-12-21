@@ -1190,12 +1190,11 @@ async def test_manual_rerun_starts_fresh_conversation_and_cancels_stale_cards(tm
 
 
 
-def test_smart_event_task_uses_event_trigger_and_history_learning():
+def test_smart_event_task_disables_execution_history():
     task = build_jiangsu_smart_event_task()
     assert task.event_type == "jiangsu.smart_event.alarm"
-    assert task.history_learning.enabled is True
-    assert task.history_learning.active_retrieval_enabled is True
-    assert task.history_learning.memory_char_budget == 8000
+    assert task.history_learning.enabled is False
+    assert task.history_learning.active_retrieval_enabled is False
 
 
 @pytest.mark.asyncio
