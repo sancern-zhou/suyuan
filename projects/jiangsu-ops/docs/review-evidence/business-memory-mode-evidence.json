@@ -1,0 +1,457 @@
+{
+  "generated_at": "2026-12-22T00:00:58+08:00",
+  "task_id": "jiangsu_smart_event_ai_judgment",
+  "data_registry": "D:\\Temp\\bm-mode-evidence-r1\\data_registry",
+  "real_model_called": false,
+  "capture_point": "agent.analyze",
+  "modes": [
+    {
+      "mode": "off",
+      "task_id": "jiangsu_smart_event_ai_judgment",
+      "config_digest": "1f956f5e793f3d922baf4567",
+      "consolidation": null,
+      "execution": {
+        "execution_id": "exec_jiangsu_smart_event_ai_judgment_20261222_000046_f3fcfe33",
+        "status": "success",
+        "trigger_type": "event",
+        "event_id": "alarm:cur-1"
+      },
+      "model_input": {
+        "prompt_chars": 3886,
+        "prompt_sha256_16": "386d6017fbfab1c0",
+        "sections": [
+          "## 后台定时任务执行约束",
+          "## 结果字段要求",
+          "## 可信事件上下文",
+          "## 本次执行标识"
+        ],
+        "prompt": "完成本次江苏智能事件研判：按 smart-event-judgment Skill 核验证据，判断最终事件类型与数据影响，调用 jiangsu_submit_smart_event_judgment 提交人工审核。事件始终按同站点、同自然日归并；发生时间显示最新线索，事件起止取最早、最晚线索。证据仅限可信事件上下文给出的证据包：只读证据摘要页，先读 evidence_entry_path 指向的导读（没有该字段时读 evidence_package_path），再按需读导读列出的摘要分片；摘要页确实缺某个事实时才读 index.json 或来源原文（一次读取会占满工具结果的上下文预算）。摘要页每页一次读完，不按结果里的续读提示重复读取。增量研判先读 round_brief_path 指向的本轮简报，再核验新增线索或现场反馈。不得把超限或取数失败直接当成数据影响。建议等级与 AI 建议由系统按定级表推导，你只判断事实。提交时一并生成待派发工单的工单内容（work_order_content）：一段面向现场运维的完整文字，涵盖现象、影响和可能原因，只概括关键现象，不超过 120 字。所有结论（含 P3 和待确认）均须提交；提交后用两至三句话报告结论，最终回复不参与系统回填。跨事件案例仅用于查漏和比较差异，结论必须由本事件证据支持，不得自动关闭告警、派单、归档、修改数据或控制设备。\n\n## 后台定时任务执行约束\n- 本次是后台无人值守的定时任务执行；任务名称、任务描述、执行指令、调度和筛选条件均视为用户已提前配置并确认。\n- 最终回复的第一行必须是一句话业务结论（不超过80字）：直接给出业务判定与关键数据（如污染物、浓度、偏差、判定原因）；禁止用“任务已完成”“报告已出具”“报告ID”等流程性表述充当结论；补充说明从第二行开始。若任务提示词明确要求最终回复为严格 JSON，则本条不适用。\n- 不要以“请确认”“等待用户确认”“确认后继续”等形式中途结束；需要计划、自检或复核时，在本次执行内自行完成后继续下一步。\n- 如果任务流程要求调用子 Agent 审核、复核或生成交接产物，必须在本次执行内直接调用并等待工具返回，不要先向用户展示方案等待确认。\n- 如果工具结果明确存在 manual_review、report_ready=false 或无法自动判断的业务项，按工具结果说明未完成自动出具正式报告的原因并正常交付当前可用产物，不要等待在线确认。\n\n## 结果字段要求\n提交工具前必须满足以下配置。sections.xxx 表示详情区块中 key=xxx 的字段；allowed_values 为空表示自由文本。校验失败请按错误修正并重新提交。\n[{\"field\": \"sections.event_type\", \"label\": \"AI 事件类型\", \"required\": true, \"required_when\": {}, \"allowed_values\": [\"疑似雾炮喷淋\", \"疑似人员进入采样区干扰操作\", \"疑似仪器故障\", \"疑似外界环境影响\", \"疑似站房停电\", \"疑似公共系统异常\", \"疑似站房环境影响\", \"合规运维核查\", \"数据异常待研判\", \"其他待人工复核\"]}]\n\n## 可信事件上下文\n{\n  \"event_id\": \"alarm:cur-1\",\n  \"event_type\": \"jiangsu.smart_event.alarm\",\n  \"occurred_at\": \"2026-11-18T08:00:00\",\n  \"attributes\": {\n    \"agent_mode\": \"smart_event_instrument\",\n    \"smart_event_id\": \"alarm:cur-1\",\n    \"smart_event_task_id\": \"task:evidence\",\n    \"smart_event_dispatch_token\": \"evidence\",\n    \"ai_task_priority\": \"normal\",\n    \"smart_event_type\": \"仪器报警\",\n    \"clue_type\": \"仪器报警\",\n    \"site_id\": \"320382004\",\n    \"site_name\": \"示范站4\",\n    \"continuity_mode\": null\n  },\n  \"payload\": {\n    \"smart_event\": {\n      \"event_id\": \"alarm:cur-1\",\n      \"event_status\": \"待复核\",\n      \"merged_alarm_ids\": [\n        \"alarm:cur-1\"\n      ],\n      \"ai_event_type\": \"疑似仪器故障\",\n      \"ai_data_impact\": \"待确认\",\n      \"event_start_time\": \"2026-11-18T08:00:00\",\n      \"event_name\": \"示范站4仪器报警线索待研判事件\",\n      \"site_id\": \"320382004\",\n      \"initial_event_name\": \"示范站4仪器报警线索待研判事件\",\n      \"source_alarm_rule_type\": \"仪器报警\",\n      \"archived\": false,\n      \"event_end_time\": \"2026-11-18T08:00:00\",\n      \"ai_suggested_level\": null,\n      \"clue_count\": 1,\n      \"site_name\": \"示范站4\",\n      \"clue_tags\": [\n        {\n          \"clue_id\": \"cur-1\",\n          \"tag_category\": \"报警\",\n          \"tag_confidence\": null,\n          \"tag_display_text\": \"报警：仪器报警（仪器报警）\",\n          \"tag_end_time\": \"2026-11-18T08:00:00\",\n          \"tag_id\": \"alarm:cur-1:alarm\",\n          \"tag_name\": \"仪器报警\",\n          \"tag_object\": \"仪器报警\",\n          \"tag_source\": \"子站报警\",\n          \"tag_start_time\": \"2026-11-18T08:00:00\"\n        }\n      ],\n      \"primary_clue_tag\": \"仪器报警\",\n      \"ai_task_priority\": \"normal\",\n      \"alarm_content\": \"仪器报警\",\n      \"event_type\": \"疑似仪器故障\",\n      \"latest_occurrence_time\": \"2026-11-18T08:00:00\",\n      \"has_judgment\": false\n    },\n    \"evidence_event_id\": \"alarm:cur-1\",\n    \"evidence_instruction\": \"仅使用本事件证据包：先核对包内 event_id 与 smart_event.event_id 一致，不一致立即停止。\",\n    \"continuity_context\": null,\n    \"historical_comparison\": {\n      \"alarm:hist-4\": {\n        \"站点关系\": \"其他或未知\",\n        \"告警\": \"仪器报警\",\n        \"范围\": \"仪器报警\",\n        \"发生时间\": \"2026-11-12T10:00:00\",\n        \"归档\": false,\n        \"现场反馈\": \"采样泵故障，更换后未复测，待下一周期确认\"\n      },\n      \"alarm:hist-3\": {\n        \"站点关系\": \"其他或未知\",\n        \"告警\": \"仪器报警\",\n        \"范围\": \"仪器报警\",\n        \"发生时间\": \"2026-11-09T14:20:00\",\n        \"归档\": false,\n        \"现场反馈\": \"仪器进样堵塞，清洗进样系统后恢复正常\"\n      }\n    },\n    \"comparison_status\": \"有参考案例\",\n    \"comparison_rule\": \"历史信息仅供查漏。不得用其他事件证明当前结论。\"\n  }\n}\n\n## 本次执行标识\nexecution_id: <execution_id>\n本次执行生成的报告包 ID 必须包含此 execution_id；同一事件的重试必须生成独立报告，不得覆盖其他执行已经生成的报告文件。"
+      },
+      "agent_kwargs_keys": [
+        "extra_tool_names",
+        "knowledge_base_ids",
+        "manual_mode",
+        "runtime_metadata",
+        "selected_skill_context",
+        "session_id",
+        "session_storage_mode"
+      ],
+      "historical_comparison": {
+        "alarm:hist-4": {
+          "站点关系": "其他或未知",
+          "告警": "仪器报警",
+          "范围": "仪器报警",
+          "发生时间": "2026-11-12T10:00:00",
+          "归档": false,
+          "现场反馈": "采样泵故障，更换后未复测，待下一周期确认"
+        },
+        "alarm:hist-3": {
+          "站点关系": "其他或未知",
+          "告警": "仪器报警",
+          "范围": "仪器报警",
+          "发生时间": "2026-11-09T14:20:00",
+          "归档": false,
+          "现场反馈": "仪器进样堵塞，清洗进样系统后恢复正常"
+        }
+      },
+      "runtime_metadata_scheduled_task": {
+        "task_id": "jiangsu_smart_event_ai_judgment",
+        "task_name": "江苏智能事件AI研判",
+        "execution_id": "exec_jiangsu_smart_event_ai_judgment_20261222_000046_f3fcfe33",
+        "tags": [
+          "江苏",
+          "智能事件",
+          "线索分析",
+          "事件类型定义",
+          "事件驱动",
+          "任务专属记忆"
+        ],
+        "history_learning": {
+          "enabled": false,
+          "max_recent_cases": 3,
+          "memory_char_budget": 4000,
+          "consolidation_timeout_seconds": 120,
+          "active_retrieval_enabled": false,
+          "active_retrieval_max_results": 5,
+          "case_filter_by_city": false,
+          "case_filter_by_station": false,
+          "case_filter_by_pollutant": false
+        },
+        "result_requirements": [
+          {
+            "field": "sections.event_type",
+            "label": "AI 事件类型",
+            "required": true,
+            "required_when": {},
+            "allowed_values": [
+              "疑似雾炮喷淋",
+              "疑似人员进入采样区干扰操作",
+              "疑似仪器故障",
+              "疑似外界环境影响",
+              "疑似站房停电",
+              "疑似公共系统异常",
+              "疑似站房环境影响",
+              "合规运维核查",
+              "数据异常待研判",
+              "其他待人工复核"
+            ]
+          }
+        ],
+        "model_tier": "flash",
+        "allow_archived_review_reopen": false,
+        "review_subject_bound": true,
+        "expected_subject_id": "alarm:cur-1",
+        "business_memory": {
+          "task_id": "jiangsu_smart_event_ai_judgment",
+          "mode": "off",
+          "version": null,
+          "injected_entries": 0,
+          "chars": 0,
+          "skipped": {},
+          "reason": "mode_off"
+        }
+      },
+      "trace": [
+        {
+          "execution_id": "exec_jiangsu_smart_event_ai_judgment_20261222_000046_f3fcfe33",
+          "task_id": "jiangsu_smart_event_ai_judgment",
+          "mode": "off",
+          "version": null,
+          "injected_entries": 0,
+          "chars": 0,
+          "skipped": {},
+          "reason": "mode_off",
+          "event": "scheduled_task_business_memory_read",
+          "log_level": "info"
+        }
+      ]
+    },
+    {
+      "mode": "shadow",
+      "task_id": "jiangsu_smart_event_ai_judgment",
+      "config_digest": "1f956f5e793f3d922baf4567",
+      "consolidation": {
+        "task_id": "jiangsu_smart_event_ai_judgment",
+        "run_id": "e40a1f0741cd",
+        "mode": "shadow",
+        "status": "candidate_published",
+        "reason": null,
+        "case_count": 4,
+        "excluded": {
+          "not_qualified": 2
+        },
+        "candidate_version": 1,
+        "input_fingerprint": "2482b0c22c93200a85d57526",
+        "source_version": "5dc9894e6b8620ed8324c4dc",
+        "entries": 1,
+        "review_only": 0,
+        "rejected": {},
+        "duration_seconds": 0.06
+      },
+      "execution": {
+        "execution_id": "exec_jiangsu_smart_event_ai_judgment_20261222_000050_014ce3cd",
+        "status": "success",
+        "trigger_type": "event",
+        "event_id": "alarm:cur-1"
+      },
+      "model_input": {
+        "prompt_chars": 3886,
+        "prompt_sha256_16": "386d6017fbfab1c0",
+        "sections": [
+          "## 后台定时任务执行约束",
+          "## 结果字段要求",
+          "## 可信事件上下文",
+          "## 本次执行标识"
+        ],
+        "prompt": "完成本次江苏智能事件研判：按 smart-event-judgment Skill 核验证据，判断最终事件类型与数据影响，调用 jiangsu_submit_smart_event_judgment 提交人工审核。事件始终按同站点、同自然日归并；发生时间显示最新线索，事件起止取最早、最晚线索。证据仅限可信事件上下文给出的证据包：只读证据摘要页，先读 evidence_entry_path 指向的导读（没有该字段时读 evidence_package_path），再按需读导读列出的摘要分片；摘要页确实缺某个事实时才读 index.json 或来源原文（一次读取会占满工具结果的上下文预算）。摘要页每页一次读完，不按结果里的续读提示重复读取。增量研判先读 round_brief_path 指向的本轮简报，再核验新增线索或现场反馈。不得把超限或取数失败直接当成数据影响。建议等级与 AI 建议由系统按定级表推导，你只判断事实。提交时一并生成待派发工单的工单内容（work_order_content）：一段面向现场运维的完整文字，涵盖现象、影响和可能原因，只概括关键现象，不超过 120 字。所有结论（含 P3 和待确认）均须提交；提交后用两至三句话报告结论，最终回复不参与系统回填。跨事件案例仅用于查漏和比较差异，结论必须由本事件证据支持，不得自动关闭告警、派单、归档、修改数据或控制设备。\n\n## 后台定时任务执行约束\n- 本次是后台无人值守的定时任务执行；任务名称、任务描述、执行指令、调度和筛选条件均视为用户已提前配置并确认。\n- 最终回复的第一行必须是一句话业务结论（不超过80字）：直接给出业务判定与关键数据（如污染物、浓度、偏差、判定原因）；禁止用“任务已完成”“报告已出具”“报告ID”等流程性表述充当结论；补充说明从第二行开始。若任务提示词明确要求最终回复为严格 JSON，则本条不适用。\n- 不要以“请确认”“等待用户确认”“确认后继续”等形式中途结束；需要计划、自检或复核时，在本次执行内自行完成后继续下一步。\n- 如果任务流程要求调用子 Agent 审核、复核或生成交接产物，必须在本次执行内直接调用并等待工具返回，不要先向用户展示方案等待确认。\n- 如果工具结果明确存在 manual_review、report_ready=false 或无法自动判断的业务项，按工具结果说明未完成自动出具正式报告的原因并正常交付当前可用产物，不要等待在线确认。\n\n## 结果字段要求\n提交工具前必须满足以下配置。sections.xxx 表示详情区块中 key=xxx 的字段；allowed_values 为空表示自由文本。校验失败请按错误修正并重新提交。\n[{\"field\": \"sections.event_type\", \"label\": \"AI 事件类型\", \"required\": true, \"required_when\": {}, \"allowed_values\": [\"疑似雾炮喷淋\", \"疑似人员进入采样区干扰操作\", \"疑似仪器故障\", \"疑似外界环境影响\", \"疑似站房停电\", \"疑似公共系统异常\", \"疑似站房环境影响\", \"合规运维核查\", \"数据异常待研判\", \"其他待人工复核\"]}]\n\n## 可信事件上下文\n{\n  \"event_id\": \"alarm:cur-1\",\n  \"event_type\": \"jiangsu.smart_event.alarm\",\n  \"occurred_at\": \"2026-11-18T08:00:00\",\n  \"attributes\": {\n    \"agent_mode\": \"smart_event_instrument\",\n    \"smart_event_id\": \"alarm:cur-1\",\n    \"smart_event_task_id\": \"task:evidence\",\n    \"smart_event_dispatch_token\": \"evidence\",\n    \"ai_task_priority\": \"normal\",\n    \"smart_event_type\": \"仪器报警\",\n    \"clue_type\": \"仪器报警\",\n    \"site_id\": \"320382004\",\n    \"site_name\": \"示范站4\",\n    \"continuity_mode\": null\n  },\n  \"payload\": {\n    \"smart_event\": {\n      \"event_id\": \"alarm:cur-1\",\n      \"event_status\": \"待复核\",\n      \"merged_alarm_ids\": [\n        \"alarm:cur-1\"\n      ],\n      \"ai_event_type\": \"疑似仪器故障\",\n      \"ai_data_impact\": \"待确认\",\n      \"event_start_time\": \"2026-11-18T08:00:00\",\n      \"event_name\": \"示范站4仪器报警线索待研判事件\",\n      \"site_id\": \"320382004\",\n      \"initial_event_name\": \"示范站4仪器报警线索待研判事件\",\n      \"source_alarm_rule_type\": \"仪器报警\",\n      \"archived\": false,\n      \"event_end_time\": \"2026-11-18T08:00:00\",\n      \"ai_suggested_level\": null,\n      \"clue_count\": 1,\n      \"site_name\": \"示范站4\",\n      \"clue_tags\": [\n        {\n          \"clue_id\": \"cur-1\",\n          \"tag_category\": \"报警\",\n          \"tag_confidence\": null,\n          \"tag_display_text\": \"报警：仪器报警（仪器报警）\",\n          \"tag_end_time\": \"2026-11-18T08:00:00\",\n          \"tag_id\": \"alarm:cur-1:alarm\",\n          \"tag_name\": \"仪器报警\",\n          \"tag_object\": \"仪器报警\",\n          \"tag_source\": \"子站报警\",\n          \"tag_start_time\": \"2026-11-18T08:00:00\"\n        }\n      ],\n      \"primary_clue_tag\": \"仪器报警\",\n      \"ai_task_priority\": \"normal\",\n      \"alarm_content\": \"仪器报警\",\n      \"event_type\": \"疑似仪器故障\",\n      \"latest_occurrence_time\": \"2026-11-18T08:00:00\",\n      \"has_judgment\": false\n    },\n    \"evidence_event_id\": \"alarm:cur-1\",\n    \"evidence_instruction\": \"仅使用本事件证据包：先核对包内 event_id 与 smart_event.event_id 一致，不一致立即停止。\",\n    \"continuity_context\": null,\n    \"historical_comparison\": {\n      \"alarm:hist-4\": {\n        \"站点关系\": \"其他或未知\",\n        \"告警\": \"仪器报警\",\n        \"范围\": \"仪器报警\",\n        \"发生时间\": \"2026-11-12T10:00:00\",\n        \"归档\": false,\n        \"现场反馈\": \"采样泵故障，更换后未复测，待下一周期确认\"\n      },\n      \"alarm:hist-3\": {\n        \"站点关系\": \"其他或未知\",\n        \"告警\": \"仪器报警\",\n        \"范围\": \"仪器报警\",\n        \"发生时间\": \"2026-11-09T14:20:00\",\n        \"归档\": false,\n        \"现场反馈\": \"仪器进样堵塞，清洗进样系统后恢复正常\"\n      }\n    },\n    \"comparison_status\": \"有参考案例\",\n    \"comparison_rule\": \"历史信息仅供查漏。不得用其他事件证明当前结论。\"\n  }\n}\n\n## 本次执行标识\nexecution_id: <execution_id>\n本次执行生成的报告包 ID 必须包含此 execution_id；同一事件的重试必须生成独立报告，不得覆盖其他执行已经生成的报告文件。"
+      },
+      "agent_kwargs_keys": [
+        "extra_tool_names",
+        "knowledge_base_ids",
+        "manual_mode",
+        "runtime_metadata",
+        "selected_skill_context",
+        "session_id",
+        "session_storage_mode"
+      ],
+      "historical_comparison": {
+        "alarm:hist-4": {
+          "站点关系": "其他或未知",
+          "告警": "仪器报警",
+          "范围": "仪器报警",
+          "发生时间": "2026-11-12T10:00:00",
+          "归档": false,
+          "现场反馈": "采样泵故障，更换后未复测，待下一周期确认"
+        },
+        "alarm:hist-3": {
+          "站点关系": "其他或未知",
+          "告警": "仪器报警",
+          "范围": "仪器报警",
+          "发生时间": "2026-11-09T14:20:00",
+          "归档": false,
+          "现场反馈": "仪器进样堵塞，清洗进样系统后恢复正常"
+        }
+      },
+      "runtime_metadata_scheduled_task": {
+        "task_id": "jiangsu_smart_event_ai_judgment",
+        "task_name": "江苏智能事件AI研判",
+        "execution_id": "exec_jiangsu_smart_event_ai_judgment_20261222_000050_014ce3cd",
+        "tags": [
+          "江苏",
+          "智能事件",
+          "线索分析",
+          "事件类型定义",
+          "事件驱动",
+          "任务专属记忆"
+        ],
+        "history_learning": {
+          "enabled": false,
+          "max_recent_cases": 3,
+          "memory_char_budget": 4000,
+          "consolidation_timeout_seconds": 120,
+          "active_retrieval_enabled": false,
+          "active_retrieval_max_results": 5,
+          "case_filter_by_city": false,
+          "case_filter_by_station": false,
+          "case_filter_by_pollutant": false
+        },
+        "result_requirements": [
+          {
+            "field": "sections.event_type",
+            "label": "AI 事件类型",
+            "required": true,
+            "required_when": {},
+            "allowed_values": [
+              "疑似雾炮喷淋",
+              "疑似人员进入采样区干扰操作",
+              "疑似仪器故障",
+              "疑似外界环境影响",
+              "疑似站房停电",
+              "疑似公共系统异常",
+              "疑似站房环境影响",
+              "合规运维核查",
+              "数据异常待研判",
+              "其他待人工复核"
+            ]
+          }
+        ],
+        "model_tier": "flash",
+        "allow_archived_review_reopen": false,
+        "review_subject_bound": true,
+        "expected_subject_id": "alarm:cur-1",
+        "business_memory": {
+          "task_id": "jiangsu_smart_event_ai_judgment",
+          "mode": "shadow",
+          "version": null,
+          "injected_entries": 0,
+          "chars": 0,
+          "skipped": {},
+          "reason": "shadow_not_injected"
+        }
+      },
+      "trace": [
+        {
+          "task_id": "jiangsu_smart_event_ai_judgment",
+          "cases": 4,
+          "entries": 1,
+          "review_only": 0,
+          "rejected": {},
+          "prompt_version": "scheduled-task-business-memory-induction/v1",
+          "event": "scheduled_task_business_memory_induced",
+          "log_level": "info"
+        },
+        {
+          "task_id": "jiangsu_smart_event_ai_judgment",
+          "run_id": "e40a1f0741cd",
+          "mode": "shadow",
+          "status": "candidate_published",
+          "reason": null,
+          "case_count": 4,
+          "excluded": {
+            "not_qualified": 2
+          },
+          "candidate_version": 1,
+          "input_fingerprint": "2482b0c22c93200a85d57526",
+          "source_version": "5dc9894e6b8620ed8324c4dc",
+          "entries": 1,
+          "review_only": 0,
+          "rejected": {},
+          "duration_seconds": 0.06,
+          "event": "scheduled_task_business_memory_consolidated",
+          "log_level": "info"
+        },
+        {
+          "execution_id": "exec_jiangsu_smart_event_ai_judgment_20261222_000050_014ce3cd",
+          "task_id": "jiangsu_smart_event_ai_judgment",
+          "mode": "shadow",
+          "version": null,
+          "injected_entries": 0,
+          "chars": 0,
+          "skipped": {},
+          "reason": "shadow_not_injected",
+          "event": "scheduled_task_business_memory_read",
+          "log_level": "info"
+        }
+      ]
+    },
+    {
+      "mode": "active",
+      "task_id": "jiangsu_smart_event_ai_judgment",
+      "config_digest": "1f956f5e793f3d922baf4567",
+      "consolidation": {
+        "task_id": "jiangsu_smart_event_ai_judgment",
+        "run_id": "f8b7daf83bf7",
+        "mode": "active",
+        "status": "unchanged",
+        "reason": null,
+        "case_count": 4,
+        "excluded": {
+          "not_qualified": 2
+        },
+        "candidate_version": 1,
+        "input_fingerprint": "2482b0c22c93200a85d57526",
+        "source_version": "5dc9894e6b8620ed8324c4dc",
+        "entries": 0,
+        "review_only": 0,
+        "rejected": {},
+        "duration_seconds": 0.03
+      },
+      "execution": {
+        "execution_id": "exec_jiangsu_smart_event_ai_judgment_20261222_000054_c8600943",
+        "status": "success",
+        "trigger_type": "event",
+        "event_id": "alarm:cur-1"
+      },
+      "model_input": {
+        "prompt_chars": 4161,
+        "prompt_sha256_16": "ed47301cf944881e",
+        "sections": [
+          "## 后台定时任务执行约束",
+          "## 结果字段要求",
+          "## 历史业务经验（仅供查漏，不是当前事件事实）",
+          "## 可信事件上下文",
+          "## 本次执行标识"
+        ],
+        "prompt": "完成本次江苏智能事件研判：按 smart-event-judgment Skill 核验证据，判断最终事件类型与数据影响，调用 jiangsu_submit_smart_event_judgment 提交人工审核。事件始终按同站点、同自然日归并；发生时间显示最新线索，事件起止取最早、最晚线索。证据仅限可信事件上下文给出的证据包：只读证据摘要页，先读 evidence_entry_path 指向的导读（没有该字段时读 evidence_package_path），再按需读导读列出的摘要分片；摘要页确实缺某个事实时才读 index.json 或来源原文（一次读取会占满工具结果的上下文预算）。摘要页每页一次读完，不按结果里的续读提示重复读取。增量研判先读 round_brief_path 指向的本轮简报，再核验新增线索或现场反馈。不得把超限或取数失败直接当成数据影响。建议等级与 AI 建议由系统按定级表推导，你只判断事实。提交时一并生成待派发工单的工单内容（work_order_content）：一段面向现场运维的完整文字，涵盖现象、影响和可能原因，只概括关键现象，不超过 120 字。所有结论（含 P3 和待确认）均须提交；提交后用两至三句话报告结论，最终回复不参与系统回填。跨事件案例仅用于查漏和比较差异，结论必须由本事件证据支持，不得自动关闭告警、派单、归档、修改数据或控制设备。\n\n## 后台定时任务执行约束\n- 本次是后台无人值守的定时任务执行；任务名称、任务描述、执行指令、调度和筛选条件均视为用户已提前配置并确认。\n- 最终回复的第一行必须是一句话业务结论（不超过80字）：直接给出业务判定与关键数据（如污染物、浓度、偏差、判定原因）；禁止用“任务已完成”“报告已出具”“报告ID”等流程性表述充当结论；补充说明从第二行开始。若任务提示词明确要求最终回复为严格 JSON，则本条不适用。\n- 不要以“请确认”“等待用户确认”“确认后继续”等形式中途结束；需要计划、自检或复核时，在本次执行内自行完成后继续下一步。\n- 如果任务流程要求调用子 Agent 审核、复核或生成交接产物，必须在本次执行内直接调用并等待工具返回，不要先向用户展示方案等待确认。\n- 如果工具结果明确存在 manual_review、report_ready=false 或无法自动判断的业务项，按工具结果说明未完成自动出具正式报告的原因并正常交付当前可用产物，不要等待在线确认。\n\n## 结果字段要求\n提交工具前必须满足以下配置。sections.xxx 表示详情区块中 key=xxx 的字段；allowed_values 为空表示自由文本。校验失败请按错误修正并重新提交。\n[{\"field\": \"sections.event_type\", \"label\": \"AI 事件类型\", \"required\": true, \"required_when\": {}, \"allowed_values\": [\"疑似雾炮喷淋\", \"疑似人员进入采样区干扰操作\", \"疑似仪器故障\", \"疑似外界环境影响\", \"疑似站房停电\", \"疑似公共系统异常\", \"疑似站房环境影响\", \"合规运维核查\", \"数据异常待研判\", \"其他待人工复核\"]}]\n\n## 历史业务经验（仅供查漏，不是当前事件事实）\n版本：v1（2026-12-21 生成，已经人工批准发布）\n\n### 核查提示｜核查站房供电、UPS 切换记录与仪器运维工单\n- 适用条件：症状：仪器报警\n- 限制：仅限已反馈的同类事件\n- 依据：3 个独立事件支持（alarm:hist-1, alarm:hist-2, alarm:hist-3）\n\n使用要求：以上经验来自本任务已发布的历史案例归纳，只用于发现可能遗漏的核查项，不作为当前事件的事实或证据，不得覆盖 Skill、人工纠正与本案证据，不得据此直接给出结论。来源 ID 仅供追溯。\n\n## 可信事件上下文\n{\n  \"event_id\": \"alarm:cur-1\",\n  \"event_type\": \"jiangsu.smart_event.alarm\",\n  \"occurred_at\": \"2026-11-18T08:00:00\",\n  \"attributes\": {\n    \"agent_mode\": \"smart_event_instrument\",\n    \"smart_event_id\": \"alarm:cur-1\",\n    \"smart_event_task_id\": \"task:evidence\",\n    \"smart_event_dispatch_token\": \"evidence\",\n    \"ai_task_priority\": \"normal\",\n    \"smart_event_type\": \"仪器报警\",\n    \"clue_type\": \"仪器报警\",\n    \"site_id\": \"320382004\",\n    \"site_name\": \"示范站4\",\n    \"continuity_mode\": null\n  },\n  \"payload\": {\n    \"smart_event\": {\n      \"event_id\": \"alarm:cur-1\",\n      \"event_status\": \"待复核\",\n      \"merged_alarm_ids\": [\n        \"alarm:cur-1\"\n      ],\n      \"ai_event_type\": \"疑似仪器故障\",\n      \"ai_data_impact\": \"待确认\",\n      \"event_start_time\": \"2026-11-18T08:00:00\",\n      \"event_name\": \"示范站4仪器报警线索待研判事件\",\n      \"site_id\": \"320382004\",\n      \"initial_event_name\": \"示范站4仪器报警线索待研判事件\",\n      \"source_alarm_rule_type\": \"仪器报警\",\n      \"archived\": false,\n      \"event_end_time\": \"2026-11-18T08:00:00\",\n      \"ai_suggested_level\": null,\n      \"clue_count\": 1,\n      \"site_name\": \"示范站4\",\n      \"clue_tags\": [\n        {\n          \"clue_id\": \"cur-1\",\n          \"tag_category\": \"报警\",\n          \"tag_confidence\": null,\n          \"tag_display_text\": \"报警：仪器报警（仪器报警）\",\n          \"tag_end_time\": \"2026-11-18T08:00:00\",\n          \"tag_id\": \"alarm:cur-1:alarm\",\n          \"tag_name\": \"仪器报警\",\n          \"tag_object\": \"仪器报警\",\n          \"tag_source\": \"子站报警\",\n          \"tag_start_time\": \"2026-11-18T08:00:00\"\n        }\n      ],\n      \"primary_clue_tag\": \"仪器报警\",\n      \"ai_task_priority\": \"normal\",\n      \"alarm_content\": \"仪器报警\",\n      \"event_type\": \"疑似仪器故障\",\n      \"latest_occurrence_time\": \"2026-11-18T08:00:00\",\n      \"has_judgment\": false\n    },\n    \"evidence_event_id\": \"alarm:cur-1\",\n    \"evidence_instruction\": \"仅使用本事件证据包：先核对包内 event_id 与 smart_event.event_id 一致，不一致立即停止。\",\n    \"continuity_context\": null,\n    \"historical_comparison\": {\n      \"alarm:hist-4\": {\n        \"站点关系\": \"其他或未知\",\n        \"告警\": \"仪器报警\",\n        \"范围\": \"仪器报警\",\n        \"发生时间\": \"2026-11-12T10:00:00\",\n        \"归档\": false,\n        \"现场反馈\": \"采样泵故障，更换后未复测，待下一周期确认\"\n      },\n      \"alarm:hist-3\": {\n        \"站点关系\": \"其他或未知\",\n        \"告警\": \"仪器报警\",\n        \"范围\": \"仪器报警\",\n        \"发生时间\": \"2026-11-09T14:20:00\",\n        \"归档\": false,\n        \"现场反馈\": \"仪器进样堵塞，清洗进样系统后恢复正常\"\n      }\n    },\n    \"comparison_status\": \"有参考案例\",\n    \"comparison_rule\": \"历史信息仅供查漏。不得用其他事件证明当前结论。\"\n  }\n}\n\n## 本次执行标识\nexecution_id: <execution_id>\n本次执行生成的报告包 ID 必须包含此 execution_id；同一事件的重试必须生成独立报告，不得覆盖其他执行已经生成的报告文件。"
+      },
+      "agent_kwargs_keys": [
+        "extra_tool_names",
+        "knowledge_base_ids",
+        "manual_mode",
+        "runtime_metadata",
+        "selected_skill_context",
+        "session_id",
+        "session_storage_mode"
+      ],
+      "historical_comparison": {
+        "alarm:hist-4": {
+          "站点关系": "其他或未知",
+          "告警": "仪器报警",
+          "范围": "仪器报警",
+          "发生时间": "2026-11-12T10:00:00",
+          "归档": false,
+          "现场反馈": "采样泵故障，更换后未复测，待下一周期确认"
+        },
+        "alarm:hist-3": {
+          "站点关系": "其他或未知",
+          "告警": "仪器报警",
+          "范围": "仪器报警",
+          "发生时间": "2026-11-09T14:20:00",
+          "归档": false,
+          "现场反馈": "仪器进样堵塞，清洗进样系统后恢复正常"
+        }
+      },
+      "runtime_metadata_scheduled_task": {
+        "task_id": "jiangsu_smart_event_ai_judgment",
+        "task_name": "江苏智能事件AI研判",
+        "execution_id": "exec_jiangsu_smart_event_ai_judgment_20261222_000054_c8600943",
+        "tags": [
+          "江苏",
+          "智能事件",
+          "线索分析",
+          "事件类型定义",
+          "事件驱动",
+          "任务专属记忆"
+        ],
+        "history_learning": {
+          "enabled": false,
+          "max_recent_cases": 3,
+          "memory_char_budget": 4000,
+          "consolidation_timeout_seconds": 120,
+          "active_retrieval_enabled": false,
+          "active_retrieval_max_results": 5,
+          "case_filter_by_city": false,
+          "case_filter_by_station": false,
+          "case_filter_by_pollutant": false
+        },
+        "result_requirements": [
+          {
+            "field": "sections.event_type",
+            "label": "AI 事件类型",
+            "required": true,
+            "required_when": {},
+            "allowed_values": [
+              "疑似雾炮喷淋",
+              "疑似人员进入采样区干扰操作",
+              "疑似仪器故障",
+              "疑似外界环境影响",
+              "疑似站房停电",
+              "疑似公共系统异常",
+              "疑似站房环境影响",
+              "合规运维核查",
+              "数据异常待研判",
+              "其他待人工复核"
+            ]
+          }
+        ],
+        "model_tier": "flash",
+        "allow_archived_review_reopen": false,
+        "review_subject_bound": true,
+        "expected_subject_id": "alarm:cur-1",
+        "business_memory": {
+          "task_id": "jiangsu_smart_event_ai_judgment",
+          "mode": "active",
+          "version": 1,
+          "injected_entries": 1,
+          "chars": 273,
+          "skipped": {},
+          "reason": null
+        }
+      },
+      "trace": [
+        {
+          "task_id": "jiangsu_smart_event_ai_judgment",
+          "run_id": "f8b7daf83bf7",
+          "mode": "active",
+          "status": "unchanged",
+          "reason": null,
+          "case_count": 4,
+          "excluded": {
+            "not_qualified": 2
+          },
+          "candidate_version": 1,
+          "input_fingerprint": "2482b0c22c93200a85d57526",
+          "source_version": "5dc9894e6b8620ed8324c4dc",
+          "entries": 0,
+          "review_only": 0,
+          "rejected": {},
+          "duration_seconds": 0.03,
+          "event": "scheduled_task_business_memory_consolidated",
+          "log_level": "info"
+        },
+        {
+          "execution_id": "exec_jiangsu_smart_event_ai_judgment_20261222_000054_c8600943",
+          "task_id": "jiangsu_smart_event_ai_judgment",
+          "mode": "active",
+          "version": 1,
+          "injected_entries": 1,
+          "chars": 273,
+          "skipped": {},
+          "reason": null,
+          "event": "scheduled_task_business_memory_read",
+          "log_level": "info"
+        }
+      ]
+    }
+  ]
+}
