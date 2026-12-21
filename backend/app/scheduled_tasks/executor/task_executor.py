@@ -21,6 +21,7 @@ from ..storage import TaskStorage, ExecutionStorage
 from ..storage import DatabaseTaskResultStorage, task_result_db_enabled
 from ..storage.task_case_storage import TaskCaseStorage
 from ..history_learning import build_history_section, finalize_execution
+from ..business_memory import read_business_memory
 from ..result_extraction import extract_task_result
 from ..conversation_persistence import ScheduledTaskConversationPersistence
 
@@ -162,22 +163,39 @@ class ScheduledTaskExecutor:
         self,
         task: ScheduledTask,
         execution: TaskExecution,
+        business_memory: dict | None = None,
     ) -> dict:
         """System-only metadata injected into ExecutionContext for tools."""
-        return {
-            "scheduled_task": {
-                "task_id": task.task_id,
-                "task_name": task.name,
-                "execution_id": execution.execution_id,
-                "tags": list(task.tags or []),
-                "history_learning": task.history_learning.model_dump(mode="json"),
-                "result_requirements": [rule.model_dump(mode="json") for rule in task.result_requirements],
-                "model_tier": task.model_tier,
-                "allow_archived_review_reopen": task.allow_archived_review_reopen,
-                "review_subject_bound": bool(task.review_subject_attribute),
-                "expected_subject_id": (execution.event_attributes or {}).get(task.review_subject_attribute) if task.review_subject_attribute else None,
-            }
+        scheduled: dict = {
+            "task_id": task.task_id,
+            "task_name": task.name,
+            "execution_id": execution.execution_id,
+            "tags": list(task.tags or []),
+            "history_learning": task.history_learning.model_dump(mode="json"),
+            "result_requirements": [rule.model_dump(mode="json") for rule in task.result_requirements],
+            "model_tier": task.model_tier,
+            "allow_archived_review_reopen": task.allow_archived_review_reopen,
+            "review_subject_bound": bool(task.review_subject_attribute),
+            "expected_subject_id": (execution.event_attributes or {}).get(task.review_subject_attribute) if task.review_subject_attribute else None,
         }
+        if business_memory is not None:
+            # 执行轨迹据此定位实际注入的业务记忆版本；候选生成成功不等于已注入。
+            scheduled["business_memory"] = business_memory
+        return {"scheduled_task": scheduled}
+
+    @staticmethod
+    def _read_business_memory(task: ScheduledTask, event: TaskEvent | None) -> dict:
+        """业务记忆读取结果；读取自身故障只降级为空，不改变任务行为。"""
+        try:
+            read = read_business_memory(task, event)
+        except Exception as error:  # noqa: BLE001 - 记忆读取不得中断执行
+            logger.warning("scheduled_task_business_memory_read_crashed", task_id=task.task_id, error=str(error))
+            read = None
+        audit = dict(read.audit) if read is not None else {
+            "task_id": task.task_id, "mode": str(task.business_memory.mode.value), "version": None,
+            "injected_entries": 0, "chars": 0, "skipped": {}, "reason": "read_crashed",
+        }
+        return {"section": read.section if read is not None else None, "audit": audit}
 
     async def execute_task(
         self,
@@ -218,8 +236,16 @@ class ScheduledTaskExecutor:
         # 历史执行记忆：任务专属案例库 + 长期记忆（不跨任务共享）
         case_storage = self._get_case_storage(task)
         history_section = (
-            build_history_section(task, case_storage, event=event)
+            await asyncio.to_thread(build_history_section, task, case_storage, event=event)
             if case_storage is not None else None
+        )
+        # 业务记忆是独立链路：从本任务合格业务案例归纳，关闭旧执行历史时仍可读取。
+        business_read = await asyncio.to_thread(self._read_business_memory, task, event)
+        business_audit = business_read["audit"]
+        logger.info(
+            "scheduled_task_business_memory_read",
+            execution_id=execution.execution_id,
+            **business_audit,
         )
         runtime_extra_tool_names = self._runtime_extra_tool_names(task)
         # 即使执行中途失败/超时，也已收集到部分执行材料，供收尾时入案例库
@@ -287,9 +313,10 @@ class ScheduledTaskExecutor:
                     event=event,
                     execution=execution,
                     execution_id=execution.execution_id,
-                    broadcast_user_names=broadcast_user_names,
-                    history_section=history_section,
-                )
+                            broadcast_user_names=broadcast_user_names,
+                            history_section=history_section,
+                            business_section=business_read["section"],
+                        )
                 from app.services.llm_service import llm_service
 
                 with (
@@ -306,7 +333,7 @@ class ScheduledTaskExecutor:
                             task=task, execution=execution, agent=shared_agent,
                             collected=collected,
                             extra_tool_names=runtime_extra_tool_names,
-                            runtime_metadata=self._runtime_metadata(task, execution),
+                            runtime_metadata=self._runtime_metadata(task, execution, business_audit),
                         ),
                         timeout=task.timeout_seconds,
                     )
@@ -768,6 +795,7 @@ class ScheduledTaskExecutor:
         execution_id: str | None = None,
         broadcast_user_names: list[str] | None = None,
         history_section: str | None = None,
+        business_section: str | None = None,
     ) -> str:
         sections = [prompt]
         if "submit_task_review" in (task.tool_names or []):
@@ -801,6 +829,8 @@ class ScheduledTaskExecutor:
                             + json.dumps([rule.model_dump(mode="json") for rule in task.result_requirements], ensure_ascii=False))
         if history_section:
             sections.append(history_section)
+        if business_section:
+            sections.append(business_section)
         if event is not None:
             sections.append(_render_event_context(event))
         if execution_id:
