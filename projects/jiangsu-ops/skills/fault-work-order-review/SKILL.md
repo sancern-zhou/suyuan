@@ -11,7 +11,7 @@ description: 审核江苏省中心故障工单事件，并根据工作台的人�
 
 ## 渐进读取流程
 
-1. 先用 `read_file` 完整读取 `payload.evidence_pack_path`。历史对话缺少原触发事件时，增量事件可指向原审核或当前工作台所用证据包的 `index.json`。先读索引，再按 `payload.evidence_sources` 优先读取本轮核验所需的同包分文件。索引缺少 `sop_id` 时用可信 `payload.sop_id` 补齐。无法读取证据包时停止审核，不得猜测结论。证据包 JSON 可能有数百 KB、上万行：本轮工具里有 `execute_python` 时，先一次 `json.load` 读取并打印紧凑摘要（顶层键名、`evidence_gaps`、`work_order.detail` 的处置与流转、小时数据相关时段行、质控/告警/同区摘要），再只针对异常起点与处置、恢复边界打印 5 分钟宽表的关键窗口；不要用 `read_file` 逐页翻读大 JSON，也不要按小时拆分多次打印 5 分钟数据。
+1. 读取 `payload.evidence_pack_path`。历史对话缺少原触发事件时，增量事件可指向原审核或当前工作台所用证据包的 `index.json`。先读索引，再按 `payload.evidence_sources` 优先读取本轮核验所需的同包分文件。索引缺少 `sop_id` 时用可信 `payload.sop_id` 补齐。无法读取证据包时停止审核，不得猜测结论。证据包 JSON 通常有数 MB、上万行，`read_file` 整读会因超限被拒。本轮工具里有 `execute_python` 时用它读：调用时把 `payload.evidence_pack_path` 原样写进 `input_files`，代码里用 `load_data("同一路径")` 取得完整对象，相对路径按项目根解析；不要用 `open()` 打开项目相对路径，该工具的工作目录是临时目录，会报找不到文件。没有 `execute_python` 时用 `read_file` 的 `offset`/`limit` 分页读。首次读取只打印紧凑摘要（顶层键名、`evidence_gaps`、`work_order.detail` 的处置与流转、小时数据相关时段行、质控/告警/同区摘要），再只针对异常起点与处置、恢复边界打印 5 分钟宽表的关键窗口；不要用 `read_file` 逐页翻读大 JSON，也不要按小时拆分多次打印 5 分钟数据。
 2. 读取 [输出契约](projects/jiangsu-ops/skills/fault-work-order-review/references/output-contract.md) 确认精简提交字段、时间线和小时数据处置要求。按 [记忆维护规范](projects/jiangsu-ops/skills/fault-work-order-review/references/memory-maintenance.md) 将长期记忆和案例用作核验线索，结论以本次证据为准。
 3. 按可信 `sop_id` 读取适用手册。复研时先按下文「工作台确认与不通过复研」读取反馈文件。
    - `SOP-01` 适用于 [质控/校准/仪器测量链异常](projects/jiangsu-ops/skills/fault-work-order-review/references/sop-01-qc.md)。

@@ -77,7 +77,7 @@
       </div>
     </div>
 
-    <!-- 完整意见：研判结论全文、分项依据、轮次记录与未挂到节点上的解读 -->
+    <!-- 完整意见：只展示一段话研判意见（同故障工单审核工作台的审核意见） -->
     <Teleport to="body">
       <div
         v-if="opinionOpen"
@@ -96,86 +96,8 @@
           </header>
           <div class="sep-dialog-body">
             <section class="sep-opinion-section">
-              <h4>研判结论</h4>
-              <MarkdownRenderer v-if="opinion.summary" :content="opinion.summary" :streaming="false" />
-              <p v-else class="sep-empty">本轮研判没有留下结论文本。</p>
-            </section>
-            <section v-if="opinion.conclusion.length" class="sep-opinion-section">
-              <h4>事件结论</h4>
-              <dl class="sep-facts is-rows">
-                <div v-for="field in opinion.conclusion" :key="field.key" class="sep-fact">
-                  <dt>{{ field.label }}</dt>
-                  <dd>{{ field.value }}</dd>
-                </div>
-              </dl>
-            </section>
-            <section v-if="opinion.comment" class="sep-opinion-section">
-              <h4>人工复核建议</h4>
-              <MarkdownRenderer :content="opinion.comment" :streaming="false" />
-            </section>
-            <section v-if="opinion.levelBasis" class="sep-opinion-section">
-              <h4>等级依据</h4>
-              <MarkdownRenderer :content="opinion.levelBasis" :streaming="false" />
-            </section>
-            <section v-if="opinion.analyses.length" class="sep-opinion-section">
-              <h4>数据分析</h4>
-              <div v-for="item in opinion.analyses" :key="item.key">
-                <h5>{{ item.label }}</h5>
-                <MarkdownRenderer :content="item.value" :streaming="false" />
-              </div>
-            </section>
-            <section v-if="opinion.actions.length" class="sep-opinion-section">
-              <h4>处置建议</h4>
-              <ol class="sep-opinion-list">
-                <li v-for="(action, index) in opinion.actions" :key="index">{{ action }}</li>
-              </ol>
-            </section>
-            <section v-if="opinion.checks.length" class="sep-opinion-section">
-              <h4>核验记录</h4>
-              <div v-for="(check, index) in opinion.checks" :key="index">
-                <h5>{{ check.name }}<template v-if="check.status"> · {{ checkStatuses[check.status] || check.status }}</template></h5>
-                <MarkdownRenderer v-if="check.basis" :content="check.basis" :streaming="false" />
-                <p v-if="(check.missing_evidence || []).length" class="sep-missing">缺口：{{ check.missing_evidence.join('、') }}</p>
-              </div>
-            </section>
-            <section v-if="opinion.history" class="sep-opinion-section">
-              <h4>历史对照</h4>
-              <MarkdownRenderer :content="opinion.history" :streaming="false" />
-            </section>
-            <section v-if="opinion.continuity.length" class="sep-opinion-section">
-              <h4>连续性判断</h4>
-              <dl class="sep-facts is-rows">
-                <div v-for="field in opinion.continuity" :key="field.label" class="sep-fact">
-                  <dt>{{ field.label }}</dt>
-                  <dd>{{ field.value }}</dd>
-                </div>
-              </dl>
-            </section>
-            <!-- 没被上方专属区块覆盖的事实（存量自由区块、无 key 字段、证据标签、无数据影响时的分析） -->
-            <section v-if="opinion.extras.length" class="sep-opinion-section">
-              <h4>其他说明</h4>
-              <details class="sep-extras">
-                <summary>展开其余说明（{{ opinion.extras.length }} 个区块）</summary>
-                <div v-for="group in opinion.extras" :key="group.title">
-                  <h5 v-if="group.title">{{ group.title }}</h5>
-                  <dl class="sep-facts is-rows">
-                    <div v-for="(field, index) in group.fields" :key="index" class="sep-fact">
-                      <dt>{{ field.label }}</dt>
-                      <dd>{{ field.value }}</dd>
-                    </div>
-                  </dl>
-                </div>
-              </details>
-            </section>
-            <section v-if="judgmentHistory.length" class="sep-opinion-section">
-              <h4>研判轮次记录（共 {{ judgmentRounds }} 轮）</h4>
-              <ol class="sep-history">
-                <li v-for="item in judgmentHistory" :key="`${item.round}-${item.archived_at}`">
-                  <strong>第 {{ item.round }} 轮</strong>
-                  <time>{{ timeText(item.completed_at || item.archived_at) }}</time>
-                  <MarkdownRenderer :content="item.final_response" :streaming="false" />
-                </li>
-              </ol>
+              <MarkdownRenderer v-if="opinionText" :content="opinionText" :streaming="false" />
+              <p v-else class="sep-empty">本轮研判没有留下完整意见。</p>
             </section>
           </div>
         </section>
@@ -195,7 +117,7 @@ import JiangsuSmartEventTimeline from './JiangsuSmartEventTimeline.vue'
 import { fmtDayClock, toTime } from './jiangsuWorkOrderTimeline.js'
 import { createPaneWidthPreference } from './jiangsuWorkbenchPaneWidth.js'
 import {
-  buildSmartEventNodes, operationActionLabel, smartEventNarrative,
+  operationActionLabel,
 } from './jiangsuSmartEventTimeline.js'
 
 const props = defineProps({
@@ -237,16 +159,11 @@ const flowRecords = computed(() => operationRecords.value.filter(record => recor
 const humanDecision = computed(() => review.value?.human_decision || null)
 const judgment = computed(() => event.value.ai_judgment || null)
 const judgmentText = computed(() => judgment.value?.final_response || '')
-const judgmentHistory = computed(() => (Array.isArray(event.value.judgment_history) ? event.value.judgment_history : []))
-const judgmentRounds = computed(() => judgmentHistory.value.length + (judgment.value?.final_response ? 1 : 0))
-const checkStatuses = { pass: '通过', fail: '未通过', uncertain: '不确定', not_applicable: '不适用' }
 const opinion = computed(() => jiangsuOpinionGroups(review.value, {
   structured: event.value.ai_structured_judgment,
   finalResponse: judgmentText.value,
-  remaining: sections => smartEventNarrative(sections, buildSmartEventNodes({
-    event: event.value, review: review.value, evidencePackage: event.value.evidence_package
-  })).rest
 }))
+const opinionText = computed(() => opinion.value.comment || opinion.value.summary || '')
 const statusLabel = computed(() => props.item?.row?.status || event.value.event_status || '待复核')
 const statusClass = computed(() => ({
   review: 'is-pending', working: 'is-working', blocked: 'is-blocked', done: 'is-done',

@@ -425,19 +425,19 @@ def test_pre_event_door_and_video_records_are_highlighted():
     door_page = "\n".join(e["text"] for e in entries if "door" in e["name"])
     video_page = "\n".join(e["text"] for e in entries if "video" in e["name"])
     for page in (door_page, video_page):
-        assert "前后3小时内的记录" in page
+        assert "前后6小时内的记录" in page
         assert "运维进站优先核验" in page
     assert "李四" in door_page and "09:40:00" in door_page
-    # 多条线索时区分首条与末条；窗口取线索前后各 3 小时，凌晨的记录才落在窗口外。
+    # 多条线索时区分首条与末条；窗口取线索前后各 6 小时，凌晨的记录才落在窗口外。
     assert "首条线索前20分钟" in door_page and "末条线索后1小时" in door_page
     assert "首条线索前2小时" in door_page
     assert "人脸抓拍告警" in video_page and "09:30:00" in video_page
     assert "首条线索前2小时30分" in video_page
-    # 窗口外的记录仍保留在完整明细表里（不因窗口过滤而丢失），也不进「前后 3 小时」段
+    # 窗口外的记录仍保留在完整明细表里（不因窗口过滤而丢失），也不进「前后 6 小时」段
     assert "王五" in door_page and "08:00:00" in door_page
     # 首页只留离线索最近的那条；多条线索时按首条线索前、触发前、触发后分开计数。
     index_text = "\n".join(e["text"] for e in entries if e["name"].startswith("digest-00-index"))
-    assert ("线索前后3小时内：门禁3条（首条线索前2、触发后1；触发前最近 09:40:00 李四 合法卡比对通过，"
+    assert ("线索前后6小时内：门禁3条（首条线索前2、触发后1；触发前最近 09:40:00 李四 合法卡比对通过，"
             "首条线索前20分钟；触发后最近 12:00:00 赵六 合法卡比对通过，末条线索后1小时）；"
             "抓拍2条（首条线索前2；触发前最近 09:30:00 抓拍，首条线索前30分钟）；"
             "在场记录跨越线索时刻") in index_text
@@ -472,7 +472,7 @@ def test_presence_summary_and_compliance_plan_columns():
     assert "触发线索时刻 12:00:00" in index_text
     assert "门禁 09:54:02 刘烨 刷卡（触发前2小时5分）" in index_text
     assert "门禁 10:49:16 无姓名 按钮开门（触发前1小时10分）" in index_text
-    assert ("线索前后3小时内：门禁2条（触发前2；触发前最近 10:49:16 无姓名 按钮开门，触发前1小时10分）；"
+    assert ("线索前后6小时内：门禁2条（触发前2；触发前最近 10:49:16 无姓名 按钮开门，触发前1小时10分）；"
             "抓拍2条（触发前1、后1；触发前最近 09:50:44 抓拍，触发前2小时9分；"
             "触发后最近 12:04:20 抓拍，触发后4分钟）；在场记录跨越线索时刻") in index_text
     assert "09:55:06 周巡检单（计划｜处理中｜运维复核） 触发前2小时4分创建，计划任务单" in index_text
@@ -523,7 +523,7 @@ def test_untriggered_mark_hours_remain_separate_from_trigger():
     index_text = "\n".join(e["text"] for e in entries if e["name"].startswith("digest-00-index"))
     # 异常标记时段与触发线索分开写：在场记录离触发 9 小时以上，当日有计划单也不算临近。
     assert "触发线索时刻 22:00:00；异常标记：11:00 SO2/NO2 H；12:00 CO H" in index_text
-    assert "线索前后3小时内无进站/抓拍记录（当日最近 12:38:41 抓拍，触发前9小时21分）" in index_text
+    assert "线索前后6小时内无进站/抓拍记录（当日最近 12:38:41 抓拍，触发前9小时21分）" in index_text
     assert "在场记录跨越线索时刻" not in index_text
     assert "周巡检单（计划｜处理中｜运维填写） 触发前11小时46分创建，计划任务单" in index_text
     assert len(index_text) < 2000
@@ -567,7 +567,7 @@ def test_unrelated_work_order_created_after_trigger_is_aligned_on_index_page():
     index_text = "\n".join(e["text"] for e in entries if e["name"].startswith("digest-00-index"))
     assert "门禁2条、抓拍1条，22:40:58—23:27:18" in index_text
     # 首页写离触发最近的那条；更晚的进站记录仍逐条列在上方。
-    assert ("线索前后3小时内：门禁2条（触发后2；触发后最近 22:47:12 无姓名 刷卡，触发后47分钟）；"
+    assert ("线索前后6小时内：门禁2条（触发后2；触发后最近 22:47:12 无姓名 刷卡，触发后47分钟）；"
             "抓拍1条（触发后1；触发后最近 22:40:58 抓拍（有图），触发后40分钟）") in index_text
     assert "门禁 23:27:18 无姓名 刷卡（触发后1小时27分）" in index_text
     assert "在场记录跨越线索时刻" not in index_text
@@ -761,6 +761,23 @@ def test_unicode_line_separators_do_not_break_record_lines():
 
 def _text_of(package, fragment):
     return "\n".join(entry["text"] for entry in build_evidence_digest(package) if fragment in entry["name"])
+
+
+def test_station_alarm_digest_lists_filtered_diagnostics_including_non_environment_rows():
+    package = sample_package()
+    package["sources"]["station_alarm"] = {
+        "status": "success", "record_count": 2, "metadata": {"time_range": ["2026-12-20 02:00:00", "2026-12-21 02:00:00"]},
+        "data": [{"station": {"station_code": "3011A"}, "result": {"alarmLogs": [
+            {"alarmId": "a1", "alarmType": 5, "subCatalog": 1251, "alarmTime": "2026-12-20 19:00:00",
+             "lastDetectTime": "2026-12-20 19:05:00", "resumeTime": "2026-12-21 03:00:00",
+             "description": "重发表堆积", "alarmStatus": "未处理"},
+            {"alarmId": "a2", "alarmType": 5, "subCatalog": 1216, "alarmTime": "2026-12-21 01:00:00",
+             "description": "站房温度"},
+        ]}}],
+    }
+    text = _text_of(package, "station_alarm")
+    assert "重发表堆积" in text and "分类码" in text and "末次检测" in text
+    assert "站房温度" in text
 
 
 def test_constant_and_duplicate_columns_are_folded_not_dropped():

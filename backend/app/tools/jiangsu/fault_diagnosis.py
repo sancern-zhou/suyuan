@@ -6,7 +6,7 @@ import asyncio
 import hashlib
 import json
 import re
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any
 from uuid import uuid4
@@ -294,7 +294,7 @@ class JiangsuStationAlarmLogsTool(LLMTool):
             name="jiangsu_fetch_station_alarm_logs",
             description="读取江苏站房设备告警日志、告警统计与设备告警状态；只支持直接指定站点（名称/平台编码/唯一编码，最多 10 个，并发查询）。",
             category=ToolCategory.QUERY,
-            function_schema={"name": "jiangsu_fetch_station_alarm_logs", "description": "按站点名称、平台站点编码或唯一编码读取站房设备告警，最多 10 个站点并发查询；不支持城市/区县批量。",
+            function_schema={"name": "jiangsu_fetch_station_alarm_logs", "description": "按站点名称、平台站点编码或唯一编码读取站房设备告警；默认查询当前时刻向前 24 小时，可用 start_time/end_time 显式指定 2026 年内不超过 24 小时的闭区间；最多 10 个站点并发查询，不支持城市/区县批量。",
                              "parameters": {"type": "object", "properties": {
                                  "station_names": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 10,
                                                     "description": "站点名称列表，最多 10 个。"},
@@ -302,16 +302,33 @@ class JiangsuStationAlarmLogsTool(LLMTool):
                                                     "description": "平台站点编码列表，例如 [\"5006A\"]，最多 10 个。"},
                                  "unique_codes": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 10,
                                                    "description": "平台唯一编码列表；已知时可直接使用，最多 10 个。"},
+                                 "start_time": {"type": "string", "description": "告警发生时间起，ISO 8601；缺省为当前时刻前 24 小时。"},
+                                 "end_time": {"type": "string", "description": "告警发生时间止，ISO 8601；缺省为当前时刻。"},
                              }, "required": []}},
         )
 
     async def execute(self, context=None, station_names: list[str] | None = None,
                       station_codes: list[str] | None = None, unique_codes: list[str] | None = None,
+                      start_time: str | None = None, end_time: str | None = None,
                       **_: Any) -> dict[str, Any]:
         try:
+            beijing = timezone(timedelta(hours=8))
+            now = datetime.now(beijing).replace(tzinfo=None)
+            start = _as_dt(start_time) if start_time else now - timedelta(hours=24)
+            end = _as_dt(end_time) if end_time else now
+            if start is None or end is None:
+                raise ValueError("start_time/end_time 必须为有效 ISO 时间")
+            start = start.astimezone(beijing).replace(tzinfo=None) if start.tzinfo else start
+            end = end.astimezone(beijing).replace(tzinfo=None) if end.tzinfo else end
+            if start > end:
+                raise ValueError("start_time 不能晚于 end_time")
+            if end - start > timedelta(hours=24):
+                raise ValueError("站房告警单次查询范围不能超过 24 小时")
+            if start.year != end.year or start.year != 2026:
+                raise ValueError("本地站房告警分片仅支持 2026 年；跨年或其他年份范围未查询")
             stations = await self._resolve_stations(station_names, station_codes, unique_codes)
             data = list(await asyncio.gather(
-                *(self._fetch_station(station) for station in stations)
+                *(self._fetch_station(station, start_time=start, end_time=end) for station in stations)
             ))
             count = sum(len(item["result"].get("alarmLogs") or []) for item in data)
             status, success, failed_stations, failure_note = _station_batch_outcome(stations, data, count)
@@ -321,19 +338,28 @@ class JiangsuStationAlarmLogsTool(LLMTool):
             return {"status": status, "success": success, "data": data if success else None,
                     **({"error": failure_note} if status == "failed" else {}),
                     "metadata": {"source": "jiangsu_ods_local", "endpoint": "jiangsu_ods.alarmlog_2026_*",
+                                 "time_range": [start.isoformat(sep=" "), end.isoformat(sep=" ")],
                                  "station_count": len(stations), "record_count": count,
                                  "failed_station_count": len(failed_stations), "failed_stations": failed_stations,
                                  "queried_at": datetime.now().astimezone().isoformat()}, "summary": summary + "。"}
         except (ValueError, httpx.HTTPError) as exc:
             return {"status": "failed", "success": False, "data": None, "summary": f"站房告警查询失败：{exc}"}
 
-    async def _fetch_station(self, station: dict[str, str]) -> dict[str, Any]:
-        """读本地告警分片表(最近 24 小时), 输出字段与原平台接口一致。
+    async def _fetch_station(
+        self, station: dict[str, str], *, start_time: datetime | None = None, end_time: datetime | None = None
+    ) -> dict[str, Any]:
+        """读本地告警分片表的明确闭区间，输出字段与原平台接口兼容。
 
         alarmState(设备状态位)不在告警分片表中, 置空由 metadata 说明;
         alarmStatistics 从本地行按告警级别派生。
         """
         try:
+            end = end_time or datetime.now(timezone(timedelta(hours=8))).replace(tzinfo=None)
+            start = start_time or end - timedelta(hours=24)
+            if end - start > timedelta(hours=24):
+                raise ValueError("站房告警单次查询范围不能超过 24 小时")
+            if start.year != end.year or start.year != 2026:
+                raise ValueError("本地站房告警分片仅支持 2026 年；跨年或其他年份范围未查询")
             table = f"alarmlog_2026_{station['station_code'].lower()}"
             station_name = station.get("station_name") or ""
             if not station_name:
@@ -344,17 +370,22 @@ class JiangsuStationAlarmLogsTool(LLMTool):
                 station_name = str(name_rows[0]["station_name"]) if name_rows else ""
             rows = await _ods_rows(
                 f"""SELECT id, uid, type, subcatalog, criticallevel, descriptionde,
-                           warningstatus, processstatus, lauchtime
+                           warningstatus, processstatus, lauchtime, lastdetecttime, resumetime
                     FROM jiangsu_ods.{table}
-                    WHERE lauchtime >= now() - interval '24 hours'
-                    ORDER BY lauchtime DESC""")
+                    WHERE lauchtime >= $1 AND lauchtime <= $2
+                    ORDER BY lauchtime DESC""", start, end)
             logs = [{
                 "stationCode": station["station_code"],
                 "stationName": station_name,
+                "alarmId": row.get("uid") or row.get("id"),
                 "description": str(row.get("descriptionde") or ""),
                 "alarmType": row.get("type"),
+                "subCatalog": row.get("subcatalog"),
                 "alarmStatus": str(row.get("warningstatus") or ""),
+                "processStatus": row.get("processstatus"),
                 "alarmTime": _qc_time_text(row.get("lauchtime")),
+                "lastDetectTime": _qc_time_text(row.get("lastdetecttime")),
+                "resumeTime": _qc_time_text(row.get("resumetime")),
                 "alarmGrade": _alarm_grade_text(row.get("criticallevel")),
             } for row in rows]
             grades: dict[str, int] = {}

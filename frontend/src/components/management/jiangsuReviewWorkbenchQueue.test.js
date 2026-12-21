@@ -434,6 +434,17 @@ test('主工作面用定位命令嵌入现有详情视图，不带列表操作',
   assert.doesNotMatch(workOrder, /feedback-saved/)
 })
 
+test('智能事件完整意见只展示一段话研判意见，不再堆叠过程分析区块', () => {
+  const panel = read('JiangsuSmartEventReviewPanel.vue')
+  const template = panel.slice(0, panel.indexOf('<script setup>'))
+  assert.match(panel, /const opinionText = computed\(\(\) => opinion\.value\.comment \|\| opinion\.value\.summary \|\| ''\)/)
+  assert.match(template, /<MarkdownRenderer v-if="opinionText" :content="opinionText" :streaming="false" \/>/)
+  for (const section of ['研判结论', '事件结论', '人工复核建议', '等级依据', '数据分析', '处置建议',
+    '核验记录', '历史对照', '连续性判断', '其他说明', '研判轮次记录']) {
+    assert.doesNotMatch(template, new RegExp(section))
+  }
+})
+
 test('智能事件工作台面板撑满工作区高度，左右两栏不随内容缩短', () => {
   // .wb-work 是块级容器，面板需要 height: 100% 才能让两栏与内部滚动区铺满
   const panel = read('JiangsuSmartEventReviewPanel.vue')

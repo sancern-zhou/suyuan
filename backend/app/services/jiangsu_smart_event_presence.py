@@ -4,17 +4,18 @@
 归类和定类提示，不下「是否合规运维」的结论：结论由模型按研判规则判断，提交工具只在
 结论与这份事实矛盾时要求模型显式复核。
 
-判定表（2026-12-18 用户口径，线索时刻前后 3 小时为临近时段；以触发告警为准，成因必须先于异常）：
-- 异常发生前 3 小时内有门禁记录：先按「合规运维核查」，不要求计划单；
-- 临近时段有进站或抓拍，且当日有计划运维工单：按「合规运维核查」；
-- 触发后运维到场并新建了工单：已在处置，按「合规运维核查」；
-- 触发前只有安防抓拍、没有门禁记录，当日也没有计划工单：先按「疑似人员进入采样区干扰操作」核验；
-- 触发之后才出现的进站或抓拍是到场处置的线索，不作异常成因，也不据此判合规；
-- 临近时段内没有进站或抓拍：当日有计划单也不据此判合规（以触发告警为准）。
+判定表（2026-12-20 用户口径：线索前后 6 小时为临近时段；计划工单/故障单非必须，工单常为事后补录）：
+- 临近时段内有门禁记录或安防抓拍在场记录：先按「合规运维核查」核验，不要求计划单、故障单或作业记录；
+- 触发后运维到场（门禁/抓拍）属于到场处置，同样按「合规运维核查」、不另派单，不要求工单已建；
+- 只有安防抓拍、没有门禁：先读抓拍画面确认身份与作业；能确认为运维到场或无法排除运维的先按合规运维核查，
+  有明确进入采样区干扰操作的画面/行为证据时才按「疑似人员进入采样区干扰操作」，不得因无工单判人为干扰；
+- 触发之后才出现的进站或抓拍不作异常起点或成因；
+- 离首条/末条线索超过 6 小时的进站/抓拍不解释本次触发，当日有计划单也不据此判合规；
+- 临近时段内没有进站或抓拍：当日有计划单也不单独据此判合规（以触发告警为准）。
 
-证据包只带事件窗口的首末线索时刻。多条线索的事件里，「异常发生前」取首条线索前 3 小时与触发
-（末条）线索前 3 小时两段；夹在首末线索之间、离两头都超过 3 小时的进站/抓拍既不是成因也不是到场
-处置，不下提示。
+证据包只带事件窗口的首末线索时刻。多条线索的事件里，临近时段取首条线索前 6 小时与触发
+（末条）线索前后 6 小时两段；夹在首末线索之间、离两头都超过 6 小时的进站/抓拍既不是成因
+也不是到场处置，不下提示。
 """
 from __future__ import annotations
 
@@ -25,15 +26,15 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterator
 
-# 线索时刻前后这么多分钟内出现的进站/抓拍属于临近时段（放宽到异常发生前 3 小时内）。
-NEAR_MINUTES = 180
+# 线索时刻前后这么多分钟内出现的进站/抓拍属于临近时段（2026-12-20 由 3 小时放宽到 6 小时）。
+NEAR_MINUTES = 360
 PLAN_TYPES = frozenset({"计划", "Plan"})
+POSITIVE_RESULTS = frozenset({"完全解释", "部分解释"})
 NEGATIVE_RESULTS = frozenset({"不能解释", "无合规记录"})
 COMPLIANT_TYPE = "合规运维核查"
 INTERFERENCE_TYPE = "疑似人员进入采样区干扰操作"
 NOTE_CHECK_NAME = "在场与运维工单"
 COMPLIANCE_HINT = "compliance"
-INTERFERENCE_HINT = "interference"
 # 落盘证据包把来源明细外置到 sources/<来源名>.json，index.json 里只留元数据。
 _EXTERNAL_SOURCES = ("door", "video", "compliance")
 
@@ -130,6 +131,7 @@ class OnsiteAlignment:
     presence: tuple[Presence, ...]  # 当日全部，时间升序
     orders: tuple[Order, ...]
     near: tuple[Presence, ...]  # 首条线索前与触发线索前后 NEAR_MINUTES 内
+    source_rows: dict  # 本轮原始记录，用于验证反证引用
 
     @property
     def doors_near(self) -> tuple[Presence, ...]:
@@ -163,16 +165,11 @@ class OnsiteAlignment:
 
     @property
     def hint(self) -> str | None:
-        """按判定表，这份对齐事实把定类引向哪一类；触发前后 3 小时没有进站或抓拍时不下提示。"""
-        if any(item.kind == "door" for item in self.before_trigger):
-            return COMPLIANCE_HINT
-        if not self.near:
-            return None
-        if self.plan_orders or self.orders_after_trigger:
-            return COMPLIANCE_HINT
-        if any(item.kind == "capture" for item in self.before_trigger):
-            return INTERFERENCE_HINT
-        return None
+        """临近时段内有在场记录（门禁或抓拍）→ 先按合规运维核查核验；无在场记录不下提示。
+
+        2026-12-20 起不再以计划单/故障单为条件：工单常为事后补录，无工单不能否定在场事实。
+        """
+        return COMPLIANCE_HINT if self.near else None
 
     def relation(self, at: datetime) -> str:
         """相对线索窗口的位置：单条线索说触发前/后，多条线索区分首条与末条。"""
@@ -182,7 +179,7 @@ class OnsiteAlignment:
             return f"{'触发' if self.start == self.end else '末条线索'}后{_span(at - self.end)}"
         if self.start == self.end:
             return "线索时段内"
-        # 落在首末线索之间：写明离触发多远，离触发 3 小时以上的进站不解释本次触发。
+        # 落在首末线索之间：写明离触发多远，离触发 6 小时以上的进站不解释本次触发。
         return f"线索时段内，触发前{_span(self.end - at)}"
 
 
@@ -244,12 +241,12 @@ def align(sources, package) -> OnsiteAlignment | None:
         end = start
     presence = collect_presence(sources)
     margin = timedelta(minutes=NEAR_MINUTES)
-    # 临近时段 = 首条线索前 3 小时 + 末条（触发）线索前后 3 小时。窗口不足 3 小时时两段相连；
-    # 更长的窗口只看两头：夹在首末线索之间、离两头都超过 3 小时的进站既不是成因也不是到场处置
+    # 临近时段 = 首条线索前 6 小时 + 末条（触发）线索前后 6 小时。窗口不足 6 小时时两段相连；
+    # 更长的窗口只看两头：夹在首末线索之间、离两头都超过 6 小时的进站既不是成因也不是到场处置
     # （证据包只带首末线索时刻，拿不到中间每条线索的时间）。
     near = tuple(item for item in presence
                  if start - margin <= item.at <= start or end - margin <= item.at <= end + margin)
-    return OnsiteAlignment(start, end, tuple(presence), tuple(collect_orders(sources)), near)
+    return OnsiteAlignment(start, end, tuple(presence), tuple(collect_orders(sources)), near, sources)
 
 
 def _order_line(order: Order, alignment: OnsiteAlignment) -> str:
@@ -320,10 +317,10 @@ def _near_line(alignment: OnsiteAlignment) -> str:
 
 
 def alignment_lines(alignment: OnsiteAlignment | None, mark_text: str = "") -> Iterator[str]:
-    """导读首页的「在场与工单对齐」段：只写代码对齐出的事实，不下结论。"""
+    """导读首页的「在场与工单对齐」段：只写代码对齐出的事实和规则提示，不下最终结论。"""
     if alignment is None or not (alignment.presence or alignment.orders):
         return
-    yield "## 在场与工单对齐（代码按时间对齐的事实；是否属合规运维按研判规则判断）"
+    yield "## 在场与工单对齐（代码按线索时刻对齐的事实；规则提示见下）"
     yield f"触发线索时刻 {alignment.end:%H:%M:%S}" + (f"；异常标记：{mark_text}" if mark_text else "")
     doors = [item for item in alignment.presence if item.kind == "door"]
     captures = [item for item in alignment.presence if item.kind == "capture"]
@@ -337,6 +334,11 @@ def alignment_lines(alignment: OnsiteAlignment | None, mark_text: str = "") -> I
         for item in doors[-3:]:
             yield f"门禁 {item.at:%H:%M:%S} {item.who} {item.label}（{alignment.relation(item.at)}）"
         yield _near_line(alignment)
+        if alignment.hint == COMPLIANCE_HINT:
+            if alignment.doors_near:
+                yield "规则提示：临近时段内有门禁记录，先按「合规运维核查」核验；计划工单、故障单非必须（工单常事后补录）。"
+            else:
+                yield "规则提示：临近时段内有抓拍，先读抓拍画面按「合规运维核查」核验（计划工单非必须）；有明确采样区干扰证据的除外。"
     else:
         yield "人员在场：当日无门禁与抓拍记录"
     if alignment.orders:
@@ -355,37 +357,72 @@ def review_summary(alignment: OnsiteAlignment) -> str:
     return "；".join(lines)
 
 
-def review_problem(alignment: OnsiteAlignment | None, *, event_type: str, compliance: str,
-                   note: str | None) -> str | None:
-    """结论与对齐事实矛盾时返回要求复核的说明；其余情况返回 None。
+def _source_rows(sources, name: str) -> list[dict]:
+    return _rows(sources.get(name)) if isinstance(sources, dict) else []
 
-    这里不替模型下结论：按判定表该先核验哪一类而结论绕开了它时，要么改判，要么显式写下理由。
-    """
-    if alignment is None or (note or "").strip():
+
+def _evidence_matches(alignment: OnsiteAlignment, evidence) -> bool:
+    """引用必须精确指向当前包中的在场/工单记录，且时段落在该记录时间内。"""
+    source = str(evidence.source)
+    record_id = str(evidence.record_id).strip()
+    if source not in {"door", "video", "compliance"} or not record_id:
+        return False
+    source_rows = _source_rows(alignment.source_rows, source)
+    id_keys = {"door": ("eventId", "record_id"), "video": ("alarm_id", "eventId"),
+               "compliance": ("workingOrderCode", "eventId")}[source]
+    matches = [row for row in source_rows
+               if any(str(row.get(key) or "").strip() == record_id for key in id_keys)]
+    if len(matches) != 1:
+        return False
+    row = matches[0]
+    stamp = parse_time(row.get({"door": "eventTime", "video": "captured_at", "compliance": "createTime"}[source]))
+    start, end = parse_time(evidence.start), parse_time(evidence.end)
+    if stamp is None or start is None or end is None or end < start:
+        return False
+    if start != stamp or end != stamp:
+        return False
+    if source in {"door", "video"} and not any(item.at == stamp for item in alignment.near):
+        return False
+    return True
+
+
+def validate_rebuttal(alignment: OnsiteAlignment, rebuttal) -> bool:
+    if not str(getattr(rebuttal, "direction", "") or "").strip():
+        return False
+    if not _evidence_matches(alignment, rebuttal):
+        return False
+    start, end = parse_time(rebuttal.start), parse_time(rebuttal.end)
+    return bool(start and end and start <= end)
+
+
+def review_problem(alignment: OnsiteAlignment | None, *, event_type: str, compliance: str,
+                   rebuttals: list | None = None, note: str | None = None) -> str | None:
+    """现场反证必须结构化并由调用方验证引用；空说明文本不作为反证。"""
+    if alignment is None or alignment.hint != COMPLIANCE_HINT:
         return None
-    hint = alignment.hint
-    if hint == COMPLIANCE_HINT:
-        if event_type == COMPLIANT_TYPE or compliance not in NEGATIVE_RESULTS:
-            return None
+    if event_type == COMPLIANT_TYPE and compliance in POSITIVE_RESULTS:
+        return None
+    if event_type == COMPLIANT_TYPE and compliance in NEGATIVE_RESULTS and rebuttals:
         return (
             f"证据包「在场与工单对齐」显示：{review_summary(alignment)}。"
-            "按研判规则，异常发生前 3 小时内有门禁记录，或临近时段有进站/抓拍且当日有计划运维工单，"
-            "或触发后运维到场并新建了工单时，先按「合规运维核查」核验：计划巡检/维护工单是作业前的合规依据，"
-            "触发后到场并新建工单说明已在处置；工单处理中、待分配或未填执行内容都不是否定理由。"
-            "请据此改判事件类型或合规解释；在场与工单确实不能解释本次触发时，"
-            f"填写 onsite_om_note 写明理由后重新提交，该说明会记入核验记录「{NOTE_CHECK_NAME}」。"
+            "已选择「合规运维核查」，但合规解释与类型冲突；"
+            "请按证据能解释的程度填写「完全解释」或「部分解释」，避免把人员身份反证误作告警成因反证。"
         )
-    if hint == INTERFERENCE_HINT:
-        if event_type == INTERFERENCE_TYPE:
-            return None
+    if rebuttals:
+        return None
+    if event_type == COMPLIANT_TYPE and compliance in NEGATIVE_RESULTS:
         return (
             f"证据包「在场与工单对齐」显示：{review_summary(alignment)}。"
-            "异常发生前只有安防抓拍、没有门禁记录，当日也没有计划运维工单："
-            "按研判规则先按「疑似人员进入采样区干扰操作」核验，读取线索时刻前后最近的抓拍画面，"
-            "确认是否运维人员及有无作业。核实后确属其他情形时，"
-            f"填写 onsite_om_note 写明依据后重新提交，该说明会记入核验记录「{NOTE_CHECK_NAME}」。"
+            "临近时段内已有在场记录，按研判规则应先按「合规运维核查」定类；合规解释按在场记录能解释触发告警的程度填"
+            "「完全解释」或「部分解释」（仅有门禁/抓拍、没有作业内容记录时至少填「部分解释」），"
+            "不得因没有计划单、故障单或作业内容填「不能解释」或「无合规记录」。如有独立反证，请按 rebuttals 结构提交。"
         )
-    return None
+    return (
+        f"证据包「在场与工单对齐」显示：{review_summary(alignment)}。"
+        "按研判规则，线索前后 6 小时内有门禁记录或安防抓拍在场记录时，先按「合规运维核查」定类；"
+        "如原因或证据仍待定，可选择「数据异常待研判」、填写 evidence_insufficient_reason 并提交人工补证，等级按原规则推导。"
+        "如确有当轮反证，请在 rebuttals 中提供结构化证据引用；onsite_om_note 保留为说明并记入核验记录。"
+    )
 
 
 def load_alignment(package_path: str | Path) -> OnsiteAlignment | None:

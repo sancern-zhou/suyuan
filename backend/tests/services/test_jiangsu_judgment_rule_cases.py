@@ -151,47 +151,56 @@ def test_case_4_mixed_clues_keep_counter_evidence():
 
 
 def test_compliance_plan_order_rule_is_documented():
-    """计划工单是事前合规依据，完成工单内容多为事后填报；进站在场覆盖异常时按合规运维核查。"""
+    """计划工单是事前合规依据，完成工单内容多为事后填报；计划工单非必须，工单常为事后补录。"""
     rules = (SKILLS / "smart-event-judgment" / "references" / "judgment-rules.md").read_text(encoding="utf-8")
     dictionary = (SKILLS / "smart-event-judgment" / "references" / "event-type-dictionary.md").read_text(encoding="utf-8")
     assert "orderCreateType=Plan" in rules
     assert "事后填报" in rules
-    assert "事件开始前后" in rules and "覆盖或紧邻事件开始时刻" in rules
+    assert "异常范围" in rules and "下一项核验" in rules
     assert "事件窗口取的是线索时刻" in rules and "异常标记" in rules
-    assert "合规运维核查" in dictionary and "计划巡检" in dictionary
-    assert "疑似人员进入采样区干扰操作" in dictionary and "人为操作影响" in dictionary
+    assert "合规运维核查" in dictionary and "计划工单" in dictionary
+    assert "不是必要条件" in dictionary
+    assert "疑似人员进入采样区干扰操作" in dictionary and "明确证据支持" in dictionary
 
 
-def test_onsite_rule_lives_in_skill_body_within_compaction_anchor():
-    """在场与工单的判定步骤必须写在技能正文。
-
-    定时任务只注入 SKILL.md，references 靠模型自读（2026-12-11 起两周内多数研判并不读）；
-    正文还要放得进压缩锚点（压缩器保留首条用户消息前 4000 字符，技能正文排在最前），
-    否则上下文压缩后规则随之丢失。摘要页的续读提示同理：证据契约里写过，但只有正文必达。
-    """
+def test_smart_event_skill_identity_attribution_and_onsite_anchor():
+    """入口职责清晰，正式技能在压缩锚点内保留关键硬边界。"""
     skill = (SKILLS / "smart-event-judgment" / "SKILL.md").read_text(encoding="utf-8")
-    assert "## 在场与工单（定类前必查）" in skill
-    assert "在场与工单对齐" in skill and "合规运维核查" in skill and "在提交时写明理由" in skill
-    # 判定表的五条都要在正文：门禁单独成立、仅抓拍看计划单、触发后到场建单、触发后才出现的不作成因、
-    # 离触发 3 小时以上不算
-    assert "异常发生前 3 小时内有门禁记录：先按「合规运维核查」，不要求有计划单" in skill
-    assert "异常前只有安防抓拍、没有门禁记录" in skill and "先按「疑似人员进入采样区干扰操作」核验" in skill
-    assert "触发后运维到场并新建针对该报警的故障单" in skill
-    assert "触发之后才出现的进站或抓拍是到场处置的线索，不作异常成因" in skill
-    assert "离触发 3 小时以上的进站不解释本次触发" in skill
-    # 字段名只由提交工具的 schema 承载：技能热更新而 Python 要重启，正文写字段名会在重启前被旧工具拒收。
+    assert "## 先确认执行身份" in skill
+    assert "受信后台研判任务" in skill and "工作台只读协作" in skill and "普通问答" in skill
+    assert "不得提交正式研判、反馈、派单或归档" in skill
+    assert "不得仅凭工具列表缺项推断部署版本" in skill
+    assert "六小时规则按代码给出的窗口使用" in skill
+    assert "首条线索前六小时至首条，以及末条线索前后六小时" in skill
+    assert "工单可后补" in skill
+    assert "计划工单或故障单不是必要条件" in skill
+    assert "触发后到场是处置线索，不解释异常初因" in skill
+    assert "原因未明" in skill and "下一项核验" in skill
+    assert "按异常覆盖范围定位原因" in skill
+    assert "短而可执行" in skill and "不超过 120 字" in skill
     assert "onsite_om_note" not in skill
-    assert "只读摘要页" in skill and "对摘要页不适用" in skill
+    assert "摘要确实缺少关键事实时才按需读原始来源" in skill
     assert len(skill) + len("<selected_skill>\n") <= 4000
-    # 参考文档与模式提示词和正文同口径：同一条规则曾经几处各写一版，收紧时必须一起改。
+
     references = SKILLS / "smart-event-judgment" / "references"
-    siblings = [(references / name).read_text(encoding="utf-8") for name in (
-        "judgment-rules.md", "event-type-dictionary.md", "workbench-judgment-rules.md")]
-    siblings.append((REPO_ROOT / "projects" / "jiangsu-ops" / "prompts"
-                     / "smart_event_external.md").read_text(encoding="utf-8"))
-    for text in siblings:
-        assert "异常发生前 3 小时内有门禁记录" in text
-        assert "不作异常成因" in text
+    rules = (references / "judgment-rules.md").read_text(encoding="utf-8")
+    dictionary = (references / "event-type-dictionary.md").read_text(encoding="utf-8")
+    evidence = (references / "evidence-contract.md").read_text(encoding="utf-8")
+    workbench_rules = (references / "workbench-judgment-rules.md").read_text(encoding="utf-8")
+    output = (references / "output-contract.md").read_text(encoding="utf-8")
+    legacy_output = (references / "legacy-output-contract.md").read_text(encoding="utf-8")
+    legacy_evidence = (references / "legacy-evidence-contract.md").read_text(encoding="utf-8")
+
+    assert "单通道证据不解释整站断数" in dictionary
+    assert "说明已确认影响与区分候选原因的下一项核验" in dictionary
+    assert "按异常范围归因与待核出口" in rules
+    assert "下一项核验" in rules
+    assert "不重复计算时间" in workbench_rules
+    assert "按任务明确的部署版本选择提交契约" in output
+    assert "工具列表缺项不足以判断部署版本" in legacy_output
+    assert "证据格式不代表提交部署版本" in legacy_evidence
+    assert "新旧部署均可按本文件读取仍在使用的旧包" in legacy_evidence
+    assert "六小时窗口只用于判断相关在场线索" in evidence
 
 
 def test_workbench_rules_route_through_skills_not_prompt_manuals():

@@ -1,8 +1,8 @@
 # 研判结果提交协议（旧版通用工具）
 
-> 仅当本轮工具列表里没有 `jiangsu_submit_smart_event_judgment`（旧版进程）时使用本文件；有该工具时按 [提交协议](projects/jiangsu-ops/skills/smart-event-judgment/references/output-contract.md) 执行。
+> 仅当任务明确标记为使用旧部署版本时使用本文件。工具列表缺项不足以判断部署版本；新部署中不得回退到通用提交工具。部署版本不明时停止正式提交并报告待核。
 
-分析完成后调用通用工具 `submit_task_review`。工具校验保存成功后才生成待人工确认或处置事项；最终回复仅用两至三句报告结论与提交结果，不输出用于系统解析的 JSON 代码块。
+仅在已确认的旧部署中按旧版任务契约调用通用工具 `submit_task_review`；成功回执之前不声称已提交，也不声称已生成待办。最终回复仅用两至三句报告结论与提交结果，不输出用于系统解析的 JSON 代码块。
 
 输出口径与故障工单审核一致：用户首屏只读 `summary`，归档弹窗只读 `comment`，两者必须简洁；详细分析全部沉淀在 `checks`、`sections` 与 `actions`。但智能事件只研判事件类型、原因与数据影响，不输出剔除时间段建议。
 
@@ -13,7 +13,7 @@
 - `title`：站点名称 + 研判事件类型 + 数据影响。
 - `summary`：一句话纯文本结论，按"研判结论 + 数据影响 + 核心原因"组织，面向列表和详情首屏快速阅读；不复述证据过程，不罗列核验项。
 - `decision`：需处置时 `needs_action`，证据不足需人工补证时 `needs_evidence`，需人工确认正常结论时 `approve`。
-- `comment`：人工复核建议，面向人工快速研判，固定两段：第一段写明研判结果与处置意见（如"建议确认为疑似仪器故障，按 P1 处置并现场核查仪器""建议确认为外界环境影响，无数据影响，归档即可"）；第二段用一句话说明核心原因。现象复述、四段分析、核验过程、证据缺口与历史案例对照一律写入 `checks`、`sections` 与 `actions`，不得塞进 `summary` 或 `comment`。
+- `comment`：人工复核建议，固定两段且简短。第一段写结论与处置方向，第二段一句话写最关键原因；核验过程、冲突与证据缺口写入 `checks`、`sections` 与 `actions`，不重复塞入首屏意见。
 - `checks`：至少一个核验项。包含 `name`、`status`（`pass/fail/uncertain/not_applicable`）、非空 `basis`；可选 `scope`（`core/supporting/rebuttal`）和 `missing_evidence`。
 - `review_basis`：本次判断依据。
 - `actions`：处置建议数组。

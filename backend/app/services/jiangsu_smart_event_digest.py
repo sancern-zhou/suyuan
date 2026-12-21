@@ -5,7 +5,7 @@ import json
 import os
 import re
 import tempfile
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 
 import structlog
@@ -158,10 +158,14 @@ _POLLUTANTS = (("pM10", "PM10"), ("pM2_5", "PM2.5"), ("sO2", "SO2"), ("nO2", "NO
 _WEATHER = (("temperature", "气温℃"), ("humidity", "湿度%"), ("pressure", "气压hPa"),
             ("windSpeed", "风速m/s"), ("windDirection", "风向°"), ("windDirect", "风向°"),
             ("rain", "降水mm"), ("precipitation", "降水"), ("rainFall", "rainFall"), ("visibility", "能见度"))
-_ALARM = (("id", "ID"), ("lauchTime", "告警时间"), ("lastDetectTime", "末次检测"),
-          ("resumeTime", "恢复时间"), ("descriptionDE", "告警内容"), ("criticalLevelStr", "级别"),
-          ("source", "来源"), ("subCatalog", "分类码"), ("processStatusStr", "处理状态"), ("warningStatus", "告警状态"))
+_ALARM = (("id", "ID"), ("alarmId", "告警标识"), ("lauchTime", "告警时间"), ("alarmTime", "告警时间"),
+          ("lastDetectTime", "末次检测"), ("resumeTime", "恢复时间"), ("descriptionDE", "告警内容"),
+          ("description", "告警内容"), ("criticalLevelStr", "级别"), ("alarmGrade", "级别"),
+          ("source", "来源"), ("subCatalog", "分类码"), ("alarmType", "主类码"),
+          ("processStatus", "处理状态"), ("processStatusStr", "处理状态"),
+          ("warningStatus", "告警状态"), ("alarmStatus", "告警状态"))
 _COLUMNS = {
+    "station_alarm": _STATION + _ALARM,
     "acquisition_alarm": _STATION + _ALARM,
     "weather": (_TIME,) + _WEATHER,
     "compliance": (("workingOrderCode", "工单号"), ("id", "ID"), ("stationCodeStr", "站码"),
@@ -189,7 +193,7 @@ _TREND_KEYS = ("target_direction", "nearby_direction", "pearson_correlation", "a
                "direction_consistent")
 _TREND_LABELS = {"target_direction": "本站方向", "nearby_direction": "邻站方向", "pearson_correlation": "相关系数",
                  "aligned_hours": "对齐小时", "consistency": "一致性", "direction_consistent": "方向一致"}
-_WINDOW_LABELS = (("event", "事件窗口"), ("hour", "取证窗口"), ("day", "合规自然日"))
+_WINDOW_LABELS = (("event", "事件窗口"), ("hour", "取证窗口"), ("day", "合规自然日"), ("station_alarm", "站房告警查询"))
 
 
 def _fold_columns(headers, rows):
@@ -439,8 +443,8 @@ def _parse_dt(value):
 def _near_clue_lines(name, source, package):
     """线索时刻前后临近时段内的门禁/安防告警单独列出，供运维进站核验优先阅读。
 
-    窗口取线索前后各 NEAR_MINUTES（放宽到异常发生前 3 小时内）：触发后才到场的运维（如接
-    报警后进站处置）同样要列出。每条注明相对线索的时刻，与入口页「在场与工单对齐」同一口径。
+    窗口取线索前后各 NEAR_MINUTES（6 小时）：触发后才到场的运维（如接报警后进站处置）
+    同样要列出。每条注明相对线索的时刻，与入口页「在场与工单对齐」同一口径。
     """
     if name not in ("door", "video"):
         return
@@ -450,13 +454,13 @@ def _near_clue_lines(name, source, package):
     data = source.get("data")
     rows = _list(_dict(data).get("list")) if isinstance(data, dict) else _list(data)
     time_key = "eventTime" if name == "door" else "captured_at"
-    margin = timedelta(minutes=presence.NEAR_MINUTES)
+    near_times = {item.at for item in alignment.near}
     hits = []
     for row in rows:
         if not isinstance(row, dict):
             continue
         at = presence.parse_time(row.get(time_key))
-        if at is None or not alignment.start - margin <= at <= alignment.end + margin:
+        if at is None or at not in near_times:
             continue
         hits.append((at, {**row, "相对线索": alignment.relation(at)}))
     if not hits:
@@ -517,7 +521,7 @@ def _source_lines(name, source, package):
                 continue
             yield _fields(item, ("station", "error"))
             yield _fields(result, sorted(set(result) - {"alarmLogs"}))
-            yield from _records(result.get("alarmLogs"))
+            yield from _records(result.get("alarmLogs"), _COLUMNS.get(name, ()))
     else:
         if isinstance(data, dict) and isinstance(data.get("list"), list):
             yield _fields(data, sorted(set(data) - {"list"}))
@@ -602,6 +606,10 @@ def _index_lines(package, names, pages):
     yield _fields(package, ("event_context",))
     yield _windows(package.get("time_windows"))
     yield from _presence_lines(sources, package)
+    comparison = _dict(package.get("alarm_comparison"))
+    if comparison:
+        yield (f"站房/数采诊断明细分别 {comparison['station_record_count']}/{comparison['acquisition_record_count']} 条，"
+               f"取证小时内发生或有恢复时间支持重叠 {comparison['event_overlap_count']} 条（未跨源去重；来源状态见下表）。")
     # 来源与摘要文件合成一张表：导读每轮必读，两处各列一遍来源名只会把它推过 2000 字符
     # （read_file 从 2000 字符起会附带“仅展示前 N 行”的续读提示）。
     yield "## 来源与摘要文件"
@@ -729,7 +737,23 @@ def _publish(path: Path, text: str) -> int:
                 except OSError:
                     return len(text)
     finally:
-        Path(name).unlink(missing_ok=True)
+        try:
+            Path(name).unlink(missing_ok=True)
+        except PermissionError as exc:
+            # Windows 上硬链接发布后，读者可短暂占用同一文件；仅重试临时名的清理。
+            if getattr(exc, "winerror", None) != 32:
+                raise
+            import time
+            for delay in (0.01, 0.03, 0.06):
+                time.sleep(delay)
+                try:
+                    Path(name).unlink(missing_ok=True)
+                    break
+                except PermissionError as retry_error:
+                    if getattr(retry_error, "winerror", None) != 32:
+                        raise
+            else:
+                raise
     return len(text)
 
 

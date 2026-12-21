@@ -132,6 +132,8 @@ async def test_station_alarm_logs_exposes_structured_station_result(monkeypatch)
     log = result["data"][0]["result"]["alarmLogs"][0]
     assert log["stationName"] == "测试站"
     assert log["alarmGrade"] == "一般告警"  # criticallevel 60
+    assert log["subCatalog"] is None
+    assert "time_range" in result["metadata"]
     assert result["data"][0]["result"]["alarmState"] == {}
 
 
@@ -139,10 +141,11 @@ async def test_station_alarm_logs_exposes_structured_station_result(monkeypatch)
 async def test_station_alarm_logs_schema_only_supports_direct_station_lists():
     schema = JiangsuStationAlarmLogsTool().function_schema
     properties = schema["parameters"]["properties"]
-    assert set(properties) == {"station_names", "station_codes", "unique_codes"}
-    for parameter in properties.values():
-        assert parameter["type"] == "array"
-        assert parameter["maxItems"] == JiangsuStationAlarmLogsTool._MAX_STATIONS
+    assert set(properties) == {"station_names", "station_codes", "unique_codes", "start_time", "end_time"}
+    for name in ("station_names", "station_codes", "unique_codes"):
+        assert properties[name]["type"] == "array"
+        assert properties[name]["maxItems"] == JiangsuStationAlarmLogsTool._MAX_STATIONS
+    assert properties["start_time"]["type"] == properties["end_time"]["type"] == "string"
 
 
 @pytest.mark.asyncio
@@ -162,6 +165,7 @@ async def test_station_alarm_logs_queries_direct_station_list_concurrently(monke
     active = 0
     max_active = 0
     queried_tables = []
+    queried_bounds = []
 
     async def fake_ods(sql, *args):
         nonlocal active, max_active
@@ -172,6 +176,7 @@ async def test_station_alarm_logs_queries_direct_station_list_concurrently(monke
         await asyncio.sleep(0.05)
         active -= 1
         queried_tables.append(sql)
+        queried_bounds.append(args)
         return [_alarmlog_row()]
 
     monkeypatch.setattr("app.tools.jiangsu.fault_diagnosis._ods_rows", fake_ods)
@@ -184,6 +189,8 @@ async def test_station_alarm_logs_queries_direct_station_list_concurrently(monke
     assert sum(1 for sql in queried_tables if "alarmlog_2026_1002a" in sql) == 1
     assert max_active == 2
     assert "并发查询 2 个站点" in result["summary"]
+    assert result["metadata"]["time_range"][0].startswith("2026-")
+    assert all(len(bounds) == 2 and all(value.tzinfo is None for value in bounds) for bounds in queried_bounds)
 
 
 @pytest.mark.asyncio
@@ -219,6 +226,33 @@ async def test_station_alarm_logs_all_stations_failed_is_failed_not_empty(monkey
 
     assert (result["status"], result["success"], result["data"]) == ("failed", False, None)
     assert "站点无本地告警分片表" in result["error"]
+
+
+@pytest.mark.asyncio
+async def test_station_alarm_logs_explicit_window_and_rejects_unsupported_year(monkeypatch):
+    captured = []
+
+    async def fake_ods(sql, *args):
+        if "dim_station" in sql:
+            return [{"station_name": "测试站"}]
+        captured.extend(args)
+        return []
+
+    monkeypatch.setattr("app.tools.jiangsu.fault_diagnosis._ods_rows", fake_ods)
+    result = await JiangsuStationAlarmLogsTool().execute(
+        station_codes=["1001A"], start_time="2026-12-20T20:00:00+08:00",
+        end_time="2026-12-21T02:00:00+08:00",
+    )
+    assert result["status"] == "empty"
+    assert result["metadata"]["time_range"] == ["2026-12-20 20:00:00", "2026-12-21 02:00:00"]
+    assert [value.isoformat(sep=" ") for value in captured] == ["2026-12-20 20:00:00", "2026-12-21 02:00:00"]
+
+    unsupported = await JiangsuStationAlarmLogsTool().execute(
+        station_codes=["1001A"], start_time="2025-12-31T23:00:00+08:00",
+        end_time="2026-01-01T02:00:00+08:00",
+    )
+    assert unsupported["success"] is False
+    assert "仅支持 2026 年" in unsupported["summary"]
 
 
 @pytest.mark.asyncio
