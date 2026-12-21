@@ -5,7 +5,7 @@ import json
 import os
 import re
 import tempfile
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import structlog
@@ -15,11 +15,10 @@ from app.utils.path_config import format_agent_path
 
 logger = structlog.get_logger(__name__)
 
-# 页面上限按 read_file 结果进入模型上下文时的真实体积定（2026-12-12 实测）：结果里除正文
-# 外还带 2000 字符续读预览等副本，.md 会再多一份 markdown 预览。单页 6000 字符以内的
-# .txt 一次读完整（结果约 9000 字符，低于单条工具结果原样注入的 1 万字符上限）；
-# 更大的页会被压成只剩预览，模型要续读才能看全。
-DIGEST_MAX_CHARS = 6000
+# 页面必须控制在 read_file 单条结果的预览预算内：实测 session_memory 的新鲜工具结果投影在
+# 2000 字符处截断，超过就会附带“仅展示第 1-N 行，使用 offset=... 继续读取”续读提示，
+# 模型（尤其 flash）会沿提示逐行/来回翻页空转。留 50 字符余量，单页不超过 1950 字符。
+DIGEST_MAX_CHARS = 1990
 PAGE_SUFFIX = ".txt"
 ENTRY_NAME = "digest-00-index"
 ENTRY_TITLE = "证据包导读"
@@ -235,9 +234,12 @@ def _records(rows, columns=()):
     position = 0
     for i, row in enumerate(rows):
         if position < len(tabular) and tabular[position][0] == i:
-            # 折完只剩时间列的表没有信息（时间同上一张表），不再输出
-            if headers and headers != ["时间"]:
-                yield from _table(headers, [table_rows[position]])
+            # 折完只剩时间列也必须逐条保留：时间本身就是事实，不能因列折叠被静默丢弃。
+            if headers:
+                if headers == ["时间"]:
+                    yield f"时间={_cell(table_rows[position][0])}"
+                else:
+                    yield from _table(headers, [table_rows[position]])
             position += 1
         else:
             yield f"[{i}] {_cell(row)}"
@@ -381,6 +383,148 @@ def _regional(deltas):
     yield _fields(deltas, sorted(extra))
 
 
+_INSTRUMENT_INTERVALS = {"five_minute": timedelta(minutes=5), "hour": timedelta(hours=1)}
+
+
+def _unique_text(values):
+    unique = []
+    for value in values:
+        text = _cell(value)
+        if text not in unique:
+            unique.append(text)
+    return unique
+
+
+def instrument_series_summary(resolution: str, item: dict) -> dict | None:
+    """把一条异常仪器参数整理成可复算的事实：总点数、异常点数、异常时段与连续区间。
+
+    摘要里的 n/first_t/last_t 是查询范围与全部采样点数，不是异常点数/异常时段；
+    这里逐点解析 abnormal 数组，任何时间都不丢弃。时间无法解析时保留原始点以便回退展示。
+    """
+    if not isinstance(item, dict):
+        return None
+    rows = [row for row in _list(item.get("abnormal")) if isinstance(row, dict)]
+    if not rows:
+        return None
+    parsed = []
+    parse_ok = True
+    for index, row in enumerate(rows):
+        raw_t = "" if row.get("t") is None else str(row.get("t")).strip()
+        moment = _parse_dt(raw_t) if raw_t else None
+        if moment is None:
+            parse_ok = False
+            parsed.append((None, raw_t, index, row))
+        else:
+            parsed.append((moment, raw_t, index, row))
+    if parse_ok:
+        parsed.sort(key=lambda entry: (entry[0], entry[2]))
+    interval = _INSTRUMENT_INTERVALS.get(resolution)
+    runs = []
+    if parse_ok and interval is not None:
+        current = []
+        for entry in parsed:
+            if current and entry[0] - current[-1][0] == interval:
+                current.append(entry)
+            else:
+                if current:
+                    runs.append(current)
+                current = [entry]
+        if current:
+            runs.append(current)
+    else:
+        runs = [[entry] for entry in parsed]
+    def values_of(entries):
+        return _unique_text([entry[3].get("v") for entry in entries])
+
+    def marks_of(entries):
+        return _unique_text([entry[3].get("m") for entry in entries])
+
+    return {
+        "resolution": resolution,
+        "p": str(item.get("p") or "").strip(),
+        "param": str(item.get("param") or "").strip(),
+        "unit": str(item.get("unit") or "").strip(),
+        "unit_present": "unit" in item,
+        "total": item.get("n") if "n" in item else None,
+        "abnormal_count": len(rows),
+        "values": values_of(parsed),
+        "marks": marks_of(parsed),
+        "query_start": item.get("first_t"),
+        "query_end": item.get("last_t"),
+        "abnormal_start": parsed[0][1] if parsed else "",
+        "abnormal_end": parsed[-1][1] if parsed else "",
+        "parse_ok": parse_ok,
+        "runs": [
+            {
+                "kind": "continuous" if len(run) >= 2 else "discrete",
+                "start": run[0][1],
+                "end": run[-1][1],
+                "count": len(run),
+                "times": [entry[1] for entry in run],
+                "values": values_of(run),
+                "marks": marks_of(run),
+            }
+            for run in runs
+        ],
+    }
+
+
+def _instrument_series_lines(resolution: str, item: dict, summary: dict):
+    fields = [
+        f"p={_cell(summary['p'])}",
+        f"param={_cell(summary['param'])}",
+    ]
+    if summary["unit_present"]:
+        fields.append(f"unit={_cell(summary['unit'])}")
+    if summary["total"] is not None:
+        fields.append(f"采样点数={_cell(summary['total'])}")
+    fields.append(f"异常点数={summary['abnormal_count']}")
+    fields.append(f"异常取值={'、'.join(summary['values'])}")
+    fields.append(f"异常标记={'、'.join(summary['marks'])}")
+    if _present(summary["query_start"]) or _present(summary["query_end"]):
+        fields.append(f"查询起止={_cell(summary['query_start'])}~{_cell(summary['query_end'])}")
+    if summary["parse_ok"]:
+        fields.append(f"异常起止={summary['abnormal_start']}~{summary['abnormal_end']}")
+    yield f"{resolution} 异常参数 " + "；".join(fields)
+    if not summary["parse_ok"]:
+        # 时间解析不了时保留原始异常点表，绝不静默丢行。
+        yield from _records(item["abnormal"], (("t", "时间"), ("v", "值"), ("m", "标记")))
+        return
+    chunks = []
+    discrete = []
+
+    def flush_discrete():
+        if not discrete:
+            return
+        times = [item[0] for item in discrete]
+        values = _unique_text(value for _, value, _ in discrete)
+        marks = _unique_text(mark for _, _, mark in discrete)
+        if len(values) <= 1 and len(marks) <= 1:
+            chunks.append(f"离散 {len(discrete)}点（{'、'.join(times)}）")
+        else:
+            details = [f"{time}（值={value}；标记={mark}）" for time, value, mark in discrete]
+            chunks.append(f"离散 {len(discrete)}点（{'、'.join(details)}）")
+        discrete.clear()
+
+    for run in summary["runs"]:
+        if run["kind"] == "continuous":
+            flush_discrete()
+            text = f"连续 {run['start']}~{run['end']}（{run['count']}点"
+            if len(summary["values"]) > 1 or len(run["values"]) > 1:
+                text += f"；值={'、'.join(run['values'])}"
+            if len(summary["marks"]) > 1 or len(run["marks"]) > 1:
+                text += f"；标记={'、'.join(run['marks'])}"
+            chunks.append(text + "）")
+        else:
+            # 相邻的离散异常点合并展示；逐点值/标记变化时写明每一时刻，不丢事实。
+            value = run["values"][0] if len(run["values"]) == 1 else "、".join(run["values"])
+            mark = run["marks"][0] if len(run["marks"]) == 1 else "、".join(run["marks"])
+            discrete.append((run["start"], value, mark))
+    flush_discrete()
+    if chunks:
+        yield f"{resolution} 异常时段 param={_cell(summary['param'])}：{'；'.join(chunks)}"
+
+
 def _instrument(data):
     overall = {key: value for key, value in data.items() if key not in ("hour", "five_minute", "note", "schema_version")}
     if overall:
@@ -399,8 +543,10 @@ def _instrument(data):
             yield f"{key} 无异常参数明细；只保留查询范围与计数，不展开正常序列。"
             continue
         for item in series:
-            yield f"{key} 异常参数 " + _fields(item, ("p", "param", "unit", "n", "first_t", "last_t"))
-            yield from _records(item["abnormal"], (("t", "时间"), ("v", "值"), ("m", "标记")))
+            summary = instrument_series_summary(key, item)
+            if summary is None:
+                continue
+            yield from _instrument_series_lines(key, item, summary)
 
 
 def _count_note(count, rows):
@@ -412,18 +558,128 @@ def _count_note(count, rows):
     return ""
 
 
+def _alarm_recovery_state(row):
+    """归一化恢复状态；平台用 1900-01-01 表示尚未恢复，不能当成真实时间。"""
+    value = str(row.get("resumeTime") or "").strip()
+    if not value:
+        return "未知"
+    parsed = _parse_dt(value)
+    if parsed is not None and parsed.year <= 1900:
+        return "未恢复"
+    if parsed is not None:
+        return "已恢复"
+    return f"恢复状态未解析：{value}"
+
+
+def _alarm_group_key(row):
+    """站房/数采/采集闸门告警按内容和状态分组；恢复/告警状态不同的记录必须分开。"""
+    description = str(row.get("descriptionDE") or row.get("description") or row.get("alarmContent")
+                      or row.get("content") or row.get("alarmType") or "未分类告警").strip()
+    return (
+        description,
+        str(row.get("criticalLevelStr") or row.get("alarmGrade") or row.get("alarmLevelStr") or "").strip(),
+        str(row.get("source") or "").strip(),
+        str(row.get("subCatalog") or row.get("alarmType") or "").strip(),
+        str(row.get("processStatusStr") or row.get("processStatus") or row.get("alarmStatus") or "").strip(),
+        str(row.get("warningStatus") or "").strip(),
+        _alarm_recovery_state(row),
+    )
+
+
+def _span_text(values):
+    texts = [str(value) for value in values if _present(value)]
+    if not texts:
+        return ""
+    if len(texts) == 1 or len(set(texts)) == 1:
+        return texts[0]
+    parsed = [(moment, text) for text in texts if (moment := _parse_dt(text)) is not None]
+    if len(parsed) == len(texts):
+        parsed.sort(key=lambda pair: pair[0])
+        return f"{parsed[0][1]}~{parsed[-1][1]}"
+    ordered = sorted(set(texts))
+    return f"{ordered[0]}~{ordered[-1]}"
+
+
+def _alarm_group_line(description: str, detail, rows):
+    parts = [f"- {description}：{len(rows)} 条"]
+    level, source, catalog, status, warning_status, recovery_state = detail
+    if level:
+        parts.append(f"级别={level}")
+    if source:
+        parts.append(f"来源={source}")
+    if catalog:
+        parts.append(f"分类码={catalog}")
+    if status:
+        parts.append(f"处理状态={status}")
+    if warning_status:
+        parts.append(f"告警状态={warning_status}")
+    if recovery_state:
+        parts.append(f"恢复状态={recovery_state}")
+    times = _span_text(row.get("lauchTime") or row.get("alarmTime") for row in rows)
+    if times:
+        parts.append(f"告警时间={times}")
+    last_detect = _span_text(row.get("lastDetectTime") for row in rows)
+    if last_detect:
+        parts.append(f"末次检测={last_detect}")
+    resumed = _span_text(
+        row.get("resumeTime") for row in rows if _alarm_recovery_state(row) == "已恢复"
+    )
+    if resumed:
+        parts.append(f"恢复时间={resumed}")
+    ids = [row.get("id", row.get("alarmId")) for row in rows if _present(row.get("id", row.get("alarmId")))]
+    if ids:
+        texts = [str(value) for value in ids]
+        ordered = sorted(texts, key=lambda text: (0, int(text)) if text.isdigit() else (1, text))
+        if len(set(ordered)) == 1:
+            parts.append(f"ID={ordered[0]}")
+        else:
+            # 只列本组最小/最大 ID；中间 ID 未必属于本组（如跨度检查 67046、67076），
+            # 不能写成 67046~67076 让人误以为连续覆盖。逐条 ID 见来源明细。
+            parts.append(f"ID首末={ordered[0]}、{ordered[-1]}")
+    return "；".join(parts)
+
+
 def _gate_lines(source):
-    """采集闸门：判定条件一行写完；触发采集的告警按告警明细的列展示，不照搬接口原始字段。"""
+    """采集闸门：判定条件一行写完；触发采集的告警按告警明细的列展示，不照搬接口原始字段。
+
+    大量同类历史告警（如连续多日的“其他监测设备离线”）按内容分组汇总，避免把研判核心
+    事实挤出首屏；组内每条明细仍完整保存在 sources.instrument_status.json → gate.alarms。
+    """
     gate = source.get("gate")
     if not isinstance(gate, dict):
         return
     rest = {key: item for key, item in gate.items() if key != "alarms"}
     if _present(rest):
         yield "gate=" + _cell(rest)
-    alarms = _list(gate.get("alarms"))
-    if alarms:
+    alarms = [row for row in _list(gate.get("alarms")) if isinstance(row, dict)]
+    if not alarms:
+        return
+    groups = {}
+    order = []
+    for row in alarms:
+        key = _alarm_group_key(row)
+        if key not in groups:
+            groups[key] = []
+            order.append(key)
+        groups[key].append(row)
+    repeated = any(len(rows) > 1 for rows in groups.values())
+    if not repeated:
         yield "触发采集的仪器告警（gate.alarms）："
         yield from _records(alarms, _ALARM)
+        return
+    yield (f"触发采集的仪器告警（gate.alarms）：共 {len(alarms)} 条，按告警内容分组汇总"
+           "（逐条明细见 index.json → sources.instrument_status.gate.alarms）")
+    singletons = []
+    for key in order:
+        rows = groups[key]
+        description, level, source_name, catalog, status, warning_status, recovery_state = key
+        if len(rows) == 1:
+            singletons.append(rows[0])
+            continue
+        yield _alarm_group_line(
+            description, (level, source_name, catalog, status, warning_status, recovery_state), rows)
+    if singletons:
+        yield from _records(singletons, _ALARM)
 
 
 def _parse_dt(value):
@@ -471,13 +727,33 @@ def _near_clue_lines(name, source, package):
     yield from _records([row for _at, row in hits], (("相对线索", "相对线索"),) + _COLUMNS.get(name, ()))
 
 
+def _grouped_alarm_lines(rows, *, source_hint):
+    """长告警列表按内容分组汇总（保留时间跨度/状态/ID 范围），避免重复重试行撑爆 read_file 单次预览。"""
+    groups = {}
+    order = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        key = _alarm_group_key(row)
+        if key not in groups:
+            groups[key] = []
+            order.append(key)
+        groups[key].append(row)
+    yield f"共 {len(rows)} 条，按告警内容分组汇总（逐条明细见 {source_hint}）"
+    for key in order:
+        description, level, source_name, catalog, status, warning_status, recovery_state = key
+        yield _alarm_group_line(
+            description, (level, source_name, catalog, status, warning_status, recovery_state), groups[key])
+
+
 def _source_lines(name, source, package):
     data = source.get("data")
     yield _fields(source, ("status", "record_count", "summary"))
     metadata = _without_provenance(source.get("metadata"))
     if _present(metadata):
         yield "metadata=" + _cell(metadata)
-    yield from _gate_lines(source)
+    if name != "instrument_status" or not isinstance(data, dict):
+        yield from _gate_lines(source)
     if name == "comparison":
         target = source.get("target_station_code") or _dict(package.get("event_context")).get("site_id")
         yield _fields(source, ("target_station_code", "selection_note", "nearest_station_code"))
@@ -500,6 +776,7 @@ def _source_lines(name, source, package):
             yield _fields(data, sorted(set(data) - {"station_hour"}))
     elif name == "instrument_status" and isinstance(data, dict):
         yield from _instrument(data)
+        yield from _gate_lines(source)
     elif name == "environment" and isinstance(_dict(data).get("tableData"), list):
         rows = data["tableData"]
         marked = [row for row in rows if isinstance(row, dict)
@@ -514,14 +791,25 @@ def _source_lines(name, source, package):
         else:
             yield "没有需要展开的动环异常行；不将未采集数据或缺少 mark 的行解释为正常。"
     elif name == "station_alarm" and isinstance(data, list):
-        for item in data:
+        for index, item in enumerate(data):
             result = _dict(_dict(item).get("result"))
             if not result:
                 yield _cell(item)
                 continue
             yield _fields(item, ("station", "error"))
             yield _fields(result, sorted(set(result) - {"alarmLogs"}))
-            yield from _records(result.get("alarmLogs"), _COLUMNS.get(name, ()))
+            rows = [row for row in _list(result.get("alarmLogs")) if isinstance(row, dict)]
+            if len(rows) > 12:
+                yield from _grouped_alarm_lines(
+                    rows, source_hint=f"sources/station_alarm.json → data[{index}].result.alarmLogs")
+            else:
+                yield from _records(rows, _COLUMNS.get(name, ()))
+    elif name == "acquisition_alarm" and isinstance(data, list):
+        yield _count_note(source.get("record_count"), data)
+        if len(data) > 12:
+            yield from _grouped_alarm_lines(data, source_hint="sources/acquisition_alarm.json → data")
+        else:
+            yield from _records(data, _COLUMNS.get(name, ()))
     else:
         if isinstance(data, dict) and isinstance(data.get("list"), list):
             yield _fields(data, sorted(set(data) - {"list"}))
@@ -608,13 +896,13 @@ def _index_lines(package, names, pages):
     yield from _presence_lines(sources, package)
     comparison = _dict(package.get("alarm_comparison"))
     if comparison:
-        yield (f"站房/数采诊断明细分别 {comparison['station_record_count']}/{comparison['acquisition_record_count']} 条，"
-               f"取证小时内发生或有恢复时间支持重叠 {comparison['event_overlap_count']} 条（未跨源去重；来源状态见下表）。")
+        yield (f"站房/数采诊断明细 {comparison['station_record_count']}/{comparison['acquisition_record_count']} 条；"
+               f"时段重叠 {comparison['event_overlap_count']} 条（未跨源去重）。")
     # 来源与摘要文件合成一张表：导读每轮必读，两处各列一遍来源名只会把它推过 2000 字符
     # （read_file 从 2000 字符起会附带“仅展示前 N 行”的续读提示）。
     yield "## 来源与摘要文件"
-    yield ("empty 查询为空，failed 查询失败，unavailable 不可用，skipped 未采集。— 表示空值或未提供。"
-           "原文：来源数据在 sources/<来源名>.json → data；没有该文件的来源只有 index.json → sources.<来源名>。")
+    yield ("状态：empty/failed/unavailable/skipped；— 为空值或未提供。"
+           "原文：sources/<来源名>.json → data（无该文件时见 index.json → sources.<来源名>）。")
     headers = ["来源", "摘要文件", "状态", "记录数", "摘要/原因"]
     rows = []
     for name in names:
@@ -637,8 +925,6 @@ def _index_lines(package, names, pages):
     if "collection_notes" in pages:
         rows.append(["采集口径说明（collection_notes）", "、".join(pages["collection_notes"]), "—", "—", "—"])
     yield from _table(headers, rows)
-    if "comparison" in names:
-        yield "区域统计与逐小时对齐原文在 index.json → index.sources.comparison.regional_deltas。"
     for key, label in (("gaps", "缺口"), ("source_alarm", "触发告警"), ("source_alarms", "合并线索告警"),
                        ("ai_judgment", "历史研判"), ("ai_structured_judgment", "结构化研判")):
         if _present(package.get(key)):

@@ -184,7 +184,7 @@ def test_digest_entry_files_and_index_manifest(tmp_path):
     assert isinstance(manifest, list) and manifest
     names = [item["name"] for item in manifest]
     assert names[0] == "digest-00-index"
-    assert "digest-01-monitoring" in names and "digest-02-comparison" in names
+    assert "digest-01-monitoring" in names and any(name.startswith("digest-02-comparison") for name in names)
     for item in manifest:
         file_path = dir_path / f"{item['name']}.txt"
         assert file_path.exists()
@@ -194,7 +194,7 @@ def test_digest_entry_files_and_index_manifest(tmp_path):
     entry_text = (dir_path / "digest-00-index.txt").read_text(encoding="utf-8")
     assert "## 来源与摘要文件" in entry_text
     assert "|monitoring（本站小时监测）|digest-01-monitoring.txt|success|12|" in entry_text
-    assert "|comparison（区域对比与逐小时对齐）|digest-02-comparison.txt|" in entry_text
+    assert "|comparison（区域对比与逐小时对齐）|digest-02-comparison-a.txt、digest-02-comparison-b.txt|" in entry_text
     # 原文位置写一次通用规则，不再逐行重复
     assert "sources/<来源名>.json → data" in entry_text
     assert "系统初判" not in entry_text
@@ -308,7 +308,7 @@ def test_digest_environment_omits_normal_and_unclassified_rows():
 def test_digest_comparison_reports_regional_deltas_verbatim():
     package = sample_package()
     entries = {entry["name"]: entry["text"] for entry in build_evidence_digest(package)}
-    comparison_text = entries["digest-02-comparison"]
+    comparison_text = "\n".join(value for key, value in entries.items() if key.startswith("digest-02-comparison"))
     assert "9.1" in comparison_text  # nearby_station_delta_pct 原值
     assert "0.9" in comparison_text  # pearson_correlation 原值
     assert "重复读本站行" in comparison_text  # 与 monitoring 的重复由导读说明
@@ -339,8 +339,11 @@ def test_ensure_evidence_digest_backfills_old_layout_idempotently(tmp_path):
     assert manifest and manifest[0]["name"] == "digest-00-index"
     assert manifest[0]["path"] == format_agent_path(dir_path / "digest-00-index.txt")
     # 采集口径不进导读（每轮必读），单独成页并在导读的来源表里可找到
-    assert {item["name"] for item in manifest} <= {"digest-00-index", "digest-01-monitoring",
-                                                   "digest-02-comparison", "digest-03-collection_notes"}
+    assert all(
+        item["name"] in {"digest-00-index", "digest-01-monitoring", "digest-03-collection_notes"}
+        or item["name"].startswith("digest-02-comparison")
+        for item in manifest
+    )
     assert any(item["name"] == "digest-03-collection_notes" for item in manifest)
     assert "小时监测数据按事件自然日抓取" in (dir_path / "digest-03-collection_notes.txt").read_text(encoding="utf-8")
     assert "小时监测数据按事件自然日抓取" not in (dir_path / "digest-00-index.txt").read_text(encoding="utf-8")
@@ -936,3 +939,140 @@ def test_entry_page_lists_every_source_once_and_stays_short():
     package.pop("collection_notes")
     names = [e["name"] for e in build_evidence_digest(package) if "collection_notes" in e["name"]]
     assert len(names) == 1
+
+
+def test_instrument_digest_separates_total_and_abnormal_points_with_runs():
+    package = sample_package()
+    package["sources"]["instrument_status"] = {
+        "status": "success", "record_count": 3627, "summary": "发现异常点。",
+        "data": {
+            "abnormal_count": 102, "parameter_count": 2, "raw_points": 3627, "status": "abnormal",
+            "five_minute": {"points": 3348, "parameter_count": 2, "abnormal_count": 98, "series": [
+                {"p": "PM10", "param": "采样流量", "unit": "L/min", "n": 108,
+                 "first_t": "2026-12-21T01:00:00", "last_t": "2026-12-21T09:55:00",
+                 "abnormal": [
+                     *({"t": f"2026-12-21T{hour:02d}:00:00", "v": "0.000", "m": "L"} for hour in range(1, 7)),
+                     *({"t": f"2026-12-21T{6 + minute // 60:02d}:{minute % 60:02d}:00", "v": "0.000", "m": "L"}
+                       for minute in range(10, 240, 5)),
+                 ]},
+                {"p": "PM10", "param": "脉冲频率", "unit": "—", "n": 108,
+                 "first_t": "2026-12-21T01:00:00", "last_t": "2026-12-21T09:55:00",
+                 "abnormal": [{"t": f"2026-12-21T{6 + minute // 60:02d}:{minute % 60:02d}:00", "v": 0, "m": "L"}
+                               for minute in range(10, 240, 5)]},
+            ]},
+            "hour": {"points": 279, "parameter_count": 2, "abnormal_count": 4, "series": [
+                {"p": "PM10", "param": "采样流量", "unit": "L/min", "n": 9,
+                 "first_t": "2026-12-21T01:00:00", "last_t": "2026-12-21T09:00:00",
+                 "abnormal": [{"t": "2026-12-21T08:00:00", "v": "0.000000", "m": "L"},
+                               {"t": "2026-12-21T09:00:00", "v": "0.000", "m": "L"}]},
+            ]},
+        },
+    }
+    text = _text_of(package, "instrument_status")
+    assert "采样点数=108" in text and "异常点数=52" in text
+    assert "异常起止=2026-12-21T01:00:00~2026-12-21T09:55:00" in text
+    assert ("离散 6点（2026-12-21T01:00:00、2026-12-21T02:00:00、2026-12-21T03:00:00、"
+            "2026-12-21T04:00:00、2026-12-21T05:00:00、2026-12-21T06:00:00）") in text
+    assert "连续 2026-12-21T06:10:00~2026-12-21T09:55:00（46点）" in text
+    # 脉冲频率的查询范围从 01:00 开始，但异常从 06:10 开始；查询起止与异常起止分开写明。
+    assert "param=脉冲频率" in text and "异常点数=46" in text
+    assert "异常起止=2026-12-21T06:10:00~2026-12-21T09:55:00" in text
+    assert "查询起止=2026-12-21T01:00:00~2026-12-21T09:55:00" in text
+    # 小时粒度也区分总点数与异常点数（9 点中异常 2 点），连续 08:00~09:00。
+    assert "采样点数=9" in text and "异常点数=2" in text
+    assert "连续 2026-12-21T08:00:00~2026-12-21T09:00:00（2点" in text
+
+
+def test_instrument_abnormal_facts_precede_gate_alarms_and_repeats_are_grouped():
+    package = sample_package()
+    alarms = [
+        {"id": 100 + index, "lauchTime": f"2026-12-{15 + index % 5:02d}T08:14:27",
+         "lastDetectTime": f"2026-12-{15 + index % 5:02d}T15:16:07", "resumeTime": "1900-01-01T00:00:00",
+         "descriptionDE": "其他监测设备离线", "criticalLevelStr": "严重的", "source": "监测数据",
+         "subCatalog": 708, "processStatusStr": "未处理"}
+        for index in range(30)
+    ]
+    alarms.append({"id": 999, "lauchTime": "2026-12-21T07:04:09", "lastDetectTime": "2026-12-21T07:04:09",
+                   "descriptionDE": "跨度检查：不合格，相对误差超警告限", "criticalLevelStr": "严重的",
+                   "source": "监测数据", "subCatalog": 783, "processStatusStr": "未处理"})
+    package["sources"]["instrument_status"] = {
+        "status": "success", "record_count": 3627,
+        "gate": {"alarm_count": len(alarms), "alarms": alarms, "available": True},
+        "data": {"five_minute": {"series": [
+            {"p": "PM10", "param": "采样流量", "unit": "L/min", "n": 108,
+             "abnormal": [{"t": "2026-12-21T06:10:00", "v": "0.000", "m": "L"},
+                           {"t": "2026-12-21T06:15:00", "v": "0.000", "m": "L"}]},
+        ]}},
+    }
+    text = _text_of(package, "instrument_status")
+    assert text.index("异常参数") < text.index("触发采集的仪器告警")
+    assert "共 31 条，按告警内容分组汇总" in text
+    assert "其他监测设备离线：30 条" in text and "ID首末=100、129" in text
+    assert "跨度检查：不合格" in text and "|999|2026-12-21T07:04:09|" in text
+    # 大量重复告警不逐条展开：只保留一条分组摘要和单条明细。
+    assert text.count("其他监测设备离线") == 1
+
+
+def test_digest_keeps_time_only_rows_after_constant_column_fold():
+    package = sample_package()
+    package["sources"]["acquisition_alarm"] = {
+        "status": "success", "record_count": 2,
+        "data": [
+            {"id": 1, "lauchTime": "2026-12-21T00:31:00", "descriptionDE": "总管静压突变",
+             "criticalLevelStr": "一般的", "source": "动环监控", "processStatusStr": "未处理"},
+            {"id": 2, "lauchTime": "2026-12-21T06:51:00", "descriptionDE": "总管静压突变",
+             "criticalLevelStr": "一般的", "source": "动环监控", "processStatusStr": "未处理"},
+        ],
+    }
+    text = _text_of(package, "acquisition_alarm")
+    # 折完只剩时间列时也不能丢：两条不同时间的告警必须都在摘要里。
+    assert "2026-12-21T00:31:00" in text and "2026-12-21T06:51:00" in text
+
+
+def test_grouped_alarm_ids_are_sparse_not_implicit_ranges():
+    package = sample_package()
+    package["sources"]["acquisition_alarm"] = {
+        "status": "success", "record_count": 30,
+        "data": [
+            *({"id": 67046 if index == 0 else 67076, "lauchTime": "2026-12-21T07:04:09",
+               "descriptionDE": "跨度检查：不合格，相对误差超警告限", "criticalLevelStr": "严重的",
+               "source": "监测数据", "processStatusStr": "未处理"} for index in range(2)),
+            *({"id": 100 + index, "lauchTime": "2026-12-21T08:14:36",
+               "descriptionDE": "其他监测设备离线", "criticalLevelStr": "严重的",
+               "source": "监测数据", "processStatusStr": "未处理"} for index in range(28)),
+        ],
+    }
+    text = _text_of(package, "acquisition_alarm")
+    # 跨度检查组只有 67046、67076 两个 ID；中间 67047-67075 不属于该组，不能写成连续区间。
+    assert "ID首末=67046、67076" in text
+    assert "67046~67076" not in text
+    assert "其他监测设备离线：28 条" in text and "ID首末=100、127" in text
+
+
+def test_grouped_alarm_separates_unrecovered_sentinel_from_real_recovery():
+    package = sample_package()
+    package["sources"]["instrument_status"] = {
+        "status": "success",
+        "record_count": 15,
+        "gate": {"alarms": [
+            *({"id": index, "lauchTime": "2026-12-20T08:14:28", "lastDetectTime": "2026-12-21T07:21:23",
+               "resumeTime": "1900-01-01T00:00:00", "descriptionDE": "其他监测设备离线",
+               "criticalLevelStr": "严重的", "source": "监测数据", "subCatalog": 708,
+               "processStatus": "0", "processStatusStr": "未处理", "warningStatus": "0"}
+              for index in range(1, 15)),
+            {"id": 99, "lauchTime": "2026-12-20T08:14:28", "lastDetectTime": "2026-12-21T07:21:23",
+             "resumeTime": "2026-12-21T08:13:26", "descriptionDE": "其他监测设备离线",
+             "criticalLevelStr": "严重的", "source": "监测数据", "subCatalog": 708,
+             "processStatus": "0", "processStatusStr": "未处理", "warningStatus": "1"},
+        ]},
+        "data": {"five_minute": {"series": []}},
+    }
+    text = _text_of(package, "instrument_status")
+    lines = [line for line in text.splitlines() if "其他监测设备离线" in line]
+    # 分组摘要只列 14 条未恢复记录；具有真实恢复时间的 ID=99 保持单条明细。
+    assert len(lines) == 2
+    assert any("其他监测设备离线：14 条" in line and "恢复状态=未恢复" in line
+               and "ID首末=1、14" in line for line in lines)
+    assert any("|99|2026-12-20T08:14:28|" in line and "2026-12-21T08:13:26" in line
+               and "其他监测设备离线" in line for line in lines)
+    assert all("恢复时间=1900-01-01" not in line for line in lines)
