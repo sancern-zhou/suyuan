@@ -166,9 +166,18 @@ async def consolidate_task(
     holder["token"] = token
     enabled_at_start = bool(getattr(task, "enabled", True))
 
+    async def read_source(current_task) -> Any:
+        # 来源读取（数据库或文件）与模型调用一样受超时约束，卡住时不拖住整轮检查。
+        return await asyncio.wait_for(
+            asyncio.to_thread(source.list_cases, current_task),
+            timeout=float(config.consolidation_timeout_seconds),
+        )
+
     try:
         try:
-            snapshot = await asyncio.to_thread(source.list_cases, task)
+            snapshot = await read_source(task)
+        except asyncio.TimeoutError:
+            return await abandon(STATUS_SOURCE_READ_FAILED, f"source read timeout {config.consolidation_timeout_seconds}s")
         except Exception as error:  # noqa: BLE001 - 读取失败必须显式记录，不能当作零例
             return await abandon(STATUS_SOURCE_READ_FAILED, _brief(error))
         if not snapshot.is_ok:
@@ -229,7 +238,7 @@ async def consolidate_task(
         if not await asyncio.to_thread(store.lease_valid, token):
             return await abandon(STATUS_LEASE_LOST, "lease expired or taken over", **common)
         try:
-            recheck = await asyncio.to_thread(source.list_cases, latest)
+            recheck = await read_source(latest)
         except Exception as error:  # noqa: BLE001
             return await abandon(STATUS_SOURCE_CHANGED, _brief(error), **common)
         if not recheck.is_ok:
