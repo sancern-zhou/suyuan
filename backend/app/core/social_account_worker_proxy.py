@@ -9,6 +9,7 @@ from starlette.types import ASGIApp
 
 from app.auth.internal_identity import INTERNAL_USER_HEADER, encode_internal_user
 from app.auth.models import CurrentUser
+from app.core.worker_http_client import WorkerHttpClient
 
 
 SOCIAL_ACCOUNTS_PREFIX = "/api/social/accounts"
@@ -47,8 +48,16 @@ class SocialAccountWorkerProxyMiddleware:
         self.worker_base_url = worker_base_url
         self.worker_token = worker_token
         self.timeout_seconds = timeout_seconds
+        self._http = WorkerHttpClient(worker_base_url)
 
     async def __call__(self, scope, receive, send):
+        if scope["type"] == "lifespan":
+            try:
+                await self.app(scope, receive, send)
+            finally:
+                await self._http.aclose()
+            return
+
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
@@ -78,13 +87,13 @@ class SocialAccountWorkerProxyMiddleware:
             )
 
         try:
-            async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
-                worker_response = await client.request(
-                    method=request.method,
-                    url=url,
-                    content=body,
-                    headers=headers,
-                )
+            worker_response = await self._http.request(
+                method=request.method,
+                url=url,
+                content=body,
+                headers=headers,
+                timeout=httpx.Timeout(self.timeout_seconds),
+            )
         except httpx.RequestError as exc:
             response = JSONResponse(
                 {"detail": f"Social worker unavailable: {exc}"},

@@ -137,6 +137,81 @@ def test_scheduled_task_proxy_returns_503_when_worker_is_unavailable(monkeypatch
     assert "Scheduled task worker unavailable" in response.json()["detail"]
 
 
+def test_scheduled_task_proxy_builds_one_client_and_times_out_per_request(monkeypatch):
+    """构建默认校验的 httpx 客户端要加载 CA 证书包（广东主机 6~8 秒），只能建一次。"""
+    from app.core.scheduled_task_worker_proxy import (
+        ScheduledTaskWorkerProxyMiddleware,
+    )
+
+    built = []
+    real_client = httpx.AsyncClient
+
+    class CountingClient(real_client):
+        def __init__(self, *args, **kwargs):
+            built.append(kwargs)
+            super().__init__(*args, **kwargs)
+
+    timeouts = []
+
+    async def record_request(self, method, url, **kwargs):
+        timeouts.append(kwargs["timeout"])
+        return httpx.Response(200, json={"ok": True})
+
+    monkeypatch.setattr(httpx, "AsyncClient", CountingClient)
+    monkeypatch.setattr(real_client, "request", record_request)
+
+    app = FastAPI()
+    app.add_middleware(
+        ScheduledTaskWorkerProxyMiddleware,
+        app_role="web",
+        worker_base_url="http://127.0.0.1:8011",
+        worker_token="secret",
+    )
+    client = TestClient(app)
+
+    assert client.get("/api/scheduled-tasks").status_code == 200
+    assert client.get("/api/scheduled-tasks/statistics/summary").status_code == 200
+    assert client.post("/api/scheduled-tasks/task-1/execute").status_code == 200
+
+    assert len(built) == 1
+    # worker 走明文 HTTP，不协商 TLS，不应为 CA 证书包加载付出秒级阻塞
+    assert built[0]["verify"] is False
+    assert [timeout.read for timeout in timeouts] == [20.0, 20.0, 1900.0]
+
+
+def test_scheduled_task_proxy_closes_shared_client_on_shutdown(monkeypatch):
+    from app.core.scheduled_task_worker_proxy import (
+        ScheduledTaskWorkerProxyMiddleware,
+    )
+
+    closed = []
+    real_client = httpx.AsyncClient
+
+    class TrackingClient(real_client):
+        async def aclose(self):
+            closed.append(True)
+            await super().aclose()
+
+    async def fail_request(*args, **kwargs):
+        request = httpx.Request("GET", "http://127.0.0.1:8011/api/scheduled-tasks")
+        raise httpx.ConnectError("worker down", request=request)
+
+    monkeypatch.setattr(httpx, "AsyncClient", TrackingClient)
+    monkeypatch.setattr(real_client, "request", fail_request)
+
+    app = FastAPI()
+    app.add_middleware(
+        ScheduledTaskWorkerProxyMiddleware,
+        app_role="web",
+        worker_base_url="http://127.0.0.1:8011",
+        worker_token="secret",
+    )
+
+    with TestClient(app) as client:
+        assert client.get("/api/scheduled-tasks").status_code == 503
+    assert closed == [True]
+
+
 def test_proxy_replaces_spoofed_identity_with_authenticated_request_user(monkeypatch):
     from app.core.scheduled_task_worker_proxy import ScheduledTaskWorkerProxyMiddleware
 
