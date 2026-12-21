@@ -1,6 +1,6 @@
 # 广东工单审核评测现状（2026-12-21）
 
-本文盘点广东工单审核（`ops_audit`）评测已有的成果、数据集和流程打通情况，供远端搭建评测体系时对照。数字取自部署机评测库、审核执行快照和仓库文档，截至 2026-12-21 18:00，时间均为 UTC+8；3.4 节与第 10 节为当日 22:30 之后补记。路径约定：`<repo>` 为仓库根，`<registry>` 为 `DATA_REGISTRY_DIR`。评测库与审核快照不入库，本文只记数量、指标和内容哈希前缀，不含工单号、站点和运维单位。
+本文盘点广东工单审核（`ops_audit`）评测已有的成果、数据集和流程打通情况，供远端搭建评测体系时对照。数字取自部署机评测库、审核执行快照和仓库文档，截至 2026-12-21 18:00，时间均为 UTC+8；3.4 节与第 10 节为当晚补记。路径约定：`<repo>` 为仓库根，`<registry>` 为 `DATA_REGISTRY_DIR`。评测库与审核快照不入库，本文只记数量、指标和内容哈希前缀，不含工单号、站点和运维单位。
 
 ## 1. 结论
 
@@ -248,7 +248,7 @@ M3 图片的原封存（88 张）在补封存（140 张）中全部存在，内�
 - 广东侧：[Agent 评测开发计划](agent-evaluation-development-plan.md)、[评测现场样本](evaluation-samples/README.md)、[第三阶段 A 运行质量摸底](evaluation-quality-phase3a/quality-findings.md)、[审核规则来源治理](audit-rule-source-governance.md)
 - 规则侧验证：[组分站生效规则](sup-audit-active-rules.md)、[组分站仪器规则验证](sup-instrument-rules/sup-batch1-validation-2026-11-14.md)、[例行审核与组分站规则方案](routine-audit-and-sup-station-rules-plan.md)
 
-## 10. 试点首轮执行记录（2026-12-21 22:20 ~ 23:10）
+## 10. 试点首轮执行记录（2026-12-21 22:20 ~ 22:45）
 
 按[试点实施规划](../../../backend/docs/evaluation-pilot-plan.md)执行 GD1 与 GD3。记录都写在现有评测分区（与此前记录同一项目、同一账号），没有调模型。执行方式：冻结和提交在部署机进程内走评测工具的现有入口；作业经 `EvaluationJobs` 提交后，由同一进程用队列的 `poll_once` 认领执行，原因见 10.2。
 
