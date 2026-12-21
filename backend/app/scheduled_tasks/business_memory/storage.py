@@ -6,11 +6,12 @@
       candidates/v<N>.json      候选快照（版本化，只增不改）
       published.json            发布指针（只指向明确批准的候选版本）
       state.json                最近一次尝试与最近一次成功的输入指纹
-      publication_log.jsonl     批准与回退记录（含审批人）
+      publication_log.jsonl     批准、回退与模式切换记录（含操作人）
       lease.json                有期限的跨进程租约
 
-隔离键的三段都按单段路径校验，不能借文件名拼接越界。旧执行摘要链路的
-cases.jsonl、MEMORY.md 与元数据不在此目录，也绝不作为本链路的输入。
+隔离键的三段都经 ``isolation_segment`` 编码成"可读前缀-原值摘要"，不同的身份、任务或
+命名空间不会落到同一目录，也不能借文件名拼接越界。旧执行摘要链路的 cases.jsonl、
+MEMORY.md 与元数据不在此目录，也绝不作为本链路的输入。
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import tempfile
 import uuid
@@ -74,23 +76,42 @@ def snapshot_digest(snapshot: dict[str, Any]) -> str:
 
 
 def deployment_namespace() -> str:
-    """实际部署的项目命名空间；数据注册表根目录本身已是部署级隔离。"""
+    """实际部署的项目命名空间（原值）；数据注册表根目录本身已是部署级隔离。"""
     from config.settings import settings
 
-    return safe_memory_segment(str(getattr(settings, "project_id", "") or ""), field="namespace")
+    return str(getattr(settings, "project_id", "") or "")
+
+
+_SLUG_MAX_CHARS = 40
+_DIGEST_CHARS = 16
+
+
+def isolation_segment(value: Any, *, field: str) -> str:
+    """隔离键的单段目录名：可读前缀加原值摘要，任何两个不同的值都不会落到同一目录。
+
+    直接拿原值当目录名，在大小写不敏感的文件系统上 ``Alice`` 与 ``alice`` 是同一目录；
+    把 ``:`` 换成 ``_`` 这类有损编码会让 ``a:b`` 与 ``a_b`` 同目录；去首尾空白、
+    Unicode 规范化差异也都会把两个身份并到一个目录。摘要按原值的 UTF-8 字节计算，
+    不做任何折叠，前缀只为人读。目录名固定以十六进制摘要结尾，也规避了尾点、
+    尾空格与保留名的问题。
+    """
+    raw = str(value)
+    safe_memory_segment(raw, field=field)  # 只做校验：非空、长度、禁用字符与控制符
+    slug = re.sub(r"[^a-z0-9]+", "-", raw.lower()).strip("-")[:_SLUG_MAX_CHARS].rstrip("-") or "id"
+    return f"{slug}-{hashlib.sha256(raw.encode('utf-8')).hexdigest()[:_DIGEST_CHARS]}"
 
 
 class BusinessMemoryStorage:
     """单个定时任务的业务记忆存储。"""
 
     def __init__(self, task: Any, *, base_dir: Path | None = None, namespace: str | None = None):
-        owner_scope = str(getattr(task, "owner_user_id", "") or "").strip()
-        if not owner_scope:
+        owner_scope = getattr(task, "owner_user_id", None)
+        if owner_scope is None or not str(owner_scope).strip():
             # 缺身份时拒绝扩大到共享范围。
             raise ValueError("business memory requires a task owner scope")
-        self.namespace = safe_memory_segment(namespace or deployment_namespace(), field="namespace")
-        self.owner_scope = safe_memory_segment(owner_scope.replace(":", "_"), field="owner scope")
-        self.task_id = safe_memory_segment(str(getattr(task, "task_id", "") or ""), field="task ID")
+        self.namespace = isolation_segment(namespace or deployment_namespace(), field="namespace")
+        self.owner_scope = isolation_segment(owner_scope, field="owner scope")
+        self.task_id = isolation_segment(getattr(task, "task_id", ""), field="task ID")
         base = Path(base_dir) if base_dir else get_data_registry() / "scheduled_tasks" / "business_memory"
         self.task_dir = (base / self.namespace / self.owner_scope / self.task_id).resolve()
         if not self.task_dir.is_relative_to(base.resolve()):

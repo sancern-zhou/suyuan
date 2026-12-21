@@ -7,6 +7,9 @@
 """
 import asyncio
 import json
+import os
+import re
+import threading
 from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
@@ -49,7 +52,8 @@ from app.scheduled_tasks.business_memory.contracts import (
     SOURCE_INCOMPLETE,
     SOURCE_OK,
 )
-from app.scheduled_tasks.business_memory.storage import LeaseLost
+from app.scheduled_tasks.business_memory.contracts import PROJECTION_TEXT_CHARS
+from app.scheduled_tasks.business_memory.storage import LeaseLost, isolation_segment
 from app.scheduled_tasks.business_memory.worker import JOB_ID
 from app.scheduled_tasks.executor.task_executor import ScheduledTaskExecutor
 from app.scheduled_tasks.models import BusinessMemoryConfig, BusinessMemoryMode, ScheduledTask, TaskEvent
@@ -717,16 +721,66 @@ def test_executor_survives_memory_read_crash(tmp_path, monkeypatch):
 def test_storage_rejects_unsafe_isolation_segments_and_missing_owner(tmp_path):
     with pytest.raises(ValueError, match="owner scope"):
         BusinessMemoryStorage(make_task(owner_user_id=""), base_dir=tmp_path, namespace="ns")
+    with pytest.raises(ValueError, match="owner scope"):
+        BusinessMemoryStorage(make_task(owner_user_id="   "), base_dir=tmp_path, namespace="ns")
     with pytest.raises(ValueError):
         BusinessMemoryStorage(make_task("../escape"), base_dir=tmp_path, namespace="ns")
     with pytest.raises(ValueError):
         BusinessMemoryStorage(make_task(owner_user_id="a/b"), base_dir=tmp_path, namespace="ns")
     with pytest.raises(ValueError):
         BusinessMemoryStorage(make_task(), base_dir=tmp_path, namespace="../other")
-    scoped = BusinessMemoryStorage(make_task(owner_user_id="u:1"), base_dir=tmp_path, namespace="ns")
-    assert scoped.task_dir == Path(tmp_path).resolve() / "ns" / "u_1" / "task_a"
+    with pytest.raises(ValueError):
+        BusinessMemoryStorage(make_task(owner_user_id="bad\x00id"), base_dir=tmp_path, namespace="ns")
+    # 任务复制使用新的 task_id：目录不同，天然不继承。
+    scoped = BusinessMemoryStorage(make_task(), base_dir=tmp_path, namespace="ns")
     copied = BusinessMemoryStorage(make_task("task_a_copy"), base_dir=tmp_path, namespace="ns")
     assert copied.task_dir != scoped.task_dir
+
+
+@pytest.mark.parametrize(
+    "left,right",
+    [
+        ("a:b", "a_b"),            # 有损编码：冒号换下划线
+        ("Alice", "alice"),        # 大小写不敏感的文件系统
+        ("u1", "u1."),             # Windows 会去掉目录名尾点
+        ("u1", "u1 "),             # 校验会去首尾空白，目录不能跟着合并
+        ("张三", "张三 "),
+        ("é", "e\u0301"),          # NFC 与 NFD
+        ("CON", "con"),            # 保留名与大小写
+        ("grp:1", "grp:1 "),
+    ],
+)
+def test_isolation_segments_never_collide(left, right):
+    """任何两个不同的身份、任务或命名空间都不能落到同一目录，含大小写折叠后的比较。"""
+    one = isolation_segment(left, field="owner scope")
+    two = isolation_segment(right, field="owner scope")
+    assert one != two and one.lower() != two.lower()
+    assert re.search(r"-[0-9a-f]{16}$", one) and not one.endswith((".", " "))
+    assert isolation_segment(left, field="owner scope") == one  # 稳定可复现
+
+
+def test_different_owners_cannot_read_each_others_memory(tmp_path):
+    """跨身份隔离：同一任务、同一来源，仅归属身份不同，已发布经验互不可见。"""
+    source = registry.register_business_case_source(FakeSource(["task_a"], four_records()))
+    alice = make_task("task_a", mode="active", owner_user_id="Alice")
+    alice_copy = make_task("task_a", mode="active", owner_user_id="alice")
+    colon = make_task("task_a", mode="active", owner_user_id="ops:1")
+    underscore = make_task("task_a", mode="active", owner_user_id="ops_1")
+    storages = [BusinessMemoryStorage(task, base_dir=tmp_path, namespace="ns")
+                for task in (alice, alice_copy, colon, underscore)]
+    assert len({os.path.normcase(str(storage.task_dir)) for storage in storages}) == 4
+
+    first, _, storage = asyncio.run(run_consolidation(alice, source, tmp_path))
+    assert first.status == STATUS_CANDIDATE_PUBLISHED
+    storage.approve(1, approver="Alice")
+    assert read_business_memory(alice, storage=storage, source=source).section is not None
+    for other, other_storage in ((alice_copy, storages[1]), (colon, storages[2]), (underscore, storages[3])):
+        assert other_storage.candidate_versions() == [] and other_storage.read_published() is None
+        read = read_business_memory(other, storage=other_storage, source=source)
+        assert read.section is None and read.audit["reason"] == "nothing_published"
+    # 身份缺失时不回退到任何共享目录。
+    with pytest.raises(ValueError):
+        BusinessMemoryStorage(make_task("task_a", mode="active", owner_user_id=""), base_dir=tmp_path)
 
 
 async def _nothing():
@@ -812,7 +866,7 @@ def test_worker_follows_service_lifecycle_and_checks_only_enabled_tasks(tmp_path
     worker.start()
     assert set(scheduler.jobs) == {JOB_ID} and scheduler.jobs[JOB_ID][2]["max_instances"] == 1
     assert scheduler.jobs[JOB_ID][2]["hour"] == 4
-    assert worker.candidate_task_ids() == ["shadow_task", "active_task"]
+    assert asyncio.run(worker.candidate_task_ids()) == ["shadow_task", "active_task"]
 
     checked = []
 
@@ -845,6 +899,108 @@ def test_worker_follows_service_lifecycle_and_checks_only_enabled_tasks(tmp_path
     assert scheduler.jobs == {}
     worker.start()
     assert set(scheduler.jobs) == {JOB_ID}
+
+
+def test_worker_file_access_never_runs_on_the_event_loop(tmp_path, monkeypatch):
+    """任务清单、任务定义、整合期间的再次读取与业务记忆目录读写都必须在线程里执行。
+
+    走真实的整合流程（只替换模型归纳），把任务存储与业务记忆存储的文件访问逐次
+    记下调用线程，任何一次落在事件循环线程上都会失败。
+    """
+    task_storage = TaskStorage(storage_dir=str(tmp_path / "tasks"))
+    task_storage.create(make_task("active_task", mode="active"))
+    registry.register_business_case_source(FakeSource(["active_task"], four_records()))
+    monkeypatch.setattr(consolidation, "BusinessMemoryStorage", lambda task: make_storage(task, tmp_path))
+
+    async def no_model(task, source, cases, *, model_call=None):
+        return induction.InductionOutcome()
+
+    monkeypatch.setattr(consolidation, "induce_experiences", no_model)
+    access: list[tuple[str, int]] = []
+
+    def record(label, func):
+        def wrapper(*args, **kwargs):
+            access.append((label, threading.get_ident()))
+            return func(*args, **kwargs)
+        return wrapper
+
+    for name in ("list", "get"):
+        monkeypatch.setattr(task_storage, name, record(f"task_storage.{name}", getattr(task_storage, name)))
+    for name in ("acquire_lease", "read_state", "update_state", "release_lease", "publish_candidate"):
+        monkeypatch.setattr(BusinessMemoryStorage, name, record(f"storage.{name}", getattr(BusinessMemoryStorage, name)))
+
+    worker = BusinessMemoryWorker(SimpleNamespace(task_storage=task_storage), hour=4, minute=5)
+
+    async def scenario():
+        loop_id = threading.get_ident()
+        daily = await worker.run_daily_checks()
+        rebuilt = await worker.consolidate("active_task", force=True)
+        return loop_id, daily["active_task"], rebuilt
+
+    loop_id, daily, rebuilt = asyncio.run(scenario())
+    assert daily.status == rebuilt.status == STATUS_CANDIDATE_PUBLISHED
+    on_loop = sorted({label for label, thread_id in access if thread_id == loop_id})
+    assert on_loop == [], f"file access on the event loop: {on_loop}"
+    labels = {label for label, _ in access}
+    assert {
+        "task_storage.list", "task_storage.get", "storage.read_state", "storage.update_state",
+        "storage.publish_candidate", "storage.release_lease",
+    } <= labels
+    assert [label for label, _ in access[:2]] == ["task_storage.list", "task_storage.get"]
+
+
+def test_display_truncation_never_decides_the_version():
+    """版本按完整业务内容计算；投影里的展示截断只影响模型看到的篇幅。"""
+    head = "现场核查发现市电中断，" * 60
+    base = dict(case_id="e1", archived=False, field_conclusion=True, context={"症状": "供电异常"}, verified_facts={})
+    text_a = head[:PROJECTION_TEXT_CHARS + 20] + "结论甲"
+    text_b = head[:PROJECTION_TEXT_CHARS + 20] + "结论乙"
+    case_a = build_case(handling={"现场反馈": text_a}, **base)
+    case_b = build_case(handling={"现场反馈": text_b}, **base)
+    # 模型看到的前缀完全相同，版本与内容摘要仍然不同：迟到更正不会被判成"未变化"。
+    assert case_a.projection() == case_b.projection()
+    assert case_a.version != case_b.version and case_a.content_digest != case_b.content_digest
+    assert case_a.handling["现场反馈"] == text_a  # 案例本身保留全文
+    shown = case_a.projection()["handling"]["现场反馈"]
+    assert shown.startswith(head[:PROJECTION_TEXT_CHARS]) and f"原文共 {len(text_a)} 字" in shown
+    assert len(shown) < len(text_a)
+    # 内容真的没变时，版本也不变；输入指纹同样只认完整内容。
+    assert build_case(handling={"现场反馈": text_b}, **base).version == case_b.version
+    assert consolidation.input_fingerprint([case_a], make_task().business_memory, "fake_source") != \
+        consolidation.input_fingerprint([case_b], make_task().business_memory, "fake_source")
+
+
+def test_projection_clips_structure_and_keeps_verified_flags_exact():
+    """长列表、多项字典与深层嵌套只保留前部并标明省略；布尔核实标记必须原样到达模型。"""
+    deep = {"a": {"b": {"c": {"d": "过深"}}}}
+    wide = {f"字段{index}": "值" for index in range(12)}
+    facts = {"root_cause_verified": True, "handling_effect_verified": False, "items": list(range(20)), **deep}
+    case = build_case(
+        case_id="e1", archived=False, field_conclusion=True, context={**wide, "nested": [1, 2, {"x": deep}]},
+        verified_facts=facts, handling={"现场反馈": "已确认"},
+    )
+    shown = case.projection()
+    assert shown["verified_facts"]["root_cause_verified"] is True
+    assert shown["verified_facts"]["handling_effect_verified"] is False
+    assert shown["verified_facts"]["items"] == list(range(8)) + ["…另有 12 项"]
+    assert shown["context"]["…"] == "另有 5 项未展示"
+    assert "过深" not in json.dumps(shown, ensure_ascii=False)
+    assert shown["context"]["nested"] == [1, 2, {"x": "…（层级超过 3 层，未展示）"}]
+    assert shown["verified_facts"]["a"]["b"]["c"] == "…（层级超过 3 层，未展示）"
+    assert case.verified_facts["items"] == list(range(20)) and case.context["nested"][2]["x"]["a"]["b"]["c"]["d"] == "过深"
+    assert "evidence_refs" not in shown
+
+
+def test_induction_prompt_stays_bounded_for_long_conclusions():
+    """上限案例数配最长结论时提示词仍有界；超出输入预算时显式失败，不静默丢案例。"""
+    long_text = "结" * 5000
+    cases = [build_case(case_id=f"e{index}", archived=False, field_conclusion=True,
+                        context={"症状": long_text, "站点": f"站{index}"}, verified_facts={},
+                        handling={"现场反馈": long_text})
+             for index in range(100)]
+    prompt = induction.build_induction_prompt(make_task(), FakeSource(["task_a"], []), cases)
+    assert len(prompt) < 100 * (4 * (PROJECTION_TEXT_CHARS + 20) + 400) + 3000
+    assert prompt.count("展示截断") == 200
 
 
 def test_mode_switch_is_recorded_and_never_approves_candidates(tmp_path):

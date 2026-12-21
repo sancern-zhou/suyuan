@@ -339,7 +339,8 @@ class ScheduledTaskService:
 
     async def rebuild_business_memory(self, task_id: str, *, force: bool = True) -> ConsolidationResult | None:
         """内部按任务强制重建入口；任务不存在时抛错，其余结果原样返回。"""
-        if self.task_storage.get(task_id) is None:
+        # 任务定义是 JSON 文件读取，放到线程里，不在事件循环上做阻塞 IO。
+        if await asyncio.to_thread(self.task_storage.get, task_id) is None:
             raise ValueError(f"Task {task_id} not found")
         return await self.business_memory.consolidate(task_id, force=force)
 
