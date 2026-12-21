@@ -7,6 +7,7 @@
     python -m app.scheduled_tasks.business_memory.manage approve --task <task_id> --version N --approver <审批人>
     python -m app.scheduled_tasks.business_memory.manage revoke --task <task_id> --approver <审批人>
     python -m app.scheduled_tasks.business_memory.manage rebuild --task <task_id>
+    python -m app.scheduled_tasks.business_memory.manage mode --task <task_id> --mode shadow --approver <操作人>
 
 候选与发布指针隔离：批准只移动指针并记录审批人；切换模式不自动批准旧候选。
 """
@@ -19,7 +20,7 @@ import json
 import sys
 from typing import Any
 
-from ..models.task import BusinessMemoryMode
+from ..models.task import BusinessMemoryConfig, BusinessMemoryMode
 from ..storage import TaskStorage
 from .consolidation import consolidate_task
 from .contracts import REFERENCE_VALID
@@ -119,6 +120,10 @@ def main(argv: list[str] | None = None) -> int:
     revoke.add_argument("--reason", default="")
     rebuild = commands.add_parser("rebuild", help="按任务强制重建（忽略指纹，重新归纳）")
     rebuild.add_argument("--task", required=True)
+    mode = commands.add_parser("mode", help="切换任务的业务记忆模式（off/shadow/active）并记录操作人")
+    mode.add_argument("--task", required=True)
+    mode.add_argument("--mode", required=True, choices=[item.value for item in BusinessMemoryMode])
+    mode.add_argument("--approver", required=True)
 
     args = parser.parse_args(argv)
 
@@ -147,6 +152,15 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     store = _storage(task)
+    if args.command == "mode":
+        # 非 off 模式必须已有来源声明；校验由配置模型完成。切换模式不批准任何候选。
+        config = BusinessMemoryConfig(**{**task.business_memory.model_dump(), "mode": args.mode})
+        task.business_memory = config
+        TaskStorage().update(task)
+        record = store.record_operator_action("mode", actor=args.approver, mode=config.mode.value)
+        print(json.dumps({"task_id": task.task_id, "mode": config.mode.value, "record": record},
+                         ensure_ascii=False, indent=2, default=str))
+        return 0
     if args.command == "approve":
         document = store.read_candidate(args.version)
         if document is None:

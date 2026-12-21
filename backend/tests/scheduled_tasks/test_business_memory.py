@@ -847,6 +847,19 @@ def test_worker_follows_service_lifecycle_and_checks_only_enabled_tasks(tmp_path
     assert set(scheduler.jobs) == {JOB_ID}
 
 
+def test_mode_switch_is_recorded_and_never_approves_candidates(tmp_path):
+    """管理命令切换模式只改配置并留审计记录；候选与发布指针保持隔离。"""
+    task, source = make_task(), FakeSource(["task_a"], four_records())
+    asyncio.run(run_consolidation(task, source, tmp_path))
+    storage = make_storage(task, tmp_path)
+    task.business_memory = BusinessMemoryConfig(**{**task.business_memory.model_dump(), "mode": "active"})
+    record = storage.record_operator_action("mode", actor="张运维", mode="active")
+    assert task.business_memory.mode == BusinessMemoryMode.ACTIVE and storage.published() is None
+    assert storage.publication_log()[-1] == record and record["approver"] == "张运维"
+    with pytest.raises(ValueError):
+        storage.record_operator_action("mode", actor="", mode="active")
+
+
 def test_manage_refuses_to_approve_stale_candidate(tmp_path):
     task, source = make_task(mode="active"), FakeSource(["task_a"], four_records())
     asyncio.run(run_consolidation(task, source, tmp_path))
