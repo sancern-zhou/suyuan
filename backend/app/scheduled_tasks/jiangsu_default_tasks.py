@@ -7,6 +7,7 @@ from collections.abc import Iterable
 from pydantic import ValidationError
 
 from app.scheduled_tasks.models import ScheduledTask, ScheduleType, TriggerType, WorkspaceEntry
+from app.services.jiangsu_smart_event_cases import JIANGSU_SMART_EVENT_CASE_SOURCE
 
 
 JIANGSU_STATION_FAULT_TASK_ID = "jiangsu_station_fault_diagnosis"
@@ -96,7 +97,7 @@ def _smart_event_task_prompt() -> str:
         "提交时一并生成待派发工单的工单内容（work_order_content）：一段面向现场运维的完整文字，"
         "涵盖现象、影响和可能原因，只概括关键现象，不超过 120 字。"
         "所有结论（含 P3 和待确认）均须提交；提交后用两至三句话报告结论，最终回复不参与系统回填。"
-        "任务记忆只能形成待核验假设，不得自动关闭告警、派单、归档、修改数据或控制设备。"
+        "跨事件案例仅用于查漏和比较差异，结论必须由本事件证据支持，不得自动关闭告警、派单、归档、修改数据或控制设备。"
     )
 
 
@@ -126,13 +127,10 @@ def build_jiangsu_smart_event_task(event_type_dictionary: list[str] | None = Non
         review_subject_attribute="smart_event_id",
         allow_archived_review_reopen=False,
         knowledge_base_binding="station_fault_diagnosis",
-        history_learning={
-            "enabled": True,
-            "max_recent_cases": 5,
-            "memory_char_budget": 8000,
-            "active_retrieval_enabled": True,
-            "active_retrieval_max_results": 5,
-        },
+        # 按业务事件检索案例，执行摘要及其派生记忆不参与研判。
+        history_learning={"enabled": False, "active_retrieval_enabled": False},
+        # 业务记忆只从本任务的合格业务事件归纳；模式（off/shadow/active）由部署选择，默认 off。
+        business_memory={"source": JIANGSU_SMART_EVENT_CASE_SOURCE},
         trigger_type=TriggerType.EVENT,
         event_type="jiangsu.smart_event.alarm",
         enabled=True,
@@ -319,6 +317,10 @@ def ensure_project_default_tasks(service, task_ids: Iterable[str]) -> list[str]:
             created.append(task_id)
         elif existing.created_by == "project-default":
             desired = factory()
+            if (task_id == JIANGSU_SMART_EVENT_TASK_ID
+                    and existing.business_memory.source == desired.business_memory.source):
+                # 业务记忆模式是部署选择：启动同步只同步来源声明，不覆盖 off/shadow/active。
+                desired.business_memory = existing.business_memory
             if (
                 (task_id == JIANGSU_SMART_EVENT_TASK_ID
                  and existing.allow_archived_review_reopen != desired.allow_archived_review_reopen)
@@ -333,6 +335,7 @@ def ensure_project_default_tasks(service, task_ids: Iterable[str]) -> list[str]:
                 or existing.workflow_name != desired.workflow_name
                 or existing.workflow_args != desired.workflow_args
                 or existing.history_learning != desired.history_learning
+                or existing.business_memory != desired.business_memory
                 or existing.timeout_seconds != desired.timeout_seconds
             ):
                 desired.enabled = existing.enabled
