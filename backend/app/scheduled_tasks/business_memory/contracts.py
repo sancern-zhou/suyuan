@@ -29,6 +29,12 @@ REFERENCE_MISSING = "missing"
 
 _VERIFIED_FLAGS = ("root_cause_verified", "handling_effect_verified")
 
+# 给模型看的案例投影上限，只约束展示篇幅。版本与输入指纹在构造时按完整业务内容
+# 计算，所以"第 500 字之后才不同"的两个结论不会被展示截断并成同一版本。
+PROJECTION_TEXT_CHARS = 500
+PROJECTION_ITEMS = 8
+PROJECTION_DEPTH = 3
+
 
 class IneligibleCase(ValueError):
     """来源记录不满足案例资格：归档与现场结论均无。"""
@@ -81,6 +87,36 @@ def _evidence_refs(value: Any) -> tuple[dict[str, str], ...]:
     return tuple(refs)
 
 
+def _clip_text(value: str) -> str:
+    if len(value) <= PROJECTION_TEXT_CHARS:
+        return value
+    return f"{value[:PROJECTION_TEXT_CHARS]}…（展示截断，原文共 {len(value)} 字）"
+
+
+def _clip_for_display(value: Any, depth: int = PROJECTION_DEPTH) -> Any:
+    """投影用的展示截断：长文本、长列表与深层嵌套只保留前部并标明省略，不改动案例本身。"""
+    if isinstance(value, str):
+        return _clip_text(value)
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    if isinstance(value, dict):
+        if depth <= 0:
+            return f"…（层级超过 {PROJECTION_DEPTH} 层，未展示）"
+        items = sorted(value.items(), key=lambda item: str(item[0]))
+        clipped = {str(key): _clip_for_display(item, depth - 1) for key, item in items[:PROJECTION_ITEMS]}
+        if len(items) > PROJECTION_ITEMS:
+            clipped["…"] = f"另有 {len(items) - PROJECTION_ITEMS} 项未展示"
+        return clipped
+    if isinstance(value, (list, tuple)):
+        if depth <= 0:
+            return "…（层级过深，未展示）"
+        clipped = [_clip_for_display(item, depth - 1) for item in value[:PROJECTION_ITEMS]]
+        if len(value) > PROJECTION_ITEMS:
+            clipped.append(f"…另有 {len(value) - PROJECTION_ITEMS} 项")
+        return clipped
+    return _clip_text(str(value))
+
+
 @dataclass(frozen=True)
 class BusinessCase:
     """一个业务事件的当前版本。
@@ -111,14 +147,18 @@ class BusinessCase:
         return {"case_id": self.case_id, "version": self.version}
 
     def projection(self) -> dict[str, Any]:
-        """给归纳模型的脱敏投影：不含证据引用，只保留资格、情境、已核实事实与处置。"""
+        """给归纳模型的投影：不含证据引用，长内容按展示上限截断并标明原长度。
+
+        截断只发生在这里，且只影响模型看到的篇幅；``version`` 与 ``content_digest``
+        已在构造时按完整内容算好，案例对象本身保留全文。
+        """
         return {
             "case_id": self.case_id,
             "eligibility": {"archived": self.archived, "field_conclusion": self.field_conclusion, "disputed": self.disputed},
             "occurred_at": self.occurred_at,
-            "context": self.context,
-            "verified_facts": self.verified_facts,
-            "handling": self.handling,
+            "context": _clip_for_display(self.context),
+            "verified_facts": _clip_for_display(self.verified_facts),
+            "handling": _clip_for_display(self.handling),
             "supports": list(self.supports),
         }
 

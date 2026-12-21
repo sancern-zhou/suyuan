@@ -83,11 +83,16 @@ class BusinessMemoryWorker:
             running.cancel()
             await asyncio.gather(running, return_exceptions=True)
 
-    def _load(self, task_id: str):
+    def _read_task(self, task_id: str):
+        """同步读取任务定义（JSON 文件）。只在线程里调用，见 ``_load``。"""
         return self._service.task_storage.get(task_id)
 
-    def candidate_task_ids(self) -> list[str]:
-        """需要检查的任务：已启用且业务记忆为 shadow 或 active。禁用的任务停止调度。"""
+    async def _load(self, task_id: str):
+        # 任务存储与业务记忆目录都是文件读写：放到线程里，不在事件循环上做阻塞 IO。
+        return await asyncio.to_thread(self._read_task, task_id)
+
+    def _filter_candidates(self) -> list[str]:
+        """同步读取任务清单。只在线程里调用，见 ``candidate_task_ids``。"""
         try:
             tasks = self._service.task_storage.list(enabled_only=True)
         except Exception as error:  # noqa: BLE001
@@ -99,26 +104,31 @@ class BusinessMemoryWorker:
             in (BusinessMemoryMode.SHADOW, BusinessMemoryMode.ACTIVE)
         ]
 
+    async def candidate_task_ids(self) -> list[str]:
+        """需要检查的任务：已启用且业务记忆为 shadow 或 active。禁用的任务停止调度。"""
+        return await asyncio.to_thread(self._filter_candidates)
+
     async def run_daily_checks(self) -> dict[str, ConsolidationResult]:
         """串行检查全部启用任务；单任务失败不影响其他任务。记录在途任务供停止时取消。"""
         self._running = asyncio.current_task()
         results: dict[str, ConsolidationResult] = {}
         try:
-            for task_id in self.candidate_task_ids():
+            for task_id in await self.candidate_task_ids():
                 results[task_id] = await self.consolidate(task_id)
         finally:
             self._running = None
         return results
 
     async def consolidate(self, task_id: str, *, force: bool = False) -> ConsolidationResult | None:
-        task = self._load(task_id)
+        task = await self._load(task_id)
         if task is None:
             logger.info("scheduled_task_business_memory_task_missing", task_id=task_id)
             return None
         if not force and (not task.enabled or task.business_memory.mode == BusinessMemoryMode.OFF):
             return None
         try:
-            return await consolidate_task(task, force=force, task_loader=lambda: self._load(task_id))
+            # 整合流程自己用 to_thread 调用 loader，所以这里传同步读取函数。
+            return await consolidate_task(task, force=force, task_loader=lambda: self._read_task(task_id))
         except Exception as error:  # noqa: BLE001 - 单任务异常不中断整轮检查
             logger.warning("scheduled_task_business_memory_consolidate_crashed", task_id=task_id, error=str(error))
             return None
