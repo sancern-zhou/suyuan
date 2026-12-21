@@ -250,6 +250,19 @@ class BusinessMemoryStorage:
         with open(self.log_file, "a", encoding="utf-8") as handle:
             handle.write(json.dumps(record, ensure_ascii=False) + "\n")
 
+    def record_operator_action(self, action: str, *, actor: str, **details: Any) -> dict[str, Any]:
+        """记录操作人在本任务上的管理动作（如切换模式），与批准、回退同一条审计链。"""
+        actor = str(actor or "").strip()
+        if not actor:
+            raise ValueError("approver is required to record a business memory action")
+        record = {
+            "action": str(action), "approver": actor[:80],
+            "at": _now().isoformat(timespec="seconds"), **details,
+        }
+        with self._lock():
+            self._append_log(record)
+        return record
+
     def publication_log(self) -> list[dict[str, Any]]:
         try:
             lines = self.log_file.read_text(encoding="utf-8").splitlines()
