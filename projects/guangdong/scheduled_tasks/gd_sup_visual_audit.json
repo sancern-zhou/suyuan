@@ -17,12 +17,12 @@
     "create_report_package"
   ],
   "trigger_type": "schedule",
-  "schedule_type": "daily_custom",
-  "hour": 8,
+  "schedule_type": "weekly_custom",
+  "hour": 6,
   "minute": 30,
   "enabled": true,
-  "prompt": "执行广东组分站例行工单每日图片视觉审核，只读数据，不创建或派发工单，不修改审核规则。本任务只执行图片视觉审核（现场照片水印核验），与每周一的非视觉规则审核分开单独执行；审核范围仅限组分网站点工单：工单类型 SupCheck 组分网巡检单、SupSECCheck 组分网现场检查单；运维单位固定为 202805贝瑟、202805博之越、202805科迪隆、202805蓝盾、202805力合科技、202805鹏宇、202805武汉天虹、202805祥得、202805壹点、202805中科光电共 10 家，仅按这 10 个短名精确匹配，名单之外的运维单位不纳入；不含主网 Check/SECCheck 类（由常规站视觉审核任务承接），不含 Fault/SupFault 故障类。\n\n第一步：先用 list_skills 找到工单审核技能（ops_work_order_audit），再用 view_skill 读取完整流程，本提示词与技能冲突时以技能为准。\n\n第二步：调用 ops_audit_fetch_dataset 取数，order_types 固定传 [\"SupCheck\", \"SupSECCheck\"]，operation_units 固定传 [\"202805贝瑟\", \"202805博之越\", \"202805科迪隆\", \"202805蓝盾\", \"202805力合科技\", \"202805鹏宇\", \"202805武汉天虹\", \"202805祥得\", \"202805壹点\", \"202805中科光电\"]，只按上述短名精确匹配。审核窗口为按日创建窗口：create_time_start 取当前日期往前第 8 天的 00:00:00，create_time_end 取当前日期往前第 7 天的 00:00:00，即只审核 7 天前那一天创建的工单（与每周审核一致的照片成熟期，如 12-19 运行审核 12-11 00:00 至 12-12 00:00 创建的工单）；audit_window_preset 固定传 \"none\"，不要使用周窗口预设。检查返回的数据覆盖情况（工单、流程、组分站表单、附件），关键覆盖异常时在综述中说明影响后继续。\n\n第三步：把返回的 dataset_path 原值传给 ops_audit_run_rules，参数固定传 enable_visual=true、enable_non_visual=false（本任务只执行视觉规则）、visual_pending_policy=\"separate\"（图片待人工复核项单列为 visual_pending_items，不阻断正式问题清单）。组分站当前适用视觉规则为现场照片水印核验，主网 RF 表单的读数比对类视觉规则对组分站表单结构不触发，识别任务数可能为 0，不要判定为执行失败。工具会输出 final_issue_list_path、report_input_path、visual_pending_items 与 report_ready。\n\n第四步：消费最终问题清单并出具视觉审核专项报告，全程不生成任务调度中心审核卡片。report_ready=true 时，只使用本轮 report_input_path，按技能中的审核报告输出规范组织 QMD 并调用 create_report_package 生成报告包，正文包含审核范围与图片确认问题明细两个章节，并在末尾如实注明本轮图片待人工复核项数量。报告一律分两步生成：先用 write_file 把 QMD 写入本轮执行目录下的文件，再把该文件路径通过 source_qmd_path 传给 create_report_package，不要把 QMD 正文直接放进 qmd_content 参数。report_id 固定传 gd_sva_ 加审核日期八位数字（如审核 2026-12-13 创建的工单传 gd_sva_20261213），只含小写字母、数字和下划线，不要拼接其他内容。create_report_package 返回成功后不要重复调用；返回失败时按错误提示修正后重试，最多再试一次，不要结束任务。report_ready=false 时不得生成正式报告：在综述中说明待核验项数量与原因，并给出 final_issue_list_path。\n\n第五步：输出 200-400 字审核综述：本轮视觉审核工单总量、其中未闭环（Doing/Wait）工单数量与主要站点、进入图片识别的工单数、确认问题数、图片待人工复核项数、报告交付状态（正式报告包或待核验清单）、report_ready 状态与数据缺口。综述数字一律取自本轮 ops_audit_run_rules 与 report_input 的返回内容，禁止为写综述重新调用 ops_audit_fetch_dataset；规则执行返回里没有的数字就注明未提供，不得补造；不输出表名、字段名、规则 ID、规则名称、SQL、文件路径等内部技术语言。",
-  "timeout_seconds": 3600,
+  "prompt": "执行广东组分站例行工单每日图片视觉审核，只读数据，不创建或派发工单，不修改审核规则。本任务只执行图片视觉审核（现场照片水印核验），与每周一的非视觉规则审核分开单独执行；审核范围仅限组分网站点工单：工单类型 SupCheck 组分网巡检单、SupSECCheck 组分网现场检查单；运维单位固定为 202805贝瑟、202805博之越、202805科迪隆、202805蓝盾、202805力合科技、202805鹏宇、202805武汉天虹、202805祥得、202805壹点、202805中科光电共 10 家，仅按这 10 个短名精确匹配，名单之外的运维单位不纳入；不含主网 Check/SECCheck 类（由常规站视觉审核任务承接），不含 Fault/SupFault 故障类。\n\n第一步：先用 list_skills 找到工单审核技能（ops_work_order_audit），再用 view_skill 读取完整流程，本提示词与技能冲突时以技能为准。\n\n第二步：调用 ops_audit_fetch_dataset 取数，order_types 固定传 [\"SupCheck\", \"SupSECCheck\"]，operation_units 固定传 [\"202805贝瑟\", \"202805博之越\", \"202805科迪隆\", \"202805蓝盾\", \"202805力合科技\", \"202805鹏宇\", \"202805武汉天虹\", \"202805祥得\", \"202805壹点\", \"202805中科光电\"]，只按上述短名精确匹配。审核窗口与每周非视觉审核一致，用周创建窗口预设：audit_window_preset 固定传 \"weekly_created\"，即上上周完整自然周（周一运行时审核上上周周一 00:00 起一周内创建的工单，含月末残缺周合并口径，以取数工具返回的 audit_window 为准）；不要改用按日窗口。检查返回的数据覆盖情况（工单、流程、组分站表单、附件），关键覆盖异常时在综述中说明影响后继续。\n\n第三步：把返回的 dataset_path 原值传给 ops_audit_run_rules，参数固定传 enable_visual=true、enable_non_visual=false（本任务只执行视觉规则）、visual_pending_policy=\"separate\"（图片待人工复核项单列为 visual_pending_items，不阻断正式问题清单）。组分站当前适用视觉规则为现场照片水印核验，主网 RF 表单的读数比对类视觉规则对组分站表单结构不触发，识别任务数可能为 0，不要判定为执行失败。工具会输出 final_issue_list_path、report_input_path、visual_pending_items 与 report_ready。\n\n第四步：消费最终问题清单并出具视觉审核专项报告，全程不生成任务调度中心审核卡片。report_ready=true 时，只使用本轮 report_input_path，按技能中的审核报告输出规范组织 QMD 并调用 create_report_package 生成报告包，正文包含审核范围与图片确认问题明细两个章节，并在末尾如实注明本轮图片待人工复核项数量。报告一律分两步生成：先用 write_file 把 QMD 写入本轮执行目录下的文件，再把该文件路径通过 source_qmd_path 传给 create_report_package，不要把 QMD 正文直接放进 qmd_content 参数。report_id 固定传 gd_sva_ 加审核日期八位数字（如审核 2026-12-13 创建的工单传 gd_sva_20261213），只含小写字母、数字和下划线，不要拼接其他内容。create_report_package 返回成功后不要重复调用；返回失败时按错误提示修正后重试，最多再试一次，不要结束任务。report_ready=false 时不得生成正式报告：在综述中说明待核验项数量与原因，并给出 final_issue_list_path。\n\n第五步：输出 200-400 字审核综述：本轮视觉审核工单总量、其中未闭环（Doing/Wait）工单数量与主要站点、进入图片识别的工单数、确认问题数、图片待人工复核项数、报告交付状态（正式报告包或待核验清单）、report_ready 状态与数据缺口。综述数字一律取自本轮 ops_audit_run_rules 与 report_input 的返回内容，禁止为写综述重新调用 ops_audit_fetch_dataset；规则执行返回里没有的数字就注明未提供，不得补造；不输出表名、字段名、规则 ID、规则名称、SQL、文件路径等内部技术语言。",
+  "timeout_seconds": 10800,
   "created_by": "project-default",
   "owner_user_id": "system",
   "owner_username": "gd-sup-visual-audit-agent",
@@ -44,5 +44,6 @@
   "history_learning": {
     "enabled": false
   },
-  "skill_id": "ops_work_order_audit"
+  "skill_id": "ops_work_order_audit",
+  "day_of_week": 0
 }
