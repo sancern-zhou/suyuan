@@ -14,6 +14,32 @@ if TYPE_CHECKING:
     from ..models.task import ScheduledTask
 
 _sources: dict[str, BusinessCaseSource] = {}
+_project_loaded = False
+
+SOURCE_EXTENSION = "business_case_sources"
+
+
+def ensure_project_sources_registered() -> None:
+    """加载当前项目随代码发布的来源扩展 ``projects/<project>/backend/business_case_sources``。
+
+    扩展包提供 ``register()``，按项目清单注册来源。worker 与独立运行的管理命令都经
+    这里解析来源，不必各自注册；项目没有提供扩展即表示没有来源。导入错误向上传递。
+    """
+    global _project_loaded
+    if _project_loaded:
+        return
+    _project_loaded = True
+    from config.settings import settings
+
+    project = str(getattr(settings, "project_id", "") or "").strip()
+    if not project:
+        return
+    from app.project_config.extensions import load_extension
+
+    extension = load_extension(project, SOURCE_EXTENSION)
+    register = getattr(extension, "register", None)
+    if callable(register):
+        register()
 
 
 def register_business_case_source(source: BusinessCaseSource) -> BusinessCaseSource:
@@ -41,6 +67,7 @@ def registered_business_case_sources() -> dict[str, BusinessCaseSource]:
 
 def resolve_task_source(task: "ScheduledTask") -> BusinessCaseSource | None:
     """任务绑定的来源：标识已注册，且来源声明服务本任务，缺一即为空。"""
+    ensure_project_sources_registered()
     source = get_business_case_source(getattr(getattr(task, "business_memory", None), "source", None))
     if source is None or not source.serves(str(task.task_id)):
         return None
