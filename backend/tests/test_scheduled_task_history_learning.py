@@ -4,7 +4,7 @@
 """
 import asyncio
 import sys
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from datetime import datetime
 from pathlib import Path
 
@@ -176,6 +176,92 @@ class TestBuildHistorySection:
         storage.write_memory("# 任务记忆\n" + "长" * 500, {"version": 1})
         section = build_history_section(task, storage)
         assert "已截断" in section
+
+    def test_model_draft_memory_is_not_injected(self, tmp_path):
+        """模型作答草稿不是记忆：即使里面抄了骨架，也不进入后续执行的提示词。"""
+        task = _make_task()
+        storage = TaskCaseStorage(task.task_id, base_dir=tmp_path)
+        storage.write_memory(
+            "我们需要回答用户。需要重写任务专属长期记忆，基于当天全部执行案例。\n"
+            "# 任务记忆：站点污染分析\n## 经验教训\n判例均为仪器故障", {"version": 1})
+        assert build_history_section(task, storage) is None
+        storage.append_case({"execution_id": "e1", "status": "succeeded", "started_at": "2026-09-01T08:00:00",
+                             "distilled": {"case_brief": "PM10 超标", "findings": []}})
+        section = build_history_section(task, storage)
+        assert "需要重写任务专属长期记忆" not in section and "判例均为仪器故障" not in section
+        assert "PM10 超标" in section
+        assert storage.read_memory().startswith("我们需要回答用户")  # 原文件不动，留给日度维护重写
+
+
+SKELETON_MEMORY = "\n".join([
+    "# 任务记忆：站点污染分析", "## 使命与背景", "分析站点污染", "## 已确认的模式与规律", "早高峰偏高",
+    "## 经验教训", "先查分钟数据", "## 输出偏好", "先结论后依据", "## 当前关注", "无",
+])
+
+
+class _FakeMemoryLLM:
+    """日度维护的模型替身：reply 就是一次维护返回的正文。"""
+
+    reply = ""
+
+    def __init__(self, *_args, **_kwargs):
+        self.temperature = 0.0
+
+    @contextmanager
+    def use_model_tier(self, _tier):
+        yield
+
+    async def chat(self, _messages, **_kwargs):
+        return type(self).reply
+
+
+class TestDailyMemoryGuard:
+    def _storage_with_cases(self, tmp_path):
+        task = _make_task()
+        storage = TaskCaseStorage(task.task_id, base_dir=tmp_path)
+        storage.append_case({"execution_id": "e1", "status": "succeeded",
+                             "started_at": "2026-08-31T08:00:00", "distilled": {"case_brief": "PM10 超标"}})
+        return task, storage
+
+    def test_skeleton_detection(self):
+        assert history_learning.memory_follows_skeleton(SKELETON_MEMORY)
+        assert history_learning.memory_is_injectable(SKELETON_MEMORY)
+        assert history_learning.memory_is_injectable("# 任务记忆：站点污染分析\n## 经验教训\n先查分钟数据")
+        # 草稿开头、缺章节、英文推理片段：都不是可用的长期记忆
+        assert not history_learning.memory_is_injectable("我们需要回答用户。\n" + SKELETON_MEMORY)
+        assert not history_learning.memory_is_injectable("We need answer only Markdown.\n" + SKELETON_MEMORY)
+        assert not history_learning.memory_follows_skeleton(
+            "我们需要回答用户。需要重写任务专属长期记忆。\n# 任务记忆：站点污染分析\n## 经验教训\n判例均为仪器故障")
+        assert not history_learning.memory_is_injectable("") and not history_learning.memory_follows_skeleton("")
+
+    def test_draft_response_is_not_written(self, tmp_path, monkeypatch):
+        task, storage = self._storage_with_cases(tmp_path)
+        storage.write_memory(SKELETON_MEMORY, {"version": 3})
+        _FakeMemoryLLM.reply = "我们需要回答用户。需要重写任务专属长期记忆，基于当天全部案例。\n## 经验教训\n…"
+        monkeypatch.setattr("app.services.llm_service.LLMService", _FakeMemoryLLM)
+        assert asyncio.run(history_learning.maybe_consolidate_daily_memory(task, _make_execution(), storage)) is False
+        assert storage.read_memory() == SKELETON_MEMORY
+        meta = storage.read_meta()
+        assert meta["last_consolidation_status"] == "failed"
+        assert "does not follow the required skeleton" in meta["last_consolidation_error"]
+
+    def test_skeleton_response_replaces_stored_draft(self, tmp_path, monkeypatch):
+        task, storage = self._storage_with_cases(tmp_path)
+        storage.write_memory("We need answer only Markdown, no code block.\n## 经验教训\n旧草稿", {"version": 2})
+        _FakeMemoryLLM.reply = SKELETON_MEMORY
+        monkeypatch.setattr("app.services.llm_service.LLMService", _FakeMemoryLLM)
+        real_call = history_learning._daily_memory_consolidation_call
+        seen = {}
+
+        async def spy_call(task_, old_memory, cases, budget):
+            seen["old_memory"] = old_memory
+            return await real_call(task_, old_memory, cases, budget)
+
+        monkeypatch.setattr(history_learning, "_daily_memory_consolidation_call", spy_call)
+        assert asyncio.run(history_learning.maybe_consolidate_daily_memory(task, _make_execution(), storage)) is True
+        assert seen["old_memory"] == ""  # 草稿不作为「旧记忆」喂回维护模型
+        assert storage.read_memory() == SKELETON_MEMORY
+        assert history_learning.memory_is_injectable(storage.read_memory())
 
 
 class TestFinalizeExecution:

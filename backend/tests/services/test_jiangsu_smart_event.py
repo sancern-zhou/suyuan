@@ -958,6 +958,7 @@ def test_update_dispatch_draft_persists_override_and_clears_after_dispatch(tmp_p
     event = {
         "event_id": "EVT-DRAFT", "event_name": "草稿测试事件", "site_name": "甲站",
         "event_status": "待复核",
+        "event_type": "疑似雾炮喷淋", "ai_event_type": "疑似雾炮喷淋",
         "clue_tags": [{"tag_name": "疑似雾炮喷淋"}],
         "ai_judgment": {"final_response": "原研判结论"},
         "ai_task_priority": "urgent",
@@ -1019,11 +1020,17 @@ def test_update_dispatch_draft_rejects_archived_and_non_dispatchable_events(tmp_
     service._save_store({"events": [
         {**base, "event_id": "EVT-ARCHIVED", "event_status": "已归档", "archived": True},
         {**base, "event_id": "EVT-DISPATCHED", "event_status": "待反馈"},
+        {**base, "event_id": "EVT-COMPLIANCE", "event_status": "待复核",
+         "event_type": "合规运维核查", "ai_event_type": "合规运维核查"},
     ], "tasks": []})
     with pytest.raises(ValueError, match="smart_event_archived"):
         service.update_dispatch_draft("EVT-ARCHIVED", {"title": "归档后修改"})
     with pytest.raises(ValueError, match="smart_event_dispatch_not_allowed"):
         service.update_dispatch_draft("EVT-DISPATCHED", {"title": "待反馈不可改"})
+    with pytest.raises(ValueError, match="smart_event_dispatch_type_not_allowed"):
+        service.update_dispatch_draft("EVT-COMPLIANCE", {"title": "非可派单类型不可改"})
+    with pytest.raises(ValueError, match="smart_event_dispatch_type_not_allowed"):
+        service.dispatch_order("EVT-COMPLIANCE", title="非可派单类型不可派")
 
 
 @pytest.mark.asyncio

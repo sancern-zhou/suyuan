@@ -204,6 +204,10 @@ def _persist_judgment(judgment: WorkOrderJudgment, context) -> dict:
 
 
 class SubmitFaultWorkOrderReviewTool(LLMTool):
+    # 定时任务执行器的结果契约闸门据此识别"业务交付工具"：
+    # 声明了 result_requirements 的任务必须成功调用过此类工具才算完成。
+    expects_submission = True
+
     def __init__(self):
         description = "提交本轮故障工单的工作台研判。只填审核建议、关键原因、事件节点解读及小时处置。"
         super().__init__(

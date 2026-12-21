@@ -592,3 +592,53 @@ def test_review_prompt_binds_subject_and_evidence_path(tmp_path):
     assert "event-42" in prompt
     assert "subject_id 和 event_id 都必须原样填写该编号" in prompt
     assert "真实文件路径" in prompt
+
+
+class _SubmissionTool:
+    expects_submission = True
+
+
+def _contract_task(**kwargs):
+    defaults = dict(
+        task_id="task-gate", name="审核", description="审核", prompt="审核",
+        trigger_type="event", event_type="test.review",
+        result_requirements=[{"field": "decision", "label": "审核建议", "allowed_values": ["approve", "reject"]}],
+    )
+    defaults.update(kwargs)
+    return ScheduledTask(**defaults)
+
+
+def _agent_with_registry(registry):
+    return SimpleNamespace(executor=SimpleNamespace(tool_registry=registry))
+
+
+def test_result_contract_ignores_tasks_without_requirements():
+    task = _contract_task(result_requirements=[])
+    ScheduledTaskExecutor._enforce_result_contract(task, None, _agent_with_registry({}), [])
+
+
+def test_result_contract_ignores_runs_without_submission_tools():
+    task = _contract_task()
+    agent = _agent_with_registry({"read_file": object()})
+    ScheduledTaskExecutor._enforce_result_contract(task, None, agent, [])
+
+
+def test_result_contract_passes_after_successful_submission():
+    task = _contract_task()
+    agent = _agent_with_registry({"jiangsu_submit_fault_work_order_review": _SubmissionTool()})
+    calls = [{"tool": "jiangsu_submit_fault_work_order_review", "success": True}]
+    ScheduledTaskExecutor._enforce_result_contract(task, None, agent, calls)
+
+
+def test_result_contract_fails_without_submission():
+    task = _contract_task()
+    agent = _agent_with_registry({"jiangsu_submit_fault_work_order_review": _SubmissionTool()})
+    calls = [{"tool": "jiangsu_submit_fault_work_order_review", "success": False}]
+    with pytest.raises(RuntimeError, match="结果契约未满足"):
+        ScheduledTaskExecutor._enforce_result_contract(task, None, agent, calls)
+
+
+def test_result_contract_accepts_injected_submit_result_tool():
+    task = _contract_task()
+    submit_tool = SimpleNamespace(submitted_result={"decision": "reject"}, expects_submission=True)
+    ScheduledTaskExecutor._enforce_result_contract(task, submit_tool, _agent_with_registry({}), [])

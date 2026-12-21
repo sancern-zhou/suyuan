@@ -74,6 +74,7 @@ frontend/.vite/
 !frontend/scripts/**/*.test.mjs
 *.backup*
 *.bak
+*.bak-*
 *.tmp
 *.txt
 !backend/requirements.txt
@@ -388,6 +389,10 @@ deploy/nginx/templates-local/
 
 # ZCode 会话产物（计划存档等本地文件）
 .zcode/
+.zcode-backup-*/
+# 根目录临时产物与补丁
+/tmp-*
+/tmp_*
 frontend/npm-cache/
 
 # 维护守护进程本地配置与缰绳状态

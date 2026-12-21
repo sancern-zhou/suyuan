@@ -24,6 +24,7 @@ FIELD_LABELS = {
 ERROR_MESSAGES = {
     "smart_event_already_dispatched": "该事件已派单，待派发工单已锁定，不能修改已提交的派单信息。",
     "smart_event_dispatch_not_allowed": "当前事件状态不允许修改待派发工单（仅待复核或已反馈状态可修改）。",
+    "smart_event_dispatch_type_not_allowed": "当前事件类型不生成待派发工单，不能修改。",
     "smart_event_archived": "该事件已归档，不能修改待派发工单。",
 }
 

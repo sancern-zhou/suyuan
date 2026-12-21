@@ -231,7 +231,7 @@
 
 | 文件 | 作用 |
 | --- | --- |
-| `frontend/src/components/coordinator/CoordinatorCommandCenter.vue` | 四个工作上下文、连续 AI 对话、关键证据区、语音区、视觉样式与三条场景故事 |
+| `frontend/src/components/coordinator/JiangsuCoordinatorCommandCenter.vue`（原 `CoordinatorCommandCenter.vue`） | 四个工作上下文、连续 AI 对话、关键证据区、语音区、视觉样式与三条场景故事 |
 | `frontend/src/components/coordinator/StationInterruptionEvidence.vue` | 颗粒物中断趋势图、监控视频切换和 AI 可视化证据 |
 | `frontend/src/components/coordinator/ExternalInterferenceEvidence.vue` | 喷淋雾炮、车辆、人员和遮挡识别，数据影响趋势与多源证据链 |
 | `frontend/src/components/coordinator/JiangsuSituationMap.vue` | 江苏地图、真实站点、异常标记、跨市任务、单位轨迹、人员轨迹、频繁到站站点及图层联动 |

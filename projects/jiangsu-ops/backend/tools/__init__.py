@@ -33,10 +33,6 @@ def register_queries(registry, context):
         from app.tools.query.jiangsu_cube_metrics.tool import JiangsuQueryMetricsTool
         registry.register(JiangsuQueryMetricsTool(), priority=47)
         logger.info("tool_loaded", tool="jiangsu_query_metrics")
-        # Web 助手受限聚合入口：成员受允许名单约束，口径、质量门与审计同上。
-        from app.tools.query.jiangsu_ops_metrics.tool import JiangsuOpsMetricsTool
-        registry.register(JiangsuOpsMetricsTool(), priority=47)
-        logger.info("tool_loaded", tool="query_jiangsu_ops_metrics")
     except ImportError as e:
         logger.warning("tool_import_failed", tool="jiangsu_query_metrics", error=str(e))
 

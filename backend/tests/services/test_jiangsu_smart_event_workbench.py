@@ -125,11 +125,12 @@ def test_state_labels():
 
 
 def test_row_actions_follow_backend_admission_statuses():
-    def row(event_status, review_status, card_status=None, version=1):
+    def row(event_status, review_status, card_status=None, version=1, event_type="疑似仪器故障"):
         review = {"review_id": "r1", "status": review_status, "version": version, "decision": "approve",
                   "summary": "研判结论", "updated_at": "2026-12-10T10:00:00"} if review_status else None
         return project_workbench_event(
-            {"event_id": "e1", "event_status": event_status, "site_name": "甲站", "review_id": "r1"},
+            {"event_id": "e1", "event_status": event_status, "site_name": "甲站", "review_id": "r1",
+             "event_type": event_type, "ai_event_type": event_type},
             review, card_status=card_status,
         )
 
@@ -158,11 +159,17 @@ def test_row_actions_follow_backend_admission_statuses():
     # in_disposal 是存量状态，事件有效状态折算为待反馈
     legacy = row("待复核", "in_disposal")
     assert legacy["event_status"] == "待反馈" and legacy["actions"] == {"dispatch": False, "archive": True}
+    # 仅平台三类告警工单对应的最终事件类型自动生成待派发工单；其他类型无草稿且不能派单
+    for event_type in ("合规运维核查", "疑似外界环境影响", "数据异常待研判", "其他待人工复核"):
+        other = row("待复核", "pending_review", event_type=event_type)
+        assert other["actions"] == {"dispatch": False, "archive": True}
+        assert other["dispatch_draft"] is None
 
 
 def test_dispatch_draft_is_prefilled_from_event_and_review():
     draft = dispatch_draft(
-        {"site_name": "甲站", "clue_tags": [{"tag_name": "疑似雾炮喷淋"}], "ai_task_priority": "urgent",
+        {"site_name": "甲站", "event_type": "疑似雾炮喷淋", "ai_event_type": "疑似雾炮喷淋",
+         "clue_tags": [{"tag_name": "疑似雾炮喷淋"}], "ai_task_priority": "urgent",
          "ai_data_impact": "无数据影响"},
         {"summary": "研判结论全文"},
     )
@@ -172,25 +179,38 @@ def test_dispatch_draft_is_prefilled_from_event_and_review():
         "description": "研判结论全文",
     }
     # 没有研判结论时依次退到数据影响、线索标签、固定说明；已记录的平台类型优先
-    fallback = dispatch_draft({"site_name": "乙站", "ai_judgment": {"final_response": "研判全文"},
+    fallback = dispatch_draft({"site_name": "乙站", "ai_event_type": "疑似仪器故障",
+                               "ai_judgment": {"final_response": "研判全文"},
                                "platform_order_type": "InstrumentFault"})
     assert (fallback["order_type"], fallback["order_type_label"], fallback["urgency_type"]) == (
         "InstrumentFault", "仪器故障报警", "Middle",
     )
     assert fallback["description"] == "研判全文" and fallback["title"] == "乙站智能事件处置工单"
-    assert dispatch_draft({"primary_clue_tag": "疑似仪器故障"})["description"] == "疑似仪器故障"
-    assert dispatch_draft({})["description"] == "请根据事件证据完成现场核查与处置。"
+    assert dispatch_draft({"primary_clue_tag": "疑似仪器故障",
+                           "ai_event_type": "疑似仪器故障"})["description"] == "疑似仪器故障"
+    assert dispatch_draft({}) is None
+    # 只有三类可派单事件自动生成待派发工单；其余事件类型不生成
+    for event_type in ("合规运维核查", "疑似外界环境影响", "数据异常待研判", "其他待人工复核"):
+        assert dispatch_draft({"site_name": "丁站", "ai_event_type": event_type}) is None
+    # 设备故障类（仪器故障分类）仍映射到仪器故障报警
+    assert dispatch_draft({"ai_event_type": "疑似公共系统异常"})["order_type"] == "InstrumentFault"
     # 详情接口的装饰字段与队列预填同源
-    fields = workbench_event_fields({"site_name": "丙站", "platform_order_type": "PersonIntrusion"}, None)
+    fields = workbench_event_fields({"site_name": "丙站", "ai_event_type": "疑似人员进入采样区干扰操作",
+                                     "platform_order_type": "PersonIntrusion"}, None)
     assert fields == {
         "platform_order_type": "PersonIntrusion", "platform_order_type_label": "人员入侵报警",
-        "dispatch_draft": dispatch_draft({"site_name": "丙站", "platform_order_type": "PersonIntrusion"}, None),
-        "dispatch_draft_updated_at": None,
+        "dispatch_draft": dispatch_draft({"site_name": "丙站", "ai_event_type": "疑似人员进入采样区干扰操作",
+                                          "platform_order_type": "PersonIntrusion"}, None),
+        "dispatch_draft_updated_at": None, "dispatch_allowed": True,
     }
-    assert workbench_event_fields({"clue_tags": [{"tag_name": "人员闯入"}]})["platform_order_type_label"] == "人员入侵报警"
+    assert workbench_event_fields({"ai_event_type": "疑似人员进入采样区干扰操作"})["platform_order_type_label"] == "人员入侵报警"
+    other_fields = workbench_event_fields({"ai_event_type": "合规运维核查"})
+    assert other_fields["dispatch_draft"] is None and other_fields["dispatch_allowed"] is False
+    assert other_fields["platform_order_type"] is None and other_fields["platform_order_type_label"] == ""
     # 待派发草稿覆盖只改指定字段，其余仍跟随事件/审核默认值；修改时间随详情与队列返回
     event = {
-        "site_name": "丙站", "platform_order_type": "PersonIntrusion", "ai_task_priority": "urgent",
+        "site_name": "丙站", "ai_event_type": "疑似人员进入采样区干扰操作",
+        "platform_order_type": "PersonIntrusion", "ai_task_priority": "urgent",
         "ai_judgment": {"final_response": "研判全文"},
         "dispatch_draft_override": {
             "order_type": "FogCannon", "urgency_type": "Normal",
@@ -211,7 +231,8 @@ def test_dispatch_draft_is_prefilled_from_event_and_review():
 
 def test_dispatch_draft_description_prefers_llm_work_order_content_and_falls_back():
     event = {
-        "site_name": "甲站", "primary_clue_tag": "疑似仪器故障", "ai_data_impact": "有数据影响",
+        "site_name": "甲站", "ai_event_type": "疑似仪器故障",
+        "primary_clue_tag": "疑似仪器故障", "ai_data_impact": "有数据影响",
         "ai_judgment": {"final_response": "研判摘要"},
         "ai_structured_judgment": {
             "work_order_content": "现象：NO2 采样流量偏低；影响：小时数据受损；可能原因：疑似采样管路堵塞。",
@@ -224,11 +245,12 @@ def test_dispatch_draft_description_prefers_llm_work_order_content_and_falls_bac
     }
     assert dispatch_draft(event)["description"] == "现象：NO2 采样流量偏低；影响：小时数据受损；可能原因：疑似采样管路堵塞。"
     # 旧事件没有模型生成的工单内容时退回研判结论/审核摘要，不再从叙事三段拼接
-    legacy_event = {"site_name": "乙站", "primary_clue_tag": "疑似仪器故障",
+    legacy_event = {"site_name": "乙站", "ai_event_type": "疑似仪器故障",
+                    "primary_clue_tag": "疑似仪器故障",
                     "ai_structured_judgment": {"narrative": {"event_alarm": "NO2 小时值异常"}}}
     assert dispatch_draft(legacy_event, {"summary": "研判摘要"})["description"] == "研判摘要"
     partial = dispatch_draft(
-        {"primary_clue_tag": "疑似雾炮喷淋", "ai_data_impact": "无数据影响",
+        {"ai_event_type": "疑似雾炮喷淋", "primary_clue_tag": "疑似雾炮喷淋", "ai_data_impact": "无数据影响",
          "ai_structured_judgment": {"narrative": {"event_alarm": "站点周边有喷淋作业线索"}},
          "ai_judgment": {"final_response": "无数据影响，疑似区域外源影响"}},
     )["description"]
@@ -279,6 +301,7 @@ def test_work_order_view_reads_left_panel_work_order_flow_and_pending_draft():
     }
     pending_event = {
         "event_id": "EVT-1", "event_status": "待复核", "site_name": "丙站",
+        "ai_event_type": "疑似人员进入采样区干扰操作",
         "platform_order_type": "PersonIntrusion",
         "dispatch_draft_override": {"title": "草稿标题"},
         "operation_records": [feedback, sync],
@@ -325,6 +348,12 @@ def test_work_order_view_reads_left_panel_work_order_flow_and_pending_draft():
     assert dispatched["dispatch"]["urgency_type"] == "Urgent"
     assert dispatched["dispatch"]["dispatched_by"] == "审核员"
     assert [record["action"] for record in dispatched["flow_records"]] == ["event_feedback"]
+    # 非三类可派单事件：即使未派单、状态待复核，也不显示待派发工单
+    other_pending = work_order_view({
+        "event_id": "EVT-2", "event_status": "待复核", "site_name": "丁站",
+        "ai_event_type": "合规运维核查", "operation_records": [],
+    }, None)
+    assert other_pending["pending_dispatch"] is None and other_pending["pending_dispatch_editable"] is False
 
 
 def test_detail_review_columns_exclude_history_and_submission():
@@ -519,16 +548,19 @@ async def workbench_db(tmp_path, monkeypatch):
     async with sessions() as session:
         session.add_all([
             _event("review-a", site="甲站", status="待复核", review_id="r-a", clue="疑似雾炮喷淋",
-                   updated="2026-12-10T09:55:00",
+                   event_type="疑似雾炮喷淋", updated="2026-12-10T09:55:00",
                    structured={"work_order_content": "现象：PM2.5 持续偏低；影响：小时数据有效性受影响；"
                                                      "可能原因：疑似采样管路堵塞。"}),
             _event("review-b", site="乙站", status="待归档", review_id="r-b", event_type="站房环境",
                    updated="2026-12-10T11:05:00"),
-            _event("review-dispatch", site="丙站", status="待反馈", review_id="r-f", updated="2026-12-10T09:05:00"),
+            _event("review-dispatch", site="丙站", status="待反馈", review_id="r-f",
+                   event_type="疑似仪器故障", updated="2026-12-10T09:05:00"),
             _event("review-missing", site="丁站", status="待复核", review_id="r-missing",
-                   updated="2026-12-09T08:30:00"),
-            _event("working", site="甲站", status="已反馈", review_id="r-c", updated="2026-12-10T12:05:00"),
-            _event("failed", site="丙站", status="已反馈", review_id="r-d", updated="2026-12-10T13:05:00"),
+                   event_type="疑似仪器故障", updated="2026-12-09T08:30:00"),
+            _event("working", site="甲站", status="已反馈", review_id="r-c",
+                   event_type="疑似仪器故障", updated="2026-12-10T12:05:00"),
+            _event("failed", site="丙站", status="已反馈", review_id="r-d",
+                   event_type="疑似仪器故障", updated="2026-12-10T13:05:00"),
             # 事件表状态列滞后：归档只记在审核记录上
             _event("archived", site="戊站", status="待复核", review_id="r-e", updated="2026-12-10T07:00:00"),
             _event("unjudged", site="己站", status="未研判", updated="2026-12-10T14:00:00"),
@@ -604,7 +636,7 @@ async def test_workbench_rows_carry_review_state_and_actions(workbench_db):
     )
     assert review_a["dispatch_draft"]["title"] == "甲站智能事件处置工单"
     assert (review_a["site_name"], review_a["site_id"], review_a["event_type"], review_a["ai_suggested_level"]) == (
-        "甲站", "code-甲站", "数据异常", "P1",
+        "甲站", "code-甲站", "疑似雾炮喷淋", "P1",
     )
 
     assert rows["review-b"]["status"] == "待归档" and rows["review-b"]["decision"] == "needs_evidence"
@@ -647,7 +679,7 @@ async def test_workbench_filters_apply_to_rows_and_counts(workbench_db):
     # 筛选项取自已出研判的全部事件，不随其他条件收缩
     assert by_site["filters"] == {
         "sites": sorted(["甲站", "乙站", "丙站", "丁站", "戊站"]),
-        "types": ["数据异常", "站房环境"],
+        "types": sorted(["数据异常", "站房环境", "疑似仪器故障", "疑似雾炮喷淋"]),
         "statuses": sorted(["待复核", "待归档", "待反馈", "已归档"]),
     }
     with pytest.raises(ValueError, match="invalid_workbench_date"):

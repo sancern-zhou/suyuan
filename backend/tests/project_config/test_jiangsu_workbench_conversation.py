@@ -159,15 +159,14 @@ def test_workbench_prompts_follow_business_boundaries_without_tool_manuals():
     assert "人工" in work_order_prompt
 
     assert "业务时间线" in event_prompt
-    assert "外界环境" in event_prompt
-    assert "仪器" in event_prompt
     assert "已有研判" in event_prompt
     assert "审核版本" in event_prompt
     assert "不得提交正式研判" in event_prompt
     assert "待派发工单" in event_prompt
-    assert "工单内容" in event_prompt
-    assert "现象" in event_prompt and "影响" in event_prompt and "可能的原因" in event_prompt
-    assert "120 字" in event_prompt
+    assert "保存草稿不等于派单" in event_prompt
+    assert "页面回执" in event_prompt
+    rules = (PROMPT_DIR.parent / "skills/smart-event-judgment/references/workbench-judgment-rules.md").read_text(encoding="utf-8")
+    assert all(term in rules for term in ("工单内容", "现象", "影响", "可能的原因", "120 字"))
     assert "人工" in event_prompt
 
     # 新提示词写业务口径和输出，不在系统提示词里堆工具名/参数说明。
@@ -334,3 +333,15 @@ async def test_runtime_accepts_steering_for_same_work_item(monkeypatch):
         for message in runtime.writer.session.messages
     )
     assert not any("另一个事件" in message for message in runtime.writer.session.messages)
+
+
+def test_event_modes_delegate_judgment_method_to_skill():
+    for name in ("smart_event_external", "smart_event_instrument", "jiangsu_smart_event_chat"):
+        text = (PROMPT_DIR / f"{name}.md").read_text(encoding="utf-8")
+        assert [line for line in text.splitlines() if line.startswith("## ")] == [
+            "## 智能体定位", "## 工作目标", "## 行为边界"]
+        assert "smart-event-judgment" in text
+        for duplicate in ("六小时", "6 小时", "120 字", "取证顺序", "完全解释", "疑似仪器故障", "rebuttals", "submit_task_review"):
+            assert duplicate not in text, (name, duplicate)
+        if name != EVENT_MODE:
+            assert "受信后台任务" in text and "普通对话" in text

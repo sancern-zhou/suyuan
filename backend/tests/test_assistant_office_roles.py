@@ -47,7 +47,10 @@ def test_office_is_a_leaf_child_of_assistant_and_retains_explicit_session_reuse(
 
     assert "office" in target_mode_values()
     assert {"assistant", "social"}.isdisjoint(target_mode_values())
-    assert delegation_error("assistant", ["office"]) is None
+    # 2026-12-18 DAG 只编排叶子 Agent：office 保留为 call_sub_agent 直连子模式
+    # （默认部署），但不再是 DAG 节点（默认 workflow 通道拒绝）。
+    assert delegation_error("assistant", ["office"], channel="sub_agent") is None
+    assert delegation_error("assistant", ["office"])
     assert delegation_error("query", ["office"])
     assert delegation_error("office", ["knowledge"])
     assert delegation_error("assistant", ["assistant"])
@@ -96,7 +99,7 @@ def test_web_assistant_routes_formal_reports_to_the_platform_and_keeps_workspace
     from config.settings import settings
 
     # 共享默认契约：未声明 assistant_sub_agent_modes 的项目保持轻任务可委派。
-    # 广东的重任务委派版由项目侧测试守护。
+    # 广东的场景收敛版由项目侧测试守护。
     monkeypatch.setattr(settings, "project_id", "default")
     monkeypatch.setattr(prompt_builder, "load_project_mode_prompt", lambda mode: "项目自定义助手提示词")
     web_prompt = build_react_system_prompt("assistant", web_assistant_interactive=True)
@@ -112,6 +115,8 @@ def test_web_assistant_routes_formal_reports_to_the_platform_and_keeps_workspace
     assert "报告在报告模式或委派内完成" in legacy_prompt
     for mode in ("report", "query", "expert"):
         assert delegation_error("assistant", [mode])
+    # 幻灯片/画板走 call_sub_agent 单次委派（专属界面多轮编辑），不入 DAG。
     for mode in ("ppt", "board"):
-        assert delegation_error("assistant", [mode]) is None
+        assert delegation_error("assistant", [mode], channel="sub_agent") is None
+        assert delegation_error("assistant", [mode])
     assert "幻灯片和画板沿用工作空间升级" in web_prompt

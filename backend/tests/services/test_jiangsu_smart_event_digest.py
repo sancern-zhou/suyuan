@@ -425,15 +425,159 @@ def test_pre_event_door_and_video_records_are_highlighted():
     door_page = "\n".join(e["text"] for e in entries if "door" in e["name"])
     video_page = "\n".join(e["text"] for e in entries if "video" in e["name"])
     for page in (door_page, video_page):
-        assert "前 60 分钟内的记录" in page
+        assert "前后6小时内的记录" in page
         assert "运维进站优先核验" in page
     assert "李四" in door_page and "09:40:00" in door_page
+    # 多条线索时区分首条与末条；窗口取线索前后各 6 小时，凌晨的记录才落在窗口外。
+    assert "首条线索前20分钟" in door_page and "末条线索后1小时" in door_page
+    assert "首条线索前2小时" in door_page
     assert "人脸抓拍告警" in video_page and "09:30:00" in video_page
-    # 窗口外的记录仍保留在完整明细表里（不因窗口过滤而丢失）
+    assert "首条线索前2小时30分" in video_page
+    # 窗口外的记录仍保留在完整明细表里（不因窗口过滤而丢失），也不进「前后 6 小时」段
     assert "王五" in door_page and "08:00:00" in door_page
+    # 首页只留离线索最近的那条；多条线索时按首条线索前、触发前、触发后分开计数。
+    index_text = "\n".join(e["text"] for e in entries if e["name"].startswith("digest-00-index"))
+    assert ("线索前后6小时内：门禁3条（首条线索前2、触发后1；触发前最近 09:40:00 李四 合法卡比对通过，"
+            "首条线索前20分钟；触发后最近 12:00:00 赵六 合法卡比对通过，末条线索后1小时）；"
+            "抓拍2条（首条线索前2；触发前最近 09:30:00 抓拍，首条线索前30分钟）；"
+            "在场记录跨越线索时刻") in index_text
+
+
+def test_presence_summary_and_compliance_plan_columns():
+    package = sample_package()
+    package["time_windows"]["event"] = {"start": "2026-12-17 12:00:00", "end": "2026-12-17 12:00:00"}
+    package["sources"]["door"] = {"status": "success", "record_count": 2, "data": {"list": [
+        {"personName": "刘烨", "eventTime": "2026-12-17T09:54:02",
+         "eventName": "acs.acs.eventType.successCard"},
+        {"personName": None, "eventTime": "2026-12-17T10:49:16",
+         "eventName": "acs.acs.eventType.infoOpenDoorByButton"},
+    ]}}
+    package["sources"]["video"] = {"status": "success", "record_count": 2, "data": [
+        {"alarm_id": 1, "event_type": "FaceStrange", "event_type_label": "人脸抓拍告警",
+         "captured_at": "2026-12-17 09:50:44", "camera_name": "站房门口人脸抓拍摄像机"},
+        {"alarm_id": 2, "event_type": "FaceStrange", "event_type_label": "人脸抓拍告警",
+         "captured_at": "2026-12-17 12:04:20", "camera_name": "站房门口人脸抓拍摄像机"},
+    ]}
+    package["sources"]["compliance"] = {"status": "success", "record_count": 1, "data": [
+        {"workingOrderCode": "CH1", "id": 1, "stationCodeStr": "3093A", "orderTypeStr": "巡检单",
+         "orderCreateTypeStr": "计划", "ruleTypeName": "周", "orderStatusStr": "处理中",
+         "currentPointName": "运维复核", "workFlowStatusStr": "待分配",
+         "createTime": "2026-12-17T09:55:06.553", "updateTime": "2026-12-17T11:04:55.303",
+         "orderTitle": "计划任务单", "orderContent": "计划任务单"},
+    ]}
+    entries = build_evidence_digest(package)
+    index_text = "\n".join(e["text"] for e in entries if e["name"].startswith("digest-00-index"))
+    # 入口页给出的是代码对齐好的事实：每条进站记录、工单相对触发线索的先后。
+    assert "## 在场与工单对齐" in index_text
+    assert "触发线索时刻 12:00:00" in index_text
+    assert "门禁 09:54:02 刘烨 刷卡（触发前2小时5分）" in index_text
+    assert "门禁 10:49:16 无姓名 按钮开门（触发前1小时10分）" in index_text
+    assert ("线索前后6小时内：门禁2条（触发前2；触发前最近 10:49:16 无姓名 按钮开门，触发前1小时10分）；"
+            "抓拍2条（触发前1、后1；触发前最近 09:50:44 抓拍，触发前2小时9分；"
+            "触发后最近 12:04:20 抓拍，触发后4分钟）；在场记录跨越线索时刻") in index_text
+    assert "09:55:06 周巡检单（计划｜处理中｜运维复核） 触发前2小时4分创建，计划任务单" in index_text
+    # 首末时间加一句「不代表持续在场」要模型自己对齐，实测会被读成「不能解释」，不再输出。
+    assert "不代表持续在场" not in index_text
+    compliance_page = "\n".join(e["text"] for e in entries if "compliance" in e["name"])
+    assert "创建方式" in compliance_page and "计划" in compliance_page
+    assert "周期" in compliance_page and "周" in compliance_page
+    assert "流程状态" in compliance_page and "待分配" in compliance_page
+    assert len(index_text) < 2000
+
+
+def test_untriggered_mark_hours_remain_separate_from_trigger():
+    package = sample_package()
+    package["time_windows"]["event"] = {"start": "2026-12-17 22:00:00", "end": "2026-12-17 22:00:00"}
+    rows = []
+    for hour in range(13):
+        row = {"timePoint": f"2026-12-17T{hour:02d}:00:00", "pM10": "50", "pM2_5": "25",
+               "sO2": "5", "nO2": "30", "co": "0.6", "o3": "80", "aqi": "60",
+               "pM10_Mark": "", "sO2_Mark": "", "nO2_Mark": "", "cO_Mark": ""}
+        if hour == 11:
+            row["sO2_Mark"] = "H"
+            row["nO2_Mark"] = "H"
+        if hour == 12:
+            row["cO_Mark"] = "H"
+        rows.append(row)
+    package["sources"]["monitoring"] = {
+        "status": "success", "record_count": len(rows),
+        "data": {"station_hour": {"success": True, "status": "success", "record_count": len(rows), "data": rows}},
+    }
+    package["sources"]["door"] = {"status": "success", "record_count": 1, "data": {"list": [
+        {"personName": "陈忠科", "eventTime": "2026-12-17T09:19:03",
+         "eventName": "acs.acs.eventType.successCard"},
+    ]}}
+    package["sources"]["video"] = {"status": "success", "record_count": 2, "data": [
+        {"alarm_id": 1, "event_type": "FaceStrange", "event_type_label": "人脸抓拍告警",
+         "captured_at": "2026-12-17 10:09:13", "camera_name": "站房门口人脸抓拍摄像机"},
+        {"alarm_id": 2, "event_type": "FaceStrange", "event_type_label": "人脸抓拍告警",
+         "captured_at": "2026-12-17 12:38:41", "camera_name": "站房门口人脸抓拍摄像机"},
+    ]}
+    package["sources"]["compliance"] = {"status": "success", "record_count": 1, "data": [
+        {"workingOrderCode": "CH2", "id": 2, "stationCodeStr": "3086A", "orderTypeStr": "巡检单",
+         "orderCreateTypeStr": "计划", "ruleTypeName": "周", "orderStatusStr": "处理中",
+         "currentPointName": "运维填写", "createTime": "2026-12-17T10:13:43.537",
+         "orderTitle": "计划任务单", "orderContent": "计划任务单"},
+    ]}
+    entries = build_evidence_digest(package)
+    index_text = "\n".join(e["text"] for e in entries if e["name"].startswith("digest-00-index"))
+    # 异常标记时段与触发线索分开写：在场记录离触发 9 小时以上，当日有计划单也不算临近。
+    assert "触发线索时刻 22:00:00；异常标记：11:00 SO2/NO2 H；12:00 CO H" in index_text
+    assert "线索前后6小时内无进站/抓拍记录（当日最近 12:38:41 抓拍，触发前9小时21分）" in index_text
+    assert "在场记录跨越线索时刻" not in index_text
+    assert "周巡检单（计划｜处理中｜运维填写） 触发前11小时46分创建，计划任务单" in index_text
+    assert len(index_text) < 2000
+
+
+def test_index_page_keeps_reasons_only_for_sources_without_a_page():
+    """首页要留给「在场与工单对齐」：成功且已有摘要页的来源不再重复 summary，其余仍写原因。"""
+    package = sample_package()
+    package["sources"]["weather"] = {"status": "partial", "record_count": 12, "summary": "气象站 南通：12/24 小时",
+                                     "data": [{"timePoint": "2026-12-18T00:00:00", "temperature": 1.1}]}
+    package["sources"]["video"] = {"status": "failed", "summary": "源库连接失败", "data": []}
+    entries = build_evidence_digest(package)
+    index_text = "\n".join(e["text"] for e in entries if e["name"].startswith("digest-00-index"))
+    rows = {line.split("|")[1]: line for line in index_text.splitlines() if line.startswith("|") and "（" in line}
+    assert rows["monitoring（本站小时监测）"].rstrip().endswith("|success|12|—|")
+    assert "summary=气象站 南通：12/24 小时" in rows["weather（城市气象小时序列）"]
+    assert "summary=源库连接失败" in rows["video（安防告警记录（视频画面））"]
+    # 摘要页首行仍带完整 summary，原因不丢。
+    monitoring = "".join(e["text"] for e in entries if e["name"].startswith("digest-") and "monitoring" in e["name"])
+    assert "summary=本站监测数据采集完成" in monitoring
+
+
+def test_unrelated_work_order_created_after_trigger_is_aligned_on_index_page():
+    """触发后运维到场并新建针对该报警的故障单：首页写出先后与工单对象，不因不是计划单而漏掉。"""
+    package = sample_package()
+    package["time_windows"]["event"] = {"start": "2026-12-17 22:00:00", "end": "2026-12-17 22:00:00"}
+    package["sources"]["door"] = {"status": "success", "record_count": 2, "data": {"list": [
+        {"personName": None, "eventTime": "2026-12-17T23:27:18", "eventName": "acs.acs.eventType.successCard"},
+        {"personName": None, "eventTime": "2026-12-17T22:47:12", "eventName": "acs.acs.eventType.successCard"},
+    ]}}
+    package["sources"]["video"] = {"status": "success", "record_count": 1, "data": [
+        {"alarm_id": 700035, "event_type": "FaceStrange", "event_type_label": "人脸抓拍告警",
+         "captured_at": "2026-12-17 22:40:58", "image_available": True, "image_path": "backend/x/700035.jpg"},
+    ]}
+    package["sources"]["compliance"] = {"status": "success", "record_count": 1, "data": [
+        {"workingOrderCode": "FA1", "orderTypeStr": "故障单", "orderCreateType": "Manual", "orderCreateTypeStr": "计划外",
+         "orderStatusStr": "处理中", "currentPointName": "故障处理", "createTime": "2026-12-17T23:01:48.58",
+         "orderTitle": "12.17射阳监测站no流量报警", "deviceInfo": "NO2分析仪（TE-42i）", "operationUnitName": "江苏苏力"},
+    ]}
+    entries = build_evidence_digest(package)
+    index_text = "\n".join(e["text"] for e in entries if e["name"].startswith("digest-00-index"))
+    assert "门禁2条、抓拍1条，22:40:58—23:27:18" in index_text
+    # 首页写离触发最近的那条；更晚的进站记录仍逐条列在上方。
+    assert ("线索前后6小时内：门禁2条（触发后2；触发后最近 22:47:12 无姓名 刷卡，触发后47分钟）；"
+            "抓拍1条（触发后1；触发后最近 22:40:58 抓拍（有图），触发后40分钟）") in index_text
+    assert "门禁 23:27:18 无姓名 刷卡（触发后1小时27分）" in index_text
+    assert "在场记录跨越线索时刻" not in index_text
+    assert ("23:01:48 故障单（计划外｜处理中｜故障处理｜江苏苏力） 触发后1小时1分创建，"
+            "12.17射阳监测站no流量报警｜NO2分析仪（TE-42i）") in index_text
+    assert len(index_text) < 2000
 
 
 def test_missing_digest_publish_is_atomic_and_never_replaces_existing(tmp_path, monkeypatch):
+    """内容一致的页不动：不重新链接，修改时间也不变。"""
     package = sample_package()
     entries = build_evidence_digest(package)
     preserved = tmp_path / (entries[1]["name"] + ".txt")
@@ -456,6 +600,55 @@ def test_missing_digest_publish_is_atomic_and_never_replaces_existing(tmp_path, 
         manifests = list(pool.map(lambda _: ensure_evidence_digest(tmp_path, package), range(8)))
     assert all(manifest == manifests[0] for manifest in manifests)
     assert len(list(tmp_path.iterdir())) == len(entries)
+
+
+def test_stale_digest_pages_are_republished_when_rendering_changes(tmp_path, monkeypatch):
+    """导读是代码渲染的视图：渲染规则改了，旧页必须让位，否则研判读到的还是旧视图。"""
+    package = sample_package()
+    entries = build_evidence_digest(package)
+    stale = tmp_path / "digest-00-index.txt"
+    stale.write_text("# 旧版导读\n", encoding="utf-8")
+    replaced = []
+    replace = digest_module.os.replace
+
+    def observe_replace(source, destination):
+        replaced.append(destination.name)
+        return replace(source, destination)
+
+    monkeypatch.setattr(digest_module.os, "replace", observe_replace)
+    manifest = ensure_evidence_digest(tmp_path, package)
+    assert replaced == ["digest-00-index.txt"]
+    assert stale.read_text(encoding="utf-8") == entries[0]["text"]
+    assert [item["name"] for item in manifest] == [entry["name"] for entry in entries]
+    assert manifest[0]["chars"] == len(entries[0]["text"])
+    # 再跑一遍内容一致：不再写盘
+    before = stale.stat().st_mtime_ns
+    replaced.clear()
+    ensure_evidence_digest(tmp_path, package)
+    assert not replaced and stale.stat().st_mtime_ns == before
+    assert len(list(tmp_path.iterdir())) == len(entries)
+
+
+def test_stale_page_held_by_a_reader_is_refreshed_on_a_later_call(tmp_path, monkeypatch):
+    """旧页正被读者打开时 Windows 不允许替换：这次先留着，下次调用再换，不留临时文件。"""
+    package = sample_package()
+    entries = build_evidence_digest(package)
+    stale = tmp_path / "digest-00-index.txt"
+    stale.write_text("# 旧版导读\n", encoding="utf-8")
+    replace = digest_module.os.replace
+
+    def busy(source, destination):
+        raise PermissionError(13, "being used by another process")
+
+    monkeypatch.setattr(digest_module.os, "replace", busy)
+    manifest = ensure_evidence_digest(tmp_path, package)
+    assert stale.read_text(encoding="utf-8") == "# 旧版导读\n"
+    assert manifest[0]["chars"] == len("# 旧版导读\n")
+    assert all((tmp_path / f"{entry['name']}.txt").is_file() for entry in entries[1:])
+    assert len(list(tmp_path.iterdir())) == len(entries)
+    monkeypatch.setattr(digest_module.os, "replace", replace)
+    ensure_evidence_digest(tmp_path, package)
+    assert stale.read_text(encoding="utf-8") == entries[0]["text"]
 
 
 def test_index_published_after_complete_sources_and_digests(tmp_path, monkeypatch):
@@ -568,6 +761,23 @@ def test_unicode_line_separators_do_not_break_record_lines():
 
 def _text_of(package, fragment):
     return "\n".join(entry["text"] for entry in build_evidence_digest(package) if fragment in entry["name"])
+
+
+def test_station_alarm_digest_lists_filtered_diagnostics_including_non_environment_rows():
+    package = sample_package()
+    package["sources"]["station_alarm"] = {
+        "status": "success", "record_count": 2, "metadata": {"time_range": ["2026-12-20 02:00:00", "2026-12-21 02:00:00"]},
+        "data": [{"station": {"station_code": "3011A"}, "result": {"alarmLogs": [
+            {"alarmId": "a1", "alarmType": 5, "subCatalog": 1251, "alarmTime": "2026-12-20 19:00:00",
+             "lastDetectTime": "2026-12-20 19:05:00", "resumeTime": "2026-12-21 03:00:00",
+             "description": "重发表堆积", "alarmStatus": "未处理"},
+            {"alarmId": "a2", "alarmType": 5, "subCatalog": 1216, "alarmTime": "2026-12-21 01:00:00",
+             "description": "站房温度"},
+        ]}}],
+    }
+    text = _text_of(package, "station_alarm")
+    assert "重发表堆积" in text and "分类码" in text and "末次检测" in text
+    assert "站房温度" in text
 
 
 def test_constant_and_duplicate_columns_are_folded_not_dropped():

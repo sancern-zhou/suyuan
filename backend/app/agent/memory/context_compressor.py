@@ -374,6 +374,7 @@ The full session history and persisted files remain authoritative.
         self,
         messages: List[Dict[str, Any]],
         history_target_tokens: int | None = None,
+        reserved_tokens: int = 0,
     ) -> tuple[List[List[Dict[str, Any]]], List[List[Dict[str, Any]]]]:
         groups = self._turn_groups(messages)
         if not groups:
@@ -386,11 +387,11 @@ The full session history and persisted files remain authoritative.
             # rendered character length is not a reliable token proxy (especially CJK).
             recent_groups = []
             used_tokens = 0
-            target_tokens = max(0, int(history_target_tokens))
+            target_tokens = max(0, int(history_target_tokens) - max(0, int(reserved_tokens)))
             for group in reversed(groups):
                 group_text = json.dumps(group, ensure_ascii=False, default=str)
                 group_tokens = max(1, token_budget_manager.count_tokens(group_text))
-                if recent_groups and used_tokens + group_tokens > target_tokens:
+                if used_tokens + group_tokens > target_tokens:
                     break
                 recent_groups.insert(0, group)
                 used_tokens += group_tokens
@@ -710,7 +711,31 @@ The full session history and persisted files remain authoritative.
     ) -> List[Dict[str, Any]]:
         existing_memory_text, eligible_messages = self._split_existing_compact_memory(messages_to_compress)
         eligible_messages = self._drop_existing_anchor_messages(eligible_messages)
-        compacted_groups, recent_groups = self._split_recent_groups(eligible_messages, history_target_tokens)
+        protected_messages = self._drop_existing_anchor_messages(protected_messages)
+
+        fixed_tokens = (
+            self._count_message_tokens(anchor_messages)
+            + self._count_message_tokens(protected_messages)
+        )
+        summary_envelope_tokens = self._count_message_tokens([
+            self._create_compact_memory_message(
+                summary_text=existing_memory_text,
+                original_count=original_count,
+                compacted_group_count=0,
+                kept_group_count=0,
+                existing_memory_text=existing_memory_text,
+            )
+        ])
+        summary_reserve = (
+            min(self.COMPACT_SUMMARY_MAX_TOKENS, max(0, int(history_target_tokens) // 4))
+            if history_target_tokens is not None else 0
+        )
+        compacted_groups, recent_groups = self._split_recent_groups(
+            eligible_messages,
+            history_target_tokens,
+            reserved_tokens=(fixed_tokens + summary_envelope_tokens + summary_reserve)
+            if history_target_tokens is not None else 0,
+        )
 
         if not compacted_groups:
             # 没有可摘要的旧轮次：原样返回，是否仍超限由调用方的硬下限决定。
@@ -747,36 +772,49 @@ The full session history and persisted files remain authoritative.
         from app.services.context_trajectory import current_context_step
 
         step = current_context_step()
+        max_summary_passes = self.COMPACT_MAX_SUMMARY_PASSES
 
-        # 分段滚动摘要：每一段连同上一段产出的记忆一起送入模型，被摘要的旧轮次全部
-        # 进入摘要，不再有"预截断丢中段、渲染截断丢尾部"这两处静默丢失。
-        summary_text = existing_memory_text
-        remaining_groups = list(compacted_groups)
-        pass_index = 0
-        while remaining_groups:
-            pass_index += 1
-            if pass_index > self.COMPACT_MAX_SUMMARY_PASSES:
-                raise CompactionSummaryRejected(
-                    "context compaction exceeded the bounded summary passes "
-                    f"({self.COMPACT_MAX_SUMMARY_PASSES})",
-                    cause="exceeded_summary_passes",
+        async def summarize_groups(
+            groups: List[List[Dict[str, Any]]],
+            prior_summary: str,
+            pass_offset: int,
+        ) -> tuple[str, int]:
+            """按现有分段滚动摘要协议合并旧轮次，返回更新后的摘要和已用段数。"""
+            remaining_groups = list(groups)
+            pass_index = pass_offset
+            while remaining_groups:
+                pass_index += 1
+                if pass_index > max_summary_passes:
+                    raise CompactionSummaryRejected(
+                        "context compaction exceeded the bounded summary passes "
+                        f"({max_summary_passes})",
+                        cause="exceeded_summary_passes",
+                    )
+                prior_block = self._render_prior_memory_block(prior_summary)
+                char_budget = self.MAX_RENDERED_HISTORY_CHARS - len(prior_block)
+                chunk, remaining_groups = self._take_summary_chunk(remaining_groups, char_budget)
+                prior_summary = await self._summarize_history_chunk(
+                    original_task=original_task,
+                    prior_block=prior_block,
+                    chunk=chunk,
+                    char_budget=char_budget,
+                    pass_index=pass_index,
+                    step=step,
                 )
-            prior_block = self._render_prior_memory_block(summary_text)
-            char_budget = self.MAX_RENDERED_HISTORY_CHARS - len(prior_block)
-            chunk, remaining_groups = self._take_summary_chunk(remaining_groups, char_budget)
-            summary_text = await self._summarize_history_chunk(
-                original_task=original_task,
-                prior_block=prior_block,
-                chunk=chunk,
-                char_budget=char_budget,
-                pass_index=pass_index,
-                step=step,
-            )
+            return prior_summary, pass_index
+
+        summary_text = existing_memory_text
+        all_compacted_groups = list(compacted_groups)
+        summary_text, pass_index = await summarize_groups(
+            compacted_groups,
+            summary_text,
+            pass_offset=0,
+        )
 
         compact_memory = self._create_compact_memory_message(
             summary_text=summary_text,
             original_count=original_count,
-            compacted_group_count=len(compacted_groups),
+            compacted_group_count=len(all_compacted_groups),
             kept_group_count=len(recent_groups) + (1 if protected_messages else 0),
             existing_memory_text=existing_memory_text,
         )
@@ -786,7 +824,7 @@ The full session history and persisted files remain authoritative.
                 "context_compaction_summary_not_smaller",
                 source_tokens=source_tokens,
                 summary_tokens=summary_tokens,
-                compacted_group_count=len(compacted_groups),
+                compacted_group_count=len(all_compacted_groups),
                 summary_passes=pass_index,
             )
             raise CompactionSummaryRejected(
@@ -795,23 +833,79 @@ The full session history and persisted files remain authoritative.
                 cause="summary_not_smaller",
             )
 
-        recent_messages = self._drop_existing_anchor_messages(
-            self._flatten_groups(recent_groups)
-        )
-        protected_messages = self._drop_existing_anchor_messages(protected_messages)
-        final_messages = [compact_memory] + anchor_messages + recent_messages + protected_messages
+        # 摘要中的数值/锚点与所有保留消息都计入同一目标。摘要实际大小超出预留时，
+        # 把最旧的近期轮次并入摘要，直到完整组装结果回到目标内。
+        while True:
+            compact_memory = self._create_compact_memory_message(
+                summary_text=summary_text,
+                original_count=original_count,
+                compacted_group_count=len(all_compacted_groups),
+                kept_group_count=len(recent_groups) + (1 if protected_messages else 0),
+                existing_memory_text=existing_memory_text,
+            )
+            recent_messages = self._drop_existing_anchor_messages(
+                self._flatten_groups(recent_groups)
+            )
+            final_messages = [compact_memory] + anchor_messages + recent_messages + protected_messages
+            if history_target_tokens is None:
+                break
+            final_tokens = self._count_message_tokens(final_messages)
+            if final_tokens <= history_target_tokens:
+                break
+            if not recent_groups:
+                # 摘要/锚点/受保护消息本身不可再缩：交由外层压缩线兜底，绝不谎报达标。
+                logger.warning(
+                    "context_compaction_target_unreachable",
+                    target_tokens=history_target_tokens,
+                    actual_tokens=final_tokens,
+                    fixed_tokens=fixed_tokens,
+                    summary_tokens=summary_tokens,
+                )
+                break
+            moved_group = recent_groups[0]
+            try:
+                rebudget_summary, rebudget_passes = await summarize_groups(
+                    [moved_group],
+                    summary_text,
+                    pass_offset=pass_index,
+                )
+            except CompactionSummaryRejected as exc:
+                # 已有一份可用摘要；回填无法继续时保留当前投影，交给压缩线硬兜底。
+                logger.warning(
+                    "context_compaction_rebudget_unavailable",
+                    target_tokens=history_target_tokens,
+                    actual_tokens=final_tokens,
+                    pass_index=pass_index,
+                    cause=getattr(exc, "cause", "summary_rejected"),
+                )
+                break
+            summary_text = rebudget_summary
+            pass_index = rebudget_passes
+            recent_groups = recent_groups[1:]
+            all_compacted_groups.append(moved_group)
+            summary_tokens = self._count_message_tokens([
+                self._create_compact_memory_message(
+                    summary_text=summary_text,
+                    original_count=original_count,
+                    compacted_group_count=len(all_compacted_groups),
+                    kept_group_count=len(recent_groups) + (1 if protected_messages else 0),
+                    existing_memory_text=existing_memory_text,
+                )
+            ])
 
         logger.info(
             "[ContextCompressor] Harness Compact 完成",
             original_count=original_count,
             compressed_count=len(final_messages),
-            compacted_group_count=len(compacted_groups),
+            compacted_group_count=len(all_compacted_groups),
             recent_group_count=len(recent_groups),
             protected_count=len(protected_messages),
             summary_length=len(summary_text),
             summary_passes=pass_index,
             source_tokens=source_tokens,
             summary_tokens=summary_tokens,
+            target_tokens=history_target_tokens,
+            final_tokens=self._count_message_tokens(final_messages),
         )
         return final_messages
 

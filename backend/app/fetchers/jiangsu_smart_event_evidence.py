@@ -103,6 +103,10 @@ def _format_time(value: datetime) -> str:
     return value.strftime("%Y-%m-%d %H:%M:%S")
 
 
+def _dict(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
 def _numeric(value: Any) -> float | None:
     try:
         number = float(value)
@@ -326,11 +330,8 @@ def _instrument_pollutant_codes(pollutants: list[str]) -> list[str]:
 
 
 def _is_power_environment_alarm(row: dict[str, Any]) -> bool:
-    raw = row.get("AlarmType")
-    if raw is None:
-        raw = row.get("alarmType")
-    if raw is None:
-        raw = row.get("SubCatalog")
+    raw = next((row[k] for k in ("subCatalog", "SubCatalog", "alarmType", "AlarmType")
+                if row.get(k) not in (None, "")), None)
     try:
         code = int(raw)
     except (TypeError, ValueError):
@@ -339,7 +340,7 @@ def _is_power_environment_alarm(row: dict[str, Any]) -> bool:
 
 
 def _power_environment_alarms(result: Any) -> list[dict[str, Any]]:
-    """从站房设备告警日志结果中提取动环（动力环境）类告警。"""
+    """从站房设备告警日志结果中提取全部动环（动力环境）类告警。"""
     rows: list[dict[str, Any]] = []
     data = result.get("data") if isinstance(result, dict) else None
     for item in data if isinstance(data, list) else []:
@@ -352,15 +353,51 @@ def _power_environment_alarms(result: Any) -> list[dict[str, Any]]:
     return rows
 
 
-def _package_station_alarm_result(result: Any) -> Any:
-    """站房设备告警入包副本：剔除自监控噪声，明细裁剪为动环类。
+def _merge_alarm_sources(
+    station_result: Any, acquisition_result: Any, event_window: dict[str, Any]
+) -> dict[str, Any]:
+    """可回放的两源诊断合并视图；来源窗口不同且无可靠逐条映射时不去重。"""
+    station_rows = []
+    for item in (station_result.get("data") or []) if isinstance(station_result, dict) else []:
+        inner = item.get("result") if isinstance(item, dict) else None
+        if isinstance(inner, dict):
+            station_rows.extend(row for row in inner.get("alarmLogs") or [] if isinstance(row, dict))
+    acquisition_rows = [row for row in (acquisition_result.get("data") or [])
+                        if isinstance(row, dict)] if isinstance(acquisition_result, dict) else []
+    merged = ([{**row, "source": "station_alarm"} for row in station_rows]
+              + [{**row, "source": "acquisition_alarm"} for row in acquisition_rows])
+    start, end = (_parse_time(event_window.get(key)) for key in ("start", "end"))
+    overlaps = []
+    for row in merged:
+        alarm_start = _parse_time(row.get("alarmTime") or row.get("lauchTime") or row.get("lauchtime"))
+        resumed = _parse_time(row.get("resumeTime") or row.get("ResumeTime") or row.get("resumetime"))
+        # 1900 哨兵仅在 ODS 来源确认该约定时可解释为未恢复；这里保守当作缺失，
+        # 不用它单独证明仍活动。发生时间本身在窗口内仍可计作时间重叠线索。
+        if resumed is not None and resumed.year <= 1900:
+            resumed = None
+        overlaps.append(bool(start and end and alarm_start and alarm_start <= end
+                             and (resumed >= start if resumed else alarm_start >= start)))
+    station_window = _dict(_dict(station_result).get("metadata")).get("time_range")
+    acquisition_query = _dict(_dict(acquisition_result).get("metadata")).get("query")
+    acquisition_window = [acquisition_query.get("start_time"), acquisition_query.get("end_time")] if acquisition_query else None
+    def normalized(window):
+        return [_parse_time(value) for value in window] if isinstance(window, (tuple, list)) else []
+    bounds = normalized(station_window)
+    return {
+        "records": merged,
+        "station_record_count": len(station_rows),
+        "acquisition_record_count": len(acquisition_rows),
+        "station_time_range": station_window,
+        "acquisition_time_range": acquisition_window,
+        "event_overlap_count": sum(overlaps),
+        "overlap_rule": "告警发生时间在事件终点前，且恢复时间在事件起点后；恢复时间缺失时只计发生时间位于事件窗内。",
+        "same_window": len(bounds) == 2 and all(bounds) and bounds == normalized(acquisition_window),
+        "note": "两源仅在实际查询范围完全一致时才称同窗；未验证逐条映射时仍分别保留来源记录。事件重叠数不代表两源记录匹配。",
+    }
 
-    站房设备告警（GetAlarmLogsAsync）与数采报警（GetAlarmLogListAsync）同源，
-    是同一告警表的两个投影，通用明细由数采报警源按事件自然日提供；这里只保留
-    数采报警接口没有的部分：平台分类统计（alarmStatistics）、设备状态位
-    （alarmState）与动环（动力环境）类明细。返回新对象、不原地改写共享结果——
-    动环历史门控消费的是同一 task 的完整结果，入包裁剪不得影响门控。
-    """
+
+def _package_station_alarm_result(result: Any) -> Any:
+    """入包副本过滤非诊断噪声并保留全部诊断明细及分类/状态信息。"""
     if not isinstance(result, dict) or not isinstance(result.get("data"), list):
         return result
     if result.get("success") is False:
@@ -379,10 +416,10 @@ def _package_station_alarm_result(result: Any) -> Any:
         source_count += stats["source_record_count"]
         diagnostic_count += stats["diagnostic_record_count"]
         env_count += len(env_rows)
-        new_data.append({**item, "result": {**inner, "alarmLogs": env_rows}})
+        new_data.append({**item, "result": {**inner, "alarmLogs": rows}})
     suppressed = source_count - diagnostic_count
     metadata = dict(result.get("metadata")) if isinstance(result.get("metadata"), dict) else {}
-    metadata["record_count"] = env_count
+    metadata["record_count"] = diagnostic_count
     metadata["alarm_filter"] = {
         "source_record_count": source_count,
         "diagnostic_record_count": diagnostic_count,
@@ -390,12 +427,12 @@ def _package_station_alarm_result(result: Any) -> Any:
     }
     metadata["station_alarm_trim"] = {
         "power_environment_record_count": env_count,
-        "note": "站房设备告警与数采报警同源，入包仅保留动环明细与分类统计/设备状态位；通用明细见数采报警源。",
+        "note": "站房明细保留全部过滤后的诊断行；动环门控使用完整明细。与数采源的查询范围不同，不作同窗或逐条同源匹配假设。",
     }
     packaged = {**result, "data": new_data, "metadata": metadata}
     packaged["summary"] = (
-        f"站房告警查询完成：诊断告警 {diagnostic_count} 条（过滤非诊断系统告警 {suppressed} 条），"
-        f"与数采报警同源，入包仅保留动环明细 {env_count} 条及分类统计/设备状态位。"
+        f"站房告警查询完成：保留过滤后的诊断明细 {diagnostic_count} 条，"
+        f"过滤非诊断系统告警 {suppressed} 条；其中动环类 {env_count} 条。"
     )
     return packaged
 
@@ -484,7 +521,7 @@ def _compact_result(result: Any, *, max_records: int = MAX_INLINE_RECORDS) -> di
     except (TypeError, ValueError):
         declared_count = None
     if isinstance(data, list):
-        compact_data = [_compact(item) for item in data[:max_records]]
+        compact_data = [_compact(item, max_items=max_records) for item in data[:max_records]]
         record_count = declared_count if declared_count is not None else len(data)
     else:
         compact_data = _compact(data if data is not None else {})
@@ -796,16 +833,27 @@ class JiangsuSmartEventEvidenceFetcher:
         # 仅在自然日窗口不足 6 小时时跨日回溯，保证 01:00 从前一日 19:00 起抓取。
         if start - day_start < timedelta(hours=6):
             day_start = start - timedelta(hours=6)
+        # 站房 ODS 的滚动 24 小时在本轮采集截止时刻固定，避免重跑漂移；
+        # 其窗口独立于数采的 day 窗口，便于报告真实范围差异。
+        station_alarm_end = datetime.now(start.tzinfo).replace(microsecond=0) if start.tzinfo else datetime.now().astimezone().replace(microsecond=0)
+        station_alarm_start = station_alarm_end - timedelta(hours=24)
         return {
             "event": {"start": _format_time(start), "end": _format_time(end)},
             "hour": {"start": _format_time(hour_start), "end": _format_time(hour_end)},
             "day": {"start": _format_time(day_start), "end": _format_time(day_end)},
+            "station_alarm": {"start": _format_time(station_alarm_start), "end": _format_time(station_alarm_end)},
         }
 
     @staticmethod
     async def _safe(label: str, operation: Awaitable[Any]) -> dict[str, Any]:
         try:
-            return _compact_result(await operation)
+            result = await operation
+            # 站房行嵌套在单站结果中，通用预览截断会使后面的动环告警无法触发取证。
+            if isinstance(result, dict) and isinstance(result.get("data"), list):
+                size = max((len(_dict(_dict(item).get("result")).get("alarmLogs") or [])
+                            for item in result["data"]), default=0)
+                return _compact_result(result, max_records=max(MAX_INLINE_RECORDS, size))
+            return _compact_result(result)
         except Exception as exc:  # noqa: BLE001 - preserve a visible evidence gap
             return {
                 "success": False,
@@ -1204,10 +1252,10 @@ class JiangsuSmartEventEvidenceFetcher:
             return {
                 "success": True,
                 "status": "skipped",
-                "summary": "当天站房设备告警中无动环（动力环境）类告警，未抓取动环历史。",
+                "summary": "站房查询窗口内未命中动环（动力环境）类告警，未抓取动环历史。",
                 "record_count": 0,
                 "data": [],
-                "gate": {"environment_alarm_count": 0},
+                "gate": {"environment_alarm_count": 0, "query_time_range": _dict(alarm_result.get("metadata")).get("time_range")},
             }
         result = await self._safe(
             "站房动环",
@@ -1221,7 +1269,8 @@ class JiangsuSmartEventEvidenceFetcher:
         )
         result["gate"] = {
             "environment_alarm_count": len(env_alarms),
-            "alarms": _compact(env_alarms[:10]),
+            "query_time_range": _dict(alarm_result.get("metadata")).get("time_range"),
+            "alarms": _compact(env_alarms),
         }
         return _project_environment_result(result)
 
@@ -1356,6 +1405,7 @@ class JiangsuSmartEventEvidenceFetcher:
         profile = _profile(event)
         target_pollutants = _target_pollutants(event)
         collected_at = datetime.now().astimezone()
+        day_window = windows["day"]
         package: dict[str, Any] = {
             "schema_version": EVIDENCE_SCHEMA,
             "package_version": 2,
@@ -1378,7 +1428,9 @@ class JiangsuSmartEventEvidenceFetcher:
                 "instrument_target_pollutants": target_pollutants,
                 "instrument_gated_by": "目标污染物仪器告警（700 < subCatalog < 800）",
                 "instrument_alarm_lookback_days": 7,
-                "environment_gated_by": "站房设备告警日志中的动环（动力环境）类告警",
+                "environment_gated_by": "站房查询窗口内的全部过滤后诊断明细中命中的动环类告警",
+                "station_alarm_time_range": [windows["station_alarm"]["start"], windows["station_alarm"]["end"]],
+                "acquisition_alarm_time_range": [day_window["start"], day_window["end"]],
                 "qc_severe_only": True,
                 "compliance_scope": "event_natural_day",
                 "video_window_scope": "事件自然日（当天）",
@@ -1401,7 +1453,6 @@ class JiangsuSmartEventEvidenceFetcher:
             return package
 
         hour_window = windows["hour"]
-        day_window = windows["day"]
         # 上游告警常缺城市名，先补齐再抓气象/区域对比。
         if not str(event.get("city_name") or "").strip():
             resolved_city = await self._resolve_city(station_code)
@@ -1411,10 +1462,14 @@ class JiangsuSmartEventEvidenceFetcher:
         fetch_set = set(profile["fetch"])
         station_alarm_task: Awaitable[dict[str, Any]] | None = None
         if "station_alarm" in fetch_set or "environment" in fetch_set:
-            # 站房设备告警接口原生按查询当日返回（原平台固定 TimePoint=今天00:00~明天00:00）。
+            # 站房 ODS 取本轮固定的滚动 24 小时窗口；数采仍按事件自然日窗口查询。
             station_alarm_task = asyncio.ensure_future(
                 self._safe(
-                    "站房告警", self.station_alarm_tool.execute(station_codes=[station_code])
+                    "站房告警", self.station_alarm_tool.execute(
+                        station_codes=[station_code],
+                        start_time=windows["station_alarm"]["start"],
+                        end_time=windows["station_alarm"]["end"],
+                    )
                 )
             )
             if "station_alarm" in fetch_set:
@@ -1441,7 +1496,11 @@ class JiangsuSmartEventEvidenceFetcher:
                 station_alarm_task
                 or asyncio.ensure_future(
                     self._safe(
-                        "站房告警", self.station_alarm_tool.execute(station_codes=[station_code])
+                        "站房告警", self.station_alarm_tool.execute(
+                            station_codes=[station_code],
+                            start_time=windows["station_alarm"]["start"],
+                            end_time=windows["station_alarm"]["end"],
+                        )
                     )
                 ),
             )
@@ -1496,6 +1555,11 @@ class JiangsuSmartEventEvidenceFetcher:
                         "reason": package["sources"][name].get("summary") or "未返回有效证据",
                     }
                 )
+        if "station_alarm" in sources and "acquisition_alarm" in sources:
+            comparison = _merge_alarm_sources(package["sources"]["station_alarm"],
+                                              package["sources"]["acquisition_alarm"], windows["hour"])
+            comparison.pop("records")  # 原文保留在各自的来源页，不再次复制。
+            package["alarm_comparison"] = comparison
         package["source_alarm"] = _compact(event.get("evidence", {}).get("alarm"))
         merged_alarms = event.get("evidence", {}).get("alarms")
         if isinstance(merged_alarms, list) and merged_alarms:
@@ -1517,7 +1581,7 @@ class JiangsuSmartEventEvidenceFetcher:
             "覆盖启用省控站中 100 个有分片站点的小时分片 11 项动环指标（3072A、7099A 无分片，非省控站总数），数据截至最近一次同步整点；"
             "30 秒曲线与分片未覆盖项（钢瓶压力/烟感/水浸等）不在证据包内，分片缺失时记录为 failed gap。",
             "质控操作记录仅保留严重告警类型（不合格/超差等非合格结果）。",
-            "站房设备告警接口原生仅返回查询当日数据，且与数采报警同源；入包仅保留动环明细与分类统计/设备状态位，通用明细见数采报警源。",
+            "站房告警按 time_windows.station_alarm 查询，数采报警按 time_windows.day 查询；两个实际范围分别记录，不假定同窗或逐条同源。站房保留过滤后的全部诊断明细，动环门控使用全部匹配行。",
             "平台告警源已移除：原 ALMsummary 仓储无平台 API 可查。",
             "合规工单按事件涉及自然日查询，用于判断同站点同日操作是否能够解释异常线索。",
             "区域对比按同区县省控站点取原始记录；全市其余省控站点仅计算事件窗口均值与差值，不落原始记录。",

@@ -21,7 +21,6 @@ from app.tools.jiangsu.query_tools import (
 )
 from app.tools.jiangsu.work_order_dispatch import JiangsuFaultWorkOrderDraftTool
 from app.tools.query.jiangsu_cube_metrics.tool import JiangsuQueryMetricsTool
-from app.tools.query.jiangsu_ops_metrics.tool import JiangsuOpsMetricsTool
 from app.tools.query.jiangsu_ops_sql_query.tool import ExecuteJiangsuOpsSQLQueryTool
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -208,11 +207,6 @@ async def test_metrics_describe_branches_carry_status_and_metadata(monkeypatch):
 
     described = await tool.execute(describe_cube="WorkOrder")
     assert described["status"] == "success" and described["metadata"]["cube"] == "WorkOrder"
-
-    restricted = JiangsuOpsMetricsTool()
-    monkeypatch.setattr(restricted, "_audit", no_audit)
-    index = await restricted.execute(describe_cube="cubes")
-    assert index["status"] == "success" and index["metadata"]["operation"] == "cube_index"
 
 
 # ---------------------------------------------------------------- 参数契约

@@ -14,10 +14,9 @@ import structlog
 
 from app.agent.workflow.protocol import strip_embedded_json_blocks
 from app.agent.workflow.resource_handoff import result_resource_declarations
-from app.agent.workflow.target_mode_contract import target_mode_values
 from app.agent.workflow import route_decisions
 from app.agent.workflow.coordinator import WorkflowCoordinator, WorkflowNodeSpec
-from app.agent.workflow.delegation import delegation_error
+from app.agent.workflow.delegation import dag_node_modes, delegation_error
 from app.agent.workflow.quota_resume import schedule_quota_resume
 from app.tools.base.tool_interface import LLMTool, ToolCategory
 from app.utils.argument_coercion import coerce_json_object, coerce_json_value
@@ -113,6 +112,9 @@ _WORKFLOW_SCHEMA_DESCRIPTION_HEAD = (
     "必须同时满足才用：①任务重到单节点做不完或会耗尽上下文；②能拆成真正并行的独立分支。"
     "顺序执行的多个步骤、单件交付、只是步骤多或耗时长，都不构成 DAG 理由——那些直接做，或必要时单次 call_sub_agent。"
     "有新增能力的工作直接做；已有专门工具的活（取数、文档制作、报告正文）用那个工具。\n"
+    "【节点只编叶子 Agent】target_mode 枚举即本部署可编排的叶子清单：问数/专家精简子模式与项目工作流子模式。"
+    "办公、知识问答、幻灯片、画板、工单审核等面向交付交互或可再委派的模式不入 DAG——"
+    "办公文档由你直接完成，其余用 call_sub_agent 单次委派。\n"
     "提交一个 DAG 工作流：节点按 dependencies 并行或串行执行，适合问数、专家研判、"
     "多源数据分析与分阶段报告等需要多子 Agent 协作的任务；单一取数或单问题委派直接用 call_sub_agent。"
     "编排由你自主决定节点数量、target_mode 与 goal：每个节点必须有唯一 task_id、target_mode、goal，"
@@ -611,7 +613,7 @@ class RunAgentWorkflowTool(LLMTool):
 
         schema = deepcopy(super().get_function_schema())
         properties = schema["parameters"]["properties"]
-        properties["workflow"]["properties"]["nodes"]["items"]["properties"]["target_mode"]["enum"] = target_mode_values()
+        properties["workflow"]["properties"]["nodes"]["items"]["properties"]["target_mode"]["enum"] = dag_node_modes()
         schema["description"] = build_workflow_schema_description()
         return schema
 
@@ -686,7 +688,7 @@ class RunAgentWorkflowTool(LLMTool):
                                             "task_id": {"type": "string"},
                                             "target_mode": {
                                                 "type": "string",
-                                                "enum": target_mode_values(),
+                                                "enum": dag_node_modes(),
                                                 "description": "目标 Agent 模式；编排前用 describe_mode='<模式名>' 查看该模式定位与边界。",
                                             },
                                             "goal": {"type": "string"},

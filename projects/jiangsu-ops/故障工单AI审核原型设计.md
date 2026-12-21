@@ -516,7 +516,7 @@ GET  /api/jiangsu/fault-order-audits/metrics
 - 原始快照保存在本机 `DATA_REGISTRY_DIR` 对应会话目录，不进入 Git；
 - 本轮查询曾遇到 Token 服务 503 和详单慢响应，原型将其定义为自动审核硬门禁，而不是忽略或使用旧数据补齐；
 - 212 张的 `orderTitle`、`orderContent`、`otherContent` 以及详单 `details.submitRemark` 均已逐单进入内容分析；9 张明确剔除意见是清单子集，116 张详单文本剔除候选是另一个证据口径，两者不应混用；
-- 全量详单分析产物保存在 `backend/backend_data_registry_jiangsu_ops/sessions/agent_session_prototype_fault_order_ai_audit_20260824_details_analysis/data/jiangsu_fault_work_order_detail_analysis--9470f029307d4dc69b9c20261b87fa5b.json`，共 212 条；
+- 全量详单分析产物保存在当时本机会话目录 `agent_session_prototype_fault_order_ai_audit_20260824_details_analysis`（原型会话数据已清理，不入库），共 212 条；
 - 故障分类为原型路由分类，依据 212 张的全部可用文本字段，后续应以详单、设备、质控、告警和人工最终结论校准；
-- 逐单内容提取产物保存在 `backend/backend_data_registry_jiangsu_ops/sessions/agent_session_prototype_fault_order_ai_audit_20260824_analysis/data/jiangsu_fault_work_order_content_analysis--708b7e496be648559a306895e183e7e1.json`，共 212 条；
+- 逐单内容提取产物保存在当时本机会话目录 `agent_session_prototype_fault_order_ai_audit_20260824_analysis`（原型会话数据已清理，不入库），共 212 条；
 - 文中所有“剔除”均指审核建议；在正式平台回写适配、权限、幂等、审计和灰度指标完成前，不执行监测数据修改。

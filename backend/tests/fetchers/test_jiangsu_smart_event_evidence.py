@@ -9,6 +9,7 @@ from app.fetchers.jiangsu_smart_event_evidence import (
     JiangsuSmartEventEvidenceFetcher,
     _compact_result,
     _instrument_pollutant_codes,
+    _merge_alarm_sources,
     _package_station_alarm_result,
     _profile,
     _project_instrument_status,
@@ -81,6 +82,12 @@ def test_windows_define_event_hour_and_day_scopes():
     assert windows["hour"] == {"start": "2026-09-09 10:00:00", "end": "2026-09-09 11:59:59"}
     # 当天窗口覆盖事件自然日。
     assert windows["day"] == {"start": "2026-09-09 00:00:00", "end": "2026-09-09 23:59:59"}
+    assert windows["station_alarm"]["end"] >= windows["event"]["end"]
+    from datetime import datetime, timedelta
+    station_start = datetime.fromisoformat(windows["station_alarm"]["start"])
+    station_end = datetime.fromisoformat(windows["station_alarm"]["end"])
+    assert station_end - station_start == timedelta(hours=24)
+    assert windows["station_alarm"] != windows["day"]
     # 起止在同一小时内时区间退化为单个整点小时。
     single = JiangsuSmartEventEvidenceFetcher._windows({
         "event_start_time": "2026-09-09T10:15:00+08:00",
@@ -92,6 +99,10 @@ def test_windows_define_event_hour_and_day_scopes():
         "event_start_time": "2026-09-09T01:15:00+08:00",
     })
     assert early["day"]["start"] == "2026-09-08 19:15:00"
+    early_start = datetime.fromisoformat(early["station_alarm"]["start"])
+    early_end = datetime.fromisoformat(early["station_alarm"]["end"])
+    assert early_end - early_start == timedelta(hours=24)
+    assert early["station_alarm"] != early["day"]
 
 
 
@@ -197,7 +208,7 @@ def _station_alarm_result_with_noise():
         "success": True,
         "status": "success",
         "summary": "站房告警查询完成：并发查询 1 个站点，返回 6 条告警记录。",
-        "metadata": {"record_count": 6},
+        "metadata": {"record_count": 6, "time_range": ["2026-09-13 17:00:00", "2026-09-14 22:00:00"]},
         "data": [{
             "station": {"station_code": "3011A"},
             "result": {"alarmLogs": [
@@ -217,22 +228,23 @@ def _station_alarm_result_with_noise():
     }
 
 
-def test_station_alarm_packaging_trims_to_power_environment_detail():
+def test_station_alarm_packaging_keeps_all_filtered_diagnostic_detail():
     packaged = _package_station_alarm_result(_station_alarm_result_with_noise())
     rows = packaged["data"][0]["result"]["alarmLogs"]
-    assert [row["AlarmType"] for row in rows] == [1216]
+    assert [row["AlarmType"] for row in rows] == [750, 1216]
     # 数采报警接口没有的统计与状态位原样保留。
     inner = packaged["data"][0]["result"]
     assert inner["alarmStatistics"] == [{"name": "仪器状态", "count": 1}, {"name": "动力环境", "count": 1}]
     assert inner["alarmState"] == {"staTemp": 1}
-    assert packaged["metadata"]["record_count"] == 1
+    assert packaged["metadata"]["record_count"] == 2
     assert packaged["metadata"]["alarm_filter"] == {
         "source_record_count": 6,
         "diagnostic_record_count": 2,
         "suppressed_record_count": 4,
     }
     assert packaged["metadata"]["station_alarm_trim"]["power_environment_record_count"] == 1
-    assert "同源" in packaged["summary"]
+    assert "同窗" not in packaged["summary"]
+    assert "动环类 1 条" in packaged["summary"]
 
 
 def test_station_alarm_packaging_does_not_mutate_shared_gate_result():
@@ -242,6 +254,27 @@ def test_station_alarm_packaging_does_not_mutate_shared_gate_result():
     gate_rows = source["data"][0]["result"]["alarmLogs"]
     assert [row["AlarmType"] for row in gate_rows] == [231, 212, 622, 0, 750, 1216]
     assert packaged is not source
+
+
+def test_merge_alarm_sources_preserves_source_ranges_and_overlapping_rows():
+    station = {
+        "metadata": {"time_range": ["2026-12-20 02:00:00", "2026-12-21 02:00:00"]},
+        "data": [{"result": {"alarmLogs": [
+            {"alarmId": "s1", "alarmTime": "2026-12-20 19:00:00", "resumeTime": "2026-12-21 03:00:00"}
+        ]}}],
+    }
+    acquisition = {"metadata": {"query": {
+        "start_time": "2026-12-20 00:00:00", "end_time": "2026-12-20 23:59:59"
+    }}, "data": [{"id": "a1", "lauchTime": "2026-12-20 19:00:00"}]}
+
+    merged = _merge_alarm_sources(station, acquisition, {
+        "start": "2026-12-21 01:00:00", "end": "2026-12-21 02:00:00"
+    })
+
+    assert [row["source"] for row in merged["records"]] == ["station_alarm", "acquisition_alarm"]
+    assert merged["event_overlap_count"] == 1
+    assert merged["same_window"] is False
+    assert merged["station_time_range"] != merged["acquisition_time_range"]
 
 
 def test_station_alarm_packaging_passthrough_failed_result():
@@ -293,10 +326,11 @@ async def test_fetch_wires_station_alarm_packaging(monkeypatch):
 
     source = package["sources"]["station_alarm"]
     rows = source["data"][0]["result"]["alarmLogs"]
-    # 通用明细（750 仪器状态）交由数采报警源承载，站房源只留动环明细。
-    assert [row["AlarmType"] for row in rows] == [1216]
+    # 站房保留过滤后的全部诊断明细，不假设与数采源同窗或可逐条匹配。
+    assert [row["AlarmType"] for row in rows] == [750, 1216]
     assert source["metadata"]["alarm_filter"]["suppressed_record_count"] == 4
     assert source["metadata"]["station_alarm_trim"]["power_environment_record_count"] == 1
+    assert source["metadata"]["time_range"] == ["2026-09-13 17:00:00", "2026-09-14 22:00:00"]
 
 
 def test_power_environment_alarm_classification():
@@ -539,6 +573,7 @@ async def test_comparison_computes_regional_deltas_for_nearby_and_city_rest():
         "event": {"start": "2026-09-09 10:00:00", "end": "2026-09-09 11:00:00"},
         "hour": {"start": "2026-09-09 10:00:00", "end": "2026-09-09 10:59:59"},
         "day": {"start": "2026-09-09 00:00:00", "end": "2026-09-09 23:59:59"},
+        "station_alarm": {"start": "2026-09-08 10:00:00", "end": "2026-09-09 11:00:00"},
     }
 
     result = await fetcher._comparison(
@@ -957,3 +992,21 @@ def test_video_profile_is_fetched_for_all_triggers():
     for trigger in ("power", "network", "environment", "instrument"):
         profile = _profile({"event_trigger_type": f"jiangsu.smart_event.alarm.{trigger}"})
         assert "video" in profile["fetch"], trigger
+
+
+@pytest.mark.asyncio
+async def test_station_subcatalog_after_preview_limit_reaches_environment_gate():
+    from app.fetchers.jiangsu_smart_event_evidence import _power_environment_alarms
+
+    async def read_station():
+        noise = {"alarmType": "5", "subCatalog": "304"}
+        env = {"alarmType": "5", "subCatalog": "1216", "alarmId": "last"}
+        return {"success": True, "status": "success", "data": [
+            {"result": {"alarmLogs": [noise] * 500 + [env]}}]}
+
+    result = await JiangsuSmartEventEvidenceFetcher._safe("站房告警", read_station())
+    assert [row["alarmId"] for row in _power_environment_alarms(result)] == ["last"]
+    packaged = _package_station_alarm_result(result)
+    assert packaged["metadata"]["alarm_filter"] == {
+        "source_record_count": 501, "diagnostic_record_count": 1, "suppressed_record_count": 500}
+    assert packaged["metadata"]["station_alarm_trim"]["power_environment_record_count"] == 1

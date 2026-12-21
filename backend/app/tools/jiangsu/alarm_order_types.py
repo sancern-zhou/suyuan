@@ -50,6 +50,25 @@ _ORDER_TYPE_HINTS: tuple[tuple[str, frozenset[str]], ...] = (
     })),
 )
 
+# 自动生成待派发工单只针对平台三种告警工单对应的最终事件类型；其余事件类型
+# （合规运维核查、疑似外界环境影响、数据异常待研判、其他待人工复核等）不生成。
+# 设备故障类沿用仪器故障分类：供电/站房停电、数采公共系统、站房环境在事件中心
+# 同属 instrument-fault 类别，平台侧统一用 InstrumentFault。
+DISPATCH_EVENT_TYPE_ORDER_TYPES: dict[str, str] = {
+    "疑似仪器故障": "InstrumentFault",
+    "疑似站房停电": "InstrumentFault",
+    "疑似公共系统异常": "InstrumentFault",
+    "疑似站房环境影响": "InstrumentFault",
+    "仪器故障": "InstrumentFault",
+    "设备故障": "InstrumentFault",
+    "疑似雾炮喷淋": "FogCannon",
+    "雾炮喷淋": "FogCannon",
+    "疑似人员进入采样区干扰操作": "PersonIntrusion",
+    "人员进入采样区": "PersonIntrusion",
+    "人员闯入": "PersonIntrusion",
+    "人员入侵": "PersonIntrusion",
+}
+
 
 def platform_order_type_catalog() -> list[dict[str, str]]:
     """Platform-defined alarm order types, in display order."""
@@ -74,6 +93,27 @@ def default_platform_order_type() -> str:
     except Exception:  # pragma: no cover - settings import is guaranteed in runtime
         configured = ""
     return configured if configured in ALARM_ORDER_TYPE_LABELS else DEFAULT_ALARM_ORDER_TYPE
+
+
+def final_event_type(event: Mapping[str, Any] | None) -> str:
+    """事件最终类型：人工最终类型优先，其次 AI 研判类型，最后事件当前类型。"""
+    if not isinstance(event, Mapping):
+        return ""
+    for key in ("manual_final_event_type", "ai_event_type", "event_type"):
+        text = str(event.get(key) or "").strip()
+        if text:
+            return text
+    return ""
+
+
+def dispatch_order_type_for_event(event: Mapping[str, Any] | None) -> str | None:
+    """按最终事件类型返回待派发工单的平台报警类型；不属于三类可派单事件返回 None。"""
+    order_type = DISPATCH_EVENT_TYPE_ORDER_TYPES.get(final_event_type(event))
+    return order_type
+
+
+def is_dispatchable_event(event: Mapping[str, Any] | None) -> bool:
+    return dispatch_order_type_for_event(event) is not None
 
 
 def resolve_platform_order_type(

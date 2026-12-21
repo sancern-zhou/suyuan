@@ -5,7 +5,7 @@
 
 用户确认将设备生命周期表 `opa_product_data.log_device` 纳入同步后，对三个源库做了"仍在活跃写入但不在同步范围"的全量扫描
 （方法：dm_db_partition_stats 取行数 → 过滤空表/年份分区壳 → 逐表对最优时间列取 MAX，阈值 ≥2026-09-01）。
-扫描与取样脚本：`sync/survey_active_tables.py`、`sync/sample_candidates.py`、`sync/find_lifecycle_tables.py`。
+扫描与取样脚本：`sync/survey_active_tables.py`、`sync/sample_candidates.py`、`sync/find_lifecycle_tables.py`（均为一次性复盘脚本，已于 2026-12-18 清理，历史见 git）。
 
 ### 本次新纳入同步
 

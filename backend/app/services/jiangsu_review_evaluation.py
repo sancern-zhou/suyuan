@@ -30,8 +30,18 @@ def _save(store, data):
 
 
 def catalog(store, scene):
-    entries = (store.get('js_review_index', key) for key in store.list_ids('js_review_index'))
-    return sorted((e for e in entries if e['scene'] == scene), key=lambda e: e['created_at'], reverse=True)
+    """只列每个批次链的最新版本：每次标注生成新版本（parent_id 指向上一版），旧版本不再单列。"""
+    entries = [entry for entry in (store.get('js_review_index', key) for key in store.list_ids('js_review_index'))
+               if entry['scene'] == scene]
+    by_id = {entry['dataset_id']: entry for entry in entries}
+    superseded = {entry.get('parent_id') for entry in entries}
+    leaves = [entry for entry in entries if entry['dataset_id'] not in superseded]
+    for entry in leaves:
+        depth, current = 1, entry
+        while (current := by_id.get(current.get('parent_id'))):
+            depth += 1
+        entry['version_count'] = depth
+    return sorted(leaves, key=lambda entry: entry['created_at'], reverse=True)
 
 
 def freeze(store, scene, name, items):
@@ -40,7 +50,7 @@ def freeze(store, scene, name, items):
     cases, outputs = [], {}
     for item in items:
         key = sha256(_canonical_json([scene, item])).hexdigest()
-        case = dict(item, id=key, expected=None, note='', error=None, evidence_id=None)
+        case = dict(item, id=key, expected=None, note='', error=None, evidence_id=None, station='')
         try:
             source = sources.load_source(scene, **item, include_prediction=True)
         except ValueError as exc:
@@ -49,6 +59,7 @@ def freeze(store, scene, name, items):
             outputs[key] = None
         else:
             case.update(subject_id=source['subject_id'], sop_id=source.get('sop_id'),
+                        station=source.get('station', ''),
                         evidence_id=store.put('js_review_evidence', source['evidence']))
             outputs[key] = source['prediction']
         cases.append(case)
@@ -92,13 +103,14 @@ def evidence(store, key, cid):
 
 
 def label(store, key, case_id, expected, note):
+    """记录专家标注，生成新的评测版本。判定说明选填：评测对照的是结论，说明只供回看。"""
     data = _dataset(store, key)
     case = _case(data, case_id)
     if _is_scored(store, key):
         raise ValueError('此盲标批次已评分锁定；如需修订结论，请重新冻结新批次')
     if (case.get('reviewer') or case['error'] or case.get('evidence_id') is None
-            or expected not in ANSWERS[data['scene']] or not note.strip()):
-        raise ValueError('请核实证据，选择有效结论并填写依据')
+            or expected not in ANSWERS[data['scene']]):
+        raise ValueError('请核实证据并选择有效结论；已标注或证据不可用的案例不能重复标注')
     cases = [dict(c) for c in data['cases']]
     target = next(c for c in cases if c['id'] == case_id)
     target.update(expected=expected, note=note.strip(), reviewer=store.owner_id, labeled_at=_now())

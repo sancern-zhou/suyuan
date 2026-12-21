@@ -1,14 +1,16 @@
 id: compute
 name: 计算
-description: 查看会话 JSON、CSV 的字段和筛选样本，在会话沙箱内执行 Python 做数据处理、计算与自定义图表，并提供写文件、列目录、搜索文件等文件操作；只写会话沙箱，不访问外部系统。
-version: 4
+description: 在会话沙箱内执行 Python 做数据处理、计算与自定义图表，并提供写文件、列目录、搜索文件等文件操作；只写会话沙箱，不访问外部系统。会话 JSON、CSV 的字段查看与筛选样本用 read_data（read_file 的结构化数据搭档，宿主白名单自带）。
+version: 5
 risk: write
 default_enabled: true
 # deferred 默认档：执行与交付锚点常驻；write_file/search_files 在 600 字符
 # 存根豁免线以下，声明进 deferred 也不会被存根化，放 resident 更诚实。
+# read_data 不在本清单：2026-12-17 起它进宿主模式白名单（8f4f842e5），
+# 插件再声明会与宿主所有权冲突，整个插件被判 invalid_manifest（2026-12-18 事故）。
 tools:
   resident: [execute_python, write_file, search_files]
-  deferred: [read_data, execute_echarts_python, grep, list_directory]
+  deferred: [execute_echarts_python, grep, list_directory]
 requires: []
 # 技能是用户可维护的方法资产：能用 write_file 落盘技能，就配一份写法技能，
 # 否则模型每次都要读源码去拼 frontmatter 契约与目录规则。

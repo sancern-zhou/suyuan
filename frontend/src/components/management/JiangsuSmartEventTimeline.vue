@@ -42,7 +42,7 @@
                   @pointerenter="previewTail(node, $event)" @pointerleave="deferClose"
                   @focus="previewTail(node, $event)" @blur="deferClose" @click="pinTail(node, $event)">
                   <NodeIcon :icon="iconOf(node).icon" :kind="iconOf(node).kind"/>
-                  <time>{{ fmtClock(node.at) }}</time>{{ node.kind === 'judgment' ? 'AI ' : '' }}{{ node.title }}
+                  <time>{{ fmtClock(node.at) }}</time>{{ node.trigger ? `告警触发 · ${node.type}` : node.kind === 'judgment' ? `AI ${node.title}` : node.title }}
                 </button>
               </span>
               <!-- 事件时段之外的核心节点（次日的派单、反馈）：时间轴画不到，列在标题行里 -->
@@ -62,7 +62,7 @@
                   @blur="deferClose"
                   @click.stop="pinTail(node, $event)"
                 >
-                  <NodeIcon :icon="iconOf(node).icon" :kind="iconOf(node).kind"/>{{ node.title }} <time>{{ fmtDayClock(node.at) }}</time>
+                  <NodeIcon :icon="iconOf(node).icon" :kind="iconOf(node).kind"/>{{ node.trigger ? `告警触发 · ${node.type}` : node.title }} <time>{{ fmtDayClock(node.at) }}</time>
                 </button>
               </span>
               <button v-if="hasMoreEvents" type="button" :aria-expanded="showEvents" @click="showEvents = !showEvents">
@@ -304,7 +304,7 @@ const skippedText = computed(() => !range.value ? ''
   : tracks.value.main.length || restTracks.value.length ? ''
     : sources.value.monitoring?.status === 'success' ? '本日设备未返回小时观测，时序图无曲线可画' : '未采集本站小时监测数据')
 const iconOf = smartEventNodeIcon
-const keyEvents = computed(() => events.value.filter(node => node.core && node.kind !== 'clue' && !isOutside(node)))
+const keyEvents = computed(() => events.value.filter(node => node.core && (node.kind !== 'clue' || node.trigger) && !isOutside(node)))
 // 节点图标：单色线性 SVG（currentColor 描边），形状随 icon 键取自 SMART_EVENT_ICON_PATHS，
 // 颜色随节点类型的 data-kind 配色走（图例、节点、浮窗共用同一套形状）
 const NodeIcon = props => h('svg', {
@@ -326,7 +326,7 @@ const rowHeight = computed(() => {
 const ratioOf = at => Math.min(1, Math.max(0, (at - viewRange.value.start) / (viewRange.value.end - viewRange.value.start)))
 const isOutside = node => !range.value || node.at < range.value.start || node.at > range.value.end
 // 事件时段外的核心节点：时间轴画不到，列在事件带标题行里；「更多事件」清单不再重复列它们
-const tailEvents = computed(() => events.value.filter(node => node.core && node.kind !== 'clue' && isOutside(node)))
+const tailEvents = computed(() => events.value.filter(node => node.core && (node.kind !== 'clue' || node.trigger) && isOutside(node)))
 const outsideEvents = computed(() => events.value.filter(node => !node.core && isOutside(node)))
 const hasMoreEvents = computed(() => events.value.some(node => !node.core))
 // 事件带只画当前视野内的核心节点；其余节点由「更多事件」控制

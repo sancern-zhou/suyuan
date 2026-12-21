@@ -46,6 +46,7 @@ async def test_update_draft_saves_only_patch_and_returns_refresh_command(monkeyp
     calls = {}
     event = {
         "event_id": "EVT-1", "event_status": "待复核", "site_name": "甲站",
+        "ai_event_type": "疑似雾炮喷淋",
         "ai_judgment": {"final_response": "研判结论"},
         "dispatch_draft_override": {"title": "人工偏好的标题"},
         "dispatch_draft_updated_at": "2026-12-16T10:00:00+08:00",

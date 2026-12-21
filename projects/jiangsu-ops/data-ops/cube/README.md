@@ -44,7 +44,7 @@ PowerShell/Python 消费同理：先 `POST /cubejs-api/v1/login`（body `{"token
 ## 修改口径的正确姿势
 
 1. 改 `sync/datasets/*.yaml`（契约）与 `dbt/models/*.sql`（实现）
-2. 同步改本目录 `schema/*.js`（三者口径必须一致；盘点底稿见 `../指标口径盘点.md`）
+2. 同步改本目录 `schema/*.js`（三者口径必须一致；盘点底稿 `指标口径盘点.md` 维护在部署目录 `E:\Tools\suyuan-jiangsu\`，不入库）
 3. 重启 Cube 任务：`schtasks /end /tn SuyuanJiangsu-Cube && schtasks /run /tn SuyuanJiangsu-Cube`
 
 ## 坑（重装时必读）

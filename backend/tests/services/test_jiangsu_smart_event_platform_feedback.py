@@ -25,6 +25,7 @@ def _seed_event(service, *, event_id="evt-feedback", site="320382004"):
         "alarmtime": "2026-10-23 08:00:00", "ddRuleType": "仪器报警",
     })
     event["event_status"] = "待复核"
+    event["event_type"] = event["ai_event_type"] = "疑似仪器故障"
     store.setdefault("events", []).append(event)
     service._save_store(store)
     store = service._load_store()

@@ -24,7 +24,7 @@ def patch_sources(monkeypatch, predictions):
         if review_id not in predictions:
             raise ValueError('无法核实本轮预测或证据快照，不能用于评测')
         payload = {'review_id': review_id, 'subject_id': 'S' + review_id[-3:], 'version': version,
-                   'updated_at': '2026-12-16T00:00:00', 'sop_id': 'SOP-02',
+                   'updated_at': '2026-12-16T00:00:00', 'sop_id': 'SOP-02', 'station': '示例站',
                    'evidence': {'monitoring': {'value': 1}}}
         if include_prediction:
             payload['prediction'] = predictions[review_id]
@@ -40,6 +40,8 @@ def test_order_blind_flow_and_metrics(store, monkeypatch):
     batch = ev.freeze(store, 'order', '工单批次', items)
     key = batch['dataset_id']
     assert batch['labeled'] == 0 and batch['scored'] is False and batch['ineligible'] == 0
+    # 案例带站点名，标注队列不必读证据就能认出是哪个站。
+    assert {case['station'] for case in batch['cases']} == {'示例站'}
     # 详情与目录不泄露 AI 预测
     assert all('prediction' not in case for case in ev.detail(store, key)['cases'])
     assert all('ai_prediction' not in entry for entry in ev.catalog(store, 'order'))
@@ -55,6 +57,10 @@ def test_order_blind_flow_and_metrics(store, monkeypatch):
         batch = ev.label(store, batch['dataset_id'], case['id'], expected, '依据' + expected)
         assert batch['parent_id'] == previous and batch['dataset_id'] != previous
     assert batch['labeled'] == 5
+    # 目录只列批次链的最新版本，并给出链长；旧版本不再逐个列出。
+    catalog = ev.catalog(store, 'order')
+    assert [entry['dataset_id'] for entry in catalog] == [batch['dataset_id']]
+    assert catalog[0]['version_count'] == 6 and catalog[0]['labeled'] == 5
     # 标注完成后、评分前 result 不泄露任何预测
     assert ev.result(store, batch['dataset_id']) == {'run_id': None}
     # 错误放行 = 专家 reject 且 AI approve：仅 r1；一致率 3/5
@@ -101,10 +107,12 @@ def test_zero_denominator_and_invalid_labels(store, monkeypatch):
     case = batch['cases'][0]
     with pytest.raises(ValueError):
         ev.label(store, batch['dataset_id'], case['id'], 'needs_evidence', '非法选项')
-    with pytest.raises(ValueError):
-        ev.label(store, batch['dataset_id'], case['id'], 'reject', '')
-    batch = ev.label(store, batch['dataset_id'], case['id'], 'approve', '一致')
-    summary = ev._score_sync(store, batch['dataset_id'])
+    # 判定说明选填：只给结论也能记录标注，已标注的案例不能重复标注。
+    labeled = ev.label(store, batch['dataset_id'], case['id'], 'approve', '  ')
+    assert labeled['cases'][0]['note'] == '' and labeled['labeled'] == 1
+    with pytest.raises(ValueError, match='不能重复标注'):
+        ev.label(store, labeled['dataset_id'], case['id'], 'reject', '改判')
+    summary = ev._score_sync(store, labeled['dataset_id'])
     # 专家全 approve：错误放行分母为 0
     assert summary['risk'] == {'numerator': 0, 'denominator': 0}
     assert summary['accuracy'] == {'numerator': 1, 'denominator': 1}

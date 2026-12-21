@@ -145,6 +145,7 @@ test('详情两栏：左栏事件档案、右栏事件带与目标污染物曲�
   // 时序图：节点图例、事件带与目标污染物曲线（同区对比站并进同一行，默认显示）
   const timeline = page.getByRole('region', { name: '事件脉络', exact: true })
   await expect(timeline.locator('.sev-node-legend')).toContainText('11:00')
+  await expect(timeline.locator('.sev-node-legend-item').filter({ hasText: '告警触发' })).toContainText('09:00告警触发 · 仪器状态超上下限报警')
   await expect(timeline.locator('.sev-event[data-kind="clue"]')).toHaveCount(2)
   // 异常开始的时刻与 09:00 的线索重合：解读合并挂到既有告警节点上，不再单独合成节点
   await expect(timeline.locator('.sev-event[data-kind="onset"]')).toHaveCount(0)

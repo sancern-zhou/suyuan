@@ -728,6 +728,10 @@ class ScheduledTaskExecutor:
                     if persisted:
                         self._persisted_execution_ids.add(execution.execution_id)
 
+        # 结果契约闸门：要求结构化交付的任务没有成功提交就按失败收口，
+        # 文本结论不构成业务交付（熔断收尾曾以假成功掩盖这类空转）。
+        self._enforce_result_contract(task, submit_tool, agent, tool_calls)
+
         submitted_payload = (
             getattr(submit_tool, "submitted_result", None) if submit_tool is not None else None
         )
@@ -745,6 +749,39 @@ class ScheduledTaskExecutor:
             "tool_calls": tool_calls,
             "iterations": iterations
         }
+
+    @staticmethod
+    def _enforce_result_contract(task, submit_tool, agent, tool_calls) -> None:
+        """声明了 result_requirements 的任务整轮未成功提交 → 抛错按失败处理。
+
+        无进展熔断/步数耗尽的收尾是停工具后的纯文本总结：结论留在会话文本里，
+        执行却记 success、事件认领 succeeded，工单停在待研判且不重试
+        （2026-12-17/19 江苏工单审核连续复现）。闸门只约束"任务声明了结果契约
+        且运行里有提交工具可用"的执行；两者都不满足的运行（纯报表、工作流）
+        不受影响。异常沿 execute_task 的既有失败路径落库：执行 failed、认领
+        failed、统计记败、案例库按失败沉淀。
+        """
+        if task is None or not task.result_requirements:
+            return
+        registry = getattr(getattr(agent, "executor", None), "tool_registry", None)
+        names = {
+            name
+            for name, tool in (registry or {}).items()
+            if getattr(tool, "expects_submission", False)
+        }
+        if submit_tool is not None:
+            names.add("submit_result")
+        if not names:
+            return
+        submitted = bool(getattr(submit_tool, "submitted_result", None)) or any(
+            isinstance(call, dict) and call.get("tool") in names and call.get("success")
+            for call in tool_calls
+        )
+        if not submitted:
+            raise RuntimeError(
+                "结果契约未满足：本轮未成功调用提交工具（" + "、".join(sorted(names))
+                + "），没有可交付的结构化结果；会话中的文本结论不构成业务交付。"
+            )
 
     @staticmethod
     def _inject_submit_result(agent, manual_mode: str | None):

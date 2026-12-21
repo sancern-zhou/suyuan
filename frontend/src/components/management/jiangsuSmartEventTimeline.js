@@ -128,7 +128,12 @@ const clueRows = event => eventAlarmRows(event).map(row => {
 export function buildSmartEventNodes({ event, review, evidencePackage } = {}) {
   const nodes = []
 
-  for (const row of clueRows(event)) {
+  const clues = clueRows(event)
+  // 同日归并的合规线索可能早于或晚于触发告警，不能按列表顺序选取。
+  const alarms = clues.filter(row => row.tag?.tag_category !== '合规' && row.tag?.tag_source !== '合规记录')
+  const trigger = alarms.find(row => `alarm:${row.key}` === event?.event_id || row.key === event?.event_id)
+    || alarms.find(row => toTime(row.time) === toTime(event?.event_start_time))
+  for (const row of clues) {
     const start = toTime(row.time)
     if (start === null) continue
     const end = toTime(row.tag?.tag_end_time)
@@ -140,6 +145,7 @@ export function buildSmartEventNodes({ event, review, evidencePackage } = {}) {
       start,
       end: end != null && end > start ? end : null,
       at: start,
+      trigger: row === trigger,
       title: clueTitle(row),
       type: row.type,
       content: row.content,

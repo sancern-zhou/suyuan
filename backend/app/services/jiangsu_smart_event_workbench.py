@@ -17,8 +17,8 @@ from typing import Any, Mapping
 from app.tools.jiangsu.alarm_order_types import (
     ALARM_ORDER_TYPE_LABELS,
     LEGACY_ORDER_TYPE_LABELS,
+    dispatch_order_type_for_event,
     platform_order_type_label,
-    resolve_platform_order_type,
 )
 
 # 研判任务卡的非终态：平台工单反馈、审核退回或新线索触发的增量研判正在排队或执行
@@ -255,10 +255,14 @@ def _structured_work_order_content(event: Mapping[str, Any]) -> str:
     return ""
 
 
-def dispatch_draft(event: dict[str, Any], review: dict[str, Any] | None = None) -> dict[str, Any]:
+def dispatch_draft(event: dict[str, Any], review: dict[str, Any] | None = None) -> dict[str, Any] | None:
     """系统按事件预填的待派发工单，与研判中心派单弹窗的默认值同一口径。
 
-    报警类型按事件线索匹配平台类型枚举，与派单接口 ``dispatch_order`` 的归一
+    只有最终事件类型属于平台三类告警工单对应类型（疑似仪器故障/疑似雾炮喷淋/
+    疑似人员进入采样区干扰操作）时才会生成；合规运维核查、疑似外界环境影响、
+    数据异常待研判等其他事件类型不自动生成待派发工单，返回 ``None``。
+
+    报警类型按事件最终类型匹配平台类型枚举，与派单接口 ``dispatch_order`` 的归一
     用同一个函数；队列行与详情页读同一份预填。工作台协作修改待派发草稿时只保存
     相对默认值的覆盖字段（``dispatch_draft_override``），未改字段仍跟随事件与审核
     记录的最新默认值；真正提交派单前不创建平台工单。
@@ -266,8 +270,10 @@ def dispatch_draft(event: dict[str, Any], review: dict[str, Any] | None = None) 
     工单内容由研判提交时模型一次性生成（``work_order_content``，不超过 120 字）；
     旧记录没有该字段时退回到研判结论、审核摘要等原有口径。
     """
+    order_type = dispatch_order_type_for_event(event)
+    if not order_type:
+        return None
     judgment = (event.get("ai_judgment") or {}) if isinstance(event.get("ai_judgment"), dict) else {}
-    order_type = resolve_platform_order_type(event)
     description = _structured_work_order_content(event) or (
         judgment.get("final_response")
         or (review or {}).get("summary")
@@ -307,12 +313,14 @@ def dispatch_draft(event: dict[str, Any], review: dict[str, Any] | None = None) 
 
 def workbench_event_fields(event: dict[str, Any], review: dict[str, Any] | None = None) -> dict[str, Any]:
     """工作台详情随事件返回的展示字段：平台工单类型（派单表单展示用）与派单预填。"""
-    order_type = str(event.get("platform_order_type") or "").strip() or resolve_platform_order_type(event)
+    draft = dispatch_draft(event, review)
+    order_type = str(event.get("platform_order_type") or "").strip() or dispatch_order_type_for_event(event) or ""
     return {
-        "platform_order_type": order_type,
-        "platform_order_type_label": platform_order_type_label(order_type),
-        "dispatch_draft": dispatch_draft(event, review),
-        "dispatch_draft_updated_at": event.get("dispatch_draft_updated_at"),
+        "platform_order_type": order_type or None,
+        "platform_order_type_label": platform_order_type_label(order_type) if order_type else "",
+        "dispatch_draft": draft,
+        "dispatch_draft_updated_at": event.get("dispatch_draft_updated_at") if draft else None,
+        "dispatch_allowed": draft is not None,
     }
 
 
@@ -383,6 +391,7 @@ def work_order_view(event: dict[str, Any], review: dict[str, Any] | None = None)
         }
     editable = bool(
         not dispatched and not archived and event.get("event_status") in DISPATCH_STATUSES
+        and fields["dispatch_draft"] is not None
     )
     return {
         "dispatched": dispatched,
@@ -407,8 +416,9 @@ def project_workbench_event(event: dict[str, Any], review: dict[str, Any] | None
     human = (review or {}).get("human_decision") or {}
     updated_at = (review or {}).get("updated_at") or event.get("updated_at")
     # 增量研判进行中不提供归档：当前审核版本即将被替换。
-    # 派单不看审核版本，只按派单接口的状态准入（待复核 / 已反馈），研判中照常可派。
+    # 派单不看审核版本，只按派单接口的状态准入（待复核 / 已反馈）且事件类型属于三类可派单类型。
     current = state == "awaiting_review"
+    draft = dispatch_draft(event, review)
     return {
         "event_id": event.get("event_id"),
         "event_name": event.get("event_name") or event.get("initial_event_name") or event.get("event_id"),
@@ -435,15 +445,15 @@ def project_workbench_event(event: dict[str, Any], review: dict[str, Any] | None
         "ai_advice": (review or {}).get("comment") or None,
         # 人工意见（确认归档可空、退回必有）
         "human_comment": human.get("comment") or None,
-        "dispatch_draft": dispatch_draft(event, review),
-        "dispatch_draft_updated_at": event.get("dispatch_draft_updated_at"),
+        "dispatch_draft": draft,
+        "dispatch_draft_updated_at": event.get("dispatch_draft_updated_at") if draft else None,
         "platform_order_type": event.get("platform_order_type"),
         "platform_order_code": event.get("platform_order_code"),
         "pending_delta": event.get("pending_delta") if isinstance(event.get("pending_delta"), dict) else None,
         "clue_count": event.get("clue_count"),
         "archived": state == "archived",
         "actions": {
-            "dispatch": status in DISPATCH_STATUSES,
+            "dispatch": status in DISPATCH_STATUSES and draft is not None,
             "archive": current and bool(review) and review_status in ARCHIVE_REVIEW_STATUSES,
         },
         "updated_at": updated_at,

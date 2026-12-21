@@ -28,7 +28,8 @@ class Batch(BaseModel):
 class Label(BaseModel):
     case_id: str = Field(pattern=r'^[0-9a-f]{64}$')
     expected: str = Field(max_length=16)
-    note: str = Field(min_length=1, max_length=1000)
+    # 判定说明选填：评测对照的是结论，说明只供评分后回看。
+    note: str = Field(default='', max_length=1000)
 
 
 def _store(user=Depends(require_admin_user)):

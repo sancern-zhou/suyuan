@@ -1,4 +1,5 @@
 """Smart-event compact submission, trusted identity, briefs and debounce regressions."""
+import json
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -187,6 +188,129 @@ async def test_rejects_stale_or_mismatched_execution(running, change):
     result = await tool.SubmitSmartEventJudgmentTool().execute(context=context, **judgment())
     assert not result["success"], result
     assert task_review.list_reviews(pending_only=False) == []
+
+
+def _pin_evidence_package(running, tmp_path, *, door_at="2026-12-11T00:53:26", video_at="2026-12-11 00:59:53",
+                           with_door=True, with_orders=True):
+    """给本轮执行挂一份证据包。默认：门禁与抓拍都在触发前 6 小时内，当日有同站计划工单。"""
+    context, _execution, claim, _current, _card = running
+    index = tmp_path / "evidence" / "index.json"
+    index.parent.mkdir(exist_ok=True)
+    index.write_text(json.dumps({
+        "time_windows": {"event": {"start": "2026-12-11 01:00:00", "end": "2026-12-11 01:00:00"}},
+        "sources": {
+            "door": {"status": "success", "data": {"list": [
+                {"personName": "王亚运", "eventTime": door_at, "eventName": "acs.acs.eventType.successCard"}]}
+                if with_door else []},
+            "video": {"status": "success", "data": [
+                {"alarm_id": 1, "captured_at": video_at, "event_type": "FaceStrange",
+                 "image_path": "backend/x/1.jpg"}]},
+            "compliance": {"status": "success", "data": [
+                {"workingOrderCode": "CH1", "ruleTypeName": "季度", "orderTypeStr": "巡检单",
+                 "orderCreateTypeStr": "计划", "createTime": "2026-12-11T00:23:57.433",
+                 "orderStatusStr": "处理中", "orderTitle": "计划任务单"}] if with_orders else []},
+        },
+    }, ensure_ascii=False), encoding="utf-8")
+    claim.event_snapshot["payload"]["evidence_package_path"] = str(index)
+    context.scheduled_task_context["evidence_package_path"] = str(index)
+    return context
+
+
+@pytest.mark.asyncio
+async def test_conclusion_contradicting_onsite_alignment_needs_explicit_review(running, tmp_path):
+    """在场紧邻触发线索时，须改判或提交当轮可核对反证；待定路径仍可提交人工补证。"""
+    context = _pin_evidence_package(running, tmp_path)
+    submit = tool.SubmitSmartEventJudgmentTool()
+    for compliance in ("不能解释", "无合规记录"):
+        result = await submit.execute(context=context, **judgment(compliance_explanation_result=compliance))
+        assert result["success"] is False, result
+        assert "在场与工单对齐" in result["summary"] and "onsite_om_note" in result["summary"]
+    assert task_review.list_reviews(pending_only=False) == []
+
+
+@pytest.mark.asyncio
+async def test_pending_with_onsite_requests_evidence(running, tmp_path):
+    context = _pin_evidence_package(running, tmp_path)
+    submit = tool.SubmitSmartEventJudgmentTool()
+    # 待定原因/类型可走人工补证路径，不会因在场提示而被锁死；等级沿原规则仍为待确认。
+    pending = judgment(event_type="数据异常待研判", data_impact="有数据影响",
+                       compliance_explanation_result="不能解释",
+                       evidence_insufficient_reason="未取得与整站断数同窗的公共采集或平台入库证据。",
+                       analysis={"station_series_analysis": "本站六项数据同时缺行。",
+                                 "regional_comparison_analysis": "两个邻站该时次有记录。",
+                                 "data_impact_assessment": "本站该时段有数据影响。",
+                                 "logic_direction_check": "尚无公共链路直接证据。"})
+    pending_result = await submit.execute(context=context, **pending)
+    assert pending_result["success"] and pending_result["data"]["suggested_level"] == "待确认"
+
+
+@pytest.mark.asyncio
+async def test_compliant_submission_level(running, tmp_path):
+    context = _pin_evidence_package(running, tmp_path)
+    submit = tool.SubmitSmartEventJudgmentTool()
+    compliant = judgment(event_type="合规运维核查", data_impact="有数据影响",
+                         compliance_explanation_result="完全解释",
+                         analysis={"station_series_analysis": "SO2 11—12 时带无效标识。",
+                                   "regional_comparison_analysis": "邻站平稳。",
+                                   "data_impact_assessment": "限 SO2 11—12 时。",
+                                   "logic_direction_check": "巡检校准期间的状态越限与数据无效标识同窗。"})
+    result = await submit.execute(context=context, **compliant)
+    assert result["success"], result
+    assert result["data"]["suggested_level"] == "P2"
+
+
+@pytest.mark.asyncio
+async def test_onsite_override_note_is_kept_on_the_review_card(running, tmp_path):
+    context = _pin_evidence_package(running, tmp_path)
+    rebuttal = {"category": "non_maintenance", "source": "door", "record_id": "door-1",
+                "start": "2026-12-11T00:53:26", "end": "2026-12-11T00:53:26",
+                "direction": "门禁身份核对为保洁人员，不能支持运维到场解释。"}
+    # 增加稳定的当轮引用 ID 到证据快照。
+    import json
+    path = __import__("pathlib").Path(context.scheduled_task_context["evidence_package_path"])
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["sources"]["door"]["data"]["list"][0]["eventId"] = "door-1"
+    path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    result = await tool.SubmitSmartEventJudgmentTool().execute(
+        context=context, **judgment(compliance_explanation_result="不能解释", rebuttals=[rebuttal],
+                                    onsite_om_note="人工核验备注：反证待复核。"))
+    assert result["success"], result
+    record = task_review.load_review(result["data"]["review_id"])
+    assert any("door-1" in check["basis"] for check in record["checks"])
+    note = next(check for check in record["checks"] if check["name"] == "在场与运维工单")
+    assert "反证待复核" in note["basis"] and note["status"] == "uncertain"
+    assert any(check["name"] == "在场反证" for check in record["checks"])
+
+
+@pytest.mark.asyncio
+async def test_onsite_review_stays_quiet_without_nearby_presence(running, tmp_path):
+    """门禁与抓拍离触发都在 6 小时以外：当日有计划单也不催促，仍由模型判断。"""
+    context = _pin_evidence_package(running, tmp_path, door_at="2026-12-10T18:00:00",
+                                    video_at="2026-12-11 08:00:00")
+    result = await tool.SubmitSmartEventJudgmentTool().execute(context=context, **judgment())
+    assert result["success"], result
+    assert all(check["name"] != "在场与运维工单" for check in task_review.load_review(result["data"]["review_id"])["checks"])
+
+
+@pytest.mark.asyncio
+async def test_captures_without_door_or_plan_order_still_need_compliance_review(running, tmp_path):
+    """只有安防抓拍、没有门禁记录和计划单：计划工单非必须，先按合规运维核查，不能直接判仪器故障或人为干扰。"""
+    context = _pin_evidence_package(running, tmp_path, with_door=False, with_orders=False)
+    submit = tool.SubmitSmartEventJudgmentTool()
+    result = await submit.execute(context=context, **judgment())
+    assert result["success"] is False, result
+    assert "线索前后 6 小时内" in result["summary"] and "合规运维核查" in result["summary"]
+    assert task_review.list_reviews(pending_only=False) == []
+    result = await submit.execute(
+        context=context, **judgment(event_type="疑似人员进入采样区干扰操作",
+                                    compliance_explanation_result="无合规记录",
+                                    summary="疑似人员进入采样区干扰操作，无数据影响，触发前有抓拍。"))
+    assert result["success"] is False, result
+    result = await submit.execute(
+        context=context, **judgment(event_type="合规运维核查", compliance_explanation_result="部分解释",
+                                    summary="合规运维核查，无数据影响，抓拍疑似运维人员巡查。"))
+    assert result["success"], result
+    assert result["data"]["suggested_level"] == "P2"
 
 
 def test_brief_includes_submitted_evidence_and_full_delta():

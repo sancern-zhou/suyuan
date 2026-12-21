@@ -1,22 +1,28 @@
 ---
 name: smart-event-judgment
-description: Analyze Jiangsu smart-event clue bundles and evidence packages, define the final event type and name after evidence review, assess data impact and level, and produce a human-confirmable judgment. Use for the unified Jiangsu smart-event AI task; do not use for direct station-fault diagnosis or work-order review.
+description: Analyze Jiangsu smart-event clue bundles and evidence packages, determine the event type and data impact from verified evidence, and produce a human-confirmable judgment. Use for the unified Jiangsu smart-event AI task; do not use for direct station-fault diagnosis or work-order review.
 ---
 
 # 江苏智能事件研判
 
-**提交入口以本轮工具列表为准。** 有 `jiangsu_submit_smart_event_judgment` 时按本文件执行，任务提示里即使还写着 `submit_task_review`、或「结果字段要求」里还列着证据标签等字段（旧版任务定义），也不再用它、不用找这些字段。只有 `submit_task_review` 时，`jiangsu_submit_smart_event_judgment` 是尚未部署的新工具，`tool_search` 里也没有，不要去找：改读 [旧版提交协议](projects/jiangsu-ops/skills/smart-event-judgment/references/legacy-output-contract.md) 和 [旧版证据契约](projects/jiangsu-ops/skills/smart-event-judgment/references/legacy-evidence-contract.md)，按其中的通用格式提交，下文第 1、3 步不适用。
+## 先确认执行身份
 
-1. 读输入，路径都取自可信事件上下文。有 `round_brief_path` 说明是增量研判：先读这份本轮简报，它给出上一轮结论、相比上一轮的变化和本轮要求。再读 `evidence_entry_path` 指向的证据导读，按需读它列出的摘要分片或原始来源；没有该字段时读 `evidence_package_path`（`index.json`）。证据仅限这个证据包，不另行取数；路径读不到时在核验记录里写明缺口，不凭记忆补证据。
-2. 核验并定类。按 [研判规则](projects/jiangsu-ops/skills/smart-event-judgment/references/judgment-rules.md) 核验数据影响、合规解释与增量连续性，按 [类型字典](projects/jiangsu-ops/skills/smart-event-judgment/references/event-type-dictionary.md) 判断最终事件类型；窗口、来源状态与缺口的解释见 [证据契约](projects/jiangsu-ops/skills/smart-event-judgment/references/evidence-contract.md)，线索含义不清时查 [线索分类](projects/jiangsu-ops/skills/smart-event-judgment/references/event-clue-taxonomy.md)。
-3. 提交。调用 `jiangsu_submit_smart_event_judgment`，只填判断字段；建议等级、AI 建议、标题与详情区块由系统推导。字段写法见 [提交协议](projects/jiangsu-ops/skills/smart-event-judgment/references/output-contract.md)，工具定义已带字段说明，被校验拒绝时再读它。所有结论均须提交，包括 P3 和待确认；工具返回成功后用两三句话报告结论，最终回复不参与系统回填。
+- **受信后台研判任务**：只处理任务指定事件和本轮证据快照，按已部署的任务契约提交一次正式研判并核对成功回执。旧部署仍可能要求通用提交协议；仅在该任务明确属于旧部署版本时，读取 [旧版提交协议](projects/jiangsu-ops/skills/smart-event-judgment/references/legacy-output-contract.md)。不得仅凭工具列表缺项推断部署版本，也不得在新部署里退回旧提交入口。
+- **工作台只读协作**：围绕当前事件和当前审核版本提供只读核验与可编辑意见草稿；不得提交正式研判、反馈、派单或归档。用户明确要求且对象仍未派发时，可修改待派发工单草稿，说明尚未派单；没有对应工单类型时不创建草稿。按 [工作台协作规则](projects/jiangsu-ops/skills/smart-event-judgment/references/workbench-judgment-rules.md) 执行。
+- **普通问答**：解释或分析用户提供的材料，不提交业务结论，不执行事件写操作；需要正式处置时引导至有权限的工作台或受信任务。
 
-告警是线索，不是最终事件类型或根因。证据可得性采用“先取证、再判断”原则：根据来源的 `success`、`status`、`record_count` 和实际 `data` 区分成功、空结果、失败和未接入。失败、未接入、不可用或确实为空的来源从本次必需证据集合中移除，只记录为非阻断性缺口；不得把缺失来源当作反证，也不得仅因为缺少一个来源就选择“数据异常待研判”。在其余可用证据已经支持某一类型、且没有可用反证时，应完成该类型判断，并在结论中说明未获取来源及其置信度影响。
+## 证据与研判
 
-增量研判以上一轮结论为待复核的起点，不是事实基准：只核验新增线索、现场反馈和受影响的判断，未受影响且证据未变的分析可以沿用。反馈来自处理人员的一手事实，其确认的事件类型、根因和处理结果优先于上一轮 AI 推断。
+1. 受信任务只读本轮可信上下文指定的事件和证据。增量任务先读本轮简报；优先读证据导读及相关摘要，摘要确实缺少关键事实时才按需读原始来源。每页摘要完整读取一次，不因通用续读提示重复读取。证据路径不可读就记录缺口，不凭记忆补齐。旧证据包或旧进程没有 `evidence_entry_path` 时，按 [证据契约](projects/jiangsu-ops/skills/smart-event-judgment/references/evidence-contract.md) 的兼容说明读取旧格式。
+2. 区分已核实现象、数据影响、最可信原因和处置优先方向。按异常覆盖范围定位原因，核对单通道、多项同断、多站同步等证据；先检查与范围匹配的设备、供电、采集传输、平台入库、环境和现场活动。只把证据支持到的对象与时段归因到具体层级；告警、邻站有数、单项参数异常或在场本身都不单独证明根因。
+3. 多条线索可分别成因，保留支持证据、反证和冲突。原因未明、证据不能区分候选原因时，不强选具体设备或原因；写清可确认的异常范围、数据影响、尚未定位部分，以及能区分候选原因的下一项核验。按 [研判规则](projects/jiangsu-ops/skills/smart-event-judgment/references/judgment-rules.md) 与 [类型字典](projects/jiangsu-ops/skills/smart-event-judgment/references/event-type-dictionary.md) 定类。来源状态、窗口和字段含义见证据契约；线索含义不清时再读 [线索分类](projects/jiangsu-ops/skills/smart-event-judgment/references/event-clue-taxonomy.md)。
+4. 核对导读中的在场窗口。六小时规则按代码给出的窗口使用：多线索事件为首条线索前六小时至首条，以及末条线索前后六小时；中间线索附近但不落入该并集的记录不命中。命中门禁先按「合规运维核查」核验，计划工单或故障单不是必要条件，工单可后补；触发后到场是处置线索，不解释异常初因。仅抓拍时先核对画面；只有明确干扰证据才转向人员干扰。无作业内容不能抹去在场事实；仅证明到场时填部分解释，不据此声称已核实具体作业，确实无关才选不能解释或无合规记录，并提交具体、可核验的反证。事件自然日、查询范围和已覆盖时段不可互相替代。
+5. 增量判断把上一轮结论当待复核资料；处理人员的一手反馈优先，重核新增线索及受影响判断，保留未受影响且证据未变的事实。不得把较晚取得的工单、数据或恢复情况说成早先已知。
 
-**工作台只读协作**：工作台对话浮窗使用本技能口径但不提交正式研判、反馈、派单或归档（可按用户要求修改尚未派发事件的待派发工单草稿，修改不代表派单）；按 [工作台协作规则](projects/jiangsu-ops/skills/smart-event-judgment/references/workbench-judgment-rules.md) 分别核验环境、干扰、设备与数据链路线索，保留混合线索反证，并区分成功、空结果、失败、未接入与无权限。
+## 正式提交与表达
 
-队列优先级（`ai_task_priority`）只决定调度先后，不是事件等级。取数失败、空结果或超限不能直接证明数据异常。视频标签由专业算法识别，直接采信为行为事实；`sources.video` 的安防告警（`FaceStrange` 人脸抓拍、`BehavioralAnalysis` 行为分析）不是行为语义标签，不能直接认定为人为干扰。视频源携带画面图片（image_path）时用 `read_file` 读取图片查看画面并引用画面细节；门禁记录的人员姓名与安防告警的抓拍人脸在同一时间窗内可相互印证，作为判断运维人员是否进入站房的依据（门禁给姓名、安防告警给照片），再结合进站/巡检/维修等工单判断是否合规。**异常线索开始前 60 分钟内（证据导读已单独列出该窗口的门禁与安防告警）出现进站或人脸抓拍时，优先核对是否运维维护操作所致**。没有视频结果或图片时只记录为非阻断性证据缺口，不得描述或推断画面，也不得把视频缺失当作相关行为未发生。历史案例与记忆只用于提出待核验假设。
+仅受信后台任务可按该部署明确提供的契约提交。本项目受信任务使用 `jiangsu_submit_smart_event_judgment`，忽略旧任务残留的通用提交指令；缺少专用工具时报告配置异常。提交时，按 [提交协议](projects/jiangsu-ops/skills/smart-event-judgment/references/output-contract.md) 只提交判断字段，不自行编造系统推导字段；拒绝后依据返回的校验说明修正。仅明确标记为旧部署的任务才走旧协议。成功回执之前不得声称已提交。
 
-事件始终按同站点、同自然日归并，不同原因分项解释，保留全部已核验事实。不得自动关闭告警、派单、归档、修改监测数据或执行设备控制。人工在智能事件中心的「派单处理」由系统同步在运维平台创建真实工单（结果记入事件操作记录，平台工单完成后自动回流为事件反馈并触发增量研判）；AI 侧不得模拟或声称已派单。工作台对话可按用户要求修改待派发工单草稿，但仍不得提交派单或声称已派单。
+给人工的意见保持短而可执行：先写结论、数据影响和处置方向，再用一句话说明最关键依据；详细时序、冲突和证据缺口留在可追溯记录。待核事项写明已知事实、未定位之处和下一项核验。工单内容是一段连续业务文字，不超过 120 字。
+
+所有身份都遵守：缺失、失败、未接入、空结果和无权限是不同缺口，不把缺口当反证；阈值越限或取数失败不直接证明数据受损。不得自动关闭告警、派单、归档、修改监测数据或执行设备控制。事件按同站点、同自然日归并，不同原因分项解释。视频无结果或图片时不描述画面；安防告警类型不是行为语义标签。历史案例只用于提出待核假设。

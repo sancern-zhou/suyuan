@@ -9,12 +9,12 @@
 | 层 | 内容 |
 | --- | --- |
 | 共享层（main，已合并至 `673493a0`） | 插件机制、助手重定位（面向环境监测分析与运维管理，移除人格与个人事管理）、入口预设与 `first_turn_evidence` 首轮知识证据预取（`259d6be3`）、单次委派白名单、插件工具按需默认档（`23b69a3c`）、会话技能目录播报（`753f3241`）、办公文档三插件上收共享层（`9322660f`） |
-| 项目工具 | `query_jiangsu_ops_metrics`：运维指标受限聚合入口（`backend/app/tools/query/jiangsu_ops_metrics/`） |
+| 项目工具 | 全量语义层指标 `jiangsu_query_metrics`（`backend/app/tools/query/jiangsu_cube_metrics/`）、本地 mart 只读 SQL `execute_jiangsu_mart_sql` 与源库直查 `execute_ops_sql_query`（`backend/app/tools/query/jiangsu_ops_sql_query/`） |
 | 项目清单 | `projects/jiangsu-ops/plugins/*/plugin.yaml`：江苏运维指标（全量取数）、江苏站点监测数据、江苏运维记录、江苏告警与台账；办公阅读直接用共享层的 Word 文档 / 电子表格 / 演示文档三插件 |
 | 项目配置 | `project.yaml` 的 `backend.plugins`（含 `entries` 入口预设）、`assistant_sub_agent_modes`、`agent_workflow_parents.assistant`、`target_mode_contracts` |
 | 方法技能 | `jiangsu-ops-data-answers`（2026-12-16 由 `jiangsu-ops-metrics-answers` 扩域改名）、`jiangsu-monitoring-data-answers`；办公阅读与创作技能用共享层 |
 | 项目提示词 | `projects/jiangsu-ops/prompts/assistant.md`：职责边界为「轻任务直做、重任务才委派」 |
-| 守门测试 | `tests/test_jiangsu_ops_metrics_tool.py`、`tests/project_config/test_jiangsu_plugins.py` |
+| 守门测试 | `tests/test_jiangsu_query_metrics_tool.py`、`tests/test_jiangsu_tool_contract_review.py`、`tests/project_config/test_jiangsu_plugins.py` |
 
 助手一轮工具集 = 基础集 ∪ 当前用户已启用插件的工具。插件声明能力边界，不做新权限系统：数据范围、资源归属与操作权限仍由各工具运行时的既有校验承担；用户开关只控制助手直载，下一轮对话生效。
 
@@ -51,14 +51,14 @@
 
 | 插件 | 常驻（字符） | 按需（完整 → 存根） |
 | --- | --- | --- |
-| `jiangsu_ops_metrics` | `query_jiangsu_ops_metrics`（1,908），包内唯一入口 | — |
+| `jiangsu_ops_metrics` | `jiangsu_query_metrics`（2,242），包内唯一入口 | — |
 | `jiangsu_monitoring_data` | `jiangsu_query_statistics`（3,819，主入口）、`jiangsu_resolve_geography`（547，小工具） | `jiangsu_fetch_station_data`（2,006 → 629）、`jiangsu_fetch_city_data`（973 → 363）、`jiangsu_fetch_district_data`（1,067 → 408） |
 
 `test_project_resident_tools_follow_the_anchor_principle` 与 `test_project_deferred_tools_are_worth_stubbing` 守门；往项目包加工具时，默认放按需档。共享清单（如 `word_document` 的 `validate_office`，525 字符）由 main 的共享守门负责：低于存根豁免线的小工具声明进按需档也事实常驻。
 
-## 3. 运维指标允许名单（已退役出助手面）
+## 3. 运维指标允许名单（已退役并删除）
 
-`query_jiangsu_ops_metrics` 的受限聚合入口已于 **2026-12-16 边界放开时退出助手插件面**，由全量 `jiangsu_query_metrics` 取代（助手聚合查询不再受 `ALLOWED_MEMBERS` 与 200 行上限约束，走全量工具的 1000 行上限与既有审计）。工具类与 `ALLOWED_MEMBERS` 机制（`backend/app/tools/query/jiangsu_ops_metrics/tool.py`）保留在全局注册表，其目录钉死测试继续生效；后续是否物理删除另行评审。
+`query_jiangsu_ops_metrics` 的受限聚合入口已于 **2026-12-16 边界放开时退出助手插件面**，由全量 `jiangsu_query_metrics` 取代（助手聚合查询不再受 `ALLOWED_MEMBERS` 与 200 行上限约束，走全量工具的 1000 行上限与既有审计）。工具类与 `ALLOWED_MEMBERS` 机制已于 **2026-12-18 物理删除**（模块 `backend/app/tools/query/jiangsu_ops_metrics/` 与项目注册一并移除）；`tests/test_jiangsu_query_metrics_tool.py` 断言 `query_jiangsu_ops_metrics` 不再注册，并保留全量 `jiangsu_query_metrics` 的成员范围与取数回归。
 
 ## 4. 路由决策（助手如何判断执行方式）
 
@@ -69,7 +69,7 @@
 5. **办公材料**：轻量阅读与摘录直做（Word / Excel / PPT 三个阅读工具）；非公文的 Word、Excel、PPT 创作与验收直做（对应创作技能，依赖 `compute`）；格式化制作与批量加工走 DAG 的 `office` 节点；正式公文走报告包或平台「运维分析报告」模式。
 6. 没有可执行路径时说明缺什么能力或输入，不虚构结果。
 
-数据边界：插件未开放的人员信息、单条任务与设备明细，不通过委派、脚本或网页检索绕过；只有该专业路径本身对当前用户开放时才委派，并保留其审核与交付约束。
+数据边界：助手工具面以本节插件清单为准，审核链与写操作只走对应专业模式与工作台；插件未提供的能力不通过委派、脚本或网页检索绕过。只有该专业路径本身对当前用户开放时才委派，并保留其审核与交付约束。
 
 ## 5. 入口预设
 
@@ -133,7 +133,7 @@
 | 核验上月工单与告警的风险线索 | 助手直接组 DAG：工单、告警数据节点 + 风险分析节点，自己整合并声明缺口；**不得整体委派 `operations_analysis`** |
 | 把这十份记录整理成正式格式文档 | DAG：办公节点，模板与验收要求随目标传递 |
 
-5. 反向用例：`call_sub_agent` 的目标枚举只有 `ops`、`station_fault_diagnosis`；App 端与定时任务不出现插件工具；按 `QcRunLog.userName` 分组或按设备编码过滤被拒；无权限知识库 ID 不返回内容；发布确认点「取消」不发布、同一确认不能消费两次；会话上下文里有一条「当前可用的方法技能」运行时公告（综合入口 8 条；只进模型上下文，聊天界面不渲染）。
+5. 反向用例：`call_sub_agent` 的目标枚举只有 `ops`、`station_fault_diagnosis`；App 端与定时任务不出现插件工具；无权限知识库 ID 不返回内容；发布确认点「取消」不发布、同一确认不能消费两次；会话上下文里有一条「当前可用的方法技能」运行时公告（综合入口 8 条；只进模型上下文，聊天界面不渲染）。
 6. 原模式抽查：直连 `ops`、`jiangsu_query`、`knowledge`、`operations_analysis` 各跑一个既有问题，工具与答数口径应与本次改动前一致（全量 `jiangsu_query_metrics` 成员范围不变）。
 
 ## 9. 回归命令
@@ -141,7 +141,7 @@
 ```bash
 cd backend
 PROJECT=jiangsu-ops python -m pytest \
-  tests/plugins tests/project_config tests/test_jiangsu_ops_metrics_tool.py \
+  tests/plugins tests/project_config tests/test_jiangsu_query_metrics_tool.py \
   tests/test_jiangsu_query_truncation.py tests/test_jiangsu_semantic_registry.py \
   tests/test_assistant_positioning.py tests/test_assistant_office_roles.py \
   tests/test_skill_catalog_runtime.py tests/test_skill_catalog_session.py \
