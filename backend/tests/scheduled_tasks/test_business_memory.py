@@ -288,6 +288,9 @@ def test_late_correction_changes_version_with_same_timestamp():
     before = build_case(**base)
     after = build_case(**{**base, "handling": {"现场反馈": "乙"}})
     assert before.version != after.version and before.content_digest != after.content_digest
+    # 相同版本的重复投递不变更：证据引用换了指向、业务内容没变，版本不变。
+    repeated = build_case(**base, evidence_refs=[{"kind": "operation", "id": "another-record"}])
+    assert repeated.version == before.version and repeated.evidence_refs != before.evidence_refs
 
 
 # ---------------------------------------------------------------- 批次 3：影子整合
