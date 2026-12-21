@@ -1,0 +1,31 @@
+# 江苏智能事件派单微信群推送 agent 配置
+# 复制为 config.toml 后填写；config.toml 含令牌，已列入 .gitignore，勿提交。
+
+[backend]
+# 后端部署地址（结尾不带斜杠）
+base_url = "http://127.0.0.1:8001"
+# 与后端 .env 的 JIANGSU_WECHAT_PUSH_TOKEN 保持一致
+token = "change-me"
+
+[wechat]
+# 默认群名（会话列表显示的名字，建议在微信里置顶该群并确保群名唯一）。
+# 仅当队列消息未带 target_group 时兜底使用；正常派单消息由后端按站点
+# 解析运维单位群名写入 target_group，agent 按其切换会话发送。
+group_name = "江苏智能事件派单测试群"
+# 加在每条消息前的前缀；留空则原样发送。派单文案首行已带【智能事件派单】，
+# agent 对以"【"开头的文案不再叠加本前缀，通常留空即可
+message_prefix = ""
+# OCR 兜底开关：UIA 偶发失败时用系统 WinRT OCR 顶上。个别机器 WinRT OCR
+# 调用会无限挂起（run-environment-check.bat 的「OCR 兜底」节超时即此症），
+# 兜底一旦触发 agent 会冻结到看门狗强杀重启；此时设为 false 改用纯 UIA，
+# 发送失败走重试与回执，不再有挂死路径。
+enable_ocr = true
+
+[agent]
+# 轮询间隔（秒）。派单为人工触发、低频，15 秒延迟足够；最小建议不低于 5
+poll_interval_seconds = 15
+# 单条消息发送失败后本轮内重试次数（重试仍失败则回执 failed，
+# 后端累计 3 次失败后归档停发，等人工处理）
+send_retry = 2
+send_retry_delay_seconds = 3
+http_timeout_seconds = 10

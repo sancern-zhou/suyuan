@@ -128,6 +128,12 @@ ROUTER_REGISTRY = [
         owner="legacy",
     ),
     RouterSpec(
+        "app.api.jiangsu_wechat_push_routes",
+        optional=True,
+        description="Jiangsu WeChat-group RPA push queue (agent pull/ack)",
+        owner="legacy",
+    ),
+    RouterSpec(
         "app.api.evaluation_trajectory_routes",
         prefix="/api/evaluation",
         description="Shared Agent trajectory evaluation",
