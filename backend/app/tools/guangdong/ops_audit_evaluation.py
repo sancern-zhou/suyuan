@@ -49,6 +49,14 @@ def _digest(value: Any) -> str:
     return sha256(_canonical_json(value)).hexdigest()
 
 
+def _io_path(path: Any) -> Path:
+    """执行目录工件的读写路径。目录加 64 位内容哈希常超 Windows MAX_PATH，stat 与 open
+    要用扩展长度前缀；归属和父目录比较仍用未加前缀的解析结果。非 Windows 原样返回。"""
+    from app.services.ops_audit.evaluation_replay import _long_path
+
+    return Path(_long_path(path))
+
+
 def _store(context: Any) -> EvaluationStore:
     owner = str(getattr(context, "user_identifier", "") or "").strip()
     if not owner or owner == "global":
@@ -78,7 +86,7 @@ def _authorized_source(context: Any, path: str, owner: str, task_id: str = "") -
         if resolved.is_relative_to(session_root):
             if task_id:
                 raise ValueError("当前会话工件没有可验证的定时任务归属")
-            if not resolved.is_file():
+            if not _io_path(resolved).is_file():
                 raise FileNotFoundError("会话审核工件不存在")
             return resolved, {"session_id": session_id, "task_id": None, "execution_id": None}
     scheduled_root = registry / "scheduled_tasks" / "executions"
@@ -101,7 +109,7 @@ def _authorized_source(context: Any, path: str, owner: str, task_id: str = "") -
     if not own_execution and not _can_view_task(task, getattr(context, "current_user", None)
                                                or CurrentUser(id=owner, username=owner, display_name=owner)):
         raise ValueError("当前用户无权读取该任务的执行工件")
-    if not resolved.is_file():
+    if not _io_path(resolved).is_file():
         raise FileNotFoundError("任务审核工件不存在")
     return resolved, {"session_id": execution.session_id, "task_id": task.task_id,
                       "execution_id": execution.execution_id}
@@ -142,11 +150,12 @@ def _discover_executions(store: EvaluationStore, args: dict, context: Any = None
             continue
         snapshots = sorted(directory.glob("original_audit_*.json"))
         paths = [format_agent_path(path) for path in snapshots
-                 if path.is_file() and path.resolve().parent == directory]
+                 if _io_path(path).is_file() and path.resolve().parent == directory]
         data_path = directory / "latest_finished_work_orders_dataset.json"
         audit_path = directory / "latest_finished_work_orders_final_issue_list.json"
         legacy = None
-        if not paths and all(path.is_file() and path.resolve().parent == directory for path in (data_path, audit_path)):
+        if not paths and all(_io_path(path).is_file() and path.resolve().parent == directory
+                             for path in (data_path, audit_path)):
             legacy = {"dataset_path": format_agent_path(data_path), "audit_path": format_agent_path(audit_path), "legacy": True}
         rows.append({"execution_id": execution.execution_id, "status": execution.status,
                      "completed_at": execution.completed_at.isoformat(), "original_snapshot_paths": paths,
@@ -272,7 +281,7 @@ def _legacy_cases(dataset: dict, snapshot: dict) -> list[dict]:
 
 def _freeze(store: EvaluationStore, context: Any, args: dict) -> dict:
     path, provenance = _authorized_source(context, args.get("audit_path", ""), store.owner_id, args.get("task_id", ""))
-    raw = path.read_bytes()
+    raw = _io_path(path).read_bytes()
     package = json.loads(raw)
     if not isinstance(package, dict):
         raise ValueError("审核工件必须为 JSON 对象")
@@ -290,17 +299,17 @@ def _freeze(store: EvaluationStore, context: Any, args: dict) -> dict:
         data_path, data_provenance = _authorized_source(context, args.get("dataset_path", ""), store.owner_id, args.get("task_id", ""))
         if provenance != data_provenance or path.parent != data_path.parent:
             raise ValueError("历史审核结果和数据集必须来自同次执行目录")
-        dataset = json.loads(data_path.read_text(encoding="utf-8"))
+        dataset = json.loads(_io_path(data_path).read_text(encoding="utf-8"))
         audit, final, profiles, semantic, report_input = {}, package, None, {}, {}
         # Existing deterministic results may be present in the same authorized directory.
         original = path.parent / "latest_finished_work_orders_deterministic_audit.json"
-        if original.is_file():
+        if _io_path(original).is_file():
             original, original_provenance = _authorized_source(
                 context, str(original), store.owner_id, args.get("task_id", "")
             )
             if original_provenance != provenance or original.parent != path.parent:
                 raise ValueError("历史确定性审核明细与清单归属不一致")
-            audit = json.loads(original.read_text(encoding="utf-8"))
+            audit = json.loads(_io_path(original).read_text(encoding="utf-8"))
             # 历史工件没有冻结量程配置（审核当期未落盘），但确定性审核里确实执行过
             # 量程规则。要让候选实验可复现，必须冻结一份配置；这里读取部署环境当前
             # 生效的 rf_range_profiles.yaml，并显式记录 origin=deployment_current，

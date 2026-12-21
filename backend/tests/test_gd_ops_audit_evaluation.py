@@ -478,3 +478,57 @@ def test_uncovered_order_is_not_scored_as_no_issue():
     # WO-B 若出现在案例里，必须是 unsupported
     if "WO-B" in by_order:
         assert by_order["WO-B"]["prediction"] == "unsupported"
+
+
+def test_scheduled_snapshot_beyond_windows_max_path_is_listed_and_frozen(tmp_path, monkeypatch):
+    """回归（2026-12-21 部署机）：执行目录加 64 位内容哈希后快照路径 267 字符，超过 Windows
+    MAX_PATH(260)。此前存在性判断和读取直接用普通路径，原生快照被当成不存在：executions 只
+    给出 legacy 导入参数，freeze 报「任务审核工件不存在」，冻结因此丢掉审核时的代码指纹。"""
+    import json
+    import os
+    from datetime import datetime, timezone
+    from hashlib import sha256
+    from pathlib import Path
+
+    from app.agent.evaluation import EvaluationStore
+    from app.auth.models import CurrentUser
+    from app.services.ops_audit.evaluation_replay import _long_path
+    from app.tools.guangdong import ops_audit_evaluation as module
+
+    task_id = "gd_routine_work_order_audit"
+    base = tmp_path / "scheduled_tasks" / "executions" / task_id
+    # 目录保持在上限内、只让文件名越界，与部署机一致；按临时目录长度补齐执行 ID。
+    execution_id = "exec_" + "x" * max(12, 300 - len(str(base)) - 1 - len("ops_audit") - 1 - 84 - len("exec_"))
+    directory = base / execution_id / "ops_audit"
+    dataset = {"orders": [{"WORKINGORDERCODE": "WO-1"}], "rf_forms": {}, "coverage": {"status": "complete"}}
+    package = {"dataset": dataset, "audit": {"records": [{"working_order_code": "WO-1"}]}, "final": {"items": []},
+               "semantic": {}, "report_input": {}, "range_profiles": None, "code_versions": {"audit_engine": "v1"},
+               "source_execution": {"session_id": "s-1", "task_id": task_id, "execution_id": execution_id}}
+    raw = json.dumps(package, ensure_ascii=False).encode("utf-8")
+    path = directory / f"original_audit_{sha256(raw).hexdigest()}.json"
+    os.makedirs(_long_path(directory), exist_ok=True)
+    Path(_long_path(path)).write_bytes(raw)
+    assert len(str(path)) > 260
+
+    task = SimpleNamespace(task_id=task_id, owner_user_id="system", created_by="user",
+                           workspace_entry=SimpleNamespace(enabled=True), broadcast_enabled=False, target_user_ids=[])
+    execution = SimpleNamespace(execution_id=execution_id, task_id=task_id, session_id="s-1",
+                                completed_at=datetime.now(timezone.utc), status="success")
+    service = SimpleNamespace(get_task=lambda value: task if value == task_id else None,
+                              get_execution=lambda value: execution if value == execution_id else None,
+                              list_executions=lambda task_id, limit=10: [execution])
+    monkeypatch.setattr("app.scheduled_tasks.service.get_scheduled_task_service", lambda: service)
+    monkeypatch.setattr(module, "get_data_registry", lambda: tmp_path)
+    store = EvaluationStore(tmp_path / "evaluations", module.PROJECT_ID, "u-1")
+    context = SimpleNamespace(user_identifier="u-1", session_id=None,
+                              current_user=CurrentUser(id="u-1", username="u-1", display_name="u-1", is_admin=True))
+
+    listed = module._discover_executions(store, {"task_id": task_id}, context)
+    assert [Path(value) for value in listed["executions"][0]["original_snapshot_paths"]] == [path]
+    assert listed["executions"][0]["legacy"] is None
+
+    frozen = module._freeze(store, context, {"audit_path": str(path), "task_id": task_id, "name": "long-path"})
+    assert frozen["legacy"] is False
+    snapshot = store.get("snapshot", frozen["snapshot_id"])
+    assert snapshot["code_versions"] == {"audit_engine": "v1"}
+    assert snapshot["source_execution"]["execution_id"] == execution_id
