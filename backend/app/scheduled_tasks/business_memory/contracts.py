@@ -151,10 +151,12 @@ def build_case(
         if flag in facts and not isinstance(facts[flag], bool):
             raise TypeError(f"verified_facts.{flag} must be a boolean")
     refs = _evidence_refs(evidence_refs)
+    # 版本只跟业务内容走：相同版本的重复投递、证据引用指向的变化不改变版本，
+    # 这样"相同版本重复投递不变更"，迟到更正又一定改变版本。
     content_digest = digest_of(
         stable_id, archived, field_conclusion, disputed,
         _text(archive_effective_at, "archive_effective_at"), _text(field_effective_at, "field_effective_at"),
-        _string_dict(context, "context"), facts, _string_dict(handling, "handling"), refs,
+        _string_dict(context, "context"), facts, _string_dict(handling, "handling"),
     )
     version = digest_of(content_digest, _text(source_version, "source_version"))
     return BusinessCase(
