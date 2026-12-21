@@ -157,8 +157,9 @@ def four_records():
 
 
 @pytest.fixture(autouse=True)
-def isolated_registry():
+def isolated_registry(monkeypatch):
     registry._sources.clear()
+    monkeypatch.setattr(registry, "_project_loaded", False)
     yield
     registry._sources.clear()
 
@@ -187,6 +188,32 @@ def test_source_binding_requires_registered_key_and_declared_task():
     assert registry.resolve_task_source(make_task("task_a", source="unknown")) is None
     with pytest.raises(ValueError, match="already registered"):
         registry.register_business_case_source(OtherSource())
+
+
+def test_project_sources_are_registered_through_the_project_extension(monkeypatch):
+    """worker 与独立运行的管理命令都经同一钩子解析来源，不必各自注册。"""
+    calls = []
+
+    def fake_load_extension(project, package):
+        calls.append((project, package))
+        if project != "demo-ops":
+            return None
+
+        class Extension:
+            @staticmethod
+            def register():
+                registry.register_business_case_source(FakeSource(["task_ext"], []))
+
+        return Extension
+
+    monkeypatch.setattr("app.project_config.extensions.load_extension", fake_load_extension)
+    monkeypatch.setattr("config.settings.settings.project_id", "demo-ops", raising=False)
+    task = make_task("task_ext")
+    assert registry.resolve_task_source(task) is not None
+    assert calls == [("demo-ops", registry.SOURCE_EXTENSION)]
+    # 项目没有提供扩展：解析结果为空，且不会每次解析都重复加载。
+    registry._sources.clear()
+    assert registry.resolve_task_source(task) is None and len(calls) == 1
 
 
 class OtherSource(BusinessCaseSource):
@@ -288,6 +315,9 @@ def test_late_correction_changes_version_with_same_timestamp():
     before = build_case(**base)
     after = build_case(**{**base, "handling": {"现场反馈": "乙"}})
     assert before.version != after.version and before.content_digest != after.content_digest
+    # 相同版本的重复投递不变更：证据引用换了指向、业务内容没变，版本不变。
+    repeated = build_case(**base, evidence_refs=[{"kind": "operation", "id": "another-record"}])
+    assert repeated.version == before.version and repeated.evidence_refs != before.evidence_refs
 
 
 # ---------------------------------------------------------------- 批次 3：影子整合
