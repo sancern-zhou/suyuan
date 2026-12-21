@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+import os
 import re
 import threading
 from concurrent.futures import TimeoutError
@@ -2220,16 +2221,37 @@ def _context_with_agent_case_guidance(
     return effective_context
 
 
-def _run_async_llm_json(prompt: str) -> dict[str, Any]:
-    async def call() -> dict[str, Any]:
-        service = LLMService(request_timeout_seconds=SEMANTIC_LLM_CALL_TIMEOUT_SECONDS)
-        from app.services.model_trajectory import trajectory_scope
+def _semantic_model_scope():
+    """语义复核的模型通道：OPS_AUDIT_SEMANTIC_PROVIDER/_MODEL 固定时走指定通道，否则跟随当前链路。
 
-        with trajectory_scope(source="ops_audit_semantic"):
-            return await asyncio.wait_for(
-                service.call_llm_with_json_response(prompt=prompt, max_retries=1),
-                timeout=SEMANTIC_LLM_CALL_TIMEOUT_SECONDS,
-            )
+    2026-12-21 常规站非视觉周审核实测：任务整体切到 GLM-5.3-Flash 后，复核批次在 GLM 上
+    大面积超时（75 项里 54 项降级待人工确认，report_ready 变 False）——GLM 思考常开，
+    大提示词批次在 240 秒内跑不完；同一周的复核在 DeepSeek 上全部正常完成。部署把该项固定
+    到 DeepSeek，与视觉识别的 OPS_AUDIT_VISION_* 同一模式。
+    """
+
+    from contextlib import nullcontext
+
+    from app.services.llm_service import llm_service
+
+    provider = os.getenv("OPS_AUDIT_SEMANTIC_PROVIDER", "").strip().lower()
+    if not provider:
+        return nullcontext()
+    model = os.getenv("OPS_AUDIT_SEMANTIC_MODEL", "").strip() or None
+    return llm_service.use_provider_model(provider, model)
+
+
+def _run_async_llm_json(prompt: str) -> dict[str, Any]:
+    from app.services.model_trajectory import trajectory_scope
+
+    async def call() -> dict[str, Any]:
+        with _semantic_model_scope():
+            service = LLMService(request_timeout_seconds=SEMANTIC_LLM_CALL_TIMEOUT_SECONDS)
+            with trajectory_scope(source="ops_audit_semantic"):
+                return await asyncio.wait_for(
+                    service.call_llm_with_json_response(prompt=prompt, max_retries=1),
+                    timeout=SEMANTIC_LLM_CALL_TIMEOUT_SECONDS,
+                )
 
     try:
         asyncio.get_running_loop()
