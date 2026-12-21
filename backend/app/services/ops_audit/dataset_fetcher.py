@@ -146,8 +146,9 @@ def fetch_ops_audit_dataset(request: DatasetFetchRequest) -> dict[str, Any]:
     """Fetch a dataset using creation-time centric audit windows."""
 
     request = _apply_window_defaults(request)
+    limit = max(1, min(int(request.limit or 200), 3000))
     dataset = _fetch_dataset_with_source(WorkOrderDatasetFilter(
-        limit=max(1, min(int(request.limit or 200), 3000)),
+        limit=limit,
         order_statuses=request.order_statuses,
         create_time_start=request.create_time_start,
         create_time_end=request.create_time_end,
@@ -159,6 +160,16 @@ def fetch_ops_audit_dataset(request: DatasetFetchRequest) -> dict[str, Any]:
         maintenance_types=request.maintenance_types,
         working_order_codes=request.working_order_codes,
     ))
+    order_limit_reached = limit <= len(dataset.get("orders") or [])
+    if order_limit_reached:
+        # 结果条数触及单次上限：如实标记可能截断，不允许覆盖状态继续报 complete 掩盖。
+        gap = (
+            f"取数达到单次上限 {limit} 条，结果可能不完整；请提高 limit 重新取数，"
+            "或核对窗口内工单总量后再出报告。"
+        )
+        coverage = dataset.setdefault("coverage", {})
+        coverage["order_limit_reached"] = True
+        coverage["order_limit_gap"] = gap
 
     output_dir = (request.output_dir or OUTPUT_DIR).resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -179,7 +190,7 @@ def fetch_ops_audit_dataset(request: DatasetFetchRequest) -> dict[str, Any]:
         "dataset_path": str(dataset_path),
         "query_info": dataset.get("query_info", {}),
         "audit_window": _current_audit_window(request),
-        "coverage": _dataset_coverage(dataset),
+        "coverage": {**_dataset_coverage(dataset), "order_limit_reached": order_limit_reached},
         "data_coverage": dataset.get("coverage", {}),
         "evidence_package": evidence_info,
         "summary": summary,
@@ -315,6 +326,10 @@ def _apply_window_defaults(request: DatasetFetchRequest) -> DatasetFetchRequest:
         return request
     if preset != "weekly_created":
         raise ValueError(f"不支持的审核窗口预设：{request.audit_window_preset}")
+    # 周窗口覆盖一整周的工单量（广东常规站一周 400~700 单）：默认单次上限 200 是按日口径定的，
+    # 会把周审核静默截断（2026-12-21 组分站周审核实测 398 单只取到 200，覆盖状态仍报 complete）。
+    # 周审核把有效上限提到 1000，仍受 3000 硬上限约束；显式传入的更大 limit 不被压小。
+    request.limit = max(int(request.limit or 200), 1000)
 
     window_config = load_audit_window_config().get("audit_window", {})
     anchor_weekday = _weekday_index(window_config.get("anchor_weekday", "Monday"))
