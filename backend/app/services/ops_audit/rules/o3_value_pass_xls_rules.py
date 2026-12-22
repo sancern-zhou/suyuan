@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import subprocess
 import tempfile
 import unicodedata
 from collections import defaultdict
@@ -23,6 +22,7 @@ from app.services.ops_audit.rules.base import add_issue
 RULE_ID = "ATTACHMENT_O3_VALUE_PASS_XLS_VALUE_MISMATCH"
 READ_FAILED_DIAGNOSTIC_RULE_ID = "ATTACHMENT_XLS_READ_FAILED_DIAGNOSTIC"
 MISSING_XLS_REVIEW_RULE_ID = "ATTACHMENT_O3_VALUE_PASS_XLS_MISSING_REVIEW"
+XLS_VALUE_MISSING_REVIEW_RULE_ID = "ATTACHMENT_O3_VALUE_PASS_XLS_VALUE_MISSING_REVIEW"
 ENCRYPTED_XLS_REVIEW_RULE_ID = "ATTACHMENT_O3_VALUE_PASS_XLS_ENCRYPTED_REVIEW"
 HISTORY_CONFLICT_REVIEW_RULE_ID = "RF_O3_UPPER_STANDARD_HISTORY_CONFLICT_REVIEW"
 UNPARSEABLE_FORMULA_REVIEW_RULE_ID = "ATTACHMENT_O3_UPPER_FORMULA_UNPARSEABLE_REVIEW"
@@ -87,7 +87,6 @@ def check_o3_value_pass_xls_values(
 
     records = attachments + wo_commonfiles
     xls_items = _xls_items(records)
-    pdf_items = _pdf_items(records)
     read_cache = attachment_read_cache if attachment_read_cache is not None else {}
     for form in relevant_forms:
         _check_o3_value_pass_form_fields(order, form, issues)
@@ -95,33 +94,41 @@ def check_o3_value_pass_xls_values(
             _add_missing_xls_review_issue(order, form, records, issues)
         if not enable_value_comparison:
             continue
+        # 只与 XLS 计算附件比对。证书/报告类 PDF 与表单的传递结果斜率、截距
+        # 本就不是同一量（2026-12-21 气象局等 4 站误报：证书光度计内置斜率
+        # 0.975 被当作表单传递斜率的比对值），PDF-only 工单走缺 XLS 复核通道。
         selected_xls = _select_matching_xls_item(form, xls_items, read_cache=read_cache)
-        selected_items = [item for item in (selected_xls, _select_item(pdf_items)) if item]
-        if not selected_items:
+        if selected_xls is None:
             continue
-        for item in selected_items:
-            cell_values = _read_cells_cached(item, read_cache)
-            if cell_values.get("status") != "success":
-                error_text = str(cell_values.get("error") or "")
-                if cell_values.get("error_kind") == "encrypted_workbook":
-                    _add_encrypted_xls_review_issue(order, form, item, error_text, issues)
-                    continue
-                if item.get("attachment_kind") == "pdf" or _is_unavailable_attachment_source_error(error_text):
-                    continue
-                if _is_missing_dependency_error(error_text):
-                    _add_read_failed_diagnostic_issue(order, form, item, error_text, issues)
-                    continue
-                _add_issue(order, form, item, [{"status": "xls_read_error", "error": cell_values.get("error")}], issues)
+        cell_values = _read_cells_cached(selected_xls, read_cache)
+        if cell_values.get("status") != "success":
+            error_text = str(cell_values.get("error") or "")
+            if cell_values.get("error_kind") == "encrypted_workbook":
+                _add_encrypted_xls_review_issue(order, form, selected_xls, error_text, issues)
                 continue
+            if _is_unavailable_attachment_source_error(error_text):
+                continue
+            if _is_missing_dependency_error(error_text):
+                _add_read_failed_diagnostic_issue(order, form, selected_xls, error_text, issues)
+                continue
+            _add_issue(order, form, selected_xls, [{"status": "xls_read_error", "error": cell_values.get("error")}], issues)
+            continue
 
-            comparisons = _compare_values(form, cell_values["cells"])
-            failed = [comparison for comparison in comparisons if comparison["status"] != "match"]
-            unparseable = [comparison for comparison in failed if comparison["status"] == "formula_unparseable"]
-            mismatches = [comparison for comparison in failed if comparison["status"] != "formula_unparseable"]
-            if mismatches:
-                _add_issue(order, form, item, mismatches, issues)
-            if unparseable:
-                _add_unparseable_formula_review_issue(order, form, item, unparseable, issues)
+        comparisons = _compare_values(form, cell_values["cells"])
+        failed = [comparison for comparison in comparisons if comparison["status"] != "match"]
+        unparseable = [comparison for comparison in failed if comparison["status"] == "formula_unparseable"]
+        xls_value_missing = [comparison for comparison in failed if comparison["status"] == "missing_xls_value"]
+        mismatches = [
+            comparison
+            for comparison in failed
+            if comparison["status"] not in {"formula_unparseable", "missing_xls_value"}
+        ]
+        if mismatches:
+            _add_issue(order, form, selected_xls, mismatches, issues)
+        if unparseable:
+            _add_unparseable_formula_review_issue(order, form, selected_xls, unparseable, issues)
+        if xls_value_missing:
+            _add_missing_xls_value_review_issue(order, form, selected_xls, xls_value_missing, issues)
 
 
 def build_o3_upper_standard_history_conflicts(
@@ -389,41 +396,12 @@ def _xls_items(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return items
 
 
-def _pdf_items(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    items = []
-    for record in records:
-        name = _first_present(record, ["FILENAME", "filename", "FileName", "NAME", "name", "TITLE", "title"])
-        sources = _source_candidates(record)
-        source = sources[0] if sources else None
-        if not _is_pdf_attachment(name, sources):
-            continue
-        descriptor = " ".join(str(value or "") for value in [name, *sources]).lower()
-        if "o3" not in descriptor and "臭氧" not in descriptor:
-            continue
-        items.append({"filename": name, "source_path": source, "source_paths": sources, "raw": record, "attachment_kind": "pdf"})
-    return items
-
-
 def _is_xls_attachment(name: Any, sources: list[str]) -> bool:
     for value in [name, *sources]:
         suffix = Path(urlparse(str(value or "")).path).suffix.lower()
         if suffix in {".xls", ".xlsx"}:
             return True
     return False
-
-
-def _is_pdf_attachment(name: Any, sources: list[str]) -> bool:
-    for value in [name, *sources]:
-        suffix = Path(urlparse(str(value or "")).path).suffix.lower()
-        if suffix == ".pdf":
-            return True
-    return False
-
-
-def _select_item(items: list[dict[str, Any]]) -> dict[str, Any] | None:
-    if not items:
-        return None
-    return sorted(items, key=lambda item: str(item.get("filename") or item.get("source_path") or ""))[0]
 
 
 def _select_matching_xls_item(
@@ -480,8 +458,6 @@ def _xls_filename_priority(item: dict[str, Any]) -> int:
 
 
 def _read_cells(item: dict[str, Any]) -> dict[str, Any]:
-    if item.get("attachment_kind") == "pdf":
-        return _read_cells_from_pdf_item(item)
     sources = item.get("source_paths")
     if not isinstance(sources, list) or not sources:
         sources = [item.get("source_path")]
@@ -521,7 +497,7 @@ def _attachment_read_cache_key(item: dict[str, Any]) -> tuple[Any, ...]:
     )
     if not source_keys:
         source_keys = [("filename", _item_name(item))]
-    return (str(item.get("attachment_kind") or "xls"), *source_keys)
+    return ("xls", *source_keys)
 
 
 def _source_cache_identity(source: str) -> tuple[Any, ...]:
@@ -533,70 +509,6 @@ def _source_cache_identity(source: str) -> tuple[Any, ...]:
         stat = path.stat()
         return "file", str(path.resolve()), stat.st_size, stat.st_mtime_ns
     return "source", source
-
-
-def _read_cells_from_pdf_item(item: dict[str, Any]) -> dict[str, Any]:
-    result = _read_pdf_text(item)
-    if result.get("status") != "success":
-        return result
-    return {"status": "success", "cells": _cells_from_pdf_text(str(result.get("text") or ""))}
-
-
-def _read_pdf_text(item: dict[str, Any]) -> dict[str, Any]:
-    sources = item.get("source_paths")
-    if not isinstance(sources, list) or not sources:
-        sources = [item.get("source_path")]
-    errors = []
-    for source_value in sources:
-        source = str(source_value or "").strip()
-        if not source:
-            continue
-        resolved = _resolve_source(source)
-        if resolved.get("status") != "success":
-            errors.append(f"{source}: {resolved.get('error')}")
-            continue
-        path = Path(str(resolved["path"]))
-        try:
-            completed = subprocess.run(
-                ["pdftotext", "-layout", str(path), "-"],
-                check=True,
-                capture_output=True,
-                text=True,
-                timeout=20,
-            )
-        except Exception as exc:
-            errors.append(f"{source}: {exc}")
-            continue
-        return {"status": "success", "text": completed.stdout}
-    return {"status": "error", "error": "；".join(errors) or "PDF附件路径为空"}
-
-
-def _cells_from_pdf_text(text: str) -> dict[str, list[dict[str, Any]]]:
-    cells = {
-        "__source_type": "pdf_text",
-        "DEVICEDELIVERMODEL": [],
-        "DELIVERFC": [],
-        "DENSITY1VALUE": [],
-        "TRANSFER_FORMULA": [],
-    }
-    for index, line in enumerate(text.splitlines(), start=1):
-        normalized = _normalize_label(line)
-        if not normalized:
-            continue
-        if "斜率" in normalized and not cells["DEVICEDELIVERMODEL"]:
-            cells["DEVICEDELIVERMODEL"].append({"cell": f"pdf:{index}", "value": _first_number_text(line)})
-        if "截距" in normalized and not cells["DELIVERFC"]:
-            cells["DELIVERFC"].append({"cell": f"pdf:{index}", "value": _first_number_text(line)})
-        if "改变" in normalized and "前一次" in normalized:
-            cells["DENSITY1VALUE"].append({"cell": f"pdf:{index}", "value": _first_number_text(line)})
-        if "公式" in normalized and ("传递" in normalized or "拟合" in normalized or "线性" in normalized):
-            cells["TRANSFER_FORMULA"].append({"cell": f"pdf:{index}", "value": line.strip()})
-    return cells
-
-
-def _first_number_text(text: str) -> str:
-    match = re.search(r"[-+]?\d+(?:\.\d+)?%?", str(text or ""))
-    return match.group(0) if match else ""
 
 
 def _read_cells_from_path(path: Path) -> dict[str, Any]:
@@ -718,11 +630,11 @@ def _tabular_dynamic_cells(rows: list[tuple[Any, ...]]) -> dict[str, list[dict[s
     slope_row, intercept_row = _find_o3_value_pass_rows(
         (row_index, value_at(row_index, 4)) for row_index in range(1, len(rows) + 1)
     )
-    cells = _dynamic_value_cells(
-        slope_row,
-        intercept_row,
-        lambda row_index: value_at(row_index, 6),
+    change_row = _find_change_rate_row(
+        (row_index, "".join(str(value_at(row_index, col) or "") for col in range(1, 5)))
+        for row_index in range(1, len(rows) + 1)
     )
+    cells = _dynamic_value_cells(slope_row, intercept_row, value_at, change_row)
     formula_row = _find_formula_row(
         (row_index, value_at(row_index, 4)) for row_index in range(1, len(rows) + 1)
     )
@@ -739,19 +651,26 @@ def _tabular_dynamic_cells(rows: list[tuple[Any, ...]]) -> dict[str, list[dict[s
 
 
 def _xls_sheet_dynamic_cells(sheet: Any) -> dict[str, list[dict[str, Any]]]:
+    def value_at(row_index: int, column_index: int) -> Any:
+        if row_index < 1 or row_index > sheet.nrows:
+            return None
+        if column_index < 1 or column_index > sheet.ncols:
+            return None
+        return sheet.cell_value(row_index - 1, column_index - 1)
+
     slope_row, intercept_row = _find_o3_value_pass_rows(
-        (row_index + 1, sheet.cell_value(row_index, 3)) for row_index in range(sheet.nrows)
+        (row_index, value_at(row_index, 4)) for row_index in range(1, sheet.nrows + 1)
     )
-    cells = _dynamic_value_cells(
-        slope_row,
-        intercept_row,
-        lambda row_index: sheet.cell_value(row_index - 1, 5) if row_index <= sheet.nrows else None,
+    change_row = _find_change_rate_row(
+        (row_index, "".join(str(value_at(row_index, col) or "") for col in range(1, 5)))
+        for row_index in range(1, sheet.nrows + 1)
     )
-    formula_row = _find_formula_row((row_index + 1, sheet.cell_value(row_index, 3)) for row_index in range(sheet.nrows))
+    cells = _dynamic_value_cells(slope_row, intercept_row, value_at, change_row)
+    formula_row = _find_formula_row(
+        (row_index, value_at(row_index, 4)) for row_index in range(1, sheet.nrows + 1)
+    )
     if formula_row is not None:
-        cells["TRANSFER_FORMULA"] = [
-            {"cell": f"F{formula_row}", "value": sheet.cell_value(formula_row - 1, 5) if formula_row <= sheet.nrows else None}
-        ]
+        cells["TRANSFER_FORMULA"] = [{"cell": f"F{formula_row}", "value": value_at(formula_row, 6)}]
     cells.update(
         _upper_standard_cells(
             sheet.nrows,
@@ -839,10 +758,34 @@ def _find_formula_row(labels: Any) -> int | None:
     return None
 
 
+# 传递结果数值固定写在 F 列的模板占多数，但部分站点的模板数值落在 G 列
+# （2026-12-21 佛冈沿江：D26"斜率"标签、F26 空、G26=1.00123 被误报 F26 为空），
+# 故在 F..H 范围内扫描第一个数值单元格，全空时回退 F 列原值以保留缺值路径。
+VALUE_SCAN_FIRST_COLUMN = 6
+VALUE_SCAN_LAST_COLUMN = 8
+
+
+def _first_numeric_value_cell(value_at: Any, row_index: int) -> dict[str, Any]:
+    for column_index in range(VALUE_SCAN_FIRST_COLUMN, VALUE_SCAN_LAST_COLUMN + 1):
+        value = value_at(row_index, column_index)
+        if _number(value) is not None:
+            return {"cell": f"{_column_letter(column_index)}{row_index}", "value": value}
+    return {"cell": f"F{row_index}", "value": value_at(row_index, VALUE_SCAN_FIRST_COLUMN)}
+
+
+def _find_change_rate_row(label_rows: Any) -> int | None:
+    for row_index, row_text in label_rows:
+        label = _normalize_label(row_text)
+        if "改变" in label and "前一次" in label:
+            return row_index
+    return None
+
+
 def _dynamic_value_cells(
     slope_row: int | None,
     intercept_row: int | None,
     value_at: Any,
+    change_row: int | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
     cells = {
         "DEVICEDELIVERMODEL": [],
@@ -850,13 +793,20 @@ def _dynamic_value_cells(
         "DENSITY1VALUE": [],
     }
     if slope_row is not None:
-        cells["DEVICEDELIVERMODEL"].append({"cell": f"F{slope_row}", "value": value_at(slope_row)})
+        cells["DEVICEDELIVERMODEL"].append(_first_numeric_value_cell(value_at, slope_row))
     if intercept_row is not None:
-        cells["DELIVERFC"].append({"cell": f"F{intercept_row}", "value": value_at(intercept_row)})
-        cells["DENSITY1VALUE"].extend(
-            {"cell": f"F{row_index}", "value": value_at(row_index)}
-            for row_index in range(intercept_row + 1, intercept_row + 4)
-        )
+        cells["DELIVERFC"].append(_first_numeric_value_cell(value_at, intercept_row))
+        if change_row is not None:
+            # "相对于前一次传递的改变%"按标签行锚定：固定偏移窗口在偏差/改变
+            # 两行相邻的模板里会把"与真实臭氧浓度之间的偏差"当成改变率引用
+            # （2026-12-21 南雄雄州：误引 F27=-1.0168，真值 F28=15）。
+            cells["DENSITY1VALUE"].append(_first_numeric_value_cell(value_at, change_row))
+        else:
+            # 旧模板无该标签行时，按截距行后三行回退。
+            cells["DENSITY1VALUE"].extend(
+                {"cell": f"F{row_index}", "value": value_at(row_index, VALUE_SCAN_FIRST_COLUMN)}
+                for row_index in range(intercept_row + 1, intercept_row + 4)
+            )
     return cells
 
 
@@ -972,12 +922,48 @@ def _add_read_failed_diagnostic_issue(
     )
 
 
+def _add_missing_xls_value_review_issue(
+    order: dict[str, Any],
+    form: dict[str, Any],
+    item: dict[str, Any],
+    comparisons: list[dict[str, Any]],
+    issues: list[Issue],
+) -> None:
+    """附件对应单元格确无值时无法完成比对，属证据不足而非表单数值错误。"""
+    for comparison in comparisons:
+        evidence = {
+            "working_order_code": order.get("WORKINGORDERCODE") or form.get("WORKINGORDERCODE"),
+            "rf_table": RF_TABLE,
+            "attachment": item,
+            "comparison": comparison,
+            "comparisons": [comparison],
+            "needs_manual_review": True,
+            "review_reason": "xls_value_missing",
+        }
+        comparison_field = str(comparison.get("field") or comparison.get("cell") or "xls")
+        add_issue(
+            issues,
+            XLS_VALUE_MISSING_REVIEW_RULE_ID,
+            "附件证据复核",
+            "中",
+            f"attachment.{RF_TABLE}.{comparison_field}",
+            _missing_xls_value_message([comparison]),
+            json.dumps(evidence, ensure_ascii=False, default=str),
+        )
+
+
+def _missing_xls_value_message(comparisons: list[dict[str, Any]]) -> str:
+    details = [_comparison_detail(comparison) for comparison in comparisons[:3]]
+    details = [detail for detail in details if detail]
+    if details:
+        return f"O3量值传递XLS附件缺少可比对数值，需人工比对：{'；'.join(details)}"
+    return "O3量值传递XLS附件缺少可比对数值，需人工比对"
+
+
 def _compare_values(form: dict[str, Any], cells: dict[str, Any]) -> list[dict[str, Any]]:
     comparisons = []
     for comparison in COMPARISONS:
         field = comparison["field"]
-        if cells.get("__source_type") == "pdf_text" and not cells.get(field):
-            continue
         cell = comparison["cell"]
         form_raw = form.get(field)
         if field == "DENSITY1VALUE" and _is_explicit_not_applicable(form_raw):
@@ -1194,7 +1180,11 @@ def _compare_transfer_formula(form: dict[str, Any], cell_data: Any) -> list[dict
 
 # 真实工单里同一公式存在多种等价写法：全角括号/加号、"×"乘号、"显示值"等前缀、
 # "真实浓度pp"等变量名。先归一化再解析，避免仅格式差异被当成数值不一致。
+# 省站传递报告模板还会省略变量，写成 "Y=1.00684×+0.04(ppb)"：乘号后紧跟正负号即按
+# 省略变量处理（2026-12-21 环保大楼、佛冈沿江：表单与附件数值完全一致却双双报无法解析）；
+# 乘号后是数字的仍是乘积（"1.5*3+0.2"），不当作公式。
 _FORMULA_VARIABLE_TOKENS = ("真实浓度", "实际浓度", "显示浓度", "测定浓度", "浓度")
+_LINEAR_FORMULA_SLOPE = re.compile(r"([-+]?\d+(?:\.\d+)?)(?:\*?[()]*[xX][()]?|\*+[()]*(?=[-+]))")
 
 
 def _normalize_formula_text(value: Any) -> str:
@@ -1209,7 +1199,7 @@ def _parse_linear_formula(value: Any) -> tuple[float, float] | None:
     text = _normalize_formula_text(value)
     if not text:
         return None
-    match = re.search(r"([-+]?\d+(?:\.\d+)?)\*?[()]*[xX][()]?", text)
+    match = _LINEAR_FORMULA_SLOPE.search(text)
     if not match:
         return None
     slope = float(match.group(1))

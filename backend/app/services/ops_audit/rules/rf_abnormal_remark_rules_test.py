@@ -137,6 +137,84 @@ def test_pm_sample_tube_temperature_emits_fact_and_explanation_review():
     assert companion_evidence["abnormal_evidence"]["device_model"] == "TH-2000"
 
 
+def test_sharp5030_sample_tube_temperature_above_fifty_emits_no_abnormal():
+    """SHARP5030 加热上限 60℃：58/60/51℃ 不判采样管温度异常，也不连带产生备注问题。
+
+    2026-12-21 东莞塘厦 58 / 荔湾芳村 60 / 增城派潭 51 三条在面板被人工排除，
+    台账中该规则越界分支仅 SHARP5030 命中且全部被拒，属阈值失准而非业务问题。
+    """
+    for value in ("58", "60", "51"):
+        issues = []
+        check_rf_abnormal_remarks(
+            {"WORKINGORDERCODE": "WO-SHARP5030-TUBE"},
+            [
+                (
+                    "RF_W_PMCHECK",
+                    {
+                        "WORKINGORDERCODE": "WO-SHARP5030-TUBE",
+                        "DEVICEMODEL": "SHARP5030",
+                        "AIRTEMPVALUE": value,
+                        "AIRTEMPISNORMAL": "正常",
+                        "REMARK": "SHARP5030最高加热温度为60℃",
+                    },
+                )
+            ],
+            issues,
+        )
+
+        assert [issue.rule_id for issue in issues] == [], value
+
+
+def test_sharp5030_sample_tube_temperature_above_model_ceiling_is_reported():
+    """超过型号上限 60℃ 仍属真实异常，不能被型号口径放开。"""
+    issues = []
+    check_rf_abnormal_remarks(
+        {"WORKINGORDERCODE": "WO-SHARP5030-OVER"},
+        [
+            (
+                "RF_W_PMCHECK",
+                {
+                    "WORKINGORDERCODE": "WO-SHARP5030-OVER",
+                    "DEVICEMODEL": "SHARP5030",
+                    "AIRTEMPVALUE": "65",
+                    "AIRTEMPISNORMAL": "正常",
+                },
+            )
+        ],
+        issues,
+    )
+
+    assert [issue.rule_id for issue in issues] == [
+        "RF_PM_SAMPLE_TUBE_TEMP_ABNORMAL",
+        "RF_ABNORMAL_VALUE_NO_REMARK",
+    ]
+
+
+def test_generic_model_sample_tube_temperature_above_fifty_is_still_reported():
+    """通用型号口径不变：51℃ 仍判采样管温度异常。"""
+    issues = []
+    check_rf_abnormal_remarks(
+        {"WORKINGORDERCODE": "WO-GENERIC-TUBE"},
+        [
+            (
+                "RF_W_PMCHECK",
+                {
+                    "WORKINGORDERCODE": "WO-GENERIC-TUBE",
+                    "DEVICEMODEL": "TH-2000",
+                    "AIRTEMPVALUE": "51",
+                    "AIRTEMPISNORMAL": "正常",
+                },
+            )
+        ],
+        issues,
+    )
+
+    assert [issue.rule_id for issue in issues] == [
+        "RF_PM_SAMPLE_TUBE_TEMP_ABNORMAL",
+        "RF_ABNORMAL_VALUE_NO_REMARK",
+    ]
+
+
 def test_abnormal_result_field_emits_fact_even_when_field_contains_context():
     issues = []
     check_rf_abnormal_remarks(

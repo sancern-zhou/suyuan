@@ -215,6 +215,18 @@ rules:
     default_severity: 低
     scope: RF_W_GASEOUSCHECK_CO/RF_W_GASEOUSCHECK_NOX/RF_W_GASEOUSCHECK_O3/RF_W_GASEOUSCHECK_SO2/RF_W_PMCHECK
     rationale: 已填报的检查值在源码视图中没有对应品牌阈值或品牌与型号冲突，规则无法判定；仅作技术诊断，不计入工单问题，用于发现建档缺口。
+  - rule_id: RF_RANGE_UNIT_AMBIGUOUS_FLOW
+    name: RF 表单流量检查值单位歧义
+    category: 一致性
+    default_severity: 低
+    scope: RF_W_GASEOUSCHECK_CO/RF_W_GASEOUSCHECK_NOX/RF_W_GASEOUSCHECK_O3/RF_W_GASEOUSCHECK_SO2
+    rationale: 无单位流量读数按档案单位越界、按另一流量单位读法在范围内时无法判定，仅作技术诊断，不计入工单问题。
+  - rule_id: RF_RANGE_NUMBER_FORMAT_AMBIGUOUS
+    name: RF 表单检查值数值写法歧义
+    category: 一致性
+    default_severity: 低
+    scope: RF_W_GASEOUSCHECK_CO/RF_W_GASEOUSCHECK_NOX/RF_W_GASEOUSCHECK_O3/RF_W_GASEOUSCHECK_SO2/RF_W_PMCHECK
+    rationale: 带逗号的检查值按首段数字读越界、按小数逗号或千分位读法在范围内时无法判定，仅作技术诊断，不计入工单问题。
   - rule_id: RF_M_GASEOUS_FLOW_RANGE_MISSING
     name: 月度气体流量检查流量范围未填写
     category: 表单完整性
@@ -311,6 +323,12 @@ rules:
     default_severity: 中
     scope: RF_HY_O3VALUEPASS/WO_COMMONFILE
     rationale: 缺少XLS/XLSX时无法确定复核当前传递斜率和上级标准身份，只进入人工复核，不直接判定数值错误。
+  - rule_id: ATTACHMENT_O3_VALUE_PASS_XLS_VALUE_MISSING_REVIEW
+    name: O3量值传递XLS附件缺值待复核
+    category: 附件证据复核
+    default_severity: 中
+    scope: RF_HY_O3VALUEPASS/WO_COMMONFILE
+    rationale: XLS附件对应单元格确无值时无法完成自动比对，属于证据不足；只进入人工复核，不直接判定数值错误。
   - rule_id: ATTACHMENT_O3_VALUE_PASS_XLS_ENCRYPTED_REVIEW
     name: O3量值传递XLS附件加密待复核
     category: 附件证据复核

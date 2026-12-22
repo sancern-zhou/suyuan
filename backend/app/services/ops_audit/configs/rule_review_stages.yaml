@@ -45,6 +45,7 @@ stages:
     - SUP_ATTACHMENT_WATERMARK_STATION
   manual_evidence_review:
     - ATTACHMENT_O3_VALUE_PASS_XLS_MISSING_REVIEW
+    - ATTACHMENT_O3_VALUE_PASS_XLS_VALUE_MISSING_REVIEW
     - ATTACHMENT_O3_VALUE_PASS_XLS_ENCRYPTED_REVIEW
     - RF_O3_UPPER_STANDARD_HISTORY_CONFLICT_REVIEW
     - ATTACHMENT_O3_UPPER_FORMULA_UNPARSEABLE_REVIEW
@@ -65,6 +66,11 @@ stages:
     # 但不进入正式报告问题清单，避免覆盖缺口淹没真实业务问题
     # （2026-11-09 组分站误报复盘：一个窗口内 26 条命中，仅 1 条是真正的完成单无留痕）。
     - FORM_DATA_MISSING
+    # 周检读法歧义：按档案单位/首段数字读越界、按另一读法在范围内，无法判定工单问题，
+    # 规则自带 report_classification=technical_diagnostic。此前未登记阶段而落入默认
+    # deterministic 被当作问题计分（历史 1 例进入最终清单），2026-12-21 补登记。
+    - RF_RANGE_UNIT_AMBIGUOUS_FLOW
+    - RF_RANGE_NUMBER_FORMAT_AMBIGUOUS
   future_ocr:
     - ATTACHMENT_CERT_INCOMPLETE
     - ATTACHMENT_CURVE_MISSING

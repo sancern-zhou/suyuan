@@ -380,6 +380,14 @@ DEFAULT_RULE_CATALOG = [
         "rationale": "缺少XLS/XLSX时无法确定复核当前传递斜率和上级标准身份，只进入人工复核，不直接判定数值错误。",
     },
     {
+        "rule_id": "ATTACHMENT_O3_VALUE_PASS_XLS_VALUE_MISSING_REVIEW",
+        "name": "O3量值传递XLS附件缺值待复核",
+        "category": "附件证据复核",
+        "default_severity": "中",
+        "scope": "RF_HY_O3VALUEPASS/WO_COMMONFILE",
+        "rationale": "XLS附件对应单元格确无值时无法完成自动比对，只进入人工复核，不直接判定数值错误。",
+    },
+    {
         "rule_id": "RF_O3_UPPER_STANDARD_HISTORY_CONFLICT_REVIEW",
         "name": "O3上级标准历史身份冲突待复核",
         "category": "跨工单证据复核",
@@ -450,6 +458,22 @@ DEFAULT_RULE_CATALOG = [
         "default_severity": "中",
         "scope": "RF_W_GASEOUSCHECK_CO/RF_W_GASEOUSCHECK_NOX/RF_W_GASEOUSCHECK_O3/RF_W_GASEOUSCHECK_SO2/RF_W_PMCHECK",
         "rationale": "检查值单位与配置范围单位不可换算时，不进行数值超限判断，应提示单位不一致、无法比对。",
+    },
+    {
+        "rule_id": "RF_RANGE_UNIT_AMBIGUOUS_FLOW",
+        "name": "RF 表单流量检查值单位歧义",
+        "category": "一致性",
+        "default_severity": "低",
+        "scope": "RF_W_GASEOUSCHECK_CO/RF_W_GASEOUSCHECK_NOX/RF_W_GASEOUSCHECK_O3/RF_W_GASEOUSCHECK_SO2",
+        "rationale": "无单位流量读数按档案单位越界、按另一流量单位读法在范围内时无法判定，仅作技术诊断，不计入工单问题。",
+    },
+    {
+        "rule_id": "RF_RANGE_NUMBER_FORMAT_AMBIGUOUS",
+        "name": "RF 表单检查值数值写法歧义",
+        "category": "一致性",
+        "default_severity": "低",
+        "scope": "RF_W_GASEOUSCHECK_CO/RF_W_GASEOUSCHECK_NOX/RF_W_GASEOUSCHECK_O3/RF_W_GASEOUSCHECK_SO2/RF_W_PMCHECK",
+        "rationale": "带逗号的检查值按首段数字读越界、按小数逗号或千分位读法在范围内时无法判定，仅作技术诊断，不计入工单问题。",
     },
     {
         "rule_id": "ATTACHMENT_MULTIPOINT_GRADIENT_REVIEW",
@@ -622,6 +646,7 @@ DEFAULT_RULE_REVIEW_STAGES = {
         ],
         "manual_evidence_review": [
             "ATTACHMENT_O3_VALUE_PASS_XLS_MISSING_REVIEW",
+            "ATTACHMENT_O3_VALUE_PASS_XLS_VALUE_MISSING_REVIEW",
             "RF_O3_UPPER_STANDARD_HISTORY_CONFLICT_REVIEW",
             "ATTACHMENT_O3_UPPER_FORMULA_UNPARSEABLE_REVIEW",
         ],
@@ -631,6 +656,8 @@ DEFAULT_RULE_REVIEW_STAGES = {
             "RF_RANGE_UNIT_MISMATCH",
             "SUP_ATTACHMENT_WATERMARK_READ_FAILED",
             "FORM_DATA_MISSING",
+            "RF_RANGE_UNIT_AMBIGUOUS_FLOW",
+            "RF_RANGE_NUMBER_FORMAT_AMBIGUOUS",
         ],
         "future_ocr": [
             "ATTACHMENT_CERT_INCOMPLETE",

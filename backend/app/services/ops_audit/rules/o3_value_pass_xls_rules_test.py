@@ -358,17 +358,12 @@ def test_o3_value_pass_xls_formula_text_match_adds_no_issue(tmp_path):
     assert issues == []
 
 
-def test_o3_value_pass_text_pdf_formula_mismatch_adds_issue(monkeypatch, tmp_path):
-    pdf_path = tmp_path / "o3-transfer-report.pdf"
+def test_o3_value_pass_certificate_pdf_alone_routes_to_missing_xls_review(tmp_path):
+    # 证书/报告类 PDF 不再与表单传递结果斜率、截距比对（2026-12-21 气象局等
+    # 4 站误报：总站证书光度计"内置斜率 0.975"被当作表单传递斜率的比对值，
+    # 且同一行"斜率/截距"使截距错取斜率的数值）。PDF-only 工单走缺 XLS 复核。
+    pdf_path = tmp_path / "0031-无锡中科光电技术有限公司-569(盖章).pdf"
     pdf_path.write_bytes(b"%PDF-1.4\n")
-
-    def fake_read_pdf_text(item):
-        return {
-            "status": "success",
-            "text": "斜率 0.999\n截距(ppb) -0.079\n最佳拟合线性的传递公式 y=1.001x-0.079",
-        }
-
-    monkeypatch.setattr(o3_value_pass_xls_rules, "_read_pdf_text", fake_read_pdf_text)
     issues = []
 
     o3_value_pass_xls_rules.check_o3_value_pass_xls_values(
@@ -379,22 +374,38 @@ def test_o3_value_pass_text_pdf_formula_mismatch_adds_issue(monkeypatch, tmp_pat
             {
                 "REFID": "WO-001",
                 "TYPECODE": "RF_HY_O3ValuePass",
-                "FILENAME": "臭氧传递报告.pdf",
+                "FILENAME": pdf_path.name,
                 "FILEPATH": str(pdf_path),
             }
         ],
         issues,
     )
 
-    mismatches = [issue for issue in issues if issue.rule_id == "ATTACHMENT_O3_VALUE_PASS_XLS_VALUE_MISMATCH"]
-    assert len(mismatches) == 1
-    assert "传递公式" in mismatches[0].message
-    evidence = json.loads(mismatches[0].evidence)
-    assert evidence["comparisons"][0]["field"] == "TRANSFER_FORMULA"
-    assert evidence["attachment"]["filename"] == "臭氧传递报告.pdf"
-    assert [issue.rule_id for issue in issues if issue.rule_id != "ATTACHMENT_O3_VALUE_PASS_XLS_VALUE_MISMATCH"] == [
+    assert [issue.rule_id for issue in issues] == [
         "ATTACHMENT_O3_VALUE_PASS_XLS_MISSING_REVIEW"
     ]
+    evidence = json.loads(issues[0].evidence)
+    assert evidence["needs_manual_review"] is True
+
+
+def test_o3_value_pass_certificate_pdf_is_not_compared_against_xls_values(tmp_path):
+    # 工单同时携带自身计算 XLS 与上级标准证书 PDF 时，只按 XLS 比对；
+    # 证书内容与传递结果是不同的量，不得再产出 PDF 来源的"不一致"。
+    xls_path = tmp_path / "146i臭氧认证 （气象局2026-12-11）.xlsx"
+    _xlsx(xls_path)
+    pdf_path = tmp_path / "0031-无锡中科光电技术有限公司-569(盖章).pdf"
+    pdf_path.write_bytes(b"%PDF-1.4\n")
+    issues = []
+
+    o3_value_pass_xls_rules.check_o3_value_pass_xls_values(
+        {"WORKINGORDERCODE": "WO-001"},
+        [("RF_HY_O3VALUEPASS", _form())],
+        [],
+        [_attachment(xls_path), {**_attachment(pdf_path), "FILENAME": pdf_path.name}],
+        issues,
+    )
+
+    assert issues == []
 
 
 def test_o3_value_pass_xls_missing_form_field_adds_issue(tmp_path):
@@ -610,6 +621,148 @@ def test_o3_value_pass_xls_accepts_change_value_within_three_rows_after_intercep
     assert issues == []
 
 
+def test_o3_value_pass_xls_accepts_slope_value_in_adjacent_column(tmp_path):
+    # 2026-12-21 佛冈沿江：模板斜率数值在 G 列（D26"斜率"标签、F26 空、
+    # G26=1.00123），固定取 F 列曾误报"斜率 XLS F26 为空"。F..H 扫描后应命中。
+    xls_path = tmp_path / "o3-transfer.xlsx"
+    wb = Workbook()
+    ws = wb.active
+    ws["D26"] = "斜率"
+    ws["G26"] = 1.00122689434928
+    ws["D27"] = "截距（ppb）"
+    ws["F27"] = 0.0479341708157474
+    ws["A30"] = "相对于前一次传递的改变，%；日期："
+    ws["D30"] = "2026/9/8"
+    ws["F30"] = 1.2764531166526
+    wb.save(xls_path)
+    issues = []
+
+    o3_value_pass_xls_rules.check_o3_value_pass_xls_values(
+        {"WORKINGORDERCODE": "WO-001"},
+        [
+            (
+                "RF_HY_O3VALUEPASS",
+                _form(
+                    DEVICEDELIVERMODEL="1.001",
+                    DELIVERFC="0.048",
+                    DENSITY1VALUE="1.28%",
+                ),
+            )
+        ],
+        [],
+        [_attachment(xls_path)],
+        issues,
+    )
+
+    assert issues == []
+
+
+def test_o3_value_pass_change_rate_cites_labeled_row_not_offset_window(tmp_path):
+    # 2026-12-21 南雄雄州："与真实臭氧浓度之间的偏差%"（F27）与"相对于前一次
+    # 传递的改变%"（F28）相邻，固定偏移窗口曾把 F27 的 -1.0168 当改变率引用；
+    # 锚定标签行后应引用 F28 的 15。
+    xls_path = tmp_path / "o3-transfer.xlsx"
+    wb = Workbook()
+    ws = wb.active
+    ws["D25"] = "斜率"
+    ws["F25"] = 0.9898320168665425
+    ws["D26"] = "截距（ppb）"
+    ws["F26"] = 0.235594012067736
+    ws["A27"] = "与真实臭氧浓度之间的偏差，%"
+    ws["F27"] = -1.0167983133457459
+    ws["A28"] = "相对于前一次传递的改变，%；日期："
+    ws["D28"] = "2026.9.10"
+    ws["F28"] = 15
+    wb.save(xls_path)
+    issues = []
+
+    o3_value_pass_xls_rules.check_o3_value_pass_xls_values(
+        {"WORKINGORDERCODE": "WO-001"},
+        [
+            (
+                "RF_HY_O3VALUEPASS",
+                _form(
+                    DEVICEDELIVERMODEL="0.990",
+                    DELIVERFC="0.236",
+                    DENSITY1VALUE="/",
+                ),
+            )
+        ],
+        [],
+        [_attachment(xls_path)],
+        issues,
+    )
+
+    assert [issue.rule_id for issue in issues] == [
+        "ATTACHMENT_O3_VALUE_PASS_XLS_VALUE_MISMATCH"
+    ]
+    assert "DENSITY1VALUE为空" in issues[0].message
+    assert "XLS F28值15" in issues[0].message
+    comparison = json.loads(issues[0].evidence)["comparison"]
+    assert comparison["field"] == "DENSITY1VALUE"
+    assert comparison["cell"] == "F28"
+    assert comparison["status"] == "missing_form_value"
+    assert comparison["xls_number"] == 15
+
+
+def test_o3_value_pass_xls_missing_value_routes_to_manual_review(tmp_path):
+    # 附件对应单元格确无值时无法比对，属证据不足：转人工复核而非判数值不一致
+    #（与加密工作簿、公式无法解析的处理一致）。
+    xls_path = tmp_path / "o3-transfer.xlsx"
+    wb = Workbook()
+    ws = wb.active
+    ws["D25"] = "斜率"
+    ws["D26"] = "截距(ppb)"
+    ws["F26"] = "-0.079"
+    ws["F28"] = "-0.07"
+    wb.save(xls_path)
+    issues = []
+
+    o3_value_pass_xls_rules.check_o3_value_pass_xls_values(
+        {"WORKINGORDERCODE": "WO-001"},
+        [("RF_HY_O3VALUEPASS", _form())],
+        [],
+        [_attachment(xls_path)],
+        issues,
+    )
+
+    assert [issue.rule_id for issue in issues] == [
+        "ATTACHMENT_O3_VALUE_PASS_XLS_VALUE_MISSING_REVIEW"
+    ]
+    issue = issues[0]
+    assert issue.severity == "中"
+    # "附件证据复核"经规则分类学归一化后展示为"附件质量问题"
+    assert issue.category == "附件质量问题"
+    assert "需人工比对" in issue.message
+    assert issue.field == "attachment.RF_HY_O3VALUEPASS.DEVICEDELIVERMODEL"
+    evidence = json.loads(issue.evidence)
+    assert evidence["needs_manual_review"] is True
+    assert evidence["review_reason"] == "xls_value_missing"
+    assert evidence["comparison"]["status"] == "missing_xls_value"
+    from app.services.ops_audit.config import review_stage_for_rule
+
+    assert review_stage_for_rule(issue.rule_id) == "manual_evidence_review"
+
+
+def test_missing_xls_value_review_rule_is_cataloged_manual_review_not_hard_error():
+    from app.services.ops_audit.config import (
+        load_rule_catalog,
+        load_scoring_config,
+        review_stage_for_rule,
+    )
+
+    catalog = {item["rule_id"]: item for item in load_rule_catalog()}
+    scoring = load_scoring_config()
+
+    assert catalog[o3_value_pass_xls_rules.XLS_VALUE_MISSING_REVIEW_RULE_ID]["display_status"] == "active"
+    assert (
+        review_stage_for_rule(o3_value_pass_xls_rules.XLS_VALUE_MISSING_REVIEW_RULE_ID)
+        == "manual_evidence_review"
+    )
+    assert o3_value_pass_xls_rules.XLS_VALUE_MISSING_REVIEW_RULE_ID not in scoring["hard_error_rules"]
+    assert o3_value_pass_xls_rules.XLS_VALUE_MISSING_REVIEW_RULE_ID not in scoring["critical_hard_error_rules"]
+
+
 def test_o3_value_pass_xls_does_not_use_fixed_cells_without_d_column_labels(tmp_path):
     xls_path = tmp_path / "o3-transfer.xlsx"
     wb = Workbook()
@@ -806,12 +959,21 @@ def test_parse_linear_formula_tolerates_real_world_format_variants():
     assert parse("Y=0.99979*X+0.21(ppb)") == (0.99979, 0.21)
     assert parse("Y=1.00261X(ppb)+0.05ppb") == (1.00261, 0.05)
     assert parse("y=1.00170x-0.390") == (1.0017, -0.39)
+    # 省站传递报告模板省略变量（2026-12-21 环保大楼/佛冈沿江：表单与附件数值一致却报无法解析）
+    assert parse("Y=1.00684×+0.04(ppb)") == (1.00684, 0.04)
+    assert parse("Y=1.00684×+0.04") == (1.00684, 0.04)
+    assert parse("Y=0.999×-0.079") == (0.999, -0.079)
+    assert parse("Y=1.001×+0.048(PPB)") == (1.001, 0.048)
 
     assert parse("") is None
     assert parse(None) is None
     assert parse("/") is None
     assert parse("公式见证书") is None
     assert parse("待补充") is None
+    # 乘号后是数字时仍是乘积，不当作线性公式
+    assert parse("1.5*3+0.2") is None
+    assert parse("Y=1.00684+0.04") is None
+    assert parse("1.00684") is None
 
 
 def _upper_standard_workbook(path, *, formula="显示值Y=（1.00684）X+0.04(ppb)"):
@@ -850,6 +1012,67 @@ def test_upper_standard_formula_format_variants_match(tmp_path):
     )
 
     assert issues == []
+
+
+def test_upper_standard_formula_with_omitted_variable_matches(tmp_path):
+    """省略变量的 "Y=1.00684×+0.04(ppb)" 表单与附件一致，不再报"公式无法解析"。
+
+    2026-12-21 环保大楼、佛冈沿江：表单填 Y=1.00684×+0.04，附件 G18/G20 填
+    Y=1.00684×+0.04(ppb)，数值完全相同，仅因乘号后省略变量而解析失败。
+    """
+    xls_path = tmp_path / "o3-transfer-omitted-variable.xlsx"
+    _upper_standard_workbook(xls_path, formula="Y=1.00684×+0.04(ppb)")
+    issues = []
+
+    o3_value_pass_xls_rules.check_o3_value_pass_xls_values(
+        {"WORKINGORDERCODE": "WO-001"},
+        [
+            (
+                "RF_HY_O3VALUEPASS",
+                _form(
+                    WORKDENSITY6VALUE="2026/3/11to16",
+                    DELIVERTO6VALUE="Y=1.00684×+0.04",
+                    BVALUE="2027/3/16",
+                ),
+            )
+        ],
+        [],
+        [_attachment(xls_path)],
+        issues,
+    )
+
+    assert issues == []
+
+
+def test_upper_standard_formula_with_omitted_variable_still_reports_real_mismatch(tmp_path):
+    """省略变量写法解析后仍能识别真实数值差异，不会因修复解析而放过不一致。"""
+    xls_path = tmp_path / "o3-transfer-omitted-variable-diff.xlsx"
+    _upper_standard_workbook(xls_path, formula="Y=1.00601×+0.21(ppb)")
+    issues = []
+
+    o3_value_pass_xls_rules.check_o3_value_pass_xls_values(
+        {"WORKINGORDERCODE": "WO-001"},
+        [
+            (
+                "RF_HY_O3VALUEPASS",
+                _form(
+                    WORKDENSITY6VALUE="2026/3/11to16",
+                    DELIVERTO6VALUE="Y=1.00684×+0.04",
+                    BVALUE="2027/3/16",
+                ),
+            )
+        ],
+        [],
+        [_attachment(xls_path)],
+        issues,
+    )
+
+    assert [issue.rule_id for issue in issues] == [
+        "ATTACHMENT_O3_VALUE_PASS_XLS_VALUE_MISMATCH"
+    ]
+    comparison = json.loads(issues[0].evidence)["comparison"]
+    assert comparison["field"] == "DELIVERTO6VALUE"
+    assert comparison["status"] == "mismatch"
 
 
 def test_unparseable_formula_routes_to_manual_review_rule(tmp_path):

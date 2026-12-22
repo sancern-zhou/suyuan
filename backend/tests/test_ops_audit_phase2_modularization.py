@@ -66,6 +66,22 @@ def test_rule_review_stages_separate_current_semantic_and_future_ocr():
     assert review_stage_for_rule("RF_MISSING") == "deterministic"
 
 
+def test_range_ambiguity_diagnostics_are_technical_diagnostic_not_issues():
+    """读法歧义类规则只出技术诊断，不进入工单问题清单。
+
+    2026-12-21 核实：RF_RANGE_UNIT_AMBIGUOUS_FLOW 此前未登记阶段而落入默认
+    deterministic，历史 1 例被当作问题计分；两条歧义规则已统一登记。
+    """
+    for rule_id in (
+        "RF_RANGE_UNIT_AMBIGUOUS_FLOW",
+        "RF_RANGE_NUMBER_FORMAT_AMBIGUOUS",
+    ):
+        assert review_stage_for_rule(rule_id) == "technical_diagnostic", rule_id
+
+    catalog = {rule["rule_id"]: rule for rule in load_rule_catalog()}
+    assert catalog["RF_RANGE_NUMBER_FORMAT_AMBIGUOUS"]["display_status"] == "active"
+
+
 def test_scoring_keeps_technical_diagnostics_out_of_work_order_issues():
     records = [
         {
