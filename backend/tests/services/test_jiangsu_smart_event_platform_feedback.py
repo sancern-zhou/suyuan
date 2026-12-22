@@ -192,6 +192,7 @@ def test_platform_sync_fetcher_finish_reads_detail_feedback(tmp_path, monkeypatc
     feedback_record = next(op for op in stored["operation_records"] if op["action"] == "event_feedback")
     assert feedback_record["details"]["source"] == "platform_sync"
     assert "更换采样泵并复测" in feedback_record["details"]["feedback"]
+    assert "更换采样泵并复测" in feedback_record["details"]["field_conclusion"]
     assert feedback_record["details"]["attachments"] == ["现场照片.jpg"]
     assert "已完成（运维处置闭环）" not in feedback_record["details"]["feedback"]
     card = next(task for task in service._load_store()["tasks"]
@@ -379,3 +380,434 @@ def test_platform_sync_fetcher_retries_incomplete_alarm_detail(tmp_path, monkeyp
     stored = next(ev for ev in service._load_store()["events"] if ev["event_id"] == event["event_id"])
     record = next(op for op in stored["operation_records"] if op["action"] == "event_feedback")
     assert "第二次取得有效平台反馈" in record["details"]["feedback"]
+
+
+def test_case_lifecycle_and_rendered_comparison(service):
+    from app.services.jiangsu_smart_event_cases import business_case, related_cases
+    from app.scheduled_tasks.executor.task_executor import _render_event_context
+    from app.scheduled_tasks.models.event import TaskEvent
+
+    old = _seed_event(service)
+    assert business_case(old) is None
+    assert business_case({**old, "event_status": "已反馈", "operation_records": [
+        {"action": "event_feedback", "details": {"source": "review_reject", "feedback": "重判"}}
+    ]}) is None
+    assert business_case({**old, "archived": True})["result"] is None
+    _dispatch(service, old["event_id"])
+    saved = service.record_platform_order_sync(
+        old["event_id"], order_status="Finish", work_order_code="AL2601",
+        feedback="维修人姓名及附件", field_conclusion="更换采样泵并复测")
+    assert business_case(saved)["order"] == "AL2601"
+    index = service._load_list_store()["events"]
+    current = {**old, "event_id": "new", "merged_alarm_ids": ["new"]}
+    assert not related_cases(old, index, service._load_store)
+    assert not related_cases({**current, "primary_clue_tag": "不同症状"}, index, service._load_store)
+    refs = related_cases(current, index * 3, service._load_store)
+    assert list(refs) == [old["event_id"]]
+    text = _render_event_context(TaskEvent(event_id="new", event_type="jiangsu.smart_event.alarm",
+                                         payload={"historical_comparison": refs}))
+    assert "更换采样泵并复测" in text
+    assert "疑似仪器故障" not in text and "维修人姓名" not in text
+
+
+def test_case_ignores_completion_notice(service):
+    from app.services.jiangsu_smart_event_cases import business_case
+    event = _seed_event(service)
+    _dispatch(service, event["event_id"])
+    saved = service.record_platform_order_sync(event["event_id"], order_status="Finish",
+                                               work_order_code="AL2601")
+    assert business_case(saved) is None
+
+
+def test_case_prefers_different_field_results():
+    from app.services.jiangsu_smart_event_cases import related_cases
+    def example(key, result):
+        return dict(event_id=key, primary_clue_tag="断数", site_id="S", has_field_result=True,
+                    operation_records=[dict(action="event_feedback", details=dict(
+                        source="platform_sync", work_order_code=key, field_conclusion=result))])
+    rows = [example("a", "检修供电"), example("b", "修复网络"), example("c", "修复网络")]
+    refs = related_cases(example("new", ""), rows, lambda **kw: {"events": rows})
+    assert list(refs) == ["c", "a"]
+
+
+# ---------------------------------------------------------------- 现场结论的有效性
+
+
+def _finish(service, event_id, remark="更换采样泵并复测", *, code="AL2601", feedback=None):
+    return service.record_platform_order_sync(
+        event_id, work_order_code=code, order_status="Finish", node_name="省中心审核",
+        feedback=feedback if feedback is not None else f"现场处理：{remark}", field_conclusion=remark)
+
+
+def _platform_records(event):
+    return [op for op in event["operation_records"] if op["action"] in {"event_feedback", "platform_order_sync"}]
+
+
+def _stored(service, event_id):
+    return next(ev for ev in service._load_store()["events"] if ev["event_id"] == event_id)
+
+
+def _judged(service, key, remark):
+    """由智能事件研判任务处置过、平台工单已完结的事件：持久化的研判结果是任务归属的依据。"""
+    from app.services.jiangsu_smart_event import SMART_EVENT_TASK_ID
+
+    event = _seed_event(service, event_id=f"evt-{key}", site=f"3203820{key:02d}")
+    store = service._load_store()
+    target = next(item for item in store["events"] if item["event_id"] == event["event_id"])
+    target["ai_judgment"] = {"task_id": SMART_EVENT_TASK_ID, "execution_id": f"exec:{key}", "status": "success"}
+    service._save_store(store)
+    _dispatch(service, event["event_id"], f"AL-{key}")
+    return _finish(service, event["event_id"], remark=remark, code=f"AL-{key}")
+
+
+def test_conclusion_validity_follows_appended_platform_records(service):
+    """现场结论现在是否有效，由追加的操作记录重放得出；更正、撤回、作废、退回重做都走真实回流入口。"""
+    from app.services.jiangsu_smart_event_cases import business_case, case_from_event
+
+    event = _seed_event(service)
+    _dispatch(service, event["event_id"])
+    first = _finish(service, event["event_id"])
+    assert first["event_status"] == "已反馈" and first["has_field_result"] is True
+    original = case_from_event(first)
+    assert original.field_conclusion and business_case(first)["result"] == "更换采样泵并复测"
+    # 同一结论重复完结：幂等，不追加记录，版本不变。
+    repeated = _finish(service, event["event_id"])
+    assert len(_platform_records(repeated)) == 1 and case_from_event(repeated).version == original.version
+
+    # 更正：追加一条新反馈取代旧结论，旧记录保留供追溯。
+    corrected = _finish(service, event["event_id"], remark="更换采样泵并复测，复测不合格，已报修仪器")
+    records = _platform_records(corrected)
+    assert [op["action"] for op in records] == ["event_feedback", "event_feedback"]
+    assert records[0]["details"]["field_conclusion"] == "更换采样泵并复测"
+    assert business_case(corrected)["result"] == "更换采样泵并复测，复测不合格，已报修仪器"
+    assert business_case(corrected)["operation_id"] == records[1]["operation_id"]
+    assert case_from_event(corrected).version != original.version
+
+    # 撤回：平台再次完结时现场结论被清空，事件不再有有效结论，也不再是案例。
+    withdrawn = _finish(service, event["event_id"], remark="", feedback="平台已清空现场结论")
+    last = _platform_records(withdrawn)[-1]
+    assert "field_conclusion" not in last["details"] and withdrawn["has_field_result"] is False
+    assert business_case(withdrawn) is None and case_from_event(withdrawn) is None
+    # 撤回后又补回同一结论：结论重新有效，即使内容一致也属于新的生效阶段。
+    restored = _finish(service, event["event_id"])
+    assert business_case(restored)["result"] == "更换采样泵并复测"
+    assert case_from_event(restored).version != original.version
+
+    # 作废：已完结的工单被平台作废，结论失效；审计记录里保留"平台工单已作废"。
+    voided = service.record_platform_order_sync(event["event_id"], work_order_code="AL2601", order_status="Invalid")
+    assert _platform_records(voided)[-1]["summary"] == "平台工单已作废"
+    assert voided["has_field_result"] is False and business_case(voided) is None
+
+    # 退回重做：已完结的工单又回到流转中，结论在再次完结前不作数。
+    reopened_event = _seed_event(service, event_id="evt-reopen", site="320382005")
+    _dispatch(service, reopened_event["event_id"], "AL2602")
+    _finish(service, reopened_event["event_id"], code="AL2602", remark="检修供电")
+    reopened = service.record_platform_order_sync(
+        reopened_event["event_id"], work_order_code="AL2602", order_status="Doing", node_name="现场处理")
+    assert _platform_records(reopened)[-1]["details"]["order_status"] == "Doing"
+    assert reopened["has_field_result"] is False and business_case(reopened) is None
+    redone = _finish(service, reopened_event["event_id"], code="AL2602", remark="检修供电并更换开关")
+    assert business_case(redone)["result"] == "检修供电并更换开关"
+
+    # 两张工单：新工单作废后，旧工单仍然有效的结论重新成为当前结论。
+    two = _seed_event(service, event_id="evt-two-orders", site="320382006")
+    _dispatch(service, two["event_id"], "AL2603")
+    _finish(service, two["event_id"], code="AL2603", remark="旧工单结论")
+    service.dispatch_order(two["event_id"], title="再次派单")
+    service.record_platform_dispatch(
+        two["event_id"], {"status": "synced", "work_order_code": "AL2604", "order_type": "InstrumentFault"})
+    newest = _finish(service, two["event_id"], code="AL2604", remark="新工单结论")
+    assert business_case(newest)["order"] == "AL2604"
+    back = service.record_platform_order_sync(two["event_id"], work_order_code="AL2604", order_status="Invalid")
+    assert business_case(back)["order"] == "AL2603" and business_case(back)["result"] == "旧工单结论"
+
+    # 已归档的事件不再接受平台回流：以归档时仍有效的结论为准（上面作废过的事件只剩归档事实）。
+    store = service._load_store()
+    target = next(item for item in store["events"] if item["event_id"] == event["event_id"])
+    target.update(archived=True, event_status="已归档", archived_at="2026-12-06T09:00:00+08:00")
+    service._save_store(store)
+    frozen = business_case(_stored(service, event["event_id"]))
+    assert frozen["archived"] is True and frozen["result"] is None
+    with pytest.raises(ValueError, match="smart_event_archived"):
+        service.record_platform_order_sync(event["event_id"], work_order_code="AL2601", order_status="Finish")
+
+
+def test_published_memory_stops_referencing_voided_corrected_or_withdrawn_cases(tmp_path):
+    """已发布经验引用的案例在平台作废、更正或撤回后立即失效：引用核验不过，这条经验不再注入。"""
+    from pathlib import Path
+
+    from app.scheduled_tasks.business_memory import (
+        REFERENCE_CHANGED,
+        REFERENCE_MISSING,
+        REFERENCE_VALID,
+        BusinessMemoryStorage,
+        consolidate_task,
+        read_business_memory,
+    )
+    from app.scheduled_tasks.business_memory.consolidation import STATUS_CANDIDATE_PUBLISHED
+    from app.scheduled_tasks.business_memory.eligibility import EXPERIENCE_CHECK_HINT
+    from app.scheduled_tasks.jiangsu_default_tasks import build_jiangsu_smart_event_task
+    from app.scheduled_tasks.models import BusinessMemoryMode, TaskEvent
+    from app.services.jiangsu_smart_event_cases import JiangsuSmartEventCaseSource
+
+    service = JiangsuSmartEventService(data_root=tmp_path, evidence_fetcher=object())
+    events = [_judged(service, key, f"现场结论{key}") for key in (1, 2, 3)]
+    ids = [item["event_id"] for item in events]
+    source = JiangsuSmartEventCaseSource(service)
+    task = build_jiangsu_smart_event_task()
+    task.business_memory.mode = BusinessMemoryMode.ACTIVE
+    storage = BusinessMemoryStorage(task, base_dir=Path(tmp_path) / "bm", namespace="jiangsu-ops")
+
+    async def model(prompt):
+        return json.dumps({"experiences": [{
+            "type": EXPERIENCE_CHECK_HINT, "check_hint": "核查站房供电与UPS记录", "applies_to": {"症状": "仪器报警"},
+            "support_case_ids": ids, "counter_case_ids": [], "different_outcome_case_ids": [],
+            "explanation": "", "limitations": "仅限已反馈的同类事件"}]}, ensure_ascii=False)
+
+    result = asyncio.run(consolidate_task(task, storage=storage, source=source, model_call=model))
+    assert result.status == STATUS_CANDIDATE_PUBLISHED and result.case_count == 3 and result.excluded == {}
+    storage.approve(1, approver="张审核")
+    references = [case.reference() for case in source.list_cases(task).cases]
+    fresh = TaskEvent(event_id="evt-new", event_type="jiangsu.smart_event.alarm",
+                      attributes={"smart_event_id": "evt-new"})
+    assert read_business_memory(task, fresh, storage=storage, source=source).audit["injected_entries"] == 1
+
+    # 作废：该事件未归档且不再有有效结论，不再是案例；引用失效，这条经验整条不注入。
+    service.record_platform_order_sync(ids[0], work_order_code="AL-1", order_status="Invalid")
+    validity = source.verify_references(task, references)
+    assert validity[ids[0]] == REFERENCE_MISSING
+    assert [validity[case_id] for case_id in ids[1:]] == [REFERENCE_VALID, REFERENCE_VALID]
+    skipped = read_business_memory(task, fresh, storage=storage, source=source)
+    assert skipped.section is None and skipped.audit["reason"] == "no_injectable_entries"
+    assert skipped.audit["skipped"] == {"reference_invalid": 1}
+
+    # 更正：补回一条不同的结论后案例恢复，但版本已变，旧引用仍不放行。
+    _finish(service, ids[0], code="AL-1", remark="更正后的结论")
+    assert source.verify_references(task, references)[ids[0]] == REFERENCE_CHANGED
+    assert read_business_memory(task, fresh, storage=storage, source=source).section is None
+
+    # 撤回：再次完结时结论被清空，案例再次失去资格。
+    _finish(service, ids[1], code="AL-2", remark="")
+    assert source.verify_references(task, references)[ids[1]] == REFERENCE_MISSING
+    assert source.verify_references(task, references)[ids[2]] == REFERENCE_VALID
+
+
+# ---------------------------------------------------------------- 完结后的平台复查
+
+
+def _row(status="Finish", point="step-2", code="AL2601"):
+    return {"workingOrderCode": code, "orderStatus": status, "currentPoint": point,
+            "updateTime": "2026-12-05 12:00:00"}
+
+
+def _clock(monkeypatch):
+    """给抓取器一个可拨动的时钟。事件记录的时间取真实时间，时钟从当前时刻起算。"""
+    from datetime import datetime, timedelta
+
+    from app.fetchers import jiangsu_smart_event_platform_sync as fetcher_module
+
+    clock = {"now": datetime.now().astimezone(), "hours": 0.0}
+    monkeypatch.setattr(
+        fetcher_module.JiangsuSmartEventPlatformSyncFetcher, "_now",
+        staticmethod(lambda: clock["now"] + timedelta(hours=clock["hours"])))
+    return clock
+
+
+def _finished_order(monkeypatch, tmp_path):
+    """平台工单已完结回流过一次的事件，以及可就地修改的平台列表行与详单。"""
+    from app.fetchers import jiangsu_smart_event_platform_sync as fetcher_module
+
+    clock = _clock(monkeypatch)
+    service = JiangsuSmartEventService(data_root=tmp_path, evidence_fetcher=object())
+    event = _seed_event(service)
+    _dispatch(service, event["event_id"])
+    rows, detail = [_row()], _alarm_detail("AL2601")
+    api = _wire_fetcher(monkeypatch, tmp_path, service, list_rows=rows, detail=detail)
+    fetcher = fetcher_module.JiangsuSmartEventPlatformSyncFetcher()
+    assert asyncio.run(fetcher.fetch_and_store())["finished_events"] == 1
+    return service, event["event_id"], rows, detail, api, fetcher, clock
+
+
+def _process_step(detail):
+    return next(step for step in detail["workFlowInfo"]["stepList"]
+                if step.get("formCode") == "InstrumentFaultProcess")
+
+
+def _run(fetcher):
+    return asyncio.run(fetcher.fetch_and_store())
+
+
+def test_platform_sync_fetcher_catches_void_after_finish_within_watch_window(tmp_path, monkeypatch):
+    """完结后平台作废：复查间隔内不查，到期后追上并使结论失效；作废后不再查询。"""
+    from app.services.jiangsu_smart_event_cases import business_case, case_from_event
+
+    service, event_id, rows, _detail, api, fetcher, clock = _finished_order(monkeypatch, tmp_path)
+    assert case_from_event(_stored(service, event_id)).field_conclusion
+    clock["hours"] = 1
+    calls = len(api.gets)
+    assert _run(fetcher)["status"] == "empty" and len(api.gets) == calls
+    clock["hours"] = 25
+    rows[0].update(orderStatus="Invalid")
+    result = _run(fetcher)
+    assert (result["watched_events"], result["synced_events"], result["failed_queries"]) == (1, 1, 0)
+    stored = _stored(service, event_id)
+    assert [op["summary"] for op in stored["operation_records"]
+            if op["action"] == "platform_order_sync"] == ["平台工单已作废"]
+    assert stored["has_field_result"] is False and business_case(stored) is None
+    assert case_from_event(stored) is None
+    calls = len(api.gets)
+    clock["hours"] = 49
+    assert _run(fetcher)["status"] == "empty" and len(api.gets) == calls
+
+
+def test_platform_sync_fetcher_recheck_skips_unchanged_and_records_corrected_conclusion(tmp_path, monkeypatch):
+    from app.services.jiangsu_smart_event_cases import business_case, case_from_event
+
+    service, event_id, _rows, detail, api, fetcher, clock = _finished_order(monkeypatch, tmp_path)
+    original = case_from_event(_stored(service, event_id))
+    clock["hours"] = 25
+    unchanged = _run(fetcher)
+    assert (unchanged["watched_events"], unchanged["rechecked_events"], unchanged["synced_events"]) == (1, 1, 0)
+    assert [op["action"] for op in _platform_records(_stored(service, event_id))] == ["event_feedback"]
+    assert case_from_event(_stored(service, event_id)).version == original.version
+    # 复查间隔内不再查询。
+    clock["hours"] = 30
+    calls = len(api.gets)
+    assert _run(fetcher)["status"] == "empty" and len(api.gets) == calls
+    # 平台更正了现场填报：下一次到期复查追加一条取代旧结论的反馈。
+    clock["hours"] = 50
+    _process_step(detail)["orderDetailDto"]["submitRemark"] = "更换采样泵并复测，复测不合格已报修"
+    result = _run(fetcher)
+    assert (result["watched_events"], result["finished_events"], result["failed_queries"]) == (1, 1, 0)
+    stored = _stored(service, event_id)
+    feedbacks = [op for op in stored["operation_records"] if op["action"] == "event_feedback"]
+    assert len(feedbacks) == 2 and feedbacks[0]["details"]["field_conclusion"].endswith("更换采样泵并复测")
+    assert business_case(stored)["result"].endswith("更换采样泵并复测，复测不合格已报修")
+    assert case_from_event(stored).version != original.version
+
+
+def test_platform_sync_fetcher_recheck_records_withdrawn_conclusion(tmp_path, monkeypatch):
+    """平台再次完结时现场填报被清空：按撤回处理，结论失效，不追加作废或更正。"""
+    from app.services.jiangsu_smart_event_cases import business_case
+
+    service, event_id, _rows, detail, _api, fetcher, clock = _finished_order(monkeypatch, tmp_path)
+    clock["hours"] = 25
+    dto = _process_step(detail)["orderDetailDto"]
+    dto.update(alarmJudgments=[], alarmHandlingMethod="", submitRemark="")
+    dto.pop("isUnplannedEntry", None)
+    result = _run(fetcher)
+    assert (result["finished_events"], result["failed_queries"]) == (1, 0)
+    stored = _stored(service, event_id)
+    assert [op["action"] for op in stored["operation_records"][-2:]] == ["event_feedback", "event_feedback"]
+    assert "field_conclusion" not in stored["operation_records"][-1]["details"]
+    assert stored["has_field_result"] is False and business_case(stored) is None
+
+
+def test_platform_sync_fetcher_tracks_reopened_order_until_it_finishes_again(tmp_path, monkeypatch):
+    """退回重做的工单按未完结跟踪，不受复查间隔限制；再次完结后结论重新有效。"""
+    from app.services.jiangsu_smart_event_cases import business_case, case_from_event
+
+    service, event_id, rows, _detail, _api, fetcher, clock = _finished_order(monkeypatch, tmp_path)
+    original = case_from_event(_stored(service, event_id))
+    clock["hours"] = 25
+    rows[0].update(orderStatus="Doing", currentPoint="step-1")
+    reopened = _run(fetcher)  # 这一次是到期复查，查到工单已退回流转中
+    assert (reopened["tracked_events"], reopened["watched_events"], reopened["synced_events"]) == (1, 1, 1)
+    stored = _stored(service, event_id)
+    assert stored["operation_records"][-1]["action"] == "platform_order_sync"
+    assert stored["has_field_result"] is False and business_case(stored) is None
+    rows[0].update(orderStatus="Finish", currentPoint="step-2")
+    refinished = _run(fetcher)  # 时钟未动：未完结的工单每轮都查
+    assert (refinished["watched_events"], refinished["finished_events"]) == (0, 1)
+    stored = _stored(service, event_id)
+    assert business_case(stored)["result"] == original.handling["现场反馈"]
+    assert case_from_event(stored).version != original.version
+
+
+def test_platform_sync_fetcher_stops_rechecking_after_watch_window(tmp_path, monkeypatch):
+    service, _event_id, _rows, _detail, api, fetcher, clock = _finished_order(monkeypatch, tmp_path)
+    clock["hours"] = 24 * 7 + 1
+    calls = len(api.gets)
+    assert _run(fetcher)["status"] == "empty" and len(api.gets) == calls
+
+
+def test_platform_sync_fetcher_recheck_retries_failed_detail_after_interval(tmp_path, monkeypatch):
+    """复查时详单不可用：记为失败，按复查间隔重试，不每轮重查；首次完结回流仍每轮重试。"""
+    service, event_id, _rows, detail, api, fetcher, clock = _finished_order(monkeypatch, tmp_path)
+    clock["hours"] = 25
+    _process_step(detail)["orderDetailDto"]["isSubmit"] = False
+    failed = _run(fetcher)
+    assert (failed["watched_events"], failed["failed_queries"], failed["synced_events"]) == (1, 1, 0)
+    assert len(_platform_records(_stored(service, event_id))) == 1
+    clock["hours"] = 26
+    calls = len(api.gets)
+    assert _run(fetcher)["status"] == "empty" and len(api.gets) == calls
+    clock["hours"] = 50
+    _process_step(detail)["orderDetailDto"]["isSubmit"] = True
+    retried = _run(fetcher)
+    assert (retried["rechecked_events"], retried["failed_queries"]) == (1, 0)
+
+
+def test_same_text_new_order_and_reconfirmation():
+    from app.services.jiangsu_smart_event_cases import case_from_event
+
+    def feedback(code, at):
+        return dict(action="event_feedback", created_at=at, details=dict(
+            source="platform_sync", work_order_code=code, field_conclusion="恢复供电"))
+
+    ops = [feedback("A", "2026-01-01")]
+    event = dict(event_id="E", operation_records=ops)
+    first = case_from_event(event)
+    ops.append(feedback("A", "2026-01-02"))
+    assert case_from_event(event).version == first.version
+    ops.append(dict(action="platform_order_sync", details=dict(work_order_code="A", order_status="Invalid")))
+    ops.append(feedback("B", "2026-02-01"))
+    second = case_from_event(event)
+    assert second.version != first.version
+    assert second.field_effective_at == "2026-02-01"
+    ops.append(dict(action="platform_order_sync", details=dict(work_order_code="B", order_status="Redo")))
+    ops.append(feedback("B", "2026-02-01"))
+    assert case_from_event(event).version != second.version
+
+
+@pytest.mark.parametrize("archived", [False, True])
+def test_memory_reference_rechecked_without_dispatch(tmp_path, monkeypatch, archived):
+    from app.fetchers import jiangsu_smart_event_platform_sync as sync
+    from app.services.jiangsu_smart_event_cases import business_case
+
+    service, event_id, rows, detail, api, fetcher, clock = _finished_order(monkeypatch, tmp_path)
+    monkeypatch.setattr(sync, "_memory_references", lambda: {event_id})
+    store = service._load_store()
+    target = next(e for e in store["events"] if e["event_id"] == event_id)
+    if archived:
+        target.update(archived=True, event_status="已归档")
+        service._save_store(store)
+    before = service._load_store()["tasks"]
+    clock["hours"] = 24 * 9
+    _process_step(detail)["orderDetailDto"]["submitRemark"] = "复查更正"
+    assert _run(fetcher)["synced_events"] == 1
+    assert "复查更正" in business_case(_stored(service, event_id))["result"]
+    assert _run(fetcher)["status"] == "empty"
+    clock["hours"] += 24 * 8
+    rows[0]["orderStatus"] = "Invalid"
+    assert _run(fetcher)["synced_events"] == 1
+    case = business_case(_stored(service, event_id))
+    if archived:
+        assert case["archived"] and case["result"] is None
+    else:
+        assert case is None
+    assert service._load_store()["tasks"] == before
+
+
+def test_long_term_recheck_retries_after_failure(tmp_path, monkeypatch):
+    from app.fetchers import jiangsu_smart_event_platform_sync as sync
+
+    service, event_id, rows, detail, api, fetcher, clock = _finished_order(monkeypatch, tmp_path)
+    monkeypatch.setattr(sync, "_memory_references", lambda: {event_id})
+    clock["hours"] = 24 * 9
+    _process_step(detail)["orderDetailDto"]["isSubmit"] = False
+    assert _run(fetcher)["failed_queries"] == 1
+    assert _run(fetcher)["status"] == "empty"
+    clock["hours"] += 25
+    _process_step(detail)["orderDetailDto"]["isSubmit"] = True
+    assert _run(fetcher)["rechecked_events"] == 1

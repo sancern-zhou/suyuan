@@ -7,8 +7,8 @@ from app.core.routing import ROUTER_REGISTRY, project_router_specs
 
 
 def test_smart_event_router_is_registered():
-    # 江苏专属路由由项目 routes 扩展包提供，不在共享注册表里
-    assert not any(spec.module == "app.api.jiangsu_smart_event_routes" for spec in ROUTER_REGISTRY)
+    # 江苏路由登记在项目扩展点（projects/jiangsu-ops/backend/routes），不在共享注册表。
+    assert "app.api.jiangsu_smart_event_routes" not in {spec.module for spec in ROUTER_REGISTRY}
     assert any(
         spec.module == "app.api.jiangsu_smart_event_routes"
         for spec in project_router_specs("jiangsu-ops")

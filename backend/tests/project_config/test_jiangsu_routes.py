@@ -6,13 +6,14 @@ from app.project_config.extensions import load_extension
 
 # 与 projects/jiangsu-ops/backend/routes/__init__.py 的 ROUTERS 同序
 JIANGSU_ROUTES = (
+    "app.api.jiangsu_review_evaluation_routes",
     "app.api.jiangsu_work_order_routes",
     "app.api.jiangsu_smart_event_routes",
     "app.api.jiangsu_work_order_review_routes",
     "app.api.jiangsu_data_audit_routes",
     "app.api.jiangsu_wechat_push_routes",
-    "app.api.jiangsu_review_evaluation_routes",
 )
+FEATURE_GATED = "app.api.jiangsu_review_evaluation_routes"
 
 
 def test_jiangsu_routers_live_only_in_the_project_extension():
@@ -33,8 +34,8 @@ def test_jiangsu_project_registers_its_routers_before_the_system_catch_all():
     )
     modules = [spec.module for spec in specs]
 
-    assert set(JIANGSU_ROUTES[:-1]).issubset(modules)
+    assert set(JIANGSU_ROUTES) - {FEATURE_GATED} <= set(modules)
     feature_on = bool(context.manifest.frontend.features.get("jiangsu_review_evaluation"))
-    assert (JIANGSU_ROUTES[-1] in modules) is feature_on
+    assert (FEATURE_GATED in modules) is feature_on
     assert modules[-1] == "app.api.system"
     assert all(modules.index(module) < modules.index("app.api.system") for module in JIANGSU_ROUTES if module in modules)
