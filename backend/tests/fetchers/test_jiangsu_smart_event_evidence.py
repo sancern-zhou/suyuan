@@ -1010,3 +1010,23 @@ async def test_station_subcatalog_after_preview_limit_reaches_environment_gate()
     assert packaged["metadata"]["alarm_filter"] == {
         "source_record_count": 501, "diagnostic_record_count": 1, "suppressed_record_count": 500}
     assert packaged["metadata"]["station_alarm_trim"]["power_environment_record_count"] == 1
+
+
+def test_parse_time_handles_1900_resume_sentinel_without_windows_oserror():
+    from datetime import timedelta
+
+    from app.fetchers.jiangsu_smart_event_evidence import _parse_time
+
+    sentinel = _parse_time("1900-01-01T00:00:00")
+    assert sentinel is not None and sentinel.year == 1900
+    local = _parse_time("2026-12-21T01:00:00")
+    assert local is not None and local.utcoffset() == timedelta(hours=8)
+    assert local == _parse_time("2026-12-21T01:00:00+08:00")
+    merged = _merge_alarm_sources(
+        {"data": [{"result": {"alarmLogs": [
+            {"alarmTime": "2026-12-21T01:00:00", "resumeTime": "1900-01-01T00:00:00", "description": "设备离线"}]}}]},
+        {"data": []},
+        {"start": "2026-12-21 01:00:00", "end": "2026-12-21 09:00:00"},
+    )
+    assert merged["event_overlap_count"] == 1
+    assert merged["records"][0]["resumeTime"] == "1900-01-01T00:00:00"

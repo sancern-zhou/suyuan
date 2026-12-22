@@ -81,19 +81,29 @@ _INSTRUMENT_POLLUTANT_CODE_ALIASES: dict[str, tuple[str, ...]] = {
 }
 
 
+_CHINA_TZ = timezone(timedelta(hours=8))
+
+
 def _parse_time(value: Any) -> datetime | None:
     text = str(value or "").strip()
     if not text:
         return None
+
+    def normalized(parsed: datetime) -> datetime:
+        # 无时区值按江苏本地时间理解；不要对 1900 哨兵等远古日期调用 astimezone()，
+        # Windows 的本地时区换算会对 1970 年前的时间抛 OSError [Errno 22]。
+        if parsed.tzinfo is None:
+            return parsed.replace(tzinfo=_CHINA_TZ)
+        return parsed.astimezone(_CHINA_TZ)
+
     for candidate in (text, text.replace("Z", "+00:00")):
         try:
-            parsed = datetime.fromisoformat(candidate)
-            return parsed.astimezone() if parsed.tzinfo else parsed.astimezone()
+            return normalized(datetime.fromisoformat(candidate))
         except ValueError:
             pass
     for fmt in ("%Y-%m-%d %H:%M:%S", "%Y/%m/%d %H:%M:%S", "%m/%d/%Y %I:%M:%S %p"):
         try:
-            return datetime.strptime(text, fmt).astimezone()
+            return normalized(datetime.strptime(text, fmt))
         except ValueError:
             pass
     return None
