@@ -615,17 +615,29 @@ class MonitorStore:
                     # point after the episode. Quality/repair flags (H, Re) do not
                     # block recovery — they are valid values; only absent or '—'
                     # factors keep an episode unresolved.
-                    recovered = db.execute('''SELECT 1 FROM cells WHERE code=? AND source=?
-                        AND hour>? AND hour<=? AND present=1 AND data_complete=1 LIMIT 1''',
-                        (station['code'], main_source, event_end.isoformat(), end.isoformat())).fetchone() is not None
-                    if not recovered:
-                        # Every offline hour of the episode is now fully backfilled:
-                        # the platform restored the whole gap.
-                        last_offline = offline_hours[-1]
-                        recovered = bool(last_offline['present'] and last_offline['data_complete'])
-                    # An episode fully inside the past and healed afterwards drops out;
-                    # one that never healed stays tracked without a term limit.
-                    if event_end <= start and recovered:
+                    recovery = db.execute('''SELECT hour FROM cells WHERE code=? AND source=?
+                        AND hour>? AND hour<=? AND present=1 AND data_complete=1 ORDER BY hour LIMIT 1''',
+                        (station['code'], main_source, event_end.isoformat(), end.isoformat())).fetchone()
+                    # Hour labels at which the episode was first seen healed, by either
+                    # proof: a complete hour after it, or the last offline hour fully
+                    # backfilled (the platform restored the whole gap).
+                    healed = [local_time(recovery['hour'])] if recovery is not None else []
+                    last_offline = offline_hours[-1]
+                    if last_offline['present'] and last_offline['data_complete']:
+                        healed.append(local_time(hour_key(
+                            last_offline['completed_at'] or last_offline['observed_at'])))
+                    recovered = bool(healed)
+                    # A report whose window ends before the earliest proof could only
+                    # list the episode as unrecovered (持续跟进), so the window that
+                    # contains it owes the entry its closure.
+                    recovered_in = min(healed) if healed else None
+                    # An episode fully inside the past drops out once healed before
+                    # this window; one that never healed stays tracked without a term
+                    # limit. One whose healing this window saw is listed once more as
+                    # recovered: the day before read 持续跟进, and a silent exit left
+                    # readers without the outcome (高明杨和 2026-12-20, offline until
+                    # 10:00, complete again at 11:00, absent from the next report).
+                    if event_end <= start and recovered and not start < recovered_in <= end:
                         continue
                     if recovered:
                         evidence_kind = (f'整站小时数据无数据达到{min_missing_hours}小时，'
@@ -720,7 +732,7 @@ class MonitorStore:
             'limitations': [
                 f'站点离线指全部参数无数据、为"—"或全部为带故障标记（PS、PZ、PF）的无效值；同一时刻连续{min_missing_hours}小时整站无数据即列入日报，先后缺失但从未同时缺到{min_missing_hours}小时的不列入。单因子缺失（未发生整站离线）不计入离线，保留在原始快照中，不单独列入日报。',
                 '离线时长只按整站无数据小时累计（无法证明恢复的盲区按起止跨度计入）；数据恢复上传后的部分缺失小时是站点已恢复上传的证据，不再计入离线时长、也不延长离线起止；若其后一直未出现六参数齐全的小时，事件仍未恢复，备注注明仍有因子无数据并持续跟进；质控标记（如H、Re）属有效数值，不阻断恢复判定。',
-                '已完全恢复的事件仅在过去24小时缺失窗口内展示，窗口外不再跟进；未完全恢复的事件持续跟进，不设期数上限；平台回补不抹掉事件，缺失时段被整段补回的当期仍会列出并标注数据已回补；原始证据保留。',
+                '已完全恢复的事件在缺失时段或恢复时刻落在过去24小时窗口内时展示，前一日标注持续跟进的事件在恢复当期列明已恢复及回补状态，两者均出窗后不再跟进；未完全恢复的事件持续跟进，不设期数上限；平台回补不抹掉事件，缺失时段被整段补回的当期仍会列出并标注数据已回补；原始证据保留。',
                 '小时数据缺失用于运行监控，不能直接证明设备离线或无法回补。',
                 '首次采集前已回补的历史缺口无法还原；离线起止时间为已观察缺失时段。',
             ] + ([] if len(national_sources) > 1 else ['国控目前仅接入省控小时接口，独立发布源未接入。'])

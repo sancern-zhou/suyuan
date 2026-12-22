@@ -608,14 +608,61 @@ def test_scheduled_result_extracts_declared_document_locators():
     assert result.document_paths==['backend/reports/日报.docx','backend/reports/日报.pdf']
 
 
-def test_recovered_event_exits_at_24_hour_window_boundary(tmp_path):
+def test_recovered_event_exits_once_its_recovery_leaves_the_window(tmp_path):
+    """离线时段出窗后，恢复时刻仍在窗口内的事件再收口一次；恢复也出窗才脱落。"""
     store=MonitorStore(tmp_path/'state.sqlite');store.seed(ROSTER)
     end=BASE+timedelta(days=1)
     gap_end=BASE+timedelta(hours=5)
     absent={('A',h) for h in hours(BASE,gap_end)}
     ingest(store,BASE,end,rows(BASE,end,missing=absent))
     assert report(store,gap_end+timedelta(hours=23))['entries']
-    assert report(store,gap_end+timedelta(hours=24))['entries']==[]
+    # Offline hours all before the window, first complete hour inside it.
+    closure=report(store,gap_end+timedelta(hours=24))['entries']
+    assert len(closure)==1 and closure[0]['recovered'] and closure[0]['window_affected_hours']==0
+    assert report(store,gap_end+timedelta(hours=25))['entries']==[]
+
+
+def test_event_recovered_after_report_closes_in_the_next_report(tmp_path):
+    """出报后恢复、离线时段已出窗的事件：下一期以已恢复列出一次，再下一期脱落。
+
+    高明杨和 2026-12-20：离线持续到 10 时截止，11 时才传齐，前一期写持续跟进，
+    下一期原先直接消失。"""
+    from app.services.station_operation_monitor.word import incident_text
+    store=MonitorStore(tmp_path/'state.sqlite');store.seed(ROSTER)
+    day1,day2,day3=(BASE+timedelta(days=day) for day in (1,2,3))
+    absent={('A',h) for h in hours(BASE+timedelta(hours=13),day1)}
+    ingest(store,BASE,day1,rows(BASE,day1,missing=absent))
+    first=report(store,day1)['entries'][0]
+    assert first['affected_hours']==11 and not first['recovered']
+    # Complete again from 11时 on; the gap itself stays unbackfilled.
+    ingest(store,day1,day2,rows(day1,day2))
+    closure=report(store,day2)['entries']
+    assert len(closure)==1
+    assert closure[0]['recovered'] and closure[0]['backfill_status']=='待回补'
+    assert closure[0]['window_affected_hours']==0 and closure[0]['affected_hours']==11
+    assert incident_text(closure[0])=='测试市一站：累计影响数据时长11小时，现已恢复正常，数据待回补。'
+    ingest(store,day2,day3,rows(day2,day3))
+    assert report(store,day3)['entries']==[]
+
+
+def test_backfilled_gap_closes_once_when_station_never_becomes_complete(tmp_path):
+    """回补型恢复同样收口：事件后站点只传部分参数，缺失时段被整段补回的当期列出，再下一期脱落。"""
+    store=MonitorStore(tmp_path/'state.sqlite');store.seed(ROSTER)
+    day1,day2,day3=(BASE+timedelta(days=day) for day in (1,2,3))
+    absent={('A',h) for h in hours(BASE+timedelta(hours=13),day1)}
+    ingest(store,BASE,day1,rows(BASE,day1,missing=absent))
+    assert not report(store,day1)['entries'][0]['recovered']
+    # A uploads again but o3 stays '—'; the platform refills the whole gap by the report.
+    partial=rows(day1,day2)
+    for record in partial:
+        if record['code']=='A':record['o3']='—'
+    ingest(store,day1,day2,partial)
+    ingest(store,BASE,day1,rows(BASE,day1,codes=('A',)),observed=day2+timedelta(minutes=30),
+           station_types=['国控'])
+    entry=report(store,day2)['entries'][0]
+    assert entry['recovered'] and entry['backfill_status']=='已回补' and entry['window_affected_hours']==0
+    ingest(store,day2,day3,rows(day2,day3))
+    assert report(store,day3)['entries']==[]
 
 
 def test_new_outage_does_not_reopen_old_recovered_event(tmp_path):
