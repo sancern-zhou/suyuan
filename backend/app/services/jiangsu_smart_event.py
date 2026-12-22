@@ -1329,7 +1329,8 @@ class JiangsuSmartEventService:
             "instruction": instruction,
         }
 
-    def _continuity_with_brief(self, event: dict[str, Any], card: dict[str, Any]) -> dict[str, Any] | None:
+    def _continuity_with_brief(self, event: dict[str, Any], card: dict[str, Any],
+                               *, current_facts: dict[str, Any] | None = None) -> dict[str, Any] | None:
         """增量轮的连续性上下文，并把本轮简报落成文件交给模型。
 
         payload 超长会被引擎机械压缩（长字符串截断、大列表整体省略），上一轮结论、
@@ -1337,7 +1338,9 @@ class JiangsuSmartEventService:
         简报按派发令牌一轮一份，写在不参与内容寻址的 rounds 目录，不动证据包。
         """
         from app.services import task_review
-        from app.services.jiangsu_smart_event_brief import judgment_brief, render_round_brief, round_ledger
+        from app.services.jiangsu_smart_event_brief import (
+            evidence_facts, judgment_brief, render_evidence_diff, render_round_brief, round_ledger,
+        )
 
         context = self._continuity_context(event, card)
         if context is None:
@@ -1345,11 +1348,13 @@ class JiangsuSmartEventService:
         record = task_review.load_review(event["review_id"]) if event.get("review_id") else None
         brief = judgment_brief(record)
         pending = event.get("pending_delta") if isinstance(event.get("pending_delta"), dict) else {}
+        facts = current_facts if isinstance(current_facts, dict) and current_facts else evidence_facts({})
+        evidence_diff = render_evidence_diff(event.get("judged_evidence_facts"), facts) if facts else None
         text = render_round_brief(
             reason=context["reason"], previous=brief, ledger=round_ledger(event),
             new_clues=context["new_clue_tags"], clue_count=event.get("clue_count"),
             evidence_changed=pending.get("evidence_changed"), feedback=context.get("feedback"),
-            instruction=context["instruction"])
+            instruction=context["instruction"], evidence_diff=evidence_diff)
         token = str(card.get("dispatch_token"))
         safe_id = hashlib.sha256(str(event["event_id"]).encode("utf-8")).hexdigest()[:24]
         folder = self.data_root / "jiangsu_smart_events" / "rounds" / safe_id
@@ -1370,11 +1375,12 @@ class JiangsuSmartEventService:
         return context
 
     def _dispatch_context(self, event: dict[str, Any], card: dict[str, Any],
-                          package_path: Path, package: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
+                          package_path: Path, package: dict[str, Any],
+                          *, current_facts: dict[str, Any] | None = None) -> tuple[dict[str, Any] | None, str | None]:
         """派发上下文：增量轮的连续性上下文（含本轮简报文件）与证据摘要入口。"""
         continuity = None
         if isinstance(card.get("continuity"), dict) and card["continuity"].get("mode") == "incremental":
-            continuity = self._continuity_with_brief(event, card)
+            continuity = self._continuity_with_brief(event, card, current_facts=current_facts)
         return continuity, _evidence_entry(package_path, package)
 
     async def _dispatch_pending_tasks(
@@ -1420,9 +1426,12 @@ class JiangsuSmartEventService:
             )
             card["dispatch_token"] = uuid4().hex
             card["dispatched_at"] = datetime.now().astimezone().isoformat()
+            from app.services.jiangsu_smart_event_brief import evidence_facts
+            current_facts = evidence_facts(package)
+            card["input_evidence_facts"] = current_facts
             # 增量轮的本轮简报要落盘、旧证据包可能要补生成摘要入口，都是同步 IO，放到线程里。
             continuity, entry_ref = await asyncio.to_thread(
-                self._dispatch_context, event, card, package_path, package)
+                self._dispatch_context, event, card, package_path, package, current_facts=current_facts)
             task_event = TaskEvent(
                 event_id=str(event["event_id"]),
                 event_type=SMART_EVENT_EVENT_TYPE,
@@ -2655,6 +2664,9 @@ class JiangsuSmartEventService:
                 if success:
                     card["next_retry_at"] = None
                     card["retry_exhausted"] = False
+                    judged_facts = card.get("input_evidence_facts")
+                    if isinstance(judged_facts, dict) and judged_facts:
+                        event["judged_evidence_facts"] = judged_facts
                 else:
                     schedule_retry(card, self.load_config(), error=getattr(execution, "error_message", None))
                 card["execution_id"] = result["execution_id"]

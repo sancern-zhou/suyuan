@@ -10,6 +10,7 @@ import re
 from typing import Any
 
 from app.services import jiangsu_smart_event_judgment as rules
+from app.services.jiangsu_smart_event_digest import instrument_series_summary
 
 NARRATIVE_KEY = re.compile(r"^event_(onset|recovered|alarm|cause|impact)(?:@(.+))?$")
 RECENT_ROUNDS = 5
@@ -186,9 +187,152 @@ def _nature(reason: Any, new_count: int, clue_count: Any) -> str:
     return f"事件在上一轮研判后又合并了 {new_count} 条新线索{total}。"
 
 
+def evidence_facts(package: dict | None) -> dict:
+    """证据包的紧凑确定性事实快照，用于增量轮做上一轮/本轮差异判断（不替模型下结论）。"""
+    if not isinstance(package, dict):
+        return {}
+    sources = package.get("sources")
+    if not isinstance(sources, dict):
+        return {}
+    facts = {"sources": {}, "monitoring_hours": [], "instrument": []}
+    for name, source in sources.items():
+        if not isinstance(source, dict):
+            continue
+        facts["sources"][str(name)] = {
+            "status": str(source.get("status") or ""),
+            "record_count": source.get("record_count"),
+        }
+        data = source.get("data")
+        if name == "monitoring":
+            rows = data.get("station_hour", {}).get("data") if isinstance(data, dict) else data
+            if isinstance(rows, dict):
+                rows = rows.get("data")
+            hours = [str(row.get("timePoint")) for row in (rows or [])
+                     if isinstance(row, dict) and row.get("timePoint")]
+            facts["monitoring_hours"] = sorted(set(hours))
+        elif name == "instrument_status" and isinstance(data, dict):
+            for resolution in ("five_minute", "hour"):
+                block = data.get(resolution)
+                if not isinstance(block, dict):
+                    continue
+                for series in block.get("series") or []:
+                    summary = instrument_series_summary(resolution, series)
+                    if summary is None:
+                        continue
+                    facts["instrument"].append({
+                        "resolution": resolution,
+                        "p": summary["p"],
+                        "param": summary["param"],
+                        "unit": summary["unit"],
+                        "total": summary["total"],
+                        "abnormal_count": summary["abnormal_count"],
+                        "values": summary["values"],
+                        "marks": summary["marks"],
+                        "query_start": summary["query_start"],
+                        "query_end": summary["query_end"],
+                        "abnormal_start": summary["abnormal_start"],
+                        "abnormal_end": summary["abnormal_end"],
+                        "runs": [
+                            {"kind": run["kind"], "start": run["start"], "end": run["end"],
+                             "count": run["count"], "times": run["times"] if run["kind"] == "discrete" else []}
+                            for run in summary["runs"]
+                        ],
+                    })
+    return facts
+
+
+def _instrument_key(item: dict) -> tuple:
+    return tuple(str(item.get(key) or "") for key in ("resolution", "p", "param", "unit"))
+
+
+def _instrument_label(item: dict) -> str:
+    parts = [str(item.get("resolution") or "").strip(), str(item.get("p") or "").strip(),
+             str(item.get("param") or "").strip()]
+    label = " ".join(part for part in parts if part) or "仪器参数"
+    if item.get("unit"):
+        label += f"（{item['unit']}）"
+    return label
+
+
+def _instrument_runs_text(item: dict) -> str:
+    runs = item.get("runs") or []
+    chunks = []
+    discrete = []
+    for run in runs:
+        if not isinstance(run, dict):
+            continue
+        if run.get("kind") == "continuous":
+            if discrete:
+                chunks.append(f"离散 {len(discrete)}点（{'、'.join(discrete)}）")
+                discrete.clear()
+            chunks.append(f"连续 {run.get('start')}~{run.get('end')}（{run.get('count')}点）")
+        else:
+            discrete.extend(str(t) for t in (run.get("times") or [run.get("start")]) if t)
+    if discrete:
+        chunks.append(f"离散 {len(discrete)}点（{'、'.join(discrete)}）")
+    if chunks:
+        return "；".join(chunks)
+    start, end = item.get("abnormal_start"), item.get("abnormal_end")
+    return f"{start}~{end}" if start or end else "时间未提供"
+
+
+def render_evidence_diff(previous: dict | None, current: dict | None) -> list[str]:
+    """把上一轮与当前证据事实的差异渲染成简报条目；无法比对时明确说明，不假装已核对。"""
+    if not isinstance(current, dict) or not current:
+        return []
+    if not isinstance(previous, dict) or not previous:
+        return ["- 未保存上一轮证据事实快照，无法做确定性前后对比；"
+                "请按当前证据导读重新核验新增线索及与上一轮结论相关的证据。"]
+    lines = []
+    previous_sources = previous.get("sources") if isinstance(previous.get("sources"), dict) else {}
+    current_sources = current.get("sources") if isinstance(current.get("sources"), dict) else {}
+    for name in sorted(set(previous_sources) | set(current_sources)):
+        old = previous_sources.get(name) or {}
+        new = current_sources.get(name) or {}
+        if old.get("status") != new.get("status"):
+            lines.append(f"- 来源 {name} 状态变化：{old.get('status') or '—'}→{new.get('status') or '—'}")
+        if old.get("record_count") != new.get("record_count"):
+            old_count = old.get("record_count")
+            new_count = new.get("record_count")
+            lines.append(f"- 来源 {name} 记录数变化：{'—' if old_count is None else old_count}"
+                         f"→{'—' if new_count is None else new_count}")
+    previous_hours = set(previous.get("monitoring_hours") or [])
+    current_hours = set(current.get("monitoring_hours") or [])
+    added_hours = sorted(current_hours - previous_hours)
+    removed_hours = sorted(previous_hours - current_hours)
+    if added_hours:
+        shown = "、".join(added_hours[:12]) + (f" 等 {len(added_hours)} 个" if len(added_hours) > 12 else "")
+        lines.append(f"- 本站小时监测新增时次：{shown}")
+    if removed_hours:
+        shown = "、".join(removed_hours[:12]) + (f" 等 {len(removed_hours)} 个" if len(removed_hours) > 12 else "")
+        lines.append(f"- 本站小时监测不再出现时次：{shown}")
+    previous_items = {_instrument_key(item): item for item in (previous.get("instrument") or [])
+                      if isinstance(item, dict)}
+    current_items = {_instrument_key(item): item for item in (current.get("instrument") or [])
+                     if isinstance(item, dict)}
+    for key in sorted(current_items):
+        old = previous_items.get(key)
+        new = current_items[key]
+        label = _instrument_label(new)
+        if old is None:
+            lines.append(f"- 新增仪器异常参数：{label}，异常 {new.get('abnormal_count')} 点"
+                         f"（{_instrument_runs_text(new)}）")
+        elif old != new:
+            lines.append(f"- 仪器异常参数变化：{label}，异常点数 {old.get('abnormal_count')}→"
+                         f"{new.get('abnormal_count')}（{_instrument_runs_text(new)}）")
+    for key in sorted(set(previous_items) - set(current_items)):
+        old = previous_items[key]
+        lines.append(f"- 上一轮列出的仪器异常参数本轮不在异常清单：{_instrument_label(old)}"
+                     f"（上轮异常 {old.get('abnormal_count')} 点）")
+    if not lines:
+        lines.append("- 证据包结构化事实无变化；仍需按新增线索及受影响判断核验。")
+    return lines
+
+
 def render_round_brief(*, reason: Any, previous: dict | None, ledger: list[dict], new_clues: list[dict],
                        clue_count: Any = None, evidence_changed: bool | None = None,
-                       feedback: dict | None = None, instruction: str) -> str:
+                       feedback: dict | None = None, instruction: str,
+                       evidence_diff: list[str] | None = None) -> str:
     """本轮简报：本轮性质、上一轮结论、相比上一轮的变化、研判历程与本轮要求。"""
     lines = ["# 智能事件增量研判 · 本轮简报", "", "## 一、本轮性质", _nature(reason, len(new_clues), clue_count), ""]
     lines += [f"## 二、上一轮结论（审核版本 v{previous.get('version')}，{_clock(previous.get('judged_at'))}）"
@@ -205,6 +349,9 @@ def render_round_brief(*, reason: Any, previous: dict | None, ledger: list[dict]
     if evidence_changed is not None:
         lines.append("- 证据包：" + ("已刷新，上一轮引用的数值可能变化，涉及结论的数值须重新核对。" if evidence_changed
                                  else "未变化。"))
+    if evidence_diff:
+        lines.append("- 证据事实差异（系统确定性比对上一轮与本轮证据快照）：")
+        lines.extend(evidence_diff)
     if feedback:
         who = (feedback.get("human_decision") or {}).get("actor") or {}
         actor = f"（{who.get('username') or '审核员'}）" if feedback.get("source") == "review_reject" else ""
@@ -225,5 +372,7 @@ def render_round_brief(*, reason: Any, previous: dict | None, ledger: list[dict]
         "未受影响的分析可以沿用上一轮表述，但不得保留与新证据矛盾的结论。",
         "3. 提交覆盖全部已核验线索的完整结论，不丢弃历史线索；不同原因的新线索仍归并在本事件里分项描述。",
         "4. 建议等级与 AI 建议由系统按定级表推导，你只判断事实；证据不足时如实填待确认并写明缺口，不套用低风险等级。",
+        "5. 同一事件内不同仪器或参数的异常要分别核验：按异常对象写明异常时段、数据影响与可能原因，"
+        "再判断是否同因及事件整体结论，不把同事件自动等同于同一故障。",
     ]
     return "\n".join(lines) + "\n"

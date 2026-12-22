@@ -741,7 +741,15 @@ async def test_incremental_dispatch_carries_continuity_context(tmp_path, monkeyp
     await service.sync_alarm_events(
         start_time="2026-09-09T00:00:00+08:00", end_time="2026-09-09T23:59:59+08:00", dispatch_ai=False
     )
+    store = service._load_store()
+    first_event = store["events"][0]
+    first_card = store["tasks"][0]
+    previous_facts = {"sources": {"monitoring": {"status": "success", "record_count": 1}},
+                      "monitoring_hours": ["2026-09-09T08:00:00"], "instrument": []}
+    first_card["input_evidence_facts"] = previous_facts
+    service._save_store(store)
     service.apply_task_execution("alarm:1", build_jiangsu_smart_event_task(), _finished_execution("第一轮结论。"))
+    assert service._load_store()["events"][0]["judged_evidence_facts"] == previous_facts
     # 同步直接派发路径也支持关闭防抖；默认等待与到期在调度测试中覆盖。
     service.save_config({"incremental_debounce_minutes": 0})
     tool.rows = tool.rows + [
@@ -761,6 +769,10 @@ async def test_incremental_dispatch_carries_continuity_context(tmp_path, monkeyp
     from app.utils.path_config import resolve_agent_path
     brief = resolve_agent_path(context["round_brief_path"]).read_text(encoding="utf-8")
     assert "第一轮结论。" in brief and "数采仪离线" in brief
+    assert "证据事实差异" in brief
+    incremental_card = next(item for item in reversed(service._load_store()["tasks"])
+                           if (item.get("continuity") or {}).get("mode") == "incremental")
+    assert "input_evidence_facts" in incremental_card
     assert context["previous"]["event_type"] == "疑似仪器故障"
     assert resolve_agent_path(dispatched.payload["evidence_entry_path"]).is_file()
 
@@ -2097,3 +2109,97 @@ async def test_validated_review_writes_event_fields_and_minimal_structured_judgm
         "has_unresolved_evidence": False,
     }
     assert event["event_status"] == "待复核"
+
+
+@pytest.mark.asyncio
+async def test_scheduled_mode_missing_submission_fails_execution_and_schedules_retry(tmp_path, monkeypatch):
+    """完整调度执行路径：提交工具可用但未调用时，执行必须 failed、无审核记录、卡片按配置重试。"""
+    from app.scheduled_tasks.executor import ScheduledTaskExecutor
+    from app.scheduled_tasks.models import ScheduledTask, TaskEvent
+    from app.scheduled_tasks.storage import ExecutionStorage, TaskStorage
+    from app.services import task_review
+
+    monkeypatch.setattr(
+        "app.scheduled_tasks.executor.task_executor.ScheduledTaskExecutor._get_case_storage",
+        lambda self, task: None,
+    )
+    service = JiangsuSmartEventService(SameDayAlarmsTool(rows=[
+        {"id": 1, "code": "A", "stationName": "示例站", "alarmtime": "2026-09-09 08:00:00",
+         "content": "UPS 电源报警"},
+    ]), data_root=tmp_path)
+    await service.sync_alarm_events(
+        start_time="2026-09-09T00:00:00+08:00", end_time="2026-09-09T23:59:59+08:00", dispatch_ai=False
+    )
+    store = service._load_store()
+    card = next(item for item in store["tasks"] if item.get("task_type") == "ai_judgment")
+    card.update({
+        "status": "执行中",
+        "automatic_attempts": 1,
+        "dispatch_token": "tok-contract",
+        "dispatched_at": "2026-09-11T00:00:00+08:00",
+        "continuity": {"mode": "incremental", "base_task_id": "task:base", "reason": "merged_new_clues"},
+    })
+    service._save_store(store)
+
+    class _SubmissionTool:
+        expects_submission = True
+
+    class NoSubmitAgent:
+        def __init__(self):
+            self.executor = SimpleNamespace(tool_registry={
+                "jiangsu_submit_smart_event_judgment": _SubmissionTool(),
+                "read_file": object(),
+            })
+
+        async def analyze(self, prompt, **kwargs):
+            yield {"type": "complete", "data": {"answer": "模型只写了文本总结，没有调用提交工具。"}}
+
+    class _NoopPersistence:
+        async def persist_agent_session(self, **kwargs):
+            return True
+
+        async def ensure_terminal_session(self, **kwargs):
+            return False
+
+        async def publish_conversation(self, **kwargs):
+            return True
+
+    task = ScheduledTask(
+        task_id="jiangsu_smart_event_ai_judgment", name="江苏智能事件AI研判", description="研判",
+        prompt="研判",
+        execution_mode="smart_event_external",
+        trigger_type="event", event_type="jiangsu.smart_event.alarm",
+        result_requirements=[{"field": "title", "label": "事件名称"}],
+        timeout_seconds=30,
+    )
+    task_storage = TaskStorage(storage_dir=tmp_path / "scheduled_tasks")
+    task_storage.create(task)
+    executor = ScheduledTaskExecutor(
+        task_storage=task_storage,
+        execution_storage=ExecutionStorage(storage_dir=tmp_path / "scheduled_executions"),
+        agent_factory=lambda: NoSubmitAgent(),
+        conversation_persistence=_NoopPersistence(),
+    )
+    event = TaskEvent(
+        event_id="alarm:1", event_type="jiangsu.smart_event.alarm",
+        attributes={
+            "agent_mode": "smart_event_external",
+            "smart_event_task_id": card["task_id"],
+            "smart_event_dispatch_token": "tok-contract",
+        },
+        payload={},
+    )
+    execution = await executor.execute_task(task, event=event, update_stats=False)
+
+    assert execution.status.value == "failed"
+    assert "结果契约未满足" in (execution.error_message or "")
+    assert task_review.list_reviews(pending_only=False, task_id=task.task_id) == []
+
+    service.apply_task_execution("alarm:1", task, execution)
+    updated_store = service._load_store()
+    updated_card = next(item for item in updated_store["tasks"] if item["task_id"] == card["task_id"])
+    assert updated_card["status"] == "执行失败"
+    assert "结果契约未满足" in updated_card["last_error"]
+    assert updated_card["next_retry_at"]
+    assert updated_card["retry_exhausted"] is False
+    assert not updated_store["events"][0].get("review_id")

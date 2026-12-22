@@ -12,7 +12,9 @@ from app.services import task_review, task_review_hooks
 from app.services import jiangsu_smart_event_judgment as rules
 from app.services.jiangsu_smart_event import AI_EVENT_TYPES, SMART_EVENT_TASK_ID, SMART_EVENT_EVENT_TYPE
 from app.services.jiangsu_smart_event_automation import AUTOMATION_DEFAULTS, incremental_ready_at
-from app.services.jiangsu_smart_event_brief import judgment_brief, render_judgment_brief, render_round_brief
+from app.services.jiangsu_smart_event_brief import (
+    evidence_facts, judgment_brief, render_evidence_diff, render_judgment_brief, render_round_brief,
+)
 from app.services.jiangsu_task_review_hooks import _smart_event_compact_validator
 from app.scheduled_tasks.models.event import TaskEvent
 from app.scheduled_tasks.models.execution import ExecutionStatus
@@ -322,7 +324,47 @@ def test_brief_includes_submitted_evidence_and_full_delta():
         new_clues=[{"tag_name": "新参数报警", "tag_object": "完整对象" * 150}], instruction="核对新增线索")
     assert "现场压力计读数" in text and "采样压力持续偏低" in text
     assert "完整对象" * 150 in text
+    assert "5. 同一事件内不同仪器或参数的异常要分别核验" in text
     assert render_judgment_brief(None)
+
+
+def test_incremental_evidence_diff_reports_new_instrument_abnormality():
+    previous_package = {"sources": {
+        "monitoring": {"status": "success", "record_count": 8,
+                       "data": {"station_hour": {"data": [{"timePoint": "2026-12-21T01:00:00"}]}}},
+        "instrument_status": {"status": "success", "record_count": 100, "data": {}},
+    }}
+    current_package = {"sources": {
+        "monitoring": {"status": "success", "record_count": 9,
+                       "data": {"station_hour": {"data": [
+                           {"timePoint": "2026-12-21T01:00:00"}, {"timePoint": "2026-12-21T10:00:00"},
+                       ]}}},
+        "instrument_status": {"status": "success", "record_count": 3627, "data": {
+            "five_minute": {"series": [
+                {"p": "PM10", "param": "采样流量", "unit": "L/min", "n": 108,
+                 "first_t": "2026-12-21T01:00:00", "last_t": "2026-12-21T09:55:00",
+                 "abnormal": [
+                     *({"t": f"2026-12-21T{hour:02d}:00:00", "v": "0.000", "m": "L"} for hour in range(1, 7)),
+                     *({"t": f"2026-12-21T{6 + minute // 60:02d}:{minute % 60:02d}:00", "v": "0.000", "m": "L"}
+                       for minute in range(10, 240, 5)),
+                 ]},
+            ]},
+        }},
+    }}
+    previous = evidence_facts(previous_package)
+    current = evidence_facts(current_package)
+    diff = render_evidence_diff(previous, current)
+    joined = "\n".join(diff)
+    assert "来源 instrument_status 记录数变化：100→3627" in joined
+    assert "本站小时监测新增时次：2026-12-21T10:00:00" in joined
+    assert "新增仪器异常参数：five_minute PM10 采样流量（L/min），异常 52 点" in joined
+    assert "离散 6点（2026-12-21T01:00:00、2026-12-21T02:00:00、2026-12-21T03:00:00、" in joined
+    assert "连续 2026-12-21T06:10:00~2026-12-21T09:55:00（46点）" in joined
+    # 没有上一轮快照时明确说明无法比对，不假装已核对。
+    assert "未保存上一轮证据事实快照" in "\n".join(render_evidence_diff(None, current))
+    assert "证据事实差异" in render_round_brief(
+        reason="merged_new_clues", previous=judgment_brief(None), ledger=[], new_clues=[],
+        instruction="核对新增线索", evidence_diff=diff)
 
 
 def test_debounce_slides_but_is_bounded_and_human_is_immediate():
