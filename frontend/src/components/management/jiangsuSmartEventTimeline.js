@@ -618,17 +618,15 @@ export const SMART_EVENT_NODE_LEGEND = Object.freeze([
 //
 // 只走结构化（输出契约的「事件脉络」区块），确定性挂载：LLM 为每个脉络节点写一条解读，
 // key 固定为 event_<节点>[@<时刻>]，同 key 只能一条（后端把带 key 的字段当结果字段，重复即校验失败）。
-// - 带时刻的节点（onset 异常开始 / recovered 数据恢复，时刻是 AI 从监测数据判定的）：与既有记录
-//   同一时刻（≤30s）时合并挂载（节点位置以记录为准，优先核心节点），否则按给定时刻合成
-//   chain 节点，与下方曲线共用同一横轴；
+// - 带时刻的节点（onset 异常开始 / recovered 数据恢复，时刻是 AI 从监测数据判定的）：按给定时刻
+//   合成 chain 节点，与下方曲线共用同一横轴；不与线索等记录节点同刻合并，保证节点始终单独显示、
+//   可定位；
 // - 不带时刻的解读（告警与数据、成因、数据影响）挂到最新一轮研判节点上。
 // 存量研判没有这一区块时不做文本匹配兜底（宁缺毋错）：节点上不显示 AI 解读，内容去「完整意见」看。
 // 挂不上节点的与其余区块留在 rest，由「完整意见」弹窗展示，不丢内容。
 // 只认「事件脉络」约定的五个节点；其余带 event_ 前缀的 key（如事件结论区块的 event_type）不参与挂载
 const NARRATIVE_KEY = /^event_(onset|recovered|alarm|cause|impact)(?:@(.+))?$/
 const NARRATIVE_CHAIN_TITLES = { onset: '异常开始', recovered: '数据恢复' }
-// key 时刻与既有节点时刻相差在这个范围内视为同一时刻的抄写变体，直接合并
-const NARRATIVE_SAME_MOMENT = 30 * 1000
 
 export function smartEventNarrative(sections = [], events = []) {
   const byNode = {}
@@ -666,13 +664,7 @@ export function smartEventNarrative(sections = [], events = []) {
       }
       const at = rawAt ? toTime(rawAt) : null
       if (at !== null) {
-        // 同刻常有多个节点（线索告警常落在整点）：优先挂核心节点——默认显示的节点上，解读才看得见
-        const sameMoment = events.map(node => ({ node, delta: Math.abs(at - node.at) }))
-          .sort((left, right) => (left.node.core ? 0 : 1) - (right.node.core ? 0 : 1) || left.delta - right.delta)[0]
-        if (sameMoment && sameMoment.delta <= NARRATIVE_SAME_MOMENT) {
-          attach(sameMoment.node, text)
-          continue
-        }
+        // 异常开始/数据恢复独立成节点，即使与线索告警同刻也不合并，用户才能在关键节点行直接看到
         const node = {
           id: `chain:${stage}:${at}`, stage, title: NARRATIVE_CHAIN_TITLES[stage] || stage,
           kind: 'chain', origin: 'ai', tone: 'chain', at, start: at, end: null, core: true, remark: '',
@@ -689,10 +681,12 @@ export function smartEventNarrative(sections = [], events = []) {
   return { byNode, rest, nodes, structured: true }
 }
 
-// 事件带的全部节点：记录节点 + AI 脉络合成的节点，按时间排序
+// 事件带的全部节点：记录节点 + AI 脉络合成的节点，按时间排序。
+// 同刻时合成的脉络节点排在记录节点前，事件带分组以脉络节点（如异常开始）作领头图标，不被线索图标盖住。
 export function smartEventChainEvents(nodes, narrative) {
   return [...(Array.isArray(nodes) ? nodes : []), ...((narrative && narrative.nodes) || [])]
-    .sort((left, right) => left.at - right.at)
+    .sort((left, right) => left.at - right.at
+      || (left.kind === 'chain' ? 0 : 1) - (right.kind === 'chain' ? 0 : 1))
 }
 
 // 时序图的横轴：证据包的事件自然日窗口；没有窗口时退到事件时间所在自然日（smartEventRange）。

@@ -105,7 +105,7 @@ function world() {
           { key: 'data_impact', label: '数据影响', value: '无数据影响' },
           { key: 'suggested_level', label: '建议等级', value: 'P3' }
         ] },
-        // 结构化事件脉络：onset 与线索告警同一时刻时合并挂到告警节点上，其余解读挂到研判节点
+        // 结构化事件脉络：带时刻的 onset 始终独立成节点（不与线索告警合并），其余解读挂到研判节点
         { title: '事件脉络', fields: [
           { key: 'event_onset@2026-12-04T09:00:00', label: '异常开始', value: '09:00 起 PM2.5 小时值降到 1μg/m³，采样流量同步偏低。' },
           { key: 'event_cause', label: '成因判断', value: '仪器采样流量不足，与站房温度异常同时出现，判定为仪器故障。' },
@@ -1914,8 +1914,8 @@ test('视觉验收：智能事件详情两栏——左栏事件档案、右栏�
   await expect(timeline.getByRole('button', { name: '风速与风向', exact: true })).toHaveAttribute('aria-pressed', 'true')
   await page.screenshot({ path: testInfo.outputPath('smart-event-detail-1440.png'), fullPage: true })
 
-  // 09:00 的告警节点：固定后显示合并挂上的「异常开始」解读（审核记录的「事件脉络」区块）
-  await timeline.locator('.sev-event[data-kind="clue"]').first().click()
+  // 09:00 的异常开始节点：固定后显示「异常开始」解读（审核记录的「事件脉络」区块）
+  await timeline.locator('.sev-event[data-kind="onset"]').first().click()
   const evidence = timeline.getByRole('dialog', { name: '时序证据' })
   await expect(evidence).toBeVisible()
   await expect(evidence).toContainText('PM2.5小时值1μg/m3')

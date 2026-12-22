@@ -146,9 +146,10 @@ test('详情两栏：左栏事件档案、右栏事件带与目标污染物曲�
   const timeline = page.getByRole('region', { name: '事件脉络', exact: true })
   await expect(timeline.locator('.sev-node-legend')).toContainText('11:00')
   await expect(timeline.locator('.sev-node-legend-item').filter({ hasText: '告警触发' })).toContainText('09:00告警触发 · 仪器状态超上下限报警')
-  await expect(timeline.locator('.sev-event[data-kind="clue"]')).toHaveCount(2)
-  // 异常开始的时刻与 09:00 的线索重合：解读合并挂到既有告警节点上，不再单独合成节点
-  await expect(timeline.locator('.sev-event[data-kind="onset"]')).toHaveCount(0)
+  await expect(timeline.locator('.sev-node-legend-item').filter({ hasText: '异常开始' })).toContainText('09:00异常开始')
+  // 异常开始单独成节点，即使与 09:00 的告警线索同刻也不合并
+  await expect(timeline.locator('.sev-event[data-kind="onset"]')).toHaveCount(1)
+  await expect(timeline.locator('.sev-event[data-kind="clue"]')).toHaveCount(1)
   await expect(timeline.locator('.sev-event[data-kind="judgment"]')).toHaveCount(1)
   const plot = timeline.locator('[aria-label="本站小时趋势"]')
   await expect(plot.locator('.fault-track-heading strong').first()).toHaveText('PM2.5')
@@ -159,8 +160,8 @@ test('详情两栏：左栏事件档案、右栏事件带与目标污染物曲�
   await expect(timeline.getByRole('button', { name: '风速与风向', exact: true })).toHaveAttribute('aria-pressed', 'true')
   await expect(timeline.getByRole('button', { name: '温湿压', exact: true })).toHaveAttribute('aria-pressed', 'true')
 
-  // 09:00 的告警节点：固定后显示合并挂上的「异常开始」解读（审核记录「事件脉络」区块）
-  await timeline.locator('.sev-event[data-kind="clue"]').first().click()
+  // 09:00 的异常开始节点：固定后显示「异常开始」解读（审核记录「事件脉络」区块）
+  await timeline.locator('.sev-event[data-kind="onset"]').click()
   const evidence = timeline.getByRole('dialog', { name: '时序证据' })
   await expect(evidence).toBeVisible()
   await expect(evidence).toContainText('PM2.5小时值1μg/m3')
@@ -188,7 +189,7 @@ test('同类告警折叠：浮窗内同类型告警默认收起，展开后逐�
   }
   await mountDetail(page, { event })
   const timeline = page.getByRole('region', { name: '事件脉络', exact: true })
-  await timeline.locator('.sev-event[data-kind="clue"]').first().click()
+  await timeline.locator('.sev-event[data-kind="onset"]').click()
 
   const evidence = timeline.getByRole('dialog', { name: '时序证据' })
   await expect(evidence).toBeVisible()
@@ -199,16 +200,17 @@ test('同类告警折叠：浮窗内同类型告警默认收起，展开后逐�
   await expect(group.locator('summary')).toContainText('×2')
   await expect(group.locator('.sev-clue-member')).toHaveCount(2)
   await expect(group.locator('.sev-clue-member').first()).toBeHidden()
-  // AI 解读挂在同类告警组上：收起时只在组头标出，展开后才能看到全文
-  await expect(group.locator('summary')).toContainText('AI 解读')
-  await expect(group.locator('.sev-popup-ai')).toBeHidden()
+  // 异常开始独立成节点后，同类告警组不再承载它：组头不标 AI 解读，解读在单独的异常开始节点上
+  await expect(group.locator('summary')).not.toContainText('AI 解读')
+  await expect(group.locator('.sev-popup-ai')).toHaveCount(0)
+  await expect(evidence.locator('.sev-popup-event').filter({ hasText: '异常开始' }).locator('.sev-popup-ai'))
+    .toContainText('采样流量同步偏低')
 
   await group.locator('summary').click()
   await expect(group).toHaveAttribute('open', '')
   await expect(group.locator('.sev-clue-member').first()).toBeVisible()
   await expect(group).toContainText('PM2.5小时值1μg/m3')
   await expect(group).toContainText('PM2.5小时值2μg/m3')
-  await expect(group).toContainText('采样流量同步偏低')
 })
 
 test('已派单事件：左栏显示平台工单信息与流转记录，不再显示待派发工单', async ({ page }) => {

@@ -330,7 +330,7 @@ test('node icons and legend tell every event kind apart', () => {
     ['onset', 'clue', 'recovered', 'judgment', 'dispatch', 'feedback', 'platform'])
 })
 
-test('structured narrative merges same-moment nodes, synthesizes chain nodes, and keeps the rest', () => {
+test('structured narrative synthesizes chain nodes for timed fields and keeps the rest', () => {
   const events = [
     { id: 'clue:1', kind: 'clue', title: 'PM2.5 低于检出限', at: new Date('2026-12-07T11:00:00').getTime(), core: true },
     { id: 'clue:2', kind: 'clue', title: 'PM2.5 持续偏低', at: new Date('2026-12-07T12:00:00').getTime(), core: false },
@@ -338,7 +338,7 @@ test('structured narrative merges same-moment nodes, synthesizes chain nodes, an
   ]
   const sections = [
     { title: '事件脉络', fields: [
-      // 与线索同一时刻（±30s）：合并到既有核心节点，不再合成新节点
+      // 与线索同一时刻（±30s）：异常开始仍单独合成节点，不被线索合并
       { key: 'event_onset@2026-12-07T11:00:00', label: '异常开始', value: '11 时起 PM2.5 降至 1μg/m³' },
       // 记录里没有的时刻：合成 chain 节点
       { key: 'event_recovered@2026-12-07T13:00:00', label: '数据恢复', value: '13 时回升至 6μg/m³' },
@@ -353,25 +353,30 @@ test('structured narrative merges same-moment nodes, synthesizes chain nodes, an
   ]
   const narrative = smartEventNarrative(sections, events)
   assert.equal(narrative.structured, true)
-  // 合成的 chain 节点也带自己的解读（弹窗按节点 id 取）
+  const onsetAt = new Date('2026-12-07T11:00:00').getTime()
+  const recoveredAt = new Date('2026-12-07T13:00:00').getTime()
+  // 合成的 chain 节点也带自己的解读（弹窗按节点 id 取），线索节点不再承载异常开始解读
   assert.deepEqual(Object.keys(narrative.byNode).sort(),
-    ['chain:recovered:' + new Date('2026-12-07T13:00:00').getTime(), 'clue:1', 'judgment:2'])
-  assert.match(narrative.byNode['chain:recovered:' + new Date('2026-12-07T13:00:00').getTime()].text, /回升至 6μg\/m³/)
-  assert.match(narrative.byNode['clue:1'].text, /降至 1μg\/m³/)
+    [`chain:onset:${onsetAt}`, `chain:recovered:${recoveredAt}`, 'judgment:2'].sort())
+  assert.match(narrative.byNode[`chain:onset:${onsetAt}`].text, /降至 1μg\/m³/)
+  assert.match(narrative.byNode[`chain:recovered:${recoveredAt}`].text, /回升至 6μg\/m³/)
   assert.match(narrative.byNode['judgment:2'].text, /仪器采样流量不足/)
   assert.match(narrative.byNode['judgment:2'].text, /子站告警与数据偏低对得上/)
-  assert.equal(narrative.nodes.length, 1)
-  const [chain] = narrative.nodes
-  assert.equal(chain.id, `chain:recovered:${new Date('2026-12-07T13:00:00').getTime()}`)
-  assert.deepEqual([chain.title, chain.kind, chain.core], ['数据恢复', 'chain', true])
+  assert.equal(narrative.byNode['clue:1'], undefined)
+  assert.equal(narrative.nodes.length, 2)
+  const [onset, recovered] = narrative.nodes
+  assert.equal(onset.id, `chain:onset:${onsetAt}`)
+  assert.deepEqual([onset.title, onset.kind, onset.core], ['异常开始', 'chain', true])
+  assert.equal(recovered.id, `chain:recovered:${recoveredAt}`)
+  assert.deepEqual([recovered.title, recovered.kind, recovered.core], ['数据恢复', 'chain', true])
   assert.deepEqual(narrative.rest.map(group => group.title), ['事件脉络', '事件结论'])
   assert.deepEqual(narrative.rest[0].fields.map(field => field.label), ['其他', '普通字段'])
   assert.deepEqual(narrative.rest[1].fields[0], { label: '事件类型', value: '疑似仪器故障' })
 
-  // 合并后的全部节点仍按时间排序
+  // 合并后的全部节点仍按时间排序；同刻时合成的脉络节点排在记录节点前（事件带以它作图例）
   const chainEvents = smartEventChainEvents(events, narrative)
   assert.deepEqual(chainEvents.map(node => node.id),
-    ['clue:1', 'clue:2', `chain:recovered:${new Date('2026-12-07T13:00:00').getTime()}`, 'judgment:2'])
+    [`chain:onset:${onsetAt}`, 'clue:1', 'clue:2', `chain:recovered:${recoveredAt}`, 'judgment:2'])
 
   // 存量研判（没有「事件脉络」区块）不做文本兜底：不挂节点，内容全部去完整意见里看
   const legacy = smartEventNarrative([{ title: '事件结论', fields: [{ key: 'event_type', label: '事件类型', value: '疑似仪器故障' }] }], events)
