@@ -13,7 +13,7 @@ description: Analyze Jiangsu smart-event clue bundles and evidence packages, det
 
 ## 证据与研判
 
-1. 受信任务只读本轮可信上下文指定的事件和证据。增量任务先读本轮简报；优先读证据导读及相关摘要，摘要确实缺少关键事实时才按需读原始来源。每页摘要完整读取一次，不因通用续读提示重复读取。证据路径不可读就记录缺口，不凭记忆补齐。旧证据包或旧进程没有 `evidence_entry_path` 时，按 [证据契约](projects/jiangsu-ops/skills/smart-event-judgment/references/evidence-contract.md) 的兼容说明读取旧格式。
+1. 受信任务只读本轮可信上下文指定的事件和证据。增量任务先读本轮简报；优先读证据导读及相关摘要，摘要确实缺少关键事实时才按需读原始来源。每页摘要完整读取一次，不因通用续读提示重复读取。摘要已给出聚合点数、异常时段与连续区间时直接引用，不要用 `execute_python` 重新打印长列表；单条工具输出超过 3000 字符会被截断，程序内先筛选/聚合再打印，不要重复相同调用。证据路径不可读就记录缺口，不凭记忆补齐。旧证据包或旧进程没有 `evidence_entry_path` 时，按 [证据契约](projects/jiangsu-ops/skills/smart-event-judgment/references/evidence-contract.md) 的兼容说明读取旧格式。
 2. 区分已核实现象、数据影响、最可信原因和处置优先方向。按异常覆盖范围定位原因，核对单通道、多项同断、多站同步等证据；先检查与范围匹配的设备、供电、采集传输、平台入库、环境和现场活动。只把证据支持到的对象与时段归因到具体层级；告警、邻站有数、单项参数异常或在场本身都不单独证明根因。
 3. 多条线索可分别成因，保留支持证据、反证和冲突。原因未明、证据不能区分候选原因时，不强选具体设备或原因；写清可确认的异常范围、数据影响、尚未定位部分，以及能区分候选原因的下一项核验。按 [研判规则](projects/jiangsu-ops/skills/smart-event-judgment/references/judgment-rules.md) 与 [类型字典](projects/jiangsu-ops/skills/smart-event-judgment/references/event-type-dictionary.md) 定类。来源状态、窗口和字段含义见证据契约；线索含义不清时再读 [线索分类](projects/jiangsu-ops/skills/smart-event-judgment/references/event-clue-taxonomy.md)。
 4. 核对导读中的在场窗口。六小时规则按代码给出的窗口使用：多线索事件为首条线索前六小时至首条，以及末条线索前后六小时；中间线索附近但不落入该并集的记录不命中。命中门禁先按「合规运维核查」核验，计划工单或故障单不是必要条件，工单可后补；触发后到场是处置线索，不解释异常初因。仅抓拍时先核对画面；只有明确干扰证据才转向人员干扰。无作业内容不能抹去在场事实；仅证明到场时填部分解释，不据此声称已核实具体作业，确实无关才选不能解释或无合规记录，并提交具体、可核验的反证。事件自然日、查询范围和已覆盖时段不可互相替代。

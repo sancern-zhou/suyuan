@@ -320,7 +320,7 @@ def alignment_lines(alignment: OnsiteAlignment | None, mark_text: str = "") -> I
     """导读首页的「在场与工单对齐」段：只写代码对齐出的事实和规则提示，不下最终结论。"""
     if alignment is None or not (alignment.presence or alignment.orders):
         return
-    yield "## 在场与工单对齐（代码按线索时刻对齐的事实；规则提示见下）"
+    yield "## 在场与工单对齐"
     yield f"触发线索时刻 {alignment.end:%H:%M:%S}" + (f"；异常标记：{mark_text}" if mark_text else "")
     doors = [item for item in alignment.presence if item.kind == "door"]
     captures = [item for item in alignment.presence if item.kind == "capture"]
@@ -336,7 +336,7 @@ def alignment_lines(alignment: OnsiteAlignment | None, mark_text: str = "") -> I
         yield _near_line(alignment)
         if alignment.hint == COMPLIANCE_HINT:
             if alignment.doors_near:
-                yield "规则提示：临近时段内有门禁记录，先按「合规运维核查」核验；计划工单、故障单非必须（工单常事后补录）。"
+                yield "规则提示：临近时段有门禁，先按「合规运维核查」核验；计划/故障单非必须（常事后补录）。"
             else:
                 yield "规则提示：临近时段内有抓拍，先读抓拍画面按「合规运维核查」核验（计划工单非必须）；有明确采样区干扰证据的除外。"
     else:
