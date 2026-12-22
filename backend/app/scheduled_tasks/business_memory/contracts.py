@@ -220,20 +220,44 @@ def build_case(
     )
 
 
-def sort_cases(cases: Iterable[BusinessCase]) -> list[BusinessCase]:
+def sort_cases(cases: Iterable[BusinessCase | PeriodSummary]) -> list[BusinessCase | PeriodSummary]:
     """按业务时间、稳定 ID 排序；无可靠时间的记录排在最前，不用于按时点回放。"""
     return sorted(cases, key=lambda case: (case.occurred_at or "", case.case_id))
 
 
-def dedupe_cases(cases: Iterable[BusinessCase]) -> list[BusinessCase]:
+def dedupe_cases(cases: Iterable[BusinessCase | PeriodSummary]) -> list[BusinessCase | PeriodSummary]:
     """每个业务事件只保留一个当前版本；同一 ID 出现不同版本说明来源不唯一。"""
-    unique: dict[str, BusinessCase] = {}
+    unique: dict[str, BusinessCase | PeriodSummary] = {}
     for case in cases:
         current = unique.get(case.case_id)
         if current is not None and current.version != case.version:
             raise DuplicateCase(case.case_id)
         unique[case.case_id] = current or case
     return sort_cases(unique.values())
+
+
+@dataclass(frozen=True)
+class PeriodSummary:
+    """独立周期的汇总。case_id 仅沿用快照引用协议，不生成逐项案例。"""
+
+    case_id: str
+    occurred_at: str
+    metrics: dict[str, Any]
+
+    @property
+    def version(self):
+        return digest_of("period/v1", self.case_id, self.occurred_at, self.metrics)
+
+    @property
+    def supports(self):
+        return ("check_hint",)
+
+    def reference(self):
+        return {"case_id": self.case_id, "version": self.version}
+
+    def projection(self):
+        return {"case_id": self.case_id, "period": self.occurred_at,
+                "metrics": self.metrics, "supports": list(self.supports)}
 
 
 @dataclass(frozen=True)
@@ -245,17 +269,17 @@ class SourceSnapshot:
     """
 
     status: str
-    cases: tuple[BusinessCase, ...]
+    cases: tuple[BusinessCase | PeriodSummary, ...]
     excluded: dict[str, int]
     read_at: str
     error: str | None = None
 
     @classmethod
-    def ok(cls, cases: Iterable[BusinessCase], excluded: dict[str, int] | None = None) -> "SourceSnapshot":
+    def ok(cls, cases: Iterable[BusinessCase | PeriodSummary], excluded: dict[str, int] | None = None) -> "SourceSnapshot":
         return cls(SOURCE_OK, tuple(dedupe_cases(cases)), dict(excluded or {}), utc_now_iso())
 
     @classmethod
-    def incomplete(cls, error: str, *, cases: Iterable[BusinessCase] = (), excluded: dict[str, int] | None = None) -> "SourceSnapshot":
+    def incomplete(cls, error: str, *, cases: Iterable[BusinessCase | PeriodSummary] = (), excluded: dict[str, int] | None = None) -> "SourceSnapshot":
         return cls(SOURCE_INCOMPLETE, tuple(cases), dict(excluded or {}), utc_now_iso(), error=str(error)[:300])
 
     @property
@@ -271,6 +295,7 @@ class BusinessCaseSource(ABC):
     是来源有能力支持的经验类型，与每例自身的资格再取交集。
     """
 
+    period_summary: ClassVar[bool] = False
     key: ClassVar[str]
     task_ids: ClassVar[frozenset[str]] = frozenset()
     experience_types: ClassVar[frozenset[str]] = frozenset({KNOWN_EXPERIENCE_TYPES[0]})

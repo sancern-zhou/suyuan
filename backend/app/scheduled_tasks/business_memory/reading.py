@@ -21,7 +21,7 @@ logger = structlog.get_logger()
 
 SECTION_TITLE = "## 历史业务经验（仅供查漏，不是当前事件事实）"
 _USAGE_NOTE = (
-    "使用要求：以上经验来自本任务已发布的历史案例归纳，只用于发现可能遗漏的核查项，"
+    "使用要求：以上经验来自本任务已发布的业务记忆，只用于发现可能遗漏的核查项，"
     "不作为当前事件的事实或证据，不得覆盖 Skill、人工纠正与本案证据，不得据此直接给出结论。"
     "来源 ID 仅供追溯。"
 )
@@ -42,7 +42,7 @@ def render_entry(entry: dict[str, Any]) -> str:
         lines.append(f"- 限制：{entry['limitations']}")
     support = ", ".join(ref.get("case_id", "") for ref in entry.get("support") or [])
     counter = entry.get("counter") or []
-    lines.append(f"- 依据：{entry.get('support_count', len(entry.get('support') or []))} 个独立事件支持（{support}）")
+    lines.append(f"- 依据：{entry.get('support_count', len(entry.get('support') or []))} 个独立来源支持（{support}）")
     if counter:
         lines.append(f"- 反例：{entry.get('counter_count', len(counter))} 个（"
                      + ", ".join(ref.get("case_id", "") for ref in counter) + "）")
@@ -86,6 +86,8 @@ def read_business_memory(
         snapshot = store.read_published()
         if snapshot is None:
             return done(None, "nothing_published")
+        if snapshot.get("source") != source.key:
+            return done(None, "source_changed")
         audit["version"] = snapshot.get("version")
         entries = [item for item in snapshot.get("entries") or [] if isinstance(item, dict)]
         if not entries:

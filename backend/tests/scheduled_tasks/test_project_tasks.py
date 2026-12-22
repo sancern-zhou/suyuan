@@ -380,3 +380,22 @@ def test_monitor_seed_flips_broadcast_switch_with_channel_migration(tmp_path):
     assert "submit_monitor_report" in updated.tool_names
     # 推送目标仍是运行时字段：部署侧的收件人配置保留（通道关闭后为惰性字段）
     assert updated.target_user_ids == ["app:android:android_demo"]
+
+
+def test_period_source_sync_preserves_operator_mode(tmp_path):
+    from app.scheduled_tasks.models.task import BusinessMemoryMode
+    seed = _task()
+    seed.business_memory.source = "audit_periods"
+    seed.history_learning.enabled = False
+    _write_definition(tmp_path, seed)
+    service = _Service(TaskStorage(tmp_path / "state"))
+    service.create_task(_task("自定义提示"))
+    kwargs = dict(project_id="demo", task_ids=["task_report"], service=service, project_root=tmp_path)
+    assert sync_project_scheduled_tasks(**kwargs)[0]["action"] == "updated_memory"
+    actual = service.task_storage.get("task_report")
+    assert actual.business_memory.source == "audit_periods"
+    assert not actual.history_learning.enabled and actual.prompt == "自定义提示"
+    actual.business_memory.mode = BusinessMemoryMode.SHADOW
+    service.update_task(actual)
+    assert sync_project_scheduled_tasks(**kwargs)[0]["action"] == "unchanged"
+    assert service.task_storage.get("task_report").business_memory.mode == BusinessMemoryMode.SHADOW

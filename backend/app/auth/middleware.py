@@ -120,6 +120,10 @@ class GatewayAuthenticationMiddleware:
             await self.app(scope, receive, send)
             return
 
+        if method in {"GET", "POST"} and self._valid_machine_token_access(path, headers):
+            await self.app(scope, receive, send)
+            return
+
         if (path == "/api/shared-conversations" or path.startswith("/api/shared-conversations/")) and not headers.get("syscode"):
             # Shared snapshots are consumed by both Web sessions and signed App identities.
             from fastapi import HTTPException
@@ -296,6 +300,23 @@ class GatewayAuthenticationMiddleware:
         if scheme.lower() != "bearer" or not separator:
             return False
         supplied = value.strip()
+        return bool(supplied) and hmac.compare_digest(supplied, token.strip())
+
+    def _valid_machine_token_access(self, path: str, headers: Headers) -> bool:
+        """部署级机器令牌：静态 Bearer 凭证，放行配置前缀（machine_api_prefix）的 GET/POST。
+
+        供无法携带网关凭证的常驻 agent 使用（推送/回执队列），与 dashboard
+        直连令牌同构。令牌或前缀为空（默认）时整体禁用；启用前缀的路由层
+        仍需复核同一令牌，中间件放行不会绕过鉴权语义。
+        """
+        token = getattr(self.settings, "machine_access_token", "")
+        prefix = getattr(self.settings, "machine_api_prefix", "")
+        if not token or not prefix or not path.startswith(prefix):
+            return False
+        scheme, separator, supplied = headers.get("authorization", "").partition(" ")
+        if scheme.lower() != "bearer" or not separator:
+            return False
+        supplied = supplied.strip()
         return bool(supplied) and hmac.compare_digest(supplied, token.strip())
 
     def _verify_preview_ticket(
