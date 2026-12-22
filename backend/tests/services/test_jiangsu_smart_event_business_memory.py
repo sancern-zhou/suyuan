@@ -443,3 +443,25 @@ def test_default_task_declares_source_and_sync_keeps_deployed_mode():
     synced = service.tasks[JIANGSU_SMART_EVENT_TASK_ID]
     assert synced.business_memory.source == JIANGSU_SMART_EVENT_CASE_SOURCE
     assert synced.business_memory.mode == BusinessMemoryMode.OFF
+
+
+def test_recheck_collects_latest_candidate_and_published_only(tmp_path, monkeypatch):
+    from app.fetchers.jiangsu_smart_event_platform_sync import _memory_references
+    from app.scheduled_tasks.storage import TaskStorage
+    from app.scheduled_tasks.business_memory import storage as bm
+
+    task = _task()
+    monkeypatch.setattr(TaskStorage, "__init__", lambda self: None)
+    monkeypatch.setattr(TaskStorage, "get", lambda self, key: task)
+    monkeypatch.setattr(bm, "get_data_registry", lambda: tmp_path)
+    monkeypatch.setattr(bm, "deployment_namespace", lambda: "jiangsu-ops")
+    store = BusinessMemoryStorage(task)
+    for case_id in ("approved", "obsolete", "latest"):
+        token = store.acquire_lease(60)
+        doc = {"entries": [{"support": [{"case_id": case_id}], "counter": [{"case_id": "other"}]}]}
+        store.publish_candidate(doc, lease_token=token)
+        store.release_lease(token)
+    store.approve(1, approver="review")
+    assert _memory_references() == {"approved", "latest", "other"}
+    task.business_memory.mode = BusinessMemoryMode.OFF
+    assert not _memory_references()

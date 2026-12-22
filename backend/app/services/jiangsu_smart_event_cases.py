@@ -59,14 +59,25 @@ def platform_order_states(event) -> dict[str, dict]:
         state = {"code": code, "at": record.get("created_at"),
                  "operation_id": record.get("operation_id"), "position": position}
         key = code.casefold()
-        if record.get("action") == "event_feedback" and details.get("source") == "platform_sync":
-            orders[key] = {**state, "state": "finished",
-                           "conclusion": str(details.get("field_conclusion") or "").strip() or None}
-        elif record.get("action") == "platform_order_sync":
-            if details.get("order_status") == "Invalid":
-                orders[key] = {**state, "state": "voided", "conclusion": None}
-            elif orders.get(key, {}).get("state") == "finished" and details.get("order_status") != "Finish":
-                orders[key] = {**state, "state": "open", "conclusion": None}
+        old = orders.get(key, {})
+        action = record.get("action")
+        if action == "event_feedback" and details.get("source") == "platform_sync":
+            status = "Finish"
+        elif action in {"platform_order_sync", "case_order_recheck"}:
+            status = details.get("order_status")
+            if not status or (status == "Finish" and action == "platform_order_sync"):
+                continue
+        else:
+            continue
+        if status == "Finish":
+            conclusion = str(details.get("field_conclusion") or "").strip() or None
+            if old.get("state") == "finished" and old["conclusion"] == conclusion:
+                continue
+            orders[key] = {**state, "state": "finished", "conclusion": conclusion,
+                           "phase": old.get("phase", 0) + 1}
+        elif status == "Invalid" or old.get("state") == "finished":
+            orders[key] = {**state, "state": "voided" if status == "Invalid" else "open",
+                           "conclusion": None, "phase": old.get("phase", 0)}
     return orders
 
 
@@ -91,6 +102,7 @@ def business_case(event):
     return {
         "event_id": event["event_id"], "review_id": event.get("review_id"),
         "operation_id": (record or {}).get("operation_id"),
+        "phase": (record or {}).get("phase"), "effective_at": (record or {}).get("at"),
         "order": (record or {}).get("code"), "result": result,
         "archived": _archived(event), "scope": sorted(_scope(event)),
         "symptom": event.get("primary_clue_tag"), "site_id": event.get("site_id"),
@@ -98,20 +110,6 @@ def business_case(event):
         "model_hypothesis": event.get("ai_event_type"),
         "manual_decision": event.get("manual_final_event_type"),
     }
-
-
-def _field_effective_at(event, text: str):
-    """该结论最早一条反馈的时间：相同结论再次完结（如作废后重新完结）不推后生效时间。
-
-    生效时间参与版本计算，这样"结论内容没变"时版本也不变，已发布经验的引用不会
-    因为一次无效的中间状态而需要重新归纳、重新批准。
-    """
-    created = [
-        str(record.get("created_at") or "") for record, details in _records(event)
-        if record.get("action") == "event_feedback" and details.get("source") == "platform_sync"
-        and str(details.get("field_conclusion") or "").strip() == text and record.get("created_at")
-    ]
-    return min(created) if created else None
 
 
 def case_from_event(event, *, allowed_types=frozenset({EXPERIENCE_CHECK_HINT})) -> BusinessCase | None:
@@ -144,7 +142,8 @@ def case_from_event(event, *, allowed_types=frozenset({EXPERIENCE_CHECK_HINT})) 
         evidence_refs=refs,
         occurred_at=view["start"],
         archive_effective_at=event.get("archived_at"),
-        field_effective_at=_field_effective_at(event, text) if text else None,
+        field_effective_at=view["effective_at"] if text else None,
+        source_version=f"{view['order'].casefold()}:{view['phase']}" if text else None,
         allowed_types=allowed_types,
     )
 

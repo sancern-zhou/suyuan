@@ -2317,6 +2317,23 @@ class JiangsuSmartEventService:
             merged["human_decision"] = existing["human_decision"]
         return merged
 
+    def record_case_recheck(self, event_id, *, code, status, conclusion, expected):
+        """只更新已关闭业务的案例依据，不改审核、派单、研判及归档状态。"""
+        from app.services.jiangsu_smart_event_cases import platform_order_states
+
+        store = self._load_store(event_ids={event_id})
+        event = self._stored_event(store, event_id)
+        if not event or not status or platform_order_states(event).get(code.casefold()) != expected:
+            raise ValueError("case_order_changed_during_recheck")
+        self._append_operation(
+            event, action="case_order_recheck", actor={"user_id": "system", "username": "system"},
+            summary="案例来源复核", details={"work_order_code": code, "order_status": status,
+                                             "field_conclusion": conclusion if status == "Finish" else None},
+        )
+        self._sync_field_result(event)
+        store["updated_at"] = event["updated_at"] = datetime.now().astimezone().isoformat()
+        self._save_store(store)
+
     def record_platform_order_sync(
         self, event_id: str, *, work_order_code: str, order_status: str,
         node_name: str = "", actor: dict[str, Any] | None = None,

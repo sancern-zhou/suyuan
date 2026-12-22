@@ -488,10 +488,10 @@ def test_conclusion_validity_follows_appended_platform_records(service):
     last = _platform_records(withdrawn)[-1]
     assert "field_conclusion" not in last["details"] and withdrawn["has_field_result"] is False
     assert business_case(withdrawn) is None and case_from_event(withdrawn) is None
-    # 撤回后又补回同一结论：结论重新有效，内容与最初一致，版本也回到最初。
+    # 撤回后又补回同一结论：结论重新有效，即使内容一致也属于新的生效阶段。
     restored = _finish(service, event["event_id"])
     assert business_case(restored)["result"] == "更换采样泵并复测"
-    assert case_from_event(restored).version == original.version
+    assert case_from_event(restored).version != original.version
 
     # 作废：已完结的工单被平台作废，结论失效；审计记录里保留"平台工单已作废"。
     voided = service.record_platform_order_sync(event["event_id"], work_order_code="AL2601", order_status="Invalid")
@@ -721,7 +721,7 @@ def test_platform_sync_fetcher_tracks_reopened_order_until_it_finishes_again(tmp
     assert (refinished["watched_events"], refinished["finished_events"]) == (0, 1)
     stored = _stored(service, event_id)
     assert business_case(stored)["result"] == original.handling["现场反馈"]
-    assert case_from_event(stored).version == original.version
+    assert case_from_event(stored).version != original.version
 
 
 def test_platform_sync_fetcher_stops_rechecking_after_watch_window(tmp_path, monkeypatch):
@@ -746,3 +746,68 @@ def test_platform_sync_fetcher_recheck_retries_failed_detail_after_interval(tmp_
     _process_step(detail)["orderDetailDto"]["isSubmit"] = True
     retried = _run(fetcher)
     assert (retried["rechecked_events"], retried["failed_queries"]) == (1, 0)
+
+
+def test_same_text_new_order_and_reconfirmation():
+    from app.services.jiangsu_smart_event_cases import case_from_event
+
+    def feedback(code, at):
+        return dict(action="event_feedback", created_at=at, details=dict(
+            source="platform_sync", work_order_code=code, field_conclusion="恢复供电"))
+
+    ops = [feedback("A", "2026-01-01")]
+    event = dict(event_id="E", operation_records=ops)
+    first = case_from_event(event)
+    ops.append(feedback("A", "2026-01-02"))
+    assert case_from_event(event).version == first.version
+    ops.append(dict(action="platform_order_sync", details=dict(work_order_code="A", order_status="Invalid")))
+    ops.append(feedback("B", "2026-02-01"))
+    second = case_from_event(event)
+    assert second.version != first.version
+    assert second.field_effective_at == "2026-02-01"
+    ops.append(dict(action="platform_order_sync", details=dict(work_order_code="B", order_status="Redo")))
+    ops.append(feedback("B", "2026-02-01"))
+    assert case_from_event(event).version != second.version
+
+
+@pytest.mark.parametrize("archived", [False, True])
+def test_memory_reference_rechecked_without_dispatch(tmp_path, monkeypatch, archived):
+    from app.fetchers import jiangsu_smart_event_platform_sync as sync
+    from app.services.jiangsu_smart_event_cases import business_case
+
+    service, event_id, rows, detail, api, fetcher, clock = _finished_order(monkeypatch, tmp_path)
+    monkeypatch.setattr(sync, "_memory_references", lambda: {event_id})
+    store = service._load_store()
+    target = next(e for e in store["events"] if e["event_id"] == event_id)
+    if archived:
+        target.update(archived=True, event_status="已归档")
+        service._save_store(store)
+    before = service._load_store()["tasks"]
+    clock["hours"] = 24 * 9
+    _process_step(detail)["orderDetailDto"]["submitRemark"] = "复查更正"
+    assert _run(fetcher)["synced_events"] == 1
+    assert "复查更正" in business_case(_stored(service, event_id))["result"]
+    assert _run(fetcher)["status"] == "empty"
+    clock["hours"] += 24 * 8
+    rows[0]["orderStatus"] = "Invalid"
+    assert _run(fetcher)["synced_events"] == 1
+    case = business_case(_stored(service, event_id))
+    if archived:
+        assert case["archived"] and case["result"] is None
+    else:
+        assert case is None
+    assert service._load_store()["tasks"] == before
+
+
+def test_long_term_recheck_retries_after_failure(tmp_path, monkeypatch):
+    from app.fetchers import jiangsu_smart_event_platform_sync as sync
+
+    service, event_id, rows, detail, api, fetcher, clock = _finished_order(monkeypatch, tmp_path)
+    monkeypatch.setattr(sync, "_memory_references", lambda: {event_id})
+    clock["hours"] = 24 * 9
+    _process_step(detail)["orderDetailDto"]["isSubmit"] = False
+    assert _run(fetcher)["failed_queries"] == 1
+    assert _run(fetcher)["status"] == "empty"
+    clock["hours"] += 25
+    _process_step(detail)["orderDetailDto"]["isSubmit"] = True
+    assert _run(fetcher)["rechecked_events"] == 1
