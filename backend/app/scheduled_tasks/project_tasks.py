@@ -66,6 +66,21 @@ def sync_project_scheduled_tasks(
                 f"scheduled task id mismatch: manifest={task_id}, definition={definition.task_id}"
             )
         existing = service.task_storage.get(task_id)
+        memory_updated = False
+        if (existing is not None and definition.business_memory.source
+                and existing.owner_user_id == definition.owner_user_id):
+            # 来源由项目声明，保留运维选择的开关。换源时须重新批准。
+            if existing.business_memory.source != definition.business_memory.source or (
+                not definition.history_learning.enabled and existing.history_learning.enabled
+            ):
+                changes = {}
+                if existing.business_memory.source != definition.business_memory.source:
+                    changes["business_memory"] = definition.business_memory
+                if not definition.history_learning.enabled:
+                    changes["history_learning"] = definition.history_learning
+                existing = existing.model_copy(update=changes)
+                service.update_task(existing)
+                memory_updated = True
         if existing is None:
             service.create_task(definition)
             action = "created"
@@ -126,7 +141,7 @@ def sync_project_scheduled_tasks(
             service.update_task(ScheduledTask.model_validate(task_data))
             action = "updated_monitor_definition"
         else:
-            action = "unchanged"
+            action = "updated_memory" if memory_updated else "unchanged"
         results.append({"task_id": task_id, "action": action, "path": str(path)})
         logger.info("project_scheduled_task_synced", task_id=task_id, action=action)
     return results
