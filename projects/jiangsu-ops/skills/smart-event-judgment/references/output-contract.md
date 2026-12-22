@@ -6,7 +6,7 @@
 
 ## 字段写法
 
-- 先看本轮专用提交契约。旧版专用工具没有 `rebuttals` 时不传该字段，按其返回说明复核，不得捏造反证。支持该字段且在场窗口命中却判为其他确定类型时，`onsite_om_note` 只能补充说明，不能替代 `rebuttals`。至多 5 条，每条给出 `category`（non_maintenance 非运维、non_presence 未到场、time_mismatch 时间不符、interference 干扰、other 其他）、`source`（door/video/compliance）、`record_id`（门禁 eventId、抓拍 alarm_id、工单 workingOrderCode）、`start` 与 `end`（均取该记录原始事件、抓拍或创建时间，保留秒与小数）、`direction`（该事实如何改变判断）。门禁与抓拍必须命中在场窗口。只引用本轮可核实的记录，写入“在场反证”供人工检查；仅能证明有人进站不能证明其职业或作业。无依据时不得杜撰引用，原因未明可选待定类型并说明缺口。
+- `onsite_om_note` 可说明到场与作业的区别。命中在场不填“无合规记录”；仅证明到场时填“部分解释”。若有独立故障依据，在成因中说明；不明则写清证据缺口并提交待核。
 
 - `event_type`、`data_impact`、`compliance_explanation_result`：取字典固定值。证据不足以定类或确认影响时才用待定类型或“待确认”，并填 `evidence_insufficient_reason` 说明缺哪项关键证据。
 - `residual_risk`：数据影响为“无数据影响”时必填。仍存在未消除的设备、环境或行为风险填 `true`（定 P2）；全部线索已合理解释、无剩余异常填 `false`（定 P3）。

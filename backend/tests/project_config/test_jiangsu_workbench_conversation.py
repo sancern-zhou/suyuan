@@ -30,7 +30,6 @@ WORK_ORDER_TOOLS = {
     "jiangsu_fetch_qc_task_status",
 }
 EVENT_TOOLS = {
-    "read_file",
     "read_session_resource",
     "list_skills",
     "view_skill",
@@ -103,7 +102,7 @@ def test_workbench_modes_have_independent_read_only_tool_surfaces():
     assert WORK_ORDER_MODE != EVENT_MODE
     for mode, expected in ((WORK_ORDER_MODE, WORK_ORDER_TOOLS), (EVENT_MODE, EVENT_TOOLS)):
         assert "workbench_view" in expected
-        assert "read_file" in expected
+        assert ("read_file" in expected) == (mode == WORK_ORDER_MODE)
         assert not (FORBIDDEN_WRITE_TOOLS & set(tools_by_mode[mode])), mode
     # 工单不暴露事件列表/对照/任务跳转；事件侧保留只读事件查询。
     assert "jiangsu_smart_event_workspace" not in set(tools_by_mode[WORK_ORDER_MODE])

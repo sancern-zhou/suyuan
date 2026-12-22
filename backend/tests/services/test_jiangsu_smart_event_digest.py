@@ -479,8 +479,7 @@ def test_presence_summary_and_compliance_plan_columns():
             "抓拍2条（触发前1、后1；触发前最近 09:50:44 抓拍，触发前2小时9分；"
             "触发后最近 12:04:20 抓拍，触发后4分钟）；在场记录跨越线索时刻") in index_text
     assert "09:55:06 周巡检单（计划｜处理中｜运维复核） 触发前2小时4分创建，计划任务单" in index_text
-    # 首末时间加一句「不代表持续在场」要模型自己对齐，实测会被读成「不能解释」，不再输出。
-    assert "不代表持续在场" not in index_text
+    assert "不代表持续在场" in index_text
     compliance_page = "\n".join(e["text"] for e in entries if "compliance" in e["name"])
     assert "创建方式" in compliance_page and "计划" in compliance_page
     assert "周期" in compliance_page and "周" in compliance_page
@@ -525,7 +524,8 @@ def test_untriggered_mark_hours_remain_separate_from_trigger():
     entries = build_evidence_digest(package)
     index_text = "\n".join(e["text"] for e in entries if e["name"].startswith("digest-00-index"))
     # 异常标记时段与触发线索分开写：在场记录离触发 9 小时以上，当日有计划单也不算临近。
-    assert "触发线索时刻 22:00:00；异常标记：11:00 SO2/NO2 H；12:00 CO H" in index_text
+    assert "触发线索时刻 22:00:00" in index_text
+    assert "监测标记（非已确认影响）：11:00 SO2/NO2 H；12:00 CO H" in index_text
     assert "线索前后6小时内无进站/抓拍记录（当日最近 12:38:41 抓拍，触发前9小时21分）" in index_text
     assert "在场记录跨越线索时刻" not in index_text
     assert "周巡检单（计划｜处理中｜运维填写） 触发前11小时46分创建，计划任务单" in index_text
@@ -1076,3 +1076,22 @@ def test_grouped_alarm_separates_unrecovered_sentinel_from_real_recovery():
     assert any("|99|2026-12-20T08:14:28|" in line and "2026-12-21T08:13:26" in line
                and "其他监测设备离线" in line for line in lines)
     assert all("恢复时间=1900-01-01" not in line for line in lines)
+
+
+def test_panorama_distinguishes_mark_and_alarm_times():
+    from app.services.jiangsu_smart_event_digest import build_evidence_digest
+
+    day = "2026-12-22T"
+    sources = {
+        "door": {"data": {"list": [{"eventTime": day + t} for t in ("09:06:17", "11:15:36")]}},
+        "video": {"data": [{"captured_at": day + t} for t in ("09:02:08", "09:19:07", "16:01:33")]},
+        "monitoring": {"data": {"station_hour": {"data": [{"timePoint": day + "10:00:00", "sO2_Mark": "H"}]}}},
+        "acquisition_alarm": {"data": [{"lauchTime": day + "11:05:00", "descriptionDE": "设备离线",
+                                        "resumeTime": "1900-01-01T00:00:00"}]},
+    }
+    package = {"sources": sources, "time_windows": {"event": {"start": day + "13:00:00", "end": day + "14:00:00"}}}
+    text = build_evidence_digest(package)[0]["text"]
+    assert "较首个标记提前53分43秒" in text and "较首告提前1小时44分24秒" in text
+    assert "较末告提前2小时44分24秒" in text
+    assert text.count("抓拍至") == 2 and "恢复：设备离线" not in text
+    assert "合规运维核查" not in text

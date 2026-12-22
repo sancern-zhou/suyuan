@@ -57,15 +57,6 @@ class Check(task_review.ReviewModel):
         default_factory=list, max_length=3, description="本项未能核验的原因，即证据缺口；没有则留空")
 
 
-class OnsiteRebuttal(task_review.ReviewModel):
-    category: Literal["non_maintenance", "non_presence", "time_mismatch", "interference", "other"]
-    source: Literal["door", "video", "compliance"]
-    record_id: str = Field(min_length=1, max_length=100)
-    start: datetime
-    end: datetime
-    direction: str = Field(min_length=1, max_length=200)
-
-
 class SmartEventJudgment(task_review.ReviewModel):
     event_type: rules.EventType = Field(description="研判得到的事件类型，取事件类型字典中的固定值")
     data_impact: rules.DataImpact = Field(description="监测数据是否受损；无法确认时填待确认并说明缺口")
@@ -97,10 +88,7 @@ class SmartEventJudgment(task_review.ReviewModel):
     continuity_basis: str | None = Field(default=None, max_length=300, description="仅增量研判填写：同因、不同原因或无法确认的依据")
     onsite_om_note: str | None = Field(
         default=None, max_length=200,
-        description="在场与运维工单核验的补充说明；仅作说明，不作为结构化反证的替代")
-    rebuttals: list["OnsiteRebuttal"] = Field(
-        default_factory=list, max_length=5,
-        description="当轮结构化反证；只引用证据包里有唯一编号且时间可核对的记录。证据不足或不可核实时走待定人工补证")
+        description="说明在场、作业与异常的关系，区分已知事实和未核实原因")
 
     @model_validator(mode="after")
     def validate_combination(self):
@@ -167,29 +155,20 @@ def _round_problems(judgment: SmartEventJudgment, smart_event: dict, continuity:
 
 
 def _onsite_review_problem(payload: dict, judgment: SmartEventJudgment) -> str | None:
-    """核对锁定证据包与结构化反证；不可读时明确要求重取证或人工补证。"""
-    if judgment.event_type in rules.PENDING_EVENT_TYPES and not judgment.rebuttals:
+    """核对当轮在场事实，不推导事件类型。"""
+    if judgment.event_type in rules.PENDING_EVENT_TYPES:
         return None  # 缺口由模型组合校验强制填写，交人工补证。
     path = payload.get("evidence_package_path")
     if not path:
-        return "缺少当轮证据包，无法验证 rebuttals。" if judgment.rebuttals else None
+        return None  # 兼容未提供文件引用的旧任务
     try:
         alignment = presence.load_alignment(str(path))
     except (OSError, ValueError, TypeError) as exc:
         logger.warning("smart_event_onsite_review_unavailable", path=str(path), error=str(exc))
         return ("本轮锁定的在场与工单证据包不可读取，无法完成提交复核。请先重取本轮证据；"
                 "仍不可用时选择待定结论并提交人工补证，onsite_om_note 可补充说明。")
-    if alignment is None and judgment.rebuttals:
-        return "本轮证据缺少线索时刻，无法验证 rebuttals。"
-    invalid = [index for index, item in enumerate(judgment.rebuttals)
-               if not presence.validate_rebuttal(alignment, item)]
-    if invalid:
-        return (f"rebuttals[{invalid[0]}] 未通过当轮证据核对：类别、唯一记录引用及适用时段必须匹配本轮证据包，"
-                "并填写该证据如何改变处置方向。请修正引用；证据不足或无法核实时清空 rebuttals，"
-                "以「数据异常待研判」和 evidence_insufficient_reason 提交人工补证。")
-    return presence.review_problem(
-        alignment, event_type=judgment.event_type,
-        compliance=judgment.compliance_explanation_result, rebuttals=judgment.rebuttals)
+    return presence.review_problem(alignment, event_type=judgment.event_type,
+                                   compliance=judgment.compliance_explanation_result)
 
 
 def _build_submission(judgment: SmartEventJudgment, *, event_id: str, execution_event_id: str, site_name: str,
@@ -242,15 +221,9 @@ def _build_submission(judgment: SmartEventJudgment, *, event_id: str, execution_
             "basis": check.basis,
             "missing_evidence": check.missing_evidence,
         } for check in judgment.checks]
-        # 说明与结构化反证分开保存，便于人工复核，不参与反证放行判断。
         + ([{"name": presence.NOTE_CHECK_NAME, "status": "uncertain",
              "basis": judgment.onsite_om_note.strip(), "missing_evidence": []}]
-           if (judgment.onsite_om_note or "").strip() else [])
-        + ([{"name": "在场反证", "status": "uncertain",
-             "basis": "；".join(
-                 f"{item.category}｜{item.source}:{item.record_id}｜{item.start.isoformat()}—{item.end.isoformat()}｜{item.direction}"
-                 for item in judgment.rebuttals), "missing_evidence": []}]
-           if judgment.rebuttals else []),
+           if (judgment.onsite_om_note or "").strip() else []),
         "actions": judgment.actions,
     }
     return submission, level, level_basis, ignored

@@ -690,7 +690,6 @@ backend:
       - jiangsu_fetch_station_data
       - jiangsu_fetch_qc_task_status
     jiangsu_smart_event_chat:
-      - read_file
       - read_session_resource
       - list_skills
       - view_skill
