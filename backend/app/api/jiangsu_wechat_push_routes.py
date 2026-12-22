@@ -1,8 +1,8 @@
 """微信群 RPA 推送队列 API（江苏）：本机推送 agent 取消息/回执，管理侧查积压与心跳。
 
-鉴权与 dashboard 直连令牌同构：中间件按部署级前缀+Bearer 令牌放行，
-路由层复核同一令牌（防中间件漏配时令牌直接命中路由）；管理员登录身份
-也放行，便于浏览器直接排查 /status。
+鉴权用共享层的部署级机器令牌（MACHINE_API_PREFIX / MACHINE_ACCESS_TOKEN）：
+中间件按前缀放行 Bearer 令牌请求，路由层复核同一令牌（防中间件漏配时
+令牌直接命中路由）；管理员登录身份也放行，便于浏览器直接排查 /status。
 
 队列读写是同步小文件 IO，按事件循环隔离规范在 async 入口经
 ``asyncio.to_thread`` 调度，不在事件循环内直接执行。
@@ -51,7 +51,7 @@ _MAX_ATTACHMENT_SIZE = 50 * 1024 * 1024
 def _configured_token() -> str:
     from config.settings import settings
 
-    return settings.jiangsu_wechat_push_token
+    return settings.machine_access_token
 
 
 def _bearer_token(request: Request) -> str:

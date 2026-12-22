@@ -66,11 +66,12 @@
 1. 后端 `.env`（江苏实例 `backend/.env.jiangsu-ops`）追加并重启 web：
 
    ```bash
-   JIANGSU_WECHAT_PUSH_API_PREFIX=/api/jiangsu-wechat-push
-   JIANGSU_WECHAT_PUSH_TOKEN=<随机串>   # python -c "import secrets; print(secrets.token_urlsafe(24))"
+   MACHINE_API_PREFIX=/api/jiangsu-wechat-push
+   MACHINE_ACCESS_TOKEN=<随机串>   # python -c "import secrets; print(secrets.token_urlsafe(24))"
    ```
 
-   两个值缺省为空 = 接口整体禁用（安全默认）。
+   两个值缺省为空 = 接口整体禁用（安全默认）。这是共享层的部署级配置，
+   每个部署只放行一个前缀。
 2. data registry 下建 `jiangsu_wechat_push/config.json`（见上文多群路由），
    `enabled: false` 或缺文件 = 不推送（派单正常、推送跳过）。
 3. 线下运营：按运维单位建群、拉小号入群、群名唯一并置顶。

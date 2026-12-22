@@ -114,12 +114,6 @@ class GatewayAuthenticationMiddleware:
             return
 
         headers = Headers(scope=scope)
-        if method in {"GET", "POST"} and self._valid_jiangsu_wechat_push_access(
-            path, headers
-        ):
-            await self.app(scope, receive, send)
-            return
-
         if method in {"GET", "POST"} and self._valid_machine_token_access(path, headers):
             await self.app(scope, receive, send)
             return
@@ -282,25 +276,6 @@ class GatewayAuthenticationMiddleware:
         if not token or not aes_key or not prefix:
             return False
         return path == f"{prefix.rstrip('/')}/callback"
-
-    def _valid_jiangsu_wechat_push_access(self, path: str, headers: Headers) -> bool:
-        """Prefix whitelist for the Jiangsu WeChat-group RPA pusher agent.
-
-        The pusher agent is a headless Windows process that polls the push
-        queue and cannot carry gateway credentials.  The whitelist only opens
-        when the deploy-level API prefix and static token are both configured
-        (empty = disabled); the route layer re-verifies the same token, so a
-        forged request is still rejected there.
-        """
-        token = getattr(self.settings, "jiangsu_wechat_push_token", "")
-        prefix = getattr(self.settings, "jiangsu_wechat_push_api_prefix", "")
-        if not token or not prefix or not path.startswith(prefix):
-            return False
-        scheme, separator, value = headers.get("authorization", "").partition(" ")
-        if scheme.lower() != "bearer" or not separator:
-            return False
-        supplied = value.strip()
-        return bool(supplied) and hmac.compare_digest(supplied, token.strip())
 
     def _valid_machine_token_access(self, path: str, headers: Headers) -> bool:
         """部署级机器令牌：静态 Bearer 凭证，放行配置前缀（machine_api_prefix）的 GET/POST。

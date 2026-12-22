@@ -4,14 +4,17 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import httpx
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.api.jiangsu_wechat_push_routes import router
 from app.auth.dependencies import optional_current_user
+from app.auth.errors import AuthenticationRejected
+from app.auth.middleware import GatewayAuthenticationMiddleware
 from app.scenarios.jiangsu_wechat_push import wechat_push_queue as queue
-from config.settings import settings as app_settings
+from config.settings import Settings, settings as app_settings
 
 QUEUE_REGISTRY_PATCH = (
     "app.scenarios.jiangsu_wechat_push.wechat_push_queue.get_data_registry"
@@ -22,7 +25,7 @@ QUEUE_REGISTRY_PATCH = (
 def token_client(tmp_path, monkeypatch):
     """带部署级机器令牌的客户端（模拟本机推送 agent 免登录直连）。"""
     monkeypatch.setattr(QUEUE_REGISTRY_PATCH, lambda: tmp_path)
-    monkeypatch.setattr(app_settings, "jiangsu_wechat_push_token", "agent-token-1")
+    monkeypatch.setattr(app_settings, "machine_access_token", "agent-token-1")
     app = FastAPI()
     app.include_router(router)
     return TestClient(app), tmp_path
@@ -31,7 +34,7 @@ def token_client(tmp_path, monkeypatch):
 @pytest.fixture
 def admin_client(tmp_path, monkeypatch):
     monkeypatch.setattr(QUEUE_REGISTRY_PATCH, lambda: tmp_path)
-    monkeypatch.setattr(app_settings, "jiangsu_wechat_push_token", "")
+    monkeypatch.setattr(app_settings, "machine_access_token", "")
     app = FastAPI()
     app.include_router(router)
     app.dependency_overrides[optional_current_user] = lambda: SimpleNamespace(
@@ -57,7 +60,7 @@ def _enqueue(registry, text="【智能事件派单】站点告警待处置。", 
 
 def test_pending_disabled_without_token(tmp_path, monkeypatch):
     monkeypatch.setattr(QUEUE_REGISTRY_PATCH, lambda: tmp_path)
-    monkeypatch.setattr(app_settings, "jiangsu_wechat_push_token", "")
+    monkeypatch.setattr(app_settings, "machine_access_token", "")
     app = FastAPI()
     app.include_router(router)
 
@@ -185,7 +188,7 @@ def test_admin_reads_status_without_token(admin_client, tmp_path):
 
 def test_non_admin_login_is_forbidden(tmp_path, monkeypatch):
     monkeypatch.setattr(QUEUE_REGISTRY_PATCH, lambda: tmp_path)
-    monkeypatch.setattr(app_settings, "jiangsu_wechat_push_token", "agent-token-1")
+    monkeypatch.setattr(app_settings, "machine_access_token", "agent-token-1")
     app = FastAPI()
     app.include_router(router)
     app.dependency_overrides[optional_current_user] = lambda: SimpleNamespace(
@@ -195,6 +198,69 @@ def test_non_admin_login_is_forbidden(tmp_path, monkeypatch):
     response = TestClient(app).get("/api/jiangsu-wechat-push/status")
     assert response.status_code == 403
     assert response.json()["detail"] == "wechat_push_admin_only"
+
+
+class _RejectingAuthService:
+    """网关凭证一律拒绝：机器令牌请求不得落到网关认证。"""
+
+    def __init__(self):
+        self.calls = []
+
+    async def authenticate(self, token, sys_code):
+        self.calls.append((token, sys_code))
+        raise AuthenticationRejected("rejected")
+
+
+def _machine_token_app(tmp_path, monkeypatch):
+    """真实鉴权中间件包住推送路由，按共享部署级机器令牌放行（与线上一致的调用链）。"""
+    monkeypatch.setattr(QUEUE_REGISTRY_PATCH, lambda: tmp_path)
+    monkeypatch.setattr(app_settings, "machine_access_token", "agent-token-1")
+    service = _RejectingAuthService()
+    app = FastAPI()
+    app.add_middleware(
+        GatewayAuthenticationMiddleware,
+        settings=Settings(
+            _env_file=None,
+            auth_mode="company",
+            auth_sys_code="SUYUAN",
+            trusted_gateway_networks="127.0.0.1/32",
+            machine_api_prefix="/api/jiangsu-wechat-push",
+            machine_access_token="agent-token-1",
+        ),
+        auth_service=service,
+    )
+    app.include_router(router)
+    return app, service
+
+
+def _machine_client(app):
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
+    return httpx.AsyncClient(transport=transport, base_url="http://test")
+
+
+@pytest.mark.asyncio
+async def test_shared_machine_token_passes_middleware_and_route(tmp_path, monkeypatch):
+    app, service = _machine_token_app(tmp_path, monkeypatch)
+
+    async with _machine_client(app) as client:
+        response = await client.get("/api/jiangsu-wechat-push/pending", headers=_headers())
+
+    assert response.status_code == 200
+    assert response.json()["count"] == 0
+    # 中间件放行后路由层复核通过，全程不落到网关认证
+    assert service.calls == []
+
+
+@pytest.mark.asyncio
+async def test_shared_machine_token_rejects_wrong_token(tmp_path, monkeypatch):
+    app, _ = _machine_token_app(tmp_path, monkeypatch)
+
+    async with _machine_client(app) as client:
+        response = await client.get(
+            "/api/jiangsu-wechat-push/pending", headers=_headers("wrong-token")
+        )
+
+    assert response.status_code == 401
 
 
 def _patch_media_paths(monkeypatch, tmp_path):
