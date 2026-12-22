@@ -3,11 +3,16 @@ import json
 import pytest
 from fastapi import HTTPException
 
-from app.core.routing import ROUTER_REGISTRY
+from app.core.routing import ROUTER_REGISTRY, project_router_specs
 
 
 def test_smart_event_router_is_registered():
-    assert any(spec.module == "app.api.jiangsu_smart_event_routes" for spec in ROUTER_REGISTRY)
+    # 江苏路由登记在项目扩展点（projects/jiangsu-ops/backend/routes），不在共享注册表。
+    assert "app.api.jiangsu_smart_event_routes" not in {spec.module for spec in ROUTER_REGISTRY}
+    assert any(
+        spec.module == "app.api.jiangsu_smart_event_routes"
+        for spec in project_router_specs("jiangsu-ops")
+    )
 
 
 def test_video_image_helpers_pick_rows_from_evidence_package_and_legacy():
