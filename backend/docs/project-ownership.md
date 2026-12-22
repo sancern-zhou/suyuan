@@ -7,6 +7,8 @@
 - 混合文件（如 `tools/__init__.py`、`tool_registry.py`）：先在 main 提交共享部分，项目分支合并后再叠加项目部分。项目专属注册块在一个文件内只允许出现一次；合并共享文件后必须重启对应服务验证启动（曾因 main 侧复制了广东工具注册块，合并后 guangdong 全部进程重复注册崩溃）。
 - 工作流程：先在 main 提交共享改动 → 项目分支 `git merge main` → 再提交项目改动。禁止在项目分支直接修改共享层文件而不回合 main（带项目名的路径与上条存量备注所列文件除外）。
 - 项目分支每天开工先 `git merge main`；共享层文件的改动永远以 main 为准。
+- 提交归属的判定口径（2026-12-22 确认）：只有跨项目共用的应用能力才提交 `main`；只服务单个项目的更新，不论合入后对其他分支有无影响，都不提交 `main`——"合入后无害"不是把项目内容放进共享层的理由。已经落在共享文件里的项目专属内容不提升到 main，而是迁到项目扩展点，让共享文件回到与 main 一致。
+- 项目扩展点：项目专属 API 路由写在 `projects/<project>/backend/routes/__init__.py` 的 `ROUTERS`（由 `app.core.routing.project_router_specs` 接到共享路由之后、系统兜底路由之前），不要写进共享的 `ROUTER_REGISTRY`。无法携带网关凭证的常驻 agent 接口（推送/回执队列）用共享层的部署级机器令牌 `MACHINE_API_PREFIX` / `MACHINE_ACCESS_TOKEN` 放行，并在项目自己的路由里复核同一令牌；不要在共享中间件或 `config/settings.py` 里加项目命名的放行方法与配置项。
 - 禁止提交：`backend/.env.*`（模板除外）、`frontend/dist-*`、`backend/backend_data_registry*`、`suncere*/`（见 .gitignore）。
 
 ## 存量特例与迁移记录

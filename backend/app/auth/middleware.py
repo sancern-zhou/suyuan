@@ -114,9 +114,7 @@ class GatewayAuthenticationMiddleware:
             return
 
         headers = Headers(scope=scope)
-        if method in {"GET", "POST"} and self._valid_jiangsu_wechat_push_access(
-            path, headers
-        ):
+        if method in {"GET", "POST"} and self._valid_machine_token_access(path, headers):
             await self.app(scope, receive, send)
             return
 
@@ -279,23 +277,21 @@ class GatewayAuthenticationMiddleware:
             return False
         return path == f"{prefix.rstrip('/')}/callback"
 
-    def _valid_jiangsu_wechat_push_access(self, path: str, headers: Headers) -> bool:
-        """Prefix whitelist for the Jiangsu WeChat-group RPA pusher agent.
+    def _valid_machine_token_access(self, path: str, headers: Headers) -> bool:
+        """部署级机器令牌：静态 Bearer 凭证，放行配置前缀（machine_api_prefix）的 GET/POST。
 
-        The pusher agent is a headless Windows process that polls the push
-        queue and cannot carry gateway credentials.  The whitelist only opens
-        when the deploy-level API prefix and static token are both configured
-        (empty = disabled); the route layer re-verifies the same token, so a
-        forged request is still rejected there.
+        供无法携带网关凭证的常驻 agent 使用（推送/回执队列），与 dashboard
+        直连令牌同构。令牌或前缀为空（默认）时整体禁用；启用前缀的路由层
+        仍需复核同一令牌，中间件放行不会绕过鉴权语义。
         """
-        token = getattr(self.settings, "jiangsu_wechat_push_token", "")
-        prefix = getattr(self.settings, "jiangsu_wechat_push_api_prefix", "")
+        token = getattr(self.settings, "machine_access_token", "")
+        prefix = getattr(self.settings, "machine_api_prefix", "")
         if not token or not prefix or not path.startswith(prefix):
             return False
-        scheme, separator, value = headers.get("authorization", "").partition(" ")
+        scheme, separator, supplied = headers.get("authorization", "").partition(" ")
         if scheme.lower() != "bearer" or not separator:
             return False
-        supplied = value.strip()
+        supplied = supplied.strip()
         return bool(supplied) and hmac.compare_digest(supplied, token.strip())
 
     def _verify_preview_ticket(

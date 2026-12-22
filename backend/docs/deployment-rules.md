@@ -46,6 +46,8 @@
 
   修改 `.env.guangdong` 或 `winsvcs` 下服务 XML 后需重启对应服务生效；完整布局、公网入口与运维细节以 `deploy-local/README.md` 为准。
 
+- web 服务的 `--workers 3` 在本机会触发 `accept()` 竞争并卡死事件循环，表现为前端请求随机挂起数秒到数分钟（见[事件循环隔离](async-isolation.md)）。已验证的处置：把 `M:\suyuan-tools\winsvcs\suyuan-web\suyuan-web.xml` 中的 `--workers 3` 改为 `--workers 1`，再执行 `deploy-local\restart-backend.bat web`（单进程 uvicorn 走 Proactor 事件循环；重启脚本的单代校验同样适用）。截至 2026-12-21 服务 XML 仍为 3 workers，尚未变更。
+
 ## 许昌 Linux
 
 - 许昌 Linux 部署机（4C/15G，内存长期紧张、swap 常年占满）部署纪律：
