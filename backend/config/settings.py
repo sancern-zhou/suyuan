@@ -324,6 +324,21 @@ class Settings(BaseSettings):
             "空=禁用（默认）。路由层仍需复核同一令牌"
         ),
     )
+    machine_api_prefix: str = Field(
+        default="",
+        description=(
+            "部署级机器令牌放行的 API 前缀（如 /api/push-queue）；"
+            "与 machine_access_token 成对配置，空=禁用（默认）"
+        ),
+    )
+    machine_access_token: str = Field(
+        default="",
+        description=(
+            "静态机器令牌：非空时允许携带 Authorization: Bearer 的 GET/POST 请求免网关登录"
+            "访问 machine_api_prefix 下的接口（无法携带网关凭证的常驻 agent 使用，"
+            "如推送/回执队列）；空=禁用（默认）。启用前缀的路由层仍需复核同一令牌"
+        ),
+    )
     auth_docs_public: bool = Field(
         default=False,
         description="Allow anonymous Swagger/OpenAPI access",
