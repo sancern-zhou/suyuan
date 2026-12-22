@@ -48,6 +48,32 @@ def is_human_review_continuation(card: dict) -> bool:
     return bool(continuity.get("feedback"))
 
 
+def is_retry_resume(card: dict, *, now=None, lookback_hours: float = 24) -> bool:
+    """最近尝试过且尚有重试次数的卡：Worker 重启后继续按原重试策略执行。
+
+    Worker 重启会把自动研判水位线拨到重启时刻；水位线只用于拦截重启前的历史存量事件，
+    不应把已经派发、执行失败且尚可重试的近期研判卡永久搁置（2026-12-21 六合增量卡案例）。
+    同时限定最近一次尝试在回扫窗口内，避免重启时把数周前的历史失败卡全部复活。
+    """
+    if not (
+        card.get("task_type") == "ai_judgment"
+        and int(card.get("automatic_attempts") or 0) > 0
+        and not card.get("retry_exhausted")
+        and card.get("status") in {"待执行", "待调度", "执行失败"}
+    ):
+        return False
+    last_attempt = parse_time(card.get("last_attempt_at"))
+    if last_attempt is None:
+        return False
+    if now is not None and lookback_hours is not None:
+        try:
+            if now - last_attempt > timedelta(hours=float(lookback_hours)):
+                return False
+        except TypeError:
+            return False
+    return True
+
+
 def incremental_ready_at(event: dict, card: dict, config: dict):
     """自动增量的静默窗口与最长等待。人工反馈、手动重判和失败重试直接走原有队列。"""
     continuity = card.get("continuity") or {}
@@ -297,9 +323,13 @@ class JiangsuSmartEventAutomation:
 
         stock_blocked = sum(1 for card in cards if _auto_pending(card)
                             and not is_human_review_continuation(card)
+                            and not is_retry_resume(card, now=now,
+                                                    lookback_hours=config.get("rescan_lookback_hours", 24))
                             and not auto_dispatch_eligible(events[card["event_id"]], auto_watermark))
         pending = [card for card in cards if _auto_pending(card)
                    and (auto_watermark is None or is_human_review_continuation(card)
+                        or is_retry_resume(card, now=now,
+                                           lookback_hours=config.get("rescan_lookback_hours", 24))
                         or auto_dispatch_eligible(events[card["event_id"]], auto_watermark))]
         if not auto_enabled and not pending:
             return {"status": "disabled", "dispatched": 0}

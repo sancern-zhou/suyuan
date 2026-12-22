@@ -502,3 +502,59 @@ async def test_worker_restart_rebaselines_watermark(setup):
     assert scheduler.events == []
     cards = service.list_tasks()
     assert len(cards) == 1 and cards[0]['status'] == '待执行'
+
+
+@pytest.mark.asyncio
+async def test_worker_restart_keeps_retrying_failed_automatic_cards(setup):
+    """已尝试失败、尚有重试次数的自动卡不因重启水位线被永久拦截。"""
+    service, _, scheduler = setup
+    await seed(service, [(1, 'A')])
+    store = service._load_store()
+    store['automation']['ai_auto_boot_id'] = 'dead-boot-from-previous-process'
+    card = store['tasks'][0]
+    now = datetime.now().astimezone()
+    card.update({
+        'automatic_attempts': 2, 'status': '执行失败', 'last_error': 'AI 未成功提交有效研判结果',
+        'last_attempt_at': (now - timedelta(minutes=5)).isoformat(),
+        'next_retry_at': (now - timedelta(minutes=1)).isoformat(),
+    })
+    service._save_store(store)
+    result = await JiangsuSmartEventAutomation(service).dispatch_queue(now=now)
+    assert result['stock_blocked'] == 0
+    assert [event.event_id for event in scheduler.events] == ['alarm:1']
+    assert result['dispatched'] == 1
+    updated = service.list_tasks()[0]
+    assert updated['status'] == '执行中' and updated['automatic_attempts'] == 3
+
+
+@pytest.mark.asyncio
+async def test_worker_restart_does_not_revive_stale_failed_history_cards(setup):
+    """数周前遗留的失败卡即使未耗尽重试，也不因重启被重新派发。"""
+    service, _, scheduler = setup
+    await seed(service, [(1, 'A')])
+    store = service._load_store()
+    store['automation']['ai_auto_boot_id'] = 'dead-boot-from-previous-process'
+    card = store['tasks'][0]
+    now = datetime.now().astimezone()
+    card.update({
+        'automatic_attempts': 2, 'status': '执行失败', 'retry_exhausted': False,
+        'last_attempt_at': (now - timedelta(days=7)).isoformat(),
+        'next_retry_at': (now - timedelta(days=7) + timedelta(minutes=10)).isoformat(),
+    })
+    service._save_store(store)
+    result = await JiangsuSmartEventAutomation(service).dispatch_queue(now=now)
+    assert result['stock_blocked'] == 1
+    assert scheduler.events == []
+
+
+@pytest.mark.asyncio
+async def test_worker_restart_still_blocks_never_attempted_history_cards(setup):
+    """从未尝试过的历史待执行卡仍按存量拦截，不受重试续跑规则影响。"""
+    service, _, scheduler = setup
+    await seed(service, [(1, 'A')])
+    store = service._load_store()
+    store['automation']['ai_auto_boot_id'] = 'dead-boot-from-previous-process'
+    service._save_store(store)
+    result = await JiangsuSmartEventAutomation(service).dispatch_queue(now=datetime.now().astimezone())
+    assert result['stock_blocked'] == 1
+    assert scheduler.events == []
