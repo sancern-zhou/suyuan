@@ -125,10 +125,6 @@ class Settings(BaseSettings):
     jiangsu_platform_alarm_order_create_path: str = Field(
         default="operation/AlarmOrder/CreateAsync"
     )
-    # 江苏运维微信群 RPA 推送：部署级机器令牌放行的 API 前缀与静态令牌成对配置，
-    # 空=禁用（默认）。中间件按前缀放行 Bearer 令牌请求，路由层复核同一令牌。
-    jiangsu_wechat_push_api_prefix: str = Field(default="")
-    jiangsu_wechat_push_token: str = Field(default="")
 
     # 中大空气质量联网监测管理平台（许昌市站点 5 分钟/小时数据）。
     # 账号密码通过环境变量注入，禁止写入代码或提交到仓库。

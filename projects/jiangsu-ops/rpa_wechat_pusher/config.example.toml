@@ -4,7 +4,7 @@
 [backend]
 # 后端部署地址（结尾不带斜杠）
 base_url = "http://127.0.0.1:8001"
-# 与后端 .env 的 JIANGSU_WECHAT_PUSH_TOKEN 保持一致
+# 与后端 .env 的 MACHINE_ACCESS_TOKEN 保持一致
 token = "change-me"
 
 [wechat]

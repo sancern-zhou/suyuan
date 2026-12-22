@@ -128,7 +128,7 @@ def load_config() -> dict:
         raise ConfigError("config.toml [backend].base_url 未填写（如 https://host）")
     if not cfg["token"] or cfg["token"] == "change-me":
         raise ConfigError(
-            "config.toml [backend].token 未填写（与后端 JIANGSU_WECHAT_PUSH_TOKEN 一致）"
+            "config.toml [backend].token 未填写（与后端 MACHINE_ACCESS_TOKEN 一致）"
         )
     if not cfg["group_name"]:
         raise ConfigError(
@@ -238,7 +238,7 @@ def fetch_pending(cfg: dict) -> list[dict] | None:
         log(f"[warn] 后端不可达：{exc}")
         return None
     if response.status_code == 403:
-        log("[error] 后端返回 403：未启用推送接口（检查 JIANGSU_WECHAT_PUSH_TOKEN/API_PREFIX 是否配置）")
+        log("[error] 后端返回 403：未启用推送接口（检查 MACHINE_ACCESS_TOKEN/MACHINE_API_PREFIX 是否配置）")
         return None
     if response.status_code == 401:
         log("[error] 后端返回 401：token 不正确，检查 config.toml 的 token")
