@@ -63,6 +63,9 @@ def json_safe_envelope(value: Any) -> Optional[Dict[str, Any]]:
 class SubmitResultTool:
     """每个专家节点动态构造一次：持有节点 result_schema 并接收结构化交付。"""
 
+    # 定时任务执行器的结果契约闸门据此识别"业务交付工具"。
+    expects_submission = True
+
     def __init__(self, result_schema: Optional[Dict[str, Any]] = None) -> None:
         self.name = "submit_result"
         self.description = (

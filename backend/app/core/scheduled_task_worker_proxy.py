@@ -12,6 +12,7 @@ from starlette.types import ASGIApp
 
 from app.auth.internal_identity import INTERNAL_USER_HEADER, encode_internal_user
 from app.auth.models import CurrentUser
+from app.core.worker_http_client import WorkerHttpClient
 
 
 logger = structlog.get_logger()
@@ -66,8 +67,16 @@ class ScheduledTaskWorkerProxyMiddleware:
         self.timeout_seconds = timeout_seconds
         self.read_timeout_seconds = read_timeout_seconds
         self.scheduled_tasks_enabled = scheduled_tasks_enabled
+        self._http = WorkerHttpClient(worker_base_url)
 
     async def __call__(self, scope, receive, send):
+        if scope["type"] == "lifespan":
+            try:
+                await self.app(scope, receive, send)
+            finally:
+                await self._http.aclose()
+            return
+
         if scope["type"] != "http" or not should_proxy_scheduled_tasks_request(
             scope.get("path", ""),
             self.app_role,
@@ -105,17 +114,15 @@ class ScheduledTaskWorkerProxyMiddleware:
         )
         try:
             proxy_started = time.perf_counter()
-            async with httpx.AsyncClient(
+            worker_response = await self._http.request(
+                method=request.method,
+                url=url,
+                content=await request.body(),
+                headers=headers,
                 timeout=httpx.Timeout(
                     connect=5.0, read=read_timeout, write=30.0, pool=5.0
-                )
-            ) as client:
-                worker_response = await client.request(
-                    method=request.method,
-                    url=url,
-                    content=await request.body(),
-                    headers=headers,
-                )
+                ),
+            )
         except httpx.RequestError as exc:
             elapsed_ms = round((time.perf_counter() - proxy_started) * 1000)
             logger.warning(

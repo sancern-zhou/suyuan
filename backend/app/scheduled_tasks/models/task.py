@@ -75,6 +75,65 @@ class HistoryLearningConfig(BaseModel):
     case_filter_by_pollutant: bool = Field(default=False, description="案例注入按污染物筛选")
 
 
+class BusinessMemoryMode(str, Enum):
+    """业务记忆模式：off 停止生成和注入；shadow 仅生成候选；active 只读已批准版本。"""
+
+    OFF = "off"
+    SHADOW = "shadow"
+    ACTIVE = "active"
+
+
+class BusinessMemoryConfig(BaseModel):
+    """任务级业务记忆配置，独立于 history_learning 的执行摘要链路。
+
+    经验只从本任务的合格业务案例或周期统计归纳，严格按任务隔离：同一项目、站点、Skill、
+    模型或执行模式都不能作为共享理由。source 必须是项目注册的来源标识，
+    且该来源须声明服务本任务；不接受任意查询或文件路径。
+    """
+
+    mode: BusinessMemoryMode = Field(
+        default=BusinessMemoryMode.OFF, description="off/shadow/active"
+    )
+    source: Optional[str] = Field(
+        default=None, description="项目注册的业务记忆来源标识；mode 非 off 时必填"
+    )
+    memory_char_budget: int = Field(
+        default=4000, ge=200, description="业务经验注入的字符上限（按完整条目装入）"
+    )
+    max_cases: int = Field(
+        default=100, ge=3, le=500, description="归纳时取用的最近合格独立事件数"
+    )
+    min_cases: int = Field(
+        default=3, ge=1, le=100, description="调用模型归纳所需的最少独立事件数"
+    )
+    min_support: int = Field(
+        default=3, ge=1, le=100, description="每条候选经验的最少直接支持事件数"
+    )
+    consolidation_timeout_seconds: int = Field(
+        default=300, ge=1, description="单次归纳调用及其提交前复核的超时（秒）"
+    )
+
+    @field_validator("source")
+    @classmethod
+    def validate_source(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        source = value.strip()
+        if not source:
+            return None
+        if any(part in source for part in ("/", "\\", "..", ":")) or any(ch.isspace() for ch in source):
+            raise ValueError("business_memory.source must be a registered source key")
+        return source
+
+    @model_validator(mode="after")
+    def validate_mode(self):
+        if self.mode != BusinessMemoryMode.OFF and not self.source:
+            raise ValueError("business_memory.source is required unless mode is off")
+        if self.min_support > self.max_cases:
+            raise ValueError("business_memory.min_support cannot exceed max_cases")
+        return self
+
+
 class ScheduledTask(BaseModel):
     """定时任务"""
     task_id: str = Field(..., description="任务ID")
@@ -188,6 +247,10 @@ class ScheduledTask(BaseModel):
     history_learning: HistoryLearningConfig = Field(
         default_factory=HistoryLearningConfig,
         description="历史执行记忆配置（任务专属案例库 + 长期记忆）",
+    )
+    business_memory: BusinessMemoryConfig = Field(
+        default_factory=BusinessMemoryConfig,
+        description="业务记忆配置（仅从本任务合格业务案例归纳，默认关闭）",
     )
 
     @field_validator("tool_names")
