@@ -220,11 +220,11 @@ def _pin_evidence_package(running, tmp_path, *, door_at="2026-12-11T00:53:26", v
 
 @pytest.mark.asyncio
 async def test_conclusion_contradicting_onsite_alignment_needs_explicit_review(running, tmp_path):
-    """在场紧邻触发线索时，须改判或提交当轮可核对反证；待定路径仍可提交人工补证。"""
+    """到场记录存在时不允许报无记录；合规类型不能与合规解释矛盾。"""
     context = _pin_evidence_package(running, tmp_path)
     submit = tool.SubmitSmartEventJudgmentTool()
-    for compliance in ("不能解释", "无合规记录"):
-        result = await submit.execute(context=context, **judgment(compliance_explanation_result=compliance))
+    for kind, compliance in (("疑似仪器故障", "无合规记录"), ("合规运维核查", "不能解释")):
+        result = await submit.execute(context=context, **judgment(event_type=kind, compliance_explanation_result=compliance))
         assert result["success"] is False, result
         assert "在场与工单对齐" in result["summary"] and "onsite_om_note" in result["summary"]
     assert task_review.list_reviews(pending_only=False) == []
@@ -273,15 +273,16 @@ async def test_onsite_override_note_is_kept_on_the_review_card(running, tmp_path
     payload = json.loads(path.read_text(encoding="utf-8"))
     payload["sources"]["door"]["data"]["list"][0]["eventId"] = "door-1"
     path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-    result = await tool.SubmitSmartEventJudgmentTool().execute(
-        context=context, **judgment(compliance_explanation_result="不能解释", rebuttals=[rebuttal],
-                                    onsite_om_note="人工核验备注：反证待复核。"))
+    submit = tool.SubmitSmartEventJudgmentTool()
+    rejected = await submit.execute(context=context, **judgment(rebuttals=[rebuttal]))
+    assert not rejected["success"] and "rebuttals" in rejected["summary"]
+    result = await submit.execute(context=context, **judgment(compliance_explanation_result="部分解释",
+                                                            onsite_om_note="已到场，故障是否独立待复核。"))
     assert result["success"], result
     record = task_review.load_review(result["data"]["review_id"])
-    assert any("door-1" in check["basis"] for check in record["checks"])
     note = next(check for check in record["checks"] if check["name"] == "在场与运维工单")
-    assert "反证待复核" in note["basis"] and note["status"] == "uncertain"
-    assert any(check["name"] == "在场反证" for check in record["checks"])
+    assert "故障是否独立" in note["basis"] and note["status"] == "uncertain"
+    assert not any(check["name"] == "在场反证" for check in record["checks"])
 
 
 @pytest.mark.asyncio

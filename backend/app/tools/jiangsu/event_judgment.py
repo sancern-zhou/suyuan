@@ -165,6 +165,8 @@ def _source_status(source: dict[str, Any]) -> str:
         return evidence_state
     status = str(source.get("status") or "").strip().lower()
     count = int(source.get("record_count") or 0)
+    if status == "partial":
+        return "partial"
     if source.get("truncated") or source.get("partial"):
         return "truncated"
     if status in {"failed", "error", "unavailable"}:
@@ -277,6 +279,60 @@ def _bounded_source(name: str, source: dict[str, Any], limit: int) -> dict[str, 
         "summary": _text(source.get("summary"), 300),
         "data": data,
     }
+
+
+def _source_answer(event, data, name, version, offset, limit):
+    """来源查询不再附带研判全文；摘要即使独立显示也包含取数口径。"""
+    from app.services.jiangsu_smart_event_presence import parse_time
+
+    detail = data.get("evidence_detail")
+    selected = data.get("selected_version") or {}
+    historical = version is not None and not selected.get("is_current")
+    package = {} if historical else event.get("evidence_package") or {}
+    window = (package.get("time_windows") or {}).get("day")
+    result = {key: data[key] for key in ("notes", "refresh_required", "page_version", "current_version",
+                                        "evidence_traceable", "evidence_detail")}
+    result["selected_version"] = {"version": selected.get("version")} if selected else None
+    status = detail["status"] if detail else "unavailable"
+    count = returned = None
+    first = last = next_offset = None
+    if detail:
+        payload = detail.get("data")
+        rows = payload.get("list") if isinstance(payload, dict) else payload
+        if isinstance(rows, list) and (rows or status in {"success", "empty"}):
+            field = {"door": "eventTime", "video": "captured_at", "compliance": "createTime"}[name]
+            times = [parse_time(row.get(field)) for row in rows if isinstance(row, dict)]
+            valid = [at for at in times if at]
+            if valid:
+                first, last = min(valid).isoformat(), max(valid).isoformat()
+            if status in {"success", "empty", "truncated", "partial"} or rows:
+                count = max(len(rows), detail.get("record_count") or 0)
+                if rows and status == "empty":
+                    status = "success"
+                start = max(0, int(offset))
+                page = rows[start:start + min(limit, 8)]
+                returned = len(page)
+                if start + returned < len(rows):
+                    next_offset = start + returned
+                detail["data"] = {**payload, "list": page} if isinstance(payload, dict) else page
+        elif status == "empty":
+            count = returned = 0
+        detail.update(status=status, record_count=count)
+    meta = {"event_id": event["event_id"], "site_name": event.get("site_name"), "source": name,
+            "version": version if historical else data.get("current_version"), "status": status,
+            "scope": "历史版本" if historical else "当前证据包（事件自然日）", "window": window,
+            "collected_at": package.get("collected_at"), "total_count": count,
+            "returned_count": returned, "next_offset": next_offset, "first": first, "last": last}
+    version_label = f"v{meta['version']}" if meta['version'] is not None else "版本未登记"
+    summary = (f"{meta['event_id']} {meta['site_name'] or ''} {meta['scope']} {version_label} {name}：{status}；"
+               + (f"共{count}条，本页{returned}条" if count is not None else "记录数未知，不得报零"))
+    if first:
+        summary += f"；记录首末 {first} 至 {last}（不表示持续在场）"
+    if status in {"truncated", "partial"}:
+        summary += "；来源仅部分覆盖，数量为已知数"
+    if next_offset is not None:
+        summary += f"；按需续查 offset={next_offset}"
+    return {"status": "success", "success": True, "summary": summary, "data": {"query_meta": meta, **result}}
 
 
 def _review_of(record: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -425,6 +481,7 @@ class JiangsuEventJudgmentTool(LLMTool):
                             "type": "string",
                             "description": "需要读取明细的证据来源名，如 weather、comparison、door、video、qc_history",
                         },
+                        "offset": {"type": "integer", "minimum": 0, "description": "门禁、安防或工单明细起始行，默认0，每页最多8条"},
                         "limit": {
                             "type": "integer",
                             "minimum": 1,
@@ -447,6 +504,7 @@ class JiangsuEventJudgmentTool(LLMTool):
         include_evidence: bool = True,
         evidence_source: str | None = None,
         limit: int = 200,
+        offset: int = 0,
         context=None,
         **_: Any,
     ) -> dict[str, Any]:
@@ -564,7 +622,8 @@ class JiangsuEventJudgmentTool(LLMTool):
 
         evidence_limit = max(1, min(int(limit or 200), 1000))
         selected_is_current = bool(record) and selected_full is record
-        if include_evidence:
+        focused = evidence_source in {"door", "video", "compliance"}
+        if include_evidence and not focused:
             data["evidence"] = _evidence_catalog(event, evidence_limit)
             if selected_full is not None:
                 data["evidence"]["version_scope"] = {
@@ -592,14 +651,14 @@ class JiangsuEventJudgmentTool(LLMTool):
             # 历史版本只按该版本记录登记的不可变证据引用解析；不可定位时如实返回缺口，
             # 绝不静默使用当前证据包替代。
             data["evidence_detail"], data["evidence_traceable"] = await self._read_version_evidence(
-                selected_full, evidence_source, evidence_limit
+                selected_full, evidence_source, 1000 if focused else evidence_limit
             )
             if data["evidence_traceable"] is False:
                 data["notes"].append(
                     f"所选版本 v{selected_full.get('version')} 的原始证据 {evidence_source} 不可定位；"
                     "已如实返回缺口，不使用当前证据包替代。"
                 )
-            if include_evidence:
+            if include_evidence and not focused:
                 data["notes"].append(
                     "上方证据目录来自当前证据包；所选历史版本以上述按版本解析的证据为准。"
                 )
@@ -613,9 +672,12 @@ class JiangsuEventJudgmentTool(LLMTool):
                     "视频/门禁不得推断，其他来源只能记为证据缺口。"
                 )
             else:
-                data["evidence_detail"] = _bounded_source(evidence_source, source, evidence_limit)
+                data["evidence_detail"] = _bounded_source(evidence_source, source, 1000 if focused else evidence_limit)
                 if selected_full is not None:
                     data["evidence_traceable"] = True
+
+        if focused:
+            return _source_answer(event, data, evidence_source, review_version, offset, evidence_limit)
 
         from app.services.jiangsu_smart_event_brief import judgment_brief, render_judgment_brief, round_ledger
 

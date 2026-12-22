@@ -617,3 +617,25 @@ async def test_historical_query_marks_material_ownership(patch_services, isolate
     assert scope["is_current"] is False
     assert scope["catalog"] == "current_package"
     assert any("当前证据包" in note for note in data["notes"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name,total", [("door", 2), ("video", 69)])
+async def test_presence_source_survives_history_projection(patch_services, name, total):
+    from app.agent.memory.session_memory import _prepare_tool_result_for_history
+
+    rows = [{"id": i, "eventTime": "2026-12-22T11:15:36", "captured_at": "2026-12-22T09:02:08",
+             "camera_name": "x" * 500} for i in range(total)]
+    package = {"sources": {name: {"status": "success", "record_count": total,
+                                 "data": {"list": rows} if name == "door" else rows}}}
+    patch_services(event=_event(evidence_package=package), review=_review())
+    tool = JiangsuEventJudgmentTool()
+    response = await tool.execute(event_id="EVT-1", evidence_source=name, limit=50)
+    result = _prepare_tool_result_for_history(response)
+    assert f"共{total}条" in result["summary"]
+    assert "review" not in result["data"]
+    meta = result["data"]["query_meta"]
+    assert meta["total_count"] == total and meta["returned_count"] == min(8, total)
+    if name == "video":
+        more = await tool.execute(event_id="EVT-1", evidence_source=name, offset=meta["next_offset"])
+        assert more["data"]["evidence_detail"]["data"][0]["id"] == 8

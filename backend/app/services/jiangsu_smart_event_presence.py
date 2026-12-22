@@ -317,7 +317,7 @@ def _near_line(alignment: OnsiteAlignment) -> str:
 
 
 def alignment_lines(alignment: OnsiteAlignment | None, mark_text: str = "") -> Iterator[str]:
-    """导读首页的「在场与工单对齐」段：只写代码对齐出的事实和规则提示，不下最终结论。"""
+    """导读首页的「在场与工单对齐」段：只写代码对齐出的事实，不下最终结论。"""
     if alignment is None or not (alignment.presence or alignment.orders):
         return
     yield "## 在场与工单对齐"
@@ -334,11 +334,6 @@ def alignment_lines(alignment: OnsiteAlignment | None, mark_text: str = "") -> I
         for item in doors[-3:]:
             yield f"门禁 {item.at:%H:%M:%S} {item.who} {item.label}（{alignment.relation(item.at)}）"
         yield _near_line(alignment)
-        if alignment.hint == COMPLIANCE_HINT:
-            if alignment.doors_near:
-                yield "规则提示：临近时段有门禁，先按「合规运维核查」核验；计划/故障单非必须（常事后补录）。"
-            else:
-                yield "规则提示：临近时段内有抓拍，先读抓拍画面按「合规运维核查」核验（计划工单非必须）；有明确采样区干扰证据的除外。"
     else:
         yield "人员在场：当日无门禁与抓拍记录"
     if alignment.orders:
@@ -357,72 +352,16 @@ def review_summary(alignment: OnsiteAlignment) -> str:
     return "；".join(lines)
 
 
-def _source_rows(sources, name: str) -> list[dict]:
-    return _rows(sources.get(name)) if isinstance(sources, dict) else []
-
-
-def _evidence_matches(alignment: OnsiteAlignment, evidence) -> bool:
-    """引用必须精确指向当前包中的在场/工单记录，且时段落在该记录时间内。"""
-    source = str(evidence.source)
-    record_id = str(evidence.record_id).strip()
-    if source not in {"door", "video", "compliance"} or not record_id:
-        return False
-    source_rows = _source_rows(alignment.source_rows, source)
-    id_keys = {"door": ("eventId", "record_id"), "video": ("alarm_id", "eventId"),
-               "compliance": ("workingOrderCode", "eventId")}[source]
-    matches = [row for row in source_rows
-               if any(str(row.get(key) or "").strip() == record_id for key in id_keys)]
-    if len(matches) != 1:
-        return False
-    row = matches[0]
-    stamp = parse_time(row.get({"door": "eventTime", "video": "captured_at", "compliance": "createTime"}[source]))
-    start, end = parse_time(evidence.start), parse_time(evidence.end)
-    if stamp is None or start is None or end is None or end < start:
-        return False
-    if start != stamp or end != stamp:
-        return False
-    if source in {"door", "video"} and not any(item.at == stamp for item in alignment.near):
-        return False
-    return True
-
-
-def validate_rebuttal(alignment: OnsiteAlignment, rebuttal) -> bool:
-    if not str(getattr(rebuttal, "direction", "") or "").strip():
-        return False
-    if not _evidence_matches(alignment, rebuttal):
-        return False
-    start, end = parse_time(rebuttal.start), parse_time(rebuttal.end)
-    return bool(start and end and start <= end)
-
-
 def review_problem(alignment: OnsiteAlignment | None, *, event_type: str, compliance: str,
-                   rebuttals: list | None = None, note: str | None = None) -> str | None:
-    """现场反证必须结构化并由调用方验证引用；空说明文本不作为反证。"""
-    if alignment is None or alignment.hint != COMPLIANCE_HINT:
+                   note: str | None = None) -> str | None:
+    """在场记录不能被抹去，但不据此强定成因或处置类型。"""
+    if not alignment or not alignment.near:
         return None
-    if event_type == COMPLIANT_TYPE and compliance in POSITIVE_RESULTS:
-        return None
-    if event_type == COMPLIANT_TYPE and compliance in NEGATIVE_RESULTS and rebuttals:
-        return (
-            f"证据包「在场与工单对齐」显示：{review_summary(alignment)}。"
-            "已选择「合规运维核查」，但合规解释与类型冲突；"
-            "请按证据能解释的程度填写「完全解释」或「部分解释」，避免把人员身份反证误作告警成因反证。"
-        )
-    if rebuttals:
-        return None
-    if event_type == COMPLIANT_TYPE and compliance in NEGATIVE_RESULTS:
-        return (
-            f"证据包「在场与工单对齐」显示：{review_summary(alignment)}。"
-            "临近时段内已有在场记录，按研判规则应先按「合规运维核查」定类；合规解释按在场记录能解释触发告警的程度填"
-            "「完全解释」或「部分解释」（仅有门禁/抓拍、没有作业内容记录时至少填「部分解释」），"
-            "不得因没有计划单、故障单或作业内容填「不能解释」或「无合规记录」。如有独立反证，请按 rebuttals 结构提交。"
-        )
-    return (
-        f"证据包「在场与工单对齐」显示：{review_summary(alignment)}。"
-        "按研判规则，线索前后 6 小时内有门禁记录或安防抓拍在场记录时，先按「合规运维核查」定类；"
-        "如原因或证据仍待定，可选择「数据异常待研判」、填写 evidence_insufficient_reason 并提交人工补证，等级按原规则推导。"
-        "如确有当轮反证，请在 rebuttals 中提供结构化证据引用；onsite_om_note 保留为说明并记入核验记录。"
-    )
+    if compliance == "无合规记录" or (event_type == COMPLIANT_TYPE and compliance in NEGATIVE_RESULTS):
+        return (f"在场与工单对齐：{review_summary(alignment)}。线索前后 6 小时内有门禁记录或安防抓拍在场记录，不能填写无合规记录。"
+                "优先按合规运维核查，onsite_om_note 可补充说明；仅证明到场时填部分解释，不能推定具体作业。"
+                "独立原因请在成因判断中说明，无法区分时提交人工补证。")
+    return None
 
 
 def load_alignment(package_path: str | Path) -> OnsiteAlignment | None:

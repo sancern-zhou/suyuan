@@ -1299,19 +1299,19 @@ class JiangsuSmartEventService:
         # 指令控制在 200 字以内：payload 超长时引擎会把更长的字符串截断。完整要求写进本轮简报。
         if feedback and feedback.get("source") == "review_reject":
             instruction = (
-                "本次为人工审核退回后的增量研判：先用 read_file 读取 round_brief_path 指向的本轮简报。"
+                "本次为人工审核退回后的增量研判：先读证据全景，再用 read_file 读取 round_brief_path 指向的本轮简报。"
                 "人工判定意见是权威基准，优先于上一轮 AI 推断与证据缺口；除非有确凿的新证据并逐条列明分歧，"
                 "否则按人工意见更新事件类型、数据影响与结论。"
             )
         elif feedback:
             instruction = (
-                "本次为现场反馈后的增量研判：先用 read_file 读取 round_brief_path 指向的本轮简报。"
+                "本次为现场反馈后的增量研判：先读证据全景，再用 read_file 读取 round_brief_path 指向的本轮简报。"
                 "现场反馈是一手事实，以反馈确认的事件类型、根因和处理结果为基准更新结论；"
                 "反馈与证据明显矛盾时仍按反馈更新并说明分歧证据。"
             )
         else:
             instruction = (
-                "本次为增量研判：事件合并了新线索。先用 read_file 读取 round_brief_path 指向的本轮简报"
+                "本次为增量研判：事件合并了新线索。先读证据全景，再用 read_file 读取 round_brief_path 指向的本轮简报"
                 "（上一轮结论、新增线索、变化与要求），判断与上一轮是否同因并填 same_cause，"
                 "再输出覆盖全部线索的完整结论。"
             )

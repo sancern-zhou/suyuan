@@ -333,11 +333,21 @@ def render_round_brief(*, reason: Any, previous: dict | None, ledger: list[dict]
                        clue_count: Any = None, evidence_changed: bool | None = None,
                        feedback: dict | None = None, instruction: str,
                        evidence_diff: list[str] | None = None) -> str:
-    """本轮简报：本轮性质、上一轮结论、相比上一轮的变化、研判历程与本轮要求。"""
+    """反馈和变化先于历史模型推断。"""
     lines = ["# 智能事件增量研判 · 本轮简报", "", "## 一、本轮性质", _nature(reason, len(new_clues), clue_count), ""]
-    lines += [f"## 二、上一轮结论（审核版本 v{previous.get('version')}，{_clock(previous.get('judged_at'))}）"
-              if previous else "## 二、上一轮结论", render_judgment_brief(previous), ""]
-    lines.append("## 三、相比上一轮的变化")
+    if feedback:
+        who = (feedback.get("human_decision") or {}).get("actor") or {}
+        actor = f"（{who.get('username') or '审核员'}）" if feedback.get("source") == "review_reject" else ""
+        if feedback.get("source") == "review_reject":
+            label = "审核退回意见"
+        elif feedback.get("source") == "platform_sync":
+            label = "平台工单反馈"
+        else:
+            label = "现场反馈"
+        lines.append(f"- {label}{actor}（{_clock(feedback.get('submitted_at'))}）：{feedback.get('feedback')}")
+        if feedback.get("attachments"):
+            lines.append(f"- 反馈附件：{'、'.join(str(item) for item in feedback['attachments'])}")
+    lines.append("## 二、相比上一轮的变化")
     if new_clues:
         lines.append(f"新增线索 {len(new_clues)} 条：")
         # 简报须一次读完（read_file 单次完整返回的体积有限），成批到达的同类线索只列前几条全文。
@@ -352,18 +362,8 @@ def render_round_brief(*, reason: Any, previous: dict | None, ledger: list[dict]
     if evidence_diff:
         lines.append("- 证据事实差异（系统确定性比对上一轮与本轮证据快照）：")
         lines.extend(evidence_diff)
-    if feedback:
-        who = (feedback.get("human_decision") or {}).get("actor") or {}
-        actor = f"（{who.get('username') or '审核员'}）" if feedback.get("source") == "review_reject" else ""
-        if feedback.get("source") == "review_reject":
-            label = "审核退回意见"
-        elif feedback.get("source") == "platform_sync":
-            label = "平台工单反馈"
-        else:
-            label = "现场反馈"
-        lines.append(f"- {label}{actor}（{_clock(feedback.get('submitted_at'))}）：{feedback.get('feedback')}")
-        if feedback.get("attachments"):
-            lines.append(f"- 反馈附件：{'、'.join(str(item) for item in feedback['attachments'])}")
+    lines += [f"## 三、上一轮结论（审核版本 v{previous.get('version')}，{_clock(previous.get('judged_at'))}）"
+              if previous else "## 三、上一轮结论", render_judgment_brief(previous), ""]
     lines += ["", "## 四、研判历程（最近几轮）"]
     lines += render_round_ledger(ledger) or ["- 这是本事件的第一次研判。"]
     lines += ["", "## 五、本轮要求", f"1. {instruction}"]

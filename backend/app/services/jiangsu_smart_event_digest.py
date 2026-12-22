@@ -877,23 +877,117 @@ def _format_mark_hours(marks):
     return "；".join([*groups[:2], f"…（共{len(groups)}小时）", groups[-1]])
 
 
-def _presence_lines(sources, package):
-    """入口页写代码对齐好的在场与工单事实（与提交复核同一口径）；完整明细仍在来源页。
+def _gap_text(at, anchor):
+    seconds = int((at - anchor).total_seconds())
+    if not seconds:
+        return "同时"
+    hours, rest = divmod(abs(seconds), 3600)
+    minutes, seconds_left = divmod(rest, 60)
+    return ("提前" if seconds < 0 else "滞后") + (f"{hours}小时" if hours else "") + f"{minutes}分{seconds_left}秒"
 
-    首末时间加一句「不代表持续在场」要模型自己做时间对齐，实测它会把触发前几秒的抓拍
-    读成「门禁仅一条、不能解释」；这里直接给出线索前后最近的记录和工单与触发的先后。
-    """
-    yield from presence.alignment_lines(
-        presence.align(sources, package), _format_mark_hours(_monitoring_mark_hours(sources)))
+
+def _panorama(sources, package):
+    """仅呈现观察值。各来源独立限量，避免高频记录淹没其他来源。"""
+    alignment = presence.align(sources, package)
+    marks = _monitoring_mark_hours(sources)
+    timeline = []
+    omitted = []
+
+    def add(group, rows, limit):
+        ordered = sorted((at, text) for at, text in rows if at)
+        if len(ordered) > limit:
+            omitted.append(f"{group}{len(ordered) - limit}项")
+            ordered = ordered[:limit - 1] + ordered[-1:]
+        timeline.extend(ordered)
+
+    if marks:
+        yield "监测标记（非已确认影响）：" + _format_mark_hours(marks)[:200]
+        add("监测", [(presence.parse_time(at), f"监测标记 {len(flags)}项") for at, flags in marks], 3)
+    if alignment:
+        anchors = [("首告", alignment.start), ("末告", alignment.end)]
+        if marks:
+            anchors.insert(0, ("首个标记", presence.parse_time(marks[0][0])))
+        yield "对齐基准：" + "；".join(f"{key} {at:%m-%d %H:%M:%S}" for key, at in anchors)
+        add("线索", [(alignment.start, "首次告警"), (alignment.end, "末次告警")], 2)
+        doors = [x for x in alignment.presence if x.kind == "door"]
+        videos = [x for x in alignment.presence if x.kind == "capture"]
+        yield (f"六小时窗口命中：门禁{len(alignment.doors_near)}条、抓拍"
+               f"{len(alignment.captures_near)}条；仅按可解析时间计，不代表持续在场。")
+        add("门禁", [(x.at, f"门禁 {x.who} {x.label} " + "；".join(
+            f"较{key}{_gap_text(x.at, at)}" for key, at in anchors)) for x in doors], 3)
+        groups = []
+        for x in videos:
+            if not groups or (x.at - groups[-1][-1]).total_seconds() > 1800:
+                groups.append([])
+            groups[-1].append(x.at)
+        add("抓拍组", [(g[0], f"抓拍至{g[-1]:%m-%d %H:%M:%S} 共{len(g)}条（间隔超30分另组）")
+                    for g in groups], 3)
+        add("工单", [(o.created_at, f"建单 {str(o)[:55]}") for o in alignment.orders], 3)
+    alarms = {}
+    for row in _list(_dict(sources.get("acquisition_alarm")).get("data")):
+        if not isinstance(row, dict):
+            continue
+        desc = str(row.get("descriptionDE") or row.get("typeStr") or "")
+        if any(word in desc for word in ("离线", "重启", "断电", "中断")):
+            at = presence.parse_time(row.get("lauchTime"))
+            if at:
+                alarms.setdefault(at, set()).add(desc)
+            if _alarm_recovery_state(row) == "已恢复":
+                resumed = presence.parse_time(row.get("resumeTime"))
+                if resumed and at and resumed >= at:
+                    alarms.setdefault(resumed, set()).add("恢复：" + desc)
+    # 同刻多设备变化和重启优先，避免清晨零星短时告警占满首屏；展示仍按时序。
+    def alarm_rank(at):
+        critical = any("重启" in text or "断电" in text for text in alarms[at])
+        distance = abs((at - alignment.start).total_seconds()) if alignment else 0
+        return not critical, -len(alarms[at]), distance, at
+
+    for at in sorted(alarms, key=alarm_rank)[:5]:
+        timeline.append((at, "、".join(sorted(alarms[at]))[:64]))
+    if len(alarms) > 5:
+        omitted.append(f"设备{len(alarms) - 5}项")
+    instruments = _dict(_dict(sources.get("instrument_status")).get("data"))
+    changes = {}
+    for resolution in ("five_minute", "hour"):
+        for item in _list(_dict(instruments.get(resolution)).get("series")):
+            info = instrument_series_summary(resolution, item)
+            if not info or not info["parse_ok"]:
+                continue
+            points = sorted((r for r in item["abnormal"] if isinstance(r, dict)),
+                            key=lambda r: presence.parse_time(r["t"]))
+            values = str(points[0].get("v"))
+            if len(points) > 1:
+                values += f"→{points[-1].get('v')}（至{presence.parse_time(points[-1]['t']):%H:%M}）"
+            key = (info["p"], info["param"])
+            changes.setdefault(key, (presence.parse_time(info["abnormal_start"]),
+                                     f"{info['p']} {info['param']} 异常点首末 {values}"[:70]))
+    add("仪器", changes.values(), 7)
+    yield "## 研判全景 · 时间线（明细按需查来源页）"
+    budget = 980
+    ordered = sorted(timeline)
+    for index, (at, text) in enumerate(ordered):
+        line = f"{at:%m-%d %H:%M:%S} {text}"
+        budget -= len(line) + 1
+        if budget < 0:
+            omitted.append(f"后续{len(ordered) - index}项")
+            break
+        yield line
+    if omitted:
+        yield "未展开：" + "、".join(omitted)
 
 
 def _index_lines(package, names, pages):
     sources = _dict(package.get("sources"))
     statuses = _dict(package.get("source_status"))
     yield _fields(package, ("event_id", "collected_at", "status", "missing_sources"))
-    yield _fields(package, ("event_context",))
+    context = _dict(package.get("event_context"))
+    yield _fields(context, ("site_id", "site_name", "primary_clue_tag"))
     yield _windows(package.get("time_windows"))
-    yield from _presence_lines(sources, package)
+    yield "来源状态/条数：" + "；".join(
+        f"{name}:{_dict(sources.get(name)).get('status') or statuses.get(name) or '未知'}/"
+        f"{_dict(sources.get(name)).get('record_count', '—')}" for name in names)
+    yield from _panorama(sources, package)
+    yield from presence.alignment_lines(presence.align(sources, package))
     comparison = _dict(package.get("alarm_comparison"))
     if comparison:
         yield (f"站房/数采诊断明细 {comparison['station_record_count']}/{comparison['acquisition_record_count']} 条；"

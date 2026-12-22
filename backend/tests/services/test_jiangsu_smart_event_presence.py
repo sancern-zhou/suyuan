@@ -36,8 +36,8 @@ def package(start="2026-12-18 12:00:00", end=None, **sources):
     }
 
 
-def review(alignment, event_type="疑似仪器故障", compliance="不能解释", note=None, rebuttals=None):
-    return presence.review_problem(alignment, event_type=event_type, compliance=compliance, note=note, rebuttals=rebuttals)
+def review(alignment, event_type="疑似仪器故障", compliance="无合规记录", note=None):
+    return presence.review_problem(alignment, event_type=event_type, compliance=compliance, note=note)
 
 
 def test_align_marks_nearest_records_and_order_relative_to_trigger():
@@ -72,31 +72,12 @@ def test_door_record_alone_points_to_compliance():
     assert problem and "线索前后 6 小时内有门禁记录或安防抓拍在场记录" in problem and "当日无同站工单" in problem
     for event_type, compliance in (("合规运维核查", "完全解释"), ("合规运维核查", "部分解释")):
         assert review(alignment, event_type=event_type, compliance=compliance) is None
-    # 不得因无工单/无作业内容绕开定类与合规解释
-    for event_type, compliance in (("疑似仪器故障", "部分解释"), ("疑似仪器故障", "完全解释"),
-                                   ("合规运维核查", "不能解释"), ("合规运维核查", "无合规记录")):
-        assert review(alignment, event_type=event_type, compliance=compliance)
-    bad_note = "门禁2条仅为人员进出站房记录，当日同站无任何计划巡检/维护工单、无故障单，故在场与工单不能解释。"
-    assert review(alignment, event_type="疑似仪器故障", compliance="不能解释", note=bad_note)
-    assert review(alignment, event_type="疑似仪器故障", compliance="不能解释",
-                  note="计划单处理中、未填执行内容，不能解释本次触发。")
-    # 自由文本（包括看似具体的反证）不能绕过复核；必须提交结构化、可核对的当轮证据引用。
-    assert review(alignment, event_type="疑似仪器故障", compliance="不能解释",
-                  note="进站人员为保洁，巡检单针对上周任务，与本次触发无关。")
-    from types import SimpleNamespace
-    rebuttal = SimpleNamespace(category="non_maintenance", source="door", record_id="door-1",
-                               start="2026-12-18 09:53:26", end="2026-12-18 09:53:26",
-                               direction="当轮门禁记录显示为保洁人员，该记录不能支持运维到场解释。")
-    row = {**DOOR["data"]["list"][0], "eventId": "door-1"}
-    sources = {"door": {"status": "success", "data": {"list": [row]}}, "video": EMPTY, "compliance": EMPTY}
-    verified_alignment = presence.align(sources, package(sources=sources))
-    assert presence.validate_rebuttal(verified_alignment, rebuttal)
-    assert review(verified_alignment, event_type="疑似仪器故障", compliance="不能解释",
-                  rebuttals=[rebuttal]) is None
-    assert not presence.validate_rebuttal(verified_alignment, SimpleNamespace(**{**rebuttal.__dict__, "record_id": "stale"}))
-    pending = presence.review_problem(verified_alignment, event_type="数据异常待研判",
-                                      compliance="不能解释", rebuttals=[])
-    assert pending and "提交人工补证" in pending and "evidence_insufficient_reason" in pending
+    for compliance in ("不能解释", "无合规记录"):
+        assert review(alignment, event_type="合规运维核查", compliance=compliance)
+    assert review(alignment, note="没有工单，无法核对作业")
+    # 记录到场不等于现场作业就是成因；允许独立设备故障。
+    assert review(alignment, compliance="部分解释") is None
+    assert review(alignment, compliance="不能解释") is None
 
 
 def test_captures_only_without_orders_still_points_to_compliance():

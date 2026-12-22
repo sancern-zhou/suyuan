@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { test } from 'node:test'
 
+import { bindEventConversation } from './jiangsuEventConversation.js'
 import { resolveConversationState } from '../workbench/workbenchConversation.js'
 
 const read = name => fs.readFileSync(path.join(import.meta.dirname, name), 'utf8')
@@ -50,4 +51,29 @@ test('两个工作台的会话与草稿按模式隔离，同台换条不换模�
   store.sessionStates['sess-event'] = eventState
   assert.equal(resolveConversationState(store, eventMode), eventState)
   assert.equal(eventState.currentMessage, '事件草稿')
+})
+
+
+test('同一事件沿用会话，切换后旧响应不进入当前事件', () => {
+  const mode = 'jiangsu_smart_event_chat'
+  const store = {
+    modeStates: { [mode]: {} }, activeSessionByMode: { [mode]: 'legacy' },
+    sessionStates: { legacy: { messages: ['其他站'] } },
+    resetModeConversation(key) { delete this.activeSessionByMode[key] },
+    ensureModeSessionId(key) {
+      const id = `session_${Object.keys(this.sessionStates).length}`
+      this.activeSessionByMode[key] = id
+      this.sessionStates[id] = { messages: [] }
+      return id
+    }
+  }
+  bindEventConversation(store, 'alarm:A')
+  const a = resolveConversationState(store, mode)
+  assert.deepEqual(a.messages, [])
+  bindEventConversation(store, 'alarm:A')
+  assert.equal(resolveConversationState(store, mode), a)
+  bindEventConversation(store, 'alarm:B')
+  a.messages.push('旧事件的晚到回复')
+  assert.deepEqual(resolveConversationState(store, mode).messages, [])
+  assert.equal(resolveConversationState(store, mode).eventSubject, 'alarm:B')
 })
