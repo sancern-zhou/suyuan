@@ -21,6 +21,9 @@ MAX_MERGE_GAP_HOURS = 3
 # do not block recovery); PM is the particulate-channel flag paired with TSL/SC,
 # not a fault mark. Extend this set only on values confirmed invalid.
 INVALID_MARKS = frozenset({'PS', 'PZ', 'PF'})
+# Disclosed until a cross-check source for 国控 stations is configured; runtime swaps
+# it for the verification note when one is (see runtime.verify_national_entries).
+SINGLE_NATIONAL_SOURCE_NOTE = '国控目前仅接入省控小时接口，独立发布源未接入。'
 
 
 def merge_hour_spans(items):
@@ -173,6 +176,11 @@ class MonitorStore:
                   source TEXT NOT NULL, city TEXT NOT NULL, day TEXT NOT NULL,
                   stations INTEGER NOT NULL, PRIMARY KEY(source, city, day));
                 CREATE INDEX IF NOT EXISTS cells_missing ON cells(first_missing_at, present);
+                CREATE TABLE IF NOT EXISTS verification_cells (
+                  code TEXT NOT NULL, source TEXT NOT NULL, hour TEXT NOT NULL,
+                  present INTEGER NOT NULL, data_complete INTEGER NOT NULL,
+                  observed_at TEXT NOT NULL, raw TEXT NOT NULL,
+                  PRIMARY KEY(code, source, hour));
             ''')
             columns = {row['name'] for row in db.execute('PRAGMA table_info(cells)')}
             if 'first_missing_raw' not in columns:
@@ -475,6 +483,32 @@ class MonitorStore:
                 spans.append({'source': row['source'], 'start': row['hour'], 'end': row['hour']})
         return spans
 
+    def save_verification(self, source, records, observed_at):
+        """Keep rows a cross-check source returned for an already-listed episode.
+
+        Stored apart from `cells` on purpose: a cross-check must never start an
+        episode, enter the re-check rotation, or count as a failed collection run —
+        it only annotates what the provincial source already established.
+        """
+        observed_at = local_time(observed_at).isoformat()
+        cells = [normalize(record) for record in records]
+        with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            db.executemany('''INSERT INTO verification_cells(code,source,hour,present,data_complete,observed_at,raw)
+                VALUES(?,?,?,?,?,?,?) ON CONFLICT(code,source,hour) DO UPDATE SET
+                present=excluded.present,data_complete=excluded.data_complete,
+                observed_at=excluded.observed_at,raw=excluded.raw
+                WHERE excluded.observed_at>=verification_cells.observed_at''',
+                [(cell['code'], source, cell['hour'], int(cell['present']), int(cell['data_complete']),
+                  observed_at, json.dumps(cell['raw'], ensure_ascii=False)) for cell in cells])
+
+    def verification_cells(self, code, source, start, end):
+        """Cross-check rows kept for one station between two hour labels, inclusive."""
+        with self.connect() as db:
+            return [dict(row) for row in db.execute('''SELECT * FROM verification_cells
+                WHERE code=? AND source=? AND hour>=? AND hour<=? ORDER BY hour''',
+                (code, source, hour_key(start), hour_key(end)))]
+
     def report(self, end, *, national_sources, provincial_source, min_missing_hours=4):
         end = local_time(end)
         start = end - timedelta(days=1)
@@ -735,6 +769,6 @@ class MonitorStore:
                 '已完全恢复的事件在缺失时段或恢复时刻落在过去24小时窗口内时展示，前一日标注持续跟进的事件在恢复当期列明已恢复及回补状态，两者均出窗后不再跟进；未完全恢复的事件持续跟进，不设期数上限；平台回补不抹掉事件，缺失时段被整段补回的当期仍会列出并标注数据已回补；原始证据保留。',
                 '小时数据缺失用于运行监控，不能直接证明设备离线或无法回补。',
                 '首次采集前已回补的历史缺口无法还原；离线起止时间为已观察缺失时段。',
-            ] + ([] if len(national_sources) > 1 else ['国控目前仅接入省控小时接口，独立发布源未接入。'])
+            ] + ([] if len(national_sources) > 1 else [SINGLE_NATIONAL_SOURCE_NOTE])
               + ([] if all(s['confirmed'] for s in roster) else ['在运名单尚未人工确认，无记录候选站点单列待核实。']),
         }

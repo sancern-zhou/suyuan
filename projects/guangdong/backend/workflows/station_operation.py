@@ -77,6 +77,8 @@ async def run_daily_report(task, execution):
     message = (f"站点运行日报已生成，共{result['incident_count']}条缺失记录。"
                f"监控国控{result['station_counts']['国控']}个、省控{result['station_counts']['省控']}个站点。"
                f"另有{result['unverified_station_count']}个候选站点在运状态待核实。")
+    from app.services.station_operation_monitor.runtime import verification_clause
+    message += verification_clause(result.get('national_verification'))
     persistence = ScheduledTaskConversationPersistence()
     session = Session(session_id=execution.session_id, query=task.description,
                       created_at=execution.started_at,
@@ -100,7 +102,7 @@ async def run_daily_report(task, execution):
         owner_username=task.owner_username, owner_display_name=task.owner_display_name,
         source=ConversationSource.WEB, mode='report', title=task.name, read_only_on_web=False)
     manifest = {'workflow':WORKFLOW_NAME,'version':'1','llm_calls':0,
-                'phases':['collect_compute','fill_template','validate','render_pdf','publish_resources'],
+                'phases':['collect_compute','verify_national_publish','fill_template','validate','render_pdf','publish_resources'],
                 'result':result,'resource_ids':publication.changed_resource_ids}
     word.with_suffix('.workflow.json').write_text(json.dumps(manifest,ensure_ascii=False,indent=2),encoding='utf-8')
     return {'summary':message,'final_message':message,

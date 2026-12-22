@@ -13,8 +13,11 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 from app.utils.path_config import format_agent_path, get_data_registry, resolve_agent_path
-from .core import MonitorStore, hour_key, hours as hour_labels, local_time, merge_hour_spans
+from .core import (SINGLE_NATIONAL_SOURCE_NOTE, MonitorStore, hour_key, hours as hour_labels, local_time,
+                   merge_hour_spans, normalize)
 from .feedback import closed_unrecoverable, load_feedback, match_feedback
+from .national_publish import (NationalPublishError, NationalPublishSource, platform_hour, resolve_codes,
+                               to_record)
 
 # Transient upstream failures (5xx, resets, read timeouts) are retried inside the
 # HTTP adapter. The station API is read-only, so replaying GET/POST is safe; a
@@ -155,6 +158,13 @@ def load_config(path=None):
         raise ValueError('duplicate source names')
     if not set(config['national_sources'] + [config['provincial_source']]) <= set(names):
         raise ValueError('unknown configured source')
+    for source in config['sources']:
+        # collection sources feed the hourly collect and the offline judgement; a
+        # verification source is only asked about episodes the report already lists.
+        if source.get('role', 'collection') not in ('collection', 'verification'):
+            raise ValueError(f'unsupported source role: {source["name"]}')
+        if source.get('role') == 'verification' and not source.get('base_url'):
+            raise ValueError(f'verification source requires base_url: {source["name"]}')
     return config
 
 
@@ -303,6 +313,8 @@ def collect(config=None, *, now=None, end=None, source_factory=StationHourHTTPSo
     successes, failures = [], []
     tally = [0]
     for source_config in config['sources']:
+        if source_config.get('role') == 'verification':
+            continue
         source = source_factory(source_config)
         try:
             cities = sorted({s['city'] for s in config['stations'] if s['type'] in source_config.get('station_types', ['国控','省控'])})
@@ -458,7 +470,163 @@ def _drop_muted_entries(entries, muted_stations, now):
     return kept
 
 
-def generate_report(config=None, *, date=None, now=None, root=None, refresh=True):
+VERIFICATION_NOTE = ('国控离线事件出报前经中国环境监测总站全国发布平台逐小时核实：离线小时数仍以省平台观察为准；'
+                     '总站六参数齐全的小时用于判定已恢复，缺失时段在总站整段齐全的标注数据已回补；'
+                     '总站未发布或超出保留期的小时不参与核实，核实失败不影响出报。')
+
+
+def verification_source_config(config):
+    return next((source for source in config['sources'] if source.get('role') == 'verification'), None)
+
+
+def verification_clause(verification):
+    """One line the tool summary and the task reply can quote as is."""
+    if not verification:
+        return ''
+    return '总站平台核实：' + '、'.join(f"{item['name']}{item['status']}" for item in verification) + '。'
+
+
+def _platform_row(snapshot, platform_code):
+    return next((row for row in snapshot or () if str(row.get('StationCode')) == platform_code), None)
+
+
+def _platform_state(row):
+    """missing / partial / data for one platform row, by the shared normalize rule."""
+    cell = normalize(to_record(row, 'platform'))
+    if not cell['present']:
+        return 'missing'
+    return 'data' if cell['data_complete'] else 'partial'
+
+
+def _stored_state(cell):
+    """Same three states for a cross-check row an earlier report kept."""
+    if cell is None:
+        return None
+    if not cell['present']:
+        return 'missing'
+    return 'data' if cell['data_complete'] else 'partial'
+
+
+def verify_national_entries(store, config, data, *, now, snapshot_path=None, source_factory=None):
+    """Cross-check listed 国控 episodes against the national publication platform.
+
+    The platform never edits what the provincial source observed: offline hours,
+    spans and counted duration stay as recorded. On its evidence only recovery and
+    backfill may be upgraded, and only upwards — a six-parameter hour after the
+    episode proves recovery, a six-parameter value for every offline hour proves the
+    platform holds the whole gap. A platform hour that is unavailable is never read
+    as missing, a confirmation of "无法回补" is never overridden, and any failure
+    leaves entries untouched, adds one limitation line and never touches report_ready.
+    """
+    source_config = verification_source_config(config)
+    data['national_verification'] = []
+    if source_config is None:
+        return data
+    data['limitations'] = [line for line in data['limitations'] if line != SINGLE_NATIONAL_SOURCE_NOTE]
+    data['limitations'].append(VERIFICATION_NOTE)
+    name = source_config['name']
+    types = tuple(source_config.get('station_types', ['国控']))
+    targets = [entry for entry in data['entries'] if entry['type'] in types]
+    if not targets:
+        return data
+    source = (source_factory(source_config) if source_factory
+              else NationalPublishSource(source_config, session=retrying_session(attempts=2)))
+    window_end = local_time(data['window_end'])
+    summaries, records, evidence = [], [], {'code_mapping': {}, 'snapshots': {}}
+
+    def _summary(entry, code, status, **detail):
+        summaries.append({'code': entry['code'], 'name': entry['name'], 'city': entry['city'],
+                          'platform_code': code, 'status': status, **detail})
+
+    try:
+        live = source.live()
+        mapping = {**resolve_codes(live, [s for s in config['stations'] if s['type'] in types]),
+                   **(source_config.get('code_overrides') or {})}
+        evidence['latest_platform_hour'] = max(filter(None, map(platform_hour, live)), default=None)
+        for entry in targets:
+            code = mapping.get(entry['code'])
+            evidence['code_mapping'][entry['code']] = code
+            if code is None:
+                entry['verification'] = {'source': name, 'status': '平台无此站'}
+                _summary(entry, None, '平台无此站')
+                continue
+            offline = sorted({hour for span in entry['offline_spans']
+                              for hour in hour_labels(span['start'], span['end'])})
+            stored = {cell['hour']: cell for cell in
+                      store.verification_cells(entry['code'], name, offline[0], window_end)}
+
+            def _state(hour, code=code, entry=entry, stored=stored):
+                # Fresh answer first; otherwise what an earlier report kept. Hours past
+                # the platform's ~24h retention cannot be asked again, and without the
+                # stored answer a recovery it showed yesterday would read as unverified
+                # today and the entry flip back to 持续跟进.
+                snapshot = source.snapshot(hour)
+                if snapshot is None:
+                    return _stored_state(stored.get(hour))
+                row = _platform_row(snapshot, code)
+                evidence['snapshots'][hour] = {'rows': len(snapshot), 'stations': {code: row}}
+                if row is not None:
+                    records.append(to_record(row, entry['code']))
+                return _platform_state(row)
+
+            states = {hour: _state(hour) for hour in offline}
+            # After the episode only the first complete hour matters, and nothing
+            # past the platform's newest published hour can be judged.
+            first_complete = None
+            if not entry['recovered']:
+                for hour in hour_labels(entry['offline_end'], window_end):
+                    state = _state(hour)
+                    if state is None:
+                        break
+                    if state == 'data':
+                        first_complete = hour
+                        break
+            covered = [hour for hour in offline if states.get(hour) is not None]
+            missing = [hour for hour in covered if states[hour] == 'missing']
+            data_hours = [hour for hour in covered if states[hour] == 'data']
+            partial = [hour for hour in covered if states[hour] == 'partial']
+            status = ('未覆盖' if not covered else '总站已有数据' if data_hours
+                      else '总站部分有数据' if partial else '一致')
+            if entry['backfill_status'] == '待回补' and offline and len(data_hours) == len(offline):
+                entry['backfill_status'], entry['backfill_sources'] = '已回补', [name]
+                entry['recovered'], entry['recovered_by'], entry['unresolved_factors'] = True, name, None
+            elif first_complete:
+                entry['recovered'], entry['recovered_by'], entry['unresolved_factors'] = True, name, None
+            entry.setdefault('remaining_hours', {})[name] = [hour for hour in offline if states.get(hour) != 'data']
+            entry['verification'] = {'source': name, 'status': status,
+                                     'confirmed_offline_hours': missing, 'platform_data_hours': data_hours,
+                                     'platform_partial_hours': partial,
+                                     'unverified_hours': [hour for hour in offline if states.get(hour) is None],
+                                     'first_complete_hour': first_complete}
+            _summary(entry, code, status, confirmed_offline_hours=len(missing),
+                     platform_data_hours=len(data_hours), platform_partial_hours=len(partial),
+                     unverified_hours=len(offline) - len(covered), recovered_on_platform=bool(
+                         first_complete or (entry.get('recovered_by') == name)))
+    except Exception as exc:
+        # Only the class name is kept: platform and session exceptions can carry URL
+        # details. Everything not yet cross-checked degrades to the provincial verdict.
+        kind = exc.kind if isinstance(exc, NationalPublishError) else type(exc).__name__
+        done = {item['code'] for item in summaries}
+        for entry in targets:
+            if entry['code'] not in done:
+                entry['verification'] = {'source': name, 'status': '核实失败', 'kind': kind}
+                _summary(entry, evidence['code_mapping'].get(entry['code']), '核实失败')
+        data['limitations'].append(f'总站全国发布平台核实未完成（{kind}），国控离线结论仅基于省平台数据。')
+    finally:
+        if source_factory is None:
+            source.close()
+    if records:
+        store.save_verification(name, records, now)
+    if snapshot_path is not None:
+        snapshot_path.parent.mkdir(parents=True, exist_ok=True)
+        with gzip.open(snapshot_path, 'wt', encoding='utf-8') as handle:
+            json.dump({'source': name, 'observed_at': local_time(now).isoformat(), **evidence,
+                       'summary': summaries}, handle, ensure_ascii=False)
+    data['national_verification'] = summaries
+    return data
+
+
+def generate_report(config=None, *, date=None, now=None, root=None, refresh=True, national_factory=None):
     config = config or load_config()
     now = local_time(now)
     end = local_time(date).replace(hour=10, minute=0, second=0, microsecond=0) if date else now.replace(hour=10, minute=0, second=0, microsecond=0)
@@ -509,6 +677,12 @@ def generate_report(config=None, *, date=None, now=None, root=None, refresh=True
     # Immutable report runs: rerunning one day must not overwrite a delivered report.
     output = root / 'reports' / (end.strftime('%Y%m%d') + '_' + uuid4().hex[:8])
     output.mkdir(parents=True, exist_ok=True)
+    # Runs after feedback and mute filtering, so the platform is only asked about
+    # episodes this report actually lists; both the scheduled workflow and the
+    # conversational tool pass through here.
+    data = verify_national_entries(store, config, data, now=now,
+                                   snapshot_path=output / 'national_publish.json.gz',
+                                   source_factory=national_factory)
     report_input = output / 'report_input.json'
     report_input.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
     from .word import write_word
@@ -519,4 +693,5 @@ def generate_report(config=None, *, date=None, now=None, root=None, refresh=True
             'report_input_path': format_agent_path(report_input), 'word_path': format_agent_path(word_path),
             'station_counts': data['station_counts'], 'incident_count': len(data['entries']),
             'unverified_station_count': len(data['unverified_stations']),
-            'collection_errors': data['collection_errors'], 'limitations': data['limitations']}
+            'collection_errors': data['collection_errors'], 'limitations': data['limitations'],
+            'national_verification': data['national_verification']}

@@ -61,8 +61,13 @@ class StationOperationDailyTool(LLMTool):
                 status, ok = 'success', True
             elif action == 'report':
                 if result.get('report_ready'):
+                    from app.services.station_operation_monitor.runtime import verification_clause
                     summary = '日报已生成'
                     status, ok = 'success', True
+                    # The assistant sees the cross-check outcome without opening report_input.json.
+                    clause = verification_clause(result.get('national_verification'))
+                    if clause:
+                        summary += '；' + clause
                 else:
                     # 规范（query-tool-development §2）：采集有错误时报告仍生成但待核实
                     # → partial，限制必须在 summary（不放可能被裁掉的 data 字段）

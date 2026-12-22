@@ -2294,6 +2294,16 @@
       },
       "data_type": 0,
       "ns_type": 2
+    },
+    {
+      "name": "总站全国发布平台",
+      "role": "verification",
+      "base_url": "https://air.cnemc.cn:18007",
+      "station_types": [
+        "国控"
+      ],
+      "timeout_seconds": 20,
+      "request_interval_seconds": 0.5
     }
   ],
   "national_sources": [
