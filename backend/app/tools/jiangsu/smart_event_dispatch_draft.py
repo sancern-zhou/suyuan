@@ -208,6 +208,7 @@ class JiangsuUpdateSmartEventDispatchDraftTool(LLMTool):
 
         from app.services.jiangsu_smart_event import JiangsuSmartEventService
         from app.services.jiangsu_smart_event_workbench import dispatch_draft, work_order_view
+        from app.services.jiangsu_station_assignee import suggested_assignee_for
 
         service = JiangsuSmartEventService()
         try:
@@ -220,8 +221,9 @@ class JiangsuUpdateSmartEventDispatchDraftTool(LLMTool):
             reason = str(exc).strip() or "修改待派发工单失败。"
             return _failed(ERROR_MESSAGES.get(reason, reason))
 
-        draft = dispatch_draft(event, review)
-        order_view = work_order_view(event, review)
+        suggested = await suggested_assignee_for(event.get("site_id"))
+        draft = dispatch_draft(event, review, suggested_assignee=suggested)
+        order_view = work_order_view(event, review, suggested_assignee=suggested)
         changed_labels = "、".join(
             FIELD_LABELS[key] for key in FIELD_LABELS if key in patch
         )

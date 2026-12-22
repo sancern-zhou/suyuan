@@ -608,12 +608,26 @@ async def query_workbench_events_async(
     # 已在桥接线程上：直接等同一个协程，比 load_reviews 的 run_db 包装少一次线程往返
     page_reviews = (await task_review._db_load_reviews(review_ids, _PAGE_REVIEW_COLUMNS)
                     if review_ids else {})
+    # 派单预填的「建议责任人」：按页内站点批量推导（近 180 天工单节点处理人众数，带缓存）
+    from app.services.jiangsu_station_assignee import (
+        format_suggested_assignee,
+        load_suggested_assignees,
+    )
+
+    page_site_ids = {
+        event_id: str((light_by_id.get(event_id) or {}).get("site_id") or event.get("site_id") or "")
+        for event_id, event in page_events.items()
+    }
+    suggested_assignees = await load_suggested_assignees(page_site_ids.values())
     return {
         "events": [
             project_workbench_event(
                 page_events[row["event_id"]],
                 page_reviews.get(page_review_ids.get(row["event_id"])),
                 card_status=card_status_of(cards_by_event.get(row["event_id"])),
+                suggested_assignee=format_suggested_assignee(
+                    suggested_assignees.get(page_site_ids.get(row["event_id"], ""))
+                ),
             )
             for row in selected[offset:offset + limit] if row["event_id"] in page_events
         ],

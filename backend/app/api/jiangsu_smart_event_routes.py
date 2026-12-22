@@ -17,6 +17,8 @@ from app.auth.dependencies import require_admin_user, require_current_user
 from app.auth.models import CurrentUser
 from app.services.jiangsu_smart_event import JiangsuSmartEventService, SmartEventUpstreamError
 from app.services.jiangsu_smart_event_workbench import WORKBENCH_REVIEW_COLUMNS, workbench_event_fields
+from app.services.jiangsu_smart_event_workbench import DEFAULT_ASSIGNEE
+from app.services.jiangsu_station_assignee import suggested_assignee_for
 from app.services.task_review import load_reviews
 from app.tools.jiangsu.alarm_order_types import (
     build_clue_json,
@@ -378,7 +380,13 @@ async def get_smart_event_workbench(
             load_reviews, [event["review_id"]], columns=WORKBENCH_REVIEW_COLUMNS
         )
         review = reviews.get(event["review_id"])
-    event.update(workbench_event_fields(event, review))
+    event.update(
+        workbench_event_fields(
+            event,
+            review,
+            suggested_assignee=await suggested_assignee_for(event.get("site_id")),
+        )
+    )
     return await asyncio.to_thread(
         _json, {"event": event, "review": review, "platform_order_types": platform_order_type_catalog()}
     )
@@ -534,6 +542,16 @@ async def dispatch_smart_event_order(
     operation_records。``platform_order_code`` 供状态回流抓取器轮询闭环。
     """
     service = JiangsuSmartEventService()
+    # 处置人员未填或仍是占位词时，按站点历史工单节点处理人补一个「建议责任人」。
+    if not str(request.assignee or "").strip() or str(request.assignee).strip() == DEFAULT_ASSIGNEE:
+        preview = None
+        try:
+            preview = await service.get_event(event_id)
+        except Exception:  # 事件读取失败按原路径继续（dispatch_order 给出 404）
+            preview = None
+        suggested = await suggested_assignee_for((preview or {}).get("site_id"))
+        if suggested:
+            request = request.model_copy(update={"assignee": suggested})
     try:
         event = service.dispatch_order(
             event_id,

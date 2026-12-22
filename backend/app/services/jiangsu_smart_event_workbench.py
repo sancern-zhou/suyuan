@@ -255,7 +255,8 @@ def _structured_work_order_content(event: Mapping[str, Any]) -> str:
     return ""
 
 
-def dispatch_draft(event: dict[str, Any], review: dict[str, Any] | None = None) -> dict[str, Any] | None:
+def dispatch_draft(event: dict[str, Any], review: dict[str, Any] | None = None,
+                   *, suggested_assignee: str | None = None) -> dict[str, Any] | None:
     """系统按事件预填的待派发工单，与研判中心派单弹窗的默认值同一口径。
 
     只有最终事件类型属于平台三类告警工单对应类型（疑似仪器故障/疑似雾炮喷淋/
@@ -266,6 +267,9 @@ def dispatch_draft(event: dict[str, Any], review: dict[str, Any] | None = None) 
     用同一个函数；队列行与详情页读同一份预填。工作台协作修改待派发草稿时只保存
     相对默认值的覆盖字段（``dispatch_draft_override``），未改字段仍跟随事件与审核
     记录的最新默认值；真正提交派单前不创建平台工单。
+
+    指派人员默认取调用方传入的建议责任人（按站点近 180 天工单节点处理人推导，
+    见 ``jiangsu_station_assignee``），没有建议时退回占位词 ``运维处置人员``。
 
     工单内容由研判提交时模型一次性生成（``work_order_content``，不超过 120 字）；
     旧记录没有该字段时退回到研判结论、审核摘要等原有口径。
@@ -286,7 +290,7 @@ def dispatch_draft(event: dict[str, Any], review: dict[str, Any] | None = None) 
         "order_type_label": platform_order_type_label(order_type),
         "urgency_type": "Urgent" if event.get("ai_task_priority") == "urgent" else "Middle",
         "issued_types": list(DEFAULT_ISSUED_TYPES),
-        "assignee": DEFAULT_ASSIGNEE,
+        "assignee": str(suggested_assignee or "").strip() or DEFAULT_ASSIGNEE,
         "title": f"{event.get('site_name') or ''}智能事件处置工单",
         "description": description,
     }
@@ -311,9 +315,10 @@ def dispatch_draft(event: dict[str, Any], review: dict[str, Any] | None = None) 
     return draft
 
 
-def workbench_event_fields(event: dict[str, Any], review: dict[str, Any] | None = None) -> dict[str, Any]:
+def workbench_event_fields(event: dict[str, Any], review: dict[str, Any] | None = None,
+                           *, suggested_assignee: str | None = None) -> dict[str, Any]:
     """工作台详情随事件返回的展示字段：平台工单类型（派单表单展示用）与派单预填。"""
-    draft = dispatch_draft(event, review)
+    draft = dispatch_draft(event, review, suggested_assignee=suggested_assignee)
     order_type = str(event.get("platform_order_type") or "").strip() or dispatch_order_type_for_event(event) or ""
     return {
         "platform_order_type": order_type or None,
@@ -353,9 +358,10 @@ def _flow_record_view(record: dict[str, Any]) -> dict[str, Any]:
     return item
 
 
-def work_order_view(event: dict[str, Any], review: dict[str, Any] | None = None) -> dict[str, Any]:
+def work_order_view(event: dict[str, Any], review: dict[str, Any] | None = None,
+                    *, suggested_assignee: str | None = None) -> dict[str, Any]:
     """页面左侧「工单」区块的只读投影：工单信息、待派发工单、工单流转记录与复核意见。"""
-    fields = workbench_event_fields(event, review)
+    fields = workbench_event_fields(event, review, suggested_assignee=suggested_assignee)
     records = [record for record in event.get("operation_records") or [] if isinstance(record, dict)]
     ordered = sorted(records, key=lambda record: _time_value(record.get("created_at")))
     dispatch_record = next((record for record in ordered if record.get("action") == "dispatch_order"), None)
@@ -409,7 +415,8 @@ def work_order_view(event: dict[str, Any], review: dict[str, Any] | None = None)
 
 
 def project_workbench_event(event: dict[str, Any], review: dict[str, Any] | None = None,
-                            *, card_status: str | None = None) -> dict[str, Any]:
+                            *, card_status: str | None = None,
+                            suggested_assignee: str | None = None) -> dict[str, Any]:
     status = effective_event_status(event, review)
     state = review_state_of(event, review, card_status)
     review_status = (review or {}).get("status")
@@ -418,7 +425,7 @@ def project_workbench_event(event: dict[str, Any], review: dict[str, Any] | None
     # 增量研判进行中不提供归档：当前审核版本即将被替换。
     # 派单不看审核版本，只按派单接口的状态准入（待复核 / 已反馈）且事件类型属于三类可派单类型。
     current = state == "awaiting_review"
-    draft = dispatch_draft(event, review)
+    draft = dispatch_draft(event, review, suggested_assignee=suggested_assignee)
     return {
         "event_id": event.get("event_id"),
         "event_name": event.get("event_name") or event.get("initial_event_name") or event.get("event_id"),

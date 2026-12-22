@@ -309,9 +309,11 @@ class JiangsuSmartEventWorkspaceTool(LLMTool):
             work_order_view,
             workbench_event_fields,
         )
+        from app.services.jiangsu_station_assignee import suggested_assignee_for
 
-        order_fields = workbench_event_fields(event, review)
-        work_order = work_order_view(event, review)
+        suggested = await suggested_assignee_for(event.get("site_id"))
+        order_fields = workbench_event_fields(event, review, suggested_assignee=suggested)
+        work_order = work_order_view(event, review, suggested_assignee=suggested)
         records = _operation_records(event)
         history = f"共 {len(records)} 条处置记录" if records else "暂无处置记录"
         return {
