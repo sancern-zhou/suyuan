@@ -454,7 +454,11 @@ def build_rule_cases(snapshot: dict, baseline_issues: list[dict]) -> list[dict]:
     取并集而不是交集：候选移除的历史问题要能算作"漏报"，候选新增的问题要能被发现
     并单列为超出固定范围。
     """
-    recorded = issues_from_audit(snapshot.get("final") or {})
+    # 按 order_codes 冻结子集时，未纳入的工单不会被重跑，其历史问题不能进固定集合，
+    # 否则一律记成"规则未报"（2026-12-21 部署机 7 单实验因此出现 36 例假移除）。
+    frozen = snapshot.get("orders") or {}
+    recorded = [row for row in issues_from_audit(snapshot.get("final") or {})
+                if not frozen or rule_case_key(row)[0] in frozen]
     keys: dict[tuple, dict] = {}
     for source in ([{**row, "rf_field": row.get("rf_field")} for row in recorded], baseline_issues):
         for row in source:

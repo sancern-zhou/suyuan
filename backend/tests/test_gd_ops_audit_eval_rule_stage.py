@@ -98,6 +98,25 @@ def test_rule_cases_union_of_history_and_baseline():
     assert len(cases) == len(keys)
 
 
+def test_rule_cases_keep_history_of_frozen_orders_only():
+    """回归（2026-12-21 部署机）：按 order_codes 冻结子集后，历史问题键仍取自整份最终清单。
+    未纳入冻结的工单不会被重跑，其历史问题却进了固定集合并一律记成「规则未报」，
+    7 单的实验因此出现 36 例假移除。"""
+    snapshot = {"final": {"items": [
+        {"working_order_code": "WO-1", "rule_id": "RF_CALIBRATION_DATE_EXPIRED", "field": "rf.REMARK",
+         "severity": "高", "issue_id": "x"},
+        {"working_order_code": "WO-9", "rule_id": "RF_CALIBRATION_DATE_EXPIRED", "field": "rf.REMARK",
+         "severity": "高", "issue_id": "not-frozen"}]},
+        "orders": {"WO-1": {}, "WO-2": {}}}
+    baseline_issues = [{"working_order_code": "WO-2", "rule_id": "RF_RANGE_OUT_OF_SPEC", "rf_table": TABLE,
+                        "rf_field": "GYCHECKVALUE", "field": "rf.RF_W_GASEOUSCHECK_CO.GYCHECKVALUE", "severity": "高"}]
+    cases = build_rule_cases(snapshot, baseline_issues)
+    keys = {rule_case_key(case) for case in cases}
+    assert {key[0] for key in keys} == {"WO-1", "WO-2"}
+    assert ("WO-1", "RF_CALIBRATION_DATE_EXPIRED", "", "REMARK") in keys
+    assert ("WO-9", "RF_CALIBRATION_DATE_EXPIRED", "", "REMARK") not in keys
+
+
 def test_rule_case_key_keeps_table_when_only_field_path_is_given():
     # 历史清单条目只有 field 路径：表名与字段都要从路径里取，且与基准输出的键一致。
     from_history = rule_case_key({"working_order_code": "WO-1", "rule_id": "R",
@@ -164,3 +183,41 @@ def test_registered_worktree_guard(monkeypatch):
     monkeypatch.setattr(evaluation, "_registered_worktrees", lambda: {nested.resolve()})
     with pytest.raises(ValueError, match="backend/app"):
         evaluation._registered_worktree(str(nested))
+
+
+def test_runner_keeps_inherited_pythonpath(monkeypatch):
+    """回归（2026-12-22 部署机）：worker 用基础解释器加 PYTHONPATH 指向环境 site-packages 启动。
+    子进程若把 PYTHONPATH 整个覆盖成 backend，就找不到只装在环境里的 pyodbc 等依赖，
+    规则阶段作业一律以「重跑失败：failed」收场，且看不出原因。"""
+    import json
+    import os
+    import subprocess
+
+    seen = {}
+
+    def fake_run(args, *, cwd, env, capture_output, text, timeout):
+        seen["pythonpath"] = env["PYTHONPATH"]
+        with open(args[-1], encoding="utf-8") as stream:
+            result_path = json.load(stream)["result_path"]
+        with open(result_path, "w", encoding="utf-8") as stream:
+            stream.write(json.dumps({"status": "ok", "issues": []}))
+        return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+    monkeypatch.setenv("PYTHONPATH", "site-packages-A;;site-packages-B")
+    monkeypatch.setattr(runner.subprocess, "run", fake_run)
+    assert runner.run_subprocess(runner.ReplayRequest(dataset={"orders": []})).ok
+    assert seen["pythonpath"].split(os.pathsep) == [
+        str(runner._default_backend_root()), "site-packages-A", "site-packages-B"]
+
+
+def test_runner_failure_keeps_cause_out_of_code_versions(monkeypatch):
+    """子进程没写出结果时，失败原因放进 error 供调用方写进错误信息，不冒充代码版本。"""
+    import subprocess
+
+    monkeypatch.setattr(runner.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(
+        a, 1, stdout="", stderr="Traceback (most recent call last):\nModuleNotFoundError: No module named 'pyodbc'"))
+    result = runner.run_subprocess(runner.ReplayRequest(dataset={"orders": []}))
+    assert result.status == "failed" and not result.ok
+    assert result.code_versions == {}
+    assert result.error == {"error": "ModuleNotFoundError: No module named 'pyodbc'"}
+    assert "pyodbc" in result.describe()
