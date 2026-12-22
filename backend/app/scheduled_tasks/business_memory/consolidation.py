@@ -62,6 +62,7 @@ def input_fingerprint(cases: list[BusinessCase], config: Any, source_key: str) -
         INDUCTION_PROMPT_VERSION,
         config_digest(config),
         [[case.case_id, case.version, case.content_digest, case.archived, case.field_conclusion, case.disputed]
+         if isinstance(case, BusinessCase) else [case.case_id, case.version, "period"]
          for case in cases],
     )
 

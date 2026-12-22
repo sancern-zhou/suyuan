@@ -86,7 +86,7 @@ class BusinessMemoryMode(str, Enum):
 class BusinessMemoryConfig(BaseModel):
     """任务级业务记忆配置，独立于 history_learning 的执行摘要链路。
 
-    经验只从本任务的合格业务案例归纳，严格按任务隔离：同一项目、站点、Skill、
+    经验只从本任务的合格业务案例或周期统计归纳，严格按任务隔离：同一项目、站点、Skill、
     模型或执行模式都不能作为共享理由。source 必须是项目注册的来源标识，
     且该来源须声明服务本任务；不接受任意查询或文件路径。
     """
@@ -95,7 +95,7 @@ class BusinessMemoryConfig(BaseModel):
         default=BusinessMemoryMode.OFF, description="off/shadow/active"
     )
     source: Optional[str] = Field(
-        default=None, description="项目注册的案例来源标识；mode 非 off 时必填"
+        default=None, description="项目注册的业务记忆来源标识；mode 非 off 时必填"
     )
     memory_char_budget: int = Field(
         default=4000, ge=200, description="业务经验注入的字符上限（按完整条目装入）"
