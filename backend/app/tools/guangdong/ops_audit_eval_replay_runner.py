@@ -49,10 +49,17 @@ class ReplayResult:
     config_sha256: dict[str, str]
     config_applied: list[str]
     code_versions: dict[str, str]
+    # 失败原因，仅供调用方写进错误信息；不是代码版本，不进运行清单。
+    error: dict = field(default_factory=dict)
 
     @property
     def ok(self) -> bool:
         return self.status == "ok"
+
+    def describe(self) -> str:
+        """状态加失败原因。子进程的报错只在这里能被看到。"""
+        reason = (self.error or {}).get("error")
+        return f"{self.status}（{reason}）" if reason else self.status
 
 
 def _canonical(value: Any) -> bytes:
@@ -167,10 +174,14 @@ def run_subprocess(request: ReplayRequest, *, worktree: Path | None = None,
     script = (Path(__file__).resolve() if worktree is None
               else root / "backend/app/tools/guangdong/ops_audit_eval_replay_runner.py")
     if not script.is_file():
-        return ReplayResult("failed", [], 0, {}, {}, [], {"error": f"候选工作树缺少评测执行器：{script}"})
+        return ReplayResult("failed", [], 0, {}, {}, [], {}, error={"error": f"候选工作树缺少评测执行器：{script}"})
     import_root = root if worktree is None else root / "backend"
-    env = {**os.environ, "PYTHONPATH": str(import_root), "PROJECT": os.environ.get("PROJECT", "guangdong"),
-           "PYTHONDONTWRITEBYTECODE": "1"}
+    # 调用方已有的 PYTHONPATH 要保留：部署机的 web/worker 用基础解释器加 PYTHONPATH 指向
+    # 环境 site-packages 启动，整个覆盖会让子进程找不到只装在环境里的 pyodbc 等依赖
+    # （2026-12-22 规则阶段作业因此一律失败）。backend 前置，保证 app 包取自本工作树或候选工作树。
+    inherited = [item for item in os.environ.get("PYTHONPATH", "").split(os.pathsep) if item]
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(import_root), *inherited]),
+           "PROJECT": os.environ.get("PROJECT", "guangdong"), "PYTHONDONTWRITEBYTECODE": "1"}
     try:
         completed = subprocess.run(
             [sys.executable, str(script), str(request_path)],
@@ -180,7 +191,7 @@ def run_subprocess(request: ReplayRequest, *, worktree: Path | None = None,
         return ReplayResult("timeout", [], 0, {}, {}, [], {})
     if not result_path.is_file():
         detail = (completed.stderr or completed.stdout or "").strip().splitlines()[-1:] or ["无输出"]
-        return ReplayResult("failed", [], 0, {}, {}, [], {"error": str(detail[0])[:300]})
+        return ReplayResult("failed", [], 0, {}, {}, [], {}, error={"error": str(detail[0])[:300]})
     raw = json.loads(result_path.read_text(encoding="utf-8"))
     return ReplayResult(
         status=raw.get("status", "failed"), issues=raw.get("issues") or [], order_count=raw.get("order_count", 0),

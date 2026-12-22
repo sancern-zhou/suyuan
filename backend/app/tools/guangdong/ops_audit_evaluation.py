@@ -760,7 +760,7 @@ def _prepare_rule_stage(store: EvaluationStore, dataset: dict, snapshot: dict, s
 
     baseline = run_subprocess(ReplayRequest(dataset=snapshot["dataset"], order_codes=list(snapshot["orders"])))
     if not baseline.ok:
-        raise ValueError(f"基准重跑失败，无法确定固定案例集合：{baseline.status}")
+        raise ValueError(f"基准重跑失败，无法确定固定案例集合：{baseline.describe()}")
     cases = build_rule_cases(snapshot, baseline.issues)
     if not cases:
         raise ValueError("规则阶段没有可评测的案例")
@@ -1394,7 +1394,7 @@ def _prepare_run(store: EvaluationStore, job: EvaluationJob, report=None) -> tup
             worktree=worktree,
         )
         if not replay.ok:
-            raise EvaluationRequestError(f"规则阶段重跑失败：{replay.status}")
+            raise EvaluationRequestError(f"规则阶段重跑失败：{replay.describe()}")
         output = rule_outputs(dataset["cases"], replay.issues, replay.failed_orders)
         additional = additional_rule_issues(dataset["cases"], replay.issues)
         diagnostics = {"additional_rule_issues": additional, "failed_orders": replay.failed_orders,
