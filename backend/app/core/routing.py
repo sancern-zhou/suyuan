@@ -104,36 +104,6 @@ ROUTER_REGISTRY = [
     RouterSpec("app.api.plugin_routes", description="Plugin enablement", owner="core"),
     RouterSpec("app.api.exam_routes", optional=True, description="Exam question review"),
     RouterSpec(
-        "app.api.jiangsu_work_order_routes",
-        optional=True,
-        description="Jiangsu fault work-order confirmation",
-        owner="legacy",
-    ),
-    RouterSpec(
-        "app.api.jiangsu_smart_event_routes",
-        optional=True,
-        description="Jiangsu smart event center contract",
-        owner="legacy",
-    ),
-    RouterSpec(
-        "app.api.jiangsu_work_order_review_routes",
-        optional=True,
-        description="Jiangsu fault work-order review workspace",
-        owner="legacy",
-    ),
-    RouterSpec(
-        "app.api.jiangsu_data_audit_routes",
-        optional=True,
-        description="Jiangsu data-audit AI conclusions",
-        owner="legacy",
-    ),
-    RouterSpec(
-        "app.api.jiangsu_wechat_push_routes",
-        optional=True,
-        description="Jiangsu WeChat-group RPA push queue (agent pull/ack)",
-        owner="legacy",
-    ),
-    RouterSpec(
         "app.api.evaluation_trajectory_routes",
         prefix="/api/evaluation",
         description="Shared Agent trajectory evaluation",
