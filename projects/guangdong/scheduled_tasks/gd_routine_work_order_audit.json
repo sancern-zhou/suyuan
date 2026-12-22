@@ -40,6 +40,11 @@
     "enabled": true,
     "title": "例行工单审核"
   },
+  "business_memory": {
+    "source": "gd_audit_weekly_feedback",
+    "mode": "off",
+    "max_cases": 26
+  },
   "history_learning": {
     "enabled": false
   },
