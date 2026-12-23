@@ -1,4 +1,2 @@
-.venv/
-data/
+# 在本目录照着 config.example.toml 填写时产生的本机配置，含令牌
 config.toml
-__pycache__/
