@@ -62,6 +62,19 @@ def test_service_startup_fails_execution_interrupted_by_worker_restart(tmp_path)
     assert claims.get(task.task_id, event.event_id).status == "failed"
 
 
+class _InMemoryPersistence:
+    """会话持久化替身：本用例只验证事件 claim 恢复，不联网写会话库。"""
+
+    async def persist_agent_session(self, *args, **kwargs):
+        return True
+
+    async def publish_conversation(self, *args, **kwargs):
+        return None
+
+    async def ensure_terminal_session(self, *args, **kwargs):
+        return None
+
+
 class _SuccessfulAgent:
     async def analyze(self, prompt, **kwargs):
         yield {
@@ -100,6 +113,7 @@ async def test_service_resumes_claimed_event_that_was_queued_before_restart(
         task_storage=tasks,
         execution_storage=executions,
         claim_storage=claims,
+        conversation_persistence=_InMemoryPersistence(),
     )
     service._resume_claimed_event_tasks()
     await asyncio.gather(*list(service._event_tasks))

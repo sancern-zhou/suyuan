@@ -39,6 +39,7 @@ from app.agent.memory.memory_limits import MEMORY_MD_MAX_CHARS, memory_capacity_
 from app.utils.path_config import (
     BACKEND_ROOT,
     TEMP_ROOT,
+    agent_skill_write_roots,
     get_data_registry,
     is_agent_protected_write_path,
     is_path_within,
@@ -189,8 +190,9 @@ class WriteFileTool(LLMTool):
 - ❌ 修改文件的部分内容 → 使用 edit_file 工具
 
 路径说明：
-- 写入范围限制在 backend 和临时目录
+- 写入范围限制在 backend、临时目录与技能目录（backend/docs/skills 或当前项目的 skills_dir）
 - 临时目录：/tmp 及其子目录（用于临时文件）
+- 技能目录：新增或修改技能文档（``<skill_id>/SKILL.md``）用本工具直接写入，写完调用技能索引刷新
 
 示例：
 - write_file(path="backend/output.txt", content="output data")
@@ -252,7 +254,9 @@ format:
 """,
             category=ToolCategory.QUERY,
             version="2.0.0",
-            requires_context=False
+            requires_context=False,
+            # 写操作不可并行：同轮多个调用同时写文件会互相踩踏/竞态。
+            concurrency_policy="serial",
         )
 
         self.allowed_project_dir = BACKEND_ROOT
@@ -326,7 +330,8 @@ format:
                     "success": False,
                     "error": (
                         f"文件路径无效或超出工作目录范围: {path}。"
-                        "相对路径以仓库根为基准解析，写入范围仅限 backend/ 与临时目录；"
+                        "相对路径以仓库根为基准解析，写入范围仅限 backend/、临时目录与技能目录"
+                        "（backend/docs/skills 或当前项目 skills_dir）；"
                         "需要发布到文件面板的产物请写进数据注册表目录 "
                         f"{get_data_registry()}。"
                     ),
@@ -522,6 +527,15 @@ format:
                 f"{'创建' if is_new_file else '覆写'}成功：{resolved_path.name}，"
                 f"{line_count} 行，{file_size} 字节"
             )
+            # 写进技能目录时同步重建技能索引，否则 list_skills 和技能管理页看不到新技能。
+            from app.services.skills_index import refresh_skills_index_for_path
+
+            index_refresh = await asyncio.to_thread(
+                refresh_skills_index_for_path, resolved_path
+            )
+            if index_refresh:
+                result_data["skills_index"] = index_refresh
+                summary += f"，技能索引已刷新（{index_refresh['count']} 条）"
             preview_refresh = await asyncio.to_thread(
                 refresh_preview_for_managed_document_path, resolved_path
             )
@@ -617,12 +631,16 @@ format:
     def _resolve_path(self, path: str, allow_protected: bool = False) -> Optional[Path]:
         """
         解析文件路径，确保在工作目录或允许的额外路径范围内
+
+        技能目录（``backend/docs/skills``、``projects/<id>/skills``）单独放行：
+        技能是用户可维护的资产，生效目录在仓库根下而不在 backend/ 内。
         """
         try:
             file_path = resolve_agent_path(path)
 
             # 安全检查：确保在工作目录或允许的额外路径范围内
             allowed_dirs = [self.allowed_project_dir] + [p.resolve() for p in self.allowed_extra_paths]
+            allowed_dirs.extend(agent_skill_write_roots())
 
             if not is_path_within(file_path, allowed_dirs):
                 logger.warning(

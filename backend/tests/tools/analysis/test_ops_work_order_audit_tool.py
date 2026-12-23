@@ -65,8 +65,9 @@ async def test_run_rules_preserves_arguments_and_context_data(monkeypatch, tmp_p
     assert captured["enable_non_visual"] is False
     assert captured["saved"]["schema"] == "ops_audit_rule_summary"
     assert captured["saved"]["metadata"]["dataset_path"] == str(dataset_path.resolve())
-    assert result["data_id"] == "ops-audit-data-id"
-    assert result["metadata"]["data_id"] == "ops-audit-data-id"
+    # 会话数据文件化后结果以 file_path 交付（data_id 已废弃）
+    assert result["file_path"] == "ops-audit-data-id"
+    assert result["metadata"]["file_path"] == "ops-audit-data-id"
 
 
 async def test_run_rules_supports_visual_only_mode(monkeypatch, tmp_path):

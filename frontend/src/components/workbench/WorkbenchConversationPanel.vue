@@ -16,6 +16,9 @@
     </header>
     <p v-if="error" class="wbc-error" role="alert">{{ error }}<button type="button" @click="error = ''">知道了</button></p>
     <p v-if="policy.readOnly" class="wbc-notice">{{ policy.notice }}</p>
+    <p v-if="queueTargetChanged" class="wbc-notice" role="status">
+      目标工作项或审核版本已变化，排队消息已暂停；请核对当前对象后重新确认。
+    </p>
 
     <div ref="listRef" class="wbc-messages" @scroll="onScroll">
       <p v-if="!views.length" class="wbc-empty">{{ emptyText }}</p>
@@ -101,6 +104,10 @@ const draft = computed({
 })
 const running = computed(() => Boolean(state.value?.isAnalyzing))
 const queuedCount = computed(() => state.value?.pendingUserInputs?.length || 0)
+// 目标失效导致队列暂停：浮窗内必须可见，不能只留在内部状态里。
+const queueTargetChanged = computed(() => Boolean(
+  state.value?.queuePaused && state.value?.queuePausedReason === 'work_item_changed'
+))
 const progress = computed(() => progressText(state.value))
 const views = computed(() => toMessageViews(state.value?.messages, chartResources.value))
 const placeholder = '就当前工作项提问（Enter 发送，Shift+Enter 换行）'
@@ -153,11 +160,17 @@ function onKeydown(event) {
   void send()
 }
 
-async function send() {
+function send() {
   const query = draft.value.trim()
-  if (!query) return
-  error.value = ''
+  if (!query || policy.value.readOnly) return
   draft.value = ''
+  return sendQuery(query)
+}
+
+defineExpose({ sendQuery })
+async function sendQuery(query) {
+  if (!query || policy.value.readOnly) return
+  error.value = ''
   stickToBottom.value = true
   try {
     await handleSend({ query, agentMode: props.agentMode, workItem: props.workItem })
@@ -193,6 +206,11 @@ async function resolveInteraction(resolution) {
 }
 
 watch(() => state.value?.sessionId, () => { void refreshResources() })
+// 把当前工作项登记到该模式的会话状态：队列出队/立即发送前用它核验提交时的目标。
+// 会话对象可能在首轮 start 事件后切换（新 sessionId → 新状态），必须随状态一起同步。
+watch([() => state.value, () => props.workItem], ([current, value]) => {
+  if (current) current.workbenchWorkItem = value
+}, { immediate: true, flush: 'sync' })
 onMounted(() => {
   void refreshResources()
   focusInput()

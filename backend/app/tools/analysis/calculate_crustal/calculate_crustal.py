@@ -251,31 +251,38 @@ def calculate_crustal(
             logger.info(f"[calculate_crustal] 部分分析模式：检测到 {len(valid_elements)} 个地壳元素: {valid_elements}")
             oxide_coeff_dict = extended_crustal_elements  # 使用扩展的转换系数
         else:
-            # 完全没有可用的地壳元素
+            # 规范（query-tool-development §2）：没有任何有效地壳元素属于无法计算 → failed，
+            # 并列出可用组分作为纠错候选，不谎报成功
             return {
-                "status": "success",
-                "success": True,
-                "data": [],
+                "status": "failed",
+                "success": False,
+                "data": None,
                 "metadata": {
                     "generator": "calculate_crustal",
                     "version": "1.0.0",
                     "schema_version": "v2.0",
-                    "note": "no valid crustal elements",
+                    "error_type": "no_valid_crustal_elements",
                     "available_components": list(all_components),
                     "source_file_path": original_file_path,
                 },
                 "visuals": [],
-                "summary": f"✅ calculate_crustal 执行完成 - 未检测到有效的地壳元素，可用组分: {list(all_components)}"
+                "summary": (
+                    "[FAIL] 数据中未检测到有效的地壳元素，无法计算氧化物转换与地壳物质总量。"
+                    f"数据实际可用组分: {list(all_components)}"
+                )
             }
 
-    dust_df = df[valid_elements].fillna(0).copy()
+    # 规范（query-tool-development §2）：缺测值保留 NaN，不填 0 参与求和，
+    # 否则缺 Al/Si 的样本总量被静默低估
+    dust_df = df[valid_elements].copy()
     # apply oxide coefficients
     for col in valid_elements:
         coeff = float(oxide_coeff_dict.get(col, 0.0))
         dust_df[col] = dust_df[col].astype(float) * coeff
 
-    # sum to crustal
-    crustal_series = dust_df.sum(axis=1)
+    # sum to crustal（min_count=1：整行没有任何有效地壳元素时该行总量为 NaN）
+    crustal_series = dust_df.sum(axis=1, min_count=1)
+    missing_value_elements = [col for col in valid_elements if dust_df[col].isna().any()]
 
     # aggregate if needed
     if "timestamp" in dust_df.columns:
@@ -293,6 +300,7 @@ def calculate_crustal(
         "source_data_hash": _hash_dataframe(data),
         "schema_version": "v2.0",
         "scenario": "pm_crustal_analysis",
+        "missing_value_elements": missing_value_elements,
         # 保留原始数据 ID，供下游读取与可视化。
         "source_file_path": original_file_path,
     }
@@ -363,6 +371,13 @@ def calculate_crustal(
             f"✅ calculate_crustal 执行完成 - 地壳元素数量: {element_count}, 地壳物质均值: {crustal_mean}, 最大值: {crustal_max}"
         ]
 
+    # 规范（query-tool-development §2）：缺测处理方式必须披露，否则总量口径不明
+    if missing_value_elements:
+        summary_lines.append(
+            f"⚠️ 元素 {missing_value_elements} 存在缺测值：缺测按缺测处理、不计入地壳物质总量"
+            "（整行缺测时该行总量为缺测），该行总量仅由其余有效元素求和。"
+        )
+
     # 如果有图表，添加图片URL
     if visuals:
         for visual in visuals:
@@ -382,18 +397,21 @@ def calculate_crustal(
         note="地壳元素箱线图由 ParticulateVisualizer 生成，时序图可在图表模式中按需生成"
     )
 
+    statistics = {  # 统计结论供LLM分析
+        "element_count": len(dust_df.columns),
+        "crustal_mean": round(float(crustal_series.mean()), 4) if not crustal_series.empty else None,
+        "crustal_max": round(float(crustal_series.max()), 4) if not crustal_series.empty else None,
+        "elements": list(dust_df.columns)
+    }
     return {
         "status": "success",
         "success": True,
+        "summary": summary,  # 规范（query-tool-development §2）：缺 summary 会触发适配层
+                             # 格式转换并丢弃顶层 statistics，模型将收不到任何计算结论
         "data": None,  # 大量时序数据已省略，直接返回统计摘要
         "visuals": visuals,  # 地壳元素箱线图（已包含image_url和markdown_image）
-        "statistics": {  # 统计结论供LLM分析
-            "element_count": len(dust_df.columns),
-            "crustal_mean": round(float(crustal_series.mean()), 4) if not crustal_series.empty else None,
-            "crustal_max": round(float(crustal_series.max()), 4) if not crustal_series.empty else None,
-            "elements": list(dust_df.columns)
-        },
-        "metadata": metadata
+        "statistics": statistics,
+        "metadata": {**metadata, "statistics": statistics}
     }
     # 原返回结构（保留注释供参考）
     # return {

@@ -104,7 +104,10 @@ async def test_tool_validates_identity_and_hides_errors():
     service.get.side_effect = RuntimeError("secret connection string")
     result = await tool.execute(bid_id=123)
     assert result["status"] == "failed"
-    assert result["data"]["status"] == "detail_failed"
+    # 规范（query-tool-development §2）：失败且未获得结果时 data 为 null，
+    # 状态细节在 metadata.detail_status；错误文本不得带连接串
+    assert result["data"] is None
+    assert result["metadata"]["detail_status"] == "detail_failed"
     assert "secret" not in str(result)
 
 

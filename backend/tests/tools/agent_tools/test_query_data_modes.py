@@ -60,6 +60,7 @@ def test_station_and_city_submodes_split_tool_whitelists():
 
     assert station == {
         "execute_crawler_sql_query",
+        "execute_sql_query",
         "xuchang_station_catalog",
         "query_airdata_platform",
         "execute_python",
@@ -122,7 +123,7 @@ def test_station_and_city_prompts_declare_table_level_boundary():
     station = build_query_monitoring_station_prompt(["execute_crawler_sql_query", "execute_python"])
     city = build_query_monitoring_city_prompt(["execute_crawler_sql_query", "execute_python"])
 
-    assert "站点层级" in station and "StationHour/StationDay" in station
+    assert "站点层级" in station and "dat_zhongda_station_hour" in station
     assert "乡镇站" in station
     assert "xuchang_station_catalog" in station and "query_airdata_platform" in station
     assert "query_monitoring_city" in station

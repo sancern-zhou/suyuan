@@ -16,7 +16,7 @@ from app.services.tenders.models import (
 )
 
 
-def test_tender_llm_uses_configured_glm_provider_when_selected(monkeypatch):
+def test_tender_llm_uses_configured_doubao_provider_when_selected(monkeypatch):
     for name in [
         "TENDER_LLM_API_KEY",
         "TENDER_LLM_BASE_URL",
@@ -30,16 +30,16 @@ def test_tender_llm_uses_configured_glm_provider_when_selected(monkeypatch):
         "QWEN_MODEL",
     ]:
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("LLM_PROVIDER", "glm")
-    monkeypatch.setenv("GLM_API_KEY", "glm-valid-key")
-    monkeypatch.setenv("GLM_BASE_URL", "https://open.bigmodel.cn/api/coding/paas/v4")
-    monkeypatch.setenv("GLM_MODEL", "glm-4.7")
+    monkeypatch.setenv("LLM_PROVIDER", "doubao")
+    monkeypatch.setenv("DOUBAO_API_KEY", "doubao-valid-key")
+    monkeypatch.setenv("DOUBAO_BASE_URL", "https://doubao.best/v1")
+    monkeypatch.setenv("DOUBAO_MODEL", "gpt-5.6-luna")
 
     client = OpenAICompatibleTenderLLMClient()
 
-    assert client.api_key == "glm-valid-key"
-    assert client.base_url == "https://open.bigmodel.cn/api/coding/paas/v4"
-    assert client.model == "glm-4.7"
+    assert client.api_key == "doubao-valid-key"
+    assert client.base_url == "https://doubao.best/v1"
+    assert client.model == "gpt-5.6-luna"
 
 
 def test_tender_llm_uses_bailian_anthropic_provider_when_selected(monkeypatch):
@@ -117,9 +117,6 @@ def test_tender_llm_does_not_use_legacy_qwen_text_environment(monkeypatch):
         "OPENAI_MODEL",
         "DASHSCOPE_API_KEY",
         "DASHSCOPE_MODEL",
-        "GLM_API_KEY",
-        "GLM_BASE_URL",
-        "GLM_MODEL",
     ]:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("LLM_PROVIDER", "deepseek")

@@ -186,7 +186,12 @@ test('对话浮窗由场景声明才会出现，发送时带上工作项事实�
   assert.match(host, /toWorkItemContext\(props\.definition, wb\.currentItem\)/)
   assert.match(host, /supportsConversationMode\(store, conversation\.value\.agentMode\)/)
   assert.match(host, /event\.key === 'Escape' && open\.value/)
-  assert.match(host, /@moved="saveBallPosition"/)
+  assert.match(host, /@lostpointercapture="finishDrag"/)
+  assert.match(host, /await panel\.value\.sendQuery\(query\)/)
+  assert.doesNotMatch(host, /<FloatingBall/)
+  assert.match(frame, /data-workbench-active/)
+  const app = fs.readFileSync(path.join(import.meta.dirname, '../../App.vue'), 'utf8')
+  assert.match(app, /#app:has\(\[data-workbench-active\]\) > \.assistant-floating-host\s*\{\s*display: none;/)
 
   const panel = read('WorkbenchConversationPanel.vue')
   assert.match(panel, /useConversationActions\(store, \{[\s\S]*?preserveCurrentMode: true/)

@@ -25,8 +25,8 @@ token 失效形态（2026-11-27 实测）：平台可提前吊销 token（早于
 
 验证码识别：图片扭曲严重，ddddocr 实测几乎不可用（2/12 且答案错误）；
 改用视觉模型候选链（thinking 关闭），按序尝试、单个候选失败自动切换：
-SCNET Qwen3.8-Flash（2026-11-09 实测 4/4）→ SCNET GLM-5.3-Flash（3/4）
-→ GLM glm-4.6v（原通道，key 失效期间自动跳过，续费后自动恢复）。
+SCNET Qwen3.8-Flash（2026-11-09 实测 4/4）→ SCNET2 Qwen3.8-Flash
+（独立 token-plan key 兜底）。
 
 业务接口前缀 /prod-api/subsystem/ssair：
 - /airNetwork/page?tstype=4 站点目录（76 站，含在线状态与最新值）；
@@ -68,13 +68,10 @@ _TOWN_BACKOFF_COUNT_KEY = "suyuan:fetcher:town_cloud_login_backoff_count"
 _ARITHMETIC = re.compile(r"(\d+)\s*([+\-x×*/])\s*(\d+)")
 
 # 验证码视觉识别候选链 (provider, model)：按序尝试，某候选未配置/报错/识
-# 别失败自动切下一个。scnet 走 settings.scnet_*，glm 走 settings.glm_*。
-# 2026-11-09：GLM coding 网关 key 失效（401）导致抓取断流 34h，临时补
-# SCNET 双候选；GLM 保留在链尾，key 恢复后自动并入。
+# 别失败自动切下一个。scnet 走 settings.scnet_*，scnet2 走 settings.scnet2_*。
 CAPTCHA_VISION_CANDIDATES: tuple[tuple[str, str], ...] = (
     ("scnet", "Qwen3.8-Flash"),
-    ("scnet", "GLM-5.3-Flash"),
-    ("glm", "glm-4.6v"),
+    ("scnet2", "Qwen3.8-Flash"),
 )
 
 _CAPTCHA_PROMPT = (
@@ -85,12 +82,9 @@ _CAPTCHA_PROMPT = (
 
 def _vision_endpoint(provider: str) -> tuple[str, str] | None:
     """按 provider 返回 (base_url, api_key)；未配置返回 None。"""
-    if provider == "scnet":
-        base_url = (settings.scnet_base_url or "").rstrip("/")
-        api_key = settings.scnet_api_key
-    elif provider == "glm":
-        base_url = (settings.glm_base_url or "").rstrip("/")
-        api_key = settings.glm_api_key
+    if provider in {"scnet", "scnet2"}:
+        base_url = (getattr(settings, f"{provider}_base_url", None) or "").rstrip("/")
+        api_key = getattr(settings, f"{provider}_api_key", None)
     else:
         return None
     if not base_url or not api_key:

@@ -89,7 +89,7 @@ def test_tool_description_routes_to_describe_table_not_embeds_contracts(tmp_path
     assert "DataTypePlan" not in description
     # 路由保留：白名单、口径红线与 describe_table 指引
     assert "describe_table" in description
-    assert "StationDay" in description
+    assert "CityDay" in description
     assert "统计口径硬规则" in description
     assert "许昌市及县市区当月MTD、当年截至某日YTD、完整月/年及官方报表缺期一律优先" in description
     assert "airdata_calc_report_summary不支持区县市" in description
@@ -132,7 +132,7 @@ def _make_unknown_column_error():
         from sqlalchemy.exc import OperationalError as SAOperationalError
 
         return SAOperationalError(
-            statement="SELECT StationName FROM StationDay",
+            statement="SELECT StationName FROM CityDay",
             params={},
             orig=original,
         )
@@ -150,14 +150,14 @@ async def test_unknown_column_failure_attaches_real_columns(tmp_path, monkeypatc
 
     monkeypatch.setattr(tool, "_run_query", _fail_run_query)
 
-    result = await tool.execute(sql="SELECT StationName FROM StationDay LIMIT 10")
+    result = await tool.execute(sql="SELECT StationName FROM CityDay LIMIT 10")
 
     assert result["success"] is False
     summary = result["summary"]
     assert "1054" in summary or "Unknown column" in summary
     assert "真实字段" in summary
-    assert "PositionName" in summary  # 修正依据：真实维度列
-    assert "StationDay: " in summary
+    assert "Area" in summary  # 修正依据：真实维度列
+    assert "CityDay: " in summary
 
 
 @pytest.mark.asyncio
@@ -170,7 +170,7 @@ async def test_non_column_failure_keeps_describe_guidance(tmp_path, monkeypatch)
 
     monkeypatch.setattr(tool, "_run_query", _fail_run_query)
 
-    result = await tool.execute(sql="SELECT Aqi FROM StationDay LIMIT 10")
+    result = await tool.execute(sql="SELECT Aqi FROM CityDay LIMIT 10")
 
     assert result["success"] is False
     assert "describe_table" in result["summary"]
@@ -195,7 +195,7 @@ def test_deployment_contract_matches_crawler_whitelist():
         for key in ("time_columns", "dimension_columns", "value_columns", "mark_columns", "caliber_columns"):
             names.extend(info.get(key) or [])
         assert names, f"{table} 契约为空"
-        assert "StationName" not in names or table in {"StationHour", "Station"}, (
+        assert "StationName" not in names or table == "Station", (
             f"{table} 契约包含 StationName，但真实库该表无此列"
         )
 
@@ -205,31 +205,31 @@ def test_contract_column_types_available_for_whitelist_tables():
     contracts = load_table_contracts(refresh=True)
     if contracts is None:
         pytest.skip("未配置 data_table_contracts.yaml")
-    types = table_column_types("StationHour")
-    assert types, "StationHour 缺少 column_types"
+    types = table_column_types("CityHour")
+    assert types, "CityHour 缺少 column_types"
     assert types.get("TimePoint") == "datetime"
-    assert types.get("Aqi") in {"int", "bigint", "float", "double", "decimal"}
+    assert types.get("AQI") in {"int", "bigint", "float", "double", "decimal"}
 
 
 def test_externalized_result_includes_exact_data_shape(monkeypatch):
     """外置结果的 data_shape 使用契约精确类型，派生列标注推断。"""
     tool = ExecuteCrawlerSQLQueryTool()
     rows = [
-        {"TimePoint": "2026-10-03 08:00:00", "StationName": "许昌", "ratio": 0.5},
-        {"TimePoint": "2026-10-03 09:00:00", "StationName": "郑州", "ratio": 0.6},
+        {"TimePoint": "2026-10-03 08:00:00", "Province": "河南", "ratio": 0.5},
+        {"TimePoint": "2026-10-03 09:00:00", "Province": "河南", "ratio": 0.6},
     ]
     result = tool._format_result(
         rows,
-        "SELECT TimePoint, StationName, Aqi/100.0 AS ratio FROM StationHour",
+        "SELECT TimePoint, Province, AQI/100.0 AS ratio FROM CityHour",
         1000,
         None,
-        tables=["StationHour"],
+        tables=["CityHour"],
     )
     shape = result["data_shape"]
     assert shape["source"] == "db"
     types = {item["name"]: item["type"] for item in shape["columns"]}
     assert types["TimePoint"] == "datetime"
-    assert types["StationName"] == "varchar"
+    assert types["Province"] == "varchar"
     assert types["ratio"] == "float"
     assert "数据形状" in result["summary"]
 

@@ -1,7 +1,7 @@
 <template>
   <div class="input-area">
     <!-- 入口切换只保留在新建对话页的居中胶囊（ReActMessageList 欢迎区），输入框顶部不再展示 -->
-    <div class="input-container" :class="{ 'has-quick-prompts': quickPrompts.length }">
+    <div class="input-container" :class="{ 'has-quick-prompts': showQuickPrompts }">
       <!-- 待发送队列（ZCode 式面板）：拖拽排序 / 编辑 / 删除 / 立发 / 暂停继续 -->
       <PendingQueuePanel
         :items="pendingQueue"
@@ -18,14 +18,19 @@
         <span>正在编辑排队消息</span>
         <button type="button" class="queue-editing-cancel" @click="cancelQueueEdit">取消</button>
       </div>
-      <div v-if="quickPrompts.length" class="quick-prompts" aria-label="常用问题">
-        <button
-          v-for="prompt in quickPrompts"
-          :key="prompt.id || prompt.label"
-          type="button"
-          :disabled="disabled || isAnalyzing"
-          @click="fillQuickPrompt(prompt.prompt)"
-        >{{ prompt.label }}</button>
+      <!-- 推荐问题直接显示完整问题文本，点击即发送（不再只回填输入框） -->
+      <div v-if="showQuickPrompts" class="input-quick-prompts" aria-label="常用问题">
+        <span class="input-quick-prompts-title">为你推荐</span>
+        <div class="input-quick-prompts-list">
+          <button
+            v-for="prompt in quickPrompts"
+            :key="prompt.id || prompt.prompt"
+            type="button"
+            :title="prompt.prompt"
+            :disabled="disabled || isAnalyzing || Boolean(editingQueueItem)"
+            @click="sendQuickPrompt(prompt.prompt)"
+          >{{ prompt.prompt }}</button>
+        </div>
       </div>
       <div v-if="selectedSkill || selectedFileRefs.length" class="composer-selection-bar">
         <button
@@ -652,6 +657,11 @@ const props = defineProps({
     type: Array,
     default: () => []
   },
+  // 会话已有消息（或已发送）后隐藏推荐问题，新建对话时重新显示
+  hideQuickPrompts: {
+    type: Boolean,
+    default: false
+  },
   assistantMode: {
     type: String,
     default: 'general-agent'
@@ -688,13 +698,58 @@ const localValue = ref(props.modelValue)
 const runtimeQuickPrompts = ref([])
 const quickPrompts = computed(() => {
   const activeMode = props.agentMode || props.assistantMode
-  return runtimeQuickPrompts.value.filter(item => item.mode === activeMode)
+  return runtimeQuickPrompts.value
+    .filter(item => item.mode === activeMode && item.enabled !== false)
+    .map(item => ({
+      id: item.id,
+      label: item.label,
+      prompt: item.prompt || item.label
+    }))
+    .filter(item => item.prompt)
 })
-const fillQuickPrompt = value => {
-  if (!value || props.disabled || props.isAnalyzing) return
-  localValue.value = value
-  emit('update:modelValue', value)
-  nextTick(() => textareaRef.value?.focus())
+// 用户发送过消息后当前输入实例不再显示推荐问题；parent 传 hideQuickPrompts
+// 覆盖已有会话（含恢复历史会话），新建对话时重置。
+const quickPromptsDismissed = ref(false)
+const showQuickPrompts = computed(() => (
+  quickPrompts.value.length > 0 && !props.hideQuickPrompts && !quickPromptsDismissed.value
+))
+watch(
+  () => [props.hideQuickPrompts, props.sessionId],
+  ([hidden]) => {
+    if (!hidden) quickPromptsDismissed.value = false
+  }
+)
+// 推荐问题直接发送：不改动输入框草稿，也不消耗已选附件/技能；
+// 发送被拒且输入框为空时把问题回填，方便用户直接重试。
+const sendQuickPrompt = prompt => {
+  if (!prompt || props.disabled || props.isAnalyzing) return
+  const activeAgentMode = validAgentModes.includes(reactStore.currentMode)
+    ? reactStore.currentMode
+    : 'assistant'
+  quickPromptsDismissed.value = true
+  emit('send', {
+    ...buildComposerPayload({
+      query: prompt,
+      skill: null,
+      files: [],
+      knowledgeBaseIds: kbStore.selectedIds,
+      agentMode: activeAgentMode,
+      modelTier: getEffectiveModelTier(modelTier.value, activeAgentMode),
+      activeContextsLoaded: false,
+      activeContextsDirty: false
+    }),
+    followupModifier: false,
+    onRejected: () => {
+      quickPromptsDismissed.value = false
+      if (localValue.value.trim()) return
+      localValue.value = prompt
+      emit('update:modelValue', prompt)
+      nextTick(() => {
+        autoResize()
+        textareaRef.value?.focus()
+      })
+    }
+  })
 }
 onMounted(async () => {
   try {
@@ -1587,6 +1642,7 @@ const handleSend = async () => {
 
   // 请求被拒（未受理/失败）时还原草稿；用户已重新输入或重新选择附件则保留新草稿。
   const restoreRejectedDraft = () => {
+    quickPromptsDismissed.value = false
     const board = reactStore.currentMode === 'board' ? reactStore.currentState?.board : null
     if (sentBoardSnapshot && board && !board.pendingSnapshotAttachment) {
       reactStore.setDrawioBoardSnapshotAttachment(sentBoardSnapshot)
@@ -1627,7 +1683,9 @@ const handleSend = async () => {
     onRejected: restoreRejectedDraft
   }
 
-  // 发送即清空输入区，不等服务端受理（受理回调可能晚于首字节/首个 AI 事件）。
+  // 发送即清空输入区，不等服务端受理（受理回调可能晚于首字节/首个 AI 事件）；
+  // 发送后推荐问题随之隐藏，不再显示。
+  quickPromptsDismissed.value = true
   localValue.value = ''
   attachments.value = attachments.value.filter(file => file.pinnedPolicy)
   if (sentBoardSnapshot) reactStore.setDrawioBoardSnapshotAttachment(null)
@@ -1954,7 +2012,7 @@ defineExpose({
 <style lang="scss" scoped>
 .input-area {
   padding: 16px 20px;
-  background: #fff;
+  background: var(--bg-container);
   border-top: 1px solid #f0f0f0;
   flex-shrink: 0;
 }
@@ -1968,33 +2026,58 @@ defineExpose({
 }
 
 .input-container.has-quick-prompts {
-  gap: 3px;
+  gap: 8px;
 }
 
-.quick-prompts {
+.input-quick-prompts {
   display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  padding: 0 2px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 0 2px 2px;
 }
 
-.quick-prompts button {
-  padding: 5px 10px;
-  border: 1px solid #d8deea;
-  border-radius: 6px;
-  background: #fff;
-  color: #526173;
-  font: inherit;
+.input-quick-prompts-title {
+  color: #9aa3b2;
   font-size: 12px;
+  line-height: 1.2;
+}
+
+.input-quick-prompts-list {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+
+.input-quick-prompts-list button {
+  max-width: 100%;
+  padding: 9px 16px;
+  border: 1px solid #e1e5ec;
+  border-radius: 10px;
+  background: #fff;
+  color: #2c3440;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.45;
+  text-align: left;
+  white-space: normal;
+  word-break: break-word;
   cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease, color 0.16s ease;
 }
 
-.quick-prompts button:hover:not(:disabled) {
+.input-quick-prompts-list button:hover:not(:disabled) {
   border-color: #1976d2;
-  color: #1976d2;
+  background: #f5f9ff;
+  color: #145ea8;
 }
 
-.quick-prompts button:disabled {
+.input-quick-prompts-list button:disabled {
   cursor: not-allowed;
   opacity: .55;
 }

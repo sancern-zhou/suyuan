@@ -1,4 +1,5 @@
 from datetime import datetime
+from types import SimpleNamespace
 
 import pytest
 
@@ -48,7 +49,7 @@ def declaration(path, **updates):
     payload = {
         "kind": "file",
         "group_key": "report:new-session",
-        "resource_key": "docx",
+        "resource_key": "qmd",
         "relation": "primary",
         "role": "report",
         "label": path.name,
@@ -75,9 +76,9 @@ def contains_preview_payload(value):
 async def test_new_session_publish_restore_catalog_and_content(tmp_path, monkeypatch):
     registry = tmp_path / "registry"
     registry.mkdir()
-    docx = registry / "report.docx"
+    qmd = registry / "report.qmd"
     pdf = registry / "report.pdf"
-    docx.write_bytes(b"docx")
+    qmd.write_text("# report", encoding="utf-8")
     pdf.write_bytes(b"%PDF")
     service = SessionResourceService.in_memory()
     published = await service.publish_group(
@@ -85,11 +86,12 @@ async def test_new_session_publish_restore_catalog_and_content(tmp_path, monkeyp
         "run-1",
         "report:new-session",
         [
-            declaration(docx),
+            # report 组契约：primary 必须是可渲染的 QMD
+            declaration(qmd, capabilities=["preview", "download", "render"]),
             declaration(
                 pdf,
                 resource_key="pdf",
-                parent_key="docx",
+                parent_key="qmd",
                 relation="preview",
                 renderer="pdf",
                 media_type="application/pdf",
@@ -115,8 +117,21 @@ async def test_new_session_publish_restore_catalog_and_content(tmp_path, monkeyp
     )
     catalog_access = Catalog(row)
 
+    class _RawRequest:
+        # 无 Redis 的 app.state → _resolve_active_run 直接返回 None
+        app = SimpleNamespace(state=SimpleNamespace(auth_redis=None))
+
+        async def json(self):
+            return {}
+
+    # db 用不含 scalar 的替身：跳过画板回填，避免连真实 PostgreSQL
     restored = await session_routes.restore_session(
-        "session-new", user=object(), catalog=catalog_access, adapters=Adapters()
+        "session-new",
+        _RawRequest(),
+        user=object(),
+        catalog=catalog_access,
+        adapters=Adapters(),
+        db=SimpleNamespace(),
     )
     catalog = await session_resource_routes.get_session_resources(
         "session-new", user=object(), catalog=catalog_access
@@ -135,4 +150,4 @@ async def test_new_session_publish_restore_catalog_and_content(tmp_path, monkeyp
     assert "download_url" not in str(restored["session"]["conversation_history"])
     assert catalog["resources"][0]["group_id"] == catalog["resources"][1]["group_id"]
     assert all("locator" not in item for item in catalog["resources"])
-    assert {response.path for response in delivered} == {docx, pdf}
+    assert {response.path for response in delivered} == {qmd, pdf}

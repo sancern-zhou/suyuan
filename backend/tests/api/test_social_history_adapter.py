@@ -11,6 +11,7 @@ from app.auth.models import CurrentUser
 from app.conversations.adapters import SocialConversationAdapter, get_conversation_adapters
 from app.conversations.dependencies import get_conversation_catalog
 from app.conversations.schemas import ConversationCatalogRecord, ConversationSource
+from app.db.session_database import get_session_db
 
 
 def _row():
@@ -60,6 +61,9 @@ def test_owner_can_restore_social_history_but_cannot_mutate_it():
         async def require_write(self, session_id, user):
             raise HTTPException(status_code=409, detail="social_session_read_only")
 
+        async def require_manage(self, session_id, user):
+            raise HTTPException(status_code=409, detail="social_session_read_only")
+
     class Adapter:
         async def restore(self, catalog_row, **options):
             return {"normalized_session": {
@@ -79,6 +83,8 @@ def test_owner_can_restore_social_history_but_cannot_mutate_it():
     )
     app.dependency_overrides[get_conversation_catalog] = lambda: Catalog()
     app.dependency_overrides[get_conversation_adapters] = lambda: Adapters()
+    # restore 路由依赖 session 库；用无 scalar 的替身跳过画板回填，避免连真实 PG
+    app.dependency_overrides[get_session_db] = lambda: SimpleNamespace()
     client = TestClient(app)
 
     restored = client.post("/api/sessions/social-1/restore")

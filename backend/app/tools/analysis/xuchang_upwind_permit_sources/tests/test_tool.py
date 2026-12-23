@@ -120,7 +120,9 @@ async def test_tool_reports_missing_validator_observations_instead_of_wind_misma
         end_time="2026-08-05 08:00:00",
     )
 
-    assert result["status"] == "insufficient_meteorology"
+    assert result["status"] == "failed"
+    assert result["error"] == "insufficient_meteorology"
+    assert result["metadata"]["error_code"] == "insufficient_meteorology"
     assert result["summary"] == (
         "事件时段缺少可用的校验气象站风向风速观测，无法完成多站风场一致性校验，"
         "未生成企业候选排序。"
@@ -236,3 +238,95 @@ async def test_tool_rejects_pollutants_outside_the_three_categories():
 
     assert result["success"] is False
     assert result["error"] == "unsupported_pollutant"
+
+
+@pytest.mark.asyncio
+async def test_invalid_parameters_return_standard_failed_with_legal_values():
+    tool = AnalyzeXuchangUpwindPermitSourcesTool(repository=FakeRepository())
+
+    bad_pollutant = await tool.execute(
+        station_name="许昌受体",
+        lat=34.07,
+        lon=113.92,
+        pollutant="PM10",
+        start_time="2026-08-05 08:00:00",
+        end_time="2026-08-05 09:00:00",
+    )
+    assert bad_pollutant["status"] == "failed"
+    assert bad_pollutant["success"] is False
+    assert bad_pollutant["data"] is None
+    assert "PM2.5" in bad_pollutant["summary"]
+
+    bad_top_n = await tool.execute(
+        station_name="许昌受体",
+        lat=34.07,
+        lon=113.92,
+        pollutant="PM2.5",
+        start_time="2026-08-05 08:00:00",
+        end_time="2026-08-05 09:00:00",
+        top_n=0,
+    )
+    assert bad_top_n["status"] == "failed"
+    assert "1~50" in bad_top_n["summary"]
+
+    bad_window = await tool.execute(
+        station_name="许昌受体",
+        lat=34.07,
+        lon=113.92,
+        pollutant="PM2.5",
+        start_time="2026-08-05 08:00:00",
+        end_time="2026-08-07 08:00:00",
+    )
+    assert bad_window["status"] == "failed"
+    assert "24" in bad_window["summary"]
+
+
+class InventoryUnavailableRepository(FakeRepository):
+    def inventory_status(self):
+        return {"status": "unavailable", "reason": "asset missing"}
+
+
+@pytest.mark.asyncio
+async def test_inventory_unavailable_returns_partial_with_visible_reason():
+    tool = AnalyzeXuchangUpwindPermitSourcesTool(
+        repository=InventoryUnavailableRepository()
+    )
+
+    result = await tool.execute(
+        station_name="许昌受体",
+        lat=34.07,
+        lon=113.92,
+        pollutant="PM2.5",
+        start_time="2026-08-05 08:00:00",
+        end_time="2026-08-05 09:00:00",
+    )
+
+    assert result["status"] == "partial"
+    assert result["success"] is True
+    assert result["metadata"]["partial"] is True
+    assert "排放清单资产不可用" in result["summary"]
+
+
+class FailingRepository(FakeRepository):
+    async def load_weather(self, **_kwargs):
+        raise RuntimeError("connect postgres://user:secret@10.0.0.8:5432/weather failed")
+
+
+@pytest.mark.asyncio
+async def test_repository_error_is_sanitized_and_failed():
+    tool = AnalyzeXuchangUpwindPermitSourcesTool(repository=FailingRepository())
+
+    result = await tool.execute(
+        station_name="许昌受体",
+        lat=34.07,
+        lon=113.92,
+        pollutant="PM2.5",
+        start_time="2026-08-05 08:00:00",
+        end_time="2026-08-05 09:00:00",
+    )
+
+    assert result["status"] == "failed"
+    assert result["success"] is False
+    assert result["metadata"]["error_code"] == "data_source_error"
+    assert "postgres://" not in result["summary"]
+    assert "10.0.0.8" not in result["summary"]

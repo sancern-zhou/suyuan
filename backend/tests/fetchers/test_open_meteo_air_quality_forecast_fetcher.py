@@ -385,11 +385,15 @@ def test_sql_storage_builds_forecast_rows_for_insert(monkeypatch):
     assert saved == 1
     assert any("CREATE TABLE" in sql for sql, _ in executed)
     assert any("UX_OpenMeteoAirQualityForecast72h_CityTime" in sql for sql, _ in executed)
-    assert len(inserted) == 1
-    assert "MERGE dbo.OpenMeteoAirQualityForecast72h" in inserted[0][0]
-    assert "target.city_code = src.city_code" in inserted[0][0]
-    assert "target.forecast_time = src.forecast_time" in inserted[0][0]
-    row = inserted[0][1][0]
+    merge_calls = [
+        (sql, params) for sql, params in executed if "MERGE dbo.OpenMeteoAirQualityForecast72h" in sql
+    ]
+    assert len(merge_calls) == 1
+    merge_sql, merge_params = merge_calls[0]
+    assert "target.city_code = src.city_code" in merge_sql
+    assert "target.forecast_time = src.forecast_time" in merge_sql
+    row = merge_params[0]
     assert row[0] == "20260709083000"
     assert row[6] == "许昌市"
     assert row[12] == 50
+    assert inserted == []

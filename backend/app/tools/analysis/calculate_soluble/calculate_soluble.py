@@ -21,6 +21,7 @@ import numpy as np
 from app.utils.ternary_plot import to_ternary_coordinates
 from app.utils.oxidation_rates import calculate_sor, calculate_nor
 from app.utils.data_standardizer import get_data_standardizer
+from app.utils.error_sanitizer import sanitize_error_text
 
 logger = structlog.get_logger()
 
@@ -275,6 +276,24 @@ def calculate_soluble(
             "summary": "[FAIL] 数据为空"
         }
 
+    # 规范（query-tool-development §2）：零离子列无法进行任何水溶性离子计算 → failed
+    available_ions = [col for col in df.columns if col in ion_info]
+    if not available_ions:
+        return {
+            "status": "failed",
+            "success": False,
+            "data": None,
+            "metadata": {
+                "tool_name": "calculate_soluble",
+                "error_type": "no_ion_columns",
+                "available_columns": [str(c) for c in df.columns],
+            },
+            "summary": (
+                "[FAIL] 数据中不含可识别的水溶性离子列，无法计算阴阳离子平衡/SOR/NOR/三元图。"
+                f"数据实际可用列: {[str(c) for c in df.columns]}"
+            )
+        }
+
     # 确保索引名称正确
     if df.index.name is None:
         df.index.name = "timestamp"
@@ -337,7 +356,7 @@ def calculate_soluble(
     else:
         ternary_df["S"] = ternary_df["N"] = ternary_df["A"] = ternary_df["x"] = ternary_df["y"] = np.nan
 
-    # 可用的离子列
+    # 可用的离子列（已在函数入口校验非空）
     available_ions = [col for col in df.columns if col in ion_info]
 
     # 4) 构建输出数据
@@ -564,9 +583,26 @@ def calculate_soluble(
     balance_r2 = statistics.get("balance", {}).get("r_squared")
     ion_count = len(available_ions)
 
+    # 规范（query-tool-development §3）：SOR/NOR 不可用时直接说不可用及原因，
+    # 不再先写 "SOR均值: None" 再补警告——模型可见内容里不能自相矛盾
+    missing_sor_cols = [c for c in ("SO4", "SO2") if c not in df.columns]
+    missing_nor_cols = [c for c in ("NO3", "NO2") if c not in df.columns]
+
+    def _metric_text(label: str, value: Any, missing_cols: list[str], needed: str) -> str:
+        if value is not None:
+            return f"{label}: {value}"
+        if missing_cols:
+            return f"{label}: 不可用（数据缺少列 {missing_cols}，{needed}）"
+        return f"{label}: 不可用（列存在但未得到有效计算结果）"
+
     # 添加图片URL到summary
     summary_lines = [
-        f"✅ calculate_soluble 执行完成 - 离子数量: {ion_count}, SOR均值: {sor_mean_val}, NOR均值: {nor_mean_val}, 二次无机盐类型: {secondary_type}, 阴阳离子平衡R2: {balance_r2}"
+        "✅ calculate_soluble 执行完成 - "
+        f"离子数量: {ion_count}, "
+        + _metric_text("SOR均值", sor_mean_val, missing_sor_cols, "SOR 需要 SO4 与 SO2")
+        + ", "
+        + _metric_text("NOR均值", nor_mean_val, missing_nor_cols, "NOR 需要 NO3 与 NO2")
+        + f", 二次无机盐类型: {secondary_type}, 阴阳离子平衡R2: {balance_r2}"
     ]
 
     # 如果有图表，添加图片URL
@@ -584,6 +620,7 @@ def calculate_soluble(
         "success": True,
         "data": {
             "statistics": statistics,  # 统计结论
+            "available_ions": available_ions,  # 实际参与计算的离子列清单
             "ternary_data": ternary_data,  # 三元图分布（核心）
             "balance_data": balance_data  # 电荷平衡数据（核心）
         },
@@ -769,12 +806,18 @@ result = calculate_soluble(
 
         # Step 2: 获取气体数据（可选）
         gas_records = None
+        gas_missing_reason = None
         if gas_file_path:
             try:
                 gas_records = context.get_data(gas_file_path)
                 if isinstance(gas_records, list) and len(gas_records) > 0:
                     logger.info("[calculate_soluble] 加载气体数据", records=len(gas_records))
+                else:
+                    gas_records = None
+                    gas_missing_reason = f"气体数据引用 {gas_file_path} 加载成功但内容为空"
             except Exception as exc:
+                gas_records = None
+                gas_missing_reason = f"气体数据加载失败: {sanitize_error_text(exc)}"
                 logger.warning(f"[calculate_soluble] 气体数据加载失败: {exc}")
 
         # Step 3: 合并离子和气体数据
@@ -789,6 +832,28 @@ result = calculate_soluble(
             analysis_type=analysis_type
         )
 
+        # 规范（query-tool-development §2）：气体数据缺失导致 SOR/NOR 静默缺失时，必须以
+        # partial 声明缺口及原因，不能只显示 "SOR均值: None"
+        if result.get("success") and gas_missing_reason:
+            sor_nor_stats = result.get("data", {}).get("statistics", {}).get("sor_nor", {})
+            missing_parts = []
+            if "sor_mean" not in sor_nor_stats:
+                missing_parts.append("SOR")
+            if "nor_mean" not in sor_nor_stats:
+                missing_parts.append("NOR")
+            if missing_parts:
+                result["status"] = "partial"
+                result["metadata"] = {
+                    **(result.get("metadata") or {}),
+                    "gas_data_missing": gas_missing_reason,
+                    "missing_outputs": missing_parts,
+                }
+                result["summary"] = (
+                    f"{result.get('summary', '')}\n"
+                    f"⚠️ 部分结果缺失：{gas_missing_reason}，{('、'.join(missing_parts))} 无法计算；"
+                    "离子统计与三元图结果不受影响。"
+                )
+
         # Step 5: 保存分析结论（供后续Agent引用）
         if result.get("success") and context is not None:
             try:
@@ -796,7 +861,8 @@ result = calculate_soluble(
                 statistics = result.get("data", {}).get("statistics", {}) if result.get("data") else {}
                 summary = {
                     "status": "success",
-                    "available_ions": result.get("data", {}).get("series", []),
+                    # 使用实际的离子列清单（data 中无 series 字段，此前恒为空列表）
+                    "available_ions": result.get("data", {}).get("available_ions", []),
                     "statistics": statistics,
                     "visuals_count": len(result.get("visuals", [])),
                     "visuals": [
@@ -936,7 +1002,7 @@ if __name__ == "__main__":
     ]
     result = calculate_soluble(data=test_records)
     print(f"Status: {result['status']}")
-    print(f"Ions: {[s['name'] for s in result['data']['series']]}")
+    print(f"Ions: {result['data']['available_ions']}")
     print(f"Visuals: {len(result.get('visuals', []))}")
     print("\n=== Statistics ===")
     print(f"Balance Stats: {result['data']['statistics']['balance']}")

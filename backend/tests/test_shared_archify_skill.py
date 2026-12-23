@@ -30,8 +30,8 @@ async def test_shared_archify_skill_is_published_for_assistant_mode():
     )
 
     assert name == "架构图绘制技能"
-    assert "standalone HTML 图" in description
-    assert "候选 JSON" in description
+    assert "架构、工作流、序列、数据流和生命周期图" in description
+    assert "JSON authoring" in description
     assert any(
         skill["name"] == "架构图绘制技能" and Path(skill["file"]).name == "archify.md"
         for skill in listing["data"]["skills"]

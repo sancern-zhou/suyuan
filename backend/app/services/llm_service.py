@@ -2,7 +2,7 @@
 LLM Service
 
 提供LLM调用服务，支持JSON格式响应解析。
-支持多种LLM provider: deepseek, minimax, openai, agnes, glm, bailian
+支持多种LLM provider: deepseek, minimax, openai, agnes, bailian, scnet/scnet2, go/go2
 """
 import asyncio
 import json
@@ -86,6 +86,10 @@ OPENCODE_GO_USER_AGENT = "suyuan-agent/1.0"
 
 # OpenCode Go 订阅 provider：go 为原有套餐，go2 为第二个套餐（可配置更高优先级）
 OPENCODE_GO_PROVIDERS = frozenset({"go", "go2"})
+
+# 中科曙光 SCNET token-plan provider：scnet 为原有套餐，scnet2 为第二个套餐
+# （同一 Anthropic 兼容网关、不同 token key，在模型链中按需排序）
+SCNET_PROVIDERS = frozenset({"scnet", "scnet2"})
 
 
 def _parse_extra_headers(raw: str) -> Dict[str, str]:
@@ -771,7 +775,7 @@ class LLMService:
                 # （含 thinking 历史+tools 连续 4 次返回 200 且无 thinking 块），
                 # 旧的 HTTP 400 结论针对已下线的旧模型。scnet 按模型档位走分级策略，
                 # 其余 provider 新用户轮次一律关闭。
-                if self.provider == "scnet":
+                if self.provider in SCNET_PROVIDERS:
                     from app.services.llm_thinking_policy import (
                         get_agent_caller_tier,
                         get_request_tier,
@@ -782,7 +786,7 @@ class LLMService:
                         disable,
                         reason,
                     ) = should_disable_thinking(
-                        settings.scnet_disable_thinking,
+                        getattr(settings, f"{self.provider}_disable_thinking", True),
                         request_tier=get_request_tier(),
                         caller_tier=get_agent_caller_tier(),
                     )
@@ -803,7 +807,7 @@ class LLMService:
                 )
         else:
             api_params["messages"] = self._strip_thinking_blocks(sanitized_messages)
-            if self.provider == "scnet" and not is_deepseek:
+            if self.provider in SCNET_PROVIDERS and not is_deepseek:
                 from app.services.llm_thinking_policy import (
                     get_agent_caller_tier,
                     get_request_tier,
@@ -811,7 +815,7 @@ class LLMService:
                 )
 
                 disable, reason = should_disable_thinking(
-                    settings.scnet_disable_thinking,
+                    getattr(settings, f"{self.provider}_disable_thinking", True),
                     request_tier=get_request_tier(),
                     caller_tier=get_agent_caller_tier(),
                 )
@@ -1081,14 +1085,6 @@ class LLMService:
             "model_env": "GO2_MODEL",
             "model_default": "deepseek-v4.1-flash",
         },
-        # 智谱 GLM Coding Plan（OpenAI + Anthropic 兼容协议）
-        "glm": {
-            "url_env": "GLM_BASE_URL",
-            "url_default": "https://open.bigmodel.cn/api/coding/paas/v4",
-            "key_env": "GLM_API_KEY",
-            "model_env": "GLM_MODEL",
-            "model_default": "glm-5.3-flash",
-        },
         # 中科曙光 SCNET Token Plan（Anthropic 兼容协议）
         "scnet": {
             "url_env": "SCNET_BASE_URL",
@@ -1096,6 +1092,14 @@ class LLMService:
             "key_env": "SCNET_API_KEY",
             "model_env": "SCNET_MODEL",
             "model_default": "Qwen3.8-Max",
+        },
+        # 第二个 SCNET Token Plan 套餐；在模型链中排在 scnet 之后即可作为回退
+        "scnet2": {
+            "url_env": "SCNET2_BASE_URL",
+            "url_default": "https://api.scnet.cn/api/llm/anthropic",
+            "key_env": "SCNET2_API_KEY",
+            "model_env": "SCNET2_MODEL",
+            "model_default": "DeepSeek-V4.1-Flash",
         },
     }
 
@@ -1496,39 +1500,22 @@ class LLMService:
                 self.model = os.getenv(config["model_env"], config["model_default"])
                 logger.debug("llm_go_model_fallback_to_env", model=self.model)
 
-        elif self.provider == "glm":
-            self.api_mode = getattr(settings, "glm_api_mode", "anthropic_messages")
+        elif self.provider in SCNET_PROVIDERS:
+            self.api_mode = getattr(settings, f"{self.provider}_api_mode", "anthropic_messages")
             self.base_url = (
-                settings.glm_base_url
+                getattr(settings, f"{self.provider}_base_url", None)
                 or os.getenv(config["url_env"])
-                or os.getenv("OPENAI_BASE_URL")
                 or config["url_default"]
             )
             self.api_key = (
-                settings.glm_api_key
+                getattr(settings, f"{self.provider}_api_key", None)
                 or os.getenv(config["key_env"])
-                or settings.anthropic_auth_token
-                or os.getenv("ANTHROPIC_AUTH_TOKEN")
-                or settings.anthropic_api_key
-                or os.getenv("ANTHROPIC_API_KEY")
                 or ""
             )
-            self.model = settings.glm_model
+            self.model = getattr(settings, f"{self.provider}_model", None)
             if not self.model:
                 self.model = os.getenv(config["model_env"], config["model_default"])
-                logger.debug("llm_glm_model_fallback_to_env", model=self.model)
-
-        elif self.provider == "scnet":
-            self.api_mode = getattr(settings, "scnet_api_mode", "anthropic_messages")
-            self.base_url = settings.scnet_base_url
-            self.api_key = settings.scnet_api_key or ""
-            self.model = settings.scnet_model
-            if not self.base_url:
-                self.base_url = os.getenv(config["url_env"], config["url_default"])
-                logger.debug("llm_scnet_base_url_fallback_to_env", base_url=self.base_url)
-            if not self.model:
-                self.model = os.getenv(config["model_env"], config["model_default"])
-                logger.debug("llm_scnet_model_fallback_to_env", model=self.model)
+                logger.debug("llm_scnet_model_fallback_to_env", provider=self.provider, model=self.model)
 
         else:
             # 回退到环境变量
@@ -1596,7 +1583,7 @@ class LLMService:
             )
             return
 
-        if self.provider in ["deepseek", "mimo", "glm", "minimax", "bailian", "scnet"]:  # 支持 Anthropic 格式的提供商
+        if self.provider in ["deepseek", "mimo", "minimax", "bailian", "scnet", "scnet2"]:  # 支持 Anthropic 格式的提供商
             try:
                 from anthropic import AsyncAnthropic
 
@@ -1612,17 +1599,10 @@ class LLMService:
                 elif self.provider == "deepseek":
                     # DeepSeek 的 Anthropic 格式端点
                     anthropic_base_url = settings.deepseek_base_url.replace("/v1", "/anthropic")
-                elif self.provider == "glm":
-                    anthropic_base_url = (
-                        settings.glm_anthropic_base_url
-                        or settings.anthropic_base_url
-                        or os.getenv("ANTHROPIC_BASE_URL")
-                        or "https://open.bigmodel.cn/api/anthropic"
-                    )
                 elif self.provider == "bailian":
                     anthropic_base_url = settings.bailian_base_url
-                elif self.provider == "scnet":
-                    anthropic_base_url = settings.scnet_base_url
+                elif self.provider in SCNET_PROVIDERS:
+                    anthropic_base_url = getattr(settings, f"{self.provider}_base_url")
                 else:
                     logger.error(
                         "llm_anthropic_unsupported_provider",
@@ -1655,15 +1635,6 @@ class LLMService:
                     self.anthropic_client = AsyncAnthropic(
                         api_key=self.api_key,
                         auth_token=None,
-                        base_url=anthropic_base_url,
-                        timeout=request_timeout,
-                        max_retries=2
-                    )
-                elif self.provider == "glm":
-                    # GLM Anthropic 兼容端点使用 ANTHROPIC_AUTH_TOKEN/Bearer 认证。
-                    self.anthropic_client = AsyncAnthropic(
-                        api_key=None,
-                        auth_token=self.api_key,
                         base_url=anthropic_base_url,
                         timeout=request_timeout,
                         max_retries=2
@@ -1760,6 +1731,23 @@ class LLMService:
         Returns:
             LLM响应的文本内容
         """
+        # anthropic_messages 模式的 provider（scnet/scnet2 等）不能拼 OpenAI 风格的
+        # /chat/completions URL（网关返回 401）。整体委托 chat_anthropic：其候选链
+        # 按候选各自的 api_mode 选择协议，混合链（如 scnet → go2）也能正确回退。
+        # 该路径下超时由 anthropic client 的 provider_http_timeout 决定，chat 的
+        # timeout 参数不生效；流式避免网关首字节超时的优化仅 chat_completions 需要。
+        if self.api_mode == "anthropic_messages":
+            response = await self.chat_anthropic(
+                messages=messages,
+                max_tokens=max_tokens,
+                temperature=self.temperature if temperature is None else temperature,
+            )
+            return "".join(
+                block.text
+                for block in response.get("content", [])
+                if getattr(block, "type", None) == "text" and getattr(block, "text", None)
+            )
+
         original_state = self._snapshot_provider_state()
         candidates = parse_fallback_candidates(
             original_state["provider"],
@@ -2458,7 +2446,6 @@ class LLMService:
         - OpenAI/DeepSeek: "maximum context length" / "token limit exceeded"
         - Anthropic: "prompt is too long"
         - MIMO/火山: "context length exceeded" / "token limit"
-        - 智谱 GLM: "maximum context length"
 
         Args:
             error: 异常对象

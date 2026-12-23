@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta
 from math import cos, radians
 from typing import Any
@@ -13,6 +14,7 @@ from app.db.models import ERA5ReanalysisData, ObservedWeatherData
 from app.db.weather_database import weather_async_session
 from app.fetchers.emission.permit_license_crawler.models import PermitLicense, PermitPollutionDetail
 from app.services.data_registry import DataRegistryService, data_registry
+from app.utils.error_sanitizer import sanitize_error_text
 
 from .inventory_asset import XUCHANG_INVENTORY_DATA_ID
 
@@ -121,7 +123,8 @@ class XuchangUpwindPermitRepository:
             ]
         if not include_emission_inventory:
             return self._merge_candidates(permit_candidates, [])
-        inventory_candidates = self._inventory_candidates_in_bounds(
+        inventory_candidates = await asyncio.to_thread(
+            self._inventory_candidates_in_bounds,
             min_lat=receptor_lat - lat_offset,
             max_lat=receptor_lat + lat_offset,
             min_lon=receptor_lon - lon_offset,
@@ -154,7 +157,8 @@ class XuchangUpwindPermitRepository:
                 self._candidate_payload(license_row, detail)
                 for license_row, detail in rows.tuples()
             ]
-        inventory_candidates = self._inventory_candidates_in_bounds(
+        inventory_candidates = await asyncio.to_thread(
+            self._inventory_candidates_in_bounds,
             min_lat=min_lat,
             max_lat=max_lat,
             min_lon=min_lon,
@@ -187,12 +191,12 @@ class XuchangUpwindPermitRepository:
         try:
             payload = self.registry.load_dataset(self.inventory_data_id)
             entry = self.registry.get_metadata(self.inventory_data_id)
-        except (KeyError, OSError, ValueError) as exc:
+        except (KeyError, OSError, ValueError, TypeError) as exc:
             self._inventory_records = []
             self._inventory_status = {
                 "status": "unavailable",
                 "data_id": self.inventory_data_id,
-                "reason": str(exc),
+                "reason": sanitize_error_text(exc, limit=200) or "排放清单资产读取失败",
             }
             return self._inventory_records
         self._inventory_records = [

@@ -101,6 +101,8 @@ def trajectory_scope(session_id=None, *, run_id=None, source=None):
         "root_run_id": previous.get("root_run_id") or current_run,
         "kind": kind,
     }
+    if previous.get("session_id") and previous.get("session_id") != current_session:
+        scope["parent_session_id"] = previous["session_id"]
     if previous.get("run_id") and _scope_identity(previous) != _scope_identity(scope):
         scope["parent_run_id"] = previous["run_id"]
         scope["parent_tool_call_id"] = _tool_call_id(previous)
@@ -117,9 +119,16 @@ def trajectory_scope(session_id=None, *, run_id=None, source=None):
             pass
 
 
-def current_trajectory_ref():
+def current_trajectory_ref(*, include_tool_call_id: bool = False):
     scope = _scope.get() or {}
-    return {key: scope[key] for key in ("session_id", "root_session_id", "run_id") if scope.get(key)}
+    ref = {
+        key: scope[key]
+        for key in ("session_id", "root_session_id", "run_id", "root_run_id")
+        if scope.get(key)
+    }
+    if include_tool_call_id and (tool_call_id := _tool_call_id(scope)):
+        ref["tool_call_id"] = tool_call_id
+    return ref
 
 
 def record_request_budget(result, *, within_budget: bool):

@@ -59,8 +59,13 @@ def test_work_item_whitelist_strips_fields():
         },
     )
 
-    assert request.work_item.model_dump() == _work_item()
+    assert request.work_item.model_dump() == {**_work_item(), "review_version": None, "view": None}
     assert request.work_item.model_dump(exclude_none=True) == _work_item()
+
+
+def test_work_item_accepts_explicit_review_version():
+    request = _request("expert", work_item={**_work_item(), "review_version": 3})
+    assert request.work_item.model_dump(exclude_none=True) == {**_work_item(), "review_version": 3}
 
 
 def test_work_item_optional_fields_can_be_absent():
@@ -298,3 +303,32 @@ def test_work_item_values_cannot_close_work_item_tag():
     assert "<instruction>" not in current_turn
     assert current_turn.count("</work_item>") == 1
     assert "\\u003c/work_item\\u003e" in current_turn
+
+
+def test_bounded_workbench_view():
+    view = dict(instance="a"*32, version="1", revision=2, selection="N1",
+                window="", nodes=["N1"], following=True)
+    item = routes.WorkItemContext(**_work_item(), view=view)
+    assert item.view.selection == "N1"
+    for invalid in ({"nodes": ["x"*181]}, {"revision": -1}, {"extra": "x"}):
+        with pytest.raises(ValidationError):
+            routes.WorkItemContext(**_work_item(), view={**view, **invalid})
+
+
+def test_admin_workbench_binding_and_session_isolation():
+    bindings = {"review": SimpleNamespace(workbench_id="smart-event", kind="smart_event")}
+    admin = SimpleNamespace(is_admin=True)
+    routes._check_workbench_request(_request("review"), admin, bindings)
+    routes._check_workbench_request(_request("assistant", work_item=None), USER, bindings)
+    with pytest.raises(routes.HTTPException) as denied:
+        routes._check_workbench_request(_request("review"), USER, bindings)
+    assert denied.value.status_code == 403
+    for item in (None, dict(_work_item(), kind="order"), dict(_work_item(), workbench_id="other")):
+        with pytest.raises(routes.HTTPException) as mismatch:
+            routes._check_workbench_request(_request("review", work_item=item), admin, bindings)
+        assert mismatch.value.status_code == 400
+    routes._check_workbench_session("review", {"mode": "review"}, bindings)
+    for old, new in (("custom", "review"), ("review", "assistant"), ("order", "review")):
+        with pytest.raises(routes.HTTPException) as conflict:
+            routes._check_workbench_session(new, {"mode": old}, bindings)
+        assert conflict.value.status_code == 409

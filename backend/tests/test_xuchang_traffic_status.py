@@ -205,8 +205,62 @@ def test_xuchang_registers_traffic_status_tool():
 
 
 def test_other_projects_do_not_register_traffic_status_tool():
-    context = load_project_context("jiangxi")
+    from app.project_config.models import BackendManifest, ProjectContext, ProjectManifest
 
+    context = ProjectContext(
+        manifest=ProjectManifest(
+            schema_version=1,
+            project="other",
+            modules=[],
+            backend=BackendManifest(),
+        ),
+        module_manifests={},
+        enabled_modules=frozenset({"core"}),
+    )
     registry = create_global_tool_registry(context=context)
 
     assert "query_xuchang_traffic_status" not in registry.list_tools()
+
+
+async def test_tool_rejects_invalid_query_parameters_with_legal_values(monkeypatch):
+    async def unexpected_quota_check():
+        raise AssertionError("invalid parameters must not consume quota")
+
+    monkeypatch.setattr("app.tools.xuchang.traffic_status.tool.quota_exceeded", unexpected_quota_check)
+    tool = XuchangTrafficStatusTool(client=StubClient())  # type: ignore[arg-type]
+
+    bad_type = await tool.execute(query_type="area")
+    assert bad_type["status"] == "failed"
+    assert "around, road" in bad_type["summary"]
+
+    bad_coord = await tool.execute(latitude=34.0, longitude=113.8, coord_type="unknown")
+    assert bad_coord["status"] == "failed"
+    assert "wgs84, gcj02, bd09ll" in bad_coord["summary"]
+
+    bad_radius = await tool.execute(latitude=34.0, longitude=113.8, radius=0)
+    assert bad_radius["status"] == "failed"
+    assert "1~1000" in bad_radius["summary"]
+
+    bad_grade = await tool.execute(latitude=34.0, longitude=113.8, road_grade=9)
+    assert bad_grade["status"] == "failed"
+    assert "0~5" in bad_grade["summary"]
+
+    bad_lat = await tool.execute(latitude=91, longitude=113.8)
+    assert bad_lat["status"] == "failed"
+    assert "-90~90" in bad_lat["summary"]
+
+
+async def test_tool_sanitizes_client_error_details():
+    class FailingClient:
+        async def query_around(self, **_):
+            raise BaiduTrafficError(
+                500, "请求失败 https://api.map.baidu.com/traffic?ak=secret&sn=token"
+            )
+
+    result = await XuchangTrafficStatusTool(client=FailingClient()).execute(  # type: ignore[arg-type]
+        latitude=34.0, longitude=113.8
+    )
+
+    assert result["status"] == "failed"
+    assert "api.map.baidu.com" not in result["error"]
+    assert "secret" not in result["summary"]

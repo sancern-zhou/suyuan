@@ -32,7 +32,7 @@ def test_project_selection_and_registration_errors(monkeypatch):
     job = object()
     backend = SimpleNamespace(fetchers=["local"], weather_history=None)
     manifest = SimpleNamespace(project="example", backend=backend)
-    context = SimpleNamespace(manifest=manifest)
+    context = SimpleNamespace(manifest=manifest, enabled_modules=frozenset())
     monkeypatch.setattr(lifecycle, "project_fetchers", lambda project, explicit: {"local": lambda: job})
     assert lifecycle._configured_fetchers(context) == [job]
     backend.fetchers = []

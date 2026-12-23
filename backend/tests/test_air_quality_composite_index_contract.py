@@ -1,4 +1,4 @@
-"""综合指数加权口径只注入取数/研判/成稿模式。"""
+"""综合指数口径只在提示词中指引读取手册，不内联公式。"""
 
 from app.agent.prompts import prompt_builder as pb
 
@@ -17,20 +17,31 @@ def test_composite_index_contract_injected_for_query_expert_report(monkeypatch):
         assert pb.AIR_QUALITY_COMPOSITE_INDEX_CONTRACT not in prompt
 
 
-def test_composite_index_contract_carries_weights_and_annual_limits():
+def test_composite_index_contract_points_to_manual():
     text = pb.AIR_QUALITY_COMPOSITE_INDEX_CONTRACT
 
-    assert "3×I(PM2.5)" in text
-    assert "2×I(O3-8h)" in text and "2×I(NO2)" in text
-    assert "PM2.5 30" in text and "PM10 60" in text
-    assert "旧标准" in text and "权重均为 1" in text
+    assert "execute_python_air_quality_index_manual.md" in text
+    assert "calculate_air_quality_index" in text
+    assert "calculate_composite_index" in text
+    assert "禁止" in text and "手写" in text
 
 
-def test_composite_index_contract_carries_rounding_rules():
+def test_composite_index_contract_does_not_inline_formula():
     text = pb.AIR_QUALITY_COMPOSITE_INDEX_CONTRACT
 
-    assert "GB/T 8170-2008" in text and "四舍六入五成双" in text
-    assert "IAQI" in text and "向上取整" in text
-    assert "单项质量指数" in text and "保留3位" in text
-    assert "综合指数按单项指数3位加权求和后保留3位" in text
-    assert "由固定计算流程完成" in text and "不得自行提前修约" in text
+    for forbidden in (
+        "3×I(",
+        "PM2.5 30",
+        "PM10 60",
+        "保留3位",
+        "四舍六入五成双",
+        "Ii = Ci / Si",
+        "= ΣIi",
+    ):
+        assert forbidden not in text
+
+
+def test_composite_index_contract_still_requires_caliber_label():
+    text = pb.AIR_QUALITY_COMPOSITE_INDEX_CONTRACT
+
+    assert "新标准" in text and "旧标准" in text and "不得混用" in text

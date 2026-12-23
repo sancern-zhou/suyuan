@@ -743,6 +743,7 @@ def test_screen_snapshot_fetcher_is_registered_for_xuchang():
     context = SimpleNamespace(
         enabled_modules={"legacy", "xuchang-air-quality"},
         manifest=SimpleNamespace(
+            project="xuchang",
             backend=SimpleNamespace(
                 fetchers=["xuchang_screen_snapshot_fetcher"],
                 weather_history=None,

@@ -211,18 +211,23 @@ class ReactAgentAPI {
     }
   }
 
-  async steer(sessionId, message, inputId = null) {
+  async steer(sessionId, message, inputId = null, workItem = null) {
     const url = `${API_BASE_URL}/agent/${encodeURIComponent(sessionId)}/steer`
+    const body = { message, input_id: inputId }
+    // 工作台里提交时的目标快照：服务端据此拒投切项后的旧输入。
+    if (workItem) body.work_item = workItem
     const response = await authFetch(url, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ message, input_id: inputId })
+      body: JSON.stringify(body)
     })
 
     if (!response.ok) {
-      throw new Error(`HTTP error! status: ${response.status}`)
+      const error = new Error(`HTTP error! status: ${response.status}`)
+      error.status = response.status
+      throw error
     }
 
     return await response.json()

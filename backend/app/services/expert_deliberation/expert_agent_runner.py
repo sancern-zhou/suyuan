@@ -80,7 +80,7 @@ class LLMExpertAgentRunner:
             mode_tools = set(get_tools_by_mode(expert.deliberation_mode).keys())
         except Exception:
             mode_tools = set()
-        allowed = (set(expert.tool_whitelist) | {"TodoRead", "TodoWrite"}) & mode_tools
+        allowed = (set(expert.tool_whitelist) | {"todo_read", "todo_write"}) & mode_tools
         return {name: tool for name, tool in registry.items() if name in allowed}
 
     def _build_prompt(
@@ -305,7 +305,7 @@ class LLMExpertAgentRunner:
             if data.get("is_error"):
                 continue
             tool_name = str(data.get("tool_name") or data.get("tool_use_id") or "tool")
-            if tool_name in {"TodoRead", "TodoWrite"}:
+            if tool_name in {"todo_read", "todo_write"}:
                 continue
             result = data.get("result")
             statement = self._summarize_tool_result(tool_name, result)

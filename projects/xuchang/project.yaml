@@ -287,6 +287,8 @@ backend:
       - airdata_calc_report_summary
       - xuchang_station_catalog
       - xuchang_cube_metrics
+      # 会话数据文件的有界查看（字段/筛选/分页），统计计算仍走 execute_python
+      - read_data
       - execute_python
     expert:
       - run_agent_workflow
@@ -323,6 +325,8 @@ backend:
       - create_business_chart
       # 正式报告收口：保存 QMD、渲染 HTML/Word、验收并触发右侧预览
       - create_report_package
+      # 会话数据文件的有界查看（字段/筛选/分页），统计计算仍走 execute_python
+      - read_data
       - execute_python
       # PPTX 自由创作（技能 pptx_authoring）的渲染级 QA 验收闭环
       - validate_pptx
@@ -350,6 +354,8 @@ backend:
       - meteorological_trajectory_analysis
       - resolve_station_geo
       - execute_sql_query
+      # 会话数据文件的有界查看（字段/筛选/分页），统计计算仍走 execute_python
+      - read_data
       - execute_python
       - create_business_chart
     # 报告 DAG 常规分析专家子模式：仅监测数据研判工具，气象归因引用上游气象节点
@@ -366,6 +372,8 @@ backend:
       - xuchang_cube_metrics
       # 【暂时下线 2026-10-27】query_national_city_air_quality 不对 Agent 暴露
       - execute_sql_query
+      # 会话数据文件的有界查看（字段/筛选/分页），统计计算仍走 execute_python
+      - read_data
       - execute_python
       - create_business_chart
     # 报告 DAG 常规空气质量监测问数子模式：仅监测历史取数与核算工具，
@@ -385,6 +393,8 @@ backend:
       - xuchang_cube_metrics
       # 【暂时下线 2026-10-27】query_national_city_air_quality 不对 Agent 暴露
       - resolve_station_geo
+      # 会话数据文件的有界查看（字段/筛选/分页），统计计算仍走 execute_python
+      - read_data
       - execute_python
       - create_business_chart
     # 报告 DAG 气象与空气质量预报问数子模式：仅气象实况/预报与预报产品取数工具
@@ -402,6 +412,8 @@ backend:
       - xuchang_cube_metrics
       - resolve_station_geo
       - execute_postgres_sql_query
+      # 会话数据文件的有界查看（字段/筛选/分页），统计计算仍走 execute_python
+      - read_data
       - execute_python
       - create_business_chart
     report:
@@ -414,6 +426,8 @@ backend:
       - edit_file
       - create_business_chart
       - execute_python
+      # 会话数据文件的有界查看（字段/筛选/分页），统计计算仍走 execute_python
+      - read_data
       # PPTX 自由创作（技能 pptx_authoring）的渲染级 QA 验收闭环
       - validate_pptx
       # DOCX/XLSX 自由创作（技能 docx_authoring/xlsx_authoring）的验收闭环
@@ -598,17 +612,17 @@ backend:
       exclude_tables: [openmeteoairqualityforecast72h]
       alternate_table_hints:
         dat_station_hour: >-
-          许昌国控站点小时/日长历史不通过 execute_sql_query 查询；请改用 execute_crawler_sql_query，并按其工具描述中的真实表字段契约生成查询。
+          许昌国控站点小时数据用本工具查 dat_zhongda_station_hour（2026-08-26 起）/dat_zhongda_station_minute（5分钟实时）；旧镜像 StationHour 已停更下架。字段契约用 describe_table 获取。
         dat_station_day: >-
-          许昌国控站点小时/日长历史不通过 execute_sql_query 查询；请改用 execute_crawler_sql_query，并按其工具描述中的真实表字段契约生成查询。
+          许昌国控站点日值优先 query_airdata_platform（v_s_d_app_145/v_s_d_src_145）；2026-08-26 起可由 dat_zhongda_station_hour 聚合；旧镜像 StationDay 已停更下架。
       schema_description: |-
         监测数据SQL Server查询工具（许昌）。二选一：describe_table 查表结构，或 sql 执行 SELECT。硬约束：只允许 SELECT；最大 1000 条；中文串加 N 前缀；分页用 TOP。database 默认 XcAiDb。
         【常用表索引】WeatherForecast7Day(7天预报)/XuchangNmcHourlyWeatherForecast(NMC逐3小时气象)/XuchangWeatherComDailyForecast(许昌1-15日)/CurrentAirQuality(当前+今明摘要)/CityAQIPublishHistory·CityDayAQIPublishHistory(城市小时·日)/dat_zhongda_station_minute·hour·city_hour(中大平台)/city_168_statistics_*·province_statistics_*(统计)。
-        【路由】国控站 5 分钟与最新小时实时数据（"最近5分钟数据"类问题）用本工具 dat_zhongda_station_minute/dat_zhongda_station_hour（实时在流）；国控站点小时/日长历史改用 execute_crawler_sql_query；国控站点日值（日及以上）优先 query_airdata_platform（v_s_d_app_145/v_s_d_src_145），长历史才用 crawler StationDay。各表字段与样例行用 describe_table 获取。
+        【路由】国控站 5 分钟与最新小时实时数据（"最近5分钟数据"类问题）用本工具 dat_zhongda_station_minute/dat_zhongda_station_hour（实时在流）；国控站点小时/日历史（2026-08-26 起）直接用本工具 dat_zhongda_station_hour/minute；国控站点日值（日及以上）优先 query_airdata_platform（v_s_d_app_145/v_s_d_src_145）；旧镜像 StationHour/StationDay 已停更下架，勿用。各表字段与样例行用 describe_table 获取。
 
         【高频表口径规则】字段清单用 describe_table 获取，此处只列硬规则。城市/区划名称与代码从项目上下文获取，不得把 {city_name}/{city_code} 模板变量原样写进 SQL；不同表的城市字段不同，禁止跨表套用字段名。
         【状态口径】用户未明确要求标况（标准状态/参比状态）时，仅查询并返回实况数据，不得并列返回两种口径；仅用户明确要求标况或实况/标况对比时才查标况并分别标注。状态口径与原始/审核、实时/定版、考核口径不得混同；数据源未说明差异原因时不得自行解释。
-        【数据源优先级】国控站点小时/日长历史与城市长历史使用 execute_crawler_sql_query。中大平台站点5分钟/小时数据仍使用本工具的 dat_zhongda_station_minute/dat_zhongda_station_hour（实时在流）；crawler 库 StationHour 为政府侧采集镜像、2026-11-15 起停更，勿用于最新值。
+        【数据源优先级】国控站点小时/5分钟实时与 2026-08-26 以来的历史用本工具的 dat_zhongda_station_minute/dat_zhongda_station_hour；城市长历史与站点目录用 execute_crawler_sql_query；crawler 库旧镜像 StationHour/StationDay 已停更（2026-11-15）下架不开放。
         【预报数据源优先级】未来逐3小时气象预报优先 XuchangNmcHourlyWeatherForecast（NMC 官方，7天）；中国天气网日预报与之同源归并。
         【气象边界】许昌气象实况与历史网格用 get_weather_data（本工具无许昌气象表，dat_weather_hour 无许昌数据）；边界层高度/短波辐射缺口直接 get_weather_forecast；许昌城区 1-15 日日预报只查 XuchangWeatherComDailyForecast（city_code='101180401'，已含温度/天气/风向风力，勿再叠加其他源）。
         【字段陷阱】PM2.5 列名=PM2_5（非 PM25）；日值列带 _24h 后缀（臭氧为 O3_8h_24h）；中大表城市字段=area、站点=station_code、时间=time_point，须过滤 data_table_type='Act' AND parameter_type='gp'；无效值站点表 -99 / 城市表 -999，统计前必须排除；质量标记列（*_mark）非空表示带标记值，慎用于统计；dat_zhongda_city_hour 查 2026 年数据必须加 data_type_plan='155th'（用错规划期返回空）；city_168/province_statistics 同名双标准表注意新旧。

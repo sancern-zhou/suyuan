@@ -32,9 +32,10 @@ def test_station_and_city_query_modes_split_by_table_level():
     progress = {}
 
     assert station is not None and city is not None
-    # 站点模式：采集库 SQL + 乡镇站目录解析/中台链路（成对配置）+ 5 分钟工具
+    # 站点模式：中台国控站表 SQL（execute_sql_query）+ 采集库目录/乡镇链路 + 5 分钟工具
     assert allowed_tools(station, progress) == {
         "execute_crawler_sql_query",
+        "execute_sql_query",
         "xuchang_station_catalog",
         "query_airdata_platform",
         "get_5min_data",
@@ -44,8 +45,9 @@ def test_station_and_city_query_modes_split_by_table_level():
 
     station_acquire = current_phase(station, progress).description
     city_acquire = current_phase(city, progress).description
-    # 表契约直接注入 acquire 阶段说明，避免模型猜字段
-    assert "StationHour" in station_acquire and "StationDay" in station_acquire
+    # 停更镜像表 StationHour/StationDay 已下架不再注入契约；站点层级保留 Station 目录契约
+    assert "**StationHour**" not in station_acquire and "**StationDay**" not in station_acquire
+    assert "**Station**" in station_acquire
     assert "CityHour" in city_acquire and "CityYearPm25Avg" in city_acquire
     # 城市契约只注入城市表字段；站点独有字段（如 UniqueCode）不出现
     assert "UniqueCode" not in city_acquire
@@ -265,28 +267,66 @@ def test_deliver_prompt_mentions_submit_result_when_injected():
     assert "tools 为空" in without_submit
 
 
-def test_phase_prompt_lists_visible_tools_to_align_with_schema():
-    """提示显式列出本阶段可见工具，避免模型凭记忆调用已被过滤的工具。"""
-    definition = get_mode_workflow("query_monitoring")
-    prompt = render_phase_prompt(definition, {"phase_index": 0})
-    assert "本阶段可见工具：" in prompt
-    assert "execute_sql_query" in prompt
-    assert "execute_crawler_sql_query" in prompt
+def test_normalize_rolls_back_to_acquire_for_workflow_query_tools():
+    """归一化阶段请求本工作流取数工具时回退到 acquire，而不是永久拦截。
 
-
-def test_blocked_observation_recalls_allowed_tools():
-    """阶段越权错误要回传本阶段合法工具，模型下一步即可改用而非原地重试。"""
+    历史事故：acquire 每轮全成功即推进，而通用提示词要求"重查询每轮 4~6 个、
+    超出下一轮继续"，多站点×多时段取数必然跨轮。2026-12-15 实测一个运行在
+    normalize 阶段被拦 57 次，紫马岭整站数据缺失。
+    """
     runtime = AgentRuntime.__new__(AgentRuntime)
     runtime.config = SimpleNamespace(extra_tool_names=None)
-    state = RunState(session_id="fw-test", user_query="取数", mode="query_monitoring")
-    state.fixed_workflow_progress = {"phase_index": 1}
+    state = RunState(session_id="s", user_query="取数", mode="query_monitoring")
+    state.fixed_workflow_progress = {"phase_index": 1}  # normalize
+    action = {"type": "TOOL_CALL", "tool": "execute_sql_query", "args": {"sql": "SELECT 1"}}
 
-    observation = runtime._fixed_workflow_blocked_observation(
-        state,
-        {"type": "TOOL_CALL", "tool": "execute_crawler_sql_query", "args": {"sql": "SELECT 1"}},
-    )
+    # 回退放行：不再产生拦截观察，阶段回到 acquire 并获得新的修复预算。
+    assert runtime._fixed_workflow_blocked_observation(state, action) is None
+    assert state.fixed_workflow_progress["phase_index"] == 0
+    assert state.fixed_workflow_progress["acquire_rollbacks"] == 1
+
+    # 回退次数有上限：超出后按原语义拦截并声明缺口。
+    for _ in range(AgentRuntime.MAX_ACQUIRE_ROLLBACKS - 1):
+        state.fixed_workflow_progress["phase_index"] = 1
+        runtime._fixed_workflow_blocked_observation(state, action)
+    state.fixed_workflow_progress["phase_index"] = 1
+    observation = runtime._fixed_workflow_blocked_observation(state, action)
+    assert observation is not None
+    assert "normalize" in observation["summary"]
+
+
+def test_normalize_still_blocks_non_workflow_tools():
+    """回退只认本工作流的取数工具；无关工具照旧拦截。"""
+    runtime = AgentRuntime.__new__(AgentRuntime)
+    runtime.config = SimpleNamespace(extra_tool_names=None)
+    state = RunState(session_id="s", user_query="取数", mode="query_monitoring")
+    state.fixed_workflow_progress = {"phase_index": 1}
+    action = {"type": "TOOL_CALL", "tool": "create_data_chart", "args": {}}
+
+    observation = runtime._fixed_workflow_blocked_observation(state, action)
 
     assert observation is not None
-    assert "execute_crawler_sql_query" in observation["data"]["blocked_tools"]
-    assert "execute_python" in observation["data"]["allowed_tools"]
-    assert "本阶段可见工具" in observation["summary"]
+    assert "create_data_chart" in observation["summary"]
+
+
+def test_blocked_observation_names_available_tools_and_how_to_report_gaps():
+    """阶段拦截必须可自愈：列出本阶段可用工具，并说明取数缺口该怎么交代。
+
+    历史事故：某运行在 normalize 阶段想补取数，只收到"请使用本阶段可见工具
+    继续"，同一阶段被拦下 59 次，首批 4 个子代理整批没有产出。
+    """
+    runtime = AgentRuntime.__new__(AgentRuntime)
+    runtime.config = SimpleNamespace(extra_tool_names=None)
+    state = RunState(session_id="s", user_query="取数", mode="query_monitoring")
+    state.fixed_workflow_progress = {"phase_index": 1}  # normalize
+    # 用非本工作流取数工具触发拦截（本工作流取数工具已改为回退 acquire）。
+    action = {"type": "TOOL_CALL", "tool": "create_data_chart", "args": {}}
+
+    observation = runtime._fixed_workflow_blocked_observation(state, action)
+
+    assert observation is not None
+    summary = observation["summary"]
+    assert "normalize" in summary
+    assert "execute_python" in summary  # 本阶段可用工具被列出
+    assert "data_gaps" in summary  # 取数缺口的正确交代方式
+    assert observation["data"]["allowed_tools"]

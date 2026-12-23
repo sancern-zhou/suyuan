@@ -3,9 +3,16 @@
 import { accountStateKey } from '../auth/accountSession.js'
 import { projectConfig } from '../config/projectConfig.js'
 
-// 与后端 backend/app/agent/runtime/steering.py 的 STEERABLE_MODES 保持一致：
-// 只有这些模式支持把输入「引导」进正在运行的一轮（steer），其余模式只能排队。
+// 与后端 backend/app/agent/runtime/steering.py 的共享默认保持一致：
+// assistant/office 支持把输入「引导」进正在运行的一轮（steer），其余模式默认只能排队。
+// 项目可在 frontend.steerable_followup_modes 声明额外场景模式（须与
+// backend.steerable_modes 同步）；未声明时行为与原先完全一致。
 export const STEERABLE_FOLLOWUP_MODES = Object.freeze(['assistant', 'office'])
+
+export function steerableFollowupModes() {
+  const declared = projectConfig.steerableFollowupModes || []
+  return [...new Set([...STEERABLE_FOLLOWUP_MODES, ...declared])]
+}
 
 export const FOLLOWUP_DELIVERY = Object.freeze({
   GUIDE: 'guide',
@@ -15,7 +22,7 @@ export const FOLLOWUP_DELIVERY = Object.freeze({
 const PREFERENCE_PREFIX = 'followup-mode'
 
 export function isSteerableMode(mode) {
-  return STEERABLE_FOLLOWUP_MODES.includes(mode)
+  return steerableFollowupModes().includes(mode)
 }
 
 /** 未设置偏好时的模式默认：可 steer 的模式默认「引导」，其余默认「排队」。 */

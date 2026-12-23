@@ -270,13 +270,13 @@ async def test_llm_pool_fails_over_screening_to_next_client(monkeypatch):
     monkeypatch.setattr("app.services.tenders.llm.asyncio.sleep", fake_sleep)
     monkeypatch.setenv("TENDER_LLM_SCREENING_MAX_ATTEMPTS", "2")
     agnes = RecordingLLM("agnes", delay=0)
-    glm = ConnectionFailedOnceBatchLLM("glm")
+    backup = ConnectionFailedOnceBatchLLM("backup")
     pool = TenderLLMClientPool(
-        [(agnes, 1), (glm, 1)],
+        [(agnes, 1), (backup, 1)],
         screening_client_index=1,
     )
     candidates = [
-        TenderCandidate(title="环境监测服务", url="https://example.test/retry-glm")
+        TenderCandidate(title="环境监测服务", url="https://example.test/retry-backup")
     ]
 
     decisions = await pool.review_candidates(
@@ -284,8 +284,8 @@ async def test_llm_pool_fails_over_screening_to_next_client(monkeypatch):
         TenderFilterDecision(is_relevant=True, reason="pending", confidence=0.0),
     )
 
-    assert decisions["https://example.test/retry-glm"].decision_source == "agnes"
-    assert glm.review_candidates_calls == 1
+    assert decisions["https://example.test/retry-backup"].decision_source == "agnes"
+    assert backup.review_candidates_calls == 1
 
 
 @pytest.mark.asyncio

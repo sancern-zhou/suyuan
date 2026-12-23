@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any, AsyncGenerator, Optional
 
+import structlog
+
 from app.agent.markup_sanitizer import (
     DSML_TOOL_CALL_BLOCKED_NOTICE,
     strip_dsml_tool_call_markup,
@@ -13,6 +15,8 @@ from app.agent.resources.chart_placeholders import normalize_chart_placeholders,
 from .conversation_writer import ConversationWriter
 from .event_bus import RuntimeEventBus
 from .types import PlannerResult, RunState
+
+logger = structlog.get_logger()
 
 
 # 纯兜底：正常情况下会先走「停用工具 + 强制模型文本收尾」的机制
@@ -45,6 +49,21 @@ class Finalizer:
             if had_dsml:
                 sanitized = sanitized or DSML_TOOL_CALL_BLOCKED_NOTICE
             answer = await normalize_chart_placeholders(sanitized, state.session_id)
+            if not (answer or "").strip():
+                # 正常收尾却没有任何正文时，用户看到的是"运行结束但什么都没说"。
+                # 结构化交付（工作流节点）允许空正文，普通对话不允许——这里补一句
+                # 可读的收尾说明并留日志，让"模型空收尾"这件事可见，而不是静默。
+                logger.warning(
+                    "empty_completion_without_user_text",
+                    session_id=state.session_id,
+                    iteration=state.iteration,
+                    mode=state.mode,
+                )
+                answer = (
+                    "本轮运行已结束，但没有生成面向用户的结论。"
+                    "可能是任务在收尾前被中断，或模型未输出正文；"
+                    "会话记录与已生成的文件均已保留，可继续追问或要求补完。"
+                )
         state.response_text = answer or ""
         if isinstance(thought, str):
             thought = redact_chart_paths(thought)

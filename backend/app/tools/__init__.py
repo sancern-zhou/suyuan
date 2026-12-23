@@ -23,7 +23,7 @@ LLM Tools
    - generate_map - 生成高德地图配置
 
 4. Task Management Tools - 任务管理工具（housekeeping状态管理）
-   - TodoRead / TodoWrite - 读取与整体替换当前会话待办快照
+   - todo_read / todo_write - 读取与整体替换当前会话待办快照
 
 **工具选择决策：**
 - 问数模式主要绘图、前端交互式图表 → execute_echarts_python
@@ -621,6 +621,10 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
         from app.tools.utility.list_session_resources_tool import ListSessionResourcesTool
         registry.register(ListSessionResourcesTool(), priority=299)
 
+    with _loading_tool("read_data"):
+        from app.tools.utility.read_data_tool import ReadDataTool
+        registry.register(ReadDataTool(), priority=299)
+
     with _loading_tool("read_session_resource"):
         from app.tools.utility.read_session_resource_tool import ReadSessionResourceTool
         registry.register(ReadSessionResourceTool(), priority=299)
@@ -840,6 +844,12 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
         from app.tools.social.ask_user_question_tool import AskUserQuestionTool
         registry.register(AskUserQuestionTool(), priority=367)
 
+    # 场景工作台的通用视图控制：只服务带 work_item.view 的工作台对话轮次，
+    # 普通模式即使可见也不会产生命令（工具内部按可信运行上下文拒绝）。
+    with _loading_tool("workbench_view"):
+        from app.tools.workbench.view_tool import WorkbenchViewTool
+        registry.register(WorkbenchViewTool(), priority=368)
+
     # ========================================
     # Social Mode Tools（社交模式工具 - 呼吸式Agent）
     # ========================================
@@ -920,8 +930,8 @@ def create_global_tool_registry(context: ProjectContext | None = None) -> ToolRe
 
         registry.register(todo_read_tool, priority=381)
         registry.register(todo_write_tool, priority=382)
-        logger.info("tool_loaded", tool="TodoRead")
-        logger.info("tool_loaded", tool="TodoWrite")
+        logger.info("tool_loaded", tool="todo_read")
+        logger.info("tool_loaded", tool="todo_write")
     except ImportError as e:
         logger.warning("tool_import_failed", tool="task_management", error=str(e))
 

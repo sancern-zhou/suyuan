@@ -369,7 +369,11 @@ async def test_execute_returns_full_url_and_local_path_when_download_disabled(tm
     assert result["data"]["local_path"] == str(tmp_path / "visibility" / "20260609" / "15.png")
     assert result["data"]["downloaded"] is False
     assert result["data"]["visuals"] == []
-    assert result["refs"]["files"][0]["path"] == str(tmp_path / "visibility" / "20260609" / "15.png")
+    # 2026-12-15：download=False 时文件并不存在，不得为它登记 file_ref/资源
+    # （此前会登记一个永远读不到的 local_path）
+    assert "files" not in result["refs"]
+    assert result["resources"] == []
+    assert "图片未落盘" in result["summary"]
     assert result["refs"]["urls"] == [
         {
             "url": "http://10.10.10.112:8313/1034/20260609/--%2B--%2B--%2B--%2B--%2B15%2B00.png",
@@ -523,7 +527,10 @@ async def test_execute_nmc_chart_uncached_date_returns_not_found_with_hint(tmp_p
     )
 
     assert result["success"] is False
-    assert result["status"] == "not_found"
+    # 2026-12-15 规范对齐（query-tool-development §2）：状态只用四态词，
+    # 未命中缓存 = 请求无法执行 → failed + error_code
+    assert result["status"] == "failed"
+    assert result["error_code"] == "CHART_NOT_CACHED"
     assert "20260719" in result["error"]
     assert "20260831" in result["error"]
     assert "无法回填" in result["summary"]
@@ -549,4 +556,4 @@ async def test_execute_nmc_chart_specific_time_still_filters_within_date(tmp_pat
         time="08:00",
     )
     assert missed["success"] is False
-    assert missed["status"] == "not_found"
+    assert missed["status"] == "failed"

@@ -91,11 +91,34 @@ def is_chart_snapshot_path(path: str | Path) -> bool:
     return Path(path).expanduser().resolve().is_relative_to(get_chart_snapshots_dir().resolve())
 
 
+def _is_memory_md_path(path: Path) -> bool:
+    """``memory/<mode>/MEMORY.md`` 与 ``memory/<mode>/<user>/MEMORY.md`` 才是常驻层文件。
+
+    用户隔离模式（assistant、enforcement_exam）多一层用户目录。事实层目录
+    （``facts``）下的任何文件都不放行——事实条目必须经记忆工具写入，带校验与
+    文件锁；即便文件名恰好是 MEMORY.md 也不能绕过。
+    """
+    memory_root = get_memory_dir().resolve()
+    try:
+        relative = path.resolve().relative_to(memory_root)
+    except ValueError:
+        return False
+    parts = relative.parts
+    directories = parts[:-1]
+    if not 1 <= len(directories) <= 2:
+        return False
+    return not any(part.casefold() == "facts" for part in directories)
+
+
 def is_agent_protected_write_path(path: str | Path) -> bool:
     """Source/config/deploy areas that agent file tools must never modify."""
     if is_agent_sensitive_path(path) or is_chart_snapshot_path(path):
         return True
     resolved = Path(path).expanduser().resolve()
+    # 常驻层 MEMORY.md 按约定由会话 Agent 用 edit_file 维护（事实层才走记忆工具），
+    # 因此它是 memory 目录下唯一的文件放行项；其余记忆资产仍是保护范围。
+    if resolved.name == "MEMORY.md" and _is_memory_md_path(resolved):
+        return False
     protected_roots = [
         BACKEND_ROOT / "app",
         BACKEND_ROOT / "config",
@@ -103,8 +126,39 @@ def is_agent_protected_write_path(path: str | Path) -> bool:
         PROJECT_ROOT / "deploy",
         PROJECT_ROOT / ".github",
         PROJECT_ROOT / "scripts",
+        # 记忆与案例库是会话/案例资产的唯一真相：只能经记忆工具与
+        # agent_case_library 写入（带校验、上限与文件锁）。直接改文件会绕过
+        # 这些约束，历史上出现过脚本直写案例库、绕过入库校验的情况。
+        get_memory_dir(),
     ]
     return any(resolved.is_relative_to(root.resolve()) for root in protected_roots)
+
+
+def agent_skill_write_roots() -> list[Path]:
+    """技能目录：Agent 文件工具可写的技能资产位置。
+
+    技能是项目级共享资产，生效目录可能落在仓库根下的 ``projects/<id>/skills``
+    （``backend.skills_dir``），不在 :data:`BACKEND_ROOT` 之内，因此写入授权必须
+    单独显式声明——不能靠把写根放宽到整个仓库根，那会顺带打开源码与配置区。
+    目录按激活顺序去重返回；不存在的目录跳过，不把空路径算进白名单。
+    """
+    from app.agent.selection_context import active_skill_dirs
+
+    roots: list[Path] = []
+    for directory in active_skill_dirs():
+        resolved = Path(directory).expanduser().resolve()
+        if resolved.is_dir() and resolved not in roots:
+            roots.append(resolved)
+    return roots
+
+
+def agent_skill_write_root(path: str | Path) -> Path | None:
+    """返回路径所属的可写技能目录；不在任何技能目录内时返回 None。"""
+    resolved = Path(path).expanduser().resolve()
+    for root in agent_skill_write_roots():
+        if resolved == root or resolved.is_relative_to(root):
+            return root
+    return None
 
 
 def agent_content_read_roots() -> list[Path]:

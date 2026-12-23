@@ -376,6 +376,83 @@ async def test_executor_does_not_report_success_when_resource_publication_fails(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("in_skill_root", "expect_success", "expect_notice"),
+    [
+        (True, True, True),    # 技能目录：写入成功即成功，只提示"不发布为会话资源"
+        (False, False, False),  # 普通产物路径：发布失败仍是真失败
+    ],
+)
+async def test_skill_directory_writes_stay_successful_when_not_publishable(
+    tmp_path, monkeypatch, in_skill_root, expect_success, expect_notice
+):
+    """技能目录文件按设计不发布为会话资源：写入成功不应被改判失败。
+
+    技能目录（projects/<id>/skills）是文件工具明确放行写入的用户资产，但发布器
+    只接受数据注册表/上传/临时目录。此前该组合让 write_file 在真正写成功后返回
+    failed，模型据此重试整篇内容（2026-12-14 实测 4 次）。
+    """
+    import app.utils.path_config as path_config
+
+    skill_dir = tmp_path / "skills"
+    skill_dir.mkdir()
+    written = skill_dir / "SKILL.md"
+    written.write_text("# skill", encoding="utf-8")
+    product_dir = tmp_path / "products"
+    product_dir.mkdir()
+    product = product_dir / "report.md"
+    product.write_text("r", encoding="utf-8")
+
+    target = written if in_skill_root else product
+    monkeypatch.setattr(path_config, "agent_skill_write_roots", lambda: [skill_dir])
+
+    async def tool(**_):
+        return {
+            "success": True,
+            "summary": "创建成功：SKILL.md，1 行，7 字节",
+            "resources": [
+                primary_file(target, group_key="file:skill", tool_name="write_file"),
+            ],
+        }
+
+    executor = ToolExecutor(tool_registry={"write_file": tool})
+    executor.memory_manager = SimpleNamespace(session_id="session-skill")
+
+    async def failing_publication(**_):
+        return {"durable": False, "error": "resource_persistence_failed"}
+
+    monkeypatch.setattr(
+        executor, "_persist_boundary_resources", failing_publication, raising=False
+    )
+
+    result = await executor.execute_tool("write_file", {}, iteration=1)
+
+    assert result["success"] is expect_success
+    if expect_notice:
+        assert result.get("status") != "failed"
+        assert "无文件面板条目" in result["summary"]
+        assert result["resource_tracking"]["notice"]
+    else:
+        assert result["status"] == "failed"
+        assert result["error"] == "resource_persistence_failed"
+        assert "资源发布失败" in result["summary"]
+
+
+def test_only_skill_roots_are_treated_as_unpublishable(tmp_path):
+    """判定只认技能写根：普通产物路径发布失败仍是真失败。"""
+    from app.agent.core.executor import _resources_are_unpublishable
+
+    normal = tmp_path / "report.md"
+    normal.write_text("r", encoding="utf-8")
+    observation = {
+        "resources": [primary_file(normal, group_key="file:x", tool_name="write_file")]
+    }
+    assert _resources_are_unpublishable(observation) is False
+    assert _resources_are_unpublishable({"resources": []}) is False
+    assert _resources_are_unpublishable({}) is False
+
+
+@pytest.mark.asyncio
 async def test_executor_rejects_resources_from_superseded_run(tmp_path):
     generated = tmp_path / "stale.txt"
     generated.write_text("stale", encoding="utf-8")
@@ -597,12 +674,13 @@ def test_agent_resource_map_is_bounded_and_includes_actionable_path(tmp_path):
         metadata={"summary": "short note", "mime_type": "text/plain"},
     )
     stored = _stored(declaration)
-    projected = project_agent_resource_map([stored], max_chars=500)
+    # Windows 临时目录绝对路径较长，预算放宽到 800 仍验证有界性
+    projected = project_agent_resource_map([stored], max_chars=800)
 
     assert stored.resource_id in projected
     assert f"path={path}" in projected
     assert "Other paths are tool-only" in projected
-    assert len(projected) <= 500
+    assert len(projected) <= 800
 
 
 def test_agent_resource_map_uses_canonical_absolute_paths():

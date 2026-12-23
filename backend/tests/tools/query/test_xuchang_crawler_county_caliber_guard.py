@@ -134,7 +134,7 @@ async def test_skips_guard_for_local_tables_and_multi_table_sql():
     db = _install(tool)
 
     local = await tool.execute(
-        sql="SELECT StationName, NO2 FROM StationHour WHERE StationName = '示范区'"
+        sql="SELECT PositionName, NO2 FROM CityHour WHERE PositionName = '示范区'"
     )
     assert local["success"] is True
 

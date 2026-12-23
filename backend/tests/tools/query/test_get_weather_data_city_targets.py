@@ -41,9 +41,13 @@ async def test_era5_city_query_uses_shared_catalog_and_reports_partial_result(mo
     tool = GetWeatherDataTool()
     calls = []
 
+    async def no_backfill(*args):
+        return None
+
     async def fake_query_era5(context, lat, lon, start_time, end_time, city=None):
         calls.append((lat, lon, city))
         return {
+            "status": "success",
             "data": [{"timestamp": start_time.isoformat(), "temperature": 20.0}],
             "metadata": {
                 "lat": round(lat * 4) / 4,
@@ -51,6 +55,7 @@ async def test_era5_city_query_uses_shared_catalog_and_reports_partial_result(mo
             },
         }
 
+    monkeypatch.setattr(tool, "_prepare_history", no_backfill)
     monkeypatch.setattr(tool, "_query_era5", fake_query_era5)
 
     result = await tool.execute(
@@ -82,6 +87,7 @@ async def test_observed_city_query_uses_catalog_station_ids(monkeypatch):
         context, station_id, start_time, end_time, city=None
     ):
         return {
+            "status": "success",
             "data": [
                 {
                     "timestamp": datetime(2026, 8, 1).isoformat(),
@@ -109,3 +115,25 @@ async def test_observed_city_query_uses_catalog_station_ids(monkeypatch):
     assert result["data"][0]["city"] == "许昌市"
     assert result["data"][0]["station_id"] == "ZzMTA"
     assert result["metadata"]["targets"][0]["provider"] == "NMC"
+
+
+@pytest.mark.asyncio
+async def test_era5_city_query_distinguishes_empty_and_failed_cities(monkeypatch):
+    tool = GetWeatherDataTool()
+
+    async def no_backfill(*args):
+        return None
+
+    async def fake_query_era5(context, lat, lon, start_time, end_time, city=None):
+        return {"status": "empty", "data": []} if city == "南京市" else {"status": "failed"}
+
+    monkeypatch.setattr(tool, "_prepare_history", no_backfill)
+    monkeypatch.setattr(tool, "_query_era5", fake_query_era5)
+    result = await tool.execute(
+        context=None, data_type="era5", cities=["南京", "苏州"],
+        start_time="2026-08-01T00:00:00", end_time="2026-08-01T23:59:59",
+    )
+
+    assert (result["status"], result["success"]) == ("partial", True)
+    assert result["metadata"]["no_data_cities"] == ["南京市"]
+    assert result["metadata"]["incomplete_cities"] == ["苏州市"]

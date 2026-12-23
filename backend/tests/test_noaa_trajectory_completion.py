@@ -111,7 +111,7 @@ def test_local_trajectory_plot_uses_chinese_labels():
 
     assert labels["title_lines"] == [
         "NOAA HYSPLIT 模型",
-        "72小时后向轨迹，终止时间：2026年07月06日 16:00 UTC",
+        "72小时后向轨迹，终止时间：2026年07月07日 00:00 北京时间",
         "GFS0P25 气象数据",
     ]
     assert labels["source_label"] == "源点 ★  35.03°N 111.01°E"

@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
@@ -856,7 +857,10 @@ async def execute_query_city_standard_report(
 
     try:
         api_client = get_gd_suncere_api_client()
-        response = api_client._make_request(
+        # _make_request 是 requests 同步 HTTP（timeout 60s），必须放线程里，
+        # 避免冻结事件循环。
+        response = await asyncio.to_thread(
+            api_client._make_request,
             "/api/airprovinceproduct/dataanalysis/ReportDataQuery/GetReportForRangeListFilterAsync",
             payload,
             method="POST",
@@ -1066,7 +1070,8 @@ async def execute_query_city_standard_yoy_report(
 
     try:
         api_client = get_gd_suncere_api_client()
-        response = api_client._make_request(
+        response = await asyncio.to_thread(
+            api_client._make_request,
             "/api/airprovinceproduct/dataanalysis/ReportDataQuery/GetReportForRangeCompareListFilterAsync",
             payload,
             method="POST",
@@ -1092,7 +1097,9 @@ async def execute_query_city_standard_yoy_report(
         pm25_decimal_increase_error = None
         if records:
             try:
-                _attach_pm25_decimal_increase(
+                # 同步报表二次查询（内部走 requests 同步 HTTP），放线程里执行。
+                await asyncio.to_thread(
+                    _attach_pm25_decimal_increase,
                     records,
                     requested_cities=requested_cities,
                     expanded_cities=expanded_cities,

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import difflib
 import math
 from typing import Any
 
@@ -13,6 +15,7 @@ from app.tools.analysis.xuchang_upwind_permit_sources.inventory_asset import (
     XUCHANG_INVENTORY_DATA_ID,
 )
 from app.tools.base.tool_interface import LLMTool, ToolCategory
+from app.utils.error_sanitizer import sanitize_error_text
 
 logger = structlog.get_logger()
 
@@ -34,6 +37,10 @@ POLLUTANT_LABELS = {
     "emission_n2o": "N2O",
     "emission_hfcs": "HFCs",
 }
+ALLOWED_POLLUTANTS = tuple(
+    key for key in EMISSION_FIELD_MAPPING.values() if key in POLLUTANT_LABELS
+)
+
 DEFAULT_EMISSION_KEYS = (
     "emission_so2",
     "emission_nox",
@@ -177,13 +184,110 @@ class XuchangEmissionInventoryTool(LLMTool):
         list_sectors: bool = False,
         **_: Any,
     ) -> dict[str, Any]:
-        records, status = self._load_records()
+        pollution_key = None
+        if pollutant is not None:
+            pollution_key = str(pollutant).strip()
+            if pollution_key not in ALLOWED_POLLUTANTS:
+                close = difflib.get_close_matches(
+                    pollution_key, list(ALLOWED_POLLUTANTS), n=3, cutoff=0.6
+                )
+                hint = f"；相近项: {', '.join(close)}" if close else ""
+                return self._payload(
+                    status="failed",
+                    data=None,
+                    summary=(
+                        f"不支持的 pollutant: {pollutant}；可用: {', '.join(ALLOWED_POLLUTANTS)}{hint}"
+                    ),
+                    metadata={"tool_name": self.name},
+                    error_code="invalid_pollutant",
+                )
+        if isinstance(top_n, bool):
+            return self._payload(
+                status="failed",
+                data=None,
+                summary=f"top_n 需为 1~100 的整数，收到: {top_n!r}",
+                metadata={"tool_name": self.name},
+                error_code="invalid_top_n",
+            )
+        try:
+            top_n_value = int(top_n)
+        except (TypeError, ValueError):
+            top_n_value = 0
+        if not 1 <= top_n_value <= 100:
+            return self._payload(
+                status="failed",
+                data=None,
+                summary=f"top_n 需为 1~100 的整数，收到: {top_n!r}",
+                metadata={"tool_name": self.name},
+                error_code="invalid_top_n",
+            )
+        if (lat is None) != (lon is None):
+            return self._payload(
+                status="failed",
+                data=None,
+                summary="lat 与 lon 必须同时提供或同时省略",
+                metadata={"tool_name": self.name},
+                error_code="invalid_coordinates",
+            )
+        lat_value = lon_value = None
+        if lat is not None:
+            try:
+                lat_value = float(lat)
+                lon_value = float(lon)
+            except (TypeError, ValueError):
+                lat_value = lon_value = None
+            if (
+                lat_value is None
+                or not -90 <= lat_value <= 90
+                or not -180 <= lon_value <= 180
+            ):
+                return self._payload(
+                    status="failed",
+                    data=None,
+                    summary=(
+                        f"lat 需在 -90~90、lon 需在 -180~180；收到 lat={lat!r}, lon={lon!r}"
+                    ),
+                    metadata={"tool_name": self.name},
+                    error_code="invalid_coordinates",
+                )
+        try:
+            radius_value = float(radius_km)
+        except (TypeError, ValueError):
+            radius_value = 0.0
+        if not 0.5 <= radius_value <= 100:
+            return self._payload(
+                status="failed",
+                data=None,
+                summary=f"radius_km 需在 0.5~100 之间，收到: {radius_km!r}",
+                metadata={"tool_name": self.name},
+                error_code="invalid_radius_km",
+            )
+        min_emission_value = None
+        if min_emission_tonnes is not None:
+            if isinstance(min_emission_tonnes, bool):
+                min_emission_value = -1.0
+            else:
+                try:
+                    min_emission_value = float(min_emission_tonnes)
+                except (TypeError, ValueError):
+                    min_emission_value = -1.0
+            if min_emission_value < 0:
+                return self._payload(
+                    status="failed",
+                    data=None,
+                    summary=f"min_emission_tonnes 不得小于 0，收到: {min_emission_tonnes!r}",
+                    metadata={"tool_name": self.name},
+                    error_code="invalid_min_emission_tonnes",
+                )
+
+        records, status = await asyncio.to_thread(self._load_records)
         if records is None:
             return self._payload(
-                status="unavailable",
-                data=[],
+                status="failed",
+                data=None,
                 summary=f"源清单资产不可用：{status.get('reason', '未注册')}",
-                metadata={"inventory": status},
+                metadata={"tool_name": self.name, "inventory": status},
+                error_code="inventory_unavailable",
             )
         asset_summary = {
             "data_id": self._inventory_data_id,
@@ -200,7 +304,7 @@ class XuchangEmissionInventoryTool(LLMTool):
                     district_counts[district] = district_counts.get(district, 0) + 1
             sectors_data = dict(sorted(sector_counts.items(), key=lambda item: -item[1]))
             return self._payload(
-                status="success",
+                status="success" if records else "empty",
                 data={"sectors": sectors_data, "districts": district_counts, **asset_summary},
                 summary=(
                     f"清单共 {len(records)} 家有坐标企业，覆盖 {len(sectors_data)} 个排放扇区；"
@@ -209,17 +313,44 @@ class XuchangEmissionInventoryTool(LLMTool):
                 metadata={"tool_name": self.name, "inventory": asset_summary},
             )
 
-        pollutant = pollutant if pollutant in POLLUTANT_LABELS else None
-        top_n = max(1, min(int(top_n or 20), 100))
+        normalized_sectors = None
+        if sectors:
+            normalized_sectors = [str(item).strip() for item in sectors if str(item).strip()]
+            available_sectors = sorted(
+                {str(name) for record in records for name in (record.get("inventory_sectors") or [])}
+            )
+            unknown_sectors = [name for name in normalized_sectors if name not in available_sectors]
+            if unknown_sectors:
+                close = difflib.get_close_matches(
+                    unknown_sectors[0], available_sectors, n=3, cutoff=0.6
+                )
+                hint = f"；相近扇区: {', '.join(close)}" if close else ""
+                return self._payload(
+                    status="failed",
+                    data=None,
+                    summary=(
+                        f"未知排放扇区: {', '.join(unknown_sectors)}；"
+                        f"可用扇区: {', '.join(available_sectors)}{hint}"
+                    ),
+                    metadata={"tool_name": self.name},
+                    error_code="invalid_sectors",
+                )
+
         matched = []
         for record in records:
-            if not self._matches(record, enterprise_names, unified_social_credit_codes, districts, sectors):
+            if not self._matches(
+                record,
+                enterprise_names,
+                unified_social_credit_codes,
+                districts,
+                normalized_sectors,
+            ):
                 continue
-            if lat is not None and lon is not None:
+            if lat_value is not None and lon_value is not None:
                 distance = _haversine_km(
-                    float(lat), float(lon), float(record["latitude"]), float(record["longitude"])
+                    lat_value, lon_value, float(record["latitude"]), float(record["longitude"])
                 )
-                if distance > (radius_km or 5.0):
+                if distance > radius_value:
                     continue
                 record_distance = round(distance, 3)
             else:
@@ -228,24 +359,35 @@ class XuchangEmissionInventoryTool(LLMTool):
 
         def emission_value(record: dict[str, Any]) -> float:
             emissions = record.get("inventory_emissions") or {}
-            if pollutant:
-                return float(emissions.get(pollutant) or 0.0)
+            if pollution_key:
+                return float(emissions.get(pollution_key) or 0.0)
             return sum(float(emissions.get(key) or 0.0) for key in DEFAULT_EMISSION_KEYS)
 
-        if min_emission_tonnes is not None:
-            matched = [item for item in matched if emission_value(item[0]) >= float(min_emission_tonnes)]
+        if min_emission_value is not None:
+            matched = [item for item in matched if emission_value(item[0]) >= min_emission_value]
         matched.sort(key=lambda item: emission_value(item[0]), reverse=True)
         total_matched = len(matched)
-        matched = matched[:top_n]
+        matched = matched[:top_n_value]
 
         data = [self._enterprise_payload(record, distance) for record, distance in matched]
         filter_desc = self._describe_filters(
-            enterprise_names, unified_social_credit_codes, districts, sectors, lat, lon, radius_km,
-            pollutant, min_emission_tonnes,
+            enterprise_names,
+            unified_social_credit_codes,
+            districts,
+            normalized_sectors,
+            lat_value,
+            lon_value,
+            radius_value,
+            pollution_key,
+            min_emission_value,
         )
         summary = (
             f"匹配 {total_matched} 家清单企业"
-            + (f"，按{POLLUTANT_LABELS[pollutant]}年排放量降序" if pollutant else "，按主要污染物年排放量合计降序")
+            + (
+                f"，按{POLLUTANT_LABELS[pollution_key]}年排放量降序"
+                if pollution_key
+                else "，按主要污染物年排放量合计降序"
+            )
             + (f"，返回前 {len(data)} 家" if total_matched > len(data) else "")
             + (f"（{filter_desc}）" if filter_desc else "")
             + "。排放量为清单年度值（吨），许可证信息可用 execute_postgres_sql_query 查 permit_licenses 复核。"
@@ -258,7 +400,7 @@ class XuchangEmissionInventoryTool(LLMTool):
                 "tool_name": self.name,
                 "matched_count": total_matched,
                 "returned_count": len(data),
-                "pollutant": pollutant,
+                "pollutant": pollution_key,
                 "filters": filter_desc or None,
                 "inventory": asset_summary,
             },
@@ -349,11 +491,11 @@ class XuchangEmissionInventoryTool(LLMTool):
         try:
             payload = self._registry.load_dataset(self._inventory_data_id)
             entry = self._registry.get_metadata(self._inventory_data_id)
-        except (KeyError, OSError, ValueError) as exc:
+        except (KeyError, OSError, ValueError, TypeError) as exc:
             return None, {
                 "status": "unavailable",
                 "data_id": self._inventory_data_id,
-                "reason": str(exc),
+                "reason": sanitize_error_text(exc, limit=200) or "源清单资产读取失败",
             }
         self._records = [
             record
@@ -377,11 +519,18 @@ class XuchangEmissionInventoryTool(LLMTool):
         data: Any,
         summary: str,
         metadata: dict[str, Any],
+        error_code: str | None = None,
     ) -> dict[str, Any]:
-        return {
+        payload_metadata = dict(metadata)
+        if error_code:
+            payload_metadata["error_code"] = error_code
+        result = {
             "status": status,
             "success": status in {"success", "empty"},
             "data": data,
-            "metadata": metadata,
+            "metadata": payload_metadata,
             "summary": summary,
         }
+        if status == "failed":
+            result["error"] = summary
+        return result

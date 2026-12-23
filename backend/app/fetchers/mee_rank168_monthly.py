@@ -16,7 +16,7 @@ xls/pdf 电子附件（2026-05~09 各期实测均如此），因此唯一自动�
 （UK: City+PeriodType+DataMonth，month/cum 双口径）。
 
 - 多模态：复用乡镇/中大抓取器同款视觉候选链（CAPTCHA_VISION_CANDIDATES：
-  SCNET Qwen3.8-Flash → SCNET GLM-5.3-Flash → GLM glm-4.6v，OpenAI 兼容
+  SCNET Qwen3.8-Flash → SCNET2 Qwen3.8-Flash，OpenAI 兼容
   chat/completions），某候选未配置/报错/输出非法自动切下一个；长图按行
   切片分段识别降低出错率。
 - 校验不过整期放弃入库并抛错（宁缺勿错，下轮定时重试），不部分写入。

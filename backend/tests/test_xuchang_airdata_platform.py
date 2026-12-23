@@ -17,6 +17,7 @@ from app.tools.xuchang.airdata_platform.client import (
     normalize_sort_config,
 )
 from app.tools.xuchang.airdata_platform.tool import (
+    PREVIEW_ROW_LIMIT,
     AirDataCalcReportSummaryTool,
     QueryAirDataPlatformTool,
     _round_bankers_1,
@@ -25,6 +26,24 @@ from app.tools.xuchang.airdata_platform.tool import (
 
 def _envelope(data):
     return {"success": True, "code": "0", "message": "success", "data": data}
+
+
+@pytest.fixture
+def other_project_context():
+    """独立最小项目夹具：不依赖本工作树中可能缺失的其他项目清单。"""
+    from app.project_config.models import BackendManifest, ProjectContext, ProjectManifest
+
+    manifest = ProjectManifest(
+        schema_version=1,
+        project="other",
+        modules=[],
+        backend=BackendManifest(),
+    )
+    return ProjectContext(
+        manifest=manifest,
+        module_manifests={},
+        enabled_modules=frozenset({"core"}),
+    )
 
 
 @pytest.fixture
@@ -167,6 +186,108 @@ def test_query_all_marks_truncation_beyond_max_rows(monkeypatch):
 
     assert len(result["rows"]) == 250
     assert result["truncated"] is True
+
+
+def test_query_page_keeps_missing_total_unknown(captured):
+    captured["response"] = _envelope(
+        {
+            "columns": [],
+            "rows": [{"code": "411000"}],
+            "page": 1,
+            "size": 100,
+        }
+    )
+    client = AirDataPlatformClient(base_url="http://example.test")
+
+    result = client.query_page("v_s_d_app_145")
+
+    assert result["total"] is None
+
+
+@pytest.mark.parametrize("total_value", [None, 0])
+def test_query_all_paginates_with_unknown_total(monkeypatch, total_value):
+    pages = {
+        1: [{"i": i} for i in range(100)],
+        2: [{"i": i} for i in range(100, 200)],
+        3: [{"i": i} for i in range(200, 250)],
+    }
+
+    def handler(url, json=None, headers=None, timeout=None):
+        payload = {
+            "columns": [],
+            "rows": pages.get(json["page"], []),
+            "page": json["page"],
+            "size": 100,
+        }
+        if total_value is not None:
+            payload["total"] = total_value
+        return httpx.Response(200, json=_envelope(payload))
+
+    _patch_post(monkeypatch, handler)
+    client = AirDataPlatformClient(base_url="http://example.test")
+
+    result = client.query_all("v_s_d_app_145")
+
+    assert len(result["rows"]) == 250
+    assert result["pages_fetched"] == 3
+    assert result["total"] is None
+    assert result["truncated"] is False
+
+
+def test_query_all_does_not_turn_fetched_rows_total_into_zero_on_empty_tail(monkeypatch):
+    pages = {
+        1: [{"i": i} for i in range(100)],
+        2: [],
+    }
+
+    def handler(url, json=None, headers=None, timeout=None):
+        payload = {
+            "columns": [],
+            "rows": pages.get(json["page"], []),
+            "total": 0,
+            "page": json["page"],
+            "size": 100,
+        }
+        return httpx.Response(200, json=_envelope(payload))
+
+    _patch_post(monkeypatch, handler)
+    client = AirDataPlatformClient(base_url="http://example.test")
+
+    result = client.query_all("v_s_d_app_145")
+
+    assert len(result["rows"]) == 100
+    assert result["total"] is None
+    assert result["truncated"] is False
+    assert result["possible_more"] is False
+
+
+def test_query_all_keeps_rows_and_marks_partial_when_later_page_fails(monkeypatch):
+    def handler(url, json=None, headers=None, timeout=None):
+        if json["page"] == 1:
+            return httpx.Response(
+                200,
+                json=_envelope(
+                    {
+                        "columns": [],
+                        "rows": [{"i": i} for i in range(100)],
+                        "total": 300,
+                        "page": 1,
+                        "size": 100,
+                    }
+                ),
+            )
+        return httpx.Response(500, json={"success": False, "message": "后端超时"})
+
+    _patch_post(monkeypatch, handler)
+    client = AirDataPlatformClient(base_url="http://example.test")
+
+    result = client.query_all("v_s_d_app_145")
+
+    assert len(result["rows"]) == 100
+    assert result["total"] == 300
+    assert result["partial"] is True
+    assert result["failed_page"] == 2
+    assert "后端超时" in result["error"]
 
 
 @pytest.mark.asyncio
@@ -507,20 +628,28 @@ def test_xuchang_registers_airdata_tools():
     assert "airdata_calc_report_summary" in registry.list_tools()
 
 
-def test_other_projects_do_not_register_airdata_tools():
-    context = load_project_context("jiangxi")
-
-    registry = create_global_tool_registry(context=context)
+def test_other_projects_do_not_register_airdata_tools(other_project_context):
+    registry = create_global_tool_registry(context=other_project_context)
 
     assert "query_airdata_platform" not in registry.list_tools()
     assert "airdata_calc_report_summary" not in registry.list_tools()
 
 
-def test_airdata_tools_exposed_in_query_mode_order():
+def test_airdata_tools_exposed_in_query_mode_order(monkeypatch):
+    from config.settings import settings
+    from app.agent.prompts import tool_registry
+
+    monkeypatch.setattr(settings, "project_id", "xuchang")
     order = get_tool_order("query")
 
     assert "query_airdata_platform" in order
     assert "airdata_calc_report_summary" in order
+
+    context = load_project_context("xuchang")
+    context.manifest.backend.disabled_tools.append("query_airdata_platform")
+    monkeypatch.setattr(tool_registry, "_load_project_context", lambda: context)
+    assert "query_airdata_platform" not in get_tool_order("query")
+    assert "airdata_calc_report_summary" in get_tool_order("query")
 
 
 def _report_row():
@@ -805,3 +934,331 @@ async def test_report_tool_truncates_preview_and_externalizes(monkeypatch):
     assert result["metadata"]["truncated"] is True
     assert saved["schema"] == "airdata_calc_report_summary"
     assert len(saved["data"]) == 30
+
+
+class _SavingContext:
+    def __init__(self):
+        self.saved = []
+
+    def save_data(self, **kwargs):
+        self.saved.append(kwargs)
+        return f"data-{len(self.saved)}"
+
+
+def _paged_handler(total, available_rows, *, fail_page=None):
+    def handler(url, json=None, headers=None, timeout=None):
+        page = json["page"]
+        size = json["size"]
+        if fail_page is not None and page == fail_page:
+            return httpx.Response(500, json={"success": False, "message": "分页失败"})
+        start = (page - 1) * size
+        rows = [{"id": i} for i in range(start, min(start + size, available_rows))]
+        payload = {
+            "columns": [{"fieldCode": "id"}],
+            "rows": rows,
+            "page": page,
+            "size": size,
+        }
+        if total is not None:
+            payload["total"] = total
+        return httpx.Response(200, json=_envelope(payload))
+
+    return handler
+
+
+@pytest.mark.asyncio
+async def test_query_tool_records_counts_and_marks_partial_when_capped(monkeypatch):
+    _patch_post(monkeypatch, _paged_handler(3000, 3000))
+    context = _SavingContext()
+
+    result = await QueryAirDataPlatformTool().execute(
+        context=context,
+        api_code="v_s_d_app_145",
+        max_rows=500,
+    )
+
+    assert result["status"] == "partial"
+    assert result["success"] is True
+    assert len(result["data"]) == PREVIEW_ROW_LIMIT
+    meta = result["metadata"]
+    assert meta["source_total"] == 3000
+    assert meta["fetched_records"] == 500
+    assert meta["preview_records"] == PREVIEW_ROW_LIMIT
+    assert meta["written_records"] == 500
+    assert meta["truncated"] is True
+    assert len(context.saved) == 1
+    assert len(context.saved[0]["data"]) == 500
+    assert context.saved[0]["data"][0]["id"] == 0
+    assert context.saved[0]["data"][-1]["id"] == 499
+    assert "源端共 3000 条" in result["summary"]
+    assert "缺少 2500 条" in result["summary"]
+    assert "完整数据未取得" in result["summary"]
+    assert "完整数据已保存" not in result["summary"]
+
+
+@pytest.mark.asyncio
+async def test_query_tool_exact_max_rows_with_known_total_is_complete(monkeypatch):
+    _patch_post(monkeypatch, _paged_handler(500, 500))
+    context = _SavingContext()
+
+    result = await QueryAirDataPlatformTool().execute(
+        context=context,
+        api_code="v_s_d_app_145",
+        max_rows=500,
+    )
+
+    assert result["status"] == "success"
+    assert result["metadata"]["source_total"] == 500
+    assert result["metadata"]["fetched_records"] == 500
+    assert result["metadata"]["truncated"] is False
+    assert result["metadata"].get("possible_more") is not True
+    assert "可能还有记录" not in result["summary"]
+    assert "完整数据（500 条）已保存为" in result["summary"]
+
+
+@pytest.mark.asyncio
+async def test_query_tool_zero_rows_is_empty(monkeypatch):
+    _patch_post(monkeypatch, _paged_handler(0, 0))
+
+    result = await QueryAirDataPlatformTool().execute(api_code="v_s_d_app_145")
+
+    assert result["status"] == "empty"
+    assert result["success"] is True
+    assert result["data"] == []
+
+
+@pytest.mark.asyncio
+async def test_query_tool_unknown_total_hit_cap_only_warns_possible_more(monkeypatch):
+    _patch_post(monkeypatch, _paged_handler(None, 3000))
+    context = _SavingContext()
+
+    result = await QueryAirDataPlatformTool().execute(
+        context=context,
+        api_code="v_s_d_app_145",
+        max_rows=500,
+    )
+
+    assert result["status"] == "success"
+    assert result["metadata"]["source_total"] is None
+    assert result["metadata"]["fetched_records"] == 500
+    assert result["metadata"]["truncated"] is False
+    assert result["metadata"]["possible_more"] is True
+    assert "可能还有记录" in result["summary"]
+    assert "完整数据（500 条）已保存" not in result["summary"]
+    assert "完整数据未取得" in result["summary"]
+
+
+@pytest.mark.asyncio
+async def test_query_tool_later_page_failure_returns_partial(monkeypatch):
+    _patch_post(monkeypatch, _paged_handler(300, 300, fail_page=2))
+    context = _SavingContext()
+
+    result = await QueryAirDataPlatformTool().execute(
+        context=context,
+        api_code="v_s_d_app_145",
+        max_rows=500,
+    )
+
+    assert result["status"] == "partial"
+    assert result["metadata"]["partial"] is True
+    assert result["metadata"]["failed_page"] == 2
+    assert result["metadata"]["fetched_records"] == 100
+    assert "后续页获取失败" in result["summary"]
+
+
+@pytest.mark.asyncio
+async def test_query_tool_without_context_does_not_claim_all_rows_returned(monkeypatch):
+    _patch_post(monkeypatch, _paged_handler(300, 300))
+
+    result = await QueryAirDataPlatformTool().execute(
+        api_code="v_s_d_app_145",
+        max_rows=500,
+    )
+
+    assert result["status"] == "success"
+    assert result["metadata"]["fetched_records"] == 300
+    assert result["metadata"]["preview_records"] == PREVIEW_ROW_LIMIT
+    assert result["metadata"]["written_records"] == 0
+    assert "未落盘" in result["summary"]
+    assert "已全部返回" not in result["summary"]
+
+
+@pytest.mark.asyncio
+async def test_report_tool_without_context_states_unpersisted_preview(monkeypatch):
+    row = _report_row()
+    _patch_post(monkeypatch, _report_response([row for _ in range(30)]))
+
+    result = await AirDataCalcReportSummaryTool().execute(
+        start_time="2025-01-01",
+        end_time="2025-12-31",
+        input_table_name="view_dat_station_day_app_pantype145",
+        year=2024,
+        area_type=0,
+        report_time_type=7,
+    )
+
+    assert result["success"] is True
+    assert result["metadata"]["source_total"] == 30
+    assert result["metadata"]["fetched_records"] == 30
+    assert result["metadata"]["preview_records"] == 24
+    assert result["metadata"]["written_records"] == 0
+    assert "未落盘" in result["summary"]
+    assert "已全部返回" not in result["summary"]
+
+
+@pytest.mark.asyncio
+async def test_query_tool_rejects_unknown_filter_field_with_legal_fields():
+    result = await QueryAirDataPlatformTool().execute(
+        api_code="v_s_d_app_145",
+        filters=[{"field": "bad_time_field", "operator": "eq", "value": "2025-01-01"}],
+    )
+
+    assert result["status"] == "failed"
+    assert result["success"] is False
+    assert result["data"] is None
+    assert "bad_time_field" in result["summary"]
+    assert "timepoint" in result["summary"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("max_rows", [0, -1, 5001, "bad"])
+async def test_query_tool_rejects_invalid_max_rows(max_rows):
+    result = await QueryAirDataPlatformTool().execute(
+        api_code="v_s_d_app_145",
+        max_rows=max_rows,
+    )
+
+    assert result["status"] == "failed"
+    assert "1~5000" in result["summary"]
+
+
+def test_report_area_type_1_is_rejected_with_supported_values():
+    client = AirDataPlatformClient(base_url="http://example.test")
+
+    with pytest.raises(AirDataPlatformError, match="不支持 1"):
+        client.calc_report_summary(
+            start_time="2026-08-01",
+            end_time="2026-08-31",
+            input_table_name="view_dat_city_day_app_pantype155",
+            year=2025,
+            area_type=1,
+            report_time_type=8,
+        )
+
+    schema = AirDataCalcReportSummaryTool().function_schema
+    assert schema["parameters"]["properties"]["area_type"]["enum"] == [0, 2, 3]
+
+
+@pytest.mark.asyncio
+async def test_report_tool_rejects_missing_required_parameters():
+    result = await AirDataCalcReportSummaryTool().execute(
+        start_time="",
+        end_time="2026-08-31",
+        input_table_name="view_dat_city_day_app_pantype155",
+        area_type=2,
+        report_time_type=8,
+    )
+
+    assert result["status"] == "failed"
+    assert "start_time" in result["summary"]
+
+
+@pytest.mark.asyncio
+async def test_query_tool_sanitizes_upstream_connection_details(monkeypatch):
+    class FailingClient:
+        def query_all(self, *args, **kwargs):
+            raise AirDataPlatformError(
+                "请求失败 connect http://admin:secret@10.0.0.8:5287/api?token=abc timeout"
+            )
+
+    monkeypatch.setattr(tool_module, "get_airdata_platform_client", lambda: FailingClient())
+    result = await QueryAirDataPlatformTool().execute(api_code="v_s_d_app_145")
+
+    assert result["status"] == "failed"
+    assert "10.0.0.8" not in result["error"]
+    assert "secret" not in result["error"]
+    assert "token=abc" not in result["error"]
+
+
+@pytest.mark.asyncio
+async def test_report_cross_caliber_failure_returns_partial_with_current_data(monkeypatch):
+    current_row = {
+        "TimePoint": "2026-08",
+        "CityCode": "411000",
+        "UniqueCode": "411000",
+        "PM2_5_Curr": "21",
+        "PM2_5_Curr_Compare": "—",
+        "PM2_5_Curr_ForNow": "20.77",
+        "PM2_5_Curr_ForNow_Compare": "—",
+    }
+
+    def handler(url, json=None, headers=None, timeout=None):
+        table = json["timeRanges"][0]["inputTableName"]
+        if table.endswith("145"):
+            return httpx.Response(500, json={"success": False, "message": "对比期查询超时"})
+        return httpx.Response(200, json=_envelope([current_row]))
+
+    _patch_post(monkeypatch, handler)
+    result = await AirDataCalcReportSummaryTool().execute(
+        start_time="2026-08-01",
+        end_time="2026-08-31",
+        input_table_name="view_dat_city_day_substitutionback_pantype155",
+        year=2025,
+        area_type=2,
+        report_time_type=4,
+        include_compare=True,
+    )
+
+    assert result["status"] == "partial"
+    assert result["success"] is True
+    assert result["data"]
+    assert result["metadata"]["partial"] is True
+    assert "同比对比期补查失败" in result["summary"]
+    assert "对比期查询超时" in result["summary"]
+
+
+@pytest.mark.asyncio
+async def test_report_cross_caliber_empty_compare_returns_partial(monkeypatch):
+    current_row = {
+        "TimePoint": "2026-08",
+        "CityCode": "411000",
+        "UniqueCode": "411000",
+        "PM2_5_Curr": "21",
+        "PM2_5_Curr_Compare": "—",
+        "PM2_5_Curr_ForNow": "20.77",
+        "PM2_5_Curr_ForNow_Compare": "—",
+    }
+
+    def handler(url, json=None, headers=None, timeout=None):
+        table = json["timeRanges"][0]["inputTableName"]
+        if table.endswith("145"):
+            return httpx.Response(200, json=_envelope([]))
+        return httpx.Response(200, json=_envelope([current_row]))
+
+    _patch_post(monkeypatch, handler)
+    result = await AirDataCalcReportSummaryTool().execute(
+        start_time="2026-08-01",
+        end_time="2026-08-31",
+        input_table_name="view_dat_city_day_substitutionback_pantype155",
+        year=2025,
+        area_type=2,
+        report_time_type=4,
+        include_compare=True,
+    )
+
+    assert result["status"] == "partial"
+    assert result["success"] is True
+    assert result["metadata"]["compare_missing"] is True
+    assert "未回填同比字段" in result["summary"]
+
+
+@pytest.mark.asyncio
+async def test_query_tool_rejects_unknown_selected_fields_with_options():
+    result = await QueryAirDataPlatformTool().execute(
+        api_code="v_s_d_app_145",
+        selected_fields=["timepoint", "not_a_column"],
+    )
+
+    assert result["status"] == "failed"
+    assert "not_a_column" in result["summary"]
+    assert "pm2_5" in result["summary"]

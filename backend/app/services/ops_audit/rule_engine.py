@@ -10,6 +10,7 @@ from app.services.ops_audit.config import load_rule_catalog, rules_for_review_st
 from app.services.ops_audit.evaluation_replay import freeze_original_audit
 from app.services.ops_audit.evidence_builder import build_dataset_evidence, build_inspection_item
 from app.services.ops_audit.final_issue_list import build_final_issue_list
+from app.services.ops_audit.result_metrics import build_audit_metrics
 from app.services.ops_audit.review_artifacts import (
     REPORT_INPUT_FILENAME,
     build_human_feedback_request,
@@ -29,6 +30,7 @@ from app.services.ops_work_order_audit_engine import OUTPUT_DIR, audit_dataset
 # read_file（2026-11-16 复盘：custom 定时任务 120 轮迭代全部耗在分页读
 # dataset.json，最终未形成终态）。
 _ARTIFACT_READABILITY: dict[str, str] = {
+    "original_snapshot_path": "原始数据快照（未做规则处理，可达数万行）；仅供追溯核对来源，不要 read_file，需要明细请用 ops_audit_inspect",
     "dataset_path": "原始取数中间产物（可达数万行）；仅供 ops_audit_run_rules/ops_audit_inspect 输入，不要 read_file",
     "audit_result_path": "规则明细中间产物；核查命中原因请用 ops_audit_inspect，不要 read_file",
     "semantic_candidates_path": "语义复核候选中间产物；仅供复核流程消费，不要 read_file",
@@ -135,6 +137,7 @@ def run_rule_engine(
             "体量大且未筛选，逐页读取会耗尽迭代预算。核查明细用 ops_audit_inspect。"
         ),
         "report_ready": report_input["report_ready"],
+        "metrics": build_audit_metrics(report_input, final_issue_list, dataset),
         "human_feedback": human_feedback if human_feedback["required"] else None,
         "pending_review_count": report_input["summary"]["pending_review_count"],
         "pending_semantic_review_count": report_input["summary"]["pending_semantic_review_count"],

@@ -26,12 +26,13 @@ def test_generate_skills_index_writes_sorted_parseable_entries(tmp_path: Path):
     assert tool._load_skills_from_index() == [
         {
             "name": "Alpha Skill",
-            "file": str(tmp_path / "alpha.md"),
+            # 索引内路径统一正斜杠（跨平台可迁移）
+            "file": (tmp_path / "alpha.md").as_posix(),
             "description": "First skill.",
         },
         {
             "name": "Zeta Skill",
-            "file": str(tmp_path / "zeta.md"),
+            "file": (tmp_path / "zeta.md").as_posix(),
             "description": "Second skill.",
         },
     ]

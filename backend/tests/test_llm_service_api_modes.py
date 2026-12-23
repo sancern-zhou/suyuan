@@ -248,20 +248,114 @@ def test_settings_exposes_scnet_provider_config():
     }
 
 
-def test_multimodal_auto_profile_uses_bailian_qwen(monkeypatch):
-    monkeypatch.setattr(settings, "llm_provider", "deepseek")
+def test_llm_service_loads_scnet2_anthropic_config(monkeypatch):
+    monkeypatch.setattr(settings, "llm_provider", "scnet2")
+    monkeypatch.setattr(settings, "scnet2_api_key", "scnet2-key")
     monkeypatch.setattr(
         settings,
-        "llm_multimodal_models",
-        "bailian/qwen3.8-max-preview,mimo/mimo-v2.5",
+        "scnet2_base_url",
+        "https://api.scnet.cn/api/llm/anthropic",
     )
+    monkeypatch.setattr(settings, "scnet2_model", "DeepSeek-V4.1-Flash")
+    monkeypatch.setattr(settings, "scnet2_api_mode", "anthropic_messages")
 
     service = LLMService()
 
-    with service.use_auto_profile("multimodal"):
-        assert service.provider == "bailian"
-        assert service.model == "qwen3.8-max-preview"
-        assert service.request_fallbacks == "mimo/mimo-v2.5"
+    assert service.provider == "scnet2"
+    assert service.api_mode == "anthropic_messages"
+    assert service.api_key == "scnet2-key"
+    assert service.base_url == "https://api.scnet.cn/api/llm/anthropic"
+    assert service.model == "DeepSeek-V4.1-Flash"
+    assert service.anthropic_client is not None
+
+
+def test_settings_exposes_scnet2_provider_config():
+    configured = Settings(
+        llm_provider="scnet2",
+        scnet2_api_key="scnet2-key",
+    ).get_llm_config()
+
+    assert configured == {
+        "provider": "scnet2",
+        "api_key": "scnet2-key",
+        "base_url": "https://api.scnet.cn/api/llm/anthropic",
+        "model": "DeepSeek-V4.1-Flash",
+        "api_mode": "anthropic_messages",
+    }
+
+
+@pytest.mark.asyncio
+async def test_chat_delegates_anthropic_mode_provider_to_anthropic_path(monkeypatch):
+    """anthropic_messages 模式的 provider 走 chat() 时必须委托 anthropic 路径。
+
+    修复前 chat() 无条件拼 {base_url}/chat/completions，scnet 网关对该路径返回
+    401，导致 scnet/scnet2 在简化聊天接口上永远失败并烧穿整条回退链。
+    """
+    from app.services import llm_failover
+
+    monkeypatch.setattr(settings, "llm_provider", "scnet")
+    monkeypatch.setattr(settings, "scnet_api_key", "scnet-key")
+    monkeypatch.setattr(
+        settings, "scnet_base_url", "https://api.scnet.cn/api/llm/anthropic"
+    )
+    monkeypatch.setattr(settings, "scnet_model", "DeepSeek-V4.1-Flash")
+    monkeypatch.setattr(settings, "scnet_api_mode", "anthropic_messages")
+    monkeypatch.setattr(settings, "llm_fallbacks", "")
+    llm_failover._cooldowns.pop("scnet", None)
+
+    service = LLMService()
+
+    captured = {}
+
+    class FakeTextBlock:
+        type = "text"
+        text = "可用"
+
+    class FakeUsage:
+        input_tokens = 3
+        output_tokens = 2
+
+    class FakeResponse:
+        content = [FakeTextBlock()]
+        model = "DeepSeek-V4.1-Flash"
+        usage = FakeUsage()
+        stop_reason = "end_turn"
+
+    class FakeMessages:
+        async def create(self, **kwargs):
+            captured.update(kwargs)
+            return FakeResponse()
+
+    class FakeAnthropicClient:
+        messages = FakeMessages()
+
+    service.anthropic_client = FakeAnthropicClient()
+
+    chat_completions_urls = []
+
+    class BlockedTransport:
+        async def handle_async_request(self, request):
+            chat_completions_urls.append(str(request.url))
+            raise AssertionError(
+                "chat() 不应为 anthropic 模式 provider 发起 chat_completions 请求"
+            )
+
+    original_async_client = httpx.AsyncClient
+
+    def fake_async_client(*args, **kwargs):
+        kwargs["transport"] = BlockedTransport()
+        return original_async_client(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", fake_async_client)
+
+    result = await service.chat([{"role": "user", "content": "hi"}], max_tokens=64)
+
+    assert result == "可用"
+    assert captured["model"] == "DeepSeek-V4.1-Flash"
+    assert chat_completions_urls == []
+
+
+
 
 
 @pytest.mark.parametrize(
@@ -384,51 +478,10 @@ async def test_call_sub_agent_inherits_chain_and_propagates_failure(monkeypatch)
     assert result["result"] == "子Agent未返回结果"
 
 
-def test_multimodal_profile_closes_temporary_client_on_exit(monkeypatch):
-    service = LLMService()
-    original_client = service.anthropic_client
-    scheduled_to_close = []
-    monkeypatch.setattr(
-        settings,
-        "llm_multimodal_models",
-        "bailian/qwen3.8-max-preview",
-    )
-    monkeypatch.setattr(
-        service,
-        "_schedule_anthropic_client_close",
-        scheduled_to_close.append,
-    )
-
-    with service.use_auto_profile("multimodal"):
-        temporary_client = service.anthropic_client
-        assert temporary_client is not original_client
-
-    assert scheduled_to_close == [temporary_client]
-    assert service.anthropic_client is original_client
 
 
-def test_multimodal_profile_closes_temporary_client_on_exception(monkeypatch):
-    service = LLMService()
-    original_client = service.anthropic_client
-    scheduled_to_close = []
-    monkeypatch.setattr(
-        settings,
-        "llm_multimodal_models",
-        "bailian/qwen3.8-max-preview",
-    )
-    monkeypatch.setattr(
-        service,
-        "_schedule_anthropic_client_close",
-        scheduled_to_close.append,
-    )
 
-    with pytest.raises(RuntimeError, match="planner failed"):
-        with service.use_auto_profile("multimodal"):
-            temporary_client = service.anthropic_client
-            raise RuntimeError("planner failed")
 
-    assert scheduled_to_close == [temporary_client]
-    assert service.anthropic_client is original_client
 
 
 @pytest.mark.parametrize("raises", [False, True])
@@ -456,7 +509,8 @@ def test_model_tier_closes_temporary_client_on_exit(monkeypatch, raises):
         with service.use_model_tier("flash"):
             temporary_client = service.anthropic_client
 
-    assert scheduled_to_close == [temporary_client]
+    # 挡位改制后 flash 复用主配置链：不新建临时 client，故无需关闭调度
+    assert scheduled_to_close == []
     assert service.anthropic_client is original_client
 
 
@@ -699,11 +753,7 @@ def test_bailian_multimodal_normalizes_jpg_and_bmp_media_types():
     assert base64.b64decode(bmp["source"]["data"]).startswith(b"\x89PNG")
 
 
-def test_removed_multimodal_chain_is_empty_by_default(monkeypatch):
-    monkeypatch.delenv("LLM_MULTIMODAL_MODELS", raising=False)
-    defaults = Settings(_env_file=None)
 
-    assert defaults.llm_multimodal_models == ""
 
 
 @pytest.mark.asyncio
@@ -829,6 +879,9 @@ def test_llm_service_loads_deepseek_api_mode(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_chat_anthropic_uses_chat_completions_when_api_mode_enabled(monkeypatch):
+    # 本用例验证非流式 JSON 响应解析：关闭 stream_collect（默认开启会把
+    # stream=false 请求也走流式采集路径）
+    monkeypatch.setattr(settings, "llm_chat_completions_stream_collect", False)
     monkeypatch.setattr(settings, "llm_provider", "deepseek")
     monkeypatch.setattr(settings, "deepseek_api_mode", "chat_completions")
     monkeypatch.setattr(
@@ -947,7 +1000,7 @@ async def test_chat_anthropic_streaming_uses_chat_completions_events(monkeypatch
     assert any(event["type"] == "content_block_delta" for event in events)
     assert events[-2] == {
         "type": "message_delta",
-        "data": {"stop_reason": "end_turn", "usage": {"output_tokens": 4}},
+        "data": {"stop_reason": "end_turn", "usage": {"input_tokens": 3, "output_tokens": 4}},
     }
     assert events[-1] == {"type": "message_stop", "data": {}}
 
@@ -961,10 +1014,10 @@ def test_env_example_documents_deepseek_v4_chat_completions():
 
 
 def test_chat_completions_payload_uses_tool_choice_without_prompt_guardrails(monkeypatch):
-    monkeypatch.setattr(settings, "llm_provider", "glm")
-    monkeypatch.setattr(settings, "glm_api_mode", "chat_completions")
-    monkeypatch.setattr(settings, "glm_api_key", "api-key")
-    monkeypatch.setattr(settings, "glm_model", "glm-4.7")
+    monkeypatch.setattr(settings, "llm_provider", "agnes")
+    monkeypatch.setattr(settings, "agnes_api_mode", "chat_completions")
+    monkeypatch.setattr(settings, "agnes_api_key", "api-key")
+    monkeypatch.setattr(settings, "agnes_model", "agnes-2.0-flash")
 
     service = LLMService()
     payload = service._build_chat_completions_payload(
@@ -996,11 +1049,12 @@ def test_chat_completions_payload_uses_tool_choice_without_prompt_guardrails(mon
 
 @pytest.mark.asyncio
 async def test_chat_completions_retries_malformed_tool_arguments_with_named_tool_choice(monkeypatch):
-    monkeypatch.setattr(settings, "llm_provider", "glm")
-    monkeypatch.setattr(settings, "glm_api_mode", "chat_completions")
-    monkeypatch.setattr(settings, "glm_base_url", "https://open.bigmodel.cn/api/coding/paas/v4")
-    monkeypatch.setattr(settings, "glm_api_key", "api-key")
-    monkeypatch.setattr(settings, "glm_model", "glm-4.7")
+    monkeypatch.setattr(settings, "llm_chat_completions_stream_collect", False)
+    monkeypatch.setattr(settings, "llm_provider", "agnes")
+    monkeypatch.setattr(settings, "agnes_api_mode", "chat_completions")
+    monkeypatch.setattr(settings, "agnes_base_url", "https://apihub.agnes-ai.com/v1")
+    monkeypatch.setattr(settings, "agnes_api_key", "api-key")
+    monkeypatch.setattr(settings, "agnes_model", "agnes-2.0-flash")
 
     captured_payloads = []
 
@@ -1011,7 +1065,7 @@ async def test_chat_completions_retries_malformed_tool_arguments_with_named_tool
             return httpx.Response(
                 200,
                 json={
-                    "model": "glm-4.7",
+                    "model": "agnes-2.0-flash",
                     "choices": [
                         {
                             "finish_reason": "tool_calls",
@@ -1035,7 +1089,7 @@ async def test_chat_completions_retries_malformed_tool_arguments_with_named_tool
         return httpx.Response(
             200,
             json={
-                "model": "glm-4.7",
+                "model": "agnes-2.0-flash",
                 "choices": [
                     {
                         "finish_reason": "tool_calls",

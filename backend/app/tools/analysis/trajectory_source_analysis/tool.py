@@ -13,11 +13,11 @@
 
 from __future__ import annotations
 from typing import Dict, Any, List, Optional, TYPE_CHECKING
-from datetime import datetime, timedelta
 import structlog
 
 from app.tools.base.tool_interface import LLMTool, ToolCategory
 from app.tools.resource_declarations import resources_for_visuals
+from app.utils.error_sanitizer import sanitize_error_text
 from app.tools.analysis.trajectory_source_analysis.trajectory_runner import TrajectoryRunner
 from app.tools.analysis.trajectory_source_analysis.enterprise_matcher import EnterpriseMatcher
 from app.tools.analysis.trajectory_source_analysis.visualization_generator import VisualizationGenerator
@@ -198,10 +198,14 @@ class TrajectorySourceAnalysisTool(LLMTool):
                 )
             
             endpoints = trajectory_result.get("endpoints", [])
-            
+
             if not endpoints:
                 return self._error_result("未获取到有效轨迹数据")
-            
+
+            # 规范（query-tool-development §2）：部分轨迹失败必须透出，不能只报成功数
+            failed_jobs = trajectory_result.get("failed_jobs", [])
+            retry_stats = trajectory_result.get("retry_stats", {})
+
             # Step 2: 企业匹配
             self.enterprise_matcher.search_radius_km = search_radius_km
             
@@ -243,22 +247,12 @@ class TrajectorySourceAnalysisTool(LLMTool):
             
             # Step 6: 汇总排放信息
             emission_summary = self._calculate_emission_summary(top_contributors, pollutant)
-            
-            # 计算分析时间段
-            now = datetime.utcnow()
-            if mode == "backward":
-                analysis_period = {
-                    "start": (now - timedelta(days=days+1)).isoformat() + "Z",
-                    "end": (now - timedelta(days=1)).isoformat() + "Z",
-                    "days": days
-                }
-            else:
-                analysis_period = {
-                    "start": (now - timedelta(days=1)).isoformat() + "Z",
-                    "end": (now - timedelta(days=1) + timedelta(days=days)).isoformat() + "Z",
-                    "days": days
-                }
-            
+
+            # 规范（query-tool-development §2）：分析窗口按 runner 实际使用的起止时间计算，
+            # 不再按当前时间拼凑（旧公式与真实轨迹覆盖窗口不符）
+            analysis_period = dict(trajectory_result.get("time_window_utc") or {})
+            analysis_period["days"] = days
+
             logger.info(
                 "trajectory_source_analysis_complete",
                 mode=mode,
@@ -268,7 +262,8 @@ class TrajectorySourceAnalysisTool(LLMTool):
             )
 
             result_payload = {
-                "status": "success",
+                # 规范（query-tool-development §2）：有失败轨迹或落盘失败时报 partial
+                "status": "partial" if failed_jobs else "success",
                 "success": True,
                 "mode": mode,
                 "analysis_period": analysis_period,
@@ -298,6 +293,14 @@ class TrajectorySourceAnalysisTool(LLMTool):
                     "generator": "analyze_trajectory_sources",
                     "generator_version": "1.0.0",
                     "field_mapping_applied": True,
+                    "trajectory_failures": [
+                        {
+                            "index": f.get("index"),
+                            "error": sanitize_error_text(f.get("error")) or "未知错误",
+                        }
+                        for f in failed_jobs
+                    ],
+                    "retry_stats": retry_stats,
                     "computation_params": {
                         "search_radius_km": search_radius_km,
                         "interpolation_interval_km": self.enterprise_matcher.interpolation_interval_km,
@@ -314,6 +317,7 @@ class TrajectorySourceAnalysisTool(LLMTool):
             }
 
             file_path = None
+            save_failed_reason = None
             try:
                 file_path = context.save_data(
                     data=[result_payload],
@@ -335,16 +339,43 @@ class TrajectorySourceAnalysisTool(LLMTool):
                     schema="trajectory_analysis_result"
                 )
             except Exception as save_error:
+                save_failed_reason = sanitize_error_text(save_error)
                 logger.warning(
                     "trajectory_source_result_save_failed",
                     error=str(save_error)
                 )
 
+            # 规范（query-tool-development §2）：落盘失败须声明，模型才知道完整结果只有内联一份
+            if save_failed_reason:
+                result_payload["status"] = "partial"
+                result_payload["metadata"]["save_failure"] = save_failed_reason
+                save_note = "结果落盘失败，完整结果仅内联返回"
+            else:
+                save_note = f"已保存为 {file_path}"
+
+            status_prefix = "[PARTIAL]" if result_payload["status"] == "partial" else "[OK]"
+            failure_note = ""
+            if failed_jobs:
+                failure_detail = "；".join(
+                    f"轨迹#{f.get('index')}: {sanitize_error_text(f.get('error')) or '未知错误'}"
+                    for f in failed_jobs
+                )
+                total_configs = trajectory_result.get("summary", {}).get("total_configs")
+                failure_note = (
+                    f" 注意：{len(failed_jobs)}/{total_configs} 条轨迹计算失败"
+                    f"（自动重试 {retry_stats.get('attempted', 0)} 条后仍失败 "
+                    f"{retry_stats.get('still_failed', len(failed_jobs))} 条）：{failure_detail}。"
+                    "贡献排名与轨迹统计仅基于成功轨迹。"
+                )
+
             result_payload["summary"] = (
-                    f"[OK] {'后向溯源' if mode == 'backward' else '前向预测'}分析完成，已保存为 {file_path}。"
-                    f"分析{days}天轨迹，识别{len(contributions)}家企业，"
+                    f"{status_prefix} {'后向溯源' if mode == 'backward' else '前向预测'}分析完成，{save_note}。"
+                    f"按{days}天配置执行，轨迹实际覆盖窗口 "
+                    f"{analysis_period.get('start', '未知')} 至 {analysis_period.get('end', '未知')}（UTC），"
+                    f"识别{len(contributions)}家企业，"
                     f"Top1: {top_contributors[0]['enterprise_name'] if top_contributors else 'N/A'} "
                     f"({top_contributors[0]['contribution_percent'] if top_contributors else '0%'})"
+                    f"{failure_note}"
                 )
 
             self._attach_resume_context(result_payload)
@@ -396,7 +427,8 @@ class TrajectorySourceAnalysisTool(LLMTool):
         }
     
     def _error_result(self, error_msg: str) -> Dict[str, Any]:
-        """生成错误结果"""
+        """生成错误结果（错误文本经脱敏后进入模型可见内容，规范 §3）"""
+        safe_error = sanitize_error_text(error_msg)
         return {
             "status": "failed",
             "success": False,
@@ -406,9 +438,9 @@ class TrajectorySourceAnalysisTool(LLMTool):
             "metadata": {
                 "schema_version": "v2.0",
                 "generator": "analyze_trajectory_sources",
-                "error": error_msg
+                "error": safe_error
             },
-            "summary": f"轨迹源清单分析失败: {error_msg}"
+            "summary": f"轨迹源清单分析失败: {safe_error}"
         }
 
     def _attach_resume_context(self, result: Dict[str, Any]) -> None:

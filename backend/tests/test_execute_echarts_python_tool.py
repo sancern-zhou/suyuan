@@ -1,4 +1,5 @@
 import json
+import os
 from types import SimpleNamespace
 
 import pytest
@@ -18,6 +19,7 @@ def test_execute_python_discovers_session_path_used_by_open():
     ) == [path]
 
 
+@pytest.mark.skipif(os.name == "nt", reason="bubblewrap 是 Linux 沙箱，Windows 无此引擎")
 @pytest.mark.asyncio
 async def test_execute_python_can_open_authorized_session_path_in_bubblewrap(tmp_path):
     data_dir = tmp_path / "data"
@@ -189,11 +191,12 @@ print(json.dumps(option, ensure_ascii=False))
     assert [frame["series"][0]["data"] for frame in visual["data"]["options"]] == [[1, 2], [3, 4]]
 
 
-def test_chart_mode_exposes_general_and_echarts_python_tools():
-    chart_tools = get_tools_by_mode("chart")
+def test_analysis_mode_exposes_general_and_echarts_python_tools():
+    """独立 chart 模式已下线（87f7e45c）；图表能力留在 analysis/expert 等模式。"""
+    analysis_tools = get_tools_by_mode("expert")
 
-    assert "execute_python" in chart_tools
-    assert "execute_echarts_python" in chart_tools
+    assert "execute_python" in analysis_tools
+    assert "execute_echarts_python" in analysis_tools
 
 
 def test_global_registry_registers_execute_echarts_python_with_dedicated_schema():
@@ -231,5 +234,8 @@ def test_execute_python_schema_does_not_advertise_echarts_visuals():
     schema = ExecutePythonTool().get_function_schema()
     description = schema["description"]
 
-    assert "ECharts" not in description
-    assert "图片/ECharts返回visuals" not in description
+    # 通用 execute_python 不再返回 visuals 通道（图表走发布文件 + [[chart:...]] 标记）；
+    # 描述中提及 ECharts 仅用于“禁止重绘”的红线说明，属预期文案。
+    assert "返回visuals" not in description
+    assert "visuals" not in str(schema.get("parameters", {}))
+    assert "[[chart:" in description

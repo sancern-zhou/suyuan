@@ -160,6 +160,7 @@ def test_high_value_two_phase_fetchers_are_registered_for_xuchang():
     context = SimpleNamespace(
         enabled_modules={"legacy", "xuchang-air-quality"},
         manifest=SimpleNamespace(
+            project="xuchang",
             backend=SimpleNamespace(
                 fetchers=[
                     "xuchang_town_high_value_alert_fetcher",

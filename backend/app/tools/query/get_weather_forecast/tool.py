@@ -71,30 +71,31 @@ class GetWeatherForecastTool(LLMTool):
     def __init__(self):
         function_schema = {
             "name": "get_weather_forecast",
-            "description": """获取指定位置的Open-Meteo模式预报，包含边界层高度(m)、短波辐射(W/m²)、温度、降水、风速(m/s)。
+            "description": """获取指定位置（经纬度）的 Open-Meteo 模式预报：边界层高度、短波辐射、温度、降水、风速。覆盖今天 00:00 起至未来；今天之前更长的历史用 get_weather_data。
 
-【工具选择与调用】
-1. 许昌基础天气预报（温度/湿度/风向风力/降水/天气现象，官方口径）：优先用 execute_sql_query 查 XcAiDb 的 XuchangNmcHourlyWeatherForecast（NMC官方逐3小时，7天）；城区1-15日日预报查 XuchangWeatherComDailyForecast，勿用本工具重复取数。
-2. 本工具用于边界层高度、短波辐射、云量、能见度、逐小时粒度、非许昌城市或 past_days 补数场景；今天（含00:00至当前已过小时）和未来的边界层高度、短波辐射：直接使用本工具，不要先用get_weather_data试查未来，也不要用站点温湿度估算边界层高度。
-3. 仅查今天：forecast_days=1,past_days=0；昨天到今天：forecast_days=1,past_days=1；过去5天缺口：past_days=5。forecast_days从今天开始计数且包含今天（1=今天，4=今天及后三个日历日）。
-4. 今天之前超过5天的历史网格：使用get_weather_data；跨时段分别查询，根据实际覆盖范围合并并按timestamp去重，保留每段来源。纯ERA5发布有延迟，不能用ERA5接口补当天。
-5. 本工具必须提供lat/lon；location_name仅是显示名，不做地理解析。坐标取自项目城市代表点、用户指定位置或历史工具返回的网格坐标，不猜测坐标。
-6. 查询“截至此刻”时只保留timestamp<=用户截止时刻的记录；不得将今天尚未到来的小时计入已发生时段。字段为空就报告缺失，不用0或估算值补齐。
+【许昌口径】
+许昌基础天气预报（温度/湿度/风向风力/降水/天气现象，官方口径）：优先用 execute_sql_query 查 XcAiDb 的 XuchangNmcHourlyWeatherForecast（NMC官方逐3小时，7天）；城区1-15日日预报查 XuchangWeatherComDailyForecast，勿用本工具重复取数。本工具用于边界层高度、短波辐射、云量、能见度、逐小时粒度、非许昌城市或 past_days 补数场景。
 
-【时间、单位与来源】
-past_days=0包含北京时间今天00:00起的数据；past_days=1增加昨天，最多可补过去5天。
-时间已为北京时间（+08:00），禁止再次加8小时。短波辐射为标注时刻之前一小时平均值。
-短波辐射字段为measurements.shortwave_radiation，单位W/m²；不要使用每日累计辐射(MJ/m²)替代。边界层高度字段为measurements.boundary_layer_height，单位m。
-这是模式数据（Open-Meteo Forecast），即便时间已过去也不能称为实测或ERA5再分析；不同来源衔接时按时间去重并保留来源。
+【参数口径】
+- lat/lon 必填；location_name 只用于显示，不做地理解析。坐标取自项目城市代表点、用户指定位置或已有结果返回的坐标，不要猜。
+- forecast_days：从北京时间今天起的日历天数，含今天（1=今天，4=今天及后三天）。
+- past_days：额外包含今天之前的天数（0-5）；0 已含今天 00:00 起全部小时，1 增加昨天，用于补历史库近期缺口。
+- hourly/daily：是否返回逐小时/逐日记录；两者都关且无数据时返回 empty。
 
-按北京时间日历日返回，包含今天尚未到来的小时；统计“截至某时刻”必须先按截止时间过滤完整数据。
+【数据性质】
+这是模式预报数据，即便时段已经过去也不能称为实测或 ERA5 再分析。不同来源衔接时按时间去重并保留 data_source。
 
-返回约定：
-- 不超过24条时，data包含全部记录，不生成外部数据文件
-- 超过24条时，data返回首尾共24条样本，file_path指向完整JSON数组
-- data_structure明确描述JSON根类型和嵌套字段；不要调用Python探测数据结构
-- 需要分析外部化明细时，使用execute_python的load_data(file_path)直接加载
-""",
+【时间与单位】
+时间为北京时间（+08:00），不要再次加 8 小时。shortwave_radiation 单位 W/m²，是标注时刻前一小时平均值（不用日累计 MJ/m² 替代）；boundary_layer_height 单位 m；风速 m/s。
+返回按北京时间日历日，含今天尚未到来的小时；统计"截至某时刻"必须先按截止时间过滤完整数据。
+
+【返回】
+五核心字段：status（success/empty/partial/failed）、success、data、metadata、summary。
+- 不超过 24 条时 data 含全部记录、不生成外部文件；超过 24 条时 data 为首尾共 24 条样本，file_path 指向完整 JSON 数组，data_structure 描述其根类型与嵌套字段（不要用 Python 探测结构）。
+- 需要分析完整明细时用 execute_python 的 load_data(file_path) 加载。
+- 字段为空就是缺失，不补 0、不用估算值补齐。
+
+【跨来源合并】选源、分段与去重的完整规则见 view_skill: weather-data-routing。""",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -249,6 +250,28 @@ past_days=0包含北京时间今天00:00起的数据；past_days=1增加昨天�
                     )
                     records.append(record)
 
+            # 每日预报数据（规范 §2：hourly=False 且 daily=True 时，已成功获取的
+            # daily 数据不得整体丢弃、更不得误报 empty）
+            if daily and "daily" in forecast_data:
+                daily_data = forecast_data["daily"]
+                daily_time_list = daily_data.get("time", [])
+                for i, time_str in enumerate(daily_time_list):
+                    record = UnifiedDataRecord(
+                        timestamp=open_meteo_time(time_str, forecast_data).astimezone(BEIJING),
+                        lat=lat,
+                        lon=lon,
+                        station_name=location_name,
+                        metadata={"data_source": "Open-Meteo Forecast", "timezone": "Asia/Shanghai", "granularity": "daily"},
+                        measurements={
+                            "daily_temperature_max": daily_data.get("temperature_2m_max", [])[i] if i < len(daily_data.get("temperature_2m_max", [])) else None,
+                            "daily_temperature_min": daily_data.get("temperature_2m_min", [])[i] if i < len(daily_data.get("temperature_2m_min", [])) else None,
+                            "daily_wind_speed_max": daily_data.get("wind_speed_10m_max", [])[i] if i < len(daily_data.get("wind_speed_10m_max", [])) else None,
+                            "daily_precipitation_sum": daily_data.get("precipitation_sum", [])[i] if i < len(daily_data.get("precipitation_sum", [])) else None,
+                            "daily_weather_code": daily_data.get("weather_code", [])[i] if i < len(daily_data.get("weather_code", [])) else None,
+                        }
+                    )
+                    records.append(record)
+
             # 构建元数据
             metadata = DataMetadata(
                 data_type=DataType.WEATHER,
@@ -302,11 +325,15 @@ past_days=0包含北京时间今天00:00起的数据；past_days=1增加昨天�
                     temp_range = f"{min(valid_min_temps):.1f}~{max(valid_max_temps):.1f}°C"
                     daily_summary = f"未来{len(max_temps)}天预报，温度范围{temp_range}"
 
-            # 根据 past_days 调整摘要说明
+            # 根据 past_days 调整摘要说明。边界层高度只存在于 hourly 数据：
+            # hourly=False 的调用并未获取它，不得宣称"包含边界层高度预报数据"
+            boundary_layer_note = (
+                "包含边界层高度预报数据，可用于污染扩散条件分析。" if hourly else ""
+            )
             if past_days > 0:
                 summary = f"天气预报查询成功 ({location_name or f'({lat},{lon})'})。请求过去{past_days}天及从今天起{forecast_days}天的模式数据。{daily_summary}。实际覆盖范围见actual_time_range；截至时刻的统计需先过滤。"
             else:
-                summary = f"天气预报查询成功 ({location_name or f'({lat},{lon})'})。{daily_summary}。包含边界层高度预报数据，可用于污染扩散条件分析。"
+                summary = f"天气预报查询成功 ({location_name or f'({lat},{lon})'})。{daily_summary}。{boundary_layer_note}"
 
             summary += " 时间为北京时间(+08:00)，勿再加8小时；风速m/s，边界层高度m，短波辐射W/m²（前一小时平均）；来源Open-Meteo Forecast模式数据，非实测。"
 
@@ -397,8 +424,16 @@ past_days=0包含北京时间今天00:00起的数据；past_days=1增加昨天�
             if warnings:
                 result_dict["status"] = "partial"
                 result_dict["summary"] += " 数据文件保存失败，完整记录已内联返回。"
-            if hourly and not records_dicts:
-                result_dict.update(status="empty", success=False, error_code="NO_DATA", summary="上游未返回逐小时气象数据。")
+            if not records_dicts:
+                # 正常完成的空结果：success 必须为 True（empty 是合法结果，不是执行失败）
+                result_dict.update(
+                    status="empty", success=True, error_code="NO_DATA",
+                    summary=(
+                        f"已查询 {location_name or f'({lat},{lon})'} 从今天起 {forecast_days} 天"
+                        + (f"及过去 {past_days} 天" if past_days else "")
+                        + f"（hourly={hourly}, daily={daily}）的预报，上游未返回任何数据记录。"
+                    ),
+                )
             result_dict.update({
                 "data_complete": not externalized,
                 "record_count": len(records),
@@ -446,6 +481,7 @@ past_days=0包含北京时间今天00:00起的数据；past_days=1增加昨天�
                 status=DataStatus.FAILED,
                 success=False,
                 error=str(e),
+                data=None,
                 metadata=DataMetadata(
                     data_type=DataType.WEATHER,
                     schema_version="v2.0",
@@ -457,5 +493,7 @@ past_days=0包含北京时间今天00:00起的数据；past_days=1增加昨天�
                 ),
                 summary=f"天气预报查询失败: {str(e)}"
             ).model_dump(mode="json")
+            # 执行失败且未获得结果：data 必须是 null，不依赖 UnifiedData 的空列表默认值
+            result["data"] = None
             result["error_code"] = "WEATHER_QUERY_FAILED"
             return result

@@ -301,7 +301,6 @@ def resolve_model_budget(provider: str | None, model: str) -> ModelBudget:
         (("deepseek-v4",), 1000000, 1000000, 65536),
         (("deepseek",), 128000, 128000, 8192),
         (("qwen",), 1000000, 1000000, 32768),
-        (("glm-",), 128000, 128000, 16384),
         (("mimo",), 128000, 128000, 16384),
         (("minimax",), 200000, 200000, 8192),
     )

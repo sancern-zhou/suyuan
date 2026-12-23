@@ -16,7 +16,9 @@ class TestProfileConfig:
     def test_config_creation(self):
         """Test creating ProfileConfig instance"""
         config = ProfileConfig()
-        assert config.profiles_dir == "backend_data_registry/browser_profiles"
+        # profiles_dir 现解析为数据注册表下的绝对路径
+        assert os.path.isabs(config.profiles_dir)
+        assert config.profiles_dir.endswith(os.path.join("backend_data_registry", "browser_profiles"))
         assert config.max_profiles == 20
         assert "default" in config.default_profiles
 

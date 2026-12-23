@@ -7,7 +7,9 @@
   同比字段需 include_compare=true；完整数据（含 PM2_5_Curr/PM2_5_Curr_ForNow 双口径原始值）落盘 file_path
 """
 import asyncio
+import difflib
 import json
+import time
 from decimal import ROUND_HALF_EVEN, Decimal, InvalidOperation
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -16,10 +18,12 @@ import structlog
 from app.agent.context.data_shape import shape_from_records
 
 from app.tools.base.tool_interface import LLMTool, ToolCategory
+from app.utils.error_sanitizer import sanitize_error_text
 
 from .client import (
     ALL_API_CODES,
     DATA_API_CODES,
+    DATA_VIEW_QUERY_FIELDS,
     REFERENCE_API_CODES,
     AirDataPlatformError,
     get_airdata_platform_client,
@@ -175,33 +179,83 @@ DATA_SOURCE_DISCLOSURE_NOTE = (
 
 def _describe_result(
     rows: list[dict[str, Any]],
-    total: int,
+    total: int | None,
     truncated: bool,
     schema: str,
     metadata: dict[str, Any],
     summary_prefix: str,
     file_path: str | None = None,
+    *,
+    fetched: int | None = None,
+    written: int | None = None,
+    partial: bool = False,
+    error: str | None = None,
+    failed_page: int | None = None,
+    possible_more: bool = False,
 ) -> dict[str, Any]:
-    result: dict[str, Any] = {
-        "status": "success",
-        "success": True,
-        "data": rows[:PREVIEW_ROW_LIMIT],
-        "metadata": {
-            **metadata,
-            "total_records": total,
-            "returned_records": len(rows[:PREVIEW_ROW_LIMIT]),
-            "schema": schema,
-        },
-        "summary": f"{summary_prefix}共 {total} 条",
+    preview_rows = rows[:PREVIEW_ROW_LIMIT]
+    fetched_count = len(rows) if fetched is None else int(fetched)
+    preview_count = len(preview_rows)
+    written_count = written if written is not None else (fetched_count if file_path else 0)
+
+    meta: dict[str, Any] = {
+        **metadata,
+        "source_total": total,
+        "total_records": total,
+        "fetched_records": fetched_count,
+        "preview_records": preview_count,
+        "returned_records": preview_count,
+        "written_records": written_count,
+        "preview_truncated": preview_count < fetched_count,
+        "truncated": bool(truncated),
+        "partial": bool(partial),
+        "schema": schema,
     }
+    if failed_page is not None:
+        meta["failed_page"] = failed_page
+    if possible_more:
+        meta["possible_more"] = True
+
+    safe_error = sanitize_error_text(error) if error else None
+    if safe_error:
+        meta["error"] = safe_error
+    total_text = f"源端共 {total} 条" if total is not None else "源端总数未知"
+    parts = [
+        f"{summary_prefix}{total_text}，实际取得 {fetched_count} 条，预览 {preview_count} 条"
+    ]
     if truncated:
-        result["metadata"]["truncated"] = True
-        result["summary"] += "（因行数上限截断，完整结果以后续分页为准）"
+        if total is not None and total > fetched_count:
+            parts.append(f"因行数上限截断，缺少 {total - fetched_count} 条")
+        else:
+            parts.append("因行数上限截断，完整结果以后续分页为准")
+    if partial:
+        reason = f"：{safe_error}" if safe_error else ""
+        page_text = f"（第 {failed_page} 页）" if failed_page is not None else ""
+        parts.append(f"后续页获取失败{page_text}{reason}，请求范围不完整")
+    if possible_more:
+        parts.append(f"已命中行数上限 {fetched_count} 条，源端总数未知，可能还有记录")
+    if file_path:
+        parts.append(
+            f"完整数据（{written_count} 条）已保存为 {file_path}"
+            if not (truncated or partial or possible_more)
+            else f"已保存实际取得的 {written_count} 条数据为 {file_path}，完整数据未取得"
+        )
+    elif preview_count < fetched_count:
+        parts.append(f"完整结果未落盘，仅展示前 {preview_count} 条")
+    elif total is not None and fetched_count == total and not (truncated or partial or possible_more):
+        parts.append("已全部返回")
+    else:
+        parts.append("已展示实际取得的全部记录")
+
+    result: dict[str, Any] = {
+        "status": "partial" if (truncated or partial) else "success",
+        "success": True,
+        "data": preview_rows,
+        "metadata": meta,
+        "summary": "，".join(parts),
+    }
     if file_path:
         result["file_path"] = file_path
-        result["summary"] += f"，完整数据已保存为 {file_path}"
-    else:
-        result["summary"] += "，已全部返回"
     return result
 
 
@@ -395,7 +449,7 @@ class QueryAirDataPlatformTool(LLMTool):
                 "数据接口输出 32 字段：8 项污染物浓度（so2/no2/pm10/co/o3_8h/o3/pm2_5/no/nox）+ "
                 "*_mark 标记 + *_iaqi 分指数 + aqi/qualitytype 等级/primarypollutant 首污；"
                 "name/code 名称编码、timepoint 时间（日 yyyy-MM-dd，时 yyyy-MM-dd HH）。"
-                "filters 多条件 AND；field 必须是可过滤字段（否则静默忽略）；"
+                "filters 多条件 AND；field 必须是可过滤字段（非法字段直接报错并列出可过滤字段）；"
                 "同字段可传多条（如 gte+lte）。站点编码先用 xuchang_station_catalog 解析，勿凭名称猜。"
                 "自动翻页聚合，>24 行完整数据落盘并返回 file_path。"
             ),
@@ -454,7 +508,9 @@ class QueryAirDataPlatformTool(LLMTool):
                     },
                     "max_rows": {
                         "type": "integer",
-                        "description": "聚合查询最大行数，默认 2000，上限 5000",
+                        "minimum": 1,
+                        "maximum": 5000,
+                        "description": "聚合查询最大行数，默认 2000，1~5000",
                     },
                 },
                 "required": ["api_code"],
@@ -480,14 +536,50 @@ class QueryAirDataPlatformTool(LLMTool):
         max_rows: int = 2000,
         **kwargs,
     ) -> dict[str, Any]:
+        started = time.monotonic()
+        try:
+            max_rows_value = int(max_rows)
+        except (TypeError, ValueError):
+            return self._failed(api_code, f"max_rows 需为 1~5000 的整数，收到: {max_rows!r}")
+        if isinstance(max_rows, bool) or not 1 <= max_rows_value <= 5000:
+            return self._failed(api_code, f"max_rows 需为 1~5000 的整数，收到: {max_rows!r}")
+        effective_max_rows = max_rows_value
         logger.info(
             "query_airdata_platform_start",
             api_code=api_code,
-            filters=filters,
+            filter_count=len(filters or []),
+            selected_field_count=len(selected_fields or []),
+            sort_count=len(sort_config or []),
+            max_rows=effective_max_rows,
         )
         try:
             filterable = get_filterable_fields(api_code)
-            effective_max_rows = min(max(int(max_rows or 2000), 1), 5000)
+            if filters is not None and not isinstance(filters, list):
+                return self._failed(api_code, "filters 必须为过滤条件对象数组")
+            for item in filters or []:
+                if not isinstance(item, dict):
+                    return self._failed(api_code, f"过滤条件必须是对象: {item!r}")
+                field_name = str(item.get("field", "")).strip()
+                if field_name and field_name not in filterable:
+                    close = difflib.get_close_matches(field_name, list(filterable), n=3, cutoff=0.6)
+                    hint = f"；相近字段: {', '.join(close)}" if close else ""
+                    return self._failed(
+                        api_code,
+                        f"过滤字段 {field_name} 不支持；当前接口可过滤字段: {', '.join(filterable)}{hint}",
+                    )
+            if api_code in DATA_API_CODES and selected_fields:
+                allowed_fields = set(DATA_VIEW_QUERY_FIELDS)
+                unknown_fields = [str(f) for f in selected_fields if str(f) not in allowed_fields]
+                if unknown_fields:
+                    close = difflib.get_close_matches(
+                        unknown_fields[0], sorted(allowed_fields), n=3, cutoff=0.6
+                    )
+                    hint = f"；相近字段: {', '.join(close)}" if close else ""
+                    return self._failed(
+                        api_code,
+                        f"selected_fields 含未知字段: {', '.join(unknown_fields)}；"
+                        f"可用字段: {', '.join(DATA_VIEW_QUERY_FIELDS)}{hint}",
+                    )
             client = get_airdata_platform_client()
             result = await asyncio.to_thread(
                 client.query_all,
@@ -504,18 +596,35 @@ class QueryAirDataPlatformTool(LLMTool):
                 "filterable_fields": list(filterable),
                 "total": result["total"],
                 "pages_fetched": result["pages_fetched"],
+                "hit_max_rows": bool(result.get("hit_max_rows")),
             }
+            if result.get("possible_more"):
+                metadata["possible_more"] = True
 
             if not rows:
                 return {
                     "status": "empty",
                     "success": True,
                     "data": [],
-                    "metadata": {**metadata, "message": "查询成功但无数据返回"},
+                    "metadata": {
+                        **metadata,
+                        "source_total": result["total"],
+                        "total_records": result["total"],
+                        "fetched_records": 0,
+                        "preview_records": 0,
+                        "returned_records": 0,
+                        "written_records": 0,
+                        "preview_truncated": False,
+                        "truncated": False,
+                        "partial": False,
+                        "schema": "airdata_platform_query",
+                        "message": "查询成功但无数据返回",
+                    },
                     "summary": f"接口 {api_code} 在指定条件下无数据",
                 }
 
             file_path = None
+            data_shape = None
             if context is not None and len(rows) > PREVIEW_ROW_LIMIT:
                 data_shape = shape_from_records(rows, len(rows), source="inferred")
                 file_path = context.save_data(
@@ -526,6 +635,9 @@ class QueryAirDataPlatformTool(LLMTool):
                         "api_code": api_code,
                         "filters": filters,
                         "total": result["total"],
+                        "fetched_records": len(rows),
+                        "truncated": bool(result["truncated"]),
+                        "partial": bool(result.get("partial")),
                         "data_shape": data_shape,
                     },
                 )
@@ -538,14 +650,28 @@ class QueryAirDataPlatformTool(LLMTool):
             response = _describe_result(
                 rows,
                 result["total"],
-                result["truncated"],
+                bool(result["truncated"]),
                 "airdata_platform_query",
                 metadata,
                 f"接口 {api_code} 查询成功，",
                 file_path=file_path,
+                fetched=len(rows),
+                written=len(rows) if file_path else 0,
+                partial=bool(result.get("partial")),
+                error=result.get("error"),
+                failed_page=result.get("failed_page"),
+                possible_more=bool(result.get("possible_more")),
             )
             if file_path:
                 response["data_shape"] = data_shape
+            logger.info(
+                "query_airdata_platform_complete",
+                api_code=api_code,
+                source_total=result["total"],
+                fetched_records=len(rows),
+                pages_fetched=result["pages_fetched"],
+                elapsed_ms=int((time.monotonic() - started) * 1000),
+            )
             return response
         except AirDataPlatformError as exc:
             return self._failed(api_code, str(exc))
@@ -558,16 +684,17 @@ class QueryAirDataPlatformTool(LLMTool):
             return self._failed(api_code, str(exc))
 
     def _failed(self, api_code: str, message: str) -> dict[str, Any]:
+        safe_message = sanitize_error_text(message, limit=300) or "中台请求失败"
         return {
             "status": "failed",
             "success": False,
-            "error": message,
+            "error": safe_message,
             "data": None,
             "metadata": {
                 "tool_name": self.name,
                 "api_code": api_code,
             },
-            "summary": f"中台数据查询失败: {message}",
+            "summary": f"中台数据查询失败: {safe_message}",
         }
 
 
@@ -636,7 +763,7 @@ class AirDataCalcReportSummaryTool(LLMTool):
                     },
                     "area_type": {
                         "type": "integer",
-                        "enum": [0, 1, 2, 3],
+                        "enum": [0, 2, 3],
                         "description": "区域类型：0 站点、2 城市、3 区域；1区县市不受支持，禁止传1，县市区统计改用HenanPlatformAq* Cube",
                     },
                     "report_time_type": {
@@ -777,12 +904,38 @@ class AirDataCalcReportSummaryTool(LLMTool):
             is_same_as_time_ranges=True,
         )
         if not compare_rows:
-            return None
+            note = (
+                f"同比对比期（{compare_start} ~ {compare_end}）改查 145 表 {compare_table} 无数据，"
+                "未回填同比字段"
+            )
+            return {
+                "metadata": {
+                    "compare_source": "missing_cross_caliber_145",
+                    "compare_table_name": compare_table,
+                    "compare_time_range": f"{compare_start} ~ {compare_end}",
+                    "compare_missing": True,
+                    "compare_note": note,
+                },
+                "summary": note,
+            }
 
         requested = set(need_keys) if need_keys else None
         matched = _merge_cross_caliber_compare(data, compare_rows, requested)
         if not matched:
-            return None
+            note = (
+                f"同比对比期（{compare_start} ~ {compare_end}）改查 145 表 {compare_table} "
+                f"返回 {len(compare_rows)} 行，但未匹配当前统计行，未回填同比字段"
+            )
+            return {
+                "metadata": {
+                    "compare_source": "unmatched_cross_caliber_145",
+                    "compare_table_name": compare_table,
+                    "compare_time_range": f"{compare_start} ~ {compare_end}",
+                    "compare_missing": True,
+                    "compare_note": note,
+                },
+                "summary": note,
+            }
 
         logger.info(
             "airdata_calc_report_summary_cross_caliber_compare",
@@ -839,6 +992,15 @@ class AirDataCalcReportSummaryTool(LLMTool):
             year_input_table_name=year_input_table_name,
             year_input_db_source=year_input_db_source,
         )
+        missing_report_params = [
+            name for name, value in (
+                ("start_time", start_time),
+                ("end_time", end_time),
+                ("input_table_name", input_table_name),
+            ) if not str(value or "").strip()
+        ]
+        if missing_report_params:
+            return self._failed(f"缺少必填参数: {', '.join(missing_report_params)}")
         try:
             client = get_airdata_platform_client()
             data = await asyncio.to_thread(
@@ -879,29 +1041,50 @@ class AirDataCalcReportSummaryTool(LLMTool):
                     "status": "empty",
                     "success": True,
                     "data": [],
-                    "metadata": {**metadata, "message": "统计成功但无数据返回"},
+                    "metadata": {
+                        **metadata,
+                        "source_total": 0,
+                        "total_records": 0,
+                        "fetched_records": 0,
+                        "preview_records": 0,
+                        "returned_records": 0,
+                        "written_records": 0,
+                        "preview_truncated": False,
+                        "truncated": False,
+                        "message": "统计成功但无数据返回",
+                    },
                     "summary": "报表统计完成但指定范围无数据",
                 }
 
             compare_requested = bool(include_compare) or bool(
                 need_keys and any(str(k).endswith(REPORT_COMPARE_SUFFIXES) for k in need_keys)
             )
-            cross_caliber_info = await asyncio.to_thread(
-                self._maybe_fill_cross_caliber_compare,
-                client=client,
-                data=data,
-                include_compare=compare_requested,
-                input_table_name=input_table_name,
-                start_time=start_time,
-                end_time=end_time,
-                year=year,
-                area_type=area_type,
-                report_time_type=report_time_type,
-                ns_type=ns_type,
-                region_area=region_area,
-                region_area_name=region_area_name,
-                need_keys=need_keys,
-            )
+            compare_failure_note = None
+            try:
+                cross_caliber_info = await asyncio.to_thread(
+                    self._maybe_fill_cross_caliber_compare,
+                    client=client,
+                    data=data,
+                    include_compare=compare_requested,
+                    input_table_name=input_table_name,
+                    start_time=start_time,
+                    end_time=end_time,
+                    year=year,
+                    area_type=area_type,
+                    report_time_type=report_time_type,
+                    ns_type=ns_type,
+                    region_area=region_area,
+                    region_area_name=region_area_name,
+                    need_keys=need_keys,
+                )
+            except Exception as exc:
+                safe_error = sanitize_error_text(exc, limit=200) or "同比对比期补查失败"
+                cross_caliber_info = None
+                compare_failure_note = (
+                    f"同比对比期补查失败：{safe_error}；本次仅返回当期统计，未回填同比字段"
+                )
+                metadata["compare_error"] = safe_error
+                metadata["compare_missing"] = True
             cross_caliber_metadata = cross_caliber_info["metadata"] if cross_caliber_info else {}
             if cross_caliber_metadata:
                 metadata.update(cross_caliber_metadata)
@@ -921,6 +1104,14 @@ class AirDataCalcReportSummaryTool(LLMTool):
             preview_rows = (
                 filtered if explicit_keys else [_project_report_row(r, include_compare) for r in filtered]
             )
+            if (
+                compare_requested
+                and not compare_failure_note
+                and not cross_caliber_metadata.get("compare_missing")
+                and not _has_compare_values(filtered)
+            ):
+                compare_failure_note = "本次请求了同比对比，但平台未返回任何对比期字段，未回填同比值"
+                metadata["compare_missing"] = True
             total_fields = max(len(row) for row in filtered)
             preview_fields = max((len(row) for row in preview_rows), default=0)
             fields_omitted = not explicit_keys and preview_fields < total_fields
@@ -954,8 +1145,13 @@ class AirDataCalcReportSummaryTool(LLMTool):
                 {
                     "include_compare": bool(include_compare) and not explicit_keys,
                     "need_keys_passthrough": explicit_keys,
+                    "source_total": full_count,
                     "total_records": full_count,
+                    "fetched_records": full_count,
+                    "preview_records": len(preview_rows),
                     "returned_records": len(preview_rows),
+                    "written_records": full_count if file_path else 0,
+                    "preview_truncated": rows_truncated,
                     "total_fields": total_fields,
                     "preview_fields": preview_fields,
                 }
@@ -969,19 +1165,34 @@ class AirDataCalcReportSummaryTool(LLMTool):
             summary_parts = [f"报表统计成功，共 {full_count} 条"]
             if cross_caliber_info:
                 summary_parts.append(cross_caliber_info["summary"])
+            if compare_failure_note:
+                summary_parts.append(compare_failure_note)
             if fields_omitted:
-                summary_parts.append(
-                    f"上下文仅展示 {preview_fields} 个常用当期字段，其余 {total_fields - preview_fields} 个统计项见落盘数据"
-                )
+                if file_path:
+                    summary_parts.append(
+                        f"上下文仅展示 {preview_fields} 个常用当期字段，其余 {total_fields - preview_fields} 个统计项见落盘数据"
+                    )
+                else:
+                    summary_parts.append(
+                        f"上下文仅展示 {preview_fields} 个常用当期字段，其余 {total_fields - preview_fields} 个统计项未返回且未落盘"
+                    )
             if explicit_keys:
                 summary_parts.append(f"按 need_keys 原样返回 {preview_fields} 个字段")
             if rows_truncated:
-                summary_parts.append(f"预览截断为 {len(preview_rows)} 条")
+                if file_path:
+                    summary_parts.append(f"预览截断为 {len(preview_rows)} 条")
+                else:
+                    summary_parts.append(
+                        f"预览截断为 {len(preview_rows)} 条，完整 {full_count} 条未落盘"
+                    )
             if file_path:
                 summary_parts.append(f"完整数据已保存为 {file_path}")
 
+            partial = bool(compare_failure_note or metadata.get("compare_missing"))
+            if partial:
+                metadata["partial"] = True
             return {
-                "status": "success",
+                "status": "partial" if partial else "success",
                 "success": True,
                 "data": preview_rows,
                 "metadata": metadata,
@@ -1000,13 +1211,14 @@ class AirDataCalcReportSummaryTool(LLMTool):
             return self._failed(str(exc))
 
     def _failed(self, message: str) -> dict[str, Any]:
+        safe_message = sanitize_error_text(message, limit=300) or "中台请求失败"
         return {
             "status": "failed",
             "success": False,
-            "error": message,
+            "error": safe_message,
             "data": None,
             "metadata": {
                 "tool_name": self.name,
             },
-            "summary": f"报表统计失败: {message}",
+            "summary": f"报表统计失败: {safe_message}",
         }

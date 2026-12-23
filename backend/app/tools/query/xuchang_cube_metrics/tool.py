@@ -29,6 +29,7 @@ import httpx
 import structlog
 
 from app.tools.base.tool_interface import LLMTool, ToolCategory
+from app.utils.error_sanitizer import sanitize_error_text
 from app.utils.path_config import resolve_agent_path
 from .quality_policy import quality_guidance
 from .result_contract import validate_result
@@ -152,11 +153,14 @@ async def cube_load(query: Dict[str, Any]) -> List[Dict[str, Any]]:
             await asyncio.sleep(1.5)
     if body.get("error"):
         raise RuntimeError(f"语义层错误: {body['error']}")
+    rows = body.get("data")
+    if not isinstance(rows, list):
+        raise RuntimeError("语义层响应缺少有效的数据列表")
 
     return [
         {k: (v.get("value") if isinstance(v, dict) else v)
          for k, v in row.items()}
-        for row in body.get("data", [])
+        for row in rows
     ]
 
 
@@ -240,7 +244,9 @@ class XuchangCubeMetricsTool(LLMTool):
                     },
                     "limit": {
                         "type": "integer",
-                        "description": "返回行数上限(默认50,最大1000)",
+                        "minimum": 1,
+                        "maximum": 1000,
+                        "description": "返回行数上限(默认50,1~1000)",
                         "default": 50,
                     },
                 },
@@ -258,7 +264,7 @@ class XuchangCubeMetricsTool(LLMTool):
 
     # ------------------------------------------------------------ 校验
     def _member_cube(self, member: str, kind: str) -> Optional[str]:
-        if "." not in member:
+        if not isinstance(member, str) or "." not in member:
             return None
         cube, name = member.split(".", 1)
         part = CATALOG.get(cube)
@@ -272,11 +278,55 @@ class XuchangCubeMetricsTool(LLMTool):
     def _suggest(self, member: str, *, kind: Optional[str] = None) -> str:
         """未知成员的相近名召回（错误信息即召回钩子）。
 
-        kind 限定候选成员类别，避免把"维度当度量"的写错又推荐回同名维度；
-        精确同名（只是类别不对）已在 _validate 单独给出改类指引，这里剔除。
+        分层给出最可能的纠正路径（借鉴江苏/广东工具实践）：
+        - 漏写 Cube 前缀：先按短成员名跨 Cube 召回，再提示 'Cube.成员' 写法；
+        - Cube 名拼错：给出相近 Cube 与可用 Cube/索引入口；
+        - 成员名拼错：限定类别给同 Cube 相近成员与成员速查，避免把写错的维度又推荐回来。
         """
-        cube, _, _ = member.partition(".")
-        part = CATALOG.get(cube) or {}
+        member = str(member)
+        if "." not in member:
+            short_to_full: list[tuple[str, str]] = []
+            for cube_name in CATALOG:
+                part = CATALOG.get(cube_name) or {}
+                if kind in (None, "measure"):
+                    short_to_full.extend(
+                        (m["name"], f"{cube_name}.{m['name']}")
+                        for m in part.get("measures", [])
+                    )
+                if kind in (None, "dimension"):
+                    short_to_full.extend(
+                        (d["name"], f"{cube_name}.{d['name']}")
+                        for d in part.get("dimensions", [])
+                    )
+            short_names = [short for short, _ in short_to_full]
+            close_short = difflib.get_close_matches(member, short_names, n=4, cutoff=0.6)
+            full_matches: list[str] = []
+            for short in close_short:
+                for maybe_short, full in short_to_full:
+                    if maybe_short == short and full not in full_matches:
+                        full_matches.append(full)
+                        if len(full_matches) >= 4:
+                            break
+                if len(full_matches) >= 4:
+                    break
+            if full_matches:
+                return (
+                    f";缺少 Cube 前缀，相近成员: {', '.join(full_matches)}"
+                    ";正确写法为 'Cube.成员'"
+                )
+            return (
+                ";缺少 Cube 前缀，正确写法为 'Cube.成员'；"
+                "用 describe_cube='cubes' 查看全部 Cube"
+            )
+        cube, _, _name = member.partition(".")
+        part = CATALOG.get(cube)
+        if not part:
+            close_cubes = difflib.get_close_matches(cube, list(CATALOG), n=3, cutoff=0.4)
+            hint = f";相近 Cube: {', '.join(close_cubes)}" if close_cubes else ""
+            return (
+                f";未知 Cube {cube}{hint}；可用 Cube: {', '.join(CATALOG)}；"
+                "用 describe_cube='cubes' 查看索引"
+            )
         candidates = []
         if kind in (None, "measure"):
             candidates.extend(f"{cube}.{m['name']}" for m in part.get("measures", []))
@@ -347,7 +397,11 @@ class XuchangCubeMetricsTool(LLMTool):
                     f"{self._suggest(time_dimension, kind='dimension')}"
                 )
             cubes.add(c)
+        if filters is not None and not isinstance(filters, list):
+            return None, "filters 必须为过滤条件对象数组"
         for f in filters or []:
+            if not isinstance(f, dict):
+                return None, f"过滤条件必须是对象: {f!r}"
             member = str(f.get("member", ""))
             c = self._member_cube(member, "dimension")
             if c is None:
@@ -363,6 +417,11 @@ class XuchangCubeMetricsTool(LLMTool):
                     )
                 allowed = ",".join(sorted(ALLOWED_FILTER_OPERATORS))
                 return None, f"不支持的过滤操作符: {f.get('operator')}；可用: {allowed}"
+            if f.get("operator") not in {"set", "notSet"} and not f.get("values"):
+                return None, (
+                    f"过滤条件 {member} 缺少 values；可用示例: "
+                    f"{{\"member\":\"{member}\",\"operator\":\"equals\",\"values\":[\"...\"]}}"
+                )
             cubes.add(c)
         if len(cubes) > 1:
             return None, f"一次查询只能用一个 Cube 的成员,当前跨了: {sorted(cubes)}"
@@ -431,22 +490,44 @@ class XuchangCubeMetricsTool(LLMTool):
                         "source_window": meta.get("source_window"),
                     })
                 return {
+                    "status": "success",
                     "success": True,
                     "cubes": items,
+                    "metadata": {
+                        "tool_name": self.tool_name,
+                        "mode": "cube_index",
+                        "cube_count": len(items),
+                    },
                     "summary": f"共 {len(items)} 个 Cube；传具体 Cube 名取成员目录",
                 }
             if describe_cube not in CATALOG:
                 close = difflib.get_close_matches(describe_cube, list(CATALOG), n=3, cutoff=0.6)
                 hint = f"相近 Cube: {', '.join(close)}; " if close else ""
                 return {
+                    "status": "failed",
                     "success": False,
+                    "data": None,
+                    "metadata": {
+                        "tool_name": self.tool_name,
+                        "mode": "cube_describe",
+                        "requested_cube": describe_cube,
+                        "close_matches": close,
+                    },
                     "summary": f"未知 Cube: {describe_cube}。{hint}用 describe_cube='cubes' 列出全部 Cube。",
                 }
             semantic = cube_metadata(describe_cube, CATALOG)
             members = CATALOG[describe_cube]
             payload = {
+                "status": "success",
                 "success": True,
                 "cube": describe_cube,
+                "metadata": {
+                    "tool_name": self.tool_name,
+                    "mode": "cube_describe",
+                    "cube": describe_cube,
+                    "measure_count": len(members["measures"]),
+                    "dimension_count": len(members["dimensions"]),
+                },
                 "members": {
                     "measures": [
                         {"name": f"{describe_cube}.{m['name']}", "title": m.get("title", m["name"])}
@@ -474,7 +555,89 @@ class XuchangCubeMetricsTool(LLMTool):
             return payload
         cube, err = self._validate(measures, dimensions, time_dimension, filters)
         if err:
-            return {"success": False, "data": None, "summary": f"参数校验失败: {err}"}
+            return {
+                "status": "failed",
+                "success": False,
+                "error": err,
+                "data": None,
+                "metadata": {"tool_name": self.tool_name},
+                "summary": f"参数校验失败: {err}",
+            }
+        if granularity is not None and granularity not in {"hour", "day", "week", "month", "year"}:
+            message = (
+                f"granularity 不支持: {granularity}；可用: hour, day, week, month, year"
+            )
+            return {
+                "status": "failed",
+                "success": False,
+                "error": message,
+                "data": None,
+                "metadata": {"tool_name": self.tool_name, "cube": cube},
+                "summary": f"参数校验失败: {message}",
+            }
+        if limit is None:
+            effective_limit = self.DEFAULT_LIMIT
+        else:
+            if isinstance(limit, bool):
+                effective_limit = None
+            else:
+                try:
+                    effective_limit = int(limit)
+                except (TypeError, ValueError):
+                    effective_limit = None
+            if effective_limit is None or not 1 <= effective_limit <= self.MAX_LIMIT:
+                message = f"limit 需为 1~{self.MAX_LIMIT} 的整数，收到: {limit!r}"
+                return {
+                    "status": "failed",
+                    "success": False,
+                    "error": message,
+                    "data": None,
+                    "metadata": {"tool_name": self.tool_name, "cube": cube},
+                    "summary": f"参数校验失败: {message}",
+                }
+        if order is not None:
+            if not isinstance(order, dict):
+                message = "order 必须为对象，如 {'SsfbCityRanking.rankPm25':'asc'}"
+                return {
+                    "status": "failed",
+                    "success": False,
+                    "error": message,
+                    "data": None,
+                    "metadata": {"tool_name": self.tool_name, "cube": cube},
+                    "summary": f"参数校验失败: {message}",
+                }
+            part = CATALOG.get(cube) or {}
+            allowed_members = {
+                f"{cube}.{m['name']}" for m in part.get("measures", []) + part.get("dimensions", [])
+            }
+            invalid = [str(k) for k in order if str(k) not in allowed_members]
+            if invalid:
+                close = difflib.get_close_matches(str(invalid[0]), list(allowed_members), n=3, cutoff=0.6)
+                hint = f"；相近成员: {', '.join(close)}" if close else ""
+                message = (
+                    f"order 成员不属于 {cube}: {', '.join(invalid)}{hint}"
+                    f"{self._member_digest(cube)}"
+                )
+                return {
+                    "status": "failed",
+                    "success": False,
+                    "error": message,
+                    "data": None,
+                    "metadata": {"tool_name": self.tool_name, "cube": cube},
+                    "summary": f"参数校验失败: {message}",
+                }
+            bad_dir = [str(v) for v in order.values() if str(v).lower() not in {"asc", "desc"}]
+            if bad_dir:
+                message = f"order 方向只能是 asc/desc，收到: {', '.join(bad_dir)}"
+                return {
+                    "status": "failed",
+                    "success": False,
+                    "error": message,
+                    "data": None,
+                    "metadata": {"tool_name": self.tool_name, "cube": cube},
+                    "summary": f"参数校验失败: {message}",
+                }
+            order = {str(k): str(v).lower() for k, v in order.items()}
 
         query: Dict[str, Any] = {"measures": measures}
         if dimensions:
@@ -490,9 +653,8 @@ class XuchangCubeMetricsTool(LLMTool):
             query["filters"] = filters
         if order:
             query["order"] = order
-        query["limit"] = min(limit or self.DEFAULT_LIMIT, self.MAX_LIMIT)
+        query["limit"] = effective_limit
 
-        status, error, row_count = "ok", None, 0
         started = time.monotonic()
         try:
             results = await cube_load(query)
@@ -504,22 +666,26 @@ class XuchangCubeMetricsTool(LLMTool):
                 query=json.dumps(query, ensure_ascii=False),
                 error=str(exc),
             )
+            safe_error = sanitize_error_text(exc, limit=300) or "语义层查询失败"
             return {
+                "status": "failed",
                 "success": False,
+                "error": safe_error,
                 "data": None,
                 "metadata": {"tool_name": self.tool_name, "cube": cube},
-                "summary": f"语义层查询失败: {exc}",
+                "summary": f"语义层查询失败: {safe_error}",
             }
 
         elapsed = round(time.monotonic() - started, 2)
-        sample_data = results
-        if context and len(results) > 24:
+        preview_truncated = len(results) > 24
+        sample_data = results[:12] + results[-12:] if preview_truncated else results
+        saved_path = None
+        if preview_truncated and context:
             saved_path = context.save_data(
                 data=results,
                 schema="metrics_query_result",
                 metadata={"cube": cube, "query": query, "row_count": row_count},
             )
-            sample_data = results[:12] + results[-12:]
             logger.info(
                 "xuchang_cube_metrics_large_result_saved",
                 path=str(saved_path),
@@ -535,12 +701,16 @@ class XuchangCubeMetricsTool(LLMTool):
         else:
             quality_status = "degraded"
         payload = {
+            "status": "success" if row_count else "empty",
             "success": True,
             "data": sample_data,
+            **({"file_path": saved_path} if saved_path else {}),
             "metadata": {
                 "tool_name": self.tool_name,
                 "cube": cube,
                 "row_count": row_count,
+                "displayed_count": len(sample_data),
+                "preview_truncated": preview_truncated,
                 "elapsed_seconds": elapsed,
                 "truncated_to_sample": len(sample_data) < row_count,
             },
@@ -554,6 +724,7 @@ class XuchangCubeMetricsTool(LLMTool):
                 "grain": semantic.get("grain"),
                 "applicability": semantic.get("applicability"),
                 "source_window": semantic.get("source_window"),
+                "data_as_of": data_as_of,
                 "limitations": semantic.get("limitations", []),
                 "metric_definitions": {
                     member.split(".", 1)[-1]: semantic.get("measures", {}).get(member.split(".", 1)[-1], {})
@@ -562,9 +733,22 @@ class XuchangCubeMetricsTool(LLMTool):
                 "quality_guidance": quality_guidance(quality_status),
             },
             "summary": (
-                f"查询 {cube} 返回 {row_count} 行({elapsed}s，数据截至 {data_as_of or '未能从结果推断'})"
+                f"查询 {cube} 返回 {row_count} 行"
+                + (
+                    f"；仅展示首尾各 12 行共 {len(sample_data)} 行"
+                    + (
+                        f"，完整结果已保存为 {saved_path}（可用 read_file 读取）"
+                        if saved_path
+                        else "，完整结果未落盘"
+                    )
+                    if preview_truncated
+                    else ""
+                )
+                + (f"；本次结果中最新日期为 {data_as_of}" if data_as_of else "")
+                + ("；当前条件匹配零行，无法据此形成定量结论" if not row_count else "")
+                + (f"；命中 {query['limit']} 行上限，可能还有匹配记录" if row_count == query["limit"] else "")
                 + ("；已忽略同时传入的 describe_cube，目录与查询分两次调用" if mixed_describe else "")
-                + self._related_member_hint(cube, measures)
+                + (self._related_member_hint(cube, measures) if row_count else "")
             ),
         }
         contract_errors = validate_result("metric_query", payload)

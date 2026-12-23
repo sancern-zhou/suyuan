@@ -15,6 +15,8 @@ from typing import Dict, Any, List, TYPE_CHECKING
 import asyncio
 import structlog
 
+from app.utils.error_sanitizer import sanitize_error_text
+
 from app.tools.base.tool_interface import LLMTool, ToolCategory
 from app.utils.data_standardizer import get_data_standardizer
 
@@ -181,7 +183,9 @@ class QueryXcAiCityHistoryTool(LLMTool):
             }
             table_name = table_map.get(data_type)
             if not table_name:
-                raise ValueError(f"不支持的数据类型: {data_type}")
+                raise ValueError(
+                    f"不支持的数据类型: {data_type}，合法值 hour（小时）/ day（日）"
+                )
 
             # Step 2: 执行SQL查询
             raw_records = await asyncio.to_thread(
@@ -270,10 +274,15 @@ class QueryXcAiCityHistoryTool(LLMTool):
                     "source": "xcai_sql_server",
                     "field_mapping_applied": True
                 },
-                "summary": f"成功查询 {', '.join(cities)} 的{data_type}数据共 {len(standardized_records)} 条，已保存为 {file_path}"
+                "summary": (
+                    f"成功查询 {', '.join(cities)} 的{data_type}数据共 {len(standardized_records)} 条，"
+                    f"已保存为 {file_path}（当前返回前 {preview_count} 条样本，完整数据经 file_path 读取）"
+                )
             }
 
         except Exception as e:
+            # 规范（query-tool-development §3）：pyodbc 异常可含主机与连接串，须脱敏
+            safe_error = sanitize_error_text(e)
             logger.error(
                 "query_xcai_city_history_failed",
                 error=str(e),
@@ -284,7 +293,7 @@ class QueryXcAiCityHistoryTool(LLMTool):
             return {
                 "status": "failed",
                 "success": False,
-                "error": str(e),
+                "error": safe_error,
                 "data": None,
                 "metadata": {
                     "tool_name": "query_xcai_city_history",
@@ -292,5 +301,5 @@ class QueryXcAiCityHistoryTool(LLMTool):
                     "data_type": data_type,
                     "time_range": f"{start_time} to {end_time}"
                 },
-                "summary": f"XcAiDb城市历史数据查询失败: {str(e)}"
+                "summary": f"XcAiDb城市历史数据查询失败: {safe_error}"
             }

@@ -257,11 +257,13 @@ QUERY_FORECAST_TOOL_NAMES = [
     "execute_python",
 ]
 
-# 站点层级监测问数：国控站走采集库 SQL（Station 表即站点目录）；乡镇站/中台口径
+# 站点层级监测问数：国控站走中台表 SQL（dat_zhongda_station_hour/minute，execute_sql_query）；
+# 采集库仅保留 Station 站点目录；乡镇站/中台口径
 # 走"目录解析编码 → 中台查询"（编码不可猜，必要串行），目录工具与中台工具成对配置。
 QUERY_MONITORING_STATION_TOOL_NAMES = [
-    # 站点层级取数（采集库 StationHour/StationDay/Station）
+    # 站点层级取数（中台国控站表 + 采集库 Station 目录）
     "execute_crawler_sql_query",
+    "execute_sql_query",
     # 乡镇站/中台口径链路（先 xuchang_station_catalog 解析编码，再查询）
     "xuchang_station_catalog",
     "query_airdata_platform",
@@ -387,8 +389,8 @@ GRAPH_TOOL_NAMES = [
 # 个人记忆与其他模式同一套机制（只是按用户隔离）：常驻层 MEMORY.md 用 edit_file
 # 维护；事实层只由后台整合器维护，记忆三件套不进任何交互面。
 ASSISTANT_TOOL_NAMES = [
-    "TodoRead",
-    "TodoWrite",
+    "todo_read",
+    "todo_write",
     "list_session_resources",
     "publish_session_file",
     "read_session_resource",
@@ -453,16 +455,16 @@ DELIBERATION_METEOROLOGY_TOOL_NAMES = [
     "get_observed_meteorology",
     "meteorological_trajectory_analysis",
     "analyze_trajectory_sources",
-    "TodoRead",
-    "TodoWrite",
+    "todo_read",
+    "todo_write",
 ]
 
 DELIBERATION_MONITORING_TOOL_NAMES = [
     "list_session_resources",
     "publish_session_file",
     "execute_python",
-    "TodoRead",
-    "TodoWrite",
+    "todo_read",
+    "todo_write",
 ]
 
 DELIBERATION_CHEMISTRY_TOOL_NAMES = [
@@ -479,8 +481,8 @@ DELIBERATION_CHEMISTRY_TOOL_NAMES = [
     "calculate_crustal",
     "calculate_trace",
     "execute_python",
-    "TodoRead",
-    "TodoWrite",
+    "todo_read",
+    "todo_write",
 ]
 
 DELIBERATION_REVIEWER_TOOL_NAMES = [
@@ -493,8 +495,8 @@ DELIBERATION_REVIEWER_TOOL_NAMES = [
     "list_directory",
     "search_files",
     "execute_python",
-    "TodoRead",
-    "TodoWrite",
+    "todo_read",
+    "todo_write",
 ]
 
 # ========================================
@@ -602,17 +604,20 @@ def get_tools_by_mode(mode: str) -> Dict[str, str]:
     if mode not in mode_mapping and project_tool_names is None:
         raise ValueError(f"Unknown mode: {mode}")
 
+    question_modes = _interactive_question_modes()
     if project_tool_names is not None:
         # 项目全量接管模式同样获得交互提问工具（此前接管会让它静默丢失）。
         tool_names = list(project_tool_names)
-        if mode in INTERACTIVE_QUESTION_MODES and "ask_user_question" not in tool_names:
+        if mode in question_modes and "ask_user_question" not in tool_names:
             tool_names.append("ask_user_question")
     else:
         tool_names = list(mode_mapping[mode].keys())
-        if mode in INTERACTIVE_QUESTION_MODES:
+        if mode in question_modes:
             tool_names.append("ask_user_question")
         extra_tool_names = _get_project_extra_tool_names_by_mode(mode)
         tool_names += [name for name in (extra_tool_names or []) if name not in tool_names]
+    aliases = {"TodoRead": "todo_read", "TodoWrite": "todo_write"}
+    tool_names = [aliases.get(name, name) for name in tool_names]
     if mode in {"assistant", "office"}:
         # Project overrides cannot restore professional executors to either role.
         role_tools = ASSISTANT_TOOL_NAMES if mode == "assistant" else OFFICE_TOOL_NAMES
@@ -620,7 +625,7 @@ def get_tools_by_mode(mode: str) -> Dict[str, str]:
         tool_names = [name for name in tool_names if name in role_tools or name == "ask_user_question"]
     tools = _build_tool_dict(tool_names)
 
-    disabled_tools = _get_project_disabled_tool_names()
+    disabled_tools = {aliases.get(name, name) for name in _get_project_disabled_tool_names()}
     if not disabled_tools:
         return tools
     return {name: description for name, description in tools.items() if name not in disabled_tools}
@@ -662,6 +667,15 @@ def _get_project_disabled_tool_names() -> frozenset[str]:
     return frozenset(backend.disabled_tools) if backend is not None else frozenset()
 
 
+def _interactive_question_modes() -> frozenset[str]:
+    """Shared interactive modes plus project-declared scenario modes."""
+    backend = _project_tool_settings()
+    declared = getattr(backend, "interactive_question_modes", None) if backend is not None else None
+    return INTERACTIVE_QUESTION_MODES | frozenset(
+        str(mode).strip() for mode in declared or [] if str(mode).strip()
+    )
+
+
 def get_tool_order(mode: str) -> List[str]:
     """
     获取模式工具顺序。
@@ -683,8 +697,8 @@ def get_tool_order(mode: str) -> List[str]:
 
 # 永不存根：交付边界与交互工具必须全 schema 常驻（存根收益小、代价高）。
 DEFERRED_NEVER_STUB_TOOL_NAMES = frozenset({
-    "TodoRead",
-    "TodoWrite",
+    "todo_read",
+    "todo_write",
     "tool_search",
     "ask_user_question",
     "submit_result",

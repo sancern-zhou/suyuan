@@ -388,7 +388,8 @@ class GetObservedMeteorologyTool(LLMTool):
                 "status": "failed",
                 "success": False,
                 "error": str(exc),
-                "data": [],
+                # 执行失败未获得数据：data 用 null，不与合法零行([])混淆。
+                "data": None,
                 "metadata": {"tool_name": self.name},
                 "summary": f"[FAIL] 小时气象观测数据查询失败: {str(exc)}",
             }

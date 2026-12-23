@@ -25,7 +25,7 @@ def test_fixed_query_workflow_tools_union_into_existing_workflow(monkeypatch):
             tools=["declared_tool_x", "declared_tool_y"]
         )
     }
-    base_tools = mw._QUERY_TOOL_SETS["query_monitoring_station"]
+    base_tools = tuple(mw._SHARED_QUERY_WORKFLOW_SPECS["query_monitoring_station"]["tools"])
 
     mw._apply_declared_fixed_query_workflows(declaration)
 
@@ -43,7 +43,7 @@ def test_fixed_query_workflow_declaration_registers_new_workflow(monkeypatch):
             tools=["execute_python"],
             title="测试项目固定问数流程",
             scope_line="测试范围说明。",
-            contract_tables=["StationHour"],
+            contract_tables=["CityHour"],
         )
     }
 
@@ -53,7 +53,7 @@ def test_fixed_query_workflow_declaration_registers_new_workflow(monkeypatch):
     assert workflow is not None
     assert workflow.description == "测试项目固定问数流程"
     assert "测试范围说明。" in workflow.phases[0].description
-    assert "StationHour" in workflow.phases[0].description
+    assert "CityHour" in workflow.phases[0].description
     assert list(workflow.phases[0].allowed_tools) == ["execute_python"]
 
 

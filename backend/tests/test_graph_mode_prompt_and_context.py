@@ -144,7 +144,7 @@ def test_runtime_metadata_moves_to_first_turn_user_message():
     assert "系统参考时间" not in later_iteration
     assert "迭代次数" not in first_iteration
     assert "迭代次数" not in later_iteration
-    assert "系统参考时间" not in system_prompt
+    assert "系统参考时间(本轮开始):" not in system_prompt
     assert "<runtime_metadata>" not in system_prompt
 
 

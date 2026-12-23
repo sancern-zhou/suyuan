@@ -16,6 +16,7 @@ from typing import Any
 import structlog
 
 from app.tools.base.tool_interface import LLMTool, ToolCategory
+from app.utils.error_sanitizer import sanitize_error_text
 
 from .client import BaiduTrafficClient, BaiduTrafficError
 from .quota import QUOTA_HARDCAP, quota_exceeded
@@ -107,31 +108,71 @@ class XuchangTrafficStatusTool(LLMTool):
         city: str = "许昌市",
         **_: Any,
     ) -> dict[str, Any]:
+        query_type = str(query_type or "around").strip().lower()
+        if query_type not in {"around", "road"}:
+            return self._failed(
+                f"不支持的 query_type: {query_type!r}；合法值: around, road"
+            )
+        if query_type == "around":
+            if latitude is None or longitude is None:
+                return self._failed(
+                    "query_type=around 时必须提供 latitude 与 longitude（来自站点目录/用户明确提供）"
+                )
+            try:
+                lat_value = float(latitude)
+                lon_value = float(longitude)
+            except (TypeError, ValueError):
+                return self._failed(
+                    f"latitude/longitude 需为数值，收到: latitude={latitude!r}, longitude={longitude!r}"
+                )
+            if not -90 <= lat_value <= 90 or not -180 <= lon_value <= 180:
+                return self._failed(
+                    f"latitude 需在 -90~90、longitude 需在 -180~180，收到: {latitude!r}, {longitude!r}"
+                )
+            coord_type = str(coord_type or "wgs84").strip().lower()
+            if coord_type not in {"wgs84", "gcj02", "bd09ll"}:
+                return self._failed(
+                    f"不支持的 coord_type: {coord_type!r}；合法值: wgs84, gcj02, bd09ll"
+                )
+            try:
+                radius_value = int(radius)
+            except (TypeError, ValueError):
+                radius_value = 0
+            if not 1 <= radius_value <= 1000:
+                return self._failed(f"radius 需为 1~1000 的整数（米），收到: {radius!r}")
+            try:
+                road_grade_value = int(road_grade)
+            except (TypeError, ValueError):
+                road_grade_value = -1
+            if road_grade_value not in {0, 1, 2, 3, 4, 5}:
+                return self._failed(
+                    f"road_grade 需为 0~5（0全部 1高速 2环路快速路 3主干路 4次干路 5支路），收到: {road_grade!r}"
+                )
+        else:
+            road_name = str(road_name or "").strip()
+            if not road_name:
+                return self._failed("query_type=road 时必须提供 road_name")
+            city = str(city or "许昌市").strip() or "许昌市"
+
         client = self._client or BaiduTrafficClient()
         try:
-            # 实时额度优先放行：不做预检查，INCR 后越过硬顶才拒（实施方案 §6.2/§10.5）。
+            # 参数校验通过后再扣减实时额度：避免无效参数消耗共享配额。
             if await quota_exceeded():
                 return self._failed(
                     f"当日实时路况额度已用完（百度配额硬顶 {QUOTA_HARDCAP} 次/日，定时抓取优先）。"
                     "请次日再试，或用 execute_postgres_sql_query 查询 traffic_snapshot 历史数据。"
                 )
             if query_type == "around":
-                if latitude is None or longitude is None:
-                    return self._failed("query_type=around 时必须提供 latitude 与 longitude")
                 payload = await client.query_around(
-                    latitude=latitude,
-                    longitude=longitude,
-                    radius=int(radius),
-                    coord_type=coord_type if coord_type in ("wgs84", "gcj02", "bd09ll") else "wgs84",
-                    road_grade=int(road_grade),
+                    latitude=lat_value,
+                    longitude=lon_value,
+                    radius=radius_value,
+                    coord_type=coord_type,
+                    road_grade=road_grade_value,
                 )
-                return self._format_around(payload, latitude, longitude, radius, coord_type)
-            if query_type == "road":
-                if not road_name:
-                    return self._failed("query_type=road 时必须提供 road_name")
-                payload = await client.query_road(road_name=road_name, city=city)
-                return self._format_road(payload, road_name, city)
-            return self._failed(f"未知 query_type: {query_type}")
+                return self._format_around(payload, lat_value, lon_value, radius_value, coord_type)
+            payload = await client.query_road(road_name=road_name, city=city)
+            return self._format_road(payload, road_name, city)
         except BaiduTrafficError as exc:
             return self._failed(str(exc))
         except Exception as exc:
@@ -232,11 +273,12 @@ class XuchangTrafficStatusTool(LLMTool):
         return {0: "未知", 1: "畅通", 2: "缓行", 3: "拥堵", 4: "严重拥堵"}.get(status, "未知")
 
     def _failed(self, message: str) -> dict[str, Any]:
+        safe_message = sanitize_error_text(message, limit=300) or "路况查询失败"
         return {
             "status": "failed",
             "success": False,
-            "error": message,
+            "error": safe_message,
             "data": None,
             "metadata": {"tool_name": self.name},
-            "summary": f"路况查询失败: {message}",
+            "summary": f"路况查询失败: {safe_message}",
         }

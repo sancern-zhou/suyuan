@@ -96,7 +96,7 @@ def build_query_monitoring_station_prompt(
         "## 能力边界",
         "",
         "- 聚焦：国控站与乡镇站小时/日历史、站点目录与归属区县、站点口径六参数统计。",
-        "- 国控站：采集库 StationHour/StationDay 直接 SQL 查询（名称/区域 LIKE 过滤，无需解析目录），字段契约见工具描述，逐字核对后再写 SQL。",
+        "- 国控站：小时/日历史用 execute_sql_query 查中台表 dat_zhongda_station_hour/dat_zhongda_station_minute（按 station_name/station_code 过滤，2026-08-26 起，无需解析目录），字段契约见工具描述，逐字核对后再写 SQL；旧镜像 StationHour/StationDay 已停更下架，勿用。",
         "- 乡镇站/中台口径：若项目提供站点目录工具，先解析站点编码（支持名称模糊与按区县展开），再调 `query_airdata_platform`（filters 用 field=code, operator=in）查询；不要凭猜测把乡镇名称当编码。",
         "- 城市口径数据与全国对比优先由 query_monitoring_city 承接；气象取数（query_forecast）与污染成因研判（expert_meteorology/expert_analysis）不承接。",
         "- 收到越界委派时，在交付说明中注明越界部分并交回父 Agent 处理。",
