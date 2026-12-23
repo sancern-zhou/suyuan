@@ -173,6 +173,8 @@ unpacked_pm25_doc*/
 !backend/app/services/ops_audit/rules/test_rf_position_rules.py
 !backend/app/services/ops_audit/rules/test_rf_formula_rules.py
 !backend/app/services/ops_audit/semantic/test_reviewer.py
+# 本地验收脚本目录（评测现状文档引用其位置，刻意不入库）
+reviews/tmp_*/
 # 后端根目录临时排查/调试脚本（锚定到 backend 根，避免任意深度匹配误伤
 # backend/app 内生产代码——曾命中 simple_scheduler.py、run_agent_workflow.py 等）
 backend/debug_*.py
