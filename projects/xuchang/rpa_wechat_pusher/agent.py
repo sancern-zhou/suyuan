@@ -195,8 +195,23 @@ class WeChatSender:
         return self._gui
 
     @staticmethod
+    def _result_field(result, field: str):
+        """安全读取 WxResponse 字段。
+
+        绝不能写 `result or {}`：WxResponse 是 dict 子类但重写了 __bool__，
+        失败响应布尔值为 False，会被短路成空 dict，字段一律读空——
+        2026-12-23 重复发送事故即此（未确认判定恒为 False，查证分支从未执行）。
+        """
+        if result is None:
+            return None
+        try:
+            return result.get(field)
+        except AttributeError:
+            return None
+
+    @staticmethod
     def _check_result(result, action: str) -> None:
-        status = str((result or {}).get("status") or "")
+        status = str(WeChatSender._result_field(result, "status") or "")
         if "成功" not in status and "ok" not in status.lower():
             raise RuntimeError(f"{action}未确认：{result}")
 
@@ -205,10 +220,11 @@ class WeChatSender:
         """wechatauto 的「回车已按下、结果未确认」失败。
 
         该失败表示消息可能已进群（输入与提交都执行了，只是界面上确认不到），
-        库方明确要求调用方不得盲目重发。重复告警事故（2026-12-12/13）即 agent
-        把它当普通失败重发所致。
+        库方明确要求调用方不得盲目重发。重复告警事故（2026-12-12/13/23）即
+        agent 把它当普通失败重发所致。
         """
-        return "结果未确认" in str((result or {}).get("message") or "")
+        message = str(WeChatSender._result_field(result, "message") or "")
+        return "结果未确认" in message
 
     def _snapshot_watermark(self, gui, group_name: str):
         """发送前拍微信本地消息库的落库水位，供未确认时的查证排除旧消息。
@@ -288,7 +304,7 @@ class WeChatSender:
         gui = self._get_gui()
         mark = self._snapshot_watermark(gui, group_name)
         result = gui.send_msg(text, group_name)
-        status = str((result or {}).get("status") or "")
+        status = str(self._result_field(result, "status") or "")
         if "成功" in status or "ok" in status.lower():
             return
         if self._unconfirmed(result):

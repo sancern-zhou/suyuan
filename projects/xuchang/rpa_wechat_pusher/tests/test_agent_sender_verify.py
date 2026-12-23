@@ -184,6 +184,50 @@ class SenderVerifyTests(unittest.TestCase):
         self.assertFalse(agent.WeChatSender._unconfirmed(plain_failure()))
         self.assertFalse(agent.WeChatSender._unconfirmed(None))
 
+    def test_unconfirmed_detector_with_real_wxresponse(self):
+        """真实 WxResponse 重写了 __bool__：失败响应为 falsy。
+
+        2026-12-23 事故根因——`result or {}` 把失败响应短路成空 dict，
+        未确认判定恒 False，查证分支从未执行。替身必须用真类型覆盖。
+        """
+        from wechatauto.param import WxResponse
+
+        failure = WxResponse.failure(
+            "已尝试发送但结果未确认，为避免重复发送不再自动重试",
+            data={"content": ALERT_TEXT},
+        )
+        self.assertFalse(bool(failure))  # 库的 falsy 语义（事故前提）
+        self.assertTrue(agent.WeChatSender._unconfirmed(failure))
+        self.assertEqual(agent.WeChatSender._result_field(failure, "status"), "失败")
+        self.assertFalse(agent.WeChatSender._unconfirmed(WxResponse.success("ok")))
+
+    def test_real_unconfirmed_then_landed_is_not_resent(self):
+        """真实 WxResponse 走完整 send_text：未确认且已落库→不重发。"""
+        from wechatauto.param import WxResponse
+
+        gui = FakeGuiForSend(
+            [WxResponse.failure(
+                "已尝试发送但结果未确认，为避免重复发送不再自动重试",
+                data={"content": ALERT_TEXT},
+            )],
+            db_rows=[landed_row()],
+        )
+        self.build(gui).send_text("测试群", ALERT_TEXT)
+        self.assertEqual(gui.send_calls, [ALERT_TEXT])
+
+    def test_real_unconfirmed_and_missing_raises_for_retry(self):
+        from wechatauto.param import WxResponse
+
+        gui = FakeGuiForSend(
+            [WxResponse.failure(
+                "已尝试发送但结果未确认，为避免重复发送不再自动重试",
+                data={"content": ALERT_TEXT},
+            )],
+            db_rows=[landed_row(seq=100, local_id=5, text=ALERT_TEXT)],  # 仅水位内旧行
+        )
+        with self.assertRaisesRegex(RuntimeError, "查证未落库"):
+            self.build(gui).send_text("测试群", ALERT_TEXT)
+
 
 class RecentRowsFilterTests(unittest.TestCase):
     def test_rows_after_mark_excludes_old_and_watermarked(self):
