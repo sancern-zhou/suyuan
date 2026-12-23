@@ -670,6 +670,10 @@ def get_react_agent_tool_registry() -> Dict[str, Callable]:
                 tool_wrapper.concurrency_policy = getattr(
                     tool, "concurrency_policy", "serial"
                 )
+                # 结果契约闸门按工具对象属性识别提交工具；包装函数必须透传，否则任务声明了
+                # result_requirements 也会因项目模式注册表里全是闭包而漏检（2026-12-21 查出）。
+                if getattr(tool, "expects_submission", False):
+                    tool_wrapper.expects_submission = True
             return tool_wrapper
 
         tool_wrapper = make_tool_wrapper(tool_name)

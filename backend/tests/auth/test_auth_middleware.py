@@ -400,3 +400,86 @@ async def test_dashboard_access_token_disabled_by_default():
             "/api/dashboard-example/screen-snapshot?access_token=screen-token-abc"
         )
     assert response.status_code == 401
+
+
+def _machine_app(service=None, **setting_overrides):
+    app = FastAPI()
+    app.add_middleware(
+        GatewayAuthenticationMiddleware,
+        settings=_settings(**setting_overrides),
+        auth_service=service or FakeAuthService(),
+        share_access=ShareAccessService("test-preview-secret", ttl_seconds=60),
+    )
+
+    @app.get("/api/machine-example/pending")
+    async def pending():
+        return {"ok": True}
+
+    @app.post("/api/machine-example/ack")
+    async def ack():
+        return {"ok": True}
+
+    @app.delete("/api/machine-example/pending")
+    async def purge():
+        return {"ok": True}
+
+    @app.get("/api/private")
+    async def private():
+        return {"ok": True}
+
+    return app
+
+
+async def _call_machine(app, path, method="GET", token=None):
+    headers = {"Authorization": f"Bearer {token}"} if token is not None else {}
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 12345))
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        return await client.request(method, path, headers=headers)
+
+
+@pytest.mark.asyncio
+async def test_machine_access_token_allows_only_configured_prefix_get_post():
+    service = FakeAuthService(error=AuthenticationRejected("rejected"))
+    app = _machine_app(
+        service,
+        machine_api_prefix="/api/machine-example",
+        machine_access_token="agent-token-abc",
+    )
+
+    # 命中前缀且 Bearer 令牌正确的 GET/POST 免网关登录，并且不经过认证服务
+    ok = await _call_machine(app, "/api/machine-example/pending", token="agent-token-abc")
+    assert ok.status_code == 200
+    acked = await _call_machine(
+        app, "/api/machine-example/ack", method="POST", token="agent-token-abc"
+    )
+    assert acked.status_code == 200
+    assert service.calls == []
+    # 不带令牌、错误令牌 401
+    assert (await _call_machine(app, "/api/machine-example/pending")).status_code == 401
+    wrong = await _call_machine(app, "/api/machine-example/pending", token="wrong")
+    assert wrong.status_code == 401
+    # 令牌只放行配置前缀
+    outside = await _call_machine(app, "/api/private", token="agent-token-abc")
+    assert outside.status_code == 401
+    # GET/POST 之外不放行
+    purge = await _call_machine(
+        app, "/api/machine-example/pending", method="DELETE", token="agent-token-abc"
+    )
+    assert purge.status_code == 401
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {},
+        {"machine_access_token": "agent-token-abc"},
+        {"machine_api_prefix": "/api/machine-example"},
+    ],
+)
+async def test_machine_access_token_disabled_unless_prefix_and_token_are_set(overrides):
+    app = _machine_app(FakeAuthService(error=AuthenticationRejected("rejected")), **overrides)
+
+    response = await _call_machine(app, "/api/machine-example/pending", token="agent-token-abc")
+
+    assert response.status_code == 401
