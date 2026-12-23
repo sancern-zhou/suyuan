@@ -56,7 +56,7 @@ class JiangsuSmartEventAlarmSyncFetcher(DataFetcher):
         import structlog
 
         logger = structlog.get_logger()
-        for phase_name in ("alarm_sync", "compliance_sync", "evidence", "ai_queue"):
+        for phase_name in ("alarm_sync", "compliance_sync", "evidence", "ai_queue", "auto_dispatch"):
             phase_result = result.get(phase_name) if isinstance(result, dict) else None
             if isinstance(phase_result, dict) and phase_result.get("status") == "failed":
                 logger.warning(

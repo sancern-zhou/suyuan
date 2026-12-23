@@ -10,6 +10,7 @@ config.json``（不入库）。解析链上任一环缺失都明确跳过并给�
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 from typing import Any
@@ -17,6 +18,7 @@ from typing import Any
 import asyncpg
 import structlog
 
+from app.scenarios.jiangsu_wechat_push import wechat_push_queue
 from app.tools.jiangsu.alarm_order_types import platform_order_type_label
 from app.utils.path_config import get_data_registry
 
@@ -197,3 +199,80 @@ def compose_dispatch_message(
         f"7.平台工单：{_platform_line(platform_result)}",
     ]
     return "\n".join(lines)
+
+
+async def enqueue_dispatch_push(
+    *,
+    event: dict[str, Any],
+    order_type: str | None,
+    urgency_type: str | None,
+    assignee: str | None,
+    title: str | None,
+    description: str | None,
+    platform_result: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """派单后按站点解析运维单位微信群并入队推送；任何失败只记录，不影响派单。
+
+    站点→运维单位→群名解析不到（未启用/未配置/歧义）明确跳过并给原因，
+    不兜底乱发；文案为确定性渲染（不经 LLM），场景前缀写在首行。
+    """
+    event_id = str(event.get("event_id") or "")
+    try:
+        routing = await resolve_station_group(str(event.get("site_id") or ""))
+    except Exception as exc:  # noqa: BLE001 — 数据库不可达等，明确区别于未配置跳过
+        logger.warning(
+            "jiangsu_wechat_push_resolve_failed",
+            event_id=event_id,
+            error=str(exc),
+        )
+        return {"status": "failed", "reason": "unit_query_failed"}
+    if not routing.get("ok"):
+        reason = str(routing.get("reason") or "unresolved")
+        logger.info(
+            "jiangsu_wechat_push_skipped", event_id=event_id, reason=reason
+        )
+        return {"status": "skipped", "reason": reason}
+
+    order_type = str(order_type or event.get("platform_order_type") or "").strip()
+    text = compose_dispatch_message(
+        event=event,
+        order_type=order_type,
+        urgency_type=urgency_type,
+        assignee=assignee,
+        title=title,
+        description=description,
+        platform_result=platform_result,
+    )
+    result = platform_result or {}
+    record = await asyncio.to_thread(
+        wechat_push_queue.enqueue_wechat_message,
+        "smart_event_dispatch",
+        text,
+        target_group=str(routing.get("group_name") or ""),
+        metadata={
+            "event_id": event_id,
+            "site_id": event.get("site_id"),
+            "site_name": event.get("site_name"),
+            "order_type": order_type,
+            "urgency_type": urgency_type,
+            "assignee": assignee,
+            "operation_unit": routing.get("unit_name"),
+            "platform_status": result.get("status"),
+            "platform_order_code": result.get("work_order_code"),
+        },
+    )
+    if record is None:
+        return {"status": "skipped", "reason": "empty_message"}
+    logger.info(
+        "jiangsu_wechat_push_enqueued",
+        event_id=event_id,
+        message_id=record["id"],
+        target_group=routing.get("group_name"),
+        operation_unit=routing.get("unit_name"),
+    )
+    return {
+        "status": "queued",
+        "message_id": record["id"],
+        "target_group": routing.get("group_name"),
+        "operation_unit": routing.get("unit_name"),
+    }

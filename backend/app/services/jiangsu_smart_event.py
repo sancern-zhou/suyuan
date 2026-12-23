@@ -2822,6 +2822,8 @@ class JiangsuSmartEventService:
             raise ValueError("incremental_max_wait_minutes must be >= incremental_debounce_minutes")
         if not isinstance(config["auto_ai_enabled"], bool):
             raise ValueError("auto_ai_enabled must be boolean")
+        if not isinstance(config["auto_dispatch_enabled"], bool):
+            raise ValueError("auto_dispatch_enabled must be boolean")
         config["version"] = int(config.get("version") or 1)
         config["ai_event_type_dictionary"] = [
             item for item in config["ai_event_type_dictionary"] if item in AI_EVENT_TYPES

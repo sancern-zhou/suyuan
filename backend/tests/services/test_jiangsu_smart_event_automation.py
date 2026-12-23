@@ -558,3 +558,183 @@ async def test_worker_restart_still_blocks_never_attempted_history_cards(setup):
     result = await JiangsuSmartEventAutomation(service).dispatch_queue(now=datetime.now().astimezone())
     assert result['stock_blocked'] == 1
     assert scheduler.events == []
+
+
+# ---------- 自动派单（有数据影响 P1 事件免人工派单） ----------
+
+
+def _seed_ready_event(service, *, event_id='alarm:9', site='9A', site_name='示范九站',
+                      level='P1', impact='有数据影响', event_type='疑似仪器故障',
+                      dispatched=False, busy_card=False,
+                      judged_at='2026-09-10 09:30:00+08:00'):
+    """造一条已研判（有审核记录）待复核的事件；可额外带历史派单/进行中增量卡。"""
+    from app.services.task_review import submit_review
+
+    record = submit_review({
+        'subject_id': event_id, 'event_id': event_id, 'category': '智能事件',
+        'title': site_name + '测试研判', 'summary': '研判结论。', 'decision': 'needs_action',
+        'comment': '核查仪器状态',
+        'checks': [{'name': '证据一致性', 'status': 'pass', 'basis': '设备日志'}],
+        'sections': [{'title': '结论', 'fields': [{'key': 'event_type', 'label': '事件类型',
+                                                   'value': event_type}]}],
+    }, {'task_id': 'jiangsu_smart_event_ai_judgment', 'task_name': '江苏智能事件AI研判',
+        'execution_id': 'exec:' + event_id, 'allow_archived_review_reopen': False})
+    store = service._load_store()
+    state = store.setdefault('automation', {})
+    state.update({'ai_auto_start_at': '2026-09-10T07:00:00+08:00', 'ai_auto_task_enabled': True,
+                  'ai_auto_boot_id': _PROCESS_BOOT_ID})
+    event = {
+        'event_id': event_id, 'site_id': site, 'site_name': site_name,
+        'event_status': '待复核', 'archived': False,
+        'event_type': event_type, 'ai_event_type': event_type,
+        'ai_data_impact': impact, 'ai_suggested_level': level,
+        'event_start_time': '2026-09-10 08:00:00',
+        'latest_occurrence_time': '2026-09-10 08:00:00',
+        'review_id': record['review_id'],
+        'clue_tags': [],
+        'ai_task_priority': 'normal',
+        'ai_judgment': {'completed_at': judged_at},
+        'evidence_package': {'sources': {'monitoring': {'status': 'success',
+            'data': {'station_hour': {'success': True, 'status': 'success',
+                     'data': [{'timePoint': '2026-09-10 08:00:00', 'PM10': 10}]}}}}},
+        'ai_structured_judgment': {'work_order_content': '现场核查采样流量并反馈。'},
+    }
+    if dispatched:
+        event['operation_records'] = [{'action': 'dispatch_order', 'summary': '已派'}]
+        event['platform_order_code'] = 'FA-OLD'
+    store['events'].append(event)
+    if busy_card:
+        store.setdefault('tasks', []).append({
+            'task_id': 'task:' + event_id, 'event_id': event_id, 'task_type': 'ai_judgment',
+            'status': '执行中',
+        })
+    service._save_store(store)
+    return event
+
+
+def _patch_auto_dispatch(monkeypatch, tmp_path, *, work_order_code='FA9', assignee='张三（建议）'):
+    from app.scenarios.jiangsu_wechat_push import dispatch_routing
+    from app.scenarios.jiangsu_wechat_push import wechat_push_queue as queue
+    from app.tools.jiangsu import platform_workflow
+
+    monkeypatch.setattr(queue, 'get_data_registry', lambda: tmp_path)
+
+    async def fake_resolve(site_id, *, root=None, pg_dsn=None):
+        return {'ok': True, 'unit_name': '江苏苏力', 'group_name': '江苏苏力'}
+
+    async def fake_create(**kwargs):
+        return {'status': 'synced', 'work_order_code': work_order_code,
+                'order_type': 'InstrumentFault'}
+
+    async def fake_suggested(site_id):
+        return assignee
+
+    monkeypatch.setattr(dispatch_routing, 'resolve_station_group', fake_resolve)
+    monkeypatch.setattr(platform_workflow, 'create_smart_event_dispatch_order', fake_create)
+    monkeypatch.setattr('app.services.jiangsu_station_assignee.suggested_assignee_for', fake_suggested)
+
+
+def queue_pending(service):
+    from app.scenarios.jiangsu_wechat_push import wechat_push_queue as queue
+
+    return queue.list_pending_messages(root=queue.get_data_registry())
+
+
+# 固定"当前时刻"：启用水位线拨到它，种子事件的研判完成时间（09:30）在它之后
+_AUTO_NOW = datetime.fromisoformat('2026-09-10T09:00:00+08:00')
+
+
+@pytest.mark.asyncio
+async def test_auto_dispatch_orders_dispatches_p1_impact_event(setup, tmp_path, monkeypatch):
+    service, _, _ = setup
+    _seed_ready_event(service)
+    service.save_config({'auto_dispatch_enabled': True})
+    _patch_auto_dispatch(monkeypatch, tmp_path)
+
+    result = await JiangsuSmartEventAutomation(service).auto_dispatch_orders(now=_AUTO_NOW)
+    assert result['candidates'] == 1 and result['dispatched'] == 1
+    assert result['stock_blocked'] == 0
+
+    store = service._load_store()
+    event = store['events'][0]
+    assert event['event_status'] == '待反馈'
+    assert event['platform_order_code'] == 'FA9'
+    actions = [item['action'] for item in event['operation_records']]
+    assert actions == ['dispatch_order', 'platform_dispatch']
+    dispatch_record = event['operation_records'][0]
+    assert dispatch_record['details']['assignee'] == '张三（建议）'
+    assert dispatch_record['actor'] == {'user_id': 'system', 'username': 'auto-dispatch'}
+
+    pending = queue_pending(service)
+    assert len(pending) == 1
+    assert pending[0]['target_group'] == '江苏苏力'
+    assert '6.处置人员：张三（建议）' in pending[0]['text']
+    assert '现场核查采样流量并反馈。' in pending[0]['text']
+
+    # 已派过单的事件不再重复自动派单
+    again = await JiangsuSmartEventAutomation(service).auto_dispatch_orders(now=_AUTO_NOW)
+    assert again['candidates'] == 0 and again['dispatched'] == 0
+
+
+@pytest.mark.asyncio
+async def test_auto_dispatch_orders_filters_non_matching_candidates(setup, tmp_path, monkeypatch):
+    service, _, _ = setup
+    _seed_ready_event(service, event_id='alarm:11', site='11A', site_name='低级别站',
+                      level='P2')
+    _seed_ready_event(service, event_id='alarm:12', site='12A', site_name='无影响站',
+                      impact='无数据影响')
+    _seed_ready_event(service, event_id='alarm:13', site='13A', site_name='合规站',
+                      event_type='合规运维核查')
+    _seed_ready_event(service, event_id='alarm:14', site='14A', site_name='已派站',
+                      dispatched=True)
+    _seed_ready_event(service, event_id='alarm:15', site='15A', site_name='增量中站',
+                      busy_card=True)
+    _patch_auto_dispatch(monkeypatch, tmp_path)
+
+    result = await JiangsuSmartEventAutomation(service).auto_dispatch_orders(now=_AUTO_NOW)
+    assert result['candidates'] == 0 and result['dispatched'] == 0
+    assert queue_pending(service) == []
+
+
+@pytest.mark.asyncio
+async def test_auto_dispatch_orders_caps_per_tick(setup, tmp_path, monkeypatch):
+    service, _, _ = setup
+    _seed_ready_event(service, event_id='alarm:21', site='21A', site_name='站甲')
+    _seed_ready_event(service, event_id='alarm:22', site='22A', site_name='站乙')
+    _seed_ready_event(service, event_id='alarm:23', site='23A', site_name='站丙')
+    _patch_auto_dispatch(monkeypatch, tmp_path)
+
+    result = await JiangsuSmartEventAutomation(service).auto_dispatch_orders(now=_AUTO_NOW)
+    assert result['candidates'] == 3 and result['dispatched'] == 2
+    again = await JiangsuSmartEventAutomation(service).auto_dispatch_orders(now=_AUTO_NOW)
+    assert again['dispatched'] == 1
+    assert queue_pending(service)
+
+
+def test_save_config_validates_auto_dispatch_flag(setup):
+    service, _, _ = setup
+    assert service.save_config({'auto_dispatch_enabled': True})['auto_dispatch_enabled'] is True
+    with pytest.raises(ValueError):
+        service.save_config({'auto_dispatch_enabled': 'yes'})
+
+
+@pytest.mark.asyncio
+async def test_auto_dispatch_orders_ignores_backlog_before_enablement(setup, tmp_path, monkeypatch):
+    """启用水位线之前的存量研判不自动派单（避免开开关批量建单/刷群）。"""
+    service, _, _ = setup
+    _seed_ready_event(service, event_id='alarm:31', site='31A', site_name='存量站',
+                      judged_at='2026-09-10 08:30:00+08:00')
+    _patch_auto_dispatch(monkeypatch, tmp_path)
+
+    first = await JiangsuSmartEventAutomation(service).auto_dispatch_orders(now=_AUTO_NOW)
+    assert first['candidates'] == 0 and first['dispatched'] == 0
+    assert first['stock_blocked'] == 1
+    assert queue_pending(service) == []
+
+    # 启用后完成研判的事件正常派单
+    _seed_ready_event(service, event_id='alarm:32', site='32A', site_name='新站',
+                      judged_at='2026-09-10 09:30:00+08:00')
+    second = await JiangsuSmartEventAutomation(service).auto_dispatch_orders(now=_AUTO_NOW)
+    assert second['candidates'] == 1 and second['dispatched'] == 1
+    # 存量事件仍每轮被水位线拦下计数，但不会被派单
+    assert second['stock_blocked'] == 1
