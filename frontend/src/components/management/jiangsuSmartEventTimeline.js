@@ -14,6 +14,7 @@
 import { dataImpactLabel } from '../../services/jiangsuWorkOrderReviewLabels.js'
 import { normalizeReviewPoints } from '../visualization/reviewTimeSeriesData.js'
 import { eventAlarmRows } from './jiangsuEventAlarms.js'
+import { faultEventGroups, spreadEventMarkers } from './jiangsuFaultReviewTimeline.js'
 import {
   DAY, IMPACT_TONES, TIMELINE_SIDES, fmtDayClock, isDataAnomalyAlarm, qcOutcome, timelineRange, toTime,
 } from './jiangsuWorkOrderTimeline.js'
@@ -682,11 +683,50 @@ export function smartEventNarrative(sections = [], events = []) {
 }
 
 // 事件带的全部节点：记录节点 + AI 脉络合成的节点，按时间排序。
-// 同刻时合成的脉络节点排在记录节点前，事件带分组以脉络节点（如异常开始）作领头图标，不被线索图标盖住。
+// 同刻时合成的脉络节点排在记录节点前（关键节点行与浮窗里先看到它）；事件带合并组的领头图标另由
+// smartEventGroups 按类型优先级选。
 export function smartEventChainEvents(nodes, narrative) {
   return [...(Array.isArray(nodes) ? nodes : []), ...((narrative && narrative.nodes) || [])]
     .sort((left, right) => left.at - right.at
       || (left.kind === 'chain' ? 0 : 1) - (right.kind === 'chain' ? 0 : 1))
+}
+
+// 合并组领头图标的优先级（键即 smartEventNodeIcon 的 kind）。屏幕上挨近的节点并成一簇、只画一个图标：
+// 先画人要一眼看到的关键时刻与处置（异常开始 → 数据恢复 → 安防告警 → 门禁 → 派单等处置操作），
+// 说明「数据怎么异常」的线索（告警、数采、仪器、质控）排在后面，点开浮窗仍是这一簇的全部节点。
+// 同级取时间最早的：表里没有的类型（告警线索、数采、仪器等）互相同级，只有质控不合格仍先于它们（沿用原先的领头规则）。
+const LEAD_PRIORITY = Object.freeze({
+  onset: 0, recovered: 1, video: 2, door: 3, dispatch: 4, platform: 4, feedback: 4, closed: 4, operation: 4,
+  judgment: 5, disposition: 6, 'qc-fail': 7,
+})
+
+// 事件带的分组：分簇与工单审核同一套（按屏幕距离，见 faultEventGroups），领头图标按 LEAD_PRIORITY 选，
+// 组的时刻跟着领头节点走。
+export function smartEventGroups(events, range, width) {
+  const rankOf = node => LEAD_PRIORITY[smartEventNodeIcon(node).kind] ?? 9
+  return faultEventGroups(events, range, width).map(group => {
+    const lead = group.nodes.reduce((best, node) => (rankOf(node) < rankOf(best) ? node : best))
+    return lead === group.lead ? group : { ...group, lead, at: lead.at }
+  })
+}
+
+// 摊开成独立标记的关键节点类型；线索类（告警、数采、仪器、质控）留在簇标记里
+const SMART_KEY_KINDS = new Set([
+  'onset', 'recovered', 'video', 'door', 'dispatch', 'platform', 'feedback', 'closed', 'operation', 'judgment', 'disposition',
+])
+// 人在现场与处置画在轴线下方；数据（异常开始/数据恢复）、AI 研判、数据处置与线索在上方
+const SMART_BELOW_KINDS = new Set(['video', 'door', 'dispatch', 'platform', 'feedback', 'closed', 'operation'])
+
+// 事件带的标记：先按屏幕距离并簇，再把簇里的关键节点摊开成独立标记、上下错行（见 spreadEventMarkers），
+// 不点开就能逐个看到；返回 { list, above, below }（上下各用了几行）。
+export function smartEventMarkers(events, range, width) {
+  const kindOf = node => smartEventNodeIcon(node).kind
+  return spreadEventMarkers(smartEventGroups(events, range, width), range, {
+    rankOf: node => LEAD_PRIORITY[kindOf(node)] ?? 9,
+    keyOf: node => (SMART_KEY_KINDS.has(kindOf(node)) ? kindOf(node) : null),
+    sideOf: node => (SMART_BELOW_KINDS.has(kindOf(node)) ? 'below' : 'above'),
+    width,
+  })
 }
 
 // 时序图的横轴：证据包的事件自然日窗口；没有窗口时退到事件时间所在自然日（smartEventRange）。

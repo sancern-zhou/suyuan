@@ -720,7 +720,19 @@ export function faultFocusWindow(chainNodes = [], range, events = []) {
   return end > start ? { start, end } : null
 }
 
+// 合并组领头图标的优先级（键即 faultNodeIcon 的 kind）。屏幕上挨近的节点并成一簇、只画一个图标：
+// 先画人要一眼看到的关键时刻与处置（故障开始 → 数据恢复 → 安防告警 → 门禁 → 创建工单/运维填报等工单流转），
+// 质控/告警这类「数据怎么偏差」的线索排在后面；点开浮窗仍是这一簇的全部节点。
+// 同级取时间最早的：工单流转的几个节点互相同级；表里没有的类型同属最后一级。
+// 质控不合格仍先于其余线索（沿用原先的领头规则）。
+const FAULT_LEAD_PRIORITY = Object.freeze({
+  fault: 0, recovered: 1, video: 2, door: 3,
+  created: 4, 'fix-start': 4, 'fix-end': 4, fix: 4, retest: 4, closed: 4,
+  'qc-fail': 5,
+})
+
 // Cluster nearby markers by screen distance, retaining exact times in the cluster.
+// 领头图标按 FAULT_LEAD_PRIORITY 选，组的时刻跟着领头节点走。
 export function faultEventGroups(events, range, width, minimumGap = 30) {
   const groups = []
   const span = range.end - range.start
@@ -733,8 +745,90 @@ export function faultEventGroups(events, range, width, minimumGap = 30) {
       groups.push({ id: node.id, nodes: [node] })
     }
   }
+  const rankOf = node => FAULT_LEAD_PRIORITY[faultNodeIcon(node).kind] ?? 6
   return groups.map(group => {
-    const lead = group.nodes.find(node => node.tone === 'fail') || group.nodes[0]
+    const lead = group.nodes.reduce((best, node) => (rankOf(node) < rankOf(best) ? node : best))
     return { ...group, lead, at: lead.at }
+  })
+}
+
+// 事件带一行的高度：标记 20px 高，行间留 2px
+export const MARKER_ROW = 22
+
+// 标记的屏幕宽度估计（判重叠用，留余量）：单个图标按 26px，带条数的按位数加宽
+const markerWidth = count => (count > 1 ? 28 + 6 * String(count).length : 26)
+const sideRows = (side, maxRows) => Array.from({ length: maxRows }, (_, index) => (side === 'above' ? -index - 1 : index + 1))
+
+// 把合并簇里的关键节点摊开成独立标记，上下错行摆放，不点开就能逐个看到（两条时间线共用）。
+// - 簇里的关键节点按类型各出一个标记；同一簇里同类的多条记录（成串的抓拍、门禁）并成一个带条数的标记；
+//   其余节点留成簇标记（id 沿用簇的 id）。
+// - 标记各自对齐自己的时刻。轴线那一行放得下就放轴线，否则按 sideOf 给的一侧上下错行
+//   （above = 系统与数据，画在轴线上方；below = 人在现场与处置，画在下方），本侧 maxRows 行放不下再借另一侧，
+//   都放不下的关键节点并进簇标记。行内按屏幕距离判重叠，相邻簇的标记也算。
+// rankOf：全部节点的领头优先级（越小越靠前）；keyOf：关键节点返回其类型，其余返回假值。
+export function spreadEventMarkers(groups, range, { rankOf, keyOf, sideOf, width, maxRows = 3, gap = 4 } = {}) {
+  const plotWidth = Math.max(1, width)
+  const span = range.end - range.start
+  const xOf = at => (at - range.start) / span * plotWidth
+  const occupied = new Map()
+  const free = (row, left, right) => !(occupied.get(row) || []).some(([start, end]) => left < end + gap && start - gap < right)
+  const take = (row, left, right) => occupied.set(row, [...(occupied.get(row) || []), [left, right]])
+  const pick = nodes => nodes.reduce((best, node) => (rankOf(node) < rankOf(best) ? node : best))
+  const list = []
+  let above = 0
+  let below = 0
+  const place = (marker, forced = false) => {
+    const { lead, nodes } = marker
+    const x = xOf(lead.at)
+    const half = markerWidth(nodes.length) / 2
+    const other = sideOf(lead) === 'above' ? 'below' : 'above'
+    const rows = [0, ...sideRows(sideOf(lead), maxRows), ...sideRows(other, maxRows)]
+    const row = forced ? 0 : rows.find(candidate => free(candidate, x - half, x + half))
+    if (row === undefined) return false
+    take(row, x - half, x + half)
+    list.push({ ...marker, at: lead.at, row })
+    if (row < 0) above = Math.max(above, -row)
+    if (row > 0) below = Math.max(below, row)
+    return true
+  }
+  for (const group of groups) {
+    const byKind = new Map()
+    const rest = []
+    for (const node of group.nodes) {
+      const kind = keyOf(node)
+      if (!kind) rest.push(node)
+      else byKind.set(kind, [...(byKind.get(kind) || []), node])
+    }
+    // 单个节点的标记沿用节点自己的 id；同类合并的关键标记用带类型的 id，簇标记沿用簇的 id
+    const keys = [...byKind].map(([kind, nodes]) => ({
+      id: nodes.length === 1 ? nodes[0].id : `key:${kind}:${group.id}`, kind, nodes, lead: pick(nodes),
+    })).sort((left, right) => rankOf(left.lead) - rankOf(right.lead) || left.lead.at - right.lead.at)
+    const spill = []
+    for (const marker of keys) if (!place(marker)) spill.push(...marker.nodes)
+    const others = [...rest, ...spill]
+    if (others.length) {
+      // 簇标记：单个节点沿用节点 id；多个节点用带前缀的 id，避免和簇里单独成标记的关键节点重号
+      const cluster = { id: others.length === 1 ? others[0].id : `rest:${group.id}`, nodes: others, lead: pick(others) }
+      if (!place(cluster)) place(cluster, true)
+    }
+  }
+  // 外层的标记先画：内层的盖住它们连回轴线的细线
+  list.sort((left, right) => left.at - right.at || Math.abs(right.row) - Math.abs(left.row))
+  return { list, above, below }
+}
+
+// 摊开成独立标记的关键节点类型；线索类（质控、告警）留在簇标记里
+const FAULT_KEY_KINDS = new Set(['fault', 'recovered', 'video', 'door', 'created', 'fix-start', 'fix-end', 'fix', 'retest', 'closed'])
+// 人在现场与处置画在轴线下方；数据（故障开始/数据恢复）与线索在上方
+const FAULT_BELOW_KINDS = new Set(['video', 'door', 'created', 'fix-start', 'fix-end', 'fix', 'retest', 'closed'])
+
+// 故障工单时间线的事件带标记：先按屏幕距离并簇，再把簇里的关键节点摊开（见 spreadEventMarkers）。
+export function faultEventMarkers(events, range, width) {
+  const kindOf = node => faultNodeIcon(node).kind
+  return spreadEventMarkers(faultEventGroups(events, range, width), range, {
+    rankOf: node => FAULT_LEAD_PRIORITY[kindOf(node)] ?? 6,
+    keyOf: node => (FAULT_KEY_KINDS.has(kindOf(node)) ? kindOf(node) : null),
+    sideOf: node => (FAULT_BELOW_KINDS.has(kindOf(node)) ? 'below' : 'above'),
+    width,
   })
 }

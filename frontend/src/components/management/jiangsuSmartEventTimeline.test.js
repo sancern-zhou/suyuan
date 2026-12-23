@@ -3,7 +3,7 @@ import test from 'node:test'
 import {
   OPERATION_ACTION_LABELS, SMART_EVENT_NODE_LEGEND, buildSmartEventNodes, clueTitle,
   foldClueNodes, operationActionLabel, pollutantMeta, smartEventChainEvents, smartEventEvidenceWindow,
-  smartEventNarrative, smartEventNodeIcon, smartEventRange, smartEventReviewRange,
+  smartEventGroups, smartEventMarkers, smartEventNarrative, smartEventNodeIcon, smartEventRange, smartEventReviewRange,
   smartEventTargetCodes, smartEventTracks, smartEventWindow, targetPollutant,
 } from './jiangsuSmartEventTimeline.js'
 
@@ -384,6 +384,75 @@ test('structured narrative synthesizes chain nodes for timed fields and keeps th
   assert.deepEqual(legacy.byNode, {})
   assert.deepEqual(legacy.nodes, [])
   assert.deepEqual(legacy.rest.map(group => group.title), ['事件结论'])
+})
+
+test('合并组优先以异常开始、安防告警、门禁、处置操作作领头图标，线索类节点排后', () => {
+  const range = { start: new Date('2026-12-07T00:00:00').getTime(), end: new Date('2026-12-07T23:59:59').getTime() }
+  // 一整天画在 700px 上，30px 约一小时：08:59~09:03 的节点并成一簇
+  const at = time => new Date(`2026-12-07T${time}`).getTime()
+  const mutation = { id: 'acquisition:1', kind: 'acquisition', at: at('08:59:00'), title: 'PM2.5污染物浓度值突变' }
+  const clue = { id: 'clue:1', kind: 'clue', at: at('09:00:00'), title: '告警线索', trigger: true }
+  const onset = { id: `chain:onset:${at('09:00:30')}`, kind: 'chain', at: at('09:00:30'), title: '异常开始' }
+  const video = { id: 'video:1', kind: 'video', at: at('09:01:00'), title: '人脸抓拍告警' }
+  const door = { id: 'door:1', kind: 'door', at: at('09:02:00'), title: '王五 入' }
+  const dispatch = { id: 'operation:1', kind: 'operation', action: 'dispatch_order', at: at('09:03:00'), title: '派单处置' }
+  const leadOf = events => smartEventGroups(events, range, 700).map(group => [smartEventNodeIcon(group.lead).kind, group.at])
+
+  // 线索更早也不抢：整簇画的是异常开始，时刻跟着它走；节点都还在，浮窗仍逐条列出
+  const [group] = smartEventGroups([mutation, clue, onset, video, door, dispatch], range, 700)
+  assert.deepEqual([smartEventNodeIcon(group.lead).kind, group.at, group.id], ['onset', onset.at, mutation.id])
+  assert.deepEqual(group.nodes.map(node => node.id), [mutation.id, clue.id, onset.id, video.id, door.id, dispatch.id])
+
+  // 没有异常开始：依次轮到安防告警 → 门禁 → 处置操作
+  assert.deepEqual(leadOf([mutation, clue, video, door, dispatch]), [['video', video.at]])
+  assert.deepEqual(leadOf([mutation, clue, door, dispatch]), [['door', door.at]])
+  assert.deepEqual(leadOf([mutation, clue, dispatch]), [['dispatch', dispatch.at]])
+  // 数据恢复同样是关键时刻：先于安防告警、门禁、处置操作；与异常开始同簇时仍是异常开始
+  const recoveredAt = at('09:01:00')
+  const recovered = { ...onset, id: `chain:recovered:${recoveredAt}`, stage: 'recovered', at: recoveredAt, title: '数据恢复' }
+  assert.deepEqual(leadOf([video, door, dispatch, recovered]), [['recovered', recoveredAt]])
+  assert.deepEqual(leadOf([video, onset, door, dispatch, recovered]), [['onset', onset.at]])
+  // AI 研判、数据处置也先于线索
+  assert.deepEqual(leadOf([mutation, { id: 'judgment:1', kind: 'judgment', at: at('09:01:00') }]), [['judgment', at('09:01:00')]])
+  assert.deepEqual(leadOf([mutation, { id: 'impact:0', kind: 'disposition', at: at('09:01:00') }]), [['disposition', at('09:01:00')]])
+
+  // 只有线索类节点时维持原样：质控不合格领头，否则取最早的
+  const qcFail = { id: 'qc:0', kind: 'qc', outcome: 'fail', tone: 'fail', at: at('09:01:00') }
+  assert.deepEqual(leadOf([mutation, clue, qcFail]), [['qc-fail', qcFail.at]])
+  assert.deepEqual(leadOf([mutation, clue]), [['acquisition', mutation.at]])
+
+  // 相隔够远的节点仍是两簇，各画各的图标
+  const late = { ...door, id: 'door:2', at: at('10:30:00') }
+  assert.deepEqual(leadOf([mutation, clue, late]), [['acquisition', mutation.at], ['door', late.at]])
+})
+
+test('事件带标记：簇里的关键节点按类型摊开、上下错行，线索留成簇标记', () => {
+  const range = { start: new Date('2026-12-07T00:00:00').getTime(), end: new Date('2026-12-07T23:59:59').getTime() }
+  const at = time => new Date(`2026-12-07T${time}`).getTime()
+  const mutation = { id: 'acquisition:1', kind: 'acquisition', at: at('08:59:00'), title: 'PM2.5污染物浓度值突变' }
+  const clue = { id: 'clue:1', kind: 'clue', at: at('09:00:00'), title: '告警线索', trigger: true }
+  const onset = { id: `chain:onset:${at('09:00:30')}`, kind: 'chain', at: at('09:00:30'), title: '异常开始' }
+  const video = { id: 'video:1', kind: 'video', at: at('09:01:00'), title: '人脸抓拍告警' }
+  const door = { id: 'door:1', kind: 'door', at: at('09:02:00'), title: '王五 入' }
+  const dispatch = { id: 'operation:1', kind: 'operation', action: 'dispatch_order', at: at('09:03:00'), title: '派单处置' }
+  const judgment = { id: 'judgment:1', kind: 'judgment', at: at('11:00:00'), title: '第 1 轮研判' }
+
+  // 09:00 前后的一簇：异常开始落在轴线；安防告警、门禁、派单（人在现场与处置）依次排到下方；
+  // 数采突变与告警线索留成簇标记，排在上方
+  const markers = smartEventMarkers([mutation, clue, onset, video, door, dispatch, judgment], range, 700)
+  assert.deepEqual(markers.list.map(marker => [smartEventNodeIcon(marker.lead).kind, marker.nodes.length, marker.row]), [
+    ['acquisition', 2, -1], ['onset', 1, 0], ['video', 1, 1], ['door', 1, 2], ['dispatch', 1, 3], ['judgment', 1, 0],
+  ])
+  assert.deepEqual([markers.above, markers.below], [1, 3])
+  // 标记 id：单个节点沿用节点自己的 id，同类合并的关键标记带类型，多节点的簇标记带 rest: 前缀
+  assert.deepEqual(markers.list.map(marker => marker.id), [
+    'rest:acquisition:1', `chain:onset:${at('09:00:30')}`, 'video:1', 'door:1', 'operation:1', 'judgment:1',
+  ])
+
+  // 单个节点自成一簇时都落在轴线，上下不占行
+  const apart = smartEventMarkers([onset, judgment], range, 700)
+  assert.deepEqual(apart.list.map(marker => [marker.row, marker.at]), [[0, onset.at], [0, judgment.at]])
+  assert.deepEqual([apart.above, apart.below], [0, 0])
 })
 
 test('timeline range covers the evidence natural day; ongoing days clip at now', () => {

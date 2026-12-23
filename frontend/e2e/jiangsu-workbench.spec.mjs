@@ -1914,11 +1914,12 @@ test('视觉验收：智能事件详情两栏——左栏事件档案、右栏�
   await expect(timeline.getByRole('button', { name: '风速与风向', exact: true })).toHaveAttribute('aria-pressed', 'true')
   await page.screenshot({ path: testInfo.outputPath('smart-event-detail-1440.png'), fullPage: true })
 
-  // 09:00 的异常开始节点：固定后显示「异常开始」解读（审核记录的「事件脉络」区块）
+  // 09:00 的异常开始节点：固定后只有它自己，显示「异常开始」解读（审核记录的「事件脉络」区块）
   await timeline.locator('.sev-event[data-kind="onset"]').first().click()
   const evidence = timeline.getByRole('dialog', { name: '时序证据' })
   await expect(evidence).toBeVisible()
-  await expect(evidence).toContainText('PM2.5小时值1μg/m3')
+  await expect(evidence.locator('.sev-popup-event')).toHaveCount(1)
+  await expect(evidence).toContainText('异常开始')
   await expect(evidence).toContainText('AI 解读')
   await expect(evidence).toContainText('09:00 起 PM2.5 小时值降到 1μg/m³，采样流量同步偏低。')
   await page.keyboard.press('Escape')

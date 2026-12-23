@@ -69,15 +69,21 @@
                 {{ showEvents ? '收起其他事件' : '更多事件' }}
               </button>
             </div>
-            <div class="sev-event-track" @click="onPlotClick">
+            <div class="sev-event-track" :style="trackStyle" @click="onPlotClick">
               <button
-                v-for="group in eventGroups"
+                v-for="group in eventMarkers.list"
                 :key="group.id"
                 type="button"
                 data-evidence-point
                 class="sev-event"
-                :class="{ 'is-marked': collab?.marked(group.nodes), 'is-fail': group.nodes.some(node => node.tone === 'fail'), 'is-active': current?.groupId === group.id }"
-                :style="{ left: `${ratioOf(group.at) * 100}%` }"
+                :class="{
+                  'is-marked': collab?.marked(group.nodes),
+                  'is-fail': group.nodes.some(node => node.tone === 'fail'),
+                  'is-active': current?.groupId === group.id,
+                  'is-above': group.row < 0,
+                  'is-below': group.row > 0,
+                }"
+                :style="{ left: `${ratioOf(group.at) * 100}%`, '--row': `${group.row * MARKER_ROW}px`, '--stem': stemOf(group.row) }"
                 :data-kind="iconOf(group.lead).kind"
                 :aria-label="eventLabel(group)"
                 @pointerenter="previewGroup(group, $event)"
@@ -92,7 +98,7 @@
                 <NodeIcon v-else :icon="iconOf(group.lead).icon" :kind="iconOf(group.lead).kind"/>
               </button>
             </div>
-            <div v-if="!eventGroups.length" class="sev-no-event">当前范围内暂无带时间的事件</div>
+            <div v-if="!eventMarkers.list.length" class="sev-no-event">当前范围内暂无带时间的事件</div>
             <ul v-if="showEvents && outsideEvents.length" class="sev-outside-events" aria-label="事件时段外的事件">
               <li v-for="node in outsideEvents" :key="node.id"><time>{{ fmtDayClock(node.at) }}</time> {{ node.title }} <small>时段外</small></li>
             </ul>
@@ -203,7 +209,7 @@ import JiangsuTimelineCollaboration from './JiangsuTimelineCollaboration.vue'
 import { useTimelineCollaboration } from './jiangsuTimelineCollaboration.js'
 import { computed, h, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import JiangsuFaultReviewPlot from './JiangsuFaultReviewPlot.vue'
-import { faultEventGroups, faultWeatherTracks } from './jiangsuFaultReviewTimeline.js'
+import { faultWeatherTracks, MARKER_ROW } from './jiangsuFaultReviewTimeline.js'
 import { fmtClock, fmtDayClock, fmtDuration, fmtSpanFull, toTime } from './jiangsuWorkOrderTimeline.js'
 import {
   SMART_EVENT_ICON_PATHS,
@@ -211,6 +217,7 @@ import {
   foldClueNodes,
   smartEventChainEvents,
   smartEventEvidenceWindow,
+  smartEventMarkers,
   smartEventNarrative,
   smartEventNodeIcon,
   smartEventReviewRange,
@@ -329,10 +336,23 @@ const isOutside = node => !range.value || node.at < range.value.start || node.at
 const tailEvents = computed(() => events.value.filter(node => node.core && (node.kind !== 'clue' || node.trigger) && isOutside(node)))
 const outsideEvents = computed(() => events.value.filter(node => !node.core && isOutside(node)))
 const hasMoreEvents = computed(() => events.value.some(node => !node.core))
-// 事件带只画当前视野内的核心节点；其余节点由「更多事件」控制
-const eventGroups = computed(() => range.value
-  ? faultEventGroups(events.value.filter(node => (node.core || showEvents.value) && !isOutside(node)), viewRange.value, width.value - LEFT - rightPad.value)
-  : [])
+// 事件带只画当前视野内的核心节点；其余节点由「更多事件」控制。
+// 挨近的节点先并成簇，簇里的关键节点（异常开始、数据恢复、安防告警、门禁、派单等）再摊开成独立标记、
+// 上下错行（轴线上方是系统与数据，下方是人在现场与处置），不点开就能逐个看到；线索类留成簇标记
+const NO_MARKERS = Object.freeze({ list: [], above: 0, below: 0 })
+const eventMarkers = computed(() => range.value
+  ? smartEventMarkers(events.value.filter(node => (node.core || showEvents.value) && !isOutside(node)), viewRange.value, width.value - LEFT - rightPad.value)
+  : NO_MARKERS)
+// 轨道按上下用到的行数撑高，轴线落在摊开后居中的那一行
+const trackStyle = computed(() => {
+  const { above, below } = eventMarkers.value
+  return {
+    '--axis': `${above * MARKER_ROW + 9}px`,
+    height: above || below ? `${(above + below + 1) * MARKER_ROW}px` : '20px',
+  }
+})
+// 离开轴线的标记用细线连回轴线：长度的两个常数是轴线在行内的位置（9px）和标记自身的高度（20px）
+const stemOf = row => (row < 0 ? `${-row * MARKER_ROW - 11}px` : `${row * MARKER_ROW - 9}px`)
 const tailGroup = node => ({ id: `tail:${node.id}`, nodes: [node], lead: node, at: node.at })
 const tailLabel = node => [fmtDayClock(node.at), node.title, node.summary].filter(Boolean).join(' ')
 const eventLabel = group => [fmtDayClock(group.at), group.lead.title, group.lead.summary,
@@ -497,8 +517,12 @@ function pointAtPointer(event) {
   if (!stage.value || !range.value || plotWidth <= 0) return null
   const x = event.clientX - stage.value.getBoundingClientRect().left - LEFT
   if (x < 0 || x > plotWidth) return null
-  const adjacent = eventGroups.value.find(group => Math.abs(ratioOf(group.at) * plotWidth - x) <= 8)
-  if (adjacent) return groupPoint(adjacent, event)
+  // 上下错行后同一时刻附近可能有几个标记：取离指针最近的那个
+  const near = eventMarkers.value.list
+    .map(group => ({ group, distance: Math.abs(ratioOf(group.at) * plotWidth - x) }))
+    .filter(item => item.distance <= 10)
+    .sort((left, right) => left.distance - right.distance)[0]
+  if (near) return groupPoint(near.group, event)
   const { start, end } = viewRange.value
   const first = Math.ceil(start / HOUR) * HOUR
   const last = Math.floor(end / HOUR) * HOUR
@@ -637,11 +661,13 @@ button.is-marked { outline: 3px solid #d97706; outline-offset: 2px; }
   box-shadow: 0 0 0 2px #d8e8f9;
   text-decoration: none;
 }
+/* 轨道的高度和轴线位置由 trackStyle 给：标记上下错行后，轴线落在居中的那一行 */
 .sev-event-track { position: relative; height: 20px; }
-.sev-event-track::before { content: ''; position: absolute; inset: 9px 0 auto; height: 1px; background: #d6e1ed; }
+.sev-event-track::before { content: ''; position: absolute; inset: var(--axis, 9px) 0 auto; height: 1px; background: #d6e1ed; }
 .sev-event {
   position: absolute;
-  inset-block-start: 0;
+  inset-block-start: var(--row, 0px);
+  z-index: 1;
   display: inline-grid;
   grid-auto-flow: column;
   place-items: center;
@@ -659,6 +685,10 @@ button.is-marked { outline: 3px solid #d97706; outline-offset: 2px; }
   cursor: pointer;
 }
 .sev-timeline :deep(.sev-event-icon) { width: 15px; height: 15px; flex: none; vertical-align: -2px; }
+/* 错开到轴线上下的标记用细线连回轴线，看得出它属于哪个时刻；细线画在自己的标记和靠内各层标记之下 */
+.sev-event.is-above::before, .sev-event.is-below::before { content: ''; position: absolute; left: 50%; width: 1px; background: #c9d7e6; z-index: -1; }
+.sev-event.is-above::before { inset-block-end: 100%; height: var(--stem, 11px); }
+.sev-event.is-below::before { inset-block-start: 100%; height: var(--stem, 13px); }
 .sev-events .sev-event-legend { flex-wrap: wrap; max-height: 84px; overflow: auto; font-size: 12px; }
 .sev-node-legend strong { color: var(--text-1); }
 .sev-event-legend .sev-node-legend-item { white-space: normal; overflow-wrap: anywhere; text-align: left; }

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { buildTimelineNodes, fmtClock, fmtDay, toTime } from './jiangsuWorkOrderTimeline.js'
-import { faultBandSeries, faultDoorNodes, faultFocusWindow, faultHourTracks, faultWeatherTracks, faultLayout, faultNarrativeByNode, faultNodeIcon, faultPollutantList, faultReviewEvents, faultReviewImpacts, faultReviewRange, faultVideoNodes, faultVisibleTracks } from './jiangsuFaultReviewTimeline.js'
+import { faultBandSeries, faultDoorNodes, faultEventGroups, faultEventMarkers, faultFocusWindow, faultHourTracks, faultWeatherTracks, faultLayout, faultNarrativeByNode, faultNodeIcon, faultPollutantList, faultReviewEvents, faultReviewImpacts, faultReviewRange, faultVideoNodes, faultVisibleTracks } from './jiangsuFaultReviewTimeline.js'
 
 const time = hour => `2026-12-04T${String(hour).padStart(2, '0')}:00:00+08:00`
 const range = { start: toTime(time(8)), end: toTime(time(13)) }
@@ -442,4 +442,85 @@ test('faultNarrativeByNode：结构化事件脉络按 key 挂载，存量兜底�
   assert.deepEqual(Object.keys(both.byNode), ['process:1'])
   assert.equal(both.byNode['process:1'].text, '处置记录：18:02 补传照片。')
   assert.deepEqual(both.rest[0].fields.map(field => field.label), ['处置动作'])
+})
+
+test('合并组领头图标：故障开始、数据恢复、安防告警、门禁优先于工单流转与质控/告警线索', () => {
+  const day = { start: toTime(time(0)), end: toTime('2026-12-04T23:59:59+08:00') }
+  // 一整天画在 700px 上，30px 约一小时：09:00~09:06 的节点并成一簇
+  const at = minute => toTime(`2026-12-04T09:${String(minute).padStart(2, '0')}:00+08:00`)
+  const qcFail = { id: 'qc:0', kind: 'qc', outcome: 'fail', tone: 'fail', title: 'O3_跨度检查', at: at(0) }
+  const alarm = { id: 'alarm:0', kind: 'alarm', title: '电源告警', at: at(0) }
+  const created = { id: 'created', kind: 'process', title: '创建工单', at: at(1) }
+  const fix = { id: 'process:0', kind: 'process', title: '现场维修', at: at(2) }
+  const retest = { id: 'process:1', kind: 'process', title: '运维单位复核', at: at(3) }
+  const door = { id: 'door:1', kind: 'door', title: '王五 入', at: at(4) }
+  const video = { id: 'video:1', kind: 'video', title: '人脸抓拍告警', at: at(5) }
+  const fault = { id: `chain:fault:${at(6)}`, title: '故障开始', at: at(6) }
+  const recovered = { id: `chain:recovered:${at(7)}`, title: '数据恢复', at: at(7) }
+  const leadOf = nodes => faultEventGroups(nodes, day, 700).map(group => [faultNodeIcon(group.lead).kind, group.at])
+
+  // 同一簇里什么都有：领头是故障开始，时刻跟着它走；成员一个不少
+  const all = [qcFail, alarm, created, fix, retest, door, video, fault, recovered]
+  const [group] = faultEventGroups(all, day, 700)
+  assert.deepEqual([faultNodeIcon(group.lead).kind, group.at, group.id], ['fault', fault.at, qcFail.id])
+  assert.deepEqual(group.nodes.map(node => node.id), all.map(node => node.id))
+
+  // 依次回退：数据恢复 → 安防告警 → 门禁 → 工单流转里最早的
+  assert.deepEqual(leadOf([qcFail, alarm, created, fix, retest, door, video, recovered]), [['recovered', recovered.at]])
+  assert.deepEqual(leadOf([qcFail, created, fix, retest, door, video]), [['video', video.at]])
+  assert.deepEqual(leadOf([qcFail, created, fix, retest, door]), [['door', door.at]])
+  assert.deepEqual(leadOf([qcFail, created, fix]), [['created', created.at]])
+  // 工单流转的几个节点同级：运维填报与运维单位复核同簇取最早的
+  assert.deepEqual(leadOf([qcFail, fix, retest]), [['fix', fix.at]])
+
+  // 只有线索类节点：仍是不合格优先，否则取最早的
+  assert.deepEqual(leadOf([alarm, qcFail]), [['qc-fail', qcFail.at]])
+  assert.deepEqual(leadOf([alarm, { ...qcFail, id: 'qc:1', outcome: 'pass', tone: 'pass', at: at(2) }]),
+    [['alarm', alarm.at]])
+
+  // 相隔够远的节点仍是两簇，各画各的图标
+  const late = { ...door, id: 'door:2', at: toTime('2026-12-04T10:30:00+08:00') }
+  assert.deepEqual(leadOf([qcFail, fault, late]), [['fault', fault.at], ['door', late.at]])
+})
+
+test('事件带标记：簇里的关键节点按类型摊开、上下错行，线索留成簇标记', () => {
+  const day = { start: toTime(time(0)), end: toTime('2026-12-04T23:59:59+08:00') }
+  // 一整天画在 700px 上：09:00~09:09 的节点并成一簇
+  const at = minute => toTime(`2026-12-04T09:${String(minute).padStart(2, '0')}:00+08:00`)
+  const node = (id, title, minute, extra = {}) => ({ id, title, kind: 'process', at: at(minute), ...extra })
+  const qcFail = node('qc:0', 'O3_跨度检查', 0, { kind: 'qc', outcome: 'fail', tone: 'fail' })
+  const alarm = node('alarm:0', '电源告警', 0, { kind: 'alarm' })
+  const created = node('created', '创建工单', 1)
+  const fix = node('process:0', '现场维修', 2)
+  const doors = [node('door:1', '王五 入', 3, { kind: 'door' }), node('door:2', '王五 出', 4, { kind: 'door' })]
+  const videos = [5, 6, 7].map(minute => node(`video:${minute}`, '人脸抓拍告警', minute, { kind: 'video' }))
+  const fault = { id: `chain:fault:${at(8)}`, title: '故障开始', at: at(8) }
+  const recovered = { id: `chain:recovered:${at(9)}`, title: '数据恢复', at: at(9) }
+  const shape = markers => markers.list.map(marker => [faultNodeIcon(marker.lead).kind, marker.nodes.length, marker.row])
+
+  // 一簇里什么都有：关键节点按类型各出一个标记（门禁×2、安防×3 各并成一个），质控和告警留成簇标记。
+  // 故障开始落在轴线；数据恢复（数据）在上方，安防/门禁/创建工单（人在现场与处置）在下方；
+  // 下方 3 行放满后运维填报借到上方，线索簇再用上方第 3 行
+  const spread = faultEventMarkers([qcFail, alarm, created, fix, ...doors, ...videos, fault, recovered], day, 700)
+  assert.deepEqual(shape(spread), [
+    ['qc-fail', 2, -3], ['created', 1, 3], ['fix', 1, -2], ['door', 2, 2], ['video', 3, 1], ['fault', 1, 0], ['recovered', 1, -1],
+  ])
+  assert.deepEqual([spread.above, spread.below], [3, 3])
+  // 标记的时刻取领头节点；同类合并的关键标记 id 带类型，单个节点沿用节点 id，多节点的簇标记带 rest: 前缀
+  assert.deepEqual(spread.list.map(marker => [marker.id, marker.at]), [
+    ['rest:qc:0', at(0)], ['created', at(1)], ['process:0', at(2)], ['key:door:qc:0', at(3)],
+    ['key:video:qc:0', at(5)], [`chain:fault:${at(8)}`, at(8)], [`chain:recovered:${at(9)}`, at(9)],
+  ])
+
+  // 只有线索的簇仍是一个簇标记；单个节点自成一簇时落在轴线，上下不占行
+  const plain = faultEventMarkers([qcFail, alarm, { ...fault, at: toTime('2026-12-04T12:00:00+08:00') }], day, 700)
+  assert.deepEqual(shape(plain), [['qc-fail', 2, 0], ['fault', 1, 0]])
+  assert.deepEqual([plain.above, plain.below], [0, 0])
+
+  // 相邻两簇（隔 65 分钟，约 31px）的带条数标记在同一行会压到：后一簇错到自己一侧的下一行
+  const near = faultEventMarkers([
+    { ...qcFail, at: toTime('2026-12-04T10:00:00+08:00') }, { ...alarm, at: toTime('2026-12-04T10:00:00+08:00') },
+    { ...qcFail, id: 'qc:1', at: toTime('2026-12-04T11:05:00+08:00') }, { ...alarm, id: 'alarm:1', at: toTime('2026-12-04T11:05:00+08:00') },
+  ], day, 700)
+  assert.deepEqual(shape(near), [['qc-fail', 2, 0], ['qc-fail', 2, -1]])
 })
