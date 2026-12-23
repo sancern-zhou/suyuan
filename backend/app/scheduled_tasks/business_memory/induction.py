@@ -31,6 +31,9 @@ MAX_INPUT_CHARS = 150_000
 MAX_ENTRIES = 40
 MAX_TEXT_CHARS = {"check_hint": 300, "applies_to": 400, "limitations": 300, "explanation": 300}
 MAX_APPLICABILITY_VALUE_CHARS = 100
+# 思考与正文共用同一输出额度：任务档位为 auto 时思考保持开启，上限须给思考留足空间
+# （广东例行审核 5 个反馈周实测思考约 3900 token，4000 会把正文截成空响应）。
+INDUCTION_MAX_OUTPUT_TOKENS = 16000
 
 EXPERIENCE_LABELS = {
     EXPERIENCE_CHECK_HINT: "核查提示",
@@ -293,7 +296,7 @@ async def default_model_call(task: Any, prompt: str) -> str:
             ],
             temperature=0.1,
             timeout=float(task.business_memory.consolidation_timeout_seconds),
-            max_tokens=4000,
+            max_tokens=INDUCTION_MAX_OUTPUT_TOKENS,
         )
 
 

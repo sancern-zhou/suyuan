@@ -259,8 +259,14 @@ class LLMService:
         provider: str,
         model: Optional[str] = None,
         fallbacks: Optional[str] = None,
+        keep_on_init: bool = False,
     ):
-        """Temporarily inherit an explicit provider/model fallback chain."""
+        """Temporarily inherit an explicit provider/model fallback chain.
+
+        ``keep_on_init``：作用域内新建的 :class:`LLMService` 沿用这条链。默认不保留——构造函数会把
+        请求级状态重置回全局默认通道，一次性的显式选通道靠这个行为隔离；长链路（如定时任务
+        整次执行）里的工具会各自新建实例，不保留就会被悄悄改回默认模型。
+        """
         selected_provider = (provider or "").strip().lower()
         if not selected_provider:
             yield
@@ -271,6 +277,8 @@ class LLMService:
             state = _llm_request_state.get()
             if state is not None:
                 state["selection_source"] = "inherited_chain"
+                if keep_on_init:
+                    state["keep_on_init"] = True
             self.provider = selected_provider
             self._load_provider_config()
             if model:
@@ -1136,18 +1144,22 @@ class LLMService:
 
     def __init__(self, *, request_timeout_seconds: Optional[float] = None):
         self._request_timeout_seconds = request_timeout_seconds
-        # 优先使用 settings 中的配置，确保与 .env 文件一致
-        self.provider = settings.llm_provider.lower()
         self.temperature = settings.llm_temperature
+        # 显式声明"构造时保留"的作用域里（见 use_provider_chain 的 keep_on_init），
+        # 新实例沿用当前请求级通道，不再重置回全局默认。
+        state = _llm_request_state.get()
+        if not (state is not None and state.get("keep_on_init")):
+            # 优先使用 settings 中的配置，确保与 .env 文件一致
+            self.provider = settings.llm_provider.lower()
 
-        # 调试信息：检查配置是否正确
-        logger.debug(
-            "llm_provider_config_check",
-            provider_from_settings=self.provider,
-            temperature=self.temperature
-        )
+            # 调试信息：检查配置是否正确
+            logger.debug(
+                "llm_provider_config_check",
+                provider_from_settings=self.provider,
+                temperature=self.temperature
+            )
 
-        self._load_provider_config()
+            self._load_provider_config()
 
         logger.info(
             "llm_service_initialized",
@@ -2063,10 +2075,16 @@ class LLMService:
                 try:
                     update_trajectory_provider(self)
                     record_json_trajectory_usage(None)
-                    result = await self._run_llm_request_with_global_limit(
-                        "json_response",
-                        lambda: self._call_llm_with_json_response_once(prompt, max_retries=max_retries),
-                    )
+                    if self._json_response_uses_anthropic_path():
+                        # Anthropic 兼容分支的每次请求尝试由 _run_anthropic_with_fallback 自行取 AIMD 槽位。
+                        # 外层再取一次会同桶嵌套占位：该桶被持续限流压到下限 1 时，外层占住唯一名额、
+                        # 内层永远等不到，调用挂到调用方超时。
+                        result = await self._call_llm_with_json_response_once(prompt, max_retries=max_retries)
+                    else:
+                        result = await self._run_llm_request_with_global_limit(
+                            "json_response",
+                            lambda: self._call_llm_with_json_response_once(prompt, max_retries=max_retries),
+                        )
                     reset_provider_failures(self.provider)
                     if attempts:
                         logger.warning(
@@ -2111,6 +2129,9 @@ class LLMService:
         finally:
             self._restore_provider_state(original_state)
 
+    def _json_response_uses_anthropic_path(self) -> bool:
+        return bool(self.anthropic_client) and "/anthropic" in (self.base_url or "")
+
     async def _call_llm_with_json_response_once(
         self,
         prompt: str,
@@ -2129,7 +2150,7 @@ class LLMService:
         except Exception as e:
             logger.warning("llm_json_request_debug_failed", error=str(e))
 
-        if self.anthropic_client and "/anthropic" in (self.base_url or ""):
+        if self._json_response_uses_anthropic_path():
             return await self._call_anthropic_with_json_response(prompt, max_retries=max_retries)
 
         url, headers = self._get_request_config()
