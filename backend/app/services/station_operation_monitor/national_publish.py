@@ -16,10 +16,12 @@ import requests
 from .core import TZ, hour_key, local_time
 
 LIVE_PATH = '/HourChangesPublish/GetAllAQIPublishLive'
-# Whole-network snapshot for one hour label. Hours outside the platform's ~24h
-# retention do not fail: the endpoint answers with its newest snapshot instead
-# (2026-12-22 probe: a 12-21 10:00 request came back labelled 12-22 20:00), so a
-# snapshot is only used when its rows carry the hour that was asked for.
+# Whole-network snapshot for one hour label. An hour the platform does not hold
+# answers as an empty list (2026-12-23 probe: 12-22 04:00, asked at 10:30 the next
+# day, came back []), and an earlier probe saw its newest snapshot relabelled
+# instead (2026-12-22: a 12-21 10:00 request labelled 12-22 20:00). Neither shape is
+# a platform failure: both mean "this hour is not verifiable", so a snapshot is
+# only used when its rows carry the hour that was asked for.
 HISTORY_PATH = '/HourChangesPublish/GetAQIHistoryByConditionHis'
 HEADERS = {'Accept': 'application/json, text/javascript, */*; q=0.01',
            'X-Requested-With': 'XMLHttpRequest',
@@ -100,7 +102,7 @@ class NationalPublishSource:
         self._last_request = 0.0
         self._snapshots = {}
 
-    def _post(self, path, **kwargs):
+    def _post(self, path, *, empty_means_none=False, **kwargs):
         # Pace every call: an undocumented endpoint gets no burst traffic from us.
         wait = self._last_request + self.interval - time.monotonic()
         if wait > 0:
@@ -117,7 +119,15 @@ class NationalPublishSource:
             raise NationalPublishError('bad_response') from exc
         finally:
             self._last_request = time.monotonic()
-        if not isinstance(rows, list) or not rows or all(platform_hour(row) is None for row in rows):
+        if not isinstance(rows, list):
+            raise NationalPublishError('bad_response')
+        if not rows:
+            # The history endpoint says "no snapshot for that hour" with an empty
+            # list; the live endpoint has no such answer, so an empty one is broken.
+            if empty_means_none:
+                return []
+            raise NationalPublishError('bad_response')
+        if all(platform_hour(row) is None for row in rows):
             raise NationalPublishError('bad_response')
         return rows
 
@@ -133,7 +143,7 @@ class NationalPublishSource:
         """
         key = hour_key(hour)
         if key not in self._snapshots:
-            rows = self._post(HISTORY_PATH,
+            rows = self._post(HISTORY_PATH, empty_means_none=True,
                               data={'date': local_time(hour).strftime('%Y-%m-%d %H:%M')})
             matching = [row for row in rows if platform_hour(row) == key]
             self._snapshots[key] = matching or None

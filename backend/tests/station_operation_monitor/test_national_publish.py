@@ -36,8 +36,9 @@ def platform_rows(hour,values):
 class FakePlatform:
     """Stands in for the national publication platform: no network, no pacing."""
     calls=[]
-    def __init__(self,by_hour,live=None,fail=None):
+    def __init__(self,by_hour,live=None,fail=None,fail_hours=()):
         self.by_hour,self.fail,self.live_calls=by_hour,fail,0
+        self.fail_hours=set(fail_hours)
         self.live_rows=live if live is not None else next(iter(by_hour.values()),[])
     def live(self):
         if self.fail=='live':raise NationalPublishError('ConnectTimeout')
@@ -45,7 +46,7 @@ class FakePlatform:
         return self.live_rows
     def snapshot(self,hour):
         key=hour_key(hour);FakePlatform.calls.append(key)
-        if self.fail=='snapshot':raise NationalPublishError('ReadTimeout')
+        if self.fail=='snapshot' or key in self.fail_hours:raise NationalPublishError('ReadTimeout')
         return self.by_hour.get(key)
 
 
@@ -181,6 +182,40 @@ def test_national_platform_unavailable_hours_are_unverified_not_missing(tmp_path
     assert result['national_verification'][0]['confirmed_offline_hours']==0
 
 
+def test_one_unanswerable_hour_stays_unverified_without_failing_the_run(tmp_path):
+    """单个小时问不到只让该小时不可核实，其余小时与条目照常得出核实结论。"""
+    FakePlatform.calls=[]
+    store=MonitorStore(tmp_path/'monitor.sqlite3');store.seed(config()['stations'])
+    end=unrecovered_provincial(store)
+    by_hour={hour_key(h):platform_rows(h,NO_DATA) for h in hours(BASE,end)}
+    dead=hour_key_safe(BASE+timedelta(hours=3))
+    result,data=verified_report(store,tmp_path,FakePlatform(by_hour,fail_hours={dead}))
+    entry=data['entries'][0]
+    assert entry['verification']['status']=='一致'
+    assert entry['verification']['confirmed_offline_hours']==[
+        hour_key_safe(BASE+timedelta(hours=n)) for n in (1,2,4,5)]
+    assert entry['verification']['unverified_hours']==[dead]
+    assert result['national_verification'][0]['status']=='一致'
+    assert not any('核实未完成' in line for line in data['limitations'])
+    # The dead hour did not stop the later offline hours from being asked.
+    assert FakePlatform.calls[:5]==[hour_key_safe(BASE+timedelta(hours=n)) for n in (1,2,3,4,5)]
+
+
+def test_hour_without_the_station_row_is_unverified_not_a_crash(tmp_path):
+    """整点快照里没有该站行：按不可核实处理，不把整轮核实拖成失败。"""
+    store=MonitorStore(tmp_path/'monitor.sqlite3');store.seed(config()['stations'])
+    end=unrecovered_provincial(store)
+    live=platform_rows(BASE,NO_DATA)
+    by_hour={hour_key(h):[row for row in platform_rows(h,NO_DATA) if row['StationCode']!='1377A']
+             for h in hours(BASE,end)}
+    result,data=verified_report(store,tmp_path,FakePlatform(by_hour,live=live))
+    entry=data['entries'][0]
+    assert entry['verification']['status']=='未覆盖'
+    assert len(entry['verification']['unverified_hours'])==5
+    assert not entry['recovered'] and entry['backfill_status']=='待回补'
+    assert not any('核实未完成' in line for line in data['limitations']) and result['report_ready']
+
+
 def test_national_platform_failure_never_blocks_or_rewrites_the_report(tmp_path):
     store=MonitorStore(tmp_path/'monitor.sqlite3');store.seed(config()['stations'])
     unrecovered_provincial(store)
@@ -250,6 +285,24 @@ def test_platform_snapshot_for_another_hour_is_not_trusted():
     session.payload=[{'StationCode':'1377A','TimePoint':'/Date(1797940800000)/'}]
     assert source.snapshot('2026-12-22T21:00:00+08:00') is None
     session.payload=[{'StationCode':'1377A'}]
+    with pytest.raises(NationalPublishError) as caught:
+        source.live()
+    assert caught.value.kind=='bad_response'
+
+
+def test_history_answer_without_the_hour_is_unavailable_not_a_platform_failure():
+    """平台对超期或未发布的小时回空数组：该小时不可核实，不当成平台故障。"""
+    class Response:
+        def __init__(self,payload):self.payload=payload
+        def raise_for_status(self):pass
+        def json(self):return self.payload
+    class Session:
+        def __init__(self,payload):self.payload=payload
+        def post(self,url,**kwargs):return Response(self.payload)
+    source=NationalPublishSource(dict(PLATFORM),session=Session([]))
+    # 2026-12-23 probe: a 12-22 04:00 request came back [] and used to abort the
+    # whole cross-check as bad_response.
+    assert source.snapshot('2026-12-22T04:00:00+08:00') is None
     with pytest.raises(NationalPublishError) as caught:
         source.live()
     assert caught.value.kind=='bad_response'

@@ -473,6 +473,11 @@ def _drop_muted_entries(entries, muted_stations, now):
 VERIFICATION_NOTE = ('国控离线事件出报前经中国环境监测总站全国发布平台逐小时核实：离线小时数仍以省平台观察为准；'
                      '总站六参数齐全的小时用于判定已恢复，缺失时段在总站整段齐全的标注数据已回补；'
                      '总站未发布或超出保留期的小时不参与核实，核实失败不影响出报。')
+# The platform's whole-network history serves roughly the last day of hour labels
+# (2026-12-23 probes: 12-22 12:00 answered at 12:55, 11:00 already empty). Asking
+# about older hours wastes a request each and answers nothing, so the cross-check
+# only asks inside this horizon and reads what earlier reports kept beyond it.
+PLATFORM_HOLD_HOURS = 26
 
 
 def verification_source_config(config):
@@ -491,7 +496,14 @@ def _platform_row(snapshot, platform_code):
 
 
 def _platform_state(row):
-    """missing / partial / data for one platform row, by the shared normalize rule."""
+    """missing / partial / data for one platform row; None when the hour has no row.
+
+    A station absent from an hour's whole-network snapshot proves nothing, so it is
+    unverified rather than read as missing — the same rule as an hour the platform
+    does not hold.
+    """
+    if row is None:
+        return None
     cell = normalize(to_record(row, 'platform'))
     if not cell['present']:
         return 'missing'
@@ -532,7 +544,17 @@ def verify_national_entries(store, config, data, *, now, snapshot_path=None, sou
     source = (source_factory(source_config) if source_factory
               else NationalPublishSource(source_config, session=retrying_session(attempts=2)))
     window_end = local_time(data['window_end'])
+    newest_held = local_time(now)
+    oldest_held = newest_held - timedelta(hours=PLATFORM_HOLD_HOURS)
+
+    def held(hour):
+        """Whether the platform can still be asked about this hour label."""
+        return oldest_held <= local_time(hour) <= newest_held
+
     summaries, records, evidence = [], [], {'code_mapping': {}, 'snapshots': {}}
+    # A platform that never answers is a failed cross-check; an hour it cannot answer
+    # is only that hour unverified. The two are told apart per entry.
+    failures = []
 
     def _summary(entry, code, status, **detail):
         summaries.append({'code': entry['code'], 'name': entry['name'], 'city': entry['city'],
@@ -544,6 +566,7 @@ def verify_national_entries(store, config, data, *, now, snapshot_path=None, sou
                    **(source_config.get('code_overrides') or {})}
         evidence['latest_platform_hour'] = max(filter(None, map(platform_hour, live)), default=None)
         for entry in targets:
+            answers = {'answered': 0, 'kind': None}
             code = mapping.get(entry['code'])
             evidence['code_mapping'][entry['code']] = code
             if code is None:
@@ -560,7 +583,16 @@ def verify_national_entries(store, config, data, *, now, snapshot_path=None, sou
                 # the platform's ~24h retention cannot be asked again, and without the
                 # stored answer a recovery it showed yesterday would read as unverified
                 # today and the entry flip back to 持续跟进.
-                snapshot = source.snapshot(hour)
+                if not held(hour):
+                    return _stored_state(stored.get(hour))
+                try:
+                    snapshot = source.snapshot(hour)
+                except NationalPublishError as exc:
+                    # An hour the platform cannot answer stays unverified; the rest of
+                    # the episode and the other entries are still checked.
+                    answers['kind'] = answers['kind'] or exc.kind
+                    return _stored_state(stored.get(hour))
+                answers['answered'] += 1
                 if snapshot is None:
                     return _stored_state(stored.get(hour))
                 row = _platform_row(snapshot, code)
@@ -570,6 +602,14 @@ def verify_national_entries(store, config, data, *, now, snapshot_path=None, sou
                 return _platform_state(row)
 
             states = {hour: _state(hour) for hour in offline}
+            if not answers['answered'] and answers['kind']:
+                # Not one snapshot came back for this episode: the platform, not an
+                # individual hour, is unavailable. Leave the entry exactly as the
+                # provincial source established it.
+                entry['verification'] = {'source': name, 'status': '核实失败', 'kind': answers['kind']}
+                _summary(entry, code, '核实失败')
+                failures.append(answers['kind'])
+                continue
             # After the episode only the first complete hour matters, and nothing
             # past the platform's newest published hour can be judged.
             first_complete = None
@@ -602,6 +642,8 @@ def verify_national_entries(store, config, data, *, now, snapshot_path=None, sou
                      platform_data_hours=len(data_hours), platform_partial_hours=len(partial),
                      unverified_hours=len(offline) - len(covered), recovered_on_platform=bool(
                          first_complete or (entry.get('recovered_by') == name)))
+        if failures:
+            data['limitations'].append(f'总站全国发布平台核实未完成（{failures[0]}），国控离线结论仅基于省平台数据。')
     except Exception as exc:
         # Only the class name is kept: platform and session exceptions can carry URL
         # details. Everything not yet cross-checked degrades to the provincial verdict.
