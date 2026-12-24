@@ -92,8 +92,6 @@
                 :aria-label="calloutLabel(item)"
                 @click.stop="pinCallout(item, $event)"
               >
-                <img v-if="item.image && videoImageUrlOf(item.image)" :src="videoImageUrlOf(item.image)" alt="" />
-                <span v-else-if="item.image" class="sev-callout-image-empty">{{ videoImageFailed(item.image) ? '抓拍图片不可用' : '抓拍图' }}</span>
                 <strong>
                   <NodeIcon :icon="iconOf(item.lead).icon" :kind="item.kind"/>
                   <span class="sev-callout-title">{{ item.title }}</span>
@@ -469,7 +467,7 @@ const nodeDetail = node => {
   if (node.kind === 'compliance') return [node.orderType, node.orderStatus, node.who].filter(Boolean).join(' · ')
   if (node.kind === 'door') return [node.doorName, node.eventType].filter(Boolean).join(' · ')
   if (node.kind === 'video') return [node.cameraIndexCode, node.processResult, node.processUserName].filter(Boolean).join(' · ')
-  if (node.kind === 'operation') return [node.summary, node.who].filter(Boolean).join(' · ')
+  if (node.kind === 'operation') return node.action === 'dispatch_order' ? '' : [node.summary, node.who].filter(Boolean).join(' · ')
   return ''
 }
 const videoImageUrlOf = node => videoImages.value[node.id] || ''
@@ -533,9 +531,6 @@ watch(videoWanted, ids => {
     if (node.imageAvailable && ids.has(node.id)) loadVideoImage(node)
   })
 }, { immediate: true })
-watch(callouts, layout => layout.list.forEach(item => {
-  if (item.image) loadVideoImage(item.image)
-}), { immediate: true })
 const allReadings = computed(() => {
   const point = current.value
   if (!point) return []
@@ -547,7 +542,8 @@ const allReadings = computed(() => {
   })
   return visibleTracks.value.flatMap(track => [readingOf(track), ...(track.companions || []).map(peer => readingOf(peer))])
 })
-const readings = computed(() => pinned.value ? allReadings.value : allReadings.value.slice(0, 2))
+// 点开固定后只看节点的事件内容，不再列节点时刻的浓度/风速/温湿压读数；悬停时仍给前两项速览
+const readings = computed(() => (pinned.value ? [] : allReadings.value.slice(0, 2)))
 const popupStyle = computed(() => {
   const point = current.value
   const blockWidth = Math.max(1, Math.min(pinned.value ? 336 : 234, width.value - 24))
@@ -844,18 +840,6 @@ button.is-marked { outline: 3px solid #d97706; outline-offset: 2px; }
   white-space: normal;
   overflow-wrap: anywhere;
 }
-.sev-callout > img, .sev-callout-image-empty {
-  display: block;
-  flex: none;
-  box-sizing: border-box;
-  width: 100%;
-  height: 62px;
-  border: 1px solid var(--border-2);
-  border-radius: 4px;
-  background: #0e1726;
-  object-fit: cover;
-}
-.sev-callout-image-empty { display: grid; place-items: center; background: #f3f6fa; color: var(--text-3); font-size: 11px; }
 .sev-callout:hover, .sev-callout:focus-visible { border-color: currentColor; box-shadow: 0 0 0 2px #d8e8f9; }
 .sev-events .sev-event-legend { flex-wrap: wrap; max-height: 84px; overflow: auto; font-size: 12px; }
 .sev-node-legend strong { color: var(--text-1); }

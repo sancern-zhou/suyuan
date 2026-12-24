@@ -722,7 +722,7 @@ function conclusionText(fields) {
   return CONCLUSION_FIELDS.map(([key, label]) => values.get(key) ? `${label}：${values.get(key)}` : '').filter(Boolean).join('；')
 }
 
-// 研判逐轮展示，门禁、抓拍仍按组展示。
+// 研判逐轮展示，门禁、抓拍仍按组展示；抓拍浮窗不带图（点开弹窗后才看抓拍），派单处置只给标题不给摘要与操作人。
 export function smartEventCallouts(markers, range, width, narrative = {}, heights) {
   const byNode = narrative.byNode || narrative
   const callouts = []
@@ -736,21 +736,20 @@ export function smartEventCallouts(markers, range, width, narrative = {}, height
     }
     const lead = pick(nodes)
     const count = nodes.length
-    const image = kind === 'video' && lead.imageAvailable ? lead : null
     let text = ''
     if (kind === 'onset' || kind === 'recovered') text = byNode[lead.id]?.text || ''
     else if (kind === 'judgment') {
       text = (narrative.judgmentId === lead.id ? narrative.conclusion : '')
         || String(lead.response || '').replace(/\s+/g, ' ').trim()
     } else if (kind === 'door' || kind === 'video') text = recordCalloutText(kind, lead, count)
-    else if (kind !== 'disposition') text = [lead.summary, lead.who].filter(Boolean).join(' · ')
+    else if (kind !== 'disposition' && kind !== 'dispatch') text = [lead.summary, lead.who].filter(Boolean).join(' · ')
     callouts.push({
-      id: kind === 'judgment' ? `callout:${lead.id}` : `callout:${marker.kind ? '' : `${kind}:`}${marker.id}`, kind, nodes, lead, count, image, text,
+      id: kind === 'judgment' ? `callout:${lead.id}` : `callout:${marker.kind ? '' : `${kind}:`}${marker.id}`, kind, nodes, lead, count, text,
       title: kind === 'video' ? lead.eventTypeLabel || '安防告警'
         : kind === 'door' ? doorCalloutTitle(lead) : lead.title,
       at: lead.at, markerAt: marker.at, row: marker.row,
       side: marker.row < 0 ? 'above' : marker.row > 0 ? 'below' : sideOfKind(kind),
-      cluster: marker.cluster || marker.id, ...calloutSize({ text, image }),
+      cluster: marker.cluster || marker.id, ...calloutSize({ text }),
     })
   }
   for (const marker of markers.list) {

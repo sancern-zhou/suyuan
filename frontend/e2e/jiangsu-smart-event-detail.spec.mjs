@@ -302,17 +302,18 @@ test('合并节点：关键节点各有标记与内容浮窗，上下分行、�
   await expect(callout('judgment')).toContainText('第 1 轮研判')
   await expect(callout('judgment')).toContainText('事件类型：数据异常；数据影响：无数据影响；等级：P3')
   await expect(callout('judgment')).not.toContainText('判定为仪器采样故障')
-  // 成串的抓拍并成一条：标题带条数、带首条的抓拍图；门禁给人员与方向；派单给摘要与操作人
+  // 成串的抓拍并成一条：标题带条数、正文点开看抓拍，卡片本身不带图；门禁给人员与方向；派单只给标题
   await expect(callout('video')).toContainText('人脸抓拍告警')
   await expect(callout('video')).toContainText('×2')
   await expect(callout('video')).toContainText('点开看全部抓拍')
-  await expect(callout('video').locator('img')).toHaveCount(1)
+  await expect(callout('video').locator('img')).toHaveCount(0)
   await expect(callout('door')).toContainText('王五 入')
   await expect(callout('door')).toContainText('站房门')
   // 事件类型留在弹窗里逐条看，浮窗不重复
   await expect(callout('door')).not.toContainText('正常')
   await expect(callout('dispatch')).toContainText('派单处置')
-  await expect(callout('dispatch')).toContainText('派单处置：靖江监测站智能事件处置工单 · 审核员')
+  await expect(callout('dispatch')).not.toContainText('审核员')
+  await expect(callout('dispatch')).not.toContainText('智能事件处置工单')
   // 首选侧同层被占、另一侧同层空着时，浮窗会翻到另一侧（派单在这里就是翻到上方第 2 层）：
   // 异常开始/研判在上方、抓拍/门禁在下方；每条浮窗落在自己那一侧，两两不相交，都在绘图区内
   const geometry = await cards.evaluateAll(list => {
@@ -340,7 +341,8 @@ test('合并节点：关键节点各有标记与内容浮窗，上下分行、�
   }
   await page.screenshot({ path: testInfo.outputPath('merged-cluster-onset.png') })
 
-  // 点抓拍浮窗：固定它那一条，成串的抓拍直接展开、图片逐条加载
+  // 点抓拍浮窗：固定它那一条，成串的抓拍直接展开、图片逐条加载（卡片上不带图，点开前不应有图片请求）
+  expect(videoRequests).toEqual([])
   await callout('video').click()
   const evidence = timeline.getByRole('dialog', { name: '时序证据' })
   await expect(evidence).toBeVisible()
@@ -350,7 +352,7 @@ test('合并节点：关键节点各有标记与内容浮窗，上下分行、�
   await expect(group.locator('summary')).toContainText('×2')
   await expect(group.locator('.sev-clue-member')).toHaveCount(2)
   await expect(group.locator('.sev-clue-member img')).toHaveCount(2)
-  // 浮窗只要首条的抓拍图，弹窗展开后再取其余的
+  // 展开弹窗后才按条取图
   expect(videoRequests).toEqual(['?alarm_id=101', '?alarm_id=102'])
   await group.locator('summary').click()
   await expect(group).not.toHaveAttribute('open')

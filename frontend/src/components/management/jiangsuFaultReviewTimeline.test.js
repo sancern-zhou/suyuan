@@ -587,15 +587,13 @@ test('faultEventCallouts：关键标记各出一条浮窗（AI 解读、备注�
   assert.equal(byKind.fault.text, '仪器进液故障，数据异常波动。')
   assert.equal(byKind.fix.text, '更换采样泵')
   assert.equal(byKind.fix.title, '现场维修')
-  // 成串的抓拍并成一条：条数 + 首条的抓拍图；单条门禁只给门，事件类型留在弹窗里
-  assert.deepEqual([byKind.video.count, byKind.video.image?.id, byKind.video.text], [2, 'video:1', '点开看全部抓拍'])
+  // 成串的抓拍并成一条：条数 + 文案，卡片不带图（点开弹窗后才看抓拍）；单条门禁只给门，事件类型留在弹窗里
+  assert.deepEqual([byKind.video.count, byKind.video.image, byKind.video.text, byKind.video.width], [2, undefined, '点开看全部抓拍', 200])
   assert.deepEqual([byKind.door.count, byKind.door.text, byKind.door.title], [1, '站房门', '王五 入'])
   // 平台只给事件类型代码时，浮窗标题不再拖着一串代码
   assert.equal(doorCalloutTitle({ title: '王五 acs.eventType.successCard', eventType: 'acs.eventType.successCard' }), '王五')
   assert.equal(doorCalloutTitle({ title: '门禁记录 acs.eventType.successCard', eventType: 'acs.eventType.successCard' }), '门禁记录')
   assert.equal(recordCalloutText('door', { doorName: '', eventType: 'acs.eventType.successCard' }, 1), 'acs.eventType.successCard')
-  // 带图的浮窗比纯文字的高，尺寸与条数进布局
-  assert.ok(byKind.video.height > byKind.door.height)
   // 浮窗都排在标记带的外侧
   for (const entry of callouts.list) {
     if (entry.side === 'below') assert.ok(entry.top >= callouts.axisTop + 20 + markers.below * 22)

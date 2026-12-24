@@ -1323,39 +1323,32 @@ test('时间滑条：拖右端手柄只收窄右边界，不触发窗口平移',
   await expect(plot).toHaveAttribute('data-view-end', String(end))
 
   // 滑条轨道与图同左右边距（右边距随右轴增减而变，从 plot 的属性取真实值）；
-  // 右端手柄中心 ≈ 轨道起点 + 视野终点在全程中的比例。canvas 绘制的手柄热区有像素级偏差，
-  // 在估算位置附近扫描按下点：只有「右界变了、左界没变」才算拖到手柄，误触平移直接暴露
+  // 右端手柄中心 ≈ 轨道起点 + 视野终点在全程中的比例。canvas 绘制的手柄热区只有几像素宽、还比选中区
+  // 右沿略偏右：从估算位置起只向右逐像素扫描（右侧落空是无操作；往左落进选中区会触发整窗平移，
+  // 只有「右界变了、左界没变」才算拖到手柄，误触平移直接暴露）
   // 浮窗全文展开后图更高，底部滑条可能落到视口外：先把图底滚进视口，鼠标事件才落得到滑条上
   await plot.evaluate(el => el.scrollIntoView({ block: 'end' }))
-  const box = await plot.boundingBox()
+  await page.waitForTimeout(300)
+  const ratio = (end - Date.parse('2026-12-04T06:00:00+08:00')) / (14 * 3600000)
   const left = Number(await plot.getAttribute('data-plot-left'))
   const right = Number(await plot.getAttribute('data-plot-right'))
-  // 浮窗高度经 ResizeObserver 实测回填，事件带要一两帧才稳定：等图的位置不再变化再算滑条坐标
-  for (let i = 0; i < 10; i += 1) {
-    await page.waitForTimeout(300)
-    const next = await plot.boundingBox()
-    if (next.y === box.y && next.height === box.height) break
-    box.y = next.y
-    box.height = next.height
-  }
-  await plot.evaluate(el => el.scrollIntoView({ block: 'end' }))
-  Object.assign(box, await plot.boundingBox())
+  const box = await plot.boundingBox()
   const trackLeft = box.x + left
   const trackWidth = box.width - left - right
-  const ratio = (end - Date.parse('2026-12-04T06:00:00+08:00')) / (14 * 3600000)
   const handleX = trackLeft + trackWidth * ratio
   const handleY = box.y + box.height - 2 - 12
   let dragged = false
-  for (const offset of [0, -6, 6, -12, 12]) {
+  let panned = false
+  for (let offset = 0; offset <= 12 && !dragged && !panned; offset += 1) {
     const before = [Number(await plot.getAttribute('data-view-start')), Number(await plot.getAttribute('data-view-end'))]
     await page.mouse.move(handleX + offset, handleY)
     await page.mouse.down()
     await page.mouse.move(handleX + offset - 40, handleY, { steps: 6 })
     await page.mouse.up()
-    await page.waitForTimeout(250)
+    await page.waitForTimeout(150)
     const after = [Number(await plot.getAttribute('data-view-start')), Number(await plot.getAttribute('data-view-end'))]
-    if (after[0] === before[0] && after[1] < before[1]) { dragged = true; break }
-    if (after[0] !== before[0]) break
+    if (after[0] === before[0] && after[1] < before[1]) dragged = true
+    else if (after[0] !== before[0]) panned = true
   }
   expect(dragged).toBe(true)
   // 只改了右边界：左界不动，右界提前（若误触成窗口平移，左界会跟着变）
@@ -1536,7 +1529,7 @@ test('单污染物异常：同站互证曲线与同域对照默认并在同一�
   await expect(plot.locator('.fault-track-companion')).toHaveText(['NO2同站互证'])
   await expect(plot.locator('.fault-band-key')).toContainText('同区县中位及范围')
 
-  // 读数按图例顺序：主指标、互证曲线，固定后再列出同域中位
+  // 悬停按图例顺序给前两项速览（主指标、互证曲线）；固定后只看事件内容
   const box = await plot.locator('.fault-canvas').boundingBox()
   const hourX = ratio => box.x + 53 + (box.width - 53 - 18) * ratio
   await page.mouse.move(hourX(0.25), box.y + box.height * 0.6)
@@ -1547,8 +1540,10 @@ test('单污染物异常：同站互证曲线与同域对照默认并在同一�
   await page.mouse.down()
   await page.mouse.up()
   await expect(evidence).toBeVisible()
-  await expect(evidence).toContainText('同区县中位')
-  await expect(evidence.getByText('3 μg/m³', { exact: true })).toBeVisible()
+  // 固定后只看节点的事件内容，不再列浓度/风速/温湿压读数
+  await expect(evidence).toContainText('运维填报')
+  await expect(evidence).not.toContainText('同区县中位')
+  await expect(evidence.locator('.fault-readings')).toHaveCount(0)
   await page.keyboard.press('Escape')
   await expect(evidence).toBeHidden()
 

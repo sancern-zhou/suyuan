@@ -90,8 +90,6 @@
                 :aria-label="calloutLabel(item)"
                 @click.stop="pinCallout(item, $event)"
               >
-                <img v-if="item.image && videoImageUrlOf(item.image)" :src="videoImageUrlOf(item.image)" alt="" />
-                <span v-else-if="item.image" class="fault-callout-image-empty">{{ videoImageFailed(item.image) ? '抓拍图片不可用' : '抓拍图' }}</span>
                 <strong>
                   <i class="fault-event-icon" :data-kind="item.kind">{{ iconOf(item.lead).icon }}</i>
                   <span class="fault-callout-title">{{ item.title }}</span>
@@ -601,9 +599,6 @@ watch(videoWanted, ids => {
     if (node.imageAvailable && ids.has(node.id)) loadVideoImage(node)
   })
 }, { immediate: true })
-watch(callouts, layout => layout.list.forEach(item => {
-  if (item.image) loadVideoImage(item.image)
-}), { immediate: true })
 // 悬停摘要：只截一行左右，全文点开固定后看
 const narrativeBrief = id => {
   const text = props.narrative[id]?.text || ''
@@ -623,7 +618,8 @@ const allReadings = computed(() => {
     ...(track.band ? [readingOf({ readAt: track.band.readAt }, 'peer-median', track.band.series.name, track.band.series.unit)] : []),
   ])
 })
-const readings = computed(() => pinned.value ? allReadings.value : allReadings.value.slice(0, 2))
+// 点开固定后只看节点的事件内容，不再列节点时刻的浓度/风速/温湿压读数；悬停时仍给前两项速览
+const readings = computed(() => (pinned.value ? [] : allReadings.value.slice(0, 2)))
 const minuteEvidence = computed(() => {
   const point = current.value
   if (!pinned.value || !point) return null
@@ -1033,18 +1029,6 @@ button.is-marked { outline: 3px solid #d97706; outline-offset: 2px; }
   white-space: normal;
   overflow-wrap: anywhere;
 }
-.fault-callout > img, .fault-callout-image-empty {
-  display: block;
-  flex: none;
-  box-sizing: border-box;
-  width: 100%;
-  height: 62px;
-  border: 1px solid var(--border-2);
-  border-radius: 4px;
-  background: #0e1726;
-  object-fit: cover;
-}
-.fault-callout-image-empty { display: grid; place-items: center; background: #f3f6fa; color: var(--text-3); font-size: 11px; }
 .fault-callout:hover, .fault-callout:focus-visible { border-color: currentColor; box-shadow: 0 0 0 2px #d8e8f9; }
 /* 图例：事件带标题行左侧，图标+简称 */
 .fault-node-legend { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }

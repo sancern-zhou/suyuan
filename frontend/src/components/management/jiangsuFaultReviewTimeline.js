@@ -964,7 +964,7 @@ export function faultPopupItems(nodes = [], pinned = false) {
 }
 
 // 故障工单时间线的关键节点浮窗：摊开的每个关键标记各出一条，并进簇标记的关键节点按类型各出一条
-//（连线从簇标记出发）。文字给 AI 解读，其次节点备注；抓拍带首条图片。
+//（连线从簇标记出发）。文字给 AI 解读，其次节点备注；抓拍浮窗不带图（点开弹窗后才看抓拍）。
 export function faultEventCallouts(markers, range, width, narrative = {}, heights) {
   const callouts = []
   const rankOf = node => FAULT_LEAD_PRIORITY[faultNodeIcon(node).kind] ?? 6
@@ -973,17 +973,16 @@ export function faultEventCallouts(markers, range, width, narrative = {}, height
   const push = (kind, nodes, marker) => {
     const lead = pick(nodes)
     const count = nodes.length
-    const image = kind === 'video' && lead.imageAvailable ? lead : null
     const text = kind === 'video' || kind === 'door'
       ? recordCalloutText(kind, lead, count)
       : narrative[lead.id]?.text || lead.remark || ''
     callouts.push({
-      id: `callout:${marker.kind ? '' : `${kind}:`}${marker.id}`, kind, nodes, lead, count, image, text,
+      id: `callout:${marker.kind ? '' : `${kind}:`}${marker.id}`, kind, nodes, lead, count, text,
       title: kind === 'video' ? lead.eventTypeLabel || '安防告警'
         : kind === 'door' ? doorCalloutTitle(lead) : faultDisplayTitle(lead),
       at: lead.at, markerAt: marker.at, row: marker.row,
       side: marker.row < 0 ? 'above' : marker.row > 0 ? 'below' : sideOfKind(kind),
-      cluster: marker.cluster || marker.id, ...calloutSize({ text, image }),
+      cluster: marker.cluster || marker.id, ...calloutSize({ text }),
     })
   }
   for (const marker of markers.list) {
