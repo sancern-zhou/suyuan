@@ -1,4 +1,4 @@
-"""许昌微信群告警推送 agent 看门狗（pythonw 常驻，无窗口）。
+"""微信群推送 agent 看门狗（pythonw 常驻，无窗口）。
 
 每 10 分钟检查一次：
 - agent 进程缺失 → pythonw 无窗口拉起（覆盖误关窗口、安全软件杀进程、崩溃）。
@@ -7,10 +7,13 @@
   agent 冻结 36h 期间进程与单实例锁都在，只查进程存在性发现不了。
 
 心跳由 agent.py 每轮轮询、每条消息与每张附图处理前 touch。由登录自启启动。
+只管本目录的进程：按「解释器位于本目录内 + 脚本名」识别，别的目录部署的
+agent 不归它管。
 """
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import time
@@ -38,21 +41,41 @@ def log(message: str) -> None:
         pass
 
 
-def find_agent_procs() -> list[psutil.Process]:
-    procs: list[psutil.Process] = []
+def _interpreter_inside_root(argument: str) -> bool:
+    """命令行首项（解释器路径）是否位于本目录内。"""
+    return os.path.normcase(os.path.abspath(argument)).startswith(
+        os.path.normcase(str(ROOT)) + os.sep
+    )
+
+
+def find_processes(*scripts: str) -> list[psutil.Process]:
+    """本目录里正在运行的 agent.py / watchdog.py 进程。
+
+    venv 部署下 pythonw 是 launcher + 真实解释器两层、命令行相同，各算一个。
+
+    只认解释器路径落在本目录内的进程。不能按「命令行里含脚本名和目录名」模糊
+    匹配：同一台电脑上别的目录再部署一套同名 agent 时，看门狗会把它当成自己的
+    ——自己那个挂了不拉起，或因本目录心跳过期把它误杀。
+    """
+    wanted = {f"{name.lower()}.py" for name in (scripts or ("agent", "watchdog"))}
+    found: list[psutil.Process] = []
     for proc in psutil.process_iter(["name", "cmdline"]):
         try:
             name = (proc.info["name"] or "").lower()
-            cmdline = " ".join(proc.info["cmdline"] or [])
+            args = proc.info["cmdline"] or []
         except (psutil.NoSuchProcess, psutil.AccessDenied):
             continue
-        if (
-            name in {"python.exe", "pythonw.exe"}
-            and "agent.py" in cmdline
-            and "rpa_wechat_pusher" in cmdline
-        ):
-            procs.append(proc)
-    return procs
+        if name not in {"python.exe", "pythonw.exe"} or not args:
+            continue
+        if not _interpreter_inside_root(args[0]):
+            continue
+        if any(os.path.basename(arg).lower() in wanted for arg in args[1:]):
+            found.append(proc)
+    return found
+
+
+def find_agent_procs() -> list[psutil.Process]:
+    return find_processes("agent")
 
 
 def agent_running() -> bool:

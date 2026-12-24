@@ -6,6 +6,7 @@
 撤回即时失效、预算不截半条、关闭后恢复原任务行为。
 """
 import asyncio
+import contextlib
 import json
 import os
 import re
@@ -1054,3 +1055,20 @@ def test_manage_refuses_to_approve_stale_candidate(tmp_path):
     assert report["ok"] and report["checked"] == 3
     source.records[0]["text"] = "来源更正"
     assert manage._reference_report(task, document) == {"ok": False, "invalid_case_ids": ["e1"], "checked": 3}
+
+
+def test_default_model_call_leaves_room_for_thinking(monkeypatch):
+    # 档位 auto 下思考与正文共用输出额度：上限低于思考量时正文被截成空响应。
+    seen = {}
+
+    class FakeService:
+        def use_model_tier(self, tier):
+            return contextlib.nullcontext()
+
+        async def chat(self, messages, **kwargs):
+            seen.update(kwargs)
+            return "{}"
+
+    monkeypatch.setattr("app.services.llm_service.LLMService", FakeService)
+    assert asyncio.run(induction.default_model_call(make_task(), "prompt")) == "{}"
+    assert seen["max_tokens"] == induction.INDUCTION_MAX_OUTPUT_TOKENS > 4000

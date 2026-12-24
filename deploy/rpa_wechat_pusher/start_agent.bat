@@ -11,6 +11,6 @@ if not exist config.toml (
     pause
     exit /b 1
 )
-echo 启动告警推送 agent（日志见 data\agent.log；停止：关闭本窗口或 Ctrl+C）
+echo 启动微信推送 agent（日志见 data\agent.log；停止：关闭本窗口或 Ctrl+C）
 .venv\Scripts\python.exe agent.py
 pause
