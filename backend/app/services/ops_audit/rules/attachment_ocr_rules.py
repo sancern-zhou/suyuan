@@ -280,10 +280,12 @@ def _check_two_week_cleaning_photo_time(task: dict[str, Any], issues: list[Issue
     if confidence is None or confidence < _watermark_confidence_min() or captured_at is None:
         return
     has_time = _watermark_has_time(data)
-    if any(start.date() <= captured_at.date() <= end.date() for start, end in task["windows"]):
-        # 只报跨日。维护时段的起点基本就是建单时间，现场先清洗拍照、回办公室再建单是常态
-        # （2026-12-14~12-18 五个窗口 87 条命中里，83 条是同日早于时段 0.1~10 小时，跨日只有 4 条）：
-        # 同日打卡不论早晚都不计问题。只读出日期的水印同样只按日期比，不把缺时刻当成 0 点。
+    # 仅有日期时无法判断日内越界，不能把缺失的时刻作为零点。
+    if any(
+        (start <= captured_at <= end) if has_time
+        else (start.date() <= captured_at.date() <= end.date())
+        for start, end in task["windows"]
+    ):
         return
 
     evidence = {
@@ -301,7 +303,7 @@ def _check_two_week_cleaning_photo_time(task: dict[str, Any], issues: list[Issue
             for start, end in task["windows"]
         ],
     }
-    message = f"两周清洗照片打卡时间{captured_at.strftime('%Y-%m-%d %H:%M:%S')}与维护时段不在同一天"
+    message = f"两周清洗照片打卡时间{captured_at.strftime('%Y-%m-%d %H:%M:%S')}不在任一维护时段内"
     if not has_time:
         message = f"两周清洗照片打卡日期{captured_at.date().isoformat()}不在维护日期范围内"
     add_issue(

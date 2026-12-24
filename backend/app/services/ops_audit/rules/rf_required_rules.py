@@ -46,6 +46,17 @@ def check_rf_required_fields(
         _check_env_temp_humidity(order, table, form, issues, has_order_env_temp_humidity)
 
 
+def _inspection_names(value: Any) -> set[str] | None:
+    """仅比较可辨认的姓名名单。混有编号、占位符或注释时不推断人员身份。"""
+    if not isinstance(value, str):
+        return None
+    names = set(re.split(r"[\s,，、;；/|]+", value.strip()))
+    if not all(re.fullmatch(r"[\u4e00-\u9fff·]{2,12}", name)
+               and _looks_like_person_name(name) for name in names):
+        return None
+    return names
+
+
 def _check_inspection_person_vehicle(
     order: dict[str, Any],
     table: str,
@@ -56,8 +67,23 @@ def _check_inspection_person_vehicle(
         return
 
     violations = []
-    person = _text(form.get("Users") or form.get("PATROLMAN"))
-    vehicle = _text(form.get("Car") or form.get("VEHICLE"))
+    users = form.get("USERS") or form.get("Users")
+    patrol = form.get("PATROLMAN")
+    if order.get("DDWORKINGORDERTYPE") == "Check" and order.get("MAINTENANCETYPE") == "Week":
+        people, inspectors = _inspection_names(users), _inspection_names(patrol)
+        if people and inspectors and people != inspectors:
+            add_issue(
+                issues, "RF_WEEKLY_PATROL_PERSON_MISMATCH", "规范性问题", "中",
+                f"rf.{table}.USERS/PATROLMAN",
+                f"每周巡检汇总表人员（{users}）与巡检人（{patrol}）不一致",
+                json.dumps({
+                    "rf_table": table, "USERS": users, "PATROLMAN": patrol,
+                    "only_in_users": sorted(people - inspectors),
+                    "only_in_patrolman": sorted(inspectors - people),
+                }, ensure_ascii=False),
+            )
+    person = _text(users or patrol)
+    vehicle = _text(form.get("CAR") or form.get("Car") or form.get("VEHICLE"))
     if not _looks_like_person_name(person):
         violations.append({"field": "Users/PATROLMAN", "value": person, "reason": "巡检人员应填写姓名"})
     if not _looks_like_vehicle(vehicle):

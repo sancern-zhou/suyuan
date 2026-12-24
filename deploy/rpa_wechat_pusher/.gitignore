@@ -1,0 +1,15 @@
+# 部署产物与本机配置，不入库
+config.toml
+config.toml.*
+data/
+.venv/
+__pycache__/
+wechatauto_logs/
+
+# 离线便携包的随包运行时与构建清单，由打包机生成
+runtime/
+MANIFEST.sha256
+BUILD-INFO.txt
+
+# 根 .gitignore 的 *.txt 会误伤本目录的依赖清单：它是源码的一部分
+!requirements.txt
