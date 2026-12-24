@@ -345,14 +345,69 @@ def test_observe_claim_snapshot_and_decision_version(tmp_path):
     assert case['refs']['version'] == 1  # 提交版本不随人工确认 +1
     assert case['id'] == checks.digest([checks.digest('review_x'), 1])
     assert [s['action'] for s in case['feedback']] == ['confirm']
-    # 没有认领快照（已被后续轮次覆盖）时退回事件库当前记录
+    # 当前表已有同名线索也不能作为当轮快照。
     other = history.observe(row, {('task-1', 'tok'): card}, [review], messages, tmp_path, (),
                             claim=SimpleNamespace(execution_id='exec-2', event_snapshot={}),
                             event=dict(event_id=event, event_start_time='2026-12-20T01:00:00',
                                        clue_tags=[dict(tag_id='tag-1', tag_name=ARGS['event_type'],
                                                        tag_category='报警', tag_source='平台')]))
-    assert other['observations']['input'][1]['event_source'] == 'store'
+    assert other['observations']['input'][1]['event_source'] == 'missing'
+    assert other['observations']['input'][0]['clue_ids_bound'] is None
     assert other['observations']['input'][0]['event_identity_match'] is True
+
+
+def test_frozen_dispatch_survives_retry(tmp_path):
+    from app.services.jiangsu_smart_event_store import freeze_dispatch, read_dispatch
+    event = dict(event_id='e', clue_tags=[dict(tag_id='1', tag_name='断数报警')])
+    payload = dict(smart_event=event, evidence_package_path='original', historical_comparison='private')
+    card = dict(task_id='task', event_id='e', dispatch_token='a', input_clue_ids=['1'])
+    attrs = dict(smart_event_task_id='task', smart_event_dispatch_token='a',
+                 evidence_package_path='original', clue_type='断数报警',
+                 dispatch_snapshot_sha256=freeze_dispatch(tmp_path, card, payload))
+    card.update(dispatch_token='b', input_clue_ids=['2'])
+    event['clue_tags'] = []
+    freeze_dispatch(tmp_path, card, payload)
+    row = dict(data=dict(event_attributes=attrs), event_id='e', execution_id='exec', session_id='s', status='failed')
+    observed = history.observe(row, {('task','b'):card}, [], [], tmp_path, event=event)
+    inp, facts = observed['observations']['input']
+    assert facts['event_source'] == 'archive' and inp['clue_ids_bound']
+    assert 'private' not in str(read_dispatch(tmp_path,'e',attrs))
+    with pytest.raises(ValueError):
+        read_dispatch(tmp_path,'e',dict(attrs, smart_event_dispatch_token='b'))
+
+
+def test_outage_bounds():
+    at = checks.hour
+    hours = [at('2026-12-20T08:00:00'), at('2026-12-20T09:00:00')]
+    missing = [at('2026-12-20T10:00:00')]
+    event = dict(primary_clue_tag='断数报警', event_start_time='2026-12-20T10:00:00')
+    assert checks._time_in_window(missing, hours, event, {})
+    assert not checks._time_in_window(missing, hours, dict(event, primary_clue_tag='仪器报警'), {})
+    assert not checks._time_in_window([at('2026-12-20T11:00:00')], hours, event, {})
+    assert checks._time_in_window(missing, [], event, {}) is None
+
+
+def test_repeated_reads_distinguish_pages_stubs_and_missing_traces():
+    calls = [dict(name='read_file', args={'path':path,'offset':offset},
+                  result={'success':True,'data':{'file_unchanged':i == 3}})
+             for i,(path,offset) in enumerate([('a',0),('b',0),('a',0),('b',0),('b',20)])]
+    _, diag, _ = checks.process(calls, True, {'status':'failed'}, {}, None)
+    assert diag['distinct_read_pages'] == 3 and diag['repeated_read_pages'] == 2
+    assert diag['longest_repeat_streak'] == 2 and diag['unchanged_read_results'] == 1
+    assert diag['read_only_no_submit']
+    assert checks.process(calls, False, {}, {}, None)[1]['read_only_no_submit'] is None
+
+
+def test_restart_only_allows_new_same_day_delta():
+    from app.services.jiangsu_smart_event_automation import auto_dispatch_eligible, parse_time
+    watermark = parse_time('2026-12-24T14:51:00+08:00')
+    event = dict(event_start_time='2026-12-24T08:00:00+08:00',
+                 ai_judgment=dict(execution_id='e', final_response='已提交'),
+                 pending_delta=dict(clue_ids=['new'], updated_at='2026-12-24T15:07:00+08:00'))
+    assert auto_dispatch_eligible(event, watermark)
+    assert not auto_dispatch_eligible(dict(event, ai_judgment={}), watermark)
+    assert not auto_dispatch_eligible(dict(event, event_start_time='2026-12-23T08:00:00+08:00'), watermark)
+    assert not auto_dispatch_eligible(event, parse_time('2026-12-24T16:55:00+08:00'))
 
 
 def test_context_binding_and_provider_coverage(tmp_path):

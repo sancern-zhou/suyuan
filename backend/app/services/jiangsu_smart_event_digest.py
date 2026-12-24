@@ -145,7 +145,7 @@ def _section(base, title, ref, lines):
     for i, (name, page) in enumerate(zip(names, pages)):
         nav = f"> 第 {i + 1}/{len(pages)} 页" if len(pages) > 1 else ""
         if i + 1 < len(pages):
-            nav += f"，续见 {names[i + 1]}{PAGE_SUFFIX}"
+            nav += f"，仅缺关键事实时续见 {names[i + 1]}{PAGE_SUFFIX}，本页无变化勿重读"
         yield {"name": name, "title": title, "text": prefix + nav + "\n" + page}
 
 

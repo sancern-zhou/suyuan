@@ -7,7 +7,7 @@ from hashlib import sha256
 from app.services import jiangsu_review_evaluation_checks as checks
 from app.services.jiangsu_review_evaluation_context import context_quality
 from app.services.jiangsu_review_evaluation_sources import _TASK
-from app.services.jiangsu_smart_event_store import JiangsuEventPackages, encoded, source_file_name
+from app.services.jiangsu_smart_event_store import JiangsuEventPackages, encoded, read_dispatch, source_file_name
 from app.utils.path_config import get_data_registry, resolve_agent_path
 
 
@@ -153,7 +153,19 @@ def observe(row, cards, reviews, messages, root, outcomes=(), *, claim=None, eve
         snapshot = claim.event_snapshot
     payload = (snapshot or {}).get('payload') or {}
     dispatched = payload.get('smart_event') if isinstance(payload.get('smart_event'), dict) else None
-    event_ctx = dispatched or event or {}
+    source = 'claim' if dispatched else 'missing'
+    if attrs.get('dispatch_snapshot_sha256'):
+        try:
+            archive = read_dispatch(root, row['event_id'], attrs)
+        except FileNotFoundError:
+            source = 'claim' if dispatched else 'archive_missing'
+        else:
+            card = {**card, **archive['card']}
+            payload = archive['payload']
+            dispatched = payload['smart_event']
+            source = 'archive'
+    # 事件表的新线索只用于提示存在后续版本，不能代表派发时的输入。
+    event_ctx = dispatched or {}
     review = _submitted(reviews[0] if len(reviews) == 1 else {})
     event_id = row['event_id']
     package, binding, entry = package_for(root, event_id, attrs, payload, card)
@@ -168,7 +180,7 @@ def observe(row, cards, reviews, messages, root, outcomes=(), *, claim=None, eve
                                       collected_at=package.get('collected_at'))
     context_checks, context = context_quality(row['session_id'], calls)
     inp.update(context_checks)
-    facts.update(context=context, event_source='claim' if snapshot else 'store' if event else 'missing',
+    facts.update(context=context, event_source=source, current_event_available=bool(event),
                  card_bound=bool(card), entry_found=entry is not None)
     proc, diagnostic, final = checks.process(calls, complete, {**execution, 'status': row['status']}, review, entry)
     diagnostic['execution_status'] = row['status'] if row['status'] in (

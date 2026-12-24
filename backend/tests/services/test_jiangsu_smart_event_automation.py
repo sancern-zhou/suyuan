@@ -525,6 +525,13 @@ async def test_worker_restart_keeps_retrying_failed_automatic_cards(setup):
     assert result['dispatched'] == 1
     updated = service.list_tasks()[0]
     assert updated['status'] == '执行中' and updated['automatic_attempts'] == 3
+    sent = scheduler.events[0]
+    assert sent.payload['judgment_attempt'] == 3
+    assert 'file_unchanged' in sent.payload['retry_instruction']
+    from app.services.jiangsu_smart_event_store import read_dispatch
+    frozen = read_dispatch(service.packages.root, sent.event_id, sent.attributes)
+    assert frozen['card']['dispatch_token'] == updated['dispatch_token']
+    assert frozen['card']['input_clue_ids'] == updated['input_clue_ids']
 
 
 @pytest.mark.asyncio

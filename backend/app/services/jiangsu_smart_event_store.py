@@ -100,6 +100,51 @@ def atomic_json(path: Path, value, *, readable: bool = False, only_missing: bool
         Path(name).unlink(missing_ok=True)
 
 
+def _dispatch_file(root, event_id, token):
+    # Never interpolate an external identifier into a path.
+    key = hashlib.sha256(encoded([event_id, token])).hexdigest()
+    path = root.resolve() / "dispatches" / key[:2] / (key + ".json")
+    if path.resolve() != path:
+        raise ValueError("派发快照路径异常")
+    return path
+
+
+def freeze_dispatch(root, card, payload):
+    """只冻结本轮判据需要的字段，不保存反馈正文、人员或历史研判。"""
+    event = payload["smart_event"]
+    frozen = {key: card.get(key) for key in (
+        "task_id", "event_id", "dispatch_token", "dispatched_at", "input_clue_ids",
+        "input_evidence_signature", "input_evidence_facts")}
+    if not frozen["dispatch_token"] or frozen["event_id"] != event["event_id"]:
+        raise ValueError("派发卡与事件不匹配")
+    summary = {k: event.get(k) for k in ("event_id", "event_start_time", "event_end_time", "primary_clue_tag")}
+    summary["clue_tags"] = [
+        {k: tag.get(k) for k in ("tag_id", "tag_name", "tag_category", "tag_source")}
+        for tag in event.get("clue_tags") or [] if isinstance(tag, dict)]
+    data = dict(card=frozen, payload=dict(
+        smart_event=summary, evidence_package_path=payload["evidence_package_path"],
+        evidence_entry_path=payload.get("evidence_entry_path"),
+        continuity_context={"mode": (payload.get("continuity_context") or {}).get("mode")}))
+    path = _dispatch_file(root, frozen["event_id"], frozen["dispatch_token"])
+    atomic_json(path, data, only_missing=True)
+    if json.loads(path.read_text(encoding="utf-8")) != data:
+        raise ValueError("派发快照内容冲突")
+    return hashlib.sha256(encoded(data)).hexdigest()
+
+
+def read_dispatch(root, event_id, attrs):
+    token = attrs.get("smart_event_dispatch_token")
+    data = json.loads(_dispatch_file(root, event_id, token).read_text(encoding="utf-8"))
+    if hashlib.sha256(encoded(data)).hexdigest() != attrs["dispatch_snapshot_sha256"]:
+        raise ValueError("派发快照摘要不符")
+    card = data["card"]
+    if (not token or card["dispatch_token"] != token or card["event_id"] != event_id
+            or card["task_id"] != attrs.get("smart_event_task_id")
+            or data["payload"]["evidence_package_path"] != attrs.get("evidence_package_path")):
+        raise ValueError("派发快照不属于本轮")
+    return data
+
+
 def split_package(package: dict) -> tuple[dict, dict]:
     """把证据包拆成轻量 index 与按来源分文件的 data 负载。
 

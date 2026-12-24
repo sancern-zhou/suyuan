@@ -993,7 +993,7 @@ class JiangsuSmartEventService:
     def _auto_card_allowed(self, store: dict[str, Any], bucket: dict[str, Any]) -> bool:
         """自动建 AI 卡的水位线守卫，与 automation.auto_dispatch_eligible 同一口径。
 
-        任务（重）启动水位线之前发生的事件一律视为历史，不再自动建卡
+        任务（重）启动水位线之前发生的事件不补首判，允许已研判事件同日新增线索
         （否则告警回扫会为历史事件源源不断补出永远不会派发的幽灵卡）；
         水位线缺失（任务从未记录启动时刻）时保持旧行为。人工动作入口
         （反馈/审核退回/手动重判）不经过此守卫。
@@ -1481,6 +1481,15 @@ class JiangsuSmartEventService:
             except Exception:
                 logger.exception("smart_event_case_lookup_failed", event_id=event["event_id"])
                 references = None
+            attempt = int(card.get("automatic_attempts") or 1)
+            retry_context = {}
+            if attempt > 1:
+                retry_context["retry_instruction"] = (
+                    f"第{attempt}次尝试。前次未完成交付，不能据此推断业务结论。"
+                    "读全景和必要的增量简报后先列出可提交字段；只补查尚缺的关键事实。"
+                    "若读取提示 file_unchanged，引用已有结果，不更换参数重读相同区段。"
+                    "仍缺证时按契约提交待定并说明原因，勿以文字回复代替提交。"
+                )
             task_event = TaskEvent(
                 event_id=str(event["event_id"]),
                 event_type=SMART_EVENT_EVENT_TYPE,
@@ -1506,11 +1515,13 @@ class JiangsuSmartEventService:
                     "evidence_event_id": event["event_id"],
                     # 控制在 200 字以内：payload 超长时引擎会截断更长的字符串。
                     "evidence_instruction": (
-                        "仅使用 evidence_entry_path（没有该字段时用 evidence_package_path）指向的本事件证据包："
-                        "先核对包内 event_id 与 smart_event.event_id 一致，不一致立即停止；"
-                        "按需读取摘要列出的来源明细，画面图片用 read_file 直接查看；"
-                        "不读取事件目录以外的数据，不把截断内容当完整证据。"
+                        "仅用本事件证据包。先读 evidence_entry_path（缺失用 evidence_package_path），"
+                        "核对 event_id，不一致立即停止。增量再读简报。仅补查能改变结论的缺口，"
+                        "不把截断当完整。已读页面或图片不重复读；无新增事实时停止取证，"
+                        "按现有证据提交，无法确定则填待确认并说明缺口。"
                     ),
+                    "judgment_attempt": attempt,
+                    **retry_context,
                     "continuity_context": continuity,
                     "historical_comparison": references,
                     "comparison_status": "检索失败" if references is None else (
@@ -1520,6 +1531,9 @@ class JiangsuSmartEventService:
             )
             card["input_clue_ids"] = [str(tag.get("tag_id")) for tag in event.get("clue_tags", [])]
             card["input_evidence_signature"] = event.get("evidence_signature") or evidence_signature(package)
+            from app.services.jiangsu_smart_event_store import freeze_dispatch
+            task_event.attributes["dispatch_snapshot_sha256"] = await asyncio.to_thread(
+                freeze_dispatch, self.packages.root, card, task_event.payload)
             card["status"] = "执行中"
             card["updated_at"] = datetime.now().astimezone().isoformat()
             await self.asave_store(store)

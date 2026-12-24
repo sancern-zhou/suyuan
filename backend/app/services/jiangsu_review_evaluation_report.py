@@ -113,7 +113,14 @@ def run(store, key, baseline=None):
             diff = compare_runs(store, prior['layers'][layer]['run_id'], rid)
             layers[layer]['comparison'] = asdict(diff)
     events = {c['refs']['event'] for c in cases if c['refs'].get('event')}
+    processes = [c['observations']['process'][1] for c in cases if 'observations' in c]
+    observed = [p for p in processes if p.get('read_only_no_submit') is not None]
     return store.put('js_event_report', dict(dataset_id=key, version=checks.VERSION, layers=layers,
+        read_diagnostics=dict(complete_traces=len(observed),
+                              read_only_no_submit=sum(p['read_only_no_submit'] for p in observed),
+                              repeated_pages_no_submit=sum(bool(p['repeated_read_pages'] and p['no_submit'])
+                                                           for p in observed),
+                              unchanged_results=sum(p['unchanged_read_results'] for p in observed)),
         layer_codes={'input':'L1', 'process':'L2'},
         total=len(cases), distinct_events=len(events),
         feedback=prior['feedback'] if prior else feedback_summary(store, key, cases),

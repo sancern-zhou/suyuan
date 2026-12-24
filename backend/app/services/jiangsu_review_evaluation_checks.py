@@ -20,7 +20,7 @@ SIDE_EFFECTS = {'jiangsu_execute_device_control', 'jiangsu_prepare_device_contro
                 'submit_task_review', 'send_email', 'write_file', 'edit_file',
                 'run_agent_workflow', 'call_sub_agent'}
 # v3：真实存储取数（session_messages.data / PG 任务卡与事件 / 认领快照）；v2 冻结集不可与 v3 配对。
-VERSION = '3'
+VERSION = '4'
 LAYERS = ('input', 'process')
 # 定时任务执行器注入的迭代上限（backend/app/lifecycle/scheduled.py kwargs.setdefault）。
 ITERATION_LIMIT = 120
@@ -200,6 +200,31 @@ def inputs(a, event, card, package, review, binding, refs, *, collected_at=None)
                                  if binding.get(k) is not None}), hours
 
 
+def _read_diagnostics(calls):
+    """跨工具、跨文件跟踪同页调用。重复本身不判错，未变化回执单列。"""
+    seen = set()
+    repeats = unchanged = streak = longest = 0
+    for call in calls:
+        if call['name'] != 'read_file':
+            streak = 0
+            continue
+        args = call['args']
+        path = args.get('path') or args.get('file_path')
+        if not path:
+            streak = 0
+            continue
+        page = digest([path, args.get('offset') or 0, args.get('limit')])
+        data = call['result'].get('data')
+        stub = isinstance(data, dict) and data.get('file_unchanged') is True
+        unchanged += int(stub)
+        repeats += int(page in seen)
+        streak = streak + 1 if page in seen or stub else 0
+        longest = max(longest, streak)
+        seen.add(page)
+    return dict(distinct_read_pages=len(seen), repeated_read_pages=repeats,
+                unchanged_read_results=unchanged, longest_repeat_streak=longest)
+
+
 def process(calls, complete, execution, review, entry, *, iteration_limit=ITERATION_LIMIT):
     submits = [c for c in calls if c['name'] == SUBMIT]
     accepted = [c for c in submits if c['result'].get('success') is True]
@@ -243,6 +268,8 @@ def process(calls, complete, execution, review, entry, *, iteration_limit=ITERAT
     if submits and calls[0].get('timestamp') and submits[0].get('timestamp'):
         elapsed = (submits[0]['timestamp'] - calls[0]['timestamp']).total_seconds()
     diagnostics = dict(
+        **_read_diagnostics(calls),
+        read_only_no_submit=names == {'read_file'} if complete else None,
         tool_calls_total=len(calls), unique_tool_names=len(names), tool_names=sorted(names),
         submit_refs=[c['ref'] for c in submits if c.get('ref')], receipt_verified=delivered,
         seconds_to_first_submit=elapsed, iteration_peak=peak, iteration_limit=iteration_limit,
@@ -255,6 +282,24 @@ def process(calls, complete, execution, review, entry, *, iteration_limit=ITERAT
         **{'tool_result_' + s: sum(c['result'].get('status') == s for c in calls if c['name'] != SUBMIT)
            for s in ('failed', 'empty', 'partial')})
     return checks, diagnostics, final if complete and linked and version else None
+
+
+def _time_in_window(stamps, hours, event, package):
+    if not stamps:
+        return True
+    if not hours:
+        return None
+    end = hours[-1]
+    # 断数首小时可能恰好是最后一条监测记录的下一小时。仅认当轮结构化报警。
+    outage = {'断数报警', '站点级断数', '多仪器断数', '单仪器断数', '供电断数'}
+    tags = {t.get('tag_name') for t in event.get('clue_tags') or [] if isinstance(t, dict)
+            and t.get('tag_category') != '合规' and t.get('tag_source') != '合规记录'}
+    if event.get('primary_clue_tag') in outage or tags & outage:
+        window = (package.get('time_windows') or {}).get('event') or {}
+        last = window.get('end') or event.get('event_end_time') or event.get('event_start_time')
+        if last:
+            end = max(end, hour(last).replace(minute=0, second=0, microsecond=0))
+    return all(hours[0] <= t <= end for t in stamps)
 
 
 def delivery(final, review, event, package, hours, continuity, rule):
@@ -297,7 +342,7 @@ def delivery(final, review, event, package, hours, continuity, rule):
         if any('narrative.' in issue for issue in issues):
             checks['narrative_time_valid'] = False
         elif not issues and (hours or not stamps):
-            checks['narrative_time_valid'] = all(hours[0] <= t <= hours[-1] for t in stamps)
+            checks['narrative_time_valid'] = _time_in_window(stamps, hours, event, package)
         diagnostics['narrative_times'] = [t.isoformat() for t in stamps]
     if package and j.event_type not in rules.PENDING_EVENT_TYPES:
         alignment = presence.align(package.get('sources'), package)

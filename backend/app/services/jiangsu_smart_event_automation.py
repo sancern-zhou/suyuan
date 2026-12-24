@@ -5,7 +5,7 @@ import asyncio
 import fcntl
 import hashlib
 import json
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import uuid4
 
@@ -122,7 +122,7 @@ def incremental_ready_at(event: dict, card: dict, config: dict):
 
 
 def auto_dispatch_eligible(event: dict, watermark) -> bool:
-    """AI 任务启动水位线之后发生的事件才自动研判，历史事件只走人工。
+    """历史首判只走人工。同一业务日已研判事件在启动后收到的新线索可继续增量。
 
     以事件发生时间（``event_start_time``，缺失回退 ``created_at``）对比水位
     线；两者都无法判定时按历史处理（宁缺勿滥）。这样任务（重）启动后的
@@ -132,7 +132,17 @@ def auto_dispatch_eligible(event: dict, watermark) -> bool:
     if watermark is None:
         return True
     occurred = parse_time(event.get("event_start_time")) or parse_time(event.get("created_at"))
-    return bool(occurred and occurred >= watermark)
+    if not occurred or occurred >= watermark:
+        return bool(occurred)
+    delta = event.get("pending_delta") or {}
+    updated = parse_time(delta.get("updated_at"))
+    if not delta.get("clue_ids") or not updated or updated < watermark:
+        return False
+    local = timezone(timedelta(hours=8))
+    if occurred.astimezone(local).date() != updated.astimezone(local).date():
+        return False
+    judgment = event.get("ai_judgment") or {}
+    return bool(judgment.get("execution_id") and judgment.get("final_response"))
 
 
 def evidence_signature(package):
@@ -529,8 +539,8 @@ class JiangsuSmartEventAutomation:
     def _refresh_auto_watermark(self, store, task_enabled: bool, auto_enabled: bool, now):
         """任务（重）启动时把自动研判水位线拨到当前时刻，返回水位线。
 
-        水位线语义：只有发生时间晚于水位线的事件才自动派 AI，启动/启用当时
-        已存在的事件一律视为历史（价值有限），不自动研判；人工增量卡不受限。
+        水位线限制历史事件首判。同日已研判事件的新线索按 auto_dispatch_eligible
+        判定，人工增量卡不受限。
         两种情况视为一次"启动"并重置水位线：Worker 进程重启（boot_id 变化）、
         任务由停用转为启用。水位线持久在 ``store["automation"]``。
         """
