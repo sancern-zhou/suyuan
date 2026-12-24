@@ -21,6 +21,7 @@ MONTHLY_GASEOUS_FLOW_FIELDS = [
 ]
 RANGE_UNIT_MISMATCH_RULE_ID = "RF_RANGE_UNIT_MISMATCH"
 RANGE_UNIT_AMBIGUOUS_RULE_ID = "RF_RANGE_UNIT_AMBIGUOUS_FLOW"
+RANGE_NUMBER_FORMAT_AMBIGUOUS_RULE_ID = "RF_RANGE_NUMBER_FORMAT_AMBIGUOUS"
 MONTHLY_GASEOUS_FLOW_RANGE_MISSING_RULE_ID = "RF_M_GASEOUS_FLOW_RANGE_MISSING"
 
 
@@ -157,6 +158,7 @@ def _check_weekly_structured_ranges(
     out_of_spec_values = []
     uncovered_fields = []
     unit_ambiguous_fields = []
+    format_ambiguous_fields = []
     for field_config in profile.get("fields", []):
         field_name = str(field_config.get("field") or "")
         if not field_name or field_name not in form:
@@ -244,6 +246,32 @@ def _check_weekly_structured_ranges(
                 }
             )
             continue
+        alternative_number = next(
+            (
+                candidate
+                for candidate in _comma_number_readings(form.get(field_name))
+                if _is_value_in_spec(candidate[1], spec)
+            ),
+            None,
+        )
+        if alternative_number:
+            # 带逗号的数值被截成首段数字后越界，但按小数逗号或千分位读法落在范围内：
+            # 数值写法有歧义，同样不判工单问题，出技术诊断留痕
+            #（2026-12-21 黄沙路边站 "0,502" 被解析成 0 后误报超范围）。
+            format_ambiguous_fields.append(
+                {
+                    "field": field_name,
+                    "label": field_config.get("label") or field_name,
+                    "raw_value": form.get(field_name),
+                    "readings": {
+                        "as_parsed": value,
+                        "alternative_format": alternative_number[0],
+                        "alternative_value": alternative_number[1],
+                    },
+                    "range": _range_spec_text({"min": spec.get("min"), "max": spec.get("max"), "operator": spec.get("operator"), "unit": spec.get("unit")}),
+                }
+            )
+            continue
         record_check(field_name, "issue", spec, value)
         out_of_spec_values.append(
             {
@@ -292,6 +320,31 @@ def _check_weekly_structured_ranges(
                 f"{profile.get('display_name') or table}周检{first['label']}检查值"
                 f"({first['raw_value']})按档案单位越界、按另一流量单位读法在范围内，"
                 f"填表单位歧义不判问题，建议统一填表单位"
+            ),
+            json.dumps(evidence, ensure_ascii=False, default=str),
+        )
+
+    if format_ambiguous_fields:
+        first = format_ambiguous_fields[0]
+        evidence = {
+            "working_order_code": order.get("WORKINGORDERCODE"),
+            "rf_table": table,
+            "brand": brand,
+            "fields": format_ambiguous_fields[:20],
+            "report_classification": "technical_diagnostic",
+            "counts_as_work_order_issue": False,
+        }
+        add_issue(
+            issues,
+            RANGE_NUMBER_FORMAT_AMBIGUOUS_RULE_ID,
+            "一致性",
+            "低",
+            f"rf.{table}.{first['field']}",
+            (
+                f"{profile.get('display_name') or table}周检{first['label']}检查值"
+                f"({first['raw_value']})按{_NUMBER_FORMAT_LABELS[first['readings']['alternative_format']]}读法为"
+                f"{first['readings']['alternative_value']}在范围内、按首段数字读为"
+                f"{first['readings']['as_parsed']}越界，数值写法歧义不判问题，建议按小数点规范填写"
             ),
             json.dumps(evidence, ensure_ascii=False, default=str),
         )
@@ -858,6 +911,27 @@ def _convert_value_to_spec_unit(raw_value: Any, numeric: float, spec: dict[str, 
     return _convert_unit(numeric, _extract_value_unit(raw_value), spec.get("unit"))
 
 
+# 采样管温度上限的通用口径为 ≤50℃；SHARP5030 的加热上限为 60℃。范围比对与
+# "采样管温度异常"事实检查（rf_abnormal_remark_rules）共用这一份口径，避免两条规则
+# 各写一个数而漂移（2026-12-21 东莞塘厦等 3 站：范围比对已放行，事实检查仍按 50℃ 报错）。
+PM_SAMPLE_TUBE_TEMP_DEFAULT_MAX = 50
+PM_SAMPLE_TUBE_TEMP_MODEL_MAX = {"SHARP5030": 60}
+
+
+def _pm_sample_tube_temp_model_max(model_text: Any) -> int | None:
+    normalized = str(model_text or "").upper()
+    for token, upper in PM_SAMPLE_TUBE_TEMP_MODEL_MAX.items():
+        if token in normalized:
+            return upper
+    return None
+
+
+def pm_sample_tube_temp_max(form: dict[str, Any]) -> int:
+    """采样管温度上限（℃）：型号有更高加热上限的取型号值，否则取通用口径。"""
+    model_max = _pm_sample_tube_temp_model_max(_profile_model_text(form))
+    return PM_SAMPLE_TUBE_TEMP_DEFAULT_MAX if model_max is None else model_max
+
+
 def _structured_range_spec_for_field(
     form: dict[str, Any],
     field_name: str,
@@ -881,12 +955,13 @@ def _structured_range_spec_for_field(
         and _canonical_unit(spec.get("unit")) == "mv"
     ):
         return None
+    temp_max = _pm_sample_tube_temp_model_max(_profile_model_text(form))
     if (
         field_name == "AIRTEMPVALUE"
         and str(field_config.get("key") or "") == "air_temperature"
-        and "SHARP5030" in _profile_model_text(form).upper()
+        and temp_max is not None
     ):
-        spec["max"] = 60
+        spec["max"] = temp_max
         spec["operator"] = "<="
         spec["unit"] = spec.get("unit") or "℃"
     return spec
@@ -989,6 +1064,37 @@ def _flow_unit_alternatives(value: float, spec: dict[str, Any]) -> list[tuple[st
     if unit == "ml/h":
         return [("l/min", value / 60000.0), ("ml/min", value / 60.0)]
     return []
+
+
+# 纯"数字,数字"文本（半角或全角逗号），不带单位或其他说明
+_COMMA_NUMBER = re.compile(r"^\s*([-+]?\d+(?:[,，]\d+)+)\s*$")
+_NUMBER_FORMAT_LABELS = {"decimal_comma": "小数逗号", "thousands_separator": "千分位"}
+
+
+def _comma_number_readings(value: Any) -> list[tuple[str, float]]:
+    """带逗号数值的其他读法：小数逗号、千分位。
+
+    ``_parse_numeric`` 只取首段数字，"0,502" 会被静默截成 0。带逗号的写法没有唯一
+    读法（"0,502" 读作 0.502 还是 502 取决于填报习惯），这里列出全部读法，由调用方
+    判断是否有读法落在正常范围内。
+    """
+    if value is None or isinstance(value, (int, float)):
+        return []
+    match = _COMMA_NUMBER.match(str(value))
+    if not match:
+        return []
+    number = match.group(1).replace("，", ",")
+    readings = []
+    for label, text in (
+        ("decimal_comma", number.replace(",", ".")),
+        ("thousands_separator", number.replace(",", "")),
+    ):
+        try:
+            readings.append((label, float(text)))
+        except ValueError:
+            # 多个逗号（"1,234,567"）没有小数逗号读法
+            continue
+    return readings
 
 
 def _comparison_text_satisfies_spec(value: Any, spec: dict[str, Any]) -> bool | None:

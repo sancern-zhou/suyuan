@@ -221,3 +221,35 @@ def test_runner_failure_keeps_cause_out_of_code_versions(monkeypatch):
     assert result.code_versions == {}
     assert result.error == {"error": "ModuleNotFoundError: No module named 'pyodbc'"}
     assert "pyodbc" in result.describe()
+
+
+def test_runner_removes_its_runtime_dir(monkeypatch, tmp_path):
+    """回归（部署机）：回放目录只有创建没有删除，9 天在系统临时目录累计 248 个、163 MB。
+    成功、失败两条路径读完结果后都要删。"""
+    import json
+    import subprocess
+    import tempfile
+    from pathlib import Path
+
+    runtime_root = tmp_path / "runtime"
+
+    def runtime_dir():
+        runtime_root.mkdir(exist_ok=True)
+        return Path(tempfile.mkdtemp(prefix="ops-audit-replay-", dir=runtime_root))
+
+    def fake_run(args, *, cwd, env, capture_output, text, timeout):
+        with open(args[-1], encoding="utf-8") as stream:
+            result_path = json.load(stream)["result_path"]
+        with open(result_path, "w", encoding="utf-8") as stream:
+            stream.write(json.dumps({"status": "ok", "issues": []}))
+        return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(runner, "_runtime_dir", runtime_dir)
+    monkeypatch.setattr(runner.subprocess, "run", fake_run)
+    assert runner.run_subprocess(runner.ReplayRequest(dataset={"orders": []})).ok
+    assert list(runtime_root.iterdir()) == []
+
+    monkeypatch.setattr(runner.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(
+        a, 1, stdout="", stderr="boom"))
+    result = runner.run_subprocess(runner.ReplayRequest(dataset={"orders": []}))
+    assert result.status == "failed" and list(runtime_root.iterdir()) == []

@@ -281,3 +281,125 @@ def test_ld_co_offset_out_of_spec_is_reported():
     matched = [issue for issue in issues if issue.rule_id == "RF_RANGE_OUT_OF_SPEC"]
     assert len(matched) == 1
     assert "CO周检截距检查值(-8.94 mV)超出LD品牌正常范围" in matched[0].message
+
+
+def test_comma_decimal_reading_in_range_routes_to_number_format_ambiguity():
+    """带逗号数值按首段数字读越界、按小数逗号读在范围内：转技术诊断，不判工单问题。
+
+    2026-12-21 黄沙路边站 CYLLCHECKVALUE 填 "0,502"（即 0.502 L/min），
+    _parse_numeric 只取首段数字得 0 后误报"超出 0.4-1.4 L/min"。
+    """
+    issues = []
+    order = {"WORKINGORDERCODE": "CH2612091796810530490"}
+    form = {
+        "WORKINGORDERCODE": "CH2612091796810530490",
+        "DEVICEBRAND": "THERMO",
+        "DEVICEMODEL": "49i",
+        "POLLUTANTTYPE": "O3",
+        "CYLLCHECKVALUE": "0,502",
+    }
+
+    check_rf_range_values(order, [("RF_W_GASEOUSCHECK_O3", form)], issues)
+
+    assert [issue.rule_id for issue in issues if issue.rule_id == "RF_RANGE_OUT_OF_SPEC"] == []
+    ambiguous = [issue for issue in issues if issue.rule_id == "RF_RANGE_NUMBER_FORMAT_AMBIGUOUS"]
+    assert len(ambiguous) == 1
+    assert "数值写法歧义" in ambiguous[0].message
+    evidence = json.loads(ambiguous[0].evidence)
+    assert evidence["report_classification"] == "technical_diagnostic"
+    assert evidence["counts_as_work_order_issue"] is False
+    field_reading = evidence["fields"][0]
+    assert field_reading["raw_value"] == "0,502"
+    assert field_reading["readings"]["as_parsed"] == 0.0
+    assert field_reading["readings"]["alternative_format"] == "decimal_comma"
+    assert field_reading["readings"]["alternative_value"] == 0.502
+
+
+def test_thousands_separator_reading_in_range_routes_to_number_format_ambiguity():
+    """千分位写法同样按"另有读法在范围内"转技术诊断（CO 采样流量 720-880 ml/min）。"""
+    issues = []
+    order = {"WORKINGORDERCODE": "WO-COMMA-THOUSANDS"}
+    form = {
+        "WORKINGORDERCODE": "WO-COMMA-THOUSANDS",
+        "DEVICEBRAND": "XH",
+        "DEVICEMODEL": "CO12E",
+        "POLLUTANTTYPE": "CO",
+        "CYLLCHECKVALUE": "0,800",
+    }
+
+    check_rf_range_values(order, [("RF_W_GASEOUSCHECK_CO", form)], issues)
+
+    assert [issue.rule_id for issue in issues if issue.rule_id == "RF_RANGE_OUT_OF_SPEC"] == []
+    ambiguous = [issue for issue in issues if issue.rule_id == "RF_RANGE_NUMBER_FORMAT_AMBIGUOUS"]
+    assert len(ambiguous) == 1
+    readings = json.loads(ambiguous[0].evidence)["fields"][0]["readings"]
+    assert readings["alternative_format"] == "thousands_separator"
+    assert readings["alternative_value"] == 800.0
+
+
+def test_comma_number_out_of_range_in_every_reading_still_reports_issue():
+    """所有读法都越界时仍是真实超范围，不能被数值写法歧义吞掉。"""
+    issues = []
+    order = {"WORKINGORDERCODE": "WO-COMMA-REAL"}
+    form = {
+        "WORKINGORDERCODE": "WO-COMMA-REAL",
+        "DEVICEBRAND": "THERMO",
+        "DEVICEMODEL": "49i",
+        "POLLUTANTTYPE": "O3",
+        "CYLLCHECKVALUE": "2,5",
+    }
+
+    check_rf_range_values(order, [("RF_W_GASEOUSCHECK_O3", form)], issues)
+
+    assert [issue.rule_id for issue in issues if issue.rule_id == "RF_RANGE_OUT_OF_SPEC"] != []
+    assert [issue.rule_id for issue in issues if issue.rule_id == "RF_RANGE_NUMBER_FORMAT_AMBIGUOUS"] == []
+
+
+def test_plain_number_without_comma_is_not_number_format_ambiguous():
+    """普通数值写法不产生数值格式歧义诊断。"""
+    issues = []
+    order = {"WORKINGORDERCODE": "WO-PLAIN-NUMBER"}
+    form = {
+        "WORKINGORDERCODE": "WO-PLAIN-NUMBER",
+        "DEVICEBRAND": "THERMO",
+        "DEVICEMODEL": "49i",
+        "POLLUTANTTYPE": "O3",
+        "CYLLCHECKVALUE": "0.502",
+    }
+
+    check_rf_range_values(order, [("RF_W_GASEOUSCHECK_O3", form)], issues)
+
+    assert [issue.rule_id for issue in issues if issue.rule_id == "RF_RANGE_NUMBER_FORMAT_AMBIGUOUS"] == []
+
+
+def test_sharp5030_air_temperature_above_fifty_is_not_reported():
+    """SHARP5030 加热上限 60℃：58/60 不判采样管温度异常（范围比对与事实检查共用口径）。"""
+    for value in ("58", "60"):
+        issues = []
+        order = {"WORKINGORDERCODE": "WO-SHARP5030-TUBE"}
+        form = {
+            "WORKINGORDERCODE": "WO-SHARP5030-TUBE",
+            "DEVICEBRAND": "THERMO",
+            "DEVICEMODEL": "SHARP5030",
+            "POLLUTANTTYPE": "PM10",
+            "AIRTEMPVALUE": value,
+            "AIRTEMPISNORMAL": "正常",
+        }
+
+        check_rf_range_values(order, [("RF_W_PMCHECK", form)], issues)
+
+        assert [issue.rule_id for issue in issues if issue.rule_id == "RF_RANGE_OUT_OF_SPEC"] == [], value
+
+
+def test_tube_temp_max_shares_model_specific_ceiling():
+    """采样管温度上限函数：通用口径 50℃，SHARP5030 为 60℃。"""
+    from app.services.ops_audit.rules.rf_range_rules import (
+        PM_SAMPLE_TUBE_TEMP_DEFAULT_MAX,
+        pm_sample_tube_temp_max,
+    )
+
+    assert PM_SAMPLE_TUBE_TEMP_DEFAULT_MAX == 50
+    assert pm_sample_tube_temp_max({"DEVICEMODEL": "SHARP5030"}) == 60
+    assert pm_sample_tube_temp_max({"DEVICEMODEL": "sharp5030"}) == 60
+    assert pm_sample_tube_temp_max({"DEVICEMODEL": "TH-2000"}) == 50
+    assert pm_sample_tube_temp_max({}) == 50

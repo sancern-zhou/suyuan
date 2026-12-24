@@ -74,7 +74,7 @@
 推荐写法：
 
 ```text
-O3量值传递斜率与计算附件不一致：表单填写1.001，附件读取0.975（附件第77行）。请核对表单斜率或附件计算结果。
+O3量值传递斜率与计算附件不一致：表单填写1.001，附件F26单元格读取1.006。请核对表单斜率或附件计算结果。
 ```
 
 ```text
@@ -88,7 +88,7 @@ O3量值传递上级标准设备号与附件记录不一致：表单填写569，
 不推荐写法：
 
 ```text
-field=DEVICEDELIVERMODEL；label=斜率；comparison_type=number；configured_cell=F；candidate_cells=['pdf:77']；form_number=1.001；xls_number=0.975；status=mismatch
+field=DEVICEDELIVERMODEL；label=斜率；comparison_type=number；configured_cell=F；candidate_cells=['F26']；form_number=1.001；xls_number=1.006；status=mismatch
 ```
 
 ```text

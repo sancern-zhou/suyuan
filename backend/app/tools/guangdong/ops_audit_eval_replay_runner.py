@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from dataclasses import dataclass, field
@@ -161,43 +162,48 @@ def run_subprocess(request: ReplayRequest, *, worktree: Path | None = None,
     统计存储（含 fcntl），与只跑规则引擎的需求无关，也会让候选实验变慢、变脆。
     """
     root = Path(worktree or _default_backend_root()).resolve()
-    runtime = _runtime_dir()
-    request_path = runtime / "request.json"
-    result_path = runtime / "result.json"
-    config_dir = runtime / "configs"
-    payload = {
-        "version": REQUEST_VERSION, "dataset": request.dataset, "order_codes": request.order_codes,
-        "config_files": request.config_files, "config_dir": str(config_dir), "result_path": str(result_path),
-    }
-    request_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
     # 候选工作树给的是仓库根：脚本在 backend/app/... 下，PYTHONPATH 也要指向 backend。
     script = (Path(__file__).resolve() if worktree is None
               else root / "backend/app/tools/guangdong/ops_audit_eval_replay_runner.py")
     if not script.is_file():
         return ReplayResult("failed", [], 0, {}, {}, [], {}, error={"error": f"候选工作树缺少评测执行器：{script}"})
-    import_root = root if worktree is None else root / "backend"
-    # 调用方已有的 PYTHONPATH 要保留：部署机的 web/worker 用基础解释器加 PYTHONPATH 指向
-    # 环境 site-packages 启动，整个覆盖会让子进程找不到只装在环境里的 pyodbc 等依赖
-    # （2026-12-22 规则阶段作业因此一律失败）。backend 前置，保证 app 包取自本工作树或候选工作树。
-    inherited = [item for item in os.environ.get("PYTHONPATH", "").split(os.pathsep) if item]
-    env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(import_root), *inherited]),
-           "PROJECT": os.environ.get("PROJECT", "guangdong"), "PYTHONDONTWRITEBYTECODE": "1"}
+    runtime = _runtime_dir()
     try:
-        completed = subprocess.run(
-            [sys.executable, str(script), str(request_path)],
-            cwd=str(root), env=env, capture_output=True, text=True, timeout=timeout_seconds,
+        request_path = runtime / "request.json"
+        result_path = runtime / "result.json"
+        config_dir = runtime / "configs"
+        payload = {
+            "version": REQUEST_VERSION, "dataset": request.dataset, "order_codes": request.order_codes,
+            "config_files": request.config_files, "config_dir": str(config_dir), "result_path": str(result_path),
+        }
+        request_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        import_root = root if worktree is None else root / "backend"
+        # 调用方已有的 PYTHONPATH 要保留：部署机的 web/worker 用基础解释器加 PYTHONPATH 指向
+        # 环境 site-packages 启动，整个覆盖会让子进程找不到只装在环境里的 pyodbc 等依赖
+        # （2026-12-22 规则阶段作业因此一律失败）。backend 前置，保证 app 包取自本工作树或候选工作树。
+        inherited = [item for item in os.environ.get("PYTHONPATH", "").split(os.pathsep) if item]
+        env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(import_root), *inherited]),
+               "PROJECT": os.environ.get("PROJECT", "guangdong"), "PYTHONDONTWRITEBYTECODE": "1"}
+        try:
+            completed = subprocess.run(
+                [sys.executable, str(script), str(request_path)],
+                cwd=str(root), env=env, capture_output=True, text=True, timeout=timeout_seconds,
+            )
+        except subprocess.TimeoutExpired:
+            return ReplayResult("timeout", [], 0, {}, {}, [], {})
+        if not result_path.is_file():
+            detail = (completed.stderr or completed.stdout or "").strip().splitlines()[-1:] or ["无输出"]
+            return ReplayResult("failed", [], 0, {}, {}, [], {}, error={"error": str(detail[0])[:300]})
+        raw = json.loads(result_path.read_text(encoding="utf-8"))
+        return ReplayResult(
+            status=raw.get("status", "failed"), issues=raw.get("issues") or [], order_count=raw.get("order_count", 0),
+            failed_orders=raw.get("failed_orders") or {}, config_sha256=raw.get("config_sha256") or {},
+            config_applied=raw.get("config_applied") or [], code_versions=raw.get("code_versions") or {},
         )
-    except subprocess.TimeoutExpired:
-        return ReplayResult("timeout", [], 0, {}, {}, [], {})
-    if not result_path.is_file():
-        detail = (completed.stderr or completed.stdout or "").strip().splitlines()[-1:] or ["无输出"]
-        return ReplayResult("failed", [], 0, {}, {}, [], {}, error={"error": str(detail[0])[:300]})
-    raw = json.loads(result_path.read_text(encoding="utf-8"))
-    return ReplayResult(
-        status=raw.get("status", "failed"), issues=raw.get("issues") or [], order_count=raw.get("order_count", 0),
-        failed_orders=raw.get("failed_orders") or {}, config_sha256=raw.get("config_sha256") or {},
-        config_applied=raw.get("config_applied") or [], code_versions=raw.get("code_versions") or {},
-    )
+    finally:
+        # 回放目录只是请求、规则配置副本与结果的临时存放处，结果读走后即无用途，不留在系统临时目录
+        # （此前只有创建没有删除，部署机 9 天累计 248 个、163 MB）。
+        shutil.rmtree(runtime, ignore_errors=True)
 
 
 def _default_backend_root() -> Path:

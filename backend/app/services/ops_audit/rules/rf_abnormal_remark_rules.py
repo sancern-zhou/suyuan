@@ -13,6 +13,7 @@ from app.services.ops_audit.config import (
 )
 from app.services.ops_audit.models import Issue
 from app.services.ops_audit.rules.base import add_issue
+from app.services.ops_audit.rules.rf_range_rules import pm_sample_tube_temp_max
 
 RULE_ID = "RF_ABNORMAL_VALUE_NO_REMARK"
 LOW_VALUE_REMARKS = load_low_value_remarks()
@@ -214,7 +215,8 @@ def _check_pm_sample_tube_temperature(
     number = _num(value)
     missing = value is None or str(value).strip() in {"", "/", "-", "未填", "无"}
     abnormal_status = _is_pm_sample_tube_temp_status_abnormal(status)
-    out_of_range = number is not None and (number < 0 or number > 50)
+    # 上限与范围比对共用同一口径：通用 ≤50℃，SHARP5030 加热上限 60℃。
+    out_of_range = number is not None and (number < 0 or number > pm_sample_tube_temp_max(form))
     if not (missing or abnormal_status or out_of_range):
         return
     reason_parts = []
