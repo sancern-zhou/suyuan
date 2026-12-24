@@ -80,14 +80,14 @@ def test_cleaning_photo_tasks_require_matching_form_window_and_photo():
 @pytest.mark.parametrize(
     ("captured_at", "confidence", "expected_issue"),
     [
-        # 同日打卡不论早晚都不计问题：维护时段起点基本就是建单时间，先清洗拍照、后建单是常态
-        ("2026-09-20 06:30:00", 0.95, False),
-        ("2026-09-20 09:59:59", 0.95, False),
+        # 同日也核验时间，包含两个端点。
+        ("2026-09-20 06:30:00", 0.95, True),
+        ("2026-09-20 09:59:59", 0.95, True),
         ("2026-09-20 10:00:00", 0.95, False),
         ("2026-09-20 11:00:00", 0.95, False),
-        ("2026-09-20 11:00:01", 0.95, False),
-        ("2026-09-20 23:30:00", 0.95, False),
-        # 跨日才报：前一天、后一天
+        ("2026-09-20 11:00:01", 0.95, True),
+        ("2026-09-20 23:30:00", 0.95, True),
+        # 跨日越界：前一天、后一天
         ("2026-09-19 18:00:00", 0.95, True),
         ("2026-09-21 00:10:00", 0.95, True),
         ("2026-09-19 18:00:00", 0.80, False),
@@ -202,7 +202,7 @@ def test_cleaning_photo_date_only_outside_range_flags_date_level(monkeypatch):
 
 
 def test_cleaning_photo_cross_day_capture_is_reported_with_dates(monkeypatch):
-    """跨日打卡报问题：消息点明与维护时段不在同一天，证据带维护时段，直接进问题清单。"""
+    """跨日打卡报问题：消息点明与维护时段不在任一维护时段内，证据带维护时段，直接进问题清单。"""
     order, forms, details, photos = _cleaning_task()
     task = attachment_ocr_rules.build_two_week_cleaning_photo_tasks(order, forms, details, [], photos)[0]
     monkeypatch.setattr(
@@ -218,7 +218,7 @@ def test_cleaning_photo_cross_day_capture_is_reported_with_dates(monkeypatch):
 
     matched = [issue for issue in issues if issue.rule_id == CLEANING_RULE]
     assert len(matched) == 1
-    assert "2026-09-18 12:58:00" in matched[0].message and "不在同一天" in matched[0].message
+    assert "2026-09-18 12:58:00" in matched[0].message and "不在任一维护时段内" in matched[0].message
     evidence = json.loads(matched[0].evidence)
     assert "needs_manual_review" not in evidence
     assert evidence["maintenance_windows"] == [
@@ -226,37 +226,15 @@ def test_cleaning_photo_cross_day_capture_is_reported_with_dates(monkeypatch):
     ]
 
 
-def test_cleaning_photo_same_day_capture_before_window_is_not_an_issue(monkeypatch):
-    """同日、早于维护时段几小时的打卡不计问题，也不转人工。
-
-    2026-12-14~12-18 五个窗口 87 条命中里 83 条是同日早于时段 0.1~10 小时，跨日只有 4 条：
-    维护时段起点基本就是建单时间，先清洗拍照、后建单是常态。
-    """
-    order, forms, details, photos = _cleaning_task()
-    task = attachment_ocr_rules.build_two_week_cleaning_photo_tasks(order, forms, details, [], photos)[0]
-    for captured_at in ("2026-09-20 09:30:00", "2026-09-20 05:10:00"):
-        monkeypatch.setattr(
-            attachment_ocr_rules,
-            "extract_attachment_json",
-            lambda *args, captured_at=captured_at, **kwargs: {
-                "status": "success",
-                "data": {"watermark_datetime": captured_at, "watermark_confidence": 0.95},
-            },
-        )
-        issues = []
-        attachment_ocr_rules.run_flow_visual_task(task, issues)
-        assert [issue for issue in issues if issue.rule_id == CLEANING_RULE] == []
-
-
 def test_cleaning_photo_is_judged_against_every_maintenance_window(monkeypatch):
-    """跨两天的工单有两个维护时段：打卡与任一时段同日即不计，都不同日才报。"""
+    """跨两天的工单有两个维护时段：打卡落在任一窗口即通过，空档期报异常。"""
     order, forms, _details, photos = _cleaning_task()
     details = [
         {"PROCESSSTEP": "CheckOrder", "PROCESSSTARTDATETIME": "2026-12-15 16:40:00", "PROCESSENDDATETIME": "2026-12-15 17:11:00"},
         {"PROCESSSTEP": "CheckOrder", "PROCESSSTARTDATETIME": "2026-12-16 15:43:00", "PROCESSENDDATETIME": "2026-12-16 17:54:00"},
     ]
     task = attachment_ocr_rules.build_two_week_cleaning_photo_tasks(order, forms, details, [], photos)[0]
-    for captured_at, expected in (("2026-12-15 10:03:00", []), ("2026-12-16 09:30:00", []), ("2026-12-14 18:00:00", [CLEANING_RULE])):
+    for captured_at, expected in (("2026-12-15 17:00:00", []), ("2026-12-16 16:30:00", []), ("2026-12-16 09:30:00", [CLEANING_RULE]), ("2026-12-14 18:00:00", [CLEANING_RULE])):
         monkeypatch.setattr(
             attachment_ocr_rules,
             "extract_attachment_json",

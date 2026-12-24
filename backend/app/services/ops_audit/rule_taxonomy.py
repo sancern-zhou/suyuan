@@ -113,6 +113,7 @@ def issue_category(rule_id: str | None, category: str | None = None) -> str:
     if rule in {
         "RF_TW_REMARK_LOW_VALUE",
         "REMARK_SEMANTIC_INCOMPLETE",
+        "RF_WEEKLY_PATROL_PERSON_MISMATCH",
         "RF_PERSONNEL_VEHICLE_FORMAT_LOW_VALUE",
         "RF_PM_TAPE_USAGE_INVALID",
         "RF_PM_PAPER_TAPE_NOT_APPLICABLE_FILLED",

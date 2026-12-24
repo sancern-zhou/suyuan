@@ -17,6 +17,12 @@ rules:
     default_severity: 中
     scope: RF_*
     rationale: 巡检和校准记录中的室内温湿度是判断作业环境的重要证据。
+  - rule_id: RF_WEEKLY_PATROL_PERSON_MISMATCH
+    name: 每周巡检人员与巡检人不一致
+    category: 规范性问题
+    default_severity: 中
+    scope: Check/Week/RF_W_INSPECTIONSUMMARY
+    rationale: 人员和巡检人两处可识别的姓名集合应一致，顺序及重复不影响判断。
   - rule_id: RF_PERSONNEL_VEHICLE_FORMAT_LOW_VALUE
     name: 每周巡检汇总表人员或车辆填写不规范
     category: 规范性问题
