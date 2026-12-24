@@ -1325,9 +1325,21 @@ test('时间滑条：拖右端手柄只收窄右边界，不触发窗口平移',
   // 滑条轨道与图同左右边距（右边距随右轴增减而变，从 plot 的属性取真实值）；
   // 右端手柄中心 ≈ 轨道起点 + 视野终点在全程中的比例。canvas 绘制的手柄热区有像素级偏差，
   // 在估算位置附近扫描按下点：只有「右界变了、左界没变」才算拖到手柄，误触平移直接暴露
+  // 浮窗全文展开后图更高，底部滑条可能落到视口外：先把图底滚进视口，鼠标事件才落得到滑条上
+  await plot.evaluate(el => el.scrollIntoView({ block: 'end' }))
   const box = await plot.boundingBox()
   const left = Number(await plot.getAttribute('data-plot-left'))
   const right = Number(await plot.getAttribute('data-plot-right'))
+  // 浮窗高度经 ResizeObserver 实测回填，事件带要一两帧才稳定：等图的位置不再变化再算滑条坐标
+  for (let i = 0; i < 10; i += 1) {
+    await page.waitForTimeout(300)
+    const next = await plot.boundingBox()
+    if (next.y === box.y && next.height === box.height) break
+    box.y = next.y
+    box.height = next.height
+  }
+  await plot.evaluate(el => el.scrollIntoView({ block: 'end' }))
+  Object.assign(box, await plot.boundingBox())
   const trackLeft = box.x + left
   const trackWidth = box.width - left - right
   const ratio = (end - Date.parse('2026-12-04T06:00:00+08:00')) / (14 * 3600000)

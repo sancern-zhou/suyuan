@@ -296,7 +296,7 @@ test('合并节点：关键节点各有标记与内容浮窗，上下分行、�
 
   // 内容浮窗：五个关键节点各一条（线索簇不出浮窗），每个浮窗一条连线
   await expect(cards).toHaveCount(5)
-  await expect(timeline.locator('.sev-callout-lines polyline')).toHaveCount(5)
+  await expect(timeline.locator('.sev-callout-lines line')).toHaveCount(5)
   await expect(callout('onset')).toContainText('09:00 起 PM2.5 小时值降到 1μg/m³，采样流量同步偏低。')
   // 研判浮窗给最新一轮的结构化结论，不是研判正文的开头
   await expect(callout('judgment')).toContainText('第 1 轮研判')
@@ -313,8 +313,8 @@ test('合并节点：关键节点各有标记与内容浮窗，上下分行、�
   await expect(callout('door')).not.toContainText('正常')
   await expect(callout('dispatch')).toContainText('派单处置')
   await expect(callout('dispatch')).toContainText('派单处置：靖江监测站智能事件处置工单 · 审核员')
-  // 浮窗跟着标记同侧：异常开始、研判在标记带上方，抓拍、门禁、派单在下方；同一处的三条各占一行，
-  // 两两不相交，都落在事件带的绘图区内
+  // 首选侧同层被占、另一侧同层空着时，浮窗会翻到另一侧（派单在这里就是翻到上方第 2 层）：
+  // 异常开始/研判在上方、抓拍/门禁在下方；每条浮窗落在自己那一侧，两两不相交，都在绘图区内
   const geometry = await cards.evaluateAll(list => {
     const track = list[0].parentElement.getBoundingClientRect()
     return {
@@ -323,13 +323,11 @@ test('合并节点：关键节点各有标记与内容浮窗，上下分行、�
     }
   })
   const byKind = Object.fromEntries(geometry.items.map(item => [item.kind, item]))
-  for (const kind of ['onset', 'judgment']) {
-    expect(byKind[kind].above).toBe(true)
-    expect(byKind[kind].bottom).toBeLessThanOrEqual(geometry.track.axis)
-  }
-  for (const kind of ['video', 'door', 'dispatch']) {
-    expect(byKind[kind].above).toBe(false)
-    expect(byKind[kind].top).toBeGreaterThanOrEqual(geometry.track.axis)
+  for (const kind of ['onset', 'judgment']) expect(byKind[kind].above).toBe(true)
+  for (const kind of ['video', 'door']) expect(byKind[kind].above).toBe(false)
+  for (const item of geometry.items) {
+    if (item.above) expect(item.bottom).toBeLessThanOrEqual(geometry.track.axis)
+    else expect(item.top).toBeGreaterThanOrEqual(geometry.track.axis)
   }
   for (const [first, second] of geometry.items.flatMap((item, index) => geometry.items.slice(index + 1).map(other => [item, other]))) {
     const overlap = Math.min(first.right, second.right) - Math.max(first.left, second.left) > 0.5
