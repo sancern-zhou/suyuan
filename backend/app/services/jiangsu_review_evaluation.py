@@ -162,6 +162,19 @@ async def run_evaluation_job(job, progress):
     store = await asyncio.to_thread(lambda: EvaluationStore(get_data_registry() / 'evaluations', job.project_id, job.owner_id))
     key = job.request.get('dataset_id')
     await progress(10)
+    if job.request.get('operation') == 'event_checks':
+        from app.services import jiangsu_review_evaluation_report as reports
+        from app.services.jiangsu_review_evaluation_history import history
+        reports.scope(store)
+        baseline = job.request.get('baseline')
+        if baseline:
+            key = (await asyncio.to_thread(reports.report, store, baseline))['dataset_id']
+        else:
+            key = await asyncio.to_thread(reports.freeze, store, history())
+        await progress(50)
+        rid = await asyncio.to_thread(reports.run, store, key, baseline)
+        await progress(100)
+        return {'dataset_id': key, 'report_id': rid}
     data = await asyncio.to_thread(_dataset, store, key)
     if data['scene'] != job.request.get('scene'):
         raise EvaluationRequestError('场景与数据集不一致')
@@ -169,6 +182,17 @@ async def run_evaluation_job(job, progress):
     output = await asyncio.to_thread(_score_sync, store, key)
     await progress(100)
     return {'dataset_id': key, 'run_id': output['run_id']}
+
+
+def submit_checks(store, baseline=None):
+    from app.agent.evaluation.jobs import get_evaluation_jobs
+    from app.services import jiangsu_review_evaluation_report as reports
+    reports.scope(store)
+    if baseline:
+        reports.report(store, baseline)
+    job = get_evaluation_jobs().submit(store.project_id, store.owner_id, JOB_KIND,
+        {'operation': 'event_checks', 'baseline': baseline}, max_attempts=1)
+    return {'job_id': job.job_id, 'status': job.status}
 
 
 def submit_score(store, key):

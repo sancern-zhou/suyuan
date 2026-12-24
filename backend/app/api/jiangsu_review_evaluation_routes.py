@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 from app.agent.evaluation import EvaluationStore
 from app.auth.dependencies import require_admin_user
 from app.services import jiangsu_review_evaluation as evaluation
+from app.services import jiangsu_review_evaluation_report as reports
 from app.utils.path_config import get_data_registry
 
 Scene = Literal['order', 'event']
@@ -43,6 +44,33 @@ async def _call(fn, *args):
         raise HTTPException(404, '评测记录不存在') from exc
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
+
+
+@router.post('/event-checks')
+async def event_checks(baseline: str | None = Query(None, pattern='^[a-f0-9]{64}$'), store=Depends(_store)):
+    """首次扫描已完成执行。指定报告时仅对冻结判据重新评分。"""
+    return await _call(evaluation.submit_checks, store, baseline)
+
+
+@router.get('/event-checks/{rid}')
+async def event_report(rid: str, store=Depends(_store)):
+    return await _call(reports.report, store, rid)
+
+
+@router.get('/event-checks/{rid}/bundles')
+async def review_bundles(rid: str, offset: int = Query(0, ge=0), limit: int = Query(10, ge=1, le=20),
+                         store=Depends(_store)):
+    return {'items': await _call(reports.bundles, store, rid, offset, limit)}
+
+
+@router.post('/event-verdicts')
+async def event_verdict(body: reports.Verdict, store=Depends(_store)):
+    return {'verdict_id': await _call(reports.import_verdict, store, body)}
+
+
+@router.get('/event-verdicts/{vid}')
+async def event_verdict_record(vid: str, store=Depends(_store)):
+    return await _call(reports.verdict_record, store, vid)
 
 
 @router.get('/sources')
