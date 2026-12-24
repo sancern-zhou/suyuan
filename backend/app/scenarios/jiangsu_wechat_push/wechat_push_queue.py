@@ -115,6 +115,7 @@ def enqueue_wechat_message(
     kind: str,
     text: str,
     *,
+    message_id: str | None = None,
     target_group: str | None = None,
     media: list[str] | None = None,
     attachments: list[dict[str, Any] | str] | None = None,
@@ -131,12 +132,18 @@ def enqueue_wechat_message(
     仅限证据附图；报告等文档附件走 attachments（web 侧 /attachment 端点下发）。
     调用方负责 try/except：入队失败只记日志、不影响派单主流程。
     """
+    if message_id:
+        if not re.fullmatch(r"wx-alarm-[0-9a-f]{32}", message_id):
+            raise ValueError("invalid alarm message id")
+        existing = find_message(message_id, root=root)
+        if existing:
+            return existing
     payload = str(text or "").strip()
     if not payload:
         return None
     now = datetime.now()
     record = {
-        "id": f"wx-{now:%Y%m%d%H%M%S%f}-{uuid.uuid4().hex[:8]}",
+        "id": message_id or f"wx-{now:%Y%m%d%H%M%S%f}-{uuid.uuid4().hex[:8]}",
         "kind": str(kind or "generic").strip() or "generic",
         "text": payload,
         "media": [str(p) for p in (media or [])],

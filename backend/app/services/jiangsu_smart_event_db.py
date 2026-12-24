@@ -212,6 +212,8 @@ async def save_store_async(store) -> dict:
                 )
                 await session.execute(stmt)
             for key, value in store.items():
+                if key == "alarm_push_state" and base is not None and value == base.get(key):
+                    continue
                 if key in _STORE_KEYS or not isinstance(value, (dict, list, str, int, float, bool)):
                     continue
                 stmt = pg_insert(SmartEventStateDB).values(key=key, value=value)

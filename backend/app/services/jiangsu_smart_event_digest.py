@@ -768,12 +768,24 @@ def _source_lines(name, source, package):
             yield _count_note(source.get("record_count"), data)
             yield from _hourly(data, package=package, target=target)
     elif name == "monitoring":
+        legend = _dict(source.get("mark_definitions"))
+        if legend:
+            yield "标识说明：" + "；".join(f"{code}={meaning}" for code, meaning in legend.items())
         inner = _dict(_dict(data).get("station_hour"))
         rows = _monitoring_rows(data)
         yield _count_note(inner.get("record_count", source.get("record_count")), rows)
         yield from _hourly(rows)
         if inner:
-            yield _fields(data, sorted(set(data) - {"station_hour"}))
+            yield _fields(data, sorted(set(data) - {"station_hour", "station_5minute"}))
+        five = _dict(_dict(data).get("station_5minute"))
+        if five:
+            yield "五分钟标识：" + str(five.get("status") or "未知")
+            for row in _list(five.get("data")):
+                flags = [f"{k[:-5]}={v}" for k, v in row.items()
+                         if k.lower().endswith("_mark") and _present(v)]
+                if flags:
+                    when = row.get("timePoint") or row.get("TimePoint") or row.get("time")
+                    yield f"{when} " + "；".join(flags)
     elif name == "instrument_status" and isinstance(data, dict):
         yield from _instrument(data)
         yield from _gate_lines(source)
@@ -986,6 +998,9 @@ def _index_lines(package, names, pages):
     yield "来源状态/条数：" + "；".join(
         f"{name}:{_dict(sources.get(name)).get('status') or statuses.get(name) or '未知'}/"
         f"{_dict(sources.get(name)).get('record_count', '—')}" for name in names)
+    legend = _dict(_dict(sources.get("monitoring")).get("mark_definitions"))
+    if legend:
+        yield "本站监测标识：" + "；".join(f"{code}={meaning}" for code, meaning in legend.items())
     yield from _panorama(sources, package)
     yield from presence.alignment_lines(presence.align(sources, package))
     comparison = _dict(package.get("alarm_comparison"))

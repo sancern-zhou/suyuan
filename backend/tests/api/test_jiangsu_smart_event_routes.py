@@ -80,7 +80,8 @@ async def test_smart_event_workbench_detail_returns_current_review_and_dispatch_
 
     monkeypatch.setattr(routes, "JiangsuSmartEventService", FakeService)
     monkeypatch.setattr(routes, "load_reviews", fake_load_reviews)
-    response = await routes.get_smart_event_workbench("e1", user=None)
+    from types import SimpleNamespace
+    response = await routes.get_smart_event_workbench("e1", user=SimpleNamespace(username="运维甲"))
     payload = json.loads(response.body)
     assert captured["ids"] == ["r1"]
     assert "history" not in captured["columns"] and "sections" in captured["columns"]
@@ -88,6 +89,7 @@ async def test_smart_event_workbench_detail_returns_current_review_and_dispatch_
     assert payload["platform_order_types"][0] == {"value": "PersonIntrusion", "label": "人员入侵报警"}
     assert payload["event"]["platform_order_type"] == "FogCannon"
     assert payload["event"]["platform_order_type_label"] == "雾炮喷淋报警"
+    assert payload["event"]["dispatch_draft"]["assignee"] == "运维甲"
     assert payload["event"]["dispatch_draft"]["title"] == "甲站智能事件处置工单"
     # 装饰字段写回的是返回给前端的副本，原始事件对象不被改动
     assert "dispatch_draft" not in event

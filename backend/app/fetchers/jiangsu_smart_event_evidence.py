@@ -873,12 +873,10 @@ class JiangsuSmartEventEvidenceFetcher:
             }
 
     async def _monitoring(self, station_code: str, window: dict[str, Any]) -> dict[str, Any]:
-        scopes = {
-            "station_hour": (window["day"]["start"], window["day"]["end"], "当天"),
-        }
+        from app.services.jiangsu_smart_event_marks import DEFINITIONS, annotate, row_marks
 
         async def fetch(data_kind: str) -> dict[str, Any]:
-            start, end, scope_label = scopes[data_kind]
+            start, end, scope_label = window["day"]["start"], window["day"]["end"], "当天"
             try:
                 records, payload = await self.station_data_tool.fetch_raw_records(
                     data_kind=data_kind,
@@ -888,6 +886,17 @@ class JiangsuSmartEventEvidenceFetcher:
                     data_type=0,
                     station_type="全部",
                 )
+                if data_kind == "station_5minute":
+                    # 只保留明细标识，避免在证据中展开全天数百行浓度宽表。
+                    projected = []
+                    for row in records:
+                        point = {k: row[k] for k in ("stationCode", "code", "timePoint", "TimePoint", "time") if k in row}
+                        for name, value in row_marks(row):
+                            if value and str(value).strip().upper() != "N":
+                                key = name + "_Mark"
+                                point[key] = ",".join(dict.fromkeys(filter(None, (point.get(key), str(value)))))
+                        projected.append(point)
+                    records = projected
                 return {
                     "success": True,
                     "status": "success" if records else "empty",
@@ -910,13 +919,17 @@ class JiangsuSmartEventEvidenceFetcher:
                     "data": [],
                 }
 
-        hour = await fetch("station_hour")
+        hour, five = await asyncio.gather(fetch("station_hour"), fetch("station_5minute"))
+        data = {"station_hour": hour, "station_5minute": five}
+        ok = hour["success"] or five["success"]
+        count = sum(part.get("record_count", 0) for part in data.values())
+        status = ("success" if count else "empty") if hour["success"] and five["success"] else (
+            "partial" if ok else "failed")
         return _project_monitoring_result({
-            "success": hour.get("success", False),
-            "status": hour["status"],
-            "summary": f"本站监测数据采集完成：小时数据（当天）{hour.get('record_count', 0)} 条。" if hour.get("success") else hour["summary"],
-            "record_count": int(hour.get("record_count") or 0),
-            "data": {"station_hour": hour},
+            "success": ok, "status": status, "mark_definitions": annotate(data),
+            "mark_dictionary": dict(DEFINITIONS),
+            "summary": f"本站小时监测：{hour['summary']}；五分钟标识：{five['summary']}",
+            "record_count": count, "data": data,
         })
 
     async def _compliance(self, station_code: str, day_window: dict[str, str]) -> dict[str, Any]:
@@ -1557,7 +1570,7 @@ class JiangsuSmartEventEvidenceFetcher:
             package["sources"][name] = (
                 result if isinstance(result, dict) else _compact_result(result)
             )
-            if not package["sources"][name].get("success", False):
+            if not package["sources"][name].get("success", False) or package["sources"][name].get("status") == "partial":
                 package["gaps"].append(
                     {
                         "source": name,
@@ -1583,6 +1596,7 @@ class JiangsuSmartEventEvidenceFetcher:
         ]
         package["status"] = "partial" if package["gaps"] else "success"
         package["collection_notes"] = [
+            "监测数据同时保留小时值和五分钟标识，标识字典见 monitoring.mark_dictionary。不同粒度分别取数，不推断缺失标识。",
             "小时监测数据、门禁记录、安防告警、城市气象、区域对比、数采报警、合规工单、质控记录均按事件自然日（当天）抓取。",
             "仪器状态、动环历史按事件起止时间所在整点小时区间抓取（合并桶即首末线索所在小时之间）。",
             "仪器状态仅在事件窗口命中目标污染物仪器告警时抓取；告警回看七天并按恢复时间判断重叠，查询失败不视为无告警。",

@@ -39,7 +39,7 @@ STAGE_BY_STATE = {
 }
 # 与 JiangsuSmartEventService.dispatch_order / task_review.decide_review 的准入状态同一口径。
 # 人工处置只有派单与归档：事件反馈由平台工单完结回流自动写入，不提供人工入口。
-DISPATCH_STATUSES = frozenset({"待复核", "已反馈"})
+DISPATCH_STATUSES = frozenset({"待复核", "待归档", "已反馈"})
 ARCHIVE_REVIEW_STATUSES = frozenset({"pending_review", "in_disposal"})
 # 工作台详情随事件返回的审核记录字段（history 逐版带全量提交，不进详情）
 WORKBENCH_REVIEW_COLUMNS = (
@@ -423,9 +423,15 @@ def project_workbench_event(event: dict[str, Any], review: dict[str, Any] | None
     human = (review or {}).get("human_decision") or {}
     updated_at = (review or {}).get("updated_at") or event.get("updated_at")
     # 增量研判进行中不提供归档：当前审核版本即将被替换。
-    # 派单不看审核版本，只按派单接口的状态准入（待复核 / 已反馈）且事件类型属于三类可派单类型。
+    # AI 未能映射到平台类型时由本人明确选择，不预设故障。
     current = state == "awaiting_review"
     draft = dispatch_draft(event, review, suggested_assignee=suggested_assignee)
+    if draft is None and status in DISPATCH_STATUSES:
+        draft = {
+            "order_type": "", "urgency_type": "Middle", "issued_types": ["App"],
+            "title": f"{event.get('site_name') or ''}智能事件处置工单",
+            "description": (review or {}).get("summary") or event.get("alarm_content") or "",
+        }
     return {
         "event_id": event.get("event_id"),
         "event_name": event.get("event_name") or event.get("initial_event_name") or event.get("event_id"),
@@ -456,6 +462,8 @@ def project_workbench_event(event: dict[str, Any], review: dict[str, Any] | None
         "dispatch_draft_updated_at": event.get("dispatch_draft_updated_at") if draft else None,
         "platform_order_type": event.get("platform_order_type"),
         "platform_order_code": event.get("platform_order_code"),
+        "app_fault_order_count": len(event.get("app_fault_orders") or {}),
+        "app_claim": event.get("app_claim"),
         "pending_delta": event.get("pending_delta") if isinstance(event.get("pending_delta"), dict) else None,
         "clue_count": event.get("clue_count"),
         "archived": state == "archived",

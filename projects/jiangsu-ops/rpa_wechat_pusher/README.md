@@ -1,8 +1,8 @@
-# 江苏智能事件派单 → 运维单位微信群：后端准备与配置样例
+# 江苏智能事件告警 → 运维单位微信群：后端准备与配置样例
 
-智能事件研判派单提交后，后端按站点解析所属运维单位、把派单通报写入待发队列；推送
+按[告警通知规则](../docs/智能事件告警通知与APP工单关联.md)启用通知后，后端按站点将告警写入运维单位群队列。人工派单不再重复群发。推送
 agent 在一台 Windows 电脑上常驻轮询队列，用 wechatauto 驱动个人微信 4.x 电脑版，把
-派单文字、证据附图和报告附件发进对应运维单位的微信群。仅发不收。
+告警消息发进对应运维单位的微信群。仅发不收。
 
 **agent 的源码、部署步骤、配置字段和运行注意事项都在共享目录
 [`deploy/rpa_wechat_pusher/`](../../../deploy/rpa_wechat_pusher/README.md)。**
@@ -10,7 +10,7 @@ agent 在一台 Windows 电脑上常驻轮询队列，用 wechatauto 驱动个�
 
 ```
 服务器后端                                        推送机（Windows + 微信 4.x 电脑版）
-派单文案 → pending/*.json（含 target_group）◄────  GET  {prefix}/pending?caps=attachments
+告警文案 → pending/*.json（含 target_group）◄────  GET  {prefix}/pending?caps=attachments
                                         ──────►  GET  {prefix}/media/{id}/{序号} → send_image
                                         ──────►  GET  {prefix}/attachment/{id}/{序号} → send_file
                                         ──────►  POST {prefix}/ack
@@ -37,7 +37,7 @@ agent 在一台 Windows 电脑上常驻轮询队列，用 wechatauto 驱动个�
    ```
 
 3. 解析链上任一环缺失（未启用 / 站点查不到单位 / 单位未配群 / 多单位歧义），
-   后端明确跳过并在派单响应 `wechat_push.reason` 里给原因，不兜底乱发。
+   后端明确跳过并在自动任务结果 `alarm_push.outcomes` 里给原因，不兜底乱发。
 4. 队列消息顶层 `target_group` 为目标群名；agent 未读到时回落 `config.toml` 的
    `group_name`（默认群）。wechatauto 的会话切换按群名动态执行（搜索框定位），
    **群名必须全库唯一**并建议置顶。
@@ -92,13 +92,13 @@ agent 在一台 Windows 电脑上常驻轮询队列，用 wechatauto 驱动个�
 
 | 现象 | 处理 |
 |---|---|
-| 派单响应 `wechat_push.skipped: operation_unit_not_found` | 站点在 ODS 无班组责任记录，核对 `bsd_usergroup_station` 同步 |
-| 派单响应 `wechat_push.skipped: wechat_group_not_configured` | 运维单位未配群名，补 `jiangsu_wechat_push/config.json` |
-| 派单响应 `wechat_push.skipped: operation_unit_ambiguous` | 站点命中多个运维单位（配置歧义），人工核对班组责任数据 |
+| 告警通知 `skipped: operation_unit_not_found` | 站点在 ODS 无班组责任记录，核对 `bsd_usergroup_station` 同步 |
+| 告警通知 `skipped: wechat_group_not_configured` | 运维单位未配群名，补 `jiangsu_wechat_push/config.json` |
+| 告警通知 `skipped: operation_unit_ambiguous` | 站点命中多个运维单位（配置歧义），人工核对班组责任数据 |
 | 401 token 不正确 | 核对 `config.toml` 与后端 `MACHINE_ACCESS_TOKEN` |
 | 403 wechat_push_disabled | 后端未配置 `MACHINE_API_PREFIX` / `MACHINE_ACCESS_TOKEN`，或漏重启 web |
 | 请求落到前端页面（非 JSON） | nginx 没并入 `/api/jiangsu-wechat-push/` 转发块 |
 | 后端不可达：timed out | 内网地址没连 VPN；外网地址查公网网络（26013 偶发抖动 agent 会自动重试） |
 
-派单侧先看派单接口响应的 `wechat_push` 字段（`queued` / `skipped` + 原因 / `failed`）；
+通知侧先看自动任务结果的 `alarm_push.outcomes` 字段（`queued` / `skipped` + 原因 / `failed`）；
 后端侧看 `/api/jiangsu-wechat-push/status` 的积压与 agent 心跳。其余见共享 README 的排障表。

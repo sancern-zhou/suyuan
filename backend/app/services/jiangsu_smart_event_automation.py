@@ -29,14 +29,8 @@ AUTOMATION_DEFAULTS = {
     "incremental_debounce_minutes": 20,
     "incremental_max_wait_minutes": 60,
     "evidence_rejudge_minutes": 360,
-    "auto_dispatch_enabled": False,
+    "alarm_push_enabled": False,
 }
-
-# 自动派单准入：AI 研判「有数据影响」且建议等级 P1 的事件，无需人工派单。
-AUTO_DISPATCH_LEVEL = "P1"
-AUTO_DISPATCH_IMPACT = "有数据影响"
-AUTO_DISPATCH_MAX_PER_TICK = 2
-
 
 def parse_time(value):
     if not value:
@@ -283,11 +277,23 @@ class JiangsuSmartEventAutomation:
         except Exception as exc:
             results["ai_queue"] = {"status": "failed", "error": str(exc)}
             results["status"] = "partial"
-        if config.get("auto_dispatch_enabled"):
+        try:
+            from app.services.jiangsu_smart_event_notifications import notify
+            results["alarm_push"] = await notify(service, now, config)
+            if results["alarm_push"]["status"] == "partial":
+                results["status"] = "partial"
+        except Exception as exc:
+            results["alarm_push"] = {"status": "failed", "error": str(exc)}
+            results["status"] = "partial"
+        # 先处理本轮告警，避免慢速表单读取延迟群通知。
+        if "compliance_sync" in results:
             try:
-                results["auto_dispatch"] = await self.auto_dispatch_orders(now=now)
+                from app.services.jiangsu_smart_event_app_orders import refresh
+                results["app_orders"] = await refresh(service, now)
+                if results["app_orders"]["failed"]:
+                    results["status"] = "partial"
             except Exception as exc:
-                results["auto_dispatch"] = {"status": "failed", "error": str(exc)}
+                results["app_orders"] = {"status": "failed", "error": type(exc).__name__}
                 results["status"] = "partial"
         return results
 
@@ -413,128 +419,6 @@ class JiangsuSmartEventAutomation:
         return {"status": "success", "attempted": len(dispatched_events),
                 "dispatched": sum(bool(item.get("accepted_task_ids")) for item in outcomes),
                 "stock_blocked": stock_blocked, "deferred": deferred, "outcomes": outcomes}
-
-    async def auto_dispatch_orders(self, *, now, max_events: int = AUTO_DISPATCH_MAX_PER_TICK):
-        """对满足条件的已研判事件自动派单（本地派单 + 平台建单 + 微信群推送）。
-
-        准入（全部满足）：最终事件类型属于三类可派告警、事件状态「待复核」、
-        ``ai_data_impact == 有数据影响``、``ai_suggested_level == P1``、有已提交
-        的审核记录、研判完成时间晚于启用水位线、此前从未派过单（无
-        dispatch_order 操作记录且无平台工单号）、没有进行中的增量研判卡
-        （退回重判的结论还在生成中，等它结束再定）。
-
-        启用水位线 ``automation.auto_dispatch_since`` 在首次运行时拨到当前时刻：
-        只对启用之后完成研判的事件自动派单，启用前的存量（可能积压数日）留给
-        人工处理，避免开开关瞬间批量建单/刷群。
-        派单动作与人工派单完全同口径：本地落盘 → 平台建单 → 微信入队，任一
-        失败不回滚本地派单；操作人记为 auto-dispatch。单事件失败不影响其余。
-        """
-        from app.services.jiangsu_smart_event import _is_archived
-        from app.services.jiangsu_smart_event_workbench import WORKBENCH_REVIEW_COLUMNS, dispatch_draft
-        from app.services.task_review import load_reviews
-        from app.scenarios.jiangsu_wechat_push import dispatch_routing
-        from app.services.jiangsu_station_assignee import suggested_assignee_for
-        from app.tools.jiangsu.alarm_order_types import build_clue_json, dispatch_order_type_for_event
-
-        service = self.service
-        actor = {"user_id": "system", "username": "auto-dispatch"}
-        store = await service.aload_store()
-        state = store.setdefault("automation", {})
-        since = parse_time(state.get("auto_dispatch_since"))
-        if since is None:
-            since = now
-            state["auto_dispatch_since"] = since.isoformat()
-            await service.asave_store(store)
-        busy_statuses = {"待执行", "待调度", "执行失败", "执行中"}
-        targets = []
-        stock_blocked = 0
-        for event in store.get("events", []):
-            if _is_archived(event) or event.get("event_status") != "待复核":
-                continue
-            if not event.get("review_id"):
-                continue
-            if event.get("ai_data_impact") != AUTO_DISPATCH_IMPACT:
-                continue
-            if event.get("ai_suggested_level") != AUTO_DISPATCH_LEVEL:
-                continue
-            if not dispatch_order_type_for_event(event):
-                continue
-            records = [item for item in event.get("operation_records") or [] if isinstance(item, dict)]
-            if any(item.get("action") == "dispatch_order" for item in records) or event.get("platform_order_code"):
-                continue
-            cards = [card for card in store.get("tasks", [])
-                     if card.get("event_id") == event["event_id"] and card.get("task_type") == "ai_judgment"]
-            if any(card.get("status") in busy_statuses for card in cards):
-                continue
-            judged_at = parse_time((event.get("ai_judgment") or {}).get("completed_at"))
-            if judged_at is None or judged_at < since:
-                stock_blocked += 1
-                continue
-            targets.append(event)
-        # 新发生的优先，避免积压时旧事件先占满本轮额度
-        targets.sort(key=lambda item: item.get("event_start_time") or "", reverse=True)
-        outcomes = []
-        for event in targets[:max(0, int(max_events))]:
-            event_id = str(event.get("event_id"))
-            site_id = str(event.get("site_id") or "")
-            try:
-                latest = await service.aload_store(event_ids={event_id})
-                latest_event = service._stored_event(latest, event_id)
-                if (latest_event is None or _is_archived(latest_event)
-                        or latest_event.get("event_status") != "待复核"):
-                    outcomes.append({"event_id": event_id, "status": "skipped", "reason": "state_changed"})
-                    continue
-                review = None
-                if latest_event.get("review_id"):
-                    reviews = await asyncio.to_thread(
-                        load_reviews, [latest_event["review_id"]], columns=WORKBENCH_REVIEW_COLUMNS)
-                    review = reviews.get(latest_event["review_id"])
-                suggested = await suggested_assignee_for(site_id)
-                draft = dispatch_draft(latest_event, review, suggested_assignee=suggested)
-                if draft is None:  # 事件类型在最新状态已不可派
-                    outcomes.append({"event_id": event_id, "status": "skipped", "reason": "not_dispatchable"})
-                    continue
-                event_after = service.dispatch_order(
-                    event_id, title=draft["title"], order_type=draft["order_type"],
-                    urgency_type=draft["urgency_type"], issued_types=draft["issued_types"],
-                    assignee=draft["assignee"], description=draft["description"], actor=actor)
-                platform_result = None
-                try:
-                    from app.tools.jiangsu.platform_workflow import create_smart_event_dispatch_order
-
-                    platform_result = await create_smart_event_dispatch_order(
-                        event_id=event_id,
-                        site_id=site_id,
-                        site_name=str(event_after.get("site_name") or ""),
-                        title=draft["title"],
-                        description=draft["description"] or "",
-                        urgency_type=draft["urgency_type"] or "Middle",
-                        issued_types=draft["issued_types"],
-                        order_type=str(event_after.get("platform_order_type") or ""),
-                        event_start_time=str(event_after.get("event_start_time")
-                                             or event_after.get("latest_occurrence_time") or ""),
-                        clue_json=build_clue_json(event_after),
-                    )
-                    event_after = service.record_platform_dispatch(event_id, platform_result, actor=actor)
-                except Exception as exc:  # 平台编排异常不阻断本地派单，与人工派单同口径
-                    logger.warning("jiangsu_smart_event_auto_dispatch_platform_failed",
-                                   event_id=event_id, error=str(exc))
-                push = await dispatch_routing.enqueue_dispatch_push(
-                    event=event_after, order_type=draft["order_type"], urgency_type=draft["urgency_type"],
-                    assignee=draft["assignee"], title=draft["title"], description=draft["description"],
-                    platform_result=platform_result)
-                logger.info("jiangsu_smart_event_auto_dispatched", event_id=event_id,
-                            platform_order_code=event_after.get("platform_order_code"), push=push)
-                outcomes.append({"event_id": event_id, "status": "dispatched",
-                                 "platform_result": platform_result, "wechat_push": push})
-            except ValueError as exc:
-                outcomes.append({"event_id": event_id, "status": "skipped", "reason": str(exc)})
-            except Exception as exc:  # noqa: BLE001 - 单事件失败不影响其余
-                logger.warning("jiangsu_smart_event_auto_dispatch_failed", event_id=event_id, error=str(exc))
-                outcomes.append({"event_id": event_id, "status": "failed", "error": str(exc)})
-        return {"status": "success", "candidates": len(targets), "stock_blocked": stock_blocked,
-                "dispatched": sum(item.get("status") == "dispatched" for item in outcomes),
-                "outcomes": outcomes}
 
     def _refresh_auto_watermark(self, store, task_enabled: bool, auto_enabled: bool, now):
         """任务（重）启动时把自动研判水位线拨到当前时刻，返回水位线。

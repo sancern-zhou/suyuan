@@ -17,14 +17,30 @@
               <dt>{{ field.label }}</dt><dd>{{ field.value }}</dd>
             </div>
           </dl>
-          <template v-if="dispatched || showDraft">
-            <h5 class="sep-heading">{{ dispatched ? '派单信息' : '待派发工单' }}</h5>
+          <template v-if="Object.keys(event.app_fault_orders || {}).length">
+            <h5 class="sep-heading">同站同日故障单</h5>
+            <p class="sep-draft-note">按建单日期关联，故障原因和数据影响需结合表单核实。</p>
+            <article v-for="order in event.app_fault_orders" :key="order.workingOrderCode">
+              <strong>{{ order.workingOrderCode }} · {{ order.orderStatusStr || order.orderStatus }}</strong>
+              <p>{{ order.orderTitle }} · {{ timeText(order.createTime) }}</p>
+              <p v-if="order.error">表单更新失败，请在运维平台核对</p>
+              <p v-else-if="order.orderStatus === 'Invalid'">已作废</p>
+              <p v-else-if="!order.forms?.length">暂无已提交的故障处理说明</p>
+              <template v-else>
+                <p v-for="(form, index) in order.forms" :key="index">
+                  {{ form.operator }} {{ form.processed_at }} · {{ form.remark || '未填处理说明' }}
+                </p>
+              </template>
+            </article>
+          </template>
+          <template v-if="dispatched">
+            <h5 class="sep-heading">历史派单信息</h5>
             <dl class="sep-facts">
               <div v-for="field in orderFacts" :key="field.label" class="sep-fact">
                 <dt>{{ field.label }}</dt><dd>{{ field.value }}</dd>
               </div>
             </dl>
-            <p v-if="!dispatched" class="sep-draft-note">系统预填，可在对话中修改，或在队列「派单」时调整；提交派单需人工确认。</p>
+
           </template>
           <template v-if="flowRecords.length">
             <h5 class="sep-heading">{{ dispatched ? '工单流转记录' : '事件处置记录' }}</h5>
@@ -153,8 +169,6 @@ const operationRecords = computed(() => [...(Array.isArray(event.value.operation
   .sort((a, b) => toTime(a.created_at) - toTime(b.created_at)))
 const dispatchRecord = computed(() => operationRecords.value.find(record => record.action === 'dispatch_order'))
 const dispatched = computed(() => Boolean(event.value.platform_order_code || dispatchRecord.value))
-const showDraft = computed(() => props.item?.row?.actions?.dispatch !== false && statusLabel.value !== '已归档'
-  && Boolean(draft.value.title || draft.value.description))
 const flowRecords = computed(() => operationRecords.value.filter(record => record !== dispatchRecord.value))
 const humanDecision = computed(() => review.value?.human_decision || null)
 const judgment = computed(() => event.value.ai_judgment || null)
@@ -171,7 +185,6 @@ const statusClass = computed(() => ({
 const decisionLabel = computed(() => REVIEW_DECISION_LABELS[review.value?.decision] || review.value?.decision || '待研判')
 const humanDecisionLabel = computed(() => ({ confirm: '确认归档', reject: '退回重研' }[humanDecision.value?.action] || humanDecision.value?.action || '-'))
 const urgencyLabel = value => ({ Normal: '一般', Middle: '中等', Urgent: '紧急' }[value] || value || '-')
-const draft = computed(() => event.value.dispatch_draft || {})
 
 const eventFacts = computed(() => [
   { label: '站点', value: [event.value.site_name, event.value.site_id].filter(Boolean).join(' / ') || '-' },
@@ -182,13 +195,14 @@ const eventFacts = computed(() => [
 const orderFacts = computed(() => {
   // 已派单只使用派单快照，避免把后续研判生成的草稿当成已下发内容。
   const record = dispatchRecord.value
-  const order = dispatched.value ? (record?.details || {}) : draft.value
+  const order = record?.details || {}
   return [
     { label: '报警类型', value: (dispatched.value && event.value.platform_order_type_label) || order.order_type_label || order.order_type },
     { label: '紧急程度', value: order.urgency_type && urgencyLabel(order.urgency_type) },
     { label: '派单时间', value: record?.created_at && timeText(record.created_at) },
     { label: '派单人员', value: record?.actor?.username },
-    { label: '指派人员', value: order.assignee },
+    { label: '接单人', value: order.assignee },
+    { label: 'APP 接单回执', value: event.value.app_claim?.detail },
     { label: '工单标题', value: order.title },
     { label: '工单内容', value: order.description || record?.summary },
   ].filter(field => field.value)

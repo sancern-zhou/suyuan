@@ -416,7 +416,7 @@ class StubStationDataTool:
 
 
 @pytest.mark.asyncio
-async def test_monitoring_fetches_only_hourly_data_for_day():
+async def test_monitoring_fetches_hourly_and_five_minute_marks_for_day():
     tool = StubStationDataTool([], {})
     fetcher = JiangsuSmartEventEvidenceFetcher(station_data_tool=tool)
     windows = JiangsuSmartEventEvidenceFetcher._windows({
@@ -426,9 +426,9 @@ async def test_monitoring_fetches_only_hourly_data_for_day():
     calls = {call["data_kind"]: call for call in tool.calls}
     assert calls["station_hour"]["start_time"] == "2026-09-09 00:00:00"
     assert calls["station_hour"]["end_time"] == "2026-09-09 23:59:59"
-    assert len(tool.calls) == 1
-    assert set(calls) == {"station_hour"}
-    assert set(result["data"]) == {"station_hour"}
+    assert len(tool.calls) == 2
+    assert set(calls) == {"station_hour", "station_5minute"}
+    assert set(result["data"]) == set(calls)
     assert result["status"] == "empty"
     assert result["success"] is True
 

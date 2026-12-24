@@ -131,6 +131,28 @@ def feedback_for(review, card, outcomes, row):
     return signals
 
 
+def station_day_signals(event, row, review):
+    """同站同日仅是弱关联。只在事后反馈中保留引用，排除已知或未核实的结果。"""
+    if (not event or event.get("event_id") != row.get("event_id") or not review.get("version")
+            or review.get("subject_id") != row["event_id"] or not row.get("completed_at")):
+        return []
+    from app.services.jiangsu_smart_event_automation import parse_time
+    completed = parse_time(row["completed_at"])
+    signals = []
+    for code, link in (event.get("app_fault_orders") or {}).items():
+        created = parse_time(link.get("createTime"))
+        if (link.get("match") != "station_day" or link.get("orderStatus") == "Invalid"
+                or not completed or not created or created <= completed):
+            continue
+        signal = dict(action="fault_order_created", strength="station_day",
+                      at=created.isoformat(), order_ref=checks.digest(code))
+        if link.get("forms") and not link.get("error"):
+            # 对外评测包不输出人名、自由文本、工单编号。原始处理说明在事件详情按单核对。
+            signal.update(form_count=len(link["forms"]), form_ref=checks.digest(link["forms"]))
+        signals.append(signal)
+    return signals
+
+
 def _submitted(review):
     """审核记录 version 会随人工确认/退回 +1；按提交时的版本核对回执，身份不随反馈变化。"""
     if not review:
@@ -193,6 +215,7 @@ def observe(row, cards, reviews, messages, root, outcomes=(), *, claim=None, eve
     proc.update(delivery)
     diagnostic['delivery'] = output
     feedback = feedback_for(review, card, outcomes, row)
+    feedback.extend(station_day_signals(event, row, review))
     return dict(id=checks.digest([refs.get('review'), refs['version']] if refs.get('review') and refs['version']
                                  else ['execution', row['execution_id']]), refs=refs, feedback=feedback,
                 observations=dict(input=[inp, facts], process=[proc, diagnostic]))

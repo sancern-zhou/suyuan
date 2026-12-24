@@ -2350,3 +2350,20 @@ async def test_scheduled_mode_missing_submission_fails_execution_and_schedules_r
     assert updated_card["next_retry_at"]
     assert updated_card["retry_exhausted"] is False
     assert not updated_store["events"][0].get("review_id")
+
+
+@pytest.mark.asyncio
+async def test_associate_all_station_day_fault_orders_without_text_filter(tmp_path):
+    base = {"orderType": "Fault", "stationCodeStr": "A", "createTime": "2026-09-09 23:59:59"}
+    rows = [dict(base, workingOrderCode=c) for c in ("F1", "F2")]
+    rows.extend([dict(base, workingOrderCode="F3", createTime="2026-09-10 00:00:00"),
+                 dict(base, workingOrderCode="F4", stationCodeStr="B")])
+    evidence = FakeEvidenceFetcherWithTools(work_orders=rows)
+    service = JiangsuSmartEventService(SameDayAlarmsTool(), data_root=tmp_path, evidence_fetcher=evidence)
+    _seed_buckets(service, ["A"])
+    for expected in (2, 0):
+        result = await service.sync_compliance_clues(date="2026-09-09", fetch_evidence=False)
+        assert result["linked_fault_orders"] == expected
+        event = service._load_store()["events"][0]
+        assert set(event["app_fault_orders"]) == {"F1", "F2"}
+        assert not event.get("platform_order_code")

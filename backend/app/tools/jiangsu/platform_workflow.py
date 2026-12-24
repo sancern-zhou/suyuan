@@ -484,7 +484,7 @@ async def create_smart_event_dispatch_order(
         api = _JiangsuAuthenticatedApi(source="ops")
 
         # 平台通常已按告警/视频自动建单：先关联在办工单，避免同一事件两张单。
-        # 关联查询失败不阻断建单，按“未命中”继续。
+        # 查询失败不能视作没有在办单。
         try:
             existing = await _find_inflight_alarm_order(
                 api,
@@ -492,10 +492,10 @@ async def create_smart_event_dispatch_order(
                 order_type=resolved_type,
                 event_start_time=event_start_time,
             )
-        except Exception as exc:  # noqa: BLE001 - 关联是优化，不能阻断派单主流程
+        except Exception as exc:
             logger.warning("jiangsu_smart_event_dispatch_link_lookup_failed",
                            event_id=event_id, order_type=resolved_type, error=str(exc))
-            existing = None
+            return _result("failed", "", action_name, "无法核对在办工单，未建单", not_created=True)
         if existing is not None:
             existing_code = str(existing.get("workingOrderCode") or "").strip()
             logger.info("jiangsu_smart_event_dispatch_linked", event_id=event_id,
@@ -612,3 +612,61 @@ def _audit_path() -> str:
 
 def audit_log_path() -> str:
     return _audit_path()
+
+
+async def claim_alarm_order(result, user, token):
+    """仅以本人的 SunOps 会话领取，不调用会自动续用服务账号的客户端。"""
+    import asyncio
+    import httpx
+    from config.settings import settings
+
+    code = result.get("work_order_code")
+    if result.get("not_created"):
+        return {"status": "not_created", "detail": "在办工单查询失败，未创建工单，请稍后重试"}
+    if not code or result.get("status") not in {"linked", "synced"}:
+        return {"status": "unconfirmed", "detail": "平台未确认工单号，请核对平台记录，勿重复建单"}
+    order_type = result["order_type"]
+    station = result["station"]["station_code"]
+
+    def claim():
+        with httpx.Client(
+            base_url=settings.jiangsu_ops_api_base_url.rstrip("/") + "/",
+            timeout=settings.jiangsu_ops_api_timeout_seconds,
+            headers={"Authorization": f"Bearer {token}", "SysCode": "SunOps"},
+        ) as client:
+            def lookup():
+                response = client.get(_LIST_PATH.lstrip("/"), params=_alarm_order_list_params(
+                    order_type, station_code=station, working_order_code=code))
+                response.raise_for_status()
+                rows = [r for r in _list_items(response.json())
+                        if r.get("workingOrderCode") == code and r.get("orderType") == order_type
+                        and str(r.get("stationCodeStr") or r.get("stationCode") or "") == station]
+                if len(rows) != 1:
+                    raise ValueError("无法核实唯一工单")
+                return rows[0]
+
+            def mine(row):
+                uid = row.get("currentUserId")
+                if uid not in (None, "", 0, "0"):
+                    return str(uid) == str(user.id)
+                return bool(user.username) and row.get("currentUserName") == user.username
+
+            row = lookup()
+            if row.get("workFlowStatus") in _CLAIMABLE_WORKFLOW_STATUSES:
+                if (row.get("btnReceive") is not True or _row_id(row) <= 0
+                        or ((row.get("currentUserName") or row.get("currentUserId")) and not mine(row))):
+                    return {"status": "blocked", "detail": "工单不允许本人领取，请在运维平台核实"}
+                response = client.get(_RECEIVE_PATH, params={"Id": str(_row_id(row))})
+                response.raise_for_status()
+                receipt = response.json().get("result")
+                if receipt is not True and not (isinstance(receipt, dict) and receipt.get("success") is True):
+                    return {"status": "rejected", "detail": "平台未确认领取，请核对工单"}
+                row = lookup()
+            if mine(row) and row.get("workFlowStatus") == "Doing":
+                return {"status": "claimed", "detail": f"已由本人领取 {code}，请到 APP 我的待办填报"}
+            return {"status": "unconfirmed", "detail": f"工单 {code} 未确认由本人办理，请核对平台处理人"}
+
+    try:
+        return await asyncio.to_thread(claim)
+    except Exception:
+        return {"status": "unconfirmed", "detail": f"工单 {code} 领取结果未确认，请先核对 APP，勿重复建单"}

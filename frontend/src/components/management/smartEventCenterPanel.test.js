@@ -101,10 +101,9 @@ test('fixed event detail exposes confirmation and archive controls', () => {
   assert.match(source, /<TaskReviewPanel :review-id="selectedEvent\.review_id" compact/)
   assert.match(source, /refreshSelectedReview/)
   assert.match(source, /label: '处置操作'/)
-  assert.match(source, /派单处理/)
-  assert.match(source, /工单内容/)
-  assert.match(source, /dispatchDialogVisible/)
-  assert.match(source, /role="dialog" aria-modal="true" aria-label="工单派发"/)
+  assert.match(source, /运维 APP 新建故障单/)
+  assert.match(source, /selectedEvent.app_fault_orders/)
+  assert.doesNotMatch(source, /dispatchDialogVisible/)
   assert.doesNotMatch(source, /label: '人工确认'/)
   assert.doesNotMatch(source, /platform_alarm: '平台报警'/)
   assert.match(source, /hiddenSources/)
@@ -112,12 +111,12 @@ test('fixed event detail exposes confirmation and archive controls', () => {
   assert.doesNotMatch(source, /ALMsummary/)
 })
 
-test('disposal area submits dispatch order and archive confirmation; event feedback has no manual entry', () => {
-  assert.match(source, /dispatchJiangsuSmartEventOrder/)
+test('disposal area displays linked orders and archive confirmation; event feedback has no manual entry', () => {
+  assert.doesNotMatch(source, /dispatchJiangsuSmartEventOrder/)
   // 事件反馈只由平台工单完结回流写入：研判中心不再提供人工反馈入口（按钮、弹窗与接口调用）
   assert.doesNotMatch(source, /submitJiangsuSmartEventFeedback|openFeedbackDialog|handleFeedbackAttachments|submitFeedback/)
   assert.doesNotMatch(source, /aria-label="事件反馈"/)
-  assert.match(source, /submitDispatchOrder/)
+  assert.doesNotMatch(source, /submitDispatchOrder/)
   assert.match(source, /aria-label="操作历史"/)
   assert.match(source, /operationActionLabel/)
   assert.match(source, /暂无处置记录/)
@@ -335,12 +334,8 @@ test('video evidence template state is declared as refs', () => {
   assert.match(source, /const previewImageUrl = ref\(''\)/)
 })
 
-test('dispatch dialog submits a platform-defined alarm order type', () => {
-  assert.match(source, /报警类型（平台定义）/)
-  assert.match(source, /v-model="dispatchOrder\.orderType"/)
-  assert.match(source, /order_type: dispatchOrder\.value\.orderType/)
-  assert.match(source, /platformOrderTypeOptions\.value = detail\.platform_order_types/)
-  assert.match(source, /orderType: selectedEvent\.value\?\.platform_order_type \|\| 'InstrumentFault'/)
+test('alarm push switch remains separate from APP order creation', () => {
+  assert.match(source, /configDraft\.alarm_push_enabled/)
 })
 
 test('event center panel suppresses the global assistant floating ball', () => {

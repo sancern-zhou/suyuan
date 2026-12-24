@@ -3,7 +3,6 @@ import { reviewDraft, reportReview, staleVersionFor } from './jiangsuTimelineCol
 import { submitWorkOrderReviewFeedback } from '../../services/jiangsuWorkOrderReviewApi.js'
 import { decideTaskReview } from '../../services/taskReviewsApi.js'
 import {
-  dispatchJiangsuSmartEventOrder
 } from '../../services/jiangsuSmartEventsApi.js'
 import {
   WORK_ORDER_REVIEW_STATUS,
@@ -312,44 +311,6 @@ const SMART_EVENT_QUEUE_COLUMNS = [
 
 const optionList = values => optionsFromValues(Array.isArray(values) ? values : [])
 
-// 派单表单的系统预填在行上（dispatch_draft），报警类型的选项随列表接口返回。
-async function runSmartEventDispatch(item, values) {
-  const draft = item.row.dispatch_draft || {}
-  await dispatchJiangsuSmartEventOrder(item.subjectId, {
-    order_type: values.order_type,
-    urgency_type: values.urgency_type,
-    // 下发方式与指派人员沿用系统预填（可由智能体修改待派发草稿）；队列表单不单独让填
-    issued_types: draft.issued_types?.length ? draft.issued_types : ['App'],
-    assignee: draft.assignee || '运维处置人员',
-    title: values.title,
-    description: values.description
-  })
-}
-
-// 派单表单打开时记下当前待派发草稿；提交前若智能体或队列刷新改过草稿/可派单状态，
-// 阻断旧预填提交，保留用户输入并要求重新打开核对。
-function dispatchDraftSignature(row) {
-  return JSON.stringify({
-    draft: row?.dispatch_draft || null,
-    updated_at: row?.dispatch_draft_updated_at || null,
-  })
-}
-function dispatchDraftToken(item) {
-  return dispatchDraftSignature(item?.row)
-}
-function dispatchDraftBlocked(item, token, currentItem) {
-  if (!currentItem || currentItem.subjectId !== item?.subjectId) {
-    return '当前事件已不在队列或状态无法核实，请刷新队列后重试。'
-  }
-  if (currentItem.row?.actions?.dispatch !== true) {
-    return '当前事件已不可派单，请刷新队列后查看。'
-  }
-  if (dispatchDraftSignature(currentItem.row) !== token) {
-    return '待派发工单草稿已更新，请关闭后重新打开派单表单确认。'
-  }
-  return ''
-}
-
 // 归档即审核记录的「确认归档」：确认对象是队列行上展示的审核版本，版本已被更新时后端拒绝。
 // 审核意见可空；写了就随决策进入人工反馈（供案例库与长期记忆学习）。
 function archiveSmartEvent(item, comment = '') {
@@ -364,33 +325,9 @@ function archiveSmartEvent(item, comment = '') {
   })
 }
 
-export const SMART_EVENT_URGENCY_OPTIONS = Object.freeze([
-  { value: 'Normal', label: '一般' },
-  { value: 'Middle', label: '中等' },
-  { value: 'Urgent', label: '紧急' }
-])
-
-// 队列操作列：派单就地填工单表单（系统已按事件预填），归档二次确认、可顺带写审核意见。
-// 两个处置动作只对当前可处置的行显示，可用性由后端按事件与审核状态给出（row.actions）。
-// 事件反馈没有人工入口：平台工单完结时由系统自动回流并触发增量研判。
-const ARCHIVE_CONFIRM_TEXT = '确认归档该事件的 AI 研判？归档后处置入口关闭。审核意见可空。'
+const ARCHIVE_CONFIRM_TEXT = '确认归档并结束本次处置？研判评价可选。'
+const hasOrder = item => Boolean(item.row.platform_order_code || item.row.app_fault_order_count || ['待反馈', '已反馈'].includes(item.row.event_status))
 export const SMART_EVENT_ROW_ACTIONS = Object.freeze([
-  {
-    key: 'dispatch',
-    label: '派单',
-    when: item => item.row.actions?.dispatch === true,
-    submitLabel: '提交派单',
-    success: '派单已提交，事件进入待反馈',
-    draftToken: dispatchDraftToken,
-    draftBlocked: dispatchDraftBlocked,
-    fields: [
-      { key: 'order_type', type: 'select', label: '报警类型', options: item => item.orderTypes, value: item => item.row.dispatch_draft?.order_type },
-      { key: 'urgency_type', type: 'select', label: '紧急程度', options: SMART_EVENT_URGENCY_OPTIONS, value: item => item.row.dispatch_draft?.urgency_type },
-      { key: 'title', type: 'text', label: '工单标题', maxlength: 240, value: item => item.row.dispatch_draft?.title },
-      { key: 'description', type: 'textarea', label: '工单内容', maxlength: 4000, value: item => item.row.dispatch_draft?.description }
-    ],
-    run: runSmartEventDispatch
-  },
   {
     key: 'archive',
     label: '归档',
@@ -405,12 +342,24 @@ export const SMART_EVENT_ROW_ACTIONS = Object.freeze([
     // 归档时顺带写意见（可空）：一处完成「确认归档 + 人工意见」，不必另找反馈入口。
     // 工作台对话的 AI 草稿由人带入这条意见（不自动提交），与审核版本绑定，版本变化后不能提交。
     fields: [
+      { key: 'reason', type: 'select', label: '归档原因', options: item => hasOrder(item) ? [
+        { value: '', label: '请选择原因' }, { value: '工单已处理', label: '工单已处理' }, { value: '已有工单跟进', label: '已有工单跟进' },
+        { value: '其他', label: '其他' }
+      ] : [
+        { value: '', label: '请选择原因' },
+        ...['已自行恢复', '维护或质控中', '已有工单', '重复告警', '无需现场处理', '误报', '其他'].map(value => ({ value, label: value }))
+      ] },
+      { key: 'rating', type: 'select', label: '研判评价（选填）', required: false, options: [
+        { value: '', label: '未评价' },
+        ...['基本正确', '原因有误', '影响判断有误', '线索关联有误', '无法判断'].map(value => ({ value, label: value }))
+      ] },
       { key: 'comment', type: 'textarea', value: reviewDraft, label: '审核意见（可空）', placeholder: '补充核验意见或说明；写了会随归档进入人工反馈', required: false }
     ],
     draftToken: reviewDraftToken,
     draftBlocked: reviewDraftBlocked,
-    run: async (item, { comment }) => {
-      await archiveSmartEvent(item, comment)
+    run: async (item, { reason, rating, comment }) => {
+      if (!reason) throw new Error('请选择归档原因')
+      await archiveSmartEvent(item, [`${hasOrder(item) ? '工单归档原因' : '不派单原因'}：${reason}`, `研判评价：${rating || '未评价'}`, comment].filter(Boolean).join('\n'))
       reportReview(item, '已归档')
     }
   },

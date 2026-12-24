@@ -42,7 +42,7 @@ from app.services.jiangsu_smart_event_automation import (
 from app.services.jiangsu_smart_event_store import SCHEMA as EVENT_STORE_SCHEMA
 from app.services.jiangsu_smart_event_store import EventStoreConflict
 from app.services.jiangsu_smart_event_store import JiangsuEventPackages
-from app.tools.jiangsu.alarm_order_types import dispatch_order_type_for_event, normalise_platform_order_type
+from app.tools.jiangsu.alarm_order_types import ALARM_ORDER_TYPE_LABELS, dispatch_order_type_for_event, normalise_platform_order_type
 from app.tools.jiangsu.alarm_records import JiangsuAlarmRecordsTool
 from app.utils.path_config import format_agent_path, get_data_registry, resolve_agent_path
 
@@ -845,6 +845,9 @@ class JiangsuSmartEventService:
             if current is None or (incoming < current if field == "event_start_time" else incoming > current):
                 target[field] = _format_time(incoming)
         _normalize_event_times(target)
+        if donor.get("app_fault_orders"):
+            for code, link in donor["app_fault_orders"].items():
+                target.setdefault("app_fault_orders", {}).setdefault(code, link)
         target["merged_alarm_ids"] = list(dict.fromkeys(
             [str(target.get("event_id"))]
             + [str(item) for item in (target.get("merged_alarm_ids") or [])]
@@ -1260,6 +1263,8 @@ class JiangsuSmartEventService:
             collected += 1
             target["evidence_checked_at"] = datetime.now().astimezone().isoformat()
             detected = []
+            from app.services.jiangsu_smart_event_marks import maintenance_index
+            target["operation_marks"] = maintenance_index(package, target.get("site_id"))
             target["evidence_package"] = package
             target.setdefault("evidence", {})["package"] = package
             target["updated_at"] = datetime.now().astimezone().isoformat()
@@ -1653,7 +1658,7 @@ class JiangsuSmartEventService:
 
         合规记录只挂靠已有事件桶，不单独触发事件生成（V3.0 6.3）。
         """
-        store = self._load_store()
+        store = await self.aload_store()
         day_text = (date or "").strip() or datetime.now().astimezone().date().isoformat()
         try:
             day = datetime.fromisoformat(day_text).date()
@@ -1661,7 +1666,7 @@ class JiangsuSmartEventService:
             return {"status": "invalid_date", "attached": 0, "stations": 0}
         buckets_by_site: dict[str, list[dict[str, Any]]] = {}
         for event in store.get("events", []):
-            if not isinstance(event, dict) or event.get("archived") is True or event.get("event_status") == "已归档":
+            if not isinstance(event, dict):
                 continue
             key = _bucket_key(event)
             if key is None or key[1] != day.isoformat():
@@ -1695,35 +1700,53 @@ class JiangsuSmartEventService:
                 errors.append(f"{source}：{str(result['error'])[:200]}")
             return False
 
+        links = {}
+
         async def collect_orders() -> None:
-            # 不传 order_types 时工具默认只查故障单；巡检等计划工单同样是合规依据。
-            # 平台列表接口单次最多 10 个站，超出时工具直接返回失败而不是少查。
+            from app.services.jiangsu_smart_event_app_orders import order_link
+
+            # 超过 24 行的工具结果会折叠。逐页读取，不从模型预览推断全量。
             for offset in range(0, len(station_codes), _COMPLIANCE_BATCH_STATIONS):
-                try:
-                    result = await self.evidence_fetcher.work_order_tool.execute(
-                        station_codes=station_codes[offset:offset + _COMPLIANCE_BATCH_STATIONS],
-                        order_types=[],
-                        start_time=day_start,
-                        end_time=day_end,
-                        workflow_statuses=["ToAssign", "ToAccept", "Doing", "Finish"],
-                        order_statuses=["Wait", "Doing", "Finish"],
-                        fetch_all=True,
-                        page_size=50,
-                    )
-                except Exception as exc:  # noqa: BLE001 - 单个来源失败不阻塞其余来源，但必须留痕
-                    errors.append(f"工单：{exc}")
-                    continue
-                if _note_failure("工单", result):
-                    continue
-                rows = _compliance_rows(result)
-                matched = 0
-                for row in rows:
-                    station = _compliance_station_code(row)
-                    tag = normalize_compliance_tag(row, source_hint="工单")
-                    if station and tag:
-                        clues.append((station, tag))
-                        matched += 1
-                _account("工单", len(rows), matched)
+                batch = station_codes[offset:offset + _COMPLIANCE_BATCH_STATIONS]
+                page = 1
+                while True:
+                    try:
+                        result = await self.evidence_fetcher.work_order_tool.execute(
+                            station_codes=batch, order_types=[], start_time=day_start, end_time=day_end,
+                            workflow_statuses=["ToAssign", "ToAccept", "Doing", "Finish"],
+                            order_statuses=["Wait", "Doing", "Finish"],
+                            fetch_all=False, page=page, page_size=24,
+                        )
+                    except Exception as exc:
+                        errors.append(f"工单：{exc}")
+                        break
+                    if _note_failure("工单", result):
+                        break
+                    rows = _compliance_rows(result)
+                    matched = 0
+                    for row in rows:
+                        station = _compliance_station_code(row)
+                        if station not in batch:
+                            continue
+                        if row.get("orderType") == "Fault":
+                            link = order_link(row, day_text)
+                            if not link:
+                                continue
+                            links.setdefault(station, {})[link["workingOrderCode"]] = link
+                            matched += 1
+                            continue
+                        tag = normalize_compliance_tag(row, source_hint="工单")
+                        if tag:
+                            clues.append((station, tag))
+                            matched += 1
+                    _account("工单", len(rows), matched)
+                    total = int((result.get("metadata") or {}).get("total_count") or len(rows))
+                    if page * 24 >= total:
+                        break
+                    if len(rows) != 24:
+                        errors.append("工单：分页结果不完整")
+                        break
+                    page += 1
 
         async def collect_qc() -> None:
             for offset in range(0, len(station_codes), _COMPLIANCE_BATCH_STATIONS):
@@ -1780,11 +1803,24 @@ class JiangsuSmartEventService:
         await asyncio.gather(collect_orders(), collect_qc(), collect_doors())
         store = await self.aload_store()
         buckets_by_site = {}
+        linked = 0
         for event in store.get("events", []):
-            if not isinstance(event, dict) or event.get("archived") is True or event.get("event_status") == "已归档":
-                continue
             key = _bucket_key(event)
-            if key and key[1] == day.isoformat():
+            if not key or key[1] != day_text:
+                continue
+            for code, link in links.get(key[0], {}).items():
+                orders = event.setdefault("app_fault_orders", {})
+                if code not in orders:
+                    linked += 1
+                    # 保存首次关联时的研判引用。评测时仍需核实研判是否早于建单。
+                    judgment = event.get("ai_judgment") or {}
+                    orders[code] = {"first_seen": datetime.now().astimezone().isoformat(),
+                                    "execution_id": judgment.get("execution_id"),
+                                    "judged_at": judgment.get("completed_at")}
+                if any(orders[code].get(k) != v for k, v in link.items()):
+                    orders[code].update(link)
+                    event["updated_at"] = datetime.now().astimezone().isoformat()
+            if not _is_archived(event):
                 buckets_by_site.setdefault(key[0], []).append(event)
         attached = 0
         attached_sites: set[str] = set()
@@ -1806,6 +1842,7 @@ class JiangsuSmartEventService:
             "date": day_text,
             "clue_count": len(clues),
             "attached_count": attached,
+            "linked_fault_orders": linked,
             "stations": len(station_codes),
             "sources": sources,
             "errors": errors,
@@ -1821,6 +1858,7 @@ class JiangsuSmartEventService:
         return {
             "status": status,
             "date": day_text,
+            "linked_fault_orders": linked,
             "clues": len(clues),
             "attached": attached,
             "stations": len(station_codes),
@@ -2318,9 +2356,9 @@ class JiangsuSmartEventService:
         if event is None:
             raise KeyError(event_id)
         self._ensure_not_archived(event)
-        if event.get("event_status") not in {"待复核", "已反馈"}:
+        if event.get("event_status") not in {"待复核", "待归档", "已反馈"}:
             raise ValueError("smart_event_dispatch_not_allowed")
-        if not dispatch_order_type_for_event(event):
+        if not dispatch_order_type_for_event(event) and order_type not in ALARM_ORDER_TYPE_LABELS:
             raise ValueError("smart_event_dispatch_type_not_allowed")
         order_title = str(title or "").strip()
         if not order_title:
@@ -2370,6 +2408,10 @@ class JiangsuSmartEventService:
         result_order_type = str((result or {}).get("order_type") or "").strip()
         if status in {"synced", "linked"} and order_code:
             event["platform_order_code"] = order_code
+        if result.get("claim"):
+            event["app_claim"] = result["claim"]
+            if status == "failed" and result.get("not_created") is True:
+                event["event_status"] = _judged_status(event)
         if result_order_type:
             event["platform_order_type"] = result_order_type
         self._append_operation(
@@ -2903,7 +2945,13 @@ class JiangsuSmartEventService:
         return dict(DEFAULT_CONFIG)
 
     def save_config(self, values: dict[str, Any]) -> dict[str, Any]:
-        config = {**self.load_config(), **values}
+        previous = self.load_config()
+        config = {**previous, **values}
+        if config.get("alarm_push_enabled") and not previous.get("alarm_push_enabled"):
+            config["alarm_push_start"] = datetime.now().astimezone().isoformat()
+        else:
+            config["alarm_push_start"] = previous.get("alarm_push_start")
+        config.pop("auto_dispatch_enabled", None)
         bounds = {"schedule_interval_minutes": (1, 1440), "rescan_lookback_hours": (1, 168),
                   "evidence_refresh_minutes": (1, 1440), "evidence_batch_size": (1, 1000),
                   "ai_max_concurrency": (1, 10), "ai_max_retries": (0, 10), "ai_retry_delay_minutes": (1, 1440),
@@ -2917,8 +2965,8 @@ class JiangsuSmartEventService:
             raise ValueError("incremental_max_wait_minutes must be >= incremental_debounce_minutes")
         if not isinstance(config["auto_ai_enabled"], bool):
             raise ValueError("auto_ai_enabled must be boolean")
-        if not isinstance(config["auto_dispatch_enabled"], bool):
-            raise ValueError("auto_dispatch_enabled must be boolean")
+        if not isinstance(config["alarm_push_enabled"], bool):
+            raise ValueError("alarm_push_enabled must be boolean")
         config["version"] = int(config.get("version") or 1)
         config["ai_event_type_dictionary"] = [
             item for item in config["ai_event_type_dictionary"] if item in AI_EVENT_TYPES
